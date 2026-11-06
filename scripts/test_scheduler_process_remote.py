@@ -52,7 +52,7 @@ class ProcessScheduler(unittest.TestCase):
             remote.upload(archive, base+'/source.tar.gz')
             remote.run(['tar','-xzf',base+'/source.tar.gz','-C',base+'/source'])
             docker(['run','-d','--name',name,'--label','cspark.scheduler-process='+tag,
-                    '--network','host','--cpus','8','--memory',os.environ.get('CSPARK_SCHEDULER_MEMORY','32g'),'--memory-swap',os.environ.get('CSPARK_SCHEDULER_MEMORY','32g'),'--pids-limit',os.environ.get('CSPARK_SCHEDULER_PIDS_LIMIT','120000'),
+                    '--network','host','--cap-drop','DAC_OVERRIDE','--cap-drop','DAC_READ_SEARCH','--cpus','8','--memory',os.environ.get('CSPARK_SCHEDULER_MEMORY','32g'),'--memory-swap',os.environ.get('CSPARK_SCHEDULER_MEMORY','32g'),'--pids-limit',os.environ.get('CSPARK_SCHEDULER_PIDS_LIMIT','120000'),
                     '--ulimit','nofile=65536:65536',
                     '--mount','type=bind,src='+base+'/source,dst=/work',
                     '--mount','type=bind,src='+state_path+',dst=/state',

@@ -1852,6 +1852,14 @@ void taskset_offers(const fs::path &root) {
         }),"TaskSet FIFO lost query/Stage priority or oversubscribed capacity");
     }
     gate.open();
+    // Preserve the completed mailbox while observing priority. poll() briefly
+    // owns the Query lock; the production host deliberately skips busy locks,
+    // so polling here would itself invalidate the no-busy-query premise.
+    for (;;) {
+        { std::lock_guard<std::mutex> lock(mutex); if (dispatched.size()==5) break; }
+        check(std::chrono::steady_clock::now()<deadline,"remaining TaskSets were not dispatched with completion pending");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     size_t completions=0;
     while (completions<3) {
         for (const auto &event : older->poll()) { check(event.kind==TaskSetEventKind::Completed,"older TaskSet failed"); ++completions; }
