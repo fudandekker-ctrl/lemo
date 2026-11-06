@@ -325,7 +325,11 @@ std::optional<BroadcastObjectLease> BroadcastInputCache::acquire(const RemoteTas
             break;
         }
         ++entry->demands;
-        if(created) {
+        if(created && std::all_of(entry->blocks.begin(),entry->blocks.end(),[](const auto &block){return bool(block.local);})) {
+            // Local blocks were already borrowed and verified before admission.
+            // Publish under the same cache lock; there is no remote loader work.
+            entry->loading=false;entry->ready=true;
+        } else if(created) {
             auto *state=impl_.get();auto *value=entry.get();
             try {
                 entry->loader=std::thread([state,value,requests=std::move(requests),&budget] {
