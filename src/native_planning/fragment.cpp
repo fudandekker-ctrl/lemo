@@ -1,3 +1,5 @@
+#include "builtin_identity.hpp"
+#include "cspark/common/startup_trace.hpp"
 #include <duckdb/storage/statistics/numeric_stats.hpp>
 #include <duckdb/storage/statistics/base_statistics.hpp>
 #include <duckdb/planner/operator/logical_cteref.hpp>
@@ -278,17 +280,9 @@ void validate_range_boundary(const d::BoundWindowExpression &window,bool start) 
     }
 }
 
-// Resolve identity from a separate pristine fixed-kernel catalog. The shared
-// definition keeps static builtin callbacks alive and cannot be replaced by a
-// caller's same-named custom table function on the planning connection.
+// Fixed definitions are captured from the existing engine before publication.
 const d::TableFunction &builtin_integer_series() {
-    static const auto definition=[] {
-        d::DuckDB database(nullptr);d::Connection connection(database);d::shared_ptr<const d::TableFunction> function;
-        connection.context->RunFunctionInTransaction([&]{
-            auto &entry=d::Catalog::GetEntry<d::TableFunctionCatalogEntry>(*connection.context,"system","main","generate_series");
-            function=entry.functions.GetFunctionByArguments(*connection.context,d::vector<d::LogicalType>(3,d::LogicalType::BIGINT));
-        });return function;
-    }();return *definition;
+    ensure_native_builtin_identities();return fixed_integer_series_identity();
 }
 bool integer_series_get(const d::LogicalGet &get) {
     const auto &expected=builtin_integer_series();const auto &actual=get.function;
@@ -722,12 +716,12 @@ NativeLogicalPlan plan_native_query(d::Connection &connection, d::unique_ptr<d::
     NativeLogicalPlan result;
     connection.context->RunFunctionInTransaction([&] {
         d::Planner planner(*connection.context);
-        planner.CreatePlan(std::move(statement));
+        { StartupTrace timing("master","native.binder"); planner.CreatePlan(std::move(statement)); }
 
         require(planner.properties.bound_all_parameters && planner.plan, "native query has unresolved parameters");
-        planner.Optimize();
-        planner.plan->ResolveOperatorTypes();
-        validate_fragment(*planner.plan);
+        { StartupTrace timing("master","native.optimizer"); planner.Optimize(); }
+        { StartupTrace timing("master","native.resolve_types"); planner.plan->ResolveOperatorTypes(); }
+        { StartupTrace timing("master","native.fragment_validate"); validate_fragment(*planner.plan); }
         result.names = std::move(planner.names); result.types = std::move(planner.types);
         result.root = std::move(planner.plan);
     });
@@ -1217,15 +1211,10 @@ bool scalar_cardinality_guard(const d::BoundFunctionExpression &call) {
     const auto &message=call.GetChildren()[0]->Cast<d::BoundConstantExpression>().GetValue();
     if(message.type()!=d::LogicalType::VARCHAR || message.IsNull() || message.GetValue<d::string>()!=
         "More than one row returned by a subquery used as an expression - scalar subqueries can only return a single row.\n\nUse \"SET scalar_subquery_error_on_multiple_rows=false\" to revert to previous behavior of returning a random row.")return false;
-    static const auto builtin=[] {
-        d::DuckDB database(nullptr);d::Connection connection(database);d::shared_ptr<const d::ScalarFunction> function;
-        connection.context->RunFunctionInTransaction([&] {
-            auto &entry=d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection.context,"system","main","error");
-            function=entry.functions.GetFunctionByArguments(*connection.context,{d::LogicalType::VARCHAR});
-        });return function;
-    }();
+    ensure_native_builtin_identities();
+    const auto &builtin=fixed_scalar_error_identity();
     using Callback=void (*)(d::DataChunk &,d::ExpressionState &,d::Vector &);
-    const auto actual=call.Function().GetFunctionCallback(),expected=builtin->GetFunctionCallback();
+    const auto actual=call.Function().GetFunctionCallback(),expected=builtin.GetFunctionCallback();
     const auto a=actual.target<Callback>(),b=expected.target<Callback>();
     return a && b && *a==*b;
 }

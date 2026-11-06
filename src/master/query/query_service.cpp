@@ -1,3 +1,4 @@
+#include "cspark/common/startup_trace.hpp"
 #include "cspark/common/rpc_trace.hpp"
 #include "cspark/transport/rpc_trace.hpp"
 #include "cspark/common/log_record.hpp"
@@ -22,6 +23,7 @@
 #include "cspark/worker/client.hpp"
 #include "../../protocol/cluster_detail.hpp"
 #include <condition_variable>
+#include <mutex>
 #include <deque>
 #include <set>
 #include <fstream>
@@ -93,9 +95,17 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         std::string renewal_error;
     };
     struct PlanDescription {
-        explicit PlanDescription(const ExecutionPlanSnapshot &plan) : description(describe_plan(plan).substr(0,32768)) {}
-        std::string text() const { return description; }
-        const std::string description;
+        explicit PlanDescription(std::shared_ptr<const ExecutionPlanSnapshot> plan) : plan_(std::move(plan)) {}
+        std::string text() const {
+            std::call_once(render_once_, [&] {
+                description_ = describe_plan(*plan_).substr(0,32768);
+                plan_.reset();
+            });
+            return description_;
+        }
+        mutable std::once_flag render_once_;
+        mutable std::shared_ptr<const ExecutionPlanSnapshot> plan_;
+        mutable std::string description_;
     };
     struct Query {
         std::string id, state="queued", detail, key, sha256;
@@ -1052,6 +1062,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             check_cancelled();
             std::optional<PreparedClusterWrite> writing;
             auto compiled=[&] {
+                StartupTrace timing("master","query.compile");
                 if(q->insert_target){writing=write_resolver({q->plan,q->insert_target},q->partitions,q->principal,q->operation,check_cancelled);require(bool(writing->publish),"missing write publication callback");}
                 return writing?CompiledQuery(std::move(writing->plan)):plan_resolver(q->plan,q->partitions,q->principal,check_cancelled);
             }();
@@ -1062,12 +1073,15 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
 
             auto hooks=scheduling_queue.scheduling(q->ticket,registry.scheduling());
             hooks.trace_parent=q->trace_parent;
-            auto execution=std::make_shared<NetworkCoordinator>(root/q->id,options,std::move(hooks),task_scheduler,root/".query-logs");
+            auto execution=[&] { StartupTrace timing("master","query.coordinator_create");
+                return std::make_shared<NetworkCoordinator>(root/q->id,options,std::move(hooks),task_scheduler,root/".query-logs"); }();
 
-            auto definition=make_plan_snapshot_from_validation(std::move(static_cast<ExecutionPlan &>(compiled)),execution->query_id(),compiled.validation);
+            auto definition=[&] { StartupTrace timing("master","query.snapshot");
+                return make_plan_snapshot_from_validation(std::move(static_cast<ExecutionPlan &>(compiled)),execution->query_id(),compiled.validation); }();
             const auto &plan=definition->plan();
 
-            auto description=std::make_shared<const PlanDescription>(*definition);
+            auto description=[&] { StartupTrace timing("master","query.description_capture");
+                return std::make_shared<const PlanDescription>(definition); }();
 
             bool cancel_after_install=false;
             {

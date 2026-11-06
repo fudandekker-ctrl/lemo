@@ -4,6 +4,20 @@ from decimal import Decimal
 import duckdb
 
 def run_scopes(*, assert_composition, client, distributed_explain, failed, literal, native_expected, native_ordered_expected, numeric_bag, query):
+    # A later scope can hit the same source through a different PG mapping.
+    # Reuse must retain occurrence-specific Schema checks, even for an unused
+    # mapped column, and an error must not retain preparation-local state.
+    ddl=query("SELECT pg_catalog.cspark_source_ddl('business','orders_type_alias','orders')")[0][0]
+    query(ddl)
+    try:
+        query('ALTER FOREIGN TABLE business.orders_type_alias ALTER COLUMN user_id TYPE TEXT')
+        failed('WITH a AS (SELECT amount FROM business.orders), b AS (SELECT amount FROM business.orders_type_alias) SELECT amount FROM a UNION ALL SELECT amount FROM b','0A000')
+        query('ALTER FOREIGN TABLE business.orders_type_alias ALTER COLUMN user_id TYPE BIGINT')
+        body='WITH a AS (SELECT amount FROM business.orders), b AS (SELECT amount FROM business.orders_type_alias) SELECT amount FROM a UNION ALL SELECT amount FROM b'
+        expected=native_expected('SELECT amount FROM business.orders UNION ALL SELECT amount FROM business.orders')
+        assert numeric_bag(query(body))==numeric_bag(expected.elements())
+    finally:
+        query('DROP FOREIGN TABLE business.orders_type_alias')
     # Native query scopes retain bag, dedup and local ordering boundaries.
     composition_cases=[
         'SELECT d.user_id FROM (SELECT user_id,abs(user_id-9223372036854775807::BIGINT-2::BIGINT) AS unused_failure FROM business.native_values) d',

@@ -1,6 +1,14 @@
 """Native PG aggregates scenarios."""
 
 def run_aggregates(*, assert_composition, client, distributed_explain, literal, native_advanced_check, query):
+    # Occurrence reservation is an upper bound; export still deduplicates calls.
+    for body in [
+        'SELECT count(*) AS a,count(*) AS b FROM business.native_values',
+        'SELECT user_id,count(*) AS n FROM business.native_values GROUP BY user_id HAVING count(*)>0 ORDER BY count(*) DESC,user_id',
+        'SELECT user_id,count(*) AS n,CAST(sum(count(*)) OVER () AS NUMERIC(38,0)) AS total FROM business.native_values GROUP BY user_id',
+        'WITH a AS (SELECT count(*) AS n FROM business.native_values), b AS (SELECT count(*) AS n FROM business.native_empty) SELECT a.n,b.n FROM a CROSS JOIN b',
+        'SELECT user_id FROM business.native_values WHERE amount IS NULL']:
+        native_advanced_check(body)
     query('CREATE ROLE native_window_reader; GRANT USAGE ON SCHEMA business TO native_window_reader')
     # Public aggregate descriptors retain DISTINCT/FILTER separately;
     # compare numerical kernels with tolerance, never rounded strings.

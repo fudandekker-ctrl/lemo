@@ -365,7 +365,7 @@ v13描述与作用域引用归plan/frontend，native_planning仅构造固定Func
 
 ### 查询载体与测试边界
 
-生产查询载体为 NativeQuery，来源元数据为 SourceBinding，Worker 执行 NativeTaskFragment。Schema 的演示工厂位于 `tests/schema_fixture.hpp`；测试表达式构造器位于 `tests/expression_builders.cpp`，由 BUILD_TESTING 下的 `cspark_test_expression_builders` 提供。生产 `cspark_duckdb_types` 负责类型适配，NativeQuery 由原生规划链绑定和检查。
+生产查询载体为 NativeQuery，来源元数据为 SourceBinding，Worker 执行 NativeTaskFragment。Schema 的演示工厂位于 `tests/schema_fixture.hpp`；测试表达式构造器位于 `tests/expression_builders.cpp`，由 BUILD_TESTING 下的 `cspark_test_expression_builders` 提供。生产 `cspark_duckdb_types` 负责类型适配及从新建受管实例捕获的固定内置函数只读身份，NativeQuery 由原生规划链绑定和检查。
 
 `worker/task_input.hpp` 的 TaskInputBinding 拥有端口、位置、空输入和范围描述。Task 派发通过 `plan_task_spec`，Worker 执行原生能力核对；版本、保留字段和历史载荷拒绝规则由[Task 协议](protocols/task.md)维护。
 

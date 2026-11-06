@@ -1,3 +1,4 @@
+#include "cspark/common/startup_trace.hpp"
 #include "cspark/common/log_record.hpp"
 #include "cspark/protocol/log_context.hpp"
 #include "cspark/master/dag_scheduler.hpp"
@@ -286,10 +287,12 @@ struct NetworkCoordinator::Impl {
         }
 
         used = true;
-        const auto &original_sha256 = active_plan->sha256();
+        const auto &original_sha256 = [&]() -> const std::string & { StartupTrace timing("master","execution.initial_digest");
+            return active_plan->sha256(); }();
 
-        outputs = std::make_unique<StageOutputTracker>(active_plan, query,
-            original_sha256, job, scheduling.request_id, scheduling.master_session);
+        outputs = [&] { StartupTrace timing("master","execution.output_tracker");
+            return std::make_unique<StageOutputTracker>(active_plan, query,
+            original_sha256, job, scheduling.request_id, scheduling.master_session); }();
         auto find_stage = [&](uint32_t id) -> const PlanStage & {
             const auto found = std::find_if(plan().stages.begin(), plan().stages.end(), [&](const auto &item) { return item.id == id; });
             check(found != plan().stages.end(), "lineage stage missing"); return *found;
@@ -403,7 +406,8 @@ struct NetworkCoordinator::Impl {
                 return request;
             };
         };
-        DAGScheduler dag(active_plan, *outputs);
+        auto dag = [&] { StartupTrace timing("master","execution.dag_create");
+            return DAGScheduler(active_plan, *outputs); }();
         DAGScheduler::Callbacks dag_callbacks;
         if(preparation)dag_callbacks.optional_preparation=[&](uint32_t stage) {
             return active_plan==preparation_plan?preparation->before_stage(stage,selected_domain):std::optional<OptionalPreparation::Time>{};

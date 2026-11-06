@@ -41,7 +41,7 @@ AQE 主路径由 `AdaptivePlanState::select_and_append` 将候选生成和证明
 
 有效输出的选中、最新 Attempt 和失效事实只由 `OutputTracker` 持有。每个选中任务保存不可变共享记录，`Materialization.blocks` 只保留 O(M) 个 Manifest 共享引用并按需遍历分区，不再复制逐块身份和路径。物化 generation 和统计仍独立校验；失效撤销当前引用，已在途消费任务持有旧代不可变记录，不能据此重新登记旧输出。`MaterializationState` 是其私有派生缓存，不提供独立 Manifest 提交或身份失效入口；完整 Stage 的布局、统计溢出和路径校验通过后才生成物化，重复完成返回同一 generation。精确身份失效先由 Tracker 核对，再撤销派生缓存；旧事件不能撤销替代输出，补算完成递增 generation。AQE 根据 Tracker 的已选历史拒绝修改曾选中输出的 Stage，即使当前输出已失效。表输出继续有就绪状态而不生成 Exchange 物化统计。
 
-正常 Coordinator 提交 Stage 时只登记 Task 身份，并交接共享当前不可变计划、计算模板和已就绪生产输出的工厂。调度准备管线逐 Task 展开文件清单；计账前每个 TaskSet 至多保留一个待准入请求，获得既有 dispatch 额度后才交给准备池。工厂不读取可变 OutputTracker，也不借用 Coordinator 栈对象；全部任务展开或退役后释放其共享引用。成功选择仍可能在整个 TaskSet 完成前因 Worker 输出丢失而撤销，因此原请求与派发快照保留到 TaskSet 完成或查询 detach 排空后释放；失败/未知提交同样保留原请求以支持既有重试。QueryService 的历史计划展示只持有最多32768字节文本，不保留执行图。查询退出清空 pending 交接、OutputTracker 的选中记录/失效历史/物化及 Shuffle 布局；在途回调和独立结果租约仍按原生命周期排空。
+正常 Coordinator 提交 Stage 时只登记 Task 身份，并交接共享当前不可变计划、计算模板和已就绪生产输出的工厂。调度准备管线逐 Task 展开文件清单；计账前每个 TaskSet 至多保留一个待准入请求，获得既有 dispatch 额度后才交给准备池。工厂不读取可变 OutputTracker，也不借用 Coordinator 栈对象；全部任务展开或退役后释放其共享引用。成功选择仍可能在整个 TaskSet 完成前因 Worker 输出丢失而撤销，因此原请求与派发快照保留到 TaskSet 完成或查询 detach 排空后释放；失败/未知提交同样保留原请求以支持既有重试。QueryService 的计划展示只在 Observe 时格式化：未渲染诊断共享既有不可变计划引用，首次成功渲染后仅缓存最多32768字节文本并释放该引用；历史最多保留16条观测及其未渲染计划或缓存文本，逐出时一起释放，不保留运行状态或输出选择权威。查询退出清空 pending 交接、OutputTracker 的选中记录/失效历史/物化及 Shuffle 布局；在途回调和独立结果租约仍按原生命周期排空。
 
 Stage 的状态事实只由 DAGScheduler 持有，不另设 StageExecutionState。提交时核对父依赖及合法缺失任务子集并递增轮次；事件须匹配运行状态、当前 TaskSet 和轮次。已尝试 Stage 即使回到等待补算也不能再作 AQE 任务域替换；AQE 安装调用在输出/Shuffle 修改前核对非空任务集合、重复项、不变依赖和从未尝试的状态，并保留准备好的任务集合用于安装。查询失败/取消停止 DAG 推进并封闭未完成 Stage，TaskSet 退出和资源回收仍由共享调度与 Coordinator 负责。
 

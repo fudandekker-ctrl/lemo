@@ -1,3 +1,4 @@
+#include "cspark/common/startup_trace.hpp"
 #include "cspark/common/log_record.hpp"
 #include "cspark/client/cluster.hpp"
 #include "cspark/worker/client.hpp"
@@ -179,7 +180,8 @@ bool run_cluster_cli(int argc,char **argv) {
         auto planning_runtime=std::make_shared<cspark::NativePlanningRuntime>(native_optimizer);
         const bool adaptive_coalesce = execution_options.aqe_enabled && execution_options.aqe_rules.coalesce;
         const auto lower = [planning_runtime,fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes,adaptive_coalesce,reuse_hash_partitioning,exchange_reuse,state_aggregates](const cspark::NativeQuery &plan,uint32_t partitions,const std::string &principal,const cspark::PlanningCheck &check_cancelled) {
-                const auto fixed=fixed_sources(plan,principal,SourceAccess::Read,check_cancelled);
+                const auto fixed=[&] { cspark::StartupTrace timing("master","query.fixed_sources");
+                    return fixed_sources(plan,principal,SourceAccess::Read,check_cancelled); }();
                 auto native_options=cspark::native_entry_options(strategy,native_optimizer);
                 native_options.runtime=planning_runtime;
                 native_options.auto_broadcast=auto_broadcast;

@@ -651,12 +651,17 @@ int main(){
         // Never observe this execution before release. Its bounded retained
         // diagnostic must still be rendered on the first client request.
         submit("lazy-plan");terminal("lazy-plan");call("release \"lazy-plan\"");
-        const auto retained=ClusterClient(service.endpoint(),3000).observe();
-        bool described=false;
-        for(const auto &entry:retained.queries())if(entry.id()==client.query_id("lazy-plan")) {
-            described=entry.execution_plan().find("CSPARK_PLAN 1") == 0;
-        }
-        check(described,"first observation after release lost lazy execution plan");
+        std::vector<std::future<std::string>> descriptions;
+        for(unsigned i=0;i<4;++i)descriptions.push_back(std::async(std::launch::async,[&] {
+            const auto retained=ClusterClient(service.endpoint(),3000).observe();
+            for(const auto &entry:retained.queries())if(entry.id()==client.query_id("lazy-plan"))return entry.execution_plan();
+            return std::string{};
+        }));
+        const auto description=descriptions.front().get();
+        check(description.find("CSPARK_PLAN 1")==0 && description.size()<=32768,
+            "first observation after release lost bounded lazy execution plan");
+        for(size_t i=1;i<descriptions.size();++i)
+            check(descriptions[i].get()==description,"concurrent observations changed cached execution plan");
         const auto before_gated=resolved.load();
         // The service now admits 64 independent planning callers. Fill that
         // capacity before asserting that an additional queued request expires.

@@ -214,6 +214,31 @@ void run(const fs::path &root) {
     require(bool(abandoned), error.message); abandoned.reset();
     require(describe_response(client.describe_native("reader",wire),"after-early-free",root).fields.size() == 2,
             "early-free Describe poisoned the next request");
+    {
+        const auto binding_wire=encode_source_binding(source_binding("orders",table));
+        const char *bindings[]={binding_wire.c_str()};
+        CsparkPgField fields[]={{1,0,0,0,1,"user_id"},{2,0,0,0,1,"amount"}};
+        CsparkPgNativeInput input{};input.source=1;input.fields=2;input.alias="s1";input.schema=fields;
+        CsparkPgNativeJoin leaf{};leaf.source=1;
+        CsparkPgExpr column{CSPARK_PG_COLUMN,0,1,2,0,nullptr,nullptr};
+        const CsparkPgExpr *arguments[]={&column};
+        CsparkPgExpr observer{CSPARK_PG_SCALAR,0,0,41,1,"__cspark_native_analysis_expression",arguments};
+        CsparkPgOutput target{"amount",&observer};CsparkPgField output{1,0,0,0,1,"amount"};
+        CsparkPgNativeBlock block{};block.inputs=1;block.input=&input;block.joins=block.join_root=1;block.join=&leaf;
+        block.outputs=1;block.schema=&output;block.target=&target;
+        CsparkPgQuery query{};query.sources=1;query.bindings=bindings;query.native_blocks=query.native_root=1;query.native_block=&block;
+        std::unique_ptr<void,decltype(&cspark_pg_plan_free)> owned(cspark_pg_adapt_native_analysis(&query,&error),cspark_pg_plan_free);
+        require(bool(owned),error.message);
+        Handle submitted(cspark_pg_describe_native_plan_start(endpoint.c_str(),"reader",owned.get(),&error),cspark_pg_rpc_free);
+        require(bool(submitted),error.message);owned.reset();
+        const char *result_wire=nullptr;require(completed(submitted.get(),&result_wire,error)==1,error.message);
+        const auto typed=describe_response(result_wire,"owned-handle-freed-before-completion",root);
+        require(typed.fields.size()==1 && typed.fields[0].name=="amount" && typed.fields[0].type.kernel_type=="BIGINT" &&
+            typed.expressions.size()==1 && typed.expressions[0].id==41,"owned Describe changed Binder output");
+        std::unique_ptr<void,decltype(&cspark_pg_plan_free)> source(cspark_pg_binding(binding_wire.c_str(),&error),cspark_pg_plan_free);
+        Handle confused(cspark_pg_describe_native_plan_start(endpoint.c_str(),"reader",source.get(),&error),cspark_pg_rpc_free);
+        require(!confused,"owned Describe accepted a source-binding handle");
+    }
     Handle malformed(cspark_pg_describe_native_start(endpoint.c_str(), "reader", "malformed", &error), cspark_pg_rpc_free);
     require(!malformed, "C ABI started malformed analysis RPC");
     std::unique_ptr<void, decltype(&cspark_pg_session_free)> execution(

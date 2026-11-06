@@ -4,7 +4,7 @@
 
 ## 编译期只读共享
 
-执行编译先借用 PP/RDD 构造计算定义及分区绑定，在编码前选择执行 Region，再生成最终 Stage/Task；编译期记录不是可调度 Stage。不整体复制计划/Stage/Task 后再清空成员。窄链Region按同一原始图内的计算节点、variant和完整端口/node/external/read-group映射识别，在第一次出现时构造编码；同形Task仅建立各自输入、分区和输出绑定。仍保留编码内容等价去重、原生编译请求/返回核验及最终展开图的完整校验，不以地址、Task ID、SQL或相同Stage ID跨修订复用。可变DuckDB逻辑树在输入/投影/列绑定改写前保留独立副本。对象交接与上游依据见[共享边界](../work-items/execution-object-sharing.md)。
+执行编译先借用 PP/RDD 构造计算定义及分区绑定，在编码前选择执行 Region，再生成最终 Stage/Task；编译期记录不是可调度 Stage。不整体复制计划/Stage/Task 后再清空成员。窄链Region按同一原始图内的计算节点、variant和完整端口/node/external/read-group映射识别，在第一次出现时构造编码；同形Task仅建立各自输入、分区和输出绑定。仍保留编码内容等价去重、原生编译请求/返回核验及最终展开图的完整校验，不以地址、Task ID、SQL或相同Stage ID跨修订复用。可变DuckDB逻辑树在输入/投影/列绑定改写前保留独立副本。本次编码独占的一次性 `TaskProgram` 在序列化时移动交接逻辑树，不再为保留一个不会复用的中间对象创建连接、注册来源并调用 `LogicalOperator::Copy`；冻结区域模板仍在改写前复制，编码连接的来源注册、原生序列化、请求/返回和最终计划校验保持。固定 DuckDB 2.0.0 的 `src/planner/logical_operator.cpp::Copy` 及 `test/api/test_plan_serialization.cpp` 显示深拷贝通过原生序列化/反序列化建立独立树；此处仅省去独占临时树的不必要保留，不改变其复制或编解码语义。对象交接与上游依据见[共享边界](../work-items/execution-object-sharing.md)。
 
 ### 固定来源的直接查询节点
 
@@ -1274,3 +1274,11 @@ Stage lowering 完整校验后，将 opaque `ExecutionPlanValidation` 随 `Lower
 - 最小下一步：先核对原生lowering能否生成上述形态，再对相同节点数的链与汇合DAG独立计数，观察总访问是否随路径数明显放大；若生产始终被Exchange/SharedBoundary截断，则收窄或排除该风险。未授权时只列取证，不直接添加缓存或修改分区判定。
 
 B3本次其他覆盖：已读 `physical_partition_reads` 的Cartesian商/余数配对、Union偏移映射和缺席分支空读取，图验证对完整分区域及必要属性的核对；`physical_stages.cpp` 按原input port展开来源/父输出。`physical_contract_test.cpp::union_contract` 包含非连续父分区ID、跨分支隔离和篡改marker拒绝断言，仅静态阅读，未运行；不据此声明所有融合/复用/空输入组合验证完毕。
+
+### 复用实例的固定内置身份
+
+Master 的 `NativePlanningRuntime` 与 Worker/执行器的 `DuckDBInstance` 在各自实例创建、尚未发布给请求前，从现有实例取得固定 DuckDB 2.0.0 的 BIGINT `generate_series`、BIGINT `+` 和 VARCHAR `error` 定义。进程只读缓存保留函数定义，不持有数据库或 Connection；首个受管所有者完成初始化，后续所有者不重复捕获。生成器、BIGINT 加法和标量子查询基数守卫继续完整比较原有名称/签名/回调及消息，不再为身份核验另建临时数据库。目录后续替换同名函数不能替换已保存的期望定义。
+
+服务实例和配置的隔离保持：一个 Master 仍向规划/分析会话注入同一 Runtime，各请求独立 Connection；Worker 共享模式仍使用其共享执行实例。独立服务的配置和引擎失效不互相传播，显式隔离执行模式不被强行改成共享。没有服务所有者的旧独立编译 API 在首次核验时，通过统一的短生命周期 standalone Runtime 捕获同一只读快照并立即释放，后续复用定义；这是保留独立 API 合同的后备，不能宣称这些入口也只使用调用者的实例。生产 Master/Worker 已在实例发布前捕获，不经过此后备。
+
+源码依据为固定 DuckDB 2.0.0 `range.cpp` 的内置函数注册、NULL/overflow 测试及既有标量函数身份核验合同。只调整固定定义的取得与所有权，不改变生成算法、聚合/窗口计算或恢复行为。捕获在实例启动时记录 `native.builtin_identity_capture`；须同时报告启动和查询边界，不能把初始化时机变化本身等同于节约相同工作。

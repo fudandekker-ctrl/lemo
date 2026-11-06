@@ -1,4 +1,6 @@
+#include "cspark/common/startup_trace.hpp"
 #include "cspark/frontend/pg_bridge.h"
+#include "pg_plan_handle.hpp"
 #include "cspark/plan/statement.hpp"
 #include "cspark/plan/native_analysis.hpp"
 #include "cspark/protocol/write_result.hpp"
@@ -27,6 +29,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <unistd.h>
+#include <sys/resource.h>
 
 namespace cspark {
 namespace {
@@ -201,13 +204,14 @@ struct Session {
         }
     }
     void execute(){
-        {refresh();}
+        {cspark::StartupTrace timing("frontend","frontend.execution_refresh");refresh();}
         if(stopping)throw GatewayError("57014","query cancelled");
         {
 
             // Preserve master-assigned identity and non-replayed submission.
-            const auto assigned=statement.insert_target?client.submit_write(operation,partitions,principal,statement):
-                client.submit_plan(partitions,principal,plan,true);
+            const auto assigned=[&] { cspark::StartupTrace timing("frontend","frontend.submit");
+                return statement.insert_target?client.submit_write(operation,partitions,principal,statement):
+                client.submit_plan(partitions,principal,plan,true); }();
             {std::lock_guard<std::mutex> lock(mutex);id=assigned;}
 
         }
@@ -294,12 +298,61 @@ void *cspark_pg_explain_start(const char *endpoint,const char *wire,const char *
         },true);
     });
 }
+uint64_t cspark_pg_startup_clock_ns(void) {
+    if(!cspark_query_trace_enabled())return 0;
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+CsparkPgStartupCost cspark_pg_startup_cost_begin(void) {
+    CsparkPgStartupCost result{};result.wall_ns=cspark_pg_startup_clock_ns();
+    if(result.wall_ns){rusage u{};if(getrusage(RUSAGE_SELF,&u)==0)result.cpu_ns=
+        uint64_t(u.ru_utime.tv_sec+u.ru_stime.tv_sec)*1000000000ULL+uint64_t(u.ru_utime.tv_usec+u.ru_stime.tv_usec)*1000ULL;}
+    return result;
+}
+void cspark_pg_startup_cost_end(const char *phase,CsparkPgStartupCost begin,uint64_t bytes,uint32_t slots,uint32_t used) {
+    if(!begin.wall_ns)return;const auto end=cspark_pg_startup_cost_begin();
+    cspark::capture_log([&] {cspark::LogRecord record("frontend","startup","DEBUG","startup_cost");
+        record.field("phase",phase).field("begin_steady_ns",begin.wall_ns).field("duration_ns",end.wall_ns-begin.wall_ns)
+            .field("cpu_ns",end.cpu_ns>=begin.cpu_ns?end.cpu_ns-begin.cpu_ns:0).field("requested_bytes",bytes)
+            .field("slots",uint64_t(slots)).field("used",uint64_t(used)).field("pid",uint64_t(getpid()));
+        cspark::emit_log(std::cerr,std::move(record));});
+}
+void cspark_pg_startup_phase(const char *phase,uint64_t begin,uint32_t sources,uint32_t blocks) {
+    if(!begin)return;
+    const auto end=cspark_pg_startup_clock_ns();
+    if(!end || end<begin)return;
+    cspark::capture_log([&] {
+        cspark::LogRecord record("frontend","startup","DEBUG","startup_timing");
+        record.field("phase",phase).field("begin_steady_ns",begin).field("duration_ns",end-begin)
+            .field("pid",uint64_t(getpid())).field("sources",uint64_t(sources)).field("blocks",uint64_t(blocks))
+            .field("completed",uint64_t(1));
+        cspark::emit_log(std::cerr,std::move(record));
+    });
+}
 void *cspark_pg_describe_native_start(const char *endpoint,const char *principal,const char *wire,CsparkPgError *error) {
     return cspark::guard(error,[&]()->void *{
         cspark::require(endpoint && principal && *principal && std::strlen(principal)<=256 && wire &&
             std::strlen(wire)<=512*1024,"invalid native description input");
+        const auto empty=cspark_pg_startup_cost_begin();
+        cspark_pg_startup_cost_end("frontend.cost_probe_empty",empty,0,0,0);
+        const auto cost=cspark_pg_startup_cost_begin();
         cspark::decode_native_analysis(wire);
+        cspark_pg_startup_cost_end("frontend.analysis_request_decode",cost,0,0,0);
         return new cspark::RpcHandle(endpoint,[principal=std::string(principal),wire=std::string(wire)](cspark::ClusterClient &client) {
+            return client.describe_native(principal,wire);
+        },false,true);
+    });
+}
+// Only an owned analysis handle produced by the validated adapter can use
+// this path. Raw string callers retain full decoding in the entry above.
+void *cspark_pg_describe_native_plan_start(const char *endpoint,const char *principal,const void *request,CsparkPgError *error) {
+    return cspark::guard(error,[&]()->void *{
+        cspark::require(endpoint && principal && *principal && std::strlen(principal)<=256 && request,"invalid owned native description input");
+        const auto &plan=*static_cast<const cspark::PlanHandle *>(request);
+        cspark::require(plan.plan.native_analysis_only && !plan.binding && !plan.wire.empty() && plan.wire.size()<=512*1024,"expected owned native analysis handle");
+        const auto empty=cspark_pg_startup_cost_begin();
+        cspark_pg_startup_cost_end("frontend.cost_probe_empty",empty,0,0,0);
+        return new cspark::RpcHandle(endpoint,[principal=std::string(principal),wire=plan.wire](cspark::ClusterClient &client) {
             return client.describe_native(principal,wire);
         },false,true);
     });

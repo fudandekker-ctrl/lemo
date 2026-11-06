@@ -56,6 +56,8 @@ PG 客户端的一次请求可包含绑定、规划、提交、等待及取回�
 
 `task_execution_timing` 的 `task_ns` 从 execute_task 进入到候选目录 rename 完成，`publication_ns` 只覆盖片段和连接退出后的布局校验、Manifest 写出与 rename；不包括 WorkerServer 后续 artifact 登记或 master 验收。关闭 trace 不读取这些诊断时钟；失败路径不补造成功计时。
 
+启动分项诊断也沿用 `CSPARK_QUERY_TRACE=1`：`startup_timing` 记录本进程单调时钟起点、持续时间、阶段名和成功/异常退出标记；C++记录另有wall-clock锚点和当前RPC父上下文。Master覆盖来源解析、原生绑定/优化、物理构造、分区与区域编译、快照、首次摘要及DAG初始化。PG C层只在成功返回后记录类型准备、作用域分析、分析请求及owned计划组装；该层早期记录没有统一query ID，按同一后端进程及串行查询窗口关联，不能凭窗口证明并发查询归属。nightly trace仅从frontend日志提取这些结构化记录到 `results/frontend-startup.json`，不保留frontend数据目录或其他PG日志。关闭开关不读取这些诊断时钟，不改变PG错误跳转、请求重试、校验和执行策略。嵌套阶段不能相加；父阶段残余包含未打点工作及子阶段日志开销，不自动归为某个组件。新增观测与收益对比分开制品，不能将观测运行当作无观测性能基线。
+
 这些是本地只读诊断日志，不是 Task 协议、状态权威或恢复材料。`bind_ns` 与 `append_ns` 嵌套在 `query_ns` 内；有 native sinks 时输出回调可能与其他 DuckDB 工作并行，累计耗时不能直接从墙钟中扣除。无 native sinks 的正常逐批消费路径可核对 query 扣除 bind/append 后的残余，但残余仍含 Submit/Fetch、扫描和本地算子等，不能称纯扫描或纯 CPU 时间。`setup_ns + query_ns + finish_ns` 与片段区间核对；跨 Task、跨 Stage 不相加为 SQL 墙钟。trace 包含计时与日志开销，必须保留原始逐 Attempt 记录并核对成功结果；算子级或 CPU 归因仍需适用的独立 profiler 证据。
 
 ### Shuffle Writer 的细分诊断
@@ -119,3 +121,9 @@ python3 scripts/run_tests.py --tests shuffle_materialization --jobs 1 --build-jo
 另以同一真实压缩来源只切换 `data_bytes_known`，做完整页脚统计与仅行数统计的规划对照，不执行这组反事实统计查询。估计口径归[统计参考](../reference/optimizer-statistics.md#广播判断的字节口径)。
 
 成功后在当前 checkout 的 `runs/join-choice-audit/` 保留小型 `report.json`、来源行数/大小/摘要、逐节点估计/选择、两组编码计划、oracle SQL、owned Query、原始请求墙钟样本和逐轮事件日志；生成数据及 Worker 临时目录按夹具退出清理。证据目录以进程及单调时钟区分，不覆盖已有记录；失败时保留现场，不将半份报告当作通过。runner 的通过只证明条件/结果断言成立，性能结论需读取原始样本并考虑回环、缓存和背景负载。
+
+## 独立区域片段编译测量
+
+`python3 scripts/run_tests.py --tests native_region_compile_audit --list` 预览，移除 `--list` 后运行。该夹具只mock固定来源Schema、文件清单及查询形状；不创建/打开Parquet文件，不启动PG/Worker或执行数据，实际绑定、区域请求、片段编码和合同校验仍调用生产实现。准备输入及首次捕获请求不计时；每种形状两轮预热、五轮计时，单独一轮分配观测。报告写入 `runs/region-compile-audit/<单调时钟-PID>/samples.json`，保留原始轮次、片段数、完整输出编码摘要、调用进程CPU和自然时间。该计时覆盖独立片段编译，不包含整个区域融合/最终Task图验证，不能称为Q4原160ms的完整重放。
+
+fixture中的全局 `new` 观察器只计可拦截的C++分配请求次数及请求字节，已用固定4096字节单次请求校准；不覆盖malloc、DuckDB私有分配器、mmap、净存活量或RSS。计时轮关闭计数、分配轮不混入CPU汇总；两侧使用同一观察器和配置。默认本机Debug夹具只证明这些合成形状上的局部成本；集群Release、真实Q4及SQL总时间须另外成对验证，不外推编译阶段占比或整SQL收益。
