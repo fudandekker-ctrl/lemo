@@ -29,7 +29,6 @@
 | 问题 | 唯一正文 |
 |---|---|
 | 慢目录描述阻塞无关元信息请求 | [元信息服务](../design/metadata.md#metadata-description-lock-blocking) |
-| 控制台结果与历史保留预算 | [控制台指南](../guides/deployment/console.md#console-result-retention-budget) |
 | Union 共享分区判断的重复遍历 | [物理分区展开](../design/physical-plan.md#union-shared-domain-traversal) |
 | 规划取消与来源获取退出 | [master](../design/master.md#planning-cancellation-cooperation) |
 | 来源读取事务自动结束 | [元信息生命周期](../design/metadata.md#自动释放的目标与尚未闭合处) |
