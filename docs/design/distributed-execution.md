@@ -491,15 +491,17 @@ X/Y 的键语义与布局相容时，分区 Join 可消费相应桶；若 Join �
 参考源码：[Spark Dependency](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/Dependency.scala)、[DAGScheduler](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala)、[ShufflePartitionSpec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/ShuffledRowRDD.scala)、[DuckDB LogicalPlanStatement](https://github.com/duckdb/duckdb/blob/v1.4.3/src/include/duckdb/parser/statement/logical_plan_statement.hpp)、[逻辑计划绑定](https://github.com/duckdb/duckdb/blob/v1.4.3/src/planner/binder/statement/bind_logical_plan.cpp)、[ClientContext](https://github.com/duckdb/duckdb/blob/v1.4.3/src/main/client_context.cpp)、[PendingQueryResult](https://github.com/duckdb/duckdb/blob/v1.4.3/src/main/pending_query_result.cpp)。
 
 <a id="shuffle-prefetch-thread-creation"></a>
-## Task 输入预取的单请求执行与剩余线程成本
+## Task 输入预取的调用线程参与与剩余线程成本
 
-`ShuffleReader::fetch_many` 对单个请求直接在调用线程运行原有 guarded fetch；正常生产调用者仍是 `ShufflePrefetch` 或广播缓存的后台 loader，因此构造、按块就绪、取消和析构排空仍为异步路径。文件和内存接收共用原有全局/owner 许可、主备地址、完整字节和摘要校验，保留输入 ID、完成回调异常及首个失败传播。空组不启动下载线程，仍检查取消；两个及以上请求保持最多四条下载线程并 join。`finished` 对单请求在调用线程执行，对多请求仍可能并发。
+`ShuffleReader::fetch_many` 对单个请求直接在调用线程运行原有 guarded fetch；正常生产调用者仍是 `ShufflePrefetch` 或广播缓存的后台 loader，因此构造、按块就绪、取消和析构排空仍为异步路径。文件和内存接收共用原有全局/owner 许可、主备地址、完整字节和摘要校验，保留输入 ID、完成回调异常及首个失败传播。空组不启动下载线程，仍检查取消；单请求沿用调用线程，两个及以上请求使用调用线程加最多三条下载子线程，总并发仍为 `min(4,R)`。正常完成、取消、下载/回调失败及部分线程创建失败均排空已启动的子线程后返回。`finished` 可能在调用线程或下载子线程执行，多请求回调仍可并发，调用方不得依赖子线程专属亲和性。
 
-固定源码依据：Spark **v4.0.1** 的 `ShuffleBlockFetcherIterator.scala::fetchUpToMaxBytes/sendRequest/cleanup` 及 `ShuffleBlockFetcherIteratorSuite.scala` 的全局在途字节、每地址块数限制和远端失败断言，说明并发额度、失败身份与清理必须保留；Spark 的 Netty 异步传输不直接对应本项目同步 C++ RPC，不移植其事件队列。另读固定 DuckDB **v2.0.0** 源归档（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `parallel/task_executor.cpp::DrainTasks/CancelAndDrain`：等待方可直接执行工作，出错或取消后仍排空；并查看 `test/sql/parallelism/async_task_schedule_pool.test` 的 I/O 池与单计算线程断言。这里只适配等待方执行单项工作的方式，不接入 DuckDB 调度器、改变其计算线程或建立新池；上游测试未运行。
+固定源码依据：Spark **v4.0.1** 的 `ShuffleBlockFetcherIterator.scala::fetchUpToMaxBytes/sendRequest/cleanup` 及 `ShuffleBlockFetcherIteratorSuite.scala` 的全局在途字节、每地址块数限制和远端失败断言，说明并发额度、失败身份与清理必须保留；Spark 的 Netty 异步传输不直接对应本项目同步 C++ RPC，不移植其事件队列。另读固定 DuckDB **v2.0.0** 源归档（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `parallel/task_executor.cpp::DrainTasks/CancelAndDrain`：等待方可直接执行工作，出错或取消后仍排空；并查看 `test/sql/parallelism/async_task_schedule_pool.test` 的 I/O 池与单计算线程断言。这里只适配等待方参与有界工作并在失败后排空的方式，不接入 DuckDB 调度器、改变其计算线程或建立新池；上游测试未运行。
 
-`worker_input_budget` 检查单请求文件/内存的完成线程、完整内容、取消不报告成功、完成回调抛错后归还许可，以及后台单输入在许可占用时构造返回、许可释放后完成；既有多输入按块就绪、析构取消与失败身份断言保持。`worker_shuffle_contract` 承接主备、摘要、部分传输取消和广播缓存消费者；`native_fragment_network` 观察真实 Worker 交接。
+`worker_input_budget` 在文件和内存路径上验证2/4/8个输入的内容及完整输入ID、调用线程参与、最大四个执行上下文、取消不报告成功、并发完成回调失败传播及读取额度归还；回调屏障只存在于测试，保证每个有界执行通道都被观察到，不以系统线程ID复用估算创建次数。既有单输入异步构造、多输入按块就绪、析构取消及失败身份断言保留。`worker_multi_fetch_cost` 用相同5字节块、每样本16组、一次预热和五个样本记录墙钟及进程CPU；计时包含真实回环RPC、请求/内存准备、校验和测试文件删除，CPU也包含同进程gRPC服务，不是纯线程创建耗时，不设性能门槛。`worker_shuffle_contract` 承接主备、摘要、部分传输取消及广播缓存消费者，`native_fragment_network` 观察真实Worker交接。
 
-剩余问题分类：静态风险（性能/资源）；线程创建结构成本已确认，实际性能影响尚未测量。单请求 Task 从 loader 加下载线程两次创建减为一次 loader 创建；多请求组仍新建 `1+min(4,R)` 条线程，许可内等待并不复用线程。槽位、内存准入、本地借读、去重和广播缓存限制适用范围，不能称线程无界或已泄漏。父问题保留短 Task 吞吐及多输入创建成本的测量；最小下一步仍为固定字节与正确结果，经正式 runner 对连续短 Task 及多输入分别观察准备、CPU、吞吐和线程创建。不据结构变化宣称端到端提速，不授权线程池或许可/取消合同变更。
+已减少的是正常多请求组中调用线程仅等待、额外建立一个下载子线程的结构成本：在R≥2时，下载子线程从 `min(4,R)` 减至 `min(4,R)-1`；加上原有后台loader，下载执行上下文总数从 `1+min(4,R)` 减至 `min(4,R)`。单输入既有路径不变，额度、主备及首个失败传播不变。部分线程创建失败沿原错误捕获/停止/join路径，没有实际强制操作系统线程创建失败的专项注入证据。
+
+父问题保留：多输入分组仍按需创建子线程，许可等待不复用线程；短Task总体吞吐、真实多Task压力、线程复用方案及整体资源峰值仍未验证。回环小块样本只用于观察局部成本及波动，不能据少一条子线程或一轮耗时变化宣称SQL提速、泄漏消除或全链路活性。槽位、内存准入、本地借读、去重及广播缓存各自约束适用范围，不称线程无界；没有授权引入新线程池或改变许可/取消合同。
 
 <a id="shuffle-bucket-chunk-wrapper-cost"></a>
 ## Shuffle 活跃桶切片的批次内包装复用

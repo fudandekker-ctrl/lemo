@@ -18,11 +18,18 @@
 namespace {
 void require(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 }
-int main() {
+void multi_fetch_contracts(const std::filesystem::path &,bool,bool);
+int main(int argc,char **argv) {
     using namespace cspark;
     const auto directory=std::filesystem::temp_directory_path()/("cspark-input-budget-"+std::to_string(getpid()));
     try {
         std::filesystem::create_directories(directory);
+        if(argc==2 && std::string(argv[1])=="--multi-fetch-cost-only") {
+            multi_fetch_contracts(directory/"multi-cost",false,true);
+            std::filesystem::remove_all(directory);return 0;
+        }
+        require(argc==1,"unexpected input budget argument");
+        multi_fetch_contracts(directory/"multi-contract",true,false);
         ShuffleReadBudget budget(100, 1);
         {
             using namespace worker_detail;

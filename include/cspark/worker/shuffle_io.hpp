@@ -155,6 +155,8 @@ public:
     // four readers. All readers join before returning/throwing; first failure retains input ID.
     // finished(index, succeeded) can run concurrently; caller
     // synchronizes its metrics and accounts bytes only for successful files.
+    // Blocking group fetch: caller participates in at most four guarded lanes.
+    // finished may overlap on caller/child threads; all children join before return.
     void fetch_many(const std::vector<ShuffleReadRequest> &requests, ShuffleReadBudget &budget,
         const std::function<void()> &check_cancelled,
         const std::function<void(uint32_t, bool)> &finished) const;

@@ -602,7 +602,11 @@ void ShuffleReader::fetch_many(const std::vector<ShuffleReadRequest> &requests, 
     } else {
         std::vector<std::thread> readers;
         try {
-            for (size_t i = 0; i < std::min<size_t>(4, requests.size()); ++i) readers.emplace_back(run);
+            // The caller is already waiting (normally the background loader).
+            // Let it be one of the same bounded fetch lanes instead of creating
+            // an extra child solely to keep this thread idle in join().
+            for (size_t i = 1; i < std::min<size_t>(4, requests.size()); ++i) readers.emplace_back(run);
+            if (!requests.empty()) run();
         } catch (...) {
             { std::lock_guard<std::mutex> lock(failure_mutex); if (!failure) failure = std::current_exception(); }
             stopped.store(true);
