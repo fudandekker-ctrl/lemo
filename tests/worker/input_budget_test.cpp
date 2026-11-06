@@ -20,6 +20,7 @@ namespace {
 void require(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 }
 void multi_fetch_contracts(const std::filesystem::path &,bool,bool);
+#include "input_admission_contracts.hpp"
 int main(int argc,char **argv) {
     using namespace cspark;
     const auto directory=std::filesystem::temp_directory_path()/("cspark-input-budget-"+std::to_string(getpid()));
@@ -31,6 +32,7 @@ int main(int argc,char **argv) {
         }
         require(argc==1,"unexpected input budget argument");
         multi_fetch_contracts(directory/"multi-contract",true,false);
+        admission_fairness_contracts(directory/"fair-admission");
         ShuffleReadBudget budget(100, 1);
         {
             using namespace worker_detail;
@@ -200,8 +202,8 @@ int main(int argc,char **argv) {
                     ShufflePrefetch routing(requests,reads,check);routing.wait(25);
                     while(reads.execution_stats().running){check();std::this_thread::yield();}
                     const auto stats=reads.execution_stats();
-                    require(stats.threads==2 && !stats.running && stats.queued==5,
-                        "quota wait occupied a reader or bypassed bounded pending work");
+                    require(stats.threads==2 && !stats.running && !stats.queued && stats.batches==1,
+                        "owner-blocked inputs consumed admission slots or lost their live batch");
                     for(uint32_t i=20;i<25;++i)require(!std::filesystem::exists(directory/("queued-"+std::to_string(i))),
                         "owner quota was bypassed by a shared reader");
                 } // Cancel while the owner permit remains held: queue must drain.
@@ -242,9 +244,9 @@ int main(int argc,char **argv) {
                     ShufflePrefetch pending({{30,{slow.endpoint(),"block",5},directory/"bounded-a",digest},
                         {31,{slow.endpoint(),"block",5},directory/"bounded-b",digest},
                         {32,{slow.endpoint(),"block",5},directory/"bounded-c",digest}},bounded,check);
-                    while(bounded.execution_stats().queued!=2){check();std::this_thread::yield();}
+                    while(bounded.execution_stats().batches!=1){check();std::this_thread::yield();}
                     const auto stats=bounded.execution_stats();
-                    require(stats.capacity==2 && stats.threads==2 && !stats.running,
+                    require(stats.capacity==2 && stats.threads==2 && !stats.queued && !stats.running,
                         "full shared queue consumed reader threads or exceeded its bound");
                     eligible=std::async(std::launch::async,[&] {
                         ShuffleReader{}.fetch_many({{34,{fast.endpoint(),"block",5},directory/"admission-peer",digest}},bounded,[&] {
@@ -254,15 +256,17 @@ int main(int argc,char **argv) {
                     while(admission.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready) {
                         check();std::this_thread::yield();
                     }
-                    // Observe admission head-of-line waiting without freezing it
-                    // as a required scheduling policy. Improvements may report 0.
-                    const bool blocked=eligible.wait_for(std::chrono::milliseconds(20))!=std::future_status::ready;
+                    // The eligible owner must finish while the blocked batch
+                    // and its external slow-owner permit are still alive.
+                    require(eligible.wait_for(std::chrono::seconds(1))==std::future_status::ready,
+                        "eligible owner waited behind another owner's admission backlog");
+                    eligible.get();
+                    const bool blocked=false;
                     const auto observed=bounded.execution_stats();
                     std::cout<<"SHUFFLE_ADMISSION blocked="<<blocked<<" queued="<<observed.queued
                         <<" running="<<observed.running<<" threads="<<observed.threads
                         <<" capacity="<<observed.capacity<<" held_slow_permit=1\n";
-                } // Cancel the blocked group before waiting for the eligible peer.
-                eligible.get();
+                } // The slow group is cancelled only after its peer completed.
                 {std::ifstream in(directory/"admission-peer");
                     require(std::string(std::istreambuf_iterator<char>(in),{})=="ready",
                         "eligible owner did not progress after blocked admission drained");}

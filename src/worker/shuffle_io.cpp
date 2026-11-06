@@ -16,6 +16,7 @@
 #include <set>
 #include <tuple>
 #include <type_traits>
+#include <limits>
 #include "cspark/common/cancellation.hpp"
 #include "cspark/storage/immutable_file.hpp"
 
@@ -484,34 +485,131 @@ void download_shuffle_memory(const ShuffleReadRequest &request,const Endpoint &o
 }
 }
 struct ShuffleReadBudget::Executor {
-    struct Batch {
+    static constexpr size_t none=std::numeric_limits<size_t>::max();
+    struct Source {std::string owner;size_t first=none,last=none;};
+    struct Link {size_t next=none,primary=none,backup=none;bool fallback=false;};
+    struct Batch : std::enable_shared_from_this<Batch> {
         const std::vector<ShuffleReadRequest> &requests;
         std::function<void()> cancelled;
         std::function<void(uint32_t,bool)> finished;
         const std::string trace=current_rpc_trace_parent();
         std::atomic<bool> stopped{false};
         std::exception_ptr failure;
-        size_t next=0,active=0,running=0; // guarded by the budget mutex
+        size_t remaining,active=0,running=0,source_cursor=0; // budget mutex
+        Batch *previous=nullptr,*next=nullptr; // Intrusive ring, borrowed until caller drains.
+        std::vector<Source> sources;
+        std::vector<Link> links;
         bool retain_read;
         std::shared_ptr<void> hold;
         Batch(const std::vector<ShuffleReadRequest> &reads,std::function<void()> check,
             std::function<void(uint32_t,bool)> done,bool retain)
-            :requests(reads),cancelled(std::move(check)),finished(std::move(done)),retain_read(retain) {}
+            :requests(reads),cancelled(std::move(check)),finished(std::move(done)),
+             remaining(reads.size()),links(reads.size()),retain_read(retain) {
+            // Index the caller's existing backlog, not another global job queue.
+            // Prepare all primary/fallback groups before lending state to readers.
+            std::map<std::string,size_t> owners;
+            const auto source=[&](const Endpoint &endpoint) {
+                auto key=endpoint.str();auto found=owners.find(key);
+                if(found!=owners.end())return found->second;
+                const auto index=sources.size();owners.emplace(key,index);
+                sources.push_back({std::move(key)});return index;
+            };
+            for(size_t i=0;i<reads.size();++i) {
+                links[i].primary=source(reads[i].source.owner);
+                if(!reads[i].source.fallback_key.empty())links[i].backup=source(reads[i].source.fallback);
+                enqueue(i,false);
+            }
+        }
+        void enqueue(size_t index,bool fallback) noexcept {
+            auto &link=links[index];link.fallback=fallback;link.next=none;
+            auto &source=sources[fallback?link.backup:link.primary];
+            if(source.last!=none)links[source.last].next=index;else source.first=index;
+            source.last=index;
+        }
+        void pop(Source &source) noexcept {
+            source.first=links[source.first].next;if(source.first==none)source.last=none;
+        }
     };
-    struct Job {std::shared_ptr<Batch> batch;size_t index;bool fallback=false;};
+    struct Job {std::shared_ptr<Batch> batch;size_t index;Source *source;bool fallback;bool owner_counted=true;};
     static_assert(std::is_nothrow_copy_constructible<Job>::value &&
         std::is_nothrow_move_constructible<Job>::value && std::is_nothrow_move_assignable<Job>::value,
         "preallocated queue operations must not allocate or throw");
     ShuffleReadBudget &budget;
     std::vector<Job> pending;
-    size_t admitted=0,running=0;
+    size_t admitted=0,running=0,batches=0;
+    Batch *cursor=nullptr; // Last admitted batch; the next scan starts at cursor->next.
+    std::map<std::string,size_t> owner_admitted;
+    size_t batch_share() const {return std::min<size_t>(4,std::max<size_t>(1,budget.pending_reads_/2));}
+    size_t owner_share() const {return std::min<size_t>(budget.owner_limit_,std::max<size_t>(1,budget.pending_reads_/2));}
+    void add(Batch &batch) noexcept {
+        if(!cursor) {batch.next=batch.previous=&batch;cursor=&batch;}
+        else {
+            batch.previous=cursor->previous;batch.next=cursor;
+            cursor->previous->next=&batch;cursor->previous=&batch;
+        }
+        ++batches;
+    }
+    void remove(Batch &batch) noexcept {
+        if(batch.next==&batch)cursor=nullptr;
+        else {
+            batch.previous->next=batch.next;batch.next->previous=batch.previous;
+            if(cursor==&batch)cursor=batch.previous;
+        }
+        --batches;
+    }
+    void release_owner(Job &job) noexcept {
+        if(!job.owner_counted)return;
+        auto owner=owner_admitted.find(job.source->owner);
+        if(!--owner->second)owner_admitted.erase(owner);
+        job.owner_counted=false;
+    }
+    void release(Job &job) noexcept {
+        --job.batch->active;--admitted;release_owner(job);
+    }
+    void discard_stopped() noexcept {
+        for(auto it=pending.begin();it!=pending.end();) {
+            if(it->batch->stopped){release(*it);it=pending.erase(it);}
+            else ++it;
+        }
+    }
+    // One admission per batch turn; eligibility and all accounting share the
+    // original budget mutex. No thread waits while owning a partial read permit.
+    void admit_waiters() {
+        while(cursor && admitted<budget.pending_reads_) {
+            auto *first=cursor->next,*batch=first;bool progress=false;
+            do {
+                if(!batch->stopped && batch->active<batch_share())try {
+                    for(size_t n=0;n<batch->sources.size();++n) {
+                        const auto index=(batch->source_cursor+n)%batch->sources.size();
+                        auto &source=batch->sources[index];if(source.first==none)continue;
+                        const auto used=owner_admitted.find(source.owner);
+                        if(used!=owner_admitted.end() && used->second>=owner_share())continue;
+                        const auto reading=budget.owner_reads_.find(source.owner);
+                        if(reading!=budget.owner_reads_.end() && reading->second>=budget.owner_limit_)continue;
+                        const auto request=source.first;
+                        auto keep=batch->shared_from_this();
+                        auto &count=owner_admitted[source.owner]; // Last potentially allocating step.
+                        pending.push_back({std::move(keep),request,&source,batch->links[request].fallback});
+                        ++count;++admitted;++batch->active;batch->pop(source);
+                        batch->source_cursor=(index+1)%batch->sources.size();cursor=batch;progress=true;break;
+                    }
+                } catch(...) {
+                    if(!batch->failure)batch->failure=std::current_exception();
+                    batch->stopped=true;budget.changed_.notify_all();
+                }
+                if(progress)break;
+                batch=batch->next;
+            } while(batch!=first);
+            if(!progress)break;
+        }
+    }
     std::atomic<bool> stopping{false};
     std::vector<std::thread> threads;
     explicit Executor(ShuffleReadBudget &owner):budget(owner) {
         try {
-            // Allocate the entire admitted-work queue before starting readers.
-            // Job moves/copies are noexcept; admission and fallback requeue do
-            // not allocate after callers have lent their request vectors.
+            // Job storage is bounded and allocated before readers start.
+            // Per-owner admission accounting allocation failures are caught
+            // before linking a job; fallback backlog links do not allocate.
             pending.reserve(budget.pending_reads_);
             threads.reserve(budget.read_limit_);
             for(uint32_t i=0;i<budget.read_limit_;++i)threads.emplace_back([this]{run();});
@@ -520,12 +618,15 @@ struct ShuffleReadBudget::Executor {
     void stop() {
         {
             std::lock_guard<std::mutex> lock(budget.mutex_);stopping=true;
-            for(auto &job:pending) {
-                job.batch->stopped=true;
-                if(!job.batch->failure)job.batch->failure=std::make_exception_ptr(Cancelled());
-                --job.batch->active;--admitted;
+            if(cursor) {
+                auto *batch=cursor;
+                do {
+                    batch->stopped=true;
+                    if(!batch->failure)batch->failure=std::make_exception_ptr(Cancelled());
+                    batch=batch->next;
+                } while(batch!=cursor);
             }
-            pending.clear();
+            discard_stopped();
         }
         budget.changed_.notify_all();
         for(auto &thread:threads)if(thread.joinable())thread.join();
@@ -538,16 +639,13 @@ struct ShuffleReadBudget::Executor {
                 std::unique_lock<std::mutex> lock(budget.mutex_);
                 for(;;) {
                     if(stopping)return;
+                    discard_stopped();admit_waiters();
                     auto selected=pending.end();
                     for(auto it=pending.begin();it!=pending.end();) {
-                        if(it->batch->stopped) {
-                            --it->batch->active;--admitted;it=pending.erase(it);budget.changed_.notify_all();continue;
-                        }
+                        if(it->batch->stopped) {++it;continue;}
                         if(it->batch->running<4) {
                             try {
-                                const auto &request=it->batch->requests[it->index];
-                                const auto &owner=it->fallback?request.source.fallback:request.source.owner;
-                                permit=budget.try_reserve_read_locked(owner.str());
+                                permit=budget.try_reserve_read_locked(it->source->owner);
                             } catch(...) {admission_failure=std::current_exception();}
                         }
                         if(permit || admission_failure){selected=it;break;}
@@ -566,6 +664,13 @@ struct ShuffleReadBudget::Executor {
             }
             auto batch=job.batch;const auto &request=batch->requests[job.index];
             const auto check=[&] {batch->cancelled();if(stopping || batch->stopped)throw Cancelled();};
+            const auto finish=[&](bool success) {
+                // The read permit is already returned. Do not make a completed
+                // owner hold up another batch requested by a completion callback.
+                {std::lock_guard<std::mutex> lock(budget.mutex_);release_owner(job);}
+                budget.changed_.notify_all();
+                batch->finished(request.input,success);
+            };
             std::exception_ptr failure;bool fallback=false,started=bool(admission_failure);
             try {
                 // Trace setup, permit allocation and download failures all
@@ -587,16 +692,16 @@ struct ShuffleReadBudget::Executor {
                 if(!fallback && !batch->retain_read)permit.reset();
                 if(!fallback && batch->finished) {
                     started=false; // A successful callback failure is not a second failed-input callback.
-                    batch->finished(request.input,true);
+                    finish(true);
                 }
             } catch(...) {
                 failure=std::current_exception();permit.reset();
                 if(started && batch->finished) {
-                    try {batch->finished(request.input,false);}catch(...) {failure=std::current_exception();}
+                    try {finish(false);}catch(...) {failure=std::current_exception();}
                 }
             }
-            // Return the primary permit before the fallback is queued. Queue
-            // storage is preallocated and admitted includes this running job.
+            // Fallback returns both primary read/admission shares, then joins
+            // its owner's caller-local backlog for another ordinary fair turn.
             if(fallback)permit.reset();
             {
                 std::lock_guard<std::mutex> lock(budget.mutex_);
@@ -605,11 +710,11 @@ struct ShuffleReadBudget::Executor {
                     if(!batch->failure)batch->failure=failure;
                     batch->stopped=true;
                 }
-                if(fallback && !batch->stopped && !stopping) {
-                    job.fallback=true;pending.push_back(std::move(job));
-                } else {
+                release(job);
+                if(fallback && !batch->stopped && !stopping)batch->enqueue(job.index,true);
+                else {
                     if(permit)batch->hold=std::move(permit);
-                    --batch->active;--admitted;
+                    --batch->remaining;
                 }
             }
             budget.changed_.notify_all();
@@ -625,8 +730,19 @@ ShuffleReadBudget::Executor &ShuffleReadBudget::executor() {
 ShuffleReadExecutionStats ShuffleReadBudget::execution_stats() {
     std::lock_guard<std::mutex> init(executor_init_);
     std::lock_guard<std::mutex> lock(mutex_);
-    return {executor_?executor_->threads.size():0,executor_?executor_->pending.size():0,
+    ShuffleReadExecutionStats stats{executor_?executor_->threads.size():0,executor_?executor_->pending.size():0,
         executor_?executor_->running:0,pending_reads_};
+    if(executor_) {
+        auto &pool=*executor_;stats.batches=pool.batches;
+        stats.batch_share=pool.batch_share();stats.owner_share=pool.owner_share();
+        if(pool.cursor) {
+            auto *batch=pool.cursor;
+            do {stats.max_batch_admitted=std::max(stats.max_batch_admitted,batch->active);batch=batch->next;}
+            while(batch!=pool.cursor);
+        }
+        for(const auto &owner:pool.owner_admitted)stats.max_owner_admitted=std::max(stats.max_owner_admitted,owner.second);
+    }
+    return stats;
 }
 std::shared_ptr<void> ShuffleReadBudget::execute_reads(const std::vector<ShuffleReadRequest> &requests,
     const std::function<void()> &check,const std::function<void(uint32_t,bool)> &finished,bool retain) {
@@ -634,38 +750,21 @@ std::shared_ptr<void> ShuffleReadBudget::execute_reads(const std::vector<Shuffle
     auto &pool=executor();
     auto batch=std::make_shared<Executor::Batch>(requests,check,finished,retain);
     std::unique_lock<std::mutex> lock(mutex_);
+    pool.add(*batch);changed_.notify_all();
     for(;;) {
-        // Caller cancellation may acquire Worker/cache locks; never invoke it
-        // under the budget mutex. Only callers wait for queue admission.
+        // Cancellation may acquire Worker/cache locks; run it outside this lock.
         lock.unlock();std::exception_ptr cancelled;
         try {check();}catch(...) {cancelled=std::current_exception();}
         lock.lock();
-        bool changed=false;
         if(cancelled || pool.stopping) {
             if(!batch->failure)batch->failure=cancelled?cancelled:std::make_exception_ptr(Cancelled());
-            changed=!batch->stopped;batch->stopped=true;
+            batch->stopped=true;
         }
-        if(batch->stopped) {
-            for(auto it=pool.pending.begin();it!=pool.pending.end();) {
-                if(it->batch==batch){it=pool.pending.erase(it);--batch->active;--pool.admitted;changed=true;}else ++it;
-            }
-        } else {
-            try {
-                while(batch->next<requests.size() && pool.admitted<pending_reads_) {
-                    pool.pending.push_back({batch,batch->next});++batch->next;++batch->active;++pool.admitted;changed=true;
-                }
-            } catch(...) {
-                // Even if queue storage policy changes, no admission exception
-                // may let callbacks/request references outlive this invocation.
-                if(!batch->failure)batch->failure=std::current_exception();
-                batch->stopped=true;changed_.notify_all();
-                continue; // Remove queued jobs and drain running work above.
-            }
-        }
-        if(changed)changed_.notify_all();
-        if(!batch->active && (batch->stopped || batch->next==requests.size()))break;
+        if(batch->stopped){pool.discard_stopped();changed_.notify_all();}
+        if(!batch->active && (batch->stopped || !batch->remaining))break;
         changed_.wait_for(lock,std::chrono::milliseconds(10));
     }
+    pool.remove(*batch);changed_.notify_all();
     auto failure=batch->failure;auto hold=std::move(batch->hold);lock.unlock();
     if(failure)std::rethrow_exception(failure);
     check();return hold;
