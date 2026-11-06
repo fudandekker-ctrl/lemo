@@ -79,8 +79,6 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 此前 `partitioned_output_types`、`worker_output_contract`、`native_physical_aggregate_states` 首轮失败、复核通过，原因未定位。当前修改只影响容量测试夹具，复用其他入口已取得的相应制品证据；没有再次完整回归，也不能拼接不同版本结果宣称最终全仓通过。未放宽超时、规模、故障强度或语义断言，未新增跳过。
 
-排查 COUNT 证明时，`native_physical_boundaries` 在尚未修改生产证明的首轮运行中，于 `Distinct routing tuple width` 校验失败；该次包含临时 COUNT 复现调用，不能据此直接判定纯基线或最终制品的同入口状态。本次 COUNT 专项最终选择不覆盖整个 boundaries，该入口不能宣称已恢复。作为 L2 验证缺口保留，接收人待分配；最小下一步是对纯基线与当前原始 boundaries 入口做同条件对照，区分夹具和产品归属后再决定修复范围，不放宽路由宽度校验或跳过测试。
-
 ## 1. 选择规则
 
 ### 基本原则
@@ -317,7 +315,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | `native_physical_aggregate_states` | IT：GroupingSets 完整分组状态、统计驱动状态传输、显式分阶段与宽整数状态 | `--pipeline-group aggregate-states`，保留跨文件、10 万行 fact/重复维表、NULL/空/宽整数与非 Single 证明 |
 | `native_physical_aggregate_finalize` | IT：分组/复合分组/全局/混合 DISTINCT 收尾 | `--pipeline-group aggregate-finalize`，NULL/空/宽整数、分组零需求及原物理收尾证明 |
 | `native_physical_aggregate_demand` | IT：Limit/Offset 对最终 CAST 的需求、Join/共享 CTE 的完整或有限消费者 | `--pipeline-group aggregate-demand`，原闭合/共享物理证明、排序与未需求错误断言 |
-| `native_physical_boundaries` | IT：owned Query→固定内核→PP/片段的独立类型/非空/行域、端口/作用域/需求、统计/广播选择和篡改拒绝 | `--pipeline-group boundaries`，不启动 Worker；重建原 input-read Join 前提，原能力拒绝仍保留 |
+| `native_physical_boundaries` | IT：owned Query→固定内核→PP/片段的独立类型/非空/行域、端口/作用域/需求、统计/广播选择和篡改拒绝 | `--pipeline-group boundaries`，不启动 Worker；重建原 input-read Join 前提，原能力拒绝仍保留。DISTINCT 分别验证复合 Hash 键/类型/比较描述宽度不一致的类型层拒绝，以及三者宽度一致但去重键集合改变的冻结编码层拒绝；不得以提前触发宽度检查代替冻结计算检查。Set 验证两侧完整元组的请求键数与缺键拒绝，按当前复合路由合同判错 |
 | `native_state_codec` | IT：聚合状态与内部 HUGEINT/UHUGEINT/受控 STRUCT 的 pack/unpack、跨实例值及拒绝边界 | `--pipeline-group codec`，真实 DuckDB 实例；不声称网络或分布式聚合执行 |
 | `native_physical_mapping` | IT：异构 Union、结果/输入列置换/子集、Top-N 映射、必需列遗漏拒绝、Hash/Gather/Broadcast probe 读取 | `--pipeline-group mapping`，独立双 Worker；原物理修改、oracle 行袋/顺序与拒绝断言保留 |
 | `native_physical_errors` | IT：聚合最终 CAST/正需求错误、Join 谓词 CAST 错误、Worker 拒绝伪造非等值载荷 | `--pipeline-group errors`，独立双 Worker；同时核对原 oracle 错误及产品反馈，不以规划拒绝替代执行错误 |

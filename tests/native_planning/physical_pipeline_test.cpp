@@ -2359,8 +2359,20 @@ void verify_frozen_computation_contracts(const TableCatalog &tables) {
 
     auto distinct = test::scan_query_fixture("l",tables.at("l"));
     distinct.native_blocks[0].distinct = true;
+    const auto complete_distinct_tuple=[](const auto &spec) {
+        check(spec.hash && spec.keys.size()>1 && spec.hash->key_types.size()==spec.keys.size() &&
+              spec.hash->comparisons.size()==spec.keys.size(),"Distinct mutation fixture lost its complete Hash tuple");
+    };
     reject_changed_computation<p::DistinctNode>(distinct,tables,p::PhysicalNodeKind::Distinct,
-        [](auto &spec) { spec.keys.pop_back(); },"Distinct key set");
+        [&](auto &spec) { complete_distinct_tuple(spec);spec.keys.pop_back(); },
+        "Distinct routing width",true,{},"Distinct routing tuple width");
+    reject_changed_computation<p::DistinctNode>(distinct,tables,p::PhysicalNodeKind::Distinct,
+        [&](auto &spec) {
+            complete_distinct_tuple(spec);
+            // Keep the selected node structurally valid so this mutation
+            // reaches the frozen-computation fence rather than the width guard.
+            spec.keys.pop_back();spec.hash->key_types.pop_back();spec.hash->comparisons.pop_back();
+        },"Distinct key set");
     auto ordered_distinct = test::scan_query_fixture("l",tables.at("l"));
     ordered_distinct.native_blocks[0].distinct_on = {test::query_column(ordered_distinct,1,"k")};
     ordered_distinct.native_blocks[0].order = {{test::query_column(ordered_distinct,1,"k"),false,false},
@@ -2392,7 +2404,7 @@ void verify_frozen_computation_contracts(const TableCatalog &tables) {
     reject_changed_computation<p::SetOperationNode>(set,tables,p::PhysicalNodeKind::SetOperation,
         [](auto &spec) { ++spec.buckets; },"SetOperation buckets");
     reject_changed_computation<p::SetOperationNode>(set,tables,p::PhysicalNodeKind::SetOperation,
-        [](auto &spec) { spec.keys.pop_back(); },"SetOperation missing side",true,{},"partitioned Set requires both routing keys");
+        [](auto &spec) { spec.keys.pop_back(); },"SetOperation routing width",true,{},"Set routing tuple width");
     reject_changed_computation<p::SetOperationNode>(set,tables,p::PhysicalNodeKind::SetOperation,
         [](auto &spec) { spec.hash.reset(); },"SetOperation hash",true,{},"Single Set has distributed keys");
     {
@@ -2403,7 +2415,10 @@ void verify_frozen_computation_contracts(const TableCatalog &tables) {
         bool checked=false;
         const auto lowered=p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
             if(request.kind==p::PhysicalNodeKind::SetOperation) {
-                check(request.partition_keys.size()==2,"Set lost a physical routing key");
+                // The declared Set fixture compares both columns on both
+                // input sides; its routing contract is two complete tuples.
+                check(request.partition_keys.size()==2*set.native_blocks.front().output_schema.size(),
+                    "Set lost a complete physical routing tuple");
                 auto missing=request;missing.partition_keys.pop_back();
                 bool rejected=false;try { encode_native_region(*native.session,missing); }
                 catch(const p::InvalidPhysicalPlan &) { rejected=true; }
