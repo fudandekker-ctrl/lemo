@@ -33,7 +33,6 @@
 | 来源读取事务自动结束 | [元信息生命周期](../design/metadata.md#自动释放的目标与尚未闭合处) |
 | 远端结果发布前串行租约 RPC | [master 结果交付](../design/master.md#remote-result-prepublication-rpcs) |
 | Task 输入预取线程创建成本 | [Shuffle 输入准备](../design/distributed-execution.md#shuffle-prefetch-thread-creation) |
-| 封存前数据接管与失败收尾 | [内部事务](../design/internal-transactions.md#write-preseal-ownership) |
 | Writer 与外围资源额度 | [Worker](../design/worker.md#writer-output-budget) |
 | 槽位均衡与计算成本差异 | [master 调度](../design/master.md#placement-bias) |
 | 调度等待诊断与本地额度 | [master 调度](../design/master.md#scheduling-wait-diagnostics) |
