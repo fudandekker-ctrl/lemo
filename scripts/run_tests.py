@@ -227,6 +227,7 @@ def parser():
     result.add_argument('--trace-shuffle-disk-bytes', type=int, help='Trace-only output block spill budget')
     result.add_argument('--tpcds-cspark-once', action='store_true', help='SF10 Q01-Q99 once on cspark with oracle; no Spark, no nightly archive')
     result.add_argument('--nightly', action='store_true', help='Fixed SF10 Q01-Q99 preview via tpcds_remote; never archives')
+    result.add_argument('--nightly-exclusive', action='store_true', help='Request exclusive remote resources for performance measurement; default shared')
     result.add_argument('--nightly-prepared', type=Path, help='Use an explicitly prepared nightly directory without compilation')
     result.add_argument('--retain-nightly', type=Path, help='Explicitly archive a reviewed nightly preview directory; does not execute tests')
     result.add_argument('--suite', choices=['ut', 'it', 'e2e', 'tooling', 'all'], default='all')
@@ -610,7 +611,7 @@ class Runner:
             workflow(self.root, check_only=self.args.check_only, prepare_only=self.args.prepare_only,
                      build_jobs=self.args.build_jobs, prepared=self.args.nightly_prepared,
                      cspark_once=self.args.tpcds_cspark_once, spark_baseline=self.args.spark_baseline, trace_queries=self.args.tpcds_trace,
-                     shuffle_memory_bytes=self.args.trace_shuffle_memory_bytes, shuffle_disk_bytes=self.args.trace_shuffle_disk_bytes, runtime_filter=self.args.trace_runtime_filter)
+                     shuffle_memory_bytes=self.args.trace_shuffle_memory_bytes, shuffle_disk_bytes=self.args.trace_shuffle_disk_bytes, runtime_filter=self.args.trace_runtime_filter, exclusive=self.args.nightly_exclusive)
             return 0
         if 'console_ui' in selection['auxiliary']:
             self.report['console_ui_node']=console_ui_tool()
@@ -720,6 +721,9 @@ def main(argv=None):
         except (OSError, ValueError, KeyError) as error:
             print('Report rendering error: ' + str(error), file=sys.stderr)
             return 2
+    if args.nightly_exclusive and (not (args.nightly or args.tpcds_cspark_once or args.tpcds_trace) or os.environ.get('CSPARK_TPCDS_REMOTE_CONFIG')):
+        print('--nightly-exclusive requires the built-in nightly/single-round/trace workflow', file=sys.stderr)
+        return 2
     if args.retain_nightly:
         if args.nightly or args.tpcds_cspark_once or args.tpcds_trace or args.tests or args.list or args.check_only or args.prepare_only:
             print('retain-nightly cannot be combined with execution/selection modes', file=sys.stderr)

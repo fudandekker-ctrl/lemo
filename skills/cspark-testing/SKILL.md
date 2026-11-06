@@ -15,6 +15,8 @@ description: Use when selecting or executing cspark verification, reviewing test
 
 nightly 的准备、制品复用与执行阶段按当前 owner 处理；普通测试也沿用同范围的准备与构建授权，不为每次构建重新询问。用户明确限制只预检、只测试或不构建时遵从限制，新增范围才讨论。
 
+普通功能、正确性或修复验证默认共享远端资源，不添加独占参数。只有用户或已确认实验计划明确要求性能测试时，才按 [nightly 专项](references/nightly.md#选择共享或性能独占)添加 `--nightly-exclusive`；请求“跑 nightly”、采集 trace 或查看耗时本身不等于性能测试授权。
+
 ## 从行为选择证据
 
 先检查 Git 状态、最终制品及相关源码/断言，保护已有工作。给出简短选择依据：

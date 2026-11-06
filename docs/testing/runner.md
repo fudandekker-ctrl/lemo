@@ -267,7 +267,7 @@ gRPC 保留上游 CMake 导入目标的相对前缀，pkg-config 元数据改为
 
 Nightly 是手动触发的固定 TPC-DS SF10 完整观测，不是定时任务，也不代替默认功能回归。内置 `scripts/nightly_remote.py` 驱动负责独立目录、当前 checkout 源码快照、独立的制品准备、部署、两引擎采样、oracle、报告及清理；不复用其他活动 checkout 的构建。默认站点由 `scripts/nightly/site.json` 维护，使用 .194 单机双 Worker / 双 Executor，不自动占用 .192、.193。
 
-nightly 专用增量工作区保留固定依赖和 Ninja 状态，以构建镜像摘要分目录，由主机互斥锁保护，不复用其他活动 checkout。
+nightly 默认共享验证；每次动态申请 CPU、内存和端口，不限制固定槽位数。增加 `--nightly-exclusive` 显式申请性能独占，适用于 nightly、cspark 单轮与 trace；准备阶段需要独占时同样显式传入。增量构建目录按构建镜像和本地 checkout 身份隔离，同一身份的并发准备互斥，固定依赖只读共享。
 
 ```sh
 python3 scripts/run_tests.py --nightly --list
@@ -284,7 +284,7 @@ python3 scripts/run_tests.py --nightly
 
 ### cspark 单轮专项
 
-用户明确要求省略 Spark、仅执行一轮时，使用独立入口 `python3 scripts/run_tests.py --tpcds-cspark-once --list`、`--tpcds-cspark-once --check-only`，然后 `--tpcds-cspark-once --spark-baseline /absolute/previous-nightly-directory`。运行与预检都须指定已有完整 nightly 的 Spark 原始结果目录。它消费已登记且构建输入匹配的 nightly 制品，不隐式构建；保留同一 SF10 数据、99 SQL、资源限制、主机锁、独立目录、所有权校验与清理。只启动 cspark 控制面和双 Worker，各 SQL 执行一次（无独立预热），随后同文件 DuckDB oracle；不启动 Spark。预检仍核对完整站点固定依赖。
+用户明确要求省略 Spark、仅执行一轮时，使用独立入口 `python3 scripts/run_tests.py --tpcds-cspark-once --list`、`--tpcds-cspark-once --check-only`，然后 `--tpcds-cspark-once --spark-baseline /absolute/previous-nightly-directory`。运行与预检都须指定已有完整 nightly 的 Spark 原始结果目录。它消费已登记且构建输入匹配的 nightly 制品，不隐式构建；保留同一 SF10 数据、99 SQL、资源限制、动态资源预留、独立目录、所有权校验与清理。只启动 cspark 控制面和双 Worker，各 SQL 执行一次（无独立预热），随后同文件 DuckDB oracle；不启动 Spark。预检仍核对完整站点固定依赖。
 
 原始本轮结果保存在 `cspark-single-round.json`；`nightly.html` 与 `cspark-single-round.html` 共用正常 nightly 的 `render` 模板，保留 65/91/99 汇总、折叠功能明细和逐条 Spark 性能表。Spark 使用指定基线的 R1–R3 原始记录，校验数据、资源、SQL 清单、环境后复制所需证据并记录逐文件摘要；重新对比本轮 cspark、复用 Spark 与同文件 oracle，不从旧报告布尔值推断新结论。`cspark-single-round-report.json` 保存带来源的汇总，注明本次 cspark 单轮无独立预热、Spark 原轮次/时间/版本及冷热差异，性能比值仅作复用基线参考；不补造轮次，不归入完整 nightly 归档/趋势。未比较、oracle 失败与产品执行失败分别保留。此入口不能与 nightly、制品准备/构建或外部驱动混用；正常完整 nightly 的双引擎四轮合同保持不变。 已有单轮结果只重新生成报告时，使用 `python3 scripts/run_tests.py --render-cspark-once runs/nightly/<单轮目录> --spark-baseline /absolute/previous-nightly-directory`，不运行 SQL。
 
@@ -330,7 +330,15 @@ trace介质实验可额外指定 `--trace-shuffle-memory-bytes N --trace-shuffle
 
 `shuffle_format_experiment`是本地隔离的格式对照：同一128MiB输出内存store、磁盘预算0、同一RPC及接收文件、固定DuckDB2.0.0，比较Parquet与原生DataChunk序列化后直接扫描。两类120,000行数据，各一对预热及四对交替样本；记录生产编码、传输、SQL消费和总时间，另用完整EXCEPT ALL双向验证行袋。它不注册生产格式协议、不执行TPC-DS，也不证明任意类型/聚合状态或生产容量。通过统一入口 `python3 scripts/run_tests.py --tests shuffle_format_experiment --list` 选择和执行；原始`FORMAT_SAMPLE`保留在CTest日志内。
 
-trace模式在既有主机锁上最多等待600秒，等待中持续显示状态，取得锁前不部署或启动SQL；trace执行的端口/环境预检在取锁后完成，防止把合法锁持有者的端口判作环境故障。只读--check-only不取锁，仍报告检查当时的环境。标准nightly仍对锁占用立即失败。预检与取锁之间若被其他任务抢占，等待同一把锁，不接管或清理其他任务的容器。取消/异常仍沿原锁进程关闭和清理路径退出。
+nightly / 单轮 / trace / 准备均由 `nightly_resources.py` 动态申请远端资源，默认共享；`--nightly-exclusive` 等待已有登记任务及其他 `cspark-` 容器退出，持有期间不接纳新的共享任务。旧 runner 的整机独占锁仍兼容：新共享任务持同名共享锁，性能任务持排他锁；只有登记和容器创建短暂持有资源登记锁。默认等待 600 秒，受站点 `resource_wait_seconds` 控制；等待期间显示进度，不降低数据规模、轮次或超时换取通过，也不提供 FIFO 公平性保证。
+
+申请量从现有配置计算：准备按构建内存和控制 CPU；完整运行覆盖 cspark 与 Spark 同时驻留的容器上限及随后 oracle 的最大值；单轮/trace 覆盖 cspark 与 oracle 的最大值。CPU 数保持原配置，具体编号动态分配（包含超线程，不保证不同物理核或 NUMA 隔离）。站点 `host_memory_reserve` 默认 16 GiB、`minimum_run_disk` 默认每次 32 GiB；同时检查总量预留、当时可用内存和磁盘。预留不等于给磁盘设置硬配额；其他未登记任务仍可能消耗共享资源。非独占运行不以整机负载拒绝其他合法测试。
+
+`--check-only` 只检查依赖、数据和主机事实，不占资源、不保证后续立即获得容量；实际分配后再检查所分端口。`resource-allocation.json` 与报告资源元数据记录模式、CPU、端口、预算及领取时的并发任务。共享环境耗时仅供参考；动态配置使用新报告序列，不直接并入旧固定 CPU 性能基线。性能独占约束参与协议的测试，并检查已有其他 cspark 容器，不能阻止不遵循协议的新任务或宿主服务。
+
+租约通过远端会话保持，容器创建在登记锁内校验租约活性；取消或异常先清理自有容器再关闭会话。连接断开但仍有任何带本次标签的容器时保留资源预留；之后的申请仅在原持有进程已退出且所属容器全部消失时回收。不按 PID 单独判断（核对启动时间与 boot ID），不因超时删除别人的容器；Docker/登记状态无法确认时拒绝分配。遗留容器需按原 run 的所有权清理流程处理。
+
+资源锁语义依据：util-linux v2.23.2 `sys-utils/flock.c` 的 `LOCK_SH` / `LOCK_EX` / `LOCK_NB` 与 Python `fcntl.flock` 接口；本项目增加容量登记、创建围栏与容器归属检查，不引入服务依赖。离线夹具验证本项目分配/取消边界，不代表已运行上游锁测试或完成远端双 nightly 验收。
 
 ### 跨 Stage 多跳过滤对照
 
