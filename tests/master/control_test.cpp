@@ -2411,8 +2411,8 @@ int main(int argc,char **argv) {
     std::string group = "scheduling";
     if (argc == 2 && std::string(argv[1]) == "--task-status-only") group = "pushed-status";
     else if (argc == 3 && std::string(argv[1]) == "--group") group = argv[2];
-    else if (argc != 1) { std::cerr << "expected --group scheduling|callbacks|status|recovery|pipeline|busy|result-cost\n"; return 1; }
-    if (group != "scheduling" && group != "callbacks" && group != "status" && group != "recovery" && group != "pushed-status" && group != "pipeline" && group != "busy" && group != "result-cost") {
+    else if (argc != 1) { std::cerr << "expected --group scheduling|callbacks|status|recovery|pipeline|busy|result-cost|offer-alignment\n"; return 1; }
+    if (group != "scheduling" && group != "callbacks" && group != "status" && group != "recovery" && group != "pushed-status" && group != "pipeline" && group != "busy" && group != "result-cost" && group != "offer-alignment") {
         std::cerr << "unknown control-plane group\n"; return 1;
     }
     const auto root = fs::temp_directory_path() / ("cspark-control-" + std::to_string(getpid()));
