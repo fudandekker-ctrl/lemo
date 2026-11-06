@@ -3218,7 +3218,12 @@ NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const 
     auto statement = d::make_uniq<d::SelectStatement>();
     statement->node = native_query_detail::build_query(*state.connection, query);
 
-    state.logical = plan_native_query(*state.connection, std::move(statement));
+    // Preserve finite payload evaluation before optional optimizer passes can
+    // insert compressed-key projection layers between Order and its payload.
+    state.logical = plan_native_query(*state.connection, std::move(statement),
+        [&](d::unique_ptr<d::LogicalOperator> &root, d::Binder &binder) {
+            state.defer_topn_payload(root, binder);
+        });
     if (state.independent_grouping_sets) {
         state.connection->context->RunFunctionInTransaction([&] {
             auto binder = d::Binder::CreateBinder(*state.connection->context);

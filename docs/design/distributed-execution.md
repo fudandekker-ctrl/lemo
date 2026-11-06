@@ -16,7 +16,7 @@
 <a id="8-shuffle"></a>
 ## 可选扫描准备与 Runtime Filter
 
-本节描述独立可选优化的基础接口与首期实现边界，不代表远端 SF10 性能验收。Runtime Filter 默认关闭，通过 `--native-optimizer-rule runtime-filter=on` 显式安装；关闭时不安装准备工厂、不增加等待或辅助输入，固定 ExecutionPlan 的 Stage、Task、输入域和业务 Join 保持相同。优化不依赖 AQE；AQE 更换活动计划后停止给未提交 Task 绑定原计划的辅助过滤输入。
+本节描述独立可选优化的基础接口与首期实现边界，不代表远端 SF10 性能验收。Runtime Filter 默认开启，通过 `--native-optimizer-rule runtime-filter=off` 可显式关闭；关闭时不安装准备工厂、不增加等待或辅助输入，固定 ExecutionPlan 的 Stage、Task、输入域和业务 Join 保持相同。优化不依赖 AQE；AQE 更换活动计划后停止给未提交 Task 绑定原计划的辅助过滤输入。
 
 ### 基础设施职责
 
@@ -25,15 +25,19 @@
 - 完整域视图仅从当前计划和 OutputTracker 已选完整物化派生。辅助引用不进入普通 Task 数据依赖、不另选生产者、不成为 FetchFailed 恢复权威。视图最多 64 个块、1MiB 存储字节；缺失、失效或超预算均不给优化使用。空域必须由选中空块明确证明，不能以未就绪代替空集合。
 - Worker 复用现有 BroadcastInputCache、ShuffleReadBudget 和 ShuffleInputStore 的准入、摘要核验及租约，不通过 master 中转数据，不新增下载/存储账本。网络准备或缓存准入不可用时省略该可选约束；取消继续传播。协议或 Schema 损坏必须拒绝。
 
-### 独立模块的首期范围
+### 独立模块的支持范围
 
 纯选择规则在 `optimizer/runtime_filter.cpp`；原生表达式证明在 `native_planning/filter_proof.cpp`；Stage 映射、环检查与有限等待策略在独立 `runtime_filter` 模块；入口层仅组合。master 不包含 Runtime Filter 规则或键集合，生命周期仍由原有输出与查询所有者维护。扩展通过每次读取当前完整域响应失效，不缓存已失效的选中事实。
 
-首期只接纳 Inner 普通等值 Join、同类型有符号整数直接键和已选小型广播 build。向上游 Source 的路径仅允许经过已证明安全的逐行 Filter/Project、Inner Join 和 Exchange；对重复值槽、共享输出、多消费域、未知/超预算规模、类型转换、函数计算、聚合、外连接、Anti、LIMIT、窗口与不明确映射保守跳过。build 仅接受可证明重复读取语义稳定的固定来源及简单 Filter/Project。生产 Stage 依赖目标扫描 Stage 时不接纳，禁止增加循环等待。
+首期只接纳 Inner 普通等值 Join、同类型有符号整数直接键和已选小型广播 build。单跳基础路径及多跳扩展均要求来源证明；仅经过已证明安全的逐行 Filter/Project、Inner Join、Exchange，外连接只允许沿保留侧追踪直接字段。对重复值槽、共享输出、多消费域、未知/超预算规模、派生键或键类型转换、函数计算、聚合、外连接补NULL侧、Anti、LIMIT、窗口与不明确映射保守跳过。build 仅接受可证明重复读取语义稳定的固定来源及简单 Filter/Project。生产 Stage 依赖目标扫描 Stage 时不接纳，禁止增加循环等待。
 
-收益准入先采用保守的有效过滤来源策略：小型 build 还必须在自己的安全来源链上具有原生 owner 可识别的业务过滤谓词。owner 通过只读回调提供事实，独立 optimizer 规则决定准入；probe 的过滤不能当作 build 的过滤。首期按原始 owned Query 的直接来源实例及当前作用域输入序号，识别 WHERE 中列与常量的比较以及保守的 AND/OR 组合；不以优化后谓词的存在代替来源证明，Join 推导的值域条件和 `IS NOT NULL`、常量条件或可选动态过滤均不算依据。同一输入来源端口重复出现、子查询结果再过滤或无法识别时保守跳过，不能把一个别名的过滤借给另一个别名；无回调也跳过。`runtime_filter_admission` 记录 `skipped_no_reduction` 和后续候选数量。该策略不构造缺失的 NDV，不把存在谓词等同于已测净收益；未筛选但实际键域很窄的 build 也会保守跳过。列统计交集、完整成本模型、运行时暂停及原生过滤对象跨 Task 接入不在此范围。关闭开关仍完全不调用准入回调，不改变固定执行图。
+跨 Stage 多跳传播复用已存在的小广播输出：规划器沿普通 Inner 等值键建立字段来源关系，以具有业务谓词的小维表为起点，允许已被键域限制的小维表从另一整数列继续发布键域。独立起点须估算不超过1MiB；每个中间来源须是已经选中的、估算解码大小不超过8MiB的单来源 Filter/Project 广播输出，实际完整域传输仍受原有1MiB存储字节上限约束；不复制业务 Join 子树、不增加业务 Stage 或公共协议。目标来源及字段路径要求单消费者；键的只读来源追踪与提前裁剪目标分开证明，来自另一生产分支的可能抛错表达式不因此被删除或重排；无法提前裁剪的生产路径必须已位于现有Exchange物化边界后，防止过滤后的空对端跳过其求值；目标裁剪路径仍保留异常求值屏障。只允许穿过安全 Filter/Project、Inner Join，或外连接的保留侧，不穿过外连接的补 NULL 侧、聚合、窗口、LIMIT 或共享求值屏障。表达式证明沿DuckDB的不会抛错、非易变且一致的求值合同接受安全残余表达式；这不把计算后的派生键当作来源直通列。
 
-编译附件保留业务 Join，只额外声明 build 输出到原始 Scan 的完整键域限制。首期策略有限等待 100ms，之后照常提交；就绪的过滤输入由当前选中输出绑定到请求。Worker 能力不足时客户端去掉可选扫描准备，仍提交原业务 Task。
+选择器的工作队列只扩展从有效过滤来源可达的路径，不把未过滤小表独立当作新起点。编译器同时核对业务依赖和已接纳的辅助依赖，拒绝环、同 Stage、自依赖和多义映射。完整输出的选择/租约仍由原有运行时拥有；没有新增派发或恢复权威。中间过滤未就绪或被省略时，其完整业务输出仍是安全的键域超集，不得误当空集。
+
+收益准入先采用保守的有效过滤来源策略：小型 build 还必须在自己的安全来源链上具有原生 owner 可识别的业务过滤谓词。owner 通过只读回调提供事实，独立 optimizer 规则决定准入；probe 的过滤不能当作 build 的过滤。首期按原始 owned Query 的直接来源实例及当前作用域输入序号，识别 WHERE 中列与常量的比较以及保守的 AND/OR 组合；不以优化后谓词的存在代替来源证明，Join 推导的值域条件和 `IS NOT NULL`、常量条件不算独立起点；可选动态过滤仅作为从已准入起点继续传播的路径依据。同一输入来源端口重复出现、子查询结果再过滤或无法识别时保守跳过，不能把一个别名的过滤借给另一个别名；无回调也跳过。`runtime_filter_admission` 记录 `skipped_no_reduction` 和后续候选数量。该策略不构造缺失的 NDV，不把存在谓词等同于已测净收益；未筛选但实际键域很窄的 build 也会保守跳过。列统计交集、完整成本模型、运行时暂停及原生过滤对象跨 Task 接入不在此范围。关闭开关仍完全不调用准入回调，不改变固定执行图。
+
+编译附件保留业务 Join，只额外声明 build 输出到原始 Scan 的完整键域限制。单跳有限等待100ms；多跳按已接纳辅助链深度给予100ms/跳、最多1000ms的固定等待期限，重复轮询不续期，超时后照常提交；就绪的过滤输入由当前选中输出绑定到请求。Worker 能力不足时客户端去掉可选扫描准备，仍提交原业务 Task。
 
 候选映射还要求已证明的业务 Join 与目标 Source 不在同一个 Stage。Join 身份来自物理候选、执行区域来自 lowering trace；同一 Stage 已能由 DuckDB 沿原有业务 Join 提供本地过滤，不重复添加扫描 SEMI。缺失或多义的 Join 映射保守跳过；此规则只决定可选附件，不修改 Stage/Task 图或业务 Join。`runtime_filter_selection` 记录候选、安装、同区域及多义跳过数量，Worker 的 `optional_scan_input_ready` 记录实际辅助输入准备；采集容器日志必须保留 stdout 和 stderr。
 
@@ -46,6 +50,8 @@
 已取得的辅助输入绑定具体生产 Attempt、incarnation、端口/分区、Schema 和摘要，租约覆盖扫描执行。后续生产位置丢失不改变已验证不可变内容；未取得的可选输入可以省略。正在计算时发生的本地读取错误不伪装成已过滤成功；业务输入恢复仍只由原有数据依赖驱动。
 
 ### 上游依据与验证边界
+
+多跳选择对照 Spark v3.5.2 的 `InjectRuntimeFilter.scala`（等值键、选择性来源和成本准入）与 `InferFiltersFromConstraintsSuite.scala` 的多表 Inner、Full Outer 反例；消费对照固定 DuckDB v2.0.0 的 `join_filter_pushdown_optimizer.cpp`、`pushdown_inner_join.cpp` 和 `join_filter_pushdown.test`、`join_filter_build_side.test`。采用安全键关系和原生SEMI消费；保留区别是复用已有小广播输出逐跳传播，不复制Spark子查询、不跨进程传递DuckDB动态过滤对象。未执行上游测试。
 
 实际核对 Doris `3.0.8-rc01` 提交 `09b0cc49a60ffdd444df3e40e5f3dc180299b561` 的 `RuntimeFilterGenerator`、`RuntimeFilterPushDownVisitor`、`IRuntimeFilter::publish`、`RuntimeFilterMgr` 与 `RuntimeFilterConsumer`：采用规划证明过滤关系、只使用完整生产域、过滤可选和有界等待的语义。不同之处是本项目不从引擎内部抽取哈希状态、不设置独立过滤合并服务，首期复用现成的小广播文件且只在启动前绑定。
 
@@ -90,7 +96,7 @@ Hash 等值 Join 的合并必须共同考虑两侧有效物化，保持相同桶
 
 Worker `BroadcastInputCache` 在通用任务私有内存分配之前按 `(query,id,version)` 查重；内存和磁盘是同一条目的驻留介质。共享内存沿 `ShuffleInputStore` 的 Worker 全局接收/驻留预算，额度绑定到共享数组的最终释放，不因缓存条目或某个路由先退出而提前归还；磁盘沿广播缓存预算；同一对象可按块分别驻留。一次为完整对象取得不等待的驻留准入，不能带部分磁盘预留等待同预算空间。内存、磁盘或身份额度不足时可驱逐无读者副本；准入丢弃暂定预留，在锁外删除返回后重新核对退役、同键加载、完整介质选择和全部额度，不沿用锁外操作前的判断。对象与其退役标记按同一个身份计数，上限 4096，保证已接纳对象在满额时仍可退役；并发共享加载上限 64。准入仍不足回退既有任务私有输入，保持原固定来源/摘要。Broadcast接收副本不做内存到磁盘后台迁移或通用LRU；借用的生产端受管块仍服从其独立驻留合同。
 
-一个 Task 的多个广播对象以最多4个准备线程并行取得，同一对象仍由缓存的唯一 loader 加载，所有网络读取共享 Worker 全局/owner 许可；任一准备失败会取消本组等待并 join，已经完整验证的缓存对象继续服从原驻留及读者合同。已取得普通输入内存额度的预取在广播等待前启动，磁盘读取保持在窗口暂存准入之后，小工作集预取、大工作集按需获取；没有先持部分磁盘额度再等待扩大预留。引擎输出发布前检查两组预取的全部结果，取消先排空读取。固定 Spark v4.0.1 `BroadcastSuite` 多线程访问及 `TorrentBroadcast` 按对象加载锁提供独立对象可并行、同对象共享加载的依据；这里不新增无界下载线程或另一套网络额度。
+一个 Task 的多个广播对象以最多4个准备线程并行取得，需远端读取的同一对象仍由缓存的唯一 loader 加载，所有网络读取共享 Worker 全局/owner 许可；任一准备失败会取消本组等待并 join，已经完整验证的缓存对象继续服从原驻留及读者合同。已取得普通输入内存额度的预取在广播等待前启动，磁盘读取保持在窗口暂存准入之后，小工作集预取、大工作集按需获取；没有先持部分磁盘额度再等待扩大预留。引擎输出发布前检查两组预取的全部结果，取消先排空读取。固定 Spark v4.0.1 `BroadcastSuite` 多线程访问及 `TorrentBroadcast` 按对象加载锁提供独立对象可并行、同对象共享加载的依据；这里不新增无界下载线程或另一套网络额度。
 
 对象 `loading → ready` 只在全部块校验成功后发布；部分成功不向消费者开放。加载线程归缓存所有，各调用者独立登记需求、可取消等待；首个调用者取消不影响其他等待者，最后一个等待者取消可中断加载。完成/失败线程随条目回收，缓存析构先取消并 join，不能越过读取预算的寿命。文件适配器仅给各 Task 绑定私有路由及取消/错误回调，不能把某一消费者回调写进共享缓冲。共享失败按块序号重新映射每个消费者自己的输入索引，保留 FetchFailed 精确恢复入口。
 
@@ -143,7 +149,7 @@ flowchart TD
 | 规划与任务协议 | Exchange 身份、Schema、桶域及生产者引用属于工作定义；ProducerPartition 不预先指定某次 Attempt 或当前位置 |
 | [ShuffleManager / Resolver](../../src/master/query/shuffle_manager.cpp) | 查询级布局登记及 Active→Retiring→Released；按 Exchange 校验生产者/桶，解析完整块。Manager 不保存第二份选中输出，不执行远端删除 |
 | [OutputTracker](../../src/master/query/output_tracker.cpp) | 保存已选完整 Attempt、Worker 归属、逻辑块位置/字节/摘要及派生统计。Worker 成功、存储路径存在均不能自行登记为有效选择 |
-| [StageOutputTracker](../../src/master/query/stage_outputs.cpp) / [Coordinator](../../src/master/query/coordinator.cpp) | 短期待交接选择收集后进入 Tracker；消费 Stage 就绪时取得不可变选中记录引用，调度准备管线逐 Task 按 ProducerPartition 展开 RemoteFile 和 input_sha256，广播/倾斜缓存资格独立标记。Resolver 的 block/range 仍提供独立按需解析入口 |
+| [StageOutputTracker](../../src/master/query/stage_outputs.cpp) / [Coordinator](../../src/master/query/coordinator.cpp) | 短期待交接选择收集后进入 Tracker；消费 Stage 就绪时取得不可变选中记录引用，调度准备管线逐 Task 按 ProducerPartition 展开 RemoteFile 和 input_sha256，广播/倾斜缓存资格独立标记。`StageOutputTracker::input` 仍通过Resolver的 `block` 按单块解析；`range` 保留为批量解析helper，在 `9de53962` 的源码静态核对中没有生产调用者，其完整块结果集合构造不属于正常Task准备路径 |
 | [Worker Writer](../../src/worker/duckdb_shuffle_writer.cpp) / [物化存储](../../src/worker/shuffle_io.cpp) | Writer 按既定布局写完整候选；materialize_shuffle_outputs 返回与 manifest 同序的位置索引，Direct 保留文件，Consolidated 使用容器区间；开启受管输出时使用不可变字节句柄及其驻留store。全部 artifact 登记后才报告成功，随后仍须 master 选择 |
 | [ShuffleReader / ReadBudget / Cache](../../src/worker/shuffle_io.cpp) | Reader 拉取并校验不可变 payload；ReadBudget 管私有输入字节与全局/owner 并发，缓存持有独立预算和消费租约；URI 和 empty 输入绕过文件 Reader |
 | [通用 transport](../../src/transport/server.cpp) | 根据服务端 artifact key 提供受管字节、整文件或固定区间流，批量登记与 reader 撤销/排空；不解释 Exchange、不选择 Attempt，也不创建复制副本 |
@@ -175,7 +181,7 @@ AQE 可在未派发消费链上重映射完整桶/生产者集合；StageOutputT
 
 | 问题或限制 | 已核对事实与影响 | 后续证据需求 |
 |---|---|---|
-| 块数量与请求放大 | 非空桶是独立完整 Parquet 块；Task57 中间输出的空桶保留逻辑清单但不创建 payload 或发起下载；Consolidated 只减少物理文件数，非空块仍逐逻辑块请求和消费暂存 | 大生产者数×桶数下的清单、请求、空桶开销及绑定/解码耗时；range 解析还会构造完整块结果集合 |
+| 块数量与请求放大 | 非空桶是独立完整 Parquet 块；Task57 中间输出的空桶保留逻辑清单但不创建 payload 或发起下载；Consolidated 只减少物理文件数，非空块仍逐逻辑块请求和消费暂存 | 大生产者数×桶数下的清单、请求、空桶开销及正常Task准备、Worker绑定/解码耗时 |
 | 同机复制及大输入准入 | 普通同 Worker 输出按 artifact key 借用受管字节、原文件或精确容器段；完整广播统一经过对象接收/共享路径，同 Worker 广播命中本地不可变 artifact 时直接借用，未命中或需备用地址时才接收副本；远端优先内存、容量不足落盘。磁盘私有输入按有界窗口预留，单块完整验证后按原生读取需求交接；逻辑句柄允许回读被淘汰的块 | 同机网络/磁盘复制、单块超限、窗口回读流量和多个消费者持有预算的进展；不以磁盘实际减少推断账本已释放 |
 | 输出持有与磁盘峰值 | 没有逐块提前释放；Consolidated 通过物理段索引直接写容器；缓冲 Writer、必要 spill 和独立结果保留仍有各自持有成本 | 高桶数、长查询、倾斜与消费暂停时的磁盘/RSS/FD 峰值；输出外围统一额度缺口同时见[Worker 问题](worker.md#task-execution-architecture) |
 | 清理扫描及删除反馈 | transport.erase_artifacts 从有序表 lower_bound 定位前缀区间，仅遍历匹配对象，保留在途 reader 的退役/排空；当前 Writer 不再建立事后合并的临时桶目录；Attempt 私有目录由 Worker artifact 清理路径负责，删除失败保留清理责任及额度 | 大前缀区间下锁持有与关闭延迟，删除失败后的诊断及重试；撤销成功不能替代远端物理删除确认 |
@@ -200,7 +206,7 @@ AQE 可在未派发消费链上重映射完整桶/生产者集合；StageOutputT
 
 采用固定 Spark v4.0.1 `ShuffleBlockFetcherIterator.next/cleanup` 与输入流关闭释放 ManagedBuffer 的有界持有原则；固定 DuckDB v2.0.0 `CachingFileHandle::ReadUncached/GetFileHandle` 可在长寿命句柄上继续随机读，不能直接照搬 Spark 的顺序迭代释放点。适配保留原生随机读取：预算允许时 Task 内完整驻留，否则物理 Read 沿原窗口重取，逻辑文件与原生计算不变。实际对照固定 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的大请求落盘、`registerTempFileToClean/cleanup` 和 Suite 的提前完成释放、请求超阈值落盘断言；不把 Spark 的网络在途预算等同 cspark 的磁盘驻留预算。取消排空初始预取后再删除 Task 私有文件；删除失败继续持有原窗口暂存额度，确认删除才归还。没有跨查询缓存或新增恢复权威。
 
-完整广播对象与普通 Shuffle 共用 `borrow_local_shuffle_input`：仅在同一完整 Worker endpoint 命中本进程 artifact 时借用，核对字节/选中 SHA256，持有原文件/容器段读者。缓存条目统一拥有本地租约、内存或磁盘介质；Task 只复制路由和取消回调，不修改共享块。销毁版本仍拒绝重开，unpersist/destroy 等最后读者退出后归还租约；查询及注册退出先等待相关 Task 停止，再退役广播缓存并释放缓存持有的本地租约，最后回收生产文件；实际读者仍阻止删除。借用失败按同一选中摘要走原主/备用地址，未验证块不得交接；远端块复用已有受限 `fetch_many` 并发和 owner 许可，全部成功后才发布完整对象。固定 Spark 4.0.1 `TorrentBroadcast.readBlocks/releaseBlockManagerLock` 及 `BroadcastSuite` 的本地、多线程、unpersist/destroy 测试提供本地优先、校验和锁持有依据；cspark 不迁入 JVM 反序列化或另一份输出权威。
+完整广播对象与普通 Shuffle 共用 `borrow_local_shuffle_input`：仅在同一完整 Worker endpoint 命中本进程 artifact 时借用，核对字节/选中 SHA256，持有原文件/容器段读者。缓存条目统一拥有本地租约、内存或磁盘介质；Task 只复制路由和取消回调，不修改共享块。销毁版本仍拒绝重开，unpersist/destroy 等最后读者退出后归还租约；查询及注册退出先等待相关 Task 停止，再退役广播缓存并释放缓存持有的本地租约，最后回收生产文件；实际读者仍阻止删除。新对象的全部块均已成功借用时，在原缓存锁内直接标记就绪，不为无远端工作的对象启动loader；无payload的合法空对象沿同一就绪出口。任何块仍需远端获取时保留原唯一loader及完整对象发布。`worker_shuffle_contract` 覆盖网络读许可占满下的双本地块取得与destroy读者保护，以及本地/远端混合对象在远端许可释放、字节和摘要校验前不得返回；既有空对象身份额度、取消及退役断言保留。借用失败按同一选中摘要走原主/备用地址，未验证块不得交接；远端块复用已有受限 `fetch_many` 并发和 owner 许可，全部成功后才发布完整对象。固定 Spark 4.0.1 `TorrentBroadcast.readBlocks/releaseBlockManagerLock` 及 `BroadcastSuite` 的本地、多线程、unpersist/destroy 测试提供本地优先、校验和锁持有依据；cspark 不迁入 JVM 反序列化或另一份输出权威。
 
 采用 Spark v4.0.1 [ShuffleBlockFetcherIterator](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/ShuffleBlockFetcherIterator.scala) 的本地块解析、ManagedBuffer 读者持有及大请求直接取到磁盘的约束；参考其 [Suite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/storage/ShuffleBlockFetcherIteratorSuite.scala) 的本地读取和关闭释放断言。cspark 使用 Worker 级统一输入内存预算和完整 Parquet 块，保留现有网络并发许可、摘要、fallback 与 FetchFailed，不迁移 Spark Netty、流式 iterator 或 JVM 内存机制。本次实际核对 `initialize/fetchLocalBlocks/next/cleanup`、Suite 的并发/额度、损坏回退和完成清理，以及 `IndexShuffleBlockResolver.getBlockData` 的区间借用。采用块级就绪、读者持有和取消排空；保留 cspark 完整 Parquet 块的强摘要校验及有界磁盘窗口准入，不声称迁入 Spark 的记录流。未运行上游测试。
 
@@ -495,9 +501,11 @@ X/Y 的键语义与布局相容时，分区 Join 可消费相应桶；若 Join �
 
 固定源码依据：Spark **v4.0.1**（提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 [ShuffleBlockFetcherIterator](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/ShuffleBlockFetcherIterator.scala) 的 fetchUpToMaxBytes/sendRequest/cleanup、[TransportClientFactory](https://github.com/apache/spark/blob/v4.0.1/common/network-common/src/main/java/org/apache/spark/network/client/TransportClientFactory.java) 的共享 EventLoopGroup，以及 [ShuffleBlockFetcherIteratorSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/storage/ShuffleBlockFetcherIteratorSuite.scala) 的全局字节/每地址块数限制、远端失败与提前结束释放断言。采用额度不足延后、其他地址继续推进、共享执行资源及取消后清理的约束；cspark 保留同步 C++ gRPC、原预算/选中输入与暂存所有者，不迁入 Netty/JVM、无界结果队列或第二份输出权威。上游测试未运行。
 
-`worker_input_budget` 观察慢 owner 绕行、共享线程复用、有界队满取消与原有按块就绪；`worker_shuffle_contract` 承接主备、摘要、部分传输取消和广播缓存消费者；`native_fragment_network` 观察真实 Worker 交接。测试通过范围以 runner 报告为准，源码结构不证明端到端提速。
+`worker_input_budget` 观察慢 owner 绕行、共享线程复用、有界队满取消与原有按块就绪；`worker_shuffle_contract` 承接主备、摘要、部分传输取消和广播缓存消费者；`native_fragment_network` 观察真实 Worker 交接。测试通过范围以 runner 报告为准，源码结构不证明端到端提速。 既有2/4/8输入的文件/内存回调屏障继续核对完整内容、输入身份和最多四个执行上下文，线程亲和性改为共享读取线程、调用者只等待；广播对象获取的调用者参与不受影响。显式 `worker_multi_fetch_cost` 入口仍保留相同5字节块、每样本16组、预热和五个样本；当前计量包含复用线程后的真实回环RPC、校验及测试清理，不与旧临时子线程样本直接拼接为收益结论。
 
 剩余问题分类：静态风险（性能/资源），实际收益尚未测量。预取、广播对象准备和磁盘窗口仍有原有 loader，逐下载无进展 watchdog 仍创建自己的线程；这些不计入共享读取执行器的线程上限。共享超时管理与短 Task/多输入性能测量是独立后续范围，当前不声明 Worker 总线程数已有硬上限。
+
+广播对象分组的 `BroadcastInputCache::acquire_many` 由 Worker 输入准备线程同步调用；R≥2时同样由调用者参与一个获取通道，创建 `min(4,R)-1` 条子线程，总获取并发仍为 `min(4,R)`。空组与单对象路径不变，对象内部loader、共享缓存身份、租约、读取额度及回退语义保持；组取消、resolver失败或部分线程创建失败后仍join已启动通道再返回。该局部适配保留既有等待方参与与排空原则，Spark有界请求和清理约束不变，获取通道不新增线程池，其内部远端读取共享上文执行器。`worker_shuffle_contract` 的2/4/8对象屏障断言覆盖调用线程参与、最多四个获取通道、本地租约及释放；双对象取消和resolver异常断言覆盖错误传播及返回前排空。这里只减少每组一条获取子线程，需远端读取的对象loader仍独立存在；未注入操作系统线程创建失败，也未测量吞吐或RSS收益。
 
 <a id="shuffle-bucket-chunk-wrapper-cost"></a>
 ## Shuffle 活跃桶切片的批次内包装复用

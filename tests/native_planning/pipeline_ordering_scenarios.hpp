@@ -92,6 +92,15 @@ std::vector<Scenario> make_pipeline_ordering_scenarios(TableCatalog &tables, con
         if(skip==1)verify_offset_domains(offset_only,tables);
         scenarios.push_back({"ordered_offset_"+std::to_string(skip),offset_only,"SELECT * FROM "+left+" ORDER BY v DESC NULLS FIRST,k OFFSET "+std::to_string(skip),true});
     }
+    auto alias_offset=scan;
+    test::query_outputs(alias_offset,{{"a",test::query_column(alias_offset,1,"k")},
+        {"b",test::query_column(alias_offset,1,"k")}});
+    alias_offset.native_blocks[0].order={{test::query_column(alias_offset,1,"k"),false,false}};
+    alias_offset.native_blocks[0].has_slice=true;
+    alias_offset.native_blocks[0].offset=1;
+    verify_offset_domains(alias_offset,tables);
+    scenarios.push_back({"ordered_offset_aliases",alias_offset,
+        "SELECT k AS a,k AS b FROM "+left+" ORDER BY k OFFSET 1",true});
     auto self_offset=test::join_query_fixture(tables,"l","l");
     test::query_outputs(self_offset,{{"lk",test::query_column(self_offset,1,"k")},{"rk",test::query_column(self_offset,2,"k")}});
     self_offset.native_blocks[0].order={{test::query_column(self_offset,1,"k"),true,false},{test::query_column(self_offset,2,"k"),false,false}};

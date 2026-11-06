@@ -72,6 +72,16 @@ ExecutionPreparationFactory compile_preparation(const physical::PhysicalPlan &pl
         if(!consistent)continue;
         bindings.push_back({build->second.stage,build->second.port,candidate.build_column,*target_stage,*target_port,
             source->output_to_source_column[candidate.source_column]});
+        // Optional edges are also dependencies for admission, never new DAG
+        // authority. Reject cycles including previously admitted filter hops.
+        parents[*target_stage].insert(build->second.stage);
+        capture_log([&] {
+            LogRecord record("master","runtime_filter","INFO","runtime_filter_binding");
+            record.field("producer_stage",build->second.stage).field("producer_port",build->second.port)
+                .field("key_column",candidate.build_column).field("target_stage",*target_stage)
+                .field("target_port",*target_port).field("target_column",source->output_to_source_column[candidate.source_column]);
+            emit_log(std::clog,std::move(record));
+        });
     }
     capture_log([&] {
         LogRecord record("master","runtime_filter","INFO","runtime_filter_selection");
@@ -79,6 +89,18 @@ ExecutionPreparationFactory compile_preparation(const physical::PhysicalPlan &pl
             .field("skipped_local_join",local_joins).field("skipped_ambiguous_join",ambiguous_joins);
         emit_log(std::clog,std::move(record));
     });
-    return make_preparation(std::move(bindings));
+    std::map<uint32_t,unsigned> depths;
+    const auto depth=[&](const auto &self,uint32_t stage)->unsigned {
+        const auto cached=depths.find(stage);if(cached!=depths.end())return cached->second;
+        unsigned value=0;
+        for(const auto &binding:bindings)if(binding.target_stage==stage)
+            value=std::max(value,1+self(self,binding.producer_stage));
+        depths[stage]=value;return value;
+    };
+    unsigned hops=1;
+    for(const auto &binding:bindings)hops=std::max(hops,depth(depth,binding.target_stage));
+    // A single immutable query-local deadline covers the admitted chain. Its
+    // bounded allowance grows with hops, never with repeated polling.
+    return make_preparation(std::move(bindings),std::chrono::milliseconds(100*std::min(10U,hops)));
 }
 } // namespace cspark::runtime_filter

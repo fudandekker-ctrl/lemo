@@ -528,6 +528,13 @@ class SelectedTrace(unittest.TestCase):
             self.assertFalse(deployment.cleanup())
             self.assertEqual(deployment.docker.call_count, 1)
 
+class RuntimeFilterTraceOptions(unittest.TestCase):
+    def test_runtime_filter_override_is_trace_only(self):
+        from nightly_remote import workflow
+        for value,queries in [('on',None),('invalid',[72])]:
+            with self.assertRaisesRegex(ValueError,'Runtime filter override'):
+                workflow(runtime_filter=value,trace_queries=queries)
+
 
 class DynamicResources(unittest.TestCase):
     def request(self, name='run', exclusive=False):

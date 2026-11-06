@@ -83,6 +83,8 @@ UT/IT/E2E 的目标责任及现有入口映射见[测试架构](README.md#测试
 
 `--check-only` 要求已有匹配的 runner 构建快照；首次使用或改变源码、依赖路径、构建类型、测试槽位后，执行正常运行或 `--prepare-only` 更新。`--list` 的源码名单与预检后的实际注册名单分别记录，不能用前者冒充运行证据。独立服务与未注册辅助项仅在所选范围需要时执行。
 
+`typed_execution` 的文件丢失注入显式使用 direct Shuffle 与磁盘输出（仅该测试的环境配置），保证删除真实非空分区后验证生产任务重算；不依赖Worker默认的内存输出布局，也不取消删除成功或重算断言。
+
 ## resident 专项的夹具与公共检查
 
 `pg_partitioned_window` 对应 `--case partitioned-window`：正式 PG/生产 master/双注册 Worker/三分区验证完整窗口分组、原生排序与帧、无分区回退及独立开关；分区覆盖和元数据篡改拒绝由 `native_physical_boundaries` 承接。
@@ -91,7 +93,7 @@ UT/IT/E2E 的目标责任及现有入口映射见[测试架构](README.md#测试
 
 `pg_distributed_aggregates` 对应 `--case distributed-aggregates`：固定关系拆成三个真实输入文件，双 Worker 验证全局/多键/计算键聚合、FILTER、统计函数、DISTINCT 分支、空输入/全 NULL、ROLLUP/CUBE/重复及空分组集合、嵌套/HAVING/窗口消费者；部分聚合 on/off 均比较行袋与浮点容差。内部阶段、原始输入先缩减再交换及关闭路径由 `native_physical_aggregate_states` 验证；有限错误需求、codec/协议篡改归各自现有合同入口。
 
-`pg_distributed_order`（完整分布式排序）、`pg_distributed_topn` 对应 `--case distributed-topn`：三文件、双 Worker 验证 OFFSET、多键/计算键/隐藏键、NULL 顺序、重复行袋、空/零/越界/大 LIMIT、Join/集合/聚合/窗口输入、嵌套及窗口消费者、WITH TIES；distributed-topn on/off 比较完整顺序结果。冻结规格、配对 Gather 和候选界限由 `native_physical_ordering` 承接；codec 载荷及旧 Worker/降级拒绝归片段/Task 协议测试。
+`pg_distributed_order`（完整分布式排序）、`pg_distributed_topn` 对应 `--case distributed-topn`：三文件、双 Worker 验证 OFFSET、多键/计算键/隐藏键、NULL 顺序、重复行袋、空/零/越界/大 LIMIT、Join/集合/聚合/窗口输入、嵌套及窗口消费者、WITH TIES的重复别名、多键、NULL/倒序、OFFSET与空域；distributed-topn on/off 比较完整顺序结果。有限消费载荷覆盖直接/嵌套/隐藏计算键、倒序与多载荷，并交叉内核TopN关闭及分布TopN开/关；排序键与选中行的必要转换错误须保留。冻结规格、配对 Gather 和候选界限由 `native_physical_ordering` 承接；codec 载荷及旧 Worker/降级拒绝归片段/Task 协议测试。
 
 
 resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `--tests` 独立选择，完整默认集合包含全部入口：
@@ -339,3 +341,7 @@ nightly / 单轮 / trace / 准备均由 `nightly_resources.py` 动态申请远�
 租约通过远端会话保持，容器创建在登记锁内校验租约活性；取消或异常先清理自有容器再关闭会话。连接断开但仍有任何带本次标签的容器时保留资源预留；之后的申请仅在原持有进程已退出且所属容器全部消失时回收。不按 PID 单独判断（核对启动时间与 boot ID），不因超时删除别人的容器；Docker/登记状态无法确认时拒绝分配。遗留容器需按原 run 的所有权清理流程处理。
 
 资源锁语义依据：util-linux v2.23.2 `sys-utils/flock.c` 的 `LOCK_SH` / `LOCK_EX` / `LOCK_NB` 与 Python `fcntl.flock` 接口；本项目增加容量登记、创建围栏与容器归属检查，不引入服务依赖。离线夹具验证本项目分配/取消边界，不代表已运行上游锁测试或完成远端双 nightly 验收。
+
+### 跨 Stage 多跳过滤对照
+
+选定 SQL trace 可使用 `--trace-runtime-filter on|off`，仅允许 `--tpcds-trace`。两组固定AQE off、保留生产Parquet和原有资源预算，配置写入本次 `nightly-config.json`，不污染标准nightly默认值。先 `--list`，核验匹配制品并 `--check-only` 后执行；新源码须先通过既有独立 `--nightly --prepare-only` 准备。比较同一制品的输出行数/字节、传播选择与实际扫描准备日志、SQL耗时及同文件oracle；未及时就绪的可选过滤不当作成功。该模式不是完整nightly，不自动归档。语义与等待边界见[多跳过滤](../design/distributed-execution.md#8-shuffle)。

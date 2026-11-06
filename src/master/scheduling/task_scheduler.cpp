@@ -15,6 +15,7 @@ struct SharedResourceOffers {
         return worker.endpoint.str() + "|" + worker.incarnation + "|" + worker.registration;
     }
     explicit SharedResourceOffers(std::vector<SchedulingCandidate> snapshot) : candidates(std::move(snapshot)) {
+        indexed.reserve(candidates.size());
         for (size_t i = 0; i < candidates.size(); ++i) indexed.emplace(key(candidates[i].worker), i);
     }
     std::vector<SchedulingCandidate> candidates;
@@ -298,7 +299,9 @@ void TaskSchedulerQuery::resource_offers(SharedResourceOffers *shared) {
     std::optional<SharedResourceOffers> snapshot;
     if (!shared && scheduling_.offers) { snapshot.emplace(scheduling_.offers()); shared = &*snapshot; }
     auto candidates = resource_candidates(occupied);
-    std::vector<std::optional<size_t>> shared_indices(candidates.size());
+    // An index is always less than its vector size, so SIZE_MAX cannot match.
+    constexpr size_t unmatched = std::numeric_limits<size_t>::max();
+    std::vector<size_t> shared_indices(candidates.size(), unmatched);
     for (size_t n = 0; n < candidates.size(); ++n) {
         auto &candidate = candidates[n];
         if (shared) {
@@ -329,8 +332,8 @@ void TaskSchedulerQuery::resource_offers(SharedResourceOffers *shared) {
         }
     } catch (...) { admitting_ = false; throw; }
     admitting_ = false;
-    if (shared) for (size_t n = 0; n < shared_indices.size(); ++n) if (shared_indices[n])
-        shared->candidates[*shared_indices[n]].occupied += occupied[n] - before[n];
+    if (shared) for (size_t n = 0; n < shared_indices.size(); ++n) if (shared_indices[n] != unmatched)
+        shared->candidates[shared_indices[n]].occupied += occupied[n] - before[n];
     work_stats_.maximum_turn_steps = std::max<uint64_t>(work_stats_.maximum_turn_steps,
         size_t(256) - turn_budget_);
     announce_pending();

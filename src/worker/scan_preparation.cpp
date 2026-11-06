@@ -36,7 +36,8 @@ void prepare_optional_scan_inputs(const RemoteTask &request, BroadcastInputCache
                 const auto backing=block.local?block.local:block.memory;
                 if (backing) {
                     wrapper->physical_identity=backing->physical_identity;wrapper->bytes=backing->bytes;
-                    wrapper->memory=backing->memory;wrapper->local=backing->local;wrapper->read_at=backing->read_at;
+                    wrapper->memory=backing->memory;wrapper->local=backing->local;
+                    wrapper->read_at=backing->read_at;
                 } else {
                     wrapper->physical_identity=block.physical_identity;
                     wrapper->local.file=block.path;wrapper->bytes=std::filesystem::file_size(block.path);

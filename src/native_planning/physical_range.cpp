@@ -82,17 +82,34 @@ public:
         auto child_path = path; child_path.push_back(0);
         const auto data_ref = existing_data ? *existing_data : ctx_.services.build(*op.children.front(),draft,std::move(child_path));
         p::SortKeys selected_keys;
+        const auto original_child_bindings = op.children.front()->GetColumnBindings();
+        const auto original_output_bindings = op.GetColumnBindings();
+        const auto business_columns = ctx_.inherited_columns(op,{data_ref},draft);
+        // Retained order proofs name the first output occurrence of a ValueId.
+        // Use that occurrence's actual input field for routing and sorting too;
+        // aliases may expose the same value in distinct native binding slots.
+        const auto retained_key = [&](const d::Expression &expression) {
+            auto ref = ctx_.services.value_ref(expression,*op.children.front(),data_ref,draft);
+            const auto output = std::find_if(business_columns.begin(),business_columns.end(),
+                [&](const auto &column) { return column.value == ref.value; });
+            if (output != business_columns.end()) {
+                const auto binding = original_output_bindings[output-business_columns.begin()];
+                const auto input = std::find(original_child_bindings.begin(),original_child_bindings.end(),binding);
+                require(input != original_child_bindings.end(),"Range retained key is not inherited from data");
+                ref.ordinal = static_cast<uint32_t>(input-original_child_bindings.begin());
+            }
+            return ref;
+        };
         NativeRangeContract sample_contract;
         sample_contract.sampled=true;sample_contract.buckets=ctx_.buckets;
         for(const auto &item:original_order.orders) {
-            const auto ref=ctx_.services.value_ref(*item.expression,*op.children.front(),data_ref,draft);
+            const auto ref=retained_key(*item.expression);
             selected_keys.push_back({ref,item.type==d::OrderType::DESCENDING,
                 item.null_order==d::OrderByNullType::NULLS_FIRST,comparison(item.expression->GetReturnType())});
             sample_contract.keys.push_back({ref.ordinal,item.type==d::OrderType::DESCENDING,
                 item.null_order==d::OrderByNullType::NULLS_FIRST});
         }
         const auto data_columns = draft.plan().output(data_ref).columns;
-        const auto business_columns = ctx_.inherited_columns(op,{data_ref},draft);
         const auto metadata_column=[&](const char *name,const d::LogicalType &type) {
             auto semantics=comparison(type);
             if(type.id()==d::LogicalTypeId::STRUCT)semantics.decoded_type=type;
@@ -165,14 +182,12 @@ public:
         const p::OutputRef result{sorted.id,0};
         p::SortKeys full_order;
         for(const auto &item:original_order.orders) {
-            const auto value=ctx_.services.value_ref(*item.expression,*op.children[0],data_ref,draft);
+            const auto value=retained_key(*item.expression);
             full_order.push_back({{exchange_ref,value.ordinal,value.value},item.type==d::OrderType::DESCENDING,item.null_order==d::OrderByNullType::NULLS_FIRST,comparison(item.expression->GetReturnType())});
         }
         p::OrderSpec sort_spec{full_order,p::OrderScope::PartitionLocal};
         auto sort_input = ctx_.input(0,exchange_ref,draft);
         auto sorted_query = ctx_.connection.TableFunction(native_source_function(sort_input.proxy.port))->GetQueryNode();
-        const auto original_child_bindings = op.children.front()->GetColumnBindings();
-        const auto original_output_bindings = op.GetColumnBindings();
         NativeLogicalPlan sort_body;
         ctx_.connection.context->RunFunctionInTransaction([&] {
             auto binder = d::Binder::CreateBinder(*ctx_.connection.context);
@@ -180,7 +195,7 @@ public:
             const auto bindings = seed.plan->GetColumnBindings();
             d::vector<d::BoundOrderByNode> orders;
             for(const auto &item:original_order.orders) {
-                const auto value=ctx_.services.value_ref(*item.expression,*op.children[0],data_ref,draft);
+                const auto value=retained_key(*item.expression);
                 orders.emplace_back(item.type,item.null_order,d::make_uniq<d::BoundColumnRefExpression>(item.expression->GetReturnType(),bindings[value.ordinal]));
             }
             auto local_sort = d::make_uniq<d::LogicalOrder>(std::move(orders));

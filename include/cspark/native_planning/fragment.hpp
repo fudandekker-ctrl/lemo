@@ -65,8 +65,11 @@ struct NativeLogicalPlan {
     std::map<duckdb::TableIndex, uint32_t> shared_references;
 };
 NativeLogicalPlan copy_native_logical_plan(duckdb::Binder &, NativeLogicalPlan &);
+// Optional query-local semantic preparation runs after binding, before optimization,
+// with the same Binder identity allocator. Empty preserves the fragment-only path.
 NativeLogicalPlan plan_native_query(duckdb::Connection &connection,
-    duckdb::unique_ptr<duckdb::SQLStatement> statement);
+    duckdb::unique_ptr<duckdb::SQLStatement> statement,
+    const std::function<void(duckdb::unique_ptr<duckdb::LogicalOperator> &, duckdb::Binder &)> &prepare = {});
 // Inspect registered proxy contracts in the graph, deduplicated by port.
 std::vector<NativeFragmentSource> native_fragment_sources(duckdb::LogicalOperator &root);
 
