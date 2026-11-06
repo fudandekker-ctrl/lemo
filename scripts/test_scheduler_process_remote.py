@@ -62,7 +62,6 @@ class ProcessScheduler(unittest.TestCase):
                     '-e','CSPARK_SCHEDULER_ROUNDS='+os.environ.get('CSPARK_SCHEDULER_ROUNDS','3'),
                     '--mount','type=bind,src='+site['dependencies']+',dst=/deps,readonly',
                     '--mount','type=bind,src='+site['grpc_archives']+',dst=/grpc-cache,readonly',
-                    '-e','CSPARK_WORKER_THREADS=1','-e','CSPARK_WORKER_SLOTS=1','-e','CSPARK_WORKER_MEMORY_BYTES=64000000',
                     '-w','/work',site['images']['build'],'sleep','infinity'])
             started = True
             checks=['cluster_registry','master_control','master_result_progress','master_batch_finalization',
@@ -112,7 +111,8 @@ class ProcessScheduler(unittest.TestCase):
                 time.sleep(.2)
             print('REMOTE running 100/1000 Worker short/long task comparison', flush=True)
             # Process output goes to owned remote files, keeping progress observable.
-            docker(['exec','-d',name,'sh','-c','python3 scripts/scheduler_process_load.py > /state/progress.log 2>&1; echo $? > /state/exit-code'])
+            docker(['exec','-d','-e','CSPARK_WORKER_THREADS=1','-e','CSPARK_WORKER_SLOTS=1',
+                    '-e','CSPARK_WORKER_MEMORY_BYTES=64000000',name,'sh','-c','python3 scripts/scheduler_process_load.py > /state/progress.log 2>&1; echo $? > /state/exit-code'])
             deadline = time.monotonic()+5400
             while True:
                 progress = remote.run(['tail','-n','2',state_path+'/progress.log'])
