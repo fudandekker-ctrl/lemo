@@ -46,6 +46,7 @@ struct NetworkSchedulingCallbacks {
 };
 
 class TaskSchedulerImpl;
+struct SharedResourceOffers;
 // Query-owned identities, callbacks and event mailbox. Managed queries are
 // advanced exclusively by the master TaskSchedulerImpl, not their callers.
 // Test backends use this same master-owned context and event-driven path.
@@ -101,7 +102,7 @@ private:
     bool has_pending() const;
     bool can_place() const;
     void reclaim_retired_workers();
-    void resource_offers(std::vector<SchedulingCandidate> *shared = nullptr);
+    void resource_offers(SharedResourceOffers *shared = nullptr);
     void announce_pending();
     void withdraw(TaskSetManager &manager);
     friend class TaskSetManager;

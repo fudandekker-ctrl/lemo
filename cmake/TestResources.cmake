@@ -15,6 +15,7 @@ cspark_label_tests(resource_1
   transport_endpoint_reuse transport_rpc worker_execution worker_node
 )
 cspark_label_tests(resource_2
+  master_offer_alignment
   network_managed_recovery
   native_runtime_filter
   native_join_choice_audit

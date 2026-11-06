@@ -368,15 +368,18 @@ flowchart LR
 
 #### 分配路径问题与验证边界
 
-以下为静态代码风险和未实现策略，不是已经复现的性能故障，也不据此改变资源或恢复权威。 下表放置起点、候选构造与查询公平三项在 `3416356d` 静态复核；目标绑定及等待诊断也按同一基线核对。主 owner 为本节，均待核实或讨论，没有运行容量、公平性或操作演练。
+以下为静态代码风险和未实现策略，不是已经复现的性能故障，也不据此改变资源或恢复权威。 放置起点、查询公平、目标绑定及等待诊断沿 `3416356d` 静态边界解释；候选处理的局部补证见对应行。主 owner 为本节，尚无物理容量、公平性或操作演练结论。
 
 | 问题与限制 | 代码依据及可能影响 | 所需验证 |
 |---|---|---|
 | <a id="placement-bias"></a>槽位均衡不等于计算成本均衡 | 放置按occupied/slots排序，同负载轮转，发送压力仅有50ms均衡等待；未知Task成本、持续发送阻塞和不同Task耗时仍可能产生拖尾 | 用实际输入、CPU与Task完成时间判断；槽位比例不能当作实时CPU/内存测量或跨Stage均衡证明 |
 | <a id="target-binding-reservation"></a>目标绑定持有槽位（静态风险；待核实） | `TaskSetManager::produce` 在预留前准备；`advance` 成功预留后才在发送池执行 `validate_worker` 与目标快照绑定，接收后归还发送额度。目标检查慢、提交未知或准备额度不足的Busy仍占原预留；明确未接纳且完成额度交接后按上述规则重选；退役先排空 future，未发送/明确拒绝才直接归还，未知提交保留 Registry 预留。`dispatch_pipeline_contracts` 的慢准备不预留、发送限额及取消排空断言是反证，不证明慢目标检查下的利用率 | 分别观察独立准备、目标绑定、发送等待与 Worker 执行，核对池饱和、能力拒绝及取消时的槽位持有和释放；不能把本地额度释放当作远端终止，也不能只用总槽位推导吞吐。本次只读断言，未运行 |
 | 目标绑定持有槽位 | 主路径独立准备不预留；目标能力核验及未能回队的Busy重试仍持有预留和发送额度；明确未接纳后的重选见上节 | 慢来源、能力拒绝和池饱和下的预留时长、空槽及吞吐；不能只用槽位总数推导吞吐 |
-| <a id="offer-candidate-rebuild"></a>多查询候选处理成本（静态风险；部分减少） | [TaskSchedulerQuery::resource_offers](../../src/master/scheduling/task_scheduler.cpp) 每资源域每轮共享 offers，但可放置查询仍各自创建身份索引、候选和 shared-index 数组。[放置选择](../../src/master/scheduling/scheduling.cpp) 仍遍历可用候选 A，按原起点轮转后对兼容候选 K 使用原整数负载比例比较器检查有序；已满足原顺序时直接使用，否则执行原稳定排序。结构成本分别为 O(A + K) 和 O(A + K log K)，没有缓存候选、改变同负载次序、兼容/发送就绪判断或权威预留。[FIFO 包装](../../src/master/scheduling/fifo_queue.cpp) 仍持 mutex 覆盖选择和预留；Registry 仍核对完整身份与容量。无 pending/额度提前退出、轮次预算及失败选择退出保持；不据此认定实际锁竞争或全局瓶颈 | `scheduler_offers` 用独立的精确负载比例与轮转距离顺序核对等负载、混合/有序负载、兼容与发送过滤、均衡等待和预留拒绝；并测64/1024/8192个候选、固定32次调用、一次预热及五个原始样本。仅计已有 batch 上的 reserve_worker，候选为合成描述，不含 Registry、FIFO 锁等待、查询候选对齐、RPC 或 SQL。父问题仍需固定工作量改变活跃查询数，观察候选构造/对齐和真实竞争；既有 `scheduler_scale_test` 仍只注册一个endpoint，10000是Task数，不能作万节点证明 |
+| <a id="offer-candidate-rebuild"></a>多查询候选处理成本（部分减少，保留剩余测量） | [TaskSchedulerQuery::resource_offers](../../src/master/scheduling/task_scheduler.cpp) 的共享 offers 和完整 endpoint/incarnation/registration 身份索引按资源域每宿主轮次构造一次；查询顺序变化只做查找，不再重复建立同一索引。每查询仍构造本地候选及 shared-index 数组，并按原语义取本地/共享占用最大值、回写本轮占用增量。索引随轮次销毁，不跨轮缓存成员或成为资源权威；没有 resource_domain 的私有 offers 仍各自构造。放置选择保留有序检测/必要稳定排序、兼容/就绪过滤、同负载轮转和 Registry 原子预留；FIFO 锁边界不变 | `master_offer_alignment` 在真实调度宿主、合成1024/8192个成员描述和1/8/32个查询上观察共享快照构造至所有查询候选对齐后的跨度；每组合一次预热、五个原始样本。反向节点顺序、旧 registration、跨轮注册变化、可用性及占用核对均通过；place_offers 返回未选择，不执行预留/RPC/SQL。此补证不证明物理节点容量或实际 FIFO 锁竞争；本地候选构造和真实工作负载影响仍保留在父问题，既有 scheduler_scale_test 的10000是Task数而非节点数 |
 | <a id="query-scheduling-fairness"></a>查询调度公平性（静态风险；待核实） | [TaskSchedulerImpl::run](../../src/master/scheduling/task_scheduler.cpp) 按 priority 排序并以 try-lock 跳过繁忙查询；各查询先推进再花费资源，有每轮预算与在途限制，但没有严格公平或无饥饿保证 | 验证持续竞争、长短查询混合及查询锁繁忙下的等待分布；不能将局部推进和顺序断言外推为等待上界 |
+
+
+共享身份索引采用同一轮资源快照的生命周期；该派生索引只用于将查询本地节点顺序对齐到共享候选，成员有效性和容量仍由原所有者判断。每资源域的索引持有到本轮结束，多资源域时会同时保留这些派生索引；未测量其RSS或容量，不宣称内存收益。固定 Spark **v4.0.1** 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `TaskSchedulerImpl.resourceOffers/resourceOfferSingleTaskSet` 在 TaskSet 循环外创建 availableCpus/availableResources，并在后续选择中扣减；`TaskSchedulerImplSuite` 的 bulk offers 顺序反转断言证明候选顺序不能替代节点身份。这里采用轮次共享派生资源视图并保留逐查询资格判断，增加的是 cspark 完整注册身份对齐索引，不迁移 Spark 随机 offers、本地性或 Executor 权威；上游套件未运行。
 
 
 有序候选检查的固定上游核对为 Spark **v4.0.1** 的 `TaskSchedulerImpl.scala::resourceOffers/shuffleOffers` 和 `TaskSchedulerImplSuite.scala` 的 “Locality should be used for bulk offers even with delay scheduling off”：批次候选顺序与Task资格、可用容量分别处理，测试固定/反转offer顺序检验选择。Spark实际随机打乱offers，并不提供本项目的occupied/slots排序或有序快路径；本次保留cspark现有确定性负载比例与轮转合同，只在同一个纯比较器已证明有序时省去重复稳定排序，不移植Spark随机策略、本地性或资源画像。上游测试未运行，微测量只说明所测局部调用成本，不证明SQL或集群吞吐收益。
