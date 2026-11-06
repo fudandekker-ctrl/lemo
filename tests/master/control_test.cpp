@@ -4,6 +4,7 @@
 #include "../native_task_plan_fixture.hpp"
 #include "../rpc_fixture.hpp"
 #include "cspark/master/fifo_queue.hpp"
+#include "cspark/master/registry.hpp"
 #include "cspark/master/dag_scheduler.hpp"
 #include "cspark/common/cancellation.hpp"
 #include "cspark/master/scheduling.hpp"
@@ -1785,6 +1786,59 @@ void detached_readiness(const fs::path &root) {
     check(pending == 0, "detached live context retained FIFO readiness");
     query->detach();
     rejects([&] { query->submit_tasks({2, 1}, {simulated_task("detach-ready", 2, 0)}); });
+}
+void query_lock_progress() {
+    std::atomic<unsigned> older_sends{0},younger_sends{0};
+    WorkerInventory inventory;
+    inventory.worker_id="lock-worker";inventory.duckdb_version="v2.0.0";
+    inventory.hash_semantics="duckdb_hash_2_0_0";inventory.slots=1;
+    ClusterRegistry registry(60000,500,[&](const auto &,const auto &){return inventory;});
+    registry.register_worker(inventory.worker_id,"instance",{"127.0.0.1",1});
+    auto resources=registry.scheduling();const auto worker=resources.discover().at(0);
+    FifoTaskQueue fifo;TaskSchedulerImpl owner;
+    class CountingBackend final : public AsyncBackend {
+        std::atomic<unsigned> &sends_;
+    public:
+        CountingBackend(const SchedulingWorker &worker,std::atomic<unsigned> &sends):sends_(sends) {
+            nodes={SchedulingNode{worker.endpoint,worker.incarnation,true,worker.slots,worker.registration,
+                true,false,worker.task_status_updates,worker.task_protocol,worker.worker_id,worker.scan_preparation_protocol}};
+        }
+        void submit(size_t,const RemoteTask &) override {++sends_;}
+    };
+    const auto create=[&](const std::string &id,std::atomic<unsigned> &sends) {
+        NetworkSchedulingCallbacks callbacks;
+        callbacks.check_cancelled=[]{};callbacks.submit_fenced=[](const auto &send){send();};
+        callbacks.event=[](const auto &){};
+        callbacks.read_result=[](const auto &,const auto &,const auto &){return std::vector<std::string>{std::string(64,'a')};};
+        callbacks.confirm_result=[](const auto &,const auto &,const auto &,const auto &){return PreparedTaskResult{[]{}};};
+        return owner.create_query(id,{},fifo.scheduling(fifo.admit(id),resources),cspark::test::with_dispatch(callbacks),
+            std::make_unique<CountingBackend>(worker,sends));
+    };
+    const auto complete=[](const std::shared_ptr<TaskSchedulerQuery> &query) {
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        for(;;) {
+            for(const auto &event:query->poll()) {
+                check(event.kind==TaskSetEventKind::Completed,"query lock fixture failed");return;
+            }
+            check(std::chrono::steady_clock::now()<deadline,"query did not progress across state lock contention");
+        }
+    };
+    auto older=create("lock-older",older_sends);
+    auto held=older->lock_state();older->initialize();
+    older->submit_tasks({1,1},{simulated_task("lock-older",1,0)});
+    auto younger=create("lock-younger",younger_sends);younger->initialize();
+    younger->submit_tasks({1,1},{simulated_task("lock-younger",1,0)});
+    complete(younger);
+    check(!older_sends && younger_sends==1,"busy older query blocked its younger peer or dispatched under the held state lock");
+    const auto peer_done=registry.members().at(0);
+    check(!peer_done.reserved && !peer_done.occupied,"completed peer retained the sole Worker slot");
+    held.unlock();complete(older);
+    older->detach();younger->detach();
+    const auto finished=registry.members().at(0);
+    check(older_sends==1 && younger_sends==1 && !finished.reserved && !finished.occupied,
+        "unlocked older query failed to progress or leaked Registry capacity");
+    std::cout<<"QUERY_LOCK_PROGRESS older_submits_while_locked=0 younger_completions_while_locked=1 older_completions_after_unlock=1 final_reserved="
+        <<finished.reserved<<" final_occupied="<<finished.occupied<<'\n';
 }
 void taskset_offers(const fs::path &root) {
     // Register the younger context first, submit Stage 9 before Stage 2, and

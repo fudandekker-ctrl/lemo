@@ -1,4 +1,9 @@
 #include "shuffle_input_filesystem.hpp"
+#include "cspark/common/query_trace.h"
+#include "cspark/common/log_record.hpp"
+#include "cspark/common/async_log.hpp"
+#include <chrono>
+#include <iostream>
 #include <algorithm>
 #include <cstring>
 #include <limits>
@@ -63,9 +68,22 @@ class InputFileSystem final : public duckdb::FileSystem {
         std::shared_ptr<ShuffleInputBlock> block;
         duckdb::unique_ptr<duckdb::FileHandle> file;
         uint64_t position=0;
+        const bool trace=cspark_query_trace_enabled();
+        std::atomic<uint64_t> read_ns{0},read_bytes{0},await_ns{0};
+        uint64_t stamp() const {return trace?static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()):0;}
         Handle(InputFileSystem &fs,const std::string &path,duckdb::FileOpenFlags flags,
             std::shared_ptr<ShuffleInputBlock> value):FileHandle(fs,path,flags),block(std::move(value)) {}
-        void Close() override {file.reset();block.reset();}
+        void Close() override {
+            if(!block)return;
+            if(trace)capture_log([&] {
+                LogRecord record("worker","shuffle_inputs","DEBUG","shuffle_input_io");
+                record.field("message","").field("input_path",path).field("handle_id",stamp())
+                    .field("read_ns",read_ns.load()).field("read_bytes",read_bytes.load()).field("await_ns",await_ns.load());
+                emit_log(std::cout,std::move(record));
+            });
+            file.reset();block.reset();
+        }
+        ~Handle() override {Close();}
     };
     std::shared_ptr<ShuffleInputStore> store_;
     duckdb::unique_ptr<duckdb::FileSystem> local_=CreateLocal();
@@ -80,8 +98,10 @@ public:
         if(!flags.OpenForReading() || flags.OpenForWriting())throw std::invalid_argument("Shuffle inputs are read-only");
         auto block=store_->find(path);if(!block)throw std::runtime_error("Shuffle input registration expired");
         if(block->check_cancelled)block->check_cancelled();
-        if(block->await_ready)block->await_ready();
         auto handle=duckdb::make_uniq<Handle>(*this,path,flags,std::move(block));
+        const auto await_begin=handle->stamp();
+        if(handle->block->await_ready)handle->block->await_ready();
+        if(handle->trace)handle->await_ns=handle->stamp()-await_begin;
         if(!handle->block->memory && !handle->block->read_at)try {
             handle->file=local_->OpenFile(handle->block->local.file.string(),duckdb::FileFlags::FILE_FLAGS_READ,opener);
         } catch(const std::bad_alloc &) {throw;}
@@ -90,6 +110,7 @@ public:
     }
     void Read(duckdb::FileHandle &file,void *buffer,int64_t bytes,duckdb::idx_t offset) override {
         auto &handle=file.Cast<Handle>();auto &block=*handle.block;
+        const auto begin=handle.stamp();
         try {
             if(block.check_cancelled)block.check_cancelled();
             if(bytes<0 || offset>block.bytes || static_cast<uint64_t>(bytes)>block.bytes-offset)
@@ -105,6 +126,7 @@ public:
         catch(const std::bad_alloc &) {throw;}
         catch(const ShuffleStagingError &) {throw;}
         catch(const std::exception &error) {if(block.read_failed)block.read_failed(error.what());throw;}
+        if(handle.trace){handle.read_ns+=handle.stamp()-begin;handle.read_bytes+=static_cast<uint64_t>(bytes);}
 
     }
     int64_t Read(duckdb::FileHandle &file,void *buffer,int64_t bytes) override {

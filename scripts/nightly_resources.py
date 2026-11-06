@@ -114,13 +114,21 @@ def guarded_launch(request):
         subprocess.run(['docker',*request['command']],check=True,timeout=90)
 
 
+def tcp_listeners(text):
+    return [int(fields[1].rsplit(':',1)[1],16) for line in text.splitlines()[1:]
+            if (fields:=line.split())[3]=='0A']
+
+
 def observe(request):
     mem=dict(re.findall(r'^(MemTotal|MemAvailable):\s+(\d+)',Path('/proc/meminfo').read_text(),re.M))
-    sockets=subprocess.check_output(['ss','-H','-lnt'],text=True,timeout=30)
+    ports=[]
+    for name in ('tcp','tcp6'):
+        path=Path('/proc/net')/name
+        if path.exists():ports.extend(tcp_listeners(path.read_text()))
     disk=os.statvfs(request['remote_parent'])
     return (cpu_list(Path('/sys/devices/system/cpu/online').read_text().strip()),
             int(mem['MemTotal'])*1024,int(mem['MemAvailable'])*1024,
-            disk.f_bavail*disk.f_frsize,[int(p) for p in re.findall(r':(\d+)\s',sockets)])
+            disk.f_bavail*disk.f_frsize,ports)
 
 
 def serve(request):

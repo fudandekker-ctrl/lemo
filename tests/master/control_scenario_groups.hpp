@@ -27,6 +27,7 @@ void run_control_group(const fs::path &root, const std::string &group) {
         offer_batch_mock();
         capability_snapshot_query(root / "capability-snapshot");
         taskset_offers(root / "taskset-offers");
+        query_lock_progress();
         pending_offer_bound(root / "pending-offer-bound");
         detached_readiness(root / "detach-ready");
         completed_readiness(root / "completed-ready");

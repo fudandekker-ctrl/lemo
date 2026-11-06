@@ -356,6 +356,12 @@ nightly / 单轮 / trace / 准备均由 `nightly_resources.py` 动态申请远�
 
 选定 SQL trace 可使用 `--trace-runtime-filter on|off`，仅允许 `--tpcds-trace`。两组固定AQE off、保留生产Parquet和原有资源预算，配置写入本次 `nightly-config.json`，不污染标准nightly默认值。先 `--list`，核验匹配制品并 `--check-only` 后执行；新源码须先通过既有独立 `--nightly --prepare-only` 准备。比较同一制品的输出行数/字节、传播选择与实际扫描准备日志、SQL耗时及同文件oracle；未及时就绪的可选过滤不当作成功。该模式不是完整nightly，不自动归档。语义与等待边界见[多跳过滤](../design/distributed-execution.md#8-shuffle)。
 
+选定 SQL 的 Parquet 内部诊断可使用 `--duckdb-parquet-diagnostics`，制品准备、trace 预检及执行须保持一致；计时定义、固定源码补丁与嵌套关系见[性能计量](benchmarking.md#选配-parquet-内部计时制品)。普通库和诊断库独立保留，不替换共享依赖。
+
+宿主机没有 Python 3 时，站点可显式设置 `resource_helper_image` 为已有固定镜像的 SHA256。资源 helper 只借用其解释器，保留 host PID/network、原 remote_parent registry/flock 及宿主 Docker 接口，端口观察读取同一网络命名空间的 `/proc/net/tcp`/`tcp6`。这不改变分配策略、所有权或失败保留规则；运行仍通过统一入口，不手工接管其他运行。
+
+内置远端准备的站点可选 `grpc_prefix` 指向已有独立 gRPC 安装；准备容器只读挂载并交给 `prepare_dev.py --grpc-prefix` 做配方、工具链和实际文件校验，不匹配则拒绝，不能复用另一 checkout 的 build 目录。
+
 ### 显式远端真实 Worker 组群观测
 
 `membership_process_remote` 使用 `scripts/nightly/site.json` 的远端、认证、固定构建镜像和只读依赖入口，在新的 `/mnt/disk1/cspark-membership-process-*` 目录准备当前源码。它不运行 nightly、不读取测试数据，不随默认集合访问远端：

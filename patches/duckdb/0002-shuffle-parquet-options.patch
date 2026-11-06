@@ -1,0 +1,292 @@
+--- a/extension/parquet/parquet_extension.cpp
++++ b/extension/parquet/parquet_extension.cpp
+@@ -110,6 +110,7 @@
+ 	idx_t data_page_size_limit = PrimitiveColumnWriter::MAX_UNCOMPRESSED_PAGE_SIZE;
+ 
+ 	bool enable_bloom_filters = true;
++	bool cspark_write_statistics = true;
+ 	//! What false positive rate are we willing to accept for bloom filters
+ 	double bloom_filter_false_positive_ratio = 0.01;
+ 
+@@ -154,6 +155,7 @@
+ 	copy_options["data_page_size_limit"] = CopyOption(LogicalType::UBIGINT, CopyOptionMode::WRITE_ONLY);
+ 	copy_options["bloom_filter_false_positive_ratio"] = CopyOption(LogicalType::DOUBLE, CopyOptionMode::WRITE_ONLY);
+ 	copy_options["debug_use_openssl"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::READ_WRITE);
++	copy_options["cspark_write_statistics"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
+ 	copy_options["write_bloom_filter"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
+ 	copy_options["compression_level"] = CopyOption(LogicalType::BIGINT, CopyOptionMode::WRITE_ONLY);
+ 	copy_options["parquet_version"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
+@@ -321,6 +323,8 @@
+ 				                      PrimitiveColumnWriter::MAX_UNCOMPRESSED_PAGE_SIZE);
+ 			}
+ 			bind_data->data_page_size_limit = val;
++		} else if (option_name == "cspark_write_statistics") {
++			bind_data->cspark_write_statistics = BooleanValue::Get(option_values[0].DefaultCastAs(LogicalType::BOOLEAN));
+ 		} else if (option_name == "write_bloom_filter") {
+ 			bind_data->enable_bloom_filters = BooleanValue::Get(option_values[0].DefaultCastAs(LogicalType::BOOLEAN));
+ 		} else if (option_name == "bloom_filter_false_positive_ratio") {
+@@ -427,6 +431,7 @@
+ 	}
+ 	options.open_flags = flags;
+ 	global_state->writer = make_uniq<ParquetWriter>(context, fs, std::move(options), parquet_bind.kv_metadata);
++	global_state->writer->cspark_write_statistics = parquet_bind.cspark_write_statistics;
+ 	return std::move(global_state);
+ }
+ 
+@@ -772,6 +777,7 @@
+ static void ParquetCopySerialize(Serializer &serializer, const FunctionData &bind_data_p,
+                                  const CopyFunction &function) {
+ 	auto &bind_data = bind_data_p.Cast<ParquetWriteBindData>();
++	if(!bind_data.cspark_write_statistics)throw NotImplementedException("diagnostic statistics option is not a serialized COPY contract");
+ 	serializer.WriteProperty(100, "sql_types", bind_data.sql_types);
+ 	serializer.WriteProperty(101, "column_names", bind_data.column_names);
+ 	serializer.WriteProperty(102, "codec", bind_data.codec);
+--- a/extension/parquet/parquet_reader.cpp
++++ b/extension/parquet/parquet_reader.cpp
+@@ -1488,6 +1488,7 @@
+ }
+ 
+ ParquetReader::~ParquetReader() {
++	try {diagnostic.EmitRead(GetFileName());} catch (...) {}
+ }
+ 
+ const FileMetaData *ParquetReader::GetFileMetadata() const {
+@@ -1810,7 +1811,9 @@
+ 	auto prune_result = FilterPropagateResult::NO_PRUNING_POSSIBLE;
+ 	bool is_generated_column = schema_column_index >= group.columns.size();
+ 	bool is_expression = column_reader.Schema().schema_type == ParquetColumnSchemaType::EXPRESSION;
++	if (diagnostic.enabled) ++diagnostic.stats_checks;
+ 	auto stats = column_reader.Stats(state.group_index, group.columns);
++	if (diagnostic.enabled && schema_column_index < group.columns.size() && group.columns[schema_column_index].meta_data.__isset.statistics) ++diagnostic.stats_present;
+ 	if (stats) {
+ 		bool has_min_max = false;
+ 		if (!is_generated_column) {
+@@ -1832,6 +1835,7 @@
+ 			prune_result = expr_filter.CheckStatistics(context, *stats);
+ 		}
+ 	}
++	if(diagnostic.enabled && (prune_result==FilterPropagateResult::FILTER_ALWAYS_FALSE || prune_result==FilterPropagateResult::FILTER_FALSE_OR_NULL)) ++diagnostic.stats_rejects;
+ 	return prune_result;
+ }
+ 
+@@ -1893,12 +1897,19 @@
+ 				auto hash_strategy = bloom_reader ? ParquetStatisticsUtils::GetBloomFilterHashStrategy(
+ 				                                        bloom_reader->Schema(), interval_bloom_filter_version)
+ 				                                  : nullopt;
++                if (diagnostic.enabled && check_bloom_filter && bloom_reader && bloom_filter &&
++                    bloom_reader->Schema().schema_type == ParquetColumnSchemaType::COLUMN &&
++                    bloom_reader->ColumnIndex() < group.columns.size() && hash_strategy) {
++                    ++diagnostic.bloom_checks;
++                    if(group.columns[bloom_reader->ColumnIndex()].meta_data.__isset.bloom_filter_offset) ++diagnostic.bloom_present;
++                }
+ 				if (check_bloom_filter && bloom_reader && bloom_filter &&
+ 				    bloom_reader->Schema().schema_type == ParquetColumnSchemaType::COLUMN &&
+ 				    bloom_reader->ColumnIndex() < group.columns.size() && hash_strategy &&
+ 				    ParquetStatisticsUtils::BloomFilterExcludes(
+ 				        *bloom_filter, group.columns[bloom_reader->ColumnIndex()].meta_data, *state.thrift_file_proto,
+ 				        allocator, bloom_reader->Schema(), *hash_strategy)) {
++					if(diagnostic.enabled)++diagnostic.bloom_rejects;
+ 					prune_result = FilterPropagateResult::FILTER_ALWAYS_FALSE;
+ 				}
+ 			}
+@@ -2496,6 +2507,7 @@
+ }
+ 
+ AsyncResult ParquetReader::Process(ClientContext &context, ParquetReaderScanState &state, DataChunk &result) {
++	ParquetDiagnosticTimer timer(diagnostic, diagnostic.scan_ns);
+ 	const bool log_prefetch =
+ 	    Logger::Get(context).ShouldLog(ParquetPrefetchLogType::NAME, ParquetPrefetchLogType::LEVEL);
+ 	const idx_t group_num_rows = GetGroup(state).num_rows;
+--- a/extension/parquet/column_reader.cpp
++++ b/extension/parquet/column_reader.cpp
+@@ -408,6 +408,7 @@
+ 		PrepareDataPage(page_hdr);
+ 		break;
+ 	case PageType::DICTIONARY_PAGE: {
++		if(reader.diagnostic.enabled)++reader.diagnostic.dictionary_reads;
+ 		PreparePage(page_hdr);
+ 		auto dictionary_size = page_hdr.dictionary_page_header.num_values;
+ 		if (dictionary_size < 0) {
+--- a/extension/parquet/parquet_writer.cpp
++++ b/extension/parquet/parquet_writer.cpp
+@@ -1501,7 +1501,15 @@
+ 	// flush to disk
+ 	writer->Close();
+ 	writer.reset();
+-	diagnostic.Emit(options.file_name);
++	if (diagnostic.enabled) {
++        diagnostic.row_groups = file_meta_data.row_groups.size();
++        for (const auto &group : file_meta_data.row_groups) for (const auto &column : group.columns) {
++            diagnostic.metadata_stats += column.meta_data.__isset.statistics;
++            diagnostic.metadata_bloom += column.meta_data.__isset.bloom_filter_offset;
++            diagnostic.metadata_dictionary += column.meta_data.__isset.dictionary_page_offset;
++        }
++    }
++	try {diagnostic.Emit(options.file_name);} catch (...) {}
+ }
+ 
+ GeoParquetFileMetadata &ParquetWriter::GetGeoParquetData() {
+--- a/extension/parquet/include/parquet_writer.hpp
++++ b/extension/parquet/include/parquet_writer.hpp
+@@ -193,6 +193,7 @@
+ class ParquetWriter {
+ public:
+ 	ParquetDiagnostic diagnostic;
++	bool cspark_write_statistics = true;
+ 	ParquetWriter(ClientContext &context, FileSystem &fs, ParquetWriterOptions &&options,
+ 	              const vector<pair<string, string>> &kv_metadata);
+ 	~ParquetWriter();
+--- a/extension/parquet/include/parquet_reader.hpp
++++ b/extension/parquet/include/parquet_reader.hpp
+@@ -7,6 +7,7 @@
+ //===----------------------------------------------------------------------===//
+ 
+ #pragma once
++#include "parquet_diagnostic.hpp"
+ 
+ #include <stdint.h>
+ #include <exception>
+@@ -357,6 +358,7 @@
+ 
+ class ParquetReader : public BaseFileReader {
+ public:
++	mutable ParquetDiagnostic diagnostic;
+ 	//! Virtual column identifier for the "file_row_group_number" column (the file-relative row group index of each row)
+ 	static constexpr column_t COLUMN_IDENTIFIER_FILE_ROW_GROUP_NUMBER = UINT64_C(9223372036854775820);
+ 
+--- a/extension/parquet/include/parquet_diagnostic.hpp
++++ b/extension/parquet/include/parquet_diagnostic.hpp
+@@ -12,13 +12,29 @@
+     std::atomic<uint64_t> buffer_ns{0}, prepare_ns{0}, prepare_cpu_ns{0}, flush_ns{0}, flush_lock_ns{0}, compress_ns{0};
+     static uint64_t Now() {return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());}
+     static uint64_t Cpu() {struct timespec ts{};return clock_gettime(CLOCK_THREAD_CPUTIME_ID,&ts)==0?uint64_t(ts.tv_sec)*1000000000ULL+ts.tv_nsec:0;}
++    const uint64_t reader_id=enabled?Now():0;
++    std::atomic<uint64_t> metadata_stats{0}, metadata_bloom{0}, metadata_dictionary{0}, row_groups{0};
++    std::atomic<uint64_t> scan_ns{0}, stats_checks{0}, stats_present{0}, stats_rejects{0}, bloom_checks{0}, bloom_present{0}, bloom_rejects{0}, dictionary_reads{0};
++    void EmitRead(const std::string &path) {
++        if(!enabled)return;
++        std::ostringstream out;out << "{\"event\":\"parquet_reader_timing\",\"input_path\":\"";
++        for(unsigned char c:path){if(c=='"'||c=='\\')out<<'\\';if(c<32){const char hex[]="0123456789abcdef";out<<"\\u00"<<hex[c>>4]<<hex[c&15];}else out<<c;}
++        out << "\",\"reader_id\":" << reader_id << ",\"scan_ns\":" << scan_ns.load()
++            << ",\"stats_checks\":" << stats_checks.load() << ",\"stats_present\":" << stats_present.load()
++            << ",\"stats_rejects\":" << stats_rejects.load() << ",\"bloom_checks\":" << bloom_checks.load()
++            << ",\"bloom_present\":" << bloom_present.load() << ",\"bloom_rejects\":" << bloom_rejects.load()
++            << ",\"dictionary_reads\":" << dictionary_reads.load() << "}";
++        const auto line=out.str();std::fprintf(stderr,"%s\n",line.c_str());
++    }
+     void Emit(const std::string &path) {
+         if(!enabled)return;
+         std::ostringstream out;out << "{\"event\":\"parquet_internal_timing\",\"output_path\":\"";
+         for(unsigned char c:path){if(c=='"'||c=='\\')out<<'\\';if(c<32){const char hex[]="0123456789abcdef";out<<"\\u00"<<hex[c>>4]<<hex[c&15];}else out<<c;}
+         out << "\",\"buffer_ns\":" << buffer_ns.load() << ",\"prepare_ns\":" << prepare_ns.load()
+             << ",\"prepare_cpu_ns\":" << prepare_cpu_ns.load() << ",\"flush_ns\":" << flush_ns.load()
+-            << ",\"flush_lock_ns\":" << flush_lock_ns.load() << ",\"compress_ns\":" << compress_ns.load() << "}";
++            << ",\"flush_lock_ns\":" << flush_lock_ns.load() << ",\"compress_ns\":" << compress_ns.load()
++            << ",\"metadata_stats\":" << metadata_stats.load() << ",\"metadata_bloom\":" << metadata_bloom.load()
++            << ",\"metadata_dictionary\":" << metadata_dictionary.load() << ",\"row_groups\":" << row_groups.load() << "}";
+         const auto line=out.str();std::fprintf(stderr,"%s\n",line.c_str());
+     }
+ };
+--- a/extension/parquet/include/writer/templated_column_writer.hpp
++++ b/extension/parquet/include/writer/templated_column_writer.hpp
+@@ -37,7 +37,7 @@
+ 		}
+ 
+ 		TGT target_value = OP::template Operation<SRC, TGT>(ptr[r]);
+-		OP::template HandleStats<SRC, TGT>(stats, target_value);
++		if (stats) OP::template HandleStats<SRC, TGT>(stats, target_value);
+ 
+ 		if (COPY_DIRECTLY_FROM_VECTOR) {
+ 			continue;
+@@ -263,7 +263,7 @@
+ 	}
+ 
+ 	unique_ptr<ColumnWriterStatistics> InitializeStatsState() override {
+-		return OP::template InitializeStats<SRC, TGT>();
++		return writer.cspark_write_statistics ? OP::template InitializeStats<SRC, TGT>() : nullptr;
+ 	}
+ 
+ 	bool HasDictionary(PrimitiveColumnWriterState &state_p) override {
+@@ -302,7 +302,7 @@
+ 		state.dictionary.IterateValues([&](const SRC &src_value, const TGT &tgt_value) {
+ 			if (!STATS_PER_OCCURRENCE) {
+ 				// update the statistics
+-				OP::template HandleStats<SRC, TGT>(stats, tgt_value);
++				if (stats) OP::template HandleStats<SRC, TGT>(stats, tgt_value);
+ 			}
+ 			if (state.bloom_filter) {
+ 				// update the bloom filter
+@@ -367,7 +367,7 @@
+ 				}
+ 				const auto &src_value = data_ptr[r];
+ 				if (STATS_PER_OCCURRENCE) {
+-					OP::template HandleStats<SRC, TGT>(stats, OP::template Operation<SRC, TGT>(src_value));
++					if (stats) OP::template HandleStats<SRC, TGT>(stats, OP::template Operation<SRC, TGT>(src_value));
+ 				}
+ 				const auto value_index = page_state.dictionary.GetIndex(src_value);
+ 				page_state.dict_encoder.WriteValue(temp_writer, value_index);
+@@ -383,7 +383,7 @@
+ 						continue;
+ 					}
+ 					const TGT target_value = OP::template Operation<SRC, TGT>(data_ptr[r]);
+-					OP::template HandleStats<SRC, TGT>(stats, target_value);
++					if (stats) OP::template HandleStats<SRC, TGT>(stats, target_value);
+ 					page_state.dbp_encoder.BeginWrite(temp_writer, target_value);
+ 					page_state.dbp_initialized = true;
+ 					r++; // skip over
+@@ -396,7 +396,7 @@
+ 					continue;
+ 				}
+ 				const TGT target_value = OP::template Operation<SRC, TGT>(data_ptr[r]);
+-				OP::template HandleStats<SRC, TGT>(stats, target_value);
++				if (stats) OP::template HandleStats<SRC, TGT>(stats, target_value);
+ 				page_state.dbp_encoder.WriteValue(temp_writer, target_value);
+ 			}
+ 			break;
+@@ -410,7 +410,7 @@
+ 						continue;
+ 					}
+ 					const TGT target_value = OP::template Operation<SRC, TGT>(data_ptr[r]);
+-					OP::template HandleStats<SRC, TGT>(stats, target_value);
++					if (stats) OP::template HandleStats<SRC, TGT>(stats, target_value);
+ 					page_state.dlba_encoder.BeginWrite(BufferAllocator::Get(writer.GetContext()), temp_writer,
+ 					                                   target_value);
+ 					page_state.dlba_initialized = true;
+@@ -424,7 +424,7 @@
+ 					continue;
+ 				}
+ 				const TGT target_value = OP::template Operation<SRC, TGT>(data_ptr[r]);
+-				OP::template HandleStats<SRC, TGT>(stats, target_value);
++				if (stats) OP::template HandleStats<SRC, TGT>(stats, target_value);
+ 				page_state.dlba_encoder.WriteValue(temp_writer, target_value);
+ 			}
+ 			break;
+@@ -439,7 +439,7 @@
+ 					continue;
+ 				}
+ 				const TGT target_value = OP::template Operation<SRC, TGT>(data_ptr[r]);
+-				OP::template HandleStats<SRC, TGT>(stats, target_value);
++				if (stats) OP::template HandleStats<SRC, TGT>(stats, target_value);
+ 				page_state.bss_encoder.WriteValue(target_value);
+ 			}
+ 			break;
+--- a/extension/parquet/writer/primitive_column_writer.cpp
++++ b/extension/parquet/writer/primitive_column_writer.cpp
+@@ -372,7 +372,7 @@
+ 		column_chunk.meta_data.__isset.encoding_stats = true;
+ 	}
+ 
+-	if (!state.stats_state) {
++	if (!writer.cspark_write_statistics || !state.stats_state) {
+ 		return;
+ 	}
+ 	// a NULL ancestor counts as a NULL of this column, the children count it once as a parent NULL
+@@ -416,7 +416,7 @@
+ 			column_chunk.meta_data.statistics.__isset.is_max_value_exact = true;
+ 		}
+ 	}
+-	if (HasDictionary(state)) {
++	if (writer.cspark_write_statistics && HasDictionary(state)) {
+ 		column_chunk.meta_data.statistics.distinct_count = UnsafeNumericCast<int64_t>(DictionarySize(state));
+ 		column_chunk.meta_data.statistics.__isset.distinct_count = true;
+ 		column_chunk.meta_data.__isset.statistics = true;

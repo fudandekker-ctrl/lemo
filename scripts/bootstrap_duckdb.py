@@ -7,6 +7,7 @@ import pathlib
 import platform
 import urllib.request
 import tarfile
+import shutil
 
 VERSION = "2.0.0"
 SOURCE_SHA256 = "7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00"
@@ -35,6 +36,9 @@ def main():
     parser.add_argument("--target", choices=ARTIFACTS, help="artifact platform; defaults to host")
     parser.add_argument("--destination", type=pathlib.Path, help="installation/cache directory")
     parser.add_argument("--cpp", action="store_true", help="also install matching checksum-pinned C++ source headers")
+    parser.add_argument('--parquet-diagnostics', action='store_true', help='Build the pinned source with timing-only Parquet instrumentation')
+    parser.add_argument('--source-root', type=pathlib.Path, help='Read-only official archive cache for diagnostic preparation')
+    parser.add_argument('--jobs', type=int, default=4)
     args = parser.parse_args()
     native = native_target()
     target = args.target or native
@@ -47,6 +51,21 @@ def main():
         parser.error("cross-platform artifacts cannot replace the default host dependency")
     sha256, size, library = ARTIFACTS[target]
     root.mkdir(parents=True, exist_ok=True)
+    if args.parquet_diagnostics:
+        if target != native or not args.cpp or args.jobs < 1:
+            parser.error('diagnostic preparation requires native --cpp and positive --jobs')
+        from duckdb_parquet_diagnostics import verify, build
+        if verify(root, library):
+            return
+        if (root / 'parquet-diagnostics.json').exists():
+            raise RuntimeError('Existing diagnostic dependency failed verification; preserve it and use a fresh destination')
+        if args.source_root:
+            if args.source_root.resolve() == root:
+                parser.error('diagnostic destination must differ from the read-only archive source')
+            for name in (f'duckdb-shared-libs-{target}.tar.gz', f'v{VERSION}-source.tar.gz'):
+                destination = root / name
+                if not destination.exists():
+                    shutil.copyfile(args.source_root / name, destination)
     archive = root / f"duckdb-shared-libs-{target}.tar.gz"
     url = f"https://github.com/duckdb/duckdb/releases/download/v{VERSION}/{archive.name}"
 
@@ -120,6 +139,8 @@ def main():
                 target_header = root / "source" / "src" / "include" / relative
                 target_header.parent.mkdir(parents=True, exist_ok=True)
                 target_header.write_bytes(source.extractfile(member).read())
+    if args.parquet_diagnostics:
+        build(root, library, args.jobs)
     print(f"DuckDB v{VERSION} verified and installed for {target} at {root}")
 
 
