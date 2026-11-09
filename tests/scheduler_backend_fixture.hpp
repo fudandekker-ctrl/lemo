@@ -44,6 +44,14 @@ private:
     }
     AsyncWorkPool io_{8};
 };
+// Legacy control fixtures use bounded observation; production DAG blocks in
+// wait_events. Keep their original observation budget outside production code.
+inline std::vector<TaskSetEvent> observe_scheduler(TaskSchedulerQuery &query) {
+    auto events = query.poll();
+    if (!events.empty()) return events;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    return query.poll();
+}
 inline NetworkSchedulingCallbacks with_dispatch(NetworkSchedulingCallbacks callbacks) {
     if(!callbacks.acquire_dispatch)callbacks.acquire_dispatch=[check=callbacks.check_cancelled] {
         if(check)check();

@@ -22,7 +22,7 @@ struct SharedResourceOffers {
     std::unordered_map<std::string, size_t> indexed;
 };
 std::optional<TaskSchedulerQuery::PipelineSnapshot> TaskSchedulerQuery::pipeline_snapshot(size_t limit) {
-    std::unique_lock<std::recursive_mutex> lock(mutex_, std::try_to_lock);
+    std::unique_lock<SchedulingMutex<std::recursive_mutex>> lock(mutex_, std::try_to_lock);
     if (!lock.owns_lock()) return {};
     PipelineSnapshot snapshot;
     for (const auto &entry : task_sets_) {
@@ -107,6 +107,7 @@ void TaskSchedulerQuery::initialize() {
     check(transport_pool_ && result_pool_ && wake_scheduler_, "scheduler host not attached");
     initialized_ = true;
     backend_->initialize();
+    wake_scheduler_();
 }
 void TaskSchedulerQuery::record(size_t index, const std::string &state, const std::string &detail,
     std::optional<TaskFailure> failure) {
@@ -260,7 +261,7 @@ void TaskSchedulerQuery::clear_result_waiters(TaskSetManager &manager) {
     }
 }
 void TaskSchedulerQuery::wake_result_waiters() {
-    if (stopped_ || detached_ || failure_ || std::chrono::steady_clock::now() < result_pool_retry_) return;
+    if (stopped_ || detached_ || failure_ || result_pool_blocked_) return;
     bool queued = false;
     const auto wake = [&](auto &queue, size_t permits, bool confirm) {
         for (auto it = queue.begin(); it != queue.end() && permits;) {
@@ -399,7 +400,7 @@ void TaskSchedulerQuery::resource_offers(SharedResourceOffers *shared) {
         size_t(256) - turn_budget_);
     announce_pending();
     // Continue exhausted admission rounds only after a successful reservation.
-    // A rejected last offer must wait for existing credit/deadline/periodic
+    // A rejected last offer must wait for existing credit/deadline/resource
     // wakeups. Preserve the wakeup when normal progression already used the turn.
     if (wake_scheduler_ && !turn_budget_ &&
         (!admission_budget || history_.size() > attempts_before)) wake_scheduler_();
@@ -529,23 +530,44 @@ std::vector<TaskSetEvent> TaskSchedulerQuery::advance() {
     announce_pending();
     return events;
 }
+void TaskSchedulerQuery::acknowledge_events() {
+    auto lock = lock_state();
+    if (!dag_handoff_pending_) return;
+    dag_handoff_pending_ = false;
+    if (wake_scheduler_) wake_scheduler_();
+}
 std::vector<TaskSetEvent> TaskSchedulerQuery::poll() {
-
+    acknowledge_events();
     auto lock = lock_state();
     callbacks_.check_cancelled();
     if (failure_) std::rethrow_exception(failure_);
-    changed_.wait_for(lock, std::chrono::milliseconds(10), [&] {
-        return failure_ || !delivered_.empty() || !worker_losses_.empty() || detached_;
-    });
-    if (failure_) std::rethrow_exception(failure_);
     auto events = std::move(delivered_); delivered_.clear();
-    // Losses and TaskSet events belong to the same control turn. A later loss
-    // cannot overtake an already delivered completion and delete its handoff.
-    // A caller may poll again before consuming the loss mailbox. Keep every
-    // registration loss until take_worker_losses acknowledges it.
     for (auto &loss : worker_losses_) returned_losses_.push_back(std::move(loss));
     worker_losses_.clear();
+    // Explicit nonblocking observers retain the original consumption contract.
+    dag_handoff_pending_ = false;
+    if (wake_scheduler_) wake_scheduler_();
     return events;
+}
+std::vector<TaskSetEvent> TaskSchedulerQuery::wait_events(std::chrono::steady_clock::time_point until) {
+    acknowledge_events();
+    auto seen = dag_wake_->version();
+    for (;;) {
+        {
+            auto lock = lock_state();
+            callbacks_.check_cancelled();
+            if (failure_) std::rethrow_exception(failure_);
+            if (detached_ || !delivered_.empty() || !worker_losses_.empty()) {
+                auto events = std::move(delivered_); delivered_.clear();
+                for (auto &loss : worker_losses_) returned_losses_.push_back(std::move(loss));
+                worker_losses_.clear();
+                dag_handoff_pending_ = !events.empty() || !returned_losses_.empty();
+                return events;
+            }
+        }
+        if (std::chrono::steady_clock::now() >= until) return {};
+        dag_wake_->wait(seen, until);
+    }
 }
 void TaskSchedulerQuery::drain_work() {
     for (auto &work : background_rpc_) if (work.valid()) work.wait();
@@ -575,7 +597,7 @@ void TaskSchedulerQuery::detach() {
         {std::lock_guard<std::mutex> inbox(status_mutex_);accepting_status_=false;status_inbox_.clear();}
         // Withdraw readiness, retaining dispatched/unknown reservations.
         for (auto &entry : task_sets_) {entry.second->send_admission_->close();clear_result_waiters(*entry.second);withdraw(*entry.second);}
-        changed_.notify_all();
+        dag_wake_->notify();
     }
     // No pool work can enter Task/Attempt state. The control thread skips a
     // detached context. Serialize repeated joins without holding query state.
@@ -593,7 +615,9 @@ void TaskSchedulerQuery::detach() {
 TaskSchedulerImpl::TaskSchedulerImpl(DispatchPipelineLimits limits)
     : dispatch_budget_(limits), preparations_(limits.preparation_threads,limits.prepared_tasks),
       senders_(limits.sender_threads,limits.sends), control_([this] { run(); }) {
-    dispatch_budget_.set_wake([signal=signal_]{signal->notify();});
+    dispatch_budget_.set_wake([signal=signal_]{signal->notify_all_queries();});
+    for (auto *pool : {&preparations_, &senders_, &transport_, &results_})
+        pool->set_capacity_wake([signal=signal_] { signal->notify_all_queries(); });
 }
 TaskSchedulerImpl::~TaskSchedulerImpl() {
     { std::lock_guard<std::mutex> lock(mutex_); stopping_ = true; }
@@ -612,7 +636,13 @@ std::shared_ptr<TaskSchedulerQuery> TaskSchedulerImpl::create_query(std::string 
         std::move(resources), std::move(callbacks), std::move(backend)));
     context->transport_pool_ = &transport_; context->result_pool_ = &results_;
     context->preparation_pool_=&preparations_;context->sender_pool_=&senders_;context->dispatch_budget_=&dispatch_budget_;
-    context->wake_scheduler_ = [signal = signal_] { signal->notify(); };
+    context->wake_scheduler_ = [signal = signal_, ready=context->ready_] { ready->store(true); signal->notify(); };
+    context->mutex_.set_wake(context->wake_scheduler_);
+    if (context->scheduling_.subscribe_changes)
+        context->resource_subscription_ = context->scheduling_.subscribe_changes(context->wake_scheduler_);
+    if (context->callbacks_.subscribe_execution)
+        context->execution_subscription_ = context->callbacks_.subscribe_execution(
+            [wake=context->wake_scheduler_, dag=context->dag_wake_] { wake(); dag->notify(); });
     {
         std::lock_guard<std::mutex> lock(mutex_);
         check(!stopping_, "master scheduler stopping");
@@ -637,14 +667,21 @@ void TaskSchedulerImpl::status_updates(const SchedulingWorker &worker,const std:
     bool accepted=false;
     try {
         for (const auto &delivery : deliveries)
-            accepted |= delivery.first->post_task_status(worker, *delivery.second);
+            if (delivery.first->post_task_status(worker, *delivery.second)) {
+                accepted = true; delivery.first->wake_scheduler_();
+            }
     } catch (...) {if(accepted)signal_->notify();throw;}
     if(accepted)signal_->notify();
 }
 void TaskSchedulerImpl::run() {
+    using Clock = std::chrono::steady_clock;
+    auto seen = uint64_t(0);
+    auto next = Clock::time_point::max();
     while (true) {
         std::vector<std::shared_ptr<TaskSchedulerQuery>> queries;
-        signal_->wait();
+        signal_->event.wait(seen, next);
+        next = Clock::time_point::max();
+        const bool all = signal_->all.exchange(false);
         {
             std::unique_lock<std::mutex> lock(mutex_);
             if (stopping_) return;
@@ -655,32 +692,46 @@ void TaskSchedulerImpl::run() {
             for (auto it = query_index_.begin(); it != query_index_.end();)
                 if (it->second.expired()) it = query_index_.erase(it); else ++it;
         }
+        const auto now = Clock::now();
+        std::set<TaskSchedulerQuery *> progress;
+        for (const auto &query : queries)
+            if (query->ready_->exchange(false) || all || query->next_wake_ <= now) progress.insert(query.get());
         std::stable_sort(queries.begin(), queries.end(), [](const auto &a, const auto &b) {
             return a->scheduling_.priority < b->scheduling_.priority;
         });
         for (auto &query : queries) {
-            std::unique_lock<std::recursive_mutex> lock(query->mutex_, std::try_to_lock);
-            if (!lock || !query->initialized_ || query->detached_ || query->stopped_ || query->failure_) continue;
+            if (!progress.count(query.get())) continue;
+            std::unique_lock<SchedulingMutex<std::recursive_mutex>> lock(query->mutex_, std::try_to_lock);
+            if (!lock) { query->ready_->store(true); query->next_wake_ = Clock::time_point::max(); continue; }
+            if (!query->initialized_ || query->detached_ || query->stopped_ || query->failure_) continue;
             // The budget is per host round, even when a completion mailbox
             // prevents another progress pass before DAG acknowledgement.
             query->turn_budget_ = 256;
-            if (!query->delivered_.empty() || !query->worker_losses_.empty()) continue;
+            if (all) query->result_pool_blocked_ = false;
+            if (query->dag_handoff_pending_ || !query->delivered_.empty() || !query->worker_losses_.empty()) continue;
+            for (auto &entry : query->task_sets_) {
+                auto &manager = *entry.second;
+                for (auto index : manager.local_waiters_) manager.queue_task(index);
+                manager.local_waiters_.clear();
+            }
             try {
                 auto events = query->advance();
                 for (auto &event : events) query->delivered_.push_back(std::move(event));
             } catch (...) { query->failure_ = std::current_exception(); }
-            if (query->failure_ || !query->delivered_.empty() || !query->worker_losses_.empty()) query->changed_.notify_all();
+            if (query->failure_ || !query->delivered_.empty() || !query->worker_losses_.empty()) query->dag_wake_->notify();
         }
         // Progress every query before spending this round's released capacity.
         // A completed sibling awaiting DAG acknowledgement retains its priority.
         std::unordered_map<const void *, SharedResourceOffers> resource_pools;
         for (auto &query : queries) {
-            std::unique_lock<std::recursive_mutex> lock(query->mutex_, std::try_to_lock);
-            if (!lock || !query->initialized_ || query->detached_ || query->stopped_ || query->failure_ ||
-                !query->worker_losses_.empty() || !query->can_place()) continue;
+            std::unique_lock<SchedulingMutex<std::recursive_mutex>> lock(query->mutex_, std::try_to_lock);
+            if (!lock) { query->ready_->store(true); query->next_wake_ = Clock::time_point::max(); continue; }
+            if (!query->initialized_ || query->detached_ || query->stopped_ || query->failure_ ||
+                query->dag_handoff_pending_ || !query->worker_losses_.empty() || !query->can_place()) continue;
             if (std::any_of(query->delivered_.begin(), query->delivered_.end(), [](const auto &event) {
                     return event.kind != TaskSetEventKind::Completed;
                 })) continue;
+            if (!progress.count(query.get())) query->turn_budget_ = 256;
             try {
                 auto &hooks = query->scheduling_;
                 SharedResourceOffers *offers = nullptr;
@@ -691,7 +742,24 @@ void TaskSchedulerImpl::run() {
                     offers = &found->second;
                 }
                 query->resource_offers(offers);
-            } catch (...) { query->failure_ = std::current_exception(); query->changed_.notify_all(); }
+                // Admission can fail before creating an active Attempt. Its
+                // failure still needs the ordinary event collection turn.
+                for (const auto &entry : query->task_sets_)
+                    if (entry.second->failure_ && !entry.second->event_emitted_) query->wake_scheduler_();
+            } catch (...) { query->failure_ = std::current_exception(); query->dag_wake_->notify(); }
+        }
+        for (auto &query : queries) {
+            std::unique_lock<SchedulingMutex<std::recursive_mutex>> lock(query->mutex_, std::try_to_lock);
+            if (!lock) { query->ready_->store(true); query->next_wake_ = Clock::time_point::max(); continue; }
+            query->next_wake_ = Clock::time_point::max();
+            if (query->initialized_ && !query->detached_ && !query->stopped_ && !query->failure_ &&
+                !query->dag_handoff_pending_ && query->delivered_.empty() && query->worker_losses_.empty()) {
+                for (const auto &entry : query->task_sets_) {
+                    const auto &deadlines = entry.second->deadlines_;
+                    if (!deadlines.empty()) query->next_wake_ = std::min(query->next_wake_, deadlines.begin()->first.first);
+                }
+            }
+            next = std::min(next, query->next_wake_);
         }
     }
 }

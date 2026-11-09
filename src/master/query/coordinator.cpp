@@ -59,8 +59,9 @@ struct NetworkCoordinator::Impl {
     std::shared_ptr<const AdaptivePhysicalPlan> physical_plan;
     bool used = false;
     std::atomic<bool> cancelled{false};
-    std::mutex terminal_mutex;
-    DispatchFence dispatch_fence{terminal_mutex};
+    std::shared_ptr<SchedulingSignal> execution_changes = std::make_shared<SchedulingSignal>();
+    SchedulingMutex<std::mutex> terminal_mutex;
+    BasicDispatchFence<SchedulingMutex<std::mutex>> dispatch_fence{terminal_mutex};
     bool terminal = false, table_handoff_published = false;
     bool table_mode = false;
     bool remote_result = false, remote_result_published = false;
@@ -101,7 +102,7 @@ struct NetworkCoordinator::Impl {
     }
 
     bool request_cancel(bool before_table_commit = false) {
-        std::unique_lock<std::mutex> lock(terminal_mutex);
+        std::unique_lock<SchedulingMutex<std::mutex>> lock(terminal_mutex);
         if (cancelled.load()) { dispatch_fence.close_and_wait(lock); return true; }
         if (terminal) {
             const bool accepted = before_table_commit && table_handoff_published;
@@ -109,6 +110,7 @@ struct NetworkCoordinator::Impl {
             return accepted;
         }
         cancelled.store(true);
+        execution_changes->notify();
         if (final_executor) final_executor->request_stop();
         dispatch_fence.close_and_wait(lock);
         return true;
@@ -139,7 +141,9 @@ struct NetworkCoordinator::Impl {
         }
         diagnostics->events=AsyncLogFile(log_directory/"events.log",32768);
 
+        terminal_mutex.set_wake([signal=execution_changes] { signal->notify(); });
         NetworkSchedulingCallbacks callbacks;
+        callbacks.subscribe_execution = [signal=execution_changes](std::function<void()> wake) { return signal->subscribe(std::move(wake)); };
         callbacks.check_cancelled = [this] { check_cancelled(); };
         callbacks.submit_fenced = [this](const std::function<void()> &submit) {
             dispatch_fence.run(submit, [this] { check_cancelled(); });
@@ -148,7 +152,7 @@ struct NetworkCoordinator::Impl {
             return dispatch_fence.try_acquire([this] { check_cancelled(); });
         };
         callbacks.select_fenced = [this](const std::function<void()> &select) {
-            std::unique_lock<std::mutex> lock(terminal_mutex, std::try_to_lock);
+            std::unique_lock<SchedulingMutex<std::mutex>> lock(terminal_mutex, std::try_to_lock);
             if (!lock) return false;
             check_cancelled();
             select();
@@ -666,7 +670,7 @@ struct NetworkCoordinator::Impl {
                 }
             }
             {
-                std::lock_guard<std::mutex> lock(terminal_mutex);
+                std::lock_guard<SchedulingMutex<std::mutex>> lock(terminal_mutex);
                 final_executor.reset();
             }
             if (outputs) outputs->release();
@@ -702,7 +706,7 @@ struct NetworkCoordinator::Impl {
         }
         // Selection is a process-local handoff. Transaction/Catalog owns durable
         // operation identity, file registration and commit confirmation.
-        std::lock_guard<std::mutex> lock(terminal_mutex);
+        std::lock_guard<SchedulingMutex<std::mutex>> lock(terminal_mutex);
         check_cancelled();
         table_outputs = std::move(selected_outputs);
         table_handoff_published = true;
@@ -785,7 +789,7 @@ struct NetworkCoordinator::Impl {
     fs::path publish_result(const fs::path &staged, const fs::path &result) {
         // Both read-result forms publish at the same cancellation boundary.
         // Table handoff retains its separate transaction intent/receipt contract.
-        std::lock_guard<std::mutex> lock(terminal_mutex);
+        std::lock_guard<SchedulingMutex<std::mutex>> lock(terminal_mutex);
         check_cancelled();
         fs::rename(staged, result);
         terminal = true;
@@ -803,7 +807,7 @@ struct NetworkCoordinator::Impl {
         const auto text=marker.str();check(text.size()<=4*1024*1024,"remote result manifest exceeds limit");
         auto receipt=fingerprint_bytes(text);
         {
-            std::lock_guard<std::mutex> lock(terminal_mutex);
+            std::lock_guard<SchedulingMutex<std::mutex>> lock(terminal_mutex);
             check_cancelled();
             remote_result_receipt=std::move(receipt);
             remote_result_published=true;terminal=true;
@@ -833,7 +837,7 @@ struct NetworkCoordinator::Impl {
         } else {
             auto executor = std::make_shared<DuckDBExecutor>((job / "spill").string());
             {
-                std::lock_guard<std::mutex> lock(terminal_mutex);
+                std::lock_guard<SchedulingMutex<std::mutex>> lock(terminal_mutex);
                 check_cancelled();
                 final_executor = executor;
             }
@@ -871,7 +875,7 @@ fs::path NetworkCoordinator::run(const ExecutionPlan &plan, std::shared_ptr<cons
         fs::remove(impl_->job / "stage-statistics.txt", statistics_error);
         fs::remove(impl_->job / "stage-statistics.tmp", statistics_error);
         {
-            std::lock_guard<std::mutex> lock(impl_->terminal_mutex);
+            std::lock_guard<SchedulingMutex<std::mutex>> lock(impl_->terminal_mutex);
             impl_->terminal = true;
         }
         std::error_code ignored;

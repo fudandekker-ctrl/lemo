@@ -36,6 +36,7 @@ public:
     }
 
     bool finished() const noexcept { return finished_; }
+    std::optional<Time> deadline() const noexcept { return finished_ ? std::optional<Time>{} : deadline_; }
 
 private:
     std::chrono::milliseconds limit_;

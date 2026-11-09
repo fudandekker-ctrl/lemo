@@ -308,10 +308,9 @@ bool run_cluster_cli(int argc,char **argv) {
         std::cout<<"accepted query_id="<<id<<std::endl;
         if (command=="cluster-sql") {
             while (true) {
-                const auto current=status(coordinator,id);
-                if (current.state=="succeeded") { download(coordinator,current,destination); break; }
-                if (current.state=="failed" || current.state=="cancelled") throw std::runtime_error(current.state+": "+current.detail);
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                const auto current=client.wait_query(id,1000);
+                if (current.state=="succeeded") { download(coordinator,status(coordinator,id),destination); break; }
+                if (current.state=="failed" || current.state=="cancelled") throw std::runtime_error(current.state+": "+current.message);
             }
         }
     } else return false;

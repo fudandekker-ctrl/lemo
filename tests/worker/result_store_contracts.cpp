@@ -40,7 +40,7 @@ void result_store_contract(const std::filesystem::path &root) {
             // An engine/configuration wait must never own Worker state locking.
             std::lock_guard<std::mutex> lock(state);++opened;
             return std::make_shared<ResultCursor>(descriptor,
-                [](uint64_t) {return std::shared_ptr<const wire::ResultBatch>{};},
+                [](uint64_t,const CancellationContext &) {return std::shared_ptr<const wire::ResultBatch>{};},
                 [&] {std::lock_guard<std::mutex> guard(state);++closed;});
         },
         [&](const std::string &,const std::string &,const std::string &,const LogContext &) {

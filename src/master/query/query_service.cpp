@@ -673,11 +673,11 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                                         NetworkClient(file.owner,timeout).close_result(file.incarnation,file.key,id);
                                     } catch(...) {} // Result lease remains the fallback owner.
                                 }
-                                std::shared_ptr<const wire::ResultBatch> fetch(uint64_t outer) {
+                                std::shared_ptr<const wire::ResultBatch> fetch(uint64_t outer,const CancellationContext &cancelled) {
                                     require(index<files.size(),"remote result exhausted");
                                     for(;;) {
                                         const auto &file=files[index];auto local=descriptor;local.token=file.key;
-                                        auto batch=NetworkClient(file.owner,timeout).read_result(file.incarnation,file.key,id,sequence,local);
+                                        auto batch=NetworkClient(file.owner,timeout).read_result(file.incarnation,file.key,id,sequence,local,cancelled);
                                         auto response=std::make_shared<wire::ResultBatch>(*batch);response->set_sequence(outer);
                                         if(batch->end()) {close();++index;sequence=0;response->set_end(index==files.size());}
                                         else {require(sequence<UINT64_MAX,"remote result sequence exhausted");++sequence;}
@@ -689,7 +689,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                             remote->descriptor={q.key,q.result_schema,limits};remote->id=cursor_id;
                             remote->timeout=std::max(3000,options.rpc_timeout_ms);
                             q.cursor=std::make_shared<ResultCursor>(remote->descriptor,
-                                [remote](uint64_t sequence){return remote->fetch(sequence);},[remote]{remote->close();});
+                                [remote](uint64_t sequence,const CancellationContext &cancelled){return remote->fetch(sequence,cancelled);},[remote]{remote->close();});
                         } else {
                             require(!q.partitioned_result,"remote result selection missing");
                             if(!result_instance)result_instance=std::make_shared<DuckDBInstance>((root/"result-spill").string(),ExecutorResources{1,64000000,{}});

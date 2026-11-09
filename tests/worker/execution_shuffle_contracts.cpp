@@ -597,13 +597,14 @@ void broadcast_object_contract(const std::filesystem::path &directory) {
     {
         BroadcastInputCache loading(directory/"broadcast-loading",proof.bytes);
         auto permit=budget.reserve_read(producer.endpoint(),[]{});
+        CancellationSource first_cancel;
         std::atomic<bool> cancel{false};std::promise<void> first_waiting,second_waiting;
         auto first_ready=first_waiting.get_future(),second_ready=second_waiting.get_future();
         auto first=std::async(std::launch::async,[&] {
             unsigned checks=0;
-            try {loading.acquire(task,object,budget,memory,[&] {
+            try {loading.acquire(task,object,budget,memory,CancellationContext([&] {
                 if(++checks==2)first_waiting.set_value();if(cancel)throw Cancelled();
-            });return false;}catch(const Cancelled &){return true;}
+            }).with(first_cancel.token()));return false;}catch(const Cancelled &){return true;}
         });
         require(first_ready.wait_for(std::chrono::seconds(5))==std::future_status::ready,"first demand did not wait");
         auto alias=task;alias.files.resize(8);alias.files[7]=task.files[0];alias.input_sha256={{7,proof.sha256}};
@@ -613,25 +614,26 @@ void broadcast_object_contract(const std::filesystem::path &directory) {
             unsigned checks=0;return loading.acquire(alias,aliased,budget,memory,[&] {if(++checks==2)second_waiting.set_value();});
         });
         require(second_ready.wait_for(std::chrono::seconds(5))==std::future_status::ready,"second demand did not wait");
-        cancel=true;require(first.get(),"first demand cancellation was lost");permit.reset();
+        cancel=true;first_cancel.cancel();require(first.get(),"first demand cancellation was lost");permit.reset();
         auto surviving=second.get();require(surviving && surviving->blocks[0].memory,"first cancellation killed shared loader");
         surviving.reset();require(loading.release_query("object-query"),"shared loader retained memory");
     }
     for(bool retire:{false,true}) {
         BroadcastInputCache loading(directory/(retire?"broadcast-retire-loading":"broadcast-cancel-all"),proof.bytes);
         auto permit=budget.reserve_read(producer.endpoint(),[]{});
+        CancellationSource demand_cancel;
         std::atomic<bool> cancelled{false};std::promise<void> waiting;auto ready=waiting.get_future();
         auto demand=std::async(std::launch::async,[&] {
             unsigned checks=0;
-            try {loading.acquire(task,object,budget,memory,[&] {
+            try {loading.acquire(task,object,budget,memory,CancellationContext([&] {
                 if(++checks==2)waiting.set_value();if(cancelled)throw Cancelled();
-            });return false;}
+            }).with(demand_cancel.token()));return false;}
             catch(const Cancelled &){return !retire;}
             catch(const std::runtime_error &e){return retire && std::string(e.what())=="broadcast object version retired";}
         });
         require(ready.wait_for(std::chrono::seconds(5))==std::future_status::ready,"last demand did not wait");
         if(retire)require(!loading.destroy("object-query",object.id,object.version),"destroy did not account for active load");
-        else cancelled=true;
+        else {cancelled=true;demand_cancel.cancel();}
         // Abandonment/retirement must cancel a loader waiting on the owner
         // permit; the test deliberately retains that permit until it exits.
         const bool exited=demand.wait_for(std::chrono::seconds(5))==std::future_status::ready;

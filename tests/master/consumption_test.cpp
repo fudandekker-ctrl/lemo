@@ -375,6 +375,8 @@ void retention_recovery(const fs::path &root,const fs::path &file,const std::str
         check(std::chrono::steady_clock::now()<close_deadline,"CloseResult did not fence replies before waiting for readers");
         std::this_thread::yield();
     }
+    check(closing.wait_for(std::chrono::seconds(2))==std::future_status::ready,
+        "explicit cursor close waited for the blocked ReadResult deadline");
     worker.release_read();closing.get();check(late.get(),"closed cursor delivered a late successful batch");
     call("release \"recover\"");
 }

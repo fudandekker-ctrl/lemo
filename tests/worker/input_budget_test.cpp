@@ -19,6 +19,45 @@
 namespace {
 void require(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 }
+void cancellation_event_contracts() {
+    using namespace cspark;using namespace std::chrono_literals;
+    CancellationEvent event;std::mutex mutex;
+    const auto before=event.version();event.notify_all();
+    {std::unique_lock<std::mutex> lock(mutex);event.wait(lock,before);require(lock.owns_lock(),"event wait lost its owner lock");}
+    CancellationSource early;early.cancel();unsigned notified=0;
+    auto early_subscription=early.token().subscribe([&]{++notified;});
+    early.cancel();require(notified==1,"early cancellation was lost or delivered twice");
+    CancellationSource revoked;auto removed=revoked.token().subscribe([&]{++notified;});removed.reset();revoked.cancel();
+    require(notified==1,"cancel invoked a revoked callback");
+    {
+        CancellationSource source;std::promise<void> entered,release;
+        auto ready=entered.get_future();auto gate=release.get_future().share();
+        auto subscription=source.token().subscribe([&]{entered.set_value();gate.wait();});
+        auto cancelling=std::async(std::launch::async,[&]{source.cancel();});
+        const bool started=ready.wait_for(2s)==std::future_status::ready;
+        auto resetting=std::async(std::launch::async,[&]{subscription.reset();});
+        const bool drained=resetting.wait_for(20ms)==std::future_status::timeout;
+        release.set_value();cancelling.get();resetting.get();
+        require(started && drained,"subscription exit did not drain an in-flight callback");
+    }
+    {
+        ShuffleReadBudget budget(1,1);auto occupied=budget.reserve_staging(1,[]{});
+        CancellationSource source;std::promise<void> entered;auto ready=entered.get_future();std::atomic<unsigned> checks{0};
+        std::future<bool> waiting;
+        struct Stop {CancellationSource &source;~Stop(){source.cancel();}} stop{source};
+        waiting=std::async(std::launch::async,[&]{
+            try {budget.reserve_staging(1,CancellationContext([&]{if(++checks==1)entered.set_value();}).with(source.token()));}
+            catch(const Cancelled &){return true;}return false;
+        });
+        require(ready.wait_for(2s)==std::future_status::ready,"staging waiter did not enter");
+        const bool blocked=waiting.wait_for(80ms)==std::future_status::timeout;
+        const auto idle_checks=checks.load();source.cancel();
+        require(waiting.wait_for(2s)==std::future_status::ready && waiting.get() && blocked && idle_checks==1,
+            "staging wait polled, ignored cancellation or consumed an occupied byte");
+        occupied.reset();require(bool(budget.reserve_staging(1,[]{})),"cancelled staging waiter leaked quota");
+    }
+    std::cout<<"PASS cancellation events: early notification revoked subscription callback drain idle staging cancellation\n";
+}
 void multi_fetch_contracts(const std::filesystem::path &,bool,bool);
 #include "input_admission_contracts.hpp"
 int main(int argc,char **argv) {
@@ -31,6 +70,7 @@ int main(int argc,char **argv) {
             std::filesystem::remove_all(directory);return 0;
         }
         require(argc==1,"unexpected input budget argument");
+        cancellation_event_contracts();
         multi_fetch_contracts(directory/"multi-contract",true,false);
         admission_fairness_contracts(directory/"fair-admission");
         ShuffleReadBudget budget(100, 1);
@@ -74,15 +114,16 @@ int main(int argc,char **argv) {
                 "concurrent Task residency overcommitted or retained partial upgrades");
             first.hold.reset();second.hold.reset();
             auto occupied=quota.reserve_staging(160*mib,[]{});
+            CancellationSource stop_source;
             std::atomic<bool> stop{false};std::promise<void> waiting;auto ready=waiting.get_future();
             std::atomic<bool> signalled{false};
             auto pending=std::async(std::launch::async,[&]{
-                try {quota.reserve_task_staging(96*mib,32*mib,160*mib,[&]{
+                try {quota.reserve_task_staging(96*mib,32*mib,160*mib,CancellationContext([&]{
                     if(!signalled.exchange(true))waiting.set_value();if(stop)throw Cancelled();
-                });}catch(const Cancelled &){return true;}return false;
+                }).with(stop_source.token()));}catch(const Cancelled &){return true;}return false;
             });
             const bool observed=ready.wait_for(std::chrono::seconds(2))==std::future_status::ready;
-            stop=true;require(pending.get() && observed,"Task window fallback wait ignored cancellation");
+            stop=true;stop_source.cancel();require(pending.get() && observed,"Task window fallback wait ignored cancellation");
             occupied.reset();
             bool cancelled=false;
             try {quota.reserve_task_staging(96*mib,32*mib,160*mib,[]{throw Cancelled();});}
@@ -356,15 +397,16 @@ int main(int argc,char **argv) {
             std::filesystem::remove_all(cache);std::filesystem::create_directory(cache);bad_reservation.reset();
             auto cancel_reservation=quota.reserve_staging(5,[]{});
             auto held=quota.reserve_read(source.endpoint(),[]{});auto held2=quota.reserve_read(source.endpoint(),[]{});
+            CancellationSource window_cancel;
             std::atomic<bool> stopped{false};auto cancelled_requests=requests;
             for(auto &request:cancelled_requests)request.destination=cache/("cancel-"+std::to_string(request.input));
             std::atomic<unsigned> checks{0};std::promise<void> waiting;auto ready=waiting.get_future();
-            auto cancelled=std::make_shared<ShuffleReadWindow>(std::move(cancelled_requests),quota,5,[&] {
-                if(++checks==5)waiting.set_value();if(stopped)throw Cancelled();
-            });
+            auto cancelled=std::make_shared<ShuffleReadWindow>(std::move(cancelled_requests),quota,5,CancellationContext([&] {
+                if(++checks==1)waiting.set_value();if(stopped)throw Cancelled();
+            }).with(window_cancel.token()));
             auto pending=std::async(std::launch::async,[&]{try{cancelled->wait(0);}catch(const Cancelled &){return true;}return false;});
             const bool observed=ready.wait_for(std::chrono::seconds(2))==std::future_status::ready;
-            stopped=true;if(!observed){held.reset();held2.reset();}
+            stopped=true;window_cancel.cancel();if(!observed){held.reset();held2.reset();}
             require(pending.get() && observed,"window quota wait ignored cancellation");held.reset();held2.reset();cancelled.reset();
             for (const size_t descriptor_limit : {size_t(0),size_t(64)}) {
                 for (const bool warm : {false,true}) {
@@ -425,16 +467,17 @@ int main(int argc,char **argv) {
             std::filesystem::create_directories(cache);
             auto owner_one=resident_budget.reserve_read(source.endpoint(),[]{});
             auto owner_two=resident_budget.reserve_read(source.endpoint(),[]{});
+            CancellationSource resident_cancel;
             std::atomic<bool> cancel_full{false},loader_seen{false};
             std::promise<void> loader_entered;auto loader_ready=loader_entered.get_future();
             std::shared_ptr<ShuffleReadWindow> downloading;
             std::atomic<unsigned> loader_checks{0};
-            downloading=std::make_shared<ShuffleReadWindow>(requests,resident_budget,enlarged.bytes,[&]{
-                if(++loader_checks==5 && !loader_seen.exchange(true))loader_entered.set_value();
+            downloading=std::make_shared<ShuffleReadWindow>(requests,resident_budget,enlarged.bytes,CancellationContext([&]{
+                if(++loader_checks==1 && !loader_seen.exchange(true))loader_entered.set_value();
                 if(cancel_full)throw Cancelled();
-            });
+            }).with(resident_cancel.token()));
             const bool loading=loader_ready.wait_for(std::chrono::seconds(2))==std::future_status::ready;
-            cancel_full=true;
+            cancel_full=true;resident_cancel.cancel();
             bool cancelled_full=false;try {downloading->finish();}catch(const Cancelled &){cancelled_full=true;}
             downloading.reset();owner_one.reset();owner_two.reset();
             require(loading && cancelled_full,"complete-residency loader did not drain on cancellation");
@@ -504,22 +547,23 @@ int main(int argc,char **argv) {
         ShuffleReadBudget owners(100, 4, 1);
         const Endpoint a{"127.0.0.1",2}; const Endpoint b{"127.0.0.1",1};
         auto first = owners.reserve_read(a,[]{});
+        CancellationSource owner_cancel;
         std::atomic<bool> stop{false}; std::atomic<unsigned> checks{0}; std::promise<void> waiting;
         auto ready = waiting.get_future();
         auto blocked = std::async(std::launch::async,[&] {
-            return owners.reserve_read(a,[&] { if (++checks == 2) waiting.set_value(); if (stop.load()) throw Cancelled(); });
+            return owners.reserve_read(a,CancellationContext([&] { if (++checks == 1) waiting.set_value(); if (stop.load()) throw Cancelled(); }).with(owner_cancel.token()));
         });
         struct StopWaiter {
-            std::atomic<bool> &stop; std::shared_ptr<void> &first;
-            ~StopWaiter() {stop = true; first.reset();}
-        } stop_waiter{stop,first};
+            std::atomic<bool> &stop; std::shared_ptr<void> &first; CancellationSource &source;
+            ~StopWaiter() {stop = true; source.cancel(); first.reset();}
+        } stop_waiter{stop,first,owner_cancel};
         const bool observed = ready.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
-        if (!observed) {stop = true; first.reset();}
+        if (!observed) {stop = true; owner_cancel.cancel(); first.reset();}
         require(observed,"same-owner request did not wait");
         // A waiter for A must not consume the otherwise free Worker permits.
         const auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(2);
         auto other = owners.reserve_read(b,[&] { if (std::chrono::steady_clock::now()>deadline) throw std::runtime_error("owner waiter held global quota"); });
-        stop = true;
+        stop = true;owner_cancel.cancel();
         bool cancelled = false;try {blocked.get();} catch (const Cancelled &) {cancelled = true;}
         require(cancelled,"owner quota wait ignored cancellation");
         first.reset();
@@ -537,15 +581,16 @@ int main(int argc,char **argv) {
         std::filesystem::create_symlink(task.filename(),task);
         require(!worker_detail::remove_staged_files(task/"inputs",retained) && bool(retained),
             "failed input cleanup prematurely released staging quota");
+        CancellationSource cleanup_cancel;
         std::atomic<bool> stop{false},signalled{false};std::promise<void> waiting;
         auto ready=waiting.get_future();
         auto successor=std::async(std::launch::async,[&] {
-            return cleanup_budget.reserve_staging(100,[&] {
+            return cleanup_budget.reserve_staging(100,CancellationContext([&] {
                 if(!signalled.exchange(true))waiting.set_value();
                 if(stop.load())throw Cancelled();
-            });
+            }).with(cleanup_cancel.token()));
         });
-        struct CancelWaiter {std::atomic<bool> &stop;~CancelWaiter(){stop.store(true);}} cancel_waiter{stop};
+        struct CancelWaiter {std::atomic<bool> &stop;CancellationSource &source;~CancelWaiter(){stop.store(true);source.cancel();}} cancel_waiter{stop,cleanup_cancel};
         require(ready.wait_for(std::chrono::seconds(2))==std::future_status::ready &&
             successor.wait_for(std::chrono::milliseconds(50))==std::future_status::timeout,
             "failed cleanup did not retain its occupied staging budget");

@@ -67,6 +67,7 @@ public:
     std::vector<ResultManifest> results() const;
 private:
     friend class TaskSchedulerQuery;
+    friend class TaskSchedulerImpl;
     friend struct test::BatchFinalizationProbe;
     friend struct test::ResultProgressProbe;
     using Clock = std::chrono::steady_clock;
@@ -110,7 +111,7 @@ private:
     std::optional<size_t> materialized_;
     std::vector<RemoteTask> requests_;
     std::vector<Task> tasks_;
-    std::set<size_t> pending_, active_;
+    std::set<size_t> pending_, active_, local_waiters_;
     std::set<size_t> unprepared_, producing_;
     bool pipeline_ = false;
     struct SendAdmission {

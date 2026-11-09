@@ -28,21 +28,23 @@ public:
         return result;
     }
     template<class Response,class Request,class Method>
-    Response call(const Request &request,Method method, transport_detail::RpcClass kind = transport_detail::RpcClass::Control) {
-        return invoke_rpc<Response,wire::Cluster::Stub>(endpoint_,timeout_ms_,request,method,kind);
+    Response call(const Request &request,Method method, transport_detail::RpcClass kind = transport_detail::RpcClass::Control, const CancellationContext &cancelled = {}) {
+        return invoke_rpc<Response,wire::Cluster::Stub>(endpoint_,timeout_ms_,request,method,kind,cancelled);
     }
     std::string describe_native(const std::string &principal,const std::string &analysis);
     std::string explain_plan(const std::string &principal,uint32_t partitions,const std::string &plan);
     std::string submit_plan(uint32_t partitions,const std::string &principal,const NativeQuery &plan,bool cursor=false);
     std::string submit_write(const std::string &operation,uint32_t partitions,const std::string &principal,const StatementPlan &plan);
-    QueryStatus query_status(const std::string &id);
-    QueryStatus wait_query(const std::string &id,uint32_t wait_ms);
+    QueryStatus query_status(const std::string &id,const CancellationContext &cancelled = {});
+    QueryStatus wait_query(const std::string &id,uint32_t wait_ms,const CancellationContext &cancelled = {});
     wire::QueryArtifact query_artifact(const std::string &id);
     bool cancel_query(const std::string &id);
     void release_query(const std::string &id);
     std::vector<SourceBinding> read_context(const std::string &principal,const std::vector<std::string> &sources);
     ResultDescriptor open_result(const std::string &id,const std::string &cursor,const ResultLimits &limits);
     wire::FetchBatchResponse fetch_batch(const std::string &id,const std::string &cursor,uint64_t sequence);
+    std::future<wire::FetchBatchResponse> fetch_batch_async(const std::string &id,const std::string &cursor,
+        uint64_t sequence,const CancellationContext &cancelled,std::function<void()> completed);
     void close_result(const std::string &id,const std::string &cursor);
     WriteResult write_result(const std::string &id);
     std::string diagnostics();

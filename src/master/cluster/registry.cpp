@@ -55,20 +55,21 @@ bool stale_inventory(const WorkerInventory &current, const WorkerInventory &next
 }
 ClusterRegistry::ClusterRegistry(int lease_ms, int rpc_timeout_ms, InventoryReader inventory_reader)
     : lease_ms_(lease_ms), rpc_timeout_ms_(rpc_timeout_ms), inventory_reader_(std::move(inventory_reader)) {
+    mutex_.set_wake([signal=changes_] { signal->notify(); });
     require(lease_ms>=500 && lease_ms<=3600000 && rpc_timeout_ms>0 && rpc_timeout_ms<=60000,"invalid membership timeouts");
     if (!inventory_reader_) inventory_reader_=[rpc_timeout_ms](const Endpoint &endpoint,const std::string &incarnation) {
         return NetworkClient(endpoint,rpc_timeout_ms).inventory(incarnation);
     };
     try { for (int i=0;i<2;++i) maintenance_.emplace_back([this]{maintain();}); }
     catch (...) {
-        { std::lock_guard<std::mutex> lock(mutex_); stopping_=true; }
+        { std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_); stopping_=true; }
         maintenance_wake_.notify_all();
         for (auto &thread:maintenance_) thread.join();
         throw;
     }
 }
 ClusterRegistry::~ClusterRegistry() {
-    { std::lock_guard<std::mutex> lock(mutex_); stopping_=true; }
+    { std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_); stopping_=true; }
     maintenance_wake_.notify_all();
     for (auto &thread:maintenance_) if (thread.joinable()) thread.join();
 }
@@ -98,7 +99,7 @@ void ClusterRegistry::expire_locked() {
         registrations_.erase(record.member.worker.registration);
         endpoints_.erase(record.member.worker.endpoint.str());
         cleanup_.erase({record.cleanup_due,id});
-        record.member.state="lost"; ++membership_revision_;
+        record.member.state="lost"; membership_changed();
         record.channel_peer.reset();
         member_event(record.member,"member_lost","membership lease expired");
         record.reservations.clear(); record.closing_queries.clear();
@@ -116,7 +117,7 @@ void ClusterRegistry::schedule_cleanup_locked(Record &record) {
     maintenance_wake_.notify_one();
 }
 void ClusterRegistry::maintain() {
-    std::unique_lock<std::mutex> lock(mutex_);
+    std::unique_lock<SchedulingMutex<std::mutex>> lock(mutex_);
     while (!stopping_) {
         expire_locked();
         if (!cleanup_.empty() && cleanup_.begin()->first<=Clock::now()) {
@@ -167,16 +168,17 @@ void ClusterRegistry::update_inventory(Record &record, WorkerInventory inventory
     for (const auto &reservation : record.reservations)
         if (!active.count(reservation.first)) ++count;
     record.active_keys = std::move(active);
+    if (count < record.occupied_count) mutex_.request_notification();
     record.occupied_count = count;
     record.member.inventory = std::move(inventory);
 }
 void ClusterRegistry::erase_reservation(Record &record, const std::string &key) {
-    if (record.reservations.erase(key) && !record.active_keys.count(key)) --record.occupied_count;
+    if (record.reservations.erase(key) && !record.active_keys.count(key)) { --record.occupied_count; mutex_.request_notification(); }
 }
 void ClusterRegistry::erase_query_reservations(Record &record, const std::string &query) {
     for (auto it = record.reservations.begin(); it != record.reservations.end();) {
         if (it->second.query != query) { ++it; continue; }
-        if (!record.active_keys.count(it->first)) --record.occupied_count;
+        if (!record.active_keys.count(it->first)) { --record.occupied_count; mutex_.request_notification(); }
         it = record.reservations.erase(it);
     }
 }
@@ -191,7 +193,7 @@ std::string ClusterRegistry::register_worker(const std::string &id, const std::s
     std::string observed_registration;
     bool observed_lost = false;
     {
-        std::lock_guard<std::mutex> lock(mutex_); expire_locked();
+        std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_); expire_locked();
         auto found=records_.find(id);
         if (found!=records_.end() && found->second.member.state!="lost" &&
             found->second.member.worker.incarnation==incarnation && found->second.member.worker.endpoint.str()==endpoint.str())
@@ -217,8 +219,8 @@ std::string ClusterRegistry::register_worker(const std::string &id, const std::s
         channel_peer=retain_rpc_peer(endpoint);
         inventory=inventory_reader_(endpoint,incarnation); compatible(inventory,id);
     }
-    catch (...) { std::lock_guard<std::mutex> lock(mutex_); --registrations_inflight_; throw; }
-    std::lock_guard<std::mutex> lock(mutex_); --registrations_inflight_; expire_locked();
+    catch (...) { std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_); --registrations_inflight_; throw; }
+    std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_); --registrations_inflight_; expire_locked();
     require(records_.count(id) || records_.size()<member_limit_,"member registry full");
     auto owner=endpoints_.find(endpoint.str());
     require(owner==endpoints_.end() || owner->second==id,"endpoint already belongs to another Worker");
@@ -259,14 +261,14 @@ std::string ClusterRegistry::register_worker(const std::string &id, const std::s
     record.member.worker.scan_preparation_protocol=inventory.scan_preparation_protocol;
     record.member.worker_id=id;record.member.worker.worker_id=id; update_inventory(record, inventory);
     record.member.state=member_state(record.draining,inventory,record.member.worker.registration);
-    endpoints_[endpoint.str()]=id; registrations_[record.member.worker.registration]=id; ++membership_revision_;
+    endpoints_[endpoint.str()]=id; registrations_[record.member.worker.registration]=id; membership_changed();
     renew_locked(record);
     if(registration_changed)member_event(record.member,"member_registered");
     return record.member.worker.registration;
 }
 SchedulingWorker ClusterRegistry::task_status_sender(const std::string &id,const std::string &incarnation,const std::string &registration) {
     identity(id);identity(incarnation);identity(registration);
-    std::lock_guard<std::mutex> lock(mutex_);expire_locked();
+    std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_);expire_locked();
     const auto found=records_.find(id);
     require(found!=records_.end() && found->second.member.state!="lost" &&
         found->second.member.worker.incarnation==incarnation && found->second.member.worker.registration==registration &&
@@ -277,7 +279,7 @@ SchedulingWorker ClusterRegistry::task_status_sender(const std::string &id,const
 void ClusterRegistry::heartbeat(const std::string &id, const std::string &incarnation, const std::string &registration) {
     SchedulingWorker worker; std::set<std::string> closing;
     {
-        std::lock_guard<std::mutex> lock(mutex_); expire_locked();
+        std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_); expire_locked();
         const auto it=records_.find(id);
         require(it!=records_.end() && it->second.member.worker.incarnation==incarnation &&
             it->second.member.worker.registration==registration && it->second.member.state!="lost","expired or stale heartbeat");
@@ -287,7 +289,7 @@ void ClusterRegistry::heartbeat(const std::string &id, const std::string &incarn
     std::set<std::string> closed;
     for (const auto &query:closing) if (client.close_query(incarnation,query)) closed.insert(query);
     auto inventory=client.inventory(incarnation); compatible(inventory,id);
-    std::lock_guard<std::mutex> lock(mutex_); expire_locked();
+    std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_); expire_locked();
     auto *record=find_locked(worker);
     require(record && record->member.state!="lost","membership changed during heartbeat");
     require_same_capabilities(record->member.inventory,inventory);
@@ -295,7 +297,7 @@ void ClusterRegistry::heartbeat(const std::string &id, const std::string &incarn
     resource_update(record->member.inventory,inventory);
     const std::string state=member_state(record->draining,inventory,record->member.worker.registration);
     const bool changed=record->member.worker.slots!=inventory.slots || record->member.state!=state;
-    if (changed) ++membership_revision_;
+    if (changed) membership_changed();
     record->member.worker.slots=inventory.slots;record->member.state=state;
     for (const auto &query : closed) erase_query_reservations(*record, query);
     for (const auto &query:closed) record->closing_queries.erase(query);
@@ -305,7 +307,7 @@ void ClusterRegistry::heartbeat(const std::string &id, const std::string &incarn
 bool ClusterRegistry::heartbeat_report(const std::string &id,const std::string &incarnation,
     const std::string &registration,WorkerInventory inventory) {
     identity(id); identity(incarnation); identity(registration); compatible(inventory,id);
-    std::lock_guard<std::mutex> lock(mutex_); expire_locked();
+    std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_); expire_locked();
     auto found=records_.find(id);
     if (found==records_.end() || found->second.member.state=="lost" ||
         found->second.member.worker.incarnation!=incarnation || found->second.member.worker.registration!=registration) return false;
@@ -315,7 +317,7 @@ bool ClusterRegistry::heartbeat_report(const std::string &id,const std::string &
     resource_update(record.member.inventory,inventory);
     const std::string state=member_state(record.draining,inventory,record.member.worker.registration);
     const bool changed=record.member.worker.slots!=inventory.slots || record.member.state!=state;
-    if (changed) ++membership_revision_;
+    if (changed) membership_changed();
     record.member.worker.slots=inventory.slots;record.member.state=state;
     update_inventory(record, std::move(inventory)); record.reports=true;
     renew_locked(record); schedule_cleanup_locked(record);
@@ -323,10 +325,10 @@ bool ClusterRegistry::heartbeat_report(const std::string &id,const std::string &
     return true;
 }
 void ClusterRegistry::drain(const std::string &id,bool enabled) {
-    std::lock_guard<std::mutex> lock(mutex_); expire_locked();
+    std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_); expire_locked();
     const auto it=records_.find(id); require(it!=records_.end(),"unknown Worker");
     const bool changed=it->second.draining!=enabled;
-    if (changed) ++membership_revision_;
+    if (changed) membership_changed();
     it->second.draining=enabled;
     if (!enabled && it->second.member.state=="lost") {
         deadlines_.erase({it->second.seen+std::chrono::milliseconds(std::max(lease_ms_*2,60000)),id});
@@ -338,7 +340,7 @@ void ClusterRegistry::drain(const std::string &id,bool enabled) {
     if(changed)member_event(it->second.member,enabled?"member_drained":"member_resumed");
 }
 std::vector<ClusterMember> ClusterRegistry::members() {
-    std::lock_guard<std::mutex> lock(mutex_); expire_locked(); std::vector<ClusterMember> result;
+    std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_); expire_locked(); std::vector<ClusterMember> result;
     for (const auto &entry:records_) {
         auto member=entry.second.member;
         member.reserved=static_cast<uint32_t>(entry.second.reservations.size());
@@ -348,7 +350,7 @@ std::vector<ClusterMember> ClusterRegistry::members() {
 }
 bool ClusterRegistry::reserve(const SchedulingWorker &worker,const TaskIdentity &task) {
     const auto key=remote_task_key(task);
-    std::lock_guard<std::mutex> lock(mutex_); expire_locked(); auto *record=find_locked(worker);
+    std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_); expire_locked(); auto *record=find_locked(worker);
     if (!record || record->member.state!="alive") return false;
     if (record->reservations.count(key)) return true;
     if (!record->active_keys.count(key) && occupied(*record)>=record->member.worker.slots) return false;
@@ -357,11 +359,11 @@ bool ClusterRegistry::reserve(const SchedulingWorker &worker,const TaskIdentity 
     return true;
 }
 void ClusterRegistry::release(const SchedulingWorker &worker,const TaskIdentity &task) {
-    std::lock_guard<std::mutex> lock(mutex_); auto *record=find_locked(worker);
+    std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_); auto *record=find_locked(worker);
     if (record) erase_reservation(*record, remote_task_key(task));
 }
 void ClusterRegistry::completed(const SchedulingWorker &worker,const TaskIdentity &task,uint64_t sequence) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_);
     auto *record=find_locked(worker);
     if (!record || record->member.state=="lost") return;
     const auto key=remote_task_key(task);
@@ -371,15 +373,15 @@ void ClusterRegistry::completed(const SchedulingWorker &worker,const TaskIdentit
     erase_reservation(*record,key);
     if (record->member.inventory.snapshot_sequence && sequence) {
         record->completed_keys.emplace(key,sequence);
-        if (record->active_keys.erase(key)) --record->occupied_count;
+        if (record->active_keys.erase(key)) { --record->occupied_count; mutex_.request_notification(); }
     }
 }
 bool ClusterRegistry::valid(const SchedulingWorker &worker) {
-    std::lock_guard<std::mutex> lock(mutex_); expire_locked(); const auto *record=find_locked(worker);
+    std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_); expire_locked(); const auto *record=find_locked(worker);
     return record && record->member.state!="lost";
 }
 void ClusterRegistry::finish_query(const SchedulingWorker &worker,const std::string &query,bool closed) {
-    std::lock_guard<std::mutex> lock(mutex_); auto *record=find_locked(worker);
+    std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_); auto *record=find_locked(worker);
     if (!record || record->member.state=="lost") return;
     if (!closed) { record->closing_queries.insert(query); schedule_cleanup_locked(*record); return; }
     erase_query_reservations(*record, query);
@@ -388,7 +390,7 @@ void ClusterRegistry::finish_query(const SchedulingWorker &worker,const std::str
 SchedulingHooks ClusterRegistry::scheduling() {
     SchedulingHooks hooks{
         [this] {
-            std::lock_guard<std::mutex> lock(mutex_); expire_locked();
+            std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_); expire_locked();
             std::vector<SchedulingWorker> result; result.reserve(records_.size());
             for (const auto &entry:records_) if (entry.second.member.state=="alive") result.push_back(entry.second.member.worker);
             return result;
@@ -397,21 +399,22 @@ SchedulingHooks ClusterRegistry::scheduling() {
         [this](const auto &w,const auto &t) { release(w,t); },
         [this](const auto &w) { return valid(w); },
         [this](const auto &w,const std::function<void()> &publish) {
-            std::lock_guard<std::mutex> lock(mutex_); expire_locked(); const auto *record=find_locked(w);
+            std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_); expire_locked(); const auto *record=find_locked(w);
             if (!record || record->member.state=="lost") return false;
             publish(); return true;
         },
         [this](const auto &w,const auto &q,bool closed) { finish_query(w,q,closed); },
         [this](const auto &w,const auto &t) {
-            std::lock_guard<std::mutex> lock(mutex_); expire_locked(); const auto *record=find_locked(w);
+            std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_); expire_locked(); const auto *record=find_locked(w);
             return record && record->member.state=="alive" &&
                 (record->reservations.count(remote_task_key(t)) || occupied(*record)<record->member.worker.slots);
         }
     };
     hooks.resource_domain = this;
+    hooks.subscribe_changes = [signal=changes_](std::function<void()> wake) { return signal->subscribe(std::move(wake)); };
     hooks.completed = [this](const auto &worker,const auto &task,uint64_t sequence) { completed(worker,task,sequence); };
     hooks.offers = [this] {
-        std::lock_guard<std::mutex> lock(mutex_); expire_locked();
+        std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_); expire_locked();
         std::vector<SchedulingCandidate> offers;
         offers.reserve(records_.size());
         for (const auto &entry : records_) if (entry.second.member.state == "alive")
@@ -419,7 +422,7 @@ SchedulingHooks ClusterRegistry::scheduling() {
         return offers;
     };
     hooks.membership_snapshot=[this](uint64_t &revision) -> std::optional<std::vector<SchedulingCandidate>> {
-        std::lock_guard<std::mutex> lock(mutex_);expire_locked();
+        std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_);expire_locked();
         if (revision==membership_revision_) return std::nullopt;
         std::vector<SchedulingCandidate> snapshot;snapshot.reserve(records_.size());
         for (const auto &entry:records_) if (entry.second.member.state!="lost")
@@ -429,7 +432,7 @@ SchedulingHooks ClusterRegistry::scheduling() {
     return hooks;
 }
 std::string ClusterRegistry::describe() {
-    std::lock_guard<std::mutex> lock(mutex_); expire_locked();
+    std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_); expire_locked();
     std::ostringstream out;
     out << "CSPARK_RESOURCES 1 " << records_.size();
     for (const auto &entry : records_) {

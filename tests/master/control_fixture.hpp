@@ -61,3 +61,5 @@ void dispatch_timing_contract();
 void batch_finalization_probe();
 
 void result_progress_probe();
+
+void scheduler_event_contracts();

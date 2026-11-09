@@ -23,17 +23,21 @@ NetworkStats RpcClient::stats() {
 }
 void RpcClient::read_artifact(const std::string &key, uint64_t bytes,
     const std::function<void(const char *,size_t)> &consume,
-    const std::function<void()> &check_cancelled) {
+    const CancellationContext &check_cancelled) {
     if (check_cancelled) check_cancelled();
     require(valid_key(key), "invalid artifact key");
     grpc::ClientContext context;
     context.set_wait_for_ready(true);
     DownloadTimeout progress(context, timeout_ms_);
+    // Registration drains before context destruction, including cancellation
+    // before stream creation and concurrent cancellation during Finish().
+    auto cancellation = check_cancelled.subscribe([&context] { context.TryCancel(); });
     auto stub = stub_for(endpoint_, true);
     wire::ArtifactRequest request;
     request.set_key(key); request.set_expected_bytes(bytes);
+    auto reader = stub->Download(&context, request);
+    bool finished = false;
     try {
-        auto reader = stub->Download(&context, request);
         wire::ArtifactChunk chunk;
         uint64_t remaining = bytes;
         while (true) {
@@ -47,7 +51,9 @@ void RpcClient::read_artifact(const std::string &key, uint64_t bytes,
             remaining -= chunk.data().size();
         }
         const auto status=reader->Finish();
+        finished = true;
         progress.rethrow_error();
+        if (check_cancelled) check_cancelled();
         if(!status.ok()) {
             std::string debug=context.debug_error_string();
             std::replace(debug.begin(),debug.end(),'\n',' ');
@@ -67,13 +73,14 @@ void RpcClient::read_artifact(const std::string &key, uint64_t bytes,
 
     } catch (...) {
         context.TryCancel();
-
+        // Local validation/consumer errors must drain this call as well.
+        if (!finished) reader->Finish();
         throw;
     }
 }
 
 void RpcClient::download(const std::string &key,uint64_t bytes,const fs::path &destination,
-    const std::function<void()> &check_cancelled,
+    const CancellationContext &check_cancelled,
     const std::function<void(const char *,size_t)> &observe) {
     if(check_cancelled)check_cancelled();
     require(!fs::exists(fs::symlink_status(destination)),"download destination exists");

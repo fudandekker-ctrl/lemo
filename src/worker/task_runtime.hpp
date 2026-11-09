@@ -28,12 +28,14 @@ struct AttemptReceipt {
     std::string trace_parent;
     uint64_t resource_revision=1;
     const std::string &state() const {return state_;}
-    bool cancelled() const {return cancelled_;}
+    bool cancelled() const {return cancellation_.cancelled();}
+    CancellationSource::Token cancellation_token() const {return cancellation_.token();}
     bool registration_retired() const {return registration_retired_;}
     uint64_t executions() const {return executions_;}
 private:
     friend class TaskRuntime;
-    bool cancelled_=false,registration_retired_=false;
+    CancellationSource cancellation_;
+    bool registration_retired_=false;
     std::string state_="queued";
     uint64_t executions_=0;
 };

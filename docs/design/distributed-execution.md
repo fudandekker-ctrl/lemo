@@ -583,3 +583,13 @@ Worker 保留一个原生多文件扫描的集合绑定；对每个完整文件�
 - 编码器、扫描局部 decoder 和 Range 路由复用 DataChunk 包装及类型描述。重新绑定时丢弃上一批引用，需要转换的列分配新原生缓冲，避免覆盖消费者仍引用的上一批；不缓存完整数据、不新增逐行编码、函数或 BLOB 信封。Shuffle 输出 sink 保持原有非并行调用合同，各输出端口拥有独立包装。
 
 源码依据仍为固定 Spark v4.0.1 `ShuffleBlockFetcherIterator.next/cleanup` 与对应 Suite 的读者释放、失败和取消，以及 DuckDB v2.0.0 `DataChunk::InitializeEmpty/Reference`、`Vector::ReferenceAndSetType`、`ParquetWriter::FlushRowGroup/Finalize` 和原生定位写机制。保留 cspark 的完整块摘要、Task 发布围栏和窗口重取，不迁移 Spark Netty 或自建引擎内存/spill。定向量测报告 `runs/test-runner/20261104T060356Z-31ad67eb/report.json`：10,000 次驻留 4 KiB 读取，句柄打开 10,000→1、约 104→38 ms；4 MiB 回环传输始终 64 个消息，三种读缓冲的样本中位耗时约 7.15/7.45/6.30 ms。它们只证明该样本的调用与时延，不能外推集群吞吐；未运行上游测试。
+
+### Worker Shuffle 的事件等待与取消
+
+Shuffle 输入预算、联合网络许可、批次完成、预取就绪、磁盘窗口及共享广播 loading 等待使用状态变化通知，不再以 10/20/50ms 定期检查完成或取消。等待者在外部取消检查之前记录通知代次，释放角色锁后检查，再按同一代次等待；通知先于真正入睡仍可观察，唤醒后重新检查状态。完成、失败、许可/Pin 归还及取消都发通知，不改变全局/owner/批次并发上限、轮转和备用 owner 重新排队策略。
+
+Attempt 的进程内取消 token 随输入准备传递；Prefetch、Window 和批次另有局部停止源。取消先停止接纳/排队，向正在下载的 RPC 请求取消，等待读取线程及回调退出后才移除批次、归还剩余许可或清理文件。取消请求不代表 RPC 已结束；失败批次同样取消并排空兄弟读取。仅有检查回调适用于同步检查，阻塞调用必须携带所有异步变化来源的 token。没有取消 token 的可变标记不能替代通知。
+
+共享广播加载属于对象 Entry，独立于首个需求方的 Attempt。每个 acquire 单独登记需求；单个需求取消只离开自身，最后一个 loading 需求离开、对象 destroy、查询关闭或 cache 停止才取消 loader。多对象 acquire 的首次失败取消本组其余需求并 join，其他组仍需要的共享加载继续运行。unpersist、磁盘删除失败保账、对象身份及普通私有输入回退保持原合同。
+
+本次机制对照固定 Spark v4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）：读取 `ShuffleBlockFetcherIterator` 的 fetch 回调、`results.take`、请求/字节额度释放与 cleanup，及 `ShuffleBlockFetcherIteratorSuite` 的提前结束、损坏和 OOM 场景；读取 `Task.kill`、`TaskContextImpl`、`TorrentBroadcast`、`KeyLock` 和对应广播测试。采用完成入队/阻塞等待、取消隔离、退出排空和共享加载需求分离；保留本项目已有有界 reader pool、公平准入、完整 Parquet 块交接和失败分类，不引入 Spark JVM 队列、线程中断或逐块流式消费。上游测试未运行；本地运行证据以交付报告为准，不据静态对照声称跨查询无死锁或集群性能提升。

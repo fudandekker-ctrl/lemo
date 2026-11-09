@@ -100,6 +100,17 @@ int main() {
         downloading.close();bool cancelled=false;
         try {fetching.get();}catch(const Cancelled &){cancelled=true;}
         check(cancelled && downloading.closed());
+        {
+            std::promise<void> entered;auto started=entered.get_future();
+            ResultCursor remote(descriptor,[&](uint64_t,const CancellationContext &cancelled)->std::shared_ptr<const wire::ResultBatch> {
+                CancellationEvent event;auto subscribed=cancelled.subscribe(event.notifier());std::mutex mutex;
+                std::unique_lock<std::mutex> lock(mutex);const auto generation=event.version();entered.set_value();
+                cancelled();event.wait(lock,generation);cancelled();throw std::runtime_error("unexpected wake");
+            },[]{});
+            auto read=std::async(std::launch::async,[&] {try {remote.fetch_batch_shared(0);}catch(const Cancelled &){return true;}return false;});
+            check(started.wait_for(std::chrono::seconds(2))==std::future_status::ready);
+            remote.close();check(read.get() && remote.closed());
+        }
         unsigned failed_loads=0;
         ResultCursor empty_error(instance,std::vector<std::string>(1),descriptor,
             [&](size_t,const std::function<void()> &)->std::string {++failed_loads;throw ResultFetchError("08006","");});
@@ -110,7 +121,7 @@ int main() {
         check(failed_loads==1);empty_error.close();
         {
             unsigned fetches=0,closes=0;
-            ResultCursor remote(descriptor,[&](uint64_t sequence) {
+            ResultCursor remote(descriptor,[&](uint64_t sequence,const CancellationContext &) {
                 ++fetches;ResultBatch batch;batch.sequence=sequence;batch.columns=descriptor.schema.size();batch.end=true;
                 batch.rows={{{"1"},std::string(256,'x')},{{"2"},std::nullopt}};
                 return std::make_shared<const wire::ResultBatch>(protobuf::to_wire(batch));
@@ -122,7 +133,7 @@ int main() {
         }
         for(unsigned mode=0;mode<5;++mode) {
             unsigned fetches=0;
-            ResultCursor malformed(descriptor,[&](uint64_t sequence) {
+            ResultCursor malformed(descriptor,[&](uint64_t sequence,const CancellationContext &) {
                 ++fetches;ResultBatch batch;batch.sequence=sequence;batch.columns=2;batch.end=true;
                 batch.rows={{{"1"},{"text"}}};
                 if(mode==0) batch.rows[0].pop_back();

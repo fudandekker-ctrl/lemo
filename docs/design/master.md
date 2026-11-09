@@ -177,7 +177,12 @@ TaskScheduler 与 TaskSetManager 是同一调度子系统的协作对象，不�
 
 心跳继续独立维护成员租约与占用视图，状态通知不续租。未支持主动状态通知的已注册 Worker 继续使用状态读取路径；生产不再提供静态端点 CLI。协议、能力与兼容边界见[集群状态通知](../reference/protocols/cluster.md#task-status-updates)，对应制品证据见[专项工作项](../work-items/task-status-updates-20261029.md)。
 
-托管TaskSet以去重待处理队列、回执邮箱和截止时间索引推进；控制线程先推进所有查询，再按Query接纳优先级、Stage ID进行资源接纳。每Query每轮最多256任务步骤，状态推进阶段每TaskSet最多接纳64项独立准备、处理64项回执/状态步骤并轮转，两者共用Query总预算；资源接纳阶段按TaskSet FIFO消费剩余预算及准备/派发额度。每个资源域一轮共享容量快照，最终预留仍由Registry原子裁决，不再保存逐Task候选或证明前序资格。无变化的主动通知运行任务不参与任务扫描，后台回执只携带固定TaskSet内的下标和Attempt号，不能修改状态或授权选中输出。成员刷新、外部容量重试、旧Worker状态读取及取消检查保留周期入口，同步驱动仅供测试夹具，生产查询由常驻宿主推进。
+托管TaskSet以去重待处理队列、回执邮箱和截止时间索引推进；控制线程先推进所有查询，再按Query接纳优先级、Stage ID进行资源接纳。每Query每轮最多256任务步骤，状态推进阶段每TaskSet最多接纳64项独立准备、处理64项回执/状态步骤并轮转，两者共用Query总预算；资源接纳阶段按TaskSet FIFO消费剩余预算及准备/派发额度。每个资源域一轮共享容量快照，最终预留仍由Registry原子裁决，不再保存逐Task候选或证明前序资格。无变化的主动通知运行任务不参与任务扫描，后台回执只携带固定TaskSet内的下标和Attempt号，不能修改状态或授权选中输出。成员与可派发容量变化由 Registry 的订阅通知唤醒，普通续租不触发调度；本地工作池容量和派发额度释放也提供唤醒。宿主按就绪查询推进，按每个查询最早的 TaskSet 截止时间等待，不再固定每5ms推进。旧Worker状态读取、明确Busy退避、均衡等待和原有执行/准入期限仍按各自到期时间处理。生产DAG使用 `wait_events` 阻塞至事件或当前可选准备的固定截止时间；移动的准备请求不能推迟原有上限。该等待消费事件，取消/失败/停服主动唤醒，应用整批事件后确认交接；`poll` 只提供无等待的观察和一次控制推进提示，不负责派发。
+
+调度唤醒只提示重新检查，不选择Attempt或归还远端容量。Registry在释放其状态锁后发出成员/容量通知，订阅先于首次快照，令牌管理订阅生命周期。Query递归锁和Coordinator终态锁的非阻塞竞争登记解锁通知，竞争失败不立即自入队；解锁后只通知已有等待者。DAG完成邮箱交接未结束时暂缓该查询推进，确认或下一次显式观察恢复推进。回调仍先发布future再投递固定身份；取消先发布原Coordinator取消事实并唤醒，再排空派发围栏。未知派发、取消回复、期限到达均不能授权释放尚未确认的Registry占用。后台心跳、租约、GC和Worker维护周期不受本机制改变。
+
+固定上游依据：Spark **v4.0.1** `EventLoop.take/post/stop`、`DAGScheduler.taskEnded/doOnReceive`、`CoarseGrainedSchedulerBackend.StatusUpdate/makeOffers/ReviveOffers`、`TaskSetManager` 的zombie和重复终态过滤；对照 `EventLoopSuite` 的启停/并发投递及 `DAGSchedulerSuite` 的取消/迟到map完成。采用事件串行推进、资源释放触发offers和身份围栏，保留本项目C++/gRPC、有界邮箱和Registry唯一容量权威；不迁移Spark的无界队列、JVM中断或其周期ReviveOffers策略。原有具有明确语义的到期/退避继续保留。上游套件未运行。
+
 
 TaskSetManager 将成功、失败、FetchFailed、取消和退役的本地 Attempt 退出记账集中到同一入口：撤销运行标记、提交标记、定位索引和状态通知，并更新本轮占用；成功选中不再保留运行标记。Registry 的确认完成交接仍由对应分支单独执行，失联或终止未知只退出本地运行集合并隔离目标，不释放全局预留。活动集合、就绪队列和计数保留为事件推进的派生索引，不能替代 Attempt、轮次或注册围栏。正常完成和退役排空共用 TaskSet 移除流程，完成事件仅从正常完成分支发出。
 
@@ -188,7 +193,7 @@ TaskSetManager 将成功、失败、FetchFailed、取消和退役的本地 Attem
 兼容调用者没有 `prepare_task` 时保留原预留后准备路径：显式独立准备最多2项，否则串行；发送最多2项、准备至确认最多4项。独立准备不能与有状态 `prepare_attempt` 混用。两条路径的结果均经过最多2项独立读取和串行有状态确认，只有原状态所有者在当前轮次、注册和取消围栏内选择输出；未知预留、失败分类及恢复预算保持原合同。上游依据、差异与验证归[全局TaskSet调度](../work-items/global-task-scheduling.md)。
 
 <a id="result-progress-waits"></a>
-结果推进的“读取最多2项”与结果池4线程不是同一个上限：额度从读取入池持有到控制线程消费future；读取回调已返回也可能仍占额度。确认从入池到控制线程消费确认future期间保持Query串行，不只是选中回调的短临界区。无额度或确认被占用的candidate进入Query拥有的FIFO等待队列，每Task每阶段至多一项；额度归还、确认future被消费后，由控制线程按空闲容量定向排队仍有效的依赖项。未被消费的通知也计入通知容量，重复提示不会唤醒整批Task；真正接纳仍重查额度。完成邮箱继续只投递本操作所属Task；后台线程不操作依赖队列。等待项保留5ms兜底；共享结果池拒绝入池后暂缓该Query的依赖通知5ms，避免空闲本地许可在池满期间引发即时重试风暴；成功入池后撤销该暂缓。选中围栏忙仍走原重试。等待项在接纳、Attempt退出、失败、退休、取消、detach和TaskSet移除时撤销，唤醒前重查Attempt与Stage轮次；队列仅为就绪索引，不授权输出选择。该边界由 `master_result_progress` 的gate、清理边界和同步结果突发mock验证，不代表真实结果I/O或远端吞吐；旧测试驱动通知对照已由生产路径断言替代。
+结果推进的“读取最多2项”与结果池4线程不是同一个上限：额度从读取入池持有到控制线程消费future；读取回调已返回也可能仍占额度。确认从入池到控制线程消费确认future期间保持Query串行，不只是选中回调的短临界区。无额度或确认被占用的candidate进入Query拥有的FIFO等待队列，每Task每阶段至多一项；额度归还、确认future被消费后，由控制线程按空闲容量定向排队仍有效的依赖项。未被消费的通知也计入通知容量，重复提示不会唤醒整批Task；真正接纳仍重查额度。完成邮箱继续只投递本操作所属Task；后台线程不操作依赖队列。等待项不登记周期兜底；共享结果池拒绝入池后暂缓该Query的依赖通知，池容量变化后恢复。选中围栏竞争失败由原锁释放通知恢复，不立即自重试。等待项在接纳、Attempt退出、失败、退休、取消、detach和TaskSet移除时撤销，唤醒前重查Attempt与Stage轮次；队列仅为就绪索引，不授权输出选择。该边界由 `master_result_progress` 的gate、清理边界和同步结果突发mock验证，不代表真实结果I/O或远端吞吐；旧测试驱动通知对照已由生产路径断言替代。
 
 对照 Spark v4.0.1 [TaskResultGetter.enqueueSuccessfulTask](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskResultGetter.scala#L35)：可配置结果获取池默认4线程，读取与值反序列化在调度锁外，完成后直接调用 [TaskSchedulerImpl.handleSuccessfulTask](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSchedulerImpl.scala#L850) 的串行状态交接；[TaskSetManager.handleSuccessfulTask](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSetManager.scala#L752) 去重成功/竞争Attempt并通知DAG。所读成功链路不依赖candidate每5ms重试；Spark的结果大小检查是累计字节约束，不能解释为cspark的两个读取许可。已读 [TaskResultGetterSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/TaskResultGetterSuite.scala#L116) 的直接/间接结果、大小超限、结果丢失重试和反序列化失败断言，未运行上游测试。可借鉴独立读取、完成事件和短串行交接，但本项目有界池、Query级资源预算、取消/轮次/注册围栏及原状态所有者的输出选择仍须保留，不照搬上游线程池的排队策略。当前Coordinator的 `read_result` 验收候选并读取摘要；`confirm_result` 构造Selected与选中回调，真正登记由控制线程的选中围栏执行，不能将整个确认过程都视为必须串行的输出登记，也不能据此直接允许调用方并发确认。
 
