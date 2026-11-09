@@ -127,6 +127,8 @@ cluster 存储策略在上述本地封存后上传到私有 S3/HDFS 结果前缀
 
 结果保留与读批 RPC 的等待预算按任务期限设置（至少 3 秒），其等待可响应查询/游标取消；控制和生命周期 RPC 仍使用各自短期限。CloseQuery 在既有普通任务围栏内中断仍在发布的结果，已交付结果仍按独立租约存活。取消等待不表示服务端请求一定未执行：master 先登记尝试保留的身份，失败清理继续释放并关闭查询；Worker 对未派发、已确认及已派发未知分别保留回收责任。
 
+Coordinator 使用现有 RetainResult / RenewResult 方法并发准备，不新增 wire 字段：查询窗口默认 4、上限 4，同一 Worker endpoint/incarnation 单在途，窗口 1 可串行准入。取消 token 直接取消客户端 RPC 并排空回调；完成事件唤醒等待。每个已确认 key 按 TTL/3 的准备期限续租，最终逐 key 续租后按原顺序交付；不以 RenewResults 查询级续租替代，以免旧代 retiring 条目干扰新代。失败保留派发前登记的全部尝试身份，包括未知响应。
+
 结果保留不占计算槽，续租不接受已经过期/撤销的条目；后台约 100 ms 检查周期触发到期撤销与排空，删除失败保留额度继续重试，最后一个发送者退出也触发清理。此周期不保证实时回收/取消上限。保留仅在当前 Worker 进程代内有效，不提供跨重启结果恢复，旧 session 文件不被新进程自动重新发布，取得独占根目录锁后回收旧临时 session，失败在维护线程重试。正常 QueryService/PG 已接入该保留及逐分区获取；消费续租与远端保留续租分开，见结果交付契约。
 
 Master 的 `execute_result(plan, QueryResultDelivery::RemotePartitions)` 保留选中的 Worker 结果后，在原 terminal mutex 内裁决发布完成，通过内存对象交付清单、字节数和摘要；不下载最终 payload，也不创建结果清单控制文件。内存清单最多 10000 条/4 MiB，绑定 query、stage/task/attempt、输出下标、owner/incarnation/key/bytes/SHA。发布前失败按 Worker 的 release_query 批量尝试回收，通信不确定由 TTL 兜底；发布完成后的普通租约归 QueryService 持有。仅显式设置 `CSPARK_AQE_TELEMETRY_DIR` 时尽力导出 `result-remote.txt`，该诊断文件不参与发布裁决、清理或恢复。

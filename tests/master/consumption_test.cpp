@@ -17,6 +17,7 @@
 #include "cspark/protocol/result_batch.hpp"
 #include "../worker_commands_fixture.hpp"
 #include "cspark/storage/immutable_file.hpp"
+#include <grpcpp/grpcpp.h>
 #include <condition_variable>
 #include <algorithm>
 #include <functional>
@@ -549,10 +550,13 @@ void terminal_races(const fs::path &root,const fs::path &file,const std::string 
     }
     std::cout<<"PASS deterministic cancel-first, publish-first, failure-first, published-consumer expiry and Worker cancellation handoff\n";
 }
-int main(){
+#include "result_retention_contracts.hpp"
+int main(int argc,char **argv){
     auto root=fs::temp_directory_path()/("cspark-consumption-"+std::to_string(getpid()));
     try {
-        fs::create_directories(root);test::ScopedRemoteDiagnostics diagnostics(root/"remote-diagnostics");DuckDBExecutor db((root/"fixture").string());auto file=root/"source.parquet";
+        fs::create_directories(root);
+        if(argc==2 && std::string(argv[1])=="--retention-events") {result_retention_contracts(root);fs::remove_all(root);return 0;}
+        test::ScopedRemoteDiagnostics diagnostics(root/"remote-diagnostics");DuckDBExecutor db((root/"fixture").string());auto file=root/"source.parquet";
         db.query("COPY (SELECT i::BIGINT AS user_id, i::BIGINT AS amount FROM range(20) t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
         const auto plan=test::scan_query_fixture("orders",TableDefinition({file},raw_schema()));
         const auto wire=encode_native_query(plan);std::atomic<unsigned> resolved{0};

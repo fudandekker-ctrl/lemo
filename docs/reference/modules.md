@@ -68,6 +68,8 @@ master 服务的 DuckDB 规划实例由入口组合层持有并注入 native_pla
 
 `scheduler_test` 的子进程宿主只注入异常退出、信号和损坏清单；成功与失败的计算均调用生产任务执行适配。
 
+`src/master/query/result_retention.hpp` 是查询协调层的私有事件准入工具，持有短期请求窗口及续租期限；复用 `worker/client.hpp` 的异步结果租约调用与 transport 取消通知，不增加模块、线程或状态权威。结果选择仍归原 master，上传、未知写入和回收额度仍归 Worker ResultStore。
+
 `WorkerNode` 是节点内执行核心，`WorkerServer` 才是完整任务服务。`worker/client.hpp` 是远程调用接口，其构建库不链接 Worker 服务或 DuckDB。master 使用这个客户端，不依赖 Worker 实现。
 
 `src/cli/open_table_execution.cpp` 仅提供文件表及 Hudi 管理入口，`services/hudi/` 独立使用 JDK 17/Hudi 1.0.2；固定读准备和 Hudi 原生事务状态仍在 Java 适配器中。历史操作确认、abort 和 `LegacyWriteFence` 写者封口保留。Hudi 的 Spark oracle 仅用于互操作测试。原型边界与运行条件见[使用说明](../guides/tables/open-tables.md)。

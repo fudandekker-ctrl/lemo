@@ -21,25 +21,24 @@ Response call_worker(const Endpoint &endpoint, int timeout, const Request &reque
     }
     return response;
 }
-template<class Response,class Request,class Start>
-Response wait_worker(const Endpoint &endpoint,int timeout,const Request &request,Start start,
-                     const std::function<void()> &check) {
-    check();
-    auto reply=std::make_shared<std::promise<Response>>();auto future=reply->get_future();
-    invoke_rpc_async<Response,wire::Worker::Stub>(endpoint,timeout,request,std::move(start),
-        [reply](Response response,std::exception_ptr error) {
-            if(error)reply->set_exception(error);else reply->set_value(std::move(response));
-        });
-    // Completion retains its own request/context/permit after cancellation;
-    // dropping this promise future never waits for a detached thread.
-    while(future.wait_for(std::chrono::milliseconds(25))!=std::future_status::ready)check();
-    check();
-    try {return future.get();}
-    catch(const RpcStatusError &error) {
-        if(error.status.error_code()==grpc::StatusCode::NOT_FOUND || error.status.error_code()==grpc::StatusCode::FAILED_PRECONDITION)
-            throw NetworkError(error.what());
-        throw;
-    }
+template<class Request,class Start,class Decode>
+std::future<std::string> result_lease_async(const Endpoint &endpoint,int timeout,Request request,
+    Start start,Decode decode,RpcClass kind,const CancellationContext &cancelled,std::function<void()> completed) {
+    auto reply=std::make_shared<std::promise<std::string>>();auto future=reply->get_future();
+    const auto finish=[reply,decode,completed](wire::Ack response,std::exception_ptr error) {
+        try {
+            if(error)std::rethrow_exception(error);
+            reply->set_value(decode(response));
+        } catch(const RpcStatusError &error) {
+            if(error.status.error_code()==grpc::StatusCode::NOT_FOUND || error.status.error_code()==grpc::StatusCode::FAILED_PRECONDITION)
+                reply->set_exception(std::make_exception_ptr(NetworkError(error.what())));
+            else reply->set_exception(std::current_exception());
+        } catch(...) {reply->set_exception(std::current_exception());}
+        if(completed)completed();
+    };
+    try {invoke_rpc_async<wire::Ack,wire::Worker::Stub>(endpoint,timeout,std::move(request),std::move(start),finish,kind,cancelled);}
+    catch(...) {finish({},std::current_exception());}
+    return future;
 }
 template<class Request> Request session_request(const std::string &incarnation) {
     Request request; request.set_incarnation(incarnation); return request;
@@ -153,17 +152,29 @@ void NetworkClient::close_result(const std::string &incarnation,const std::strin
 }
 
 std::string NetworkClient::retain_result(const std::string &incarnation, const ResultManifest &manifest,
-    uint32_t output, const std::string &sha256, uint32_t lease_ms, const std::function<void()> &check_cancelled) {
+    uint32_t output, const std::string &sha256, uint32_t lease_ms, const CancellationContext &check_cancelled) {
     auto request=session_request<wire::RetainResultRequest>(incarnation);
     *request.mutable_result()=protobuf::to_wire(manifest); request.set_output(output); request.set_sha256(sha256); request.set_lease_ms(lease_ms);
-    wire::Ack response;
-    if(!check_cancelled)response=call_worker<wire::Ack>(endpoint_,timeout_ms_,request,&wire::Worker::Stub::RetainResult);
-    else response=wait_worker<wire::Ack>(endpoint_,timeout_ms_,request,
-            [](auto &stub,auto *context,auto *request,auto *response,auto done) {
-                stub.async()->RetainResult(context,request,response,std::move(done));
-            },check_cancelled);
+    auto response=call_worker<wire::Ack>(endpoint_,timeout_ms_,request,&wire::Worker::Stub::RetainResult,RpcClass::Control,check_cancelled);
     auto key=response.state();
     require(valid_key(key),"invalid retained result key"); return key;
+}
+std::future<std::string> NetworkClient::retain_result_async(const std::string &incarnation,const ResultManifest &manifest,
+    uint32_t output,const std::string &sha256,uint32_t lease_ms,const CancellationContext &cancelled,std::function<void()> completed) {
+    auto request=session_request<wire::RetainResultRequest>(incarnation);
+    *request.mutable_result()=protobuf::to_wire(manifest);request.set_output(output);request.set_sha256(sha256);request.set_lease_ms(lease_ms);
+    return result_lease_async(endpoint_,timeout_ms_,std::move(request),
+        [](auto &stub,auto *context,auto *request,auto *response,auto done) {stub.async()->RetainResult(context,request,response,std::move(done));},
+        [expected=remote_task_key(manifest.identity)+"-result-"+std::to_string(output)+"-held"](const wire::Ack &response) {
+            auto key=response.state();require(valid_key(key) && key==expected,"invalid retained result key");return key;},
+        RpcClass::Control,cancelled,std::move(completed));
+}
+std::future<std::string> NetworkClient::renew_result_async(const std::string &incarnation,const std::string &key,
+    uint32_t lease_ms,const CancellationContext &cancelled,std::function<void()> completed) {
+    return result_lease_async(endpoint_,timeout_ms_,lease_request(incarnation,key,"",lease_ms),
+        [](auto &stub,auto *context,auto *request,auto *response,auto done) {stub.async()->RenewResult(context,request,response,std::move(done));},
+        [](const wire::Ack &response) {require(response.state()=="renewed","invalid renewal acknowledgement");return response.state();},
+        RpcClass::Lifecycle,cancelled,std::move(completed));
 }
 void NetworkClient::renew_result(const std::string &incarnation, const std::string &key, uint32_t lease_ms) {
     const auto result=call_worker<wire::Ack>(endpoint_,timeout_ms_,lease_request(incarnation,key,"",lease_ms),&wire::Worker::Stub::RenewResult, RpcClass::Lifecycle).state();

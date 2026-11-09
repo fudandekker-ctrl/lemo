@@ -49,6 +49,7 @@ inline void remote_result_storage_contract(const std::filesystem::path &root,boo
     if(cancel) {
         const fs::path marker=std::getenv("CSPARK_TEST_RESULT_MARKER"),release=std::getenv("CSPARK_TEST_RESULT_RELEASE");
         std::atomic<bool> stopped{false};
+        CancellationSource cancellation;
         auto second=task;
         second.spec.identity.query_id += "-second";
         client.submit(incarnation,second);
@@ -64,7 +65,7 @@ inline void remote_result_storage_contract(const std::filesystem::path &root,boo
         const auto second_hashes=client.output_hashes(incarnation,second_manifest);
         auto retaining=std::async(std::launch::async,[&] {
             try {client.retain_result(incarnation,manifest,0,hashes.at(0),60000,
-                    [&] {if(stopped.load())throw Cancelled();});return false;}
+                    CancellationContext([&] {if(stopped.load())throw Cancelled();}).with(cancellation.token()));return false;}
             catch(const Cancelled &) {return true;}
         });
         // Finish the first short local extraction before starting the second;
@@ -73,7 +74,7 @@ inline void remote_result_storage_contract(const std::filesystem::path &root,boo
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         auto retaining_second=std::async(std::launch::async,[&] {
             try {client.retain_result(incarnation,second_manifest,0,second_hashes.at(0),60000,
-                    [&] {if(stopped.load())throw Cancelled();});return false;}
+                    CancellationContext([&] {if(stopped.load())throw Cancelled();}).with(cancellation.token()));return false;}
             catch(const Cancelled &) {return true;}
         });
         const auto gated=[&] {
@@ -84,7 +85,7 @@ inline void remote_result_storage_contract(const std::filesystem::path &root,boo
         };
         while(!gated() && std::chrono::steady_clock::now()<deadline)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        stopped=true;
+        stopped=true;cancellation.cancel();
         if(!gated()) {
             {std::ofstream out(release);out<<"release";}
             retaining.get();retaining_second.get();throw std::runtime_error("two remote uploads did not reach gate");
@@ -144,28 +145,32 @@ inline void remote_result_storage_contract(const std::filesystem::path &root,boo
     // Remote service fixtures delay its first upload beyond a control RPC budget.
     query.native_blocks.front().order.push_back({query_column(query,1,"k"),false,false});
     const auto ordered=compile_native_query(query,{{"result_input",source}},1);
-    NetworkOptions options;options.task_timeout_ms=10000;
-    RegisteredCoordinator coordinator(root/"master",{worker.endpoint()},options);
-    const auto delivered=coordinator.execute_result(ordered,QueryResultDelivery::RemotePartitions);
-    if(!delivered.artifact.empty() || delivered.remote_files.empty() || fs::exists(root/"master"/"final-input"))
-        throw std::runtime_error("master materialized remote result payloads");
-    rows.clear();
-    for(const auto &file:delivered.remote_files) {
-        NetworkClient owner(file.owner,10000);
-        ResultDescriptor description{file.key,schema,{2,1024}};
-        for(uint64_t sequence=0;;++sequence) {
-            const auto batch=owner.read_result(file.incarnation,file.key,"master-reader",sequence,description,[] {});
-            const auto decoded=protobuf::from_wire(*batch,description.limits);
-            rows.insert(rows.end(),decoded.rows.begin(),decoded.rows.end());
-            if(decoded.end)break;
+    for(uint32_t concurrency:{1u,4u}) {
+        NetworkOptions options;options.task_timeout_ms=10000;options.result_retention_concurrency=concurrency;
+        const auto master_root=root/("master-"+std::to_string(concurrency));
+
+        RegisteredCoordinator coordinator(master_root,{worker.endpoint()},options);
+        const auto delivered=coordinator.execute_result(ordered,QueryResultDelivery::RemotePartitions);
+        if(!delivered.artifact.empty() || delivered.remote_files.empty() || fs::exists(master_root/"final-input"))
+            throw std::runtime_error("master materialized remote result payloads");
+        rows.clear();
+        for(const auto &file:delivered.remote_files) {
+            NetworkClient owner(file.owner,10000);
+            ResultDescriptor description{file.key,schema,{2,1024}};
+            for(uint64_t sequence=0;;++sequence) {
+                const auto batch=owner.read_result(file.incarnation,file.key,"master-reader",sequence,description,[] {});
+                const auto decoded=protobuf::from_wire(*batch,description.limits);
+                rows.insert(rows.end(),decoded.rows.begin(),decoded.rows.end());
+                if(decoded.end)break;
+            }
+            owner.close_result(file.incarnation,file.key,"master-reader");
+            const auto expiry=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+            while(!owner.release_result(file.incarnation,file.key)) {
+                if(std::chrono::steady_clock::now()>expiry)throw std::runtime_error("master result did not release");
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
         }
-        owner.close_result(file.incarnation,file.key,"master-reader");
-        const auto expiry=std::chrono::steady_clock::now()+std::chrono::seconds(3);
-        while(!owner.release_result(file.incarnation,file.key)) {
-            if(std::chrono::steady_clock::now()>expiry)throw std::runtime_error("master result did not release");
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
+        if(rows!=expected)throw std::runtime_error("master remote result changed global order or row values");
     }
-    if(rows!=expected)throw std::runtime_error("master remote result changed global order or row values");
 }
 }

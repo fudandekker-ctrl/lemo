@@ -262,13 +262,13 @@ QueryService 的执行阶段由一份类型化阶段值表示，对外仍输出 
 本边界保留读取取消/发布终态裁决；内部写入增加独立 native publication 阶段。成功物理表交接后、原生提交尚未接纳前，QueryService 仍可阻止提交；进入 publication 后不声明回滚，执行失败也不能被迟到取消改写。结果恢复及异步镜像不由此扩展。
 
 <a id="remote-result-prepublication-rpcs"></a>
-### 远端结果发布前的串行租约 RPC（过渡实现，暂不修复）
+### 远端结果发布前的租约 RPC
 
-此项按用户决定暂缓，不继续实施 RPC 并发化或其他局部优化，不纳入后续自动选题；这不代表成本已消除或修复完成。后续方向以[结果存储模式与 master 生命周期](#result-storage-modes)为准。只有用户重新指定此项，或目标存储交接落地后出现新的适用证据，才重新评估；已讨论的共享4在途执行器不再作为待批准的实现方案。
+RemotePartitions 的结果保留现已由查询私有事件窗口推进，默认每查询 4 个在途、同 Worker 单在途，可配置为 1。完成/取消通知直接唤醒，准备期和交付前仍逐 key 续租；机制、上游依据和未知上传边界见[远端结果工作项](../work-items/remote-query-results.md#结果保留的事件调度)。该窗口不共享新的全局执行器，也不改变 ResultStore 的存储及回收权威。
 
-当前 RemotePartitions 在 `Coordinator::prepare_result_files` 对 F 个选中文件依次执行 F 次 retain 和 F 次 renew，全部完成后发布结果。`master_result_prepublication` 通过真实控制链路和回环 gRPC、合成 Worker 元信息，确认受控延迟下的串行等待放大；该场景不执行 SQL、payload 或 ResultStore，不证明生产业务占比。已有补证保留，不因暂缓改写为通过性能验收。
+此前 `master_result_prepublication` 通过真实控制链路和回环 gRPC、合成 Worker 元信息，记录旧实现 F 次串行 retain 加 F 次串行 renew 在受控延迟下的等待放大；它不执行 SQL、payload 或 ResultStore，属于历史补证，不能当作当前实现或端到端性能验收。
 
-现阶段继续保留逐 key 确认、取消及未知持有清理。现有 `ResultStore::renew_query` 只检查当前仍存在的查询条目，不能代替全部选中 key 的发布前存在性证明；不借记录目标设计删除现有安全检查。cluster 目标改用 HDFS 结果存储及 master 生命周期时，应重新设计并验证完整交接，而非把 Worker 本地结果租约当成最终机制。
+逐 key 确认、取消及未知持有清理继续保留。不能以查询级续租代替全部选中 key 的发布前存在性证明，也不能让同查询已退役的旧代干扰有效新代；cluster 使用远端存储不取消 Worker 的独立结果租约和未知写入责任。
 
 ### 查询结束的 Backend 交接
 
@@ -521,6 +521,8 @@ QueryService 在失败查询正常释放时尽力保留有界诊断，再继续�
 ### 结果读取与重启目录
 
 正常 PG 远端结果由 Worker 本地解码为有界批次，Master 只转发批次和维护消费者游标，不下载完整分区。`cspark_result` 拥有共用的 ResultCursor 批次、重放及取消适配，依赖 executor/protocol/transport，不依赖 Master 或 Worker；Worker 使用同一资源策略下的 DuckDB 实例，Master 的本地文件交付仅在被显式使用时创建本地读取实例。
+
+远端结果准备由查询私有 `ResultRetentionBatch` 按完成事件推进：每查询最多 4 个在途 RPC、每 Worker 实例最多 1 个，可配置窗口 1；派发前登记尝试身份，失败/取消停止接纳并排空客户端调用。准备期按 key 的实际期限续租，交付前逐 key 续租，安装仍按原分区顺序。该对象不拥有输出选择或 Worker 存储状态；取消客户端不证明远端上传停止。未知写入及清理额度仍由 ResultStore 负责，协议、上游差异与验证范围见[远端结果工作项](../work-items/remote-query-results.md#结果保留的事件调度)。
 
 每次启动在取得根目录进程独占锁后回收旧的 `session-<32位十六进制身份>` 目录；当前会话、符号链接、非匹配目录、持久配置和日志不参与此回收。失败写日志并由现有维护线程每10秒重试；旧执行内存状态不恢复。该目录是运行临时数据，不是表数据仓库。应用日志位于根目录 `logs/`；scheduling.log 保留当前及一个约8MiB轮转文件，失败诊断全服务跨会话最多16份。
 

@@ -10,7 +10,7 @@
 
 ## 实施前调用链与复用边界
 
-`NetworkCoordinator::prepare_result_files/retain_result_file` 将选中的末端输出交给 Worker `ResultStore::hold`。ResultStore 从 ArtifactLifecycle 取得源读者，校验完整指纹，保留独立文件并登记租约。QueryService 的 RemoteCursor 调用 Worker 结果批次接口；WorkerNode/ResultCursor/ParquetResultStream 解码，master 转发并维护游标。结果关闭及过期沿 ResultStore/reaper 删除，删除成功后才归还保留额度。
+`NetworkCoordinator::prepare_result_files/prepare_remote_results` 将选中的末端输出交给 Worker `ResultStore::hold`。ResultStore 从 ArtifactLifecycle 取得源读者，校验完整指纹，保留独立文件并登记租约。QueryService 的 RemoteCursor 调用 Worker 结果批次接口；WorkerNode/ResultCursor/ParquetResultStream 解码，master 转发并维护游标。结果关闭及过期沿 ResultStore/reaper 删除，删除成功后才归还保留额度。
 
 既有 S3 `publish_s3_file` 提供不覆盖的条件 PUT、发布 token 与不确定结果；`remove_s3_receipt` 提供完整摘要校验与条件 DELETE。本项实施前 HDFS 仅有 WebHDFS 读取，不能把已有远端输入读取宣称为远端结果写入；本项另补查询结果专用的 CREATE/DELETE。
 
@@ -35,7 +35,7 @@
 
 远端消费先完整核对摘要，再通过原 ParquetResultStream 读取；这会增加一次完整远端校验读取，不作为性能优化交付。HDFS 另核对结果大小及跨 Range 的固定 FileStatus。Cursor 在等待其互斥锁前中断远端准备，ParquetResultStream 使用固定内核的永久停止标记，避免 I/O 重试清除取消状态。
 
-发布适配分别记录是否已派发实际 PUT/DataNode CREATE：未派发失败只回收本地暂存；完整应答记录 confirmed；已派发但未确认继续保留远端责任。未知 HDFS CREATE 同样不能凭 404 归还额度，必须先观察到固定内容后再删独占路径。RetainResult 取消等待仍使用既有异步 gRPC 完成回调和有界轮询检查；ReadResult 接收游标关闭 token，直接取消单次 RPC 并等调用退出后回收上下文。两者不新增工作线程或 wire 状态。上传与首次读批使用任务预算（至少 3 秒），不再沿用短控制 RPC 预算；CloseQuery 只中断仍在发布的结果，不撤销已交付独立租约。
+发布适配分别记录是否已派发实际 PUT/DataNode CREATE：未派发失败只回收本地暂存；完整应答记录 confirmed；已派发但未确认继续保留远端责任。未知 HDFS CREATE 同样不能凭 404 归还额度，必须先观察到固定内容后再删独占路径。RetainResult 通过取消 token 直接中断在途 gRPC，并排空客户端完成回调；ReadResult 接收游标关闭 token，直接取消单次 RPC 并等调用退出后回收上下文。两者不新增工作线程或 wire 状态。上传与首次读批使用任务预算（至少 3 秒），不再沿用短控制 RPC 预算；CloseQuery 只中断仍在发布的结果，不撤销已交付独立租约。
 
 聚焦入口为 `worker_output_contract`（并发发布/取消、独立持有、删除失败/reaper）、`result_cursor`（有界批次、重放、等待中关闭）、`s3_write` 和 `hdfs_transport`（生产 Worker 保留及读批、删除本地副本后远端消费、空结果、NULL/顺序和回收；生产 Coordinator 全局排序、超过 3 秒的上传、取消后晚到创建的回收），以及 `module_boundaries`、`documentation`。结果流、QueryService 与 PG 消费回归使用原 `result_stream`、`cluster_service`、`pg_resident_protocol`。接口夹具不是真实 MinIO/Hadoop 或物理多机验收；最终报告与独立审查单独核对。
 
@@ -50,3 +50,16 @@
 证据位于忽略目录 `runs/hdfs-three-node-20261106/` 的 `comparison.json`、`report.html`、`fsck-initial.txt`、回读校验与实际访问日志；最终 runner 报告为 `runs/test-runner/20261106T082421Z-1e70e88b/report.json`。正常查询和主备切换复用同一制品已完成证据，最终运行补齐取消与断节点；首次认证、清单排版、日志观测及故障标记夹具失败保留在 `attempts/`，不作为产品通过。不是 nightly 或性能验收，不覆盖透明连接器 HA、ZKFC 自动切换、强制 fencing、Kerberos/TLS、进程重启孤儿回收或真实 S3 结果写入。
 
 结果保留可能执行远端完整上传，RPC 使用普通 Control 工作池；CloseQuery、ReleaseResult、CancelTask 继续使用 Lifecycle 池，两个并发停顿上传不能阻塞取消与关闭。HDFS/S3 夹具同时门控两个上传验证此边界。
+
+
+## 结果保留的事件调度
+
+Coordinator 的私有 `ResultRetentionBatch` 使用完成回调、取消通知和实际续租期限唤醒，删除了 RetainResult 客户端 25 ms 取消轮询。每查询默认最多 4 个请求，同一 endpoint/incarnation 最多 1 个；`--result-retain-concurrency 1` 保留串行准入的保守路径，上限为 4。按 Worker 轮转，沿用原 RPC 池/额度，不增加线程或全局调度权威。完成顺序不改变选中分区及输出顺序。
+
+每次保留派发前先登记确定性结果身份；任一失败停止接纳、取消并排空其余客户端请求，原失败仍归属准确的生产 Task，查询取消优先。客户端退出不证明服务端 PUT/CREATE 已停止，未知上传、独立结果文件、保留字节及删除责任仍归原 Worker ResultStore；失败清理继续 ReleaseResult/CloseQuery，后台 reaper 不变。上传沿用任务期限，续租沿用控制期限；不因并发扩大超时预算。
+
+准备期间每个已确认 key 在派发时刻加 TTL/3 的期限续租，续租优先于该 Worker 后续保留；交付前再完成逐 key 续租屏障。没有改成查询级 RenewResults：同查询中恢复前已退役的旧代可能与有效新代共存，不能让旧条目拒绝新结果续租。保留 TTL 仍为一小时，QueryService 消费续租不变。有界窗口不提供任意长阻塞下的续租时限保证：续租不能抢占同 Worker 正在上传的请求，仍受原 RPC 期限、租约拒绝及失败恢复约束。
+
+开源依据为 Spark v4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `TaskResultGetter.scala`、`TaskResultGetterSuite.scala`（有界结果处理、结果丢失/大小失败）及 `ShuffleBlockFetcherIterator.scala`（总在途与单地址限制）。采用有界准入、完成推进和原失败归属；Worker 独立结果上传、租约与未知写入回收是本项目已有合同，不迁移 JVM 线程布局，也不宣称 Spark 使用本项目的保留协议。已阅读上游源码/测试，未执行上游测试。
+
+`result_retention` 使用四个真实 gRPC 服务夹具门控完成，覆盖窗口 1/4、同 Worker 单在途、无完成时静默等待、取消前/中、同步完成、失败/真实 RPC 超时归属及排空、准备期逐 key 续租和最终屏障；`s3_write` / `hdfs_transport` 的生产 Coordinator 消费分别走窗口 1/4，保留原顺序、NULL、晚到上传及回收断言。这些是功能与并发边界验证，不是多机性能测量或完整 nightly。

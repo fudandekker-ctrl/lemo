@@ -650,6 +650,8 @@ if(BUILD_TESTING)
   add_executable(consumption_test tests/master/consumption_test.cpp)
   target_link_libraries(consumption_test PRIVATE cspark_master cspark_worker cspark_entry)
   add_test(NAME consumption COMMAND consumption_test)
+  add_test(NAME result_retention COMMAND consumption_test --retention-events)
+  set_tests_properties(result_retention PROPERTIES TIMEOUT 30)
   set_tests_properties(consumption PROPERTIES TIMEOUT 30)
 
   add_executable(result_cursor_test tests/master/result_cursor_test.cpp)
