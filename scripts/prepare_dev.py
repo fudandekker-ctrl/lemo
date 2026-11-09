@@ -31,8 +31,9 @@ def main(argv=None):
     parser.add_argument('--jobs', type=positive, default=default_jobs()[0])
     parser.add_argument('--report-dir', type=Path, help='Exact report directory for the requested phase/composition')
     parser.add_argument('--prepare-timeout', type=positive, default=900)
-    for name in ('duckdb-root', 'pg-deps', 'grpc-prefix', 'cache-from', 'pg-source-archive'):
+    for name in ('duckdb-root', 'pg-deps', 'grpc-prefix', 'pg-source-archive'):
         parser.add_argument('--' + name, type=Path)
+    parser.add_argument('--cache-from', type=Path, action='append')
     args = parser.parse_args(argv)
     root = Path(__file__).resolve().parents[1]
     report = Path('runs/dev-prepare') / uuid.uuid4().hex[:12]
@@ -49,7 +50,9 @@ def main(argv=None):
     for name in ('hdfspp_root', 'hdfspp_archive_cache', 'dependency_cache', 'dependency_archive', 'duckdb_root', 'pg_deps',
                  'grpc_prefix', 'cache_from', 'pg_source_archive'):
         if getattr(args, name):
-            command += ['--' + name.replace('_', '-'), str(getattr(args, name))]
+            value = getattr(args, name)
+            for item in value if isinstance(value, list) else [value]:
+                command += ['--' + name.replace('_', '-'), str(item)]
     if args.dependencies_only:
         if args.phase == 'build':
             parser.error('--dependencies-only cannot be combined with --phase build')

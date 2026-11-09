@@ -24,6 +24,69 @@ from bootstrap_iceberg import extract_source
 
 
 class Contracts(unittest.TestCase):
+    def test_multiple_archive_caches_preserve_sources_and_existing_downloads(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            env = environment.Environment.__new__(environment.Environment)
+            env.root=Path(tmp);env.deps=env.root/'.deps';env.duckdb=env.deps/'duckdb'
+            (env.root/'scripts').mkdir()
+            (env.root/'scripts/grpc-sources.json').write_text('[]')
+            env.pg=env.deps/'pg';env.extensions=env.deps/'extensions'
+            env.args=SimpleNamespace(duckdb_root=None,pg_deps=None,extensions_dir=None)
+            first=env.root/'first';second=env.root/'second'
+            for cache in [first,second]:(cache/'duckdb').mkdir(parents=True)
+            (first/'duckdb/a.tar.gz').write_bytes(b'first')
+            (second/'duckdb/b.tar.gz').write_bytes(b'second')
+            (second/'duckdb/a.tar.gz').write_bytes(b'different')
+            (second/'duckdb/libduckdb.so').write_bytes(b'not an archive')
+            env.cache_archives([first,second])
+            self.assertEqual((env.duckdb/'a.tar.gz').read_bytes(),b'first')
+            self.assertEqual((env.duckdb/'b.tar.gz').read_bytes(),b'second')
+            self.assertFalse((env.duckdb/'libduckdb.so').exists())
+            self.assertEqual((second/'duckdb/a.tar.gz').read_bytes(),b'different')
+
+
+    def test_prepare_entry_forwards_both_archive_caches(self):
+        import prepare_dev
+        calls = []
+        def capture(command, **kwargs):
+            calls.append(command)
+            return SimpleNamespace(returncode=0)
+        with patch.object(prepare_dev, 'default_jobs', return_value=(1,1)), \
+                patch.object(prepare_dev.subprocess, 'run', side_effect=capture), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(prepare_dev.main(['--phase','environment','--cache-from','/cache/first',
+                                              '--cache-from','/cache/second']), 0)
+        self.assertEqual(len(calls), 2)
+        for command in calls:
+            self.assertEqual([command[i+1] for i,v in enumerate(command) if v=='--cache-from'],
+                             ['/cache/first','/cache/second'])
+        self.assertEqual(runner.parser().parse_args(['--cache-from','/cache/first','--cache-from','/cache/second']).cache_from,
+                         [Path('/cache/first'),Path('/cache/second')])
+
+    def test_nightly_prepare_preserves_read_only_pg_installation(self):
+        import nightly_remote
+        class Captured(Exception):
+            pass
+        with tempfile.TemporaryDirectory() as tmp:
+            deployment = object.__new__(nightly_remote.Deployment)
+            deployment.site = nightly_remote.site_config()
+            deployment.base = '/fixture/run'
+            deployment.directory = Path(tmp)
+            deployment.remote = SimpleNamespace(run=lambda *a, **k: '', upload=lambda *a, **k: None)
+            deployment.launch = lambda *a, **k: 'fixture-build'
+            deployment.docker = lambda *a, **k: ''
+            commands = []
+            def capture(build, command, phase):
+                commands.append(command)
+                raise Captured()
+            deployment.build_step = capture
+            with self.assertRaises(Captured):
+                deployment.prepare(runner.ROOT, {'source_sha256': 'fixture'}, 2, {})
+            command = commands[0]
+            self.assertEqual(command[command.index('--pg-deps') + 1], '/deps/pg')
+            self.assertNotIn('--pg-source-archive', command)
+            self.assertEqual([command[i+1] for i, value in enumerate(command) if value=='--cache-from'], ['/grpc-cache','/deps'])
+
     def test_duckdb_sdk_verifies_json_header_and_cancellation_receipt(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -275,7 +275,7 @@ def parser():
     result.add_argument('--prepare-timeout', type=positive, default=900, help='Per preparation command deadline in seconds; never changes CTest timeouts')
     result.add_argument('--report-dir', type=Path, help='New report directory inside this checkout')
     result.add_argument('--rerun-failed', type=Path, help='Rerun failed/not-run names from a prior report.json')
-    result.add_argument('--cache-from', type=Path, help='Read-only archive cache (.deps from another checkout)')
+    result.add_argument('--cache-from', type=Path, action='append', help='Read-only archive cache (.deps from another checkout)')
     python_options = result.add_mutually_exclusive_group()
     python_options.add_argument('--test-python', type=Path, help='Read-only pre-existing Python; pinned packages are required')
     python_options.add_argument('--venv-python', type=Path, help='Python >=3.11 used to create an isolated test venv')
