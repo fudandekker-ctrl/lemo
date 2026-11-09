@@ -59,10 +59,23 @@ private:
 struct CompiledPartition : ComputationPartition {
     uint32_t native_variant = 0;
 };
+// Query-local construction graph. Leaf encodings are retained by checked bases;
+// only final graphs become protocol regions.
+struct RegionNodeDefinition {
+    uint32_t identity = 0;
+    std::shared_ptr<const TaskComputationBase> computation;
+    std::vector<NativeExecutionRegionInput> inputs;
+    bool shared = false;
+};
+struct RegionDefinition {
+    std::vector<RegionNodeDefinition> nodes;
+    std::vector<NativeRegionOutput> outputs;
+};
 struct CompiledRegion {
     uint32_t id = 0;
     NativeTaskFragment fragment;
     std::vector<NativeTaskFragment> variants;
+    std::vector<std::shared_ptr<const RegionDefinition>> definitions;
     std::vector<CompiledPartition> partitions;
     std::vector<PlanExchange> exchanges;
     std::optional<TableOutput> table_output;

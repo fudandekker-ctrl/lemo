@@ -107,9 +107,9 @@ void assemble_multi_output_regions(LoweringResult &result, std::vector<CompiledR
                 for(const auto &input : part->inputs)
                     if(input.producer && group.count(input.producer->stage_id))self(self,input.producer->stage_id);
                 key.push_back(part->native_variant);
-                const auto checked=compiled_computation(stage,part->native_variant);
-                if(checked->region() && !checked->region()->outputs.empty())
-                    for(const auto &out : checked->region()->outputs)selected_outputs.emplace(id,out.port);
+                const auto *definition=stage.definitions.empty()?nullptr:stage.definitions.at(part->native_variant).get();
+                if(definition && !definition->outputs.empty())
+                    for(const auto &out : definition->outputs)selected_outputs.emplace(id,out.port);
                 else selected_outputs.emplace(id,0);
             };
             for(auto id : group)select_variant(select_variant,id);
@@ -117,8 +117,7 @@ void assemble_multi_output_regions(LoweringResult &result, std::vector<CompiledR
             const bool build_region=variant==variants.end();
             uint32_t node_count=0;
             CompiledPartition task;task.id=seed.id;task.partition_id=seed.partition_id;
-            NativeTaskRegion region;
-            std::vector<std::shared_ptr<const TaskComputationBase>> children;
+            RegionDefinition region;
             std::vector<NativeTaskSource> sources;
             std::map<Output,uint32_t> computed;
             const auto collect = [&](const auto &self,uint32_t id) -> void {
@@ -129,8 +128,7 @@ void assemble_multi_output_regions(LoweringResult &result, std::vector<CompiledR
                 const auto &part=*found;
                 for(const auto &input : part.inputs)if(input.producer && group.count(input.producer->stage_id))self(self,input.producer->stage_id);
                 const auto &fragment=(part.native_variant?stage.variants.at(part.native_variant-1):stage.fragment);
-                const auto checked=compiled_computation(stage,part.native_variant);
-                const auto *local=is_native_region(fragment)?checked->region().get():nullptr;
+                const auto *local=stage.definitions.empty()?nullptr:stage.definitions.at(part.native_variant).get();
                 std::map<uint32_t,NativeExecutionRegionInput> bindings;
                 for(const auto &port : part.input_ports) {
                     NativeExecutionRegionInput binding;binding.read_group=port.read_group;
@@ -149,10 +147,8 @@ void assemble_multi_output_regions(LoweringResult &result, std::vector<CompiledR
                 }
                 const uint32_t base=node_count;
                 node_count+=local?local->nodes.size():1;
-                size_t child_index=0;
-                const auto append_node=[&](NativeExecutionRegionNode node) {
-                    children.push_back(is_native_region(fragment)?checked->children().at(child_index++):checked);
-                    if(!is_native_region(fragment)) for(const auto &port : part.input_ports) {
+                const auto append_node=[&](RegionNodeDefinition node) {
+                    if(!local) for(const auto &port : part.input_ports) {
                         auto binding=bindings.at(port.port);binding.port=port.port;node.inputs.push_back(binding);
                     }
                     else for(auto &input : node.inputs) {
@@ -163,7 +159,7 @@ void assemble_multi_output_regions(LoweringResult &result, std::vector<CompiledR
                 };
                 if(build_region) {
                     if(local)for(const auto &node : local->nodes)append_node(node);
-                    else append_node({id,fragment,{}});
+                    else append_node({id,stage.checked_computations.at(part.native_variant),{}});
                 }
                 if(!local || local->outputs.empty())computed.emplace(Output{id,0},node_count);
                 else for(const auto &out : local->outputs)computed.emplace(Output{id,out.port},base+out.node);
@@ -185,9 +181,8 @@ void assemble_multi_output_regions(LoweringResult &result, std::vector<CompiledR
                 for(size_t n=0;n<uses.size();++n)if(uses[n]>1)region.nodes[n].shared=true;
 
                 const uint32_t index=has_fragment?combined.variants.size()+1:0;
-                auto checked=make_native_region_base(std::move(region),std::move(sources),std::move(children));
-                auto fragment=checked->fragment();
-                combined.checked_computations.push_back(std::move(checked));
+                auto fragment=region_header(region,std::move(sources));
+                combined.definitions.push_back(std::make_shared<const RegionDefinition>(std::move(region)));
                 if(!has_fragment){combined.fragment=std::move(fragment);has_fragment=true;}
                 else combined.variants.push_back(std::move(fragment));
                 variant=variants.emplace(std::move(key),index).first;
