@@ -85,8 +85,8 @@ struct RpcCompletion {
     void notify() noexcept {
         const char byte=1;ssize_t written;
         do {written=::write(descriptors[1],&byte,1);}while(written<0 && errno==EINTR);
-        // EAGAIN already means readable; other failures retain the bounded
-        // periodic fallback. Neither notification nor its absence is RPC state.
+        // EAGAIN already means readable. Descriptors remain owned until
+        // the notifying helper exits; RPC state is published before this byte.
     }
 };
 std::future<void> launch_rpc(std::string endpoint,std::function<std::string(ClusterClient &)> request,
@@ -133,6 +133,7 @@ struct Session {
     ClusterClient client;StatementPlan statement;NativeQuery &plan;std::string principal,id,operation=token(),cursor=token();
     uint32_t partitions;ResultLimits limits;Schema schema;ResultBatch batch;
     std::mutex mutex;std::condition_variable wake;std::atomic<bool> stopping{false};
+    CancellationSource cancellation;
     bool ready=false,want=true,opened=false;int failed=0;CsparkPgError failure{};
     RpcCompletion completion;
     std::thread thread;uint64_t sequence=0,affected=0;
@@ -144,7 +145,7 @@ struct Session {
         if(active_sessions.load()>=32)throw GatewayError("54000","too many active business Portals");
         HelperSignalMask mask;thread=std::thread([this]{run();});++active_sessions;
     }
-    ~Session(){stopping=true;wake.notify_all();if(thread.joinable())thread.join();--active_sessions;}
+    ~Session(){{std::lock_guard<std::mutex> lock(mutex);stopping=true;}cancellation.cancel();wake.notify_all();if(thread.joinable())thread.join();--active_sessions;}
     template<class Action> auto call(Action action) -> decltype(action()) {
         if(stopping)throw GatewayError("57014","query cancelled");
         std::exception_ptr last;
@@ -184,7 +185,8 @@ struct Session {
             if(remaining<=0)throw NetworkError("QueryStatus unavailable for 10000ms; execution status unknown; last transport error: "+last_transport_error);
             try {
                 ClusterClient probe(client.endpoint(),static_cast<int>(std::min<int64_t>(client.timeout_ms(),remaining)));
-                auto s=wait_terminal?probe.wait_query(id,static_cast<uint32_t>(std::min(1000,std::max(1,probe.timeout_ms()/2)))):probe.query_status(id);
+                auto s=wait_terminal?probe.wait_query(id,static_cast<uint32_t>(std::min(1000,std::max(1,probe.timeout_ms()/2))),
+                    CancellationContext{}.with(cancellation.token())):probe.query_status(id,CancellationContext{}.with(cancellation.token()));
                 require(s.id==id,"query status identity");
                 if(s.state=="failed" || s.state=="cancelled")
                     throw GatewayError(s.sqlstate,s.message.empty()?"remote query cancelled":s.message);
@@ -203,6 +205,42 @@ struct Session {
             backoff=std::min(backoff*2,std::chrono::milliseconds(250));
         }
     }
+    using Clock = std::chrono::steady_clock;
+    void renew_if_due(Clock::time_point &next_renewal) {
+        if(Clock::now()<next_renewal)return;
+        status();next_renewal=Clock::now()+std::chrono::seconds(1);
+    }
+    wire::FetchBatchResponse fetch_next(Clock::time_point &next_renewal) {
+        // One Fetch stays in flight while this helper services lease deadlines.
+        // Completion owns no PG state and is drained before local state exits.
+        for(unsigned attempt=0;;++attempt) {
+            bool done=false;
+            CancellationSource stop;
+            auto future=client.fetch_batch_async(id,cursor,sequence,
+                CancellationContext{}.with(cancellation.token()).with(stop.token()),[this,&done] {
+                    std::lock_guard<std::mutex> lock(mutex);done=true;wake.notify_all();
+                });
+            struct Drain {
+                Session &session;CancellationSource &stop;bool &done;
+                ~Drain() {
+                    stop.cancel();std::unique_lock<std::mutex> lock(session.mutex);
+                    session.wake.wait(lock,[&] {return done;});
+                }
+            } drain{*this,stop,done};
+            try {
+                std::unique_lock<std::mutex> lock(mutex);
+                while(!done) {
+                    if(stopping)throw Cancelled();
+                    wake.wait_until(lock,next_renewal,[&] {return done || bool(stopping);});
+                    if(stopping)throw Cancelled();
+                    lock.unlock();renew_if_due(next_renewal);lock.lock();
+                }
+                lock.unlock();
+                if(stopping)throw Cancelled();
+                return future.get();
+            } catch(const NetworkError &) {if(attempt)throw;}
+        }
+    }
     void execute(){
         {cspark::StartupTrace timing("frontend","frontend.execution_refresh");refresh();}
         if(stopping)throw GatewayError("57014","query cancelled");
@@ -212,7 +250,7 @@ struct Session {
             const auto assigned=[&] { cspark::StartupTrace timing("frontend","frontend.submit");
                 return statement.insert_target?client.submit_write(operation,partitions,principal,statement):
                 client.submit_plan(partitions,principal,plan,true); }();
-            {std::lock_guard<std::mutex> lock(mutex);id=assigned;}
+            {std::lock_guard<std::mutex> lock(mutex);id=assigned;completion.notify();}
 
         }
         {
@@ -227,27 +265,27 @@ struct Session {
         }
         auto d=[&]{return call([&]{return client.open_result(id,cursor,limits);});}();
         require(d.schema==schema && d.limits.rows==limits.rows && d.limits.bytes==limits.bytes,"result descriptor mismatch");opened=true;
-        auto heartbeat=std::chrono::steady_clock::now();
-        while(!stopping){
-            bool fetch=false;{
-                std::unique_lock<std::mutex> lock(mutex);wake.wait_for(lock,std::chrono::milliseconds(100),[this]{return bool(stopping) || want;});
-                if(stopping)break;fetch=want;want=false;
+        auto next_renewal=Clock::now()+std::chrono::seconds(1);
+        for(;;) {
+            renew_if_due(next_renewal);
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                wake.wait_until(lock,next_renewal,[this] {return bool(stopping) || want;});
+                if(stopping)break;
+                if(!want)continue;
+                want=false;
             }
-            if(fetch){
-
-                const auto response=[&]{return call([&]{return client.fetch_batch(id,cursor,sequence);});}();
-                if(response.has_pending()) {
-                    std::unique_lock<std::mutex> lock(mutex);want=true;
-                    wake.wait_for(lock,std::chrono::milliseconds(25),[this]{return bool(stopping);});
-                    continue;
-                }
-                auto next=protobuf::from_wire(response.batch(),limits);
-                require(next.sequence==sequence && next.columns==schema.size(),"result batch identity/schema mismatch");++sequence;
-                {std::lock_guard<std::mutex> lock(mutex);batch=std::move(next);ready=true;completion.notify();}
+            const auto response=fetch_next(next_renewal);
+            auto next=protobuf::from_wire(response.batch(),limits);
+            require(next.sequence==sequence && next.columns==schema.size(),"result batch identity/schema mismatch");++sequence;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                if(stopping)throw Cancelled();
+                batch=std::move(next);ready=true;completion.notify();
             }
-            if(std::chrono::steady_clock::now()-heartbeat>=std::chrono::seconds(1)){status();heartbeat=std::chrono::steady_clock::now();}
         }
     }
+
     void cleanup() noexcept {
         // A lost Submit response leaves no known query handle. Its consumer
         // lease owns cleanup; never submit again or invent a cancellation ID.
@@ -259,7 +297,7 @@ struct Session {
     void run() noexcept {
         CsparkPgError result{};
         if(guard(&result,[&]()->void *{
-            try{execute();}catch(const NetworkError &e){if(statement.insert_target)throw GatewayError("08007",std::string("internal INSERT result unknown; operation=")+operation+"; "+e.what());throw;}
+            try{execute();}catch(const Cancelled &){throw GatewayError("57014","query cancelled");}catch(const NetworkError &e){if(statement.insert_target)throw GatewayError("08007",std::string("internal INSERT result unknown; operation=")+operation+"; "+e.what());throw;}
             return this;
         })==nullptr){std::lock_guard<std::mutex> lock(mutex);failure=result;failed=-1;completion.notify();}
         cleanup();
@@ -366,7 +404,7 @@ const char *cspark_pg_context_binding(const void *p,uint32_t i){if(!p)return nul
 void cspark_pg_context_free(void *p){delete static_cast<cspark::Context *>(p);}
 void *cspark_pg_session_start(const char *endpoint,const char *wire,const char *principal,uint32_t partitions,uint32_t rows,uint32_t bytes,CsparkPgError *error){return cspark::guard(error,[&]()->void *{cspark::require(endpoint && wire && principal,"missing session input");return new cspark::Session(endpoint,wire,principal,partitions,{rows,bytes});});}
 int cspark_pg_session_wait_fd(const void *p){return p?static_cast<const cspark::Session *>(p)->completion.descriptors[0]:-1;}
-int cspark_pg_session_poll(void *p,CsparkPgError *error){if(!p)return -1;auto &s=*static_cast<cspark::Session *>(p);std::lock_guard<std::mutex> lock(s.mutex);if(s.failed){if(error)*error=s.failure;return -1;}return s.ready?1:0;}
+int cspark_pg_session_poll(void *p,CsparkPgError *error){if(!p)return -1;auto &s=*static_cast<cspark::Session *>(p);std::lock_guard<std::mutex> lock(s.mutex);if(s.failed){if(error)*error=s.failure;return -1;}if(!s.ready)s.completion.reset();return s.ready?1:0;}
 uint64_t cspark_pg_session_affected(const void *p){return p?static_cast<const cspark::Session *>(p)->affected:0;}
 const char *cspark_pg_session_query_id(void *p){if(!p)return nullptr;auto &s=*static_cast<cspark::Session *>(p);std::lock_guard<std::mutex> lock(s.mutex);return s.id.empty()?nullptr:s.id.c_str();}
 const char *cspark_pg_session_operation(const void *p){return p?static_cast<const cspark::Session *>(p)->operation.c_str():nullptr;}

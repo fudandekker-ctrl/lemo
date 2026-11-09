@@ -4,6 +4,6 @@
 
 namespace cspark::worker_detail {
 void prepare_optional_scan_inputs(const RemoteTask &, BroadcastInputCache &, ShuffleReadBudget &,
-    const std::shared_ptr<ShuffleTaskInputs> &, const std::function<void()> &,
+    const std::shared_ptr<ShuffleTaskInputs> &, const CancellationContext &,
     const LogContext &, const LocalShuffleInputResolver & = {});
 } // namespace cspark::worker_detail

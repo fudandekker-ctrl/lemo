@@ -1,6 +1,6 @@
 # S01：Spark 基础调度正常执行链路
 
-日期：2026-10-23。基线 `a6f6530`；工作目录 `cspark-execution`。用户授权实现第一步，目标设计以 [总体设计 §4](../design/master.md#4-compute-master) 为准。本文件记录实施与证据，不另定义总体架构。
+日期：2026-10-23。历史基线 `a6f6530`。固定源码对照和验证仅适用于该历史切片；当前职责与实现边界见[master 设计](../design/master.md)及[Shuffle 设计](../design/distributed-execution.md)。
 
 ## 范围与源码归属
 
@@ -50,4 +50,4 @@ master/query 拥有 DAG 的依赖推进和 Coordinator 交接；master/schedulin
 
 详见 [机器可读验证记录](S01-validation.json)；原始日志与 JUnit 分别保存在 worktree 的 `runs/S01-final-ctest.log`、`runs/S01-final-ctest.xml`。最终回归前后核对 13 个改动代码/构建文件及 cspark 可执行程序 SHA-256，均未改变。没有执行无关的独立 Catalog/TM 服务回归，也未在完整回归后重复 quick 或追加 delivery。
 
-本期第一步已完成；代码保留在该 worktree，未提交、未推送，原 main checkout 干净。完整事件式 FetchFailed、跨 Query 单 TaskScheduler、Shuffle 管理与计算交接收敛均仍是后续工作；本期验证不外推为完整 Spark 调度实现、Linux 或物理多主机验证。
+该历史切片只验证基础正常执行链路，不外推为完整 Spark 调度实现、Linux 或物理多主机验证。

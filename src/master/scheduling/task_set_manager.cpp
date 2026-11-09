@@ -252,6 +252,7 @@ void TaskSetManager::release_dispatch(Task &task, TaskSchedulerQuery &scheduler)
 }
 void TaskSetManager::reschedule(size_t index, TaskSchedulerQuery &scheduler) {
     auto &task = tasks_[index];
+    local_waiters_.erase(index);
     if (task.work_queued) return;
     const auto now = Clock::now(), retry = now + std::chrono::milliseconds(5);
     if (task.wake_at) { deadlines_.erase({*task.wake_at, index}); task.wake_at.reset(); }
@@ -278,14 +279,20 @@ void TaskSetManager::reschedule(size_t index, TaskSchedulerQuery &scheduler) {
         return;
     }
     if (!task.submitted) {
-        auto when = task.next_submit > now ? task.next_submit : retry;
-        if (task.deadline > now) when = std::min(when, task.deadline);
-        arm(index, when); return;
+        if (task.next_submit > now) arm(index, std::min(task.next_submit, task.deadline));
+        else { local_waiters_.insert(index); arm(index, task.deadline > now ? task.deadline : retry); }
+        return;
     }
-    if (task.candidate) { arm(index, retry); return; } // Busy validation/selection fence or pool admission.
+    if (task.candidate) {
+        if (!task.read_waiter && !task.confirm_waiter) local_waiters_.insert(index);
+        return;
+    }
     if (scheduler.uses_task_status_updates(task.node)) {
         const auto *notice = scheduler.task_status_notice(task.node, requests_[index].spec.identity);
-        if (notice && terminal_task_status(notice->state)) arm(index, retry);
+        if (notice && terminal_task_status(notice->state)) {
+            if (task.next_status > now) arm(index, task.next_status);
+            else local_waiters_.insert(index);
+        }
         else arm(index, task.deadline > now ? task.deadline + std::chrono::nanoseconds(1) : retry);
     } else {
         auto when = task.next_status > now ? task.next_status : retry;
@@ -511,7 +518,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
         // or membership expiry. Do not make capacity available speculatively.
         if (scheduling_.discover) {
             {
-                scheduler.background_rpc_.push_back(backend_->retire_async(state.node, requests[i].spec.identity, false, {}));
+                scheduler.background_rpc_.push_back(backend_->retire_async(state.node, requests[i].spec.identity, false, scheduler.wake_scheduler_));
             }
         }
         state.reselecting=false;state.rejected_worker.reset();state.admission_template.reset();
@@ -840,8 +847,8 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                                 if (work) {
                                     state.reading_result = std::move(*work);
                                     state.result_read_counted = true; ++scheduler.result_reads_;
-                                    scheduler.result_pool_retry_ = {};
-                                } else scheduler.result_pool_retry_ = Clock::now() + std::chrono::milliseconds(5);
+                                    scheduler.result_pool_blocked_ = false;
+                                } else scheduler.result_pool_blocked_ = true;
                                 continue;
                             }
                             release_result_read(state, scheduler);
@@ -869,8 +876,8 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                             }, completion(i, scheduler));
                             if (work) {
                                 state.validating = std::move(*work); scheduler.validation_busy_ = true;
-                                scheduler.result_pool_retry_ = {};
-                            } else scheduler.result_pool_retry_ = Clock::now() + std::chrono::milliseconds(5);
+                                scheduler.result_pool_blocked_ = false;
+                            } else scheduler.result_pool_blocked_ = true;
                             continue;
                         }
                         scheduler.validation_busy_ = false;

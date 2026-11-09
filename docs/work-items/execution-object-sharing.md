@@ -52,3 +52,59 @@ Q40/Q15/Q67单轮trace定位到master的Stage编码后收尾与同步描述：Q6
 Q66 框架开销修正：后续多输出校验在逐 Task 路径重新解码 Region，绕过基底和 Region 缓存。现将已解析 Region 归不可变计算基底持有，逐 Task 复用；Stage lowering 的完整证明交给首次快照，保持内容比较及 AQE 依赖失效。再次阅读 Spark v4.0.1 `DAGScheduler.submitMissingTasks` 的 Stage 公共 taskBinary 与分区 Task 分离、序列化失败拒绝派发，以及 `DAGSchedulerSuite` 的 unserializable task、trivial job cancellation 场景；保留本项目的原生片段、Worker 接收校验和独立 DuckDB 可变树，不迁移 JVM 广播依赖。DuckDB v2.0.0 `LogicalOperator::Copy` 仍使用其原生 BinarySerializer/Deserializer，未修改内核复制机制。
 
 共享路径补全：受检对象由原生片段编译交接到 Region/多输出构造、Stage、内部校验展开和 AQE；变体等价直接比较完整片段，不生成用于比较的文本。结构化构造与外部解码统一使用图约束，非法边、Schema、共享和输出规则不分叉；公开原始值入口仍检查。Shuffle 分析使用已有 Region，描述读取快照内的已验证分析；EXPLAIN 也接纳编译证据。重新阅读固定 Spark v4.0.1 `QueryStageExec.newReuseInstance` 的底层计划/结果/错误引用，以及此前的 `DAGScheduler.submitMissingTasks` 和 `DAGSchedulerSuite` 中序列化失败、取消场景；本次只共享本项目不可变计算证据，不迁移广播、结果选择或恢复状态。DuckDB v2.0.0 `LogicalOperator::Copy` 的原生序列化复制保留，未改内核执行树或运行上游测试。
+
+## 最终区域封套的延迟生成
+
+本节核查基线为 `6bc5ab9a`，实现基线同步至 `7a9d5304`。范围仅为 master 私有区域编译表示；当前关系与执行边界以 [PhysicalPlan 合同](../design/physical-plan.md)为准。本批实现、独立审查和范围验证完成，保留已有恢复入口失败；不宣称全仓通过。
+
+### 核查基线的产物与必要性
+
+| 产物/操作 | 生产者与消费者 | 判断 |
+|---|---|---|
+| 分组、分区映射与求值域证明 | `physical_regions.cpp::plan_execution_regions` → 区域构造 | 必要：保留 Exchange、Task owner、分区覆盖、共享求值和环检查 |
+| 叶计算的 `NativeTaskFragment` | `compile_fragment` → `encode_native_region` → `TaskComputationBase` → 最终区域节点 | 当前协议需要：这些载荷保留到 Worker，不能称为“融合后丢弃的编码” |
+| 窄依赖组的区域封套 | `compile_execution_regions` → `make_native_region_base` → `assemble_multi_output_regions` | 部分是临时产物：随后被多输出合并的封套会被展开和替换；未被替换的本身就是最终封套 |
+| 最终区域封套与子计算证据 | `make_native_region_base` → Stage/variant → Task → Worker | 必要：携带拓扑、内部/外部端口、read-group、共享节点、多输出和子节点合同 |
+| Worker 的区域恢复与本地准备 | `task.cpp::restore_execution_region` → `restore_task_node` → DuckDB | 当前协议要求：逐节点独立连接恢复、来源传递、共享 CTE 和输出 sink 组装；本批不删除或复用这些可变状态 |
+
+`NativeExecutionRegionNode` 内嵌完整叶片段。`src/protocol/task.cpp::make_native_region_base` 把已有子计算的 `encoded_fragment()` 写入区域 payload，同时复用 children 校验证据；这不是再次调用 DuckDB 编译器。`src/native_planning/task.cpp::restore_execution_region` 才在 Worker 逐节点恢复并组合 DuckDB 树。因此，“直接编译最终区域”若仅改变调用顺序，并不会自动省掉现有全部叶编码；若要把整棵树预先合成一个 payload，还须承接各节点的聚合状态、Rank/Offset/Range、共享、多输出与运行时绑定合同，属于后续单独设计，不能作为本批默认动作。
+
+### 本批实现边界
+
+原链路是“叶编码 → 窄依赖区域封套 → 多输出阶段展开/组合并生成新封套 → Task 展开”。本批调整为“叶编码及证据 → 只读区域构造描述 → 窄依赖与多输出组装完成 → 最终封套生成 → Task 展开”。
+
+- 只调整 master 私有编译表示：区域描述引用不可变 `TaskComputationBase`，保存节点身份、输入边、read-group、shared、多输出及外部来源；不提前复制整个 `NativeTaskFragment` 或构造中间 wire payload。
+- 原有窄依赖归组和多输出选择规则保持，包括原 owner/Task/分区对应关系、Exchange/结果/表写入/Rank/Offset/Range 边界和 acyclic 检查。供选择使用的摘要必须等价于当前封套所暴露的合同，不能借此扩大或收紧融合准入。
+- 变体等价按完整计算内容和规范化图、端口及来源合同判断，不只比较指针或 Stage ID。保留当前内容等价去重、变体编号及逐 Task 输入输出绑定；先选不可变变体，再处理分区实例。
+- 最终构造一次 `NativeTaskRegion` 并调用原 `make_native_region_base`，保留子计算证据核对、完整区域图验证、大小/协议能力限制和外部接收校验。单节点区域继续沿原叶片段路径。
+- 不改变 `NativeFragmentFactory`/`FragmentRequest`、原生编码入口、Worker、wire 版本、Stage/Task 数或调度/恢复权威。跨模块新增接口、最终载荷格式或本地计划预组装均不纳入首批。
+- 构造失败仍在编译阶段拒绝，不发布部分执行计划，不把合同损坏降级成优化不适用。所有引用只在原查询/编译所有者内保活，不引入跨查询缓存。
+
+预期消除的是被后续合并替代的区域封套生成、相关临时 payload 复制和对这些临时封套的验证；叶计算编码与最终验收仍然存在。没有单独测得这部分成本，不能把整个 `stages.region_compile` 耗时当作收益预算。
+
+### 固定上游依据及保留差异
+
+已读 Doris `3.0.8-rc01` / commit `09b0cc49a60ffdd444df3e40e5f3dc180299b561` 的 `PhysicalPlanTranslator.translatePlan`、`Coordinator.FragmentExecParams.toThrift` 和 BE `PipelineFragmentContext.prepare`：形成 Fragment 后序列化公共定义，公共 Pipeline 与实例状态分开；对应 translator 测试的物理输出/Slot 映射此前已核查。采用“构造决策与传输产物分开”的分层，不照搬 Doris 算子或进程布局。Doris 的物理节点协议不能直接代替本项目嵌入 DuckDB 逻辑片段的合同。
+
+本项目保留固定 DuckDB `v2.0.0` 的原生序列化和可变树隔离；已查 `LogicalOperator::Copy`、生成的 children 序列化/反序列化及现有计划序列化测试。此方案只延迟 master 区域封套生成，不迁移上游运行机制，也未执行上游测试。
+
+### 验收边界
+
+1. 同一受检叶计算输入、相同 native factory 下，新旧最终片段、来源映射、输出、variant 与完整执行计划等价；叶 factory 调用数不增加，被多输出组装替代的中间封套不再生成。工厂调用数只是工作量证明，不代表速度收益。
+2. 覆盖单节点、普通窄链、多输出共享 stem、重复读者、同分区与跨 Task fanout、相同内容不同所有者、不同 variant、禁止跨 Exchange/求值域/Rank/Offset/Range 的反例；共享计算不能被复制求值，未需求错误和 NULL/空输入语义保持。
+3. 非法端口、read-group、来源 Schema、共享引用、循环及大小超限仍在编译或原外部接收边界拒绝；不得删减最终验证或放宽既有断言。
+4. 先经 runner `--list` 选择直接相关合同与执行场景；现有 `native_physical_boundaries` 的已知 ordinality 失败沿 [验证基线](../testing/README.md#当前回归基线与待恢复入口2026-11-04) 单列，不冒充通过或以跳过代替覆盖。代码及文档就绪后独立 review、一次范围匹配回归；性能对照另按明确授权开展。
+
+`physical_compilation.hpp` 的私有 `RegionDefinition` 保存受检叶引用和图；`physical_regions.cpp` 在多输出组装完成后统一调用原 `make_native_region_base`。融合仅使用原封套暴露的合同摘要；变体内容等价仍比较来源、Schema、全部叶片段和图。已有区域工厂产物保留其节点和子计算证据。`region_compile_audit` 核对最终节点仍引用工厂证据、片段完整等价及最终计划指纹。
+
+本批只消除中间区域封套；前端类型描述、关系分析、叶编码、Worker 恢复和调度成本仍是父问题剩余范围。未开展独占性能测试，不承诺通用或稳定的整体耗时收益。
+
+
+### 本批验证结果
+
+本批仅收口中间区域封套生成，未关闭整个 SQL 固定开销问题。独立 agent 在完整源码副本与独立上下文审查；最终生产/测试内容与受审 SHA 一致，未发现可操作问题，不等于整仓正确。
+
+- `runs/test-runner/20261109T100243Z-03fc4b36/report.json` 的 12 项所选检查中 11 项通过。`native_physical_reuse` 在恢复夹具的 200 次推进上限失败，原始主线区域编译三文件对照 `20261109T100409Z-20042e8e` 和候选复验 `20261109T100452Z-1da20101` 同处失败；未改夹具或生产恢复机制。该缺口及原 ordinality 限制沿[回归基线](../testing/README.md#当前回归基线与待恢复入口2026-11-04)保留，不记通过。
+- 工厂证据引用、完整片段与最终变体核对、已有 Region 非规范空白封套原值保留通过；单例工厂只调用一次。扫描、宽投影、Join、共享菱形四种场景新旧完整编码计划指纹一致，记录在 `runs/q4-envelope-comparison/local-plan-equivalence.json`。这些静态来源场景不执行数据文件，实际运行另由下项覆盖。
+- 远端 SF10 本地磁盘 Q4：前后各一次预热、各五次正式轮，交替顺序；12 次执行、同文件 DuckDB oracle、实际完整结果、公开描述、EXPLAIN 均一致，均为 17 Stage / 155 Attempt，trace 完整且本轮服务清理成功。运行制品仅 `bin/cspark` 不同；实际 CPU、内存、端口及数据合同相同。目录 `runs/q4-envelope-comparison` 保存原始报告入口、制品清单、逐轮指标和汇总。EXPLAIN 不是 AQE 最终 wire 逐字节证明，未将其扩为全99验收或归档 nightly。
+- 正式轮中位数：区域编译 **145.99 → 134.41 ms**（下降 11.58 ms / 7.93%）；查询编译 **305.88 → 295.89 ms**；客户端到首次派发 **466.46 → 457.18 ms**。区域阶段的下降在各正式轮重复观察到。SQL 总耗时 **4.147 → 4.186 s**，未观察到整体收益；共享环境不支持据此断言稳定收益或退化。阶段嵌套不相加，剩余叶编码、前端类型描述、校验和 Worker 准备仍需分别取证。

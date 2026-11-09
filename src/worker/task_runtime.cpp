@@ -30,7 +30,7 @@ TaskRuntime::Accepted TaskRuntime::admit_locked(RemoteTask request,std::string c
         entry->artifacts = std::make_shared<AttemptArtifacts>();
         entry->canonical = std::move(canonical);
         if(pre_cancelled) {
-            entry->state_="cancelled";entry->cancelled_=true;entry->artifacts->request_cleanup_locked();
+            entry->state_="cancelled";entry->cancellation_.cancel();entry->artifacts->request_cleanup_locked();
 
             release_execution_locked(*entry);
         }
@@ -55,7 +55,7 @@ void TaskRuntime::release_execution_locked(AttemptReceipt &entry) {
     running_attempts_.erase(remote_task_key(entry.identity));entry.execution.reset();
 }
 void TaskRuntime::cancel_entry_locked(AttemptReceipt &entry) {
-    entry.cancelled_=true;
+    entry.cancellation_.cancel();
     if(entry.execution && entry.execution->executor)entry.execution->executor->request_stop();
     if(entry.state_=="queued") {
         entry.state_="cancelled";entry.artifacts->request_cleanup_locked();
@@ -66,10 +66,10 @@ TaskRuntime::Cancellation TaskRuntime::cancel_locked(const std::string &key) {
     const auto found=receipts_.find(key);
     if(found==receipts_.end()) {cancelled_attempts_.remember(key);return {"accepted",false};}
     auto &entry=*found->second;
-    if(entry.cancelled_)return {"accepted",false};
+    if(entry.cancelled())return {"accepted",false};
     if(entry.state_!="queued" && entry.state_!="running")return {"terminal",false};
     const bool queued=entry.state_=="queued";
-    entry.cancelled_=true;
+    entry.cancellation_.cancel();
     if(entry.execution && entry.execution->executor)entry.execution->executor->request_stop();
     if(queued) {
         queue_.erase(std::remove(queue_.begin(),queue_.end(),found->second),queue_.end());
@@ -109,11 +109,11 @@ TaskRuntime::Entry TaskRuntime::start_next_locked() {
     return entry;
 }
 void TaskRuntime::attach_executor_locked(AttemptReceipt &entry,std::shared_ptr<DuckDBExecutor> executor) {
-    if(entry.cancelled_)throw Cancelled();entry.execution->executor=std::move(executor);
+    if(entry.cancelled())throw Cancelled();entry.execution->executor=std::move(executor);
 }
 void TaskRuntime::succeed_locked(AttemptReceipt &entry) {entry.state_="succeeded";}
 void TaskRuntime::fail_locked(AttemptReceipt &entry,TaskFailure failure) {
-    if(entry.cancelled_) {
+    if(entry.cancelled()) {
         entry.state_="cancelled";entry.failure.reset();entry.cancellation_reason=std::move(failure.message);return;
     }
     validate_task_failure(failure);

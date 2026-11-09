@@ -1,6 +1,6 @@
 # S02：Spark 式事件恢复与 Stage Attempt 围栏
 
-日期：2026-10-23。基线 `1f0df14`，分支 `codex/spark-scheduling`；用户先授权本地提交 S01，再继续本切片。总体设计以 [标准架构 §4](../design/master.md#4-compute-master) 为准。
+日期：2026-10-23。历史基线 `1f0df14`。固定源码对照和验证仅适用于该历史切片；当前职责与实现边界见[master 设计](../design/master.md)及[Shuffle 设计](../design/distributed-execution.md)。
 
 ## 输入输出与文件归属
 
@@ -55,4 +55,4 @@ StageExecutionState 分配的持久 round 原样传到 TaskSetManager 和事件�
 
 详见 [机器可读验证记录](S02-validation.json)；原始日志与 JUnit 保存在 worktree 的 `runs/S02-final-ctest.log`、`runs/S02-final-ctest.xml`。完整回归后不重复 quick，不运行无关的独立 Catalog/TM 回归。
 
-S01 已保存为 `1f0df14`。本期 S02 验证完成后作为一个独立本地提交保存，提交号见 Git 历史；不推送，原 main checkout 干净。下一步可独立讨论 Shuffle 管理边界或跨 Query 调度，不把本期完成外推为这些能力已经实现。
+该历史切片的验证不覆盖 Shuffle 数据面或跨 Query 单 TaskScheduler；其当前状态以正式设计为准。

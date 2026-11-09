@@ -14,6 +14,7 @@ struct NetworkOptions {
     int admission_timeout_ms = 60000;
     bool aqe_enabled = true;
     AdaptiveOptimizationOptions aqe_rules;
+    uint32_t result_retention_concurrency = 4; // 1 preserves serial admission; maximum 4.
 };
 
 // Stage execution identity is allocated in memory by DAGScheduler and

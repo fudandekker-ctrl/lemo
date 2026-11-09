@@ -1,9 +1,12 @@
 #pragma once
+#include "cspark/common/cancellation.hpp"
 #include "cspark/transport/endpoint.hpp"
 #include <cstddef>
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <vector>
+#include <exception>
 
 namespace cspark {
 // Process-local unowned channel budget, shared by all three RPC domains.
@@ -20,6 +23,8 @@ struct NetworkStats {
     uint64_t executions = 0;
 };
 
+struct ArtifactReadRequest { std::string key; uint64_t bytes; };
+
 // Shared gRPC unary calls and streaming artifact transfer; no query/task execution dependency.
 class RpcClient {
 public:
@@ -31,9 +36,15 @@ public:
     // Consume bounded transport chunks without a mandatory disk copy.
     void read_artifact(const std::string &key, uint64_t bytes,
         const std::function<void(const char *, size_t)> &consume,
-        const std::function<void()> &check_cancelled = {});
+        const CancellationContext &check_cancelled = {});
+    // Per-slot completion survives a later stream failure. Callbacks run on the
+    // caller; returning/throwing always drains the RPC. No batch owns a thread.
+    void read_artifacts(const std::vector<ArtifactReadRequest> &requests,
+        const std::function<void(size_t,const char *,size_t)> &consume,
+        const std::function<void(size_t,std::exception_ptr)> &completed,
+        const CancellationContext &check_cancelled = {});
     void download(const std::string &key, uint64_t bytes, const std::filesystem::path &destination,
-        const std::function<void()> &check_cancelled = {},
+        const CancellationContext &check_cancelled = {},
         const std::function<void(const char *,size_t)> &observe = {});
 protected:
     Endpoint endpoint_;

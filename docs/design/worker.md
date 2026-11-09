@@ -151,6 +151,8 @@ TaskRuntime 拥有请求去重、排队和状态转换，WorkerServer 驱动执�
 | 服务发布 | WorkerServer 在取消裁决内登记全部 artifact，完成后才报告 succeeded；随后 master 仍须验收并选择 |
 | 成功/失败/取消退出 | 先等待计算、Writer、下载和辅助连接退出，再清理私有输入/半成品；删除失败继续持有暂存额度，取消不删除共享实例 spill 或来源文件 |
 
+远端小块可在原准入之后使用有界批量流，逐块完成、计费和校验；同来源/调用者公平性及取消、主备切换、DAG 恢复不变，见[批量获取合同](distributed-execution.md#有界-shuffle-批量获取)。
+
 Worker 在开启计算连接前建立输入绑定、读者持有和预算预留，不要求所有远端块此时均已下载。远端内存输入可并发预取，普通远端磁盘输入使用有界窗口预取或按需下载；每个块完整下载并通过摘要校验后才可读，Task 发布输出前仍须确认所有选中输入验证完成。原生绑定的 footer/类型预检可能等待多个块，因此不保证任意计划都能让下载与计算重叠。这不允许读取未选中生产 Attempt 的活跃通道；具体读取、排空及失败恢复规则见[Shuffle/执行契约](distributed-execution.md#shuffle-partition-boundaries)。
 
 <a id="task-execution-architecture"></a>
@@ -442,3 +444,9 @@ Worker 错误日志在根目录 `logs/worker.log`，保留当前和一个约8MiB
 源码依据：[Executor.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/executor/Executor.scala)、[CoarseGrainedExecutorBackend.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/executor/CoarseGrainedExecutorBackend.scala)、[ExecutorSuite.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/executor/ExecutorSuite.scala)、[DiskBlockManager.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/DiskBlockManager.scala)及[DiskBlockManagerSuite.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/storage/DiskBlockManagerSuite.scala)。结果路径另核对了 `TaskResultGetter.enqueueSuccessfulTask` 与 `TaskResultGetterSuite` 的大结果和已取结果移除断言；采用 payload 所在节点与消费传输分离原则，cspark 的 Worker 类型化分批 Parquet 读取是既有协议适配，不是 Spark 原生协议复制。
 
 普通同 Worker Shuffle 通过当前 artifact 登记借用原文件及容器段，并持有传输层读者租约；不同 Worker 不按主机名直接读取路径。远端 Shuffle 的 `CSPARK_SHUFFLE_MEMORY_BYTES` 默认256MiB，0禁用；所有任务及共享广播合计；普通输入超额直接写磁盘，广播先按对象共享再选择内存/磁盘。内存缓冲不落临时文件，Parquet 通过 Worker 私有只读文件适配器随机读取；磁盘私有输入及广播磁盘缓存继续按各自预算与清理责任处理。此预算限定接收/保留的 Shuffle payload，不包括 gRPC 小块缓冲、元数据、DuckDB 解码及引擎缓存，不能解释为进程 RSS 总上限。实现与上游依据由[Shuffle 读取合同](distributed-execution.md)维护。
+
+### Shuffle 等待的取消交接
+
+`TaskRuntime` 为每个 Attempt 持有进程内取消源；显式取消、预先取消、查询关闭、旧注册退役与停服沿既有状态入口置位并通知。输入准备携带该 token，局部 loader 停止源与其组合。通知回调只允许唤醒独立事件状态或调用单个 RPC 的 TryCancel，不得取得 Worker/cache/budget 角色锁、执行 I/O、join 或重入取消源；因此状态锁内取消不会反向进入输入锁。角色状态与额度仍由各自原锁唯一裁决，外部取消检查在这些锁外运行。订阅析构会撤销并排空已进入的回调，再销毁其捕获对象。
+
+完成、取消、额度归还、共享广播需求和在途读取排空的完整边界见 [Worker Shuffle 事件等待](distributed-execution.md#worker-shuffle-的事件等待与取消)。心跳、探活、GC、租约及删除失败重试的后台维护频率不属于本次修改。

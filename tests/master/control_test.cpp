@@ -441,7 +441,7 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
         while (!dag.finished()) {
             check(++turns < 200, "external DAG event driver failed to progress");
             dag.submit_ready(scheduler, hooks);
-            const auto events = scheduler.poll();
+            const auto events = cspark::test::observe_scheduler(scheduler);
             const auto losses = scheduler.take_worker_losses();
             dag.handle_events(scheduler, hooks, events, losses);
         }
@@ -495,10 +495,10 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     check(!dag.output_lost(old_result, scheduler, hooks, "late old result loss"), "stale loss invalidated replacement");
     check(outputs.missing(40).empty(), "final repair lost output");
     const auto empty = scheduler.submit_tasks({99, 1}, {});
-    auto events = scheduler.poll();
-    for (unsigned i=0; events.empty() && i<100; ++i) events=scheduler.poll();
+    auto events = cspark::test::observe_scheduler(scheduler);
+    for (unsigned i=0; events.empty() && i<100; ++i) events=cspark::test::observe_scheduler(scheduler);
     check(events.size() == 1 && events[0].task_set == empty && events[0].results.empty(), "restored-only Stage did not finish");
-    check(scheduler.poll().empty(), "completion delivered twice");
+    check(cspark::test::observe_scheduler(scheduler).empty(), "completion delivered twice");
     rejects([&] { scheduler.submit_tasks({30, 1}, {request(30)}); });
     if (repair_failure) check(gate->producer_recomputed, "producer was not repaired beside the running sibling");
     scheduler.detach();
@@ -592,7 +592,7 @@ void retired_rounds(const fs::path &root, bool executor_loss = false) {
     auto &scheduler=*context;
     const auto event=[&] {
         std::vector<TaskSetEvent> events;
-        for(unsigned i=0;i<200 && events.empty();++i)events=scheduler.poll();
+        for(unsigned i=0;i<200 && events.empty();++i)events=cspark::test::observe_scheduler(scheduler);
         return events;
     };
     scheduler.initialize();
@@ -605,19 +605,19 @@ void retired_rounds(const fs::path &root, bool executor_loss = false) {
         scheduler.submit_tasks({1,2},{task(0),task(1)});
     } else check(failed.empty(), "Executor loss aborted the Stage instead of retrying its task");
     std::vector<TaskSetEvent> finished;
-    for (unsigned i=0;i<200 && finished.empty();++i) finished=scheduler.poll();
+    for (unsigned i=0;i<200 && finished.empty();++i) finished=cspark::test::observe_scheduler(scheduler);
     check(finished.size()==1 && finished[0].kind==TaskSetEventKind::Completed &&
         finished[0].execution.round==(executor_loss?1u:2u), "replacement Stage completion lost");
     check(accepted.size()==(executor_loss?1u:2u), "late retired output reached selection");
     for (const auto &id:accepted) check(id.attempt_id==1,"old-round result selected");
     if (!executor_loss) check(remote->cancelled==1,"old Stage peer not retired");
-    check(scheduler.poll().empty(), "old Stage emitted another completion");
+    check(cspark::test::observe_scheduler(scheduler).empty(), "old Stage emitted another completion");
     {std::lock_guard<std::mutex> lock(remote->mutex);remote->malformed = true;}
     scheduler.submit_tasks({3,1},{simulated_task("retire",3,1)});
     const auto invalid = event();
     check(invalid.size()==1 && invalid[0].kind==TaskSetEventKind::Failed &&
         invalid[0].reason.kind==TaskFailureKind::InvalidResult, "malformed result was retried as infrastructure loss");
-    check(scheduler.poll().empty(), "invalid result caused another Attempt");
+    check(cspark::test::observe_scheduler(scheduler).empty(), "invalid result caused another Attempt");
     // Cancellation is checked before admission and before the actual RPC.
     cancelled=true;
     rejects([&] { scheduler.submit_tasks({2,1},{simulated_task("retire",2,0)}); });
@@ -689,7 +689,7 @@ void selected_worker_loss(const fs::path &root) {
     unsigned losses = 0;
     std::vector<TaskSetEvent> done;
     for (unsigned i = 0; i < 12 && done.empty(); ++i) {
-        done = scheduler.poll();
+        done = cspark::test::observe_scheduler(scheduler);
         for (const auto &worker : scheduler.take_worker_losses()) {
             check(worker.incarnation == "old", "loss crossed session identity at same address");
             ++losses;
@@ -702,7 +702,7 @@ void selected_worker_loss(const fs::path &root) {
         done[0].results.size() == 3, "batch Worker loss did not converge");
     for (const auto &result : done[0].results)
         check(result.identity.attempt_id == (result.identity.task_id < 2 ? 1u : 0u), "lost output retained or healthy sibling rerun");
-    check(scheduler.poll().empty() && scheduler.take_worker_losses().empty(), "duplicate Worker loss event");
+    check(cspark::test::observe_scheduler(scheduler).empty() && scheduler.take_worker_losses().empty(), "duplicate Worker loss event");
 }
 void membership_loss_classification() {
     SchedulingWorker old{{"127.0.0.1",1},"old","r1",2};
@@ -772,7 +772,7 @@ void membership_reclamation() {
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
         bool lost=false;
         while(true) {
-            query->poll();
+            cspark::test::observe_scheduler(*query);
             for(const auto &worker:query->take_worker_losses()) {
                 check(!lost && worker.registration==old,"loss handoff duplicated or changed identity");lost=true;
             }
@@ -786,19 +786,19 @@ void membership_reclamation() {
     query->submit_tasks({1,1},{simulated_task("reclaim-generations",1,0)});
     const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
     while(!preparing) {
-        query->poll();check(std::chrono::steady_clock::now()<deadline,"preparation did not start");
+        cspark::test::observe_scheduler(*query);check(std::chrono::steady_clock::now()<deadline,"preparation did not start");
     }
     {auto lock=query->lock_state();present=false;}
     bool lost=false;
     while(!lost) {
-        query->poll();lost=!query->take_worker_losses().empty();
+        cspark::test::observe_scheduler(*query);lost=!query->take_worker_losses().empty();
         check(std::chrono::steady_clock::now()<deadline,"preparing Worker loss not delivered");
     }
     {auto lock=query->lock_state();check(query->workers().size()==1 && query->workers()[0].outputs_lost,
         "in-flight preparation did not pin retired node");}
     release.set_value();
     while(true) {
-        query->poll();query->take_worker_losses();
+        cspark::test::observe_scheduler(*query);query->take_worker_losses();
         {auto lock=query->lock_state();if(query->workers().empty())break;}
         check(std::chrono::steady_clock::now()<deadline,"completed old preparation retained node");
     }
@@ -858,7 +858,7 @@ void retirement_admission_contract(unsigned scenario) {
     const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
     while(!gate.entered){check(std::chrono::steady_clock::now()<deadline,"admission fixture did not enter");std::this_thread::yield();}
     bool failed=false;
-    while(!failed){for(const auto &event:query->poll())failed|=event.kind==TaskSetEventKind::FetchFailed;
+    while(!failed){for(const auto &event:cspark::test::observe_scheduler(*query))failed|=event.kind==TaskSetEventKind::FetchFailed;
         check(std::chrono::steady_clock::now()<deadline,"fixture did not retire Stage after input loss");std::this_thread::sleep_for(std::chrono::milliseconds(1));}
     gate.open();
     while(released<2 && !abandoned){check(std::chrono::steady_clock::now()<deadline,"retirement did not reconcile admission");std::this_thread::sleep_for(std::chrono::milliseconds(1));}
@@ -952,7 +952,7 @@ void callback_scheduler(const fs::path &root) {
         for (size_t i = 0; i < queries.size(); ++i) { auto lock = queries[i]->lock_state(); backends[i]->release(); }
         released = true;
         while (selected != queries.size()) {
-            for (auto &query : queries) query->poll();
+            for (auto &query : queries) cspark::test::observe_scheduler(*query);
             check(std::chrono::steady_clock::now() < deadline, "async scheduler completion did not converge");
         }
     } catch (...) {
@@ -1085,7 +1085,7 @@ void dispatch_retry(const fs::path &root, bool cancel) {
         check(!reply_ready(cancellation), "cancel ignored admitted retry call");
         gate.open(); cancellation.get();
         bool observed = false;
-        wait([&] { try { query->poll(); } catch (const Cancelled &) { observed = true; } return observed; });
+        wait([&] { try { cspark::test::observe_scheduler(*query); } catch (const Cancelled &) { observed = true; } return observed; });
         query->detach();
         check(remote->calls == 1 && !selected && released == 0,
             "cancel resubmitted or selected an ambiguous attempt, or freed unknown occupancy");
@@ -1531,7 +1531,7 @@ void callback_concurrency(const fs::path &root) {
     wait([&] { return confirm_calls == 1 && read_calls >= 4; }); peer("confirm-peer");
     check(confirm_calls == 1 && selected == 0, "confirmation fence did not retain stateful handoff");
     confirm_gate.open(); wait([&] { return selected == 8; });
-    std::vector<TaskSetEvent> events; wait([&] { events = query->poll(); return !events.empty(); });
+    std::vector<TaskSetEvent> events; wait([&] { events = cspark::test::observe_scheduler(*query); return !events.empty(); });
     check(events.size() == 1 && events[0].results.size() == 8 && *materialized == 8 && prepare_peak == 2 && read_peak == 2 && confirm_peak == 1,
         "bounded callback pipeline lost results or concurrency");
     query->detach();
@@ -1579,7 +1579,7 @@ void serial_prepare_callbacks(const fs::path &root, bool explicit_marker) {
     wait([&] { return peer_done.load(); });
     check(calls == 1, "legacy or explicitly stateful preparation lost serialization");
     gate.open(); wait([&] { return selected == 2; });
-    std::vector<TaskSetEvent> events; wait([&] { events = query->poll(); return !events.empty(); });
+    std::vector<TaskSetEvent> events; wait([&] { events = cspark::test::observe_scheduler(*query); return !events.empty(); });
     check(calls == 2 && active == 0 && events.size() == 1, "serial preparation lost an Attempt");
     query->detach(); peer->detach();
 }
@@ -1613,7 +1613,7 @@ void cancel_result_read(const fs::path &root) {
     bool accepted = false;
     while (!accepted) {
         check(std::chrono::steady_clock::now() < deadline, "cancellation was blocked by independent read");
-        try { query->poll(); } catch (const Cancelled &) { accepted = true; }
+        try { cspark::test::observe_scheduler(*query); } catch (const Cancelled &) { accepted = true; }
     }
     query->abandon(true); gate.open(); query->detach();
     check(confirms == 0 && selected == 0 && releases == 0, "cancelled read confirmed, selected or freed unknown output");
@@ -1636,7 +1636,7 @@ void failed_result_read(const fs::path &root) {
     std::vector<TaskSetEvent> events;
     while (events.empty()) {
         check(std::chrono::steady_clock::now() < deadline, "failed read did not return to TaskSet owner");
-        events = query->poll();
+        events = cspark::test::observe_scheduler(*query);
     }
     check(events.size() == 1 && events[0].kind == TaskSetEventKind::Failed && events[0].reason.kind == TaskFailureKind::InvalidResult &&
         confirms == 0, "read failure reached confirmation or changed classification");
@@ -1709,7 +1709,7 @@ void scheduling_cycle(const fs::path &root) {
     query.submit_tasks({1, 1}, std::move(tasks));
     std::vector<TaskSetEvent> events;
     while (events.empty()) {
-        events = query.poll();
+        events = cspark::test::observe_scheduler(query);
         if (std::chrono::steady_clock::now() - begin >= std::chrono::seconds(3)) {
             auto lock=query.lock_state();
             const auto stats=query.work_stats();
@@ -1741,7 +1741,7 @@ void completed_readiness(const fs::path &root) {
     query.initialize(); query.submit_tasks({1, 1}, {simulated_task("completed-ready", 1, 0)});
     check(pending == 1, "TaskSet submission did not publish pending summary");
     std::vector<TaskSetEvent> events;
-    for (unsigned turn = 0; turn < 5 && events.empty(); ++turn) events = query.poll();
+    for (unsigned turn = 0; turn < 5 && events.empty(); ++turn) events = cspark::test::observe_scheduler(query);
     check(events.size() == 1 && events[0].kind == TaskSetEventKind::Completed && pending == 0,
         "completed TaskSet retained pending summary");
     struct LostBackend final : AsyncBackend {
@@ -1754,7 +1754,7 @@ void completed_readiness(const fs::path &root) {
     lost->initialize();lost->submit_tasks({1,1},{simulated_task("failure-exhaustion",1,0)});
     events.clear();const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
     while(events.empty()) {
-        events=lost->poll();
+        events=cspark::test::observe_scheduler(*lost);
         check(std::chrono::steady_clock::now()<deadline,"infrastructure failure did not exhaust its Attempt budget");
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
@@ -1817,7 +1817,7 @@ void query_lock_progress() {
     const auto complete=[](const std::shared_ptr<TaskSchedulerQuery> &query) {
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
         for(;;) {
-            for(const auto &event:query->poll()) {
+            for(const auto &event:cspark::test::observe_scheduler(*query)) {
                 check(event.kind==TaskSetEventKind::Completed,"query lock fixture failed");return;
             }
             check(std::chrono::steady_clock::now()<deadline,"query did not progress across state lock contention");
@@ -1916,8 +1916,8 @@ void taskset_offers(const fs::path &root) {
     }
     size_t completions=0;
     while (completions<3) {
-        for (const auto &event : older->poll()) { check(event.kind==TaskSetEventKind::Completed,"older TaskSet failed"); ++completions; }
-        for (const auto &event : younger->poll()) { check(event.kind==TaskSetEventKind::Completed,"younger TaskSet failed"); ++completions; }
+        for (const auto &event : cspark::test::observe_scheduler(*older)) { check(event.kind==TaskSetEventKind::Completed,"older TaskSet failed"); ++completions; }
+        for (const auto &event : cspark::test::observe_scheduler(*younger)) { check(event.kind==TaskSetEventKind::Completed,"younger TaskSet failed"); ++completions; }
         check(std::chrono::steady_clock::now()<deadline,"remaining TaskSets did not consume released resources");
     }
     older->detach(); younger->detach();
@@ -1947,7 +1947,7 @@ void pending_offer_bound(const fs::path &root) {
     std::vector<RemoteTask> tasks;
     for (uint32_t i=0;i<2000;++i) tasks.push_back(simulated_task("pending",4,i));
     query.submit_tasks({4,1},std::move(tasks));
-    for (size_t i=0;i<3;++i) check(query.poll().empty(),"unadmitted TaskSet emitted completion");
+    for (size_t i=0;i<3;++i) check(cspark::test::observe_scheduler(query).empty(),"unadmitted TaskSet emitted completion");
     {auto lock=query.lock_state();check(decisions>0 && query.attempts().empty(),"capacity rejection created Attempts or did not run");}
     query.detach();
 }
@@ -2011,7 +2011,7 @@ void global_progress(const fs::path &root, int mode, bool cancel_first=false) {
     auto third=create("third",selected_c,nullptr,nullptr,nullptr,nullptr,false);
     wait([&]{return selected_c.load();}); // No caller has polled any context.
     check(!selected_a.load() && !selected_b.load(),"test gate did not retain both earlier queries");
-    auto completion=third->poll();
+    auto completion=cspark::test::observe_scheduler(*third);
     check(completion.size()==1 && completion[0].kind==TaskSetEventKind::Completed &&
         completion[0].results[0].identity.query_id=="third", "query mailboxes crossed identities");
     {
@@ -2021,11 +2021,11 @@ void global_progress(const fs::path &root, int mode, bool cancel_first=false) {
     a.open();b.open();
     wait([&]{return selected_b.load() && (cancel_first || selected_a.load());});
     if(cancel_first) {
-        bool seen=false;try{first->poll();}catch(const Cancelled &){seen=true;}
+        bool seen=false;try{cspark::test::observe_scheduler(*first);}catch(const Cancelled &){seen=true;}
         check(seen && !selected_a.load(),"cancelled query selected a delayed result");
         first->abandon(true);
-    } else check(first->poll().size()==1,"first query lost completion");
-    check(second->poll().size()==1,"second query lost completion");
+    } else check(cspark::test::observe_scheduler(*first).size()==1,"first query lost completion");
+    check(cspark::test::observe_scheduler(*second).size()==1,"second query lost completion");
     first->detach();second->detach();third->detach();
     // A cancelled blocked submit has unknown remote termination; only explicit
     // close acknowledgement can release its reservation.
@@ -2079,7 +2079,7 @@ void delayed_stage_validation(const fs::path &root, bool delay_read = false) {
     query->submit_tasks({1,1},tasks());
     const auto next=[&] {
         std::vector<TaskSetEvent> events;
-        for(unsigned i=0;i<300 && events.empty();++i)events=query->poll();
+        for(unsigned i=0;i<300 && events.empty();++i)events=cspark::test::observe_scheduler(*query);
         check(events.size()==1,"delayed validation event missing");return events.front();
     };
     const auto failed=next();
@@ -2155,7 +2155,7 @@ void sparse_task_events(const fs::path &root) {
     for (uint32_t i = 0; i < count; ++i) flood.push_back({i + 2, {"sparse-events", 1, i, 0}, "succeeded"});
     owner.status_updates(worker, flood);
     wait([&] { return selected == count; });
-    wait([&] { return !query->poll().empty(); });
+    wait([&] { return !cspark::test::observe_scheduler(*query).empty(); });
     check(remote->reads == count && remote->submits == count, "completion flood duplicated or lost an Attempt");
     check(query->work_stats().maximum_turn_steps <= 256, "query exceeded per-turn work budget");
     std::cout << "Sparse events " << count << " running tasks/50ms: " << idle_checks << " cancellation checks, " << idle_steps << " task steps\n";
@@ -2190,7 +2190,7 @@ void event_deadlines(const fs::path &root, bool admission) {
     while (!expired) {
         check(std::chrono::steady_clock::now() < deadline, "deadline queue lost wakeup");
         try {
-            const auto events = query->poll();
+            const auto events = cspark::test::observe_scheduler(*query);
             if (!events.empty()) {
                 check(!admission && events.size() == 1 && events[0].kind == TaskSetEventKind::Failed &&
                     events[0].reason.kind == TaskFailureKind::ExecutorLost, "missing notice changed timeout classification");
@@ -2235,11 +2235,11 @@ void indexed_status_queries(const fs::path &root) {
     const auto worker = backends[0]->nodes[0].descriptor();
     owner.status_updates(worker, {{1, {"indexed-b", 1, 777, 0}, "succeeded"},
         {2, {"absent-query", 1, 777, 0}, "succeeded"}, {3, {"indexed-a", 1, 777, 0}, "running"}});
-    while (queries[1]->poll().empty())
+    while (cspark::test::observe_scheduler(*queries[1]).empty())
         check(std::chrono::steady_clock::now() < deadline, "indexed completion routed to wrong query");
-    check(backends[1]->reads == 1 && backends[0]->reads == 0 && queries[0]->poll().empty(), "mixed batch crossed query identities");
+    check(backends[1]->reads == 1 && backends[0]->reads == 0 && cspark::test::observe_scheduler(*queries[0]).empty(), "mixed batch crossed query identities");
     owner.status_updates(worker, {{4, {"indexed-a", 1, 777, 0}, "succeeded"}});
-    while (queries[0]->poll().empty())
+    while (cspark::test::observe_scheduler(*queries[0]).empty())
         check(std::chrono::steady_clock::now() < deadline, "indexed first query lost its completion");
     for (auto &query : queries) query->detach();
 }
@@ -2284,7 +2284,7 @@ void pushed_task_status(const fs::path &root) {
         }
     };
     const auto event=[&] {
-        std::vector<TaskSetEvent> events;wait([&]{events=query->poll();return !events.empty();});check(events.size()==1,"duplicate pushed completion");return events[0];
+        std::vector<TaskSetEvent> events;wait([&]{events=cspark::test::observe_scheduler(*query);return !events.empty();});check(events.size()==1,"duplicate pushed completion");return events[0];
     };
     const auto task=[](uint32_t stage,uint32_t id){return simulated_task("push-status",stage,17 + id * 100);};
     SchedulingWorker worker;
@@ -2309,7 +2309,7 @@ void pushed_task_status(const fs::path &root) {
     }
     phase="terminal completion";check(event().kind==TaskSetEventKind::Completed && remote->reads==2 && selected==2 && released==2,"terminal notification did not fetch/select exactly once");
     owner.status_updates(worker,{{6,task(1,0).spec.identity,"succeeded"}});
-    check(query->poll().empty() && remote->reads==2,"late finished notification recreated a TaskSet");
+    check(cspark::test::observe_scheduler(*query).empty() && remote->reads==2,"late finished notification recreated a TaskSet");
 
     phase="failure dispatch";query->submit_tasks({2,1},{task(2,0),task(2,1)});wait([&]{return remote->submits==4;});
     {std::lock_guard<std::mutex> lock(remote->reply_mutex);remote->replies[remote_task_key(task(2,0).spec.identity)]={"fetch_failed",1,TaskFailure{TaskFailureCategory::Fetch,"fixture missing input",0,{}},{},{}};}
@@ -2320,14 +2320,14 @@ void pushed_task_status(const fs::path &root) {
     std::this_thread::sleep_for(std::chrono::milliseconds(30));
     check(released==3 && remote->reads==3 && remote->cancels==1,"retirement polled or released before terminal confirmation");
     owner.status_updates(worker,{{9,task(2,1).spec.identity,"succeeded"}});
-    phase="retirement confirmation";wait([&]{return released==4;});check(selected==2 && query->poll().empty(),"retired late success reached selection");
+    phase="retirement confirmation";wait([&]{return released==4;});check(selected==2 && cspark::test::observe_scheduler(*query).empty(),"retired late success reached selection");
 
     phase="loss dispatch";query->submit_tasks({3,1},{task(3,0)});wait([&]{return remote->submits==5;});
     SchedulingWorker replacement;
     {auto lock=query->lock_state();remote->nodes[0].alive=false;remote->nodes[0].outputs_lost=true;
         auto next=remote->nodes[0];next.alive=true;next.outputs_lost=false;next.incarnation="replacement";next.registration="new-generation";
         remote->nodes.push_back(next);replacement=next.descriptor();}
-    phase="loss retry";wait([&]{query->poll();query->take_worker_losses();return remote->submits==6;});
+    phase="loss retry";wait([&]{cspark::test::observe_scheduler(*query);query->take_worker_losses();return remote->submits==6;});
     auto retry=task(3,0).spec.identity;retry.attempt_id=1;
     owner.status_updates(worker,{{10,task(3,0).spec.identity,"succeeded"},{11,retry,"succeeded"}});
     check(remote->reads==3 && released==4,"expired sender freed unknown work or completed replacement Attempt");
@@ -2356,7 +2356,7 @@ void pushed_task_status(const fs::path &root) {
     {std::lock_guard<std::mutex> lock(remote->reply_mutex);remote->replies[remote_task_key(task(6,0).spec.identity)]={"running",1,{},{},{}};}
     owner.status_updates(replacement,{{4,task(6,0).spec.identity,"succeeded"}});
     bool contradicted=false;
-    try {wait([&]{query->poll();return false;});}
+    try {wait([&]{cspark::test::observe_scheduler(*query);return false;});}
     catch(const std::exception &error){contradicted=std::string(error.what()).find("terminal status notice/result mismatch")!=std::string::npos;}
     check(contradicted && remote->reads==7 && remote->submits==9 && released==7,"contradictory notice was replayed or freed unknown work");
     bool backpressured=false;size_t posted=0;
@@ -2402,7 +2402,7 @@ void detached_status_progress() {
     bool completed=false,unlocked=false;
     auto state_probe=std::async(std::launch::async,[&]{auto lock=first->lock_state();});
     unlocked=state_probe.wait_for(std::chrono::seconds(1))==std::future_status::ready;
-    if(acknowledged)for(unsigned i=0;i<100 && !completed;++i)completed=!second->poll().empty();
+    if(acknowledged)for(unsigned i=0;i<100 && !completed;++i)completed=!cspark::test::observe_scheduler(*second).empty();
     const bool waiting=closing.wait_for(std::chrono::milliseconds(0))==std::future_status::timeout;
     gate.open();notices.get();state_probe.get();closing.get();
     check(announced && acknowledged && unlocked && completed && waiting && selected==1,
@@ -2464,7 +2464,7 @@ void busy_admission_rpc(const fs::path &root) {
     query->initialize();query->submit_tasks({1,1},{task});
     bool completed=false;const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
     while(!completed && std::chrono::steady_clock::now()<until)
-        for(const auto &event:query->poll()){check(event.kind==TaskSetEventKind::Completed,"Busy RPC query failed");completed=true;}
+        for(const auto &event:cspark::test::observe_scheduler(*query)){check(event.kind==TaskSetEventKind::Completed,"Busy RPC query failed");completed=true;}
     check(completed && rejected==1 && accepted==1 && released==2,"Busy RPC did not release and reselect exactly once");
     query->detach();check(ledger.empty(),"Busy RPC reservation leaked");
 }
@@ -2475,7 +2475,7 @@ int main(int argc,char **argv) {
     if (argc == 2 && std::string(argv[1]) == "--task-status-only") group = "pushed-status";
     else if (argc == 3 && std::string(argv[1]) == "--group") group = argv[2];
     else if (argc != 1) { std::cerr << "expected --group scheduling|callbacks|status|recovery|pipeline|busy|result-cost|offer-alignment|dispatch-timing|batch-finalization|result-progress\n"; return 1; }
-    if (group != "scheduling" && group != "callbacks" && group != "status" && group != "recovery" && group != "pushed-status" && group != "pipeline" && group != "busy" && group != "result-cost" && group != "offer-alignment" && group != "dispatch-timing" && group != "batch-finalization" && group != "result-progress") {
+    if (group != "events" && group != "scheduling" && group != "callbacks" && group != "status" && group != "recovery" && group != "pushed-status" && group != "pipeline" && group != "busy" && group != "result-cost" && group != "offer-alignment" && group != "dispatch-timing" && group != "batch-finalization" && group != "result-progress") {
         std::cerr << "unknown control-plane group\n"; return 1;
     }
     const auto root = fs::temp_directory_path() / ("cspark-control-" + std::to_string(getpid()));

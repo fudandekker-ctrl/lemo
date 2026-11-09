@@ -3,6 +3,7 @@
 #include "cspark/master/planning.hpp"
 #include "../../src/master/planning/physical_compilation.hpp"
 #include "cspark/storage/immutable_file.hpp"
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -79,10 +80,72 @@ void audit(const fs::path &directory) {
         auto prepared=p::prepare_physical_plan(std::move(build.plan));
         const auto partitions=p::lower_physical_partitions(prepared);
         std::vector<p::FragmentRequest> requests;
+        std::vector<std::shared_ptr<const TaskComputationBase>> leaves;
         const auto lowered=p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
-            requests.push_back(request);return encode_native_region(*build.session,request);
+            requests.push_back(request);
+            auto encoded=encode_native_region(*build.session,request);
+            // Match the production CLI factory: the encoder may return a raw
+            // fragment, so establish evidence before handing it to lowering.
+            encoded.checked=make_task_computation_base(encoded.fragment);
+            leaves.push_back(encoded.checked);
+            return encoded;
         });
         check(!requests.empty()&&!lowered.execution.stages.empty(),"empty mock compiler input");
+        if(name=="scan") {
+            namespace c=p::compilation;
+            const auto source_request=std::find_if(requests.begin(),requests.end(),[](const auto &r){return bool(r.source);});
+            check(source_request!=requests.end(),"singleton fixture has no source");
+            auto encoded=encode_native_region(*build.session,*source_request);
+            NativeExecutionRegionNode node{71,encoded.fragment,{}};
+            for(const auto &port:encoded.ports)node.inputs.push_back({port.native_port,0,port.native_port,{}});
+            encoded.fragment=make_native_region({{node},{}},encoded.fragment.sources);
+            // Legal whitespace is deliberately not canonical. A final singleton
+            // must keep the factory value, not merely an equivalent decoded DAG.
+            encoded.fragment.payload+=" \n";
+            encoded.checked=make_task_computation_base(encoded.fragment);
+            const auto original=encoded.checked;
+            c::PhysicalComputationPlan graph;
+            graph.identity=prepared.plan().identity();graph.session=prepared.plan().session();
+            graph.execution.result_stage=1;
+            c::PhysicalComputation computation;computation.id=1;computation.request=*source_request;
+            computation.partitions.push_back({});graph.computations.push_back(std::move(computation));
+            unsigned calls=0;
+            auto selected=c::plan_execution_regions(std::move(graph),prepared);
+            auto compiled=c::compile_execution_regions(std::move(selected),[&](const auto &){++calls;return encoded;});
+            const auto final=c::expand_execution_tasks(std::move(compiled));
+            check(calls==1 && final.execution.stages.size()==1,"singleton changed factory work or stage count");
+            check(final.execution.stages[0].checked_computations.at(0)==original &&
+                same_native_task_fragment(*final.execution.stages[0].native_fragment,original->fragment()),
+                "already-final factory region was reencoded");
+        }
+        size_t retained_leaves=0;
+        for(const auto &stage:lowered.execution.stages) {
+            check(stage.checked_computations.size()==stage.native_variants.size()+1,
+                "final region lost a checked variant");
+            for(size_t variant=0;variant<stage.checked_computations.size();++variant) {
+                const auto &checked=stage.checked_computations[variant];
+                const auto &fragment=variant?stage.native_variants.at(variant-1):*stage.native_fragment;
+                check(same_native_task_fragment(checked->fragment(),fragment),"final variant differs from its evidence");
+                const auto verify_leaf=[&](const auto &leaf) {
+                    check(std::find(leaves.begin(),leaves.end(),leaf)!=leaves.end(),
+                        "region rebuilt a leaf instead of retaining factory evidence");
+                    ++retained_leaves;
+                };
+                if(const auto &region=checked->region()) {
+                    check(region->nodes.size()==checked->children().size(),"region child proof count changed");
+                    for(size_t i=0;i<region->nodes.size();++i) {
+                        verify_leaf(checked->children()[i]);
+                        check(same_native_task_fragment(region->nodes[i].fragment,checked->children()[i]->fragment()),
+                            "region changed a leaf encoding");
+                    }
+                } else verify_leaf(checked);
+            }
+        }
+        check(retained_leaves>=leaves.size(),"region lost a compiled computation");
+        // This is a complete protocol value, useful for baseline/candidate
+        // comparison; fixed query identity excludes diagnostic timing.
+        const auto final_plan_sha256=fingerprint_bytes(encode_plan(lowered.execution,"region-audit")).sha256;
+
         // Only descriptors are mocked. No files are created or opened, and no
         // fragments, tasks, Worker, PG, network, or business rows are executed.
         std::vector<NativeTaskFragment> expected;
@@ -108,6 +171,7 @@ void audit(const fs::path &directory) {
             if(!first)output<<',';first=false;
             output<<"{\"case\":"<<std::quoted(name)<<",\"round\":"<<round<<",\"warmup\":"<<(warmup?"true":"false")
                 <<",\"allocation\":"<<(allocation?"true":"false")<<",\"fragments\":"<<requests.size()
+                <<",\"final_plan_sha256\":"<<std::quoted(final_plan_sha256)
                 <<",\"wall_ms\":"<<std::setprecision(12)<<elapsed<<",\"cpu_ms\":"<<cpu
                 <<",\"work_sha256\":"<<std::quoted(work_sha256)<<",\"new_calls\":"<<calls<<",\"new_requested_bytes\":"<<bytes<<'}';
         }

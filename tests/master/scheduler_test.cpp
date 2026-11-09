@@ -327,12 +327,12 @@ void test_task_scheduler_query_boundary() {
     rejects([&] { scheduler.initialize(); }, "repeated initialization");
     require(scheduler.attempts().empty(), "new query inherited attempt history");
     const auto empty_set = scheduler.submit_tasks({0, 1}, {});
-    const auto completed = scheduler.poll();
+    const auto completed = cspark::test::observe_scheduler(scheduler);
     require(completed.size() == 1 && completed[0].task_set == empty_set &&
             completed[0].execution.stage_id == 0 && completed[0].execution.round == 1 &&
             completed[0].kind == TaskSetEventKind::Completed && completed[0].results.empty(),
             "empty task set completion identity or results changed");
-    require(scheduler.poll().empty(), "empty task set completion repeated");
+    require(cspark::test::observe_scheduler(scheduler).empty(), "empty task set completion repeated");
     RemoteTask foreign;
     foreign.spec.identity = {"other", 1, 0, 0};
     rejects([&] { scheduler.submit_tasks({1, 1}, {foreign}); }, "dispatch foreign query");

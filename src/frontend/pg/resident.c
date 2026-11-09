@@ -20,13 +20,10 @@ void cspark_pg_unsupported(const char *message) {ereport(ERROR,(errcode(ERRCODE_
 void cspark_pg_abi_error(const CsparkPgError *e) {
     ereport(ERROR,(errcode(MAKE_SQLSTATE(e->sqlstate[0],e->sqlstate[1],e->sqlstate[2],e->sqlstate[3],e->sqlstate[4])),errmsg("cspark: %s",e->message)));
 }
-void cspark_pg_wait_interrupt(void) {
-    CHECK_FOR_INTERRUPTS();(void)WaitLatch(MyLatch,WL_LATCH_SET|WL_TIMEOUT|WL_EXIT_ON_PM_DEATH,20,PG_WAIT_EXTENSION);ResetLatch(MyLatch);CHECK_FOR_INTERRUPTS();
-}
 void cspark_pg_wait_fd(int fd) {
-    if(fd<0){cspark_pg_wait_interrupt();return;}
+    if(fd<0)ereport(ERROR,(errcode(ERRCODE_INTERNAL_ERROR),errmsg("cspark: missing completion descriptor")));
     CHECK_FOR_INTERRUPTS();
-    (void)WaitLatchOrSocket(MyLatch,WL_LATCH_SET|WL_SOCKET_READABLE|WL_TIMEOUT|WL_EXIT_ON_PM_DEATH,fd,20,PG_WAIT_EXTENSION);
+    (void)WaitLatchOrSocket(MyLatch,WL_LATCH_SET|WL_SOCKET_READABLE|WL_EXIT_ON_PM_DEATH,fd,-1,PG_WAIT_EXTENSION);
     ResetLatch(MyLatch);CHECK_FOR_INTERRUPTS();
 }
 static void wait_source_rpc(void *rpc) {cspark_pg_wait_fd(cspark_pg_rpc_wait_fd(rpc));}

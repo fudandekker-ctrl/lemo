@@ -6,6 +6,7 @@
 #include "cspark/master/coordinator.hpp"
 #include "cspark/master/task_scheduler.hpp"
 #include "cspark/master/dispatch_fence.hpp"
+#include "result_retention.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/master/stage_statistics.hpp"
 #include "cspark/master/materialization.hpp"
@@ -59,8 +60,10 @@ struct NetworkCoordinator::Impl {
     std::shared_ptr<const AdaptivePhysicalPlan> physical_plan;
     bool used = false;
     std::atomic<bool> cancelled{false};
-    std::mutex terminal_mutex;
-    DispatchFence dispatch_fence{terminal_mutex};
+    CancellationSource result_cancellation;
+    std::shared_ptr<SchedulingSignal> execution_changes = std::make_shared<SchedulingSignal>();
+    SchedulingMutex<std::mutex> terminal_mutex;
+    BasicDispatchFence<SchedulingMutex<std::mutex>> dispatch_fence{terminal_mutex};
     bool terminal = false, table_handoff_published = false;
     bool table_mode = false;
     bool remote_result = false, remote_result_published = false;
@@ -101,7 +104,7 @@ struct NetworkCoordinator::Impl {
     }
 
     bool request_cancel(bool before_table_commit = false) {
-        std::unique_lock<std::mutex> lock(terminal_mutex);
+        std::unique_lock<SchedulingMutex<std::mutex>> lock(terminal_mutex);
         if (cancelled.load()) { dispatch_fence.close_and_wait(lock); return true; }
         if (terminal) {
             const bool accepted = before_table_commit && table_handoff_published;
@@ -109,6 +112,8 @@ struct NetworkCoordinator::Impl {
             return accepted;
         }
         cancelled.store(true);
+        result_cancellation.cancel();
+        execution_changes->notify();
         if (final_executor) final_executor->request_stop();
         dispatch_fence.close_and_wait(lock);
         return true;
@@ -121,7 +126,8 @@ struct NetworkCoordinator::Impl {
         check(options.max_attempts > 0 && options.max_attempts <= 1000 &&
               options.rpc_timeout_ms > 0 && options.rpc_timeout_ms <= 60000 &&
               options.task_timeout_ms > 0 && options.task_timeout_ms <= 3600000 &&
-              options.admission_timeout_ms > 0 && options.admission_timeout_ms <= 3600000, "invalid workers/retry/timeout settings");
+              options.admission_timeout_ms > 0 && options.admission_timeout_ms <= 3600000 &&
+              options.result_retention_concurrency>=1 && options.result_retention_concurrency<=4, "invalid workers/retry/timeout settings");
         fs::create_directories(job.parent_path());
         check(fs::create_directory(job), "job directory already exists");
         auto log_directory=job;
@@ -139,7 +145,9 @@ struct NetworkCoordinator::Impl {
         }
         diagnostics->events=AsyncLogFile(log_directory/"events.log",32768);
 
+        terminal_mutex.set_wake([signal=execution_changes] { signal->notify(); });
         NetworkSchedulingCallbacks callbacks;
+        callbacks.subscribe_execution = [signal=execution_changes](std::function<void()> wake) { return signal->subscribe(std::move(wake)); };
         callbacks.check_cancelled = [this] { check_cancelled(); };
         callbacks.submit_fenced = [this](const std::function<void()> &submit) {
             dispatch_fence.run(submit, [this] { check_cancelled(); });
@@ -148,7 +156,7 @@ struct NetworkCoordinator::Impl {
             return dispatch_fence.try_acquire([this] { check_cancelled(); });
         };
         callbacks.select_fenced = [this](const std::function<void()> &select) {
-            std::unique_lock<std::mutex> lock(terminal_mutex, std::try_to_lock);
+            std::unique_lock<SchedulingMutex<std::mutex>> lock(terminal_mutex, std::try_to_lock);
             if (!lock) return false;
             check_cancelled();
             select();
@@ -666,7 +674,7 @@ struct NetworkCoordinator::Impl {
                 }
             }
             {
-                std::lock_guard<std::mutex> lock(terminal_mutex);
+                std::lock_guard<SchedulingMutex<std::mutex>> lock(terminal_mutex);
                 final_executor.reset();
             }
             if (outputs) outputs->release();
@@ -702,7 +710,7 @@ struct NetworkCoordinator::Impl {
         }
         // Selection is a process-local handoff. Transaction/Catalog owns durable
         // operation identity, file registration and commit confirmation.
-        std::lock_guard<std::mutex> lock(terminal_mutex);
+        std::lock_guard<SchedulingMutex<std::mutex>> lock(terminal_mutex);
         check_cancelled();
         table_outputs = std::move(selected_outputs);
         table_handoff_published = true;
@@ -719,19 +727,40 @@ struct NetworkCoordinator::Impl {
         }
         remote_result_files.clear();
     }
-    void retain_result_file(const Selected &item, size_t index) {
-        const auto &file = item.local.outputs.at(index);
-        check(remote_result_files.size() < 10000, "remote result file limit");
-        const auto key = remote_task_key(item.local.identity) + "-result-" + std::to_string(index) + "-held";
-        // Record the attempted hold before RPC so an unknown reply is still released.
-        remote_result_files.push_back({item.local.identity, static_cast<uint32_t>(index),
-            item.worker.endpoint, item.worker.incarnation, key, file.bytes, item.sha256.at(index)});
-        // Remote retention can include a complete storage upload. Keep its
-        // budget distinct from small control RPCs, and observe query cancellation.
-        const auto held = NetworkClient(item.worker.endpoint, std::max(3000, options.task_timeout_ms))
-            .retain_result(item.worker.incarnation, item.local, static_cast<uint32_t>(index),
-                item.sha256.at(index), 3600000,[this] {check_cancelled();});
-        check(held == key, "unexpected retained result key");
+    std::optional<TaskIdentity> prepare_remote_results(const std::vector<Selected> &selected,uint32_t port) {
+        struct Input {const Selected *selected;size_t output;};
+        std::vector<Input> inputs;std::vector<RemoteResultFile> ordered;std::vector<std::string> owners;
+        for(const auto &item:selected)for(size_t i=0;i<item.local.outputs.size();++i) {
+            const auto &file=item.local.outputs[i];if(!table_mode && file.port!=port)continue;
+            check(ordered.size()<10000,"remote result file limit");
+            inputs.push_back({&item,i});owners.push_back(item.worker.endpoint.str()+" "+item.worker.incarnation);
+            ordered.push_back({item.local.identity,static_cast<uint32_t>(i),item.worker.endpoint,item.worker.incarnation,
+                remote_task_key(item.local.identity)+"-result-"+std::to_string(i)+"-held",file.bytes,item.sha256.at(i)});
+        }
+        check(!ordered.empty(),"empty remote result selection");
+        remote_result_files.reserve(ordered.size());
+        constexpr uint32_t lease_ms=3600000;
+        master_detail::ResultRetentionBatch batch(std::move(owners),options.result_retention_concurrency,
+            std::chrono::milliseconds(lease_ms/3));
+        const auto failure=batch.run(CancellationContext([this] {check_cancelled();}).with(result_cancellation.token()),
+            [&](size_t i) {remote_result_files.push_back(ordered[i]);},
+            [&](size_t i,bool renew,const CancellationContext &stop,std::function<void()> completed) {
+                const auto &file=ordered[i];
+                if(renew)return NetworkClient(file.owner,std::max(3000,options.rpc_timeout_ms))
+                    .renew_result_async(file.incarnation,file.key,lease_ms,stop,std::move(completed));
+                const auto &input=inputs[i];
+                return NetworkClient(file.owner,std::max(3000,options.task_timeout_ms))
+                    .retain_result_async(file.incarnation,input.selected->local,static_cast<uint32_t>(input.output),
+                        file.sha256,lease_ms,stop,std::move(completed));
+            });
+        check_cancelled();
+        if(failure) {
+            try {std::rethrow_exception(failure->error);}
+            catch(const NetworkError &) {return ordered.at(failure->index).identity;}
+        }
+        // Completion order never becomes the public partition order. The
+        // attempted-hold ledger above also survives every failure/unknown reply.
+        remote_result_files=std::move(ordered);return {};
     }
     bool download_result_file(Selected &item, size_t index) {
         auto &file = item.local.outputs.at(index);
@@ -756,30 +785,16 @@ struct NetworkCoordinator::Impl {
         std::vector<fs::path> &local_files) {
         check(remote_result_files.empty(), "remote result preparation was not retired");
         local_files.clear();
-        // Both delivery adapters consume the same ordered, selected output set.
-        // A failure identifies its exact producer; only DAGScheduler repairs it.
+        if(remote_result)return prepare_remote_results(selected,port);
         for (auto &item : selected) for (size_t i = 0; i < item.local.outputs.size(); ++i) {
             const auto &file = item.local.outputs[i];
             if (!table_mode && file.port != port) continue;
             check_cancelled();
             try {
-                if (remote_result) retain_result_file(item, i);
-                else {
-                    if (!download_result_file(item, i)) return item.local.identity;
-                    if (!table_mode) local_files.push_back(file.path);
-                }
+                if (!download_result_file(item, i)) return item.local.identity;
+                if (!table_mode) local_files.push_back(file.path);
             } catch (const NetworkError &) {
-                check_cancelled();
-                return item.local.identity;
-            }
-        }
-        if (remote_result) {
-            check(!remote_result_files.empty(), "empty remote result selection");
-            for (const auto &file : remote_result_files) {
-                check_cancelled();
-                try { NetworkClient(file.owner, std::max(3000, options.rpc_timeout_ms))
-                    .renew_result(file.incarnation, file.key, 3600000); }
-                catch (const NetworkError &) { check_cancelled(); return file.identity; }
+                check_cancelled();return item.local.identity;
             }
         }
         return {};
@@ -787,7 +802,7 @@ struct NetworkCoordinator::Impl {
     fs::path publish_result(const fs::path &staged, const fs::path &result) {
         // Both read-result forms publish at the same cancellation boundary.
         // Table handoff retains its separate transaction intent/receipt contract.
-        std::lock_guard<std::mutex> lock(terminal_mutex);
+        std::lock_guard<SchedulingMutex<std::mutex>> lock(terminal_mutex);
         check_cancelled();
         fs::rename(staged, result);
         terminal = true;
@@ -805,7 +820,7 @@ struct NetworkCoordinator::Impl {
         const auto text=marker.str();check(text.size()<=4*1024*1024,"remote result manifest exceeds limit");
         auto receipt=fingerprint_bytes(text);
         {
-            std::lock_guard<std::mutex> lock(terminal_mutex);
+            std::lock_guard<SchedulingMutex<std::mutex>> lock(terminal_mutex);
             check_cancelled();
             remote_result_receipt=std::move(receipt);
             remote_result_published=true;terminal=true;
@@ -835,7 +850,7 @@ struct NetworkCoordinator::Impl {
         } else {
             auto executor = std::make_shared<DuckDBExecutor>((job / "spill").string());
             {
-                std::lock_guard<std::mutex> lock(terminal_mutex);
+                std::lock_guard<SchedulingMutex<std::mutex>> lock(terminal_mutex);
                 check_cancelled();
                 final_executor = executor;
             }
@@ -873,7 +888,7 @@ fs::path NetworkCoordinator::run(const ExecutionPlan &plan, std::shared_ptr<cons
         fs::remove(impl_->job / "stage-statistics.txt", statistics_error);
         fs::remove(impl_->job / "stage-statistics.tmp", statistics_error);
         {
-            std::lock_guard<std::mutex> lock(impl_->terminal_mutex);
+            std::lock_guard<SchedulingMutex<std::mutex>> lock(impl_->terminal_mutex);
             impl_->terminal = true;
         }
         std::error_code ignored;

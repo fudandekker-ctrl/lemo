@@ -68,6 +68,10 @@ master 服务的 DuckDB 规划实例由入口组合层持有并注入 native_pla
 
 `scheduler_test` 的子进程宿主只注入异常退出、信号和损坏清单；成功与失败的计算均调用生产任务执行适配。
 
+`src/master/query/result_retention.hpp` 是查询协调层的私有事件准入工具，持有短期请求窗口及续租期限；复用 `worker/client.hpp` 的异步结果租约调用与 transport 取消通知，不增加模块、线程或状态权威。结果选择仍归原 master，上传、未知写入和回收额度仍归 Worker ResultStore。
+
+Shuffle 批量获取仍由 `worker/shuffle_io.cpp` 的原 Executor 准入与计账；`transport/client.hpp` 只提供有界多 key 字节流和逐槽位事实，`transport/server.cpp` 仍拥有 artifact reader/文件工作池。摘要、输入安装及主备策略不下沉到 transport，DAG 的输出选择/失效权威不变，无新模块或线程。
+
 `WorkerNode` 是节点内执行核心，`WorkerServer` 才是完整任务服务。`worker/client.hpp` 是远程调用接口，其构建库不链接 Worker 服务或 DuckDB。master 使用这个客户端，不依赖 Worker 实现。
 
 `src/cli/open_table_execution.cpp` 仅提供文件表及 Hudi 管理入口，`services/hudi/` 独立使用 JDK 17/Hudi 1.0.2；固定读准备和 Hudi 原生事务状态仍在 Java 适配器中。历史操作确认、abort 和 `LegacyWriteFence` 写者封口保留。Hudi 的 Spark oracle 仅用于互操作测试。原型边界与运行条件见[使用说明](../guides/tables/open-tables.md)。
@@ -229,10 +233,11 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 - `master/{query_service,coordinator}.hpp`：保留查询接纳、执行、取消及结果接口；`materialization.hpp` 保留已选择输出的有效性与引用状态。
 
 - `master/dag_scheduler.hpp` / `query/dag_scheduler.cpp`：固定执行图的正常与 FetchFailed 路径，按 Spark DAGScheduler 的 submitStage / submitWaitingChildStages / handleTaskCompletion 分工提交就绪 Stage、处理输入丢失并推进必要依赖。完成/失败事件按 TaskSet 身份及内存 Stage 轮次校验；旧事件不能完成新轮次。StagePlanner 继续拥有固定计划。DAGScheduler 根据 StageOutputTracker 的缺失集合生成任务子集，在唯一 Stage 记录中分配轮次并校验完成/失败/失效及 AQE 替换；Coordinator 回调提供单任务请求适配和输出失效交接，不再判断 Stage 完成。
-- `master/task_scheduler.hpp` / `scheduling/task_scheduler.cpp`：常驻 QueryService 拥有一个 `TaskSchedulerImpl`，控制线程统一推进所有查询上下文中的活跃 TaskSetManager。`TaskSchedulerQuery` 隔离查询身份、Attempt 编号预算、历史和事件邮箱；托管模式的 poll 只消费事件，不派发任务。TaskSet 接纳即登记 pending 摘要；控制线程先处理完成/失败，再按查询优先级及 Stage ID 分配共享 offers，ClusterRegistry 原子预留。Query ID 与完整 Attempt 身份分别索引查询、当前任务和历史。测试 fixture 通过同一上下文的 `submit_tasks/poll` 事件接口验证边界；生产 Coordinator 仍通过 `DAGScheduler::run` 驱动首次执行及输出丢失后的修复。调用方直接使用 `TaskSchedulerQuery`。查询从空 Attempt 历史初始化，不接收落盘任务目录，不提供历史注入或重启恢复模式；生产 Backend 仅接受 Registry 成员视图，允许等待注册成员加入。
+- `master/task_scheduler.hpp` / `scheduling/task_scheduler.cpp`：常驻 QueryService 拥有一个 `TaskSchedulerImpl`，控制线程统一推进所有查询上下文中的活跃 TaskSetManager。`TaskSchedulerQuery` 隔离查询身份、Attempt 编号预算、历史和事件邮箱；生产 `wait_events` 阻塞消费事件，取消/失败/停服主动唤醒；`poll` 为无等待观察并提示一次宿主推进，不派发任务。TaskSet 接纳即登记 pending 摘要；控制线程先处理完成/失败，再按查询优先级及 Stage ID 分配共享 offers，ClusterRegistry 原子预留。Query ID 与完整 Attempt 身份分别索引查询、当前任务和历史。测试 fixture 通过同一上下文的 `submit_tasks/poll` 事件接口验证边界；生产 Coordinator 仍通过 `DAGScheduler::run` 驱动首次执行及输出丢失后的修复。调用方直接使用 `TaskSchedulerQuery`。查询从空 Attempt 历史初始化，不接收落盘任务目录，不提供历史注入或重启恢复模式；生产 Backend 仅接受 Registry 成员视图，允许等待注册成员加入。
 - `master/task_set_manager.hpp` / `scheduling/task_set_manager.cpp`：TaskSetManager 独立持有一个 Stage 轮次内的任务、运行 Attempt、截止时间和已选结果；advance 处理任务状态与基础设施重试，FetchFailed 后成为退役 TaskSet。只取消/核对本任务集在途工作，迟到成功不能进入输出验收；无法确认终止时保留全局预留。
 - `master/scheduler_backend.hpp` / `scheduling/scheduler_backend.cpp`：SchedulerBackend 隔离成员刷新、容量视图、submit/status/cancel；NetworkSchedulerBackend 接现有 Worker RPC。托管且具备能力的 Worker 主动上报状态，TaskScheduler 按 Attempt/注册关系收取，终态后经既有 Backend 取一次元信息；旧能力及静态入口保留状态读取。通知不选择输出，也不拥有资源账本。查询关闭通过 TaskScheduler 的查询级委托调用 Backend::close_query；true/false/异常分别表示已关闭/draining/未知。Coordinator 保留重试和 Registry 核对，不再直接发送 close_query RPC。
 - 托管TaskSet保留main的事件邮箱、去重runnable队列和截止索引，Query每轮256步、状态推进单TaskSet64步轮转；接纳阶段依TaskSet FIFO消费剩余预算。结果回调统一为必填的 `read_result` 与 `confirm_result`，测试复用同一接口。独立准备/结果读取各最多2项，有状态准备/确认仍串行；发送future最多2项、准备至发送确认管线最多4项，缺少工作额度不提前预留远端槽位。
+- `master/scheduling_signal.hpp`：Master内部共享的代次唤醒、订阅令牌与解锁通知，只承载唤醒提示，不持有任务、成员或容量权威。Registry与Coordinator在原锁释放后通知调度，查询状态仍由原控制线程推进。
 - `master/dispatch_fence.hpp`：Coordinator在原终态锁下登记本地派发许可，锁外发送；取消关闭入口再排空全部许可，不能据本地额度释放未知远端资源。
 - `master/async_work.hpp`：master 内部有界工作池，不依赖 Worker 实现。通信池和结果池分别处理准备/派发/状态/取消与结果验收/诊断，回复经 future 交回控制线程。NetworkSchedulerBackend 的异步传输闭包捕获完整启动实例，不在后台读取可变节点列表。
 - QueryService 的 dispatcher 接纳有界查询调用上下文，负责规划、DAG 事件消费及最终交付；不再由固定两个线程同步承担所有查询的任务推进。取消等待不持有查询登记锁；内部 publication 接纳前等待在途取消裁决。Coordinator detach 后才关闭远端查询和销毁输出，构造失败及销毁也停止回调。
@@ -413,3 +418,7 @@ Worker 的 `src/worker/artifact_lifecycle.{hpp,cpp}` 归 `cspark_worker`，拥�
 
 
 `tools/console/retention.py` 只管理本地Web会话目录的进程租约、命名范围和无主目录回收；`server.py`继续拥有查询记录、到期与HTTP读者状态及后台触发，不取得Master/Worker/业务表的结果或事务权威。文件删除在查询状态锁和namespace锁外执行，生命周期与升级条件见[控制台生命周期](../guides/deployment/console.md#console-result-lifecycle)。
+
+Worker Shuffle 的进程内取消与代次事件由 [common/cancellation.hpp](../../include/cspark/common/cancellation.hpp) 提供，不持有角色状态或负责资源准入。Worker 的 Attempt/loader 持有取消源，Shuffle 等待者登记通知，transport 的单次 Download 订阅 TryCancel 并排空回调；职责和锁边界见 [Worker 取消交接](../design/worker.md#shuffle-等待的取消交接)。不新增公共线协议或运行时依赖。
+
+结果消费完成通知由frontend Session拥有，客户端沿transport的可取消unary/异步调用传递完成；ResultCursor只持有游标关闭的本地取消源，Master远端读取回调将其传到Worker客户端，不接管Worker计算。前端不链接result/Worker实现，PG backend继续独占PG API调用；见[消费事件合同](../design/frontend.md#完成通知消费背压与取消)。

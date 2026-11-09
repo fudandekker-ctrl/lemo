@@ -1,5 +1,7 @@
 # 来源 RPC 完成通知与剩余框架耗时
 
+本文保留原制品的定位与测量。当前完成FD等待已去除20ms定时兜底，EXPLAIN也使用完成FD；现行通知、取消和消费语义见[frontend设计](../design/frontend.md#完成通知消费背压与取消)。下文旧fallback描述仅适用于记录中的历史制品。
+
 起点 b2ce9f3，复用前轮已完成的优化；新证据保留在本 worktree 的
 `runs/framework-followup/`。这是继续定位记录，最终 SQL 对照和验收在本记录收口。
 只使用 Q93/Q01/Q14/Q64/Q88，初始定位仅运行 Q14；不执行原始 99 条。
@@ -29,9 +31,6 @@ verify_mapping .252623s；这些计数跨越 query_convert/preplan/postplan 等�
 `resident.c::cspark_pg_read_sources` 启动异步 RPC 后，反复以
 `cspark_pg_wait_interrupt` 的 20ms WaitLatch timeout 发现完成；辅助线程没有完成唤醒。
 源码的固定等待与49次调用的实测时间量级吻合；保留原始样本，不把两次机器波动算收益。
-
-下一步沿原异步 C ABI 增加完成信号，让 PG C 层可中断地等待该信号；保留原 RPC
-预算和 20ms fallback，不在 C++ 辅助线程调用 PG API，不缓存来源快照，不删解码或映射校验。
 
 ## 完成通知实现
 

@@ -1,6 +1,6 @@
 # Hudi COW 与无事务文件表原型
 
-本页描述 CLI 原型；总体职责以[标准设计](../../design/metadata.md#7-内部事务表与外部表访问)为准。原有 [Iceberg C++ TM](iceberg.md) 保持独立路径。公共计划、任务协议、Worker 算子和调度算法未增加通用事务接口。
+本页维护保留的表格式适配 API、管理命令及旧操作恢复边界；总体职责以[标准设计](../../design/metadata.md#7-内部事务表与外部表访问)为准。原有 [Iceberg C++ TM](iceberg.md) 保持独立路径。公共计划、任务协议、Worker 算子和调度算法未增加通用事务接口。
 
 ## 范围
 
@@ -29,13 +29,9 @@ Maven 地址在 `services/hudi/settings.xml`，版本在两个 `pom.xml`，核�
 
 oracle 仅供互操作测试；`hudi_oracle_session` 自检只用受控进程替身核对会话所有权和超时，不启动 JVM，也不证明 Hudi 数据互操作。旧 `file_tables` / `hudi_cow` / `hudi_distributed` SQL 编排入口已退出，不能通过重新配置旧测试名恢复产品能力。保留的场景与测试选择见本页末尾及[统一入口](../../testing/runner.md)。
 
-正常 SELECT 编译仍使用 `CSPARK_FRONTEND_DSN`，PG 受控来源映射须与 `--alias`、Schema 匹配。历史私有编译路径已删除。Hudi 来源尚未接入 resident master 的 Catalog 自动解析或 PG 直接 INSERT。
+普通 Parquet 查询使用常驻 master 的来源注册和 PG 映射，见[SQL 指南](../sql.md)。Hudi 来源尚未接入 resident master 的 Catalog 自动解析或 PG 直接 INSERT；旧独立 SQL 命令的 `--alias` 等参数不属于当前管理接口。
 
 ## 使用
-
-无事务文件表：
-
-独立计算命令已退役；查询入口见[SQL 指南](../sql.md)。
 
 独立 `file-sql` / `hudi-sql` 及直接指定 Worker 的派发入口已退役。业务 SQL 只通过常驻 master；保留的表格式 API、原生写入回调和管理命令不等于已经补齐这些来源的常驻 SQL 接入。
 
@@ -50,25 +46,30 @@ Hudi 建表使用 Avro 用户 Schema，例如：
 ]}
 ```
 
-独立计算命令已退役；查询入口见[SQL 指南](../sql.md)。
+建表和读取记录使用保留的管理入口：
 
-Hudi 管理 API 的操作 ID 不可在另一操作目录复用；表内登记永久绑定操作目录。历史 SQL 写入入口已经退出，不能将管理 API 理解为常驻 SQL 写入已接通。
+```sh
+./build/test-runner/cspark hudi-create /absolute/orders /absolute/schema.avsc user_id
+./build/test-runner/cspark hudi-read /absolute/orders /absolute/read-receipt
+```
+
+`hudi-read` 生成固定读取记录，不执行 SQL。Hudi 管理 API 的操作 ID 不可在另一操作目录复用；表内登记永久绑定操作目录。历史 SQL 写入入口已经退出，不能将管理 API 理解为常驻 SQL 写入已接通。
 
 ## 固定读取的实现与成本
 
 适配进程捕获 completed timeline，拒绝 pending actions，取得同一 instant 的用户 Schema，用原生 FileSystemView 选择可见 base files。读取记录保存 instant、Schema、配置指纹、精确原文件及内容 SHA-256。
 
-当前默认读取直接交付原生 COW Parquet。适配进程只取得原生文件清单、footer 物理 Schema 和内容指纹。原生编译在注册固定来源时以物理 Schema 建立代理，再用结构化列投影恢复用户字段顺序、名称和类型；PG 与 SQL 始终使用用户 Schema。布局只在编译时注入，序列化片段保留物理输入及普通投影，Worker 继续逐文件严格核对完整物理列名和类型。历史非原生保存计划沿用编译后的类型化输入投影。`_hoodie_*` 不进入 SQL 可见 Schema；不改变任务协议、Worker 算子或 receipt/提交权威。
+保留的读取适配 API 直接交付原生 COW Parquet。适配进程只取得原生文件清单、footer 物理 Schema 和内容指纹。原生编译在注册固定来源时以物理 Schema 建立代理，再用结构化列投影恢复用户字段顺序、名称和类型；PG 与 SQL 始终使用用户 Schema。布局只在编译时注入，序列化片段保留物理输入及普通投影，Worker 继续逐文件严格核对完整物理列名和类型。历史非原生保存计划沿用编译后的类型化输入投影。`_hoodie_*` 不进入 SQL 可见 Schema；不改变任务协议、Worker 算子或 receipt/提交权威。
 
-默认 receipt 为 `<JOB>.source`，对应 `.wire` 为 `CSPARK_HUDI_READ 2`，不再生成 `.data/` 用户列副本。固定清单复用 `--read-receipt /absolute/previous-job.source`；任务重试不重新解析 latest。文件 SHA-256 仍会读取原文件字节，且本地来源仍沿用 master→Worker 文件传输，不表示零拷贝、无预读或性能优化已完成。
+读取记录路径由 `hudi-read TABLE RECEIPT` 的调用方指定，对应 `.wire` 使用 `CSPARK_HUDI_READ 2`，不生成 `.data/` 用户列副本。已有记录由适配 API 校验后复用；旧 SQL 命令的 `--read-receipt` 参数不作为当前调用方式。重试应沿固定清单，不重新解析 latest。文件 SHA-256 仍会读取原文件字节，不表示零拷贝、无预读或正式 SQL 接入已经完成。
 
 所有文件的物理 Schema 须一致；用户列按名称和准确类型映射，只接受已知 Hudi 元字段。旧 v1 投影读取记录及其已有扫描文件继续可读，不自动转换或重新生成。配置、原文件或旧扫描副本变化/缺失时拒绝。读取记录由使用者管理，当前不自动回收。
 
 ## 写入、确认与恢复
 
-默认 `--write bulk-insert` 中，Worker 只生成计算结果；master 已选择有效输出并生成单个 `result.parquet` 后，适配进程把数据转换为 HoodieRecord，再调用 `bulkInsert(autoCommit=false)`。单次最多 100000 行，显式检查记录及全局错误。
+保留的原生 bulk insert 适配将调用方提供的 Parquet 输入转换为 HoodieRecord，再调用 `bulkInsert(autoCommit=false)`；单次最多 100000 行，显式检查记录及全局错误。旧 SQL 编排曾先生成单个 `result.parquet`，其 `--write bulk-insert` 参数已随独立 SQL 入口退役，不是当前常驻 PG 写入能力。
 
-原生 Writer 完成后先持久保存 `ready`，在同一存活客户端上接收 `commit` 控制命令，再显式提交。适配进程由匹配版本的 Hudi bridge launcher 启动，等待标准输入的一行 `commit`；原生 API 调用方负责该交接，不能据此推导已退役的 SQL 写入命令仍可用。查询成功要求重新读取原生 completed commit metadata，匹配 operation ID 和请求摘要。
+原生 Writer 完成后先持久保存 `ready`，在同一存活客户端上接收 `commit` 控制命令，再显式提交。适配进程由匹配版本的 Hudi bridge launcher 启动，等待标准输入的一行 `commit`；原生 API 调用方负责该交接，不能据此推导已退役的 SQL 写入命令仍可用。提交成功要求重新读取原生 completed commit metadata，匹配 operation ID 和请求摘要。
 
 ```sh
 ./build/test-runner/cspark hudi-status /absolute/orders /absolute/original-job/hudi-operation
@@ -96,7 +97,7 @@ Hudi 管理 API 的操作 ID 不可在另一操作目录复用；表内登记永
 |---|---|---|
 | 常驻 Catalog/PG 入口 | 旧独立 SQL 原型已退出；Hudi 与文件表未自动接 resident Catalog；PG 业务 INSERT 仍拒绝 | 固定来源与 Schema 在正式入口绑定，写入身份贯穿 PG→master→适配，取消/重试/恢复闭环验收 |
 | 物理多机及远端存储 | Hudi 仅同机共享绝对路径；本地文件锁不能外推成跨机器围栏 | 选定存储与原生锁/协调机制，处理旧 Worker 活写、网络分区及提交未知，原生引擎复验 |
-| 写入交接成本 | 先产生 SELECT 结果，再 hash 分发；普通 Parquet 与 Coordinator 镜像仍存在；固定两个逻辑写分片 | 在既有 Stage/Attempt 边界内减少物化与镜像、明确任务粒度；保持有效选择、错误与恢复语义，测量成本后再声明性能 |
+| 正式写入交接 | 旧分布式 SQL 编排及其镜像、固定写分片描述仅属于历史原型，不能作为当前执行路径 | 正式接入时沿既有 Stage/Attempt 和原生提交权威明确输出交接、任务粒度及恢复；成本另行测量 |
 | Hudi 格式扩展 | MOR、分区、upsert/delete/overwrite、Schema 演进、DECIMAL/嵌套类型未接入；metadata table 索引目标拒绝分布式写入 | 每项单独确定原生 API、索引/日志/维护副作用、Schema 与算子支持，使用原生引擎双向验证 |
 | 并发写者与原生维护 | 单写者且关闭自动 clean/archive/clustering；本地锁仅约束本适配器 | 按原生并发控制协调外部写者及维护任务，验证冲突、活跃读取保护、未知提交与安全回收 |
 | 读取保护与回收 | Hudi 依赖文件保留配置，没有原生 read pin 或自动回收；操作目录、输入、receipt 须保留 | 明确引用/保留生命周期；活跃读取、崩溃恢复及历史证据均不受清理破坏 |
@@ -116,4 +117,4 @@ python3 scripts/run_tests.py --tests external_catalog hudi_oracle_session --exec
 
 当前保留外部 Catalog 集成测试和 oracle 会话自检，具体注册条件以统一测试入口为准。旧 Hudi SQL 写入及分布式派发测试入口已删除；历史双 Worker、Spark/Hudi 互操作和故障注入证据见[原型交付](../../work-items/open-table-prototype.md)与[补强记录](../../work-items/open-table-hardening.md)，不能作为当前已删除链路的运行能力证明。
 
-Hudi 桥接的旧 write-distributed / hudi-dispatch 编排及其无提交方的 master/Worker 回调、Java 分布式执行类已删除。已完成操作仍按原生提交证据确认；显式 abort 与旧 epoch 的封口保留。需要重新派发计算的未完成旧操作不能通过 resume 续跑，不改写为新操作；应保留原操作及回执，再由常驻 master 接入方案处理。此轮未验证新的常驻 Hudi 写入链路。
+Hudi 桥接的旧 write-distributed / hudi-dispatch 编排及其无提交方的 master/Worker 回调、Java 分布式执行类已删除。已完成操作仍按原生提交证据确认；显式 abort 与旧 epoch 的封口保留。需要重新派发计算的未完成旧操作不能通过 resume 续跑，不改写为新操作；应保留原操作及回执，再由常驻 master 接入方案处理。保留的历史证据不验证新的常驻 Hudi 写入链路。

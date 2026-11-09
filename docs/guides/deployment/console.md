@@ -21,7 +21,7 @@ master 地址默认读取 frontend 部署信息；可显式指定 `--master`，�
 - **集群**：frontend、catalog、master 服务接口的实际探测状态；worker 成员、启动身份、地址、在线/预下线/失联状态、槽位及线程/内存预算。PID 来自服务自身：frontend 显示 PostgreSQL 主进程 PID，其他角色显示监听服务所属进程 PID；Worker 还核对成员 incarnation。未采集进程 RSS 和 CPU，因此这些指标显示未知，不用角色数量推算物理进程数量。角色名称直接显示 frontend、catalog、master、worker。集群列表只显示角色、PID、地址和状态；frontend 地址读取 PG 实际 listen_addresses/port，内部 libpq 使用的 Unix socket 路径不作为服务地址。仅 Unix socket 部署会明确显示未启用 TCP，不能捏造 IP 监听。
 - **表**：通过 catalog 枚举 Catalog → Namespace → Table，读取 Schema、表 ID、revision、snapshot、表根 Location 与 Metadata Location。仅从表 metadata 读取当前/历史 partition spec、源字段与变换（包括 bucket[N]），不再调用 PlanFiles 或遍历 manifest，不获取文件数、行数、大小、实际布局组和文件明细。无规则明确显示“未分区、未分桶”。规则与表头按同一 metadata URI 读取；当前表读写实现仍只接受未分区 Iceberg v2，展示规则不代表扩展执行能力。
 - **SQL**：通过常驻 frontend 原生 PG 协议执行已支持的业务 SELECT。先调用同一 frontend 的 compile-only 接口作为单语句/业务能力检查；“查看计划”到此结束，执行则由 PG Portal 完成实际提交。设置只读默认事务、120 秒语句超时和请求分区数。真实 PG SQLSTATE 和错误保留。SQL 使用已部署的 Foreign Table 名称，Web 不创建映射、不修改 Catalog。表与 SQL 名称按 master 显式公布的 source → catalog 地址/表名映射关联，支持不同 SQL 别名；仅名称相似不视为同一表；展示过程不调用 acquire/read_context，不创建读取引用。
-- **执行**：从 master 的只读 `observe` 接口读取近期计算，不局限于本 Web 提交的查询。包含 Stage 显式依赖、Task 数、Attempt、执行轮次、Worker 分配、状态、错误、每次 Attempt 的起止时间/总耗时及输入准备、节点内执行、输出发布耗时，以及 Coordinator 分阶段统计。来自其他客户端的 SQL 原文/结果未采集，明确注明；本 Web 查询可按 frontend 实际生成的身份关联回 SQL。
+- **执行**：从 master 的只读 `observe` 接口读取近期计算，不局限于本 Web 提交的查询。包含 Stage 显式依赖、Task 数、Attempt、执行轮次、Worker 分配、状态、错误、每次 Attempt 的起止时间/总耗时，以及 Coordinator 分阶段统计。来自其他客户端的 SQL 原文/结果未采集，明确注明；本 Web 查询可按 frontend 实际生成的身份关联回 SQL。
 
 Web “查看表头”读取当前 Catalog 版本，不把它当作某条 SQL 的实际固定快照。执行时由 frontend 向 master 刷新和固定读取上下文；相关固定身份保留在实际执行计划的 `source_snapshot` 中。SQL 编译计划与实际 Stage 计划分别标注。
 

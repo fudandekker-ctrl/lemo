@@ -1,5 +1,6 @@
 #pragma once
 #include "cspark/master/resources.hpp"
+#include "cspark/master/scheduling_signal.hpp"
 #include <map>
 #include <mutex>
 #include <set>
@@ -55,18 +56,20 @@ private:
     };
     int lease_ms_, rpc_timeout_ms_;
     InventoryReader inventory_reader_;
-    std::mutex mutex_;
+    std::shared_ptr<SchedulingSignal> changes_ = std::make_shared<SchedulingSignal>();
+    SchedulingMutex<std::mutex> mutex_;
     std::map<std::string, Record> records_;
     using Clock = std::chrono::steady_clock;
     // Exactly one deadline per identity, including bounded lost-record retention.
     std::set<std::pair<Clock::time_point, std::string>> deadlines_, cleanup_;
     std::unordered_map<std::string, std::string> endpoints_, registrations_;
-    std::condition_variable maintenance_wake_;
+    std::condition_variable_any maintenance_wake_;
     std::vector<std::thread> maintenance_;
     bool stopping_ = false;
     size_t registrations_inflight_ = 0;
     uint64_t membership_revision_ = 1;
     static constexpr size_t member_limit_ = 65536;
+    void membership_changed() { ++membership_revision_; mutex_.request_notification(); }
     void expire_locked();
     void renew_locked(Record &record);
     void schedule_cleanup_locked(Record &record);
@@ -74,9 +77,9 @@ private:
     Record *find_locked(const SchedulingWorker &worker);
     static uint32_t occupied(const Record &record);
     bool reserve(const SchedulingWorker &, const TaskIdentity &);
-    static void update_inventory(Record &, WorkerInventory);
-    static void erase_reservation(Record &, const std::string &);
-    static void erase_query_reservations(Record &, const std::string &);
+    void update_inventory(Record &, WorkerInventory);
+    void erase_reservation(Record &, const std::string &);
+    void erase_query_reservations(Record &, const std::string &);
     void release(const SchedulingWorker &, const TaskIdentity &);
     void completed(const SchedulingWorker &, const TaskIdentity &, uint64_t);
     bool valid(const SchedulingWorker &);

@@ -89,7 +89,7 @@
 - [Stage/Task/Worker 执行契约收敛](task-computation-contract.md)
 - [Task 主动状态同步与 Attempt 围栏专项](task-status-updates-20261029.md)
 - [Worker 与 DuckDB 的直接输出交接](worker-direct-output.md)
-- [SQL 中 Worker 实际执行占比：当前状态](worker-execution-share.md)
+- [SQL 中 Worker 实际执行占比：2026-10-27 历史测量](worker-execution-share.md)
 - [Worker 原生计算与输出校验边界（2026-10-28）](worker-native-validation-20261028.md)
 - [Worker 失联后的批量输出失效与按需补算](worker-output-loss.md)
 

@@ -52,18 +52,19 @@ void admission_fairness_contracts(const std::filesystem::path &root) {
         ShuffleReadBudget budget(100,2,2,4);
         auto first=budget.reserve_read(check),second=budget.reserve_read(check);
         auto a=requests(10,6,"cap-a",true),b=requests(30,6,"cap-b",true),c=requests(50,1,"cap-c");
+        CancellationSource stop_a,stop_c;
         std::atomic<bool> cancel_a{false},cancel_c{false};
         std::vector<std::future<void>> calls;
         struct Release {std::shared_ptr<void> &a,&b;~Release(){a.reset();b.reset();}} release{first,second};
         calls.push_back(std::async(std::launch::async,[&]{
-            try {ShuffleReader{}.fetch_many(a,budget,[&]{check();if(cancel_a)throw Cancelled();},{});}
+            try {ShuffleReader{}.fetch_many(a,budget,CancellationContext([&]{check();if(cancel_a)throw Cancelled();}).with(stop_a.token()),{});}
             catch(const Cancelled &){return;}throw std::runtime_error("queued batch was not cancelled");
         }));
         wait([&]{return budget.execution_stats().queued==2;});
         calls.push_back(std::async(std::launch::async,[&]{ShuffleReader{}.fetch_many(b,budget,check,{});}));
         wait([&]{return budget.execution_stats().queued==4;});
         calls.push_back(std::async(std::launch::async,[&]{
-            try {ShuffleReader{}.fetch_many(c,budget,[&]{check();if(cancel_c)throw Cancelled();},{});}
+            try {ShuffleReader{}.fetch_many(c,budget,CancellationContext([&]{check();if(cancel_c)throw Cancelled();}).with(stop_c.token()),{});}
             catch(const Cancelled &){return;}throw std::runtime_error("unadmitted batch was not cancelled");
         }));
         wait([&]{return budget.execution_stats().batches==3;});
@@ -71,10 +72,10 @@ void admission_fairness_contracts(const std::filesystem::path &root) {
         require(s.queued+s.running==s.capacity && s.batch_share==2 && s.owner_share==2 &&
             s.max_batch_admitted==2 && s.max_owner_admitted==2 && !s.running,
             "batch/owner shares or global admission capacity were exceeded");
-        cancel_c=true;calls[2].get();
+        cancel_c=true;stop_c.cancel();calls[2].get();
         require(budget.execution_stats().queued==4 && !fs::exists(c[0].destination),
             "cancelling an unadmitted waiter consumed a queue slot or published input");
-        cancel_a=true;calls[0].get();
+        cancel_a=true;stop_a.cancel();calls[0].get();
         wait([&]{return budget.execution_stats().batches==1;});
         require(budget.execution_stats().queued==2,"cancellation lost or retained owner admission shares");
         first.reset();second.reset();calls[1].get();

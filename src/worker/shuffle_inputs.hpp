@@ -20,7 +20,7 @@ class ShuffleStagingError : public std::runtime_error {public:using std::runtime
 class ShuffleReadWindow {
 public:
     ShuffleReadWindow(std::vector<ShuffleReadRequest> requests,ShuffleReadBudget &budget,
-        uint64_t capacity,std::function<void()> check_cancelled,size_t descriptor_limit=64);
+        uint64_t capacity,CancellationContext check_cancelled,size_t descriptor_limit=64);
     ~ShuffleReadWindow();
     void wait(uint32_t input);
     void read(uint32_t input,void *buffer,int64_t bytes,uint64_t offset);
@@ -38,7 +38,7 @@ struct ShuffleInputBlock {
     LocalArtifact local;
     std::shared_ptr<void> memory_lease;
     std::shared_ptr<char[]> memory;
-    std::function<void()> check_cancelled;
+    CancellationContext check_cancelled;
     std::function<void(void *,int64_t,uint64_t)> read_at; // Window-backed logical handle; no persistent physical FD.
     std::function<void()> await_ready; // Complete selected-block validation before opening.
     std::function<void(const std::string &)> read_failed;

@@ -266,6 +266,18 @@ Worker 可选 `ShuffleBlockStore` 用64KiB页先预留后分配，封存后可�
 
 配置由[Worker操作说明](../reference/protocols/cluster.md#worker-输出块驻留)维护；默认启用512MiB受管输出，显式预算0独立关闭并恢复文件路径。原生批次编码仅有固定DuckDB2.0.0的隔离实验适配器，没有生产格式协商或任意类型支持承诺；同进程DuckDB对象指针不能跨Worker传输。固定源码、实验条件及实际验证见[Shuffle接口、驻留与格式对照](../work-items/shuffle-block-storage.md)。流式Exchange、独立Shuffle服务、master重启接续和新核心依赖不在本次实现中。
 
+### 有界 Shuffle 批量获取
+
+`ShuffleReadBudget::Executor` 在既有准入之后，仅将同一调用批次、同一实际 owner、同为主位置或备用位置的相邻可执行小块合并下载。最多两个块、合计不超过 1MiB；不扫描越过其他来源/调用者，不等待凑批，不跨查询，不提前拉取 backlog。仍按逻辑块占用原全局/owner 读取许可、batch_share/owner_share 和待办份额，默认全 Worker 4 块、同来源 2 块；retain_read 的单块兼容调用保持原持有语义。不能以一个物理 RPC 替代两份额度。合批只减少请求，不拼接 Parquet 或更改分区身份。
+
+每块结束后核对完整长度、选中摘要及独立文件/内存安装，最多通知一次；前一块可以先唤醒消费者。最后一份逻辑读取许可覆盖物理 RPC 终态排空；本地临时文件清理后才结束整批。内存/磁盘暂存的消费与删除额度仍归原持有者，不随网络完成提前归还。取消停止准入、取消所属流并排空，迟到完成不能重新发布。锁内只修改状态/计账，网络、摘要和完成回调保持锁外。
+
+已确认块不因后续流故障重传。未完成主位置块按原 NetworkError 分类处理，原调用排空并归还主位置份额后，才进入备用 owner 的原公平队列；备用位置仍从头读取并核对同一摘要。取消、协议错误和本地文件错误不伪装为源丢失。主备均失败仍抛准确原输入索引的 ShuffleFetchFailure；TaskSet/StageOutputTracker/DAGScheduler 继续复核当前轮及选中 key/owner，只修复确认失效的生产者。成功块仅属于当前 Attempt，不新增跨 Attempt 缓存或新的恢复权威。
+
+连接/无数据进展仍使用原 3000ms 超时，单流逐块发送，不用其他块交错进展掩盖当前块停滞；Task 总期限继续约束排队及执行。`CSPARK_SHUFFLE_BATCH_FETCH=0` 独立关闭优化，完整退回原单块路径；默认开启，阈值是保守边界，不是实测最优值。大块、无相邻候选或额度不足不合批；后台维护及消息粒度不变。
+
+依据固定 Spark v4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：`ShuffleBlockFetcherIterator.collectFetchRequests/fetchUpToMaxBytes/sendRequest/cleanup` 与其额度、部分成功和损坏测试；`OneForOneBlockFetcher.start/ChunkCallback` 与 `OneForOneBlockFetcherSuite` 的多块、顺序及部分失败；`DAGScheduler` FetchFailed 分支与 DAGSchedulerSuite 的迟到失败测试。采用有界来源分组、逐块完成及原恢复权威；保留 cspark 公平轮转、显式取消/排空及摘要验证。Spark 的批量打开加 chunk 获取不直接等于本项目单个 gRPC 批量流；不引入 Netty、额外 OpenBlocks 往返、连续分区合并或 JVM 缓冲治理。上游源码和测试已阅读，未执行上游套件；多机加速仍需独立测量。
+
 ### Exchange 的两种执行模式
 
 Exchange 的逻辑合同拥有 Schema、字段身份、分区规则和完整输入域，不以文件路径定义一张关系。分区由多个生产任务的贡献组成；存储位置可变化，逻辑块身份仍关联查询、Exchange、生产任务/Attempt、端口和桶。沿用现有 Dataset/RDD、Exchange、OutputTracker 与输入绑定，不建立 Catalog 中间表或第二份有效输出账本。
@@ -558,7 +570,7 @@ Worker 一次取得经工厂校验的不可变区域描述，输出叶与恢复�
 
 ### 窗口与传输分片定向量测
 
-`shuffle_io_measurement` 由统一 runner 构建和运行：4 MiB 固定块首次校验后，重复 10,000 次 4 KiB 驻留随机读；随后三次完整读取同一 artifact，记录字节、回调数及耗时。不用耗时阈值判正确，不关闭摘要或取消检查，不构造逐值载荷。2026-11-04 本机 Debug 基线为窗口 134,504 微秒、一次下载，4 MiB 传输每次 64 个回调，耗时 48,459 / 21,057 / 27,714 微秒；报告 `runs/test-runner/20261104T052456Z-20b3267f/report.json`，原始输出同目录 `measurement.log`。这是单机回环样本，未覆盖远程带宽、并发与冷盘，不足以推广分片大小或无界保留文件句柄，该初始样本不足以直接改变策略；当前的有界句柄复用与保持 64 KiB 消息的读缓冲改动见下节。
+`shuffle_io_measurement` 由统一 runner 构建和运行：4 MiB 固定块首次校验后，重复 10,000 次 4 KiB 驻留随机读；随后三次完整读取同一 artifact，记录字节、回调数及耗时。不用耗时阈值判正确，不关闭摘要或取消检查，不构造逐值载荷。历史本机 Debug 样本仅覆盖回环读取，未覆盖远程带宽、并发与冷盘，不足以证明生产吞吐收益。具名报告为 `runs/test-runner/20261104T052456Z-20b3267f/report.json`；当前有界句柄复用与读缓冲合同见[执行边界开销收敛](#执行边界开销收敛)。
 
 OFFSET 的编译片段仍保留可验证的分区号标记；Worker 在片段校验、恢复之后按当前 Task id 替换为 DuckDB 原生 BIGINT `BoundConstantExpression`，不将标量回调留在计算流水线。每次 Attempt 独立绑定，不把某个分区常量写回共享描述；原 Schema、完整 Count/Prefix/Apply 及错误、取消和重试合同不变。对照固定 DuckDB v2.0.0 `ConstantFoldingRule::Apply` 与 `test/optimizer/constant_folding.test` 的原生常量表示，本处只绑定已知 Task 元数据，不新增优化器规则，也不对业务表达式求值；未运行上游测试。
 
@@ -572,7 +584,7 @@ Worker 保留一个原生多文件扫描的集合绑定；对每个完整文件�
 
 对照固定DuckDB **2.0.0**源码`parquet_extension.cpp`中元信息函数注册、`MultiFileReader::CreateFunctionSet`的文件列表重载，以及`parquet_metadata.cpp`的KEY_VALUE_META_DATA输出与多文件迭代；核对`test/sql/copy/parquet/kv_metadata.test`、`kv_metadata_null.test`的缺失/NULL及BLOB元信息边界，未运行上游测试。只采用原生批量查询，保留本项目逐文件类型、取消、失败及不可变身份合同。
 
-量测入口 `native_state_codec`：两份逻辑引用同一文件，覆盖聚合状态、HUGEINT、UHUGEINT 和 STRUCT。改动前每组 3 次绑定、2 次元信息查询，准备加读取约 706–1081 微秒；基线报告 `runs/test-runner/20261104T053922Z-24b7ff4a/report.json`，原始输出同目录 `measurement.log`。测试还核对独立物理身份仍分别验证、坏数据不当作 EOF，以及后续正常读取。调用计数是适配层计数，不等同于底层物理磁盘 I/O 次数；本机短样本不证明吞吐收益。
+验证入口 `native_state_codec` 覆盖同一物理文件的逻辑别名、聚合状态、HUGEINT、UHUGEINT、STRUCT、独立身份分别验证及坏数据拒绝；历史基线报告为 `runs/test-runner/20261104T053922Z-24b7ff4a/report.json`。适配层调用次数不等同底层磁盘 I/O，短样本不能证明吞吐收益。
 
 ### 执行边界开销收敛
 
@@ -584,4 +596,14 @@ Worker 保留一个原生多文件扫描的集合绑定；对每个完整文件�
 - Consolidated 只在分配互不重叠物理区间时持有容器锁，实际定位写在锁外执行；每个逻辑 Parquet 流仍串行写入和计算摘要。失败可以留下私有未完成区间，但 Task 的所有输出必须成功结束、完整校验后才发布，不能暴露部分容器。
 - 编码器、扫描局部 decoder 和 Range 路由复用 DataChunk 包装及类型描述。重新绑定时丢弃上一批引用，需要转换的列分配新原生缓冲，避免覆盖消费者仍引用的上一批；不缓存完整数据、不新增逐行编码、函数或 BLOB 信封。Shuffle 输出 sink 保持原有非并行调用合同，各输出端口拥有独立包装。
 
-源码依据仍为固定 Spark v4.0.1 `ShuffleBlockFetcherIterator.next/cleanup` 与对应 Suite 的读者释放、失败和取消，以及 DuckDB v2.0.0 `DataChunk::InitializeEmpty/Reference`、`Vector::ReferenceAndSetType`、`ParquetWriter::FlushRowGroup/Finalize` 和原生定位写机制。保留 cspark 的完整块摘要、Task 发布围栏和窗口重取，不迁移 Spark Netty 或自建引擎内存/spill。定向量测报告 `runs/test-runner/20261104T060356Z-31ad67eb/report.json`：10,000 次驻留 4 KiB 读取，句柄打开 10,000→1、约 104→38 ms；4 MiB 回环传输始终 64 个消息，三种读缓冲的样本中位耗时约 7.15/7.45/6.30 ms。它们只证明该样本的调用与时延，不能外推集群吞吐；未运行上游测试。
+源码依据仍为固定 Spark v4.0.1 `ShuffleBlockFetcherIterator.next/cleanup` 与对应 Suite 的读者释放、失败和取消，以及 DuckDB v2.0.0 `DataChunk::InitializeEmpty/Reference`、`Vector::ReferenceAndSetType`、`ParquetWriter::FlushRowGroup/Finalize` 和原生定位写机制。保留 cspark 的完整块摘要、Task 发布围栏和窗口重取，不迁移 Spark Netty 或自建引擎内存/spill。历史定向量测见 `runs/test-runner/20261104T060356Z-31ad67eb/report.json`，仅覆盖本机驻留随机读取及固定消息大小的回环传输，不外推集群吞吐；未运行上游测试。
+
+### Worker Shuffle 的事件等待与取消
+
+Shuffle 输入预算、联合网络许可、批次完成、预取就绪、磁盘窗口及共享广播 loading 等待使用状态变化通知，不再以 10/20/50ms 定期检查完成或取消。等待者在外部取消检查之前记录通知代次，释放角色锁后检查，再按同一代次等待；通知先于真正入睡仍可观察，唤醒后重新检查状态。完成、失败、许可/Pin 归还及取消都发通知，不改变全局/owner/批次并发上限、轮转和备用 owner 重新排队策略。
+
+Attempt 的进程内取消 token 随输入准备传递；Prefetch、Window 和批次另有局部停止源。取消先停止接纳/排队，向正在下载的 RPC 请求取消，等待读取线程及回调退出后才移除批次、归还剩余许可或清理文件。取消请求不代表 RPC 已结束；失败批次同样取消并排空兄弟读取。仅有检查回调适用于同步检查，阻塞调用必须携带所有异步变化来源的 token。没有取消 token 的可变标记不能替代通知。
+
+共享广播加载属于对象 Entry，独立于首个需求方的 Attempt。每个 acquire 单独登记需求；单个需求取消只离开自身，最后一个 loading 需求离开、对象 destroy、查询关闭或 cache 停止才取消 loader。多对象 acquire 的首次失败取消本组其余需求并 join，其他组仍需要的共享加载继续运行。unpersist、磁盘删除失败保账、对象身份及普通私有输入回退保持原合同。
+
+本次机制对照固定 Spark v4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）：读取 `ShuffleBlockFetcherIterator` 的 fetch 回调、`results.take`、请求/字节额度释放与 cleanup，及 `ShuffleBlockFetcherIteratorSuite` 的提前结束、损坏和 OOM 场景；读取 `Task.kill`、`TaskContextImpl`、`TorrentBroadcast`、`KeyLock` 和对应广播测试。采用完成入队/阻塞等待、取消隔离、退出排空和共享加载需求分离；保留本项目已有有界 reader pool、公平准入、完整 Parquet 块交接和失败分类，不引入 Spark JVM 队列、线程中断或逐块流式消费。上游测试未运行；本地运行证据以交付报告为准，不据静态对照声称跨查询无死锁或集群性能提升。

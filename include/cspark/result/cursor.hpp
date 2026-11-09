@@ -1,6 +1,7 @@
 #pragma once
 #include "cspark/executor/result_stream.hpp"
 #include "cspark/protocol/result_batch.hpp"
+#include "cspark/common/cancellation.hpp"
 #include <mutex>
 #include <functional>
 #include <vector>
@@ -16,7 +17,7 @@ public:
     ResultCursor(std::shared_ptr<DuckDBInstance> instance, std::string file, ResultDescriptor descriptor);
     ResultCursor(std::shared_ptr<DuckDBInstance> instance, std::vector<std::string> files, ResultDescriptor descriptor,
         AcquireFile acquire = {}, ReleaseFile release = {}, std::function<void()> cancel = {});
-    using FetchBatch = std::function<std::shared_ptr<const wire::ResultBatch>(uint64_t)>;
+    using FetchBatch = std::function<std::shared_ptr<const wire::ResultBatch>(uint64_t, const CancellationContext &)>;
     ResultCursor(ResultDescriptor descriptor, FetchBatch fetch, std::function<void()> close,
         std::function<void()> cancel = {});
     ~ResultCursor();
@@ -46,5 +47,6 @@ private:
     uint64_t next_ = 0;
     bool ended_ = false;
     std::atomic<bool> stopping_{false}, closed_{false};
+    CancellationSource cancellation_;
 };
 } // namespace cspark

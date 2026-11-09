@@ -1,4 +1,5 @@
 #pragma once
+#include "cspark/common/cancellation.hpp"
 #include "cspark/common/file_segments.hpp"
 #include "cspark/common/managed_buffer.hpp"
 #include "cspark/protocol/remote_task.hpp"
@@ -41,7 +42,7 @@ struct MaterializedShuffleBlock {
 // The returned index follows manifest order. Single/table/legacy files stay whole.
 // A failure leaves the Attempt unpublished; the caller owns task-directory cleanup.
 std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec &spec,
-    const ResultManifest &manifest, const std::function<void()> &check_cancelled,
+    const ResultManifest &manifest, const CancellationContext &check_cancelled,
     MaterializedShuffleMode mode = MaterializedShuffleMode::Direct,
     ShuffleMaterializationMetrics *metrics = nullptr,
     const std::vector<std::string> &written_hashes = {}, const LogContext &log_context = {},
@@ -64,26 +65,26 @@ public:
         size_t pending_reads = 256);
     ~ShuffleReadBudget();
     ShuffleReadExecutionStats execution_stats();
-    std::shared_ptr<void> reserve_staging(uint64_t bytes, const std::function<void()> &check_cancelled);
+    std::shared_ptr<void> reserve_staging(uint64_t bytes, const CancellationContext &check_cancelled);
     // Prefer complete Task residency with one nonblocking admission. On miss,
     // wait only for the original bounded window; never hold a partial upgrade.
     ShuffleStagingReservation reserve_task_staging(uint64_t total, uint64_t largest, uint64_t disk_available,
-        const std::function<void()> &check_cancelled);
+        const CancellationContext &check_cancelled);
     uint64_t staging_limit() const {return staging_limit_;}
-    std::shared_ptr<void> reserve_read(const std::function<void()> &check_cancelled);
-    std::shared_ptr<void> reserve_read(const Endpoint &owner, const std::function<void()> &check_cancelled);
+    std::shared_ptr<void> reserve_read(const CancellationContext &check_cancelled);
+    std::shared_ptr<void> reserve_read(const Endpoint &owner, const CancellationContext &check_cancelled);
 private:
     friend class ShuffleReader;
     struct Executor;
     Executor &executor();
     std::shared_ptr<void> execute_reads(const std::vector<ShuffleReadRequest> &requests,
-        const std::function<void()> &check_cancelled,
+        const CancellationContext &check_cancelled,
         const std::function<void(uint32_t,bool)> &finished,bool retain_read);
     std::shared_ptr<void> try_reserve_read_locked(const std::string &owner);
-    std::shared_ptr<void> reserve_staging_for(uint64_t bytes, bool wait, const std::function<void()> &check_cancelled);
-    std::shared_ptr<void> reserve_read_for(std::string owner, const std::function<void()> &check_cancelled);
+    std::shared_ptr<void> reserve_staging_for(uint64_t bytes, bool wait, const CancellationContext &check_cancelled);
+    std::shared_ptr<void> reserve_read_for(std::string owner, const CancellationContext &check_cancelled);
     std::mutex mutex_;
-    std::condition_variable changed_;
+    CancellationEvent changed_;
     uint64_t staging_limit_, staged_ = 0;
     uint32_t read_limit_, reading_ = 0;
     uint32_t owner_limit_;
@@ -102,9 +103,9 @@ struct ShuffleReadRequest {
 // Borrow only this Worker's selected immutable artifact; validate its receipt
 // (or compute one for legacy callers). Miss/fallback retains the fetch path.
 std::shared_ptr<worker_detail::ShuffleInputBlock> borrow_local_shuffle_input(NetworkServer &server,
-    const ShuffleReadRequest &request,const std::function<void()> &check_cancelled);
+    const ShuffleReadRequest &request,const CancellationContext &check_cancelled);
 using LocalShuffleInputResolver=std::function<std::shared_ptr<worker_detail::ShuffleInputBlock>(
-    const ShuffleReadRequest &,const std::function<void()> &)>;
+    const ShuffleReadRequest &,const CancellationContext &)>;
 struct BroadcastInputLease {
     std::filesystem::path path;
     std::shared_ptr<void> hold;
@@ -123,15 +124,15 @@ public:
     BroadcastInputCache(std::filesystem::path root, uint64_t capacity_bytes, LogContext log_context = {});
     ~BroadcastInputCache();
     std::optional<BroadcastInputLease> acquire(const std::string &query, const ShuffleReadRequest &request,
-        ShuffleReadBudget &budget, const std::function<void()> &check_cancelled, const LogContext &log_context = {});
+        ShuffleReadBudget &budget, const CancellationContext &check_cancelled, const LogContext &log_context = {});
     std::optional<BroadcastObjectLease> acquire(const RemoteTask &task, const BroadcastObject &object,
         ShuffleReadBudget &budget, std::shared_ptr<worker_detail::ShuffleInputStore> memory,
-        const std::function<void()> &check_cancelled, const LogContext &log_context = {},
+        const CancellationContext &check_cancelled, const LogContext &log_context = {},
         const LocalShuffleInputResolver &local = {});
     // Bounded object preparation; preserves each object's atomic ready/lease contract.
     std::vector<std::optional<BroadcastObjectLease>> acquire_many(const RemoteTask &task,
         ShuffleReadBudget &budget, std::shared_ptr<worker_detail::ShuffleInputStore> memory,
-        const std::function<void()> &check_cancelled, const LogContext &log_context = {},
+        const CancellationContext &check_cancelled, const LogContext &log_context = {},
         const LocalShuffleInputResolver &local = {});
     // Nonblocking: false means active readers/loading/deletion still drain.
     // Unpersist preserves validity; destroy fences this exact object version.
@@ -150,7 +151,7 @@ private:
 class ShufflePrefetch {
 public:
     ShufflePrefetch(std::vector<ShuffleReadRequest> requests,ShuffleReadBudget &budget,
-        std::function<void()> check_cancelled);
+        CancellationContext check_cancelled);
     ~ShufflePrefetch();
     void wait(uint32_t input) const;
     void finish();
@@ -167,15 +168,17 @@ public:
     // Hold the successful owner's lease through validation. Failed primary
     // attempts release both quotas before reserving the actual fallback owner.
     std::shared_ptr<void> fetch(uint32_t input, const RemoteFile &source, const std::filesystem::path &destination,
-        const std::function<void()> &check_cancelled, ShuffleReadBudget *budget = nullptr,
+        const CancellationContext &check_cancelled, ShuffleReadBudget *budget = nullptr,
         const std::string &expected_sha256 = {}) const;
     // Submit to the budget owner's shared bounded executor (Worker-wide in production).
     // Each batch runs at most four reads; quota waits stay queued, outside readers.
     // All admitted work drains before returning/throwing; first failure retains input ID.
     // finished(index, succeeded) can run concurrently; caller
     // synchronizes its metrics and accounts bytes only for successful files.
+    // Completion is a notification: a batch may deliver several blocks on one
+    // reader thread. Callbacks must not wait for another block notification.
     void fetch_many(const std::vector<ShuffleReadRequest> &requests, ShuffleReadBudget &budget,
-        const std::function<void()> &check_cancelled,
+        const CancellationContext &check_cancelled,
         const std::function<void(uint32_t, bool)> &finished) const;
 
 };

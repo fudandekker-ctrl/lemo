@@ -8,6 +8,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <ctime>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <set>
@@ -18,6 +19,15 @@ namespace {
 void check(bool ok,const char *text){if(!ok)throw std::runtime_error(text);}
 }
 void multi_fetch_contracts(const fs::path &root,bool shared_readers_required,bool measure) {
+    // This fixture deliberately blocks one callback on every execution lane.
+    // Keep its original single-artifact/context assertions and measurements;
+    // a batch stream calls consecutive block notifications on the same lane.
+    struct SingleArtifactMode {
+        bool present;std::string previous;
+        SingleArtifactMode():present(std::getenv("CSPARK_SHUFFLE_BATCH_FETCH")!=nullptr),
+            previous(present?std::getenv("CSPARK_SHUFFLE_BATCH_FETCH"):"") {setenv("CSPARK_SHUFFLE_BATCH_FETCH","0",1);}
+        ~SingleArtifactMode(){if(present)setenv("CSPARK_SHUFFLE_BATCH_FETCH",previous.c_str(),1);else unsetenv("CSPARK_SHUFFLE_BATCH_FETCH");}
+    } single_artifact_mode;
     fs::create_directories(root);
     const auto source=root/"source";{std::ofstream out(source);out<<"ready";}
     NetworkServer server({"127.0.0.1",0},"127.0.0.1",root/"server");server.publish("block",source);server.start();

@@ -117,3 +117,5 @@ Worker 连续心跳失败达到 `CSPARK_WORKER_HEARTBEAT_MAX_FAILURES`（默认6
 Shuffle 输入采用本地借用、远端内存和磁盘三类介质。`CSPARK_SHUFFLE_MEMORY_BYTES` 设置每个 Worker 的远端输入缓冲总上限，默认256MiB；接收中和驻留数据都计入，0关闭内存层。块过大或剩余额度不足时直接落盘，不因内存满而等待；内存分配失败也退回磁盘。磁盘副本继续受 `CSPARK_SHUFFLE_STAGING_BYTES` 管理，同 Worker 原输出和内存输入不重复计入私有磁盘暂存。同 Worker 直接读取仍验证选中摘要并等待读者退出后清理。
 
 `CSPARK_SHUFFLE_LOCAL_READ` 默认为1，设为0可单独关闭同 Worker 直读并回到既有 RPC/磁盘路径；与输入内存上限独立。内存层关闭不影响本地直读，本地直读关闭不影响其他 Worker 的内存输入。
+
+远端 Shuffle 小块默认可批量获取，设置 `CSPARK_SHUFFLE_BATCH_FETCH=0` 独立退回原单块下载；仅接受 0/1，需在 Worker 启动前设置。不改变计算槽、读取并发、同来源额度或后台维护周期。限制及恢复边界见[批量获取合同](../../design/distributed-execution.md#有界-shuffle-批量获取)。

@@ -1,6 +1,6 @@
 # HDFS 接入与配置
 
-本文维护当前读取配置、身份和资源约束。真实单机验证方法见[测试指南](../../testing/environments/hdfs.md)，固定环境结果见[历史证据](../../history/real-hdfs-validation.md)。HDFS 写入、认证、HA 和物理多机不由现有读取接口推导支持。
+本文维护当前读取配置、身份和资源约束。真实单机验证方法见[测试指南](../../testing/environments/hdfs.md)，固定环境结果见[历史证据](../../history/real-hdfs-validation.md)。HDFS 业务表写入、认证、HA 和物理多机能力不由现有读取接口推导支持。
 
 普通 SELECT 可通过[local/cluster 存储模式](../deployment/cluster.md#local--cluster-存储模式)将临时查询结果写入独占 HDFS 前缀，使用不覆盖的 WebHDFS CREATE 和非递归 DELETE；这是结果租约能力，不代表 HDFS 业务表 INSERT/CTAS 或事务提交已经支持。
 
@@ -23,11 +23,13 @@ auto bytes = reader.read_range("hdfs://warehouse/data/part.parquet", 4096, 8192)
 
 ## 验证与剩余工作
 
-扫描会话、直接 FileStatus 解析及连接复用的固定制品证据：源码指纹 `35b7ead0978b842a1a414351e70340474f1cff9a7243f0acc75d8bc56930cab6`，对应 Linux Release 归档 `241ddaedb655d322605ca84f2ffccfad61ee308f7d929af9954b2e55a62e7728`；[范围回归](../../../runs/hdfs-read-adapter-20261109/final-regression/report.json)覆盖 HDFS 传输/扫描、S3 扫描、本地原生片段网络执行、模块边界和文档，其中包含并发读响应隔离、40 次请求复用两个 TCP 连接、排队/在途取消、独立 reader 生存及 fileId 变化拒绝。192 独立计算实例对三 DataNode 存储完成旧/新制品、本地/HDFS 输入共 16 次 SF10 Q3，均严格匹配独立 DuckDB 基准；结果统一保留到 HDFS，正常 trace、逐轮计时与清理见 [Q3 报告](../../../runs/q3-hdfs-adapter-20261109/analysis.html)。这不是完整 TPC-DS、Spark 同因归因或新的 CPU 占比测量；取消故障断言来自模拟服务回归，不据正常 Q3 宣称真实集群所有故障已覆盖。列级页脚统计仍见[独立待办](../../reference/scan-planning.md#remote-parquet-column-statistics)。
+以下具名历史报告位于未纳入版本管理的 `runs/`，当前 worktree 未保留这些报告，本次未重新核验其内容。路径仅用于定位历史证据；缺失不代表原验证失败，也不作为当前制品已通过的证明。
 
-下述模拟测试是协议契约验证，不是真实 HDFS 集群验收。精确 Parquet 文件的常驻 PG/master/Worker 已另在独立 Hadoop 3.4.2 单机实例完成 SF10 Q18/Q31/Q75 对照，以及暂停/停止 DataNode、取消、恢复和清理检查；原始记录见本地[查询报告](../../../runs/nightly/20261106t040006z-175e39cf/nightly.html)与[生命周期报告](../../../runs/object-storage/lifecycle-hdfs-v2/report.html)。范围是 simple WebHDFS 和不可变精确文件列表，不覆盖外部 Catalog、TLS、认证、HA、多机性能或容量。
+扫描会话、直接 FileStatus 解析及连接复用的固定制品证据：源码指纹 `35b7ead0978b842a1a414351e70340474f1cff9a7243f0acc75d8bc56930cab6`，对应 Linux Release 归档 `241ddaedb655d322605ca84f2ffccfad61ee308f7d929af9954b2e55a62e7728`；范围回归（`runs/hdfs-read-adapter-20261109/final-regression/report.json`）覆盖 HDFS 传输/扫描、S3 扫描、本地原生片段网络执行、模块边界和文档，其中包含并发读响应隔离、40 次请求复用两个 TCP 连接、排队/在途取消、独立 reader 生存及 fileId 变化拒绝。192 独立计算实例对三 DataNode 存储完成旧/新制品、本地/HDFS 输入共 16 次 SF10 Q3，均严格匹配独立 DuckDB 基准；结果统一保留到 HDFS，正常 trace、逐轮计时与清理见 Q3 报告（`runs/q3-hdfs-adapter-20261109/analysis.html`）。这不是完整 TPC-DS、Spark 同因归因或新的 CPU 占比测量；取消故障断言来自模拟服务回归，不据正常 Q3 宣称真实集群所有故障已覆盖。列级页脚统计仍见[独立待办](../../reference/scan-planning.md#remote-parquet-column-statistics)。
 
-Task URI、逻辑/物理计划校验和 execute_task 已接入 HDFS；Worker 调用该执行入口时在本进程读取。HdfsFileIO、Catalog URI 校验与 SQL 存储选择已接入。已验证独立 Catalog/Worker/CLI 进程的空表和非空 Iceberg 查询，以及 Worker 短读失败后重跑；Worker RPC 取消已通过停顿读取测试，真实单机 HDFS 另有历史验收，HDFS 写入未实现。
+下述模拟测试是协议契约验证，不是真实 HDFS 集群验收。精确 Parquet 文件的常驻 PG/master/Worker 已另在独立 Hadoop 3.4.2 单机实例完成 SF10 Q18/Q31/Q75 对照，以及暂停/停止 DataNode、取消、恢复和清理检查；原始记录见本地查询报告（`runs/nightly/20261106t040006z-175e39cf/nightly.html`）与生命周期报告（`runs/object-storage/lifecycle-hdfs-v2/report.html`）。范围是 simple WebHDFS 和不可变精确文件列表，不覆盖外部 Catalog、TLS、认证、HA、多机性能或容量。
+
+Task URI、逻辑/物理计划校验和 execute_task 已接入 HDFS；Worker 调用该执行入口时在本进程读取。HdfsFileIO、Catalog URI 校验与 SQL 存储选择已接入。已验证独立 Catalog/Worker/CLI 进程的空表和非空 Iceberg 查询，以及 Worker 短读失败后重跑；Worker RPC 取消已通过停顿读取测试，真实单机 HDFS 另有历史验收。这些读取证据不覆盖 HDFS 业务表 INSERT/CTAS；临时查询结果写入沿独立结果租约处理。
 
 
 ## 扫描适配与会话边界
@@ -115,7 +117,7 @@ canonical_uri 只接受配置的同一 namespace，且不发出网络请求；re
 
 ## SQL 与 Catalog 入口
 
-配置前述 HDFS 环境变量后，在常驻 master 使用 `--object-table orders=hdfs://warehouse/path/part.parquet --extensions DIR` 注册精确 Parquet 文件，多文件重复 `--object-table`。Worker 使用 `join-worker` 启动，并分别配置同一逻辑 authority 及可达端点。当前常驻 Catalog 分支没有 `--storage hdfs` 选择，旧独立入口的 Iceberg 验证不证明外部 Catalog 执行已接通。按[集群部署](../deployment/cluster.md)和[frontend 部署](../deployment/frontend.md)完成受控映射，通过 PG 提交查询和计划说明：
+精确文件入口：配置前述 HDFS 环境变量后，在常驻 master 使用 `--object-table orders=hdfs://warehouse/path/part.parquet --extensions DIR` 注册精确 Parquet 文件，多文件重复 `--object-table`。Worker 使用 `join-worker` 启动，并分别配置同一逻辑 authority 及可达端点。该入口直接登记精确文件，不通过 Catalog 表名发现文件。常驻 Catalog 分支没有 `--storage hdfs` 选择，不能据旧独立 CLI 的 Iceberg 验证推断常驻 Catalog 已接通相同 HdfsFileIO 路径。按[集群部署](../deployment/cluster.md)和[frontend 部署](../deployment/frontend.md)完成受控映射，通过 PG 提交查询和计划说明：
 
 ```sh
 psql "$CSPARK_FRONTEND_DSN" -c 'EXPLAIN SELECT COUNT(*) AS n FROM business.orders'
@@ -123,9 +125,9 @@ psql "$CSPARK_FRONTEND_DSN" -c 'SELECT COUNT(*) AS n FROM business.orders'
 ```
 
 
-Catalog 元信息 URI 和引用索引接受规范 hdfs:// URI，保持原始逻辑身份；不将 HTTP endpoint 或凭据写入 Catalog。`catalog-backfill-references` 根据元信息 URI 自动选择 HdfsFileIO，使用当前进程环境访问存储。`--shared-table` 用于 Worker 可直接读取的本地 Parquet 文件，HDFS 表使用 `--catalog-table`。HDFS INSERT 在任何 Catalog/存储访问前明确拒绝，尚未实现写入。
+Catalog 与独立工具入口：Catalog 元信息 URI 和引用索引接受规范 hdfs:// URI，保持原始逻辑身份；不将 HTTP endpoint 或凭据写入 Catalog。`catalog-backfill-references` 根据元信息 URI 自动选择 HdfsFileIO，使用当前进程环境访问存储。`--catalog-table` 按 Catalog 表身份注册，与 `--object-table` 的精确文件列表分开；参数存在不证明每种 Catalog/存储组合都能读取。`--shared-table` 只用于 Worker 可直接读取的本地 Parquet 文件。下述旧独立 CLI 场景中的 HDFS INSERT 在 Catalog/存储访问前明确拒绝；这属于业务表写入限制，不影响普通 SELECT 的临时结果保留。
 
-新增测试启动独立 Catalog、Worker 和 CLI 进程，以模拟 WebHDFS 提供无快照的 Iceberg 元信息，验证 EXPLAIN、SQL COUNT=0、引用回填与写入提前拒绝。空表不触发 Worker 的 HDFS 数据读取，不能据此宣称非空表全链路或真实集群已通过。
+历史独立 CLI 测试启动 Catalog、Worker 和 CLI 进程，以模拟 WebHDFS 提供无快照的 Iceberg 元信息，验证 EXPLAIN、SQL COUNT=0、引用回填与写入提前拒绝。空表不触发 Worker 的 HDFS 数据读取，不能据此宣称非空表全链路或真实集群已通过。
 
 
 ## 非空表与 Worker 读取故障验证

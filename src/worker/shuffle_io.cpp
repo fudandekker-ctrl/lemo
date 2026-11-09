@@ -1,6 +1,10 @@
 #include "cspark/common/rpc_trace.hpp"
 #include "shuffle_inputs.hpp"
 #include <cstring>
+#include <array>
+#include <cstdlib>
+#include <fcntl.h>
+#include <unistd.h>
 #include "cspark/protocol/log_context.hpp"
 #include "cspark/worker/shuffle_io.hpp"
 #include "staging_cleanup.hpp"
@@ -27,7 +31,7 @@ MaterializedShuffleMode parse_materialized_shuffle_mode(const std::string &value
     throw std::invalid_argument("Shuffle storage must be direct or consolidated");
 }
 std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec &spec,
-    const ResultManifest &manifest, const std::function<void()> &check_cancelled,
+    const ResultManifest &manifest, const CancellationContext &check_cancelled,
     MaterializedShuffleMode mode, ShuffleMaterializationMetrics *metrics, const std::vector<std::string> &written_hashes, const LogContext &log_context,
     const std::vector<MaterializedShuffleBlock> &written_blocks) {
     if (metrics) *metrics = {};
@@ -121,10 +125,10 @@ struct BroadcastInputCache::Impl {
         uint64_t disk_bytes = 0;
         size_t demands = 0;
         bool loading = true, ready = false, removing = false, evicting = false, cleanup_reported = false;
-        std::atomic<bool> cancelled{false};
+        CancellationSource cancellation;
         std::exception_ptr failure;
         std::optional<size_t> failed_block;
-        std::condition_variable changed;
+        CancellationEvent changed;
         std::thread loader;
         ~Entry() { if(loader.joinable())loader.join(); }
     };
@@ -144,7 +148,7 @@ struct BroadcastInputCache::Impl {
     ~Impl() {
         {
             std::lock_guard<std::mutex> lock(mutex);stopping=true;
-            for(auto &item:entries)item.second->cancelled=true;
+            for(auto &item:entries)item.second->cancellation.cancel();
         }
         // No loader outlives the read budget, cache, or payload reservations.
         for(auto &item:entries)if(item.second->loader.joinable())item.second->loader.join();
@@ -174,7 +178,7 @@ struct BroadcastInputCache::Impl {
         std::vector<Key> keys;
         for(auto &item:entries)if(query ? item.second->query==*query : item.second->evicting) {
             item.second->evicting=true;
-            if(query)item.second->cancelled=true;
+            if(query)item.second->cancellation.cancel();
             keys.push_back(item.first);
         }
         bool done=true;
@@ -191,7 +195,7 @@ BroadcastInputCache::BroadcastInputCache(std::filesystem::path root, uint64_t by
 BroadcastInputCache::~BroadcastInputCache() = default;
 
 std::shared_ptr<worker_detail::ShuffleInputBlock> borrow_local_shuffle_input(NetworkServer &server,
-        const ShuffleReadRequest &request,const std::function<void()> &check) {
+        const ShuffleReadRequest &request,const CancellationContext &check) {
     check();
     if(request.source.owner.str()!=server.endpoint().str() || request.source.origin!=InputOrigin::ExchangeOutput)return {};
     try {
@@ -229,7 +233,7 @@ std::shared_ptr<worker_detail::ShuffleInputBlock> borrow_local_shuffle_input(Net
 
 std::optional<BroadcastObjectLease> BroadcastInputCache::acquire(const RemoteTask &task, const BroadcastObject &object,
     ShuffleReadBudget &budget, std::shared_ptr<worker_detail::ShuffleInputStore> memory,
-    const std::function<void()> &check_cancelled, const LogContext &context,const LocalShuffleInputResolver &local) {
+    const CancellationContext &check_cancelled, const LogContext &context,const LocalShuffleInputResolver &local) {
     check_cancelled();
     if(task.spec.identity.query_id.empty() || object.id.empty() || object.version!=broadcast_version(task,object))
         throw std::invalid_argument("broadcast object requires selected content identity");
@@ -331,9 +335,9 @@ std::optional<BroadcastObjectLease> BroadcastInputCache::acquire(const RemoteTas
         } else if(created) {
             auto *state=impl_.get();auto *value=entry.get();
             try {
-                entry->loader=std::thread([state,value,requests=std::move(requests),&budget] {
+                entry->loader=std::thread([state,value,requests=std::move(requests),&budget,
+                    check=CancellationContext{}.with(value->cancellation.token())] {
                     std::exception_ptr failure;std::optional<size_t> failed;
-                    const auto check=[value] {if(value->cancelled)throw Cancelled();};
                     try {
                         std::vector<ShuffleReadRequest> remote;
                         for(size_t i=0;i<requests.size();++i) {
@@ -365,13 +369,17 @@ std::optional<BroadcastObjectLease> BroadcastInputCache::acquire(const RemoteTas
     // cannot cancel a load still needed by another waiter.
     const auto leave=[&] {
         std::lock_guard<std::mutex> lock(impl_->mutex);
-        if(!--entry->demands && entry->loading) {entry->cancelled=true;entry->evicting=true;}
+        if(!--entry->demands && entry->loading) {entry->cancellation.cancel();entry->evicting=true;}
     };
     try {
+        auto waiting=check_cancelled.with(entry->cancellation.token()).subscribe(entry->changed.notifier());
         std::unique_lock<std::mutex> lock(impl_->mutex);
         while(entry->loading) {
+            const auto generation=entry->changed.version();
             lock.unlock();check_cancelled();lock.lock();
-            if(entry->loading)entry->changed.wait_for(lock,std::chrono::milliseconds(20));
+            if(impl_->retired.count(key))throw std::runtime_error("broadcast object version retired");
+            if(entry->cancellation.cancelled())throw Cancelled();
+            if(entry->loading)entry->changed.wait(lock,generation);
         }
         lock.unlock();check_cancelled();lock.lock();
         if(impl_->retired.count(key))throw std::runtime_error("broadcast object version retired");
@@ -393,7 +401,7 @@ std::optional<BroadcastObjectLease> BroadcastInputCache::acquire(const RemoteTas
 
 std::vector<std::optional<BroadcastObjectLease>> BroadcastInputCache::acquire_many(const RemoteTask &task,
         ShuffleReadBudget &budget,std::shared_ptr<worker_detail::ShuffleInputStore> memory,
-        const std::function<void()> &check_cancelled,const LogContext &context,const LocalShuffleInputResolver &local) {
+        const CancellationContext &check_cancelled,const LogContext &context,const LocalShuffleInputResolver &local) {
     check_cancelled();
     std::vector<std::optional<BroadcastObjectLease>> result(task.broadcasts.size());
     if(result.empty())return result;
@@ -401,8 +409,9 @@ std::vector<std::optional<BroadcastObjectLease>> BroadcastInputCache::acquire_ma
         result[0]=acquire(task,task.broadcasts[0],budget,std::move(memory),check_cancelled,context,local);return result;
     }
     std::atomic<size_t> next{0};std::atomic<bool> stopped{false};
+    CancellationSource group_cancel;
     std::exception_ptr failure,launch_failure;
-    const auto check=[&] {if(stopped)throw Cancelled();check_cancelled();};
+    const auto check=check_cancelled.with(group_cancel.token());
     const auto parent=current_rpc_trace_parent();
     const auto run=[&] {
         RpcTraceContext trace(parent);
@@ -411,14 +420,14 @@ std::vector<std::optional<BroadcastObjectLease>> BroadcastInputCache::acquire_ma
                 check();const auto index=next.fetch_add(1);if(index>=result.size())break;
                 result[index]=acquire(task,task.broadcasts[index],budget,memory,check,context,local);
             }
-        } catch(...) {if(!stopped.exchange(true))failure=std::current_exception();}
+        } catch(...) {if(!stopped.exchange(true)){failure=std::current_exception();group_cancel.cancel();}}
     };
     std::vector<std::thread> workers;workers.reserve(std::min<size_t>(4,result.size())-1);
     try {
         // The caller already waits for the group; let it acquire one lane.
         for(size_t worker=1;worker<std::min<size_t>(4,result.size());++worker)workers.emplace_back(run);
         run();
-    } catch(...) {launch_failure=std::current_exception();stopped=true;}
+    } catch(...) {launch_failure=std::current_exception();stopped=true;group_cancel.cancel();}
     for(auto &worker:workers)worker.join();
     check_cancelled();
     if(launch_failure)std::rethrow_exception(launch_failure);
@@ -430,7 +439,7 @@ std::vector<std::optional<BroadcastObjectLease>> BroadcastInputCache::acquire_ma
 // use the complete descriptor overload above; legacy reads never gain a new
 // output authority or cross-query reuse.
 std::optional<BroadcastInputLease> BroadcastInputCache::acquire(const std::string &query, const ShuffleReadRequest &request,
-    ShuffleReadBudget &budget, const std::function<void()> &check, const LogContext &context) {
+    ShuffleReadBudget &budget, const CancellationContext &check, const LogContext &context) {
     if(request.input>=10000)throw std::invalid_argument("broadcast input index exceeds budget");
     RemoteTask task;task.spec.identity.query_id=query;task.files.resize(request.input+1);
     task.files[request.input]=request.source;task.input_sha256.emplace(request.input,request.expected_sha256);
@@ -451,7 +460,7 @@ bool BroadcastInputCache::destroy(const std::string &query, const std::string &i
         throw std::runtime_error("broadcast retirement budget exceeded");
     impl_->retired.insert(key);
     const auto found=impl_->entries.find(key);
-    if(found!=impl_->entries.end()) {found->second->evicting=true;found->second->cancelled=true;}
+    if(found!=impl_->entries.end()) {found->second->evicting=true;found->second->cancellation.cancel();}
     return impl_->erase(key,lock);
 }
 bool BroadcastInputCache::release_query(const std::string &query) {return impl_->release(query);}
@@ -459,7 +468,7 @@ bool BroadcastInputCache::reap_failed() {return impl_->release(std::nullopt);}
 
 namespace {
 void download_shuffle_file(const ShuffleReadRequest &request,const Endpoint &owner,const std::string &key,
-    const std::function<void()> &check) {
+    const CancellationContext &check) {
     FingerprintStream fingerprint;
     RpcClient(owner,3000).download(key,request.source.bytes,request.destination,check,
         [&](const char *data,size_t bytes){if(!request.expected_sha256.empty())fingerprint.append(data,bytes);});
@@ -472,7 +481,7 @@ void download_shuffle_file(const ShuffleReadRequest &request,const Endpoint &own
     }
 }
 void download_shuffle_memory(const ShuffleReadRequest &request,const Endpoint &owner,const std::string &key,
-    const std::function<void()> &check) {
+    const CancellationContext &check) {
     uint64_t position=0;FingerprintStream hash;
     RpcClient(owner,3000).read_artifact(key,request.source.bytes,[&](const char *data,size_t bytes) {
         if(position>request.memory->bytes || bytes>request.memory->bytes-position)
@@ -483,6 +492,75 @@ void download_shuffle_memory(const ShuffleReadRequest &request,const Endpoint &o
     if(actual.bytes!=request.source.bytes || actual.sha256!=request.expected_sha256)
         throw NetworkError("Shuffle input digest differs from selected output");
 }
+// Two independent sinks: the wire batch never concatenates Parquet files or
+// shares their digest/publication identity. Temporary files stay RAII-owned.
+void download_shuffle_batch(const std::array<const ShuffleReadRequest *,2> &requests,const Endpoint &owner,
+    const std::array<std::string,2> &keys,const CancellationContext &check,
+    const std::function<void(size_t,std::exception_ptr)> &finished) {
+    struct Sink {
+        const ShuffleReadRequest &request;FingerprintStream hash;uint64_t position=0;
+        int fd=-1;std::filesystem::path temporary;
+        explicit Sink(const ShuffleReadRequest &value):request(value) {}
+        void cleanup() {
+            if(fd>=0){::close(fd);fd=-1;}
+            if(!temporary.empty()){std::error_code ignored;std::filesystem::remove(temporary,ignored);temporary.clear();}
+        }
+        ~Sink(){cleanup();}
+        void open() {
+            if(request.memory || fd>=0)return;
+            if(std::filesystem::exists(std::filesystem::symlink_status(request.destination)))throw std::runtime_error("download destination exists");
+            auto name=(request.destination.parent_path()/".cspark-download-XXXXXX").string();
+            fd=::mkstemp(name.data());if(fd>=0){temporary=name;if(::fcntl(fd,F_SETFD,FD_CLOEXEC)<0)throw std::filesystem::filesystem_error("cannot protect download descriptor",temporary,std::error_code(errno,std::generic_category()));}
+            if(fd<0)throw std::filesystem::filesystem_error("cannot create download destination",temporary,std::error_code(errno,std::generic_category()));
+        }
+        void append(const char *data,size_t bytes) {
+            if(position>request.source.bytes || bytes>request.source.bytes-position)throw NetworkError("Shuffle input size differs");
+            if(request.memory) {
+                if(position>request.memory->bytes || bytes>request.memory->bytes-position)throw NetworkError("Shuffle memory input size differs");
+                std::memcpy(request.memory->memory.get()+position,data,bytes);
+            } else {
+                open();size_t offset=0;
+                while(offset<bytes) {
+                    const auto count=::write(fd,data+offset,bytes-offset);
+                    if(count<0 && errno==EINTR)continue;
+                    if(count<=0)throw std::filesystem::filesystem_error("cannot write download",temporary,std::error_code(errno?errno:EIO,std::generic_category()));
+                    offset+=static_cast<size_t>(count);
+                }
+            }
+            hash.append(data,bytes);position+=bytes;
+        }
+        void finish() {
+            const auto receipt=hash.finish();
+            if(receipt.bytes!=request.source.bytes || (!request.expected_sha256.empty() && receipt.sha256!=request.expected_sha256))
+                throw NetworkError("Shuffle input digest differs from selected output");
+            if(request.memory)return;
+            open();const auto closing=fd;fd=-1;
+            if(::close(closing)<0 || ::link(temporary.c_str(),request.destination.c_str())<0)
+                throw std::filesystem::filesystem_error("cannot finish download",request.destination,std::error_code(errno,std::generic_category()));
+        }
+    };
+    std::array<Sink,2> sinks{{Sink(*requests[0]),Sink(*requests[1])}};
+    std::array<bool,2> done{{false,false}},notified{{false,false}};std::array<std::exception_ptr,2> errors{};
+    const auto complete=[&](size_t slot,std::exception_ptr error) {
+        if(done[slot])return;
+        if(!error)try {check();sinks[slot].finish();check();}catch(...) {error=std::current_exception();}
+        done[slot]=true;errors[slot]=error;
+        // Keep the final logical permit through Finish()/cancellation drain.
+        // Failed primary locations are also requeued only after that drain.
+        if(slot==0 && (!error || requests[slot]->source.fallback_key.empty())){notified[slot]=true;finished(slot,error);}
+    };
+    try {
+        RpcClient(owner,3000).read_artifacts({{keys[0],requests[0]->source.bytes},{keys[1],requests[1]->source.bytes}},
+            [&](size_t slot,const char *data,size_t bytes){sinks[slot].append(data,bytes);},
+            [&](size_t slot,std::exception_ptr error){complete(slot,error);},check);
+    } catch(...) {
+        const auto error=std::current_exception();
+        for(size_t slot=0;slot<2;++slot)if(!done[slot]){done[slot]=true;errors[slot]=error;}
+    }
+    for(auto &sink:sinks)sink.cleanup();
+    for(size_t slot=0;slot<2;++slot)if(!notified[slot])finished(slot,errors[slot]);
+}
+
 }
 struct ShuffleReadBudget::Executor {
     static constexpr size_t none=std::numeric_limits<size_t>::max();
@@ -490,10 +568,11 @@ struct ShuffleReadBudget::Executor {
     struct Link {size_t next=none,primary=none,backup=none;bool fallback=false;};
     struct Batch : std::enable_shared_from_this<Batch> {
         const std::vector<ShuffleReadRequest> &requests;
-        std::function<void()> cancelled;
+        CancellationContext cancelled;
         std::function<void(uint32_t,bool)> finished;
         const std::string trace=current_rpc_trace_parent();
         std::atomic<bool> stopped{false};
+        CancellationSource cancellation;
         std::exception_ptr failure;
         size_t remaining,active=0,running=0,source_cursor=0; // budget mutex
         Batch *previous=nullptr,*next=nullptr; // Intrusive ring, borrowed until caller drains.
@@ -501,7 +580,7 @@ struct ShuffleReadBudget::Executor {
         std::vector<Link> links;
         bool retain_read;
         std::shared_ptr<void> hold;
-        Batch(const std::vector<ShuffleReadRequest> &reads,std::function<void()> check,
+        Batch(const std::vector<ShuffleReadRequest> &reads,CancellationContext check,
             std::function<void(uint32_t,bool)> done,bool retain)
             :requests(reads),cancelled(std::move(check)),finished(std::move(done)),
              remaining(reads.size()),links(reads.size()),retain_read(retain) {
@@ -595,7 +674,7 @@ struct ShuffleReadBudget::Executor {
                     }
                 } catch(...) {
                     if(!batch->failure)batch->failure=std::current_exception();
-                    batch->stopped=true;budget.changed_.notify_all();
+                    batch->stopped=true;batch->cancellation.cancel();budget.changed_.notify_all();
                 }
                 if(progress)break;
                 batch=batch->next;
@@ -603,9 +682,14 @@ struct ShuffleReadBudget::Executor {
             if(!progress)break;
         }
     }
+    bool batch_fetch=true;
     std::atomic<bool> stopping{false};
     std::vector<std::thread> threads;
     explicit Executor(ShuffleReadBudget &owner):budget(owner) {
+        if(const auto *setting=std::getenv("CSPARK_SHUFFLE_BATCH_FETCH")) {
+            if(std::string(setting)!="0" && std::string(setting)!="1")throw std::invalid_argument("invalid CSPARK_SHUFFLE_BATCH_FETCH");
+            batch_fetch=std::string(setting)=="1";
+        }
         try {
             // Job storage is bounded and allocated before readers start.
             // Per-owner admission accounting allocation failures are caught
@@ -623,6 +707,7 @@ struct ShuffleReadBudget::Executor {
                 do {
                     batch->stopped=true;
                     if(!batch->failure)batch->failure=std::make_exception_ptr(Cancelled());
+                    batch->cancellation.cancel();
                     batch=batch->next;
                 } while(batch!=cursor);
             }
@@ -632,9 +717,54 @@ struct ShuffleReadBudget::Executor {
         for(auto &thread:threads)if(thread.joinable())thread.join();
     }
     ~Executor(){stop();}
+    void run_group(std::array<Job,2> jobs,std::array<std::shared_ptr<void>,2> permits) {
+        auto batch=jobs[0].batch;CancellationContext check;
+        std::array<bool,2> settled{{false,false}};
+        const auto settle=[&](size_t slot,std::exception_ptr error) {
+            if(settled[slot])return;settled[slot]=true;
+            auto &job=jobs[slot];const auto &request=batch->requests[job.index];bool fallback=false;
+            std::exception_ptr failure;
+            try {
+                check();
+                if(error)try {std::rethrow_exception(error);}
+                catch(const NetworkError &cause) {
+                    if(!job.fallback && !request.source.fallback_key.empty())fallback=true;
+                    else throw ShuffleFetchFailure(request.input,cause.what());
+                }
+            } catch(...){failure=std::current_exception();}
+            permits[slot].reset();
+            if(!fallback && batch->finished) {
+                {std::lock_guard<std::mutex> lock(budget.mutex_);release_owner(job);}
+                budget.changed_.notify_all();
+                try {batch->finished(request.input,!failure);}catch(...){failure=std::current_exception();}
+            }
+            {
+                std::lock_guard<std::mutex> lock(budget.mutex_);
+                --running;--batch->running;
+                if(failure) {
+                    if(!batch->failure)batch->failure=failure;
+                    batch->stopped=true;batch->cancellation.cancel();
+                }
+                release(job);
+                if(fallback && !batch->stopped && !stopping)batch->enqueue(job.index,true);
+                else --batch->remaining;
+            }
+            budget.changed_.notify_all();
+        };
+        const auto &a=batch->requests[jobs[0].index],&b=batch->requests[jobs[1].index];
+        const auto &owner=jobs[0].fallback?a.source.fallback:a.source.owner;
+        try {
+            check=batch->cancelled.with(batch->cancellation.token());
+            RpcTraceContext trace(batch->trace);
+            download_shuffle_batch({&a,&b},owner,{jobs[0].fallback?a.source.fallback_key:a.source.key,
+                jobs[1].fallback?b.source.fallback_key:b.source.key},check,settle);
+        } catch(...) {
+            const auto error=std::current_exception();for(size_t slot=0;slot<2;++slot)if(!settled[slot])settle(slot,error);
+        }
+    }
     void run() {
         for(;;) {
-            Job job;std::shared_ptr<void> permit;std::exception_ptr admission_failure;
+            Job job;std::optional<Job> companion;std::shared_ptr<void> permit,companion_permit;std::exception_ptr admission_failure;
             {
                 std::unique_lock<std::mutex> lock(budget.mutex_);
                 for(;;) {
@@ -654,16 +784,30 @@ struct ShuffleReadBudget::Executor {
                     // Erasing stopped jobs invalidates the old end iterator.
                     // Only successful admission identifies a live selection.
                     if(permit || admission_failure) {
-                        job=std::move(*selected);pending.erase(selected);
-                        ++running;++job.batch->running;break;
+                        job=*selected;
+                        // Only the next ordinary eligible turn may join. Never
+                        // scan past another caller/source or draw extra backlog.
+                        const auto next=std::next(selected);
+                        if(batch_fetch && !admission_failure && !job.batch->retain_read && next!=pending.end() &&
+                            next->batch==job.batch && next->source==job.source && next->fallback==job.fallback && job.batch->running+2<=4) {
+                            const auto a=job.batch->requests[job.index].source.bytes,b=job.batch->requests[next->index].source.bytes;
+                            if(a<=1024*1024 && b<=1024*1024-a) {
+                                try {companion_permit=budget.try_reserve_read_locked(job.source->owner);}
+                                catch(...) {admission_failure=std::current_exception();}
+                                if(companion_permit){companion=*next;pending.erase(next);}
+                            }
+                        }
+                        pending.erase(selected);
+                        const auto count=companion?2u:1u;running+=count;job.batch->running+=count;break;
                     }
                     // No operation has started. Quota release, new work and
                     // cancellation all share this predicate mutex and wakeup.
                     budget.changed_.wait(lock);
                 }
             }
+            if(companion){run_group({job,*companion},{std::move(permit),std::move(companion_permit)});continue;}
             auto batch=job.batch;const auto &request=batch->requests[job.index];
-            const auto check=[&] {batch->cancelled();if(stopping || batch->stopped)throw Cancelled();};
+            CancellationContext check;
             const auto finish=[&](bool success) {
                 // The read permit is already returned. Do not make a completed
                 // owner hold up another batch requested by a completion callback.
@@ -676,6 +820,7 @@ struct ShuffleReadBudget::Executor {
                 // Trace setup, permit allocation and download failures all
                 // become a batch failure, never an exception escaping a reader.
                 if(admission_failure)std::rethrow_exception(admission_failure);
+                check=batch->cancelled.with(batch->cancellation.token());
                 RpcTraceContext trace(batch->trace);
                 check();started=true;
                 const auto &owner=job.fallback?request.source.fallback:request.source.owner;
@@ -709,6 +854,7 @@ struct ShuffleReadBudget::Executor {
                 if(failure) {
                     if(!batch->failure)batch->failure=failure;
                     batch->stopped=true;
+                    batch->cancellation.cancel();
                 }
                 release(job);
                 if(fallback && !batch->stopped && !stopping)batch->enqueue(job.index,true);
@@ -745,24 +891,28 @@ ShuffleReadExecutionStats ShuffleReadBudget::execution_stats() {
     return stats;
 }
 std::shared_ptr<void> ShuffleReadBudget::execute_reads(const std::vector<ShuffleReadRequest> &requests,
-    const std::function<void()> &check,const std::function<void(uint32_t,bool)> &finished,bool retain) {
+    const CancellationContext &check,const std::function<void(uint32_t,bool)> &finished,bool retain) {
     check();if(requests.empty())return {};
     auto &pool=executor();
     auto batch=std::make_shared<Executor::Batch>(requests,check,finished,retain);
+    auto waiting=check.subscribe(changed_.notifier());
     std::unique_lock<std::mutex> lock(mutex_);
     pool.add(*batch);changed_.notify_all();
     for(;;) {
         // Cancellation may acquire Worker/cache locks; run it outside this lock.
+        const auto generation=changed_.version();
         lock.unlock();std::exception_ptr cancelled;
         try {check();}catch(...) {cancelled=std::current_exception();}
         lock.lock();
-        if(cancelled || pool.stopping) {
+        if((cancelled || pool.stopping) && !batch->stopped) {
             if(!batch->failure)batch->failure=cancelled?cancelled:std::make_exception_ptr(Cancelled());
             batch->stopped=true;
+            batch->cancellation.cancel();
+            changed_.notify_all();
         }
-        if(batch->stopped){pool.discard_stopped();changed_.notify_all();}
+        if(batch->stopped)pool.discard_stopped();
         if(!batch->active && (batch->stopped || !batch->remaining))break;
-        changed_.wait_for(lock,std::chrono::milliseconds(10));
+        changed_.wait(lock,generation);
     }
     pool.remove(*batch);changed_.notify_all();
     auto failure=batch->failure;auto hold=std::move(batch->hold);lock.unlock();
@@ -775,11 +925,11 @@ ShuffleReadBudget::ShuffleReadBudget(uint64_t staging_bytes, uint32_t concurrent
     if (!staging_bytes || !concurrent_reads || concurrent_reads > 64 || !reads_per_owner || reads_per_owner > 64 || !pending_reads || pending_reads>65536)
         throw std::invalid_argument("invalid Shuffle read budget");
 }
-std::shared_ptr<void> ShuffleReadBudget::reserve_staging(uint64_t bytes, const std::function<void()> &check_cancelled) {
+std::shared_ptr<void> ShuffleReadBudget::reserve_staging(uint64_t bytes, const CancellationContext &check_cancelled) {
     return reserve_staging_for(bytes,true,check_cancelled);
 }
 ShuffleStagingReservation ShuffleReadBudget::reserve_task_staging(uint64_t total,uint64_t largest,uint64_t disk_available,
-    const std::function<void()> &check_cancelled) {
+    const CancellationContext &check_cancelled) {
     if(largest>total || (total && !largest) || largest>staging_limit_)
         throw worker_detail::ShuffleStagingError("selected Shuffle block exceeds Worker staging budget");
     if(total<=staging_limit_ && total<=disk_available) {
@@ -791,28 +941,30 @@ ShuffleStagingReservation ShuffleReadBudget::reserve_task_staging(uint64_t total
     return {bytes,reserve_staging_for(bytes,true,check_cancelled)};
 }
 std::shared_ptr<void> ShuffleReadBudget::reserve_staging_for(uint64_t bytes,bool wait,
-    const std::function<void()> &check_cancelled) {
+    const CancellationContext &check_cancelled) {
     if (bytes > staging_limit_) throw std::runtime_error("task inputs exceed Worker Shuffle staging budget");
     auto lease = std::make_shared<ReadLease>();
     lease->release = [this, bytes] {
         { std::lock_guard<std::mutex> guard(mutex_); staged_ -= bytes; }
         changed_.notify_all();
     };
+    auto waiting=check_cancelled.subscribe(changed_.notifier());
     std::unique_lock<std::mutex> lock(mutex_);
     while (true) {
+        const auto generation=changed_.version();
         lock.unlock(); check_cancelled(); lock.lock();
         if (bytes <= staging_limit_ - staged_) break;
         if(!wait)return {};
-        changed_.wait_for(lock, std::chrono::milliseconds(50));
+        changed_.wait(lock,generation);
     }
     staged_ += bytes;
     lease->active = true;
     return lease;
 }
-std::shared_ptr<void> ShuffleReadBudget::reserve_read(const std::function<void()> &check_cancelled) {
+std::shared_ptr<void> ShuffleReadBudget::reserve_read(const CancellationContext &check_cancelled) {
     return reserve_read_for({},check_cancelled);
 }
-std::shared_ptr<void> ShuffleReadBudget::reserve_read(const Endpoint &owner, const std::function<void()> &check_cancelled) {
+std::shared_ptr<void> ShuffleReadBudget::reserve_read(const Endpoint &owner, const CancellationContext &check_cancelled) {
     if (owner.host.empty() || !owner.port) throw std::invalid_argument("missing Shuffle read owner");
     return reserve_read_for(owner.str(),check_cancelled);
 }
@@ -828,16 +980,18 @@ std::shared_ptr<void> ShuffleReadBudget::try_reserve_read_locked(const std::stri
     if(!owner.empty())++owner_reads_[owner];
     ++reading_;lease->active=true;return lease;
 }
-std::shared_ptr<void> ShuffleReadBudget::reserve_read_for(std::string owner,const std::function<void()> &check) {
+std::shared_ptr<void> ShuffleReadBudget::reserve_read_for(std::string owner,const CancellationContext &check) {
+    auto waiting=check.subscribe(changed_.notifier());
     std::unique_lock<std::mutex> lock(mutex_);
     for(;;) {
+        const auto generation=changed_.version();
         lock.unlock();check();lock.lock();
         if(auto lease=try_reserve_read_locked(owner))return lease;
-        changed_.wait_for(lock,std::chrono::milliseconds(50));
+        changed_.wait(lock,generation);
     }
 }
 std::shared_ptr<void> ShuffleReader::fetch(uint32_t input,const RemoteFile &source,const std::filesystem::path &destination,
-    const std::function<void()> &check,ShuffleReadBudget *budget,const std::string &digest) const {
+    const CancellationContext &check,ShuffleReadBudget *budget,const std::string &digest) const {
     check();const ShuffleReadRequest request{input,source,destination,digest};
     if(budget)return budget->execute_reads({request},check,{},true);
     // Explicit budget-less compatibility callers keep their synchronous path.
@@ -851,23 +1005,23 @@ std::shared_ptr<void> ShuffleReader::fetch(uint32_t input,const RemoteFile &sour
     return {};
 }
 void ShuffleReader::fetch_many(const std::vector<ShuffleReadRequest> &requests,ShuffleReadBudget &budget,
-    const std::function<void()> &check,const std::function<void(uint32_t,bool)> &finished) const {
+    const CancellationContext &check,const std::function<void(uint32_t,bool)> &finished) const {
     budget.execute_reads(requests,check,finished,false);
 }
 struct ShufflePrefetch::Impl {
     mutable std::mutex mutex;
-    mutable std::condition_variable changed;
+    mutable CancellationEvent changed;
     std::map<uint32_t,bool> ready;
     std::exception_ptr failure;
     bool done=false;
-    std::atomic<bool> stopped{false};
-    std::function<void()> check_cancelled;
+    CancellationSource cancellation;
+    CancellationContext check_cancelled;
     std::thread loader;
-    void check() const {if(stopped)throw Cancelled();if(check_cancelled)check_cancelled();}
+    void check() const {check_cancelled();}
 };
 ShufflePrefetch::ShufflePrefetch(std::vector<ShuffleReadRequest> requests,ShuffleReadBudget &budget,
-        std::function<void()> check_cancelled):impl_(std::make_unique<Impl>()) {
-    impl_->check_cancelled=std::move(check_cancelled);
+        CancellationContext check_cancelled):impl_(std::make_unique<Impl>()) {
+    impl_->check_cancelled=check_cancelled.with(impl_->cancellation.token());
     for(const auto &request:requests)if(!impl_->ready.emplace(request.input,false).second)
         throw std::invalid_argument("duplicate prefetched Shuffle input");
     if(requests.empty()) {impl_->done=true;return;}
@@ -875,7 +1029,7 @@ ShufflePrefetch::ShufflePrefetch(std::vector<ShuffleReadRequest> requests,Shuffl
     impl_->loader=std::thread([state=impl_.get(),requests=std::move(requests),&budget,trace_parent] {
         RpcTraceContext trace_context(trace_parent);
         try {
-            ShuffleReader{}.fetch_many(requests,budget,[state]{state->check();},[state](uint32_t input,bool success) {
+            ShuffleReader{}.fetch_many(requests,budget,state->check_cancelled,[state](uint32_t input,bool success) {
                 if(success) {
                     {std::lock_guard<std::mutex> lock(state->mutex);state->ready.at(input)=true;}
                     state->changed.notify_all();
@@ -887,15 +1041,18 @@ ShufflePrefetch::ShufflePrefetch(std::vector<ShuffleReadRequest> requests,Shuffl
     });
 }
 ShufflePrefetch::~ShufflePrefetch() {
-    impl_->stopped=true;
+    impl_->cancellation.cancel();
     if(impl_->loader.joinable())impl_->loader.join();
 }
 void ShufflePrefetch::wait(uint32_t input) const {
-    auto &state=*impl_;std::unique_lock<std::mutex> lock(state.mutex);
+    auto &state=*impl_;
+    auto waiting=state.check_cancelled.subscribe(state.changed.notifier());
+    std::unique_lock<std::mutex> lock(state.mutex);
     if(!state.ready.count(input))throw std::invalid_argument("unknown prefetched Shuffle input");
     while(!state.ready.at(input) && !state.done) {
+        const auto generation=state.changed.version();
         lock.unlock();state.check();lock.lock();
-        state.changed.wait_for(lock,std::chrono::milliseconds(10));
+        if(!state.ready.at(input) && !state.done)state.changed.wait(lock,generation);
     }
     if(state.failure)std::rethrow_exception(state.failure);
     const bool ready=state.ready.at(input);lock.unlock();state.check();

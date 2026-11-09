@@ -176,6 +176,7 @@ void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &
     if (finished()) return;
     const auto required = required_stages();
     bool optionally_delayed = false;
+    next_preparation_ = OptionalPreparation::Time::max();
     for (auto id : order_) {
         if (!required.count(id)) continue;
         auto &stage = stages_.at(id);
@@ -184,6 +185,7 @@ void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &
             const auto requested = callbacks.optional_preparation(id);
             if (!stage.optional_preparation.ready(OptionalPreparation::Clock::now(), requested)) {
                 optionally_delayed = true;
+                next_preparation_ = std::min(next_preparation_, *stage.optional_preparation.deadline());
                 continue;
             }
         }
@@ -291,8 +293,9 @@ void DAGScheduler::run(TaskSchedulerQuery &scheduler, const Callbacks &callbacks
     try {
         while (!finished()) {
             submit_ready(scheduler, callbacks);
-            const auto events = scheduler.poll();
+            const auto events = scheduler.wait_events(next_preparation_);
             handle_events(scheduler, callbacks, events, scheduler.take_worker_losses());
+            scheduler.acknowledge_events();
         }
     } catch (const Cancelled &) {
         abort(true);

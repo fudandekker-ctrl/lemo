@@ -406,7 +406,7 @@ class Deployment:
         self.docker('exec',build,'/java/bin/jar','cf','/work/full-runner.jar','-C','/work/classes','.')
         # Environment and project build details belong to the supported preparation entry.
         command=['python3','scripts/prepare_dev.py',
-                 '--pg-deps','/deps/pg','--cache-from','/deps',
+                 '--pg-deps','/deps/pg','--cache-from','/grpc-cache','--cache-from','/deps',
                  '--build-type','Release',
                  '--jobs','1','--build-jobs',str(build_jobs),'--prepare-timeout','14400']
         if config.get('duckdb_parquet_diagnostics'):

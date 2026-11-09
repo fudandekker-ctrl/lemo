@@ -72,6 +72,14 @@ PG、Catalog、CLI、直接节点探测及 Registry 清理仍保留同步接口�
 
 `ArtifactPublication`也可持有不可变`ManagedBuffer`：文件与buffer二选一，buffer要求空路径、offset=0、无物理段索引、登记长度等于逻辑size。一个批次可以混合文件与buffer，全部校验成功才可见。本地借用返回持有相同内容的共享句柄，远端仍通过Download读取最多64KiB的字节chunk，线协议不增加介质或格式字段。buffer实现负责有界读取及驻留迁移，transport保留在途快照；文件戳与ctime复验只适用于实际文件。该接口不对内存内容承诺持久化，也不选择有效Attempt或负责重算。
 
+### 有界多块下载
+
+`Transport.DownloadBatch` 是现有 Download 的增量接口：最多两个 key、总声明字节不超过 1MiB，响应按请求槽位依次发送数据及唯一结束帧（状态码/有界错误）。每条数据消息仍不超过 64KiB；零字节对象也须有结束帧，物理流中断只影响尚未确认的槽位。逐块成功不依赖后续块成功；收到长度匹配的成功结束后由 Shuffle 校验选中摘要及安装，才可供计算消费。完成回调发生在调用线程，不创建每批工作线程。
+
+服务端复用原文件工作池、artifact reader、ManagedBuffer/物理段适配，按逻辑块计入原 36 项传输保护，逐块结束并释放读者；不能按“一批一个”放宽额度。取消、队满及停服沿原取消/排空合同，客户端返回或抛错前排空 RPC。文件计数及字节统计仍按逻辑 artifact 记账。旧节点明确返回 UNIMPLEMENTED 且未发数据时退回单块接口；普通网络失败不触发同地址隐式重试，不为批量请求额外探测 Inventory。
+
+Shuffle 合批准入、逐块额度及主备/DAG 边界由[Shuffle 读取合同](../../design/distributed-execution.md#有界-shuffle-批量获取)维护。原 Download 保持现有语义；这不是新格式或流式 Exchange。
+
 artifact 删除仍分撤销与排空：撤销后拒绝新读，在途流持有 reader，文件关闭并结束流后释放；最后一个已撤销 reader 在传输锁外通知业务所有者重试清理。不能提前删除 payload 或归还上层额度。
 
 本地 artifact 携带已发布 SHA256 时，身份、大小或 mtime 变化拒绝读取；不论文件戳是否相同，每次文件借用均先取得原有 reader，再在传输锁外计算已发布逻辑区间的摘要（连续段或离散段），并核对扫描前后的文件身份戳。mtime/ctime即使包含纳秒字段也可能在同一时钟粒度内不变，不能作为跳过内容校验的依据。ctime单独变化（如结果保留硬链接的创建/删除）且内容相同仍可成功借用；摘要不符、核验中变化、失败或取消均释放本次 reader，不更新成功登记戳，不绕过撤销/排空。取消沿有界摘要读取循环检查；文件借用因此增加一次逻辑payload扫描，未声明性能收益。不可变buffer继续复用发布回执，没有登记或没有摘要的旧文件调用方仍承担原有完整校验责任。指纹实现由独立 `cspark_fingerprint` 基础库共用，不引入存储访问或 DuckDB 依赖。
@@ -87,3 +95,11 @@ artifact 删除仍分撤销与排空：撤销后拒绝新读，在途流持有 r
 Worker `BroadcastLifecycle` 请求携带 incarnation、query_id、id、version 和 destroy 标志。false 表示驱逐本地副本且保留获取资格，true 表示围栏该精确版本后回收；回复 `closed`/`draining`；draining 也可能表示未取得清理 claim，不能当作围栏已安装或删除完成。该 claim 与查询/注册清理串行，避免查询关闭后的退役标记复活。读者/加载排空及删除失败重试归 Worker 缓存；调用方负责停止新版本绑定。RPC 不改变 OutputTracker 或组织重算，当前无跨 Worker 广播副本服务，详见[通用 Broadcast](../../design/distributed-execution.md#通用-broadcast-对象共享与生命周期)。
 
 服务端允许在固定上限内合并磁盘读取，再拆成原来的至多 64 KiB 消息；这不增加远端字节范围请求或改变 ArtifactChunk 合同。取消排空、reader 持有和消息错误校验沿原协议；资源边界见[执行边界开销](../../design/distributed-execution.md#执行边界开销收敛)。
+
+### Download 的本地取消订阅
+
+`RpcClient` 的 Download 使用 `CancellationContext` 保留同步检查及进程内通知 token。创建 ClientContext 后先登记 TryCancel 回调再发起读取；取消已先发生时立即投递，阻塞 Read/Finish 由 gRPC 取消唤醒。订阅先撤销并排空，再销毁 ClientContext；取消后仍 Finish/退出读取，检查取消再翻译网络状态，避免把主动取消变成 FetchFailed 或备用副本重试。其他请求继续复用原 channel，线协议、idle/total timeout 和文件原子发布未变化。TryCancel 是尽力取消，不能替代读取退出/线程 join 或提前释放上层额度。
+
+核对 gRPC v1.76.0（`f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`）的 `ClientContext::TryCancel`、`sync_stream.h` 的 `ClientReader::Read/Finish` 及 `CancelRpcBeforeStart` 测试；采用单 RPC 取消和调用前取消语义，未运行上游测试。cspark 的真实流测试分别观察空闲流、收到部分数据后的取消、先取消再调用，以及同 channel 其他流继续完成；最终结果以本次测试报告为准。
+
+观察/结果消费的unary RPC可携带进程内CancellationContext，登记单ClientContext的TryCancel；调用结束或完成回调前撤销并排空订阅，再交付结果/异常。取消分类先于网络错误翻译。默认无token调用保留原语义，生命周期清理不继承消费的停止token；不关闭共享channel、不改变线协议、准入额度或deadline。异步调用仍由原gRPC回调执行完成，不新增每请求线程。

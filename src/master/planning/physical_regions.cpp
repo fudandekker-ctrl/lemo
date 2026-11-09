@@ -131,11 +131,29 @@ ExecutionRegionPlan plan_execution_regions(PhysicalComputationPlan result,
     selected.groups_ = std::move(groups);
     return selected;
 }
-static std::shared_ptr<const TaskComputationBase> compiled_computation(const CompiledRegion &stage,uint32_t variant) {
-    const auto &fragment=variant?stage.variants.at(variant-1):stage.fragment;
-    if(variant<stage.checked_computations.size() && stage.checked_computations[variant] &&
-        same_native_task_fragment(stage.checked_computations[variant]->fragment(),fragment))return stage.checked_computations[variant];
-    return make_task_computation_base(fragment);
+// Synthetic headers expose exactly the contract of the eventual envelope to
+// fusion selection (in particular, no leaf rank/offset/range escapes a region).
+static NativeTaskFragment region_header(const RegionDefinition &region, std::vector<NativeTaskSource> sources) {
+    NativeTaskFragment fragment;
+    fragment.sources = std::move(sources);
+    const auto root = region.outputs.empty() ? region.nodes.size() : region.outputs.front().node;
+    fragment.output_schema = region.nodes.at(root - 1).computation->fragment().output_schema;
+    return fragment;
+}
+static bool same_region_definition(const RegionDefinition &left, const RegionDefinition &right) {
+    if (left.nodes.size() != right.nodes.size() || left.outputs.size() != right.outputs.size()) return false;
+    for (size_t i = 0; i < left.outputs.size(); ++i)
+        if (left.outputs[i].port != right.outputs[i].port || left.outputs[i].node != right.outputs[i].node) return false;
+    for (size_t i = 0; i < left.nodes.size(); ++i) {
+        const auto &a = left.nodes[i]; const auto &b = right.nodes[i];
+        if (a.identity != b.identity || a.shared != b.shared || a.inputs.size() != b.inputs.size() ||
+            !same_native_task_fragment(a.computation->fragment(), b.computation->fragment())) return false;
+        for (size_t j = 0; j < a.inputs.size(); ++j) {
+            const auto &x = a.inputs[j]; const auto &y = b.inputs[j];
+            if (x.port != y.port || x.node != y.node || x.external != y.external || x.read_group != y.read_group) return false;
+        }
+    }
+    return true;
 }
 namespace {
 #include "physical_multi_output_regions.inc"
@@ -187,6 +205,15 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
         if (group->second.size() == 1) {
             stage.fragment = std::move(root.fragment);
             stage.checked_computations.push_back(root.checked);
+            if (const auto &region = root.checked->region()) {
+                RegionDefinition definition;
+                definition.outputs = region->outputs;
+                for (size_t i = 0; i < region->nodes.size(); ++i) {
+                    const auto &node = region->nodes[i];
+                    definition.nodes.push_back({node.identity, root.checked->children().at(i), node.inputs, node.shared});
+                }
+                stage.definitions.push_back(std::make_shared<const RegionDefinition>(std::move(definition)));
+            }
             for (auto &partition : root.partitions) {
                 CompiledPartition task;
                 task.id = partition.id;
@@ -269,22 +296,23 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
             }
             auto composition = compositions.find(key);
             if (composition == compositions.end()) {
-                NativeTaskRegion region;
+                RegionDefinition region;
                 for (auto &node : nodes) region.nodes.push_back(
-                    {node.identity,*node.fragment,std::move(node.inputs),node.shared});
+                    {node.identity,records.at(node.identity)->checked,std::move(node.inputs),node.shared});
                 std::vector<NativeTaskSource> sources;
                 for (const auto *source : source_references) {
                     auto external = *source; external.port = static_cast<uint32_t>(sources.size()+1);
                     sources.push_back(std::move(external));
                 }
-                std::vector<std::shared_ptr<const TaskComputationBase>> children;
-                for(const auto &node:nodes)children.push_back(records.at(node.identity)->checked);
-                auto checked=make_native_region_base(std::move(region),std::move(sources),std::move(children));
-                auto found=std::find_if(stage.checked_computations.begin(),stage.checked_computations.end(),
-                    [&](const auto &value){return same_native_task_fragment(value->fragment(),checked->fragment());});
-                uint32_t variant=found-stage.checked_computations.begin();
-                if(found==stage.checked_computations.end()) {
-                    auto fragment=checked->fragment();stage.checked_computations.push_back(std::move(checked));
+                auto fragment = region_header(region, std::move(sources));
+                size_t variant = 0;
+                for (; variant < stage.definitions.size(); ++variant) {
+                    const auto &header = variant ? stage.variants.at(variant - 1) : stage.fragment;
+                    if (same_native_task_fragment(header, fragment) &&
+                        same_region_definition(*stage.definitions[variant], region)) break;
+                }
+                if (variant == stage.definitions.size()) {
+                    stage.definitions.push_back(std::make_shared<const RegionDefinition>(std::move(region)));
                     if(!has_fragment){stage.fragment=std::move(fragment);has_fragment=true;}
                     else stage.variants.push_back(std::move(fragment));
                 }
@@ -312,6 +340,29 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
     execution.strategy_reason += " / execution-regions internal=" + std::to_string(internal_count);
     result.execution = std::move(execution);
     assemble_multi_output_regions(result,regions);
+    for (auto &stage : regions) {
+        // A singleton factory product is already final. Its parsed graph may
+        // have been exposed for grouping, but preserve its original wire value.
+        if (!stage.checked_computations.empty()) {
+            stage.definitions.clear();
+            continue;
+        }
+        for (size_t variant = 0; variant < stage.definitions.size(); ++variant) {
+            const auto &definition = *stage.definitions[variant];
+            NativeTaskRegion region;
+            region.outputs = definition.outputs;
+            std::vector<std::shared_ptr<const TaskComputationBase>> children;
+            for (const auto &node : definition.nodes) {
+                region.nodes.push_back({node.identity, node.computation->fragment(), node.inputs, node.shared});
+                children.push_back(node.computation);
+            }
+            auto &fragment = variant ? stage.variants.at(variant - 1) : stage.fragment;
+            auto checked = make_native_region_base(std::move(region), std::move(fragment.sources), std::move(children));
+            fragment = checked->fragment();
+            stage.checked_computations.push_back(std::move(checked));
+        }
+        stage.definitions.clear();
+    }
     return CompiledExecutionPlan(std::move(result), std::move(regions));
 }
 

@@ -177,7 +177,12 @@ TaskScheduler 与 TaskSetManager 是同一调度子系统的协作对象，不�
 
 心跳继续独立维护成员租约与占用视图，状态通知不续租。未支持主动状态通知的已注册 Worker 继续使用状态读取路径；生产不再提供静态端点 CLI。协议、能力与兼容边界见[集群状态通知](../reference/protocols/cluster.md#task-status-updates)，对应制品证据见[专项工作项](../work-items/task-status-updates-20261029.md)。
 
-托管TaskSet以去重待处理队列、回执邮箱和截止时间索引推进；控制线程先推进所有查询，再按Query接纳优先级、Stage ID进行资源接纳。每Query每轮最多256任务步骤，状态推进阶段每TaskSet最多接纳64项独立准备、处理64项回执/状态步骤并轮转，两者共用Query总预算；资源接纳阶段按TaskSet FIFO消费剩余预算及准备/派发额度。每个资源域一轮共享容量快照，最终预留仍由Registry原子裁决，不再保存逐Task候选或证明前序资格。无变化的主动通知运行任务不参与任务扫描，后台回执只携带固定TaskSet内的下标和Attempt号，不能修改状态或授权选中输出。成员刷新、外部容量重试、旧Worker状态读取及取消检查保留周期入口，同步驱动仅供测试夹具，生产查询由常驻宿主推进。
+托管TaskSet以去重待处理队列、回执邮箱和截止时间索引推进；控制线程先推进所有查询，再按Query接纳优先级、Stage ID进行资源接纳。每Query每轮最多256任务步骤，状态推进阶段每TaskSet最多接纳64项独立准备、处理64项回执/状态步骤并轮转，两者共用Query总预算；资源接纳阶段按TaskSet FIFO消费剩余预算及准备/派发额度。每个资源域一轮共享容量快照，最终预留仍由Registry原子裁决，不再保存逐Task候选或证明前序资格。无变化的主动通知运行任务不参与任务扫描，后台回执只携带固定TaskSet内的下标和Attempt号，不能修改状态或授权选中输出。成员与可派发容量变化由 Registry 的订阅通知唤醒，普通续租不触发调度；本地工作池容量和派发额度释放也提供唤醒。宿主按就绪查询推进，按每个查询最早的 TaskSet 截止时间等待，不再固定每5ms推进。旧Worker状态读取、明确Busy退避、均衡等待和原有执行/准入期限仍按各自到期时间处理。生产DAG使用 `wait_events` 阻塞至事件或当前可选准备的固定截止时间；移动的准备请求不能推迟原有上限。该等待消费事件，取消/失败/停服主动唤醒，应用整批事件后确认交接；`poll` 只提供无等待的观察和一次控制推进提示，不负责派发。
+
+调度唤醒只提示重新检查，不选择Attempt或归还远端容量。Registry在释放其状态锁后发出成员/容量通知，订阅先于首次快照，令牌管理订阅生命周期。Query递归锁和Coordinator终态锁的非阻塞竞争登记解锁通知，竞争失败不立即自入队；解锁后只通知已有等待者。DAG完成邮箱交接未结束时暂缓该查询推进，确认或下一次显式观察恢复推进。回调仍先发布future再投递固定身份；取消先发布原Coordinator取消事实并唤醒，再排空派发围栏。未知派发、取消回复、期限到达均不能授权释放尚未确认的Registry占用。后台心跳、租约、GC和Worker维护周期不受本机制改变。
+
+固定上游依据：Spark **v4.0.1** `EventLoop.take/post/stop`、`DAGScheduler.taskEnded/doOnReceive`、`CoarseGrainedSchedulerBackend.StatusUpdate/makeOffers/ReviveOffers`、`TaskSetManager` 的zombie和重复终态过滤；对照 `EventLoopSuite` 的启停/并发投递及 `DAGSchedulerSuite` 的取消/迟到map完成。采用事件串行推进、资源释放触发offers和身份围栏，保留本项目C++/gRPC、有界邮箱和Registry唯一容量权威；不迁移Spark的无界队列、JVM中断或其周期ReviveOffers策略。原有具有明确语义的到期/退避继续保留。上游套件未运行。
+
 
 TaskSetManager 将成功、失败、FetchFailed、取消和退役的本地 Attempt 退出记账集中到同一入口：撤销运行标记、提交标记、定位索引和状态通知，并更新本轮占用；成功选中不再保留运行标记。Registry 的确认完成交接仍由对应分支单独执行，失联或终止未知只退出本地运行集合并隔离目标，不释放全局预留。活动集合、就绪队列和计数保留为事件推进的派生索引，不能替代 Attempt、轮次或注册围栏。正常完成和退役排空共用 TaskSet 移除流程，完成事件仅从正常完成分支发出。
 
@@ -188,7 +193,7 @@ TaskSetManager 将成功、失败、FetchFailed、取消和退役的本地 Attem
 兼容调用者没有 `prepare_task` 时保留原预留后准备路径：显式独立准备最多2项，否则串行；发送最多2项、准备至确认最多4项。独立准备不能与有状态 `prepare_attempt` 混用。两条路径的结果均经过最多2项独立读取和串行有状态确认，只有原状态所有者在当前轮次、注册和取消围栏内选择输出；未知预留、失败分类及恢复预算保持原合同。上游依据、差异与验证归[全局TaskSet调度](../work-items/global-task-scheduling.md)。
 
 <a id="result-progress-waits"></a>
-结果推进的“读取最多2项”与结果池4线程不是同一个上限：额度从读取入池持有到控制线程消费future；读取回调已返回也可能仍占额度。确认从入池到控制线程消费确认future期间保持Query串行，不只是选中回调的短临界区。无额度或确认被占用的candidate进入Query拥有的FIFO等待队列，每Task每阶段至多一项；额度归还、确认future被消费后，由控制线程按空闲容量定向排队仍有效的依赖项。未被消费的通知也计入通知容量，重复提示不会唤醒整批Task；真正接纳仍重查额度。完成邮箱继续只投递本操作所属Task；后台线程不操作依赖队列。等待项保留5ms兜底；共享结果池拒绝入池后暂缓该Query的依赖通知5ms，避免空闲本地许可在池满期间引发即时重试风暴；成功入池后撤销该暂缓。选中围栏忙仍走原重试。等待项在接纳、Attempt退出、失败、退休、取消、detach和TaskSet移除时撤销，唤醒前重查Attempt与Stage轮次；队列仅为就绪索引，不授权输出选择。该边界由 `master_result_progress` 的gate、清理边界和同步结果突发mock验证，不代表真实结果I/O或远端吞吐；旧测试驱动通知对照已由生产路径断言替代。
+结果推进的“读取最多2项”与结果池4线程不是同一个上限：额度从读取入池持有到控制线程消费future；读取回调已返回也可能仍占额度。确认从入池到控制线程消费确认future期间保持Query串行，不只是选中回调的短临界区。无额度或确认被占用的candidate进入Query拥有的FIFO等待队列，每Task每阶段至多一项；额度归还、确认future被消费后，由控制线程按空闲容量定向排队仍有效的依赖项。未被消费的通知也计入通知容量，重复提示不会唤醒整批Task；真正接纳仍重查额度。完成邮箱继续只投递本操作所属Task；后台线程不操作依赖队列。等待项不登记周期兜底；共享结果池拒绝入池后暂缓该Query的依赖通知，池容量变化后恢复。选中围栏竞争失败由原锁释放通知恢复，不立即自重试。等待项在接纳、Attempt退出、失败、退休、取消、detach和TaskSet移除时撤销，唤醒前重查Attempt与Stage轮次；队列仅为就绪索引，不授权输出选择。该边界由 `master_result_progress` 的gate、清理边界和同步结果突发mock验证，不代表真实结果I/O或远端吞吐；旧测试驱动通知对照已由生产路径断言替代。
 
 对照 Spark v4.0.1 [TaskResultGetter.enqueueSuccessfulTask](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskResultGetter.scala#L35)：可配置结果获取池默认4线程，读取与值反序列化在调度锁外，完成后直接调用 [TaskSchedulerImpl.handleSuccessfulTask](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSchedulerImpl.scala#L850) 的串行状态交接；[TaskSetManager.handleSuccessfulTask](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSetManager.scala#L752) 去重成功/竞争Attempt并通知DAG。所读成功链路不依赖candidate每5ms重试；Spark的结果大小检查是累计字节约束，不能解释为cspark的两个读取许可。已读 [TaskResultGetterSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/TaskResultGetterSuite.scala#L116) 的直接/间接结果、大小超限、结果丢失重试和反序列化失败断言，未运行上游测试。可借鉴独立读取、完成事件和短串行交接，但本项目有界池、Query级资源预算、取消/轮次/注册围栏及原状态所有者的输出选择仍须保留，不照搬上游线程池的排队策略。当前Coordinator的 `read_result` 验收候选并读取摘要；`confirm_result` 构造Selected与选中回调，真正登记由控制线程的选中围栏执行，不能将整个确认过程都视为必须串行的输出登记，也不能据此直接允许调用方并发确认。
 
@@ -214,18 +219,19 @@ QueryService 按 FIFO 接纳查询调用上下文，同时最多保留64个；�
 
 <a id="432-queryservice-与-coordinator-的执行终态交接"></a>
 <a id="result-storage-modes"></a>
-### 结果存储模式与生命周期（目标设计，尚未实现）
+### 结果存储模式与生命周期
 
-local / cluster 按数据的存储位置划分，不按 master / Worker 是否同机划分：
+普通 SELECT 已接入 local / cluster 结果保留：local 保留生产 Worker 的本地文件；cluster 由生产 Worker 将完整结果写入配置的 S3/HDFS 前缀，再沿独立结果租约交付。模式只选择结果位置，来源仍由固定文件绑定决定，不自动迁移输入或禁止混合来源。配置和运维边界由[存储模式指南](../guides/deployment/cluster.md#local--cluster-存储模式)维护；不迁移 Shuffle、broadcast 或 DuckDB spill，不改变业务表提交权威。
 
-| 模式 | 数据位置及用途 | 查询结果的目标交接 |
-|---|---|---|
-| local | 数据位于本地，作为测试模式 | 使用本地结果存储验证计算与交付行为 |
-| cluster | 数据位于远端存储，例如 HDFS；查询结果统一存放在 HDFS | Worker 将结果文件写到固定的结果存储位置，再将文件元信息交给 master |
+当前 master 管理查询消费、游标及租约续期/释放；Worker `ResultStore` 持有远端对象和本地兼容副本的回收责任。上传完整确认后才能发布，删除失败保留所有者及额度重试；进程内租约不能提供重启后继续消费或孤儿自动回收。`QueryResultDelivery::LocalFile/RemotePartitions` 是交付形态，与存储位置分别表达。调用链与专项证据见[结果存储源码对照](../work-items/remote-query-results.md)，历史验证不等于当前 HEAD 重新验收。
 
-cluster 模式下，结果文件的生命周期由 master 控制，包括保留、释放、清理及失败遗留文件收尾；Worker 负责按约定位置写出结果，不以 Worker 本地结果租约作为 HDFS 文件生命周期的权威。固定位置下的路径组织、写完后的完整性/发布确认、保留期限及故障收尾细则在实现前具体设计，不在此预定新协议。
+#### master 控制远端文件生命周期的目标仍待闭合
 
-这是已确定的目标职责，不是当前能力声明。现有 `QueryResultDelivery::LocalFile/RemotePartitions` 表示结果交付形态，不等同于上述数据存储模式；当前 RemotePartitions 仍依赖 Worker 结果保留和租约。以下终态交接描述当前实现；其租约成本的处理状态见[过渡实现记录](#remote-result-prepublication-rpcs)。
+主 owner 为本节；分类为未实现目标及设计与实现的职责差异，处理层级为 L3 人工决策，状态待决定。原目标按数据位置区分模式：local 为本地数据测试模式，cluster 面向远端数据并统一将结果存于 HDFS；当前实现允许混合来源及 S3/HDFS 结果前缀，该范围差异也待确认。原目标要求 cluster 文件生命周期由 master 控制，覆盖保留、释放、清理与失败遗留收尾，而不以 Worker 本地租约作为远端文件生命周期权威。当前实现保留 Worker 所有权，不能用远端写出和消费已接入证明该目标完成，也不能据实现反向取消原目标。
+
+源码核对基线为 `a6c021cb`：`src/worker/server.cpp::result_storage` 提供远端发布/删除适配，`src/worker/result_store.cpp::release_locked/reap_locked` 执行回收并在失败时保留额度。master 的消费租约和释放请求不能替代跨 Worker 重启的回收权威。已知边界是当前进程内清理已有实现，不能将本项描述为完全没有远端回收。
+
+下一步须决定保留 Worker 回收所有权并明确运维补偿，还是实现原 master 生命周期目标；后者需明确持久身份、未知上传围栏、所有权交接及故障收尾。该决定及必要实现另行讨论，本节不预定协议或自动启动迁移。结果发布前租约 RPC 的当前机制见[结果保留记录](#remote-result-prepublication-rpcs)。
 
 ### QueryService 与 Coordinator 的执行终态交接
 
@@ -257,13 +263,13 @@ QueryService 的执行阶段由一份类型化阶段值表示，对外仍输出 
 本边界保留读取取消/发布终态裁决；内部写入增加独立 native publication 阶段。成功物理表交接后、原生提交尚未接纳前，QueryService 仍可阻止提交；进入 publication 后不声明回滚，执行失败也不能被迟到取消改写。结果恢复及异步镜像不由此扩展。
 
 <a id="remote-result-prepublication-rpcs"></a>
-### 远端结果发布前的串行租约 RPC（过渡实现，暂不修复）
+### 远端结果发布前的租约 RPC
 
-此项按用户决定暂缓，不继续实施 RPC 并发化或其他局部优化，不纳入后续自动选题；这不代表成本已消除或修复完成。后续方向以[结果存储模式与 master 生命周期](#result-storage-modes)为准。只有用户重新指定此项，或目标存储交接落地后出现新的适用证据，才重新评估；已讨论的共享4在途执行器不再作为待批准的实现方案。
+RemotePartitions 的结果保留现已由查询私有事件窗口推进，默认每查询 4 个在途、同 Worker 单在途，可配置为 1。完成/取消通知直接唤醒，准备期和交付前仍逐 key 续租；机制、上游依据和未知上传边界见[远端结果工作项](../work-items/remote-query-results.md#结果保留的事件调度)。该窗口不共享新的全局执行器，也不改变 ResultStore 的存储及回收权威。
 
-当前 RemotePartitions 在 `Coordinator::prepare_result_files` 对 F 个选中文件依次执行 F 次 retain 和 F 次 renew，全部完成后发布结果。`master_result_prepublication` 通过真实控制链路和回环 gRPC、合成 Worker 元信息，确认受控延迟下的串行等待放大；该场景不执行 SQL、payload 或 ResultStore，不证明生产业务占比。已有补证保留，不因暂缓改写为通过性能验收。
+此前 `master_result_prepublication` 通过真实控制链路和回环 gRPC、合成 Worker 元信息，记录旧实现 F 次串行 retain 加 F 次串行 renew 在受控延迟下的等待放大；它不执行 SQL、payload 或 ResultStore，属于历史补证，不能当作当前实现或端到端性能验收。
 
-现阶段继续保留逐 key 确认、取消及未知持有清理。现有 `ResultStore::renew_query` 只检查当前仍存在的查询条目，不能代替全部选中 key 的发布前存在性证明；不借记录目标设计删除现有安全检查。cluster 目标改用 HDFS 结果存储及 master 生命周期时，应重新设计并验证完整交接，而非把 Worker 本地结果租约当成最终机制。
+逐 key 确认、取消及未知持有清理继续保留。不能以查询级续租代替全部选中 key 的发布前存在性证明，也不能让同查询已退役的旧代干扰有效新代；cluster 使用远端存储不取消 Worker 的独立结果租约和未知写入责任。
 
 ### 查询结束的 Backend 交接
 
@@ -516,6 +522,8 @@ QueryService 在失败查询正常释放时尽力保留有界诊断，再继续�
 ### 结果读取与重启目录
 
 正常 PG 远端结果由 Worker 本地解码为有界批次，Master 只转发批次和维护消费者游标，不下载完整分区。`cspark_result` 拥有共用的 ResultCursor 批次、重放及取消适配，依赖 executor/protocol/transport，不依赖 Master 或 Worker；Worker 使用同一资源策略下的 DuckDB 实例，Master 的本地文件交付仅在被显式使用时创建本地读取实例。
+
+远端结果准备由查询私有 `ResultRetentionBatch` 按完成事件推进：每查询最多 4 个在途 RPC、每 Worker 实例最多 1 个，可配置窗口 1；派发前登记尝试身份，失败/取消停止接纳并排空客户端调用。准备期按 key 的实际期限续租，交付前逐 key 续租，安装仍按原分区顺序。该对象不拥有输出选择或 Worker 存储状态；取消客户端不证明远端上传停止。未知写入及清理额度仍由 ResultStore 负责，协议、上游差异与验证范围见[远端结果工作项](../work-items/remote-query-results.md#结果保留的事件调度)。
 
 每次启动在取得根目录进程独占锁后回收旧的 `session-<32位十六进制身份>` 目录；当前会话、符号链接、非匹配目录、持久配置和日志不参与此回收。失败写日志并由现有维护线程每10秒重试；旧执行内存状态不恢复。该目录是运行临时数据，不是表数据仓库。应用日志位于根目录 `logs/`；scheduling.log 保留当前及一个约8MiB轮转文件，失败诊断全服务跨会话最多16份。
 

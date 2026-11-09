@@ -127,6 +127,8 @@ cluster 存储策略在上述本地封存后上传到私有 S3/HDFS 结果前缀
 
 结果保留与读批 RPC 的等待预算按任务期限设置（至少 3 秒），其等待可响应查询/游标取消；控制和生命周期 RPC 仍使用各自短期限。CloseQuery 在既有普通任务围栏内中断仍在发布的结果，已交付结果仍按独立租约存活。取消等待不表示服务端请求一定未执行：master 先登记尝试保留的身份，失败清理继续释放并关闭查询；Worker 对未派发、已确认及已派发未知分别保留回收责任。
 
+Coordinator 使用现有 RetainResult / RenewResult 方法并发准备，不新增 wire 字段：查询窗口默认 4、上限 4，同一 Worker endpoint/incarnation 单在途，窗口 1 可串行准入。取消 token 直接取消客户端 RPC 并排空回调；完成事件唤醒等待。每个已确认 key 按 TTL/3 的准备期限续租，最终逐 key 续租后按原顺序交付；不以 RenewResults 查询级续租替代，以免旧代 retiring 条目干扰新代。失败保留派发前登记的全部尝试身份，包括未知响应。
+
 结果保留不占计算槽，续租不接受已经过期/撤销的条目；后台约 100 ms 检查周期触发到期撤销与排空，删除失败保留额度继续重试，最后一个发送者退出也触发清理。此周期不保证实时回收/取消上限。保留仅在当前 Worker 进程代内有效，不提供跨重启结果恢复，旧 session 文件不被新进程自动重新发布，取得独占根目录锁后回收旧临时 session，失败在维护线程重试。正常 QueryService/PG 已接入该保留及逐分区获取；消费续租与远端保留续租分开，见结果交付契约。
 
 Master 的 `execute_result(plan, QueryResultDelivery::RemotePartitions)` 保留选中的 Worker 结果后，在原 terminal mutex 内裁决发布完成，通过内存对象交付清单、字节数和摘要；不下载最终 payload，也不创建结果清单控制文件。内存清单最多 10000 条/4 MiB，绑定 query、stage/task/attempt、输出下标、owner/incarnation/key/bytes/SHA。发布前失败按 Worker 的 release_query 批量尝试回收，通信不确定由 TTL 兜底；发布完成后的普通租约归 QueryService 持有。仅显式设置 `CSPARK_AQE_TELEMETRY_DIR` 时尽力导出 `result-remote.txt`，该诊断文件不参与发布裁决、清理或恢复。
@@ -135,7 +137,7 @@ Master 的 `execute_result(plan, QueryResultDelivery::RemotePartitions)` 保留�
 
 恢复只在清单与回执摘要一致、有效计划结果任务完整且各引用匹配非失效选择回执后确认远端选择；PublishedQueryArtifact.remote_result 明确标记该交付模式。这是发布事实确认，未证明 Worker 当前存活、租约未到期或 payload 可读；消费者必须续租并在 Worker 首次读批时验摘要，失败不得消费中途重算。正常 QueryService/PG 游标已采用该模式；活跃消费按 owner/incarnation 独立续租，默认每 10 分钟一次，失败约 1 分钟重试，每次读批核对租约有效性。内部 QueryConsumptionOptions.result_renew_ms 允许更短的续租周期（1..600000 ms），不改变一小时的 Worker 保留期限。续租池为4线程/64排队作业，过期清理池独立为2线程/64排队作业；池满延后接纳，同 owner 不重复排队，某 owner 的失败不跳过其他 owner。release/消费过期锁外尽力批量释放，未确认的远端条目保留 Worker 额度并由 TTL 回收。
 
-正常 PG 取批使用 fetch_batch 2 的 Pending 轮询，Worker 读批在独立 4 线程、64 排队作业工作池，每查询仅一份在途序号；Master 通用 RPC 线程不等待 Worker 解码。Pending 轮询续消费租约，停止轮询仍会过期清理，Close 可中断取得回调。队列满继续 Pending，不预留完整分区文件额度；旧 fetch_batch 1 同步接口保留。服务关闭先中断游标、再排空工作池，迟到结果不交付。无性能与取消时延测量。
+正常PG的公共FetchBatch在服务端登记完成回复，返回batch/error，不把内部Pending交给客户端重试。Worker读批由既有独立4线程、64排队工作池处理，每查询仅一份在途序号；公共延期Fetch上限仍为64，队满返回Busy，不占用通用控制线程等待。客户端deadline只结束观察，不取消可重放的共享读取，延期名额保留到读取完成。显式Close先围栏交付、取消所属远端ReadResult，再排空读取并关闭游标；停服先中断游标再join工作池。前端单在途Fetch与续租并行，慢消费者不预取；完整事件/取消合同见[frontend设计](../../design/frontend.md#完成通知消费背压与取消)。后台续租与过期清理周期保持不变，无集群性能与取消时延承诺。
 
 Worker output_metadata 的摘要读取现在在成功且未关闭的条目上取得元数据读持有计数，锁外逐文件分块计算；query close 会撤销新读并使既有读在取消检查处退出，reap 仍先撤销下载地址，但在摘要或传输未排空前不删除任务目录。最后一个元数据读者退出后对已关闭查询再 reap，取消执行的目录删除也遵守计数。此计数不增加计算槽占用，不改变摘要 wire 或选中输出权威，文件系统调用本身不保证可中断。
 

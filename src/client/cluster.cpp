@@ -6,6 +6,16 @@ namespace cspark {
 namespace {
 wire::QueryId query_id(const std::string &id) {wire::QueryId request;request.set_request_id(id);return request;}
 void accepted(const wire::Ack &ack,const char *expected) {wire_text::require(ack.state()==expected,"invalid cluster acknowledgement");}
+void validate_fetch(const wire::FetchBatchResponse &response,uint64_t sequence) {
+    wire_text::require(response.sequence()==sequence && (response.has_batch() || response.has_error()),"invalid fetch response");
+    if(response.has_error()) {
+        const auto &error=response.error();const auto &state=error.sqlstate();
+        wire_text::require(state.size()==5 && state!="00000" && state.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")==std::string::npos &&
+            error.message().size()<=4096 && error.message().find('\0')==std::string::npos,"invalid result error");
+        throw ResultFetchError(state,error.message());
+    }
+}
+
 }
 std::string ClusterClient::describe_native(const std::string &principal,const std::string &analysis) {
     wire_text::require(!principal.empty() && principal.size()<=256 && analysis.size()<=512*1024,"invalid native description request");
@@ -36,16 +46,16 @@ std::string ClusterClient::submit_write(const std::string &operation,uint32_t pa
     const auto response=call<wire::QuerySubmission>(request,&wire::Cluster::Stub::SubmitWritePlan);
     wire_text::require(!response.query_id().empty(),"missing server query ID");return response.query_id();
 }
-QueryStatus ClusterClient::query_status(const std::string &id) {
-    auto value=protobuf::from_wire(call<wire::QueryStatus>(query_id(id),&wire::Cluster::Stub::QueryStatus));
+QueryStatus ClusterClient::query_status(const std::string &id,const CancellationContext &cancelled) {
+    auto value=protobuf::from_wire(call<wire::QueryStatus>(query_id(id),&wire::Cluster::Stub::QueryStatus,transport_detail::RpcClass::Control,cancelled));
     wire_text::require(value.id==id,"query status identity mismatch");return value;
 }
-QueryStatus ClusterClient::wait_query(const std::string &id,uint32_t wait_ms) {
+QueryStatus ClusterClient::wait_query(const std::string &id,uint32_t wait_ms,const CancellationContext &cancelled) {
     wire_text::require(wait_ms>0 && wait_ms<=1000,"query wait must be 1..1000ms");
     wire::WaitQueryRequest request;request.set_request_id(id);request.set_wait_ms(wait_ms);
     // Deferred observations have their own server admission and use control
     // channels so outstanding waits cannot exhaust cancellation/renewal permits.
-    return protobuf::from_wire(call<wire::QueryStatus>(request,&wire::Cluster::Stub::WaitQuery));
+    return protobuf::from_wire(call<wire::QueryStatus>(request,&wire::Cluster::Stub::WaitQuery,transport_detail::RpcClass::Control,cancelled));
 }
 wire::QueryArtifact ClusterClient::query_artifact(const std::string &id) {return call<wire::QueryArtifact>(query_id(id),&wire::Cluster::Stub::QueryArtifact);}
 bool ClusterClient::cancel_query(const std::string &id) {
@@ -68,16 +78,23 @@ ResultDescriptor ClusterClient::open_result(const std::string &id,const std::str
 wire::FetchBatchResponse ClusterClient::fetch_batch(const std::string &id,const std::string &cursor,uint64_t sequence) {
     wire::FetchBatchRequest request;request.set_request_id(id);request.set_cursor_id(cursor);request.set_sequence(sequence);
     auto response=call<wire::FetchBatchResponse>(request,&wire::Cluster::Stub::FetchBatch);
-    wire_text::require(response.sequence()==sequence && response.result_case()!=wire::FetchBatchResponse::RESULT_NOT_SET,"invalid fetch response");
-    if(response.has_pending())wire_text::require(response.pending(),"invalid pending response");
-    if(response.has_error()) {
-        const auto &error=response.error();const auto &state=error.sqlstate();
-        wire_text::require(state.size()==5 && state!="00000" && state.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")==std::string::npos &&
-            error.message().size()<=4096 && error.message().find('\0')==std::string::npos,"invalid result error");
-        throw ResultFetchError(state,error.message());
-    }
+    validate_fetch(response,sequence);
     return response;
 }
+std::future<wire::FetchBatchResponse> ClusterClient::fetch_batch_async(const std::string &id,const std::string &cursor,
+    uint64_t sequence,const CancellationContext &cancelled,std::function<void()> completed) {
+    wire::FetchBatchRequest request;request.set_request_id(id);request.set_cursor_id(cursor);request.set_sequence(sequence);
+    auto promise=std::make_shared<std::promise<wire::FetchBatchResponse>>();auto future=promise->get_future();
+    invoke_rpc_async<wire::FetchBatchResponse,wire::Cluster::Stub>(endpoint_,timeout_ms_,std::move(request),
+        [](auto &stub,auto *context,auto *request,auto *response,auto done) {stub.async()->FetchBatch(context,request,response,std::move(done));},
+        [promise,sequence,completed=std::move(completed)](wire::FetchBatchResponse response,std::exception_ptr error) {
+            try {if(error)std::rethrow_exception(error);validate_fetch(response,sequence);promise->set_value(std::move(response));}
+            catch(...) {promise->set_exception(std::current_exception());}
+            if(completed)completed();
+        },transport_detail::RpcClass::Control,cancelled);
+    return future;
+}
+
 void ClusterClient::close_result(const std::string &id,const std::string &cursor) {
     wire::CloseResultRequest request;request.set_request_id(id);request.set_cursor_id(cursor);
     accepted(call<wire::Ack>(request,&wire::Cluster::Stub::CloseResult, transport_detail::RpcClass::Lifecycle),"closed");
