@@ -62,13 +62,17 @@ inline void remote_result_storage_contract(const std::filesystem::path &root,boo
         } while(true);
         const auto second_manifest=*second_status.result;
         const auto second_hashes=client.output_hashes(incarnation,second_manifest);
-        auto retaining_second=std::async(std::launch::async,[&] {
-            try {client.retain_result(incarnation,second_manifest,0,second_hashes.at(0),60000,
+        auto retaining=std::async(std::launch::async,[&] {
+            try {client.retain_result(incarnation,manifest,0,hashes.at(0),60000,
                     [&] {if(stopped.load())throw Cancelled();});return false;}
             catch(const Cancelled &) {return true;}
         });
-        auto retaining=std::async(std::launch::async,[&] {
-            try {client.retain_result(incarnation,manifest,0,hashes.at(0),60000,
+        // Finish the first short local extraction before starting the second;
+        // the scenario under test is two remote uploads, not cleanup-claim admission.
+        while(!fs::exists(marker) && std::chrono::steady_clock::now()<deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        auto retaining_second=std::async(std::launch::async,[&] {
+            try {client.retain_result(incarnation,second_manifest,0,second_hashes.at(0),60000,
                     [&] {if(stopped.load())throw Cancelled();});return false;}
             catch(const Cancelled &) {return true;}
         });
@@ -83,7 +87,7 @@ inline void remote_result_storage_contract(const std::filesystem::path &root,boo
         stopped=true;
         if(!gated()) {
             {std::ofstream out(release);out<<"release";}
-            retaining.get();throw std::runtime_error("remote upload did not reach gate");
+            retaining.get();retaining_second.get();throw std::runtime_error("two remote uploads did not reach gate");
         }
         const auto cancelled=retaining.wait_for(std::chrono::seconds(2))==std::future_status::ready && retaining.get();
         const auto second_cancelled=retaining_second.wait_for(std::chrono::seconds(2))==std::future_status::ready && retaining_second.get();
