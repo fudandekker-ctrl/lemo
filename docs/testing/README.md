@@ -73,6 +73,8 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 ## 当前回归基线与待恢复入口（2026-11-04）
 
+`native_physical_reuse` 在 2026-11-09 的 macOS Debug / 同一 DuckDB 2.0.0 SDK 下，于 `ExchangeRecoveryWorker` 的 `replay stale failures` 路径达到 200 次推进上限，报 `shared recovery did not converge`。区域封套延迟生成候选、恢复原始 master 区域编译三文件的主线 `7a9d5304`、以及候选复验均在同处失败；尚未定位为夹具或产品根因，不认定为本批新增回归，也不记该恢复入口通过。报告分别为 `runs/test-runner/20261109T100243Z-03fc4b36/report.json`、`runs/test-runner/20261109T100409Z-20042e8e/report.json`、`runs/test-runner/20261109T100452Z-1da20101/report.json`。候选其余 11 项所选检查通过；新旧四种完整编码计划指纹一致，不能替代恢复验证。未增加推进上限、跳过故障或修改调度机制。
+
 本节部分历史报告位于未纳入版本管理的 `runs/`，不同 worktree 不一定保留。未经本轮重新核验的路径仅用于定位历史证据；缺失不代表原验证失败，也不作为当前制品已通过的证明。各条目分别说明实际核验的报告与限制。
 
 `transport_rpc` 在 2026-11-06 的本地 Debug 验证中触发既有 60 秒整体超时：channel 修复制品报告（`runs/peer-channel-fix-20261106/report.json`） 的 60000 次串行 RPC 已在约 46.7 秒完成，后续入口仍未在总期限内结束；以原始 `10fb4b67` 源码、相同测试文件/依赖/Debug 配置和原期限独立构建对照，也在串行阶段触发整体超时，见原始代码对照（`runs/peer-channel-fix-20261106/original-rpc-control/report.json`）。超时原因尚未定案，不能据此认定本轮引入回归，也不能称完整 `transport_rpc` 已通过；未修改该期限或请求数。同轮 `transport_channel_cache`、`transport_channel_reuse`、`cluster_registry`、`transport_endpoint_reuse` 和模块边界检查通过，只证明所选引用/复用/回收与交接范围，不替代该大入口或远端容量验收。
