@@ -153,7 +153,6 @@ master 按查询接纳优先级、查询内 Stage ID 排序已就绪 TaskSet，�
 | `unprepared` | 活跃 TaskSet 尚未提交独立准备的任务数 |
 | `preparing` | 已提交且尚未消费完成的独立准备工作数，包括正在排空的退役 TaskSet；不等于正在占用 CPU 的线程数 |
 | `ready` | 活跃独立准备管线中已准备、尚未预留的任务数；不能单独证明 Worker 容量不足 |
-| `legacy_pending` | 未使用独立准备管线的 TaskSet pending 数，不能假定已完成准备 |
 | `prepared` / `prepared_bytes` | 额度账本持有的准备/就绪任务数及计费字节；与上面队列统计不构成互斥分类 |
 | `sends` / `send_bytes` | 额度账本持有的发送数及计费字节，不是 Worker 正在执行的任务数 |
 | `*_limit` | 相应全局或查询额度上限；全局行另展示单 Worker 发送上限，不遍历所有 Worker 统计其占用 |

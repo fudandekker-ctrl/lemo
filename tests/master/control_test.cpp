@@ -846,7 +846,7 @@ public:
         if(done)done();return future;
     }
 };
-void retirement_admission_contract(unsigned scenario,bool pipeline) {
+void retirement_admission_contract(unsigned scenario) {
     TaskSchedulerImpl owner;AsyncGate gate;
     auto backend=std::make_unique<RetirementAdmissionBackend>();auto *remote=backend.get();
     remote->gate=&gate;remote->outcome=scenario==2?0:scenario==3?2:1;
@@ -859,12 +859,10 @@ void retirement_admission_contract(unsigned scenario,bool pipeline) {
     callbacks.event=[&](const RemoteAttempt &attempt){if(attempt.state=="abandoned")++abandoned;};
     callbacks.read_result=[](const auto &,const auto &,const auto &){return std::vector<std::string>{};};
     callbacks.confirm_result=[](const auto &,const auto &,const auto &,const auto &){return PreparedTaskResult{[]{}};};
-    if(pipeline) {
-        callbacks.prepare_task=[](RemoteTask task){return make_remote_task_snapshot(std::move(task));};
-        if(scenario==0)callbacks.validate_worker=[&](const auto &task,const auto &) {
-            if(task.spec.identity.task_id==1)gate.wait();
-        };
-    } else if(scenario==0)callbacks.prepare_attempt=[&](auto &task){if(task.spec.identity.task_id==1)gate.wait();};
+    callbacks.prepare_task=[](RemoteTask task){return make_remote_task_snapshot(std::move(task));};
+    if(scenario==0)callbacks.validate_worker=[&](const auto &task,const auto &) {
+        if(task.spec.identity.task_id==1)gate.wait();
+    };
     auto query=owner.create_query("retirement-admission",{},hooks,cspark::test::with_dispatch(callbacks),std::move(backend));
     struct Release {AsyncGate &gate;~Release(){gate.open();}} release{gate};
     query->initialize();query->submit_tasks({1,1},{simulated_task("retirement-admission",1,0),simulated_task("retirement-admission",1,1)});
@@ -885,7 +883,7 @@ void retirement_admission_contract(unsigned scenario,bool pipeline) {
     else check(released==1 && remote->cancels==1 && abandoned==1,
         "accepted/unknown submission released without termination proof");
     check(remote->sends==(scenario==0?0u:1u),"retirement sent late or duplicate work");
-    std::cout<<"PASS retirement admission scenario="<<scenario<<" pipeline="<<pipeline<<'\n';
+    std::cout<<"PASS retirement admission scenario="<<scenario<<'\n';
 }
 void capability_snapshot_query(const fs::path &root) {
     auto backend = std::make_unique<AsyncBackend>();
@@ -1481,11 +1479,10 @@ void coordinator_parallel_preparation(const fs::path &root, unsigned scenario) {
     { std::lock_guard<std::mutex> lock(ledger); check(held.empty(),"query close left preparation reservations"); }
     std::cout << "PASS Coordinator parallel preparation scenario=" << scenario << " peak=2\n";
 }
-void callback_concurrency(const fs::path &root, bool pipeline_peers) {
-    // Preserve the saturated legacy-peer case; the all-pipeline case leaves
-    // one shared preparation slot for peers while retaining the query limit of two.
-    DispatchPipelineLimits limits; limits.preparation_threads=pipeline_peers ? 3 : 2;
-    if (pipeline_peers) limits.query_prepared_tasks=2;
+void callback_concurrency(const fs::path &root) {
+    // One spare shared thread permits peers while this query holds two credits.
+    DispatchPipelineLimits limits; limits.preparation_threads=3;
+    limits.query_prepared_tasks=2;
     TaskSchedulerImpl owner(limits);
     AsyncGate prepare_gate, read_gate, confirm_gate;
     std::atomic<unsigned> preparing{0}, reading{0}, confirming{0}, prepare_calls{0}, read_calls{0}, confirm_calls{0}, selected{0};
@@ -1544,7 +1541,7 @@ void callback_concurrency(const fs::path &root, bool pipeline_peers) {
         auto done = std::make_shared<std::atomic<bool>>(false);
         NetworkSchedulingCallbacks hooks;
         hooks.check_cancelled = [] {}; hooks.submit_fenced = [](const auto &action) { action(); }; hooks.event = [](const auto &) {};
-        if (pipeline_peers) hooks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
+        hooks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
         hooks.read_result = [](const auto &, const auto &, const auto &) { return std::vector<std::string>{std::string(64, 'a')}; };
         hooks.confirm_result = [done](const auto &, const auto &, const auto &, const auto &) {
             return PreparedTaskResult{ [done] { done->store(true); }};
@@ -1568,52 +1565,6 @@ void callback_concurrency(const fs::path &root, bool pipeline_peers) {
         "bounded callback pipeline lost results or concurrency");
     query->detach();
     std::cout << "PASS callback concurrency: preparation=2, result reads=2, confirmation=1; peers progress behind all gates\n";
-}
-void serial_prepare_callbacks(const fs::path &root, bool explicit_marker) {
-    TaskSchedulerImpl owner;
-    AsyncGate gate;
-    std::atomic<unsigned> calls{0}, active{0}, selected{0};
-    NetworkSchedulingCallbacks callbacks;
-    callbacks.check_cancelled = [] {};
-    callbacks.submit_fenced = [](const auto &action) { action(); };
-    callbacks.event = [](const auto &) {};
-    if (explicit_marker) callbacks.concurrent_preparation = [](const auto &) { return false; };
-    callbacks.prepare_attempt = [&](auto &) {
-        check(++active == 1, "stateful preparation overlapped another callback");
-        if (++calls == 1) gate.wait();
-        --active;
-    };
-    callbacks.read_result = [](const auto &, const auto &, const auto &) { return std::vector<std::string>{std::string(64, 'a')}; };
-    callbacks.confirm_result = [&](const auto &, const auto &, const auto &, const auto &) {
-        return PreparedTaskResult{ [&] { ++selected; }};
-    };
-    auto query = owner.create_query("serial-prepare", {}, {},cspark::test::with_dispatch(callbacks), std::make_unique<AsyncBackend>());
-    struct Release { AsyncGate &gate; ~Release() { gate.open(); } } release{gate};
-    query->initialize();
-    query->submit_tasks({1, 1}, {simulated_task("serial-prepare", 1, 0), simulated_task("serial-prepare", 1, 1)});
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-    const auto wait = [&](const auto &predicate) {
-        while (!predicate()) {
-            check(std::chrono::steady_clock::now() < deadline, "serial preparation fixture did not progress");
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-    };
-    wait([&] { return calls == 1; });
-    std::atomic<bool> peer_done{false};
-    auto peer_callbacks = callbacks;
-    peer_callbacks.prepare_attempt = {};
-    peer_callbacks.read_result = [](const auto &, const auto &, const auto &) { return std::vector<std::string>{std::string(64, 'a')}; };
-    peer_callbacks.confirm_result = [&](const auto &, const auto &, const auto &, const auto &) {
-        return PreparedTaskResult{ [&] { peer_done.store(true); }};
-    };
-    auto peer = owner.create_query("serial-peer", {}, {},cspark::test::with_dispatch(peer_callbacks), std::make_unique<AsyncBackend>());
-    peer->initialize(); peer->submit_tasks({1, 1}, {simulated_task("serial-peer", 1, 0)});
-    wait([&] { return peer_done.load(); });
-    check(calls == 1, "legacy or explicitly stateful preparation lost serialization");
-    gate.open(); wait([&] { return selected == 2; });
-    std::vector<TaskSetEvent> events; wait([&] { events = cspark::test::observe_scheduler(*query); return !events.empty(); });
-    check(calls == 2 && active == 0 && events.size() == 1, "serial preparation lost an Attempt");
-    query->detach(); peer->detach();
 }
 void cancel_result_read(const fs::path &root) {
     TaskSchedulerImpl owner;

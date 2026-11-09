@@ -320,9 +320,9 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | `union_partition_traversal` | IT：生产ProjectSet生成器的NativeQuery→PP→RDD汇合形态及搜索访问界限 | 测试宿主计数；独立最短路径参考、128/129深度、长短路径顺序与Exchange截断，不代表SQL性能提升 |
 | `native_physical_layout_contract` | UT：Union 各分支/重复输入、Narrow 隔离、输入/输出列映射 | `--group layout`，原非法端口/列身份/Schema/布局拒绝保留 |
 | `native_physical_distribution_contract` | UT：Hash 属性保留、已选 Hash 复用的准备边界、Exchange writer 与有序局部属性 | `--group distribution`，只验证已选规格；优化决策仍由独立 `physical_optimizer` 负责 |
-| `master_busy_admission` | IT：明确Busy后重选、同一未接纳身份与原期限、未知回复围栏及准备额度交接 | 默认/兼容准备、单/多目标、持续Busy、旧状态与取消；双Worker RPC夹具不执行计算 |
+| `master_busy_admission` | IT：明确Busy后重选、同一未接纳身份与原期限、未知回复围栏及准备额度交接 | 独立准备管线、单/多目标、持续Busy、旧状态与取消；双Worker RPC夹具不执行计算 |
 | `master_control` | IT：调度周期、offers/容量、就绪/分离、跨查询推进、FIFO 和关闭 | 默认仅 scheduling 组；原 global_progress 各模式保留 |
-| `master_control_callbacks` | IT：异步通知/派发 fence/retry、回调并发、串行 prepare、结果读取消/错误 | `--group callbacks`，原 gate、并发计数与错误断言保留 |
+| `master_control_callbacks` | IT：异步派发、取消围栏、并行准备及结果读取/确认 | 独立准备管线的 gate、并发计数、错误和资源释放断言；不再提供旧有状态串行准备场景 |
 | `master_control_status` | IT：推送/稀疏状态、重复/过期围栏、通知/接纳 deadline、索引状态查询 | `--group status`；旧 `--task-status-only` 仍仅跑原推送场景，不另在默认集合重复注册 |
 | `master_control_recovery` | IT：DAG 各恢复模式、延迟验证/读取、成员失效/回收、选中 Worker 丢失和旧轮次退役 | `--group recovery`，保留原八种 DAG 情形与故障强度；受控远端 client，不冒充物理多机 |
 | `native_physical_pipeline` | IT：基本读取/Filter/Project/空输入与双 Worker 结果行袋 | 默认 execution 仅拥有基础组，不再承接 Join、排序和聚合矩阵 |

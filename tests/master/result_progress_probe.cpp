@@ -96,7 +96,7 @@ struct ResultProgressProbe {
                 task.spec.computation_base=base;task.spec.native_fragment.reset();requests.push_back(std::move(task));
             }
             manager=std::make_shared<TaskSetManager>(StageExecutionIdentity{stage,1},std::move(requests));
-            manager->enable_pipeline();manager->enable_events(query->options_);
+            manager->enable_events(query->options_);
             for(size_t i=0;i<count;++i) {
                 auto &task=manager->tasks_[i];task.active=true;task.submitted=true;task.tries=1;task.node=i%workers;
                 task.deadline=Clock::now()+std::chrono::seconds(30);task.history_index=i;

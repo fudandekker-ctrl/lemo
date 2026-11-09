@@ -190,7 +190,7 @@ TaskSetManager 将成功、失败、FetchFailed、取消和退役的本地 Attem
 
 `DispatchPipelineLimits` 由 TaskSchedulerImpl 构造参数配置：准备/发送池各8线程；准备及就绪共用全局1024项/256MiB、每Query256项/64MiB；发送全局1024项/256MiB、每Query256项/64MiB、每完整Worker注册关系4项/64MiB。字节额度是包含公共计算编码与绑定的保守计费，不是进程总内存上限；已提交TaskSet及结果另有生命周期。超出单项可用上限直接失败，额度不足保留待办，池满不阻塞控制线程。WorkerBusy 保留同一 Attempt、预留和发送额度重试，防止额外预留积压。本地额度不能释放派发/终止未知的 Registry 占用。Query/TaskSet 关闭发送入口，已接纳的异步请求继续排空；尚未取得取消许可的发送不得越过退休边界。纯准备完成后也不能恢复已退出任务集。
 
-兼容调用者没有 `prepare_task` 时保留原预留后准备路径：显式独立准备最多2项，否则串行；发送最多2项、准备至确认最多4项。独立准备不能与有状态 `prepare_attempt` 混用。两条路径的结果均经过最多2项独立读取和串行有状态确认，只有原状态所有者在当前轮次、注册和取消围栏内选择输出；未知预留、失败分类及恢复预算保持原合同。上游依据、差异与验证归[全局TaskSet调度](../work-items/global-task-scheduling.md)。
+所有调度调用者必须显式提供 `prepare_task`，缺失时在创建查询时拒绝；不再提供预留后的有状态准备入口。TaskSet 统一从未准备集合开始，准备完成后才进入就绪队列。结果经过最多2项独立读取和串行有状态确认，只有原状态所有者在当前轮次、注册和取消围栏内选择输出；未知预留、失败分类及恢复预算保持原合同。上游依据、差异与验证归[全局TaskSet调度](../work-items/global-task-scheduling.md)。
 
 <a id="result-progress-waits"></a>
 结果推进的“读取最多2项”与结果池4线程不是同一个上限：额度从读取入池持有到控制线程消费future；读取回调已返回也可能仍占额度。确认从入池到控制线程消费确认future期间保持Query串行，不只是选中回调的短临界区。无额度或确认被占用的candidate进入Query拥有的FIFO等待队列，每Task每阶段至多一项；额度归还、确认future被消费后，由控制线程按空闲容量定向排队仍有效的依赖项。未被消费的通知也计入通知容量，重复提示不会唤醒整批Task；真正接纳仍重查额度。完成邮箱继续只投递本操作所属Task；后台线程不操作依赖队列。等待项不登记周期兜底；共享结果池拒绝入池后暂缓该Query的依赖通知，池容量变化后恢复。选中围栏竞争失败由原锁释放通知恢复，不立即自重试。等待项在接纳、Attempt退出、失败、退休、取消、detach和TaskSet移除时撤销，唤醒前重查Attempt与Stage轮次；队列仅为就绪索引，不授权输出选择。该边界由 `master_result_progress` 的gate、清理边界和同步结果突发mock验证，不代表真实结果I/O或远端吞吐；旧测试驱动通知对照已由生产路径断言替代。
@@ -389,11 +389,11 @@ flowchart LR
 
 重选保持第一次预留时的接纳截止时间，不修改原waiting_since或在重选后重置期限。保留50ms重试间隔；优先选择另一个有可用槽位、兼容Task协议并可取得发送额度的目标，只有原目标可用时允许重试原目标，不全局拉黑Busy节点。没有合适目标时只等待原期限，不保证无饥饿或绕过资源额度。
 
-默认流水线复用与Worker无关的准备快照，回到未预留队列前先取得原准备额度，再交还旧发送额度；准备预算已满时继续保留旧发送额度/预留并按原期限重试，不能把已展开请求停放为未计账内存。兼容prepare_attempt路径保存准备前模板，每次换目标重新执行目标核验与准备，避免累积旧目标修改。取消/TaskSet退休沿原关闭派发门、排空future及清理责任退出，不新增执行阶段或公共协议。
+默认流水线复用与Worker无关的准备快照，回到未预留队列前先取得原准备额度，再交还旧发送额度；准备预算已满时继续保留旧发送额度/预留并按原期限重试，不能把已展开请求停放为未计账内存。换目标复用与Worker无关的准备快照，再执行目标核验，不保留目标相关的有状态准备模板。取消/TaskSet退休沿原关闭派发门、排空future及清理责任退出，不新增执行阶段或公共协议。
 
 固定上游核对为Spark **v4.0.1** 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [TaskSetManager.handleFailedTask](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/TaskSetManager.scala) 的copiesRunning、addPendingTask与按countTowardsTaskFailures计数，以及 [TaskSetManagerSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/TaskSetManagerSuite.scala) 的TaskKilled不计失败、仍可推进断言：采用明确退出原运行记账后重新进入候选、非执行失败不消耗执行失败额度的约束。Spark没有本项目的同名Busy RPC/结果未知分类；cspark保留显式未接纳证明、未执行身份的待接纳重绑定、50ms和原截止时间，不复制Spark失败分类、Task ID分配或Executor生命周期。上游套件未运行。
 
-`master_busy_admission` 在真实TaskScheduler宿主下覆盖默认流水线和兼容准备的替代节点、单节点、持续Busy期限、未知后Busy、旧目标迟到状态与取消，并覆盖准备额度已满后的交接、单发送额度和首次预留前等待已消耗时间的期限回归；受控双Worker RPC夹具验证真实客户端分类与重选/精确释放。该夹具不执行计算，真实计算与成员/恢复交接由既有network_cluster及master专项承接；不能由受控期限断言推导真实集群利用率或任意RPC的固定退出时延。
+`master_busy_admission` 在真实TaskScheduler宿主下覆盖准备流水线的替代节点、单节点、持续Busy期限、未知后Busy、旧目标迟到状态与取消，并覆盖准备额度已满后的交接、单发送额度和首次预留前等待已消耗时间的期限回归；受控双Worker RPC夹具验证真实客户端分类与重选/精确释放。该夹具不执行计算，真实计算与成员/恢复交接由既有network_cluster及master专项承接；不能由受控期限断言推导真实集群利用率或任意RPC的固定退出时延。
 
 批量资源复用依据为 Spark v4.0.1 [TaskSchedulerImpl.resourceOffers/resourceOfferSingleTaskSet](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSchedulerImpl.scala#L358) 的一轮资源数组、逐次扣减及连续分配，以及 [TaskSchedulerImplSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/TaskSchedulerImplSuite.scala#L170) 的分散放置与 CPU 容量断言。cspark 保留自身的占用比例排序、同负载轮转、协议兼容、发送均衡等待和 Registry 原子预留，采用可增量更新的有序索引，而非照搬 Spark 的随机 offers 顺序；未引入本地性调度或单 Executor 补位。`master_control` 的内存 mock 对照改动前算法检查分配/预留序列，并比较 100/1000 个一槽位候选各分配 1024 个 Task 的候选检查数与耗时；它不包含 RPC、SQL 或真实 Worker，不证明集群吞吐。上游测试仅作源码依据，未执行。
 

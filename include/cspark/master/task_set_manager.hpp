@@ -34,13 +34,11 @@ public:
         // Attempt; its original admission deadline and retry budget remain.
         bool reselecting = false;
         std::optional<SchedulingWorker> rejected_worker;
-        std::shared_ptr<const RemoteTask> admission_template;
         bool submission_started = false; // true until a definite no-admission reply
         std::chrono::steady_clock::time_point next_submit, next_status, deadline;
         std::chrono::steady_clock::time_point waiting_since = std::chrono::steady_clock::now();
         std::optional<std::chrono::steady_clock::time_point> balance_wait_until;
         std::optional<ResultManifest> selected;
-        std::future<RemoteTask> preparing;
         std::future<PreparedTask> producing;
         std::future<StartedSubmit> starting;
         std::shared_ptr<const RemoteTask> prepared_task;
@@ -55,8 +53,7 @@ public:
         std::optional<CancellationSource> result_cancellation;
         bool result_waiting = false, result_legacy = false;
         std::optional<std::vector<std::string>> output_hashes;
-        bool preparation_counted = false, serial_preparation = false, result_read_counted = false;
-        bool submission_counted = false, dispatch_counted = false;
+        bool result_read_counted = false;
         std::optional<CandidateOutput> candidate;
         std::shared_ptr<PreparedTaskResult> prepared_result;
         std::future<RemoteStatus> retiring;
@@ -85,7 +82,6 @@ private:
         bool pending();
     };
     void enable_events(const NetworkOptions &options);
-    void enable_pipeline();
     void produce(TaskSchedulerQuery &scheduler, size_t &budget);
     void consume_produced(size_t index);
     void discard_unreserved();
@@ -97,10 +93,8 @@ private:
     void remove_running_attempt(size_t index, TaskSchedulerQuery &scheduler,
         std::vector<uint32_t> &occupied, SchedulingOfferBatch &offers);
     static void discard_candidate(Task &task);
-    void release_preparation(Task &task, TaskSchedulerQuery &scheduler);
     void release_result_read(Task &task, TaskSchedulerQuery &scheduler);
-    void release_submission(Task &task, TaskSchedulerQuery &scheduler);
-    void release_dispatch(Task &task, TaskSchedulerQuery &scheduler);
+    void release_submission(Task &task);
     void reschedule(size_t index, TaskSchedulerQuery &scheduler);
     std::function<void()> completion(size_t index, TaskSchedulerQuery &scheduler);
     std::vector<size_t> take_work(TaskSchedulerQuery &scheduler, SchedulingOfferBatch &offers, size_t &budget);
@@ -117,7 +111,6 @@ private:
     std::vector<Task> tasks_;
     std::set<size_t> pending_, active_, local_waiters_;
     std::set<size_t> unprepared_, producing_;
-    bool pipeline_ = false;
     struct SendAdmission {
         std::mutex mutex;
         bool open = true;
