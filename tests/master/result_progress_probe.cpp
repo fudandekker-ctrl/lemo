@@ -20,6 +20,7 @@ struct ResultProgressProbe {
     };
     struct Backend final : SchedulerBackend {
         std::vector<SchedulingNode> nodes;
+        bool allow_status=false;std::atomic<unsigned> status_reads{0};
         explicit Backend(size_t workers) {
             for(size_t i=0;i<workers;++i)
                 nodes.push_back({{"result-mock-"+std::to_string(i),1},"instance",true,16,"generation"});
@@ -31,8 +32,11 @@ struct ResultProgressProbe {
         std::future<int> submit_async(size_t,const RemoteTask &,std::function<std::shared_ptr<void>()>,std::function<void()>) override {
             throw std::runtime_error("result probe unexpectedly submitted Task");
         }
-        std::future<RemoteStatus> status_async(size_t,const TaskIdentity &,std::function<void()>) override {
-            throw std::runtime_error("result probe unexpectedly requested status");
+        std::future<RemoteStatus> status_async(size_t,const TaskIdentity &identity,std::function<void()> done) override {
+            check(allow_status,"result probe unexpectedly requested status");++status_reads;
+            RemoteStatus status;status.state="succeeded";status.observation_sequence=12;
+            status.result=ResultManifest{identity,{{0,std::filesystem::path("/objects")/(remote_task_key(identity)+"-port-0-part-0"),1,100}}};
+            std::promise<RemoteStatus> reply;auto future=reply.get_future();reply.set_value(status);done();return future;
         }
         std::future<RemoteStatus> retire_async(size_t,const TaskIdentity &,bool,std::function<void()>) override {
             throw std::runtime_error("result probe unexpectedly retired Task");
@@ -42,7 +46,8 @@ struct ResultProgressProbe {
     struct Fixture {
         std::shared_ptr<Signal> signal=std::make_shared<Signal>();
         std::vector<Stamp> stamps;
-        std::atomic<size_t> reads{0}, confirms{0};
+        std::atomic<size_t> reads{0}, confirms{0}, combined_reads{0};
+        bool combined_legacy=false,corrupt_combined=false;
         control::AsyncGate read_gate, confirm_gate;
         bool hold_read=false, hold_confirm=false, fail_read=false, fail_confirm=false;
         AsyncWorkPool pool{4};
@@ -61,6 +66,14 @@ struct ResultProgressProbe {
                 if(fail_read)throw std::runtime_error("mock result read failure");
                 stamp.read_end=Clock::now();return std::vector<std::string>{std::string(64,'a')};
             };
+            callbacks.read_task_result=[this](const RemoteTask &task,const auto &,const CancellationContext &cancelled) {
+                ++combined_reads;auto subscription=cancelled.subscribe([this]{read_gate.open();});
+                if(hold_read)read_gate.wait();cancelled();
+                TaskResultMetadata value;
+                if(combined_legacy){value.use_legacy=true;return value;}
+                value.result=ResultManifest{task.spec.identity,{{0,std::filesystem::path("/objects")/(remote_task_key(task.spec.identity)+"-port-0-part-0"),1,100}}};
+                value.observation_sequence=12;if(!corrupt_combined)value.sha256={std::string(64,'a')};return value;
+            };
             callbacks.confirm_result=[this](const RemoteTask &task,const auto &,const auto &,const auto &) {
                 auto &stamp=stamps[task.spec.identity.task_id];stamp.confirm_begin=Clock::now();++confirms;
                 if(hold_confirm)confirm_gate.wait();
@@ -71,6 +84,7 @@ struct ResultProgressProbe {
                 if(attempt.state=="selected")stamps[attempt.identity.task_id].selected=Clock::now();
             };
             auto backend=std::make_unique<Backend>(workers);
+            if(phase=="combined")for(auto &node:backend->nodes){node.task_status_updates=true;node.task_result_protocol=1;}
             query.reset(new TaskSchedulerQuery("result-probe",{}, {},callbacks,std::move(backend)));
             query->transport_pool_=&pool;query->result_pool_=&pool;query->dispatch_budget_=&credits;
             query->wake_scheduler_=[wake=signal]{wake->notify();};query->initialize();query->latest_round_[stage]=1;
@@ -91,7 +105,10 @@ struct ResultProgressProbe {
                 query->history_.push_back({request.spec.identity,query->backend_->workers()[task.node].endpoint,"running",{},1});
                 const RemoteStatus status{"succeeded",1,{},ResultManifest{request.spec.identity,
                     {{0,std::filesystem::path("/objects")/(remote_task_key(request.spec.identity)+"-port-0-part-0"),1,100}}},{}};
-                if(phase=="status-ready") {
+                if(phase=="combined") {
+                    const auto worker=query->backend_->workers()[task.node].descriptor();
+                    query->pushed_status_[remote_task_key(request.spec.identity)]={worker,{1,request.spec.identity,"succeeded"}};
+                } else if(phase=="status-ready") {
                     std::promise<RemoteStatus> reply;task.reading=reply.get_future();reply.set_value(status);
                 } else {
                     task.candidate=TaskSetManager::CandidateOutput{*status.result,0};
@@ -285,8 +302,41 @@ struct ResultProgressProbe {
         if(csv)*csv<<workers<<','<<count<<','<<phase<<','<<round<<','<<duration(end,begin)<<','<<steps<<','<<turns<<','
             <<value(read_wait)<<','<<value(read_callback)<<','<<value(confirm_wait)<<','<<value(confirm_callback)<<'\n';
     }
+    static void combined_handoff() {
+        {
+            Fixture f(1,4,"combined");f.hold_read=true;f.step();await([&]{return f.combined_reads==2;});
+            check(f.query->result_reads_==2 && f.manager->tasks_[0].reading_task_result.valid() &&
+                f.manager->tasks_[1].reading_task_result.valid() && !f.manager->tasks_[2].reading_task_result.valid() &&
+                f.query->result_read_waiters_.size()==2,"combined read bypassed the original two-slot FIFO budget");
+            for(auto &task:f.manager->tasks_)task.deadline=Clock::now()-std::chrono::milliseconds(1);
+            f.read_gate.open();const auto until=Clock::now()+std::chrono::seconds(3);
+            while(!f.manager->finished()){check(Clock::now()<until,"combined receipt/confirmation did not finish");f.step();std::this_thread::yield();}
+            check(f.combined_reads==4 && f.reads==0 && f.confirms==4 && f.query->result_reads_==0,
+                "combined read repeated metadata RPC work or treated result wait as computation timeout");
+        }
+        {
+            Fixture f(1,1,"combined");f.combined_legacy=true;
+            auto &backend=static_cast<Backend &>(*f.query->backend_);backend.allow_status=true;
+            const auto until=Clock::now()+std::chrono::seconds(3);
+            while(!f.manager->finished()){check(Clock::now()<until,"large receipt legacy fallback did not finish");f.step();std::this_thread::yield();}
+            check(f.combined_reads==1 && backend.status_reads==1 && f.reads==1 && f.confirms==1,
+                "large receipt fallback skipped or repeated the legacy pipeline");
+        }
+        {
+            Fixture f(1,2,"combined");f.hold_read=true;f.step();await([&]{return f.combined_reads==2;});
+            f.query->abandon(true);f.query->detach();
+            check(!f.confirms && f.query->result_reads_==0,"cancelled combined reads selected or retained a permit");
+        }
+        {
+            Fixture f(1,1,"combined");f.corrupt_combined=true;f.step();await([&]{return reply_ready(f.manager->tasks_[0].reading_task_result);});
+            try{f.step();}catch(const std::exception &){}
+            check(f.manager->failure_ && f.manager->failure_->reason.kind==TaskFailureKind::InvalidResult && !f.confirms,
+                "malformed combined receipt was not rejected before confirmation");
+        }
+        std::cout<<"PASS combined task result: two-slot FIFO, one read, size fallback, cancellation drain and invalid receipt\n";
+    }
     static void run() {
-        limits();serial_and_timer();cleanup_boundaries();shared_pool_full();cross_taskset_retirement();
+        combined_handoff();limits();serial_and_timer();cleanup_boundaries();shared_pool_full();cross_taskset_retirement();
         std::ofstream csv;
         if(const auto *path=std::getenv("CSPARK_RESULT_PROGRESS_OUTPUT")) {
             csv.open(path);check(bool(csv),"cannot open result progress evidence");

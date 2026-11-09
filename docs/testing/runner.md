@@ -428,3 +428,5 @@ SQL完成到结果消费的事件验证选择pg_gateway（Query ID先通知、�
 结果保留事件调度的聚焦入口为 `result_retention`（窗口 1/4、单 Worker 单在途、完成/取消通知、失败及 RPC 超时归属和客户端排空、准备期及最终逐 key 续租）。`consumption` 检查原消费合同；`s3_write` / `hdfs_transport` 在生产 Coordinator 上分别使用窗口 1/4 核对顺序、NULL 与释放，保留上传取消/晚到创建及未知写入责任断言。客户端 RPC 排空不等于服务端上传完成；不放宽原故障、规模或超时。这些测试不提供端到端加速百分比。
 
 `shuffle_batch` 聚焦真实 gRPC 批量获取：逐块完成、部分失败/损坏的备用位置、取消及真实无进展超时排空、原输入失败索引、内存/文件载荷、旧方法拒绝及独立关闭路径；`worker_input_budget` 保留原 A/B/C 轮转与额度断言（恢复默认批量模式后执行）。其多块执行上下文夹具及既有局部计量明确关闭批量，保留每块独立阻塞回调的原断言；批量回调在调用线程顺序通知，不要求每块独立线程，开启路径的回调抛错/不重复/排空及全部许可归还另由 `shuffle_batch` 覆盖，`worker_shuffle_contract` 保留原摘要和主备合同。DAG 交接选 `network_concurrent_recovery` / `network_managed_recovery`。这些是行为验证，不等于已证明多机或端到端加速。
+
+Task 成功元信息的聚焦入口为 `task_result_metadata`（真实注册/通知链路开启时逐 Task 一次合并读取、关闭时原两步 RPC；真实 Worker 与旧检查一致、身份/摘要拒绝、取消/超时、文件存在性及退役；独立大信封边界和受控旧路径标记）、`master_result_progress`（新读取两份额度/FIFO、一次读取、旧路径回退、取消排空和坏回复拒绝）。`master_control_status` / `master_control_recovery` 与两项 network recovery 保留状态及 DAG 交接；`membership_wire` / `cluster_registry` 核对能力的注册代与兼容；`worker_publication_cleanup` 保留读者保护回收合同。源码/夹具断言与实际执行结果分别报告，不将受控大响应模型称为真实万分区生产验收。

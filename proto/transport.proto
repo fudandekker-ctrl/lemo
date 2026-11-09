@@ -34,6 +34,12 @@ message Ack { string state = 1; }
 message ConfigureResourcesRequest { string incarnation = 1; uint64 expected_revision = 2; string request_id = 3; WorkerResourceConfig config = 4; }
 message OutputMetadataRequest { string incarnation = 1; ResultManifest result = 2; }
 message OutputMetadataResponse { repeated string sha256 = 1; }
+message TaskResultMetadata {
+  ResultManifest result = 1;
+  repeated string sha256 = 2;
+  uint64 observation_sequence = 3;
+  bool use_legacy = 4;
+}
 message RetainResultRequest { string incarnation = 1; ResultManifest result = 2; uint32 output = 3; string sha256 = 4; uint32 lease_ms = 5; }
 message ResultLeaseRequest { string incarnation = 1; string key = 2; string query_id = 3; uint32 lease_ms = 4; }
 message ReadResultRequest { string incarnation = 1; string key = 2; string cursor_id = 3; uint64 sequence = 4; ResultDescriptor descriptor = 5; }
@@ -57,6 +63,7 @@ service Worker {
   rpc Inventory(.cspark.wire.WorkerSession) returns (.cspark.wire.WorkerInventory);
   rpc Resources(.cspark.wire.WorkerSession) returns (.cspark.wire.WorkerResourceStatus);
   rpc ConfigureResources(.cspark.wire.ConfigureResourcesRequest) returns (.cspark.wire.WorkerResourceStatus);
+  rpc FetchTaskResult(.cspark.wire.TaskRequest) returns (.cspark.wire.TaskResultMetadata);
   rpc OutputMetadata(.cspark.wire.OutputMetadataRequest) returns (.cspark.wire.OutputMetadataResponse);
   rpc RetainResult(.cspark.wire.RetainResultRequest) returns (.cspark.wire.Ack);
   rpc RenewResult(.cspark.wire.ResultLeaseRequest) returns (.cspark.wire.Ack);

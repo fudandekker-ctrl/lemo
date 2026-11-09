@@ -29,6 +29,7 @@ struct WorkerInventory {
     bool registration_ready = false;
     uint32_t retiring_attempts = 0;
     uint32_t scan_preparation_protocol = 0; // Optional capability; zero is the original path.
+    uint32_t task_result_protocol = 0;
 };
 
 enum class InputOrigin { Unknown = 0, ExchangeOutput = 2 };
@@ -130,6 +131,13 @@ struct RemoteStatus {
     std::optional<uint32_t> failed_input() const { return failure ? failure->input : std::nullopt; }
 };
 void validate_remote_status(const RemoteStatus &status);
+struct TaskResultMetadata {
+    std::optional<ResultManifest> result;
+    std::vector<std::string> sha256;
+    uint64_t observation_sequence = 0;
+    bool use_legacy = false;
+};
+void validate_task_result_metadata(const TaskResultMetadata &,const TaskIdentity &);
 
 // Advisory, acknowledged state notification. Full results/errors are fetched
 // once after a terminal notice; this message never selects an Attempt.

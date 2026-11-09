@@ -121,6 +121,20 @@ bool NetworkClient::broadcast_lifecycle(const std::string &incarnation, const st
     require(result.state()=="closed" || result.state()=="draining","invalid broadcast lifecycle response");
     return result.state()=="closed";
 }
+TaskResultMetadata NetworkClient::fetch_task_result(const std::string &incarnation,const TaskIdentity &identity,
+    const CancellationContext &cancelled) {
+    const auto response=call_worker<wire::TaskResultMetadata>(endpoint_,timeout_ms_,task_request(incarnation,identity),
+        &wire::Worker::Stub::FetchTaskResult,RpcClass::Control,cancelled);
+    require(response.ByteSizeLong()<=metadata_limit,"task result metadata exceeds message limit");
+    TaskResultMetadata value;value.use_legacy=response.use_legacy();
+    if(value.use_legacy) {
+        require(!response.has_result() && !response.sha256_size() && !response.observation_sequence(),"invalid legacy result fallback");return value;
+    }
+    require(response.has_result(),"missing task result metadata");
+    value.result=protobuf::from_wire(response.result());value.observation_sequence=response.observation_sequence();
+    value.sha256={response.sha256().begin(),response.sha256().end()};
+    validate_task_result_metadata(value,identity);return value;
+}
 std::vector<std::string> NetworkClient::output_hashes(const std::string &incarnation, const ResultManifest &manifest) {
     auto request=session_request<wire::OutputMetadataRequest>(incarnation); *request.mutable_result()=protobuf::to_wire(manifest);
     auto result=call_worker<wire::OutputMetadataResponse>(endpoint_,timeout_ms_,request,&wire::Worker::Stub::OutputMetadata);

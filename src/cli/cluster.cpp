@@ -67,7 +67,7 @@ bool run_cluster_cli(int argc,char **argv) {
     const std::string command=argv[1];
     if (command=="coordinator-serve") {
         (void)cspark::query_result_storage_root();
-        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --shared-table NAME=FILE | --object-table NAME=URI | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--join-strategy auto|shuffle|broadcast-right] [--exchange-reuse on|off] [--reuse-hash-partitioning on|off] [--auto-broadcast on|off] [--auto-broadcast-threshold-bytes N] [--aqe on|off] [--aqe-rule NAME=on|off] [--result-retain-concurrency 1..4]");
+        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --shared-table NAME=FILE | --object-table NAME=URI | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--join-strategy auto|shuffle|broadcast-right] [--exchange-reuse on|off] [--reuse-hash-partitioning on|off] [--auto-broadcast on|off] [--auto-broadcast-threshold-bytes N] [--aqe on|off] [--aqe-rule NAME=on|off] [--result-retain-concurrency 1..4] [--task-result-metadata on|off]");
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
         cspark::NetworkOptions execution_options;int member_lease_ms=60000;
         cspark::NativeOptimizerOptions native_optimizer;
@@ -122,6 +122,9 @@ bool run_cluster_cli(int argc,char **argv) {
             else if(option=="--metadata"){catalog_endpoint=cspark::Endpoint::parse(value);iceberg_metadata=true;}
             else if(option=="--internal-warehouse")internal_warehouse=fs::absolute(value).lexically_normal();
             else if(option=="--extensions")extensions=fs::absolute(value);
+            else if(option=="--task-result-metadata") {
+                require(value=="on" || value=="off","task result metadata must be on|off");execution_options.task_result_metadata=value=="on";
+            }
             else if(option=="--result-retain-concurrency") {
                 uint32_t count=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),count);
                 require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && count>=1 && count<=4,

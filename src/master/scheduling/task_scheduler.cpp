@@ -203,6 +203,7 @@ void TaskSchedulerQuery::retire_stages(const std::set<uint32_t> &stages) {
         if (!stages.count(manager.execution_.stage_id)) continue;
         manager.send_admission_->close();
         manager.zombie_ = true;
+        for(auto &task:manager.tasks_)if(task.result_cancellation)task.result_cancellation->cancel();
         clear_result_waiters(manager);
         withdraw(manager);
     }
@@ -211,7 +212,7 @@ void TaskSchedulerQuery::retire_stages(const std::set<uint32_t> &stages) {
 void TaskSchedulerQuery::abandon(bool cancelled) {
     auto lock = lock_state();
     stopped_ = true;
-    for (auto &entry : task_sets_) { entry.second->send_admission_->close(); entry.second->zombie_ = true; clear_result_waiters(*entry.second); withdraw(*entry.second); }
+    for (auto &entry : task_sets_) { entry.second->send_admission_->close(); entry.second->zombie_ = true; for(auto &task:entry.second->tasks_)if(task.result_cancellation)task.result_cancellation->cancel(); clear_result_waiters(*entry.second); withdraw(*entry.second); }
     for (size_t i = 0; i < history_.size(); ++i)
         if (history_[i].state == "running" || history_[i].state == "pending" || history_[i].state == "waiting_capacity")
             record(i, cancelled ? "cancelled" : "abandoned", "query aborted; late results will not be selected");
@@ -268,11 +269,11 @@ void TaskSchedulerQuery::wake_result_waiters() {
             auto &manager = *it->manager;
             auto &task = manager.tasks_.at(it->index);
             const auto round = latest_round_.find(manager.execution_.stage_id);
-            const bool eligible = !manager.zombie_ && task.active && task.submitted && !task.selected && task.candidate &&
+            const bool eligible = !manager.zombie_ && task.active && task.submitted && !task.selected && (task.candidate || task.result_waiting) &&
                 round != latest_round_.end() && round->second == manager.execution_.round &&
                 manager.requests_[it->index].spec.identity.attempt_id == it->attempt &&
                 (confirm ? bool(task.output_hashes) && !task.prepared_result && !task.validating.valid() :
-                    !task.output_hashes && !task.reading_result.valid());
+                    !task.output_hashes && !task.reading_result.valid() && !task.reading_task_result.valid());
             if (!eligible) {
                 (confirm ? task.confirm_waiter : task.read_waiter).reset();
                 it = queue.erase(it);
@@ -585,6 +586,9 @@ void TaskSchedulerQuery::drain_work() {
         if (task.reading.valid()) task.reading.wait();
         if (task.validating.valid()) task.validating.wait();
         if (task.reading_result.valid()) task.reading_result.wait();
+        if(task.reading_task_result.valid()) {
+            task.reading_task_result.wait();entry.second->release_result_read(task,*this);
+        }
         if (task.retiring.valid()) task.retiring.wait();
         task.prepared_task.reset();task.prepared_credit.reset();task.send_credit.reset();
     }
@@ -596,7 +600,7 @@ void TaskSchedulerQuery::detach() {
         detached_ = true;
         {std::lock_guard<std::mutex> inbox(status_mutex_);accepting_status_=false;status_inbox_.clear();}
         // Withdraw readiness, retaining dispatched/unknown reservations.
-        for (auto &entry : task_sets_) {entry.second->send_admission_->close();clear_result_waiters(*entry.second);withdraw(*entry.second);}
+        for (auto &entry : task_sets_) {entry.second->send_admission_->close();for(auto &task:entry.second->tasks_)if(task.result_cancellation)task.result_cancellation->cancel();clear_result_waiters(*entry.second);withdraw(*entry.second);}
         dag_wake_->notify();
     }
     // No pool work can enter Task/Attempt state. The control thread skips a

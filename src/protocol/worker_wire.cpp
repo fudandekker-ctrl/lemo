@@ -415,6 +415,7 @@ wire::WorkerInventory to_wire(const WorkerInventory &value) {
     result.set_task_protocol(value.task_protocol);
     result.set_remote_protocol(value.remote_protocol);
     result.set_scan_preparation_protocol(value.scan_preparation_protocol);
+    result.set_task_result_protocol(value.task_result_protocol);
     result.set_hash_semantics(value.hash_semantics);
     result.set_slots(value.slots);
     result.set_threads(value.threads);
@@ -439,6 +440,7 @@ WorkerInventory from_wire(const wire::WorkerInventory &value) {
     decoded.task_protocol = value.task_protocol();
     decoded.remote_protocol = value.remote_protocol();
     decoded.scan_preparation_protocol=value.scan_preparation_protocol();
+    decoded.task_result_protocol=value.task_result_protocol();
     decoded.hash_semantics = value.hash_semantics();
     decoded.slots = value.slots();
     decoded.threads = value.threads();
@@ -460,7 +462,7 @@ WorkerInventory from_wire(const wire::WorkerInventory &value) {
         (decoded.registration_ready && (decoded.installed_registration.empty() || decoded.retiring_attempts)))
         throw std::invalid_argument("invalid Worker registration readiness");
     if (!decoded.slots || decoded.slots>10000 || !decoded.threads || !decoded.memory_bytes ||
-        decoded.active_attempts.size()>4096 || decoded.task_status_protocol>1 ||
+        decoded.active_attempts.size()>4096 || decoded.task_status_protocol>1 || decoded.task_result_protocol>1 ||
         (decoded.resource_revision && (decoded.resource_config.slots!=decoded.slots ||
         decoded.resource_config.threads!=decoded.threads || decoded.resource_config.memory_bytes!=decoded.memory_bytes)))
         throw std::invalid_argument("invalid/inconsistent Worker inventory");

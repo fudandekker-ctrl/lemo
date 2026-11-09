@@ -320,6 +320,7 @@ message WorkerInventory {
   bool registration_ready = 18;
   uint32 retiring_attempts = 19;
   uint32 scan_preparation_protocol = 20;
+  uint32 task_result_protocol = 21;
 }
 message TaskStatusUpdate {
   string trace_parent = 4; // Diagnostic link to the submitting server span.

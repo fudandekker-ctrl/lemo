@@ -195,13 +195,25 @@ TaskSetManager 将成功、失败、FetchFailed、取消和退役的本地 Attem
 <a id="result-progress-waits"></a>
 结果推进的“读取最多2项”与结果池4线程不是同一个上限：额度从读取入池持有到控制线程消费future；读取回调已返回也可能仍占额度。确认从入池到控制线程消费确认future期间保持Query串行，不只是选中回调的短临界区。无额度或确认被占用的candidate进入Query拥有的FIFO等待队列，每Task每阶段至多一项；额度归还、确认future被消费后，由控制线程按空闲容量定向排队仍有效的依赖项。未被消费的通知也计入通知容量，重复提示不会唤醒整批Task；真正接纳仍重查额度。完成邮箱继续只投递本操作所属Task；后台线程不操作依赖队列。等待项不登记周期兜底；共享结果池拒绝入池后暂缓该Query的依赖通知，池容量变化后恢复。选中围栏竞争失败由原锁释放通知恢复，不立即自重试。等待项在接纳、Attempt退出、失败、退休、取消、detach和TaskSet移除时撤销，唤醒前重查Attempt与Stage轮次；队列仅为就绪索引，不授权输出选择。该边界由 `master_result_progress` 的gate、清理边界和同步结果突发mock验证，不代表真实结果I/O或远端吞吐；旧测试驱动通知对照已由生产路径断言替代。
 
-对照 Spark v4.0.1 [TaskResultGetter.enqueueSuccessfulTask](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskResultGetter.scala#L35)：可配置结果获取池默认4线程，读取与值反序列化在调度锁外，完成后直接调用 [TaskSchedulerImpl.handleSuccessfulTask](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSchedulerImpl.scala#L850) 的串行状态交接；[TaskSetManager.handleSuccessfulTask](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSetManager.scala#L752) 去重成功/竞争Attempt并通知DAG。所读成功链路不依赖candidate每5ms重试；Spark的结果大小检查是累计字节约束，不能解释为cspark的两个读取许可。已读 [TaskResultGetterSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/TaskResultGetterSuite.scala#L116) 的直接/间接结果、大小超限、结果丢失重试和反序列化失败断言，未运行上游测试。可借鉴独立读取、完成事件和短串行交接，但本项目有界池、Query级资源预算、取消/轮次/注册围栏及原状态所有者的输出选择仍须保留，不照搬上游线程池的排队策略。当前Coordinator的 `read_result` 验收候选并读取摘要；`confirm_result` 构造Selected与选中回调，真正登记由控制线程的选中围栏执行，不能将整个确认过程都视为必须串行的输出登记，也不能据此直接允许调用方并发确认。
+对照 Spark v4.0.1 [TaskResultGetter.enqueueSuccessfulTask](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskResultGetter.scala#L35)：可配置结果获取池默认4线程，读取与值反序列化在调度锁外，完成后直接调用 [TaskSchedulerImpl.handleSuccessfulTask](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSchedulerImpl.scala#L850) 的串行状态交接；[TaskSetManager.handleSuccessfulTask](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSetManager.scala#L752) 去重成功/竞争Attempt并通知DAG。所读成功链路不依赖candidate每5ms重试；Spark的结果大小检查是累计字节约束，不能解释为cspark的两个读取许可。已读 [TaskResultGetterSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/TaskResultGetterSuite.scala#L116) 的直接/间接结果、大小超限、结果丢失重试和反序列化失败断言，未运行上游测试。可借鉴独立读取、完成事件和短串行交接，但本项目有界池、Query级资源预算、取消/轮次/注册围栏及原状态所有者的输出选择仍须保留，不照搬上游线程池的排队策略。兼容路径中Coordinator的 `read_result` 验收候选并读取摘要，新能力路径由 `read_task_result` 一次取得并校验成功元信息；`confirm_result` 构造Selected与选中回调，真正登记由控制线程的选中围栏执行，不能将整个确认过程都视为必须串行的输出登记，也不能据此直接允许调用方并发确认。
 
 查询级状态转换与输出登记串行；DAG 的来源恢复或输入准备阻塞时，全局控制宿主跳过该查询，继续推进其他查询。任务集完成和失联事件按同一交接批次送入查询邮箱，不能让后来的失联越过尚未交接的完成结果。运行中的消费者不因上游失联立即补算其父依赖；已经取得输入的消费者可以正常完成，需要依赖修复时由 FetchFailed 交回 DAG。查询清理先停止宿主推进并等待本查询已接纳的后台操作退出，再销毁回调所有者、关闭 Worker 和释放输出；等待不持有 master 全局控制锁或查询状态锁；detach 先锁内关闭通知入口、撤销就绪资格，再锁外排空已接纳后台工作。重复 detach 只在独立退出互斥量上串行，不能占住状态通知或查询锁。
 
 查询调用上下文的接纳上限与 Worker 槽位分别管理。常驻入口不把固定少量同步执行线程作为整个集群的查询推进上限；调用上下文仍可以承担编译、等待事件、最终结果和表交接。现有发布与恢复格式保持，Query 终态交接见下一节。
 
 QueryService 按 FIFO 接纳查询调用上下文，同时最多保留64个；已有排队查询且上下文容量可用时连续推进。仅在没有可推进工作时按条件等待，入队、调用者退出和停服唤醒；调用者完成标志与等待谓词使用同一互斥量同步，锁外 join 后归还上下文容量。取消的排队查询跳过，不进入规划。此处采用 Spark **v4.0.1** 的 [EventLoop](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/util/EventLoop.scala) 的空队列阻塞、积压连续消费与显式停止唤醒原则；核对了 [EventLoopSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/util/EventLoopSuite.scala) 的顺序投递、多线程投递及重复停止断言。保留 cspark 的有界接纳、查询调用线程和原有关闭排空，不采用上游无界队列或 JVM 线程中断；未运行上游测试。
+
+### Task 成功元信息一次性交接
+
+支持 `task_result_protocol=1` 且主查询开启优化时，合法成功终态通知进入原结果读取 FIFO，在取得每查询两份读取额度之一后，由原四线程结果池调用 `FetchTaskResult`。一次返回完整 Manifest、逐输出 SHA256 和同 incarnation 的观察序号；完成后进入原 query-serial confirm 和最终取消/注册围栏下的选择。通知只允许等待结果，不登记选中输出、不确认终止，也不提前归还 Registry 的未知预留。失败/取消状态仍走原 TaskStatus；旧能力、关闭优化及大响应继续原 TaskStatus + OutputMetadata 路径。没有逐 Task inventory 探测或新的工作线程。
+
+Worker 两条元信息入口共用原读者/文件检查：锁内核对成功回执并取得 immutable Manifest 与 MetadataRead，锁外检查文件存在/大小、物理段或 ManagedBuffer，锁内重验相同回执/产物记录、未取消/未退役及服务仍在运行，然后分配观察序号。返回拥有数据的协议对象，读者在状态锁外释放。这里使用发布摘要，不新增整文件重哈希，不保证回复后文件永不丢失；实际块丢失仍沿原 Shuffle FetchFailed/DAG 重算。
+
+新接口不传 SQL 行或计算 payload，不改变 ArtifactLifecycle/OutputTracker 权威。`task_result_header` 只构造一次 wire Manifest，并为摘要与观察字段预留保守的消息上限；组合超限返回小型 `use_legacy` 回执，不创建新的间接结果存储。此少见路径会多一次小回执，正常成功从两个主动 RPC 变为一个。坏身份、坏摘要及网络失败不能伪装成兼容降级。优化配置由[部署指南](../guides/deployment/cluster.md)维护。
+
+进入读取队列时只保存成功观察及精确 Attempt，不伪造 candidate。按时收到终态后，结果等待不再被误判为计算超时；仍沿用 `max(3000,rpc_timeout_ms)` 的元信息 RPC 期限。每 Attempt 的取消 token 覆盖排队作业及在途 RPC，退役、abandon、detach 和已确认成员丢失均中断所属读取，再按原完成事件排空；取消读取不替代 CancelTask/CloseQuery。future 就绪不自行归还查询读取计数，控制宿主消费/排空时恰好归还；FIFO、共享有界池、query-serial confirmation 及原错误/恢复分类不变。无验证的坏回执不能作为终态确认释放未知预留。
+
+依据固定 Spark v4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 Executor 成功状态发送、TaskResult 的 Direct/Indirect 信封、TaskResultGetter 的有界池/锁外处理及 TaskSetManager.canFetchMoreResults/handleSuccessfulTask 的大小与重复完成约束；TaskResultGetterSuite 覆盖直接/间接结果、大小限制及丢失重试。采用统一成功信封、受控结果处理及原选择权威。cspark 保留轻量批量状态通知和一次有界拉取，以维持文件存在性检查及生命周期通道隔离；不照搬 JVM 序列化、直接推送完整结果或新增 BlockManager 间接结果存储。已阅读上游源码/测试，未执行上游套件；功能验证不能证明端到端加速。
 
 ### 异步工作与有效输出的交接
 

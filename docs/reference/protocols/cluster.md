@@ -55,6 +55,8 @@ TaskSetManager 确认成功、失败、取消或退休 Attempt 已终止后，�
 <a id="task-attempt-failure"></a>
 ### Task/Attempt 状态与失败事实
 
+`Worker.FetchTaskResult(TaskRequest)` 是成功元信息的一次性交接接口，返回 result、按输出顺序对应的 SHA256、observation_sequence；仅成功回复或无载荷的 use_legacy 标记合法。新能力 `WorkerInventory.task_result_protocol=1` 在 incarnation 内固定，缺省 0 保留原两步读取；沿既有注册/inventory 快照交付至 SchedulingWorker，不追加逐 Task 探测。取消、退役、额度及大响应回退由[master 结果交接合同](../../design/master.md#task-成功元信息一次性交接)维护；原 TaskStatus/OutputMetadata 和失败模型保留。
+
 Worker.TaskStatus 的 RemoteStatus 只在失败态携带 TaskFailure，取消原因与成功 ResultManifest 独立；已移除旧 detail/failed_input 平铺字段，不保留并行失败模型。同步与 callback 客户端共用 protobuf 转换与组合校验，当前内部节点和工具须使用匹配构建。纯 C++ 消费者也须遵守以下合同：
 
 | state | 唯一允许的终态载荷 |

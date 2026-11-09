@@ -185,6 +185,13 @@ struct NetworkCoordinator::Impl {
         // and cancellation is atomic. DAG/output/Attempt transitions stay serial.
         callbacks.concurrent_preparation = [](const RemoteTask &) { return true; };
         callbacks.prepare_task = [](RemoteTask request) { return make_remote_task_snapshot(std::move(request)); };
+        if(options.task_result_metadata)callbacks.read_task_result=[this](const RemoteTask &request,const SchedulingWorker &worker,
+            const CancellationContext &cancelled) {
+            auto result=NetworkClient(worker.endpoint,std::max(3000,options.rpc_timeout_ms))
+                .fetch_task_result(worker.incarnation,request.spec.identity,cancelled);
+            if(!result.use_legacy)validate_output_candidate(request,*result.result);
+            return result;
+        };
         callbacks.read_result = [this](const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result) {
             validate_output_candidate(request, result);
             return NetworkClient(worker.endpoint, std::max(3000, options.rpc_timeout_ms)).output_hashes(worker.incarnation, result);

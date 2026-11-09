@@ -40,6 +40,8 @@ S3 使用不覆盖的条件 PUT 与条件 DELETE，单个结果分区上限 5 Gi
 
 `coordinator-serve --result-retain-concurrency 1..4` 设置每查询结果保留/续租的在途窗口，默认 4；同一 Worker 实例始终最多 1 个。设为 1 可使用串行准入路径，输出顺序与租约/清理语义相同。它不调整计算槽、后台维护周期或上传超时，也不是跨查询的总流量限制。
 
+`coordinator-serve --task-result-metadata on|off` 控制成功元信息的一次性交接，默认 on；设 off 使用原两步读取，Worker 缺少能力时也保留原路径。大响应有明确回退，不放宽消息、并发、超时或查询结果限制；见[交接合同](../../design/master.md#task-成功元信息一次性交接)。
+
 各进程使用独立根目录；输入文件须存在，且来源与 frontend 映射匹配：
 
 ```sh

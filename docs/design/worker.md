@@ -155,6 +155,8 @@ TaskRuntime 拥有请求去重、排队和状态转换，WorkerServer 驱动执�
 
 Worker 在开启计算连接前建立输入绑定、读者持有和预算预留，不要求所有远端块此时均已下载。远端内存输入可并发预取，普通远端磁盘输入使用有界窗口预取或按需下载；每个块完整下载并通过摘要校验后才可读，Task 发布输出前仍须确认所有选中输入验证完成。原生绑定的 footer/类型预检可能等待多个块，因此不保证任意计划都能让下载与计算重叠。这不允许读取未选中生产 Attempt 的活跃通道；具体读取、排空及失败恢复规则见[Shuffle/执行契约](distributed-execution.md#shuffle-partition-boundaries)。
 
+成功元信息的 FetchTaskResult 与旧 OutputMetadata 共用 MetadataRead 及原文件/ManagedBuffer 校验，最后重验回执、取消和退役状态。新方法只交付元信息，不将 Worker 成功回执变成 master 选中输出；完整合同见[成功交接](master.md#task-成功元信息一次性交接)。
+
 <a id="task-execution-architecture"></a>
 ### 节点内执行架构与单机 engine 边界
 

@@ -1,5 +1,6 @@
 #pragma once
 #include "cspark/master/scheduling.hpp"
+#include "cspark/common/cancellation.hpp"
 #include <chrono>
 #include <future>
 #include <memory>
@@ -50,6 +51,9 @@ public:
         std::future<RemoteStatus> reading;
         std::future<std::shared_ptr<PreparedTaskResult>> validating;
         std::future<std::vector<std::string>> reading_result;
+        std::future<TaskResultMetadata> reading_task_result;
+        std::optional<CancellationSource> result_cancellation;
+        bool result_waiting = false, result_legacy = false;
         std::optional<std::vector<std::string>> output_hashes;
         bool preparation_counted = false, serial_preparation = false, result_read_counted = false;
         bool submission_counted = false, dispatch_counted = false;

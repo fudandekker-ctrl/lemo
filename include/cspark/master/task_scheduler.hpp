@@ -43,6 +43,8 @@ struct NetworkSchedulingCallbacks {
     // Required result pipeline: independent reads precede query-serial
     // confirmation. Neither phase may select an Attempt itself.
     std::function<std::vector<std::string>(const RemoteTask &, const SchedulingWorker &, const ResultManifest &)> read_result;
+    // Optional combined success read, admitted by the same result budget.
+    std::function<TaskResultMetadata(const RemoteTask &,const SchedulingWorker &,const CancellationContext &)> read_task_result;
     std::function<PreparedTaskResult(const RemoteTask &, const SchedulingWorker &, const ResultManifest &,
         const std::vector<std::string> &)> confirm_result;
 };

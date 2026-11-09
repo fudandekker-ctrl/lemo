@@ -47,6 +47,8 @@ public:
     bool broadcast_lifecycle(const std::string &incarnation, const std::string &query,
         const std::string &id, const std::string &version, bool destroy);
     // Worker hashes its local output; no artifact bytes cross this RPC.
+    TaskResultMetadata fetch_task_result(const std::string &incarnation,const TaskIdentity &identity,
+        const CancellationContext &cancelled = {});
     std::vector<std::string> output_hashes(const std::string &incarnation, const ResultManifest &result);
     // Incarnation-scoped, bounded result payload retention independent of query
     // task cleanup. Expiry/release revoke downloads and wait for active senders.

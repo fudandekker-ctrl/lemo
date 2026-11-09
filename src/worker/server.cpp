@@ -15,6 +15,7 @@
 #include "task_runtime.hpp"
 #include "scan_preparation.hpp"
 #include "artifact_lifecycle.hpp"
+#include "task_result_metadata.hpp"
 #include "resource_configuration.hpp"
 #include "result_store.hpp"
 #include "../common/runtime_sessions.hpp"
@@ -104,7 +105,7 @@ using FetchFailure = ShuffleFetchFailure;
 
 }
 struct WorkerServer::Impl : wire::Worker::CallbackService {
-    enum class Operation { Submit, Status, Capacity, Cancel, CloseQuery, Inventory, OutputMetadata, Resources, ResultLease, BroadcastLifecycle };
+    enum class Operation { Submit, Status, Capacity, Cancel, CloseQuery, Inventory, OutputMetadata, FetchResult, Resources, ResultLease, BroadcastLifecycle };
     struct Request {
         std::string incarnation, lease_action, key, query, digest;
         TaskIdentity identity;
@@ -114,6 +115,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         uint64_t revision = 0;
         std::string request_id;
         uint32_t output = 0, lease_ms = 0;
+        std::function<void()> check_cancelled;
     };
     struct Response {
         std::string state;
@@ -122,6 +124,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         WorkerResourceStatus resources;
         std::vector<std::string> hashes;
         RemoteStatus status;
+        std::optional<wire::TaskResultMetadata> result_metadata;
     };
 
     WorkerInventory inventory_value() {
@@ -135,7 +138,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         value.memory_bytes=resources->status_locked().effective.memory_bytes;
         for (const auto &item:attempts.active_locked()) value.active_attempts.push_back(item.first);
         value.resource_revision=resources->status_locked().revision; value.resource_ready=resources->ready_locked();
-        value.resource_config=resources->status_locked().effective; value.result_lease_protocol=2; value.task_status_protocol=1;
+        value.resource_config=resources->status_locked().effective; value.result_lease_protocol=2; value.task_status_protocol=1; value.task_result_protocol=1;
         value.registration_protocol=cluster_managed ? 1 : 0;
         value.installed_registration=cluster_registration;
         for (const auto &item:attempts.receipts_locked())
@@ -533,34 +536,51 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             reply(0,cancelled.state);return response;
         }
 
-        if (command == Operation::OutputMetadata) {
+        if (command == Operation::OutputMetadata || command == Operation::FetchResult) {
             try {
-                require(call.manifest.has_value(), "missing expected output");
-                const auto &expected = *call.manifest;
-                std::shared_ptr<AttemptReceipt> entry;
+                const bool combined=command==Operation::FetchResult;
+                require(combined || call.manifest.has_value(),"missing expected output");
+                const auto key=combined?rest:remote_task_key(call.manifest->identity);
+                ResultManifest expected;std::shared_ptr<AttemptReceipt> entry;
+                worker_detail::ArtifactLifecycle::Record artifact;
                 std::unique_ptr<worker_detail::ArtifactLifecycle::MetadataRead> reading;
                 {
                     std::lock_guard<std::mutex> lock(mutex);
-                    const auto found = attempts.receipts_locked().find(remote_task_key(expected.identity));
-                    require(!stopping && found != attempts.receipts_locked().end() && !found->second->cancelled() && found->second->state() == "succeeded" && found->second->artifacts && found->second->artifacts->result_locked() &&
-                        encode_result_manifest(*found->second->artifacts->result_locked()) == encode_result_manifest(expected), "output attempt unavailable");
-                    entry=found->second;
-                    reading=artifacts->read_metadata_locked(entry->artifacts,entry->identity.query_id);
+                    const auto found=attempts.receipts_locked().find(key);
+                    require(!stopping && found!=attempts.receipts_locked().end() && !found->second->cancelled() &&
+                        !found->second->registration_retired() && found->second->state()=="succeeded" &&
+                        found->second->artifacts && found->second->artifacts->result_locked(),"output attempt unavailable");
+                    entry=found->second;artifact=entry->artifacts;expected=*artifact->result_locked();
+                    if(!combined)require(encode_result_manifest(expected)==encode_result_manifest(*call.manifest),"output attempt unavailable");
+                    reading=artifacts->read_metadata_locked(artifact,entry->identity.query_id);
                 }
                 const auto check=[&] {
-                    std::lock_guard<std::mutex> lock(mutex);if(stopping || entry->cancelled())throw Cancelled();
+                    if(call.check_cancelled)call.check_cancelled();
+                    std::lock_guard<std::mutex> lock(mutex);
+                    if(stopping || entry->cancelled() || entry->registration_retired())throw Cancelled();
                 };
+                check();
+                // Conservative envelope bound; no new indirect-result store.
+                // Even when separate legacy replies fit, their combination may not.
+                if(combined) {
+                    response.result_metadata=worker_detail::task_result_header(expected);
+                    if(response.result_metadata->use_legacy())return response;
+                }
                 response.hashes=artifacts->output_hashes(*reading,expected,check);
+                check();
+                if(combined)for(const auto &digest:response.hashes)response.result_metadata->add_sha256(digest);
                 {
                     std::lock_guard<std::mutex> lock(mutex);
-                    const auto found = attempts.receipts_locked().find(remote_task_key(expected.identity));
-                    require(!stopping && found != attempts.receipts_locked().end() && found->second == entry && entry->state() == "succeeded" &&
-                        !entry->cancelled(), "output attempt retired");
+                    const auto found=attempts.receipts_locked().find(key);
+                    require(!stopping && found!=attempts.receipts_locked().end() && found->second==entry &&
+                        entry->artifacts==artifact && entry->state()=="succeeded" && !entry->cancelled() &&
+                        !entry->registration_retired(),"output attempt retired");
+                    if(combined) {
+                        require(next_observation_sequence<UINT64_MAX,"Worker observation sequence exhausted");
+                        response.result_metadata->set_observation_sequence(++next_observation_sequence);
+                    }
                 }
-
-            } catch (const std::exception &error) {
-                reply(2, error.what());
-            }
+            } catch(const std::exception &error){reply(2,error.what());}
             return response;
         }
         if (command == Operation::Status) {
@@ -714,6 +734,16 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         },RpcDispatch::Control);
     }
 
+    grpc::ServerUnaryReactor *FetchTaskResult(grpc::CallbackServerContext *context,
+        const wire::TaskRequest *request,wire::TaskResultMetadata *response) override {
+        return transport.dispatch(context,[this,context,request,response] {
+            Request call;call.incarnation=request->incarnation();call.identity=protobuf::from_wire(request->identity());
+            call.check_cancelled=[context]{if(context->IsCancelled())throw Cancelled();};
+            auto value=handle(Operation::FetchResult,call);
+            response->Swap(&*value.result_metadata);
+            require(response->ByteSizeLong()<=transport_detail::metadata_limit,"task result metadata exceeds message limit");
+        },RpcDispatch::Control);
+    }
     grpc::ServerUnaryReactor *OutputMetadata(grpc::CallbackServerContext *context,
         const wire::OutputMetadataRequest *request, wire::OutputMetadataResponse *response) override {
         return transport.dispatch(context, [this,request,response] {
