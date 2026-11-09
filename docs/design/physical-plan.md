@@ -950,6 +950,9 @@ Range 证据包含边界生产身份、键方向/NULL 规则及桶顺序；仅�
 
 `physical_fragment.cpp` 从 Prepared 节点构造请求，统一核对编码结果的 Schema、端口双射、Hash 键、广播角色、TopN 与 Range 合同。规划期端口不假设等于编码器端口；编译完成后显式重映射分区输入。`compile_execution_regions` 为计算模板编码，按完整内部连接及 read-group 复用组合模板，并在已固定的分区映射与输出布局上完成共享多输出拼装；全过程不创建可调度 Task，返回只含模板、variant 与分区绑定的 move-only `CompiledExecutionPlan`；独立 `expand_execution_tasks` 仅将其展开为最终 Stage/PlanTask，不调用编码器或选择组合边界。编译期头部使用专用值类型，不借用含 Stage 的 ExecutionPlan。输出图经既有完整校验，AQE 读取组从最终图重新推导；编码/核验失败不交付半成品，不触发调度或改变恢复状态。
 
+单次叶片段编码在同一独立连接上完成本地来源注册、输入重绑和序列化，不跨编码请求复用连接或来源状态。共享多输出拼装先按原分区遍历选取计算 variant，缓存命中时复用不可变计算内容；每个分区仍重新生成 Task 输入/输出绑定，只有未命中时才复制、重映射和校验融合图。
+
+
 原生构建的 Range、聚合状态阶段、闭合域、共享 CTE 和窗口候选分别位于独立 `.cpp`，不再通过类内 `.inc` 访问整个 Session。共享 CTE 组件不可复制，只维护自己查询内的生产者/读取 occurrence 和共享身份；窗口候选只允许通过受控回调编辑指定的未冻结 Region，不能修改已经冻结的计算。Session 统一拥有 Connection、身份、来源和冻结 Region；构建器只通过 `RegionBuildServices` 申请身份、注册/冻结 Region、递归构建子树。Range 的顺序登记、聚合的状态签名、闭合域的共享身份查询/代理注册各通过专用合同交接。闭合域通过互斥的 `ClosedRegionKind` 选择语义，不接受多组布尔模式组合；求值需求与公开分组绑定只读，不向构建器暴露 Session 的任意可变映射，也不复制一套身份或 Region 所有权。新增策略和节点沿现有 typed Spec、Visitor 与显式规则入口接入，不要求动态插件系统。
 
 源码对照及保留差异见[执行编译分层依据](../work-items/execution-object-sharing.md#执行编译分层的源码依据)。

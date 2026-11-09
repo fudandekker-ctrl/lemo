@@ -153,16 +153,15 @@ bool builtin_bigint_add(const d::Expression &expression) {
     const auto a=actual.target<Callback>(),b=expected.target<Callback>();
     return a && b && *a==*b;
 }
-    NativeTaskFragment materialize(std::unique_ptr<TaskProgram> program) {
+    NativeTaskFragment materialize(std::unique_ptr<TaskProgram> program, d::Connection &encoding) {
         // The task-local body is owned by this one encoding attempt. Retain the
         // frozen region template, but do not clone this disposable plan again.
         auto body = std::move(program->body);
-        d::Connection encoding(*database);
-
         // Computation payloads retain native types. Shuffle owns column storage;
         // never inject scalar codecs into this plan.
-        const auto typed_sources=native_fragment_sources(*body.root);
-        for(const auto &source:typed_sources)register_native_fragment_source(encoding,source);
+        // encode() already registered the fragment-local sources on this
+        // connection before rebinding. Keep that same source authority through
+        // serialization instead of creating and registering a second context.
 
         body.types = body.root->types;
         NativeFragment fragment;
@@ -3014,7 +3013,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
                 require(inserted.second || inserted.first->second.EqualsIncludingCollation(type),
                     "ValueId changes computational type during Task construction");
             }
-        result.fragment = materialize(std::move(program));
+        result.fragment = materialize(std::move(program), encoding_connection);
         return result;
     }
     p::DraftPhysicalPlan finish(const Schema *public_schema = nullptr) {
