@@ -1,3 +1,4 @@
+#include "cspark/storage/s3_result.hpp"
 #include "cspark/common/rpc_trace.hpp"
 #include "cspark/common/async_log.hpp"
 #include "cspark/common/log_record.hpp"
@@ -28,7 +29,7 @@ namespace cspark {
 namespace fs = std::filesystem;
 using namespace transport_detail;
 namespace {
-worker_detail::ResultStore::Storage result_storage(const std::string &session) {
+worker_detail::ResultStore::Storage result_storage(const std::string &session, std::function<std::shared_ptr<DuckDBExecutor>()> open_writer) {
     const auto root=query_result_storage_root();
     if(root.empty())return {};
     const auto environment=[](const char *name) {const auto value=std::getenv(name);return std::string(value?value:"");};
@@ -46,10 +47,10 @@ worker_detail::ResultStore::Storage result_storage(const std::string &session) {
         "result root differs from configured HDFS namespace");
     return {
         [root,session](const std::string &key) {return root+"/"+session+"/"+key+".parquet";},
-        [s3,hdfs](const fs::path &path,const std::string &uri,const FileFingerprint &receipt,const std::atomic<bool> &stop,bool &dispatched) {
+        [s3,hdfs,open_writer](const fs::path &path,const std::string &uri,const FileFingerprint &receipt,const std::atomic<bool> &stop,bool &dispatched) {
             if(s3) {
                 S3FileReceipt result;
-                try {result=publish_s3_file(path,uri,&stop,fingerprint_bytes(uri).sha256,&dispatched);}
+                try {auto writer=open_writer();result=publish_s3_result(*writer,path,uri,receipt,stop,dispatched);}
                 catch(const S3ObjectExists &) {dispatched=false;throw;}
                 require(result.bytes==receipt.bytes && result.sha256==receipt.sha256,"remote result receipt differs");
             } else hdfs->create_result(uri,path,&stop,&dispatched);
@@ -261,7 +262,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             },
             [this](const std::string &key,const std::string &phase,const std::string &detail,const LogContext &context) {
                 log_error(key,phase,detail,context,"artifact_key");
-            },result_storage(session));
+            },result_storage(session,[this] {return node->open_task();}));
         transport.add_service(this);
         transport.set_execution_counter([this]{std::lock_guard<std::mutex> lock(mutex);return attempts.total_executions_locked();});
         transport.set_artifact_drained_handler([this](const std::string &key) {

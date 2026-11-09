@@ -33,9 +33,11 @@
 
 `CSPARK_STORAGE_MODE=local|cluster` 选择结果存储策略，cluster 要求 `CSPARK_RESULT_ROOT`；来源仍由既有文件登记配置决定，不自动迁移。Worker ResultStore 保留私有 URI 和原 owner/incarnation/key 协议定位。上传在状态锁外执行，publishing 阻止消费与删除；release 只围栏并取消上传，reaper 关闭读者后删除远端及本地兼容副本。后者仍受原保留额度约束。
 
+HDFS 结果消费及表 FileIO 与 Task 复用原生 HdfsReadSession，不再经回环 HTTP 桥；S3 查询结果上传复用固定 DuckDB/httpfs 文件句柄和上传生命周期，业务表发布与 HDFS CREATE 保持原实现。接口、后端选择及分段失败边界分别见 [HDFS 指南](../guides/storage/hdfs.md)与 [S3 指南](../guides/storage/s3.md)。
+
 远端消费先完整核对摘要，再通过原 ParquetResultStream 读取；这会增加一次完整远端校验读取，不作为性能优化交付。HDFS 另核对结果大小及跨 Range 的固定 FileStatus。Cursor 在等待其互斥锁前中断远端准备，ParquetResultStream 使用固定内核的永久停止标记，避免 I/O 重试清除取消状态。
 
-发布适配分别记录是否已派发实际 PUT/DataNode CREATE：未派发失败只回收本地暂存；完整应答记录 confirmed；已派发但未确认继续保留远端责任。未知 HDFS CREATE 同样不能凭 404 归还额度，必须先观察到固定内容后再删独占路径。取消等待 RetainResult/ReadResult 使用既有异步 gRPC 完成回调和有界轮询检查，无新增工作线程或 wire 状态。上传与首次读批使用任务预算（至少 3 秒），不再沿用短控制 RPC 预算；CloseQuery 只中断仍在发布的结果，不撤销已交付独立租约。
+发布适配记录是否已进入可能派发写入的边界：false 才证明本次调用尚未产生远端创建责任；true 不代表已确认发包或成功。S3 查询结果由 DuckDB/httpfs 原样上传已选文件，首个 Write/完成边界后即保守保留责任；SDK 缓冲或失败中止不能误判为无副作用。完整应答记录 confirmed；可能派发但未确认继续保留远端责任。未知 HDFS CREATE 同样不能凭 404 归还额度，必须先观察到固定内容后再删独占路径。取消等待 RetainResult/ReadResult 使用既有异步 gRPC 完成回调和有界轮询检查，无新增工作线程或 wire 状态。上传与首次读批使用任务预算（至少 3 秒），不再沿用短控制 RPC 预算；CloseQuery 只中断仍在发布的结果，不撤销已交付独立租约。
 
 聚焦入口为 `worker_output_contract`（并发发布/取消、独立持有、删除失败/reaper）、`result_cursor`（有界批次、重放、等待中关闭）、`s3_write` 和 `hdfs_transport`（生产 Worker 保留及读批、删除本地副本后远端消费、空结果、NULL/顺序和回收；生产 Coordinator 全局排序、超过 3 秒的上传、取消后晚到创建的回收），以及 `module_boundaries`、`documentation`。结果流、QueryService 与 PG 消费回归使用原 `result_stream`、`cluster_service`、`pg_resident_protocol`。接口夹具不是真实 MinIO/Hadoop 或物理多机验收；最终报告与独立审查单独核对。
 

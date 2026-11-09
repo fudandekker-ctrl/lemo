@@ -343,6 +343,7 @@ class NightlyReport(unittest.TestCase):
         self.assertIn("(base,'/snapshot',True)",source)
         self.assertIn("sync_script,'/snapshot','/build-cache'",source)
         self.assertLess(source.index('scala.tools.nsc.Main'),source.index("scripts/prepare_dev.py"))
+        self.assertNotIn("'--pg-source-archive'", source) # explicit PG dependency stays read-only
 
     def test_site_and_fixed_sql_manifest(self):
         import hashlib
@@ -637,6 +638,43 @@ class DynamicResources(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'docker unavailable'):prune(records)
             self.assertEqual(len(records),1)
 
+    def test_service_exemptions_require_exact_identity_and_role(self):
+        from unittest.mock import patch
+        from nightly_resources import foreign_containers
+        names=['cspark-hdfs','cspark-idle','cspark-worker','unrelated']
+        request={'service_containers':{
+            'cspark-hdfs':{'id':'a'*64,'role':'hdfs'},
+            'cspark-idle':{'id':'b'*64,'role':'idle-tool'}}}
+        infos={
+            'cspark-hdfs':{'Id':'a'*64,'State':{'Running':True},'Config':{'Cmd':['/hadoop/bin/hdfs','datanode']}},
+            'cspark-idle':{'Id':'b'*64,'State':{'Running':True},'Config':{'Cmd':['sleep','infinity']}}}
+        processes=['PID COMMAND','1 sleep']
+        def output(command,**_):
+            if command[1]=='inspect':return json.dumps([infos[command[2]]])
+            if command[1]=='top':return '\n'.join(processes)
+            raise AssertionError(command)
+        with patch('nightly_resources.containers',return_value=names), patch('nightly_resources.subprocess.check_output',side_effect=output):
+            self.assertEqual(foreign_containers(request),['cspark-worker'])
+            self.assertEqual(foreign_containers(request,owned=['cspark-worker']),[])
+            infos['cspark-hdfs']['Id']='c'*64
+            self.assertEqual(foreign_containers(request),['cspark-hdfs','cspark-worker'])
+            infos['cspark-hdfs']['Id']='a'*64
+            infos['cspark-hdfs']['Config']['Cmd']=['worker']
+            self.assertEqual(foreign_containers(request),['cspark-hdfs','cspark-worker'])
+            infos['cspark-hdfs']['Config']['Cmd']=['/hadoop/bin/hdfs','datanode']
+            processes.append('2 cspark')
+            self.assertEqual(foreign_containers(request),['cspark-idle','cspark-worker'])
+        with patch('nightly_resources.containers',return_value=[]):
+            self.assertEqual(foreign_containers(request),['cspark-hdfs','cspark-idle'])
+        inactive={'service_containers':{'cspark-stopped':{'id':'a'*64,'role':'inactive'}}}
+        state={'Id':'a'*64,'State':{'Running':False,'Status':'exited','Pid':0}}
+        with patch('nightly_resources.containers',return_value=['cspark-stopped']), patch('nightly_resources.subprocess.check_output',side_effect=lambda *a,**k:json.dumps([state])):
+            self.assertEqual(foreign_containers(inactive),[])
+            state['State']['Running']=True
+            self.assertEqual(foreign_containers(inactive),['cspark-stopped'])
+        with patch('nightly_resources.containers',return_value=names), patch('nightly_resources.subprocess.check_output',side_effect=RuntimeError('Docker unavailable')):
+            with self.assertRaisesRegex(RuntimeError,'Docker unavailable'):foreign_containers(request)
+
     def test_request_budgets_and_explicit_flag(self):
         from unittest.mock import Mock
         from nightly_remote import ResourceLease, site_config
@@ -757,6 +795,16 @@ n.serve(json.loads(sys.argv[1]))
                 with patch('nightly_resources.identity',return_value='old'):
                     guarded_launch(request)
                 self.assertEqual(run.call_args.args[0],['docker','run','fixture'])
+                with registry(base) as records:
+                    records[0].update(exclusive=True,service_containers={'cspark-hdfs':{'id':'a'*64,'role':'hdfs'}})
+                run.reset_mock()
+                with patch('nightly_resources.identity',return_value='old'), patch('nightly_resources.containers',return_value=[]), patch('nightly_resources.foreign_containers',return_value=['cspark-hdfs']) as foreign:
+                    with self.assertRaisesRegex(RuntimeError,'changed service'):guarded_launch(request)
+                    run.assert_not_called()
+                    self.assertEqual(foreign.call_args.args[1],[])
+                with patch('nightly_resources.identity',return_value='old'), patch('nightly_resources.containers',return_value=[]), patch('nightly_resources.foreign_containers',return_value=[]):
+                    guarded_launch(request)
+                    run.assert_called_once()
 
 
 class AllocationReporting(unittest.TestCase):

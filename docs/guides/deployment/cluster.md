@@ -34,7 +34,7 @@ master 与所有 Worker 启动时使用一致的环境：
 
 结果前缀必须专用于本部署的临时查询结果，不能与业务表、其他服务或外部写入者共用。结果读完/关闭/租约到期后退役，原 reaper 在读者退出后删除远端对象及本地副本；失败保留额度重试，Close 不等待远端删除。S3 上传结果不确定且对象尚不可见时继续保留回收责任，不把一次 404 当作不会再发生写入的证明。
 
-S3 使用不覆盖的条件 PUT 与条件 DELETE，单个结果分区上限 5 GiB，尚无 multipart；自定义服务须实际验证条件删除能力后设置 `CSPARK_S3_CONDITIONAL_DELETE=true`，不支持该语义的服务不能启用当前 cluster 结果路径。Worker 要求显式凭据对。WebHDFS 使用 `CREATE overwrite=false` 和精确非递归删除，只支持既有 simple WebHDFS；HDFS namespace 必须与结果根一致。
+S3 查询结果通过固定 DuckDB/httpfs 文件接口写入，以条件 PUT 或分段完成保证不覆盖，删除仍使用条件 DELETE；单个结果分区保留 5 GiB 上限。自定义服务须实际验证条件删除能力后设置 `CSPARK_S3_CONDITIONAL_DELETE=true`，不支持该语义的服务不能启用当前 cluster 结果路径。Worker 要求显式凭据对。WebHDFS 使用 `CREATE overwrite=false` 和精确非递归删除，只支持既有 simple WebHDFS；HDFS namespace 必须与结果根一致。
 
 结果租约仍仅属于当前 Worker 进程代，不支持重启后继续取结果。强制终止/机器丢失后的远端孤儿必须配置存储生命周期或由运维按已退役 incarnation 回收；内存 reaper 不能提供跨重启回收保证。该限制与业务表写入/提交恢复不同。调用链与验证边界见[结果存储工作项](../../work-items/remote-query-results.md)。
 

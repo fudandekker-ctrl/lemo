@@ -349,8 +349,9 @@ int main(int argc, char **argv) {
             executor.query("SET http_retries=0");
             const auto location = bridge.location(argv[3]);
             cspark::HdfsFileIO io(argv[6], argv[1], argv[2], argv[4]);
-            io.configure(executor);
             const auto fileio_location = io.scan_location(argv[3]);
+            io.configure(executor);
+            io.configure(executor);
             if (io.scan_location(argv[3]) != fileio_location || io.canonical_uri(argv[3]) != argv[3])
                 throw std::runtime_error("FileIO route cache or logical identity changed");
             const auto source = std::string(argv[5]) == "fileio-parquet" ? fileio_location : location;
@@ -362,6 +363,13 @@ int main(int argc, char **argv) {
                     differences = *static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk, 0))); return true;
                 });
             if (differences != 0) throw std::runtime_error("HDFS Parquet differs from local DuckDB");
+            if (std::string(argv[5]) == "fileio-parquet") {
+                cspark::DuckDBExecutor second(std::string(argv[7]) + "/second-query");
+                io.configure(second);
+                second.query("SELECT COUNT(*) FROM read_parquet(" + cspark::sql_string(fileio_location) + ")");
+                if (fileio_location.rfind("hdfs://cspark-scan-", 0) != 0)
+                    throw std::runtime_error("FileIO still uses HTTP bridge");
+            }
             io.request_stop();
             bool stopped = false;
             try { io.scan_location(argv[3]); } catch (const cspark::Cancelled &) { stopped = true; }

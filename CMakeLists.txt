@@ -101,7 +101,7 @@ cspark_module(cspark_duckdb_planning src/native_planning/fragment.cpp src/native
   src/native_planning/physical_range.cpp src/native_planning/physical_aggregate.cpp src/native_planning/physical_closed.cpp src/native_planning/physical_shared.cpp src/native_planning/physical_window.cpp src/native_planning/exchange_reuse.cpp src/native_planning/adaptive.cpp)
 target_include_directories(cspark_duckdb_planning SYSTEM PUBLIC "${DUCKDB_INCLUDE_DIR}" "${DUCKDB_ROOT}/source/src/include")
 target_link_libraries(cspark_duckdb_planning PUBLIC cspark_plan "${DUCKDB_LIBRARY}" Threads::Threads)
-cspark_module(cspark_storage src/storage/storage.cpp src/storage/hdfs_bridge.cpp src/storage/hdfs_filesystem.cpp src/storage/hdfs_read_backend.cpp)
+cspark_module(cspark_storage src/storage/storage.cpp src/storage/s3_result.cpp src/storage/hdfs_bridge.cpp src/storage/hdfs_filesystem.cpp src/storage/hdfs_read_backend.cpp)
 target_link_libraries(cspark_storage PUBLIC cspark_executor PRIVATE cspark_storage_base)
 set(CSPARK_HDFSPP_ROOT "" CACHE PATH "Optional verified Hadoop 3.4.2 C++ SDK")
 if(CSPARK_HDFSPP_ROOT)

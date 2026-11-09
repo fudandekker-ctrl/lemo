@@ -63,6 +63,7 @@ public:
 private:
     friend class DuckDBExecutor;
     friend class ParquetResultStream;
+    friend class S3ResultWriter;
     friend class ParquetOutputWriter;
     duckdb_database database_ = nullptr;
     ExecutorResources resources_;
@@ -77,6 +78,7 @@ private:
 // One active query per executor. request_cancel()/request_stop() may be called concurrently.
 class DuckDBExecutor {
     friend class ParquetOutputWriter;
+    friend class S3ResultWriter;
 public:
     explicit DuckDBExecutor(const std::string &temp_directory);
     DuckDBExecutor(const std::string &temp_directory, const ExecutorResources &resources);

@@ -1,6 +1,6 @@
 #include "cspark/storage/storage.hpp"
 #include "cspark/storage/hdfs.hpp"
-#include "hdfs_filesystem.hpp"
+#include "cspark/storage/hdfs_files.hpp"
 #include "hdfs_read_backend.hpp"
 #include "cspark/storage/uri.hpp"
 #include <cstdlib>
@@ -11,7 +11,7 @@ namespace {
 std::string env(const char *name) { const auto value = std::getenv(name); return value ? value : ""; }
 }
 struct StorageScanSession::Impl {
-    std::shared_ptr<HdfsScanFiles> hdfs;
+    std::shared_ptr<HdfsReadSession> hdfs;
     std::atomic<bool> stopped{false};
     Impl(DuckDBExecutor &executor, const std::filesystem::path &temporary,
         const std::vector<std::string> &uris) {
@@ -26,7 +26,8 @@ struct StorageScanSession::Impl {
         if (s3) configure_s3(executor);
 
         if (remote_hdfs) {
-            hdfs = std::make_shared<HdfsScanFiles>(executor, configured_hdfs_backend());
+            hdfs = std::make_shared<HdfsReadSession>();
+            hdfs->configure(executor);
         }
     }
 };

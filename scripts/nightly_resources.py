@@ -77,6 +77,38 @@ def containers(run_id=None):
     return subprocess.check_output(args, text=True, timeout=30).splitlines()
 
 
+def foreign_containers(request, owned=()):
+    """Exact, revalidated storage/tool identities may accompany a performance run.
+
+    Never stop them or waive a resource lease. An ID change or any work in a
+    declared idle tool makes it foreign again; arbitrary name prefixes do not.
+    """
+    permitted = request.get('service_containers', {})
+    names = containers()
+    foreign = [name for name in permitted if name not in names]
+    for name in names:
+        if not name.startswith('cspark-') or name in owned:
+            continue
+        expected = permitted.get(name)
+        if not expected or expected.get('role') not in ('hdfs', 'idle-tool', 'inactive'):
+            foreign.append(name)
+            continue
+        info = json.loads(subprocess.check_output(['docker', 'inspect', name], text=True, timeout=30))[0]
+        acceptable = info['Id'] == expected['id']
+        if expected['role'] == 'inactive':
+            acceptable = acceptable and not info['State']['Running'] and info['State'].get('Status') == 'exited' and info['State'].get('Pid') == 0
+        elif expected['role'] == 'hdfs':
+            acceptable = acceptable and info['State']['Running']
+            acceptable = acceptable and info['Config']['Cmd'] in [
+                ['/hadoop/bin/hdfs', role] for role in ('namenode', 'datanode', 'journalnode')]
+        else:
+            processes = subprocess.check_output(['docker', 'top', name, '-eo', 'pid,comm'], text=True, timeout=30).splitlines()[1:]
+            acceptable = acceptable and info['State']['Running'] and info['Config']['Cmd'] == ['sleep', 'infinity'] and [p.split(None,1)[1].strip() for p in processes] == ['sleep']
+        if not acceptable:
+            foreign.append(name)
+    return foreign
+
+
 def atomic_write(path, records):
     temporary = path.with_suffix('.tmp')
     temporary.write_text(json.dumps(records))
@@ -109,6 +141,9 @@ def guarded_launch(request):
         lease=next((r for r in records if r['run_id']==request['run_id']),None)
         if lease is None or identity(lease['pid'])!=lease['process_identity']:
             raise RuntimeError('resource lease lost before container launch')
+        if lease.get('service_containers') and lease['exclusive']:
+            if foreign_containers(lease, containers(lease['run_id'])):
+                raise RuntimeError('foreign workload or changed service before container launch')
         # Keep the registry locked until Docker has accepted creation. On an
         # unknown ACK the ownership label keeps the reservation from recycling.
         subprocess.run(['docker',*request['command']],check=True,timeout=90)
@@ -154,7 +189,7 @@ def serve(request):
                     prune(records)
                     # Explicit performance runs also wait for other cspark
                     # test harnesses that do not participate in this registry.
-                    foreign = [n for n in containers() if n.startswith('cspark-')]
+                    foreign = foreign_containers(request) if request['exclusive'] else []
                     if not (request['exclusive'] and foreign):
                         lease = choose(request, records, *observe(request))
                     if lease:

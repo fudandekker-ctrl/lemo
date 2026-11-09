@@ -1,10 +1,10 @@
-#include "hdfs_filesystem.hpp"
+#include "cspark/storage/hdfs_files.hpp"
+#include "sha256.hpp"
 #include "hdfs_read_backend.hpp"
 #include "cspark/executor/executor.hpp"
 #include <duckdb/common/file_system.hpp>
 #include <algorithm>
 #include <atomic>
-#include <cstring>
 #include <map>
 #include <mutex>
 #include <random>
@@ -88,10 +88,9 @@ public:
         while (bytes) {
             handle.check();
             const auto count = std::min<int64_t>(bytes, 8 * 1024 * 1024);
-            const auto data = handle.state->reader->read_range(handle.entry.uri, offset, count);
+            handle.state->reader->read_range(handle.entry.uri, offset, out, count);
             verify(*handle.state, handle.entry);
             handle.check();
-            std::memcpy(out, data.data(), data.size());
             out += count; offset += count; bytes -= count;
         }
     }
@@ -121,46 +120,111 @@ public:
     }
 };
 }
-struct HdfsScanFiles::Impl {
+struct HdfsReadSession::Impl {
     std::shared_ptr<State> state;
-    std::shared_ptr<Routes> registry;
+    std::vector<std::shared_ptr<Routes>> registries;
+    std::map<std::string, Entry> entries;
     std::mutex mutex;
     std::map<std::string, std::string> locations;
     std::string token;
-    Impl(DuckDBExecutor &executor, std::unique_ptr<HdfsReadBackend> reader) : state(std::make_shared<State>(std::move(reader))) {
+    explicit Impl(std::unique_ptr<HdfsReadBackend> reader) : state(std::make_shared<State>(std::move(reader))) {
         std::random_device random; std::ostringstream name; name << prefix << std::hex;
         for (int i = 0; i < 4; ++i) name << random() << '-';
         token = name.str();
-        auto &filesystem = executor.register_file_system("cspark-hdfs-scan", std::make_unique<HdfsFileSystem>());
-        registry = static_cast<HdfsFileSystem &>(filesystem).registry;
+
     }
     ~Impl() {
         state->stop();
-        std::lock_guard<std::mutex> lock(registry->mutex);
-        for (const auto &location : locations) registry->entries.erase(location.second);
+        for (const auto &registry : registries) {
+            std::lock_guard<std::mutex> lock(registry->mutex);
+            for (const auto &location : locations) registry->entries.erase(location.second);
+        }
     }
 };
-HdfsScanFiles::HdfsScanFiles(DuckDBExecutor &executor, WebHdfsReader reader)
-    : HdfsScanFiles(executor, web_hdfs_backend(std::move(reader))) {}
-HdfsScanFiles::HdfsScanFiles(DuckDBExecutor &executor, std::unique_ptr<HdfsReadBackend> reader)
-    : impl_(std::make_unique<Impl>(executor, std::move(reader))) {}
-HdfsScanFiles::~HdfsScanFiles() = default;
-void HdfsScanFiles::request_stop() { impl_->state->stop(); }
-HdfsReadStats HdfsScanFiles::stats() const { return impl_->state->reader->stats(); }
-std::string HdfsScanFiles::location(const std::string &uri) {
+HdfsReadSession::HdfsReadSession() : impl_(std::make_unique<Impl>(configured_hdfs_backend())) {}
+HdfsReadSession::HdfsReadSession(std::string endpoint, std::string authority, std::string user)
+    : impl_(std::make_unique<Impl>(configured_hdfs_backend(std::move(endpoint), std::move(authority), std::move(user)))) {}
+HdfsReadSession::~HdfsReadSession() = default;
+void HdfsReadSession::request_stop() { impl_->state->stop(); }
+HdfsReadStats HdfsReadSession::stats() const { return impl_->state->reader->stats(); }
+void HdfsReadSession::configure(DuckDBExecutor &executor) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->state->check();
+    auto &filesystem = executor.register_file_system("cspark-hdfs-scan", std::make_unique<HdfsFileSystem>());
+    auto registry = static_cast<HdfsFileSystem &>(filesystem).registry;
+    if (std::find(impl_->registries.begin(), impl_->registries.end(), registry) != impl_->registries.end()) return;
+    std::lock_guard<std::mutex> route_lock(registry->mutex);
+    impl_->registries.reserve(impl_->registries.size() + 1);
+    try {
+        for (const auto &entry : impl_->entries) registry->entries.emplace(entry.first, Route{impl_->state, entry.second});
+    } catch (...) {
+        for (const auto &entry : impl_->entries) registry->entries.erase(entry.first);
+        throw;
+    }
+    impl_->registries.push_back(registry);
+}
+std::string HdfsReadSession::location(const std::string &uri, std::optional<uint64_t> expected_bytes) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->state->check();
     const auto found = impl_->locations.find(uri);
-    if (found != impl_->locations.end()) return found->second;
+    if (found != impl_->locations.end()) {
+        if (expected_bytes && impl_->entries.at(found->second).status.bytes != *expected_bytes)
+            throw std::runtime_error("result length differs from receipt");
+        return found->second;
+    }
     validate_hdfs_uri(uri);
     Entry entry{uri, impl_->state->reader->stat(uri)};
+    if (expected_bytes && entry.status.bytes != *expected_bytes) throw std::runtime_error("result length differs from receipt");
     impl_->state->check();
+    if (impl_->locations.size() >= 10000) throw std::runtime_error("too many registered HDFS files");
     const auto path = impl_->token + "/" + std::to_string(impl_->locations.size()) + ".parquet";
-    std::lock_guard<std::mutex> route_lock(impl_->registry->mutex);
-    const auto added = impl_->registry->entries.emplace(path, Route{impl_->state, std::move(entry)});
-    if (!added.second) throw std::runtime_error("duplicate HDFS scan capability");
-    try { impl_->locations.emplace(uri, path); }
-    catch (...) { impl_->registry->entries.erase(added.first); throw; }
+    try {
+        impl_->entries.emplace(path, entry);
+        impl_->locations.emplace(uri, path);
+        for (const auto &registry : impl_->registries) {
+            std::lock_guard<std::mutex> route_lock(registry->mutex);
+            registry->entries.emplace(path, Route{impl_->state, entry});
+        }
+    } catch (...) {
+        impl_->locations.erase(uri); impl_->entries.erase(path);
+        for (const auto &registry : impl_->registries) {
+            std::lock_guard<std::mutex> route_lock(registry->mutex);
+            registry->entries.erase(path);
+        }
+        throw;
+    }
     return path;
+}
+namespace {
+void read_checked(State &state, const Entry &entry, uint64_t offset, void *buffer, uint64_t bytes) {
+    verify(state, entry);
+    state.reader->read_range(entry.uri, offset, buffer, bytes);
+    verify(state, entry);
+}
+}
+std::string HdfsReadSession::read_metadata(const std::string &uri) {
+    validate_hdfs_uri(uri); impl_->state->check();
+    Entry entry{uri, impl_->state->reader->stat(uri)};
+    if (!entry.status.bytes || entry.status.bytes > 8 * 1024 * 1024)
+        throw std::runtime_error("metadata size outside 1..8 MiB");
+    std::string data(entry.status.bytes, '\0');
+    read_checked(*impl_->state, entry, 0, data.data(), data.size());
+    return data;
+}
+FileFingerprint HdfsReadSession::fingerprint(const std::string &uri, uint64_t expected_bytes,
+                                             const std::function<void()> &check) {
+    const auto path = location(uri, expected_bytes);
+    Entry entry;
+    { std::lock_guard<std::mutex> lock(impl_->mutex); entry = impl_->entries.at(path); }
+    detail::Sha256 digest;
+    std::vector<char> buffer(std::min<uint64_t>(8 * 1024 * 1024, expected_bytes));
+    for (uint64_t offset = 0; offset < expected_bytes;) {
+        check();
+        const auto count = std::min<uint64_t>(buffer.size(), expected_bytes - offset);
+        read_checked(*impl_->state, entry, offset, buffer.data(), count);
+        digest.update(buffer.data(), count); offset += count;
+    }
+    check(); verify(*impl_->state, entry);
+    return {expected_bytes, detail::finish_hex(digest)};
 }
 }
