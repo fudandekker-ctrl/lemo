@@ -35,7 +35,7 @@ def digest(path):
 
 def site_config(path=None):
     site = read(path or os.environ.get('CSPARK_NIGHTLY_SITE', DEFAULT_SITE))
-    for key in ('dataset','dependencies','grpc_archives','spark','java','oracle_python','remote_parent','pg_archive','java_tzdb', *[k for k in ('grpc_install','extensions') if k in site]):
+    for key in ('dataset','dependencies','grpc_archives','spark','java','oracle_python','remote_parent','pg_archive','java_tzdb', *[k for k in ('grpc_install','extensions','duckdb_root','hdfspp_root') if k in site]):
         value = site[key]
         if not re.fullmatch(r'/[A-Za-z0-9_./-]+',value) or '..' in Path(value).parts:
             raise ValueError('unsafe site path: '+key)
@@ -45,6 +45,11 @@ def site_config(path=None):
         raise ValueError('images must use immutable IDs')
     if site.get('grpc_prefix') and (not re.fullmatch(r'/[A-Za-z0-9_./-]+',site['grpc_prefix']) or '..' in Path(site['grpc_prefix']).parts):
         raise ValueError('unsafe read-only gRPC prefix')
+    for name, service in site.get('service_containers', {}).items():
+        if (not re.fullmatch(r'cspark-[A-Za-z0-9_.-]+', name)
+                or not re.fullmatch(r'[0-9a-f]{64}', service.get('id', ''))
+                or service.get('role') not in ('hdfs', 'idle-tool', 'inactive')):
+            raise ValueError('service exemption requires exact container identity and role')
     if len(set(site['ports'].values())) != len(site['ports']) or any(type(p)!=int or not 1024<p<65536 for p in site['ports'].values()):
         raise ValueError('ports must be distinct unprivileged ports')
     resources = site['resources']
@@ -390,7 +395,8 @@ class Deployment:
         r=self.site['resources']
         build=self.launch('build',self.site['images']['build'],['sleep','infinity'],r['control_cpus'],self.site['build_memory'],
                           [(base,'/work',False),(base,'/snapshot',True),(workspace+'/source','/work/source',False),(workspace,'/build-cache',False),(self.site['dependencies'],'/deps',True),(self.site['grpc_archives'],'/grpc-cache',True),(self.site['pg_archive'],'/pg-source.tar.bz2',True),(self.site['spark'],'/spark',True)]+java_mounts(self.site)+
-                          ([((self.site.get('grpc_prefix') or self.site['grpc_install']),'/grpc-install',True)] if (self.site.get('grpc_prefix') or self.site.get('grpc_install')) else []),network='host')
+                          ([((self.site.get('grpc_prefix') or self.site['grpc_install']),'/grpc-install',True)] if (self.site.get('grpc_prefix') or self.site.get('grpc_install')) else [])+
+                          [(self.site[key],target,True) for key,target in [('duckdb_root','/duckdb-install'),('hdfspp_root','/hdfspp-install')] if self.site.get(key)],network='host')
         self.docker('exec',build,'python3','-c',sync_script,'/snapshot','/build-cache',timeout=300)
         self.docker('exec','-w','/work/source',build,'sh','-c',
                     'git init -q && git fetch -q /work/source.bundle HEAD && git reset --mixed -q FETCH_HEAD',timeout=300)
@@ -407,6 +413,12 @@ class Deployment:
             command += ['--duckdb-parquet-diagnostics']
         if self.site.get('grpc_prefix') or self.site.get('grpc_install'):
             command += ['--grpc-prefix','/grpc-install']
+        if self.site.get('duckdb_root'):
+            command += ['--duckdb-root','/duckdb-install']
+        if self.site.get('hdfspp_root'):
+            command += ['--with-hdfspp','--hdfspp-root','/hdfspp-install']
+        elif self.site.get('object_source',{}).get('environment',{}).get('CSPARK_HDFS_READ_BACKEND') == 'libhdfspp':
+            command += ['--with-hdfspp']
         self.build_step(build, [*command, '--phase'], 'all')
 
         # Compare remote snapshot identity with the sending checkout before packaging.
@@ -439,7 +451,8 @@ class Deployment:
             prefix = source['prefix']
             if not prefix.startswith(('s3://','hdfs://')) or not prefix.endswith('/') or any(c in prefix for c in '?#[*\\\r\n'):
                 raise ValueError('invalid exact object source prefix')
-            allowed={'CSPARK_S3_ENDPOINT','CSPARK_S3_URL_STYLE','CSPARK_S3_USE_SSL','AWS_REGION','CSPARK_HDFS_ENDPOINT','CSPARK_HDFS_AUTHORITY','CSPARK_HDFS_USER'}
+            allowed={'CSPARK_S3_ENDPOINT','CSPARK_S3_URL_STYLE','CSPARK_S3_USE_SSL','AWS_REGION','CSPARK_HDFS_ENDPOINT','CSPARK_HDFS_AUTHORITY','CSPARK_HDFS_USER',
+                     'CSPARK_HDFS_READ_BACKEND','CSPARK_HDFS_RPC_ENDPOINT','CSPARK_STORAGE_MODE','CSPARK_RESULT_ROOT'}
             if not set(source.get('environment',{})) <= allowed:raise ValueError('unsupported object source environment')
             env.update(source.get('environment',{}))
             if not s.get('extensions'):raise ValueError('object source requires a verified extensions directory')
@@ -568,6 +581,7 @@ class ResourceLease:
                       'memory':memory,'disk':memory_bytes(site.get('minimum_run_disk','32g')),
                       'host_reserve':memory_bytes(site.get('host_memory_reserve','16g')),
                       'port_names':list(site['ports']), 'wait_seconds':site.get('resource_wait_seconds',600),
+                      'service_containers':site.get('service_containers',{}),
                       'build_key':hashlib.sha256(str(root).encode()).hexdigest() if prepare else None}
 
     def acquire(self,progress):

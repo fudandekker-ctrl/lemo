@@ -266,11 +266,11 @@ int main(int argc, char **argv) {
             setenv("CSPARK_HDFS_USER", argv[4], 1);
             auto instance = std::make_shared<cspark::DuckDBInstance>(std::string(argv[7]) + "/native", cspark::ExecutorResources{});
             cspark::DuckDBExecutor executor(instance), survivor(instance);
-            auto files = std::make_unique<cspark::StorageScanSession>(executor, argv[7], std::vector<std::string>{argv[3]});
+            auto files = std::make_unique<cspark::StorageScanSession>(executor, std::vector<std::string>{argv[3]});
             const auto path = files->location(argv[3]);
             if (path.rfind("hdfs://cspark-scan-", 0) != 0 || files->location(argv[3]) != path)
                 throw std::runtime_error("native scan did not retain an exact process-local capability");
-            cspark::StorageScanSession live(survivor, argv[7], {"hdfs://cluster/file"});
+            cspark::StorageScanSession live(survivor, {"hdfs://cluster/file"});
             const auto live_path = live.location("hdfs://cluster/file");
             auto check = [&](cspark::DuckDBExecutor &connection, const std::string &location) {
                 const auto remote = "SELECT id,value FROM read_parquet(" + cspark::sql_string(location) + ") WHERE id%7=0";
@@ -314,7 +314,7 @@ int main(int argc, char **argv) {
             return 0;
         }
         if (std::string(argv[5]) == "cancel-bridge") {
-            auto bridge = std::make_unique<cspark::HdfsRangeBridge>(reader, std::string(argv[7]) + "/bridge-cancel");
+            auto bridge = std::make_unique<cspark::HdfsRangeBridge>(reader);
             cspark::DuckDBExecutor executor(std::string(argv[7]) + "/query-cancel");
             executor.query("LOAD " + cspark::sql_string(std::string(argv[6]) + "/httpfs.duckdb_extension"));
             executor.query("SET http_retries=0");
@@ -343,14 +343,15 @@ int main(int argc, char **argv) {
             return 0;
         }
         if (std::string(argv[5]) == "parquet" || std::string(argv[5]) == "fileio-parquet") {
-            cspark::HdfsRangeBridge bridge(reader, std::string(argv[7]) + "/bridge");
+            cspark::HdfsRangeBridge bridge(reader);
             cspark::DuckDBExecutor executor(std::string(argv[7]) + "/query");
             executor.query("LOAD " + cspark::sql_string(std::string(argv[6]) + "/httpfs.duckdb_extension"));
             executor.query("SET http_retries=0");
             const auto location = bridge.location(argv[3]);
             cspark::HdfsFileIO io(argv[6], argv[1], argv[2], argv[4]);
-            io.configure(executor);
             const auto fileio_location = io.scan_location(argv[3]);
+            io.configure(executor);
+            io.configure(executor);
             if (io.scan_location(argv[3]) != fileio_location || io.canonical_uri(argv[3]) != argv[3])
                 throw std::runtime_error("FileIO route cache or logical identity changed");
             const auto source = std::string(argv[5]) == "fileio-parquet" ? fileio_location : location;
@@ -362,6 +363,13 @@ int main(int argc, char **argv) {
                     differences = *static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk, 0))); return true;
                 });
             if (differences != 0) throw std::runtime_error("HDFS Parquet differs from local DuckDB");
+            if (std::string(argv[5]) == "fileio-parquet") {
+                cspark::DuckDBExecutor second(std::string(argv[7]) + "/second-query");
+                io.configure(second);
+                second.query("SELECT COUNT(*) FROM read_parquet(" + cspark::sql_string(fileio_location) + ")");
+                if (fileio_location.rfind("hdfs://cspark-scan-", 0) != 0)
+                    throw std::runtime_error("FileIO still uses HTTP bridge");
+            }
             io.request_stop();
             bool stopped = false;
             try { io.scan_location(argv[3]); } catch (const cspark::Cancelled &) { stopped = true; }

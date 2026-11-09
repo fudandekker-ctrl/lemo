@@ -1,6 +1,7 @@
 #include "hdfs_read_backend.hpp"
 #include "cspark/executor/executor.hpp"
 #include <cstdlib>
+#include <cstring>
 #ifdef CSPARK_WITH_HDFSPP
 #include <hdfspp/hdfspp.h>
 #include <arpa/inet.h>
@@ -18,8 +19,10 @@ class WebBackend final : public HdfsReadBackend {
 public:
     explicit WebBackend(WebHdfsReader reader) : reader_(std::move(reader)) {}
     hdfs_detail::Status stat(const std::string &uri) override { return hdfs_detail::stat(reader_, uri); }
-    std::string read_range(const std::string &uri, uint64_t offset, uint64_t length) override {
-        return reader_.read_range(uri, offset, length);
+    void read_range(const std::string &uri, uint64_t offset, void *buffer, uint64_t length) override {
+        if (!buffer && length) throw std::invalid_argument("missing HDFS read buffer");
+        const auto data = reader_.read_range(uri, offset, length);
+        if (!data.empty()) std::memcpy(buffer, data.data(), data.size());
     }
     void request_stop() noexcept override { reader_.request_stop(); }
     HdfsReadStats stats() const noexcept override { return reader_.stats(); }
@@ -55,7 +58,6 @@ public:
 class NativeBackend final : public HdfsReadBackend {
     struct File {
         std::unique_ptr<hdfs::FileHandle> handle;
-        std::mutex mutex;
         explicit File(hdfs::FileHandle *value) : handle(value) {}
     };
     std::string host_, port_, authority_;
@@ -167,23 +169,25 @@ public:
             return hdfs_detail::Status{info.length, info.modification_time, std::to_string(info.fileid)};
         });
     }
-    std::string read_range(const std::string &uri, uint64_t offset, uint64_t length) override {
-        return measured(true, [&] {
-            if (!length || length>8*1024*1024 || offset>INT64_MAX || length>INT64_MAX-offset)
+    void read_range(const std::string &uri, uint64_t offset, void *buffer, uint64_t length) override {
+        measured(true, [&] {
+            if (!buffer || !length || length>8*1024*1024 || offset>INT64_MAX || length>INT64_MAX-offset)
                 throw std::invalid_argument("invalid native HDFS range");
             connect(); auto file = open(uri);
-            std::lock_guard<std::mutex> lock(file->mutex);
-            std::string data(length, '\0'); size_t total = 0;
+            // Hadoop 3.4.2 permits concurrent PositionRead on one FileHandle.
+            // operation() still fences dispatch against stop; each call owns
+            // its buffer, completion and shared File until all callbacks finish.
+            auto *data = static_cast<char *>(buffer); size_t total = 0;
             while (total < length) {
                 size_t count = 0;
                 operation([&](auto complete) {
-                    file->handle->PositionRead(data.data()+total, length-total, offset+total,
+                    file->handle->PositionRead(data+total, length-total, offset+total,
                         [&, complete](const hdfs::Status &status, size_t value) { count=value; complete(status); });
                 });
                 if (!count || count>length-total) throw std::runtime_error("native HDFS short read");
                 total += count;
             }
-            bytes_.fetch_add(total); return data;
+            bytes_.fetch_add(total); return total;
         });
     }
     HdfsReadStats stats() const noexcept override {
@@ -194,12 +198,15 @@ public:
 }
 std::unique_ptr<HdfsReadBackend> web_hdfs_backend(WebHdfsReader reader) { return std::make_unique<WebBackend>(std::move(reader)); }
 std::unique_ptr<HdfsReadBackend> configured_hdfs_backend() {
+    return configured_hdfs_backend(setting("CSPARK_HDFS_ENDPOINT"), setting("CSPARK_HDFS_AUTHORITY"), setting("CSPARK_HDFS_USER"));
+}
+std::unique_ptr<HdfsReadBackend> configured_hdfs_backend(std::string endpoint, std::string authority, std::string user) {
     auto backend = setting("CSPARK_HDFS_READ_BACKEND");
     if (backend.empty() || backend == "webhdfs") return web_hdfs_backend(WebHdfsReader(
-        setting("CSPARK_HDFS_ENDPOINT"), setting("CSPARK_HDFS_AUTHORITY"), setting("CSPARK_HDFS_USER")));
+        std::move(endpoint), authority, user));
     if (backend != "libhdfspp") throw std::invalid_argument("unknown HDFS read backend");
 #ifdef CSPARK_WITH_HDFSPP
-    return std::make_unique<NativeBackend>(setting("CSPARK_HDFS_RPC_ENDPOINT"), setting("CSPARK_HDFS_AUTHORITY"), setting("CSPARK_HDFS_USER"));
+    return std::make_unique<NativeBackend>(setting("CSPARK_HDFS_RPC_ENDPOINT"), authority, user);
 #else
     throw std::runtime_error("libhdfspp backend was not built");
 #endif

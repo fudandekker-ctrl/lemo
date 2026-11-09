@@ -88,7 +88,7 @@ Hash 等值 Join 的合并必须共同考虑两侧有效物化，保持相同桶
 
 ### 通用 Broadcast 对象、共享与生命周期
 
-通用 Broadcast 是查询内固定、不可变的完整消费域，不限于 Join 哈希表。Coordinator 在依赖就绪后从 `StageOutputTracker.inputs()` 的不可变选中记录派生描述，不增加输出选择账本。普通 Broadcast 和 PartitionPairs 的缓存资格沿原计划读取种类派生；后者描述本 Task 的完整配对消费域，不冒充全表广播。描述随 Remote9/10 进入规范重放及 protobuf；当前 Worker 拒绝只有逐块缓存资格、缺少完整对象的广播请求，历史 Remote7/8 仅保留解码，不允许绕过对象围栏。描述包含：
+通用 Broadcast 是查询内固定、不可变的完整消费域，不限于 Join 哈希表。Worker 缓存入口统一接收完整 `BroadcastObject`，单块域也显式携带生产者身份、Schema 和内容版本，不从单块下载请求合成广播身份。Coordinator 在依赖就绪后从 `StageOutputTracker.inputs()` 的不可变选中记录派生描述，不增加输出选择账本。普通 Broadcast 和 PartitionPairs 的缓存资格沿原计划读取种类派生；后者描述本 Task 的完整配对消费域，不冒充全表广播。描述随 Remote9/10 进入规范重放及 protobuf；当前 Worker 拒绝只有逐块缓存资格、缺少完整对象的广播请求，历史 Remote7/8 仅保留解码，不允许绕过对象围栏。描述包含：
 
 - `id`：master 会话、查询、固定计划摘要、Exchange/读取种类和生产输出坐标派生的逻辑身份；消费 Task/Attempt、端点和本地路径不参与。
 - `version`：逻辑身份、查询、Parquet payload 合同、完整 Schema，以及按出现顺序排列的生产 Task/Attempt、Worker incarnation、输出端口/分区、字节数和选中摘要的指纹。重试更换生产 Attempt 得到新版本；输入索引仅作消费路由，不参与版本。位置变化不授权另选输出。

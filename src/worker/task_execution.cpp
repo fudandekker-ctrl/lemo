@@ -80,7 +80,7 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
             const auto &input = spec.inputs[index];
             uris.push_back(input.uri.empty() ? input.path.string() : input.uri);
         }
-        auto storage = std::make_shared<StorageScanSession>(executor, temporary, uris);
+        auto storage = std::make_shared<StorageScanSession>(executor, uris);
         executor.set_stop_handler([storage, runtime_inputs] {
             storage->request_stop();
             if (runtime_inputs) runtime_inputs->request_stop();

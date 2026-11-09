@@ -807,15 +807,27 @@ void reader_contract(const std::filesystem::path &directory) {
             [&](uint32_t, bool success) { accepted |= success; });
     } catch (const ShuffleFetchFailure &error) { failed = error.input == 20; }
     require(failed && !accepted, "broadcast digest mismatch was counted as a successful input");
+    // Raw transfer fixture: the cache checks selected content identity but does
+    // not decode the payload. Use a complete object for each consumer query.
+    const auto broadcast_task=[&](const std::string &query,uint32_t input) {
+        RemoteTask task;task.spec.identity={query,2,0,0};task.files.resize(input+1);
+        task.files[input]=file;task.input_sha256.emplace(input,digest);
+        BroadcastObject object;object.id=std::string(64,'a');
+        object.schema={{1,"payload",{TypeKind::Varchar},true}};
+        object.blocks={{input,{query,1,0,0},"cache-source-incarnation",0,0}};
+        object.version=broadcast_version(task,object);task.broadcasts={object};return task;
+    };
     {
         BroadcastInputCache cache(directory/"broadcast-reuse", file.bytes*2);
-        const ShuffleReadRequest request{21, file, {}, digest};
+        const auto task=broadcast_task("broadcast-query",21);
+        const auto other_task=broadcast_task("another-query",21);
+        const auto full_task=broadcast_task("full-query",21);
         std::promise<void> entered, waiting, release;
         auto entered_future = entered.get_future(); auto waiting_future = waiting.get_future();
         auto gate = release.get_future().share();
         unsigned first_checks = 0, second_checks = 0;
         auto first = std::async(std::launch::async, [&] {
-            return cache.acquire("broadcast-query", request, budget, [&] {
+            return cache.acquire(task,task.broadcasts.front(),budget,{}, [&] {
                 if (++first_checks == 2) {
                     entered.set_value();
                     if (gate.wait_for(std::chrono::seconds(5)) != std::future_status::ready) throw std::runtime_error("broadcast test gate deadline");
@@ -824,21 +836,21 @@ void reader_contract(const std::filesystem::path &directory) {
         });
         require(entered_future.wait_for(std::chrono::seconds(5)) == std::future_status::ready, "broadcast leader did not enter");
         auto second = std::async(std::launch::async, [&] {
-            return cache.acquire("broadcast-query", request, budget, [&] { if (++second_checks == 2) waiting.set_value(); });
+            return cache.acquire(task,task.broadcasts.front(),budget,{}, [&] { if (++second_checks == 2) waiting.set_value(); });
         });
         require(waiting_future.wait_for(std::chrono::seconds(5)) == std::future_status::ready, "broadcast follower did not wait");
         release.set_value();
         auto a = first.get(), b = second.get();
-        require(a && b && a->downloaded && !b->downloaded && a->path == b->path, "concurrent broadcast inputs did not share one download");
-        const auto shared = a->path;
+        require(a && b && a->blocks.at(0).downloaded && !b->blocks.at(0).downloaded && a->blocks.at(0).path == b->blocks.at(0).path, "concurrent broadcast inputs did not share one download");
+        const auto shared = a->blocks.at(0).path;
         require(fingerprint_local_file(shared).sha256 == digest && !cache.release_query("broadcast-query"), "broadcast lease did not protect payload");
-        auto other = cache.acquire("another-query", request, budget, []{});
-        require(other && other->downloaded && other->path != shared, "broadcast payload crossed query isolation");
-        require(!cache.acquire("full-query", request, budget, []{}), "broadcast cache exceeded byte budget");
+        auto other = cache.acquire(other_task,other_task.broadcasts.front(),budget,{}, []{});
+        require(other && other->blocks.at(0).downloaded && other->blocks.at(0).path != shared, "broadcast payload crossed query isolation");
+        require(!cache.acquire(full_task,full_task.broadcasts.front(),budget,{}, []{}), "broadcast cache exceeded byte budget");
         a.reset(); b.reset();
         require(cache.release_query("broadcast-query") && !std::filesystem::exists(shared), "broadcast query did not release payload");
-        auto after_release = cache.acquire("full-query", request, budget, []{});
-        require(after_release && after_release->downloaded, "broadcast release did not return capacity");
+        auto after_release = cache.acquire(full_task,full_task.broadcasts.front(),budget,{}, []{});
+        require(after_release && after_release->blocks.at(0).downloaded, "broadcast release did not return capacity");
         other.reset(); after_release.reset();
         require(cache.release_query("another-query") && cache.release_query("full-query"), "broadcast leases were retained after use");
     }
@@ -846,20 +858,21 @@ void reader_contract(const std::filesystem::path &directory) {
         const auto cache_root=directory/"broadcast-cleanup-retry";
         const auto saved_root=directory/"broadcast-cleanup-saved";
         BroadcastInputCache cache(cache_root,file.bytes);
-        const ShuffleReadRequest request{22,file,{},digest};
-        auto held=cache.acquire("failed-cache-query",request,budget,[]{});
+        const auto task=broadcast_task("failed-cache-query",22);
+        const auto other_task=broadcast_task("other-cache-query",22);
+        auto held=cache.acquire(task,task.broadcasts.front(),budget,{},[]{});
         require(bool(held),"cleanup fixture did not load");held.reset();
         std::filesystem::rename(cache_root,saved_root);
         std::filesystem::create_symlink(cache_root.filename(),cache_root);
         require(!cache.release_query("failed-cache-query"),"failed cache deletion lost its retry owner");
-        require(!cache.acquire("other-cache-query",request,budget,[]{}),
+        require(!cache.acquire(other_task,other_task.broadcasts.front(),budget,{},[]{}),
             "failed cache deletion prematurely returned capacity");
         std::filesystem::remove(cache_root);
         std::filesystem::rename(saved_root,cache_root);
         require(cache.reap_failed(),"failed cache load did not reclaim after deletion recovered");
-        auto recovered=cache.acquire("other-cache-query",request,budget,[]{});
+        auto recovered=cache.acquire(other_task,other_task.broadcasts.front(),budget,{},[]{});
         require(bool(recovered),"cache cleanup retry did not return capacity");
-        const auto payload=recovered->path;
+        const auto payload=recovered->blocks.at(0).path;
         require(cache.reap_failed() && std::filesystem::exists(payload),"failed-load sweep deleted valid cache data");
         recovered.reset();
         require(cache.release_query("other-cache-query"),"recovered cache retained its lease");

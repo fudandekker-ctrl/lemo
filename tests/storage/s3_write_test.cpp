@@ -1,3 +1,4 @@
+#include "cspark/storage/s3_result.hpp"
 #include "../schema_fixture.hpp"
 // Read the platform declaration before DuckDB defines its internal __restrict macro.
 #include <spawn.h>
@@ -28,6 +29,43 @@ extern char **environ;
 int main(int argc, char **argv) {
     try {
         if (argc != 4) throw std::runtime_error("expected operation source URI");
+        if (std::string(argv[1]) == "engine-concurrent") {
+            const auto root=std::filesystem::path(argv[2]).parent_path();
+            auto instance=std::make_shared<cspark::DuckDBInstance>((root/"concurrent-spill").string(),cspark::ExecutorResources{});
+            const auto expected=cspark::fingerprint_local_file(argv[2]);
+            std::atomic<bool> stop{false};
+            const auto publish=[&] {
+                cspark::DuckDBExecutor executor(instance); bool dispatched=false;
+                try { cspark::publish_s3_result(executor,argv[2],argv[3],expected,stop,dispatched); return 0; }
+                catch (const cspark::S3ObjectExists &) { if(dispatched)throw;return 1; }
+            };
+            auto first=std::async(std::launch::async,publish),second=std::async(std::launch::async,publish);
+            if (first.get()+second.get()!=1) throw std::runtime_error("conditional concurrent publication did not select one winner");
+            cspark::DuckDBExecutor reader(instance);cspark::configure_s3(reader);
+            // A leaked global If-None-Match:* would turn this ordinary GET into
+            // a precondition failure instead of returning the completed object.
+            uint64_t bytes=0;
+            reader.query("SELECT size::BIGINT FROM read_blob("+cspark::sql_string(argv[3])+")",[&](duckdb_data_chunk chunk) {
+                bytes=*static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk,0)));return true;
+            });
+            if (bytes!=expected.bytes) throw std::runtime_error("publication settings leaked into shared reader");
+            return 0;
+        }
+        if (std::string(argv[1]) == "engine-publish" || std::string(argv[1]) == "engine-cancel-before") {
+            const auto root=std::filesystem::path(argv[2]).parent_path();
+            cspark::DuckDBExecutor executor((root/"engine-spill").string());
+            bool dispatched=false;
+            std::atomic<bool> stop{std::string(argv[1])=="engine-cancel-before"};
+            try {
+                const auto expected=cspark::fingerprint_local_file(argv[2]);
+                const auto receipt=cspark::publish_s3_result(executor,argv[2],argv[3],expected,stop,dispatched);
+                if(receipt.bytes!=expected.bytes || receipt.sha256!=expected.sha256 || !dispatched)
+                    throw std::runtime_error("engine receipt differs");
+            } catch (const cspark::S3ObjectExists &) { if(dispatched)throw; return 2; }
+            catch (const cspark::PublicationUncertain &) { if(!dispatched)throw; return 3; }
+            catch (const cspark::Cancelled &) { if(dispatched)throw; return 5; }
+            return 0;
+        }
         if(std::string(argv[1])=="query-result") {
             cspark::test::remote_result_storage_contract(std::filesystem::path(argv[2])/"rows");
             cspark::test::remote_result_storage_contract(std::filesystem::path(argv[2])/"empty",true);

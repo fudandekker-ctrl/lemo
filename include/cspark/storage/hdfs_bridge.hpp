@@ -9,7 +9,7 @@ namespace cspark {
 // This is not an external HTTP service or a table snapshot manager.
 class HdfsRangeBridge {
 public:
-    HdfsRangeBridge(WebHdfsReader reader, const std::filesystem::path &temporary_directory);
+    explicit HdfsRangeBridge(WebHdfsReader reader);
     ~HdfsRangeBridge();
     HdfsRangeBridge(const HdfsRangeBridge &) = delete;
     HdfsRangeBridge &operator=(const HdfsRangeBridge &) = delete;

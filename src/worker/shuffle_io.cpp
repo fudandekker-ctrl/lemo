@@ -435,19 +435,6 @@ std::vector<std::optional<BroadcastObjectLease>> BroadcastInputCache::acquire_ma
     return result;
 }
 
-// Compatibility for explicit block-cache users. Production Broadcast domains
-// use the complete descriptor overload above; legacy reads never gain a new
-// output authority or cross-query reuse.
-std::optional<BroadcastInputLease> BroadcastInputCache::acquire(const std::string &query, const ShuffleReadRequest &request,
-    ShuffleReadBudget &budget, const CancellationContext &check, const LogContext &context) {
-    if(request.input>=10000)throw std::invalid_argument("broadcast input index exceeds budget");
-    RemoteTask task;task.spec.identity.query_id=query;task.files.resize(request.input+1);
-    task.files[request.input]=request.source;task.input_sha256.emplace(request.input,request.expected_sha256);
-    BroadcastObject object;object.id=fingerprint_bytes(request.source.owner.str()+" "+request.source.key).sha256;
-    object.blocks.push_back({request.input,{query,0,0,0},"legacy",0,0});object.version=broadcast_version(task,object);
-    auto lease=acquire(task,object,budget,{},check,context);
-    if(!lease)return {};return std::move(lease->blocks.front());
-}
 bool BroadcastInputCache::unpersist(const std::string &query, const std::string &id, const std::string &version) {
     std::unique_lock<std::mutex> lock(impl_->mutex);const Impl::Key key{query,id,version};
     const auto found=impl_->entries.find(key);

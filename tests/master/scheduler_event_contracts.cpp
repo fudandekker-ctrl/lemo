@@ -35,6 +35,7 @@ struct Fixture {
         SchedulingHooks hooks;
         hooks.subscribe_changes=[source=changes](auto wake){return source->subscribe(std::move(wake));};
         NetworkSchedulingCallbacks callbacks;
+        callbacks.prepare_task=[](RemoteTask task){return make_remote_task_snapshot(std::move(task));};
         callbacks.check_cancelled=[this]{if(cancelled)throw Cancelled();};
         callbacks.subscribe_execution=hooks.subscribe_changes;
         callbacks.submit_fenced=[](const auto &action){action();};

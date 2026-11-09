@@ -34,7 +34,7 @@ public:
 private:
     std::filesystem::path extension_directory_;
 };
-// Owns process-local bridge locations; keep alive through all scans using them.
+// Owns process-local native read capabilities; keep alive through all scans using them.
 // One namespace per instance. Only request_stop may run concurrently with use.
 class HdfsFileIO final : public FileIO {
 public:

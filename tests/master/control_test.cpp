@@ -235,6 +235,7 @@ void backend_close(const fs::path &root) {
     resources.release = [&](const auto &, const auto &) { ++ledger_changes; };
     resources.finish_query = [&](const auto &, const auto &, bool) { ++ledger_changes; };
     NetworkSchedulingCallbacks hooks;
+    hooks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
     hooks.check_cancelled = [&] { if (cancelled) throw Cancelled(); };
     hooks.submit_fenced = [](const auto &action) { action(); };
     hooks.read_result = [](const auto &, const auto &, const auto &) { return std::vector<std::string>{}; };
@@ -336,6 +337,7 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     std::atomic<bool> cancel_requested{false};
     StageOutputTracker outputs(plan, "dag", std::string(64, 'a'), root);
     NetworkSchedulingCallbacks callbacks;
+    callbacks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
     callbacks.check_cancelled = [&] { if (cancel_requested) throw Cancelled(); check(++checks < 2000u, "DAG event pump failed to progress"); };
     callbacks.submit_fenced = [](const auto &action) { action(); };
     callbacks.read_result = [](const auto &, const auto &, const auto &result) { return std::vector<std::string>(result.outputs.size(),std::string(64, 'a')); };
@@ -578,6 +580,7 @@ void retired_rounds(const fs::path &root, bool executor_loss = false) {
     std::vector<TaskIdentity> accepted;
     std::atomic<bool> cancelled{false};
     NetworkSchedulingCallbacks hooks;
+    hooks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
     hooks.check_cancelled = [&] { if (cancelled) throw Cancelled(); };
     hooks.submit_fenced = [&](const auto &action) { if (cancelled) throw Cancelled(); action(); };
     hooks.read_result = [](const auto &, const auto &, const auto &) { return std::vector<std::string>{std::string(64, 'a')}; };
@@ -754,6 +757,7 @@ void membership_reclamation() {
     resources.accept=[](const auto &,const auto &action){action();return true;};
     resources.finish_query=[](const auto &,const auto &,bool){};
     NetworkSchedulingCallbacks callbacks;
+    callbacks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
     callbacks.check_cancelled=[]{};callbacks.submit_fenced=[](const auto &action){action();};
     callbacks.event=[](const auto &){};
     callbacks.read_result=[](const auto &,const auto &,const auto &){return std::vector<std::string>{};};
@@ -815,13 +819,17 @@ public:
     int outcome = 1;
     std::atomic<unsigned> sends{0}, cancels{0};
     AsyncWorkPool pool{1};
-    std::future<int> submit_async(size_t, const RemoteTask &task, std::function<std::shared_ptr<void>()>,
+    std::future<int> submit_async(size_t, const RemoteTask &task, std::function<std::shared_ptr<void>()> acquire,
         std::function<void()> done) override {
+        auto lease=acquire();
+        if(!lease) {
+            std::promise<int> promise;auto future=promise.get_future();promise.set_value(1);if(done)done();return future;
+        }
         if(task.spec.identity.task_id==0) {
             std::promise<int> promise;auto future=promise.get_future();promise.set_value(0);if(done)done();return future;
         }
         ++sends;
-        auto work=pool.submit([this] {gate->wait();return outcome;},std::move(done));
+        auto work=pool.submit([this,lease=std::move(lease)] {gate->wait();return outcome;},std::move(done));
         check(bool(work),"retirement fixture queue full");return std::move(*work);
     }
     std::future<RemoteStatus> status_async(size_t, const TaskIdentity &id,std::function<void()> done) override {
@@ -838,7 +846,7 @@ public:
         if(done)done();return future;
     }
 };
-void retirement_admission_contract(unsigned scenario) {
+void retirement_admission_contract(unsigned scenario,bool pipeline) {
     TaskSchedulerImpl owner;AsyncGate gate;
     auto backend=std::make_unique<RetirementAdmissionBackend>();auto *remote=backend.get();
     remote->gate=&gate;remote->outcome=scenario==2?0:scenario==3?2:1;
@@ -851,7 +859,12 @@ void retirement_admission_contract(unsigned scenario) {
     callbacks.event=[&](const RemoteAttempt &attempt){if(attempt.state=="abandoned")++abandoned;};
     callbacks.read_result=[](const auto &,const auto &,const auto &){return std::vector<std::string>{};};
     callbacks.confirm_result=[](const auto &,const auto &,const auto &,const auto &){return PreparedTaskResult{[]{}};};
-    if(scenario==0)callbacks.prepare_attempt=[&](auto &task){if(task.spec.identity.task_id==1)gate.wait();};
+    if(pipeline) {
+        callbacks.prepare_task=[](RemoteTask task){return make_remote_task_snapshot(std::move(task));};
+        if(scenario==0)callbacks.validate_worker=[&](const auto &task,const auto &) {
+            if(task.spec.identity.task_id==1)gate.wait();
+        };
+    } else if(scenario==0)callbacks.prepare_attempt=[&](auto &task){if(task.spec.identity.task_id==1)gate.wait();};
     auto query=owner.create_query("retirement-admission",{},hooks,cspark::test::with_dispatch(callbacks),std::move(backend));
     struct Release {AsyncGate &gate;~Release(){gate.open();}} release{gate};
     query->initialize();query->submit_tasks({1,1},{simulated_task("retirement-admission",1,0),simulated_task("retirement-admission",1,1)});
@@ -860,6 +873,9 @@ void retirement_admission_contract(unsigned scenario) {
     bool failed=false;
     while(!failed){for(const auto &event:cspark::test::observe_scheduler(*query))failed|=event.kind==TaskSetEventKind::FetchFailed;
         check(std::chrono::steady_clock::now()<deadline,"fixture did not retire Stage after input loss");std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+    while(released<1){check(std::chrono::steady_clock::now()<deadline,"failed sibling did not release its reservation");std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+    check(reserved==2 && released==1 && remote->cancels==0 && !abandoned,
+        "retirement released an in-flight admission before its outcome");
     gate.open();
     while(released<2 && !abandoned){check(std::chrono::steady_clock::now()<deadline,"retirement did not reconcile admission");std::this_thread::sleep_for(std::chrono::milliseconds(1));}
     query->detach();
@@ -869,11 +885,13 @@ void retirement_admission_contract(unsigned scenario) {
     else check(released==1 && remote->cancels==1 && abandoned==1,
         "accepted/unknown submission released without termination proof");
     check(remote->sends==(scenario==0?0u:1u),"retirement sent late or duplicate work");
+    std::cout<<"PASS retirement admission scenario="<<scenario<<" pipeline="<<pipeline<<'\n';
 }
 void capability_snapshot_query(const fs::path &root) {
     auto backend = std::make_unique<AsyncBackend>();
     auto *fixture = backend.get();
     NetworkSchedulingCallbacks callbacks;
+    callbacks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
     callbacks.check_cancelled = [] {};
     callbacks.submit_fenced = [](const auto &action) { action(); };
     callbacks.read_result = [](const auto &, const auto &, const auto &) { return std::vector<std::string>{}; };
@@ -900,7 +918,7 @@ public:
     std::promise<int> pending;
     std::function<void()> completed;
     std::shared_ptr<void> lease;
-    bool started = false;
+    std::atomic<bool> started{false};
     std::future<int> submit_async(size_t, const RemoteTask &,
         std::function<std::shared_ptr<void>()> acquire, std::function<void()> done) override {
         lease = acquire(); completed = std::move(done); started = true;
@@ -915,11 +933,15 @@ public:
     void release() { lease.reset(); pending.set_value(0); completed(); }
 };
 void callback_scheduler(const fs::path &root) {
-    TaskSchedulerImpl owner;
+    // Hold twelve replies on one simulated registration to test thread release,
+    // rather than the separately tested default per-Worker send backpressure.
+    DispatchPipelineLimits limits; limits.worker_sends = 12;
+    TaskSchedulerImpl owner(limits);
     std::vector<std::shared_ptr<TaskSchedulerQuery>> queries;
     std::vector<CallbackBackend *> backends;
     std::atomic<unsigned> selected{0};
     NetworkSchedulingCallbacks callbacks;
+    callbacks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
     callbacks.check_cancelled = [] {};
     callbacks.submit_fenced = [](const auto &) { throw std::runtime_error("async scheduler used blocking fence"); };
     callbacks.acquire_dispatch = [] { return std::make_shared<int>(1); };
@@ -929,7 +951,7 @@ void callback_scheduler(const fs::path &root) {
     callbacks.confirm_result = [&](const auto &, const auto &, const auto &, const auto &) {
         return PreparedTaskResult{ [&] { ++selected; }};
     };
-    // More pending sends than the eight preparation/I/O workers; no send owns one.
+    // More pending replies than the eight sender workers; replies retain leases, not threads.
     for (unsigned i = 0; i < 12; ++i) {
         const auto id = "callback-" + std::to_string(i);
         auto backend = std::make_unique<CallbackBackend>(); backends.push_back(backend.get());
@@ -1049,6 +1071,7 @@ void dispatch_retry(const fs::path &root, bool cancel) {
     std::atomic<bool> cancelled{false}, selected{false};
     std::atomic<unsigned> released{0};
     NetworkSchedulingCallbacks callbacks;
+    callbacks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
     callbacks.check_cancelled = [&] { if (cancelled) throw Cancelled(); };
     callbacks.submit_fenced = [&](const auto &send) { fence.run(send); };
     callbacks.acquire_dispatch = [&] { return fence.try_acquire(callbacks.check_cancelled); };
@@ -1308,10 +1331,11 @@ void coordinator_dispatch(const fs::path &root) {
         }
     };
     wait([&] { return sends == 2 && reservations == 2; });
-    // An unrelated query on the same owner can use transport workers while
-    // both synchronous Coordinator submissions remain blocked.
+    // An unrelated query on the same owner can prepare and send while
+    // both Coordinator submission replies remain blocked.
     std::atomic<bool> selected{false};
     NetworkSchedulingCallbacks callbacks;
+    callbacks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
     callbacks.check_cancelled = [] {};
     callbacks.submit_fenced = [](const auto &send) { send(); };
     callbacks.event = [](const auto &) {};
@@ -1344,9 +1368,10 @@ void coordinator_dispatch(const fs::path &root) {
 void coordinator_parallel_preparation(const fs::path &root, unsigned scenario) {
     fs::create_directories(root);
     AsyncGate gate;
-    std::atomic<unsigned> checking{0}, checks{0}, peak{0}, sends{0}, rejected_sends{0}, released{0};
+    std::atomic<unsigned> checking{0}, checks{0}, peak{0}, sends{0}, rejected_sends{0}, released{0}, entered_releases{0};
     std::mutex ledger;
     std::map<std::string,std::string> held;
+    std::set<std::string> entered;
     const auto update_peak = [](auto &maximum,unsigned value) {
         auto old = maximum.load(); while (old < value && !maximum.compare_exchange_weak(old,value)) {}
     };
@@ -1369,6 +1394,9 @@ void coordinator_parallel_preparation(const fs::path &root, unsigned scenario) {
                 return {0,out.str()};
             }
             if (command == worker_rpc::submit_command) {
+                std::string separator; std::getline(in, separator);
+                const auto task = decode_remote_task({std::istreambuf_iterator<char>(in), {}});
+                { std::lock_guard<std::mutex> lock(ledger); entered.insert(remote_task_key(task.spec.identity)); }
                 ++sends; if (unsupported) ++rejected_sends;
                 return {0,"accepted"};
             }
@@ -1392,7 +1420,9 @@ void coordinator_parallel_preparation(const fs::path &root, unsigned scenario) {
         return true;
     };
     hooks.release = [&](const auto &,const TaskIdentity &id) {
-        std::lock_guard<std::mutex> lock(ledger); held.erase(remote_task_key(id)); ++released;
+        std::lock_guard<std::mutex> lock(ledger);
+        if (entered.count(remote_task_key(id))) ++entered_releases;
+        held.erase(remote_task_key(id)); ++released;
     };
     hooks.accept = [](const auto &,const auto &publish) { publish(); return true; };
     hooks.finish_query = [&](const SchedulingWorker &worker,const auto &,bool closed) {
@@ -1445,15 +1475,17 @@ void coordinator_parallel_preparation(const fs::path &root, unsigned scenario) {
         check(coordinator.request_cancel(),"prepared query cancellation was rejected");
     }
     check(execution.get() == (scenario==2 ? 2 : 1),"parallel preparation lost failure/cancellation outcome");
-    check(checking == 0 && peak == 2 && checks >= 2 && checks <= workers.size()*2 && rejected_sends == 0 && released == 0,
+    check(checking == 0 && peak == 2 && checks >= 2 && checks <= workers.size()*2 && rejected_sends == 0 && entered_releases == 0,
         "parallel capability preparation leaked work, submitted unsupported Task or released unknown occupancy");
     if (scenario==1) check(sends==0,"cancelled preparation submitted a Task");
     { std::lock_guard<std::mutex> lock(ledger); check(held.empty(),"query close left preparation reservations"); }
     std::cout << "PASS Coordinator parallel preparation scenario=" << scenario << " peak=2\n";
 }
-void callback_concurrency(const fs::path &root) {
-    // Keep the original two held preparation slots and eight Tasks on the new pipeline.
-    DispatchPipelineLimits limits; limits.preparation_threads=2;
+void callback_concurrency(const fs::path &root, bool pipeline_peers) {
+    // Preserve the saturated legacy-peer case; the all-pipeline case leaves
+    // one shared preparation slot for peers while retaining the query limit of two.
+    DispatchPipelineLimits limits; limits.preparation_threads=pipeline_peers ? 3 : 2;
+    if (pipeline_peers) limits.query_prepared_tasks=2;
     TaskSchedulerImpl owner(limits);
     AsyncGate prepare_gate, read_gate, confirm_gate;
     std::atomic<unsigned> preparing{0}, reading{0}, confirming{0}, prepare_calls{0}, read_calls{0}, confirm_calls{0}, selected{0};
@@ -1465,7 +1497,6 @@ void callback_concurrency(const fs::path &root) {
     callbacks.check_cancelled = [] {};
     callbacks.submit_fenced = [](const auto &action) { action(); };
     callbacks.event = [](const auto &) {};
-    callbacks.concurrent_preparation = [](const auto &) { return true; };
     callbacks.prepare_task = [&](RemoteTask task) {
         const auto active = ++preparing; peak(prepare_peak, active); ++prepare_calls;
         check(active <= 2, "query exceeded concurrent preparation bound");
@@ -1513,6 +1544,7 @@ void callback_concurrency(const fs::path &root) {
         auto done = std::make_shared<std::atomic<bool>>(false);
         NetworkSchedulingCallbacks hooks;
         hooks.check_cancelled = [] {}; hooks.submit_fenced = [](const auto &action) { action(); }; hooks.event = [](const auto &) {};
+        if (pipeline_peers) hooks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
         hooks.read_result = [](const auto &, const auto &, const auto &) { return std::vector<std::string>{std::string(64, 'a')}; };
         hooks.confirm_result = [done](const auto &, const auto &, const auto &, const auto &) {
             return PreparedTaskResult{ [done] { done->store(true); }};
@@ -1592,7 +1624,7 @@ void cancel_result_read(const fs::path &root) {
     callbacks.check_cancelled = [&] { if (cancelled.load()) throw Cancelled(); };
     callbacks.submit_fenced = [&](const auto &action) { callbacks.check_cancelled(); action(); };
     callbacks.event = [](const auto &) {};
-    callbacks.concurrent_preparation = [](const auto &) { return true; };
+    callbacks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
     callbacks.read_result = [&](const auto &, const auto &, const auto &) {
         ++reads; gate.wait(); return std::vector<std::string>{std::string(64, 'a')};
     };
@@ -1623,6 +1655,7 @@ void failed_result_read(const fs::path &root) {
     NetworkSchedulingCallbacks callbacks;
     callbacks.check_cancelled = [] {}; callbacks.submit_fenced = [](const auto &action) { action(); };
     callbacks.event = [](const auto &) {};
+    callbacks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
     std::atomic<unsigned> confirms{0};
     callbacks.read_result = [](const auto &, const auto &, const auto &) -> std::vector<std::string> {
         throw std::runtime_error("fixture output metadata rejected");
@@ -1694,6 +1727,7 @@ void scheduling_cycle(const fs::path &root) {
         if(summary)summary(stage,round,count);
     };
     NetworkSchedulingCallbacks callbacks;
+    callbacks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
     callbacks.check_cancelled = [] {};
     callbacks.submit_fenced = [](const auto &action) { action(); };
     callbacks.event = [](const auto &) {};
@@ -1726,10 +1760,11 @@ void scheduling_cycle(const fs::path &root) {
     std::cout << "Scheduling cycle " << task_count << " tasks/" << worker_count << " candidates: " << elapsed << " us\n";
 }
 void completed_readiness(const fs::path &root) {
-    size_t pending = 0;
+    std::atomic<size_t> pending{0};
     SchedulingHooks hooks;
     hooks.task_set_pending = [&](uint32_t, uint64_t, size_t count) { pending = count; };
     NetworkSchedulingCallbacks callbacks;
+    callbacks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
     callbacks.check_cancelled = [] {};
     callbacks.submit_fenced = [](const auto &action) { action(); };
     callbacks.event = [](const auto &) {};
@@ -1737,9 +1772,16 @@ void completed_readiness(const fs::path &root) {
     callbacks.confirm_result = [](const auto &, const auto &, const auto &, const auto &) {
         return PreparedTaskResult{ [] {}};
     };
-    TaskSchedulerImpl query_owner; auto query_context = query_owner.create_query("completed-ready", {},hooks,cspark::test::with_dispatch(callbacks), std::make_unique<AsyncBackend>()); auto &query = *query_context;
+    auto backend = std::make_unique<AsyncBackend>(); auto *remote = backend.get();
+    remote->nodes[0].slots = 0;
+    TaskSchedulerImpl query_owner; auto query_context = query_owner.create_query("completed-ready", {},hooks,cspark::test::with_dispatch(callbacks), std::move(backend)); auto &query = *query_context;
     query.initialize(); query.submit_tasks({1, 1}, {simulated_task("completed-ready", 1, 0)});
-    check(pending == 1, "TaskSet submission did not publish pending summary");
+    const auto ready_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (pending != 1) {
+        check(std::chrono::steady_clock::now() < ready_deadline, "prepared TaskSet did not publish pending summary");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    { auto lock = query.lock_state(); remote->nodes[0].slots = 1; }
     std::vector<TaskSetEvent> events;
     for (unsigned turn = 0; turn < 5 && events.empty(); ++turn) events = cspark::test::observe_scheduler(query);
     check(events.size() == 1 && events[0].kind == TaskSetEventKind::Completed && pending == 0,
@@ -1766,22 +1808,28 @@ void completed_readiness(const fs::path &root) {
 }
 void detached_readiness(const fs::path &root) {
     TaskSchedulerImpl owner;
-    size_t pending = 0;
+    std::atomic<size_t> pending{0};
     SchedulingHooks hooks;
     hooks.task_set_pending = [&](uint32_t, uint64_t, size_t count) { pending = count; };
     NetworkSchedulingCallbacks callbacks;
+    callbacks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
     callbacks.check_cancelled = [] {};
     callbacks.submit_fenced = [](const auto &action) { action(); };
     callbacks.read_result = [](const auto &, const auto &, const auto &) { return std::vector<std::string>{}; };
     callbacks.confirm_result = [](const auto &, const auto &, const auto &, const auto &) { return PreparedTaskResult{ {}}; };
     callbacks.event = [](const auto &) {};
-    auto query = owner.create_query("detach-ready", {},hooks,cspark::test::with_dispatch(callbacks), std::make_unique<AsyncBackend>());
-    // Hold the state lock across submission and detach: no dispatch or timing
-    // assumption is needed to exercise a pending readiness entry.
-    auto lock = query->lock_state();
+    auto backend = std::make_unique<AsyncBackend>(); backend->nodes[0].slots = 0;
+    auto query = owner.create_query("detach-ready", {},hooks,cspark::test::with_dispatch(callbacks), std::move(backend));
+    // Prepare without capacity, then detach an actual ready FIFO entry.
     query->initialize();
     query->submit_tasks({1, 1}, {simulated_task("detach-ready", 1, 0)});
-    check(pending == 1, "submission did not advertise pending readiness");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (pending != 1) {
+        check(std::chrono::steady_clock::now() < deadline, "prepared TaskSet did not advertise readiness");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    auto lock = query->lock_state();
+    check(query->attempts().empty(), "zero capacity dispatched a pending Task");
     query->detach();
     check(pending == 0, "detached live context retained FIFO readiness");
     query->detach();
@@ -1807,6 +1855,7 @@ void query_lock_progress() {
     };
     const auto create=[&](const std::string &id,std::atomic<unsigned> &sends) {
         NetworkSchedulingCallbacks callbacks;
+        callbacks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
         callbacks.check_cancelled=[]{};callbacks.submit_fenced=[](const auto &send){send();};
         callbacks.event=[](const auto &){};
         callbacks.read_result=[](const auto &,const auto &,const auto &){return std::vector<std::string>{std::string(64,'a')};};
@@ -1851,6 +1900,7 @@ void taskset_offers(const fs::path &root) {
     std::vector<TaskIdentity> dispatched;
     SchedulingWorker worker{{"127.0.0.1",1},"instance","generation",3};
     worker.task_protocol=WorkerInventory{}.task_protocol;
+    std::atomic<bool> admit{false};
     SchedulingHooks ledger;
     ledger.discover = [&] { return std::vector<SchedulingWorker>{worker}; };
     ledger.valid = [](const auto &) { return true; };
@@ -1867,7 +1917,7 @@ void taskset_offers(const fs::path &root) {
     ledger.resource_domain = &reservations;
     ledger.offers = [&] {
         std::lock_guard<std::mutex> lock(mutex);
-        return std::vector<SchedulingCandidate>{{worker,true,static_cast<uint32_t>(reservations.size())}};
+        return std::vector<SchedulingCandidate>{{worker,admit.load(),static_cast<uint32_t>(reservations.size())}};
     };
     FifoTaskQueue fifo;
     const auto first = fifo.admit("older"), second = fifo.admit("younger");
@@ -1875,6 +1925,7 @@ void taskset_offers(const fs::path &root) {
     const auto create = [&](const std::string &id, uint64_t ticket) {
         auto backend = std::make_unique<AsyncBackend>(); backend->status_gate = &gate;
         NetworkSchedulingCallbacks callbacks;
+        callbacks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
         callbacks.check_cancelled = [] {};
         callbacks.submit_fenced = [](const auto &action) { action(); };
         callbacks.read_result = [](const auto &, const auto &, const auto &) { return std::vector<std::string>{std::string(64, 'a')}; };
@@ -1893,12 +1944,24 @@ void taskset_offers(const fs::path &root) {
     older->submit_tasks({2,1},{simulated_task("older",2,7),simulated_task("older",2,1),simulated_task("older",2,99)});
     older_lock.unlock();
     const auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    const auto ready = [&](const std::string &id, size_t count) {
+        const auto state = "query \"" + id + "\" unprepared=0 preparing=0 ready=" + std::to_string(count) + " ";
+        while (owner.diagnostics().find(state) == std::string::npos) {
+            check(std::chrono::steady_clock::now() < deadline, "FIFO fixture Tasks did not become ready");
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    ready("older", 4);
+    admit = true;
+    cspark::test::observe_scheduler(*older);
+
     for (;;) {
         { std::lock_guard<std::mutex> lock(mutex); if (dispatched.size() == 3) break; }
         check(std::chrono::steady_clock::now()<deadline,"ordered TaskSet offers did not fill available slots");
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     younger_lock.unlock();
+    ready("younger", 1);
     {
         std::lock_guard<std::mutex> lock(mutex);
         check(dispatched.size()==3 && std::all_of(dispatched.begin(),dispatched.end(),[](const auto &id) {
@@ -1937,12 +2000,14 @@ void pending_offer_bound(const fs::path &root) {
     };
     hooks.task_set_pending=[&](uint32_t,uint64_t,size_t){decisions_in_round=0;};
     NetworkSchedulingCallbacks callbacks;
+    callbacks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
     callbacks.check_cancelled = [] {};
     callbacks.submit_fenced = [](const auto &action) { action(); };
     callbacks.read_result = [](const auto &, const auto &, const auto &) { return std::vector<std::string>{}; };
     callbacks.confirm_result = [](const auto &, const auto &, const auto &, const auto &) { return PreparedTaskResult{ {}}; };
     callbacks.event = [](const auto &) {};
-    TaskSchedulerImpl query_owner; auto query_context = query_owner.create_query("pending",{},hooks,cspark::test::with_dispatch(callbacks),std::make_unique<AsyncBackend>()); auto &query = *query_context;
+    DispatchPipelineLimits limits; limits.preparation_threads = 1;
+    TaskSchedulerImpl query_owner(limits); auto query_context = query_owner.create_query("pending",{},hooks,cspark::test::with_dispatch(callbacks),std::make_unique<AsyncBackend>()); auto &query = *query_context;
     query.initialize();
     std::vector<RemoteTask> tasks;
     for (uint32_t i=0;i<2000;++i) tasks.push_back(simulated_task("pending",4,i));
@@ -1983,7 +2048,10 @@ void global_progress(const fs::path &root, int mode, bool cancel_first=false) {
         NetworkSchedulingCallbacks callbacks;
         callbacks.check_cancelled=[&,cancellable]{if(cancellable && cancelled.load())throw Cancelled();};
         callbacks.submit_fenced=[&,cancellable](const auto &action){if(cancellable && cancelled.load())throw Cancelled();action();};
-        callbacks.prepare_attempt=[prepare](auto &){if(prepare)prepare->wait();};
+        callbacks.prepare_task=[prepare](RemoteTask task){
+            if(prepare)prepare->wait();
+            return make_remote_task_snapshot(std::move(task));
+        };
         callbacks.read_result = [](const auto &, const auto &, const auto &) { return std::vector<std::string>{std::string(64, 'a')}; };
         callbacks.confirm_result = [&,result](const auto &,const auto &,const auto &, const auto &) {
             if(result)result->wait();
@@ -2053,17 +2121,15 @@ void delayed_stage_validation(const fs::path &root, bool delay_read = false) {
     callbacks.check_cancelled=[]{};
     callbacks.submit_fenced=[](const auto &action){action();};
     callbacks.event=[](const auto &){};
+    callbacks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
     callbacks.read_result = [](const auto &, const auto &, const auto &) { return std::vector<std::string>{std::string(64, 'a')}; };
     callbacks.confirm_result = [&](const RemoteTask &task,const auto &,const auto &, const auto &) {
         if(task.spec.identity.task_id==0 && task.spec.identity.attempt_id==0)gate.wait();
         return PreparedTaskResult{[&,id=task.spec.identity]{selected.push_back(id);}};
     };
     if (delay_read) {
-        callbacks.concurrent_preparation = [&](const RemoteTask &task) {
-            check(task.spec.identity.attempt_id == expected_attempt, "concurrency marker received stale Attempt identity");
-            return true;
-        };
         callbacks.read_result = [&](const RemoteTask &task, const auto &, const auto &) {
+            check(task.spec.identity.attempt_id == expected_attempt, "result read received stale Attempt identity");
             if (task.spec.identity.task_id == 0 && task.spec.identity.attempt_id == 0) gate.wait();
             return std::vector<std::string>{std::string(64, 'a')};
         };
@@ -2115,6 +2181,7 @@ void sparse_task_events(const fs::path &root) {
     auto *remote = backend.get(); remote->nodes[0].slots = count;
     std::atomic<uint64_t> checks{0}, selected{0};
     NetworkSchedulingCallbacks callbacks;
+    callbacks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
     callbacks.check_cancelled = [&] { ++checks; };
     callbacks.submit_fenced = [](const auto &action) { action(); };
     callbacks.event = [](const auto &) {};
@@ -2175,6 +2242,7 @@ void event_deadlines(const fs::path &root, bool admission) {
     ledger.accept = [](const auto &, const auto &publish) { publish(); return true; };
     ledger.finish_query = [](const auto &, const auto &, bool) {};
     NetworkSchedulingCallbacks callbacks;
+    callbacks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
     callbacks.check_cancelled = [] {};
     callbacks.submit_fenced = [](const auto &action) { action(); };
     callbacks.event = [](const auto &) {};
@@ -2210,6 +2278,7 @@ void event_deadlines(const fs::path &root, bool admission) {
 void indexed_status_queries(const fs::path &root) {
     TaskSchedulerImpl owner;
     NetworkSchedulingCallbacks callbacks;
+    callbacks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
     callbacks.check_cancelled = [] {};
     callbacks.submit_fenced = [](const auto &action) { action(); };
     callbacks.event = [](const auto &) {};
@@ -2267,6 +2336,7 @@ void pushed_task_status(const fs::path &root) {
     TaskSchedulerImpl owner;auto backend=std::make_unique<PushedStatusBackend>();auto *remote=backend.get();
     std::atomic<unsigned> selected{0},released{0};
     NetworkSchedulingCallbacks callbacks;
+    callbacks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
     callbacks.check_cancelled=[]{};callbacks.submit_fenced=[](const auto &action){action();};callbacks.event=[](const auto &attempt){
         std::cerr<<"push fixture "<<task_name(attempt.identity)<<' '<<attempt.state<<' '<<attempt.detail<<'\n';
     };
@@ -2375,6 +2445,7 @@ void detached_status_progress() {
     auto backend=std::make_unique<AsyncBackend>();backend->submit_gate=&gate;
     backend->nodes[0].task_status_updates=true;
     NetworkSchedulingCallbacks callbacks;
+    callbacks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
     callbacks.check_cancelled=[]{};callbacks.submit_fenced=[](const auto &action){action();};callbacks.event=[](const auto &){};
     callbacks.read_result=[](const auto &,const auto &,const auto &){return std::vector<std::string>{std::string(64,'a')};};
     callbacks.confirm_result=[&](const auto &,const auto &,const auto &,const auto &){return PreparedTaskResult{[&]{++selected;}};};

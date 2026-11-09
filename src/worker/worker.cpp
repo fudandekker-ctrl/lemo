@@ -5,7 +5,7 @@
 #include "cspark/storage/immutable_file.hpp"
 #include "cspark/storage/storage.hpp"
 #include "cspark/storage/s3_write.hpp"
-#include "cspark/storage/hdfs_bridge.hpp"
+#include "cspark/storage/hdfs_files.hpp"
 #include <charconv>
 #include <cstdlib>
 
@@ -33,33 +33,29 @@ std::shared_ptr<ResultCursor> WorkerNode::open_result(const std::string &file,co
     {std::lock_guard<std::mutex> lock(mutex_);instance=instance_;}
     if(file.rfind("s3://",0)==0 || file.rfind("hdfs://",0)==0) {
         auto stop=std::make_shared<std::atomic<bool>>(false);
-        std::shared_ptr<HdfsRangeBridge> bridge;
-        std::shared_ptr<WebHdfsReader> reader;
+        std::shared_ptr<HdfsReadSession> hdfs;
         DuckDBExecutor configuration(instance);
         if(file.rfind("s3://",0)==0)configure_s3(configuration);
         else {
-            configure_httpfs(configuration);
-            const auto environment=[](const char *name) {const auto value=std::getenv(name);return std::string(value?value:"");};
-            reader=std::make_shared<WebHdfsReader>(environment("CSPARK_HDFS_ENDPOINT"),
-                environment("CSPARK_HDFS_AUTHORITY"),environment("CSPARK_HDFS_USER"));
-            bridge=std::make_shared<HdfsRangeBridge>(*reader,result_directory_/descriptor.token);
+            hdfs=std::make_shared<HdfsReadSession>();
+            hdfs->configure(configuration);
         }
         return std::make_shared<ResultCursor>(instance,std::vector<std::string>{file},descriptor,
-            [file,bytes,sha256,stop,bridge,reader](size_t,const std::function<void()> &check) {
+            [file,bytes,sha256,stop,hdfs](size_t,const std::function<void()> &check) {
                 check();
-                if(!bridge) {
+                if(!hdfs) {
                     if(!verify_s3_receipt(file,{bytes,sha256},fingerprint_bytes(file).sha256,stop.get()))
                         throw ResultFetchError("08006","remote result fingerprint differs");
                     return file;
                 }
-                // Result paths are private and immutable. The bridge separately
-                // pins FileStatus across range reads; verify the published bytes.
-                const auto location=bridge->location(file,bytes);
-                if(reader->fingerprint_result(file,bytes,check).sha256!=sha256)
+                // Result paths are private and immutable. The native session
+                // pins FileStatus across reads and verifies the published bytes.
+                const auto location=hdfs->location(file,bytes);
+                if(hdfs->fingerprint(file,bytes,check).sha256!=sha256)
                     throw ResultFetchError("08006","remote result fingerprint differs");
                 check();return location;
-            },ResultCursor::ReleaseFile{},[stop,bridge,reader] {
-                stop->store(true);if(bridge)bridge->request_stop();if(reader)reader->request_stop();
+            },ResultCursor::ReleaseFile{},[stop,hdfs] {
+                stop->store(true);if(hdfs)hdfs->request_stop();
             });
     }
     return std::make_shared<ResultCursor>(std::move(instance),std::vector<std::string>{file},descriptor,

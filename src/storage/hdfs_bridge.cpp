@@ -55,9 +55,8 @@ struct HdfsRangeBridge::Impl {
     Status stat(const std::string &uri) {
         return hdfs_detail::stat(reader, uri);
     }
-    Impl(WebHdfsReader source, const std::filesystem::path &temporary)
+    explicit Impl(WebHdfsReader source)
         : reader(std::move(source)) {
-        (void)temporary;
         std::random_device random;
         std::ostringstream name; name << std::hex;
         for (int i = 0; i < 4; ++i) name << random() << '-';
@@ -201,8 +200,8 @@ struct HdfsRangeBridge::Impl {
         }
     }
 };
-HdfsRangeBridge::HdfsRangeBridge(WebHdfsReader reader, const std::filesystem::path &temporary)
-    : impl_(std::make_unique<Impl>(std::move(reader), temporary)) {}
+HdfsRangeBridge::HdfsRangeBridge(WebHdfsReader reader)
+    : impl_(std::make_unique<Impl>(std::move(reader))) {}
 HdfsRangeBridge::~HdfsRangeBridge() = default;
 HdfsReadStats HdfsRangeBridge::stats() const noexcept { return impl_->reader.stats(); }
 void HdfsRangeBridge::request_stop() { impl_->stop(); }

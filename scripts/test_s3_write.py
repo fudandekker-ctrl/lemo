@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Conditional native S3 PUT and uncertain-outcome verification against Moto."""
+from urllib.parse import parse_qs
+import json
 import concurrent.futures
 import hashlib
 import logging
@@ -16,6 +18,56 @@ from botocore.awsrequest import AWSRequest
 from botocore.credentials import Credentials
 from moto.server import ThreadedMotoServer
 
+def live_backend():
+    """Opt-in dedicated empty backend; never delete result objects as qualification."""
+    config_path = pathlib.Path(os.environ['CSPARK_S3_WRITE_LIVE_CONFIG'])
+    config = json.loads(config_path.read_text())
+    assert config['private_instance'] is True
+    bucket = config['bucket']
+    assert bucket.startswith('cspark-io-') and len(bucket) > 24
+    env = dict(os.environ, AWS_ACCESS_KEY_ID=config['access_key'], AWS_SECRET_ACCESS_KEY=config['secret_key'],
+               AWS_REGION='us-east-1', CSPARK_S3_ENDPOINT=config['endpoint'], CSPARK_S3_USE_SSL='false',
+               CSPARK_S3_URL_STYLE='path')
+    env.pop('AWS_SESSION_TOKEN', None)
+    client = boto3.client('s3', endpoint_url='http://' + config['endpoint'], region_name='us-east-1',
+                          aws_access_key_id=config['access_key'], aws_secret_access_key=config['secret_key'])
+    assert not client.list_buckets()['Buckets'], 'live validation requires an empty private instance'
+    client.create_bucket(Bucket=bucket)
+    report = pathlib.Path(config['report'])
+    report.parent.mkdir(parents=True, exist_ok=True)
+    cases = []
+    succeeded = False
+    try:
+        with tempfile.TemporaryDirectory(prefix='live-s3-write-', dir=report.parent) as temporary:
+            root = pathlib.Path(temporary)
+            source = root / 'data'; payload = bytes(range(251)) * 60000; source.write_bytes(payload)
+            other = root / 'other'; other.write_bytes(b'replacement-must-not-win')
+            def run(mode, path, key, expected):
+                result = subprocess.run([sys.argv[1], mode, str(path), 's3://' + bucket + '/' + key],
+                                        env=env, capture_output=True, text=True, timeout=20)
+                cases.append({'mode': mode, 'key': key, 'returncode': result.returncode, 'expected': expected})
+                assert result.returncode == expected, (mode, result.returncode, result.stderr)
+            run('engine-publish', source, 'data', 0)
+            assert client.get_object(Bucket=bucket, Key='data')['Body'].read() == payload
+            expected_token = hashlib.sha256(('s3://' + bucket + '/data').encode()).hexdigest()
+            assert client.head_object(Bucket=bucket, Key='data')['Metadata']['cspark-publication'] == expected_token
+            run('engine-publish', other, 'data', 2)
+            run('engine-publish', source, 'data', 2)
+            assert client.get_object(Bucket=bucket, Key='data')['Body'].read() == payload
+            run('engine-concurrent', other, 'race', 0)
+            run('engine-cancel-before', other, 'cancelled', 5)
+            assert not client.list_multipart_uploads(Bucket=bucket).get('Uploads'), 'live multipart uploads leaked'
+            assert set(x['Key'] for x in client.list_objects_v2(Bucket=bucket)['Contents']) == {'data', 'race'}
+            succeeded = True
+    finally:
+        report.write_text(json.dumps({'status': 'passed' if succeeded else 'failed',
+            'cases': cases, 'bucket': bucket, 'scope': 'dedicated live backend byte upload, receipt, conditional conflicts, concurrent shared-instance writer/reader, pre-cancel and multipart cleanup; not object-delete qualification or full SQL/reaper acceptance'}, indent=2))
+    print('PASS dedicated live S3 upload; object-delete qualification not claimed')
+
+if os.environ.get('CSPARK_S3_WRITE_LIVE_CONFIG'):
+    live_backend()
+    sys.exit(0)
+
 logging.getLogger('werkzeug').setLevel(logging.ERROR)
 server = ThreadedMotoServer(ip_address='127.0.0.1', port=0, verbose=False)
 server.start()
@@ -31,6 +83,7 @@ try:
     s3.create_bucket(Bucket='cspark-test')
     original = server._server.app
     observed, all_requests, lock = [], [], threading.Lock()
+    denied_aborts = set()
     cancelled_release = threading.Event()
     master_delay_done = False
     def instrument(environ, start_response):
@@ -83,8 +136,15 @@ try:
         if environ['REQUEST_METHOD'] == 'DELETE' and path.endswith('/receipt-race'):
             s3.put_object(Bucket='cspark-test', Key='receipt-race', Body=b'replaced-after-GET')
         if environ['REQUEST_METHOD'] == 'DELETE':
-            assert environ.get('HTTP_IF_MATCH', '').startswith('"')
-            assert environ.get('HTTP_IF_MATCH') != '*'
+            query = parse_qs(environ.get('QUERY_STRING', ''))
+            if 'uploadId' in query:
+                assert len(query['uploadId']) == 1 and query['uploadId'][0], 'multipart abort requires exact upload ID'
+                if path in denied_aborts:
+                    start_response('503 Service Unavailable', [('Content-Length', '0')])
+                    return [b'']
+            else:
+                assert environ.get('HTTP_IF_MATCH', '').startswith('"')
+                assert environ.get('HTTP_IF_MATCH') != '*'
         if path.endswith('/denied'):
             body = b'private error details must not escape'
             start_response('403 Forbidden', [('Content-Length', str(len(body)))])
@@ -118,6 +178,31 @@ try:
             assert 'cspark-test-secret' not in result.stderr and 'test-session-token' not in result.stderr
             assert 'private error details' not in result.stderr
             return result
+        run('engine-publish', source, 'engine-small')
+        assert s3.get_object(Bucket='cspark-test', Key='engine-small')['Body'].read() == payload
+        assert len(s3.head_object(Bucket='cspark-test', Key='engine-small')['Metadata']['cspark-publication']) == 64
+        run('engine-publish', other, 'engine-small', 2)
+        assert s3.get_object(Bucket='cspark-test', Key='engine-small')['Body'].read() == payload
+        run('engine-cancel-before', source, 'engine-before', 5)
+        large = root / 'engine-large'; large.write_bytes(bytes(range(251)) * 60000)
+        run('engine-publish', large, 'engine-large')
+        assert s3.get_object(Bucket='cspark-test', Key='engine-large')['Body'].read() == large.read_bytes()
+        run('engine-publish', large, 'engine-large', 2)
+        assert s3.get_object(Bucket='cspark-test', Key='engine-large')['Body'].read() == large.read_bytes()
+        run('engine-concurrent', source, 'engine-concurrent')
+        assert not s3.list_multipart_uploads(Bucket='cspark-test').get('Uploads'), 'completed engine multipart leaked'
+        run('engine-publish', large, 'engine-abort-failure')
+        denied_aborts.add('/cspark-test/engine-abort-failure')
+        run('engine-publish', large, 'engine-abort-failure', 3)
+        assert s3.get_object(Bucket='cspark-test', Key='engine-abort-failure')['Body'].read() == large.read_bytes()
+        abandoned = s3.list_multipart_uploads(Bucket='cspark-test').get('Uploads', [])
+        assert len(abandoned) == 1 and abandoned[0]['Key'] == 'engine-abort-failure'
+        denied_aborts.clear()
+        # Fixture/operator cleanup only: production keeps uncertain ownership,
+        # never declares a failed abort to be a harmless pre-dispatch conflict.
+        for upload in abandoned:
+            s3.abort_multipart_upload(Bucket='cspark-test', Key=upload['Key'], UploadId=upload['UploadId'])
+
         before_reserved = len(observed)
         for operation in ('reserved-missing', 'reserved-aborted', 'reserved-changed'):
             run(operation, source, operation, 1)
