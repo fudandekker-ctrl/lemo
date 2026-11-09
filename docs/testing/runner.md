@@ -358,7 +358,9 @@ nightly / 单轮 / trace / 准备均由 `nightly_resources.py` 动态申请远�
 
 选定 SQL 的 Parquet 内部诊断可使用 `--duckdb-parquet-diagnostics`，制品准备、trace 预检及执行须保持一致；计时定义、固定源码补丁与嵌套关系见[性能计量](benchmarking.md#选配-parquet-内部计时制品)。普通库和诊断库独立保留，不替换共享依赖。
 
-宿主机没有 Python 3 时，站点可显式设置 `resource_helper_image` 为已有固定镜像的 SHA256。资源 helper 只借用其解释器，保留 host PID/network、原 remote_parent registry/flock 及宿主 Docker 接口，端口观察读取同一网络命名空间的 `/proc/net/tcp`/`tcp6`。这不改变分配策略、所有权或失败保留规则；运行仍通过统一入口，不手工接管其他运行。
+源码快照排除顶层 `.deps/`、`build/`、`runs/` 和 `.git/`，包括其中已提交的文件；增量同步保留缓存及运行证据目录，继续拒绝这些路径进入源码清单。
+
+默认站点已配置固定运行镜像提供资源 helper 的 Python，无需宿主机安装 Python 3 或临时站点配置。其他宿主机没有 Python 3 时，站点可显式设置 `resource_helper_image` 为已有固定镜像的 SHA256。资源 helper 只借用其解释器，保留 host PID/network、原 remote_parent registry/flock 及宿主 Docker 接口，端口观察读取同一网络命名空间的 `/proc/net/tcp`/`tcp6`。这不改变分配策略、所有权或失败保留规则；运行仍通过统一入口，不手工接管其他运行。
 
 内置远端准备的站点可选 `grpc_prefix` 指向已有独立 gRPC 安装；准备容器只读挂载并交给 `prepare_dev.py --grpc-prefix` 做配方、工具链和实际文件校验，不匹配则拒绝，不能复用另一 checkout 的 build 目录。
 

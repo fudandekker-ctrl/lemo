@@ -213,6 +213,10 @@ def snapshot(root,directory):
     manifest={}
     with tarfile.open(directory/'source.tar.gz','w:gz') as archive:
         for name in sorted(set(filter(None,files))):
+            # Runtime evidence and managed caches are never source inputs, even
+            # when a file below one of these roots was committed to Git.
+            if Path(name).parts[0] in ('.deps', 'build', 'runs', '.git'):
+                continue
             path=root/name
             if not path.is_file():continue
             if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
