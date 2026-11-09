@@ -18,7 +18,8 @@ def sha(path):
 
 
 def identity():
-    return {'patch_sha256': sha(PATCH), 'recipe_sha256': sha(__file__), 'options_patch_sha256': sha(OPTIONS_PATCH),
+    return {'sdk_recipe_sha256': sha(ROOT / 'scripts/bootstrap_duckdb.py'),
+            'patch_sha256': sha(PATCH), 'recipe_sha256': sha(__file__), 'options_patch_sha256': sha(OPTIONS_PATCH),
             'build_type': 'Release', 'kind': 'parquet-diagnostics-and-opt-in-shuffle-options'}
 
 

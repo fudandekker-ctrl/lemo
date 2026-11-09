@@ -10,6 +10,7 @@ import tarfile
 import shutil
 
 VERSION = "2.0.0"
+YYJSON_HEADER = f"duckdb-{VERSION}/third_party/yyjson/include/yyjson.hpp"
 SOURCE_SHA256 = "7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00"
 # Digests/sizes from the official v2.0.0 GitHub release asset metadata.
 ARTIFACTS = {
@@ -139,6 +140,11 @@ def main():
                 target_header = root / "source" / "src" / "include" / relative
                 target_header.parent.mkdir(parents=True, exist_ok=True)
                 target_header.write_bytes(source.extractfile(member).read())
+        with tarfile.open(source_archive) as source:
+            header = source.extractfile(YYJSON_HEADER).read()
+        target_header = root / "source/src/include/duckdb/third_party/yyjson.hpp"
+        target_header.parent.mkdir(parents=True, exist_ok=True)
+        target_header.write_bytes(header)
     if args.parquet_diagnostics:
         build(root, library, args.jobs)
     print(f"DuckDB v{VERSION} verified and installed for {target} at {root}")

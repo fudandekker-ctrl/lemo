@@ -23,6 +23,27 @@ int main(int argc, char **argv) {
     try {
         if (argc != 8) throw std::invalid_argument("expected endpoint authority URI user operation offset length");
         cspark::WebHdfsReader reader(argv[1], argv[2], argv[4]);
+        if (std::string(argv[5]) == "reuse-session") {
+            auto copy = reader;
+            for (int i = 0; i < 8; ++i) {
+                if (copy.status_json(argv[3]).empty() || reader.read_range(argv[3], 0, 16).size() != 16)
+                    throw std::runtime_error("reused reader lost response");
+            }
+            std::vector<std::future<std::string>> reads;
+            for (int i = 0; i < 8; ++i) reads.push_back(std::async(std::launch::async,
+                [copy, uri = std::string(argv[3]), i] { return copy.read_range(uri, i * 17, 16); }));
+            for (int i = 0; i < 8; ++i) {
+                const auto data = reads[i].get();
+                for (size_t j = 0; j < data.size(); ++j)
+                    if (static_cast<unsigned char>(data[j]) != (i * 17 + j) % 256)
+                        throw std::runtime_error("concurrent read responses crossed");
+            }
+            const auto stats = reader.stats();
+            if (stats.status_requests != 8 || stats.range_requests != 16 || stats.range_bytes != 256)
+                throw std::runtime_error("reused reader lost counters");
+            std::cout << "PASS reused read session\n";
+            return 0;
+        }
         if (std::string(argv[5]) == "fileio-metadata") {
             cspark::HdfsFileIO io(argv[6], argv[1], argv[2], argv[4]);
             if (io.canonical_uri(argv[3]) != argv[3]) throw std::runtime_error("FileIO lost logical identity");
@@ -286,14 +307,36 @@ int main(int argc, char **argv) {
             while (!std::filesystem::exists(argv[6]) && std::chrono::steady_clock::now() < deadline)
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             if (!std::filesystem::exists(argv[6])) throw std::runtime_error("request never reached stalled server");
+            auto queued = std::async(std::launch::async, [&] {
+                try { copy.read_range(argv[3], 0, 16); }
+                catch (const cspark::Cancelled &) { return true; }
+                return false;
+            });
+            // The first request remains in the server's stall. Observe the
+            // second call enter measured_get before cancelling, so it must be
+            // queued behind the held session rather than starting after stop.
+            const auto queue_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+            while (copy.stats().status_requests + copy.stats().range_requests < 2) {
+                if (std::chrono::steady_clock::now() >= queue_deadline)
+                    throw std::runtime_error("second read never entered session admission");
+                std::this_thread::yield();
+            }
+            if (pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready ||
+                queued.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+                throw std::runtime_error("session admission fixture did not hold both calls");
             reader.request_stop(); reader.request_stop();
+            if (queued.wait_for(std::chrono::seconds(3)) != std::future_status::ready || !queued.get())
+                throw std::runtime_error("queued session read did not cancel");
+            cspark::WebHdfsReader independent(argv[1], argv[2], argv[4]);
+            if (independent.status_json("hdfs://" + std::string(argv[2]) + "/file").empty())
+                throw std::runtime_error("cancellation affected independent reader");
             if (pending.wait_for(std::chrono::seconds(3)) != std::future_status::ready || !pending.get())
                 throw std::runtime_error("in-flight read did not cancel promptly");
             bool stopped = false;
             try { copy.status_json(argv[3]); } catch (const cspark::Cancelled &) { stopped = true; }
             if (!stopped) throw std::runtime_error("reader copy lost permanent stop state");
             const auto metrics = copy.stats();
-            if (metrics.failed_requests != 2 || metrics.status_requests + metrics.range_requests != 2 ||
+            if (metrics.failed_requests != 3 || metrics.status_requests + metrics.range_requests != 3 ||
                 metrics.range_bytes != 0 || metrics.status_ns + metrics.range_ns == 0)
                 throw std::runtime_error("cancelled HDFS requests lost metrics");
             std::cout << "PASS cancelled in-flight WebHDFS request\n";

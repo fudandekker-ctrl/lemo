@@ -26,6 +26,16 @@ auto bytes = reader.read_range("hdfs://warehouse/data/part.parquet", 4096, 8192)
 Task URI、逻辑/物理计划校验和 execute_task 已接入 HDFS；Worker 调用该执行入口时在本进程读取。HdfsFileIO、Catalog URI 校验与 SQL 存储选择已接入。已验证独立 Catalog/Worker/CLI 进程的空表和非空 Iceberg 查询，以及 Worker 短读失败后重跑；Worker RPC 取消已通过停顿读取测试，真实单机 HDFS 另有历史验收，HDFS 写入未实现。
 
 
+## 扫描适配与会话边界
+
+Worker 使用 `StorageScanSession` 准备本地、S3、HDFS 输入并取得进程内读取地址；业务计划仍只保存逻辑 URI。协议判断、httpfs/S3 配置、HDFS bridge 创建及其取消处理由 storage 实现负责。片段执行只持有会话生命周期；Task 的输入、Shuffle、输出身份、槽位和 closed/draining 权威不迁移到存储层。此接口是 DuckDB 扫描适配，不是新的 Parquet reader 或通用行编解码层；TableFormat/FileIO 的目录和快照职责保持原有归属。
+
+HDFS 状态检查直接调用固定 DuckDB 内置的 `duckdb_yyjson` 解析器，不再为每次 FileStatus 编译/执行 SQL，也不新增 JSON 运行时依赖。按固定 DuckDB JSON reader flags 解析；根对象和 FileStatus 对象的重复键（含转义后相同的键）、必需字段、FILE 类型、非负有界整数和可选 fileId 继续严格检查。注册时及 Range 读取前后仍检查长度、mtime 和可用的 fileId；不缓存状态、不减少检查次数。该身份检查不提供内容快照或事务版本锁。
+
+每个 WebHdfsReader 会话保留自己的 libcurl GET handle，逐请求 reset 选项并复用连接缓存；同一 reader 的副本共享会话、计数和永久取消标志。handle 同时只允许一个请求，等待会话使用权时也检查取消；独立 reader 不共享连接或取消状态。`status_ns` / `range_ns` 包含等待会话使用权及 GET 的时间，不能直接解释为纯网络耗时。写入请求仍使用各自请求对象。析构在使用者退出后释放 handle；不增加全进程连接池或后台请求。服务器关闭连接时由 libcurl 按既有协议重新连接，仍拒绝短读、越界和不合法重定向。
+
+机制依据：实际读取 DuckDB v2.0.0 的 `extension/json/include/json_common.hpp::ReadDocument/READ_FLAG`、内置 `third_party/yyjson/include/yyjson.hpp` 对象迭代/类型接口及 `test/sql/json/test_json_cast.test`；读取同版 `src/main/http/http_client_pool.cpp` 的独占借用、关闭及等待取消边界和 `test/sql/settings/http_client_pool_capacity.test`，以及固定 httpfs `77392a72077a85897db2519fae11e2c0da972b8a` 的 `src/http/httpfs.cpp`。采用直接元数据解析、会话内连接复用和取消隔离，未迁移内核完整池策略，未运行上游测试。libcurl 的 [reset 语义](https://curl.se/libcurl/c/curl_easy_reset.html)保留连接缓存，[线程约束](https://curl.se/libcurl/c/threadsafe.html)要求 handle 不被并发使用；本实现用会话互斥保证，不共享全局连接缓存。依赖准备从同一校验过的 DuckDB 源归档安装 parser 头文件，不升级内核或 httpfs。此前固定制品的 Q3 证据来自独立实验制品，不能等同于当前 main 已完成相同集群验收。
+
 ## DuckDB 进程内范围适配
 
 `HdfsRangeBridge` 为已注册的精确 HDFS 文件生成临时回环 HTTP URL，供已加载 httpfs 的 DuckDB 使用；桥接对象必须存活至查询结束。只绑定 127.0.0.1 和随机端口，使用随机路由前缀，不作为外部 HTTP 服务。该 URL 是进程内句柄，不能写入表元信息、持久任务身份或跨节点传递。
@@ -39,7 +49,7 @@ Task URI、逻辑/物理计划校验和 execute_task 已接入 HDFS；Worker 调
 
 WebHdfsReader::request_stop() 可跨线程调用，永久停止该 reader 及其副本共享的请求状态。新的状态/范围请求在派发前抛出 Cancelled；在途请求通过 libcurl progress 回调中断，并在返回后再次检查取消状态。副本共享停止状态，因此不同查询应创建独立 reader，而不是复用已停止的实例。
 
-HdfsRangeBridge::request_stop() 同时停止接收、取消 reader 和内部元信息执行器、关闭当前客户端连接；析构先执行同样操作再回收服务线程。停止后不再接受文件注册。execute_task 将其注册到 DuckDBExecutor 的永久停止回调，原生片段执行期间同时保留 bridge 与输出 Writer 的停止处理，Writer 退出后恢复外层 bridge 回调；退出任务时同步注销回调后释放 bridge。停止发生在注册前也会立即停止新注册的资源。
+HdfsRangeBridge::request_stop() 同时停止接收、取消 reader、关闭当前客户端连接；析构先执行同样操作再回收服务线程。停止后不再接受文件注册。execute_task 通过 StorageScanSession 将存储取消注册到 DuckDBExecutor 的永久停止回调；原生片段执行期间同时保留扫描会话与输出 Writer 的停止处理，Writer 退出后恢复外层扫描会话回调，退出任务时同步注销回调后释放会话。停止发生在注册前也会立即停止新注册的资源。
 
 
 ## 任务执行配置

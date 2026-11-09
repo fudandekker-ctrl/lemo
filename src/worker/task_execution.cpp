@@ -11,7 +11,6 @@
 #include <algorithm>
 #include "cspark/protocol/task.hpp"
 #include "cspark/storage/storage.hpp"
-#include "cspark/storage/hdfs_bridge.hpp"
 #include <cstdlib>
 #include "cspark/executor/executor.hpp"
 #include "cspark/common/schema.hpp"
@@ -43,8 +42,6 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
     for (size_t index=0;index<spec.inputs.size();++index) {
         const auto &input=spec.inputs[index];
         if(runtime_inputs && runtime_inputs->contains(static_cast<uint32_t>(index)))continue;
-        if (input.uri.rfind("file://", 0) == 0 && !fs::is_regular_file(input.uri.substr(7)))
-            throw std::runtime_error("shared local input missing: " + input.uri.substr(7));
         if (!input.uri.empty() || input.empty) continue;
         if (!fs::is_regular_file(input.path) || fs::file_size(input.path) != input.bytes) {
             throw std::runtime_error("task input missing or resized: " + input.path.string());
@@ -73,42 +70,28 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
         auto owned = provided_executor ? nullptr : std::make_unique<DuckDBExecutor>((temporary / "spill").string());
         auto &executor = provided_executor ? *provided_executor : *owned;
         executor.check_stopped();
-        std::shared_ptr<HdfsRangeBridge> hdfs;
         struct StopRegistration {
             DuckDBExecutor &executor;
             ~StopRegistration() { executor.set_stop_handler({}); }
         } stop_registration{executor};
-        bool s3 = false, has_hdfs = false;
-        for (const auto &input : spec.inputs) {
-            s3 |= input.uri.rfind("s3://", 0) == 0;
-            has_hdfs |= input.uri.rfind("hdfs://", 0) == 0;
+        std::vector<std::string> uris;
+        for (size_t index = 0; index < spec.inputs.size(); ++index) {
+            if (runtime_inputs && runtime_inputs->contains(static_cast<uint32_t>(index))) continue;
+            const auto &input = spec.inputs[index];
+            uris.push_back(input.uri.empty() ? input.path.string() : input.uri);
         }
-        if (s3) configure_s3(executor);
-        else if (has_hdfs) configure_httpfs(executor);
-        if (has_hdfs) {
-            // This HTTP hop is a task-local bridge. Retrying its stopped socket
-            // delays cancellation; distributed retries belong to the scheduler.
-            executor.query("SET http_retries=0");
-            const auto env = [](const char *name) {
-                const auto value = std::getenv(name); return std::string(value ? value : "");
-            };
-            hdfs = std::make_shared<HdfsRangeBridge>(WebHdfsReader(
-                env("CSPARK_HDFS_ENDPOINT"), env("CSPARK_HDFS_AUTHORITY"), env("CSPARK_HDFS_USER")),
-                temporary / "hdfs-spill");
-            executor.set_stop_handler([hdfs] { hdfs->request_stop(); });
-        }
-        if(runtime_inputs)executor.set_stop_handler([hdfs,runtime_inputs] {
-            runtime_inputs->request_stop();if(hdfs)hdfs->request_stop();
+        auto storage = std::make_shared<StorageScanSession>(executor, temporary, uris);
+        executor.set_stop_handler([storage, runtime_inputs] {
+            storage->request_stop();
+            if (runtime_inputs) runtime_inputs->request_stop();
         });
         std::vector<std::string> locations;
-        for (size_t index=0;index<spec.inputs.size();++index) {
-            const auto &input=spec.inputs[index];
-            if(runtime_inputs && runtime_inputs->contains(static_cast<uint32_t>(index))) {
-                locations.push_back(runtime_inputs->location(static_cast<uint32_t>(index)));continue;
+        for (size_t index = 0; index < spec.inputs.size(); ++index) {
+            const auto &input = spec.inputs[index];
+            if (runtime_inputs && runtime_inputs->contains(static_cast<uint32_t>(index))) {
+                locations.push_back(runtime_inputs->location(static_cast<uint32_t>(index))); continue;
             }
-            locations.push_back(input.uri.rfind("hdfs://", 0) == 0 ? hdfs->location(input.uri) :
-                (input.uri.rfind("file://", 0) == 0 ? input.uri.substr(7) :
-                (input.uri.empty() ? input.path.string() : input.uri)));
+            locations.push_back(storage->location(input.uri.empty() ? input.path.string() : input.uri));
         }
         std::vector<TaskInputBinding> bindings;
         for (const auto &port : spec.input_ports) {
@@ -123,9 +106,9 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
             bindings.push_back(std::move(binding));
         }
         manifest.outputs = worker_detail::execute_fragment(spec, bindings, spec.output_ports.front(),
-            executor, temporary, committed, hdfs, spec.table_output, mode, &written_hashes, runtime_inputs,consolidated,blocks ? &written_blocks : nullptr,std::move(output_store));
-        if (hdfs) {
-            const auto stats = hdfs->stats();
+            executor, temporary, committed, storage, spec.table_output, mode, &written_hashes, runtime_inputs,consolidated,blocks ? &written_blocks : nullptr,std::move(output_store));
+        if (const auto measured = storage->read_stats()) {
+            const auto stats = *measured;
             capture_log([&] {
                 LogRecord record("worker", "task_execution", "INFO", "hdfs_request_summary");
                 record.field("message", "").context(log_context)

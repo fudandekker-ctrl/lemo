@@ -107,6 +107,9 @@ def verify_duckdb(root, directory):
                 if hashlib.sha256(bundle.extractfile(member).read()).hexdigest() != digest(directory / name):
                     return False
         with tarfile.open(directory / ('v' + pin.VERSION + '-source.tar.gz')) as bundle:
+            header = bundle.extractfile(pin.YYJSON_HEADER).read()
+            if hashlib.sha256(header).hexdigest() != digest(directory / 'source/src/include/duckdb/third_party/yyjson.hpp'):
+                return False
             prefix = 'duckdb-' + pin.VERSION + '/src/include/'
             count = 0
             for member in bundle:

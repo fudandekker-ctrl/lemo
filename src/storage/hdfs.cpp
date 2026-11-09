@@ -1,4 +1,6 @@
 #include "cspark/storage/hdfs.hpp"
+#include <mutex>
+#include <thread>
 #include <chrono>
 #include "cspark/common/cancellation.hpp"
 #include <curl/curl.h>
@@ -61,9 +63,9 @@ struct Curl {
 int progress(void *state, curl_off_t, curl_off_t, curl_off_t, curl_off_t) noexcept {
     return static_cast<const std::atomic<bool> *>(state)->load() ? 1 : 0;
 }
-std::string get(const std::string &url, size_t limit, bool secure, const std::atomic<bool> &stopped) {
+std::string get(Curl &request, const std::string &url, size_t limit, bool secure, const std::atomic<bool> &stopped) {
     if (stopped.load()) throw Cancelled();
-    Curl request;
+    curl_easy_reset(request.handle); // Reset request options, retain this session's connection cache.
     Response response{{}, limit};
     request.set(CURLOPT_URL, url.c_str());
     request.set(CURLOPT_NOPROGRESS, 0L);
@@ -90,6 +92,10 @@ std::string get(const std::string &url, size_t limit, bool secure, const std::at
     return response.bytes;
 }
 }
+struct WebHdfsReader::ReadSession {
+    std::mutex mutex;
+    Curl request;
+};
 void validate_hdfs_uri(const std::string &uri) {
     require(uri.rfind("hdfs://", 0) == 0 && uri.size() <= 16384 && uri.find('\0') == std::string::npos &&
         uri.find_first_of("?#[*\\\r\n") == std::string::npos, "expected exact hdfs URI without query or glob");
@@ -106,7 +112,7 @@ void validate_hdfs_uri(const std::string &uri) {
     }
 }
 WebHdfsReader::WebHdfsReader(std::string endpoint, std::string logical, std::string user)
-    : endpoint_(std::move(endpoint)), authority_(std::move(logical)), user_(std::move(user)) {
+    : session_(std::make_shared<ReadSession>()), endpoint_(std::move(endpoint)), authority_(std::move(logical)), user_(std::move(user)) {
     authority(authority_);
     const auto scheme = endpoint_.rfind("https://", 0) == 0 ? 8u : (endpoint_.rfind("http://", 0) == 0 ? 7u : 0u);
     require(scheme && endpoint_.size() <= 1024, "expected HTTP(S) endpoint without path");
@@ -137,7 +143,12 @@ std::string WebHdfsReader::measured_get(const std::string &location, uint64_t le
             std::chrono::steady_clock::now() - start).count())); }
     } timer{elapsed};
     try {
-        auto data = get(location, static_cast<size_t>(length), endpoint_.rfind("https://", 0) == 0, *stopped_);
+        std::unique_lock<std::mutex> lock(session_->mutex, std::defer_lock);
+        while (!lock.try_lock()) {
+            if (stopped_->load()) throw Cancelled();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        auto data = get(session_->request, location, static_cast<size_t>(length), endpoint_.rfind("https://", 0) == 0, *stopped_);
         if (range) {
             require(data.size() == length, "short range read");
             counters_->range_bytes.fetch_add(data.size());

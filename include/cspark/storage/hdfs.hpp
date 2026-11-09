@@ -25,6 +25,8 @@ public:
     // Exact nonempty range, max 8 MiB; rejects short reads and non-200 status.
     std::string read_range(const std::string &uri, uint64_t offset, uint64_t length) const;
 private:
+    struct ReadSession;
+    std::shared_ptr<ReadSession> session_;
     struct Counters {
         std::atomic<uint64_t> status_requests{0}, range_requests{0}, failed_requests{0};
         std::atomic<uint64_t> status_ns{0}, range_ns{0}, range_bytes{0};

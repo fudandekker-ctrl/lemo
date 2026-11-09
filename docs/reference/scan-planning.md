@@ -123,7 +123,7 @@ master 仍读取本地页脚固定 Schema、统计和行组，把文件及元信
 
 ## 远端来源性能待办
 
-以下两项由扫描规划参考统一维护，后续可通过 [cspark-fix](../../skills/cspark-fix/SKILL.md) 按稳定锚点接单。记录不代表已实施或已批准具体机制；修复前重新核对当前调用链及固定版本上游实现。
+下述列统计问题由扫描规划参考统一维护，后续可通过 [cspark-fix](../../skills/cspark-fix/SKILL.md) 按稳定锚点接单。记录不代表已实施或已批准具体机制；修复前重新核对当前调用链及固定版本上游实现。
 
 <a id="remote-parquet-column-statistics"></a>
 ### 远端 Parquet 注册缺少列级页脚统计
@@ -135,14 +135,4 @@ master 仍读取本地页脚固定 Schema、统计和行组，把文件及元信
 - **最小范围与完成条件**：在既有远端固定来源发现路径复用有预算的页脚列统计采集，保持证据来源、类型/NULL、缺失统计为未知、重复文件袋重数、固定身份及预算回退；不引入全表分析、Metastore 服务或新执行阶段。先核对固定 DuckDB Parquet 统计读取及测试，再实施。
 - **必要验证**：同文件本地/HDFS 的可用统计事实对齐；缺失/不支持统计、预算不足、重复文件、Schema 不一致、文件变化及取消失败边界；关闭可选优化时仍有合法计划。对 Q3 核对内部过滤与结果，再用同机同制品测量；S3 共用路径若受影响须纳入对应聚焦验证，不以 HDFS 结果外推。
 
-<a id="hdfs-status-sql-overhead"></a>
-### HDFS Range 桥接重复状态 SQL 开销
-
-- **分类 / 状态 / 层级**：确认缺陷（重复状态 SQL 的性能开销，已有采样）；已接受待实施；L1。主 owner 为本节，涉及 storage 的 HDFS bridge 与 executor 元数据调用，不改变 DuckDB 的 Parquet 解码职责。
-- **触发与影响**：`src/storage/hdfs_bridge.cpp::Impl::handle` 在读取前及读取块后校验 FileStatus，`Impl::stat` 每次用完整 SQL 校验状态 JSON；`src/executor/executor.cpp::DuckDBExecutor::query(string)` 每次重新准备并执行，细粒度 Range 扫描反复承担解析、绑定、优化与执行开销。
-- **实测基线**：沿用上一项源码指纹；192 同一 Release 归档 SHA-256 `e1025d38dbf885f5990ae795682468d5434e088b2245c11c4d9824bcfcaed8b9`，SF10 Q3、相同资源、两侧均保留远端结果，仅输入位置不同。常规 trace 本地 0.868 秒 / HDFS 9.561 秒，最慢事实表 Task query 0.289 / 8.432 秒；独立 CPU 采样中状态 SQL 调用链占 HDFS 用户态采样 CPU 58.3%。累计 CPU 不是墙钟占比，不能据此承诺加速倍数。
-- **反证与未核实项**：正常采集结果严格一致；精确的 SQL / 桥接排队 / 网络等待墙钟拆分未可靠取得。系统调用采集明显扰动，额外函数探针样本出现超时和自有 Worker 退出，均排除出正常性能归因；该异常交互尚未独立查明。不能把本次差距全部视作 HDFS 本身吞吐，也不据此认定 Spark 对照已完成同因归因。
-- **最小范围与完成条件**：优先消除 FileStatus 校验中重复的完整 SQL 编译/执行；保持字段类型、重复字段拒绝、可选 fileId、固定文件身份及前后变化检测、错误传播、取消和 closed/draining/额度清理语义。实现前对照固定 DuckDB/httpfs 及 HDFS 上游状态读取路径与测试，确定兼容方案；不以删除校验或修改 SQL/超时绕开问题。连接复用、桥接并发重构及统计补齐分别评估，不自动扩大同一修复。
-- **必要验证**：合法及畸形状态 JSON、重复键、类型/范围、fileId 缺失/非法、读取中文件变化、后端停顿取消、Task 间隔离、读者持有和清理。用独立实例、同机同制品复测本地/HDFS Q3，核对结果与状态校验 CPU 热点、正常 trace；异常仪器化样本不得作为收益依据。
-
-两项共用的具名证据为 `runs/q3-local-hdfs-profile-20261106/analysis.html`、主采集 `runs/test-runner/20261106T095254Z-9272a8d7/report.json` 及其中 trace/CPU 栈。`runs/` 为可清理实验目录，后续接单须检查是否仍可访问；路径失效不等于缺陷已解决。当前记录只接受优化方向，未实施修复，未来远端实验按实际授权执行。
+本项初始具名证据为 `runs/q3-local-hdfs-profile-20261106/analysis.html`、主采集 `runs/test-runner/20261106T095254Z-9272a8d7/report.json` 及其中 trace/CPU 栈。`runs/` 为可清理实验目录，后续接单须检查是否仍可访问；路径失效不等于缺陷已解决。列统计补齐尚未实施；HDFS 状态解析、连接复用及扫描适配现状见 [HDFS 指南](../guides/storage/hdfs.md#扫描适配与会话边界)。未来远端实验按实际授权执行。

@@ -1,5 +1,7 @@
 #include "cspark/storage/hdfs_bridge.hpp"
 #include "cspark/executor/executor.hpp"
+#include <duckdb/third_party/yyjson.hpp>
+#include <set>
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <poll.h>
@@ -25,13 +27,6 @@ uint64_t number(const std::string &value) {
     require(!value.empty() && parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size() && result <= INT64_MAX, "invalid integer");
     return result;
 }
-std::string text(duckdb_data_chunk chunk, idx_t col) {
-    auto vector = duckdb_data_chunk_get_vector(chunk, col);
-    auto valid = duckdb_vector_get_validity(vector);
-    require(!valid || duckdb_validity_row_is_valid(valid, 0), "missing status field");
-    auto strings = static_cast<duckdb_string_t *>(duckdb_vector_get_data(vector));
-    return {duckdb_string_t_data(strings), duckdb_string_t_length(strings[0])};
-}
 void send_bytes(int fd, const std::string &bytes) {
     size_t offset = 0;
     while (offset < bytes.size()) {
@@ -52,8 +47,7 @@ struct Status {
 }
 struct HdfsRangeBridge::Impl {
     WebHdfsReader reader;
-    DuckDBExecutor metadata;
-    std::mutex metadata_mutex, routes_mutex, socket_mutex;
+    std::mutex routes_mutex, socket_mutex;
     struct Entry { std::string uri; Status status; };
     std::map<std::string, Entry> routes;
     int listener = -1, active = -1;
@@ -63,30 +57,43 @@ struct HdfsRangeBridge::Impl {
     std::thread thread;
     Status stat(const std::string &uri) {
         const auto json = reader.status_json(uri);
-        std::lock_guard<std::mutex> lock(metadata_mutex);
+        using namespace duckdb_yyjson;
+        std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> document(
+            yyjson_read_opts(const_cast<char *>(json.data()), json.size(),
+                YYJSON_READ_ALLOW_INF_AND_NAN | YYJSON_READ_ALLOW_TRAILING_COMMAS | YYJSON_READ_BIGNUM_AS_RAW,
+                nullptr, nullptr),
+            yyjson_doc_free);
+        require(bool(document), "invalid FileStatus JSON");
+        const auto object = [](yyjson_val *value) {
+            require(yyjson_is_obj(value), "invalid FileStatus object");
+            std::set<std::string> keys;
+            auto iterator = yyjson_obj_iter_with(value);
+            while (auto key = yyjson_obj_iter_next(&iterator))
+                require(keys.emplace(yyjson_get_str(key), yyjson_get_len(key)).second, "duplicate FileStatus field");
+        };
+        auto root = yyjson_doc_get_root(document.get());
+        object(root);
+        auto status = yyjson_obj_get(root, "FileStatus");
+        object(status);
+        auto type = yyjson_obj_get(status, "type");
+        require(yyjson_is_str(type) && std::string(yyjson_get_str(type), yyjson_get_len(type)) == "FILE",
+            "unsupported FileStatus type");
+        const auto integer = [](yyjson_val *value) {
+            require(yyjson_is_int(value), "invalid FileStatus integer type");
+            require(yyjson_is_uint(value) || yyjson_get_sint(value) >= 0, "negative FileStatus integer");
+            const auto result = yyjson_get_uint(value);
+            require(result <= INT64_MAX, "FileStatus integer overflow");
+            return result;
+        };
         Status result;
-        size_t records = 0;
-        const auto doc = sql_string(json) + "::JSON";
-        try { metadata.query("SELECT json_type(doc), json_type(doc,'$.FileStatus'), json_extract_string(doc,'$.FileStatus.type'),"
-            "json_type(doc,'$.FileStatus.length'), json_extract_string(doc,'$.FileStatus.length'),"
-            "json_type(doc,'$.FileStatus.modificationTime'),json_extract_string(doc,'$.FileStatus.modificationTime'),"
-            "COALESCE(json_extract_string(doc,'$.FileStatus.fileId'),''),"
-            "CAST((SELECT COUNT(*)=COUNT(DISTINCT key) FROM json_each(doc)) AND "
-            "(SELECT COUNT(*)=COUNT(DISTINCT key) FROM json_each(doc,'$.FileStatus')) AS VARCHAR),"
-            "COALESCE(json_type(doc,'$.FileStatus.fileId'),'ABSENT') FROM (SELECT " + doc + " AS doc)", [&](duckdb_data_chunk chunk) {
-                require(++records == 1 && duckdb_data_chunk_get_size(chunk) == 1, "invalid status result");
-                const auto integral = [](const std::string &type) { return type == "BIGINT" || type == "UBIGINT"; };
-                require(text(chunk, 0) == "OBJECT" && text(chunk, 1) == "OBJECT" && text(chunk, 2) == "FILE" &&
-                    integral(text(chunk, 3)) && integral(text(chunk, 5)) && text(chunk, 8) == "true", "unsupported or ambiguous FileStatus");
-                result.bytes = number(text(chunk, 4)); result.modified = number(text(chunk, 6)); result.file_id = text(chunk, 7);
-                if (text(chunk, 9) != "ABSENT") { require(integral(text(chunk, 9)), "invalid file ID type"); number(result.file_id); }
-                return true;
-            }); } catch (...) { throw std::runtime_error("HDFS bridge: invalid FileStatus"); }
-        require(records == 1, "missing FileStatus");
+        result.bytes = integer(yyjson_obj_get(status, "length"));
+        result.modified = integer(yyjson_obj_get(status, "modificationTime"));
+        if (auto id = yyjson_obj_get(status, "fileId")) result.file_id = std::to_string(integer(id));
         return result;
     }
     Impl(WebHdfsReader source, const std::filesystem::path &temporary)
-        : reader(std::move(source)), metadata((temporary / "status-spill").string()) {
+        : reader(std::move(source)) {
+        (void)temporary;
         std::random_device random;
         std::ostringstream name; name << std::hex;
         for (int i = 0; i < 4; ++i) name << random() << '-';
@@ -108,7 +115,6 @@ struct HdfsRangeBridge::Impl {
     void stop() {
         stopped = true;
         reader.request_stop();
-        metadata.request_stop();
         {
             std::lock_guard<std::mutex> lock(socket_mutex);
             if (active >= 0) ::shutdown(active, SHUT_RDWR);

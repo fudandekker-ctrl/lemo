@@ -13,6 +13,7 @@ import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 
 from bootstrap_provenance import verify_receipt, write_receipt
 import run_tests as runner
@@ -23,6 +24,36 @@ from bootstrap_iceberg import extract_source
 
 
 class Contracts(unittest.TestCase):
+    def test_duckdb_sdk_verifies_json_header_against_pinned_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def bundle(path, entries):
+                with tarfile.open(path, 'w:gz') as archive:
+                    for name, data in entries.items():
+                        member = tarfile.TarInfo(name); member.size = len(data)
+                        archive.addfile(member, io.BytesIO(data))
+            release = root / 'duckdb-shared-libs-test.tar.gz'
+            bundle(release, {'duckdb.h': b'api', 'libduckdb': b'library'})
+            source = root / 'vtest-source.tar.gz'
+            json_header = 'duckdb-test/third_party/yyjson/include/yyjson.hpp'
+            bundle(source, {'duckdb-test/src/include/api.hpp': b'cpp', json_header: b'parser'})
+            for name, data in {'duckdb.h': b'api', 'libduckdb': b'library',
+                               'source/src/include/api.hpp': b'cpp',
+                               'source/src/include/duckdb/third_party/yyjson.hpp': b'parser'}.items():
+                target = root / name; target.parent.mkdir(parents=True, exist_ok=True); target.write_bytes(data)
+            pin = SimpleNamespace(VERSION='test', SOURCE_SHA256=environment.digest(source),
+                YYJSON_HEADER=json_header, native_target=lambda: 'test',
+                ARTIFACTS={'test': (environment.digest(release), 0, 'libduckdb')})
+            header = root / 'source/src/include/duckdb/third_party/yyjson.hpp'
+            with patch.object(environment, 'load_module', return_value=pin):
+                self.assertTrue(environment.verify_duckdb(root, root))
+                header.unlink()
+                self.assertFalse(environment.verify_duckdb(root, root))
+                header.write_bytes(b'tampered')
+                self.assertFalse(environment.verify_duckdb(root, root))
+                header.write_bytes(b'parser')
+                self.assertTrue(environment.verify_duckdb(root, root))
+
     def test_console_ui_node_is_a_selected_versioned_test_tool(self):
         with patch.object(runner.shutil,'which',return_value=None):
             with self.assertRaisesRegex(runner.EnvironmentError,r'18\+'):
@@ -1133,6 +1164,11 @@ class ParquetDiagnosticProvenance(unittest.TestCase):
             library.write_bytes(b'changed')
             self.assertFalse(diagnostic.verify(root, library.name))
             library.write_bytes(b'library')
+            sdk = receipt['identity']['sdk_recipe_sha256']
+            receipt['identity']['sdk_recipe_sha256'] = 'old-sdk'
+            (root / 'parquet-diagnostics.json').write_text(json.dumps(receipt))
+            self.assertFalse(diagnostic.verify(root, library.name))
+            receipt['identity']['sdk_recipe_sha256'] = sdk
             receipt['identity']['patch_sha256'] = 'changed'
             (root / 'parquet-diagnostics.json').write_text(json.dumps(receipt))
             self.assertFalse(diagnostic.verify(root, library.name))

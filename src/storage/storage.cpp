@@ -1,11 +1,57 @@
 #include "cspark/storage/storage.hpp"
 #include "cspark/storage/hdfs.hpp"
+#include "cspark/storage/hdfs_bridge.hpp"
 #include <cstdlib>
 #include <stdexcept>
 
 namespace cspark {
 namespace {
 std::string env(const char *name) { const auto value = std::getenv(name); return value ? value : ""; }
+}
+struct StorageScanSession::Impl {
+    std::shared_ptr<HdfsRangeBridge> hdfs;
+    std::atomic<bool> stopped{false};
+    Impl(DuckDBExecutor &executor, const std::filesystem::path &temporary,
+        const std::vector<std::string> &uris) {
+        bool s3 = false, remote_hdfs = false;
+        for (const auto &uri : uris) {
+            if (uri.rfind("file://", 0) == 0 && !std::filesystem::is_regular_file(uri.substr(7)))
+                throw std::runtime_error("shared local input missing: " + uri.substr(7));
+            s3 |= uri.rfind("s3://", 0) == 0;
+            remote_hdfs |= uri.rfind("hdfs://", 0) == 0;
+        }
+        if (s3) configure_s3(executor);
+        else if (remote_hdfs) configure_httpfs(executor);
+        if (remote_hdfs) {
+            // Distributed retries belong to the scheduler; a stopped local
+            // bridge must not be retried by the native HTTP reader.
+            executor.query("SET http_retries=0");
+            hdfs = std::make_shared<HdfsRangeBridge>(WebHdfsReader(
+                env("CSPARK_HDFS_ENDPOINT"), env("CSPARK_HDFS_AUTHORITY"), env("CSPARK_HDFS_USER")),
+                temporary / "hdfs-spill");
+        }
+    }
+};
+StorageScanSession::StorageScanSession(DuckDBExecutor &executor, const std::filesystem::path &temporary,
+    const std::vector<std::string> &uris) : impl_(std::make_unique<Impl>(executor, temporary, uris)) {}
+StorageScanSession::~StorageScanSession() = default;
+void StorageScanSession::request_stop() {
+    impl_->stopped = true;
+    if (impl_->hdfs) impl_->hdfs->request_stop();
+}
+std::string StorageScanSession::location(const std::string &uri) {
+    if (impl_->stopped) throw Cancelled();
+    if (uri.rfind("hdfs://", 0) == 0) {
+        if (!impl_->hdfs) throw std::invalid_argument("HDFS source not prepared by scan session");
+        return impl_->hdfs->location(uri);
+    }
+    return uri.rfind("file://", 0) == 0 ? uri.substr(7) : uri;
+}
+std::optional<ScanReadStats> StorageScanSession::read_stats() const {
+    if (!impl_->hdfs) return {};
+    const auto value = impl_->hdfs->stats();
+    return ScanReadStats{value.status_requests, value.range_requests, value.failed_requests,
+        value.status_ns, value.range_ns, value.range_bytes};
 }
 void configure_httpfs(DuckDBExecutor &executor, const std::filesystem::path &directory) {
     const auto location = directory.empty() ? std::filesystem::path(env("CSPARK_EXTENSION_DIRECTORY")) : directory;
