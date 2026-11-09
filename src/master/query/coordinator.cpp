@@ -730,9 +730,11 @@ struct NetworkCoordinator::Impl {
         // Record the attempted hold before RPC so an unknown reply is still released.
         remote_result_files.push_back({item.local.identity, static_cast<uint32_t>(index),
             item.worker.endpoint, item.worker.incarnation, key, file.bytes, item.sha256.at(index)});
-        const auto held = NetworkClient(item.worker.endpoint, std::max(3000, options.rpc_timeout_ms))
+        // Remote retention can include a complete storage upload. Keep its
+        // budget distinct from small control RPCs, and observe query cancellation.
+        const auto held = NetworkClient(item.worker.endpoint, std::max(3000, options.task_timeout_ms))
             .retain_result(item.worker.incarnation, item.local, static_cast<uint32_t>(index),
-                item.sha256.at(index), 3600000);
+                item.sha256.at(index), 3600000,[this] {check_cancelled();});
         check(held == key, "unexpected retained result key");
     }
     bool download_result_file(Selected &item, size_t index) {

@@ -1,6 +1,7 @@
 #pragma once
 #include "cspark/worker/shuffle_io.hpp"
 #include "cspark/result/cursor.hpp"
+#include "cspark/storage/immutable_file.hpp"
 #include "cspark/transport/server.hpp"
 #include <atomic>
 #include <chrono>
@@ -28,13 +29,19 @@ public:
 class ResultStore {
 public:
     using SourceFactory = std::function<std::unique_ptr<ResultSource>(const ResultManifest &, uint32_t)>;
-    using CursorFactory = std::function<std::shared_ptr<ResultCursor>(const std::filesystem::path &,
+    using CursorFactory = std::function<std::shared_ptr<ResultCursor>(const std::string &,
         const ResultDescriptor &, uint64_t, const std::string &)>;
     using Diagnostic = std::function<void(const std::string &, const std::string &,
         const std::string &, const LogContext &)>;
+    struct Storage {
+        std::function<std::string(const std::string &)> location;
+        std::function<void(const std::filesystem::path &, const std::string &, const FileFingerprint &,
+            const std::atomic<bool> &, bool &)> publish;
+        std::function<bool(const std::string &, const FileFingerprint &, bool)> erase;
+    };
     ResultStore(std::filesystem::path directory, std::mutex &state, std::mutex &cleanup,
         const std::atomic<bool> &stopping, NetworkServer &transport,
-        CursorFactory open_cursor, Diagnostic diagnostic);
+        CursorFactory open_cursor, Diagnostic diagnostic, Storage storage = {});
     ResultStore(const ResultStore &) = delete;
     ResultStore &operator=(const ResultStore &) = delete;
 
@@ -54,6 +61,8 @@ public:
     void reap_locked(std::unique_lock<std::mutex> &);
     void artifact_drained_locked(const std::string &key, std::unique_lock<std::mutex> &);
     std::vector<std::shared_ptr<ResultCursor>> readers_locked() const;
+    void stop_locked();
+    void cancel_publications_locked(const std::string &query);
 private:
     struct RetainedResult {
         std::filesystem::path path;
@@ -67,14 +76,18 @@ private:
         std::string cursor_id, cursor_descriptor;
         std::shared_ptr<ResultCursor> cursor;
         std::shared_ptr<const LogContext> log_context;
+        std::string remote_uri;
+        std::shared_ptr<std::atomic<bool>> publication_stop = std::make_shared<std::atomic<bool>>(false);
+        bool remote_confirmed = false;
     };
-    bool release_locked(const std::string &, std::unique_lock<std::mutex> &);
+    bool release_locked(const std::string &, std::unique_lock<std::mutex> &, bool background = false);
     std::filesystem::path directory_;
     std::mutex &mutex_, &cleanup_mutex_;
     const std::atomic<bool> &stopping_;
     NetworkServer &transport_;
     CursorFactory open_cursor_;
     Diagnostic diagnostic_;
+    Storage storage_;
     std::map<std::string, RetainedResult> retained_results_;
     uint64_t retained_bytes_ = 0;
     static constexpr uint64_t retained_limit_ = 8ULL*1024*1024*1024;

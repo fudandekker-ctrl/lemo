@@ -95,6 +95,14 @@ def inventory_text(v):
 def manifest_text(v):return convert('encode-manifest',v.SerializeToString())
 
 
+def status_text(value):
+    failure = value.failure if value.HasField('failure') else None
+    detail = failure.message if failure is not None else value.cancellation_reason
+    failed_input = ' ' + str(failure.input) if failure is not None and failure.HasField('input') else ''
+    return '%s %s %s %s%s' % (value.state, value.executions, quote(detail),
+        quote(manifest_text(value.result) if value.HasField('result') else ''), failed_input)
+
+
 def metadata_table(t):
     return _messages().MetadataTable(catalog=t.text(),ns=t.text(),name=t.text())
 
@@ -240,7 +248,7 @@ def call(connection, command, body='', timeout=5):
             elif command in (3,8):
                 method={3:'TaskStatus',8:'CancelTask'}[command];request=m.TaskRequest(**args,identity=identity(t.text()))
                 if command==3:
-                    format_response=lambda r:'%s %s %s %s%s' % (r.state,r.executions,quote(r.failure.message if r.HasField('failure') else r.cancellation_reason),quote(manifest_text(r.result) if r.HasField('result') else ''),' '+str(r.failure.input) if r.HasField('failure') and r.failure.HasField('input') else '')
+                    format_response=status_text
                 elif command==8:format_response=lambda r:r.state
             elif command==9:method='CloseQuery';request=m.QueryRequest(**args,query_id=t.text());format_response=lambda r:r.state
             elif command==19:

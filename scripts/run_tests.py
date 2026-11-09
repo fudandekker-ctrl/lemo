@@ -27,8 +27,10 @@ TIERS = {'ut': 'ut', 'it': 'it', 'e2e': 'e2e', 'tooling': 'engineering'}
 SCRIPT_ONLY_MAIN = {'module_boundaries', 'console_diagnostics'}
 AREAS = {'master', 'worker', 'frontend', 'table', 'storage', 'plan', 'protocol', 'console', 'tooling'}
 AUXILIARY = {
+    'hdfspp_contract': ('it', 'test_hdfspp_contract.py'),
     'duckdb_initialization': ('tooling', 'test_duckdb_initialization.py'),
     'tpcds_remote': ('e2e', 'test_tpcds_remote.py'),
+    's3_cancel_remote': ('e2e', 'test_s3_cancel_remote.py'),
     'membership_remote': ('it', 'test_membership_remote.py'),
     'membership_process_remote': ('it', 'test_membership_process_remote.py'),
     'scheduler_process_remote': ('it', 'test_scheduler_process_remote.py'),
@@ -80,7 +82,9 @@ def select_tests(commands, tiers, suite, names, metadata_names=None):
     metadata_names = set(metadata_names if metadata_names is not None else ['iceberg_store', 'metadata_runtime'])
     main = {name for name in commands if suite == 'all' or TIERS.get(suite) == tiers[name]}
     auxiliary = {name for name, (tier, _) in AUXILIARY.items() if suite == 'all' or suite == tier}
-    for remote in ('membership_remote', 'membership_process_remote', 'scheduler_process_remote', 'scheduler_remote', 'tpcds_remote', 'duckdb_initialization'):
+    if not names or 'hdfs_native' not in names:
+        main.discard('hdfs_native')
+    for remote in ('membership_remote', 'membership_process_remote', 'scheduler_process_remote', 'scheduler_remote', 'tpcds_remote', 'duckdb_initialization', 's3_cancel_remote', 'hdfspp_contract'):
         if remote not in names:
             auxiliary.discard(remote)
     metadata = {name for name in metadata_names if suite == 'all' or TIERS.get(suite) == tiers.get(name)}
@@ -110,6 +114,10 @@ def features_for(selection, commands, prepare_targets=()):
                                 ('CSPARK_METADATA_BINARY', 'metadata'), ('CSPARK_ICEBERG_FIXTURE', 'fixture')]:
             if marker in body:
                 features.add(feature)
+    if 'hdfs_native' in selection['main']:
+        features.update({'native', 'hdfspp', 'python'})
+    if 'hdfspp_contract' in selection['auxiliary']:
+        features.update({'native', 'hdfspp'})
     if selection['metadata']:
         features.add('metadata')
     if {'resident_binding', 'membership_remote', 'scheduler_remote'} & set(selection['auxiliary']):
@@ -259,6 +267,9 @@ def parser():
     result.add_argument('--metadata-dependency-cache', type=Path, help='Independent C++23 dependency cache')
     result.add_argument('--metadata-dependency-archive', type=Path, help='Import a matching C++23 dependency archive')
     result.add_argument('--native-package-only', action='store_true', help='Prepare native dependency kit without compiling project targets; requires --prepare-only')
+    result.add_argument('--with-hdfspp', action='store_true', help='Prepare and build the optional native HDFS read backend')
+    result.add_argument('--hdfspp-root', type=Path, help='Read-only native HDFS SDK with pinned provenance')
+    result.add_argument('--hdfspp-archive-cache', type=Path, help='Read-only pinned source archives for optional HDFS SDK')
     result.add_argument('--grpc-prefix', type=Path, help='Read-only gRPC install with matching build identity and artifact checksums')
     result.add_argument('--build-type', choices=['Debug', 'Release', 'RelWithDebInfo'], default='Debug')
     result.add_argument('--prepare-timeout', type=positive, default=900, help='Per preparation command deadline in seconds; never changes CTest timeouts')
@@ -577,6 +588,8 @@ class Runner:
                           '--output-on-failure', '--output-junit', xml, '-R', pattern],
                          env=env, allow_failure=True)
             self.report['results'].extend(junit_results(xml, namespace, names))
+        if 'hdfspp_contract' in selection['auxiliary']:
+            env['CSPARK_HDFSPP_ROOT'] = str(environment.hdfspp)
         for name in selection['auxiliary']:
             python = environment.python if name in ('resident_binding', 'membership_remote', 'scheduler_remote') else sys.executable
             result = self.command([python, '-m', 'unittest', 'discover', '-s', 'scripts',
@@ -603,6 +616,8 @@ class Runner:
             raise EnvironmentError('--prepare-target requires a main-build test selection')
         self.report['prepare_targets'] = self.args.prepare_target
         features = features_for(selection, commands, self.args.prepare_target)
+        if self.args.with_hdfspp:
+            features.update({'native', 'hdfspp'})
         self.report['features'] = sorted(features)
         if self.args.tpcds_trace:
             self.report['trace_queries'] = self.args.tpcds_trace

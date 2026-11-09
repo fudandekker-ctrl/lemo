@@ -1,0 +1,109 @@
+--- a/lib/rpc/rpc_engine.cc
++++ b/lib/rpc/rpc_engine.cc
+@@ -82,12 +82,17 @@
+ }
+ 
+ bool RpcEngine::CancelPendingConnect() {
+-  if(connect_canceled_) {
+-    LOG_DEBUG(kRPC, << "RpcEngine@" << this << "::CancelPendingConnect called more than once");
+-    return false;
+-  }
+-
+-  connect_canceled_ = true;
++  std::shared_ptr<RpcConnection> connection;
++  {
++    std::lock_guard<std::mutex> lock(engine_state_lock_);
++    if (connect_canceled_) return false;
++    connect_canceled_ = true;
++    connection = conn_;
++  }
++  // FileSystem is terminal after cancellation. Do not leave existing metadata
++  // requests waiting until their normal RPC deadline. Existing CommsError
++  // drains requests and dispatches callbacks outside connection/engine locks.
++  if (connection) connection->Cancel();
+   return true;
+ }
+ 
+--- a/lib/rpc/rpc_connection.h
++++ b/lib/rpc/rpc_connection.h
+@@ -66,6 +66,8 @@
+   virtual void ConnectAndFlush(const std::vector<boost::asio::ip::tcp::endpoint> &server) = 0;
+   virtual void Disconnect() = 0;
+ 
++  // Abort this connection and fail its queued/in-flight requests once.
++  void Cancel();
+   void StartReading();
+   void AsyncRpc(const std::string &method_name,
+                 const ::google::protobuf::MessageLite *req,
+--- a/lib/rpc/rpc_connection_impl.cc
++++ b/lib/rpc/rpc_connection_impl.cc
+@@ -451,6 +451,14 @@
+   auth_info_ = auth_info;
+ }
+ 
++void RpcConnection::Cancel() {
++  auto self = shared_from_this();
++  GetIoService()->PostTask([self]() {
++    std::lock_guard<std::mutex> lock(self->connection_state_lock_);
++    self->CommsError(Status::Canceled());
++  });
++}
++
+ void RpcConnection::CommsError(const Status &status) {
+   assert(lock_held(connection_state_lock_));  // Must be holding lock before calling
+   LOG_DEBUG(kRPC, << "RpcConnection::CommsError called");
+--- a/tests/rpc_engine_test.cc
++++ b/tests/rpc_engine_test.cc
+@@ -26,6 +26,8 @@
+ 
+ #include <memory>
+ #include <string>
++#include <thread>
++#include <chrono>
+ 
+ #include <google/protobuf/io/coded_stream.h>
+ #include <gtest/gtest.h>
+@@ -519,6 +521,43 @@
+   ASSERT_TRUE(complete);
+ }
+ 
++TEST(RpcEngineTest, CancelInflightMetadataWithoutWaitingForTimeout) {
++  auto service = IoService::MakeShared();
++  Options options;
++  options.rpc_timeout = 60000;
++  auto engine = std::make_shared<RpcEngine>(service, options,
++      std::make_shared<std::string>("cancel-test"), "", "protocol", 1);
++  auto connection = std::make_shared<RpcConnectionImpl<MockRPCConnection>>(engine);
++  connection->TEST_set_connected(true);
++  connection->StartReading();
++  EXPECT_CALL(connection->TEST_get_mutable_socket(), Produce())
++      .WillOnce(Return(std::make_pair(boost::asio::error::would_block, "")));
++  engine->TEST_SetRpcConnection(connection);
++  EchoRequestProto request;
++  request.set_message("test");
++  int completed = 0;
++  for (const char *method : {"getFileInfo", "getBlockLocations"}) {
++    auto response = std::make_shared<EchoResponseProto>();
++    engine->AsyncRpc(method, &request, response, [&, response](const Status &status) {
++      EXPECT_EQ(status.code(), Status::kOperationCanceled);
++      if (++completed == 2) service->Stop();
++    });
++  }
++  boost::asio::deadline_timer watchdog(service->GetRaw());
++  watchdog.expires_from_now(boost::posix_time::seconds(3));
++  watchdog.async_wait([&](const boost::system::error_code &error) {
++    if (!error) { ADD_FAILURE() << "metadata cancellation waited for RPC timeout"; service->Stop(); }
++  });
++  std::thread cancel([&] {
++    std::this_thread::sleep_for(std::chrono::milliseconds(50));
++    EXPECT_TRUE(engine->CancelPendingConnect());
++    EXPECT_FALSE(engine->CancelPendingConnect());
++  });
++  service->Run();
++  cancel.join();
++  EXPECT_EQ(completed, 2);
++}
++
+ int main(int argc, char *argv[]) {
+   // The following line must be executed to initialize Google Mock
+   // (and Google Test) before running the tests.

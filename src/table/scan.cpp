@@ -94,7 +94,7 @@ PlannedScan IcebergTableFormat::plan(const CatalogSnapshot &snapshot, const File
     Temporary temporary;
     DuckDBExecutor executor((temporary.path / "spill").string());
     require(DuckDBExecutor::version() == "v2.0.0", "unvalidated DuckDB version");
-    executor.query("LOAD " + sql_string((extension_directory_ / "httpfs.duckdb_extension").string()));
+    configure_httpfs(executor, extension_directory_);
     executor.query("LOAD " + sql_string((extension_directory_ / "avro.duckdb_extension").string()));
     io.configure(executor);
     executor.query("CREATE TEMP TABLE metadata AS SELECT " + sql_string(metadata) + "::JSON AS doc");

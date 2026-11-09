@@ -3,6 +3,7 @@
 
 namespace cspark {
 class DuckDBExecutor;
+class FileIO;
 // Reads one file footer via the executor's configured FileIO/HTTPFS. No row scan.
 TableStatistics parquet_statistics(DuckDBExecutor &, const std::string &location);
 // Footer-only ordered row-group metadata. Rejects a row total different from
@@ -25,4 +26,7 @@ TableDefinition discover_parquet_table(const std::vector<std::filesystem::path> 
 // Explicit deployment contract: identical immutable files exist at these absolute
 // paths on every eligible Worker. Keep footer/range facts; bypass master downloads.
 TableDefinition discover_shared_parquet_table(const std::vector<std::filesystem::path> &files);
+// Exact immutable object occurrences, inspected through FileIO. Read locations
+// remain process-local; only canonical identities enter the returned plan.
+TableDefinition discover_object_parquet_table(const std::vector<std::string> &uris, const FileIO &io);
 } // namespace cspark

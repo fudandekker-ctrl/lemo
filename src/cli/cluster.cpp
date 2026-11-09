@@ -20,7 +20,9 @@
 #include "cspark/cli/internal_execution.hpp"
 #include <set>
 #include "cspark/storage/immutable_file.hpp"
+#include "cspark/storage/storage.hpp"
 #include <charconv>
+#include <cstdlib>
 #include <csignal>
 #include <filesystem>
 #include <iomanip>
@@ -64,13 +66,15 @@ bool run_cluster_cli(int argc,char **argv) {
     if (argc<2) return false;
     const std::string command=argv[1];
     if (command=="coordinator-serve") {
-        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --shared-table NAME=FILE | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--join-strategy auto|shuffle|broadcast-right] [--exchange-reuse on|off] [--reuse-hash-partitioning on|off] [--auto-broadcast on|off] [--auto-broadcast-threshold-bytes N] [--aqe on|off] [--aqe-rule NAME=on|off]");
+        (void)cspark::query_result_storage_root();
+        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --shared-table NAME=FILE | --object-table NAME=URI | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--join-strategy auto|shuffle|broadcast-right] [--exchange-reuse on|off] [--reuse-hash-partitioning on|off] [--auto-broadcast on|off] [--auto-broadcast-threshold-bytes N] [--aqe on|off] [--aqe-rule NAME=on|off]");
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
         cspark::NetworkOptions execution_options;int member_lease_ms=60000;
         cspark::NativeOptimizerOptions native_optimizer;
         cspark::JoinStrategy strategy=cspark::JoinStrategy::Auto;bool strategy_set=false;bool auto_broadcast=true;bool reuse_hash_partitioning=true;bool exchange_reuse=true;bool state_aggregates=true;
         int64_t auto_broadcast_threshold_bytes=10*1024*1024;
         cspark::TableCatalog tables;std::map<std::string,std::string> catalog_tables;
+        std::map<std::string,std::vector<std::string>> object_tables;
         std::optional<cspark::Endpoint> catalog_endpoint;bool iceberg_metadata=false;
         std::set<std::string> internal_tables;fs::path internal_warehouse;
         fs::path extensions=".deps/duckdb_extensions";cspark::QueryConsumptionOptions consumption;std::set<std::string> roles;
@@ -130,23 +134,40 @@ bool run_cluster_cli(int argc,char **argv) {
             else if(option=="--consumer-lease-ms"){int lease=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),lease);require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && lease>=2000,"consumer lease must be at least 2000 ms");consumption.lease_ms=lease;}
             else if(option=="--frontend-role"){require(!value.empty(),"empty frontend role");roles.insert(value);}
             else {
-                require(option=="--shared-table" || option=="--catalog-table" || option=="--internal-table","unknown Coordinator option; use --shared-table for Worker-readable files");
+                require(option=="--shared-table" || option=="--object-table" || option=="--catalog-table" || option=="--internal-table","unknown Coordinator option; use --shared-table for local files or --object-table for exact remote URIs");
                 const auto equal=value.find('=');require(equal!=std::string::npos && equal>0 && equal+1<value.size(),"expected NAME=SOURCE");
                 const auto name=value.substr(0,equal),source=value.substr(equal+1);
                 if(option=="--shared-table"){
-                    require(!catalog_tables.count(name),"duplicate source");
+                    require(!catalog_tables.count(name) && !object_tables.count(name),"duplicate source");
                     tables[name].files.push_back(fs::absolute(source));
                 }
-                else {require(!tables.count(name) && catalog_tables.emplace(name,source).second,"duplicate source");if(option=="--internal-table")internal_tables.insert(name);}
+                else if(option=="--object-table") {
+                    require(!tables.count(name) && !catalog_tables.count(name),"duplicate source");
+                    require(source.rfind("s3://",0)==0 || source.rfind("hdfs://",0)==0,"object table requires s3:// or hdfs:// URI");
+                    object_tables[name].push_back(source);
+                }
+                else {require(!tables.count(name) && !object_tables.count(name) && catalog_tables.emplace(name,source).second,"duplicate source");if(option=="--internal-table")internal_tables.insert(name);}
             }
         }
         if(roles.empty())roles.insert("postgres");
-        require(!tables.empty() || !catalog_tables.empty(),"missing registered sources");
+        require(!tables.empty() || !catalog_tables.empty() || !object_tables.empty(),"missing registered sources");
         require(catalog_tables.empty() || bool(catalog_endpoint),"Catalog tables require --catalog");
         require(internal_tables.empty() || (!iceberg_metadata && !internal_warehouse.empty()),"internal tables require --catalog and --internal-warehouse");
         std::shared_ptr<cspark::InternalTransactionCleanup> transaction_cleanup;
         if (!internal_tables.empty()) transaction_cleanup = std::make_shared<cspark::InternalTransactionCleanup>(*catalog_endpoint, internal_warehouse);
         for(auto &entry:tables)entry.second=cspark::discover_shared_parquet_table(entry.second.files);
+        for(const auto &entry:object_tables) {
+            const auto &uris=entry.second;
+            const bool s3=uris.front().rfind("s3://",0)==0;
+            for(const auto &uri:uris)require((uri.rfind("s3://",0)==0)==s3,"mixed storage schemes within object table");
+            std::unique_ptr<cspark::FileIO> io;
+            if(s3)io=std::make_unique<cspark::S3FileIO>(extensions);
+            else {
+                const auto env=[](const char *key){const auto value=std::getenv(key);return std::string(value?value:"");};
+                io=std::make_unique<cspark::HdfsFileIO>(extensions,env("CSPARK_HDFS_ENDPOINT"),env("CSPARK_HDFS_AUTHORITY"),env("CSPARK_HDFS_USER"));
+            }
+            tables.emplace(entry.first,cspark::discover_object_parquet_table(uris,*io));
+        }
         const auto authorize=[roles](const std::string &principal){require(roles.count(principal),"frontend role not authorized");};
         enum class SourceAccess { Describe, Read };
         const auto resolve=[tables,catalog_tables,catalog_endpoint,extensions,iceberg_metadata,internal_tables](const std::string &name,const std::optional<cspark::SourceSnapshot> &snapshot,SourceAccess access) {

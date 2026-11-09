@@ -16,6 +16,7 @@
     "cspark": "sha256:b727f9ea03ce4fe9af7266a1855250aa53a0e37ecebc6d5b6680301eeab44487",
     "spark": "sha256:b7813c9eb1a8d2668ef563a5b28ad7ff8746e0ca3f28123abe4e502f8ca133f2"
   },
+  "resource_helper_image": "sha256:b727f9ea03ce4fe9af7266a1855250aa53a0e37ecebc6d5b6680301eeab44487",
   "ports": {
     "master": 31690,
     "worker0": 31691,

@@ -2,6 +2,7 @@
 #include "cspark/storage/hdfs.hpp"
 #include <filesystem>
 #include <memory>
+#include <optional>
 namespace cspark {
 // Per-process loopback adapter for DuckDB httpfs HEAD/Range requests. Register
 // exact immutable HDFS files, then retain the bridge through query completion.
@@ -17,7 +18,7 @@ public:
     HdfsReadStats stats() const noexcept;
     // Exact nonempty metadata object, <=8 MiB; verifies status before/after.
     std::string read_metadata(const std::string &uri);
-    std::string location(const std::string &uri);
+    std::string location(const std::string &uri, std::optional<uint64_t> expected_bytes = {});
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

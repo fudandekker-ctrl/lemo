@@ -10,6 +10,7 @@ import tarfile
 import shutil
 
 VERSION = "2.0.0"
+YYJSON_HEADER = f"duckdb-{VERSION}/third_party/yyjson/include/yyjson.hpp"
 SOURCE_SHA256 = "7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00"
 # Digests/sizes from the official v2.0.0 GitHub release asset metadata.
 ARTIFACTS = {
@@ -35,11 +36,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", choices=ARTIFACTS, help="artifact platform; defaults to host")
     parser.add_argument("--destination", type=pathlib.Path, help="installation/cache directory")
+    parser.add_argument("--request-cancellation", action="store_true", help="build pinned request-cancellable DuckDB/httpfs")
+    parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--cpp", action="store_true", help="also install matching checksum-pinned C++ source headers")
     parser.add_argument('--parquet-diagnostics', action='store_true', help='Build the pinned source with timing-only Parquet instrumentation')
     parser.add_argument('--source-root', type=pathlib.Path, help='Read-only official archive cache for diagnostic preparation')
-    parser.add_argument('--jobs', type=int, default=4)
     args = parser.parse_args()
+    if args.request_cancellation and args.parquet_diagnostics:
+        parser.error("cancellation and diagnostic builds require separate destinations")
     native = native_target()
     target = args.target or native
     if target is None:
@@ -51,6 +55,13 @@ def main():
         parser.error("cross-platform artifacts cannot replace the default host dependency")
     sha256, size, library = ARTIFACTS[target]
     root.mkdir(parents=True, exist_ok=True)
+    if args.request_cancellation:
+        if not args.cpp or target != native or args.jobs < 1:
+            raise SystemExit("request cancellation build requires native --cpp and positive jobs")
+        from bootstrap_duckdb_cancel import verified as cancellation_verified
+        if cancellation_verified(pathlib.Path(__file__).resolve().parents[1], root, library):
+            print(f"DuckDB v{VERSION} request cancellation build verified at {root}")
+            return
     if args.parquet_diagnostics:
         if target != native or not args.cpp or args.jobs < 1:
             parser.error('diagnostic preparation requires native --cpp and positive --jobs')
@@ -139,6 +150,14 @@ def main():
                 target_header = root / "source" / "src" / "include" / relative
                 target_header.parent.mkdir(parents=True, exist_ok=True)
                 target_header.write_bytes(source.extractfile(member).read())
+        with tarfile.open(source_archive) as source:
+            header = source.extractfile(YYJSON_HEADER).read()
+        target_header = root / "source/src/include/duckdb/third_party/yyjson.hpp"
+        target_header.parent.mkdir(parents=True, exist_ok=True)
+        target_header.write_bytes(header)
+    if args.request_cancellation:
+        from bootstrap_duckdb_cancel import prepare
+        prepare(pathlib.Path(__file__).resolve().parents[1], root, library, args.jobs)
     if args.parquet_diagnostics:
         build(root, library, args.jobs)
     print(f"DuckDB v{VERSION} verified and installed for {target} at {root}")

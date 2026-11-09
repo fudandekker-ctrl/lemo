@@ -51,7 +51,8 @@ public:
     // Incarnation-scoped, bounded result payload retention independent of query
     // task cleanup. Expiry/release revoke downloads and wait for active senders.
     std::string retain_result(const std::string &incarnation, const ResultManifest &result,
-        uint32_t output, const std::string &sha256, uint32_t lease_ms);
+        uint32_t output, const std::string &sha256, uint32_t lease_ms,
+        const std::function<void()> &check_cancelled = {});
     void renew_result(const std::string &incarnation, const std::string &key, uint32_t lease_ms);
     void renew_results(const std::string &incarnation, const std::string &query, uint32_t lease_ms);
     bool release_result(const std::string &incarnation, const std::string &key);

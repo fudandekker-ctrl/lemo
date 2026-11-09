@@ -24,7 +24,7 @@ namespace fs = std::filesystem;
 std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector<TaskInputBinding> &bindings,
     const TaskOutputPort &port, DuckDBExecutor &executor,
     const fs::path &temporary, const fs::path &committed,
-    const std::shared_ptr<HdfsRangeBridge> &hdfs, const std::optional<TableOutput> &table_output,
+    const std::shared_ptr<StorageScanSession> &storage, const std::optional<TableOutput> &table_output,
     PartitionWriteMode mode, std::vector<std::string> *hashes,
     std::shared_ptr<ShuffleTaskInputs> runtime_inputs,bool consolidated,std::vector<MaterializedShuffleBlock> *blocks,std::shared_ptr<BlockSinkFactory> output_store) {
     const bool trace = cspark_query_trace_enabled();
@@ -56,9 +56,9 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
             table_output.has_value(),table_output?PartitionWriteMode::Immediate:mode,consolidated && !table_output,spec.sparse_shuffle && !table_output,table_output?nullptr:output_store));
         leaves.emplace(output.port,leaf);
     }
-    executor.set_stop_handler([hdfs,writers,runtime_inputs] {
+    executor.set_stop_handler([storage,writers,runtime_inputs] {
         if(runtime_inputs)runtime_inputs->request_stop();
-        if(hdfs)hdfs->request_stop();
+        if(storage)storage->request_stop();
         for (const auto &entry : writers) entry.second->request_stop();
     });
     const auto set_native_metadata = [&](uint32_t output, const duckdb::vector<duckdb::LogicalType> &types) {
@@ -96,11 +96,11 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     };
     struct WriterRegistration {
         DuckDBExecutor &executor;
-        std::shared_ptr<HdfsRangeBridge> hdfs;
+        std::shared_ptr<StorageScanSession> storage;
         ~WriterRegistration() {
-            executor.set_stop_handler([bridge = hdfs] { if (bridge) bridge->request_stop(); });
+            executor.set_stop_handler([session = storage] { if (session) session->request_stop(); });
         }
-    } writer_registration{executor, hdfs};
+    } writer_registration{executor, storage};
     std::vector<NativeFileInput> inputs;
     const auto preparation=std::make_shared<NativeFilePreparation>();
     for (const auto &binding : bindings) {

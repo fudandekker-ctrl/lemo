@@ -3,6 +3,9 @@
 #include "cspark/worker/block_store.hpp"
 #include "cspark/result/cursor.hpp"
 #include "cspark/storage/immutable_file.hpp"
+#include "cspark/storage/storage.hpp"
+#include "cspark/storage/s3_write.hpp"
+#include "cspark/storage/hdfs_bridge.hpp"
 #include <charconv>
 #include <cstdlib>
 
@@ -28,6 +31,37 @@ ExecutorResources instance_resources(const WorkerResourceConfig &c) {
 std::shared_ptr<ResultCursor> WorkerNode::open_result(const std::string &file,const ResultDescriptor &descriptor,uint64_t bytes,const std::string &sha256) {
     std::shared_ptr<DuckDBInstance> instance;
     {std::lock_guard<std::mutex> lock(mutex_);instance=instance_;}
+    if(file.rfind("s3://",0)==0 || file.rfind("hdfs://",0)==0) {
+        auto stop=std::make_shared<std::atomic<bool>>(false);
+        std::shared_ptr<HdfsRangeBridge> bridge;
+        std::shared_ptr<WebHdfsReader> reader;
+        DuckDBExecutor configuration(instance);
+        if(file.rfind("s3://",0)==0)configure_s3(configuration);
+        else {
+            configure_httpfs(configuration);
+            const auto environment=[](const char *name) {const auto value=std::getenv(name);return std::string(value?value:"");};
+            reader=std::make_shared<WebHdfsReader>(environment("CSPARK_HDFS_ENDPOINT"),
+                environment("CSPARK_HDFS_AUTHORITY"),environment("CSPARK_HDFS_USER"));
+            bridge=std::make_shared<HdfsRangeBridge>(*reader,result_directory_/descriptor.token);
+        }
+        return std::make_shared<ResultCursor>(instance,std::vector<std::string>{file},descriptor,
+            [file,bytes,sha256,stop,bridge,reader](size_t,const std::function<void()> &check) {
+                check();
+                if(!bridge) {
+                    if(!verify_s3_receipt(file,{bytes,sha256},fingerprint_bytes(file).sha256,stop.get()))
+                        throw ResultFetchError("08006","remote result fingerprint differs");
+                    return file;
+                }
+                // Result paths are private and immutable. The bridge separately
+                // pins FileStatus across range reads; verify the published bytes.
+                const auto location=bridge->location(file,bytes);
+                if(reader->fingerprint_result(file,bytes,check).sha256!=sha256)
+                    throw ResultFetchError("08006","remote result fingerprint differs");
+                check();return location;
+            },ResultCursor::ReleaseFile{},[stop,bridge,reader] {
+                stop->store(true);if(bridge)bridge->request_stop();if(reader)reader->request_stop();
+            });
+    }
     return std::make_shared<ResultCursor>(std::move(instance),std::vector<std::string>{file},descriptor,
         [file,bytes,sha256](size_t,const std::function<void()> &check) {
             const auto actual=fingerprint_local_file(file,check);
@@ -47,7 +81,8 @@ WorkerResourceConfig WorkerNode::environment_configuration() {
 }
 WorkerNode::WorkerNode(const std::filesystem::path &root, const ExecutorResources &r)
     : WorkerNode(root, WorkerResourceConfig{"shared", 2, r.threads, r.memory_bytes, r.max_temp_bytes, r.process_partial}) {}
-WorkerNode::WorkerNode(const std::filesystem::path &root, const WorkerResourceConfig &c) : configuration_(c) {
+WorkerNode::WorkerNode(const std::filesystem::path &root, const WorkerResourceConfig &c)
+    : configuration_(c),result_directory_(root/"result-read") {
     validate_worker_resources(c);
     instance_ = std::make_shared<DuckDBInstance>((root / "spill").string(), instance_resources(c));
     const auto output_memory=budget("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES",512ULL*1024*1024,INT64_MAX,0);

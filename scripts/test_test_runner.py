@@ -13,6 +13,7 @@ import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 
 from bootstrap_provenance import verify_receipt, write_receipt
 import run_tests as runner
@@ -23,6 +24,51 @@ from bootstrap_iceberg import extract_source
 
 
 class Contracts(unittest.TestCase):
+    def test_duckdb_sdk_verifies_json_header_and_cancellation_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def bundle(path, entries):
+                with tarfile.open(path, 'w:gz') as archive:
+                    for name, data in entries.items():
+                        member = tarfile.TarInfo(name); member.size = len(data)
+                        archive.addfile(member, io.BytesIO(data))
+            release = root / 'duckdb-shared-libs-test.tar.gz'
+            bundle(release, {'duckdb.h': b'api', 'libduckdb': b'library'})
+            source = root / 'vtest-source.tar.gz'
+            json_header = 'duckdb-test/third_party/yyjson/include/yyjson.hpp'
+            bundle(source, {'duckdb-test/src/include/api.hpp': b'cpp', json_header: b'parser'})
+            for name, data in {'duckdb.h': b'api', 'libduckdb': b'library',
+                               'source/src/include/api.hpp': b'cpp',
+                               'source/src/include/duckdb/third_party/yyjson.hpp': b'parser'}.items():
+                target = root / name; target.parent.mkdir(parents=True, exist_ok=True); target.write_bytes(data)
+            pin = SimpleNamespace(VERSION='test', SOURCE_SHA256=environment.digest(source),
+                YYJSON_HEADER=json_header, native_target=lambda: 'test',
+                ARTIFACTS={'test': (environment.digest(release), 0, 'libduckdb')})
+            header = root / 'source/src/include/duckdb/third_party/yyjson.hpp'
+            import bootstrap_duckdb_cancel as adapter
+            with patch.object(environment, 'load_module', return_value=pin):
+                # Official headers/library alone are no longer a valid production SDK.
+                self.assertFalse(environment.verify_duckdb(root, root))
+                for name in adapter.SOURCES:
+                    path = root / name
+                    if name.startswith('patches/'):
+                        path = path / 'fixture.patch'
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text('fixed recipe')
+                (root / 'v2.0.0-source.tar.gz').write_bytes(source.read_bytes())
+                (root / 'httpfs-source.tar.gz').write_bytes(b'fixed httpfs archive')
+                (root / 'cancel-build.json').write_text(json.dumps({
+                    'httpfs_commit': adapter.HTTPFS_COMMIT, 'httpfs_static': True,
+                    'machine': adapter.platform.machine()}))
+                write_receipt(root, root, adapter.SOURCES, adapter.outputs('libduckdb'))
+                self.assertTrue(environment.verify_duckdb(root, root))
+                header.unlink()
+                self.assertFalse(environment.verify_duckdb(root, root))
+                header.write_bytes(b'tampered')
+                self.assertFalse(environment.verify_duckdb(root, root))
+                header.write_bytes(b'parser')
+                self.assertTrue(environment.verify_duckdb(root, root))
+
     def test_console_ui_node_is_a_selected_versioned_test_tool(self):
         with patch.object(runner.shutil,'which',return_value=None):
             with self.assertRaisesRegex(runner.EnvironmentError,r'18\+'):
@@ -496,15 +542,25 @@ class Contracts(unittest.TestCase):
     def test_source_selection_is_complete(self):
         commands, tiers = runner.source_tests(runner.ROOT)
         selected = runner.select_tests(commands, tiers, 'all', [])
-        self.assertEqual(set(selected['main']), set(commands))
+        self.assertEqual(set(selected['main']), set(commands)-{'hdfs_native'})
         self.assertEqual(selected['metadata'], ['iceberg_store', 'metadata_runtime'])
-        self.assertEqual(set(selected['auxiliary']), set(runner.AUXILIARY)-{'membership_remote', 'membership_process_remote', 'scheduler_process_remote', 'scheduler_remote', 'tpcds_remote', 'duckdb_initialization'})
+        self.assertEqual(set(selected['auxiliary']), set(runner.AUXILIARY)-{'membership_remote', 'membership_process_remote', 'scheduler_process_remote', 'scheduler_remote', 'tpcds_remote', 's3_cancel_remote', 'duckdb_initialization', 'hdfspp_contract'})
+        self.assertNotIn('hdfs_native', selected['main'])
+        native = runner.select_tests(commands, tiers, 'all', ['hdfs_native'])
+        self.assertEqual(native['main'], ['hdfs_native'])
+        self.assertTrue({'native', 'hdfspp', 'python'} <= runner.features_for(native, commands))
+        sdk = runner.select_tests(commands, tiers, 'all', ['hdfspp_contract'])
+        self.assertEqual(sdk['auxiliary'], ['hdfspp_contract'])
+        self.assertTrue({'native', 'hdfspp'} <= runner.features_for(sdk, commands))
         initialization = runner.select_tests(commands, tiers, 'all', ['duckdb_initialization'])
         self.assertEqual(initialization['auxiliary'], ['duckdb_initialization'])
         self.assertEqual(runner.features_for(initialization, commands), set())
         tpcds_remote = runner.select_tests(commands, tiers, 'all', ['tpcds_remote'])
         self.assertEqual(tpcds_remote['auxiliary'], ['tpcds_remote'])
         self.assertEqual(runner.features_for(tpcds_remote, commands), set())
+        s3_cancel = runner.select_tests(commands, tiers, 'all', ['s3_cancel_remote'])
+        self.assertEqual(s3_cancel['auxiliary'], ['s3_cancel_remote'])
+        self.assertEqual(runner.features_for(s3_cancel, commands), set())
         self.assertEqual(runner.select_tests(commands, tiers, 'all', ['membership_remote'])['auxiliary'], ['membership_remote'])
         self.assertEqual(runner.select_tests(commands, tiers, 'all', ['scheduler_remote'])['auxiliary'], ['scheduler_remote'])
         scheduler_remote = runner.select_tests(commands, tiers, 'all', ['scheduler_remote'])
@@ -547,7 +603,7 @@ class Contracts(unittest.TestCase):
                 runner.select_tests(commands, tiers, suite, names)
         for suite in ('ut', 'it', 'e2e', 'tooling', 'all'):
             selected = runner.select_tests(commands, tiers, suite, [])
-            self.assertFalse({'membership_remote', 'scheduler_remote', 'tpcds_remote', 'duckdb_initialization'} & set(selected['auxiliary']))
+            self.assertFalse({'membership_remote', 'scheduler_remote', 'tpcds_remote', 's3_cancel_remote', 'duckdb_initialization'} & set(selected['auxiliary']))
 
     def test_registered_layer_must_match_source(self):
         entry = {'name': 'a', 'command': [sys.executable],
@@ -605,6 +661,17 @@ class Contracts(unittest.TestCase):
         with self.assertRaisesRegex(environment.EnvironmentError, 'read-only'):
             env.provision('duckdb_root', 'bootstrap_duckdb.py', ['--destination', env.duckdb])
         self.assertEqual(calls, [])
+
+    def test_explicit_grpc_is_validated_even_when_dependency_packages_exist(self):
+        import dependency_reuse
+        import native_package
+        import build_cache
+        args = runner.parser().parse_args(['--grpc-prefix', '/invalid/grpc'])
+        env = environment.Environment(runner.ROOT, args, lambda command: self.fail('must not prepare'))
+        with patch.object(native_package, 'acquire', side_effect=AssertionError('must not ignore explicit path')), \
+                patch.object(dependency_reuse, 'grpc_install', side_effect=build_cache.BuildCacheError('invalid explicit gRPC')):
+            with self.assertRaisesRegex(build_cache.BuildCacheError, 'invalid explicit gRPC'):
+                env.ensure({'native'}, prepare=False)
 
     def test_native_reuse_skips_bootstrap_and_protects_foreign_install(self):
         import native_package
@@ -1124,15 +1191,26 @@ class ParquetDiagnosticProvenance(unittest.TestCase):
             manifest = root / 'parquet-source-manifest.json'
             manifest.write_text(json.dumps({'source.cpp': diagnostic.sha(source)}))
             receipt = {'identity': diagnostic.identity(), 'library_sha256': diagnostic.sha(library),
-                       'source_manifest_sha256': diagnostic.sha(manifest)}
+                       'source_manifest_sha256': diagnostic.sha(manifest),
+                       'installed_headers': {'source/src/include/api.hpp': diagnostic.sha(source)}}
+            header = root / 'source/src/include/api.hpp'
+            header.parent.mkdir(parents=True); header.write_bytes(source.read_bytes())
             (root / 'parquet-diagnostics.json').write_text(json.dumps(receipt))
             self.assertTrue(diagnostic.verify(root, library.name))
+            header.write_text('changed')
+            self.assertFalse(diagnostic.verify(root, library.name))
+            header.write_text('original')
             source.write_text('changed')
             self.assertFalse(diagnostic.verify(root, library.name))
             source.write_text('original')
             library.write_bytes(b'changed')
             self.assertFalse(diagnostic.verify(root, library.name))
             library.write_bytes(b'library')
+            sdk = receipt['identity']['sdk_recipe_sha256']
+            receipt['identity']['sdk_recipe_sha256'] = 'old-sdk'
+            (root / 'parquet-diagnostics.json').write_text(json.dumps(receipt))
+            self.assertFalse(diagnostic.verify(root, library.name))
+            receipt['identity']['sdk_recipe_sha256'] = sdk
             receipt['identity']['patch_sha256'] = 'changed'
             (root / 'parquet-diagnostics.json').write_text(json.dumps(receipt))
             self.assertFalse(diagnostic.verify(root, library.name))

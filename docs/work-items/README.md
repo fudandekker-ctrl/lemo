@@ -66,6 +66,8 @@
 
 ## 分布式执行与生命周期
 
+- [local / cluster 查询结果存储边界](remote-query-results.md)
+
 - [S01：Spark 基础调度正常执行链路](S01-spark-scheduling.md)
 - [S02：Spark 式事件恢复与 Stage Attempt 围栏](S02-event-recovery.md)
 - [S03：统一有效输出跟踪](S03-output-tracker.md)

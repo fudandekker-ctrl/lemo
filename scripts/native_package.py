@@ -12,6 +12,7 @@ import tempfile
 import time
 
 import build_cache
+from bootstrap_provenance import fingerprint
 from dependency_reuse import checkouts, find_install, grpc_install
 
 
@@ -22,8 +23,9 @@ class PackageError(build_cache.BuildCacheError):
 def identity(root, build_type):
     return {'format': 1, 'grpc': build_cache.identity(root, build_type),
             'recipe': build_cache.sha(Path(__file__)),
-            'pins': {name: build_cache.sha(root / name) for name in (
-                'scripts/bootstrap_duckdb.py', 'scripts/bootstrap_pg.py',
+            'pins': {name: fingerprint(root, [name]) for name in (
+                'scripts/bootstrap_duckdb.py', 'scripts/bootstrap_duckdb_cancel.py', 'scripts/bootstrap_provenance.py',
+                'patches/duckdb', 'patches/httpfs', 'scripts/bootstrap_pg.py',
                 'patches/postgresql/0001-portal-engine.patch')}}
 
 
@@ -155,7 +157,7 @@ def make_kit(environment, destination, expected):
     # Required cache mode must fail before any dependency compilation too.
     cache_launcher = build_cache.launcher(args.compiler_cache)
     if duckdb is None:
-        environment.bootstrap('bootstrap_duckdb.py', ['--cpp', '--destination', environment.duckdb])
+        environment.bootstrap('bootstrap_duckdb.py', ['--cpp', '--request-cancellation', '--jobs', str(args.build_jobs), '--destination', environment.duckdb])
         duckdb = environment.duckdb
     if pg is None:
         environment.bootstrap('bootstrap_pg.py', ['--deps', environment.pg, '--jobs', str(args.build_jobs)])
@@ -182,7 +184,7 @@ def make_kit(environment, destination, expected):
     target = destination / 'duckdb'
     target.mkdir()
     for path in duckdb.iterdir():
-        if path.is_file() and (path.suffix in ('.h', '.so', '.dylib') or path.name.endswith('.tar.gz')):
+        if path.is_file() and (path.suffix in ('.h', '.so', '.dylib') or path.name.endswith('.tar.gz') or path.suffix == '.json'):
             shutil.copy2(path, target / path.name)
     shutil.copytree(duckdb / 'source/src/include', target / 'source/src/include')
     seal(destination, expected)

@@ -90,32 +90,12 @@ def verify_duckdb(root, directory):
         target = pin.native_target()
         if target is None:
             return False
-        checksum, _, library = pin.ARTIFACTS[target]
-        archive = directory / ('duckdb-shared-libs-' + target + '.tar.gz')
-        if digest(archive) != checksum or digest(directory / ('v' + pin.VERSION + '-source.tar.gz')) != pin.SOURCE_SHA256:
-            return False
-        diagnostic = (directory / 'parquet-diagnostics.json').exists()
-        if diagnostic:
+        _, _, library = pin.ARTIFACTS[target]
+        if (directory / 'parquet-diagnostics.json').exists():
             from duckdb_parquet_diagnostics import verify
-            if not verify(directory, library):
-                return False
-        with tarfile.open(archive) as bundle:
-            for name in ('duckdb.h', library):
-                if diagnostic and name == library:
-                    continue
-                member = next(m for m in bundle if m.isfile() and Path(m.name).name == name)
-                if hashlib.sha256(bundle.extractfile(member).read()).hexdigest() != digest(directory / name):
-                    return False
-        with tarfile.open(directory / ('v' + pin.VERSION + '-source.tar.gz')) as bundle:
-            prefix = 'duckdb-' + pin.VERSION + '/src/include/'
-            count = 0
-            for member in bundle:
-                if member.isfile() and member.name.startswith(prefix):
-                    count += 1
-                    path = directory / 'source/src/include' / member.name[len(prefix):]
-                    if hashlib.sha256(bundle.extractfile(member).read()).hexdigest() != digest(path):
-                        return False
-            return count > 0
+            return verify(directory, library)
+        from bootstrap_duckdb_cancel import verified
+        return verified(root, directory, library)
     except (OSError, ValueError, KeyError, StopIteration, tarfile.TarError):
         return False
 
@@ -169,6 +149,7 @@ class Environment:
         self.deps = self.root / '.deps'
         self.base = local_path(root, self.deps / 'test-runner')
         self.grpc = self.base / 'grpc-1.76.0'
+        self.hdfspp = Path(args.hdfspp_root).absolute() if getattr(args, 'hdfspp_root', None) else self.base / 'hdfspp-3.4.2'
         self.duckdb = Path(args.duckdb_root).absolute() if args.duckdb_root else self.base / 'duckdb-2.0.0'
         self.diagnostic_source = None
         if getattr(args, 'duckdb_parquet_diagnostics', False):
@@ -306,9 +287,18 @@ class Environment:
                                                (['--source-root', self.diagnostic_source] if self.args.duckdb_root else [])))
             else:
                 require(lambda: 'duckdb_root' in native_verified or verify_duckdb(self.root, self.duckdb), 'DuckDB C++ archive/library/headers mismatch',
-                        lambda: self.provision('duckdb_root', 'bootstrap_duckdb.py', ['--cpp', '--destination', self.duckdb]))
+                        lambda: self.provision('duckdb_root', 'bootstrap_duckdb.py', ['--cpp', '--request-cancellation', '--jobs', str(self.args.build_jobs), '--destination', self.duckdb]))
             require(lambda: 'pg_deps' in native_verified or verify_pg(self.root, self.pg), 'PG version/patch provenance mismatch',
                     lambda: self.provision('pg_deps', 'bootstrap_pg.py', ['--deps', self.pg, '--jobs', str(self.args.build_jobs)]))
+        if 'hdfspp' in features:
+            sdk = load_module(self.root, 'bootstrap_hdfspp')
+            if not getattr(self, 'grpc_prefix', ''):
+                raise EnvironmentError('native HDFS SDK requires a verified gRPC dependency prefix')
+            arguments = ['--destination', self.hdfspp, '--grpc-prefix', self.grpc_prefix, '--jobs', str(self.args.build_jobs)]
+            cache = getattr(self.args, 'hdfspp_archive_cache', None)
+            if cache: arguments += ['--archive-cache', cache]
+            require(lambda: sdk.verified(self.root, self.hdfspp, self.grpc_prefix), 'native HDFS SDK provenance mismatch',
+                    lambda: self.provision('hdfspp_root', 'bootstrap_hdfspp.py', arguments))
         if 'python' in features:
             def prepare_python():
                 if self.args.test_python:
@@ -410,7 +400,7 @@ class Environment:
         project_build.save(self.metadata, requested)
 
     def cmake_arguments(self, features):
-        return ['-DCSPARK_GRPC_SOURCE=' + str(self.grpc), '-DDUCKDB_ROOT=' + str(self.duckdb), '-DCSPARK_PG_FRONTEND_DEPS=' + str(self.pg),
+        return ['-DCSPARK_HDFSPP_ROOT=' + (str(self.hdfspp) if 'hdfspp' in features else ''), '-DCSPARK_GRPC_SOURCE=' + str(self.grpc), '-DDUCKDB_ROOT=' + str(self.duckdb), '-DCSPARK_PG_FRONTEND_DEPS=' + str(self.pg),
                 '-UDUCKDB_INCLUDE_DIR', '-UDUCKDB_LIBRARY',
                 '-DCSPARK_DUCKDB_EXTENSIONS=' + str(self.extensions),
                 '-DCSPARK_HUDI_BRIDGE=' + str(self.hudi / 'run'),
@@ -426,6 +416,9 @@ class Environment:
                  'grpc_commit': load_module(self.root, 'bootstrap_grpc').COMMIT} if 'native' in features else {}
         if 'native' in features:
             paths['grpc_prefix'] = getattr(self, 'grpc_prefix', '')
+        if 'hdfspp' in features:
+            paths['hdfspp'] = str(self.hdfspp)
+            paths['hdfspp_receipt'] = digest(self.hdfspp / 'receipt.json')
         if 'metadata' in features:
             paths['metadata_prefix'] = str(self.metadata_prefix)
         for feature, value in [('python', self.python), ('extensions', self.extensions),

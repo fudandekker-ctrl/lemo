@@ -2,6 +2,8 @@
 #include "cspark/storage/immutable_file.hpp"
 #include <fstream>
 #include <iostream>
+#include <future>
+#include <condition_variable>
 
 namespace cspark::test::worker_contracts {
 namespace {
@@ -130,8 +132,8 @@ void result_store_contract(const std::filesystem::path &root) {
     check(store.release(scatter),"scattered retained result did not release");
 
     // Count the existing hash cancellation checkpoints on a multi-read payload.
-    // A closed transport receipt must avoid that payload scan on first hold;
-    // an unregistered source must retain the conservative full-hash path.
+    // Both registered file receipts and unregistered sources must scan the
+    // actual logical bytes; unchanged file stamps cannot prove integrity.
     const auto large=root/"receipt-source";
     {std::ofstream output(large);output<<std::string(1024*1024,'x');}
     const auto large_hash=fingerprint_local_file(large);
@@ -158,23 +160,85 @@ void result_store_contract(const std::filesystem::path &root) {
     check(pins==0 && fingerprint_local_file(root/"results"/(receipt_key+".parquet")).sha256==large_hash.sha256,
         "receipt retention changed payload or leaked source pin");
     check(store.release(receipt_key),"receipt retention did not release");
-    // Link/unlink changed ctime: revalidation must remain cancellable inside
-    // the transport hash loop and release its reader even when interrupted.
+    // Verification must remain cancellable inside the transport hash loop,
+    // even without a metadata change, and release its reader when interrupted.
     cancel_after=4;checks=0;
     rejects([&] {store.hold(receipt_manifest,0,large_hash.sha256,1000,receipt_source);});
     check(checks==cancel_after && pins==0 && fs::is_empty(root/"results"),
-        "ctime receipt revalidation ignored cancellation or leaked publication");
+        "file receipt verification ignored cancellation or leaked publication");
     cancel_after=0;
     receipt_manifest.identity.query_id="legacyreceiptstore";checks=0;
     const auto legacy_key=store.hold(receipt_manifest,0,large_hash.sha256,1000,receipt_source);
     std::cout<<"result retention hash checkpoints: receipt="<<receipt_checks<<", legacy="<<checks<<'\n';
-    check(receipt_checks<=2 && checks>2,"first result hold rescanned a closed published receipt or skipped legacy validation");
+    check(receipt_checks>2 && checks>2,"result hold skipped registered or legacy file content validation");
     check(store.release(legacy_key),"legacy result retention did not release");
     receipt_manifest.identity.query_id="receiptstore";
-    // Preserve size while changing bytes: metadata/receipt reuse must reject it.
+    // Preserve size and restore mtime: a file receipt must still reject changed bytes.
+    const auto modified=fs::last_write_time(large);
     {std::fstream output(large,std::ios::in|std::ios::out|std::ios::binary);output.put('y');}
+    fs::last_write_time(large,modified);
     rejects([&] {store.hold(receipt_manifest,0,large_hash.sha256,1000,receipt_source);});
     check(pins==0 && fs::is_empty(root/"results"),"changed receipt published a result or leaked source pin");
     check(transport.erase_artifacts(object),"receipt retention leaked transport read lease");
+
+    // Remote publication and deletion use the original lease owner. Network
+    // callbacks must run without Worker state locking; deletion is reaper-only.
+    fs::create_directory(root/"remote");
+    {std::ofstream output(file);output<<"payload";}
+    manifest.identity.query_id="remotestore";
+    bool uploaded=false,allow_delete=false;
+    unsigned uploads=0,deletes=0;
+    worker_detail::ResultStore remote(root/"remote",state,cleanup,stopping,transport,
+        [&](const fs::path &path,const ResultDescriptor &description,uint64_t,const std::string &) {
+            check(path.string().rfind("s3://results/",0)==0,"remote reader used local cache");
+            return std::make_shared<ResultCursor>(description,
+                [](uint64_t,const CancellationContext &) {return std::shared_ptr<const wire::ResultBatch>{};},[] {});
+        },[](const std::string &,const std::string &,const std::string &,const LogContext &) {},
+        {[&](const std::string &value) {return "s3://results/"+value;},
+         [&](const fs::path &,const std::string &,const FileFingerprint &receipt,const std::atomic<bool> &stop,bool &dispatched) {
+             std::lock_guard<std::mutex> guard(state);
+             check(!stop && receipt.sha256==fingerprint.sha256,"invalid remote publication");dispatched=true;++uploads;uploaded=true;
+         },
+         [&](const std::string &,const FileFingerprint &,bool confirmed) {
+             std::lock_guard<std::mutex> guard(state);++deletes;
+             check(confirmed,"acknowledged upload lost its confirmation");
+             if(!allow_delete)throw NetworkError("injected delete failure");
+             uploaded=false;return true;
+         }});
+    const auto remote_key=remote.hold(manifest,0,fingerprint.sha256,1000,acquire);
+    check(uploaded && uploads==1 && remote.hold(manifest,0,fingerprint.sha256,1000,acquire)==remote_key && uploads==1,
+        "duplicate hold repeated remote upload");
+    ResultDescriptor remote_descriptor{remote_key,descriptor.schema,descriptor.limits};
+    auto remote_cursor=remote.reader(remote_key,"remote-reader",remote_descriptor,"remote",0);
+    check(remote_cursor && !remote.release(remote_key) && deletes==0,"release performed remote I/O inline");
+    {std::unique_lock<std::mutex> guard(state);remote.reap_locked(guard);}
+    check(uploaded && deletes==1 && remote_cursor->closed() && !fs::is_empty(root/"remote"),
+        "failed remote deletion lost ownership or left its reader active");
+    rejects([&] {remote.renew(remote_key,1000);});
+    allow_delete=true;
+    {std::unique_lock<std::mutex> guard(state);remote.reap_locked(guard);}
+    check(!uploaded && fs::is_empty(root/"remote") && remote.release(remote_key),"remote reaper did not finish deletion");
+
+    std::mutex gate_mutex;std::condition_variable gate;
+    bool entered=false,proceed=false;
+    worker_detail::ResultStore cancelling(root/"remote",state,cleanup,stopping,transport,
+        {},[](const std::string &,const std::string &,const std::string &,const LogContext &) {},
+        {[](const std::string &value) {return "s3://results/"+value;},
+         [&](const fs::path &,const std::string &,const FileFingerprint &,const std::atomic<bool> &stop,bool &) {
+             std::unique_lock<std::mutex> guard(gate_mutex);entered=true;gate.notify_all();
+             gate.wait(guard,[&] {return proceed;});
+             check(stop.load(),"release did not cancel remote publication");throw Cancelled();
+         },[](const std::string &,const FileFingerprint &,bool) -> bool {
+             throw std::runtime_error("a request never dispatched must not attempt remote cleanup");
+         }});
+    manifest.identity.query_id="cancelremotestore";
+    const auto cancel_key=remote_task_key(manifest.identity)+"-result-0-held";
+    auto pending=std::async(std::launch::async,[&] {rejects([&] {cancelling.hold(manifest,0,fingerprint.sha256,1000,acquire);});});
+    {std::unique_lock<std::mutex> guard(gate_mutex);check(gate.wait_for(guard,std::chrono::seconds(3),[&] {return entered;}),"upload did not start");}
+    check(!cancelling.release(cancel_key),"publication released before exiting");
+    rejects([&] {cancelling.hold(manifest,0,fingerprint.sha256,1000,acquire);});
+    {std::lock_guard<std::mutex> guard(gate_mutex);proceed=true;}gate.notify_all();pending.get();
+    {std::unique_lock<std::mutex> guard(state);cancelling.reap_locked(guard);}
+    check(pins==0 && fs::is_empty(root/"remote"),"cancelled remote upload leaked source hold or staging");
 }
 } // namespace cspark::test::worker_contracts

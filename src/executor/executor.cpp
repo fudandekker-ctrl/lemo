@@ -1,6 +1,8 @@
 #include "cspark/executor/executor.hpp"
 #include "cspark/duckdb/builtin_identity.hpp"
 #include <duckdb.hpp>
+#include <duckdb/common/file_system.hpp>
+#include <duckdb/main/http/http_transport_manager.hpp>
 #include <duckdb/main/config.hpp>
 #include <duckdb/storage/buffer_manager.hpp>
 #include <duckdb/parallel/task_scheduler.hpp>
@@ -196,12 +198,34 @@ DuckDBExecutor::DuckDBExecutor(std::shared_ptr<DuckDBInstance> instance) : insta
     if (!instance_) throw std::invalid_argument("missing DuckDB instance");
     if (duckdb_connect(instance_->database_, &connection_) == DuckDBError)
         throw std::runtime_error("cannot connect to DuckDB");
+    try {
+        auto &native = *reinterpret_cast<duckdb::Connection *>(connection_);
+        duckdb::HTTPTransportManager::SetInterruptFlag(*native.context, stopped_);
+    } catch (...) {
+        duckdb_disconnect(&connection_);
+        throw;
+    }
 }
 
 void DuckDBExecutor::initialize_shared(const std::string &key, const std::function<void()> &initialize) {
     std::lock_guard<std::mutex> lock(instance_->configuration_mutex_);
     if (instance_->initialized_.count(key)) return;
     initialize(); instance_->initialized_.insert(key);
+}
+
+duckdb::FileSystem &DuckDBExecutor::register_file_system(const std::string &key,
+    std::unique_ptr<duckdb::FileSystem> filesystem) {
+    std::lock_guard<std::mutex> lock(instance_->configuration_mutex_);
+    const auto found = instance_->file_systems_.find(key);
+    if (found != instance_->file_systems_.end()) return *found->second;
+    // Allocate bookkeeping before transferring ownership to DuckDB.
+    const auto entry = instance_->file_systems_.emplace(key, filesystem.get());
+    try {
+        auto &connection = *reinterpret_cast<duckdb::Connection *>(connection_);
+        duckdb::unique_ptr<duckdb::FileSystem> native(filesystem.release());
+        duckdb::FileSystem::GetFileSystem(*connection.context).RegisterSubSystem(std::move(native));
+    } catch (...) { instance_->file_systems_.erase(entry.first); throw; }
+    return *entry.first->second;
 }
 
 QueryStats DuckDBExecutor::query(const std::string &sql,
@@ -213,7 +237,7 @@ QueryStats DuckDBExecutor::query(const std::string &sql,
     } guard{active_};
     cancelled_.store(false);
     auto check_cancel = [&] {
-        if (cancelled_.load() || stopped_.load()) throw Cancelled();
+        if (cancelled_.load() || stopped_->load()) throw Cancelled();
     };
     auto fail = [&](const char *message, DuckDBQueryPhase phase,
                     std::optional<duckdb_error_type> type = std::nullopt) {
@@ -270,20 +294,20 @@ void DuckDBExecutor::request_cancel() {
 }
 
 void DuckDBExecutor::request_stop() {
-    stopped_.store(true);
+    stopped_->store(true);
     request_cancel();
     std::lock_guard<std::mutex> lock(stop_mutex_);
     if (stop_handler_) stop_handler_();
 }
 
 void DuckDBExecutor::check_stopped() const {
-    if (stopped_.load()) throw Cancelled();
+    if (stopped_->load()) throw Cancelled();
 }
 
 void DuckDBExecutor::set_stop_handler(std::function<void()> handler) {
     std::lock_guard<std::mutex> lock(stop_mutex_);
     stop_handler_ = std::move(handler);
-    if (stopped_.load() && stop_handler_) stop_handler_();
+    if (stopped_->load() && stop_handler_) stop_handler_();
 }
 
 std::string DuckDBExecutor::version() { return duckdb_library_version(); }

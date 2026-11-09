@@ -1,4 +1,6 @@
 #include "cspark/storage/hdfs.hpp"
+#include <mutex>
+#include <thread>
 #include <chrono>
 #include "cspark/common/cancellation.hpp"
 #include <curl/curl.h>
@@ -6,6 +8,10 @@
 #include <limits>
 #include <stdexcept>
 #include <utility>
+#include <cstdio>
+#include <algorithm>
+#include <cctype>
+#include "sha256.hpp"
 
 namespace cspark {
 namespace {
@@ -61,9 +67,9 @@ struct Curl {
 int progress(void *state, curl_off_t, curl_off_t, curl_off_t, curl_off_t) noexcept {
     return static_cast<const std::atomic<bool> *>(state)->load() ? 1 : 0;
 }
-std::string get(const std::string &url, size_t limit, bool secure, const std::atomic<bool> &stopped) {
+std::string get(Curl &request, const std::string &url, size_t limit, bool secure, const std::atomic<bool> &stopped) {
     if (stopped.load()) throw Cancelled();
-    Curl request;
+    curl_easy_reset(request.handle); // Reset request options, retain this session's connection cache.
     Response response{{}, limit};
     request.set(CURLOPT_URL, url.c_str());
     request.set(CURLOPT_NOPROGRESS, 0L);
@@ -90,6 +96,10 @@ std::string get(const std::string &url, size_t limit, bool secure, const std::at
     return response.bytes;
 }
 }
+struct WebHdfsReader::ReadSession {
+    std::mutex mutex;
+    Curl request;
+};
 void validate_hdfs_uri(const std::string &uri) {
     require(uri.rfind("hdfs://", 0) == 0 && uri.size() <= 16384 && uri.find('\0') == std::string::npos &&
         uri.find_first_of("?#[*\\\r\n") == std::string::npos, "expected exact hdfs URI without query or glob");
@@ -106,7 +116,7 @@ void validate_hdfs_uri(const std::string &uri) {
     }
 }
 WebHdfsReader::WebHdfsReader(std::string endpoint, std::string logical, std::string user)
-    : endpoint_(std::move(endpoint)), authority_(std::move(logical)), user_(std::move(user)) {
+    : session_(std::make_shared<ReadSession>()), endpoint_(std::move(endpoint)), authority_(std::move(logical)), user_(std::move(user)) {
     authority(authority_);
     const auto scheme = endpoint_.rfind("https://", 0) == 0 ? 8u : (endpoint_.rfind("http://", 0) == 0 ? 7u : 0u);
     require(scheme && endpoint_.size() <= 1024, "expected HTTP(S) endpoint without path");
@@ -137,7 +147,12 @@ std::string WebHdfsReader::measured_get(const std::string &location, uint64_t le
             std::chrono::steady_clock::now() - start).count())); }
     } timer{elapsed};
     try {
-        auto data = get(location, static_cast<size_t>(length), endpoint_.rfind("https://", 0) == 0, *stopped_);
+        std::unique_lock<std::mutex> lock(session_->mutex, std::defer_lock);
+        while (!lock.try_lock()) {
+            if (stopped_->load()) throw Cancelled();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        auto data = get(session_->request, location, static_cast<size_t>(length), endpoint_.rfind("https://", 0) == 0, *stopped_);
         if (range) {
             require(data.size() == length, "short range read");
             counters_->range_bytes.fetch_add(data.size());
@@ -153,5 +168,103 @@ std::string WebHdfsReader::read_range(const std::string &uri, uint64_t offset, u
         "invalid range (max 8 MiB)");
     return measured_get(url(uri, "OPEN") + "&offset=" + std::to_string(offset) + "&length=" + std::to_string(length),
         length, true);
+}
+namespace {
+struct WriteResponse {
+    Response body{{}, 1048576};
+    std::string location;
+    static size_t header(char *data, size_t size, size_t count, void *opaque) noexcept {
+        const auto length = size * count;
+        try {
+            std::string line(data, length), name = line.substr(0, 9);
+            std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) {return std::tolower(c);});
+            if (name == "location:") {
+                auto first = line.find_first_not_of(" \t", 9), end = line.find_last_not_of("\r\n \t");
+                if (first != std::string::npos) static_cast<WriteResponse *>(opaque)->location = line.substr(first, end-first+1);
+            }
+            return length;
+        } catch (...) {return 0;}
+    }
+};
+long result_request(const std::string &location, const char *method, const std::atomic<bool> &stop,
+                    WriteResponse &response, FILE *source = nullptr, uint64_t bytes = 0, bool *dispatched = nullptr) {
+    if (stop.load()) throw Cancelled();
+    Curl request;
+    request.set(CURLOPT_URL, location.c_str());
+    request.set(CURLOPT_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
+    request.set(CURLOPT_FOLLOWLOCATION, 0L);
+    request.set(CURLOPT_CUSTOMREQUEST, method);
+    request.set(CURLOPT_NOSIGNAL, 1L);
+    request.set(CURLOPT_CONNECTTIMEOUT, 10L);
+    request.set(CURLOPT_TIMEOUT, 60L);
+    request.set(CURLOPT_NOPROGRESS, 0L);
+    request.set(CURLOPT_XFERINFOFUNCTION, &progress);
+    request.set(CURLOPT_XFERINFODATA, &stop);
+    request.set(CURLOPT_WRITEFUNCTION, &Response::append);
+    request.set(CURLOPT_WRITEDATA, &response.body);
+    request.set(CURLOPT_HEADERFUNCTION, &WriteResponse::header);
+    request.set(CURLOPT_HEADERDATA, &response);
+    if (std::string(method) == "PUT") {
+        request.set(CURLOPT_UPLOAD, 1L);
+        request.set(CURLOPT_INFILESIZE_LARGE, static_cast<curl_off_t>(bytes));
+        request.set(CURLOPT_READFUNCTION, +[](char *data, size_t size, size_t count, void *opaque) -> size_t {
+            if (!opaque) return 0;
+            auto file = static_cast<FILE *>(opaque);
+            const auto n = std::fread(data, 1, size * count, file);
+            return std::ferror(file) ? CURL_READFUNC_ABORT : n;
+        });
+        request.set(CURLOPT_READDATA, source);
+    }
+    if(dispatched)*dispatched=true;
+    const auto code = curl_easy_perform(request.handle);
+    if (stop.load()) throw Cancelled();
+    long status = 0;
+    require(code == CURLE_OK && curl_easy_getinfo(request.handle, CURLINFO_RESPONSE_CODE, &status) == CURLE_OK,
+        "result request failed; outcome may be unknown");
+    return status;
+}
+}
+void WebHdfsReader::create_result(const std::string &uri, const std::filesystem::path &source,
+                                const std::atomic<bool> *stop, bool *dispatched) const {
+    if(dispatched)*dispatched=false;
+    const auto &cancelled=stop?*stop:*stopped_;
+    const auto target = url(uri, "CREATE") + "&overwrite=false";
+    WriteResponse redirect;
+    require(result_request(target, "PUT", cancelled, redirect) == 307 && !redirect.location.empty(),
+        "CREATE did not return a DataNode redirect");
+    const auto &location = redirect.location;
+    require(location.rfind("https://", 0) == 0 ||
+        (endpoint_.rfind("http://", 0) == 0 && location.rfind("http://", 0) == 0), "unsafe CREATE redirect");
+    FILE *file = std::fopen(source.c_str(), "rb");
+    require(file, "cannot open result source");
+    struct Close {FILE *file; ~Close() {std::fclose(file);}} close{file};
+    WriteResponse created;
+    require(result_request(location, "PUT", cancelled, created, file, std::filesystem::file_size(source),dispatched) == 201,
+        "CREATE result failed");
+}
+void WebHdfsReader::delete_result(const std::string &uri) const {
+    WriteResponse response;
+    const auto status = result_request(url(uri, "DELETE") + "&recursive=false", "DELETE", *stopped_, response);
+    require(status == 200 || status == 404, "DELETE result failed");
+    if (status == 200) {
+        auto body = response.body.bytes;
+        body.erase(std::remove_if(body.begin(), body.end(), [](unsigned char c) {return std::isspace(c);}), body.end());
+        require(body == "{\"boolean\":true}" || body == "{\"boolean\":false}", "invalid DELETE response");
+        if(body == "{\"boolean\":false}") {
+            WriteResponse probe;
+            require(result_request(url(uri,"GETFILESTATUS"),"GET",*stopped_,probe)==404,
+                "DELETE was not confirmed and result still exists");
+        }
+    }
+}
+FileFingerprint WebHdfsReader::fingerprint_result(const std::string &uri,uint64_t bytes,
+                                                 const std::function<void()> &check) const {
+    detail::Sha256 digest;
+    for(uint64_t offset=0;offset<bytes;) {
+        check();
+        auto data=read_range(uri,offset,std::min<uint64_t>(8*1024*1024,bytes-offset));
+        digest.update(data.data(),data.size());offset+=data.size();
+    }
+    check();return {bytes,detail::finish_hex(digest)};
 }
 } // namespace cspark

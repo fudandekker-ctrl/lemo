@@ -281,6 +281,32 @@ class NightlyReport(unittest.TestCase):
             self.assertFalse((root/'docs').exists())
             self.assertEqual(json.loads((directory/'state.json').read_text())['sql_executed'],False)
 
+    def test_snapshot_excludes_tracked_runtime_roots(self):
+        import subprocess
+        import tarfile
+        from nightly_remote import snapshot, sync_build_source
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)/'checkout';root.mkdir()
+            subprocess.run(['git','init','-q',str(root)],check=True)
+            files={'src/a.cpp':'source','runs/evidence.json':'evidence',
+                   'build/object.o':'object','.deps/cache':'dependency'}
+            for name,value in files.items():
+                path=root/name;path.parent.mkdir(parents=True,exist_ok=True)
+                path.write_text(value)
+            subprocess.run(['git','add','.'],cwd=root,check=True)
+            subprocess.run(['git','-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
+                            'commit','-qm','Fixture'],cwd=root,check=True)
+            evidence=Path(temp)/'snapshot';evidence.mkdir()
+            snapshot(root,evidence)
+            self.assertEqual(set(json.loads((evidence/'source-manifest.json').read_text())),{'src/a.cpp'})
+            with tarfile.open(evidence/'source.tar.gz') as archive:
+                self.assertEqual(archive.getnames(),['src/a.cpp'])
+                archive.extractall(evidence/'source')
+            sync_build_source(evidence,Path(temp)/'cache')
+            self.assertEqual((Path(temp)/'cache/source/src/a.cpp').read_text(),'source')
+            for name,value in files.items():
+                self.assertEqual((root/name).read_text(),value)
+
     def test_incremental_source_preserves_objects_and_invalidates_edits(self):
         import hashlib
         from nightly_remote import sync_build_source
@@ -631,6 +657,10 @@ class ResourceLeaseProcesses(unittest.TestCase):
         from nightly_remote import resource_helper
         from nightly_resources import tcp_listeners
         site={'remote_parent':'/mnt/fixture','resource_helper_image':'sha256:'+'a'*64}
+        from nightly_remote import site_config
+        default=site_config()
+        self.assertEqual(default['resource_helper_image'],default['images']['cspark'])
+        self.assertEqual(resource_helper(default,'source',{})[0:2],['docker','run'])
         command=resource_helper(site,'source',{'run_id':'fixture'})
         self.assertIn('--pid=host',command)
         self.assertIn('--network=host',command)

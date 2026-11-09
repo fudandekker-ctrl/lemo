@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import boto3
 from botocore.auth import S3SigV4Auth
 from botocore.awsrequest import AWSRequest
@@ -31,7 +32,9 @@ try:
     original = server._server.app
     observed, all_requests, lock = [], [], threading.Lock()
     cancelled_release = threading.Event()
+    master_delay_done = False
     def instrument(environ, start_response):
+        global master_delay_done
         path = environ.get('PATH_INFO', '')
         with lock:
             all_requests.append((environ['REQUEST_METHOD'], path))
@@ -55,6 +58,15 @@ try:
             assert len(environ.get('HTTP_X_AMZ_CONTENT_SHA256', '')) == 64
             with lock:
                 observed.append(path)
+            if '/query-results/' in path and ('q' + b'remote-result-'.hex()) not in path and not master_delay_done:
+                master_delay_done = True
+                time.sleep(3.2)
+            if '/query-results/' in path and ('q' + b'remote-result-cancel'.hex()) in path:
+                pathlib.Path(result_env['CSPARK_TEST_RESULT_MARKER']).touch()
+                pathlib.Path(result_env['CSPARK_TEST_RESULT_MARKER'] + '.' + path.rsplit('/', 1)[-1]).touch()
+                deadline = time.monotonic() + 8
+                while not pathlib.Path(result_env['CSPARK_TEST_RESULT_RELEASE']).exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
             if path.endswith('/uncertain') or path.endswith('/reserved-uncertain') or path.endswith('/worker-uncertain') or path.endswith('cancel-ack'):
                 # The real API stores the object, but the caller sees a failure.
                 result = original(environ, lambda status, headers, exc_info=None: None)
@@ -84,6 +96,17 @@ try:
     server._server.app = instrument
     with tempfile.TemporaryDirectory(prefix='cspark-s3-write-') as directory:
         root = pathlib.Path(directory)
+        result_env = dict(env, CSPARK_STORAGE_MODE='cluster', CSPARK_RESULT_ROOT='s3://cspark-test/query-results',
+                          CSPARK_TEST_RESULT_MARKER=str(root / 'result.started'), CSPARK_TEST_RESULT_RELEASE=str(root / 'result.release'))
+        result = subprocess.run([sys.argv[1], 'query-result', str(root / 'query-results'), 'unused'],
+                                env=result_env, capture_output=True, text=True, timeout=20)
+        assert result.returncode == 0, result.stderr
+        assert not s3.list_objects_v2(Bucket='cspark-test', Prefix='query-results/').get('Contents'), 'result objects leaked'
+        for mode, prefix in [('invalid', ''), ('cluster', ''), ('local', 's3://cspark-test/query-results')]:
+            invalid_env = dict(env, CSPARK_STORAGE_MODE=mode, CSPARK_RESULT_ROOT=prefix)
+            rejected = subprocess.run([sys.argv[1], 'query-result', str(root / ('invalid-' + mode)), 'unused'],
+                                      env=invalid_env, capture_output=True, text=True, timeout=10)
+            assert rejected.returncode != 0, 'invalid result storage configuration was accepted'
         payload = bytes(range(256)) * 1025
         source = root / 'source'; source.write_bytes(payload)
         other = root / 'other'; other.write_bytes(b'x' * len(payload))

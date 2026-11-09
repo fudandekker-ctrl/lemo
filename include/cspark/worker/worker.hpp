@@ -28,6 +28,7 @@ public:
 private:
     mutable std::mutex mutex_;
     WorkerResourceConfig configuration_;
+    std::filesystem::path result_directory_;
     std::shared_ptr<DuckDBInstance> instance_;
     std::shared_ptr<ShuffleBlockStore> output_store_;
 };

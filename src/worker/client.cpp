@@ -21,6 +21,26 @@ Response call_worker(const Endpoint &endpoint, int timeout, const Request &reque
     }
     return response;
 }
+template<class Response,class Request,class Start>
+Response wait_worker(const Endpoint &endpoint,int timeout,const Request &request,Start start,
+                     const std::function<void()> &check) {
+    check();
+    auto reply=std::make_shared<std::promise<Response>>();auto future=reply->get_future();
+    invoke_rpc_async<Response,wire::Worker::Stub>(endpoint,timeout,request,std::move(start),
+        [reply](Response response,std::exception_ptr error) {
+            if(error)reply->set_exception(error);else reply->set_value(std::move(response));
+        });
+    // Completion retains its own request/context/permit after cancellation;
+    // dropping this promise future never waits for a detached thread.
+    while(future.wait_for(std::chrono::milliseconds(25))!=std::future_status::ready)check();
+    check();
+    try {return future.get();}
+    catch(const RpcStatusError &error) {
+        if(error.status.error_code()==grpc::StatusCode::NOT_FOUND || error.status.error_code()==grpc::StatusCode::FAILED_PRECONDITION)
+            throw NetworkError(error.what());
+        throw;
+    }
+}
 template<class Request> Request session_request(const std::string &incarnation) {
     Request request; request.set_incarnation(incarnation); return request;
 }
@@ -133,10 +153,16 @@ void NetworkClient::close_result(const std::string &incarnation,const std::strin
 }
 
 std::string NetworkClient::retain_result(const std::string &incarnation, const ResultManifest &manifest,
-    uint32_t output, const std::string &sha256, uint32_t lease_ms) {
+    uint32_t output, const std::string &sha256, uint32_t lease_ms, const std::function<void()> &check_cancelled) {
     auto request=session_request<wire::RetainResultRequest>(incarnation);
     *request.mutable_result()=protobuf::to_wire(manifest); request.set_output(output); request.set_sha256(sha256); request.set_lease_ms(lease_ms);
-    auto key=call_worker<wire::Ack>(endpoint_,timeout_ms_,request,&wire::Worker::Stub::RetainResult).state();
+    wire::Ack response;
+    if(!check_cancelled)response=call_worker<wire::Ack>(endpoint_,timeout_ms_,request,&wire::Worker::Stub::RetainResult);
+    else response=wait_worker<wire::Ack>(endpoint_,timeout_ms_,request,
+            [](auto &stub,auto *context,auto *request,auto *response,auto done) {
+                stub.async()->RetainResult(context,request,response,std::move(done));
+            },check_cancelled);
+    auto key=response.state();
     require(valid_key(key),"invalid retained result key"); return key;
 }
 void NetworkClient::renew_result(const std::string &incarnation, const std::string &key, uint32_t lease_ms) {

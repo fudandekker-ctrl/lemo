@@ -38,17 +38,46 @@ try:
         original_app = server._server.app
         gate_lock = threading.Lock()
         def gated_app(environ, start_response):
-            block = False
-            if environ.get('REQUEST_METHOD') == 'GET' and environ.get('PATH_INFO', '').endswith('.parquet'):
-                with gate_lock:
-                    if (gate / 'armed').exists():
-                        (gate / 'entered').write_text(environ.get('PATH_INFO', ''))
-                        block = True
-            if block:
+            method = (gate / 'method').read_text().strip() if (gate / 'method').exists() else 'GET'
+            parquet = environ.get('PATH_INFO', '').endswith('.parquet')
+            def entered():
+                path = environ.get('PATH_INFO', '')
+                (gate / 'entered').write_text(path)
+                if '/cancel-pool/' in path:
+                    (gate / ('entered-' + path.rsplit('/', 1)[-1])).touch()
+                if path == env.get('CSPARK_TEST_S3_CANCEL_PATH'):
+                    (gate / 'entered-cancelled').touch()
+                if path.endswith('/cancel-pool/b.parquet'):
+                    (gate / 'entered-survivor').touch()
+            def wait_gate():
                 deadline = time.monotonic() + 15
                 while not (gate / 'release').exists() and time.monotonic() < deadline:
                     time.sleep(0.01)
-            return original_app(environ, start_response)
+            block = False
+            if environ.get('REQUEST_METHOD') == method and parquet:
+                with gate_lock:
+                    if (gate / 'armed').exists():
+                        entered()
+                        block = True
+            if block:
+                wait_gate()
+            response = original_app(environ, start_response)
+            if method == 'BODY' and environ.get('REQUEST_METHOD') == 'GET' and parquet and (gate / 'armed').exists():
+                def stalled_body():
+                    try:
+                        for chunk in response:
+                            if chunk:
+                                yield chunk[:1]  # Send headers and partial body, then stop making progress.
+                                entered()
+                                wait_gate()
+                                yield chunk[1:]
+                            else:
+                                yield chunk
+                    finally:
+                        if hasattr(response, 'close'):
+                            response.close()
+                return stalled_body()
+            return response
         server._server.app = gated_app
         catalog = SqlCatalog('fixture', uri=f'sqlite:///{root}/fixture.sqlite', warehouse='s3://cspark-test/warehouse',
                              **{'s3.endpoint': endpoint, 's3.access-key-id': 'cspark-test',
@@ -61,6 +90,12 @@ try:
         table.append(pa.Table.from_pylist([{'user_id': 1, 'amount': 10}, {'user_id': 2, 'amount': 20},
                      {'user_id': None, 'amount': 30}, {'user_id': 1, 'amount': 10}], schema=arrow_schema))
         first = table.metadata_location
+        sample = next(x['Key'] for x in s3.list_objects_v2(Bucket='cspark-test')['Contents'] if x['Key'].endswith('.parquet'))
+        env['CSPARK_TEST_S3_CANCEL_PATH'] = '/cspark-test/' + sample
+        for name in ('a', 'b'):
+            key = 'cancel-pool/' + name + '.parquet'
+            s3.copy_object(Bucket='cspark-test', Key=key, CopySource={'Bucket': 'cspark-test', 'Key': sample})
+            env['CSPARK_TEST_S3_POOL_' + name.upper()] = 's3://cspark-test/' + key
         table.append(pa.Table.from_pylist([{'user_id': 3, 'amount': 70}], schema=arrow_schema))
         second = table.metadata_location
         table.overwrite(pa.Table.from_pylist([{'user_id': 9, 'amount': 90}], schema=arrow_schema))

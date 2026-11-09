@@ -670,7 +670,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                                 void close() {
                                     if(index<files.size())try {
                                         const auto &file=files[index];
-                                        NetworkClient(file.owner,timeout).close_result(file.incarnation,file.key,id);
+                                        NetworkClient(file.owner,std::min(timeout,3000)).close_result(file.incarnation,file.key,id);
                                     } catch(...) {} // Result lease remains the fallback owner.
                                 }
                                 std::shared_ptr<const wire::ResultBatch> fetch(uint64_t outer,const CancellationContext &cancelled) {
@@ -687,7 +687,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                             };
                             auto remote=std::make_shared<RemoteCursor>();remote->files=q.remote_files;
                             remote->descriptor={q.key,q.result_schema,limits};remote->id=cursor_id;
-                            remote->timeout=std::max(3000,options.rpc_timeout_ms);
+                            remote->timeout=std::max(3000,options.task_timeout_ms);
                             q.cursor=std::make_shared<ResultCursor>(remote->descriptor,
                                 [remote](uint64_t sequence,const CancellationContext &cancelled){return remote->fetch(sequence,cancelled);},[remote]{remote->close();});
                         } else {

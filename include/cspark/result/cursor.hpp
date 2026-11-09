@@ -16,9 +16,10 @@ public:
     using ReleaseFile = std::function<void(size_t)>;
     ResultCursor(std::shared_ptr<DuckDBInstance> instance, std::string file, ResultDescriptor descriptor);
     ResultCursor(std::shared_ptr<DuckDBInstance> instance, std::vector<std::string> files, ResultDescriptor descriptor,
-        AcquireFile acquire = {}, ReleaseFile release = {});
+        AcquireFile acquire = {}, ReleaseFile release = {}, std::function<void()> cancel = {});
     using FetchBatch = std::function<std::shared_ptr<const wire::ResultBatch>(uint64_t, const CancellationContext &)>;
-    ResultCursor(ResultDescriptor descriptor, FetchBatch fetch, std::function<void()> close);
+    ResultCursor(ResultDescriptor descriptor, FetchBatch fetch, std::function<void()> close,
+        std::function<void()> cancel = {});
     ~ResultCursor();
     const ResultDescriptor &descriptor() const { return descriptor_; }
     // Async transport shares the immutable typed batch with replay state.
@@ -35,6 +36,7 @@ private:
     void release_file();
     FetchBatch fetch_;
     std::function<void()> close_;
+    std::function<void()> cancel_;
     ResultDescriptor descriptor_;
     std::mutex mutex_;
     std::shared_ptr<ParquetResultStream> stream_;

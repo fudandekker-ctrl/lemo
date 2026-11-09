@@ -1,5 +1,6 @@
 #include "cspark/worker/block_store.hpp"
 #include "cspark/common/query_trace.h"
+#include "cspark/common/fingerprint.hpp"
 #include "cspark/common/async_log.hpp"
 #include "cspark/common/log_record.hpp"
 #include <algorithm>
@@ -97,6 +98,18 @@ struct Disk {
     int fd=-1;
     bool sealed=false;
     struct stat stamp{};
+    // Private integrity metadata for encoded bytes, not a payload format or
+    // another output identity. Sealed readers only access these immutable hashes.
+    std::vector<std::array<char,64>> page_hashes;
+    std::unique_ptr<FingerprintStream> page_hash;
+    uint64_t page_hash_bytes=0;
+    void finish_page_hash() {
+        const auto value=page_hash->finish().sha256;
+        std::array<char,64> hash;
+        std::copy(value.begin(),value.end(),hash.begin());
+        page_hashes.push_back(hash);
+        page_hash.reset();page_hash_bytes=0;
+    }
     Disk(fs::path value,std::shared_ptr<Budget> capacity):path(std::move(value)),budget(std::move(capacity)) {
         fd=::open(path.c_str(),O_CREAT|O_EXCL|O_RDWR|O_CLOEXEC,0600);
         if(fd<0)throw std::runtime_error("cannot create private Shuffle spill");
@@ -113,9 +126,21 @@ struct Disk {
         const auto write_begin=trace?trace->now():0;
         write_all(fd,source,bytes);
         if(trace && trace->enabled){trace->add(trace->disk_write_ns,write_begin);trace->disk_write_bytes+=bytes;}
+        const auto *data=static_cast<const char *>(source);
+        uint64_t remaining=bytes;
+        while(remaining) {
+            if(!page_hash)page_hash=std::make_unique<FingerprintStream>();
+            const auto count=std::min<uint64_t>(remaining,page_bytes-page_hash_bytes);
+            page_hash->append(data,static_cast<size_t>(count));
+            page_hash_bytes+=count;data+=count;remaining-=count;
+            if(page_hash_bytes==page_bytes)finish_page_hash();
+        }
     }
     void seal() {
         if(sealed)return;
+        if(page_hash_bytes)finish_page_hash();
+        if(page_hashes.size()!=charged/page_bytes+(charged%page_bytes!=0))
+            throw std::runtime_error("incomplete Shuffle spill checksums");
         if(::fstat(fd,&stamp)!=0 || !S_ISREG(stamp.st_mode) || stamp.st_size<0 || uint64_t(stamp.st_size)!=charged)
             throw std::runtime_error("cannot verify complete Shuffle spill writer");
         const auto writer=fd;fd=-1;
@@ -125,31 +150,39 @@ struct Disk {
     void check_stamp(int reader) const {
         struct stat current{};
         if(::fstat(reader,&current)!=0)throw std::runtime_error("cannot inspect Shuffle spill reader");
-#ifdef __APPLE__
-        const auto modified=current.st_mtimespec,expected_modified=stamp.st_mtimespec;
-        const auto changed=current.st_ctimespec,expected_changed=stamp.st_ctimespec;
-#else
-        const auto modified=current.st_mtim,expected_modified=stamp.st_mtim;
-        const auto changed=current.st_ctim,expected_changed=stamp.st_ctim;
-#endif
         if(!S_ISREG(current.st_mode) || current.st_dev!=stamp.st_dev || current.st_ino!=stamp.st_ino ||
-            current.st_size!=stamp.st_size || modified.tv_sec!=expected_modified.tv_sec ||
-            modified.tv_nsec!=expected_modified.tv_nsec || changed.tv_sec!=expected_changed.tv_sec ||
-            changed.tv_nsec!=expected_changed.tv_nsec)
-            throw std::runtime_error("immutable Shuffle spill identity or content stamp changed");
+            current.st_size!=stamp.st_size)
+            throw std::runtime_error("immutable Shuffle spill identity or size changed");
     }
     void read(uint64_t offset,void *destination,uint64_t bytes) const {
         if(!sealed)throw std::logic_error("unsealed Shuffle spill read");
-        const int reader=::open(path.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+        const int reader=::open(path.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
         if(reader<0)throw std::runtime_error("cannot open Shuffle spill reader");
         struct Close {int fd;~Close(){::close(fd);}} close{reader};
         check_stamp(reader);
         auto data=static_cast<char *>(destination);
+        std::array<char,page_bytes> page;
         while(bytes) {
-            const auto count=::pread(reader,data,static_cast<size_t>(std::min<uint64_t>(bytes,1024*1024)),static_cast<off_t>(offset));
-            if(count<0 && errno==EINTR)continue;
-            if(count<=0)throw std::runtime_error("Shuffle spill missing or truncated");
-            offset+=count;data+=count;bytes-=static_cast<uint64_t>(count);
+            const auto index=offset/page_bytes;
+            const auto page_offset=index*page_bytes;
+            const auto page_size=std::min<uint64_t>(page_bytes,charged-page_offset);
+            uint64_t loaded=0;
+            while(loaded<page_size) {
+                const auto count=::pread(reader,page.data()+loaded,static_cast<size_t>(page_size-loaded),
+                    static_cast<off_t>(page_offset+loaded));
+                if(count<0 && errno==EINTR)continue;
+                if(count<=0)throw std::runtime_error("Shuffle spill missing or truncated");
+                loaded+=static_cast<uint64_t>(count);
+            }
+            const auto actual=fingerprint_bytes(std::string_view(page.data(),static_cast<size_t>(page_size))).sha256;
+            const auto &expected=page_hashes.at(static_cast<size_t>(index));
+            if(!std::equal(actual.begin(),actual.end(),expected.begin()))
+                throw std::runtime_error("Shuffle spill checksum differs");
+            // Copy from the verified snapshot, never reread unverified bytes.
+            const auto within=offset-page_offset;
+            const auto count=std::min<uint64_t>(bytes,page_size-within);
+            std::memcpy(data,page.data()+within,static_cast<size_t>(count));
+            offset+=count;data+=count;bytes-=count;
         }
         check_stamp(reader);
     }

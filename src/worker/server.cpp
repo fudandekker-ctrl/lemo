@@ -7,6 +7,9 @@
 #include "cspark/worker/worker.hpp"
 #include "cspark/worker/shuffle_io.hpp"
 #include "cspark/storage/immutable_file.hpp"
+#include "cspark/storage/storage.hpp"
+#include "cspark/storage/s3_write.hpp"
+#include "cspark/storage/hdfs.hpp"
 #include "staging_cleanup.hpp"
 #include "shuffle_inputs.hpp"
 #include "task_runtime.hpp"
@@ -25,6 +28,42 @@ namespace cspark {
 namespace fs = std::filesystem;
 using namespace transport_detail;
 namespace {
+worker_detail::ResultStore::Storage result_storage(const std::string &session) {
+    const auto root=query_result_storage_root();
+    if(root.empty())return {};
+    const auto environment=[](const char *name) {const auto value=std::getenv(name);return std::string(value?value:"");};
+    const bool s3=root.rfind("s3://",0)==0;
+    if(s3) {
+        require(!environment("AWS_ACCESS_KEY_ID").empty() && !environment("AWS_SECRET_ACCESS_KEY").empty(),
+            "cluster S3 results require an explicit credential pair");
+        require(environment("CSPARK_S3_CONDITIONAL_DELETE")!="false","cluster S3 results require conditional deletion");
+    }
+    if(s3 && !environment("CSPARK_S3_ENDPOINT").empty())
+        require(environment("CSPARK_S3_CONDITIONAL_DELETE")=="true","cluster results require qualified conditional S3 deletion");
+    const auto hdfs=s3?std::shared_ptr<WebHdfsReader>{}:std::make_shared<WebHdfsReader>(
+        environment("CSPARK_HDFS_ENDPOINT"),environment("CSPARK_HDFS_AUTHORITY"),environment("CSPARK_HDFS_USER"));
+    if(hdfs)require(root.substr(7,root.find('/',7)-7)==environment("CSPARK_HDFS_AUTHORITY"),
+        "result root differs from configured HDFS namespace");
+    return {
+        [root,session](const std::string &key) {return root+"/"+session+"/"+key+".parquet";},
+        [s3,hdfs](const fs::path &path,const std::string &uri,const FileFingerprint &receipt,const std::atomic<bool> &stop,bool &dispatched) {
+            if(s3) {
+                S3FileReceipt result;
+                try {result=publish_s3_file(path,uri,&stop,fingerprint_bytes(uri).sha256,&dispatched);}
+                catch(const S3ObjectExists &) {dispatched=false;throw;}
+                require(result.bytes==receipt.bytes && result.sha256==receipt.sha256,"remote result receipt differs");
+            } else hdfs->create_result(uri,path,&stop,&dispatched);
+        },
+        [s3,hdfs](const std::string &uri,const FileFingerprint &receipt,bool confirmed) {
+            if(!s3) {
+                if(!confirmed && hdfs->fingerprint_result(uri,receipt.bytes,[] {}).sha256!=receipt.sha256)return false;
+                hdfs->delete_result(uri);return true;
+            }
+            // An absent object after an unknown PUT does not fence a late write.
+            if(!confirmed && !verify_s3_receipt(uri,receipt,fingerprint_bytes(uri).sha256))return false;
+            (void)remove_s3_receipt(uri,receipt);return true;
+        }};
+}
 uint64_t shuffle_staging_limit() {
     const auto value = std::getenv("CSPARK_SHUFFLE_STAGING_BYTES");
     const auto limit = value ? integer(value, INT64_MAX) : 8ULL * 1024 * 1024 * 1024;
@@ -217,12 +256,12 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 if(attempts.closing_queries_locked().count(query))retained_changed.notify_all();
             });
         results=std::make_unique<worker_detail::ResultStore>(session_root/"results",mutex,cleanup_mutex,stopping,transport,
-            [this](const fs::path &path,const ResultDescriptor &descriptor,uint64_t bytes,const std::string &digest) {
-                return node->open_result(path.string(),descriptor,bytes,digest);
+            [this](const std::string &path,const ResultDescriptor &descriptor,uint64_t bytes,const std::string &digest) {
+                return node->open_result(path,descriptor,bytes,digest);
             },
             [this](const std::string &key,const std::string &phase,const std::string &detail,const LogContext &context) {
                 log_error(key,phase,detail,context,"artifact_key");
-            });
+            },result_storage(session));
         transport.add_service(this);
         transport.set_execution_counter([this]{std::lock_guard<std::mutex> lock(mutex);return attempts.total_executions_locked();});
         transport.set_artifact_drained_handler([this](const std::string &key) {
@@ -443,6 +482,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             remote_task_key({query, 0, 0, 0});
             std::unique_lock<std::mutex> lock(mutex);
             const bool closed=attempts.close_query_locked(query);
+            results->cancel_publications_locked(query);
             task_ready.notify_all();
             retained_changed.notify_all();
             // The existing reaper owns physical cleanup. A lifecycle RPC must
@@ -692,7 +732,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             call.lease_action="hold"; call.manifest=protobuf::from_wire(request->result()); call.output=request->output(); call.digest=request->sha256(); call.lease_ms=request->lease_ms();
             const auto value=handle(Operation::ResultLease,call);
             response->set_state(value.state);
-        },RpcDispatch::Lifecycle);
+        },RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *RenewResult(grpc::CallbackServerContext *context,
         const wire::ResultLeaseRequest *request, wire::Ack *response) override {
@@ -1074,6 +1114,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             // notification cannot fall between their check and wait registration.
             std::lock_guard<std::mutex> lock(mutex);
             stopping.store(true);
+            results->stop_locked();
             result_readers=results->readers_locked();
             attempts.shutdown_locked();
         }
@@ -1087,7 +1128,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         for (auto &thread : execution_threads) if (thread.joinable()) thread.join();
         // No execution or transport reader remains. Make one final cleanup
         // attempt; failures stay in diagnostics and are not claimed reclaimed.
-        try {std::unique_lock<std::mutex> lock(mutex);reap_attempts(lock);}
+        try {std::unique_lock<std::mutex> lock(mutex);results->reap_locked(lock);reap_attempts(lock);}
         catch(const std::exception &e) {log_error("shutdown","cleanup_failed",e.what(),worker_context(),"scope");}
         catch(...) {log_error("shutdown","cleanup_failed","unknown cleanup error",worker_context(),"scope");}
     }
