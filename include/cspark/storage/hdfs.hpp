@@ -3,6 +3,8 @@
 #include <atomic>
 #include <memory>
 #include <string>
+#include <filesystem>
+#include "cspark/storage/immutable_file.hpp"
 
 namespace cspark {
 // Logical hdfs://authority/absolute-path identity; WebHDFS HTTP endpoint is
@@ -24,7 +26,17 @@ public:
     std::string status_json(const std::string &uri) const;
     // Exact nonempty range, max 8 MiB; rejects short reads and non-200 status.
     std::string read_range(const std::string &uri, uint64_t offset, uint64_t length) const;
+    // Private query-result namespace only. CREATE never overwrites an existing
+    // file; DELETE is exact and nonrecursive. Not a table commit protocol.
+    // dispatched covers the DataNode CREATE, not the NameNode redirect lookup.
+    void create_result(const std::string &uri, const std::filesystem::path &source,
+        const std::atomic<bool> *stop = nullptr, bool *dispatched = nullptr) const;
+    void delete_result(const std::string &uri) const;
+    FileFingerprint fingerprint_result(const std::string &uri, uint64_t bytes,
+        const std::function<void()> &check) const;
 private:
+    struct ReadSession;
+    std::shared_ptr<ReadSession> session_;
     struct Counters {
         std::atomic<uint64_t> status_requests{0}, range_requests{0}, failed_requests{0};
         std::atomic<uint64_t> status_ns{0}, range_ns{0}, range_bytes{0};

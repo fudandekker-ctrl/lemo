@@ -1,5 +1,8 @@
 #include "cspark/storage/hdfs_bridge.hpp"
+#include "hdfs_status.hpp"
 #include "cspark/executor/executor.hpp"
+#include <duckdb/third_party/yyjson.hpp>
+#include <set>
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <poll.h>
@@ -25,13 +28,6 @@ uint64_t number(const std::string &value) {
     require(!value.empty() && parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size() && result <= INT64_MAX, "invalid integer");
     return result;
 }
-std::string text(duckdb_data_chunk chunk, idx_t col) {
-    auto vector = duckdb_data_chunk_get_vector(chunk, col);
-    auto valid = duckdb_vector_get_validity(vector);
-    require(!valid || duckdb_validity_row_is_valid(valid, 0), "missing status field");
-    auto strings = static_cast<duckdb_string_t *>(duckdb_vector_get_data(vector));
-    return {duckdb_string_t_data(strings), duckdb_string_t_length(strings[0])};
-}
 void send_bytes(int fd, const std::string &bytes) {
     size_t offset = 0;
     while (offset < bytes.size()) {
@@ -44,16 +40,11 @@ void send_bytes(int fd, const std::string &bytes) {
         require(n > 0, "client disconnected"); offset += static_cast<size_t>(n);
     }
 }
-struct Status {
-    uint64_t bytes = 0, modified = 0;
-    std::string file_id;
-    bool operator==(const Status &other) const { return bytes == other.bytes && modified == other.modified && file_id == other.file_id; }
-};
+using hdfs_detail::Status;
 }
 struct HdfsRangeBridge::Impl {
     WebHdfsReader reader;
-    DuckDBExecutor metadata;
-    std::mutex metadata_mutex, routes_mutex, socket_mutex;
+    std::mutex routes_mutex, socket_mutex;
     struct Entry { std::string uri; Status status; };
     std::map<std::string, Entry> routes;
     int listener = -1, active = -1;
@@ -62,31 +53,11 @@ struct HdfsRangeBridge::Impl {
     std::atomic<bool> stopped{false};
     std::thread thread;
     Status stat(const std::string &uri) {
-        const auto json = reader.status_json(uri);
-        std::lock_guard<std::mutex> lock(metadata_mutex);
-        Status result;
-        size_t records = 0;
-        const auto doc = sql_string(json) + "::JSON";
-        try { metadata.query("SELECT json_type(doc), json_type(doc,'$.FileStatus'), json_extract_string(doc,'$.FileStatus.type'),"
-            "json_type(doc,'$.FileStatus.length'), json_extract_string(doc,'$.FileStatus.length'),"
-            "json_type(doc,'$.FileStatus.modificationTime'),json_extract_string(doc,'$.FileStatus.modificationTime'),"
-            "COALESCE(json_extract_string(doc,'$.FileStatus.fileId'),''),"
-            "CAST((SELECT COUNT(*)=COUNT(DISTINCT key) FROM json_each(doc)) AND "
-            "(SELECT COUNT(*)=COUNT(DISTINCT key) FROM json_each(doc,'$.FileStatus')) AS VARCHAR),"
-            "COALESCE(json_type(doc,'$.FileStatus.fileId'),'ABSENT') FROM (SELECT " + doc + " AS doc)", [&](duckdb_data_chunk chunk) {
-                require(++records == 1 && duckdb_data_chunk_get_size(chunk) == 1, "invalid status result");
-                const auto integral = [](const std::string &type) { return type == "BIGINT" || type == "UBIGINT"; };
-                require(text(chunk, 0) == "OBJECT" && text(chunk, 1) == "OBJECT" && text(chunk, 2) == "FILE" &&
-                    integral(text(chunk, 3)) && integral(text(chunk, 5)) && text(chunk, 8) == "true", "unsupported or ambiguous FileStatus");
-                result.bytes = number(text(chunk, 4)); result.modified = number(text(chunk, 6)); result.file_id = text(chunk, 7);
-                if (text(chunk, 9) != "ABSENT") { require(integral(text(chunk, 9)), "invalid file ID type"); number(result.file_id); }
-                return true;
-            }); } catch (...) { throw std::runtime_error("HDFS bridge: invalid FileStatus"); }
-        require(records == 1, "missing FileStatus");
-        return result;
+        return hdfs_detail::stat(reader, uri);
     }
     Impl(WebHdfsReader source, const std::filesystem::path &temporary)
-        : reader(std::move(source)), metadata((temporary / "status-spill").string()) {
+        : reader(std::move(source)) {
+        (void)temporary;
         std::random_device random;
         std::ostringstream name; name << std::hex;
         for (int i = 0; i < 4; ++i) name << random() << '-';
@@ -108,7 +79,6 @@ struct HdfsRangeBridge::Impl {
     void stop() {
         stopped = true;
         reader.request_stop();
-        metadata.request_stop();
         {
             std::lock_guard<std::mutex> lock(socket_mutex);
             if (active >= 0) ::shutdown(active, SHUT_RDWR);
@@ -132,9 +102,10 @@ struct HdfsRangeBridge::Impl {
         if (stopped) throw Cancelled();
         return data;
     }
-    std::string location(const std::string &uri) {
+    std::string location(const std::string &uri, std::optional<uint64_t> expected_bytes) {
         if (stopped) throw Cancelled();
         const auto status = stat(uri);
+        require(!expected_bytes || status.bytes==*expected_bytes,"result length differs from receipt");
         if (stopped) throw Cancelled();
         std::lock_guard<std::mutex> lock(routes_mutex);
         require(routes.size() < 10000, "too many registered files");
@@ -236,5 +207,7 @@ HdfsRangeBridge::~HdfsRangeBridge() = default;
 HdfsReadStats HdfsRangeBridge::stats() const noexcept { return impl_->reader.stats(); }
 void HdfsRangeBridge::request_stop() { impl_->stop(); }
 std::string HdfsRangeBridge::read_metadata(const std::string &uri) { return impl_->read_metadata(uri); }
-std::string HdfsRangeBridge::location(const std::string &uri) { return impl_->location(uri); }
+std::string HdfsRangeBridge::location(const std::string &uri, std::optional<uint64_t> expected_bytes) {
+    return impl_->location(uri,expected_bytes);
+}
 } // namespace cspark

@@ -21,6 +21,9 @@ def main(argv=None):
     parser.add_argument('--dependency-reuse', choices=['auto', 'off'], default='auto')
     parser.add_argument('--dependency-cache', type=Path)
     parser.add_argument('--dependency-archive', type=Path)
+    parser.add_argument('--with-hdfspp', action='store_true')
+    parser.add_argument('--hdfspp-root', type=Path)
+    parser.add_argument('--hdfspp-archive-cache', type=Path)
     parser.add_argument('--dependencies-only', action='store_true', help='Prepare the independent dependency kit without compiling cspark')
     parser.add_argument('--debug-link-mode', choices=['standard', 'fast'], default='fast')
     parser.add_argument('--phase', choices=['all', 'environment', 'build'], default='all')
@@ -38,7 +41,9 @@ def main(argv=None):
                '--build-type', args.build_type, '--dependency-reuse', args.dependency_reuse,
                '--report-dir', str(report), '--jobs', str(args.jobs),
                '--prepare-timeout', str(args.prepare_timeout), '--debug-link-mode', args.debug_link_mode]
-    for name in ('dependency_cache', 'dependency_archive', 'duckdb_root', 'pg_deps',
+    if args.with_hdfspp:
+        command += ['--with-hdfspp']
+    for name in ('hdfspp_root', 'hdfspp_archive_cache', 'dependency_cache', 'dependency_archive', 'duckdb_root', 'pg_deps',
                  'grpc_prefix', 'cache_from', 'pg_source_archive'):
         if getattr(args, name):
             command += ['--' + name.replace('_', '-'), str(getattr(args, name))]

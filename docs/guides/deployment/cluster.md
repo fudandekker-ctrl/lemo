@@ -19,6 +19,25 @@
 
 ## 启动与查询
 
+### local / cluster 存储模式
+
+master 与所有 Worker 启动时使用一致的环境：
+
+| 配置 | 业务输入配置 | SELECT 结果保留 |
+|---|---|---|
+| `CSPARK_STORAGE_MODE=local`（默认） | 本地文件通过 `--shared-table` 登记 | Worker 本地独立结果文件 |
+| `CSPARK_STORAGE_MODE=cluster` | S3/HDFS 精确文件通过 `--object-table` 登记 | Worker 写入 `CSPARK_RESULT_ROOT` 指定的 S3/HDFS 前缀 |
+
+模式选择结果保留位置；来源仍以实际登记的文件为准，不自动搬迁输入或禁止混合来源。cluster 必须配置 `CSPARK_RESULT_ROOT=s3://bucket/query-results` 或 `hdfs://namespace/query-results`；local 不接受该远端结果配置。凭据、S3 endpoint 或 WebHDFS endpoint 仍按各自[存储指南](../storage/s3.md)配置，不进入 SQL 或协议。
+
+生产 Worker 先在本地封存输出，再以 Worker incarnation/完整 Task 输出身份上传；远端写入确认后才完成结果保留。PG 消费由 Worker 从远端校验并解码，master 只转发有界批次及维护顺序。Worker 保留受原 8 GiB/4096 条上限约束的本地上传暂存/下载兼容副本；cluster 不代表计算机器零本地磁盘。Shuffle、broadcast、DuckDB spill 和各进程日志仍在本地。
+
+结果前缀必须专用于本部署的临时查询结果，不能与业务表、其他服务或外部写入者共用。结果读完/关闭/租约到期后退役，原 reaper 在读者退出后删除远端对象及本地副本；失败保留额度重试，Close 不等待远端删除。S3 上传结果不确定且对象尚不可见时继续保留回收责任，不把一次 404 当作不会再发生写入的证明。
+
+S3 使用不覆盖的条件 PUT 与条件 DELETE，单个结果分区上限 5 GiB，尚无 multipart；自定义服务须实际验证条件删除能力后设置 `CSPARK_S3_CONDITIONAL_DELETE=true`，不支持该语义的服务不能启用当前 cluster 结果路径。Worker 要求显式凭据对。WebHDFS 使用 `CREATE overwrite=false` 和精确非递归删除，只支持既有 simple WebHDFS；HDFS namespace 必须与结果根一致。
+
+结果租约仍仅属于当前 Worker 进程代，不支持重启后继续取结果。强制终止/机器丢失后的远端孤儿必须配置存储生命周期或由运维按已退役 incarnation 回收；内存 reaper 不能提供跨重启回收保证。该限制与业务表写入/提交恢复不同。调用链与验证边界见[结果存储工作项](../../work-items/remote-query-results.md)。
+
 各进程使用独立根目录；输入文件须存在，且来源与 frontend 映射匹配：
 
 ```sh
@@ -191,3 +210,5 @@ SQL 支持范围见[能力矩阵](../../development/capabilities.md)；受限 AQ
 常驻类型化入口可用 `coordinator-serve ... --shared-table orders=/absolute/path/data.parquet` 声明所有候选 Worker 都具有相同不可变本地副本。逐文件重复该参数。启用前核对各机摘要并以只读方式挂载；缺失文件会失败，不从 master 补下载。所有来源由 Worker 直接读存储。完整边界见[共享本地文件](../../reference/scan-planning.md#显式共享本地文件)。
 
 调试固定计划也可使用 `cluster-submit ENDPOINT --native-query FILE --principal ROLE`，或 `cluster-sql ENDPOINT NEW_JOB --native-query FILE --principal ROLE`。它们使用已有 SubmitPlan 协议；ROLE 须由 coordinator 的 `--frontend-role` 授权，固定来源与计划仍由服务端校验。命令不再接受 SQL 字符串或兼容编译开关。
+
+远端不可变 Parquet 文件可逐文件使用 `--object-table NAME=s3://bucket/key` 或 `--object-table NAME=hdfs://authority/path` 注册；配置、固定列表和限制见[远端文件注册](../../reference/scan-planning.md#精确远端-parquet-文件注册)。构建、Worker 状态、Shuffle、spill 和测试后端数据应配置到专属数据盘目录，不能仅改变命令工作目录就认为所有临时文件已迁移。

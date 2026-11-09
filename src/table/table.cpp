@@ -1,4 +1,5 @@
 #include "cspark/table/table.hpp"
+#include "cspark/table/scan.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/storage/uri.hpp"
 #include <charconv>
@@ -431,6 +432,49 @@ TableDefinition discover_shared_parquet_table(const std::vector<fs::path> &files
     result.files.clear();
     result.file_statistics = std::move(statistics);
     result.file_row_groups = std::move(groups);
+    return result;
+}
+TableDefinition discover_object_parquet_table(const std::vector<std::string> &uris, const FileIO &io) {
+    if (uris.empty() || uris.size() > 10000) throw std::invalid_argument("invalid table file count");
+    // Validate the whole fixed input before starting remote I/O.
+    std::vector<std::string> identities;
+    for (const auto &uri : uris) {
+        validate_object_uri(uri);
+        identities.push_back(io.canonical_uri(uri));
+    }
+    Temporary temporary;
+    DuckDBExecutor executor((temporary.path / "spill").string());
+    io.configure(executor);
+    TableDefinition result;
+    result.statistics = TableStatistics{};
+    uint64_t remaining_groups = 10000;
+    for (const auto &identity : identities) {
+        if (!result.file_statistics.count(identity)) {
+            const auto location = io.scan_location(identity);
+            Schema schema;
+            executor.query("DESCRIBE SELECT * FROM read_parquet(" + sql_string(location) + ")", [&](duckdb_data_chunk chunk) {
+                for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row)
+                    schema.push_back({static_cast<uint32_t>(schema.size() + 1),
+                        text_at(duckdb_data_chunk_get_vector(chunk, 0), row),
+                        parse_type(text_at(duckdb_data_chunk_get_vector(chunk, 1), row)), true});
+                return true;
+            });
+            validate_schema(schema);
+            if (result.schema.empty()) result.schema = std::move(schema);
+            else if (result.schema != schema) throw std::invalid_argument("inconsistent remote Parquet schema");
+            const auto statistics = parquet_statistics(executor, location);
+            result.file_statistics.emplace(identity, statistics);
+            if (remaining_groups) {
+                auto groups = parquet_row_groups(executor, location, statistics.rows, remaining_groups);
+                if (groups.size() > 1) {
+                    remaining_groups -= groups.size();
+                    result.file_row_groups.emplace(identity, std::move(groups));
+                }
+            }
+        }
+        result.object_uris.push_back(identity);
+        add_statistics(*result.statistics, result.file_statistics.at(identity));
+    }
     return result;
 }
 } // namespace cspark

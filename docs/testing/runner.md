@@ -83,6 +83,14 @@ UT/IT/E2E 的目标责任及现有入口映射见[测试架构](README.md#测试
 
 `--check-only` 要求已有匹配的 runner 构建快照；首次使用或改变源码、依赖路径、构建类型、测试槽位后，执行正常运行或 `--prepare-only` 更新。`--list` 的源码名单与预检后的实际注册名单分别记录，不能用前者冒充运行证据。独立服务与未注册辅助项仅在所选范围需要时执行。
 
+## 固定 DuckDB / httpfs 取消适配
+
+原生依赖使用 DuckDB v2.0.0 源归档（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`），以及 httpfs `77392a72077a85897db2519fae11e2c0da972b8a` 归档（SHA256 `59ba72ff83edabde5a2d05d9731ac01623d13fe95d3e809c84428a711fb42a16`）。准备入口应用 `patches/duckdb`、`patches/httpfs`，构建带静态 httpfs 的 DuckDB。首次准备需要 C++ 编译器、Ninja、OpenSSL 开发文件和较长编译时间；`--build-jobs` 控制并发，仍使用 Release 构建该内核依赖。
+
+内置远端准备沿用该入口，在自己的增量构建目录准备带补丁的 DuckDB；站点旧依赖目录只读用于 PG 与下载归档，不把其中旧官方 DuckDB 当作当前内核。构建容器允许访问固定源码下载地址，所有下载仍核对摘要；不会写入站点依赖目录。
+
+补丁、准备脚本、库、头文件、源码归档和 `cancel-build.json` 纳入内容回执；旧官方二进制依赖不能作为取消适配的合格制品。可用 `--cache-from` 复制下载归档，但不会修改来源安装。后续复用核对字节与配方，不仅检查 `v2.0.0` 版本字符串。动态 Avro/Iceberg 仍使用固定签名扩展，兼容性以实际加载与扫描回归为准，不能外推到任意同版本扩展。
+
 ## resident 专项的夹具与公共检查
 
 `pg_partitioned_window` 对应 `--case partitioned-window`：正式 PG/生产 master/双注册 Worker/三分区验证完整窗口分组、原生排序与帧、无分区回退及独立开关；分区覆盖和元数据篡改拒绝由 `native_physical_boundaries` 承接。
@@ -331,3 +339,19 @@ trace介质实验可额外指定 `--trace-shuffle-memory-bytes N --trace-shuffle
 `shuffle_format_experiment`是本地隔离的格式对照：同一128MiB输出内存store、磁盘预算0、同一RPC及接收文件、固定DuckDB2.0.0，比较Parquet与原生DataChunk序列化后直接扫描。两类120,000行数据，各一对预热及四对交替样本；记录生产编码、传输、SQL消费和总时间，另用完整EXCEPT ALL双向验证行袋。它不注册生产格式协议、不执行TPC-DS，也不证明任意类型/聚合状态或生产容量。通过统一入口 `python3 scripts/run_tests.py --tests shuffle_format_experiment --list` 选择和执行；原始`FORMAT_SAMPLE`保留在CTest日志内。
 
 trace模式在既有主机锁上最多等待600秒，等待中持续显示状态，取得锁前不部署或启动SQL；trace执行的端口/环境预检在取锁后完成，防止把合法锁持有者的端口判作环境故障。只读--check-only不取锁，仍报告检查当时的环境。标准nightly仍对锁占用立即失败。预检与取锁之间若被其他任务抢占，等待同一把锁，不接管或清理其他任务的容器。取消/异常仍沿原锁进程关闭和清理路径退出。
+
+
+### 精确远端文件的选定查询观察
+
+专项站点可为选定 SQL 的 `--tpcds-trace` 配置 `object_source`：`prefix` 为精确 S3/HDFS URI 前缀，`environment` 仅接受已有 S3 endpoint/style/SSL/region 或 HDFS endpoint/authority/user 配置，不能保存密钥。站点的 `extensions` 指向独立固定扩展目录；预检逐项核对 Linux amd64 归档摘要及解压内容。此观察入口目前只表达匿名 S3 与 simple HDFS，不宣称凭据认证验收。
+
+观察仍使用固定 SF10 文件清单、PG 和独立 oracle；Worker 不挂载本地 dataset，仅挂载自己的运行目录与只读扩展。原始数据只读挂载给客户端/对照进程。该选项只改变扫描来源，不执行上传、建桶或格式化 HDFS；后端须先在专属数据盘和独立端口准备。报告是选定 SQL 的互操作证据，不是完整 nightly 或性能对比。
+
+站点可用 `ssh_namespace` 隔离 SSH 复用连接，`grpc_install` 将独立 gRPC 安装只读挂载给准备进程并传给现有 `--grpc-prefix` 核验。两者均不改变默认站点；安装仍须匹配构建类型、工具链、来源及全部文件摘要。
+
+
+### 可选原生 HDFS 客户端
+
+`python3 scripts/prepare_dev.py --with-hdfspp` 准备并构建固定 Hadoop 3.4.2 C++ SDK；默认开发构建不需要该 SDK。只读覆盖使用 `--hdfspp-root`，下载归档复用使用 `--hdfspp-archive-cache`，两者均校验来源。配置和传输边界见 [HDFS 指南](../guides/storage/hdfs.md#可选-libhdfspp-扫描后端)。
+
+先预览 `python3 scripts/run_tests.py --tests hdfspp_contract hdfs_native --with-hdfspp --list`，再用相同选择执行。两项是显式 opt-in，不因默认 all/it 选择而安装原生 SDK。`hdfspp_contract` 运行固定上游 RPC/块读取夹具及项目新增的待连接取消断言；`hdfs_native` 使用该 SDK 生成的固定 Hadoop protobuf，验证真实 TCP 的跨块成功读取、持有读者销毁会话、持续停顿下的状态/打开/读取取消、Task 隔离及 Worker 槽位和关闭边界。SDK 构建失败属于准备失败；夹具或产品断言失败保留独立日志。真实 SF10 对比单独授权、使用独立实例，不属于普通回归的隐式负载。

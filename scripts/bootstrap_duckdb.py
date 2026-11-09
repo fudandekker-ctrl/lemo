@@ -34,6 +34,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", choices=ARTIFACTS, help="artifact platform; defaults to host")
     parser.add_argument("--destination", type=pathlib.Path, help="installation/cache directory")
+    parser.add_argument("--request-cancellation", action="store_true", help="build pinned request-cancellable DuckDB/httpfs")
+    parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--cpp", action="store_true", help="also install matching checksum-pinned C++ source headers")
     args = parser.parse_args()
     native = native_target()
@@ -47,6 +49,13 @@ def main():
         parser.error("cross-platform artifacts cannot replace the default host dependency")
     sha256, size, library = ARTIFACTS[target]
     root.mkdir(parents=True, exist_ok=True)
+    if args.request_cancellation:
+        if not args.cpp or target != native or args.jobs < 1:
+            raise SystemExit("request cancellation build requires native --cpp and positive jobs")
+        from bootstrap_duckdb_cancel import verified as cancellation_verified
+        if cancellation_verified(pathlib.Path(__file__).resolve().parents[1], root, library):
+            print(f"DuckDB v{VERSION} request cancellation build verified at {root}")
+            return
     archive = root / f"duckdb-shared-libs-{target}.tar.gz"
     url = f"https://github.com/duckdb/duckdb/releases/download/v{VERSION}/{archive.name}"
 
@@ -120,6 +129,16 @@ def main():
                 target_header = root / "source" / "src" / "include" / relative
                 target_header.parent.mkdir(parents=True, exist_ok=True)
                 target_header.write_bytes(source.extractfile(member).read())
+        with tarfile.open(source_archive) as source:
+            header = source.extractfile(f"duckdb-{VERSION}/third_party/yyjson/include/yyjson.hpp").read()
+        target_header = root / "source/src/include/duckdb/third_party/yyjson.hpp"
+        target_header.parent.mkdir(parents=True, exist_ok=True)
+        target_header.write_bytes(header)
+    if args.request_cancellation:
+        if not args.cpp or target != native or args.jobs < 1:
+            raise SystemExit("request cancellation build requires native --cpp and positive jobs")
+        from bootstrap_duckdb_cancel import prepare
+        prepare(pathlib.Path(__file__).resolve().parents[1], root, library, args.jobs)
     print(f"DuckDB v{VERSION} verified and installed for {target} at {root}")
 
 

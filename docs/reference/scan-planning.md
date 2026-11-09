@@ -120,3 +120,29 @@ master 仍读取本地页脚固定 Schema、统计和行组，把文件及元信
 同时读取固定 DuckDB 2.0.0 源码包的 `src/planner/binder/tableref/bind_table_function.cpp` 与 `test/api/capi/v1/capi_table_functions.cpp`：Binder 通过 table function 的 bind 回调取得列名/类型，计算回调独立。继续使用现有 Schema 代理，只对已验证的 analysis-only 模板放开执行文件集合要求；真实执行仍严格要求固定来源，未用假路径或伪造空源代替描述。
 
 `SqliteStore::acquire_read/release_read` 继续是已有持久读取保护的权威。执行规划仍可能取得并保守保留 pin；QueryService、SourceSnapshot 和 Worker 不增加持有、续租、释放或恢复能力。自动事务超时、读取资格失效及快照文件 GC 尚未实现，不据本次接口拆分宣称这些机制已闭合。
+
+
+## 精确远端 Parquet 文件注册
+
+常驻 master 支持逐文件重复 `--object-table orders=s3://bucket/path/part.parquet`，或 `--object-table orders=hdfs://warehouse/path/part.parquet`。同一表须使用同一存储协议；不能与同名共享本地文件或 Catalog 注册混用。这里只注册不可变的精确文件列表，不做目录列举、glob、分区列推断或外部 Catalog 挂接。
+
+启动时通过对应 FileIO 检查每个不同文件的 Schema、行数、文件大小和有限行组元信息；结构不一致、对象缺失和非法 URI 明确失败，不跳过文件。重复 URI 保留输入 occurrence，元信息只检查一次。文件列表及元信息在该 master 实例内固定，更新需要重新部署注册；外部覆盖/删除仍可能导致查询失败，普通文件列表不提供事务快照或内容版本锁定。
+
+计划只保存原始逻辑 URI；HDFS 的进程内 HTTP bridge 地址不进入计划。Worker 直接从存储读取，无需本地源数据挂载，也不通过 master 下载数据。master 与每个 Worker 分别配置对应存储环境及固定 httpfs 扩展，见 [S3](../guides/storage/s3.md) 与 [HDFS](../guides/storage/hdfs.md)。远端基础统计来自页脚，尚不采集本地入口的列级页脚统计，不宣称同等优化器估算质量。
+
+
+## 远端来源性能待办
+
+下述列统计问题由扫描规划参考统一维护，后续可通过 [cspark-fix](../../skills/cspark-fix/SKILL.md) 按稳定锚点接单。记录不代表已实施或已批准具体机制；修复前重新核对当前调用链及固定版本上游实现。
+
+<a id="remote-parquet-column-statistics"></a>
+### 远端 Parquet 注册缺少列级页脚统计
+
+- **分类 / 状态 / 层级**：未实现目标；已接受待实施；L1。主 owner 为本节，涉及 table 来源发现与 native planning 的统计消费。
+- **触发与影响**：相同 Parquet 经本地注册与精确远端文件注册进入规划时，优化器获得的列统计不同，可能影响范围推导、过滤与原生区域融合。统计仍在远端文件页脚中，不是 Metastore 数据缺失，也不是要求执行业务全量扫描。
+- **源码基线与事实**：2026-11-06 工作树，HEAD `efc8e407`、源码指纹 `0236264d36a49694d54fcd311db08a93cd1392b8f5bb6abf9e980175289f09cb`。`src/table/table.cpp::discover_parquet_table` 调用 `collect_parquet_footer_statistics`，`discover_object_parquet_table` 尚未收集同等列统计；`src/native_planning/query.cpp::register_source` 消费可信列范围。适用合同为本页“来源元信息统计”及[统计信息清单](optimizer-statistics.md)。
+- **反证与未核实项**：同机同制品 Q3 两种输入均为 5 Stage / 31 Task，结果严格一致；日期分支输出 150 / 6000 行表明内部过滤不同，但尚未逐条证明具体推导谓词或统计补齐后的性能收益。不能要求所有场景计划文本完全一致，也不能认定这解释了全部耗时差距。
+- **最小范围与完成条件**：在既有远端固定来源发现路径复用有预算的页脚列统计采集，保持证据来源、类型/NULL、缺失统计为未知、重复文件袋重数、固定身份及预算回退；不引入全表分析、Metastore 服务或新执行阶段。先核对固定 DuckDB Parquet 统计读取及测试，再实施。
+- **必要验证**：同文件本地/HDFS 的可用统计事实对齐；缺失/不支持统计、预算不足、重复文件、Schema 不一致、文件变化及取消失败边界；关闭可选优化时仍有合法计划。对 Q3 核对内部过滤与结果，再用同机同制品测量；S3 共用路径若受影响须纳入对应聚焦验证，不以 HDFS 结果外推。
+
+本项初始具名证据为 `runs/q3-local-hdfs-profile-20261106/analysis.html`、主采集 `runs/test-runner/20261106T095254Z-9272a8d7/report.json` 及其中 trace/CPU 栈。`runs/` 为可清理实验目录，后续接单须检查是否仍可访问；路径失效不等于缺陷已解决。列统计补齐尚未实施；HDFS 状态解析、连接复用及扫描适配现状见 [HDFS 指南](../guides/storage/hdfs.md#扫描适配与会话边界)。未来远端实验按实际授权执行。

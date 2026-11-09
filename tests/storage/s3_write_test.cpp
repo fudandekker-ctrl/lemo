@@ -1,6 +1,7 @@
 #include "../schema_fixture.hpp"
 // Read the platform declaration before DuckDB defines its internal __restrict macro.
 #include <spawn.h>
+#include "../remote_result_storage_fixture.hpp"
 #include "../native_task_fragment_fixture.hpp"
 #include "../../src/cli/worker_host.hpp"
 #include "../catalog_proxy.hpp"
@@ -27,6 +28,11 @@ extern char **environ;
 int main(int argc, char **argv) {
     try {
         if (argc != 4) throw std::runtime_error("expected operation source URI");
+        if(std::string(argv[1])=="query-result") {
+            cspark::test::remote_result_storage_contract(std::filesystem::path(argv[2])/"rows");
+            cspark::test::remote_result_storage_contract(std::filesystem::path(argv[2])/"empty",true);
+            cspark::test::remote_result_storage_contract(std::filesystem::path(argv[2])/"cancel",false,true);return 0;
+        }
 
         if (std::string(argv[1]).rfind("reserved-", 0) == 0) {
             const std::string mode = argv[1];
@@ -115,7 +121,12 @@ int main(int argc, char **argv) {
         }
         if (std::string(argv[1]) == "cancel-before") {
             const std::atomic<bool> stop{true};
-            cspark::publish_s3_file(argv[2], argv[3], &stop);
+            bool dispatched=true;
+            try {cspark::publish_s3_file(argv[2], argv[3], &stop,{},&dispatched);}
+            catch(const cspark::Cancelled &) {
+                if(dispatched)throw std::runtime_error("pre-cancelled PUT marked as dispatched");
+                throw;
+            }
             throw std::runtime_error("pre-cancelled PUT was accepted");
         } else if (std::string(argv[1]) == "cancel-publish") {
             std::atomic<bool> stop{false};

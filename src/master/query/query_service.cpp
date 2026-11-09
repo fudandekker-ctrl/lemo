@@ -633,17 +633,19 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                                 size_t index=0;
                                 uint64_t sequence=0;
                                 int timeout=0;
+                                std::atomic<bool> stopped{false};
                                 void close() {
                                     if(index<files.size())try {
                                         const auto &file=files[index];
-                                        NetworkClient(file.owner,timeout).close_result(file.incarnation,file.key,id);
+                                        NetworkClient(file.owner,std::min(timeout,3000)).close_result(file.incarnation,file.key,id);
                                     } catch(...) {} // Result lease remains the fallback owner.
                                 }
                                 std::shared_ptr<const wire::ResultBatch> fetch(uint64_t outer) {
                                     require(index<files.size(),"remote result exhausted");
                                     for(;;) {
                                         const auto &file=files[index];auto local=descriptor;local.token=file.key;
-                                        auto batch=NetworkClient(file.owner,timeout).read_result(file.incarnation,file.key,id,sequence,local);
+                                        auto batch=NetworkClient(file.owner,timeout).read_result(file.incarnation,file.key,id,sequence,local,
+                                            [this] {if(stopped.load())throw Cancelled();});
                                         auto response=std::make_shared<wire::ResultBatch>(*batch);response->set_sequence(outer);
                                         if(batch->end()) {close();++index;sequence=0;response->set_end(index==files.size());}
                                         else {require(sequence<UINT64_MAX,"remote result sequence exhausted");++sequence;}
@@ -653,9 +655,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                             };
                             auto remote=std::make_shared<RemoteCursor>();remote->files=q.remote_files;
                             remote->descriptor={q.key,q.result_schema,limits};remote->id=cursor_id;
-                            remote->timeout=std::max(3000,options.rpc_timeout_ms);
+                            remote->timeout=std::max(3000,options.task_timeout_ms);
                             q.cursor=std::make_shared<ResultCursor>(remote->descriptor,
-                                [remote](uint64_t sequence){return remote->fetch(sequence);},[remote]{remote->close();});
+                                [remote](uint64_t sequence){return remote->fetch(sequence);},[remote]{remote->close();},
+                                [remote] {remote->stopped=true;});
                         } else {
                             require(!q.partitioned_result,"remote result selection missing");
                             if(!result_instance)result_instance=std::make_shared<DuckDBInstance>((root/"result-spill").string(),ExecutorResources{1,64000000,{}});

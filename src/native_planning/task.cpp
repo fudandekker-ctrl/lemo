@@ -1,3 +1,4 @@
+#include <duckdb/main/http/http_transport_manager.hpp>
 #include <duckdb/common/vector/flat_vector.hpp>
 #include <duckdb/planner/operator/logical_get.hpp>
 #include <duckdb/parser/tableref/table_function_ref.hpp>
@@ -406,6 +407,7 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
     for (const auto &node : region.nodes) {
         lifetime->connections.push_back(d::make_uniq<d::Connection>(*connection.context->db));
         auto &local = *lifetime->connections.back();
+        d::HTTPTransportManager::SetInterruptOwner(*local.context, *connection.context);
         if(lifetime->connections.size()>1)
             inherit_native_fragment_inputs(*lifetime->connections[lifetime->connections.size()-2],local);
         RegionPlans internal;

@@ -136,6 +136,19 @@ int main() {
             rejects([&]{malformed.fetch_batch_shared(0);});
             check(fetches==1);malformed.close();
         }
+        {
+            std::promise<void> entered;
+            std::atomic<bool> stopped{false};
+            ResultCursor waiting(instance,std::vector<std::string>{file.string()},descriptor,
+                [&](size_t,const std::function<void()> &cancelled) {
+                    entered.set_value();
+                    while(!stopped.load())std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    cancelled();return file.string();
+                },{},[&] {stopped=true;});
+            auto reading=std::async(std::launch::async,[&] {rejects([&] {waiting.fetch_batch_shared(0);});});
+            check(entered.get_future().wait_for(std::chrono::seconds(2))==std::future_status::ready);
+            waiting.close();reading.get();check(waiting.closed() && stopped);
+        }
         ResultCursor broken(instance,std::vector<std::string>{empty.string(),(root/"missing.parquet").string()},descriptor);
         rejects([&]{broken.fetch_batch_shared(0);});rejects([&]{broken.fetch_batch_shared(0);});broken.close();
         std::cout<<"PASS bounded multi-batch cursor, exact lost-response replay, order, NULL/UTF8, EOF, close and failed-row retention\n";

@@ -1,0 +1,392 @@
+--- a/src/include/duckdb/main/http/http_client_pool.hpp
++++ b/src/include/duckdb/main/http/http_client_pool.hpp
+@@ -6,6 +6,7 @@
+ //===----------------------------------------------------------------------===//
+ 
+ #pragma once
++#include <functional>
+ 
+ #include "duckdb/common/condition_variable.hpp"
+ #include "duckdb/common/deque.hpp"
+@@ -100,7 +101,8 @@
+ 	explicit HTTPClientPool(idx_t capacity);
+ 
+ 	//! May release the manager lock while waiting; reserve with refreshed parameters before unlocking.
+-	void WaitForAdmission(annotated_unique_lock<annotated_mutex> &guard, bool owns_capacity);
++	void WaitForAdmission(annotated_unique_lock<annotated_mutex> &guard, bool owns_capacity,
++	                      const std::function<void()> &check_interrupt = {});
+ 	void Close() noexcept;
+ 	bool IsClosed() const;
+ 	bool HasAdmissionResource() const;
+@@ -132,6 +134,7 @@
+ 	static bool MatchesFilter(const ClientKey &key, IdleFilter filter, idx_t first, uint64_t second);
+ 
+ private:
++	friend struct HTTPTransportManagerTestHelper;
+ 	idx_t capacity = 0;
+ 	//! Includes creating, leased, destroying, and idle clients.
+ 	idx_t reserved_clients = 0;
+--- a/src/include/duckdb/main/http/http_retry_budget.hpp
++++ b/src/include/duckdb/main/http/http_retry_budget.hpp
+@@ -136,6 +136,8 @@
+ 	//! Run once, then consume budget and wait before each requested retry. Exhaustion returns normally.
+ 	//! Callbacks establish replay safety; exceptions propagate without further retries.
+ 	DUCKDB_API void Run(const std::function<HTTPRetryDecision()> &attempt);
++	DUCKDB_API void RunInterruptible(const std::function<HTTPRetryDecision()> &attempt,
++	                                 const std::function<void()> &check_interrupt);
+ 	//! Retries admitted for HTTP 429 or 503 responses.
+ 	DUCKDB_API uint64_t ThrottledRetries() const;
+ 	//! Retries admitted across all participating requests.
+@@ -180,7 +182,9 @@
+ private:
+ 	//! Core's hook runs after admission/backoff, outside the attempt's transport-error handling.
+ 	void Run(const std::function<HTTPRetryDecision()> &attempt, const std::function<void()> &before_retry);
+-	bool ConsumeAndWait(const HTTPRetryDecision &decision);
++	void Run(const std::function<HTTPRetryDecision()> &attempt, const std::function<void()> &before_retry,
++	         const std::function<void()> &check_interrupt);
++	bool ConsumeAndWait(const HTTPRetryDecision &decision, const std::function<void()> &check_interrupt);
+ 	//! Admit a corrected re-send within MAX_CORRECTIONS.
+ 	bool AdmitCorrection();
+ 	uint64_t ThrottleExtraRetries() const;
+--- a/src/include/duckdb/main/http/http_transport_manager.hpp
++++ b/src/include/duckdb/main/http/http_transport_manager.hpp
+@@ -6,9 +6,13 @@
+ //===----------------------------------------------------------------------===//
+ 
+ #pragma once
++#include <atomic>
++#include <memory>
+ 
+ #include "duckdb/main/http/http_client_pool.hpp"
+ #include "duckdb/common/mutex.hpp"
++#include "duckdb/common/shared_ptr.hpp"
++#include "duckdb/common/unordered_map.hpp"
+ 
+ namespace duckdb {
+ 
+@@ -60,6 +64,11 @@
+ 	//! Retire excess idle clients and discard excess active clients on release
+ 	DUCKDB_API void SetCapacity(idx_t capacity) DUCKDB_EXCLUDES(lock);
+ 	DUCKDB_API idx_t GetCapacity() const DUCKDB_EXCLUDES(lock);
++	DUCKDB_API bool IsInterrupted(idx_t session_id) const DUCKDB_EXCLUDES(lock);
++	//! Associate a caller-owned auxiliary connection with its task cancellation owner before opening sessions.
++	DUCKDB_API static void SetInterruptOwner(ClientContext &context, ClientContext &owner);
++	//! The caller owns the permanent task stop flag; install before creating sessions.
++	DUCKDB_API static void SetInterruptFlag(ClientContext &context, const std::shared_ptr<std::atomic<bool>> &flag);
+ 	DUCKDB_API static idx_t AutomaticCapacity(const DBConfig &config);
+ 
+ private:
+@@ -139,6 +148,8 @@
+ 	SessionReservation ReserveSession() DUCKDB_EXCLUDES(lock);
+ 	Session FinishSession(SessionReservation reservation, unique_ptr<HTTPParams> params) DUCKDB_EXCLUDES(lock);
+ 	void DestroySession(idx_t session_id) noexcept DUCKDB_EXCLUDES(lock);
++	void BindInterruptContext(idx_t session_id, ClientContext &context) DUCKDB_EXCLUDES(lock);
++	bool IsInterruptedLocked(idx_t session_id) const DUCKDB_REQUIRES(lock);
+ 	void Invalidate(optional_ptr<HTTPTransportManagerState> state) noexcept DUCKDB_EXCLUDES(lock);
+ 
+ 	//! Request lifecycle helpers.
+@@ -146,7 +157,7 @@
+ 	Lease Acquire(Session &session, HTTPParams &params, const string &origin) DUCKDB_EXCLUDES(lock);
+ 	Reservation ReserveClientLocked(HTTPTransportManagerState &state, ClientKey key, const string &origin,
+ 	                                const HTTPTransportConfig &transport_config,
+-	                                annotated_unique_lock<annotated_mutex> &guard) DUCKDB_REQUIRES(lock);
++	                                annotated_unique_lock<annotated_mutex> &guard, idx_t interrupt_session_id) DUCKDB_REQUIRES(lock);
+ 	void PrepareClient(Reservation &reservation, HTTPTransportManagerState &state, HTTPParams &params,
+ 	                   const string &origin) DUCKDB_EXCLUDES(lock);
+ 	void Release(Lease &lease) noexcept DUCKDB_EXCLUDES(lock);
+@@ -170,6 +181,17 @@
+ 	HTTPClientPool clients DUCKDB_GUARDED_BY(lock);
+ 	//! Provider epoch selected for new sessions.
+ 	idx_t current_provider_epoch DUCKDB_GUARDED_BY(lock) = 0;
++	//! Weak query association: never retain a connection or put query state in a pooled client.
++	struct InterruptContext {
++		weak_ptr<ClientContext> context;
++		weak_ptr<ClientContext> owner;
++		bool has_owner = false;
++		std::weak_ptr<std::atomic<bool>> own_stop;
++		std::weak_ptr<std::atomic<bool>> owner_stop;
++		bool has_own_stop = false;
++		bool has_owner_stop = false;
++	};
++	unordered_map<idx_t, InterruptContext> interrupt_contexts DUCKDB_GUARDED_BY(lock);
+ 	//! Next non-recycled manager session identity.
+ 	idx_t next_session_id DUCKDB_GUARDED_BY(lock) = 1;
+ 	//! Whether Configure installed the capacity and bucket indexes.
+--- a/src/include/duckdb/main/http/http_util.hpp
++++ b/src/include/duckdb/main/http/http_util.hpp
+@@ -66,6 +66,9 @@
+ 
+ public:
+ 	void Initialize(optional_ptr<FileOpener> opener);
++	//! Query-local interruption; no query context means no cancellation.
++	DUCKDB_API bool IsInterrupted() const;
++	DUCKDB_API void CheckInterrupt() const;
+ 	DUCKDB_API idx_t GetTransportReuseDomain() const;
+ 
+ 	template <class TARGET>
+--- a/src/main/http/http_client_pool.cpp
++++ b/src/main/http/http_client_pool.cpp
+@@ -61,7 +61,9 @@
+ 	return reserved_clients < capacity || (reserved_clients == capacity && !non_empty_buckets.empty());
+ }
+ 
+-void HTTPClientPool::WaitForAdmission(annotated_unique_lock<annotated_mutex> &guard, bool owns_capacity) {
++void HTTPClientPool::WaitForAdmission(annotated_unique_lock<annotated_mutex> &guard, bool owns_capacity,
++                                      const std::function<void()> &check_interrupt) {
++	if (check_interrupt) check_interrupt();
+ 	if (closed) {
+ 		throw InvalidInputException("HTTP transport manager is closed");
+ 	}
+@@ -74,8 +76,11 @@
+ 	AdmissionWaiter waiter;
+ 	admission_waiters.emplace_back(waiter);
+ 	try {
+-		waiter.availability.wait(
+-		    guard, [&]() { return closed || (admission_waiters.front().get() == &waiter && HasAdmissionResource()); });
++		while (!closed && !(admission_waiters.front().get() == &waiter && HasAdmissionResource())) {
++			if (check_interrupt) check_interrupt();
++			waiter.availability.wait_for(guard, std::chrono::milliseconds(25));
++		}
++		if (check_interrupt) check_interrupt();
+ 	} catch (...) {
+ 		RemoveAdmissionWaiter(waiter);
+ 		throw;
+--- a/src/main/http/http_retry_budget.cpp
++++ b/src/main/http/http_retry_budget.cpp
+@@ -246,6 +246,15 @@
+ 
+ void HTTPRetryBudget::Run(const std::function<HTTPRetryDecision()> &attempt,
+                           const std::function<void()> &before_retry) {
++	Run(attempt, before_retry, {});
++}
++void HTTPRetryBudget::RunInterruptible(const std::function<HTTPRetryDecision()> &attempt,
++                                     const std::function<void()> &check_interrupt) {
++	Run(attempt, {}, check_interrupt);
++}
++void HTTPRetryBudget::Run(const std::function<HTTPRetryDecision()> &attempt,
++                          const std::function<void()> &before_retry,
++                          const std::function<void()> &check_interrupt) {
+ 	if (!attempt) {
+ 		throw InternalException("HTTP retry loop requires an attempt callback");
+ 	}
+@@ -268,7 +277,9 @@
+ 		uint64_t &depth;
+ 	} depth_guard(run_depth);
+ 	for (;;) {
++		if (check_interrupt) check_interrupt();
+ 		auto decision = attempt();
++		if (check_interrupt) check_interrupt();
+ 		switch (decision.type) {
+ 		case HTTPRetryDecision::Type::SUCCESS:
+ 			// The coordinator validated the response: the explicit outcome is final wherever it is decided.
+@@ -293,7 +304,7 @@
+ 			}
+ 			continue;
+ 		default:
+-			if (!ConsumeAndWait(decision)) {
++			if (!ConsumeAndWait(decision, check_interrupt)) {
+ 				return;
+ 			}
+ 			if (before_retry) {
+@@ -316,7 +327,8 @@
+ 	return true;
+ }
+ 
+-bool HTTPRetryBudget::ConsumeAndWait(const HTTPRetryDecision &decision) {
++bool HTTPRetryBudget::ConsumeAndWait(const HTTPRetryDecision &decision, const std::function<void()> &check_interrupt) {
++	if (check_interrupt) check_interrupt();
+ 	D_ASSERT(decision.type != HTTPRetryDecision::Type::FINISH);
+ 	const bool throttled = decision.type == HTTPRetryDecision::Type::THROTTLED;
+ 	const auto extra_retries = throttled ? ThrottleExtraRetries() : 0;
+@@ -351,7 +363,17 @@
+ 	const auto sleep_ms =
+ 	    BackoffMs(retry_wait_ms, retry_backoff, retries_used, floor_ms, random.NextRandomInteger64(), throttled);
+ 	if (sleep_ms > 0) {
+-		std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
++		if (!check_interrupt) std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
++		else {
++			const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(sleep_ms);
++			while (std::chrono::steady_clock::now() < until) {
++				check_interrupt();
++				const auto remaining = until - std::chrono::steady_clock::now();
++				if (remaining > std::chrono::steady_clock::duration::zero())
++					std::this_thread::sleep_for(std::min(remaining, std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::milliseconds(25))));
++			}
++			check_interrupt();
++		}
+ 	}
+ #endif
+ 	return true;
+--- a/src/main/http/http_transport_manager.cpp
++++ b/src/main/http/http_transport_manager.cpp
+@@ -5,6 +5,8 @@
+ #include "duckdb/common/limits.hpp"
+ #include "duckdb/main/config.hpp"
+ #include "duckdb/main/database.hpp"
++#include "duckdb/main/client_context.hpp"
++#include "duckdb/main/client_context_state.hpp"
+ 
+ #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+ #include <sys/resource.h>
+@@ -354,7 +356,9 @@
+ HTTPTransportManager::Session HTTPTransportManager::CreateSession(ClientContext &context, const string &path) {
+ 	ValidateDatabase(DatabaseInstance::GetDatabase(context));
+ 	auto reservation = ReserveSession();
+-	return FinishSession(reservation, reservation.state->http_util->InitializeParameters(context, path));
++	auto session = FinishSession(reservation, reservation.state->http_util->InitializeParameters(context, path));
++	BindInterruptContext(session.session_id, context);
++	return session;
+ }
+ 
+ HTTPTransportManager::Session HTTPTransportManager::CreateSession(optional_ptr<FileOpener> opener,
+@@ -364,7 +368,79 @@
+ 		ValidateDatabase(*opener_db);
+ 	}
+ 	auto reservation = ReserveSession();
+-	return FinishSession(reservation, reservation.state->http_util->InitializeParameters(opener, info));
++	auto session = FinishSession(reservation, reservation.state->http_util->InitializeParameters(opener, info));
++	if (auto context = FileOpener::TryGetClientContext(opener)) BindInterruptContext(session.session_id, *context);
++	return session;
++}
++
++namespace {
++constexpr const char *HTTP_INTERRUPT_OWNER_KEY = "http_transport_interrupt_owner_v1";
++constexpr const char *HTTP_INTERRUPT_FLAG_KEY = "http_transport_interrupt_flag_v1";
++struct HTTPInterruptFlagState : ClientContextState {
++	explicit HTTPInterruptFlagState(const std::shared_ptr<std::atomic<bool>> &flag_p) : flag(flag_p) {}
++	std::weak_ptr<std::atomic<bool>> flag;
++};
++struct HTTPInterruptOwnerState : ClientContextState {
++	explicit HTTPInterruptOwnerState(weak_ptr<ClientContext> owner_p) : owner(std::move(owner_p)) {}
++	weak_ptr<ClientContext> owner;
++};
++}
++void HTTPTransportManager::SetInterruptFlag(ClientContext &context, const std::shared_ptr<std::atomic<bool>> &flag) {
++	if (!flag || context.registered_state->Get<HTTPInterruptFlagState>(HTTP_INTERRUPT_FLAG_KEY)) {
++		throw InvalidInputException("HTTP task stop flag is null or already assigned");
++	}
++	context.registered_state->Insert(HTTP_INTERRUPT_FLAG_KEY, make_shared_ptr<HTTPInterruptFlagState>(flag));
++}
++void HTTPTransportManager::SetInterruptOwner(ClientContext &context, ClientContext &owner) {
++	if (&context == &owner || &DatabaseInstance::GetDatabase(context) != &DatabaseInstance::GetDatabase(owner)) {
++		throw InvalidInputException("HTTP interrupt owner must be another connection in the same database");
++	}
++	if (context.registered_state->Get<HTTPInterruptOwnerState>(HTTP_INTERRUPT_OWNER_KEY)) {
++		throw InvalidInputException("HTTP interrupt owner is already assigned");
++	}
++	auto inherited = owner.registered_state->Get<HTTPInterruptOwnerState>(HTTP_INTERRUPT_OWNER_KEY);
++	weak_ptr<ClientContext> parent = inherited ? inherited->owner : owner.shared_from_this();
++	context.registered_state->Insert(HTTP_INTERRUPT_OWNER_KEY, make_shared_ptr<HTTPInterruptOwnerState>(std::move(parent)));
++}
++void HTTPTransportManager::BindInterruptContext(idx_t id, ClientContext &context) {
++	InterruptContext association;
++	association.context = context.shared_from_this();
++	if (auto stop = context.registered_state->Get<HTTPInterruptFlagState>(HTTP_INTERRUPT_FLAG_KEY)) {
++		association.own_stop = stop->flag;
++		association.has_own_stop = true;
++	}
++	if (auto parent = context.registered_state->Get<HTTPInterruptOwnerState>(HTTP_INTERRUPT_OWNER_KEY)) {
++		association.owner = parent->owner;
++		association.has_owner = true;
++		if (auto owner = parent->owner.lock()) {
++			if (auto stop = owner->registered_state->Get<HTTPInterruptFlagState>(HTTP_INTERRUPT_FLAG_KEY)) {
++				association.owner_stop = stop->flag;
++				association.has_owner_stop = true;
++			}
++		}
++	}
++	annotated_lock_guard<annotated_mutex> guard(lock);
++	interrupt_contexts.emplace(id, std::move(association));
++}
++bool HTTPTransportManager::IsInterruptedLocked(idx_t id) const {
++	auto entry = interrupt_contexts.find(id);
++	if (entry == interrupt_contexts.end()) return false;
++	const auto stopped = [](const std::weak_ptr<std::atomic<bool>> &flag, bool present) {
++		if (!present) return false;
++		auto value = flag.lock();
++		return !value || value->load(std::memory_order_relaxed);
++	};
++	if (stopped(entry->second.own_stop, entry->second.has_own_stop) ||
++	    stopped(entry->second.owner_stop, entry->second.has_owner_stop)) return true;
++	auto context = entry->second.context.lock();
++	if (!context || context->IsInterrupted()) return true;
++	if (!entry->second.has_owner) return false;
++	auto owner = entry->second.owner.lock();
++	return !owner || owner->IsInterrupted();
++}
++bool HTTPTransportManager::IsInterrupted(idx_t id) const {
++	annotated_lock_guard<annotated_mutex> guard(lock);
++	return IsInterruptedLocked(id);
+ }
+ 
+ void HTTPTransportManager::SetHTTPUtil(const shared_ptr<HTTPUtil> &new_http_util) {
+@@ -412,10 +488,12 @@
+ HTTPTransportManager::Reservation
+ HTTPTransportManager::ReserveClientLocked(HTTPTransportManagerState &state, ClientKey key, const string &origin,
+                                           const HTTPTransportConfig &transport_config,
+-                                          annotated_unique_lock<annotated_mutex> &guard) {
++                                          annotated_unique_lock<annotated_mutex> &guard, idx_t interrupt_session_id) {
+ 	D_ASSERT(state.reuse_policy != HTTPTransportReusePolicy::CLIENT_FREE);
+ 	ValidateStateLocked(state);
+-	clients.WaitForAdmission(guard, HTTPTransportCapacityGuard::CurrentThreadOwnsCapacity(*this));
++	clients.WaitForAdmission(guard, HTTPTransportCapacityGuard::CurrentThreadOwnsCapacity(*this), [&]() {
++		if (IsInterruptedLocked(interrupt_session_id)) throw InterruptException();
++	});
+ 	ValidateStateLocked(state);
+ 
+ 	key.connection_epoch = state.connection_epoch;
+@@ -460,7 +538,7 @@
+ 	Reservation reservation;
+ 	{
+ 		annotated_unique_lock<annotated_mutex> guard(lock);
+-		reservation = ReserveClientLocked(state, key, origin, transport_config, guard);
++		reservation = ReserveClientLocked(state, key, origin, transport_config, guard, session.session_id);
+ 	}
+ 	try {
+ 		if (reservation.PrepareBucket(origin, transport_config)) {
+@@ -476,6 +554,7 @@
+ }
+ 
+ unique_ptr<HTTPResponse> HTTPTransportManager::PerformRequest(Session &session, BaseRequest &request) {
++	request.params.CheckInterrupt();
+ 	if (request.params.transport_manager.get() != this || request.params.transport_state != session.state ||
+ 	    request.params.transport_session_id != session.session_id) {
+ 		throw InvalidInputException("HTTP parameters do not belong to this transport session");
+@@ -575,6 +654,8 @@
+ void HTTPTransportManager::DestroySession(idx_t session_id) noexcept {
+ 	if (session_id != DConstants::INVALID_INDEX) {
+ 		DisposeIdle(IdleFilter::SESSION, session_id);
++		annotated_lock_guard<annotated_mutex> guard(lock);
++		interrupt_contexts.erase(session_id);
+ 	}
+ }
+ 
+--- a/src/main/http/http_util.cpp
++++ b/src/main/http/http_util.cpp
+@@ -11,9 +11,17 @@
+ #include "duckdb/main/database_file_opener.hpp"
+ #include "duckdb/main/http/http_util.hpp"
+ #include "duckdb/main/http/http_retry_budget.hpp"
++#include "duckdb/main/http/http_transport_manager.hpp"
+ #include "duckdb/main/settings.hpp"
+ 
+ namespace duckdb {
++
++bool HTTPParams::IsInterrupted() const {
++	return transport_manager && transport_manager->IsInterrupted(transport_session_id);
++}
++void HTTPParams::CheckInterrupt() const {
++	if (IsInterrupted()) throw InterruptException();
++}
+ 
+ HTTPParams::~HTTPParams() {
+ }
+@@ -510,7 +518,7 @@
+ 		    }
+ 		    return HTTPRetryDecision::Retry();
+ 	    },
+-	    retry_cb);
++	    retry_cb, [&]() { params.CheckInterrupt(); });
+ 
+ 	// With a coordinator-owned budget the outcome is settled by the coordinator once it has validated the response:
+ 	// an error document behind HTTP 200 is a failure or a retry there and must not refund the retry it consumed.

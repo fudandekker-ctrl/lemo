@@ -28,6 +28,7 @@
 
 | 问题 | 唯一正文 |
 |---|---|
+| 远端 Parquet 列级页脚统计补齐 | [扫描规划](../reference/scan-planning.md#remote-parquet-column-statistics) |
 | 慢目录描述阻塞无关元信息请求 | [元信息服务](../design/metadata.md#metadata-description-lock-blocking) |
 | 控制台结果与历史保留预算 | [控制台指南](../guides/deployment/console.md#console-result-retention-budget) |
 | Union 共享分区判断的重复遍历 | [物理分区展开](../design/physical-plan.md#union-shared-domain-traversal) |

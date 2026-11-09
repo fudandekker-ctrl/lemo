@@ -474,15 +474,25 @@ class Contracts(unittest.TestCase):
     def test_source_selection_is_complete(self):
         commands, tiers = runner.source_tests(runner.ROOT)
         selected = runner.select_tests(commands, tiers, 'all', [])
-        self.assertEqual(set(selected['main']), set(commands))
+        self.assertEqual(set(selected['main']), set(commands)-{'hdfs_native'})
         self.assertEqual(selected['metadata'], ['iceberg_store', 'metadata_runtime'])
-        self.assertEqual(set(selected['auxiliary']), set(runner.AUXILIARY)-{'membership_remote', 'scheduler_remote', 'tpcds_remote', 'duckdb_initialization'})
+        self.assertEqual(set(selected['auxiliary']), set(runner.AUXILIARY)-{'membership_remote', 'scheduler_remote', 'tpcds_remote', 's3_cancel_remote', 'duckdb_initialization', 'hdfspp_contract'})
+        self.assertNotIn('hdfs_native', selected['main'])
+        native = runner.select_tests(commands, tiers, 'all', ['hdfs_native'])
+        self.assertEqual(native['main'], ['hdfs_native'])
+        self.assertTrue({'native', 'hdfspp', 'python'} <= runner.features_for(native, commands))
+        sdk = runner.select_tests(commands, tiers, 'all', ['hdfspp_contract'])
+        self.assertEqual(sdk['auxiliary'], ['hdfspp_contract'])
+        self.assertTrue({'native', 'hdfspp'} <= runner.features_for(sdk, commands))
         initialization = runner.select_tests(commands, tiers, 'all', ['duckdb_initialization'])
         self.assertEqual(initialization['auxiliary'], ['duckdb_initialization'])
         self.assertEqual(runner.features_for(initialization, commands), set())
         tpcds_remote = runner.select_tests(commands, tiers, 'all', ['tpcds_remote'])
         self.assertEqual(tpcds_remote['auxiliary'], ['tpcds_remote'])
         self.assertEqual(runner.features_for(tpcds_remote, commands), set())
+        s3_cancel = runner.select_tests(commands, tiers, 'all', ['s3_cancel_remote'])
+        self.assertEqual(s3_cancel['auxiliary'], ['s3_cancel_remote'])
+        self.assertEqual(runner.features_for(s3_cancel, commands), set())
         self.assertEqual(runner.select_tests(commands, tiers, 'all', ['membership_remote'])['auxiliary'], ['membership_remote'])
         self.assertEqual(runner.select_tests(commands, tiers, 'all', ['scheduler_remote'])['auxiliary'], ['scheduler_remote'])
         scheduler_remote = runner.select_tests(commands, tiers, 'all', ['scheduler_remote'])
@@ -525,7 +535,7 @@ class Contracts(unittest.TestCase):
                 runner.select_tests(commands, tiers, suite, names)
         for suite in ('ut', 'it', 'e2e', 'tooling', 'all'):
             selected = runner.select_tests(commands, tiers, suite, [])
-            self.assertFalse({'membership_remote', 'scheduler_remote', 'tpcds_remote', 'duckdb_initialization'} & set(selected['auxiliary']))
+            self.assertFalse({'membership_remote', 'scheduler_remote', 'tpcds_remote', 's3_cancel_remote', 'duckdb_initialization'} & set(selected['auxiliary']))
 
     def test_registered_layer_must_match_source(self):
         entry = {'name': 'a', 'command': [sys.executable],
@@ -583,6 +593,17 @@ class Contracts(unittest.TestCase):
         with self.assertRaisesRegex(environment.EnvironmentError, 'read-only'):
             env.provision('duckdb_root', 'bootstrap_duckdb.py', ['--destination', env.duckdb])
         self.assertEqual(calls, [])
+
+    def test_explicit_grpc_is_validated_even_when_dependency_packages_exist(self):
+        import dependency_reuse
+        import native_package
+        import build_cache
+        args = runner.parser().parse_args(['--grpc-prefix', '/invalid/grpc'])
+        env = environment.Environment(runner.ROOT, args, lambda command: self.fail('must not prepare'))
+        with patch.object(native_package, 'acquire', side_effect=AssertionError('must not ignore explicit path')), \
+                patch.object(dependency_reuse, 'grpc_install', side_effect=build_cache.BuildCacheError('invalid explicit gRPC')):
+            with self.assertRaisesRegex(build_cache.BuildCacheError, 'invalid explicit gRPC'):
+                env.ensure({'native'}, prepare=False)
 
     def test_native_reuse_skips_bootstrap_and_protects_foreign_install(self):
         import native_package

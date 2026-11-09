@@ -124,12 +124,20 @@ def pack(args):
     receipt = json.loads((build / 'test-runner.json').read_text())
     check(receipt['root'] == str(source) and receipt['source_sha256'] == source_fingerprint(source), 'stale build receipt; prepare through run_tests.py')
     check(verify_pg(source, pg) and verify_duckdb(source, duckdb), 'pinned dependency provenance mismatch')
+    sdk = receipt.get('dependencies', {}).get('hdfspp')
+    if sdk:
+        from bootstrap_hdfspp import verified
+        check(verified(source, sdk, receipt['dependencies'].get('grpc_prefix')), 'native HDFS SDK provenance mismatch')
+        check(receipt['dependencies'].get('hdfspp_receipt') == digest(Path(sdk) / 'receipt.json'), 'native HDFS SDK changed after build')
     for path in (build / 'cspark', build / 'cspark_pg.so'):
         check(receipt['artifacts_sha256'].get(str(path)) == digest(path), 'artifact not covered by build receipt: ' + str(path))
     check(not args.output.exists(), 'refusing to overwrite output')
     with tempfile.TemporaryDirectory(prefix='cspark-package-') as temporary:
         root = Path(temporary)
         (root / 'bin').mkdir(); (root / 'lib').mkdir(); (root / 'scripts').mkdir(); (root / 'patches/postgresql').mkdir(parents=True)
+        if sdk:
+            shutil.copytree(Path(sdk)/'install/share/hdfspp', root/'third_party/hdfspp')
+            shutil.copy2(Path(sdk)/'receipt.json', root/'third_party/hdfspp/sdk-receipt.json')
         shutil.copy2(build / 'cspark', root / 'bin/cspark')
         shutil.copy2(build / 'cspark_pg.so', root / 'lib/cspark_pg.so')
         shutil.copytree(pg / 'install', root / 'pg/install', symlinks=False)

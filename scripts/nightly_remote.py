@@ -32,7 +32,7 @@ def digest(path):
 
 def site_config(path=None):
     site = read(path or os.environ.get('CSPARK_NIGHTLY_SITE', DEFAULT_SITE))
-    for key in ('dataset','dependencies','grpc_archives','spark','java','oracle_python','remote_parent','pg_archive','java_tzdb'):
+    for key in ('dataset','dependencies','grpc_archives','spark','java','oracle_python','remote_parent','pg_archive','java_tzdb', *[k for k in ('grpc_install','extensions') if k in site]):
         value = site[key]
         if not re.fullmatch(r'/[A-Za-z0-9_./-]+',value) or '..' in Path(value).parts:
             raise ValueError('unsafe site path: '+key)
@@ -57,6 +57,9 @@ class Remote:
         identity=site.get('identity_file')
         self.options=['-o','BatchMode=yes','-o','ConnectTimeout=8','-o','StrictHostKeyChecking=yes',
                       '-o','ControlMaster=auto','-o','ControlPersist=60','-o','ControlPath='+str(Path.home()/'.ssh/cspark-nightly-%C')]
+        if site.get('ssh_namespace'):
+            if not re.fullmatch('[a-z0-9-]{1,32}',site['ssh_namespace']):raise ValueError('invalid SSH namespace')
+            self.options[-1]='ControlPath='+str(Path.home()/('.ssh/cspark-'+site['ssh_namespace']+'-%C'))
         if identity:
             self.options += ['-i',str(Path(identity).expanduser()),'-o','IdentitiesOnly=yes']
         elif site.get('auth_file'):
@@ -99,6 +102,13 @@ def java_mounts(site):
 
 def preflight(site):
     remote=Remote(site)
+    if site.get('object_source'):
+        from bootstrap_duckdb_extensions import PLATFORM_PINS
+        if not site.get('extensions'):raise ValueError('object source requires pinned extensions')
+        for name, sha in PLATFORM_PINS['linux_amd64'].items():
+            archive=site['extensions']+'/'+name+'.gz'
+            remote.run(['sha256sum','-c','-'],input=sha+'  '+archive+'\n',timeout=60)
+            remote.run(['sh','-c','gzip -dc '+shlex.quote(archive)+' | cmp - '+shlex.quote(site['extensions']+'/'+name+'.duckdb_extension')],timeout=60)
     expected=read(ROOT/'scripts/nightly/dataset.json')
     text=remote.run(['cat',site['dataset']+'/manifest.json'])
     if hashlib.sha256(text.encode()).hexdigest()!=site['dataset_manifest_sha256'] or json.loads(text)!=expected:
@@ -349,7 +359,7 @@ class Deployment:
         # not worktree files; the archive is the sole filesystem snapshot.
         r=self.site['resources']
         build=self.launch('build',self.site['images']['build'],['sleep','infinity'],r['control_cpus'],self.site['build_memory'],
-                          [(base,'/work',False),(base,'/snapshot',True),(workspace+'/source','/work/source',False),(workspace,'/build-cache',False),(self.site['dependencies'],'/deps',True),(self.site['grpc_archives'],'/grpc-cache',True),(self.site['pg_archive'],'/pg-source.tar.bz2',True),(self.site['spark'],'/spark',True)]+java_mounts(self.site),network='none')
+                          [(base,'/work',False),(base,'/snapshot',True),(workspace+'/source','/work/source',False),(workspace,'/build-cache',False),(self.site['dependencies'],'/deps',True),(self.site['grpc_archives'],'/grpc-cache',True),(self.site['pg_archive'],'/pg-source.tar.bz2',True),(self.site['spark'],'/spark',True)]+java_mounts(self.site)+([(self.site['grpc_install'],'/grpc-install',True)] if self.site.get('grpc_install') else []),network='host')
         self.docker('exec',build,'python3','-c',sync_script,'/snapshot','/build-cache',timeout=300)
         self.docker('exec','-w','/work/source',build,'sh','-c',
                     'git init -q && git fetch -q /work/source.bundle HEAD && git reset --mixed -q FETCH_HEAD',timeout=300)
@@ -359,9 +369,10 @@ class Deployment:
         self.docker('exec',build,'/java/bin/jar','cf','/work/full-runner.jar','-C','/work/classes','.')
         # Environment and project build details belong to the supported preparation entry.
         command=['python3','scripts/prepare_dev.py',
-                 '--duckdb-root','/deps/duckdb','--cache-from','/grpc-cache',
+                 '--pg-deps','/deps/pg','--cache-from','/deps',
                  '--pg-source-archive','/pg-source.tar.bz2','--build-type','Release',
                  '--jobs','1','--build-jobs',str(build_jobs),'--prepare-timeout','14400']
+        if self.site.get('grpc_install'):command+=['--grpc-prefix','/grpc-install']
         self.build_step(build, [*command, '--phase'], 'all')
 
         # Compare remote snapshot identity with the sending checkout before packaging.
@@ -387,7 +398,19 @@ class Deployment:
         self.trace = config.get('mode') == 'cspark-trace'
         s,r,b=self.site,self.site['resources'],self.base
         mounts=[(b,'/work',False),(s['dataset'],'/work/dataset',True)]
-        env={'LD_LIBRARY_PATH':'/work/release/lib:/work/release/pg/install/lib','USER':'bench','LOGNAME':'bench','HOME':'/home/bench','CSPARK_PG_RPC_TIMEOUT_MS':'360000'}
+        env={'LD_LIBRARY_PATH':'/work/release/lib:/work/release/pg/install/lib','USER':'bench','LOGNAME':'bench','HOME':'/home/bench','CSPARK_PG_RPC_TIMEOUT_MS':'360000','TMPDIR':'/work/worker'}
+        source = s.get('object_source')
+        if source:
+            if config.get('mode') != 'cspark-trace':raise ValueError('object source requires selected-query observation')
+            prefix = source['prefix']
+            if not prefix.startswith(('s3://','hdfs://')) or not prefix.endswith('/') or any(c in prefix for c in '?#[*\\\r\n'):
+                raise ValueError('invalid exact object source prefix')
+            allowed={'CSPARK_S3_ENDPOINT','CSPARK_S3_URL_STYLE','CSPARK_S3_USE_SSL','AWS_REGION','CSPARK_HDFS_ENDPOINT','CSPARK_HDFS_AUTHORITY','CSPARK_HDFS_USER'}
+            if not set(source.get('environment',{})) <= allowed:raise ValueError('unsupported object source environment')
+            env.update(source.get('environment',{}))
+            if not s.get('extensions'):raise ValueError('object source requires a verified extensions directory')
+            mounts.append((s['extensions'],'/extensions',True))
+            env['CSPARK_EXTENSION_DIRECTORY']='/extensions'
         if config.get('mode') == 'cspark-trace':
             env['CSPARK_QUERY_TRACE'] = '1'
             for key, value in config.get('shuffle_output_budgets', {}).items():
@@ -395,12 +418,13 @@ class Deployment:
         master=config['nightly']['environment']['host']+':'+str(s['ports']['master'])
         args=['/work/release/bin/cspark','coordinator-serve',master,'/work/results/master','--frontend-role','bench','--aqe','on','--task-timeout-ms','300000','--admission-timeout-ms','300000']
         for table in read(self.directory/'run.json')['manifest']['tables']:
-            for f in table['files']:args+=['--shared-table',table['name']+'=/work/dataset/'+f['file']]
+            for f in table['files']:args+=[('--object-table' if source else '--shared-table'),table['name']+'='+(source['prefix'] if source else '/work/dataset/')+f['file']]
+        if source:args+=['--extensions','/extensions']
         control=self.launch('control',s['images']['cspark'],args,r['control_cpus'],r['control_memory'],mounts,env,1001)
         workers=[]
         for i in range(2):
             we=dict(env,CSPARK_WORKER_RESOURCE_MODE='shared',CSPARK_WORKER_SLOTS=str(r['slots']),CSPARK_WORKER_THREADS=str(r['threads']),CSPARK_WORKER_MEMORY_BYTES=str(r['worker_execution_bytes']))
-            workers.append(self.launch('worker'+str(i),s['images']['cspark'],['/work/release/bin/cspark','join-worker',master,s['host']+':'+str(s['ports']['worker'+str(i)]),'/work/worker/state'+str(i),'--heartbeat-ms','1000'],r['worker_cpus'][i],r['worker_memory'],mounts,we,1001))
+            workers.append(self.launch('worker'+str(i),s['images']['cspark'],['/work/release/bin/cspark','join-worker',master,s['host']+':'+str(s['ports']['worker'+str(i)]),'/work/worker/state'+str(i),'--heartbeat-ms','1000'],r['worker_cpus'][i],r['worker_memory'],[mounts[0],mounts[-1]] if source else mounts,we,1001))
         # The client waits for two registered idle Workers before signalling ready.
         self.docker('exec','-d',control,'sh','-c','exec python3 /work/source/scripts/nightly/cspark_client.py > /work/logs/cspark.log 2>&1')
         self.wait('cspark.ready',180,[control,*workers])

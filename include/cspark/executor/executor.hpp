@@ -10,8 +10,11 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <map>
 #include <stdexcept>
 #include <string>
+
+namespace duckdb { class FileSystem; }
 
 namespace cspark {
 namespace executor_detail { struct OutputFingerprintRegistry; }
@@ -67,6 +70,7 @@ private:
     bool spill_configuration_uncertain_ = false;
     mutable std::mutex configuration_mutex_;
     std::set<std::string> initialized_;
+    std::map<std::string, duckdb::FileSystem *> file_systems_;
     std::shared_ptr<executor_detail::OutputFingerprintRegistry> output_fingerprints_;
 };
 
@@ -96,6 +100,9 @@ public:
     void set_stop_handler(std::function<void()> handler);
     // Callback must not re-enter initialize_shared. Failure remains retryable.
     void initialize_shared(const std::string &key, const std::function<void()> &initialize);
+    // Register an instance-owned native filesystem once; return the existing
+    // filesystem for the same key. Storage owns its implementation and key.
+    duckdb::FileSystem &register_file_system(const std::string &key, std::unique_ptr<duckdb::FileSystem> filesystem);
     const DuckDBInstance *instance() const { return instance_.get(); }
     ExecutorResources resources() const { return instance_->resources(); }
     static std::string version();
@@ -106,7 +113,7 @@ private:
     std::shared_ptr<DuckDBInstance> instance_;
     duckdb_connection connection_ = nullptr;
     std::atomic<bool> cancelled_{false};
-    std::atomic<bool> stopped_{false};
+    std::shared_ptr<std::atomic<bool>> stopped_ = std::make_shared<std::atomic<bool>>(false);
     std::atomic<bool> active_{false};
 };
 

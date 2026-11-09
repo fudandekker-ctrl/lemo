@@ -118,7 +118,7 @@ QueryStats DuckDBExecutor::query(const DuckDBPlan &plan,
         ~ActiveGuard() { active.store(false); }
     } guard{active_};
     cancelled_.store(false);
-    auto check = [&] { if (cancelled_.load() || stopped_.load()) throw Cancelled(); };
+    auto check = [&] { if (cancelled_.load() || stopped_->load()) throw Cancelled(); };
     auto fail = [&](const std::string &message, DuckDBQueryPhase phase,
                     std::optional<duckdb_error_type> type = std::nullopt) {
         check(); throw DuckDBQueryError(message, phase, type);

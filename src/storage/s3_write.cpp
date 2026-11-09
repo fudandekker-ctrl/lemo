@@ -104,7 +104,7 @@ struct Request {
         option(CURLOPT_WRITEFUNCTION, discard);
         if (!token.empty()) header("x-amz-security-token: " + token);
     }
-    std::pair<CURLcode, long> perform(const std::atomic<bool> *stop = nullptr) {
+    std::pair<CURLcode, long> perform(const std::atomic<bool> *stop = nullptr, bool *dispatched = nullptr) {
         if (stop) {
             if (stop->load()) throw Cancelled();
             option(CURLOPT_NOPROGRESS, 0L);
@@ -114,6 +114,7 @@ struct Request {
             option(CURLOPT_XFERINFODATA, stop);
         }
         option(CURLOPT_HTTPHEADER, headers);
+        if(dispatched)*dispatched=true;
         const auto code = curl_easy_perform(handle);
         long status = 0; curl_easy_getinfo(handle, CURLINFO_RESPONSE_CODE, &status);
         return {code, status};
@@ -213,7 +214,8 @@ void unchanged(const std::filesystem::path &path, const FileFingerprint &before)
 }
 }
 S3FileReceipt publish_s3_file(const std::filesystem::path &source, const std::string &uri,
-    const std::atomic<bool> *stop, const std::string &publication_token) {
+    const std::atomic<bool> *stop, const std::string &publication_token, bool *dispatched) {
+    if(dispatched)*dispatched=false;
     if (stop && stop->load()) throw Cancelled();
     const auto fingerprint = fingerprint_local_file(source);
     require(fingerprint.bytes <= 5ULL * 1024 * 1024 * 1024, "single PUT exceeds 5 GiB");
@@ -230,7 +232,7 @@ S3FileReceipt publish_s3_file(const std::filesystem::path &source, const std::st
     request.option(CURLOPT_READFUNCTION, read_source);
     request.option(CURLOPT_READDATA, input.file);
     request.option(CURLOPT_INFILESIZE_LARGE, static_cast<curl_off_t>(fingerprint.bytes));
-    const auto [code, status] = request.perform(stop);
+    const auto [code, status] = request.perform(stop,dispatched);
     if (stop && stop->load()) throw PublicationUncertain("S3 publication cancelled after dispatch; inspect reserved object");
     if (code == CURLE_OK && status == 412) throw S3ObjectExists("S3 publication: destination exists");
     if (code != CURLE_OK || status != 200)
@@ -254,7 +256,8 @@ bool verify_s3_file(const std::filesystem::path &source, const std::string &uri)
     require(code == CURLE_OK, "object verification transport failure");
     return comparison.received == fingerprint.bytes;
 }
-bool verify_s3_receipt(const std::string &uri, const FileFingerprint &expected, const std::string &publication_token) {
+bool verify_s3_receipt(const std::string &uri, const FileFingerprint &expected, const std::string &publication_token,
+                       const std::atomic<bool> *stop) {
     require(expected.bytes <= 5ULL * 1024 * 1024 * 1024 && expected.sha256.size() == 64 &&
         expected.sha256.find_first_not_of("0123456789abcdef") == std::string::npos, "invalid expected receipt");
     struct Read {
@@ -275,7 +278,8 @@ bool verify_s3_receipt(const std::string &uri, const FileFingerprint &expected, 
     get.option(CURLOPT_WRITEDATA, &state);
     ObjectHeaders headers;
     get.option(CURLOPT_HEADERFUNCTION, object_header); get.option(CURLOPT_HEADERDATA, &headers);
-    const auto [code, status] = get.perform();
+    const auto [code, status] = get.perform(stop);
+    if(stop && stop->load())throw Cancelled();
     if (status == 404) return false;
     require(status == 200, "receipt verification HTTP failure");
     require(!state.failed, "receipt digest failed");

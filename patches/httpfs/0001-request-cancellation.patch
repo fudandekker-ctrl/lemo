@@ -1,0 +1,125 @@
+--- a/src/http/httpfs_curl_client.cpp
++++ b/src/http/httpfs_curl_client.cpp
+@@ -495,7 +495,7 @@
+ 			curl->SetOption(CURLOPT_CURLU, url.Get());
+ 			curl->SetOption(CURLOPT_HTTPHEADER, curl_headers.Get());
+ 			GetTransferState transfer(*this, info);
+-			res = curl->Execute();
++			res = ExecuteRequest(info);
+ 			return transfer.Finish(res);
+ 		}
+ 	}
+@@ -532,7 +532,7 @@
+ 			// Apply headers
+ 			curl->SetOption(CURLOPT_HTTPHEADER, curl_headers.Get());
+ 
+-			res = curl->Execute();
++			res = ExecuteRequest(info);
+ 			curl->SetOption(CURLOPT_CUSTOMREQUEST, nullptr);
+ 			curl->SetOption(CURLOPT_POSTFIELDS, nullptr);
+ 			curl->SetOption(CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(0));
+@@ -541,6 +541,37 @@
+ 		request_info->response_code = curl->GetResponseCode();
+ 
+ 		return TransformBufferedResponseCurl(res);
++	}
++
++	CURLcode ExecuteRequest(BaseRequest &request) {
++		struct InterruptGuard {
++			HTTPParams &params;
++			CURL *handle;
++			std::exception_ptr error;
++			bool cancelled = false;
++			static int Progress(void *opaque, curl_off_t, curl_off_t, curl_off_t, curl_off_t) noexcept {
++				auto &self = *static_cast<InterruptGuard *>(opaque);
++				try {
++					if (!self.params.IsInterrupted()) return 0;
++					self.cancelled = true;
++				} catch (...) { self.error = std::current_exception(); }
++				return 1;
++			}
++			~InterruptGuard() {
++				curl_easy_setopt(handle, CURLOPT_NOPROGRESS, 1L);
++				curl_easy_setopt(handle, CURLOPT_XFERINFOFUNCTION, nullptr);
++				curl_easy_setopt(handle, CURLOPT_XFERINFODATA, nullptr);
++			}
++		} guard {request.params, *curl};
++		request.params.CheckInterrupt();
++		curl->SetOption(CURLOPT_XFERINFOFUNCTION, InterruptGuard::Progress);
++		curl->SetOption(CURLOPT_XFERINFODATA, &guard);
++		curl->SetOption(CURLOPT_NOPROGRESS, 0L);
++		auto result = curl->Execute();
++		if (guard.error) std::rethrow_exception(guard.error);
++		if (guard.cancelled) throw InterruptException();
++		request.params.CheckInterrupt();
++		return result;
+ 	}
+ 
+ 	unique_ptr<HTTPResponse> Head(HeadRequestInfo &info) override {
+@@ -570,7 +601,7 @@
+ 			curl->SetOption(CURLOPT_HTTPHEADER, curl_headers.Get());
+ 
+ 			// Execute HEAD request
+-			res = curl->Execute();
++			res = ExecuteRequest(info);
+ 			curl->SetOption(CURLOPT_NOBODY, 0L);
+ 			curl->SetOption(CURLOPT_HTTPGET, 1L);
+ 		}
+@@ -604,7 +635,7 @@
+ 			curl->SetOption(CURLOPT_HTTPHEADER, curl_headers.Get());
+ 
+ 			// Execute DELETE request
+-			res = curl->Execute();
++			res = ExecuteRequest(info);
+ 			curl->SetOption(CURLOPT_CUSTOMREQUEST, nullptr);
+ 		}
+ 
+@@ -633,7 +664,7 @@
+ 
+ 			curl->SetOption(CURLOPT_HTTPHEADER, curl_headers.Get());
+ 
+-			res = curl->Execute();
++			res = ExecuteRequest(info);
+ 			curl->SetOption(CURLOPT_CUSTOMREQUEST, nullptr);
+ 		}
+ 
+@@ -677,7 +708,7 @@
+ 			curl->SetOption(CURLOPT_HTTPHEADER, curl_headers.Get());
+ 
+ 			// Execute POST request
+-			res = curl->Execute();
++			res = ExecuteRequest(info);
+ 			curl->SetOption(CURLOPT_CUSTOMREQUEST, nullptr);
+ 			curl->SetOption(CURLOPT_POSTFIELDS, nullptr);
+ 			curl->SetOption(CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(0));
+@@ -702,6 +733,9 @@
+ 				curl->SetOption(CURLOPT_CUSTOMREQUEST, nullptr);
+ 				// Clearing POSTFIELDS selects POST, so restore a bodyless default before reuse.
+ 				curl->SetOption(CURLOPT_HTTPGET, 1L);
++				curl->SetOption(CURLOPT_NOPROGRESS, 1L);
++				curl->SetOption(CURLOPT_XFERINFOFUNCTION, nullptr);
++				curl->SetOption(CURLOPT_XFERINFODATA, nullptr);
+ 				curl->SetOption(CURLOPT_HEADERFUNCTION, nullptr);
+ 				curl->SetOption(CURLOPT_HEADERDATA, nullptr);
+ 				curl->SetOption(CURLOPT_WRITEFUNCTION, nullptr);
+--- a/src/s3/s3_request.cpp
++++ b/src/s3/s3_request.cpp
+@@ -662,7 +662,8 @@
+ 	bool retried_region = false;
+ 	HTTPRetryBudget retry_budget(session.Capture().snapshot->Params());
+ 	S3RequestResult result {};
+-	retry_budget.Run([&]() {
++	retry_budget.RunInterruptible([&]() {
++		session.Capture().snapshot->Params().CheckInterrupt();
+ 		// Only bounded auth/region corrections bypass transient retry admission.
+ 		for (;;) {
+ 			auto request_data = CreateRequestData(encryption_util, session.Capture(), spec, retry_budget);
+@@ -707,7 +708,7 @@
+ 				throw;
+ 			}
+ 		}
+-	});
++	}, [&]() { session.Capture().snapshot->Params().CheckInterrupt(); });
+ 	result.context.throttled_retries = retry_budget.ThrottledRetries();
+ 	return result;
+ }

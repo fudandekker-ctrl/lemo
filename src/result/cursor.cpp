@@ -7,13 +7,15 @@ namespace cspark {
 ResultCursor::ResultCursor(std::shared_ptr<DuckDBInstance> instance, std::string file, ResultDescriptor descriptor)
     : ResultCursor(std::move(instance), std::vector<std::string>{std::move(file)}, std::move(descriptor)) {}
 ResultCursor::ResultCursor(std::shared_ptr<DuckDBInstance> instance, std::vector<std::string> files, ResultDescriptor descriptor,
-    AcquireFile acquire, ReleaseFile release)
-    : instance_(std::move(instance)),files_(std::move(files)),acquire_(std::move(acquire)),release_(std::move(release)),descriptor_(std::move(descriptor)) {
+    AcquireFile acquire, ReleaseFile release, std::function<void()> cancel)
+    : instance_(std::move(instance)),files_(std::move(files)),acquire_(std::move(acquire)),release_(std::move(release)),
+      cancel_(std::move(cancel)),descriptor_(std::move(descriptor)) {
     wire_text::require(!files_.empty() && files_.size() <= 10000,"invalid result file count");
     (void)protobuf::to_wire(descriptor_);
 }
-ResultCursor::ResultCursor(ResultDescriptor descriptor, FetchBatch fetch, std::function<void()> close)
-    : fetch_(std::move(fetch)),close_(std::move(close)),descriptor_(std::move(descriptor)) {
+ResultCursor::ResultCursor(ResultDescriptor descriptor, FetchBatch fetch, std::function<void()> close,
+                           std::function<void()> cancel)
+    : fetch_(std::move(fetch)),close_(std::move(close)),cancel_(std::move(cancel)),descriptor_(std::move(descriptor)) {
     (void)protobuf::to_wire(descriptor_);
 }
 ResultCursor::~ResultCursor() {
@@ -87,7 +89,8 @@ std::shared_ptr<const wire::ResultBatch> ResultCursor::fetch_batch_shared(uint64
     }
 }
 void ResultCursor::close() {
-    stopping_=true;auto stream=std::atomic_load(&stream_);if(stream)stream->request_stop();
+    stopping_=true;if(cancel_)cancel_();
+    auto stream=std::atomic_load(&stream_);if(stream)stream->request_stop();
     stream.reset(); // Do not retain an open partition while its owner returns quota.
     std::lock_guard<std::mutex> guard(mutex_);
     std::atomic_store(&stream_,std::shared_ptr<ParquetResultStream>{});pending_.reset();last_.reset();

@@ -20,8 +20,10 @@ public:
 // Optional stop flag must outlive this synchronous call. Before dispatch throws
 // Cancelled; after dispatch cancellation is PublicationUncertain. Never deletes.
 // Local fingerprint passes are not interruptible.
+// Optional dispatched is reset before validation and set immediately before
+// curl dispatch; false on failure proves this call could not create an object.
 S3FileReceipt publish_s3_file(const std::filesystem::path &source, const std::string &uri,
-    const std::atomic<bool> *stop = nullptr, const std::string &publication_token = {});
+    const std::atomic<bool> *stop = nullptr, const std::string &publication_token = {}, bool *dispatched = nullptr);
 // Full GET byte comparison with a stable local source, for uncertain publication.
 // False means absent or different; transport/permission failures throw.
 // Content equality alone does not establish ownership; caller checks Catalog.
@@ -29,7 +31,7 @@ bool verify_s3_file(const std::filesystem::path &source, const std::string &uri)
 // Full GET checked against a durable receipt, without a local data copy.
 // Constant memory; does not establish ownership or prevent later object mutation.
 bool verify_s3_receipt(const std::string &uri, const FileFingerprint &expected,
-    const std::string &publication_token = {});
+    const std::string &publication_token = {}, const std::atomic<bool> *stop = nullptr);
 // True only for a completed HEAD 404 without version headers. Other HTTP or
 // transport errors throw. This observes absence; it does not fence future writes.
 bool s3_object_absent(const std::string &uri);

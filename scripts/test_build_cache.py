@@ -12,6 +12,63 @@ import native_package
 
 
 class Contracts(unittest.TestCase):
+    def test_cancellation_dependency_receipt_checks_patch_and_output_bytes(self):
+        import bootstrap_duckdb_cancel as adapter
+        from bootstrap_provenance import write_receipt
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'repo'; root.mkdir()
+            install = Path(tmp) / 'install'; install.mkdir()
+            for name in adapter.SOURCES:
+                path = root / name
+                if name.startswith('patches/'):
+                    path = path / 'fixture.patch'
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('fixed source')
+            for name in adapter.outputs('libduckdb.so'):
+                path = install / name
+                if name == 'source/src/include':
+                    path = path / 'duckdb.hpp'
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('fixed artifact')
+            (install / 'cancel-build.json').write_text(json.dumps({
+                'httpfs_commit': adapter.HTTPFS_COMMIT, 'httpfs_static': True,
+                'machine': adapter.platform.machine()}))
+            write_receipt(root, install, adapter.SOURCES, adapter.outputs('libduckdb.so'))
+            self.assertTrue(adapter.verified(root, install, 'libduckdb.so'))
+            (install / 'libduckdb.so').write_text('wrong artifact')
+            self.assertFalse(adapter.verified(root, install, 'libduckdb.so'))
+            (install / 'libduckdb.so').write_text('fixed artifact')
+            (root / 'patches/httpfs/fixture.patch').write_text('changed patch')
+            self.assertFalse(adapter.verified(root, install, 'libduckdb.so'))
+
+    def test_cancellation_bootstrap_reuse_does_not_restore_official_library(self):
+        import bootstrap_duckdb as bootstrap
+        import bootstrap_duckdb_cancel as adapter
+        import sys
+        with tempfile.TemporaryDirectory() as tmp:
+            destination = Path(tmp)
+            library = bootstrap.ARTIFACTS[bootstrap.native_target()][2]
+            (destination / library).write_bytes(b'patched library')
+            with patch.object(sys, 'argv', ['bootstrap_duckdb.py', '--cpp', '--request-cancellation',
+                                           '--destination', str(destination)]), \
+                    patch.object(adapter, 'verified', return_value=True), \
+                    patch.object(bootstrap.urllib.request, 'urlopen', side_effect=AssertionError('unexpected download')):
+                bootstrap.main()
+            self.assertEqual((destination / library).read_bytes(), b'patched library')
+
+    def test_cancellation_source_extraction_rejects_escaping_links(self):
+        import bootstrap_duckdb_cancel as adapter
+        import tarfile
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            archive = directory / 'source.tar.gz'
+            with tarfile.open(archive, 'w:gz') as bundle:
+                member = tarfile.TarInfo('source/escape')
+                member.type = tarfile.SYMTYPE; member.linkname = '../../outside'
+                bundle.addfile(member)
+            with self.assertRaisesRegex(ValueError, 'unsafe source archive link'):
+                adapter.extract(archive, directory / 'output', 'source/')
+
     def test_packaging_preflight_reports_all_missing_tools(self):
         for system, tools in [('Linux', ['patchelf']),
                               ('Darwin', ['otool', 'install_name_tool', 'codesign'])]:

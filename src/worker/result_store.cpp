@@ -24,13 +24,16 @@ bool same_segments(const FileSegmentList &left,const FileSegmentList &right) {
 }
 }
 ResultStore::ResultStore(fs::path directory, std::mutex &state, std::mutex &cleanup,
-    const std::atomic<bool> &stop, NetworkServer &network, CursorFactory open_cursor, Diagnostic diagnostic)
+    const std::atomic<bool> &stop, NetworkServer &network, CursorFactory open_cursor, Diagnostic diagnostic, Storage storage)
     : directory_(std::move(directory)), mutex_(state), cleanup_mutex_(cleanup), stopping_(stop),
-      transport_(network), open_cursor_(std::move(open_cursor)), diagnostic_(std::move(diagnostic)) {}
-bool ResultStore::release_locked(const std::string &key, std::unique_lock<std::mutex> &lock) {
+      transport_(network), open_cursor_(std::move(open_cursor)), diagnostic_(std::move(diagnostic)), storage_(std::move(storage)) {}
+bool ResultStore::release_locked(const std::string &key, std::unique_lock<std::mutex> &lock, bool background) {
     const auto found=retained_results_.find(key);
     if(found==retained_results_.end())return true;
     found->second.retiring=true;
+    found->second.publication_stop->store(true);
+    if(found->second.publishing)return false;
+    if(!found->second.remote_uri.empty() && !background)return false;
     if(!transport_.erase_artifacts(key))return false;
     worker_detail::CleanupClaim cleanup(lock,cleanup_mutex_);
     if(!cleanup)return false;
@@ -38,6 +41,22 @@ bool ResultStore::release_locked(const std::string &key, std::unique_lock<std::m
     auto cursor=found->second.cursor;
     if(cursor)cleanup.run([&] {cursor->close();return true;});
     const auto log_context=found->second.log_context;
+    if(!found->second.remote_uri.empty()) {
+        const auto uri=found->second.remote_uri;
+        const FileFingerprint receipt{found->second.bytes,found->second.sha256};
+        const bool confirmed=found->second.remote_confirmed;
+        bool removed=false;
+        try {removed=cleanup.run([&] {return storage_.erase(uri,receipt,confirmed);});}
+        catch(const std::exception &error) {
+            if(!found->second.cleanup_reported) {
+                found->second.cleanup_reported=true;
+                const std::string detail=error.what();
+                cleanup.run([&] {diagnostic_(key,"result_cleanup_failed",detail,*log_context);return true;});
+            }
+        }
+        if(!removed)return false;
+        found->second.remote_uri.clear();
+    }
     std::error_code error;cleanup.run([&]{return fs::remove(path,error);});
     if(error) {
         if(!found->second.cleanup_reported) {
@@ -58,7 +77,7 @@ void ResultStore::reap_locked(std::unique_lock<std::mutex> &lock) {
     for(const auto &key:keys) {
         const auto found=retained_results_.find(key);
         if(found!=retained_results_.end() && (found->second.retiring ||
-            std::chrono::steady_clock::now()>=found->second.deadline))release_locked(key,lock);
+            std::chrono::steady_clock::now()>=found->second.deadline))release_locked(key,lock,true);
     }
 }
 
@@ -71,6 +90,17 @@ std::vector<std::shared_ptr<ResultCursor>> ResultStore::readers_locked() const {
     std::vector<std::shared_ptr<ResultCursor>> readers;
     for(const auto &item:retained_results_)if(item.second.cursor)readers.push_back(item.second.cursor);
     return readers;
+}
+void ResultStore::stop_locked() {
+    for(auto &item:retained_results_) {
+        item.second.retiring=true;
+        item.second.publication_stop->store(true);
+    }
+}
+void ResultStore::cancel_publications_locked(const std::string &query) {
+    for(auto &item:retained_results_)if(item.second.query==query && item.second.publishing) {
+        item.second.retiring=true;item.second.publication_stop->store(true);
+    }
 }
 bool ResultStore::release(const std::string &key) {
     require(valid_key(key),"invalid result lease key");
@@ -90,7 +120,7 @@ void ResultStore::renew(const std::string &key, uint32_t lease_ms) {
     validate_lease(lease_ms);require(valid_key(key),"invalid result lease key");
     std::unique_lock<std::mutex> lock(mutex_);
     const auto found=retained_results_.find(key);
-    if(found==retained_results_.end() || found->second.retiring || std::chrono::steady_clock::now()>=found->second.deadline)
+    if(found==retained_results_.end() || found->second.retiring || found->second.publishing || std::chrono::steady_clock::now()>=found->second.deadline)
         throw NetworkError("result lease expired or unavailable");
     found->second.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms);
 }
@@ -99,7 +129,7 @@ void ResultStore::renew_query(const std::string &query, uint32_t lease_ms) {
     std::unique_lock<std::mutex> lock(mutex_);
     const auto now=std::chrono::steady_clock::now();bool found=false;
     for(const auto &item:retained_results_)if(item.second.query==query) {
-        require(!item.second.retiring && now<item.second.deadline,"query result lease expired");found=true;
+        require(!item.second.retiring && !item.second.publishing && now<item.second.deadline,"query result lease expired");found=true;
     }
     require(found,"query result lease unavailable");
     for(auto &item:retained_results_)if(item.second.query==query)
@@ -199,8 +229,24 @@ std::string ResultStore::hold(const ResultManifest &manifest, uint32_t index, co
             });
             require(!retained_results_.at(key).retiring && source_pin->valid_locked(),"result retired during publication");
         } else {fs::create_hard_link(source,path);linked=true;}
+        if(storage_.location) {
+            auto &result=retained_results_.at(key);
+            result.remote_uri=storage_.location(key);
+            const auto uri=result.remote_uri;
+            const auto stop=result.publication_stop;
+            bool dispatched=false;
+            // publishing pins the entry while network I/O runs without the
+            // Worker state or global cleanup lock. Release only marks it retiring.
+            lock.unlock();
+            try {storage_.publish(path,uri,{file.bytes,digest},*stop,dispatched);}
+            catch(...) {lock.lock();if(!dispatched)result.remote_uri.clear();throw;}
+            lock.lock();
+            result.remote_confirmed=true;
+            require(!result.retiring && !stopping_ && source_pin->valid_locked(),"result retired during remote publication");
+        }
         transport_.publish(key,path,source_pin->log_context);retained_results_.at(key).publishing=false;
     } catch (...) {
+        retained_results_.at(key).publishing=false;
         if(linked)release_locked(key,lock);
         else {retained_results_.erase(key);retained_bytes_-=storage_bytes;}
         throw;
@@ -210,7 +256,7 @@ std::string ResultStore::hold(const ResultManifest &manifest, uint32_t index, co
 std::shared_ptr<ResultCursor> ResultStore::reader(const std::string &key, const std::string &cursor_id,
     const ResultDescriptor &descriptor, const std::string &canonical, uint64_t sequence) {
     std::shared_ptr<ResultCursor> cursor;
-    fs::path path;uint64_t bytes=0;std::string digest;
+    std::string path;uint64_t bytes=0;std::string digest;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto found=retained_results_.find(key);
@@ -220,7 +266,7 @@ std::shared_ptr<ResultCursor> ResultStore::reader(const std::string &key, const 
         auto &held=found->second;cursor=held.cursor;
         if(!cursor) {
             require(sequence==0 && held.cursor_id.empty(),"result cursor already closed or sequence gap");
-            path=held.path;bytes=held.bytes;digest=held.sha256;
+            path=held.remote_uri.empty()?held.path.string():held.remote_uri;bytes=held.bytes;digest=held.sha256;
         } else require(held.cursor_id==cursor_id && held.cursor_descriptor==canonical,"result cursor identity conflict");
     }
     if(!cursor) {

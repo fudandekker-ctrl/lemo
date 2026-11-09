@@ -7,6 +7,10 @@
 #include "cspark/transport/server.hpp"
 #include "cspark/master/coordinator.hpp"
 #include "cspark/worker/client.hpp"
+#include <duckdb.hpp>
+#include <duckdb/main/config.hpp>
+#include <duckdb/main/http/http_transport_manager.hpp>
+#include "cspark/storage/storage.hpp"
 #include "cspark/native_planning/query.hpp"
 #include "cspark/cli/sql_execution.hpp"
 #include "../native_query_fixture.hpp"
@@ -23,6 +27,15 @@
 #include <iostream>
 #include <sys/wait.h>
 #include <unistd.h>
+// Test-only observer, using the same helper friendship as pinned DuckDB tests.
+namespace duckdb {
+struct HTTPTransportManagerTestHelper {
+    static idx_t admission_waiters(HTTPTransportManager &manager) {
+        annotated_lock_guard<annotated_mutex> guard(manager.lock);
+        return manager.clients.admission_waiters.size();
+    }
+};
+}
 extern char **environ;
 using namespace cspark;
 using cspark::test::read_task_spec;
@@ -100,6 +113,18 @@ void footer_source_statistics() {
     db.query("COPY (SELECT k::BIGINT AS k,t::VARCHAR AS "+sql_identifier("a\"b")+",from_hex('00ff') AS payload FROM (VALUES (1,'汉'),(2,'ab'),(NULL,NULL)) q(k,t)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
     db.query("COPY (SELECT k::BIGINT AS k,t::VARCHAR AS "+sql_identifier("a\"b")+",NULL::BLOB AS payload FROM (VALUES (2,'ab'),(3,''),(NULL,NULL)) q(k,t)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
     const auto ordinary=discover_parquet_table({a,b,a});
+    AliasedFileIO object_io;
+    const auto objects=discover_object_parquet_table({object_io.canonical_uri(a.string()),
+        object_io.canonical_uri(b.string()),object_io.canonical_uri(a.string())},object_io);
+    check(objects.files.empty() && objects.object_uris.size()==3 && objects.object_uris.front()==objects.object_uris.back());
+    check(objects.schema==ordinary.schema && objects.statistics->rows==9);
+    check(objects.file_statistics.size()==2 && objects.file_statistics.count(object_io.canonical_uri(a.string()))==1);
+    rejects([&]{discover_object_parquet_table({},object_io);});
+    rejects([&]{discover_object_parquet_table({"hdfs://test/a?invalid"},object_io);});
+    rejects([&]{discover_object_parquet_table({object_io.canonical_uri((root/"missing.parquet").string())},object_io);});
+    const auto wrong=root/"wrong.parquet";
+    db.query("COPY (SELECT 'wrong'::VARCHAR AS k) TO "+sql_string(wrong.string())+" (FORMAT PARQUET)");
+    rejects([&]{discover_object_parquet_table({object_io.canonical_uri(a.string()),object_io.canonical_uri(wrong.string())},object_io);});
     const auto shared=discover_shared_parquet_table({a,b,a});
     check(shared.files.empty() && shared.object_uris.size()==3 && shared.object_uris[0]==shared.object_uris[2]);
     check(shared.schema==ordinary.schema && shared.statistics->rows==ordinary.statistics->rows);
@@ -451,6 +476,109 @@ int main(int argc, char **argv) {
             const char *gate_environment = std::getenv("CSPARK_TEST_S3_GATE");
             check(gate_environment != nullptr, "S3 failure test requires gate fixture");
             const fs::path gate(gate_environment);
+            {
+                // A pool waiter has no curl transfer of its own to interrupt.
+                duckdb::DuckDB pool(nullptr);
+                duckdb::Connection holding(pool), waiting(pool);
+                auto setup = holding.Query("LOAD httpfs; SET http_client_pool_capacity=1; SET enable_external_file_cache=false; "
+                    "CREATE SECRET cancel_pool (TYPE s3, KEY_ID " + sql_string(std::getenv("AWS_ACCESS_KEY_ID")) +
+                    ", SECRET " + sql_string(std::getenv("AWS_SECRET_ACCESS_KEY")) + ", ENDPOINT " +
+                    sql_string(std::getenv("CSPARK_S3_ENDPOINT")) + ", USE_SSL false, URL_STYLE path)");
+                check(!setup->HasError(), "pool fixture configuration failed");
+                auto &manager = duckdb::DBConfig::GetConfig(*holding.context).GetHTTPTransportManager();
+                { std::ofstream selected(gate / "method"); selected << "HEAD"; }
+                { std::ofstream armed(gate / "armed"); armed << "arm"; }
+                auto query = [&](duckdb::Connection &executor, const char *name) {
+                    const auto uri = std::getenv(name);
+                    check(uri != nullptr, "missing pool fixture URI");
+                    return executor.Query("SELECT count(*) FROM read_parquet(" + sql_string(uri) + ")");
+                };
+                auto a = std::async(std::launch::async, [&] { return query(holding, "CSPARK_TEST_S3_POOL_A"); });
+                const auto entered_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                while (!fs::exists(gate / "entered") && std::chrono::steady_clock::now() < entered_deadline)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                const bool entered = fs::exists(gate / "entered");
+                auto b = std::async(std::launch::async, [&] {
+                    auto result = query(waiting, "CSPARK_TEST_S3_POOL_B");
+                    return result->HasError() && result->GetErrorType() == duckdb::ExceptionType::INTERRUPT;
+                });
+                const auto admission_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                while (duckdb::HTTPTransportManagerTestHelper::admission_waiters(manager) != 1 &&
+                       std::chrono::steady_clock::now() < admission_deadline)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                const bool waiting_for_capacity = duckdb::HTTPTransportManagerTestHelper::admission_waiters(manager) == 1 &&
+                    !fs::exists(gate / "entered-b.parquet");
+                waiting.Interrupt();
+                const bool prompt = b.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+                const bool isolated = a.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout;
+                fs::remove(gate / "armed");
+                { std::ofstream release(gate / "release"); release << "release"; }
+                const bool interrupted = b.get();
+                const auto result = a.get();
+                check(entered && waiting_for_capacity && prompt && isolated && interrupted && !result->HasError() &&
+                      duckdb::HTTPTransportManagerTestHelper::admission_waiters(manager) == 0,
+                      "HTTP pool admission cancellation blocked or damaged its capacity holder");
+                fs::remove(gate / "method"); fs::remove(gate / "release"); fs::remove(gate / "entered");
+            }
+            const auto survivor_table = discover_object_parquet_table({std::getenv("CSPARK_TEST_S3_POOL_B")}, *io);
+            const auto survivor_plan = scan_fixture(survivor_table);
+            // A cold Worker shares one DuckDB database between two connections.
+            // Keep the backend blocked until after observing cancellation/slot release.
+            for (const auto &method : {"HEAD", "GET", "BODY"}) {
+                fs::remove(gate / "release"); fs::remove(gate / "entered");
+                fs::remove(gate / "entered-cancelled"); fs::remove(gate / "entered-survivor");
+                { std::ofstream selected(gate / "method"); selected << method; }
+                WorkerProcess cancel_worker(argv[3], root / (std::string("cancel-") + method));
+                NetworkClient client(cancel_worker.endpoint());
+                const auto incarnation = client.health();
+                NetworkOptions options; options.max_attempts = 1; options.task_timeout_ms = 30000;
+                cspark::test::RegisteredCoordinator cancelled(root / (std::string("cancelled-") + method), {cancel_worker.endpoint()}, options);
+                cspark::test::RegisteredCoordinator survivor(root / (std::string("survivor-") + method), {cancel_worker.endpoint()}, options);
+                { std::ofstream armed(gate / "armed"); armed << "arm"; }
+                auto a = std::async(std::launch::async, [&] {
+                    try { cancelled.execute(old_plan); } catch (const std::exception &) { return true; }
+                    return false;
+                });
+                auto b = std::async(std::launch::async, [&] { return survivor.execute(survivor_plan); });
+                const auto full_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                bool full = false;
+                while (std::chrono::steady_clock::now() < full_deadline) {
+                    const auto capacity = client.capacity(incarnation);
+                    if (capacity.running == 2 && fs::exists(gate / "entered-cancelled") && fs::exists(gate / "entered-survivor")) { full = true; break; }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+                const bool accepted = cancelled.request_cancel();
+                const auto cancel_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                bool released_one = false;
+                while (std::chrono::steady_clock::now() < cancel_deadline) {
+                    const auto capacity = client.capacity(incarnation);
+                    if (capacity.running == 1 && capacity.queued == 0) { released_one = true; break; }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+                const bool survivor_waiting = b.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout;
+                const bool cancelled_ready = a.wait_for(std::chrono::seconds(1)) == std::future_status::ready;
+                // Release even on failure so fixture teardown never waits on a stalled server.
+                fs::remove(gate / "armed");
+                { std::ofstream release(gate / "release"); release << "release"; }
+                const bool failed = a.get();
+                const auto result = b.get();
+                if (!(full && accepted && released_one && survivor_waiting && cancelled_ready && failed))
+                    std::cerr << "S3 cancellation method=" << method << " both_reading=" << full
+                              << " accepted=" << accepted << " released_one=" << released_one
+                              << " survivor_waiting=" << survivor_waiting << " cancelled_ready=" << cancelled_ready
+                              << " cancelled_failed=" << failed << '\n';
+                check(full && accepted && released_one && survivor_waiting && cancelled_ready && failed,
+                      "stalled S3 cancellation retained a slot or cancelled another Task");
+                check(!fs::exists(root / (std::string("cancelled-") + method) / "result.parquet"),
+                      "cancelled S3 query published a result");
+                compare(old, result);
+                // Reuse the surviving Worker/database after cancellation.
+                cspark::test::RegisteredCoordinator reused(root / (std::string("reused-") + method), {cancel_worker.endpoint()}, options);
+                compare(old, reused.execute(old_plan));
+                std::cout << "PASS stalled S3 " << method << " cancellation returned one slot; survivor and reuse correct\n";
+            }
+            fs::remove(gate / "method");
+            fs::remove(gate / "release"); fs::remove(gate / "entered");
             // A persistent database may serve the previous immutable object from
             // cache. Use a cold test Worker so the HTTP gate really occupies slots.
             WorkerProcess cold_worker(argv[3], root / "gate-worker");
