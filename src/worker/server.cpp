@@ -732,7 +732,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             call.lease_action="hold"; call.manifest=protobuf::from_wire(request->result()); call.output=request->output(); call.digest=request->sha256(); call.lease_ms=request->lease_ms();
             const auto value=handle(Operation::ResultLease,call);
             response->set_state(value.state);
-        },RpcDispatch::Lifecycle);
+        },RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *RenewResult(grpc::CallbackServerContext *context,
         const wire::ResultLeaseRequest *request, wire::Ack *response) override {

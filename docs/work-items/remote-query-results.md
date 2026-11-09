@@ -48,3 +48,5 @@
 健康主备切换后显式重配 WebHDFS 端点，Q31 再次一致；停用一个自有 DataNode、NameNode 确认只剩两节点时，Q31 仍一致，随后恢复三节点。独立故障代理只作用于私有结果前缀：CREATE 持续停顿时查询超时取消、槽位归零，另一查询成功；未确认写入继续保留本地所有者，晚到 CREATE 完成后回收；DELETE 失败时远端文件仍在，解除故障后重试回收。测试完成保留 HDFS，清理自有计算进程和故障代理。
 
 证据位于忽略目录 `runs/hdfs-three-node-20261106/` 的 `comparison.json`、`report.html`、`fsck-initial.txt`、回读校验与实际访问日志；最终 runner 报告为 `runs/test-runner/20261106T082421Z-1e70e88b/report.json`。正常查询和主备切换复用同一制品已完成证据，最终运行补齐取消与断节点；首次认证、清单排版、日志观测及故障标记夹具失败保留在 `attempts/`，不作为产品通过。不是 nightly 或性能验收，不覆盖透明连接器 HA、ZKFC 自动切换、强制 fencing、Kerberos/TLS、进程重启孤儿回收或真实 S3 结果写入。
+
+结果保留可能执行远端完整上传，RPC 使用普通 Control 工作池；CloseQuery、ReleaseResult、CancelTask 继续使用 Lifecycle 池，两个并发停顿上传不能阻塞取消与关闭。HDFS/S3 夹具同时门控两个上传验证此边界。

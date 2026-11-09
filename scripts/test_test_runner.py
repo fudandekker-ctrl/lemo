@@ -24,7 +24,7 @@ from bootstrap_iceberg import extract_source
 
 
 class Contracts(unittest.TestCase):
-    def test_duckdb_sdk_verifies_json_header_against_pinned_archive(self):
+    def test_duckdb_sdk_verifies_json_header_and_cancellation_receipt(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             def bundle(path, entries):
@@ -45,7 +45,22 @@ class Contracts(unittest.TestCase):
                 YYJSON_HEADER=json_header, native_target=lambda: 'test',
                 ARTIFACTS={'test': (environment.digest(release), 0, 'libduckdb')})
             header = root / 'source/src/include/duckdb/third_party/yyjson.hpp'
+            import bootstrap_duckdb_cancel as adapter
             with patch.object(environment, 'load_module', return_value=pin):
+                # Official headers/library alone are no longer a valid production SDK.
+                self.assertFalse(environment.verify_duckdb(root, root))
+                for name in adapter.SOURCES:
+                    path = root / name
+                    if name.startswith('patches/'):
+                        path = path / 'fixture.patch'
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text('fixed recipe')
+                (root / 'v2.0.0-source.tar.gz').write_bytes(source.read_bytes())
+                (root / 'httpfs-source.tar.gz').write_bytes(b'fixed httpfs archive')
+                (root / 'cancel-build.json').write_text(json.dumps({
+                    'httpfs_commit': adapter.HTTPFS_COMMIT, 'httpfs_static': True,
+                    'machine': adapter.platform.machine()}))
+                write_receipt(root, root, adapter.SOURCES, adapter.outputs('libduckdb'))
                 self.assertTrue(environment.verify_duckdb(root, root))
                 header.unlink()
                 self.assertFalse(environment.verify_duckdb(root, root))
@@ -1176,9 +1191,15 @@ class ParquetDiagnosticProvenance(unittest.TestCase):
             manifest = root / 'parquet-source-manifest.json'
             manifest.write_text(json.dumps({'source.cpp': diagnostic.sha(source)}))
             receipt = {'identity': diagnostic.identity(), 'library_sha256': diagnostic.sha(library),
-                       'source_manifest_sha256': diagnostic.sha(manifest)}
+                       'source_manifest_sha256': diagnostic.sha(manifest),
+                       'installed_headers': {'source/src/include/api.hpp': diagnostic.sha(source)}}
+            header = root / 'source/src/include/api.hpp'
+            header.parent.mkdir(parents=True); header.write_bytes(source.read_bytes())
             (root / 'parquet-diagnostics.json').write_text(json.dumps(receipt))
             self.assertTrue(diagnostic.verify(root, library.name))
+            header.write_text('changed')
+            self.assertFalse(diagnostic.verify(root, library.name))
+            header.write_text('original')
             source.write_text('changed')
             self.assertFalse(diagnostic.verify(root, library.name))
             source.write_text('original')

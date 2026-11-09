@@ -381,7 +381,7 @@ nightly / 单轮 / trace / 准备均由 `nightly_resources.py` 动态申请远�
 
 选定 SQL trace 可使用 `--trace-runtime-filter on|off`，仅允许 `--tpcds-trace`。两组固定AQE off、保留生产Parquet和原有资源预算，配置写入本次 `nightly-config.json`，不污染标准nightly默认值。先 `--list`，核验匹配制品并 `--check-only` 后执行；新源码须先通过既有独立 `--nightly --prepare-only` 准备。比较同一制品的输出行数/字节、传播选择与实际扫描准备日志、SQL耗时及同文件oracle；未及时就绪的可选过滤不当作成功。该模式不是完整nightly，不自动归档。语义与等待边界见[多跳过滤](../design/distributed-execution.md#8-shuffle)。
 
-选定 SQL 的 Parquet 内部诊断可使用 `--duckdb-parquet-diagnostics`，制品准备、trace 预检及执行须保持一致；计时定义、固定源码补丁与嵌套关系见[性能计量](benchmarking.md#选配-parquet-内部计时制品)。普通库和诊断库独立保留，不替换共享依赖。
+选定 SQL 的 Parquet 内部诊断可使用 `--duckdb-parquet-diagnostics`，制品准备、trace 预检及执行须保持一致；计时定义、固定源码补丁与嵌套关系见[性能计量](benchmarking.md#选配-parquet-内部计时制品)。普通库和诊断库独立保留，不替换共享依赖。两者均包含固定 DuckDB/httpfs 取消适配及静态 httpfs；诊断库另叠加 Parquet 观测补丁，使用自己的已打补丁头文件和内容回执。
 
 源码快照排除顶层 `.deps/`、`build/`、`runs/` 和 `.git/`，包括其中已提交的文件；增量同步保留缓存及运行证据目录，继续拒绝这些路径进入源码清单。
 

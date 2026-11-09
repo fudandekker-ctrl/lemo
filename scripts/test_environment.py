@@ -90,38 +90,12 @@ def verify_duckdb(root, directory):
         target = pin.native_target()
         if target is None:
             return False
-        checksum, _, library = pin.ARTIFACTS[target]
-        if not (directory / 'parquet-diagnostics.json').exists():
-            from bootstrap_duckdb_cancel import verified
-            return verified(root, directory, library)
-        archive = directory / ('duckdb-shared-libs-' + target + '.tar.gz')
-        if digest(archive) != checksum or digest(directory / ('v' + pin.VERSION + '-source.tar.gz')) != pin.SOURCE_SHA256:
-            return False
-        diagnostic = (directory / 'parquet-diagnostics.json').exists()
-        if diagnostic:
+        _, _, library = pin.ARTIFACTS[target]
+        if (directory / 'parquet-diagnostics.json').exists():
             from duckdb_parquet_diagnostics import verify
-            if not verify(directory, library):
-                return False
-        with tarfile.open(archive) as bundle:
-            for name in ('duckdb.h', library):
-                if diagnostic and name == library:
-                    continue
-                member = next(m for m in bundle if m.isfile() and Path(m.name).name == name)
-                if hashlib.sha256(bundle.extractfile(member).read()).hexdigest() != digest(directory / name):
-                    return False
-        with tarfile.open(directory / ('v' + pin.VERSION + '-source.tar.gz')) as bundle:
-            header = bundle.extractfile(pin.YYJSON_HEADER).read()
-            if hashlib.sha256(header).hexdigest() != digest(directory / 'source/src/include/duckdb/third_party/yyjson.hpp'):
-                return False
-            prefix = 'duckdb-' + pin.VERSION + '/src/include/'
-            count = 0
-            for member in bundle:
-                if member.isfile() and member.name.startswith(prefix):
-                    count += 1
-                    path = directory / 'source/src/include' / member.name[len(prefix):]
-                    if hashlib.sha256(bundle.extractfile(member).read()).hexdigest() != digest(path):
-                        return False
-            return count > 0
+            return verify(directory, library)
+        from bootstrap_duckdb_cancel import verified
+        return verified(root, directory, library)
     except (OSError, ValueError, KeyError, StopIteration, tarfile.TarError):
         return False
 

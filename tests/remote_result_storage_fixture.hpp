@@ -49,20 +49,50 @@ inline void remote_result_storage_contract(const std::filesystem::path &root,boo
     if(cancel) {
         const fs::path marker=std::getenv("CSPARK_TEST_RESULT_MARKER"),release=std::getenv("CSPARK_TEST_RESULT_RELEASE");
         std::atomic<bool> stopped{false};
+        auto second=task;
+        second.spec.identity.query_id += "-second";
+        client.submit(incarnation,second);
+        RemoteStatus second_status;
+        do {
+            second_status=client.status(incarnation,second.spec.identity);
+            if(second_status.state=="succeeded")break;
+            if(second_status.state=="failed" || std::chrono::steady_clock::now()>deadline)
+                throw std::runtime_error("second remote result Task failed");
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        } while(true);
+        const auto second_manifest=*second_status.result;
+        const auto second_hashes=client.output_hashes(incarnation,second_manifest);
+        auto retaining_second=std::async(std::launch::async,[&] {
+            try {client.retain_result(incarnation,second_manifest,0,second_hashes.at(0),60000,
+                    [&] {if(stopped.load())throw Cancelled();});return false;}
+            catch(const Cancelled &) {return true;}
+        });
         auto retaining=std::async(std::launch::async,[&] {
             try {client.retain_result(incarnation,manifest,0,hashes.at(0),60000,
                     [&] {if(stopped.load())throw Cancelled();});return false;}
             catch(const Cancelled &) {return true;}
         });
-        while(!fs::exists(marker) && std::chrono::steady_clock::now()<deadline)
+        const auto gated=[&] {
+            size_t count=0;
+            for(const auto &entry:fs::directory_iterator(marker.parent_path()))
+                if(entry.path().filename().string().rfind(marker.filename().string()+".",0)==0)++count;
+            return count>=2;
+        };
+        while(!gated() && std::chrono::steady_clock::now()<deadline)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         stopped=true;
-        if(!fs::exists(marker)) {
+        if(!gated()) {
             {std::ofstream out(release);out<<"release";}
             retaining.get();throw std::runtime_error("remote upload did not reach gate");
         }
         const auto cancelled=retaining.wait_for(std::chrono::seconds(2))==std::future_status::ready && retaining.get();
-        client.close_query(incarnation,task.spec.identity.query_id);
+        const auto second_cancelled=retaining_second.wait_for(std::chrono::seconds(2))==std::future_status::ready && retaining_second.get();
+        // Both remote uploads are still gated. Even two stalled publications
+        // must leave lifecycle dispatch available to cancel and close queries.
+        NetworkClient lifecycle(worker.endpoint(),1500);
+        lifecycle.close_query(incarnation,task.spec.identity.query_id);
+        lifecycle.close_query(incarnation,second.spec.identity.query_id);
+        const auto second_key=remote_task_key(second_manifest.identity)+"-result-0-held";
         const auto key=remote_task_key(manifest.identity)+"-result-0-held";
         // No object exists yet, but the backend still owns a delayed CREATE/PUT.
         // Keep its local owner and quota until that operation becomes observable.
@@ -70,8 +100,8 @@ inline void remote_result_storage_contract(const std::filesystem::path &root,boo
         const bool retained=!client.release_result(incarnation,key) &&
             fs::exists(root/"worker"/("session-"+incarnation)/"results"/(key+".parquet"));
         {std::ofstream out(release);out<<"release";}
-        if(!cancelled || !retained)throw std::runtime_error("cancelled/unknown upload lost its owner or blocked cancellation");
-        while(!client.release_result(incarnation,key)) {
+        if(!cancelled || !second_cancelled || !retained)throw std::runtime_error("cancelled/unknown upload lost its owner or blocked cancellation");
+        while(!client.release_result(incarnation,key) || !client.release_result(incarnation,second_key)) {
             if(std::chrono::steady_clock::now()>deadline+std::chrono::seconds(5))throw std::runtime_error("late remote result did not drain");
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }

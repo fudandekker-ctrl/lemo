@@ -134,6 +134,7 @@ class Node(http.server.BaseHTTPRequestHandler):
             time.sleep(3.2)
         if ('q' + b'remote-result-cancel'.hex()) in path:
             pathlib.Path(result_marker).touch()
+            pathlib.Path(result_marker + '.' + path.rsplit('/', 1)[-1]).touch()
             deadline = time.monotonic() + 8
             while not pathlib.Path(result_release).exists() and time.monotonic() < deadline:
                 time.sleep(0.01)

@@ -60,10 +60,8 @@ def extract(archive, destination, prefix):
                 raise ValueError('non-regular source archive entry')
 
 
-def prepare(root, destination, library, jobs):
-    root, destination = Path(root), Path(destination)
-    if verified(root, destination, library):
-        return
+def httpfs_archive(destination):
+    destination = Path(destination)
     archive = destination / 'httpfs-source.tar.gz'
     if not archive.exists() or hashlib.sha256(archive.read_bytes()).hexdigest() != HTTPFS_SHA256:
         temporary = archive.with_suffix('.download')
@@ -73,6 +71,14 @@ def prepare(root, destination, library, jobs):
             temporary.unlink()
             raise ValueError('httpfs source checksum mismatch')
         temporary.replace(archive)
+    return archive
+
+
+def prepare(root, destination, library, jobs):
+    root, destination = Path(root), Path(destination)
+    if verified(root, destination, library):
+        return
+    archive = httpfs_archive(destination)
     from bootstrap_provenance import fingerprint
     recipe = fingerprint(root, SOURCES)[:16]
     # Keep one owned build tree: source patch revisions invalidate only affected

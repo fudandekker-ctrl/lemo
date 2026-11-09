@@ -63,6 +63,7 @@ try:
                 time.sleep(3.2)
             if '/query-results/' in path and ('q' + b'remote-result-cancel'.hex()) in path:
                 pathlib.Path(result_env['CSPARK_TEST_RESULT_MARKER']).touch()
+                pathlib.Path(result_env['CSPARK_TEST_RESULT_MARKER'] + '.' + path.rsplit('/', 1)[-1]).touch()
                 deadline = time.monotonic() + 8
                 while not pathlib.Path(result_env['CSPARK_TEST_RESULT_RELEASE']).exists() and time.monotonic() < deadline:
                     time.sleep(0.01)
