@@ -136,7 +136,7 @@ Worker 只校验容量并执行 master 分配的工作，不做全局任务放�
 
 ResultStore 的保留文件、游标和消费租约不进入普通产物删除范围。普通输入/输出与已交付结果分别拥有自己的持有，关闭查询或退役注册不撤销已交付结果；源持有仅覆盖普通文件到独立结果保留的交接。本切片不添加状态锁、清理线程、消费协议或 Task 数据编码，不改变 DuckDB 计算/内存/spill 的归属。
 
-ResultStore 创建/删除整文件硬链接后，新普通本地读者按[传输契约](../reference/protocols/transport.md)处理 ctime 单独变化：保留读者保护，在传输锁外核验已发布区间摘要，成功后恢复无扫描快路径。验收覆盖硬链接交接及释放后新建普通读者、保留期间撤销/排空，以及普通产物删除后独立消费租约仍有效。此处的稳定文件摘要核验是 cspark 原有文件指纹机制的复用，不声称来自 Spark 的 inode 校验实现。
+ResultStore 创建/删除整文件硬链接后，新普通本地读者按[传输契约](../reference/protocols/transport.md)处理文件借用：每次保留读者保护，在传输锁外核验已发布区间摘要；ctime单独变化且内容不变时仍允许硬链接交接，文件戳相同不免除摘要扫描。验收覆盖硬链接交接及释放后新建普通读者、保留期间撤销/排空，以及普通产物删除后独立消费租约仍有效。此处的稳定文件摘要核验是 cspark 原有文件指纹机制的复用，不声称来自 Spark 的 inode 校验实现。
 
 源码对照为固定 Spark v4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [BlockInfoManager.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/storage/BlockInfoManager.scala) 的 lockForReading/lockForWriting/removeBlock，以及 [BlockInfoManagerSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/storage/BlockInfoManagerSuite.scala) 的读者阻止写者、删除需要写锁及删除后阻塞调用返回 None 的断言。保留读者退出先于删除的约束，延续 cspark 的共享状态锁、CleanupClaim、物理删除后归还额度及显式重试，不复制 JVM 块锁或后台线程。未执行上游测试。
 

@@ -260,8 +260,9 @@ if(BUILD_TESTING)
   set_tests_properties(worker_execution PROPERTIES TIMEOUT 30)
   add_test(NAME worker_input_binding COMMAND worker_execution_test --case input)
   add_test(NAME worker_output_contract COMMAND worker_execution_test --case output)
+  add_test(NAME worker_result_store COMMAND worker_execution_test --case result-store)
   add_test(NAME worker_shuffle_contract COMMAND worker_execution_test --case shuffle)
-  set_tests_properties(worker_input_binding worker_output_contract worker_shuffle_contract PROPERTIES TIMEOUT 30)
+  set_tests_properties(worker_input_binding worker_output_contract worker_result_store worker_shuffle_contract PROPERTIES TIMEOUT 30)
   # Fault boundaries exist only in this test host, which compiles the production
   # server/artifact/fragment sources instead of extracting those static objects.
   add_executable(worker_publication_cleanup_test tests/worker/publication_cleanup_test.cpp

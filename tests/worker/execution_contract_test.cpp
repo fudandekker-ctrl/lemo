@@ -11,11 +11,12 @@ int main(int argc, char **argv) {
         if(argc==3 && std::string(argv[1])=="--case") selected=argv[2];
         else if(argc==2 && std::string(argv[1])=="--buffered-writer-only") selected="buffered";
         else if(argc==2 && std::string(argv[1])=="--multi-file-input-only") selected="multi-file";
-        else if(argc!=1) throw std::invalid_argument("expected --case native|input|output|shuffle|buffered");
+        else if(argc!=1) throw std::invalid_argument("expected --case native|input|output|shuffle|buffered|result-store");
         fs::create_directories(directory);
         if(selected=="native") native_execution_contract(directory);
         else if(selected=="input") native_input_contract(directory);
         else if(selected=="shuffle") shuffle_contract(directory);
+        else if(selected=="result-store") result_store_contract(directory/"result-store");
         else if(selected=="multi-file") multi_file_input_contract(directory);
         else if(selected=="output" || selected=="buffered") {
             DuckDBExecutor executor((directory/"spill").string());

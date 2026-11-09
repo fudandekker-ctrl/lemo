@@ -379,12 +379,14 @@ std::optional<LocalArtifact> NetworkServer::acquire_local_artifact(const std::st
     require(object.buffer || object.sha256.empty() || before.same_content_stamp(object.stamp),
         "immutable local artifact changed after publication");
     LocalArtifact result{object.file,object.offset,size,lease,object.sha256,object.segments,object.buffer};
-    const bool verify=!object.buffer && !object.sha256.empty() && !(before==object.stamp);
+    // Equal file stamps are not content proof: same-size writes can share
+    // a timestamp tick, including when mtime has been restored.
+    const bool verify=!object.buffer && !object.sha256.empty();
     ++object.readers;lease->admitted=true;
     lock.unlock();
     if(verify) {
-        // link/unlink changes ctime without changing bytes. Validate the published
-        // segment rather than trusting ctime or scanning under the transport lock.
+        // Hold the original reader while checking the published logical bytes.
+        // Link/unlink is allowed when content matches; scan outside the lock.
         const auto fingerprint=result.segments ? fingerprint_local_segments(result.file,*result.segments,check_cancelled) :
             fingerprint_local_segment(result.file,result.offset,result.bytes,check_cancelled);
         require(fingerprint.sha256==result.sha256 && file_stamp(result.file)==before,

@@ -195,7 +195,7 @@ std::shared_ptr<worker_detail::ShuffleInputBlock> borrow_local_shuffle_input(Net
     check();
     if(request.source.owner.str()!=server.endpoint().str() || request.source.origin!=InputOrigin::ExchangeOutput)return {};
     try {
-        auto local=server.acquire_local_artifact(request.source.key,request.source.bytes);
+        auto local=server.acquire_local_artifact(request.source.key,request.source.bytes,check);
         if(!local)return {};
         const auto actual=[&]() -> FileFingerprint {
             if(!local->sha256.empty())return {local->bytes,local->sha256};

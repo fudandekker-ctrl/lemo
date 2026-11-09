@@ -94,8 +94,9 @@ int main(int argc,char **argv) {
             namespace fs=std::filesystem;
             const auto file=directory/"segment.bin";{std::ofstream out(file);out<<"xxABCyy";}
             NetworkServer server({"127.0.0.1",0},"127.0.0.1",directory/"local-artifacts");
-            server.publish_segments({{"selected",file,2,3,{},std::string(64,'a')}});
-            auto artifact=server.acquire_local_artifact("selected",3);require(bool(artifact) && artifact->sha256==std::string(64,'a'),"local output lost its immutable receipt");
+            const auto selected_digest=fingerprint_local_segment(file,2,3).sha256;
+            server.publish_segments({{"selected",file,2,3,{},selected_digest}});
+            auto artifact=server.acquire_local_artifact("selected",3);require(bool(artifact) && artifact->sha256==selected_digest,"local output lost its immutable receipt");
             auto store=std::make_shared<worker_detail::ShuffleInputStore>(0,"local-segment");
             auto block=std::make_shared<worker_detail::ShuffleInputBlock>();block->bytes=3;block->local=std::move(*artifact);artifact.reset();
             auto inputs=std::make_shared<worker_detail::ShuffleTaskInputs>(store);inputs->add(0,block);
@@ -137,8 +138,61 @@ int main(int argc,char **argv) {
             fs::last_write_time(file,modified);
             bool forged_rejected=false;
             try {server.acquire_local_artifact("forged",3);}catch(const std::exception &){forged_rejected=true;}
-            require(forged_rejected && server.erase_artifacts("forged"),
-                "restored mtime bypassed checksum validation or leaked a failed reader");
+            require(forged_rejected,"restored mtime bypassed checksum validation");
+            require(server.erase_artifacts("forged"),"failed restored-mtime read leaked its reader");
+
+            {std::ofstream restored(file);restored<<"xxABCyy";}
+            server.publish_segments({{"unchanged",file,2,3,{},digest}});
+            unsigned checkpoints=0;
+            auto unchanged=server.acquire_local_artifact("unchanged",3,[&]{++checkpoints;});
+            require(unchanged && checkpoints>1,"unchanged file stamps skipped content verification");
+            require(!server.erase_artifacts("unchanged"),"verified reader did not protect its artifact");
+            unchanged.reset();
+            require(server.erase_artifacts("unchanged"),"verified unchanged reader did not drain");
+
+            server.publish_segments({{"stale-sample",file,2,3,{},digest}});
+            const auto original_mtime=fs::last_write_time(file);
+            checkpoints=0;bool stale_rejected=false;std::string stale_error;
+            try {
+                // At the second checkpoint acquire has already sampled the
+                // unchanged publication stamp. Mutate before hashing to make
+                // this stale-stamp case independent of filesystem clock ticks.
+                server.acquire_local_artifact("stale-sample",3,[&]{
+                    if(++checkpoints==2) {
+                        std::ofstream changed(file);changed<<"xxBADyy";changed.close();
+                        fs::last_write_time(file,original_mtime);
+                    }
+                });
+            } catch(const std::runtime_error &error) {
+                stale_error=error.what();
+                // wire_text::require adds the shared protocol error prefix.
+                stale_rejected=stale_error=="network protocol: immutable local artifact changed after publication";
+            }
+            if(checkpoints<2 || !stale_rejected)std::cerr<<"STALE_STAMP checkpoints="<<checkpoints<<" error="<<stale_error<<'\n';
+            require(checkpoints>=2 && stale_rejected,"stale unchanged stamp bypassed the published digest");
+            require(server.erase_artifacts("stale-sample"),"stale-stamp failure leaked its reader");
+
+            {std::ofstream restored(file);restored<<"xxABCyy";}
+            server.publish_segments({{"cancelled",file,2,3,{},digest}});
+            checkpoints=0;bool cancelled=false;
+            try {server.acquire_local_artifact("cancelled",3,[&]{
+                if(++checkpoints==2) {
+                    require(!server.erase_artifacts("cancelled"),"verification did not hold its reader outside the lock");
+                    throw Cancelled();
+                }
+            });}
+            catch(const Cancelled &){cancelled=true;}
+            require(cancelled,"unchanged-stamp verification ignored cancellation");
+            require(server.erase_artifacts("cancelled"),"cancelled verification leaked its reader");
+
+            server.publish_segments({{"borrow-cancelled",file,2,3,{},digest}});
+            ShuffleReadRequest borrowed{0,{server.endpoint(),"borrow-cancelled",3},{},digest};
+            borrowed.source.origin=InputOrigin::ExchangeOutput;
+            checkpoints=0;cancelled=false;
+            try {borrow_local_shuffle_input(server,borrowed,[&]{if(++checkpoints==3)throw Cancelled();});}
+            catch(const Cancelled &){cancelled=true;}
+            require(cancelled,"local Shuffle borrow did not forward hash cancellation");
+            require(server.erase_artifacts("borrow-cancelled"),"cancelled Shuffle borrow leaked its reader");
             server.publish_segments({{"changed",file,2,3,{},std::string(64,'a')}});
             {std::ofstream changed(file);changed<<"xxBADyy";}
             bool rejected=false;try {server.acquire_local_artifact("changed",3);}catch(const std::exception &){rejected=true;}
