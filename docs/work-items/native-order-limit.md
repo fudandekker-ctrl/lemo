@@ -108,7 +108,3 @@ pg_native_query、typed_execution、module_boundaries 七项。
 多键 NULL 顺序、聚合/Join 终端排序、0/NULL/越界切片、generic plan、负值 SQLSTATE、
 排序参数 0/1/NULL 不重新解释为序号、缓存关闭 GUC、CLI/Explain 和 WITH TIES 拒绝。
 文档本地链接和 diff 检查通过。仅本机 loopback，不构成多主机、容量或生产 HA 证明。
-
-用户要求的此前已验证改动已提交为 `46b13e1`，未推送。本排序/切片阶段尚未提交，默认原生开关仍关闭。
-
-后续提交状态：全局排序/切片阶段已本地提交为 `c305e57`，未推送；局部裁剪的后续实现见[局部 Top-N](native-local-topn.md)。

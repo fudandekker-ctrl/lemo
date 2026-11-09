@@ -1,6 +1,7 @@
 #pragma once
 // Independent native planning/fragment boundary checks. Included after the fixture builders.
 void verify_pipeline_boundaries(const TableCatalog &tables) {
+    verify_region_node_copy();
     auto join = test::join_query_fixture(tables,"l","r");
     test::query_outputs(join, {{"k", test::query_column(join,1,"k")},
         {"lv", test::query_column(join,1,"v")}, {"rv", test::query_column(join,2,"v")}});

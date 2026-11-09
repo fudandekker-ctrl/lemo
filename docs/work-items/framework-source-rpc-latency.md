@@ -32,9 +32,6 @@ verify_mapping .252623s；这些计数跨越 query_convert/preplan/postplan 等�
 `cspark_pg_wait_interrupt` 的 20ms WaitLatch timeout 发现完成；辅助线程没有完成唤醒。
 源码的固定等待与49次调用的实测时间量级吻合；保留原始样本，不把两次机器波动算收益。
 
-下一步沿原异步 C ABI 增加完成信号，让 PG C 层可中断地等待该信号；保留原 RPC
-预算和 20ms fallback，不在 C++ 辅助线程调用 PG API，不缓存来源快照，不删解码或映射校验。
-
 ## 完成通知实现
 
 `RpcHandle` 为一次来源 RPC 持有独立的非阻塞、close-on-exec pipe。辅助线程先发布

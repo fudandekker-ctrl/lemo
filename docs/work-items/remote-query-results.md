@@ -2,6 +2,8 @@
 
 状态：本地与远端结果租约已实现，专项及 PG 结果协议验证已完成；完整集成验收仍受下述既有失败项限制。真实三节点 HDFS 的远端输入、结果消费、回收及手动主备切换已专项验证；真实 S3 结果写入仍未验收。
 
+当前实现与原 master 文件生命周期目标的职责差异、处理状态及待决事项统一见[master 结果存储设计](../design/master.md#result-storage-modes)；本页的专项完成声明不表示该目标已经闭合。
+
 ## 范围与完成条件
 
 业务输入继续使用既有固定文件读取合同。本项只扩展普通 SELECT 的独立结果保留：local 保留 Worker 本地文件；cluster 由生产 Worker 发布到配置的 S3/HDFS 私有结果前缀。Shuffle、broadcast、spill 与进程日志不迁移。PG 仍按现有有界批次协议经 master 消费，master 不重新计算或汇集完整结果。

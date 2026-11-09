@@ -23,6 +23,7 @@
 #include "cspark/worker/registration.hpp"
 #include "../../src/native_planning/row_domains.hpp"
 #include "../../src/native_planning/physical_builder.hpp"
+#include "../../src/native_planning/region_copy.hpp"
 #include <duckdb/main/database.hpp>
 #include <duckdb/planner/logical_operator_visitor.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
@@ -30,6 +31,7 @@
 #include <duckdb/main/connection.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
+#include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/planner/operator/logical_get.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
@@ -67,6 +69,47 @@ namespace fs = std::filesystem;
 using Rows = std::vector<std::vector<std::optional<std::string>>>;
 void check(bool value, const std::string &message) {
     if (!value) throw std::runtime_error(message);
+}
+void verify_region_node_copy() {
+    namespace d = duckdb;
+    struct Boundary : d::LogicalDummyScan {
+        Boundary() : LogicalDummyScan(d::TableIndex(73)) {}
+        void Serialize(d::Serializer &) const override {
+            throw std::runtime_error("boundary subtree must not be serialized");
+        }
+    };
+    struct FailingRoot : d::LogicalDummyScan {
+        FailingRoot() : LogicalDummyScan(d::TableIndex(11)) {}
+        void Serialize(d::Serializer &) const override { throw std::runtime_error("root copy failure"); }
+    };
+    d::DuckDB db(nullptr);
+    d::Connection connection(db);
+    connection.context->RunFunctionInTransaction([&] {
+        d::vector<d::unique_ptr<d::Expression>> expressions;
+        expressions.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value(42)));
+        d::LogicalProjection root(d::TableIndex(19),std::move(expressions));
+        auto boundary = d::make_uniq<Boundary>();
+        boundary->children.push_back(d::make_uniq<d::LogicalDummyScan>(d::TableIndex(901)));
+        auto *original = boundary.get();
+        root.children.push_back(std::move(boundary));
+        auto copied = native_physical::copy_region_node(root,*connection.context);
+        check(root.children.size()==1 && root.children[0].get()==original,
+              "region copy changed original child ownership");
+        check(copied->expressions.size()==1 && copied->expressions[0].get()!=root.expressions[0].get() &&
+              copied->expressions[0]->Equals(*root.expressions[0]),"region root expression not independently copied");
+        auto binder=d::Binder::CreateBinder(*connection.context);
+        d::LogicalPlanStatement statement(std::move(copied));
+        auto bound=binder->Bind(static_cast<d::SQLStatement &>(statement));
+        check(binder->GenerateTableIndex().index==902,"region skeleton lost boundary table-index reservation");
+        FailingRoot failing;
+        failing.children.push_back(d::make_uniq<Boundary>());
+        auto *saved=failing.children[0].get();
+        bool rejected=false;
+        try { (void)native_physical::copy_region_node(failing,*connection.context); }
+        catch (const std::runtime_error &error) { rejected=std::string(error.what())=="root copy failure"; }
+        check(rejected && failing.children.size()==1 && failing.children[0].get()==saved,
+              "failed region copy did not restore original children");
+    });
 }
 // These fixtures have no business BLOBs. Every codec must belong to an
 // external file column; a typed internal edge must contribute no codecs.

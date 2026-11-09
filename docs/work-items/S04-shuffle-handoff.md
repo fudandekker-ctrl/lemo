@@ -1,6 +1,6 @@
 # S04：Shuffle 文件实现的控制与数据交接首片
 
-日期：2026-10-23。基线 `d1e5b8a`，分支 `codex/worker-direct-output`，独立 worktree。用户授权继续 S04，并明确要求本次不运行测试。架构沿用[标准 Shuffle 职责](../design/distributed-execution.md#8-shuffle)，不新增并行设计。
+日期：2026-10-23。历史基线 `d1e5b8a`。固定源码对照和验证仅适用于该历史切片；当前职责与实现边界见[master 设计](../design/master.md)及[Shuffle 设计](../design/distributed-execution.md)。
 
 > 以下接口行为与验证状态限定于上述历史首片制品。当前功能、架构、摘要核对、输入管线、物化容器及镜像边界以[正式 Shuffle 设计](../design/distributed-execution.md#shuffle-architecture)为准；本文的“先下载全部输入”“无新增网络校验”和镜像描述不能作为现行实现说明。
 
@@ -38,11 +38,11 @@ release 在未 retire 时拒绝，重复 retire/release 幂等；Manager 自身�
 
 ## 验证状态
 
-**本次没有运行任何测试、基准或业务查询。** 用户明确认为测试过重，覆盖仓库默认回归流程；旧切片的测试成功不覆盖本次制品。
+**该历史首片未运行测试、基准或业务查询。** 旧切片的测试成功不覆盖该制品。
 
 - 编译：最终 Debug 构建通过，无新增警告；测试可执行程序已编译链接但没有运行。日志位于本 worktree `runs/S04-build-final.log`。
 - 静态检查：模块归属/include 检查 177 文件通过，文档链接及差异空白检查通过；日志见 `runs/S04-boundaries.log`。详见[机器可读记录](S04-validation.json)。
 - 已补充但未运行：现有 dataset 测试中的 Exchange 登记、Hash 范围/空桶、Broadcast/Gather、多端口、非法范围和释放围栏；现有 worker_local_plan 测试中的主位置缺失后镜像读取、输入索引失败和取消不派发。
 - 现有多端口、NULL/精度、部分写出失败、网络故障、输出失效、重试和取消测试仍保留，本次未执行。
 
-本次是接口及调用链实现首片，不能标成 S04 验收完成。运行正确性、故障恢复、数据损坏处理、Linux、物理多机和性能容量均未在本次验证；动态第三方替换/独立 Shuffle 服务、网络流式读取、Master 镜像移除及 AQE 不在范围。本次已本地提交，未合并、未推送。
+本次是接口及调用链实现首片，不能标成 S04 验收完成。运行正确性、故障恢复、数据损坏处理、Linux、物理多机和性能容量均未在本次验证；动态第三方替换/独立 Shuffle 服务、网络流式读取、Master 镜像移除及 AQE 不在范围。

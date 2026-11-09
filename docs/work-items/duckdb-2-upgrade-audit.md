@@ -5,9 +5,9 @@
 ## 范围与固定基线
 
 - cspark：`3e55c3745ba3f1b7a7d158302f451105ad27acf8`，分支 `codex/main-work-20261028`。
-- 当前依赖：`scripts/bootstrap_duckdb.py` 固定 v1.4.3，官方源码包 SHA-256 为 `b6a2afd09d9cf07e50d5cd07077df7f7697b61cca2eb00754f5adf89a1ae6c64`。
-- 目标：官方 v2.0.0，GitHub tree API 返回提交 `d54cbbe3df17e8e5ce68312f483b4155836112aa`。新源码通过版本 tag 下载；本轮未核验发布二进制、签名扩展或其摘要，不能视为依赖安装验收。
-- 首轮授权为源码差异审计，后续用户追加授权在本 worktree 完成升级适配和验证，并保留原依赖环境。保留既有执行架构、公共计划、错误边界和表提交权威，不扩展 SQL 支持范围。
+- 升级前依赖：`scripts/bootstrap_duckdb.py` 固定 v1.4.3，官方源码包 SHA-256 为 `b6a2afd09d9cf07e50d5cd07077df7f7697b61cca2eb00754f5adf89a1ae6c64`。
+- 目标：官方 v2.0.0，GitHub tree API 返回提交 `d54cbbe3df17e8e5ce68312f483b4155836112aa`。首轮仅下载源码；后续制品准备及验证范围见下文，不以源码审计代替安装验收。
+- 审计及适配保留原依赖环境。保留既有执行架构、公共计划、错误边界和表提交权威，不扩展 SQL 支持范围。
 
 官方入口：[发布记录](https://github.com/duckdb/duckdb/releases/tag/v2.0.0)、[公告与迁移提示](https://duckdb.org/2026/10/21/announcing-duckdb-200)。原始下载及抓取结果临时保存在 `/tmp/cspark-duckdb-upgrade-audit-20261028/`，不是长期制品，也不是项目默认依赖目录。
 
@@ -45,17 +45,6 @@
 - 流式 buffer cap、单线程消费和 buffered chunk 下的中断有专用断言。buffer cap 不是进程 RSS 上限。
 
 拟采用其 Submit → draining stream 的所有权和终止语义、取消/错误检查及 Close 生命周期；cspark 继续用自有 Cancelled、QueryStats、Task/Attempt 输出验收和表提交协议。尚未执行这些上游测试，也未证明新接口在 cspark 原生逻辑计划上可运行。
-
-## 后续实施顺序与验收门槛
-
-1. **补齐源码审计。** 新版本 aggregate state 的实际执行器调用链、LocalUserSettings 设置/恢复、PhysicalUnion 与 Mark Join、原生 Window/Expression 结构、Hash、扫描与 profiler 格式仍需核对。以实际使用符号建立编译检查清单，记录不能兼容的具体接口。
-2. **隔离准备依赖。** 2.0 头文件、库、httpfs/iceberg/avro、Python oracle 分别固定版本和摘要，使用独立目录；不覆盖 `/Users/dekker/code/ai/cspark/.deps`。当前 worktree 无 `.deps`，属于未准备环境，不是产品失败。构建可使用现有 DUCKDB_ROOT；扩展路径在 CMake/脚本中有默认值，需要检查配置传递，避免加载旧扩展。
-3. **先打通最小执行链。** 新库编译/链接、常量原生计划、分批读取、主动取消、消费回调提前结束、异常退出与同实例新连接可用。保持流式与错误检查；不引入新查询架构。
-4. **逐块适配函数、聚合和窗口。** 对照上游实际执行方式修改，不靠改签名掩盖生命周期变化。UNION、Mark Join、RANGE、LIMIT 的既有反例必须保留，旧 workaround 仅在源码和反例都充分时移除。
-5. **配套环境与文档。** 更新 bootstrap、扩展摘要、Python 版本检查及当前部署说明。历史工作项、TPC-H/TPC-DS 原始 SQL 和来源 manifest 保留旧证据；如使用新版生成数据或 oracle，另建带版本标识的证据，不能全局替换版本号。
-6. **一次最终完整 CTest。** 先预览注册与标签并修复环境，再对稳定的最终制品运行完整 CTest。依赖版本影响广泛，无法仅以单模块测试收口；完整测试覆盖的 quick 不重复运行。性能与真实远端环境验证单独报告，不能由正确性通过推断。
-
-迭代候选入口包括 CMake 已注册的 executor、worker_local_plan、worker_node、worker_resources、pg_window_prefix、pg_window_initialization、pg_window_values、pg_window_frames，以及对应 UNION/相关 EXISTS、类型、取消、恢复和存储场景。实施时须按最终注册选择精确场景，不将本表视为已执行或完整清单。
 
 ## 数据、oracle 与回退
 
@@ -97,7 +86,7 @@
 - 8 个窗口场景（pg_time_range、pg_calendar_range、pg_floating_range、pg_range_offsets、pg_ntile、pg_window_values、pg_window_frames、pg_lag_lead）出现当前项目计划校验失败。已从 git archive 的未修改 `3e55c37` 源码、原 DuckDB 1.4.3、新匹配 PG 独立构建并复现；`baseline-comparison.json` 核对全部 8 项首个失败的 SQL/错误完全一致。没有为使升级测试变绿而放宽这些断言或修复无关 master 规划。
 - 模块边界检查通过；新原生窗口接入仍位于 Worker，PG、公共协议头和 master 不新增 DuckDB 依赖。
 
-该阶段尚未完成线程更新契约讨论与适配、最终完整 CTest 和文档/差异检查；后续收尾见文末。没有提交或推送，也没有生产、多机、Linux 或真实远端存储验证结论。
+该阶段尚未完成线程更新契约讨论与适配、最终完整 CTest 和文档/差异检查；后续收尾见文末。该阶段没有生产、多机、Linux 或真实远端存储验证结论。
 
 后续类型聚焦检查：pg_internal、pg_relational、pg_aggregation 通过；pg_resident_temporal / pg_resident_integer_types 的 Exchange 数量断言失败，也已在独立 1.4.3 基线复现（baseline-types-test.log）。累计识别 11 个基线失败场景，不等于完整回归仅有这 11 个失败。线程更新未决期间没有启动最终完整回归。旧动态库实际读取版本仍为 v1.4.3，新动态库为 v2.0.0，见 library-isolation.json。
 
@@ -136,7 +125,7 @@
 
 ## 升级后既有失败修复（2026-10-28）
 
-用户追加授权修复上节 25 项失败。原始 105 项回归和 1.4.3 基线对照保留为历史证据；本节记录后续修复制品，不覆盖原运行结果。
+本节记录上节 25 项失败的后续修复制品；原始 105 项回归和 1.4.3 基线对照保留为历史证据，不覆盖原运行结果。
 
 ### 根因、源码依据与适配
 
@@ -163,7 +152,7 @@
 
 新增或受影响的聚焦执行包括 worker_local_plan、pg_adapter、dataset、bound_plan、typed_execution、typed_recovery、local_plan，以及原 25 项中的类型、VALUES、窗口、RANGE/序列/偏移/CAST/EXISTS等。首次完整聚焦阶段越过原首错后暴露的旧断言均沿源码和独立结果核对后修正。一次编译因误用枚举名失败后已修正；由该失败构建后误启动的旧制品测试已中断并排除，最终构建记录为 `repair-final-build2.log`。不隐去失败，不以过时制品当验证证据。
 
-未运行 Linux、多机、真实远程存储、容量/性能和上游完整测试套件；未宣称旧 Hash 检查点迁移或混合引擎滚动升级。未推送。
+未运行 Linux、多机、真实远程存储、容量/性能和上游完整测试套件；未宣称旧 Hash 检查点迁移或混合引擎滚动升级。
 
 - 继续执行 resident 综合项后核对 DuckDB **2.0.0 / d54cbbe3df17e8e5ce68312f483b4155836112aa** 的 `extension/core_functions/aggregate/algebraic/stddev.cpp`、`include/core_functions/aggregate/algebraic/stddev.hpp` 与 `test/sql/aggregate/aggregates/test_stddev.test`：非有限输入遵循 NaN 传播，旧“必须 out-of-range”断言已改为明确 NaN 结果检查，并同步[差异清单](../reference/type-semantics-differences.md)。未更改统计实现或误差容差。
 

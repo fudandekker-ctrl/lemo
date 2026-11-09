@@ -219,18 +219,19 @@ QueryService 按 FIFO 接纳查询调用上下文，同时最多保留64个；�
 
 <a id="432-queryservice-与-coordinator-的执行终态交接"></a>
 <a id="result-storage-modes"></a>
-### 结果存储模式与生命周期（目标设计，尚未实现）
+### 结果存储模式与生命周期
 
-local / cluster 按数据的存储位置划分，不按 master / Worker 是否同机划分：
+普通 SELECT 已接入 local / cluster 结果保留：local 保留生产 Worker 的本地文件；cluster 由生产 Worker 将完整结果写入配置的 S3/HDFS 前缀，再沿独立结果租约交付。模式只选择结果位置，来源仍由固定文件绑定决定，不自动迁移输入或禁止混合来源。配置和运维边界由[存储模式指南](../guides/deployment/cluster.md#local--cluster-存储模式)维护；不迁移 Shuffle、broadcast 或 DuckDB spill，不改变业务表提交权威。
 
-| 模式 | 数据位置及用途 | 查询结果的目标交接 |
-|---|---|---|
-| local | 数据位于本地，作为测试模式 | 使用本地结果存储验证计算与交付行为 |
-| cluster | 数据位于远端存储，例如 HDFS；查询结果统一存放在 HDFS | Worker 将结果文件写到固定的结果存储位置，再将文件元信息交给 master |
+当前 master 管理查询消费、游标及租约续期/释放；Worker `ResultStore` 持有远端对象和本地兼容副本的回收责任。上传完整确认后才能发布，删除失败保留所有者及额度重试；进程内租约不能提供重启后继续消费或孤儿自动回收。`QueryResultDelivery::LocalFile/RemotePartitions` 是交付形态，与存储位置分别表达。调用链与专项证据见[结果存储源码对照](../work-items/remote-query-results.md)，历史验证不等于当前 HEAD 重新验收。
 
-cluster 模式下，结果文件的生命周期由 master 控制，包括保留、释放、清理及失败遗留文件收尾；Worker 负责按约定位置写出结果，不以 Worker 本地结果租约作为 HDFS 文件生命周期的权威。固定位置下的路径组织、写完后的完整性/发布确认、保留期限及故障收尾细则在实现前具体设计，不在此预定新协议。
+#### master 控制远端文件生命周期的目标仍待闭合
 
-这是已确定的目标职责，不是当前能力声明。现有 `QueryResultDelivery::LocalFile/RemotePartitions` 表示结果交付形态，不等同于上述数据存储模式；当前 RemotePartitions 仍依赖 Worker 结果保留和租约。以下终态交接描述当前实现；其租约成本的处理状态见[过渡实现记录](#remote-result-prepublication-rpcs)。
+主 owner 为本节；分类为未实现目标及设计与实现的职责差异，处理层级为 L3 人工决策，状态待决定。原目标按数据位置区分模式：local 为本地数据测试模式，cluster 面向远端数据并统一将结果存于 HDFS；当前实现允许混合来源及 S3/HDFS 结果前缀，该范围差异也待确认。原目标要求 cluster 文件生命周期由 master 控制，覆盖保留、释放、清理与失败遗留收尾，而不以 Worker 本地租约作为远端文件生命周期权威。当前实现保留 Worker 所有权，不能用远端写出和消费已接入证明该目标完成，也不能据实现反向取消原目标。
+
+源码核对基线为 `a6c021cb`：`src/worker/server.cpp::result_storage` 提供远端发布/删除适配，`src/worker/result_store.cpp::release_locked/reap_locked` 执行回收并在失败时保留额度。master 的消费租约和释放请求不能替代跨 Worker 重启的回收权威。已知边界是当前进程内清理已有实现，不能将本项描述为完全没有远端回收。
+
+下一步须决定保留 Worker 回收所有权并明确运维补偿，还是实现原 master 生命周期目标；后者需明确持久身份、未知上传围栏、所有权交接及故障收尾。该决定及必要实现另行讨论，本节不预定协议或自动启动迁移。结果发布前租约 RPC 的当前机制见[结果保留记录](#remote-result-prepublication-rpcs)。
 
 ### QueryService 与 Coordinator 的执行终态交接
 

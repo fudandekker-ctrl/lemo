@@ -81,7 +81,7 @@ python3 scripts/run_tests.py --suite tooling --tests documentation
 | `--build-type TYPE` | Debug（默认）、Release 或 RelWithDebInfo |
 | `--prepare-timeout SECONDS` | 单条准备/构建命令的等待上限，默认 900 秒；不修改 CTest 既有超时 |
 | `--report-dir PATH` | 本 checkout 内的新目录；不覆盖旧报告 |
-| `--cache-from DEPS` | 从另一安装只读复制下载归档，仍交给已有 bootstrap 检查固定摘要；不复制构建或查询数据 |
+| `--cache-from DEPS` | 可重复指定并按顺序读取多个来源。普通下载归档仅在目标缺失时复制；metadata 缓存内容不同时按既有规则改名保留旧文件，再复制当前来源。仍由 bootstrap 检查固定摘要，不修改来源，不复制库、构建或查询数据 |
 | `--pg-deps / --duckdb-root / --extensions-dir / --test-python` | 显式只读复用安装。版本/摘要不匹配则拒绝，绝不向该路径执行安装或修复 |
 | `--dependency-reuse auto/off` | 默认 auto，使用 worktree 外的独立依赖包；off 只使用当前 checkout 或显式路径，不能作为日常提速路径 |
 | `--dependency-cache PATH` | 独立包缓存，默认 `~/.cache/cspark/native-v1`，也可由 `CSPARK_DEPENDENCY_CACHE` 指定；禁止放在 Git 登记的任一 worktree 内 |

@@ -9,6 +9,7 @@
 #include "row_domains.hpp"
 #include "cte_scopes.hpp"
 #include "evaluation_demand.hpp"
+#include "region_copy.hpp"
 #include "window_limit.hpp"
 #include "physical_builder.hpp"
 #include "physical_closed.hpp"
@@ -477,14 +478,13 @@ bool builtin_bigint_add(const d::Expression &expression) {
         NativeLogicalPlan body;
         connection->context->RunFunctionInTransaction([&] {
             auto binder = d::Binder::CreateBinder(*connection->context);
-            d::LogicalPlanStatement statement(op.Copy(*connection->context));
+            d::LogicalPlanStatement statement(copy_region_node(op, *connection->context));
             auto bound = binder->Bind(static_cast<d::SQLStatement &>(statement));
             auto copied = std::move(bound.plan);
             require(copied && copied->children.size() == description.inputs.size(), "native region input arity");
             for (size_t side = 0; side < description.inputs.size(); ++side) {
                 const auto &input = description.inputs[side];
-                const auto before = copied->children[side]->GetColumnBindings();
-                const auto logical_bindings = op.children[side]->GetColumnBindings();
+                const auto before = op.children[side]->GetColumnBindings();
                 auto &query = proxy_queries[side];
                 auto child_binder = d::Binder::CreateBinder(*connection->context, binder.get());
                 auto child = child_binder->Bind(*query); child.plan->ResolveOperatorTypes();

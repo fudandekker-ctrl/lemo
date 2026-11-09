@@ -195,6 +195,10 @@ class Environment:
         """Copy only immutable downloads; bootstrap still validates their pins."""
         if not cache:
             return
+        if isinstance(cache, (list, tuple)):
+            for source in cache:
+                self.cache_archives(source)
+            return
         cache = Path(cache).resolve()
         targets = [(self.deps / 'grpc-downloads', cache, tuple(pin['archive'] for pin in json.loads((self.root / 'scripts/grpc-sources.json').read_text()))),
                    (self.duckdb, cache / 'duckdb', ('*.tar.gz',)),
