@@ -77,6 +77,8 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 `native_physical_joins` 在 2026-11-09 的片段编译优化验证中停在 `FullJoinLossWorker::lose()` 的“删除已选编号 build 输出”故障注入断言；相同测试与环境下，原始 `77df8e8a` 也在相同位置失败。夹具通过普通输出文件路径注入丢失，尚未核实其与当前受管输出存储的完整适配；不能将此项记作通过，也不能据此认定优化引入 SQL 语义回归。候选报告为 `runs/test-runner/20261109T054627Z-faa01651/report.json`，原始代码对照为 `runs/test-runner/20261109T054857Z-1359a4c9/report.json`。后续先恢复真实选中输出丢失的注入覆盖，再验证恢复结果，不放宽断言或移除场景。本轮未修改此夹具。
 
+`native_physical_boundaries` 在 2026-11-09 的 macOS Debug / DuckDB 2.0.0 取消适配 SDK 验证中，在 `integer_series_nonnull_contracts()` 的 `ordinality` 公开 NOT NULL 证明处拒绝。节点复制候选与最新 main `a6c021cb` 的原始 C++ 实现、原始测试均在同一位置失败；原因尚未定位，不能认定本次复制优化引入回归，也不能将该入口及失败后的 CTE/边界场景记作通过。候选报告为 `runs/test-runner/20261109T081551Z-a5d3ad9b/report.json`，完整原始源码/测试对照为 `runs/test-runner/20261109T082526Z-1a8ce860/report.json`。本轮其余九项 C++/模块检查通过；未放宽非空断言、跳过场景或修复此独立问题。
+
 `pg_native_query_counts` 已在 `34630fa3` 上复核通过（5 分区、2 个 Worker），报告为 `runs/test-runner/20261104T041935Z-b47ac85b/report.json`。旧浮点 STRUCT 复合键记录不再列作当前已复现的失败；此结果只覆盖现有 counts 场景，不外推任意内部 STRUCT 的传输或分发资格。
 
 `hdfs_bridge` 的阻塞范围读取消问题在 2026-11-04 单独修复：停止桥接时关闭在途 socket 及监听入口，串行化 accept/close，并显式恢复已接收 socket 的阻塞模式。原绑定实现与新绑定实现均复现原 10 秒超时；macOS 上仅 shutdown 监听 socket 返回 ENOTCONN，仍允许后续连接等待。修复以原期限和故障场景复验，不放宽断言。结果证据见本次交付报告，不外推真实 HDFS 集群或其他平台。

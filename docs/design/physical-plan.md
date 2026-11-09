@@ -952,6 +952,14 @@ Range 证据包含边界生产身份、键方向/NULL 规则及桶顺序；仅�
 
 单次叶片段编码在同一独立连接上完成本地来源注册、输入重绑和序列化，不跨编码请求复用连接或来源状态。共享多输出拼装先按原分区遍历选取计算 variant，缓存命中时复用不可变计算内容；每个分区仍重新生成 Task 输入/输出绑定，只有未命中时才复制、重映射和校验融合图。
 
+<a id="native-region-cut-copy-cost"></a>
+区域切割只复制保留节点：`cut_region()` 在当前查询的同步编译期间临时移出直接子树，使用 DuckDB 2.0.0 的 `LogicalOperator::Copy` 复制节点自己的字段、表达式和内部载荷，并通过作用域恢复原树（包括复制异常）。私有骨架中的直接子节点仅保留各边界子树的最大 `GetTableIndex()`，供原生 `Binder::Bind(LogicalPlanStatement)` 延续原有表编号范围；这些占位节点必须在 Resolve/Verify、冻结或执行前全部替换为真实代理输入，不代表业务空输入或真实扫描。重映射的旧 ColumnBinding 来自恢复后的原始子树，后续代理绑定、`ColumnBindingRewrite::ApplyToChild`、类型恢复、完整 Verify 和输出类型一致性检查保持不变。不能共享随后会重绑的可变树、跳过校验或改用仍含全树复制的 `LogicalOperatorDeepCopy`。
+
+固定上游依据：DuckDB `v2.0.0` 的 `src/planner/logical_operator.cpp`（Copy 通过原生序列化保留节点字段）、`src/storage/serialization/serialize_logical_operator.cpp`（children 独立字段）、`src/planner/binder/statement/bind_logical_plan.cpp`（遍历节点表编号建立新绑定起点），以及 `test/api/test_plan_serialization.cpp` 的 Copy 后继续规划断言。本项目只缩小 Copy 的子树范围，不修改 DuckDB 依赖、执行阶段或公共协议。边界测试额外验证禁止子树序列化、深层表编号保留及异常后的原树所有权恢复；CTE/共享、特殊算子和结果语义继续由原片段合同和执行场景验收。
+
+历史 Q4 单次共享诊断中，原物理图构建约 68.2ms，其中 73 次切割复制合计约 31.5ms；相邻绑定/键与顺序阶段分别低于 1ms，现场为 `runs/nightly/20261109t065324z-6ad94957`。这些是修改前的含观测结果，不能作为本实现的稳定收益或端到端加速结论。准备产物复用、Worker 计算定义复用及全局/本地编译交接是独立后续范围，本次不改变其合同。
+
+
 
 原生构建的 Range、聚合状态阶段、闭合域、共享 CTE 和窗口候选分别位于独立 `.cpp`，不再通过类内 `.inc` 访问整个 Session。共享 CTE 组件不可复制，只维护自己查询内的生产者/读取 occurrence 和共享身份；窗口候选只允许通过受控回调编辑指定的未冻结 Region，不能修改已经冻结的计算。Session 统一拥有 Connection、身份、来源和冻结 Region；构建器只通过 `RegionBuildServices` 申请身份、注册/冻结 Region、递归构建子树。Range 的顺序登记、聚合的状态签名、闭合域的共享身份查询/代理注册各通过专用合同交接。闭合域通过互斥的 `ClosedRegionKind` 选择语义，不接受多组布尔模式组合；求值需求与公开分组绑定只读，不向构建器暴露 Session 的任意可变映射，也不复制一套身份或 Region 所有权。新增策略和节点沿现有 typed Spec、Visitor 与显式规则入口接入，不要求动态插件系统。
 
