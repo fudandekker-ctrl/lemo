@@ -73,7 +73,9 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 ## 当前回归基线与待恢复入口（2026-11-04）
 
-`transport_rpc` 在 2026-11-06 的本地 Debug 验证中触发既有 60 秒整体超时：[channel 修复制品报告](../../runs/peer-channel-fix-20261106/report.json) 的 60000 次串行 RPC 已在约 46.7 秒完成，后续入口仍未在总期限内结束；以原始 `10fb4b67` 源码、相同测试文件/依赖/Debug 配置和原期限独立构建对照，也在串行阶段触发整体超时，见[原始代码对照](../../runs/peer-channel-fix-20261106/original-rpc-control/report.json)。超时原因尚未定案，不能据此认定本轮引入回归，也不能称完整 `transport_rpc` 已通过；未修改该期限或请求数。同轮 `transport_channel_cache`、`transport_channel_reuse`、`cluster_registry`、`transport_endpoint_reuse` 和模块边界检查通过，只证明所选引用/复用/回收与交接范围，不替代该大入口或远端容量验收。
+以下具名历史报告位于未纳入版本管理的 `runs/`，当前 worktree 未保留这些报告，本次未重新核验其内容。路径仅用于定位历史证据；缺失不代表原验证失败，也不作为当前制品已通过的证明。
+
+`transport_rpc` 在 2026-11-06 的本地 Debug 验证中触发既有 60 秒整体超时：channel 修复制品报告（`runs/peer-channel-fix-20261106/report.json`） 的 60000 次串行 RPC 已在约 46.7 秒完成，后续入口仍未在总期限内结束；以原始 `10fb4b67` 源码、相同测试文件/依赖/Debug 配置和原期限独立构建对照，也在串行阶段触发整体超时，见原始代码对照（`runs/peer-channel-fix-20261106/original-rpc-control/report.json`）。超时原因尚未定案，不能据此认定本轮引入回归，也不能称完整 `transport_rpc` 已通过；未修改该期限或请求数。同轮 `transport_channel_cache`、`transport_channel_reuse`、`cluster_registry`、`transport_endpoint_reuse` 和模块边界检查通过，只证明所选引用/复用/回收与交接范围，不替代该大入口或远端容量验收。
 
 `native_physical_joins` 在 2026-11-09 的片段编译优化验证中停在 `FullJoinLossWorker::lose()` 的“删除已选编号 build 输出”故障注入断言；相同测试与环境下，原始 `77df8e8a` 也在相同位置失败。夹具通过普通输出文件路径注入丢失，尚未核实其与当前受管输出存储的完整适配；不能将此项记作通过，也不能据此认定优化引入 SQL 语义回归。候选报告为 `runs/test-runner/20261109T054627Z-faa01651/report.json`，原始代码对照为 `runs/test-runner/20261109T054857Z-1359a4c9/report.json`。后续先恢复真实选中输出丢失的注入覆盖，再验证恢复结果，不放宽断言或移除场景。本轮未修改此夹具。
 

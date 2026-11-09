@@ -1,6 +1,6 @@
 # S03：统一有效输出跟踪
 
-日期：2026-10-23。基线 `1485c8a`，独立 worktree `distributed-engine-discussion/cspark`，沿用 `codex/worker-direct-output`。用户授权继续完善 Master 的输出跟踪；标准职责见[总体架构](../design/distributed-execution.md#8-shuffle)。
+日期：2026-10-23。历史基线 `1485c8a`。固定源码对照和验证仅适用于该历史切片；当前职责与实现边界见[master 设计](../design/master.md)及[Shuffle 设计](../design/distributed-execution.md)。
 
 ## 范围与职责
 
@@ -45,4 +45,4 @@ Tracker 不读诊断日志来授权复用。恢复时先沿既有检查点路径
 
 全量回归前后及最终复验后核对源码、CMake 与 cspark 可执行文件 SHA256，均未改变。原始记录位于本 worktree `runs/S03-final-ctest.log` / `.xml`、`S03-hdfs-recheck.log`、`S03-hdfs-diagnostic-exact.log`、`S03-hdfs-final-recheck.log`、`S03-final-sha256.json`。见[机器可读验证](S03-output-tracker-validation.json)。独立元信息服务制品未变，不重复其独立回归。
 
-Linux、物理多主机与规模性能未验证。S03 已完成当前接口切片，不自动启动 S04；不改变 Master 镜像、Parquet 文件传输、重试预算、取消语义或持久线协议。本次改动已本地提交，未合并、未推送；前一切片的两个本地提交保留。
+该历史切片未验证 Linux、物理多主机与规模性能；保留当时的 Master 镜像、Parquet 文件传输、重试预算、取消语义及持久线协议，不能作为当前实现限制。

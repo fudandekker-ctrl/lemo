@@ -1,6 +1,6 @@
 # 原生 Join 分布复用与完整聚合融合
 
-日期：2026-10-29。实现基线为 `013b339` 的原生 partial/final 聚合；本批验证与提交状态待最终制品核对。
+日期：2026-10-29。实现基线为 `013b339` 的原生 partial/final 聚合；下文验证仅适用于该历史切片制品，不能作为当前 HEAD 的验收。
 当前入口与限制见[frontend](../design/frontend.md#原生-query-入口)，协议见
 [Task v10](../reference/protocols/task.md#task-v10-join-分布复用的完整聚合)和
 [ExecutionPlan](../reference/protocols/execution-plan.md)。
@@ -74,6 +74,4 @@ cluster_registry、worker_local_plan、pg_native_query、pg_network_frontend、m
 三 Stage、9 次 Task attempt，并通过 EXCEPT ALL 对照 DuckDB 袋语义；既有桶域/覆盖校验及状态输出丢失恢复回归保持通过。
 仅支持单层完整聚合，嵌套 Aggregate 不作分布复用证明。
 开发期间集中完成后统一聚焦验证；未运行全仓回归。默认开关仍关闭，验证限本机 loopback，
-未宣称多主机、容量或生产 HA 验证。实现与文档尚未提交，未推送；前阶段已提交为 `013b339`。
-
-后续提交状态：本阶段已随 `46b13e1` 统一本地提交，未推送；上述验证记录不因此重复运行。
+未宣称多主机、容量或生产 HA 验证。

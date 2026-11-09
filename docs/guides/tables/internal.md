@@ -38,13 +38,13 @@ Schema 文件沿用元信息字段编码；例如两个可空 BIGINT：
 
 resume 使用 warehouse 中原操作日志，不重跑 SQL；数据交接完成后可以不保留计算 job。传输错误只表示结果未知，必须原身份确认；不要再次运行原 SQL 创建另一笔写入。日志尚未形成时不属于事务恢复范围。status 按不可变日志核对已有状态，不登记新的 begin，返回 absent/prepared/committed/aborted。absent 仅表示权威端尚未登记该操作，不能用于推断新身份可重复写入；可按原日志 resume 或通过完整请求 abort 建立永久围栏。
 
-abort 不能撤销已提交操作。reclaim 只删除已放弃操作拥有、已确认且可围栏的文件，日志与未确认对象保留。所有已提交历史快照和数据保留，不做自动 GC。T01 首版本地无分区、单表单次操作；常驻 PG 写入由下文 T02 扩展，仍不包括跨表、多语句事务或远程内部存储。
+abort 不能撤销已提交操作。reclaim 只删除已放弃操作拥有、已确认且可围栏的文件，日志与未确认对象保留。所有已提交历史快照和数据保留，不做自动 GC。内部存储仅支持本地无分区 Parquet，不包括跨表、多语句事务或远程内部存储。
 
-T01 历史验证：macOS 13.5.1 ARM64、本地/回环；完整回归 57/57。该次内部 SQL 链路使用显式私有 PG 测试 fixture；常驻 PG 注册和受限 INSERT 由后续 T02 验证。DECIMAL/DATE 的内部存储精度与空值验证不扩展现有 SQL 前端的表达式支持范围。使用混有旧未索引历史版本的 Catalog 时，既有保守回收围栏可能拒绝 reclaim；不绕过它删除对象。
+使用混有旧未索引历史版本的 Catalog 时，既有保守回收围栏可能拒绝 reclaim；不绕过它删除对象。内部存储的 DECIMAL/DATE 精度及空值能力不扩展 SQL 前端的表达式支持范围。
 
 ## 常驻 PG 的内部表读写
 
-T02 在现有入口新增内部表注册。Catalog 使用 C++17 `catalog-serve`；coordinator 将内部表、外部来源分别解析，master 不链接 transaction 实现。示例中 input 是已存在的普通 Parquet 输入，orders 是用 internal-create 建立的内部表：
+Catalog 使用 C++17 `catalog-serve`；coordinator 将内部表、外部来源分别解析，master 不链接 transaction 实现。示例中 input 是已存在的普通 Parquet 输入，orders 是用 internal-create 建立的内部表：
 
 ```sh
 ./build/test-runner/cspark coordinator-serve 127.0.0.1:9300 /absolute/master --catalog 127.0.0.1:9100 --internal-warehouse /absolute/warehouse --internal-table orders=orders --shared-table input=/absolute/input.parquet --frontend-role YOUR_PG_ROLE
@@ -81,11 +81,12 @@ Parse/Bind/Describe 和普通 EXPLAIN 不提交写入，EXPLAIN ANALYZE INSERT �
 
 写入中断、断线或未能确认结果时保守报告 SQLSTATE 08007（结果未知），错误包含可用的操作 ID；并发版本冲突为 40001。取消在 master 进入 publication 之前可以阻止提交；进入该阶段后，取消/租约/正常停机不声称回滚，先完成原操作确认。后台 PG backend SIGKILL 也不能撤销已生效的内部提交。
 
-用原操作 ID 连接实际 Catalog（而非 master）和同一 warehouse，先执行 internal-status；未登记自动放弃的 Prepared 才按原合同 internal-resume。存在 abandon.txt 时由后台收尾，确认 Aborted 后原身份永久不能续作，不与后台竞争恢复；已提交回执与当前表头是否继续前进无关。若计算尚未交接，可能还没有 operation.txt；日志/状态缺失不能单独证明没有在途请求，应先确认 master 查询已终止并围栏，再决定是否重新计算。backend 死亡会丢失该 backend 的 GUC，可从保留的 master 观测/事务日志和 Catalog 回执核对身份。本期不承诺跨连接自动恢复或 master HA。
+用原操作 ID 连接实际 Catalog（而非 master）和同一 warehouse，先执行 internal-status；未登记自动放弃的 Prepared 才按原合同 internal-resume。存在 abandon.txt 时由后台收尾，确认 Aborted 后原身份永久不能续作，不与后台竞争恢复；已提交回执与当前表头是否继续前进无关。若计算尚未交接，可能还没有 operation.txt；日志/状态缺失不能单独证明没有在途请求，应先确认 master 查询已终止并围栏，再决定是否重新计算。backend 死亡会丢失该 backend 的 GUC，可从保留的 master 观测/事务日志和 Catalog 回执核对身份。不支持跨连接自动恢复或 master HA。
 
 PG core 补丁允许非 RETURNING INSERT 经过外部 Portal 分派，仍禁止业务 Executor/CustomScan。依赖准备及升级统一使用 `python3 scripts/prepare_dev.py`；PG 路径从构建回执读取，部署使用新的 frontend 目录并保留旧安装，见[升级隔离](../deployment/frontend.md#升级与部署隔离)。不要直接运行 bootstrap 或手工指定旧 libpq 路径。
 
-## 并发 append（T03）
+<a id="并发-appendt03"></a>
+## 并发 append 与版本冲突
 
 append 在明确的版本冲突后自动刷新最新表头，复用同一 operation 和已经选定的 Parquet 文件，再提交新候选；不重算查询。两个从相同版本开始的追加可以依次提交。查询输入仍是原固定快照，包括读取自身再追加的语句。
 
@@ -95,24 +96,24 @@ overwrite 保持严格基准检查。overwrite 先提交时，后来的 append �
 
 操作目录增加不可变 retry-N.txt 与 snapshot-retry-N.txt。日志保留，只有确认 Aborted 且满足原回收围栏的已确认 metadata/数据才能回收。测试选择见[测试规则](../../testing/README.md)，当前制品是否通过须读取该次报告，不沿用历史通过数。
 
-## Manifest 快照（T04）
+<a id="manifest-快照t04"></a>
+## 快照与 Manifest
 
-新操作写入 v2 快照：快照内嵌 manifest 索引，文件描述放入不可变 manifest-N.txt，每片最多 512 个新增 Parquet 文件。append 和追加重试复用旧 manifest；overwrite 只引用新清单。调用方式不变。
+新操作写入 v2 快照：快照内嵌 manifest 索引，文件描述放入不可变 manifest-N.txt，每片最多 512 个新增 Parquet 文件。append 和追加重试复用旧 manifest；overwrite 只引用新清单。读取时核对 manifest 指纹、表身份、统计摘要和文件唯一性，缺失或损坏明确报错。
 
-旧 v1 快照继续读取，通过原元信息指纹作为只读清单接入新追加。已有 v1 操作日志继续按原格式恢复，不改写历史数据。旧版本二进制不能读取 v2，读写端需要一起升级。
+快照保存完整 manifest 索引，不重复保存全量文件描述。每个 manifest 的成员清单登记为 Catalog 不可变引用组，快照只保存直接根和组关联。正常 append/rebase 复用旧组，仅为新增文件登记新成员；旧 manifest 首次接入分层索引时需要一次完整校验。
 
-读取时核对 manifest 指纹、表身份、统计摘要和文件唯一性。缺失/损坏清单明确报错。回收继续依赖完整 Catalog 引用与原操作所有权；共享 manifest 不会归新操作回收。
+<a id="catalog-分层引用复用t05"></a>
+## 引用索引与规模限制
 
-快照不再重复保存全量文件描述，但仍保存完整 manifest 索引；T04 的 Catalog 提交仍枚举全量文件并受 10000 引用/1 MiB 上限约束；T05 变化见下节。未实现 manifest 合并、分区裁剪、缓存、GC 或远程内部存储，也未测量性能收益。初次交付仅编译及静态检查，后续组合验收见上节链接。
+`reference_index` / `snapshot_reference_index` 返回直接根与 group 描述；旧 `references` / `snapshot_references` 保持完整展开语义，超过其 10000 项/1 MiB 上限明确报错，不返回部分列表。分层快照不受旧平铺索引的全表 10000 数据引用上限约束，但直接根集合、单组成员、每操作所有权、8 MiB RPC 及格式本身仍各有上限；精确接口和限制见[Catalog 引用索引](../../reference/catalog.md#两层引用索引t05)。这些结构限制不构成容量或性能验收结论。
 
-## Catalog 分层引用复用（T05）
+Prepared/Committed 或历史快照引用的共享 group 与其数据成员均受回收保护。回收依赖完整 Catalog 引用与原操作所有权，共享 manifest 不归新操作回收。历史快照永久保留，不做自动 GC；manifest 合并、分区裁剪、缓存及远程内部存储不在当前支持范围。
 
-新 v2 事务将每个 manifest 的成员清单登记为不可变引用组；快照仅保存直接根和组关联。正常 append/rebase 复用旧组，仅新增文件登记新成员，不重新展开或逐快照复制旧成员。旧 manifest 首次接入新索引时需要一次完整校验。
+## 升级兼容与旧操作恢复
 
-旧 v1 索引、日志及已封存的 T04 v2 平铺事务保留。恢复不会静默改写旧 seal。新数据库表为增量创建，不要求用户迁移已有数据文件。
+- 旧 v1 快照继续读取，通过原元信息指纹作为只读清单接入新追加。已有 v1 操作日志按原格式恢复，不改写历史数据。
+- 旧 v1 引用索引及已封存的 v2 平铺事务保留。恢复不静默改写旧 seal；分层 seal 对已封存平铺事务只接受完整闭包相同的恢复请求，旧 backfill 不能覆盖已有分层索引。
+- Catalog 新增数据库表以增量方式创建，不要求迁移已有数据文件。旧二进制不能读取 v2 快照或理解新分层索引，服务、客户端及回收器须同步升级；产生新格式提交后，不能直接降级到旧 Catalog/回收器。
 
-新的 `reference_index` / `snapshot_reference_index` 返回直接根与 group 描述；旧 `references` / `snapshot_references` 保持完整展开语义，超过其 10000 项/1 MiB 上限明确报错，不返回部分列表。新分层快照不再受全表 10000 数据引用上限约束，但根集合、单组、每操作所有权、8 MiB RPC 及格式本身仍各有上限，尚无容量/性能运行结论。
-
-Prepared/Committed 或历史快照引用的共享 group 与其数据成员均受回收保护。快照历史仍永久保留，没有新增 GC。服务与客户端需同步升级；不支持把新分层数据库交给不理解它的旧 Catalog/回收器。
-
-初次交付只有编译和静态检查；后续已合入并完成组合验收，证据见上节的集成记录。
+事务结果未知、放弃及回收仍遵守[确认与恢复](#确认恢复与放弃)和[写入中断](#写入中断和结果确认)的原身份核对规则。格式兼容不提供 master 重启后的查询接续，也不允许通过重跑 SQL 代替事务恢复。
