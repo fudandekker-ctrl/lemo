@@ -136,7 +136,7 @@ static void run_case(Endpoint endpoint, unsigned total, unsigned concurrency, un
         callbacks.check_cancelled = [] {};
         callbacks.submit_fenced = [q](const auto &send) { q->fence.run(send); };
         callbacks.acquire_dispatch = [q] { return q->fence.try_acquire(); };
-        callbacks.concurrent_preparation = [](const auto &) { return true; };
+        callbacks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
         callbacks.event = [](const auto &) {};
         callbacks.read_result = [](const auto &task, const auto &, const auto &result) {
             require(remote_task_key(task.spec.identity) == remote_task_key(result.identity), "scale result identity mismatch");

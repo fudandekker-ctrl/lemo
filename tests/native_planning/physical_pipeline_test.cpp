@@ -619,6 +619,32 @@ struct Scenario {
 };
 // Test Worker storage fault: remove only declared data blocks, never manifests.
 // The production Worker, transport and native execution paths remain unchanged.
+// Disk-deletion fault injection requires actual files, not managed buffers.
+// Only Worker construction reads these options; restore the caller's settings
+// before executing any queries.
+struct FileBackedShuffleFixture {
+    std::optional<std::string> memory, storage;
+    bool active = false;
+    explicit FileBackedShuffleFixture(bool enabled) {
+        if (!enabled) return;
+        if (const auto value = std::getenv("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES")) memory = value;
+        if (const auto value = std::getenv("CSPARK_SHUFFLE_STORAGE")) storage = value;
+        active = true;
+        if (::setenv("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES", "0", 1) != 0 ||
+            ::setenv("CSPARK_SHUFFLE_STORAGE", "direct", 1) != 0) {
+            restore(); throw std::runtime_error("cannot configure file-backed Shuffle fault fixture");
+        }
+    }
+    void restore() {
+        if (!active) return;
+        if (memory) ::setenv("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES", memory->c_str(), 1);
+        else ::unsetenv("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES");
+        if (storage) ::setenv("CSPARK_SHUFFLE_STORAGE", storage->c_str(), 1);
+        else ::unsetenv("CSPARK_SHUFFLE_STORAGE");
+        active = false;
+    }
+    ~FileBackedShuffleFixture() { restore(); }
+};
 struct FullJoinLossWorker {
     std::vector<std::pair<fs::path,std::string>> workers;
     bool removed=false;
@@ -3233,8 +3259,12 @@ int main(int argc,char **argv) {
             std::cerr<<"RUN basic scenario construction"<<std::endl;
             scenarios = make_pipeline_basic_scenarios(tables,left); }
         {
+            FileBackedShuffleFixture file_outputs(std::any_of(scenarios.begin(), scenarios.end(), [](const auto &scenario) {
+                return scenario.name == "full_global_match_ownership";
+            }));
             WorkerServer first({"127.0.0.1",0},"127.0.0.1",root/"worker-a");
             WorkerServer second({"127.0.0.1",0},"127.0.0.1",root/"worker-b");
+            file_outputs.restore();
             first.start(); second.start();
             if(pipeline_group=="execution")verify_shared_union_execution(tables,root,first,second,db);
             for (const auto &scenario : scenarios) {

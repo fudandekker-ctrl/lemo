@@ -79,7 +79,7 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 `transport_rpc` 在 2026-11-06 的本地 Debug 验证中触发既有 60 秒整体超时：channel 修复制品报告（`runs/peer-channel-fix-20261106/report.json`） 的 60000 次串行 RPC 已在约 46.7 秒完成，后续入口仍未在总期限内结束；以原始 `10fb4b67` 源码、相同测试文件/依赖/Debug 配置和原期限独立构建对照，也在串行阶段触发整体超时，见原始代码对照（`runs/peer-channel-fix-20261106/original-rpc-control/report.json`）。超时原因尚未定案，不能据此认定本轮引入回归，也不能称完整 `transport_rpc` 已通过；未修改该期限或请求数。同轮 `transport_channel_cache`、`transport_channel_reuse`、`cluster_registry`、`transport_endpoint_reuse` 和模块边界检查通过，只证明所选引用/复用/回收与交接范围，不替代该大入口或远端容量验收。
 
-`native_physical_joins` 在 2026-11-09 的片段编译优化验证中停在 `FullJoinLossWorker::lose()` 的“删除已选编号 build 输出”故障注入断言；相同测试与环境下，原始 `77df8e8a` 也在相同位置失败。夹具通过普通输出文件路径注入丢失，尚未核实其与当前受管输出存储的完整适配；不能将此项记作通过，也不能据此认定优化引入 SQL 语义回归。候选报告为 `runs/test-runner/20261109T054627Z-faa01651/report.json`，原始代码对照为 `runs/test-runner/20261109T054857Z-1359a4c9/report.json`。后续先恢复真实选中输出丢失的注入覆盖，再验证恢复结果，不放宽断言或移除场景。本轮未修改此夹具。
+`native_physical_joins` 的 Full Join 恢复夹具通过删除已选编号 build 的实际 Parquet 输出注入丢失。包含该场景时，两个真实 Worker 在构造期间显式采用 direct 文件输出并关闭受管输出内存，随后恢复调用方环境设置；否则默认受管块不保证存在该磁盘路径，故障可能尚未注入就失败。测试仍要求实际删除文件、重试生产者并与原 SQL oracle 对照。该场景验证文件输出的恢复，不代表默认受管块存储的失效注入已覆盖；后者需要独立的介质无关故障入口，不能以放宽删除断言或移除场景替代。
 
 `native_physical_boundaries` 在 2026-11-09 的 macOS Debug / DuckDB 2.0.0 取消适配 SDK 验证中，在 `integer_series_nonnull_contracts()` 的 `ordinality` 公开 NOT NULL 证明处拒绝。节点复制候选与最新 main `a6c021cb` 的原始 C++ 实现、原始测试均在同一位置失败；原因尚未定位，不能认定本次复制优化引入回归，也不能将该入口及失败后的 CTE/边界场景记作通过。候选报告为 `runs/test-runner/20261109T081551Z-a5d3ad9b/report.json`，完整原始源码/测试对照为 `runs/test-runner/20261109T082526Z-1a8ce860/report.json`。本轮其余九项 C++/模块检查通过；未放宽非空断言、跳过场景或修复此独立问题。
 
