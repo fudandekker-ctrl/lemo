@@ -123,8 +123,6 @@ class BroadcastInputCache {
 public:
     BroadcastInputCache(std::filesystem::path root, uint64_t capacity_bytes, LogContext log_context = {});
     ~BroadcastInputCache();
-    std::optional<BroadcastInputLease> acquire(const std::string &query, const ShuffleReadRequest &request,
-        ShuffleReadBudget &budget, const CancellationContext &check_cancelled, const LogContext &log_context = {});
     std::optional<BroadcastObjectLease> acquire(const RemoteTask &task, const BroadcastObject &object,
         ShuffleReadBudget &budget, std::shared_ptr<worker_detail::ShuffleInputStore> memory,
         const CancellationContext &check_cancelled, const LogContext &log_context = {},
