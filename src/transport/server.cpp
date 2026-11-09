@@ -249,6 +249,111 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
                                                           const wire::ArtifactRequest *request) override {
         return new FileStream(*this, *request);
     }
+    struct BatchStream : grpc::ServerWriteReactor<wire::ArtifactBatchChunk> {
+        Impl &owner;std::vector<wire::ArtifactRequest> items;
+        size_t slot=0,charged=0,cursor=0;uint64_t remaining=0,total=0;
+        bool held=false,ending=false;std::atomic<bool> cancelled{false};
+        std::ifstream source;FileSegmentList segments;
+        std::shared_ptr<const ManagedBuffer> buffer;
+        std::string buffered;wire::ArtifactBatchChunk chunk;
+        BatchStream(Impl &server,const wire::ArtifactBatchRequest &request):owner(server) {
+            uint64_t bytes=0;
+            if(request.artifacts_size()<1 || request.artifacts_size()>2) {
+                Finish({grpc::StatusCode::INVALID_ARGUMENT,"invalid artifact batch count"});return;
+            }
+            for(const auto &item:request.artifacts()) {
+                if(!valid_key(item.key()) || item.expected_bytes()>1024*1024-bytes) {
+                    Finish({grpc::StatusCode::INVALID_ARGUMENT,"invalid artifact batch size/key"});return;
+                }
+                bytes+=item.expected_bytes();items.push_back(item);
+            }
+            charged=items.size();
+            if(owner.active_files.fetch_add(charged)+charged>36 || owner.stopping) {
+                Finish({grpc::StatusCode::RESOURCE_EXHAUSTED,"too many artifact blocks or stopping"});return;
+            }
+            schedule();
+        }
+        void schedule() {
+            if(!owner.files.submit([this]{next();}))
+                Finish({grpc::StatusCode::RESOURCE_EXHAUSTED,"file dispatch queue full"});
+        }
+        void release_block() {
+            source.close();source.clear();buffer.reset();segments.reset();buffered.clear();cursor=0;
+            if(held){owner.release_reader(items[slot].key());held=false;}
+        }
+        void end(const grpc::Status &status) {
+            chunk.Clear();chunk.set_slot(static_cast<uint32_t>(slot));chunk.set_end(true);
+            chunk.set_status_code(static_cast<int>(status.error_code()));
+            chunk.set_error(status.error_message().substr(0,4096));ending=true;StartWrite(&chunk);
+        }
+        void write_buffered() {
+            if(cancelled || owner.stopping){Finish({grpc::StatusCode::CANCELLED,"artifact transfer cancelled"});return;}
+            const auto count=std::min<size_t>(buffered.size()-cursor,65536);
+            chunk.Clear();chunk.set_slot(static_cast<uint32_t>(slot));chunk.mutable_data()->assign(buffered.data()+cursor,count);
+            cursor+=count;remaining-=count;StartWrite(&chunk);
+        }
+        void next() {
+            try {
+                if(ending) {
+                    if(chunk.status_code()==0){++owner.files_sent;owner.bytes_sent.fetch_add(total);}
+                    release_block();--charged;--owner.active_files;++slot;ending=false;
+                }
+                if(cancelled || owner.stopping){Finish({grpc::StatusCode::CANCELLED,"artifact transfer cancelled"});return;}
+                if(slot==items.size()){Finish(grpc::Status::OK);return;}
+                if(!held) {
+                    total=remaining=items[slot].expected_bytes();fs::path file;uint64_t offset=0;std::optional<uint64_t> bytes;
+                    {
+                        std::lock_guard<std::mutex> lock(owner.mutex);
+                        const auto found=owner.objects.find(items[slot].key());
+                        if(found==owner.objects.end() || found->second.retiring) {
+                            end({grpc::StatusCode::NOT_FOUND,"unknown or retired artifact"});return;
+                        }
+                        file=found->second.file;offset=found->second.offset;bytes=found->second.bytes;
+                        segments=found->second.segments;buffer=found->second.buffer;++found->second.readers;held=true;
+                    }
+                    if(buffer) {
+                        if(buffer->size()!=total){end({grpc::StatusCode::DATA_LOSS,"artifact size mismatch"});return;}
+                    } else {
+                        source.open(file,std::ios::binary);
+                        if(!source){end({grpc::StatusCode::DATA_LOSS,"artifact unavailable"});return;}
+                        const auto file_bytes=fs::file_size(file);
+                        if(segments?(!bytes || offset || validate_file_segments(*segments,file_bytes)!=total || *bytes!=total):
+                            (offset>file_bytes || bytes.value_or(file_bytes)>file_bytes-offset || bytes.value_or(file_bytes)!=total)) {
+                            end({grpc::StatusCode::DATA_LOSS,"artifact size mismatch"});return;
+                        }
+                        source.seekg(static_cast<std::streamoff>(offset));
+                        if(!source){end({grpc::StatusCode::DATA_LOSS,"artifact seek failed"});return;}
+                    }
+                }
+                if(!remaining){end(grpc::Status::OK);return;}
+                const auto size=static_cast<size_t>(std::min<uint64_t>(remaining,owner.options.artifact_read_bytes));
+                buffered.resize(size);cursor=0;
+                if(buffer)buffer->read(total-remaining,buffered.data(),size);
+                else if(segments)visit_file_segments(*segments,total-remaining,size,[&](uint64_t physical,uint64_t count,uint64_t copied) {
+                    if(cancelled || owner.stopping)throw Cancelled();
+                    source.seekg(static_cast<std::streamoff>(physical));source.read(buffered.data()+copied,static_cast<std::streamsize>(count));
+                    require(source.gcount()==static_cast<std::streamsize>(count),"artifact changed during segmented download");
+                });
+                else {
+                    source.read(buffered.data(),static_cast<std::streamsize>(size));
+                    if(source.gcount()!=static_cast<std::streamsize>(size)){end({grpc::StatusCode::DATA_LOSS,"artifact changed during download"});return;}
+                }
+                write_buffered();
+            } catch(const Cancelled &){Finish({grpc::StatusCode::CANCELLED,"artifact transfer cancelled"});}
+            catch(const std::exception &error){end({grpc::StatusCode::INTERNAL,error.what()});}
+        }
+        void OnWriteDone(bool ok) override {
+            if(!ok){Finish({grpc::StatusCode::CANCELLED,"artifact stream closed"});return;}
+            try {if(ending || cursor==buffered.size())schedule();else write_buffered();}
+            catch(const std::exception &error){Finish({grpc::StatusCode::INTERNAL,error.what()});}
+        }
+        void OnCancel() override {cancelled=true;}
+        void OnDone() override {
+            owner.files.finalize([this]{if(slot<items.size())release_block();owner.active_files.fetch_sub(charged);delete this;});
+        }
+    };
+    grpc::ServerWriteReactor<wire::ArtifactBatchChunk> *DownloadBatch(grpc::CallbackServerContext *,
+        const wire::ArtifactBatchRequest *request) override {return new BatchStream(*this,*request);}
     void start() {
         require(!stopping && !server, "server already started or stopped");
         grpc::ServerBuilder builder;

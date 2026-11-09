@@ -1,6 +1,10 @@
 #include "cspark/common/rpc_trace.hpp"
 #include "shuffle_inputs.hpp"
 #include <cstring>
+#include <array>
+#include <cstdlib>
+#include <fcntl.h>
+#include <unistd.h>
 #include "cspark/protocol/log_context.hpp"
 #include "cspark/worker/shuffle_io.hpp"
 #include "staging_cleanup.hpp"
@@ -488,6 +492,75 @@ void download_shuffle_memory(const ShuffleReadRequest &request,const Endpoint &o
     if(actual.bytes!=request.source.bytes || actual.sha256!=request.expected_sha256)
         throw NetworkError("Shuffle input digest differs from selected output");
 }
+// Two independent sinks: the wire batch never concatenates Parquet files or
+// shares their digest/publication identity. Temporary files stay RAII-owned.
+void download_shuffle_batch(const std::array<const ShuffleReadRequest *,2> &requests,const Endpoint &owner,
+    const std::array<std::string,2> &keys,const CancellationContext &check,
+    const std::function<void(size_t,std::exception_ptr)> &finished) {
+    struct Sink {
+        const ShuffleReadRequest &request;FingerprintStream hash;uint64_t position=0;
+        int fd=-1;std::filesystem::path temporary;
+        explicit Sink(const ShuffleReadRequest &value):request(value) {}
+        void cleanup() {
+            if(fd>=0){::close(fd);fd=-1;}
+            if(!temporary.empty()){std::error_code ignored;std::filesystem::remove(temporary,ignored);temporary.clear();}
+        }
+        ~Sink(){cleanup();}
+        void open() {
+            if(request.memory || fd>=0)return;
+            if(std::filesystem::exists(std::filesystem::symlink_status(request.destination)))throw std::runtime_error("download destination exists");
+            auto name=(request.destination.parent_path()/".cspark-download-XXXXXX").string();
+            fd=::mkstemp(name.data());if(fd>=0){temporary=name;if(::fcntl(fd,F_SETFD,FD_CLOEXEC)<0)throw std::filesystem::filesystem_error("cannot protect download descriptor",temporary,std::error_code(errno,std::generic_category()));}
+            if(fd<0)throw std::filesystem::filesystem_error("cannot create download destination",temporary,std::error_code(errno,std::generic_category()));
+        }
+        void append(const char *data,size_t bytes) {
+            if(position>request.source.bytes || bytes>request.source.bytes-position)throw NetworkError("Shuffle input size differs");
+            if(request.memory) {
+                if(position>request.memory->bytes || bytes>request.memory->bytes-position)throw NetworkError("Shuffle memory input size differs");
+                std::memcpy(request.memory->memory.get()+position,data,bytes);
+            } else {
+                open();size_t offset=0;
+                while(offset<bytes) {
+                    const auto count=::write(fd,data+offset,bytes-offset);
+                    if(count<0 && errno==EINTR)continue;
+                    if(count<=0)throw std::filesystem::filesystem_error("cannot write download",temporary,std::error_code(errno?errno:EIO,std::generic_category()));
+                    offset+=static_cast<size_t>(count);
+                }
+            }
+            hash.append(data,bytes);position+=bytes;
+        }
+        void finish() {
+            const auto receipt=hash.finish();
+            if(receipt.bytes!=request.source.bytes || (!request.expected_sha256.empty() && receipt.sha256!=request.expected_sha256))
+                throw NetworkError("Shuffle input digest differs from selected output");
+            if(request.memory)return;
+            open();const auto closing=fd;fd=-1;
+            if(::close(closing)<0 || ::link(temporary.c_str(),request.destination.c_str())<0)
+                throw std::filesystem::filesystem_error("cannot finish download",request.destination,std::error_code(errno,std::generic_category()));
+        }
+    };
+    std::array<Sink,2> sinks{{Sink(*requests[0]),Sink(*requests[1])}};
+    std::array<bool,2> done{{false,false}},notified{{false,false}};std::array<std::exception_ptr,2> errors{};
+    const auto complete=[&](size_t slot,std::exception_ptr error) {
+        if(done[slot])return;
+        if(!error)try {check();sinks[slot].finish();check();}catch(...) {error=std::current_exception();}
+        done[slot]=true;errors[slot]=error;
+        // Keep the final logical permit through Finish()/cancellation drain.
+        // Failed primary locations are also requeued only after that drain.
+        if(slot==0 && (!error || requests[slot]->source.fallback_key.empty())){notified[slot]=true;finished(slot,error);}
+    };
+    try {
+        RpcClient(owner,3000).read_artifacts({{keys[0],requests[0]->source.bytes},{keys[1],requests[1]->source.bytes}},
+            [&](size_t slot,const char *data,size_t bytes){sinks[slot].append(data,bytes);},
+            [&](size_t slot,std::exception_ptr error){complete(slot,error);},check);
+    } catch(...) {
+        const auto error=std::current_exception();
+        for(size_t slot=0;slot<2;++slot)if(!done[slot]){done[slot]=true;errors[slot]=error;}
+    }
+    for(auto &sink:sinks)sink.cleanup();
+    for(size_t slot=0;slot<2;++slot)if(!notified[slot])finished(slot,errors[slot]);
+}
+
 }
 struct ShuffleReadBudget::Executor {
     static constexpr size_t none=std::numeric_limits<size_t>::max();
@@ -609,9 +682,14 @@ struct ShuffleReadBudget::Executor {
             if(!progress)break;
         }
     }
+    bool batch_fetch=true;
     std::atomic<bool> stopping{false};
     std::vector<std::thread> threads;
     explicit Executor(ShuffleReadBudget &owner):budget(owner) {
+        if(const auto *setting=std::getenv("CSPARK_SHUFFLE_BATCH_FETCH")) {
+            if(std::string(setting)!="0" && std::string(setting)!="1")throw std::invalid_argument("invalid CSPARK_SHUFFLE_BATCH_FETCH");
+            batch_fetch=std::string(setting)=="1";
+        }
         try {
             // Job storage is bounded and allocated before readers start.
             // Per-owner admission accounting allocation failures are caught
@@ -639,9 +717,54 @@ struct ShuffleReadBudget::Executor {
         for(auto &thread:threads)if(thread.joinable())thread.join();
     }
     ~Executor(){stop();}
+    void run_group(std::array<Job,2> jobs,std::array<std::shared_ptr<void>,2> permits) {
+        auto batch=jobs[0].batch;CancellationContext check;
+        std::array<bool,2> settled{{false,false}};
+        const auto settle=[&](size_t slot,std::exception_ptr error) {
+            if(settled[slot])return;settled[slot]=true;
+            auto &job=jobs[slot];const auto &request=batch->requests[job.index];bool fallback=false;
+            std::exception_ptr failure;
+            try {
+                check();
+                if(error)try {std::rethrow_exception(error);}
+                catch(const NetworkError &cause) {
+                    if(!job.fallback && !request.source.fallback_key.empty())fallback=true;
+                    else throw ShuffleFetchFailure(request.input,cause.what());
+                }
+            } catch(...){failure=std::current_exception();}
+            permits[slot].reset();
+            if(!fallback && batch->finished) {
+                {std::lock_guard<std::mutex> lock(budget.mutex_);release_owner(job);}
+                budget.changed_.notify_all();
+                try {batch->finished(request.input,!failure);}catch(...){failure=std::current_exception();}
+            }
+            {
+                std::lock_guard<std::mutex> lock(budget.mutex_);
+                --running;--batch->running;
+                if(failure) {
+                    if(!batch->failure)batch->failure=failure;
+                    batch->stopped=true;batch->cancellation.cancel();
+                }
+                release(job);
+                if(fallback && !batch->stopped && !stopping)batch->enqueue(job.index,true);
+                else --batch->remaining;
+            }
+            budget.changed_.notify_all();
+        };
+        const auto &a=batch->requests[jobs[0].index],&b=batch->requests[jobs[1].index];
+        const auto &owner=jobs[0].fallback?a.source.fallback:a.source.owner;
+        try {
+            check=batch->cancelled.with(batch->cancellation.token());
+            RpcTraceContext trace(batch->trace);
+            download_shuffle_batch({&a,&b},owner,{jobs[0].fallback?a.source.fallback_key:a.source.key,
+                jobs[1].fallback?b.source.fallback_key:b.source.key},check,settle);
+        } catch(...) {
+            const auto error=std::current_exception();for(size_t slot=0;slot<2;++slot)if(!settled[slot])settle(slot,error);
+        }
+    }
     void run() {
         for(;;) {
-            Job job;std::shared_ptr<void> permit;std::exception_ptr admission_failure;
+            Job job;std::optional<Job> companion;std::shared_ptr<void> permit,companion_permit;std::exception_ptr admission_failure;
             {
                 std::unique_lock<std::mutex> lock(budget.mutex_);
                 for(;;) {
@@ -661,14 +784,28 @@ struct ShuffleReadBudget::Executor {
                     // Erasing stopped jobs invalidates the old end iterator.
                     // Only successful admission identifies a live selection.
                     if(permit || admission_failure) {
-                        job=std::move(*selected);pending.erase(selected);
-                        ++running;++job.batch->running;break;
+                        job=*selected;
+                        // Only the next ordinary eligible turn may join. Never
+                        // scan past another caller/source or draw extra backlog.
+                        const auto next=std::next(selected);
+                        if(batch_fetch && !admission_failure && !job.batch->retain_read && next!=pending.end() &&
+                            next->batch==job.batch && next->source==job.source && next->fallback==job.fallback && job.batch->running+2<=4) {
+                            const auto a=job.batch->requests[job.index].source.bytes,b=job.batch->requests[next->index].source.bytes;
+                            if(a<=1024*1024 && b<=1024*1024-a) {
+                                try {companion_permit=budget.try_reserve_read_locked(job.source->owner);}
+                                catch(...) {admission_failure=std::current_exception();}
+                                if(companion_permit){companion=*next;pending.erase(next);}
+                            }
+                        }
+                        pending.erase(selected);
+                        const auto count=companion?2u:1u;running+=count;job.batch->running+=count;break;
                     }
                     // No operation has started. Quota release, new work and
                     // cancellation all share this predicate mutex and wakeup.
                     budget.changed_.wait(lock);
                 }
             }
+            if(companion){run_group({job,*companion},{std::move(permit),std::move(companion_permit)});continue;}
             auto batch=job.batch;const auto &request=batch->requests[job.index];
             CancellationContext check;
             const auto finish=[&](bool success) {

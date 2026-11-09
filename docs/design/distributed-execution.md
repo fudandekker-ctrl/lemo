@@ -266,6 +266,18 @@ Worker 可选 `ShuffleBlockStore` 用64KiB页先预留后分配，封存后可�
 
 配置由[Worker操作说明](../reference/protocols/cluster.md#worker-输出块驻留)维护；默认启用512MiB受管输出，显式预算0独立关闭并恢复文件路径。原生批次编码仅有固定DuckDB2.0.0的隔离实验适配器，没有生产格式协商或任意类型支持承诺；同进程DuckDB对象指针不能跨Worker传输。固定源码、实验条件及实际验证见[Shuffle接口、驻留与格式对照](../work-items/shuffle-block-storage.md)。流式Exchange、独立Shuffle服务、master重启接续和新核心依赖不在本次实现中。
 
+### 有界 Shuffle 批量获取
+
+`ShuffleReadBudget::Executor` 在既有准入之后，仅将同一调用批次、同一实际 owner、同为主位置或备用位置的相邻可执行小块合并下载。最多两个块、合计不超过 1MiB；不扫描越过其他来源/调用者，不等待凑批，不跨查询，不提前拉取 backlog。仍按逻辑块占用原全局/owner 读取许可、batch_share/owner_share 和待办份额，默认全 Worker 4 块、同来源 2 块；retain_read 的单块兼容调用保持原持有语义。不能以一个物理 RPC 替代两份额度。合批只减少请求，不拼接 Parquet 或更改分区身份。
+
+每块结束后核对完整长度、选中摘要及独立文件/内存安装，最多通知一次；前一块可以先唤醒消费者。最后一份逻辑读取许可覆盖物理 RPC 终态排空；本地临时文件清理后才结束整批。内存/磁盘暂存的消费与删除额度仍归原持有者，不随网络完成提前归还。取消停止准入、取消所属流并排空，迟到完成不能重新发布。锁内只修改状态/计账，网络、摘要和完成回调保持锁外。
+
+已确认块不因后续流故障重传。未完成主位置块按原 NetworkError 分类处理，原调用排空并归还主位置份额后，才进入备用 owner 的原公平队列；备用位置仍从头读取并核对同一摘要。取消、协议错误和本地文件错误不伪装为源丢失。主备均失败仍抛准确原输入索引的 ShuffleFetchFailure；TaskSet/StageOutputTracker/DAGScheduler 继续复核当前轮及选中 key/owner，只修复确认失效的生产者。成功块仅属于当前 Attempt，不新增跨 Attempt 缓存或新的恢复权威。
+
+连接/无数据进展仍使用原 3000ms 超时，单流逐块发送，不用其他块交错进展掩盖当前块停滞；Task 总期限继续约束排队及执行。`CSPARK_SHUFFLE_BATCH_FETCH=0` 独立关闭优化，完整退回原单块路径；默认开启，阈值是保守边界，不是实测最优值。大块、无相邻候选或额度不足不合批；后台维护及消息粒度不变。
+
+依据固定 Spark v4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：`ShuffleBlockFetcherIterator.collectFetchRequests/fetchUpToMaxBytes/sendRequest/cleanup` 与其额度、部分成功和损坏测试；`OneForOneBlockFetcher.start/ChunkCallback` 与 `OneForOneBlockFetcherSuite` 的多块、顺序及部分失败；`DAGScheduler` FetchFailed 分支与 DAGSchedulerSuite 的迟到失败测试。采用有界来源分组、逐块完成及原恢复权威；保留 cspark 公平轮转、显式取消/排空及摘要验证。Spark 的批量打开加 chunk 获取不直接等于本项目单个 gRPC 批量流；不引入 Netty、额外 OpenBlocks 往返、连续分区合并或 JVM 缓冲治理。上游源码和测试已阅读，未执行上游套件；多机加速仍需独立测量。
+
 ### Exchange 的两种执行模式
 
 Exchange 的逻辑合同拥有 Schema、字段身份、分区规则和完整输入域，不以文件路径定义一张关系。分区由多个生产任务的贡献组成；存储位置可变化，逻辑块身份仍关联查询、Exchange、生产任务/Attempt、端口和桶。沿用现有 Dataset/RDD、Exchange、OutputTracker 与输入绑定，不建立 Catalog 中间表或第二份有效输出账本。

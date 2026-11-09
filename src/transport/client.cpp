@@ -79,6 +79,60 @@ void RpcClient::read_artifact(const std::string &key, uint64_t bytes,
     }
 }
 
+void RpcClient::read_artifacts(const std::vector<ArtifactReadRequest> &requests,
+    const std::function<void(size_t,const char *,size_t)> &consume,
+    const std::function<void(size_t,std::exception_ptr)> &completed,const CancellationContext &cancelled) {
+    cancelled();require(!requests.empty() && requests.size()<=2,"invalid artifact batch count");
+    wire::ArtifactBatchRequest request;uint64_t total=0;
+    for(const auto &item:requests) {
+        require(valid_key(item.key) && item.bytes<=1024*1024-total,"invalid artifact batch size/key");
+        total+=item.bytes;auto *part=request.add_artifacts();part->set_key(item.key);part->set_expected_bytes(item.bytes);
+    }
+    grpc::ClientContext context;context.set_wait_for_ready(true);
+    DownloadTimeout progress(context,timeout_ms_);
+    auto subscription=cancelled.subscribe([&context]{context.TryCancel();});
+    auto stub=stub_for(endpoint_,true);auto reader=stub->DownloadBatch(&context,request);
+    std::vector<uint64_t> remaining;for(const auto &item:requests)remaining.push_back(item.bytes);
+    size_t slot=0;bool drained=false;
+    try {
+        wire::ArtifactBatchChunk chunk;
+        while(reader->Read(&chunk)) {
+            cancelled();progress.received();
+            require(slot<requests.size() && chunk.slot()==slot,"invalid artifact batch slot/order");
+            if(chunk.end()) {
+                require(chunk.data().empty() && chunk.error().size()<=4096 && chunk.status_code()>=0 && chunk.status_code()<=16,
+                    "invalid artifact batch end");
+                std::exception_ptr error;
+                if(chunk.status_code()) {
+                    try {check_status(grpc::Status(static_cast<grpc::StatusCode>(chunk.status_code()),chunk.error()));}
+                    catch(...) {error=std::current_exception();}
+                } else require(remaining[slot]==0 && chunk.error().empty(),"artifact batch size mismatch");
+                const auto done=slot++;completed(done,error);
+            } else {
+                require(!chunk.status_code() && chunk.error().empty() && !chunk.data().empty() &&
+                    chunk.data().size()<=65536 && chunk.data().size()<=remaining[slot],"invalid artifact batch chunk");
+                consume(slot,chunk.data().data(),chunk.data().size());remaining[slot]-=chunk.data().size();
+            }
+        }
+        const auto status=reader->Finish();drained=true;progress.rethrow_error();cancelled();
+        // Older peers reject the new method before emitting any frame. Reuse
+        // the single-artifact path without retrying ambiguous network failures.
+        if(status.error_code()==grpc::StatusCode::UNIMPLEMENTED && slot==0 && remaining.front()==requests.front().bytes) {
+            for(size_t i=0;i<requests.size();++i) {
+                std::exception_ptr error;
+                try {read_artifact(requests[i].key,requests[i].bytes,[&](const char *data,size_t bytes){consume(i,data,bytes);},cancelled);}
+                catch(const NetworkError &){error=std::current_exception();}
+                completed(i,error);
+            }
+            return;
+        }
+        if(!status.ok() && slot<requests.size())check_status(status);
+        require(slot==requests.size(),"artifact batch missing completion");
+    } catch(...) {
+        context.TryCancel();if(!drained)reader->Finish();throw;
+    }
+}
+
 void RpcClient::download(const std::string &key,uint64_t bytes,const fs::path &destination,
     const CancellationContext &check_cancelled,
     const std::function<void(const char *,size_t)> &observe) {

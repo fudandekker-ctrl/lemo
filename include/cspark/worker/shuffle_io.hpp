@@ -175,6 +175,8 @@ public:
     // All admitted work drains before returning/throwing; first failure retains input ID.
     // finished(index, succeeded) can run concurrently; caller
     // synchronizes its metrics and accounts bytes only for successful files.
+    // Completion is a notification: a batch may deliver several blocks on one
+    // reader thread. Callbacks must not wait for another block notification.
     void fetch_many(const std::vector<ShuffleReadRequest> &requests, ShuffleReadBudget &budget,
         const CancellationContext &check_cancelled,
         const std::function<void(uint32_t, bool)> &finished) const;
