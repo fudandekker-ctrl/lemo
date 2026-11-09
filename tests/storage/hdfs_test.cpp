@@ -266,11 +266,11 @@ int main(int argc, char **argv) {
             setenv("CSPARK_HDFS_USER", argv[4], 1);
             auto instance = std::make_shared<cspark::DuckDBInstance>(std::string(argv[7]) + "/native", cspark::ExecutorResources{});
             cspark::DuckDBExecutor executor(instance), survivor(instance);
-            auto files = std::make_unique<cspark::StorageScanSession>(executor, argv[7], std::vector<std::string>{argv[3]});
+            auto files = std::make_unique<cspark::StorageScanSession>(executor, std::vector<std::string>{argv[3]});
             const auto path = files->location(argv[3]);
             if (path.rfind("hdfs://cspark-scan-", 0) != 0 || files->location(argv[3]) != path)
                 throw std::runtime_error("native scan did not retain an exact process-local capability");
-            cspark::StorageScanSession live(survivor, argv[7], {"hdfs://cluster/file"});
+            cspark::StorageScanSession live(survivor, {"hdfs://cluster/file"});
             const auto live_path = live.location("hdfs://cluster/file");
             auto check = [&](cspark::DuckDBExecutor &connection, const std::string &location) {
                 const auto remote = "SELECT id,value FROM read_parquet(" + cspark::sql_string(location) + ") WHERE id%7=0";
@@ -314,7 +314,7 @@ int main(int argc, char **argv) {
             return 0;
         }
         if (std::string(argv[5]) == "cancel-bridge") {
-            auto bridge = std::make_unique<cspark::HdfsRangeBridge>(reader, std::string(argv[7]) + "/bridge-cancel");
+            auto bridge = std::make_unique<cspark::HdfsRangeBridge>(reader);
             cspark::DuckDBExecutor executor(std::string(argv[7]) + "/query-cancel");
             executor.query("LOAD " + cspark::sql_string(std::string(argv[6]) + "/httpfs.duckdb_extension"));
             executor.query("SET http_retries=0");
@@ -343,7 +343,7 @@ int main(int argc, char **argv) {
             return 0;
         }
         if (std::string(argv[5]) == "parquet" || std::string(argv[5]) == "fileio-parquet") {
-            cspark::HdfsRangeBridge bridge(reader, std::string(argv[7]) + "/bridge");
+            cspark::HdfsRangeBridge bridge(reader);
             cspark::DuckDBExecutor executor(std::string(argv[7]) + "/query");
             executor.query("LOAD " + cspark::sql_string(std::string(argv[6]) + "/httpfs.duckdb_extension"));
             executor.query("SET http_retries=0");

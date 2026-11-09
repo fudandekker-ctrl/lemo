@@ -308,6 +308,7 @@ void test_task_scheduler_query_boundary() {
     std::vector<RemoteAttempt> events;
     std::atomic<bool> cancelled{false};
     NetworkSchedulingCallbacks callbacks;
+    callbacks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
     callbacks.check_cancelled = [&] { if (cancelled) throw std::runtime_error("cancelled"); };
     callbacks.submit_fenced = [](const std::function<void()> &submit) { submit(); };
     callbacks.read_result = [](const auto &, const auto &, const auto &) { return std::vector<std::string>{}; };

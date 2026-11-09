@@ -16,8 +16,7 @@ struct ScanReadStats {
 };
 class StorageScanSession {
 public:
-    StorageScanSession(DuckDBExecutor &executor, const std::filesystem::path &temporary,
-        const std::vector<std::string> &uris);
+    StorageScanSession(DuckDBExecutor &executor, const std::vector<std::string> &uris);
     ~StorageScanSession();
     StorageScanSession(const StorageScanSession &) = delete;
     StorageScanSession &operator=(const StorageScanSession &) = delete;

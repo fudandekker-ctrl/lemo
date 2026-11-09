@@ -138,7 +138,7 @@ int main(int argc, char **argv) {
         if (std::string(argv[2])=="held-read") {
             const auto root=std::filesystem::path(argv[3]).parent_path();
             cspark::DuckDBExecutor executor((root/"held").string());
-            auto files=std::make_unique<cspark::StorageScanSession>(executor,root,std::vector<std::string>{"hdfs://contract/stall"});
+            auto files=std::make_unique<cspark::StorageScanSession>(executor,std::vector<std::string>{"hdfs://contract/stall"});
             const auto path=files->location("hdfs://contract/stall");
             auto pending=std::async(std::launch::async,[&] {
                 try { executor.query("SELECT * FROM read_parquet("+cspark::sql_string(path)+")");return false; }
@@ -190,7 +190,7 @@ int main(int argc, char **argv) {
             const std::string uri="hdfs://contract/healthy";
             if(held) {
                 executor=std::make_unique<cspark::DuckDBExecutor>((root/"spill").string());
-                files=std::make_unique<cspark::StorageScanSession>(*executor,root,std::vector<std::string>{uri});
+                files=std::make_unique<cspark::StorageScanSession>(*executor,std::vector<std::string>{uri});
                 path=files->location(uri);
                 filesystem=&executor->register_file_system("cspark-hdfs-scan",nullptr);
                 for(unsigned i=0;i<8;++i)handles.push_back(filesystem->OpenFile(path,duckdb::FileFlags::FILE_FLAGS_READ));

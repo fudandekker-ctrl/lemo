@@ -180,10 +180,9 @@ struct NetworkCoordinator::Impl {
             check_cancelled();
             if(protocol!=2)throw WorkerCapabilityError("Worker does not support result lease protocol 2; upgrade matching Worker before cursor execution");
         };
-        // Preparation owns its request and immutable base. This Coordinator has
-        // no stateful prepare_attempt; capability cache access is mutex-protected
-        // and cancellation is atomic. DAG/output/Attempt transitions stay serial.
-        callbacks.concurrent_preparation = [](const RemoteTask &) { return true; };
+        // Preparation owns only request-local values and immutable Stage data;
+        // Worker capability checks run after binding the selected registration.
+        // DAG/output/Attempt transitions remain on the control thread.
         callbacks.prepare_task = [](RemoteTask request) { return make_remote_task_snapshot(std::move(request)); };
         callbacks.read_result = [this](const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result) {
             validate_output_candidate(request, result);
