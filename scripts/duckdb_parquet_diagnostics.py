@@ -98,7 +98,7 @@ def build(root, library, jobs):
                '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_UNITTESTS=OFF', '-DBUILD_SHELL=OFF',
                '-DDUCKDB_EXPLICIT_VERSION=v' + VERSION, '-DGIT_COMMIT_HASH=' + commit,
                '-DDUCKDB_EXTENSION_CONFIGS=' + str(config.resolve()), '-DEXTENSION_STATIC_BUILD=ON',
-               '-DDISABLE_UNITY=ON', '-DENABLE_JEMALLOC=OFF']
+               '-DENABLE_JEMALLOC=OFF']
     if os.uname().sysname == 'Darwin':
         command += ['-DOSX_BUILD_ARCH=' + os.uname().machine]
         if pathlib.Path('/opt/homebrew/opt/openssl@3').is_dir():
