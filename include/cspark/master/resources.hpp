@@ -2,6 +2,7 @@
 #include "cspark/protocol/remote_task.hpp"
 #include <functional>
 #include <optional>
+#include <memory>
 
 namespace cspark {
 class SchedulingOfferBatch;
@@ -48,6 +49,8 @@ struct SchedulingHooks {
     // caller owns its version. Includes draining/updating registrations as
     // unavailable so their live output ownership is not mistaken for loss.
     std::function<std::optional<std::vector<SchedulingCandidate>>(uint64_t &)> membership_snapshot = {};
+    // Subscribe before the initial snapshot. Wake only; token owns registration.
+    std::function<std::shared_ptr<void>(std::function<void()>)> subscribe_changes = {};
     // Confirmed remote termination, unlike abandoning a local reservation.
     // The sequence fences inventory captured before termination; zero is legacy.
     // Does not select output or renew membership. Optional for static backends.

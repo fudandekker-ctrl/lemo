@@ -70,14 +70,14 @@ struct ShuffleReadWindow::Impl {
     std::list<Entry *> idle,active,descriptors;
     std::map<uint32_t,Entry> entries;
     mutable std::mutex mutex;
-    std::condition_variable changed;
-    std::atomic<bool> stopped{false};
-    std::function<void()> check_cancelled;
+    CancellationEvent changed;
+    CancellationSource cancellation;
+    CancellationContext check_cancelled;
     std::exception_ptr failure;
     std::thread loader;
-    Impl(ShuffleReadBudget &budget,uint64_t capacity,std::function<void()> check,size_t limit)
-        :budget(budget),capacity(capacity),descriptor_limit(limit),check_cancelled(std::move(check)) {}
-    void check() const {if(stopped)throw Cancelled();if(check_cancelled)check_cancelled();}
+    Impl(ShuffleReadBudget &budget,uint64_t capacity,CancellationContext check,size_t limit)
+        :budget(budget),capacity(capacity),descriptor_limit(limit),check_cancelled(check.with(cancellation.token())) {}
+    void check() const {check_cancelled();}
     std::shared_ptr<Descriptor> file_for(Entry &entry) {
         std::lock_guard<std::mutex> lock(mutex);
         if(entry.descriptor)return entry.descriptor;
@@ -92,16 +92,18 @@ struct ShuffleReadWindow::Impl {
         return file;
     }
     Pin acquire(uint32_t input) {
-        check();std::unique_lock<std::mutex> lock(mutex);auto &entry=entries.at(input);
+        check();auto waiting=check_cancelled.subscribe(changed.notifier());
+        std::unique_lock<std::mutex> lock(mutex);auto &entry=entries.at(input);
         for(;;) {
+            const auto generation=changed.version();
             lock.unlock();check();lock.lock();
             if(failure)std::rethrow_exception(failure);
             if(entry.resident) {
                 return Pin(*this,entry);
             }
-            if(entry.loading){changed.wait_for(lock,std::chrono::milliseconds(10));continue;}
+            if(entry.loading){changed.wait(lock,generation);continue;}
             if(entry.request.source.bytes>capacity-used) {
-                if(idle.empty()){changed.wait_for(lock,std::chrono::milliseconds(10));continue;}
+                if(idle.empty()){changed.wait(lock,generation);continue;}
                 auto &victim=*idle.front();
                 std::error_code error;std::filesystem::remove(victim.request.destination,error);
                 if(error)throw ShuffleStagingError("cannot evict Shuffle input: "+error.message());
@@ -110,7 +112,7 @@ struct ShuffleReadWindow::Impl {
             }
             entry.loading=true;used+=entry.request.source.bytes;lock.unlock();
             try {
-                auto permit=ShuffleReader{}.fetch(input,entry.request.source,entry.request.destination,[this]{check();},&budget,
+                auto permit=ShuffleReader{}.fetch(input,entry.request.source,entry.request.destination,check_cancelled,&budget,
                     entry.request.expected_sha256);
                 struct stat verified{};
                 if(::lstat(entry.request.destination.c_str(),&verified)!=0 || !S_ISREG(verified.st_mode) ||
@@ -128,7 +130,7 @@ struct ShuffleReadWindow::Impl {
     }
 };
 ShuffleReadWindow::ShuffleReadWindow(std::vector<ShuffleReadRequest> requests,ShuffleReadBudget &budget,
-        uint64_t capacity,std::function<void()> check,size_t descriptor_limit):impl_(std::make_unique<Impl>(budget,capacity,std::move(check),descriptor_limit)) {
+        uint64_t capacity,CancellationContext check,size_t descriptor_limit):impl_(std::make_unique<Impl>(budget,capacity,std::move(check),descriptor_limit)) {
     impl_->check();if(descriptor_limit>64)throw std::invalid_argument("Shuffle descriptor cache limit exceeds 64");uint64_t total=0;
     for(auto &request:requests) {
         if(request.memory || !request.source.bytes || request.source.bytes>capacity || request.source.bytes>UINT64_MAX-total)
@@ -151,7 +153,7 @@ ShuffleReadWindow::ShuffleReadWindow(std::vector<ShuffleReadRequest> requests,Sh
     }
 }
 ShuffleReadWindow::~ShuffleReadWindow() {
-    impl_->stopped=true;impl_->changed.notify_all();if(impl_->loader.joinable())impl_->loader.join();
+    impl_->cancellation.cancel();impl_->changed.notify_all();if(impl_->loader.joinable())impl_->loader.join();
 }
 void ShuffleReadWindow::wait(uint32_t input) {auto pin=impl_->acquire(input);}
 void ShuffleReadWindow::read(uint32_t input,void *buffer,int64_t bytes,uint64_t offset) {

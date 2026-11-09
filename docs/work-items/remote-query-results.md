@@ -2,6 +2,8 @@
 
 状态：本地与远端结果租约已实现，专项及 PG 结果协议验证已完成；完整集成验收仍受下述既有失败项限制。真实三节点 HDFS 的远端输入、结果消费、回收及手动主备切换已专项验证；真实 S3 结果写入仍未验收。
 
+当前实现与原 master 文件生命周期目标的职责差异、处理状态及待决事项统一见[master 结果存储设计](../design/master.md#result-storage-modes)；本页的专项完成声明不表示该目标已经闭合。
+
 ## 范围与完成条件
 
 业务输入继续使用既有固定文件读取合同。本项只扩展普通 SELECT 的独立结果保留：local 保留 Worker 本地文件；cluster 由生产 Worker 发布到配置的 S3/HDFS 私有结果前缀。Shuffle、broadcast、spill 与进程日志不迁移。PG 仍按现有有界批次协议经 master 消费，master 不重新计算或汇集完整结果。
@@ -35,7 +37,7 @@
 
 远端消费先完整核对摘要，再通过原 ParquetResultStream 读取；这会增加一次完整远端校验读取，不作为性能优化交付。HDFS 另核对结果大小及跨 Range 的固定 FileStatus。Cursor 在等待其互斥锁前中断远端准备，ParquetResultStream 使用固定内核的永久停止标记，避免 I/O 重试清除取消状态。
 
-发布适配分别记录是否已派发实际 PUT/DataNode CREATE：未派发失败只回收本地暂存；完整应答记录 confirmed；已派发但未确认继续保留远端责任。未知 HDFS CREATE 同样不能凭 404 归还额度，必须先观察到固定内容后再删独占路径。取消等待 RetainResult/ReadResult 使用既有异步 gRPC 完成回调和有界轮询检查，无新增工作线程或 wire 状态。上传与首次读批使用任务预算（至少 3 秒），不再沿用短控制 RPC 预算；CloseQuery 只中断仍在发布的结果，不撤销已交付独立租约。
+发布适配分别记录是否已派发实际 PUT/DataNode CREATE：未派发失败只回收本地暂存；完整应答记录 confirmed；已派发但未确认继续保留远端责任。未知 HDFS CREATE 同样不能凭 404 归还额度，必须先观察到固定内容后再删独占路径。RetainResult 取消等待仍使用既有异步 gRPC 完成回调和有界轮询检查；ReadResult 接收游标关闭 token，直接取消单次 RPC 并等调用退出后回收上下文。两者不新增工作线程或 wire 状态。上传与首次读批使用任务预算（至少 3 秒），不再沿用短控制 RPC 预算；CloseQuery 只中断仍在发布的结果，不撤销已交付独立租约。
 
 聚焦入口为 `worker_output_contract`（并发发布/取消、独立持有、删除失败/reaper）、`result_cursor`（有界批次、重放、等待中关闭）、`s3_write` 和 `hdfs_transport`（生产 Worker 保留及读批、删除本地副本后远端消费、空结果、NULL/顺序和回收；生产 Coordinator 全局排序、超过 3 秒的上传、取消后晚到创建的回收），以及 `module_boundaries`、`documentation`。结果流、QueryService 与 PG 消费回归使用原 `result_stream`、`cluster_service`、`pg_resident_protocol`。接口夹具不是真实 MinIO/Hadoop 或物理多机验收；最终报告与独立审查单独核对。
 

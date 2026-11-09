@@ -10,12 +10,12 @@ using namespace transport_detail;
 namespace {
 template<class Response, class Request, class Method>
 Response call_worker(const Endpoint &endpoint, int timeout, const Request &request, Method method,
-    RpcClass kind = RpcClass::Control) {
+    RpcClass kind = RpcClass::Control,const CancellationContext &cancelled = {}) {
     Response response;
     try {unary(endpoint, timeout, [&](auto channel, auto &context) {
         auto stub=wire::Worker::NewStub(channel);
         return ((*stub).*method)(&context,request,&response);
-    }, kind);}catch(const RpcStatusError &error){
+    }, kind,cancelled);}catch(const RpcStatusError &error){
         if(error.status.error_code()==grpc::StatusCode::NOT_FOUND || error.status.error_code()==grpc::StatusCode::FAILED_PRECONDITION)throw NetworkError(error.what());
         throw;
     }
@@ -130,15 +130,11 @@ std::vector<std::string> NetworkClient::output_hashes(const std::string &incarna
     return {result.sha256().begin(),result.sha256().end()};
 }
 std::shared_ptr<const wire::ResultBatch> NetworkClient::read_result(const std::string &incarnation,
-    const std::string &key,const std::string &cursor,uint64_t sequence,const ResultDescriptor &descriptor,
-    const std::function<void()> &check_cancelled) {
+    const std::string &key,const std::string &cursor,uint64_t sequence,const ResultDescriptor &descriptor,const CancellationContext &cancelled) {
     auto request=session_request<wire::ReadResultRequest>(incarnation);
     request.set_key(key);request.set_cursor_id(cursor);request.set_sequence(sequence);
     *request.mutable_descriptor_()=protobuf::to_wire(descriptor);
-    auto response=check_cancelled?wait_worker<wire::FetchBatchResponse>(endpoint_,timeout_ms_,request,
-        [](auto &stub,auto *context,auto *request,auto *response,auto done) {
-            stub.async()->ReadResult(context,request,response,std::move(done));
-        },check_cancelled):call_worker<wire::FetchBatchResponse>(endpoint_,timeout_ms_,request,&wire::Worker::Stub::ReadResult);
+    auto response=call_worker<wire::FetchBatchResponse>(endpoint_,timeout_ms_,request,&wire::Worker::Stub::ReadResult,RpcClass::Control,cancelled);
     require(response.sequence()==sequence,"remote result response sequence differs");
     if(response.has_error()) {
         require(response.error().sqlstate().size()==5 && response.error().sqlstate().find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")==std::string::npos &&

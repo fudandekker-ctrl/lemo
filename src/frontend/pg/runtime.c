@@ -165,7 +165,7 @@ static void explain_native_plan(const char *wire,ExplainState *es) {
     if(!rpc)cspark_pg_abi_error(&error);
     PG_TRY();{
         const char *response=NULL;int ready;
-        while(!(ready=cspark_pg_rpc_poll(rpc,&response,&error)))cspark_pg_wait_interrupt();
+        while(!(ready=cspark_pg_rpc_poll(rpc,&response,&error)))cspark_pg_wait_fd(cspark_pg_rpc_wait_fd(rpc));
         if(ready<0)cspark_pg_abi_error(&error);
         /* PG owns format-specific escaping, including JSON/XML/YAML. */
         ExplainPropertyText("Distributed Plan",response,es);

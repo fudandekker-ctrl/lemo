@@ -49,7 +49,6 @@ extern char *cspark_master_endpoint;
 extern int cspark_partition_count, cspark_batch_rows, cspark_batch_bytes;
 void cspark_pg_unsupported(const char *message) pg_attribute_noreturn();
 void cspark_pg_abi_error(const CsparkPgError *error) pg_attribute_noreturn();
-void cspark_pg_wait_interrupt(void);
 void cspark_pg_wait_fd(int fd);
 bool cspark_pg_mapped(Oid relid);
 const char *cspark_pg_mapped_source(Oid relid);

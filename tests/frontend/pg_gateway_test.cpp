@@ -37,6 +37,7 @@ int wait(void *session,CsparkPgError &error){
         check(::poll(&completion,1,10000)==1 && (completion.revents&POLLIN),"Session completion did not wake");}
 }
 #include "status_retry_contracts.hpp"
+#include "result_event_contracts.hpp"
 int main(int argc,char **argv){
     const auto root=fs::temp_directory_path()/("cspark-pg-gateway-"+std::to_string(getpid()));
     std::ostringstream trace;
@@ -52,6 +53,7 @@ int main(int argc,char **argv){
         db.query("COPY (SELECT i::BIGINT AS user_id, CASE WHEN i%7=0 THEN NULL ELSE i END::BIGINT AS amount FROM range(1000) t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
         const auto plan=test::scan_query_fixture("orders",TableDefinition({file},raw_schema()));const auto wire=encode_native_query(plan);
         if(argc==2 && std::string(argv[1])=="--status-retry") {verify_status_retry(plan,file);fs::remove_all(root);return 0;}
+        verify_result_events(plan,file);
         std::atomic<bool> changed{false};std::atomic<unsigned> resolved{0};
         ClusterQueryService master({"127.0.0.1",0},"127.0.0.1",root/"master",{},5000,
             [&](const NativeQuery &p,uint32_t partitions,const std::string &role,const cspark::PlanningCheck &){

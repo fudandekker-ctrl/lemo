@@ -146,6 +146,18 @@ Portal 持有独立引擎状态而非 QueryDesc/EState。结果通过公共类�
 
 现有关系/函数 ACL 检查和 PG 缓存依赖分别承担权限与失效，不构成任意 UDF/远程身份系统已完成的证明。参数、两种 Describe、缓存失效与来源刷新须保持同一类型签名；尚未闭合的会话语义、函数替换/撤权组合仍由[类型语义差异](../reference/type-semantics-differences.md#semantic-baseline-migration)及[函数准入](../reference/sql-foundations.md#函数内联与尚未实现的扩展)界定。
 
+### 完成通知、消费背压与取消
+
+SQL 完成复用 Master 的 WaitQuery：终态变化立即回复，到达等待期限返回当前状态以继续观察/续租。CLI cluster-sql 同样使用 WaitQuery，成功后只获取一次 artifact 描述，不再每100ms查询状态。通信失败的50→100→200→250ms退避、连续10秒失败预算及独立RPC deadline保留，等待到期不等于SQL失败。
+
+Session 保留一个辅助线程，使用完成通知和下一次续租的绝对期限等待，不再每100ms检查进展。一次只允许一个在途 FetchBatch，等待长Fetch时仍可按原1秒周期续消费租约；当前批次未消费时不发下一批。cspark_pg_session_next 在锁内归还批次、登记需求并通知。公共 FetchBatch 只接受 batch/error，旧25ms Pending重试分支删除；内部延期回复标记仍由QueryService拥有。序号、最近批次重放、Fetch限额和Worker读取并发不变。
+
+Query ID分配、批次就绪及失败先发布状态再写完成管道。尚无批次时，poll在状态锁内取走通知，backend随后核对Query ID；有批次/失败时保持可读，直到消费者确认，通知先于等待不会丢失。PG只等待有效FD、自己的latch及postmaster死亡，不再用20ms超时发现进展；Describe/Explain等现有完成FD调用者共用该等待。缺失FD是错误，不以旧定时轮询兜底。辅助线程不调用PG API，PG中断和statement timeout继续由backend处理。
+
+Session关闭先设置停止围栏，再取消所属的观察/Fetch RPC并唤醒辅助线程；Fetch回调退出后才销毁其捕获状态。结果游标显式close先发本地取消通知，中断所属Master→Worker ReadResult，等待fetch退出再关闭Worker读者。取消一个前端Fetch观察者或其deadline不取消共享读取，不提前释放服务器延期名额；保持同序号重试合同。关闭后的迟到结果不发布，不把成功SQL重跑，也不将内部INSERT的结果未知解释为回滚；清理RPC使用独立生命周期通道及原有超时/重试。
+
+机制核对：Spark v4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 JobWaiter、SparkContext.submitJob、RDD.toLocalIterator，以及JobCancellationSuite的job group隔离与部分缓存拒绝；采用完成Promise、按需求推进和异步取消，保留cspark有界批次而非整分区收集。PostgreSQL 17.4的latch.h、latch.c、pqcomm.c规定先清通知再查状态、FD/latch阻塞及可中断输出；test_shm_mq的worker与SQL场景提供消息/停止交接参照。gRPC v1.76.0（`f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`）的server_callback.h生命周期、ClientContext.TryCancel与ClientCallbackEnd2endTest.CancelRpcBeforeStart支持单RPC取消及完成回调后回收。未运行上游测试；本地测试结果以交付报告解释，不声称已证明集群性能提升。
+
 ## 5. 旁路与范围
 
 普通业务 EXPLAIN 转换/展示但不提交；EXPLAIN ANALYZE 经专属路径远端执行，不调用本地 Executor。SQL PREPARE/EXECUTE 与前向 DECLARE/FETCH/CLOSE 接入 Portal 分派；SCROLL/WITH HOLD、SPI/函数包装、COPY/CTAS 等未支持路径明确拒绝，不退回本地业务扫描或写入。

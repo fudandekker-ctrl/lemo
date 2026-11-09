@@ -1,4 +1,5 @@
 #pragma once
+#include "cspark/common/cancellation.hpp"
 #include "cspark/transport/endpoint.hpp"
 #include <cstddef>
 #include <filesystem>
@@ -31,9 +32,9 @@ public:
     // Consume bounded transport chunks without a mandatory disk copy.
     void read_artifact(const std::string &key, uint64_t bytes,
         const std::function<void(const char *, size_t)> &consume,
-        const std::function<void()> &check_cancelled = {});
+        const CancellationContext &check_cancelled = {});
     void download(const std::string &key, uint64_t bytes, const std::filesystem::path &destination,
-        const std::function<void()> &check_cancelled = {},
+        const CancellationContext &check_cancelled = {},
         const std::function<void(const char *,size_t)> &observe = {});
 protected:
     Endpoint endpoint_;

@@ -70,9 +70,10 @@ void work_pool_startup_contracts() {
 // another download's idle deadline (transport's per-stream contract).
 class TimeoutDownloadService : public wire::Transport::Service {
 public:
-    std::atomic<unsigned> cancelled{0};
+    std::atomic<unsigned> cancelled{0},started{0},stalled_started{0};
     grpc::Status Download(grpc::ServerContext *context, const wire::ArtifactRequest *request,
         grpc::ServerWriter<wire::ArtifactChunk> *writer) override {
+        ++started;
         wire::ArtifactChunk chunk;chunk.set_data("x");
         if(request->key()=="progress") {
             for(unsigned i=0;i<12;++i) {
@@ -81,6 +82,7 @@ public:
             }
             return grpc::Status::OK;
         }
+        ++stalled_started;
         if(request->key()=="partial")writer->Write(chunk);
         const auto limit=std::chrono::steady_clock::now()+5s;
         while(!context->IsCancelled() && std::chrono::steady_clock::now()<limit)
@@ -113,6 +115,34 @@ void download_connection_timeout(const fs::path &root) {
         "connection readiness wait escaped the download idle timeout");
     check(!fs::exists(root/"timeout-connect") && !has_download_staging(root),
         "connection timeout left a destination or staging file");
+}
+void download_cancellation_contracts(const fs::path &root) {
+    TimeoutDownloadService service;grpc::ServerBuilder builder;int port=0;
+    builder.AddListeningPort("127.0.0.1:0",grpc::InsecureServerCredentials(),&port);builder.RegisterService(&service);
+    auto server=builder.BuildAndStart();check(bool(server),"cancel fixture failed to start");
+    struct Stop {grpc::Server &server;~Stop(){server.Shutdown();server.Wait();}} stop{*server};
+    const Endpoint endpoint{"127.0.0.1",static_cast<uint16_t>(port)};
+    auto flowing=std::async(std::launch::async,[&]{RpcClient(endpoint,10000).download("progress",12,root/"cancel-peer");});
+    for(bool partial:{false,true}) {
+        CancellationSource source;std::atomic<unsigned> received{0};const auto before=service.stalled_started.load();
+        const auto destination=root/(partial?"cancel-partial":"cancel-idle");
+        std::future<bool> pending;
+        struct Cancel {CancellationSource &source;~Cancel(){source.cancel();}} cancel{source};
+        pending=std::async(std::launch::async,[&]{
+            try {RpcClient(endpoint,10000).download(partial?"partial":"idle",12,destination,CancellationContext{}.with(source.token()),[&](const char *,size_t){++received;});}
+            catch(const Cancelled &){return true;}return false;
+        });
+        wait_for([&]{return service.stalled_started>before && (!partial || received>0);});source.cancel();
+        check(pending.wait_for(2s)==std::future_status::ready && pending.get(),"stalled stream cancellation waited for its 10s idle timeout");
+        check(!fs::exists(destination),"cancelled stream published partial bytes");
+    }
+    flowing.get();check(fs::file_size(root/"cancel-peer")==12,"cancellation closed an unrelated stream on the same channel");
+    wait_for([&]{return service.cancelled==2;});
+    CancellationSource early;early.cancel();bool cancelled=false;
+    try {RpcClient(endpoint,10000).download("idle",12,root/"cancel-early",CancellationContext{}.with(early.token()));}
+    catch(const Cancelled &){cancelled=true;}
+    check(cancelled && !fs::exists(root/"cancel-early") && !has_download_staging(root),"early cancellation leaked download staging");
+    std::cerr<<"PASS explicit download cancellation: idle partial early same-channel peer and private staging cleanup\n";
 }
 void download_timeout_contracts(const fs::path &root) {
     TimeoutDownloadService service;
@@ -602,6 +632,7 @@ int main(int argc,char **argv) {
         }
         check(argc==1,"unknown transport test arguments");
         work_pool_startup_contracts();
+        download_cancellation_contracts(root);
         download_timeout_contracts(root);
         std::ostringstream trace;
         struct TraceCapture {
@@ -783,6 +814,17 @@ int main(int argc,char **argv) {
             FixtureClient(endpoint, 3000).download("payload", 200000, root / "repeated");
             check(fs::file_size(root / "repeated") == 200000, "repeated download changed bytes");
             fs::remove(root / "repeated");
+        }
+        {
+            // Exercise the trace fallback deliberately. RpcClient now always
+            // drains Finish, so its cancellation is no longer an abandoned RPC.
+            grpc::ClientContext context;
+            context.set_deadline(std::chrono::system_clock::now()+3s);
+            wire::ArtifactRequest request;request.set_key("payload");request.set_expected_bytes(200000);
+            auto reader=transport_detail::stub_for(endpoint,true)->Download(&context,request);
+            wire::ArtifactChunk chunk;
+            check(reader->Read(&chunk),"abandoned trace fixture did not establish a stream");
+            context.TryCancel(); // This raw fixture intentionally omits Finish.
         }
         unsigned checks = 0; bool cancelled = false;
         try { FixtureClient(endpoint, 3000).download("payload", 200000, root / "cancelled",

@@ -42,7 +42,7 @@ void result_store_contract(const std::filesystem::path &root) {
             // An engine/configuration wait must never own Worker state locking.
             std::lock_guard<std::mutex> lock(state);++opened;
             return std::make_shared<ResultCursor>(descriptor,
-                [](uint64_t) {return std::shared_ptr<const wire::ResultBatch>{};},
+                [](uint64_t,const CancellationContext &) {return std::shared_ptr<const wire::ResultBatch>{};},
                 [&] {std::lock_guard<std::mutex> guard(state);++closed;});
         },
         [&](const std::string &,const std::string &,const std::string &,const LogContext &) {
@@ -192,7 +192,7 @@ void result_store_contract(const std::filesystem::path &root) {
         [&](const fs::path &path,const ResultDescriptor &description,uint64_t,const std::string &) {
             check(path.string().rfind("s3://results/",0)==0,"remote reader used local cache");
             return std::make_shared<ResultCursor>(description,
-                [](uint64_t) {return std::shared_ptr<const wire::ResultBatch>{};},[] {});
+                [](uint64_t,const CancellationContext &) {return std::shared_ptr<const wire::ResultBatch>{};},[] {});
         },[](const std::string &,const std::string &,const std::string &,const LogContext &) {},
         {[&](const std::string &value) {return "s3://results/"+value;},
          [&](const fs::path &,const std::string &,const FileFingerprint &receipt,const std::atomic<bool> &stop,bool &dispatched) {

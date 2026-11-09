@@ -9,9 +9,9 @@
 namespace cspark {
 // The execution owner supplies its terminal mutex. This object owns only
 // dispatch admission and in-flight call lifetimes, never the query outcome.
-class DispatchFence {
+template<class Mutex> class BasicDispatchFence {
 public:
-    explicit DispatchFence(std::mutex &terminal_mutex) : mutex_(terminal_mutex) {}
+    explicit BasicDispatchFence(Mutex &terminal_mutex) : mutex_(terminal_mutex) {}
     std::shared_ptr<void> acquire(const std::function<void()> &check_admission = {}) {
         return acquire_impl(check_admission, true);
     }
@@ -25,7 +25,7 @@ public:
     }
     // Called by the outcome owner while holding its terminal mutex. Waiting
     // releases that mutex; all concurrent/repeated cancel callers must drain.
-    void close_and_wait(std::unique_lock<std::mutex> &lock) {
+    void close_and_wait(std::unique_lock<Mutex> &lock) {
         if (!lock.owns_lock() || lock.mutex() != &mutex_)
             throw std::logic_error("dispatch fence requires terminal lock");
         closed_ = true;
@@ -33,12 +33,12 @@ public:
     }
 private:
     struct Permit {
-        DispatchFence *owner = nullptr;
+        BasicDispatchFence *owner = nullptr;
         ~Permit() { if (owner) owner->finish(); }
     };
     std::shared_ptr<void> acquire_impl(const std::function<void()> &check_admission, bool wait) {
         auto permit = std::make_shared<Permit>();
-        std::unique_lock<std::mutex> lock(mutex_, std::defer_lock);
+        std::unique_lock<Mutex> lock(mutex_, std::defer_lock);
         if (wait) lock.lock();
         else if (!lock.try_lock()) return {};
         if (closed_) throw Cancelled();
@@ -50,14 +50,15 @@ private:
     void finish() {
         bool idle;
         {
-            std::lock_guard<std::mutex> lock(mutex_);
+            std::lock_guard<Mutex> lock(mutex_);
             idle = --active_ == 0;
         }
         if (idle) changed_.notify_all();
     }
-    std::mutex &mutex_;
-    std::condition_variable changed_;
+    Mutex &mutex_;
+    std::condition_variable_any changed_;
     size_t active_ = 0;
     bool closed_ = false;
 };
+using DispatchFence = BasicDispatchFence<std::mutex>;
 } // namespace cspark

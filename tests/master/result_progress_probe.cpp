@@ -113,15 +113,15 @@ struct ResultProgressProbe {
     }
     static void limits() {
         Fixture f(100,4,"status-ready");f.hold_read=true;
-        const auto begin=Clock::now();f.step();const auto end=Clock::now();
+        f.step();
         await([&]{return f.reads==2;});
         check(f.query->result_reads_==2 && f.manager->tasks_[0].reading_result.valid() &&
             f.manager->tasks_[1].reading_result.valid() && !f.manager->tasks_[2].reading_result.valid(),
             "per-Query read admission did not stop at two");
         for(size_t i=2;i<4;++i) {
             const auto wake=f.manager->tasks_[i].wake_at;
-            check(wake && *wake>=begin+std::chrono::milliseconds(5) && *wake<=end+std::chrono::milliseconds(5),
-                "read-credit waiter did not retain the production 5ms deadline");
+            check(!wake && f.manager->tasks_[i].read_waiter.has_value(),
+                "read-credit waiter retained a polling deadline or lost its event registration");
         }
         auto extra=f.pool.submit([]{return 42;});
         check(extra && extra->get()==42,"two read permits were confused with four pool threads");
@@ -141,13 +141,13 @@ struct ResultProgressProbe {
     }
     static void serial_and_timer() {
         Fixture f(100,4,"hash-ready");f.hold_confirm=true;
-        const auto begin=Clock::now();f.step();const auto end=Clock::now();
+        f.step();
         await([&]{return f.confirms==1;});
         check(f.query->validation_busy_ && f.manager->tasks_[0].validating.valid() &&
             !f.manager->tasks_[1].validating.valid(),"confirmation was not Query-serial");
         const auto deadline=f.manager->tasks_[1].wake_at;
-        check(deadline && *deadline>=begin+std::chrono::milliseconds(5) && *deadline<=end+std::chrono::milliseconds(5),
-            "confirmation waiter lost its 5ms deadline");
+        check(!deadline && f.manager->tasks_[1].confirm_waiter.has_value(),
+            "confirmation waiter retained a polling deadline or lost its event registration");
         f.query->wake_scheduler_();
         check(!f.manager->tasks_[1].work_queued && f.manager->tasks_[1].wake_at==deadline,
             "generic wake hint unexpectedly queued a dependent waiter");
@@ -157,9 +157,6 @@ struct ResultProgressProbe {
         const auto events=f.manager->inbox_->take(64);
         check(events.size()==1 && events.front().first==0 && !f.manager->tasks_[1].work_queued &&
             f.manager->tasks_[1].wake_at==deadline,"completion notification queued unrelated confirmation waiters");
-        // Keep deadlines deliberately far away after checking their production
-        // 5ms value, so the assertion cannot accidentally pass on timer expiry.
-        for(size_t i=1;i<4;++i)f.manager->arm(i,Clock::now()+std::chrono::hours(1));
         f.manager->completion(0,*f.query)(); // Restore the inspected own event.
         f.step();
         check(!f.query->validation_busy_ && f.manager->tasks_[1].work_queued && !f.manager->tasks_[1].wake_at &&
@@ -167,7 +164,7 @@ struct ResultProgressProbe {
         for(unsigned i=0;i<8;++i)f.query->wake_result_waiters();
         check(!f.manager->tasks_[2].work_queued && f.query->result_confirm_waiters_.size()==3,
             "one free confirmation slot woke a herd of dependents");
-        std::cout<<"RESULT_CONFIRM_LIMIT admitted=1 completed_future_still_busy=1 own_completion_events=1 notify_on_consume=1 retry_fallback_ms=5\n";
+        std::cout<<"RESULT_CONFIRM_LIMIT admitted=1 completed_future_still_busy=1 own_completion_events=1 notify_on_consume=1 retry_fallback_ms=0\n";
     }
     static void cleanup_boundaries() {
         for(unsigned mode=0;mode<3;++mode) {
@@ -223,15 +220,15 @@ struct ResultProgressProbe {
             f.query->wait_for_result(*f.manager,i,true);
         }
         f.query->wake_result_waiters();f.step();
-        check(f.confirms==0 && !f.query->validation_busy_ && f.query->result_pool_retry_!=Time{},
+        check(f.confirms==0 && !f.query->validation_busy_ && f.query->result_pool_blocked_,
             "saturated pool fixture unexpectedly admitted confirmation");
-        // Repeated hints during backoff must not cycle through the remaining
+        // Repeated hints while blocked must not cycle through the remaining
         // FIFO while no actual shared-pool capacity has returned.
-        f.query->result_pool_retry_=Clock::now()+std::chrono::hours(1);
+        f.query->result_pool_blocked_=true;
         for(unsigned i=0;i<8;++i)f.query->wake_result_waiters();
         for(size_t i=1;i<4;++i)check(!f.manager->tasks_[i].work_queued,"pool-full notification spun through dependents");
         gate.open();
-        std::cout<<"PASS RESULT_POOL_FULL: bounded queue rejection keeps timed fallback, suppresses dependent notification storm\n";
+        std::cout<<"PASS RESULT_POOL_FULL: bounded queue rejection waits for capacity notification, suppresses dependent notification storm\n";
     }
     static void cross_taskset_retirement() {
         Fixture first(100,1,"hash-ready"), second(100,1,"hash-ready",2);

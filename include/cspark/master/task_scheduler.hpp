@@ -4,6 +4,7 @@
 #include "cspark/master/task_set_manager.hpp"
 #include "cspark/master/async_work.hpp"
 #include "cspark/master/dispatch_budget.hpp"
+#include "cspark/master/scheduling_signal.hpp"
 #include <map>
 #include <memory>
 #include <set>
@@ -19,6 +20,7 @@ struct PreparedTaskResult {
 };
 struct NetworkSchedulingCallbacks {
     std::function<void()> check_cancelled;
+    std::function<std::shared_ptr<void>(std::function<void()>)> subscribe_execution;
     // Selection fence when the nonblocking select_fenced hook is absent.
     // Dispatch uses acquire_dispatch and retains its lease through the reply.
     std::function<void(const std::function<void()> &)> submit_fenced;
@@ -55,7 +57,10 @@ public:
     void initialize();
     uint64_t submit_tasks(StageExecutionIdentity execution, std::vector<RemoteTask> requests,
         std::function<RemoteTask(const TaskIdentity &)> materialize = {});
-    std::vector<TaskSetEvent> poll();
+    std::vector<TaskSetEvent> poll(); // Nonblocking observation, also requests a control turn.
+    std::vector<TaskSetEvent> wait_events(std::chrono::steady_clock::time_point until =
+        std::chrono::steady_clock::time_point::max());
+    void acknowledge_events();
     std::vector<SchedulingWorker> take_worker_losses();
     ~TaskSchedulerQuery();
     // Read-only references require a quiescent/detached context. Active state
@@ -78,7 +83,7 @@ public:
     // Exact registrations that acquired a reservation, including unknown sends.
     // Owned descriptors survive Backend member compaction. Read after detach.
     std::vector<SchedulingWorker> cleanup_workers() const;
-    std::unique_lock<std::recursive_mutex> lock_state() { return std::unique_lock<std::recursive_mutex>(mutex_); }
+    std::unique_lock<SchedulingMutex<std::recursive_mutex>> lock_state() { return std::unique_lock<SchedulingMutex<std::recursive_mutex>>(mutex_); }
     // Withdraw pending readiness, stop central advancement and join in-flight callback/I/O work
     // before the Coordinator releases outputs or callback owners.
     void detach();
@@ -144,8 +149,12 @@ private:
     struct AttemptLocation { TaskSetManager *manager; size_t index; };
     std::unordered_map<std::string, AttemptLocation> attempt_locations_;
     std::map<std::pair<uint32_t, uint32_t>, uint32_t> next_attempt_;
-    std::recursive_mutex mutex_;
-    std::condition_variable_any changed_;
+    SchedulingMutex<std::recursive_mutex> mutex_;
+    std::shared_ptr<SchedulingEvent> dag_wake_ = std::make_shared<SchedulingEvent>();
+    std::shared_ptr<std::atomic<bool>> ready_ = std::make_shared<std::atomic<bool>>(true);
+    std::shared_ptr<void> resource_subscription_, execution_subscription_;
+    bool dag_handoff_pending_ = false;
+    std::chrono::steady_clock::time_point next_wake_ = std::chrono::steady_clock::time_point::max();
     bool detached_ = false;
     AsyncWorkPool *transport_pool_ = nullptr, *result_pool_ = nullptr;
     AsyncWorkPool *preparation_pool_ = nullptr, *sender_pool_ = nullptr;
@@ -157,7 +166,7 @@ private:
     // Control-owner-only, at most one entry per Task/phase. Entries are removed
     // before the owning manager is erased; background completions never use them.
     TaskSetManager::ResultWaitQueue result_read_waiters_, result_confirm_waiters_;
-    std::chrono::steady_clock::time_point result_pool_retry_;
+    bool result_pool_blocked_ = false;
     static constexpr size_t submission_limit_ = 2, dispatch_pipeline_limit_ = 4;
     size_t submissions_ = 0, dispatch_pending_ = 0;
     std::vector<std::future<void>> background_;
@@ -183,18 +192,10 @@ public:
     std::string diagnostics();
 private:
     struct WakeSignal {
-        void notify() {
-            { std::lock_guard<std::mutex> lock(mutex); pending = true; }
-            changed.notify_one();
-        }
-        void wait() {
-            std::unique_lock<std::mutex> lock(mutex);
-            changed.wait_for(lock, std::chrono::milliseconds(5), [&] { return pending; });
-            pending = false;
-        }
-        std::mutex mutex;
-        std::condition_variable changed;
-        bool pending = false;
+        SchedulingEvent event;
+        std::atomic<bool> all{false};
+        void notify() { event.notify(); }
+        void notify_all_queries() { all.store(true); event.notify(); }
     };
     void run();
     // Shared by queued closures: notification remains safe during pool drain.

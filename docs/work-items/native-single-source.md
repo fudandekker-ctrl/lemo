@@ -83,7 +83,3 @@ pg_adapter、bound_plan、pg_native_query、typed_execution、module_boundaries�
 既有双源 Join 用例继续随这些入口通过。文档本地链接及 diff 检查通过。
 
 默认开关保持关闭；验证限本机 loopback，没有多主机、容量、上游完整测试或生产 HA 证明。
-本阶段与此前两个阶段的改动仍未提交、未推送；最近本地提交为 `013b339`。
-
-
-后续提交状态：本阶段已随 `46b13e1` 统一本地提交，未推送；上述验证记录不因此重复运行。

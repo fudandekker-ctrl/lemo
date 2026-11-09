@@ -50,6 +50,7 @@ public:
                      const Callbacks &callbacks, const std::string &detail);
 private:
     void initialize_stages();
+    OptionalPreparation::Time next_preparation_ = OptionalPreparation::Time::max();
     enum class State { Waiting, Running, Completed, Failed, Cancelled };
     void set_state(uint32_t stage, State state, const std::string &detail = {});
     struct Stage {

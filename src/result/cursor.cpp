@@ -35,7 +35,7 @@ std::shared_ptr<const wire::ResultBatch> ResultCursor::fetch_batch_shared(uint64
     if(!failure_state_.empty())throw ResultFetchError(failure_state_,failure_);
     try {
         if(fetch_) {
-            auto response=fetch_(sequence);
+            auto response=fetch_(sequence,CancellationContext{}.with(cancellation_.token()));
             wire_text::require(response && response->sequence()==sequence && response->columns()==descriptor_.schema.size(),"remote result batch identity differs");
             protobuf::validate_result_batch(*response,descriptor_.limits);
             if(stopping_)throw Cancelled();
@@ -89,7 +89,7 @@ std::shared_ptr<const wire::ResultBatch> ResultCursor::fetch_batch_shared(uint64
     }
 }
 void ResultCursor::close() {
-    stopping_=true;if(cancel_)cancel_();
+    stopping_=true;cancellation_.cancel();if(cancel_)cancel_();
     auto stream=std::atomic_load(&stream_);if(stream)stream->request_stop();
     stream.reset(); // Do not retain an open partition while its owner returns quota.
     std::lock_guard<std::mutex> guard(mutex_);

@@ -129,7 +129,7 @@ void run(bool pipeline,const std::string &mode) {
             if(released) {cancelled=true;query->abandon(true);query->detach();break;}
         }
         try {
-            for(const auto &event:query->poll()) {
+            for(const auto &event:cspark::test::observe_scheduler(*query)) {
                 check(event.kind==TaskSetEventKind::Completed,"Busy consumed the execution retry budget");completed=true;
             }
         }catch(const std::exception &error) {
@@ -188,8 +188,8 @@ void ready_budget_pressure() {
     allow_peer=true;
     bool one=false,two=false;
     wait([&]{
-        for(const auto &event:query->poll()){check(event.kind==TaskSetEventKind::Completed,"pressure query failed");one=true;}
-        for(const auto &event:other->poll()){check(event.kind==TaskSetEventKind::Completed,"ready peer failed");two=true;}
+        for(const auto &event:cspark::test::observe_scheduler(*query)){check(event.kind==TaskSetEventKind::Completed,"pressure query failed");one=true;}
+        for(const auto &event:cspark::test::observe_scheduler(*other)){check(event.kind==TaskSetEventKind::Completed,"ready peer failed");two=true;}
         return one && two;
     });
     check(probe.selected==1 && peer.selected==1 && probe.second_calls==1,"ready budget release did not resume re-selection");

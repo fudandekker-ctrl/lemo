@@ -58,8 +58,7 @@ public:
     bool release_result(const std::string &incarnation, const std::string &key);
     bool release_results(const std::string &incarnation, const std::string &query);
     std::shared_ptr<const wire::ResultBatch> read_result(const std::string &incarnation, const std::string &key,
-        const std::string &cursor, uint64_t sequence, const ResultDescriptor &descriptor,
-        const std::function<void()> &check_cancelled = {});
+        const std::string &cursor, uint64_t sequence, const ResultDescriptor &descriptor, const CancellationContext &cancelled = {});
     void close_result(const std::string &incarnation, const std::string &key, const std::string &cursor);
     RemoteStatus status(const std::string &incarnation, const TaskIdentity &id);
 };

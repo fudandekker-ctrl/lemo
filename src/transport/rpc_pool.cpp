@@ -147,12 +147,17 @@ std::shared_ptr<wire::Transport::Stub> stub_for(const Endpoint &endpoint, bool d
     return wire::Transport::NewStub(channel_for(endpoint, data, false));
 }
 void unary(const Endpoint &endpoint, int timeout_ms,
-    const std::function<grpc::Status(std::shared_ptr<grpc::Channel>, grpc::ClientContext &)> &call, RpcClass kind) {
+    const std::function<grpc::Status(std::shared_ptr<grpc::Channel>, grpc::ClientContext &)> &call, RpcClass kind,
+    const CancellationContext &cancelled) {
+    cancelled();
     grpc::ClientContext context;
     context.set_wait_for_ready(true);
     deadline(context, timeout_ms);
+    auto cancellation=cancelled.subscribe([&context] {context.TryCancel();});
     auto permit = admit_rpc(endpoint, kind);
-    check_status(call(channel_for(endpoint, false, kind == RpcClass::Lifecycle), context), true);
+    const auto status=call(channel_for(endpoint, false, kind == RpcClass::Lifecycle), context);
+    cancelled();
+    check_status(status, true);
 }
 } // namespace cspark::transport_detail
 

@@ -777,10 +777,10 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
 
     void execute(const std::shared_ptr<AttemptReceipt> &entry) {
         RpcTraceContext trace_context(entry->trace_parent);
-        auto check_cancel = [this,entry] {
+        const auto check_cancel = CancellationContext([this,entry] {
             std::lock_guard<std::mutex> lock(mutex);
             if (entry->cancelled() || stopping) throw Cancelled();
-        };
+        }).with(entry->cancellation_token());
         check_cancel();
         const auto key = remote_task_key(entry->identity);
         const auto folder = session_root / "tasks" / key;

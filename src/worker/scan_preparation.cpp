@@ -7,7 +7,7 @@
 
 namespace cspark::worker_detail {
 void prepare_optional_scan_inputs(const RemoteTask &request, BroadcastInputCache &cache, ShuffleReadBudget &budget,
-    const std::shared_ptr<ShuffleTaskInputs> &runtime, const std::function<void()> &check,
+    const std::shared_ptr<ShuffleTaskInputs> &runtime, const CancellationContext &check,
     const LogContext &context, const LocalShuffleInputResolver &local) {
     validate_scan_key_domains(request.scan_keys,request.spec);
     uint32_t auxiliary_index=UINT32_MAX;

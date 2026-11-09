@@ -87,3 +87,11 @@ artifact 删除仍分撤销与排空：撤销后拒绝新读，在途流持有 r
 Worker `BroadcastLifecycle` 请求携带 incarnation、query_id、id、version 和 destroy 标志。false 表示驱逐本地副本且保留获取资格，true 表示围栏该精确版本后回收；回复 `closed`/`draining`；draining 也可能表示未取得清理 claim，不能当作围栏已安装或删除完成。该 claim 与查询/注册清理串行，避免查询关闭后的退役标记复活。读者/加载排空及删除失败重试归 Worker 缓存；调用方负责停止新版本绑定。RPC 不改变 OutputTracker 或组织重算，当前无跨 Worker 广播副本服务，详见[通用 Broadcast](../../design/distributed-execution.md#通用-broadcast-对象共享与生命周期)。
 
 服务端允许在固定上限内合并磁盘读取，再拆成原来的至多 64 KiB 消息；这不增加远端字节范围请求或改变 ArtifactChunk 合同。取消排空、reader 持有和消息错误校验沿原协议；资源边界见[执行边界开销](../../design/distributed-execution.md#执行边界开销收敛)。
+
+### Download 的本地取消订阅
+
+`RpcClient` 的 Download 使用 `CancellationContext` 保留同步检查及进程内通知 token。创建 ClientContext 后先登记 TryCancel 回调再发起读取；取消已先发生时立即投递，阻塞 Read/Finish 由 gRPC 取消唤醒。订阅先撤销并排空，再销毁 ClientContext；取消后仍 Finish/退出读取，检查取消再翻译网络状态，避免把主动取消变成 FetchFailed 或备用副本重试。其他请求继续复用原 channel，线协议、idle/total timeout 和文件原子发布未变化。TryCancel 是尽力取消，不能替代读取退出/线程 join 或提前释放上层额度。
+
+核对 gRPC v1.76.0（`f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`）的 `ClientContext::TryCancel`、`sync_stream.h` 的 `ClientReader::Read/Finish` 及 `CancelRpcBeforeStart` 测试；采用单 RPC 取消和调用前取消语义，未运行上游测试。cspark 的真实流测试分别观察空闲流、收到部分数据后的取消、先取消再调用，以及同 channel 其他流继续完成；最终结果以本次测试报告为准。
+
+观察/结果消费的unary RPC可携带进程内CancellationContext，登记单ClientContext的TryCancel；调用结束或完成回调前撤销并排空订阅，再交付结果/异常。取消分类先于网络错误翻译。默认无token调用保留原语义，生命周期清理不继承消费的停止token；不关闭共享channel、不改变线协议、准入额度或deadline。异步调用仍由原gRPC回调执行完成，不新增每请求线程。
