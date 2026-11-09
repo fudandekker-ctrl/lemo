@@ -50,7 +50,8 @@ void run_control_group(const fs::path &root, const std::string &group) {
         coordinator_dispatch(root / "coordinator-dispatch");
         for (unsigned scenario=0;scenario<4;++scenario)
             coordinator_parallel_preparation(root/ ("coordinator-prepare-"+std::to_string(scenario)),scenario);
-        callback_concurrency(root / "callback-concurrency");
+        callback_concurrency(root / "callback-concurrency", false);
+        callback_concurrency(root / "pipeline-callback-concurrency", true);
         serial_prepare_callbacks(root / "legacy-preparation", false);
         serial_prepare_callbacks(root / "stateful-preparation", true);
         cancel_result_read(root / "cancel-read");
@@ -73,7 +74,8 @@ void run_control_group(const fs::path &root, const std::string &group) {
         delayed_stage_validation(root / "delayed-stage-validation");
         delayed_stage_validation(root / "delayed-stage-read", true);
         membership_loss_classification(); membership_reclamation(); selected_worker_loss(root / "batch-loss");
-        for(unsigned scenario=0;scenario<4;++scenario)retirement_admission_contract(scenario);
+        for(bool pipeline:{false,true})for(unsigned scenario=0;scenario<4;++scenario)
+            retirement_admission_contract(scenario,pipeline);
         retired_rounds(root / "retire",false);
         retired_rounds(root / "executor-loss",true);
     }

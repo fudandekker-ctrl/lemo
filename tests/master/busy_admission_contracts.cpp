@@ -35,6 +35,11 @@ public:
         unsigned call;
         {
             std::lock_guard<std::mutex> lock(probe_.mutex);
+            check(task.registration==nodes.at(worker).registration,
+                "Busy submission carried another target's registration");
+            const auto reservation=probe_.reservations.find(remote_task_key(task.spec.identity));
+            check(reservation!=probe_.reservations.end() && reservation->second==nodes.at(worker).endpoint.str(),
+                "Busy submission did not match its authoritative reservation");
             probe_.requests.emplace_back(worker,task);
             call=worker?++probe_.second_calls:++probe_.first_calls;
             if(!worker && !probe_.first_busy)probe_.first_busy=std::chrono::steady_clock::now();
@@ -151,9 +156,16 @@ void run(bool pipeline,const std::string &mode) {
         std::lock_guard<std::mutex> lock(probe.mutex);
         if(mode=="unknown")check(probe.released[0]==0 && probe.reservations.size()==1,"unknown submission released its old reservation");
         else if(mode!="all")check(probe.reservations.empty(),"definite rejection/completion leaked a reservation");
+        if(pipeline)check(probe.prepared==(mode=="unknown"?2u:1u),
+            "pipeline preparation count confused definite rejection with a new Attempt");
         for(const auto &entry:probe.requests) {
             check(entry.second.spec.identity.attempt_id==(mode=="unknown" && entry.first==1?1u:0u),
                 "unadmitted re-selection consumed an Attempt identity or reused an unknown Attempt");
+            if(pipeline) {
+                auto expected=task;expected.spec.identity.attempt_id=mode=="unknown" && entry.first==1?1u:0u;
+                check(encode_task_spec(entry.second.spec)==encode_task_spec(expected.spec),
+                    "pipeline target rebind changed immutable Task contents");
+            }
             if(!pipeline && mode!="unknown")check(entry.second.spec.output_directory.string()==task.spec.output_directory.string()+
                 (entry.first==0?"reg-a":"reg-b"),"legacy preparation accumulated the old target mutation");
         }
