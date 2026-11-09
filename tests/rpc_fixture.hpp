@@ -69,7 +69,7 @@ public:
     EchoService(NetworkServer &server,std::function<std::string(const std::string &)> handler):server_(server),handler_(std::move(handler)){server.add_service(this);}
     ~EchoService(){server_.stop();server_.join();}
     grpc::ServerUnaryReactor *CancelTask(grpc::CallbackServerContext *context,const wire::TaskRequest *,wire::Ack *response) override {
-        return server_.dispatch(context,[=]{response->set_state("accepted");},true);
+        return server_.dispatch(context,[=]{response->set_state("accepted");},RpcDispatch::Lifecycle);
     }
     grpc::ServerUnaryReactor *CloseQuery(grpc::CallbackServerContext *context,const wire::QueryRequest *request,wire::Ack *response) override {
         return server_.dispatch(context,[=]{response->set_state(handler_(request->query_id()));});
@@ -262,12 +262,12 @@ public:
             auto registration=wire_text::quoted(in);uint32_t lease;wire_text::require(bool(in>>lease),"fixture registration lease");wire_text::finish(in);r->set_registration(registration);r->set_lease_ms(lease);});
     }
     grpc::ServerUnaryReactor *HeartbeatReport(grpc::CallbackServerContext *c,const wire::HeartbeatReportRequest *q,wire::Ack *r) override {
-        return server_.dispatch(c,[=]{r->set_state(handler_(cluster_request("heartbeat_report "+test_rpc::quote(q->worker_id())+" "+test_rpc::quote(q->incarnation())+" "+test_rpc::quote(q->registration())+" "+test_rpc::quote(inventory(q->inventory())))));},true);
+        return server_.dispatch(c,[=]{r->set_state(handler_(cluster_request("heartbeat_report "+test_rpc::quote(q->worker_id())+" "+test_rpc::quote(q->incarnation())+" "+test_rpc::quote(q->registration())+" "+test_rpc::quote(inventory(q->inventory())))));},RpcDispatch::Lifecycle);
     }
     grpc::ServerUnaryReactor *TaskStatusUpdates(grpc::CallbackServerContext *c,const wire::TaskStatusUpdatesRequest *q,wire::Ack *r) override {
         return server_.dispatch(c,[=]{
             wire_text::require(bool(status_handler_),"fixture has no task status handler");
-            r->set_state(status_handler_(*q));},true);
+            r->set_state(status_handler_(*q));},RpcDispatch::Lifecycle);
     }
 };
 } // namespace cspark

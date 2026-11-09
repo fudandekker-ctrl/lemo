@@ -1,6 +1,7 @@
 #include "execution_fixture.hpp"
 #include "cspark/worker/block_store.hpp"
 #include <atomic>
+#include <array>
 #include <thread>
 
 namespace cspark::test::worker_contracts {
@@ -14,14 +15,14 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
         "CASE WHEN i%13=0 THEN NULL ELSE repeat('wide-value-',20)||i END s, "
         "(DATE '2024-02-29'+(i%31)::INTEGER) d, "
         "CASE WHEN i%17=0 THEN NULL ELSE (i-3000)::DECIMAL(38,2) END n, "
-        "(i%2=0) b, i::INTEGER i, CASE WHEN i%19=0 THEN NULL ELSE i-3000 END::SMALLINT small, CASE WHEN i%23=0 THEN NULL ELSE (i-3000)/8 END::FLOAT f, CASE WHEN i%29=0 THEN NULL ELSE md5(i::VARCHAR)::UUID END uuid, CASE WHEN i%31=0 THEN NULL ELSE from_hex(lpad(hex(i),8,'0')) END blob, CASE WHEN i%37=0 THEN NULL ELSE make_timestamp((i-3000)::BIGINT) END ts, CASE WHEN i%41=0 THEN NULL ELSE '00:00:00'::TIME + i::BIGINT * INTERVAL '1 microsecond' END tm, CASE WHEN i%43=0 THEN NULL ELSE to_timestamp((i-3000)/8.0) END tz, CASE WHEN i%47=0 THEN NULL ELSE (i%256-128)::TINYINT END i8, CASE WHEN i%53=0 THEN NULL ELSE (i%256)::UTINYINT END u8, CASE WHEN i%59=0 THEN NULL ELSE (65535-i)::USMALLINT END u16, CASE WHEN i%61=0 THEN NULL ELSE (4294967295-i)::UINTEGER END u32, CASE WHEN i%67=0 THEN NULL ELSE (18446744073709551615::UBIGINT-i::UBIGINT)::UBIGINT END u64, CASE WHEN i%71=0 THEN NULL ELSE (i-3000)/8.0 END::DOUBLE dbl FROM range(6000) t(i)";
+        "(i%2=0) b, i::INTEGER i, CASE WHEN i%19=0 THEN NULL ELSE i-3000 END::SMALLINT small, CASE WHEN i%23=0 THEN NULL WHEN i%89=0 THEN 'NaN'::FLOAT ELSE (i-3000)/8 END::FLOAT f, CASE WHEN i%29=0 THEN NULL ELSE md5(i::VARCHAR)::UUID END uuid, CASE WHEN i%31=0 THEN NULL ELSE from_hex(lpad(hex(i),8,'0')) END blob, CASE WHEN i%37=0 THEN NULL ELSE make_timestamp((i-3000)::BIGINT) END ts, CASE WHEN i%41=0 THEN NULL ELSE '00:00:00'::TIME + i::BIGINT * INTERVAL '1 microsecond' END tm, CASE WHEN i%43=0 THEN NULL ELSE to_timestamp((i-3000)/8.0) END tz, CASE WHEN i%47=0 THEN NULL ELSE (i%256-128)::TINYINT END i8, CASE WHEN i%53=0 THEN NULL ELSE (i%256)::UTINYINT END u8, CASE WHEN i%59=0 THEN NULL ELSE (65535-i)::USMALLINT END u16, CASE WHEN i%61=0 THEN NULL ELSE (4294967295-i)::UINTEGER END u32, CASE WHEN i%67=0 THEN NULL ELSE (18446744073709551615::UBIGINT-i::UBIGINT)::UBIGINT END u64, CASE WHEN i%71=0 THEN NULL ELSE (i-3000)/8.0 END::DOUBLE dbl FROM range(6000) t(i)";
     for (size_t layout=0;layout<=schema.size();++layout) {
         const size_t count=layout==0?1:7;
         const size_t key=layout==0?0:layout-1;
         std::vector<std::filesystem::path> paths;
         for (size_t bucket=0;bucket<count;++bucket)
             paths.push_back(directory/("writer-"+std::to_string(layout)+"-"+std::to_string(bucket)+".parquet"));
-        ParquetOutputWriter writer(executor,schema,paths,count==1?std::nullopt:std::optional<size_t>(key),false,false,mode);
+        ParquetOutputWriter writer(executor,schema,paths,count==1?std::nullopt:std::optional<size_t>(key),false,false,mode,{},std::nullopt,false,{},count>1);
         executor.query(source,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
         const auto outputs=writer.finish();
         uint64_t total=0;
@@ -288,6 +289,66 @@ void block_store_contract(const std::filesystem::path &directory) {
         fs::remove(path/"busy");fs::remove(path);
         auto retry=store.create("reap");retry->append("r",1);
         require(store.disk_used()==1,"next admission did not retry and release deleted spill quota");
+    }
+    // Checksums must follow logical pages across arbitrary append boundaries,
+    // direct disk fallback, and memory-to-disk migration.
+    constexpr size_t spill_page=65536;
+    std::string paged(3*spill_page+29,'\0');
+    for(size_t i=0;i<paged.size();++i)paged[i]=static_cast<char>((i*17)%251);
+    for(bool background:{false,true}) {
+        const auto root=directory/(background?"page-background":"page-direct");
+        ShuffleBlockStore store(root,background?1024*1024:0,1024*1024);
+        auto sink=store.create("page-boundaries");
+        size_t written=0;
+        for(size_t count:{size_t(1),spill_page-2,size_t(7),paged.size()-spill_page-6}) {
+            sink->append(paged.data()+written,count);written+=count;
+        }
+        require(written==paged.size(),"page fixture append coverage differs");
+        auto block=sink->seal();
+        if(background){store.request_spill();store.wait_idle();}
+        require(store.disk_used()==paged.size() && contents(block)==paged,"spill page checksums changed append boundaries");
+        for(const auto &range:std::vector<std::pair<size_t,size_t>>{{0,1},{spill_page-3,9},
+                {spill_page,spill_page},{3*spill_page,29},{paged.size(),0}}) {
+            std::string actual(range.second,'\0');block->read(range.first,actual.data(),actual.size());
+            require(actual==paged.substr(range.first,range.second),"verified spill range changed logical offsets");
+        }
+        // Damage outside the requested slice of its page: validation must use
+        // the entire stored page, not just compare or return the requested bytes.
+        const auto path=fs::directory_iterator(root)->path();
+        const auto modified=fs::last_write_time(path);
+        {std::fstream changed(path,std::ios::binary|std::ios::in|std::ios::out);changed.put('z');}
+        fs::last_write_time(path,modified);
+        std::array<char,4> destination{{'k','e','e','p'}};
+        bool rejected=false;
+        try {block->read(128,destination.data(),destination.size());}
+        catch(const std::runtime_error &error){rejected=std::string(error.what())=="Shuffle spill checksum differs";}
+        require(rejected && std::string(destination.data(),destination.size())=="keep",
+            "spill stamp collision exposed unverified page bytes");
+        require(store.disk_used()==paged.size(),"failed spill read returned disk quota before final release");
+        block.reset();require(store.disk_used()==0 && !fs::exists(path),"failed spill reader leaked its disk residency");
+    }
+    {
+        const auto root=directory/"tail-checksum";
+        ShuffleBlockStore store(root,0,1024*1024);
+        auto sink=store.create("tail");sink->append(paged.data(),paged.size());auto block=sink->seal();
+        const auto path=fs::directory_iterator(root)->path();const auto modified=fs::last_write_time(path);
+        {std::fstream changed(path,std::ios::binary|std::ios::in|std::ios::out);
+         changed.seekp(static_cast<std::streamoff>(paged.size()-1));changed.put('z');}
+        fs::last_write_time(path,modified);
+        char value='k';bool rejected=false;
+        try {block->read(3*spill_page,&value,1);}
+        catch(const std::runtime_error &error){rejected=std::string(error.what())=="Shuffle spill checksum differs";}
+        require(rejected && value=='k',"partial tail page bypassed spill checksum verification");
+        block.reset();require(store.disk_used()==0,"tail checksum failure retained disk quota after release");
+    }
+    {
+        const auto root=directory/"truncated-spill";
+        ShuffleBlockStore store(root,0,1024*1024);
+        auto sink=store.create("truncated");sink->append(payload.data(),payload.size());auto block=sink->seal();
+        const auto path=fs::directory_iterator(root)->path();fs::resize_file(path,payload.size()-1);
+        char value='k';bool rejected=false;try{block->read(0,&value,1);}catch(const std::exception &){rejected=true;}
+        require(rejected && value=='k',"truncated spill returned bytes before identity validation");
+        block.reset();require(store.disk_used()==0,"truncated spill retained quota after final reader");
     }
     for(bool replace:{false,true}) {
         const auto root=directory/(replace?"replace-spill":"rewrite-spill");

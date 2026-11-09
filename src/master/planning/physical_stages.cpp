@@ -1,3 +1,4 @@
+#include "cspark/common/startup_trace.hpp"
 #include "physical_compilation.hpp"
 #include <algorithm>
 #include <set>
@@ -509,18 +510,22 @@ LoweringResult lower_physical_stages(const PreparedPhysicalPlan &prepared,
     if (root.read_kind != PartitionReadKind::Narrow)
         throw PhysicalCapabilityUnavailable("terminal Exchange requires an explicit physical result computation");
     context.result.execution.result_stage = root.stage; context.result.execution.result_port = root.port;
-    auto regions = plan_execution_regions(std::move(context.result), prepared);
-    auto compiled = compile_execution_regions(std::move(regions), factory);
-    auto result = expand_execution_tasks(std::move(compiled));
-    if (options.adaptive_coalesce) for (auto &stage : result.execution.stages) {
+    auto regions = [&] { StartupTrace timing("master","stages.region_select"); return plan_execution_regions(std::move(context.result), prepared); }();
+    auto compiled = [&] { StartupTrace timing("master","stages.region_compile"); return compile_execution_regions(std::move(regions), factory); }();
+    auto result = [&] { StartupTrace timing("master","stages.task_expand"); return expand_execution_tasks(std::move(compiled)); }();
+    if (options.adaptive_coalesce) {
+        StartupTrace timing("master","stages.shuffle_analysis");
+        for (auto &stage : result.execution.stages) {
         stage.physical_read.reset();
         stage.shuffle_reads = analyze_physical_shuffle_reads(result.execution, stage).groups;
+        }
     }
     if (options.describe_exchange_reuse) result.execution.strategy_reason += *options.describe_exchange_reuse ?
         " / exchange-reuse applied=" + std::to_string(result.reused_exchanges.size()) +
             " pruned-nodes=" + std::to_string(result.pruned_nodes.size()) : " / exchange-reuse disabled";
     PlanValidationReuse validation_reuse;
-    (void)validate_plan_reusing(result.execution, nullptr, result.validation, validation_reuse);
+    { StartupTrace timing("master","stages.plan_validate");
+        (void)validate_plan_reusing(result.execution, nullptr, result.validation, validation_reuse); }
     return result;
 }
 } // namespace cspark::physical

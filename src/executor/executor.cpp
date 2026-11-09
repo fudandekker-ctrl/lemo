@@ -1,4 +1,5 @@
 #include "cspark/executor/executor.hpp"
+#include "cspark/duckdb/builtin_identity.hpp"
 #include <duckdb.hpp>
 #include <duckdb/common/file_system.hpp>
 #include <duckdb/main/http/http_transport_manager.hpp>
@@ -89,6 +90,14 @@ DuckDBInstance::DuckDBInstance(const std::string &temp_directory, const Executor
         throw std::runtime_error("opening DuckDB: " + detail);
     }
     duckdb_free(message);
+    try {
+        if(!builtin_identities_ready()) {
+            Connection connection;
+            if(duckdb_connect(database_,&connection.value)==DuckDBError)
+                throw std::runtime_error("cannot connect to capture fixed builtin identities");
+            initialize_builtin_identities(*reinterpret_cast<duckdb::Connection *>(connection.value));
+        }
+    } catch(...) {duckdb_close(&database_);throw;}
     if (resources.max_temp_bytes) {
         // In v1.4.3 open-time configuration reports this value but does not apply
         // it to the buffer manager. SET on the live instance calls SetSwapLimit.

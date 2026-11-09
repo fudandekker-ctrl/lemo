@@ -269,7 +269,7 @@ std::optional<p::OutputRef> build_global_rank_window(d::LogicalOperator &op,
         // Metadata phases retain ordering identity without claiming metadata uses those slots.
         if(role!=p::GlobalRankPhase::Prefix)spec.order=remap_order(order,parents[0],draft.plan().output(parents[0]).columns);
         NativeRankContract contract;contract.role=static_cast<NativeRankRole>(role);contract.data_columns=m;
-        if(role!=p::GlobalRankPhase::Prefix)for(const auto &key:order){contract.keys.push_back({key.value.ordinal,key.descending,key.nulls_first});contract.key_types.push_back(key.comparison.domain);}
+        if(role!=p::GlobalRankPhase::Prefix)for(const auto &key:spec.order){contract.keys.push_back({key.value.ordinal,key.descending,key.nulls_first});contract.key_types.push_back(key.comparison.domain);}
         for(const auto &f:functions){spec.functions.push_back({unsigned(f.kind),f.tiles});contract.functions.push_back(f);}
         std::vector<NativeRegionInput> inputs;std::vector<NativeFragmentSource> sources;
         for(size_t i=0;i<parents.size();++i){inputs.push_back(range_input(uint32_t(i),parents[i],draft));sources.push_back(inputs.back().proxy);}

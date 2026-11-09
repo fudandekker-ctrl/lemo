@@ -32,6 +32,8 @@ AUXILIARY = {
     'tpcds_remote': ('e2e', 'test_tpcds_remote.py'),
     's3_cancel_remote': ('e2e', 'test_s3_cancel_remote.py'),
     'membership_remote': ('it', 'test_membership_remote.py'),
+    'membership_process_remote': ('it', 'test_membership_process_remote.py'),
+    'scheduler_process_remote': ('it', 'test_scheduler_process_remote.py'),
     'scheduler_remote': ('it', 'test_scheduler_remote.py'),
     'deployment': ('tooling', 'test_deploy_cluster.py'),
     'runner': ('tooling', 'test_test_runner.py'),
@@ -39,6 +41,8 @@ AUXILIARY = {
     'nightly_report': ('tooling', 'test_nightly_report.py'),
     'fixture_cleanup': ('tooling', 'test_fixture_cleanup_contracts.py'),
     'documentation': ('tooling', 'test_documentation.py'),
+    'native_query_oracle': ('tooling', 'test_native_query_oracle.py'),
+    'console_ui': ('ut', 'test_console_ui.py'),
     'http_observer': ('tooling', 'test_http_observer.py'),
     'profile_summary': ('tooling', 'test_profile_summary.py'),
     'hudi_oracle_session': ('tooling', 'test_hudi_oracle_session.py'),
@@ -80,7 +84,7 @@ def select_tests(commands, tiers, suite, names, metadata_names=None):
     auxiliary = {name for name, (tier, _) in AUXILIARY.items() if suite == 'all' or suite == tier}
     if not names or 'hdfs_native' not in names:
         main.discard('hdfs_native')
-    for remote in ('membership_remote', 'scheduler_remote', 'tpcds_remote', 's3_cancel_remote', 'duckdb_initialization', 'hdfspp_contract'):
+    for remote in ('membership_remote', 'membership_process_remote', 'scheduler_process_remote', 'scheduler_remote', 'tpcds_remote', 'duckdb_initialization', 's3_cancel_remote', 'hdfspp_contract'):
         if remote not in names:
             auxiliary.discard(remote)
     metadata = {name for name in metadata_names if suite == 'all' or TIERS.get(suite) == tiers.get(name)}
@@ -228,11 +232,15 @@ def parser():
     result.add_argument('--render-cspark-once', type=Path, help='Render existing cspark single-round evidence with the nightly template; no SQL')
     result.add_argument('--spark-baseline', type=Path, help='Existing complete nightly evidence directory supplying reused Spark samples')
     result.add_argument('--tpcds-trace', type=int, nargs='+', metavar='Q', help='Trace selected SF10 queries once on cspark with oracle; no Spark or archive')
+    result.add_argument('--trace-runtime-filter', choices=['on','off'], help='Trace-only runtime filter comparison; fixes AQE off in both groups')
+    result.add_argument('--trace-shuffle-parquet', choices=['baseline','no-bloom','no-dictionary','no-statistics'], help='Trace-only partitioned Shuffle Parquet experiment; defaults remain unchanged')
     result.add_argument('--trace-shuffle-memory-bytes', type=int, help='Trace-only output block memory budget; 0 keeps the file baseline')
     result.add_argument('--trace-shuffle-disk-bytes', type=int, help='Trace-only output block spill budget')
     result.add_argument('--tpcds-cspark-once', action='store_true', help='SF10 Q01-Q99 once on cspark with oracle; no Spark, no nightly archive')
     result.add_argument('--nightly', action='store_true', help='Fixed SF10 Q01-Q99 preview via tpcds_remote; never archives')
+    result.add_argument('--nightly-exclusive', action='store_true', help='Request exclusive remote resources for performance measurement; default shared')
     result.add_argument('--nightly-prepared', type=Path, help='Use an explicitly prepared nightly directory without compilation')
+    result.add_argument('--duckdb-parquet-diagnostics', action='store_true', help='Prepare/use isolated timing-only DuckDB source build')
     result.add_argument('--retain-nightly', type=Path, help='Explicitly archive a reviewed nightly preview directory; does not execute tests')
     result.add_argument('--suite', choices=['ut', 'it', 'e2e', 'tooling', 'all'], default='all')
     result.add_argument('--tests', nargs='+', default=[], help='Exact names within the chosen suite')
@@ -278,6 +286,21 @@ def parser():
     result.add_argument('--metadata-compiler')
     result.add_argument('--metadata-build-dir', type=Path, help='Checkout-owned service build directory; dependency packages stay independent')
     return result
+
+
+def console_ui_tool():
+    executable=shutil.which('node')
+    if executable is None:
+        raise EnvironmentError('console_ui requires Node.js 18+ on PATH (test-only tool)')
+    try:
+        result=subprocess.run([executable,'--version'],capture_output=True,text=True,check=True,timeout=5)
+    except (OSError,subprocess.SubprocessError) as error:
+        raise EnvironmentError('Cannot verify console_ui Node.js test tool: '+str(error)) from error
+    version=result.stdout.strip()
+    match=re.fullmatch(r'v(\d+)\.\d+\.\d+',version)
+    if not match or int(match[1])<18:
+        raise EnvironmentError('console_ui requires Node.js 18+; found '+repr(version))
+    return {'path':str(Path(executable).resolve()),'version':version}
 
 
 class Runner:
@@ -607,8 +630,11 @@ class Runner:
             workflow(self.root, check_only=self.args.check_only, prepare_only=self.args.prepare_only,
                      build_jobs=self.args.build_jobs, prepared=self.args.nightly_prepared,
                      cspark_once=self.args.tpcds_cspark_once, spark_baseline=self.args.spark_baseline, trace_queries=self.args.tpcds_trace,
-                     shuffle_memory_bytes=self.args.trace_shuffle_memory_bytes, shuffle_disk_bytes=self.args.trace_shuffle_disk_bytes)
+                     shuffle_memory_bytes=self.args.trace_shuffle_memory_bytes, shuffle_disk_bytes=self.args.trace_shuffle_disk_bytes, runtime_filter=self.args.trace_runtime_filter, exclusive=self.args.nightly_exclusive,
+                     parquet_diagnostics=self.args.duckdb_parquet_diagnostics, parquet_experiment=self.args.trace_shuffle_parquet)
             return 0
+        if 'console_ui' in selection['auxiliary']:
+            self.report['console_ui_node']=console_ui_tool()
         environment = Environment(self.root, self.args, self.command)
         needs_engine = bool(selection['main'] or selection['metadata'])
         if self.args.check_only:
@@ -715,6 +741,9 @@ def main(argv=None):
         except (OSError, ValueError, KeyError) as error:
             print('Report rendering error: ' + str(error), file=sys.stderr)
             return 2
+    if args.nightly_exclusive and (not (args.nightly or args.tpcds_cspark_once or args.tpcds_trace) or os.environ.get('CSPARK_TPCDS_REMOTE_CONFIG')):
+        print('--nightly-exclusive requires the built-in nightly/single-round/trace workflow', file=sys.stderr)
+        return 2
     if args.retain_nightly:
         if args.nightly or args.tpcds_cspark_once or args.tpcds_trace or args.tests or args.list or args.check_only or args.prepare_only:
             print('retain-nightly cannot be combined with execution/selection modes', file=sys.stderr)
@@ -726,6 +755,10 @@ def main(argv=None):
         except (OSError, ValueError, KeyError) as error:
             print(str(error), file=sys.stderr)
             return 2
+    if args.trace_runtime_filter and not args.tpcds_trace:
+        print('Runtime filter comparison requires --tpcds-trace', file=sys.stderr); return 2
+    if args.trace_shuffle_parquet and (not args.tpcds_trace or not args.duckdb_parquet_diagnostics):
+        print('Shuffle Parquet experiments require --tpcds-trace and --duckdb-parquet-diagnostics', file=sys.stderr); return 2
     if args.trace_shuffle_memory_bytes is not None or args.trace_shuffle_disk_bytes is not None:
         if not args.tpcds_trace or any(value is not None and not 0 <= value <= 2**63-1
                 for value in (args.trace_shuffle_memory_bytes, args.trace_shuffle_disk_bytes)):

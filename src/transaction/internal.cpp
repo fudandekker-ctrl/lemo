@@ -1,5 +1,8 @@
 #include "cspark/transaction/internal.hpp"
 #include "cspark/table/table.hpp"
+#include "cspark/common/log_record.hpp"
+#include <condition_variable>
+#include <mutex>
 #include "cspark/executor/executor.hpp"
 #include <algorithm>
 #include <charconv>
@@ -351,7 +354,8 @@ InternalTransaction::InternalTransaction(CatalogClient &catalog, fs::path wareho
     for (auto p = warehouse_; p != p.root_path(); p = p.parent_path()) sync_directory(p);
     directory(warehouse_ / "operations");
 }
-void InternalTransaction::prepare(const InternalWrite &w) {
+void InternalTransaction::prepare(const InternalWrite &w) { prepare_impl(w, false); }
+void InternalTransaction::prepare_impl(const InternalWrite &w, bool abandon_failure) {
     identifier(w.operation); identifier(w.query); validate_schema(w.base.schema);
     require(w.mode == InternalWriteMode::Create || w.mode == InternalWriteMode::Append ||
             w.mode == InternalWriteMode::Overwrite, "invalid write mode");
@@ -397,16 +401,35 @@ void InternalTransaction::prepare(const InternalWrite &w) {
         j.candidate.manifests.insert(j.candidate.manifests.end(), own.begin(), own.end());
     }
     immutable_text(dir / "operation.txt", encode(j));
-    const auto active = active_journal(catalog_, dir, j, true);
     try {
-        require(catalog_.begin_write(request(dir, active)) != WriteState::Aborted, "write is aborted");
-    } catch (const CatalogRevisionConflict &) {
-        if (w.mode != InternalWriteMode::Append) throw;
-        // A stale fixed base may precede registration. Persist a new candidate
-        // through the same CAS protocol, without changing operation.txt.
-        refresh_append(catalog_, dir, active);
+        const auto active = active_journal(catalog_, dir, j, true);
+        try {
+            require(catalog_.begin_write(request(dir, active)) != WriteState::Aborted, "write is aborted");
+        } catch (const CatalogRevisionConflict &) {
+            if (w.mode != InternalWriteMode::Append) throw;
+            refresh_append(catalog_, dir, active);
+        }
+    } catch (...) {
+        if (abandon_failure) {
+            try { immutable_text(dir / "abandon.txt", "CSPARK_ABANDON 1\n"); }
+            catch (...) { log_stderr("master", "transaction", "WARN", "abandon_request_unconfirmed", w.operation); }
+        }
+        throw;
     }
 }
+void InternalTransaction::prepare_for_commit(const InternalWrite &w) {
+    prepare_impl(w, true); // Identity/validation failures before journal matching must not abandon another request.
+    try { seal(w.operation); }
+    catch (...) {
+        try {
+            const auto dir = operation_path(warehouse_, w.operation);
+            Lock lock(dir);
+            immutable_text(dir / "abandon.txt", "CSPARK_ABANDON 1\n");
+        } catch (...) { log_stderr("master", "transaction", "WARN", "abandon_request_unconfirmed", w.operation); }
+        throw;
+    }
+}
+
 void InternalTransaction::seal(const std::string &operation) {
     const auto dir = operation_path(warehouse_, operation);
     Lock lock(dir); auto j = active_journal(catalog_, dir, load(dir), true);
@@ -474,5 +497,67 @@ uint64_t InternalTransaction::reclaim(const std::string &operation) {
     }
     sync_directory(dir);
     return removed;
+}
+struct InternalTransactionCleanup::Impl {
+    Endpoint endpoint;
+    fs::path warehouse;
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool stopping = false, notified = true;
+    std::thread thread;
+    CatalogClient client;
+    InternalTransaction tx;
+    Impl(Endpoint endpoint_p, fs::path warehouse_p)
+        : endpoint(std::move(endpoint_p)), client(endpoint, 3000), tx(client, warehouse_p) {
+        warehouse = fs::canonical(warehouse_p);
+    }
+    void sweep() {
+        for (const auto &entry : fs::directory_iterator(warehouse / "operations")) {
+            { std::lock_guard<std::mutex> lock(mutex); if (stopping) return; }
+            if (entry.is_symlink() || !entry.is_directory()) continue;
+            const auto marker = entry.path() / "abandon.txt";
+            if (!fs::exists(marker)) continue;
+            try {
+                fingerprint_local_file(marker);
+                require(LocalFileIO{}.read_metadata(marker.string()) == "CSPARK_ABANDON 1\n", "invalid abandonment request");
+                const auto operation = entry.path().filename().string();
+                // Catalog remains the authority. A concurrent commit/unknown reply
+                // cannot become permission to reclaim a committed operation.
+                if (tx.status(operation) != WriteState::Committed) {
+                    tx.abort(operation);
+                    tx.reclaim(operation);
+                }
+                fs::remove(marker);
+                sync_directory(entry.path());
+            } catch (const std::exception &error) {
+                log_stderr("master", "transaction", "WARN", "abandon_cleanup_unconfirmed", error.what());
+            }
+        }
+    }
+    void run() {
+        std::unique_lock<std::mutex> lock(mutex);
+        while (!stopping) {
+            changed.wait_for(lock, std::chrono::seconds(1), [&] { return stopping || notified; });
+            if (stopping) break;
+            notified = false;
+            lock.unlock();
+            try { sweep(); }
+            catch (const std::exception &error) { log_stderr("master", "transaction", "WARN", "abandon_scan_unconfirmed", error.what()); }
+            lock.lock();
+        }
+    }
+};
+InternalTransactionCleanup::InternalTransactionCleanup(Endpoint endpoint, fs::path warehouse)
+    : impl_(std::make_unique<Impl>(std::move(endpoint), std::move(warehouse))) {
+    impl_->thread = std::thread([this] { impl_->run(); });
+}
+InternalTransactionCleanup::~InternalTransactionCleanup() {
+    { std::lock_guard<std::mutex> lock(impl_->mutex); impl_->stopping = true; }
+    impl_->changed.notify_all();
+    if (impl_->thread.joinable()) impl_->thread.join();
+}
+void InternalTransactionCleanup::wake() {
+    { std::lock_guard<std::mutex> lock(impl_->mutex); impl_->notified = true; }
+    impl_->changed.notify_all();
 }
 } // namespace cspark

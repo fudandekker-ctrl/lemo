@@ -1,6 +1,7 @@
 #include "cspark/plan/rdd.hpp"
 #include <algorithm>
 #include <limits>
+#include <map>
 #include <numeric>
 #include <set>
 
@@ -233,18 +234,30 @@ bool shared_union_partition_domain(const PreparedPhysicalPlan &prepared, const P
     // Union only needs a complete one-to-one input domain, not a common
     // value/Hash partitioner. Include independent branches in that mapping so
     // nested Unions do not renumber a shared producer into different Tasks.
+    // A narrow DAG can reconverge on the same output. Reuse each search state
+    // within this decision, including its remaining depth budget: a deeper
+    // false result must not hide a SharedBoundary reached by a shorter path.
+    std::map<std::pair<OutputRef,size_t>,bool> memo;
     const auto shared=[&](const auto &self,OutputRef ref,size_t depth)->bool {
         if(depth>128)return false;
-        const auto &current=prepared.plan().node(ref.node);
-        if(current.kind()==PhysicalNodeKind::SharedBoundary)return true;
-        if(current.kind()==PhysicalNodeKind::Exchange)return false;
-        const auto &rdd=graph.rdds.at(graph.outputs.at(ref));
-        if(rdd.concatenated_inputs)return false;
-        for(const auto &input:current.inputs()) {
-            const auto &parent=graph.rdds.at(graph.outputs.at(input.producer));
-            if(parent.partitions==rdd.partitions && self(self,input.producer,depth+1))return true;
-        }
-        return false;
+        const auto key=std::make_pair(ref,depth);
+        const auto cached=memo.find(key);
+        if(cached!=memo.end())return cached->second;
+        const auto search=[&] {
+            const auto &current=prepared.plan().node(ref.node);
+            if(current.kind()==PhysicalNodeKind::SharedBoundary)return true;
+            if(current.kind()==PhysicalNodeKind::Exchange)return false;
+            const auto &rdd=graph.rdds.at(graph.outputs.at(ref));
+            if(rdd.concatenated_inputs)return false;
+            for(const auto &input:current.inputs()) {
+                const auto &parent=graph.rdds.at(graph.outputs.at(input.producer));
+                if(parent.partitions==rdd.partitions && self(self,input.producer,depth+1))return true;
+            }
+            return false;
+        };
+        const bool result=search();
+        memo.emplace(key,result);
+        return result;
     };
     const std::vector<uint32_t> *domain=nullptr;
     for(const auto &input:node.inputs()) {

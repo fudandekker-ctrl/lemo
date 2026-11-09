@@ -111,6 +111,12 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         for(const auto &path:binding.locations) {
             const auto block=runtime_inputs?runtime_inputs->store->find(path):nullptr;
             input.physical_files.push_back(block?block->physical_identity:nullptr);
+            if(trace && block)capture_log([&] {
+                LogRecord record("worker","task_execution","DEBUG","shuffle_input_link");
+                record.context(task_log_context(spec.identity)).field("message","")
+                    .field("input_path",path).field("input_port",uint64_t(binding.port));
+                emit_log(std::cout,std::move(record));
+            });
         }
         inputs.push_back(std::move(input));
     }

@@ -1,0 +1,328 @@
+"""Console session expiration, reader leases and asynchronous directory reclamation."""
+from contextlib import redirect_stderr
+import io
+import json
+import os
+from pathlib import Path
+import select
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/'tools/console'))
+from retention import SessionWorkspace
+from server import Console, options
+import retention
+import server
+
+
+class RetentionContracts(unittest.TestCase):
+    def console(self,base):
+        console=Console.__new__(Console)
+        console.workspace=SessionWorkspace(base);console.root=console.workspace.root
+        console.closed=threading.Event();console.lock=threading.RLock();console.cleanup_event=threading.Event()
+        console.retention_seconds=3600;console.cleanup_interval=.02;console.cleanup_error=''
+        console.jobs={};console.retiring={};console.downloads=0;console.query_threads=[];console.cancels={}
+        console.config={};console.gate=threading.Semaphore(2);console.pg=Mock();console.executions=[]
+        console.pg.connect.return_value.query.return_value=[['plan']]
+        console.pg.connect.return_value.execute.return_value=[([{'name':'n'}],[['1']])]
+        console._associate=lambda job:None
+        console.sampler=threading.Thread(target=lambda:None);console.sampler.start()
+        return console
+
+    def job(self,console,identity='a',status='succeeded',deadline=None,mode='execute'):
+        folder=console.root/identity;folder.mkdir()
+        (folder/'result.csv').write_text('n\r\n1\r\n')
+        (folder/'result.json').write_text('{}')
+        job={'id':identity,'status':status,'mode':mode,'folder':folder,'compile_plan':'plan',
+             'execution_id':None,'finished_at':time.time(),'_deadline':deadline or time.monotonic()+100}
+        if status in ('queued','planning','running'):job.pop('_deadline')
+        console.jobs[identity]=job
+        return job
+
+    def start(self,console):
+        console.cleaner=threading.Thread(target=console._cleanup_loop,name='console-cleaner-test',daemon=True)
+        console.cleaner.start()
+
+    def stop(self,console):
+        console.close()
+        if hasattr(console,'cleaner'):
+            console.cleaner.join(5);self.assertFalse(console.cleaner.is_alive())
+        else:console.workspace.remove()
+
+    def test_default_duration_and_invalid_options(self):
+        base=['--frontend-dir','unused','--catalog','localhost:1']
+        opts=options(base)
+        self.assertEqual(opts.result_retention_seconds,3600)
+        self.assertEqual(opts.cleanup_interval_seconds,30)
+        for value in ('0','-1','nan','inf'):
+            with self.subTest(value=value),redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
+                options(base+['--result-retention-seconds',value])
+
+    def test_terminal_states_expire_but_active_queries_do_not(self):
+        with tempfile.TemporaryDirectory() as directory:
+            console=self.console(directory)
+            try:
+                terminal=[]
+                for index,status in enumerate(('succeeded','failed','interrupted')):
+                    job=self.job(console,str(index),status)
+                    console._set(job,status=status,finished_at=10)
+                    self.assertEqual(job['expires_at'],3610)
+                    self.assertNotIn('_deadline',json.loads((job['folder']/'query.json').read_text()))
+                    terminal.append(job)
+                preview=self.job(console,'preview',mode='explain');terminal.append(preview)
+                for status in ('queued','planning','running'):self.job(console,status,status)
+                before=min(job['_deadline'] for job in terminal)-1
+                self.assertEqual(console._retire_completed(before),[])
+                self.assertEqual(len(console.jobs),7)
+                now=max(job['_deadline'] for job in terminal)
+                self.assertEqual(console._retire_completed(now),[])
+                self.assertEqual(set(console.jobs),{'queued','planning','running'})
+                self.assertTrue(all(not job['folder'].exists() for job in terminal))
+            finally:self.stop(console)
+
+    def test_close_joins_snapshot_while_cleaner_reaps_dead_prefix(self):
+        with tempfile.TemporaryDirectory() as directory:
+            console=self.console(directory)
+            first=threading.Event();advance=threading.Event();active_joined=threading.Event()
+            release=threading.Event();done=threading.Event()
+            class Dead:
+                def is_alive(self):return False
+                def join(self,timeout=None):
+                    first.set();advance.wait(5)
+            class Active:
+                def is_alive(self):return not release.is_set()
+                def join(self,timeout=None):
+                    active_joined.set();release.wait(5)
+            console.query_threads=[Dead(),Active()]
+            def close():
+                console.close();done.set()
+            closer=threading.Thread(target=close)
+            try:
+                closer.start();self.assertTrue(first.wait(2))
+                console._retire_completed(time.monotonic())
+                advance.set()
+                self.assertTrue(active_joined.wait(2),'close skipped the active suffix after list pruning')
+                self.assertFalse(done.is_set())
+            finally:
+                advance.set();release.set();closer.join(5)
+                self.assertFalse(closer.is_alive());console.workspace.remove()
+
+    def test_download_keeps_expired_payload_until_reader_exit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            console=self.console(directory)
+            try:
+                job=self.job(console)
+                with console.result_file('a') as (stream,size):
+                    job['_deadline']=time.monotonic()-1
+                    with self.assertRaises(KeyError):console.detail('a')
+                    console._retire_completed(time.monotonic())
+                    with self.assertRaises(KeyError),console.result_file('a'):pass
+                    self.assertTrue(job['folder'].exists())
+                    self.assertEqual(len(stream.read()),size)
+                self.assertEqual(console.downloads,0)
+                console._retire_completed(time.monotonic())
+                self.assertFalse(job['folder'].exists());self.assertFalse(console.retiring)
+                job=self.job(console,'disconnect')
+                with self.assertRaises(BrokenPipeError),console.result_file('disconnect'):
+                    raise BrokenPipeError('client disconnected')
+                self.assertEqual(job['_readers'],0)
+                self.assertEqual(console.downloads,0)
+                (job['folder']/'result.csv').unlink()
+                with self.assertRaises(FileNotFoundError),console.result_file('disconnect'):pass
+                self.assertEqual(job['_readers'],0)
+                self.assertEqual(console.downloads,0)
+            finally:self.stop(console)
+
+    def test_slow_download_open_is_leased_without_holding_query_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            console=self.console(directory);job=self.job(console)
+            entered=threading.Event();release=threading.Event();received=[];errors=[]
+            original=Path.open
+            def open_file(path,*args,**kwargs):
+                if path==job['folder']/'result.csv':
+                    entered.set()
+                    if not release.wait(5):raise RuntimeError('test open gate deadline')
+                return original(path,*args,**kwargs)
+            def download():
+                try:
+                    with console.result_file('a') as (stream,size):received.append((stream.read(),size))
+                except Exception as error:errors.append(error)
+            reader=threading.Thread(target=download)
+            try:
+                with patch.object(Path,'open',open_file):
+                    reader.start();self.assertTrue(entered.wait(2))
+                    with console.lock:job['_deadline']=1
+                    console._retire_completed(time.monotonic())
+                    self.assertTrue(job['folder'].exists())
+                    result=console.submit({'sql':'SELECT 2','mode':'explain'})
+                    query=console.query_threads[-1];query.join(2)
+                    self.assertFalse(query.is_alive());self.assertEqual(console.jobs[result['id']]['status'],'succeeded')
+                    release.set();reader.join(2)
+                self.assertFalse(errors);self.assertEqual(len(received[0][0]),received[0][1])
+                console._retire_completed(time.monotonic());self.assertFalse(job['folder'].exists())
+            finally:release.set();reader.join(5);self.stop(console)
+
+    def test_deletion_failure_is_retried_without_restoring_visibility(self):
+        with tempfile.TemporaryDirectory() as directory:
+            console=self.console(directory)
+            try:
+                for identity,error in [('busy',PermissionError('busy')),('partial',FileNotFoundError('missing child'))]:
+                    job=self.job(console,identity,deadline=1)
+                    with patch.object(server.shutil,'rmtree',side_effect=error):
+                        self.assertTrue(console._retire_completed(2))
+                    self.assertNotIn(identity,console.jobs);self.assertIn(identity,console.retiring)
+                    self.assertTrue(job['folder'].exists())
+                    self.assertEqual(console._retire_completed(3),[])
+                    self.assertFalse(console.retiring)
+                gone=self.job(console,'gone',deadline=1)
+                server.shutil.rmtree(gone['folder'])
+                self.assertEqual(console._retire_completed(2),[])
+                self.assertFalse(console.retiring)
+            finally:self.stop(console)
+
+    def test_slow_cleanup_does_not_block_sql_completion_or_admission(self):
+        with tempfile.TemporaryDirectory() as directory:
+            console=self.console(directory);entered=threading.Event();release=threading.Event()
+            original=retention.shutil.rmtree
+            job=self.job(console,deadline=1)
+            def remove(path,*args,**kwargs):
+                if Path(path)==job['folder']:
+                    self.assertEqual(threading.current_thread().name,'console-cleaner-test')
+                    entered.set()
+                    if not release.wait(5):raise RuntimeError('test deletion gate deadline')
+                return original(path,*args,**kwargs)
+            try:
+                with patch.object(server.shutil,'rmtree',side_effect=remove):
+                    self.start(console);self.assertTrue(entered.wait(2))
+                    result=console.submit({'sql':'SELECT 1','mode':'execute'})
+                    thread=console.query_threads[-1];thread.join(2)
+                    self.assertFalse(thread.is_alive())
+                    self.assertEqual(console.jobs[result['id']]['status'],'succeeded')
+                    self.assertFalse(release.is_set())
+                    release.set()
+            finally:
+                release.set();self.stop(console)
+
+    def test_periodic_sweep_recovers_missed_notifications_and_retries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            console=self.console(directory);job=self.job(console)
+            first=threading.Event();removed=threading.Event();failed=threading.Event()
+            original=retention.shutil.rmtree
+            def remove(path,*args,**kwargs):
+                if Path(path)==job['folder']:
+                    if not failed.is_set():failed.set();raise PermissionError('retry')
+                    original(path,*args,**kwargs);removed.set();return
+                return original(path,*args,**kwargs)
+            try:
+                with patch.object(console.workspace,'collect_stale',side_effect=lambda:(first.set() or [])), \
+                        patch.object(server.shutil,'rmtree',side_effect=remove):
+                    self.start(console);self.assertTrue(first.wait(2))
+                    with console.lock:job['_deadline']=1
+                    # Deliberately omit cleanup_event.set().
+                    self.assertTrue(removed.wait(2));self.assertTrue(failed.is_set())
+            finally:self.stop(console)
+
+    def test_shutdown_keeps_session_lease_for_outstanding_download(self):
+        with tempfile.TemporaryDirectory() as directory:
+            console=self.console(directory);other=SessionWorkspace(directory)
+            self.job(console)
+            try:
+                self.start(console)
+                with console.result_file('a') as (stream,size):
+                    console.close()
+                    with self.assertRaises(KeyError):console.detail('a')
+                    self.assertEqual(other.collect_stale(),[])
+                    self.assertTrue(console.root.exists())
+                    self.assertEqual(len(stream.read()),size)
+                console.cleaner.join(3);self.assertFalse(console.cleaner.is_alive())
+                self.assertFalse(console.root.exists())
+            finally:
+                self.stop(console);other.remove()
+
+    def test_restart_collects_old_sessions_without_following_foreign_paths(self):
+        with tempfile.TemporaryDirectory() as directory,tempfile.TemporaryDirectory() as foreign:
+            base=Path(directory);old=base/'resident-abcdefgh';old.mkdir();(old/'partial.csv').write_text('partial')
+            link=base/'resident-ijklmnop';link.symlink_to(foreign,target_is_directory=True)
+            (Path(foreign)/'keep').write_text('data');(base/'unrelated').mkdir()
+            workspace=SessionWorkspace(base)
+            orphan=base/('.resident-'+'0'*32+'.lock');orphan.touch()
+            try:
+                with patch('retention._legacy_console_running',return_value=True):
+                    self.assertEqual(workspace.collect_stale(),[]);self.assertTrue(old.exists())
+                    self.assertFalse((base/('.'+old.name+'.lock')).exists())
+                with patch('retention._legacy_console_running',return_value=False):
+                    self.assertEqual(workspace.collect_stale(),[])
+                self.assertFalse(old.exists());self.assertFalse(orphan.exists())
+                self.assertTrue(link.is_symlink());self.assertTrue((Path(foreign)/'keep').exists())
+                self.assertTrue((base/'unrelated').is_dir())
+                self.assertTrue(workspace.root.is_dir())
+            finally:workspace.remove()
+
+    def test_legacy_probe_uses_full_arguments_and_ignores_itself(self):
+        command='python /'+('long-path/'*20)+'tools/console/server.py --frontend-dir /frontend'
+        output=str(os.getpid())+' '+command+'\n'
+        with patch.object(retention.subprocess,'run',return_value=subprocess.CompletedProcess([],0,output,'')) as probe:
+            self.assertFalse(retention._legacy_console_running())
+            self.assertIn('-axww',probe.call_args[0][0])
+        output=str(os.getpid()+100000)+' '+command+'\n'
+        with patch.object(retention.subprocess,'run',return_value=subprocess.CompletedProcess([],0,output,'')):
+            self.assertTrue(retention._legacy_console_running())
+
+    def test_legacy_probe_failure_is_conservative_and_retryable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace=SessionWorkspace(directory);old=Path(directory)/'resident-legacy01';old.mkdir()
+            try:
+                with patch('retention._legacy_console_running',side_effect=OSError('ps unavailable')):
+                    self.assertTrue(workspace.collect_stale());self.assertTrue(old.exists())
+                with patch('retention._legacy_console_running',return_value=False):
+                    self.assertEqual(workspace.collect_stale(),[]);self.assertFalse(old.exists())
+            finally:workspace.remove()
+
+    def test_slow_stale_deletion_does_not_block_new_session_publication(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace=SessionWorkspace(directory);old=SessionWorkspace(directory);old.lease.close()
+            entered=threading.Event();release=threading.Event();published=threading.Event();created=[];errors=[]
+            original=retention.shutil.rmtree
+            def remove(path,*args,**kwargs):
+                if Path(path)==old.root:
+                    entered.set()
+                    if not release.wait(5):raise RuntimeError('stale deletion gate deadline')
+                return original(path,*args,**kwargs)
+            def publish():
+                created.append(SessionWorkspace(directory));published.set()
+            collector=threading.Thread(target=lambda:errors.extend(workspace.collect_stale()))
+            publisher=threading.Thread(target=publish)
+            try:
+                with patch.object(retention.shutil,'rmtree',side_effect=remove):
+                    collector.start();self.assertTrue(entered.wait(2))
+                    publisher.start();self.assertTrue(published.wait(2))
+                    release.set();collector.join(3);publisher.join(3)
+                self.assertFalse(errors);self.assertFalse(old.root.exists());self.assertTrue(created[0].root.exists())
+            finally:
+                release.set();collector.join(5)
+                if publisher.ident is not None:publisher.join(5)
+                for current in created:current.remove()
+                workspace.remove()
+
+    def test_process_lease_prevents_cleanup_until_process_exit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            code="from retention import SessionWorkspace;import sys;w=SessionWorkspace(sys.argv[1]);print(w.root,flush=True);sys.stdin.readline()"
+            child=subprocess.Popen([sys.executable,'-c',code,directory],cwd=ROOT/'tools/console',
+                                   stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+            workspace=SessionWorkspace(directory)
+            try:
+                self.assertTrue(select.select([child.stdout],[],[],5)[0])
+                old=Path(child.stdout.readline().strip());self.assertTrue(old.is_dir())
+                self.assertEqual(workspace.collect_stale(),[]);self.assertTrue(old.is_dir())
+                child.terminate();child.wait(5)
+                self.assertEqual(workspace.collect_stale(),[]);self.assertFalse(old.exists())
+            finally:
+                if child.poll() is None:child.terminate();child.wait(5)
+                for stream in (child.stdin,child.stdout,child.stderr):stream.close()
+                workspace.remove()

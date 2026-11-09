@@ -8,34 +8,29 @@ from nightly_report import preview, retain, validate_config, write
 
 
 class NightlyReport(unittest.TestCase):
-    def test_trace_execution_preflight_is_inside_host_lock_but_check_only_is_read_only(self):
+    def test_admission_precedes_preflight_and_cleanup_precedes_release(self):
         from unittest.mock import Mock, patch
-        from types import SimpleNamespace
         from nightly_remote import workflow
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);events=[]
-            lock=Mock()
-            lock.stdout.readline.side_effect=lambda: events.append('locked') or b'LOCKED\n'
-            lock.stdin.close.side_effect=lambda: events.append('unlock')
+            site={'host':'fixture','remote_parent':'/fixture','_allocation':{'exclusive':False}}
+            lease=Mock()
+            lease.acquire.side_effect=lambda _: events.append('allocated') or site
+            lease.close.side_effect=lambda: events.append('released')
             deployment=Mock()
-            deployment.remote=SimpleNamespace(prefix=[],options=[],target='fixture',environment={})
             deployment.cleanup.side_effect=lambda: events.append('cleanup') or True
             def preflight(_):
-                self.assertEqual(events,['locked'])
+                self.assertEqual(events,['allocated'])
                 events.append('preflight')
                 raise RuntimeError('fixture environment failure')
-            site={'host':'fixture','remote_parent':'/fixture'}
-            with patch('nightly_remote.site_config',return_value=site), patch('nightly_remote.prepared_input',return_value=(root,{})), \
-                    patch('nightly_remote.Deployment',return_value=deployment), patch('nightly_remote.subprocess.Popen',return_value=lock) as spawn, \
-                    patch('nightly_remote.preflight',side_effect=preflight):
+            write(root/'nightly-config.json', {})
+            with patch('nightly_remote.site_config',return_value=site), patch('nightly_remote.prepared_input',return_value=(root,{})), patch('nightly_remote.Deployment',return_value=deployment), patch('nightly_remote.ResourceLease',return_value=lease), patch('nightly_remote.preflight',side_effect=preflight):
                 with self.assertRaisesRegex(RuntimeError,'fixture environment failure'):
                     workflow(root,trace_queries=[72])
-                self.assertIn('flock -w 600',spawn.call_args.args[0][-1])
-            self.assertEqual(events,['locked','preflight','cleanup','unlock'])
-            with patch('nightly_remote.site_config',return_value=site), patch('nightly_remote.prepared_input',return_value=(root,{})), \
-                    patch('nightly_remote.preflight',return_value={'checked':True}), patch('nightly_remote.subprocess.Popen') as spawn:
+            self.assertEqual(events,['allocated','preflight','cleanup','released'])
+            with patch('nightly_remote.site_config',return_value=site), patch('nightly_remote.prepared_input',return_value=(root,{})), patch('nightly_remote.preflight',return_value={'checked':True}), patch('nightly_remote.ResourceLease') as admission:
                 self.assertEqual(workflow(root,trace_queries=[72],check_only=True),{'checked':True})
-                spawn.assert_not_called()
+                admission.assert_not_called()
 
     def fixture(self, root):
         directory = root / 'runs/example'
@@ -276,14 +271,41 @@ class NightlyReport(unittest.TestCase):
             deployment.remote.target='root@fixture';deployment.remote.environment={}
             deployment.cleanup.return_value=True
             lock=MagicMock();lock.stdout=io.BytesIO(b'LOCKED\n')
-            site={'host':'fixture','remote_parent':'/owned'}
-            with patch.object(nightly_remote,'site_config',return_value=site), patch.object(nightly_remote,'preflight',return_value={'time':'fixture'}), patch.object(nightly_remote,'snapshot',return_value='fixture'), patch.object(nightly_remote,'make_config',return_value=config), patch.object(nightly_remote,'Deployment',return_value=deployment), patch.object(nightly_remote.subprocess,'Popen',return_value=lock):
+            site={'host':'fixture','remote_parent':'/owned','_allocation':{'exclusive':False}}
+            lease=MagicMock();lease.acquire.return_value=site
+            with patch.object(nightly_remote,'site_config',return_value=site), patch.object(nightly_remote,'preflight',return_value={'time':'fixture'}), patch.object(nightly_remote,'snapshot',return_value='fixture'), patch.object(nightly_remote,'make_config',return_value=config), patch.object(nightly_remote,'Deployment',return_value=deployment), patch.object(nightly_remote,'ResourceLease',return_value=lease):
                 directory=nightly_remote.workflow(root,prepare_only=True)
             deployment.prepare.assert_called_once()
             deployment.execute.assert_not_called()
             deployment.cleanup.assert_called_once()
             self.assertFalse((root/'docs').exists())
             self.assertEqual(json.loads((directory/'state.json').read_text())['sql_executed'],False)
+
+    def test_snapshot_excludes_tracked_runtime_roots(self):
+        import subprocess
+        import tarfile
+        from nightly_remote import snapshot, sync_build_source
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)/'checkout';root.mkdir()
+            subprocess.run(['git','init','-q',str(root)],check=True)
+            files={'src/a.cpp':'source','runs/evidence.json':'evidence',
+                   'build/object.o':'object','.deps/cache':'dependency'}
+            for name,value in files.items():
+                path=root/name;path.parent.mkdir(parents=True,exist_ok=True)
+                path.write_text(value)
+            subprocess.run(['git','add','.'],cwd=root,check=True)
+            subprocess.run(['git','-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
+                            'commit','-qm','Fixture'],cwd=root,check=True)
+            evidence=Path(temp)/'snapshot';evidence.mkdir()
+            snapshot(root,evidence)
+            self.assertEqual(set(json.loads((evidence/'source-manifest.json').read_text())),{'src/a.cpp'})
+            with tarfile.open(evidence/'source.tar.gz') as archive:
+                self.assertEqual(archive.getnames(),['src/a.cpp'])
+                archive.extractall(evidence/'source')
+            sync_build_source(evidence,Path(temp)/'cache')
+            self.assertEqual((Path(temp)/'cache/source/src/a.cpp').read_text(),'source')
+            for name,value in files.items():
+                self.assertEqual((root/name).read_text(),value)
 
     def test_incremental_source_preserves_objects_and_invalidates_edits(self):
         import hashlib
@@ -500,11 +522,26 @@ class SelectedTrace(unittest.TestCase):
             spans.append(dict(event='shuffle_writer_timing', output_path='/tasks/q' +
                               'execution72'.encode().hex() + '-stage-1-task-0-attempt-0/output.tmp/port-0.parquet',
                               hash_ns=100, sink_ns=1000, write_ns=50))
+            output_path = spans[-1]['output_path']
+            spans.extend([dict(event='parquet_internal_timing', output_path=output_path, buffer_ns=200, prepare_ns=600, compress_ns=150),
+                          dict(event='shuffle_store_timing', output_path=output_path, copy_ns=20, disk_write_ns=30)])
+            spans.extend([dict(event='shuffle_input_link', query_id='execution72', input_path='cspark-shuffle://fixture/1.parquet'),
+                          dict(event='parquet_reader_timing', input_path='cspark-shuffle://fixture/1.parquet', reader_id=1, stats_checks=4, bloom_rejects=1),
+                          dict(event='shuffle_input_io', input_path='cspark-shuffle://fixture/1.parquet', handle_id=1, read_bytes=256),
+                          dict(event='parquet_reader_timing', input_path='cspark-shuffle://foreign/1.parquet', reader_id=2, stats_checks=999)])
             log = root / 'cspark-nightly-fixture-control.log'
             log.write_text('\n'.join(json.dumps(r) for r in spans + spans))
             report = render_trace(root)
             self.assertEqual(report['span_count'], 3)
             self.assertEqual(report['queries'][0]['writer_breakdown'][0]['hash_ns'], 100)
+            self.assertEqual(len(report['queries'][0]['parquet_breakdown']), 1)
+            self.assertEqual(report['queries'][0]['parquet_breakdown'][0]['compress_ns'], 150)
+            self.assertEqual(report['queries'][0]['store_breakdown'][0]['disk_write_ns'], 30)
+            self.assertEqual(len(report['queries'][0]['reader_breakdown']), 1)
+            self.assertEqual(report['queries'][0]['reader_breakdown'][0]['stats_checks'], 4)
+            self.assertEqual(report['queries'][0]['input_io'][0]['read_bytes'], 256)
+            self.assertFalse(report['queries'][1]['reader_breakdown'])
+            self.assertFalse(report['queries'][1]['store_breakdown'])
             self.assertFalse(report['queries'][1]['writer_breakdown'])
             self.assertEqual(report['queries'][0]['linked_tasks'], 1)
             self.assertTrue(report['queries'][0]['task_link_coverage_complete'])
@@ -532,3 +569,251 @@ class SelectedTrace(unittest.TestCase):
             deployment.docker = Mock(return_value=json.dumps([{'Config': {'Labels': {'cspark.nightly': 'other'}}}]))
             self.assertFalse(deployment.cleanup())
             self.assertEqual(deployment.docker.call_count, 1)
+
+class RuntimeFilterTraceOptions(unittest.TestCase):
+    def test_runtime_filter_override_is_trace_only(self):
+        from nightly_remote import workflow
+        for value,queries in [('on',None),('invalid',[72])]:
+            with self.assertRaisesRegex(ValueError,'Runtime filter override'):
+                workflow(runtime_filter=value,trace_queries=queries)
+
+
+class DynamicResources(unittest.TestCase):
+    def request(self, name='run', exclusive=False):
+        return dict(run_id=name, exclusive=exclusive, cpu_count=4, memory=16,
+                    host_reserve=8, disk=4, port_names=['master','worker'], build_key=None)
+
+    def test_capacity_not_fixed_slots_and_port_cpu_isolation(self):
+        from nightly_resources import choose
+        records=[]
+        for n in range(3):
+            record=choose(self.request(str(n)),records,list(range(12)),128,128,100,[32000])
+            self.assertIsNotNone(record)
+            records.append(record)
+        self.assertIsNone(choose(self.request(),records,list(range(12)),128,128,100,[]))
+        self.assertEqual(len({c for r in records for c in r['cpus']}),12)
+        self.assertEqual(len({p for r in records for p in r['ports'].values()}),6)
+        self.assertNotIn(32000,{p for r in records for p in r['ports'].values()})
+
+    def test_exclusive_memory_disk_and_build_conflicts(self):
+        from nightly_resources import choose
+        request=self.request()
+        first=choose(request,[],list(range(16)),128,128,100,[])
+        self.assertIsNone(choose(self.request(exclusive=True),[first],list(range(16)),128,128,100,[]))
+        exclusive=choose(self.request(exclusive=True),[],list(range(16)),128,128,100,[])
+        self.assertIsNone(choose(request,[exclusive],list(range(16)),128,128,100,[]))
+        self.assertIsNone(choose(request,[],list(range(16)),128,20,100,[]))
+        self.assertIsNone(choose(request,[first],list(range(16)),36,128,100,[]))
+        self.assertIsNone(choose(request,[],list(range(16)),128,128,2,[]))
+        request['build_key']='checkout';first['build_key']='checkout'
+        self.assertIsNone(choose(request,[first],list(range(16)),128,128,100,[]))
+
+    def test_registry_serializes_parallel_admission(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from nightly_resources import registry, choose
+        with tempfile.TemporaryDirectory() as temp:
+            base=Path(temp)
+            def reserve(n):
+                with registry(base) as records:
+                    record=choose(self.request(str(n)),records,list(range(12)),128,128,100,[])
+                    if record:records.append(record)
+                    return record
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                granted=[r for r in pool.map(reserve,range(8)) if r]
+            self.assertEqual(len(granted),3)
+            self.assertEqual(len(json.loads((base/'leases.json').read_text())),3)
+            self.assertEqual(len({c for r in granted for c in r['cpus']}),12)
+
+    def test_dead_owner_retains_reservation_until_containers_gone(self):
+        from unittest.mock import patch
+        from nightly_resources import prune
+        records=[dict(pid=123,process_identity='old',run_id='a')]
+        with patch('nightly_resources.identity',return_value=None), patch('nightly_resources.containers',return_value=['owned']):
+            prune(records);self.assertEqual(len(records),1)
+        with patch('nightly_resources.identity',return_value=None), patch('nightly_resources.containers',return_value=[]):
+            prune(records);self.assertEqual(records,[])
+        records=[dict(pid=123,process_identity='old',run_id='a')]
+        with patch('nightly_resources.identity',return_value=None), patch('nightly_resources.containers',side_effect=RuntimeError('docker unavailable')):
+            with self.assertRaisesRegex(RuntimeError,'docker unavailable'):prune(records)
+            self.assertEqual(len(records),1)
+
+    def test_request_budgets_and_explicit_flag(self):
+        from unittest.mock import Mock
+        from nightly_remote import ResourceLease, site_config
+        from run_tests import parser
+        site=site_config()
+        for prepare,once,gib,cpus in [(True,False,16,4),(False,True,56,20),(False,False,112,20)]:
+            lease=ResourceLease(Mock(),site,Path('/checkout'),'fixture',prepare,once,False)
+            self.assertEqual(lease.request['memory'],gib*1024**3)
+            self.assertEqual(lease.request['cpu_count'],cpus)
+            self.assertFalse(lease.request['exclusive'])
+        self.assertFalse(parser().parse_args(['--nightly']).nightly_exclusive)
+        self.assertTrue(parser().parse_args(['--nightly','--nightly-exclusive']).nightly_exclusive)
+
+
+class ResourceLeaseProcesses(unittest.TestCase):
+    """Real helper processes and file locks; fake host probes, never Docker/SSH."""
+    def test_container_runtime_keeps_host_resource_authority(self):
+        from nightly_remote import resource_helper
+        from nightly_resources import tcp_listeners
+        site={'remote_parent':'/mnt/fixture','resource_helper_image':'sha256:'+'a'*64}
+        from nightly_remote import site_config
+        default=site_config()
+        self.assertEqual(default['resource_helper_image'],default['images']['cspark'])
+        self.assertEqual(resource_helper(default,'source',{})[0:2],['docker','run'])
+        command=resource_helper(site,'source',{'run_id':'fixture'})
+        self.assertIn('--pid=host',command)
+        self.assertIn('--network=host',command)
+        self.assertIn('type=bind,src=/mnt/fixture,dst=/mnt/fixture',command)
+        self.assertEqual(command[-3:-1],['-c','source'])
+        self.assertEqual(tcp_listeners('header\n0: 00000000:7D00 00000000:0000 0A\n1: 00000000:7D01 00000000:7D02 01'),[32000])
+        self.assertEqual(tcp_listeners('header\n0: 00000000000000000000000000000000:7D03 0:0 0A'),[32003])
+        with self.assertRaises(ValueError):resource_helper(dict(site,resource_helper_image='latest'),'source',{})
+
+    def test_shared_admission_exclusive_wait_and_orphan_retention(self):
+        import subprocess
+        import sys
+        import select
+        import time
+        from nightly_resources import memory_bytes
+        helper = '''
+import json, os, sys
+from pathlib import Path
+import nightly_resources as n
+state=Path(sys.argv[2])
+def containers(run=None):
+    values=json.loads(state.read_text())
+    return values.get(run,[]) if run else [x for v in values.values() for x in v]
+def identity(pid):
+    try:os.kill(pid,0);return str(pid)
+    except ProcessLookupError:return None
+n.identity=identity
+n.containers=containers
+n.observe=lambda _: (list(range(12)),128*1024**3,128*1024**3,1024**4,[])
+n.serve(json.loads(sys.argv[1]))
+'''
+        with tempfile.TemporaryDirectory() as temp:
+            state=Path(temp)/'containers.json';state.write_text('{}')
+            children=[]
+            def start(name,exclusive=False,count=4):
+                request=dict(run_id=name,host='fixture',remote_parent=temp,exclusive=exclusive,
+                             cpu_count=count,memory=memory_bytes('16g'),host_reserve=memory_bytes('8g'),
+                             disk=4,port_names=['master','worker'],build_key=None,wait_seconds=20)
+                child=subprocess.Popen([sys.executable,'-u','-c',helper,json.dumps(request),str(state)],
+                                       cwd=Path(__file__).parent,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+                children.append(child)
+                return child
+            def event(child):
+                self.assertTrue(select.select([child.stdout],[],[],10)[0],'helper did not respond')
+                line=child.stdout.readline()
+                self.assertTrue(line,child.stderr.read().decode() if child.poll() is not None else 'no event')
+                return json.loads(line)
+            def stop(child):
+                child.stdin.close();child.wait(timeout=10)
+                error=child.stderr.read().decode()
+                self.assertEqual(child.returncode,0,error)
+            try:
+                a,b,c=[start(n) for n in ['a','b','c']]
+                allocations=[event(p)['allocated'] for p in [a,b,c]]
+                self.assertEqual(len({v for r in allocations for v in r['cpus']}),12)
+                exclusive=start('exclusive',True)
+                self.assertIn('waiting',event(exclusive))
+                stop(exclusive)  # cancellation while queued leaves no lease
+                stop(b);stop(c)
+                state.write_text(json.dumps({'a':['cspark-nightly-a-worker']}))
+                stop(a)  # a disconnected owner does not release live containers
+                records=json.loads((Path(temp)/'cspark-nightly-resources/leases.json').read_text())
+                self.assertEqual([r['run_id'] for r in records],['a'])
+                waiter=start('waiter',count=12)
+                self.assertIn('waiting',event(waiter));stop(waiter)
+                state.write_text('{}')
+                alone=start('alone',True)
+                self.assertTrue(event(alone)['allocated']['exclusive'])
+                shared=start('blocked')
+                self.assertIn('waiting',event(shared));stop(shared)
+                stop(alone)
+                self.assertEqual(json.loads((Path(temp)/'cspark-nightly-resources/leases.json').read_text()),[])
+            finally:
+                for child in children:
+                    if child.poll() is None:
+                        child.kill();child.wait(timeout=5)
+                    for stream in [child.stdin,child.stdout,child.stderr]:
+                        if stream and not stream.closed:stream.close()
+
+    def test_container_creation_is_fenced_by_live_lease(self):
+        from unittest.mock import patch
+        from nightly_resources import guarded_launch, registry
+        with tempfile.TemporaryDirectory() as temp:
+            base=Path(temp)/'cspark-nightly-resources';base.mkdir()
+            request=dict(remote_parent=temp,run_id='fixture',command=['run','fixture'])
+            with patch('nightly_resources.subprocess.run') as run:
+                with self.assertRaisesRegex(RuntimeError,'lease lost'):guarded_launch(request)
+                run.assert_not_called()
+                with registry(base) as records:
+                    records.append(dict(run_id='fixture',pid=123,process_identity='old'))
+                with patch('nightly_resources.identity',return_value='new'):
+                    with self.assertRaisesRegex(RuntimeError,'lease lost'):guarded_launch(request)
+                run.assert_not_called()
+                with patch('nightly_resources.identity',return_value='old'):
+                    guarded_launch(request)
+                self.assertEqual(run.call_args.args[0],['docker','run','fixture'])
+
+
+class AllocationReporting(unittest.TestCase):
+    def test_admission_bookkeeping_does_not_change_workload_signature(self):
+        from nightly_report import resource_signature
+        first=dict(worker_cpus=['0,1','2,3'],allocation=dict(exclusive=False,cpus=[0,1,2,3],run_id='a',pid=1,memory=112,ports={'master':32000}))
+        second=copy.deepcopy(first)
+        second['allocation'].update(run_id='b',pid=2,memory=56,ports={'master':32001})
+        self.assertEqual(resource_signature(first),resource_signature(second))
+        second['allocation']['exclusive']=True
+        self.assertNotEqual(resource_signature(first),resource_signature(second))
+        second['allocation']['exclusive']=False
+        second['allocation']['cpus']=[4,5,6,7]
+        self.assertNotEqual(resource_signature(first),resource_signature(second))
+
+    def test_shared_report_marks_timings_as_reference(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory,config=NightlyReport().fixture(Path(temp))
+            config['nightly']['resources']['allocation']=dict(exclusive=False,cpus=[0,1])
+            preview(directory,config)
+            page=(directory/'nightly.html').read_text()
+            self.assertIn('共享环境参考',page)
+            self.assertIn('不作为性能提升或退化证据',page)
+
+    def test_single_round_reuses_baseline_with_different_lease_identity(self):
+        from nightly_report import preview_cspark_once
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            baseline,previous=NightlyReport().fixture(root/'baseline')
+            current,config=NightlyReport().fixture(root/'current')
+            allocation=dict(exclusive=False,cpus=[0,1],run_id='old',pid=1,memory=112)
+            previous['nightly']['resources']['allocation']=allocation
+            config['nightly']['resources']['allocation']=dict(allocation,run_id='new',pid=2,memory=56)
+            for value in [config,previous]:
+                value['nightly']['environment'].update(host='fixture',images={'cspark':'fixed'})
+            config.update(mode='cspark-single-round',rounds=[0],source_sha256='fixture-source')
+            write(baseline/'nightly-config.json',previous)
+            write(current/'nightly-config.json',config)
+            for directory in [baseline,current]:
+                write(directory/'source-manifest.json',{'scripts/tpcds/query-manifest.json':'fixed'})
+            items=[]
+            for q in range(1,100):
+                items.append(dict(query=q,cspark=dict(status='succeeded',seconds=1),check=dict(status='compared',comparison_ok=True)))
+                for directory in [current/'results',current/'oracle',baseline/'spark-results']:
+                    directory.mkdir(exist_ok=True)
+                write(current/'oracle'/('q%d.json'%q),dict(status='succeeded',rows=[[str(q)]],types=['BIGINT'],ordered=False))
+                write(current/'results'/('q%d-r0-actual.json'%q),[[str(q)]])
+                for r in [1,2,3]:
+                    prefix='q%d-r%d'%(q,r)
+                    write(baseline/'spark-results'/(prefix+'-timing.json'),dict(query=q,round=r,status='succeeded',seconds=2))
+                    write(baseline/'spark-results'/(prefix+'-actual.json'),[[str(q)]])
+                    write(baseline/'spark-results'/(prefix+'-schema.json'),dict(fields=[dict(name='x',type='long')]))
+            write(current/'cspark-single-round.json',dict(status='complete',main_commit=config['main_commit'],queries=items))
+            preview_cspark_once(current,baseline)
+            self.assertTrue((current/'nightly.html').is_file())
+            self.assertTrue((current/'spark-reuse/manifest.json').is_file())
+            config['nightly']['resources']['allocation']['cpus']=[2,3]
+            write(current/'nightly-config.json',config)
+            with self.assertRaisesRegex(ValueError,'baseline differs: resources'):
+                preview_cspark_once(current,baseline)

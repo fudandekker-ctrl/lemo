@@ -47,7 +47,7 @@ master 服务的 DuckDB 规划实例由入口组合层持有并注入 native_pla
 
 ## 可选执行准备模块
 
-`master/execution_preparation.hpp` 与 `master/optional_preparation.hpp` 维护无输出选择权和派发权的准备接口及不可续期的提交期限。DAG 仍是 Stage 转移所有者；Coordinator 仅派生有界选中域并调用附件。`runtime_filter` 是该接口的独立使用者，依赖只读计划与 master 接口头，不链接 master 执行实现；`optimizer/runtime_filter.cpp` 拥有候选选择，`native_planning/filter_proof.cpp` 拥有原生语义证明，`native_planning/scan_preparation.cpp` 拥有原生键域消费适配，`worker/scan_preparation.cpp` 组合既有缓存/读取预算。默认关闭、准入、成本与上游差异统一见[可选扫描准备](../design/distributed-execution.md#可选扫描准备与-runtime-filter)。新增 module 的 include 依赖由 `check_module_boundaries.py` 约束，不放宽原角色的反向依赖。
+`master/execution_preparation.hpp` 与 `master/optional_preparation.hpp` 维护无输出选择权和派发权的准备接口及不可续期的提交期限。DAG 仍是 Stage 转移所有者；Coordinator 仅派生有界选中域并调用附件。`runtime_filter` 是该接口的独立使用者，依赖只读计划与 master 接口头，不链接 master 执行实现；`optimizer/runtime_filter.cpp` 拥有候选选择，`native_planning/filter_proof.cpp` 拥有原生语义证明，`native_planning/scan_preparation.cpp` 拥有原生键域消费适配，`worker/scan_preparation.cpp` 组合既有缓存/读取预算。默认开启、显式关闭、准入、成本与上游差异统一见[可选扫描准备](../design/distributed-execution.md#可选扫描准备与-runtime-filter)。新增 module 的 include 依赖由 `check_module_boundaries.py` 约束，不放宽原角色的反向依赖。
 
 ## 现有角色
 
@@ -365,7 +365,7 @@ v13描述与作用域引用归plan/frontend，native_planning仅构造固定Func
 
 ### 查询载体与测试边界
 
-生产查询载体为 NativeQuery，来源元数据为 SourceBinding，Worker 执行 NativeTaskFragment。Schema 的演示工厂位于 `tests/schema_fixture.hpp`；测试表达式构造器位于 `tests/expression_builders.cpp`，由 BUILD_TESTING 下的 `cspark_test_expression_builders` 提供。生产 `cspark_duckdb_types` 负责类型适配，NativeQuery 由原生规划链绑定和检查。
+生产查询载体为 NativeQuery，来源元数据为 SourceBinding，Worker 执行 NativeTaskFragment。Schema 的演示工厂位于 `tests/schema_fixture.hpp`；测试表达式构造器位于 `tests/expression_builders.cpp`，由 BUILD_TESTING 下的 `cspark_test_expression_builders` 提供。生产 `cspark_duckdb_types` 负责类型适配及从新建受管实例捕获的固定内置函数只读身份，NativeQuery 由原生规划链绑定和检查。
 
 `worker/task_input.hpp` 的 TaskInputBinding 拥有端口、位置、空输入和范围描述。Task 派发通过 `plan_task_spec`，Worker 执行原生能力核对；版本、保留字段和历史载荷拒绝规则由[Task 协议](protocols/task.md)维护。
 
@@ -410,3 +410,6 @@ Worker 的 `src/worker/artifact_lifecycle.{hpp,cpp}` 归 `cspark_worker`，拥�
 `NativeBoundaryEncoder` 与 decoder 的局部输出包装归 native_planning/state；Worker 各输出及扫描局部状态分别持有，复用描述不复用仍被引用的转换缓冲。`ShuffleReadWindow` 的空闲 LRU/有界句柄缓存仍归 Worker 私有实现；transport 的有界读缓冲不进入引擎资源治理，也不改线协议。见[执行边界开销](../design/distributed-execution.md#执行边界开销收敛)。
 
 `common/managed_buffer.hpp`、`common/block_sink.hpp`只拥有不可变逻辑字节的size/read、共享持有和append/seal接口，不依赖DuckDB、Task或文件。`src/worker/block_store.cpp`属于`cspark_worker`，拥有输出页/磁盘预算、后台迁移、封存文件句柄与删除重试；生产spill放入原Attempt清理目录，ArtifactLifecycle在状态锁外释放块；它不管理DuckDB计算内存或选中Attempt。executor的`OutputFingerprintFileSystem`将固定DuckDB Parquet回调交给注入的sink，保留SHA256；transport持有读取接口，Worker ArtifactLifecycle仍负责发布/撤销，ResultStore仍负责独立结果保留。实际合同见[Shuffle块存储](../design/distributed-execution.md#shuffle-block-storage)。
+
+
+`tools/console/retention.py` 只管理本地Web会话目录的进程租约、命名范围和无主目录回收；`server.py`继续拥有查询记录、到期与HTTP读者状态及后台触发，不取得Master/Worker/业务表的结果或事务权威。文件删除在查询状态锁和namespace锁外执行，生命周期与升级条件见[控制台生命周期](../guides/deployment/console.md#console-result-lifecycle)。

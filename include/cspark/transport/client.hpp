@@ -3,11 +3,16 @@
 #include <cstddef>
 #include <filesystem>
 #include <functional>
+#include <memory>
 
 namespace cspark {
-// Process-local cache capacity, shared by control and data channels. Configure before use.
+// Process-local unowned channel budget, shared by all three RPC domains.
 void configure_rpc_channel_cache(size_t capacity);
 size_t rpc_channel_cache_capacity();
+// Retain this peer's lazily created channel in each RPC domain until the last
+// owner leaves. The configured cache capacity bounds only unowned channels.
+// This is transport ownership, never membership or permission to send a Task.
+std::shared_ptr<void> retain_rpc_peer(const Endpoint &endpoint);
 
 struct NetworkStats {
     uint64_t files_sent = 0;

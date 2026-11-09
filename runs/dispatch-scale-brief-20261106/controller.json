@@ -1,0 +1,8 @@
+{
+  "passed": false,
+  "remote": "/mnt/disk1/cspark-membership-process-20261106T052243-c496fd",
+  "source_commit": "11771a1b82094ab80279513d3f319b2acebf969f",
+  "probe_exit_code": 1,
+  "master_container_removed": true,
+  "container_removed": true
+}

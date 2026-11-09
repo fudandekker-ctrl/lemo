@@ -18,6 +18,133 @@ const PhysicalColumn *column(const Columns &columns, ValueId value) {
     }
     return found;
 }
+// Equality lineage and a worklist over existing small broadcast domains. A
+// reduced dimension can publish another key without copying a Join subtree or
+// introducing a new execution owner. Only single-consumer, safe paths qualify.
+void propagate_domains(const PhysicalPlan &plan, const RuntimeFilterPathProof &prove,
+    const RuntimeFilterOptions &options, std::vector<RuntimeFilterCandidate> &result) {
+    struct Key { SourceId source; ValueId value; uint32_t column; duckdb::LogicalType type; };
+    struct Edge { Key from, to; NodeId join; };
+    struct Domain { OutputRef output; bool filtered; };
+    std::map<OutputRef,size_t> consumers;
+    for(const auto &entry:plan.nodes())for(const auto &in:entry.second->inputs())++consumers[in.producer];
+    const auto spec=[](const PhysicalNode &node)->const JoinSpec * {
+        if(node.kind()==PhysicalNodeKind::HashPartitionedJoin)
+            return &dynamic_cast<const HashPartitionedJoinNode &>(node).parameters();
+        if(node.kind()==PhysicalNodeKind::BroadcastJoin)
+            return &dynamic_cast<const BroadcastJoinNode &>(node).parameters().join;
+        return nullptr;
+    };
+    const auto resolve=[&](const auto &self,OutputRef output,ValueId value,bool restrict_source)->std::optional<Key> {
+        if(consumers[output]!=1)return {};
+        const auto &node=plan.node(output.node);
+        const auto *field=column(plan.output(output).columns,value);
+        if(!field || field->role!=ValueRole::Business || !integer_key(field->type))return {};
+        if(node.kind()==PhysicalNodeKind::Source) {
+            const auto id=dynamic_cast<const SourceNode &>(node).parameters().source;
+            const auto &columns=plan.sources().at(id).columns;
+            const auto *source=column(columns,value);
+            if(source)return Key{id,value,static_cast<uint32_t>(source-columns.data()),field->type};
+            return {};
+        }
+        const auto *join=spec(node);
+        if(node.kind()!=PhysicalNodeKind::Exchange && node.kind()!=PhysicalNodeKind::PartitionLocal && !join)return {};
+        if(restrict_source && node.kind()!=PhysicalNodeKind::Exchange && !prove(node,value))return {};
+        std::optional<Key> found;
+        for(size_t i=0;i<node.inputs().size();++i) {
+            // Filtering a preserved outer side is safe; its null-supplying
+            // side must never be pruned using a predicate above that Join.
+            if(join && join->type!=JoinType::Inner &&
+                !(join->type==JoinType::Left && i==0) && !(join->type==JoinType::Right && i==1))continue;
+            const auto &in=node.inputs()[i];
+            if(!column(in.columns,value))continue;
+            auto key=self(self,in.producer,value,restrict_source);
+            if(key) {if(found)return {};found=std::move(key);}
+        }
+        return found;
+    };
+    std::map<SourceId,Domain> domains;
+    std::vector<Edge> edges;
+    for(const auto &entry:plan.nodes()) {
+        const auto &node=*entry.second;
+        if(node.kind()==PhysicalNodeKind::BroadcastJoin) {
+            const auto &broadcast=dynamic_cast<const BroadcastJoinNode &>(node).parameters();
+            const auto input=std::find_if(node.inputs().begin(),node.inputs().end(),[&](const auto &in){return in.port==broadcast.build_port;});
+            auto output=input->producer, estimated=output;
+            auto estimate=plan.estimates().find(estimated);
+            while(estimate==plan.estimates().end()) {
+                const auto &current=plan.node(estimated.node);
+                if(current.kind()!=PhysicalNodeKind::Exchange || current.inputs().size()!=1)break;
+                estimated=current.inputs().front().producer;estimate=plan.estimates().find(estimated);
+            }
+            if(estimate!=plan.estimates().end() && estimate->second.bytes && *estimate->second.bytes<=options.maximum_bridge_bytes) {
+                bool filtered=false;
+                for(;;) {
+                    const auto &current=plan.node(output.node);
+                    filtered=filtered || (options.build_has_filter && options.build_has_filter(current));
+                    if(current.kind()==PhysicalNodeKind::Source) {
+                        const auto source=dynamic_cast<const SourceNode &>(current).parameters().source;
+                        domains.emplace(source,Domain{input->producer,filtered && *estimate->second.bytes<=options.maximum_build_bytes});
+                        break;
+                    }
+                    if((current.kind()!=PhysicalNodeKind::Exchange && current.kind()!=PhysicalNodeKind::PartitionLocal) ||
+                        current.inputs().size()!=1 || (current.kind()==PhysicalNodeKind::PartitionLocal && !prove(current,ValueId{})))break;
+                    output=current.inputs().front().producer;
+                }
+            }
+        }
+        const auto *join=spec(node);
+        if(!join || join->type!=JoinType::Inner || !prove(node,ValueId{}))continue;
+        for(const auto &key:join->keys) {
+            if(key.equality!=EqualityMode::Ordinary)continue;
+            // Reading a superset from the producer is not a pruning action.
+            // Only the target route must be movable across evaluation barriers;
+            // never suppress an unrelated throwing producer to filter its peer.
+            const auto add=[&](const PhysicalValueRef &from,const PhysicalValueRef &to) {
+                auto origin=resolve(resolve,from.output,from.value,false);
+                // A non-movable producer must finish behind an existing
+                // materialization boundary. Otherwise an empty filtered peer
+                // could short-circuit evaluation of its throwing pipeline.
+                if(origin && !resolve(resolve,from.output,from.value,true) &&
+                    plan.node(from.output.node).kind()!=PhysicalNodeKind::Exchange)return;
+                auto target=resolve(resolve,to.output,to.value,true);
+                if(origin && target && origin->source!=target->source && origin->type==target->type)
+                    edges.push_back({*origin,*target,node.id()});
+            };
+            add(key.left,key.right);add(key.right,key.left);
+        }
+    }
+    std::map<SourceId,unsigned> reached;
+    for(const auto &entry:domains)if(entry.second.filtered)reached.emplace(entry.first,0);
+    unsigned maximum_hops=0;
+    bool changed=true;
+    while(changed && result.size()<options.maximum_filters) {
+        changed=false;
+        for(const auto &edge:edges) {
+            if(result.size()>=options.maximum_filters)break;
+            const auto root=reached.find(edge.from.source);
+            const auto domain=domains.find(edge.from.source);
+            if(root==reached.end() || domain==domains.end() || reached.count(edge.to.source))continue;
+            const auto &columns=plan.output(domain->second.output).columns;
+            const auto *field=column(columns,edge.from.value);
+            if(!field || field->type!=edge.from.type)continue;
+            const auto ordinal=static_cast<uint32_t>(field-columns.data());
+            const auto duplicate=std::any_of(result.begin(),result.end(),[&](const auto &candidate) {
+                return candidate.build==domain->second.output && candidate.build_column==ordinal &&
+                    candidate.source==edge.to.source && candidate.source_column==edge.to.column;
+            });
+            if(!duplicate)result.push_back({edge.join,domain->second.output,ordinal,edge.to.source,edge.to.column,edge.to.type});
+            const auto depth=root->second+1;
+            reached.emplace(edge.to.source,depth);maximum_hops=std::max(maximum_hops,depth);changed=true;
+        }
+    }
+    capture_log([&] {
+        LogRecord record("master","runtime_filter","INFO","runtime_filter_propagation");
+        record.field("domains",domains.size()).field("equality_edges",edges.size()).field("reached_sources",reached.size())
+            .field("maximum_hops",maximum_hops);emit_log(std::clog,std::move(record));
+    });
+}
+
 }
 std::vector<RuntimeFilterCandidate> select_runtime_filters(const PhysicalPlan &plan,
     const RuntimeFilterPathProof &prove, const RuntimeFilterOptions &options) {
@@ -110,6 +237,7 @@ std::vector<RuntimeFilterCandidate> select_runtime_filters(const PhysicalPlan &p
             walk(walk, probe.producer, probe_key.value);
         }
     }
+    propagate_domains(plan,prove,options,result);
     capture_log([&] {
         LogRecord record("master","runtime_filter","INFO","runtime_filter_admission");
         record.field("skipped_no_reduction",skipped_no_reduction).field("candidates",result.size());

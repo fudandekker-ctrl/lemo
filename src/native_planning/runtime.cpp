@@ -1,4 +1,5 @@
 #include "cspark/native_planning/runtime.hpp"
+#include "cspark/duckdb/builtin_identity.hpp"
 #include "cspark/native_planning/optimizer.hpp"
 #include <duckdb.hpp>
 #include <duckdb/main/config.hpp>
@@ -24,6 +25,7 @@ struct NativePlanningRuntime::Impl {
         disabled = disabled_native_optimizer_rules(physical_kernel_options(options));
         apply_native_optimizer_options(config, physical_kernel_options(options));
         database = std::make_unique<duckdb::DuckDB>(nullptr, &config);
+        if(!builtin_identities_ready()){duckdb::Connection connection(*database);initialize_builtin_identities(connection);}
     }
 };
 NativePlanningRuntime::NativePlanningRuntime(const NativeOptimizerOptions &options)

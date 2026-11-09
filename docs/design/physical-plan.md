@@ -4,7 +4,7 @@
 
 ## 编译期只读共享
 
-执行编译先借用 PP/RDD 构造计算定义及分区绑定，在编码前选择执行 Region，再生成最终 Stage/Task；编译期记录不是可调度 Stage。不整体复制计划/Stage/Task 后再清空成员。窄链Region按同一原始图内的计算节点、variant和完整端口/node/external/read-group映射识别，在第一次出现时构造编码；同形Task仅建立各自输入、分区和输出绑定。仍保留编码内容等价去重、原生编译请求/返回核验及最终展开图的完整校验，不以地址、Task ID、SQL或相同Stage ID跨修订复用。可变DuckDB逻辑树在输入/投影/列绑定改写前保留独立副本。对象交接与上游依据见[共享边界](../work-items/execution-object-sharing.md)。
+执行编译先借用 PP/RDD 构造计算定义及分区绑定，在编码前选择执行 Region，再生成最终 Stage/Task；编译期记录不是可调度 Stage。不整体复制计划/Stage/Task 后再清空成员。窄链Region按同一原始图内的计算节点、variant和完整端口/node/external/read-group映射识别，在第一次出现时构造编码；同形Task仅建立各自输入、分区和输出绑定。仍保留编码内容等价去重、原生编译请求/返回核验及最终展开图的完整校验，不以地址、Task ID、SQL或相同Stage ID跨修订复用。可变DuckDB逻辑树在输入/投影/列绑定改写前保留独立副本。本次编码独占的一次性 `TaskProgram` 在序列化时移动交接逻辑树，不再为保留一个不会复用的中间对象创建连接、注册来源并调用 `LogicalOperator::Copy`；冻结区域模板仍在改写前复制，编码连接的来源注册、原生序列化、请求/返回和最终计划校验保持。固定 DuckDB 2.0.0 的 `src/planner/logical_operator.cpp::Copy` 及 `test/api/test_plan_serialization.cpp` 显示深拷贝通过原生序列化/反序列化建立独立树；此处仅省去独占临时树的不必要保留，不改变其复制或编解码语义。对象交接与上游依据见[共享边界](../work-items/execution-object-sharing.md)。
 
 ### 固定来源的直接查询节点
 
@@ -227,16 +227,31 @@ MARK 保留完整 build 的 NULL/空集状态，SINGLE 和 Scalar 保留多行�
 
 内部宽值或聚合状态载荷继续使用现有 codec，不按信封字节排序；排序键须携带完整的 decoded_type 证明；仅 HUGEINT/UHUGEINT 私有键可在还原整数后排序，AggregateState 和其他私有类型仍拒绝。字段映射、复用、冻结计算和片段输入同时核对该证明，编码端再与冻结计算类型核对，不按自由文本类型名授权。局部 codec TopN 使用独立格式32/Task42：只允许单来源 RowLocal 输入、固定身份的等宽直接列/pack 输出投影、零 offset 和真实有限 TopN，拒绝重排/丢列/任意输出计算；普通局部及全局 TopN 保持格式5原有边界。WITH TIES 保留现有排名和 peers 路径，不能用固定 N 个候选截断并列；有限消费与可失败投影仍沿既有需求闭合证明，不将未证明的闭合域强拆成局部任务。
 
+有限消费的载荷后置在原生绑定完成后、DuckDB优化前先执行，并在优化后保留既有准备检查。原先只在优化后处理相邻投影：关闭内核 `top-n` 时，排序键压缩在 `Order` 两侧插入窄整数压缩/还原投影，下层CASE载荷被中间投影遮住，导致未被最终LIMIT选中的行也执行字符串转整数并报错。现在复用同一键依赖/载荷拆分，将非键载荷留在完整排序和最终LIMIT/OFFSET之后；仍在同一Binder身份分配域内核验计划，不新增Stage种类、协议或本地计算内核。可失败排序键及选中行的载荷错误继续传播，易变表达式、相关引用和子查询保留既有保守条件。
+
+本次实际核对固定 DuckDB **v2.0.0** `CompressedMaterialization::CompressOrder/CreateProjections` 的键压缩投影、`LimitPushdown::CanOptimize/Optimize` 及 `test/optimizer/limit_pushdown.test` 的投影转置、递归LIMIT/OFFSET与易变序列边界，另核对 Spark **v4.0.1** `TakeOrderedAndProjectExec` 在最终选择/offset后执行载荷投影的顺序。采用同一行域内后置投影和键先求值约束；项目把PG有限消费语义的必要准备放在可选优化之前，不依赖上游小LIMIT优化阈值或关闭键压缩。未运行上游测试。`pg_distributed_topn` 在分布TopN开/关及内核TopN关闭的两路组合上覆盖直接/嵌套/计算隐藏键、多载荷、倒序、空输入、零LIMIT、OFFSET与应报错行；不把本修复等同于深OFFSET候选规模优化。
+
+<a id="with-ties-range-field-identity"></a>
+Range排序的保留键以首个输出ValueId出现位置建立证明；同值的业务列和隐藏键可能有不同的原生ColumnBinding。构建时先沿该输出位置的原始绑定选取输入列，再让采样/路由、分桶内排序及保留输出证明使用同一列。GlobalRank固定阶段也从已映射的选中排序规格生成原生键合同，不能把映射前的列位置带入模板。只归一化已有ValueId证明相同的别名，不按字段名、类型或运行值相等合并列；方向、NULL顺序、完整行袋及WITH TIES peers不变。接收端继续逐一核对真实输入字段，不能以“相同类型/相同值”放宽伪造输出键的拒绝。`pg_distributed_topn` 覆盖重复别名、多键、NULL/倒序、OFFSET与空域的WITH TIES，参考查询独立使用row_number/rank；`native_physical_ordering` 对重复别名OFFSET执行真实交接，并保留将输出键改指另一列的拒绝断言。
+
+实际核对固定DuckDB **v2.0.0** `LogicalOrder::GetColumnBindings/ResolveTypes`、`LogicalOperatorDeepCopy::DeepCopy` 和 `ColumnBindingReplacer` 的绑定与投影映射，以及 `test/sql/order/test_order_by.test` 的隐藏键、多键、输出序号与OFFSET。采用原生绑定作为字段来源依据，项目只在自己的ValueId/列槽到原生片段交接处统一同值别名位置，不改内核排序、排名或Range算法。未运行上游测试。
+
 <a id="topn-offset-amplification"></a>
 #### 大 OFFSET 候选规模
 
-分类：静态风险；状态：待测量；主 owner：本节。`4bada02f` 静态复核 [build_distributed_topn](../../src/native_planning/physical.cpp) 及 ordering 测试的分布候选/offset 断言；未运行性能实验。
+分类：算法候选规模的条件风险；状态：真实计算交接下已补证，替代执行图待决策（L3，接收人待分配，未派单）。主 owner 为本节。此项未关闭，未修改生产选型、默认值或执行算法。
 
-每分区最多保留 `N + offset` 行再 Gather。P 个足够大的分区可产生 `P × (N + offset)` 候选，少量最终结果不代表少量候选传输或最终端处理。局部/全局分工和溢出校验符合现行合同，最终集中本身不是错误，没有证据将本项列为错算或实测回退。最小下一步是确认大 OFFSET 业务需求，测量候选行数、字节、最终端资源与墙钟；有规模瓶颈依据后再讨论策略，保持排序/peer、最终 offset 只应用一次和可选优化关闭的合法路径。
+每分区最多保留 `N + offset` 行再 Gather；足够大的 P 个输入分区可产生 `P × (N + offset)` 候选，受实际输入行数上限约束。全局 OFFSET 只能应用一次，不能直接把局部保留缩成N或让各分区先跳offset。例如3个分区按 `id % 3` 分布全局0..2999，各自先跳100行会从id=300附近开始，无法得到全局 OFFSET 100 要求的100..104。现有行为符合两阶段TopN合同，不将候选放大直接列为错算。
 
-实际读取 Spark **v4.0.1** `limit.scala::TakeOrderedAndProjectExec.doExecute/executeCollect`：分区内 `takeOrdered(limit)`、SinglePartition Shuffle、最终 `takeOrdered` 后丢弃 offset；Spark 的 limit 在该节点包含 offset，本项目用 N 与 offset 显式相加。读取 `TakeOrderedAndProjectSuite` 的空输入、多分区、投影、局部排序和非确定投影比较。固定 DuckDB **v2.0.0**（归档摘要同上）的 `topn_optimizer.cpp::TopN::CanOptimize`、`physical_top_n.cpp::TopNHeap` 构造及 `Combine`，`test_top_n.test` 与 `test_top_n_nulls_first.test` 的 OFFSET、越界/大 LIMIT、NULL 多向排序。采用两阶段候选和原生本地堆，不移植 Spark JVM/序列化或修改 DuckDB 算子；Task 失败、取消、重试、发布沿已有生命周期。上游套件未执行，动态过滤/扫描剪枝没有新增分布式实现。
+`topn_offset_cost` 固定3000行、BIGINT唯一排序键和128字符payload，在两个同进程真实 WorkerServer、真实编译/Stage/Shuffle/结果交接上运行。输入分区为1/3/6，LIMIT固定5，OFFSET为0/100/1000/4000/10000，分别执行 DistributedTopN 开关两路；总计30种条件。结果对照固定DuckDB直接查询，并用独立的ID顺序及切片算术检查offset只应用一次。启用且选中局部TopN的条件要求候选数等于各输入分区的 `min(分区行数,N+offset)` 之和；关闭或内核选择其他合法家族时标为NA，不把其他阶段数据当局部TopN候选。
 
-项目入口为 `pg_distributed_topn`（三文件、双 Worker、具名查询及开关两路）、`native_physical_ordering`（冻结计算/候选边界及必要 Gather）、codec/Task 版本与伪造合同拒绝测试；没有性能或物理多机结论。
+在3分区、OFFSET为0/100/1000时，选中候选实际为15/315/3000行，而最终都返回5行；对应 `stored_bytes` 约3.4/16.9/136.9KB。6分区的候选为30/630/3000行。OFFSET 4000超过输入总数时返回0行，局部TopN仍可物化全部3000行。此处字节是选中候选编码大小，不是网络传输总量、磁盘峰值或最终端内存；同Worker借读、压缩和元信息开销仍各自存在。数据生成、编译、注册宿主构造及参考查询/结果校验不在记录的execute耗时内；各条件只执行一次，不用墙钟样本推导稳定性能或SQL回退。未测试真实深分页业务规模、跨进程/物理多机或最终端资源峰值。
+
+实际读取 Spark **v4.0.1** `limit.scala::TakeOrderedAndProjectExec.doExecute/executeCollect`：局部takeOrdered、SinglePartition汇集、最终takeOrdered后丢弃offset；Spark的limit在该节点已包含offset，本项目显式相加。读取 `TakeOrderedAndProjectSuite` 的空输入、多分区、投影及非确定投影比较。固定 DuckDB **v2.0.0** 的 `topn_optimizer.cpp::TopN::CanOptimize`、`physical_top_n.cpp::TopNHeap` 构造/Combine，以及 `test_top_n.test`、`test_top_n_nulls_first.test` 的OFFSET与越界/NULL排序：堆容量包含limit+offset，较大slice可由固定内核选择全排序。这些是当前候选策略的依据，不证明其在所有深分页负载下最优；未执行上游套件。
+
+最小优化候选（尚未批准或实现）：仅对已支持全局Range排序及常量LIMIT/OFFSET的计划，先作为显式对照复用 RangeSort 与既有 Count/Prefix/Apply 分区前缀切片，再接有界LIMIT，使最终Gather不必消费每个分区的完整深offset前缀；不引入新的本地计算内核或逐行编码。`physical_offset.inc` 当前只为OFFSET-only选择该前缀链，`build_distributed_limit` 仍保留局部N+offset候选；关闭DistributedTopN不等于已支持此替代方案。该候选会增加排序/元信息阶段和可能的全量Range Shuffle，未证明总成本更低，必须保留全局顺序、完整输入域、取消/失败重算及开关关闭时的合法路径。
+
+下一步需先确认是否开展上述替代执行图的对照实现，以及实际深分页规模与希望降低的资源边界，再讨论准入策略；不能依据3000行样本制定默认阈值，也不能使用估计行数跳过语义要求的数据。没有新业务证据或明确实施授权时，不重复自动选取本项。项目现有 `pg_distributed_topn`、`native_physical_ordering` 和codec/Task伪造拒绝测试保留；本次补证不代替完整排序/失败边界验证。
 
 ### 分区窗口的完整组分布
 
@@ -935,6 +950,9 @@ Range 证据包含边界生产身份、键方向/NULL 规则及桶顺序；仅�
 
 `physical_fragment.cpp` 从 Prepared 节点构造请求，统一核对编码结果的 Schema、端口双射、Hash 键、广播角色、TopN 与 Range 合同。规划期端口不假设等于编码器端口；编译完成后显式重映射分区输入。`compile_execution_regions` 为计算模板编码，按完整内部连接及 read-group 复用组合模板，并在已固定的分区映射与输出布局上完成共享多输出拼装；全过程不创建可调度 Task，返回只含模板、variant 与分区绑定的 move-only `CompiledExecutionPlan`；独立 `expand_execution_tasks` 仅将其展开为最终 Stage/PlanTask，不调用编码器或选择组合边界。编译期头部使用专用值类型，不借用含 Stage 的 ExecutionPlan。输出图经既有完整校验，AQE 读取组从最终图重新推导；编码/核验失败不交付半成品，不触发调度或改变恢复状态。
 
+单次叶片段编码在同一独立连接上完成本地来源注册、输入重绑和序列化，不跨编码请求复用连接或来源状态。共享多输出拼装先按原分区遍历选取计算 variant，缓存命中时复用不可变计算内容；每个分区仍重新生成 Task 输入/输出绑定，只有未命中时才复制、重映射和校验融合图。
+
+
 原生构建的 Range、聚合状态阶段、闭合域、共享 CTE 和窗口候选分别位于独立 `.cpp`，不再通过类内 `.inc` 访问整个 Session。共享 CTE 组件不可复制，只维护自己查询内的生产者/读取 occurrence 和共享身份；窗口候选只允许通过受控回调编辑指定的未冻结 Region，不能修改已经冻结的计算。Session 统一拥有 Connection、身份、来源和冻结 Region；构建器只通过 `RegionBuildServices` 申请身份、注册/冻结 Region、递归构建子树。Range 的顺序登记、聚合的状态签名、闭合域的共享身份查询/代理注册各通过专用合同交接。闭合域通过互斥的 `ClosedRegionKind` 选择语义，不接受多组布尔模式组合；求值需求与公开分组绑定只读，不向构建器暴露 Session 的任意可变映射，也不复制一套身份或 Region 所有权。新增策略和节点沿现有 typed Spec、Visitor 与显式规则入口接入，不要求动态插件系统。
 
 源码对照及保留差异见[执行编译分层依据](../work-items/execution-object-sharing.md#执行编译分层的源码依据)。
@@ -1109,7 +1127,7 @@ owned 计划、节点、属性及复用合同校验归 plan；分布式可选决
 
 初始 PreparedPhysicalPlan 的计算、Schema、Hash 算法及输出桶数保持固定。当前新编译在窄链和 Union 组合结束后，统一从实际片段和输入图推导 `PhysicalShuffleReadGroup`；每组记录参与端口/Exchange/read_group、Task 身份、原桶数和连续边界。旧 v14 `physical_read` 只保留编码与独立合同兼容，普通 SQL 使用 v16 分支读取组。完整设计见[可组合合同](#可组合的计算身份与-shuffle-读取修订)。
 
-兼容组的所有 Shuffle 输入必须有相同桶归属；完整广播 build 不参与桶合并。相同计算变体、独立 Union 分支分别分组，完整覆盖各自原桶域；有后继输出 Exchange 不再作为拒绝理由。当前实际准入 RowLocal、HashAggregate/PartialAggregate、HashDistinct/HashWindow、无输出 lineage 的普通 HashJoin，以及 BroadcastJoin/MapPipeline；仍需实际端口、完整桶和计算合同成立。Top-N/Range、输出 lineage、非 Shuffle 分区输入、表输出和无法证明的消费域保守跳过。当前兼容组使用至多两个 Shuffle 生产者快照，符合现有可合并一元/二元计算前沿；不等于任意多输入/混合 skew 重规划。
+兼容组的所有 Shuffle 输入必须有相同桶归属；完整广播 build 不参与桶合并。相同计算变体、独立 Union 分支分别分组，完整覆盖各自原桶域；有后继输出 Exchange 不再作为拒绝理由。当前实际准入 RowLocal、HashAggregate/PartialAggregate、HashDistinct/HashWindow、已证明的 PartialWindow 局部排名候选、无输出 lineage 的普通 HashJoin，以及 BroadcastJoin/MapPipeline；PartialWindow 仅保留候选并由最终 Window/Filter 重算，边界见[窗口候选合同](../work-items/native-window.md#windowgrouplimit-的候选裁剪合同)；仍需实际端口、完整桶和计算合同成立。Top-N/Range、输出 lineage、非 Shuffle 分区输入、表输出和无法证明的消费域保守跳过。当前兼容组使用至多两个 Shuffle 生产者快照，符合现有可合并一元/二元计算前沿；不等于任意多输入/混合 skew 重规划。
 
 Coordinator 在全部依赖就绪且消费者未启动时，按独立组的完整物化逐次修订；多输入兼容组汇总双方实际字节，共用桶区间。每轮候选经既有 AdaptivePlanState 重算，核对选中 Attempt、generation、原计划摘要和当前图，再安装未启动域。输出 Exchange 的桶布局不变，下游对合并生产者的引用去重；无 Exchange 的 Narrow 链仍须证明不会复制整个合并结果。计划快照比较覆盖 Task 变体、父分区身份、全部变体计算和读取组，不能以遗漏字段的比较授权安装。
 
@@ -1266,11 +1284,22 @@ Stage lowering 完整校验后，将 opaque `ExecutionPlanValidation` 随 `Lower
 普通分组Complete/Partial/Merge/Final保留已满足完整有序组键、全部键可见的输入普通Hash；Partial在未知输入或键序/类型/比较域不匹配时保持Unknown。全局无组聚合仍Single，GroupingSets不借用普通组证明。完整分布事实与可选省Exchange选择分开，普通分组聚合可作为同元组消费者。旧单键54/56证明保持原合同，复合元组使用[格式62/Task73](../reference/protocols/task.md#task73复合聚合分布证明)。状态计算、内存和spill继续归DuckDB，未新增阶段或计算中间编码。
 
 <a id="union-shared-domain-traversal"></a>
-### Union 共享分区判断的重复遍历风险
+### Union 共享分区域搜索
 
-- 分类：静态风险；状态：待核实；主 owner：物理分区展开。B3局部静态核查基线 `f44d239b`。性质为规划实现/性能，实际影响等级待定；未确认错算或实测规划退化。 处理层级：L2专项分析；接收人待分配，需取得下述最小取证后再判断是否具备修复条件；未派单。
-- 依据：`src/plan/physical_rdd.cpp::shared_union_partition_domain` 的局部递归 `shared` 对父子partition向量相同的输入继续搜索，没有按OutputRef记忆访问结果。若无SharedBoundary命中、又存在多条窄依赖路径汇合到同一上游子图，则该子图按路径重复遍历；depth>128只约束单条路径，不是总访问预算。Union各输入及图校验还可能重复调用该判断。此处不同于运行期多查询offers重建成本，不复用其问题身份。
-- 反证与可达性：Exchange和已拼接Union会截断搜索，SharedBoundary命中提前返回；普通链是线性遍历。生产共享CTE可能直接经过SharedBoundary，因此不能凭一般DAG形状认定生产查询已触发。尚未构造受支持生产入口的汇合窄依赖样例，或测量访问次数/CPU；图容量上限也限制了独立节点规模。
-- 最小下一步：先核对原生lowering能否生成上述形态，再对相同节点数的链与汇合DAG独立计数，观察总访问是否随路径数明显放大；若生产始终被Exchange/SharedBoundary截断，则收窄或排除该风险。未授权时只列取证，不直接添加缓存或修改分区判定。
+`shared_union_partition_domain` 在单次判定内按 `(OutputRef, depth)` 记忆已完成的布尔搜索结果，避免多条窄依赖路径在相同深度重复展开同一上游子图。缓存只属于当前不可变准备计划/分区图的本次调用，不跨查询、不同Union或图校验调用共享，不成为分区属性或执行状态权威。最多保留每个输出引用129个深度状态；相同引用在不同深度仍独立判断，不能让超过深度预算的否定结果覆盖短路径可达的SharedBoundary。额外内存与记忆状态数成正比。
 
-B3本次其他覆盖：已读 `physical_partition_reads` 的Cartesian商/余数配对、Union偏移映射和缺席分支空读取，图验证对完整分区域及必要属性的核对；`physical_stages.cpp` 按原input port展开来源/父输出。`physical_contract_test.cpp::union_contract` 包含非连续父分区ID、跨分支隔离和篡改marker拒绝断言，仅静态阅读，未运行；不据此声明所有融合/复用/空输入组合验证完毕。
+保留原条件：SharedBoundary命中为真，Exchange及已拼接Union截断，只有父子partition向量完全相同时才沿窄依赖继续搜索；`depth>128` 返回假。最外层仍核对输入完整包含域及直接Exchange，分类结果决定沿用同ID分区或按输入顺序拼接，不修改行袋、分区ID、读取端口或Task编译。每个搜索状态最多展开一次，状态数受输出数与既有深度界限约束；不把这一结构界限表述成规划/SQL墙钟收益。
+
+生产可达性由带来源行的ProjectSet整数生成器证明：`build_seeded_generator_slices` 的多个分支复用同一seed输入并汇合到Union，不必先经过SharedBoundary或Exchange。`union_partition_traversal` 通过真实NativeQuery构造、固定DuckDB规划、物理准备与RDD展开生成八分支样例，仅在测试宿主编译的RDD源码中统计节点查询；将必须的最外层输入检查与递归搜索分开计量。该样例限制相同深度的重复展开，另用独立最短路径参考核对深度128/129、长短路径及输入顺序、Exchange截断和关闭生成器切片的合法路径。未测量CPU、分配开销或真实业务收益。
+
+固定上游依据为Spark **v4.0.1** 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [DAGScheduler.getMissingParentStages](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala) 及 [DAGSchedulerSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala) 的“getShuffleDependenciesAndResourceProfiles correctly returns only direct shuffle parents”：沿窄依赖搜索、Shuffle边界截断并用visited避免共享上游重复展开。cspark保留自己的SharedBoundary、分区域和128深度合同，因此按输出引用和深度记忆结果，而非直接复制仅按RDD身份的visited集合；不迁入Spark调度器或改变运行期行为，上游套件未运行。
+
+`native_physical_layout_contract` 保留Union顺序拼接、非连续父分区ID、重复输入、分支隔离、Schema映射和篡改marker拒绝；`native_physical_pipeline` 与 `pg_distributed_generators` 分别承接原生执行区域和真实PG/双Worker生成器交接。验证范围不等于全部融合、复用或物理多机组合。
+
+### 复用实例的固定内置身份
+
+Master 的 `NativePlanningRuntime` 与 Worker/执行器的 `DuckDBInstance` 在各自实例创建、尚未发布给请求前，从现有实例取得固定 DuckDB 2.0.0 的 BIGINT `generate_series`、BIGINT `+` 和 VARCHAR `error` 定义。进程只读缓存保留函数定义，不持有数据库或 Connection；首个受管所有者完成初始化，后续所有者不重复捕获。生成器、BIGINT 加法和标量子查询基数守卫继续完整比较原有名称/签名/回调及消息，不再为身份核验另建临时数据库。目录后续替换同名函数不能替换已保存的期望定义。
+
+服务实例和配置的隔离保持：一个 Master 仍向规划/分析会话注入同一 Runtime，各请求独立 Connection；Worker 共享模式仍使用其共享执行实例。独立服务的配置和引擎失效不互相传播，显式隔离执行模式不被强行改成共享。没有服务所有者的旧独立编译 API 在首次核验时，通过统一的短生命周期 standalone Runtime 捕获同一只读快照并立即释放，后续复用定义；这是保留独立 API 合同的后备，不能宣称这些入口也只使用调用者的实例。生产 Master/Worker 已在实例发布前捕获，不经过此后备。
+
+源码依据为固定 DuckDB 2.0.0 `range.cpp` 的内置函数注册、NULL/overflow 测试及既有标量函数身份核验合同。只调整固定定义的取得与所有权，不改变生成算法、聚合/窗口计算或恢复行为。捕获在实例启动时记录 `native.builtin_identity_capture`；须同时报告启动和查询边界，不能把初始化时机变化本身等同于节约相同工作。

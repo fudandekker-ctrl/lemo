@@ -12,16 +12,27 @@
 #include <filesystem>
 #include <future>
 #include <iostream>
+#include <set>
+#include <thread>
 #include <unistd.h>
 
 namespace {
 void require(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 }
-int main() {
+void multi_fetch_contracts(const std::filesystem::path &,bool,bool);
+#include "input_admission_contracts.hpp"
+int main(int argc,char **argv) {
     using namespace cspark;
     const auto directory=std::filesystem::temp_directory_path()/("cspark-input-budget-"+std::to_string(getpid()));
     try {
         std::filesystem::create_directories(directory);
+        if(argc==2 && std::string(argv[1])=="--multi-fetch-cost-only") {
+            multi_fetch_contracts(directory/"multi-cost",false,true);
+            std::filesystem::remove_all(directory);return 0;
+        }
+        require(argc==1,"unexpected input budget argument");
+        multi_fetch_contracts(directory/"multi-contract",true,false);
+        admission_fairness_contracts(directory/"fair-admission");
         ShuffleReadBudget budget(100, 1);
         {
             using namespace worker_detail;
@@ -83,8 +94,9 @@ int main() {
             namespace fs=std::filesystem;
             const auto file=directory/"segment.bin";{std::ofstream out(file);out<<"xxABCyy";}
             NetworkServer server({"127.0.0.1",0},"127.0.0.1",directory/"local-artifacts");
-            server.publish_segments({{"selected",file,2,3,{},std::string(64,'a')}});
-            auto artifact=server.acquire_local_artifact("selected",3);require(bool(artifact) && artifact->sha256==std::string(64,'a'),"local output lost its immutable receipt");
+            const auto selected_digest=fingerprint_local_segment(file,2,3).sha256;
+            server.publish_segments({{"selected",file,2,3,{},selected_digest}});
+            auto artifact=server.acquire_local_artifact("selected",3);require(bool(artifact) && artifact->sha256==selected_digest,"local output lost its immutable receipt");
             auto store=std::make_shared<worker_detail::ShuffleInputStore>(0,"local-segment");
             auto block=std::make_shared<worker_detail::ShuffleInputBlock>();block->bytes=3;block->local=std::move(*artifact);artifact.reset();
             auto inputs=std::make_shared<worker_detail::ShuffleTaskInputs>(store);inputs->add(0,block);
@@ -126,8 +138,61 @@ int main() {
             fs::last_write_time(file,modified);
             bool forged_rejected=false;
             try {server.acquire_local_artifact("forged",3);}catch(const std::exception &){forged_rejected=true;}
-            require(forged_rejected && server.erase_artifacts("forged"),
-                "restored mtime bypassed checksum validation or leaked a failed reader");
+            require(forged_rejected,"restored mtime bypassed checksum validation");
+            require(server.erase_artifacts("forged"),"failed restored-mtime read leaked its reader");
+
+            {std::ofstream restored(file);restored<<"xxABCyy";}
+            server.publish_segments({{"unchanged",file,2,3,{},digest}});
+            unsigned checkpoints=0;
+            auto unchanged=server.acquire_local_artifact("unchanged",3,[&]{++checkpoints;});
+            require(unchanged && checkpoints>1,"unchanged file stamps skipped content verification");
+            require(!server.erase_artifacts("unchanged"),"verified reader did not protect its artifact");
+            unchanged.reset();
+            require(server.erase_artifacts("unchanged"),"verified unchanged reader did not drain");
+
+            server.publish_segments({{"stale-sample",file,2,3,{},digest}});
+            const auto original_mtime=fs::last_write_time(file);
+            checkpoints=0;bool stale_rejected=false;std::string stale_error;
+            try {
+                // At the second checkpoint acquire has already sampled the
+                // unchanged publication stamp. Mutate before hashing to make
+                // this stale-stamp case independent of filesystem clock ticks.
+                server.acquire_local_artifact("stale-sample",3,[&]{
+                    if(++checkpoints==2) {
+                        std::ofstream changed(file);changed<<"xxBADyy";changed.close();
+                        fs::last_write_time(file,original_mtime);
+                    }
+                });
+            } catch(const std::runtime_error &error) {
+                stale_error=error.what();
+                // wire_text::require adds the shared protocol error prefix.
+                stale_rejected=stale_error=="network protocol: immutable local artifact changed after publication";
+            }
+            if(checkpoints<2 || !stale_rejected)std::cerr<<"STALE_STAMP checkpoints="<<checkpoints<<" error="<<stale_error<<'\n';
+            require(checkpoints>=2 && stale_rejected,"stale unchanged stamp bypassed the published digest");
+            require(server.erase_artifacts("stale-sample"),"stale-stamp failure leaked its reader");
+
+            {std::ofstream restored(file);restored<<"xxABCyy";}
+            server.publish_segments({{"cancelled",file,2,3,{},digest}});
+            checkpoints=0;bool cancelled=false;
+            try {server.acquire_local_artifact("cancelled",3,[&]{
+                if(++checkpoints==2) {
+                    require(!server.erase_artifacts("cancelled"),"verification did not hold its reader outside the lock");
+                    throw Cancelled();
+                }
+            });}
+            catch(const Cancelled &){cancelled=true;}
+            require(cancelled,"unchanged-stamp verification ignored cancellation");
+            require(server.erase_artifacts("cancelled"),"cancelled verification leaked its reader");
+
+            server.publish_segments({{"borrow-cancelled",file,2,3,{},digest}});
+            ShuffleReadRequest borrowed{0,{server.endpoint(),"borrow-cancelled",3},{},digest};
+            borrowed.source.origin=InputOrigin::ExchangeOutput;
+            checkpoints=0;cancelled=false;
+            try {borrow_local_shuffle_input(server,borrowed,[&]{if(++checkpoints==3)throw Cancelled();});}
+            catch(const Cancelled &){cancelled=true;}
+            require(cancelled,"local Shuffle borrow did not forward hash cancellation");
+            require(server.erase_artifacts("borrow-cancelled"),"cancelled Shuffle borrow leaked its reader");
             server.publish_segments({{"changed",file,2,3,{},std::string(64,'a')}});
             {std::ofstream changed(file);changed<<"xxBADyy";}
             bool rejected=false;try {server.acquire_local_artifact("changed",3);}catch(const std::exception &){rejected=true;}
@@ -144,6 +209,127 @@ int main() {
             const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
             const auto check=[&]{if(std::chrono::steady_clock::now()>deadline)throw std::runtime_error("prefetch retained whole-Task barrier");};
             const auto digest=fingerprint_local_file(file).sha256;
+            // Single requests use the same persistent Worker readers as larger groups;
+            // the calling loader only waits for the verified completion.
+            for(bool in_memory:{false,true}) {
+                auto store=std::make_shared<worker_detail::ShuffleInputStore>(5,"single-fetch");
+                ShuffleReadRequest request{11,{fast.endpoint(),"block",5},directory/"single-copy",digest};
+                if(in_memory)request.memory=store->allocate(5);
+                const auto caller=std::this_thread::get_id();
+                unsigned callbacks=0;bool same_thread=false;
+                ShuffleReader{}.fetch_many({request},reads,check,[&](uint32_t input,bool success) {
+                    require(input==11 && success,"single fetch changed completion identity");
+                    ++callbacks;same_thread=std::this_thread::get_id()==caller;
+                });
+                require(callbacks==1 && !same_thread,"single fetch bypassed the shared read executor");
+                if(in_memory)require(std::string(request.memory->memory.get(),5)=="ready","single memory fetch changed payload");
+                else require(fingerprint_local_file(request.destination).sha256==digest,"single file fetch changed payload");
+                callbacks=0;bool cancelled=false;
+                try {ShuffleReader{}.fetch_many({request},reads,[]{throw Cancelled();},
+                    [&](uint32_t,bool){++callbacks;});}
+                catch(const Cancelled &){cancelled=true;}
+                require(cancelled && callbacks==0,"cancelled single fetch reported completion");
+                bool failed=false;
+                try {ShuffleReader{}.fetch_many({request},reads,check,[](uint32_t,bool){throw std::runtime_error("completion failure");});}
+                catch(const std::runtime_error &error){failed=std::string(error.what())=="completion failure";}
+                require(failed,"single fetch lost completion callback failure");
+                // Reacquiring the only per-owner permit checks both success
+                // and callback failure released their read leases.
+                auto permit=reads.reserve_read(fast.endpoint(),check);
+            }
+            {
+                auto store=std::make_shared<worker_detail::ShuffleInputStore>(5,"single-prefetch");
+                ShuffleReadRequest request{12,{fast.endpoint(),"block",5},{},digest,store->allocate(5)};
+                auto permit=reads.reserve_read(fast.endpoint(),check);
+                ShufflePrefetch single({request},reads,check);
+                // Construction must return while the loader waits for quota.
+                permit.reset();single.wait(12);single.finish();
+                require(std::string(request.memory->memory.get(),5)=="ready","single prefetch lost verified memory input");
+            }
+            {
+                // More blocked inputs than the old four task-local readers must
+                // not prevent a later, eligible owner from using free quota.
+                std::vector<ShuffleReadRequest> requests;
+                for(uint32_t i=20;i<25;++i)requests.push_back({i,{slow.endpoint(),"block",5},directory/("queued-"+std::to_string(i)),digest});
+                requests.push_back({25,{fast.endpoint(),"block",5},directory/"bypassed",digest});
+                {
+                    ShufflePrefetch routing(requests,reads,check);routing.wait(25);
+                    while(reads.execution_stats().running){check();std::this_thread::yield();}
+                    const auto stats=reads.execution_stats();
+                    require(stats.threads==2 && !stats.running && !stats.queued && stats.batches==1,
+                        "owner-blocked inputs consumed admission slots or lost their live batch");
+                    for(uint32_t i=20;i<25;++i)require(!std::filesystem::exists(directory/("queued-"+std::to_string(i))),
+                        "owner quota was bypassed by a shared reader");
+                } // Cancel while the owner permit remains held: queue must drain.
+                require(!reads.execution_stats().queued && !reads.execution_stats().running,
+                    "cancelled group retained shared queued/running work");
+                // Exceptions after admission must drain all borrowed request/
+                // callback references before the calling stack is released.
+                requests.back().destination=directory/"callback-bad-alloc";
+                bool failed=false;
+                try {ShuffleReader{}.fetch_many(requests,reads,check,[](uint32_t,bool){throw std::bad_alloc();});}
+                catch(const std::bad_alloc &){failed=true;}
+                require(failed && !reads.execution_stats().queued && !reads.execution_stats().running,
+                    "callback allocation failure escaped without draining its batch");
+                const auto caller=std::this_thread::get_id();failed=false;
+                try {
+                    ShuffleReader{}.fetch_many({{26,{fast.endpoint(),"block",5},directory/"check-bad-alloc",digest}},reads,[&] {
+                        check();if(std::this_thread::get_id()!=caller)throw std::bad_alloc();
+                    },{});
+                } catch(const std::bad_alloc &){failed=true;}
+                require(failed && !std::filesystem::exists(directory/"check-bad-alloc") &&
+                    !reads.execution_stats().queued && !reads.execution_stats().running,
+                    "reader exception terminated execution or left admitted work");
+                std::set<std::thread::id> readers;
+                for(uint32_t i=0;i<8;++i) {
+                    ShuffleReader{}.fetch_many({{i,{fast.endpoint(),"block",5},directory/("reuse-"+std::to_string(i)),digest}},reads,check,
+                        [&](uint32_t,bool success){require(success,"reuse fetch failed");readers.insert(std::this_thread::get_id());});
+                }
+                require(!readers.empty() && readers.size()<=2 && reads.execution_stats().threads==2,
+                    "consecutive groups did not reuse fixed reader threads");
+            }
+            {
+                ShuffleReadBudget bounded(100,2,1,2);
+                auto occupied=bounded.reserve_read(slow.endpoint(),check);
+                std::promise<void> admission_started;auto admission=admission_started.get_future();
+                std::atomic<unsigned> admission_checks{0};
+                std::future<void> eligible; // Join before destroying its callback state.
+                {
+                    ShufflePrefetch pending({{30,{slow.endpoint(),"block",5},directory/"bounded-a",digest},
+                        {31,{slow.endpoint(),"block",5},directory/"bounded-b",digest},
+                        {32,{slow.endpoint(),"block",5},directory/"bounded-c",digest}},bounded,check);
+                    while(bounded.execution_stats().batches!=1){check();std::this_thread::yield();}
+                    const auto stats=bounded.execution_stats();
+                    require(stats.capacity==2 && stats.threads==2 && !stats.queued && !stats.running,
+                        "full shared queue consumed reader threads or exceeded its bound");
+                    eligible=std::async(std::launch::async,[&] {
+                        ShuffleReader{}.fetch_many({{34,{fast.endpoint(),"block",5},directory/"admission-peer",digest}},bounded,[&] {
+                            check();if(++admission_checks==2)admission_started.set_value();
+                        },{});
+                    });
+                    while(admission.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready) {
+                        check();std::this_thread::yield();
+                    }
+                    // The eligible owner must finish while the blocked batch
+                    // and its external slow-owner permit are still alive.
+                    require(eligible.wait_for(std::chrono::seconds(1))==std::future_status::ready,
+                        "eligible owner waited behind another owner's admission backlog");
+                    eligible.get();
+                    const bool blocked=false;
+                    const auto observed=bounded.execution_stats();
+                    std::cout<<"SHUFFLE_ADMISSION blocked="<<blocked<<" queued="<<observed.queued
+                        <<" running="<<observed.running<<" threads="<<observed.threads
+                        <<" capacity="<<observed.capacity<<" held_slow_permit=1\n";
+                } // The slow group is cancelled only after its peer completed.
+                {std::ifstream in(directory/"admission-peer");
+                    require(std::string(std::istreambuf_iterator<char>(in),{})=="ready",
+                        "eligible owner did not progress after blocked admission drained");}
+                require(!bounded.execution_stats().queued && !bounded.execution_stats().running,
+                    "queue admission wait ignored cancellation");
+                occupied.reset();
+                ShuffleReader{}.fetch_many({{33,{fast.endpoint(),"block",5},directory/"bounded-reuse",digest}},bounded,check,{});
+                require(std::filesystem::file_size(directory/"bounded-reuse")==5,"cancelled full queue could not be reused");
+            }
             ShufflePrefetch prefetch({{0,{fast.endpoint(),"block",5},directory/"fast-copy",digest},
                 {1,{slow.endpoint(),"block",5},directory/"slow-copy",digest}},reads,check);
             prefetch.wait(0);

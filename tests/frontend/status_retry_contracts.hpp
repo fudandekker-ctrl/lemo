@@ -11,7 +11,7 @@ public:
     }
     ~StatusRetryService() {server_->Shutdown();server_->Wait();}
     Endpoint endpoint() const {return endpoint_;}
-    std::atomic<unsigned> statuses{0},submissions{0},cancels{0},wrong_identity{0};
+    std::atomic<unsigned> statuses{0},waits{0},submissions{0},cancels{0},wrong_identity{0};
     std::atomic<bool> terminal_sent{false},cancel_before_terminal{false};
     grpc::Status ReadContext(grpc::ServerContext *,const wire::ReadContextRequest *,wire::ReadContextResponse *out) override {
         *out->add_bindings()=protobuf::to_wire(binding_);return grpc::Status::OK;
@@ -20,6 +20,11 @@ public:
         std::lock_guard<std::mutex> lock(identity_mutex_);++submissions;id_="q-status-fixture-"+std::to_string(submissions.load());out->set_query_id(id_);
         if(mode_==Mode::SubmitUnknown)return {grpc::StatusCode::UNAVAILABLE,"submission response lost"};
         return grpc::Status::OK;
+    }
+    grpc::Status WaitQuery(grpc::ServerContext *context,const wire::WaitQueryRequest *in,wire::QueryStatus *out) override {
+        ++waits;
+        if(!in->wait_ms() || in->wait_ms()>1000)return {grpc::StatusCode::INVALID_ARGUMENT,"invalid wait window"};
+        wire::QueryId id;id.set_request_id(in->request_id());return QueryStatus(context,&id,out);
     }
     grpc::Status QueryStatus(grpc::ServerContext *context,const wire::QueryId *in,wire::QueryStatus *out) override {
         std::string id;{std::lock_guard<std::mutex> lock(identity_mutex_);id=id_;}
@@ -95,6 +100,7 @@ void verify_status_retry(const NativeQuery &query,const fs::path &file) {
             if(mode!=StatusRetryService::Mode::Unavailable)check(!fixture.cancel_before_terminal,"status retries cancelled query before terminal reply");
             session.reset();
         }
+        check(fixture.waits==fixture.statuses,"execution completion fell back to status polling");
         check(fixture.submissions==1 && fixture.wrong_identity==0,"status retry resubmitted or changed query identity");
     }
 }

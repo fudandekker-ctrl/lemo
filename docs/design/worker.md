@@ -136,7 +136,7 @@ Worker 只校验容量并执行 master 分配的工作，不做全局任务放�
 
 ResultStore 的保留文件、游标和消费租约不进入普通产物删除范围。普通输入/输出与已交付结果分别拥有自己的持有，关闭查询或退役注册不撤销已交付结果；源持有仅覆盖普通文件到独立结果保留的交接。本切片不添加状态锁、清理线程、消费协议或 Task 数据编码，不改变 DuckDB 计算/内存/spill 的归属。
 
-ResultStore 创建/删除整文件硬链接后，新普通本地读者按[传输契约](../reference/protocols/transport.md)处理 ctime 单独变化：保留读者保护，在传输锁外核验已发布区间摘要，成功后恢复无扫描快路径。验收覆盖硬链接交接及释放后新建普通读者、保留期间撤销/排空，以及普通产物删除后独立消费租约仍有效。此处的稳定文件摘要核验是 cspark 原有文件指纹机制的复用，不声称来自 Spark 的 inode 校验实现。
+ResultStore 创建/删除整文件硬链接后，新普通本地读者按[传输契约](../reference/protocols/transport.md)处理文件借用：每次保留读者保护，在传输锁外核验已发布区间摘要；ctime单独变化且内容不变时仍允许硬链接交接，文件戳相同不免除摘要扫描。验收覆盖硬链接交接及释放后新建普通读者、保留期间撤销/排空，以及普通产物删除后独立消费租约仍有效。此处的稳定文件摘要核验是 cspark 原有文件指纹机制的复用，不声称来自 Spark 的 inode 校验实现。
 
 源码对照为固定 Spark v4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [BlockInfoManager.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/storage/BlockInfoManager.scala) 的 lockForReading/lockForWriting/removeBlock，以及 [BlockInfoManagerSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/storage/BlockInfoManagerSuite.scala) 的读者阻止写者、删除需要写锁及删除后阻塞调用返回 None 的断言。保留读者退出先于删除的约束，延续 cspark 的共享状态锁、CleanupClaim、物理删除后归还额度及显式重试，不复制 JVM 块锁或后台线程。未执行上游测试。
 
@@ -202,12 +202,18 @@ Task 内的原生区域沿 DuckDB 图连接，不在局部算子之间增加文�
 | 问题或限制 | 源码事实与影响 | 后续所需证据 |
 |---|---|---|
 | <a id="writer-output-budget"></a>Writer 与外围资源缺少统一额度（未实现目标；待讨论） | [fragment_execution](../../src/worker/fragment_execution.cpp) 按输出端口创建 Writer，[ParquetOutputWriter](../../src/executor/output_writer.cpp) 持有各桶原生状态和缓冲。可选受管输出的编码payload已有独立有界内存/磁盘预算及后台迁移，见[Shuffle块存储](distributed-execution.md#shuffle-block-storage)；旧文件输出、URI I/O及各类外围缓冲仍没有统一额度；这不等于所有原生缓冲都逃离 DuckDB 内存管理，也不证明已发生 OOM | 先界定输入暂存、DuckDB 管理内存、输出磁盘及外围缓冲的计量和负责者，再选择高桶数、宽行、并发及取消回收验证；不直接承诺进程硬隔离 |
-| <a id="publication-cleanup-evidence"></a>成功发布后的跨层清理交互（证据缺口；部分验证） | `server.cpp::execute` 在发布 artifact 后调用 `succeed_locked`；执行局部对象退出后，工作线程才调用 `execution_exited_locked` 并通知接纳。物理执行退出与 artifact 删除完成分别判断。`task_runtime_contracts` 直接覆盖单槽接纳：成功但未退出时允许相同 Attempt 重放、拒绝新任务；关闭查询仍保留成功状态和执行槽位；退出后允许新查询接纳，待清理 artifact 与原回执继续保留 | 仍需观察慢文件系统、输入删除失败及查询关闭下的完整执行线程、状态通知和清理交互；直接状态转换测试不证明这些并发路径的时延或活性 |
 | 取消与资源链活性未整体证明 | 输入等待、桥接请求、计算、Writer、传输 reader 和清理各有退出条件；共享实例没有每Task固定资源份额或严格公平性 | 结合下节等待关系验证取消、慢文件系统、spill/OOM 和并发任务进展，不能仅凭局部取消检查承诺固定退出时延 |
 
-D2局部静态补证（`f44d239b`）：`fragment_execution.cpp::execute_fragment` 完成所有端口Writer后才返回；`task_execution.cpp` 校验完整布局、写manifest、检查停止后rename候选目录。`ArtifactLifecycle::publish_locked` 交整批对象给 `NetworkServer::publish_segments`，后者在登记前校验全部路径、区间、重复key及已有key，再锁内merge；`server.cpp::execute` 在Worker状态锁内检查取消、登记产物并设置成功，物理执行退出另由 `execution_exited_locked` 确认。普通产物清理受元信息读者及transport读者保护，删除失败不提前归还暂存额度。这些反证不支持“某端口失败仍发布部分成功”或“成功即执行资源已退出”的推断。
+<a id="publication-cleanup-evidence"></a>
+### 发布、执行退出与清理交接
 
-已读 `tests/transport/rpc_test.cpp` 的批量冲突、缺失文件和重复key拒绝断言，以及 `tests/worker/artifact_lifecycle_contracts.cpp` 的多读者保护、独立结果持有和传输排空断言，未运行。它们不替代完整Worker下后端端口finish失败、候选rename后取消、批量登记失败和删除失败的组合交错；原证据缺口继续保留，影响等级待定，不登记成已发生错算或数据丢失。最小下一步是按这些窗口选择端到端故障取证，不能只以局部状态转换通过关闭本项。
+完整端口完成、候选目录就位、可下载产物发布、物理执行退出和文件删除是不同边界。`fragment_execution.cpp::execute_fragment` 完成所有端口Writer后才返回；`task_execution.cpp` 验收完整布局、写manifest、检查停止后rename候选目录。`ArtifactLifecycle::publish_locked` 调用transport批量登记，全部文件和key校验完成后才整体安装；Worker在状态锁内检查取消、发布并设置成功。成功回执可重放，但执行局部对象退出前仍占用原槽位，关闭查询不能提前归还槽位。`execution_exited_locked` 后才释放执行资源并通知接纳；正常注册下发出终态通知，已关闭查询不再新增通知。
+
+输入guard在读取资源退出后尝试删除输入；删除失败保留真实暂存lease，执行槽位仍可归还。后台清理在状态锁外删除文件，慢删除不阻止其他查询执行；失败保留文件、额度和关闭责任，重试确认删除后才释放。查询关闭先撤销新读取，元信息和transport读者全部退出后才能删除普通产物。独立持有的已交付结果仍归ResultStore，不随普通查询清理撤销。
+
+`worker_publication_cleanup` 编译真实Worker服务、artifact及fragment源码作为测试宿主，仅在测试翻译单元对候选manifest读取、输入guard退出、后台删除和Writer finish设置屏障/失败，生产库没有注入开关。固定单槽、磁盘输出和磁盘Shuffle输入，通过真实RPC观察：合法共享输入的双端口完整结果；成功但未退出时重放一次、拒绝新任务、退出后发出有序终态通知并接纳后续查询；第一端口已完成而第二端口finish失败；rename后关闭查询；第二个key冲突时整批发布失败且已有对象不变；输入删除失败保留额度，后台慢删除/重复失败期间其他查询仍完成；未关闭查询保留成功输出和重放回执，关闭查询继续排空，恢复删除后回收文件与额度。失败输出在执行仍被屏障持有、后台尚不能撤销时检查NOT_FOUND，避免清理掩盖部分发布。
+
+`worker_shuffle_contract` 补充真实文件系统删除错误、并发CloseQuery及活动transport读者跨查询关闭完成下载；`worker_node` 保留元信息读者、独立结果持有和暂存所有权的组件反例。上述受控同机验证补齐原跨层故障交错证据缺口；不承诺任意文件系统/网络下的固定清理时延，也不代替下项资源链的整体活性证明。固定上游读锁/删除约束及差异见[源码依据](#worker-内部职责与依赖边界)，上游套件未运行。
 
 各预算的获取/等待及退出边界见下节；已核对源码与证据范围见[模块参考](../reference/modules.md#模块生命周期补充核对)。
 

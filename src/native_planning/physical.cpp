@@ -1,3 +1,5 @@
+#include "builtin_identity.hpp"
+#include "cspark/common/startup_trace.hpp"
 #include "cspark/native_planning/physical.hpp"
 #include "cspark/native_planning/optimizer.hpp"
 #include "cspark/native_planning/runtime.hpp"
@@ -139,44 +141,27 @@ struct NativePlanningSession::Impl {
         return prove(*result);
     }
 
-    NativeLogicalPlan copy_program(const TaskProgram &program) const {
-        // Program ports are local to their Task, unlike frozen region proxies.
-        d::Connection context(*database);
-        for (const auto &source : native_fragment_sources(*program.body.root))
-            register_native_fragment_source(context, source);
-        NativeLogicalPlan body;
-        context.context->RunFunctionInTransaction([&] {
-            body.root = program.body.root->Copy(*context.context);
-            body.root->ResolveOperatorTypes();
-        });
-        body.names = program.body.names; body.types = program.body.types;
-        return body;
-    }
 bool builtin_bigint_add(const d::Expression &expression) {
     if (expression.GetExpressionClass()!=d::ExpressionClass::BOUND_FUNCTION || expression.GetReturnType()!=d::LogicalType::BIGINT) return false;
     const auto &call=expression.Cast<d::BoundFunctionExpression>();
     if (call.Function().GetName().GetIdentifierName()!="+" || call.GetChildren().size()!=2) return false;
     for (const auto &child : call.GetChildren()) if (child->GetReturnType()!=d::LogicalType::BIGINT) return false;
-    static const auto builtin=[] {
-        d::DuckDB database(nullptr); d::Connection connection(database); d::shared_ptr<const d::ScalarFunction> function;
-        connection.context->RunFunctionInTransaction([&] {
-            auto &entry=d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection.context,"system","main","+");
-            function=entry.functions.GetFunctionByArguments(*connection.context,{d::LogicalType::BIGINT,d::LogicalType::BIGINT});
-        }); return function;
-    }();
+    ensure_native_builtin_identities();
+    const auto &builtin=fixed_bigint_add_identity();
     using Callback=void (*)(d::DataChunk &,d::ExpressionState &,d::Vector &);
-    const auto actual=call.Function().GetFunctionCallback(),expected=builtin->GetFunctionCallback();
+    const auto actual=call.Function().GetFunctionCallback(),expected=builtin.GetFunctionCallback();
     const auto a=actual.target<Callback>(),b=expected.target<Callback>();
     return a && b && *a==*b;
 }
-    NativeTaskFragment materialize(const std::shared_ptr<TaskProgram> &program) {
-        auto body = copy_program(*program);
-        d::Connection encoding(*database);
-
+    NativeTaskFragment materialize(std::unique_ptr<TaskProgram> program, d::Connection &encoding) {
+        // The task-local body is owned by this one encoding attempt. Retain the
+        // frozen region template, but do not clone this disposable plan again.
+        auto body = std::move(program->body);
         // Computation payloads retain native types. Shuffle owns column storage;
         // never inject scalar codecs into this plan.
-        const auto typed_sources=native_fragment_sources(*body.root);
-        for(const auto &source:typed_sources)register_native_fragment_source(encoding,source);
+        // encode() already registered the fragment-local sources on this
+        // connection before rebinding. Keep that same source authority through
+        // serialization instead of creating and registering a second context.
 
         body.types = body.root->types;
         NativeFragment fragment;
@@ -2930,7 +2915,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         }
         rebind_native_fragment_inputs(encoding_connection, body, local_inputs,request.range && request.range->sampled);
         for (auto &binding : result.ports) binding.native_port = local_ports.at(binding.native_port);
-        auto program = std::make_shared<TaskProgram>();
+        auto program = std::make_unique<TaskProgram>();
         program->body = std::move(body);
         program->sources = std::move(result.fragment.sources);
         program->output_schema = request.output_schema;
@@ -3028,7 +3013,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
                 require(inserted.second || inserted.first->second.EqualsIncludingCollation(type),
                     "ValueId changes computational type during Task construction");
             }
-        result.fragment = materialize(program);
+        result.fragment = materialize(std::move(program), encoding_connection);
         return result;
     }
     p::DraftPhysicalPlan finish(const Schema *public_schema = nullptr) {
@@ -3212,14 +3197,23 @@ NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const 
         unavailable("owned scoped native Query is required; no historical adapter");
     auto session = std::unique_ptr<NativePlanningSession>(new NativePlanningSession(options));
     auto &state = session->state();
-    const auto sources = native_query_detail::bind_sources(*state.connection, query, fixed, binding_options(options));
+    const auto sources = [&] { StartupTrace timing("master","native.bind_sources");
+        return native_query_detail::bind_sources(*state.connection, query, fixed, binding_options(options)); }();
     for (const auto &source : sources) state.import_source(source, fixed.at(source.identity));
 
     auto statement = d::make_uniq<d::SelectStatement>();
-    statement->node = native_query_detail::build_query(*state.connection, query);
+    statement->node = [&] { StartupTrace timing("master","native.build_ast");
+        return native_query_detail::build_query(*state.connection, query); }();
 
-    state.logical = plan_native_query(*state.connection, std::move(statement));
+    // Preserve finite payload evaluation before optional optimizer passes can
+    // insert compressed-key projection layers between Order and its payload.
+    state.logical = [&] { StartupTrace timing("master","native.logical_plan");
+        return plan_native_query(*state.connection, std::move(statement),
+        [&](d::unique_ptr<d::LogicalOperator> &root, d::Binder &binder) {
+            state.defer_topn_payload(root, binder);
+        }); }();
     if (state.independent_grouping_sets) {
+        StartupTrace timing("master","native.grouping_rewrite");
         state.connection->context->RunFunctionInTransaction([&] {
             auto binder = d::Binder::CreateBinder(*state.connection->context);
             d::LogicalPlanStatement rebound(std::move(state.logical.root));
@@ -3242,7 +3236,8 @@ NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const 
     grouping(*state.logical.root);
     // A rewritten cascade is already an ordinary CTE/aggregate/Union graph.
     if (!root_block.grouping_sets.empty() && native_grouping_sets) state.closed_grouping = root_block;
-    auto plan = state.finish(&root_block.output_schema);
+    auto plan = [&] { StartupTrace timing("master","native.physical_graph");
+        return state.finish(&root_block.output_schema); }();
     return {std::move(session), std::move(plan)};
 }
 } // namespace cspark

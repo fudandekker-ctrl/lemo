@@ -166,7 +166,7 @@ UNBOUNDED PRECEDING 到 CURRENT ROW 的帧且无 EXCLUDE；DuckDB 的 CURRENT RO
 每个既有输入分区由 DuckDB 计算局部排名、按上界保留全部合法并列候选，再丢掉临时排名列。
 最终仍使用现有完整域 Window 重新排名及原 Filter；不把局部排名当最终结果。
 该实现减少原 Gather/排序的输入，Final 暂不扩展为通用 HashWindow 或新增 JVM 迭代器；
-原生 Window 的完整域合同保持不变。Partial 不参与窄链组合或 AQE coalesce，避免缩减/改写其声明域。
+原生 Window 的完整域合同保持不变。Partial 可以位于既有执行区域内；AQE 仅在同一原生变体、同一分支 occurrence 的完整连续 Hash 桶读取域内合并任务。扩大局部候选输入后仍按原上界保留候选，最终 Window/Filter 在原输出 Exchange 后重新计算，不能把局部排名当最终结果。全局 Single、排序/lineage 边界及未证明形态仍拒绝合并；AQE 不改来源切片、已物化生产桶、原生计算或输出布局。关闭 AQE、coalesce 或编译读取组声明保留合法原计划。
 
 `--native-optimizer-rule window-group-limit=off` 只关闭候选选择，仍形成合法的保守计划；
 独立于窄链、Exchange 复用与其他优化开关。私有状态/宽整数输入当前不参与该选择，不据 BLOB 猜测排序域。
@@ -176,6 +176,8 @@ UNBOUNDED PRECEDING 到 CURRENT ROW 的帧且无 EXCLUDE；DuckDB 的 CURRENT RO
 及 `InferWindowGroupLimitSuite.scala` 的常量比较、多个排名、关闭开关、非法函数和 SPARK-46941
 分区大小依赖反例。采用其安全候选与最终重算机制；本轮更保守地拒绝所有非排名混合函数、保留
 现有 Single Final，不迁移成本/已知 maxRows 启发式及 row_number 特殊 TopN 选择。
+AQE 接入另核对 Spark **v4.0.1** `CoalesceShufflePartitions.collectCoalesceGroups` 的独立分支与大小预算、`ShufflePartitionsUtil` 的连续区间，及 `AdaptiveQueryExecSuite` 的 SPARK-34980 / SPARK-42101；`WindowGroupLimitExec.requiredChildDistribution` 的 Partial 不要求完整分区，Final 保留 AllTuples/ClusteredDistribution，`InferWindowGroupLimitSuite` 保留最终 Window/Filter 及不支持函数反例。cspark 复用既有读取组预算和有效物化/generation 校验，不迁移 Spark JVM、stageCache 或恢复机制；未运行上游测试。来源切片与初始生产桶数量是独立边界，不以本次读取合并声称已优化。
+
 DuckDB **v2.0.0** 的上述固定归档提供原生 Window 输出绑定、排名语义与逻辑树重绑；
 不增加手写排名执行器或替代 DuckDB 的排序/spill。
 

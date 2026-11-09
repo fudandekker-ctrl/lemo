@@ -13,6 +13,7 @@ import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 
 from bootstrap_provenance import verify_receipt, write_receipt
 import run_tests as runner
@@ -23,6 +24,58 @@ from bootstrap_iceberg import extract_source
 
 
 class Contracts(unittest.TestCase):
+    def test_duckdb_sdk_verifies_json_header_against_pinned_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def bundle(path, entries):
+                with tarfile.open(path, 'w:gz') as archive:
+                    for name, data in entries.items():
+                        member = tarfile.TarInfo(name); member.size = len(data)
+                        archive.addfile(member, io.BytesIO(data))
+            release = root / 'duckdb-shared-libs-test.tar.gz'
+            bundle(release, {'duckdb.h': b'api', 'libduckdb': b'library'})
+            source = root / 'vtest-source.tar.gz'
+            json_header = 'duckdb-test/third_party/yyjson/include/yyjson.hpp'
+            bundle(source, {'duckdb-test/src/include/api.hpp': b'cpp', json_header: b'parser'})
+            for name, data in {'duckdb.h': b'api', 'libduckdb': b'library',
+                               'source/src/include/api.hpp': b'cpp',
+                               'source/src/include/duckdb/third_party/yyjson.hpp': b'parser'}.items():
+                target = root / name; target.parent.mkdir(parents=True, exist_ok=True); target.write_bytes(data)
+            pin = SimpleNamespace(VERSION='test', SOURCE_SHA256=environment.digest(source),
+                YYJSON_HEADER=json_header, native_target=lambda: 'test',
+                ARTIFACTS={'test': (environment.digest(release), 0, 'libduckdb')})
+            header = root / 'source/src/include/duckdb/third_party/yyjson.hpp'
+            with patch.object(environment, 'load_module', return_value=pin):
+                self.assertTrue(environment.verify_duckdb(root, root))
+                header.unlink()
+                self.assertFalse(environment.verify_duckdb(root, root))
+                header.write_bytes(b'tampered')
+                self.assertFalse(environment.verify_duckdb(root, root))
+                header.write_bytes(b'parser')
+                self.assertTrue(environment.verify_duckdb(root, root))
+
+    def test_console_ui_node_is_a_selected_versioned_test_tool(self):
+        with patch.object(runner.shutil,'which',return_value=None):
+            with self.assertRaisesRegex(runner.EnvironmentError,r'18\+'):
+                runner.console_ui_tool()
+        for version,accepted in [('v16.20.2',False),('unknown',False),('v18.0.0',True),('v22.22.2',True)]:
+            with self.subTest(version=version),patch.object(runner.shutil,'which',return_value='/mock/node'), \
+                    patch.object(runner.subprocess,'run',return_value=subprocess.CompletedProcess([],0,version+'\n','')):
+                if accepted:self.assertEqual(runner.console_ui_tool()['version'],version)
+                else:
+                    with self.assertRaisesRegex(runner.EnvironmentError,r'18\+'):
+                        runner.console_ui_tool()
+        with patch.object(runner.shutil,'which',return_value='/mock/node'), \
+                patch.object(runner.subprocess,'run',side_effect=subprocess.TimeoutExpired('node',5)):
+            with self.assertRaisesRegex(runner.EnvironmentError,'Cannot verify'):
+                runner.console_ui_tool()
+
+    def test_console_ui_list_does_not_require_the_test_tool(self):
+        root=Path(__file__).resolve().parents[1]
+        args=runner.parser().parse_args(['--tests','console_ui','--list'])
+        with patch.object(runner.shutil,'which',return_value=None),contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(runner.Runner(root,args).run(),0)
+
     def test_selected_trace_rejects_invalid_modes_before_remote_work(self):
         for args in (['--tpcds-trace', '0'], ['--tpcds-trace', '72', '72'],
                      ['--tpcds-trace', '100'], ['--tpcds-trace', '72', '--nightly'],
@@ -476,7 +529,7 @@ class Contracts(unittest.TestCase):
         selected = runner.select_tests(commands, tiers, 'all', [])
         self.assertEqual(set(selected['main']), set(commands)-{'hdfs_native'})
         self.assertEqual(selected['metadata'], ['iceberg_store', 'metadata_runtime'])
-        self.assertEqual(set(selected['auxiliary']), set(runner.AUXILIARY)-{'membership_remote', 'scheduler_remote', 'tpcds_remote', 's3_cancel_remote', 'duckdb_initialization', 'hdfspp_contract'})
+        self.assertEqual(set(selected['auxiliary']), set(runner.AUXILIARY)-{'membership_remote', 'membership_process_remote', 'scheduler_process_remote', 'scheduler_remote', 'tpcds_remote', 's3_cancel_remote', 'duckdb_initialization', 'hdfspp_contract'})
         self.assertNotIn('hdfs_native', selected['main'])
         native = runner.select_tests(commands, tiers, 'all', ['hdfs_native'])
         self.assertEqual(native['main'], ['hdfs_native'])
@@ -1108,6 +1161,38 @@ emit('start');time.sleep(.3);emit('end')
             self.assertIn(layer, registered[name]['LABELS'])
             self.assertIn('resource_' + str(cost), registered[name]['LABELS'])
             self.assertEqual(registered[name].get('PROCESSORS', 1), min(cost, 2))
+
+
+class ParquetDiagnosticProvenance(unittest.TestCase):
+    def test_patch_recipe_library_and_source_are_all_checked(self):
+        import duckdb_parquet_diagnostics as diagnostic
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'diagnostic-source').mkdir()
+            source = root / 'diagnostic-source/source.cpp'
+            source.write_text('original')
+            library = root / 'libduckdb.so'
+            library.write_bytes(b'library')
+            manifest = root / 'parquet-source-manifest.json'
+            manifest.write_text(json.dumps({'source.cpp': diagnostic.sha(source)}))
+            receipt = {'identity': diagnostic.identity(), 'library_sha256': diagnostic.sha(library),
+                       'source_manifest_sha256': diagnostic.sha(manifest)}
+            (root / 'parquet-diagnostics.json').write_text(json.dumps(receipt))
+            self.assertTrue(diagnostic.verify(root, library.name))
+            source.write_text('changed')
+            self.assertFalse(diagnostic.verify(root, library.name))
+            source.write_text('original')
+            library.write_bytes(b'changed')
+            self.assertFalse(diagnostic.verify(root, library.name))
+            library.write_bytes(b'library')
+            sdk = receipt['identity']['sdk_recipe_sha256']
+            receipt['identity']['sdk_recipe_sha256'] = 'old-sdk'
+            (root / 'parquet-diagnostics.json').write_text(json.dumps(receipt))
+            self.assertFalse(diagnostic.verify(root, library.name))
+            receipt['identity']['sdk_recipe_sha256'] = sdk
+            receipt['identity']['patch_sha256'] = 'changed'
+            (root / 'parquet-diagnostics.json').write_text(json.dumps(receipt))
+            self.assertFalse(diagnostic.verify(root, library.name))
 
 
 if __name__ == '__main__':

@@ -90,10 +90,38 @@ def verify_duckdb(root, directory):
         target = pin.native_target()
         if target is None:
             return False
-        from bootstrap_duckdb_cancel import verified
-        _, _, library = pin.ARTIFACTS[target]
-        return verified(root, directory, library)
-
+        checksum, _, library = pin.ARTIFACTS[target]
+        if not (directory / 'parquet-diagnostics.json').exists():
+            from bootstrap_duckdb_cancel import verified
+            return verified(root, directory, library)
+        archive = directory / ('duckdb-shared-libs-' + target + '.tar.gz')
+        if digest(archive) != checksum or digest(directory / ('v' + pin.VERSION + '-source.tar.gz')) != pin.SOURCE_SHA256:
+            return False
+        diagnostic = (directory / 'parquet-diagnostics.json').exists()
+        if diagnostic:
+            from duckdb_parquet_diagnostics import verify
+            if not verify(directory, library):
+                return False
+        with tarfile.open(archive) as bundle:
+            for name in ('duckdb.h', library):
+                if diagnostic and name == library:
+                    continue
+                member = next(m for m in bundle if m.isfile() and Path(m.name).name == name)
+                if hashlib.sha256(bundle.extractfile(member).read()).hexdigest() != digest(directory / name):
+                    return False
+        with tarfile.open(directory / ('v' + pin.VERSION + '-source.tar.gz')) as bundle:
+            header = bundle.extractfile(pin.YYJSON_HEADER).read()
+            if hashlib.sha256(header).hexdigest() != digest(directory / 'source/src/include/duckdb/third_party/yyjson.hpp'):
+                return False
+            prefix = 'duckdb-' + pin.VERSION + '/src/include/'
+            count = 0
+            for member in bundle:
+                if member.isfile() and member.name.startswith(prefix):
+                    count += 1
+                    path = directory / 'source/src/include' / member.name[len(prefix):]
+                    if hashlib.sha256(bundle.extractfile(member).read()).hexdigest() != digest(path):
+                        return False
+            return count > 0
     except (OSError, ValueError, KeyError, StopIteration, tarfile.TarError):
         return False
 
@@ -149,6 +177,12 @@ class Environment:
         self.grpc = self.base / 'grpc-1.76.0'
         self.hdfspp = Path(args.hdfspp_root).absolute() if getattr(args, 'hdfspp_root', None) else self.base / 'hdfspp-3.4.2'
         self.duckdb = Path(args.duckdb_root).absolute() if args.duckdb_root else self.base / 'duckdb-2.0.0'
+        self.diagnostic_source = None
+        if getattr(args, 'duckdb_parquet_diagnostics', False):
+            from duckdb_parquet_diagnostics import identity
+            self.diagnostic_source = self.duckdb
+            key = hashlib.sha256(json.dumps(identity(), sort_keys=True).encode()).hexdigest()[:12]
+            self.duckdb = self.base / ('duckdb-parquet-diagnostics-' + key)
         self.pg = Path(args.pg_deps).absolute() if args.pg_deps else self.base / ('pg-' + digest(self.root / 'patches/postgresql/0001-portal-engine.patch')[:12])
         self.python_builder, builder_version = ((None, 'external') if args.test_python else venv_python(args.venv_python))
         python_key = hashlib.sha256((json.dumps(PYTHON_PACKAGES, sort_keys=True) + builder_version).encode()).hexdigest()[:12]
@@ -256,7 +290,7 @@ class Environment:
                 raise EnvironmentError('--grpc-prefix requires --grpc-build cached')
             package_mode = (getattr(self.args, 'dependency_reuse', 'off') == 'auto'
                             and self.args.grpc_build == 'cached'
-                            and not (self.args.duckdb_root or self.args.pg_deps or explicit_grpc))
+                            and not (self.args.duckdb_root or self.args.pg_deps or explicit_grpc or self.diagnostic_source))
             if package_mode:
                 from native_package import acquire
                 kit = acquire(self, prepare)
@@ -272,8 +306,14 @@ class Environment:
             if not self.grpc_prefix:
                 require(lambda: grpc_pin.verified(self.grpc), 'gRPC source archive/provenance checksums mismatch',
                         lambda: self.bootstrap('bootstrap_grpc.py', ['--destination', self.grpc, '--jobs', str(self.args.build_jobs)]))
-            require(lambda: 'duckdb_root' in native_verified or verify_duckdb(self.root, self.duckdb), 'DuckDB C++ archive/library/headers mismatch',
-                    lambda: self.provision('duckdb_root', 'bootstrap_duckdb.py', ['--cpp', '--request-cancellation', '--jobs', str(self.args.build_jobs), '--destination', self.duckdb]))
+            if self.diagnostic_source:
+                require(lambda: verify_duckdb(self.root, self.duckdb), 'Diagnostic DuckDB source/library/patch mismatch',
+                        lambda: self.bootstrap('bootstrap_duckdb.py', ['--cpp', '--parquet-diagnostics',
+                                                                   '--destination', self.duckdb, '--jobs', str(self.args.build_jobs)] +
+                                               (['--source-root', self.diagnostic_source] if self.args.duckdb_root else [])))
+            else:
+                require(lambda: 'duckdb_root' in native_verified or verify_duckdb(self.root, self.duckdb), 'DuckDB C++ archive/library/headers mismatch',
+                        lambda: self.provision('duckdb_root', 'bootstrap_duckdb.py', ['--cpp', '--request-cancellation', '--jobs', str(self.args.build_jobs), '--destination', self.duckdb]))
             require(lambda: 'pg_deps' in native_verified or verify_pg(self.root, self.pg), 'PG version/patch provenance mismatch',
                     lambda: self.provision('pg_deps', 'bootstrap_pg.py', ['--deps', self.pg, '--jobs', str(self.args.build_jobs)]))
         if 'hdfspp' in features:

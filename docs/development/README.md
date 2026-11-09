@@ -28,25 +28,21 @@
 
 | 问题 | 唯一正文 |
 |---|---|
+| 真实派发吞吐与千 Worker 提交超时 | [master 调度](../design/master.md#dispatch-scale-rpc-timeouts) |
 | 远端 Parquet 列级页脚统计补齐 | [扫描规划](../reference/scan-planning.md#remote-parquet-column-statistics) |
 | 慢目录描述阻塞无关元信息请求 | [元信息服务](../design/metadata.md#metadata-description-lock-blocking) |
-| 控制台结果与历史保留预算 | [控制台指南](../guides/deployment/console.md#console-result-retention-budget) |
-| Union 共享分区判断的重复遍历 | [物理分区展开](../design/physical-plan.md#union-shared-domain-traversal) |
-| Bind 后函数撤权的执行边界 | [函数准入](../reference/sql-foundations.md#function-acl-bind-execute) |
 | 规划取消与来源获取退出 | [master](../design/master.md#planning-cancellation-cooperation) |
 | 来源读取事务自动结束 | [元信息生命周期](../design/metadata.md#自动释放的目标与尚未闭合处) |
-| 远端结果发布前串行租约 RPC | [master 结果交付](../design/master.md#remote-result-prepublication-rpcs) |
 | Task 输入预取线程创建成本 | [Shuffle 输入准备](../design/distributed-execution.md#shuffle-prefetch-thread-creation) |
-| 封存前数据接管与失败收尾 | [内部事务](../design/internal-transactions.md#write-preseal-ownership) |
-| 输出发布与执行退出的跨层清理 | [Worker](../design/worker.md#publication-cleanup-evidence) |
 | Writer 与外围资源额度 | [Worker](../design/worker.md#writer-output-budget) |
-| Busy 时的目标与预留 | [master 调度](../design/master.md#busy-target-reservation) |
 | 槽位均衡与计算成本差异 | [master 调度](../design/master.md#placement-bias) |
 | 调度等待诊断与本地额度 | [master 调度](../design/master.md#scheduling-wait-diagnostics) |
 | 查询调度公平性 | [master 调度](../design/master.md#query-scheduling-fairness) |
 | 多查询候选重建成本 | [master 调度](../design/master.md#offer-candidate-rebuild) |
 | Shuffle 读许可公平性 | [Shuffle](../design/distributed-execution.md#shuffle-read-fairness) |
 | 大 OFFSET 候选规模 | [物理规划](../design/physical-plan.md#topn-offset-amplification) |
+
+远端结果发布前的串行租约 RPC 属于过渡实现，用户已明确[暂不修复](../design/master.md#remote-result-prepublication-rpcs)，不列入自动选题；目标方向见[结果存储模式](../design/master.md#result-storage-modes)。
 
 其他未逐项复核的问题仍见 [master 分配路径](../design/master.md#分配路径问题与验证边界)、[Worker 执行路径](../design/worker.md#执行路径问题与待验证项)和 [Shuffle 问题](../design/distributed-execution.md#shuffle-代码问题与待验证项)；此表不代表全仓库存。
 

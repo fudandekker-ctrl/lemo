@@ -49,7 +49,7 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 | 目标责任 | 当前入口示例 | 使用与迁移边界 |
 |---|---|---|
-| 模块契约 | `native_physical_contract`、`native_query_contract`、`task_protocol`、`dataset`、`stage_statistics`、`catalog`、`catalog_gc`、`executor`、`native_plan`、`console_diagnostics`、`worker_input_budget` | 识别实际模块边界；codec 往返不证明跨进程兼容，状态机不证明真实故障恢复 |
+| 模块契约 | `native_physical_contract`、`native_query_contract`、`task_protocol`、`dataset`、`stage_statistics`、`catalog`、`catalog_gc`、`executor`、`native_plan`、`console_diagnostics` / `console_ui`、`worker_input_budget`、`scheduler_offers` | 识别实际模块边界；codec 往返不证明跨进程兼容，状态机不证明真实故障恢复 |
 | 规划与局部/分布式执行交接 | `native_physical_pipeline`、`native_physical_reuse`、`native_physical_adaptive`、`native_physical_optimizations`、`typed_execution`、`worker_execution`、`worker_input_binding`、`worker_output_contract`、`worker_shuffle_contract`、`partitioned_output_types` | 直接计划夹具验对应交接；不声称覆盖 PG 解析绑定。Immediate/Buffered Writer 各有责任，不因 helper 相同删除 |
 | 网络、调度与生命周期交接 | `native_fragment_network`、`network_cluster`、`network_concurrent_recovery`、`scheduler_retry`、`cluster_service`、`master_control`、`cluster_registry` | 故障须达到实际运行边界；手工计划不算 SQL E2E，回复丢失不等于 master 重启恢复 |
 | 正式入口产品行为 | `pg_resident`、`pg_resident_windows`、`pg_resident_relations`、`pg_resident_values`、`pg_resident_aqe`、`pg_resident_protocol`、`pg_native_query` / `pg_native_query_*`、`pg_native_lifecycle`、`pg_internal`、`pg_native_insert`、`pg_resident_catalog`、`console_resident` | 依据实际场景确认贯通路径；专项执行不等于 resident 全部通过，Console 测试不替代查询语义 |
@@ -73,13 +73,15 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 ## 当前回归基线与待恢复入口（2026-11-04）
 
+`transport_rpc` 在 2026-11-06 的本地 Debug 验证中触发既有 60 秒整体超时：[channel 修复制品报告](../../runs/peer-channel-fix-20261106/report.json) 的 60000 次串行 RPC 已在约 46.7 秒完成，后续入口仍未在总期限内结束；以原始 `10fb4b67` 源码、相同测试文件/依赖/Debug 配置和原期限独立构建对照，也在串行阶段触发整体超时，见[原始代码对照](../../runs/peer-channel-fix-20261106/original-rpc-control/report.json)。超时原因尚未定案，不能据此认定本轮引入回归，也不能称完整 `transport_rpc` 已通过；未修改该期限或请求数。同轮 `transport_channel_cache`、`transport_channel_reuse`、`cluster_registry`、`transport_endpoint_reuse` 和模块边界检查通过，只证明所选引用/复用/回收与交接范围，不替代该大入口或远端容量验收。
+
+`native_physical_joins` 在 2026-11-09 的片段编译优化验证中停在 `FullJoinLossWorker::lose()` 的“删除已选编号 build 输出”故障注入断言；相同测试与环境下，原始 `77df8e8a` 也在相同位置失败。夹具通过普通输出文件路径注入丢失，尚未核实其与当前受管输出存储的完整适配；不能将此项记作通过，也不能据此认定优化引入 SQL 语义回归。候选报告为 `runs/test-runner/20261109T054627Z-faa01651/report.json`，原始代码对照为 `runs/test-runner/20261109T054857Z-1359a4c9/report.json`。后续先恢复真实选中输出丢失的注入覆盖，再验证恢复结果，不放宽断言或移除场景。本轮未修改此夹具。
+
 `pg_native_query_counts` 已在 `34630fa3` 上复核通过（5 分区、2 个 Worker），报告为 `runs/test-runner/20261104T041935Z-b47ac85b/report.json`。旧浮点 STRUCT 复合键记录不再列作当前已复现的失败；此结果只覆盖现有 counts 场景，不外推任意内部 STRUCT 的传输或分发资格。
 
 `hdfs_bridge` 的阻塞范围读取消问题在 2026-11-04 单独修复：停止桥接时关闭在途 socket 及监听入口，串行化 accept/close，并显式恢复已接收 socket 的阻塞模式。原绑定实现与新绑定实现均复现原 10 秒超时；macOS 上仅 shutdown 监听 socket 返回 ENOTCONN，仍允许后续连接等待。修复以原期限和故障场景复验，不放宽断言。结果证据见本次交付报告，不外推真实 HDFS 集群或其他平台。
 
 此前 `partitioned_output_types`、`worker_output_contract`、`native_physical_aggregate_states` 首轮失败、复核通过，原因未定位。当前修改只影响容量测试夹具，复用其他入口已取得的相应制品证据；没有再次完整回归，也不能拼接不同版本结果宣称最终全仓通过。未放宽超时、规模、故障强度或语义断言，未新增跳过。
-
-排查 COUNT 证明时，`native_physical_boundaries` 在尚未修改生产证明的首轮运行中，于 `Distinct routing tuple width` 校验失败；该次包含临时 COUNT 复现调用，不能据此直接判定纯基线或最终制品的同入口状态。本次 COUNT 专项最终选择不覆盖整个 boundaries，该入口不能宣称已恢复。作为 L2 验证缺口保留，接收人待分配；最小下一步是对纯基线与当前原始 boundaries 入口做同条件对照，区分夹具和产品归属后再决定修复范围，不放宽路由宽度校验或跳过测试。
 
 ## 1. 选择规则
 
@@ -166,9 +168,13 @@ Nightly 完整观测默认只预览；明确要求保留后才进入测试文档
 |---|---|---|
 | PG 解析后的语义转换、权限、参数 | `pg_adapter`、对应 `pg_*` 专项 | 网关/Portal 改变加 `pg_gateway`、`pg_custom_scan`、相关 resident 生命周期；计划/Worker 改变覆盖下两行 |
 | NativeQuery、Dataset/RDD、物理规划 | `native_query_contract`、`native_fragment_codec`、`native_physical_pipeline`，复用、自适应和管线组合分别选 `native_physical_reuse` / `native_physical_adaptive` / `native_physical_optimizations`，按契约加 `native_physical_contract` / `typed_execution` | 对应 native 网络、PG SQL 专项；改变 Stage/Exchange 或 AQE 激活再选网络与恢复 |
-| Worker 原生绑定、表达式、执行与输出 | 按输入/计算/输出/Shuffle 分别选 `worker_input_binding` / `worker_execution` / `worker_output_contract` / `worker_shuffle_contract`，输入预算选`worker_input_budget`，受管输出页/spill/FD选择`worker_output_contract` / `block_store_descriptors`，按实现加 `native_plan` / `executor` / `worker_node` | 对应 SQL 专项、跨分区/跨 chunk 与错误路径；输出契约变化加真实网络交接、恢复或表写入 |
+| Worker 原生绑定、表达式、执行与输出 | 按输入/计算/输出/Shuffle 分别选 `worker_input_binding` / `worker_execution` / `worker_output_contract`（结果保留可独立选 `worker_result_store`） / `worker_shuffle_contract`，输入预算选`worker_input_budget`，受管输出页/spill/FD选择`worker_output_contract` / `block_store_descriptors`，按实现加 `native_plan` / `executor` / `worker_node` | 对应 SQL 专项、跨分区/跨 chunk 与错误路径；输出契约变化加真实网络交接、恢复或表写入 |
 | 调度、资源预留、选中输出、Shuffle 失效 | 对应 `master_control` / `cluster_registry` / `scheduler_retry` / `worker_resources` | 共享调度或输出选择应覆盖`network_concurrent_recovery`的运行中失效/补算场景，受管输出再选`network_managed_recovery`的选中spill丢失/重算/目录回收；`network_cluster` 覆盖内存状态与提交回复丢失 |
 | 内存查询状态、取消及结果生命周期 | 对应 `master_control` / `consumption` / `result_cursor` / `result_stream` | `network_cluster`、`cluster_service` 及受影响的 resident 生命周期；不选择旧查询重启恢复入口 |
+| 深OFFSET候选规模 | `topn_offset_cost`：真实同进程Worker、固定3000行、分区/offset/优化开关矩阵、候选统计及结果算术/原生参考 | 候选字节不等于网络或资源峰值；单次execute耗时不构成性能收益，正式PG及排序合同由原有专项承接 |
+| 多输入Shuffle调用线程参与 | `worker_input_budget`：文件/内存、并发通道、输入身份、取消/回调错误及额度归还；`worker_multi_fetch_cost`：回环小块成本样本 | `worker_shuffle_contract`、`worker_node`、`native_fragment_network` 承接异步预取、广播与真实交接；不等于SQL性能或整体活性证明 |
+| 多查询候选身份对齐 | `master_offer_alignment`：真实宿主、合成成员、顺序/注册/可用性/占用断言及无阈值原始时间样本 | `master_control` / `master_control_recovery` 承接共享容量、成员与失败交接；元素宽度仅说明临时表示，不能推导RSS；不等于物理万机或SQL性能验证 |
+| 远端结果发布前租约等待 | `master_result_prepublication`：真实控制链路、合成Worker元信息，固定声明总量、文件数/owner/受控延迟与原始样本 | 不执行payload/SQL或完整ResultStore生命周期，不设性能通过门槛；真实消费交接由 `consumption` 等承接 |
 | Catalog、内部表、提交与回收 | 对应 `catalog` / `catalog_service` / `catalog_gc` / `internal_transaction` / `native_insert_contract` | `pg_internal`、`metadata_runtime`、`pg_resident_catalog` 及受影响的表原生提交场景，按交接选择 |
 | 表格式、存储、外部原生提交 | 对应 `immutable_file` / `s3_write` / `hdfs_transport` | 相关 scan/write/外部目录 IT/E2E；外部原生目录与发布交接选择 `external_catalog` |
 | Console/API 展示与服务组合 | `console_diagnostics`，对应 `console_resident` 场景 | 元信息/PG/查询生命周期变化追加其拥有模块的测试 |
@@ -252,6 +258,22 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 
 故障场景必须实际到达目标边界：运行中故障、终态交付失败、查询重新提交和表提交未知分别表达。暂停 Portal 不证明计算仍在运行；不得删除终态记录伪造可接管状态。既有强度、数据和等待不因提速或获得通过而减少。
 
+<a id="native-advanced-oracle-fidelity"></a>
+### Native advanced 的类型与行袋比较合同
+
+[`pg_native_query_checks.py`](../../scripts/pg_native_query_checks.py) 的 `native_advanced_check` 从同一次固定DuckDB参考查询保留列类型和原生值，再比较实际PG文本结果。整数与DECIMAL精确比较，布尔/NULL按类型比较；只有参考类型为FLOAT/REAL/DOUBLE的列使用 `rel_tol=1e-9, abs_tol=1e-10`。此helper只接纳具名数值/布尔类型；不从actual文本推断列类型，不把整数或DECIMAL统一转成float，也不改变独立nightly及其他oracle的规则。
+
+比较保持完整行袋和重复次数，NaN规范化后只与NaN匹配，NULL只与NULL匹配，无穷及有符号零保持浮点语义。先按精确列及浮点NULL/NaN位置分组；浮点容差不具传递性，因此不能依赖NaN排序、逐行排序配对、贪心匹配或先抵消相同行。只有完整袋精确相等时直接通过，否则在各组用增广路径检查一一匹配；实现为迭代搜索，避免递归深度限制。该比较器用于小规模参考fixture，不承诺大结果性能，也不提供ORDER BY顺序证明；有序结果仍由各自有序比较入口负责。
+
+`native_query_oracle` 工程检查覆盖大整数单位变异、高精度DECIMAL末位差异、不同精确值被替换为重复行、NaN行袋换序、NULL/无穷、混合精确/浮点列、行宽/数量及非贪心匹配反例。真实 `pg_native_query_grouping_sets` 保留显式 `CSPARK_AUDIT_ORACLE_MUTATIONS=1` 探针，以固定DuckDB SQL产生参考并只注入actual；此模式验证比较器拒绝错误及接纳等价行袋，不将注入错误归因于引擎。共享helper的GroupingSets、窗口值、RANGE、聚合和COUNT消费者分别由具名PG专项验证，不能凭单一绿测外推全部SQL。
+
+<a id="legacy-recovery-storage-premise"></a>
+### 恢复故障注入的存储前提
+
+`network_concurrent_recovery` 的注册命令显式设置 `CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES=0`，删除选中生产者的旧文件输出；`network_managed_recovery` 显式设置1，按选中摘要删除唯一spill。两者都在子进程启动前固定后端，不依赖未设置时的产品默认值或调用环境。夹具仅接受这两个明确配置，在创建Worker前拒绝其他/缺省配置，避免在错误介质上执行看似有效的故障注入。
+
+两场景保留真实Worker的生产者重算、下游重试期间无关sibling仍运行、原Attempt预算和最终完整结果断言。预算1只使本场景输出确定驻留磁盘，不代表默认512MiB受管输出的驻留/迁移故障已被穷尽；产品默认值保持。此修复是测试故障前提与注册同步，不改变Shuffle恢复或输出权威。
+
 ## 6. 按行为选择 SQL 专项
 
 以下是候选入口，不是每次都要运行的整组；实际名称以统一入口 `--list` 为准。协议、规划或 Worker 同时变化时，按第 2 节追加相关契约与真实交接。
@@ -286,10 +308,13 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | `worker_input_binding` | IT：多文件输入、空/重复/NULL 行袋、坏 Schema 与范围输入绑定 | 生产片段绑定和 DuckDB，不启动集群 |
 | `worker_execution` | IT：原生片段到 DuckDB 的表达式、窗口、子查询和融合计算 | 默认执行计算组，不再隐式包含输入、Writer、Shuffle 全组 |
 | `worker_output_contract` / `partitioned_output_types` | IT：Immediate 完整输出合同与 Buffered 类型输出分别归属 | 共享构造 helper，原值比较、数据规模和发布/取消反例保留 |
+| `worker_publication_cleanup` | IT：测试宿主编译真实Worker源码，固定发布/执行退出/删除交错，通过RPC观察槽位、回执、通知、文件与暂存lease | 故障仅在测试翻译单元；端口finish失败、rename后取消、原子批量发布冲突、慢删除/删除重试及后续任务推进；真实读者/文件系统错误由`worker_shuffle_contract`补充 |
 | `worker_shuffle_contract` | IT：真实下载、镜像、摘要、缓存、读租约、取消清理和 typed 计时 RPC | 包含普通 Shuffle 摘要反例一次；删除原大包对同一函数的重复调用 |
 | `native_physical_contract` | UT：原生类型/宽度与统计估计、闭合求值/完整输入、seed、公开结果合同 | 默认 core，仅使用 plan/准备/lowering 模块及受控 fragment 回调，不启动 Worker |
+| `union_partition_traversal` | IT：生产ProjectSet生成器的NativeQuery→PP→RDD汇合形态及搜索访问界限 | 测试宿主计数；独立最短路径参考、128/129深度、长短路径顺序与Exchange截断，不代表SQL性能提升 |
 | `native_physical_layout_contract` | UT：Union 各分支/重复输入、Narrow 隔离、输入/输出列映射 | `--group layout`，原非法端口/列身份/Schema/布局拒绝保留 |
 | `native_physical_distribution_contract` | UT：Hash 属性保留、已选 Hash 复用的准备边界、Exchange writer 与有序局部属性 | `--group distribution`，只验证已选规格；优化决策仍由独立 `physical_optimizer` 负责 |
+| `master_busy_admission` | IT：明确Busy后重选、同一未接纳身份与原期限、未知回复围栏及准备额度交接 | 默认/兼容准备、单/多目标、持续Busy、旧状态与取消；双Worker RPC夹具不执行计算 |
 | `master_control` | IT：调度周期、offers/容量、就绪/分离、跨查询推进、FIFO 和关闭 | 默认仅 scheduling 组；原 global_progress 各模式保留 |
 | `master_control_callbacks` | IT：异步通知/派发 fence/retry、回调并发、串行 prepare、结果读取消/错误 | `--group callbacks`，原 gate、并发计数与错误断言保留 |
 | `master_control_status` | IT：推送/稀疏状态、重复/过期围栏、通知/接纳 deadline、索引状态查询 | `--group status`；旧 `--task-status-only` 仍仅跑原推送场景，不另在默认集合重复注册 |
@@ -301,7 +326,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | `native_physical_aggregate_states` | IT：GroupingSets 完整分组状态、统计驱动状态传输、显式分阶段与宽整数状态 | `--pipeline-group aggregate-states`，保留跨文件、10 万行 fact/重复维表、NULL/空/宽整数与非 Single 证明 |
 | `native_physical_aggregate_finalize` | IT：分组/复合分组/全局/混合 DISTINCT 收尾 | `--pipeline-group aggregate-finalize`，NULL/空/宽整数、分组零需求及原物理收尾证明 |
 | `native_physical_aggregate_demand` | IT：Limit/Offset 对最终 CAST 的需求、Join/共享 CTE 的完整或有限消费者 | `--pipeline-group aggregate-demand`，原闭合/共享物理证明、排序与未需求错误断言 |
-| `native_physical_boundaries` | IT：owned Query→固定内核→PP/片段的独立类型/非空/行域、端口/作用域/需求、统计/广播选择和篡改拒绝 | `--pipeline-group boundaries`，不启动 Worker；重建原 input-read Join 前提，原能力拒绝仍保留 |
+| `native_physical_boundaries` | IT：owned Query→固定内核→PP/片段的独立类型/非空/行域、端口/作用域/需求、统计/广播选择和篡改拒绝 | `--pipeline-group boundaries`，不启动 Worker；重建原 input-read Join 前提，原能力拒绝仍保留。DISTINCT 分别验证复合 Hash 键/类型/比较描述宽度不一致的类型层拒绝，以及三者宽度一致但去重键集合改变的冻结编码层拒绝；不得以提前触发宽度检查代替冻结计算检查。Set 验证两侧完整元组的请求键数与缺键拒绝，按当前复合路由合同判错 |
 | `native_state_codec` | IT：聚合状态与内部 HUGEINT/UHUGEINT/受控 STRUCT 的 pack/unpack、跨实例值及拒绝边界 | `--pipeline-group codec`，真实 DuckDB 实例；不声称网络或分布式聚合执行 |
 | `native_physical_mapping` | IT：异构 Union、结果/输入列置换/子集、Top-N 映射、必需列遗漏拒绝、Hash/Gather/Broadcast probe 读取 | `--pipeline-group mapping`，独立双 Worker；原物理修改、oracle 行袋/顺序与拒绝断言保留 |
 | `native_physical_errors` | IT：聚合最终 CAST/正需求错误、Join 谓词 CAST 错误、Worker 拒绝伪造非等值载荷 | `--pipeline-group errors`，独立双 Worker；同时核对原 oracle 错误及产品反馈，不以规划拒绝替代执行错误 |

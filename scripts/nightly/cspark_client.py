@@ -96,6 +96,18 @@ def main():
     finally:
         if started:
             command(['python3', script, 'stop', front])
+        if CONFIG.get('trace'):
+            trace_log = front / 'postgres.log'
+            if trace_log.exists():
+                records = []
+                for line in trace_log.read_text(errors='replace').splitlines():
+                    try:
+                        record = json.loads(line)
+                    except ValueError:
+                        continue
+                    if record.get('event') in ('startup_timing','startup_cost'):
+                        records.append(record)
+                write(OUT / 'frontend-startup.json', records)
         password.unlink(missing_ok=True)
 
 

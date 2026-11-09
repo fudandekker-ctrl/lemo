@@ -1,6 +1,6 @@
 # Shuffle 接口、驻留与格式对照
 
-现行合同由[分布式执行设计](../design/distributed-execution.md#shuffle-block-storage)拥有；本文记录固定上游依据、适配取舍与实验范围。2026-11-05 用户明确授权完整实现和验证；实现状态以源码与实际报告为准。实现、范围回归、两组介质对照与格式评估已完成；当前默认保留文件/Parquet，受管输出独立开启。
+现行合同由[分布式执行设计](../design/distributed-execution.md#shuffle-block-storage)拥有；本文记录固定上游依据、适配取舍与实验范围。2026-11-05 用户明确授权完整实现和验证；实现状态以源码与实际报告为准。实现、范围回归、两组介质对照与格式评估已完成；生产编码保留Parquet；当前默认启用512MiB受管输出，显式预算0保留文件回退。
 
 ## 固定依据与采用边界
 
@@ -57,7 +57,7 @@ DuckDB 固定 2.0.0，源码归档 SHA256 `7e89053255046bfb26afbd7f524a2fb84df7d
 - [1MiB输出内存，正常输入配置](../../runs/test-runner/20261105T144956Z-2c915f2a/report.json)：正式PG原生查询、分布式聚合、INSERT均通过。
 - [1MiB输出内存，输入内存0且同机借用0](../../runs/test-runner/20261105T145154Z-3460bb3c/report.json)：正式PG原生查询通过，确认独立关闭路径。
 
-最终回归再次保留[20个格式样本](../../runs/test-runner/20261105T144659Z-599924bc/shuffle-format-samples.json)。该轮与其他回归项并行，性能不作为隔离重复实验：窄列总中位数Parquet15.82ms/原生15.06ms，宽字符串50.51ms/65.07ms。它与前述隔离样本共同说明收益受数据和运行条件影响，不能声称原生格式总是更慢或总是更快；字节量差异保持一致。生产默认仍保留Parquet及原文件配置，受管内存独立开启，未把实验Scanner升级为生产格式协议。
+最终回归再次保留[20个格式样本](../../runs/test-runner/20261105T144659Z-599924bc/shuffle-format-samples.json)。该轮与其他回归项并行，性能不作为隔离重复实验：窄列总中位数Parquet15.82ms/原生15.06ms，宽字符串50.51ms/65.07ms。它与前述隔离样本共同说明收益受数据和运行条件影响，不能声称原生格式总是更慢或总是更快；字节量差异保持一致。当时生产默认保留Parquet及原文件配置，受管内存独立开启，未把实验Scanner升级为生产格式协议。
 
 以上不含完整99SQL nightly、集群容量、任意类型原生协议或master重启恢复证明。实验运行不自动归档nightly；Q72两组最终介质对照见下节汇总。
 
@@ -86,10 +86,18 @@ trace实验编排补充：[runner验证](../../runs/test-runner/20261105T150024Z
 
 固定最终Linux制品取自 `20261105t144707z-2b44b8b0`，cspark SHA256 `ef4cc9b1b7117ab3caf78e36167a8ca0a33f4b361f452a9b0022d9501afc9e1f`，PG模块SHA256 `359b7e241aabfb26f0694f0a2a613f6aeff1c9c1750d8c1cf51c42fa0d981d93`。CPU/线程/执行内存/数据保持固定，主机缓存不清；锁等待、构建、EXPLAIN和oracle不在SQL时间内。报告/文档脚本快照摘要可以变化，所有运行仍核验并使用相同编译制品。两组总计17次运行的自有容器均完成清理，不再有本轮测试进程在后台。
 
-选择：继续以Parquet为生产编码，原生批次仅保留实验；保守文件配置仍是默认，受管内存/磁盘按独立预算显式启用。所测Q72提示新写出后端值得采用，512MiB缓存没有额外稳定收益；不据此选择所有SQL的通用内存预算，也不宣称完整99SQL或集群容量已验证。更大内存、实际spill/RSS峰值及任意类型原生格式均不在本次已验证范围。上述性能样本未归档nightly；Git提交与发布状态以版本历史为准。
+选择：继续以Parquet为生产编码，原生批次仅保留实验；该实验交付时保守文件配置仍是默认；后续按用户授权将受管输出默认预算设为512MiB，保留显式0关闭，磁盘仍为独立预算。所测Q72提示新写出后端值得采用，512MiB缓存没有额外稳定收益；不据此选择所有SQL的通用内存预算，也不宣称完整99SQL或集群容量已验证。更大内存、实际spill/RSS峰值及任意类型原生格式均不在本次已验证范围。上述性能样本未归档nightly；Git提交与发布状态以版本历史为准。
 
 ## main 集成交互核对
 
 与 main 的异步 Query 清理集成时，开启受管输出的 PG 取消/恢复测试出现后续查询等待容量超时；[原始失败](../../runs/test-runner/20261105T154351Z-b5d2844b/report.json)及[带关闭账本的复现](../../runs/test-runner/20261105T155809Z-c295ee2e/report.json)保留。Worker 已无活动任务，Registry 仍逐项等待已关闭查询，每次成功确认后额外退避一秒，积压使取消任务预留无法及时回收。Registry 改为成功确认后立即推进，未知关闭仍保留预留并退避一秒，注册代次围栏不变；合同见[集群关闭核对](../reference/protocols/cluster.md)。
 
 源码对照 Spark **v4.0.1** [BlockManagerMasterEndpoint](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/BlockManagerMasterEndpoint.scala) 的 `removeRdd` / `handleBlockRemovalFailure`，以及 [BlockManagerSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/storage/BlockManagerSuite.scala) 的 `removing rdd` / `SPARK-32091`：异步成功完成与失败处理分离；本项目保留更严格的未知终止预留及单 Worker 单在途机制，没有迁移 Spark 的元数据先删或丢失 executor 容错策略。[聚焦验证](../../runs/test-runner/20261105T160335Z-9f9c66aa/report.json)覆盖已关闭队列突发、未知期间预留、旧代围栏及原 PG 取消/超时/Worker 替换路径，均通过；未运行上游测试。这是集成清理修复的证据，不更新上述固定 Linux 制品的性能结论。
+
+## 默认开启后的99 SQL观测
+
+按用户授权将Worker输出内存预算默认值改为512MiB，显式0仍恢复旧文件路径；磁盘预算保持8GiB，Parquet、状态权威和恢复机制不变。以main `635190a1` 加此默认值改动构建，[单轮报告](../../runs/nightly/20261105t162634z-819c2f42/nightly.html)中SF10全部99 SQL执行成功，98条与同文件DuckDB严格一致，Q39仍有浮点差异。Spark复用原R1–R3，没有重跑。
+
+与同一main的[默认关闭单轮](../../runs/nightly/20261105t161501z-318a93cb/nightly.html)比较，查询总耗时164.331→152.721s（下降7.06%），Q72为8.738→7.977s（下降8.71%）。各一轮、无独立预热，未交替重复，不能归纳为稳定收益或全部介质的因果结论；未采集实际spill字节及RSS峰值。受管输出新增预算与DuckDB等预算独立，仍需按部署总资源留余量。
+
+[Worker默认行为、输出及Shuffle合同检查](../../runs/test-runner/20261105T162614Z-14918bb1/report.json)三项引擎检查通过；该次文档检查因当前checkout缺历史报告失败，恢复原工作区证据文件后[文档检查](../../runs/test-runner/20261105T163022Z-7cabc23d/report.json)通过。单轮容器均已删除；oracle容器日志采集有EOF，结构化结果完整。没有归档nightly、提交或推送。

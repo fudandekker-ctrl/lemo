@@ -1,5 +1,7 @@
+#include "cspark/common/startup_trace.hpp"
 #include "cspark/native_planning/analysis.hpp"
 #include "cspark/native_planning/runtime.hpp"
+#include "cspark/duckdb/builtin_identity.hpp"
 #include <duckdb/main/client_context_state.hpp>
 #include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
 #include <mutex>
@@ -101,10 +103,12 @@ void no_observer(d::LogicalOperator &root) {
 }
 NativeAnalysisResult analyze_native_query(const NativeAnalysisRequest &request,const TableCatalog &fixed,
         const std::shared_ptr<NativePlanningRuntime> &runtime) {
+    StartupTrace timing("master","analysis.total");
     validate_native_analysis(request);
     const auto expected=requested_ids(request.query);
     auto private_database=runtime ? nullptr : std::make_unique<d::DuckDB>(nullptr);
     d::Connection connection(runtime ? runtime->database() : *private_database);
+    if(private_database && !builtin_identities_ready())initialize_builtin_identities(connection);
     auto observations=connection.context->registered_state->GetOrCreate<Observations>("cspark_native_analysis_observations_v1");
     static std::mutex registration_mutex;
     {
@@ -124,14 +128,16 @@ NativeAnalysisResult analyze_native_query(const NativeAnalysisRequest &request,c
                 "native analysis observer registration conflict");
         });
     }
-    (void)native_query_detail::bind_sources(connection,request.query,fixed);
-    auto statement=d::make_uniq<d::SelectStatement>();statement->node=native_query_detail::build_query(connection,request.query);
+    { StartupTrace phase("master","analysis.bind_sources"); (void)native_query_detail::bind_sources(connection,request.query,fixed); }
+    auto statement=d::make_uniq<d::SelectStatement>();statement->node=[&] { StartupTrace phase("master","analysis.build_ast");
+        return native_query_detail::build_query(connection,request.query); }();
     NativeAnalysisResult result;
     connection.context->RunFunctionInTransaction([&] {
         // The public owning overload calls OptimizeStatement, which in pinned
         // DuckDB 2.0.0 only rewrites ASTs when remote catalogs are attached.
         // This isolated database has none. Do not call logical Planner::Optimize.
-        d::Planner planner(*connection.context);planner.CreatePlan(std::move(statement));
+        d::Planner planner(*connection.context);
+        { StartupTrace phase("master","analysis.binder"); planner.CreatePlan(std::move(statement)); }
         require(planner.plan && planner.properties.bound_all_parameters,"native analysis unresolved statement");
         no_observer(*planner.plan);
         require(planner.names.size()==planner.types.size(),"native analysis output signature");

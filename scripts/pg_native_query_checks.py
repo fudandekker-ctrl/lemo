@@ -1,9 +1,114 @@
 """Shared native query codec, Explain and pinned-oracle checks; no scenario execution."""
 from collections import Counter
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import json
 import math
 import shlex
+
+# These are oracle column types, never inferred from the observed text.
+_INTEGER_TYPES = {'TINYINT', 'SMALLINT', 'INTEGER', 'BIGINT', 'HUGEINT',
+                  'UTINYINT', 'USMALLINT', 'UINTEGER', 'UBIGINT', 'UHUGEINT'}
+_FLOAT_TYPES = {'FLOAT', 'REAL', 'DOUBLE'}
+_FLOAT_REL_TOL = 1e-9
+_FLOAT_ABS_TOL = 1e-10
+
+
+def assert_native_numeric_bag(observed, reference, column_types):
+    """Compare numeric row bags exactly except for explicitly floating columns."""
+    types = [str(kind).upper() for kind in column_types]
+    assert all(kind in _INTEGER_TYPES | _FLOAT_TYPES | {'BOOLEAN'} or kind.startswith('DECIMAL(')
+               for kind in types), ('unsupported numeric oracle type', types)
+    floating = [index for index, kind in enumerate(types) if kind in _FLOAT_TYPES]
+
+    def cell(value, kind):
+        if value is None:
+            return None
+        if kind == 'BOOLEAN':
+            if isinstance(value, bool):
+                return value
+            assert value in ('t', 'f'), ('invalid boolean result', value)
+            return value == 't'
+        if kind in _INTEGER_TYPES:
+            return int(str(value))
+        if kind.startswith('DECIMAL('):
+            parsed = Decimal(str(value))
+            assert parsed.is_finite(), ('nonfinite decimal result', value)
+            return parsed
+        parsed = float(value)
+        return 'nan' if math.isnan(parsed) else parsed
+
+    def rows(values):
+        parsed = []
+        for row in values:
+            assert len(row) == len(types), ('numeric oracle row width', row, types)
+            try:
+                parsed.append(tuple(cell(value, kind) for value, kind in zip(row, types)))
+            except (ValueError, TypeError, InvalidOperation) as error:
+                raise AssertionError(('invalid numeric result', row, types)) from error
+        return parsed
+
+    left, right = rows(observed), rows(reference)
+    assert len(left) == len(right), ('numeric oracle row count', left, right)
+    if Counter(left) == Counter(right):
+        return
+    assert floating, ('exact numeric bags differ', left, right)
+
+    # Exact fields and floating NULL/NaN positions must agree before any
+    # tolerance matching. No float sort is used, so NaN has no ordering role.
+    def key(row):
+        return tuple(('float', value is None, value == 'nan') if index in floating
+                     else ('exact', value) for index, value in enumerate(row))
+
+    def groups(values):
+        result = {}
+        for row in values:
+            result.setdefault(key(row), []).append(row)
+        return result
+
+    left_groups, right_groups = groups(left), groups(right)
+    assert left_groups.keys() == right_groups.keys(), ('numeric oracle groups differ', left, right)
+    for group, actual in left_groups.items():
+        expected = right_groups[group]
+        assert len(actual) == len(expected), ('numeric oracle multiplicity', actual, expected)
+        if Counter(actual) == Counter(expected):
+            continue
+        # isclose is not transitive: neither sorted zip, greedy matching nor
+        # cancelling equal rows first preserves the existence of a bag match.
+        # Find an augmenting path for each row; iterative BFS avoids a Python
+        # recursion-depth limit. This helper is for small oracle fixtures.
+        matched = [None] * len(expected)
+        paired = [None] * len(actual)
+        for origin in range(len(actual)):
+            queue, seen_left, parent = [origin], {origin}, {}
+            endpoint = None
+            for current in queue:
+                for target, candidate in enumerate(expected):
+                    if target in parent:
+                        continue
+                    if not all(actual[current][index] == candidate[index] or
+                               (actual[current][index] not in (None, 'nan') and
+                                candidate[index] not in (None, 'nan') and
+                                math.isclose(actual[current][index], candidate[index],
+                                             rel_tol=_FLOAT_REL_TOL, abs_tol=_FLOAT_ABS_TOL))
+                               for index in floating):
+                        continue
+                    parent[target] = current
+                    previous = matched[target]
+                    if previous is None:
+                        endpoint = target
+                        break
+                    if previous not in seen_left:
+                        seen_left.add(previous)
+                        queue.append(previous)
+                if endpoint is not None:
+                    break
+            assert endpoint is not None, ('floating numeric bags differ', actual, expected)
+            while endpoint is not None:
+                current = parent[endpoint]
+                previous = paired[current]
+                matched[endpoint], paired[current] = current, endpoint
+                endpoint = previous
+
 
 def assert_native_explain(physical):
     """E2E owns the public native path, not the optimizer's Stage layout."""
@@ -54,10 +159,15 @@ def make_checks(*, query, db, file, native_files, root, explain_native, literal)
         if analyze:assert properties['Actual Rows']==len(expected),document
         return physical
 
-    def native_expected(body,values=None):
+    def native_reference(body,values=None):
         oracle_body=body.replace('business.orders',"read_parquet("+literal(file)+")")
         for name,path in native_files.items():oracle_body=oracle_body.replace('business.'+name,"read_parquet("+literal(path)+")")
-        rows=db.execute(oracle_body,values or []).fetchall()
+        result=db.execute(oracle_body,values or [])
+        types=[str(field[1]) for field in result.description]
+        return types,result.fetchall()
+
+    def native_expected(body,values=None):
+        _,rows=native_reference(body,values)
         return Counter(tuple(None if value is None else ('t' if value else 'f') if isinstance(value,bool) else str(value) for value in row) for row in rows)
 
     def numeric_bag(rows):
@@ -68,23 +178,12 @@ def make_checks(*, query, db, file, native_files, root, explain_native, literal)
         for name,path in native_files.items():oracle_body=oracle_body.replace('business.'+name,"read_parquet("+literal(path)+")")
         return [tuple(None if value is None else Decimal(str(value)) for value in row) for row in db.execute(oracle_body,values or []).fetchall()]
 
-    def native_advanced_rows(rows):
-        def value(item):
-            if item is None:return None
-            if item in ('t','f'):return item=='t'
-            return float(item)
-        parsed=[tuple(value(item) for item in row) for row in rows]
-        return sorted(parsed,key=lambda row:tuple((item is not None,0 if item is None else item) for item in row))
-
     def native_advanced_check(body,values=None,actual=None):
-        observed=native_advanced_rows(query(body) if actual is None else actual)
-        reference=native_advanced_rows(native_expected(body,values).elements())
-        assert len(observed)==len(reference),(body,observed,reference)
-        for left_row,right_row in zip(observed,reference):
-            assert len(left_row)==len(right_row),(body,left_row,right_row)
-            for left_value,right_value in zip(left_row,right_row):
-                if left_value is None or right_value is None:assert left_value is right_value,(body,left_row,right_row)
-                elif isinstance(left_value,bool) or isinstance(right_value,bool):assert left_value==right_value,(body,left_row,right_row)
-                else:assert (math.isnan(left_value) and math.isnan(right_value)) or math.isclose(left_value,right_value,rel_tol=1e-9,abs_tol=1e-10),(body,left_row,right_row)
+        types,reference=native_reference(body,values)
+        observed=query(body) if actual is None else actual
+        try:
+            assert_native_numeric_bag(observed,reference,types)
+        except AssertionError as error:
+            raise AssertionError((body,types,observed,reference)) from error
 
-    return (assert_composition, native_stats, distributed_explain, native_expected, numeric_bag, native_ordered_expected, native_advanced_rows, native_advanced_check, sql, expected)
+    return (assert_composition, native_stats, distributed_explain, native_expected, numeric_bag, native_ordered_expected, native_advanced_check, sql, expected)

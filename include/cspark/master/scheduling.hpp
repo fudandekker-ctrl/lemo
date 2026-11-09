@@ -53,8 +53,8 @@ struct RemoteAttempt {
     std::optional<TaskFailure> failure;
 };
 
-// One Query control turn owns a shared offer array and an index of locally
-// available slots. This is an advisory view, never a second capacity ledger.
+// One Query control turn owns a shared offer array and a reusable load-ordered
+// index of locally available slots. This is advisory, never a capacity ledger.
 using WorkerEligibility = std::function<bool(const SchedulingWorker &)>;
 struct SchedulingReadiness {
     WorkerEligibility ready; // Transient sender availability, separate from execution capacity.
@@ -75,8 +75,19 @@ public:
     std::optional<size_t> reserve(size_t start, const TaskIdentity &attempt,
         const std::function<bool(const SchedulingWorker &, const TaskIdentity &)> &reserve);
 private:
+    struct OfferKey {
+        uint32_t occupied, slots;
+        size_t index;
+    };
+    struct OfferLess {
+        bool operator()(const OfferKey &a, const OfferKey &b) const {
+            const auto left = uint64_t(a.occupied) * b.slots;
+            const auto right = uint64_t(b.occupied) * a.slots;
+            return left != right ? left < right : a.index < b.index;
+        }
+    };
     std::vector<SchedulingCandidate> candidates_;
-    std::set<size_t> available_;
+    std::set<OfferKey, OfferLess> available_;
     WorkerEligibility eligibility_;
     SchedulingReadiness readiness_;
 };

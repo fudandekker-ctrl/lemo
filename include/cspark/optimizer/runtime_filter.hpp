@@ -8,6 +8,10 @@ struct RuntimeFilterOptions {
     bool enabled = false;
     uint64_t maximum_build_bytes = 1024 * 1024;
     uint32_t maximum_filters = 16;
+    // An already selected broadcast can become small after an upstream hop.
+    // This is a planning decoded-size bound, separate from the unchanged
+    // runtime 1MiB complete-domain transfer budget.
+    uint64_t maximum_bridge_bytes = 8 * 1024 * 1024;
     // Native owner reports an effective business predicate, not expression
     // structure. Missing evidence conservatively disables candidate admission.
     std::function<bool(const PhysicalNode &)> build_has_filter;

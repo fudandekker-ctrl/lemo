@@ -81,7 +81,7 @@ Parse/Bind/Describe 和普通 EXPLAIN 不提交写入，EXPLAIN ANALYZE INSERT �
 
 写入中断、断线或未能确认结果时保守报告 SQLSTATE 08007（结果未知），错误包含可用的操作 ID；并发版本冲突为 40001。取消在 master 进入 publication 之前可以阻止提交；进入该阶段后，取消/租约/正常停机不声称回滚，先完成原操作确认。后台 PG backend SIGKILL 也不能撤销已生效的内部提交。
 
-用原操作 ID 连接实际 Catalog（而非 master）和同一 warehouse，执行 internal-status/internal-resume；已提交回执与当前表头是否继续前进无关。若计算尚未交接，可能还没有 operation.txt；日志/状态缺失不能单独证明没有在途请求，应先确认 master 查询已终止并围栏，再决定是否重新计算。backend 死亡会丢失该 backend 的 GUC，可从保留的 master 观测/事务日志和 Catalog 回执核对身份。本期不承诺跨连接自动恢复或 master HA。
+用原操作 ID 连接实际 Catalog（而非 master）和同一 warehouse，先执行 internal-status；未登记自动放弃的 Prepared 才按原合同 internal-resume。存在 abandon.txt 时由后台收尾，确认 Aborted 后原身份永久不能续作，不与后台竞争恢复；已提交回执与当前表头是否继续前进无关。若计算尚未交接，可能还没有 operation.txt；日志/状态缺失不能单独证明没有在途请求，应先确认 master 查询已终止并围栏，再决定是否重新计算。backend 死亡会丢失该 backend 的 GUC，可从保留的 master 观测/事务日志和 Catalog 回执核对身份。本期不承诺跨连接自动恢复或 master HA。
 
 PG core 补丁允许非 RETURNING INSERT 经过外部 Portal 分派，仍禁止业务 Executor/CustomScan。依赖准备及升级统一使用 `python3 scripts/prepare_dev.py`；PG 路径从构建回执读取，部署使用新的 frontend 目录并保留旧安装，见[升级隔离](../deployment/frontend.md#升级与部署隔离)。不要直接运行 bootstrap 或手工指定旧 libpq 路径。
 
@@ -91,7 +91,7 @@ append 在明确的版本冲突后自动刷新最新表头，复用同一 operat
 
 overwrite 保持严格基准检查。overwrite 先提交时，后来的 append 可以在 overwrite 的结果上追加；append 先提交时，旧基准 overwrite 返回冲突。Schema/表身份变更、数据或引用校验错误均不自动重试。
 
-每次 seal/commit 最多 8 次刷新，commit 退避 10–320ms；单 operation 累计最多 64 轮。耗尽返回冲突（PG 为 40001），仍可使用原 operation 查询状态、恢复或显式放弃。网络/存储错误保持结果未知，不自动换身份、放弃或删除。恢复命令不变，禁止通过重新运行 SQL 代替原操作确认。
+每次 seal/commit 最多 8 次刷新，commit 退避 10–320ms；单 operation 累计最多 64 轮。耗尽返回冲突（PG 为 40001）。生产 INSERT 使用提交前封存入口：原请求日志已匹配并持久化后的 prepare/seal 失败会登记持久放弃请求，事务后台确认 Aborted 后异步回收，失败保留请求并周期重试、重启接续；该操作可能已永久不能 resume，先按原 operation 查证状态。进入 commit 后的网络/存储错误仍保持结果未知，不自动放弃、换身份或删除；必须查证原回执，不能重新运行 SQL 代替原操作确认。手工 prepare/seal/commit 接口保持原有显式恢复或放弃方式，后台不扫描放弃未标记的 Prepared。详细边界见[失败收尾](../../design/internal-transactions.md#write-preseal-ownership)。
 
 操作目录增加不可变 retry-N.txt 与 snapshot-retry-N.txt。日志保留，只有确认 Aborted 且满足原回收围栏的已确认 metadata/数据才能回收。测试选择见[测试规则](../../testing/README.md)，当前制品是否通过须读取该次报告，不沿用历史通过数。
 

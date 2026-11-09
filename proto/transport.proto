@@ -59,6 +59,7 @@ message SubmitPlanRequest { reserved 1; reserved "request_id"; uint32 partitions
 message SubmitWritePlanRequest { reserved 1; reserved "request_id"; uint32 partitions = 2; string principal = 3; NativeQuery query = 4; SourceBinding target = 5; uint32 submission_version = 6; string operation_id = 7; }
 message QuerySubmission { string query_id = 1; }
 message QueryId { string request_id = 1; }
+message WaitQueryRequest { string request_id = 1; uint32 wait_ms = 2; }
 // Independent saved/analysis codecs remain bounded values, never command dispatch.
 message NativeDescribeRequest { string principal = 1; bytes analysis = 2; }
 message NativeDescribeResponse { bytes result = 1; ResultError error = 2; }
@@ -99,6 +100,7 @@ service Cluster {
   rpc SubmitCursorPlan(.cspark.wire.SubmitPlanRequest) returns (.cspark.wire.QuerySubmission);
   rpc SubmitWritePlan(.cspark.wire.SubmitWritePlanRequest) returns (.cspark.wire.QuerySubmission);
   rpc QueryStatus(.cspark.wire.QueryId) returns (.cspark.wire.QueryStatus);
+  rpc WaitQuery(.cspark.wire.WaitQueryRequest) returns (.cspark.wire.QueryStatus);
   rpc QueryArtifact(.cspark.wire.QueryId) returns (.cspark.wire.QueryArtifact);
   rpc CancelQuery(.cspark.wire.QueryId) returns (.cspark.wire.Ack);
   rpc ReleaseQuery(.cspark.wire.QueryId) returns (.cspark.wire.Ack);

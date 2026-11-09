@@ -41,6 +41,8 @@ ServerOptions checked_options(ServerOptions options) {
     require(options.connection_limit > 0 && options.connection_limit <= 131072 && options.pending_limit > 0 &&
         options.pending_limit <= options.connection_limit && options.rpc_threads > 0 && options.rpc_threads <= 128 && options.lifecycle_threads > 0 && options.lifecycle_threads <= 128 &&
         options.lifecycle_pending_limit > 0 && options.lifecycle_pending_limit <= options.connection_limit &&
+        options.heartbeat_threads <= 128 && (!options.heartbeat_threads ||
+            (options.heartbeat_pending_limit > 0 && options.heartbeat_pending_limit <= options.connection_limit)) &&
         options.artifact_read_bytes>=65536 && options.artifact_read_bytes<=1024*1024 && options.artifact_read_bytes%65536==0,
         "invalid RPC server limits");
     return options;
@@ -61,6 +63,7 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
     std::atomic<size_t> active{0}, active_files{0};
     ServerOptions options;
     WorkPool controls, lifecycle, files{4};
+    std::unique_ptr<WorkPool> heartbeat;
     std::vector<grpc::Service *> services;
     std::unique_ptr<grpc::Server> server;
 
@@ -68,7 +71,9 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
          ServerOptions config)
         : root(fs::absolute(directory).lexically_normal()),
           options(checked_options(config)), controls(options.rpc_threads, options.pending_limit),
-          lifecycle(options.lifecycle_threads, options.lifecycle_pending_limit) {
+          lifecycle(options.lifecycle_threads, options.lifecycle_pending_limit),
+          heartbeat(options.heartbeat_threads ?
+              std::make_unique<WorkPool>(options.heartbeat_threads,options.heartbeat_pending_limit) : nullptr) {
         fs::create_directories(root / ("session-" + session) / "tasks");
         (void)Endpoint::parse(advertise + ":1");
         address = {advertise, bind.port};
@@ -88,9 +93,14 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
         } catch (...) { /* Owner retains revoked registration for cleanup retry. */ }
     }
     grpc::ServerUnaryReactor *dispatch(grpc::CallbackServerContext *context,
-        std::function<void()> work,bool lifecycle_work=false) {
+        std::function<void()> work,RpcDispatch kind=RpcDispatch::Control) {
         auto *reactor = context->DefaultReactor();
-        auto &pool = lifecycle_work ? lifecycle : controls;
+        if (kind == RpcDispatch::Heartbeat && !heartbeat) {
+            reactor->Finish({grpc::StatusCode::INTERNAL,"heartbeat executor not configured"});
+            return reactor;
+        }
+        auto &pool = kind == RpcDispatch::Heartbeat ? *heartbeat :
+            kind == RpcDispatch::Lifecycle ? lifecycle : controls;
         if (stopping || !pool.submit([this, context, reactor, work = std::move(work), trace = server_rpc_trace_parent(context)] {
             RpcTraceContext trace_context(trace);
             ++active;
@@ -267,7 +277,9 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
         if (server) server->Wait();
         // Business owners can destroy their locks/state after join returns.
         // gRPC OnDone has queued every finalizer, but does not run it itself.
-        controls.wait_idle(); lifecycle.wait_idle(); files.wait_idle();
+        controls.wait_idle(); lifecycle.wait_idle();
+        if (heartbeat) heartbeat->wait_idle();
+        files.wait_idle();
     }
     ~Impl() { stop(); join(); }
 };
@@ -288,8 +300,8 @@ void NetworkServer::add_service(grpc::Service *service) {
     impl_->services.push_back(service);
 }
 grpc::ServerUnaryReactor *NetworkServer::dispatch(grpc::CallbackServerContext *context,
-    std::function<void()> work, bool lifecycle) {
-    return impl_->dispatch(context,std::move(work),lifecycle);
+    std::function<void()> work, RpcDispatch kind) {
+    return impl_->dispatch(context,std::move(work),kind);
 }
 
 void NetworkServer::publish(const std::string &key, const fs::path &file, std::shared_ptr<const LogContext> log_context) {
@@ -367,12 +379,14 @@ std::optional<LocalArtifact> NetworkServer::acquire_local_artifact(const std::st
     require(object.buffer || object.sha256.empty() || before.same_content_stamp(object.stamp),
         "immutable local artifact changed after publication");
     LocalArtifact result{object.file,object.offset,size,lease,object.sha256,object.segments,object.buffer};
-    const bool verify=!object.buffer && !object.sha256.empty() && !(before==object.stamp);
+    // Equal file stamps are not content proof: same-size writes can share
+    // a timestamp tick, including when mtime has been restored.
+    const bool verify=!object.buffer && !object.sha256.empty();
     ++object.readers;lease->admitted=true;
     lock.unlock();
     if(verify) {
-        // link/unlink changes ctime without changing bytes. Validate the published
-        // segment rather than trusting ctime or scanning under the transport lock.
+        // Hold the original reader while checking the published logical bytes.
+        // Link/unlink is allowed when content matches; scan outside the lock.
         const auto fingerprint=result.segments ? fingerprint_local_segments(result.file,*result.segments,check_cancelled) :
             fingerprint_local_segment(result.file,result.offset,result.bytes,check_cancelled);
         require(fingerprint.sha256==result.sha256 && file_stamp(result.file)==before,

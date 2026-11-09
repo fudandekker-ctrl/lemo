@@ -1,8 +1,31 @@
 """Native PG grouping sets scenarios."""
 import struct
+import json
+import os
 from test_pg_custom_scan import packet
 
 def run_grouping_sets(*, assert_composition, client, literal, native_advanced_check, query):
+    # Explicit night-audit mutation probe: exercise the real comparison helper
+    # with deliberately different exact results and an equivalent unordered bag.
+    if os.environ.get('CSPARK_AUDIT_ORACLE_MUTATIONS') == '1':
+        mutations = [
+            ('bigint_unit', 'SELECT 1000000000000::BIGINT', [['1000000000001']], False),
+            ('bigint_rounding', 'SELECT 9007199254740993::BIGINT', [['9007199254740992']], False),
+            ('decimal_unit', "SELECT '1.000000000000000001'::DECIMAL(38,18)", [['1.000000000000000002']], False),
+            ('distinct_to_duplicate', 'SELECT v FROM (VALUES (9007199254740992::BIGINT),(9007199254740993::BIGINT)) t(v)', [['9007199254740992'],['9007199254740992']], False),
+            ('unordered_nan_bag', "SELECT v FROM (VALUES (0::DOUBLE),(1::DOUBLE),('NaN'::DOUBLE)) t(v)", [['NaN'],['1'],['0']], True),
+        ]
+        evidence = []
+        for name, body, actual, should_accept in mutations:
+            accepted = True
+            try:
+                native_advanced_check(body, actual=actual)
+            except AssertionError:
+                accepted = False
+            evidence.append({'case':name,'sql':body,'injected_actual':actual,
+                             'should_accept':should_accept,'accepted':accepted})
+        print('NIGHT_AUDIT_ORACLE_MUTATIONS '+json.dumps(evidence), flush=True)
+        assert all(item['accepted']==item['should_accept'] for item in evidence), 'native advanced oracle misclassified injected exact-value/bag mutations'
     query('CREATE ROLE native_window_reader; GRANT USAGE ON SCHEMA business TO native_window_reader')
     # Preserve grouping-set multiplicity and distinguish actual NULL
     # keys from synthetic subtotal NULLs by the public int4 bitmap.
@@ -11,6 +34,9 @@ def run_grouping_sets(*, assert_composition, client, literal, native_advanced_ch
     native_grouping_cases=[
         'SELECT '+native_grouping_projection+native_grouping_from+' GROUP BY ROLLUP(user_id)',
         'SELECT '+native_grouping_projection+native_grouping_from+' GROUP BY GROUPING SETS ((user_id),(user_id),(),())',
+        'SELECT user_id,CAST(sum(amount) AS DECIMAL(38,0)) AS total'+native_grouping_from+' GROUP BY ROLLUP(user_id)',
+        'SELECT user_id,total FROM (SELECT user_id,CAST(sum(amount) AS DECIMAL(38,0)) AS total'+native_grouping_from+' GROUP BY GROUPING SETS ((user_id),(),(user_id))) g',
+        'SELECT * FROM (SELECT user_id,total,rank() OVER (PARTITION BY user_id ORDER BY total DESC) AS rk FROM (SELECT user_id,CAST(sum(amount) AS DECIMAL(38,0)) AS total'+native_grouping_from+' GROUP BY GROUPING SETS ((user_id),(),(user_id))) g) ranked WHERE rk<=2',
         'SELECT '+native_grouping_projection+' FROM business.native_empty GROUP BY ROLLUP(user_id)',
         'SELECT count(*) AS n,CAST(sum(amount) AS BIGINT) AS total'+native_grouping_from+' GROUP BY GROUPING SETS ((),())',
         'SELECT count(*) AS n,CAST(sum(amount) AS BIGINT) AS total FROM business.native_empty GROUP BY GROUPING SETS ((),())',

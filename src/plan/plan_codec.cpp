@@ -1,3 +1,4 @@
+#include "cspark/common/startup_trace.hpp"
 #include "cspark/plan/plan.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include <charconv>
@@ -264,7 +265,11 @@ std::string ExecutionPlanSnapshot::wire() const {
     return out.str();
 }
 const std::string &ExecutionPlanSnapshot::sha256() const {
-    std::call_once(digest_once_, [&] { digest_ = fingerprint_bytes(wire()).sha256; });
+    std::call_once(digest_once_, [&] {
+        const auto encoded = [&] { StartupTrace timing("plan","snapshot.canonical_wire"); return wire(); }();
+        StartupTrace timing("plan","snapshot.hash");
+        digest_ = fingerprint_bytes(encoded).sha256;
+    });
     return digest_;
 }
 std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot(ExecutionPlan plan, const std::string &query) {

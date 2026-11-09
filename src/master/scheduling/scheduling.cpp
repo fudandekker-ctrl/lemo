@@ -8,36 +8,44 @@ SchedulingOfferBatch::SchedulingOfferBatch(std::vector<SchedulingCandidate> cand
     : candidates_(std::move(candidates)) {
     for (size_t i = 0; i < candidates_.size(); ++i)
         if (candidates_[i].available && candidates_[i].occupied < candidates_[i].worker.slots)
-            available_.insert(available_.end(), i);
+            available_.insert({candidates_[i].occupied, candidates_[i].worker.slots, i});
 }
 void SchedulingOfferBatch::update(size_t index, bool available, uint32_t occupied) {
     auto &candidate = candidates_.at(index);
+    if (candidate.available && candidate.occupied < candidate.worker.slots)
+        available_.erase({candidate.occupied, candidate.worker.slots, index});
     candidate.available = available;
     candidate.occupied = occupied;
-    if (available && occupied < candidate.worker.slots) available_.insert(index);
-    else available_.erase(index);
+    if (available && occupied < candidate.worker.slots)
+        available_.insert({occupied, candidate.worker.slots, index});
 }
 std::optional<size_t> SchedulingOfferBatch::reserve(size_t start, const TaskIdentity &attempt,
     const std::function<bool(const SchedulingWorker &, const TaskIdentity &)> &reserve) {
     if (empty()) return std::nullopt;
-    auto current = available_.lower_bound(start % candidates_.size());
-    if (current == available_.end()) current = available_.begin();
-    const auto first = current;
-    std::vector<size_t> ranked;
-    do {
-        const auto index = *current;
-        if (!eligibility_ || eligibility_(candidates_[index].worker)) ranked.push_back(index);
-        if (++current == available_.end()) current = available_.begin();
-    } while (current != first);
-    const auto less_load = [&](size_t a,size_t b) {
-        return uint64_t(candidates_[a].occupied)*candidates_[b].worker.slots <
-               uint64_t(candidates_[b].occupied)*candidates_[a].worker.slots;
-    };
-    std::stable_sort(ranked.begin(),ranked.end(),less_load);
-    for (const auto index:ranked) {
-        if(readiness_.wait_for_balance && less_load(ranked.front(),index)) break;
-        if(readiness_.ready && !readiness_.ready(candidates_[index].worker)) continue;
-        if(!reserve || reserve(candidates_[index].worker,attempt)) return index;
+    start %= candidates_.size();
+    // Like Spark's resourceOffers, reuse the resource view across Tasks and
+    // stop on successful placement. Keep cspark's normalized-load policy:
+    // rotate by original index within each equal-load group, then try heavier
+    // groups only when the existing balance/readiness policy permits it.
+    for (auto group = available_.begin(); group != available_.end();) {
+        const auto occupied = group->occupied, slots = group->slots;
+        const auto end = available_.lower_bound({occupied, slots, candidates_.size()});
+        auto current = available_.lower_bound({occupied, slots, start});
+        if (current == end) current = group;
+        const auto first = current;
+        bool compatible = false;
+        do {
+            const auto index = current->index;
+            const auto &worker = candidates_[index].worker;
+            if (!eligibility_ || eligibility_(worker)) {
+                compatible = true;
+                if ((!readiness_.ready || readiness_.ready(worker)) &&
+                    (!reserve || reserve(worker, attempt))) return index;
+            }
+            if (++current == end) current = group;
+        } while (current != first);
+        if (compatible && readiness_.wait_for_balance) return std::nullopt;
+        group = end;
     }
     return std::nullopt;
 }

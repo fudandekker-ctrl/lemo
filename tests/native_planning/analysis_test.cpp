@@ -1,3 +1,4 @@
+#include "cspark/duckdb/builtin_identity.hpp"
 #include "../expression_builders.hpp"
 #include "cspark/plan/native_query.hpp"
 #include "cspark/native_planning/analysis.hpp"
@@ -44,6 +45,10 @@ NativeAnalysisRequest scalar(Expression value) {
 void shared_runtime_contracts() {
     auto runtime=std::make_shared<NativePlanningRuntime>();
     auto &database=runtime->database();
+    require(builtin_identities_ready(),"service owner did not capture fixed builtin identities");
+    const auto *series_identity=&fixed_integer_series_identity();
+    const auto *add_identity=&fixed_bigint_add_identity();
+    const auto *error_identity=&fixed_scalar_error_identity();
     auto &connections=d::ConnectionManager::Get(*database.instance);
     NativePlanningOptions options;options.runtime=runtime;
     auto constant=scalar(integer_expression(7)).query;constant.native_analysis_only=false;
@@ -62,6 +67,8 @@ void shared_runtime_contracts() {
     fails([&]{runtime->require_options(incompatible);},"differ from shared instance");
     runtime->require_options({});
     NativePlanningRuntime differently_configured(incompatible);
+    require(&fixed_integer_series_identity()==series_identity && &fixed_bigint_add_identity()==add_identity &&
+        &fixed_scalar_error_identity()==error_identity,"independent service replaced fixed builtin identity snapshot");
     require(differently_configured.database().instance->config.IsOptimizerDisabled(d::OptimizerType::TOP_N) &&
         !database.instance->config.IsOptimizerDisabled(d::OptimizerType::TOP_N),
         "service optimizer configurations leaked across engines");
@@ -449,4 +456,4 @@ void contracts() {
     fails([&]{(void)analyze_native_query(conflict,{});},"semantic mismatch");
 }
 }
-int main() {try {contracts();ties_contracts();shared_runtime_contracts();std::cout<<"PASS native Binder analysis, observer identity and opaque types\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(int argc,char **argv) {try {if(argc==2 && std::string(argv[1])=="--shared-runtime"){shared_runtime_contracts();std::cout<<"PASS shared runtime identity, configuration, connection and failure isolation\n";return 0;}require(argc==1,"unknown analysis test arguments");contracts();ties_contracts();shared_runtime_contracts();std::cout<<"PASS native Binder analysis, observer identity and opaque types\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

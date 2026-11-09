@@ -15,13 +15,12 @@
 #include <fstream>
 #include <set>
 #include <tuple>
+#include <type_traits>
+#include <limits>
 #include "cspark/common/cancellation.hpp"
 #include "cspark/storage/immutable_file.hpp"
 
 namespace cspark {
-namespace {
-void fetch_memory(const ShuffleReadRequest &, ShuffleReadBudget &, const std::function<void()> &);
-}
 MaterializedShuffleMode parse_materialized_shuffle_mode(const std::string &value) {
     if (value == "direct") return MaterializedShuffleMode::Direct;
     if (value == "consolidated") return MaterializedShuffleMode::Consolidated;
@@ -196,7 +195,7 @@ std::shared_ptr<worker_detail::ShuffleInputBlock> borrow_local_shuffle_input(Net
     check();
     if(request.source.owner.str()!=server.endpoint().str() || request.source.origin!=InputOrigin::ExchangeOutput)return {};
     try {
-        auto local=server.acquire_local_artifact(request.source.key,request.source.bytes);
+        auto local=server.acquire_local_artifact(request.source.key,request.source.bytes,check);
         if(!local)return {};
         const auto actual=[&]() -> FileFingerprint {
             if(!local->sha256.empty())return {local->bytes,local->sha256};
@@ -325,7 +324,11 @@ std::optional<BroadcastObjectLease> BroadcastInputCache::acquire(const RemoteTas
             break;
         }
         ++entry->demands;
-        if(created) {
+        if(created && std::all_of(entry->blocks.begin(),entry->blocks.end(),[](const auto &block){return bool(block.local);})) {
+            // Local blocks were already borrowed and verified before admission.
+            // Publish under the same cache lock; there is no remote loader work.
+            entry->loading=false;entry->ready=true;
+        } else if(created) {
             auto *state=impl_.get();auto *value=entry.get();
             try {
                 entry->loader=std::thread([state,value,requests=std::move(requests),&budget] {
@@ -401,17 +404,20 @@ std::vector<std::optional<BroadcastObjectLease>> BroadcastInputCache::acquire_ma
     std::exception_ptr failure,launch_failure;
     const auto check=[&] {if(stopped)throw Cancelled();check_cancelled();};
     const auto parent=current_rpc_trace_parent();
-    std::vector<std::thread> workers;workers.reserve(std::min<size_t>(4,result.size()));
+    const auto run=[&] {
+        RpcTraceContext trace(parent);
+        try {
+            for(;;) {
+                check();const auto index=next.fetch_add(1);if(index>=result.size())break;
+                result[index]=acquire(task,task.broadcasts[index],budget,memory,check,context,local);
+            }
+        } catch(...) {if(!stopped.exchange(true))failure=std::current_exception();}
+    };
+    std::vector<std::thread> workers;workers.reserve(std::min<size_t>(4,result.size())-1);
     try {
-        for(size_t worker=0;worker<std::min<size_t>(4,result.size());++worker)workers.emplace_back([&] {
-            RpcTraceContext trace(parent);
-            try {
-                for(;;) {
-                    check();const auto index=next.fetch_add(1);if(index>=result.size())break;
-                    result[index]=acquire(task,task.broadcasts[index],budget,memory,check,context,local);
-                }
-            } catch(...) {if(!stopped.exchange(true))failure=std::current_exception();}
-        });
+        // The caller already waits for the group; let it acquire one lane.
+        for(size_t worker=1;worker<std::min<size_t>(4,result.size());++worker)workers.emplace_back(run);
+        run();
     } catch(...) {launch_failure=std::current_exception();stopped=true;}
     for(auto &worker:workers)worker.join();
     check_cancelled();
@@ -451,9 +457,322 @@ bool BroadcastInputCache::destroy(const std::string &query, const std::string &i
 bool BroadcastInputCache::release_query(const std::string &query) {return impl_->release(query);}
 bool BroadcastInputCache::reap_failed() {return impl_->release(std::nullopt);}
 
-ShuffleReadBudget::ShuffleReadBudget(uint64_t staging_bytes, uint32_t concurrent_reads, uint32_t reads_per_owner)
-    : staging_limit_(staging_bytes), read_limit_(concurrent_reads), owner_limit_(std::min(reads_per_owner,concurrent_reads)) {
-    if (!staging_bytes || !concurrent_reads || concurrent_reads > 64 || !reads_per_owner || reads_per_owner > 64)
+namespace {
+void download_shuffle_file(const ShuffleReadRequest &request,const Endpoint &owner,const std::string &key,
+    const std::function<void()> &check) {
+    FingerprintStream fingerprint;
+    RpcClient(owner,3000).download(key,request.source.bytes,request.destination,check,
+        [&](const char *data,size_t bytes){if(!request.expected_sha256.empty())fingerprint.append(data,bytes);});
+    if(!request.expected_sha256.empty()) {
+        const auto actual=fingerprint.finish();check();
+        if(actual.bytes!=request.source.bytes || actual.sha256!=request.expected_sha256) {
+            std::error_code ignored;std::filesystem::remove(request.destination,ignored);
+            throw NetworkError("Shuffle input digest differs from selected output");
+        }
+    }
+}
+void download_shuffle_memory(const ShuffleReadRequest &request,const Endpoint &owner,const std::string &key,
+    const std::function<void()> &check) {
+    uint64_t position=0;FingerprintStream hash;
+    RpcClient(owner,3000).read_artifact(key,request.source.bytes,[&](const char *data,size_t bytes) {
+        if(position>request.memory->bytes || bytes>request.memory->bytes-position)
+            throw NetworkError("Shuffle memory input size differs");
+        std::memcpy(request.memory->memory.get()+position,data,bytes);hash.append(data,bytes);position+=bytes;
+    },check);
+    const auto actual=hash.finish();check();
+    if(actual.bytes!=request.source.bytes || actual.sha256!=request.expected_sha256)
+        throw NetworkError("Shuffle input digest differs from selected output");
+}
+}
+struct ShuffleReadBudget::Executor {
+    static constexpr size_t none=std::numeric_limits<size_t>::max();
+    struct Source {std::string owner;size_t first=none,last=none;};
+    struct Link {size_t next=none,primary=none,backup=none;bool fallback=false;};
+    struct Batch : std::enable_shared_from_this<Batch> {
+        const std::vector<ShuffleReadRequest> &requests;
+        std::function<void()> cancelled;
+        std::function<void(uint32_t,bool)> finished;
+        const std::string trace=current_rpc_trace_parent();
+        std::atomic<bool> stopped{false};
+        std::exception_ptr failure;
+        size_t remaining,active=0,running=0,source_cursor=0; // budget mutex
+        Batch *previous=nullptr,*next=nullptr; // Intrusive ring, borrowed until caller drains.
+        std::vector<Source> sources;
+        std::vector<Link> links;
+        bool retain_read;
+        std::shared_ptr<void> hold;
+        Batch(const std::vector<ShuffleReadRequest> &reads,std::function<void()> check,
+            std::function<void(uint32_t,bool)> done,bool retain)
+            :requests(reads),cancelled(std::move(check)),finished(std::move(done)),
+             remaining(reads.size()),links(reads.size()),retain_read(retain) {
+            // Index the caller's existing backlog, not another global job queue.
+            // Prepare all primary/fallback groups before lending state to readers.
+            std::map<std::string,size_t> owners;
+            const auto source=[&](const Endpoint &endpoint) {
+                auto key=endpoint.str();auto found=owners.find(key);
+                if(found!=owners.end())return found->second;
+                const auto index=sources.size();owners.emplace(key,index);
+                sources.push_back({std::move(key)});return index;
+            };
+            for(size_t i=0;i<reads.size();++i) {
+                links[i].primary=source(reads[i].source.owner);
+                if(!reads[i].source.fallback_key.empty())links[i].backup=source(reads[i].source.fallback);
+                enqueue(i,false);
+            }
+        }
+        void enqueue(size_t index,bool fallback) noexcept {
+            auto &link=links[index];link.fallback=fallback;link.next=none;
+            auto &source=sources[fallback?link.backup:link.primary];
+            if(source.last!=none)links[source.last].next=index;else source.first=index;
+            source.last=index;
+        }
+        void pop(Source &source) noexcept {
+            source.first=links[source.first].next;if(source.first==none)source.last=none;
+        }
+    };
+    struct Job {std::shared_ptr<Batch> batch;size_t index;Source *source;bool fallback;bool owner_counted=true;};
+    static_assert(std::is_nothrow_copy_constructible<Job>::value &&
+        std::is_nothrow_move_constructible<Job>::value && std::is_nothrow_move_assignable<Job>::value,
+        "preallocated queue operations must not allocate or throw");
+    ShuffleReadBudget &budget;
+    std::vector<Job> pending;
+    size_t admitted=0,running=0,batches=0;
+    Batch *cursor=nullptr; // Last admitted batch; the next scan starts at cursor->next.
+    std::map<std::string,size_t> owner_admitted;
+    size_t batch_share() const {return std::min<size_t>(4,std::max<size_t>(1,budget.pending_reads_/2));}
+    size_t owner_share() const {return std::min<size_t>(budget.owner_limit_,std::max<size_t>(1,budget.pending_reads_/2));}
+    void add(Batch &batch) noexcept {
+        if(!cursor) {batch.next=batch.previous=&batch;cursor=&batch;}
+        else {
+            batch.previous=cursor->previous;batch.next=cursor;
+            cursor->previous->next=&batch;cursor->previous=&batch;
+        }
+        ++batches;
+    }
+    void remove(Batch &batch) noexcept {
+        if(batch.next==&batch)cursor=nullptr;
+        else {
+            batch.previous->next=batch.next;batch.next->previous=batch.previous;
+            if(cursor==&batch)cursor=batch.previous;
+        }
+        --batches;
+    }
+    void release_owner(Job &job) noexcept {
+        if(!job.owner_counted)return;
+        auto owner=owner_admitted.find(job.source->owner);
+        if(!--owner->second)owner_admitted.erase(owner);
+        job.owner_counted=false;
+    }
+    void release(Job &job) noexcept {
+        --job.batch->active;--admitted;release_owner(job);
+    }
+    void discard_stopped() noexcept {
+        for(auto it=pending.begin();it!=pending.end();) {
+            if(it->batch->stopped){release(*it);it=pending.erase(it);}
+            else ++it;
+        }
+    }
+    // One admission per batch turn; eligibility and all accounting share the
+    // original budget mutex. No thread waits while owning a partial read permit.
+    void admit_waiters() {
+        while(cursor && admitted<budget.pending_reads_) {
+            auto *first=cursor->next,*batch=first;bool progress=false;
+            do {
+                if(!batch->stopped && batch->active<batch_share())try {
+                    for(size_t n=0;n<batch->sources.size();++n) {
+                        const auto index=(batch->source_cursor+n)%batch->sources.size();
+                        auto &source=batch->sources[index];if(source.first==none)continue;
+                        const auto used=owner_admitted.find(source.owner);
+                        if(used!=owner_admitted.end() && used->second>=owner_share())continue;
+                        const auto reading=budget.owner_reads_.find(source.owner);
+                        if(reading!=budget.owner_reads_.end() && reading->second>=budget.owner_limit_)continue;
+                        const auto request=source.first;
+                        auto keep=batch->shared_from_this();
+                        auto &count=owner_admitted[source.owner]; // Last potentially allocating step.
+                        pending.push_back({std::move(keep),request,&source,batch->links[request].fallback});
+                        ++count;++admitted;++batch->active;batch->pop(source);
+                        batch->source_cursor=(index+1)%batch->sources.size();cursor=batch;progress=true;break;
+                    }
+                } catch(...) {
+                    if(!batch->failure)batch->failure=std::current_exception();
+                    batch->stopped=true;budget.changed_.notify_all();
+                }
+                if(progress)break;
+                batch=batch->next;
+            } while(batch!=first);
+            if(!progress)break;
+        }
+    }
+    std::atomic<bool> stopping{false};
+    std::vector<std::thread> threads;
+    explicit Executor(ShuffleReadBudget &owner):budget(owner) {
+        try {
+            // Job storage is bounded and allocated before readers start.
+            // Per-owner admission accounting allocation failures are caught
+            // before linking a job; fallback backlog links do not allocate.
+            pending.reserve(budget.pending_reads_);
+            threads.reserve(budget.read_limit_);
+            for(uint32_t i=0;i<budget.read_limit_;++i)threads.emplace_back([this]{run();});
+        } catch(...) {stop();throw;}
+    }
+    void stop() {
+        {
+            std::lock_guard<std::mutex> lock(budget.mutex_);stopping=true;
+            if(cursor) {
+                auto *batch=cursor;
+                do {
+                    batch->stopped=true;
+                    if(!batch->failure)batch->failure=std::make_exception_ptr(Cancelled());
+                    batch=batch->next;
+                } while(batch!=cursor);
+            }
+            discard_stopped();
+        }
+        budget.changed_.notify_all();
+        for(auto &thread:threads)if(thread.joinable())thread.join();
+    }
+    ~Executor(){stop();}
+    void run() {
+        for(;;) {
+            Job job;std::shared_ptr<void> permit;std::exception_ptr admission_failure;
+            {
+                std::unique_lock<std::mutex> lock(budget.mutex_);
+                for(;;) {
+                    if(stopping)return;
+                    discard_stopped();admit_waiters();
+                    auto selected=pending.end();
+                    for(auto it=pending.begin();it!=pending.end();) {
+                        if(it->batch->stopped) {++it;continue;}
+                        if(it->batch->running<4) {
+                            try {
+                                permit=budget.try_reserve_read_locked(it->source->owner);
+                            } catch(...) {admission_failure=std::current_exception();}
+                        }
+                        if(permit || admission_failure){selected=it;break;}
+                        ++it;
+                    }
+                    // Erasing stopped jobs invalidates the old end iterator.
+                    // Only successful admission identifies a live selection.
+                    if(permit || admission_failure) {
+                        job=std::move(*selected);pending.erase(selected);
+                        ++running;++job.batch->running;break;
+                    }
+                    // No operation has started. Quota release, new work and
+                    // cancellation all share this predicate mutex and wakeup.
+                    budget.changed_.wait(lock);
+                }
+            }
+            auto batch=job.batch;const auto &request=batch->requests[job.index];
+            const auto check=[&] {batch->cancelled();if(stopping || batch->stopped)throw Cancelled();};
+            const auto finish=[&](bool success) {
+                // The read permit is already returned. Do not make a completed
+                // owner hold up another batch requested by a completion callback.
+                {std::lock_guard<std::mutex> lock(budget.mutex_);release_owner(job);}
+                budget.changed_.notify_all();
+                batch->finished(request.input,success);
+            };
+            std::exception_ptr failure;bool fallback=false,started=bool(admission_failure);
+            try {
+                // Trace setup, permit allocation and download failures all
+                // become a batch failure, never an exception escaping a reader.
+                if(admission_failure)std::rethrow_exception(admission_failure);
+                RpcTraceContext trace(batch->trace);
+                check();started=true;
+                const auto &owner=job.fallback?request.source.fallback:request.source.owner;
+                const auto &key=job.fallback?request.source.fallback_key:request.source.key;
+                if(owner.host.empty() || !owner.port)throw std::invalid_argument("missing Shuffle read owner");
+                try {
+                    if(request.memory)download_shuffle_memory(request,owner,key,check);
+                    else download_shuffle_file(request,owner,key,check);
+                } catch(const NetworkError &error) {
+                    check();
+                    if(!job.fallback && !request.source.fallback_key.empty())fallback=true;
+                    else throw ShuffleFetchFailure(request.input,error.what());
+                }
+                if(!fallback && !batch->retain_read)permit.reset();
+                if(!fallback && batch->finished) {
+                    started=false; // A successful callback failure is not a second failed-input callback.
+                    finish(true);
+                }
+            } catch(...) {
+                failure=std::current_exception();permit.reset();
+                if(started && batch->finished) {
+                    try {finish(false);}catch(...) {failure=std::current_exception();}
+                }
+            }
+            // Fallback returns both primary read/admission shares, then joins
+            // its owner's caller-local backlog for another ordinary fair turn.
+            if(fallback)permit.reset();
+            {
+                std::lock_guard<std::mutex> lock(budget.mutex_);
+                --running;--batch->running;
+                if(failure) {
+                    if(!batch->failure)batch->failure=failure;
+                    batch->stopped=true;
+                }
+                release(job);
+                if(fallback && !batch->stopped && !stopping)batch->enqueue(job.index,true);
+                else {
+                    if(permit)batch->hold=std::move(permit);
+                    --batch->remaining;
+                }
+            }
+            budget.changed_.notify_all();
+        }
+    }
+};
+ShuffleReadBudget::~ShuffleReadBudget()=default;
+ShuffleReadBudget::Executor &ShuffleReadBudget::executor() {
+    std::lock_guard<std::mutex> lock(executor_init_);
+    if(!executor_)executor_=std::make_unique<Executor>(*this);
+    return *executor_;
+}
+ShuffleReadExecutionStats ShuffleReadBudget::execution_stats() {
+    std::lock_guard<std::mutex> init(executor_init_);
+    std::lock_guard<std::mutex> lock(mutex_);
+    ShuffleReadExecutionStats stats{executor_?executor_->threads.size():0,executor_?executor_->pending.size():0,
+        executor_?executor_->running:0,pending_reads_};
+    if(executor_) {
+        auto &pool=*executor_;stats.batches=pool.batches;
+        stats.batch_share=pool.batch_share();stats.owner_share=pool.owner_share();
+        if(pool.cursor) {
+            auto *batch=pool.cursor;
+            do {stats.max_batch_admitted=std::max(stats.max_batch_admitted,batch->active);batch=batch->next;}
+            while(batch!=pool.cursor);
+        }
+        for(const auto &owner:pool.owner_admitted)stats.max_owner_admitted=std::max(stats.max_owner_admitted,owner.second);
+    }
+    return stats;
+}
+std::shared_ptr<void> ShuffleReadBudget::execute_reads(const std::vector<ShuffleReadRequest> &requests,
+    const std::function<void()> &check,const std::function<void(uint32_t,bool)> &finished,bool retain) {
+    check();if(requests.empty())return {};
+    auto &pool=executor();
+    auto batch=std::make_shared<Executor::Batch>(requests,check,finished,retain);
+    std::unique_lock<std::mutex> lock(mutex_);
+    pool.add(*batch);changed_.notify_all();
+    for(;;) {
+        // Cancellation may acquire Worker/cache locks; run it outside this lock.
+        lock.unlock();std::exception_ptr cancelled;
+        try {check();}catch(...) {cancelled=std::current_exception();}
+        lock.lock();
+        if(cancelled || pool.stopping) {
+            if(!batch->failure)batch->failure=cancelled?cancelled:std::make_exception_ptr(Cancelled());
+            batch->stopped=true;
+        }
+        if(batch->stopped){pool.discard_stopped();changed_.notify_all();}
+        if(!batch->active && (batch->stopped || !batch->remaining))break;
+        changed_.wait_for(lock,std::chrono::milliseconds(10));
+    }
+    pool.remove(*batch);changed_.notify_all();
+    auto failure=batch->failure;auto hold=std::move(batch->hold);lock.unlock();
+    if(failure)std::rethrow_exception(failure);
+    check();return hold;
+}
+
+ShuffleReadBudget::ShuffleReadBudget(uint64_t staging_bytes, uint32_t concurrent_reads, uint32_t reads_per_owner, size_t pending_reads)
+    : staging_limit_(staging_bytes), read_limit_(concurrent_reads), owner_limit_(std::min(reads_per_owner,concurrent_reads)),pending_reads_(pending_reads) {
+    if (!staging_bytes || !concurrent_reads || concurrent_reads > 64 || !reads_per_owner || reads_per_owner > 64 || !pending_reads || pending_reads>65536)
         throw std::invalid_argument("invalid Shuffle read budget");
 }
 std::shared_ptr<void> ShuffleReadBudget::reserve_staging(uint64_t bytes, const std::function<void()> &check_cancelled) {
@@ -497,114 +816,43 @@ std::shared_ptr<void> ShuffleReadBudget::reserve_read(const Endpoint &owner, con
     if (owner.host.empty() || !owner.port) throw std::invalid_argument("missing Shuffle read owner");
     return reserve_read_for(owner.str(),check_cancelled);
 }
-std::shared_ptr<void> ShuffleReadBudget::reserve_read_for(std::string owner, const std::function<void()> &check_cancelled) {
-    auto lease = std::make_shared<ReadLease>();
-    lease->release = [this, owner] {
-        {
-            std::lock_guard<std::mutex> guard(mutex_); --reading_;
-            if (!owner.empty()) { auto entry = owner_reads_.find(owner); if (!--entry->second) owner_reads_.erase(entry); }
-        }
+std::shared_ptr<void> ShuffleReadBudget::try_reserve_read_locked(const std::string &owner) {
+    const auto found=owner_reads_.find(owner);
+    if(reading_>=read_limit_ || (!owner.empty() && found!=owner_reads_.end() && found->second>=owner_limit_))return {};
+    auto lease=std::make_shared<ReadLease>();
+    lease->release=[this,owner] {
+        {std::lock_guard<std::mutex> lock(mutex_);--reading_;
+            if(!owner.empty()){auto entry=owner_reads_.find(owner);if(!--entry->second)owner_reads_.erase(entry);}}
         changed_.notify_all();
     };
+    if(!owner.empty())++owner_reads_[owner];
+    ++reading_;lease->active=true;return lease;
+}
+std::shared_ptr<void> ShuffleReadBudget::reserve_read_for(std::string owner,const std::function<void()> &check) {
     std::unique_lock<std::mutex> lock(mutex_);
-    while (true) {
-        lock.unlock(); check_cancelled(); lock.lock();
-        const auto found = owner_reads_.find(owner);
-        if (reading_ < read_limit_ && (owner.empty() || found == owner_reads_.end() || found->second < owner_limit_)) break;
-        changed_.wait_for(lock, std::chrono::milliseconds(50));
-    }
-    if (!owner.empty()) ++owner_reads_[owner];
-    ++reading_;
-    lease->active = true;
-    return lease;
-}
-std::shared_ptr<void> ShuffleReader::fetch(uint32_t input, const RemoteFile &source, const std::filesystem::path &destination,
-    const std::function<void()> &check_cancelled, ShuffleReadBudget *budget, const std::string &expected_sha256) const {
-    check_cancelled();
-    const auto download = [&](const Endpoint &owner, const std::string &key) {
-        auto lease = budget ? budget->reserve_read(owner,check_cancelled) : std::shared_ptr<void>{};
-        FingerprintStream fingerprint;
-        RpcClient(owner,3000).download(key,source.bytes,destination,check_cancelled,
-            [&](const char *data,size_t bytes){if(!expected_sha256.empty())fingerprint.append(data,bytes);});
-        if (!expected_sha256.empty()) {
-            const auto actual = fingerprint.finish();
-            check_cancelled();
-            if (actual.bytes != source.bytes || actual.sha256 != expected_sha256) {
-                std::error_code ignored; std::filesystem::remove(destination, ignored);
-                throw NetworkError("Shuffle input digest differs from selected output");
-            }
-        }
-        return lease;
-    };
-    try {
-        try { return download(source.owner,source.key); }
-        catch (const NetworkError &) {
-            check_cancelled();
-            if (source.fallback_key.empty()) throw;
-            return download(source.fallback,source.fallback_key);
-        }
-    } catch (const NetworkError &error) {
-        check_cancelled();
-        throw ShuffleFetchFailure(input,error.what());
+    for(;;) {
+        lock.unlock();check();lock.lock();
+        if(auto lease=try_reserve_read_locked(owner))return lease;
+        changed_.wait_for(lock,std::chrono::milliseconds(50));
     }
 }
-namespace {
-void fetch_memory(const ShuffleReadRequest &request,ShuffleReadBudget &budget,const std::function<void()> &check) {
-    const auto download=[&](const Endpoint &owner,const std::string &key) {
-        auto permit=budget.reserve_read(owner,check);uint64_t position=0;FingerprintStream hash;
-        RpcClient(owner,3000).read_artifact(key,request.source.bytes,[&](const char *data,size_t bytes) {
-            if(position>request.memory->bytes || bytes>request.memory->bytes-position)throw NetworkError("Shuffle memory input size differs");
-            std::memcpy(request.memory->memory.get()+position,data,bytes);hash.append(data,bytes);position+=bytes;
-        },check);
-        const auto actual=hash.finish();check();
-        if(actual.bytes!=request.source.bytes || actual.sha256!=request.expected_sha256)
-            throw NetworkError("Shuffle input digest differs from selected output");
-    };
+std::shared_ptr<void> ShuffleReader::fetch(uint32_t input,const RemoteFile &source,const std::filesystem::path &destination,
+    const std::function<void()> &check,ShuffleReadBudget *budget,const std::string &digest) const {
+    check();const ShuffleReadRequest request{input,source,destination,digest};
+    if(budget)return budget->execute_reads({request},check,{},true);
+    // Explicit budget-less compatibility callers keep their synchronous path.
     try {
-        try {download(request.source.owner,request.source.key);}
-        catch(const NetworkError &) {check();if(request.source.fallback_key.empty())throw;download(request.source.fallback,request.source.fallback_key);}
-    } catch(const NetworkError &error) {check();throw ShuffleFetchFailure(request.input,error.what());}
-}
-}
-void ShuffleReader::fetch_many(const std::vector<ShuffleReadRequest> &requests, ShuffleReadBudget &budget,
-    const std::function<void()> &check_cancelled, const std::function<void(uint32_t, bool)> &finished) const {
-    std::atomic<size_t> next{0};
-    std::atomic<bool> stopped{false};
-    std::mutex failure_mutex;
-    std::exception_ptr failure;
-    const auto check = [&] { check_cancelled(); if (stopped.load()) throw Cancelled(); };
-    const auto trace_parent=current_rpc_trace_parent();
-    const auto run = [&] {
-        RpcTraceContext trace_context(trace_parent);
-        try {
-            while (true) {
-                check();
-                const auto index = next.fetch_add(1);
-                if (index >= requests.size()) return;
-                const auto &request = requests[index];
-                try {
-                    if(request.memory)fetch_memory(request,budget,check);
-                    else {auto lease = fetch(request.input, request.source, request.destination, check, &budget, request.expected_sha256);}
-                }
-                catch (...) { if(finished)finished(request.input, false); throw; }
-                if(finished)finished(request.input, true);
-            }
-        } catch (...) {
-            std::lock_guard<std::mutex> lock(failure_mutex);
-            if (!failure) failure = std::current_exception();
-            stopped.store(true);
+        try {download_shuffle_file(request,source.owner,source.key,check);}
+        catch(const NetworkError &) {
+            check();if(source.fallback_key.empty())throw;
+            download_shuffle_file(request,source.fallback,source.fallback_key,check);
         }
-    };
-    std::vector<std::thread> readers;
-    try {
-        for (size_t i = 0; i < std::min<size_t>(4, requests.size()); ++i) readers.emplace_back(run);
-    } catch (...) {
-        { std::lock_guard<std::mutex> lock(failure_mutex); if (!failure) failure = std::current_exception(); }
-        stopped.store(true);
-    }
-    for (auto &reader : readers) reader.join();
-    if (failure) std::rethrow_exception(failure);
-    check_cancelled();
+    } catch(const NetworkError &error) {check();throw ShuffleFetchFailure(input,error.what());}
+    return {};
+}
+void ShuffleReader::fetch_many(const std::vector<ShuffleReadRequest> &requests,ShuffleReadBudget &budget,
+    const std::function<void()> &check,const std::function<void(uint32_t,bool)> &finished) const {
+    budget.execute_reads(requests,check,finished,false);
 }
 struct ShufflePrefetch::Impl {
     mutable std::mutex mutex;

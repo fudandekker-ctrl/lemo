@@ -1,17 +1,33 @@
 #pragma once
 // Each control-plane group owns its original calls and independent fixture directories.
 void run_control_group(const fs::path &root, const std::string &group) {
-    if (group == "pipeline") {
+    if (group == "offer-alignment") offer_alignment_contracts();
+    else if (group == "result-cost") remote_result_cost(root/"result-cost");
+    else if (group == "busy") { busy_admission_contracts(); busy_admission_rpc(root/"busy-rpc"); }
+    else if (group == "result-progress") {
+        result_progress_probe();
+    }
+    else if (group == "batch-finalization") {
+        batch_finalization_probe();
+    }
+    else if (group == "dispatch-timing") {
+        dispatch_timing_contract();
+    }
+    else if (group == "pipeline") {
         dispatch_budget_contract();
         dispatch_pipeline_contract(root/"pipeline");
         cancelled_pipeline_preparation();
+        target_binding_reservation_contract();
     }
     else if (group == "scheduling") {
         optional_preparation_contract();
         scheduling_cycle(root / "cycle");
         offer_batch_contract();
+        offer_batch_equivalence();
+        offer_batch_mock();
         capability_snapshot_query(root / "capability-snapshot");
         taskset_offers(root / "taskset-offers");
+        query_lock_progress();
         pending_offer_bound(root / "pending-offer-bound");
         detached_readiness(root / "detach-ready");
         completed_readiness(root / "completed-ready");

@@ -1,3 +1,4 @@
+#include "cspark/common/startup_trace.hpp"
 #include "cspark/common/log_record.hpp"
 #include "cspark/client/cluster.hpp"
 #include "cspark/worker/client.hpp"
@@ -152,6 +153,8 @@ bool run_cluster_cli(int argc,char **argv) {
         require(!tables.empty() || !catalog_tables.empty() || !object_tables.empty(),"missing registered sources");
         require(catalog_tables.empty() || bool(catalog_endpoint),"Catalog tables require --catalog");
         require(internal_tables.empty() || (!iceberg_metadata && !internal_warehouse.empty()),"internal tables require --catalog and --internal-warehouse");
+        std::shared_ptr<cspark::InternalTransactionCleanup> transaction_cleanup;
+        if (!internal_tables.empty()) transaction_cleanup = std::make_shared<cspark::InternalTransactionCleanup>(*catalog_endpoint, internal_warehouse);
         for(auto &entry:tables)entry.second=cspark::discover_shared_parquet_table(entry.second.files);
         for(const auto &entry:object_tables) {
             const auto &uris=entry.second;
@@ -200,7 +203,8 @@ bool run_cluster_cli(int argc,char **argv) {
         auto planning_runtime=std::make_shared<cspark::NativePlanningRuntime>(native_optimizer);
         const bool adaptive_coalesce = execution_options.aqe_enabled && execution_options.aqe_rules.coalesce;
         const auto lower = [planning_runtime,fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes,adaptive_coalesce,reuse_hash_partitioning,exchange_reuse,state_aggregates](const cspark::NativeQuery &plan,uint32_t partitions,const std::string &principal,const cspark::PlanningCheck &check_cancelled) {
-                const auto fixed=fixed_sources(plan,principal,SourceAccess::Read,check_cancelled);
+                const auto fixed=[&] { cspark::StartupTrace timing("master","query.fixed_sources");
+                    return fixed_sources(plan,principal,SourceAccess::Read,check_cancelled); }();
                 auto native_options=cspark::native_entry_options(strategy,native_optimizer);
                 native_options.runtime=planning_runtime;
                 native_options.auto_broadcast=auto_broadcast;
@@ -218,7 +222,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 for(const auto &name:names)bindings.push_back(cspark::source_binding(name,resolve(name,{},SourceAccess::Describe)));
                 return bindings;
             },std::move(source_catalogs),
-            [lower,authorize,internal_tables,catalog_tables,catalog_endpoint,internal_warehouse]
+            [lower,authorize,internal_tables,catalog_tables,catalog_endpoint,internal_warehouse,transaction_cleanup]
             (const cspark::StatementPlan &statement,uint32_t partitions,const std::string &principal,const std::string &operation,const cspark::PlanningCheck &check_cancelled) {
                 check_cancelled();authorize(principal);cspark::validate_statement(statement);
                 const auto &target=*statement.insert_target;
@@ -235,7 +239,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 check_cancelled();
                 cspark::append_internal_table_sink(plan,base.schema);
                 return cspark::PreparedClusterWrite{std::move(plan),
-                    [base,operation,catalog_endpoint,internal_warehouse](const std::vector<cspark::ResultManifest> &selected,const std::string &query) {
+                    [base,operation,catalog_endpoint,internal_warehouse,transaction_cleanup](const std::vector<cspark::ResultManifest> &selected,const std::string &query) {
                         cspark::CatalogClient client(*catalog_endpoint);cspark::InternalTransaction tx(client,internal_warehouse);
                         cspark::InternalWrite write{operation,query,cspark::InternalWriteMode::Append,base,{}};
                         uint64_t rows=0;
@@ -246,13 +250,13 @@ bool run_cluster_cli(int argc,char **argv) {
                             write.selected.push_back({m.identity,{f.path.string(),f.rows,digest}});
                         }
                         try {
-                            tx.prepare(write);tx.seal(operation);
+                            tx.prepare_for_commit(write);
                             cspark::CatalogSnapshot committed;
                             try {committed=tx.commit(operation);}
                             catch(const cspark::NetworkError &){committed=tx.commit(operation);}
                             return cspark::WriteResult{operation,committed.table_id,committed.metadata_uri,rows,committed.revision};
-                        } catch(const cspark::CatalogConflict &e){throw cspark::ClusterQueryError("40001",std::string(e.what())+"; operation="+operation);}
-                        catch(const std::exception &e){throw cspark::ClusterQueryError("08007",std::string("internal INSERT not confirmed; operation=")+operation+"; "+e.what());}
+                        } catch(const cspark::CatalogConflict &e){transaction_cleanup->wake();throw cspark::ClusterQueryError("40001",std::string(e.what())+"; operation="+operation);}
+                        catch(const std::exception &e){transaction_cleanup->wake();throw cspark::ClusterQueryError("08007",std::string("internal INSERT not confirmed; operation=")+operation+"; "+e.what());}
                     }};
             },[planning_runtime,fixed_sources](const cspark::NativeAnalysisRequest &request,const std::string &principal) {
                 return cspark::analyze_native_query(request,fixed_sources(request.query,principal,SourceAccess::Describe),planning_runtime);

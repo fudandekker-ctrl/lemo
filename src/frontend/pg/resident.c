@@ -70,11 +70,14 @@ static void analyze(ParseState *pstate,Query *q,JumbleState *jstate) {
         if(q->commandType!=CMD_UTILITY)cspark_pg_local_guard((Node *)q,NULL);return;
     }
     cspark_pg_check_parameters(q);
+    const uint64 startup_begin=cspark_pg_startup_clock_ns();
     cspark_pg_prepare_native_query(pstate,q);
+    cspark_pg_startup_phase("frontend.prepare_types",startup_begin,0,0);
 }
 /* Acquire metadata without a PG API call on a C++ stack. */
 void *cspark_pg_read_sources(const char **names,uint32_t count) {
     void *volatile rpc=NULL;void *volatile context=NULL;CsparkPgError error;
+    const uint64 startup_begin=cspark_pg_startup_clock_ns();
     if(!cspark_master_endpoint || !*cspark_master_endpoint)cspark_pg_unsupported("cspark.master_endpoint is not configured");
     rpc=cspark_pg_read_context_start(cspark_master_endpoint,GetUserNameFromId(GetUserId(),false),names,count,&error);
     if(!rpc)cspark_pg_abi_error(&error);
@@ -85,22 +88,29 @@ void *cspark_pg_read_sources(const char **names,uint32_t count) {
 
         if(state<0)cspark_pg_abi_error(&error);
         context=cspark_pg_context(response,&error);if(!context)cspark_pg_abi_error(&error);
-    }PG_FINALLY();{cspark_pg_rpc_free(rpc);}PG_END_TRY();return context;
+    }PG_FINALLY();{cspark_pg_rpc_free(rpc);}PG_END_TRY();
+    cspark_pg_startup_phase("frontend.read_context",startup_begin,count,0);return context;
 }
 /* Request and RPC ownership remain on the PG side across interrupt/error
  * longjmps. The C++ helper thread never calls PostgreSQL APIs. */
 void *cspark_pg_describe_native(const CsparkPgQuery *query) {
     void *volatile request=NULL;void *volatile rpc=NULL;void *volatile result=NULL;CsparkPgError error;
+    uint64 startup_begin=cspark_pg_startup_clock_ns();
     if(!cspark_master_endpoint || !*cspark_master_endpoint)cspark_pg_unsupported("cspark.master_endpoint is not configured");
     PG_TRY();{
         int state;const char *response=NULL;
         request=cspark_pg_adapt_native_analysis(query,&error);if(!request)cspark_pg_abi_error(&error);
-        rpc=cspark_pg_describe_native_start(cspark_master_endpoint,GetUserNameFromId(GetUserId(),false),cspark_pg_plan_wire(request),&error);
+        cspark_pg_startup_phase("frontend.analysis_adapt",startup_begin,query->sources,query->native_blocks);
+        startup_begin=cspark_pg_startup_clock_ns();
+        rpc=cspark_pg_describe_native_plan_start(cspark_master_endpoint,GetUserNameFromId(GetUserId(),false),request,&error);
         if(!rpc)cspark_pg_abi_error(&error);
         while(!(state=cspark_pg_rpc_poll(rpc,&response,&error))){
             wait_source_rpc(rpc);}
         if(state<0)cspark_pg_abi_error(&error);
+        cspark_pg_startup_phase("frontend.analysis_rpc",startup_begin,query->sources,query->native_blocks);
+        startup_begin=cspark_pg_startup_clock_ns();
         result=cspark_pg_native_analysis_result(response,&error);if(!result)cspark_pg_abi_error(&error);
+        cspark_pg_startup_phase("frontend.analysis_decode",startup_begin,query->sources,query->native_blocks);
     }PG_FINALLY();{
         if(rpc)cspark_pg_rpc_free(rpc);
         if(request)cspark_pg_plan_free(request);

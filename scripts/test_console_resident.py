@@ -70,15 +70,23 @@ class Fixture:
         self.run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',self.frontend,'--schema','business','--relation','orders','--source','orders'])
         assert self.read_transactions()==self.seed_reads,'frontend binding created a read transaction'
         self.config=json.loads((self.frontend/'frontend.json').read_text());self.postmaster=(self.frontend/'data/postmaster.pid').read_text().splitlines()[0]
-        ready=self.root/'web-ready.json';log=(self.root/'web.log').open('w');self.logs.append(log)
+        self.start_web()
+
+    def start_web(self,retention_seconds=3600):
+        ready=self.root/'web-ready.json';ready.unlink(missing_ok=True)
+        log=(self.root/('web-'+str(len(self.logs))+'.log')).open('w');self.logs.append(log)
         self.server=subprocess.Popen([sys.executable,str(ROOT/'tools/console/server.py'),'--frontend-dir',str(self.frontend),
-                                      '--catalog',self.catalog,'--port','0','--ready-file',str(ready)],env=self.environment,stdout=log,stderr=log)
+                                      '--catalog',self.catalog,'--port','0','--ready-file',str(ready),
+                                      '--workspace-root',str(self.root/'console-workspaces'),
+                                      '--result-retention-seconds',str(retention_seconds),'--cleanup-interval-seconds','0.05'],
+                                     env=self.environment,stdout=log,stderr=log)
         deadline=time.monotonic()+15
         while not ready.exists():
-            if self.server.poll() is not None or time.monotonic()>deadline:raise RuntimeError((self.root/'web.log').read_text())
+            if self.server.poll() is not None or time.monotonic()>deadline:raise RuntimeError('console startup failed')
             time.sleep(.02)
-        self.url=json.loads(ready.read_text())['url']
+        info=json.loads(ready.read_text());self.url=info['url'];self.workspace=Path(info['workspace'])
         (self.root/'preview.json').write_text(json.dumps({'url':self.url,'frontend':str(self.frontend),'catalog':self.catalog,'master':self.master}))
+
     def api(self,path,body=None):
         payload=None if body is None else json.dumps(body).encode()
         with urlopen(Request(self.url+path,data=payload,headers={'Content-Type':'application/json'}),timeout=20) as response:return json.load(response)
@@ -204,6 +212,36 @@ def main():
         assert external and external[0]['sql_query_id'] is None
         assert (fixture.frontend/'data/postmaster.pid').read_text().splitlines()[0]==fixture.postmaster
         passed.append('external PG client executions visible; same resident postmaster across queries')
+        old_workspace=fixture.workspace
+        assert (old_workspace/scan['id']/'result.csv').exists()
+        fixture.server.kill();fixture.server.wait(timeout=10)
+        assert old_workspace.exists(), 'crash test did not leave a stale console session'
+        fixture.start_web(retention_seconds=1)
+        deadline=time.monotonic()+10
+        while old_workspace.exists() and time.monotonic()<deadline:time.sleep(.02)
+        assert not old_workspace.exists(),'restart did not asynchronously collect the abandoned session'
+        state=fixture.api('/api/state')
+        assert not state['queries'] and state['result_retention_seconds']==1
+        retained=fixture.query('SELECT SUM(amount) AS total FROM business.orders')
+        assert retained['status']=='succeeded' and retained['expires_at']-retained['finished_at']==1,retained
+        with urlopen(fixture.url+'/api/queries/'+retained['id']+'/result') as response:
+            assert expected in response.read().decode()
+        from urllib.error import HTTPError
+        deadline=time.monotonic()+10
+        while time.monotonic()<deadline:
+            try:fixture.api('/api/queries/'+retained['id'])
+            except HTTPError as error:
+                assert error.code==404;break
+            time.sleep(.03)
+        else:raise AssertionError('expired console result remained accessible')
+        deadline=time.monotonic()+5
+        while (fixture.workspace/retained['id']).exists() and time.monotonic()<deadline:time.sleep(.02)
+        assert not (fixture.workspace/retained['id']).exists()
+        try:fixture.api('/api/queries/'+retained['id']+'/result')
+        except HTTPError as error:assert error.code==404
+        else:raise AssertionError('expired CSV download was admitted')
+        assert not fixture.api('/api/state')['queries']
+        passed.append('crashed-session restart cleanup, HTTP download, timed history/result expiration and 404')
         fixture.server.terminate();fixture.server.wait(timeout=15)
         assert all(p.poll() is None for p in fixture.processes),'Web stopped a cluster service'
         connection=PgLibrary(fixture.config['install']).connect(fixture.config)

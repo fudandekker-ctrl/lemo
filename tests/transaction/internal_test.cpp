@@ -2,6 +2,7 @@
 #include "cspark/executor/executor.hpp"
 #include "cspark/transport/server.hpp"
 #include <atomic>
+#include <chrono>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -27,6 +28,152 @@ InternalWrite write(const std::string &op, const CatalogSnapshot &base, const fs
                     uint64_t rows, InternalWriteMode mode = InternalWriteMode::Append) {
     return {op, "query-" + op, mode, base,
             {{{"query-" + op, 3, 0, 2}, {file.string(), rows, fingerprint_local_file(file)}}}};
+}
+// Real transaction/Catalog and filesystem interleavings. Removing the source
+// directory models QueryService release; this does not execute QueryService.
+void preseal_interleavings(CatalogClient &client, const fs::path &warehouse, const fs::path &root) {
+    for (const bool partial : {false, true}) for (const bool cleanup : {false, true}) {
+        const auto op = std::string("preseal-") + (partial ? "partial-" : "prepared-") + (cleanup ? "cleaned" : "retained");
+        const auto sources = root / op / "query";
+        fs::create_directories(sources);
+        const auto first = sources / "first.parquet", second = sources / "second.parquet";
+        parquet(first, "SELECT 81::BIGINT id, 810::BIGINT amount");
+        parquet(second, "SELECT 82::BIGINT id, 820::BIGINT amount");
+        const auto base = client.load("orders");
+        auto request = write(op, base, first, 1);
+        request.selected.push_back({{request.query, 3, 1, 2},
+            {second.string(), 1, fingerprint_local_file(second)}});
+        {
+            InternalTransaction initial(client, warehouse);
+            initial.prepare(request);
+            check(initial.status(op) == WriteState::Prepared, "prepare lost durable operation");
+            check(!fs::exists(warehouse / "operations" / op / "data-0.parquet"), "prepare unexpectedly took source ownership");
+            if (partial) {
+                fs::rename(second, root / op / "unavailable.parquet");
+                rejects([&] { initial.seal(op); }, "seal accepted unavailable second source");
+                const auto owned = warehouse / "operations" / op / "data-0.parquet";
+                check(fs::is_regular_file(owned) &&
+                    fingerprint_local_file(owned).sha256 == request.selected[0].file.fingerprint.sha256,
+                    "partial seal did not retain first durable copy");
+                check(!fs::exists(warehouse / "operations" / op / "data-1.parquet"), "partial seal published missing second file");
+                if (!cleanup) {
+                    fs::rename(root / op / "unavailable.parquet", second);
+                    fs::remove(first); // Retry must use the already published copy.
+                }
+            }
+        }
+        check(client.load("orders").revision == base.revision, "prepare or partial seal advanced table head");
+        if (cleanup) {
+            fs::remove_all(sources);
+            fs::remove(root / op / "unavailable.parquet");
+        }
+        // Reconstruct the transaction object from durable operation state.
+        InternalTransaction recovered(client, warehouse);
+        if (cleanup) {
+            rejects([&] { recovered.commit(op); }, "source cleanup silently reconstructed missing data");
+            check(recovered.status(op) == WriteState::Prepared && !client.committed(op) &&
+                client.load("orders").revision == base.revision, "failed resume changed authoritative state");
+            rejects([&] { recovered.reclaim(op); }, "unconfirmed operation allowed reclamation");
+            recovered.abort(op);
+            check(recovered.status(op) == WriteState::Aborted, "abort did not fence failed resume");
+            check(recovered.reclaim(op) == (partial ? 1u : 0u) && recovered.reclaim(op) == 0,
+                "aborted partial data reclamation lost ownership or idempotence");
+            rejects([&] { recovered.commit(op); }, "aborted missing-source operation resurrected");
+        } else {
+            const auto committed = recovered.commit(op);
+            check(committed.revision == base.revision + 1 && recovered.status(op) == WriteState::Committed,
+                "retained-source resume failed");
+            fs::remove_all(sources);
+            check(recovered.commit(op).revision == committed.revision, "receipt replay depended on source lifetime");
+            rejects([&] { recovered.reclaim(op); }, "committed recovered data reclaimed");
+        }
+        std::cerr << "PRESEAL " << op << " partial=" << partial << " cleanup=" << cleanup
+            << " outcome=" << (cleanup ? "resume-rejected-aborted-reclaimed" : "committed-replayed") << '\n';
+    }
+}
+void abandonment_cleanup(CatalogClient &client, const fs::path &warehouse, const fs::path &root, Endpoint endpoint) {
+    const auto wait = [](const auto &predicate) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+        while (!predicate()) {
+            check(std::chrono::steady_clock::now() < until, "asynchronous abandonment did not finish");
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    };
+    InternalTransaction tx(client, warehouse);
+    const auto source = root / "cleanup-input.parquet";
+    parquet(source, "SELECT 91::BIGINT id, 910::BIGINT amount");
+    const auto base = client.load("orders");
+    const auto failed = [&](const std::string &operation) {
+        auto request = write(operation, base, source, 1);
+        const auto missing = root / (operation + "-missing.parquet");
+        fs::copy_file(source, missing);
+        request.selected.push_back({{request.query,3,1,0},{missing.string(),1,fingerprint_local_file(missing)}});
+        fs::remove(missing);
+        rejects([&] { tx.prepare_for_commit(request); }, "pre-commit source failure accepted");
+        check(fs::exists(warehouse/"operations"/operation/"abandon.txt") && tx.status(operation)==WriteState::Prepared,
+            "failed publication did not persist abandonment before returning");
+        return warehouse/"operations"/operation;
+    };
+    // No worker exists when the failure happens: startup must recover the marker.
+    const auto retry = failed("async-retry"), peer = failed("async-peer");
+    const auto owned = retry/"data-0.parquet", backup = root/"cleanup-owned-backup.parquet";
+    fs::copy_file(owned,backup);
+    fs::permissions(owned,fs::perms::owner_write,fs::perm_options::add);
+    {std::ofstream output(owned,std::ios::app);output.exceptions(std::ios::badbit|std::ios::failbit);output<<"changed";} // Real reclaim validation failure.
+    {
+        InternalTransactionCleanup cleanup(endpoint,warehouse);
+        wait([&] {return tx.status("async-retry")==WriteState::Aborted && !fs::exists(peer/"abandon.txt");});
+        check(fs::exists(retry/"abandon.txt") && fs::exists(owned),"failed reclaim lost retry responsibility");
+        const auto restored=retry/"restore.tmp";
+        fs::copy_file(backup,restored);
+        fs::rename(restored,owned); // No missing-file window visible to the background reclaimer.
+        // No wake: periodic retry must finish after the filesystem recovers.
+        wait([&] {return !fs::exists(retry/"abandon.txt");});
+        check(!fs::exists(owned) && !fs::exists(peer/"data-0.parquet"),"confirmed abandonment left owned data");
+    }
+    // Identity mismatch must not abandon a previously accepted request.
+    auto original=write("async-identity",base,source,1);tx.prepare(original);
+    auto different=original;different.query="different";different.selected[0].identity.query_id=different.query;
+    rejects([&]{tx.prepare_for_commit(different);},"changed identity accepted");
+    check(!fs::exists(warehouse/"operations"/original.operation/"abandon.txt") && tx.status(original.operation)==WriteState::Prepared,
+        "identity rejection abandoned original operation");
+    tx.abort(original.operation);
+    // Once commit begins, transport failure is unknown and cannot request abandonment.
+    auto pending=write("async-unknown",base,source,1);tx.prepare_for_commit(pending);
+    CatalogStore unreachable_store(root/"offline.sqlite");
+    NetworkServer offline({"127.0.0.1",0},"127.0.0.1",root/"offline");
+    CatalogRpcService offline_rpc(offline,unreachable_store);offline.start();const auto offline_endpoint=offline.endpoint();
+    offline.stop();offline.join();
+    CatalogClient unavailable(offline_endpoint,100);InternalTransaction unknown(unavailable,warehouse);
+    bool network_unknown=false;
+    try {unknown.commit(pending.operation);}catch(const NetworkError &){network_unknown=true;}
+    check(network_unknown && !fs::exists(warehouse/"operations"/pending.operation/"abandon.txt"),"unknown commit requested abandonment");
+    {
+        InternalTransactionCleanup restarted(endpoint,warehouse);restarted.wake();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        check(tx.status(pending.operation)==WriteState::Prepared && fs::exists(warehouse/"operations"/pending.operation/"data-0.parquet"),
+            "background scan abandoned unmarked unknown commit");
+    }
+    const auto committed=tx.commit(pending.operation);
+    fs::remove(source);
+    check(tx.commit(pending.operation).revision==committed.revision,"unknown commit could not replay original identity");
+    auto stale=write("async-prepare-stale",base,backup,1,InternalWriteMode::Overwrite);
+    rejects([&]{tx.prepare_for_commit(stale);},"stale prepare accepted");
+    const auto stale_dir=warehouse/"operations"/stale.operation;
+    check(fs::exists(stale_dir/"abandon.txt"),"post-journal prepare failure lost abandonment");
+    // Model a persisted request racing a successful commit: the receipt wins.
+    const auto committed_dir=warehouse/"operations"/pending.operation;
+    {std::ofstream marker(committed_dir/"abandon.txt");marker.exceptions(std::ios::badbit|std::ios::failbit);marker<<"CSPARK_ABANDON 1\n";}
+    {
+        InternalTransactionCleanup cleanup(endpoint,warehouse);cleanup.wake();
+        wait([&]{return !fs::exists(stale_dir/"abandon.txt") && !fs::exists(committed_dir/"abandon.txt");});
+        check(tx.status(stale.operation)==WriteState::Aborted && !fs::exists(stale_dir/"data-0.parquet"),
+            "failed prepare did not finish abandonment");
+        check(tx.status(pending.operation)==WriteState::Committed && fs::exists(committed_dir/"data-0.parquet") &&
+            tx.commit(pending.operation).revision==committed.revision,"cleanup crossed committed receipt fence");
+    }
+    std::cerr<<"ABANDON startup, retry, peer progress, prepare failure, identity guard and unknown/committed fences passed\n";
+
 }
 }
 int main() {
@@ -197,6 +344,8 @@ int main() {
             check(recovered.commit(op).revision == committed.revision, "recovered candidate replay advanced head");
             rejects([&] { client.rebase_write(next, previous); }, "committed transition rolled back");
         }
+        preseal_interleavings(client, warehouse, root);
+        abandonment_cleanup(client, warehouse, root, server.endpoint());
         auto base = client.load("orders");
         auto duplicate = write("duplicate", base, input2, 1);
         duplicate.selected.push_back(duplicate.selected[0]);

@@ -21,7 +21,7 @@ def render_trace(directory):
                 row = json.loads(line)
             except ValueError:
                 continue
-            if not isinstance(row, dict) or row.get('event') not in ('rpc_span', 'rpc_task_link', 'shuffle_writer_timing', 'fragment_execution_timing', 'task_execution_timing'):
+            if not isinstance(row, dict) or row.get('event') not in ('rpc_span', 'rpc_task_link', 'shuffle_writer_timing', 'shuffle_store_timing', 'parquet_internal_timing', 'parquet_reader_timing', 'shuffle_input_link', 'shuffle_input_io', 'fragment_execution_timing', 'task_execution_timing'):
                 continue
             key = json.dumps(row, sort_keys=True)
             if key not in seen:
@@ -76,8 +76,10 @@ def render_trace(directory):
                            'sum_task_ms': sum(t['submit_to_notification_ms'] for t in values),
                            'worker_tasks': dict(Counter(t['worker_process'] for t in values))})
         writers = []
+        stores = []
+        parquet = []
         for row in records:
-            if row['event'] != 'shuffle_writer_timing':
+            if row['event'] not in ('shuffle_writer_timing', 'shuffle_store_timing', 'parquet_internal_timing'):
                 continue
             identity = re.search(r'q([0-9a-f]+)-stage-(\d+)-task-(\d+)-attempt-(\d+)', row.get('output_path', ''))
             if not identity:
@@ -87,9 +89,14 @@ def render_trace(directory):
             except (ValueError, UnicodeError):
                 continue
             if execution_id in execution_ids:
-                writers.append(dict(row, execution_query_id=execution_id, stage=int(identity[2]),
+                target = writers if row['event'] == 'shuffle_writer_timing' else stores if row['event'] == 'shuffle_store_timing' else parquet
+                target.append(dict(row, execution_query_id=execution_id, stage=int(identity[2]),
                                     task=int(identity[3]), attempt=int(identity[4])))
         fragment_timings = [r for r in records if r['event'] == 'fragment_execution_timing' and r.get('query_id') in execution_ids]
+        input_links = [r for r in records if r['event'] == 'shuffle_input_link' and r.get('query_id') in execution_ids]
+        input_paths = {r['input_path'] for r in input_links}
+        read_timings = [r for r in records if r['event'] == 'parquet_reader_timing' and r.get('input_path') in input_paths]
+        input_io = [r for r in records if r['event'] == 'shuffle_input_io' and r.get('input_path') in input_paths]
         task_timings = [r for r in records if r['event'] == 'task_execution_timing' and r.get('query_id') in execution_ids]
         expected_tasks = set().union(*(dispatched[q] for q in execution_ids))
         queries.append({'query': item['query'], 'query_id': query_id, 'execution_query_ids': sorted(execution_ids),
@@ -97,6 +104,8 @@ def render_trace(directory):
                         'oracle_check': item['check'], 'linked_tasks': len(tasks), 'dispatched_attempts': len(expected_tasks),
                         'task_link_coverage_complete': bool(expected_tasks) and expected_tasks == set(tasks),
                         'stages': stages, 'tasks': list(tasks.values()), 'writer_breakdown': writers,
+                        'store_breakdown': stores, 'parquet_breakdown': parquet,
+                        'input_links': input_links, 'reader_breakdown': read_timings, 'input_io': input_io,
                         'fragment_timings': fragment_timings, 'task_timings': task_timings})
     report = {'mode': 'cspark-trace', 'main_commit': observation['main_commit'],
               'source_sha256': observation['source_sha256'], 'queries': queries,
@@ -104,7 +113,7 @@ def render_trace(directory):
               'unobserved_status_spans': sum(not r.get('status_observed') for r in spans.values()),
               'rpc_methods': [{'side': side, 'method': method, 'count': len(v), 'sum_ms': sum(v), 'max_ms': max(v)}
                               for (side, method), v in sorted(methods.items())],
-              'limits': 'One traced sample, no independent warmup. RPC and stage durations overlap. Task intervals include queueing, computation and notification. Worker internal phases are black boxes. Logging loss is not excluded.'}
+              'limits': 'One traced sample, no independent warmup. RPC and stage durations overlap. Task intervals include queueing, computation and notification. Internal timers are inclusive; compression is nested in row-group preparation, storage and fingerprint work may overlap callbacks. Uninstrumented waits and logging loss are not excluded.'}
     (directory / 'trace-summary.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
     esc = html.escape
     content = ['<!doctype html><meta charset="utf-8"><title>TPC-DS selected trace</title>',
@@ -124,6 +133,10 @@ def render_trace(directory):
         if q['writer_breakdown']:
             content.append('<details><summary>Writer trace (inclusive nanoseconds; I/O may overlap callbacks)</summary><pre>' +
                            esc(json.dumps(q['writer_breakdown'], ensure_ascii=False, indent=2)) + '</pre></details>')
+        for key, label in [('parquet_breakdown', 'Parquet internal timing'), ('store_breakdown', 'Managed storage timing'), ('reader_breakdown','Shuffle Parquet reader timing'), ('input_io','Shuffle file read timing')]:
+            if q[key]:
+                content.append('<details><summary>' + label + ' (inclusive nanoseconds)</summary><pre>' +
+                               esc(json.dumps(q[key], ensure_ascii=False, indent=2)) + '</pre></details>')
         content.append('<details><summary>EXPLAIN</summary><pre>')
         plan = directory / 'results' / ('q%d-r0-explain.json' % q['query'])
         content.append(esc(plan.read_text() if plan.exists() else 'Not collected'))

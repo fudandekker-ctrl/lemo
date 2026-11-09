@@ -36,3 +36,17 @@ psql / libpq → 常驻 PG 17.4
 Session 辅助线程按需调用 Master FetchBatch；正常请求等待当前批次就绪后返回，不通过每批固定休眠等待准备完成。批次或错误发布到 Session 状态后，通过非阻塞、close-on-exec pipe 唤醒 PG 主线程；PG 使用 WaitLatchOrSocket 同时处理完成描述符、取消、中断及 postmaster 死亡，保留 20ms fallback。通知只提供就绪提示，poll/原状态仍是唯一结果或错误权威；进入下一批前在同一 Session 锁内排空提示，避免旧信号造成忙等，先发布后通知避免丢失早到完成。释放 Session 先终止并 join 辅助线程，再关闭描述符。查询状态轮询、批次/字节限制、按需背压及结果租约保持原合同。
 
 机制依据为 Spark 4.0.1 的 [SparkExecuteStatementOperation](https://github.com/apache/spark/blob/v4.0.1/sql/hive-thriftserver/src/main/scala/org/apache/spark/sql/hive/thriftserver/SparkExecuteStatementOperation.scala)（collect/toLocalIterator、getNextRowSetInternal）和 Hive 4.0.1 的 [SQLOperation](https://github.com/apache/hive/blob/rel/release-4.0.1/service/src/java/org/apache/hive/service/cli/operation/SQLOperation.java)（getNextRowSet→driver.getResults）。采用其按需取批、就绪后返回和取消/超时约束；适配为既有有界 C++ 读取池与异步 RPC 回调，不迁入 JVM、全量收集或滚动游标。已阅读 Spark FetchIteratorSuite 的分批/EOF 断言和 HiveThriftServer2Suites 的超时测试；其中旧 JDBC cancel 测试为 ignored，不作为取消已验证的证据。本项目验证见实际 runner 报告，不将上游源码阅读记作执行上游测试。
+
+### 类型准备中的来源描述复用
+
+一次 `native_prepare_query_types` 的作用域树在本次准备内复用已取得的固定来源描述；集合运算类型探测创建的临时树指向同一准备所有者。只按已映射的来源名匹配，缺项沿原有批量读取路径获取。每个关系出现位置仍执行 PG mapping/Schema 核验，各作用域仍执行权限及参数检查和原生 Binder 类型分析。描述不跨语句、重新准备或 Portal 执行共享；正式计划构造和执行时读取上下文刷新保持原路径。
+
+这只消除重复元数据往返，不合并存在依赖的作用域绑定，也不缓存分析结果。对应上游 PostgreSQL 17.4 `parse_cte.c::transformWithClause/analyzeCTE` 与 `src/test/regress/sql/with.sql` 的作用域依赖顺序保持；来源描述复用为本项目的远端来源适配，PG 本身没有相同远端描述接口。
+
+### 分析请求与聚合描述的准备成本
+
+PG resident 的类型分析传递由 adapter 构造并验证的 owned analysis 句柄，提交入口检查句柄用途并复制其不可变 wire 后启动异步请求，不再把同一 wire 解码成临时对象后丢弃。通用字符串分析入口仍完整解码，Master 仍解码与核验接收请求，权限、响应校验、取消/错误清理不变；句柄可在异步请求完成前释放。
+
+每个作用域的聚合描述容量采用本作用域 `Aggref` 出现次数（排除子查询/CTE及非本层聚合）作为不同导出聚合数量的上界，最多预留 10000 槽。重复聚合仍由原有相等判断去重，不因出现次数超过上限提前拒绝；不同聚合的 10000 上限保持。`hasAggs=false` 的作用域不分配聚合数组，保留容量核验及作用域切换恢复。上游依据为 PostgreSQL 17.4 `parse_agg.c` 的所属层级/hasAggs、`prepagg.c` 的聚合识别与共享，以及 `aggregates.sql`；这里只调整本项目 ABI 描述空间，不替代 PG 语义或 DuckDB 聚合实现。
+
+trace 模式的 `startup_cost` 记录重复解码、聚合空间预留的墙钟、进程 CPU 与显式申请字节；空探针用于观察计时本身的开销。CPU 为同一 PG backend 进程的累计 user+system 差值，不是排他线程采样。申请字节不等于峰值内存、RSS或底层分配次数；小于计时分辨率的差异不作收益结论。

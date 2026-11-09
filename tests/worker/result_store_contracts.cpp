@@ -132,8 +132,8 @@ void result_store_contract(const std::filesystem::path &root) {
     check(store.release(scatter),"scattered retained result did not release");
 
     // Count the existing hash cancellation checkpoints on a multi-read payload.
-    // A closed transport receipt must avoid that payload scan on first hold;
-    // an unregistered source must retain the conservative full-hash path.
+    // Both registered file receipts and unregistered sources must scan the
+    // actual logical bytes; unchanged file stamps cannot prove integrity.
     const auto large=root/"receipt-source";
     {std::ofstream output(large);output<<std::string(1024*1024,'x');}
     const auto large_hash=fingerprint_local_file(large);
@@ -160,21 +160,23 @@ void result_store_contract(const std::filesystem::path &root) {
     check(pins==0 && fingerprint_local_file(root/"results"/(receipt_key+".parquet")).sha256==large_hash.sha256,
         "receipt retention changed payload or leaked source pin");
     check(store.release(receipt_key),"receipt retention did not release");
-    // Link/unlink changed ctime: revalidation must remain cancellable inside
-    // the transport hash loop and release its reader even when interrupted.
+    // Verification must remain cancellable inside the transport hash loop,
+    // even without a metadata change, and release its reader when interrupted.
     cancel_after=4;checks=0;
     rejects([&] {store.hold(receipt_manifest,0,large_hash.sha256,1000,receipt_source);});
     check(checks==cancel_after && pins==0 && fs::is_empty(root/"results"),
-        "ctime receipt revalidation ignored cancellation or leaked publication");
+        "file receipt verification ignored cancellation or leaked publication");
     cancel_after=0;
     receipt_manifest.identity.query_id="legacyreceiptstore";checks=0;
     const auto legacy_key=store.hold(receipt_manifest,0,large_hash.sha256,1000,receipt_source);
     std::cout<<"result retention hash checkpoints: receipt="<<receipt_checks<<", legacy="<<checks<<'\n';
-    check(receipt_checks<=2 && checks>2,"first result hold rescanned a closed published receipt or skipped legacy validation");
+    check(receipt_checks>2 && checks>2,"result hold skipped registered or legacy file content validation");
     check(store.release(legacy_key),"legacy result retention did not release");
     receipt_manifest.identity.query_id="receiptstore";
-    // Preserve size while changing bytes: metadata/receipt reuse must reject it.
+    // Preserve size and restore mtime: a file receipt must still reject changed bytes.
+    const auto modified=fs::last_write_time(large);
     {std::fstream output(large,std::ios::in|std::ios::out|std::ios::binary);output.put('y');}
+    fs::last_write_time(large,modified);
     rejects([&] {store.hold(receipt_manifest,0,large_hash.sha256,1000,receipt_source);});
     check(pins==0 && fs::is_empty(root/"results"),"changed receipt published a result or leaked source pin");
     check(transport.erase_artifacts(object),"receipt retention leaked transport read lease");

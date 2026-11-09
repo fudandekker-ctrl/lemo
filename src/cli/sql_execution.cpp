@@ -1,3 +1,4 @@
+#include "cspark/common/startup_trace.hpp"
 #include "cspark/optimizer/physical.hpp"
 #include "cspark/cli/sql_execution.hpp"
 #include "cspark/native_planning/physical.hpp"
@@ -9,6 +10,9 @@
 
 namespace cspark {
 namespace {
+template<class F> auto startup_phase(const char *phase,F action) {
+    StartupTrace timing("master",phase);return action();
+}
 bool same_fixed_snapshot(const std::optional<SourceSnapshot> &a, const std::optional<SourceSnapshot> &b) {
     return bool(a)==bool(b) && (!a || (a->table_id==b->table_id &&
         a->catalog_revision==b->catalog_revision && a->metadata_uri==b->metadata_uri &&
@@ -60,13 +64,13 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
     case JoinStrategy::BroadcastRight: optimizer.join_policy = physical::JoinSelectionPolicy::BroadcastRight; break;
     default: throw physical::InvalidPhysicalPlan("unknown Join selection policy");
     }
-    auto draft = physical::optimize_physical_plan(std::move(build.plan), optimizer);
+    auto draft = startup_phase("compile.physical_optimize",[&] { return physical::optimize_physical_plan(std::move(build.plan), optimizer); });
     physical::PhysicalPreparationOptions preparation;
-    preparation.hash_reuse = physical::select_hash_partitioning_reuse(draft.plan(), options.reuse_hash_partitioning);
-    auto prepared = physical::prepare_physical_plan(std::move(draft), preparation);
+    preparation.hash_reuse = startup_phase("compile.hash_reuse",[&] { return physical::select_hash_partitioning_reuse(draft.plan(), options.reuse_hash_partitioning); });
+    auto prepared = startup_phase("compile.physical_prepare",[&] { return physical::prepare_physical_plan(std::move(draft), preparation); });
     if (!options.source_partition_bytes) throw physical::InvalidPhysicalPlan("zero source partition byte target");
     source_repartitioned = false;
-    auto partitioned = physical::lower_physical_partitions(prepared, [&](const physical::FixedSource &source) {
+    auto partitioned = startup_phase("compile.partitions",[&] { return physical::lower_physical_partitions(prepared, [&](const physical::FixedSource &source) {
         auto parts = options.source_row_group_splitting ? physical::parquet_source_partitions(source, options.source_partition_bytes) :
             physical::fixed_source_partitions(source);
         if (options.source_small_file_packing)
@@ -77,7 +81,7 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
             changed |= parts[i].slices.size() != 1 || parts[i].slices[0].range != i || bool(parts[i].slices[0].rows);
         source_repartitioned |= changed;
         return parts;
-    });
+    }); });
     if (source_repartitioned) {
         // Bound prospective dependency references before Stage expansion can materialize a
         // maps x buckets (or paired-source) product. Counting unfused reads is conservative.
@@ -91,19 +95,19 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
             }
     }
     ExchangeReuseOptions reuse_options; reuse_options.enabled = options.exchange_reuse;
-    const auto reuse = analyze_native_exchange_reuse(*build.session, prepared, partitioned, reuse_options);
+    const auto reuse = startup_phase("compile.exchange_analysis",[&] { return analyze_native_exchange_reuse(*build.session, prepared, partitioned, reuse_options); });
     const auto verify = [&](const physical::PreparedPhysicalPlan &actual,
                             const physical::PartitionedPhysicalPlan &partitions, const ExchangeReuseAnalysis &proof) {
         return verify_native_exchange_reuse(*build.session,actual,partitions,proof,reuse_options);
     };
-    const auto selected = physical::select_physical_exchange_reuse(prepared,partitioned,reuse,verify);
+    const auto selected = startup_phase("compile.exchange_select",[&] { return physical::select_physical_exchange_reuse(prepared,partitioned,reuse,verify); });
     std::map<physical::NodeId, physical::FragmentRequest> requests;
     physical::PhysicalStageLoweringOptions lowering;
     lowering.adaptive_coalesce = options.adaptive_coalesce;
     lowering.describe_exchange_reuse = reuse.enabled;
-    auto lowered = physical::lower_physical_stages(prepared, partitioned,
+    auto lowered = startup_phase("compile.stage_lowering",[&] { return physical::lower_physical_stages(prepared, partitioned,
         [&](const physical::FragmentRequest &request) { requests.insert_or_assign(request.node.id,request); return encode_native_region(*build.session, request); },
-        lowering, &selected, verify);
+        lowering, &selected, verify); });
 
     AdaptiveCompilationCallbacks callbacks;
     callbacks.select_broadcast = [optimizer](physical::JoinType type,const std::array<uint32_t,2> &ports,
@@ -123,7 +127,7 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
     };
     const auto filter=options.optimizer.rules.find(NativeOptimizerRule::RuntimeFilter);
     ExecutionPreparationFactory preparation_factory;
-    if(filter!=options.optimizer.rules.end() && filter->second) {
+    if(filter==options.optimizer.rules.end() || filter->second) {
         physical::RuntimeFilterOptions policy;policy.enabled=true;
         policy.build_has_filter=[&](const auto &node) {
             return native_scan_filter_has_predicate(*session,node,query);
@@ -135,9 +139,9 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
         for(const auto &source:session->source_bindings())sources.push_back({source.source,source.proxy,source.output_to_source_column});
         preparation_factory=runtime_filter::compile_preparation(prepared.plan(),lowered,candidates,sources);
     }
-    auto context = prepare_adaptive_physical_plan(
+    auto context = startup_phase("compile.adaptive_prepare",[&] { return prepare_adaptive_physical_plan(
         std::make_shared<physical::PreparedPhysicalPlan>(std::move(prepared)),
-        lowered, requests, std::move(callbacks));
+        lowered, requests, std::move(callbacks)); });
     CompiledQuery result(std::move(lowered.execution));result.validation=std::move(lowered.validation);result.adaptive=std::move(context);
     result.preparation=std::move(preparation_factory);return result;
 }
@@ -155,10 +159,12 @@ CompiledQuery compile_native_query(const NativeQuery &query, const TableCatalog 
     bool source_repartitioned = false;
     const auto compile = [&](const NativePlanningOptions &current) {
         try {
-            return compile_physical(build_native_physical_query(query, tables, selected), current, source_repartitioned, buckets,query);
+            auto build = startup_phase("compile.native_build",[&] { return build_native_physical_query(query, tables, selected); });
+            return startup_phase("compile.distributed",[&] { return compile_physical(std::move(build), current, source_repartitioned, buckets,query); });
         } catch (const physical::EvaluationBoundaryUnavailable &) {
             selected.scalar_boundary_separation = false;
-            return compile_physical(build_native_physical_query(query, tables, selected), current, source_repartitioned, buckets,query);
+            auto build = startup_phase("compile.native_build",[&] { return build_native_physical_query(query, tables, selected); });
+            return startup_phase("compile.distributed",[&] { return compile_physical(std::move(build), current, source_repartitioned, buckets,query); });
         }
     };
     try { return compile(options); }

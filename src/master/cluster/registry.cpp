@@ -99,6 +99,7 @@ void ClusterRegistry::expire_locked() {
         endpoints_.erase(record.member.worker.endpoint.str());
         cleanup_.erase({record.cleanup_due,id});
         record.member.state="lost"; ++membership_revision_;
+        record.channel_peer.reset();
         member_event(record.member,"member_lost","membership lease expired");
         record.reservations.clear(); record.closing_queries.clear();
         record.member.inventory.active_attempts.clear();
@@ -209,7 +210,13 @@ std::string ClusterRegistry::register_worker(const std::string &id, const std::s
         ++registrations_inflight_;
     }
     WorkerInventory inventory;
-    try { inventory=inventory_reader_(endpoint,incarnation); compatible(inventory,id); }
+    std::shared_ptr<void> channel_peer;
+    try {
+        // Retain before reverse verification, without holding the Registry lock.
+        // A failed/stale registration releases this provisional reference.
+        channel_peer=retain_rpc_peer(endpoint);
+        inventory=inventory_reader_(endpoint,incarnation); compatible(inventory,id);
+    }
     catch (...) { std::lock_guard<std::mutex> lock(mutex_); --registrations_inflight_; throw; }
     std::lock_guard<std::mutex> lock(mutex_); --registrations_inflight_; expire_locked();
     require(records_.count(id) || records_.size()<member_limit_,"member registry full");
@@ -246,6 +253,7 @@ std::string ClusterRegistry::register_worker(const std::string &id, const std::s
         record.member.worker={endpoint,incarnation,token(),inventory.slots};
     }
     record.member.worker.slots=inventory.slots;
+    record.channel_peer=std::move(channel_peer);
     record.member.worker.task_status_updates=inventory.task_status_protocol==1;
     record.member.worker.task_protocol=inventory.task_protocol;
     record.member.worker.scan_preparation_protocol=inventory.scan_preparation_protocol;
