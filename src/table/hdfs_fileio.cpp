@@ -3,31 +3,18 @@
 #include "cspark/storage/storage.hpp"
 #include <atomic>
 #include <map>
-#include <unistd.h>
 
 namespace cspark {
 namespace fs = std::filesystem;
-namespace {
-struct Temporary {
-    fs::path path;
-    Temporary() {
-        auto pattern = (fs::temp_directory_path() / "cspark-hdfs-fileio-XXXXXX").string();
-        if (!::mkdtemp(pattern.data())) throw std::runtime_error("cannot create HDFS FileIO directory");
-        path = pattern;
-    }
-    ~Temporary() { std::error_code error; fs::remove_all(path, error); }
-};
-}
 struct HdfsFileIO::Impl {
     fs::path extensions;
     std::string authority;
-    Temporary temporary;
     HdfsRangeBridge bridge;
     std::map<std::string, std::string> locations;
     std::atomic<bool> stopped{false};
     Impl(fs::path directory, std::string endpoint, std::string name, std::string user)
         : extensions(std::move(directory)), authority(std::move(name)),
-          bridge(WebHdfsReader(std::move(endpoint), authority, std::move(user)), temporary.path) {}
+          bridge(WebHdfsReader(std::move(endpoint), authority, std::move(user))) {}
 };
 HdfsFileIO::HdfsFileIO(fs::path extensions, std::string endpoint, std::string authority, std::string user)
     : impl_(std::make_unique<Impl>(std::move(extensions), std::move(endpoint), std::move(authority), std::move(user))) {}

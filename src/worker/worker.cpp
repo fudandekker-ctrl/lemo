@@ -42,7 +42,7 @@ std::shared_ptr<ResultCursor> WorkerNode::open_result(const std::string &file,co
             const auto environment=[](const char *name) {const auto value=std::getenv(name);return std::string(value?value:"");};
             reader=std::make_shared<WebHdfsReader>(environment("CSPARK_HDFS_ENDPOINT"),
                 environment("CSPARK_HDFS_AUTHORITY"),environment("CSPARK_HDFS_USER"));
-            bridge=std::make_shared<HdfsRangeBridge>(*reader,result_directory_/descriptor.token);
+            bridge=std::make_shared<HdfsRangeBridge>(*reader);
         }
         return std::make_shared<ResultCursor>(instance,std::vector<std::string>{file},descriptor,
             [file,bytes,sha256,stop,bridge,reader](size_t,const std::function<void()> &check) {

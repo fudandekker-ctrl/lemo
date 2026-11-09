@@ -13,9 +13,7 @@ std::string env(const char *name) { const auto value = std::getenv(name); return
 struct StorageScanSession::Impl {
     std::shared_ptr<HdfsScanFiles> hdfs;
     std::atomic<bool> stopped{false};
-    Impl(DuckDBExecutor &executor, const std::filesystem::path &temporary,
-        const std::vector<std::string> &uris) {
-        (void)temporary;
+    Impl(DuckDBExecutor &executor, const std::vector<std::string> &uris) {
         bool s3 = false, remote_hdfs = false;
         for (const auto &uri : uris) {
             if (uri.rfind("file://", 0) == 0 && !std::filesystem::is_regular_file(uri.substr(7)))
@@ -30,8 +28,8 @@ struct StorageScanSession::Impl {
         }
     }
 };
-StorageScanSession::StorageScanSession(DuckDBExecutor &executor, const std::filesystem::path &temporary,
-    const std::vector<std::string> &uris) : impl_(std::make_unique<Impl>(executor, temporary, uris)) {}
+StorageScanSession::StorageScanSession(DuckDBExecutor &executor,
+    const std::vector<std::string> &uris) : impl_(std::make_unique<Impl>(executor, uris)) {}
 StorageScanSession::~StorageScanSession() = default;
 void StorageScanSession::request_stop() {
     impl_->stopped = true;

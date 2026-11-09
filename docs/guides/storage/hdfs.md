@@ -110,7 +110,7 @@ const auto location = io.scan_location("hdfs://warehouse/table/data.parquet");
 
 canonical_uri 只接受配置的同一 namespace，且不发出网络请求；read_metadata 直接使用 WebHDFS，先检查 FILE 状态和 1..8 MiB 大小，再精确读取并复核状态。它返回原始字节，JSON 语义由表格式层验证。空文件、超限、短读和读取中状态变化均失败。
 
-scan_location 对每个逻辑 URI 缓存进程内桥接地址，避免重复注册耗尽路由表；不缓存文件内容，后续读取仍核对注册状态。对象拥有独立临时目录与桥接线程，析构先关闭 bridge 再清理目录。调用方可跨线程调用 request_stop；其余接口按单调用方使用。停止后元信息读取、配置及缓存读取地址访问均拒绝。当前 configure 不自动挂接调用方执行器取消；调用方需停止 FileIO，Worker Task 路径已有独立的取消绑定。
+scan_location 对每个逻辑 URI 缓存进程内桥接地址，避免重复注册耗尽路由表；不缓存文件内容，后续读取仍核对注册状态。对象持有独立桥接线程和路由状态，析构停止 bridge 并等待线程退出；不为桥接创建本地临时目录。调用方可跨线程调用 request_stop；其余接口按单调用方使用。停止后元信息读取、配置及缓存读取地址访问均拒绝。当前 configure 不自动挂接调用方执行器取消；调用方需停止 FileIO，Worker Task 路径已有独立的取消绑定。
 
 模拟 WebHDFS 测试覆盖原始元信息往返、空/超大文件在 OPEN 前拒绝、跨 namespace 零请求拒绝、短读/mtime 改变拒绝，以及通过 HdfsFileIO 读取 Parquet 与 DuckDB 对照。已通过下述模拟 WebHDFS 的 Catalog/SQL 链路；该 Iceberg Catalog 路径的常驻真实服务验收仍未完成，不能用精确 Parquet 文件验证替代。
 
