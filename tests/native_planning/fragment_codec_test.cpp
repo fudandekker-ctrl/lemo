@@ -1,4 +1,5 @@
 #include "state_codec_contracts.hpp"
+#include "fragment_port_contracts.hpp"
 #include "cspark/native_planning/range.hpp"
 #include "cspark/native_planning/offset.hpp"
 #include "cspark/native_planning/fragment.hpp"
@@ -1342,6 +1343,7 @@ void optimizer_contract(){
 }
 int main() {
     try {
+        cspark::test::verify_fragment_port_contracts();
         partitioned_subquery_stability_contracts();
         values_runtime_contracts();
         roundtrip_contracts();

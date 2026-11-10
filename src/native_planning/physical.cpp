@@ -35,6 +35,7 @@
 #include <duckdb/optimizer/optimizer.hpp>
 #include <duckdb/optimizer/aggregate_rewrite_helper.hpp>
 #include <duckdb/main/relation.hpp>
+#include <duckdb/main/relation/table_function_relation.hpp>
 #include <duckdb/optimizer/column_binding_replacer.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/parser/statement/select_statement.hpp>
@@ -2910,8 +2911,11 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             source.port = port;
             auto local_source = original; local_source.port = port;
             register_native_fragment_source(encoding_connection, local_source);
-            local_inputs.push_back({original,
-                encoding_connection.TableFunction(native_source_function(port))->GetQueryNode()});
+            // Only the query node is consumed here. Bind it once below; eager
+            // Relation column discovery would bind and discard the same query.
+            auto relation = d::make_shared_ptr<d::TableFunctionRelation>(encoding_connection.context,
+                native_source_function(port), d::vector<d::Value>{}, nullptr, false);
+            local_inputs.push_back({original, relation->GetQueryNode()});
         }
         rebind_native_fragment_inputs(encoding_connection, body, local_inputs,request.range && request.range->sampled);
         for (auto &binding : result.ports) binding.native_port = local_ports.at(binding.native_port);

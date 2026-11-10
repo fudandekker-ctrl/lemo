@@ -126,3 +126,18 @@ Q66 框架开销修正：后续多输出校验在逐 Task 路径重新解码 Reg
 最新 main `9e462d9d` 的调度兼容路径清理已整合，独立交互审查未发现新问题。整合补测 `runs/test-runner/20261109T125132Z-870e3a60/report.json` 为 6 过、1 失败：typed_execution、native_physical_pipeline、scheduler_offers、scheduler_retry、module_boundaries、documentation 通过；master_control 的 1024 Task / 256 Worker 合成调度循环超过三秒夹具期限，截止时 admitted=856、selected=600、reservations=256。未改源码或期限，单独 jobs=1 复验 `runs/test-runner/20261109T125501Z-23e1ca55/report.json` 通过，循环约 1.169 秒。该循环直接提交合成 RemoteTask，不进入本次计划校验路径；未发现本次变更关联，但并行负载下的计时敏感性根因未确定，不记为首次全绿或已证明环境故障。
 
 整合制品的远端 Q4 补验完成：一次预热、三次正式轮，完整结果、公开描述、EXPLAIN、17 Stage / 155 Attempt 与前述参考一致，oracle、trace 及服务清理均通过；正式轮校验 36.70–37.04 ms，SQL 4.501–4.632 s。原始报告与汇总在 `runs/q4-validation-integration`；它不参与前述单变量性能汇总。
+
+
+## 编译期代理查询只绑定一次
+
+本批只处理输入端口本地化中的重复预绑定。`physical.cpp` 只消费替换 Relation 的 QueryNode，不消费其 Columns；使用固定 DuckDB v2.0.0 `TableFunctionRelation(..., auto_init=false)` 省去 `InitializeColumns → TryBindRelation` 的列描述预绑定，后续 `rebind_native_fragment_inputs` 及 `replace_sources` 的正式绑定、Projection、列引用重写、来源注册和完整校验保持。Session 模板、Worker 恢复、协议、类型语义及调度不变。
+
+已读取固定 DuckDB v2.0.0 `connection.cpp::TableFunction`、`table_function_relation.cpp` 的构造/InitializeColumns/GetQueryNode/GetTableRef、`relation.cpp::TryBindRelation`、`client_context.cpp::InternalTryBindRelation` 及公开构造参数；采用上游已有关闭自动列初始化的入口。实际检查上游 `test/api/test_plan_serialization.cpp` 的原生计划复制/序列化往返断言；本项目在原端口合同测试中对比 eager/lazy 完整序列化计划，并保留 BIGINT/VARCHAR、独立连接同端口复用、缺失/多余/重复输入及伪造身份/Schema 拒绝。未运行上游测试。
+
+独立 agent 在固定完整源码快照和独立上下文审查，未发现可操作问题；未由 reviewer 独立运行测试。`runs/test-runner/20261110T030637Z-a4dca31e/report.json` 的 8 项范围检查通过：native_fragment_codec、native_physical_pipeline、native_physical_mapping、native_physical_errors、native_physical_contract、native_physical_adaptive、module_boundaries、documentation。
+
+`runs/q4-prebind-comparison/summary.html` 及其 JSON 保存同一 main `25fed14a` 的单变量远端对照：生产构建输入仅 `physical.cpp` 不同，发布包仅 `bin/cspark` 不同；同一 SF10 本地磁盘数据、实际 CPU/内存/端口配置，前后各一次预热、各三次正式轮，交错执行。8 次完整结果、公开描述、EXPLAIN 一致，均为 17 Stage / 155 Attempt，oracle、trace 覆盖及服务清理通过。EXPLAIN 相同不是最终 wire 逐字节证明；本地 eager/lazy 完整片段编码等价检查提供独立合同补充，不扩为完整 99 SQL 或所有输入的证明。
+
+正式轮中位数：区域编译 **135.47 → 121.84 ms**，减少 **13.63 ms / 10.06%**（前 134.94–136.53 ms，后 120.83–121.93 ms）；查询编译 **295.51 → 280.00 ms**；客户端到首次派发 **462.14 → 442.62 ms**。SQL 总耗时 **4.063 → 4.137 s**，未观察到整体收益；共享环境仅支持本场景阶段成本下降的重复观测，不外推稳定整体性能。此前诊断的 13.85 ms 包含 Relation 构造和隐式绑定，不能全额预报收益；本次不带该诊断补丁。纯代理 99/108 是更大直接换号方案的候选覆盖，本批不依赖该门槛。父问题的其他构造、编码和校验成本继续保留。
+
+最新 main `eefb44d1` 的 Broadcast 元信息复用及 catalog 兼容合同增量已整合，独立交互审查未发现本次变更关联问题。`runs/test-runner/20261110T032123Z-337dd172/report.json` 的 task_definition、native_fragment_network、native_physical_pipeline 三项整合补测通过。整合版另跑一次远端 Q4，oracle、完整结果、公开描述、EXPLAIN、17 Stage / 155 Attempt、trace 及清理一致；共享分配的 Worker CPU 核号不同，核数、内存等预算相同，严格资源身份比较脚本停止。原始记录及差异核对保存在 `runs/q4-prebind-integration`；该轮仅作功能交接验证，排除出性能汇总，未将资源标记为完全一致。
