@@ -32,13 +32,19 @@ Master 按精确 Worker 注册代与定义合并首发，等待者仍持有原�
 
 原 `BroadcastObject.version` 是位置无关的内容身份，保持不变。`metadata_id` 是 `cspark-broadcast-metadata-v1\n` 加完整 protobuf 描述包的 SHA256，另覆盖主备 endpoint/key、输入路由和空块；位置改变产生新元信息身份，仍可复用同一内容版本的数据缓存。缓存按注册代、独立 owner、Query、消费 Stage 和 metadata_id 隔离；owner 不取自 advisory 日志。
 
+Master 的请求工厂在创建时固定持有一代不可变选中输出快照。普通 Broadcast 按计算变体、完整端口路由、绝对输入索引和生产者坐标精确分组；同组首次串行物化完成描述构造、校验、公共 protobuf 编码和 `metadata_id` 计算，后续 Task 复制受检原生字段并只编码动态绑定。并行准备只读该描述，不增加加载等待、线程或 RPC。公共描述的复用不省略动态请求校验；客户端使用前精确核对身份、Schema、输入、位置、摘要和生产者证明，内容不一致明确拒绝，不能凭指针或摘要放行。完整 native 请求仍保留，完整 codec、旧节点和大信封回退不变。
+
+辅助描述额度独立于原派发额度：`CSPARK_MASTER_BROADCAST_DESCRIPTION_BYTES` 默认64MiB、`CSPARK_MASTER_BROADCAST_DESCRIPTION_QUERY_BYTES` 默认32MiB，零值关闭；进程最多1024组、Query最多256组。首次构造前非阻塞预留，使用选中字段与Schema的保守估算×128+64KiB及分组键计费，并核对构造后的保守字节数；计费是保留元数据的逻辑上界，不是进程RSS。分组与首次构造另限4096个输入/端口/索引/类型工作项；超限、额度不足、竞争接纳失败或带范围的绑定保留原逐Task路径。不得持额度等待更多空间。描述和在途请求保留额度凭据，最后持有者退出才归还；每个Task仍按完整逻辑请求计费，原发送许可和公平策略不变。
+
+Stage退休、取消或DAG重算不更新旧描述。工厂退出后不再发布新请求，在途准备按原轮次围栏丢弃或排空；Query取消在物化循环及发布前后协作检查。新执行轮次/AQE计划创建新工厂和新快照，即便Stage ID相同也不跨代复用；旧快照存活只保证读取生命周期，不证明当前有效。已有主备位置读取不改变描述，位置内容变化通过原失效/重新选择路径形成新描述及`metadata_id`，不新增位置权威。
+
 客户端以计算定义和元信息身份的完整组合合并首发，首次提交顺带安装，不增加预安装 RPC。只有两者均确认驻留才使用该组合的引用；不同组合不交叉持有加载所有权等待。Worker 分别缓存受检不可变值；同键重复完整提交可以不驻留而正常执行，不在控制线程等待 loader。全部引用恢复后才接纳，任一缺失回复 missing，沿原绝对期限同身份完整回退一次；先前未知提交仍保持未知。非法指纹/覆盖/绑定不是 miss，不能降级吞错。新信封超过现有消息上限时发送前回退原完整请求。
 
 Stage/Query 取消复用原未发送等待者退出及在途排空；单个等待者保留自身期限。驻留提示只是辅助索引，不影响 offers、FIFO、发送许可或完整逻辑字节计费。元信息缓存与 Broadcast payload 缓存独立：元信息 miss/额度拒绝不报 FetchFailed，数据读取仍沿原全局/owner 额度、主备切换及精确输入失败恢复。unpersist 可重新加载，destroy 的既有 payload 退役标记不能被元信息引用或完整回退绕过；此路径不新增有效版本权威或提前退役策略。
 
 Query 关闭及注册替换先安装原围栏再清理索引，加载代号阻止迟到发布；重启不继承缓存。DAG 仍从 OutputTracker 的选中快照构造请求，新生产 Attempt 形成新描述；陈旧失败和共享生产者重算继续由原 DAG/TaskSet 围栏判断。不得混合旧元信息与新选中输出。
 
-固定上游为 Spark v4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：已读 `MapOutputTrackerWorker.getStatuses/updateEpoch` 的按键首次获取、Executor 缓存及恢复失效，`TorrentBroadcast.readBroadcastBlock` 的同对象加载锁与完整发布；已读 `MapOutputTrackerSuite` 的注销、远端广播获取和销毁描述拒绝，以及 `BroadcastSuite` 的多线程、单实例和 unpersist/destroy 测试。采用共享不可变元信息、精确版本及完整发布约束；保留 cspark 首次 Task 顺带交付、选中 Attempt 身份和注册围栏，不引入拉取服务、全局 epoch、Torrent/P2P 或新执行阶段。未执行上游测试。该切片减少热提交的线上描述；Master 逐 Task 绑定构造、描述提取/指纹及 Worker 完整恢复/canonical 编码仍存在，未测端到端收益。
+固定上游为 Spark v4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：已读 `MapOutputTrackerWorker.getStatuses/updateEpoch` 的按键首次获取、Executor 缓存及恢复失效，`TorrentBroadcast.readBroadcastBlock` 的同对象加载锁与完整发布；已读 `MapOutputTrackerSuite` 的注销、远端广播获取和销毁描述拒绝，以及 `BroadcastSuite` 的多线程、单实例和 unpersist/destroy 测试。采用共享不可变元信息、精确版本及完整发布约束；保留 cspark 首次 Task 顺带交付、选中 Attempt 身份和注册围栏，不引入拉取服务、全局 epoch、Torrent/P2P 或新执行阶段。未执行上游测试。Master公共描述复用另采用 `ShuffleStatus.serializedMapStatus` 的一次序列化缓存与 `invalidateSerializedMapOutputStatusCache` 的失效约束；适配为请求工厂内不可变快照，不迁入全局epoch或可变位置服务。Worker完整恢复、Task动态字段复制/校验和最终请求编码仍存在，未测端到端收益。
 
 
 

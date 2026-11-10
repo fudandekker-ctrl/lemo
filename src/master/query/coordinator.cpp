@@ -7,6 +7,7 @@
 #include "cspark/master/task_scheduler.hpp"
 #include "cspark/master/dispatch_fence.hpp"
 #include "result_retention.hpp"
+#include "broadcast_description.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/master/stage_statistics.hpp"
 #include "cspark/master/materialization.hpp"
@@ -335,6 +336,7 @@ struct NetworkCoordinator::Impl {
             if(domain.blocks.empty())return {};
             return domain;
         };
+        auto broadcast_budget=std::make_shared<master_detail::BroadcastDescriptionBudget>();
         std::map<std::pair<uint32_t,uint32_t>, std::shared_ptr<const StageTaskBase>> task_bases;
         auto make_request_factory = [&](const PlanStage &planned) -> std::function<RemoteTask(const TaskIdentity &)> {
             std::map<uint32_t, std::shared_ptr<const StageTaskBase>> bases;
@@ -346,8 +348,13 @@ struct NetworkCoordinator::Impl {
                 tasks.emplace(task.id, &task);
             }
             auto scan_keys=preparation && active_plan==preparation_plan?preparation->scan_inputs(planned.id,selected_domain):std::vector<ScanKeyDomain>{};
-            return [snapshot = active_plan, inputs = outputs->inputs(planned.id), bases = std::move(bases), scan_keys=std::move(scan_keys),
-                    tasks = std::move(tasks), master_session = scheduling.master_session](const TaskIdentity &identity) {
+            return [snapshot = active_plan, bases = std::move(bases), scan_keys=std::move(scan_keys),
+                    tasks = std::move(tasks), master_session = scheduling.master_session,
+                    common=std::make_shared<master_detail::StageBroadcastDescriptions>(broadcast_budget,outputs->inputs(planned.id)),
+                    cancellation=result_cancellation.token(),
+                    reuse=options.broadcast_metadata_reuse && options.task_definition_reuse](const TaskIdentity &identity) {
+                const auto check_active=[&] { if(cancellation.cancelled()) throw Cancelled(); };
+                check_active();
                 check(snapshot && identity.query_id == snapshot->query(), "task factory query mismatch");
 
                 const auto &task = *tasks.at(identity.task_id);
@@ -360,8 +367,15 @@ struct NetworkCoordinator::Impl {
                     std::any_of(request.spec.output_ports.begin(),request.spec.output_ports.end(),[](const auto &port) {
                         return partitioned_output(port.layout) && port.buckets>1;
                     });
+                const auto &inputs=common->inputs();
+                auto *entry=reuse?common->prepare(task,request.spec):nullptr;
+                const auto description=entry?entry->description:nullptr;
                 request.spec.inputs.clear();
                 for (const auto &input : task.inputs) {
+                    check_active();
+                    if(description && description->covers(static_cast<uint32_t>(request.files.size()))) {
+                        request.spec.inputs.push_back({});request.files.push_back({});continue;
+                    }
                     if (!input.uri.empty() || input.empty) {
                         request.spec.inputs.push_back({{}, 0, input.uri, input.empty});
                         request.spec.inputs.back().range = input.range;
@@ -392,7 +406,10 @@ struct NetworkCoordinator::Impl {
                     request.spec.inputs.back().range = input.range;
                     request.files.push_back(std::move(file));
                 }
+                if(description) apply_shared_broadcast_description(request,description);
                 for(const auto &port:task.input_ports) {
+                    if(description) break;
+                    check_active();
                     if(port.kind!=PartitionReadKind::Broadcast && port.kind!=PartitionReadKind::PartitionPairs)continue;
                     BroadcastObject object;object.port=port.port;
                     std::ostringstream identity_key;
@@ -406,6 +423,7 @@ struct NetworkCoordinator::Impl {
                     // Producer output coordinates distinguish exchanges whose numeric
                     // IDs are local to different stages; no endpoint participates.
                     for(auto index:port.inputs) {
+                        check_active();
                         const auto &input=task.inputs.at(index);
                         if(request.spec.inputs.at(index).empty && !input.producer)continue;
                         check(input.producer.has_value(),"broadcast requires selected output");
@@ -421,6 +439,9 @@ struct NetworkCoordinator::Impl {
                 }
                 request.broadcast_metadata_eligible=!request.broadcasts.empty() &&
                     std::none_of(task.input_ports.begin(),task.input_ports.end(),[](const auto &port){return port.kind==PartitionReadKind::PartitionPairs;});
+                check_active();
+                if(entry && !description && !entry->attempted) common->publish(*entry,request);
+                check_active();
                 return request;
             };
         };

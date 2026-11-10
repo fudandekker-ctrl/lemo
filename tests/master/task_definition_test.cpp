@@ -28,6 +28,7 @@
 #include "cspark/master/fifo_queue.hpp"
 #include "cspark/master/task_scheduler.hpp"
 #include "cspark/master/coordinator.hpp"
+#include "../../src/master/query/broadcast_description.hpp"
 #include "cspark/executor/executor.hpp"
 using namespace cspark;
 using namespace std::chrono_literals;
@@ -100,6 +101,7 @@ RemoteTask broadcast_task_value() {
     object.blocks={{0,{task.spec.identity.query_id,7,0,0},"producer-incarnation",0,0}};
     object.version=broadcast_version(task,object);task.broadcasts={object};task.broadcast_metadata_eligible=true;return task;
 }
+#include "broadcast_description_contracts.hpp"
 void replay_cases() {
     using Bytes=TaskReplayProof::Bytes;
     const auto owned=[](std::string text){return std::make_shared<const std::string>(std::move(text));};
@@ -213,10 +215,40 @@ void metadata_codec_cases() {
     wire=protobuf::definition_binding_to_wire(task);auto empty=protobuf::take_broadcast_metadata(wire);protobuf::restore_broadcast_metadata(wire,*empty);
     (void)protobuf::definition_binding_from_wire(wire,task.spec.computation_base);check(wire.broadcasts(0).empty_blocks_size()==1,"metadata lost typed empty proof");
 }
+void shared_metadata_cases() {
+    auto task=make_remote_task_snapshot(broadcast_task_value());
+    auto lease=std::make_shared<int>(1);std::weak_ptr<int> held=lease;
+    auto description=make_shared_broadcast_description(task,lease);lease.reset();
+    check(description && description->covers(0) && !description->covers(1) && description->bytes()>0,"shared description missing domain");
+    auto binding=protobuf::definition_binding_to_wire(task);auto metadata=protobuf::take_broadcast_metadata(binding);
+    check(protobuf::shared_broadcast_metadata(*description).SerializeAsString()==metadata->SerializeAsString() &&
+        protobuf::shared_broadcast_metadata_id(*description)==protobuf::broadcast_metadata_id(*metadata),"shared encoding differs from full request");
+    auto next=task;next.spec.identity.task_id++;next.spec.identity.attempt_id++;
+    next.spec.inputs[0]={};next.files[0]={};next.input_sha256.clear();next.broadcast_inputs.clear();next.broadcasts.clear();
+    apply_shared_broadcast_description(next,description);
+    auto stripped=protobuf::shared_broadcast_binding_to_wire(next);protobuf::restore_broadcast_metadata(stripped,*metadata);
+    check(stripped.SerializeAsString()==protobuf::definition_binding_to_wire(next).SerializeAsString(),"shared binding lost dynamic identity");
+    const auto rejects=[&](RemoteTask bad) {bool rejected=false;try{(void)protobuf::shared_broadcast_binding_to_wire(bad);}catch(const std::invalid_argument &){rejected=true;}check(rejected,"changed shared binding accepted");};
+    auto bad=next;bad.files[0].fallback_key="another";rejects(bad);
+    bad=next;bad.spec.identity.query_id="another";rejects(bad);
+    bad=next;bad.spec.identity.stage_id++;rejects(bad);
+    bad=next;bad.input_sha256[0]=std::string(64,'c');rejects(bad);
+    bad=next;bad.broadcasts[0].version=std::string(64,'d');rejects(bad);
+    bad=next;bad.broadcasts[0].blocks[0].producer.attempt_id++;rejects(bad);
+    bad=next;bad.spec.input_ports[0].inputs.clear();rejects(bad);
+    // A location revision retains content version but receives a new encoding identity.
+    auto moved=task;moved.files[0].fallback_key="new-location";
+    auto revised=make_shared_broadcast_description(moved);
+    check(moved.broadcasts[0].version==task.broadcasts[0].version &&
+        protobuf::shared_broadcast_metadata_id(*revised)!=protobuf::shared_broadcast_metadata_id(*description),"location revision reused stale metadata");
+    description.reset();check(!held.expired(),"in-flight binding released shared quota");
+    next.broadcast_description.reset();bad.broadcast_description.reset();check(held.expired(),"retired binding retained shared quota");
+}
 void metadata_client_cases() {
-    {Peer peer(Peer::UnknownBusy);peer.open();auto sender=backend(peer,true,1,1);auto task=broadcast_task_value();
+    const auto shared_task=[] {auto task=broadcast_task_value();task.broadcast_description=make_shared_broadcast_description(task);return task;};
+    {Peer peer(Peer::UnknownBusy);peer.open();auto sender=backend(peer,true,1,1);auto task=shared_task();
         check(sender->submit_async(0,task,[]{return std::make_shared<int>(1);},[]{}).get()==2,"metadata retry erased unknown admission");}
-    {Peer peer(Peer::Normal);auto sender=backend(peer,true,1,1);auto task=broadcast_task_value();
+    {Peer peer(Peer::Normal);auto sender=backend(peer,true,1,1);auto task=shared_task();
         auto leader=sender->submit_async(0,task,[]{return std::make_shared<int>(1);},[]{});await([&]{return peer.full==1;});
         task.spec.identity.task_id=1;auto expires=std::chrono::steady_clock::now()+30ms;
         auto waiter=sender->submission_until(0,expires)(task,[]{return std::make_shared<int>(1);},[]{});
@@ -227,21 +259,21 @@ void metadata_client_cases() {
         sender->cancel_submission_waiters({0});check(cancelled.wait_for(0ms)==std::future_status::ready && cancelled.get()==1,"metadata cancellation did not wake waiter");
         peer.open();check(leader.get()==0 && peer.metadata_full==1 && !peer.metadata_refs,"cancelled metadata waiter sent RPC");}
 
-    {Peer peer(Peer::Normal);auto sender=backend(peer,true,1,1);auto task=broadcast_task_value();std::vector<std::future<int>> replies;
+    {Peer peer(Peer::Normal);auto sender=backend(peer,true,1,1);auto task=shared_task();std::vector<std::future<int>> replies;
         for(unsigned i=0;i<4;++i){task.spec.identity.task_id=i;replies.push_back(sender->submit_async(0,task,[]{return std::make_shared<int>(1);},[]{}));}
         await([&]{return peer.full==1;});check(peer.metadata_full==1 && peer.metadata_refs==0,"Broadcast cold submissions were not coalesced");peer.open();
         for(auto &reply:replies)check(reply.get()==0,"Broadcast coalesced submit failed");
         check(peer.metadata_full==1 && peer.metadata_refs==3 && peer.legacy==0,"Broadcast metadata was resent after residency");}
-    for(bool capable:{false,true}) {Peer peer(Peer::Normal);peer.open();auto sender=backend(peer,true,1,capable?1:0);peer.metadata_miss=capable;auto task=broadcast_task_value();
+    for(bool capable:{false,true}) {Peer peer(Peer::Normal);peer.open();auto sender=backend(peer,true,1,capable?1:0);peer.metadata_miss=capable;auto task=shared_task();
         for(unsigned i=0;i<2;++i){task.spec.identity.task_id=i;check(sender->submit_async(0,task,[]{return std::make_shared<int>(1);},[]{}).get()==0,"Broadcast compatibility/replay failed");}
         if(capable)check(peer.metadata_refs==1 && peer.legacy==1 && peer.receipts.size()==2,"Broadcast miss did not replay same Attempt once");
         else check(!peer.metadata_full && !peer.metadata_refs && !peer.legacy,"old Worker received metadata protocol");}
-    {Peer peer(Peer::Normal);peer.open();peer.metadata_residency=false;auto sender=backend(peer,true,1,1);auto task=broadcast_task_value();
+    {Peer peer(Peer::Normal);peer.open();peer.metadata_residency=false;auto sender=backend(peer,true,1,1);auto task=shared_task();
         for(unsigned i=0;i<2;++i){task.spec.identity.task_id=i;check(sender->submit_async(0,task,[]{return std::make_shared<int>(1);},[]{}).get()==0,"uncached Broadcast submit failed");}
         check(peer.metadata_full==1 && peer.legacy==1 && !peer.metadata_refs,"cache refusal did not choose complete path");}
-    {Peer peer(Peer::Normal);peer.open();auto sender=backend(peer,true,1,1);auto task=broadcast_task_value();
+    {Peer peer(Peer::Normal);peer.open();auto sender=backend(peer,true,1,1);auto task=shared_task();
         check(sender->submit_async(0,task,[]{return std::make_shared<int>(1);},[]{}).get()==0,"Broadcast install failed");
-        task.spec.identity.task_id++;task.files[0].fallback_key="replacement";
+        task.spec.identity.task_id++;task.files[0].fallback_key="replacement";task.broadcast_description=make_shared_broadcast_description(task);
         check(sender->submit_async(0,task,[]{return std::make_shared<int>(1);},[]{}).get()==0 && peer.metadata_full==2,"new location reused old descriptor");}
 }
 
@@ -518,5 +550,5 @@ void registered_query(const fs::path &root,bool enabled,bool capacity=true,bool 
 }
 }
 int main(){const auto root=fs::temp_directory_path()/("cspark-definition-"+std::to_string(getpid()));
-    try{result_binding_cases();replay_cases();metadata_codec_cases();metadata_client_cases();client_cases();cache_cases();metadata_worker_cases(root/"metadata-worker",true);metadata_worker_cases(root/"metadata-zero",false);worker_cases(root/"worker");{Environment off("CSPARK_REPLAY_SHARED_BYTES","0");worker_cases(root/"replay-off");metadata_worker_cases(root/"replay-off-broadcast",true);}registered_recovery(root/"recovery");registered_recovery(root/"broadcast-recovery",true);registered_query(root/"on",true);registered_query(root/"off",false);registered_query(root/"uncached",true,false);registered_query(root/"metadata-off",true,true,false);fs::remove_all(root);std::cout<<"PASS Task definition reuse\n";return 0;}
+    try{result_binding_cases();replay_cases();metadata_codec_cases();shared_metadata_cases();master_broadcast_description_cases();metadata_client_cases();client_cases();cache_cases();metadata_worker_cases(root/"metadata-worker",true);metadata_worker_cases(root/"metadata-zero",false);worker_cases(root/"worker");{Environment off("CSPARK_REPLAY_SHARED_BYTES","0");worker_cases(root/"replay-off");metadata_worker_cases(root/"replay-off-broadcast",true);}registered_recovery(root/"recovery");registered_recovery(root/"broadcast-recovery",true);registered_query(root/"on",true);registered_query(root/"off",false);registered_query(root/"uncached",true,false);registered_query(root/"metadata-off",true,true,false);fs::remove_all(root);std::cout<<"PASS Task definition reuse\n";return 0;}
     catch(const std::exception &error){std::cerr<<error.what()<<'\n';fs::remove_all(root);return 1;}}

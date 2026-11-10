@@ -18,6 +18,10 @@ std::string definition_id(const wire::NativeTaskFragment &value);
 wire::NativeTaskFragment definition_to_wire(const TaskComputationBase &value);
 std::shared_ptr<const TaskComputationBase> definition_from_wire(const wire::NativeTaskFragment &value);
 wire::RemoteTask definition_binding_to_wire(const RemoteTask &value);
+// Exact native checks precede access to the cached common encoding.
+wire::RemoteTask shared_broadcast_binding_to_wire(const RemoteTask &);
+const wire::BroadcastInputMetadata &shared_broadcast_metadata(const SharedBroadcastDescription &);
+const std::string &shared_broadcast_metadata_id(const SharedBroadcastDescription &);
 RemoteTask definition_binding_from_wire(const wire::RemoteTask &,std::shared_ptr<const TaskComputationBase>);
 std::string broadcast_metadata_id(const wire::BroadcastInputMetadata &);
 std::optional<wire::BroadcastInputMetadata> take_broadcast_metadata(wire::RemoteTask &);
