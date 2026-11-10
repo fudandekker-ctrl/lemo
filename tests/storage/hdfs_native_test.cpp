@@ -46,7 +46,7 @@ int main(int argc, char **argv) {
             for (size_t i=0;i<a.size();++i)
                 if (static_cast<unsigned char>(a[i])!=(i+500)%251 || static_cast<unsigned char>(b[i])!=(i+1000)%251)
                     throw std::runtime_error("multi-instance native bytes differ");
-            cspark::HdfsFileIO fileio({}, "http://unused.invalid:1", "contract", "reader");
+            cspark::HdfsFileIO fileio("http://unused.invalid:1", "contract", "reader");
             if (fileio.read_metadata("hdfs://contract/file") != metadata)
                 throw std::runtime_error("native FileIO metadata differs");
             const auto fileio_location=fileio.scan_location("hdfs://contract/file");

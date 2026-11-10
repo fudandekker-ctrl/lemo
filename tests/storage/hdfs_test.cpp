@@ -69,7 +69,7 @@ int main(int argc, char **argv) {
             return 0;
         }
         if (std::string(argv[5]) == "fileio-metadata") {
-            cspark::HdfsFileIO io(argv[6], argv[1], argv[2], argv[4]);
+            cspark::HdfsFileIO io(argv[1], argv[2], argv[4]);
             if (io.canonical_uri(argv[3]) != argv[3]) throw std::runtime_error("FileIO lost logical identity");
             const auto data = io.read_metadata(argv[3]);
             io.request_stop();
@@ -354,7 +354,7 @@ int main(int argc, char **argv) {
             executor.query("LOAD " + cspark::sql_string(std::string(argv[6]) + "/httpfs.duckdb_extension"));
             executor.query("SET http_retries=0");
             const auto location = bridge.location(argv[3]);
-            cspark::HdfsFileIO io(argv[6], argv[1], argv[2], argv[4]);
+            cspark::HdfsFileIO io(argv[1], argv[2], argv[4]);
             const auto fileio_location = io.scan_location(argv[3]);
             io.configure(executor);
             io.configure(executor);

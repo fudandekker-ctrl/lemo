@@ -35,7 +35,7 @@ public:
 // One namespace per instance. Only request_stop may run concurrently with use.
 class HdfsFileIO final : public FileIO {
 public:
-    HdfsFileIO(std::filesystem::path extensions, std::string endpoint,
+    HdfsFileIO(std::string endpoint,
                std::string authority, std::string user = {});
     ~HdfsFileIO();
     HdfsFileIO(const HdfsFileIO &) = delete;

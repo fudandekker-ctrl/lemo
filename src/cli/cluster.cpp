@@ -178,7 +178,7 @@ bool run_cluster_cli(int argc,char **argv) {
             if(s3)io=std::make_unique<cspark::S3FileIO>();
             else {
                 const auto env=[](const char *key){const auto value=std::getenv(key);return std::string(value?value:"");};
-                io=std::make_unique<cspark::HdfsFileIO>(extensions,env("CSPARK_HDFS_ENDPOINT"),env("CSPARK_HDFS_AUTHORITY"),env("CSPARK_HDFS_USER"));
+                io=std::make_unique<cspark::HdfsFileIO>(env("CSPARK_HDFS_ENDPOINT"),env("CSPARK_HDFS_AUTHORITY"),env("CSPARK_HDFS_USER"));
             }
             tables.emplace(entry.first,cspark::discover_object_parquet_table(uris,*io));
         }

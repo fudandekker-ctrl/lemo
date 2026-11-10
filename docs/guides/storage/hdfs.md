@@ -70,6 +70,15 @@ HDFS 状态检查直接调用固定 DuckDB 内置的 `duckdb_yyjson` 解析器�
 
 ## DuckDB 进程内范围适配
 
+<a id="http-bridge-retirement-candidate"></a>
+### 兼容 HTTP bridge 的退役候选
+
+分类：接口收敛候选及文档一致性缺口，非已确认运行缺陷；状态：L3 待决定是否结束兼容入口。静态核对基线 `9e6552dd`，未运行本候选验证，未核验仓库外 C++ 调用者。
+
+`HdfsRangeBridge` 仍由 `cspark_storage` 编译，仓库内所查实例化只在 `tests/storage/hdfs_test.cpp` 的显式桥接和取消场景；正常 StorageScanSession、Worker 结果读取及 HdfsFileIO 使用 `HdfsReadSession` 原生文件系统。它目前仍有下文的有效兼容合同，不能仅据没有生产调用删除。`docs/design/worker.md` 的 HDFS 取消段仍将该 bridge 的监听 socket 接纳/关闭描述为普通 Task 行为，与当前主路径不符；应在对应 owner 区分两条路径，不能把桥接测试外推为原生会话证据。
+
+最小下一步：先决定是否退役公开 HdfsRangeBridge 接口，再核对普通读取、变化/短读及取消断言在原生会话中的对应覆盖；混合夹具保留独立有效断言，专属 HTTP 服务行为随兼容合同退出。范围包括头文件、实现、CMake、测试/脚本和现行说明；保留 WebHdfsReader、原生 FileSystem、后端选择、结果写入与取消合同，不顺带移除 WebHDFS 后端。若继续保留入口，只同步文档并结束退役候选；未决定前不删除实现。
+
 显式兼容/测试 bridge 入口使用 `HdfsRangeBridge`；Task、结果消费和表 FileIO 已统一使用下述原生文件系统会话，不依赖它。该兼容入口为已注册的精确 HDFS 文件生成临时回环 HTTP URL，供已加载 httpfs 的 DuckDB 使用；桥接对象必须存活至查询结束。只绑定 127.0.0.1 和随机端口，使用随机路由前缀，不作为外部 HTTP 服务。该 URL 是进程内句柄，不能写入表元信息、持久任务身份或跨节点传递。
 
 注册时解析有界 FileStatus JSON，要求 FILE 类型、非负整数长度/修改时间及合法可选 fileId，拒绝重复字段、目录与符号链接。HEAD 返回已注册长度；GET 支持完整读取或单个 closed/open-ended/suffix Range，单次上游取数最多 8 MiB。每次响应前及每块发布前核对长度、修改时间和可选 fileId；上游失败或文件变化时返回错误，已开始的响应关闭为短正文，不能混入错误页面冒充 Parquet 数据。
@@ -117,7 +126,7 @@ TaskInput.uri 使用 `hdfs://warehouse/data/part.parquet`，path 为空、bytes 
 ## HdfsFileIO 使用与生命周期
 
 ```cpp
-cspark::HdfsFileIO io(extensions, "http://namenode:9870", "warehouse", "reader");
+cspark::HdfsFileIO io("http://namenode:9870", "warehouse", "reader");
 auto json = io.read_metadata("hdfs://warehouse/table/metadata.json");
 io.configure(executor); // 注册原生 HDFS 文件系统，无 S3 凭据依赖
 const auto location = io.scan_location("hdfs://warehouse/table/data.parquet");

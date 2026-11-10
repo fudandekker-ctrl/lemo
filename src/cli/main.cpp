@@ -43,13 +43,13 @@ using cspark::DuckDBExecutor;
 using cspark::sql_string;
 
 namespace {
-std::unique_ptr<cspark::FileIO> read_file_io(const std::string &storage, const fs::path &extensions) {
+std::unique_ptr<cspark::FileIO> read_file_io(const std::string &storage) {
     if (storage == "s3") return std::make_unique<cspark::S3FileIO>();
     if (storage == "hdfs") {
         const auto env = [](const char *name) {
             const auto value = std::getenv(name); return std::string(value ? value : "");
         };
-        return std::make_unique<cspark::HdfsFileIO>(extensions, env("CSPARK_HDFS_ENDPOINT"),
+        return std::make_unique<cspark::HdfsFileIO>(env("CSPARK_HDFS_ENDPOINT"),
             env("CSPARK_HDFS_AUTHORITY"), env("CSPARK_HDFS_USER"));
     }
     return std::make_unique<cspark::LocalFileIO>();
@@ -108,7 +108,7 @@ int main(int argc, char **argv) {
             const std::string storage(argv[4]);
             if (storage != "local" && storage != "s3" && storage != "hdfs")
                 throw std::invalid_argument("invalid storage");
-            auto io = read_file_io(storage, argv[5]);
+            auto io = read_file_io(storage);
             cspark::IcebergTableFormat format(argv[5]);
             cspark::ScanPlanner planner(catalog, format, *io);
             const auto resolved = planner.plan(argv[3]);
@@ -123,7 +123,7 @@ int main(int argc, char **argv) {
             const auto extensions = fs::absolute(argv[5]).lexically_normal();
             const auto storage = snapshot.metadata_uri.rfind("hdfs://", 0) == 0 ? "hdfs" :
                 (snapshot.metadata_uri.rfind("s3://", 0) == 0 ? "s3" : "local");
-            auto io = read_file_io(storage, extensions);
+            auto io = read_file_io(storage);
             const auto refs = cspark::collect_iceberg_references(snapshot.metadata_uri, snapshot.table_id, extensions, *io);
             catalog.backfill_references(snapshot.table_id, snapshot.revision, snapshot.metadata_uri, refs);
             std::cout << "backfilled revision=" << snapshot.revision << " references=" << refs.size() << '\n';

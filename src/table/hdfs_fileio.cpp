@@ -3,17 +3,16 @@
 #include <atomic>
 
 namespace cspark {
-namespace fs = std::filesystem;
 struct HdfsFileIO::Impl {
     std::string authority;
     HdfsReadSession files;
     std::atomic<bool> stopped{false};
-    Impl(fs::path, std::string endpoint, std::string name, std::string user)
+    Impl(std::string endpoint, std::string name, std::string user)
         : authority(std::move(name)),
           files(std::move(endpoint), authority, std::move(user)) {}
 };
-HdfsFileIO::HdfsFileIO(fs::path extensions, std::string endpoint, std::string authority, std::string user)
-    : impl_(std::make_unique<Impl>(std::move(extensions), std::move(endpoint), std::move(authority), std::move(user))) {}
+HdfsFileIO::HdfsFileIO(std::string endpoint, std::string authority, std::string user)
+    : impl_(std::make_unique<Impl>(std::move(endpoint), std::move(authority), std::move(user))) {}
 HdfsFileIO::~HdfsFileIO() = default;
 std::string HdfsFileIO::canonical_uri(const std::string &uri) const {
     validate_hdfs_uri(uri);
