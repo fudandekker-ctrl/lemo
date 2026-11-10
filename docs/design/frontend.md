@@ -178,6 +178,27 @@ Session关闭先设置停止围栏，再取消所属的观察/Fetch RPC并唤醒
 
 取消与发布在 master 的查询锁下裁决，进入 publication 之前可取消；进入之后 RPC 在锁外进行，取消、消费租约和正常停止不能把已提交结果改成 cancelled。写入中断或提交确认未知保守报告 08007 并保留操作 ID；版本冲突返回 40001。backend 最近操作身份可通过只读 cspark.last_write_operation 查询，在语句错误后保留；backend 死亡后需依据持久日志核对，不承诺跨连接自动恢复。未知不能据此换身份重写或删除文件。
 
+## 待评估的架构事项
+
+<a id="pg-semantic-frontend-migration"></a>
+### PG 语义前端迁移
+
+分类：候选未实现目标；状态：已登记，待专项设计及范围决策，未排期；处理层级：L3。主 owner 为本节，实施负责人待分配。本项仅登记后续评估，不授权实施，也不替换当前采用的固定 DuckDB 类型与计算语义基准。
+
+候选方向是区分协议兼容与 SQL 语义兼容：PG 前端按 PG 规则完成名称、函数、类型绑定和隐式转换，交付已定型的逻辑语义；公共计划准确表达这些语义，master 与 DuckDB 执行适配保持其含义。未来 MySQL 前端的方言语义属于独立范围，不因本项登记而开放。元信息接口提供表、列、类型及版本；由 master 暂时承载该接口，不意味着查询类型推导也属于元信息获取。
+
+现状依据为 `5484073f` 源码核查：`plan_adapter.c::native_prepare_scope/native_prepare_set_types` 经 `DescribeNative` 使用 master 的 DuckDB Binder 定型，再回写 PG；正式编译仍经 `sql_execution.cpp::compile_native_query`。这符合现行 DuckDB 语义方向，不能直接认定为违反 PG 语义合同的缺陷。Q4 已观察到的多轮类型请求只是本项的性能背景；减少请求与改用 PG 语义是两个不同目标，原始分析见[执行对象共享记录](../work-items/execution-object-sharing.md)。
+
+本项属于跨模块语义迁移，主要范围包括：
+
+- 明确第一批 PG 语义子集，区分直接等价映射、表达式改写、兼容实现和明确拒绝；同名类型或函数不构成等价证明。
+- 保留 PG 已确定的函数签名、显式/隐式 Cast、字段身份和结果类型，评估公共 LP 的表达能力及版本迁移；master 的后续绑定和优化不能重新解释原查询语义。
+- 核对整数运算、NUMERIC/DECIMAL、聚合状态、舍入/溢出/错误、NULL、排序规则及 Hash/比较一致性；当前有界 DECIMAL 不能直接承诺 PG NUMERIC 的完整值域。SQL UDF、安全内联与一般原生/UDAF 扩展分别界定，不按名称一一替换。
+- 保持 PG 的权限、函数依赖、参数、缓存失效、Statement/Portal Describe 和实际结果一致；准备阶段与执行读取上下文分离。旧计划及当前 DuckDB 语义的兼容策略须显式决定。
+- 以固定版本 PG 及其源码/测试作为所选语义的独立验收依据，覆盖常量、列、参数、NULL/空输入、受保护分支、跨分区聚合及错误；现有 DuckDB oracle 通过不能替代 PG 语义验收。
+
+最小下一步是制作“当前支持能力 → PG 语义差异 → 后端映射/缺口 → 验收”的清单，选定可独立交付的纵向子集并评估协议影响。现有差异入口见[类型语义差异](../reference/type-semantics-differences.md#semantic-baseline-migration)，实际支持范围仍由[能力矩阵](../development/capabilities.md)维护。语义基准、首批范围、兼容方案及验证条件确认后再进入实现；不以本项重做调度、Shuffle 或输出恢复权威，不将其作为本轮约 99ms 类型准备优化的附带修改。
+
 ## 实现、操作与验证入口
 
 当前实现分层见[前端参考](../reference/frontend.md)，部署和升级见[前端指南](../guides/deployment/frontend.md)，支持范围只在[能力矩阵](../development/capabilities.md)维护。协议见[frontend–master](../reference/protocols/frontend-master.md)，历史接入与验收见[工作项](../work-items/README.md)。
