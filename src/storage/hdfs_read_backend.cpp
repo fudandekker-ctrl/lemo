@@ -202,9 +202,9 @@ std::unique_ptr<HdfsReadBackend> configured_hdfs_backend() {
 }
 std::unique_ptr<HdfsReadBackend> configured_hdfs_backend(std::string endpoint, std::string authority, std::string user) {
     auto backend = setting("CSPARK_HDFS_READ_BACKEND");
-    if (backend.empty() || backend == "webhdfs") return web_hdfs_backend(WebHdfsReader(
+    if (backend == "webhdfs") return web_hdfs_backend(WebHdfsReader(
         std::move(endpoint), authority, user));
-    if (backend != "libhdfspp") throw std::invalid_argument("unknown HDFS read backend");
+    if (!backend.empty() && backend != "libhdfspp") throw std::invalid_argument("unknown HDFS read backend");
 #ifdef CSPARK_WITH_HDFSPP
     return std::make_unique<NativeBackend>(setting("CSPARK_HDFS_RPC_ENDPOINT"), authority, user);
 #else

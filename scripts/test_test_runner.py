@@ -150,6 +150,20 @@ class Contracts(unittest.TestCase):
             deployment.build_step = capture
             with self.assertRaises(Captured):
                 deployment.prepare(runner.ROOT, {'source_sha256': 'fixture'}, 2, {})
+            self.assertNotIn('--with-hdfspp', commands[0])
+            for source, expected in [
+                ({'prefix': 'hdfs://cluster/data/'}, True),
+                ({'prefix': 'hdfs://cluster/data/', 'environment': {'CSPARK_HDFS_READ_BACKEND': ''}}, True),
+                ({'prefix': 'hdfs://cluster/data/', 'environment': {'CSPARK_HDFS_READ_BACKEND': 'webhdfs'}}, False),
+                ({'prefix': 's3://bucket/data/', 'environment': {'CSPARK_RESULT_ROOT': 'hdfs://cluster/results'}}, True),
+                ({'prefix': 's3://bucket/data/'}, False),
+                ({'prefix': 'hdfs://cluster/data/', 'environment': {'CSPARK_HDFS_READ_BACKEND': 'libhdfspp'}}, True),
+            ]:
+                with self.subTest(source=source):
+                    deployment.site['object_source'] = source
+                    with self.assertRaises(Captured):
+                        deployment.prepare(runner.ROOT, {'source_sha256': 'fixture'}, 2, {})
+                    self.assertEqual('--with-hdfspp' in commands[-1], expected)
             command = commands[0]
             self.assertEqual(command[command.index('--pg-deps') + 1], '/deps/pg')
             self.assertNotIn('--pg-source-archive', command)

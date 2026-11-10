@@ -10,7 +10,7 @@
 d99a36c499d445152bb097531b3746d2bb4130c801d50fffa93aff63a13b43db135d06d636f9aaf6fcae5ebb882a069bd07ce53ade8edb66cff37b839049a2d9
 ```
 
-旧独立 Iceberg CLI 验证脚本已随入口退役。精确 Parquet 文件的常驻 PG/master/Worker 链路可通过[选定查询观察](../runner.md#精确远端文件的选定查询观察)的 `object_source` 站点配置验证；操作者须先准备独立 NameNode/DataNode 和固定文件，入口不会格式化或部署 HDFS，也不代表外部 Iceberg Catalog 已接通。已有 `hdfs_bridge` 场景由 runner 选择：先 `python3 scripts/run_tests.py --tests hdfs_bridge --list`，再按[统一阶段](../runner.md)准备与执行；它不等于真实 HDFS 端到端验收。
+旧独立 Iceberg CLI 验证脚本已随入口退役。精确 Parquet 文件的常驻 PG/master/Worker 链路可通过[选定查询观察](../runner.md#精确远端文件的选定查询观察)的 `object_source` 站点配置验证；操作者须先准备独立 NameNode/DataNode 和固定文件，入口不会格式化或部署 HDFS，也不代表外部 Iceberg Catalog 已接通。已有 `hdfs_scan` 场景由 runner 选择：先 `python3 scripts/run_tests.py --tests hdfs_scan --list`，再按[统一阶段](../runner.md)准备与执行；它不等于真实 HDFS 端到端验收。
 
 手工真实服务试验应使用尚不存在的私有数据目录、独立端口和持久工作目录。按 [Apache 单机配置](https://hadoop.apache.org/docs/r3.4.2/hadoop-project-dist/hadoop-common/SingleCluster.html) 部署 NameNode/DataNode；只格式化明确归该试验所有的新目录，只清理自有进程。记录服务版本、配置、引擎制品、访问日志和结果，不将旧脚本的退出码或产物格式描述为当前保证。
 

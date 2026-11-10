@@ -69,13 +69,13 @@ Worker 的 `CSPARK_WORKER_THREADS` 默认 4，范围 `1..INT32_MAX`；`CSPARK_WO
 
 历史 v1.4.3 实测仅通过 open-time config 设置上限时，设置值虽然可读回，实际排序仍能越过 0 字节上限写盘。因此实例创建后、对任务开放前，通过临时连接执行一次 `SET max_temp_directory_size` 并关闭连接；设置失败则启动失败。这与[该版本的设置实现](https://github.com/duckdb/duckdb/blob/v1.4.3/src/main/settings/custom_settings.cpp)一致：数据库存在时，SET 才调用 buffer manager 的 `SetSwapLimit`。该反例属于旧版本，不推断 2.0.0 仍有相同缺陷；当前保留显式 SET 与真实写盘限制验收，不能只检查 `current_setting`。依赖升级依据见[2.0.0 审计](../../work-items/duckdb-2-upgrade-audit.md)。
 
-输入视图、`computed` 临时表和 profiling 参数按连接隔离；输出与 HDFS bridge 仍按 Attempt 隔离。取消只中断目标连接和它登记的 I/O handler；不对整个数据库发取消。共享 spill 位于 `worker-root/session-<incarnation>/spill`，由实例管理，不能随某个任务目录一起删除。任务连接先退出，再允许清理该 Attempt 的文件；关闭实例回收共享临时文件。
+输入视图、`computed` 临时表和 profiling 参数按连接隔离；输出与 HDFS 读取会话仍按 Attempt 隔离。取消只中断目标连接和它登记的 I/O handler；不对整个数据库发取消。共享 spill 位于 `worker-root/session-<incarnation>/spill`，由实例管理，不能随某个任务目录一起删除。任务连接先退出，再允许清理该 Attempt 的文件；关闭实例回收共享临时文件。
 
 任务连接创建后登记到 Worker 的 Attempt，再记录资源快照和执行任务语句，取消可从第一条语句起定位到连接。配置在实例创建/更新时核验，不逐 Task 比较配置相等，避免与在线 SET 竞争。永久停止标记跨语句保留，执行适配在清单生成和目录发布前再次检查；最终对外成功状态仍由 WorkerServer 与取消共用同一把状态锁裁定。文件目录改名本身不代表已对 master 宣告成功。执行失败时，在本次调用的语句/结果句柄及自有连接、桥接资源释放后，清理本次创建的 `output.tmp`；已有临时目录、成功输出及共享 spill 不归该清理器删除。取消的整个 Attempt 文件仍由服务在连接退出后清理。
 
 httpfs 扩展和 S3 Secret 在同一实例内串行初始化一次，初始化失败不登记完成，可由后续任务重试。配置来自进程环境，按实例初始化时固定；修改扩展路径或凭据应重启 Worker，不支持每任务切换配置。Secret 不写入计划、任务或诊断日志。
 
-httpfs 扩展参数虽然在 `duckdb_settings()` 中标为 GLOBAL，实测 `SET http_retries=0` 只改变当前连接，其他连接仍为默认 3。HDFS 保留每个任务连接设置重试为 0，以便取消桥接 I/O；不把这个设置缓存为实例级初始化。S3 默认重试和表发布的独立 PUT/回执逻辑保留。
+HDFS 读取默认通过 libhdfspp 原生协议，构建须包含固定 SDK，运行须提供 RPC 端点；显式 `CSPARK_HDFS_READ_BACKEND=webhdfs` 保留兼容后端。两者均通过原生文件系统会话接入，不再加载本机 HTTP 转接服务，也不为 HDFS 设置 `http_retries=0`。混合 S3 输入仍初始化 httpfs；S3 默认重试和表发布的独立 PUT/回执逻辑保留。
 
 ## 错误与执行 API
 

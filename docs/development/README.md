@@ -28,7 +28,6 @@
 
 | 问题 | 唯一正文 |
 |---|---|
-| 兼容 HTTP bridge 的退役候选 | [HDFS 指南](../guides/storage/hdfs.md#http-bridge-retirement-candidate) |
 | PG 语义前端迁移评估 | [前端架构待办](../design/frontend.md#pg-semantic-frontend-migration) |
 | 真实派发吞吐与千 Worker 提交超时 | [master 调度](../design/master.md#dispatch-scale-rpc-timeouts) |
 | 慢目录描述阻塞无关元信息请求 | [元信息服务](../design/metadata.md#metadata-description-lock-blocking) |

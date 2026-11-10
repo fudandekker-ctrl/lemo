@@ -46,7 +46,7 @@ cspark_label_tests(resource_2
 )
 cspark_label_tests(resource_4
   topn_offset_cost
-  external_catalog hdfs_bridge iceberg_scan network_cluster s3_scan
+  external_catalog hdfs_scan iceberg_scan network_cluster s3_scan
 )
 endif()
 # The helper is supplied by TestLabels.cmake; direct fixture includes use

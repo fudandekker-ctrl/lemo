@@ -64,33 +64,23 @@ HDFS 状态检查直接调用固定 DuckDB 内置的 `duckdb_yyjson` 解析器�
 
 逻辑 `hdfs://authority/path` 仍保留在计划中；会话返回随机的 `hdfs://cspark-scan-.../N.parquet` 进程内读取能力，仅供该实例中的原生执行使用，不建立 HTTP listener，不持久化为表或任务身份。会话销毁撤销路由并永久停止其 reader；已打开的原生句柄保留停止状态直至使用者退出，不因清理路由而释放仍在使用的状态。取消一个会话不停止共享同一 DuckDB 实例的其他会话。
 
-注册和打开校验精确文件身份；每次非空读取前及每个最多 8 MiB 分段交付前，再校验长度、mtime 和可选 fileId。短读、越界、写入、失效能力及文件变化必须失败，不能通过取消校验换取性能。HDFS-only Task 扫描无需激活 httpfs；混合 S3 输入继续配置原有 httpfs。默认底层仍是 WebHDFS 请求和 reader 内连接复用，每次 OPEN 仍有 NameNode/DataNode 重定向；下述可选 libhdfspp 后端直接使用 RPC/DataTransfer。状态/Range 计时含 reader 会话等待，不是网络专属计时。
+注册和打开校验精确文件身份；每次非空读取前及每个最多 8 MiB 分段交付前，再校验长度、mtime 和可选 fileId。短读、越界、写入、失效能力及文件变化必须失败，不能通过取消校验换取性能。HDFS-only Task 扫描无需激活 httpfs；混合 S3 输入继续配置原有 httpfs。默认 libhdfspp 后端直接使用 RPC/DataTransfer；显式 `CSPARK_HDFS_READ_BACKEND=webhdfs` 时使用 WebHDFS 请求和 reader 内连接复用，每次 OPEN 仍有 NameNode/DataNode 重定向。状态/Range 计时含 reader 会话等待，不是网络专属计时。
 
 依据：实际核对 DuckDB 2.0.0 的 `common/file_system.hpp`、`common/virtual_file_system.cpp` 注册/打开/句柄所有权，以及 `extension/parquet/parquet_reader.cpp::ShouldAndCanPrefetch`；沿用本项目输出文件系统的数据库生命周期注册方式。对照 Spark 3.5.2 的 `ParquetFileFormat`、Parquet 1.13.1 `HadoopInputFile`/`ParquetFileReader`，Hadoop 3.3.4 `DFSInputStream`/`BlockReaderFactory` 和 `TestDFSInputStream`，以及 Doris 4.1.3 (`7126cf65`) `HdfsFileReader`、`FileHandleCache`、`vparquet_reader.cpp`、`buffered_reader.cpp` 和合并读取/预取关闭测试。采用原生随机访问接口、已打开句柄持有状态和读取生命周期隔离；不迁移其计算引擎、Hadoop/JVM 依赖、块协议、缓存策略或故障恢复机制。上游测试只阅读，未运行。实现、验证和性能证据分别报告，不能由接口迁移推导加速。
 
-## DuckDB 进程内范围适配
+## HTTP 转接接口退役
 
-<a id="http-bridge-retirement-candidate"></a>
-### 兼容 HTTP bridge 的退役候选
+旧 `HdfsRangeBridge` C++ 接口及本机 HTTP HEAD/Range 服务已删除，不再提供头文件或兼容别名。仓库外使用者应改用 `HdfsReadSession` 或 `HdfsFileIO`，在同一执行实例注册原生文件系统，并持有会话至读取结束。旧回环 HTTP URL 原本就是进程内临时句柄，不是持久身份，不提供 URL 迁移或磁盘文件清理。
 
-分类：接口收敛候选及文档一致性缺口，非已确认运行缺陷；状态：L3 待决定是否结束兼容入口。静态核对基线 `9e6552dd`，未运行本候选验证，未核验仓库外 C++ 调用者。
+此项不删除 WebHDFS 传输：`WebHdfsReader`、显式 WebHDFS 读取后端、默认 libhdfspp 后端及结果写入均保留。原生写入依赖中的 `libhdfs_bridge.a` 是另一套字节客户端桥接，与已退役的 HTTP 服务无关。FileStatus 解析继续由原生读取后端共享，长度/mtime/fileId 校验不能替代不可变文件或表快照保证。
 
-`HdfsRangeBridge` 仍由 `cspark_storage` 编译，仓库内所查实例化只在 `tests/storage/hdfs_test.cpp` 的显式桥接和取消场景；正常 StorageScanSession、Worker 结果读取及 HdfsFileIO 使用 `HdfsReadSession` 原生文件系统。它目前仍有下文的有效兼容合同，不能仅据没有生产调用删除。`docs/design/worker.md` 的 HDFS 取消段仍将该 bridge 的监听 socket 接纳/关闭描述为普通 Task 行为，与当前主路径不符；应在对应 owner 区分两条路径，不能把桥接测试外推为原生会话证据。
-
-最小下一步：先决定是否退役公开 HdfsRangeBridge 接口，再核对普通读取、变化/短读及取消断言在原生会话中的对应覆盖；混合夹具保留独立有效断言，专属 HTTP 服务行为随兼容合同退出。范围包括头文件、实现、CMake、测试/脚本和现行说明；保留 WebHdfsReader、原生 FileSystem、后端选择、结果写入与取消合同，不顺带移除 WebHDFS 后端。若继续保留入口，只同步文档并结束退役候选；未决定前不删除实现。
-
-显式兼容/测试 bridge 入口使用 `HdfsRangeBridge`；Task、结果消费和表 FileIO 已统一使用下述原生文件系统会话，不依赖它。该兼容入口为已注册的精确 HDFS 文件生成临时回环 HTTP URL，供已加载 httpfs 的 DuckDB 使用；桥接对象必须存活至查询结束。只绑定 127.0.0.1 和随机端口，使用随机路由前缀，不作为外部 HTTP 服务。该 URL 是进程内句柄，不能写入表元信息、持久任务身份或跨节点传递。
-
-注册时解析有界 FileStatus JSON，要求 FILE 类型、非负整数长度/修改时间及合法可选 fileId，拒绝重复字段、目录与符号链接。HEAD 返回已注册长度；GET 支持完整读取或单个 closed/open-ended/suffix Range，单次上游取数最多 8 MiB。每次响应前及每块发布前核对长度、修改时间和可选 fileId；上游失败或文件变化时返回错误，已开始的响应关闭为短正文，不能混入错误页面冒充 Parquet 数据。
-
-边界：目前每桥串行服务 HTTP 请求，无共享数据缓存，每次状态校验增加元信息请求；关闭时会主动取消上游请求和本机连接，不仅等待默认超时；这是 libcurl 协作取消，不是所有 DNS/TLS/系统调用的硬实时保证。长度/mtime/fileId 对比用于变化检测，不是内容摘要，也不能替代 HDFS 文件不可变约定或表快照保证。真实单机服务有独立历史记录；TLS/认证、HA 和并发吞吐不由模拟测试证明。
-
+`hdfs_scan` 取代旧 `hdfs_bridge` 测试名，通用断言改走原生会话，覆盖无 fileId 的成功扫描、定点读取和 9 MiB 请求的有界分段及字节对照。专属 HTTP 接纳、Range 语法和直接桥接取消合同随接口退出；会话隔离、持有读者销毁、停止后拒绝、Task 取消及 FileIO 多实例配置继续验证，不依赖加载 httpfs 或设置其重试值。此模拟验证不等于真实集群验收或性能收益。
 
 ## 取消与资源释放
 
 WebHdfsReader::request_stop() 可跨线程调用，永久停止该 reader 及其副本共享的请求状态。新的状态/范围请求在派发前抛出 Cancelled；在途请求通过 libcurl progress 回调中断，并在返回后再次检查取消状态。副本共享停止状态，因此不同查询应创建独立 reader，而不是复用已停止的实例。
 
-HdfsRangeBridge::request_stop() 同时停止接收、取消 reader、关闭当前客户端连接；析构先执行同样操作再回收服务线程。停止后不再接受文件注册。execute_task 通过 StorageScanSession 将存储取消注册到 DuckDBExecutor 的永久停止回调；原生片段执行期间同时保留扫描会话与输出 Writer 的停止处理，Writer 退出后恢复外层扫描会话回调，退出任务时同步注销回调后释放会话。停止发生在注册前也会立即停止新注册的资源。
+HdfsReadSession::request_stop() 永久停止本会话的后端请求；析构撤销进程内能力路由，已打开句柄持有停止状态直到使用者退出。execute_task 通过 StorageScanSession 将存储取消注册到 DuckDBExecutor 的永久停止回调；原生片段执行期间同时保留扫描会话与输出 Writer 的停止处理，Writer 退出后恢复外层扫描会话回调，退出任务时同步注销回调后释放会话。停止发生在注册前也会立即停止新注册的资源。
 
 
 ## 任务执行配置
@@ -99,7 +89,8 @@ HdfsRangeBridge::request_stop() 同时停止接收、取消 reader、关闭当�
 
 ```sh
 export CSPARK_EXTENSION_DIRECTORY=/absolute/path/to/duckdb_extensions
-export CSPARK_HDFS_ENDPOINT=http://namenode:9870
+export CSPARK_HDFS_RPC_ENDPOINT=192.0.2.10:8020
+export CSPARK_HDFS_ENDPOINT=http://namenode:9870 # WebHDFS 兼容读取/结果清理使用
 export CSPARK_HDFS_AUTHORITY=warehouse
 export CSPARK_HDFS_USER=reader
 ```
@@ -157,7 +148,7 @@ Catalog 与独立工具入口：Catalog 元信息 URI 和引用索引接受规�
 
 ## 非空表与 Worker 读取故障验证
 
-hdfs_bridge 测试现生成两个带字段 ID 的 Parquet 文件、真实 Avro manifest/list，并将描述符全部指向 hdfs://cluster/...。独立 CLI 经 Catalog revision 2 规划，独立 Worker 执行 SQL，输出与本地 VALUES 基准双向 EXCEPT ALL 比较，覆盖重复行、NULL、负数与两个输入文件。引用回填得到五个 HDFS 对象身份，不包含临时 HTTP 地址。
+历史独立 CLI 验证曾生成两个带字段 ID 的 Parquet 文件、真实 Avro manifest/list，并将描述符全部指向 hdfs://cluster/...。独立 CLI 经 Catalog revision 2 规划，独立 Worker 执行 SQL，输出与本地 VALUES 基准双向 EXCEPT ALL 比较，覆盖重复行、NULL、负数与两个输入文件。引用回填得到五个 HDFS 对象身份，不包含临时 HTTP 地址。该独立 CLI 脚本已随入口退役，当前 `hdfs_scan` 不重跑此 Catalog/SQL 链路，不将保留的夹具代码当作当前运行证据。
 
 测试为 Worker 设置独立 simple user.name 标记，模拟 DataNode 记录到两个 Parquet 文件的 OPEN 均来自该 Worker；该标记仅用于测试观测，不构成身份认证。元信息与 footer 规划仍由 CLI 读取，原始数据不由 Coordinator 全量下载转发。
 
@@ -166,21 +157,21 @@ hdfs_bridge 测试现生成两个带字段 ID 的 Parquet 文件、真实 Avro m
 
 ## 远程取消与重试归属
 
-Task 原生 HDFS 扫描直接调用 WebHdfsReader，不再经过 httpfs，因此不依赖 `http_retries=0` 来保证退出。`HdfsFileIO.configure` 仅注册原生文件系统，不再修改 httpfs 重试设置。Task 混合 S3 输入由原有 S3 配置处理，原生 HDFS 适配不再调整 httpfs 重试值。WebHdfsReader 没有应用层自动重试；Worker 的任务重试仍由调度器决定。这不是禁用分布式任务恢复。
+Task 原生 HDFS 扫描通过 HdfsReadSession 调用所选后端，不再经过 httpfs，因此不依赖 `http_retries=0` 来保证退出。`HdfsFileIO.configure` 仅注册原生文件系统，不再修改 httpfs 重试设置。Task 混合 S3 输入由原有 S3 配置处理，原生 HDFS 适配不再调整 httpfs 重试值。WebHdfsReader 没有应用层自动重试；Worker 的任务重试仍由调度器决定。这不是禁用分布式任务恢复。
 
 
 新增独立进程测试在模拟 DataNode 记录 Worker 已进入停顿 OPEN 后，通过 NetworkClient.cancel 发送 RPC。验证重复取消可接受、3 秒窗口内进入 cancelled 并清除 attempt 目录、释放槽位；迟到的同一 attempt 提交保持 executions=1 且无结果，close_query 后再次提交被拒绝。恢复服务后，同一 Worker 的后续查询仍与基准一致。
 
-首次测试观察到 running 状态和目录/槽位持续保留，关闭桥接层 httpfs 重试后通过。3 秒是该本机故障测试的窗口，不是对真实 DNS、TLS 或 HDFS 的硬实时保证。
+3 秒是该本机故障测试的窗口，不是对真实 DNS、TLS 或 HDFS 的硬实时保证；原生会话取消不依赖旧 HTTP 转接层的重试设置。
 
 
-## 可选 libhdfspp 扫描后端
+## libhdfspp 默认读取后端
 
-`src/storage/hdfs_read_backend.hpp` 是 storage 内部的精确状态、定点读取、统计和永久停止接口。`HdfsReadSession` 只消费此接口；计划、Task 协议和 DuckDB Parquet reader 不感知传输实现。默认 `CSPARK_HDFS_READ_BACKEND=webhdfs`，显式设为 `libhdfspp` 才选择原生协议；未知值、未编译 SDK 或不合法配置直接失败，不静默切回 WebHDFS。
+`src/storage/hdfs_read_backend.hpp` 是 storage 内部的精确状态、定点读取、统计和永久停止接口。`HdfsReadSession` 只消费此接口；计划、Task 协议和 DuckDB Parquet reader 不感知传输实现。未设置 `CSPARK_HDFS_READ_BACKEND` 或为空时默认使用 `libhdfspp`，显式 `libhdfspp` 等价；仅显式 `webhdfs` 才选择兼容读取。未知值直接拒绝；默认原生路径未编译 SDK、缺少 RPC 端点或配置不合法时明确失败，不静默切回 WebHDFS。该选择统一作用于 Task、表 FileIO/元数据及 HDFS 结果读取，不改变结果写入后端。
 
-构建使用 `python3 scripts/prepare_dev.py --with-hdfspp`。统一 runner 按固定来源准备 checkout 自己的 `.deps/test-runner/hdfspp-3.4.2`；`--hdfspp-root` 是经过来源校验的只读覆盖，`--hdfspp-archive-cache` 仅复用校验一致的下载归档。SDK 是 Hadoop 3.4.2 内的 libhdfspp（其库自身版本号为 0.1.0），不是 JNI libhdfs，也不引入 JVM。来源固定为 Hadoop commit `84e8b89ee2ebe6923691205b9e171badde7a495c`，依赖 Boost 1.84.0、上游测试固定的 GoogleTest commit `703bd9caab50b139428cea1aaff9974ebee5742e`，SHA256 由 `scripts/bootstrap_hdfspp.py` 唯一维护。Protobuf 复用既有校验过的 gRPC 前缀；部署包校验 SDK 收据并携带来源及许可。
+HDFS 默认读取部署须使用 `python3 scripts/prepare_dev.py --with-hdfspp` 构建；不含 SDK 的构建仍可用于非 HDFS 工作负载或显式 WebHDFS 读取。统一 runner 按固定来源准备 checkout 自己的 `.deps/test-runner/hdfspp-3.4.2`；`--hdfspp-root` 是经过来源校验的只读覆盖，`--hdfspp-archive-cache` 仅复用校验一致的下载归档。SDK 是 Hadoop 3.4.2 内的 libhdfspp（其库自身版本号为 0.1.0），不是 JNI libhdfs，也不引入 JVM。来源固定为 Hadoop commit `84e8b89ee2ebe6923691205b9e171badde7a495c`，依赖 Boost 1.84.0、上游测试固定的 GoogleTest commit `703bd9caab50b139428cea1aaff9974ebee5742e`，SHA256 由 `scripts/bootstrap_hdfspp.py` 唯一维护。Protobuf 复用既有校验过的 gRPC 前缀；部署包校验 SDK 收据并携带来源及许可。
 
-运行配置示例（作用于 Worker Task 扫描）：
+运行配置示例（作用于执行读取的 master、Worker 或独立工具；第一项可省略）：
 
 ```text
 CSPARK_HDFS_READ_BACKEND=libhdfspp
@@ -189,7 +180,7 @@ CSPARK_HDFS_AUTHORITY=cspark-hdfs3
 CSPARK_HDFS_USER=bench
 ```
 
-RPC 端点与逻辑 authority 分离，当前只接受显式 numeric IPv4:port，以免把 SDK 同步 DNS 解析伪装成可取消 I/O；不支持此路径的 DNS、HA 自动切换、Kerberos 或安全集群。Table/FileIO 的元数据访问和查询结果写入仍使用 WebHDFS，原有 `CSPARK_HDFS_ENDPOINT` 配置继续需要。这个选择不改变 local/cluster 模式、Shuffle 和临时结果的归属。
+RPC 端点与逻辑 authority 分离，当前只接受显式 numeric IPv4:port，以免把 SDK 同步 DNS 解析伪装成可取消 I/O；不支持此路径的 DNS、HA 自动切换、Kerberos 或安全集群。Table/FileIO 的元数据和数据读取也使用所选后端；WebHDFS 读取及兼容结果上传仍需原有 `CSPARK_HDFS_ENDPOINT`，原生结果写入按独立配置选择。这个选择不改变 local/cluster 模式、Shuffle 和临时结果的归属。
 
 每个 Task 私有 FileSystem、两个 I/O 工作线程、NameNode 连接及文件句柄；不跨 Task 共享 SDK 实例，因为上游 FileSystem 析构会停止其 IoService。适配层通过 SDK 的 IoService 接口持有两个线程，在最终销毁 FileSystem 之前停止并 join；上游 Stop 只设置停止信号，不能当作线程已退出。连接在安装 Task 停止处理器之后按需建立。每个精确 URI 复用已打开句柄；同文件的定点读取按固定 SDK 的 PositionRead 线程约定并发执行，顺序读取游标仍由句柄锁保护，不新增读取线程或修改 DuckDB 的预取策略。原生后端直接填充调用方缓冲区，不再为每个范围申请临时字符串并复制；WebHDFS 后备路径保留原有字符串读取和连接互斥。只有精确读取及后置身份校验成功后调用方才能消费缓冲区，失败时缓冲区可能已有部分字节，不能当作成功结果。上游 PositionRead 可能在块边界返回部分数据，适配层循环补足精确长度，拒绝零进展、短读和越界。沿用注册/打开/读取前后长度、毫秒 mtime、fileId 校验，不新增数据缓存或跳过身份检查。计时包含等待及必要连接/打开成本，不能当作纯网络耗时；状态/Range 计数表示适配层逻辑调用次数，不等于底层 RPC、HTTP 重定向或跨块传输次数。
 

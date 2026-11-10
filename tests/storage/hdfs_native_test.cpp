@@ -23,7 +23,6 @@
 int main(int argc, char **argv) {
     try {
         if (argc != 4) throw std::runtime_error("expected endpoint operation marker");
-        setenv("CSPARK_HDFS_READ_BACKEND", "libhdfspp", 1);
         setenv("CSPARK_HDFS_RPC_ENDPOINT", argv[1], 1);
         setenv("CSPARK_HDFS_AUTHORITY", "contract", 1);
         if (std::string(argv[2]) == "session") {

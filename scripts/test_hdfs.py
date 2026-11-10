@@ -13,6 +13,9 @@ import time
 
 # This fixture qualifies the retained WebHDFS upload compatibility path.
 os.environ["CSPARK_HDFS_RESULT_WRITE"] = "webhdfs"
+os.environ["CSPARK_HDFS_READ_BACKEND"] = "webhdfs"
+if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != '--scan'):
+    raise SystemExit('expected test binary and optional --scan')
 payload = bytes(range(256)) * 32
 requests = []
 connections = []
@@ -172,6 +175,9 @@ def run(uri='hdfs://cluster/file', offset=7, length=1024, operation='read', succ
         assert user.encode() not in result.stderr and b'nonexistent' not in result.stderr
     return result.stdout
 try:
+    before = len(requests)
+    run(operation='backend-selection')
+    assert len(requests) == before, 'default/invalid backend dispatched WebHDFS requests'
     with tempfile.TemporaryDirectory(prefix='cspark-hdfs-results-') as directory:
         source = pathlib.Path(directory) / 'source'
         source.write_bytes(payload)
@@ -255,40 +261,38 @@ try:
                     stall_release.set()
 
     if len(sys.argv) > 2:
-        with tempfile.TemporaryDirectory(prefix='cspark-hdfs-bridge-') as temp:
+        with tempfile.TemporaryDirectory(prefix='cspark-hdfs-scan-') as temp:
             root = pathlib.Path(temp)
             fixture = root / 'fixture.parquet'
             subprocess.run([sys.argv[1], endpoint, 'cluster', 'hdfs://cluster/file', user, 'fixture', str(fixture), temp], check=True)
             payload = fixture.read_bytes()
-            before = len(requests)
-            result = subprocess.run([sys.argv[1], endpoint, 'cluster', 'hdfs://cluster/file', user, 'parquet',
-                sys.argv[2], temp], capture_output=True, timeout=20)
-            assert result.returncode == 0, result.stderr
-            opens = [query for kind, path, query in requests[before:] if kind == 'datanode' and query['op'] == ['OPEN']]
-            assert opens and any(int(query['offset'][0]) > 0 for query in opens), 'DuckDB did not issue range reads'
-            assert all(int(query['length'][0]) <= 8388608 for query in opens)
-            no_id = subprocess.run([sys.argv[1], endpoint, 'cluster', 'hdfs://cluster/no-id', user, 'parquet',
-                sys.argv[2], str(root / 'no-id')], capture_output=True, timeout=10)
-            assert no_id.returncode == 0, no_id.stderr
             fileio = subprocess.run([sys.argv[1], endpoint, 'cluster', 'hdfs://cluster/file', user, 'fileio-parquet',
-                sys.argv[2], str(root / 'fileio')], capture_output=True, timeout=20)
+                'unused', str(root / 'fileio')], capture_output=True, timeout=20)
             assert fileio.returncode == 0, fileio.stderr
-            for mode in ('directory', 'symlink', 'negative', 'string-length', 'bad-id', 'duplicate', 'changed', 'changed-id', 'short'):
-                modified = 123
-                failed = subprocess.run([sys.argv[1], endpoint, 'cluster', 'hdfs://cluster/' + mode, user, 'parquet',
-                    sys.argv[2], str(root / mode)],
-                    capture_output=True, timeout=10)
-                assert failed.returncode != 0, f'{mode} accepted as stable Parquet file'
-
+            before = len(requests)
             native = subprocess.run([sys.argv[1], endpoint, 'cluster', 'hdfs://cluster/file', user,
-                'native-parquet', sys.argv[2], str(root / 'native')], capture_output=True, timeout=20)
+                'native-parquet', 'unused', str(root / 'native')], capture_output=True, timeout=20)
             assert native.returncode == 0, native.stderr
+            opens = [query for kind, path, query in requests[before:] if kind == 'datanode' and query['op'] == ['OPEN']]
+            assert opens and any(int(query['offset'][0]) > 0 for query in opens), 'native scan did not issue positional reads'
+            assert all(int(query['length'][0]) <= 8388608 for query in opens)
+            no_id = subprocess.run([sys.argv[1], endpoint, 'cluster', 'hdfs://cluster/no-id', user, 'native-parquet',
+                'unused', str(root / 'no-id')], capture_output=True, timeout=10)
+            assert no_id.returncode == 0, no_id.stderr
+            objects['/webhdfs/v1/large'] = bytes(range(256)) * (9 * 1024 * 1024 // 256 + 1)
+            before = len(requests)
+            ranged = subprocess.run([sys.argv[1], endpoint, 'cluster', 'hdfs://cluster/large', user,
+                'native-range', 'unused', str(root / 'range')], capture_output=True, timeout=10)
+            assert ranged.returncode == 0, ranged.stderr
+            opens = [query for kind, path, query in requests[before:] if kind == 'datanode' and query['op'] == ['OPEN']]
+            assert [(int(q['offset'][0]), int(q['length'][0])) for q in opens] == [(7, 8388608), (8388615, 1048576)], 'native large read lost bounded segments'
+            del objects['/webhdfs/v1/large']
             for mode in ('directory', 'symlink', 'negative', 'string-length', 'bad-id', 'duplicate', 'duplicate-root',
                          'duplicate-escaped', 'null-id', 'float-length', 'overflow-length', 'missing-time',
                          'negative-time', 'trailing-json', 'changed', 'changed-id', 'short'):
                 modified = 123
                 native = subprocess.run([sys.argv[1], endpoint, 'cluster', 'hdfs://cluster/' + mode, user,
-                    'native-parquet', sys.argv[2], str(root / ('native-' + mode))], capture_output=True, timeout=10)
+                    'native-parquet', 'unused', str(root / ('native-' + mode))], capture_output=True, timeout=10)
                 assert native.returncode != 0, f'{mode} accepted by native HDFS filesystem'
             modified = 123
             native_root = root / 'native-cancel'
@@ -297,13 +301,13 @@ try:
             stall_release = threading.Event()
             try:
                 native = subprocess.run([sys.argv[1], endpoint, 'cluster', 'hdfs://cluster/stall-range', user,
-                    'native-cancel', sys.argv[2], str(native_root)], capture_output=True, timeout=15)
+                    'native-cancel', 'unused', str(native_root)], capture_output=True, timeout=15)
                 assert native.returncode == 0, native.stderr
                 assert pathlib.Path(stall_marker).exists()
             finally:
                 stall_release.set()
             task = subprocess.run([sys.argv[1], endpoint, 'cluster', 'hdfs://cluster/file', user,
-                'task', sys.argv[2], str(root / 'task')], capture_output=True, timeout=20)
+                'task', 'unused', str(root / 'task')], capture_output=True, timeout=20)
             assert task.returncode == 0, task.stderr
             task_root = root / 'cancel-task'
             task_root.mkdir()
@@ -311,22 +315,13 @@ try:
             stall_release = threading.Event()
             try:
                 task = subprocess.run([sys.argv[1], endpoint, 'cluster', 'hdfs://cluster/stall-range', user,
-                    'cancel-task', sys.argv[2], str(task_root)], capture_output=True, timeout=10)
+                    'cancel-task', 'unused', str(task_root)], capture_output=True, timeout=10)
                 assert task.returncode == 0, task.stderr
                 assert pathlib.Path(stall_marker).exists()
             finally:
                 stall_release.set()
 
-            stall_marker = str(root / 'cancel.started')
-            stall_release = threading.Event()
-            try:
-                cancelled = subprocess.run([sys.argv[1], endpoint, 'cluster', 'hdfs://cluster/stall-range', user,
-                    'cancel-bridge', sys.argv[2], str(root)], capture_output=True, timeout=10)
-                assert cancelled.returncode == 0, cancelled.stderr
-                assert pathlib.Path(stall_marker).exists()
-            finally:
-                stall_release.set()
-    print('PASS WebHDFS range bridge and Parquet fault checks' if len(sys.argv) > 2 else 'PASS native WebHDFS transport and failure handling')
+    print('PASS native HDFS scan and Parquet fault checks' if len(sys.argv) > 2 else 'PASS native WebHDFS transport and failure handling')
 finally:
     for node, thread in [(nn, nn_thread), (dn, dn_thread)]:
         node.shutdown(); node.server_close(); thread.join()

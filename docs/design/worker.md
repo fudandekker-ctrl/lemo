@@ -69,7 +69,7 @@ Worker 包含节点内执行管理与单机 engine 适配两层：前者负责 T
 
 Worker 管理 DuckDB 外部的分布式资源：Task/Attempt、输入下载、网络操作、不完整输出和发布状态。调用方正确释放连接及结果句柄；任务临时对象使用连接局部对象。任务结束不销毁实例，也不整体删除共享 spill 目录。
 
-HDFS Task 的取消同时停止桥接在途请求和后续连接接纳。固定 DuckDB v2.0.0 `ClientContext::Interrupt` 只设置原子中断状态，`RunFunctionInTransactionInternal` 可用于绑定阶段；它不能代替桥接 socket 的资源退出。桥接以同一锁串行化非阻塞 accept 与监听描述符 close，关闭在途 socket 后也关闭监听入口，防止原生 HTTP Reader 的后续连接留在无人接收的队列。macOS 对监听 socket 的 shutdown 返回 ENOTCONN，不能以它替代 close；描述符只由桥接所有者释放，不修改 httpfs、重试参数或 DuckDB 计算。验证包括阻塞范围读时取消 Task、直接桥接取消，保持原测试期限。
+HDFS Task 使用原生 `HdfsReadSession`，取消通过 StorageScanSession 停止所选后端的排队及在途请求；会话销毁撤销能力路由，已打开句柄继续持有停止状态至退出。DuckDB 计算中断不能替代后端请求排空，输入取消与输出 Writer 的停止处理在执行期间均须保留。没有本机 HTTP listener，也不依赖 httpfs 重试设置。模拟验证覆盖阻塞读取时的会话销毁、Task/Worker 取消、目录与槽位清退及另一会话继续读取；具体后端边界见 [HDFS 指南](../guides/storage/hdfs.md#取消与资源释放)。
 
 Worker 只校验容量并执行 master 分配的工作，不做全局任务放置。它发布候选输出，master 验收并选择有效输出；表文件由 TM 决定提交，Shuffle 输出按下游及查询生命周期释放。
 

@@ -421,8 +421,14 @@ class Deployment:
             command += ['--hdfs-writer-git-bundle','/hdfs-native.bundle']
         if self.site.get('hdfspp_root'):
             command += ['--with-hdfspp','--hdfspp-root','/hdfspp-install']
-        elif self.site.get('object_source',{}).get('environment',{}).get('CSPARK_HDFS_READ_BACKEND') == 'libhdfspp':
-            command += ['--with-hdfspp']
+        else:
+            source = self.site.get('object_source', {})
+            environment = source.get('environment', {})
+            backend = environment.get('CSPARK_HDFS_READ_BACKEND', '')
+            hdfs_read = any(uri.startswith('hdfs://') for uri in
+                            (source.get('prefix', ''), environment.get('CSPARK_RESULT_ROOT', '')))
+            if backend == 'libhdfspp' or (not backend and hdfs_read):
+                command += ['--with-hdfspp']
         self.build_step(build, [*command, '--phase'], 'all')
 
         # Compare remote snapshot identity with the sending checkout before packaging.

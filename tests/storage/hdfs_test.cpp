@@ -7,13 +7,15 @@
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/storage/hdfs.hpp"
 #include "cspark/storage/storage.hpp"
-#include "cspark/storage/hdfs_bridge.hpp"
+#include "cspark/storage/hdfs_files.hpp"
+#include <duckdb/common/file_system.hpp>
 #include "cspark/executor/executor.hpp"
 #include "cspark/protocol/task.hpp"
 #include "cspark/table/scan.hpp"
 #include "cspark/table/table.hpp"
 #include "cspark/table/iceberg_write.hpp"
 #include <fstream>
+#include <vector>
 #include <cstdlib>
 #include <charconv>
 #include <future>
@@ -27,6 +29,29 @@ int main(int argc, char **argv) {
     try {
         if (argc != 8) throw std::invalid_argument("expected endpoint authority URI user operation offset length");
         cspark::WebHdfsReader reader(argv[1], argv[2], argv[4]);
+        if (std::string(argv[5]) == "backend-selection") {
+            unsetenv("CSPARK_HDFS_READ_BACKEND");
+            unsetenv("CSPARK_HDFS_RPC_ENDPOINT");
+            const auto default_rejected = [&] {
+                try { cspark::HdfsReadSession files(argv[1], argv[2], argv[4]); }
+                catch (const std::exception &error) {
+                    const std::string message = error.what();
+                    if (message == "libhdfspp backend was not built" ||
+                        message == "native HDFS endpoint requires numeric IPv4:port") return;
+                    throw;
+                }
+                throw std::runtime_error("default HDFS backend silently used WebHDFS");
+            };
+            default_rejected();
+            setenv("CSPARK_HDFS_READ_BACKEND", "", 1);
+            default_rejected();
+            setenv("CSPARK_HDFS_READ_BACKEND", "unknown", 1);
+            bool rejected = false;
+            try { cspark::HdfsReadSession files(argv[1], argv[2], argv[4]); }
+            catch (const std::invalid_argument &) { rejected = true; }
+            if (!rejected) throw std::runtime_error("unknown HDFS backend accepted");
+            return 0;
+        }
         if(std::string(argv[5])=="query-result") {
             cspark::test::remote_result_storage_contract(std::filesystem::path(argv[7])/"rows");
             cspark::test::remote_result_storage_contract(std::filesystem::path(argv[7])/"empty",true);
@@ -206,7 +231,6 @@ int main(int argc, char **argv) {
             setenv("CSPARK_HDFS_ENDPOINT", argv[1], 1);
             setenv("CSPARK_HDFS_AUTHORITY", argv[2], 1);
             setenv("CSPARK_HDFS_USER", argv[4], 1);
-            setenv("CSPARK_EXTENSION_DIRECTORY", argv[6], 1);
             // HDFS-only tasks must not depend on S3 credentials/configuration.
             setenv("CSPARK_S3_USE_SSL", "invalid", 1);
             const auto root = std::filesystem::path(argv[7]);
@@ -229,8 +253,6 @@ int main(int argc, char **argv) {
             spec = cspark::decode_task_spec(cspark::encode_task_spec(spec));
             if (spec.inputs[0].uri != argv[3]) throw std::runtime_error("logical HDFS URI lost in protocol");
             cspark::DuckDBExecutor executor((root / "task-spill").string());
-            executor.query("LOAD " + cspark::sql_string(std::string(argv[6]) + "/httpfs.duckdb_extension"));
-            executor.query("SET http_retries=0");
             if (cancel) {
                 auto pending = std::async(std::launch::async, [&] {
                     try { cspark::execute_task(spec, &executor); }
@@ -248,7 +270,7 @@ int main(int argc, char **argv) {
                 if (std::filesystem::exists(spec.output_directory)) throw std::runtime_error("cancelled task published output");
                 if (std::filesystem::exists(spec.output_directory.string() + ".tmp"))
                     throw std::runtime_error("cancelled task retained temporary output");
-                executor.request_stop(); // Handler must already be detached and its bridge released.
+                executor.request_stop(); // Handler must already be detached and its scan session released.
             } else {
                 cspark::execute_task(spec, &executor);
                 const auto result = cspark::accept_result(spec);
@@ -264,6 +286,21 @@ int main(int argc, char **argv) {
                 if (differences) throw std::runtime_error("HDFS task differs from DuckDB reference");
             }
             std::cout << "PASS HDFS task execution/cancellation\n";
+            return 0;
+        }
+        if (std::string(argv[5]) == "native-range") {
+            cspark::HdfsReadSession files(argv[1], argv[2], argv[4]);
+            cspark::DuckDBExecutor executor(std::string(argv[7]) + "/range");
+            files.configure(executor);
+            const auto location = files.location(argv[3]);
+            auto &filesystem = executor.register_file_system("cspark-hdfs-scan", nullptr);
+            auto handle = filesystem.OpenFile(location, duckdb::FileFlags::FILE_FLAGS_READ);
+            const uint64_t offset = 7, bytes = 9 * 1024 * 1024;
+            std::vector<unsigned char> buffer(bytes);
+            filesystem.Read(*handle, buffer.data(), bytes, offset);
+            for (uint64_t i = 0; i < bytes; ++i)
+                if (buffer[i] != (i + offset) % 256)
+                    throw std::runtime_error("segmented native HDFS range bytes differ");
             return 0;
         }
         if (std::string(argv[5]) == "native-parquet" || std::string(argv[5]) == "native-cancel") {
@@ -319,49 +356,15 @@ int main(int argc, char **argv) {
             std::cout << "PASS native HDFS scan, isolation and teardown\n";
             return 0;
         }
-        if (std::string(argv[5]) == "cancel-bridge") {
-            auto bridge = std::make_unique<cspark::HdfsRangeBridge>(reader);
-            cspark::DuckDBExecutor executor(std::string(argv[7]) + "/query-cancel");
-            executor.query("LOAD " + cspark::sql_string(std::string(argv[6]) + "/httpfs.duckdb_extension"));
-            executor.query("SET http_retries=0");
-            const auto location = bridge->location(argv[3]);
-            auto pending = std::async(std::launch::async, [&] {
-                try { executor.query("SELECT COUNT(*) FROM read_parquet(" + cspark::sql_string(location) + ")"); }
-                catch (const std::exception &) { return true; }
-                return false;
-            });
-            const auto marker = std::filesystem::path(argv[7]) / "cancel.started";
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-            while (!std::filesystem::exists(marker) && std::chrono::steady_clock::now() < deadline)
-                std::this_thread::sleep_for(std::chrono::milliseconds(5));
-            if (!std::filesystem::exists(marker)) throw std::runtime_error("bridge request never reached server");
-            const auto started = std::chrono::steady_clock::now();
-            bridge->request_stop();
-            if (pending.wait_for(std::chrono::seconds(3)) != std::future_status::ready || !pending.get())
-                throw std::runtime_error("bridge query did not cancel");
-            bool stopped = false;
-            try { bridge->location(argv[3]); } catch (const cspark::Cancelled &) { stopped = true; }
-            if (!stopped) throw std::runtime_error("bridge accepted registration after stop");
-            bridge.reset();
-            if (std::chrono::steady_clock::now() - started > std::chrono::seconds(3))
-                throw std::runtime_error("bridge teardown waited for network timeout");
-            std::cout << "PASS cancelled DuckDB bridge and teardown\n";
-            return 0;
-        }
-        if (std::string(argv[5]) == "parquet" || std::string(argv[5]) == "fileio-parquet") {
-            cspark::HdfsRangeBridge bridge(reader);
+        if (std::string(argv[5]) == "fileio-parquet") {
             cspark::DuckDBExecutor executor(std::string(argv[7]) + "/query");
-            executor.query("LOAD " + cspark::sql_string(std::string(argv[6]) + "/httpfs.duckdb_extension"));
-            executor.query("SET http_retries=0");
-            const auto location = bridge.location(argv[3]);
             cspark::HdfsFileIO io(argv[1], argv[2], argv[4]);
             const auto fileio_location = io.scan_location(argv[3]);
             io.configure(executor);
             io.configure(executor);
             if (io.scan_location(argv[3]) != fileio_location || io.canonical_uri(argv[3]) != argv[3])
                 throw std::runtime_error("FileIO route cache or logical identity changed");
-            const auto source = std::string(argv[5]) == "fileio-parquet" ? fileio_location : location;
-            const auto remote = "SELECT id,value FROM read_parquet(" + cspark::sql_string(source) + ") WHERE id%7=0";
+            const auto remote = "SELECT id,value FROM read_parquet(" + cspark::sql_string(fileio_location) + ") WHERE id%7=0";
             const auto expected = "SELECT i::BIGINT AS id,CASE WHEN i%3=0 THEN NULL ELSE i::BIGINT END AS value FROM range(100000) t(i) WHERE i%7=0";
             int64_t differences = -1;
             executor.query("SELECT COUNT(*)::BIGINT FROM ((" + remote + " EXCEPT ALL " + expected + ") UNION ALL (" +
@@ -369,7 +372,7 @@ int main(int argc, char **argv) {
                     differences = *static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk, 0))); return true;
                 });
             if (differences != 0) throw std::runtime_error("HDFS Parquet differs from local DuckDB");
-            if (std::string(argv[5]) == "fileio-parquet") {
+            {
                 cspark::DuckDBExecutor second(std::string(argv[7]) + "/second-query");
                 io.configure(second);
                 second.query("SELECT COUNT(*) FROM read_parquet(" + cspark::sql_string(fileio_location) + ")");
@@ -391,7 +394,7 @@ int main(int argc, char **argv) {
             try { cspark::discover_object_parquet_table({argv[3]},io); }
             catch (const cspark::Cancelled &) { stopped = true; }
             if (!stopped) throw std::runtime_error("stopped FileIO accepted footer discovery");
-            std::cout << "PASS parquet range bridge/FileIO\n";
+            std::cout << "PASS native HDFS FileIO\n";
             return 0;
         }
         if (std::string(argv[5]) == "cancel-range" || std::string(argv[5]) == "cancel-status") {

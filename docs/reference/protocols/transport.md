@@ -1,6 +1,6 @@
 # gRPC 内部通信与生命周期
 
-项目内部的 frontend–master、master–Worker、Worker 状态通知、Catalog/独立元信息，以及 Shuffle 和结果文件传输统一使用 gRPC。PostgreSQL 客户端协议、S3/HDFS 原生服务协议及表格式适配器的本机子进程接口保持现状；DuckDB httpfs 所需的进程内 HDFS HTTP range bridge 仍属于存储适配，不是跨角色 RPC。源码入口为 `src/transport/`，服务定义为 `proto/transport.proto`；上游依据和验证范围见[迁移记录](../../work-items/grpc-transport.md)。
+项目内部的 frontend–master、master–Worker、Worker 状态通知、Catalog/独立元信息，以及 Shuffle 和结果文件传输统一使用 gRPC。PostgreSQL 客户端协议、S3/HDFS 原生服务协议及表格式适配器的本机子进程接口保持现状；HDFS 通过进程内原生文件系统会话读取所选后端，不新增跨角色 RPC 或本机 HTTP 转接服务。源码入口为 `src/transport/`，服务定义为 `proto/transport.proto`；上游依据和验证范围见[迁移记录](../../work-items/grpc-transport.md)。
 
 ## 服务与消息
 
