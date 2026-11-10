@@ -44,7 +44,7 @@ using cspark::sql_string;
 
 namespace {
 std::unique_ptr<cspark::FileIO> read_file_io(const std::string &storage, const fs::path &extensions) {
-    if (storage == "s3") return std::make_unique<cspark::S3FileIO>(extensions);
+    if (storage == "s3") return std::make_unique<cspark::S3FileIO>();
     if (storage == "hdfs") {
         const auto env = [](const char *name) {
             const auto value = std::getenv(name); return std::string(value ? value : "");

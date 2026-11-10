@@ -175,7 +175,7 @@ bool run_cluster_cli(int argc,char **argv) {
             const bool s3=uris.front().rfind("s3://",0)==0;
             for(const auto &uri:uris)require((uri.rfind("s3://",0)==0)==s3,"mixed storage schemes within object table");
             std::unique_ptr<cspark::FileIO> io;
-            if(s3)io=std::make_unique<cspark::S3FileIO>(extensions);
+            if(s3)io=std::make_unique<cspark::S3FileIO>();
             else {
                 const auto env=[](const char *key){const auto value=std::getenv(key);return std::string(value?value:"");};
                 io=std::make_unique<cspark::HdfsFileIO>(extensions,env("CSPARK_HDFS_ENDPOINT"),env("CSPARK_HDFS_AUTHORITY"),env("CSPARK_HDFS_USER"));

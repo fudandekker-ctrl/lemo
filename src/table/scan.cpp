@@ -70,8 +70,7 @@ std::string LocalFileIO::read_metadata(const std::string &uri) const {
 }
 std::string LocalFileIO::canonical_uri(const std::string &uri) const { return local_path(uri).string(); }
 std::string LocalFileIO::scan_location(const std::string &uri) const { return canonical_uri(uri); }
-S3FileIO::S3FileIO(fs::path directory) : extension_directory_(std::move(directory)) {}
-void S3FileIO::configure(DuckDBExecutor &executor) const { configure_s3(executor, extension_directory_); }
+void S3FileIO::configure(DuckDBExecutor &executor) const { configure_s3(executor); }
 std::string S3FileIO::canonical_uri(const std::string &uri) const { validate_s3_uri(uri); return uri; }
 std::string S3FileIO::scan_location(const std::string &uri) const { return canonical_uri(uri); }
 std::string S3FileIO::read_metadata(const std::string &uri) const {
@@ -94,7 +93,7 @@ PlannedScan IcebergTableFormat::plan(const CatalogSnapshot &snapshot, const File
     Temporary temporary;
     DuckDBExecutor executor((temporary.path / "spill").string());
     require(DuckDBExecutor::version() == "v2.0.0", "unvalidated DuckDB version");
-    configure_httpfs(executor, extension_directory_);
+    configure_httpfs(executor);
     executor.query("LOAD " + sql_string((extension_directory_ / "avro.duckdb_extension").string()));
     io.configure(executor);
     executor.query("CREATE TEMP TABLE metadata AS SELECT " + sql_string(metadata) + "::JSON AS doc");

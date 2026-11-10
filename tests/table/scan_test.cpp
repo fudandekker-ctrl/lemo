@@ -277,7 +277,7 @@ int main(int argc, char **argv) {
         catalog_server.start(); CatalogClient catalog(catalog_server.endpoint());
         CatalogCommit commit{"initial", id, "orders", 0, initial, raw_schema()}; catalog.commit(commit);
         std::unique_ptr<FileIO> io;
-        if (remote) io = std::make_unique<S3FileIO>(argv[2]); else io = std::make_unique<LocalFileIO>();
+        if (remote) io = std::make_unique<S3FileIO>(); else io = std::make_unique<LocalFileIO>();
         IcebergTableFormat format(argv[2]); ScanPlanner planner(catalog, format, *io);
         const auto initial_scan = planner.plan("orders");
         check(initial_scan.table_snapshot_id == 0 && initial_scan.table.empty_source, "new table should have no snapshot and empty source");

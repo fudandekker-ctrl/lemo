@@ -50,14 +50,13 @@ std::optional<ScanReadStats> StorageScanSession::read_stats() const {
     return ScanReadStats{value.status_requests, value.range_requests, value.failed_requests,
         value.status_ns, value.range_ns, value.range_bytes};
 }
-void configure_httpfs(DuckDBExecutor &executor, const std::filesystem::path &directory) {
+void configure_httpfs(DuckDBExecutor &executor) {
     // httpfs is linked into the pinned cancellation-aware DuckDB dependency.
     // LOAD by name activates that built-in extension without network installation.
-    (void)directory;
     executor.initialize_shared("httpfs", [&] { executor.query("LOAD httpfs"); });
 }
-void configure_s3(DuckDBExecutor &executor, const std::filesystem::path &directory) {
-    configure_httpfs(executor, directory);
+void configure_s3(DuckDBExecutor &executor) {
+    configure_httpfs(executor);
     const auto key = env("AWS_ACCESS_KEY_ID"), secret = env("AWS_SECRET_ACCESS_KEY");
     if (key.empty() != secret.empty()) throw std::runtime_error("S3 credential pair incomplete");
     auto ssl = env("CSPARK_S3_USE_SSL"), style = env("CSPARK_S3_URL_STYLE");

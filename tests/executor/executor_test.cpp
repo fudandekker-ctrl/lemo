@@ -127,7 +127,7 @@ int main() {
         http_cancellation_contracts();
         permanent_stop_during_binding(temp / "permanent-bind");
         cspark::DuckDBExecutor executor(temp.string());
-        cspark::configure_httpfs(executor, temp / "no-external-httpfs");
+        cspark::configure_httpfs(executor);
         require(executor.query("SELECT extension_name FROM duckdb_extensions() WHERE extension_name='httpfs' "
                                "AND loaded AND install_mode='STATICALLY_LINKED'").rows == 1,
                 "cancellation-aware httpfs was not statically linked");
