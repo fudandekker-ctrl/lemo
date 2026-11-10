@@ -11,6 +11,7 @@
 #include "cspark/executor/executor.hpp"
 #include "cspark/protocol/task.hpp"
 #include "cspark/table/scan.hpp"
+#include "cspark/table/table.hpp"
 #include "cspark/table/iceberg_write.hpp"
 #include <fstream>
 #include <cstdlib>
@@ -369,11 +370,22 @@ int main(int argc, char **argv) {
                 second.query("SELECT COUNT(*) FROM read_parquet(" + cspark::sql_string(fileio_location) + ")");
                 if (fileio_location.rfind("hdfs://cspark-scan-", 0) != 0)
                     throw std::runtime_error("FileIO still uses HTTP bridge");
+                const auto discovered=cspark::discover_object_parquet_table({argv[3],argv[3]},io);
+                const auto &id=discovered.statistics->columns.at(1);
+                const auto &value=discovered.statistics->columns.at(2);
+                if(discovered.object_uris!=std::vector<std::string>{argv[3],argv[3]} ||
+                    discovered.statistics->rows!=200000 || id.minimum!=0 || id.maximum!=99999 ||
+                    !id.range_exact || value.null_count!=66668)
+                    throw std::runtime_error("HDFS footer statistics lost range, NULL count or bag identity");
             }
             io.request_stop();
             bool stopped = false;
             try { io.scan_location(argv[3]); } catch (const cspark::Cancelled &) { stopped = true; }
             if (!stopped) throw std::runtime_error("stopped FileIO returned cached location");
+            stopped = false;
+            try { cspark::discover_object_parquet_table({argv[3]},io); }
+            catch (const cspark::Cancelled &) { stopped = true; }
+            if (!stopped) throw std::runtime_error("stopped FileIO accepted footer discovery");
             std::cout << "PASS parquet range bridge/FileIO\n";
             return 0;
         }

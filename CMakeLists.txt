@@ -78,7 +78,7 @@ endif()
 cspark_module(cspark_protocol src/protocol/task.cpp src/protocol/remote_task.cpp src/protocol/scan_key_domain.cpp src/protocol/worker_resources.cpp src/protocol/worker_wire.cpp)
 target_link_libraries(cspark_protocol PUBLIC cspark_query_protocol cspark_transport PRIVATE cspark_storage_base)
 cspark_module(cspark_plan src/plan/plan.cpp src/plan/plan_codec.cpp src/plan/typed_execution.cpp
-  src/plan/physical_nodes.cpp src/plan/physical_plan.cpp src/plan/physical_properties.cpp src/plan/physical_rdd.cpp
+  src/plan/physical_nodes.cpp src/plan/physical_plan.cpp src/plan/physical_estimates.cpp src/plan/physical_properties.cpp src/plan/physical_rdd.cpp
   src/plan/physical_reuse.cpp src/plan/physical_optimization.cpp)
 target_link_libraries(cspark_plan PUBLIC cspark_query_plan cspark_protocol)
 
@@ -157,7 +157,7 @@ target_link_libraries(cspark_metadata_client PUBLIC cspark_common cspark_transpo
 # Metadata, table-format adapters and existing transaction implementation.
 cspark_module(cspark_catalog src/catalog/catalog.cpp src/catalog/catalog_rpc.cpp)
 target_link_libraries(cspark_catalog PUBLIC cspark_common cspark_transport PRIVATE cspark_storage_base SQLite::SQLite3)
-cspark_module(cspark_table src/table/scan.cpp src/table/internal.cpp src/table/hdfs_fileio.cpp src/table/table.cpp
+cspark_module(cspark_table src/table/scan.cpp src/table/internal.cpp src/table/hdfs_fileio.cpp src/table/parquet.cpp
   src/table/iceberg_references.cpp src/table/iceberg_data.cpp src/table/iceberg_write.cpp src/table/iceberg_metadata.cpp)
 target_link_libraries(cspark_table PUBLIC cspark_catalog cspark_plan cspark_storage)
 cspark_module(cspark_transaction src/transaction/append.cpp src/transaction/internal.cpp src/transaction/file_publication.cpp)
@@ -220,6 +220,10 @@ include(CTest)
 set(CSPARK_S3_TEST_PYTHON "" CACHE FILEPATH "Pinned Python with grpcio/Protobuf and integration fixtures")
 set(CSPARK_ICEBERG_FIXTURE "" CACHE PATH "Generated Iceberg integration fixture directory")
 if(BUILD_TESTING)
+  add_executable(statistics_test tests/common/statistics_test.cpp)
+  target_link_libraries(statistics_test PRIVATE cspark_common)
+  add_test(NAME statistics_contract COMMAND statistics_test)
+  set_tests_properties(statistics_contract PROPERTIES TIMEOUT 10)
   add_executable(worker_server_fixture tests/worker/server_fixture.cpp)
   target_link_libraries(worker_server_fixture PRIVATE cspark_entry cspark_worker)
   add_executable(metadata_seed_fixture tests/catalog/metadata_seed_fixture.cpp)

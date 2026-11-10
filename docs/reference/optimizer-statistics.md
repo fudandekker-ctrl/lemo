@@ -2,14 +2,24 @@
 
 本页维护来源统计的单位、获取成本与实际消费者。层次职责见[数据描述](../design/data-description.md#来源统计与中间关系估计)，来源操作见[扫描规划](scan-planning.md#显式来源列统计)，策略见[广播选择合同](optimizer-framework.md#初始自动广播的选择合同)。
 
+## 格式、统计与估算的扩展边界
+
+- **格式适配**：`table/parquet.hpp` / `src/table/parquet.cpp` 负责 Parquet Schema、页脚和 row-group 解释，读取经过既有 FileIO。旧 `table/table.hpp` 只作兼容包含；将来新增格式提供自己的解码适配，不在统计消费者内增加 URI 或格式分支。当前 `TableDefinition.file_row_groups` 仍是显式 Parquet 分片提示，不据本次拆分宣称 ORC 或统一格式扫描协议已经实现。
+- **统计事实**：`common/statistics.hpp` 及其实现仅依赖通用 Schema/类型，拥有可选值、证据、袋合并、简单 NDV 推导和精确范围资格；不依赖格式读取、存储客户端、逻辑/物理计划或 DuckDB。格式适配提取事实，统计层决定证据是否足以作精确范围证明。规划通过 `statistics_has_exact_range` 消费，格式来源名单不散落在规划器中。保留现有枚举数值、序列化含义与资格，不扩展可信来源。
+- **估算与选择**：`src/plan/physical_estimates.cpp` 单独拥有现有行宽/大小估算公式；`PhysicalEstimate` 继续绑定计划输出身份，优化器消费估算选择策略。估算值与固定来源事实不互相冒充。该拆分不修改公式、默认宽度、阈值或可选策略；尚无完整时间代价模型。
+
+存储介质、网络拓扑、延迟与带宽属于未来估算器的独立环境输入，不写入列统计、格式 Schema 或页脚解码。当前没有新增未被使用的环境参数、CostEvaluator 接口、网络自适应或完整 CBO；未来引入其运行能力仍需单独设计和验证。Shuffle 格式继续归 Shuffle，本次未将其重定义为普通表格式。
+
+实际阅读 Spark **4.0.1** 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `Statistics.scala`（统计值及 runtime 标记）和 `execution/adaptive/costing.scala`（Cost/CostEvaluator）以核对事实/估算与评估策略的职责分离。采用职责边界，不迁移 JVM 接口或 Spark 完整 AQE 代价机制；公式及 DuckDB 值类型仍沿本项目现有适配。未运行上游测试套件。
+
 ## 来源信息
 
-`TableStatistics` 描述整个固定来源袋，`ColumnStatistics` 按字段 ID 和类型绑定。定义见[来源值](../../include/cspark/plan/logical.hpp)，页脚采集、合并及校验见[table.cpp](../../src/table/table.cpp)。值存在、值合法与规划器实际使用是三件不同的事。
+`TableStatistics` 描述整个固定来源袋，`ColumnStatistics` 按字段 ID 和类型绑定。定义与证据资格见[通用统计契约](../../include/cspark/common/statistics.hpp)，袋合并及简单事实推导见[statistics.cpp](../../src/common/statistics.cpp)，Parquet 解码见[parquet.cpp](../../src/table/parquet.cpp)。值存在、值合法与规划器实际使用是三件不同的事。
 
 | 指标 | 含义与获取 | 缺失或限制 |
 |---|---|---|
-| rows | 固定文件袋行数；本地 Parquet footer，保留重复文件重数 | rows_known=false 表示未知，不是零行 |
-| stored bytes | 压缩存储字节；本地文件元数据，按袋累加 | data_bytes_known=false 表示未知，不是零字节 |
+| rows | 固定文件袋行数；本地/远端 Parquet footer，保留重复文件重数 | rows_known=false 表示未知，不是零行 |
+| stored bytes | 压缩存储字节；固定文件元数据，按袋累加 | data_bytes_known=false 表示未知，不是零字节 |
 | NULL count | 全部行组合法 NULL 计数的和 | 缺项不能当作零 |
 | min/max | 支持的整数及有限 DATE 的包含范围 | 缺失、非法或不支持类型保持未知；精确极值与包含范围分开 |
 | NDV | 不含 NULL 的全袋不同值数 | 多文件/行组 NDV 不能相加；仅接纳可证明完整的值或空/全 NULL、单点域推导 |
@@ -71,7 +81,7 @@ Project 保持点估计并按输出列重新计算大小；Inner Join 之后的 
 
 ## 获取边界
 
-默认本地 Parquet 发现会读取页脚列统计，不读数据页、不做去重扫描。列统计最多256列，每个来源最多10000个列块元信息条目；预算不足放弃这次部分列事实、记录 budget-exceeded，保留已有行数/字节及已提供统计。重复路径保留袋重数，但同一文件页脚缓存复用。远程URI/不支持来源标记 unsupported-source，不自动远程采集。
+默认本地及精确远端 Parquet 发现会读取页脚列统计，不读数据页、不做去重扫描。列统计最多256列，每个来源最多10000个列块元信息条目；预算不足放弃这次部分列事实、记录 budget-exceeded，保留已有行数/字节及已提供统计。重复路径保留袋重数，但同一文件页脚缓存复用。`collect_parquet_footer_statistics` 是已有本地固定来源的补采入口，仍把远端对象标记 unsupported-source；远端事实由 `discover_object_parquet_table` 在其 FileIO 元数据会话内采集，预算及身份边界见[扫描规划](scan-planning.md#remote-parquet-column-statistics)。
 
 不提供主动扫描数据补齐统计的 API 或 CLI 入口；页脚缺项保持未知。页脚收集不会覆盖合法已有来源统计。没有固定来源统计时不会凭空建立零行统计。本地文件仍须遵守不可变约定；核对Schema、行数和大小不构成事务快照或内容摘要。
 

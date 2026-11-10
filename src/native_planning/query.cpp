@@ -857,12 +857,7 @@ NativeTaskSource register_source(d::Connection &connection,NativeTaskSource logi
         const auto found = fixed.statistics->columns.find(field.id);
         if (found == fixed.statistics->columns.end()) continue;
         const auto &column = found->second;
-        const auto &evidence = column.range_evidence;
-        if (column.type != field.type || !column.range_exact || !column.minimum || !column.maximum ||
-            evidence.unavailable != StatisticsUnavailable::None ||
-            (evidence.origin != StatisticsOrigin::ParquetFooter && evidence.origin != StatisticsOrigin::FullScan &&
-             evidence.origin != StatisticsOrigin::Derived) ||
-            !statistics_valid_range(field.type, *column.minimum, *column.maximum)) continue;
+        if (!statistics_has_exact_range(column, field.type)) continue;
         const auto position = layout ? layout->logical_to_physical[index] : index;
         const auto type = decode_duckdb_type(field.type);
         const auto bound = [&](int64_t value) {

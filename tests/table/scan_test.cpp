@@ -119,6 +119,27 @@ void footer_source_statistics() {
     check(objects.files.empty() && objects.object_uris.size()==3 && objects.object_uris.front()==objects.object_uris.back());
     check(objects.schema==ordinary.schema && objects.statistics->rows==9);
     check(objects.file_statistics.size()==2 && objects.file_statistics.count(object_io.canonical_uri(a.string()))==1);
+    const auto same_columns=[&](const TableDefinition &local,const TableDefinition &remote) {
+        check(local.statistics->columns.size()==remote.statistics->columns.size());
+        for(const auto &[id,left]:local.statistics->columns) {
+            const auto &right=remote.statistics->columns.at(id);
+            check(left.type==right.type && left.null_count==right.null_count &&
+                left.distinct_count==right.distinct_count && left.average_width==right.average_width &&
+                left.minimum==right.minimum && left.maximum==right.maximum && left.range_exact==right.range_exact);
+            for(const auto pair:{std::make_pair(left.ndv_evidence,right.ndv_evidence),
+                std::make_pair(left.null_evidence,right.null_evidence),std::make_pair(left.range_evidence,right.range_evidence),
+                std::make_pair(left.width_evidence,right.width_evidence)})
+                check(pair.first.origin==pair.second.origin && pair.first.unavailable==pair.second.unavailable);
+        }
+    };
+    same_columns(ordinary,objects);
+    const auto limited=discover_object_parquet_table(objects.object_uris,object_io,1);
+    check(limited.statistics->rows==9 && !limited.statistics->columns.at(1).minimum &&
+        limited.statistics->columns.at(1).range_evidence.unavailable==StatisticsUnavailable::BudgetExceeded);
+    const auto skipped=discover_object_parquet_table(objects.object_uris,object_io,0);
+    check(skipped.statistics->rows==9 && skipped.statistics->columns.empty() &&
+        skipped.statistics->column_evidence.unavailable==StatisticsUnavailable::BudgetExceeded);
+    rejects([&]{discover_object_parquet_table(objects.object_uris,object_io,10001);});
     rejects([&]{discover_object_parquet_table({},object_io);});
     rejects([&]{discover_object_parquet_table({"hdfs://test/a?invalid"},object_io);});
     rejects([&]{discover_object_parquet_table({object_io.canonical_uri((root/"missing.parquet").string())},object_io);});
@@ -179,6 +200,13 @@ void footer_source_statistics() {
     const auto no_rows=discover_parquet_table({empty});
     check(no_rows.statistics->rows==0 && no_rows.statistics->columns.at(1).distinct_count==0 &&
         no_rows.statistics->columns.at(2).null_count==0 && !no_rows.statistics->columns.at(2).average_width);
+    for(const auto &file:{nulls,constant,dates,infinite,empty}) {
+        const auto local=discover_parquet_table({file,file});
+        const auto uri=object_io.canonical_uri(file.string());
+        const auto remote=discover_object_parquet_table({uri,uri},object_io);
+        check(remote.statistics->rows==local.statistics->rows);
+        same_columns(local,remote);
+    }
 }
 // Storage tests consume owned plans; SQL parsing belongs to resident frontend tests.
 enum class ScanShape { Rows, SelfJoin, Count, Sum, GroupCount, GroupSum };
@@ -278,6 +306,20 @@ int main(int argc, char **argv) {
         CatalogCommit commit{"initial", id, "orders", 0, initial, raw_schema()}; catalog.commit(commit);
         std::unique_ptr<FileIO> io;
         if (remote) io = std::make_unique<S3FileIO>(argv[2]); else io = std::make_unique<LocalFileIO>();
+        if(remote) {
+            const auto uri=std::getenv("CSPARK_TEST_S3_NO_STATS");
+            check(uri!=nullptr,"missing no-statistics S3 fixture");
+            const auto unknown=discover_object_parquet_table({uri,uri},*io);
+            const auto &column=unknown.statistics->columns.at(1);
+            check(unknown.statistics->rows==6 && !column.minimum && !column.maximum &&
+                !column.null_count && !column.distinct_count,"missing remote statistics became known values");
+            (void)scan_fixture(unknown); // Unknown facts must still form a legal execution plan.
+            const auto known=discover_object_parquet_table({std::getenv("CSPARK_TEST_S3_POOL_B")},*io);
+            check(known.statistics->rows==4 && known.statistics->columns.at(1).null_count==1 &&
+                known.statistics->columns.at(1).minimum==1 && known.statistics->columns.at(1).maximum==2,
+                "S3 footer statistics lost exact values or NULL count");
+            (void)scan_fixture(discover_object_parquet_table({std::getenv("CSPARK_TEST_S3_POOL_B")},*io,0));
+        }
         IcebergTableFormat format(argv[2]); ScanPlanner planner(catalog, format, *io);
         const auto initial_scan = planner.plan("orders");
         check(initial_scan.table_snapshot_id == 0 && initial_scan.table.empty_source, "new table should have no snapshot and empty source");

@@ -8,6 +8,7 @@ function(cspark_label_tests label)
   endforeach()
 endfunction()
 cspark_label_tests(ut
+  statistics_contract
   scheduler_offers
   runtime_filter_contract
   physical_optimizer
@@ -124,6 +125,7 @@ cspark_label_tests(storage
   metadata_runtime s3_scan s3_write
 )
 cspark_label_tests(plan
+  statistics_contract
   topn_offset_cost
   runtime_filter_contract native_runtime_filter
   native_join_choice_audit native_region_compile_audit

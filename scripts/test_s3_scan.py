@@ -11,6 +11,7 @@ import time
 import threading
 import boto3
 import pyarrow as pa
+import pyarrow.parquet as pq
 from moto.server import ThreadedMotoServer
 from pyiceberg.catalog.sql import SqlCatalog
 from pyiceberg.schema import Schema
@@ -92,6 +93,11 @@ try:
         first = table.metadata_location
         sample = next(x['Key'] for x in s3.list_objects_v2(Bucket='cspark-test')['Contents'] if x['Key'].endswith('.parquet'))
         env['CSPARK_TEST_S3_CANCEL_PATH'] = '/cspark-test/' + sample
+        without_stats = root / 'without-stats.parquet'
+        pq.write_table(pa.Table.from_pylist([{'k': 1}, {'k': None}, {'k': 3}],
+                       schema=pa.schema([pa.field('k', pa.int64())])), without_stats, write_statistics=False)
+        s3.put_object(Bucket='cspark-test', Key='without-stats.parquet', Body=without_stats.read_bytes())
+        env['CSPARK_TEST_S3_NO_STATS'] = 's3://cspark-test/without-stats.parquet'
         for name in ('a', 'b'):
             key = 'cancel-pool/' + name + '.parquet'
             s3.copy_object(Bucket='cspark-test', Key=key, CopySource={'Bucket': 'cspark-test', 'Key': sample})

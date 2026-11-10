@@ -119,6 +119,22 @@ def main():
             target = include_target(source, name)
             if target.is_relative_to(ROOT) and target.is_file():
                 pending.append(target)
+    # Statistical facts must remain usable without formats, plans or an engine,
+    # including indirect includes through other common headers.
+    pending = [ROOT / "include/cspark/common/statistics.hpp", ROOT / "src/common/statistics.cpp"]
+    seen = set()
+    while pending:
+        source = pending.pop()
+        if source in seen:
+            continue
+        seen.add(source)
+        text = source.read_text()
+        if re.search(r'#\s*include\s*[<"](?:duckdb|cspark/(?:plan|table|storage|executor|optimizer))', text):
+            errors.append(f"Statistics facts reach a format/plan/engine dependency: {source.relative_to(ROOT)}")
+        for name in includes(text):
+            target = include_target(source, name)
+            if target.is_relative_to(ROOT) and target.is_file():
+                pending.append(target)
     # The normal Stage compiler and fragment executor must stay independent of
     # operation-specific compatibility payloads. Dispatch/codec adapters own them.
     for name in ("src/master/planning/physical_stages.cpp", "src/master/planning/output.cpp", "src/worker/fragment_execution.cpp"):

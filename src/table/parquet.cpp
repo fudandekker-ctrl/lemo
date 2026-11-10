@@ -1,4 +1,4 @@
-#include "cspark/table/table.hpp"
+#include "cspark/table/parquet.hpp"
 #include "cspark/table/scan.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/storage/uri.hpp"
@@ -82,71 +82,6 @@ TableStatistics parquet_statistics(DuckDBExecutor &executor, const std::string &
 }
 namespace {
 StatisticsEvidence evidence(StatisticsOrigin origin, StatisticsUnavailable why = StatisticsUnavailable::None) { return {origin,why}; }
-void derive_simple_ndv(ColumnStatistics &column, uint64_t rows) {
-    if (!rows || column.null_count==std::optional<uint64_t>{rows}) {
-        column.distinct_count=0;column.ndv_evidence=evidence(StatisticsOrigin::Derived);
-    } else if (column.null_count && *column.null_count<rows && column.minimum && column.minimum==column.maximum) {
-        column.distinct_count=1;column.ndv_evidence=evidence(StatisticsOrigin::Derived);
-    }
-}
-ColumnStatistics combine_columns(const ColumnStatistics &left,const ColumnStatistics &right,uint64_t lrows,uint64_t rrows) {
-    ColumnStatistics result;result.type=left.type;
-    const auto incomplete=evidence(StatisticsOrigin::Derived,StatisticsUnavailable::IncompleteMetadata);
-    result.ndv_evidence=evidence(StatisticsOrigin::Derived,StatisticsUnavailable::RequiresScan);
-    result.null_evidence=result.range_evidence=incomplete;
-    result.width_evidence=evidence(StatisticsOrigin::Derived,StatisticsUnavailable::RequiresScan);
-    const auto missing=[](StatisticsEvidence a,StatisticsEvidence b) {
-        for(auto why:{StatisticsUnavailable::BudgetExceeded,StatisticsUnavailable::InvalidMetadata,StatisticsUnavailable::UnsupportedType,
-            StatisticsUnavailable::UnsupportedSource,StatisticsUnavailable::NotInMetadata,StatisticsUnavailable::NotCollected})
-            if(a.unavailable==why || b.unavailable==why)return why;
-        return StatisticsUnavailable::IncompleteMetadata;
-    };
-    result.null_evidence=evidence(StatisticsOrigin::Derived,missing(left.null_evidence,right.null_evidence));
-    result.range_evidence=evidence(StatisticsOrigin::Derived,missing(left.range_evidence,right.range_evidence));
-    if (left.type!=right.type) return result;
-    if (left.null_count && right.null_count && *left.null_count<=lrows && *right.null_count<=rrows) {
-        result.null_count=*left.null_count+*right.null_count;result.null_evidence=evidence(StatisticsOrigin::Derived);
-    }
-    const bool ln=left.null_count==std::optional<uint64_t>{lrows},rn=right.null_count==std::optional<uint64_t>{rrows};
-    if ((left.minimum || ln) && (right.minimum || rn)) {
-        if (left.minimum && right.minimum) {
-            result.minimum=std::min(*left.minimum,*right.minimum);result.maximum=std::max(*left.maximum,*right.maximum);
-        } else if (left.minimum) {result.minimum=left.minimum;result.maximum=left.maximum;}
-        else if (right.minimum) {result.minimum=right.minimum;result.maximum=right.maximum;}
-        result.range_exact=(!left.minimum || left.range_exact) && (!right.minimum || right.range_exact);
-        result.range_evidence=evidence(StatisticsOrigin::Derived,result.minimum?StatisticsUnavailable::None:StatisticsUnavailable::NoNonNullValues);
-    }
-    // Do not add distinct counts or average compressed/uncompressed chunk bytes.
-    // Exact whole-bag scans are deliberately separate from footer composition.
-    derive_simple_ndv(result,lrows+rrows);
-    return result;
-}
-}
-void add_statistics(TableStatistics &total, const TableStatistics &file) {
-    if ((total.rows_known && file.rows_known && file.rows>UINT64_MAX-total.rows) ||
-        (total.data_bytes_known && file.data_bytes_known && file.data_bytes>UINT64_MAX-total.data_bytes))
-        throw std::runtime_error("table statistics overflow");
-    if(!total.rows_known || !file.rows_known) {
-        total.columns.clear();total.column_evidence=evidence(StatisticsOrigin::Derived,StatisticsUnavailable::MissingInput);
-    } else if (!total.rows) {total.columns=file.columns;total.column_evidence=file.column_evidence;}
-    else if (file.rows) {
-        for(auto &[id,column]:total.columns) {
-            const auto other=file.columns.find(id);
-            if(other!=file.columns.end()) column=combine_columns(column,other->second,total.rows,file.rows);
-            else {
-                const auto type=column.type;column={};column.type=type;
-                column.ndv_evidence=column.null_evidence=column.width_evidence=column.range_evidence=
-                    evidence(StatisticsOrigin::Derived,file.column_evidence.unavailable==StatisticsUnavailable::None?
-                        StatisticsUnavailable::IncompleteMetadata:file.column_evidence.unavailable);
-            }
-        }
-        // A missing first-file column must not become a full-source fact.
-        const auto why=file.column_evidence.unavailable!=StatisticsUnavailable::None?file.column_evidence.unavailable:total.column_evidence.unavailable;
-        total.column_evidence=evidence(StatisticsOrigin::Derived,why);
-    }
-    total.rows_known &= file.rows_known;total.data_bytes_known &= file.data_bytes_known;
-    total.rows=total.rows_known?total.rows+file.rows:0;
-    total.data_bytes=total.data_bytes_known?total.data_bytes+file.data_bytes:0;
 }
 std::vector<ParquetRowGroup> parquet_row_groups(DuckDBExecutor &executor, const std::string &location, uint64_t expected_rows, uint64_t max_groups) {
     if (max_groups > 10000) throw std::invalid_argument("row-group budget exceeds limit");
@@ -217,7 +152,7 @@ void collect_local_row_groups(TableDefinition &source, uint64_t max_groups) {
     source.file_row_groups = std::move(collected);
 }
 namespace {
-TableStatistics footer_columns(DuckDBExecutor &executor,const fs::path &path,const Schema &schema,
+TableStatistics footer_columns(DuckDBExecutor &executor,const std::string &location,const Schema &schema,
     TableStatistics base,uint64_t &remaining) {
     base.columns.clear();base.column_evidence=evidence(StatisticsOrigin::ParquetFooter);
     const auto unknown=[&](StatisticsUnavailable why) {
@@ -230,7 +165,7 @@ TableStatistics footer_columns(DuckDBExecutor &executor,const fs::path &path,con
     if(schema.size()>256 || !remaining) {base.column_evidence=evidence(StatisticsOrigin::ParquetFooter,StatisticsUnavailable::BudgetExceeded);return base;}
     unknown(StatisticsUnavailable::NotInMetadata);
     if(!base.rows) {
-        for(auto &[id,column]:base.columns) {(void)id;column.null_count=0;column.null_evidence=evidence(StatisticsOrigin::Derived);derive_simple_ndv(column,0);column.range_evidence=evidence(StatisticsOrigin::Derived,StatisticsUnavailable::NoNonNullValues);}
+        for(auto &[id,column]:base.columns) {(void)id;column.null_count=0;column.null_evidence=evidence(StatisticsOrigin::Derived);derive_trivial_ndv(column,0);column.range_evidence=evidence(StatisticsOrigin::Derived,StatisticsUnavailable::NoNonNullValues);}
         return base;
     }
     struct Accumulator {
@@ -248,7 +183,7 @@ TableStatistics footer_columns(DuckDBExecutor &executor,const fs::path &path,con
     const auto sql="SELECT CAST(row_group_id AS VARCHAR),CAST(row_group_num_rows AS VARCHAR),CAST(row_group_num_columns AS VARCHAR),"
         "CAST(column_id AS VARCHAR),path_in_schema,CAST(num_values AS VARCHAR),CAST(stats_null_count AS VARCHAR),"+
         endpoint("stats_min_value")+","+endpoint("stats_max_value")+",CAST(min_is_exact AS VARCHAR),CAST(max_is_exact AS VARCHAR),CAST(stats_distinct_count AS VARCHAR),CAST((stats_min_value IS NOT NULL OR stats_max_value IS NOT NULL) AS VARCHAR) FROM parquet_metadata("+
-        sql_string(path.string())+") LIMIT "+std::to_string(remaining+1);
+        sql_string(location)+") LIMIT "+std::to_string(remaining+1);
     uint64_t entries=0;bool invalid=false,over_budget=false;
     executor.query(sql,[&](duckdb_data_chunk chunk) {
         const auto optional_text=[&](idx_t col,idx_t row)->std::optional<std::string> {
@@ -321,7 +256,7 @@ TableStatistics footer_columns(DuckDBExecutor &executor,const fs::path &path,con
             value.ndv_evidence=value.null_evidence=value.width_evidence=value.range_evidence=evidence(StatisticsOrigin::ParquetFooter,StatisticsUnavailable::InvalidMetadata);
             continue;
         }
-        derive_simple_ndv(value,base.rows);
+        derive_trivial_ndv(value,base.rows);
     }
     return base;
 }
@@ -337,7 +272,7 @@ void collect_parquet_footer_statistics(TableDefinition &source,uint64_t max_entr
     if(source.empty_source) {
         if(!source.files.empty() || (source.statistics->rows_known && source.statistics->rows) || (source.statistics->data_bytes_known && source.statistics->data_bytes))
             throw std::invalid_argument("nonempty metadata for empty source");
-        for(const auto &f:source.schema){ColumnStatistics c;c.type=f.type;c.null_count=0;derive_simple_ndv(c,0);source.statistics->columns.emplace(f.id,c);}return;}
+        for(const auto &f:source.schema){ColumnStatistics c;c.type=f.type;c.null_count=0;derive_trivial_ndv(c,0);source.statistics->columns.emplace(f.id,c);}return;}
     Temporary temporary;DuckDBExecutor executor((temporary.path/"spill").string());
     std::map<fs::path,TableStatistics> files;TableStatistics combined;uint64_t remaining=max_entries;
     for(const auto &file:source.files) {
@@ -354,7 +289,7 @@ void collect_parquet_footer_statistics(TableDefinition &source,uint64_t max_entr
                 }return true;
             });
             if(field!=source.schema.size()) throw std::runtime_error("footer statistics differ from fixed Schema");
-            files.emplace(file,footer_columns(executor,file,source.schema,actual,remaining));
+            files.emplace(file,footer_columns(executor,file.string(),source.schema,actual,remaining));
         }
         add_statistics(combined,files.at(file));
     }
@@ -434,8 +369,10 @@ TableDefinition discover_shared_parquet_table(const std::vector<fs::path> &files
     result.file_row_groups = std::move(groups);
     return result;
 }
-TableDefinition discover_object_parquet_table(const std::vector<std::string> &uris, const FileIO &io) {
+TableDefinition discover_object_parquet_table(const std::vector<std::string> &uris, const FileIO &io,
+                                             uint64_t max_entries) {
     if (uris.empty() || uris.size() > 10000) throw std::invalid_argument("invalid table file count");
+    if (max_entries > 10000) throw std::invalid_argument("footer statistics budget exceeds limit");
     // Validate the whole fixed input before starting remote I/O.
     std::vector<std::string> identities;
     for (const auto &uri : uris) {
@@ -448,6 +385,7 @@ TableDefinition discover_object_parquet_table(const std::vector<std::string> &ur
     TableDefinition result;
     result.statistics = TableStatistics{};
     uint64_t remaining_groups = 10000;
+    uint64_t remaining_entries = max_entries;
     for (const auto &identity : identities) {
         if (!result.file_statistics.count(identity)) {
             const auto location = io.scan_location(identity);
@@ -463,7 +401,8 @@ TableDefinition discover_object_parquet_table(const std::vector<std::string> &ur
             if (result.schema.empty()) result.schema = std::move(schema);
             else if (result.schema != schema) throw std::invalid_argument("inconsistent remote Parquet schema");
             const auto statistics = parquet_statistics(executor, location);
-            result.file_statistics.emplace(identity, statistics);
+            result.file_statistics.emplace(identity,
+                footer_columns(executor, location, result.schema, statistics, remaining_entries));
             if (remaining_groups) {
                 auto groups = parquet_row_groups(executor, location, statistics.rows, remaining_groups);
                 if (groups.size() > 1) {
@@ -474,6 +413,15 @@ TableDefinition discover_object_parquet_table(const std::vector<std::string> &ur
         }
         result.object_uris.push_back(identity);
         add_statistics(*result.statistics, result.file_statistics.at(identity));
+    }
+    // Repeated occurrences change rows/null counts, not the distinct values of
+    // the single immutable file. Multiple files have no additive NDV proof.
+    if (result.file_statistics.size() == 1) {
+        const auto &file = result.file_statistics.begin()->second;
+        for (auto &[id, column] : result.statistics->columns) {
+            column.distinct_count = file.columns.at(id).distinct_count;
+            column.ndv_evidence = file.columns.at(id).ndv_evidence;
+        }
     }
     return result;
 }

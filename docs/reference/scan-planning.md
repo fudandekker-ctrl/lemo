@@ -68,7 +68,7 @@ TableDefinition.empty_source 明确区分已知为空与缺失表注册。逻辑
 <a id="显式来源列统计"></a>
 ## 来源元信息统计
 
-`discover_parquet_table(files)` 发现 Schema、页脚行数、压缩存储字节及有预算的页脚 NULL/包含范围等已有事实，不读取数据页或扫描补齐列统计。缺失的 NDV、NULL 数、平均宽度、常见值频率保持未知，不提供额外全量分析入口。指标、预算与回退详见[统计信息清单](optimizer-statistics.md)。
+`discover_parquet_table(files)` 与 `discover_object_parquet_table(uris, io)` 发现 Schema、页脚行数、压缩存储字节及有预算的页脚 NULL/包含范围等已有事实，不读取数据页或扫描补齐列统计。缺失的 NDV、NULL 数、平均宽度、常见值频率保持未知，不提供额外全量分析入口。指标、预算与回退详见[统计信息清单](optimizer-statistics.md)。
 
 重复路径保留袋重数，同一文件的页脚复用；全来源 NDV 不能累加各文件/行组 NDV。保留来源固定时必要的文件、Schema、行数和大小核验，以及合法已有统计。核对这些信息不是内容摘要或事务快照，本地文件仍须遵守不可变约定。空/全 NULL 的可证明事实可由元信息推导，不能用缺项伪造零值。
 
@@ -128,21 +128,22 @@ master 仍读取本地页脚固定 Schema、统计和行组，把文件及元信
 
 启动时通过对应 FileIO 检查每个不同文件的 Schema、行数、文件大小和有限行组元信息；结构不一致、对象缺失和非法 URI 明确失败，不跳过文件。重复 URI 保留输入 occurrence，元信息只检查一次。文件列表及元信息在该 master 实例内固定，更新需要重新部署注册；外部覆盖/删除仍可能导致查询失败，普通文件列表不提供事务快照或内容版本锁定。
 
-计划只保存原始逻辑 URI；HDFS 的进程内 HTTP bridge 地址不进入计划。Worker 直接从存储读取，无需本地源数据挂载，也不通过 master 下载数据。master 与每个 Worker 分别配置对应存储环境及固定 httpfs 扩展，见 [S3](../guides/storage/s3.md) 与 [HDFS](../guides/storage/hdfs.md)。远端基础统计来自页脚，尚不采集本地入口的列级页脚统计，不宣称同等优化器估算质量。
+计划只保存原始逻辑 URI；HDFS 的进程内 HTTP bridge 地址不进入计划。Worker 直接从存储读取，无需本地源数据挂载，也不通过 master 下载数据。master 与每个 Worker 分别配置对应存储环境及固定 httpfs 扩展，见 [S3](../guides/storage/s3.md) 与 [HDFS](../guides/storage/hdfs.md)。远端入口通过同一个 FileIO 元数据会话采集与本地相同的有预算列级页脚事实；不把读位置写入计划，也不以此宣称两种存储的计划或性能必然相同。
 
-
-## 远端来源性能待办
-
-下述列统计问题由扫描规划参考统一维护，后续可通过 [cspark-fix](../../skills/cspark-fix/SKILL.md) 按稳定锚点接单。记录不代表已实施或已批准具体机制；修复前重新核对当前调用链及固定版本上游实现。
 
 <a id="remote-parquet-column-statistics"></a>
-### 远端 Parquet 注册缺少列级页脚统计
+## 远端 Parquet 列统计
 
-- **分类 / 状态 / 层级**：未实现目标；已接受待实施；L1。主 owner 为本节，涉及 table 来源发现与 native planning 的统计消费。
-- **触发与影响**：相同 Parquet 经本地注册与精确远端文件注册进入规划时，优化器获得的列统计不同，可能影响范围推导、过滤与原生区域融合。统计仍在远端文件页脚中，不是 Metastore 数据缺失，也不是要求执行业务全量扫描。
-- **源码基线与事实**：2026-11-06 工作树，HEAD `efc8e407`、源码指纹 `0236264d36a49694d54fcd311db08a93cd1392b8f5bb6abf9e980175289f09cb`。`src/table/table.cpp::discover_parquet_table` 调用 `collect_parquet_footer_statistics`，`discover_object_parquet_table` 尚未收集同等列统计；`src/native_planning/query.cpp::register_source` 消费可信列范围。适用合同为本页“来源元信息统计”及[统计信息清单](optimizer-statistics.md)。
-- **反证与未核实项**：同机同制品 Q3 两种输入均为 5 Stage / 31 Task，结果严格一致；日期分支输出 150 / 6000 行表明内部过滤不同，但尚未逐条证明具体推导谓词或统计补齐后的性能收益。不能要求所有场景计划文本完全一致，也不能认定这解释了全部耗时差距。
-- **最小范围与完成条件**：在既有远端固定来源发现路径复用有预算的页脚列统计采集，保持证据来源、类型/NULL、缺失统计为未知、重复文件袋重数、固定身份及预算回退；不引入全表分析、Metastore 服务或新执行阶段。先核对固定 DuckDB Parquet 统计读取及测试，再实施。
-- **必要验证**：同文件本地/HDFS 的可用统计事实对齐；缺失/不支持统计、预算不足、重复文件、Schema 不一致、文件变化及取消失败边界；关闭可选优化时仍有合法计划。对 Q3 核对内部过滤与结果，再用同机同制品测量；S3 共用路径若受影响须纳入对应聚焦验证，不以 HDFS 结果外推。
+远端精确文件注册在已有 Schema、行数/字节和 row-group 读取后，复用 `src/table/parquet.cpp` 中本地与远端共用的 `footer_columns` 的列统计解码与保守合并。采集器接收 FileIO 返回的字符串位置，不把 HDFS/S3 URI 当本地路径规范化；身份、配置、连接及取消仍归原适配层。不新增协议、执行阶段、Metastore 或业务数据扫描。
 
-本项初始具名证据为 `runs/q3-local-hdfs-profile-20261106/analysis.html`、主采集 `runs/test-runner/20261106T095254Z-9272a8d7/report.json` 及其中 trace/CPU 栈。`runs/` 为可清理实验目录，后续接单须检查是否仍可访问；路径失效不等于缺陷已解决。列统计补齐尚未实施；HDFS 状态解析、连接复用及扫描适配现状见 [HDFS 指南](../guides/storage/hdfs.md#扫描适配与会话边界)。未来远端实验按实际授权执行。
+列块预算为每来源默认 10000，`discover_object_parquet_table` 的 `max_entries` 可取 `0..10000`，零跳过列统计，仍取得既有基础元数据与 row group。每个唯一文件只采集一次、只扣一次预算；重复 occurrence 的行数、字节和 NULL 数按袋累加，不能累加 NDV。全部 occurrence 指向同一不可变文件时保留该文件的 NDV 证据。预算耗尽、不完整或非法统计不把部分范围作为完整来源事实；缺统计、不支持类型及无限 DATE 等继续保持未知，不能伪造零值。
+
+实际读取固定 DuckDB **2.0.0**（归档 SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `extension/parquet/parquet_metadata.cpp` 列块/NULL/精确标志输出、`parquet_statistics.cpp` 缺统计及 NULL 有效性处理，以及 `test/sql/copy/parquet/test_parquet_stats.test`。采用原页脚事实与缺项保持未知的边界；本项目仍只把受支持、完整且精确的整数/有限 DATE 范围交给现有原生来源注册，不迁移上游全部类型统计推导，未运行上游测试套件。
+
+### 验证与测量边界
+
+`scan_test` 对同一组真实 DuckDB Parquet 比较本地与远端 FileIO 发现的列值和证据，覆盖重复文件、NULL/空/单点、有限/无限 DATE、不支持范围的类型、预算不足及零预算；S3 夹具使用 PyArrow `write_statistics=False` 验证缺统计保持未知和未知统计下的合法计划。HDFS 互操作核对精确整数范围、重复输入 NULL 重数及停止后拒绝发现；原适配层继续负责文件身份变化、在途取消及清理。最终范围回归的 6 项检查见 `runs/remote-parquet-statistics-20261110/regression/report.json`，不据此声明任意外部服务或全部 SQL 已覆盖。
+
+以下集群测量对应统计补齐、职责拆分前的制品，不作为本次拆分后制品的重测结果。独立 Linux Release 候选源码指纹 `5b4489365266a77d0af0c7ee26fc82a3363e19647848dfaebbcd691a36e7cd44` 在 193 主机以固定 SF10、相同资源、原生 HDFS 后端执行 Q3/Q18/Q75 的修改前/后及本地/HDFS 四组，每组预热一次、正式三次，共 48 次完整结果比较通过；53 个 HDFS 文件摘要逐一匹配本地固定清单。去掉来源 URI 差异后三条候选 HDFS 计划与原本地计划相同；本地前后计划相同。SQL 计时包含 PG 提交到完整消费，来源注册启动单独记录，结果统一写本轮专属 HDFS 前缀；未清共享缓存。
+
+该短程观察的 HDFS 耗时中位数，Q3 为 0.808→0.900 秒、Q18 为 1.837→1.726 秒、Q75 为 2.438→2.540 秒；Q18 实际请求字节中位数约减少 19%，Q75 任务从 80 增至 82。统计事实对齐不保证优化器选出的计划更快，也不消除读取缓冲、动态过滤和共享存储负载波动。193 计算资源独占不等于 HDFS 三节点存储独占，三次正式样本不能外推普遍稳定收益；逐轮 trace、归因边界及先前夹具导出失败记录见 `runs/remote-parquet-statistics-20261110/performance-3/analysis.html`。

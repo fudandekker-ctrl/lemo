@@ -31,7 +31,6 @@
 | Catalog 旧平铺只读查询的退役候选 | [Catalog 接口](../reference/catalog.md#flat-reference-read-retirement) |
 | PG 语义前端迁移评估 | [前端架构待办](../design/frontend.md#pg-semantic-frontend-migration) |
 | 真实派发吞吐与千 Worker 提交超时 | [master 调度](../design/master.md#dispatch-scale-rpc-timeouts) |
-| 远端 Parquet 列级页脚统计补齐 | [扫描规划](../reference/scan-planning.md#remote-parquet-column-statistics) |
 | 慢目录描述阻塞无关元信息请求 | [元信息服务](../design/metadata.md#metadata-description-lock-blocking) |
 | 规划取消与来源获取退出 | [master](../design/master.md#planning-cancellation-cooperation) |
 | local/cluster 来源准入策略的剩余范围 | [master 结果存储](../design/master.md#result-storage-modes) |

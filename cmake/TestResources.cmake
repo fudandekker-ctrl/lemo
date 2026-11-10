@@ -1,6 +1,7 @@
 # Preserve per-entry resource costs independently of boundary layers.
 if(COMMAND cspark_label_tests)
 cspark_label_tests(resource_1
+  statistics_contract
   native_region_compile_audit
   scheduler_offers
   runtime_filter_contract
