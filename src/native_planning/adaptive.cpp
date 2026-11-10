@@ -57,12 +57,11 @@ std::optional<physical::AdaptiveFragmentTemplate> prepare_native_adaptive_fragme
             }
             revised.nodes.front().fragment = encoded.fragment;
             auto children=checked->children();
-            children.front()=make_task_computation_base(encoded.fragment);
+            children.front()=encoded.checked;
             auto result=make_native_region_base(std::move(revised),sources,std::move(children));
             encoded.fragment=result->fragment();
             encoded.checked=std::move(result);
         }
-        if(!encoded.checked)encoded.checked=make_task_computation_base(encoded.fragment);
         return encoded;
     };
     return result;

@@ -121,9 +121,7 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
         return prepare_native_adaptive_fragment(session, checked->fragment(), checked);
     };
     callbacks.encode = [session](const physical::FragmentRequest &request) {
-        auto encoded = encode_native_region(*session, request);
-        encoded.checked=make_task_computation_base(encoded.fragment);
-        return encoded;
+        return encode_native_region(*session, request);
     };
     const auto filter=options.optimizer.rules.find(NativeOptimizerRule::RuntimeFilter);
     ExecutionPreparationFactory preparation_factory;

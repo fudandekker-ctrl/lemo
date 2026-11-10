@@ -176,3 +176,15 @@ AQE 保留 query/header 兼容、合成 ID 碰撞及上限的全量回退、完�
 `runs/q4-validation-view-comparison/summary.html` 保存同一 main 下的单变量远端 Q4 对照：生产构建差异仅 plan.cpp、typed_execution.cpp，新增私有头在双方源清单中保留，基线不引用；发布包仅 bin/cspark 不同。SF10 远端本地磁盘，不走 HDFS，不运行 Spark；前后各一次预热、各三次正式轮交错执行。8 次完整结果、公开描述和 EXPLAIN 一致，均为 17 Stage / 155 Attempt，同文件 DuckDB oracle、trace 覆盖及本轮服务清理全部通过；正式轮实际 CPU、内存及端口一致。EXPLAIN 不证明 AQE 最终 wire 逐字节一致；不是完整99 SQL或归档 nightly。
 
 正式轮中位数：计划校验 **37.61 → 34.64 ms**，减少 **2.96 ms / 7.88%**（前 36.40–47.72 ms，后 34.59–34.99 ms）；查询编译 **243.38 → 240.36 ms**；客户端到首次派发 **400.71 → 396.91 ms**；区域编译 **85.58 → 85.65 ms**，未改善。SQL 总耗时 **4.566 → 4.316 s**，共享环境不能把该差异归因成稳定整体收益。全部样本保留，预热按预先计划排除，阶段嵌套不相加。此次消除临时展开图只带来局部成本下降，剩余约35 ms校验仍未解释，不能据此关闭框架开销父问题。
+
+
+## 叶片段统一最终化
+
+本批仅收敛内部叶片段的协议验收出口：能力标记（含 Hash/Cartesian PartitionPairs）先确定，再由 `finalize_native_task_fragment` 创建不可变 TaskComputationBase，交给普通 lowering、Region 组装和 AQE。私有组装函数不导出未验收值；公开 `native_task_fragment` 仍验收可变返回值，外部文本/Protobuf 解码及工厂返回值不匹配的重新验收保持。编译器不在返回包装层再次验收或修改片段。DuckDB 输入绑定、LogicalOperator 校验和叶编码不变，未纳入临时 TaskSpec 转换及剩余流程优化。
+
+固定 DuckDB v2.0.0 的 Planner::VerifyPlan 和 test/extension/test_function_args_kwargs.test 中 debug_verify_serializer 的往返断言已核对：树绑定和显式调试序列化归上游，不作为本批删除对象；本批合并的是本项目协议层相同产物的验收，不迁入新算法，未运行上游测试。独立预期沿 Task 格式/引擎/输出签名与现有完整域、共享求值合同；新增断言核对最终化与既有可变入口的完整片段及规范编码一致，拒绝伪造引擎/结果签名及外部旧引擎载荷。本批实现与验证已完成，父问题尚未关闭。
+
+
+独立 agent 在完整隔离源码快照中审查初编、Region、AQE、可变工厂和外部解码链。初版签名检查提前的次序回退已修正：两入口均先协议验收，再检查签名，异常不发布；新增非法 Route 空输出、单元素 types/names 的拒绝反例，补审无剩余 finding。`runs/test-runner/20261110T054124Z-eb61e896/report.json` 的 15 项范围检查全部通过：native_fragment_codec、native_physical_pipeline、native_physical_contract、native_physical_adaptive、native_physical_mapping、native_physical_errors、native_physical_ordering、native_physical_aggregate_states、native_physical_optimizations、native_shared_runtime、task_protocol、task_definition、native_fragment_network、module_boundaries、documentation。初版报告另保留，不能替代修正后制品。
+
+主线 `4183f858` 的 HDFS 结果保留增量已无冲突整合；与本次文件无重叠，独立交互复审无新增问题，`runs/test-runner/20261110T054257Z-ad8b3ede/report.json` 的 native_fragment_network、task_protocol、task_definition 三项补测通过。远端整合制品 `runs/nightly/20261110t054307z-88d6dae3` 与已审九文件摘要一致；`runs/nightly/20261110t054808z-209fe68c/nightly.html` 的单轮 Q4 在 SF10 本地磁盘执行成功，完整结果、公开描述和 EXPLAIN 与上一版 `4155bc9d` 的已验候选一致，均为 17 Stage / 155 Attempt，oracle、trace 及本轮服务清理通过，完整核对保存在 `runs/leaf-finalization/assessment.json`。本轮不作性能结论，不等于完整99 SQL/nightly或AQE最终wire逐字节证明。

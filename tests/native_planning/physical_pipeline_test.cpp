@@ -184,6 +184,9 @@ void verify_execution_region_planning(const TableCatalog &tables) {
         try {
             c::compile_fragment(request, [&](const p::FragmentRequest &actual) {
                 auto encoded = encode_native_region(*native.session, actual);
+                check(encoded.checked && same_native_task_fragment(encoded.checked->fragment(),encoded.fragment),
+                    "native encoder did not publish its finalized computation");
+
                 if (bad_port) ++encoded.ports.front().native_port;
                 else encoded.fragment.output_schema.front().name = "forged";
                 return encoded;
