@@ -211,7 +211,7 @@ QueryService 按 FIFO 接纳查询调用上下文，同时最多保留64个；�
 
 完成/拒绝直接通知等待者，Stage/Query 退出立即消费未发送等待者；已发送请求仍按原未知提交、取消与期限排空。引用 miss 同身份完整回退，不能把先前未知接纳改成未接纳。新路径使用原接纳绝对期限及原单 RPC 期限，不在补装/回退时重新计时。缓存不参与 offers 排序、FIFO、每 Worker 4个发送额度或 TaskSet/Registry 状态裁决。协议、身份、版本、取消及恢复合同统一见 [Task 定义复用](../reference/protocols/task.md#worker-公共计算定义复用)。
 
-依据 Spark v4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `DAGScheduler.submitMissingTasks`（公共 taskBinary 序列化并广播、序列化失败终止提交）、`TorrentBroadcast.readBroadcastBlock`（按广播身份合并加载与本地复用）、`ShuffleMapTask.runTask` / `ResultTask.runTask`（每 Task 独立恢复可变执行对象）。已读 `BroadcastSuite` 的多线程访问、每 Executor 单实例、unpersist 后重用及 destroy 后拒绝断言，未运行上游套件。cspark 复用受检不可变 base，首发通过现有 Task 通道传输；没有 Torrent/P2P、跨查询缓存或新增 DAG 阶段，原 canonical 字符串仍按 Task 构造，不能声称全部编码/复制成本消失。
+依据 Spark v4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `DAGScheduler.submitMissingTasks`（公共 taskBinary 序列化并广播、序列化失败终止提交）、`TorrentBroadcast.readBroadcastBlock`（按广播身份合并加载与本地复用）、`ShuffleMapTask.runTask` / `ResultTask.runTask`（每 Task 独立恢复可变执行对象）。已读 `BroadcastSuite` 的多线程访问、每 Executor 单实例、unpersist 后重用及 destroy 后拒绝断言，未运行上游套件。cspark 复用受检不可变 base，首发通过现有 Task 通道传输；没有 Torrent/P2P、跨查询缓存或新增 DAG 阶段，Worker canonical可按[精确字节凭据](worker.md#worker-精确重放凭据共享)共享公共片段；动态部分与完整回退仍编码，不能声称全部编码/复制成本消失。
 
 ### Task 成功元信息一次性交接
 

@@ -5,7 +5,7 @@
 
 namespace cspark::worker_detail {
 using wire_text::require;
-TaskRuntime::Accepted TaskRuntime::admit_locked(RemoteTask request,std::string canonical,const Admission &admission,
+TaskRuntime::Accepted TaskRuntime::admit_locked(RemoteTask request,const TaskReplayProof &canonical,const Admission &admission,
     const std::function<void(AttemptReceipt &,const RemoteTask &)> &context) {
     const auto key=remote_task_key(request.spec.identity);
     if (admission.stopping)throw NetworkError("Worker stopping");
@@ -28,7 +28,7 @@ TaskRuntime::Accepted TaskRuntime::admit_locked(RemoteTask request,std::string c
         entry->execution = std::make_shared<RunningAttempt>();
         entry->execution->request = std::move(request);
         entry->artifacts = std::make_shared<AttemptArtifacts>();
-        entry->canonical = std::move(canonical);
+        entry->canonical = canonical;
         if(pre_cancelled) {
             entry->state_="cancelled";entry->cancellation_.cancel();entry->artifacts->request_cleanup_locked();
 
@@ -124,12 +124,12 @@ void TaskRuntime::fail_locked(AttemptReceipt &entry,TaskFailure failure) {
 void TaskRuntime::execution_exited_locked(AttemptReceipt &entry) {
     entry.execution->executor.reset();entry.artifacts->request_cleanup_locked();release_execution_locked(entry);
 }
-void TaskRuntime::forget_cleaned_locked(const std::string &key) {
+TaskRuntime::Entry TaskRuntime::forget_cleaned_locked(const std::string &key) {
     const auto found=receipts_.find(key);
-    if(found==receipts_.end())return;
+    if(found==receipts_.end())return {};
     require(!found->second->execution && !found->second->artifacts,
         "Attempt still owns execution or artifacts");
-    receipts_.erase(found);
+    auto retired=std::move(found->second);receipts_.erase(found);return retired;
 }
 uint32_t TaskRuntime::running_locked() const {
     uint32_t count=0;for(const auto &entry:running_attempts_)count+=entry.second->active;return count;

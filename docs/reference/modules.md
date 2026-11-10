@@ -72,6 +72,8 @@ master 服务的 DuckDB 规划实例由入口组合层持有并注入 native_pla
 
 Shuffle 批量获取仍由 `worker/shuffle_io.cpp` 的原 Executor 准入与计账；`transport/client.hpp` 只提供有界多 key 字节流和逐槽位事实，`transport/server.cpp` 仍拥有 artifact reader/文件工作池。摘要、输入安装及主备策略不下沉到 transport，DAG 的输出选择/失效权威不变，无新模块或线程。
 
+`protocol/task_replay.hpp` 仅描述原canonical元数据字节的分段所有权和精确比较，task.cpp/remote_task.cpp沿同一字段writer输出旧文本或分段凭据；不是计算行值serde。Worker沿私有缓存模板拥有注册/Query内的可选共享字节，TaskRuntime仍拥有接纳回执。见 [精确重放凭据](../design/worker.md#worker-精确重放凭据共享)。
+
 `worker/task_definition_cache.hpp` 的私有模板同时管理计算定义和 Broadcast 元信息，二者分开计费；protocol 拥有元信息提取、完整恢复和指纹，Coordinator 只提供普通 Broadcast 资格提示，最终合法性仍由完整合同判定。没有增加模块依赖。
 
 `worker/task_definition_cache.hpp` 是 Worker 私有的有界不可变定义缓存，不拥有 Attempt、输出或 DuckDB 可变计划；protocol 的定义专用绑定 codec 只能附接受检 base，完整 codec 仍拒绝缺失计算。worker client 的 `TaskDefinitionState` 是 Backend 私有的查询派发辅助索引，只协调已计费的首发等待与提示。TaskSet/Backend 在原取消和接纳期限内退出等待，Registry 与 TaskRuntime 的接纳/未知账本不变，无新模块/线程。

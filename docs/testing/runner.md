@@ -436,6 +436,8 @@ SQL完成到结果消费的事件验证选择pg_gateway（Query ID先通知、�
 
 Task 成功元信息的聚焦入口为 `task_result_metadata`（真实注册/通知链路开启时逐 Task 一次合并读取、关闭时原两步 RPC；真实 Worker 与旧检查一致、身份/摘要拒绝、取消/超时、文件存在性及退役；独立大信封边界和受控旧路径标记）、`master_result_progress`（新读取两份额度/FIFO、一次读取、旧路径回退、取消排空和坏回复拒绝）。`master_control_status` / `master_control_recovery` 与两项 network recovery 保留状态及 DAG 交接；`membership_wire` / `cluster_registry` 核对能力的注册代与兼容；`worker_publication_cleanup` 保留读者保护回收合同。源码/夹具断言与实际执行结果分别报告，不将受控大响应模型称为真实万分区生产验收。
 
+`task_definition` 还覆盖分段重放与旧canonical的逐字节等价、引号/反斜杠及不同分段边界、完整/引用双向重放、共享字节淘汰持有/额度归还、不同计算/输入拒绝、2MiB合法动态字段和零共享额度真实Worker回退。取消、执行退出与删除失败/重试的回执寿命由原`worker_publication_cleanup`及其TaskRuntime/ArtifactLifecycle夹具共同验证。
+
 `task_definition` 同时覆盖 Broadcast 元信息包的精确恢复、位置与内容身份区分、空块/重复出现、坏覆盖、首发合并、旧能力和 miss/额度回退，以及真实 Worker 输入读取、规范重放、注册替换和重启；已安装能力下删除 Broadcast 生产输出的 DAG 补算核对结果42。
 
 `task_definition` 聚焦 Stage 公共定义：真实注册查询开关及缓存拒绝、已安装定义能力下删除选中输出的 DAG 重算并核对结果42、真实 Worker 完整/引用规范重放、身份/绑定拒绝、同地址重启与注册替换；受控 gRPC peer 断言首发合并、引用 miss 回退、未知后 Busy/回退、大信封保留完整请求域、等待取消与异期限及实际 TaskSet 期限事件；私有缓存夹具断言持有者计费和迟到装载拒绝。恢复与公平策略沿 `master_control_recovery`、`network_concurrent_recovery`、`network_managed_recovery`、`master_dispatch_pipeline`、`master_scheduler_events` 补验。夹具不证明真实多机容量或端到端加速。

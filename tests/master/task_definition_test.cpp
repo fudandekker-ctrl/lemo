@@ -7,6 +7,7 @@
 #include "../native_resource_fixture.hpp"
 #include "../../src/worker/task_definition_cache.hpp"
 #include "../../src/protocol/worker_wire.hpp"
+#include "../../src/protocol/task_replay.hpp"
 #include "../../src/transport/detail.hpp"
 #include <transport.grpc.pb.h>
 #include <grpcpp/grpcpp.h>
@@ -99,6 +100,69 @@ RemoteTask broadcast_task_value() {
     object.blocks={{0,{task.spec.identity.query_id,7,0,0},"producer-incarnation",0,0}};
     object.version=broadcast_version(task,object);task.broadcasts={object};task.broadcast_metadata_eligible=true;return task;
 }
+void replay_cases() {
+    using Bytes=TaskReplayProof::Bytes;
+    const auto owned=[](std::string text){return std::make_shared<const std::string>(std::move(text));};
+    const auto a=owned("ab"),b=owned("c"),c=owned("a"),d=owned("bc");
+    check(TaskReplayProof({a,b})==TaskReplayProof({c,d}),"replay compared segment boundaries instead of bytes");
+    check(!(TaskReplayProof({a,b})==TaskReplayProof({c,owned("bd")})),"replay missed differing equal-length bytes");
+    check(TaskReplayProof({owned(""),a,b})==TaskReplayProof("abc"),"empty replay piece changed comparison");
+    check(TaskReplayProof(std::string("a\0b",3))==TaskReplayProof({owned(std::string("a\0",2)),owned("b")}),"replay byte comparison truncated NUL");
+    std::map<std::pair<std::string,bool>,Bytes> fragments;
+    const auto share=[&](const std::string &raw,bool quoted) {
+        auto key=std::make_pair(raw,quoted);auto &bytes=fragments[key];if(!bytes)bytes=owned(replay_bytes(raw,quoted));return bytes;
+    };
+    for(auto task:{task_value(),broadcast_task_value()}) {
+        task.spec.output_directory="/replay/quote\"slash\\世界";
+        const auto text=encode_remote_task(task);const auto first=make_task_replay(task,share),second=make_task_replay(task,share);
+        check(first.flatten()==text && first==TaskReplayProof(text) && first==second,"replay differs from old canonical bytes/escaping");
+        bool shared=false;for(const auto &left:first.pieces())for(const auto &right:second.pieces())if(left==right)shared=true;
+        check(shared && first.pieces().size()>1,"replay did not share immutable common bytes");
+        auto restored=decode_remote_task(text);check(make_task_replay(restored,share)==first,"saved/legacy decode changed replay");
+        const auto binding=protobuf::definition_binding_to_wire(task);auto decoded=protobuf::definition_binding_from_wire(binding,task.spec.computation_base);
+        check(make_task_replay(decoded,share)==first,"full/reference reconstruction changed replay");
+        auto changed=task;changed.log_context.request_id="different-log";changed.broadcast_metadata_eligible=!task.broadcast_metadata_eligible;
+        check(make_task_replay(changed,share)==first,"advisory fields changed replay identity");
+        changed=task;changed.spec.identity.attempt_id++;check(!(make_task_replay(changed,share)==first),"replay ignored Attempt");
+        changed=task;changed.registration="other-registration";check(!(make_task_replay(changed,share)==first),"replay ignored registration");
+        changed=task;changed.spec.output_directory="/different/output";check(!(make_task_replay(changed,share)==first),"replay ignored output binding");
+        if(task.files.empty()) {
+            auto query=test::resource_query_fixture();query.native_blocks[0].projections[0].expression=integer_expression(43);
+            changed=task;changed.spec.computation_base=make_task_computation_base(test::fixed_task_fragment(query,{}));
+            check(!(make_task_replay(changed,share)==first),"replay ignored computation changes");
+        }
+        if(!task.files.empty()) {
+            changed=task;changed.input_sha256[0]=std::string(64,'c');changed.broadcast_inputs=changed.input_sha256;
+            changed.broadcasts[0].version=broadcast_version(changed,changed.broadcasts[0]);
+            check(!(make_task_replay(changed,share)==first),"replay ignored selected content changes");
+            changed=task;changed.files[0].fallback_key="changed";check(!(make_task_replay(changed,share)==first),"replay ignored backup location");
+            auto partial=binding;auto metadata=protobuf::take_broadcast_metadata(partial);protobuf::restore_broadcast_metadata(partial,*metadata);
+            check(make_task_replay(protobuf::definition_binding_from_wire(partial,task.spec.computation_base),share)==first,"metadata reference differs from complete replay");
+            changed=task;changed.broadcasts[0].version=std::string(64,'c');bool rejected=false;
+            try{(void)make_task_replay(changed,share);}catch(const std::exception &){rejected=true;}
+            check(rejected,"replay skipped complete Broadcast validation");
+        }
+        const auto refused=make_task_replay(task,[](const auto &,bool)->Bytes{return {};});
+        check(refused.pieces().size()==1 && refused==first && make_task_replay(task,{})==first,"refused/disabled sharing changed old fallback");
+        task.spec.computation_base.reset();task.spec.native_fragment=decoded.spec.computation_base->fragment();
+        check(make_task_replay(task,share)==first,"standalone fragment fallback changed replay");
+    }
+    auto huge=task_value();huge.spec.output_directory="/"+std::string(2*1024*1024,'x');
+    const auto flat=encode_remote_task(huge);check(make_task_replay(huge,share).flatten()==flat && make_task_replay(huge,{})==TaskReplayProof(flat),"large legal request narrowed replay domain");
+    const std::string raw="a\"\\b";const auto escaped=replay_bytes(raw,true);
+    check(replay_matches(escaped,raw,true) && !replay_matches(escaped,"other",true),"shared candidate trusted digest instead of actual escaped bytes");
+    // The real private cache algorithm must retain byte charges after indexes
+    // disappear, without retaining computation graphs or caller buffers.
+    Environment total("CSPARK_REPLAY_SHARED_BYTES","1024"),query("CSPARK_REPLAY_QUERY_BYTES","1024");
+    worker_detail::TaskMetadataCache<std::string> cache("CSPARK_REPLAY_SHARED_BYTES","CSPARK_REPLAY_QUERY_BYTES");
+    worker_detail::TaskMetadataCache<std::string>::Key key{"registration","canonical","query","digest",1};
+    auto loading=cache.begin(key,1024);check(bool(loading),"replay cache rejected available quota");auto lease=loading->publish(owned(escaped));
+    TaskReplayProof retained(std::vector<Bytes>{lease.base});lease={};loading.reset();cache.clear({},"query");
+    check(retained.flatten()==escaped && !cache.find(key) && !cache.begin(key,1024),"eviction invalidated replay or returned retained quota");
+    retained=TaskReplayProof();loading=cache.begin(key,1024);check(bool(loading),"last replay holder did not return quota");
+    cache.clear("replacement");check(!loading->publish(owned(escaped)),"late replay loader survived registration replacement");
+}
+
 void metadata_codec_cases() {
     auto task=broadcast_task_value();const auto original=protobuf::definition_binding_to_wire(task);auto binding=original;
     auto metadata=protobuf::take_broadcast_metadata(binding);check(bool(metadata),"missing Broadcast metadata");
@@ -327,11 +391,16 @@ void worker_cases(const fs::path &root) {
     wrong=request;wrong.mutable_binding()->mutable_spec()->mutable_native_fragment();check(!call(wrong,reply).ok(),"ambiguous binding accepted");
     // Full legacy replay must preserve the same canonical receipt across formats.
     client.submit(worker.incarnation(),task);check(client.stats().executions==1,"full fallback changed Attempt canonical identity");
+    auto reverse=task;reverse.spec.identity.task_id=1;client.submit(worker.incarnation(),reverse);
+    await([&]{return terminal_task_status(client.status(worker.incarnation(),reverse.spec.identity).state);});
+    auto reversed=envelope(reverse,worker.incarnation());check(call(reversed,reply).ok(),"legacy-first inline replay changed identity");
+    reversed.clear_definition();check(call(reversed,reply).ok() && !reply.missing() && client.stats().executions==2,"legacy-first reference replay duplicated execution");
+
     wrong=request;wrong.mutable_binding()->mutable_spec()->set_output_directory("/changed");
     check(!call(wrong,reply).ok(),"reference changed an accepted Attempt binding");
     restart=request;endpoint=worker.endpoint();incarnation=worker.incarnation();
     client.close_query(worker.incarnation(),task.spec.identity.query_id);check(!call(request,reply).ok(),"closed query regained definition");
-    worker.set_cluster_registration("replacement");wrong=request;wrong.mutable_binding()->set_registration("replacement");wrong.mutable_binding()->mutable_spec()->mutable_identity()->set_query_id("new-query");
+    worker.set_cluster_registration("replacement");await([&]{return client.inventory(worker.incarnation()).registration_ready;});wrong=request;wrong.mutable_binding()->set_registration("replacement");wrong.mutable_binding()->mutable_spec()->mutable_identity()->set_query_id("new-query");
     check(call(wrong,reply).ok() && reply.missing(),"new registration inherited old definition");
     }
     WorkerServer replacement(endpoint,"127.0.0.1",root);replacement.start();replacement.set_cluster_registration("registration");
@@ -424,5 +493,5 @@ void registered_query(const fs::path &root,bool enabled,bool capacity=true,bool 
 }
 }
 int main(){const auto root=fs::temp_directory_path()/("cspark-definition-"+std::to_string(getpid()));
-    try{metadata_codec_cases();metadata_client_cases();client_cases();cache_cases();metadata_worker_cases(root/"metadata-worker",true);metadata_worker_cases(root/"metadata-zero",false);worker_cases(root/"worker");registered_recovery(root/"recovery");registered_recovery(root/"broadcast-recovery",true);registered_query(root/"on",true);registered_query(root/"off",false);registered_query(root/"uncached",true,false);registered_query(root/"metadata-off",true,true,false);fs::remove_all(root);std::cout<<"PASS Task definition reuse\n";return 0;}
+    try{replay_cases();metadata_codec_cases();metadata_client_cases();client_cases();cache_cases();metadata_worker_cases(root/"metadata-worker",true);metadata_worker_cases(root/"metadata-zero",false);worker_cases(root/"worker");{Environment off("CSPARK_REPLAY_SHARED_BYTES","0");worker_cases(root/"replay-off");metadata_worker_cases(root/"replay-off-broadcast",true);}registered_recovery(root/"recovery");registered_recovery(root/"broadcast-recovery",true);registered_query(root/"on",true);registered_query(root/"off",false);registered_query(root/"uncached",true,false);registered_query(root/"metadata-off",true,true,false);fs::remove_all(root);std::cout<<"PASS Task definition reuse\n";return 0;}
     catch(const std::exception &error){std::cerr<<error.what()<<'\n';fs::remove_all(root);return 1;}}

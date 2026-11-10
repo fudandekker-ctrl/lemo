@@ -1,3 +1,4 @@
+#include "task_replay.hpp"
 #include "cspark/protocol/task.hpp"
 #include "cspark/storage/uri.hpp"
 #include "cspark/storage/immutable_file.hpp"
@@ -1041,7 +1042,8 @@ bool task_protocol_compatible(const TaskSpec &spec, uint32_t advertised_protocol
     return fragment && advertised_protocol >= required_task_protocol(spec);
 }
 namespace {
-std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation) {
+std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation,
+    const std::function<void(std::ostringstream &,const std::string &)> &computation = {}) {
     check_spec(spec);
     std::ostringstream out;
     out << "CSPARK_TASK " << required_task_protocol(spec) << '\n'; identity(out, spec.identity);
@@ -1057,7 +1059,10 @@ std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation
     }
     out << "output_directory " << std::quoted(spec.output_directory.string()) << '\n';
     if (include_computation) {
-        if (spec.computation_base) out << spec.computation_base->encoded_fragment();
+        if (spec.computation_base) {
+            if(computation)computation(out,spec.computation_base->encoded_fragment());
+            else out << spec.computation_base->encoded_fragment();
+        }
         else native_fragment(out, *task_native_fragment(spec));
     }
 
@@ -1230,6 +1235,14 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
 }
 
 } // namespace
+TaskTextParts task_text_parts(const TaskSpec &spec) {
+    if(!spec.computation_base)throw std::invalid_argument("replay parts require checked computation");
+    TaskTextParts parts;parts.computation=&spec.computation_base->encoded_fragment();
+    parts.suffix=encode_task_spec_impl(spec,true,[&](auto &out,const auto &) {
+        parts.prefix=out.str();out.str("");
+    });
+    return parts;
+}
 std::string encode_task_spec(const TaskSpec &spec) {
     return encode_task_spec_impl(spec, true);
 }

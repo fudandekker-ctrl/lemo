@@ -1,5 +1,6 @@
 #pragma once
 #include "attempt_artifacts.hpp"
+#include "../protocol/task_replay.hpp"
 #include "cancellation_marks.hpp"
 #include "cspark/executor/executor.hpp"
 #include <deque>
@@ -17,7 +18,8 @@ struct RunningAttempt {
 struct AttemptReceipt {
     std::shared_ptr<const LogContext> log_context;
     TaskIdentity identity;
-    std::string registration, canonical;
+    std::string registration;
+    TaskReplayProof canonical;
     std::shared_ptr<RunningAttempt> execution;
     std::shared_ptr<AttemptArtifacts> artifacts;
     bool error_reported = false;
@@ -54,7 +56,7 @@ public:
     struct Accepted {Entry entry;bool inserted;};
     struct Cancellation {std::string state;bool queued;};
     // The caller validates and canonically encodes the same owned request.
-    Accepted admit_locked(RemoteTask request,std::string canonical,const Admission &,
+    Accepted admit_locked(RemoteTask request,const TaskReplayProof &canonical,const Admission &,
         const std::function<void(AttemptReceipt &,const RemoteTask &)> &context);
     Cancellation cancel_locked(const std::string &key);
     // Fence/cancel only. True acknowledges cleanup already confirmed by the reaper.
@@ -69,7 +71,7 @@ public:
     void release_execution_locked(AttemptReceipt &);
     // Cleanup must first revoke transport reads, drain metadata readers and
     // successfully delete files. Only then acknowledge receipt reclamation.
-    void forget_cleaned_locked(const std::string &key);
+    Entry forget_cleaned_locked(const std::string &key);
     void query_cleaned_locked(const std::string &query) {closing_queries_.erase(query);}
     void reap_marks_locked(CancellationMarks::Clock::time_point now) {closed_queries_.reap(now);cancelled_attempts_.reap(now);}
     bool query_closed_locked(const std::string &query) const;

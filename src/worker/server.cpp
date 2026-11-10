@@ -161,6 +161,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     struct PendingStatus { std::string registration; TaskStatusUpdate update; };
     std::map<std::string,PendingStatus> pending_status;
     worker_detail::TaskDefinitionCache definitions;
+    worker_detail::TaskMetadataCache<std::string> replay_fragments{"CSPARK_REPLAY_SHARED_BYTES","CSPARK_REPLAY_QUERY_BYTES"};
     uint64_t next_observation_sequence = 0;
     std::function<void()> task_status_callback;
     bool cluster_managed = false;
@@ -382,7 +383,8 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             auto entry=it->second;
             if(entry->is_active() || (entry->artifacts && entry->artifacts->has_readers_locked()))continue;
             if(!remove_attempt_files(key,entry,true,cleanup))continue;
-            pending_status.erase(key);attempts.forget_cleaned_locked(key);
+            pending_status.erase(key);auto retired=attempts.forget_cleaned_locked(key);entry.reset();
+            cleanup.run([&]{retired.reset();return true;});
         }
         for(const auto &query:queries) {
             const bool held=std::any_of(attempts.receipts_locked().begin(),attempts.receipts_locked().end(),[&](const auto &item) {
@@ -412,11 +414,30 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             auto entry=it->second;
             if(entry->is_active() || (entry->artifacts && entry->artifacts->has_readers_locked())) {drained=false;continue;}
             if(!remove_attempt_files(key,entry,true,cleanup)) {drained=false;continue;}
-            pending_status.erase(key);attempts.forget_cleaned_locked(key);
+            pending_status.erase(key);auto retired=attempts.forget_cleaned_locked(key);entry.reset();
+            cleanup.run([&]{retired.reset();return true;});
         }
         const bool complete=drained && cache_drained;
         if(complete)attempts.query_cleaned_locked(query);
         return complete;
+    }
+
+    TaskReplayProof::Bytes share_replay_bytes(const std::string &registration,const std::string &query,
+        const std::string &raw,bool quoted) {
+        worker_detail::TaskMetadataCache<std::string>::Key key{registration,"canonical",query,
+            fingerprint_bytes(raw).sha256,quoted?1u:0u};
+        auto found=replay_fragments.find(key);
+        // A digest is only an index. Even a colliding key must match all bytes;
+        // otherwise the caller keeps the original complete-string path.
+        if(found)return replay_matches(*found.base,raw,quoted)?found.base:nullptr;
+        size_t size=raw.size();if(quoted)for(char ch:raw)size+=(ch=='"' || ch=='\\');
+        auto loading=replay_fragments.begin(key,size+256);
+        if(!loading)return {};
+        auto bytes=std::make_shared<const std::string>(replay_bytes(raw,quoted));
+        std::lock_guard<std::mutex> lock(mutex);
+        if(stopping || attempts.query_closed_locked(query) ||
+            (cluster_managed && (registration.empty() || registration!=cluster_registration || !registration_cleanup_queries.empty())))return {};
+        return loading->publish(std::move(bytes)).base;
     }
 
     Response handle(Operation command, const Request &call) {
@@ -495,7 +516,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             retained_changed.notify_all();
             // The existing reaper owns physical cleanup. A lifecycle RPC must
             // not delete files or wait for readers/quotas to drain.
-            lock.unlock();definitions.clear({},query);broadcast_metadata.clear({},query);
+            lock.unlock();definitions.clear({},query);broadcast_metadata.clear({},query);replay_fragments.clear({},query);
             reply(0, closed ? "closed" : "draining"); return response;
         }
         if (command == Operation::Submit) {
@@ -514,10 +535,14 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             require(request.broadcast_inputs.empty() || !request.broadcasts.empty(),
                 "current Worker requires complete Broadcast object descriptors");
             require(!request.spec.output_ports.empty() && request.spec.output_ports.size()<=128, "task output port limit");
-            auto canonical = encode_remote_task(request);
+            TaskReplayShare sharing;
+            if(replay_fragments.enabled())sharing=[&](const auto &bytes,bool quoted) {
+                return share_replay_bytes(request.registration,request.spec.identity.query_id,bytes,quoted);
+            };
+            auto canonical = make_task_replay(request,sharing);
             {
                 std::lock_guard<std::mutex> lock(mutex);
-                const auto accepted=attempts.admit_locked(std::move(request),std::move(canonical),
+                const auto accepted=attempts.admit_locked(std::move(request),canonical,
                     {bool(stopping),cluster_managed,!registration_cleanup_queries.empty(),resources->ready_locked(),
                         cluster_registration,resources->slots_locked(),resources->status_locked().revision},
                     [this](AttemptReceipt &entry,const RemoteTask &task) {
@@ -1284,7 +1309,7 @@ void WorkerServer::set_cluster_registration(const std::string &registration, uin
         if(it->second.registration!=registration)it=impl_->pending_status.erase(it);else ++it;
     // Slow deletion/retry belongs to the existing bounded maintenance owner.
     impl_->retained_changed.notify_one();impl_->task_ready.notify_all();
-    lock.unlock();impl_->definitions.clear(registration);impl_->broadcast_metadata.clear(registration);
+    lock.unlock();impl_->definitions.clear(registration);impl_->broadcast_metadata.clear(registration);impl_->replay_fragments.clear(registration);
 }
 void WorkerServer::set_task_status_callback(std::function<void()> callback) {
     std::lock_guard<std::mutex> lock(impl_->mutex);impl_->task_status_callback=std::move(callback);
