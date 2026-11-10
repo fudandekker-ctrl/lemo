@@ -4,7 +4,7 @@ Worker 只执行 NativeTaskFragment。protobuf 操作码固定为 9，文本固�
 
 Worker 接纳 1–128 个独立布局的输出端口，每个端口可包含多个 Hash/Range 桶；全部端口共同提交、选择和重试一个 Attempt。公共定义见[TaskSpec / ResultManifest](../../../include/cspark/protocol/task.hpp)和[NativeTaskFragment](../../../include/cspark/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。
 
-Task 编解码支持原生 v6～v76（不含 v27）：table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
+Task 编解码支持原生 v6～v75（不含 v27）：table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
 
 内部 RPC 使用生成的 protobuf；下文版本号是保存格式及能力门禁，不是网络文本信封。
 
@@ -589,11 +589,11 @@ Task35 输出 port 沿用 Task34 的有序复合键尾部编码，即使本任�
 
 仅接受两个来源、两个实际等值键、无宽 Join/聚合状态/窗口/Range/Union 等混合能力的普通 Inner 图。Worker 恢复实际 LP 后再次核验 Inner、Hash 分区资格和固定键；标志不授权 Outer 拆分。配对完整性由执行计划的 PartitionPairs(9) 读取集合证明；Task仍携带不可变的实际文件集合，不新增 Worker 调度权威。MapRange(10) 是 master 的广播 probe 读取安排，使用已有广播/MapPipeline Task能力。
 
-## 格式26：完整执行区域与 Task76
+## 格式26：完整执行区域
 
 格式26 的 payload 是有界拓扑计算图，每项保存既有原生片段及输入端口到先前计算或区域外部端口的唯一绑定。payload v2 为计算节点增加 `shared` 位（固定 build `cspark-native-13`）；仅 shared 节点允许被多个后续端口引用，恢复为一次原生 CTE 生产；V3 按显式输出和引用关系核对共享。V1/V2 已退役，读取入口拒绝。图不允许嵌套区域、前向/循环引用、未声明共享的重复引用、内部重复求值、游离节点、重复或缺失外部输入以及 Schema 不一致；区域输出由 V3 的 `(port,node)` 映射声明。外层 Single 是无键的图信封，不表示全局单任务，完整输入域由内层计算合同与任务映射共同验证。
 
-master 通过编译期展开复用逐节点完整输入、Hash/广播域和块覆盖验证；Worker 恢复并检查每个原生载荷，再将内部边重绑为同一次本地执行的原生树。内部边不产生文件、Attempt 或独立恢复状态。范围/排序及聚合私有值合同不因包装成区域而放宽。格式26 当前最低要求 Task76（早期 Task36 已不足以执行 Region）；格式27配对叶节点独立要求Task37，格式28 codec/lineage叶节点独立要求Task38，Region 包装统一至少要求Task76，派发和解码均核对内部最高能力，旧 Worker 拒绝；Task36 保留 Task35 的输出布局尾部编码及实际图能力核对。
+master 通过编译期展开复用逐节点完整输入、Hash/广播域和块覆盖验证；Worker 恢复并检查每个原生载荷，再将内部边重绑为同一次本地执行的原生树。内部边不产生文件、Attempt 或独立恢复状态。范围/排序及聚合私有值合同不因包装成区域而放宽。格式26 的计算协议从 Task36 起，取内部叶节点能力的最大值；格式27配对叶节点独立要求Task37，格式28 codec/lineage叶节点独立要求Task38，Region 包装保留内部实际最高能力，消息编码与解码均核对内部实际最高能力，并保留输出布局尾部编码及实际图能力校验。
 
 区域图含1至128个计算（Union 的某个任务分支可只有根计算），外部端口与 payload 继续遵守既有128端口/1MiB上限。超过能力明确拒绝，不自动退回逐算子文件执行。执行失败重试整个区域分区任务，Exchange 失效沿已有选中输出与 FetchFailed 路径处理；不引入 master 重启恢复。
 
@@ -655,7 +655,7 @@ Worker 恢复重新证明实际窗口分区键至来源字段的直接映射，�
 
 Region 仅接纳 V3，必须显式声明非空 `outputs` 和 `(port,node)`；单输出声明 `(0,末节点)`。V1/V2 在解析拓扑和进入执行前明确拒绝，不自动迁移、重放或恢复旧载荷。文本 Task、Protobuf 内嵌片段和计算定义使用同一校验入口；singleton 仍原样保留已校验的 V3 工厂产物。
 
-V3 Region 最低要求 Task76，包含叶节点的能力校验继续保留；下文各算子的原有 Task 编号适用于独立叶子，包装为 Region 后统一至少要求 Task76；Worker 宣告 Task76，派发到 Task75 及更旧 Worker 前明确拒绝。master 与 Worker 应协同升级：旧 master 不识别 Task76 Worker，新 master 不向旧 Worker 派发 Region。升级前排空旧查询；旧 Region Task/计算定义不可跨版本接续，需从 SQL 重新规划。native build 与内部值编码不因本次 Region 退役改变，非 Region 叶子沿用各自能力编号。
+开发阶段 master、Worker 及相关客户端使用同一份源码统一构建并重启，不维护跨版本混部、滚动升级或旧任务接续路径。Region 使用实际内部计算协议，不设置独立升级围栏；Task75 只表示结果交付包装，仍保留其与普通计算消息的格式区分。Region V3、叶子计算、输出映射和消息内容的合法性校验始终执行，V1/V2 明确拒绝。native build 与内部值编码不因本次调整改变。
 
 首项必须是 port=0，端口与节点唯一，覆盖所有 Task 输出。每个输出独立匹配叶节点 Schema、布局和桶域；内部引用或输出重复消费同一节点时必须声明共享。编译校验可展开为独立证明节点，运行时保持一个原生共享 CTE 图，各 Shuffle sink 直接消费借用批次。任一 sink 失败不得发布其余端口，取消中断同一连接；见[共享计算合同](../../work-items/native-task-multi-output.md)。
 

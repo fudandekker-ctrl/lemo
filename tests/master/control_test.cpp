@@ -317,8 +317,8 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     if (multi_output) {
         auto &producer=plan.stages.at(3);const auto base=*producer.native_fragment;
         const auto source=base.sources.front().port;
-        producer.native_fragment=make_native_region({{{1,base,{{source,0,source,{}}},true},
-            {2,base,{{source,1,0,{}}}},{3,base,{{source,1,0,{}}}}},{{0,2},{1,3}}},base.sources);
+        producer.native_fragment=make_native_region_base({{{1,base,{{source,0,source,{}}},true},
+            {2,base,{{source,1,0,{}}}},{3,base,{{source,1,0,{}}}}},{{0,2},{1,3}}},base.sources)->fragment();
         producer.tasks.front().output_ports.push_back({1,OutputLayout::Single,1,0,0});
         plan.stages.at(4).tasks.front().inputs.front().producer->port=1;
     }

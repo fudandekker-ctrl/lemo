@@ -193,8 +193,6 @@ struct NativeTaskRegion {
 };
 bool is_native_region(const NativeTaskFragment &);
 NativeTaskRegion decode_native_region(const NativeTaskFragment &);
-// New computations require explicit outputs; V1/V2 wire is rejected.
-NativeTaskFragment make_native_region(NativeTaskRegion, std::vector<NativeTaskSource>);
 NativeTaskFragment native_output_fragment(const NativeTaskFragment &, uint32_t port);
 uint32_t native_task_protocol(const NativeTaskFragment &fragment);
 void validate_native_task_fragment(const NativeTaskFragment &fragment);

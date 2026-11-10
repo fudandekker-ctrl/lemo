@@ -32,7 +32,7 @@ RemoteTask task_for(const std::string &query,const fs::path &input,bool multiple
         region.nodes={{1,fragment,{{port,0,port,{}}},true},
             {2,fragment,{{port,1,0,{}}}},{3,fragment,{{port,1,0,{}}}}};
         region.outputs={{0,2},{1,3}};
-        fragment=make_native_region(std::move(region),fragment.sources);
+        fragment=make_native_region_base(std::move(region),fragment.sources)->fragment();
     }
     task.spec.native_fragment=fragment;
     task.spec.input_ports={{port,{0}}};
