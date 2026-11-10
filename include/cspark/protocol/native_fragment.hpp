@@ -189,10 +189,11 @@ struct NativeRegionOutput {
 };
 struct NativeTaskRegion {
     std::vector<NativeExecutionRegionNode> nodes;
-    std::vector<NativeRegionOutput> outputs; // Empty: legacy single output from the last node.
+    std::vector<NativeRegionOutput> outputs; // Nonempty explicit V3 output mapping.
 };
 bool is_native_region(const NativeTaskFragment &);
 NativeTaskRegion decode_native_region(const NativeTaskFragment &);
+// New computations require explicit outputs; V1/V2 wire is rejected.
 NativeTaskFragment make_native_region(NativeTaskRegion, std::vector<NativeTaskSource>);
 NativeTaskFragment native_output_fragment(const NativeTaskFragment &, uint32_t port);
 uint32_t native_task_protocol(const NativeTaskFragment &fragment);

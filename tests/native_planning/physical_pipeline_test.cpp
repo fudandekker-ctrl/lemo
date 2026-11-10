@@ -294,9 +294,15 @@ void verify_shared_union_execution(const TableCatalog &tables,const fs::path &ro
             DuckDBPlan native{[&](duckdb::Connection &connection) {
                 std::vector<NativeFileInput> inputs;
                 for(const auto &source:fragment.sources)inputs.push_back({source.port,{tables.at("l").files.front().string()},false,{}});
-                return restore_native_task(connection,fragment,inputs);
+                return restore_native_task(connection,fragment,inputs,
+                    [&](uint32_t port,const duckdb::vector<duckdb::LogicalType> &) {
+                        check(port==0,"shared Union cancellation selected another output");
+                        return NativeTaskOutputSink{[&](duckdb::DataChunk &) {
+                            ++batches;cancelled.request_stop();cancelled.check_stopped();
+                        }};
+                    });
             }};
-            try {cancelled.query(native,[&](duckdb_data_chunk) {++batches;cancelled.request_stop();return true;});}
+            try {cancelled.query(native,[](duckdb_data_chunk) {return true;});}
             catch(const Cancelled &) {stopped=true;}
             check(stopped && batches==1,"shared Union ignored cancellation during output consumption");
         }
@@ -312,6 +318,11 @@ void verify_default_execution_regions(const TableCatalog &tables) {
     const auto local = compile_native_query(scan,tables,3,options);
     check(local.stages.size() == 1 && local.stages.front().exchanges.empty() &&
         is_native_region(*local.stages.front().native_fragment), "Source/Project must execute in one default Stage");
+    const auto single_region = decode_native_region(*local.stages.front().native_fragment);
+    check(single_region.outputs.size()==1 && single_region.outputs[0].port==0 &&
+        single_region.outputs[0].node==single_region.nodes.size() &&
+        local.stages.front().native_fragment->payload.rfind("CSPARK_REGION 3 ",0)==0,
+        "new single-output compilation retained an implicit Region output");
     {
         auto multiple=tables;
         multiple.at("l").files.resize(4,multiple.at("l").files.front());
@@ -406,8 +417,8 @@ void verify_default_execution_regions(const TableCatalog &tables) {
     const auto region = decode_native_region(*sink->native_fragment);
     check(region.nodes.size() >= 2 && sink->tasks.size() == 1, "complete sorted region lost its Single domain");
     const auto spec = plan_task_spec(sorted,*sink,sink->tasks.front(),{"region-contract",sink->id,0,0},"/region");
-    check(required_task_protocol(spec) == 49 && !task_protocol_compatible(spec,48) &&
-        task_protocol_compatible(spec,49), "region failed to gate old Workers");
+    check(required_task_protocol(spec) == 76 && !task_protocol_compatible(spec,75) &&
+        task_protocol_compatible(spec,76), "region failed to gate old Workers");
     check(encode_task_spec(decode_task_spec(encode_task_spec(spec))) == encode_task_spec(spec), "region Task codec changed graph");
     const auto rejects = [&](auto action) {
         bool rejected = false; try { action(); } catch (const std::exception &) { rejected = true; }

@@ -456,7 +456,7 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
     inherit_native_fragment_inputs(*lifetime->connections.back(),connection);
     d::unique_ptr<d::LogicalOperator> root;
     std::map<d::TableIndex,uint32_t> root_references;
-    if (!region.outputs.empty() && !metadata) {
+    if (!metadata) {
         if (!outputs) throw std::invalid_argument("multi-output region requires Shuffle sinks");
         connection.context->RunFunctionInTransaction([&] {
         auto binder=d::Binder::CreateBinder(*connection.context);
@@ -475,7 +475,7 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
         root->ResolveOperatorTypes();
         });
     } else {
-        const auto selected=region.outputs.empty()?plans.size()-1:region.outputs.front().node-1;
+        const auto selected=region.outputs.front().node-1;
         root=std::move(plans.at(selected)->root); root_references=plans.at(selected)->shared_references;
     }
     // Producer copies may rebind registered source proxies in this context.

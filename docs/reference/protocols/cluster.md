@@ -2,6 +2,8 @@
 
 内部网络使用 `Cluster` / `Worker` 类型化 gRPC 方法；结构定义见 `proto/transport.proto`、`proto/values.proto`。不使用 CSPARK_CLUSTER、命令号或嵌套引号信封。通用资源和超时见[transport](transport.md)。
 
+当前 Worker 宣告 Task76；Region V3 仅派发到支持 Task76 的 Worker，旧 Region V1/V2 拒绝。协同升级和旧查询边界见[Region 协议](task.md#原生多输出区域)。
+
 ## 成员与通知
 
 | 方法 | 请求/响应要点 |

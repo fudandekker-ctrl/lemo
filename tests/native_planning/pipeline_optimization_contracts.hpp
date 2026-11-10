@@ -1878,11 +1878,22 @@ void verify_partition_pair_proofs(TableCatalog tables) {
         const auto &split=*std::find_if(decision->plan.stages.begin(),decision->plan.stages.end(),[&](const auto &s){return s.id==id;});
         check(split.tasks.size()==(hot_sides==3?11:9),"partition split pairing count changed");
         const auto spec=plan_task_spec(decision->plan,split,split.tasks.front(),{"partition-pair-proof",id,0,0},"/tmp/pair-output");
-        check(!task_protocol_compatible(spec,36) && task_protocol_compatible(spec,37),"partition pairs missing old Worker gate");
+        if(is_native_region(*task_native_fragment(spec))) {
+            const auto region=decode_native_region(*task_native_fragment(spec));
+            const auto leaf=std::find_if(region.nodes.begin(),region.nodes.end(),
+                [](const auto &node){return node.fragment.partition_pairs;});
+            check(leaf!=region.nodes.end() && native_task_protocol(leaf->fragment)==37,
+                "Region75 hid the partition-pair leaf Task37 contract");
+        }
+        const auto pair_protocol=required_task_protocol(spec);
+        check(pair_protocol==(is_native_region(*task_native_fragment(spec))?76u:37u) &&
+            !task_protocol_compatible(spec,pair_protocol-1) && task_protocol_compatible(spec,pair_protocol),
+            "partition pairs missing old Worker gate");
         const auto wire=encode_task_spec(spec);
         check(encode_task_spec(decode_task_spec(wire))==wire,"partition pair Task codec mismatch");
-        auto downgraded=wire;const auto header=downgraded.find("CSPARK_TASK 37");
-        check(header==0,"partition pair Task version missing");downgraded.replace(header,std::string("CSPARK_TASK 37").size(),"CSPARK_TASK 36");
+        auto downgraded=wire;const auto expected_header="CSPARK_TASK "+std::to_string(pair_protocol);
+        const auto header=downgraded.find(expected_header);
+        check(header==0,"partition pair Task version missing");downgraded.replace(header,expected_header.size(),"CSPARK_TASK "+std::to_string(pair_protocol-1));
         bool downgrade_rejected=false;
         try {(void)decode_task_spec(downgraded);}catch(const std::exception &){downgrade_rejected=true;}
         check(downgrade_rejected,"region accepted downgraded partition pair capability");
