@@ -34,7 +34,7 @@ struct CatalogCommit {
 struct PublishedFile {
     std::string uri;
     int64_t bytes;
-    std::string sha256{}; // Empty only for legacy acknowledgements.
+    std::string sha256{}; // Empty only when reading or replaying a historical acknowledgement.
 };
 struct ReferenceIndex {
     std::vector<std::string> roots;

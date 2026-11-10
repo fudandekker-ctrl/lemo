@@ -1,4 +1,5 @@
 #include "../schema_fixture.hpp"
+#include "legacy_receipt_fixture.hpp"
 #include "cspark/catalog/catalog.hpp"
 #include <atomic>
 #include <functional>
@@ -13,10 +14,55 @@ void conflict(const std::function<void()> &action) {
     try { action(); } catch (const CatalogConflict &) { return; }
     throw std::runtime_error("expected catalog conflict");
 }
+void publication_receipt_contract(const fs::path &path) {
+    CatalogStore original(path);
+    CatalogCommit request{"receipt-write", "receipt-table", "receipts", 0, "s3://receipt/metadata", raw_schema()};
+    original.begin_write(request);
+    original.reserve_files(request.request_id, {request.metadata_uri, "s3://receipt/new", "s3://receipt/late"});
+    CatalogCommit committed{"receipt-committed", "receipt-committed-table", "committed_receipts", 0,
+        "s3://receipt/committed", raw_schema()};
+    original.begin_write(committed);
+    original.reserve_files(committed.request_id, {committed.metadata_uri});
+    test::seed_size_only_receipt(path, {committed.metadata_uri, 13});
+    original.commit(committed); // Historical unindexed commit remains readable.
+    test::seed_size_only_receipt(path, {request.metadata_uri, 10}, true);
+    CatalogStore migrated(path); // Restores the missing column without rewriting old evidence.
+    const auto old = migrated.published_files(request.request_id);
+    check(old.size()==1 && old[0].bytes==10 && old[0].sha256.empty(), "legacy receipt migration changed evidence");
+    migrated.record_published_file(request.request_id, old[0]);
+    const auto committed_old = migrated.published_files(committed.request_id);
+    check(committed_old.size()==1 && committed_old[0].sha256.empty() &&
+        migrated.write_state(committed.request_id)==WriteState::Committed,"migration lost committed legacy evidence");
+    migrated.record_published_file(committed.request_id, committed_old[0]);
+    conflict([&]{migrated.record_published_file(committed.request_id, {committed.metadata_uri,13,std::string(64,'a')});});
+
+    conflict([&]{migrated.record_published_file(request.request_id, {request.metadata_uri, 11});});
+    conflict([&]{migrated.record_published_file(request.request_id, {request.metadata_uri, 10, std::string(64,'a')});});
+    for (const auto &digest : {std::string{}, std::string(63,'a'), std::string(64,'g'), std::string(64,'A')}) {
+        bool rejected=false;
+        try {migrated.record_published_file(request.request_id, {"s3://receipt/new", 20, digest});}
+        catch(const std::runtime_error &error) {rejected=std::string(error.what()).find("SHA-256")!=std::string::npos;}
+        check(rejected && migrated.published_files(request.request_id).size()==1, "invalid new receipt mutated publication evidence");
+    }
+    const PublishedFile complete{"s3://receipt/new",20,std::string(64,'b')};
+    migrated.record_published_file(request.request_id, complete);
+    migrated.record_published_file(request.request_id, complete);
+    migrated.abort_write(request.request_id);
+    CatalogStore reopened(path);
+    reopened.record_published_file(request.request_id, old[0]);
+    reopened.record_published_file(request.request_id, complete);
+    reopened.record_published_file(committed.request_id, committed_old[0]);
+    check(reopened.commit(committed).revision==1 && reopened.load(committed.name).metadata_uri==committed.metadata_uri,
+        "committed legacy replay changed historical snapshot");
+    check(reopened.published_files(request.request_id).size()==2, "receipt restart/replay lost evidence");
+    conflict([&]{reopened.record_published_file(request.request_id, {"s3://receipt/late",30});});
+    conflict([&]{reopened.record_published_file("wrong-owner", old[0]);});
+}
 int main() {
     const auto root = fs::temp_directory_path() / ("cspark-catalog-" + std::to_string(getpid()));
     try {
         fs::create_directories(root);
+        publication_receipt_contract(root / "receipt-migration.sqlite");
         const auto path = root / "catalog.sqlite";
         CatalogStore store(path);
         CatalogCommit uuid{"uuid-create", "uuid-table", "uuid_values", 0, "s3://warehouse/uuid/1.json",
@@ -50,7 +96,9 @@ int main() {
         check(store.commit(hdfs).metadata_uri == hdfs.metadata_uri, "HDFS Catalog identity lost");
         store.backfill_references(hdfs.table_id, 1, hdfs.metadata_uri,
             {hdfs.metadata_uri, "hdfs://warehouse/data/part.parquet"});
-        check(store.snapshot_references(hdfs.table_id, 1)->size() == 2, "HDFS reference index lost");
+        check(store.snapshot_reference_index(hdfs.table_id, 1)->roots ==
+            std::vector<std::string>({"hdfs://warehouse/data/part.parquet", hdfs.metadata_uri}) &&
+            store.snapshot_reference_index(hdfs.table_id, 1)->groups.empty(), "HDFS reference index lost");
         auto invalid_hdfs = hdfs; invalid_hdfs.request_id = "bad-hdfs";
         invalid_hdfs.expected_revision = 1; invalid_hdfs.metadata_uri = "hdfs://warehouse/a/../b";
         bool rejected_hdfs = false;
@@ -189,15 +237,15 @@ int main() {
         store.begin_write(ref_a); store.begin_write(ref_b);
         store.reserve_files(ref_a.request_id, {ref_a.metadata_uri});
         store.reserve_files(ref_b.request_id, {ref_b.metadata_uri});
-        check(!store.references(ref_a.request_id), "new write falsely sealed");
+        check(!store.reference_index(ref_a.request_id), "new write falsely sealed");
         conflict([&] { store.seal_references(ref_a.request_id, {ref_a.metadata_uri}); });
-        check(!store.references(ref_a.request_id), "failed seal was not atomic");
+        check(!store.reference_index(ref_a.request_id), "failed seal was not atomic");
         store.record_published_file(ref_a.request_id, {ref_a.metadata_uri, 10, std::string(64, 'c')});
         conflict([&] { store.seal_references(ref_a.request_id, {ref_b.metadata_uri}); });
         conflict([&] { store.seal_references(ref_a.request_id, {ref_a.metadata_uri, ref_b.metadata_uri}); });
         store.abort_write(ref_b.request_id);
         conflict([&] { store.seal_references(ref_a.request_id, {ref_a.metadata_uri, ref_b.metadata_uri}); });
-        check(!store.references(ref_a.request_id), "rejected foreign reference leaked seal");
+        check(!store.reference_index(ref_a.request_id), "rejected foreign reference leaked seal");
         auto ref_c = ref_b; ref_c.request_id = "refs-c"; ref_c.name = "refs-c"; ref_c.table_id = "refs-table-c";
         ref_c.metadata_uri = "s3://warehouse/refs/c.json";
         store.begin_write(ref_c); store.reserve_files(ref_c.request_id, {ref_c.metadata_uri});
@@ -212,9 +260,15 @@ int main() {
         store.commit(ref_a);
         store.seal_references(ref_a.request_id, reference_set);
         conflict([&] { store.reserve_files(owner_a.request_id, {external}); });
-        check(store.references(ref_a.request_id).value() == reference_set, "committed reference set changed");
+        const auto committed_index = store.reference_index(ref_a.request_id);
+        check(committed_index && committed_index->roots == reference_set && committed_index->groups.empty(),
+              "committed reference index changed");
         CatalogStore reopened(path);
-        check(reopened.references(ref_a.request_id).value() == reference_set, "reopen lost references");
+        const auto reopened_index = reopened.reference_index(ref_a.request_id);
+        check(reopened_index && reopened_index->roots == reference_set && reopened_index->groups.empty(),
+              "reopen lost reference index");
+        // Compatibility: the old flat query still returns the complete set after reopening.
+        check(reopened.references(ref_a.request_id).value() == reference_set, "reopen lost legacy references");
         check(reopened.owned_files(intent.request_id).size() == 3, "reopen lost object ownership");
         check(reopened.write_state(intent.request_id) == WriteState::Aborted, "reopen lost abort fence");
         conflict([&] { reopened.commit(intent); });
