@@ -218,9 +218,16 @@ TaskSpec StageTaskBase::bind(const PlanTask &task, const TaskIdentity &identity,
 // Expand only for contract checking. These computation records never become
 // schedulable Stages or selected outputs. Runtime identity remains the outer
 // Stage/Task/Attempt; an internal failure retries that entire Task.
-static ExecutionPlan expand_regions(const ExecutionPlan &plan,
+struct ExpandedRegionPlan {
+    ExecutionPlan plan;
+    std::map<uint32_t, std::pair<size_t, size_t>> ranges;
+    std::vector<std::pair<uint32_t, std::shared_ptr<ExecutionPlanValidation::Stage>>> pending;
+};
+static ExpandedRegionPlan expand_regions(const ExecutionPlan &plan,
     const ExecutionPlanValidation *base, ExecutionPlanValidation *result) {
-    ExecutionPlan expanded = copy_plan_header(plan);
+    ExpandedRegionPlan expansion;
+    auto &expanded = expansion.plan;
+    expanded = copy_plan_header(plan);
     uint32_t next = 1;
     const bool has_regions = std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage) {
         return stage.native_fragment && is_native_region(*stage.native_fragment);
@@ -234,7 +241,14 @@ static ExecutionPlan expand_regions(const ExecutionPlan &plan,
         next = std::max(next, part.id + 1);
     }
     std::map<std::pair<uint32_t,uint32_t>,uint32_t> output_aliases;
-    std::vector<std::shared_ptr<ExecutionPlanValidation::Stage>> new_proofs;
+    const auto retain = [&](uint32_t id, size_t begin,
+                            const std::shared_ptr<ExecutionPlanValidation::Stage> &proof) {
+        expansion.ranges.emplace(id, std::make_pair(begin, expanded.stages.size()));
+        if (result) {
+            require(result->stages.emplace(id, proof).second, "duplicate Stage");
+            expansion.pending.emplace_back(id, proof);
+        }
+    };
     for (const auto &stage : plan.stages) {
         require(stage.native_fragment.has_value(), "missing Stage computation");
         const ExecutionPlanValidation::Stage *previous = nullptr;
@@ -242,15 +256,17 @@ static ExecutionPlan expand_regions(const ExecutionPlan &plan,
             const auto found = base->stages.find(stage.id);
             if (found != base->stages.end()) previous = found->second.get();
         }
+        const auto begin = expanded.stages.size();
         if (previous && plan_comparison_detail::Comparison::same(stage,previous->original)) {
             const auto proof = base->stages.at(stage.id);
             for (const auto &out : proof->output_nodes) output_aliases[{stage.id,out.first}]=out.second;
             expanded.stages.insert(expanded.stages.end(),proof->expanded.begin(),proof->expanded.end());
+            expansion.ranges.emplace(stage.id, std::make_pair(begin, expanded.stages.size()));
             if (result) result->stages.emplace(stage.id,proof);
             continue;
         }
         auto proof = std::make_shared<ExecutionPlanValidation::Stage>();
-        proof->original = stage; new_proofs.push_back(proof);
+        proof->original = stage;
         for(size_t i=0;i<stage.tasks.size();++i)proof->task_positions.emplace(stage.tasks[i].id,i);
         for (uint32_t variant = 0; variant <= stage.native_variants.size(); ++variant) {
             const auto &fragment = variant ? stage.native_variants.at(variant-1) : *stage.native_fragment;
@@ -266,10 +282,9 @@ static ExecutionPlan expand_regions(const ExecutionPlan &plan,
         proof->original.checked_computations.clear();
         for(const auto &entry:proof->task_bases)proof->original.checked_computations.push_back(entry.second->computation());
         proof->shuffle_analysis = analyze_physical_shuffle_reads(plan,proof->original);
-        const auto begin = expanded.stages.size();
         if (!is_native_region(*stage.native_fragment)) {
-            proof->expanded.push_back(proof->original); expanded.stages.push_back(proof->original);
-            if (result) require(result->stages.emplace(stage.id,proof).second,"duplicate Stage");
+            expanded.stages.push_back(proof->original);
+            retain(stage.id, begin, proof);
             continue;
         }
         require(stage.native_variants.size() <= 128 && !stage.physical_read, "invalid region variants/read revision");
@@ -365,8 +380,7 @@ static ExecutionPlan expand_regions(const ExecutionPlan &plan,
             }
         }
         for (auto &entry : computations) expanded.stages.push_back(std::move(entry.second));
-        proof->expanded.assign(expanded.stages.begin()+begin,expanded.stages.end());
-        if (result) require(result->stages.emplace(stage.id,std::move(proof)).second,"duplicate region Stage");
+        retain(stage.id, begin, proof);
     }
     const auto rebind_outputs = [&](std::vector<PlanStage> &stages) {
         for (auto &stage : stages) for (auto &task : stage.tasks) for (auto &input : task.inputs) {
@@ -377,11 +391,10 @@ static ExecutionPlan expand_regions(const ExecutionPlan &plan,
         }
     };
     rebind_outputs(expanded.stages);
-    for (auto &proof : new_proofs) rebind_outputs(proof->expanded);
-    return expanded;
+    return expansion;
 }
 ExecutionPlan expand_native_execution_regions_for_validation(const ExecutionPlan &plan) {
-    return expand_regions(plan,nullptr,nullptr);
+    return expand_regions(plan,nullptr,nullptr).plan;
 }
 static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, const std::set<uint32_t> &reused) {
     require(!plan.stages.empty() && plan.stages.size() <= 10000, "invalid stage count");
@@ -1183,7 +1196,8 @@ std::vector<uint32_t> validate_plan_reusing(const ExecutionPlan &plan,
     if (identity_collision) previous = nullptr;
     auto checked = std::make_shared<ExecutionPlanValidation>();
     checked->header = copy_plan_header(plan);
-    const auto expanded = expand_regions(plan,previous,checked.get());
+    auto expansion = expand_regions(plan,previous,checked.get());
+    auto &expanded = expansion.plan;
     std::map<uint32_t,const PlanStage *> old_parts;
     if (previous) for (const auto &entry : previous->stages) for (const auto &part : entry.second->expanded)
         old_parts.emplace(part.id,&part);
@@ -1209,7 +1223,9 @@ std::vector<uint32_t> validate_plan_reusing(const ExecutionPlan &plan,
     for (const auto &stage : plan.stages) if (!stage.shuffle_reads.empty()) {
         bool can_reuse = previous && previous->stages.count(stage.id) &&
             checked->stages.at(stage.id) == previous->stages.at(stage.id);
-        for (const auto &part : checked->stages.at(stage.id)->expanded) can_reuse &= reused.count(part.id) != 0;
+        const auto range = expansion.ranges.at(stage.id);
+        for (size_t i = range.first; i < range.second; ++i)
+            can_reuse &= reused.count(expanded.stages[i].id) != 0;
         if (!can_reuse) {
             require(!stage.physical_read,"ambiguous Shuffle reads");
             require(checked->stages.at(stage.id)->shuffle_analysis.groups == stage.shuffle_reads,
@@ -1221,6 +1237,15 @@ std::vector<uint32_t> validate_plan_reusing(const ExecutionPlan &plan,
     for (auto id : proof_order) if (originals.count(id)) order.push_back(id);
     require(order.size() == plan.stages.size(),"region proof lost a Stage");
     reuse = {reused.size(),expanded.stages.size()-reused.size()};
+    // Publish only after all checks succeed. Transfer the one rebound graph
+    // into new proofs; shared proofs from the prior revision stay untouched.
+    for (auto &entry : expansion.pending) {
+        const auto range = expansion.ranges.at(entry.first);
+        auto &parts = entry.second->expanded;
+        parts.reserve(range.second - range.first);
+        for (size_t i = range.first; i < range.second; ++i)
+            parts.push_back(std::move(expanded.stages[i]));
+    }
     result = std::move(checked);
     return order;
 }
