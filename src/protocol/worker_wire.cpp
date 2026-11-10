@@ -1,5 +1,6 @@
 #include <google/protobuf/unknown_field_set.h>
 #include "worker_wire.hpp"
+#include "cspark/common/fingerprint.hpp"
 #include <stdexcept>
 #include "cspark/common/wire_text.hpp"
 #include <set>
@@ -163,7 +164,7 @@ NativeTaskFragment native_from_wire(const wire::NativeTaskFragment &value) {
     validate_native_task_fragment(out);return out;
 }
 }
-wire::TaskSpec to_wire(const TaskSpec &value) {
+wire::TaskSpec task_spec_to_wire(const TaskSpec &value, bool computation) {
     wire::TaskSpec result;
     *result.mutable_identity() = to_wire(value.identity);
     result.set_operation(wire::TASKOPERATION_LOCALPLAN);
@@ -173,11 +174,11 @@ wire::TaskSpec to_wire(const TaskSpec &value) {
     for (const auto &item : value.input_ports) *result.add_input_ports() = to_wire(item);
     for (const auto &item : value.output_ports) *result.add_output_ports() = to_wire(item);
     if (value.table_output) *result.mutable_table_output() = to_wire(*value.table_output);
-    if (const auto *fragment = task_native_fragment(value))
+    if (const auto *fragment = computation ? task_native_fragment(value) : nullptr)
         *result.mutable_native_fragment() = native_to_wire(*fragment, bool(value.computation_base));
     return result;
 }
-TaskSpec from_wire(const wire::TaskSpec &value) {
+TaskSpec task_spec_from_wire(const wire::TaskSpec &value, std::shared_ptr<const TaskComputationBase> base = {}) {
     const auto &unknown = value.GetReflection()->GetUnknownFields(value);
     for (int i = 0; i < unknown.field_count(); ++i)
         if ((unknown.field(i).number() == 8 || unknown.field(i).number() == 5)) throw std::invalid_argument("retired task computation payload");
@@ -190,9 +191,21 @@ TaskSpec from_wire(const wire::TaskSpec &value) {
     for (const auto &item : value.input_ports()) decoded.input_ports.push_back(from_wire(item));
     for (const auto &item : value.output_ports()) decoded.output_ports.push_back(from_wire(item));
     if (value.has_table_output()) decoded.table_output = from_wire(value.table_output());
-    if(value.has_native_fragment())decoded.native_fragment=native_from_wire(value.native_fragment());
+    if(base) {
+        if(value.has_native_fragment())throw std::invalid_argument("ambiguous definition binding");
+        decoded.computation_base=std::move(base);
+    } else if(value.has_native_fragment())decoded.native_fragment=native_from_wire(value.native_fragment());
     validate_task_spec(decoded);
     return decoded;
+}
+wire::TaskSpec to_wire(const TaskSpec &value) {return task_spec_to_wire(value,true);}
+TaskSpec from_wire(const wire::TaskSpec &value) {return task_spec_from_wire(value);}
+std::string definition_id(const wire::NativeTaskFragment &value) {
+    return fingerprint_bytes(std::string("cspark-task-definition-v1\n")+value.SerializeAsString()).sha256;
+}
+wire::NativeTaskFragment definition_to_wire(const TaskComputationBase &value) {return native_to_wire(value.fragment(),true);}
+std::shared_ptr<const TaskComputationBase> definition_from_wire(const wire::NativeTaskFragment &value) {
+    return make_task_computation_base(native_from_wire(value));
 }
 wire::OutputFile to_wire(const OutputFile &value) {
     wire::OutputFile result;
@@ -249,11 +262,11 @@ RemoteFile from_wire(const wire::RemoteFile &value) {
     decoded.origin = static_cast<InputOrigin>(value.origin());
     return decoded;
 }
-wire::RemoteTask to_wire(const RemoteTask &value) {
+wire::RemoteTask remote_to_wire(const RemoteTask &value, bool computation) {
     validate_scan_key_domains(value.scan_keys,value.spec);
     wire::RemoteTask result;
     if(!value.scan_keys.empty())result.set_scan_keys(encode_scan_key_domains(value.scan_keys));
-    *result.mutable_spec() = to_wire(value.spec);
+    *result.mutable_spec() = task_spec_to_wire(value.spec,computation);
     for (const auto &item : value.files) *result.add_files() = to_wire(item);
     if (!value.log_context.request_id.empty() || value.log_context.stage_round || !value.log_context.master_session.empty()) {
         result.mutable_log_context()->set_request_id(value.log_context.request_id);
@@ -277,9 +290,9 @@ wire::RemoteTask to_wire(const RemoteTask &value) {
     for (const auto &item : value.input_sha256) { auto *entry = result.add_input_sha256(); entry->set_index(item.first); entry->set_sha256(item.second); }
     return result;
 }
-RemoteTask from_wire(const wire::RemoteTask &value) {
+RemoteTask remote_from_wire(const wire::RemoteTask &value, std::shared_ptr<const TaskComputationBase> base = {}) {
     RemoteTask decoded{};
-    decoded.spec = from_wire(value.spec());
+    decoded.spec = task_spec_from_wire(value.spec(),std::move(base));
     decoded.scan_keys=decode_scan_key_domains(value.scan_keys());
     validate_scan_key_domains(decoded.scan_keys,decoded.spec);
     for (const auto &item : value.files()) decoded.files.push_back(from_wire(item));
@@ -308,6 +321,13 @@ RemoteTask from_wire(const wire::RemoteTask &value) {
     for (const auto &item : value.broadcast_inputs()) if (!decoded.broadcast_inputs.emplace(item.index(), item.sha256()).second) throw std::invalid_argument("duplicate input digest");
     for (const auto &item : value.input_sha256()) if (!decoded.input_sha256.emplace(item.index(), item.sha256()).second) throw std::invalid_argument("duplicate input digest");
     return decoded;
+}
+wire::RemoteTask to_wire(const RemoteTask &value) {return remote_to_wire(value,true);}
+RemoteTask from_wire(const wire::RemoteTask &value) {return remote_from_wire(value);}
+wire::RemoteTask definition_binding_to_wire(const RemoteTask &value) {return remote_to_wire(value,false);}
+RemoteTask definition_binding_from_wire(const wire::RemoteTask &value,std::shared_ptr<const TaskComputationBase> base) {
+    if(!base)throw std::invalid_argument("missing checked definition");
+    return remote_from_wire(value,std::move(base));
 }
 wire::RemoteStatus to_wire(const RemoteStatus &value) {
     validate_remote_status(value);
@@ -416,6 +436,7 @@ wire::WorkerInventory to_wire(const WorkerInventory &value) {
     result.set_remote_protocol(value.remote_protocol);
     result.set_scan_preparation_protocol(value.scan_preparation_protocol);
     result.set_task_result_protocol(value.task_result_protocol);
+    result.set_task_definition_protocol(value.task_definition_protocol);
     result.set_hash_semantics(value.hash_semantics);
     result.set_slots(value.slots);
     result.set_threads(value.threads);
@@ -441,6 +462,7 @@ WorkerInventory from_wire(const wire::WorkerInventory &value) {
     decoded.remote_protocol = value.remote_protocol();
     decoded.scan_preparation_protocol=value.scan_preparation_protocol();
     decoded.task_result_protocol=value.task_result_protocol();
+    decoded.task_definition_protocol=value.task_definition_protocol();
     decoded.hash_semantics = value.hash_semantics();
     decoded.slots = value.slots();
     decoded.threads = value.threads();
@@ -462,7 +484,7 @@ WorkerInventory from_wire(const wire::WorkerInventory &value) {
         (decoded.registration_ready && (decoded.installed_registration.empty() || decoded.retiring_attempts)))
         throw std::invalid_argument("invalid Worker registration readiness");
     if (!decoded.slots || decoded.slots>10000 || !decoded.threads || !decoded.memory_bytes ||
-        decoded.active_attempts.size()>4096 || decoded.task_status_protocol>1 || decoded.task_result_protocol>1 ||
+        decoded.active_attempts.size()>4096 || decoded.task_status_protocol>1 || decoded.task_result_protocol>1 || decoded.task_definition_protocol>1 ||
         (decoded.resource_revision && (decoded.resource_config.slots!=decoded.slots ||
         decoded.resource_config.threads!=decoded.threads || decoded.resource_config.memory_bytes!=decoded.memory_bytes)))
         throw std::invalid_argument("invalid/inconsistent Worker inventory");

@@ -216,3 +216,5 @@ SQL 支持范围见[能力矩阵](../../development/capabilities.md)；受限 AQ
 调试固定计划也可使用 `cluster-submit ENDPOINT --native-query FILE --principal ROLE`，或 `cluster-sql ENDPOINT NEW_JOB --native-query FILE --principal ROLE`。它们使用已有 SubmitPlan 协议；ROLE 须由 coordinator 的 `--frontend-role` 授权，固定来源与计划仍由服务端校验。命令不再接受 SQL 字符串或兼容编译开关。
 
 远端不可变 Parquet 文件可逐文件使用 `--object-table NAME=s3://bucket/key` 或 `--object-table NAME=hdfs://authority/path` 注册；配置、固定列表和限制见[远端文件注册](../../reference/scan-planning.md#精确远端-parquet-文件注册)。构建、Worker 状态、Shuffle、spill 和测试后端数据应配置到专属数据盘目录，不能仅改变命令工作目录就认为所有临时文件已迁移。
+
+`--task-definition-reuse on|off` 默认 `on`，仅对注册快照声明定义引用能力的 Worker 使用。关闭或缓存不可用仍完整提交，保留原 Task 并发、FIFO 和能力校验；协议及额度见 [Task 定义复用](../../reference/protocols/task.md#worker-公共计算定义复用)及 [Worker 缓存](../../design/worker.md#worker-definition-cache)。

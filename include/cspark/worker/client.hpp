@@ -4,9 +4,12 @@
 #include "cspark/protocol/result_batch.hpp"
 #include <future>
 #include <memory>
+#include <set>
+#include <chrono>
 
 namespace cspark::wire { class ResultBatch; }
 namespace cspark {
+struct TaskDefinitionState;
 class WorkerCapabilityError : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
@@ -16,11 +19,15 @@ class NetworkClient : public RpcClient {
     // Only the registered Backend can supply this session's negotiated
     // capability. Standalone callers retain the Inventory probe.
     friend class NetworkSchedulerBackend;
+    static std::shared_ptr<TaskDefinitionState> definition_state();
+    static std::optional<std::chrono::steady_clock::time_point> definition_wait_deadline(const std::shared_ptr<TaskDefinitionState> &,const TaskIdentity &);
+    static void expire_definition_waiter(const std::shared_ptr<TaskDefinitionState> &,const TaskIdentity &);
+    static void cancel_definition_waiters(const std::shared_ptr<TaskDefinitionState> &,const std::set<uint32_t> &);
     std::future<int> submit_registered_async(const std::string &incarnation,
         const std::string &registration, uint32_t task_protocol, const RemoteTask &task,
-        std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, uint32_t scan_preparation_protocol = 0);
+        std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, uint32_t scan_preparation_protocol = 0, std::shared_ptr<TaskDefinitionState> definitions = {}, std::chrono::steady_clock::time_point until = std::chrono::steady_clock::time_point::max());
     std::future<int> start_submit_async(const std::string &incarnation, const RemoteTask &task,
-        std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, bool probe, bool scan_preparation = true);
+        std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, bool probe, bool scan_preparation = true, std::shared_ptr<TaskDefinitionState> definitions = {}, std::chrono::steady_clock::time_point until = std::chrono::steady_clock::time_point::max());
 public:
     explicit NetworkClient(Endpoint endpoint, int timeout_ms = 500);
     WorkerCapacity capacity(const std::string &incarnation);

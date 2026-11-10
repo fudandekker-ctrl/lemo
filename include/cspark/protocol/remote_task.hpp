@@ -30,6 +30,7 @@ struct WorkerInventory {
     uint32_t retiring_attempts = 0;
     uint32_t scan_preparation_protocol = 0; // Optional capability; zero is the original path.
     uint32_t task_result_protocol = 0;
+    uint32_t task_definition_protocol = 0;
 };
 
 enum class InputOrigin { Unknown = 0, ExchangeOutput = 2 };

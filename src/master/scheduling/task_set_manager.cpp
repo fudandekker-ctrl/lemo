@@ -273,6 +273,12 @@ void TaskSetManager::reschedule(size_t index, TaskSchedulerQuery &scheduler) {
     if (task.preparing.valid() || task.starting.valid() || task.submitting.valid() || task.reading.valid() || task.reading_result.valid() || task.reading_task_result.valid() || task.validating.valid() || task.retiring.valid()) {
         if (reply_ready(task.preparing) || reply_ready(task.starting) || reply_ready(task.submitting) || reply_ready(task.reading) ||
             reply_ready(task.reading_result) || reply_ready(task.reading_task_result) || reply_ready(task.validating) || reply_ready(task.retiring)) queue_task(index);
+        else if(!task.submitted) {
+            // Only an unsent definition waiter gets this Task-local deadline;
+            // an in-flight RPC retains its original transport/unknown lifecycle.
+            const auto deadline=scheduler.backend_->submission_wait_deadline(requests_[index].spec.identity);
+            if(deadline)arm(index,*deadline);
+        }
         return;
     }
     if (zombie_) {
@@ -370,6 +376,7 @@ void TaskSetManager::retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t>
     auto &nodes = scheduler.backend_->workers();
     if (!retirement_started_) {
         retirement_started_ = true;
+        scheduler.backend_->cancel_submission_waiters({execution_.stage_id});
         for(auto &state:tasks_)if(state.result_cancellation)state.result_cancellation->cancel();
         scheduler.clear_result_waiters(*this);
         for (auto i : runnable_) tasks_[i].work_queued = false;
@@ -553,6 +560,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
         auto &state = running[i];
         if (zombie_) break;
         if (state.selected) continue;
+        if(!state.submitted)backend_->expire_submission_waiter(requests[i].spec.identity);
         if (state.producing.valid()) {
             if(!reply_ready(state.producing))continue;
             consume_produced(i);
@@ -732,7 +740,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                         if(!state.send_credit)continue;
                         auto source=state.request_snapshot ? state.request_snapshot : state.prepared_task;
                         check(bool(source),"pipeline request template missing");
-                        auto send=backend_->submission(selected);auto validate=callbacks_.validate_worker;
+                        auto send=backend_->submission_until(selected,state.deadline);auto validate=callbacks_.validate_worker;
                         const auto identity=request.spec.identity;const auto registration=request.registration;
                         const auto log_context=request.log_context;
                         auto acquire=callbacks_.acquire_dispatch;auto gate=send_admission_;

@@ -249,8 +249,9 @@ class ClusterFixture : public wire::Cluster::CallbackService {
         for(const auto &key:v.active_attempts)out<<' '<<test_rpc::quote(key);
         out<<' '<<v.resource_revision<<' '<<v.resource_ready<<' '<<test_rpc::quote(encode_worker_resources(v.resource_config))<<' '<<v.result_lease_protocol<<' '<<v.task_status_protocol<<' '<<v.snapshot_sequence
             <<" registration_v1 "<<v.registration_protocol<<' '<<test_rpc::quote(v.installed_registration)<<' '<<v.registration_ready<<' '<<v.retiring_attempts;
-        if(v.scan_preparation_protocol || v.task_result_protocol)out<<" scan_preparation_v1 "<<v.scan_preparation_protocol;
-        if(v.task_result_protocol)out<<" task_result_v1 "<<v.task_result_protocol;
+        if(v.scan_preparation_protocol || v.task_result_protocol || v.task_definition_protocol)out<<" scan_preparation_v1 "<<v.scan_preparation_protocol;
+        if(v.task_result_protocol || v.task_definition_protocol)out<<" task_result_v1 "<<v.task_result_protocol;
+        if(v.task_definition_protocol)out<<" task_definition_v1 "<<v.task_definition_protocol;
         return out.str();
     }
 public:

@@ -17,6 +17,7 @@ struct SchedulingWorker {
     std::string worker_id = {}; // Diagnostic identity from Registry, not a reservation key.
     uint32_t scan_preparation_protocol = 0;
     uint32_t task_result_protocol = 0;
+    uint32_t task_definition_protocol = 0;
 };
 // Query-local scheduling view; membership authority remains in ClusterRegistry.
 struct SchedulingCandidate {

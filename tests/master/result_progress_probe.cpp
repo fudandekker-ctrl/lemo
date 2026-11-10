@@ -21,6 +21,13 @@ struct ResultProgressProbe {
     struct Backend final : SchedulerBackend {
         std::vector<SchedulingNode> nodes;
         bool allow_status=false;std::atomic<unsigned> status_reads{0};
+        std::optional<Time> definition_deadline;
+        std::shared_ptr<std::promise<int>> definition_reply;
+        unsigned definition_expired=0;
+        std::optional<Time> submission_wait_deadline(const TaskIdentity &) override {return definition_deadline;}
+        void expire_submission_waiter(const TaskIdentity &) override {
+            if(definition_deadline && Clock::now()>=*definition_deadline){definition_deadline.reset();++definition_expired;definition_reply->set_value(1);}
+        }
         explicit Backend(size_t workers) {
             for(size_t i=0;i<workers;++i)
                 nodes.push_back({{"result-mock-"+std::to_string(i),1},"instance",true,16,"generation"});
@@ -335,8 +342,20 @@ struct ResultProgressProbe {
         }
         std::cout<<"PASS combined task result: two-slot FIFO, one read, size fallback, cancellation drain and invalid receipt\n";
     }
+    static void definition_wait_deadline() {
+        Fixture f(1,1,"combined");auto &task=f.manager->tasks_[0];
+        auto &backend=static_cast<Backend &>(*f.query->backend_);
+        task.submitted=false;task.candidate.reset();task.output_hashes.reset();
+        task.prepared_task=task.request_snapshot;task.dispatch_bytes=4096;
+        backend.definition_reply=std::make_shared<std::promise<int>>();task.submitting=backend.definition_reply->get_future();
+        backend.definition_deadline=Clock::now()+std::chrono::milliseconds(20);task.deadline=Clock::now()+std::chrono::seconds(1);
+        f.step();check(task.wake_at==backend.definition_deadline,"TaskSet omitted unsent definition waiter's deadline event");
+        std::this_thread::sleep_until(*backend.definition_deadline);f.step();
+        check(backend.definition_expired==1 && !task.submitting.valid() && !task.active,
+            "TaskSet deadline did not retire the expired unsent wait without submitting");
+    }
     static void run() {
-        combined_handoff();limits();serial_and_timer();cleanup_boundaries();shared_pool_full();cross_taskset_retirement();
+        definition_wait_deadline();combined_handoff();limits();serial_and_timer();cleanup_boundaries();shared_pool_full();cross_taskset_retirement();
         std::ofstream csv;
         if(const auto *path=std::getenv("CSPARK_RESULT_PROGRESS_OUTPUT")) {
             csv.open(path);check(bool(csv),"cannot open result progress evidence");

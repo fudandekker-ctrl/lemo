@@ -14,6 +14,8 @@
 | Worker.Resources / ConfigureResources | incarnation；配置更新另带 expected_revision、request_id、结构化配置 |
 | Worker.CloseQuery / CancelTask | incarnation 与 Query/完整 TaskIdentity；关闭登记后快速返回 draining；后台回收确认后才返回 closed，取消可返回 terminal |
 
+`Worker.SubmitDefinitionTask` 是可选的 Stage 公共计算定义提交协议。Inventory 的 `task_definition_protocol` 缺省0，原始能力在同 incarnation 内固定；Registry 仅在 Worker 报告安装了精确当前 registration 后向调度视图开放该能力。直接登记、未安装注册或关闭优化继续完整 SubmitTask。定义引用、同身份完整回退和额度/恢复合同见 [Task 定义复用](task.md#worker-公共计算定义复用)，驻留确认不等于 Task 接纳或终止确认。
+
 ### 能力准入的检查层次
 
 核对日期：2026-11-02；按 Registry、Backend 和客户端源码核对能力准入，RPC 使用类型化值。静态合同与运行验收分开，整合证据见[迁移记录](../../work-items/grpc-transport.md)。
@@ -26,7 +28,7 @@
 | 游标结果能力 | [coordinator.cpp](../../../src/master/query/coordinator.cpp) 的 validate_worker 只在 remote_result 模式启用，按 endpoint/incarnation 查询并最多缓存256项；要求结果保留协议精确为1，不按 registration 或资源版本另建能力值 |
 | 准备顺序 | 主查询先并发生成与 Worker 无关的不可变快照，再在发送额度内取得 offer/预留、绑定 Attempt/registration；发送池执行 validate_worker 及异步 Submit。兼容有状态 prepare_attempt 保留预留后核验/准备路径。目标能力拒绝不构成全查询派发前预检 |
 
-托管 Backend 的异步提交复用 Registry 注册时核验并随成员快照交付的 Task 能力，按固定 endpoint/incarnation/registration 及请求 registration 核对后直接 SubmitTask，不为每个 Task 或同一 Attempt 的重发追加 Inventory。未知或不足的已注册能力在发送前拒绝；只有 Backend 可调用该内部入口，不向独立客户端提供跳过探测开关。TaskScheduler 仍复核有效成员并取得原 DispatchFence，Worker 仍核验 incarnation、当前 registration 和完整请求；本地能力信息不授权跨注册代提交或释放未知预留。没有 registration 的嵌入式 Backend，以及直接使用 `NetworkClient::submit_async` 的调用者，继续原 Inventory 探测路径。结果租约的 256 项缓存不受此项影响。
+托管 Backend 的异步提交复用 Registry 注册时核验并随成员快照交付的 Task 能力，按固定 endpoint/incarnation/registration 及请求 registration 核对后按协商能力使用完整 SubmitTask 或定义提交，不为每个 Task 或同一 Attempt 的重发追加 Inventory。未知或不足的已注册能力在发送前拒绝；只有 Backend 可调用该内部入口，不向独立客户端提供跳过探测开关。TaskScheduler 仍复核有效成员并取得原 DispatchFence，Worker 仍核验 incarnation、当前 registration 和完整请求；本地能力信息不授权跨注册代提交或释放未知预留。没有 registration 的嵌入式 Backend，以及直接使用 `NetworkClient::submit_async` 的调用者，继续原 Inventory 探测路径。结果租约的 256 项缓存不受此项影响。
 
 结果保留不足抛 WorkerCapabilityError，QueryService 映射为0A000；这是查询准备失败，不能靠普通 Attempt 重试循环假装取得该能力。原注册/取消和未知占用规则仍适用。此查询可能已在别的 Worker 执行工作，失败退出须继续清理；transport 不替调用方自动重放或协商降级。
 

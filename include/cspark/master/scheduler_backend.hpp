@@ -6,6 +6,7 @@
 #include <set>
 
 namespace cspark {
+struct TaskDefinitionState;
 struct SchedulingNode {
     Endpoint endpoint;
     std::string incarnation;
@@ -20,7 +21,8 @@ struct SchedulingNode {
     std::string worker_id = {};
     uint32_t scan_preparation_protocol = 0;
     uint32_t task_result_protocol = 0;
-    SchedulingWorker descriptor() const { return {endpoint, incarnation, registration, slots, task_status_updates, task_protocol, worker_id, scan_preparation_protocol, task_result_protocol}; }
+    uint32_t task_definition_protocol = 0;
+    SchedulingWorker descriptor() const { return {endpoint, incarnation, registration, slots, task_status_updates, task_protocol, worker_id, scan_preparation_protocol, task_result_protocol, task_definition_protocol}; }
 };
 // Spark SchedulerBackend boundary: membership/offers and task transport, without
 // TaskSet policy. Called by the owning scheduler's event pump and cleanup.
@@ -52,6 +54,10 @@ public:
     // 2: admission unknown. Later Busy/local fencing cannot erase uncertainty.
     virtual std::future<int> submit_async(size_t, const RemoteTask &,
         std::function<std::shared_ptr<void>()>, std::function<void()>) = 0;
+    virtual std::optional<std::chrono::steady_clock::time_point> submission_wait_deadline(const TaskIdentity &) {return {};}
+    virtual void expire_submission_waiter(const TaskIdentity &) {}
+    virtual void cancel_submission_waiters(const std::set<uint32_t> & = {}) {}
+    virtual AsyncSubmitter submission_until(size_t worker,std::chrono::steady_clock::time_point) {return submission(worker);}
     virtual AsyncSubmitter submission(size_t worker) {
         // Custom backends are pinned until start/reply futures have drained.
         return [this,worker](const RemoteTask &task, auto acquire, auto completed) {
@@ -65,7 +71,7 @@ public:
 };
 class NetworkSchedulerBackend final : public SchedulerBackend {
 public:
-    NetworkSchedulerBackend(int timeout_ms, SchedulingHooks resources);
+    NetworkSchedulerBackend(int timeout_ms, SchedulingHooks resources, bool definitions = true);
     void initialize() override;
     void refresh() override;
     std::vector<size_t> reclaim_retired(const std::set<size_t> &pinned,
@@ -76,11 +82,16 @@ public:
     std::future<int> submit_async(size_t worker, const RemoteTask &task,
         std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed) override;
     AsyncSubmitter submission(size_t worker) override;
+    AsyncSubmitter submission_until(size_t worker,std::chrono::steady_clock::time_point) override;
+    void cancel_submission_waiters(const std::set<uint32_t> & = {}) override;
+    std::optional<std::chrono::steady_clock::time_point> submission_wait_deadline(const TaskIdentity &) override;
+    void expire_submission_waiter(const TaskIdentity &) override;
     std::future<RemoteStatus> status_async(size_t worker, const TaskIdentity &identity,
         std::function<void()> completed) override;
     std::future<RemoteStatus> retire_async(size_t worker, const TaskIdentity &identity, bool fetch_status,
         std::function<void()> completed) override;
 private:
+    std::shared_ptr<TaskDefinitionState> task_definitions_;
     int timeout_ms_;
     uint64_t membership_revision_ = 0;
     SchedulingHooks resources_;

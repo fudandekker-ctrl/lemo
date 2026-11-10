@@ -72,6 +72,8 @@ master 服务的 DuckDB 规划实例由入口组合层持有并注入 native_pla
 
 Shuffle 批量获取仍由 `worker/shuffle_io.cpp` 的原 Executor 准入与计账；`transport/client.hpp` 只提供有界多 key 字节流和逐槽位事实，`transport/server.cpp` 仍拥有 artifact reader/文件工作池。摘要、输入安装及主备策略不下沉到 transport，DAG 的输出选择/失效权威不变，无新模块或线程。
 
+`worker/task_definition_cache.hpp` 是 Worker 私有的有界不可变定义缓存，不拥有 Attempt、输出或 DuckDB 可变计划；protocol 的定义专用绑定 codec 只能附接受检 base，完整 codec 仍拒绝缺失计算。worker client 的 `TaskDefinitionState` 是 Backend 私有的查询派发辅助索引，只协调已计费的首发等待与提示。TaskSet/Backend 在原取消和接纳期限内退出等待，Registry 与 TaskRuntime 的接纳/未知账本不变，无新模块/线程。
+
 `worker/task_result_metadata.hpp` 是 Worker 私有的有界成功信封构造，复用 protocol 转换和 transport 消息上限；ArtifactLifecycle 保留元数据读者及文件校验。TaskSetManager 的新读取仍在原结果池/额度中执行，Coordinator 做原输出校验，原选择/注册/取消围栏不变，无新模块或线程。
 
 `WorkerNode` 是节点内执行核心，`WorkerServer` 才是完整任务服务。`worker/client.hpp` 是远程调用接口，其构建库不链接 Worker 服务或 DuckDB。master 使用这个客户端，不依赖 Worker 实现。

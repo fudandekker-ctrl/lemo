@@ -651,6 +651,10 @@ if(BUILD_TESTING)
   add_test(NAME pg_adapter COMMAND pg_adapter_test)
   set_tests_properties(pg_adapter PROPERTIES TIMEOUT 30)
 
+  add_executable(task_definition_test tests/master/task_definition_test.cpp)
+  target_link_libraries(task_definition_test PRIVATE cspark_worker cspark_master cspark_entry)
+  add_test(NAME task_definition COMMAND task_definition_test)
+  set_tests_properties(task_definition PROPERTIES TIMEOUT 45)
   add_executable(task_result_metadata_test tests/master/task_result_metadata_test.cpp)
   target_link_libraries(task_result_metadata_test PRIVATE cspark_worker cspark_master cspark_entry)
   add_test(NAME task_result_metadata COMMAND task_result_metadata_test)
@@ -824,7 +828,7 @@ if(BUILD_TESTING)
     stage_statistics_test dataset_test pg_gateway_test native_query_test
     consumption_test plan_service_test typed_execution_test
     native_analysis_test native_physical_pipeline_test topn_offset_cost_test task_test scheduler_test
-    network_test task_result_metadata_test
+    network_test task_result_metadata_test task_definition_test
   )
     if(TARGET ${fixture_user})
       target_link_libraries(${fixture_user} PRIVATE cspark_test_expression_builders)

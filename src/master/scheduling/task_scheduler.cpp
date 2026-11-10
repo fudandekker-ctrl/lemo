@@ -87,7 +87,7 @@ void check(bool condition, const std::string &message) {
 TaskSchedulerQuery::TaskSchedulerQuery(std::string query_id, NetworkOptions settings,
     SchedulingHooks resources, NetworkSchedulingCallbacks hooks, std::unique_ptr<SchedulerBackend> backend)
     : query_(std::move(query_id)), options_(settings), scheduling_(std::move(resources)), callbacks_(std::move(hooks)),
-      backend_(backend ? std::move(backend) : std::make_unique<NetworkSchedulerBackend>(settings.rpc_timeout_ms, scheduling_)) {
+      backend_(backend ? std::move(backend) : std::make_unique<NetworkSchedulerBackend>(settings.rpc_timeout_ms, scheduling_, settings.task_definition_reuse)) {
     check(!query_.empty(), "scheduler requires query identity");
     check(!scheduling_.discover || (scheduling_.reserve && scheduling_.release && scheduling_.valid && scheduling_.accept && scheduling_.finish_query),
         "incomplete scheduling hooks");
@@ -207,12 +207,14 @@ void TaskSchedulerQuery::retire_stages(const std::set<uint32_t> &stages) {
         clear_result_waiters(manager);
         withdraw(manager);
     }
+    backend_->cancel_submission_waiters(stages);
     if (wake_scheduler_) wake_scheduler_();
 }
 void TaskSchedulerQuery::abandon(bool cancelled) {
     auto lock = lock_state();
     stopped_ = true;
     for (auto &entry : task_sets_) { entry.second->send_admission_->close(); entry.second->zombie_ = true; for(auto &task:entry.second->tasks_)if(task.result_cancellation)task.result_cancellation->cancel(); clear_result_waiters(*entry.second); withdraw(*entry.second); }
+    backend_->cancel_submission_waiters();
     for (size_t i = 0; i < history_.size(); ++i)
         if (history_[i].state == "running" || history_[i].state == "pending" || history_[i].state == "waiting_capacity")
             record(i, cancelled ? "cancelled" : "abandoned", "query aborted; late results will not be selected");
@@ -601,6 +603,7 @@ void TaskSchedulerQuery::detach() {
         {std::lock_guard<std::mutex> inbox(status_mutex_);accepting_status_=false;status_inbox_.clear();}
         // Withdraw readiness, retaining dispatched/unknown reservations.
         for (auto &entry : task_sets_) {entry.second->send_admission_->close();for(auto &task:entry.second->tasks_)if(task.result_cancellation)task.result_cancellation->cancel();clear_result_waiters(*entry.second);withdraw(*entry.second);}
+        backend_->cancel_submission_waiters();
         dag_wake_->notify();
     }
     // No pool work can enter Task/Attempt state. The control thread skips a

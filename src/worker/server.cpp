@@ -17,6 +17,7 @@
 #include "scan_preparation.hpp"
 #include "artifact_lifecycle.hpp"
 #include "task_result_metadata.hpp"
+#include "task_definition_cache.hpp"
 #include "resource_configuration.hpp"
 #include "result_store.hpp"
 #include "../common/runtime_sessions.hpp"
@@ -139,7 +140,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         value.memory_bytes=resources->status_locked().effective.memory_bytes;
         for (const auto &item:attempts.active_locked()) value.active_attempts.push_back(item.first);
         value.resource_revision=resources->status_locked().revision; value.resource_ready=resources->ready_locked();
-        value.resource_config=resources->status_locked().effective; value.result_lease_protocol=2; value.task_status_protocol=1; value.task_result_protocol=1;
+        value.resource_config=resources->status_locked().effective; value.result_lease_protocol=2; value.task_status_protocol=1; value.task_result_protocol=1;value.task_definition_protocol=1;
         value.registration_protocol=cluster_managed ? 1 : 0;
         value.installed_registration=cluster_registration;
         for (const auto &item:attempts.receipts_locked())
@@ -159,6 +160,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     std::string stable_worker_id, cluster_registration;
     struct PendingStatus { std::string registration; TaskStatusUpdate update; };
     std::map<std::string,PendingStatus> pending_status;
+    worker_detail::TaskDefinitionCache definitions;
     uint64_t next_observation_sequence = 0;
     std::function<void()> task_status_callback;
     bool cluster_managed = false;
@@ -486,11 +488,13 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             remote_task_key({query, 0, 0, 0});
             std::unique_lock<std::mutex> lock(mutex);
             const bool closed=attempts.close_query_locked(query);
+
             results->cancel_publications_locked(query);
             task_ready.notify_all();
             retained_changed.notify_all();
             // The existing reaper owns physical cleanup. A lifecycle RPC must
             // not delete files or wait for readers/quotas to drain.
+            lock.unlock();definitions.clear({},query);
             reply(0, closed ? "closed" : "draining"); return response;
         }
         if (command == Operation::Submit) {
@@ -629,6 +633,56 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             results->close_reader(request->key(),request->cursor_id());
             response->set_state("closed");
         },RpcDispatch::Lifecycle);
+    }
+
+    grpc::ServerUnaryReactor *SubmitDefinitionTask(grpc::CallbackServerContext *context,
+        const wire::DefinitionTaskRequest *request,wire::DefinitionTaskResponse *response) override {
+        return transport.dispatch(context,[this,request,response] {
+            require(request->ByteSizeLong()<=transport_detail::metadata_limit,"definition request too large");
+            require(valid_key(request->owner()) && request->definition_id().size()==64 &&
+                request->definition_id().find_first_not_of("0123456789abcdef")==std::string::npos,"invalid definition identity");
+            require(!request->binding().spec().has_native_fragment(),"ambiguous definition binding");
+            const auto identity=protobuf::from_wire(request->binding().spec().identity());
+            const auto registration=request->binding().registration();
+            const auto fence=[&] {
+                if(request->incarnation()!=session)throw RpcStatusError({grpc::StatusCode::FAILED_PRECONDITION,"worker incarnation changed"});
+                if(stopping)throw NetworkError("Worker stopping");
+                if(!cluster_managed || cluster_registration.empty())throw WorkerBusy("worker registration pending");
+                if(registration_cleanup_queries.size())throw WorkerBusy("worker registration reconciling");
+                if(registration!=cluster_registration)throw NetworkError("cluster registration changed");
+                require(!attempts.query_closed_locked(identity.query_id),"query is closed");
+            };
+            {std::lock_guard<std::mutex> lock(mutex);fence();}
+            worker_detail::TaskDefinitionCache::Key key{registration,request->owner(),identity.query_id,request->definition_id(),identity.stage_id};
+            auto lease=definitions.find(key);
+            std::unique_ptr<worker_detail::TaskDefinitionCache::Loading> loading;
+            if(request->has_definition()) {
+                require(protobuf::definition_id(request->definition())==request->definition_id(),"definition fingerprint differs");
+                if(!lease.base) {
+                    // Conservative retained metadata charge, including parsed Region
+                    // children and saved encodings; transient RPC ownership stays bounded
+                    // by the original transport queue/message budgets.
+                    loading=definitions.begin(key,request->definition().ByteSizeLong()*128+65536);
+                    // Cache refusal is optional: this inline request remains a
+                    // complete, independently checked ordinary submission.
+                    lease.base=protobuf::definition_from_wire(request->definition());
+                }
+            } else if(!lease.base) {
+                response->set_missing(true);response->set_definition_id(request->definition_id());return;
+            }
+            auto task=protobuf::definition_binding_from_wire(request->binding(),lease.base);
+            for(size_t i=0;i<task.files.size();++i)
+                require(task.files[i].origin!=InputOrigin::ExchangeOutput || task.input_sha256.count(static_cast<uint32_t>(i)),"selected Exchange input lacks digest");
+            {std::lock_guard<std::mutex> lock(mutex);fence();
+                if(loading) {
+                    auto published=loading->publish(lease.base);
+                    if(published){lease=std::move(published);task.spec.computation_base=lease.base;}
+                }
+            }
+            Request call;call.incarnation=request->incarnation();call.task=std::move(task);
+            handle(Operation::Submit,call);
+            response->set_definition_id(request->definition_id());response->set_resident(bool(definitions.find(key).base));
+        },RpcDispatch::Control);
     }
 
     grpc::ServerUnaryReactor *SubmitTask(grpc::CallbackServerContext *context,
@@ -1178,7 +1232,7 @@ uint64_t WorkerServer::begin_cluster_registration() {
 }
 void WorkerServer::set_cluster_registration(const std::string &registration, uint64_t request_sequence) {
     require(registration.empty() || valid_key(registration), "invalid cluster registration");
-    std::lock_guard<std::mutex> lock(impl_->mutex);
+    std::unique_lock<std::mutex> lock(impl_->mutex);
     if (request_sequence) {
         require(request_sequence==impl_->registration_request_sequence && request_sequence>=impl_->registration_sequence,"stale local registration reply");
         if (request_sequence==impl_->registration_sequence)
@@ -1189,6 +1243,7 @@ void WorkerServer::set_cluster_registration(const std::string &registration, uin
     if(registration.empty())impl_->resources->registration_cleared_locked();
     if (registration==impl_->cluster_registration) return;
     impl_->cluster_registration = registration;
+
     impl_->attempts.retire_registration_locked(registration,[&](const std::string &query) {
         impl_->registration_cleanup_queries.insert(query);
     });
@@ -1196,6 +1251,7 @@ void WorkerServer::set_cluster_registration(const std::string &registration, uin
         if(it->second.registration!=registration)it=impl_->pending_status.erase(it);else ++it;
     // Slow deletion/retry belongs to the existing bounded maintenance owner.
     impl_->retained_changed.notify_one();impl_->task_ready.notify_all();
+    lock.unlock();impl_->definitions.clear(registration);
 }
 void WorkerServer::set_task_status_callback(std::function<void()> callback) {
     std::lock_guard<std::mutex> lock(impl_->mutex);impl_->task_status_callback=std::move(callback);

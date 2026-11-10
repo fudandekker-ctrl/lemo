@@ -249,7 +249,12 @@ Worker 的 Attempt 生命周期分成三个独立对象，既有 RPC 与 Master 
 任务执行描述保存在接纳后的内存请求中；来源 URI 和实际输入暂存沿任务绑定核对。任务资源观测文件是尽力诊断，写入失败单独报告，不能阻止计算或候选发布。
 
 <a id="admission-computation-reuse"></a>
-Worker在网络请求完成公开解码校验后，为本次owned请求建立现有不可变`TaskComputationBase`，替换原`native_fragment`值；已有base时不重建，二者同时出现仍按原合同拒绝。工厂保留计算/区域图校验，后续Task动态绑定校验、协议能力推导、canonical编码与局部执行复用同一受检计算。canonical仍由原编码器产生，保留完整Task/输入/注册/摘要内容并按原Attempt精确比较，不能只凭身份或摘要跳过验证。对象只沿本请求及其RunningAttempt拥有；执行退出按原生命周期释放计算描述，终态回执保留原canonical用于重放，不新增跨Task/跨查询缓存、wire字段或资源权威。为不收窄原接纳域，计算规范文本超过既有base的16MiB容量时保持原值路径；不捕获并吞掉工厂的合同错误。
+Worker在网络请求完成公开解码校验后，为本次owned请求建立现有不可变`TaskComputationBase`，替换原`native_fragment`值；已有base时不重建，二者同时出现仍按原合同拒绝。工厂保留计算/区域图校验，后续Task动态绑定校验、协议能力推导、canonical编码与局部执行复用同一受检计算。canonical仍由原编码器产生，保留完整Task/输入/注册/摘要内容并按原Attempt精确比较，不能只凭身份或摘要跳过验证。兼容路径的对象只沿本请求及其RunningAttempt拥有；新能力路径可借用下节的受检不可变定义。执行退出按原生命周期释放计算描述，终态回执保留原canonical用于重放；缓存不取得执行或输出权威。为不收窄原接纳域，计算规范文本超过既有base的16MiB容量时保持原值路径；不捕获并吞掉工厂的合同错误。
+
+<a id="worker-definition-cache"></a>
+公共计算定义缓存由 Worker 私有 `TaskDefinitionCache` 持有，不存 DuckDB 可变计划、连接、输入位置或行数据。默认总计费 64 MiB、单查询 32 MiB，可由 `CSPARK_TASK_DEFINITION_CACHE_BYTES` / `CSPARK_TASK_DEFINITION_QUERY_BYTES` 调整（0 禁用驻留）；最多256个索引、4个缓存装载。每份定义保守计费为 wire大小×128+64KiB，覆盖保存编码、原生值与解析子 Region 的元数据留存；这是逻辑保守计费，不等于 allocator/RSS 测量。传输临时载荷仍沿原消息/控制队列上限，完整非缓存 Task 沿原执行预算。不得用缓存命中提高 Task 并发或省略完整绑定校验。
+
+索引和计费使用私有短锁，解析/校验、对象销毁在锁外，锁内不等待其他装载。压力下撤销无人持有的索引，归还只在实际最后持有者退出时发生；撤销尚未完成装载使其发布失败。缓存拒绝仍执行完整请求。注册替换和 CloseQuery 在原 Worker 围栏之后清索引，大对象释放在 Worker 状态锁外；停服仍由原 transport/执行排空保证无装载越过服务所有者。详细协议归 [Task 定义复用](../reference/protocols/task.md#worker-公共计算定义复用)。
 
 开启`CSPARK_QUERY_TRACE=1`时，`submit_task_timing`按原Task/Attempt与submission trace记录SubmitTask回调进入后到处理池开始的`queue_ns`、请求解码及输入摘要合同检查的`decode_ns`、任务校验/规范化/接纳的`handle_ns`和请求字节数。仅在成功接纳/重放回复路径尽力记录，不改变协议或接纳结果；不包含回调进入前的传输/Protobuf解析，也不包含回复日志之后的发送与Task执行，不能将其与完整RPC跨度混为同一计时边界。
 

@@ -16,6 +16,7 @@ struct NetworkOptions {
     AdaptiveOptimizationOptions aqe_rules;
     uint32_t result_retention_concurrency = 4; // 1 preserves serial admission; maximum 4.
     bool task_result_metadata = true;
+    bool task_definition_reuse = true;
 };
 
 // Stage execution identity is allocated in memory by DAGScheduler and
