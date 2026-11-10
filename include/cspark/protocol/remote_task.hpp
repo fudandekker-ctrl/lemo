@@ -11,7 +11,7 @@ struct WorkerCapacity { uint32_t slots = 0, running = 0, queued = 0; };
 struct WorkerInventory {
     std::string worker_id;
     std::string duckdb_version;
-    uint32_t task_protocol = 75, remote_protocol = 10;
+    uint32_t task_protocol = 76, remote_protocol = 10;
     std::string hash_semantics;
     uint32_t slots = 0;
     uint64_t threads = 0, memory_bytes = 0;
@@ -80,6 +80,24 @@ std::string encode_scan_key_domains(const std::vector<ScanKeyDomain> &);
 std::vector<ScanKeyDomain> decode_scan_key_domains(const std::string &);
 void validate_scan_key_domains(const std::vector<ScanKeyDomain> &, const TaskSpec &);
 
+namespace protobuf { struct SharedBroadcastWireAccess; }
+struct RemoteTask;
+// Master-local, checked immutable selected-input description. Never wire authority.
+class SharedBroadcastDescription {
+public:
+    bool covers(uint32_t index) const;
+    size_t bytes() const;
+private:
+    struct Impl;
+    explicit SharedBroadcastDescription(std::shared_ptr<const Impl> impl) : impl_(std::move(impl)) {}
+    std::shared_ptr<const Impl> impl_;
+    friend struct protobuf::SharedBroadcastWireAccess;
+    friend std::shared_ptr<const SharedBroadcastDescription> make_shared_broadcast_description(const RemoteTask &, std::shared_ptr<void>);
+    friend void apply_shared_broadcast_description(RemoteTask &, const std::shared_ptr<const SharedBroadcastDescription> &);
+};
+std::shared_ptr<const SharedBroadcastDescription> make_shared_broadcast_description(const RemoteTask &, std::shared_ptr<void> lease = {});
+void apply_shared_broadcast_description(RemoteTask &, const std::shared_ptr<const SharedBroadcastDescription> &);
+
 struct RemoteTask {
     TaskSpec spec;
     std::vector<RemoteFile> files;
@@ -91,6 +109,7 @@ struct RemoteTask {
     AttemptLogContext log_context = {}; // Excluded from canonical Remote text and replay checks.
     std::vector<BroadcastObject> broadcasts = {};
     std::vector<ScanKeyDomain> scan_keys = {};
+    std::shared_ptr<const SharedBroadcastDescription> broadcast_description = {};
     bool broadcast_metadata_eligible = false; // Master-local hint; never bypasses wire validation.
 };
 

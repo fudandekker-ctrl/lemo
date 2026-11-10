@@ -36,6 +36,7 @@ private:
     }
     const uint64_t total_,query_;
 public:
+    bool enabled() const {return total_ && query_;}
     explicit TaskMetadataCache(const char *total="CSPARK_TASK_DEFINITION_CACHE_BYTES",const char *query="CSPARK_TASK_DEFINITION_QUERY_BYTES")
         :total_(limit(total,64ULL<<20)),query_(limit(query,32ULL<<20)) {}
     ~TaskMetadataCache() {

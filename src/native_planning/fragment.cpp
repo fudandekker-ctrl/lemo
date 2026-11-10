@@ -1933,6 +1933,55 @@ NativeFragment serialize_native_topn_fragment(d::Connection &connection,NativeLo
     return result;
 }
 
+void validate_native_fragment_inputs(d::Connection &connection, NativeLogicalPlan &owned,
+    const std::vector<NativeFragmentSource> &inputs, bool sampled_range) {
+    check_version();
+    require(bool(owned.root), "missing owned native fragment plan");
+    require(owned.names.size() == owned.types.size() &&
+        same_types(std::vector<d::LogicalType>(owned.root->types.begin(), owned.root->types.end()), owned.types),
+        "native fragment result signature mismatch");
+    std::map<uint32_t, const NativeFragmentSource *> by_port;
+    for (const auto &input : inputs) {
+        validate_source(input);
+        require(by_port.emplace(input.port, &input).second, "duplicate native fragment input");
+    }
+    connection.context->RunFunctionInTransaction([&] {
+        validate_fragment(*owned.root,0,{},true,state_window_graph(*owned.root),sampled_range);
+        std::set<uint32_t> used;
+        const auto visit = [&](const auto &self, d::LogicalOperator &op) -> void {
+            if (op.type == d::LogicalOperatorType::LOGICAL_GET) {
+                auto &get=op.Cast<d::LogicalGet>();
+                if (!integer_series_get(get)) {
+                    require(get.function.bind==bind_source && get.bind_data,"native replacement requires source proxy");
+                    const auto &source=get.bind_data->Cast<SourceData>().source;
+                    const auto found=by_port.find(source.port);
+                    require(found!=by_port.end(),"missing native fragment input");
+                    check_source(*found->second,source);
+                    check_source(source,registered_source(*connection.context,source.port));
+                    const auto bindings=get.GetColumnBindings();
+                    require(bindings.size()==get.types.size(),"native fragment projected schema mismatch");
+                    for (size_t i=0;i<bindings.size();++i) {
+                        const auto &column=get.GetColumnIds().at(bindings[i].column_index.GetIndexUnsafe());
+                        require(column.HasPrimaryIndex() && !column.IsVirtualColumn() && !column.HasChildren(),
+                            "unsupported native source column");
+                        require(column.GetPrimaryIndex()<source.types.size(),"native fragment input column mismatch");
+                        require(get.types[i].EqualsIncludingCollation(source.types[column.GetPrimaryIndex()]),
+                            "native fragment projected schema mismatch");
+                    }
+                    used.insert(source.port);
+                }
+            }
+            for(auto &child:op.children)self(self,*child);
+        };
+        visit(visit,*owned.root);
+        require(used.size()==by_port.size(),"unused native fragment input");
+        owned.root->ResolveOperatorTypes();
+        d::Planner::VerifyPlan(*connection.context,owned.root);
+        require(same_types(std::vector<d::LogicalType>(owned.root->types.begin(),owned.root->types.end()),owned.types),
+            "native fragment rebuilt result type mismatch");
+    });
+}
+
 void rebind_native_fragment_inputs(d::Connection &connection, NativeLogicalPlan &owned,
     const std::vector<NativeFragmentInput> &inputs, bool sampled_range) {
     check_version();

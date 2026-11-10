@@ -335,6 +335,7 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
     std::string definition_key;
     bool definition_leader=false,use_definition=false,reference=false,metadata_enabled=false;
     std::optional<wire::BroadcastInputMetadata> metadata;
+    const wire::BroadcastInputMetadata *shared_metadata = nullptr;
     wire::RemoteTask metadata_binding;
     std::string metadata_id;
     std::chrono::steady_clock::time_point expires;
@@ -351,9 +352,15 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
             definition=definitions->describe(original->spec.computation_base);
             if(!definition){ordinary_request();start();return;}
             if(metadata_enabled && original->broadcast_metadata_eligible) {
-                metadata_binding=protobuf::definition_binding_to_wire(*original);
-                metadata=protobuf::take_broadcast_metadata(metadata_binding);
-                if(metadata)metadata_id=protobuf::broadcast_metadata_id(*metadata);
+                if(original->broadcast_description) {
+                    metadata_binding=protobuf::shared_broadcast_binding_to_wire(*original);
+                    shared_metadata=&protobuf::shared_broadcast_metadata(*original->broadcast_description);
+                    metadata_id=protobuf::shared_broadcast_metadata_id(*original->broadcast_description);
+                } else {
+                    metadata_binding=protobuf::definition_binding_to_wire(*original);
+                    metadata=protobuf::take_broadcast_metadata(metadata_binding);
+                    if(metadata)metadata_id=protobuf::broadcast_metadata_id(*metadata);
+                }
             }
             definition_key=endpoint.str()+"|"+request.incarnation()+"|"+original->registration+"|"+
                 original->spec.identity.query_id+"|"+std::to_string(original->spec.identity.stage_id)+"|"+definition->id+"|"+metadata_id;
@@ -384,10 +391,10 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
             use_definition=true;reference=resident;
             definition_request.set_incarnation(request.incarnation());definition_request.set_owner(definitions->owner);
             definition_request.set_definition_id(definition->id);
-            if(metadata) {
+            if(metadata || shared_metadata) {
                 *definition_request.mutable_binding()=metadata_binding;
                 definition_request.set_metadata_id(metadata_id);
-                if(!resident)*definition_request.mutable_metadata()=*metadata;
+                if(!resident)*definition_request.mutable_metadata()=shared_metadata?*shared_metadata:*metadata;
             }else *definition_request.mutable_binding()=protobuf::definition_binding_to_wire(*original);
             if(!resident)*definition_request.mutable_definition()=definition->wire;
             if(definition_request.ByteSizeLong()>metadata_limit) {
@@ -466,7 +473,7 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
                                 self->definitions->complete(self->definition_key,false);
                                 self->ordinary_request();self->send();return;
                             }
-                            self->announce(response.resident() && (!self->metadata || response.metadata_resident()));self->finish(0);
+                            self->announce(response.resident() && (!(self->metadata || self->shared_metadata) || response.metadata_resident()));self->finish(0);
                         }catch(...){self->finish(0,std::current_exception());}
                     });return;
             }

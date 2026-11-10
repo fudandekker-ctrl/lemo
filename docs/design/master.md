@@ -203,7 +203,7 @@ TaskSetManager 将成功、失败、FetchFailed、取消和退役的本地 Attem
 
 QueryService 按 FIFO 接纳查询调用上下文，同时最多保留64个；已有排队查询且上下文容量可用时连续推进。仅在没有可推进工作时按条件等待，入队、调用者退出和停服唤醒；调用者完成标志与等待谓词使用同一互斥量同步，锁外 join 后归还上下文容量。取消的排队查询跳过，不进入规划。此处采用 Spark **v4.0.1** 的 [EventLoop](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/util/EventLoop.scala) 的空队列阻塞、积压连续消费与显式停止唤醒原则；核对了 [EventLoopSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/util/EventLoopSuite.scala) 的顺序投递、多线程投递及重复停止断言。保留 cspark 的有界接纳、查询调用线程和原有关闭排空，不采用上游无界队列或 JVM 线程中断；未运行上游测试。
 
-普通 Broadcast 公共输入元信息可与计算定义组合复用；首发/取消/期限与原派发计费共用同一辅助状态机，不增加准备阶段。位置变化形成新的元信息指纹，DAG 选中输出仍是唯一来源。范围、兼容和剩余编码成本见 [Broadcast 元信息](../reference/protocols/task.md#broadcast-公共输入元信息复用)。
+普通 Broadcast 公共输入描述在Stage请求工厂固定选中快照内按精确绑定组一次构造、编码并复用；辅助额度非阻塞接纳，原每Task完整逻辑计费与公平策略保持。公共输入元信息可与计算定义组合复用；首发/取消/期限与原派发计费共用同一辅助状态机，不增加准备阶段。位置变化形成新的元信息指纹，DAG 选中输出仍是唯一来源。范围、兼容和剩余编码成本见 [Broadcast 元信息](../reference/protocols/task.md#broadcast-公共输入元信息复用)。
 
 ### Stage 公共计算定义的 Worker 驻留
 
@@ -211,7 +211,7 @@ QueryService 按 FIFO 接纳查询调用上下文，同时最多保留64个；�
 
 完成/拒绝直接通知等待者，Stage/Query 退出立即消费未发送等待者；已发送请求仍按原未知提交、取消与期限排空。引用 miss 同身份完整回退，不能把先前未知接纳改成未接纳。新路径使用原接纳绝对期限及原单 RPC 期限，不在补装/回退时重新计时。缓存不参与 offers 排序、FIFO、每 Worker 4个发送额度或 TaskSet/Registry 状态裁决。协议、身份、版本、取消及恢复合同统一见 [Task 定义复用](../reference/protocols/task.md#worker-公共计算定义复用)。
 
-依据 Spark v4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `DAGScheduler.submitMissingTasks`（公共 taskBinary 序列化并广播、序列化失败终止提交）、`TorrentBroadcast.readBroadcastBlock`（按广播身份合并加载与本地复用）、`ShuffleMapTask.runTask` / `ResultTask.runTask`（每 Task 独立恢复可变执行对象）。已读 `BroadcastSuite` 的多线程访问、每 Executor 单实例、unpersist 后重用及 destroy 后拒绝断言，未运行上游套件。cspark 复用受检不可变 base，首发通过现有 Task 通道传输；没有 Torrent/P2P、跨查询缓存或新增 DAG 阶段，原 canonical 字符串仍按 Task 构造，不能声称全部编码/复制成本消失。
+依据 Spark v4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `DAGScheduler.submitMissingTasks`（公共 taskBinary 序列化并广播、序列化失败终止提交）、`TorrentBroadcast.readBroadcastBlock`（按广播身份合并加载与本地复用）、`ShuffleMapTask.runTask` / `ResultTask.runTask`（每 Task 独立恢复可变执行对象）。已读 `BroadcastSuite` 的多线程访问、每 Executor 单实例、unpersist 后重用及 destroy 后拒绝断言，未运行上游套件。cspark 复用受检不可变 base，首发通过现有 Task 通道传输；没有 Torrent/P2P、跨查询缓存或新增 DAG 阶段，Worker canonical可按[精确字节凭据](worker.md#worker-精确重放凭据共享)共享公共片段；动态部分与完整回退仍编码，不能声称全部编码/复制成本消失。
 
 ### Task 成功元信息一次性交接
 

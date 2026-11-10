@@ -1,0 +1,122 @@
+// Private evidence builder. Own one original Stage per revision, retain only
+// computation/task-position indexes; inputs and payloads are never expanded.
+static std::shared_ptr<ExecutionPlanValidation> build_validation_evidence(
+    const ExecutionPlan &plan,const ExecutionPlanValidation *previous) {
+    using namespace validation_detail;
+    auto checked=std::make_shared<ExecutionPlanValidation>();checked->header=copy_plan_header(plan);
+    uint32_t next=1;
+    const bool has_regions=std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage){return stage.native_fragment && is_native_region(*stage.native_fragment);});
+    if(has_regions)for(const auto &stage:plan.stages) {require(stage.id<UINT32_MAX,"Stage identity exhausted");next=std::max(next,stage.id+1);}
+    if(previous && has_regions)for(const auto &entry:previous->stages)for(const auto &node:entry.second->nodes) {
+        require(node.id<UINT32_MAX,"cached Stage identity exhausted");next=std::max(next,node.id+1);
+    }
+    for(const auto &stage:plan.stages) {
+        require(stage.native_fragment.has_value(),"missing Stage computation");
+        const StageEvidence *old=nullptr;
+        if(previous) {const auto found=previous->stages.find(stage.id);if(found!=previous->stages.end())old=found->second.get();}
+        if(old && plan_comparison_detail::Comparison::same(stage,old->original)) {
+            require(checked->stages.emplace(stage.id,previous->stages.at(stage.id)).second,"duplicate Stage");continue;
+        }
+        auto proof=std::make_shared<StageEvidence>();proof->original=stage;
+        for(size_t i=0;i<stage.tasks.size();++i)proof->task_positions.emplace(stage.tasks[i].id,i);
+        for(uint32_t variant=0;variant<=stage.native_variants.size();++variant) {
+            const auto &fragment=variant?stage.native_variants.at(variant-1):*stage.native_fragment;
+            const bool same_action=old && bool(stage.table_output)==bool(old->original.table_output) &&
+                (!stage.table_output || (stage.table_output->port==old->original.table_output->port && stage.table_output->schema==old->original.table_output->schema));
+            if(same_action && variant<=old->original.native_variants.size() && same_native_task_fragment(fragment,
+                variant?old->original.native_variants.at(variant-1):*old->original.native_fragment))proof->task_bases.emplace(variant,old->task_bases.at(variant));
+            else proof->task_bases.emplace(variant,std::make_shared<const StageTaskBase>(stage,variant));
+        }
+        proof->original.checked_computations.clear();
+        for(const auto &base:proof->task_bases)proof->original.checked_computations.push_back(base.second->computation());
+        proof->shuffle_analysis=analyze_physical_shuffle_reads(plan,proof->original);
+        if(!is_native_region(*stage.native_fragment)) {
+            NodeDefinition node;node.id=stage.id;
+            for(size_t i=0;i<stage.tasks.size();++i)node.tasks.push_back(i);
+            for(size_t i=0;i<stage.exchanges.size();++i)node.exchanges.push_back(i);
+            for(const auto &base:proof->task_bases)node.computations.push_back(base.second->computation());
+            proof->nodes.push_back(std::move(node));
+        } else {
+            require(stage.native_variants.size()<=128 && !stage.physical_read,"invalid region variants/read revision");
+            for(const auto &variant:stage.native_variants)require(is_native_region(variant) && variant.output_schema==stage.native_fragment->output_schema,"region variant changes output or computation format");
+            std::map<uint32_t,NodeDefinition> nodes;
+            for(size_t task_index=0;task_index<stage.tasks.size();++task_index) {
+                const auto &task=stage.tasks[task_index];
+                require(task.native_variant<=stage.native_variants.size(),"unknown region Task variant");
+                const auto &fragment=plan_native_fragment(stage,task);require(is_native_region(fragment),"region Stage mixes ordinary variants");
+                const auto &base=proof->task_bases.at(task.native_variant);
+                validate_task_spec(base->bind(task,{"region-proof",stage.id,task.id,0},"/validate"));
+                proof->regions.emplace(task.native_variant,base->region());
+                const auto &region=*proof->regions.at(task.native_variant);
+                for(size_t n=0;n<region.nodes.size();++n) {
+                    const auto &part=region.nodes[n];const auto root_node=region.outputs.front().node;
+                    const bool root=n+1==root_node;std::optional<uint32_t> output;
+                    for(const auto &out:region.outputs)if(out.node==n+1)output=out.port;
+                    auto identity=proof->identities.find(part.identity);
+                    if(identity==proof->identities.end()) {
+                        require(next<UINT32_MAX,"region proof identity exhausted");uint32_t selected=root?stage.id:next++;
+                        if(!root && output && old && old->output_nodes.count(*output))selected=old->output_nodes.at(*output);
+                        identity=proof->identities.emplace(part.identity,selected).first;
+                    }
+                    auto &node=nodes[part.identity];node.id=identity->second;node.identity=part.identity;node.region=true;node.root|=root;
+                    uint32_t variant=0;
+                    for(;variant<node.computations.size();++variant)if(same_native_task_fragment(node.computations[variant]->fragment(),part.fragment))break;
+                    const auto child=base->computation()->children().at(n);
+                    if(variant==node.computations.size())node.computations.push_back(child);else node.computations[variant]=child;
+                    node.bindings.emplace(task.native_variant,LeafBinding{variant,n,output});node.tasks.push_back(task_index);
+                    for(const auto &binding:part.inputs)if(!binding.node) {
+                        const auto external=std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port==binding.external;});
+                        require(external!=task.input_ports.end(),"region Task external port missing");
+                        require(external->read_group==binding.read_group,"region external read group differs from frozen computation");
+                    }
+                    if(output) {
+                        require(std::any_of(task.output_ports.begin(),task.output_ports.end(),[&](const auto &p){return p.port==*output;}),"region output contract missing");
+                        const auto alias=proof->output_nodes.emplace(*output,node.id);
+                        require(alias.second || alias.first->second==node.id,"region variants change output computation identity");
+                        node.output_port=output;node.exchanges.clear();
+                        for(size_t i=0;i<stage.exchanges.size();++i)if(stage.exchanges[i].port==*output)node.exchanges.push_back(i);
+                    }
+                }
+            }
+            for(auto &entry:nodes)proof->nodes.push_back(std::move(entry.second));
+        }
+        require(checked->stages.emplace(stage.id,std::move(proof)).second,"duplicate Stage");
+    }
+    return checked;
+}
+static void populate_validation_view(validation_detail::GraphView &graph,
+    const ExecutionPlanValidation &proof,const ExecutionPlan *order=nullptr) {
+    for(const auto &entry:proof.stages)for(const auto &output:entry.second->output_nodes)
+        graph.aliases.emplace(std::make_pair(entry.first,output.first),output.second);
+    if(order)for(const auto &stage:order->stages)graph.add(*proof.stages.at(stage.id));
+    else for(const auto &stage:proof.stages)graph.add(*stage.second);
+}
+static bool same_validation_node(const validation_detail::NodeView &a,const validation_detail::NodeView &b) {
+    using plan_comparison_detail::Comparison;
+    if(a.id!=b.id || bool(a.native_fragment)!=bool(b.native_fragment) ||
+        bool(a.table_output)!=bool(b.table_output) || bool(a.physical_read)!=bool(b.physical_read) ||
+        a.tasks.size()!=b.tasks.size() || a.exchanges.size()!=b.exchanges.size() ||
+        a.native_variants.size()!=b.native_variants.size() || a.shuffle_reads!=b.shuffle_reads)return false;
+    if(a.native_fragment && !same_native_task_fragment(*a.native_fragment,*b.native_fragment))return false;
+    if(a.table_output && !Comparison::same(*a.table_output,*b.table_output))return false;
+    if(a.physical_read && !(*a.physical_read==*b.physical_read))return false;
+    for(size_t i=0;i<a.native_variants.size();++i)if(!same_native_task_fragment(a.native_variants[i],b.native_variants[i]))return false;
+    for(size_t i=0;i<a.exchanges.size();++i) {const auto x=a.exchanges[i],y=b.exchanges[i];
+        if(x.id!=y.id || x.port!=y.port || x.kind!=y.kind || x.buckets!=y.buckets || x.key_fields!=y.key_fields)return false;
+    }
+    for(size_t i=0;i<a.tasks.size();++i) {const auto x=a.tasks[i],y=b.tasks[i];
+        if(x.id!=y.id || x.native_variant!=y.native_variant || x.partition_id!=y.partition_id ||
+            x.inputs.size()!=y.inputs.size() || x.input_ports.size()!=y.input_ports.size() || x.output_ports.size()!=y.output_ports.size())return false;
+        for(size_t j=0;j<x.inputs.size();++j) {const auto p=x.inputs[j],q=y.inputs[j];
+            if(!Comparison::optional(p.producer,q.producer) || p.uri!=q.uri || p.empty!=q.empty || !(p.range==q.range))return false;
+        }
+        for(size_t j=0;j<x.input_ports.size();++j) {const auto p=x.input_ports[j],q=y.input_ports[j];
+            if(p.port!=q.port || p.kind!=q.kind || p.exchange!=q.exchange || p.read_group!=q.read_group || p.inputs.size()!=q.inputs.size())return false;
+            for(size_t k=0;k<p.inputs.size();++k)if(p.inputs[k]!=q.inputs[k])return false;
+        }
+        for(size_t j=0;j<x.output_ports.size();++j) {const auto p=x.output_ports[j],q=y.output_ports[j];
+            if(p.port!=q.port || p.layout!=q.layout || p.buckets!=q.buckets || p.partition!=q.partition || p.key_fields!=q.key_fields)return false;
+        }
+    }
+    return true;
+}

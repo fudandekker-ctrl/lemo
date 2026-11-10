@@ -165,6 +165,10 @@ struct NativeFragmentInput {
 // the receiving connection. Input.source identifies the old proxy exactly;
 // input.query binds the new connection's replacement (including local ports).
 // Preserves output names/types; failure may consume the owned tree.
+// Check a final owned plan against its registered input contracts without
+// constructing replacement queries or rewriting already-final column bindings.
+void validate_native_fragment_inputs(duckdb::Connection &connection, NativeLogicalPlan &owned,
+    const std::vector<NativeFragmentSource> &inputs, bool sampled_range = false);
 void rebind_native_fragment_inputs(duckdb::Connection &connection, NativeLogicalPlan &owned,
     const std::vector<NativeFragmentInput> &inputs, bool sampled_range = false);
 // Each used port must have exactly one binding; repeated references retain bag multiplicity.

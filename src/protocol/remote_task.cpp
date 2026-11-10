@@ -1,3 +1,4 @@
+#include "task_replay.hpp"
 #include "cspark/protocol/remote_task.hpp"
 #include "cspark/storage/uri.hpp"
 #include "cspark/storage/immutable_file.hpp"
@@ -140,10 +141,11 @@ void validate_remote_envelope(const RemoteTask &task) {
         require(task.registration.empty() || valid_key(task.registration), "invalid cluster registration");
 }
 }
-std::string encode_remote_task(const RemoteTask &task) {
-    const auto spec = encode_task_spec(task.spec);
+namespace {
+void write_remote_task(std::ostringstream &out,const RemoteTask &task,
+    const std::function<void(std::ostringstream &)> &spec,
+    const std::function<void(std::ostringstream &,const std::string &)> &broadcast_body = {}) {
     validate_remote_envelope(task);
-    std::ostringstream out;
     const bool scan_v11 = !task.scan_keys.empty();
     const bool objects_v9 = scan_v11 || !task.broadcasts.empty();
     const bool objects_v10=scan_v11 || std::any_of(task.broadcasts.begin(),task.broadcasts.end(),[](const auto &object){return !object.empty_blocks.empty();});
@@ -151,7 +153,8 @@ std::string encode_remote_task(const RemoteTask &task) {
     const bool broadcast = !task.broadcast_inputs.empty();
     const bool classified = verified || broadcast || !task.registration.empty() || std::any_of(task.files.begin(), task.files.end(), [](const auto &file) { return file.origin != InputOrigin::Unknown; });
     const bool objects = classified || std::any_of(task.spec.inputs.begin(), task.spec.inputs.end(), [](const auto &input) { return !input.uri.empty() || input.empty; });
-    out << "CSPARK_REMOTE " << (scan_v11 ? 11 : objects_v10 ? 10 : objects_v9 ? 9 : verified ? 8 : broadcast ? 7 : (!task.registration.empty() ? 5 : (classified ? 4 : (objects ? 2 : 1)))) << '\n' << std::quoted(spec) << '\n' << task.files.size() << '\n';
+    out << "CSPARK_REMOTE " << (scan_v11 ? 11 : objects_v10 ? 10 : objects_v9 ? 9 : verified ? 8 : broadcast ? 7 : (!task.registration.empty() ? 5 : (classified ? 4 : (objects ? 2 : 1)))) << '\n';
+    spec(out);out << '\n' << task.files.size() << '\n';
     for (size_t i = 0; i < task.files.size(); ++i) {
         const auto &file = task.files[i];
         if (!task.spec.inputs[i].uri.empty() || task.spec.inputs[i].empty) {
@@ -180,23 +183,52 @@ std::string encode_remote_task(const RemoteTask &task) {
     if(objects_v9) {
         out << "broadcast_objects " << task.broadcasts.size() << '\n';
         for(const auto &object:task.broadcasts) {
-            out << std::quoted(object.id) << ' ' << std::quoted(object.version) << ' ' << object.port << ' ' << object.schema.size() << '\n';
-            for(const auto &f:object.schema)out << f.id << ' ' << std::quoted(f.name) << ' ' << unsigned(f.type.kind)
+            std::ostringstream buffer;std::ostream &body=broadcast_body?buffer:out;
+            body << std::quoted(object.id) << ' ' << std::quoted(object.version) << ' ' << object.port << ' ' << object.schema.size() << '\n';
+            for(const auto &f:object.schema)body << f.id << ' ' << std::quoted(f.name) << ' ' << unsigned(f.type.kind)
                 << ' ' << f.type.precision << ' ' << f.type.scale << storage_type_suffix(f.type) << ' ' << f.nullable << '\n';
-            out << object.blocks.size() << '\n';
-            for(const auto &b:object.blocks)out << b.input << ' ' << std::quoted(b.producer.query_id) << ' '
+            body << object.blocks.size() << '\n';
+            for(const auto &b:object.blocks)body << b.input << ' ' << std::quoted(b.producer.query_id) << ' '
                 << b.producer.stage_id << ' ' << b.producer.task_id << ' ' << b.producer.attempt_id << ' '
                 << std::quoted(b.incarnation) << ' ' << b.port << ' ' << b.partition << '\n';
             if(objects_v10) {
-                out << object.empty_blocks.size() << '\n';
-                for(const auto &b:object.empty_blocks)out << b.input << ' ' << std::quoted(b.producer.query_id) << ' '
+                body << object.empty_blocks.size() << '\n';
+                for(const auto &b:object.empty_blocks)body << b.input << ' ' << std::quoted(b.producer.query_id) << ' '
                     << b.producer.stage_id << ' ' << b.producer.task_id << ' ' << b.producer.attempt_id << ' '
                     << std::quoted(b.incarnation) << ' ' << b.port << ' ' << b.partition << '\n';
             }
+            if(broadcast_body)broadcast_body(out,buffer.str());
         }
     }
     if(scan_v11) out << "scan_keys " << std::quoted(encode_scan_key_domains(task.scan_keys)) << '\n';
-    return out.str();
+}
+} // namespace
+std::string encode_remote_task(const RemoteTask &task) {
+    const auto encoded=encode_task_spec(task.spec);
+    std::ostringstream out;write_remote_task(out,task,[&](auto &target){target<<std::quoted(encoded);});return out.str();
+}
+TaskReplayProof make_task_replay(const RemoteTask &task,const TaskReplayShare &share) {
+    if(!share || !task.spec.computation_base)return TaskReplayProof(encode_remote_task(task));
+    std::vector<TaskReplayProof::Bytes> pieces;bool refused=false;
+    const auto flush=[&](std::ostringstream &out) {
+        auto text=out.str();out.str("");if(!text.empty())pieces.push_back(std::make_shared<const std::string>(std::move(text)));
+    };
+    const auto common=[&](std::ostringstream &out,const std::string &raw,bool quoted) {
+        if(refused)return;
+        flush(out);auto bytes=share(raw,quoted);
+        if(!bytes){refused=true;return;}
+        pieces.push_back(std::move(bytes));
+    };
+    std::ostringstream out;
+    write_remote_task(out,task,[&](auto &target) {
+        const auto spec=task_text_parts(task.spec);
+        target<<'"'<<replay_bytes(spec.prefix,true);common(target,*spec.computation,true);
+        target<<replay_bytes(spec.suffix,true)<<'"';
+    },[&](auto &target,const auto &body){common(target,body,false);});
+    flush(out);
+    // The complete codec remains the legal path for refused/oversized sharing.
+    if(refused || pieces.size()>256)return TaskReplayProof(encode_remote_task(task));
+    return TaskReplayProof(std::move(pieces));
 }
 
 RemoteTask decode_remote_task(const std::string &text) {

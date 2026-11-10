@@ -1,5 +1,9 @@
 // Read the platform declaration before DuckDB's internal __restrict macro.
 #include <spawn.h>
+#include "../legacy_region_fixture.hpp"
+#include "../../src/protocol/worker_wire.hpp"
+#include "transport.grpc.pb.h"
+#include <grpcpp/grpcpp.h>
 #include "cspark/native_planning/task.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/executor/native_plan.hpp"
@@ -234,7 +238,22 @@ void run(const fs::path &executable,const fs::path &root) {
         const auto leaf=*regional.spec.native_fragment;
         NativeExecutionRegionNode node;node.identity=1;node.fragment=leaf;
         for(const auto &input:leaf.sources)node.inputs.push_back({input.port,0,input.port,{}});
-        regional.spec.native_fragment=make_native_region({{node}},leaf.sources);
+        regional.spec.native_fragment=make_native_region({{node},{{0,1}}},leaf.sources);
+        // Bypass client validation to exercise the actual Worker ingress fence.
+        auto stub=wire::Worker::NewStub(grpc::CreateChannel(first.endpoint.str(),grpc::InsecureChannelCredentials()));
+        for(unsigned version:{1u,2u}) {
+            auto rejected=regional;rejected.spec.identity.query_id="retired-region-"+std::to_string(version);
+            wire::SubmitTaskRequest request;request.set_incarnation(first.incarnation);
+            *request.mutable_task()=protobuf::to_wire(rejected);
+            const auto retired=test::legacy_region_wire({{node},{}},leaf.sources,version);
+            request.mutable_task()->mutable_spec()->mutable_native_fragment()->set_payload(retired.payload);
+            grpc::ClientContext context;context.set_deadline(std::chrono::system_clock::now()+std::chrono::seconds(2));
+            wire::Ack reply;const auto status=stub->SubmitTask(&context,request,&reply);
+            require(status.error_code()==grpc::StatusCode::INVALID_ARGUMENT &&
+                status.error_message().find("retired Region version")!=std::string::npos,
+                "Worker admitted retired Region wire");
+            require(left.inventory(first.incarnation).active_attempts.empty(),"retired Region created an active Attempt");
+        }
         regional.spec.sparse_shuffle=true;
         left.submit(first.incarnation,regional);
         const auto result=success(first,regional);

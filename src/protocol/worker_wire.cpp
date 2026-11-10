@@ -5,6 +5,121 @@
 #include "cspark/common/wire_text.hpp"
 #include <set>
 #include <algorithm>
+namespace cspark {
+struct SharedBroadcastDescription::Impl {
+    std::string query;
+    uint32_t stage = 0;
+    size_t input_count = 0;
+    std::vector<uint32_t> indices;
+    std::vector<TaskInput> inputs;
+    std::vector<RemoteFile> files;
+    std::vector<TaskInputPort> ports;
+    std::vector<BroadcastObject> objects;
+    std::map<uint32_t,std::string> digests, cache_digests;
+    wire::BroadcastInputMetadata metadata;
+    std::string id;
+    size_t charge = 0;
+    std::shared_ptr<void> lease;
+};
+bool SharedBroadcastDescription::covers(uint32_t index) const {
+    return std::binary_search(impl_->indices.begin(),impl_->indices.end(),index);
+}
+size_t SharedBroadcastDescription::bytes() const {return impl_->charge;}
+namespace {
+bool same_file(const RemoteFile &a,const RemoteFile &b) {
+    return a.owner.host==b.owner.host && a.owner.port==b.owner.port && a.key==b.key && a.bytes==b.bytes &&
+        a.fallback.host==b.fallback.host && a.fallback.port==b.fallback.port && a.fallback_key==b.fallback_key && a.origin==b.origin;
+}
+bool same_input(const TaskInput &a,const TaskInput &b) {
+    return a.path==b.path && a.bytes==b.bytes && a.uri==b.uri && a.empty==b.empty && a.range==b.range;
+}
+bool same_block(const BroadcastBlock &a,const BroadcastBlock &b) {
+    return a.input==b.input && a.producer==b.producer && a.incarnation==b.incarnation && a.port==b.port && a.partition==b.partition;
+}
+bool same_object(const BroadcastObject &a,const BroadcastObject &b) {
+    return a.id==b.id && a.version==b.version && a.port==b.port && a.schema==b.schema &&
+        a.blocks.size()==b.blocks.size() && a.empty_blocks.size()==b.empty_blocks.size() &&
+        std::equal(a.blocks.begin(),a.blocks.end(),b.blocks.begin(),same_block) &&
+        std::equal(a.empty_blocks.begin(),a.empty_blocks.end(),b.empty_blocks.begin(),same_block);
+}
+}
+namespace protobuf {
+struct SharedBroadcastWireAccess {
+    static const SharedBroadcastDescription::Impl &get(const SharedBroadcastDescription &value) {return *value.impl_;}
+    static void check_shape(const RemoteTask &task,const SharedBroadcastDescription::Impl &value) {
+        if(task.spec.identity.query_id!=value.query || task.spec.identity.stage_id!=value.stage ||
+            task.spec.inputs.size()!=value.input_count || task.files.size()!=value.input_count)
+            throw std::invalid_argument("shared Broadcast identity/shape mismatch");
+        const auto *fragment=task_native_fragment(task.spec);
+        if(!fragment)throw std::invalid_argument("shared Broadcast requires native schema");
+        for(const auto &port:value.ports) {
+            const auto matched=std::find_if(task.spec.input_ports.begin(),task.spec.input_ports.end(),[&](const auto &p){return p.port==port.port;});
+            if(matched==task.spec.input_ports.end() || matched->inputs!=port.inputs)
+                throw std::invalid_argument("shared Broadcast routing mismatch");
+        }
+        for(const auto &object:value.objects) {
+            const auto matched=std::find_if(fragment->sources.begin(),fragment->sources.end(),[&](const auto &source){return source.port==object.port;});
+            if(matched==fragment->sources.end() || matched->schema!=object.schema)
+                throw std::invalid_argument("shared Broadcast schema mismatch");
+        }
+    }
+    static void check(const RemoteTask &task,const SharedBroadcastDescription::Impl &value) {
+        check_shape(task,value);
+        if(task.broadcasts.size()!=value.objects.size() ||
+            !std::equal(task.broadcasts.begin(),task.broadcasts.end(),value.objects.begin(),same_object))
+            throw std::invalid_argument("shared Broadcast content mismatch");
+        for(size_t i=0;i<value.indices.size();++i) {
+            const auto index=value.indices[i];
+            if(!same_input(task.spec.inputs[index],value.inputs[i]) || !same_file(task.files[index],value.files[i]))
+                throw std::invalid_argument("shared Broadcast location/input mismatch");
+            const auto check_digest=[&](const auto &actual,const auto &expected) {
+                const auto a=actual.find(index),b=expected.find(index);
+                if((a==actual.end())!=(b==expected.end()) || (a!=actual.end() && a->second!=b->second))
+                    throw std::invalid_argument("shared Broadcast digest mismatch");
+            };
+            check_digest(task.input_sha256,value.digests);check_digest(task.broadcast_inputs,value.cache_digests);
+        }
+        for(const auto &entry:task.broadcast_inputs)if(!std::binary_search(value.indices.begin(),value.indices.end(),entry.first))
+            throw std::invalid_argument("shared Broadcast unexpected cache input");
+    }
+};
+}
+std::shared_ptr<const SharedBroadcastDescription> make_shared_broadcast_description(const RemoteTask &task,std::shared_ptr<void> lease) {
+    if(!task.broadcast_metadata_eligible || task.broadcasts.empty())return {};
+    // The existing complete validation is the authority, including version and
+    // producer proofs. The local cache never grants a weaker request domain.
+    auto checked=make_remote_task_snapshot(task);
+    auto binding=protobuf::definition_binding_to_wire(checked);
+    auto metadata=protobuf::take_broadcast_metadata(binding);
+    if(!metadata)return {};
+    auto value=std::make_shared<SharedBroadcastDescription::Impl>();
+    value->query=checked.spec.identity.query_id;value->stage=checked.spec.identity.stage_id;
+    value->input_count=checked.spec.inputs.size();value->objects=checked.broadcasts;
+    for(auto index:metadata->indices()) {
+        value->indices.push_back(index);value->inputs.push_back(checked.spec.inputs.at(index));value->files.push_back(checked.files.at(index));
+        if(auto found=checked.input_sha256.find(index);found!=checked.input_sha256.end())value->digests.emplace(*found);
+        if(auto found=checked.broadcast_inputs.find(index);found!=checked.broadcast_inputs.end())value->cache_digests.emplace(*found);
+    }
+    for(const auto &object:checked.broadcasts)for(const auto &port:checked.spec.input_ports)if(port.port==object.port)value->ports.push_back(port);
+    value->id=protobuf::broadcast_metadata_id(*metadata);value->metadata=std::move(*metadata);
+    // Includes native + protobuf representations and container overhead. The
+    // caller reserves a conservative upper bound before constructing this.
+    value->charge=value->metadata.ByteSizeLong()*4+value->indices.size()*1024+4096;
+    value->lease=std::move(lease);
+    return std::shared_ptr<const SharedBroadcastDescription>(new SharedBroadcastDescription(std::move(value)));
+}
+void apply_shared_broadcast_description(RemoteTask &task,const std::shared_ptr<const SharedBroadcastDescription> &description) {
+    if(!description)throw std::invalid_argument("missing shared Broadcast description");
+    const auto &value=*description->impl_;protobuf::SharedBroadcastWireAccess::check_shape(task,value);
+    if(!task.broadcasts.empty())throw std::invalid_argument("ambiguous shared Broadcast application");
+    for(size_t i=0;i<value.indices.size();++i) {
+        const auto index=value.indices[i];task.spec.inputs[index]=value.inputs[i];task.files[index]=value.files[i];
+        task.input_sha256.erase(index);task.broadcast_inputs.erase(index);
+    }
+    task.input_sha256.insert(value.digests.begin(),value.digests.end());task.broadcast_inputs.insert(value.cache_digests.begin(),value.cache_digests.end());
+    task.broadcasts=value.objects;task.broadcast_metadata_eligible=true;task.broadcast_description=description;
+}
+} // namespace cspark
 namespace cspark::protobuf {
 wire::TaskIdentity to_wire(const TaskIdentity &value) {
     wire::TaskIdentity result;
@@ -165,11 +280,11 @@ NativeTaskFragment native_from_wire(const wire::NativeTaskFragment &value) {
     validate_native_task_fragment(out);return out;
 }
 }
-wire::TaskSpec task_spec_to_wire(const TaskSpec &value, bool computation) {
+wire::TaskSpec task_spec_to_wire(const TaskSpec &value, bool computation, const SharedBroadcastDescription *shared = nullptr) {
     wire::TaskSpec result;
     *result.mutable_identity() = to_wire(value.identity);
     result.set_operation(wire::TASKOPERATION_LOCALPLAN);
-    for (const auto &item : value.inputs) *result.add_inputs() = to_wire(item);
+    for (size_t i=0;i<value.inputs.size();++i) {auto *input=result.add_inputs();if(!shared || !shared->covers(static_cast<uint32_t>(i)))*input=to_wire(value.inputs[i]);}
     result.set_output_directory(value.output_directory.string());
     result.set_sparse_shuffle(value.sparse_shuffle);
     if(value.result_port)result.set_result_port(*value.result_port);
@@ -265,19 +380,19 @@ RemoteFile from_wire(const wire::RemoteFile &value) {
     decoded.origin = static_cast<InputOrigin>(value.origin());
     return decoded;
 }
-wire::RemoteTask remote_to_wire(const RemoteTask &value, bool computation) {
+wire::RemoteTask remote_to_wire(const RemoteTask &value, bool computation, const SharedBroadcastDescription *shared = nullptr) {
     validate_scan_key_domains(value.scan_keys,value.spec);
     wire::RemoteTask result;
     if(!value.scan_keys.empty())result.set_scan_keys(encode_scan_key_domains(value.scan_keys));
-    *result.mutable_spec() = task_spec_to_wire(value.spec,computation);
-    for (const auto &item : value.files) *result.add_files() = to_wire(item);
+    *result.mutable_spec() = task_spec_to_wire(value.spec,computation,shared);
+    for (size_t i=0;i<value.files.size();++i) {auto *file=result.add_files();if(!shared || !shared->covers(static_cast<uint32_t>(i)))*file=to_wire(value.files[i]);}
     if (!value.log_context.request_id.empty() || value.log_context.stage_round || !value.log_context.master_session.empty()) {
         result.mutable_log_context()->set_request_id(value.log_context.request_id);
         result.mutable_log_context()->set_stage_round(value.log_context.stage_round);
         result.mutable_log_context()->set_master_session(value.log_context.master_session);
     }
     result.set_registration(value.registration);
-    for(const auto &object:value.broadcasts) {
+    if(!shared)for(const auto &object:value.broadcasts) {
         auto *out=result.add_broadcasts();out->set_id(object.id);out->set_version(object.version);out->set_port(object.port);
         for(const auto &f:object.schema)*out->add_schema()=to_wire(f);
         for(const auto &b:object.blocks) {
@@ -289,8 +404,8 @@ wire::RemoteTask remote_to_wire(const RemoteTask &value, bool computation) {
             block->set_incarnation(b.incarnation);block->set_port(b.port);block->set_partition(b.partition);
         }
     }
-    for (const auto &item : value.broadcast_inputs) { auto *entry = result.add_broadcast_inputs(); entry->set_index(item.first); entry->set_sha256(item.second); }
-    for (const auto &item : value.input_sha256) { auto *entry = result.add_input_sha256(); entry->set_index(item.first); entry->set_sha256(item.second); }
+    for (const auto &item : value.broadcast_inputs) if(!shared || !shared->covers(item.first)) { auto *entry = result.add_broadcast_inputs(); entry->set_index(item.first); entry->set_sha256(item.second); }
+    for (const auto &item : value.input_sha256) if(!shared || !shared->covers(item.first)) { auto *entry = result.add_input_sha256(); entry->set_index(item.first); entry->set_sha256(item.second); }
     return result;
 }
 RemoteTask remote_from_wire(const wire::RemoteTask &value, std::shared_ptr<const TaskComputationBase> base = {}) {
@@ -390,6 +505,18 @@ void restore_broadcast_metadata(wire::RemoteTask &task,const wire::BroadcastInpu
 wire::RemoteTask to_wire(const RemoteTask &value) {return remote_to_wire(value,true);}
 RemoteTask from_wire(const wire::RemoteTask &value) {return remote_from_wire(value);}
 wire::RemoteTask definition_binding_to_wire(const RemoteTask &value) {return remote_to_wire(value,false);}
+wire::RemoteTask shared_broadcast_binding_to_wire(const RemoteTask &value) {
+    if(!value.broadcast_description)throw std::invalid_argument("missing shared Broadcast description");
+    SharedBroadcastWireAccess::check(value,SharedBroadcastWireAccess::get(*value.broadcast_description));
+    return remote_to_wire(value,false,value.broadcast_description.get());
+}
+const wire::BroadcastInputMetadata &shared_broadcast_metadata(const SharedBroadcastDescription &value) {
+    return SharedBroadcastWireAccess::get(value).metadata;
+}
+const std::string &shared_broadcast_metadata_id(const SharedBroadcastDescription &value) {
+    return SharedBroadcastWireAccess::get(value).id;
+}
+
 RemoteTask definition_binding_from_wire(const wire::RemoteTask &value,std::shared_ptr<const TaskComputationBase> base) {
     if(!base)throw std::invalid_argument("missing checked definition");
     return remote_from_wire(value,std::move(base));

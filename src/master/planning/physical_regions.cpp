@@ -136,7 +136,8 @@ ExecutionRegionPlan plan_execution_regions(PhysicalComputationPlan result,
 static NativeTaskFragment region_header(const RegionDefinition &region, std::vector<NativeTaskSource> sources) {
     NativeTaskFragment fragment;
     fragment.sources = std::move(sources);
-    const auto root = region.outputs.empty() ? region.nodes.size() : region.outputs.front().node;
+    require(!region.outputs.empty(),"region requires explicit outputs");
+    const auto root = region.outputs.front().node;
     fragment.output_schema = region.nodes.at(root - 1).computation->fragment().output_schema;
     return fragment;
 }
@@ -297,6 +298,7 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
             auto composition = compositions.find(key);
             if (composition == compositions.end()) {
                 RegionDefinition region;
+                region.outputs.push_back({0, static_cast<uint32_t>(nodes.size())});
                 for (auto &node : nodes) region.nodes.push_back(
                     {node.identity,records.at(node.identity)->checked,std::move(node.inputs),node.shared});
                 std::vector<NativeTaskSource> sources;

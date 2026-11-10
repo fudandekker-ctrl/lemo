@@ -244,14 +244,28 @@ Worker 的 Attempt 生命周期分成三个独立对象，既有 RPC 与 Master 
 | `AttemptReceipt` | 身份、注册代次、canonical、状态/错误及诊断；终态重放仍比较完整请求并返回原状态 | 查询关闭或注册退役时删除；不因计算或无效文件已清理而丢掉去重凭据，回执数量不参与运行准入 |
 | `AttemptArtifacts` | 输入暂存额度、成功 manifest/块索引、元信息读者和文件删除重试状态 | 成功任务先清理输入，输出保留到查询关闭；失败/取消在读者排空后清理整个私有目录，删除成功后释放文件清理对象。删除失败继续保留该对象和额度，由维护线程重试 |
 
-独立结果租约仍持有自己的文件/游标，查询关闭不撤销已交付结果。计算退出、文件清理和回执删除分别推进；无效结果元数据在读者排空后释放，原始错误写入普通日志并在回执中保持到原去重生命周期结束。canonical 保持原精确重放语义，没有改为摘要或按时间淘汰历史回执；去掉累计条数上限不代表进程内存有硬隔离，回执仍受实际查询生命周期约束。
+独立结果租约仍持有自己的文件/游标，查询关闭不撤销已交付结果。计算退出、文件清理和回执删除分别推进；无效结果元数据在读者排空后释放，原始错误写入普通日志并在回执中保持到原去重生命周期结束。canonical 使用下述分段字节凭据，保持原精确重放语义，没有改为摘要或按时间淘汰历史回执；去掉累计条数上限不代表进程内存有硬隔离，回执仍受实际查询生命周期约束。
 
 对照 Spark v4.0.1 的 [Executor.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/executor/Executor.scala)（launchTask、TaskRunner.run 的 finally 删除 runningTasks）、[CoarseGrainedExecutorBackend.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/executor/CoarseGrainedExecutorBackend.scala) 的 LaunchTask，以及 [ContextCleaner.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/ContextCleaner.scala) 的独立 Shuffle 清理，采用运行登记随任务退出、输出独立保留的生命周期。静态阅读 [ExecutorSuite.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/executor/ExecutorSuite.scala) 的 runningTasks/心跳与成功结果断言；未运行上游或本项目测试。cspark 保留现有请求应答式 Submit、查询级精确去重回执、查状态和显式查询关闭，不引入 JVM 弱引用清理，也不声明复刻 Spark 全套派发或清理协议。
 
 任务执行描述保存在接纳后的内存请求中；来源 URI 和实际输入暂存沿任务绑定核对。任务资源观测文件是尽力诊断，写入失败单独报告，不能阻止计算或候选发布。
 
+### Worker 精确重放凭据共享
+
+Worker 的 `TaskReplayProof` 是原 canonical 文本的私有分段表示，不新增 wire/保存版本。其所有片段顺序拼接必须逐字节等于 `encode_remote_task()`。完整请求、计算引用和 Broadcast 元信息引用均先恢复原完整请求并完成原合同校验，再进入同一个 TaskRuntime。公开文本编码仍使用同一字段 writer，旧解码及超大请求保留原路径；TaskSpec 内部引号与 Remote 外层转义分开处理，不能直接引用未转义的计算文本。
+
+首批共享受检计算定义在 Remote 外层的转义字节和每个 BroadcastObject 正文，保留字段顺序、重复 occurrence 与空块。文件列表、摘要索引、scan_keys 和其他 Task 动态字段仍逐 Task 编码。回执持有独立不可变字节，不持有计算图、完整请求、RPC 缓冲或公共缓存对象。比较先核对总长度，再沿逻辑字节流精确比较，允许分段不同；仅同一不可变字节缓冲的相同区间可跳过读取。摘要只用于池索引，命中仍逐字节核对原内容及对应转义；不匹配回退完整字符串，不能凭 definition_id/metadata_id/hash/对象身份接纳重放。
+
+共享片段池按当前注册与 Query 隔离，配置 `CSPARK_REPLAY_SHARED_BYTES` 默认64MiB、`CSPARK_REPLAY_QUERY_BYTES` 默认32MiB；单条按保存字节+256计费，最多256索引、4个并发缓存装载。零额度关闭共享；额度拒绝、同键装载竞争、超过256片段或没有受检 base 时使用原完整字符串，不新增Busy、排队或接纳上限。计费是保留字节的逻辑预算，不等于进程RSS上界；普通完整回退回执继续遵守原Query生命周期。公共片段生成仍需摘要查找/精确候选核对，Broadcast正文仍需格式化，不声称消除所有编码和扫描。
+
+构造、池查找及编码在Worker状态锁外；装载发布在原状态锁内重检停止、注册和Query围栏，锁内只发布引用。原同Attempt不同内容拒绝、取消先于提交、排队/运行取消、终态重放及未知接纳规则保持。原TaskRuntime接纳锁仍是唯一裁决点，不能按共享缓存命中跳过完整绑定检查。
+
+清除池索引不使回执失效，也不提前归还仍被回执持有的字节额度。计算/输入/文件清理不删除精确凭据；Query关闭与注册替换先沿原围栏阻止新接纳，再撤销共享索引。回执仍等待执行退出、读者排空和文件删除成功才移出；删除失败继续持有凭据。最后字节归还由最后持有者退出决定，生产reaper取出已清理回执后沿既有cleanup claim在状态锁外销毁；重放或拒绝的候选凭据同样由调用方在解锁后释放。没有新增后台维护线程、TTL或持久回执。
+
+上游为Spark4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `TaskDescription.encode/decode`：直接写入已有任务载荷，decode用ByteBuffer.slice保留子缓冲；已读TaskDescriptionSuite的全字段/载荷往返与超长属性值反例。另核对Executor.launchTask、取消/执行退出及ExecutorSuite的KILLED和numRunningTasks退出断言。采用已编码载荷复用和独立执行寿命；上游所核对入口不提供本项目长期精确canonical回执，因此cspark保留原比较、注册与显式Query清理合同，不复制JVM缓冲或改变生产职责。未执行上游测试，未测量端到端性能收益。
+
 <a id="admission-computation-reuse"></a>
-Worker在网络请求完成公开解码校验后，为本次owned请求建立现有不可变`TaskComputationBase`，替换原`native_fragment`值；已有base时不重建，二者同时出现仍按原合同拒绝。工厂保留计算/区域图校验，后续Task动态绑定校验、协议能力推导、canonical编码与局部执行复用同一受检计算。canonical仍由原编码器产生，保留完整Task/输入/注册/摘要内容并按原Attempt精确比较，不能只凭身份或摘要跳过验证。兼容路径的对象只沿本请求及其RunningAttempt拥有；新能力路径可借用下节的受检不可变定义。执行退出按原生命周期释放计算描述，终态回执保留原canonical用于重放；缓存不取得执行或输出权威。为不收窄原接纳域，计算规范文本超过既有base的16MiB容量时保持原值路径；不捕获并吞掉工厂的合同错误。
+Worker在网络请求完成公开解码校验后，为本次owned请求建立现有不可变`TaskComputationBase`，替换原`native_fragment`值；已有base时不重建，二者同时出现仍按原合同拒绝。工厂保留计算/区域图校验，后续Task动态绑定校验、协议能力推导、canonical编码与局部执行复用同一受检计算。canonical与原编码器字节等价，保留完整Task/输入/注册/摘要内容并按原Attempt精确比较，不能只凭身份或摘要跳过验证。兼容路径的对象只沿本请求及其RunningAttempt拥有；新能力路径可借用下节的受检不可变定义。执行退出按原生命周期释放计算描述，终态回执保留原canonical用于重放；缓存不取得执行或输出权威。为不收窄原接纳域，计算规范文本超过既有base的16MiB容量时保持原值路径；不捕获并吞掉工厂的合同错误。
 
 普通 Broadcast 元信息使用同一私有不可变缓存算法、独立额度：`CSPARK_BROADCAST_METADATA_CACHE_BYTES` 默认64MiB、`CSPARK_BROADCAST_METADATA_QUERY_BYTES` 默认32MiB，零值关闭驻留；最多256条索引、4个 loader，按 wire×128+64KiB 保守计费。这是缓存保留值的逻辑上界，不是进程 RSS 上界。只驱逐空闲索引，最后借用者退出才归还额度；额度不足的完整描述仍正常接纳而不驻留，不持额度等待。恢复出的 Task 请求及 canonical 副本仍由原请求/Attempt 生命周期拥有。查询/注册围栏先于缓存索引清理，迟到 loader 不得重新发布；无后台线程或持久化。见 [Broadcast 元信息合同](../reference/protocols/task.md#broadcast-公共输入元信息复用)。
 
