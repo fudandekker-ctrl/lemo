@@ -87,7 +87,7 @@ struct Peer final:wire::Worker::Service {
         reply->set_state("accepted");return grpc::Status::OK;
     }
 };
-std::unique_ptr<NetworkSchedulerBackend> backend(Peer &peer,bool enabled=true,uint32_t capability=1,uint32_t metadata=0) {
+template<class PeerValue> std::unique_ptr<NetworkSchedulerBackend> backend(PeerValue &peer,bool enabled=true,uint32_t capability=1,uint32_t metadata=0) {
     SchedulingWorker worker{peer.endpoint,"incarnation","registration",4};worker.task_protocol=WorkerInventory{}.task_protocol;worker.task_definition_protocol=capability;worker.broadcast_metadata_protocol=metadata;
     SchedulingHooks hooks;hooks.master_session="owner";hooks.discover=[worker]{return std::vector<SchedulingWorker>{worker};};hooks.valid=[](const auto &){return true;};
     auto value=std::make_unique<NetworkSchedulerBackend>(1000,hooks,enabled);value->initialize();return value;
@@ -104,6 +104,7 @@ RemoteTask broadcast_task_value() {
     object.blocks={{0,{task.spec.identity.query_id,7,0,0},"producer-incarnation",0,0}};
     object.version=broadcast_version(task,object);task.broadcasts={object};task.broadcast_metadata_eligible=true;return task;
 }
+#include "submission_move_contracts.hpp"
 #include "computation_replay_contracts.hpp"
 #include "archive_retry_contracts.hpp"
 #include "broadcast_description_contracts.hpp"
@@ -565,5 +566,5 @@ void registered_query(const fs::path &root,bool enabled,bool capacity=true,bool 
 }
 }
 int main(){const auto root=fs::temp_directory_path()/("cspark-definition-"+std::to_string(getpid()));
-    try{computation_replay_cases();archive_retry_cases();result_binding_cases();replay_cases();metadata_codec_cases();shared_metadata_cases();master_broadcast_description_cases();native_broadcast_metadata_cases();broadcast_replay_body_cases();metadata_client_cases();client_cases();cache_cases();metadata_worker_cases(root/"metadata-worker",true);metadata_worker_cases(root/"metadata-zero",false);worker_cases(root/"worker");{Environment off("CSPARK_REPLAY_SHARED_BYTES","0");worker_cases(root/"replay-off");metadata_worker_cases(root/"replay-off-broadcast",true);}registered_recovery(root/"recovery");registered_recovery(root/"broadcast-recovery",true);registered_query(root/"on",true);registered_query(root/"off",false);registered_query(root/"uncached",true,false);registered_query(root/"metadata-off",true,true,false);fs::remove_all(root);std::cout<<"PASS Task definition reuse\n";return 0;}
+    try{submission_move_cases();computation_replay_cases();archive_retry_cases();result_binding_cases();replay_cases();metadata_codec_cases();shared_metadata_cases();master_broadcast_description_cases();native_broadcast_metadata_cases();broadcast_replay_body_cases();metadata_client_cases();client_cases();cache_cases();metadata_worker_cases(root/"metadata-worker",true);metadata_worker_cases(root/"metadata-zero",false);worker_cases(root/"worker");{Environment off("CSPARK_REPLAY_SHARED_BYTES","0");worker_cases(root/"replay-off");metadata_worker_cases(root/"replay-off-broadcast",true);}registered_recovery(root/"recovery");registered_recovery(root/"broadcast-recovery",true);registered_query(root/"on",true);registered_query(root/"off",false);registered_query(root/"uncached",true,false);registered_query(root/"metadata-off",true,true,false);fs::remove_all(root);std::cout<<"PASS Task definition reuse\n";return 0;}
     catch(const std::exception &error){std::cerr<<error.what()<<'\n';fs::remove_all(root);return 1;}}
