@@ -14,10 +14,6 @@ std::string text(std::istream &in) {
     require(bool(in >> std::quoted(value)) && value.size() <= 1048576 && value.find('\0') == value.npos);
     return value;
 }
-void end(std::istream &in) {
-    in >> std::ws;
-    require(in.eof());
-}
 } // namespace
 MetadataTable resolve_metadata_table(const std::string &name, const std::string &catalog,
                                      const std::string &ns) {

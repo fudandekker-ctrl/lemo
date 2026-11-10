@@ -92,13 +92,13 @@ Catalog 和 TM 仍在同一个 `cspark-metadata` 进程，使用同一 SQLite �
 
 `replace` **整体替换** Namespace 用户属性，不是增量合并；不传属性即清空。内部 `exists` 和影响存储位置的 `location` 不允许设置。Catalog 描述包含稳定 ID、名称、固定类型 `sqlite-iceberg`、warehouse、配置版本和 managed 标志；不支持配置任意外部连接器。配置版本在 Catalog 改名时递增。最后一个 Catalog 不允许卸载，避免服务重启隐式重建默认目录。Catalog 有 Namespace、表或事务证据时拒绝改名/卸载；Namespace 有表或读写证据时拒绝删除，无级联操作。
 
-所有新增管理变更需要显式 operation ID，其在该服务 root 内全局唯一，与 TM 的按 Catalog 作用域操作 ID 分离。成功变更与规范化请求在同一 SQLite 事务持久化；成功回执永久保留。同身份同参数返回 `ok`，不会重新应用已完成变更；同身份不同参数返回 Conflict。即使对象后来已被改名或卸载，重放也只确认原成功。提交结果未知时按原请求重放；失败请求不产生成功回执。旧 `metadata-rpc catalog-create/catalog-rename/catalog-drop` 是无 operation ID 的历史兼容入口，不提供新管理请求的回执保证；正常管理使用类型化 API/上述 CLI。
+所有新增管理变更需要显式 operation ID，其在该服务 root 内全局唯一，与 TM 的按 Catalog 作用域操作 ID 分离。成功变更与规范化请求在同一 SQLite 事务持久化；成功回执永久保留。同身份同参数返回 `ok`，不会重新应用已完成变更；同身份不同参数返回 Conflict。即使对象后来已被改名或卸载，重放也只确认原成功。提交结果未知时按原请求重放；失败请求不产生成功回执。旧 `metadata-rpc catalog-create/catalog-rename/catalog-drop` 命令已不再提供；管理使用携带 operation ID 的类型化 API 或上述 `metadata-catalog` CLI。`metadata-rpc` 仍是读取事务和表写入操作的本地解析入口，不是通用文本网络协议。
 
 名称大小写敏感，每段 1—128 个 ASCII 字母、数字、下划线或连字符。客户端 `resolve_metadata_table` 和表 CLI 支持 `TABLE`、`NAMESPACE.TABLE`、`CATALOG.NAMESPACE.TABLE`；默认 `local/default`，C++ 调用者可显式指定默认值。不支持 SQL 引号、带点名称或多级 Namespace。服务端接收结构化完整名称；PG 仍按自己的规则处理 SQL 标识符。旧建表自动创建缺失 Namespace 的行为保留。
 
 CLI 输出为带引号的内部字段表示：Catalog 为 `id name type warehouse configuration_version managed`；Namespace 为 `catalog name properties`；表描述为 `catalog namespace name table_id format ownership metadata location revision snapshot schema_id schema`。属性采用 `count key value...`；Schema 采用既有版本化字段编码。C++ 应使用 `MetadataCatalog`、`MetadataNamespace`、`MetadataTableInfo`，不解析 CLI 文本。
 
-`describe_table` 不固定读取、不新增 pin、不规划 manifest 或访问数据文件；返回当前表头对应的 Schema、revision、snapshot 等观察信息，执行仍须通过 TM 只读事务取得固定快照。列举不存在的 Catalog/Namespace、描述不存在的对象返回 NotFound；合法 Catalog 中表不存在（含 Namespace 不存在）时 `table_exists` 返回 false。新管理重名/非空/身份冲突返回 Conflict，格式错误返回 Validation，存储失败返回 IO，管理 COMMIT 或提交后缓存刷新结果不确定返回 Unknown。当前表描述中的 ownership 只覆盖现有自有表，不代表外部表接入已实现。
+`describe_table` 不固定读取、不新增 pin、不规划 manifest 或访问数据文件；返回当前表头对应的 Schema、revision、snapshot 等观察信息，执行仍须通过 TM 只读事务取得固定快照。列举不存在的 Catalog/Namespace、描述不存在的对象返回 NotFound；合法 Catalog 中表不存在（含 Namespace 不存在）时 `table_exists` 返回 false。新管理重名/非空/身份冲突返回 Conflict，格式错误返回 Validation，存储失败返回 IO，管理 COMMIT 或提交后缓存刷新结果不确定返回 Unknown。表描述的 ownership 区分自有表与外部表；外部 Iceberg/Hudi Catalog 已支持元信息发现和描述，但不声明分区数据扫描或业务写入能力，具体连接器与限制见[外部目录指南](external-catalog.md)。
 
 ## 持久化、原子提交与恢复
 

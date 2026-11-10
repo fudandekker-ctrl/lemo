@@ -62,7 +62,7 @@ Hudi 的 instant 不转换为 Iceberg snapshot 或 Catalog revision：对应数�
 
 ## 能力与验证
 
-外部 Catalog 只声明发现/描述、refresh 和 detach，表仅声明描述/布局及必要的身份范围标记，不声明 table.scan 或写入。旧原始 catalog-drop 不替代显式 detach，所有外部 namespace/table 管理和业务执行请求均围栏。
+外部 Catalog 只声明发现/描述、refresh 和 detach，表仅声明描述/布局及必要的身份范围标记，不声明 table.scan 或写入。外部 Catalog 卸载使用显式 detach；新的内部类型化 DropCatalog 请求不接受外部 Catalog；已确认的历史内部管理 operation 重放仍只确认原回执，不作用于后来同名挂接的外部 Catalog。所有外部 namespace/table 管理和业务执行请求均围栏。
 
 Hudi bridge、固定 Java Iceberg 1.9.1 / Hadoop 3.3.6 oracle 及 C++23 metadata 服务均由 runner 的环境阶段准备，不改变生产 iceberg-cpp 版本。需要 JDK 17 和支持 C++23 的编译器；参数及独立阶段见[统一入口](../../testing/runner.md)。
 
