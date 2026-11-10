@@ -250,3 +250,12 @@ C++ Store/Client 接口及类型化 `Catalog` 方法：
 原有 seal 仍绑定平铺集合。新版分层 seal 对已封存旧平铺事务，只接受完整闭包相同的恢复请求，并保留原行。旧查询接口完整展开且最多 10000 项/1 MiB，超限报错指向新索引查询；旧 backfill 不能改写已有分层索引。commit、rebase、文件预留与回收围栏在现有 SQLite 事务中纳入 group 关联，回收不依赖调用方传入完整文件清单。
 
 这是新版程序的旧数据/事务兼容，不提供旧二进制对新索引的理解；服务与客户端必须一起升级，不能在产生分层提交后直接降级旧 Catalog/回收器。分层引用和升级边界见[内部事务设计](../design/internal-transactions.md)；旧阶段记录不作为当前制品运行证据。
+
+<a id="flat-reference-read-retirement"></a>
+### 旧平铺只读查询的退役候选
+
+分类：接口收敛候选，非已确认功能缺陷；状态：L3 待决定是否结束公共查询合同，未授权实施。静态核对基线 `2211ca61`，未运行本项验证，未核验仓库外客户端。
+
+`CatalogStore/CatalogClient::references` 和 `snapshot_references` 仍通过 `proto/transport.proto` 的 `References` / `SnapshotReferences` 提供完整展开查询；当前仓库内所查调用为服务适配、`scripts/rpc_fixture.py` 及 Catalog 专属兼容测试，未发现业务执行调用。普通测试已使用 `reference_index` / `snapshot_reference_index`，但 RPC 展开、重启回填和超限拒绝断言仍有意保护上述现行合同。因此这是可讨论的接口退役，不是可直接删除的死代码。
+
+最小候选范围仅为两个只读查询的 Store/Client/RPC 入口、对应 fixture 分派和专属断言，协议移除及拒绝方式需先明确；保留新索引查询的完整内容、重启、非法请求和有界性验证。`src/catalog/catalog.cpp::expanded_snapshot` 仍被 `backfill_references` 用于已封存闭包精确比较；平铺数据库表、seal、历史回填、提交与 GC 仍有当前消费者，不随查询退役删除。决定保留时结束本候选；决定退役后，再按确认范围核对 Catalog/RPC/GC、内部事务及模块和文档验证。
