@@ -72,6 +72,8 @@ S3 查询结果通过固定 DuckDB/httpfs 文件接口写入，以条件 PUT 或
 
 计划停服时先停止接入新业务请求，等待在途查询执行并消费完结果；需要中止的查询按[取消与恢复指南](../recovery.md)处理。随后执行 `python3 scripts/pg_frontend.py stop runs/frontend`，再向 master、Worker 发送 SIGINT/SIGTERM 并等待退出。PG stop 使用 fast shutdown；master/Worker 收到信号会处理在途执行后退出。不要通过删除工作目录代替停服。
 
+Region V1/V2 已退役，升级前排空旧查询并协同升级 master/Worker；旧 Region Task 和计算定义需从 SQL 重新规划，不能跨版本重放。V3 Region 要求 Task76 Worker，详见[升级围栏](../../reference/protocols/task.md#原生多输出区域)。
+
 master 重启使用新 session，不自动接管旧查询；保留旧目录并按恢复指南核对。升级 PG 或扩展按[部署隔离](frontend.md#升级与部署隔离)使用匹配的新安装和部署目录。
 
 ## 启动后的检查与常见故障

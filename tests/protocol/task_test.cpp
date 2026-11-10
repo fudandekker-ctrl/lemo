@@ -1,3 +1,5 @@
+#include "../legacy_region_fixture.hpp"
+#include "cspark/common/wire_size.hpp"
 #include "../saved_artifact_fixture.hpp"
 #include "../native_resource_fixture.hpp"
 #include "../../src/protocol/worker_wire.hpp"
@@ -68,9 +70,10 @@ void failure_roundtrip() {
 }
 void result_port_roundtrip(TaskSpec task) {
     const auto ordinary=encode_task_spec(task);
+    const auto required=std::max(75u,required_task_protocol(task));
     task.result_port=task.output_ports.front().port;
     const auto encoded=encode_task_spec(task);
-    require(required_task_protocol(task)==75 && !task_protocol_compatible(task,74),"query-result intent accepted an old Worker");
+    require(required_task_protocol(task)==required && !task_protocol_compatible(task,required-1),"query-result intent accepted an old Worker");
     require(encode_task_spec(decode_task_spec(encoded))==encoded &&
         encode_task_spec(protobuf::from_wire(protobuf::to_wire(task)))==encoded &&
         encode_task_spec(make_task_spec_snapshot(task))==encoded,"query-result port was lost in a codec");
@@ -120,7 +123,7 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
             const auto leaf=*raw.spec.native_fragment;
             NativeExecutionRegionNode node;node.identity=1;node.fragment=leaf;
             for(const auto &source:leaf.sources)node.inputs.push_back({source.port,0,source.port,{}});
-            raw.spec.native_fragment=make_native_region({{node}},leaf.sources);
+            raw.spec.native_fragment=make_native_region({{node},{{0,1}}},leaf.sources);
             raw.spec.sparse_shuffle=true;
         }
         const auto expected=encode_remote_task(raw);
@@ -416,8 +419,8 @@ int main() {
                 auto selected=task;selected.native_fragment=window;
                 TaskInput empty;empty.empty=true;selected.inputs={empty};selected.input_ports={{port,{0}}};
                 sparse_roundtrip(selected);
-                auto region=make_native_region({{{1,window,{{port,0,port,{}}}}}},window.sources);
-                require(native_task_protocol(region)==66,"region hid composite Window capability");
+                auto region=make_native_region({{{1,window,{{port,0,port,{}}}}},{{0,1}}},window.sources);
+                require(native_task_protocol(region)==76,"region hid composite Window capability");
                 auto old=encode_task_spec(selected);old.replace(0,std::string("CSPARK_TASK 66").size(),"CSPARK_TASK 65");
                 rejects([&]{(void)decode_task_spec(old);});
                 auto wrong=window;wrong.partitioning.keys.resize(1);rejects([&]{validate_native_task_fragment(wrong);});
@@ -431,8 +434,8 @@ int main() {
                     decode_native_task_fragment(encode_native_task_fragment(distinct))),"Distinct tuple text capability roundtrip");
                 auto selected=task;selected.native_fragment=distinct;TaskInput empty;empty.empty=true;
                 selected.inputs={empty};selected.input_ports={{port,{0}}};sparse_roundtrip(selected);
-                const auto region=make_native_region({{{1,distinct,{{port,0,port,{}}}}}},distinct.sources);
-                require(native_task_protocol(region)==68,"region hid composite Distinct capability");
+                const auto region=make_native_region({{{1,distinct,{{port,0,port,{}}}}},{{0,1}}},distinct.sources);
+                require(native_task_protocol(region)==76,"region hid composite Distinct capability");
                 auto old=encode_task_spec(selected);old.replace(0,std::string("CSPARK_TASK 68").size(),"CSPARK_TASK 67");
                 rejects([&]{(void)decode_task_spec(old);});
                 auto bad=distinct;bad.partitioning.keys.resize(1);rejects([&]{validate_native_task_fragment(bad);});
@@ -443,8 +446,8 @@ int main() {
                 require(native_task_protocol(ordered)==69 && same_native_task_fragment(ordered,
                     decode_native_task_fragment(encode_native_task_fragment(ordered))),"DISTINCT ON tuple capability roundtrip");
                 selected.native_fragment=ordered;sparse_roundtrip(selected);
-                const auto ordered_region=make_native_region({{{1,ordered,{{port,0,port,{}}}}}},ordered.sources);
-                require(native_task_protocol(ordered_region)==69,"region hid DISTINCT ON tuple capability");
+                const auto ordered_region=make_native_region({{{1,ordered,{{port,0,port,{}}}}},{{0,1}}},ordered.sources);
+                require(native_task_protocol(ordered_region)==76,"region hid DISTINCT ON tuple capability");
                 old=encode_task_spec(selected);old.replace(0,std::string("CSPARK_TASK 69").size(),"CSPARK_TASK 68");
                 rejects([&]{(void)decode_task_spec(old);});
                 bad=ordered;bad.format_version=36;rejects([&]{validate_native_task_fragment(bad);});
@@ -459,8 +462,8 @@ int main() {
                     decode_native_task_fragment(encode_native_task_fragment(set))),"Set tuple text capability roundtrip");
                 auto selected=task;selected.native_fragment=set;TaskInput empty;empty.empty=true;
                 selected.inputs={empty,empty};selected.input_ports={{left.port,{0}},{right.port,{1}}};sparse_roundtrip(selected);
-                const auto region=make_native_region({{{1,set,{{left.port,0,left.port,{}},{right.port,0,right.port,{}}}}}},set.sources);
-                require(native_task_protocol(region)==70,"region hid composite Set capability");
+                const auto region=make_native_region({{{1,set,{{left.port,0,left.port,{}},{right.port,0,right.port,{}}}}},{{0,1}}},set.sources);
+                require(native_task_protocol(region)==76,"region hid composite Set capability");
                 auto old=encode_task_spec(selected);old.replace(0,std::string("CSPARK_TASK 70").size(),"CSPARK_TASK 69");
                 rejects([&]{(void)decode_task_spec(old);});
                 auto bad=set;bad.partitioning.keys.pop_back();rejects([&]{validate_native_task_fragment(bad);});
@@ -477,8 +480,8 @@ int main() {
                 auto selected=task;selected.native_fragment=aggregate;
                 TaskInput empty;empty.empty=true;selected.inputs={empty};selected.input_ports={{source,{0}}};
                 sparse_roundtrip(selected);
-                auto region=make_native_region({{{1,aggregate,{{source,0,source,{}}}}}},aggregate.sources);
-                require(native_task_protocol(region)==65,"region hid aggregate output capability");
+                auto region=make_native_region({{{1,aggregate,{{source,0,source,{}}}}},{{0,1}}},aggregate.sources);
+                require(native_task_protocol(region)==76,"region hid aggregate output capability");
                 auto old=encode_task_spec(selected);old.replace(0,std::string("CSPARK_TASK 65").size(),"CSPARK_TASK 64");
                 rejects([&]{(void)decode_task_spec(old);});
                 auto bad=aggregate;bad.output_lineage.clear();rejects([&]{validate_native_task_fragment(bad);});
@@ -489,8 +492,8 @@ int main() {
                     require(native_task_protocol(partial)==67 && same_native_task_fragment(partial,
                         decode_native_task_fragment(encode_native_task_fragment(partial))),"partial aggregate lineage capability roundtrip");
                     selected.native_fragment=partial;sparse_roundtrip(selected);
-                    auto wrapped=make_native_region({{{1,partial,{{source,0,source,{}}}}}},partial.sources);
-                    require(native_task_protocol(wrapped)==67,"region hid partial aggregate lineage capability");
+                    auto wrapped=make_native_region({{{1,partial,{{source,0,source,{}}}}},{{0,1}}},partial.sources);
+                    require(native_task_protocol(wrapped)==76,"region hid partial aggregate lineage capability");
                     auto downgraded=encode_task_spec(selected);downgraded.replace(0,std::string("CSPARK_TASK 67").size(),"CSPARK_TASK 66");
                     rejects([&]{(void)decode_task_spec(downgraded);});
                     bad=partial;bad.format_version=54;rejects([&]{validate_native_task_fragment(bad);});
@@ -512,7 +515,7 @@ int main() {
                 if(set){selected.inputs.push_back(empty);selected.input_ports.push_back({dedup.sources.back().port,{1}});}
                 require(native_task_protocol(dedup)==74 && !task_protocol_compatible(selected,73),"dedup proof accepted old Worker");sparse_roundtrip(selected);
                 std::vector<NativeExecutionRegionInput> inputs;for(const auto &source:dedup.sources)inputs.push_back({source.port,0,source.port,{}});
-                auto region=make_native_region({{{1,dedup,inputs}}},dedup.sources);require(native_task_protocol(region)==74,"region hid dedup proof");
+                auto region=make_native_region({{{1,dedup,inputs}},{{0,1}}},dedup.sources);require(native_task_protocol(region)==76,"region hid dedup proof");
                 selected.native_fragment=region;sparse_roundtrip(selected);
                 const auto wire=encode_task_spec(selected);require(encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"dedup protobuf roundtrip");
                 auto old=wire;old.replace(0,std::string("CSPARK_TASK 74").size(),"CSPARK_TASK 73");rejects([&]{(void)decode_task_spec(old);});
@@ -527,8 +530,8 @@ int main() {
                 TaskInput empty;empty.empty=true;selected.inputs={empty};selected.input_ports={{key.port,{0}}};
                 require(native_task_protocol(aggregate)==73 && !task_protocol_compatible(selected,72),"aggregate tuple accepted old Worker");
                 sparse_roundtrip(selected);
-                auto region=make_native_region({{{1,aggregate,{{key.port,0,key.port,{}}}}}},aggregate.sources);
-                require(native_task_protocol(region)==73,"region hid aggregate tuple proof");selected.native_fragment=region;sparse_roundtrip(selected);
+                auto region=make_native_region({{{1,aggregate,{{key.port,0,key.port,{}}}}},{{0,1}}},aggregate.sources);
+                require(native_task_protocol(region)==76,"region hid aggregate tuple proof");selected.native_fragment=region;sparse_roundtrip(selected);
                 const auto wire=encode_task_spec(selected);
                 require(encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"aggregate tuple protobuf roundtrip");
                 auto old=wire;old.replace(0,std::string("CSPARK_TASK 73").size(),"CSPARK_TASK 72");rejects([&]{(void)decode_task_spec(old);});
@@ -546,8 +549,8 @@ int main() {
                 TaskInput empty;empty.empty=true;selected.inputs={empty};selected.input_ports={{source,{0}}};
                 require(native_task_protocol(window)==72 && !task_protocol_compatible(selected,71),"Window proof accepted old Worker");
                 sparse_roundtrip(selected);
-                auto region=make_native_region({{{1,window,{{source,0,source,{}}}}}},window.sources);
-                require(native_task_protocol(region)==72,"region hid Window proof capability");
+                auto region=make_native_region({{{1,window,{{source,0,source,{}}}}},{{0,1}}},window.sources);
+                require(native_task_protocol(region)==76,"region hid Window proof capability");
                 selected.native_fragment=region;sparse_roundtrip(selected);
                 const auto wire=encode_task_spec(selected);
                 require(encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"Window proof protobuf roundtrip");
@@ -562,11 +565,11 @@ int main() {
                 tuple.sources.push_back(right);
                 const NativeHashKey lk{left.port,left.schema.front().id},rk{right.port,right.schema.front().id};
                 tuple.partitioning={NativePartitionScope::HashJoin,{lk,lk,rk,rk}};
-                auto region=make_native_region({{{1,tuple,{{left.port,0,left.port,{}},{right.port,0,right.port,{}}}}}},tuple.sources);
+                auto region=make_native_region({{{1,tuple,{{left.port,0,left.port,{}},{right.port,0,right.port,{}}}}},{{0,1}}},tuple.sources);
                 auto selected=task;selected.native_fragment=region;
                 TaskInput empty;empty.empty=true;selected.inputs={empty,empty};
                 selected.input_ports={{left.port,{0}},{right.port,{1}}};
-                require(required_task_protocol(selected)==62 && !task_protocol_compatible(selected,61),
+                require(native_task_protocol(tuple)==62 && required_task_protocol(selected)==76 && !task_protocol_compatible(selected,75),
                     "composite Join accepted Worker below Task62");
                 const auto encoded=encode_task_spec(selected);
                 require(encode_task_spec(decode_task_spec(encoded))==encoded &&
@@ -578,9 +581,9 @@ int main() {
                 for(bool proof:{false,true}) {
                     auto inherited=tuple;inherited.format_version=60;
                     if(proof)inherited.output_lineage={{inherited.output_schema.front().id,lk}};
-                    auto wrapped=make_native_region({{{1,inherited,{{left.port,0,left.port,{}},{right.port,0,right.port,{}}}}}},inherited.sources);
+                    auto wrapped=make_native_region({{{1,inherited,{{left.port,0,left.port,{}},{right.port,0,right.port,{}}}}},{{0,1}}},inherited.sources);
                     selected.native_fragment=wrapped;
-                    require(required_task_protocol(selected)==71 && !task_protocol_compatible(selected,70),"inherited tuple accepted old Worker");
+                    require(native_task_protocol(inherited)==71 && required_task_protocol(selected)==76 && !task_protocol_compatible(selected,75),"inherited tuple accepted old Worker");
                     sparse_roundtrip(selected);
                     const auto wire=encode_task_spec(selected);
                     require(encode_task_spec(decode_task_spec(wire))==wire &&
@@ -599,11 +602,11 @@ int main() {
                 retained.partitioning={NativePartitionScope::RowLocal,{}};
                 retained.output_lineage={{retained.output_schema.front().id,
                     {retained.sources.front().port,retained.sources.front().schema.front().id}}};
-                auto region=make_native_region({{{1,retained,{{retained.sources.front().port,0,1,{}}}}}},retained.sources);
+                auto region=make_native_region({{{1,retained,{{retained.sources.front().port,0,1,{}}}}},{{0,1}}},retained.sources);
                 auto selected=task; selected.native_fragment=region;
                 TaskInput empty; empty.empty=true; selected.inputs={empty}; selected.input_ports={{1,{0}}};
-                require(native_task_protocol(retained)==61 && native_task_protocol(region)==61 &&
-                    !task_protocol_compatible(selected,60) && task_protocol_compatible(selected,61),
+                require(native_task_protocol(retained)==61 && native_task_protocol(region)==76 &&
+                    !task_protocol_compatible(selected,75) && task_protocol_compatible(selected,76),
                     "preserved Join lineage accepted old Worker or hid region capability");
                 const auto wire=encode_task_spec(selected);
                 require(encode_task_spec(decode_task_spec(wire))==wire &&
@@ -627,14 +630,14 @@ int main() {
                 auto encoded=encode_native_task_fragment(codec);
                 require(encode_native_task_fragment(decode_native_task_fragment(encoded))==encoded,
                     "codec lineage text roundtrip lost flags or fields");
-                auto region=make_native_region({{{1,codec,{{codec.sources.front().port,0,1,{}}}}}},codec.sources);
-                require(native_task_protocol(region)==38 && native_task_protocol(decode_native_region(region).nodes.front().fragment)==38,
+                auto region=make_native_region({{{1,codec,{{codec.sources.front().port,0,1,{}}}}},{{0,1}}},codec.sources);
+                require(native_task_protocol(region)==76 && native_task_protocol(decode_native_region(region).nodes.front().fragment)==38,
                     "region hid codec lineage capability");
                 auto codec_task=task;codec_task.native_fragment=region;
                 codec_task.input_ports={{1,{0}}};
                 TaskInput empty;empty.empty=true;codec_task.inputs={empty};
                 // No data is executed here: empty input is still a complete binding.
-                require(!task_protocol_compatible(codec_task,37) && task_protocol_compatible(codec_task,38),
+                require(!task_protocol_compatible(codec_task,75) && task_protocol_compatible(codec_task,76),
                     "codec lineage accepted an old Worker");
                 const auto task_wire=encode_task_spec(codec_task);
                 require(encode_task_spec(decode_task_spec(task_wire))==task_wire &&
@@ -671,10 +674,10 @@ int main() {
                 window.output_lineage.clear();
                 window.partitioning={NativePartitionScope::HashWindow,{{window.sources.front().port,window.sources.front().schema.front().id}}};
                 check_fragment_size(window);
-                auto window_task=task;window_task.native_fragment=make_native_region({{{1,window,{{window.sources.front().port,0,1,{}}}}}},window.sources);
+                auto window_task=task;window_task.native_fragment=make_native_region({{{1,window,{{window.sources.front().port,0,1,{}}}}},{{0,1}}},window.sources);
                 window_task.input_ports={{1,{0}}};TaskInput empty;empty.empty=true;window_task.inputs={empty};
-                require(native_task_protocol(*window_task.native_fragment)==39 &&
-                    !task_protocol_compatible(window_task,38) && task_protocol_compatible(window_task,39),
+                require(native_task_protocol(*window_task.native_fragment)==76 &&
+                    !task_protocol_compatible(window_task,75) && task_protocol_compatible(window_task,76),
                     "codec Window capability did not reach the region/Worker gate");
                 const auto wire=encode_task_spec(window_task);
                 require(encode_task_spec(decode_task_spec(wire))==wire &&
@@ -693,11 +696,11 @@ int main() {
                 candidate.partitioning={NativePartitionScope::RowLocal,{}};
                 candidate.topn=NativeTopNContract{NativeTopNRole::Local,4,0,{{0,true,false}}};
                 check_fragment_size(candidate);
-                auto top_task=task;top_task.native_fragment=make_native_region({{{1,candidate,{{1,0,1,{}}}}}},candidate.sources);
+                auto top_task=task;top_task.native_fragment=make_native_region({{{1,candidate,{{1,0,1,{}}}}},{{0,1}}},candidate.sources);
                 TaskInput empty;empty.empty=true;top_task.inputs={empty};top_task.input_ports={{1,{0}}};
                 sparse_roundtrip(top_task);
                 const auto wire=encode_task_spec(top_task);
-                require(native_task_protocol(*top_task.native_fragment)==42 && !task_protocol_compatible(top_task,41),
+                require(native_task_protocol(*top_task.native_fragment)==76 && !task_protocol_compatible(top_task,75),
                     "codec TopN lost its Task42 gate");
                 require(encode_task_spec(decode_task_spec(wire))==wire &&
                     encode_task_spec(protobuf::from_wire(protobuf::to_wire(top_task)))==wire,"codec TopN roundtrip changed fields");
@@ -762,8 +765,8 @@ int main() {
                 wrong=subquery;wrong.join_keys=true;rejects([&]{validate_native_task_fragment(wrong);});
                 wrong=subquery;wrong.partitioning.probe_port=2;rejects([&]{validate_native_task_fragment(wrong);});
                 wrong=subquery;wrong.state_codec=!codec;rejects([&]{validate_native_task_fragment(wrong);});
-                auto region=make_native_region({{{1,subquery,{{subquery.sources.front().port,0,subquery.sources.front().port,{}},{2,0,2,{}}}}}},subquery.sources);
-                require(native_task_protocol(region)==version && decode_native_region(region).nodes.front().fragment.format_version==subquery.format_version,
+                auto region=make_native_region({{{1,subquery,{{subquery.sources.front().port,0,subquery.sources.front().port,{}},{2,0,2,{}}}}},{{0,1}}},subquery.sources);
+                require(native_task_protocol(region)==76 && decode_native_region(region).nodes.front().fragment.format_version==subquery.format_version,
                     "region hid partitioned subquery capability");
             }
             for(const bool codec:{false,true}) {
@@ -774,8 +777,8 @@ int main() {
                 join.any_join=true;
                 const auto wire=encode_native_task_fragment(join);
                 require(encode_native_task_fragment(decode_native_task_fragment(wire))==wire,"nested-loop extended protocol roundtrip");
-                auto region=make_native_region({{{1,join,{{join.sources.front().port,0,join.sources.front().port,{}},{2,0,2,{}}}}}},join.sources);
-                require(native_task_protocol(region)==(codec?45u:44u),"region hid extended nested-loop capability");
+                auto region=make_native_region({{{1,join,{{join.sources.front().port,0,join.sources.front().port,{}},{2,0,2,{}}}}},{{0,1}}},join.sources);
+                require(native_task_protocol(region)==76,"region hid extended nested-loop capability");
                 require(decode_native_region(region).nodes.front().fragment.format_version==join.format_version,"region rejected an extended nested-loop leaf");
                 auto pairs=join;pairs.format_version=53;pairs.partition_pairs=true;
                 const auto pair_wire=encode_native_task_fragment(pairs);
@@ -788,8 +791,8 @@ int main() {
                 auto downgrade=encode_task_spec(pair_task);
                 downgrade.replace(0,std::string("CSPARK_TASK 64").size(),"CSPARK_TASK 63");
                 rejects([&]{(void)decode_task_spec(downgrade);});
-                auto pair_region=make_native_region({{{1,pairs,{{pairs.sources.front().port,0,pairs.sources.front().port,{}},{2,0,2,{}}}}}},pairs.sources);
-                require(native_task_protocol(pair_region)==64,"region hid Cartesian capability");
+                auto pair_region=make_native_region({{{1,pairs,{{pairs.sources.front().port,0,pairs.sources.front().port,{}},{2,0,2,{}}}}},{{0,1}}},pairs.sources);
+                require(native_task_protocol(pair_region)==76,"region hid Cartesian capability");
                 auto invalid_pairs=pairs;invalid_pairs.partition_pairs=false;rejects([&]{validate_native_task_fragment(invalid_pairs);});
                 invalid_pairs=pairs;invalid_pairs.format_version=34;rejects([&]{validate_native_task_fragment(invalid_pairs);});
                 auto wrong=join;wrong.partitioning.broadcast->probe_port=2;rejects([&]{validate_native_task_fragment(wrong);});
@@ -883,7 +886,7 @@ int main() {
                 auto wrong=offset;wrong.offset.reset();rejects([&]{validate_native_task_fragment(wrong);});
                 wrong=offset;wrong.state_codec=!codec;rejects([&]{validate_native_task_fragment(wrong);});
                 wrong=offset;wrong.partitioning.scope=NativePartitionScope::HashJoin;rejects([&]{validate_native_task_fragment(wrong);});
-                rejects([&]{(void)make_native_region({{{1,offset,{{port,0,port,{}}}}}},offset.sources);});
+                rejects([&]{(void)make_native_region({{{1,offset,{{port,0,port,{}}}}},{{0,1}}},offset.sources);});
             }
             {
                 auto sorted=identity;sorted.format_version=45;sorted.output_lineage.clear();sorted.state_codec=false;
@@ -902,9 +905,9 @@ int main() {
                 auto wrong=sorted;wrong.format_version=33;rejects([&]{validate_native_task_fragment(wrong);});
                 wrong=sorted;wrong.range->output_keys.clear();rejects([&]{validate_native_task_fragment(wrong);});
                 wrong=sorted;wrong.range->output_keys[0].column_index=1;rejects([&]{validate_native_task_fragment(wrong);});
-                selected.native_fragment=make_native_region({{{1,sorted,{{port,0,port,{}}}}}},sorted.sources);
+                selected.native_fragment=make_native_region({{{1,sorted,{{port,0,port,{}}}}},{{0,1}}},sorted.sources);
                 const auto nested=encode_task_spec(selected);
-                require(encode_task_spec(decode_task_spec(nested))==nested && required_task_protocol(selected)==55,"Range output proof region gate");
+                require(encode_task_spec(decode_task_spec(nested))==nested && required_task_protocol(selected)==76,"Range output proof region gate");
             }
             {
                 auto summary=identity;summary.format_version=33;summary.output_lineage.clear();summary.state_codec=false;
@@ -966,11 +969,11 @@ int main() {
                 auto groups=identity;groups.format_version=46;groups.state_codec=false;groups.output_lineage.clear();
                 groups.partitioning={NativePartitionScope::PartialGroups,{}};
                 check_fragment_size(groups);
-                auto grouped_task=task;grouped_task.native_fragment=make_native_region({{{1,groups,{{1,0,1,{}}}}}},groups.sources);
+                auto grouped_task=task;grouped_task.native_fragment=make_native_region({{{1,groups,{{1,0,1,{}}}}},{{0,1}}},groups.sources);
                 TaskInput empty;empty.empty=true;grouped_task.inputs={empty};grouped_task.input_ports={{1,{0}}};
                 sparse_roundtrip(grouped_task);
                 const auto wire=encode_task_spec(grouped_task);
-                require(native_task_protocol(*grouped_task.native_fragment)==56 && !task_protocol_compatible(grouped_task,55),
+                require(native_task_protocol(*grouped_task.native_fragment)==76 && !task_protocol_compatible(grouped_task,75),
                     "local groups lost its old Worker gate");
                 require(encode_task_spec(decode_task_spec(wire))==wire &&
                     encode_task_spec(protobuf::from_wire(protobuf::to_wire(grouped_task)))==wire,"local groups roundtrip changed fields");
@@ -979,8 +982,8 @@ int main() {
                 group_type.child_names = {"key"}; group_type.children = {{TypeKind::BigInt}};
                 nested_groups.sources[0].schema[0].type = group_type;
                 nested_groups.output_schema[0].type = group_type;
-                const auto nested_region = make_native_region({{{1,nested_groups,{{1,0,1,{}}}}}},nested_groups.sources);
-                require(native_task_protocol(nested_region)==56,
+                const auto nested_region = make_native_region({{{1,nested_groups,{{1,0,1,{}}}}},{{0,1}}},nested_groups.sources);
+                require(native_task_protocol(nested_region)==76,
                     "nested storage masked the region leaf capability");
                 auto old=wire;old.replace(0,std::string("CSPARK_TASK 56").size(),"CSPARK_TASK 55");
                 rejects([&]{(void)decode_task_spec(old);});
@@ -996,11 +999,11 @@ int main() {
                 set.partitioning={NativePartitionScope::HashSet,{{set.sources[0].port,set.sources[0].schema.front().id},
                     {set.sources[1].port,set.sources[1].schema.front().id}}};
                 check_fragment_size(set);
-                auto set_task=task;set_task.native_fragment=make_native_region({{{1,set,{{1,0,1,{}},{2,0,2,{}}}}}},set.sources);
+                auto set_task=task;set_task.native_fragment=make_native_region({{{1,set,{{1,0,1,{}},{2,0,2,{}}}}},{{0,1}}},set.sources);
                 TaskInput empty;empty.empty=true;set_task.inputs={empty,empty};set_task.input_ports={{1,{0}},{2,{1}}};
                 const auto wire=encode_task_spec(set_task);
-                require(native_task_protocol(*set_task.native_fragment)==40 && !task_protocol_compatible(set_task,39) &&
-                    task_protocol_compatible(set_task,40),"HashSet lost its Task40 gate");
+                require(native_task_protocol(*set_task.native_fragment)==76 && !task_protocol_compatible(set_task,75) &&
+                    task_protocol_compatible(set_task,76),"HashSet lost its Task40 gate");
                 require(encode_task_spec(decode_task_spec(wire))==wire &&
                     encode_task_spec(protobuf::from_wire(protobuf::to_wire(set_task)))==wire,"HashSet text/protobuf roundtrip changed fields");
                 auto downgraded=wire;downgraded.replace(0,std::string("CSPARK_TASK 55").size(),"CSPARK_TASK 39");
@@ -1014,11 +1017,39 @@ int main() {
             NativeTaskRegion graph;
             graph.nodes.push_back({1,seed,{}});
             graph.nodes.push_back({2,identity,{{identity.sources.front().port,1,0,{}}}});
-            NativeTaskRegion leaf; leaf.nodes.push_back({1,seed,{}});
+            NativeTaskRegion leaf; leaf.nodes.push_back({1,seed,{}});leaf.outputs={{0,1}};
             require(decode_native_region(make_native_region(leaf,{})).nodes.size() == 1,
                 "single-computation Union task variant was rejected");
+            rejects([&]{(void)make_native_region(graph,{});});
+            rejects([&]{(void)make_native_region_base(graph,{});});
+            auto explicit_graph=graph;
+            explicit_graph.outputs={{0,static_cast<uint32_t>(graph.nodes.size())}};
+            const auto explicit_region=make_native_region(explicit_graph,{});
+            // Retired wire is rejected even when it carries the current build ID.
+            for(unsigned version:{1u,2u}) {
+                const auto retired=test::legacy_region_wire(graph,{},version);
+                rejects([&]{(void)decode_native_region(retired);});
+                rejects([&]{(void)make_task_computation_base(retired);});
+                auto valid=task;valid.native_fragment=explicit_region;
+                auto proto=protobuf::to_wire(valid);
+                proto.mutable_native_fragment()->set_payload(retired.payload);
+                rejects([&]{(void)protobuf::from_wire(proto);});
+                auto definition=protobuf::definition_to_wire(*make_task_computation_base(explicit_region));
+                definition.set_payload(retired.payload);
+                rejects([&]{(void)protobuf::definition_from_wire(definition);});
+                auto text=encode_task_spec(valid);
+                std::ostringstream current_payload,old_payload;
+                current_payload<<wire_quoted_hex(explicit_region.payload);old_payload<<wire_quoted_hex(retired.payload);
+                const auto where=text.find(current_payload.str());
+                require(where!=std::string::npos,"retired Task fixture did not replace a payload");
+                text.replace(where,current_payload.str().size(),old_payload.str());
+                rejects([&]{(void)decode_task_spec(text);});
+            }
+            require(decode_native_region(explicit_region).outputs.size()==1 &&
+                same_native_task_fragment(native_output_fragment(explicit_region,0),identity),
+                "explicit single output changed selected leaf");
             auto region_task = task;
-            region_task.native_fragment = make_native_region(graph,{});
+            region_task.native_fragment = explicit_region;
             check_fragment_size(*region_task.native_fragment);
             TaskSpecValidator validator;
             validator.validate(region_task);
@@ -1039,7 +1070,7 @@ int main() {
             rejects([&]{validator.validate(changed);});
             validator.validate(region_task);
             const auto encoded = encode_task_spec(region_task);
-            require(encoded.rfind("CSPARK_TASK 36\n",0)==0 && !task_protocol_compatible(region_task,35),
+            require(encoded.rfind("CSPARK_TASK 76\n",0)==0 && !task_protocol_compatible(region_task,75),
                 "region Task missing minimum capability");
             require(encode_task_spec(decode_task_spec(encoded))==encoded &&
                 encode_task_spec(protobuf::from_wire(protobuf::to_wire(region_task)))==encoded,
@@ -1051,13 +1082,13 @@ int main() {
             auto region_base = make_task_computation_base(*region_task.native_fragment);
             region_request.spec.computation_base = region_base;
             region_request.spec.native_fragment.reset();
-            const auto structured=make_native_region_base(graph,{});
+            const auto structured=make_native_region_base(explicit_graph,{});
             require(structured->encoded_fragment()==region_base->encoded_fragment(),"structured region changed wire contract");
-            const auto rebuilt=make_native_region_base(graph,{},structured->children());
+            const auto rebuilt=make_native_region_base(explicit_graph,{},structured->children());
             require(rebuilt->children()==structured->children(),"region construction rebuilt checked child computations");
-            auto wrong_child=graph;wrong_child.nodes.front().fragment.payload+=" changed";
+            auto wrong_child=explicit_graph;wrong_child.nodes.front().fragment.payload+=" changed";
             rejects([&]{(void)make_native_region_base(wrong_child,{},structured->children());});
-            auto bad_edge=graph;bad_edge.nodes.back().inputs.front().node=bad_edge.nodes.size();
+            auto bad_edge=explicit_graph;bad_edge.nodes.back().inputs.front().node=bad_edge.nodes.size();
             rejects([&]{(void)make_native_region_base(bad_edge,{});});
             const auto parsed = region_base->region();
             require(parsed && parsed->nodes.size() == graph.nodes.size(), "immutable base lost parsed region");
@@ -1072,15 +1103,15 @@ int main() {
             rejects([&]{(void)make_task_computation_base(bad_base);});
             const auto region_snapshot = make_remote_task_snapshot(region_request);
             require(region_snapshot.spec.computation_base == region_base &&
-                encode_task_spec(region_snapshot.spec) == encoded && required_task_protocol(region_snapshot.spec) == 36,
+                encode_task_spec(region_snapshot.spec) == encoded && required_task_protocol(region_snapshot.spec) == 76,
                 "region base changed wire/capability or was expanded");
-            auto downgraded = encoded; downgraded.replace(0,std::string("CSPARK_TASK 36").size(),"CSPARK_TASK 35");
+            auto downgraded = encoded; downgraded.replace(0,std::string("CSPARK_TASK 76").size(),"CSPARK_TASK 74");
             rejects([&]{(void)decode_task_spec(downgraded);});
-            auto cyclic = graph; cyclic.nodes.back().inputs.front().node = 2;
+            auto cyclic = explicit_graph; cyclic.nodes.back().inputs.front().node = 2;
             rejects([&]{(void)make_native_region(cyclic,{});});
-            auto nested = graph; nested.nodes.front().fragment = *region_task.native_fragment;
+            auto nested = explicit_graph; nested.nodes.front().fragment = *region_task.native_fragment;
             rejects([&]{(void)make_native_region(nested,{});});
-            auto dangling = graph; dangling.nodes.push_back({3,seed,{}});
+            auto dangling = explicit_graph; dangling.nodes.push_back({3,seed,{}});
             rejects([&]{(void)make_native_region(dangling,{});});
         }
         const auto wire=encode_task_spec(task);

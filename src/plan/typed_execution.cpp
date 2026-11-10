@@ -315,11 +315,10 @@ static ExpandedRegionPlan expand_regions(const ExecutionPlan &plan,
             const auto &region = *cached->second;
             for (size_t n = 0; n < region.nodes.size(); ++n) {
                 const auto &node = region.nodes[n];
-                const auto root_node=region.outputs.empty()?region.nodes.size():region.outputs.front().node;
+                const auto root_node=region.outputs.front().node;
                 const bool root = n+1==root_node;
                 std::optional<uint32_t> output_port;
-                if (region.outputs.empty()) { if(root)output_port=0; }
-                else for (const auto &out : region.outputs) if(out.node==n+1) output_port=out.port;
+                for (const auto &out : region.outputs) if(out.node==n+1) output_port=out.port;
                 auto identity = identities.find(node.identity);
                 if (identity == identities.end()) {
                     require(next < UINT32_MAX, "region proof identity exhausted");

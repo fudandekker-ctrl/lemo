@@ -38,7 +38,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     const auto &fragment=*task_native_fragment(spec);
     const auto computation=spec.computation_base?spec.computation_base:(is_native_region(fragment)?make_task_computation_base(fragment):nullptr);
     const auto region=computation?computation->region():nullptr;
-    const bool sinks=region && !region->outputs.empty();
+    const bool sinks=bool(region);
     std::map<uint32_t,std::shared_ptr<DuckDBShuffleWriter>> writers;
     std::map<uint32_t,NativeTaskFragment> leaves;
     std::map<uint32_t,NativeBoundaryEncoder> encoders;
@@ -46,8 +46,8 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         const NativeTaskFragment *leaf_ptr=&fragment;
         if(region) {
             const auto found=std::find_if(region->outputs.begin(),region->outputs.end(),[&](const auto &value){return value.port==output.port;});
-            if(!region->outputs.empty() && found==region->outputs.end())throw std::invalid_argument("unknown native region output port");
-            leaf_ptr=&region->nodes.at(region->outputs.empty()?region->nodes.size()-1:found->node-1).fragment;
+            if(found==region->outputs.end())throw std::invalid_argument("unknown native region output port");
+            leaf_ptr=&region->nodes.at(found->node-1).fragment;
         }
         const auto &leaf=*leaf_ptr;
         encoders.try_emplace(output.port);

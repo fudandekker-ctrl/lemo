@@ -108,7 +108,7 @@ void assemble_multi_output_regions(LoweringResult &result, std::vector<CompiledR
                     if(input.producer && group.count(input.producer->stage_id))self(self,input.producer->stage_id);
                 key.push_back(part->native_variant);
                 const auto *definition=stage.definitions.empty()?nullptr:stage.definitions.at(part->native_variant).get();
-                if(definition && !definition->outputs.empty())
+                if(definition)
                     for(const auto &out : definition->outputs)selected_outputs.emplace(id,out.port);
                 else selected_outputs.emplace(id,0);
             };
@@ -161,7 +161,7 @@ void assemble_multi_output_regions(LoweringResult &result, std::vector<CompiledR
                     if(local)for(const auto &node : local->nodes)append_node(node);
                     else append_node({id,stage.checked_computations.at(part.native_variant),{}});
                 }
-                if(!local || local->outputs.empty())computed.emplace(Output{id,0},node_count);
+                if(!local)computed.emplace(Output{id,0},node_count);
                 else for(const auto &out : local->outputs)computed.emplace(Output{id,out.port},base+out.node);
             };
             for(auto id : group)collect(collect,id);

@@ -77,13 +77,14 @@ void audit(const fs::path &directory) {
             }
         }
         auto build=build_native_physical_query(query,tables);
+        auto session=std::shared_ptr<NativePlanningSession>(std::move(build.session));
         auto prepared=p::prepare_physical_plan(std::move(build.plan));
         const auto partitions=p::lower_physical_partitions(prepared);
         std::vector<p::FragmentRequest> requests;
         std::vector<std::shared_ptr<const TaskComputationBase>> leaves;
         const auto lowered=p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
             requests.push_back(request);
-            auto encoded=encode_native_region(*build.session,request);
+            auto encoded=encode_native_region(*session,request);
             // Match the production CLI factory: the encoder may return a raw
             // fragment, so establish evidence before handing it to lowering.
             encoded.checked=make_task_computation_base(encoded.fragment);
@@ -95,10 +96,10 @@ void audit(const fs::path &directory) {
             namespace c=p::compilation;
             const auto source_request=std::find_if(requests.begin(),requests.end(),[](const auto &r){return bool(r.source);});
             check(source_request!=requests.end(),"singleton fixture has no source");
-            auto encoded=encode_native_region(*build.session,*source_request);
+            auto encoded=encode_native_region(*session,*source_request);
             NativeExecutionRegionNode node{71,encoded.fragment,{}};
             for(const auto &port:encoded.ports)node.inputs.push_back({port.native_port,0,port.native_port,{}});
-            encoded.fragment=make_native_region({{node},{}},encoded.fragment.sources);
+            encoded.fragment=make_native_region({{node},{{0,1}}},encoded.fragment.sources);
             // Legal whitespace is deliberately not canonical. A final singleton
             // must keep the factory value, not merely an equivalent decoded DAG.
             encoded.fragment.payload+=" \n";
@@ -149,13 +150,13 @@ void audit(const fs::path &directory) {
         // Only descriptors are mocked. No files are created or opened, and no
         // fragments, tasks, Worker, PG, network, or business rows are executed.
         std::vector<NativeTaskFragment> expected;
-        for(const auto &request:requests)expected.push_back(p::compilation::compile_fragment(request,[&](const auto &r){return encode_native_region(*build.session,r);}).fragment);
+        for(const auto &request:requests)expected.push_back(p::compilation::compile_fragment(request,[&](const auto &r){return encode_native_region(*session,r);}).fragment);
         for(unsigned round=0;round<8;++round) {
             const bool allocation=round==7;const bool warmup=round<2;
             allocation_probe::calls=0;allocation_probe::bytes=0;allocation_probe::enabled=allocation;
             const auto cpu_begin=cpu_ms();const auto begin=Clock::now();
             std::vector<NativeTaskFragment> actual;
-            for(const auto &request:requests)actual.push_back(p::compilation::compile_fragment(request,[&](const auto &r){return encode_native_region(*build.session,r);}).fragment);
+            for(const auto &request:requests)actual.push_back(p::compilation::compile_fragment(request,[&](const auto &r){return encode_native_region(*session,r);}).fragment);
             const auto elapsed=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();const auto cpu=cpu_ms()-cpu_begin;
             allocation_probe::enabled=false;const auto calls=allocation_probe::calls.load(),bytes=allocation_probe::bytes.load();
             check(actual.size()==expected.size(),"fragment work changed");

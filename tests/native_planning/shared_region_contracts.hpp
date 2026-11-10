@@ -33,12 +33,23 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
     };
     const auto make = [&](const NativeTaskFragment &input, const std::string &suffix) {
         return make_native_region({{{1,input,{{1,0,1,{}}},true},
-            {2,identity,{{1,1,0,{}}},true},{3,combine(suffix),{{1,2,0,{}},{2,2,0,{}}}}}},
+            {2,identity,{{1,1,0,{}}},true},{3,combine(suffix),{{1,2,0,{}},{2,2,0,{}}}}},{{0,3}}},
             {{1,"shared-region",schema}});
     };
     const auto run = [&](const NativeTaskFragment &region) {
         d::Connection task(database);
-        auto root = restore_native_task(task,region,{{1,{file.string()},false,{}}});
+        codec::Rows rows;
+        auto root = restore_native_task(task,region,{{1,{file.string()},false,{}}},
+            [&](uint32_t port,const d::vector<d::LogicalType> &) {
+                check(port==0,"single region selected another output");
+                return NativeTaskOutputSink{[&](d::DataChunk &chunk) {
+                    for (size_t r=0;r<chunk.size();++r) {
+                        std::vector<std::string> row;
+                        for (size_t c=0;c<chunk.ColumnCount();++c) row.push_back(chunk.GetValue(c,r).ToString());
+                        rows.push_back(std::move(row));
+                    }
+                }};
+            });
         size_t owners = 0;
         const auto visit = [&](const auto &self, d::LogicalOperator &op) -> void {
             owners += op.type == d::LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
@@ -46,7 +57,8 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
         };
         visit(visit,*root); check(owners==2,"shared region lost nested native CTE owners");
         auto result = task.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
-        return codec::collect(*result);
+        codec::collect(*result); // Drain and surface execution errors from the sink envelope.
+        return rows;
     };
     const auto region = make(producer,"");
     {
@@ -67,8 +79,6 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
     codec::fails([&]{(void)run(make(throwing,""));},"Conversion");
     auto forged = decode_native_region(region); forged.nodes[1].shared=false;
     codec::fails([&]{(void)make_native_region(forged,region.sources);},"without native sharing");
-    forged=decode_native_region(region); forged.nodes.back().shared=true;
-    codec::fails([&]{(void)make_native_region(forged,region.sources);},"root cannot");
     // Two actual Shuffle outputs with different schemas and bucket domains.
     const Schema text_schema{{1,"k",{},false},{2,"s",{TypeKind::Varchar},true}};
     auto text_plan=plan_native_query(compiler,codec::parse(compiler,
@@ -139,6 +149,26 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
     check(describe_plan(*revised)==describe_plan(plan),"moved multi-output proof changed the plan");
     auto malformed=task;malformed.output_ports.pop_back();
     codec::fails([&]{validate_task_spec(malformed);},"output");
+    // Explicit single-output Tasks use the same sink/publication boundary.
+    auto single_graph=decode_native_region(multi);
+    single_graph.nodes.pop_back();single_graph.outputs={{0,2}};
+    auto single=task;single.identity.query_id="shared-single-output";
+    single.output_directory=directory/"shared-single-output";single.output_ports.resize(1);
+    single.native_fragment=make_native_region(single_graph,multi.sources);
+    execute_task(single);
+    const auto single_result=accept_result(single);
+    uint64_t single_rows=0;
+    for (const auto &output : single_result.outputs) {
+        check(output.port==0,"single output published another port");single_rows+=output.rows;
+    }
+    check(single_rows==4097 && single_result.outputs.size()==7,"single output lost rows or Hash buckets");
+    single_graph.nodes.back().fragment=throwing;
+    auto single_failed=single;single_failed.identity.attempt_id=1;
+    single_failed.output_directory=directory/"shared-single-failed";
+    single_failed.native_fragment=make_native_region(single_graph,multi.sources);
+    codec::fails([&]{execute_task(single_failed);},"Conversion");
+    check(!std::filesystem::exists(single_failed.output_directory) &&
+        !std::filesystem::exists(single_failed.output_directory.string()+".tmp"),"failed single Task exposed partial output");
     // Failure after any private output has begun must publish no partial port.
     auto failing_region=decode_native_region(multi);failing_region.nodes[2].fragment=throwing;
     auto failed=task;failed.identity.attempt_id=1;failed.output_directory=directory/"shared-multi-failed";
@@ -147,6 +177,12 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
     check(!std::filesystem::exists(failed.output_directory) &&
         !std::filesystem::exists(failed.output_directory.string()+".tmp"),"failed Task exposed partial output");
     DuckDBExecutor cancelled((directory/"shared-cancel-spill").string());cancelled.request_stop();
+    auto single_stopped=single;single_stopped.identity.attempt_id=2;
+    single_stopped.output_directory=directory/"shared-single-cancelled";
+    bool single_interrupted=false;
+    try {execute_task(single_stopped,&cancelled);}catch(const std::exception &) {single_interrupted=true;}
+    check(single_interrupted && !std::filesystem::exists(single_stopped.output_directory) &&
+        !std::filesystem::exists(single_stopped.output_directory.string()+".tmp"),"cancelled single Task exposed partial output");
     auto stopped=task;stopped.identity.attempt_id=2;stopped.output_directory=directory/"shared-multi-cancelled";
     bool interrupted=false;try {execute_task(stopped,&cancelled);}catch(const std::exception &) {interrupted=true;}
     check(interrupted && !std::filesystem::exists(stopped.output_directory) &&
