@@ -173,7 +173,7 @@ Stage 状态与轮次由 master 内存维护，当前不生成 `stages.log` 或 
 
 Worker 根目录 `worker.id` 是 32 位十六进制稳定身份；每次进程启动的新 incarnation 标识本次执行进程。注册记录另含 registration，租约过期重入及重启均更换，正常注册重发不更换。活跃身份不能被另一地址覆盖；换地址重启需等待旧租约过期。根目录独占锁防止同目录两个 Worker 同时运行，不能把 worker.id 复制给另一个节点。
 
-`join-worker` 默认每10000ms主动上报心跳，正常间隔随机分散在目标的80%–120%；`--heartbeat-ms MS` 可设50..60000ms，注册后还会按 master 返回的租约将目标间隔限制在租约的1/4以内。`coordinator-serve` 默认60000ms未完成有效心跳即标记lost，`--member-lease-ms MS` 可设500..3600000ms。首次注册反向核验Worker，之后新心跳直接携带本地inventory，不逐次反向读取。inventory 核对稳定 ID、incarnation、DuckDB v2.0.0、Task v5/Remote v9、Hash 语义及当前生效资源版本/预算。Worker 使用 `CSPARK_WORKER_THREADS` / `CSPARK_WORKER_MEMORY_BYTES` 设置；默认两个槽位共享一个常驻实例；fixed 配额及在线调整详见[单机 Worker](worker.md)；资源预留是槽位准入，不是操作系统内存硬限制。
+`join-worker` 默认每10000ms主动上报心跳，正常间隔随机分散在目标的80%–120%；`--heartbeat-ms MS` 可设50..60000ms，注册后还会按 master 返回的租约将目标间隔限制在租约的1/4以内。`coordinator-serve` 默认60000ms未完成有效心跳即标记lost，`--member-lease-ms MS` 可设500..3600000ms。首次注册反向核验Worker，之后新心跳直接携带本地inventory，不逐次反向读取。inventory 核对稳定 ID、incarnation、DuckDB v2.0.0、Task/Remote 能力、Hash 语义及当前生效资源版本/预算。当前 Worker 宣告 Task75/Remote10；Registry 的 Task 能力接纳范围为5–75，Remote 必须为10，具体任务仍按所需能力校验；协议范围见[集群协议](../../reference/protocols/cluster.md)。Worker 使用 `CSPARK_WORKER_THREADS` / `CSPARK_WORKER_MEMORY_BYTES` 设置；默认两个槽位共享一个常驻实例，仅支持 shared 模式；资源配置及在线调整详见[单机 Worker](worker.md)；资源预留是槽位准入，不是操作系统内存硬限制。
 
 大规模启动与网络恢复时，Worker 初次注册随机分散在最多2秒的窗口；通信失败按随机指数退避重试，最大退避30秒，成功后复位。单次丢确认不清空注册关系，只有master明确返回重新注册才更换本地关系；租约届满仍按正常旧代次围栏处理。Task状态通知有独立的有界随机退避，不因失败重提Task。成员协议、过期与清理界限见[集群协议](../../reference/protocols/cluster.md#大规模成员生命周期)。
 

@@ -705,7 +705,7 @@ Task60 同样保留 sparse_shuffle/computation_task_protocol 包装；包含格�
 
 格式52叶子的原生计算载荷上限为2 MiB，文本十六进制按同一格式门禁解码，原生文本信封上限5 MiB；其他格式维持1 MiB载荷/3 MiB信封，整个Task仍受16 MiB上限约束，region保留自身既有预算。文本与Protobuf均拒绝超限或借旧格式携带大载荷。4096桶固定边界配方约1.25 MiB，此预算用于计算描述，不是样本数据额度。
 
-格式52不与Join/Window/子查询等通用能力混用；固定内部原生配方中的聚合、UNNEST、窗口由独立的完整树证明覆盖，不授予任意UNNEST执行能力。新注册Worker上限Task63，旧Worker及把新计算降为Task62或旧格式33的包装均拒绝。文本以格式52明确算法，Protobuf另携带sampled字段并核对一致；稀疏Shuffle/执行region保留最高计算能力门禁。Remote10、Attempt、选中输出、取消和恢复权威不变。格式19/33/45继续按原极值/排序合同解释，不把旧载荷当作采样边界。机制和上游差异见[Range设计](../../design/physical-plan.md#364-顺序窗口与范围辅助)。
+格式52不与Join/Window/子查询等通用能力混用；固定内部原生配方中的聚合、UNNEST、窗口由独立的完整树证明覆盖，不授予任意UNNEST执行能力。该计算最低要求 Worker Task63；能力低于63的 Worker 及把新计算降为Task62或旧格式33的包装均拒绝。文本以格式52明确算法，Protobuf另携带sampled字段并核对一致；稀疏Shuffle/执行region保留最高计算能力门禁。Remote10、Attempt、选中输出、取消和恢复权威不变。格式19/33/45继续按原极值/排序合同解释，不把旧载荷当作采样边界。机制和上游差异见[Range设计](../../design/physical-plan.md#364-顺序窗口与范围辅助)。
 
 
 ## Task64：INNER/CROSS 分区配对
