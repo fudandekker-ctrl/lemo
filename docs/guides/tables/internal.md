@@ -106,7 +106,7 @@ overwrite 保持严格基准检查。overwrite 先提交时，后来的 append �
 <a id="catalog-分层引用复用t05"></a>
 ## 引用索引与规模限制
 
-`reference_index` / `snapshot_reference_index` 返回直接根与 group 描述；旧 `references` / `snapshot_references` 保持完整展开语义，超过其 10000 项/1 MiB 上限明确报错，不返回部分列表。分层快照不受旧平铺索引的全表 10000 数据引用上限约束，但直接根集合、单组成员、每操作所有权、8 MiB RPC 及格式本身仍各有上限；精确接口和限制见[Catalog 引用索引](../../reference/catalog.md#两层引用索引t05)。这些结构限制不构成容量或性能验收结论。
+`reference_index` / `snapshot_reference_index` 返回直接根与 group 描述，不展开成员；旧平铺只读查询接口已退役。历史回填仍保留完整闭包比较及 10000 项/1 MiB 上限。分层快照不受旧平铺索引的全表 10000 数据引用上限约束，但直接根集合、单组成员、每操作所有权、8 MiB RPC 及格式本身仍各有上限；精确接口和限制见[Catalog 引用索引](../../reference/catalog.md#两层引用索引t05)。这些结构限制不构成容量或性能验收结论。
 
 Prepared/Committed 或历史快照引用的共享 group 与其数据成员均受回收保护。回收依赖完整 Catalog 引用与原操作所有权，共享 manifest 不归新操作回收。历史快照永久保留，不做自动 GC；manifest 合并、分区裁剪、缓存及远程内部存储不在当前支持范围。
 

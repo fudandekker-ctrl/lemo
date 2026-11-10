@@ -2,6 +2,7 @@
 #include "legacy_receipt_fixture.hpp"
 #include "cspark/transport/grpc.hpp"
 #include <transport.grpc.pb.h>
+#include <grpcpp/generic/generic_stub.h>
 #include "cspark/worker/client.hpp"
 #include "cspark/catalog/catalog_service.hpp"
 #include <chrono>
@@ -38,6 +39,39 @@ struct Service {
         throw std::runtime_error("catalog startup timeout");
     }
 };
+// Use the original method paths and valid request bytes without retaining
+// generated methods or a production compatibility handler.
+template<class Request>
+void reject_retired_rpc(const Endpoint &endpoint, const char *method, const Request &request) {
+    grpc::GenericStub stub(transport_detail::channel_for(endpoint));
+    grpc::ClientContext context;
+    context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(5));
+    const auto encoded = request.SerializeAsString();
+    const grpc::Slice slice(encoded.data(), encoded.size());
+    grpc::ByteBuffer input(&slice, 1), output;
+    grpc::CompletionQueue queue;
+    auto call = stub.PrepareUnaryCall(&context, method, input, &queue);
+    call->StartCall();
+    grpc::Status status;
+    int completion;
+    call->Finish(&output, &status, &completion);
+    void *tag = nullptr; bool ok = false;
+    const bool received = queue.Next(&tag, &ok);
+    const bool finished = received && ok && tag == &completion;
+    queue.Shutdown();
+    while (queue.Next(&tag, &ok)) {}
+    check(finished && status.error_code() == grpc::StatusCode::UNIMPLEMENTED,
+          "retired Catalog RPC did not return UNIMPLEMENTED");
+}
+void reject_retired_queries(const Endpoint &endpoint, const CatalogCommit &write) {
+    wire::CatalogId request;
+    request.set_request_id(write.request_id);
+    reject_retired_rpc(endpoint, "/cspark.wire.Catalog/References", request);
+    wire::CatalogRevisionRequest snapshot;
+    snapshot.set_table_id(write.table_id);
+    snapshot.set_revision(1);
+    reject_retired_rpc(endpoint, "/cspark.wire.Catalog/SnapshotReferences", snapshot);
+}
 int main(int argc, char **argv) {
     const auto root = fs::temp_directory_path() / ("cspark-catalog-service-" + std::to_string(getpid()));
     try {
@@ -104,11 +138,11 @@ int main(int argc, char **argv) {
         const auto pending_index = client.reference_index(pending.request_id);
         check(pending_index && pending_index->roots == pending_roots && pending_index->groups.empty(),
               "remote seal lost reference index");
-        check(!client.snapshot_references(request.table_id, 1), "legacy snapshot falsely indexed");
+        check(!client.snapshot_reference_index(request.table_id, 1), "legacy snapshot falsely indexed");
         rejected = false;
         try { client.backfill_references(request.table_id, 1, request.metadata_uri, {request.metadata_uri, pending.metadata_uri}); }
         catch (const CatalogConflict &) { rejected = true; }
-        check(rejected && !client.snapshot_references(request.table_id, 1), "failed backfill left partial index");
+        check(rejected && !client.snapshot_reference_index(request.table_id, 1), "failed backfill left partial index");
         const std::string legacy_data = "s3://bucket/legacy-data.parquet";
         client.backfill_references(request.table_id, 1, request.metadata_uri, {request.metadata_uri, legacy_data});
         client.backfill_references(request.table_id, 1, request.metadata_uri, {legacy_data, request.metadata_uri});
@@ -157,10 +191,15 @@ int main(int argc, char **argv) {
               group_index->groups.size() == 1 && group_index->groups[0].uri == group_object.uri &&
               group_index->groups[0].bytes == group_object.bytes && group_index->groups[0].sha256 == group_object.sha256 &&
               client.commit(group_write).revision == 1, "remote hierarchical publication failed");
-        // Compatibility: the flat RPC expands the manifest members as well as roots.
-        check(client.references(group_write.request_id).value() ==
-              std::vector<std::string>({group_leaf, group_write.metadata_uri, group_object.uri}),
-              "legacy RPC did not expand the complete reference set");
+        reject_retired_queries(service.endpoint, group_write);
+        const auto after_rejection = client.snapshot_reference_index(group_write.table_id, 1);
+        check(after_rejection && after_rejection->roots == group_index->roots &&
+              after_rejection->groups.size() == 1 &&
+              after_rejection->groups[0].uri == group_object.uri &&
+              after_rejection->groups[0].bytes == group_object.bytes &&
+              after_rejection->groups[0].sha256 == group_object.sha256 &&
+              client.committed(group_write.request_id)->revision == 1 && client.load(group_write.name).revision == 1,
+              "retired RPC changed references, commit receipt or table head");
         for (const auto revision : {-1,-100}) {
             bool rejected=false;
             try {client.load("orders",revision);}catch(const std::exception &){rejected=true;}
@@ -207,7 +246,10 @@ int main(int argc, char **argv) {
         check(receipts.size() == 1 && receipts[0].uri == pending.metadata_uri && receipts[0].bytes == 123 && receipts[0].sha256 == std::string(64, 'a'),
               "restart lost publication receipt");
         check(restarted.commit(pending).revision == 3, "prepared commit failed after restart");
-        check(restarted.snapshot_references(request.table_id, 1)->size() == 2, "restart lost historical backfill");
+        const auto historical_index = restarted.snapshot_reference_index(request.table_id, 1);
+        check(historical_index && historical_index->roots == std::vector<std::string>({legacy_data, request.metadata_uri}) &&
+              historical_index->groups.empty(), "restart lost historical backfill");
+        reject_retired_queries(service.endpoint, group_write);
         const auto snapshot_index = restarted.snapshot_reference_index(pending.table_id, 3);
         check(snapshot_index && snapshot_index->roots == pending_roots && snapshot_index->groups.empty(),
               "commit did not atomically index snapshot references");

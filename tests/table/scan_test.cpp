@@ -321,8 +321,9 @@ int main(int argc, char **argv) {
                 pid_t pid; check(posix_spawn(&pid, argv[3], nullptr, nullptr, child.data(), environ) == 0, "cannot launch S3 backfill");
                 int status = 0; check(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0, "S3 backfill CLI failed");
             }
-            check(catalog.snapshot_references(id, 3) == std::optional<std::vector<std::string>>(
-                collect_iceberg_references(second, id, argv[2], *io)), "S3 backfill index differs");
+            const auto backfilled = catalog.snapshot_reference_index(id, 3);
+            check(backfilled && backfilled->roots == collect_iceberg_references(second, id, argv[2], *io) &&
+                backfilled->groups.empty(), "S3 backfill index differs");
             check(catalog.load("orders").revision == 3, "backfill changed table head");
             std::cout << "PASS remote historical reachability, deleted entries, invalid graphs and idempotent CLI backfill\n";
         }

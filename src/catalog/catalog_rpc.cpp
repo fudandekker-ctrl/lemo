@@ -100,9 +100,6 @@ Response exchange(const Endpoint &endpoint,int timeout,const Request &request,Me
 }
 std::optional<CatalogSnapshot> snapshot(const wire::CatalogSnapshotResponse &value) {return value.has_snapshot()?std::optional<CatalogSnapshot>(convert(value.snapshot())):std::nullopt;}
 std::optional<ReferenceIndex> index(const wire::ReferenceIndexResponse &value) {return value.has_index()?std::optional<ReferenceIndex>(convert(value.index())):std::nullopt;}
-std::optional<std::vector<std::string>> reference_values(const wire::ReferencesResponse &value) {
-    if(!value.sealed())return {};return std::vector<std::string>(value.uris().begin(),value.uris().end());
-}
 std::vector<PublishedFile> files(const wire::PublishedFilesResponse &value) {
     std::vector<PublishedFile> result;for(const auto &file:value.files())result.push_back(convert(file));return result;
 }
@@ -169,14 +166,8 @@ struct CatalogRpcService::Impl : wire::Catalog::CallbackService {
     grpc::ServerUnaryReactor *SnapshotReferenceIndex(grpc::CallbackServerContext *context,const wire::CatalogRevisionRequest *request,wire::ReferenceIndexResponse *response) override {
         return dispatch(context,request,response,[this](const auto &q,auto &r) {if(auto value=store.snapshot_reference_index(q.table_id(),q.revision()))*r.mutable_index()=convert(*value);});
     }
-    grpc::ServerUnaryReactor *References(grpc::CallbackServerContext *context,const wire::CatalogId *request,wire::ReferencesResponse *response) override {
-        return dispatch(context,request,response,[this](const auto &q,auto &r) {if(auto value=store.references(q.request_id())){r.set_sealed(true);for(const auto &uri:*value)r.add_uris(uri);}});
-    }
     grpc::ServerUnaryReactor *BackfillReferences(grpc::CallbackServerContext *context,const wire::BackfillReferencesRequest *request,wire::Empty *response) override {
         return dispatch(context,request,response,[this](const auto &q,auto &r) {store.backfill_references(q.table_id(),q.revision(),q.metadata_uri(),{q.uris().begin(),q.uris().end()});});
-    }
-    grpc::ServerUnaryReactor *SnapshotReferences(grpc::CallbackServerContext *context,const wire::CatalogRevisionRequest *request,wire::ReferencesResponse *response) override {
-        return dispatch(context,request,response,[this](const auto &q,auto &r) {if(auto value=store.snapshot_references(q.table_id(),q.revision())){r.set_sealed(true);for(const auto &uri:*value)r.add_uris(uri);}});
     }
     grpc::ServerUnaryReactor *FenceOrphanFiles(grpc::CallbackServerContext *context,const wire::CatalogId *request,wire::PublishedFilesResponse *response) override {
         return dispatch(context,request,response,[this](const auto &q,auto &r) {for(const auto &file:store.fence_orphan_files(q.request_id()))*r.add_files()=convert(file);});
@@ -200,8 +191,6 @@ WriteState CatalogClient::abort_write(const std::string &id) {return present_sta
 std::optional<WriteState> CatalogClient::write_state(const std::string &id) {return state(exchange<wire::CatalogState>(endpoint_,timeout_ms_,request_id(id),&wire::Catalog::Stub::WriteState));}
 std::optional<ReferenceIndex> CatalogClient::reference_index(const std::string &id) {return index(exchange<wire::ReferenceIndexResponse>(endpoint_,timeout_ms_,request_id(id),&wire::Catalog::Stub::ReferenceIndex));}
 std::optional<ReferenceIndex> CatalogClient::snapshot_reference_index(const std::string &id,int64_t rev) {return index(exchange<wire::ReferenceIndexResponse>(endpoint_,timeout_ms_,revision(id,rev),&wire::Catalog::Stub::SnapshotReferenceIndex));}
-std::optional<std::vector<std::string>> CatalogClient::references(const std::string &id) {return reference_values(exchange<wire::ReferencesResponse>(endpoint_,timeout_ms_,request_id(id),&wire::Catalog::Stub::References));}
-std::optional<std::vector<std::string>> CatalogClient::snapshot_references(const std::string &id,int64_t rev) {return reference_values(exchange<wire::ReferencesResponse>(endpoint_,timeout_ms_,revision(id,rev),&wire::Catalog::Stub::SnapshotReferences));}
 std::vector<PublishedFile> CatalogClient::published_files(const std::string &id) {return files(exchange<wire::PublishedFilesResponse>(endpoint_,timeout_ms_,request_id(id),&wire::Catalog::Stub::PublishedFiles));}
 std::vector<PublishedFile> CatalogClient::fence_orphan_files(const std::string &id) {return files(exchange<wire::PublishedFilesResponse>(endpoint_,timeout_ms_,request_id(id),&wire::Catalog::Stub::FenceOrphanFiles));}
 std::optional<CatalogSnapshot> CatalogClient::committed(const std::string &id) {return snapshot(exchange<wire::CatalogSnapshotResponse>(endpoint_,timeout_ms_,request_id(id),&wire::Catalog::Stub::Committed));}

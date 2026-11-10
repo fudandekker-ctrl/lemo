@@ -8,6 +8,7 @@
 #include <sstream>
 #include <iomanip>
 #include <set>
+#include <map>
 #include <thread>
 #include <unistd.h>
 using namespace cspark;
@@ -263,16 +264,39 @@ int main() {
         check(left_snapshot.version == 2 && right_snapshot.version == 2, "new append did not use manifests");
         const auto left_manifest = warehouse / "operations" / left.operation / "manifest-0.txt";
         const auto right_manifest = warehouse / "operations" / right.operation / "manifest-0.txt";
-        check(client.snapshot_references(race_base.table_id, race_base.revision + 2)->size() >= 7,
-              "committed reference index omitted manifests or data");
         const auto left_hash = fingerprint_local_file(left_manifest), right_hash = fingerprint_local_file(right_manifest);
         const auto hierarchical = client.snapshot_reference_index(race_base.table_id, race_base.revision + 2);
         check(hierarchical && hierarchical->groups.size() == 4 && hierarchical->roots.size() == 6,
               "snapshot copied data leaves instead of attaching manifest groups");
         const auto head = client.load("orders");
         check(successes == 2 && head.revision == race_base.revision + 2, "concurrent append lost a commit");
+        // The fixture has four one-file manifests. Check the bounded index
+        // against their independent on-disk receipts, without a flat lookup.
+        const auto left_receipt = *client.committed(left.operation);
+        const auto right_receipt = *client.committed(right.operation);
+        const auto parent = left_receipt.revision < right_receipt.revision ? left_receipt.metadata_uri : right_receipt.metadata_uri;
+        std::set<std::string> expected_roots{head.metadata_uri, parent}, expected_data;
+        std::map<std::string, FileFingerprint> expected_groups;
+        for (const auto &op : {append.operation, a.operation, left.operation, right.operation}) {
+            const auto dir = warehouse / "operations" / op;
+            const auto manifest = dir / "manifest-0.txt";
+            expected_roots.insert(manifest.string());
+            expected_groups.emplace(manifest.string(), fingerprint_local_file(manifest));
+            expected_data.insert((dir / "data-0.parquet").string());
+        }
+        check(hierarchical->roots == std::vector<std::string>(expected_roots.begin(), expected_roots.end()),
+              "committed reference roots omitted or substituted metadata, parent or manifest");
+        for (const auto &group : hierarchical->groups) {
+            const auto expected = expected_groups.find(group.uri);
+            check(expected != expected_groups.end() && group.bytes == static_cast<int64_t>(expected->second.bytes) &&
+                group.sha256 == expected->second.sha256, "committed manifest descriptor differs");
+            expected_groups.erase(expected);
+        }
+        check(expected_groups.empty(), "committed reference index omitted a manifest");
         const auto all = InternalTableFormat{}.plan(head, LocalFileIO{});
         check(all.table.statistics->rows == 5 && all.table.files.size() == 4, "concurrent append lost or duplicated data");
+        check(std::set<std::string>(all.table.files.begin(), all.table.files.end()) == expected_data,
+              "committed manifests omitted or substituted data files");
         for (const auto &op : {left.operation, right.operation}) {
             const auto receipt = *client.committed(op);
             InternalTransaction recovered(client, warehouse);
@@ -321,7 +345,7 @@ int main() {
                                (dir / "snapshot-retry-1.txt").string(), new_base.schema};
             if (transition_applied) {
                 client.rebase_write(previous, next); // Discard reply, then reconstruct the transaction object.
-                check(!client.references(op), "rebase retained obsolete seal");
+                check(!client.reference_index(op), "rebase retained obsolete seal");
                 check(client.rebase_write(previous, next) == WriteState::Prepared, "transition replay not idempotent");
                 rejects([&] { client.commit(previous); }, "old candidate crossed rebase fence");
             }

@@ -302,7 +302,7 @@ QueryService 的 `cancel_execution` 统一显式取消、消费过期和停服�
 
 master 的 ClusterWriteResolver 只返回执行计划和有效结果发布回调；CLI cluster 负责内部表注册、Writer sink 及 transaction 组合。master 在 Query 锁下裁决取消与 publication，在锁外执行发布，不链接 Catalog/TX 实现。`append_internal_table_sink` 由常驻 master 的入口组合层使用。PG core 补丁只允许非 RETURNING INSERT 走既有外部 Portal 策略，不引入 PG ModifyTable/业务 Executor。
 
-T05 Catalog 在原持久化后端中维护不可变 URI 引用组及操作/快照关联，提供封存、原子提交与可达性围栏；不解析 manifest 或依赖 table/transaction 实现。内部 transaction 解析/验证 manifest 并登记成员，复用已登记旧组。旧平铺索引与接口保留，角色依赖不变。
+T05 Catalog 在原持久化后端中维护不可变 URI 引用组及操作/快照关联，提供封存、原子提交与可达性围栏；不解析 manifest 或依赖 table/transaction 实现。内部 transaction 解析/验证 manifest 并登记成员，复用已登记旧组。平铺存储、seal、历史回填、提交与 GC 保留；旧平铺只读查询已退役，查询入口和拒绝契约见[Catalog 接口](catalog.md#两层引用索引t05)，角色依赖不变。
 
 ## Worker 直接输出交接
 

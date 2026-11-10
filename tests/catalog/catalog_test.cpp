@@ -267,8 +267,6 @@ int main() {
         const auto reopened_index = reopened.reference_index(ref_a.request_id);
         check(reopened_index && reopened_index->roots == reference_set && reopened_index->groups.empty(),
               "reopen lost reference index");
-        // Compatibility: the old flat query still returns the complete set after reopening.
-        check(reopened.references(ref_a.request_id).value() == reference_set, "reopen lost legacy references");
         check(reopened.owned_files(intent.request_id).size() == 3, "reopen lost object ownership");
         check(reopened.write_state(intent.request_id) == WriteState::Aborted, "reopen lost abort fence");
         conflict([&] { reopened.commit(intent); });

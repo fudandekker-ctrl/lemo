@@ -39,7 +39,7 @@ commit 在原 SQLite 原子提交点校验根和 group，复制根及 group 关�
 
 文件预留和 orphan 围栏都增加 group 成员可达性检查：由 Prepared/Committed 操作或历史快照关联的 group，其成员也受保护；group 对象自身作为直接根受保护。没有被关联的组记录本身不构成保留根；放弃后仅原有确认、所有权与围栏条件满足的文件可回收。跨角色的确认、取消与恢复入口不变。
 
-兼容采用增量建表，不重写旧行。v1 继续平铺。已封存的 v2 平铺事务若展开闭包完全一致，允许新版按原 seal 恢复，但不会静默迁移其记录。新事务可以引用一次性导入的旧 manifest 成员集合。旧 `references` / `snapshot_references` 继续返回完整去重展开结果，超过 10000 项或 1 MiB 明确失败，禁止截断；新 `reference_index` / `snapshot_reference_index` 返回有界根和 group 描述，不展开。旧 backfill 对已有分层索引只能确认完整闭包，不能更改表示。
+兼容采用增量建表，不重写旧行。v1 继续平铺。已封存的 v2 平铺事务若展开闭包完全一致，允许新版按原 seal 恢复，但不会静默迁移其记录。新事务可以引用一次性导入的旧 manifest 成员集合。查询仅通过 `reference_index` / `snapshot_reference_index` 返回有界根和 group 描述，不展开；旧平铺只读查询已退役，拒绝契约见[Catalog 接口](../reference/catalog.md#两层引用索引t05)。历史 backfill 对已有分层索引仍以 `expanded_snapshot` 比较完整去重闭包，超过 10000 项或 1 MiB 明确失败，不能截断或更改表示。
 
 兼容指新版程序读取旧数据库和恢复旧操作，不意味着旧二进制理解新 group 的回收保护。Catalog 服务与客户端需一起升级；引入分层提交后不能直接降级运行旧 Catalog 服务/回收器。未实现自动回填整个库、过期、后台清理或 HA。
 
