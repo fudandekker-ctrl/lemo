@@ -217,17 +217,4 @@ inline bool is_table_output(const NodeView &stage) { return bool(stage.table_out
 inline bool has_native_partition_domains(const NodeView &stage) {for(const auto &task:stage.tasks)if(task.partition_id)return true;return false;}
 inline const Schema &stage_output_schema(const NodeView &stage,uint32_t port=0) {if(port)throw std::invalid_argument("unknown native output port");return stage.native_fragment->output_schema;}
 inline std::shared_ptr<const TaskComputationBase> checked_stage_computation(const NodeView &stage,uint32_t variant) {return stage.definition.computations.at(variant);}
-inline TaskSpec validation_spec(const NodeView &stage,const TaskView &task) {
-    TaskSpec spec;spec.identity={"validate",stage.id,task.id,0};spec.output_directory="/validate";
-    spec.computation_base=checked_stage_computation(stage,task.native_variant);
-    if(stage.table_output)spec.table_output=*stage.table_output;
-    for(const auto &o:task.output_ports)spec.output_ports.push_back({o.port,o.layout,o.buckets,o.partition,0,o.key_fields});
-    for(const auto &p:task.input_ports) {TaskInputPort port;port.port=p.port;for(auto i:p.inputs)port.inputs.push_back(i);spec.input_ports.push_back(std::move(port));}
-    for(size_t i=0;i<task.inputs.size();++i) {const auto input=task.inputs.at(i);
-        if(input.empty || !input.uri.empty())spec.inputs.push_back({{},0,input.uri,input.empty});
-        else spec.inputs.push_back({spec.output_directory/("input-"+std::to_string(i)),0});
-        spec.inputs.back().range=input.range;
-    }
-    return spec;
-}
 }

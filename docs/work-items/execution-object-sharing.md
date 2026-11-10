@@ -196,3 +196,18 @@ AQE 保留 query/header 兼容、合成 ID 碰撞及上限的全量回退、完�
 
 
 随后 main 的 `05d0456e` 含 Broadcast 元数据/重放缓存增量，第二次普通 push 因非快进被拒绝，已保留该增量无冲突整合。本次编译器/测试实现不变；独立交互复审确认外部计算验收及绑定检查保留。`runs/test-runner/20261110T060042Z-a5fbfb38/report.json` 的 task_definition、native_fragment_network、task_protocol 三项补测通过。最终整合制品 `20261110t060052z-1d73d6be` 与已审改动文件摘要一致；最新 Q4 `runs/nightly/20261110t060423z-c5f5e757/nightly.html` 的完整结果、公开描述、EXPLAIN 与前述 Region 整合轮逐字节一致，17 Stage /155 Attempt、oracle、trace 和清理通过。完整核对在 `runs/leaf-finalization/broadcast-assessment.json`，与最初参考比较时仍保留主线协议声明差异，不外推全99或稳定性能。
+
+
+## 绑定规则直接读取视图
+
+本批将协议层既有绑定规则提取为一份只读访问模板，外层 PlanTask 与内部 TaskView 分别直接提供输入、端口、输出及动作，不再先构造临时 TaskSpec 和 /validate/input-N 路径。外层 Region 对外合同与内部叶绑定仍各自检查；真实 TaskSpec 保留身份、计算来源、实际输出/输入位置及字节声明检查，外部文本/Protobuf验收不变。共享规则保留输入数量、端口唯一与完整覆盖、URI/空输入/范围、输出数量/端口/布局/桶/键、Region多输出、Range、Offset/Rank及表/结果动作约束。输入源互斥、读取种类、跨任务Schema/块覆盖等仍由原分布式规则拥有，不向协议层引入plan依赖。
+
+原完整节点比较、各版本输出别名、上游到消费者传递失效、Shuffle对应、全局容量/身份/DAG及成功后发布证据的逻辑不改；不新增可跳过绑定验收的标记。测试侧保留原TaskSpec投影作为输入适配的差分参照，并沿已有合同独立断言非法绑定及真实路径拒绝。固定DuckDB v2.0.0 LogicalPlanVerifier直接读取现有算子和绑定状态的源码已核对；本批仅抽取本项目协议绑定规则，不迁入其SQL或分布式算法，未运行上游测试。本批实现与范围验证已完成，不涉及叶编码、执行计划或其他框架开销。
+
+
+独立 agent 对完整隔离源码快照及新模板、外层/叶视图、运行请求和 AQE 相关消费者审查，未发现可操作代码问题；指出 Task 协议 owner 仍称计划校验绑定身份/路径，该旧表述已同步为直接视图检查，并区分真实请求检查。`runs/test-runner/20261110T061714Z-63b38f39/report.json` 的14项范围检查全部通过：typed_execution、native_physical_contract、native_physical_pipeline、native_physical_mapping、native_physical_errors、native_physical_adaptive、native_physical_optimizations、native_physical_ordering、native_shared_runtime、task_protocol、task_definition、native_fragment_network、module_boundaries、documentation。共享多输出夹具扩充为20个变更/非法案例，完整/增量/独立展开与原TaskSpec投影一致；原AQE复用计数、上游域变化使下游失效、查询身份和失败不发布证据的断言保留。真实运行请求的空查询身份、相对输入/输出路径、缺失结果端口仍拒绝。上述范围回归不代表远端SQL或性能对照，也不代表完整nightly。
+
+
+后续按授权使用远端现有SF10本地磁盘数据，固定入口准备 `runs/nightly/20261110t062244z-a6d89864` 后预检并执行单轮Q4。`runs/nightly/20261110t062613z-4acd2c6b/nightly.html` 的完整结果、EXPLAIN、公开描述与上一版 `ae248d0b` 已验Q4逐字节一致，均为17 Stage /155 Attempt，oracle、trace覆盖及服务清理通过；核对在 `runs/binding-view/q4-assessment.json`，新增共享规则头与相关实现的制品源码摘要均已核对。不是完整99 SQL或性能对照，也不证明AQE最终wire逐字节一致。
+
+发布前整合至main `58c4f4d9`：其生产增量仅AQE头文件100%重命名、include路径及局部变量名整理，调用/表达式未变；其余为文档与HDFS远端验收脚本。本批生产及测试实现与已审、已测版本一致，按语义等价复用远端Q4证据；并非在该命名整理后的制品重跑Q4。`runs/test-runner/20261110T062758Z-277cea9e/report.json` 的typed_execution、module_boundaries、documentation三项整合补验通过，未因提交机械重跑完整引擎范围。

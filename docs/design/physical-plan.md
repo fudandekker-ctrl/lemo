@@ -1285,6 +1285,8 @@ Stage lowering 完整校验后，将 opaque `ExecutionPlanValidation` 随 `Lower
 
 受检计算的共享覆盖原生编译、Region 组装、多输出折叠、校验用 Region/Task 绑定视图、AQE 编译和描述。`EncodedPhysicalFragment`、编译 Region 及 `PlanStage.checked_computations` 交接不可变计算所有者；此附加项不编码、不参与业务语义比较、不拥有调度状态。每个可变值入口按完整片段内容核对附加对象，不一致则重新校验，不能凭 Stage ID 或地址复用。生产校验直接借用受检 Region 的子计算与原始 Task 绑定，以节点索引维持依赖和 AQE 失效传播，不构造临时 Stage/Task 图。公开的 owning 展开入口仅供检查与差分测试使用；AQE 替换计算时同步交接新对象，输入域改变仍沿完整绑定/依赖验收。
 
+外层 Region 和内部叶绑定的端口、覆盖、输出布局及动作约束共用协议层的只读绑定规则；生产校验直接读取 PlanTask/TaskView，不构造临时 TaskSpec 或虚构文件路径。真实 TaskSpec 仍校验查询身份、计算来源、实际目录、输入位置和字节声明，外部解码及运行请求入口不因共享规则而跳过检查；计划的生产者域、读取种类及 AQE 传递失效仍由原分布式校验负责。
+
 叶片段编译在全部能力标记与格式修订确定后，通过 `finalize_native_task_fragment` 一次协议验收并创建不可变受检计算；初次编译及 AQE 交接同一对象，不在包装层重复验收或事后修改。DuckDB 树/输入校验、公开可变值入口及外部解码仍保留原检查；工厂返回值与受检对象不一致时仍重新验收。
 
 结构化 Region 构造和外部 Region 解码共用 `validate_region_graph`，检查拓扑、Schema、共享求值、输出覆盖及可达性。编译器直接保留已检查的结构和子计算，变体比较使用完整值相等，不以传输文本或哈希作为相等证明。快照保存 Shuffle 读取分析供描述消费；描述不重新解析载荷或推导跳过原因。外部解码仍完整检查，DuckDB 可变逻辑树复制与 Task 内执行隔离不变。
