@@ -493,6 +493,8 @@ Stage 生成采用 Spark v4.0.1 的 NarrowDependency 连续执行、ShuffleDepen
 
 master 编译先保留受检叶计算引用和只读区域图，窄依赖及多输出组装完成后，才为最终区域变体生成封套；不为随后被展开替换的中间区域生成 wire payload。叶编码、融合准入和最终区域完整校验保持，单叶沿原片段路径。详细范围与依据见[执行对象共享记录](../work-items/execution-object-sharing.md#最终区域封套的延迟生成)。
 
+区域构造统一使用受检计算工厂 `make_native_region_base`。AQE 原生接纳仅接收已有受检计算，直接读取其不可变区域及子计算证据；不再并传裸片段，也不在入口补建缺失或不匹配的计算。实际改写时才构造新区域，编译期融合图仍由原编译阶段持有。
+
 原生格式26 / Task36 携带区域内的拓扑计算图与逐端口内部/外部绑定。每个计算保留原有片段的完整类型、字段和分布证明；master 将区域展开为仅用于校验的计算记录，复用现有完整域、Hash/广播、重复读取和桶归属检查，校验记录不进入调度。Worker 逐片段核验原生载荷并重绑内部边，最终得到一棵 DuckDB 计算树，只执行一次；内部输出不发布文件或登记 ProducerPartition。内部共享节点具有显式 shared 标记，Worker 将其恢复为一个原生 LogicalMaterializedCTE 及独立 LogicalCTERef；重绑与 DeepCopy 只重定位原生列索引，不能复制 producer。内部边交接原生列类型，必要列适配仅发生在真实 Task I/O。绑定上下文沿 DuckDB QueryEnd 退出后释放，不能在扫描使用期间提前销毁，也不拖到持有 Worker 状态锁的断开阶段。一个区域 Task 失败重做整个区域，只验收完整 Attempt。
 
 实际核对固定 DuckDB **v2.0.0**（归档 SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `plan_cte.cpp`、`physical_cte.cpp`、`logical_materialized_cte.hpp`、`logical_cteref.hpp`、`logical_operator_deep_copy.cpp` 及 `test_materialized_cte.test`。采用原生 producer/consumer、内部缓冲及 STOP_WHEN_UNCONSUMED/副作用完成语义；不在 cspark 实现消费者缓存、强制排空或逐行函数。另核对 Spark **v4.0.1** 的 [DAGScheduler.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala) 的窄依赖遍历/Shuffle 父 Stage 与 `DAGSchedulerSuite.scala` 的混合依赖、Shuffle FetchFailed 测试；保留既有 Exchange 恢复，不移植 Spark RDD iterator 或缓存重算语义。未运行上游测试。

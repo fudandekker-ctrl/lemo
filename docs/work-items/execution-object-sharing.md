@@ -188,3 +188,8 @@ AQE 保留 query/header 兼容、合成 ID 碰撞及上限的全量回退、完�
 独立 agent 在完整隔离源码快照中审查初编、Region、AQE、可变工厂和外部解码链。初版签名检查提前的次序回退已修正：两入口均先协议验收，再检查签名，异常不发布；新增非法 Route 空输出、单元素 types/names 的拒绝反例，补审无剩余 finding。`runs/test-runner/20261110T054124Z-eb61e896/report.json` 的 15 项范围检查全部通过：native_fragment_codec、native_physical_pipeline、native_physical_contract、native_physical_adaptive、native_physical_mapping、native_physical_errors、native_physical_ordering、native_physical_aggregate_states、native_physical_optimizations、native_shared_runtime、task_protocol、task_definition、native_fragment_network、module_boundaries、documentation。初版报告另保留，不能替代修正后制品。
 
 主线 `4183f858` 的 HDFS 结果保留增量已无冲突整合；与本次文件无重叠，独立交互复审无新增问题，`runs/test-runner/20261110T054257Z-ad8b3ede/report.json` 的 native_fragment_network、task_protocol、task_definition 三项补测通过。远端整合制品 `runs/nightly/20261110t054307z-88d6dae3` 与已审九文件摘要一致；`runs/nightly/20261110t054808z-209fe68c/nightly.html` 的单轮 Q4 在 SF10 本地磁盘执行成功，完整结果、公开描述和 EXPLAIN 与上一版 `4155bc9d` 的已验候选一致，均为 17 Stage / 155 Attempt，oracle、trace 及本轮服务清理通过，完整核对保存在 `runs/leaf-finalization/assessment.json`。本轮不作性能结论，不等于完整99 SQL/nightly或AQE最终wire逐字节证明。
+
+
+发布时 main 又推进到 `970a6cb7`，首次普通 push 因非快进被拒绝，未强推。该主线清理 Region 过渡构造和升级门禁；整合保留 checked-only AQE 接口及原始来源权威，并将替换子计算接回本批 `encoded.checked`，普通分支不重复创建基底。独立固定快照复审无剩余问题。最终整合制品的 `runs/test-runner/20261110T055117Z-69853d3b/report.json` 同一 15 项范围回归全部通过。
+
+最终远端 Q4 报告为 `runs/nightly/20261110t055632z-86e12f9d/nightly.html`：完整结果与公开描述和原参考字节一致，EXPLAIN 仅16行协议声明随主线变化（15行76→36、1行76→49），其他所有行完全一致，不能写成完整EXPLAIN字节一致。主线现按子计算能力推导协议，本批不恢复Task76升级门禁。执行仍为17 Stage /155 Attempt，oracle、trace与清理均通过。原始签名、逐行差异和来源核对保存在 `runs/leaf-finalization/final-assessment.json`；前一轮整合结果保留，不能替代最终制品。该证据不证明全99 SQL、稳定性能或AQE最终wire逐字节一致。

@@ -118,7 +118,7 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
     };
     auto session = std::shared_ptr<NativePlanningSession>(std::move(build.session));
     callbacks.inspect = [session](const std::shared_ptr<const TaskComputationBase> &checked) {
-        return prepare_native_adaptive_fragment(session, checked->fragment(), checked);
+        return prepare_native_adaptive_fragment(session, checked);
     };
     callbacks.encode = [session](const physical::FragmentRequest &request) {
         return encode_native_region(*session, request);

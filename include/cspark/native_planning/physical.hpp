@@ -91,11 +91,10 @@ struct NativePhysicalBuild {
 };
 physical::EncodedPhysicalFragment encode_native_region(
     NativePlanningSession &, const physical::FragmentRequest &);
-// Inspect native eligibility and retain the native envelope/session for later
-// encoding. Matching this capability to a Stage belongs to master planning.
+// Inspect an existing checked computation and retain it for later encoding.
+// Matching this capability to a Stage belongs to master planning.
 std::optional<physical::AdaptiveFragmentTemplate> prepare_native_adaptive_fragment(
-    std::shared_ptr<NativePlanningSession>, const NativeTaskFragment &,
-    std::shared_ptr<const TaskComputationBase> = {});
+    std::shared_ptr<NativePlanningSession>, std::shared_ptr<const TaskComputationBase>);
 // Query-local proof only. No graph rewrite, persisted cache, or output authority.
 struct ExchangeReuseOptions {
     bool enabled = true;

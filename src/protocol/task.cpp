@@ -889,10 +889,6 @@ NativeTaskRegion decode_native_region(const NativeTaskFragment &fragment) {
     }
     end(in);validate_region_graph(result,fragment.sources,fragment.output_schema);return result;
 }
-NativeTaskFragment make_native_region(NativeTaskRegion region, std::vector<NativeTaskSource> sources) {
-    return make_native_region_base(std::move(region),std::move(sources))->fragment();
-}
-
 NativeTaskFragment native_output_fragment(const NativeTaskFragment &fragment, uint32_t port) {
     if (!is_native_region(fragment)) { require(!port,"unknown native output port"); return fragment; }
     const auto region=decode_native_region(fragment);
@@ -941,7 +937,7 @@ static uint32_t native_protocol_impl(const NativeTaskFragment &fragment, const N
     const bool nested_storage = nested(fragment.output_schema) || std::any_of(fragment.sources.begin(), fragment.sources.end(),
         [&](const auto &source) { return nested(source.schema); });
     if (is_native_region(fragment)) {
-        uint32_t required = 76;
+        uint32_t required = nested_storage ? 41 : 36;
         const auto decoded = region ? NativeTaskRegion{} : decode_native_region(fragment);
         for (const auto &node : (region ? *region : decoded).nodes)
             required = std::max(required, native_task_protocol(node.fragment));
@@ -1005,7 +1001,7 @@ std::shared_ptr<const TaskComputationBase> make_native_region_base(NativeTaskReg
     if(children.empty()) for(const auto &node:region.nodes) children.push_back(make_task_computation_base(node.fragment));
     require(children.size()==region.nodes.size(), "region checked computation count");
     std::ostringstream out;out<<"CSPARK_REGION "<<3<<' '<<region.nodes.size()<<'\n';
-    uint32_t protocol=76;
+    uint32_t protocol=36;
     for(size_t i=0;i<region.nodes.size();++i) {
         const auto &node=region.nodes[i];const auto &child=children[i];
         require(child && same_native_task_fragment(child->fragment(),node.fragment), "region checked computation differs");
@@ -1114,13 +1110,13 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
     require(base_size <= 16 * 1024 * 1024, "task base payload limit");
     require(!text.empty() && text.size() <= 16 * 1024 * 1024 - base_size && text.find('\0') == std::string::npos, "task payload limit/NUL");
     std::istringstream in(text);
-    field(in, "CSPARK_TASK"); const auto wire_version = number(in, 76);
+    field(in, "CSPARK_TASK"); const auto wire_version = number(in, 75);
     if(wire_version==75) {
         field(in,"result_port");const auto port=static_cast<uint32_t>(number(in,UINT32_MAX));
         field(in,"ordinary_task");in >> std::ws;
         const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
         // A result wrapper contains exactly one ordinary task, never another wrapper.
-        std::istringstream header(ordinary);field(header,"CSPARK_TASK");const auto inner=number(header,76);require(inner!=75,"nested result Task wrapper");
+        std::istringstream header(ordinary);field(header,"CSPARK_TASK");(void)number(header,74);
         auto result=decode_task_spec_impl(ordinary,std::move(base));
         result.result_port=port;check_spec(result);return result;
     }
@@ -1136,7 +1132,7 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         }
         if(wire_version>=57) {
             field(in,"sparse_shuffle");spec.sparse_shuffle=number(in,1);
-            field(in,"computation_task_protocol");version=number(in,76);
+            field(in,"computation_task_protocol");version=number(in,74);
             require(version>=6 && version!=27,"invalid wrapped Task protocol");
         }
         field(in, "output_directory"); spec.output_directory = quoted(in);
@@ -1147,7 +1143,6 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
             native_task_protocol(*fragment);
         require(!fragment->range || computation_protocol < 43 || version == computation_protocol, "distributed Range summaries require Task43");
         require(!is_native_region(*fragment) || version >= computation_protocol, "native region Task capability mismatch");
-        require(version!=76 || is_native_region(*fragment),"Task76 requires Region V3");
         require((version==55)==(fragment->format_version==45 || (is_native_region(*fragment) && computation_protocol==55)),"Range output Task version/capability mismatch");
         require(computation_protocol!=62 || wire_version==62,"composite Join wrapper requires Task62");
         require(fragment->format_version!=51 || version==62,"composite Join requires Task62");
@@ -1219,8 +1214,8 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         require(fragment->format_version!=28 || version==41 || version==38,"Codec lineage requires Task38");
         require(fragment->format_version!=27 || version==37 || version==41 || version==38,"Partition pairs require Task37");
         require(fragment->format_version!=25 || version==35 || version==36 || version==37 || version==41 || version==38,"Partial Window requires Task35");
-        require(version==76 || version==74 || version==73 || version==72 || version==71 || version==70 || version==69 || version==68 || version==67 || version==66 || version==65 || version==64 || version==63 || version==62 || version==61 || version==60 || version==59 || version==58 || version==57 || version==56 || version==55 || version==54 || version==53 || version==52 || version==51 || version==50 || version==49 || version==48 || version==47 || version==46 || version==45 || version==44 || version==43 || version==42 || version==41 || version==40 || version==39 || version==38 || version==37 || version==36 || version==35 || version==34 || version==25 || version==23 || version==17 || fragment->format_version == (version==33?24u:version==32?23u:version==31?22u:version==30?21u:version==29?20u:version==28?19u:version==26?17u:version==24?16u:version==22?15u:version==21?14u:version==20?13u:version==19?12u:version==18?11u:version==16?10u:version==15?9u:version==14?8u:version==13?7u:version==12?6u:version==11?5u:version==10?4u:version==9?3u:version >= 7 ? 2u : 1u), "native Task version mismatch");
-        require(version==76 || version==74 || version==73 || version==72 || version==71 || version==70 || version==69 || version==68 || version==67 || version==66 || version==65 || version==64 || version==63 || version==62 || version==61 || version==60 || version==59 || version==58 || version==57 || version==56 || version==55 || version==54 || version==53 || version==52 || version==51 || version==50 || version==49 || version==48 || version==47 || version==46 || version==45 || version==44 || version==43 || version==42 || version==41 || version==40 || version==39 || version==38 || version==37 || version==36 || version==35 || version==34 || version==25 || version==23 || version==17 || version==computation_protocol, "native aggregate Task version mismatch");
+        require(version==74 || version==73 || version==72 || version==71 || version==70 || version==69 || version==68 || version==67 || version==66 || version==65 || version==64 || version==63 || version==62 || version==61 || version==60 || version==59 || version==58 || version==57 || version==56 || version==55 || version==54 || version==53 || version==52 || version==51 || version==50 || version==49 || version==48 || version==47 || version==46 || version==45 || version==44 || version==43 || version==42 || version==41 || version==40 || version==39 || version==38 || version==37 || version==36 || version==35 || version==34 || version==25 || version==23 || version==17 || fragment->format_version == (version==33?24u:version==32?23u:version==31?22u:version==30?21u:version==29?20u:version==28?19u:version==26?17u:version==24?16u:version==22?15u:version==21?14u:version==20?13u:version==19?12u:version==18?11u:version==16?10u:version==15?9u:version==14?8u:version==13?7u:version==12?6u:version==11?5u:version==10?4u:version==9?3u:version >= 7 ? 2u : 1u), "native Task version mismatch");
+        require(version==74 || version==73 || version==72 || version==71 || version==70 || version==69 || version==68 || version==67 || version==66 || version==65 || version==64 || version==63 || version==62 || version==61 || version==60 || version==59 || version==58 || version==57 || version==56 || version==55 || version==54 || version==53 || version==52 || version==51 || version==50 || version==49 || version==48 || version==47 || version==46 || version==45 || version==44 || version==43 || version==42 || version==41 || version==40 || version==39 || version==38 || version==37 || version==36 || version==35 || version==34 || version==25 || version==23 || version==17 || version==computation_protocol, "native aggregate Task version mismatch");
 
         field(in, "input_ports"); auto count = number(in, max_entries);
         uint64_t total = 0;
