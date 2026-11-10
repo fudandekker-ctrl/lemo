@@ -176,6 +176,7 @@ void abandonment_cleanup(CatalogClient &client, const fs::path &warehouse, const
     std::cerr<<"ABANDON startup, retry, peer progress, prepare failure, identity guard and unknown/committed fences passed\n";
 
 }
+#include "internal_v1_rejection.hpp"
 }
 int main() {
     auto root = fs::temp_directory_path() / ("cspark-internal-" + std::to_string(getpid()));
@@ -444,10 +445,11 @@ int main() {
             rejects([&] { decode_internal_snapshot(bad); }, "malformed metadata accepted");
         // Checksums, summaries and union uniqueness are validated before planning.
         auto metadata = decode_internal_snapshot(LocalFileIO{}.read_metadata(t2.metadata_uri));
-        check(metadata.version == 2 && metadata.files.empty() && metadata.manifests.size() == 1,
+        check(metadata.version == 2 && metadata.manifests.size() == 1,
               "snapshot still embeds the full data list");
         const auto manifest_path = metadata.manifests[0].path;
         const auto manifest_text = LocalFileIO{}.read_metadata(manifest_path);
+        check(manifest_text.rfind("CSPARK_INTERNAL_MANIFEST 1\n", 0) == 0, "current manifest format changed");
         auto manifest = decode_internal_manifest(manifest_text);
         check(manifest.files.size() == 2 && manifest.table_id == t2.table_id, "manifest lost selected tasks");
         auto wrong_summary = metadata; ++wrong_summary.manifests[0].rows;
@@ -461,53 +463,7 @@ int main() {
         fs::rename(manifest_path, manifest_path + ".saved");
         rejects([&] { InternalTableFormat{}.plan(t2, LocalFileIO{}); }, "missing manifest became empty table");
         fs::rename(manifest_path + ".saved", manifest_path);
-        // Legacy v1 metadata remains readable and is reused as an immutable bridge.
-        InternalSnapshot legacy{ "legacy-table", "legacy", "legacy-create", "", 1, types,
-                                 {{decimal.string(), 2, fingerprint_local_file(decimal)}}, 1, {} };
-        const auto legacy_path = (warehouse / "operations" / "legacy.txt").string();
-        { std::ofstream out(legacy_path); out << encode_internal_snapshot(legacy); }
-        const CatalogCommit legacy_request{"legacy-create", legacy.table_id, legacy.name, 0, legacy_path, types};
-        // Earlier explicit reclaim enabled indexed commits: register complete legacy references.
-        client.begin_write(legacy_request); client.reserve_files(legacy_request.request_id, {legacy_path});
-        const auto legacy_digest = fingerprint_local_file(legacy_path);
-        client.record_published_file(legacy_request.request_id, {legacy_path, static_cast<int64_t>(legacy_digest.bytes), legacy_digest.sha256});
-        client.seal_references(legacy_request.request_id, {legacy_path, decimal.string()});
-        const auto legacy_base = client.commit(legacy_request);
-        check(InternalTableFormat{}.plan(legacy_base, LocalFileIO{}).table.files.size() == 1, "legacy metadata unreadable");
-        // Persist the exact old v1 write journal and seal its owned file first.
-        auto old_write = write("legacy-prepared", legacy_base, decimal2, 2);
-        const auto old_dir = warehouse / "operations" / old_write.operation; fs::create_directory(old_dir);
-        auto old_candidate = legacy; old_candidate.operation = old_write.operation;
-        old_candidate.parent_metadata = legacy_path; old_candidate.revision = 2;
-        auto old_file = old_write.selected[0].file; old_file.path = (old_dir / "data-0.parquet").string();
-        old_candidate.files.push_back(old_file);
-        {
-            std::ofstream out(old_dir / "operation.txt");
-            out << "CSPARK_INTERNAL_WRITE 1 1 " << std::quoted(old_write.query) << '\n'
-                << std::quoted(encode_internal_snapshot(old_candidate)) << "\n1\n3 0 2 "
-                << std::quoted(decimal2.string()) << " 2 " << old_file.fingerprint.bytes << ' '
-                << std::quoted(old_file.fingerprint.sha256) << '\n';
-        }
-        tx.seal(old_write.operation);
-        auto migrate = write("legacy-append", legacy_base, decimal, 2);
-        tx.prepare(migrate);
-        std::istringstream journal(LocalFileIO{}.read_metadata((warehouse / "operations" / migrate.operation / "operation.txt").string()));
-        std::string magic, query, candidate_text; int journal_version, mode;
-        journal >> magic >> journal_version >> mode >> std::quoted(query) >> std::quoted(candidate_text);
-        const auto migrated = decode_internal_snapshot(candidate_text);
-        check(migrated.version == 2 && migrated.manifests.size() == 2 && migrated.manifests[0].legacy_snapshot &&
-              migrated.manifests[0].path == legacy_path && fingerprint_local_file(legacy_path).sha256 == legacy_digest.sha256,
-              "v1 bridge rewrote old metadata");
-        const auto migrated_head = tx.commit(migrate.operation);
-        check(InternalTableFormat{}.plan(migrated_head, LocalFileIO{}).table.statistics->rows == 4,
-              "legacy manifest bridge lost data");
-        const auto old_resumed = tx.commit(old_write.operation);
-        check(old_resumed.revision == migrated_head.revision + 1 &&
-              decode_internal_snapshot(LocalFileIO{}.read_metadata(old_resumed.metadata_uri)).version == 1 &&
-              InternalTableFormat{}.plan(old_resumed, LocalFileIO{}).table.statistics->rows == 6,
-              "v1 prepared journal could not rebase onto v2 head");
-        tx.prepare(old_write); // Exact original journal remains replayable after upgrade.
-        check(tx.commit(old_write.operation).revision == old_resumed.revision, "v1 journal replay advanced head");
+        retired_v1_contracts(client, tx, warehouse, root, decimal, t2);
         // Chunk boundaries can be checked at prepare without generating hundreds of Parquet files.
         auto sharded = write("manifest-shards", t2, decimal, 2); sharded.selected.clear();
         for (uint32_t i = 0; i < 513; ++i) {
@@ -516,10 +472,12 @@ int main() {
             sharded.selected.push_back(item);
         }
         tx.prepare(sharded);
+        std::string magic, query, candidate_text;
+        int journal_version, mode;
         std::istringstream shard_journal(LocalFileIO{}.read_metadata((warehouse / "operations" / sharded.operation / "operation.txt").string()));
         shard_journal >> magic >> journal_version >> mode >> std::quoted(query) >> std::quoted(candidate_text);
         const auto shards = decode_internal_snapshot(candidate_text);
-        check(shards.files.empty() && shards.manifests.size() == 3 && shards.manifests[1].files == 512 &&
+        check(shards.manifests.size() == 3 && shards.manifests[1].files == 512 &&
               shards.manifests[2].files == 1 && shards.manifests[0] == metadata.manifests[0],
               "manifest chunking or inherited reference reuse changed");
         tx.abort(sharded.operation);

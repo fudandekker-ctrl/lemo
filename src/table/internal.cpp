@@ -60,7 +60,8 @@ InternalSnapshot decode_internal_snapshot(const std::string &text) {
     std::istringstream in(text);
     std::string magic;
     require(bool(in >> magic) && magic == "CSPARK_INTERNAL_TABLE");
-    const auto version = number(in, 2); require(version == 1 || version == 2);
+    const auto version = number(in, 2);
+    if (version != 2) throw std::invalid_argument("unsupported cspark internal snapshot version; expected 2");
     InternalSnapshot s; s.version = static_cast<unsigned>(version);
     s.table_id = quoted(in); s.name = quoted(in); s.operation = quoted(in);
     s.parent_metadata = quoted(in, true);
@@ -79,13 +80,12 @@ InternalSnapshot decode_internal_snapshot(const std::string &text) {
         s.schema.push_back(std::move(f));
     }
     validate_schema(s.schema);
-    if (s.version == 1) s.files = read_files(in);
-    else {
+    {
         const auto count = number(in, 10000); std::set<std::string> paths;
         uint64_t files = 0, rows = 0, bytes = 0;
         for (uint64_t i = 0; i < count; ++i) {
             InternalManifestRef m; const auto kind = quoted(in);
-            require(kind == "manifest" || kind == "legacy-v1"); m.legacy_snapshot = kind == "legacy-v1";
+            if (kind != "manifest") throw std::invalid_argument("unsupported cspark internal manifest reference kind; expected manifest");
             m.path = quoted(in); path(m.path); require(paths.insert(m.path).second);
             m.fingerprint.bytes = number(in, 8 * 1024 * 1024); m.fingerprint.sha256 = quoted(in); digest(m.fingerprint);
             m.files = number(in, 10000); require(m.files > 0);
@@ -99,6 +99,7 @@ InternalSnapshot decode_internal_snapshot(const std::string &text) {
     return s;
 }
 std::string encode_internal_snapshot(const InternalSnapshot &s) {
+    require(s.version == 2);
     std::ostringstream out;
     out << "CSPARK_INTERNAL_TABLE " << s.version << "\n" << std::quoted(s.table_id) << ' ' << std::quoted(s.name) << ' '
         << std::quoted(s.operation) << ' ' << std::quoted(s.parent_metadata) << ' ' << s.revision << '\n'
@@ -106,13 +107,10 @@ std::string encode_internal_snapshot(const InternalSnapshot &s) {
     for (const auto &f : s.schema)
         out << f.id << ' ' << std::quoted(f.name) << ' ' << static_cast<unsigned>(f.type.kind) << ' '
             << f.type.precision << ' ' << f.type.scale << ' ' << f.nullable << '\n';
-    require(s.version == 1 || s.version == 2);
-    require(s.version == 1 ? s.manifests.empty() : s.files.empty());
-    if (s.version == 1) write_files(out, s.files);
-    else {
+    {
         out << s.manifests.size() << '\n';
         for (const auto &m : s.manifests)
-            out << std::quoted(m.legacy_snapshot ? "legacy-v1" : "manifest") << ' ' << std::quoted(m.path) << ' '
+            out << std::quoted("manifest") << ' ' << std::quoted(m.path) << ' '
                 << m.fingerprint.bytes << ' ' << std::quoted(m.fingerprint.sha256) << ' ' << m.files << ' '
                 << m.rows << ' ' << m.data_bytes << '\n';
     }
@@ -122,7 +120,7 @@ std::string encode_internal_snapshot(const InternalSnapshot &s) {
 }
 bool operator==(const InternalManifestRef &a, const InternalManifestRef &b) {
     return a.path == b.path && a.fingerprint.bytes == b.fingerprint.bytes && a.fingerprint.sha256 == b.fingerprint.sha256 &&
-           a.files == b.files && a.rows == b.rows && a.data_bytes == b.data_bytes && a.legacy_snapshot == b.legacy_snapshot;
+           a.files == b.files && a.rows == b.rows && a.data_bytes == b.data_bytes;
 }
 InternalManifest decode_internal_manifest(const std::string &text) {
     require(text.size() <= 8 * 1024 * 1024); std::istringstream in(text); std::string magic;
@@ -134,27 +132,21 @@ std::string encode_internal_manifest(const InternalManifest &m) {
     std::ostringstream out; out << "CSPARK_INTERNAL_MANIFEST 1\n" << std::quoted(m.table_id) << '\n';
     write_files(out, m.files); const auto text = out.str(); decode_internal_manifest(text); return text;
 }
-InternalManifestRef describe_internal_manifest(const std::string &uri, const InternalManifest &m, bool legacy,
-                                              FileFingerprint legacy_fingerprint) {
-    path(uri); InternalManifestRef r; r.path = uri; r.legacy_snapshot = legacy; r.files = m.files.size();
-    r.fingerprint = legacy ? std::move(legacy_fingerprint) : fingerprint_bytes(encode_internal_manifest(m));
+InternalManifestRef describe_internal_manifest(const std::string &uri, const InternalManifest &m) {
+    path(uri); InternalManifestRef r; r.path = uri; r.files = m.files.size();
+    r.fingerprint = fingerprint_bytes(encode_internal_manifest(m));
     digest(r.fingerprint); require(r.files > 0 && r.files <= 10000);
     for (const auto &f : m.files) { r.rows = sum(r.rows, f.rows); r.data_bytes = sum(r.data_bytes, f.fingerprint.bytes); }
     return r;
 }
 std::vector<InternalDataFile> internal_snapshot_files(const InternalSnapshot &s, const FileIO &io) {
-    if (s.version == 1) return s.files;
-    require(s.version == 2 && s.files.empty());
+    require(s.version == 2);
     std::vector<InternalDataFile> files; std::set<std::string> paths;
     for (const auto &ref : s.manifests) {
         const auto text = io.read_metadata(ref.path); const auto actual = fingerprint_bytes(text);
         require(actual.bytes == ref.fingerprint.bytes && actual.sha256 == ref.fingerprint.sha256);
-        InternalManifest manifest;
-        if (ref.legacy_snapshot) {
-            const auto old = decode_internal_snapshot(text); require(old.version == 1 && old.schema == s.schema);
-            manifest = {old.table_id, old.files};
-        } else manifest = decode_internal_manifest(text);
-        require(manifest.table_id == s.table_id && describe_internal_manifest(ref.path, manifest, ref.legacy_snapshot, actual) == ref);
+        const auto manifest = decode_internal_manifest(text);
+        require(manifest.table_id == s.table_id && describe_internal_manifest(ref.path, manifest) == ref);
         require(files.size() + manifest.files.size() <= 1000000);
         for (auto &f : manifest.files) { require(paths.insert(f.path).second); files.push_back(std::move(f)); }
     }
@@ -163,9 +155,7 @@ std::vector<InternalDataFile> internal_snapshot_files(const InternalSnapshot &s,
 std::vector<InternalManifestRef> internal_snapshot_manifests(const CatalogSnapshot &ref, const FileIO &io) {
     const auto text = io.read_metadata(ref.metadata_uri); const auto s = decode_internal_snapshot(text);
     require(s.table_id == ref.table_id && s.name == ref.name && s.revision == ref.revision && s.schema == ref.schema);
-    if (s.version == 2) return s.manifests;
-    if (s.files.empty()) return {};
-    return {describe_internal_manifest(ref.metadata_uri, {s.table_id, s.files}, true, fingerprint_bytes(text))};
+    return s.manifests;
 }
 PlannedScan InternalTableFormat::plan(const CatalogSnapshot &ref, const FileIO &io) const {
     // First implementation deliberately requires local storage; never reinterpret external metadata.

@@ -13,7 +13,6 @@ struct InternalManifestRef {
     std::string path;
     FileFingerprint fingerprint{};
     uint64_t files = 0, rows = 0, data_bytes = 0;
-    bool legacy_snapshot = false; // Read-only v1 snapshot used as a manifest bridge.
 };
 bool operator==(const InternalManifestRef &, const InternalManifestRef &);
 struct InternalManifest {
@@ -24,17 +23,15 @@ struct InternalSnapshot {
     std::string table_id, name, operation, parent_metadata;
     int64_t revision = 0;
     Schema schema;
-    std::vector<InternalDataFile> files; // v1 only; v2 snapshots contain manifest references.
-    unsigned version = 1;
+    unsigned version = 2;
     std::vector<InternalManifestRef> manifests;
 };
 std::string encode_internal_manifest(const InternalManifest &);
 InternalManifest decode_internal_manifest(const std::string &);
-InternalManifestRef describe_internal_manifest(const std::string &path, const InternalManifest &, bool legacy = false,
-                                             FileFingerprint legacy_fingerprint = {});
+InternalManifestRef describe_internal_manifest(const std::string &path, const InternalManifest &);
 // Flatten only when planning reads or building the conservative Catalog reference index.
 std::vector<InternalDataFile> internal_snapshot_files(const InternalSnapshot &, const FileIO &);
-// Preserve existing manifest references; bridge v1 metadata without rewriting it.
+// Preserve manifest references from a supported v2 snapshot.
 std::vector<InternalManifestRef> internal_snapshot_manifests(const CatalogSnapshot &, const FileIO &);
 std::string encode_internal_snapshot(const InternalSnapshot &);
 InternalSnapshot decode_internal_snapshot(const std::string &);
