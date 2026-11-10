@@ -1,4 +1,5 @@
 #include "cspark/common/startup_trace.hpp"
+#include "cspark/storage/uri.hpp"
 #include "cspark/common/log_record.hpp"
 #include "cspark/protocol/log_context.hpp"
 #include "cspark/master/dag_scheduler.hpp"
@@ -745,7 +746,8 @@ struct NetworkCoordinator::Impl {
             check(ordered.size()<10000,"remote result file limit");
             inputs.push_back({&item,i});owners.push_back(item.worker.endpoint.str()+" "+item.worker.incarnation);
             ordered.push_back({item.local.identity,static_cast<uint32_t>(i),item.worker.endpoint,item.worker.incarnation,
-                remote_task_key(item.local.identity)+"-result-"+std::to_string(i)+"-held",file.bytes,item.sha256.at(i)});
+                remote_task_key(item.local.identity)+"-result-"+std::to_string(i)+"-held",file.bytes,item.sha256.at(i),
+                query_result_storage_root().rfind("hdfs://",0)==0?item.worker.worker_id:std::string{}});
         }
         check(!ordered.empty(),"empty remote result selection");
         remote_result_files.reserve(ordered.size());

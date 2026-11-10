@@ -32,11 +32,15 @@ master 与所有 Worker 启动时使用一致的环境：
 
 HDFS 原生结果模式由 DuckDB 在最终结果端口直接生成远端候选，Master 选中后建立结果租约；S3 与 WebHDFS 兼容模式先在本地封存，再上传选中输出。模式及可选构建见 [HDFS 指南](../storage/hdfs.md#select-临时结果直接写出)。远端写入确认后才完成结果保留。PG 消费由 Worker 从远端校验并解码，master 只转发有界批次及维护顺序。兼容模式的本地副本继续受原 8 GiB/4096 条上限约束，HDFS 原生候选与结果保留分别持有其额度；cluster 不代表计算机器零本地磁盘。Shuffle、broadcast、DuckDB spill 和各进程日志仍在本地。
 
-结果前缀必须专用于本部署的临时查询结果，不能与业务表、其他服务或外部写入者共用。结果读完/关闭/租约到期后退役，原 reaper 在读者退出后删除远端对象及本地副本；失败保留额度重试，Close 不等待远端删除。S3 上传结果不确定且对象尚不可见时继续保留回收责任，不把一次 404 当作不会再发生写入的证明。
+结果前缀必须专用于本部署的临时查询结果，不能与业务表、其他服务或外部写入者共用。HDFS 的 PG/RemotePartitions 成功结果默认保留 8 小时，消费关闭不提前删除；到期后原 reaper 在读者退出后删除。local、S3 与显式 LocalFile 调试交付仍按原消费租约退役；失败保留额度重试，Close 不等待远端删除。S3 上传结果不确定且对象尚不可见时继续保留回收责任，不把一次 404 当作不会再发生写入的证明。
 
 S3 查询结果通过固定 DuckDB/httpfs 文件接口写入，以条件 PUT 或分段完成保证不覆盖，删除仍使用条件 DELETE；单个结果分区保留 5 GiB 上限。自定义服务须实际验证条件删除能力后设置 `CSPARK_S3_CONDITIONAL_DELETE=true`，不支持该语义的服务不能启用当前 cluster 结果路径。Worker 要求显式凭据对。WebHDFS 使用 `CREATE overwrite=false` 和精确非递归删除，只支持既有 simple WebHDFS；HDFS namespace 必须与结果根一致。
 
-结果租约仍仅属于当前 Worker 进程代，不支持重启后继续取结果。强制终止/机器丢失后的远端孤儿必须配置存储生命周期或由运维按已退役 incarnation 回收；内存 reaper 不能提供跨重启回收保证。该限制与业务表写入/提交恢复不同。调用链与验证边界见[结果存储工作项](../../work-items/remote-query-results.md)。
+HDFS 成功结果使用 `CSPARK_RESULT_RETENTION_MS` 配置保留时长，默认 `28800000`（8 小时），范围 `100..604800000` 毫秒。master 与 Worker 须保留稳定服务根：master 的 `result-history/` 和 Worker 的 `retained-results/`、`hdfs-candidates/`、`worker.id` 都是必要恢复元数据，不能当临时会话删除。结果 Parquet 仍在 HDFS 的查询子目录，Shuffle、Broadcast、spill 和日志仍在本地，规模不承诺“小”。
+
+重启使用原根、相同 HDFS 前缀及新进程代；Worker 重新注册后可按原 Query ID 重新打开结果，从头读取，不承诺恢复原 PG 连接、旧游标位置或在途 SQL。到期清理在重启后继续；服务停机期间不运行清理，恢复服务后补做。读取受短期租约约束，活跃读者可在到期后排空，但不能再打开新读者。已归档文件继续占用原 8 GiB/4096 项 Worker 结果额度；master 同样保留原 1024 项查询登记上限，容量耗尽拒绝新查询，不提前淘汰未到期结果。
+
+元信息校验失败或结果前缀变化时保守拒绝恢复，不跳过记录后盲删文件。恢复期间未确认的候选阻止新的 HDFS 结果写入，直到已知文件删除；未知 CREATE 记录需要运维核对，不能用一次 404 或重启证明不会再产生写入。S3/local 与旧进程内结果仍不具备同等跨重启保证。恢复不覆盖服务根磁盘丢失、HA、Kerberos 或跨部署接管。
 
 `coordinator-serve --result-retain-concurrency 1..4` 设置每查询结果保留/续租的在途窗口，默认 4；同一 Worker 实例始终最多 1 个。设为 1 可使用串行准入路径，输出顺序与租约/清理语义相同。它不调整计算槽、后台维护周期或上传超时，也不是跨查询的总流量限制。
 

@@ -7,7 +7,7 @@
 #include <set>
 #include <chrono>
 
-namespace cspark::wire { class ResultBatch; }
+namespace cspark::wire { class ResultBatch; class ArchivedResultRecord; }
 namespace cspark {
 struct TaskDefinitionState;
 class WorkerCapabilityError : public std::runtime_error {
@@ -66,6 +66,7 @@ public:
         uint32_t output,const std::string &sha256,uint32_t lease_ms,const CancellationContext &cancelled,std::function<void()> completed);
     std::future<std::string> renew_result_async(const std::string &incarnation,const std::string &key,
         uint32_t lease_ms,const CancellationContext &cancelled,std::function<void()> completed);
+    std::shared_ptr<const wire::ArchivedResultRecord> archive_result(const std::string &incarnation, const std::string &key, uint64_t expires_at_ms, bool discard = false);
     void renew_result(const std::string &incarnation, const std::string &key, uint32_t lease_ms);
     void renew_results(const std::string &incarnation, const std::string &query, uint32_t lease_ms);
     bool release_result(const std::string &incarnation, const std::string &key);

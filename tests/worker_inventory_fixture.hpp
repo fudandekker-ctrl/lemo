@@ -83,6 +83,12 @@ inline WorkerInventory decode_fixture_worker_inventory(const std::string &wire) 
         require(bool(in>>tag>>capability) && tag=="broadcast_metadata_v1","invalid fixture metadata extension");
         result.broadcast_metadata_protocol=static_cast<uint32_t>(integer(capability,1));
     }
+    in >> std::ws;
+    if(in.peek()!=std::char_traits<char>::eof()) {
+        std::string tag,capability;
+        require(bool(in>>tag>>capability) && tag=="result_archive_v1","invalid fixture result archive extension");
+        result.result_archive_protocol=static_cast<uint32_t>(integer(capability,1));
+    }
     finish(in); return result;
 }
 

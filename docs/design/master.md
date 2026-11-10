@@ -245,15 +245,17 @@ Worker 两条元信息入口共用原读者/文件检查：锁内核对成功回
 
 普通 SELECT 已接入 local / cluster 结果保留：local 保留生产 Worker 的本地文件；cluster 由生产 Worker 将完整结果写入配置的 S3/HDFS 前缀，再沿独立结果租约交付。模式只选择结果位置，来源仍由固定文件绑定决定，不自动迁移输入或禁止混合来源。配置和运维边界由[存储模式指南](../guides/deployment/cluster.md#local--cluster-存储模式)维护；不迁移 Shuffle、broadcast 或 DuckDB spill，不改变业务表提交权威。
 
-当前 master 管理查询消费、游标及租约续期/释放；Worker `ResultStore` 持有远端对象和本地兼容副本的回收责任。上传完整确认后才能发布，删除失败保留所有者及额度重试；进程内租约不能提供重启后继续消费或孤儿自动回收。`QueryResultDelivery::LocalFile/RemotePartitions` 是交付形态，与存储位置分别表达。调用链与专项证据见[结果存储源码对照](../work-items/remote-query-results.md)，历史验证不等于当前 HEAD 重新验收。
+HDFS 的 PG/RemotePartitions 成功结果由 master 固定保留期限，默认 8 小时，与短期消费租约分开。关闭 Portal、断线或释放消费句柄不提前删除已归档数据；期限不因读取或重启延长。到期停止新读者，仍有有效消费租约的读者可排空，再由原 Worker reaper 删除。失败、取消及未提交的归档交接尽快回收；删除失败保留责任和额度。
 
-#### master 控制远端文件生命周期的目标仍待闭合
+master 在稳定服务根 `result-history/` 保存结果 Schema、顺序、指纹、期限、稳定 Worker 身份及提交标志；Worker 在稳定根 `retained-results/` 保存确认文件的恢复记录。元信息有版本、SHA256、原子替换及文件/目录 fsync。master 先持久化 pending 清单，再确认各 Worker 归档，最后提交清单后才报告 SQL 成功；重启遇到 pending 清单不重跑 SQL、不返回成功，按原文件身份撤销交接。读取通过已安装成员关系查找同一稳定 Worker 的新地址/代次，旧 incarnation 请求仍被拒绝。普通 Task/Shuffle 不恢复，也不把新 Worker 误认为原所有者。
 
-主 owner 为本节；分类为未实现目标及设计与实现的职责差异，处理层级为 L3 人工决策，状态待决定。原目标按数据位置区分模式：local 为本地数据测试模式，cluster 面向远端数据并统一将结果存于 HDFS；当前实现允许混合来源及 S3/HDFS 结果前缀，该范围差异也待确认。原目标要求 cluster 文件生命周期由 master 控制，覆盖保留、释放、清理与失败遗留收尾，而不以 Worker 本地租约作为远端文件生命周期权威。当前实现保留 Worker 所有权，不能用远端写出和消费已接入证明该目标完成，也不能据实现反向取消原目标。
+成功结果记录与数据删除相互独立：Worker 未确认物理删除时，master 保留目录记录重试；Worker 在远端文件及持久记录删除之前不归还结果额度。HDFS 原生候选另有 CREATE 前意图记录，重启后已确认拥有的未选中文件继续删除；未知 CREATE 仍隔离保留，禁止猜测归属删除或宣称已收回容量。具体职责和边界见[Worker 设计](worker.md)及[部署指南](../guides/deployment/cluster.md#local--cluster-存储模式)。
 
-源码核对基线为 `a6c021cb`：`src/worker/server.cpp::result_storage` 提供远端发布/删除适配，`src/worker/result_store.cpp::release_locked/reap_locked` 执行回收并在失败时保留额度。master 的消费租约和释放请求不能替代跨 Worker 重启的回收权威。已知边界是当前进程内清理已有实现，不能将本项描述为完全没有远端回收。
+恢复要求保留 master/Worker 的稳定根及 `worker.id`，启动时使用同一 HDFS 结果前缀；不是 master HA、磁盘丢失恢复、在途 SQL 恢复或跨部署接管。S3、local 及显式 LocalFile 调试交付继续原租约合同，不能将 HDFS 的已归档结果能力推广到这些路径。`QueryResultDelivery::LocalFile/RemotePartitions` 与存储位置仍分别表达。
 
-下一步须决定保留 Worker 回收所有权并明确运维补偿，还是实现原 master 生命周期目标；后者需明确持久身份、未知上传围栏、所有权交接及故障收尾。该决定及必要实现另行讨论，本节不预定协议或自动启动迁移。结果发布前租约 RPC 的当前机制见[结果保留记录](#remote-result-prepublication-rpcs)。
+#### 模式隔离的剩余范围
+
+local 面向本地输入及单机使用，cluster 面向远端输入；当前入口仍按实际固定来源绑定，不自动迁移数据或禁止混合来源。此处只完成 HDFS 远端成功结果的保留与重启恢复，不将测试/调试入口改造成新的输入准入策略。来源与结果配置由[存储模式指南](../guides/deployment/cluster.md#local--cluster-存储模式)维护。结果发布前短期租约 RPC 仍见[结果保留记录](#remote-result-prepublication-rpcs)。
 
 ### QueryService 与 Coordinator 的执行终态交接
 

@@ -90,7 +90,8 @@ WorkerNode::WorkerNode(const std::filesystem::path &root, const WorkerResourceCo
         throw std::invalid_argument("CSPARK_HDFS_RESULT_WRITE requires native or webhdfs");
     if(result_root.rfind("hdfs://",0)==0 && (!write_mode || std::string(write_mode)=="native") &&
         (native_hdfs_writer_available() || write_mode))
-        hdfs_results_=std::make_shared<HdfsResultStore>(result_root,root.filename().string());
+        hdfs_results_=std::make_shared<HdfsResultStore>(result_root,root.filename().string(),8ULL*1024*1024*1024,
+            (root.filename().string().rfind("session-",0)==0?root.parent_path():root)/"hdfs-candidates");
     const auto output_memory=budget("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES",512ULL*1024*1024,INT64_MAX,0);
     if(output_memory)output_store_=std::make_shared<ShuffleBlockStore>(root/"shuffle-blocks",output_memory,
         budget("CSPARK_SHUFFLE_OUTPUT_DISK_BYTES",8ULL*1024*1024*1024,INT64_MAX,0));
@@ -127,6 +128,6 @@ void WorkerNode::execute(const TaskSpec &spec, DuckDBExecutor &executor, Partiti
 }
 void WorkerNode::reap_remote_results() {if(hdfs_results_)hdfs_results_->reap();}
 bool WorkerNode::remote_results_drained(const std::string &query) const {return !hdfs_results_ || hdfs_results_->query_drained(query);}
-bool WorkerNode::remote_results_pending() const {return hdfs_results_ && hdfs_results_->pending_candidates()!=0;}
+bool WorkerNode::remote_results_pending() const {return hdfs_results_ && hdfs_results_->pending_candidates(false)!=0;}
 void WorkerNode::stop_remote_results() {if(hdfs_results_)hdfs_results_->request_stop();}
 } // namespace cspark

@@ -4,8 +4,10 @@
 #include "cspark/storage/immutable_file.hpp"
 #include "cspark/transport/server.hpp"
 #include <atomic>
+#include <transport.pb.h>
 #include <chrono>
 #include <map>
+#include <set>
 
 namespace cspark {class HdfsResultEntry;}
 namespace cspark::worker_detail {
@@ -46,6 +48,8 @@ public:
     ResultStore(const ResultStore &) = delete;
     ResultStore &operator=(const ResultStore &) = delete;
 
+    void restore_archives(std::filesystem::path directory, std::string worker, std::string storage_root);
+    wire::ArchivedResultRecord archive(const std::string &key, uint64_t expires_at_ms, bool discard);
     std::string hold(const ResultManifest &, uint32_t output, const std::string &digest,
         uint32_t lease_ms, const SourceFactory &source);
     void renew(const std::string &key, uint32_t lease_ms);
@@ -78,13 +82,17 @@ private:
         std::shared_ptr<ResultCursor> cursor;
         std::shared_ptr<const LogContext> log_context;
         std::string remote_uri;
+        uint64_t archive_expiry = 0;
+        bool archived = false, durable = false;
+        std::set<std::string> closed_readers;
         std::shared_ptr<std::atomic<bool>> publication_stop = std::make_shared<std::atomic<bool>>(false);
         bool remote_confirmed = false;
         std::shared_ptr<HdfsResultEntry> hdfs_candidate;
         std::shared_ptr<const ManagedBuffer> candidate_pin;
     };
     bool release_locked(const std::string &, std::unique_lock<std::mutex> &, bool background = false);
-    std::filesystem::path directory_;
+    std::filesystem::path directory_, archive_directory_;
+    std::string archive_worker_, archive_root_;
     std::mutex &mutex_, &cleanup_mutex_;
     const std::atomic<bool> &stopping_;
     NetworkServer &transport_;

@@ -2,9 +2,9 @@
 
 状态：本地与远端结果租约已实现，专项及 PG 结果协议验证已完成；完整集成验收仍受下述既有失败项限制。真实三节点 HDFS 的远端输入、结果消费、回收及手动主备切换已专项验证；真实 S3 结果写入仍未验收。
 
-当前实现与原 master 文件生命周期目标的职责差异、处理状态及待决事项统一见[master 结果存储设计](../design/master.md#result-storage-modes)；本页的专项完成声明不表示该目标已经闭合。
+HDFS 成功结果的持久保留、恢复合同及来源准入的剩余范围统一见[master 结果存储设计](../design/master.md#result-storage-modes)；旧专项验证不替代新恢复路径的验收。
 
-## 范围与完成条件
+## 初始结果租约范围与完成条件
 
 业务输入继续使用既有固定文件读取合同。本项只扩展普通 SELECT 的独立结果保留：local 保留 Worker 本地文件；cluster 由生产 Worker 发布到配置的 S3/HDFS 私有结果前缀。Shuffle、broadcast、spill 与进程日志不迁移。PG 仍按现有有界批次协议经 master 消费，master 不重新计算或汇集完整结果。
 
@@ -24,7 +24,7 @@
 
 ## 必须落实的边界
 
-- 结果存储是查询租约产物，不是 INSERT/CTAS 的业务提交，也不自动提供查询重启恢复。
+- 结果存储是查询租约产物，不是 INSERT/CTAS 的业务提交，也初始版本不自动提供查询重启恢复；当前 HDFS 成功结果的恢复见本页末节。
 - 前缀必须专用于临时结果；Worker incarnation 与完整 Attempt/output 身份隔离不同实例和重试。
 - 不在 Worker 状态锁内执行远端 I/O；正在发布、打开或读取的对象不能被并发清理移除。
 - 上传取消或应答丢失不能按“对象不存在”立即丢弃回收责任；必须区分已确认未发布、已确认发布和结果不确定。
@@ -102,3 +102,19 @@ NameNode CREATE 持续停顿时，PG 取消返回 `57014`，Worker `running=0/qu
 最终范围回归 `runs/hdfs-direct-results-20261109/regression-final/report.json` 共 21 项主测试与 6 项辅助检查通过；其源码指纹为 `b93950efe9f188cb22bd8014fb472bdf666c12d7e239d4791bb195df25bb7066`。之后只补只读 Git 缓存准备入口及配套测试，运行代码/原生补丁未变，SDK 库与契约制品组合摘要仍为 `fd765032f32ad2168ef20df29d0c5771e36db0861e082b08fe14a51993b4d8fa`；补验见 `runner-cache` 与 `native-cache-contract` 报告。独立源码快照审查覆盖最终运行机制及准备入口，未发现未闭合的可操作问题。
 
 原生客户端 `FileWriter`/Replicated/Striped writer 的错误出口保留原写协议及恢复选择，仅补发送、ACK、心跳任务的 abort-and-join。`hdfs_writer_contract` 从实际固定补丁源码抽取 Pipeline 方法，使用真实 Tokio 子任务 guard 验证正常关闭、主动中断、ACK 错误均在子任务退出后返回；这不是实际 DataNode ACK 损坏试验。真实实例仅覆盖单 NN/单 DN、简单认证、CREATE 门控及响应丢失，不覆盖 HA、Kerberos、EC、进程重启恢复或完整 TPC-DS/性能比较。
+
+## 成功结果保留与重启恢复（本轮）
+
+范围：HDFS 的 PG/RemotePartitions SELECT；默认保留 8 小时，短期消费结束与数据到期分开。完成条件为成功前持久提交结果身份；关闭消费不提前删除；Master/Worker 保留根重启后按原 Query ID 重开、指纹/Schema/顺序不变；过期删除失败仍保留责任及额度。local/S3、在途 SQL、HA 与根盘丢失不纳入本轮，模式来源隔离仍保留后续范围。当前验证以本轮 runner 报告为准，下面机制依据不代表运行通过。
+
+调用链：QueryService 在已有 SELECT 交付后写 pending 记录，逐 key ArchiveResult，提交记录后发布 succeeded；ResultStore 持久确认文件，读者和期限分别保护生命周期，原 reaper 删除；HdfsResultStore 在 CREATE 前写意图，未知创建保持隔离。重启扫描稳定元信息，不重建执行计划或重跑 SQL。
+
+独立断言依据：用户确认的 8 小时保留与活跃读者保护；固定整数生成器 `[0,3]` 的结果集合为 0/1/2/3；同一已确认文件的恢复不得改变字节摘要、Schema 或 TTL。测试缩短保留期以穿过真实到期边界，覆盖 Master 与 Worker 实际对象重启、旧代拒绝、消费关闭后的数据存在、活跃读者、删除失败及恢复重试。夹具 native writer/WebHDFS 不等于真实多节点 Hadoop 验收。
+
+上游核对：Spark 4.0.1 固定 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `sql/hive-thriftserver/.../server/SparkSQLOperationManager.scala::newExecuteStatementOperation` 保持操作句柄与会话归属；`core/.../history/FsHistoryProvider.scala::cleanLogs` 及 `FsHistoryProviderSuite` 的 log cleaner / inProgress 测试提供期限、处理中文件排除和可控时间边界的参考。这不是 Spark 的 HDFS SELECT 结果恢复实现；本轮适配使用现有 C++ 状态所有者与持久元信息，保留确认完成才发布、删除失败不丢责任的更严格条件，未运行上游测试。
+
+审查后的失败边界：最终 committed 写入结果未知时，先保守保留已归档文件，不能按 pending 撤销；重启按持久标志解决结果。WebHDFS 兼容上传在网络写入前持久化 intent、确认后持久化 receipt，归档前重启也保留清理责任。未封存原生候选的精确字节数可能尚未持久化，恢复时保守预留整个候选预算，删除完成前不归还；未知 CREATE 继续占用预留和准入围栏。
+
+最终补充边界：归档清理入队与消费续租共用查询锁，已入队/正在关闭时返回可重试 Busy，不再先确认续租再关闭；Query ID 按摘要形成路径段，保留任意合法 Task 身份。恢复后的已归档原生候选继续持有原候选额度，直到结果持久回执在物理删除后移除；不能因责任有持久记录就提前退款。`hdfs_result_contract` 另启动独立 Master/Worker 子进程，实际 SIGKILL 后原根重启、按原 Query ID 回读，并覆盖停机时到期后恢复清理；后端仍是本地 SDK/WebHDFS 夹具，不是多节点 Hadoop 验收。10,000 文件只做元信息信封恢复边界，不是实际万分区 SQL。`worker_result_store` 覆盖重复归档不撤销活跃读者租约。
+
+本轮最终证据：`runs/result-retention-20261110/reopen-close-final/report.json` 覆盖最终连续开关游标、SIGKILL、8 小时默认值、特殊 Query ID 与恢复清理；`final-boundaries/report.json` 的结果存储重放、模块和文档检查通过，`integration-recheck/report.json` 的注册/协议/Task 交接等 8 项通过。原 `regression-final/report.json` 为 15/17 通过：注册夹具漏转能力字段修正后复测通过；HDFS bridge 原 30 秒超时后在原限制内独立复测通过，超时根因未证明，不改写原失败报告。没有把不同源码的局部成功合称为一次最终全仓通过。仅验证本地故障夹具与私有子进程，未在本轮部署真实多节点 HDFS、运行 TPC-DS 或做性能比较。

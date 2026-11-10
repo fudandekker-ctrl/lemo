@@ -328,6 +328,7 @@ message WorkerInventory {
   uint32 task_result_protocol = 21;
   uint32 task_definition_protocol = 22;
   uint32 broadcast_metadata_protocol = 23;
+  uint32 result_archive_protocol = 24;
 }
 message TaskStatusUpdate {
   string trace_parent = 4; // Diagnostic link to the submitting server span.

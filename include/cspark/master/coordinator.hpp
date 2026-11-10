@@ -16,6 +16,7 @@ struct RemoteResultFile {
     std::string incarnation, key;
     uint64_t bytes = 0;
     std::string sha256;
+    std::string archive_worker; // Stable owner for retained results across process incarnations.
 };
 enum class QueryResultDelivery { LocalFile, RemotePartitions };
 // Published query output. Remote references retain their Worker leases; local

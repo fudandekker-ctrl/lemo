@@ -11,6 +11,8 @@
 #include "cspark/master/query_service.hpp"
 #include "cspark/result/cursor.hpp"
 #include "../../common/runtime_sessions.hpp"
+#include "../../common/durable_metadata.hpp"
+#include "cspark/storage/uri.hpp"
 #include "../../common/runtime_log.hpp"
 #include "cspark/protocol/query_status.hpp"
 #include "cspark/common/cancellation.hpp"
@@ -115,6 +117,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         std::optional<cspark::WriteResult> write_result;
         std::string sqlstate="XX000";
         bool partitioned_result=false;
+        uint64_t archive_expiry=0;
+        bool archive_committed=false, consumer_detached=false;
         std::vector<RemoteResultFile> remote_files;
         std::vector<ResultRenewal> result_renewals;
         std::set<std::pair<std::chrono::steady_clock::time_point,size_t>> renewal_due;
@@ -163,6 +167,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     NetworkOptions options;
     ClusterRegistry registry;
     fs::path service_root,log_root;
+    std::string result_storage_root=query_result_storage_root();
+    uint64_t result_retention_ms=28800000;
     std::chrono::steady_clock::time_point next_session_cleanup{};
     std::shared_ptr<DuckDBInstance> result_instance;
     QueryConsumptionOptions consumption;
@@ -226,6 +232,11 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         if (::flock(lock_fd,LOCK_EX|LOCK_NB)!=0) { ::close(lock_fd); lock_fd=-1; throw std::runtime_error("Coordinator root already in use"); }
         try {
             service_root=root;log_root=root/"logs";
+            if(const auto value=std::getenv("CSPARK_RESULT_RETENTION_MS")) {
+                size_t used=0;result_retention_ms=std::stoull(value,&used);
+                require(used==std::string(value).size() && result_retention_ms>=100 && result_retention_ms<=7ULL*24*3600000,
+                    "CSPARK_RESULT_RETENTION_MS must be 100..604800000");
+            }
             reap_runtime_sessions(service_root,{});
             try {fs::create_directories(log_root);}catch(...) {}
             // Query execution belongs to this boot; logs have separate retention.
@@ -239,6 +250,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             rpc_options.heartbeat_threads=1;
             server=std::make_unique<NetworkServer>(bind,advertise,root/"rpc",rpc_options);
             server->add_service(this);
+            restore_result_history();
             callers.reserve(64);
             dispatcher=std::thread([this] { dispatch(); });
             sweeper=std::thread([this]{sweep();});
@@ -303,14 +315,102 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         return true;
     }
     void renew(Query &q) {
-        require(!q.expired,"query consumption lease expired");
-        require(!q.release_requested,"query result release requested");
+        if(q.archive_committed) {
+            // Cleanup admission and renewal share the same mutex. Once queued,
+            // a cleanup cannot acknowledge a renewed lease and then close it.
+            if(q.cleanup_pending || q.cursor_closing || q.releasing)
+                throw WorkerBusy("result consumer cleanup in progress; retry");
+            require( (now_ms()<q.archive_expiry ||
+                (!q.consumer_detached && q.cursor && !q.cursor->closed() && std::chrono::steady_clock::now()<q.deadline)),
+                "result retention expired or cleanup in progress");
+            q.expired=false;q.release_requested=false;q.consumer_detached=false;
+        } else {
+            require(!q.expired,"query consumption lease expired");
+            require(!q.release_requested,"query result release requested");
+        }
         q.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(consumption.lease_ms);
     }
     static std::map<std::pair<std::string,std::string>,Endpoint> result_owners(const Query &q) {
         std::map<std::pair<std::string,std::string>,Endpoint> owners;
         for(const auto &file:q.remote_files)owners.emplace(std::make_pair(file.owner.str(),file.incarnation),file.owner);
         return owners;
+    }
+    fs::path history_path(const std::string &id) const {return service_root/"result-history"/(id+".pb");}
+    void store_result_history(const Query &q,bool committed) {
+        wire::StoredQueryResult record;record.set_version(1);record.set_query_id(q.id);record.set_principal(q.principal);
+        *record.mutable_result_descriptor()=protobuf::to_wire(ResultDescriptor{q.key,q.result_schema,{}});
+        record.set_created_ms(q.created_ms);record.set_finished_ms(q.finished_ms);record.set_expires_at_ms(q.archive_expiry);
+        record.set_bytes(q.bytes);record.set_sha256(q.sha256);record.set_committed(committed);record.set_storage_root(result_storage_root);
+        for(const auto &file:q.remote_files) {
+            auto *out=record.add_files();*out->mutable_identity()=protobuf::to_wire(file.identity);out->set_output(file.output);
+            *out->mutable_owner()=protobuf::to_wire(file.owner);out->set_incarnation(file.incarnation);out->set_key(file.key);
+            out->set_bytes(file.bytes);out->set_sha256(file.sha256);out->set_worker_id(file.archive_worker);
+        }
+        durable_metadata::write(history_path(q.id),record.SerializeAsString());
+    }
+    void restore_result_history() {
+        const auto directory=service_root/"result-history";fs::create_directories(directory);durable_metadata::sync_directory(service_root);
+        for(const auto &file:fs::directory_iterator(directory)) {
+            if(file.path().extension()!=".pb")continue;
+            wire::StoredQueryResult record;
+            require(record.ParseFromString(durable_metadata::read(file.path())) && record.version()==1 &&
+                record.storage_root()==result_storage_root && result_storage_root.rfind("hdfs://",0)==0,
+                "invalid result history or storage configuration changed");
+            identity(record.query_id());require(file.path().filename()==record.query_id()+".pb" &&
+                record.expires_at_ms() && record.files_size()>0 && record.files_size()<=10000 && queries.size()<1024,
+                "invalid result history identity/capacity");
+            auto q=std::make_shared<Query>();q->id=record.query_id();q->principal=record.principal();
+            auto descriptor=protobuf::from_wire(record.result_descriptor());q->key=descriptor.token;q->result_schema=std::move(descriptor.schema);
+            q->created_ms=record.created_ms();q->finished_ms=record.finished_ms();q->bytes=record.bytes();q->sha256=record.sha256();
+            q->archive_expiry=record.expires_at_ms();q->archive_committed=record.committed();q->partitioned_result=true;
+            q->consumer_detached=true;q->phase=QueryPhase::Result;q->state=q->archive_committed?"succeeded":"failed";
+            if(!q->archive_committed)q->detail="result publication interrupted before durable completion";
+            for(const auto &entry:record.files()) {
+                require(wire_text::valid_key(entry.key()),"invalid archived result key");identity(entry.worker_id());
+                auto task=protobuf::from_wire(entry.identity());
+                require(entry.sha256().size()==64,"invalid archived result fingerprint");
+                q->remote_files.push_back({std::move(task),entry.output(),protobuf::from_wire(entry.owner()),
+                    entry.incarnation(),entry.key(),entry.bytes(),entry.sha256(),entry.worker_id()});
+            }
+            q->deadline=std::chrono::steady_clock::now();queries.emplace(q->id,std::move(q));
+        }
+    }
+    // Stable ownership is verified against installed membership after restart;
+    // an old endpoint is never treated as proof that the same Worker returned.
+    RemoteResultFile current_result_owner(RemoteResultFile file) {
+        if(file.archive_worker.empty())return file;
+        const auto members=registry.members();
+        const auto owner=std::find_if(members.begin(),members.end(),[&](const auto &item) {
+            return item.worker_id==file.archive_worker && item.state=="alive" && item.inventory.result_archive_protocol==1;
+        });
+        require(owner!=members.end(),"archived result Worker is not registered/ready");
+        file.owner=owner->worker.endpoint;file.incarnation=owner->worker.incarnation;return file;
+    }
+    void archive_result(Query &snapshot) {
+        std::map<std::pair<std::string,std::string>,std::string> owners;
+        for(auto &file:snapshot.remote_files) {
+            const auto key=std::make_pair(file.owner.str(),file.incarnation);
+            auto found=owners.find(key);
+            if(found==owners.end()) {
+                const auto inventory=NetworkClient(file.owner,std::max(3000,options.rpc_timeout_ms)).inventory(file.incarnation);
+                require(inventory.result_archive_protocol==1,"Worker lacks durable result retention capability");
+                require(file.archive_worker.empty() || file.archive_worker==inventory.worker_id,"result owner identity changed before archive");
+                found=owners.emplace(key,inventory.worker_id).first;
+            }
+            file.archive_worker=found->second;
+        }
+        store_result_history(snapshot,false); // Recovery also owns partial handoffs.
+        for(const auto &file:snapshot.remote_files) {
+            const auto receipt=NetworkClient(file.owner,std::max(3000,options.rpc_timeout_ms))
+                .archive_result(file.incarnation,file.key,snapshot.archive_expiry);
+            require(receipt->key()==file.key && receipt->worker_id()==file.archive_worker && receipt->bytes()==file.bytes &&
+                receipt->sha256()==file.sha256 && receipt->expires_at_ms()==snapshot.archive_expiry,
+                "durable result receipt differs");
+        }
+        // A rename may succeed before directory fsync reports failure. Once
+        // commit is attempted, never enter the pending-discard path in this
+        // process: restart resolves the persisted marker without deleted files.
+        snapshot.archive_committed=true;store_result_history(snapshot,true);
     }
     // Observation never renews consumption leases or retains result artifacts.
     static std::string diagnostic(const fs::path &path, size_t limit) {
@@ -416,6 +516,28 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     void release(std::map<std::string,std::shared_ptr<Query>>::iterator found, std::unique_lock<std::mutex> &guard) {
         auto retained=found->second;auto &q=*retained;
         require(!q.releasing,"query cleanup already in progress");
+        if(q.archive_expiry) {
+            q.releasing=true;const auto snapshot=q;guard.unlock();
+            try {
+                if(snapshot.archive_committed && now_ms()<snapshot.archive_expiry) {
+                    // Detach the consumer, retaining the immutable files and quota.
+                    if(snapshot.cursor)snapshot.cursor->close();
+                    guard.lock();q.cursor.reset();q.fetching.reset();q.cursor_id.clear();q.cursor_closing=false;
+                    q.consumer_detached=true;q.release_requested=false;q.expired=false;q.releasing=false;return;
+                }
+                bool drained=true;
+                for(auto file:snapshot.remote_files) {
+                    file=current_result_owner(std::move(file));
+                    NetworkClient client(file.owner,std::max(3000,options.rpc_timeout_ms));
+                    if(!snapshot.archive_committed && !file.archive_worker.empty())client.archive_result(file.incarnation,file.key,snapshot.archive_expiry,true);
+                    if(!client.release_result(file.incarnation,file.key))drained=false;
+                }
+                require(drained,"retained result deletion still draining; retry cleanup");
+                durable_metadata::erase(history_path(snapshot.id));
+                fs::remove_all(root/snapshot.id);
+            } catch(...) {guard.lock();q.releasing=false;throw;}
+            guard.lock();queries.erase(found);return;
+        }
         // A failed/retried release cannot reopen files that may already have
         // been partially removed, or accept new raw downloads after retirement.
         q.release_requested=true;wait_signal->notify();
@@ -506,6 +628,40 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             }
             for(auto &item:queries) {
                 auto &q=*item.second;
+                if(q.archive_expiry) {
+                    for(auto it=q.renewing.begin();it!=q.renewing.end();) {
+                        if(it->second.wait_for(std::chrono::milliseconds(0))==std::future_status::ready) {
+                            const auto error=it->second.get();
+                            if(!error.empty())q.detail=("retained result renewal: "+error).substr(0,4096);
+                            it=q.renewing.erase(it);
+                        } else ++it;
+                    }
+                    if(q.archive_committed && !q.consumer_detached && now<q.deadline && q.renewing.empty() &&
+                        (q.renewal_due.empty() || q.renewal_due.begin()->first<=now)) {
+                        const auto files=q.remote_files;const auto lease=consumption.lease_ms;
+                        auto work=renewal_pool->submit([this,files,lease] {
+                            try {
+                                for(auto file:files) {
+                                    file=current_result_owner(std::move(file));
+                                    NetworkClient(file.owner,std::max(3000,options.rpc_timeout_ms)).renew_result(file.incarnation,file.key,lease);
+                                }
+                                return std::string{};
+                            } catch(const std::exception &e){return std::string(e.what());}
+                        });
+                        if(work) {
+                            q.renewing.emplace(0,work->share());q.renewal_due.clear();
+                            q.renewal_due.emplace(now+std::chrono::milliseconds(std::max(10,consumption.lease_ms/3)),0);
+                        }
+                    }
+                    if(q.cleanup_pending || q.releasing)continue;
+                    const bool due=!q.archive_committed ||
+                        (q.consumer_detached ? now_ms()>=q.archive_expiry : now>=q.deadline);
+                    if(due && !q.execution && q.state!="running") {
+                        auto work=cleanup_pool->submit([this,retained=item.second]{cleanup_expired(retained);});
+                        if(work)q.cleanup_pending=true;
+                    }
+                    continue;
+                }
                 // Only in-flight receipts are inspected. The due index avoids
                 // scanning every remote partition owner on every sweep.
                 for(auto it=q.renewing.begin();it!=q.renewing.end();) {
@@ -655,9 +811,12 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 std::lock_guard<std::mutex> guard(mutex);
                 require(!stopping,"Coordinator stopping");
                 auto found=queries.find(id);require(found!=queries.end(),"unknown query");auto &q=*found->second;
-                renew(q);
+                if(command!="close_result" || !q.archive_committed)renew(q);
                 if(command=="open_result") {
                     require(q.state=="succeeded" && !q.result_schema.empty(),"typed result not ready");
+                    if(q.archive_committed && q.cursor && q.cursor->closed() && !q.fetching) {
+                        q.cursor.reset();q.cursor_id.clear();q.cursor_closing=false;
+                    }
                     if(!q.cursor) {
                         if(!q.remote_files.empty()) {
                             struct RemoteCursor {
@@ -667,6 +826,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                                 size_t index=0;
                                 uint64_t sequence=0;
                                 int timeout=0;
+                                std::function<RemoteResultFile(RemoteResultFile)> resolve;
+                                bool owner_resolved=false;
                                 void close() {
                                     if(index<files.size())try {
                                         const auto &file=files[index];
@@ -676,10 +837,11 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                                 std::shared_ptr<const wire::ResultBatch> fetch(uint64_t outer,const CancellationContext &cancelled) {
                                     require(index<files.size(),"remote result exhausted");
                                     for(;;) {
+                                        if(!owner_resolved) {files[index]=resolve(files[index]);owner_resolved=true;}
                                         const auto &file=files[index];auto local=descriptor;local.token=file.key;
                                         auto batch=NetworkClient(file.owner,timeout).read_result(file.incarnation,file.key,id,sequence,local,cancelled);
                                         auto response=std::make_shared<wire::ResultBatch>(*batch);response->set_sequence(outer);
-                                        if(batch->end()) {close();++index;sequence=0;response->set_end(index==files.size());}
+                                        if(batch->end()) {close();++index;sequence=0;owner_resolved=false;response->set_end(index==files.size());}
                                         else {require(sequence<UINT64_MAX,"remote result sequence exhausted");++sequence;}
                                         if(response->end() || response->rows_size())return response;
                                     }
@@ -688,6 +850,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                             auto remote=std::make_shared<RemoteCursor>();remote->files=q.remote_files;
                             remote->descriptor={q.key,q.result_schema,limits};remote->id=cursor_id;
                             remote->timeout=std::max(3000,options.task_timeout_ms);
+                            remote->resolve=[this](RemoteResultFile file){return current_result_owner(std::move(file));};
                             q.cursor=std::make_shared<ResultCursor>(remote->descriptor,
                                 [remote](uint64_t sequence,const CancellationContext &cancelled){return remote->fetch(sequence,cancelled);},[remote]{remote->close();});
                         } else {
@@ -721,14 +884,14 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                             RpcTraceContext trace_context(trace);
                             try {return fetch_response(cursor,sequence);}
                             catch(...) {return std::make_shared<const FetchResult>(FetchResult{{},{},std::current_exception()});}
-                        },[this,retained,operation,sequence] {
+                        },[this,retained,operation,sequence,cursor] {
                             std::vector<FetchReply> waiters;
                             std::shared_ptr<const FetchResult> result;
                             {
                                 std::lock_guard<std::mutex> guard(mutex);
                                 result=operation->reply.get();waiters.swap(operation->waiters);
                                 if(!waiters.empty() && retained->fetching==operation)retained->fetching.reset();
-                                if(retained->cursor_closing || retained->cursor->closed())
+                                if(retained->cursor_closing || retained->cursor!=cursor || cursor->closed())
                                     result=std::make_shared<const FetchResult>(FetchResult{{},ResultFetchError("57014","cursor closed")});
                                 fetch_event(*retained,*result,sequence);
                                 // Publication and the close fence share this mutex;
@@ -749,8 +912,14 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             if(command=="open_result"){response.descriptor=protobuf::to_wire(cursor->descriptor());return response;}
             cursor->close();
             {std::lock_guard<std::mutex> lock(mutex);const auto found=queries.find(id);
-                if(found!=queries.end() && found->second->cursor==cursor && !found->second->cursor_close_reported) {
-                    found->second->cursor_close_reported=true;query_event(*found->second,"result_cursor_closed");
+                if(found!=queries.end() && found->second->cursor==cursor) {
+                    if(found->second->archive_committed) {
+                        found->second->fetching.reset();found->second->cursor_closing=false;
+                    }
+                    if(!found->second->cursor_close_reported) {
+                        found->second->cursor_close_reported=true;
+                        query_event(*found->second,"result_cursor_closed");
+                    }
                 }
             }
             response.state="closed";return response;
@@ -1228,6 +1397,23 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             const auto renew_at=std::chrono::steady_clock::now()+std::chrono::milliseconds(consumption.result_renew_ms);
             for(const auto &owner:owners) {
                 renewal_due.emplace(renew_at,renewals.size());renewals.push_back({owner.second,owner.first.second});
+            }
+            if(q->partitioned_result && result_storage_root.rfind("hdfs://",0)==0) {
+                Query snapshot;
+                {
+                    std::lock_guard<std::mutex> guard(mutex);
+                    if(q->cancel_accepted || stopping)throw Cancelled();
+                    q->phase=QueryPhase::Publication;q->remote_files=remote_files;q->result_schema=result_schema;
+                    q->key="result-"+token();q->bytes=delivered.bytes;q->sha256=delivered.sha256;
+                    q->archive_expiry=now_ms()+result_retention_ms;q->finished_ms=now_ms();snapshot=*q;
+                }
+                try {archive_result(snapshot);}
+                catch(...) {
+                    std::lock_guard<std::mutex> guard(mutex);q->remote_files=std::move(snapshot.remote_files);q->archive_committed=snapshot.archive_committed;throw;
+                }
+                std::lock_guard<std::mutex> guard(mutex);
+                q->remote_files=std::move(snapshot.remote_files);q->archive_committed=true;
+                q->state="succeeded";q->phase=QueryPhase::Result;finish_execution(*q);return;
             }
             auto result_key="result-"+token();
             if(!q->partitioned_result)server->publish(result_key,result,std::make_shared<const LogContext>(query_context(*q)));
