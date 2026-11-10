@@ -4,7 +4,6 @@
 #include <spawn.h>
 #include "../remote_result_storage_fixture.hpp"
 #include "../native_task_fragment_fixture.hpp"
-#include "../../src/cli/worker_host.hpp"
 #include "../catalog_proxy.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/transport/server.hpp"

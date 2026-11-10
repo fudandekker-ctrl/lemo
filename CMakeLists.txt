@@ -164,7 +164,7 @@ cspark_module(cspark_transaction src/transaction/append.cpp src/transaction/inte
 target_link_libraries(cspark_transaction PUBLIC cspark_table)
 
 # Current cross-role convenience entry points, not role-owned services.
-cspark_module(cspark_entry src/cli/internal_execution.cpp src/cli/sql_execution.cpp src/cli/metadata_execution.cpp src/cli/open_table_execution.cpp src/cli/worker_host.cpp)
+cspark_module(cspark_entry src/cli/internal_execution.cpp src/cli/sql_execution.cpp src/cli/metadata_execution.cpp src/cli/open_table_execution.cpp)
 target_link_libraries(cspark_entry PRIVATE cspark_runtime_filter)
 target_compile_definitions(cspark_entry PRIVATE CSPARK_HUDI_BRIDGE="${CSPARK_HUDI_BRIDGE}")
 # Public CLI headers expose planning values/native compilation, never role services.
@@ -225,7 +225,7 @@ if(BUILD_TESTING)
   add_test(NAME statistics_contract COMMAND statistics_test)
   set_tests_properties(statistics_contract PROPERTIES TIMEOUT 10)
   add_executable(worker_server_fixture tests/worker/server_fixture.cpp)
-  target_link_libraries(worker_server_fixture PRIVATE cspark_entry cspark_worker)
+  target_link_libraries(worker_server_fixture PRIVATE cspark_worker)
   add_executable(metadata_seed_fixture tests/catalog/metadata_seed_fixture.cpp)
   target_link_libraries(metadata_seed_fixture PRIVATE cspark_metadata_client cspark_storage_base)
   add_dependencies(cspark worker_server_fixture metadata_seed_fixture)

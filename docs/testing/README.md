@@ -85,6 +85,8 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 `native_physical_boundaries` 在 2026-11-09 的 macOS Debug / DuckDB 2.0.0 取消适配 SDK 验证中，在 `integer_series_nonnull_contracts()` 的 `ordinality` 公开 NOT NULL 证明处拒绝。节点复制候选与最新 main `a6c021cb` 的原始 C++ 实现、原始测试均在同一位置失败；原因尚未定位，不能认定本次复制优化引入回归，也不能将该入口及失败后的 CTE/边界场景记作通过。候选报告为 `runs/test-runner/20261109T081551Z-a5d3ad9b/report.json`，完整原始源码/测试对照为 `runs/test-runner/20261109T082526Z-1a8ce860/report.json`。本轮其余九项 C++/模块检查通过；未放宽非空断言、跳过场景或修复此独立问题。
 
+`cluster_service` 在 2026-11-10 的 Worker 构造包装清理验证中，在 `service-join` 的 ExplainPlan 阶段因公开列 `n` 缺少 NOT NULL 表达式证明拒绝（`public NOT NULL output requires an unconnected expression proof: n`）。未清理的 `68eecb70` 独立干净基线使用相同脚本、规划夹具、固定依赖和 Debug 配置，也在同一断言报相同错误；支持这是既有失败，具体证明缺口未在本轮修复，不与上面的 ordinality 问题合并归因。候选报告为 `runs/test-runner/20261110T083958Z-1dff809d/report.json`，基线报告及相同输入摘要保留在 `runs/worker-wrapper-baseline-20261110/`。本轮另五项网络/资源、S3、模块及文档检查通过；该失败后的服务场景未执行，不能声称整个集群服务回归通过。未放宽断言、跳过场景或修改查询规划。
+
 `pg_native_query_counts` 已在 `34630fa3` 上复核通过（5 分区、2 个 Worker），报告为 `runs/test-runner/20261104T041935Z-b47ac85b/report.json`。旧浮点 STRUCT 复合键记录不再列作当前已复现的失败；此结果只覆盖现有 counts 场景，不外推任意内部 STRUCT 的传输或分发资格。
 
 `hdfs_scan` 沿原生 HDFS 文件系统会话验证扫描、FileIO 与 Task 取消；`hdfs_transport` 保留 WebHDFS 传输、元信息校验及结果兼容路径，`hdfs_native` 显式验证默认 libhdfspp 后端（含未设置、空值及显式选择）。旧本机 HTTP bridge 专属监听/连接取消合同已随公开接口退役，不再将其历史修复作为当前 Task 路径的验证依据；当前范围见 [HDFS 指南](../guides/storage/hdfs.md#http-转接接口退役)。

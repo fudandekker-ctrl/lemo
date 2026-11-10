@@ -5,7 +5,7 @@
 #include "cspark/worker/registration.hpp"
 #include "cspark/master/planning.hpp"
 #include "cluster.hpp"
-#include "worker_host.hpp"
+#include "cspark/worker/server.hpp"
 #include "cspark/master/query_service.hpp"
 #include "cspark/cli/sql_execution.hpp"
 #include "cspark/plan/native_query.hpp"
@@ -60,7 +60,6 @@ void download(const cspark::Endpoint &coordinator,const Status &s,const fs::path
     std::cout<<"result="<<fs::absolute(destination)<<'\n';
 }
 }
-void wait_for_worker_shutdown() { wait_for_stop(); }
 
 bool run_cluster_cli(int argc,char **argv) {
     if (argc<2) return false;
@@ -289,7 +288,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && heartbeat_ms>=50 && heartbeat_ms<=60000,"heartbeat must be 50..60000 ms");
             } else throw std::invalid_argument("unknown Worker membership option");
         }
-        auto worker = make_registered_worker(bind,advertise,argv[4]);
+        auto worker = std::make_unique<cspark::WorkerServer>(bind,advertise,argv[4]);
         worker->set_cluster_registration(""); worker->start();
         cspark::WorkerRegistration registration(cspark::Endpoint::parse(argv[2]),*worker,heartbeat_ms);
         cspark::write_log_line(std::cout,"worker="+worker->endpoint().str()+" id="+worker->worker_id()+" incarnation="+worker->incarnation(),true);
