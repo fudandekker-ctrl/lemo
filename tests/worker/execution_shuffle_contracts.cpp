@@ -709,8 +709,11 @@ void reader_contract(const std::filesystem::path &directory) {
     depot.publish("block",source);depot.start();
     RemoteFile file{depot.endpoint(),"missing",std::filesystem::file_size(source),depot.endpoint(),"block",InputOrigin::ExchangeOutput};
     ShuffleReader reader;
+    ShuffleReadBudget budget(100, 1);
     const auto output=directory/"reader-fallback";
-    reader.fetch(7,file,output,[]{});
+    auto fallback_lease=reader.fetch(7,file,output,[]{},budget);
+    require(bool(fallback_lease),"Reader fallback did not return its read lease");
+    fallback_lease.reset();
     require(fingerprint_local_file(output).sha256==fingerprint_local_file(source).sha256,"Reader fallback changed bytes");
     {
         const auto short_file=directory/"reader-short",long_file=directory/"reader-long";
@@ -723,13 +726,13 @@ void reader_contract(const std::filesystem::path &directory) {
         for(const auto &key:{"short","long"}) {
             auto mirrored=file;mirrored.key=key;
             const auto destination=directory/(std::string("length-mirror-")+key);
-            auto lease=reader.fetch(41,mirrored,destination,check,&lengths,fingerprint_local_file(source).sha256);
+            auto lease=reader.fetch(41,mirrored,destination,check,lengths,fingerprint_local_file(source).sha256);
             require(bool(lease) && fingerprint_local_file(destination).sha256==fingerprint_local_file(source).sha256,
                 "wrong-length primary did not recover from its intact mirror");
         }
         auto broken=file;broken.key="short";broken.fallback_key="long";bool length_rejected=false;
         const auto destination=directory/"both-wrong-length";
-        try {reader.fetch(42,broken,destination,check,&lengths);}
+        try {reader.fetch(42,broken,destination,check,lengths);}
         catch(const ShuffleFetchFailure &failure){length_rejected=failure.input==42;}
         require(length_rejected && !std::filesystem::exists(destination) && !has_download_staging(destination.parent_path()),
             "wrong-length replicas lost failed input identity or retained partial files");
@@ -742,7 +745,7 @@ void reader_contract(const std::filesystem::path &directory) {
         auto mirrored=file;mirrored.key="corrupt";
         const auto expected=fingerprint_local_file(source).sha256;
         ShuffleReadBudget single_owner(100,1,1);
-        auto lease=reader.fetch(31,mirrored,directory/"verified-mirror",[]{},&single_owner,expected);
+        auto lease=reader.fetch(31,mirrored,directory/"verified-mirror",[]{},single_owner,expected);
         require(fingerprint_local_file(directory/"verified-mirror").sha256==expected,"corrupt primary bypassed mirror verification");
         lease.reset();
         std::vector<ShuffleReadRequest> verified{{31,mirrored,directory/"verified-batch",expected}};
@@ -750,21 +753,20 @@ void reader_contract(const std::filesystem::path &directory) {
         reader.fetch_many(verified,single_owner,[]{},[&](uint32_t input, bool ok){require(input==31 && ok,"mirror batch reported primary corruption as final failure");++successes;});
         require(successes==1 && fingerprint_local_file(verified[0].destination).sha256==expected,"verified batch did not recover mirror");
         mirrored.fallback_key="corrupt";bool rejected=false;
-        try {reader.fetch(32,mirrored,directory/"both-corrupt",[]{},&single_owner,expected);}
+        try {reader.fetch(32,mirrored,directory/"both-corrupt",[]{},single_owner,expected);}
         catch(const ShuffleFetchFailure &failure){rejected=failure.input==32;}
         require(rejected && !std::filesystem::exists(directory/"both-corrupt"),"corrupt copies lost identity or retained invalid input");
         auto released=single_owner.reserve_read(depot.endpoint(),[]{});
         require(bool(released),"failed corrupt mirror retained read quota");
     }
     file.fallback_key="also-missing";bool failed=false;
-    try {reader.fetch(7,file,directory/"reader-missing",[]{});}
+    try {reader.fetch(7,file,directory/"reader-missing",[]{},budget);}
     catch (const ShuffleFetchFailure &error) {failed=error.input==7;}
     require(failed && !std::filesystem::exists(directory/"reader-missing"),"Reader lost failed input identity");
     failed=false;
-    try {reader.fetch(7,file,directory/"reader-cancelled",[]{throw Cancelled();});}
+    try {reader.fetch(7,file,directory/"reader-cancelled",[]{throw Cancelled();},budget);}
     catch (const Cancelled &) {failed=true;}
     require(failed && !std::filesystem::exists(directory/"reader-cancelled"),"Reader dispatched after cancellation");
-    ShuffleReadBudget budget(100, 1);
     {
         NetworkServer mirror({"127.0.0.1",0},"127.0.0.1",directory/"reader-mirror");
         mirror.publish("block",source);mirror.start();
@@ -772,7 +774,7 @@ void reader_contract(const std::filesystem::path &directory) {
         RemoteFile mirrored{depot.endpoint(),"missing",std::filesystem::file_size(source),mirror.endpoint(),"block",InputOrigin::ExchangeOutput};
         auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(2);
         const auto check = [&] {if (std::chrono::steady_clock::now()>deadline) throw std::runtime_error("fallback retained wrong owner quota");};
-        auto fetched = reader.fetch(21,mirrored,directory/"owner-fallback",check,&owners);
+        auto fetched = reader.fetch(21,mirrored,directory/"owner-fallback",check,owners);
         require(bool(fetched) && fingerprint_local_file(directory/"owner-fallback").sha256 == fingerprint_local_file(source).sha256,
             "owner fallback changed payload");
         // The successful fallback holds B, so A must be available immediately.
@@ -780,7 +782,7 @@ void reader_contract(const std::filesystem::path &directory) {
         primary.reset();fetched.reset();
         mirrored.fallback = depot.endpoint();
         deadline = std::chrono::steady_clock::now()+std::chrono::seconds(2);
-        auto same_owner = reader.fetch(22,mirrored,directory/"same-owner-fallback",check,&owners);
+        auto same_owner = reader.fetch(22,mirrored,directory/"same-owner-fallback",check,owners);
         require(bool(same_owner),"same-owner fallback did not release primary quota");
     }
     bool cancelled = false;
