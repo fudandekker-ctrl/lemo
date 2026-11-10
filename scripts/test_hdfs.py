@@ -11,6 +11,8 @@ import urllib.parse
 import os
 import time
 
+# This fixture qualifies the retained WebHDFS upload compatibility path.
+os.environ["CSPARK_HDFS_RESULT_WRITE"] = "webhdfs"
 payload = bytes(range(256)) * 32
 requests = []
 connections = []

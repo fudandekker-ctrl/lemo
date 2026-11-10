@@ -22,8 +22,8 @@
 namespace cspark {
 namespace fs = std::filesystem;
 void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, PartitionWriteMode mode, std::vector<std::string> *hashes,
-    std::shared_ptr<worker_detail::ShuffleTaskInputs> runtime_inputs, const LogContext &provided_context,bool consolidated,std::vector<MaterializedShuffleBlock> *blocks,std::shared_ptr<BlockSinkFactory> output_store) {
-    if(output_store && !blocks)throw std::invalid_argument("managed output requires a receipt consumer");
+    std::shared_ptr<worker_detail::ShuffleTaskInputs> runtime_inputs, const LogContext &provided_context,bool consolidated,std::vector<MaterializedShuffleBlock> *blocks,std::shared_ptr<BlockSinkFactory> output_store,std::shared_ptr<BlockSinkFactory> result_store) {
+    if((output_store || result_store) && !blocks)throw std::invalid_argument("managed output requires a receipt consumer");
     const bool trace = cspark_query_trace_enabled();
     using Clock = std::chrono::steady_clock;
     const auto task_begin = trace ? Clock::now() : Clock::time_point{};
@@ -106,7 +106,7 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
             bindings.push_back(std::move(binding));
         }
         manifest.outputs = worker_detail::execute_fragment(spec, bindings, spec.output_ports.front(),
-            executor, temporary, committed, storage, spec.table_output, mode, &written_hashes, runtime_inputs,consolidated,blocks ? &written_blocks : nullptr,std::move(output_store));
+            executor, temporary, committed, storage, spec.table_output, mode, &written_hashes, runtime_inputs,consolidated,blocks ? &written_blocks : nullptr,std::move(output_store),std::move(result_store));
         if (const auto measured = storage->read_stats()) {
             const auto stats = *measured;
             capture_log([&] {

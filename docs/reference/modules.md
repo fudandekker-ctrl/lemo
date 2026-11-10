@@ -158,7 +158,7 @@ PG 首片范围和证据见[接入记录](../work-items/pg-native-query.md)。
 | `transport/` | `cspark_transport` | Endpoint、gRPC unary/文件流、共享 channel 缓存、独立有界控制/文件工作池及文件对象登记/传输；不执行任务。连接生命周期见[传输契约](protocols/transport.md) |
 | `common/fingerprint.hpp`、`storage/fingerprint.cpp` | `cspark_fingerprint` | 稳定文件/区间和有序字节流 SHA256；transport 与 storage 共用，前端构建可用，不依赖存储访问或执行引擎 |
 | `storage/` | `cspark_storage_base` | URI 校验、文件指纹、不可变发布、S3 写入和 WebHDFS 访问；不链接 DuckDB |
-| `storage/` | `cspark_storage` | DuckDB 扫描会话（本地/S3/HDFS 配置、地址、取消及生命周期）、HDFS bridge、原生 FileSystem、私有 `HdfsReadBackend`（WebHDFS/可选 libhdfspp）与状态校验；依赖存储基础与执行器，SDK 只作 PRIVATE 依赖 |
+| `storage/` | `cspark_storage` | DuckDB 扫描会话（本地/S3/HDFS 配置、地址、取消及生命周期）、HDFS bridge、原生 FileSystem、固定 HDFS 扩展字节写适配、私有 `HdfsReadBackend`（WebHDFS/可选 libhdfspp）与状态校验；依赖存储基础与执行器，SDK 只作 PRIVATE 依赖 |
 | `executor/` | `cspark_executor` | 通过 storage_base 复用有序字节流 SHA256（无 DuckDB 反向依赖）；DuckDBInstance（含在线资源 SET）、DuckDBExecutor、连接取消、Worker 原生局部计划入口及 master 结果流适配器；PG 不链接此模块 |
 | `table/` | `cspark_table` | 现有 TableFormat、固定快照扫描、FileIO 适配及受限 Iceberg 编解码；内部细分留待后续讨论 |
 
@@ -422,3 +422,7 @@ Worker 的 `src/worker/artifact_lifecycle.{hpp,cpp}` 归 `cspark_worker`，拥�
 Worker Shuffle 的进程内取消与代次事件由 [common/cancellation.hpp](../../include/cspark/common/cancellation.hpp) 提供，不持有角色状态或负责资源准入。Worker 的 Attempt/loader 持有取消源，Shuffle 等待者登记通知，transport 的单次 Download 订阅 TryCancel 并排空回调；职责和锁边界见 [Worker 取消交接](../design/worker.md#shuffle-等待的取消交接)。不新增公共线协议或运行时依赖。
 
 结果消费完成通知由frontend Session拥有，客户端沿transport的可取消unary/异步调用传递完成；ResultCursor只持有游标关闭的本地取消源，Master远端读取回调将其传到Worker客户端，不接管Worker计算。前端不链接result/Worker实现，PG backend继续独占PG API调用；见[消费事件合同](../design/frontend.md#完成通知消费背压与取消)。
+
+### HDFS 查询结果候选边界
+
+`storage/hdfs_writer.cpp` / `storage/hdfs_writer.hpp` 只拥有原生字节客户端、调用排空与原始读取适配；不接收 Query 身份、选择、额度和删除策略。`worker/hdfs_results.cpp` / `worker/hdfs_results.hpp` 属于 `cspark_worker`，拥有候选登记、字节计费、持有、选中结果交接和后台删除重试；ResultStore 继续拥有交付租约、游标与保留额度。未选中候选影响 Query draining，已交付租约独立。无 storage→worker 或 frontend→storage 新依赖。

@@ -25,3 +25,9 @@ d99a36c499d445152bb097531b3746d2bb4130c801d50fffa93aff63a13b43db135d06d636f9aaf6
 未部署 ZooKeeper/ZKFC 时只测试手动健康主备切换，不声明自动故障转移或 fencing 验证。Hadoop Java 客户端的 logical nameservice 不等于 cspark 已实现连接器 HA；当前 WebHDFS 配置固定 HTTP 端点，切换 Active 后须显式重配并重新启动独立计算实例。断节点只停止自有 DataNode，核对 NameNode 已观测到存活数下降，再运行查询，最后恢复并确认全部节点回归。
 
 故障代理的 arm/entered/release 标记必须每轮隔离；清理时放行的旧标记不可让下一轮 CREATE 停顿悄然失效。验证取消时同时观察代理仍未放行、PG 取消错误、Worker 槽位、其他查询和晚到创建的回收，不能仅凭客户端错误判断通过。已有同制品、同文件校验的准备及正常查询证据可明确复用，不重复上传或把局部补测描述成全量重跑。
+
+## 原生 SELECT 临时结果写出
+
+该路径的写入依赖、Task75 最终结果端口和兼容回退由 [HDFS 指南](../../guides/storage/hdfs.md#select-临时结果直接写出)维护。`hdfs_result_contract` 使用真实 DuckDB Writer/Worker 与模拟字节客户端，验证无本地 Parquet 副本、候选持有、取消隔离、删除失败额度及 Master 结果租约交接。`hdfs_writer_contract` 使用实际补丁中的 Pipeline 方法与 Tokio 子任务 guard 验证排空，两者均可显式选择并先 `--list`；不等于真实 HDFS 原生写入验收。
+
+真实验收通过显式 `hdfs_results_remote` 入口及 `CSPARK_HDFS_RESULTS_REMOTE_CONFIG` 指定本轮 `runs/` 下的私有驱动和配置。独立 HDFS、计算及故障代理使用非根分区、全新独占目录/端口和容器身份；准备制品仍走统一 runner，驱动只操作登记为本轮所有者的实例。至少记录 SELECT/空/NULL/中文结果、无本地结果副本、本地 Shuffle、不覆盖、持续停顿期间取消归还槽位且同 Worker 的其他 Task 成功、读者持有、删除失败候选责任、晚到清理与具名原有服务身份。额度值须由合同测试或直接计数器证明。区分 Worker 运行槽位与 Master 保留到 Query 排空的预约；双槽并发隔离用例保留一个可调度槽位，不为测试改变闭合协议。真实制品指纹、配置及实际报告必须一致，未完成时不能复用旧 WebHDFS 上传结果替代。

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iomanip>
+#include <iterator>
 #include <limits>
 #include <set>
 #include <sstream>
@@ -115,6 +116,12 @@ void check_spec(const TaskSpec &spec, const NativeTaskFragment *validated = null
         }
     }
     const auto &output = spec.output_ports.front();
+    if(spec.result_port) {
+        require(!spec.table_output,"query result cannot be a table output");
+        require(std::any_of(spec.output_ports.begin(),spec.output_ports.end(),[&](const auto &port) {
+            return port.port==*spec.result_port;
+        }),"query result port is missing");
+    }
     if(spec.table_output) {
         const auto &table=*spec.table_output;validate_schema(table.schema);
         require(spec.output_ports.size()==1 && table.port==output.port && output.layout==OutputLayout::Single &&
@@ -1031,6 +1038,7 @@ static uint32_t ordinary_task_protocol(const TaskSpec &spec) {
     throw std::invalid_argument("native task fragment required");
 }
 uint32_t required_task_protocol(const TaskSpec &spec) {
+    if(spec.result_port)return 75;
     if(spec.sparse_shuffle || std::any_of(spec.input_ports.begin(),spec.input_ports.end(),[&](const auto &port) {
         return port.inputs.size()>1 && std::any_of(port.inputs.begin(),port.inputs.end(),[&](auto i){return i<spec.inputs.size() && spec.inputs[i].empty;});
     }))return std::max(57u,ordinary_task_protocol(spec));
@@ -1043,6 +1051,13 @@ bool task_protocol_compatible(const TaskSpec &spec, uint32_t advertised_protocol
 namespace {
 std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation) {
     check_spec(spec);
+    if(spec.result_port) {
+        auto ordinary=spec;ordinary.result_port.reset();
+        std::ostringstream wrapped;
+        wrapped << "CSPARK_TASK 75\nresult_port " << *spec.result_port
+                << "\nordinary_task\n" << encode_task_spec_impl(ordinary,include_computation);
+        return wrapped.str();
+    }
     std::ostringstream out;
     out << "CSPARK_TASK " << required_task_protocol(spec) << '\n'; identity(out, spec.identity);
     out << "operation local_plan\n";
@@ -1091,7 +1106,17 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
     require(base_size <= 16 * 1024 * 1024, "task base payload limit");
     require(!text.empty() && text.size() <= 16 * 1024 * 1024 - base_size && text.find('\0') == std::string::npos, "task payload limit/NUL");
     std::istringstream in(text);
-    field(in, "CSPARK_TASK"); const auto wire_version = number(in, 74); auto version = wire_version; require(version >= 6 && version != 27, "retired task version; supported native fragment required");
+    field(in, "CSPARK_TASK"); const auto wire_version = number(in, 75);
+    if(wire_version==75) {
+        field(in,"result_port");const auto port=static_cast<uint32_t>(number(in,UINT32_MAX));
+        field(in,"ordinary_task");in >> std::ws;
+        const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
+        // A result wrapper contains exactly one ordinary task, never another wrapper.
+        std::istringstream header(ordinary);field(header,"CSPARK_TASK");(void)number(header,74);
+        auto result=decode_task_spec_impl(ordinary,std::move(base));
+        result.result_port=port;check_spec(result);return result;
+    }
+    auto version = wire_version; require(version >= 6 && version != 27, "retired task version; supported native fragment required");
     TaskSpec spec;
     spec.identity = identity(in);
     check_operation(in);

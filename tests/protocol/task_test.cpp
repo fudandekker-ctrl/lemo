@@ -66,7 +66,20 @@ void failure_roundtrip() {
     status.result=ResultManifest{};rejects([&]{protobuf::to_wire(status);});
     status={"succeeded",1,{},{},{}};rejects([&]{protobuf::to_wire(status);});
 }
+void result_port_roundtrip(TaskSpec task) {
+    const auto ordinary=encode_task_spec(task);
+    task.result_port=task.output_ports.front().port;
+    const auto encoded=encode_task_spec(task);
+    require(required_task_protocol(task)==75 && !task_protocol_compatible(task,74),"query-result intent accepted an old Worker");
+    require(encode_task_spec(decode_task_spec(encoded))==encoded &&
+        encode_task_spec(protobuf::from_wire(protobuf::to_wire(task)))==encoded &&
+        encode_task_spec(make_task_spec_snapshot(task))==encoded,"query-result port was lost in a codec");
+    auto decoded=decode_task_spec(encoded);decoded.result_port.reset();
+    require(encode_task_spec(decoded)==ordinary,"result intent changed the computation or Shuffle layout");
+    task.result_port=UINT32_MAX;rejects([&]{validate_task_spec(task);});
+}
 void sparse_roundtrip(TaskSpec task) {
+    result_port_roundtrip(task);
     const auto expected=std::max(57u,required_task_protocol(task));
     task.sparse_shuffle=true;
     const auto wire=encode_task_spec(task);

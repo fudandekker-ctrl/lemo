@@ -2,6 +2,8 @@
 
 仓库测试准备、预检与执行必须通过 `python3 scripts/run_tests.py`。调用已有 bootstrap、CMake、CTest 和 Python 辅助检查的逻辑只在该入口内部维护；新增依赖或测试类别先扩展入口，不能由调用者临时拼装环境。部署用途仍可按部署指南操作。不得通过借用其他活动 checkout 的依赖或构建、关闭缓存或更换构建类型作为准备捷径；特殊依赖/工具链工作须先说明默认流程不能满足任务的原因。
 
+HDFS 原生结果写出为可选依赖，通过 `--with-hdfs-writer` 接入日常准备或测试；只读外部安装使用 `--hdfs-writer-root` 并核对来源回执。固定来源、锁定的 Rust 依赖及工作区内工具链由 `bootstrap_hdfs_extension.py` 准备，不使用系统包管理器。`hdfs_result_contract` 自动选择此依赖，模拟 native 调用并使用真实 DuckDB writer 验证候选生命周期；真实 HDFS 原生协议仍需独立实例验收。
+
 日常 C++ + PG 开发准备只需从仓库根目录执行：
 
 ```sh
@@ -363,6 +365,12 @@ trace介质实验可额外指定 `--trace-shuffle-memory-bytes N --trace-shuffle
 站点可用 `ssh_namespace` 隔离 SSH 复用连接，`grpc_install` 将独立 gRPC 安装只读挂载给准备进程并传给现有 `--grpc-prefix` 核验。两者均不改变默认站点；安装仍须匹配构建类型、工具链、来源及全部文件摘要。
 
 
+### HDFS SELECT 结果写出性能对比
+
+`hdfs_results_performance` 是显式选用的独立实例专项，默认集合不会启动它。先运行 `python3 scripts/run_tests.py --tests hdfs_results_performance --list`，再以 `CSPARK_HDFS_RESULTS_PERFORMANCE_CONFIG` 指定本轮配置执行同一选择；配置包含 `private_instance`、当前 `source_sha256`、位于当前 `runs/` 下的 `output` 和其中的 `driver`。驱动复用现有 ResourceLease/Deployment，申请性能独占、精确核验长期服务例外和只读制品，创建新 HDFS/计算实例，只回收本轮实例与私有数据。它不接受把故障验收报告当作性能结果。
+
+当前用例比较同一制品的 `CSPARK_HDFS_RESULT_WRITE=webhdfs/native`，固定同一输入和 SQL、100/10万/100万行三档结果；各档各模式 R0 预热，正式 R1–R5 交替配对，保留全部36次结果及独立摘要校验。正式计时、预热输出探测与资源边界见[性能计量](benchmarking.md#hdfs-select-结果写出对比)。源码或相关制品不匹配时先走已有准备入口，不能借用其他 checkout 的 build 或以不同引擎制品混比。
+
 ### 可选原生 HDFS 客户端
 
 `python3 scripts/prepare_dev.py --with-hdfspp` 准备并构建固定 Hadoop 3.4.2 C++ SDK；默认开发构建不需要该 SDK。只读覆盖使用 `--hdfspp-root`，下载归档复用使用 `--hdfspp-archive-cache`，两者均校验来源。配置和传输边界见 [HDFS 指南](../guides/storage/hdfs.md#可选-libhdfspp-扫描后端)。
@@ -433,3 +441,6 @@ SQL完成到结果消费的事件验证选择pg_gateway（Query ID先通知、�
 结果保留事件调度的聚焦入口为 `result_retention`（窗口 1/4、单 Worker 单在途、完成/取消通知、失败及 RPC 超时归属和客户端排空、准备期及最终逐 key 续租）。`consumption` 检查原消费合同；`s3_write` / `hdfs_transport` 在生产 Coordinator 上分别使用窗口 1/4 核对顺序、NULL 与释放，保留上传取消/晚到创建及未知写入责任断言。客户端 RPC 排空不等于服务端上传完成；不放宽原故障、规模或超时。这些测试不提供端到端加速百分比。
 
 `shuffle_batch` 聚焦真实 gRPC 批量获取：逐块完成、部分失败/损坏的备用位置、取消及真实无进展超时排空、原输入失败索引、内存/文件载荷、旧方法拒绝及独立关闭路径；`worker_input_budget` 保留原 A/B/C 轮转与额度断言（恢复默认批量模式后执行）。其多块执行上下文夹具及既有局部计量明确关闭批量，保留每块独立阻塞回调的原断言；批量回调在调用线程顺序通知，不要求每块独立线程，开启路径的回调抛错/不重复/排空及全部许可归还另由 `shuffle_batch` 覆盖，`worker_shuffle_contract` 保留原摘要和主备合同。DAG 交接选 `network_concurrent_recovery` / `network_managed_recovery`。这些是行为验证，不等于已证明多机或端到端加速。
+
+
+原生 HDFS 写入准备支持 `--hdfs-writer-git-bundle PATH` 作为只读 Git 对象缓存。仅导入私有 Cargo 缓存并校验固定 `8f0f6588e54b97a37ff3a2d87a6027bb8f0aec72`，后续仍走锁定依赖、原始源码/补丁校验及实际重编译；不是依赖版本覆盖。远端站点可配置同名下划线键 `hdfs_writer_git_bundle`，准备容器只读挂载该文件。此缓存不替代 SDK 收据，也不授权修改其他工作区的依赖。

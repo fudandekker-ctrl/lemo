@@ -131,7 +131,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         require(next_observation_sequence != UINT64_MAX, "Worker inventory sequence exhausted");
         value.snapshot_sequence=++next_observation_sequence;
         value.worker_id=stable_worker_id; value.duckdb_version=DuckDBExecutor::version();
-        value.task_protocol=74; value.remote_protocol=10; value.scan_preparation_protocol=1; value.hash_semantics="duckdb_hash_2_0_0";
+        value.task_protocol=75; value.remote_protocol=10; value.scan_preparation_protocol=1; value.hash_semantics="duckdb_hash_2_0_0";
         value.slots=resources->slots_locked(); value.threads=resources->status_locked().effective.threads;
         value.memory_bytes=resources->status_locked().effective.memory_bytes;
         for (const auto &item:attempts.active_locked()) value.active_attempts.push_back(item.first);
@@ -408,7 +408,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             if(!remove_attempt_files(key,entry,true,cleanup)) {drained=false;continue;}
             pending_status.erase(key);attempts.forget_cleaned_locked(key);
         }
-        const bool complete=drained && cache_drained;
+        const bool complete=drained && cache_drained && node->remote_results_drained(query);
         if(complete)attempts.query_cleaned_locked(query);
         return complete;
     }
@@ -1044,6 +1044,12 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     const std::vector<std::string> closing(attempts.closing_queries_locked().begin(),attempts.closing_queries_locked().end());
                     for(const auto &query:closing)
                         maintain("query_cleanup",query,[&] {reap_query(query,lock);});
+                    maintain("hdfs_candidate_cleanup","results",[&] {
+                        lock.unlock();
+                        try {node->reap_remote_results();}
+                        catch(...) {lock.lock();throw;}
+                        lock.lock();
+                    });
                     maintain("result_cleanup","results",[&] {results->reap_locked(lock);});
                     for(auto it=maintenance_errors.begin();it!=maintenance_errors.end();) {
                         if(it->first.first=="query_cleanup" && !attempts.closing_queries_locked().count(it->first.second))it=maintenance_errors.erase(it);
@@ -1116,6 +1122,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             std::lock_guard<std::mutex> lock(mutex);
             stopping.store(true);
             results->stop_locked();
+            node->stop_remote_results();
             result_readers=results->readers_locked();
             attempts.shutdown_locked();
         }
@@ -1129,7 +1136,11 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         for (auto &thread : execution_threads) if (thread.joinable()) thread.join();
         // No execution or transport reader remains. Make one final cleanup
         // attempt; failures stay in diagnostics and are not claimed reclaimed.
-        try {std::unique_lock<std::mutex> lock(mutex);results->reap_locked(lock);reap_attempts(lock);}
+        try {
+            std::unique_lock<std::mutex> lock(mutex);results->reap_locked(lock);reap_attempts(lock);
+            lock.unlock();node->reap_remote_results();lock.lock();results->reap_locked(lock);
+            if(node->remote_results_pending())throw std::runtime_error("remote HDFS candidates remain owned at shutdown; inspect private result prefix");
+        }
         catch(const std::exception &e) {log_error("shutdown","cleanup_failed",e.what(),worker_context(),"scope");}
         catch(...) {log_error("shutdown","cleanup_failed","unknown cleanup error",worker_context(),"scope");}
     }

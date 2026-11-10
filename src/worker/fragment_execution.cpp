@@ -26,7 +26,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     const fs::path &temporary, const fs::path &committed,
     const std::shared_ptr<StorageScanSession> &storage, const std::optional<TableOutput> &table_output,
     PartitionWriteMode mode, std::vector<std::string> *hashes,
-    std::shared_ptr<ShuffleTaskInputs> runtime_inputs,bool consolidated,std::vector<MaterializedShuffleBlock> *blocks,std::shared_ptr<BlockSinkFactory> output_store) {
+    std::shared_ptr<ShuffleTaskInputs> runtime_inputs,bool consolidated,std::vector<MaterializedShuffleBlock> *blocks,std::shared_ptr<BlockSinkFactory> output_store,std::shared_ptr<BlockSinkFactory> result_store) {
     const bool trace = cspark_query_trace_enabled();
     using Clock = std::chrono::steady_clock;
     const auto now = [&] { return trace ? Clock::now() : Clock::time_point{}; };
@@ -53,10 +53,12 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         encoders.try_emplace(output.port);
         writers.emplace(output.port,std::make_shared<DuckDBShuffleWriter>(executor,
             table_output?table_output->schema:leaf.output_schema,output,temporary,committed,
-            table_output.has_value(),table_output?PartitionWriteMode::Immediate:mode,consolidated && !table_output,spec.sparse_shuffle && !table_output,table_output?nullptr:output_store));
+            table_output.has_value(),table_output?PartitionWriteMode::Immediate:mode,consolidated && !table_output,spec.sparse_shuffle && !table_output,table_output?nullptr:(result_store && spec.result_port && output.port==*spec.result_port?result_store:output_store)));
         leaves.emplace(output.port,leaf);
     }
-    executor.set_stop_handler([storage,writers,runtime_inputs] {
+    executor.set_stop_handler([storage,writers,runtime_inputs,output_store,result_store] {
+        if(result_store)result_store->request_stop();
+        if(output_store)output_store->request_stop();
         if(runtime_inputs)runtime_inputs->request_stop();
         if(storage)storage->request_stop();
         for (const auto &entry : writers) entry.second->request_stop();

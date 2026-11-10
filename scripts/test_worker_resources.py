@@ -21,6 +21,7 @@ from rpc_fixture import rpc, convert
 class Worker:
     def __init__(self, executable, root, memory, threads, max_temp=None, existing=False):
         self.root = root
+        self.probe = Path(executable).parent / "worker_server_fixture"
         self.root.mkdir(exist_ok=existing)
         if existing: (self.root / 'endpoint').unlink(missing_ok=True)
         self.log = (root / 'worker.log').open('a' if existing else 'w')
@@ -39,6 +40,8 @@ class Worker:
             if endpoint_file.exists():
                 self.endpoint, self.session = endpoint_file.read_text().split()
                 rpc(self.endpoint, 1, '')
+                capacity=json.loads(subprocess.check_output([str(self.probe),'capacity',self.endpoint],text=True))
+                assert capacity['running']==0 and capacity['queued']==0 and capacity['slots']>0,capacity
                 return self
             if self.process.poll() is not None:
                 raise RuntimeError((self.root / 'worker.log').read_text())

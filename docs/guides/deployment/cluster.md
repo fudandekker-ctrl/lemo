@@ -30,7 +30,7 @@ master 与所有 Worker 启动时使用一致的环境：
 
 模式选择结果保留位置；来源仍以实际登记的文件为准，不自动搬迁输入或禁止混合来源。cluster 必须配置 `CSPARK_RESULT_ROOT=s3://bucket/query-results` 或 `hdfs://namespace/query-results`；local 不接受该远端结果配置。凭据、S3 endpoint 或 WebHDFS endpoint 仍按各自[存储指南](../storage/s3.md)配置，不进入 SQL 或协议。
 
-生产 Worker 先在本地封存输出，再以 Worker incarnation/完整 Task 输出身份上传；远端写入确认后才完成结果保留。PG 消费由 Worker 从远端校验并解码，master 只转发有界批次及维护顺序。Worker 保留受原 8 GiB/4096 条上限约束的本地上传暂存/下载兼容副本；cluster 不代表计算机器零本地磁盘。Shuffle、broadcast、DuckDB spill 和各进程日志仍在本地。
+HDFS 原生结果模式由 DuckDB 在最终结果端口直接生成远端候选，Master 选中后建立结果租约；S3 与 WebHDFS 兼容模式先在本地封存，再上传选中输出。模式及可选构建见 [HDFS 指南](../storage/hdfs.md#select-临时结果直接写出)。远端写入确认后才完成结果保留。PG 消费由 Worker 从远端校验并解码，master 只转发有界批次及维护顺序。兼容模式的本地副本继续受原 8 GiB/4096 条上限约束，HDFS 原生候选与结果保留分别持有其额度；cluster 不代表计算机器零本地磁盘。Shuffle、broadcast、DuckDB spill 和各进程日志仍在本地。
 
 结果前缀必须专用于本部署的临时查询结果，不能与业务表、其他服务或外部写入者共用。结果读完/关闭/租约到期后退役，原 reaper 在读者退出后删除远端对象及本地副本；失败保留额度重试，Close 不等待远端删除。S3 上传结果不确定且对象尚不可见时继续保留回收责任，不把一次 404 当作不会再发生写入的证明。
 

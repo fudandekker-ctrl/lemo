@@ -101,8 +101,16 @@ cspark_module(cspark_duckdb_planning src/native_planning/fragment.cpp src/native
   src/native_planning/physical_range.cpp src/native_planning/physical_aggregate.cpp src/native_planning/physical_closed.cpp src/native_planning/physical_shared.cpp src/native_planning/physical_window.cpp src/native_planning/exchange_reuse.cpp src/native_planning/adaptive.cpp)
 target_include_directories(cspark_duckdb_planning SYSTEM PUBLIC "${DUCKDB_INCLUDE_DIR}" "${DUCKDB_ROOT}/source/src/include")
 target_link_libraries(cspark_duckdb_planning PUBLIC cspark_plan "${DUCKDB_LIBRARY}" Threads::Threads)
-cspark_module(cspark_storage src/storage/storage.cpp src/storage/s3_result.cpp src/storage/hdfs_bridge.cpp src/storage/hdfs_filesystem.cpp src/storage/hdfs_read_backend.cpp)
+cspark_module(cspark_storage src/storage/storage.cpp src/storage/s3_result.cpp src/storage/hdfs_writer.cpp src/storage/hdfs_bridge.cpp src/storage/hdfs_filesystem.cpp src/storage/hdfs_read_backend.cpp)
 target_link_libraries(cspark_storage PUBLIC cspark_executor PRIVATE cspark_storage_base)
+set(CSPARK_HDFS_WRITER_ROOT "" CACHE PATH "Pinned HDFS extension writer bridge")
+if(CSPARK_HDFS_WRITER_ROOT)
+  target_compile_definitions(cspark_storage PRIVATE CSPARK_WITH_HDFS_WRITER=1)
+  target_link_libraries(cspark_storage PRIVATE "${CSPARK_HDFS_WRITER_ROOT}/lib/libhdfs_bridge.a" ${CMAKE_DL_LIBS})
+  if(APPLE)
+    target_link_libraries(cspark_storage PRIVATE "-framework Security" "-framework SystemConfiguration" "-framework CoreFoundation" iconv)
+  endif()
+endif()
 set(CSPARK_HDFSPP_ROOT "" CACHE PATH "Optional verified Hadoop 3.4.2 C++ SDK")
 if(CSPARK_HDFSPP_ROOT)
   unset(CSPARK_HDFSPP_LIBRARY CACHE)
@@ -127,7 +135,7 @@ target_link_libraries(cspark_result PUBLIC cspark_executor cspark_protocol PRIVA
 # Existing roles: compilation, worker execution and master control.
 cspark_module(cspark_worker_client src/worker/client.cpp)
 target_link_libraries(cspark_worker_client PUBLIC cspark_protocol cspark_transport)
-cspark_module(cspark_worker src/worker/worker.cpp src/worker/result_store.cpp src/worker/resource_configuration.cpp src/worker/task_runtime.cpp src/worker/artifact_lifecycle.cpp src/worker/task_execution.cpp src/worker/fragment_execution.cpp
+cspark_module(cspark_worker src/worker/worker.cpp src/worker/result_store.cpp src/worker/hdfs_results.cpp src/worker/resource_configuration.cpp src/worker/task_runtime.cpp src/worker/artifact_lifecycle.cpp src/worker/task_execution.cpp src/worker/fragment_execution.cpp
   src/worker/server.cpp src/worker/scan_preparation.cpp src/worker/shuffle_inputs.cpp
   src/worker/registration.cpp src/worker/block_store.cpp src/worker/shuffle_io.cpp src/worker/shuffle_window.cpp src/worker/duckdb_shuffle_writer.cpp)
 target_link_libraries(cspark_worker PUBLIC cspark_worker_client cspark_executor
@@ -383,6 +391,12 @@ if(BUILD_TESTING)
       target_link_libraries(hdfs_native_test PRIVATE cspark_worker cspark_entry)
       add_test(NAME hdfs_native COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_hdfs_native.py" $<TARGET_FILE:hdfs_native_test> "${CSPARK_HDFSPP_ROOT}")
       set_tests_properties(hdfs_native PROPERTIES TIMEOUT 45)
+    endif()
+    if(CSPARK_HDFS_WRITER_ROOT)
+      add_executable(hdfs_result_test tests/storage/hdfs_result_test.cpp)
+      target_link_libraries(hdfs_result_test PRIVATE cspark_worker cspark_entry)
+      add_test(NAME hdfs_result_contract COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/test_hdfs_results.py" $<TARGET_FILE:hdfs_result_test>)
+      set_tests_properties(hdfs_result_contract PROPERTIES TIMEOUT 45)
     endif()
     add_executable(hdfs_test tests/storage/hdfs_test.cpp)
   target_link_libraries(hdfs_test PRIVATE cspark_worker)
@@ -816,7 +830,7 @@ if(BUILD_TESTING)
   foreach(fixture_user IN ITEMS
     protocol_wire_fixture worker_node_test worker_execution_test shuffle_materialization_test
     master_control_test scheduler_scale_test cluster_service_fixture cluster_registry_test
-    hdfs_test aggregate_contract_fixture scan_test s3_write_test
+    hdfs_test hdfs_result_test aggregate_contract_fixture scan_test s3_write_test
     stage_statistics_test dataset_test pg_gateway_test native_query_test
     consumption_test plan_service_test typed_execution_test
     native_analysis_test native_physical_pipeline_test topn_offset_cost_test task_test scheduler_test

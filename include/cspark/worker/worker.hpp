@@ -9,6 +9,7 @@ namespace cspark {
 struct MaterializedShuffleBlock;
 class ResultCursor;
 class ShuffleBlockStore;
+class HdfsResultStore;
 struct ResultDescriptor;
 // Single-host execution node. Transport, cluster membership and admission are callers' responsibilities.
 class WorkerNode {
@@ -22,6 +23,10 @@ public:
     void execute(const TaskSpec &spec, DuckDBExecutor &executor, PartitionWriteMode mode = PartitionWriteMode::Immediate, std::vector<std::string> *hashes = nullptr,
         std::shared_ptr<worker_detail::ShuffleTaskInputs> runtime_inputs = {}, const LogContext &log_context = {},
         bool consolidated = false, std::vector<MaterializedShuffleBlock> *blocks = nullptr);
+    void reap_remote_results();
+    void stop_remote_results();
+    bool remote_results_pending() const;
+    bool remote_results_drained(const std::string &) const;
     WorkerResourceConfig configuration() const;
     void configure(const WorkerResourceConfig &resources);
     static WorkerResourceConfig environment_configuration();
@@ -31,5 +36,6 @@ private:
     std::filesystem::path result_directory_;
     std::shared_ptr<DuckDBInstance> instance_;
     std::shared_ptr<ShuffleBlockStore> output_store_;
+    std::shared_ptr<HdfsResultStore> hdfs_results_;
 };
 } // namespace cspark

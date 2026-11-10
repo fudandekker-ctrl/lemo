@@ -1,4 +1,5 @@
 #include "result_store.hpp"
+#include "cspark/worker/hdfs_results.hpp"
 #include "staging_cleanup.hpp"
 #include "cspark/common/wire_text.hpp"
 #include "cspark/storage/immutable_file.hpp"
@@ -41,6 +42,11 @@ bool ResultStore::release_locked(const std::string &key, std::unique_lock<std::m
     auto cursor=found->second.cursor;
     if(cursor)cleanup.run([&] {cursor->close();return true;});
     const auto log_context=found->second.log_context;
+    if(found->second.hdfs_candidate) {
+        found->second.candidate_pin.reset();
+        if(!hdfs_result_deleted(*found->second.hdfs_candidate))return false;
+        found->second.remote_uri.clear();
+    }
     if(!found->second.remote_uri.empty()) {
         const auto uri=found->second.remote_uri;
         const FileFingerprint receipt{found->second.bytes,found->second.sha256};
@@ -57,7 +63,7 @@ bool ResultStore::release_locked(const std::string &key, std::unique_lock<std::m
         if(!removed)return false;
         found->second.remote_uri.clear();
     }
-    std::error_code error;cleanup.run([&]{return fs::remove(path,error);});
+    std::error_code error;if(!path.empty())cleanup.run([&]{return fs::remove(path,error);});
     if(error) {
         if(!found->second.cleanup_reported) {
             found->second.cleanup_reported=true;
@@ -193,6 +199,7 @@ std::string ResultStore::hold(const ResultManifest &manifest, uint32_t index, co
         held->second.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms);
         return key;
     }
+    const auto remote_candidate=std::dynamic_pointer_cast<const HdfsResultBuffer>(block.buffer);
     const auto storage_bytes = (block.buffer || block.segmented) ? file.bytes : fs::file_size(source);
     require(retained_results_.size()<4096 && storage_bytes<=retained_limit_-retained_bytes_,"retained result capacity exhausted");
     const auto path=directory_/(key+".parquet");
@@ -203,6 +210,13 @@ std::string ResultStore::hold(const ResultManifest &manifest, uint32_t index, co
     retained_bytes_+=storage_bytes;
     bool linked=false;
     try {
+        if(remote_candidate) {
+            auto &result=retained_results_.at(key);
+            result.path.clear();result.hdfs_candidate=remote_candidate->entry();result.candidate_pin=block.buffer;
+            result.remote_uri=hdfs_result_uri(*result.hdfs_candidate);result.remote_confirmed=true;
+            transport_.publish_segments({{key,{},0,file.bytes,source_pin->log_context,digest,{},block.buffer}});
+            promote_hdfs_result(*result.hdfs_candidate);result.publishing=false;return key;
+        }
         if(block.buffer || block.segmented) {
             worker_detail::CleanupClaim cleanup(lock,cleanup_mutex_);
             require(bool(cleanup),"result publication cleanup busy; retry");
