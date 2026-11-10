@@ -4,6 +4,7 @@
 #include <duckdb/main/relation.hpp>
 #include <duckdb/main/relation/table_function_relation.hpp>
 #include <duckdb/parser/parser.hpp>
+#include <duckdb/planner/operator/logical_get.hpp>
 #include <stdexcept>
 
 namespace cspark::test {
@@ -55,6 +56,41 @@ inline void verify_fragment_port_contracts() {
         check(sources.size() == 2 && sources[0].port == 1 && sources[1].port == 2,
             "owned proxy remap leaked session source IDs");
         check(owned.names == plan.names && owned.types == plan.types, "owned proxy remap changed result signature");
+        const auto encoded_before = serialize_native_fragment(encoding, owned).payload;
+        validate_native_fragment_inputs(encoding, owned, sources);
+        check(serialize_native_fragment(encoding, owned).payload == encoded_before,
+            "final source validation rewrote the native plan");
+        const auto rejects_final = [&](std::vector<NativeFragmentSource> invalid) {
+            bool rejected = false;
+            try { validate_native_fragment_inputs(encoding, owned, invalid); }
+            catch (const std::invalid_argument &) { rejected = true; }
+            check(rejected, "final source validation accepted invalid input contract");
+        };
+        auto final_missing = sources; final_missing.pop_back(); rejects_final(std::move(final_missing));
+        auto final_extra = sources; auto unused_final = local_a; unused_final.port = 3;
+        final_extra.push_back(unused_final); rejects_final(std::move(final_extra));
+        auto final_duplicate = sources; final_duplicate.push_back(sources.front()); rejects_final(std::move(final_duplicate));
+        auto final_identity = sources; final_identity.front().identity = "forged"; rejects_final(std::move(final_identity));
+        auto final_schema = sources; final_schema.front().names.front() = "forged"; rejects_final(std::move(final_schema));
+        auto final_type = sources; final_type.front().types.front() = d::LogicalType::BOOLEAN;
+        rejects_final(std::move(final_type));
+        NativeLogicalPlan forged_scan; forged_scan.names=owned.names; forged_scan.types=owned.types;
+        encoding.context->RunFunctionInTransaction([&] { forged_scan.root=owned.root->Copy(*encoding.context); });
+        bool changed_scan=false;
+        const auto forge=[&](const auto &self,d::LogicalOperator &op)->void {
+            if(!changed_scan && op.type==d::LogicalOperatorType::LOGICAL_GET) {
+                auto &get=op.Cast<d::LogicalGet>();
+                get.returned_types.front()=d::LogicalType::BOOLEAN;
+                get.ResolveOperatorTypes(); changed_scan=true;
+            }
+            for(auto &child:op.children)self(self,*child);
+        };
+        forge(forge,*forged_scan.root);
+        check(changed_scan,"final source type fixture has no scan");
+        bool rejected_scan=false;
+        try { validate_native_fragment_inputs(encoding,forged_scan,sources); }
+        catch(const std::invalid_argument &) { rejected_scan=true; }
+        check(rejected_scan,"final source validation accepted a forged scan type");
         const auto rejects = [&](std::vector<NativeFragmentInput> invalid) {
             auto fresh = copy(); bool rejected = false;
             try { rebind_native_fragment_inputs(encoding, fresh, invalid); }

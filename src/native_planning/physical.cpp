@@ -2545,6 +2545,8 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         } else if (request.kind != p::PhysicalNodeKind::Exchange && request.kind != p::PhysicalNodeKind::UnionAll && request.kind != p::PhysicalNodeKind::SharedBoundary && request.kind != p::PhysicalNodeKind::SharedRead &&
                    !(request.kind == p::PhysicalNodeKind::Sort && request.synthetic_order))
             unavailable("fragment request has no connected computation region");
+        d::Connection encoding_connection(*database);
+        std::vector<NativeFragmentSource> final_sources;
         if (request.source) {
             require(request.kind == p::PhysicalNodeKind::Source && request.inputs.empty(), "invalid source fragment request");
             const auto found = std::find_if(source_bindings.begin(), source_bindings.end(),
@@ -2588,13 +2590,14 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
                     [&](const p::InputPort &i) { return i.port == input.port; });
                 require(declared != request.node.inputs.end() && declared->producer == input.producer &&
                     declared->columns.size() == input.columns.size(), "fragment input lineage differs");
-                require(next_proxy && next_proxy < std::numeric_limits<uint32_t>::max(), "fragment proxy port exhausted");
-                NativeTaskSource source{next_proxy++, "physical-stage-input-" + std::to_string(session.value) + "-" +
+                require(inputs.size() < 128, "fragment input count exceeds native wire port limit");
+                NativeTaskSource source{static_cast<uint32_t>(inputs.size()+1), "physical-stage-input-" + std::to_string(session.value) + "-" +
                     std::to_string(request.node.id.value) + "-" + std::to_string(input.port), input.schema};
                 auto typed_source = native_source_definition(source);
                 for (size_t i = 0; i < input.source_columns.size(); ++i)
                     typed_source.types[i] = computational_type(input.source_columns[i]);
-                register_native_fragment_source(*connection, typed_source);
+                register_native_fragment_source(encoding_connection, typed_source);
+                final_sources.push_back(typed_source);
                 result.ports.push_back({input.port, source.port}); inputs.push_back(std::move(source));
             }
             const bool compound = request.rank.has_value() || request.offset.has_value() || request.range.has_value() || (!request.node.regions.empty() && get(request.node.regions.front()).info.source_leaf_inputs) || request.kind == p::PhysicalNodeKind::ClosedSubquery ||
@@ -2604,7 +2607,9 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             d::vector<d::unique_ptr<d::QueryNode>> proxy_queries;
             for (size_t side = 0; side < inputs.size(); ++side) {
                 const auto &input = request.inputs[side];
-                auto query = connection->TableFunction(native_source_function(inputs[side].port))->GetQueryNode();
+                d::TableFunctionRelation relation(encoding_connection.context,
+                    native_source_function(inputs[side].port), d::vector<d::Value>{}, nullptr, false);
+                auto query = relation.GetQueryNode();
                 auto &select = query->Cast<d::SelectNode>();
                 select.from_table->alias = d::Identifier("__cspark_boundary_input");
                 select.select_list.clear();
@@ -2690,16 +2695,16 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
                     auto &query = proxy_queries[side];
                     replacements.push_back({info.inputs[side].proxy, std::move(query)});
                 }
-                rebind_native_fragment_inputs(*connection, body, replacements,request.range && request.range->sampled);
+                rebind_native_fragment_inputs(encoding_connection, body, replacements,request.range && request.range->sampled);
             } else {
-            connection->context->RunFunctionInTransaction([&] {
-                auto binder = d::Binder::CreateBinder(*connection->context);
+            encoding_connection.context->RunFunctionInTransaction([&] {
+                auto binder = d::Binder::CreateBinder(*encoding_connection.context);
                 d::vector<d::ColumnBinding> materialized_bindings;
                 const bool local_union=request.kind==p::PhysicalNodeKind::UnionAll && request.union_phase==p::UnionFragmentPhase::PartitionLocal;
                 if(local_union) {
                     d::vector<d::unique_ptr<d::LogicalOperator>> children;
                     for(auto &query:proxy_queries) {
-                        auto child=d::Binder::CreateBinder(*connection->context,binder.get());
+                        auto child=d::Binder::CreateBinder(*encoding_connection.context,binder.get());
                         auto bound=child->Bind(*query);children.push_back(std::move(bound.plan));
                     }
                     body.root=d::make_uniq<d::LogicalSetOperation>(binder->GenerateTableIndex(),request.output_schema.size(),
@@ -2715,7 +2720,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
                 for (size_t side = 0; !local_union && side < inputs.size(); ++side) {
                     const auto &input = request.inputs[side];
                     auto &query = proxy_queries[side];
-                    auto child_binder = d::Binder::CreateBinder(*connection->context, binder.get());
+                    auto child_binder = d::Binder::CreateBinder(*encoding_connection.context, binder.get());
                     auto bound = child_binder->Bind(*query); bound.plan->ResolveOperatorTypes();
                     const auto bindings = bound.plan->GetColumnBindings();
                     if (!body.root) {
@@ -2796,7 +2801,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
                     projection->children.push_back(std::move(body.root)); projection->ResolveOperatorTypes();
                     body.root=std::move(projection);
                 }
-                d::Planner::VerifyPlan(*connection->context, body.root);
+                d::Planner::VerifyPlan(*encoding_connection.context, body.root);
             });
             }
             result.fragment.sources = std::move(inputs);
@@ -2821,7 +2826,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             request.kind == p::PhysicalNodeKind::BroadcastJoin || request.kind == p::PhysicalNodeKind::PartitionedNestedLoopJoin || request.kind == p::PhysicalNodeKind::SingleJoin) {
             // A materialized region exposes its selected output slots,
             // independently of a scan/Join's internal payload layout.
-            connection->context->RunFunctionInTransaction([&] {
+            encoding_connection.context->RunFunctionInTransaction([&] {
                 const auto bindings = body.root->GetColumnBindings();
                 if (body.root->type == d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
                     auto &join = body.root->Cast<d::LogicalComparisonJoin>();
@@ -2838,7 +2843,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
                 for (const auto &binding : bindings)
                     require(std::find(payload_bindings.begin(), payload_bindings.end(), binding) != payload_bindings.end(),
                         "materialized output slot is missing from native payload");
-                auto binder = d::Binder::CreateBinder(*connection->context);
+                auto binder = d::Binder::CreateBinder(*encoding_connection.context);
                 d::LogicalPlanStatement statement(std::move(body.root));
                 auto bound = binder->Bind(static_cast<d::SQLStatement &>(statement));
                 require(bindings.size() == body.types.size(), "materialized output binding width differs");
@@ -2849,12 +2854,12 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
                 projection->children.push_back(std::move(bound.plan));
                 projection->ResolveOperatorTypes();
                 body.root = std::move(projection);
-                d::Planner::VerifyPlan(*connection->context, body.root);
+                d::Planner::VerifyPlan(*encoding_connection.context, body.root);
             });
         }
         if (request.public_result) {
-            connection->context->RunFunctionInTransaction([&] {
-                auto binder = d::Binder::CreateBinder(*connection->context);
+            encoding_connection.context->RunFunctionInTransaction([&] {
+                auto binder = d::Binder::CreateBinder(*encoding_connection.context);
                 d::LogicalPlanStatement statement(std::move(body.root));
                 auto bound = binder->Bind(static_cast<d::SQLStatement &>(statement));
                 bound.plan->ResolveOperatorTypes(); const auto bindings = bound.plan->GetColumnBindings();
@@ -2864,7 +2869,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
                 auto projection = d::make_uniq<d::LogicalProjection>(binder->GenerateTableIndex(),std::move(expressions));
                 projection->children.push_back(std::move(bound.plan)); projection->ResolveOperatorTypes();
                 body.root = std::move(projection);
-                d::Planner::VerifyPlan(*connection->context,body.root);
+                d::Planner::VerifyPlan(*encoding_connection.context,body.root);
             });
         }
         // Route borrows two native Bounds columns for the writer; its physical
@@ -2892,33 +2897,26 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         for (size_t i = 0; i < (range_route ? data_width : request.output_schema.size()); ++i)
             body.names.emplace_back(request.output_schema[i].name);
         if (range_route) { body.names.emplace_back(request.range->sampled?"__range_key":"__range_low"); body.names.emplace_back(request.range->sampled?"__range_bounds":"__range_high"); }
-        // Session proxy identities name immutable region templates. Wire ports
-        // belong to this fragment only; rebuilding on a fresh connection keeps
-        // port 1 reusable without replacing another template's source contract.
-        require(result.fragment.sources.size() <= 128, "fragment input count exceeds native wire port limit");
-        d::Connection encoding_connection(*database);
-        std::vector<NativeFragmentInput> local_inputs;
-        std::map<uint32_t, uint32_t> local_ports;
-        const auto typed_sources = native_fragment_sources(*body.root);
-        for (size_t side = 0; side < result.fragment.sources.size(); ++side) {
-            auto &source = result.fragment.sources[side];
-            const auto found = std::find_if(typed_sources.begin(), typed_sources.end(),
-                [&](const auto &value) { return value.port == source.port; });
-            require(found != typed_sources.end(), "typed Task source missing");
-            const auto original = *found;
-            const auto port = static_cast<uint32_t>(side + 1);
-            require(local_ports.emplace(source.port, port).second, "duplicate fragment source identity");
-            source.port = port;
-            auto local_source = original; local_source.port = port;
-            register_native_fragment_source(encoding_connection, local_source);
-            // Only the query node is consumed here. Bind it once below; eager
-            // Relation column discovery would bind and discard the same query.
-            auto relation = d::make_shared_ptr<d::TableFunctionRelation>(encoding_connection.context,
-                native_source_function(port), d::vector<d::Value>{}, nullptr, false);
-            local_inputs.push_back({original, relation->GetQueryNode()});
+        // PP inputs already use their final fragment ports on this connection.
+        // Source has no PP input binding, so it still needs one real source bind.
+        if (request.source) {
+            const auto typed_sources = native_fragment_sources(*body.root);
+            require(typed_sources.size()==1 && result.fragment.sources.size()==1,
+                "typed Task source missing");
+            const auto original = typed_sources.front();
+            auto local = original; local.port = 1;
+            register_native_fragment_source(encoding_connection, local);
+            final_sources.push_back(local);
+            d::TableFunctionRelation relation(encoding_connection.context,
+                native_source_function(1), d::vector<d::Value>{}, nullptr, false);
+            std::vector<NativeFragmentInput> inputs;
+            inputs.push_back({original, relation.GetQueryNode()});
+            rebind_native_fragment_inputs(encoding_connection, body, inputs,request.range && request.range->sampled);
+            result.fragment.sources.front().port = 1;
+            for (auto &binding : result.ports) binding.native_port = 1;
         }
-        rebind_native_fragment_inputs(encoding_connection, body, local_inputs,request.range && request.range->sampled);
-        for (auto &binding : result.ports) binding.native_port = local_ports.at(binding.native_port);
+        validate_native_fragment_inputs(encoding_connection, body, final_sources,
+            request.range && request.range->sampled);
         auto program = std::make_unique<TaskProgram>();
         program->body = std::move(body);
         program->sources = std::move(result.fragment.sources);
