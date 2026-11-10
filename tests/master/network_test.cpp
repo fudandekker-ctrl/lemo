@@ -13,7 +13,7 @@
 #include "cspark/transport/server.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/master/stage_statistics.hpp"
-#include "cspark/master/coordinator_checkpoint.hpp"
+#include "cspark/master/adaptive_plan_state.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include "cspark/table/table.hpp"

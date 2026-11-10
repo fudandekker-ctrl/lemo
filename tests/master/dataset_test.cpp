@@ -6,7 +6,7 @@
 #include "cspark/master/materialization.hpp"
 #include "cspark/master/output_tracker.hpp"
 #include "cspark/master/shuffle_manager.hpp"
-#include "cspark/master/coordinator_checkpoint.hpp"
+#include "cspark/master/adaptive_plan_state.hpp"
 #include "cspark/master/plan_comparison.hpp"
 #include "cspark/master/stage_outputs.hpp"
 #include "cspark/storage/immutable_file.hpp"

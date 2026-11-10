@@ -12,7 +12,7 @@
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/transport/client.hpp"
-#include "cspark/master/coordinator_checkpoint.hpp"
+#include "cspark/master/adaptive_plan_state.hpp"
 #include "cspark/native_planning/query.hpp"
 #include "cspark/cli/sql_execution.hpp"
 #include "../native_query_fixture.hpp"

@@ -56,7 +56,7 @@
 #include "cspark/master/planning.hpp"
 #include "../../src/master/planning/physical_compilation.hpp"
 #include "cspark/master/plan_comparison.hpp"
-#include "cspark/master/coordinator_checkpoint.hpp"
+#include "cspark/master/adaptive_plan_state.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include <map>
 #include <optional>
