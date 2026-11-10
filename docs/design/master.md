@@ -251,6 +251,12 @@ master 在稳定服务根 `result-history/` 保存结果 Schema、顺序、指�
 
 成功结果记录与数据删除相互独立：Worker 未确认物理删除时，master 保留目录记录重试；Worker 在远端文件及持久记录删除之前不归还结果额度。HDFS 原生候选另有 CREATE 前意图记录，重启后已确认拥有的未选中文件继续删除；未知 CREATE 仍隔离保留，禁止猜测归属删除或宣称已收回容量。具体职责和边界见[Worker 设计](worker.md)及[部署指南](../guides/deployment/cluster.md#local--cluster-存储模式)。
 
+ArchiveResult 的 Busy 重试只针对Worker明确返回的 RESOURCE_EXHAUSTED，不重发给NameNode。客户端本地Control额度耗尽时按实际permit释放事件等待，不发送RPC；等待不持有额度，取消与原截止时间均可退出。远端Busy由同进程中同endpoint/incarnation的调用共享冷却窗口：按20/40/80/160/250ms上界的半区间随机退避，最多12次实际尝试，沿原总截止时间；冷却后只放一个真实请求试探，成功再恢复正常并发，较早在途成功不能抹去较新的Busy。健康路径不新增等待；注册代次更换仍由Worker原围栏处理，新incarnation不继承旧冷却。进程内最多1024个peer状态、每peer128个归档调用，超限在发送前拒绝。此机制不改服务端接纳、Task并发、原资源计费或持久化次序。
+
+网络错误、截止时间及持久化结果未知继续向上交接，不自动重试。QueryService停机取消归档等待和在途RPC；publication阶段中断仍报告发布结果未知，不能伪称SQL取消或撤销已持久结果；pending/committed恢复及清理责任保持。用户取消仍服从原publication围栏。后台reaper、消费租约及其他RPC重试策略不变。
+
+退避依据固定Hadoop3.3.6 `rel/release-3.3.6` 的 `RetryPolicies.ExponentialBackoffRetry`、`calculateExponentialTime`：采用有界次数、指数增长和随机退避；适配为本项目ArchiveResult专用共享冷却和原总截止时间，抖动取上界的[0.5,1]，未复制Hadoop的[0.5,1.5]或通用RPC重试代理。未执行上游测试；本地协议夹具不等于多节点HDFS验收。
+
 恢复要求保留 master/Worker 的稳定根及 `worker.id`，启动时使用同一 HDFS 结果前缀；不是 master HA、磁盘丢失恢复、在途 SQL 恢复或跨部署接管。S3、local 及显式 LocalFile 调试交付继续原租约合同，不能将 HDFS 的已归档结果能力推广到这些路径。`QueryResultDelivery::LocalFile/RemotePartitions` 与存储位置仍分别表达。
 
 #### 模式隔离的剩余范围

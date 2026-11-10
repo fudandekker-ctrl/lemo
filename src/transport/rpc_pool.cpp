@@ -10,7 +10,8 @@ namespace {
 struct Admission {
     std::mutex mutex;
     std::map<std::pair<std::string, RpcClass>, size_t> peers;
-    size_t control = 0, lifecycle = 0;
+    size_t control = 0, lifecycle = 0, waiting = 0;
+    std::condition_variable changed;
 };
 Admission &admission_state() { static Admission state; return state; }
 struct Permit {
@@ -19,10 +20,15 @@ struct Permit {
     ~Permit() {
         if (!held) return;
         auto &state = admission_state();
-        std::lock_guard<std::mutex> lock(state.mutex);
-        auto found = state.peers.find(key);
-        if (!--found->second) state.peers.erase(found);
-        --(key.second == RpcClass::Control ? state.control : state.lifecycle);
+        bool wake=false;
+        {
+            std::lock_guard<std::mutex> lock(state.mutex);
+            auto found = state.peers.find(key);
+            if (!--found->second) state.peers.erase(found);
+            --(key.second == RpcClass::Control ? state.control : state.lifecycle);
+            wake=state.waiting!=0;
+        }
+        if(wake)state.changed.notify_all();
     }
 };
 size_t configured_capacity() {
@@ -104,6 +110,33 @@ std::shared_ptr<void> admit_rpc(const Endpoint &endpoint, RpcClass kind) {
     ++state.peers[permit->key]; ++total; permit->held = true;
     return permit;
 }
+std::shared_ptr<void> admit_rpc_until(const Endpoint &endpoint,RpcClass kind,
+    std::chrono::steady_clock::time_point until,const CancellationContext &cancelled) {
+    auto permit=std::make_shared<Permit>();permit->key={endpoint.str(),kind};
+    auto &state=admission_state();std::atomic<bool> interrupted{false};
+    auto subscription=cancelled.subscribe([&] {
+        {std::lock_guard<std::mutex> guard(state.mutex);interrupted.store(true);}
+        state.changed.notify_all();
+    });
+    const auto available=[&] {
+        const auto found=state.peers.find(permit->key);
+        return (kind==RpcClass::Control?state.control:state.lifecycle)<4096 &&
+            (found==state.peers.end() || found->second<(kind==RpcClass::Control?128u:32u));
+    };
+    std::unique_lock<std::mutex> lock(state.mutex);++state.waiting;
+    try {
+        for(;;) {
+            // External cancellation callbacks never run under admission state.
+            lock.unlock();cancelled();lock.lock();
+            if(std::chrono::steady_clock::now()>=until)throw NetworkError("local RPC admission deadline expired before send");
+            if(available()) {
+                ++state.peers[permit->key];++(kind==RpcClass::Control?state.control:state.lifecycle);
+                permit->held=true;--state.waiting;return permit;
+            }
+            state.changed.wait_until(lock,until,[&] {return interrupted.load() || available();});
+        }
+    }catch(...) {if(!lock.owns_lock())lock.lock();--state.waiting;throw;}
+}
 void check_rpc_status(const grpc::Status &status) { check_status(status, true); }
 std::shared_ptr<grpc::Channel> channel_for(const Endpoint &endpoint, bool data, bool lifecycle) {
     const auto state = channel_cache();
@@ -148,13 +181,16 @@ std::shared_ptr<wire::Transport::Stub> stub_for(const Endpoint &endpoint, bool d
 }
 void unary(const Endpoint &endpoint, int timeout_ms,
     const std::function<grpc::Status(std::shared_ptr<grpc::Channel>, grpc::ClientContext &)> &call, RpcClass kind,
-    const CancellationContext &cancelled) {
+    const CancellationContext &cancelled,bool wait_admission) {
+    const auto until=std::chrono::steady_clock::now()+std::chrono::milliseconds(timeout_ms);
     cancelled();
     grpc::ClientContext context;
     context.set_wait_for_ready(true);
     deadline(context, timeout_ms);
     auto cancellation=cancelled.subscribe([&context] {context.TryCancel();});
-    auto permit = admit_rpc(endpoint, kind);
+    auto permit = wait_admission?admit_rpc_until(endpoint,kind,until,cancelled):admit_rpc(endpoint, kind);
+    cancelled();
+    if(wait_admission && std::chrono::steady_clock::now()>=until)throw NetworkError("RPC deadline expired before send");
     const auto status=call(channel_for(endpoint, false, kind == RpcClass::Lifecycle), context);
     cancelled();
     check_status(status, true);

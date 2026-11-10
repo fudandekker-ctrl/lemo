@@ -215,22 +215,19 @@ std::string encode_remote_task(const RemoteTask &task) {
     const auto encoded=encode_task_spec(task.spec);
     std::ostringstream out;write_remote_task(out,task,[&](auto &target){target<<std::quoted(encoded);});return out.str();
 }
-TaskReplayProof make_task_replay(const RemoteTask &task,const TaskReplayShare &share,const TaskReplayBody &prepared) {
+TaskReplayProof make_task_replay(const RemoteTask &task,const TaskReplayShare &share,const TaskReplayBody &prepared,const TaskReplayComputation &computation) {
     if(!share || !task.spec.computation_base)return TaskReplayProof(encode_remote_task(task));
     std::vector<TaskReplayProof::Bytes> pieces;bool refused=false;
     const auto flush=[&](std::ostringstream &out) {
         auto text=out.str();out.str("");if(!text.empty())pieces.push_back(std::make_shared<const std::string>(std::move(text)));
     };
-    const auto common=[&](std::ostringstream &out,const std::string &raw,bool quoted) {
-        if(refused)return;
-        flush(out);auto bytes=share(raw,quoted);
-        if(!bytes){refused=true;return;}
-        pieces.push_back(std::move(bytes));
-    };
     std::ostringstream out;
     write_remote_task(out,task,[&](auto &target) {
         const auto spec=task_text_parts(task.spec);
-        target<<'"'<<replay_bytes(spec.prefix,true);common(target,*spec.computation,true);
+        target<<'"'<<replay_bytes(spec.prefix,true);flush(target);
+        const auto build=[&] {return share(*spec.computation,true);};
+        auto bytes=computation?computation(task,build):build();
+        if(!bytes)refused=true;else pieces.push_back(std::move(bytes));
         target<<replay_bytes(spec.suffix,true)<<'"';
     },[&](auto &target,size_t index,const BroadcastObject &object,bool empty_counts) {
         if(refused)return;

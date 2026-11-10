@@ -18,7 +18,7 @@ Master 在当前计划中按 Stage 和计算变体持有 `StageTaskBase`：公�
 
 定义指纹由 `cspark-task-definition-v1` 域及完整 NativeTaskFragment protobuf 值生成，包含原生版本、引擎/build、Schema、Region 与计算合同。Backend 为该查询派发域独立生成 owner，作为正式字段发送，不借用诊断 master_session。缓存键为 registration、owner、query、Stage 和指纹；incarnation 在每次 RPC 外围检查。相同内容的 variant 可共享，变化的内容必须换指纹。输入位置、完整 Exchange/Broadcast 证明、输出与表写合同仍逐 Task 传递和校验，最低 Task 能力按完整绑定推导。
 
-首发完整请求仍直接沿原 Task 接纳执行；缓存额度拒绝不增加一次回退 RPC。后续引用必须先借用受检 base，再校验动态绑定并生成原 canonical。完整与引用请求最终交给同一 TaskRuntime；同 Attempt 不同内容仍拒绝，终态回执不改为只比较摘要。引用 miss 明确表示本次未新增接纳，不能覆盖先前发送未知；同身份、同目标完整回退一次后使用原重试/排空规则。坏指纹、非法绑定及围栏失败不是 miss。
+首发完整请求仍直接沿原 Task 接纳执行；缓存额度拒绝不增加一次回退 RPC。后续引用必须先借用受检 base，再校验动态绑定并生成原 canonical；公共计算的外层转义字节可按[Worker精确重放凭据共享](../../design/worker.md#worker-精确重放凭据共享)惰性复用，动态字段及精确比较保留。重复完整定义必须逐字节匹配缓存中的protobuf表示，不能只凭definition_id命中。完整与引用请求最终交给同一 TaskRuntime；同 Attempt 不同内容仍拒绝，终态回执不改为只比较摘要。引用 miss 明确表示本次未新增接纳，不能覆盖先前发送未知；同身份、同目标完整回退一次后使用原重试/排空规则。坏指纹、非法绑定及围栏失败不是 miss。
 
 Master 按精确 Worker 注册代与定义合并首发，等待者仍持有原派发计费，通过完成事件恢复；取消 Stage/Query 立即结束未发送等待者。等待及回退不重置原接纳期限，不增加线程、Worker 发送额度或缓存本地性优先级。驻留确认仅作提示，miss 后该查询内的对应提示退回完整请求，不循环补装。Worker 只允许同键一个缓存装载；重复完整调用在装载未完成时仍可走独立完整校验/接纳，不阻塞控制线程等待缓存。
 

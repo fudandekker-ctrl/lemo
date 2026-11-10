@@ -113,6 +113,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         TaskIdentity identity;
         std::optional<RemoteTask> task;
         std::shared_ptr<const protobuf::CheckedBroadcastMetadata> replay_metadata;
+        std::shared_ptr<const protobuf::CheckedTaskDefinition> replay_definition;
         std::optional<ResultManifest> manifest;
         std::optional<WorkerResourceConfig> config;
         uint64_t revision = 0;
@@ -161,7 +162,8 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     std::string stable_worker_id, cluster_registration;
     struct PendingStatus { std::string registration; TaskStatusUpdate update; };
     std::map<std::string,PendingStatus> pending_status;
-    worker_detail::TaskDefinitionCache definitions;
+    using DefinitionCache=worker_detail::TaskMetadataCache<protobuf::CheckedTaskDefinition>;
+    DefinitionCache definitions;
     worker_detail::TaskMetadataCache<std::string> replay_fragments{"CSPARK_REPLAY_SHARED_BYTES","CSPARK_REPLAY_QUERY_BYTES"};
     uint64_t next_observation_sequence = 0;
     std::function<void()> task_status_callback;
@@ -546,7 +548,11 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 size_t index,bool empty_counts,const auto &build) {
                 return metadata->replay_body(task,index,empty_counts,build);
             };
-            auto canonical = make_task_replay(request,sharing,prepared);
+            TaskReplayComputation computation;
+            if(sharing && call.replay_definition)computation=[definition=call.replay_definition](const auto &task,const auto &build) {
+                return definition->replay_computation(task,build);
+            };
+            auto canonical = make_task_replay(request,sharing,prepared,computation);
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 const auto accepted=attempts.admit_locked(std::move(request),canonical,
@@ -701,21 +707,24 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             if(request->has_metadata())require(protobuf::broadcast_metadata_id(request->metadata())==request->metadata_id(),"metadata fingerprint differs");
             worker_detail::TaskDefinitionCache::Key key{registration,request->owner(),identity.query_id,request->definition_id(),identity.stage_id};
             auto lease=definitions.find(key);
-            std::unique_ptr<worker_detail::TaskDefinitionCache::Loading> loading;
+            std::unique_ptr<DefinitionCache::Loading> loading;
+            std::shared_ptr<const TaskComputationBase> computation;
             if(request->has_definition()) {
                 require(protobuf::definition_id(request->definition())==request->definition_id(),"definition fingerprint differs");
-                if(!lease.base) {
-                    // Conservative retained metadata charge, including parsed Region
-                    // children and saved encodings; transient RPC ownership stays bounded
-                    // by the original transport queue/message budgets.
-                    loading=definitions.begin(key,request->definition().ByteSizeLong()*128+65536);
-                    // Cache refusal is optional: this inline request remains a
-                    // complete, independently checked ordinary submission.
-                    lease.base=protobuf::definition_from_wire(request->definition());
+                if(lease.base)require(lease.base->matches(request->definition()),"definition identity content conflict");
+                else {
+                    const auto charge=request->definition().ByteSizeLong()*128+65536;
+                    loading=definitions.begin(key,charge);
+                    if(loading) {
+                        lease.base=protobuf::make_checked_task_definition(request->definition(),identity,registration);
+                        computation=lease.base->computation();
+                        if(lease.base->bytes()>charge) {loading.reset();lease.base.reset();}
+                    } else computation=protobuf::definition_from_wire(request->definition());
                 }
             } else if(!lease.base) {
                 response->set_missing(true);response->set_definition_id(request->definition_id());response->set_metadata_id(request->metadata_id());return;
             }
+            if(lease.base)computation=std::shared_ptr<const TaskComputationBase>(lease.base,lease.base->computation().get());
             using MetadataCache=worker_detail::TaskMetadataCache<protobuf::CheckedBroadcastMetadata>;
             MetadataCache::Key metadata_key{registration,request->owner(),identity.query_id,request->metadata_id(),identity.stage_id};
             MetadataCache::Lease metadata_lease;
@@ -731,7 +740,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                         metadata_loading=broadcast_metadata.begin(metadata_key,charge);
                         if(metadata_loading) {
                             metadata_lease.base=protobuf::make_checked_broadcast_metadata(
-                                request->metadata(),request->binding(),lease.base);
+                                request->metadata(),request->binding(),computation);
                             // Retain the original conservative charge and limits;
                             // an unexpectedly larger native representation cannot
                             // narrow the complete request's legal domain.
@@ -742,15 +751,15 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     response->set_missing(true);response->set_definition_id(request->definition_id());response->set_metadata_id(request->metadata_id());return;
                 }
                 if(metadata_lease.base) {
-                    task=protobuf::checked_broadcast_binding_from_wire(request->binding(),lease.base,*metadata_lease.base);
+                    task=protobuf::checked_broadcast_binding_from_wire(request->binding(),computation,*metadata_lease.base);
                 } else {
                     // A concurrent loader or quota refusal never makes a
                     // control RPC wait. Inline requests keep the complete path.
                     auto binding=request->binding();
                     protobuf::restore_broadcast_metadata(binding,request->metadata());
-                    task=make_remote_task_snapshot(protobuf::definition_binding_from_wire(binding,lease.base));
+                    task=make_remote_task_snapshot(protobuf::definition_binding_from_wire(binding,computation));
                 }
-            } else task=protobuf::definition_binding_from_wire(request->binding(),lease.base);
+            } else task=protobuf::definition_binding_from_wire(request->binding(),computation);
             for(size_t i=0;i<task.files.size();++i)
                 require(task.files[i].origin!=InputOrigin::ExchangeOutput || task.input_sha256.count(static_cast<uint32_t>(i)),"selected Exchange input lacks digest");
             // Only a fully checked immutable native description may be published.
@@ -758,11 +767,13 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 if(metadata_loading) {auto published=metadata_loading->publish(metadata_lease.base);if(published)metadata_lease=std::move(published);}
                 if(loading) {
                     auto published=loading->publish(lease.base);
-                    if(published){lease=std::move(published);task.spec.computation_base=lease.base;}
+                    if(published){lease=std::move(published);
+                        task.spec.computation_base=std::shared_ptr<const TaskComputationBase>(lease.base,lease.base->computation().get());}
+                    else task.spec.computation_base=lease.base->computation();
                 }
             }
             Request call;call.incarnation=request->incarnation();call.task=std::move(task);
-            call.replay_metadata=metadata_lease.base;
+            call.replay_metadata=metadata_lease.base;call.replay_definition=lease.base;
             handle(Operation::Submit,call);
             response->set_definition_id(request->definition_id());response->set_resident(bool(definitions.find(key).base));
             response->set_metadata_id(request->metadata_id());response->set_metadata_resident(bool(broadcast_metadata.find(metadata_key).base));

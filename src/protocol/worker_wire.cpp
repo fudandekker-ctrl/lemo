@@ -123,6 +123,44 @@ void apply_shared_broadcast_description(RemoteTask &task,const std::shared_ptr<c
 }
 } // namespace cspark
 namespace cspark::protobuf {
+struct CheckedTaskDefinition::Impl {
+    std::shared_ptr<const TaskComputationBase> computation;
+    std::string encoded,query,registration;
+    uint32_t stage=0;
+    mutable std::mutex mutex;
+    mutable std::weak_ptr<const std::string> replay;
+    mutable bool building=false;
+};
+const std::shared_ptr<const TaskComputationBase> &CheckedTaskDefinition::computation() const {return impl_->computation;}
+bool CheckedTaskDefinition::matches(const wire::NativeTaskFragment &value) const {return impl_->encoded==value.SerializeAsString();}
+uint64_t CheckedTaskDefinition::bytes() const {
+    return impl_->encoded.size()*64ULL+impl_->computation->encoded_fragment().size()*4ULL+4096;
+}
+std::shared_ptr<const CheckedTaskDefinition> make_checked_task_definition(const wire::NativeTaskFragment &value,
+    const TaskIdentity &identity,const std::string &registration) {
+    auto result=std::make_shared<CheckedTaskDefinition::Impl>();
+    result->computation=definition_from_wire(value);result->encoded=value.SerializeAsString();
+    result->query=identity.query_id;result->stage=identity.stage_id;result->registration=registration;
+    return std::shared_ptr<const CheckedTaskDefinition>(new CheckedTaskDefinition(std::move(result)));
+}
+std::shared_ptr<const std::string> CheckedTaskDefinition::replay_computation(const RemoteTask &task,
+    const std::function<std::shared_ptr<const std::string>()> &build) const {
+    // Only this factory-owned immutable base proves the source bytes. Neither
+    // definition_id nor a matching hash authorizes reuse for another base.
+    if(task.spec.computation_base.get()!=impl_->computation.get() || task.registration!=impl_->registration ||
+        task.spec.identity.query_id!=impl_->query || task.spec.identity.stage_id!=impl_->stage)return {};
+    {
+        std::unique_lock<std::mutex> lock(impl_->mutex,std::try_to_lock);
+        if(!lock || impl_->building)return {};
+        if(auto bytes=impl_->replay.lock())return bytes;
+        impl_->building=true;
+    }
+    std::shared_ptr<const std::string> bytes;
+    try {bytes=build();}
+    catch(...) {std::lock_guard<std::mutex> lock(impl_->mutex);impl_->building=false;throw;}
+    {std::lock_guard<std::mutex> lock(impl_->mutex);impl_->replay=bytes;impl_->building=false;}
+    return bytes;
+}
 struct CheckedBroadcastMetadata::Impl {
     struct ReplaySlot {std::weak_ptr<const std::string> body;bool building=false;};
     std::string query, encoded, registration;

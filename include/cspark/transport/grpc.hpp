@@ -13,10 +13,12 @@ namespace cspark::transport_detail {
 enum class RpcClass { Control, Lifecycle };
 std::shared_ptr<grpc::Channel> channel_for(const Endpoint &endpoint, bool data = false, bool lifecycle = false);
 std::shared_ptr<void> admit_rpc(const Endpoint &endpoint, RpcClass kind);
+std::shared_ptr<void> admit_rpc_until(const Endpoint &,RpcClass,std::chrono::steady_clock::time_point,
+    const CancellationContext &);
 void check_rpc_status(const grpc::Status &status);
 void unary(const Endpoint &endpoint,int timeout_ms,
     const std::function<grpc::Status(std::shared_ptr<grpc::Channel>,grpc::ClientContext &)> &call,
-    RpcClass kind = RpcClass::Control, const CancellationContext &cancelled = {});
+    RpcClass kind = RpcClass::Control, const CancellationContext &cancelled = {},bool wait_admission = false);
 }
 namespace cspark {
 class RpcStatusError : public std::runtime_error {

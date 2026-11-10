@@ -6,6 +6,8 @@
 #include "../native_task_fragment_fixture.hpp"
 #include "../native_resource_fixture.hpp"
 #include "../../src/worker/task_definition_cache.hpp"
+#include "../../src/worker/archive_retry.hpp"
+#include "cspark/transport/grpc.hpp"
 #include "../../src/protocol/worker_wire.hpp"
 #include "../../src/protocol/task_replay.hpp"
 #include "../../src/transport/detail.hpp"
@@ -102,6 +104,8 @@ RemoteTask broadcast_task_value() {
     object.blocks={{0,{task.spec.identity.query_id,7,0,0},"producer-incarnation",0,0}};
     object.version=broadcast_version(task,object);task.broadcasts={object};task.broadcast_metadata_eligible=true;return task;
 }
+#include "computation_replay_contracts.hpp"
+#include "archive_retry_contracts.hpp"
 #include "broadcast_description_contracts.hpp"
 #include "native_broadcast_metadata_contracts.hpp"
 #include "broadcast_replay_body_contracts.hpp"
@@ -561,5 +565,5 @@ void registered_query(const fs::path &root,bool enabled,bool capacity=true,bool 
 }
 }
 int main(){const auto root=fs::temp_directory_path()/("cspark-definition-"+std::to_string(getpid()));
-    try{result_binding_cases();replay_cases();metadata_codec_cases();shared_metadata_cases();master_broadcast_description_cases();native_broadcast_metadata_cases();broadcast_replay_body_cases();metadata_client_cases();client_cases();cache_cases();metadata_worker_cases(root/"metadata-worker",true);metadata_worker_cases(root/"metadata-zero",false);worker_cases(root/"worker");{Environment off("CSPARK_REPLAY_SHARED_BYTES","0");worker_cases(root/"replay-off");metadata_worker_cases(root/"replay-off-broadcast",true);}registered_recovery(root/"recovery");registered_recovery(root/"broadcast-recovery",true);registered_query(root/"on",true);registered_query(root/"off",false);registered_query(root/"uncached",true,false);registered_query(root/"metadata-off",true,true,false);fs::remove_all(root);std::cout<<"PASS Task definition reuse\n";return 0;}
+    try{computation_replay_cases();archive_retry_cases();result_binding_cases();replay_cases();metadata_codec_cases();shared_metadata_cases();master_broadcast_description_cases();native_broadcast_metadata_cases();broadcast_replay_body_cases();metadata_client_cases();client_cases();cache_cases();metadata_worker_cases(root/"metadata-worker",true);metadata_worker_cases(root/"metadata-zero",false);worker_cases(root/"worker");{Environment off("CSPARK_REPLAY_SHARED_BYTES","0");worker_cases(root/"replay-off");metadata_worker_cases(root/"replay-off-broadcast",true);}registered_recovery(root/"recovery");registered_recovery(root/"broadcast-recovery",true);registered_query(root/"on",true);registered_query(root/"off",false);registered_query(root/"uncached",true,false);registered_query(root/"metadata-off",true,true,false);fs::remove_all(root);std::cout<<"PASS Task definition reuse\n";return 0;}
     catch(const std::exception &error){std::cerr<<error.what()<<'\n';fs::remove_all(root);return 1;}}
