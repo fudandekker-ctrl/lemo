@@ -1,4 +1,5 @@
 #include "../../src/cli/worker_host.hpp"
+#include "cspark/worker/client.hpp"
 #include <csignal>
 #include <chrono>
 #include <thread>
@@ -10,6 +11,13 @@ void stop(int) { stopping = 1; }
 // Raw Worker RPC fixture for unit/fault tests; not a production deployment entry.
 int main(int argc, char **argv) {
     try {
+        if(argc==3 && std::string(argv[1])=="capacity") {
+            cspark::NetworkClient client(cspark::Endpoint::parse(argv[2]),1500);
+            const auto capacity=client.capacity(client.health());
+            std::cout<<"{\"slots\":"<<capacity.slots<<",\"running\":"<<capacity.running
+                     <<",\"queued\":"<<capacity.queued<<"}\n";
+            return 0;
+        }
         if ((argc != 5 && argc != 6) || std::string(argv[1]) != "serve")
             throw std::invalid_argument("worker fixture expects serve HOST PORT ROOT [ADVERTISE]");
         size_t consumed = 0;

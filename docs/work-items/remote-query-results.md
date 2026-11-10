@@ -35,7 +35,7 @@
 
 `CSPARK_STORAGE_MODE=local|cluster` 选择结果存储策略，cluster 要求 `CSPARK_RESULT_ROOT`；来源仍由既有文件登记配置决定，不自动迁移。Worker ResultStore 保留私有 URI 和原 owner/incarnation/key 协议定位。上传在状态锁外执行，publishing 阻止消费与删除；release 只围栏并取消上传，reaper 关闭读者后删除远端及本地兼容副本。后者仍受原保留额度约束。
 
-HDFS 结果消费及表 FileIO 与 Task 复用原生 HdfsReadSession，不再经回环 HTTP 桥；S3 查询结果上传复用固定 DuckDB/httpfs 文件句柄和上传生命周期，业务表发布与 HDFS CREATE 保持原实现。接口、后端选择及分段失败边界分别见 [HDFS 指南](../guides/storage/hdfs.md)与 [S3 指南](../guides/storage/s3.md)。
+HDFS 结果消费及表 FileIO 与 Task 复用原生 HdfsReadSession，不再经回环 HTTP 桥；S3 查询结果上传复用固定 DuckDB/httpfs 文件句柄和上传生命周期，业务表发布保持原实现；HDFS 原生结果模式在最终端口直写候选，WebHDFS 兼容模式继续上传已选文件。接口、后端选择及分段失败边界分别见 [HDFS 指南](../guides/storage/hdfs.md)与 [S3 指南](../guides/storage/s3.md)。
 
 远端消费先完整核对摘要，再通过原 ParquetResultStream 读取；这会增加一次完整远端校验读取，不作为性能优化交付。HDFS 另核对结果大小及跨 Range 的固定 FileStatus。Cursor 在等待其互斥锁前中断远端准备，ParquetResultStream 使用固定内核的永久停止标记，避免 I/O 重试清除取消状态。
 
@@ -67,3 +67,38 @@ Coordinator 的私有 `ResultRetentionBatch` 使用完成回调、取消通知�
 开源依据为 Spark v4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `TaskResultGetter.scala`、`TaskResultGetterSuite.scala`（有界结果处理、结果丢失/大小失败）及 `ShuffleBlockFetcherIterator.scala`（总在途与单地址限制）。采用有界准入、完成推进和原失败归属；Worker 独立结果上传、租约与未知写入回收是本项目已有合同，不迁移 JVM 线程布局，也不宣称 Spark 使用本项目的保留协议。已阅读上游源码/测试，未执行上游测试。
 
 `result_retention` 使用四个真实 gRPC 服务夹具门控完成，覆盖窗口 1/4、同 Worker 单在途、无完成时静默等待、取消前/中、同步完成、失败/真实 RPC 超时归属及排空、准备期逐 key 续租和最终屏障；`s3_write` / `hdfs_transport` 的生产 Coordinator 消费分别走窗口 1/4，保留原顺序、NULL、晚到上传及回收断言。这些是功能与并发边界验证，不是多机性能测量或完整 nightly。
+
+## HDFS SELECT 结果直写切片
+
+本轮范围：保持 DuckDB 2.0.0 与本地 Shuffle，Task75 显式标记最终 SELECT 结果端口；Worker 拥有远端候选、额度与结果租约交接，storage 仅适配固定 HDFS 客户端的编码字节操作。完成条件是正常/空/NULL结果与参考一致、无本地结果数据副本、不覆盖、取消隔离、持有读者保护、未知写入排空及删除失败保留额度。本轮实现及上述边界的范围回归、独立实例验证已完成；不扩大为业务表写入或完整 HDFS 故障族验收。
+
+采用社区 duckdb-hdfs `3fb20ef426a65b78c620ba79a8c23da6d8d45bc2` 的 `hdfs-bridge/src/client.rs` / `lib.rs` 写入、顺序写和关闭语义，并查阅 `test/sql/hdfs.test` 的 COPY/Parquet/分区写回读。只适配原生字节客户端，不导入上游基于 DuckDB 1.5.2 的元信息函数绑定或改变本项目的选择权威。每文件 actor 保留在途原生调用，Task 取消不证明服务端创建停止；原生操作排空后才允许回收。全局 I/O runtime 限为两个线程，不为每 Task 创建线程或停止其他 Task 的客户端。
+
+接口配置见 [HDFS 指南](../guides/storage/hdfs.md#select-临时结果直接写出)。本轮不扩展 S3 直写、HDFS 业务表 INSERT/CTAS、跨重启恢复或 Kerberos/透明 HA 验收。旧三节点 WebHDFS 证据仅证明旧路径，不覆盖新原生写出。
+
+原生 SDK 的 `rust/src/hdfs/proxy.rs` 对连接重试和 NameNode 切换都会重发调用，而 `connection.rs` 为每次重发分配新 call ID。创建第一次请求可能在远端迟到；即使后续重试拿到成功句柄，也不能据此证明旧 CREATE 已停止。因此适配仅对方法 `create` 禁止这两层自动重发，读取等保留原机制；首发结果不确定继续持有责任。准备入口核对原始固定 Git 源码，只修改私有 Cargo 缓存，明确重编 Release 的 hdfs-native 包，并检查 Cargo 的非 fresh 编译证据后记录收据，不能用旧包冒充修补后的制品。
+
+
+### 完成确认退避
+
+固定 `hdfs-native` `8f0f6588e54b97a37ff3a2d87a6027bb8f0aec72` 的 `FileWriter::close` 在 `complete=false` 后原先等待 500/1000/2000/4000/8000ms。本项只将早期等待缩短为 10/20/40ms 起步、逐次翻倍并截断尾段，保留15.5秒累计退避、原 RPC 错误传播/超时和确认成功后的关闭/发布条件；不增加执行阶段或 Worker 协议。策略源码由受管准备入口放入固定原生包，强制重编及输出校验不变。
+
+上游依据已读原生 `file.rs` 的关闭循环、Hadoop 3.4.2 `DFSOutputStream.completeFile` 的有界退避和 `TestDFSOutputStream` 的关闭失败/恢复断言；Java 默认起步400ms，不能把换客户端等同于消除等待。适配保留完成确认和在途调用排空，改变的是早期轮询节奏。当前实现已补：立即成功无等待、10/20/40ms恢复、持续false耗尽15500ms、8秒后才就绪仍可成功、RPC错误不重复、取消通知与条件变量谓词同锁以防丢失唤醒、取消前台等待但后台关闭/其他文件继续，以及 Worker 候选在关闭未确认/取消后不发布、不提前归还额度。最终源码指纹 `bc759df7ce12bef7b5d65ce9491ae44c084a280defae8f3f930d62c4bac1cdf5`，Linux Release `cspark` SHA256 `4562fa7a5731bb1a122e2392077099bf0ecfca56305d8b14814537898c8de568`。本地原生 SDK 的10个契约用例通过，其中预算使用虚拟时钟，取消握手用例验证互斥协议，不声称复现所有真实调度交错。最新14项范围回归中13项通过，`hdfs_transport` 在并行运行触发原30秒整体超时；同制品、同原时限单独复核19.65秒通过，未改阈值或强度，不宣称并行超时根因已解决。报告分别为 `runs/hdfs-complete-backoff-20261110/regression-final/report.json` 与 `hdfs-transport-recheck/report.json`。
+
+独立HDFS新增门控实际 `complete` RPC 的取消检查：前台取消后 Worker `running=0/queued=0`，候选仍存在、同Worker另一单Task查询成功，放行后晚到关闭和回收完成。该真实注入发生在RPC在途阶段；退避sleep阶段取消由真实CsparkControl与人工actor的Rust契约测试覆盖，两者不混称同一实测。已有不覆盖、读取持有、DELETE503、未知CREATE仅派发一次/保留责任等场景保持通过。实际报告为 `runs/hdfs-complete-backoff-20261110/live-runner/report.json` 与 `live/report.html`，自有容器和私有数据清理，Master预约的closed/draining语义未变。
+
+同一新制品的WebHDFS兼容/原生路径，沿用100/10万/100万行、NULL、128字符载荷、原样SQL与输入文件，每档预热后5组交替配对；36次完整结果与类型摘要均一致。本轮原生中位数为0.139/1.924/16.650秒，三档各5/5组快于兼容路径；兼容路径小结果本轮3组触发约400ms关闭重试，不能将其与上轮差异归因于本修复。原生关闭的15个正式样本确认间隔11–18ms，消除了原500ms起步等待。上轮原生0.630/2.395/17.097秒仅作为同输入/SQL/结果摘要已核验的跨轮参考，不当成本轮配对。具体原始轮次、范围、CPU/IO和NameNode日志定位见 `runs/hdfs-complete-backoff-20261110/performance/report.html` 与 `performance-runner/report.json`。只证明本次单主机私有NN/DN、复制数1、4CPU/10GiB、热缓存的三档结果；不外推冷盘、多机或全部SQL收益。
+
+### 本轮原生写出验证
+
+Linux Release 源码指纹 `12fac6efb8c83b16e2272c9a4a8c4d731aff157017b37d96e380a016fe9081c9`，`cspark` SHA256 `b4f5dfd6acb868a8ac68ebba333ec4136cce9183c1cd3f8ed47f3b2cc602d2cd`。独立实例位于 193 非根分区，预算 2 CPU/6 GiB，使用全新 NameNode/DataNode、Master、双槽 Worker、PG 与故障代理；4096 行固定 Parquet，含 NULL 与中文。实际报告为 `runs/hdfs-direct-results-20261109/live/report.html`，统一入口报告为 `runs/hdfs-direct-results-20261109/live-runner-v3/report.json`。
+
+正常 SELECT、空结果、NULL/中文及有序结果均一致。PG Portal 保持打开时，HDFS 中存在已选最终 Task 候选，最终 Task 未观察到本地 Parquet 数据副本；文件观察器同时捕获普通 Stage 的本地 Shuffle 文件。关闭读者后注入 DELETE 503，文件和候选责任仍保留，放行后回收；真实字节额度及保留额度归还由本地 `hdfs_result_contract` 断言，不从文件存在推导额度数值。
+
+NameNode CREATE 持续停顿时，PG 取消返回 `57014`，Worker `running=0/queued=0`，此时代理仍未放行；同一 Worker 的另一条单 Task 查询成功，放行后迟到创建被回收。Master 原有预约仍保留到 Query 排空：双槽实例中本例保留一个预约，另一查询使用另一个可调度槽位，未修改该协议。前一次两 Task 占满预约时，后一查询等待调度的报告保留在 `live-runner-v2`，不能把 Worker 运行槽位归零解释为 Master 预约已经全部归还。
+
+预先存在的候选文件保持原字节，未派发 CREATE。另将一次实际 CREATE 的响应丢弃，观察同一路径仅发送一次 CREATE，未知文件及责任继续保留，未误删或声称自动恢复；自有环境退出后清理私有数据目录。本轮容器全部回收；前后核对的 12 个原有持久服务身份未变，其他瞬时容器变化另记，不把无关任务自行退出算成本轮影响。
+
+最终范围回归 `runs/hdfs-direct-results-20261109/regression-final/report.json` 共 21 项主测试与 6 项辅助检查通过；其源码指纹为 `b93950efe9f188cb22bd8014fb472bdf666c12d7e239d4791bb195df25bb7066`。之后只补只读 Git 缓存准备入口及配套测试，运行代码/原生补丁未变，SDK 库与契约制品组合摘要仍为 `fd765032f32ad2168ef20df29d0c5771e36db0861e082b08fe14a51993b4d8fa`；补验见 `runner-cache` 与 `native-cache-contract` 报告。独立源码快照审查覆盖最终运行机制及准备入口，未发现未闭合的可操作问题。
+
+原生客户端 `FileWriter`/Replicated/Striped writer 的错误出口保留原写协议及恢复选择，仅补发送、ACK、心跳任务的 abort-and-join。`hdfs_writer_contract` 从实际固定补丁源码抽取 Pipeline 方法，使用真实 Tokio 子任务 guard 验证正常关闭、主动中断、ACK 错误均在子任务退出后返回；这不是实际 DataNode ACK 损坏试验。真实实例仅覆盖单 NN/单 DN、简单认证、CREATE 门控及响应丢失，不覆盖 HA、Kerberos、EC、进程重启恢复或完整 TPC-DS/性能比较。

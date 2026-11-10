@@ -118,6 +118,13 @@ void replay_cases() {
         check(first.flatten()==text && first==TaskReplayProof(text) && first==second,"replay differs from old canonical bytes/escaping");
         bool shared=false;for(const auto &left:first.pieces())for(const auto &right:second.pieces())if(left==right)shared=true;
         check(shared && first.pieces().size()>1,"replay did not share immutable common bytes");
+        auto result=task;result.spec.result_port=0;
+        const auto result_text=encode_remote_task(result);const auto result_proof=make_task_replay(result,share);
+        check(result_proof.flatten()==result_text && result_proof.pieces().size()>1,"Task75 wrapper changed segmented canonical or lost sharing");
+        check(!(result_proof==first),"replay ignored explicit result intent");
+        check(make_task_replay(protobuf::definition_binding_from_wire(protobuf::definition_binding_to_wire(result),result.spec.computation_base),share)==result_proof,
+            "Task75 full/reference replay mismatch");
+        check(make_task_replay(decode_remote_task(result_text),share)==result_proof,"saved Task75 replay changed wrapper");
         auto restored=decode_remote_task(text);check(make_task_replay(restored,share)==first,"saved/legacy decode changed replay");
         const auto binding=protobuf::definition_binding_to_wire(task);auto decoded=protobuf::definition_binding_from_wire(binding,task.spec.computation_base);
         check(make_task_replay(decoded,share)==first,"full/reference reconstruction changed replay");
@@ -163,6 +170,24 @@ void replay_cases() {
     cache.clear("replacement");check(!loading->publish(owned(escaped)),"late replay loader survived registration replacement");
 }
 
+void result_binding_cases() {
+    auto task=task_value();task.spec.result_port=0;
+    check(protobuf::from_wire(protobuf::to_wire(task)).spec.result_port==task.spec.result_port,
+        "full request lost final result port");
+    auto binding=protobuf::definition_binding_to_wire(task);
+    check(protobuf::definition_binding_from_wire(binding,task.spec.computation_base).spec.result_port==task.spec.result_port,
+        "definition reference lost final result port");
+    task.spec.result_port.reset();
+    check(!protobuf::definition_binding_from_wire(protobuf::definition_binding_to_wire(task),task.spec.computation_base).spec.result_port,
+        "definition reference turned Shuffle output into final result");
+    task=broadcast_task_value();task.spec.result_port=0;
+    binding=protobuf::definition_binding_to_wire(task);
+    auto metadata=protobuf::take_broadcast_metadata(binding);
+    check(bool(metadata) && binding.spec().has_result_port(),"Broadcast extraction removed final result binding");
+    protobuf::restore_broadcast_metadata(binding,*metadata);
+    check(protobuf::definition_binding_from_wire(binding,task.spec.computation_base).spec.result_port==task.spec.result_port,
+        "Broadcast restoration lost final result port");
+}
 void metadata_codec_cases() {
     auto task=broadcast_task_value();const auto original=protobuf::definition_binding_to_wire(task);auto binding=original;
     auto metadata=protobuf::take_broadcast_metadata(binding);check(bool(metadata),"missing Broadcast metadata");
@@ -493,5 +518,5 @@ void registered_query(const fs::path &root,bool enabled,bool capacity=true,bool 
 }
 }
 int main(){const auto root=fs::temp_directory_path()/("cspark-definition-"+std::to_string(getpid()));
-    try{replay_cases();metadata_codec_cases();metadata_client_cases();client_cases();cache_cases();metadata_worker_cases(root/"metadata-worker",true);metadata_worker_cases(root/"metadata-zero",false);worker_cases(root/"worker");{Environment off("CSPARK_REPLAY_SHARED_BYTES","0");worker_cases(root/"replay-off");metadata_worker_cases(root/"replay-off-broadcast",true);}registered_recovery(root/"recovery");registered_recovery(root/"broadcast-recovery",true);registered_query(root/"on",true);registered_query(root/"off",false);registered_query(root/"uncached",true,false);registered_query(root/"metadata-off",true,true,false);fs::remove_all(root);std::cout<<"PASS Task definition reuse\n";return 0;}
+    try{result_binding_cases();replay_cases();metadata_codec_cases();metadata_client_cases();client_cases();cache_cases();metadata_worker_cases(root/"metadata-worker",true);metadata_worker_cases(root/"metadata-zero",false);worker_cases(root/"worker");{Environment off("CSPARK_REPLAY_SHARED_BYTES","0");worker_cases(root/"replay-off");metadata_worker_cases(root/"replay-off-broadcast",true);}registered_recovery(root/"recovery");registered_recovery(root/"broadcast-recovery",true);registered_query(root/"on",true);registered_query(root/"off",false);registered_query(root/"uncached",true,false);registered_query(root/"metadata-off",true,true,false);fs::remove_all(root);std::cout<<"PASS Task definition reuse\n";return 0;}
     catch(const std::exception &error){std::cerr<<error.what()<<'\n';fs::remove_all(root);return 1;}}

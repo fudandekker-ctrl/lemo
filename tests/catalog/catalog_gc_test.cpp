@@ -1,4 +1,5 @@
 #include "../schema_fixture.hpp"
+#include "legacy_receipt_fixture.hpp"
 #include "cspark/catalog/catalog.hpp"
 #include <atomic>
 #include <functional>
@@ -24,7 +25,7 @@ int main() {
         store.reserve_files(orphan.request_id, {orphan.metadata_uri, "s3://bucket/data", "s3://bucket/unconfirmed", "s3://bucket/size-only"});
         store.record_published_file(orphan.request_id, {orphan.metadata_uri, 10, std::string(64, 'a')});
         store.record_published_file(orphan.request_id, {"s3://bucket/data", 20, std::string(64, 'b')});
-        store.record_published_file(orphan.request_id, {"s3://bucket/size-only", 30});
+        test::seed_size_only_receipt(root / "catalog.sqlite", {"s3://bucket/size-only", 30});
         conflict([&] { store.fence_orphan_files(orphan.request_id); });
         store.abort_write(orphan.request_id);
         conflict([&] { store.fence_orphan_files(orphan.request_id); });
@@ -63,13 +64,19 @@ int main() {
         conflict([&] { reopened.register_reference_group(grouped.request_id, manifest, {leaf}); });
         reopened.seal_reference_groups(grouped.request_id, {grouped.metadata_uri}, {manifest});
         auto index = reopened.reference_index(grouped.request_id);
-        check(index && index->roots.size() == 2 && index->groups.size() == 1 &&
-              reopened.references(grouped.request_id)->size() == 4, "new index or old flattened lookup lost edges");
+        check(index && index->roots == std::vector<std::string>({grouped.metadata_uri, manifest.uri}) &&
+              index->groups.size() == 1 && index->groups[0].uri == manifest.uri &&
+              index->groups[0].bytes == manifest.bytes && index->groups[0].sha256 == manifest.sha256,
+              "new reference index lost roots or group descriptor");
         reopened.seal_reference_groups(grouped.request_id, {grouped.metadata_uri}, {manifest});
         conflict([&] { reopened.seal_reference_groups(grouped.request_id, {grouped.metadata_uri}, {}); });
         check(reopened.commit(grouped).revision == 3 && reopened.snapshot_reference_index(grouped.table_id, 3)->groups.size() == 1,
               "commit lost hierarchical edges");
+        // Compatibility: expand and deduplicate the full closure, then replay historical backfill.
+        const std::vector<std::string> expected_closure{external, leaf, grouped.metadata_uri, manifest.uri};
+        check(reopened.references(grouped.request_id).value() == expected_closure, "legacy write lookup lost expanded edges");
         const auto closure = *reopened.snapshot_references(grouped.table_id, 3);
+        check(closure == expected_closure, "legacy snapshot lookup lost expanded edges");
         reopened.backfill_references(grouped.table_id, 3, grouped.metadata_uri, closure);
         check(reopened.snapshot_reference_index(grouped.table_id, 3)->groups.size() == 1, "legacy backfill rewrote hierarchy");
         auto reuse = grouped; reuse.request_id = "reuse-group"; reuse.expected_revision = 3; reuse.metadata_uri = "s3://bucket/reuse.json";

@@ -149,6 +149,7 @@ class Environment:
         self.deps = self.root / '.deps'
         self.base = local_path(root, self.deps / 'test-runner')
         self.grpc = self.base / 'grpc-1.76.0'
+        self.hdfs_writer = Path(args.hdfs_writer_root).absolute() if getattr(args, 'hdfs_writer_root', None) else self.base / 'hdfs-writer'
         self.hdfspp = Path(args.hdfspp_root).absolute() if getattr(args, 'hdfspp_root', None) else self.base / 'hdfspp-3.4.2'
         self.duckdb = Path(args.duckdb_root).absolute() if args.duckdb_root else self.base / 'duckdb-2.0.0'
         self.diagnostic_source = None
@@ -294,6 +295,12 @@ class Environment:
                         lambda: self.provision('duckdb_root', 'bootstrap_duckdb.py', ['--cpp', '--request-cancellation', '--jobs', str(self.args.build_jobs), '--destination', self.duckdb]))
             require(lambda: 'pg_deps' in native_verified or verify_pg(self.root, self.pg), 'PG version/patch provenance mismatch',
                     lambda: self.provision('pg_deps', 'bootstrap_pg.py', ['--deps', self.pg, '--jobs', str(self.args.build_jobs)]))
+        if 'hdfs_writer' in features:
+            sdk = load_module(self.root, 'bootstrap_hdfs_extension')
+            writer_arguments = ['--destination', self.hdfs_writer, '--jobs', str(self.args.build_jobs)]
+            if getattr(self.args, 'hdfs_writer_git_bundle', None):writer_arguments += ['--git-bundle', self.args.hdfs_writer_git_bundle]
+            require(lambda: sdk.verified(self.root, self.hdfs_writer), 'native HDFS writer provenance mismatch',
+                    lambda: self.provision('hdfs_writer_root', 'bootstrap_hdfs_extension.py', writer_arguments))
         if 'hdfspp' in features:
             sdk = load_module(self.root, 'bootstrap_hdfspp')
             if not getattr(self, 'grpc_prefix', ''):
@@ -404,7 +411,7 @@ class Environment:
         project_build.save(self.metadata, requested)
 
     def cmake_arguments(self, features):
-        return ['-DCSPARK_HDFSPP_ROOT=' + (str(self.hdfspp) if 'hdfspp' in features else ''), '-DCSPARK_GRPC_SOURCE=' + str(self.grpc), '-DDUCKDB_ROOT=' + str(self.duckdb), '-DCSPARK_PG_FRONTEND_DEPS=' + str(self.pg),
+        return ['-DCSPARK_HDFS_WRITER_ROOT=' + (str(self.hdfs_writer) if 'hdfs_writer' in features else ''), '-DCSPARK_HDFSPP_ROOT=' + (str(self.hdfspp) if 'hdfspp' in features else ''), '-DCSPARK_GRPC_SOURCE=' + str(self.grpc), '-DDUCKDB_ROOT=' + str(self.duckdb), '-DCSPARK_PG_FRONTEND_DEPS=' + str(self.pg),
                 '-UDUCKDB_INCLUDE_DIR', '-UDUCKDB_LIBRARY',
                 '-DCSPARK_DUCKDB_EXTENSIONS=' + str(self.extensions),
                 '-DCSPARK_HUDI_BRIDGE=' + str(self.hudi / 'run'),
@@ -420,6 +427,9 @@ class Environment:
                  'grpc_commit': load_module(self.root, 'bootstrap_grpc').COMMIT} if 'native' in features else {}
         if 'native' in features:
             paths['grpc_prefix'] = getattr(self, 'grpc_prefix', '')
+        if 'hdfs_writer' in features:
+            paths['hdfs_writer'] = str(self.hdfs_writer)
+            paths['hdfs_writer_receipt'] = digest(self.hdfs_writer / 'receipt.json')
         if 'hdfspp' in features:
             paths['hdfspp'] = str(self.hdfspp)
             paths['hdfspp_receipt'] = digest(self.hdfspp / 'receipt.json')

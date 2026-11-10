@@ -24,6 +24,72 @@ from bootstrap_iceberg import extract_source
 
 
 class Contracts(unittest.TestCase):
+    def test_hdfs_toolchain_range_download_checks_ranges_and_assembles(self):
+        import bootstrap_hdfs_extension as writer
+        payload=b'a'*(2*1024*1024)+b'final'
+        def response(request, **kwargs):
+            interval=request.get_header('Range').split('=')[1]
+            start,end=map(int,interval.split('-'))
+            result=io.BytesIO(payload[start:end+1])
+            result.status=206
+            result.headers={'Content-Range':f'bytes {start}-{end}/{len(payload)}'}
+            return result
+        with tempfile.TemporaryDirectory() as temporary:
+            target=Path(temporary)/'archive.download'
+            with patch.object(writer.urllib.request,'urlopen',side_effect=response):
+                self.assertTrue(writer.range_download('https://example.test/archive',target))
+            self.assertEqual(target.read_bytes(),payload)
+            shutil.rmtree(target.with_name(target.name+'.parts'))
+            def invalid(request, **kwargs):
+                result=response(request,**kwargs)
+                if request.get_header('Range')!='bytes=0-0':result.headers['Content-Range']='invalid'
+                return result
+            target.unlink()
+            with patch.object(writer.urllib.request,'urlopen',side_effect=invalid):
+                with self.assertRaisesRegex(RuntimeError,'range response differs'):
+                    writer.range_download('https://example.test/archive',target)
+            self.assertFalse(target.exists())
+
+    def test_native_hdfs_create_patch_and_private_source_protection(self):
+        import bootstrap_hdfs_extension as writer
+        original=('Err(HdfsError::IOError(ref e)) if attempt == 0 => {\n'
+                  'Err(_) if attempts >= self.proxy_connections.len() - 1 => return result,\n')
+        revision='8f0f6588e54b97a37ff3a2d87a6027bb8f0aec72'
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary)
+            path=root/'cargo-home/git/checkouts/native/8f0f658/rust/src/hdfs/proxy.rs'
+            path.parent.mkdir(parents=True);path.write_text(original)
+            with patch.object(writer.subprocess,'check_output',side_effect=[revision,original]):
+                writer.prevent_create_replay(root)
+            updated=path.read_text()
+            self.assertIn('attempt == 0 && method_name != "create"',updated)
+            self.assertIn('method_name == "create" || attempts >=',updated)
+            with patch.object(writer.subprocess,'check_output',side_effect=[revision,original]):
+                writer.prevent_create_replay(root)
+            self.assertEqual(path.read_text(),updated)
+            path.write_text(updated+'// unknown modification\n')
+            with patch.object(writer.subprocess,'check_output',side_effect=[revision,original]):
+                with self.assertRaisesRegex(RuntimeError,'unrecognized modifications'):
+                    writer.prevent_create_replay(root)
+            self.assertTrue(path.read_text().endswith('// unknown modification\n'))
+        with tempfile.TemporaryDirectory() as temporary, tempfile.TemporaryDirectory() as foreign:
+            root=Path(temporary);outside=Path(foreign)/'rust/src/hdfs/proxy.rs'
+            outside.parent.mkdir(parents=True);outside.write_text(original)
+            link=root/'cargo-home/git/checkouts/native/8f0f658'
+            link.parent.mkdir(parents=True);link.symlink_to(foreign,target_is_directory=True)
+            with self.assertRaisesRegex(RuntimeError,'escapes private Cargo cache'):
+                writer.prevent_create_replay(root)
+            self.assertEqual(outside.read_text(),original)
+
+    def test_native_hdfs_requires_actual_patched_package_rebuild(self):
+        import bootstrap_hdfs_extension as writer
+        bridge={'reason':'compiler-artifact','target':{'name':'hdfs_bridge'},'fresh':False}
+        native={'reason':'compiler-artifact','target':{'name':'hdfs_native'},'fresh':True}
+        with self.assertRaisesRegex(RuntimeError,'was not rebuilt'):
+            writer.require_native_rebuild(json.dumps(bridge)+'\n'+json.dumps(native))
+        native['fresh']=False
+        writer.require_native_rebuild(json.dumps(native))
+
     def test_multiple_archive_caches_preserve_sources_and_existing_downloads(self):
         from types import SimpleNamespace
         with tempfile.TemporaryDirectory() as tmp:
@@ -55,9 +121,11 @@ class Contracts(unittest.TestCase):
         with patch.object(prepare_dev, 'default_jobs', return_value=(1,1)), \
                 patch.object(prepare_dev.subprocess, 'run', side_effect=capture), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(prepare_dev.main(['--phase','environment','--cache-from','/cache/first',
-                                              '--cache-from','/cache/second']), 0)
+                                              '--cache-from','/cache/second', '--hdfs-writer-git-bundle','/cache/native.bundle']), 0)
         self.assertEqual(len(calls), 2)
         for command in calls:
+            self.assertIn('--hdfs-writer-git-bundle', command)
+            self.assertEqual(command[command.index('--hdfs-writer-git-bundle')+1], '/cache/native.bundle')
             self.assertEqual([command[i+1] for i,v in enumerate(command) if v=='--cache-from'],
                              ['/cache/first','/cache/second'])
         self.assertEqual(runner.parser().parse_args(['--cache-from','/cache/first','--cache-from','/cache/second']).cache_from,
@@ -605,9 +673,9 @@ class Contracts(unittest.TestCase):
     def test_source_selection_is_complete(self):
         commands, tiers = runner.source_tests(runner.ROOT)
         selected = runner.select_tests(commands, tiers, 'all', [])
-        self.assertEqual(set(selected['main']), set(commands)-{'hdfs_native'})
+        self.assertEqual(set(selected['main']), set(commands)-{'hdfs_native', 'hdfs_result_contract'})
         self.assertEqual(selected['metadata'], ['iceberg_store', 'metadata_runtime'])
-        self.assertEqual(set(selected['auxiliary']), set(runner.AUXILIARY)-{'membership_remote', 'membership_process_remote', 'scheduler_process_remote', 'scheduler_remote', 'tpcds_remote', 's3_cancel_remote', 'duckdb_initialization', 'hdfspp_contract'})
+        self.assertEqual(set(selected['auxiliary']), set(runner.AUXILIARY)-{'membership_remote', 'membership_process_remote', 'scheduler_process_remote', 'scheduler_remote', 'tpcds_remote', 's3_cancel_remote', 'duckdb_initialization', 'hdfspp_contract', 'hdfs_results_remote', 'hdfs_results_performance', 'hdfs_writer_contract'})
         self.assertNotIn('hdfs_native', selected['main'])
         native = runner.select_tests(commands, tiers, 'all', ['hdfs_native'])
         self.assertEqual(native['main'], ['hdfs_native'])

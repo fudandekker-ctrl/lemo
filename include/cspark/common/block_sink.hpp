@@ -13,6 +13,7 @@ public:
 class BlockSinkFactory {
 public:
     virtual ~BlockSinkFactory() = default;
+    virtual void request_stop() {}
     // The hint is a Worker-local correlation label, not a required file path.
     virtual std::unique_ptr<BlockSink> create(const std::string &hint) = 0;
 };

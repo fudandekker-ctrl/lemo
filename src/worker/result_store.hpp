@@ -7,6 +7,7 @@
 #include <chrono>
 #include <map>
 
+namespace cspark {class HdfsResultEntry;}
 namespace cspark::worker_detail {
 // Acquired under Worker state locking. Its lifetime pins ordinary task output;
 // destroy outside that lock. The store never owns or inspects Attempt receipts.
@@ -79,6 +80,8 @@ private:
         std::string remote_uri;
         std::shared_ptr<std::atomic<bool>> publication_stop = std::make_shared<std::atomic<bool>>(false);
         bool remote_confirmed = false;
+        std::shared_ptr<HdfsResultEntry> hdfs_candidate;
+        std::shared_ptr<const ManagedBuffer> candidate_pin;
     };
     bool release_locked(const std::string &, std::unique_lock<std::mutex> &, bool background = false);
     std::filesystem::path directory_;

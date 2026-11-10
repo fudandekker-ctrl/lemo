@@ -35,6 +35,8 @@
 <a id="type-semantics-stages"></a>
 ## 类型、计算语义与扩展的渐进顺序
 
+另登记候选大项：[PG 语义前端迁移](../design/frontend.md#pg-semantic-frontend-migration)。实施范围、兼容策略和验收待专项设计，当前 DuckDB 语义基准保持；本项与减少前端类型请求分别推进。
+
 目标契约见[标准设计](../design/README.md#type-computation-contract)，差异决策见[迁移评估](../reference/type-semantics-differences.md#semantic-baseline-migration)。已有文档设计、固定版本源码梳理及UUID/BLOB/微秒TIMESTAMP/TIME/TIMESTAMPTZ及窄/无符号整数纵向接入；既有数值/文本差异仍待逐项收敛。当前状态与验收以开发进展为准，各阶段完成不自动授权下一实现阶段。
 
 已接入类型与暂缓边界见[类型系统详细设计](../design/types.md)。剩余类型按无损存储、PG表示、递归Schema/字典等依赖暂缓；下表是未来实施依赖，不是继续执行的任务清单。

@@ -2,7 +2,23 @@
 
 本文维护当前读取配置、身份和资源约束。真实单机验证方法见[测试指南](../../testing/environments/hdfs.md)，固定环境结果见[历史证据](../../history/real-hdfs-validation.md)。HDFS 业务表写入、认证、HA 和物理多机能力不由现有读取接口推导支持。
 
-普通 SELECT 可通过[local/cluster 存储模式](../deployment/cluster.md#local--cluster-存储模式)将临时查询结果写入独占 HDFS 前缀，使用不覆盖的 WebHDFS CREATE 和非递归 DELETE；这是结果租约能力，不代表 HDFS 业务表 INSERT/CTAS 或事务提交已经支持。
+普通 SELECT 可通过[local/cluster 存储模式](../deployment/cluster.md#local--cluster-存储模式)将临时查询结果写入独占 HDFS 前缀，使用不覆盖的候选写入和非递归 DELETE；这是结果租约能力，不代表 HDFS 业务表 INSERT/CTAS 或事务提交已经支持。
+
+## SELECT 临时结果直接写出
+
+含原生写入依赖的构建使用 `python3 scripts/prepare_dev.py --with-hdfs-writer`。依赖固定为社区 `duckdb-hdfs` 提交 `3fb20ef426a65b78c620ba79a8c23da6d8d45bc2` 的 Rust 客户端桥接、其 Cargo.lock 固定的 `hdfs-native` 提交 `8f0f6588e54b97a37ff3a2d87a6027bb8f0aec72`，以及工作区内的 Rust 1.88.0 工具链；DuckDB 保持 2.0.0。只接入编码字节写入，不加载社区的元信息 SQL 函数或替换现有读取后端。
+
+在 `cluster` 且结果根为 HDFS 时，含该依赖的 Worker 默认使用 native 写入；`CSPARK_HDFS_RESULT_WRITE=native` 显式要求此能力，未构建则拒绝启动。`CSPARK_HDFS_RESULT_WRITE=webhdfs` 保留先本地封存、选中后上传的兼容路径；未包含可选依赖且未显式要求 native 的旧部署仍走兼容路径。RPC 地址由 `CSPARK_HDFS_RPC_ENDPOINT=host:port` 指定，逻辑 namespace、WebHDFS 清理端点及用户沿用现有配置；需要额外 Hadoop 配置时使用独立的 `HADOOP_CONF_DIR`。
+
+Master 通过 Task75 的 `result_port` 明确 SELECT 最终输出端口。只有该端口由 DuckDB 原生 Parquet writer 直接写入独占 HDFS 候选文件，没有本地 Parquet 数据副本；本地仍有候选清单、Shuffle、Broadcast、spill 和日志。写入必须关闭成功才能形成候选回执，Master 仍选择唯一有效 Attempt；RetainResult 只固定已选候选，不重新编码或上传。消费仍校验完整 SHA256，再走既有原生读取和有界结果批次。
+
+Worker 候选所有者在派发 CREATE 前登记责任，`overwrite=false`；已存在的文件不能被覆盖或由本次失败清理删除。候选按实际编码字节占用独立 8 GiB/4096 条预算，已选结果继续受原保留预算约束。CREATE 前先检查已存在对象；CREATE 在连接重试与 NameNode 切换两层均禁止自动重发，其他操作沿用原重试。CREATE 派发后发生未知错误时，不推断本次未创建，也不凭文件存在删除它：继续保留责任，需取得所有权证据或由操作者处理独占前缀。原生调用取消只让对应 Task 退出等待，在途 RPC 持有独立字节和候选责任，排空后再由现有 reaper 删除。固定原生客户端的发送、ACK 与心跳子任务在错误出口均须中断并等待退出，不能以丢弃 JoinHandle 当作排空。未选中候选未排空或删除失败时 Query 保持 draining；已交付结果租约独立于 Query 关闭。全部产物/结果/传输读者退出、删除成功后才归还相应额度。
+
+完成确认只在 NameNode 返回 `complete=false` 时退避。固定客户端适配采用 10、20、40ms 起步并逐次翻倍，最后一段截断到剩余预算；累计退避等待仍为上游五段等待之和 15.5 秒。该预算不包含 RPC 执行时间，原单次 RPC 错误/超时策略保持不变，不宣称 15.5 秒端到端硬超时。首次确认成功不等待，RPC 错误不在此层重试；预算耗尽按原错误失败，不形成可发布回执。前台取消标记与条件变量等待谓词在同一互斥锁下更新/通知，避免检查与挂起之间丢失唤醒；取消不丢弃在途确认或停止其他文件的运行时，后台关闭排空及删除成功前继续持有责任和额度。
+
+原生字节适配由 storage 拥有；候选发布、租约交接、取消和清理策略由 Worker 拥有。桥接使用有界的共享 I/O 运行时及每文件独立命令流，取消一个文件不停止共享运行时。进程被强制终止后的孤儿仍需依据独占前缀人工清理，不声称内存账本支持跨重启恢复。
+
+原生 SELECT 写出已通过范围回归及独立 Linux HDFS 实例验证，具体制品、取消/清理边界及未覆盖范围见[工作项](../../work-items/remote-query-results.md#hdfs-select-结果直写切片)。旧 WebHDFS 上传证据不替代该路径的验证。
 
 ## 原生 WebHDFS 读取基础层
 

@@ -22,7 +22,7 @@ void compatible(const WorkerInventory &inventory, const std::string &id) {
         "invalid Worker registration readiness protocol/order");
     require(!inventory.registration_ready || (!inventory.installed_registration.empty() && !inventory.retiring_attempts),
         "invalid Worker registration readiness");
-    require(inventory.worker_id==id && inventory.duckdb_version=="v2.0.0" && inventory.task_protocol>=5 && inventory.task_protocol<=74 && inventory.remote_protocol==10 &&
+    require(inventory.worker_id==id && inventory.duckdb_version=="v2.0.0" && inventory.task_protocol>=5 && inventory.task_protocol<=75 && inventory.remote_protocol==10 &&
         inventory.hash_semantics=="duckdb_hash_2_0_0" && inventory.task_result_protocol<=1 && inventory.task_definition_protocol<=1 && inventory.broadcast_metadata_protocol<=1, "incompatible Worker identity/protocol/DuckDB/hash");
 }
 void require_same_capabilities(const WorkerInventory &old, const WorkerInventory &next) {

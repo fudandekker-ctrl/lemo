@@ -172,6 +172,7 @@ wire::TaskSpec task_spec_to_wire(const TaskSpec &value, bool computation) {
     for (const auto &item : value.inputs) *result.add_inputs() = to_wire(item);
     result.set_output_directory(value.output_directory.string());
     result.set_sparse_shuffle(value.sparse_shuffle);
+    if(value.result_port)result.set_result_port(*value.result_port);
     for (const auto &item : value.input_ports) *result.add_input_ports() = to_wire(item);
     for (const auto &item : value.output_ports) *result.add_output_ports() = to_wire(item);
     if (value.table_output) *result.mutable_table_output() = to_wire(*value.table_output);
@@ -189,6 +190,7 @@ TaskSpec task_spec_from_wire(const wire::TaskSpec &value, std::shared_ptr<const 
     for (const auto &item : value.inputs()) decoded.inputs.push_back(from_wire(item));
     decoded.output_directory = value.output_directory();
     decoded.sparse_shuffle = value.sparse_shuffle();
+    if(value.has_result_port())decoded.result_port=value.result_port();
     for (const auto &item : value.input_ports()) decoded.input_ports.push_back(from_wire(item));
     for (const auto &item : value.output_ports()) decoded.output_ports.push_back(from_wire(item));
     if (value.has_table_output()) decoded.table_output = from_wire(value.table_output());

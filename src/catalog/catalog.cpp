@@ -481,6 +481,7 @@ void CatalogStore::record_published_file(const std::string &request_id, const Pu
     require(intent.next(), "unknown write intent");
     if (decode_state(intent.text(0)) != WriteState::Prepared)
         throw CatalogConflict("catalog: cannot add publication receipt to terminated write");
+    require(!file.sha256.empty(), "new publication receipt requires nonempty SHA-256");
     Statement insert(db, "INSERT INTO published_files(uri,bytes,sha256) VALUES(?,?,?)"); insert.bind(1, key); insert.bind(2, file.bytes); insert.bind(3, file.sha256); insert.next();
     transaction.commit();
 }

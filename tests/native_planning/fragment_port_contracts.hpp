@@ -2,6 +2,7 @@
 #include "cspark/native_planning/fragment.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/relation.hpp>
+#include <duckdb/main/relation/table_function_relation.hpp>
 #include <duckdb/parser/parser.hpp>
 #include <stdexcept>
 
@@ -32,14 +33,24 @@ inline void verify_fragment_port_contracts() {
             original.context->RunFunctionInTransaction([&] { result.root = plan.root->Copy(*original.context); result.root->ResolveOperatorTypes(); });
             return result;
         };
-        const auto inputs = [&] {
+        const auto inputs = [&](bool eager = false) {
             std::vector<NativeFragmentInput> result;
-            result.push_back({a, encoding.TableFunction(native_source_function(1))->GetQueryNode()});
-            result.push_back({b, encoding.TableFunction(native_source_function(2))->GetQueryNode()});
+            const auto query = [&](uint32_t port) {
+                auto relation = d::make_shared_ptr<d::TableFunctionRelation>(encoding.context,
+                    native_source_function(port), d::vector<d::Value>{}, nullptr, eager);
+                return relation->GetQueryNode();
+            };
+            result.push_back({a, query(1)});
+            result.push_back({b, query(2)});
             return result;
         };
         auto owned = copy(); auto bindings = inputs();
         rebind_native_fragment_inputs(encoding, owned, bindings);
+        auto eager_owned = copy(); auto eager_bindings = inputs(true);
+        rebind_native_fragment_inputs(encoding, eager_owned, eager_bindings);
+        check(serialize_native_fragment(encoding, owned).payload ==
+            serialize_native_fragment(encoding, eager_owned).payload,
+            "lazy source query changed the complete serialized native plan");
         const auto sources = native_fragment_sources(*owned.root);
         check(sources.size() == 2 && sources[0].port == 1 && sources[1].port == 2,
             "owned proxy remap leaked session source IDs");

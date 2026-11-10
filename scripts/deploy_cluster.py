@@ -129,7 +129,14 @@ def pack(args):
         from bootstrap_hdfspp import verified
         check(verified(source, sdk, receipt['dependencies'].get('grpc_prefix')), 'native HDFS SDK provenance mismatch')
         check(receipt['dependencies'].get('hdfspp_receipt') == digest(Path(sdk) / 'receipt.json'), 'native HDFS SDK changed after build')
+    writer_sdk = receipt.get('dependencies', {}).get('hdfs_writer')
+    if writer_sdk:
+        from bootstrap_hdfs_extension import verified as writer_verified
+        check(writer_verified(source, Path(writer_sdk)), 'native HDFS writer provenance mismatch')
+        check(receipt['dependencies'].get('hdfs_writer_receipt') == digest(Path(writer_sdk) / 'receipt.json'),
+              'native HDFS writer changed after build')
     for path in (build / 'cspark', build / 'cspark_pg.so'):
+
         check(receipt['artifacts_sha256'].get(str(path)) == digest(path), 'artifact not covered by build receipt: ' + str(path))
     check(not args.output.exists(), 'refusing to overwrite output')
     with tempfile.TemporaryDirectory(prefix='cspark-package-') as temporary:
@@ -138,6 +145,18 @@ def pack(args):
         if sdk:
             shutil.copytree(Path(sdk)/'install/share/hdfspp', root/'third_party/hdfspp')
             shutil.copy2(Path(sdk)/'receipt.json', root/'third_party/hdfspp/sdk-receipt.json')
+        if writer_sdk:
+            evidence=root/'third_party/hdfs-writer';evidence.mkdir(parents=True)
+            shutil.copy2(Path(writer_sdk)/'receipt.json', evidence/'sdk-receipt.json')
+            upstream=Path(writer_sdk)/'duckdb-hdfs-3fb20ef426a65b78c620ba79a8c23da6d8d45bc2'
+            shutil.copy2(upstream/'LICENSE',evidence/'LICENSE')
+            shutil.copy2(upstream/'hdfs-bridge/Cargo.lock',evidence/'Cargo.lock')
+            for package in (Path(writer_sdk)/'vendor').iterdir():
+                if not package.is_dir():continue
+                for license_file in package.iterdir():
+                    if license_file.is_file() and license_file.name.upper().startswith(('LICENSE','COPYING','NOTICE')):
+                        target=evidence/'licenses'/package.name/license_file.name
+                        target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(license_file,target)
         shutil.copy2(build / 'cspark', root / 'bin/cspark')
         shutil.copy2(build / 'cspark_pg.so', root / 'lib/cspark_pg.so')
         shutil.copytree(pg / 'install', root / 'pg/install', symlinks=False)

@@ -1,0 +1,227 @@
+--- a/rust/src/hdfs/block_writer.rs
++++ b/rust/src/hdfs/block_writer.rs
+@@ -77,9 +77,18 @@
+     }
+ 
+     pub(crate) async fn write(&mut self, buf: &mut Bytes) -> Result<()> {
+-        match self {
++        let result = match self {
+             Self::Replicated(writer) => writer.write(buf).await,
+             Self::Striped(writer) => writer.write(buf).await,
++        };
++        if result.is_err() { self.abort_and_join().await; }
++        result
++    }
++
++    pub(crate) async fn abort_and_join(&mut self) {
++        match self {
++            Self::Replicated(writer) => writer.abort_and_join().await,
++            Self::Striped(writer) => writer.abort_and_join().await,
+         }
+     }
+ 
+@@ -141,26 +150,40 @@
+         self.packet_sender.send(packet).await.map_err(|e| e.0)
+     }
+ 
++    async fn abort_and_join(self) {
++        self.heartbeat_handle.abort();
++        self.ack_listener_handle.abort();
++        self.packet_sender_handle.abort();
++        let _ = self.heartbeat_handle.await;
++        let _ = self.ack_listener_handle.await;
++        let _ = self.packet_sender_handle.await;
++    }
++
+     async fn shutdown(self) -> Result<WriteStatus> {
+         self.heartbeat_handle.abort();
+-
+-        let (failed_nodes, unacked_packets) = match self.ack_listener_handle.await.unwrap()? {
+-            WriteStatus::Success => {
+-                if !self.packet_sender_handle.await.unwrap().is_empty() {
+-                    return Err(HdfsError::DataTransferError(
+-                        "Failed to send all packets to DataNode".to_string(),
+-                    ));
+-                }
+-                return Ok(WriteStatus::Success);
+-            }
+-            WriteStatus::Recover(failed_nodes, unacked_packets) => (failed_nodes, unacked_packets),
++        let _ = self.heartbeat_handle.await;
++        let ack = self.ack_listener_handle.await;
++        let status = match ack {
++            Ok(Ok(status)) => status,
++            error => {
++                self.packet_sender_handle.abort();
++                let _ = self.packet_sender_handle.await;
++                return match error {
++                    Ok(Err(error)) => Err(error),
++                    Err(error) => Err(HdfsError::DataTransferError(format!("ACK task failed: {}", error))),
++                    _ => unreachable!(),
++                };
++            }
+         };
+-
+-        let packets_to_send = self.packet_sender_handle.await.unwrap();
+-
+-        let packets_to_replay = unacked_packets.into_iter().chain(packets_to_send).collect();
+-
+-        Ok(WriteStatus::Recover(failed_nodes, packets_to_replay))
++        let packets = self.packet_sender_handle.await.map_err(|error|
++            HdfsError::DataTransferError(format!("packet task failed: {}", error)))?;
++        match status {
++            WriteStatus::Success if packets.is_empty() => Ok(WriteStatus::Success),
++            WriteStatus::Success => Err(HdfsError::DataTransferError(
++                "Failed to send all packets to DataNode".to_string())),
++            WriteStatus::Recover(nodes, unacked) => Ok(WriteStatus::Recover(
++                nodes, unacked.into_iter().chain(packets).collect())),
++        }
+     }
+ 
+     async fn drain_queue(mut queue: mpsc::Receiver<WritePacket>) -> Vec<WritePacket> {
+@@ -507,8 +530,9 @@
+ 
+         self.block.b.generation_stamp = updated_block.block.b.generation_stamp;
+ 
++        self.pipeline = Some(pipeline);
+         for packet in packets_to_replay {
+-            pipeline.send_packet(packet).await.map_err(|_| {
++            self.pipeline.as_ref().unwrap().send_packet(packet).await.map_err(|_| {
+                 HdfsError::DataTransferError("Failed to replay packets during recovery".to_string())
+             })?;
+         }
+@@ -521,8 +545,6 @@
+                 self.block.storage_i_ds.clone(),
+             )
+             .await?;
+-
+-        self.pipeline = Some(pipeline);
+ 
+         Ok(())
+     }
+@@ -664,7 +686,17 @@
+     }
+ 
+     /// Send a packet with any remaining data and then send a last packet
++    async fn abort_and_join(&mut self) {
++        if let Some(pipeline) = self.pipeline.take() { pipeline.abort_and_join().await; }
++    }
++
+     async fn close(mut self) -> Result<hdfs::ExtendedBlockProto> {
++        let result = self.close_inner().await;
++        if result.is_err() { self.abort_and_join().await; }
++        result
++    }
++
++    async fn close_inner(&mut self) -> Result<hdfs::ExtendedBlockProto> {
+         // Send a packet with any remaining data
+         if !self.current_packet.is_empty() {
+             self.send_current_packet().await?;
+@@ -684,7 +716,7 @@
+                 .shutdown()
+                 .await?
+             {
+-                WriteStatus::Success => return Ok(self.block.b),
++                WriteStatus::Success => return Ok(self.block.b.clone()),
+                 WriteStatus::Recover(failed_nodes, packets_to_replay) => {
+                     self.recover(failed_nodes, packets_to_replay, None).await?
+                 }
+@@ -986,6 +1018,9 @@
+             if let Err(e) = write {
+                 let index = writer_indices[write_idx];
+                 warn!("Write failed for block index {}: {:?}", index, e);
++                if let Some(Ok(mut writer)) = self.block_writers[index].take() {
++                    writer.abort_and_join().await;
++                }
+                 self.block_writers[index] = Some(Err(e));
+             }
+         }
+@@ -1031,9 +1066,18 @@
+         Ok(())
+     }
+ 
++    async fn abort_and_join(&mut self) {
++        for writer in &mut self.block_writers {
++            if let Some(Ok(mut writer)) = writer.take() { writer.abort_and_join().await; }
++        }
++    }
++
+     async fn close(mut self) -> Result<hdfs::ExtendedBlockProto> {
+         if !self.cell_buffer.is_empty() {
+-            self.write_cells().await?;
++            if let Err(error) = self.write_cells().await {
++                self.abort_and_join().await;
++                return Err(error);
++            }
+         }
+ 
+         let mut close_futures = vec![];
+--- a/rust/src/file.rs
++++ b/rust/src/file.rs
+@@ -22,6 +22,8 @@
+ 
+ const COMPLETE_RETRY_DELAY_MS: u64 = 500;
+ const COMPLETE_RETRIES: u32 = 5;
++
++include!("cspark_complete_retry.rs");
+ 
+ fn io_error(error: HdfsError) -> io::Error {
+     io::Error::other(error)
+@@ -382,7 +384,17 @@
+         Ok(self.block_writer.as_mut().unwrap())
+     }
+ 
+-    pub async fn write_bytes(&mut self, mut buf: Bytes) -> Result<usize> {
++    pub async fn abort_and_join(&mut self) {
++        if let Some(mut writer) = self.block_writer.take() { writer.abort_and_join().await; }
++    }
++
++    pub async fn write_bytes(&mut self, buf: Bytes) -> Result<usize> {
++        let result = self.write_bytes_inner(buf).await;
++        if result.is_err() { self.abort_and_join().await; }
++        result
++    }
++
++    async fn write_bytes_inner(&mut self, mut buf: Bytes) -> Result<usize> {
+         let bytes_to_write = buf.len();
+         while !buf.is_empty() {
+             let block_writer = self.get_block_writer().await?;
+@@ -403,33 +415,14 @@
+                 None
+             };
+ 
+-            let mut retry_delay = COMPLETE_RETRY_DELAY_MS;
+-            let mut retries = 0;
+-            while retries < COMPLETE_RETRIES {
+-                let successful = self
+-                    .protocol
++            cspark_complete_with_backoff(&self.handle, || async {
++                Ok(self.protocol
+                     .complete(&self.src, extended_block.clone(), self.status.file_id)
+                     .await?
+-                    .result;
+-
+-                if successful {
+-                    self.closed = true;
+-                    return Ok(());
+-                }
+-
+-                // Sleep in the provided runtime in case we are not called from a tokio runtime
+-                let sleep = {
+-                    let _guard = self.handle.enter();
+-                    tokio::time::sleep(Duration::from_millis(retry_delay))
+-                };
+-                sleep.await;
+-
+-                retry_delay *= 2;
+-                retries += 1;
+-            }
+-            Err(HdfsError::OperationFailed(
+-                "Failed to complete file in time".to_string(),
+-            ))
++                    .result)
++            }).await?;
++            self.closed = true;
++            Ok(())
+         } else {
+             Ok(())
+         }

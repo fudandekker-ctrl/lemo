@@ -99,6 +99,7 @@ struct TaskSpec {
     std::optional<NativeTaskFragment> native_fragment = {};
     std::shared_ptr<const TaskComputationBase> computation_base = {};
     bool sparse_shuffle = false; // Task57: explicit empty Shuffle blocks and mixed empty inputs.
+    std::optional<uint32_t> result_port = {}; // Explicit query-result intent; never inferred from layout.
 };
 // Exactly one of a standalone fragment and an immutable base may be present.
 const NativeTaskFragment *task_native_fragment(const TaskSpec &spec);

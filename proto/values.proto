@@ -186,6 +186,7 @@ message TaskSpec {
   TableOutput table_output = 9;
   NativeTaskFragment native_fragment = 10;
   bool sparse_shuffle = 11;
+  optional uint32 result_port = 12;
 }
 message OutputFile {
   uint32 partition = 1;

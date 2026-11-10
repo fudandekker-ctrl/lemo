@@ -10,6 +10,8 @@
 
 一个 CatalogSnapshot 保存稳定 table ID、名称、revision、Schema 与不可变 metadata 路径。v1 的 `CSPARK_INTERNAL_TABLE 1` 元信息保存相同身份、revision、operation ID、parent metadata、稳定字段 ID/类型/可空性，以及每个数据文件的 encoding、绝对路径、行数、字节数、SHA-256。内部 snapshot ID 使用本表 Catalog revision。后续数据格式扩展必须增加对应 Reader/Writer 和验证，不得只修改扩展名。
 
+新登记的发布回执必须包含非空、64位小写十六进制 SHA-256。旧数据库缺少摘要列时仍增量补列并保留空值；历史空摘要可读取，且仅允许同一所有者按原 URI、大小和空摘要重放，包括写入终态后的原样确认。重放不能补填摘要或改变大小。所有权与终态检查保持原规则，新回执在 Prepared 状态下才可插入；无摘要的历史记录不构成完整 checksum 发布证明，也不能因此获得 GC 删除资格。GC 仍只围栏完整摘要回执，删除前核对实际文件指纹。
+
 ## manifest 分层与复用
 
 新写入采用 `CSPARK_INTERNAL_TABLE 2`，身份、Schema、父版本不变，文件清单替换为内嵌 manifest-list。每项包含 kind（manifest/legacy-v1）、绝对路径、元信息字节数和 SHA-256、文件数、总行数和数据字节数。列表完整描述本快照的有效集合，不沿 parent 链合并差量。尚未拆出独立的 manifest-list 对象，不做多级树索引。

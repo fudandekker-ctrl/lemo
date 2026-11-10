@@ -28,6 +28,7 @@
 
 | 问题 | 唯一正文 |
 |---|---|
+| PG 语义前端迁移评估 | [前端架构待办](../design/frontend.md#pg-semantic-frontend-migration) |
 | 真实派发吞吐与千 Worker 提交超时 | [master 调度](../design/master.md#dispatch-scale-rpc-timeouts) |
 | 远端 Parquet 列级页脚统计补齐 | [扫描规划](../reference/scan-planning.md#remote-parquet-column-statistics) |
 | 慢目录描述阻塞无关元信息请求 | [元信息服务](../design/metadata.md#metadata-description-lock-blocking) |
