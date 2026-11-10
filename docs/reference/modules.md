@@ -214,7 +214,7 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 | `cspark_query_plan` | query_protocol | transport、生成的 gRPC/Protobuf 编码 |
 | `cspark_frontend_runtime` | 公共 C ABI 不要求角色库 | cluster_client |
 | `cspark_entry` | master_planning、duckdb_planning | master、worker、transaction、metadata_client、physical_optimizer |
-| `cspark_master` | master_planning | result、worker_client、executor |
+| `cspark_master` | master_planning | result、worker_client、executor、storage_base |
 | `cspark_worker` | worker_client、executor | result、storage、duckdb_planning、cluster_client |
 
 公共头确实暴露的原生 DuckDB 类型和 gRPC 模板仍保留相应依赖；不以隐藏依赖为由改变接口。共享 `include/` 根目录仅提供 `cspark/...` 路径，不充当子模块访问权限；源码 include 规则继续检查归属。CMake 分别检查实际链接闭包和公开编译依赖闭包，公开检查跳过静态库的 `$<LINK_ONLY:...>`，实际链接检查仍遍历私有依赖，不能靠改成 `PRIVATE` 绕过角色隔离。
@@ -434,3 +434,7 @@ Worker Shuffle 的进程内取消与代次事件由 [common/cancellation.hpp](..
 ### HDFS 查询结果候选边界
 
 `storage/hdfs_writer.cpp` / `storage/hdfs_writer.hpp` 只拥有原生字节客户端、调用排空与原始读取适配；不接收 Query 身份、选择、额度和删除策略。`worker/hdfs_results.cpp` / `worker/hdfs_results.hpp` 属于 `cspark_worker`，拥有候选登记、字节计费、持有、选中结果交接和后台删除重试；ResultStore 继续拥有交付租约、游标与保留额度。未选中候选影响 Query draining，已交付租约独立。无 storage→worker 或 frontend→storage 新依赖。
+
+`src/common/durable_metadata.hpp` 为 master/Worker 的结果元信息提供有界、带摘要的原子文件与目录同步，不保存计算 payload。master 的 `result-history` 固定成功与期限；Worker 的 `retained-results` / `hdfs-candidates` 保留已确认文件及创建意图，原维护线程执行物理删除。protocol 拥有 `ArchiveResult` 的纯元信息交接，未增加计算阶段、服务进程或 master 对 Worker 实现的依赖。
+
+结果根的纯配置校验 `query_result_storage_root` 由 `storage/uri.cpp` 的 `cspark_storage_base` 拥有，master 不因此依赖 Worker 实现或完整远端引擎适配。

@@ -1,9 +1,11 @@
 #include "../../src/worker/result_store.hpp"
+#include "../../src/common/durable_metadata.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include <fstream>
 #include <iostream>
 #include <future>
 #include <condition_variable>
+#include <thread>
 
 namespace cspark::test::worker_contracts {
 namespace {
@@ -181,6 +183,61 @@ void result_store_contract(const std::filesystem::path &root) {
     check(pins==0 && fs::is_empty(root/"results"),"changed receipt published a result or leaked source pin");
     check(transport.erase_artifacts(object),"receipt retention leaked transport read lease");
 
+    // Compatibility HDFS uploads must retain responsibility before ArchiveResult,
+    // including a Worker restart between pending Master publication and archive.
+    {
+        manifest.identity.query_id="durableupload";
+        {std::ofstream output(file);output<<"payload";}
+        bool exists=false,delete_ok=false;unsigned removals=0;
+        const auto journal=root/"durable-journal";std::string key;
+        worker_detail::ResultStore::Storage storage{
+            [](const std::string &value){return "hdfs://contract/results/"+value;},
+            [&](const fs::path &,const std::string &,const FileFingerprint &,const std::atomic<bool> &,bool &dispatched){
+                dispatched=true;exists=true;
+            },
+            [&](const std::string &,const FileFingerprint &,bool confirmed){
+                std::lock_guard<std::mutex> guard(state);++removals;
+                check(confirmed,"recovered confirmed HDFS upload lost its receipt");
+                if(!delete_ok)return false;exists=false;return true;
+            }};
+        const auto no_cursor=[](const std::string &,const ResultDescriptor &,uint64_t,const std::string &){return std::shared_ptr<ResultCursor>{};};
+        const auto no_log=[](const std::string &,const std::string &,const std::string &,const LogContext &){};
+        {
+            fs::create_directory(root/"durable-old");
+            worker_detail::ResultStore old(root/"durable-old",state,cleanup,stopping,transport,no_cursor,no_log,storage);
+            old.restore_archives(journal,"durable-worker","hdfs://contract/results");
+            key=old.hold(manifest,0,fingerprint.sha256,1000,acquire);
+            wire::ArchivedResultRecord intent;
+            check(intent.ParseFromString(durable_metadata::read(journal/(key+".pb"))) && intent.pending_publication() && intent.confirmed(),
+                "compatibility upload returned before durable pending receipt");
+        }
+        worker_detail::ResultStore restarted(root/"durable-new",state,cleanup,stopping,transport,no_cursor,no_log,storage);
+        restarted.restore_archives(journal,"durable-worker","hdfs://contract/results");
+        restarted.archive(key,durable_metadata::now_ms()+1000,true);
+        {std::unique_lock<std::mutex> guard(state);restarted.reap_locked(guard);}
+        check(exists && removals==1 && fs::exists(journal/(key+".pb")),"failed pending recovery forgot its HDFS object");
+        delete_ok=true;{std::unique_lock<std::mutex> guard(state);restarted.reap_locked(guard);}
+        check(!exists && !fs::exists(journal/(key+".pb")),"pending compatibility result did not resume cleanup");
+        manifest.identity.query_id="archive-repeat";fs::create_directory(root/"durable-live");
+        const auto open=[](const std::string &,const ResultDescriptor &description,uint64_t,const std::string &){
+            return std::make_shared<ResultCursor>(description,
+                [](uint64_t,const CancellationContext &){return std::shared_ptr<const wire::ResultBatch>{};},[]{});
+        };
+        worker_detail::ResultStore live(root/"durable-live",state,cleanup,stopping,transport,open,no_log,storage);
+        live.restore_archives(journal,"durable-worker","hdfs://contract/results");
+        const auto live_key=live.hold(manifest,0,fingerprint.sha256,1000,acquire),cursor_id=std::string("archive-reader");
+        const auto expires=durable_metadata::now_ms()+100;
+        live.archive(live_key,expires,false);
+        ResultDescriptor live_descriptor{live_key,descriptor.schema,descriptor.limits};
+        auto reader=live.reader(live_key,cursor_id,live_descriptor,"archive-descriptor",0);
+        live.archive(live_key,expires,false);const auto prior_removals=removals;
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        {std::unique_lock<std::mutex> guard(state);live.reap_locked(guard);}
+        check(exists && removals==prior_removals && !reader->closed(),"duplicate archive revoked the active reader lease");
+        live.close_reader(live_key,cursor_id);live.close_reader(live_key,cursor_id);
+        {std::unique_lock<std::mutex> guard(state);live.reap_locked(guard);}
+        check(!exists && !fs::exists(journal/(live_key+".pb")),"closed expired archive retained its bytes");
+    }
     // Remote publication and deletion use the original lease owner. Network
     // callbacks must run without Worker state locking; deletion is reaper-only.
     fs::create_directory(root/"remote");

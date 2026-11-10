@@ -112,6 +112,8 @@ void stale_resource_inventory(const fs::path &root) {
             !hooks.membership_snapshot(revision),"stale resources changed current capacity, readiness or reservations");
         auto invalid=old;invalid.snapshot_sequence=21;
         rejects([&] {registry.heartbeat_report(old.worker_id,source.incarnation(),registration,invalid);});
+        auto changed_archive=old;changed_archive.result_archive_protocol=1;
+        rejects([&] {registry.heartbeat_report(old.worker_id,source.incarnation(),registration,changed_archive);});
         auto incompatible=old;--incompatible.task_protocol;
         rejects([&] {registry.heartbeat_report(old.worker_id,source.incarnation(),registration,incompatible);});
     }

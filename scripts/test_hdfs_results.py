@@ -2,6 +2,7 @@
 import http.server
 import json
 import os
+import signal
 from pathlib import Path
 import subprocess
 import sys
@@ -41,6 +42,21 @@ def main():
         server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler)
         thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
         try:
-            subprocess.run([sys.argv[1],str(root),f'http://127.0.0.1:{server.server_port}'],check=True,timeout=40,env=dict(os.environ,CSPARK_HDFS_READ_BACKEND='webhdfs'))
+            process=subprocess.Popen([sys.argv[1],str(root),f'http://127.0.0.1:{server.server_port}'],
+                start_new_session=True,env=dict(os.environ,CSPARK_HDFS_READ_BACKEND='webhdfs'))
+            try:
+                code=process.wait(timeout=40)
+                if code:
+                    # A crashed contract parent cannot run its C++ child guards.
+                    try:os.killpg(process.pid,signal.SIGKILL)
+                    except ProcessLookupError:pass
+                    raise subprocess.CalledProcessError(code,process.args)
+            except subprocess.TimeoutExpired:
+                # This process group contains only this private fixture and its
+                # explicitly spawned Master/Worker children, never shared jobs.
+                try:os.killpg(process.pid,signal.SIGKILL)
+                except ProcessLookupError:pass
+                process.wait()
+                raise
         finally:server.shutdown();server.server_close();thread.join()
 if __name__=='__main__':main()

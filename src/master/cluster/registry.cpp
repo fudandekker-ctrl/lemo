@@ -23,12 +23,12 @@ void compatible(const WorkerInventory &inventory, const std::string &id) {
     require(!inventory.registration_ready || (!inventory.installed_registration.empty() && !inventory.retiring_attempts),
         "invalid Worker registration readiness");
     require(inventory.worker_id==id && inventory.duckdb_version=="v2.0.0" && inventory.task_protocol>=5 && inventory.task_protocol<=76 && inventory.remote_protocol==10 &&
-        inventory.hash_semantics=="duckdb_hash_2_0_0" && inventory.task_result_protocol<=1 && inventory.task_definition_protocol<=1 && inventory.broadcast_metadata_protocol<=1, "incompatible Worker identity/protocol/DuckDB/hash");
+        inventory.hash_semantics=="duckdb_hash_2_0_0" && inventory.task_result_protocol<=1 && inventory.task_definition_protocol<=1 && inventory.broadcast_metadata_protocol<=1 && inventory.result_archive_protocol<=1, "incompatible Worker identity/protocol/DuckDB/hash");
 }
 void require_same_capabilities(const WorkerInventory &old, const WorkerInventory &next) {
     require(old.registration_protocol==next.registration_protocol,"Worker registration capability changed within incarnation");
     require(old.task_protocol==next.task_protocol && old.remote_protocol==next.remote_protocol &&
-        old.scan_preparation_protocol==next.scan_preparation_protocol && old.task_result_protocol==next.task_result_protocol && old.task_definition_protocol==next.task_definition_protocol && old.broadcast_metadata_protocol==next.broadcast_metadata_protocol,
+        old.scan_preparation_protocol==next.scan_preparation_protocol && old.task_result_protocol==next.task_result_protocol && old.task_definition_protocol==next.task_definition_protocol && old.broadcast_metadata_protocol==next.broadcast_metadata_protocol && old.result_archive_protocol==next.result_archive_protocol,
         "Worker computation capability changed within incarnation");
     require(old.result_lease_protocol==next.result_lease_protocol,"Worker result capability changed within incarnation");
     require(old.task_status_protocol==next.task_status_protocol,"Worker task status capability changed within incarnation");

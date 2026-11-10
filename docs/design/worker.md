@@ -481,3 +481,9 @@ Worker 错误日志在根目录 `logs/worker.log`，保留当前和一个约8MiB
 `TaskRuntime` 为每个 Attempt 持有进程内取消源；显式取消、预先取消、查询关闭、旧注册退役与停服沿既有状态入口置位并通知。输入准备携带该 token，局部 loader 停止源与其组合。通知回调只允许唤醒独立事件状态或调用单个 RPC 的 TryCancel，不得取得 Worker/cache/budget 角色锁、执行 I/O、join 或重入取消源；因此状态锁内取消不会反向进入输入锁。角色状态与额度仍由各自原锁唯一裁决，外部取消检查在这些锁外运行。订阅析构会撤销并排空已进入的回调，再销毁其捕获对象。
 
 完成、取消、额度归还、共享广播需求和在途读取排空的完整边界见 [Worker Shuffle 事件等待](distributed-execution.md#worker-shuffle-的事件等待与取消)。心跳、探活、GC、租约及删除失败重试的后台维护频率不属于本次修改。
+
+### HDFS 成功结果的持久保留
+
+master 固定成功结果的期限，`ArchiveResult` 只接受当前 incarnation 和既有已确认结果 key，不接受调用方任意 URI。Worker 将字节数、摘要、期限和稳定身份写入稳定根 `retained-results/`，不从普通 Attempt 恢复计算。原 reaper 执行到期删除与失败重试；保留期限和短期读者租约分别约束新读者与已有读者，只有物理删除及记录删除都成功才归还容量。元信息磁盘 I/O 不持有 Worker 状态锁。重复归档不延长保留期，也不重置活跃读者的短租约；已归档原生候选重启后继续占用原候选额度，持久结果回执在物理删除后移除才释放相应责任。
+
+`hdfs-candidates/` 的意图先于 CREATE，拥有确认先于提供可发布 Buffer；已知候选重启后清理，已归档候选将责任交给持久结果记录。未知 CREATE 保留隔离记录并围栏新的 HDFS 结果写入，不以空额度计数声称未知数据已删除。普通 Shuffle 和 Task 仍使用原临时会话清理；稳定记录不属于旧 session 清理范围。恢复前提与保留时长由[部署指南](../guides/deployment/cluster.md#local--cluster-存储模式)维护。

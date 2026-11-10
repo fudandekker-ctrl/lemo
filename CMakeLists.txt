@@ -149,7 +149,7 @@ cspark_module(cspark_master src/master/cluster/registry.cpp src/master/query/que
   src/master/scheduling/scheduling.cpp src/master/scheduling/task_scheduler.cpp src/master/scheduling/task_set_manager.cpp src/master/scheduling/scheduler_backend.cpp src/master/scheduling/fifo_queue.cpp
   src/master/recovery/execution_context.cpp)
 target_link_libraries(cspark_master PUBLIC cspark_master_planning
-  PRIVATE cspark_result cspark_worker_client cspark_executor)
+  PRIVATE cspark_result cspark_worker_client cspark_executor cspark_storage_base)
 
 cspark_module(cspark_metadata_client src/catalog/metadata_client.cpp src/catalog/metadata_rpc_client.cpp src/catalog/metadata_wire.cpp)
 target_link_libraries(cspark_metadata_client PUBLIC cspark_common cspark_transport)
@@ -394,7 +394,7 @@ if(BUILD_TESTING)
     endif()
     if(CSPARK_HDFS_WRITER_ROOT)
       add_executable(hdfs_result_test tests/storage/hdfs_result_test.cpp)
-      target_link_libraries(hdfs_result_test PRIVATE cspark_worker cspark_entry)
+      target_link_libraries(hdfs_result_test PRIVATE cspark_worker cspark_entry ${CMAKE_DL_LIBS})
       add_test(NAME hdfs_result_contract COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/test_hdfs_results.py" $<TARGET_FILE:hdfs_result_test>)
       set_tests_properties(hdfs_result_contract PROPERTIES TIMEOUT 45)
     endif()

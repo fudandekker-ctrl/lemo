@@ -27,9 +27,6 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-// Empty for local mode; cluster requires an exact S3/HDFS private result prefix.
-// Validation only: does not contact storage or create files.
-std::string query_result_storage_root();
 void configure_httpfs(DuckDBExecutor &executor, const std::filesystem::path &extension_directory = {});
 // Uses process-local configuration; credentials never enter plans or protocols.
 void configure_s3(DuckDBExecutor &executor, const std::filesystem::path &extension_directory = {});

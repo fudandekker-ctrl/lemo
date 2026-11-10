@@ -267,6 +267,23 @@ std::future<std::string> NetworkClient::renew_result_async(const std::string &in
         [](const wire::Ack &response) {require(response.state()=="renewed","invalid renewal acknowledgement");return response.state();},
         RpcClass::Lifecycle,cancelled,std::move(completed));
 }
+std::shared_ptr<const wire::ArchivedResultRecord> NetworkClient::archive_result(const std::string &incarnation,
+    const std::string &key,uint64_t expires_at_ms,bool discard) {
+    auto request=session_request<wire::ArchiveResultRequest>(incarnation);
+    request.set_key(key);request.set_expires_at_ms(expires_at_ms);request.set_discard(discard);
+    const auto until=std::chrono::steady_clock::now()+std::chrono::milliseconds(timeout_ms_);
+    for(;;) {
+        const auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(until-std::chrono::steady_clock::now()).count();
+        if(remaining<=0)throw WorkerBusy("result archive admission deadline expired");
+        try {
+            auto reply=call_worker<wire::ArchiveResultReply>(endpoint_,static_cast<int>(remaining),request,&wire::Worker::Stub::ArchiveResult,RpcClass::Control);
+            return std::make_shared<const wire::ArchivedResultRecord>(reply.record());
+        } catch(const WorkerBusy &) {
+            if(std::chrono::steady_clock::now()>=until)throw;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+}
 void NetworkClient::renew_result(const std::string &incarnation, const std::string &key, uint32_t lease_ms) {
     const auto result=call_worker<wire::Ack>(endpoint_,timeout_ms_,lease_request(incarnation,key,"",lease_ms),&wire::Worker::Stub::RenewResult, RpcClass::Lifecycle).state();
     require(result=="renewed","invalid renewal acknowledgement");

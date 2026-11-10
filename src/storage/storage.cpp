@@ -50,21 +50,6 @@ std::optional<ScanReadStats> StorageScanSession::read_stats() const {
     return ScanReadStats{value.status_requests, value.range_requests, value.failed_requests,
         value.status_ns, value.range_ns, value.range_bytes};
 }
-std::string query_result_storage_root() {
-    auto mode=env("CSPARK_STORAGE_MODE");
-    if(mode.empty())mode="local";
-    auto root=env("CSPARK_RESULT_ROOT");
-    if(mode!="local" && mode!="cluster")throw std::invalid_argument("CSPARK_STORAGE_MODE requires local or cluster");
-    if(mode=="local") {
-        if(!root.empty())throw std::invalid_argument("CSPARK_RESULT_ROOT requires cluster storage mode");
-        return {};
-    }
-    if(!root.empty() && root.back()=='/')root.pop_back();
-    if(root.rfind("s3://",0)==0)validate_s3_uri(root+"/result.parquet");
-    else if(root.rfind("hdfs://",0)==0)validate_hdfs_uri(root+"/result.parquet");
-    else throw std::invalid_argument("cluster storage requires CSPARK_RESULT_ROOT=s3://... or hdfs://...");
-    return root;
-}
 void configure_httpfs(DuckDBExecutor &executor, const std::filesystem::path &directory) {
     // httpfs is linked into the pinned cancellation-aware DuckDB dependency.
     // LOAD by name activates that built-in extension without network installation.

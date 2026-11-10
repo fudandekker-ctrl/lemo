@@ -33,7 +33,7 @@
 | 远端 Parquet 列级页脚统计补齐 | [扫描规划](../reference/scan-planning.md#remote-parquet-column-statistics) |
 | 慢目录描述阻塞无关元信息请求 | [元信息服务](../design/metadata.md#metadata-description-lock-blocking) |
 | 规划取消与来源获取退出 | [master](../design/master.md#planning-cancellation-cooperation) |
-| 远端结果文件生命周期的职责差异 | [master 结果存储](../design/master.md#result-storage-modes) |
+| local/cluster 来源准入策略的剩余范围 | [master 结果存储](../design/master.md#result-storage-modes) |
 | 来源读取事务自动结束 | [元信息生命周期](../design/metadata.md#自动释放的目标与尚未闭合处) |
 | 共享输入读取执行器的剩余成本与生产验证 | [Shuffle 输入准备](../design/distributed-execution.md#shuffle-prefetch-thread-creation) |
 | Writer 与外围资源额度 | [Worker](../design/worker.md#writer-output-budget) |

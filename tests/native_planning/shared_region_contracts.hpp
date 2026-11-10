@@ -1,4 +1,5 @@
 #pragma once
+#include "validation_view_contracts.hpp"
 #include <duckdb/planner/operator/logical_limit.hpp>
 #include "cspark/worker/task_execution.hpp"
 // Exercise the Task region adapter, including nested owners and native demand.
@@ -134,6 +135,20 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
     std::shared_ptr<const ExecutionPlanValidation> proof;
     PlanValidationReuse reuse;
     (void)validate_plan_reusing(plan,nullptr,proof,reuse);
+    test::verify_validation_view(plan,proof);
+    for(unsigned fault=0;fault<8;++fault) {
+        auto candidate=plan;
+        if(fault==0)candidate.stages[0].tasks[0].inputs[0].uri+="-revision";
+        if(fault==1)candidate.stages[0].tasks.push_back(candidate.stages[0].tasks.front());
+        if(fault==2)candidate.stages[1].tasks[0].inputs[0].producer->port=99;
+        if(fault==3)candidate.stages[0].tasks[0].inputs.clear();
+        if(fault==4)candidate.stages[0].tasks[0].native_variant=129;
+        if(fault==5)candidate.result_port=99;
+        if(fault==6)candidate.strategy_reason+=" header revision";
+        if(fault==7)candidate.stages[1].tasks[0].inputs[0].producer->stage_id=candidate.stages[1].id;
+        test::verify_validation_view(candidate,proof);
+    }
+
     auto rejected_proof=proof;
     auto invalid=plan;invalid.stages[1].tasks[0].inputs[1].producer->port=99;
     codec::fails([&]{(void)validate_plan_reusing(invalid,proof,rejected_proof,reuse);},"port");

@@ -1,8 +1,10 @@
 #include "result_store.hpp"
 #include "cspark/worker/hdfs_results.hpp"
 #include "staging_cleanup.hpp"
+#include "../common/durable_metadata.hpp"
 #include "cspark/common/wire_text.hpp"
 #include "cspark/storage/immutable_file.hpp"
+#include "cspark/storage/hdfs.hpp"
 #include <algorithm>
 #include <array>
 #include <fstream>
@@ -28,9 +30,56 @@ ResultStore::ResultStore(fs::path directory, std::mutex &state, std::mutex &clea
     const std::atomic<bool> &stop, NetworkServer &network, CursorFactory open_cursor, Diagnostic diagnostic, Storage storage)
     : directory_(std::move(directory)), mutex_(state), cleanup_mutex_(cleanup), stopping_(stop),
       transport_(network), open_cursor_(std::move(open_cursor)), diagnostic_(std::move(diagnostic)), storage_(std::move(storage)) {}
+void ResultStore::restore_archives(fs::path directory,std::string worker,std::string storage_root) {
+    archive_directory_=std::move(directory);archive_worker_=std::move(worker);archive_root_=std::move(storage_root);
+    if(archive_root_.rfind("hdfs://",0)!=0)return;
+    fs::create_directories(archive_directory_);durable_metadata::sync_directory(archive_directory_.parent_path());
+    for(const auto &file:fs::directory_iterator(archive_directory_)) {
+        if(file.path().extension()!=".pb")continue;
+        wire::ArchivedResultRecord record;
+        require(record.ParseFromString(durable_metadata::read(file.path())),"invalid archived result metadata");
+        require(valid_key(record.key()) && record.worker_id()==archive_worker_ &&
+            file.path().filename()==record.key()+".pb" && record.uri().rfind(archive_root_+"/",0)==0 &&
+            record.sha256().size()==64 && record.manifest_sha256().size()==64,"archived result ownership mismatch");
+        remote_task_key({record.query_id(),0,0,0});validate_hdfs_uri(record.uri());
+        require(retained_results_.size()<4096 && record.bytes()<=retained_limit_-retained_bytes_,"archived result capacity exhausted");
+        RetainedResult held{};held.bytes=held.storage_bytes=record.bytes();held.sha256=record.sha256();
+        held.manifest_sha256=record.manifest_sha256();held.query=record.query_id();held.remote_uri=record.uri();
+        held.remote_confirmed=record.confirmed();held.publishing=false;held.durable=true;
+        held.archived=!record.pending_publication();held.retiring=record.pending_publication();held.archive_expiry=record.expires_at_ms();
+        held.deadline=std::chrono::steady_clock::now();held.log_context=std::make_shared<const LogContext>();
+        retained_bytes_+=held.storage_bytes;retained_results_.emplace(record.key(),std::move(held));
+    }
+}
+wire::ArchivedResultRecord ResultStore::archive(const std::string &key,uint64_t expires,bool discard) {
+    require(valid_key(key) && !archive_directory_.empty() && archive_root_.rfind("hdfs://",0)==0,"durable HDFS results not configured");
+    std::unique_lock<std::mutex> lock(mutex_);
+    const auto found=retained_results_.find(key);
+    if(discard && found==retained_results_.end())return {};
+    require(!stopping_ && found!=retained_results_.end() && !found->second.publishing && (!found->second.retiring || discard),"result unavailable for archive");
+    auto &held=found->second;
+    require(!held.archived || held.archive_expiry==expires || (discard && held.archive_expiry==0),"result retention identity conflict");
+    require(discard || (expires>durable_metadata::now_ms() && expires-durable_metadata::now_ms()<=7ULL*24*3600000),"invalid result retention deadline");
+    require(held.remote_confirmed && held.remote_uri.rfind(archive_root_+"/",0)==0,"result is not a confirmed HDFS output");
+    CleanupClaim cleanup(lock,cleanup_mutex_);if(!cleanup)throw WorkerBusy("result cleanup busy; retry archive");
+    wire::ArchivedResultRecord record;record.set_key(key);record.set_query_id(held.query);record.set_uri(held.remote_uri);
+    record.set_bytes(held.bytes);record.set_sha256(held.sha256);record.set_manifest_sha256(held.manifest_sha256);
+    record.set_worker_id(archive_worker_);record.set_expires_at_ms(discard?0:expires);record.set_confirmed(true);
+    // Install responsibility before persistence: an uncertain fsync cannot make
+    // a possibly durable record disposable or refund its payload charge.
+    const bool first_archive=!held.archived;
+    held.archived=true;held.durable=true;held.archive_expiry=record.expires_at_ms();
+    if(first_archive || discard)held.deadline=std::chrono::steady_clock::now()+
+        (held.cursor && !discard?std::chrono::seconds(60):std::chrono::seconds(0));
+    if(discard)held.retiring=true;
+    cleanup.run([&]{durable_metadata::write(archive_directory_/(key+".pb"),record.SerializeAsString());return true;});
+    return record;
+}
 bool ResultStore::release_locked(const std::string &key, std::unique_lock<std::mutex> &lock, bool background) {
     const auto found=retained_results_.find(key);
     if(found==retained_results_.end())return true;
+    if(found->second.archived && found->second.archive_expiry>durable_metadata::now_ms())return false;
+    if(found->second.archived && std::chrono::steady_clock::now()<found->second.deadline)return false;
     found->second.retiring=true;
     found->second.publication_stop->store(true);
     if(found->second.publishing)return false;
@@ -73,17 +122,18 @@ bool ResultStore::release_locked(const std::string &key, std::unique_lock<std::m
     }
     if(found->second.cleanup_reported)
         cleanup.run([&] {diagnostic_(key,"result_cleanup_completed",path.string(),*log_context);return true;});
+    if(found->second.durable)cleanup.run([&]{durable_metadata::erase(archive_directory_/(key+".pb"));return true;});
     retained_bytes_-=found->second.storage_bytes;retained_results_.erase(found);return true;
 }
 void ResultStore::reap_locked(std::unique_lock<std::mutex> &lock) {
     const auto now=std::chrono::steady_clock::now();
     std::vector<std::string> keys;
     for(const auto &entry:retained_results_)
-        if(entry.second.retiring || now>=entry.second.deadline)keys.push_back(entry.first);
+        if(entry.second.archived ? durable_metadata::now_ms()>=entry.second.archive_expiry :
+            (entry.second.retiring || now>=entry.second.deadline))keys.push_back(entry.first);
     for(const auto &key:keys) {
         const auto found=retained_results_.find(key);
-        if(found!=retained_results_.end() && (found->second.retiring ||
-            std::chrono::steady_clock::now()>=found->second.deadline))release_locked(key,lock,true);
+        if(found!=retained_results_.end())release_locked(key,lock,true);
     }
 }
 
@@ -99,7 +149,7 @@ std::vector<std::shared_ptr<ResultCursor>> ResultStore::readers_locked() const {
 }
 void ResultStore::stop_locked() {
     for(auto &item:retained_results_) {
-        item.second.retiring=true;
+        if(!item.second.archived)item.second.retiring=true;
         item.second.publication_stop->store(true);
     }
 }
@@ -126,7 +176,8 @@ void ResultStore::renew(const std::string &key, uint32_t lease_ms) {
     validate_lease(lease_ms);require(valid_key(key),"invalid result lease key");
     std::unique_lock<std::mutex> lock(mutex_);
     const auto found=retained_results_.find(key);
-    if(found==retained_results_.end() || found->second.retiring || found->second.publishing || std::chrono::steady_clock::now()>=found->second.deadline)
+    if(found==retained_results_.end() || found->second.retiring || found->second.publishing ||
+        (!found->second.archived && std::chrono::steady_clock::now()>=found->second.deadline))
         throw NetworkError("result lease expired or unavailable");
     found->second.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms);
 }
@@ -135,7 +186,7 @@ void ResultStore::renew_query(const std::string &query, uint32_t lease_ms) {
     std::unique_lock<std::mutex> lock(mutex_);
     const auto now=std::chrono::steady_clock::now();bool found=false;
     for(const auto &item:retained_results_)if(item.second.query==query) {
-        require(!item.second.retiring && !item.second.publishing && now<item.second.deadline,"query result lease expired");found=true;
+        require(!item.second.retiring && !item.second.publishing && (item.second.archived || now<item.second.deadline),"query result lease expired");found=true;
     }
     require(found,"query result lease unavailable");
     for(auto &item:retained_results_)if(item.second.query==query)
@@ -251,9 +302,31 @@ std::string ResultStore::hold(const ResultManifest &manifest, uint32_t index, co
             bool dispatched=false;
             // publishing pins the entry while network I/O runs without the
             // Worker state or global cleanup lock. Release only marks it retiring.
+            const bool journal=!archive_directory_.empty() && uri.rfind("hdfs://",0)==0;
+            wire::ArchivedResultRecord intent;
+            if(journal) {
+                intent.set_key(key);intent.set_query_id(result.query);intent.set_uri(uri);intent.set_bytes(file.bytes);
+                intent.set_sha256(digest);intent.set_manifest_sha256(result.manifest_sha256);intent.set_worker_id(archive_worker_);
+                intent.set_pending_publication(true);result.durable=true;
+            }
             lock.unlock();
-            try {storage_.publish(path,uri,{file.bytes,digest},*stop,dispatched);}
-            catch(...) {lock.lock();if(!dispatched)result.remote_uri.clear();throw;}
+            try {
+                if(journal)durable_metadata::write(archive_directory_/(key+".pb"),intent.SerializeAsString());
+                storage_.publish(path,uri,{file.bytes,digest},*stop,dispatched);
+                if(journal) {
+                    intent.set_confirmed(true);
+                    durable_metadata::write(archive_directory_/(key+".pb"),intent.SerializeAsString());
+                }
+            }
+            catch(...) {
+                // Only a proof that no CREATE was dispatched can retire an
+                // intent without remote deletion. Otherwise recovery retains it.
+                if(!dispatched && journal) {
+                    try{durable_metadata::erase(archive_directory_/(key+".pb"));}
+                    catch(...){lock.lock();throw;}
+                }
+                lock.lock();if(!dispatched){result.remote_uri.clear();result.durable=false;}throw;
+            }
             lock.lock();
             result.remote_confirmed=true;
             require(!result.retiring && !stopping_ && source_pin->valid_locked(),"result retired during remote publication");
@@ -275,13 +348,22 @@ std::shared_ptr<ResultCursor> ResultStore::reader(const std::string &key, const 
         std::lock_guard<std::mutex> lock(mutex_);
         const auto found=retained_results_.find(key);
         if(stopping_ || found==retained_results_.end() || found->second.retiring || found->second.publishing ||
-            std::chrono::steady_clock::now()>=found->second.deadline)
+            (!found->second.archived && std::chrono::steady_clock::now()>=found->second.deadline) ||
+            (found->second.archived && durable_metadata::now_ms()>=found->second.archive_expiry &&
+                (!found->second.cursor || std::chrono::steady_clock::now()>=found->second.deadline)))
             throw ResultLeaseUnavailable("result lease unavailable");
-        auto &held=found->second;cursor=held.cursor;
+        auto &held=found->second;
+        if(held.archived) {
+            require(!held.closed_readers.count(cursor_id),"archived result reader already closed");
+        }
+        cursor=held.cursor;
         if(!cursor) {
             require(sequence==0 && held.cursor_id.empty(),"result cursor already closed or sequence gap");
             path=held.remote_uri.empty()?held.path.string():held.remote_uri;bytes=held.bytes;digest=held.sha256;
-        } else require(held.cursor_id==cursor_id && held.cursor_descriptor==canonical,"result cursor identity conflict");
+        } else {
+            require(held.cursor_id==cursor_id && held.cursor_descriptor==canonical,"result cursor identity conflict");
+            if(held.archived)held.deadline=std::chrono::steady_clock::now()+std::chrono::seconds(60);
+        }
     }
     if(!cursor) {
         // Instance reconfiguration may wait for active work. Never wait
@@ -290,16 +372,20 @@ std::shared_ptr<ResultCursor> ResultStore::reader(const std::string &key, const 
         std::lock_guard<std::mutex> lock(mutex_);
         const auto found=retained_results_.find(key);
         if(stopping_ || found==retained_results_.end() || found->second.retiring || found->second.publishing ||
-            std::chrono::steady_clock::now()>=found->second.deadline)
+            (!found->second.archived && std::chrono::steady_clock::now()>=found->second.deadline) ||
+            (found->second.archived && durable_metadata::now_ms()>=found->second.archive_expiry &&
+                (!found->second.cursor || std::chrono::steady_clock::now()>=found->second.deadline)))
             throw ResultLeaseUnavailable("result lease unavailable");
         auto &held=found->second;
         if(!held.cursor) {
+            require(!held.archived || (!held.closed_readers.count(cursor_id) && held.closed_readers.size()<4096),"archived reader closed or history full");
             require(held.cursor_id.empty(),"result cursor already closed");
             size_t readers=0;for(const auto &item:retained_results_)if(item.second.cursor)++readers;
             if(readers>=64)return {};
             held.cursor_id=cursor_id;held.cursor_descriptor=canonical;held.cursor=std::move(candidate);
         }
         require(held.cursor_id==cursor_id && held.cursor_descriptor==canonical,"result cursor identity conflict");
+        if(held.archived)held.deadline=std::chrono::steady_clock::now()+std::chrono::seconds(60);
         cursor=held.cursor;
     }
     return cursor;
@@ -311,6 +397,7 @@ void ResultStore::close_reader(const std::string &key, const std::string &cursor
         auto found=retained_results_.find(key);
         if(found!=retained_results_.end()) {
             auto &held=found->second;
+            if(held.archived && held.closed_readers.count(cursor_id))return;
             if(held.cursor_id.empty())held.cursor_id=cursor_id;
             require(held.cursor_id==cursor_id,"result cursor identity conflict");cursor=held.cursor;
         }
@@ -318,7 +405,14 @@ void ResultStore::close_reader(const std::string &key, const std::string &cursor
     if(cursor)cursor->close();
     {
         std::lock_guard<std::mutex> lock(mutex_);auto found=retained_results_.find(key);
-        if(found!=retained_results_.end() && found->second.cursor==cursor)found->second.cursor.reset();
+        if(found!=retained_results_.end() && found->second.cursor==cursor) {
+            auto &held=found->second;held.cursor.reset();
+            if(held.archived) {
+                require(held.closed_readers.size()<4096,"archived result reader history exhausted");
+                held.closed_readers.insert(cursor_id);held.cursor_id.clear();held.cursor_descriptor.clear();
+                held.deadline=std::chrono::steady_clock::now();
+            }
+        }
     }
 }
 } // namespace cspark::worker_detail

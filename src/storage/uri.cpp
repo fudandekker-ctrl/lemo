@@ -1,8 +1,25 @@
 #include "cspark/storage/uri.hpp"
 #include "cspark/storage/hdfs.hpp"
 #include <stdexcept>
+#include <cstdlib>
 
 namespace cspark {
+std::string query_result_storage_root() {
+    const auto env=[](const char *name){const auto value=std::getenv(name);return std::string(value?value:"");};
+    auto mode=env("CSPARK_STORAGE_MODE");
+    if(mode.empty())mode="local";
+    auto root=env("CSPARK_RESULT_ROOT");
+    if(mode!="local" && mode!="cluster")throw std::invalid_argument("CSPARK_STORAGE_MODE requires local or cluster");
+    if(mode=="local") {
+        if(!root.empty())throw std::invalid_argument("CSPARK_RESULT_ROOT requires cluster storage mode");
+        return {};
+    }
+    if(!root.empty() && root.back()=='/')root.pop_back();
+    if(root.rfind("s3://",0)==0)validate_s3_uri(root+"/result.parquet");
+    else if(root.rfind("hdfs://",0)==0)validate_hdfs_uri(root+"/result.parquet");
+    else throw std::invalid_argument("cluster storage requires CSPARK_RESULT_ROOT=s3://... or hdfs://...");
+    return root;
+}
 void validate_s3_uri(const std::string &uri) {
     const auto slash = uri.find('/', 5);
     if (uri.rfind("s3://", 0) != 0 || slash == std::string::npos || slash == 5 || slash + 1 == uri.size() ||

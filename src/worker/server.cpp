@@ -141,7 +141,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         value.memory_bytes=resources->status_locked().effective.memory_bytes;
         for (const auto &item:attempts.active_locked()) value.active_attempts.push_back(item.first);
         value.resource_revision=resources->status_locked().revision; value.resource_ready=resources->ready_locked();
-        value.resource_config=resources->status_locked().effective; value.result_lease_protocol=2; value.task_status_protocol=1; value.task_result_protocol=1;value.task_definition_protocol=1;value.broadcast_metadata_protocol=1;
+        value.resource_config=resources->status_locked().effective; value.result_lease_protocol=2;value.result_archive_protocol=1; value.task_status_protocol=1; value.task_result_protocol=1;value.task_definition_protocol=1;value.broadcast_metadata_protocol=1;
         value.registration_protocol=cluster_managed ? 1 : 0;
         value.installed_registration=cluster_registration;
         for (const auto &item:attempts.receipts_locked())
@@ -271,6 +271,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             [this](const std::string &key,const std::string &phase,const std::string &detail,const LogContext &context) {
                 log_error(key,phase,detail,context,"artifact_key");
             },result_storage(session,[this] {return node->open_task();}));
+        results->restore_archives(root/"retained-results",stable_worker_id,query_result_storage_root());
         transport.add_service(this);
         transport.set_execution_counter([this]{std::lock_guard<std::mutex> lock(mutex);return attempts.total_executions_locked();});
         transport.set_artifact_drained_handler([this](const std::string &key) {
@@ -631,6 +632,15 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             return response;
         }
         throw std::runtime_error("unknown RPC command");
+    }
+
+    grpc::ServerUnaryReactor *ArchiveResult(grpc::CallbackServerContext *context,
+        const wire::ArchiveResultRequest *request,wire::ArchiveResultReply *response) override {
+        return transport.dispatch(context,[this,request,response] {
+            require(request->ByteSizeLong()<=1024*1024 && request->incarnation()==session,"invalid archive identity/incarnation");
+            *response->mutable_record()=results->archive(request->key(),request->expires_at_ms(),request->discard());
+            retained_changed.notify_all();
+        },RpcDispatch::Lifecycle);
     }
 
     grpc::ServerUnaryReactor *ReadResult(grpc::CallbackServerContext *context,

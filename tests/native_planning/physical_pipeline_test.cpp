@@ -8,6 +8,7 @@
 #include "../native_query_fixture.hpp"
 #include "../native_task_fragment_fixture.hpp"
 #include "fragment_port_contracts.hpp"
+#include "validation_view_contracts.hpp"
 #include "private_state_contracts.hpp"
 #include "grouping_input_contracts.hpp"
 #include "cte_scope_contracts.hpp"
@@ -3281,6 +3282,7 @@ int main(int argc,char **argv) {
             for (const auto &scenario : scenarios) {
                 std::cout << "RUN " << scenario.name << std::endl;
                 const auto plan = compile_native_query(scenario.query, tables, 3, scenario.options);
+                test::verify_validation_view(plan);
                 check(!plan.stages.empty(), scenario.name + ": no stages");
                 if (std::getenv("CSPARK_AUDIT_RANGE_TOPOLOGY") && scenario.name == "range_sort") {
                     for (const auto &stage : plan.stages) {
