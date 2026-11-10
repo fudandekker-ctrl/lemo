@@ -98,11 +98,12 @@ void sample(const fs::path &root, const std::string &mode, uint32_t buckets, uin
     require(files.size()==(policy==MaterializedShuffleMode::Direct ? buckets : 1),"incorrect physical file count");
     require(metrics.copied_bytes==0,"incorrect consolidation copy accounting");
     fs::create_directory(root/"download");
+    ShuffleReadBudget reads(std::max<uint64_t>(bytes,1),1,1);
     const auto fetch_start=Clock::now(); std::string locations="[";
     for (size_t i=0;i<blocks.size();++i) {
         const auto path=root/"download"/(std::to_string(i)+".parquet");
         RemoteFile source{depot.endpoint(),"block-"+std::to_string(i),blocks[i].bytes,{},{},InputOrigin::ExchangeOutput};
-        ShuffleReader{}.fetch(static_cast<uint32_t>(i),source,path,[] {},nullptr,hashes[i]);
+        ShuffleReader{}.fetch(static_cast<uint32_t>(i),source,path,[] {},reads,hashes[i]);
         if(i)locations+=','; locations+=sql_string(path.string());
     }
     locations+=']'; const auto fetch_seconds=seconds(fetch_start);
