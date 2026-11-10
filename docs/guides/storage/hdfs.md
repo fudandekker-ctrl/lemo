@@ -128,7 +128,7 @@ canonical_uri 只接受配置的同一 namespace，且不发出网络请求；re
 
 `HdfsReadSession`（`include/cspark/storage/hdfs_files.hpp`）统一精确文件注册、原始元信息读取、结果全文摘要及 DuckDB 文件系统接入。`scan_location` 缓存进程内能力地址，不缓存文件内容；元信息可在创建执行器前读取，`configure` 可重复调用并接入不同 DuckDB 实例。每个实例保持自己的路由表，会话析构撤销全部注册，已打开读者保留停止状态。调用方可跨线程调用 request_stop；其余 FileIO 接口按单调用方使用。停止后元信息读取、配置及缓存地址访问均拒绝。FileIO 的 configure 不接管调用方取消，调用方仍须停止 FileIO；Task 和结果游标已绑定会话取消。结果消费保留发布长度及完整 SHA 校验，摘要和扫描复用同一后端，逐块继续检查长度、mtime/fileId。
 
-模拟 WebHDFS 测试覆盖原始元信息往返、空/超大文件在 OPEN 前拒绝、跨 namespace 零请求拒绝、短读/mtime 改变拒绝，以及通过 HdfsFileIO 读取 Parquet 与 DuckDB 对照。已通过下述模拟 WebHDFS 的 Catalog/SQL 链路；该 Iceberg Catalog 路径的常驻真实服务验收仍未完成，不能用精确 Parquet 文件验证替代。
+模拟 WebHDFS 测试覆盖原始元信息往返、空/超大文件在 OPEN 前拒绝、跨 namespace 零请求拒绝、短读/mtime 改变拒绝，以及通过 HdfsFileIO 读取 Parquet 与 DuckDB 对照。这些是当前模拟传输和 FileIO 合同，不代表 Iceberg Catalog/SQL 或真实服务的端到端验收。
 
 
 ## SQL 与 Catalog 入口
@@ -141,18 +141,16 @@ psql "$CSPARK_FRONTEND_DSN" -c 'SELECT COUNT(*) AS n FROM business.orders'
 ```
 
 
-Catalog 与独立工具入口：Catalog 元信息 URI 和引用索引接受规范 hdfs:// URI，保持原始逻辑身份；不将 HTTP endpoint 或凭据写入 Catalog。`catalog-backfill-references` 根据元信息 URI 自动选择 HdfsFileIO，使用当前进程环境访问存储。`--catalog-table` 按 Catalog 表身份注册，与 `--object-table` 的精确文件列表分开；参数存在不证明每种 Catalog/存储组合都能读取。`--shared-table` 只用于 Worker 可直接读取的本地 Parquet 文件。下述旧独立 CLI 场景中的 HDFS INSERT 在 Catalog/存储访问前明确拒绝；这属于业务表写入限制，不影响普通 SELECT 的临时结果保留。
+Catalog 与独立工具入口：Catalog 元信息 URI 和引用索引接受规范 hdfs:// URI，保持原始逻辑身份；不将 HTTP endpoint 或凭据写入 Catalog。`catalog-backfill-references` 根据元信息 URI 自动选择 HdfsFileIO，使用当前进程环境访问存储。`--catalog-table` 按 Catalog 表身份注册，与 `--object-table` 的精确文件列表分开；参数存在不证明每种 Catalog/存储组合都能读取。`--shared-table` 只用于 Worker 可直接读取的本地 Parquet 文件。HDFS 业务表写入仍按本文开头的支持边界处理，普通 SELECT 的临时结果保留走独立合同。
 
-历史独立 CLI 测试启动 Catalog、Worker 和 CLI 进程，以模拟 WebHDFS 提供无快照的 Iceberg 元信息，验证 EXPLAIN、SQL COUNT=0、引用回填与写入提前拒绝。空表不触发 Worker 的 HDFS 数据读取，不能据此宣称非空表全链路或真实集群已通过。
+旧独立 Iceberg CLI 验证脚本已随入口退役，其 Catalog 空/非空表构造、结果比对及 WebHDFS Worker RPC 取消夹具也已退出当前测试程序。过去的验证不作为当前制品覆盖；不得从保留的生产 Catalog/回填 API 推断这条旧 CLI 链路仍在执行。
 
 
-## 非空表与 Worker 读取故障验证
+## 当前扫描与故障验证边界
 
-历史独立 CLI 验证曾生成两个带字段 ID 的 Parquet 文件、真实 Avro manifest/list，并将描述符全部指向 hdfs://cluster/...。独立 CLI 经 Catalog revision 2 规划，独立 Worker 执行 SQL，输出与本地 VALUES 基准双向 EXCEPT ALL 比较，覆盖重复行、NULL、负数与两个输入文件。引用回填得到五个 HDFS 对象身份，不包含临时 HTTP 地址。该独立 CLI 脚本已随入口退役，当前 `hdfs_scan` 不重跑此 Catalog/SQL 链路，不将保留的夹具代码当作当前运行证据。
+`hdfs_transport` 覆盖 WebHDFS 字节传输、元信息状态校验、请求复用和停止，以及兼容结果上传/读取/取消。`hdfs_scan` 通过现行 FileIO 和原生文件系统验证 Parquet 行内容、无 fileId、页脚统计与重复文件身份、有界定点读取、非法状态/短读/文件变化拒绝、会话隔离及 Task 取消输出清理。专属 WebHDFS Worker 身份标记和永远不启用的故障开关已删除，正常短读与停顿场景仍由命名故障输入触发。
 
-测试为 Worker 设置独立 simple user.name 标记，模拟 DataNode 记录到两个 Parquet 文件的 OPEN 均来自该 Worker；该标记仅用于测试观测，不构成身份认证。元信息与 footer 规划仍由 CLI 读取，原始数据不由 Coordinator 全量下载转发。
-
-仅对 Worker 的 Parquet OPEN 注入短读时，查询失败且不发布 result.parquet；撤销故障后，使用同一 Worker 发起新查询，结果再次通过对照。此处证明失败隔离与恢复后的重新执行，另见下述 RPC 取消验证；仍未证明 Worker 进程崩溃重启或 HDFS HA。
+`hdfs_native` 另验证默认 libhdfspp 的 TCP 模拟协议、跨块精确内容、短读/变化拒绝、持有读者取消，以及下述 Worker RPC 围栏。上述合同不恢复旧独立 CLI Catalog/SQL 端到端场景，不证明真实 HDFS、HA 或进程崩溃恢复。
 
 
 ## 远程取消与重试归属
@@ -160,7 +158,7 @@ Catalog 与独立工具入口：Catalog 元信息 URI 和引用索引接受规�
 Task 原生 HDFS 扫描通过 HdfsReadSession 调用所选后端，不再经过 httpfs，因此不依赖 `http_retries=0` 来保证退出。`HdfsFileIO.configure` 仅注册原生文件系统，不再修改 httpfs 重试设置。Task 混合 S3 输入由原有 S3 配置处理，原生 HDFS 适配不再调整 httpfs 重试值。WebHdfsReader 没有应用层自动重试；Worker 的任务重试仍由调度器决定。这不是禁用分布式任务恢复。
 
 
-新增独立进程测试在模拟 DataNode 记录 Worker 已进入停顿 OPEN 后，通过 NetworkClient.cancel 发送 RPC。验证重复取消可接受、3 秒窗口内进入 cancelled 并清除 attempt 目录、释放槽位；迟到的同一 attempt 提交保持 executions=1 且无结果，close_query 后再次提交被拒绝。恢复服务后，同一 Worker 的后续查询仍与基准一致。
+`hdfs_native` 的 `worker-stat`、`worker-open`、`worker-read` 在模拟协议端确认 Worker 到达停顿请求后，通过 NetworkClient.cancel 发送 RPC。保留重复取消、3 秒窗口内进入 cancelled 并清除 attempt 目录/释放槽位、另一 Task 继续完成的断言；迟到的同一 attempt 提交保持 executions=1 且无结果，close_query 后再次提交被拒绝。这些是原生后端当前在执行的取消与围栏合同，不依赖已删除的旧 `cancel-rpc` 夹具。
 
 3 秒是该本机故障测试的窗口，不是对真实 DNS、TLS 或 HDFS 的硬实时保证；原生会话取消不依赖旧 HTTP 转接层的重试设置。
 

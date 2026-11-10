@@ -1,9 +1,7 @@
-#include "../schema_fixture.hpp"
 #include "../remote_result_storage_fixture.hpp"
 #include "../expression_builders.hpp"
 #include "../native_query_fixture.hpp"
 #include "cspark/cli/sql_execution.hpp"
-#include "cspark/worker/client.hpp"
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/storage/hdfs.hpp"
 #include "cspark/storage/storage.hpp"
@@ -13,8 +11,6 @@
 #include "cspark/protocol/task.hpp"
 #include "cspark/table/scan.hpp"
 #include "cspark/table/table.hpp"
-#include "cspark/table/iceberg_write.hpp"
-#include <fstream>
 #include <vector>
 #include <cstdlib>
 #include <charconv>
@@ -23,7 +19,6 @@
 #include <filesystem>
 #include <chrono>
 #include <iostream>
-#include <algorithm>
 #include <stdexcept>
 int main(int argc, char **argv) {
     try {
@@ -102,122 +97,6 @@ int main(int argc, char **argv) {
             try { io.read_metadata(argv[3]); } catch (const cspark::Cancelled &) { stopped = true; }
             if (!stopped) throw std::runtime_error("stopped FileIO accepted metadata request");
             std::cout.write(data.data(), static_cast<std::streamsize>(data.size()));
-            return 0;
-        }
-        if (std::string(argv[5]) == "cancel-rpc") {
-            const auto root = std::filesystem::path(argv[7]);
-            cspark::NetworkClient client(cspark::Endpoint::parse(argv[6]), 3000);
-            const auto incarnation = client.health();
-            cspark::RemoteTask task;
-            task.spec.identity = {"hdfs-rpc-cancel", 0, 0, 0};
-            cspark::TableDefinition source({},cspark::raw_schema());source.object_uris={argv[3]};
-            const auto query=cspark::test::scan_query_fixture("hdfs_input",source);
-            const auto plan=cspark::compile_native_query(query,{{"hdfs_input",source}},1);
-            if(plan.stages.size()!=1 || plan.stages.front().tasks.size()!=1 || !plan.stages.front().native_fragment)
-                throw std::runtime_error("HDFS cancellation fixture must compile to one native task");
-            task.spec=cspark::plan_task_spec(plan,plan.stages.front(),plan.stages.front().tasks.front(),
-                task.spec.identity,root / "remote-output");
-            task.files.resize(1);
-            client.submit(incarnation, task);
-            const auto marker = root / "cancel-rpc.started";
-            auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-            while (!std::filesystem::exists(marker)) {
-                if (std::chrono::steady_clock::now() >= deadline) throw std::runtime_error("Worker never reached stalled HDFS OPEN");
-                std::this_thread::sleep_for(std::chrono::milliseconds(5));
-            }
-            deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-            if (!client.cancel(incarnation, task.spec.identity) || !client.cancel(incarnation, task.spec.identity))
-                throw std::runtime_error("HDFS RPC cancellation was not accepted/idempotent");
-            const auto folder = root / "worker" / ("session-" + incarnation) / "tasks" /
-                cspark::remote_task_key(task.spec.identity);
-            while (client.status(incarnation, task.spec.identity).state != "cancelled" ||
-                   std::filesystem::exists(folder) || client.capacity(incarnation).running != 0) {
-                if (std::chrono::steady_clock::now() >= deadline) throw std::runtime_error("HDFS cancellation did not reclaim task/slot promptly: state=" +
-                    client.status(incarnation, task.spec.identity).state + " folder=" + std::to_string(std::filesystem::exists(folder)) +
-                    " running=" + std::to_string(client.capacity(incarnation).running));
-                std::this_thread::sleep_for(std::chrono::milliseconds(5));
-            }
-            if (std::chrono::steady_clock::now() >= deadline) throw std::runtime_error("HDFS cancellation exceeded deadline");
-            client.submit(incarnation, task); // Delayed duplicate must not restart cancelled I/O.
-            const auto status = client.status(incarnation, task.spec.identity);
-            if (status.state != "cancelled" || status.executions != 1 || status.result)
-                throw std::runtime_error("cancelled HDFS attempt restarted or published output");
-            const auto close_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
-            while(!client.close_query(incarnation, task.spec.identity.query_id)) {
-                if(std::chrono::steady_clock::now()>=close_deadline)
-                    throw std::runtime_error("cancelled HDFS query retained resources");
-                std::this_thread::sleep_for(std::chrono::milliseconds(5));
-            }
-            bool fenced = false;
-            try { client.submit(incarnation, task); } catch (const std::exception &) { fenced = true; }
-            if (!fenced) throw std::runtime_error("closed HDFS query accepted delayed submit");
-            std::cout << "PASS HDFS RPC cancellation, deduplication and cleanup\n";
-            return 0;
-        }
-        if (std::string(argv[5]) == "nonempty-fixture") {
-            const auto root = std::filesystem::path(argv[7]);
-            cspark::DuckDBExecutor executor((root / "fixture-spill").string());
-            executor.query("LOAD " + cspark::sql_string(std::string(argv[6]) + "/avro.duckdb_extension"));
-            std::vector<cspark::IcebergDataFile> files;
-            const std::vector<std::string> selects = {
-                "SELECT * FROM (VALUES (1::BIGINT,10::BIGINT),(1,10),(NULL,NULL),(-1,7)) t(user_id,amount)",
-                "SELECT * FROM (VALUES (2::BIGINT,NULL::BIGINT),(NULL,5)) t(user_id,amount)"};
-            const auto prefix = std::string("hdfs://") + argv[2] + '/';
-            for (size_t i = 0; i < selects.size(); ++i) {
-                const auto name = "data-" + std::to_string(i) + ".parquet";
-                auto file = cspark::write_iceberg_parquet(executor, selects[i], cspark::raw_schema(),
-                    root / (name + ".staged"), root / name);
-                file.path = prefix + name; files.push_back(file);
-            }
-            auto manifest = cspark::write_iceberg_data_manifest(executor, cspark::raw_schema(), 0, 0, 42, 1,
-                files, root / "manifest.staged", root / "manifest.avro");
-            manifest.path = prefix + "manifest.avro";
-            cspark::write_iceberg_manifest_list(executor, {manifest}, 42, std::nullopt, 1,
-                root / "list.staged", root / "list.avro");
-            cspark::CatalogStore store(root / "catalog.sqlite");
-            store.commit({"hdfs-nonempty", "hdfs-table", "orders", 1, prefix + "table2.metadata.json", cspark::raw_schema()});
-            return 0;
-        }
-        if (std::string(argv[5]) == "check-nonempty-query" || std::string(argv[5]) == "check-recovered-query") {
-            cspark::DuckDBExecutor executor(std::string(argv[7]) + "/check-nonempty-spill");
-            const auto expected = "SELECT * FROM (VALUES (1::BIGINT,10::BIGINT),(1,10),(NULL,NULL),(-1,7),(2,NULL),(NULL,5)) t(user_id,amount)";
-            const auto result_name = std::string(argv[5]) == "check-recovered-query" ? "/recovered/result.parquet" : "/nonempty/result.parquet";
-            const auto actual = "SELECT * FROM read_parquet(" + cspark::sql_string(std::string(argv[7]) + result_name) + ")";
-            int64_t differences = -1;
-            executor.query("SELECT COUNT(*)::BIGINT FROM ((" + actual + " EXCEPT ALL " + expected + ") UNION ALL (" +
-                expected + " EXCEPT ALL " + actual + ")) d", [&](duckdb_data_chunk chunk) {
-                differences = *static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk, 0))); return true;
-            });
-            if (differences) throw std::runtime_error("distributed HDFS rows differ including duplicates/NULLs");
-            cspark::CatalogStore store(std::filesystem::path(argv[7]) / "catalog.sqlite");
-            const auto index = store.snapshot_reference_index("hdfs-table", 2);
-            const auto prefix = std::string("hdfs://") + argv[2] + '/';
-            std::vector<std::string> expected_roots{prefix + "table2.metadata.json", prefix + "list.avro",
-                prefix + "manifest.avro", prefix + "data-0.parquet", prefix + "data-1.parquet"};
-            std::sort(expected_roots.begin(), expected_roots.end());
-            if (!index || index->roots != expected_roots || !index->groups.empty())
-                throw std::runtime_error("nonempty HDFS reference index differs or contains transport URLs");
-            return 0;
-        }
-        if (std::string(argv[5]) == "catalog-fixture") {
-            cspark::CatalogStore store(std::filesystem::path(argv[7]) / "catalog.sqlite");
-            store.commit({"hdfs-create", "hdfs-table", "orders", 0, argv[3], cspark::raw_schema()});
-            return 0;
-        }
-        if (std::string(argv[5]) == "check-empty-query") {
-            cspark::DuckDBExecutor executor(std::string(argv[7]) + "/check-spill");
-            int64_t count = -1;
-            executor.query("SELECT n::BIGINT FROM read_parquet(" + cspark::sql_string(std::string(argv[7]) +
-                "/query/result.parquet") + ")", [&](duckdb_data_chunk chunk) {
-                if (duckdb_data_chunk_get_size(chunk) != 1) throw std::runtime_error("unexpected count result");
-                count = *static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk, 0)));
-                return true;
-            });
-            if (count != 0) throw std::runtime_error("empty HDFS table query differed from zero");
-            cspark::CatalogStore store(std::filesystem::path(argv[7]) / "catalog.sqlite");
-            const auto index = store.snapshot_reference_index("hdfs-table", 1);
-            if (!index || index->roots != std::vector<std::string>{argv[3]} || !index->groups.empty())
-                throw std::runtime_error("empty HDFS reference index differs");
             return 0;
         }
         if (std::string(argv[5]) == "fixture") {

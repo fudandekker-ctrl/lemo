@@ -20,9 +20,6 @@ payload = bytes(range(256)) * 32
 requests = []
 connections = []
 objects = {}
-worker_short = False
-worker_stall = False
-worker_user = "worker-direct-reader"
 user = 'reader &测试=1'
 modified = 123
 stall_marker = None
@@ -55,7 +52,7 @@ class Node(http.server.BaseHTTPRequestHandler):
         path = urllib.parse.unquote(parsed.path)
         query = urllib.parse.parse_qs(parsed.query)
         requests.append((self.server.kind, path, query))
-        assert query.get('user.name') in ([user], [worker_user])
+        assert query.get('user.name') == [user]
         assert path.startswith('/webhdfs/v1/')
         mode = path.rsplit('/', 1)[-1]
         file_bytes = objects.get(path, payload)
@@ -111,12 +108,12 @@ class Node(http.server.BaseHTTPRequestHandler):
         assert query['op'] == ['OPEN']
         if self.server.kind == 'namenode':
             return self.respond(307, location=f'http://127.0.0.1:{dn.server_port}' + self.path)
-        if mode == 'stall-range' or (worker_stall and mode.endswith('.parquet') and query['user.name'] == [worker_user]):
+        if mode == 'stall-range':
             pathlib.Path(stall_marker).write_text('started')
             stall_release.wait(5)
         offset, length = int(query['offset'][0]), int(query['length'][0])
         data = file_bytes[offset:offset + length]
-        if mode == 'short' or (worker_short and mode.endswith('.parquet') and query['user.name'] == [worker_user]):
+        if mode == 'short':
             data = data[:-1]
         elif mode == 'overlong':
             data += b'x'
