@@ -187,6 +187,15 @@ AQE 可在未派发消费链上重映射完整桶/生产者集合；StageOutputT
 | 清理扫描及删除反馈 | transport.erase_artifacts 从有序表 lower_bound 定位前缀区间，仅遍历匹配对象，保留在途 reader 的退役/排空；当前 Writer 不再建立事后合并的临时桶目录；Attempt 私有目录由 Worker artifact 清理路径负责，删除失败保留清理责任及额度 | 大前缀区间下锁持有与关闭延迟，删除失败后的诊断及重试；撤销成功不能替代远端物理删除确认 |
 | <a id="shuffle-read-fairness"></a>读取接纳公平性的生产验证边界 | 共享执行器限制批次与owner已接纳份额，并对批次及批内owner轮转；读取额度不足的owner留在原调用者待办中，不占工作线程。主备切换归还原份额后重新接纳。机制和受控夹具见[共享执行器](#shuffle-prefetch-thread-creation)；阻塞式 `reserve_read_for` 仍是直接许可接口，当前源码调用者为测试，不以其50ms等待解释正常下载 | 有限竞争下的轮转机会不等于Query级严格公平或任意负载无饥饿。仍需生产队满频率、owner/批次等待分布、动态到达与慢回调的数据；不扩大总容量、不提前占部分读取许可、不改变取消排空 |
 
+<a id="shuffle-write-cost-breakdown"></a>
+##### Shuffle 写出耗时细分与性能优化
+
+**分类：性能归因与优化候选；状态：按用户决定暂缓，后续专项处理，不纳入自动修复或优化选题。** 当前继续保留 Parquet 生产编码；既有格式对照没有证明换成原生批次格式能稳定改善整个 Shuffle。原生编码节省的时间可能被更大的传输量及消费成本抵消，固定条件与历史样本见[格式对照](../work-items/shuffle-block-storage.md#开发验证与格式选择)。不据单个 Writer 耗时认定 Parquet 选型错误，也不把关闭压缩、字典或 BloomFilter 当作已确定优化。
+
+定位基线为 `d34a2764e3b535b86046b2f2642f5267bbd7bf29` 的 SF10 Q64/Q67/Q72 单次 trace：单机双 Worker、共享准入、无独立预热，三条执行成功且与同文件 oracle 一致。Q64 Stage 22 与 Q72 Stage 3 的前台编码输出全部经过内存页，前台落盘字节为零；该计数不覆盖封存后后台迁移或 DuckDB 自身 spill。Q64 S22/T1 的 Parquet finalize 约 928ms、内存块 seal 约 0.55ms；Q72 S3/T6 的 combine 约 129ms、finalize 约 22ms、seal 约 0.25ms。Combine/finalize 仍可能处理剩余行组，不能解释成单纯落盘或关闭等待。计时有嵌套及并发，不相加为 SQL 墙钟；这是具名历史观察，不代表后续 HEAD 的性能结论。原始证据在忽略目录 `runs/nightly/20261110t073040z-ea785f5c/`，细分分析在 `runs/shuffle-stage-analysis/q64-q72-writer-analysis.json`；未归档 nightly，不保证其他 checkout 保有这些原始文件。
+
+后续需细分分桶/切片、行组缓冲与编码、压缩、统计/Bloom、SHA256、内存追加、封存、内部等待及 spill 成本。该 trace 未开启 Parquet 内层诊断，尚不能确认编码与压缩各自占比或其中某项是主因。重新启动专项时，优先沿现有诊断入口补齐 `buffer_ns`、`prepare_ns/prepare_cpu_ns`、`compress_ns`、`flush_ns/flush_lock_ns`，并同时核对下游读取、编码字节、预算和完整结果。任何候选均须比较读写总成本及 SQL 总耗时；保留原格式、类型、分区/Attempt 身份、摘要、取消、额度与清理合同，不在本待办中预先批准格式替换、预算扩张或并发策略变化。
+
 <a id="shuffle-partition-boundaries"></a>
 普通 Exchange 读取按三类本地介质绑定：同 Worker 原输出借用、远端已验证内存缓冲、远端磁盘副本。只按当前 Worker 的完整 endpoint 和本进程 artifact 表识别本地，不按同主机推断跨进程路径；artifact 读者保护覆盖整文件和容器段。Worker 内部只读文件适配器按逻辑块范围提供随机读取，不将本地路径/偏移增加到远端协议。
 
