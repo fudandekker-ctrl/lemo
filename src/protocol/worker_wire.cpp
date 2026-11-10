@@ -5,6 +5,8 @@
 #include "cspark/common/wire_text.hpp"
 #include <set>
 #include <algorithm>
+#include <array>
+#include <mutex>
 namespace cspark {
 struct SharedBroadcastDescription::Impl {
     std::string query;
@@ -121,6 +123,56 @@ void apply_shared_broadcast_description(RemoteTask &task,const std::shared_ptr<c
 }
 } // namespace cspark
 namespace cspark::protobuf {
+struct CheckedBroadcastMetadata::Impl {
+    struct ReplaySlot {std::weak_ptr<const std::string> body;bool building=false;};
+    std::string query, encoded, registration;
+    mutable std::mutex replay_mutex;
+    mutable std::vector<std::array<ReplaySlot,2>> replay;
+    uint32_t stage=0;
+    std::map<uint32_t,TaskInput> inputs;
+    std::map<uint32_t,RemoteFile> files;
+    std::vector<wire::TaskInputPort> ports;
+    std::vector<BroadcastObject> objects;
+    std::map<uint32_t,std::string> digests, cache_digests;
+};
+struct CheckedBroadcastWireAccess {
+    static const auto &get(const CheckedBroadcastMetadata &value) {return *value.impl_;}
+};
+bool CheckedBroadcastMetadata::matches(const wire::BroadcastInputMetadata &value) const {
+    // The fingerprint only selects an index; repeated inline values must match
+    // the original protobuf representation exactly, including unknown fields.
+    return impl_->encoded==value.SerializeAsString();
+}
+uint64_t CheckedBroadcastMetadata::bytes() const {
+    return impl_->encoded.size()*64ULL+impl_->inputs.size()*2048ULL+4096+impl_->objects.size()*256+512;
+}
+CheckedBroadcastMetadata::ReplayBytes CheckedBroadcastMetadata::replay_body(const RemoteTask &task,
+    size_t index,bool empty_counts,const std::function<ReplayBytes()> &build) const {
+    // Identity is never a substitute for content. A copied or modified complete
+    // request must still match every field of the source object's exact body.
+    if(task.registration!=impl_->registration || task.spec.identity.query_id!=impl_->query ||
+        task.spec.identity.stage_id!=impl_->stage || task.broadcasts.size()!=impl_->objects.size() ||
+        index>=impl_->objects.size() || !same_object(task.broadcasts[index],impl_->objects[index]))return {};
+    auto &slot=impl_->replay[index][empty_counts?1:0];
+    {
+        std::unique_lock<std::mutex> lock(impl_->replay_mutex,std::try_to_lock);
+        if(!lock || slot.building)return {};
+        if(auto body=slot.body.lock())return body;
+        slot.building=true;
+    }
+    // Formatting and Worker/pool publication happen outside the memo lock.
+    // Other control calls fall back; none waits behind a loader.
+    ReplayBytes body;
+    try {body=build();}
+    catch(...) {
+        std::lock_guard<std::mutex> lock(impl_->replay_mutex);slot.building=false;throw;
+    }
+    {
+        std::lock_guard<std::mutex> lock(impl_->replay_mutex);
+        slot.body=body;slot.building=false;
+    }
+    return body;
+}
 wire::TaskIdentity to_wire(const TaskIdentity &value) {
     wire::TaskIdentity result;
     result.set_query_id(value.query_id);
@@ -295,14 +347,22 @@ wire::TaskSpec task_spec_to_wire(const TaskSpec &value, bool computation, const 
         *result.mutable_native_fragment() = native_to_wire(*fragment, bool(value.computation_base));
     return result;
 }
-TaskSpec task_spec_from_wire(const wire::TaskSpec &value, std::shared_ptr<const TaskComputationBase> base = {}) {
+TaskSpec task_spec_from_wire(const wire::TaskSpec &value, std::shared_ptr<const TaskComputationBase> base = {},
+    const CheckedBroadcastMetadata *metadata = nullptr) {
     const auto &unknown = value.GetReflection()->GetUnknownFields(value);
     for (int i = 0; i < unknown.field_count(); ++i)
         if ((unknown.field(i).number() == 8 || unknown.field(i).number() == 5)) throw std::invalid_argument("retired task computation payload");
     TaskSpec decoded{};
     decoded.identity = from_wire(value.identity());
     if (value.operation() != wire::TASKOPERATION_LOCALPLAN) throw std::invalid_argument("invalid TaskOperation");
-    for (const auto &item : value.inputs()) decoded.inputs.push_back(from_wire(item));
+    for (int i=0;i<value.inputs_size();++i) {
+        if(metadata) {
+            const auto &inputs=CheckedBroadcastWireAccess::get(*metadata).inputs;
+            const auto found=inputs.find(static_cast<uint32_t>(i));
+            if(found!=inputs.end()) {decoded.inputs.push_back(found->second);continue;}
+        }
+        decoded.inputs.push_back(from_wire(value.inputs(i)));
+    }
     decoded.output_directory = value.output_directory();
     decoded.sparse_shuffle = value.sparse_shuffle();
     if(value.has_result_port())decoded.result_port=value.result_port();
@@ -408,12 +468,20 @@ wire::RemoteTask remote_to_wire(const RemoteTask &value, bool computation, const
     for (const auto &item : value.input_sha256) if(!shared || !shared->covers(item.first)) { auto *entry = result.add_input_sha256(); entry->set_index(item.first); entry->set_sha256(item.second); }
     return result;
 }
-RemoteTask remote_from_wire(const wire::RemoteTask &value, std::shared_ptr<const TaskComputationBase> base = {}) {
+RemoteTask remote_from_wire(const wire::RemoteTask &value, std::shared_ptr<const TaskComputationBase> base = {},
+    const CheckedBroadcastMetadata *metadata = nullptr) {
     RemoteTask decoded{};
-    decoded.spec = task_spec_from_wire(value.spec(),std::move(base));
+    decoded.spec = task_spec_from_wire(value.spec(),std::move(base),metadata);
     decoded.scan_keys=decode_scan_key_domains(value.scan_keys());
     validate_scan_key_domains(decoded.scan_keys,decoded.spec);
-    for (const auto &item : value.files()) decoded.files.push_back(from_wire(item));
+    for(int i=0;i<value.files_size();++i) {
+        if(metadata) {
+            const auto &files=CheckedBroadcastWireAccess::get(*metadata).files;
+            const auto found=files.find(static_cast<uint32_t>(i));
+            if(found!=files.end()) {decoded.files.push_back(found->second);continue;}
+        }
+        decoded.files.push_back(from_wire(value.files(i)));
+    }
     // Malformed advisory text is ignored, never a reason to reject computation.
     if (value.has_log_context()) {
         if (wire_text::valid_key(value.log_context().request_id()))
@@ -438,6 +506,12 @@ RemoteTask remote_from_wire(const wire::RemoteTask &value, std::shared_ptr<const
             throw std::invalid_argument("retired remote write payload");
     for (const auto &item : value.broadcast_inputs()) if (!decoded.broadcast_inputs.emplace(item.index(), item.sha256()).second) throw std::invalid_argument("duplicate input digest");
     for (const auto &item : value.input_sha256()) if (!decoded.input_sha256.emplace(item.index(), item.sha256()).second) throw std::invalid_argument("duplicate input digest");
+    if(metadata) {
+        const auto &common=CheckedBroadcastWireAccess::get(*metadata);
+        decoded.broadcasts=common.objects;
+        decoded.input_sha256.insert(common.digests.begin(),common.digests.end());
+        decoded.broadcast_inputs.insert(common.cache_digests.begin(),common.cache_digests.end());
+    }
     return decoded;
 }
 std::string broadcast_metadata_id(const wire::BroadcastInputMetadata &value) {
@@ -500,6 +574,56 @@ void restore_broadcast_metadata(wire::RemoteTask &task,const wire::BroadcastInpu
     auto copy=task;auto extracted=take_broadcast_metadata(copy);
     if(!extracted || extracted->SerializeAsString()!=metadata.SerializeAsString())
         throw std::invalid_argument("metadata differs from complete Broadcast binding");
+}
+
+std::shared_ptr<const CheckedBroadcastMetadata> make_checked_broadcast_metadata(
+    const wire::BroadcastInputMetadata &metadata,const wire::RemoteTask &partial,
+    std::shared_ptr<const TaskComputationBase> base) {
+    if(!base)throw std::invalid_argument("missing checked computation");
+    auto binding=partial;
+    restore_broadcast_metadata(binding,metadata);
+    auto checked=make_remote_task_snapshot(definition_binding_from_wire(binding,std::move(base)));
+    const auto encoded=metadata.SerializeAsString();
+    auto value=std::make_shared<CheckedBroadcastMetadata::Impl>();
+    value->query=checked.spec.identity.query_id;value->stage=checked.spec.identity.stage_id;
+    value->encoded=encoded;value->objects=checked.broadcasts;
+    value->registration=checked.registration;value->replay.resize(value->objects.size());
+    for(auto index:metadata.indices()) {
+        value->inputs.emplace(index,checked.spec.inputs.at(index));value->files.emplace(index,checked.files.at(index));
+        if(auto found=checked.input_sha256.find(index);found!=checked.input_sha256.end())value->digests.emplace(*found);
+        if(auto found=checked.broadcast_inputs.find(index);found!=checked.broadcast_inputs.end())value->cache_digests.emplace(*found);
+    }
+    for(const auto &port:metadata.fields().spec().input_ports())value->ports.push_back(port);
+    return std::shared_ptr<const CheckedBroadcastMetadata>(new CheckedBroadcastMetadata(std::move(value)));
+}
+RemoteTask checked_broadcast_binding_from_wire(const wire::RemoteTask &binding,
+    std::shared_ptr<const TaskComputationBase> base,const CheckedBroadcastMetadata &metadata) {
+    const auto &common=CheckedBroadcastWireAccess::get(metadata);
+    if(!base || binding.spec().has_native_fragment() || !binding.broadcasts().empty() ||
+        binding.spec().identity().query_id()!=common.query || binding.spec().identity().stage_id()!=common.stage ||
+        binding.files_size()!=binding.spec().inputs_size())
+        throw std::invalid_argument("invalid checked Broadcast binding shape/identity");
+    for(const auto &input:common.inputs) {
+        const auto index=input.first;
+        if(index>=static_cast<uint32_t>(binding.files_size()) || binding.files(index).ByteSizeLong() ||
+            binding.spec().inputs(index).ByteSizeLong())
+            throw std::invalid_argument("ambiguous checked Broadcast input binding");
+    }
+    for(const auto &digest:binding.input_sha256())if(common.inputs.count(digest.index()))
+        throw std::invalid_argument("ambiguous checked Broadcast digest");
+    for(const auto &digest:binding.broadcast_inputs())if(common.inputs.count(digest.index()))
+        throw std::invalid_argument("ambiguous checked Broadcast cache digest");
+    for(const auto &port:common.ports) {
+        const wire::TaskInputPort *matched=nullptr;
+        for(const auto &candidate:binding.spec().input_ports())if(candidate.port()==port.port()) {
+            if(matched)throw std::invalid_argument("duplicate checked Broadcast port");matched=&candidate;
+        }
+        if(!matched || matched->SerializeAsString()!=port.SerializeAsString())
+            throw std::invalid_argument("checked Broadcast routing differs");
+    }
+    // Every returned request is complete and receives the ordinary Task/Remote
+    // checks. No caller receives an unchecked partial Task or skip-validation flag.
+    return make_remote_task_snapshot(remote_from_wire(binding,std::move(base),&metadata));
 }
 
 wire::RemoteTask to_wire(const RemoteTask &value) {return remote_to_wire(value,true);}

@@ -256,7 +256,13 @@ Worker 的 `TaskReplayProof` 是原 canonical 文本的私有分段表示，不�
 
 首批共享受检计算定义在 Remote 外层的转义字节和每个 BroadcastObject 正文，保留字段顺序、重复 occurrence 与空块。文件列表、摘要索引、scan_keys 和其他 Task 动态字段仍逐 Task 编码。回执持有独立不可变字节，不持有计算图、完整请求、RPC 缓冲或公共缓存对象。比较先核对总长度，再沿逻辑字节流精确比较，允许分段不同；仅同一不可变字节缓冲的相同区间可跳过读取。摘要只用于池索引，命中仍逐字节核对原内容及对应转义；不匹配回退完整字符串，不能凭 definition_id/metadata_id/hash/对象身份接纳重放。
 
-共享片段池按当前注册与 Query 隔离，配置 `CSPARK_REPLAY_SHARED_BYTES` 默认64MiB、`CSPARK_REPLAY_QUERY_BYTES` 默认32MiB；单条按保存字节+256计费，最多256索引、4个并发缓存装载。零额度关闭共享；额度拒绝、同键装载竞争、超过256片段或没有受检 base 时使用原完整字符串，不新增Busy、排队或接纳上限。计费是保留字节的逻辑预算，不等于进程RSS上界；普通完整回退回执继续遵守原Query生命周期。公共片段生成仍需摘要查找/精确候选核对，Broadcast正文仍需格式化，不声称消除所有编码和扫描。
+共享片段池按当前注册与 Query 隔离，配置 `CSPARK_REPLAY_SHARED_BYTES` 默认64MiB、`CSPARK_REPLAY_QUERY_BYTES` 默认32MiB；单条按保存字节+256计费，最多256索引、4个并发缓存装载。零额度关闭共享；额度拒绝、同键装载竞争、超过256片段或没有受检 base 时使用原完整字符串，不新增Busy、排队或接纳上限。计费是保留字节的逻辑预算，不等于进程RSS上界；普通完整回退回执继续遵守原Query生命周期。没有受检派生上下文的公共片段仍需格式化、摘要查找和精确候选核对；完整Task/Remote校验、动态字段编码及最终精确比较保留，不声称消除所有编码和扫描。
+
+受检原生Broadcast描述可附带私有派生memo：每个对象按Remote9与Remote10/11的空块计数形态独立首次生成正文，旧完整编码和派生路径共用同一字段writer。命中前核对当前注册、Query/Stage及对象全部正文域；包括端口、绝对输入索引、Schema、顺序、重复occurrence、生产Attempt/incarnation和空块，不能仅按id/version复用。是否写空块计数由整个Task的编码形态决定，即使当前对象没有空块，Remote10/11也必须写零计数。Task75结果包装、Task76内层能力及计算定义转义仍走原路径。
+
+派生memo仅保存replay池字节的弱引用，不持有字节额度；槽位与弱控制块开销纳入原生描述的保守计费。正文只在共享开启且实际需要时生成，先沿原池接纳/精确比较，成功后记住弱引用。驻留期间命中免于再次格式化与摘要查找；索引淘汰且最后字节持有者退出后，弱引用过期，下次可以重新生成。并发构造资格用短try-lock取得，格式化和池发布在memo锁外；竞争、构造失败或额度拒绝不等待、不新增Busy，沿原完整字符串回退。失败释放构造资格；memo不成为有效版本、注册或Task接纳权威。
+
+受检描述只通过Worker私有RPC上下文传到canonical构造入口，不放入接纳后的Task或回执。回执继续只持有独立不可变字节，原生缓存清理不使精确凭据失效；弱memo也不阻止replay池空闲驱逐。单Attempt取消不撤销兄弟任务的正文；Query/注册清理继续先围栏，再清索引，原池加载代号和发布前围栏阻止迟到复活。最后持有者退出才归还原bytes+256额度，不引入引用环、线程、TTL、持久化或新wire格式。
 
 构造、池查找及编码在Worker状态锁外；装载发布在原状态锁内重检停止、注册和Query围栏，锁内只发布引用。原同Attempt不同内容拒绝、取消先于提交、排队/运行取消、终态重放及未知接纳规则保持。原TaskRuntime接纳锁仍是唯一裁决点，不能按共享缓存命中跳过完整绑定检查。
 
@@ -267,7 +273,7 @@ Worker 的 `TaskReplayProof` 是原 canonical 文本的私有分段表示，不�
 <a id="admission-computation-reuse"></a>
 Worker在网络请求完成公开解码校验后，为本次owned请求建立现有不可变`TaskComputationBase`，替换原`native_fragment`值；已有base时不重建，二者同时出现仍按原合同拒绝。工厂保留计算/区域图校验，后续Task动态绑定校验、协议能力推导、canonical编码与局部执行复用同一受检计算。canonical与原编码器字节等价，保留完整Task/输入/注册/摘要内容并按原Attempt精确比较，不能只凭身份或摘要跳过验证。兼容路径的对象只沿本请求及其RunningAttempt拥有；新能力路径可借用下节的受检不可变定义。执行退出按原生命周期释放计算描述，终态回执保留原canonical用于重放；缓存不取得执行或输出权威。为不收窄原接纳域，计算规范文本超过既有base的16MiB容量时保持原值路径；不捕获并吞掉工厂的合同错误。
 
-普通 Broadcast 元信息使用同一私有不可变缓存算法、独立额度：`CSPARK_BROADCAST_METADATA_CACHE_BYTES` 默认64MiB、`CSPARK_BROADCAST_METADATA_QUERY_BYTES` 默认32MiB，零值关闭驻留；最多256条索引、4个 loader，按 wire×128+64KiB 保守计费。这是缓存保留值的逻辑上界，不是进程 RSS 上界。只驱逐空闲索引，最后借用者退出才归还额度；额度不足的完整描述仍正常接纳而不驻留，不持额度等待。恢复出的 Task 请求及 canonical 副本仍由原请求/Attempt 生命周期拥有。查询/注册围栏先于缓存索引清理，迟到 loader 不得重新发布；无后台线程或持久化。见 [Broadcast 元信息合同](../reference/protocols/task.md#broadcast-公共输入元信息复用)。
+普通 Broadcast 元信息使用同一私有不可变缓存算法，值为受检原生描述与精确protobuf比较字节；命中后直接完成原生绑定；完整Task校验和动态canonical编码保留，公共对象正文按上文弱派生memo复用。缓存借用不扩展到Attempt生命周期。独立额度：`CSPARK_BROADCAST_METADATA_CACHE_BYTES` 默认64MiB、`CSPARK_BROADCAST_METADATA_QUERY_BYTES` 默认32MiB，零值关闭驻留；最多256条索引、4个 loader，按 wire×128+64KiB 保守计费。这是缓存保留值的逻辑上界，不是进程 RSS 上界。只驱逐空闲索引，最后借用者退出才归还额度；额度不足的完整描述仍正常接纳而不驻留，不持额度等待。恢复出的 Task 请求及 canonical 副本仍由原请求/Attempt 生命周期拥有。查询/注册围栏先于缓存索引清理，迟到 loader 不得重新发布；无后台线程或持久化。见 [Broadcast 元信息合同](../reference/protocols/task.md#broadcast-公共输入元信息复用)。
 
 <a id="worker-definition-cache"></a>
 公共计算定义缓存由 Worker 私有 `TaskDefinitionCache` 持有，不存 DuckDB 可变计划、连接、输入位置或行数据。默认总计费 64 MiB、单查询 32 MiB，可由 `CSPARK_TASK_DEFINITION_CACHE_BYTES` / `CSPARK_TASK_DEFINITION_QUERY_BYTES` 调整（0 禁用驻留）；最多256个索引、4个缓存装载。每份定义保守计费为 wire大小×128+64KiB，覆盖保存编码、原生值与解析子 Region 的元数据留存；这是逻辑保守计费，不等于 allocator/RSS 测量。传输临时载荷仍沿原消息/控制队列上限，完整非缓存 Task 沿原执行预算。不得用缓存命中提高 Task 并发或省略完整绑定校验。

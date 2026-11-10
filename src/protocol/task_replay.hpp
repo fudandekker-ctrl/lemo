@@ -62,5 +62,10 @@ inline bool replay_matches(const std::string &bytes,const std::string &raw,bool 
 }
 struct TaskTextParts {std::string prefix,suffix;const std::string *computation;};
 TaskTextParts task_text_parts(const TaskSpec &);
-TaskReplayProof make_task_replay(const RemoteTask &,const TaskReplayShare &);
+// A checked optional provider may reuse a body; builder uses the original
+// formatter and quota-controlled sharing. Null keeps the complete string path.
+using TaskReplayBody=std::function<TaskReplayProof::Bytes(const RemoteTask &,size_t,bool,
+    const std::function<TaskReplayProof::Bytes()> &)>;
+std::string encode_broadcast_replay_body(const BroadcastObject &,bool empty_counts);
+TaskReplayProof make_task_replay(const RemoteTask &,const TaskReplayShare &,const TaskReplayBody &prepared = {});
 } // namespace cspark

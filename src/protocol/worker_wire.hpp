@@ -1,6 +1,7 @@
 #pragma once
 #include "../transport/value_wire.hpp"
 #include "cspark/protocol/remote_task.hpp"
+#include <functional>
 namespace cspark::protobuf {
 wire::TaskIdentity to_wire(const TaskIdentity &value);
 TaskIdentity from_wire(const wire::TaskIdentity &value);
@@ -26,6 +27,30 @@ RemoteTask definition_binding_from_wire(const wire::RemoteTask &,std::shared_ptr
 std::string broadcast_metadata_id(const wire::BroadcastInputMetadata &);
 std::optional<wire::BroadcastInputMetadata> take_broadcast_metadata(wire::RemoteTask &);
 void restore_broadcast_metadata(wire::RemoteTask &,const wire::BroadcastInputMetadata &);
+// Worker-local checked metadata, independent of the first Task's computation,
+// Attempt and total input count. Does not own a cache lease or canonical text.
+class CheckedBroadcastMetadata {
+public:
+    bool matches(const wire::BroadcastInputMetadata &) const;
+    uint64_t bytes() const;
+    using ReplayBytes=std::shared_ptr<const std::string>;
+    // Derived weak memo only; never pins replay quota or changes native metadata.
+    ReplayBytes replay_body(const RemoteTask &,size_t,bool,
+        const std::function<ReplayBytes()> &) const;
+private:
+    struct Impl;
+    std::shared_ptr<const Impl> impl_;
+    explicit CheckedBroadcastMetadata(std::shared_ptr<const Impl> value):impl_(std::move(value)) {}
+    friend struct CheckedBroadcastWireAccess;
+    friend std::shared_ptr<const CheckedBroadcastMetadata> make_checked_broadcast_metadata(
+        const wire::BroadcastInputMetadata &,const wire::RemoteTask &,std::shared_ptr<const TaskComputationBase>);
+};
+std::shared_ptr<const CheckedBroadcastMetadata> make_checked_broadcast_metadata(
+    const wire::BroadcastInputMetadata &,const wire::RemoteTask &,std::shared_ptr<const TaskComputationBase>);
+// Partial binding decoding never escapes this completion+validation boundary.
+RemoteTask checked_broadcast_binding_from_wire(const wire::RemoteTask &,
+    std::shared_ptr<const TaskComputationBase>,const CheckedBroadcastMetadata &);
+
 wire::TaskSpec to_wire(const TaskSpec &value);
 TaskSpec from_wire(const wire::TaskSpec &value);
 wire::OutputFile to_wire(const OutputFile &value);

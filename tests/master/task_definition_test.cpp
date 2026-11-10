@@ -28,6 +28,7 @@
 #include "cspark/master/fifo_queue.hpp"
 #include "cspark/master/task_scheduler.hpp"
 #include "cspark/master/coordinator.hpp"
+#include "cspark/common/fingerprint.hpp"
 #include "../../src/master/query/broadcast_description.hpp"
 #include "cspark/executor/executor.hpp"
 using namespace cspark;
@@ -102,6 +103,8 @@ RemoteTask broadcast_task_value() {
     object.version=broadcast_version(task,object);task.broadcasts={object};task.broadcast_metadata_eligible=true;return task;
 }
 #include "broadcast_description_contracts.hpp"
+#include "native_broadcast_metadata_contracts.hpp"
+#include "broadcast_replay_body_contracts.hpp"
 void replay_cases() {
     using Bytes=TaskReplayProof::Bytes;
     const auto owned=[](std::string text){return std::make_shared<const std::string>(std::move(text));};
@@ -397,6 +400,14 @@ void metadata_worker_cases(const fs::path &root,bool capacity) {
         reply.Clear();check(call(request,reply).ok() && reply.missing()!=capacity,"real Worker reference/miss mismatch");
         client.submit(worker.incarnation(),task);check(client.stats().executions==1,"metadata/full canonical replay duplicated execution");
         if(capacity) {
+            auto cancelled=task.spec.identity;cancelled.task_id=17;
+            (void)client.cancel(worker.incarnation(),cancelled);
+            auto cancelled_request=request;
+            *cancelled_request.mutable_binding()->mutable_spec()->mutable_identity()=protobuf::to_wire(cancelled);
+            wire::DefinitionTaskResponse cancelled_reply;
+            check(call(cancelled_request,cancelled_reply).ok() && !cancelled_reply.missing(),"cancelled native reference was not acknowledged");
+            check(client.status(worker.incarnation(),cancelled).state=="cancelled" && client.stats().executions==1,
+                "native metadata bypassed pre-cancelled Attempt admission");
             auto invalid=request;invalid.set_owner("cold-owner");invalid.set_metadata_id("invalid");check(!call(invalid,reply).ok(),"cold definition miss hid malformed metadata identity");
             auto corrupt=request;*corrupt.mutable_metadata()=*metadata;
             corrupt.mutable_metadata()->mutable_fields()->mutable_broadcasts(0)->set_version(std::string(64,'f'));
@@ -550,5 +561,5 @@ void registered_query(const fs::path &root,bool enabled,bool capacity=true,bool 
 }
 }
 int main(){const auto root=fs::temp_directory_path()/("cspark-definition-"+std::to_string(getpid()));
-    try{result_binding_cases();replay_cases();metadata_codec_cases();shared_metadata_cases();master_broadcast_description_cases();metadata_client_cases();client_cases();cache_cases();metadata_worker_cases(root/"metadata-worker",true);metadata_worker_cases(root/"metadata-zero",false);worker_cases(root/"worker");{Environment off("CSPARK_REPLAY_SHARED_BYTES","0");worker_cases(root/"replay-off");metadata_worker_cases(root/"replay-off-broadcast",true);}registered_recovery(root/"recovery");registered_recovery(root/"broadcast-recovery",true);registered_query(root/"on",true);registered_query(root/"off",false);registered_query(root/"uncached",true,false);registered_query(root/"metadata-off",true,true,false);fs::remove_all(root);std::cout<<"PASS Task definition reuse\n";return 0;}
+    try{result_binding_cases();replay_cases();metadata_codec_cases();shared_metadata_cases();master_broadcast_description_cases();native_broadcast_metadata_cases();broadcast_replay_body_cases();metadata_client_cases();client_cases();cache_cases();metadata_worker_cases(root/"metadata-worker",true);metadata_worker_cases(root/"metadata-zero",false);worker_cases(root/"worker");{Environment off("CSPARK_REPLAY_SHARED_BYTES","0");worker_cases(root/"replay-off");metadata_worker_cases(root/"replay-off-broadcast",true);}registered_recovery(root/"recovery");registered_recovery(root/"broadcast-recovery",true);registered_query(root/"on",true);registered_query(root/"off",false);registered_query(root/"uncached",true,false);registered_query(root/"metadata-off",true,true,false);fs::remove_all(root);std::cout<<"PASS Task definition reuse\n";return 0;}
     catch(const std::exception &error){std::cerr<<error.what()<<'\n';fs::remove_all(root);return 1;}}
