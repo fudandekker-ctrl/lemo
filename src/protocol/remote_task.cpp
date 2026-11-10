@@ -8,6 +8,13 @@
 
 namespace cspark {
 using namespace wire_text;
+void validate_task_result_metadata(const TaskResultMetadata &value,const TaskIdentity &identity) {
+    if(value.use_legacy) {require(!value.result && value.sha256.empty() && !value.observation_sequence,"invalid legacy result fallback");return;}
+    require(value.result && value.result->identity==identity && value.observation_sequence,"task result identity/observation differs");
+    // This success-only envelope has no failure/cancellation payload to mix.
+    require(value.sha256.size()==value.result->outputs.size(),"output digest count mismatch");
+    for(const auto &digest:value.sha256)require(digest.size()==64 && digest.find_first_not_of("0123456789abcdef")==std::string::npos,"invalid output digest");
+}
 std::string remote_task_key(const TaskIdentity &id) {
     require(!id.query_id.empty() && id.query_id.size() <= 80, "query id must be 1..80 bytes");
     std::ostringstream out;

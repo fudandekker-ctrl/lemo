@@ -253,6 +253,10 @@ message RemoteTask {
   // Bounded canonical scan preparation references; absent preserves Remote10.
   bytes scan_keys = 10;
 }
+message BroadcastInputMetadata {
+  RemoteTask fields = 1;
+  repeated uint32 indices = 2;
+}
 message EngineDiagnostic {
   string engine = 1;
   string version = 2;
@@ -321,6 +325,9 @@ message WorkerInventory {
   bool registration_ready = 18;
   uint32 retiring_attempts = 19;
   uint32 scan_preparation_protocol = 20;
+  uint32 task_result_protocol = 21;
+  uint32 task_definition_protocol = 22;
+  uint32 broadcast_metadata_protocol = 23;
 }
 message TaskStatusUpdate {
   string trace_parent = 4; // Diagnostic link to the submitting server span.

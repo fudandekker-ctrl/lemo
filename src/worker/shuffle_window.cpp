@@ -112,7 +112,7 @@ struct ShuffleReadWindow::Impl {
             }
             entry.loading=true;used+=entry.request.source.bytes;lock.unlock();
             try {
-                auto permit=ShuffleReader{}.fetch(input,entry.request.source,entry.request.destination,check_cancelled,&budget,
+                auto permit=ShuffleReader{}.fetch(input,entry.request.source,entry.request.destination,check_cancelled,budget,
                     entry.request.expected_sha256);
                 struct stat verified{};
                 if(::lstat(entry.request.destination.c_str(),&verified)!=0 || !S_ISREG(verified.st_mode) ||

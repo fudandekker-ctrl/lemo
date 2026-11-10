@@ -108,3 +108,36 @@ Q66 框架开销修正：后续多输出校验在逐 Task 路径重新解码 Reg
 - 工厂证据引用、完整片段与最终变体核对、已有 Region 非规范空白封套原值保留通过；单例工厂只调用一次。扫描、宽投影、Join、共享菱形四种场景新旧完整编码计划指纹一致，记录在 `runs/q4-envelope-comparison/local-plan-equivalence.json`。这些静态来源场景不执行数据文件，实际运行另由下项覆盖。
 - 远端 SF10 本地磁盘 Q4：前后各一次预热、各五次正式轮，交替顺序；12 次执行、同文件 DuckDB oracle、实际完整结果、公开描述、EXPLAIN 均一致，均为 17 Stage / 155 Attempt，trace 完整且本轮服务清理成功。运行制品仅 `bin/cspark` 不同；实际 CPU、内存、端口及数据合同相同。目录 `runs/q4-envelope-comparison` 保存原始报告入口、制品清单、逐轮指标和汇总。EXPLAIN 不是 AQE 最终 wire 逐字节证明，未将其扩为全99验收或归档 nightly。
 - 正式轮中位数：区域编译 **145.99 → 134.41 ms**（下降 11.58 ms / 7.93%）；查询编译 **305.88 → 295.89 ms**；客户端到首次派发 **466.46 → 457.18 ms**。区域阶段的下降在各正式轮重复观察到。SQL 总耗时 **4.147 → 4.186 s**，未观察到整体收益；共享环境不支持据此断言稳定收益或退化。阶段嵌套不相加，剩余叶编码、前端类型描述、校验和 Worker 准备仍需分别取证。
+
+
+## 校验展开产物的单次构造与移交
+
+本批范围仅为 `typed_execution.cpp` 的私有校验表示：原路径将展开图复制到持久证据，再对两份图分别重绑输出引用；现改为临时展开图保存 Stage 范围，输出引用只重绑一次，完整校验成功后将新产物移入持久证据。原计划快照、逐 Task 合同、完整域检查、Shuffle 声明校验、上游修订失效、共享旧证据与外部原始值入口均保留。类型语义迁移及区域叶编译不属于本批，父问题仍有剩余范围。
+
+采用固定 DuckDB v2.0.0 `ClientContext::CreatePreparedStatementInternal` 的拥有者移交方式（规划完成后 move 逻辑树），以及 `LogicalOperator::Copy` 与 `test_plan_serialization.cpp` 所体现的独立可变树约束；不改变 DuckDB 内核复制、绑定或执行机制，未运行上游测试。此前完整区域校验规则仍由 [PhysicalPlan 合同](../design/physical-plan.md#窄依赖与-mapreduce-执行区域)维护。
+
+新增检查沿真实多输出区域与快照入口，核对未改变生产者复用、非零输出端口、公共展开不修改调用者、非法端口拒绝、失败不发布部分证据及旧证据继续有效。独立 agent 在固定完整源码快照和独立上下文审查，未发现可操作问题；不等于全仓正确。
+
+- `runs/test-runner/20261109T123113Z-cd5e7c8b/report.json` 的 8 项范围检查全部通过：typed_execution、native_physical_pipeline、native_physical_contract、native_physical_adaptive、native_shared_runtime、task_protocol、module_boundaries、documentation。
+- `runs/q4-validation-comparison/summary.html` 及其 JSON 保存同一 `56f22211` 主线下的单变量远端对照。运行制品仅 `bin/cspark` 不同；同一 SF10 本地磁盘数据、实际 CPU/内存/端口配置，前后各一次预热、各五次正式轮，交错执行。12 次实际完整结果、公开描述和 EXPLAIN 一致，均为 17 Stage / 155 Attempt、oracle 一致、trace 完整、本轮服务清理成功。EXPLAIN 相同不等于 AQE 最终 wire 逐字节相同，未扩为完整 99 SQL 验收。
+- 正式轮计划校验中位数 **42.25 → 37.52 ms**，减少 **4.73 ms / 11.19%**；优化前范围 39.91–70.53 ms，优化后 37.07–38.65 ms。保留并计入优化前校验与区域编译同时升高的样本，不筛除异常。查询编译 **303.25 → 304.35 ms**，客户端到首次派发 **476.61 → 485.61 ms**，SQL 总耗时 **4.690 → 4.627 s**；只能确认本轮校验阶段下降，尚未观察到整体框架或 SQL 的稳定收益。共享环境观测不能外推独占或通用负载。
+- 第 7 号样本 SQL、oracle、计划、Master 阶段计时及清理完整，但缺少可选 `frontend-startup.json`；保留该轮，将前端细分记为不可用，不填零。汇总采集恢复记录在 `runs/q4-validation-comparison/collection-recovery.json`。现有 `Stage::original` 快照及复用旧证据的临时图复制仍有必要，未声称完全无复制。
+
+最新 main `9e462d9d` 的调度兼容路径清理已整合，独立交互审查未发现新问题。整合补测 `runs/test-runner/20261109T125132Z-870e3a60/report.json` 为 6 过、1 失败：typed_execution、native_physical_pipeline、scheduler_offers、scheduler_retry、module_boundaries、documentation 通过；master_control 的 1024 Task / 256 Worker 合成调度循环超过三秒夹具期限，截止时 admitted=856、selected=600、reservations=256。未改源码或期限，单独 jobs=1 复验 `runs/test-runner/20261109T125501Z-23e1ca55/report.json` 通过，循环约 1.169 秒。该循环直接提交合成 RemoteTask，不进入本次计划校验路径；未发现本次变更关联，但并行负载下的计时敏感性根因未确定，不记为首次全绿或已证明环境故障。
+
+整合制品的远端 Q4 补验完成：一次预热、三次正式轮，完整结果、公开描述、EXPLAIN、17 Stage / 155 Attempt 与前述参考一致，oracle、trace 及服务清理均通过；正式轮校验 36.70–37.04 ms，SQL 4.501–4.632 s。原始报告与汇总在 `runs/q4-validation-integration`；它不参与前述单变量性能汇总。
+
+
+## 编译期代理查询只绑定一次
+
+本批只处理输入端口本地化中的重复预绑定。`physical.cpp` 只消费替换 Relation 的 QueryNode，不消费其 Columns；使用固定 DuckDB v2.0.0 `TableFunctionRelation(..., auto_init=false)` 省去 `InitializeColumns → TryBindRelation` 的列描述预绑定，后续 `rebind_native_fragment_inputs` 及 `replace_sources` 的正式绑定、Projection、列引用重写、来源注册和完整校验保持。Session 模板、Worker 恢复、协议、类型语义及调度不变。
+
+已读取固定 DuckDB v2.0.0 `connection.cpp::TableFunction`、`table_function_relation.cpp` 的构造/InitializeColumns/GetQueryNode/GetTableRef、`relation.cpp::TryBindRelation`、`client_context.cpp::InternalTryBindRelation` 及公开构造参数；采用上游已有关闭自动列初始化的入口。实际检查上游 `test/api/test_plan_serialization.cpp` 的原生计划复制/序列化往返断言；本项目在原端口合同测试中对比 eager/lazy 完整序列化计划，并保留 BIGINT/VARCHAR、独立连接同端口复用、缺失/多余/重复输入及伪造身份/Schema 拒绝。未运行上游测试。
+
+独立 agent 在固定完整源码快照和独立上下文审查，未发现可操作问题；未由 reviewer 独立运行测试。`runs/test-runner/20261110T030637Z-a4dca31e/report.json` 的 8 项范围检查通过：native_fragment_codec、native_physical_pipeline、native_physical_mapping、native_physical_errors、native_physical_contract、native_physical_adaptive、module_boundaries、documentation。
+
+`runs/q4-prebind-comparison/summary.html` 及其 JSON 保存同一 main `25fed14a` 的单变量远端对照：生产构建输入仅 `physical.cpp` 不同，发布包仅 `bin/cspark` 不同；同一 SF10 本地磁盘数据、实际 CPU/内存/端口配置，前后各一次预热、各三次正式轮，交错执行。8 次完整结果、公开描述、EXPLAIN 一致，均为 17 Stage / 155 Attempt，oracle、trace 覆盖及服务清理通过。EXPLAIN 相同不是最终 wire 逐字节证明；本地 eager/lazy 完整片段编码等价检查提供独立合同补充，不扩为完整 99 SQL 或所有输入的证明。
+
+正式轮中位数：区域编译 **135.47 → 121.84 ms**，减少 **13.63 ms / 10.06%**（前 134.94–136.53 ms，后 120.83–121.93 ms）；查询编译 **295.51 → 280.00 ms**；客户端到首次派发 **462.14 → 442.62 ms**。SQL 总耗时 **4.063 → 4.137 s**，未观察到整体收益；共享环境仅支持本场景阶段成本下降的重复观测，不外推稳定整体性能。此前诊断的 13.85 ms 包含 Relation 构造和隐式绑定，不能全额预报收益；本次不带该诊断补丁。纯代理 99/108 是更大直接换号方案的候选覆盖，本批不依赖该门槛。父问题的其他构造、编码和校验成本继续保留。
+
+最新 main `eefb44d1` 的 Broadcast 元信息复用及 catalog 兼容合同增量已整合，独立交互审查未发现本次变更关联问题。`runs/test-runner/20261110T032123Z-337dd172/report.json` 的 task_definition、native_fragment_network、native_physical_pipeline 三项整合补测通过。整合版另跑一次远端 Q4，oracle、完整结果、公开描述、EXPLAIN、17 Stage / 155 Attempt、trace 及清理一致；共享分配的 Worker CPU 核号不同，核数、内存等预算相同，严格资源身份比较脚本停止。原始记录及差异核对保存在 `runs/q4-prebind-integration`；该轮仅作功能交接验证，排除出性能汇总，未将资源标记为完全一致。

@@ -100,6 +100,7 @@ inline void verify_exchange_reuse_recovery(const ExecutionPlan &plan, const std:
         worker->producer = victim.first; worker->producer_task = victim.second; worker->fault = fault;
         std::atomic<bool> cancel_requested{false};
         NetworkSchedulingCallbacks callbacks;
+        callbacks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
         callbacks.check_cancelled = [&] {
             if (cancel_requested || (fault == Fault::CancelRunningRepair && worker->repair_running)) throw Cancelled();
         };
@@ -154,8 +155,9 @@ inline void verify_exchange_reuse_recovery(const ExecutionPlan &plan, const std:
                 callbacks.check_cancelled();
                 operation = "submit ready";
                 dag.submit_ready(scheduler,hooks);
-                operation = "poll";
-                const auto events = scheduler.poll();
+                operation = "wait events";
+                const auto events = scheduler.wait_events(
+                    std::chrono::steady_clock::now() + std::chrono::milliseconds(5));
                 operation = "handle events";
                 dag.handle_events(scheduler,hooks,events,{});
                 // Retain/replay old failures across repair and consumer rounds.

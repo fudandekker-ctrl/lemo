@@ -978,19 +978,11 @@ std::shared_ptr<void> ShuffleReadBudget::reserve_read_for(std::string owner,cons
     }
 }
 std::shared_ptr<void> ShuffleReader::fetch(uint32_t input,const RemoteFile &source,const std::filesystem::path &destination,
-    const CancellationContext &check,ShuffleReadBudget *budget,const std::string &digest) const {
+    const CancellationContext &check,ShuffleReadBudget &budget,const std::string &digest) const {
     check();const ShuffleReadRequest request{input,source,destination,digest};
-    if(budget)return budget->execute_reads({request},check,{},true);
-    // Explicit budget-less compatibility callers keep their synchronous path.
-    try {
-        try {download_shuffle_file(request,source.owner,source.key,check);}
-        catch(const NetworkError &) {
-            check();if(source.fallback_key.empty())throw;
-            download_shuffle_file(request,source.fallback,source.fallback_key,check);
-        }
-    } catch(const NetworkError &error) {check();throw ShuffleFetchFailure(input,error.what());}
-    return {};
+    return budget.execute_reads({request},check,{},true);
 }
+
 void ShuffleReader::fetch_many(const std::vector<ShuffleReadRequest> &requests,ShuffleReadBudget &budget,
     const CancellationContext &check,const std::function<void(uint32_t,bool)> &finished) const {
     budget.execute_reads(requests,check,finished,false);

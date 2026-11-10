@@ -1,4 +1,5 @@
 #include "../schema_fixture.hpp"
+#include "legacy_receipt_fixture.hpp"
 #include "cspark/transport/grpc.hpp"
 #include <transport.grpc.pb.h>
 #include "cspark/worker/client.hpp"
@@ -41,8 +42,18 @@ int main(int argc, char **argv) {
     const auto root = fs::temp_directory_path() / ("cspark-catalog-service-" + std::to_string(getpid()));
     try {
         check(argc == 2, "missing executable"); fs::create_directories(root);
+        CatalogCommit legacy{"legacy-receipt", "legacy-receipt-table", "legacy_receipts", 0, "s3://bucket/legacy-receipt", raw_schema()};
+        {
+            CatalogStore seed(root / "catalog.sqlite"); seed.begin_write(legacy);
+            seed.reserve_files(legacy.request_id, {legacy.metadata_uri});
+            test::seed_size_only_receipt(root / "catalog.sqlite", {legacy.metadata_uri, 17}, true);
+        }
         Service service; service.start(argv[1], root / "first", root / "catalog.sqlite");
         CatalogClient client(service.endpoint);
+        auto historical = client.published_files(legacy.request_id);
+        check(historical.size()==1 && historical[0].bytes==17 && historical[0].sha256.empty(),"RPC lost migrated legacy receipt");
+        client.record_published_file(legacy.request_id, historical[0]);
+
         CatalogCommit request{"request-1", "stable-table", "orders", 0, "s3://bucket/metadata/1.json", raw_schema()};
         check(client.commit(request).revision == 1, "remote create failed");
         auto typed = request; typed.name = "typed_dates"; typed.table_id += "-typed"; typed.request_id += "-typed";
@@ -82,10 +93,17 @@ int main(int argc, char **argv) {
             try { client.record_published_file(pending.request_id, bad); } catch (const CatalogConflict &) { rejected = true; }
             check(rejected, "changed or unowned publication accepted");
         }
-        check(!client.references(pending.request_id), "remote fresh write already sealed");
+        rejected=false;
+        try {client.record_published_file(pending.request_id, {pending.metadata_uri+".data",99});}
+        catch(const std::exception &error) {rejected=std::string(error.what()).find("SHA-256")!=std::string::npos;}
+        check(rejected && client.published_files(pending.request_id).size()==1,"RPC accepted a new empty-digest receipt");
+        check(!client.reference_index(pending.request_id), "remote fresh write already sealed");
         client.seal_references(pending.request_id, {pending.metadata_uri, request.metadata_uri});
         client.seal_references(pending.request_id, {request.metadata_uri, pending.metadata_uri});
-        check(client.references(pending.request_id)->size() == 2, "remote seal lost references");
+        const std::vector<std::string> pending_roots{request.metadata_uri, pending.metadata_uri};
+        const auto pending_index = client.reference_index(pending.request_id);
+        check(pending_index && pending_index->roots == pending_roots && pending_index->groups.empty(),
+              "remote seal lost reference index");
         check(!client.snapshot_references(request.table_id, 1), "legacy snapshot falsely indexed");
         rejected = false;
         try { client.backfill_references(request.table_id, 1, request.metadata_uri, {request.metadata_uri, pending.metadata_uri}); }
@@ -134,9 +152,15 @@ int main(int argc, char **argv) {
         client.register_reference_group(group_write.request_id, group_object, {group_leaf});
         client.seal_reference_groups(group_write.request_id, {group_write.metadata_uri}, {group_object});
         client.seal_reference_groups(group_write.request_id, {group_write.metadata_uri}, {group_object});
-        check(client.reference_index(group_write.request_id)->groups.size() == 1 &&
-              client.references(group_write.request_id)->size() == 3 && client.commit(group_write).revision == 1,
-              "remote hierarchical publication or legacy lookup failed");
+        const auto group_index = client.reference_index(group_write.request_id);
+        check(group_index && group_index->roots == std::vector<std::string>({group_write.metadata_uri, group_object.uri}) &&
+              group_index->groups.size() == 1 && group_index->groups[0].uri == group_object.uri &&
+              group_index->groups[0].bytes == group_object.bytes && group_index->groups[0].sha256 == group_object.sha256 &&
+              client.commit(group_write).revision == 1, "remote hierarchical publication failed");
+        // Compatibility: the flat RPC expands the manifest members as well as roots.
+        check(client.references(group_write.request_id).value() ==
+              std::vector<std::string>({group_leaf, group_write.metadata_uri, group_object.uri}),
+              "legacy RPC did not expand the complete reference set");
         for (const auto revision : {-1,-100}) {
             bool rejected=false;
             try {client.load("orders",revision);}catch(const std::exception &){rejected=true;}
@@ -152,6 +176,15 @@ int main(int argc, char **argv) {
         service.stop();
         service.start(argv[1], root / "restarted", root / "catalog.sqlite");
         CatalogClient restarted(service.endpoint);
+        historical = restarted.published_files(legacy.request_id);
+        check(historical.size()==1 && historical[0].sha256.empty(),"restart rewrote historical RPC receipt");
+        restarted.abort_write(legacy.request_id);
+        restarted.record_published_file(legacy.request_id, historical[0]);
+        rejected=false;
+        try {restarted.record_published_file(legacy.request_id, {legacy.metadata_uri,17,std::string(64,'a')});}
+        catch(const CatalogConflict &) {rejected=true;}
+        check(rejected,"RPC backfilled historical checksum during replay");
+
         for(auto kind:{TypeKind::TinyInt,TypeKind::UTinyInt,TypeKind::USmallInt,TypeKind::UInteger,TypeKind::UBigInt})
             check(restarted.load(type_sql({kind})).schema==Schema{{1,"value",{kind},true}},"integer catalog restart lost schema");
         check(restarted.snapshot_reference_index(group_write.table_id, 1)->groups.size() == 1 &&
@@ -167,14 +200,16 @@ int main(int argc, char **argv) {
         check(rejected, "late remote commit crossed durable abort fence");
         check(restarted.owned_files(pending.request_id) == std::vector<std::string>({pending.metadata_uri, pending.metadata_uri + ".data"}),
               "restart lost remote ownership");
-        check(restarted.references(pending.request_id).value() ==
-            std::vector<std::string>({request.metadata_uri, pending.metadata_uri}), "restart lost sealed references");
+        const auto restarted_index = restarted.reference_index(pending.request_id);
+        check(restarted_index && restarted_index->roots == pending_roots && restarted_index->groups.empty(),
+              "restart lost sealed reference index");
         receipts = restarted.published_files(pending.request_id);
         check(receipts.size() == 1 && receipts[0].uri == pending.metadata_uri && receipts[0].bytes == 123 && receipts[0].sha256 == std::string(64, 'a'),
               "restart lost publication receipt");
         check(restarted.commit(pending).revision == 3, "prepared commit failed after restart");
         check(restarted.snapshot_references(request.table_id, 1)->size() == 2, "restart lost historical backfill");
-        check(restarted.snapshot_references(pending.table_id, 3).value() == restarted.references(pending.request_id).value(),
+        const auto snapshot_index = restarted.snapshot_reference_index(pending.table_id, 3);
+        check(snapshot_index && snapshot_index->roots == pending_roots && snapshot_index->groups.empty(),
               "commit did not atomically index snapshot references");
         check(restarted.write_state(pending.request_id) == WriteState::Committed &&
               restarted.abort_write(pending.request_id) == WriteState::Committed, "committed state could be aborted");

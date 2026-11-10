@@ -60,7 +60,7 @@ struct BatchFinalizationProbe {
                 task.spec.computation_base = base; task.spec.native_fragment.reset(); requests.push_back(std::move(task));
             }
             manager = std::make_unique<TaskSetManager>(StageExecutionIdentity{stage,1}, std::move(requests));
-            manager->enable_pipeline();
+
             for (size_t i = 0; i < tasks; ++i) {
                 auto &task = manager->tasks_[i]; task.waiting_since = anchor;
                 if (i >= 256) continue; // Production per-Query preparation count limit.

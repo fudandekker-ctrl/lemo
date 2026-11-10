@@ -26,9 +26,8 @@ struct NetworkSchedulingCallbacks {
     std::function<void(const std::function<void()> &)> submit_fenced;
     // Async sends retain this lease until their response callback completes.
     std::function<std::shared_ptr<void>()> acquire_dispatch;
-    std::function<void(RemoteTask &)> prepare_attempt;
     // Independent producer stage, before Worker reservation. No target/session
-    // or Attempt-dependent callback may be installed together with this hook.
+    // or Attempt-dependent values may be bound by this hook.
     std::function<RemoteTask(RemoteTask)> prepare_task;
     std::function<void(const RemoteAttempt &)> event;
     // Nonblocking cancellation fence for selection on the control thread.
@@ -37,12 +36,11 @@ struct NetworkSchedulingCallbacks {
     // Query-specific immutable capability checks, after reservation and before
     // request preparation/submission. Managed queries run this on the I/O pool.
     std::function<void(const RemoteTask &, const SchedulingWorker &)> validate_worker;
-    // Explicit opt-in: preparation must only touch request-local or separately
-    // synchronized data. Legacy/stateful callbacks remain query-serial.
-    std::function<bool(const RemoteTask &)> concurrent_preparation;
     // Required result pipeline: independent reads precede query-serial
     // confirmation. Neither phase may select an Attempt itself.
     std::function<std::vector<std::string>(const RemoteTask &, const SchedulingWorker &, const ResultManifest &)> read_result;
+    // Optional combined success read, admitted by the same result budget.
+    std::function<TaskResultMetadata(const RemoteTask &,const SchedulingWorker &,const CancellationContext &)> read_task_result;
     std::function<PreparedTaskResult(const RemoteTask &, const SchedulingWorker &, const ResultManifest &,
         const std::vector<std::string> &)> confirm_result;
 };
@@ -92,7 +90,7 @@ public:
 private:
     friend class TaskSchedulerImpl;
     struct PipelineSnapshot {
-        size_t unprepared = 0, preparing = 0, ready = 0, legacy_pending = 0, tasksets = 0;
+        size_t unprepared = 0, preparing = 0, ready = 0, tasksets = 0;
         bool truncated = false;
     };
     std::optional<PipelineSnapshot> pipeline_snapshot(size_t task_set_limit);
@@ -160,15 +158,13 @@ private:
     AsyncWorkPool *preparation_pool_ = nullptr, *sender_pool_ = nullptr;
     DispatchBudget *dispatch_budget_ = nullptr;
     std::function<void()> wake_scheduler_;
-    bool preparation_busy_ = false, validation_busy_ = false;
-    static constexpr size_t preparation_limit_ = 2, result_read_limit_ = 2;
-    size_t preparations_ = 0, result_reads_ = 0;
+    bool validation_busy_ = false;
+    static constexpr size_t result_read_limit_ = 2;
+    size_t result_reads_ = 0;
     // Control-owner-only, at most one entry per Task/phase. Entries are removed
     // before the owning manager is erased; background completions never use them.
     TaskSetManager::ResultWaitQueue result_read_waiters_, result_confirm_waiters_;
     bool result_pool_blocked_ = false;
-    static constexpr size_t submission_limit_ = 2, dispatch_pipeline_limit_ = 4;
-    size_t submissions_ = 0, dispatch_pending_ = 0;
     std::vector<std::future<void>> background_;
     std::vector<std::future<RemoteStatus>> background_rpc_;
     std::exception_ptr failure_;

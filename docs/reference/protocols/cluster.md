@@ -14,6 +14,10 @@
 | Worker.Resources / ConfigureResources | incarnation；配置更新另带 expected_revision、request_id、结构化配置 |
 | Worker.CloseQuery / CancelTask | incarnation 与 Query/完整 TaskIdentity；关闭登记后快速返回 draining；后台回收确认后才返回 closed，取消可返回 terminal |
 
+`broadcast_metadata_protocol` 缺省0，同 incarnation 内固定；仅在精确注册已安装且定义引用能力可用时向调度开放。该能力扩展 SubmitDefinitionTask 的元信息引用，见 [Broadcast 元信息](task.md#broadcast-公共输入元信息复用)。
+
+`Worker.SubmitDefinitionTask` 是可选的 Stage 公共计算定义提交协议。Inventory 的 `task_definition_protocol` 缺省0，原始能力在同 incarnation 内固定；Registry 仅在 Worker 报告安装了精确当前 registration 后向调度视图开放该能力。直接登记、未安装注册或关闭优化继续完整 SubmitTask。定义引用、同身份完整回退和额度/恢复合同见 [Task 定义复用](task.md#worker-公共计算定义复用)，驻留确认不等于 Task 接纳或终止确认。
+
 ### 能力准入的检查层次
 
 核对日期：2026-11-02；按 Registry、Backend 和客户端源码核对能力准入，RPC 使用类型化值。静态合同与运行验收分开，整合证据见[迁移记录](../../work-items/grpc-transport.md)。
@@ -24,9 +28,9 @@
 | 同 incarnation 能力稳定 | resource_update 拒绝 Task/Remote 和 result_lease_protocol/task_status_protocol 在同一进程代变化；资源配置允许按其独立 revision 和确认合同更新，不能据此改变功能能力 |
 | inventory 值与缺省 | [worker_wire.cpp](../../../src/protocol/worker_wire.cpp) 转换类型化 WorkerInventory；未声明的 result_lease_protocol/task_status_protocol 为 0。Task/Remote 号不推导这两项能力 |
 | 游标结果能力 | [coordinator.cpp](../../../src/master/query/coordinator.cpp) 的 validate_worker 只在 remote_result 模式启用，按 endpoint/incarnation 查询并最多缓存256项；要求结果保留协议精确为1，不按 registration 或资源版本另建能力值 |
-| 准备顺序 | 主查询先并发生成与 Worker 无关的不可变快照，再在发送额度内取得 offer/预留、绑定 Attempt/registration；发送池执行 validate_worker 及异步 Submit。兼容有状态 prepare_attempt 保留预留后核验/准备路径。目标能力拒绝不构成全查询派发前预检 |
+| 准备顺序 | 主查询先并发生成与 Worker 无关的不可变快照，再在发送额度内取得 offer/预留、绑定 Attempt/registration；发送池执行 validate_worker 及异步 Submit。调度调用者必须显式提供独立准备回调，不支持预留后的有状态准备入口。目标能力拒绝不构成全查询派发前预检 |
 
-托管 Backend 的异步提交复用 Registry 注册时核验并随成员快照交付的 Task 能力，按固定 endpoint/incarnation/registration 及请求 registration 核对后直接 SubmitTask，不为每个 Task 或同一 Attempt 的重发追加 Inventory。未知或不足的已注册能力在发送前拒绝；只有 Backend 可调用该内部入口，不向独立客户端提供跳过探测开关。TaskScheduler 仍复核有效成员并取得原 DispatchFence，Worker 仍核验 incarnation、当前 registration 和完整请求；本地能力信息不授权跨注册代提交或释放未知预留。没有 registration 的嵌入式 Backend，以及直接使用 `NetworkClient::submit_async` 的调用者，继续原 Inventory 探测路径。结果租约的 256 项缓存不受此项影响。
+托管 Backend 的异步提交复用 Registry 注册时核验并随成员快照交付的 Task 能力，按固定 endpoint/incarnation/registration 及请求 registration 核对后按协商能力使用完整 SubmitTask 或定义提交，不为每个 Task 或同一 Attempt 的重发追加 Inventory。未知或不足的已注册能力在发送前拒绝；只有 Backend 可调用该内部入口，不向独立客户端提供跳过探测开关。TaskScheduler 仍复核有效成员并取得原 DispatchFence，Worker 仍核验 incarnation、当前 registration 和完整请求；本地能力信息不授权跨注册代提交或释放未知预留。没有 registration 的嵌入式 Backend，以及直接使用 `NetworkClient::submit_async` 的调用者，继续原 Inventory 探测路径。结果租约的 256 项缓存不受此项影响。
 
 结果保留不足抛 WorkerCapabilityError，QueryService 映射为0A000；这是查询准备失败，不能靠普通 Attempt 重试循环假装取得该能力。原注册/取消和未知占用规则仍适用。此查询可能已在别的 Worker 执行工作，失败退出须继续清理；transport 不替调用方自动重放或协商降级。
 
@@ -54,6 +58,8 @@ TaskSetManager 确认成功、失败、取消或退休 Attempt 已终止后，�
 
 <a id="task-attempt-failure"></a>
 ### Task/Attempt 状态与失败事实
+
+`Worker.FetchTaskResult(TaskRequest)` 是成功元信息的一次性交接接口，返回 result、按输出顺序对应的 SHA256、observation_sequence；仅成功回复或无载荷的 use_legacy 标记合法。新能力 `WorkerInventory.task_result_protocol=1` 在 incarnation 内固定，缺省 0 保留原两步读取；沿既有注册/inventory 快照交付至 SchedulingWorker，不追加逐 Task 探测。取消、退役、额度及大响应回退由[master 结果交接合同](../../design/master.md#task-成功元信息一次性交接)维护；原 TaskStatus/OutputMetadata 和失败模型保留。
 
 Worker.TaskStatus 的 RemoteStatus 只在失败态携带 TaskFailure，取消原因与成功 ResultManifest 独立；已移除旧 detail/failed_input 平铺字段，不保留并行失败模型。同步与 callback 客户端共用 protobuf 转换与组合校验，当前内部节点和工具须使用匹配构建。纯 C++ 消费者也须遵守以下合同：
 

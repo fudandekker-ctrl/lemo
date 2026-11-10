@@ -318,6 +318,10 @@ void test_task_scheduler_query_boundary() {
     };
     callbacks.event = [&](const RemoteAttempt &attempt) { events.push_back(attempt); };
     rejects([] { TaskSchedulerImpl scheduler_owner; auto scheduler_context = scheduler_owner.create_query("q", {}, {}, {}); auto &scheduler = *scheduler_context; }, "missing scheduler callbacks");
+    auto missing_preparation = cspark::test::with_dispatch(callbacks);
+    missing_preparation.prepare_task = {};
+    rejects([&] { TaskSchedulerImpl owner; owner.create_query("missing-preparation", {}, {}, missing_preparation); },
+        "missing independent preparation callback");
     SchedulingHooks incomplete;
     incomplete.discover = [] { return std::vector<SchedulingWorker>{}; };
     rejects([&] { TaskSchedulerImpl scheduler_owner; auto scheduler_context = scheduler_owner.create_query("q", {}, incomplete,cspark::test::with_dispatch(callbacks)); auto &scheduler = *scheduler_context; }, "partial resource hooks");

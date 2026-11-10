@@ -40,6 +40,8 @@ S3 查询结果通过固定 DuckDB/httpfs 文件接口写入，以条件 PUT 或
 
 `coordinator-serve --result-retain-concurrency 1..4` 设置每查询结果保留/续租的在途窗口，默认 4；同一 Worker 实例始终最多 1 个。设为 1 可使用串行准入路径，输出顺序与租约/清理语义相同。它不调整计算槽、后台维护周期或上传超时，也不是跨查询的总流量限制。
 
+`coordinator-serve --task-result-metadata on|off` 控制成功元信息的一次性交接，默认 on；设 off 使用原两步读取，Worker 缺少能力时也保留原路径。大响应有明确回退，不放宽消息、并发、超时或查询结果限制；见[交接合同](../../design/master.md#task-成功元信息一次性交接)。
+
 各进程使用独立根目录；输入文件须存在，且来源与 frontend 映射匹配：
 
 ```sh
@@ -151,7 +153,6 @@ master 按查询接纳优先级、查询内 Stage ID 排序已就绪 TaskSet，�
 | `unprepared` | 活跃 TaskSet 尚未提交独立准备的任务数 |
 | `preparing` | 已提交且尚未消费完成的独立准备工作数，包括正在排空的退役 TaskSet；不等于正在占用 CPU 的线程数 |
 | `ready` | 活跃独立准备管线中已准备、尚未预留的任务数；不能单独证明 Worker 容量不足 |
-| `legacy_pending` | 未使用独立准备管线的 TaskSet pending 数，不能假定已完成准备 |
 | `prepared` / `prepared_bytes` | 额度账本持有的准备/就绪任务数及计费字节；与上面队列统计不构成互斥分类 |
 | `sends` / `send_bytes` | 额度账本持有的发送数及计费字节，不是 Worker 正在执行的任务数 |
 | `*_limit` | 相应全局或查询额度上限；全局行另展示单 Worker 发送上限，不遍历所有 Worker 统计其占用 |
@@ -214,3 +215,7 @@ SQL 支持范围见[能力矩阵](../../development/capabilities.md)；受限 AQ
 调试固定计划也可使用 `cluster-submit ENDPOINT --native-query FILE --principal ROLE`，或 `cluster-sql ENDPOINT NEW_JOB --native-query FILE --principal ROLE`。它们使用已有 SubmitPlan 协议；ROLE 须由 coordinator 的 `--frontend-role` 授权，固定来源与计划仍由服务端校验。命令不再接受 SQL 字符串或兼容编译开关。
 
 远端不可变 Parquet 文件可逐文件使用 `--object-table NAME=s3://bucket/key` 或 `--object-table NAME=hdfs://authority/path` 注册；配置、固定列表和限制见[远端文件注册](../../reference/scan-planning.md#精确远端-parquet-文件注册)。构建、Worker 状态、Shuffle、spill 和测试后端数据应配置到专属数据盘目录，不能仅改变命令工作目录就认为所有临时文件已迁移。
+
+`--broadcast-metadata-reuse on|off` 默认 `on`，依赖定义复用及注册节点的独立元信息能力；关闭时仍可复用计算定义，输入描述保持完整。Worker 缓存额度与回退见 [Broadcast 元信息](../../reference/protocols/task.md#broadcast-公共输入元信息复用)。
+
+`--task-definition-reuse on|off` 默认 `on`，仅对注册快照声明定义引用能力的 Worker 使用。关闭或缓存不可用仍完整提交，保留原 Task 并发、FIFO 和能力校验；协议及额度见 [Task 定义复用](../../reference/protocols/task.md#worker-公共计算定义复用)及 [Worker 缓存](../../design/worker.md#worker-definition-cache)。

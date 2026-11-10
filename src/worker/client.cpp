@@ -4,9 +4,86 @@
 #include "../transport/grpc_detail.hpp"
 #include "../protocol/worker_wire.hpp"
 #include "../protocol/result_wire.hpp"
+#include "cspark/common/fingerprint.hpp"
+#include <mutex>
+#include <map>
 
 namespace cspark {
 using namespace transport_detail;
+// Per-query Backend-owned advisory indexes. Closures retain this owner only
+// until admitted calls drain; it never owns Registry/Task state or worker slots.
+struct TaskDefinitionState {
+    struct Descriptor {std::shared_ptr<const TaskComputationBase> base;wire::NativeTaskFragment wire;std::string id;};
+    struct Waiter {std::string identity;std::chrono::steady_clock::time_point expires;std::function<void(int)> callback;};
+    struct Entry {enum Phase {Loading,Ready,Bypass};Phase phase=Loading;uint32_t stage=0;std::vector<Waiter> waiters;};
+    std::mutex mutex;std::string owner;
+    std::map<const TaskComputationBase *,std::shared_ptr<Descriptor>> descriptors;
+    std::map<std::string,Entry> entries;uint64_t bytes=0;
+    std::multimap<std::string,std::pair<std::string,std::chrono::steady_clock::time_point>> pending;
+    void remove_pending(const std::string &key,const Waiter &waiter) {
+        const auto range=pending.equal_range(waiter.identity);
+        for(auto it=range.first;it!=range.second;++it)if(it->second.first==key && it->second.second==waiter.expires){pending.erase(it);return;}
+    }
+    std::shared_ptr<Descriptor> describe(std::shared_ptr<const TaskComputationBase> base) {
+        {std::lock_guard<std::mutex> lock(mutex);auto it=descriptors.find(base.get());if(it!=descriptors.end())return it->second;}
+        auto value=std::make_shared<Descriptor>();value->base=std::move(base);value->wire=protobuf::definition_to_wire(*value->base);
+        value->id=protobuf::definition_id(value->wire);
+        const auto charge=value->wire.ByteSizeLong()*128+65536;
+        std::lock_guard<std::mutex> lock(mutex);auto it=descriptors.find(value->base.get());if(it!=descriptors.end())return it->second;
+        if(descriptors.size()>=256 || charge>(32ULL<<20) || bytes>(32ULL<<20)-charge)return {};
+        descriptors.emplace(value->base.get(),value);bytes+=charge;return value;
+    }
+    void complete(const std::string &key,bool resident) {
+        std::vector<Waiter> callbacks;
+        {std::lock_guard<std::mutex> lock(mutex);auto it=entries.find(key);if(it==entries.end())return;
+            it->second.phase=resident?Entry::Ready:Entry::Bypass;
+            for(const auto &waiter:it->second.waiters)remove_pending(key,waiter);
+            callbacks.swap(it->second.waiters);}
+        for(auto &waiter:callbacks)waiter.callback(resident);
+    }
+};
+void NetworkClient::cancel_definition_waiters(const std::shared_ptr<TaskDefinitionState> &state,const std::set<uint32_t> &stages) {
+    if(!state)return;
+    std::vector<std::function<void(int)>> callbacks;
+    {std::lock_guard<std::mutex> lock(state->mutex);
+        for(auto &item:state->entries)if(stages.empty() || stages.count(item.second.stage)) {
+            item.second.phase=TaskDefinitionState::Entry::Bypass;
+            for(auto &waiter:item.second.waiters){state->remove_pending(item.first,waiter);callbacks.push_back(std::move(waiter.callback));}
+            item.second.waiters.clear();
+        }
+    }
+    for(auto &callback:callbacks)callback(-1);
+}
+std::optional<std::chrono::steady_clock::time_point> NetworkClient::definition_wait_deadline(
+    const std::shared_ptr<TaskDefinitionState> &state,const TaskIdentity &identity) {
+    if(!state)return {};
+    const auto key=remote_task_key(identity);std::lock_guard<std::mutex> lock(state->mutex);
+    const auto range=state->pending.equal_range(key);std::optional<std::chrono::steady_clock::time_point> deadline;
+    for(auto it=range.first;it!=range.second;++it)if(!deadline || it->second.second<*deadline)deadline=it->second.second;
+    return deadline;
+}
+void NetworkClient::expire_definition_waiter(const std::shared_ptr<TaskDefinitionState> &state,const TaskIdentity &identity) {
+    if(!state)return;
+    const auto key=remote_task_key(identity);const auto now=std::chrono::steady_clock::now();
+    std::vector<std::function<void(int)>> callbacks;
+    {std::lock_guard<std::mutex> lock(state->mutex);const auto range=state->pending.equal_range(key);
+        for(auto it=range.first;it!=range.second;) {
+            if(it->second.second>now){++it;continue;}
+            auto entry=state->entries.find(it->second.first);
+            if(entry!=state->entries.end()) {
+                auto &waiters=entry->second.waiters;
+                for(auto w=waiters.begin();w!=waiters.end();)if(w->identity==key && w->expires<=now) {
+                    callbacks.push_back(std::move(w->callback));w=waiters.erase(w);
+                }else ++w;
+            }
+            it=state->pending.erase(it);
+        }
+    }
+    for(auto &callback:callbacks)callback(-1);
+}
+std::shared_ptr<TaskDefinitionState> NetworkClient::definition_state() {
+    auto state=std::make_shared<TaskDefinitionState>();state->owner=token();return state;
+}
 namespace {
 template<class Response, class Request, class Method>
 Response call_worker(const Endpoint &endpoint, int timeout, const Request &request, Method method,
@@ -121,6 +198,20 @@ bool NetworkClient::broadcast_lifecycle(const std::string &incarnation, const st
     require(result.state()=="closed" || result.state()=="draining","invalid broadcast lifecycle response");
     return result.state()=="closed";
 }
+TaskResultMetadata NetworkClient::fetch_task_result(const std::string &incarnation,const TaskIdentity &identity,
+    const CancellationContext &cancelled) {
+    const auto response=call_worker<wire::TaskResultMetadata>(endpoint_,timeout_ms_,task_request(incarnation,identity),
+        &wire::Worker::Stub::FetchTaskResult,RpcClass::Control,cancelled);
+    require(response.ByteSizeLong()<=metadata_limit,"task result metadata exceeds message limit");
+    TaskResultMetadata value;value.use_legacy=response.use_legacy();
+    if(value.use_legacy) {
+        require(!response.has_result() && !response.sha256_size() && !response.observation_sequence(),"invalid legacy result fallback");return value;
+    }
+    require(response.has_result(),"missing task result metadata");
+    value.result=protobuf::from_wire(response.result());value.observation_sequence=response.observation_sequence();
+    value.sha256={response.sha256().begin(),response.sha256().end()};
+    validate_task_result_metadata(value,identity);return value;
+}
 std::vector<std::string> NetworkClient::output_hashes(const std::string &incarnation, const ResultManifest &manifest) {
     auto request=session_request<wire::OutputMetadataRequest>(incarnation); *request.mutable_result()=protobuf::to_wire(manifest);
     auto result=call_worker<wire::OutputMetadataResponse>(endpoint_,timeout_ms_,request,&wire::Worker::Stub::OutputMetadata);
@@ -220,17 +311,87 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
     std::function<std::shared_ptr<void>()> acquire;
     WorkerReply<int> reply;
     unsigned attempts = 0;
+    std::shared_ptr<TaskDefinitionState> definitions;
+    std::shared_ptr<TaskDefinitionState::Descriptor> definition;
+    std::shared_ptr<const RemoteTask> original;
+    wire::DefinitionTaskRequest definition_request;
+    std::string definition_key;
+    bool definition_leader=false,use_definition=false,reference=false,metadata_enabled=false;
+    std::optional<wire::BroadcastInputMetadata> metadata;
+    wire::RemoteTask metadata_binding;
+    std::string metadata_id;
+    std::chrono::steady_clock::time_point expires;
+    void announce(bool resident) {
+        if(definition_leader){definition_leader=false;definitions->complete(definition_key,resident);}
+    }
+    void finish(int value,std::exception_ptr error={}) {announce(false);reply.finish(value,error);}
+    void ordinary_request() {
+        *request.mutable_task()=protobuf::to_wire(*original);use_definition=false;
+    }
+    void begin_definition() {
+        try {
+            if(!definitions || !original->spec.computation_base){ordinary_request();start();return;}
+            definition=definitions->describe(original->spec.computation_base);
+            if(!definition){ordinary_request();start();return;}
+            if(metadata_enabled && original->broadcast_metadata_eligible) {
+                metadata_binding=protobuf::definition_binding_to_wire(*original);
+                metadata=protobuf::take_broadcast_metadata(metadata_binding);
+                if(metadata)metadata_id=protobuf::broadcast_metadata_id(*metadata);
+            }
+            definition_key=endpoint.str()+"|"+request.incarnation()+"|"+original->registration+"|"+
+                original->spec.identity.query_id+"|"+std::to_string(original->spec.identity.stage_id)+"|"+definition->id+"|"+metadata_id;
+            bool wait=false,ready=false,bypass=false;
+            {std::lock_guard<std::mutex> lock(definitions->mutex);auto it=definitions->entries.find(definition_key);
+                if(it==definitions->entries.end()) {
+                    if(definitions->entries.size()>=1024)bypass=true;
+                    else {auto entry=TaskDefinitionState::Entry{};entry.stage=original->spec.identity.stage_id;definitions->entries.emplace(definition_key,std::move(entry));definition_leader=true;}
+                } else if(it->second.phase==TaskDefinitionState::Entry::Loading) {
+                    // All waiters already own the original bounded send charge.
+                    if(definitions->pending.size()>=1024)bypass=true;
+                    else {
+                    const auto identity=remote_task_key(original->spec.identity);
+                    auto pending=definitions->pending.emplace(identity,std::make_pair(definition_key,expires));
+                    try {it->second.waiters.push_back({identity,expires,[self=shared_from_this()](int resident){if(resident<0)self->finish(1);else self->resume_definition(resident);}});}
+                    catch(...){definitions->pending.erase(pending);throw;}
+                    wait=true;
+                    }
+                } else {ready=it->second.phase==TaskDefinitionState::Entry::Ready;bypass=!ready;}
+            }
+            if(wait)return;
+            if(bypass){ordinary_request();start();}else resume_definition(ready);
+        }catch(...){finish(0,std::current_exception());}
+    }
+    void resume_definition(bool resident) {
+        try {
+            if(!resident && !definition_leader){ordinary_request();start();return;}
+            use_definition=true;reference=resident;
+            definition_request.set_incarnation(request.incarnation());definition_request.set_owner(definitions->owner);
+            definition_request.set_definition_id(definition->id);
+            if(metadata) {
+                *definition_request.mutable_binding()=metadata_binding;
+                definition_request.set_metadata_id(metadata_id);
+                if(!resident)*definition_request.mutable_metadata()=*metadata;
+            }else *definition_request.mutable_binding()=protobuf::definition_binding_to_wire(*original);
+            if(!resident)*definition_request.mutable_definition()=definition->wire;
+            if(definition_request.ByteSizeLong()>metadata_limit) {
+                // The extra owner/reference envelope must not narrow the old
+                // complete request's legal message domain.
+                announce(false);ordinary_request();
+            }
+            start();
+        }catch(...){finish(0,std::current_exception());}
+    }
     bool submission_unknown = false;
     std::optional<TaskSpec> native_spec;
     std::string trace_parent;
     void fail(std::exception_ptr error, bool sent = false) {
         try { std::rethrow_exception(worker_error(error)); }
-        catch (const WorkerBusy &) { reply.finish(submission_unknown ? 2 : 1); }
+        catch (const WorkerBusy &) { finish(submission_unknown ? 2 : 1); }
         catch (const NetworkError &) {
             submission_unknown |= sent;
             if (attempts < 2) start();
-            else reply.finish(2);
-        } catch (...) { reply.finish(0, std::current_exception()); }
+            else finish(2);
+        } catch (...) { finish(0, std::current_exception()); }
     }
     void start() {
         RpcTraceContext trace_context(trace_parent);
@@ -259,7 +420,7 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
                             [](const auto &object){return object.empty_blocks_size()!=0;}))throw WorkerCapabilityError("Worker does not support empty broadcast proofs");
                         if (!task_protocol_compatible(spec, inventory.task_protocol))
                             throw WorkerCapabilityError("Worker does not support native fragments");
-                    } catch (...) { self->reply.finish(0, std::current_exception()); return; }
+                    } catch (...) { self->finish(0, std::current_exception()); return; }
                     // Inventory uses the same incarnation fence. Admission is released by
                     // invoke_rpc_async before this callback; acquire dispatch only now.
                     self->send();
@@ -271,19 +432,39 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
         std::shared_ptr<void> lease;
         try {
             lease = acquire();
-            if (!lease) { reply.finish(submission_unknown ? 2 : 1); return; }
-            invoke_rpc_async<wire::Ack, wire::Worker::Stub>(endpoint, timeout, request,
+            if (!lease) { finish(submission_unknown ? 2 : 1); return; }
+            const auto remaining=definitions ? std::chrono::duration_cast<std::chrono::milliseconds>(expires-std::chrono::steady_clock::now()).count() : int64_t(timeout);
+            if(remaining<=0){lease.reset();finish(submission_unknown?2:1);return;}
+            const int budget=static_cast<int>(std::min<int64_t>(timeout,remaining));
+            if(use_definition) {
+                invoke_rpc_async<wire::DefinitionTaskResponse,wire::Worker::Stub>(endpoint,budget,definition_request,
+                    [](auto &stub,auto *context,auto *request,auto *response,auto done) {
+                        stub.async()->SubmitDefinitionTask(context,request,response,std::move(done));
+                    },[self=shared_from_this(),lease](wire::DefinitionTaskResponse response,std::exception_ptr error) mutable {
+                        lease.reset();if(error){self->fail(error,true);return;}
+                        try {
+                            require(response.definition_id()==self->definition->id && response.metadata_id()==self->metadata_id,"definition acknowledgement differs");
+                            if(response.missing()) {
+                                require(self->reference && !response.resident() && !response.metadata_resident(),"invalid definition miss");
+                                self->definitions->complete(self->definition_key,false);
+                                self->ordinary_request();self->send();return;
+                            }
+                            self->announce(response.resident() && (!self->metadata || response.metadata_resident()));self->finish(0);
+                        }catch(...){self->finish(0,std::current_exception());}
+                    });return;
+            }
+            invoke_rpc_async<wire::Ack, wire::Worker::Stub>(endpoint, budget, request,
                 [](auto &stub, auto *context, auto *request, auto *response, auto done) {
                     stub.async()->SubmitTask(context, request, response, std::move(done));
                 }, [self = shared_from_this(), lease](wire::Ack ack, std::exception_ptr error) mutable {
                     lease.reset();
                     if (error) { self->fail(error, true); return; }
                     try { require(ack.state() == "accepted", "invalid submit acknowledgement"); }
-                    catch (...) { self->reply.finish(0, std::current_exception()); return; }
-                    self->reply.finish(0);
+                    catch (...) { self->finish(0, std::current_exception()); return; }
+                    self->finish(0);
                 });
         } catch (const Cancelled &) {
-            lease.reset(); reply.finish(submission_unknown ? 2 : 1);
+            lease.reset(); finish(submission_unknown ? 2 : 1);
         } catch (...) { lease.reset(); fail(std::current_exception(), true); }
     }
 };
@@ -309,28 +490,31 @@ std::future<int> NetworkClient::submit_async(const std::string &incarnation, con
 }
 std::future<int> NetworkClient::submit_registered_async(const std::string &incarnation,
     const std::string &registration, uint32_t task_protocol, const RemoteTask &task,
-    std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, uint32_t scan_preparation_protocol) {
+    std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, uint32_t scan_preparation_protocol, std::shared_ptr<TaskDefinitionState> definitions, std::chrono::steady_clock::time_point until, bool broadcast_metadata) {
     require(!incarnation.empty() && valid_key(registration) && task.registration == registration,
         "registered Task session mismatch");
     if (!task_protocol || task_protocol > WorkerInventory{}.task_protocol ||
         !task_protocol_compatible(task.spec, task_protocol))
         throw WorkerCapabilityError("registered Worker does not support Task protocol");
-    return start_submit_async(incarnation, task, std::move(acquire), std::move(completed), false, scan_preparation_protocol==1);
+    return start_submit_async(incarnation, task, std::move(acquire), std::move(completed), false, scan_preparation_protocol==1,std::move(definitions),until,broadcast_metadata);
 }
 std::future<int> NetworkClient::start_submit_async(const std::string &incarnation, const RemoteTask &task,
-    std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, bool probe, bool scan_preparation) {
+    std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, bool probe, bool scan_preparation, std::shared_ptr<TaskDefinitionState> definitions, std::chrono::steady_clock::time_point until, bool broadcast_metadata) {
     RpcTraceContext trace_context(task.log_context.trace_parent.empty()?current_rpc_trace_parent():task.log_context.trace_parent);
     validate_task_spec(task.spec);
     auto call = std::make_shared<SubmitCall>();
     call->trace_parent=current_rpc_trace_parent();
     call->endpoint = endpoint_; call->timeout = timeout_ms_; call->acquire = std::move(acquire);
     call->request = session_request<wire::SubmitTaskRequest>(incarnation);
-    *call->request.mutable_task() = protobuf::to_wire(task);
+    auto owned=task;
+    if(!scan_preparation)owned.scan_keys.clear();
+    call->original=std::make_shared<const RemoteTask>(std::move(owned));call->definitions=std::move(definitions);call->metadata_enabled=broadcast_metadata;
+    call->expires=std::min(until,std::chrono::steady_clock::now()+std::chrono::milliseconds(timeout_ms_*2));
     if(!scan_preparation)call->request.mutable_task()->clear_scan_keys();
     call->reply.completed = std::move(completed);
     auto result = call->reply.promise.get_future();
     if (probe && task_native_fragment(task.spec)) call->native_spec = task.spec;
-    call->start();
+    call->begin_definition();
     return result;
 }
 std::future<RemoteStatus> NetworkClient::status_async(const std::string &incarnation,

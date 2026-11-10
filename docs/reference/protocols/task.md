@@ -8,11 +8,39 @@ Task 编解码支持原生 v6～v75（不含 v27）：table_output 标志、存�
 
 内部 RPC 使用生成的 protobuf；下文版本号是保存格式及能力门禁，不是网络文本信封。
 
-Master 在当前计划中按 Stage 和计算变体持有 `StageTaskBase`：公共原生计算由受检工厂一次生成不可变 `TaskComputationBase`，保存独立受检值、精确文本编码、最低协议能力及已解析的 Region/输出映射。工厂先验证对象，按需解析 Region 一次，再生成保存编码；不通过文本往返构造内存对象。编译期结构化 Region 使用与外部解码相同的图约束，持有受检子计算；内部校验展开复用这些子对象。可变片段与附加对象完整内容不一致时重新验证；附加对象不进入 wire。逐 Task 校验直接引用基底中的 Region，只检查自身绑定和输出布局，不重新解析公共载荷。每个 Task 只绑定自己的身份、输入、输出布局和表输出合同；`TaskSpec` 的独立片段与共享 base 只能存在一个。计划修订安装后撤销 base 索引，已在途 Task 继续持有原版本；无跨查询或 Worker 安装缓存。
+Master 在当前计划中按 Stage 和计算变体持有 `StageTaskBase`：公共原生计算由受检工厂一次生成不可变 `TaskComputationBase`，保存独立受检值、精确文本编码、最低协议能力及已解析的 Region/输出映射。工厂先验证对象，按需解析 Region 一次，再生成保存编码；不通过文本往返构造内存对象。编译期结构化 Region 使用与外部解码相同的图约束，持有受检子计算；内部校验展开复用这些子对象。可变片段与附加对象完整内容不一致时重新验证；附加对象不进入 wire。逐 Task 校验直接引用基底中的 Region，只检查自身绑定和输出布局，不重新解析公共载荷。每个 Task 只绑定自己的身份、输入、输出布局和表输出合同；`TaskSpec` 的独立片段与共享 base 只能存在一个。计划修订安装后撤销 base 索引，已在途 Task 继续持有原版本；不跨查询复用。支持可选 Worker 定义缓存，协议及生命周期见下节。
 
 本地 `make_remote_task_snapshot` 仅对 Task 增量使用私有绑定 codec，保留原解码器的身份、版本、字符串、输入覆盖和容量检查；省略的不可变 base 字节仍计入原 16 MiB TaskSpec 总预算。Remote 外壳复用信封校验并保留 Endpoint 检查、源占位/缺省 fallback 规范化、Remote7 摘要补全和 Remote8 全部 Exchange 摘要覆盖。公开 codec 不提供跳过外部计算校验的入口；独立 Task 仍走完整原路径。
 
-网络仍发送现有完整 protobuf 请求，Worker 继续完整解码、接纳与 Attempt 去重；本次共享发生在 Master 内，不代表公共计算已按引用分发到 Worker，也不改变取消或未知预留的处理。
+旧节点和关闭 `task-definition-reuse` 时仍发送完整 protobuf 请求。支持 `task_definition_protocol=1` 且已报告安装当前 registration 的托管节点可使用 `SubmitDefinitionTask`：首次完整计算与独立绑定一起提交，后续请求携带定义指纹与绑定；计算载荷和绑定内的 inline fragment 不能同时出现。原完整 `SubmitTask` 保留，公开完整 Task codec 不接纳缺失计算的值。直接/静态登记及尚未安装注册关系时，调度视图使用完整请求；raw capability 仍保持同 incarnation 不变。新增定义信封若超出现行消息预算，在客户端直接回到原完整请求，不收窄旧合法请求域。
+
+### Worker 公共计算定义复用
+
+定义指纹由 `cspark-task-definition-v1` 域及完整 NativeTaskFragment protobuf 值生成，包含原生版本、引擎/build、Schema、Region 与计算合同。Backend 为该查询派发域独立生成 owner，作为正式字段发送，不借用诊断 master_session。缓存键为 registration、owner、query、Stage 和指纹；incarnation 在每次 RPC 外围检查。相同内容的 variant 可共享，变化的内容必须换指纹。输入位置、完整 Exchange/Broadcast 证明、输出与表写合同仍逐 Task 传递和校验，最低 Task 能力按完整绑定推导。
+
+首发完整请求仍直接沿原 Task 接纳执行；缓存额度拒绝不增加一次回退 RPC。后续引用必须先借用受检 base，再校验动态绑定并生成原 canonical。完整与引用请求最终交给同一 TaskRuntime；同 Attempt 不同内容仍拒绝，终态回执不改为只比较摘要。引用 miss 明确表示本次未新增接纳，不能覆盖先前发送未知；同身份、同目标完整回退一次后使用原重试/排空规则。坏指纹、非法绑定及围栏失败不是 miss。
+
+Master 按精确 Worker 注册代与定义合并首发，等待者仍持有原派发计费，通过完成事件恢复；取消 Stage/Query 立即结束未发送等待者。等待及回退不重置原接纳期限，不增加线程、Worker 发送额度或缓存本地性优先级。驻留确认仅作提示，miss 后该查询内的对应提示退回完整请求，不循环补装。Worker 只允许同键一个缓存装载；重复完整调用在装载未完成时仍可走独立完整校验/接纳，不阻塞控制线程等待缓存。
+
+缓存与 Task/输出权威分离：清除索引不取消执行，计算 miss 不构成 FetchFailed。查询关闭、注册退役先围栏再清除索引，迟到装载不能复活；运行 Task 持有不可变 base 的同时保留计费，最后一位持有者退出才归还。重启无持久缓存；DAG 输入丢失仍走原恢复，同内容可复用，新计算采用新指纹。缓存内存边界及配置归 [Worker 设计](../../design/worker.md#worker-definition-cache)，正常执行与输出选择不因缓存命中跳过围栏。
+
+### Broadcast 公共输入元信息复用
+
+`broadcast_metadata_protocol=1` 仅在当前精确注册关系已安装、定义引用能力也可用时开放。`broadcast_metadata_reuse` 默认开启；关闭、旧节点、PartitionPairs 或不合格绑定保持原请求。首批只复用 Coordinator 标记的普通 Broadcast 完整输入集合，端口、绝对输入索引、顺序和重复 occurrence 必须一致；不提供通用索引重映射，不改变输出选择或读取范围。
+
+`SubmitDefinitionTask` 的 `metadata_id/metadata` 携带整份 Broadcast 描述包或其引用。包内保存完整 BroadcastObject、对应端口、按索引排序的 TaskInput/RemoteFile、全部选中摘要及空块证明；binding 保留完整输入槽位和端口，对被引用的输入/文件仅保留空占位，不能同时携带另一份值或摘要。专用恢复 codec 检查精确覆盖与信封形状，再由原完整 Task/Remote 合同检查 Schema、生产 Attempt/incarnation、版本和端口。完整 codec 不接受省略输入，规范重放和 TaskRuntime 仍只消费完整请求。
+
+原 `BroadcastObject.version` 是位置无关的内容身份，保持不变。`metadata_id` 是 `cspark-broadcast-metadata-v1\n` 加完整 protobuf 描述包的 SHA256，另覆盖主备 endpoint/key、输入路由和空块；位置改变产生新元信息身份，仍可复用同一内容版本的数据缓存。缓存按注册代、独立 owner、Query、消费 Stage 和 metadata_id 隔离；owner 不取自 advisory 日志。
+
+客户端以计算定义和元信息身份的完整组合合并首发，首次提交顺带安装，不增加预安装 RPC。只有两者均确认驻留才使用该组合的引用；不同组合不交叉持有加载所有权等待。Worker 分别缓存受检不可变值；同键重复完整提交可以不驻留而正常执行，不在控制线程等待 loader。全部引用恢复后才接纳，任一缺失回复 missing，沿原绝对期限同身份完整回退一次；先前未知提交仍保持未知。非法指纹/覆盖/绑定不是 miss，不能降级吞错。新信封超过现有消息上限时发送前回退原完整请求。
+
+Stage/Query 取消复用原未发送等待者退出及在途排空；单个等待者保留自身期限。驻留提示只是辅助索引，不影响 offers、FIFO、发送许可或完整逻辑字节计费。元信息缓存与 Broadcast payload 缓存独立：元信息 miss/额度拒绝不报 FetchFailed，数据读取仍沿原全局/owner 额度、主备切换及精确输入失败恢复。unpersist 可重新加载，destroy 的既有 payload 退役标记不能被元信息引用或完整回退绕过；此路径不新增有效版本权威或提前退役策略。
+
+Query 关闭及注册替换先安装原围栏再清理索引，加载代号阻止迟到发布；重启不继承缓存。DAG 仍从 OutputTracker 的选中快照构造请求，新生产 Attempt 形成新描述；陈旧失败和共享生产者重算继续由原 DAG/TaskSet 围栏判断。不得混合旧元信息与新选中输出。
+
+固定上游为 Spark v4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：已读 `MapOutputTrackerWorker.getStatuses/updateEpoch` 的按键首次获取、Executor 缓存及恢复失效，`TorrentBroadcast.readBroadcastBlock` 的同对象加载锁与完整发布；已读 `MapOutputTrackerSuite` 的注销、远端广播获取和销毁描述拒绝，以及 `BroadcastSuite` 的多线程、单实例和 unpersist/destroy 测试。采用共享不可变元信息、精确版本及完整发布约束；保留 cspark 首次 Task 顺带交付、选中 Attempt 身份和注册围栏，不引入拉取服务、全局 epoch、Torrent/P2P 或新执行阶段。未执行上游测试。该切片减少热提交的线上描述；Master 逐 Task 绑定构造、描述提取/指纹及 Worker 完整恢复/canonical 编码仍存在，未测端到端收益。
+
+
 
 ## 协议对象和版本
 
@@ -32,7 +60,8 @@ Master 在当前计划中按 Stage 和计算变体持有 `StageTaskBase`：公�
 
 旧 SQL Task 专属的 compute-profile 文件、Profile RPC 和 master 自动收集回调已删除；AttemptTimings 与选中输出统计继续沿现有接口提供。
 
-计划内批量校验按 Stage/variant 复用受检不可变 `StageTaskBase`，逐 Task 绑定身份、路径、输入和输出布局；快照保留这些base供描述、派发和结果验收共享，不逐Task复制计算payload。输入绑定变化仍重新检查；计算或表输出合同变化重新创建base。`TaskSpecValidator` 保留给独立值调用者，只复用最近一次完全相同片段的合法性检查；两种路径都逐项检查Task动态合同，失败不更新证据。没有跨查询或跨Task计算缓存；Worker接纳中的[单请求计算复用](../../design/worker.md#admission-computation-reuse)沿既有不可变base实施。独立片段的公开编解码和网络入口仍完整校验。
+计划内批量校验按 Stage/variant 复用受检不可变 `StageTaskBase`，逐 Task 绑定身份、路径、输入和输出布局；快照保留这些base供描述、派发和结果验收共享，不逐Task复制计算payload。输入绑定变化仍重新检查；计算或表输出合同变化重新创建base。`TaskSpecValidator` 保留给独立值调用者，只复用最近一次完全相同片段的合法性检查；两种路径都逐项检查Task动态合同，失败不更新证据。没有跨查询计算复用；Worker可选驻留定义按上节复用。Worker接纳中的[单请求计算复用](../../design/worker.md#admission-computation-reuse)沿既有不可变base实施。独立片段的公开编解码和网络入口仍完整校验。
+
 
 ### Remote9 广播对象
 

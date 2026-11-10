@@ -184,6 +184,13 @@ struct NetworkCoordinator::Impl {
         // Worker capability checks run after binding the selected registration.
         // DAG/output/Attempt transitions remain on the control thread.
         callbacks.prepare_task = [](RemoteTask request) { return make_remote_task_snapshot(std::move(request)); };
+        if(options.task_result_metadata)callbacks.read_task_result=[this](const RemoteTask &request,const SchedulingWorker &worker,
+            const CancellationContext &cancelled) {
+            auto result=NetworkClient(worker.endpoint,std::max(3000,options.rpc_timeout_ms))
+                .fetch_task_result(worker.incarnation,request.spec.identity,cancelled);
+            if(!result.use_legacy)validate_output_candidate(request,*result.result);
+            return result;
+        };
         callbacks.read_result = [this](const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result) {
             validate_output_candidate(request, result);
             return NetworkClient(worker.endpoint, std::max(3000, options.rpc_timeout_ms)).output_hashes(worker.incarnation, result);
@@ -412,6 +419,8 @@ struct NetworkCoordinator::Impl {
                     object.version=broadcast_version(request,object);
                     request.broadcasts.push_back(std::move(object));
                 }
+                request.broadcast_metadata_eligible=!request.broadcasts.empty() &&
+                    std::none_of(task.input_ports.begin(),task.input_ports.end(),[](const auto &port){return port.kind==PartitionReadKind::PartitionPairs;});
                 return request;
             };
         };

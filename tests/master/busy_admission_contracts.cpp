@@ -74,23 +74,22 @@ SchedulingHooks resources(BusyProbe &probe) {
     };
     return hooks;
 }
-NetworkSchedulingCallbacks callbacks(BusyProbe &probe,bool pipeline,std::atomic<bool> &cancelled) {
+NetworkSchedulingCallbacks callbacks(BusyProbe &probe,std::atomic<bool> &cancelled) {
     NetworkSchedulingCallbacks hooks;
     hooks.check_cancelled=[&]{if(cancelled || probe.cancelled_after_release)throw Cancelled();};
     hooks.submit_fenced=[](const auto &send){send();};hooks.acquire_dispatch=[] {return std::make_shared<int>(1);};
     hooks.event=[](const auto &){};
-    if(pipeline)hooks.prepare_task=[&](RemoteTask task){++probe.prepared;return make_remote_task_snapshot(std::move(task));};
-    else hooks.prepare_attempt=[&](RemoteTask &task){++probe.prepared;if(probe.mode!="unknown")task.spec.output_directory+=task.registration;};
+    hooks.prepare_task=[&](RemoteTask task){++probe.prepared;return make_remote_task_snapshot(std::move(task));};
     hooks.read_result=[](const auto &,const auto &,const auto &){return std::vector<std::string>{std::string(64,'a')};};
     hooks.confirm_result=[&](const auto &,const auto &,const auto &,const auto &){return PreparedTaskResult{[&]{++probe.selected;}};};
     return hooks;
 }
-void run(bool pipeline,const std::string &mode) {
+void run(const std::string &mode) {
     BusyProbe probe;probe.mode=mode;
     std::atomic<bool> cancelled{false};DispatchPipelineLimits limits;
     if(mode=="credit")limits.sends=limits.query_sends=1;
     TaskSchedulerImpl owner(limits);
-    const auto query_id="busy-"+mode+(pipeline?"-pipeline":"-legacy");
+    const auto query_id="busy-"+mode+"-pipeline";
     NetworkOptions options;options.max_attempts=mode=="unknown"?2:1;options.admission_timeout_ms=mode=="all"?400:mode=="deadline"?1000:2000;
     auto hooks=resources(probe);
     if(mode=="deadline") {
@@ -111,7 +110,7 @@ void run(bool pipeline,const std::string &mode) {
             return offers;
         };
     }
-    auto query=owner.create_query(query_id,options,hooks,callbacks(probe,pipeline,cancelled),std::make_unique<BusyBackend>(probe));
+    auto query=owner.create_query(query_id,options,hooks,callbacks(probe,cancelled),std::make_unique<BusyBackend>(probe));
     struct Open {AsyncGate &gate;~Open(){gate.open();}} open{probe.accepted};
     query->initialize();const auto task=simulated_task(query_id,1,0);
     const auto started=std::chrono::steady_clock::now();query->submit_tasks({1,1},{task});
@@ -156,30 +155,29 @@ void run(bool pipeline,const std::string &mode) {
         std::lock_guard<std::mutex> lock(probe.mutex);
         if(mode=="unknown")check(probe.released[0]==0 && probe.reservations.size()==1,"unknown submission released its old reservation");
         else if(mode!="all")check(probe.reservations.empty(),"definite rejection/completion leaked a reservation");
-        if(pipeline)check(probe.prepared==(mode=="unknown"?2u:1u),
+        check(probe.prepared==(mode=="unknown"?2u:1u),
             "pipeline preparation count confused definite rejection with a new Attempt");
         for(const auto &entry:probe.requests) {
             check(entry.second.spec.identity.attempt_id==(mode=="unknown" && entry.first==1?1u:0u),
                 "unadmitted re-selection consumed an Attempt identity or reused an unknown Attempt");
-            if(pipeline) {
+            {
                 auto expected=task;expected.spec.identity.attempt_id=mode=="unknown" && entry.first==1?1u:0u;
                 check(encode_task_spec(entry.second.spec)==encode_task_spec(expected.spec),
                     "pipeline target rebind changed immutable Task contents");
             }
-            if(!pipeline && mode!="unknown")check(entry.second.spec.output_directory.string()==task.spec.output_directory.string()+
-                (entry.first==0?"reg-a":"reg-b"),"legacy preparation accumulated the old target mutation");
+
         }
     }
     if(mode=="late")check(posted && terminal_posted,"late old Worker status was not injected");
     if(mode!="cancel")query->detach();
-    std::cout<<"PASS busy admission "<<mode<<" pipeline="<<pipeline<<'\n';
+    std::cout<<"PASS busy admission "<<mode<<'\n';
 }
 void ready_budget_pressure() {
     BusyProbe probe,peer;probe.mode="pressure";peer.mode="peer";
     std::atomic<bool> cancelled{false},allow_peer{false};
     DispatchPipelineLimits limits;limits.prepared_tasks=limits.query_prepared_tasks=1;
     TaskSchedulerImpl owner(limits);NetworkOptions options;options.max_attempts=1;options.admission_timeout_ms=2000;
-    auto query=owner.create_query("busy-pressure",options,resources(probe),callbacks(probe,true,cancelled),std::make_unique<BusyBackend>(probe));
+    auto query=owner.create_query("busy-pressure",options,resources(probe),callbacks(probe,cancelled),std::make_unique<BusyBackend>(probe));
     struct Open {AsyncGate &gate;~Open(){gate.open();}} open{probe.first};
     query->initialize();query->submit_tasks({1,1},{simulated_task("busy-pressure",1,0)});
     const auto until=std::chrono::steady_clock::now()+3s;
@@ -188,7 +186,7 @@ void ready_budget_pressure() {
     };
     wait([&]{return probe.first.entered.load();});
     SchedulingHooks peer_resources;peer_resources.reserve=[&](const auto &,const auto &){return allow_peer.load();};
-    auto other=owner.create_query("busy-peer",options,peer_resources,callbacks(peer,true,cancelled),std::make_unique<AsyncBackend>());
+    auto other=owner.create_query("busy-peer",options,peer_resources,callbacks(peer,cancelled),std::make_unique<AsyncBackend>());
     other->initialize();other->submit_tasks({1,1},{simulated_task("busy-peer",1,0)});
     wait([&]{return peer.prepared.load()==1 && owner.diagnostics().find("ready=1")!=std::string::npos;});
     probe.first.open();wait([&]{return probe.first_calls.load()>=2;});
@@ -211,15 +209,15 @@ void ready_budget_pressure() {
 }
 void busy_admission_contracts() {
     std::vector<std::string> failures;
-    for(const auto &scenario:std::vector<std::pair<bool,std::string>>{{true,"credit"},{false,"deadline"},{true,"deadline"}}) {
-        try {run(scenario.first,scenario.second);}
-        catch(const std::exception &error) {failures.push_back(scenario.second+" pipeline="+std::to_string(scenario.first)+": "+error.what());}
+    for(const auto &mode:{"credit","deadline"}) {
+        try {run(mode);}
+        catch(const std::exception &error) {failures.push_back(std::string(mode)+": "+error.what());}
     }
     if(!failures.empty()) {
         std::string message="Busy regression failures:";
         for(const auto &failure:failures)message+="\n"+failure;
         throw std::runtime_error(message);
     }
-    for(bool pipeline:{false,true})for(const auto &mode:{"move","single","all","unknown","late","cancel"})run(pipeline,mode);
+    for(const auto &mode:{"move","single","all","unknown","late","cancel"})run(mode);
     ready_budget_pressure();
 }

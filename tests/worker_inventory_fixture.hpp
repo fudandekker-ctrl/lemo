@@ -65,6 +65,24 @@ inline WorkerInventory decode_fixture_worker_inventory(const std::string &wire) 
         require(bool(in>>tag>>capability) && tag=="scan_preparation_v1","invalid fixture scan capability extension");
         result.scan_preparation_protocol=static_cast<uint32_t>(integer(capability,UINT32_MAX));
     }
+    in >> std::ws;
+    if(in.peek()!=std::char_traits<char>::eof()) {
+        std::string tag,capability;
+        require(bool(in>>tag>>capability) && tag=="task_result_v1","invalid fixture task result extension");
+        result.task_result_protocol=static_cast<uint32_t>(integer(capability,1));
+    }
+    in >> std::ws;
+    if(in.peek()!=std::char_traits<char>::eof()) {
+        std::string tag,capability;
+        require(bool(in>>tag>>capability) && tag=="task_definition_v1","invalid fixture task definition extension");
+        result.task_definition_protocol=static_cast<uint32_t>(integer(capability,1));
+    }
+    in >> std::ws;
+    if(in.peek()!=std::char_traits<char>::eof()) {
+        std::string tag,capability;
+        require(bool(in>>tag>>capability) && tag=="broadcast_metadata_v1","invalid fixture metadata extension");
+        result.broadcast_metadata_protocol=static_cast<uint32_t>(integer(capability,1));
+    }
     finish(in); return result;
 }
 

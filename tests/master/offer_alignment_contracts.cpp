@@ -62,6 +62,7 @@ void measure_alignment(unsigned workers, unsigned queries) {
                 (q%2 && i==1)?"stale-registration":"registration-"+std::to_string(i)});
         if(q%2)std::reverse(backend->nodes.begin(),backend->nodes.end());
         NetworkSchedulingCallbacks callbacks;
+        callbacks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
         callbacks.check_cancelled=[]{};callbacks.submit_fenced=[](const auto &apply){apply();};
         callbacks.read_result=[](const auto &,const auto &,const auto &){return std::vector<std::string>{};};
         callbacks.confirm_result=[](const auto &,const auto &,const auto &,const auto &){return PreparedTaskResult{[]{}};};
@@ -71,8 +72,16 @@ void measure_alignment(unsigned workers, unsigned queries) {
         context->initialize();context->submit_tasks({1,1},{simulated_task(id,1,0)});contexts.push_back(std::move(context));
         {std::lock_guard<std::mutex> lock(mutex);++created;}
     }
-    bool complete;
-    {std::unique_lock<std::mutex> lock(mutex);complete=changed.wait_for(lock,std::chrono::seconds(30),[&]{return done;});}
+    bool complete = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    // No placement succeeds, so explicitly request observation rounds rather
+    // than relying on periodic retries from the legacy preparation path.
+    while (std::chrono::steady_clock::now() < deadline) {
+        {std::unique_lock<std::mutex> lock(mutex);
+            if (changed.wait_for(lock,std::chrono::milliseconds(5),[&]{return done;})) { complete=true; break; }
+        }
+        for (auto &context : contexts) (void)context->poll();
+    }
     if(!complete)for(auto &context:contexts)(void)context->poll(); // Surface captured callback failures.
     check(complete,"offer alignment samples did not complete");
     for(auto &context:contexts)context->detach();

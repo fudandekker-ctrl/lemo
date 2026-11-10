@@ -114,9 +114,29 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
     consumer_task.input_ports={{1,{0},PartitionReadKind::Narrow,0},{2,{1},PartitionReadKind::Narrow,0}};
     consumer_task.output_ports={{0,OutputLayout::Single,1,0,0}};consumer.tasks={consumer_task};
     plan.stages={shared,consumer};const auto base=make_plan_snapshot(plan,"multi-cache");
-    (void)make_plan_snapshot(plan,"multi-cache",base);
+    const auto identical=make_plan_snapshot(plan,"multi-cache",base);
+    check(identical->validation_reuse().checked_stages==0 &&
+        identical->task_base(1,0)==base->task_base(1,0),"unchanged multi-output proof was rebuilt");
+    const auto original_wire=encode_plan(plan,"multi-cache");
+    auto expanded=expand_native_execution_regions_for_validation(plan);
+    (void)validate_typed_execution_plan(expanded);
+    check(encode_plan(plan,"multi-cache")==original_wire,"validation expansion changed its caller");
+    std::shared_ptr<const ExecutionPlanValidation> proof;
+    PlanValidationReuse reuse;
+    (void)validate_plan_reusing(plan,nullptr,proof,reuse);
+    auto rejected_proof=proof;
+    auto invalid=plan;invalid.stages[1].tasks[0].inputs[1].producer->port=99;
+    codec::fails([&]{(void)validate_plan_reusing(invalid,proof,rejected_proof,reuse);},"port");
+    check(rejected_proof==proof,"failed multi-output validation published partial evidence");
+    const auto retained=make_plan_snapshot_from_validation(plan,"multi-cache",proof);
+    check(retained->validation_reuse().checked_stages==0 && retained->sha256()==base->sha256(),
+        "failed revision damaged retained multi-output evidence");
     plan.stages[1].native_fragment=join_consumer(" WHERE a.k>0");
-    (void)make_plan_snapshot(plan,"multi-cache",base);
+    const auto revised=make_plan_snapshot(plan,"multi-cache",base);
+    check(revised->task_base(1,0)==base->task_base(1,0) &&
+        revised->validation_reuse().checked_stages==1,
+        "consumer revision lost unchanged multi-output producer proof");
+    check(describe_plan(*revised)==describe_plan(plan),"moved multi-output proof changed the plan");
     auto malformed=task;malformed.output_ports.pop_back();
     codec::fails([&]{validate_task_spec(malformed);},"output");
     // Failure after any private output has begun must publish no partial port.

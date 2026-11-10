@@ -15,6 +15,7 @@
 #include <cerrno>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <sys/resource.h>
@@ -98,11 +99,12 @@ void sample(const fs::path &root, const std::string &mode, uint32_t buckets, uin
     require(files.size()==(policy==MaterializedShuffleMode::Direct ? buckets : 1),"incorrect physical file count");
     require(metrics.copied_bytes==0,"incorrect consolidation copy accounting");
     fs::create_directory(root/"download");
+    ShuffleReadBudget reads(std::max<uint64_t>(bytes,1),1,1);
     const auto fetch_start=Clock::now(); std::string locations="[";
     for (size_t i=0;i<blocks.size();++i) {
         const auto path=root/"download"/(std::to_string(i)+".parquet");
         RemoteFile source{depot.endpoint(),"block-"+std::to_string(i),blocks[i].bytes,{},{},InputOrigin::ExchangeOutput};
-        ShuffleReader{}.fetch(static_cast<uint32_t>(i),source,path,[] {},nullptr,hashes[i]);
+        ShuffleReader{}.fetch(static_cast<uint32_t>(i),source,path,[] {},reads,hashes[i]);
         if(i)locations+=','; locations+=sql_string(path.string());
     }
     locations+=']'; const auto fetch_seconds=seconds(fetch_start);
@@ -275,7 +277,25 @@ void native_join_contract(const fs::path &root,bool consolidated=false) {
         "native dependency fixture changed the input bag");
 
 }
-void worker_policy_contract(const fs::path &root, bool buffered) {
+void worker_policy_contract(const fs::path &root, bool buffered, bool file_backed) {
+    struct Environment {
+        const std::vector<const char *> names{"CSPARK_SHUFFLE_STORAGE", "CSPARK_SHUFFLE_BUFFERING", "CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES"};
+        std::vector<std::optional<std::string>> saved;
+        Environment() {
+            for (const auto name : names) {
+                const auto value = std::getenv(name);
+                saved.push_back(value ? std::optional<std::string>(value) : std::nullopt);
+            }
+        }
+        ~Environment() {
+            for (size_t i=0;i<names.size();++i) {
+                if (saved[i]) ::setenv(names[i],saved[i]->c_str(),1);
+                else ::unsetenv(names[i]);
+            }
+        }
+    } environment;
+    if (file_backed) require(::setenv("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES","0",1)==0,"cannot configure file output fixture");
+    else require(::unsetenv("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES")==0,"cannot configure default managed output fixture");
     require(fs::create_directory(root), "policy fixture exists");
     setenv("CSPARK_SHUFFLE_STORAGE","invalid",1);
     bool rejected=false;
@@ -294,7 +314,9 @@ void worker_policy_contract(const fs::path &root, bool buffered) {
     else unsetenv("CSPARK_SHUFFLE_BUFFERING");
     WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"default-worker");
     setenv("CSPARK_SHUFFLE_BUFFERING",buffered ? "immediate" : "partitioned",1);
-    // The existing Worker must retain its default even if the process setting changes.
+    // The existing Worker retains both layout and media chosen at construction.
+    require(::setenv("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES",file_backed ? "536870912" : "0",1)==0,
+        "cannot change output fixture environment");
     setenv("CSPARK_SHUFFLE_STORAGE","consolidated",1);
     server.start();
     DuckDBExecutor executor((root/"policy-spill").string());
@@ -321,15 +343,21 @@ void worker_policy_contract(const fs::path &root, bool buffered) {
     } while(status.state!="succeeded");
     const auto folder=root/"default-worker"/("session-"+server.incarnation())/"tasks"/remote_task_key(task.spec.identity);
     require(!fs::exists(folder/"shuffle"),"default Worker consolidated despite startup policy");
-    for(const auto &output:status.result->outputs)
+    if (file_backed) for(const auto &output:status.result->outputs)
         require(fs::is_regular_file(folder/"output"/output_file_name(output.port,output.partition)),
-            "default Worker removed direct output");
+            "file-backed Worker removed direct output");
     const auto hashes=client.output_hashes(server.incarnation(),*status.result);
     const auto found=std::find_if(status.result->outputs.begin(),status.result->outputs.end(),[](const auto &f){return f.rows>0;});
     require(found!=status.result->outputs.end(),"policy Worker lost rows");
     const auto position=static_cast<uint32_t>(found-status.result->outputs.begin());
     const auto &file=*found;
-    const auto local=folder/"output"/output_file_name(file.port,file.partition);
+    const auto physical=folder/"output"/output_file_name(file.port,file.partition);
+    if (!file_backed) require(!fs::exists(physical),"default managed Worker unexpectedly wrote this small payload to a file");
+    const auto local=file_backed ? physical : root/"managed-output.parquet";
+    if (!file_backed) {
+        client.download(file.path.filename().string(),file.bytes,local);
+        require(fingerprint_local_file(local).sha256==hashes[position],"managed result download changed payload");
+    }
     const auto row_groups=executor.query("SELECT DISTINCT row_group_id FROM parquet_metadata("+sql_string(local.string())+")").rows;
     require(row_groups==1,"Writer split one native row group into vector-sized groups");
     const auto held=client.retain_result(server.incarnation(),*status.result,position,hashes[position],30000);
@@ -390,8 +418,9 @@ int main(int argc,char **argv) {
                 }
             }
         }
-        worker_policy_contract(root/"immediate-policy",false);
-        worker_policy_contract(root/"partitioned-policy",true);
+        for (bool buffered : {false,true}) for (bool file_backed : {false,true})
+            worker_policy_contract(root/(std::string(buffered ? "partitioned-policy-" : "immediate-policy-")+
+                (file_backed ? "file" : "managed")),buffered,file_backed);
         native_join_contract(root/"native-join");
         native_join_contract(root/"native-join-consolidated",true);
         external_cluster_contract(root/"external-cluster");

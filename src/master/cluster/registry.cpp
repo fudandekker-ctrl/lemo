@@ -23,12 +23,12 @@ void compatible(const WorkerInventory &inventory, const std::string &id) {
     require(!inventory.registration_ready || (!inventory.installed_registration.empty() && !inventory.retiring_attempts),
         "invalid Worker registration readiness");
     require(inventory.worker_id==id && inventory.duckdb_version=="v2.0.0" && inventory.task_protocol>=5 && inventory.task_protocol<=75 && inventory.remote_protocol==10 &&
-        inventory.hash_semantics=="duckdb_hash_2_0_0", "incompatible Worker identity/protocol/DuckDB/hash");
+        inventory.hash_semantics=="duckdb_hash_2_0_0" && inventory.task_result_protocol<=1 && inventory.task_definition_protocol<=1 && inventory.broadcast_metadata_protocol<=1, "incompatible Worker identity/protocol/DuckDB/hash");
 }
 void require_same_capabilities(const WorkerInventory &old, const WorkerInventory &next) {
     require(old.registration_protocol==next.registration_protocol,"Worker registration capability changed within incarnation");
     require(old.task_protocol==next.task_protocol && old.remote_protocol==next.remote_protocol &&
-        old.scan_preparation_protocol==next.scan_preparation_protocol,
+        old.scan_preparation_protocol==next.scan_preparation_protocol && old.task_result_protocol==next.task_result_protocol && old.task_definition_protocol==next.task_definition_protocol && old.broadcast_metadata_protocol==next.broadcast_metadata_protocol,
         "Worker computation capability changed within incarnation");
     require(old.result_lease_protocol==next.result_lease_protocol,"Worker result capability changed within incarnation");
     require(old.task_status_protocol==next.task_status_protocol,"Worker task status capability changed within incarnation");
@@ -159,6 +159,16 @@ uint32_t ClusterRegistry::occupied(const Record &record) {
     return record.occupied_count;
 }
 void ClusterRegistry::update_inventory(Record &record, WorkerInventory inventory) {
+    // Raw capability is immutable; using it additionally requires this exact
+    // registration to have been installed by the Worker daemon. Direct/static
+    // registration remains a valid full-request path.
+    const auto definition_protocol=inventory.registration_protocol==1 && inventory.registration_ready &&
+        inventory.installed_registration==record.member.worker.registration ? inventory.task_definition_protocol : 0;
+    if(record.member.worker.task_definition_protocol!=definition_protocol)membership_changed();
+    record.member.worker.task_definition_protocol=definition_protocol;
+    const auto metadata_protocol=definition_protocol ? inventory.broadcast_metadata_protocol : 0;
+    if(record.member.worker.broadcast_metadata_protocol!=metadata_protocol)membership_changed();
+    record.member.worker.broadcast_metadata_protocol=metadata_protocol;
     std::unordered_set<std::string> active(inventory.active_attempts.begin(), inventory.active_attempts.end());
     for (auto it = record.completed_keys.begin(); it != record.completed_keys.end();) {
         if (active.erase(it->first) || inventory.snapshot_sequence <= it->second) ++it;
@@ -259,6 +269,7 @@ std::string ClusterRegistry::register_worker(const std::string &id, const std::s
     record.member.worker.task_status_updates=inventory.task_status_protocol==1;
     record.member.worker.task_protocol=inventory.task_protocol;
     record.member.worker.scan_preparation_protocol=inventory.scan_preparation_protocol;
+    record.member.worker.task_result_protocol=inventory.task_result_protocol;
     record.member.worker_id=id;record.member.worker.worker_id=id; update_inventory(record, inventory);
     record.member.state=member_state(record.draining,inventory,record.member.worker.registration);
     endpoints_[endpoint.str()]=id; registrations_[record.member.worker.registration]=id; membership_changed();

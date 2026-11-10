@@ -157,6 +157,8 @@ HDFS 结果直写使用明确的最终结果端口，候选与交付结果的所
 
 Worker 在开启计算连接前建立输入绑定、读者持有和预算预留，不要求所有远端块此时均已下载。远端内存输入可并发预取，普通远端磁盘输入使用有界窗口预取或按需下载；每个块完整下载并通过摘要校验后才可读，Task 发布输出前仍须确认所有选中输入验证完成。原生绑定的 footer/类型预检可能等待多个块，因此不保证任意计划都能让下载与计算重叠。这不允许读取未选中生产 Attempt 的活跃通道；具体读取、排空及失败恢复规则见[Shuffle/执行契约](distributed-execution.md#shuffle-partition-boundaries)。
 
+成功元信息的 FetchTaskResult 与旧 OutputMetadata 共用 MetadataRead 及原文件/ManagedBuffer 校验，最后重验回执、取消和退役状态。新方法只交付元信息，不将 Worker 成功回执变成 master 选中输出；完整合同见[成功交接](master.md#task-成功元信息一次性交接)。
+
 <a id="task-execution-architecture"></a>
 ### 节点内执行架构与单机 engine 边界
 
@@ -249,7 +251,14 @@ Worker 的 Attempt 生命周期分成三个独立对象，既有 RPC 与 Master 
 任务执行描述保存在接纳后的内存请求中；来源 URI 和实际输入暂存沿任务绑定核对。任务资源观测文件是尽力诊断，写入失败单独报告，不能阻止计算或候选发布。
 
 <a id="admission-computation-reuse"></a>
-Worker在网络请求完成公开解码校验后，为本次owned请求建立现有不可变`TaskComputationBase`，替换原`native_fragment`值；已有base时不重建，二者同时出现仍按原合同拒绝。工厂保留计算/区域图校验，后续Task动态绑定校验、协议能力推导、canonical编码与局部执行复用同一受检计算。canonical仍由原编码器产生，保留完整Task/输入/注册/摘要内容并按原Attempt精确比较，不能只凭身份或摘要跳过验证。对象只沿本请求及其RunningAttempt拥有；执行退出按原生命周期释放计算描述，终态回执保留原canonical用于重放，不新增跨Task/跨查询缓存、wire字段或资源权威。为不收窄原接纳域，计算规范文本超过既有base的16MiB容量时保持原值路径；不捕获并吞掉工厂的合同错误。
+Worker在网络请求完成公开解码校验后，为本次owned请求建立现有不可变`TaskComputationBase`，替换原`native_fragment`值；已有base时不重建，二者同时出现仍按原合同拒绝。工厂保留计算/区域图校验，后续Task动态绑定校验、协议能力推导、canonical编码与局部执行复用同一受检计算。canonical仍由原编码器产生，保留完整Task/输入/注册/摘要内容并按原Attempt精确比较，不能只凭身份或摘要跳过验证。兼容路径的对象只沿本请求及其RunningAttempt拥有；新能力路径可借用下节的受检不可变定义。执行退出按原生命周期释放计算描述，终态回执保留原canonical用于重放；缓存不取得执行或输出权威。为不收窄原接纳域，计算规范文本超过既有base的16MiB容量时保持原值路径；不捕获并吞掉工厂的合同错误。
+
+普通 Broadcast 元信息使用同一私有不可变缓存算法、独立额度：`CSPARK_BROADCAST_METADATA_CACHE_BYTES` 默认64MiB、`CSPARK_BROADCAST_METADATA_QUERY_BYTES` 默认32MiB，零值关闭驻留；最多256条索引、4个 loader，按 wire×128+64KiB 保守计费。这是缓存保留值的逻辑上界，不是进程 RSS 上界。只驱逐空闲索引，最后借用者退出才归还额度；额度不足的完整描述仍正常接纳而不驻留，不持额度等待。恢复出的 Task 请求及 canonical 副本仍由原请求/Attempt 生命周期拥有。查询/注册围栏先于缓存索引清理，迟到 loader 不得重新发布；无后台线程或持久化。见 [Broadcast 元信息合同](../reference/protocols/task.md#broadcast-公共输入元信息复用)。
+
+<a id="worker-definition-cache"></a>
+公共计算定义缓存由 Worker 私有 `TaskDefinitionCache` 持有，不存 DuckDB 可变计划、连接、输入位置或行数据。默认总计费 64 MiB、单查询 32 MiB，可由 `CSPARK_TASK_DEFINITION_CACHE_BYTES` / `CSPARK_TASK_DEFINITION_QUERY_BYTES` 调整（0 禁用驻留）；最多256个索引、4个缓存装载。每份定义保守计费为 wire大小×128+64KiB，覆盖保存编码、原生值与解析子 Region 的元数据留存；这是逻辑保守计费，不等于 allocator/RSS 测量。传输临时载荷仍沿原消息/控制队列上限，完整非缓存 Task 沿原执行预算。不得用缓存命中提高 Task 并发或省略完整绑定校验。
+
+索引和计费使用私有短锁，解析/校验、对象销毁在锁外，锁内不等待其他装载。压力下撤销无人持有的索引，归还只在实际最后持有者退出时发生；撤销尚未完成装载使其发布失败。缓存拒绝仍执行完整请求。注册替换和 CloseQuery 在原 Worker 围栏之后清索引，大对象释放在 Worker 状态锁外；停服仍由原 transport/执行排空保证无装载越过服务所有者。详细协议归 [Task 定义复用](../reference/protocols/task.md#worker-公共计算定义复用)。
 
 开启`CSPARK_QUERY_TRACE=1`时，`submit_task_timing`按原Task/Attempt与submission trace记录SubmitTask回调进入后到处理池开始的`queue_ns`、请求解码及输入摘要合同检查的`decode_ns`、任务校验/规范化/接纳的`handle_ns`和请求字节数。仅在成功接纳/重放回复路径尽力记录，不改变协议或接纳结果；不包含回调进入前的传输/Protobuf解析，也不包含回复日志之后的发送与Task执行，不能将其与完整RPC跨度混为同一计时边界。
 
