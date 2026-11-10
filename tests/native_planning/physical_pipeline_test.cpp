@@ -254,7 +254,7 @@ void verify_shared_union_execution(const TableCatalog &tables,const fs::path &ro
                             ",random() AS "+sql_identifier(node.fragment.output_schema[1].name)+" FROM "+native_source_function(source.port)+"()"));
                         node.fragment=native_task_fragment(serialize_native_fragment(compiler,body),node.fragment.sources,node.fragment.output_schema);++changed;
                     }
-                    fragment=make_native_region(std::move(region),fragment.sources);
+                    fragment=make_native_region_base(std::move(region),fragment.sources)->fragment();
                 };
                 rewrite(*stage.native_fragment);for(auto &variant:stage.native_variants)rewrite(variant);
             }
@@ -418,8 +418,7 @@ void verify_default_execution_regions(const TableCatalog &tables) {
     const auto region = decode_native_region(*sink->native_fragment);
     check(region.nodes.size() >= 2 && sink->tasks.size() == 1, "complete sorted region lost its Single domain");
     const auto spec = plan_task_spec(sorted,*sink,sink->tasks.front(),{"region-contract",sink->id,0,0},"/region");
-    check(required_task_protocol(spec) == 76 && !task_protocol_compatible(spec,75) &&
-        task_protocol_compatible(spec,76), "region failed to gate old Workers");
+    check(required_task_protocol(spec) == 49, "region lost its inner computation protocol");
     check(encode_task_spec(decode_task_spec(encode_task_spec(spec))) == encode_task_spec(spec), "region Task codec changed graph");
     const auto rejects = [&](auto action) {
         bool rejected = false; try { action(); } catch (const std::exception &) { rejected = true; }
@@ -428,7 +427,7 @@ void verify_default_execution_regions(const TableCatalog &tables) {
     rejects([&] {
         auto bad = region; bad.nodes.back().inputs.front().node = bad.nodes.size() + 1;
         bad.nodes.back().inputs.front().external = 0;
-        (void)make_native_region(std::move(bad),sink->native_fragment->sources);
+        (void)make_native_region_base(std::move(bad),sink->native_fragment->sources)->fragment();
     });
     rejects([&] {
         auto bad = sorted; bad.stages.back().tasks.front().input_ports.front().inputs.clear(); validate_plan(bad);
@@ -606,7 +605,7 @@ void verify_distributed_topn(const NativeQuery &query,const TableCatalog &tables
             auto &root=region.nodes.back().fragment;
             if(!root.topn || root.topn->role!=NativeTopNRole::Local)continue;
             --root.topn->limit;
-            forged.stages[i].native_fragment=make_native_region(std::move(region),fragment->sources);
+            forged.stages[i].native_fragment=make_native_region_base(std::move(region),fragment->sources)->fragment();
         } else {
             if(!fragment->topn || fragment->topn->role!=NativeTopNRole::Local)continue;
             --forged.stages[i].native_fragment->topn->limit;

@@ -33,9 +33,9 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
             {{1,"shared-region",schema},{2,"shared-region",schema}});
     };
     const auto make = [&](const NativeTaskFragment &input, const std::string &suffix) {
-        return make_native_region({{{1,input,{{1,0,1,{}}},true},
+        return make_native_region_base({{{1,input,{{1,0,1,{}}},true},
             {2,identity,{{1,1,0,{}}},true},{3,combine(suffix),{{1,2,0,{}},{2,2,0,{}}}}},{{0,3}}},
-            {{1,"shared-region",schema}});
+            {{1,"shared-region",schema}})->fragment();
     };
     const auto run = [&](const NativeTaskFragment &region) {
         d::Connection task(database);
@@ -79,15 +79,15 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
     check(run(make(throwing," LIMIT 0")).empty(),"unconsumed shared producer was evaluated");
     codec::fails([&]{(void)run(make(throwing,""));},"Conversion");
     auto forged = decode_native_region(region); forged.nodes[1].shared=false;
-    codec::fails([&]{(void)make_native_region(forged,region.sources);},"without native sharing");
+    codec::fails([&]{(void)make_native_region_base(forged,region.sources)->fragment();},"without native sharing");
     // Two actual Shuffle outputs with different schemas and bucket domains.
     const Schema text_schema{{1,"k",{},false},{2,"s",{TypeKind::Varchar},true}};
     auto text_plan=plan_native_query(compiler,codec::parse(compiler,
         "SELECT k,CAST(v AS VARCHAR) s FROM cspark_fragment_input_1()"));
     const auto text=native_task_fragment(serialize_native_fragment(compiler,text_plan),
         {{1,"shared-region",schema}},text_schema);
-    auto multi=make_native_region({{{1,producer,{{1,0,1,{}}},true},
-        {2,identity,{{1,1,0,{}}}},{3,text,{{1,1,0,{}}}}},{{0,2},{1,3}}},{{1,"shared-region",schema}});
+    auto multi=make_native_region_base({{{1,producer,{{1,0,1,{}}},true},
+        {2,identity,{{1,1,0,{}}}},{3,text,{{1,1,0,{}}}}},{{0,2},{1,3}}},{{1,"shared-region",schema}})->fragment();
     TaskSpec task;task.identity={"shared-multi-output",1,0,0};task.output_directory=directory/"shared-multi-output";
     task.native_fragment=multi;task.inputs={{file,std::filesystem::file_size(file)}};
     task.input_ports={{1,{0}}};task.output_ports={{0,OutputLayout::Hash,7,0,1},{1,OutputLayout::Hash,3,0,1}};
@@ -111,7 +111,7 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
     // Incremental plan validation must keep aliases for cached nonzero ports.
     auto same_schema=decode_native_region(multi);same_schema.nodes[2].fragment=identity;
     ExecutionPlan plan;plan.partition_count=1;plan.result_stage=2;
-    PlanStage shared;shared.id=1;shared.native_fragment=make_native_region(same_schema,multi.sources);
+    PlanStage shared;shared.id=1;shared.native_fragment=make_native_region_base(same_schema,multi.sources)->fragment();
     PlanTask shared_task;shared_task.id=0;shared_task.inputs={PlanInput{"file://"+file.string(),{},false}};
     shared_task.input_ports={{1,{0},PartitionReadKind::Source,0}};
     shared_task.output_ports={{0,OutputLayout::Single,1,0,0},{1,OutputLayout::Single,1,0,0}};shared.tasks={shared_task};
@@ -169,7 +169,7 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
     single_graph.nodes.pop_back();single_graph.outputs={{0,2}};
     auto single=task;single.identity.query_id="shared-single-output";
     single.output_directory=directory/"shared-single-output";single.output_ports.resize(1);
-    single.native_fragment=make_native_region(single_graph,multi.sources);
+    single.native_fragment=make_native_region_base(single_graph,multi.sources)->fragment();
     execute_task(single);
     const auto single_result=accept_result(single);
     uint64_t single_rows=0;
@@ -180,14 +180,14 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
     single_graph.nodes.back().fragment=throwing;
     auto single_failed=single;single_failed.identity.attempt_id=1;
     single_failed.output_directory=directory/"shared-single-failed";
-    single_failed.native_fragment=make_native_region(single_graph,multi.sources);
+    single_failed.native_fragment=make_native_region_base(single_graph,multi.sources)->fragment();
     codec::fails([&]{execute_task(single_failed);},"Conversion");
     check(!std::filesystem::exists(single_failed.output_directory) &&
         !std::filesystem::exists(single_failed.output_directory.string()+".tmp"),"failed single Task exposed partial output");
     // Failure after any private output has begun must publish no partial port.
     auto failing_region=decode_native_region(multi);failing_region.nodes[2].fragment=throwing;
     auto failed=task;failed.identity.attempt_id=1;failed.output_directory=directory/"shared-multi-failed";
-    failed.native_fragment=make_native_region(failing_region,multi.sources);
+    failed.native_fragment=make_native_region_base(failing_region,multi.sources)->fragment();
     codec::fails([&]{execute_task(failed);},"Conversion");
     check(!std::filesystem::exists(failed.output_directory) &&
         !std::filesystem::exists(failed.output_directory.string()+".tmp"),"failed Task exposed partial output");

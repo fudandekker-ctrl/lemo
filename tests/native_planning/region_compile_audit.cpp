@@ -78,6 +78,14 @@ void audit(const fs::path &directory) {
         }
         auto build=build_native_physical_query(query,tables);
         auto session=std::shared_ptr<NativePlanningSession>(std::move(build.session));
+        if(name=="scan") {
+            bool rejected=false;
+            try {(void)prepare_native_adaptive_fragment(session,{});}
+            catch(const std::invalid_argument &error) {
+                rejected=std::string(error.what())=="missing checked adaptive computation";
+            }
+            check(rejected,"adaptive inspection accepted a missing checked computation");
+        }
         auto prepared=p::prepare_physical_plan(std::move(build.plan));
         const auto partitions=p::lower_physical_partitions(prepared);
         std::vector<p::FragmentRequest> requests;
@@ -99,7 +107,7 @@ void audit(const fs::path &directory) {
             auto encoded=encode_native_region(*session,*source_request);
             NativeExecutionRegionNode node{71,encoded.fragment,{}};
             for(const auto &port:encoded.ports)node.inputs.push_back({port.native_port,0,port.native_port,{}});
-            encoded.fragment=make_native_region({{node},{{0,1}}},encoded.fragment.sources);
+            encoded.fragment=make_native_region_base({{node},{{0,1}}},encoded.fragment.sources)->fragment();
             // Legal whitespace is deliberately not canonical. A final singleton
             // must keep the factory value, not merely an equivalent decoded DAG.
             encoded.fragment.payload+=" \n";
