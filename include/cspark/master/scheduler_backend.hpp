@@ -22,7 +22,8 @@ struct SchedulingNode {
     uint32_t scan_preparation_protocol = 0;
     uint32_t task_result_protocol = 0;
     uint32_t task_definition_protocol = 0;
-    SchedulingWorker descriptor() const { return {endpoint, incarnation, registration, slots, task_status_updates, task_protocol, worker_id, scan_preparation_protocol, task_result_protocol, task_definition_protocol}; }
+    uint32_t broadcast_metadata_protocol = 0;
+    SchedulingWorker descriptor() const { return {endpoint, incarnation, registration, slots, task_status_updates, task_protocol, worker_id, scan_preparation_protocol, task_result_protocol, task_definition_protocol, broadcast_metadata_protocol}; }
 };
 // Spark SchedulerBackend boundary: membership/offers and task transport, without
 // TaskSet policy. Called by the owning scheduler's event pump and cleanup.
@@ -71,7 +72,7 @@ public:
 };
 class NetworkSchedulerBackend final : public SchedulerBackend {
 public:
-    NetworkSchedulerBackend(int timeout_ms, SchedulingHooks resources, bool definitions = true);
+    NetworkSchedulerBackend(int timeout_ms, SchedulingHooks resources, bool definitions = true, bool metadata = true);
     void initialize() override;
     void refresh() override;
     std::vector<size_t> reclaim_retired(const std::set<size_t> &pinned,
@@ -92,6 +93,7 @@ public:
         std::function<void()> completed) override;
 private:
     std::shared_ptr<TaskDefinitionState> task_definitions_;
+    bool broadcast_metadata_;
     int timeout_ms_;
     uint64_t membership_revision_ = 0;
     SchedulingHooks resources_;

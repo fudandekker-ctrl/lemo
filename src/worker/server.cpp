@@ -140,7 +140,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         value.memory_bytes=resources->status_locked().effective.memory_bytes;
         for (const auto &item:attempts.active_locked()) value.active_attempts.push_back(item.first);
         value.resource_revision=resources->status_locked().revision; value.resource_ready=resources->ready_locked();
-        value.resource_config=resources->status_locked().effective; value.result_lease_protocol=2; value.task_status_protocol=1; value.task_result_protocol=1;value.task_definition_protocol=1;
+        value.resource_config=resources->status_locked().effective; value.result_lease_protocol=2; value.task_status_protocol=1; value.task_result_protocol=1;value.task_definition_protocol=1;value.broadcast_metadata_protocol=1;
         value.registration_protocol=cluster_managed ? 1 : 0;
         value.installed_registration=cluster_registration;
         for (const auto &item:attempts.receipts_locked())
@@ -176,6 +176,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     ShuffleReadBudget read_budget{shuffle_staging_limit(), 4};
     const bool local_shuffle_reads=local_shuffle_reads_enabled();
     std::unique_ptr<BroadcastInputCache> broadcast_cache;
+    worker_detail::TaskMetadataCache<wire::BroadcastInputMetadata> broadcast_metadata{"CSPARK_BROADCAST_METADATA_CACHE_BYTES","CSPARK_BROADCAST_METADATA_QUERY_BYTES"};
     std::shared_ptr<worker_detail::ShuffleInputStore> shuffle_inputs;
     std::condition_variable task_ready;
     std::unique_ptr<worker_detail::ResourceConfiguration> resources;
@@ -494,7 +495,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             retained_changed.notify_all();
             // The existing reaper owns physical cleanup. A lifecycle RPC must
             // not delete files or wait for readers/quotas to drain.
-            lock.unlock();definitions.clear({},query);
+            lock.unlock();definitions.clear({},query);broadcast_metadata.clear({},query);
             reply(0, closed ? "closed" : "draining"); return response;
         }
         if (command == Operation::Submit) {
@@ -653,6 +654,10 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 require(!attempts.query_closed_locked(identity.query_id),"query is closed");
             };
             {std::lock_guard<std::mutex> lock(mutex);fence();}
+            require(request->metadata_id().empty() || (request->metadata_id().size()==64 &&
+                request->metadata_id().find_first_not_of("0123456789abcdef")==std::string::npos),"invalid metadata identity");
+            require(!request->has_metadata() || !request->metadata_id().empty(),"metadata without identity");
+            if(request->has_metadata())require(protobuf::broadcast_metadata_id(request->metadata())==request->metadata_id(),"metadata fingerprint differs");
             worker_detail::TaskDefinitionCache::Key key{registration,request->owner(),identity.query_id,request->definition_id(),identity.stage_id};
             auto lease=definitions.find(key);
             std::unique_ptr<worker_detail::TaskDefinitionCache::Loading> loading;
@@ -668,12 +673,33 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     lease.base=protobuf::definition_from_wire(request->definition());
                 }
             } else if(!lease.base) {
-                response->set_missing(true);response->set_definition_id(request->definition_id());return;
+                response->set_missing(true);response->set_definition_id(request->definition_id());response->set_metadata_id(request->metadata_id());return;
             }
-            auto task=protobuf::definition_binding_from_wire(request->binding(),lease.base);
+            auto binding=request->binding();
+            using MetadataCache=worker_detail::TaskMetadataCache<wire::BroadcastInputMetadata>;
+            MetadataCache::Key metadata_key{registration,request->owner(),identity.query_id,request->metadata_id(),identity.stage_id};
+            MetadataCache::Lease metadata_lease;
+            std::unique_ptr<MetadataCache::Loading> metadata_loading;
+            if(!request->metadata_id().empty()) {
+                metadata_lease=broadcast_metadata.find(metadata_key);
+                if(request->has_metadata()) {
+                    if(!metadata_lease.base) {
+                        metadata_loading=broadcast_metadata.begin(metadata_key,request->metadata().ByteSizeLong()*128+65536);
+                        metadata_lease.base=std::make_shared<const wire::BroadcastInputMetadata>(request->metadata());
+                    }
+                }else if(!metadata_lease.base) {
+                    response->set_missing(true);response->set_definition_id(request->definition_id());response->set_metadata_id(request->metadata_id());return;
+                }
+                protobuf::restore_broadcast_metadata(binding,*metadata_lease.base);
+            }
+            auto task=protobuf::definition_binding_from_wire(binding,lease.base);
             for(size_t i=0;i<task.files.size();++i)
                 require(task.files[i].origin!=InputOrigin::ExchangeOutput || task.input_sha256.count(static_cast<uint32_t>(i)),"selected Exchange input lacks digest");
+            // Publish only after the original complete Remote/Task contracts
+            // have accepted this reconstructed immutable metadata.
+            if(metadata_lease.base)task=make_remote_task_snapshot(std::move(task));
             {std::lock_guard<std::mutex> lock(mutex);fence();
+                if(metadata_loading) {auto published=metadata_loading->publish(metadata_lease.base);if(published)metadata_lease=std::move(published);}
                 if(loading) {
                     auto published=loading->publish(lease.base);
                     if(published){lease=std::move(published);task.spec.computation_base=lease.base;}
@@ -682,6 +708,13 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             Request call;call.incarnation=request->incarnation();call.task=std::move(task);
             handle(Operation::Submit,call);
             response->set_definition_id(request->definition_id());response->set_resident(bool(definitions.find(key).base));
+            response->set_metadata_id(request->metadata_id());response->set_metadata_resident(bool(broadcast_metadata.find(metadata_key).base));
+            if(!request->metadata_id().empty() && cspark_query_trace_enabled())capture_log([&] {
+                LogRecord record("worker","admission","DEBUG","broadcast_metadata_submission");
+                record.context(attempt_context(*call.task)).field("metadata_id",request->metadata_id())
+                    .field("inline",request->has_metadata()).field("resident",response->metadata_resident());
+                emit_log(std::clog,std::move(record));
+            });
         },RpcDispatch::Control);
     }
 
@@ -1251,7 +1284,7 @@ void WorkerServer::set_cluster_registration(const std::string &registration, uin
         if(it->second.registration!=registration)it=impl_->pending_status.erase(it);else ++it;
     // Slow deletion/retry belongs to the existing bounded maintenance owner.
     impl_->retained_changed.notify_one();impl_->task_ready.notify_all();
-    lock.unlock();impl_->definitions.clear(registration);
+    lock.unlock();impl_->definitions.clear(registration);impl_->broadcast_metadata.clear(registration);
 }
 void WorkerServer::set_task_status_callback(std::function<void()> callback) {
     std::lock_guard<std::mutex> lock(impl_->mutex);impl_->task_status_callback=std::move(callback);

@@ -4,6 +4,7 @@
 #include <stdexcept>
 #include "cspark/common/wire_text.hpp"
 #include <set>
+#include <algorithm>
 namespace cspark::protobuf {
 wire::TaskIdentity to_wire(const TaskIdentity &value) {
     wire::TaskIdentity result;
@@ -322,6 +323,68 @@ RemoteTask remote_from_wire(const wire::RemoteTask &value, std::shared_ptr<const
     for (const auto &item : value.input_sha256()) if (!decoded.input_sha256.emplace(item.index(), item.sha256()).second) throw std::invalid_argument("duplicate input digest");
     return decoded;
 }
+std::string broadcast_metadata_id(const wire::BroadcastInputMetadata &value) {
+    return fingerprint_bytes(std::string("cspark-broadcast-metadata-v1\n")+value.SerializeAsString()).sha256;
+}
+std::optional<wire::BroadcastInputMetadata> take_broadcast_metadata(wire::RemoteTask &task) {
+    if(task.broadcasts().empty())return {};
+    std::set<uint32_t> indices;
+    wire::BroadcastInputMetadata metadata;auto *fields=metadata.mutable_fields();
+    for(const auto &object:task.broadcasts()) {
+        const wire::TaskInputPort *matched=nullptr;
+        for(const auto &port:task.spec().input_ports())if(port.port()==object.port())matched=&port;
+        if(!matched)return {};
+        *fields->mutable_spec()->add_input_ports()=*matched;
+        for(auto index:matched->inputs())indices.insert(index);
+        *fields->add_broadcasts()=object;
+    }
+    for(auto index:indices) {
+        if(index>=static_cast<uint32_t>(task.spec().inputs_size()) || index>=static_cast<uint32_t>(task.files_size()))
+            throw std::invalid_argument("metadata input index out of range");
+        metadata.add_indices(index);*fields->mutable_spec()->add_inputs()=task.spec().inputs(index);
+        *fields->add_files()=task.files(index);
+    }
+    const auto extract=[&](auto *source,auto *target) {
+        for(int i=0;i<source->size();)if(indices.count(source->Get(i).index())) {
+            *target->Add()=source->Get(i);source->DeleteSubrange(i,1);
+        }else ++i;
+    };
+    extract(task.mutable_input_sha256(),fields->mutable_input_sha256());
+    extract(task.mutable_broadcast_inputs(),fields->mutable_broadcast_inputs());
+    for(auto index:indices) {task.mutable_spec()->mutable_inputs(index)->Clear();task.mutable_files(index)->Clear();}
+    task.clear_broadcasts();return metadata;
+}
+void restore_broadcast_metadata(wire::RemoteTask &task,const wire::BroadcastInputMetadata &metadata) {
+    const auto &fields=metadata.fields();
+    if(metadata.indices_size()!=fields.files_size() || metadata.indices_size()!=fields.spec().inputs_size() ||
+        !task.broadcasts().empty())throw std::invalid_argument("invalid metadata binding shape");
+    std::set<uint32_t> covered;uint32_t last=0;bool first=true;
+    for(int i=0;i<metadata.indices_size();++i) {
+        const auto index=metadata.indices(i);
+        if((!first && index<=last) || index>=static_cast<uint32_t>(task.files_size()) ||
+            index>=static_cast<uint32_t>(task.spec().inputs_size()) ||
+            task.files(index).ByteSizeLong() || task.spec().inputs(index).ByteSizeLong())
+            throw std::invalid_argument("ambiguous metadata input binding");
+        first=false;last=index;covered.insert(index);
+        *task.mutable_files(index)=fields.files(i);*task.mutable_spec()->mutable_inputs(index)=fields.spec().inputs(i);
+    }
+    const auto restore=[&](const auto &source,auto *target) {
+        for(const auto &digest:source) {
+            if(!covered.count(digest.index()))throw std::invalid_argument("metadata digest outside binding");
+            for(const auto &old:*target)if(old.index()==digest.index())throw std::invalid_argument("ambiguous metadata digest");
+            *target->Add()=digest;
+        }
+        std::sort(target->begin(),target->end(),[](const auto &a,const auto &b){return a.index()<b.index();});
+    };
+    restore(fields.input_sha256(),task.mutable_input_sha256());restore(fields.broadcast_inputs(),task.mutable_broadcast_inputs());
+    *task.mutable_broadcasts()=fields.broadcasts();
+    // Re-extraction checks exact ports, complete coverage, order, and rejects
+    // extra envelope fields/unknown payloads before ordinary semantic validation.
+    auto copy=task;auto extracted=take_broadcast_metadata(copy);
+    if(!extracted || extracted->SerializeAsString()!=metadata.SerializeAsString())
+        throw std::invalid_argument("metadata differs from complete Broadcast binding");
+}
+
 wire::RemoteTask to_wire(const RemoteTask &value) {return remote_to_wire(value,true);}
 RemoteTask from_wire(const wire::RemoteTask &value) {return remote_from_wire(value);}
 wire::RemoteTask definition_binding_to_wire(const RemoteTask &value) {return remote_to_wire(value,false);}
@@ -437,6 +500,7 @@ wire::WorkerInventory to_wire(const WorkerInventory &value) {
     result.set_scan_preparation_protocol(value.scan_preparation_protocol);
     result.set_task_result_protocol(value.task_result_protocol);
     result.set_task_definition_protocol(value.task_definition_protocol);
+    result.set_broadcast_metadata_protocol(value.broadcast_metadata_protocol);
     result.set_hash_semantics(value.hash_semantics);
     result.set_slots(value.slots);
     result.set_threads(value.threads);
@@ -463,6 +527,7 @@ WorkerInventory from_wire(const wire::WorkerInventory &value) {
     decoded.scan_preparation_protocol=value.scan_preparation_protocol();
     decoded.task_result_protocol=value.task_result_protocol();
     decoded.task_definition_protocol=value.task_definition_protocol();
+    decoded.broadcast_metadata_protocol=value.broadcast_metadata_protocol();
     decoded.hash_semantics = value.hash_semantics();
     decoded.slots = value.slots();
     decoded.threads = value.threads();
@@ -484,7 +549,7 @@ WorkerInventory from_wire(const wire::WorkerInventory &value) {
         (decoded.registration_ready && (decoded.installed_registration.empty() || decoded.retiring_attempts)))
         throw std::invalid_argument("invalid Worker registration readiness");
     if (!decoded.slots || decoded.slots>10000 || !decoded.threads || !decoded.memory_bytes ||
-        decoded.active_attempts.size()>4096 || decoded.task_status_protocol>1 || decoded.task_result_protocol>1 || decoded.task_definition_protocol>1 ||
+        decoded.active_attempts.size()>4096 || decoded.task_status_protocol>1 || decoded.task_result_protocol>1 || decoded.task_definition_protocol>1 || decoded.broadcast_metadata_protocol>1 ||
         (decoded.resource_revision && (decoded.resource_config.slots!=decoded.slots ||
         decoded.resource_config.threads!=decoded.threads || decoded.resource_config.memory_bytes!=decoded.memory_bytes)))
         throw std::invalid_argument("invalid/inconsistent Worker inventory");

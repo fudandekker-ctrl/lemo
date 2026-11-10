@@ -9,7 +9,7 @@
 
 namespace cspark::worker_detail {
 // Metadata only. Entries never own Attempt state, artifacts or mutable engine plans.
-class TaskDefinitionCache {
+template<class Value> class TaskMetadataCache {
 public:
     using Key=std::tuple<std::string,std::string,std::string,std::string,uint32_t>;
 private:
@@ -26,7 +26,7 @@ private:
         ~Charge(){if(bytes){std::lock_guard<std::mutex> lock(state->mutex);state->used-=bytes;
             auto it=state->queries.find(query);if(!(it->second-=bytes))state->queries.erase(it);}}
     };
-    struct Record {std::shared_ptr<Charge> charge;std::shared_ptr<const TaskComputationBase> base;};
+    struct Record {std::shared_ptr<Charge> charge;std::shared_ptr<const Value> base;};
     std::shared_ptr<State> state_=std::make_shared<State>();
     static uint64_t limit(const char *name,uint64_t fallback) {
         const auto text=std::getenv(name);if(!text)return fallback;
@@ -34,17 +34,18 @@ private:
         if(parsed.ec!=std::errc{} || parsed.ptr!=end || value>(1ULL<<34))throw std::invalid_argument("invalid definition cache limit");
         return value;
     }
-    const uint64_t total_=limit("CSPARK_TASK_DEFINITION_CACHE_BYTES",64ULL<<20);
-    const uint64_t query_=limit("CSPARK_TASK_DEFINITION_QUERY_BYTES",32ULL<<20);
+    const uint64_t total_,query_;
 public:
-    ~TaskDefinitionCache() {
+    explicit TaskMetadataCache(const char *total="CSPARK_TASK_DEFINITION_CACHE_BYTES",const char *query="CSPARK_TASK_DEFINITION_QUERY_BYTES")
+        :total_(limit(total,64ULL<<20)),query_(limit(query,32ULL<<20)) {}
+    ~TaskMetadataCache() {
         // Break Entry -> Record -> Charge -> State ownership before dropping
         // the cache owner. Live Task aliases can still retain their own charge.
         std::map<Key,Entry> retired;
         {std::lock_guard<std::mutex> lock(state_->mutex);retired.swap(state_->entries);}
     }
     struct Lease {
-        std::shared_ptr<const TaskComputationBase> base;
+        std::shared_ptr<const Value> base;
         std::shared_ptr<void> hold;
         explicit operator bool() const {return bool(base);}
     };
@@ -54,18 +55,18 @@ public:
         ~Loading(){if(generation){std::lock_guard<std::mutex> lock(state->mutex);auto it=state->entries.find(key);
             if(it!=state->entries.end() && it->second.generation==generation && !it->second.record)state->entries.erase(it);
             --state->loading;}}
-        Lease publish(std::shared_ptr<const TaskComputationBase> base) {
+        Lease publish(std::shared_ptr<const Value> base) {
             auto record=std::make_shared<Record>();record->charge=charge;record->base=std::move(base);
             std::lock_guard<std::mutex> lock(state->mutex);auto it=state->entries.find(key);
             if(it==state->entries.end() || it->second.generation!=generation)return {};
             it->second.record=record;--state->loading;generation=0;
-            return {std::shared_ptr<const TaskComputationBase>(record,record->base.get()),record};
+            return {std::shared_ptr<const Value>(record,record->base.get()),record};
         }
     };
     Lease find(const Key &key) {
         std::lock_guard<std::mutex> lock(state_->mutex);auto it=state_->entries.find(key);
         if(it==state_->entries.end() || !it->second.record)return {};
-        return {std::shared_ptr<const TaskComputationBase>(it->second.record,it->second.record->base.get()),it->second.record};
+        return {std::shared_ptr<const Value>(it->second.record,it->second.record->base.get()),it->second.record};
     }
     std::unique_ptr<Loading> begin(const Key &key,uint64_t bytes) {
         auto load=std::make_unique<Loading>();load->state=state_;load->key=key;
@@ -100,4 +101,5 @@ public:
         }
     }
 };
+using TaskDefinitionCache=TaskMetadataCache<TaskComputationBase>;
 }

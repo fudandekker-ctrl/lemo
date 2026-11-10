@@ -203,6 +203,8 @@ TaskSetManager 将成功、失败、FetchFailed、取消和退役的本地 Attem
 
 QueryService 按 FIFO 接纳查询调用上下文，同时最多保留64个；已有排队查询且上下文容量可用时连续推进。仅在没有可推进工作时按条件等待，入队、调用者退出和停服唤醒；调用者完成标志与等待谓词使用同一互斥量同步，锁外 join 后归还上下文容量。取消的排队查询跳过，不进入规划。此处采用 Spark **v4.0.1** 的 [EventLoop](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/util/EventLoop.scala) 的空队列阻塞、积压连续消费与显式停止唤醒原则；核对了 [EventLoopSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/util/EventLoopSuite.scala) 的顺序投递、多线程投递及重复停止断言。保留 cspark 的有界接纳、查询调用线程和原有关闭排空，不采用上游无界队列或 JVM 线程中断；未运行上游测试。
 
+普通 Broadcast 公共输入元信息可与计算定义组合复用；首发/取消/期限与原派发计费共用同一辅助状态机，不增加准备阶段。位置变化形成新的元信息指纹，DAG 选中输出仍是唯一来源。范围、兼容和剩余编码成本见 [Broadcast 元信息](../reference/protocols/task.md#broadcast-公共输入元信息复用)。
+
 ### Stage 公共计算定义的 Worker 驻留
 
 `task_definition_reuse` 默认开启，通过注册快照中的 `task_definition_protocol` 及精确注册关系已安装状态选择协议；关闭、旧能力或自定义 Backend 仍沿原完整请求。NetworkSchedulerBackend 拥有查询私有的有界定义描述和驻留提示，异步客户端合并同 Worker 注册代/Stage/定义的首发；首次完整提交顺带尝试驻留，无预安装往返。描述最多256份、按 wire×128+64KiB 总计不超过32MiB；提示最多1024项，等待者仍由原派发计数和完整字节计费约束。超出本地描述预算直接使用完整请求，不积累无界提示。

@@ -251,6 +251,8 @@ Worker 的 Attempt 生命周期分成三个独立对象，既有 RPC 与 Master 
 <a id="admission-computation-reuse"></a>
 Worker在网络请求完成公开解码校验后，为本次owned请求建立现有不可变`TaskComputationBase`，替换原`native_fragment`值；已有base时不重建，二者同时出现仍按原合同拒绝。工厂保留计算/区域图校验，后续Task动态绑定校验、协议能力推导、canonical编码与局部执行复用同一受检计算。canonical仍由原编码器产生，保留完整Task/输入/注册/摘要内容并按原Attempt精确比较，不能只凭身份或摘要跳过验证。兼容路径的对象只沿本请求及其RunningAttempt拥有；新能力路径可借用下节的受检不可变定义。执行退出按原生命周期释放计算描述，终态回执保留原canonical用于重放；缓存不取得执行或输出权威。为不收窄原接纳域，计算规范文本超过既有base的16MiB容量时保持原值路径；不捕获并吞掉工厂的合同错误。
 
+普通 Broadcast 元信息使用同一私有不可变缓存算法、独立额度：`CSPARK_BROADCAST_METADATA_CACHE_BYTES` 默认64MiB、`CSPARK_BROADCAST_METADATA_QUERY_BYTES` 默认32MiB，零值关闭驻留；最多256条索引、4个 loader，按 wire×128+64KiB 保守计费。这是缓存保留值的逻辑上界，不是进程 RSS 上界。只驱逐空闲索引，最后借用者退出才归还额度；额度不足的完整描述仍正常接纳而不驻留，不持额度等待。恢复出的 Task 请求及 canonical 副本仍由原请求/Attempt 生命周期拥有。查询/注册围栏先于缓存索引清理，迟到 loader 不得重新发布；无后台线程或持久化。见 [Broadcast 元信息合同](../reference/protocols/task.md#broadcast-公共输入元信息复用)。
+
 <a id="worker-definition-cache"></a>
 公共计算定义缓存由 Worker 私有 `TaskDefinitionCache` 持有，不存 DuckDB 可变计划、连接、输入位置或行数据。默认总计费 64 MiB、单查询 32 MiB，可由 `CSPARK_TASK_DEFINITION_CACHE_BYTES` / `CSPARK_TASK_DEFINITION_QUERY_BYTES` 调整（0 禁用驻留）；最多256个索引、4个缓存装载。每份定义保守计费为 wire大小×128+64KiB，覆盖保存编码、原生值与解析子 Region 的元数据留存；这是逻辑保守计费，不等于 allocator/RSS 测量。传输临时载荷仍沿原消息/控制队列上限，完整非缓存 Task 沿原执行预算。不得用缓存命中提高 Task 并发或省略完整绑定校验。
 

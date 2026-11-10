@@ -37,11 +37,15 @@ message DefinitionTaskRequest {
   string definition_id = 3;
   RemoteTask binding = 4;
   NativeTaskFragment definition = 5;
+  string metadata_id = 6;
+  BroadcastInputMetadata metadata = 7;
 }
 message DefinitionTaskResponse {
   bool missing = 1; // This call did not admit; earlier unknown sends remain unknown.
   bool resident = 2;
   string definition_id = 3;
+  string metadata_id = 4;
+  bool metadata_resident = 5;
 }
 message Ack { string state = 1; }
 message ConfigureResourcesRequest { string incarnation = 1; uint64 expected_revision = 2; string request_id = 3; WorkerResourceConfig config = 4; }

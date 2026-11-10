@@ -14,6 +14,8 @@
 | Worker.Resources / ConfigureResources | incarnation；配置更新另带 expected_revision、request_id、结构化配置 |
 | Worker.CloseQuery / CancelTask | incarnation 与 Query/完整 TaskIdentity；关闭登记后快速返回 draining；后台回收确认后才返回 closed，取消可返回 terminal |
 
+`broadcast_metadata_protocol` 缺省0，同 incarnation 内固定；仅在精确注册已安装且定义引用能力可用时向调度开放。该能力扩展 SubmitDefinitionTask 的元信息引用，见 [Broadcast 元信息](task.md#broadcast-公共输入元信息复用)。
+
 `Worker.SubmitDefinitionTask` 是可选的 Stage 公共计算定义提交协议。Inventory 的 `task_definition_protocol` 缺省0，原始能力在同 incarnation 内固定；Registry 仅在 Worker 报告安装了精确当前 registration 后向调度视图开放该能力。直接登记、未安装注册或关闭优化继续完整 SubmitTask。定义引用、同身份完整回退和额度/恢复合同见 [Task 定义复用](task.md#worker-公共计算定义复用)，驻留确认不等于 Task 接纳或终止确认。
 
 ### 能力准入的检查层次

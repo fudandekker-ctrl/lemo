@@ -1,6 +1,7 @@
 #include "cspark/master/scheduler_backend.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/worker/server.hpp"
+#include "cspark/transport/server.hpp"
 #include "cspark/common/fingerprint.hpp"
 #include "../native_task_fragment_fixture.hpp"
 #include "../native_resource_fixture.hpp"
@@ -48,7 +49,8 @@ RemoteTask task_value() {
 struct Peer final:wire::Worker::Service {
     enum Mode {Normal,Uncached,Miss,UnknownBusy,UnknownMiss};Mode mode;
     Endpoint endpoint;std::unique_ptr<grpc::Server> server;
-    std::atomic<unsigned> full{0},references{0},legacy{0};
+    std::atomic<unsigned> full{0},references{0},legacy{0},metadata_full{0},metadata_refs{0};
+    bool metadata_miss=false,metadata_residency=true;
     std::mutex mutex;std::condition_variable changed;bool held=true;
     std::map<std::string,std::string> receipts;
     explicit Peer(Mode value):mode(value) {grpc::ServerBuilder builder;builder.SetMaxReceiveMessageSize(transport_detail::metadata_limit+1024);int port=0;
@@ -62,9 +64,11 @@ struct Peer final:wire::Worker::Service {
     }
     grpc::Status SubmitDefinitionTask(grpc::ServerContext *,const wire::DefinitionTaskRequest *request,wire::DefinitionTaskResponse *reply) override {
         unsigned number=0;
+        if(!request->metadata_id().empty()) {if(request->has_metadata())++metadata_full;else ++metadata_refs;}
         if(request->has_definition()){number=++full;std::unique_lock<std::mutex> lock(mutex);changed.wait(lock,[&]{return !held;});}
         else number=++references;
-        reply->set_definition_id(request->definition_id());
+        reply->set_definition_id(request->definition_id());reply->set_metadata_id(request->metadata_id());reply->set_metadata_resident(!request->metadata_id().empty() && metadata_residency);
+        if(metadata_miss && !request->metadata_id().empty() && !request->has_metadata()){reply->set_missing(true);reply->set_resident(false);reply->set_metadata_resident(false);return grpc::Status::OK;}
         if((mode==Miss || (mode==UnknownMiss && number>1)) && !request->has_definition()){reply->set_missing(true);return grpc::Status::OK;}
         remember(protobuf::from_wire(request->binding().spec().identity()),request->definition_id());
         if(mode==UnknownMiss && !request->has_definition())return {grpc::StatusCode::UNAVAILABLE,"injected lost reference reply"};
@@ -78,11 +82,80 @@ struct Peer final:wire::Worker::Service {
         reply->set_state("accepted");return grpc::Status::OK;
     }
 };
-std::unique_ptr<NetworkSchedulerBackend> backend(Peer &peer,bool enabled=true,uint32_t capability=1) {
-    SchedulingWorker worker{peer.endpoint,"incarnation","registration",4};worker.task_protocol=WorkerInventory{}.task_protocol;worker.task_definition_protocol=capability;
+std::unique_ptr<NetworkSchedulerBackend> backend(Peer &peer,bool enabled=true,uint32_t capability=1,uint32_t metadata=0) {
+    SchedulingWorker worker{peer.endpoint,"incarnation","registration",4};worker.task_protocol=WorkerInventory{}.task_protocol;worker.task_definition_protocol=capability;worker.broadcast_metadata_protocol=metadata;
     SchedulingHooks hooks;hooks.master_session="owner";hooks.discover=[worker]{return std::vector<SchedulingWorker>{worker};};hooks.valid=[](const auto &){return true;};
     auto value=std::make_unique<NetworkSchedulerBackend>(1000,hooks,enabled);value->initialize();return value;
 }
+RemoteTask broadcast_task_value() {
+    const Schema schema{{1,"value",{},false}};const TableDefinition table({"/fixture/input.parquet"},schema);
+    auto task=task_value();task.spec.native_fragment=test::fixed_task_fragment(test::scan_query_fixture("metadata_input",table),{{"metadata_input",table}});
+    task.spec.computation_base=make_task_computation_base(*task.spec.native_fragment);task.spec.native_fragment.reset();
+    const auto &fragment=task.spec.computation_base->fragment();
+    task.spec.inputs={{"/network/input-0.parquet",128}};task.spec.input_ports={{fragment.sources.at(0).port,{0}}};
+    task.files={{{"127.0.0.1",1234},"selected",128,{"127.0.0.1",1235},"backup",InputOrigin::ExchangeOutput}};
+    task.input_sha256={{0,std::string(64,'a')}};task.broadcast_inputs=task.input_sha256;
+    BroadcastObject object;object.id=std::string(64,'b');object.port=fragment.sources[0].port;object.schema=schema;
+    object.blocks={{0,{task.spec.identity.query_id,7,0,0},"producer-incarnation",0,0}};
+    object.version=broadcast_version(task,object);task.broadcasts={object};task.broadcast_metadata_eligible=true;return task;
+}
+void metadata_codec_cases() {
+    auto task=broadcast_task_value();const auto original=protobuf::definition_binding_to_wire(task);auto binding=original;
+    auto metadata=protobuf::take_broadcast_metadata(binding);check(bool(metadata),"missing Broadcast metadata");
+    check(binding.broadcasts_size()==0 && !binding.files(0).ByteSizeLong() && !binding.spec().inputs(0).ByteSizeLong(),"Broadcast fields remained inline");
+    protobuf::restore_broadcast_metadata(binding,*metadata);check(binding.SerializeAsString()==original.SerializeAsString(),"metadata did not reconstruct original wire binding");
+    const auto id=protobuf::broadcast_metadata_id(*metadata);task.files[0].fallback_key="new-backup";
+    check(broadcast_version(task,task.broadcasts[0])==task.broadcasts[0].version,"location changed content version");
+    auto changed=protobuf::definition_binding_to_wire(task);auto updated=protobuf::take_broadcast_metadata(changed);
+    check(id!=protobuf::broadcast_metadata_id(*updated),"metadata identity ignored fallback location");
+    const auto rejects=[&](const auto &value,wire::RemoteTask partial) {bool rejected=false;try{protobuf::restore_broadcast_metadata(partial,value);}catch(const std::exception &){rejected=true;}check(rejected,"bad metadata binding accepted");};
+    auto partial=original;protobuf::take_broadcast_metadata(partial);
+    auto bad=*metadata;bad.mutable_fields()->mutable_spec()->mutable_input_ports(0)->set_port(999);rejects(bad,partial);
+    bad=*metadata;bad.add_indices(0);rejects(bad,partial);
+    bad=*metadata;bad.mutable_fields()->set_registration("another");rejects(bad,partial);
+    auto ambiguous=partial;*ambiguous.mutable_files(0)=original.files(0);rejects(*metadata,ambiguous);
+    task=broadcast_task_value();task.spec.inputs.push_back(task.spec.inputs[0]);task.files.push_back(task.files[0]);
+    task.spec.input_ports[0].inputs.push_back(1);task.input_sha256[1]=task.input_sha256[0];task.broadcast_inputs=task.input_sha256;
+    auto duplicate=task.broadcasts[0].blocks[0];duplicate.input=1;task.broadcasts[0].blocks.push_back(duplicate);
+    task.broadcasts[0].version=broadcast_version(task,task.broadcasts[0]);auto wire=protobuf::definition_binding_to_wire(task);auto repeated=protobuf::take_broadcast_metadata(wire);
+    protobuf::restore_broadcast_metadata(wire,*repeated);check(wire.broadcasts(0).blocks_size()==2,"metadata deduplicated occurrences");
+    task=broadcast_task_value();task.spec.inputs[0]={};task.spec.inputs[0].empty=true;task.files[0]={};task.input_sha256.clear();task.broadcast_inputs.clear();
+    task.broadcasts[0].empty_blocks=task.broadcasts[0].blocks;task.broadcasts[0].blocks.clear();task.broadcasts[0].version=broadcast_version(task,task.broadcasts[0]);
+    wire=protobuf::definition_binding_to_wire(task);auto empty=protobuf::take_broadcast_metadata(wire);protobuf::restore_broadcast_metadata(wire,*empty);
+    (void)protobuf::definition_binding_from_wire(wire,task.spec.computation_base);check(wire.broadcasts(0).empty_blocks_size()==1,"metadata lost typed empty proof");
+}
+void metadata_client_cases() {
+    {Peer peer(Peer::UnknownBusy);peer.open();auto sender=backend(peer,true,1,1);auto task=broadcast_task_value();
+        check(sender->submit_async(0,task,[]{return std::make_shared<int>(1);},[]{}).get()==2,"metadata retry erased unknown admission");}
+    {Peer peer(Peer::Normal);auto sender=backend(peer,true,1,1);auto task=broadcast_task_value();
+        auto leader=sender->submit_async(0,task,[]{return std::make_shared<int>(1);},[]{});await([&]{return peer.full==1;});
+        task.spec.identity.task_id=1;auto expires=std::chrono::steady_clock::now()+30ms;
+        auto waiter=sender->submission_until(0,expires)(task,[]{return std::make_shared<int>(1);},[]{});
+        check(sender->submission_wait_deadline(task.spec.identity)==expires,"metadata waiter lost original deadline");
+        std::this_thread::sleep_until(expires);sender->expire_submission_waiter(task.spec.identity);
+        check(waiter.wait_for(0ms)==std::future_status::ready && waiter.get()==1,"metadata waiter did not expire independently");
+        task.spec.identity.task_id=2;auto cancelled=sender->submit_async(0,task,[]{return std::make_shared<int>(1);},[]{});
+        sender->cancel_submission_waiters({0});check(cancelled.wait_for(0ms)==std::future_status::ready && cancelled.get()==1,"metadata cancellation did not wake waiter");
+        peer.open();check(leader.get()==0 && peer.metadata_full==1 && !peer.metadata_refs,"cancelled metadata waiter sent RPC");}
+
+    {Peer peer(Peer::Normal);auto sender=backend(peer,true,1,1);auto task=broadcast_task_value();std::vector<std::future<int>> replies;
+        for(unsigned i=0;i<4;++i){task.spec.identity.task_id=i;replies.push_back(sender->submit_async(0,task,[]{return std::make_shared<int>(1);},[]{}));}
+        await([&]{return peer.full==1;});check(peer.metadata_full==1 && peer.metadata_refs==0,"Broadcast cold submissions were not coalesced");peer.open();
+        for(auto &reply:replies)check(reply.get()==0,"Broadcast coalesced submit failed");
+        check(peer.metadata_full==1 && peer.metadata_refs==3 && peer.legacy==0,"Broadcast metadata was resent after residency");}
+    for(bool capable:{false,true}) {Peer peer(Peer::Normal);peer.open();auto sender=backend(peer,true,1,capable?1:0);peer.metadata_miss=capable;auto task=broadcast_task_value();
+        for(unsigned i=0;i<2;++i){task.spec.identity.task_id=i;check(sender->submit_async(0,task,[]{return std::make_shared<int>(1);},[]{}).get()==0,"Broadcast compatibility/replay failed");}
+        if(capable)check(peer.metadata_refs==1 && peer.legacy==1 && peer.receipts.size()==2,"Broadcast miss did not replay same Attempt once");
+        else check(!peer.metadata_full && !peer.metadata_refs && !peer.legacy,"old Worker received metadata protocol");}
+    {Peer peer(Peer::Normal);peer.open();peer.metadata_residency=false;auto sender=backend(peer,true,1,1);auto task=broadcast_task_value();
+        for(unsigned i=0;i<2;++i){task.spec.identity.task_id=i;check(sender->submit_async(0,task,[]{return std::make_shared<int>(1);},[]{}).get()==0,"uncached Broadcast submit failed");}
+        check(peer.metadata_full==1 && peer.legacy==1 && !peer.metadata_refs,"cache refusal did not choose complete path");}
+    {Peer peer(Peer::Normal);peer.open();auto sender=backend(peer,true,1,1);auto task=broadcast_task_value();
+        check(sender->submit_async(0,task,[]{return std::make_shared<int>(1);},[]{}).get()==0,"Broadcast install failed");
+        task.spec.identity.task_id++;task.files[0].fallback_key="replacement";
+        check(sender->submit_async(0,task,[]{return std::make_shared<int>(1);},[]{}).get()==0 && peer.metadata_full==2,"new location reused old descriptor");}
+}
+
 size_t envelope_for_size(const RemoteTask &task) {
     wire::DefinitionTaskRequest request;request.set_incarnation("incarnation");request.set_owner(std::string(32,'a'));
     *request.mutable_definition()=protobuf::definition_to_wire(*task.spec.computation_base);
@@ -147,6 +220,17 @@ void client_cases() {
 
 }
 void cache_cases() {
+    {
+        Environment total("CSPARK_BROADCAST_METADATA_CACHE_BYTES","1024");Environment query("CSPARK_BROADCAST_METADATA_QUERY_BYTES","1024");
+        worker_detail::TaskMetadataCache<wire::BroadcastInputMetadata> metadata("CSPARK_BROADCAST_METADATA_CACHE_BYTES","CSPARK_BROADCAST_METADATA_QUERY_BYTES");
+        worker_detail::TaskMetadataCache<wire::BroadcastInputMetadata>::Key key{"registration","owner","query","id",0};
+        auto load=metadata.begin(key,1024);check(bool(load) && !metadata.begin(key,1024),"metadata admitted duplicate loader");
+        auto lease=load->publish(std::make_shared<const wire::BroadcastInputMetadata>());load.reset();metadata.clear({},"query");
+        check(!metadata.find(key) && !metadata.begin(key,1024),"metadata eviction returned borrowed credit");lease={};load=metadata.begin(key,1024);
+        check(bool(load),"metadata last holder did not release credit");metadata.clear("other-registration");
+        check(!load->publish(std::make_shared<const wire::BroadcastInputMetadata>()),"retired metadata loader republished");
+    }
+
     Environment total("CSPARK_TASK_DEFINITION_CACHE_BYTES","1024"),query("CSPARK_TASK_DEFINITION_QUERY_BYTES","1024");
     worker_detail::TaskDefinitionCache cache;auto task=task_value();worker_detail::TaskDefinitionCache::Key key{"registration","owner","query","definition",0};
     auto load=cache.begin(key,1024);check(bool(load) && !cache.begin(key,1024),"cache admitted duplicate loaders");
@@ -169,6 +253,64 @@ wire::DefinitionTaskRequest envelope(const RemoteTask &task,const std::string &i
     request.set_definition_id(protobuf::definition_id(definition));
     *request.mutable_binding()=protobuf::definition_binding_to_wire(task);if(full)*request.mutable_definition()=definition;return request;
 }
+void metadata_worker_cases(const fs::path &root,bool capacity) {
+    fs::create_directories(root);DuckDBExecutor db((root/"db").string());const auto file=root/"data.parquet";
+    db.query("COPY (SELECT 42::BIGINT value) TO "+sql_string(file.string())+" (FORMAT PARQUET)");const auto proof=fingerprint_local_file(file);
+    NetworkServer producer({"127.0.0.1",0},"127.0.0.1",root/"producer");producer.publish("selected",file);producer.start();
+    Environment limit("CSPARK_BROADCAST_METADATA_CACHE_BYTES",capacity?"67108864":"0");
+    Endpoint address;wire::DefinitionTaskRequest saved;
+    {
+        WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker.start();worker.set_cluster_registration("registration");address=worker.endpoint();
+        auto stub=wire::Worker::NewStub(grpc::CreateChannel(address.str(),grpc::InsecureChannelCredentials()));
+        auto call=[&](const wire::DefinitionTaskRequest &request,wire::DefinitionTaskResponse &reply){grpc::ClientContext context;context.set_deadline(std::chrono::system_clock::now()+3s);return stub->SubmitDefinitionTask(&context,request,&reply);};
+        auto task=broadcast_task_value();task.files[0]={producer.endpoint(),"selected",proof.bytes,{},{},InputOrigin::ExchangeOutput};task.spec.inputs[0].bytes=proof.bytes;
+        task.input_sha256[0]=proof.sha256;task.broadcast_inputs=task.input_sha256;task.broadcasts[0].blocks[0].incarnation=producer.incarnation();task.broadcasts[0].version=broadcast_version(task,task.broadcasts[0]);
+        auto request=envelope(task,worker.incarnation());auto metadata=protobuf::take_broadcast_metadata(*request.mutable_binding());
+        request.set_metadata_id(protobuf::broadcast_metadata_id(*metadata));*request.mutable_metadata()=*metadata;wire::DefinitionTaskResponse reply;
+        check(call(request,reply).ok() && reply.metadata_resident()==capacity && !reply.missing(),"real Worker metadata inline/capacity mismatch");
+        NetworkClient client(address,3000);await([&]{return terminal_task_status(client.status(worker.incarnation(),task.spec.identity).state);});
+        const auto status=client.status(worker.incarnation(),task.spec.identity);check(status.state=="succeeded" && status.result,"real Broadcast input did not execute");
+        const auto fetched=root/"result.parquet";client.download(status.result->outputs[0].path.filename().string(),status.result->outputs[0].bytes,fetched);
+        db.query("SELECT CASE WHEN count(*)=1 AND min(value)=42 THEN 1 ELSE error('metadata result mismatch') END FROM read_parquet("+sql_string(fetched.string())+")");
+        request.clear_definition();request.clear_metadata();saved=request;
+        reply.Clear();check(call(request,reply).ok() && reply.missing()!=capacity,"real Worker reference/miss mismatch");
+        client.submit(worker.incarnation(),task);check(client.stats().executions==1,"metadata/full canonical replay duplicated execution");
+        if(capacity) {
+            auto invalid=request;invalid.set_owner("cold-owner");invalid.set_metadata_id("invalid");check(!call(invalid,reply).ok(),"cold definition miss hid malformed metadata identity");
+            auto corrupt=request;*corrupt.mutable_metadata()=*metadata;
+            corrupt.mutable_metadata()->mutable_fields()->mutable_broadcasts(0)->set_version(std::string(64,'f'));
+            corrupt.set_metadata_id(protobuf::broadcast_metadata_id(corrupt.metadata()));
+            check(!call(corrupt,reply).ok(),"semantic metadata corruption accepted");
+            corrupt.clear_metadata();reply.Clear();check(call(corrupt,reply).ok() && reply.missing(),"invalid metadata was published before full validation");
+            auto wrong=request;wrong.set_owner("other-owner");reply.Clear();check(call(wrong,reply).ok() && reply.missing(),"metadata escaped owner identity");
+            wrong=envelope(task,worker.incarnation());*wrong.mutable_metadata()=*metadata;wrong.set_metadata_id(std::string(64,'f'));
+            check(!call(wrong,reply).ok(),"Worker accepted bad metadata digest");
+            wrong=request;*wrong.mutable_binding()->mutable_files(0)=protobuf::to_wire(task.files[0]);check(!call(wrong,reply).ok(),"Worker accepted conflicting inline/reference fields");
+        }
+        worker.set_cluster_registration("next-registration");auto replaced=request;replaced.mutable_binding()->set_registration("next-registration");reply.Clear();
+        await([&]{return client.inventory(worker.incarnation()).registration_ready;});
+        reply.Clear();check(call(replaced,reply).ok() && reply.missing(),"registration replacement reused old references after cleanup");
+        replaced.mutable_binding()->mutable_spec()->mutable_identity()->set_query_id("replacement-query");reply.Clear();
+        check(call(replaced,reply).ok() && reply.missing(),"new registration inherited reference indexes");
+        worker.set_cluster_registration("registration");
+        await([&]{return client.close_query(worker.incarnation(),task.spec.identity.query_id);});
+        check(!call(request,reply).ok(),"closed query reinstalled metadata");
+    }
+    WorkerServer restarted(address,"127.0.0.1",root/"worker");restarted.start();restarted.set_cluster_registration("registration");
+    auto stub=wire::Worker::NewStub(grpc::CreateChannel(address.str(),grpc::InsecureChannelCredentials()));wire::DefinitionTaskResponse reply;
+    {grpc::ClientContext context;check(!stub->SubmitDefinitionTask(&context,saved,&reply).ok(),"restart accepted stale incarnation");}
+    saved.set_incarnation(restarted.incarnation());
+    {grpc::ClientContext context;check(stub->SubmitDefinitionTask(&context,saved,&reply).ok() && reply.missing(),"restart inherited metadata references");}
+}
+NativeQuery broadcast_query_value() {
+    auto query=test::resource_query_fixture(1000,true);query.native_blocks.push_back(test::resource_query_fixture(100).native_blocks[0]);
+    NativeQueryBlock result;result.inputs={{0,1,"data",query.native_blocks[0].output_schema},{0,2,"build",query.native_blocks[1].output_schema}};
+    result.joins={{1,0,0,NativeJoinKind::Inner,{}},{2,0,0,NativeJoinKind::Inner,{}},
+        {0,1,2,NativeJoinKind::Inner,comparison_expression("=",bind_column(1,"data",result.inputs[0].schema,"value"),bind_column(2,"build",result.inputs[1].schema,"value"))}};
+    result.join_root=3;result.projections={{"value",bind_column(1,"data",result.inputs[0].schema,"value")}};result.output_schema=result.inputs[0].schema;
+    query.native_blocks.push_back(std::move(result));query.native_root=3;return query;
+}
+
 void worker_cases(const fs::path &root) {
     wire::DefinitionTaskRequest restart;Endpoint endpoint;std::string incarnation;
     {
@@ -199,7 +341,7 @@ void worker_cases(const fs::path &root) {
     grpc::ClientContext context;context.set_deadline(std::chrono::system_clock::now()+3s);wire::DefinitionTaskResponse reply;
     check(stub->SubmitDefinitionTask(&context,restart,&reply).ok() && reply.missing(),"same-address restart inherited definition cache");
 }
-void registered_recovery(const fs::path &root) {
+void registered_recovery(const fs::path &root,bool broadcast=false) {
     Environment files("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES","0");
     WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker.start();worker.set_cluster_registration("");
     NetworkClient client(worker.endpoint(),1000);const auto incarnation=worker.incarnation();
@@ -217,7 +359,9 @@ void registered_recovery(const fs::path &root) {
         auto value=snapshot(revision);if(value)for(auto &item:*value)item.worker.task_status_updates=false;return value;
     };
     auto discover=hooks.discover;hooks.discover=[discover] {auto value=discover();for(auto &item:value)item.task_status_updates=false;return value;};
-    auto plan=compile_native_query(test::resource_query_fixture(10000),{},2);bool removed=false;
+    NativePlanningOptions planning;planning.join_strategy=JoinStrategy::BroadcastRight;
+    auto plan=compile_native_query(broadcast?broadcast_query_value():test::resource_query_fixture(10000),{},2,planning);bool removed=false;
+    if(broadcast)check(std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage){return std::any_of(stage.tasks.begin(),stage.tasks.end(),[](const auto &task){return std::any_of(task.input_ports.begin(),task.input_ports.end(),[](const auto &port){return port.kind==PartitionReadKind::Broadcast;});});}),"recovery fixture lacks Broadcast");
     hooks.place_offers=[&](auto &offers,size_t start,const TaskIdentity &identity) {
         auto assigned=place(offers,start,identity);if(!assigned || removed || identity.attempt_id)return assigned;
         const auto stage=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &stage){return stage.id==identity.stage_id;});
@@ -225,6 +369,10 @@ void registered_recovery(const fs::path &root) {
         const auto task=std::find_if(stage->tasks.begin(),stage->tasks.end(),[&](const auto &task){return task.id==identity.task_id;});
         if(task==stage->tasks.end())return assigned;
         for(const auto &input:task->inputs)if(input.producer) {
+            if(broadcast) {bool selected=false;const auto index=static_cast<uint32_t>(&input-task->inputs.data());
+                for(const auto &port:task->input_ports)if(port.kind==PartitionReadKind::Broadcast && std::find(port.inputs.begin(),port.inputs.end(),index)!=port.inputs.end())selected=true;
+                if(!selected)continue;
+            }
             const auto &producer=*input.producer;TaskIdentity upstream{identity.query_id,producer.stage_id,producer.task_id,0};
             const auto path=root/"worker"/("session-"+incarnation)/"tasks"/remote_task_key(upstream)/"output"/"manifest.txt";
             if(!fs::exists(path))continue;
@@ -244,34 +392,37 @@ void registered_recovery(const fs::path &root) {
     DuckDBExecutor verifier((root/"verify").string());
     verifier.query("SELECT CASE WHEN count(*)=1 AND min(value)=42 THEN 1 ELSE error('definition recovery mismatch') END FROM read_parquet("+sql_string(output.string())+")");
 }
-void registered_query(const fs::path &root,bool enabled,bool capacity=true) {
+void registered_query(const fs::path &root,bool enabled,bool capacity=true,bool metadata=true) {
     Environment tracing("CSPARK_QUERY_TRACE","1");Environment budget("CSPARK_TASK_DEFINITION_CACHE_BYTES",capacity?"67108864":"0");
     std::ostringstream trace;drain_logging();
     struct Capture {std::streambuf *old;explicit Capture(std::streambuf *value):old(std::clog.rdbuf(value)){}~Capture(){drain_logging();std::clog.rdbuf(old);}} capture(trace.rdbuf());
     uint64_t executions=0;
     {
-        NetworkOptions options;options.task_definition_reuse=enabled;
+        NetworkOptions options;options.task_definition_reuse=enabled;options.broadcast_metadata_reuse=metadata;
         ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",options,5000,
-            [](const NativeQuery &query,uint32_t partitions,const std::string &,const PlanningCheck &){return compile_native_query(query,{},partitions);});
+            [](const NativeQuery &query,uint32_t partitions,const std::string &,const PlanningCheck &){NativePlanningOptions planning;planning.join_strategy=JoinStrategy::BroadcastRight;return compile_native_query(query,{},partitions,planning);});
         WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker.start();WorkerRegistration registration(service.endpoint(),worker,50);
-        ClusterClient client(service.endpoint(),3000);const auto id=client.submit_plan(4,"definition-reader",test::resource_query_fixture(10000),false);
+        ClusterClient client(service.endpoint(),3000);const auto id=client.submit_plan(4,"definition-reader",broadcast_query_value(),false);
         const auto until=std::chrono::steady_clock::now()+10s;
         for(;;){const auto status=client.wait_query(id,100);if(status.state=="succeeded")break;
             if(status.state=="failed")throw std::runtime_error("registered definition query: "+status.message);
             check(std::chrono::steady_clock::now()<until,"registered definition query expired");}
         executions=NetworkClient(worker.endpoint(),3000).stats().executions;client.release_query(id);
     }
-    drain_logging();unsigned reused=0,complete=0;std::string line;std::istringstream lines(trace.str());
-    while(std::getline(lines,line))if(line.find("\"side\":\"CLIENT\"")!=std::string::npos) {
+    drain_logging();unsigned reused=0,complete=0,metadata_calls=0;std::string line;std::istringstream lines(trace.str());
+    while(std::getline(lines,line)) {if(line.find("broadcast_metadata_submission")!=std::string::npos)++metadata_calls;
+    if(line.find("\"side\":\"CLIENT\"")!=std::string::npos) {
         if(line.find("/cspark.wire.Worker/SubmitDefinitionTask")!=std::string::npos)++reused;
         if(line.find("/cspark.wire.Worker/SubmitTask\"")!=std::string::npos)++complete;
-    }
+    }}
     check(executions>1,"registered definition fixture did not execute multiple Tasks");
+    if(enabled && metadata)check(metadata_calls>0,"registered Broadcast query did not use metadata protocol");
+    else check(!metadata_calls,"disabled/refused metadata unexpectedly used references");
     if(enabled && capacity)check(reused>0 && reused+complete>=executions,"registered query did not use eligible definition submissions");
     else if(!enabled)check(!reused && complete>=executions,"disabled definition reuse skipped legacy submit");
     else check(reused>0 && reused+complete>=executions,"cache refusal prevented ordinary execution");
 }
 }
 int main(){const auto root=fs::temp_directory_path()/("cspark-definition-"+std::to_string(getpid()));
-    try{client_cases();cache_cases();worker_cases(root/"worker");registered_recovery(root/"recovery");registered_query(root/"on",true);registered_query(root/"off",false);registered_query(root/"uncached",true,false);fs::remove_all(root);std::cout<<"PASS Task definition reuse\n";return 0;}
+    try{metadata_codec_cases();metadata_client_cases();client_cases();cache_cases();metadata_worker_cases(root/"metadata-worker",true);metadata_worker_cases(root/"metadata-zero",false);worker_cases(root/"worker");registered_recovery(root/"recovery");registered_recovery(root/"broadcast-recovery",true);registered_query(root/"on",true);registered_query(root/"off",false);registered_query(root/"uncached",true,false);registered_query(root/"metadata-off",true,true,false);fs::remove_all(root);std::cout<<"PASS Task definition reuse\n";return 0;}
     catch(const std::exception &error){std::cerr<<error.what()<<'\n';fs::remove_all(root);return 1;}}

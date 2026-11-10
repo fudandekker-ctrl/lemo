@@ -417,6 +417,8 @@ struct NetworkCoordinator::Impl {
                     object.version=broadcast_version(request,object);
                     request.broadcasts.push_back(std::move(object));
                 }
+                request.broadcast_metadata_eligible=!request.broadcasts.empty() &&
+                    std::none_of(task.input_ports.begin(),task.input_ports.end(),[](const auto &port){return port.kind==PartitionReadKind::PartitionPairs;});
                 return request;
             };
         };

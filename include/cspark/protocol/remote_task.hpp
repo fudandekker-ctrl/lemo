@@ -31,6 +31,7 @@ struct WorkerInventory {
     uint32_t scan_preparation_protocol = 0; // Optional capability; zero is the original path.
     uint32_t task_result_protocol = 0;
     uint32_t task_definition_protocol = 0;
+    uint32_t broadcast_metadata_protocol = 0;
 };
 
 enum class InputOrigin { Unknown = 0, ExchangeOutput = 2 };
@@ -89,6 +90,7 @@ struct RemoteTask {
     AttemptLogContext log_context = {}; // Excluded from canonical Remote text and replay checks.
     std::vector<BroadcastObject> broadcasts = {};
     std::vector<ScanKeyDomain> scan_keys = {};
+    bool broadcast_metadata_eligible = false; // Master-local hint; never bypasses wire validation.
 };
 
 // Location-independent selected-content fingerprint. Keeps order/occurrences,

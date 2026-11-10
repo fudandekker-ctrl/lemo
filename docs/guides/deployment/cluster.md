@@ -216,4 +216,6 @@ SQL 支持范围见[能力矩阵](../../development/capabilities.md)；受限 AQ
 
 远端不可变 Parquet 文件可逐文件使用 `--object-table NAME=s3://bucket/key` 或 `--object-table NAME=hdfs://authority/path` 注册；配置、固定列表和限制见[远端文件注册](../../reference/scan-planning.md#精确远端-parquet-文件注册)。构建、Worker 状态、Shuffle、spill 和测试后端数据应配置到专属数据盘目录，不能仅改变命令工作目录就认为所有临时文件已迁移。
 
+`--broadcast-metadata-reuse on|off` 默认 `on`，依赖定义复用及注册节点的独立元信息能力；关闭时仍可复用计算定义，输入描述保持完整。Worker 缓存额度与回退见 [Broadcast 元信息](../../reference/protocols/task.md#broadcast-公共输入元信息复用)。
+
 `--task-definition-reuse on|off` 默认 `on`，仅对注册快照声明定义引用能力的 Worker 使用。关闭或缓存不可用仍完整提交，保留原 Task 并发、FIFO 和能力校验；协议及额度见 [Task 定义复用](../../reference/protocols/task.md#worker-公共计算定义复用)及 [Worker 缓存](../../design/worker.md#worker-definition-cache)。

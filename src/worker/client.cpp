@@ -316,7 +316,10 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
     std::shared_ptr<const RemoteTask> original;
     wire::DefinitionTaskRequest definition_request;
     std::string definition_key;
-    bool definition_leader=false,use_definition=false,reference=false;
+    bool definition_leader=false,use_definition=false,reference=false,metadata_enabled=false;
+    std::optional<wire::BroadcastInputMetadata> metadata;
+    wire::RemoteTask metadata_binding;
+    std::string metadata_id;
     std::chrono::steady_clock::time_point expires;
     void announce(bool resident) {
         if(definition_leader){definition_leader=false;definitions->complete(definition_key,resident);}
@@ -330,8 +333,13 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
             if(!definitions || !original->spec.computation_base){ordinary_request();start();return;}
             definition=definitions->describe(original->spec.computation_base);
             if(!definition){ordinary_request();start();return;}
+            if(metadata_enabled && original->broadcast_metadata_eligible) {
+                metadata_binding=protobuf::definition_binding_to_wire(*original);
+                metadata=protobuf::take_broadcast_metadata(metadata_binding);
+                if(metadata)metadata_id=protobuf::broadcast_metadata_id(*metadata);
+            }
             definition_key=endpoint.str()+"|"+request.incarnation()+"|"+original->registration+"|"+
-                original->spec.identity.query_id+"|"+std::to_string(original->spec.identity.stage_id)+"|"+definition->id;
+                original->spec.identity.query_id+"|"+std::to_string(original->spec.identity.stage_id)+"|"+definition->id+"|"+metadata_id;
             bool wait=false,ready=false,bypass=false;
             {std::lock_guard<std::mutex> lock(definitions->mutex);auto it=definitions->entries.find(definition_key);
                 if(it==definitions->entries.end()) {
@@ -359,7 +367,11 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
             use_definition=true;reference=resident;
             definition_request.set_incarnation(request.incarnation());definition_request.set_owner(definitions->owner);
             definition_request.set_definition_id(definition->id);
-            *definition_request.mutable_binding()=protobuf::definition_binding_to_wire(*original);
+            if(metadata) {
+                *definition_request.mutable_binding()=metadata_binding;
+                definition_request.set_metadata_id(metadata_id);
+                if(!resident)*definition_request.mutable_metadata()=*metadata;
+            }else *definition_request.mutable_binding()=protobuf::definition_binding_to_wire(*original);
             if(!resident)*definition_request.mutable_definition()=definition->wire;
             if(definition_request.ByteSizeLong()>metadata_limit) {
                 // The extra owner/reference envelope must not narrow the old
@@ -431,13 +443,13 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
                     },[self=shared_from_this(),lease](wire::DefinitionTaskResponse response,std::exception_ptr error) mutable {
                         lease.reset();if(error){self->fail(error,true);return;}
                         try {
-                            require(response.definition_id()==self->definition->id,"definition acknowledgement differs");
+                            require(response.definition_id()==self->definition->id && response.metadata_id()==self->metadata_id,"definition acknowledgement differs");
                             if(response.missing()) {
-                                require(self->reference && !response.resident(),"invalid definition miss");
+                                require(self->reference && !response.resident() && !response.metadata_resident(),"invalid definition miss");
                                 self->definitions->complete(self->definition_key,false);
                                 self->ordinary_request();self->send();return;
                             }
-                            self->announce(response.resident());self->finish(0);
+                            self->announce(response.resident() && (!self->metadata || response.metadata_resident()));self->finish(0);
                         }catch(...){self->finish(0,std::current_exception());}
                     });return;
             }
@@ -478,16 +490,16 @@ std::future<int> NetworkClient::submit_async(const std::string &incarnation, con
 }
 std::future<int> NetworkClient::submit_registered_async(const std::string &incarnation,
     const std::string &registration, uint32_t task_protocol, const RemoteTask &task,
-    std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, uint32_t scan_preparation_protocol, std::shared_ptr<TaskDefinitionState> definitions, std::chrono::steady_clock::time_point until) {
+    std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, uint32_t scan_preparation_protocol, std::shared_ptr<TaskDefinitionState> definitions, std::chrono::steady_clock::time_point until, bool broadcast_metadata) {
     require(!incarnation.empty() && valid_key(registration) && task.registration == registration,
         "registered Task session mismatch");
     if (!task_protocol || task_protocol > WorkerInventory{}.task_protocol ||
         !task_protocol_compatible(task.spec, task_protocol))
         throw WorkerCapabilityError("registered Worker does not support Task protocol");
-    return start_submit_async(incarnation, task, std::move(acquire), std::move(completed), false, scan_preparation_protocol==1,std::move(definitions),until);
+    return start_submit_async(incarnation, task, std::move(acquire), std::move(completed), false, scan_preparation_protocol==1,std::move(definitions),until,broadcast_metadata);
 }
 std::future<int> NetworkClient::start_submit_async(const std::string &incarnation, const RemoteTask &task,
-    std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, bool probe, bool scan_preparation, std::shared_ptr<TaskDefinitionState> definitions, std::chrono::steady_clock::time_point until) {
+    std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, bool probe, bool scan_preparation, std::shared_ptr<TaskDefinitionState> definitions, std::chrono::steady_clock::time_point until, bool broadcast_metadata) {
     RpcTraceContext trace_context(task.log_context.trace_parent.empty()?current_rpc_trace_parent():task.log_context.trace_parent);
     validate_task_spec(task.spec);
     auto call = std::make_shared<SubmitCall>();
@@ -496,7 +508,7 @@ std::future<int> NetworkClient::start_submit_async(const std::string &incarnatio
     call->request = session_request<wire::SubmitTaskRequest>(incarnation);
     auto owned=task;
     if(!scan_preparation)owned.scan_keys.clear();
-    call->original=std::make_shared<const RemoteTask>(std::move(owned));call->definitions=std::move(definitions);
+    call->original=std::make_shared<const RemoteTask>(std::move(owned));call->definitions=std::move(definitions);call->metadata_enabled=broadcast_metadata;
     call->expires=std::min(until,std::chrono::steady_clock::now()+std::chrono::milliseconds(timeout_ms_*2));
     if(!scan_preparation)call->request.mutable_task()->clear_scan_keys();
     call->reply.completed = std::move(completed);
