@@ -22,6 +22,17 @@ class RemoteHdfsResults(unittest.TestCase):
         report=json.loads((directory/'comparison.json').read_text())
         self.assertEqual(report['status'],'complete')
         self.assertEqual(report['source_sha256'],config['source_sha256'])
+        if config.get('acceptance') == 'durable-retention':
+            for name in ('closed_result_retained', 'master_sigkill_recovery',
+                         'worker_sigkill_recovery', 'delete_failure_retains_payload_and_receipt',
+                         'expiry_cleanup_after_delete_recovery', 'downtime_expiry_cleanup',
+                         'cancel_other_task_unaffected', 'cancel_late_candidate_cleaned',
+                         'no_local_result_payload', 'owned_containers_removed',
+                         'foreign_services_unchanged'):
+                self.assertTrue(report[name], name)
+            self.assertEqual(report['cancel_slot_released_while_backend_paused']['running'], 0)
+            self.assertTrue((directory/'report.html').is_file())
+            return
         for name in ('select_correct','empty_correct','null_unicode_correct','no_local_result_payload',
                      'shuffle_stays_local','no_overwrite','backend_still_paused_at_slot_release',
                      'survivor_correct','same_worker','reader_pins_result','delete_failure_retains_owner',

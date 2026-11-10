@@ -1,6 +1,7 @@
 #include "cspark/plan/plan.hpp"
 #include "cspark/plan/comparison.hpp"
 #include "validation_view.hpp"
+#include "cspark/protocol/detail/task_binding_validation.hpp"
 #include "shuffle_read_analysis.hpp"
 #include <algorithm>
 #include <functional>
@@ -495,7 +496,10 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
         }
         for (const auto &task : stage.tasks) {
             require(task.native_variant <= stage.native_variants.size(), "unknown native Task variant");
-            validate_task_spec(validation_detail::validation_spec(stage,task));
+            const auto computation=checked_stage_computation(stage,task.native_variant);
+            const NativeTaskRegion no_region;
+            task_binding_detail::validate(computation->fragment(),no_region,
+                task_binding_detail::view(task,stage.table_output),require);
             std::set<uint32_t> output_exchanges;
             for (const auto &exchange : stage.exchanges) {
                 require(output_exchanges.insert(exchange.port).second, "multiple exchanges on one output port");

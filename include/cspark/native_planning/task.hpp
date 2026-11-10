@@ -9,6 +9,10 @@ NativeFragmentSource native_source_definition(const NativeTaskSource &source);
 Schema native_intermediate_schema(const duckdb::vector<duckdb::LogicalType> &types);
 NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
     std::vector<NativeTaskSource> sources, Schema output_schema);
+// Compiler finalization: all capability revisions precede the one protocol
+// validation that publishes this immutable computation. No unchecked value escapes.
+std::shared_ptr<const TaskComputationBase> finalize_native_task_fragment(const NativeFragment &fragment,
+    std::vector<NativeTaskSource> sources, Schema output_schema);
 NativeLogicalPlan restore_native_task_plan(duckdb::Connection &connection, const NativeTaskFragment &fragment);
 class NativeBoundaryDecoder;
 // Task-local preparation counters and immutable physical-file facts. No bound

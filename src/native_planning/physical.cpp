@@ -111,6 +111,7 @@ struct NativePlanningSession::Impl {
         std::optional<NativeOffsetContract> offset;
         std::optional<NativeRankContract> rank;
         std::optional<NativeTopNRole> topn;
+        bool partition_pairs = false;
         uint32_t probe = 0;
         std::vector<uint32_t> builds;
     };
@@ -155,7 +156,7 @@ bool builtin_bigint_add(const d::Expression &expression) {
     const auto a=actual.target<Callback>(),b=expected.target<Callback>();
     return a && b && *a==*b;
 }
-    NativeTaskFragment materialize(std::unique_ptr<TaskProgram> program, d::Connection &encoding) {
+    std::shared_ptr<const TaskComputationBase> materialize(std::unique_ptr<TaskProgram> program, d::Connection &encoding) {
         // The task-local body is owned by this one encoding attempt. Retain the
         // frozen region template, but do not clone this disposable plan again.
         auto body = std::move(program->body);
@@ -192,8 +193,8 @@ bool builtin_bigint_add(const d::Expression &expression) {
         if(program->window_lineage) attach_native_window_lineage(fragment,body);
         if(program->dedup_lineage) attach_native_dedup_lineage(fragment,body);
         if (program->single_domain) fragment.partitioning = NativePartitionContract{};
-        auto result = native_task_fragment(fragment, program->sources, program->output_schema);
-        return result;
+        if(program->partition_pairs) fragment.partition_pairs=true;
+        return finalize_native_task_fragment(fragment, std::move(program->sources), std::move(program->output_schema));
     }
     native_physical::WindowLimitSelections window_limits;
     p::WindowGroupLimitSelector window_group_limit_selector;
@@ -2918,6 +2919,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         validate_native_fragment_inputs(encoding_connection, body, final_sources,
             request.range && request.range->sampled);
         auto program = std::make_unique<TaskProgram>();
+        program->partition_pairs = request.partition_pairs;
         program->body = std::move(body);
         program->sources = std::move(result.fragment.sources);
         program->output_schema = request.output_schema;
@@ -3015,7 +3017,8 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
                 require(inserted.second || inserted.first->second.EqualsIncludingCollation(type),
                     "ValueId changes computational type during Task construction");
             }
-        result.fragment = materialize(std::move(program), encoding_connection);
+        result.checked = materialize(std::move(program), encoding_connection);
+        result.fragment = result.checked->fragment();
         return result;
     }
     p::DraftPhysicalPlan finish(const Schema *public_schema = nullptr) {
@@ -3187,9 +3190,7 @@ NativePhysicalBuild::NativePhysicalBuild(std::unique_ptr<NativePlanningSession> 
 p::EncodedPhysicalFragment encode_native_region(NativePlanningSession &owner, const p::FragmentRequest &request) {
     auto &state = owner.state();
     std::lock_guard<std::mutex> guard(state.copy_mutex);
-    auto result=state.encode(request);
-    if(request.partition_pairs){result.fragment.partition_pairs=true;result.fragment.format_version=request.kind==p::PhysicalNodeKind::PartitionedNestedLoopJoin?53:27;}
-    validate_native_task_fragment(result.fragment);return result;
+    return state.encode(request);
 }
 NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const TableCatalog &fixed,
                                                const PhysicalBuildOptions &options) {

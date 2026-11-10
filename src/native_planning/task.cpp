@@ -257,7 +257,7 @@ Schema native_intermediate_schema(const d::vector<d::LogicalType> &types) {
     validate_storage_schema(result);
     return result;
 }
-NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
+static NativeTaskFragment assemble_native_task_fragment(const NativeFragment &fragment,
     std::vector<NativeTaskSource> sources, Schema output_schema) {
     NativeTaskFragment result{fragment.format_version, fragment.engine_version, native_fragment_build_id,
         fragment.payload, std::move(sources), std::move(output_schema), {}};
@@ -325,15 +325,32 @@ NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
     if(fragment.window_lineage) result.format_version=61;
     if(fragment.composite_aggregate_lineage) result.format_version=62;
     if(fragment.dedup_lineage) result.format_version=63;
-    validate_native_task_fragment(result);
+    return result;
+}
+static void validate_native_task_signature(const NativeFragment &fragment, const NativeTaskFragment &result) {
     const bool route=fragment.range && fragment.range->role==NativeRangeRole::Route;
     const auto width=route?result.output_schema.size()-1:result.output_schema.size();
     if(fragment.types.size()!=(route?width+2:width))throw std::invalid_argument("native task output schema differs from compiled signature");
     for(size_t i=0;i<width;++i)
         if(result.output_schema[i].name!=fragment.names[i] || !wire_type_matches(result.output_schema[i].type,fragment.types[i]))
             throw std::invalid_argument("native task output schema differs from compiled signature");
+
+}
+
+NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
+    std::vector<NativeTaskSource> sources, Schema output_schema) {
+    auto result=assemble_native_task_fragment(fragment,std::move(sources),std::move(output_schema));
+    validate_native_task_fragment(result);
+    validate_native_task_signature(fragment,result);
     return result;
 }
+std::shared_ptr<const TaskComputationBase> finalize_native_task_fragment(const NativeFragment &fragment,
+    std::vector<NativeTaskSource> sources, Schema output_schema) {
+    auto result=make_task_computation_base(assemble_native_task_fragment(fragment,std::move(sources),std::move(output_schema)));
+    validate_native_task_signature(fragment,result->fragment());
+    return result;
+}
+
 namespace {
 // A runtime-only batch adapter at an actual Shuffle output. DuckDB owns
 // pipelines, CTE consumption, scheduling and error/cancellation propagation.

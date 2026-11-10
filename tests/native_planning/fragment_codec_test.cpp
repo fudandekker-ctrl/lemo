@@ -181,6 +181,24 @@ void values_runtime_contracts() {
             for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names.at(i);
             const auto task=cspark::native_task_fragment(fragment,{},schema);
             require(task.format_version==14 && cspark::native_task_protocol(task)==21,"actual VALUES graph lost Task21");
+            const auto checked=cspark::finalize_native_task_fragment(fragment,{},schema);
+            require(cspark::same_native_task_fragment(task,checked->fragment()) &&
+                checked->encoded_fragment()==cspark::encode_native_task_fragment(task) &&
+                checked->required_protocol()==21,"leaf finalization changed VALUES plan or protocol");
+            auto bad_engine=fragment;bad_engine.engine_version="unsupported";
+            fails([&]{(void)cspark::finalize_native_task_fragment(bad_engine,{},schema);},"unsupported native fragment");
+            auto bad_schema=schema;bad_schema.front().name="forged";
+            fails([&]{(void)cspark::finalize_native_task_fragment(fragment,{},bad_schema);},"output schema differs");
+            auto empty_route=fragment;empty_route.values=false;
+            empty_route.range=cspark::NativeRangeContract{};empty_route.range->role=cspark::NativeRangeRole::Route;
+            empty_route.types.resize(1);empty_route.names.resize(1);
+            fails([&]{(void)cspark::native_task_fragment(empty_route,{},{});},"invalid schema width");
+            fails([&]{(void)cspark::finalize_native_task_fragment(empty_route,{},{});},"invalid schema width");
+            auto wire=checked->encoded_fragment();const auto version=wire.find("v2.0.0");
+            require(version!=std::string::npos,"finalized leaf lost engine identity");
+            wire.replace(version,6,"v0.0.0");
+            fails([&]{(void)cspark::decode_native_task_fragment(wire);},"unsupported native fragment");
+
             const auto decoded=cspark::decode_native_task_fragment(cspark::encode_native_task_fragment(task));
             require(decoded.values && decoded.sources.empty(),"VALUES Task codec lost zero-source capability");
             auto old=fragment;old.values=false;

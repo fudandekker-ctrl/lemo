@@ -12,7 +12,7 @@
 #include "cspark/worker/client.hpp"
 #include "cspark/master/stage_statistics.hpp"
 #include "cspark/master/materialization.hpp"
-#include "cspark/master/coordinator_checkpoint.hpp"
+#include "cspark/master/adaptive_plan_state.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include "cspark/storage/uri.hpp"
@@ -453,7 +453,7 @@ struct NetworkCoordinator::Impl {
             return active_plan==preparation_plan?preparation->before_stage(stage,selected_domain):std::optional<OptionalPreparation::Time>{};
         };
         std::set<uint32_t> checked_stages;
-        std::optional<AdaptivePlanState> adaptive_writer;
+        std::optional<AdaptivePlanState> adaptive_state;
         dag_callbacks.prepare = [&](uint32_t id) {
             if(!options.aqe_enabled){return;}
             if(table_mode){return;}
@@ -531,14 +531,14 @@ struct NetworkCoordinator::Impl {
             }
             if (!materialized || ((sink.shuffle_reads.empty() && !sink.physical_read) && !secondary)) {return;}
 
-            if(!adaptive_writer) {
-                adaptive_writer.emplace(active_plan);
+            if(!adaptive_state) {
+                adaptive_state.emplace(active_plan);
             }
             AdaptiveDecisionDiagnostic choice;
             check_cancelled();
             auto candidate_bases=task_bases;
             std::set<std::pair<uint32_t,uint32_t>> admitted_computations;
-            auto decision=adaptive_writer->select_and_append(plan(),id,*materialized,secondary,adaptive_rules,&choice,
+            auto decision=adaptive_state->select_and_append(plan(),id,*materialized,secondary,adaptive_rules,&choice,
                 physical_plan.get(),[&](const AdaptivePlanRevision &candidate) {
                     check_cancelled();
                     for(const auto stage_id:candidate.revised_stages) {
@@ -570,7 +570,7 @@ struct NetworkCoordinator::Impl {
                 return;
             }
 
-            const auto validated = adaptive_writer->validated_plan();
+            const auto validated = adaptive_state->validated_plan();
             // Retain the same immutable version used by admission. All owners
             // prepare/install on this serialized turn without copying the graph.
             auto next_plan = decision->snapshot;

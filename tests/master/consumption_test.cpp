@@ -5,7 +5,7 @@
 #include "cspark/master/query_service.hpp"
 #include "cspark/native_planning/query.hpp"
 #include "../native_query_fixture.hpp"
-#include "cspark/master/coordinator_checkpoint.hpp"
+#include "cspark/master/adaptive_plan_state.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/worker.hpp"
 #include "../../src/worker/result_store.hpp"

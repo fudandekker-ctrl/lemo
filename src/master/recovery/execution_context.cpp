@@ -1,4 +1,4 @@
-#include "cspark/master/coordinator_checkpoint.hpp"
+#include "cspark/master/adaptive_plan_state.hpp"
 #include "cspark/master/planning.hpp"
 #include <iomanip>
 #include <sstream>

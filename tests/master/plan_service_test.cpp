@@ -7,7 +7,7 @@
 #include "cspark/cli/sql_execution.hpp"
 #include "cspark/master/planning.hpp"
 #include "../native_query_fixture.hpp"
-#include "cspark/master/coordinator_checkpoint.hpp"
+#include "cspark/master/adaptive_plan_state.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/registration.hpp"
 #include "cspark/executor/executor.hpp"
