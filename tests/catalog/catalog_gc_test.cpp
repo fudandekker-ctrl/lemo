@@ -72,12 +72,14 @@ int main() {
         conflict([&] { reopened.seal_reference_groups(grouped.request_id, {grouped.metadata_uri}, {}); });
         check(reopened.commit(grouped).revision == 3 && reopened.snapshot_reference_index(grouped.table_id, 3)->groups.size() == 1,
               "commit lost hierarchical edges");
-        // Compatibility: expand and deduplicate the full closure, then replay historical backfill.
+        // Historical backfill still compares the full known closure without
+        // exposing a flat query or rewriting the hierarchical representation.
         const std::vector<std::string> expected_closure{external, leaf, grouped.metadata_uri, manifest.uri};
-        check(reopened.references(grouped.request_id).value() == expected_closure, "legacy write lookup lost expanded edges");
-        const auto closure = *reopened.snapshot_references(grouped.table_id, 3);
-        check(closure == expected_closure, "legacy snapshot lookup lost expanded edges");
-        reopened.backfill_references(grouped.table_id, 3, grouped.metadata_uri, closure);
+        reopened.backfill_references(grouped.table_id, 3, grouped.metadata_uri, expected_closure);
+        bool changed_backfill = false;
+        try { reopened.backfill_references(grouped.table_id, 3, grouped.metadata_uri, {grouped.metadata_uri}); }
+        catch (const CatalogConflict &) { changed_backfill = true; }
+        check(changed_backfill, "historical backfill accepted a changed closure");
         check(reopened.snapshot_reference_index(grouped.table_id, 3)->groups.size() == 1, "legacy backfill rewrote hierarchy");
         auto reuse = grouped; reuse.request_id = "reuse-group"; reuse.expected_revision = 3; reuse.metadata_uri = "s3://bucket/reuse.json";
         reopened.begin_write(reuse); reopened.reserve_files(reuse.request_id, {reuse.metadata_uri});
@@ -131,10 +133,13 @@ int main() {
         const auto large_index = group_restart.snapshot_reference_index(large.table_id, large_head.revision);
         check(large_index && large_index->roots.size() == 3 && large_index->groups.size() == 2,
               "large reference index flattened its leaf sets");
-        bool legacy_limit = false;
-        try { group_restart.snapshot_references(large.table_id, large_head.revision); }
-        catch (const std::runtime_error &) { legacy_limit = true; }
-        check(legacy_limit, "legacy lookup silently truncated a large index");
+        check(large_index->roots == std::vector<std::string>({large.metadata_uri, large_groups[0].uri, large_groups[1].uri}),
+              "large reference roots omitted or substituted an object");
+        for (size_t i = 0; i < large_groups.size(); ++i)
+            check(large_index->groups[i].uri == large_groups[i].uri &&
+                  large_index->groups[i].bytes == large_groups[i].bytes &&
+                  large_index->groups[i].sha256 == large_groups[i].sha256,
+                  "large reference index truncated or changed a group descriptor");
         // A legacy commit racing the first fence either blocks GC by creating an
         // unindexed snapshot, or loses to the durable strict-commit gate.
         for (int round = 0; round < 8; ++round) {

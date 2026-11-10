@@ -189,7 +189,7 @@ def call(connection, command, body='', timeout=5):
             elif magic=='CSPARK_CATALOG':
                 if version!=1:raise ValueError('unsupported fixture catalog version')
                 service='Catalog'
-                simple={'committed':'Committed','write-request':'WriteRequest','write-state':'WriteState','abort-write':'AbortWrite','published-files-v2':'PublishedFiles','published-files':'PublishedFiles','owned-files':'OwnedFiles','references':'References','reference-index':'ReferenceIndex','fence-orphan-files':'FenceOrphanFiles'}
+                simple={'committed':'Committed','write-request':'WriteRequest','write-state':'WriteState','abort-write':'AbortWrite','published-files-v2':'PublishedFiles','published-files':'PublishedFiles','owned-files':'OwnedFiles','reference-index':'ReferenceIndex','fence-orphan-files':'FenceOrphanFiles'}
                 if verb in ('commit','begin-write','abort-write-request'):
                     method={'commit':'Commit','begin-write':'BeginWrite','abort-write-request':'AbortWriteRequest'}[verb];request=catalog_commit(t)
                 elif verb=='load':
@@ -203,8 +203,8 @@ def call(connection, command, body='', timeout=5):
                 elif verb in ('record-published-file','record-published-file-v2'):
                     method='RecordPublishedFile';request=m.CatalogPublishedFile(request_id=t.text(),file=m.PublishedFile(uri=t.text(),bytes=t.number()))
                     if verb.endswith('-v2'):request.file.sha256=t.text()
-                elif verb in ('snapshot-references','snapshot-reference-index'):
-                    method='SnapshotReferences' if verb=='snapshot-references' else 'SnapshotReferenceIndex';request=m.CatalogRevisionRequest(table_id=t.text(),revision=t.number())
+                elif verb=='snapshot-reference-index':
+                    method='SnapshotReferenceIndex';request=m.CatalogRevisionRequest(table_id=t.text(),revision=t.number())
                 elif verb=='backfill-references':
                     method='BackfillReferences';request=m.BackfillReferencesRequest(table_id=t.text(),revision=t.number(),metadata_uri=t.text());request.uris.extend(t.text() for _ in range(t.number()))
                 else:raise ValueError('unsupported fixture catalog verb '+verb)
@@ -216,7 +216,6 @@ def call(connection, command, body='', timeout=5):
                     if method in ('BeginWrite','RebaseWrite','WriteState','AbortWrite','AbortWriteRequest'):return 'CSPARK_CATALOG 1 '+(['prepared','committed','aborted'][r.state] if r.HasField('state') else 'absent')
                     if method in ('PublishedFiles','FenceOrphanFiles'):return 'CSPARK_CATALOG 1 '+('published' if method=='PublishedFiles' else 'fenced')+' %s\n' % len(r.files)+''.join('%s %s %s\n' % (quote(x.uri),x.bytes,quote(x.sha256 or '-')) for x in r.files)
                     if method=='OwnedFiles':return 'CSPARK_CATALOG 1 files %s\n' % len(r.values)+'\n'.join(map(quote,r.values))
-                    if method in ('References','SnapshotReferences'):return 'CSPARK_CATALOG 1 references %s\n' % len(r.uris)+'\n'.join(map(quote,r.uris)) if r.sealed else 'CSPARK_CATALOG 1 unsealed'
                     return 'CSPARK_CATALOG 1 '+{'ReserveFiles':'reserved','RecordPublishedFile':'recorded','SealReferences':'sealed','BackfillReferences':'backfilled'}.get(method,'ok')
             elif magic=='CSPARK_METADATA':
                 service='Metadata'

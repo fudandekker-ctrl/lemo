@@ -27,6 +27,24 @@ RemoteTask definition_binding_from_wire(const wire::RemoteTask &,std::shared_ptr
 std::string broadcast_metadata_id(const wire::BroadcastInputMetadata &);
 std::optional<wire::BroadcastInputMetadata> take_broadcast_metadata(wire::RemoteTask &);
 void restore_broadcast_metadata(wire::RemoteTask &,const wire::BroadcastInputMetadata &);
+// A Worker-local checked definition. Executing Tasks alias the cache record
+// through computation(), preserving the existing credit lifetime.
+class CheckedTaskDefinition {
+public:
+    const std::shared_ptr<const TaskComputationBase> &computation() const;
+    bool matches(const wire::NativeTaskFragment &) const;
+    uint64_t bytes() const;
+    std::shared_ptr<const std::string> replay_computation(const RemoteTask &,
+        const std::function<std::shared_ptr<const std::string>()> &) const;
+private:
+    struct Impl;
+    std::shared_ptr<const Impl> impl_;
+    explicit CheckedTaskDefinition(std::shared_ptr<const Impl> value):impl_(std::move(value)) {}
+    friend std::shared_ptr<const CheckedTaskDefinition> make_checked_task_definition(
+        const wire::NativeTaskFragment &,const TaskIdentity &,const std::string &);
+};
+std::shared_ptr<const CheckedTaskDefinition> make_checked_task_definition(
+    const wire::NativeTaskFragment &,const TaskIdentity &,const std::string &);
 // Worker-local checked metadata, independent of the first Task's computation,
 // Attempt and total input count. Does not own a cache lease or canonical text.
 class CheckedBroadcastMetadata {

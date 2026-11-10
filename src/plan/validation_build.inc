@@ -45,7 +45,8 @@ static std::shared_ptr<ExecutionPlanValidation> build_validation_evidence(
                 require(task.native_variant<=stage.native_variants.size(),"unknown region Task variant");
                 const auto &fragment=plan_native_fragment(stage,task);require(is_native_region(fragment),"region Stage mixes ordinary variants");
                 const auto &base=proof->task_bases.at(task.native_variant);
-                validate_task_spec(base->bind(task,{"region-proof",stage.id,task.id,0},"/validate"));
+                task_binding_detail::validate(base->computation()->fragment(),*base->region(),
+                    task_binding_detail::view(task,stage.table_output),require);
                 proof->regions.emplace(task.native_variant,base->region());
                 const auto &region=*proof->regions.at(task.native_variant);
                 for(size_t n=0;n<region.nodes.size();++n) {

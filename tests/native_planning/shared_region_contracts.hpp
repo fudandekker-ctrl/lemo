@@ -136,7 +136,7 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
     PlanValidationReuse reuse;
     (void)validate_plan_reusing(plan,nullptr,proof,reuse);
     test::verify_validation_view(plan,proof);
-    for(unsigned fault=0;fault<8;++fault) {
+    for(unsigned fault=0;fault<20;++fault) {
         auto candidate=plan;
         if(fault==0)candidate.stages[0].tasks[0].inputs[0].uri+="-revision";
         if(fault==1)candidate.stages[0].tasks.push_back(candidate.stages[0].tasks.front());
@@ -146,6 +146,23 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
         if(fault==5)candidate.result_port=99;
         if(fault==6)candidate.strategy_reason+=" header revision";
         if(fault==7)candidate.stages[1].tasks[0].inputs[0].producer->stage_id=candidate.stages[1].id;
+        auto &binding=candidate.stages[0].tasks[0];
+        if(fault==8)binding.input_ports.push_back(binding.input_ports.front());
+        if(fault==9)binding.input_ports.front().inputs={0,0};
+        if(fault==10)binding.input_ports.front().inputs={999};
+        if(fault==11)binding.inputs.front().range=ParquetReadRange{3,2};
+        if(fault==12)binding.inputs.front().empty=true;
+        if(fault==13)binding.output_ports.clear();
+        if(fault==14)binding.output_ports.front().buckets=0;
+        if(fault==15)binding.output_ports.front().key_fields={99};
+        if(fault==16)binding.output_ports.front().port=99;
+        if(fault==17)binding.output_ports.front().partition=1;
+        if(fault==18)binding.inputs.push_back(binding.inputs.front());
+        if(fault==19)binding.input_ports.front().kind=static_cast<PartitionReadKind>(99);
+        if(fault>=8) {
+            bool rejected=false;try {(void)validate_plan(candidate);}catch(const std::exception &){rejected=true;}
+            check(rejected,"binding view accepted malformed port/layout/input contract");
+        }
         test::verify_validation_view(candidate,proof);
     }
 

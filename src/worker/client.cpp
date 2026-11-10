@@ -4,6 +4,7 @@
 #include "../transport/grpc_detail.hpp"
 #include "../protocol/worker_wire.hpp"
 #include "../protocol/result_wire.hpp"
+#include "archive_retry.hpp"
 #include "cspark/common/fingerprint.hpp"
 #include <mutex>
 #include <map>
@@ -268,22 +269,31 @@ std::future<std::string> NetworkClient::renew_result_async(const std::string &in
         RpcClass::Lifecycle,cancelled,std::move(completed));
 }
 std::shared_ptr<const wire::ArchivedResultRecord> NetworkClient::archive_result(const std::string &incarnation,
-    const std::string &key,uint64_t expires_at_ms,bool discard) {
+    const std::string &key,uint64_t expires_at_ms,bool discard,const CancellationContext &cancelled) {
     auto request=session_request<wire::ArchiveResultRequest>(incarnation);
     request.set_key(key);request.set_expires_at_ms(expires_at_ms);request.set_discard(discard);
     const auto until=std::chrono::steady_clock::now()+std::chrono::milliseconds(timeout_ms_);
-    for(;;) {
+    static worker_detail::ArchiveRetryRegistry retries;
+    auto lease=retries.acquire(endpoint_,incarnation);
+    for(unsigned attempt=0;attempt<worker_detail::ArchiveRetryRegistry::attempts;++attempt) {
+        auto turn=lease.enter(until,cancelled);
         const auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(until-std::chrono::steady_clock::now()).count();
         if(remaining<=0)throw WorkerBusy("result archive admission deadline expired");
         try {
-            auto reply=call_worker<wire::ArchiveResultReply>(endpoint_,static_cast<int>(remaining),request,&wire::Worker::Stub::ArchiveResult,RpcClass::Control);
-            return std::make_shared<const wire::ArchivedResultRecord>(reply.record());
+            wire::ArchiveResultReply reply;
+            // Local admission waits for a real permit release. Only an actual
+            // remote RESOURCE_EXHAUSTED response reaches the Busy retry branch.
+            unary(endpoint_,static_cast<int>(remaining),[&](auto channel,auto &context) {
+                return wire::Worker::NewStub(channel)->ArchiveResult(&context,request,&reply);
+            },RpcClass::Control,cancelled,true);
+            turn.success();return std::make_shared<const wire::ArchivedResultRecord>(reply.record());
         } catch(const WorkerBusy &) {
-            if(std::chrono::steady_clock::now()>=until)throw;
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            turn.busy();if(attempt+1==worker_detail::ArchiveRetryRegistry::attempts)throw;
         }
     }
+    throw WorkerBusy("result archive retry budget exhausted");
 }
+
 void NetworkClient::renew_result(const std::string &incarnation, const std::string &key, uint32_t lease_ms) {
     const auto result=call_worker<wire::Ack>(endpoint_,timeout_ms_,lease_request(incarnation,key,"",lease_ms),&wire::Worker::Stub::RenewResult, RpcClass::Lifecycle).state();
     require(result=="renewed","invalid renewal acknowledgement");
@@ -324,6 +334,8 @@ template<class T> struct WorkerReply {
 struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
     Endpoint endpoint;
     int timeout;
+    std::string incarnation;
+    bool scan_preparation=true;
     wire::SubmitTaskRequest request;
     std::function<std::shared_ptr<void>()> acquire;
     WorkerReply<int> reply;
@@ -344,7 +356,10 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
     }
     void finish(int value,std::exception_ptr error={}) {announce(false);reply.finish(value,error);}
     void ordinary_request() {
-        *request.mutable_task()=protobuf::to_wire(*original);use_definition=false;
+        request=session_request<wire::SubmitTaskRequest>(incarnation);
+        *request.mutable_task()=protobuf::to_wire(*original);
+        if(!scan_preparation)request.mutable_task()->clear_scan_keys();
+        use_definition=false;
     }
     void begin_definition() {
         try {
@@ -362,7 +377,7 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
                     if(metadata)metadata_id=protobuf::broadcast_metadata_id(*metadata);
                 }
             }
-            definition_key=endpoint.str()+"|"+request.incarnation()+"|"+original->registration+"|"+
+            definition_key=endpoint.str()+"|"+incarnation+"|"+original->registration+"|"+
                 original->spec.identity.query_id+"|"+std::to_string(original->spec.identity.stage_id)+"|"+definition->id+"|"+metadata_id;
             bool wait=false,ready=false,bypass=false;
             {std::lock_guard<std::mutex> lock(definitions->mutex);auto it=definitions->entries.find(definition_key);
@@ -385,18 +400,22 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
             if(bypass){ordinary_request();start();}else resume_definition(ready);
         }catch(...){finish(0,std::current_exception());}
     }
+    void rebuild_definition_request() {
+        definition_request.Clear();
+        definition_request.set_incarnation(incarnation);definition_request.set_owner(definitions->owner);
+        definition_request.set_definition_id(definition->id);
+        if(metadata || shared_metadata) {
+            *definition_request.mutable_binding()=metadata_binding;
+            definition_request.set_metadata_id(metadata_id);
+            if(!reference)*definition_request.mutable_metadata()=shared_metadata?*shared_metadata:*metadata;
+        }else *definition_request.mutable_binding()=protobuf::definition_binding_to_wire(*original);
+        if(!reference)*definition_request.mutable_definition()=definition->wire;
+    }
     void resume_definition(bool resident) {
         try {
             if(!resident && !definition_leader){ordinary_request();start();return;}
             use_definition=true;reference=resident;
-            definition_request.set_incarnation(request.incarnation());definition_request.set_owner(definitions->owner);
-            definition_request.set_definition_id(definition->id);
-            if(metadata || shared_metadata) {
-                *definition_request.mutable_binding()=metadata_binding;
-                definition_request.set_metadata_id(metadata_id);
-                if(!resident)*definition_request.mutable_metadata()=shared_metadata?*shared_metadata:*metadata;
-            }else *definition_request.mutable_binding()=protobuf::definition_binding_to_wire(*original);
-            if(!resident)*definition_request.mutable_definition()=definition->wire;
+            rebuild_definition_request();
             if(definition_request.ByteSizeLong()>metadata_limit) {
                 // The extra owner/reference envelope must not narrow the old
                 // complete request's legal message domain.
@@ -413,14 +432,19 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
         catch (const WorkerBusy &) { finish(submission_unknown ? 2 : 1); }
         catch (const NetworkError &) {
             submission_unknown |= sent;
-            if (attempts < 2) start();
+            if (attempts < 2) {
+                try {
+                    if(use_definition)rebuild_definition_request();else ordinary_request();
+                    start();
+                }catch(...) {finish(0,std::current_exception());}
+            }
             else finish(2);
         } catch (...) { finish(0, std::current_exception()); }
     }
     void start() {
         RpcTraceContext trace_context(trace_parent);
         ++attempts;
-        if (native_spec) check_native_capability(request.incarnation(), *native_spec);
+        if (native_spec) check_native_capability(incarnation, *native_spec);
         else send();
     }
     void check_native_capability(const std::string &incarnation, TaskSpec spec) {
@@ -437,7 +461,7 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
                         require(inventory.slots && inventory.slots <= 10000 && inventory.threads &&
                             inventory.memory_bytes && inventory.active_attempts.size() <= 4096, "invalid inventory");
                         validate_worker_resources(inventory.resource_config);
-                        if(inventory.scan_preparation_protocol!=1)self->request.mutable_task()->clear_scan_keys();
+                        if(inventory.scan_preparation_protocol!=1) {self->scan_preparation=false;self->request.mutable_task()->clear_scan_keys();}
                         if(self->request.task().broadcasts_size() && inventory.remote_protocol<9)
                             throw WorkerCapabilityError("Worker does not support Broadcast objects");
                         if(inventory.remote_protocol<10 && std::any_of(self->request.task().broadcasts().begin(),self->request.task().broadcasts().end(),
@@ -461,7 +485,7 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
             if(remaining<=0){lease.reset();finish(submission_unknown?2:1);return;}
             const int budget=static_cast<int>(std::min<int64_t>(timeout,remaining));
             if(use_definition) {
-                invoke_rpc_async<wire::DefinitionTaskResponse,wire::Worker::Stub>(endpoint,budget,definition_request,
+                invoke_rpc_async<wire::DefinitionTaskResponse,wire::Worker::Stub>(endpoint,budget,std::move(definition_request),
                     [](auto &stub,auto *context,auto *request,auto *response,auto done) {
                         stub.async()->SubmitDefinitionTask(context,request,response,std::move(done));
                     },[self=shared_from_this(),lease](wire::DefinitionTaskResponse response,std::exception_ptr error) mutable {
@@ -477,7 +501,7 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
                         }catch(...){self->finish(0,std::current_exception());}
                     });return;
             }
-            invoke_rpc_async<wire::Ack, wire::Worker::Stub>(endpoint, budget, request,
+            invoke_rpc_async<wire::Ack, wire::Worker::Stub>(endpoint, budget, std::move(request),
                 [](auto &stub, auto *context, auto *request, auto *response, auto done) {
                     stub.async()->SubmitTask(context, request, response, std::move(done));
                 }, [self = shared_from_this(), lease](wire::Ack ack, std::exception_ptr error) mutable {
@@ -529,12 +553,11 @@ std::future<int> NetworkClient::start_submit_async(const std::string &incarnatio
     auto call = std::make_shared<SubmitCall>();
     call->trace_parent=current_rpc_trace_parent();
     call->endpoint = endpoint_; call->timeout = timeout_ms_; call->acquire = std::move(acquire);
-    call->request = session_request<wire::SubmitTaskRequest>(incarnation);
+    call->incarnation=incarnation;call->scan_preparation=scan_preparation;
     auto owned=task;
     if(!scan_preparation)owned.scan_keys.clear();
     call->original=std::make_shared<const RemoteTask>(std::move(owned));call->definitions=std::move(definitions);call->metadata_enabled=broadcast_metadata;
     call->expires=std::min(until,std::chrono::steady_clock::now()+std::chrono::milliseconds(timeout_ms_*2));
-    if(!scan_preparation)call->request.mutable_task()->clear_scan_keys();
     call->reply.completed = std::move(completed);
     auto result = call->reply.promise.get_future();
     if (probe && task_native_fragment(task.spec)) call->native_spec = task.spec;

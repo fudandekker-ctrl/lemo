@@ -26,13 +26,10 @@ public:
 };
 class S3FileIO final : public FileIO {
 public:
-    explicit S3FileIO(std::filesystem::path extension_directory);
     std::string read_metadata(const std::string &uri) const override;
     std::string canonical_uri(const std::string &uri) const override;
     std::string scan_location(const std::string &uri) const override;
     void configure(DuckDBExecutor &executor) const override;
-private:
-    std::filesystem::path extension_directory_;
 };
 // Owns process-local native read capabilities; keep alive through all scans using them.
 // One namespace per instance. Only request_stop may run concurrently with use.

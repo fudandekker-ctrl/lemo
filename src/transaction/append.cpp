@@ -193,7 +193,7 @@ static CatalogSnapshot recover_table_write(CatalogClient &catalog, const LocalAp
     }
     LocalFileIO local;
     std::unique_ptr<FileIO> storage;
-    if (remote) storage = std::make_unique<S3FileIO>(request.extension_directory);
+    if (remote) storage = std::make_unique<S3FileIO>();
     else storage = std::make_unique<LocalFileIO>();
     const auto &io = *storage;
     const auto root = local.local_path(request.output_directory.string());

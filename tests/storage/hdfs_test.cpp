@@ -21,6 +21,7 @@
 #include <filesystem>
 #include <chrono>
 #include <iostream>
+#include <algorithm>
 #include <stdexcept>
 int main(int argc, char **argv) {
     try {
@@ -164,10 +165,13 @@ int main(int argc, char **argv) {
             });
             if (differences) throw std::runtime_error("distributed HDFS rows differ including duplicates/NULLs");
             cspark::CatalogStore store(std::filesystem::path(argv[7]) / "catalog.sqlite");
-            const auto refs = store.snapshot_references("hdfs-table", 2);
-            if (!refs || refs->size() != 5) throw std::runtime_error("nonempty HDFS reference set incomplete");
-            for (const auto &uri : *refs) if (uri.rfind("hdfs://", 0) != 0)
-                throw std::runtime_error("transport URL leaked into reference index");
+            const auto index = store.snapshot_reference_index("hdfs-table", 2);
+            const auto prefix = std::string("hdfs://") + argv[2] + '/';
+            std::vector<std::string> expected_roots{prefix + "table2.metadata.json", prefix + "list.avro",
+                prefix + "manifest.avro", prefix + "data-0.parquet", prefix + "data-1.parquet"};
+            std::sort(expected_roots.begin(), expected_roots.end());
+            if (!index || index->roots != expected_roots || !index->groups.empty())
+                throw std::runtime_error("nonempty HDFS reference index differs or contains transport URLs");
             return 0;
         }
         if (std::string(argv[5]) == "catalog-fixture") {
@@ -186,8 +190,9 @@ int main(int argc, char **argv) {
             });
             if (count != 0) throw std::runtime_error("empty HDFS table query differed from zero");
             cspark::CatalogStore store(std::filesystem::path(argv[7]) / "catalog.sqlite");
-            const auto refs = store.snapshot_references("hdfs-table", 1);
-            if (!refs || *refs != std::vector<std::string>{argv[3]}) throw std::runtime_error("HDFS references lost");
+            const auto index = store.snapshot_reference_index("hdfs-table", 1);
+            if (!index || index->roots != std::vector<std::string>{argv[3]} || !index->groups.empty())
+                throw std::runtime_error("empty HDFS reference index differs");
             return 0;
         }
         if (std::string(argv[5]) == "fixture") {

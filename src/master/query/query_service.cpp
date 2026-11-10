@@ -259,6 +259,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         } catch (...) { shutdown(); ::close(lock_fd); lock_fd=-1; throw; }
     }
     void shutdown() {
+        archive_stop.cancel();
         {
             std::unique_lock<std::mutex> guard(mutex); stopping=true;
             std::vector<std::shared_ptr<Query>> active;
@@ -386,6 +387,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         require(owner!=members.end(),"archived result Worker is not registered/ready");
         file.owner=owner->worker.endpoint;file.incarnation=owner->worker.incarnation;return file;
     }
+    CancellationSource archive_stop;
     void archive_result(Query &snapshot) {
         std::map<std::pair<std::string,std::string>,std::string> owners;
         for(auto &file:snapshot.remote_files) {
@@ -401,8 +403,16 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         }
         store_result_history(snapshot,false); // Recovery also owns partial handoffs.
         for(const auto &file:snapshot.remote_files) {
-            const auto receipt=NetworkClient(file.owner,std::max(3000,options.rpc_timeout_ms))
-                .archive_result(file.incarnation,file.key,snapshot.archive_expiry);
+            std::shared_ptr<const wire::ArchivedResultRecord> receipt;
+            try {
+                receipt=NetworkClient(file.owner,std::max(3000,options.rpc_timeout_ms))
+                    .archive_result(file.incarnation,file.key,snapshot.archive_expiry,false,
+                        CancellationContext{}.with(archive_stop.token()));
+            } catch(const Cancelled &) {
+                // Stopping the wait cannot assert rollback of a possibly
+                // durable Worker record; keep Publication's unknown outcome.
+                throw NetworkError("result archive interrupted during publication");
+            }
             require(receipt->key()==file.key && receipt->worker_id()==file.archive_worker && receipt->bytes()==file.bytes &&
                 receipt->sha256()==file.sha256 && receipt->expires_at_ms()==snapshot.archive_expiry,
                 "durable result receipt differs");

@@ -1,4 +1,5 @@
 #include "task_replay.hpp"
+#include "cspark/protocol/detail/task_binding_validation.hpp"
 #include "cspark/protocol/task.hpp"
 #include "cspark/storage/uri.hpp"
 #include "cspark/storage/immutable_file.hpp"
@@ -67,90 +68,23 @@ void check_identity(const TaskIdentity &id) {
 void check_spec(const TaskSpec &spec, const NativeTaskFragment *validated = nullptr) {
     const auto *fragment = task_native_fragment(spec);
     check_identity(spec.identity);
-    for (const auto &port : spec.output_ports)
-        require(port.key_fields.size()<=max_entries &&
-            (port.layout==OutputLayout::Hash ? !port.key_fields.empty() :
-             port.layout==OutputLayout::Range ? port.key_fields.size()==1 : port.key_fields.empty()),
-            "invalid output keys");
     require(fragment != nullptr, "native task fragment required");
     if (!spec.computation_base && (!validated || !same_native_task_fragment(*validated,*fragment)))
         validate_native_task_fragment(*fragment);
     check_path(spec.output_directory);
-    require(spec.inputs.size() <= max_entries && spec.input_ports.size() == fragment->sources.size(),
-        "native fragment input count mismatch");
-    require(!spec.output_ports.empty() && spec.output_ports.size() <= 128, "native output count");
-    std::set<uint32_t> output_ports;
     std::optional<NativeTaskRegion> owned_region;
     const auto *cached_region = spec.computation_base ? spec.computation_base->region().get() : nullptr;
     if (is_native_region(*fragment) && !cached_region) owned_region = decode_native_region(*fragment);
     const NativeTaskRegion empty_region;
     const auto &region = cached_region ? *cached_region : (owned_region ? *owned_region : empty_region);
-    require(spec.output_ports.size() == (region.nodes.empty() ? 1 : region.outputs.size()), "native output coverage");
-    if(fragment->offset || fragment->rank) { require(spec.output_ports.size()==1 && spec.output_ports[0].layout==OutputLayout::Single && !spec.table_output,"Offset output must be one materialization"); for(const auto &input:spec.inputs) require(!input.range,"Offset requires complete inputs"); }
-    for (const auto &output : spec.output_ports) {
-        require(output_ports.insert(output.port).second, "duplicate native output port");
-        const NativeTaskFragment *leaf_ptr=fragment;
-        if (!region.nodes.empty()) {
-            const auto found=std::find_if(region.outputs.begin(),region.outputs.end(),
-                [&](const auto &value){return value.port==output.port;});
-            require(found!=region.outputs.end(),"unknown native output port");
-            leaf_ptr=&region.nodes.at(found->node-1).fragment;
-        } else require(!output.port,"unknown native output port");
-        const auto &leaf=*leaf_ptr;
-        require(output.partition == 0, "native output partition must be zero");
-        if (output.layout == OutputLayout::Single)
-            require(output.buckets == 1 && output.key_fields.empty(), "invalid native Single output");
-        else {
-            require(leaf.format_version >= 2 && (output.layout == OutputLayout::Hash ||
-                (output.layout == OutputLayout::Range && leaf.range && leaf.range->role == NativeRangeRole::Route &&
-                 output.buckets == leaf.range->buckets)) && output.buckets && output.buckets <= 4096,
-                "unsupported native partitioned output");
-            for (auto id : output.hash_fields()) require(std::any_of(leaf.output_schema.begin(),leaf.output_schema.end(),
-                [&](const auto &f) { return f.id == id; }), "invalid native Hash key");
-        }
-        if (leaf.range) {
-            const auto &range = *leaf.range;
-            if (range.role == NativeRangeRole::Route) require(output.layout == OutputLayout::Range &&
-                output.buckets == range.buckets && output.single_key() == leaf.output_schema[range.bucket_column].id,
-                "native Range Route output layout");
-            else require(output.layout == OutputLayout::Single, "native Range Sort/Bounds output layout");
-        }
+    task_binding_detail::validate(*fragment,region,spec,require);
+    // These are actual staging locations and byte declarations. Plan validation
+    // has no such fields and never fabricates paths to satisfy this contract.
+    for(const auto &input:spec.inputs) {
+        if(!input.uri.empty()) require(input.path.empty() && !input.bytes,"invalid native object input");
+        else if(input.empty) require(input.path.empty() && !input.bytes,"invalid native empty input");
+        else check_path(input.path);
     }
-    const auto &output = spec.output_ports.front();
-    if(spec.result_port) {
-        require(!spec.table_output,"query result cannot be a table output");
-        require(std::any_of(spec.output_ports.begin(),spec.output_ports.end(),[&](const auto &port) {
-            return port.port==*spec.result_port;
-        }),"query result port is missing");
-    }
-    if(spec.table_output) {
-        const auto &table=*spec.table_output;validate_schema(table.schema);
-        require(spec.output_ports.size()==1 && table.port==output.port && output.layout==OutputLayout::Single &&
-            table.schema.size()==fragment->output_schema.size(),"invalid native table output layout/width");
-        for(size_t i=0;i<table.schema.size();++i)
-            require(table.schema[i].id<=INT32_MAX && table.schema[i].type==fragment->output_schema[i].type,
-                "native table output target type/field ID mismatch");
-    }
-    std::set<uint32_t> ports, indices;
-    for (const auto &port : spec.input_ports) {
-        require(ports.insert(port.port).second && !port.inputs.empty(), "invalid native input port");
-        require(std::any_of(fragment->sources.begin(), fragment->sources.end(),
-            [&](const auto &source) { return source.port == port.port; }), "unknown native input port");
-        for (auto index : port.inputs) {
-            require(index < spec.inputs.size() && indices.insert(index).second, "native input coverage/overlap");
-            const auto &input = spec.inputs[index];
-            if(input.range)require(!input.empty && input.range->begin<input.range->end && input.range->end<=uint64_t(INT64_MAX),
-                "invalid native file range");
-            if (!input.uri.empty()) {
-                validate_object_uri(input.uri);
-                require(input.path.empty() && !input.bytes && !input.empty, "invalid native object input");
-                continue;
-            }
-            if (input.empty) require(input.path.empty() && !input.bytes, "invalid native empty input");
-            else check_path(input.path);
-        }
-    }
-    require(indices.size() == spec.inputs.size(), "unassigned native input");
 }
 
 template<class Writer> void schema(Writer &out, const char *name, const Schema &columns) {

@@ -239,6 +239,15 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
     TaskSpecValidator base_validator;
     base_validator.validate(request.spec);
     base_validator.validate(based.spec);
+    auto invalid_envelope=based.spec;invalid_envelope.identity.query_id.clear();
+    rejects([&]{validate_task_spec(invalid_envelope);});
+    invalid_envelope=based.spec;invalid_envelope.output_directory="relative-output";
+    rejects([&]{validate_task_spec(invalid_envelope);});
+    invalid_envelope=based.spec;invalid_envelope.inputs.front().uri.clear();
+    invalid_envelope.inputs.front().empty=false;invalid_envelope.inputs.front().path="relative-input";
+    rejects([&]{validate_task_spec(invalid_envelope);});
+    invalid_envelope=based.spec;invalid_envelope.result_port=UINT32_MAX;
+    rejects([&]{validate_task_spec(invalid_envelope);});
     auto invalid_binding = based.spec; invalid_binding.input_ports.front().inputs = {1};
     rejects([&] { base_validator.validate(invalid_binding); });
     base_validator.validate(request.spec);

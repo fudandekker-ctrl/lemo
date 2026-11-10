@@ -143,19 +143,6 @@ void validate_groups(Database &db, const std::string &request) {
     Statement groups(db, "SELECT uri FROM write_reference_groups WHERE request_id=?"); groups.bind(1, request);
     while (groups.next()) validate_group(db, request, groups.text(0));
 }
-std::set<std::string> expanded_write(Database &db, const std::string &request) {
-    std::set<std::string> keys;
-    Statement refs(db, "SELECT uri FROM write_references WHERE request_id=? UNION "
-        "SELECT m.leaf FROM write_reference_groups r JOIN reference_group_members m ON m.uri=r.uri WHERE r.request_id=?");
-    refs.bind(1, request); refs.bind(2, request);
-    size_t bytes = 0;
-    while (refs.next()) {
-        const auto key = refs.text(0); bytes += key.size();
-        require(keys.size() < 10000 && bytes <= 1024 * 1024, "expanded references exceed legacy API limit; use reference_index");
-        keys.insert(key);
-    }
-    return keys;
-}
 std::set<std::string> expanded_snapshot(Database &db, const std::string &table, int64_t revision) {
     std::set<std::string> keys;
     Statement refs(db, "SELECT uri FROM snapshot_references WHERE table_id=? AND revision=? UNION "
@@ -165,7 +152,7 @@ std::set<std::string> expanded_snapshot(Database &db, const std::string &table, 
     size_t bytes = 0;
     while (refs.next()) {
         const auto key = refs.text(0); bytes += key.size();
-        require(keys.size() < 10000 && bytes <= 1024 * 1024, "expanded references exceed legacy API limit; use snapshot_reference_index");
+        require(keys.size() < 10000 && bytes <= 1024 * 1024, "historical backfill closure exceeds 10000 references or 1 MiB");
         keys.insert(key);
     }
     return keys;
@@ -677,17 +664,6 @@ void CatalogStore::seal_references(const std::string &request_id, const std::vec
     Statement mark(db, "INSERT INTO reference_sets VALUES(?)"); mark.bind(1, request_id); mark.next();
     transaction.commit();
 }
-std::optional<std::vector<std::string>> CatalogStore::references(const std::string &request_id) const {
-    valid_text(request_id); Database db(database_); Transaction transaction(db, false);
-    Statement intent(db, "SELECT 1 FROM write_intents WHERE request_id=?"); intent.bind(1, request_id);
-    require(intent.next(), "unknown write intent");
-    Statement sealed(db, "SELECT 1 FROM reference_sets WHERE request_id=?"); sealed.bind(1, request_id);
-    std::optional<std::vector<std::string>> result;
-    if (sealed.next()) {
-        const auto keys = expanded_write(db, request_id); result.emplace(keys.begin(), keys.end());
-    }
-    transaction.commit(); return result;
-}
 void CatalogStore::backfill_references(const std::string &table_id, int64_t revision, const std::string &metadata_uri,
     const std::vector<std::string> &uris) const {
     valid_text(table_id); require(revision > 0, "invalid snapshot revision");
@@ -723,19 +699,6 @@ void CatalogStore::backfill_references(const std::string &table_id, int64_t revi
     Statement mark(db, "INSERT INTO snapshot_reference_sets VALUES(?,?)");
     mark.bind(1, table_id); mark.bind(2, revision); mark.next();
     transaction.commit();
-}
-std::optional<std::vector<std::string>> CatalogStore::snapshot_references(const std::string &table_id, int64_t revision) const {
-    valid_text(table_id); require(revision > 0, "invalid snapshot revision");
-    Database db(database_); Transaction transaction(db, false);
-    Statement snapshot(db, "SELECT 1 FROM snapshots WHERE table_id=? AND revision=?");
-    snapshot.bind(1, table_id); snapshot.bind(2, revision); require(snapshot.next(), "snapshot not found");
-    Statement sealed(db, "SELECT 1 FROM snapshot_reference_sets WHERE table_id=? AND revision=?");
-    sealed.bind(1, table_id); sealed.bind(2, revision);
-    std::optional<std::vector<std::string>> result;
-    if (sealed.next()) {
-        const auto keys = expanded_snapshot(db, table_id, revision); result.emplace(keys.begin(), keys.end());
-    }
-    transaction.commit(); return result;
 }
 std::vector<PublishedFile> CatalogStore::fence_orphan_files(const std::string &request_id) const {
     valid_text(request_id); Database db(database_); db.exec("PRAGMA synchronous=FULL"); Transaction transaction(db, true);

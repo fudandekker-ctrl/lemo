@@ -18,7 +18,9 @@ Master 在当前计划中按 Stage 和计算变体持有 `StageTaskBase`：公�
 
 定义指纹由 `cspark-task-definition-v1` 域及完整 NativeTaskFragment protobuf 值生成，包含原生版本、引擎/build、Schema、Region 与计算合同。Backend 为该查询派发域独立生成 owner，作为正式字段发送，不借用诊断 master_session。缓存键为 registration、owner、query、Stage 和指纹；incarnation 在每次 RPC 外围检查。相同内容的 variant 可共享，变化的内容必须换指纹。输入位置、完整 Exchange/Broadcast 证明、输出与表写合同仍逐 Task 传递和校验，最低 Task 能力按完整绑定推导。
 
-首发完整请求仍直接沿原 Task 接纳执行；缓存额度拒绝不增加一次回退 RPC。后续引用必须先借用受检 base，再校验动态绑定并生成原 canonical。完整与引用请求最终交给同一 TaskRuntime；同 Attempt 不同内容仍拒绝，终态回执不改为只比较摘要。引用 miss 明确表示本次未新增接纳，不能覆盖先前发送未知；同身份、同目标完整回退一次后使用原重试/排空规则。坏指纹、非法绑定及围栏失败不是 miss。
+首发完整请求仍直接沿原 Task 接纳执行；缓存额度拒绝不增加一次回退 RPC。后续引用必须先借用受检 base，再校验动态绑定并生成原 canonical；公共计算的外层转义字节可按[Worker精确重放凭据共享](../../design/worker.md#worker-精确重放凭据共享)惰性复用，动态字段及精确比较保留。重复完整定义必须逐字节匹配缓存中的protobuf表示，不能只凭definition_id命中。完整与引用请求最终交给同一 TaskRuntime；同 Attempt 不同内容仍拒绝，终态回执不改为只比较摘要。引用 miss 明确表示本次未新增接纳，不能覆盖先前发送未知；同身份、同目标完整回退一次后使用原重试/排空规则。坏指纹、非法绑定及围栏失败不是 miss。
+
+Task提交客户端将已构造的protobuf请求移动给在途RPC，由RPC持有至回调退出；正常发送不再深拷贝一份请求。提交回复未知时，沿原重试次数从保留的不可变Task及原完整/引用模式重建，保持同一incarnation、Attempt、base身份与动态绑定；引用miss仍按原完整请求回退。旧节点已触发的辅助字段省略在重建后保留。重建不重新发现位置、不重新取得当前计划，也不改变原截止时间、发送额度及未知接纳判断；此优化不新增共享请求缓存或wire版本。
 
 Master 按精确 Worker 注册代与定义合并首发，等待者仍持有原派发计费，通过完成事件恢复；取消 Stage/Query 立即结束未发送等待者。等待及回退不重置原接纳期限，不增加线程、Worker 发送额度或缓存本地性优先级。驻留确认仅作提示，miss 后该查询内的对应提示退回完整请求，不循环补装。Worker 只允许同键一个缓存装载；重复完整调用在装载未完成时仍可走独立完整校验/接纳，不阻塞控制线程等待缓存。
 
@@ -72,7 +74,7 @@ Worker接纳后的canonical可用私有分段凭据共享公共字节；wire与�
 
 旧 SQL Task 专属的 compute-profile 文件、Profile RPC 和 master 自动收集回调已删除；AttemptTimings 与选中输出统计继续沿现有接口提供。
 
-计划内批量校验按 Stage/variant 复用受检不可变 `StageTaskBase`，逐 Task 绑定身份、路径、输入和输出布局；快照保留这些base供描述、派发和结果验收共享，不逐Task复制计算payload。输入绑定变化仍重新检查；计算或表输出合同变化重新创建base。`TaskSpecValidator` 保留给独立值调用者，只复用最近一次完全相同片段的合法性检查；两种路径都逐项检查Task动态合同，失败不更新证据。没有跨查询计算复用；Worker可选驻留定义按上节复用。Worker接纳中的[单请求计算复用](../../design/worker.md#admission-computation-reuse)沿既有不可变base实施。独立片段的公开编解码和网络入口仍完整校验。
+计划内批量校验按 Stage/variant 复用受检不可变 `StageTaskBase`，直接读取外层 Region/内部叶的绑定视图，检查输入、端口、输出布局及动作约束，不构造临时 TaskSpec 或虚构身份/路径。快照保留这些base供描述、派发和结果验收共享，不逐Task复制计算payload。实际派发仍绑定真实身份、路径和输入；真实 TaskSpec 入口在共享绑定规则之外完整检查身份、实际位置及字节声明。输入绑定变化仍重新检查；计算或表输出合同变化重新创建base。`TaskSpecValidator` 保留给独立值调用者，只复用最近一次完全相同片段的合法性检查；计划和运行请求路径分别逐项检查所在边界的动态合同，失败不更新证据。没有跨查询计算复用；Worker可选驻留定义按上节复用。Worker接纳中的[单请求计算复用](../../design/worker.md#admission-computation-reuse)沿既有不可变base实施。独立片段的公开编解码和网络入口仍完整校验。
 
 
 ### Remote9 广播对象

@@ -70,10 +70,8 @@ public:
                                const std::vector<PublishedFile> &groups) const;
     std::optional<ReferenceIndex> reference_index(const std::string &request_id) const;
     std::optional<ReferenceIndex> snapshot_reference_index(const std::string &table_id, int64_t revision) const;
-    std::optional<std::vector<std::string>> references(const std::string &request_id) const;
     void backfill_references(const std::string &table_id, int64_t revision, const std::string &metadata_uri,
         const std::vector<std::string> &uris) const;
-    std::optional<std::vector<std::string>> snapshot_references(const std::string &table_id, int64_t revision) const;
     // Permanently fences eligible acknowledged objects of an Aborted write.
     // Enables mandatory indexed commits. Does not perform storage deletion.
     std::vector<PublishedFile> fence_orphan_files(const std::string &request_id) const;

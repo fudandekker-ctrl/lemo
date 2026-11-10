@@ -27,7 +27,7 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-void configure_httpfs(DuckDBExecutor &executor, const std::filesystem::path &extension_directory = {});
+void configure_httpfs(DuckDBExecutor &executor);
 // Uses process-local configuration; credentials never enter plans or protocols.
-void configure_s3(DuckDBExecutor &executor, const std::filesystem::path &extension_directory = {});
+void configure_s3(DuckDBExecutor &executor);
 } // namespace cspark

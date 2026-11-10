@@ -67,5 +67,8 @@ TaskTextParts task_text_parts(const TaskSpec &);
 using TaskReplayBody=std::function<TaskReplayProof::Bytes(const RemoteTask &,size_t,bool,
     const std::function<TaskReplayProof::Bytes()> &)>;
 std::string encode_broadcast_replay_body(const BroadcastObject &,bool empty_counts);
-TaskReplayProof make_task_replay(const RemoteTask &,const TaskReplayShare &,const TaskReplayBody &prepared = {});
+using TaskReplayComputation=std::function<TaskReplayProof::Bytes(const RemoteTask &,
+    const std::function<TaskReplayProof::Bytes()> &)>;
+TaskReplayProof make_task_replay(const RemoteTask &,const TaskReplayShare &,const TaskReplayBody &prepared = {},
+    const TaskReplayComputation &computation = {});
 } // namespace cspark

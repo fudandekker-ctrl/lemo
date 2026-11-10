@@ -305,7 +305,7 @@ int main(int argc, char **argv) {
         catalog_server.start(); CatalogClient catalog(catalog_server.endpoint());
         CatalogCommit commit{"initial", id, "orders", 0, initial, raw_schema()}; catalog.commit(commit);
         std::unique_ptr<FileIO> io;
-        if (remote) io = std::make_unique<S3FileIO>(argv[2]); else io = std::make_unique<LocalFileIO>();
+        if (remote) io = std::make_unique<S3FileIO>(); else io = std::make_unique<LocalFileIO>();
         if(remote) {
             const auto uri=std::getenv("CSPARK_TEST_S3_NO_STATS");
             check(uri!=nullptr,"missing no-statistics S3 fixture");
@@ -363,8 +363,9 @@ int main(int argc, char **argv) {
                 pid_t pid; check(posix_spawn(&pid, argv[3], nullptr, nullptr, child.data(), environ) == 0, "cannot launch S3 backfill");
                 int status = 0; check(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0, "S3 backfill CLI failed");
             }
-            check(catalog.snapshot_references(id, 3) == std::optional<std::vector<std::string>>(
-                collect_iceberg_references(second, id, argv[2], *io)), "S3 backfill index differs");
+            const auto backfilled = catalog.snapshot_reference_index(id, 3);
+            check(backfilled && backfilled->roots == collect_iceberg_references(second, id, argv[2], *io) &&
+                backfilled->groups.empty(), "S3 backfill index differs");
             check(catalog.load("orders").revision == 3, "backfill changed table head");
             std::cout << "PASS remote historical reachability, deleted entries, invalid graphs and idempotent CLI backfill\n";
         }
