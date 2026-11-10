@@ -142,9 +142,29 @@ void validate_remote_envelope(const RemoteTask &task) {
 }
 }
 namespace {
+void write_broadcast_replay_body(std::ostream &out,const BroadcastObject &object,bool empty_counts) {
+    out << std::quoted(object.id) << ' ' << std::quoted(object.version) << ' ' << object.port << ' ' << object.schema.size() << '\n';
+    for(const auto &f:object.schema)out << f.id << ' ' << std::quoted(f.name) << ' ' << unsigned(f.type.kind)
+        << ' ' << f.type.precision << ' ' << f.type.scale << storage_type_suffix(f.type) << ' ' << f.nullable << '\n';
+    out << object.blocks.size() << '\n';
+    for(const auto &b:object.blocks)out << b.input << ' ' << std::quoted(b.producer.query_id) << ' '
+        << b.producer.stage_id << ' ' << b.producer.task_id << ' ' << b.producer.attempt_id << ' '
+        << std::quoted(b.incarnation) << ' ' << b.port << ' ' << b.partition << '\n';
+    if(empty_counts) {
+        out << object.empty_blocks.size() << '\n';
+        for(const auto &b:object.empty_blocks)out << b.input << ' ' << std::quoted(b.producer.query_id) << ' '
+            << b.producer.stage_id << ' ' << b.producer.task_id << ' ' << b.producer.attempt_id << ' '
+            << std::quoted(b.incarnation) << ' ' << b.port << ' ' << b.partition << '\n';
+    }
+}
+} // namespace
+std::string encode_broadcast_replay_body(const BroadcastObject &object,bool empty_counts) {
+    std::ostringstream out;write_broadcast_replay_body(out,object,empty_counts);return out.str();
+}
+namespace {
 void write_remote_task(std::ostringstream &out,const RemoteTask &task,
     const std::function<void(std::ostringstream &)> &spec,
-    const std::function<void(std::ostringstream &,const std::string &)> &broadcast_body = {}) {
+    const std::function<void(std::ostringstream &,size_t,const BroadcastObject &,bool)> &broadcast_body = {}) {
     validate_remote_envelope(task);
     const bool scan_v11 = !task.scan_keys.empty();
     const bool objects_v9 = scan_v11 || !task.broadcasts.empty();
@@ -182,22 +202,10 @@ void write_remote_task(std::ostringstream &out,const RemoteTask &task,
     }
     if(objects_v9) {
         out << "broadcast_objects " << task.broadcasts.size() << '\n';
-        for(const auto &object:task.broadcasts) {
-            std::ostringstream buffer;std::ostream &body=broadcast_body?buffer:out;
-            body << std::quoted(object.id) << ' ' << std::quoted(object.version) << ' ' << object.port << ' ' << object.schema.size() << '\n';
-            for(const auto &f:object.schema)body << f.id << ' ' << std::quoted(f.name) << ' ' << unsigned(f.type.kind)
-                << ' ' << f.type.precision << ' ' << f.type.scale << storage_type_suffix(f.type) << ' ' << f.nullable << '\n';
-            body << object.blocks.size() << '\n';
-            for(const auto &b:object.blocks)body << b.input << ' ' << std::quoted(b.producer.query_id) << ' '
-                << b.producer.stage_id << ' ' << b.producer.task_id << ' ' << b.producer.attempt_id << ' '
-                << std::quoted(b.incarnation) << ' ' << b.port << ' ' << b.partition << '\n';
-            if(objects_v10) {
-                body << object.empty_blocks.size() << '\n';
-                for(const auto &b:object.empty_blocks)body << b.input << ' ' << std::quoted(b.producer.query_id) << ' '
-                    << b.producer.stage_id << ' ' << b.producer.task_id << ' ' << b.producer.attempt_id << ' '
-                    << std::quoted(b.incarnation) << ' ' << b.port << ' ' << b.partition << '\n';
-            }
-            if(broadcast_body)broadcast_body(out,buffer.str());
+        for(size_t i=0;i<task.broadcasts.size();++i) {
+            const auto &object=task.broadcasts[i];
+            if(broadcast_body)broadcast_body(out,i,object,objects_v10);
+            else write_broadcast_replay_body(out,object,objects_v10);
         }
     }
     if(scan_v11) out << "scan_keys " << std::quoted(encode_scan_key_domains(task.scan_keys)) << '\n';
@@ -207,7 +215,7 @@ std::string encode_remote_task(const RemoteTask &task) {
     const auto encoded=encode_task_spec(task.spec);
     std::ostringstream out;write_remote_task(out,task,[&](auto &target){target<<std::quoted(encoded);});return out.str();
 }
-TaskReplayProof make_task_replay(const RemoteTask &task,const TaskReplayShare &share) {
+TaskReplayProof make_task_replay(const RemoteTask &task,const TaskReplayShare &share,const TaskReplayBody &prepared) {
     if(!share || !task.spec.computation_base)return TaskReplayProof(encode_remote_task(task));
     std::vector<TaskReplayProof::Bytes> pieces;bool refused=false;
     const auto flush=[&](std::ostringstream &out) {
@@ -224,7 +232,14 @@ TaskReplayProof make_task_replay(const RemoteTask &task,const TaskReplayShare &s
         const auto spec=task_text_parts(task.spec);
         target<<'"'<<replay_bytes(spec.prefix,true);common(target,*spec.computation,true);
         target<<replay_bytes(spec.suffix,true)<<'"';
-    },[&](auto &target,const auto &body){common(target,body,false);});
+    },[&](auto &target,size_t index,const BroadcastObject &object,bool empty_counts) {
+        if(refused)return;
+        flush(target);
+        const auto build=[&] {return share(encode_broadcast_replay_body(object,empty_counts),false);};
+        auto bytes=prepared?prepared(task,index,empty_counts,build):build();
+        if(!bytes)refused=true;
+        else pieces.push_back(std::move(bytes));
+    });
     flush(out);
     // The complete codec remains the legal path for refused/oversized sharing.
     if(refused || pieces.size()>256)return TaskReplayProof(encode_remote_task(task));

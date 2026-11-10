@@ -193,3 +193,6 @@ AQE 保留 query/header 兼容、合成 ID 碰撞及上限的全量回退、完�
 发布时 main 又推进到 `970a6cb7`，首次普通 push 因非快进被拒绝，未强推。该主线清理 Region 过渡构造和升级门禁；整合保留 checked-only AQE 接口及原始来源权威，并将替换子计算接回本批 `encoded.checked`，普通分支不重复创建基底。独立固定快照复审无剩余问题。最终整合制品的 `runs/test-runner/20261110T055117Z-69853d3b/report.json` 同一 15 项范围回归全部通过。
 
 最终远端 Q4 报告为 `runs/nightly/20261110t055632z-86e12f9d/nightly.html`：完整结果与公开描述和原参考字节一致，EXPLAIN 仅16行协议声明随主线变化（15行76→36、1行76→49），其他所有行完全一致，不能写成完整EXPLAIN字节一致。主线现按子计算能力推导协议，本批不恢复Task76升级门禁。执行仍为17 Stage /155 Attempt，oracle、trace与清理均通过。原始签名、逐行差异和来源核对保存在 `runs/leaf-finalization/final-assessment.json`；前一轮整合结果保留，不能替代最终制品。该证据不证明全99 SQL、稳定性能或AQE最终wire逐字节一致。
+
+
+随后 main 的 `05d0456e` 含 Broadcast 元数据/重放缓存增量，第二次普通 push 因非快进被拒绝，已保留该增量无冲突整合。本次编译器/测试实现不变；独立交互复审确认外部计算验收及绑定检查保留。`runs/test-runner/20261110T060042Z-a5fbfb38/report.json` 的 task_definition、native_fragment_network、task_protocol 三项补测通过。最终整合制品 `20261110t060052z-1d73d6be` 与已审改动文件摘要一致；最新 Q4 `runs/nightly/20261110t060423z-c5f5e757/nightly.html` 的完整结果、公开描述、EXPLAIN 与前述 Region 整合轮逐字节一致，17 Stage /155 Attempt、oracle、trace 和清理通过。完整核对在 `runs/leaf-finalization/broadcast-assessment.json`，与最初参考比较时仍保留主线协议声明差异，不外推全99或稳定性能。
