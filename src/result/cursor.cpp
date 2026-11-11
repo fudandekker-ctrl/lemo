@@ -42,11 +42,12 @@ std::shared_ptr<const wire::ResultBatch> ResultCursor::fetch_batch_shared(uint64
             wire_text::require(next_!=UINT64_MAX,"cursor sequence exhausted");
             last_=std::move(response);++next_;ended_=last_->end();return last_;
         }
-        ResultBatch batch;batch.sequence=sequence;batch.columns=descriptor_.schema.size();
+        auto response=std::make_shared<wire::ResultBatch>();
+        response->set_sequence(sequence);response->set_columns(descriptor_.schema.size());
         // Bound sequence/column/EOF and the enclosing typed fetch response.
         // Each row size is computed once; there is no repeated batch copying.
         size_t bytes=32;
-        while(batch.rows.size()<descriptor_.limits.rows) {
+        while(static_cast<size_t>(response->rows_size())<descriptor_.limits.rows) {
             while(!pending_ && file_index_<files_.size()) {
                 if(stopping_)throw Cancelled();
                 if(!stream_) {
@@ -55,24 +56,26 @@ std::shared_ptr<const wire::ResultBatch> ResultCursor::fetch_batch_shared(uint64
                     std::atomic_store(&stream_,std::make_shared<ParquetResultStream>(instance_,file,descriptor_.schema,ResultStreamStart::Deferred));
                 }
                 if(stopping_) {stream_->request_stop();throw Cancelled();}
-                pending_=stream_->next();
+                if(auto row=stream_->next()) {
+                    pending_=std::make_unique<wire::ResultRow>(protobuf::to_wire(*row));
+                    pending_bytes_=pending_->ByteSizeLong()+8;
+                }
                 if(!pending_) {
                     std::atomic_store(&stream_,std::shared_ptr<ParquetResultStream>{});
                     release_file();
                     ++file_index_;
                 }
             }
-            if(!pending_) {batch.end=true;break;}
-            const auto size=protobuf::to_wire(*pending_).ByteSizeLong()+8;
-            if(bytes+size>descriptor_.limits.bytes) {
-                wire_text::require(!batch.rows.empty(),"one result row exceeds negotiated batch bytes");break;
+            if(!pending_) {response->set_end(true);break;}
+            if(bytes+pending_bytes_>descriptor_.limits.bytes) {
+                wire_text::require(response->rows_size()!=0,"one result row exceeds negotiated batch bytes");break;
             }
-            bytes+=size;batch.rows.push_back(std::move(*pending_));pending_.reset();
+            bytes+=pending_bytes_;response->add_rows()->Swap(pending_.get());pending_.reset();
+            pending_bytes_=0;
         }
         if(stopping_)throw Cancelled();
-        auto response=std::make_shared<const wire::ResultBatch>(protobuf::to_wire(batch));
         wire_text::require(next_!=UINT64_MAX,"cursor sequence exhausted");
-        last_=std::move(response);++next_;ended_=batch.end;
+        last_=std::move(response);++next_;ended_=last_->end();
         if(ended_)std::atomic_store(&stream_,std::shared_ptr<ParquetResultStream>{});
         return last_;
     } catch(const std::exception &e) {

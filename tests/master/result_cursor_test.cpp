@@ -45,6 +45,19 @@ int main() {
         ResultCursor small(instance,oversized.string(),{"result-small",schema,{1,256}});
         check(protobuf::from_wire(*small.fetch_batch_shared(0),{1,256}).rows[0][0]=="0");
         rejects([&]{small.fetch_batch_shared(1);});rejects([&]{small.fetch_batch_shared(1);});small.close();
+        // Three 100-byte cells fit one at a time under the existing byte
+        // accounting. A row deferred at a byte boundary survives replay.
+        const auto boundary=root/"boundary.parquet";
+        db.query("COPY (SELECT i::BIGINT n,repeat('x',100) label FROM range(3) t(i)) TO "+sql_string(boundary.string())+" (FORMAT PARQUET)");
+        ResultCursor bounded(instance,boundary.string(),{"result-boundary",schema,{17,256}});
+        for(uint64_t seq=0;seq<3;++seq) {
+            const auto batch=bounded.fetch_batch_shared(seq);
+            check(batch->rows_size()==1 && batch->rows(0).cells(0).value()==std::to_string(seq));
+            check(batch->rows(0).cells(1).value()==std::string(100,'x'));
+            check(batch->ByteSizeLong()+32<=256 && bounded.fetch_batch_shared(seq)==batch);
+            check(batch->end()==(seq==2));
+        }
+        bounded.close();
         const auto empty=root/"empty.parquet";
         db.query("COPY (SELECT NULL::BIGINT AS n, NULL::VARCHAR AS label WHERE FALSE) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
         ResultCursor parts(instance,std::vector<std::string>{empty.string(),file.string(),empty.string(),file.string(),empty.string()},descriptor);

@@ -6,7 +6,7 @@
 #include <functional>
 #include <vector>
 
-namespace cspark::wire { class ResultBatch; }
+namespace cspark::wire { class ResultBatch; class ResultRow; }
 namespace cspark {
 // One consuming cursor per immutable result. Last response is retained for a
 // lost-response retry; a later sequence acknowledges and replaces it.
@@ -40,7 +40,8 @@ private:
     ResultDescriptor descriptor_;
     std::mutex mutex_;
     std::shared_ptr<ParquetResultStream> stream_;
-    std::optional<ResultRow> pending_;
+    std::unique_ptr<wire::ResultRow> pending_;
+    size_t pending_bytes_ = 0;
     std::shared_ptr<const wire::ResultBatch> last_;
     std::string failure_;
     std::string failure_state_;
