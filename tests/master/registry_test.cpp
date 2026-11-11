@@ -518,7 +518,9 @@ void registration_cleanup(const fs::path &root) {
     const auto retained=client.retain_result(incarnation,*result.result,0,hashes.at(0),60000);
     const ResultDescriptor descriptor{retained,complete.spec.native_fragment->output_schema,{10,1024}};
     const auto batch=client.read_result(incarnation,retained,"result-reader",0,descriptor);
-    check(batch->SerializeAsString()==client.read_result(incarnation,retained,"result-reader",0,descriptor)->SerializeAsString(),
+    const auto original_batch=batch->SerializeAsString();
+    batch->set_sequence(123);batch->set_end(!batch->end());
+    check(original_batch==client.read_result(incarnation,retained,"result-reader",0,descriptor)->SerializeAsString(),
         "Worker result replay advanced the cursor");
     rejects([&]{client.read_result(incarnation,retained,"conflicting-reader",0,descriptor);});
     client.close_result(incarnation,retained,"result-reader");

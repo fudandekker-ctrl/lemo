@@ -220,7 +220,7 @@ std::vector<std::string> NetworkClient::output_hashes(const std::string &incarna
     for (const auto &hash:result.sha256())require(hash.size()==64 && hash.find_first_not_of("0123456789abcdef")==std::string::npos,"invalid output digest");
     return {result.sha256().begin(),result.sha256().end()};
 }
-std::shared_ptr<const wire::ResultBatch> NetworkClient::read_result(const std::string &incarnation,
+std::unique_ptr<wire::ResultBatch> NetworkClient::read_result(const std::string &incarnation,
     const std::string &key,const std::string &cursor,uint64_t sequence,const ResultDescriptor &descriptor,const CancellationContext &cancelled) {
     auto request=session_request<wire::ReadResultRequest>(incarnation);
     request.set_key(key);request.set_cursor_id(cursor);request.set_sequence(sequence);
@@ -234,7 +234,7 @@ std::shared_ptr<const wire::ResultBatch> NetworkClient::read_result(const std::s
     }
     require(response.has_batch(),"missing remote result batch");
     protobuf::validate_result_batch(response.batch(),descriptor.limits);
-    return std::make_shared<const wire::ResultBatch>(std::move(*response.mutable_batch()));
+    return std::make_unique<wire::ResultBatch>(std::move(*response.mutable_batch()));
 }
 void NetworkClient::close_result(const std::string &incarnation,const std::string &key,const std::string &cursor) {
     auto request=session_request<wire::CloseWorkerResultRequest>(incarnation);

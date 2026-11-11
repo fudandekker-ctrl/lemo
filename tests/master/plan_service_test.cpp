@@ -576,6 +576,7 @@ int main() {
             const auto response=call("fetch_batch 1 \"partitioned\" \"rows\" "+std::to_string(sequence));
             check(response==call("fetch_batch 1 \"partitioned\" \"rows\" "+std::to_string(sequence)),"partitioned batch replay");
             const auto batch=test_rpc::result_batch(response,partitioned_descriptor.limits);
+            check(batch.sequence==sequence,"partitioned batch did not use global cursor sequence");
             for(const auto &row:batch.rows){++rows;if(row[1])sum+=std::stoll(*row[1]);else ++nulls;}
             if(batch.end)break;
         }

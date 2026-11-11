@@ -850,10 +850,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                                         if(!owner_resolved) {files[index]=resolve(files[index]);owner_resolved=true;}
                                         const auto &file=files[index];auto local=descriptor;local.token=file.key;
                                         auto batch=NetworkClient(file.owner,timeout).read_result(file.incarnation,file.key,id,sequence,local,cancelled);
-                                        auto response=std::make_shared<wire::ResultBatch>(*batch);response->set_sequence(outer);
-                                        if(batch->end()) {close();++index;sequence=0;owner_resolved=false;response->set_end(index==files.size());}
+                                        batch->set_sequence(outer);
+                                        if(batch->end()) {close();++index;sequence=0;owner_resolved=false;batch->set_end(index==files.size());}
                                         else {require(sequence<UINT64_MAX,"remote result sequence exhausted");++sequence;}
-                                        if(response->end() || response->rows_size())return response;
+                                        if(batch->end() || batch->rows_size())return std::shared_ptr<const wire::ResultBatch>(std::move(batch));
                                     }
                                 }
                             };
