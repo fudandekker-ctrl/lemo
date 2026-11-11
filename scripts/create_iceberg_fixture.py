@@ -32,4 +32,19 @@ metadata = json.loads(pathlib.Path(first.removeprefix('file://')).read_text())
 metadata['schemas'][0]['fields'][0]['id'] = 99
 metadata['last-column-id'] = 99
 (root / 'wrong-field.metadata.json').write_text(json.dumps(metadata))
+# Reference traversal assertions use independently generated metadata, not the retired encoder.
+reference_base = json.loads(pathlib.Path(first.removeprefix('file://')).read_text())
+patches = {
+    'format-version': {'format-version': 3},
+    'history-shape': {'metadata-log': {}},
+    'missing-history': {'metadata-log': [{'timestamp-ms': 1, 'metadata-file': str(root / 'missing.metadata.json')}]},
+    'missing-statistics-path': {'statistics': [{}]},
+    'absent-snapshot-ref': {'refs': {'bad': {'snapshot-id': -1, 'type': 'tag'}}},
+}
+for name, patch in patches.items():
+    (root / (name + '.metadata.json')).write_text(json.dumps({**reference_base, **patch}))
+statistics = {**reference_base,
+              'statistics': [{'statistics-path': str(root / 'column-stats.puffin')}],
+              'partition-statistics': [{'statistics-path': str(root / 'partition-stats.parquet')}]}
+(root / 'with-statistics.metadata.json').write_text(json.dumps(statistics))
 print(root / 'fixture.txt')

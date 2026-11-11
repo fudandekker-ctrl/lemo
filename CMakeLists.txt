@@ -158,9 +158,9 @@ target_link_libraries(cspark_metadata_client PUBLIC cspark_common cspark_transpo
 cspark_module(cspark_catalog src/catalog/catalog.cpp src/catalog/catalog_rpc.cpp)
 target_link_libraries(cspark_catalog PUBLIC cspark_common cspark_transport PRIVATE cspark_storage_base SQLite::SQLite3)
 cspark_module(cspark_table src/table/scan.cpp src/table/internal.cpp src/table/hdfs_fileio.cpp src/table/parquet.cpp
-  src/table/iceberg_references.cpp src/table/iceberg_data.cpp src/table/iceberg_write.cpp src/table/iceberg_metadata.cpp)
+  src/table/iceberg_references.cpp)
 target_link_libraries(cspark_table PUBLIC cspark_catalog cspark_plan cspark_storage)
-cspark_module(cspark_transaction src/transaction/append.cpp src/transaction/internal.cpp src/transaction/file_publication.cpp)
+cspark_module(cspark_transaction src/transaction/internal.cpp src/transaction/file_publication.cpp)
 target_link_libraries(cspark_transaction PUBLIC cspark_table)
 
 # Current cross-role convenience entry points, not role-owned services.
@@ -597,9 +597,6 @@ if(BUILD_TESTING)
     target_compile_options(s3_write_test PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME s3_write COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_s3_write.py" $<TARGET_FILE:s3_write_test> "${CSPARK_DUCKDB_EXTENSIONS}")
     set_tests_properties(s3_write PROPERTIES TIMEOUT 60)
-    add_executable(iceberg_encoding_test tests/table/iceberg_encoding_test.cpp)
-    target_link_libraries(iceberg_encoding_test PRIVATE cspark_transaction cspark_entry)
-    target_compile_options(iceberg_encoding_test PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME s3_scan COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_s3_scan.py"
       $<TARGET_FILE:scan_test> "${CSPARK_DUCKDB_EXTENSIONS}" $<TARGET_FILE:cspark>)
     set_tests_properties(s3_scan PROPERTIES TIMEOUT 240)

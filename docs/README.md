@@ -81,7 +81,7 @@
 - [gRPC内部通信与生命周期](reference/protocols/transport.md)、[frontend–master](reference/protocols/frontend-master.md)、[集群成员/资源/结果保留](reference/protocols/cluster.md)。
 - [SQL 与分布语义](reference/sql-semantics.md)、[SQL 基础转换详细契约](reference/sql-foundations.md)、[聚合状态](reference/aggregation.md)、[语义兼容差异](reference/type-semantics-differences.md)。
 - [S3 发布与回收 API](reference/s3.md)。
-- [Catalog](reference/catalog.md)、[统一元信息描述](reference/metadata-service.md)、[扫描规划](reference/scan-planning.md)、[旧 Catalog Iceberg 写入 API](reference/iceberg-writing.md)。
+- [Catalog](reference/catalog.md)、[统一元信息描述](reference/metadata-service.md)、[扫描规划](reference/scan-planning.md)、[文件发布与 Iceberg 历史引用 API](reference/iceberg-writing.md)。
 
 ## 部署和操作指南
 

@@ -173,7 +173,10 @@ class Environment:
         self.oracle = self.base / ('metadata-oracle-' + fingerprint(root, ORACLE_SOURCES)[:12])
         self.metadata = local_path(root, self.root / Path(getattr(args, 'metadata_build_dir', None) or self.base / 'metadata-build'))
         self.fixture_sources = ['scripts/create_iceberg_fixture.py']
-        self.fixture_outputs = ['fixture.txt', 'wrong-field.metadata.json', 'test']
+        self.fixture_outputs = ['fixture.txt', 'wrong-field.metadata.json', 'test',
+                                'format-version.metadata.json', 'history-shape.metadata.json',
+                                'missing-history.metadata.json', 'missing-statistics-path.metadata.json',
+                                'absent-snapshot-ref.metadata.json', 'with-statistics.metadata.json']
         fixture_key = 'iceberg-fixture-' + fingerprint(root, self.fixture_sources)[:12]
         self.fixture = self.base / fixture_key
         for candidate in sorted(self.base.glob(fixture_key + '*')):

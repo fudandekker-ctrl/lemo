@@ -19,7 +19,6 @@
 #include "cspark/table/table.hpp"
 #include "cspark/catalog/catalog_service.hpp"
 #include "cspark/table/scan.hpp"
-#include "cspark/transaction/append.hpp"
 #include "cspark/cli/metadata_execution.hpp"
 #include "cspark/cli/open_table_execution.hpp"
 #include "cspark/storage/storage.hpp"
@@ -59,6 +58,10 @@ std::unique_ptr<cspark::FileIO> read_file_io(const std::string &storage) {
 
 int main(int argc, char **argv) {
     try {
+        if (argc >= 2 && (std::string(argv[1]) == "resume-write" ||
+                          std::string(argv[1]) == "reclaim-local" ||
+                          std::string(argv[1]) == "reclaim-s3"))
+            throw std::invalid_argument("retired Iceberg recovery command; preserve historical logs and objects");
         if (cspark::run_open_table_admin(argc, argv)) return 0;
         if (cspark::run_metadata_cli(argc, argv)) return 0;
         if (cspark::run_internal_cli(argc, argv)) return 0;
@@ -93,16 +96,6 @@ int main(int argc, char **argv) {
             const auto result = cspark::reclaim_s3_request(catalog, argv[3]);
             std::cout << "removed=" << result.removed << " already_absent=" << result.already_absent
                 << " retained_reservations=" << result.retained_reservations << '\n';
-        } else if (argc == 6 && std::string(argv[1]) == "reclaim-s3") {
-            cspark::CatalogClient catalog(cspark::Endpoint::parse(argv[2]));
-            const auto result = cspark::reclaim_s3(catalog, argv[3], fs::absolute(argv[4]).lexically_normal(), argv[5]);
-            std::cout << "removed=" << result.removed << " already_absent=" << result.already_absent
-                << " retained_reservations=" << result.retained_reservations << '\n';
-        } else if (argc == 5 && std::string(argv[1]) == "reclaim-local") {
-            cspark::CatalogClient catalog(cspark::Endpoint::parse(argv[2]));
-            const auto result = cspark::reclaim_local(catalog, argv[3], fs::absolute(argv[4]).lexically_normal());
-            std::cout << "removed=" << result.removed << " already_absent=" << result.already_absent
-                << " retained_reservations=" << result.retained_reservations << '\n';
         } else if (argc == 7 && std::string(argv[1]) == "catalog-export") {
             cspark::CatalogClient catalog(cspark::Endpoint::parse(argv[2]));
             const std::string storage(argv[4]);
@@ -127,10 +120,6 @@ int main(int argc, char **argv) {
             const auto refs = cspark::collect_iceberg_references(snapshot.metadata_uri, snapshot.table_id, extensions, *io);
             catalog.backfill_references(snapshot.table_id, snapshot.revision, snapshot.metadata_uri, refs);
             std::cout << "backfilled revision=" << snapshot.revision << " references=" << refs.size() << '\n';
-        } else if (argc == 5 && std::string(argv[1]) == "resume-write") {
-            cspark::CatalogClient catalog(cspark::Endpoint::parse(argv[2]));
-            const auto result = cspark::resume_table_write(catalog, fs::absolute(argv[3]).lexically_normal(), fs::absolute(argv[4]).lexically_normal());
-            std::cout << "committed revision=" << result.revision << " metadata=" << result.metadata_uri << '\n';
         } else if (argc == 5 && std::string(argv[1]) == "catalog-serve") {
             std::string address = argv[2];
             const bool ephemeral = address.size() >= 2 && address.substr(address.size() - 2) == ":0";
@@ -145,14 +134,11 @@ int main(int argc, char **argv) {
             server.wait();
         } else {
             std::cerr << "DuckDB " << DuckDBExecutor::version() << "\nUsage:\n"
-                      << "  cspark reclaim-local CATALOG REQUEST_ID WRITE_DIRECTORY\n"
                       << "  cspark catalog-export CATALOG TABLE STORAGE EXTENSIONS SOURCE_NAME\n"
                       << "  cspark catalog-backfill-references CATALOG TABLE REVISION EXTENSIONS\n"
                       << "  cspark worker-resources HOST:PORT [REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYTES SPILL_BYTES|default PARTIAL_0_OR_1]\n"
                       << "  cspark worker-stats HOST:PORT\n"
                       << "  cspark reclaim-s3-request CATALOG REQUEST_ID\n"
-                      << "  cspark reclaim-s3 CATALOG REQUEST_ID RECOVERY_DIRECTORY S3_PREFIX\n"
-                      << "  cspark resume-write CATALOG WRITE_DIRECTORY EXTENSIONS\n"
                       << "  cspark catalog-serve IPV4:PORT DATABASE SESSION_DIRECTORY\n"
                       << "  cspark internal-create ENDPOINT WAREHOUSE TABLE OPERATION SCHEMA_FILE\n"
                       << "  cspark internal-resume|internal-status|internal-abort|internal-reclaim ENDPOINT WAREHOUSE OPERATION\n"

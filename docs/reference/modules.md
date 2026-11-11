@@ -221,7 +221,7 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 
 公共头确实暴露的原生 DuckDB 类型和 gRPC 模板仍保留相应依赖；不以隐藏依赖为由改变接口。共享 `include/` 根目录仅提供 `cspark/...` 路径，不充当子模块访问权限；源码 include 规则继续检查归属。CMake 分别检查实际链接闭包和公开编译依赖闭包，公开检查跳过静态库的 `$<LINK_ONLY:...>`，实际链接检查仍遍历私有依赖，不能靠改成 `PRIVATE` 绕过角色隔离。
 
-生产 PG 模块与 cspark_frontend_runtime 负责前端接入。native_entry_options 传递物理构建选项，入口调用统一物理链的 compile_native_query；transaction/append.hpp 维护表提交接口。
+生产 PG 模块与 cspark_frontend_runtime 负责前端接入。native_entry_options 传递物理构建选项，入口调用统一物理链的 compile_native_query；transaction/internal.hpp 维护现行内部表提交；transaction/file_publication.hpp 维护共享发布、确认核对及 Catalog 请求级 S3 回收。旧 Iceberg 日志恢复实现、append.hpp 和手写编码 API 已退役；原生 Iceberg TM 保持独立边界。
 
 ## iceberg-cpp 独立构建
 

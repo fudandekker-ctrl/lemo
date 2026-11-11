@@ -102,7 +102,7 @@ CLI 输出为带引号的内部字段表示：Catalog 为 `id name type warehous
 
 ## 持久化、原子提交与恢复
 
-数据库以 `ice_*` 表为唯一新权威；不再向旧 `tables/snapshots/write_intents` 双写。服务检测到旧权威表会在任何执行/回收之前拒绝启动并保留证据，需显式迁移到新目录。旧 Catalog 入口及恢复命令保留为历史兼容实现；它们不会自动切换为新 TM。
+数据库以 `ice_*` 表为唯一新权威；不再向旧 `tables/snapshots/write_intents` 双写。服务检测到旧权威表会在任何执行/回收之前拒绝启动并保留证据，需显式迁移到新目录。旧 Catalog 存储及现行内部表引用保护继续保留；旧 Iceberg 的 `resume-write`、`reclaim-local`、`reclaim-s3` 已退役，不会自动切换为新 TM，日志和数据按[退役合同](../../reference/iceberg-writing.md#旧-iceberg-恢复接口退役)保留供人工核对。本节的 `metadata-resume/abort/reclaim` 属于独立 Iceberg TM，与这些旧日志入口不同。
 
 `BeginWrite` 固定 operation/query、稳定 table_id、基准 metadata、Schema 和操作语义。请求采用规范化完整内容匹配；同 operation 不同内容拒绝。`SealSelectedFiles` 固定精确文件集合和 Attempt 身份，文件复制及发布回执完成后才进入 ready。master/CLI 保存原始请求和选中集合为同步的不可变恢复记录。
 

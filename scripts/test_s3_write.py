@@ -178,6 +178,13 @@ try:
             assert 'cspark-test-secret' not in result.stderr and 'test-session-token' not in result.stderr
             assert 'private error details' not in result.stderr
             return result
+        s3.put_object(Bucket='cspark-test', Key='request-reclaim', Body=payload)
+        s3.put_object(Bucket='cspark-test', Key='request-reclaim.unconfirmed', Body=b'keep-unconfirmed')
+        s3.put_object(Bucket='cspark-test', Key='request-reclaim.head', Body=b'keep-committed')
+        run('reclaim-request', source, 'request-reclaim')
+        assert 'request-reclaim' not in {obj['Key'] for obj in s3.list_objects_v2(Bucket='cspark-test')['Contents']}
+        assert s3.get_object(Bucket='cspark-test', Key='request-reclaim.unconfirmed')['Body'].read() == b'keep-unconfirmed'
+        assert s3.get_object(Bucket='cspark-test', Key='request-reclaim.head')['Body'].read() == b'keep-committed'
         run('engine-publish', source, 'engine-small')
         assert s3.get_object(Bucket='cspark-test', Key='engine-small')['Body'].read() == payload
         assert len(s3.head_object(Bucket='cspark-test', Key='engine-small')['Metadata']['cspark-publication']) == 64

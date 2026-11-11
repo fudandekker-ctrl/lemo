@@ -1,5 +1,11 @@
 #include "../schema_fixture.hpp"
 #include "legacy_receipt_fixture.hpp"
+#include "../catalog_proxy.hpp"
+#include "cspark/transport/server.hpp"
+#include <atomic>
+#include <fcntl.h>
+#include <iterator>
+#include <map>
 #include "cspark/transport/grpc.hpp"
 #include <transport.grpc.pb.h>
 #include <grpcpp/generic/generic_stub.h>
@@ -72,10 +78,85 @@ void reject_retired_queries(const Endpoint &endpoint, const CatalogCommit &write
     snapshot.set_revision(1);
     reject_retired_rpc(endpoint, "/cspark.wire.Catalog/SnapshotReferences", snapshot);
 }
+void reject_retired_recovery_cli(const std::string &executable, const fs::path &root) {
+    const auto files = root / "protected";
+    fs::create_directories(files / "nested");
+    for (const auto &name : {"operation.txt", "operation.intent", "generation.receipt", "manifest.receipt",
+                             "list.receipt", "manifest.avro", "list.avro", "metadata.candidate.json",
+                             "data.parquet", "nested/retained.txt"}) {
+        std::ofstream out(files / name, std::ios::binary); out << "retained historical evidence: " << name;
+    }
+    const auto snapshot = [&] {
+        std::map<std::string, std::string> values;
+        for (const auto &entry : fs::recursive_directory_iterator(files)) {
+            const auto name = fs::relative(entry.path(), files).string();
+            if (entry.is_directory()) values.emplace(name + "/", "directory");
+            else {
+                std::ifstream in(entry.path(), std::ios::binary);
+                values.emplace(name, std::string(std::istreambuf_iterator<char>(in), {}));
+            }
+        }
+        return values;
+    };
+    const auto before = snapshot();
+    CatalogStore store(root / "catalog.sqlite");
+    const CatalogCommit request{"retired-request", "retired-table", "retired", 0,
+                                "s3://retained/metadata", raw_schema()};
+    store.begin_write(request);
+    NetworkServer upstream({"127.0.0.1", 0}, "127.0.0.1", root / "upstream");
+    CatalogRpcService service(upstream, store); upstream.start();
+    NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root / "proxy");
+    std::atomic<unsigned> calls{0};
+    CatalogFaultProxy proxy(server, upstream.endpoint(), [&](const std::string &, bool after) {
+        if (!after) ++calls;
+    });
+    server.start();
+    for (const auto &command : {"resume-write", "reclaim-local", "reclaim-s3"}) {
+        for (int variant = 0; variant < 4; ++variant) {
+            std::vector<std::string> args{executable, command};
+            if (variant != 1) {
+                args.push_back(variant == 3 ? "invalid-catalog-endpoint" : server.endpoint().str());
+                if (std::string(command) != "resume-write") args.push_back(request.request_id);
+                args.push_back(files.string());
+                if (std::string(command) == "resume-write") args.push_back((files / "extensions").string());
+                if (std::string(command) == "reclaim-s3") args.push_back("s3://retained/old-write");
+                if (variant == 2) args.push_back("extra");
+            }
+            std::vector<char *> argv; for (auto &arg : args) argv.push_back(arg.data()); argv.push_back(nullptr);
+            const auto output = root / "rejected.log";
+            posix_spawn_file_actions_t actions; posix_spawn_file_actions_init(&actions);
+            posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, output.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO);
+            pid_t child = -1;
+            const auto error = posix_spawn(&child, executable.c_str(), &actions, nullptr, argv.data(), environ);
+            posix_spawn_file_actions_destroy(&actions);
+            check(error == 0, "cannot spawn retired command");
+            int status = 0;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+            while (waitpid(child, &status, WNOHANG) != child) {
+                if (std::chrono::steady_clock::now() >= deadline) {
+                    kill(child, SIGKILL); while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+                    throw std::runtime_error("retired command did not reject promptly");
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            std::ifstream in(output);
+            const std::string message(std::istreambuf_iterator<char>(in), {});
+            check(WIFEXITED(status) && WEXITSTATUS(status) != 0 &&
+                  message.find("retired Iceberg recovery command") != message.npos,
+                  "old recovery command was not explicitly rejected");
+            check(calls == 0, "retired command contacted Catalog");
+            check(snapshot() == before, "retired command changed historical files");
+        }
+    }
+    check(store.write_state(request.request_id) == WriteState::Prepared && !store.committed(request.request_id) &&
+          store.owned_files(request.request_id).empty(), "retired commands changed Catalog state");
+}
 int main(int argc, char **argv) {
     const auto root = fs::temp_directory_path() / ("cspark-catalog-service-" + std::to_string(getpid()));
     try {
         check(argc == 2, "missing executable"); fs::create_directories(root);
+        reject_retired_recovery_cli(argv[1], root / "retired-cli");
         CatalogCommit legacy{"legacy-receipt", "legacy-receipt-table", "legacy_receipts", 0, "s3://bucket/legacy-receipt", raw_schema()};
         {
             CatalogStore seed(root / "catalog.sqlite"); seed.begin_write(legacy);

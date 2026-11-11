@@ -17,6 +17,7 @@
 #include "cspark/table/scan.hpp"
 #include "cspark/table/table.hpp"
 #include "cspark/executor/executor.hpp"
+#include <algorithm>
 #include <fstream>
 #include <future>
 #include <functional>
@@ -370,6 +371,29 @@ int main(int argc, char **argv) {
             std::cout << "PASS remote historical reachability, deleted entries, invalid graphs and idempotent CLI backfill\n";
         }
         if (!remote) {
+            // These graphs come from the PyIceberg fixture; no production writer builds the oracle.
+            for (const auto &entry : std::vector<std::pair<std::string, std::string>>{
+                     {"format-version", "unsupported format"}, {"history-shape", "invalid reference array"},
+                     {"missing-history", ""}, {"missing-statistics-path", "missing reference field"},
+                     {"absent-snapshot-ref", "reference points to absent snapshot"}}) {
+                const auto metadata = fs::path(argv[1]) / (entry.first + ".metadata.json");
+                rejects([&] { collect_iceberg_references(metadata.string(), id, argv[2], *io); }, entry.second);
+            }
+            const auto statistics_metadata = (fs::path(argv[1]) / "with-statistics.metadata.json").string();
+            auto expected_statistics = collect_iceberg_references(first, id, argv[2], *io);
+            const auto original = io->canonical_uri(first);
+            expected_statistics.erase(std::remove(expected_statistics.begin(), expected_statistics.end(), original),
+                                      expected_statistics.end());
+            expected_statistics.push_back(io->canonical_uri(statistics_metadata));
+            for (const auto &name : {"column-stats.puffin", "partition-stats.parquet"}) {
+                const auto path = fs::path(argv[1]) / name;
+                check(!fs::exists(path), "statistics leaves should not need to exist");
+                expected_statistics.push_back(io->canonical_uri(path.string()));
+            }
+            std::sort(expected_statistics.begin(), expected_statistics.end());
+            const auto statistics_refs = collect_iceberg_references(statistics_metadata, id, argv[2], *io);
+            check(statistics_refs == expected_statistics, "statistics reference set differs");
+            std::cout << "PASS invalid reference graphs and statistics leaf retention\n";
             AliasedFileIO aliased;
             const auto mapped = format.plan(old.catalog_snapshot, aliased);
             check(aliased.avro_reads >= 2, "manifest list or manifest bypassed FileIO");

@@ -10,7 +10,6 @@
 #include "cspark/master/coordinator.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/storage/s3_write.hpp"
-#include "cspark/table/iceberg_write.hpp"
 #include "cspark/storage/storage.hpp"
 #include <cstdlib>
 #include <iostream>
@@ -154,6 +153,48 @@ int main(int argc, char **argv) {
                 } else if (!records.empty()) throw std::runtime_error("failed publication acknowledged object");
                 throw;
             }
+            return 0;
+        }
+        if (std::string(argv[1]) == "reclaim-request") {
+            const auto root = std::filesystem::path(argv[2]).parent_path() / "request-reclaim";
+            std::filesystem::create_directories(root);
+            cspark::CatalogStore store(root / "catalog.sqlite");
+            const cspark::CatalogCommit base{"committed", "reclaim-table", "reclaim_orders", 0,
+                                            std::string(argv[3]) + ".head", cspark::raw_schema()};
+            store.commit(base);
+            store.backfill_references(base.table_id, 1, base.metadata_uri, {base.metadata_uri});
+            cspark::NetworkServer server({"127.0.0.1",0}, "127.0.0.1", root / "server");
+            cspark::CatalogRpcService service(server, store); server.start();
+            cspark::CatalogClient catalog(server.endpoint());
+            const auto rejects = [&](const std::string &id) {
+                bool rejected = false;
+                try { cspark::reclaim_s3_request(catalog, id); } catch (const std::exception &) { rejected = true; }
+                if (!rejected) throw std::runtime_error("unsafe request reclaim accepted");
+            };
+            rejects("unknown"); rejects(base.request_id);
+            if (catalog.write_state("unknown") || catalog.write_state(base.request_id) != cspark::WriteState::Committed)
+                throw std::runtime_error("reclaim changed unknown/committed request");
+            auto mixed = base; mixed.request_id = "mixed"; mixed.expected_revision = 1;
+            mixed.metadata_uri = std::string(argv[3]) + ".mixed-metadata";
+            catalog.begin_write(mixed); catalog.reserve_files(mixed.request_id, {std::filesystem::absolute(argv[2]).string()});
+            rejects(mixed.request_id);
+            if (catalog.write_state(mixed.request_id) != cspark::WriteState::Prepared)
+                throw std::runtime_error("mixed backend request aborted before validation");
+            auto write = base; write.request_id = "reclaim"; write.expected_revision = 1;
+            write.metadata_uri = std::string(argv[3]) + ".metadata";
+            catalog.begin_write(write);
+            const std::vector<std::string> owned{argv[3], std::string(argv[3]) + ".unconfirmed"};
+            catalog.reserve_files(write.request_id, owned);
+            const auto receipt = cspark::fingerprint_local_file(argv[2]);
+            catalog.record_published_file(write.request_id, {argv[3], static_cast<int64_t>(receipt.bytes), receipt.sha256});
+            const auto result = cspark::reclaim_s3_request(catalog, write.request_id);
+            if (result.removed != 1 || result.already_absent != 0 || result.retained_reservations != 1 ||
+                catalog.write_state(write.request_id) != cspark::WriteState::Aborted ||
+                catalog.owned_files(write.request_id) != owned || catalog.published_files(write.request_id).size() != 1)
+                throw std::runtime_error("request reclaim lost acknowledgement or reservation accounting");
+            const auto replay = cspark::reclaim_s3_request(catalog, write.request_id);
+            if (replay.removed != 0 || replay.already_absent != 1 || replay.retained_reservations != 1)
+                throw std::runtime_error("request reclaim replay differs");
             return 0;
         }
         if (std::string(argv[1]) == "cancel-before") {

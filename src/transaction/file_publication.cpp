@@ -108,4 +108,30 @@ PublishedFile reconcile_reserved_s3_file(CatalogClient &catalog, const std::stri
     catch (...) { throw PublicationUncertain("publication acknowledgement replay uncertain; retain receipt"); }
     return file;
 }
+LocalReclaimResult reclaim_s3_request(CatalogClient &catalog, const std::string &request_id) {
+    const auto require = [](bool value, const char *message) {
+        if (!value) throw std::runtime_error(std::string("append: ") + message);
+    };
+    const auto state = catalog.write_state(request_id);
+    require(state.has_value(), "unknown write request");
+    require(*state != WriteState::Committed, "committed write cannot be reclaimed");
+    // Reject mixed-backend requests before abort where possible; recheck the
+    // complete fenced set after abort to cover concurrently reserved objects.
+    for (const auto &uri : catalog.owned_files(request_id)) validate_s3_uri(uri);
+    require(catalog.abort_write(request_id) == WriteState::Aborted, "committed write cannot be reclaimed");
+    const auto files = catalog.fence_orphan_files(request_id);
+    for (const auto &file : files) {
+        validate_s3_uri(file.uri);
+        require(file.bytes >= 0, "invalid fenced object size");
+    }
+    const auto owned = catalog.owned_files(request_id);
+    require(files.size() <= owned.size(), "invalid reclamation ownership count");
+    LocalReclaimResult result;
+    result.retained_reservations = owned.size() - files.size();
+    for (const auto &file : files) {
+        const auto status = remove_s3_receipt(file.uri, {static_cast<uint64_t>(file.bytes), file.sha256});
+        if (status == S3Removal::Removed) ++result.removed; else ++result.already_absent;
+    }
+    return result;
+}
 } // namespace cspark
