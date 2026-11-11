@@ -1281,7 +1281,8 @@ NativePartitionContract partitioned_subquery_contract(d::LogicalOperator &root,u
     inspect(inspect,root);require(occurrences==1,"closed subquery reuses the partitioned source outside its outer domain");
     NativePartitionContract result{NativePartitionScope::MapPipeline,{}};result.probe_port=probe;result.build_ports=builds;return result;
 }
-NativePartitionContract nested_loop_contract(d::LogicalOperator &root, NativeBroadcastJoin roles, bool extended=false) {
+NativePartitionContract nested_loop_contract(d::LogicalOperator &root, NativeBroadcastJoin roles, bool extended=false,
+                                            bool left_build=false) {
     auto *op=&root;
     while(op->type==d::LogicalOperatorType::LOGICAL_PROJECTION && op->children.size()==1)op=op->children[0].get();
     require(op->children.size()==2 && !op->HasSideEffects() && !op->HasVolatileExpressions(),"nested-loop Join requires pure binary graph");
@@ -1299,7 +1300,8 @@ NativePartitionContract nested_loop_contract(d::LogicalOperator &root, NativeBro
             (extended || (condition.GetComparisonType()!=d::ExpressionType::COMPARE_EQUAL && condition.GetComparisonType()!=d::ExpressionType::COMPARE_NOT_DISTINCT_FROM)),
             "non-equi Join has equality or arbitrary condition");
     }
-    const bool right=type==d::JoinType::RIGHT;
+    require(!left_build || type==d::JoinType::INNER,"left-build nested-loop requires Inner/Cross");
+    const bool right=type==d::JoinType::RIGHT || left_build;
     std::vector<uint32_t> stream,replica;
     require(row_local(*op->children[right?1:0],stream) && row_local(*op->children[right?0:1],replica) &&
         stream.size()==1 && replica.size()==1 && stream[0]!=replica[0] && roles.probe_port==stream[0] &&
@@ -1901,7 +1903,12 @@ NativeFragment serialize_native_partitioned_nested_loop_fragment(d::Connection &
             result.extended_nested_loop=result.extended_nested_loop || !condition.IsComparison() ||
                 condition.GetComparisonType()==d::ExpressionType::COMPARE_EQUAL || condition.GetComparisonType()==d::ExpressionType::COMPARE_NOT_DISTINCT_FROM;
     result.extended_nested_loop=result.extended_nested_loop || result.state_codec;
-    result.partitioning = nested_loop_contract(*plan.root,roles,result.extended_nested_loop);
+    std::vector<uint32_t> left;
+    require(row_local(*join->children[0],left) && left.size()==1,"nested-loop left source is not isolated");
+    result.left_build_nested_loop=roles.build_port==left[0] &&
+        (join->type==d::LogicalOperatorType::LOGICAL_CROSS_PRODUCT ||
+         join->Cast<d::LogicalJoin>().join_type==d::JoinType::INNER);
+    result.partitioning = nested_loop_contract(*plan.root,roles,result.extended_nested_loop,result.left_build_nested_loop);
     return result;
 }
 NativeFragment serialize_native_seeded_generator_fragment(d::Connection &connection,NativeLogicalPlan &plan) {
@@ -2121,7 +2128,9 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
                 (!fragment.state_codec || fragment.extended_nested_loop) && !fragment.composition && !fragment.window && (!fragment.any_join || fragment.extended_nested_loop) &&
                 !fragment.set_operations && !fragment.values && !fragment.subqueries && !fragment.generators,
                 "non-equi Join mixed capabilities or missing roles");
-            actual_partition = nested_loop_contract(*root,*fragment.partitioning->broadcast,fragment.extended_nested_loop);
+            require(!fragment.left_build_nested_loop || !fragment.partition_pairs,"left-build Join cannot use partition pairs");
+            actual_partition = nested_loop_contract(*root,*fragment.partitioning->broadcast,fragment.extended_nested_loop,
+                fragment.left_build_nested_loop);
         }else require(!fragment.partitioning || !fragment.partitioning->broadcast,"native Broadcast roles on other scope");
         if(fragment.partition_pairs) {
             auto *join=root.get();

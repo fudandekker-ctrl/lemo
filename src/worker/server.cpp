@@ -137,7 +137,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         require(next_observation_sequence != UINT64_MAX, "Worker inventory sequence exhausted");
         value.snapshot_sequence=++next_observation_sequence;
         value.worker_id=stable_worker_id; value.duckdb_version=DuckDBExecutor::version();
-        value.task_protocol=75; value.remote_protocol=10; value.scan_preparation_protocol=1; value.hash_semantics="duckdb_hash_2_0_0";
+        value.task_protocol=76; value.remote_protocol=10; value.scan_preparation_protocol=1; value.hash_semantics="duckdb_hash_2_0_0";
         value.slots=resources->slots_locked(); value.threads=resources->status_locked().effective.threads;
         value.memory_bytes=resources->status_locked().effective.memory_bytes;
         for (const auto &item:attempts.active_locked()) value.active_attempts.push_back(item.first);

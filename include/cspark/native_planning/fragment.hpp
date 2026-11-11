@@ -106,6 +106,7 @@ struct NativeFragment {
     bool composite_join_reuse = false; // Format60 / Task71: proved inherited composite Hash domain.
     bool composite_join_keys = false; // Format51 / Task62: exact ordered Join key tuples.
     bool dedup_lineage = false; // Format63 / Task74: ordinary DISTINCT or left-valued Set output.
+    bool left_build_nested_loop = false; // Format64 / Task76: Inner/Cross with complete left input.
     bool window_lineage = false; // Format61 / Task72: original Window input columns only.
     bool composite_aggregate_lineage = false; // Format62 / Task73: complete ordinary grouping tuple proof.
     bool aggregate_lineage = false; // Format54: ordinary single grouping-key output proof.

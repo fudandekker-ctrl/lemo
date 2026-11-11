@@ -6,6 +6,15 @@ namespace {
 void require(bool value, const std::string &message) {
     if (!value) throw InvalidPhysicalPlan(message);
 }
+std::optional<uint32_t> smaller_broadcast_side(const BroadcastSelectionInput &input,
+        const PhysicalOptimizerOptions &options, bool left_allowed, bool right_allowed) {
+    const auto threshold=static_cast<uint64_t>(options.auto_broadcast_threshold_bytes);
+    const bool left=left_allowed && input.bytes[0] && *input.bytes[0]<=threshold;
+    const bool right=right_allowed && input.bytes[1] && *input.bytes[1]<=threshold;
+    if(!left && !right)return {};
+    // Spark getSmallerSide prefers the right child for equal sizes.
+    return input.ports[right && (!left || *input.bytes[1]<=*input.bytes[0])?1:0];
+}
 } // namespace
 
 BroadcastSelection select_broadcast_join(const BroadcastSelectionInput &input,
@@ -27,13 +36,9 @@ BroadcastSelection select_broadcast_join(const BroadcastSelectionInput &input,
     if (options.auto_broadcast_threshold_bytes < 0) return hash("threshold-disabled");
     if (!input.hash_keys_supported) return hash("unsupported-hash-keys");
     if (!left_allowed && !right_allowed) return hash("unsupported-join-type");
-    const auto threshold = static_cast<uint64_t>(options.auto_broadcast_threshold_bytes);
-    const bool left = left_allowed && input.bytes[0] && *input.bytes[0] <= threshold;
-    const bool right = right_allowed && input.bytes[1] && *input.bytes[1] <= threshold;
-    if (!left && !right) return hash("no-eligible-size");
-    // Spark getSmallerSide prefers the right child for equal sizes.
-    const size_t build = right && (!left || *input.bytes[1] <= *input.bytes[0]) ? 1 : 0;
-    result.build_port = input.ports[build]; result.reason = "automatic-size"; return result;
+    result.build_port=smaller_broadcast_side(input,options,left_allowed,right_allowed);
+    if(!result.build_port)return hash("no-eligible-size");
+    result.reason = "automatic-size"; return result;
 }
 
 DraftPhysicalPlan optimize_physical_plan(DraftPhysicalPlan draft, const PhysicalOptimizerOptions &options) {
@@ -46,13 +51,26 @@ DraftPhysicalPlan optimize_physical_plan(DraftPhysicalPlan draft, const Physical
         if (node.kind()==PhysicalNodeKind::PartitionedNestedLoopJoin) {
             auto spec=dynamic_cast<const PartitionedNestedLoopJoinNode &>(node).parameters();
             if(spec.type!=JoinType::Inner && spec.type!=JoinType::Cross) continue;
-            const auto &right=node.inputs()[1];
-            const auto estimate=estimates.find(right.producer);
-            const bool small=options.auto_broadcast && options.auto_broadcast_threshold_bytes>=0 &&
-                estimate!=estimates.end() && estimate->second.bytes &&
-                *estimate->second.bytes<=static_cast<uint64_t>(options.auto_broadcast_threshold_bytes);
-            spec.cartesian=options.join_policy!=JoinSelectionPolicy::BroadcastRight &&
-                (options.join_policy==JoinSelectionPolicy::Shuffle || !small);
+            BroadcastSelectionInput input;
+            input.type=spec.type;
+            for(size_t side=0;side<2;++side) {
+                input.ports[side]=node.inputs()[side].port;
+                const auto estimate=estimates.find(node.inputs()[side].producer);
+                if(estimate!=estimates.end())input.bytes[side]=estimate->second.bytes;
+            }
+            require(options.join_policy==JoinSelectionPolicy::Auto || options.join_policy==JoinSelectionPolicy::Shuffle ||
+                options.join_policy==JoinSelectionPolicy::BroadcastRight,"unknown Join selection policy");
+            std::optional<uint32_t> build_port;
+            if(options.join_policy==JoinSelectionPolicy::BroadcastRight)build_port=input.ports[1];
+            else if(options.join_policy==JoinSelectionPolicy::Auto && options.auto_broadcast &&
+                options.auto_broadcast_threshold_bytes>=0)build_port=smaller_broadcast_side(input,options,true,true);
+            spec.cartesian=!build_port;
+            if(build_port) {
+                spec.replicated_port=*build_port;
+                spec.stream_port=input.ports[spec.replicated_port==input.ports[0]?1:0];
+            } else {
+                spec.stream_port=input.ports[0]; spec.replicated_port=input.ports[1];
+            }
             auto description=node.description();
             for(auto &port:description.inputs) port.domain=spec.cartesian || port.port==spec.stream_port?
                 ConsumptionDomain::PerPartition:ConsumptionDomain::ReplicatedBuild;

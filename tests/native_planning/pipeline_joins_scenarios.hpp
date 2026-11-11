@@ -1,5 +1,126 @@
 #pragma once
 #include "full_join_binding_contracts.hpp"
+// The expected side follows Spark 4.0.1 JoinSelection/getSmallerSide;
+// the LP's original left/right bindings must survive distribution selection.
+void verify_nested_loop_side_selection(const TableCatalog &tables, const NativeQuery &query) {
+    namespace p=cspark::physical;
+    using Size=std::optional<uint64_t>;
+    struct Choice { Size left,right; int side; };
+    const std::vector<Choice> choices{{10,1000,0},{1000,10,1},{10,20,0},{20,10,1},
+        {10,10,1},{Size{},10,1},{10,Size{},0},{Size{},Size{},-1},{101,102,-1},{100,101,0}};
+    for(const auto &choice:choices)for(int policy=0;policy<5;++policy) {
+        PhysicalBuildOptions build_options;
+        build_options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide]=false;
+        build_options.optimizer.rules[NativeOptimizerRule::JoinOrder]=false;
+        auto build=build_native_physical_query(query,tables,build_options);
+        const p::PartitionedNestedLoopJoinNode *join=nullptr;
+        for(const auto &entry:build.plan.plan().nodes())
+            if(entry.second->kind()==p::PhysicalNodeKind::PartitionedNestedLoopJoin)
+                join=&dynamic_cast<const p::PartitionedNestedLoopJoinNode &>(*entry.second);
+        check(join,"side selection fixture lost nested-loop Join");
+        const auto original=join->description();const auto spec=join->parameters();const auto id=join->id();
+        for(size_t side=0;side<2;++side) {
+            p::PhysicalEstimate estimate;estimate.bytes=side?choice.right:choice.left;
+            build.plan.set_estimate(join->inputs()[side].producer,estimate);
+        }
+        p::PhysicalOptimizerOptions options;options.auto_broadcast_threshold_bytes=100;
+        if(policy==1)options.auto_broadcast=false;
+        if(policy==2)options.join_policy=p::JoinSelectionPolicy::Shuffle;
+        if(policy==3) {options.auto_broadcast=false;options.join_policy=p::JoinSelectionPolicy::BroadcastRight;}
+        if(policy==4)options.auto_broadcast_threshold_bytes=-1;
+        auto optimized=p::optimize_physical_plan(std::move(build.plan),options);
+        const auto &selected=dynamic_cast<const p::PartitionedNestedLoopJoinNode &>(optimized.plan().node(id));
+        const int expected=policy==3?1:policy==0?choice.side:-1;
+        check(selected.parameters().cartesian==(expected<0),"nested-loop side eligibility differs from size contract");
+        if(expected>=0)check(selected.parameters().replicated_port==original.inputs[expected].port &&
+            selected.parameters().stream_port==original.inputs[1-expected].port,"nested-loop selected wrong side");
+        check(selected.parameters().predicate==spec.predicate &&
+            selected.outputs().front().columns.size()==original.outputs.front().columns.size(),"selection changed predicate/output");
+        for(size_t i=0;i<original.outputs.front().columns.size();++i)
+            check(selected.outputs().front().columns[i].value==original.outputs.front().columns[i].value &&
+                selected.outputs().front().columns[i].type==original.outputs.front().columns[i].type,"selection changed output binding/type");
+        auto prepared=p::prepare_physical_plan(std::move(optimized));
+        auto partitions=p::lower_physical_partitions(prepared);
+        auto lowered=p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
+            return encode_native_region(*build.session,request);
+        });
+        validate_plan(lowered.execution);
+        auto proof=expand_native_execution_regions_for_validation(lowered.execution);
+        for(const auto &stage:proof.stages) {
+            const auto &fragment=*stage.native_fragment;
+            if(fragment.partitioning.scope!=NativePartitionScope::PartitionedNestedLoopJoin)continue;
+            if(expected==0) {
+                check(fragment.format_version==64 && native_task_protocol(fragment)==76,"left build lost its capability gate");
+                auto task=plan_task_spec(proof,stage,stage.tasks.front(),{"side-proof",stage.id,0,0},"/side-proof");
+                check(!task_protocol_compatible(task,75) && task_protocol_compatible(task,76),"left build accepted legacy Worker");
+                check(encode_task_spec(decode_task_spec(encode_task_spec(task)))==encode_task_spec(task),"Task76 roundtrip");
+                task.result_port=task.output_ports.front().port;
+                check(required_task_protocol(task)==76 && encode_task_spec(decode_task_spec(encode_task_spec(task)))==encode_task_spec(task),"result wrapper hid Task76");
+                auto wrong=fragment;wrong.format_version=fragment.state_codec?35:fragment.any_join?34:20;
+                bool rejected=false;try {
+                    duckdb::DuckDB db(nullptr);duckdb::Connection connection(db);
+                    (void)restore_native_task_plan(connection,wrong);
+                } catch(const std::exception &) {rejected=true;}
+                check(rejected,"legacy nested-loop format accepted left build");
+                wrong=fragment;std::swap(wrong.partitioning.broadcast->build_port,wrong.partitioning.broadcast->probe_port);
+                rejected=false;try {
+                    duckdb::DuckDB db(nullptr);duckdb::Connection connection(db);
+                    (void)restore_native_task_plan(connection,wrong);
+                } catch(const std::exception &) {rejected=true;}
+                check(rejected,"Task76 accepted reversed source roles");
+                auto malformed=proof;auto &target=*std::find_if(malformed.stages.begin(),malformed.stages.end(),
+                    [&](const auto &value){return value.id==stage.id;});
+                for(auto &port:target.tasks.front().input_ports)
+                    if(port.port==fragment.partitioning.broadcast->build_port)port.inputs.clear();
+                rejected=false;try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}
+                check(rejected,"left build accepted incomplete replicated input");
+            }
+        }
+    }
+}
+
+void verify_nested_loop_side_execution(TableCatalog tables,const fs::path &root,
+        WorkerServer &first,WorkerServer &second,DuckDBExecutor &db,const std::string &left,const std::string &right) {
+    const auto empty_file=root/"side-empty.parquet";
+    db.query("COPY (SELECT NULL::BIGINT k,NULL::BIGINT v WHERE false) TO "+sql_string(empty_file.string())+" (FORMAT PARQUET)");
+    const auto original_tables=tables;
+    for(int shape=0;shape<5;++shape)for(bool left_build:{false,true}) {
+        tables=original_tables;
+        const bool cross=shape==1;
+        const bool any=shape==2;
+        std::string left_sql=left,right_sql=right;
+        if(shape==3) {tables.at("l").files={empty_file};left_sql="read_parquet("+sql_string(empty_file.string())+")";}
+        if(shape==4) {tables.at("r").files={empty_file};right_sql="read_parquet("+sql_string(empty_file.string())+")";}
+        tables.at("l").statistics=TableStatistics{0,left_build?10u:1000u};
+        tables.at("r").statistics=TableStatistics{0,left_build?1000u:10u};
+        tables.at("l").statistics->rows_known=false;tables.at("r").statistics->rows_known=false;
+        auto query=test::join_query_fixture(tables,"l","r");
+        if(cross) {query.native_blocks[0].joins.back().condition=comparison_expression("=",integer_expression(1),integer_expression(1));}
+        else query.native_blocks[0].joins.back().condition=comparison_expression("<>",test::query_column(query,1,"k"),test::query_column(query,2,"k"));
+        if(any)query.native_blocks[0].joins.back().condition=boolean_expression(ExpressionKind::Or,{
+            comparison_expression("<",test::query_column(query,1,"k"),test::query_column(query,2,"k")),
+            comparison_expression(">",test::query_column(query,1,"v"),test::query_column(query,2,"v"))});
+        // Reordered values from both origins catch accidental LP/output swapping.
+        test::query_outputs(query,{{"rv",test::query_column(query,2,"v")},{"lk",test::query_column(query,1,"k")},
+            {"lv",test::query_column(query,1,"v")}});
+        NativePlanningOptions options;options.auto_broadcast_threshold_bytes=100;
+        options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide]=false;
+        options.optimizer.rules[NativeOptimizerRule::JoinOrder]=false;
+        auto plan=compile_native_query(query,tables,3,options);
+        auto proof=expand_native_execution_regions_for_validation(plan);bool found=false;
+        for(const auto &stage:proof.stages)if(stage.native_fragment->partitioning.scope==NativePartitionScope::PartitionedNestedLoopJoin) {
+            found=true;check((stage.native_fragment->format_version==64)==left_build,"execution did not select requested size-based side");
+        }
+        check(found,"execution fixture lost nested-loop Join");
+        const auto name=std::to_string(shape)+(left_build?"-left":"-right");
+        test::RegisteredCoordinator coordinator(root/("side-"+name),{first.endpoint(),second.endpoint()});
+        auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(coordinator.execute(plan).string())+")");
+        auto expected=rows(db,"SELECT r.v,l.k,l.v FROM "+left_sql+" l "+(cross?"CROSS JOIN ":"JOIN ")+right_sql+" r"+(cross?"":any?" ON l.k<r.k OR l.v>r.v":" ON l.k<>r.k"));
+        std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());
+        check(actual==expected,"size-selected nested-loop result differs from independent DuckDB query");
+    }
+}
+
 // Scenario construction and its coupled physical proofs share one behavior owner.
 std::vector<Scenario> make_pipeline_joins_scenarios(TableCatalog &tables, const fs::path &root, DuckDBExecutor &db,
     const std::string &left, const std::string &right) {
@@ -80,6 +201,9 @@ std::vector<Scenario> make_pipeline_joins_scenarios(TableCatalog &tables, const 
         test::query_column(non_equi,1,"k"),test::query_column(non_equi,2,"k"));
     test::query_outputs(non_equi,{{"k",test::query_column(non_equi,1,"k")},
         {"lv",test::query_column(non_equi,1,"v")},{"rv",test::query_column(non_equi,2,"v")}});
+    verify_nested_loop_side_selection(tables,non_equi);
+    auto cross_side=non_equi;cross_side.native_blocks[0].joins.back().condition=comparison_expression("=",integer_expression(1),integer_expression(1));
+    verify_nested_loop_side_selection(tables,cross_side);
     verify_cartesian_partitions(non_equi,tables);
     {
         auto many=tables;many.at("l").files.resize(101,many.at("l").files.front());many.at("r").files.resize(101,many.at("r").files.front());
@@ -112,6 +236,22 @@ std::vector<Scenario> make_pipeline_joins_scenarios(TableCatalog &tables, const 
             distributed=distributed || entry.second->kind()==p::PhysicalNodeKind::PartitionedNestedLoopJoin;
         }
         check(distributed,"outer Join distributed contract not exercised");
+        if(kind!=NativeJoinKind::Full) {
+            auto prepared=p::prepare_physical_plan(std::move(physical.plan));
+            auto partitioned=p::lower_physical_partitions(prepared);
+            auto lowered=p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
+                return encode_native_region(*physical.session,request);
+            });
+            const auto proof=expand_native_execution_regions_for_validation(lowered.execution);
+            for(const auto &stage:proof.stages)if(stage.native_fragment->partitioning.scope==NativePartitionScope::PartitionedNestedLoopJoin) {
+                auto forged=*stage.native_fragment;forged.format_version=64;
+                bool rejected=false;try {
+                    duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);
+                    (void)restore_native_task_plan(connection,forged);
+                } catch(const std::exception &){rejected=true;}
+                check(rejected,"Outer Join acquired Task76 Inner/Cross capability");
+            }
+        }
         scenarios.push_back({"partitioned_"+label,outer,"SELECT l.k,l.v,r.v FROM "+left+" l "+label+" JOIN "+right+" r ON l.k<r.k"});
         auto any=outer;
         any.native_blocks[0].joins.back().condition=boolean_expression(ExpressionKind::Or,{

@@ -568,6 +568,28 @@ int main() {
                 wrong=window;wrong.partitioning.scope=NativePartitionScope::RowLocal;rejects([&]{validate_native_task_fragment(wrong);});
             }
             for(bool codec:{false,true}) {
+                auto nested=identity;nested.format_version=64;nested.state_codec=codec;
+                const auto left=nested.sources.front();auto right=left;right.port=left.port+1;right.identity="nested-right";
+                nested.sources.push_back(right);nested.partitioning={NativePartitionScope::PartitionedNestedLoopJoin,{}};
+                nested.partitioning.broadcast=NativeBroadcastJoin{left.port,right.port};
+                require(native_task_protocol(nested)==76 && same_native_task_fragment(nested,
+                    decode_native_task_fragment(encode_native_task_fragment(nested))),"left-build fragment roundtrip");
+                auto selected=task;selected.native_fragment=nested;
+                TaskInput empty;empty.empty=true;selected.inputs={empty,empty};
+                selected.input_ports={{left.port,{0}},{right.port,{1}}};
+                require(!task_protocol_compatible(selected,75) && task_protocol_compatible(selected,76),"left-build accepted old Worker");
+                sparse_roundtrip(selected);
+                auto based=selected;based.native_fragment.reset();based.computation_base=make_task_computation_base(nested);
+                sparse_roundtrip(based);
+                auto region=make_native_region_base({{{1,nested,{{left.port,0,left.port,{}},{right.port,0,right.port,{}}}}},{{0,1}}},nested.sources)->fragment();
+                require(native_task_protocol(region)==76,"region hid left-build capability");
+                selected.native_fragment=region;sparse_roundtrip(selected);
+                auto wire=encode_task_spec(selected);wire.replace(0,std::string("CSPARK_TASK 76").size(),"CSPARK_TASK 74");
+                rejects([&]{(void)decode_task_spec(wire);});
+                auto wrong=nested;wrong.partition_pairs=true;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=nested;wrong.join_keys=true;rejects([&]{validate_native_task_fragment(wrong);});
+            }
+            for(bool codec:{false,true}) {
                 auto tuple=identity;tuple.format_version=51;tuple.state_codec=codec;tuple.join_keys=true;
                 const auto left=tuple.sources.front();auto right=left;right.port=left.port+1;right.identity="tuple-right";
                 tuple.sources.push_back(right);

@@ -3281,6 +3281,7 @@ int main(int argc,char **argv) {
             file_outputs.restore();
             first.start(); second.start();
             if(pipeline_group=="execution")verify_shared_union_execution(tables,root,first,second,db);
+            if(pipeline_group=="joins")verify_nested_loop_side_execution(tables,root,first,second,db,left,right);
             for (const auto &scenario : scenarios) {
                 std::cout << "RUN " << scenario.name << std::endl;
                 const auto plan = compile_native_query(scenario.query, tables, 3, scenario.options);
