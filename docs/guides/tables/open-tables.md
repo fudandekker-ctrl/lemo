@@ -63,7 +63,7 @@ Hudi 建表使用 Avro 用户 Schema，例如：
 
 读取记录路径由 `hudi-read TABLE RECEIPT` 的调用方指定，对应 `.wire` 使用 `CSPARK_HUDI_READ 2`，不生成 `.data/` 用户列副本。已有记录由适配 API 校验后复用；旧 SQL 命令的 `--read-receipt` 参数不作为当前调用方式。重试应沿固定清单，不重新解析 latest。文件 SHA-256 仍会读取原文件字节，不表示零拷贝、无预读或正式 SQL 接入已经完成。
 
-所有文件的物理 Schema 须一致；用户列按名称和准确类型映射，只接受已知 Hudi 元字段。旧 v1 投影读取记录及其已有扫描文件继续可读，不自动转换或重新生成。配置、原文件或旧扫描副本变化/缺失时拒绝。读取记录由使用者管理，当前不自动回收。
+所有文件的物理 Schema 须一致；用户列按名称和准确类型映射，只接受已知 Hudi 元字段。旧 v1 投影读取记录已退役：已有记录缺失 `read.mode=direct` 或采用其他模式时，在 Schema 解析、原文件及投影副本读取前明确拒绝，不再输出 v1 `.wire`。不会自动转换、重新生成、覆盖或删除旧记录、已有 `.wire` 和投影文件。v2 继续核对配置、原文件摘要和物理 Schema，变化或缺失时拒绝。读取记录由使用者管理，当前不自动回收。
 
 ## 写入、确认与恢复
 
@@ -118,3 +118,5 @@ python3 scripts/run_tests.py --tests external_catalog hudi_oracle_session --exec
 当前保留外部 Catalog 集成测试和 oracle 会话自检，具体注册条件以统一测试入口为准。旧 Hudi SQL 写入及分布式派发测试入口已删除；历史双 Worker、Spark/Hudi 互操作和故障注入证据见[原型交付](../../work-items/open-table-prototype.md)与[补强记录](../../work-items/open-table-hardening.md)，不能作为当前已删除链路的运行能力证明。
 
 Hudi 桥接的旧 write-distributed / hudi-dispatch 编排及其无提交方的 master/Worker 回调、Java 分布式执行类已删除。已完成操作仍按原生提交证据确认；显式 abort 与旧 epoch 的封口保留。需要重新派发计算的未完成旧操作不能通过 resume 续跑，不改写为新操作；应保留原操作及回执，再由常驻 master 接入方案处理。保留的历史证据不验证新的常驻 Hudi 写入链路。
+
+`external_catalog` 通过真实 Java bridge 验证无空格本地路径上的 v2 空表/含数据读取及复用、旧记录拒绝和历史文件保留；不以 oracle 会话替身测试代替这些读取行为。非空表固定读取在含空格路径上仍有既有 URI 转换缺口（`Main.local` 将 Hudi 返回的未转义 `file:` 字符串直接交给 `URI.create`）；目录发现的含空格场景不受此读取问题影响，不能据其通过外推固定读取支持。

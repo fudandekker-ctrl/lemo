@@ -37,6 +37,45 @@ def digest(path):
     return {str(p.relative_to(path)): hashlib.sha256(p.read_bytes()).hexdigest()
             for p in path.rglob('*') if p.is_file()}
 
+def hudi_read_records(table, label, expect_files):
+    records = root / ('read-records-' + label)
+    records.mkdir()
+    receipt = records / 'direct.properties'
+    before_table = digest(table)
+    run([args.hudi, 'read', table, receipt])
+    wire = Path(str(receipt) + '.wire')
+    tokens = shlex.split(wire.read_text())
+    assert tokens[:2] == ['CSPARK_HUDI_READ', '2']
+    # Two schemas precede the file count, each with six tokens per column.
+    offset = 2
+    for _ in range(2):
+        columns = int(tokens[offset])
+        offset += 1 + columns * 6
+    count = int(tokens[offset])
+    assert (count > 0) == expect_files
+    assert len(tokens[offset + 1:]) == count
+    for path in tokens[offset + 1:]:
+        assert Path(path).is_relative_to(table) and Path(path).is_file()
+    stable = digest(records)
+    run([args.hudi, 'read', table, receipt])
+    assert digest(records) == stable, 'v2 replay changed receipt or fixed wire'
+    original = receipt.read_text()
+    assert 'read.mode=direct' in original
+    for mode in ('missing', 'projected', 'unknown'):
+        old = records / (mode + '.properties')
+        text = '\n'.join(line for line in original.splitlines() if not line.startswith('read.mode=')) + '\n'
+        if mode != 'missing':
+            text += 'read.mode=' + mode + '\n'
+        # Poison legacy inputs: retirement must precede schema parsing or projected-file access.
+        text += 'schema=invalid-schema\nscan.0=/missing/projected.parquet\nscan.sha.0=invalid\n'
+        old.write_text(text)
+        Path(str(old) + '.wire').write_text('CSPARK_HUDI_READ 1 retained historical evidence\n')
+        before = digest(records)
+        run([args.hudi, 'read', table, old], ok=False, contains='retired Hudi v1/projected read record')
+        assert digest(records) == before, 'old record rejection changed historical files'
+    assert digest(table) == before_table, 'fixed read contract changed table files'
+
+
 def decode(text):
     tokens = iter(shlex.split(text))
     take = lambda: next(tokens)
@@ -67,6 +106,10 @@ run([args.iceberg_oracle, 'create', ice_table])
 schema_file = root / 'schema.avsc'
 schema_file.write_text(json.dumps({'type': 'record', 'name': 'Row', 'fields': [{'name': 'x', 'type': 'long'}]}))
 run([args.hudi, 'create', hudi_table, schema_file, 'x'])
+# Isolate read-record contracts from the existing unescaped file-URI/space limitation.
+read_table = root / 'hudi-read-table'
+run([args.hudi, 'create', read_table, schema_file, 'x'])
+hudi_read_records(read_table, 'empty', False)
 service = None
 endpoint = None
 
@@ -175,6 +218,8 @@ try:
     data = root / 'input.parquet'
     pq.write_table(pa.table({'x': pa.array([1, 2], pa.int64())}), data)
     run([args.hudi_oracle, 'write', hudi_table, data, 'x'])
+    run([args.hudi_oracle, 'write', read_table, data, 'x'])
+    hudi_read_records(read_table, 'committed', True)
     committed_hudi = describe('hudi.analytics.orders')
     assert committed_hudi['version'] != initial_hudi['version'] and '#instant=empty' not in committed_hudi['version']
     assert committed_hudi['snapshot'] == 0 and committed_hudi['schema_id'] == 0

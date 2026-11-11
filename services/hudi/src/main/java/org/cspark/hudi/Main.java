@@ -186,7 +186,9 @@ public final class Main {
     private static void read(Path table, Path receipt) throws Exception {
         Properties p;
         if (Files.exists(receipt)) {
-            p = load(receipt); require(table.toString().equals(p.getProperty("table")), "read identity mismatch");
+            p = load(receipt);
+            require("direct".equals(p.getProperty("read.mode")), "retired Hudi v1/projected read record; preserve historical receipt and files");
+            require(table.toString().equals(p.getProperty("table")), "read identity mismatch");
             require(sha(table.resolve(".hoodie/hoodie.properties")).equals(p.getProperty("table.config.sha")), "table configuration changed");
         } else {
             HoodieTableMetaClient m = meta(table);
@@ -218,21 +220,14 @@ public final class Main {
             p.setProperty("physical.schema.wire", physical);
             save(receipt, p);
         }
-        boolean direct = "direct".equals(p.getProperty("read.mode"));
         Schema user = new Schema.Parser().parse(p.getProperty("schema")); validate(user);
-        StringBuilder wire = new StringBuilder("CSPARK_HUDI_READ " + (direct ? "2" : "1") + "\n").append(schemaWire(user));
-        if (direct) wire.append('\n').append(p.getProperty("physical.schema.wire"));
+        StringBuilder wire = new StringBuilder("CSPARK_HUDI_READ 2\n").append(schemaWire(user));
+        wire.append('\n').append(p.getProperty("physical.schema.wire"));
         int count = Integer.parseInt(p.getProperty("count")); require(count >= 0 && count <= 10000, "invalid read record count"); wire.append('\n').append(count);
         for (int i = 0; i < count; ++i) {
             Path f = path(p.getProperty("file." + i)); require(sha(f).equals(p.getProperty("sha." + i)), "fixed read file changed or unavailable");
-            if (direct) {
-                require(schemaWire(physicalSchema(f, user)).equals(p.getProperty("physical.schema.wire")), "fixed physical schema changed");
-                wire.append(' ').append(quote(f.toString()));
-            } else {
-                // Read existing v1 receipts without regenerating their projected data.
-                Path projected = path(p.getProperty("scan." + i)); require(sha(projected).equals(p.getProperty("scan.sha." + i)), "prepared scan changed");
-                wire.append(' ').append(quote(projected.toString()));
-            }
+            require(schemaWire(physicalSchema(f, user)).equals(p.getProperty("physical.schema.wire")), "fixed physical schema changed");
+            wire.append(' ').append(quote(f.toString()));
         }
         durable(Path.of(receipt + ".wire"), wire.append('\n').toString().getBytes(StandardCharsets.UTF_8));
         System.out.println("instant=" + p.getProperty("instant"));
