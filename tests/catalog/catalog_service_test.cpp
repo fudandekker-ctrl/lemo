@@ -11,6 +11,9 @@
 #include <grpcpp/generic/generic_stub.h>
 #include "cspark/worker/client.hpp"
 #include "cspark/catalog/catalog_service.hpp"
+#include "cspark/catalog/metadata_client.hpp"
+#include <sstream>
+#include <sys/stat.h>
 #include <chrono>
 #include <csignal>
 #include <fstream>
@@ -152,11 +155,103 @@ void reject_retired_recovery_cli(const std::string &executable, const fs::path &
     check(store.write_state(request.request_id) == WriteState::Prepared && !store.committed(request.request_id) &&
           store.owned_files(request.request_id).empty(), "retired commands changed Catalog state");
 }
+// Observe every write RPC reachable from either recovery or metadata-rpc.
+class MetadataCliPeer final : public wire::Metadata::Service {
+public:
+    std::atomic<unsigned> calls{0};
+    std::string last;
+    grpc::Status record(const char *method) { last = method; ++calls; return grpc::Status::OK; }
+    grpc::Status BeginWrite(grpc::ServerContext *, const wire::MetadataWrite *, wire::Empty *) override { return record("begin"); }
+    grpc::Status SealWrite(grpc::ServerContext *, const wire::MetadataSealRequest *, wire::Empty *) override { return record("seal"); }
+    grpc::Status CommitWrite(grpc::ServerContext *, const wire::MetadataWrite *request, wire::MetadataRead *reply) override {
+        *reply->mutable_table() = request->table(); reply->set_table_id(request->table_id());
+        reply->set_metadata(request->base_metadata()); reply->set_schema_id(request->schema_id());
+        *reply->mutable_schema() = request->schema(); return record("commit");
+    }
+    grpc::Status WriteStatus(grpc::ServerContext *, const wire::MetadataWrite *, wire::Ack *reply) override {
+        reply->set_state("preparing"); return record("status");
+    }
+    grpc::Status AbortWrite(grpc::ServerContext *, const wire::MetadataWrite *, wire::Ack *) override { return record("abort"); }
+    grpc::Status ReclaimWrite(grpc::ServerContext *, const wire::MetadataWrite *, wire::Ack *) override { return record("reclaim"); }
+};
+std::pair<int, std::string> metadata_cli(const std::vector<std::string> &arguments, const fs::path &output) {
+    auto args = arguments;
+    std::vector<char *> argv; for (auto &arg : args) argv.push_back(arg.data()); argv.push_back(nullptr);
+    posix_spawn_file_actions_t actions; posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, output.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO);
+    pid_t child = -1;
+    const auto error = posix_spawn(&child, args[0].c_str(), &actions, nullptr, argv.data(), environ);
+    posix_spawn_file_actions_destroy(&actions);
+    check(error == 0, "cannot spawn metadata CLI");
+    int status = 0;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (waitpid(child, &status, WNOHANG) != child) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            kill(child, SIGKILL); while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+            throw std::runtime_error("metadata CLI did not finish promptly");
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    std::ifstream in(output);
+    return {WIFEXITED(status) ? WEXITSTATUS(status) : -1, std::string(std::istreambuf_iterator<char>(in), {})};
+}
+void metadata_cli_retirement(const std::string &executable, const fs::path &root) {
+    fs::create_directories(root);
+    MetadataCliPeer peer;
+    NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root / "server");
+    server.add_service(&peer); server.start();
+    MetadataWrite write{{"local", "default", "orders"}, "original-operation", "original-query",
+                        "original-table", "/retained/metadata.json", false, 0, raw_schema()};
+    std::ostringstream encoded_write, encoded_files;
+    metadata_write(encoded_write, write); metadata_files(encoded_files, {});
+    const auto job = root / "protected"; fs::create_directories(job);
+    const std::map<std::string, std::string> evidence{{"metadata-write.txt", encoded_write.str()},
+        {"metadata-selected.txt", encoded_files.str()}, {"data.parquet", "retained bytes"}};
+    for (const auto &entry : evidence) { std::ofstream out(job / entry.first); out << entry.second; }
+    const auto output = root / "cli.log";
+    const auto rejected = [&](const std::vector<std::string> &args) {
+        const auto result = metadata_cli(args, output);
+        check(result.first > 0 && result.second.find("retired file-based metadata recovery command") != std::string::npos,
+              "file-based metadata recovery did not explicitly reject");
+        check(peer.calls == 0, "retired metadata CLI sent a transaction RPC");
+    };
+    for (const auto &command : {"metadata-resume", "metadata-abort", "metadata-reclaim"}) {
+        rejected({executable, command, server.endpoint().str(), job.string()});
+        rejected({executable, command});
+        rejected({executable, command, server.endpoint().str()});
+        rejected({executable, command, server.endpoint().str(), job.string(), "extra"});
+        rejected({executable, command, "invalid-endpoint", job.string()});
+    }
+    size_t count = 0;
+    for (const auto &entry : fs::directory_iterator(job)) {
+        ++count; std::ifstream in(entry.path(), std::ios::binary);
+        check(evidence.at(entry.path().filename().string()) == std::string(std::istreambuf_iterator<char>(in), {}),
+              "retired metadata CLI changed historical evidence");
+    }
+    check(count == evidence.size(), "retired metadata CLI changed historical file set");
+    // Opening either FIFO for reading would block: refusal must precede file parsing.
+    const auto poison = root / "unreadable-job"; fs::create_directories(poison);
+    for (const auto &name : {"metadata-write.txt", "metadata-selected.txt"})
+        check(mkfifo((poison / name).c_str(), 0600) == 0, "cannot create file-read trap");
+    for (const auto &command : {"metadata-resume", "metadata-abort", "metadata-reclaim"})
+        rejected({executable, command, server.endpoint().str(), poison.string()});
+    // The same executable must still parse the local command and invoke the typed RPC.
+    unsigned expected = 0;
+    for (const auto &verb : {"begin", "seal", "status", "commit", "abort", "reclaim"}) {
+        auto command = std::string(verb) + " " + encoded_write.str();
+        if (std::string(verb) == "seal") command += encoded_files.str();
+        const auto result = metadata_cli({executable, "metadata-rpc", server.endpoint().str(), command}, output);
+        check(result.first == 0 && peer.calls == ++expected && peer.last == verb,
+              "metadata-rpc typed transaction dispatch changed");
+    }
+}
 int main(int argc, char **argv) {
     const auto root = fs::temp_directory_path() / ("cspark-catalog-service-" + std::to_string(getpid()));
     try {
         check(argc == 2, "missing executable"); fs::create_directories(root);
         reject_retired_recovery_cli(argv[1], root / "retired-cli");
+        metadata_cli_retirement(argv[1], root / "retired-metadata-cli");
         CatalogCommit legacy{"legacy-receipt", "legacy-receipt-table", "legacy_receipts", 0, "s3://bucket/legacy-receipt", raw_schema()};
         {
             CatalogStore seed(root / "catalog.sqlite"); seed.begin_write(legacy);

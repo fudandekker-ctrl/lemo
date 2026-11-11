@@ -102,21 +102,17 @@ CLI 输出为带引号的内部字段表示：Catalog 为 `id name type warehous
 
 ## 持久化、原子提交与恢复
 
-数据库以 `ice_*` 表为唯一新权威；不再向旧 `tables/snapshots/write_intents` 双写。服务检测到旧权威表会在任何执行/回收之前拒绝启动并保留证据，需显式迁移到新目录。旧 Catalog 存储及现行内部表引用保护继续保留；旧 Iceberg 的 `resume-write`、`reclaim-local`、`reclaim-s3` 已退役，不会自动切换为新 TM，日志和数据按[退役合同](../../reference/iceberg-writing.md#旧-iceberg-恢复接口退役)保留供人工核对。本节的 `metadata-resume/abort/reclaim` 属于独立 Iceberg TM，与这些旧日志入口不同。
+数据库以 `ice_*` 表为唯一新权威；不再向旧 `tables/snapshots/write_intents` 双写。服务检测到旧权威表会在任何执行/回收之前拒绝启动并保留证据，需显式迁移到新目录。旧 Catalog 存储及现行内部表引用保护继续保留；旧 Iceberg 的 `resume-write`、`reclaim-local`、`reclaim-s3` 已退役，不会自动切换为新 TM，日志和数据按[退役合同](../../reference/iceberg-writing.md#旧-iceberg-恢复接口退役)保留供人工核对。文件式 `metadata-resume`、`metadata-abort`、`metadata-reclaim` 也已退役；服务端事务和类型化 API 保留。
 
-`BeginWrite` 固定 operation/query、稳定 table_id、基准 metadata、Schema 和操作语义。请求采用规范化完整内容匹配；同 operation 不同内容拒绝。`SealSelectedFiles` 固定精确文件集合和 Attempt 身份，文件复制及发布回执完成后才进入 ready。master/CLI 保存原始请求和选中集合为同步的不可变恢复记录。
+`BeginWrite` 固定 operation/query、稳定 table_id、基准 metadata、Schema 和操作语义。请求采用规范化完整内容匹配；同 operation 不同内容拒绝。`SealSelectedFiles` 固定精确文件集合和 Attempt 身份，文件复制及发布回执完成后才进入 ready。服务端在 SQLite 中持久化规范化请求身份和封存集合；客户端须保留原始请求及操作身份，以便按同一请求查询、重试或放弃。当前 master/CLI 不生成作业目录恢复记录。
 
 状态为 preparing → ready → committing → committed；preparing/ready 可转 aborted。SqlCatalog 调用自定义 CatalogStore 时，在一个 SQLite `BEGIN IMMEDIATE` 事务内核对身份、预期 head 和写入围栏，CAS 表头，写入不可变结果并转 committed。失败一起回滚；旧提交的回执不依赖当前 head，后续提交不掩盖较早结果。
 
 SQLite COMMIT 错误保守报告 Unknown，网络失去响应也不能解释为失败。恢复必须先查结果。在**服务独占 root、请求串行、先前执行已经退出**的边界下，SQLite 原子日志没有回执即可确认该候选未发布，允许复用封存文件由上游库重新提交；不是对外部远程 SQL 连接器作相同保证。候选对象各自预留、同步并确认，旧候选保守保留。
 
-```sh
-./build/test-runner/cspark metadata-resume HOST:PORT /absolute/original-write-job
-./build/test-runner/cspark metadata-abort HOST:PORT /absolute/original-write-job
-./build/test-runner/cspark metadata-reclaim HOST:PORT /absolute/original-write-job
-```
+文件式 `metadata-resume`、`metadata-abort`、`metadata-reclaim` 无论参数是否完整，均在解析服务地址、读取作业文件或发送 RPC 前明确拒绝。程序不再消费 `metadata-write.txt` / `metadata-selected.txt`，不迁移或删除历史文件，也不自动转发为另一项事务操作。
 
-resume 不重跑 SQL。已有回执直接确认原结果；已封存数据不需要原 Worker/master 文件。计算未完成且无完整交接记录时明确拒绝恢复，可由调用方放弃该操作；不会生成新身份盲目追加。服务提交成功后即使描述或回包失败，结果仍以持久化回执为准。
+服务端 `WriteStatus`、`CommitWrite`、`AbortWrite`、`ReclaimWrite`、`BeginWrite` 和 `SealSelectedFiles` 及对应类型化 C++ API 保留，`metadata-rpc` 仍可解析本地事务命令并调用这些方法。提交结果未知时，调用方须使用原始请求和 operation ID 先查询状态，再按原请求处理；不得重新计算或生成新身份盲目追加。服务端已有回执可确认原结果，ready 状态使用已持久封存的数据；preparing 且无完整选中集合时不能直接提交。服务提交成功后即使描述或回包失败，结果仍以持久化回执为准。
 
 append 允许在基准读快照之后追加，由上游处理其提交冲突。全表 overwrite 要求基准 head 未变，并显式配置上游冲突校验；不能简单换个预期 head 重放覆盖。取消/放弃和提交在服务侧串行裁决；已提交写入不能再放弃或回收。
 

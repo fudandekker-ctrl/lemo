@@ -4,9 +4,7 @@
 #include <fstream>
 #include <sstream>
 #include <iostream>
-#include <algorithm>
 namespace cspark {
-namespace fs = std::filesystem;
 namespace {
 void require(bool ok, const std::string &s) {
     if (!ok)
@@ -20,6 +18,8 @@ bool run_metadata_cli(int argc, char **argv) {
     if (argc < 2 || std::string(argv[1]).rfind("metadata-", 0) != 0)
         return false;
     const std::string command = argv[1];
+    if (command == "metadata-resume" || command == "metadata-abort" || command == "metadata-reclaim")
+        throw std::invalid_argument("retired file-based metadata recovery command; preserve historical job files and use the original transaction identity");
     require(argc >= 4, "metadata command requires endpoint and arguments");
     MetadataClient client(Endpoint::parse(argv[2]));
     if (command == "metadata-catalog") {
@@ -130,36 +130,6 @@ bool run_metadata_cli(int argc, char **argv) {
         require(in.eof(), "trailing schema data");
         auto r = client.create(parse_table(argv[3]), argv[4], schema);
         std::cout << "committed table=" << r.table_id << " metadata=" << r.metadata << '\n';
-        return true;
-    }
-    const auto job = fs::absolute(argv[3]).lexically_normal();
-    if (command == "metadata-resume" || command == "metadata-abort" || command == "metadata-reclaim") {
-        require(argc == 4, "recovery requires original job directory");
-        std::ifstream in(job / "metadata-write.txt");
-        auto write = metadata_write(in);
-        in >> std::ws;
-        require(in.eof(), "invalid recovery write");
-        if (command == "metadata-abort") {
-            client.abort(write);
-            std::cout << "aborted\n";
-            return true;
-        }
-        if (command == "metadata-reclaim") {
-            client.reclaim(write);
-            std::cout << "reclaimed acknowledged aborted objects\n";
-            return true;
-        }
-        auto state = client.status(write);
-        if (state == "preparing") {
-            std::ifstream selected(job / "metadata-selected.txt");
-            auto files = metadata_files(selected);
-            selected >> std::ws;
-            require(selected.eof(),
-                    "selected handoff unavailable; computation is never implicitly restarted");
-            client.seal(write, files);
-        }
-        auto result = client.commit(write);
-        std::cout << "committed metadata=" << result.metadata << '\n';
         return true;
     }
     throw std::invalid_argument("unknown administrative command; submit SQL through the master");
