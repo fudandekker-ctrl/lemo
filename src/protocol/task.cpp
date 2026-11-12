@@ -972,6 +972,7 @@ static uint32_t ordinary_task_protocol(const TaskSpec &spec) {
     throw std::invalid_argument("native task fragment required");
 }
 uint32_t required_task_protocol(const TaskSpec &spec) {
+    if(spec.table_output && !spec.table_output->upload_registry.empty())return 79;
     if(spec.table_output && spec.table_output->identity_partition_source)return 78;
     if(std::any_of(spec.inputs.begin(),spec.inputs.end(),[](const auto &input){return !input.parquet_read_schema.empty();}))return 77;
     if(spec.table_output && !spec.table_output->destination.empty())return 76;
@@ -992,6 +993,13 @@ void result_task_prefix(std::ostream &out,uint32_t port) {
 std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation,
     const std::function<void(std::ostringstream &,const std::string &)> &computation = {}) {
     check_spec(spec);
+    if(spec.table_output && !spec.table_output->upload_registry.empty()) {
+        auto ordinary=spec;ordinary.table_output->upload_registry.clear();
+        std::ostringstream wrapped;
+        wrapped<<"CSPARK_TASK 79\nupload_registry "<<std::quoted(spec.table_output->upload_registry)<<"\nordinary_task\n"
+               <<encode_task_spec_impl(ordinary,include_computation,computation);
+        return wrapped.str();
+    }
     if(spec.table_output && spec.table_output->identity_partition_source) {
         auto ordinary=spec;
         ordinary.table_output->identity_partition_source=0;
@@ -1071,7 +1079,17 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
     require(base_size <= 16 * 1024 * 1024, "task base payload limit");
     require(!text.empty() && text.size() <= 16 * 1024 * 1024 - base_size && text.find('\0') == std::string::npos, "task payload limit/NUL");
     std::istringstream in(text);
-    field(in, "CSPARK_TASK"); const auto wire_version = number(in, 78);
+    field(in, "CSPARK_TASK"); const auto wire_version = number(in, 79);
+    if(wire_version==79) {
+        field(in,"upload_registry");auto registry=quoted(in);
+        field(in,"ordinary_task");in>>std::ws;
+        const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
+        std::istringstream header(ordinary);field(header,"CSPARK_TASK");require(number(header,78)==78,"upload registry requires partitioned Task");
+        auto result=decode_task_spec_impl(ordinary,std::move(base));
+        require(result.table_output && !registry.empty(),"missing upload registry");
+        result.table_output->upload_registry=std::move(registry);
+        check_spec(result);return result;
+    }
     if(wire_version==78) {
         field(in,"partition_source");const auto source=static_cast<uint32_t>(number(in,UINT32_MAX));
         field(in,"ordinary_task");in>>std::ws;
@@ -1249,6 +1267,14 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
 
 } // namespace
 TaskTextParts task_text_parts(const TaskSpec &spec) {
+    if(spec.table_output && !spec.table_output->upload_registry.empty()) {
+        check_spec(spec);
+        auto ordinary=spec;ordinary.table_output->upload_registry.clear();
+        auto parts=task_text_parts(ordinary);
+        std::ostringstream prefix;
+        prefix<<"CSPARK_TASK 79\nupload_registry "<<std::quoted(spec.table_output->upload_registry)<<"\nordinary_task\n"<<parts.prefix;
+        parts.prefix=prefix.str();return parts;
+    }
     if(spec.table_output && spec.table_output->identity_partition_source) {
         check_spec(spec);
         auto ordinary=spec;ordinary.table_output->identity_partition_source=0;

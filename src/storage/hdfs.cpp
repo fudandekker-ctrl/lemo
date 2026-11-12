@@ -169,6 +169,9 @@ std::string WebHdfsReader::measured_get(const std::string &location, uint64_t le
 std::string WebHdfsReader::status_json(const std::string &uri) const {
     return measured_get(url(uri, "GETFILESTATUS"), 1048576, false);
 }
+std::string WebHdfsReader::located_blocks_json(const std::string &uri) const {
+    return measured_get(url(uri,"GET_BLOCK_LOCATIONS")+"&offset=0&length=1",1048576,false);
+}
 std::string WebHdfsReader::read_range(const std::string &uri, uint64_t offset, uint64_t length) const {
     require(length > 0 && length <= 8388608 && offset <= INT64_MAX && length <= static_cast<uint64_t>(INT64_MAX) - offset,
         "invalid range (max 8 MiB)");

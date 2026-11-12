@@ -115,7 +115,7 @@ void WorkerNode::configure(const WorkerResourceConfig &target) {
     configuration_ = target;
 }
 void WorkerNode::execute(const TaskSpec &spec, DuckDBExecutor &executor, PartitionWriteMode mode, std::vector<std::string> *hashes,
-    std::shared_ptr<worker_detail::ShuffleTaskInputs> runtime_inputs, const LogContext &log_context,bool consolidated,std::vector<MaterializedShuffleBlock> *blocks) {
+    std::shared_ptr<worker_detail::ShuffleTaskInputs> runtime_inputs, const LogContext &log_context,bool consolidated,std::vector<MaterializedShuffleBlock> *blocks,const UploadIntent &upload_intent) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (executor.instance() != instance_.get()) throw std::invalid_argument("task connection belongs to another Worker");
@@ -124,7 +124,7 @@ void WorkerNode::execute(const TaskSpec &spec, DuckDBExecutor &executor, Partiti
         output_store_->scoped(spec.output_directory.parent_path()/"shuffle-blocks"):nullptr;
     auto result_store=blocks && spec.result_port && hdfs_results_?
         hdfs_results_->scoped(spec.identity.query_id,remote_task_key(spec.identity),*spec.result_port,[&executor]{executor.check_stopped();}):nullptr;
-    execute_task(spec, &executor, mode, hashes, std::move(runtime_inputs),log_context,consolidated,blocks,output_store,result_store);
+    execute_task(spec, &executor, mode, hashes, std::move(runtime_inputs),log_context,consolidated,blocks,output_store,result_store,upload_intent);
 }
 void WorkerNode::reap_remote_results() {if(hdfs_results_)hdfs_results_->reap();}
 bool WorkerNode::remote_results_drained(const std::string &query) const {return !hdfs_results_ || hdfs_results_->query_drained(query);}

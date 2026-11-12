@@ -351,6 +351,8 @@ bool run_cluster_cli(int argc,char **argv) {
                     for(auto &stage:plan.stages)if(stage.table_output) {
                         stage.table_output->destination=base.location + "/data/" + operation;
                         stage.table_output->identity_partition_source=partition_source;
+                        if(partition_source && base.location.rfind("hdfs://",0)==0)
+                            stage.table_output->upload_registry=catalog_endpoint->str();
                     }
                     check_cancelled();
                     return cspark::PreparedClusterWrite{std::move(plan),

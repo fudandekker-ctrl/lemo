@@ -1434,12 +1434,54 @@ struct Service::Impl : wire::Metadata::CallbackService {
         }
         take(s->complete_drop(job));
     }
+    void recover_partition_upload(const SqliteStore::UploadCandidate &candidate,
+                                  const std::shared_ptr<SqliteStore> &store) {
+        const auto &object=candidate.object;
+        const auto &storage=maintenance_warehouse;
+        WarehouseIdentity before;
+        try {
+            before=storage->inspect(object.path);
+        } catch(const HdfsObjectNotFound &) {
+            // Only NameNode FileStatus can prove absence. A DataNode OPEN
+            // failure must leave a previously verified candidate pending.
+            take(store->progress_partition_upload(object.path,candidate.verified_identity,
+                                                   !candidate.verified_identity.empty()));
+            return;
+        }
+        require(!before.token.ends_with(":") && before.bytes==static_cast<uint64_t>(object.bytes),
+                "upload recovery requires exact HDFS file identity and length");
+        require(candidate.verified_identity.empty() || candidate.verified_identity==before.token,
+                "previously verified HDFS file identity changed");
+        if(!storage->closed(object.path)) {
+            take(store->progress_partition_upload(object.path,{},false));
+            return;
+        }
+        const auto actual=storage->fingerprint(object.path,before.bytes);
+        require(actual.bytes==before.bytes && actual.sha256==object.sha256,
+                "HDFS upload differs from registered content");
+        require(storage->closed(object.path) && storage->identity(object.path)==before.token,
+                "HDFS upload changed during recovery");
+        require(!take(store->is_pinned(object.path)),"upload recovery object is pinned");
+        take(store->progress_partition_upload(object.path,before.token,false));
+        storage->remove(object.path);
+        take(store->progress_partition_upload(object.path,before.token,true));
+    }
     void maintenance_loop() noexcept {
         while(!maintenance_stopping) {
             try {
                 std::vector<CatalogObject> catalogs;{std::shared_lock guard(catalog_changes);catalogs=manager->list();}
                 for(const auto &catalog:catalogs)if(catalog.managed) {
                     auto s=std::make_shared<SqliteStore>(database,catalog.id);take(s->Initialize());
+                    if(maintenance_warehouse->remote())for(const auto &candidate:take(s->pending_partition_uploads())) {
+                        if(maintenance_stopping)break;
+                        // The SQLite loser/abort disposition is irreversible.
+                        // Exact immutable URI verification does not need a foreground table lock.
+                        try {recover_partition_upload(candidate,s);}
+                        catch(const std::exception &e) {
+                            take(s->progress_partition_upload(candidate.object.path,{},false));
+                            capture_log([&]{log_stderr("metadata","gc","WARN","partition_upload_pending",e.what());});
+                        }
+                    }
                     for (const auto &candidate : take(s->pending_aborted_objects())) {
                         if (maintenance_stopping) break;
                         const auto &object = candidate.object;
@@ -2095,6 +2137,39 @@ struct Service::Impl : wire::Metadata::CallbackService {
             Command call;call.action="cancel-read";call.table=protobuf::from_wire(request->table());
             call.transaction_id=request->transaction_id();(void)execute(call);
         });},RpcDispatch::Lifecycle);
+    }
+    grpc::ServerUnaryReactor *RegisterAttemptUploads(grpc::CallbackServerContext *context,
+        const wire::MetadataUploadIntent *request, wire::Empty *) override {
+        return rpc_server->dispatch(context,[this,request] {checked([&] {
+            require(request->ByteSizeLong()<=8*1024*1024 && request->files_size()>0 &&
+                    request->files_size()<=10000 && !request->worker().empty() &&
+                    request->worker().size()<=1024 && request->worker().find('\0')==std::string::npos,
+                    "invalid managed upload inventory");
+            const auto &root_uri=request->root();
+            require(warehouse->remote() && root_uri.ends_with("-file-0.parquet"),"invalid partition Attempt root");
+            warehouse->check(root_uri);
+            const auto prefix=root_uri.substr(0,root_uri.size()-std::string_view("0.parquet").size());
+            const auto &first=request->files(0);
+            std::vector<SqliteStore::Object> files;
+            for(int index=0;index<request->files_size();++index) {
+                const auto &file=request->files(index);
+                require(file.path()==prefix+std::to_string(index)+".parquet" &&
+                        file.query()==first.query() && file.stage()==first.stage() && file.task()==first.task() &&
+                        file.attempt()==first.attempt() && file.bytes()>0 && file.bytes()<=INT64_MAX &&
+                        file.sha256().size()==64 && file.sha256().find_first_not_of("0123456789abcdef")==std::string::npos,
+                        "invalid registered partition file");
+                files.push_back({file.path(),static_cast<int64_t>(file.bytes()),file.sha256()});
+            }
+            std::shared_lock guard(catalog_changes);
+            for(const auto &catalog:manager->list()) {
+                if(!catalog.managed || !root_uri.starts_with(warehouse->location()+"/"+catalog.id+"/.tables/"))continue;
+                SqliteStore owner(database,catalog.id);
+                take(owner.Initialize());
+                if(take(owner.reserve_partition_uploads(root_uri,request->worker(),files)))return;
+                break;
+            }
+            throw MetadataError(MetadataErrorCode::NotFound,"partition Attempt has no dispatch registration");
+        });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *RecordWriteAttempt(grpc::CallbackServerContext *context,
         const wire::MetadataWriteAttempt *request, wire::Empty *) override {

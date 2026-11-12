@@ -100,6 +100,14 @@ Status SqliteStore::Initialize() {
             "CREATE TABLE IF NOT EXISTS ice_partition_attempt_sets(catalog TEXT NOT NULL,operation TEXT NOT NULL,"
             "root TEXT NOT NULL,files INTEGER NOT NULL,PRIMARY KEY(catalog,root))"));
         ICEBERG_RETURN_UNEXPECTED(exec(
+            "CREATE TABLE IF NOT EXISTS ice_partition_uploads(catalog TEXT NOT NULL,root TEXT NOT NULL,"
+            "path TEXT NOT NULL,bytes INTEGER NOT NULL,sha256 TEXT NOT NULL,verified TEXT NOT NULL DEFAULT '',"
+            "done INTEGER NOT NULL DEFAULT 0,tries INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(catalog,path))"));
+        ICEBERG_RETURN_UNEXPECTED(exec("CREATE INDEX IF NOT EXISTS ice_partition_upload_root "
+            "ON ice_partition_uploads(catalog,root)"));
+        ICEBERG_RETURN_UNEXPECTED(exec("CREATE INDEX IF NOT EXISTS ice_partition_upload_pending "
+            "ON ice_partition_uploads(catalog,tries) WHERE done=0"));
+        ICEBERG_RETURN_UNEXPECTED(exec(
             "CREATE INDEX IF NOT EXISTS ice_write_attempt_operation ON ice_write_attempts(catalog,operation)"));
         ICEBERG_RETURN_UNEXPECTED(exec(
             "CREATE TABLE IF NOT EXISTS ice_aborted_gc(catalog TEXT NOT NULL,path TEXT NOT NULL,"
@@ -909,6 +917,9 @@ Status SqliteStore::record_attempt(const CommitContext &ctx, std::string_view pa
                     if (existing.text(1)==worker) return {};
                     if (previous_worker.empty() || existing.text(1)!=previous_worker || existing.integer(3))
                         return ValidationFailed("attempt Worker changed without definitive busy rejection");
+                    Statement started(db_,"SELECT 1 FROM ice_partition_uploads WHERE catalog=? AND root=?");
+                    started.bind(1,catalog_);started.bind(2,path);
+                    if(started.next())return ValidationFailed("cannot transfer an Attempt with registered uploads");
                     Statement move(db_, "UPDATE ice_write_attempts SET worker=? WHERE catalog=? AND path=?");
                     move.bind(1,worker);
                     move.bind(2,catalog_);
@@ -965,6 +976,71 @@ Status SqliteStore::record_attempt(const CommitContext &ctx, std::string_view pa
         } catch (const SqlError &e) { return error(e); }
     });
 }
+Result<bool> SqliteStore::reserve_partition_uploads(std::string_view root,std::string_view worker,
+    const std::vector<Object> &files) {
+    bool found=false;
+    auto status=RunInTransaction([&]() -> Status {
+        try {
+            Statement owner(db_,"SELECT a.worker,w.state,a.discarded,a.closed FROM ice_write_attempts a "
+                "JOIN ice_operations w ON w.catalog=a.catalog AND w.operation=a.operation WHERE a.catalog=? AND a.path=?");
+            owner.bind(1,catalog_);owner.bind(2,root);
+            if(!owner.next())return {};
+            found=true;
+            if(owner.text(0)!=worker || owner.text(1)!="preparing" || owner.integer(2) || owner.integer(3))
+                return ValidationFailed("upload intent requires an active registered Attempt");
+            Statement count(db_,"SELECT count(*) FROM ice_partition_uploads WHERE catalog=? AND root=?");
+            count.bind(1,catalog_);count.bind(2,root);count.next();
+            if(count.integer(0) && count.integer(0)!=static_cast<int64_t>(files.size()))
+                return ValidationFailed("upload inventory size changed");
+            for(const auto &file:files) {
+                Statement old(db_,"SELECT root,bytes,sha256 FROM ice_partition_uploads WHERE catalog=? AND path=?");
+                old.bind(1,catalog_);old.bind(2,file.path);
+                if(old.next()) {
+                    if(old.text(0)!=root || old.integer(1)!=file.bytes || old.text(2)!=file.sha256)
+                        return ValidationFailed("upload inventory changed");
+                    continue;
+                }
+                if(count.integer(0))return ValidationFailed("upload inventory file changed");
+                Statement insert(db_,"INSERT INTO ice_partition_uploads(catalog,root,path,bytes,sha256) VALUES(?,?,?,?,?)");
+                insert.bind(1,catalog_);insert.bind(2,root);insert.bind(3,file.path);
+                insert.bind(4,std::to_string(file.bytes));insert.bind(5,file.sha256);insert.next();
+            }
+            return {};
+        } catch(const SqlError &e) {return error(e);}
+    });
+    if(!status)return unexpected(status.error());
+    return found;
+}
+Result<std::vector<SqliteStore::UploadCandidate>> SqliteStore::pending_partition_uploads() {
+    std::lock_guard lock(mutex_);
+    try {
+        Statement rows(db_,"SELECT w.ns,w.name,u.path,u.bytes,u.sha256,u.verified FROM ice_partition_uploads u "
+            "JOIN ice_write_attempts a ON a.catalog=u.catalog AND a.path=u.root "
+            "JOIN ice_operations w ON w.catalog=a.catalog AND w.operation=a.operation "
+            "LEFT JOIN ice_objects o ON o.catalog=u.catalog AND o.path=u.path "
+            "WHERE u.catalog=? AND u.done=0 AND (a.discarded=1 OR w.state='aborted') "
+            "AND (o.bytes IS NULL OR o.bytes<0) ORDER BY u.tries,u.rowid LIMIT 32");
+        rows.bind(1,catalog_);
+        std::vector<UploadCandidate> result;
+        while(rows.next())result.push_back({rows.text(0),rows.text(1),
+            {rows.text(2),rows.integer(3),rows.text(4)},rows.text(5)});
+        return result;
+    } catch(const SqlError &e) {return error(e);}
+}
+Status SqliteStore::progress_partition_upload(std::string_view path,std::string_view identity,bool done) {
+    if(identity.empty())identity="";
+    return RunInTransaction([&]() -> Status {
+        try {
+            Statement update(db_,"UPDATE ice_partition_uploads SET tries=tries+1, "
+                "verified=CASE WHEN verified='' THEN ? ELSE verified END,done=? "
+                "WHERE catalog=? AND path=? AND done=0 AND (verified='' OR ?='' OR verified=?)");
+            update.bind(1,identity);update.bind(2,done?"1":"0");update.bind(3,catalog_);
+            update.bind(4,path);update.bind(5,identity);update.bind(6,identity);update.next();
+            if(sqlite3_changes(db_)!=1)return ValidationFailed("upload recovery identity changed");
+            return {};
+        } catch(const SqlError &e) {return error(e);}
+    });
+}
 Status SqliteStore::close_partition_attempt(const CommitContext &ctx,std::string_view root,std::string_view worker,
     const std::vector<Object> &files) {
     return RunInTransaction([&]() -> Status {
@@ -973,12 +1049,28 @@ Status SqliteStore::close_partition_attempt(const CommitContext &ctx,std::string
             set.bind(1,catalog_);set.bind(2,root);
             if(set.next() && (set.text(0)!=ctx.operation_id || set.integer(1)!=static_cast<int64_t>(files.size())))
                 return ValidationFailed("partition Attempt inventory changed");
+            Statement planned(db_,"SELECT count(*) FROM ice_partition_uploads WHERE catalog=? AND root=?");
+            planned.bind(1,catalog_);planned.bind(2,root);planned.next();
+            if(planned.integer(0)) {
+                if(planned.integer(0)!=static_cast<int64_t>(files.size()))
+                    return ValidationFailed("closed inventory does not match registered uploads");
+                for(const auto &file:files) {
+                    Statement expected(db_,"SELECT bytes,sha256 FROM ice_partition_uploads WHERE catalog=? AND root=? AND path=?");
+                    expected.bind(1,catalog_);expected.bind(2,root);expected.bind(3,file.path);
+                    if(!expected.next() || expected.integer(0)!=file.bytes || expected.text(1)!=file.sha256)
+                        return ValidationFailed("closed file differs from upload intent");
+                }
+            }
             for(const auto &file:files)
                 ICEBERG_RETURN_UNEXPECTED(record_attempt(ctx,file.path,worker,file.bytes,file.sha256,{},
                                                           file.path==root?std::string_view{}:root));
             Statement receipt(db_,"INSERT OR IGNORE INTO ice_partition_attempt_sets VALUES(?,?,?,?)");
             receipt.bind(1,catalog_);receipt.bind(2,ctx.operation_id);receipt.bind(3,root);
             receipt.bind(4,std::to_string(files.size()));receipt.next();
+            // Every file now has a normal durable close receipt. The normal
+            // winner/loser disposition owns it from this point on.
+            Statement transferred(db_,"UPDATE ice_partition_uploads SET done=1 WHERE catalog=? AND root=?");
+            transferred.bind(1,catalog_);transferred.bind(2,root);transferred.next();
             return {};
         } catch(const SqlError &e) {return error(e);}
     });

@@ -261,6 +261,7 @@ wire::TableOutput to_wire(const TableOutput &value) {
     result.set_port(value.port);
     result.set_destination(value.destination);
     result.set_identity_partition_source(value.identity_partition_source);
+    result.set_upload_registry(value.upload_registry);
     for (const auto &item : value.schema) *result.add_schema() = to_wire(item);
     return result;
 }
@@ -269,6 +270,7 @@ TableOutput from_wire(const wire::TableOutput &value) {
     decoded.port = value.port();
     decoded.destination = value.destination();
     decoded.identity_partition_source = value.identity_partition_source();
+    decoded.upload_registry = value.upload_registry();
     for (const auto &item : value.schema()) decoded.schema.push_back(from_wire(item));
     return decoded;
 }

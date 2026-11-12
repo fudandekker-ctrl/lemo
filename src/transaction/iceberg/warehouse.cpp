@@ -98,6 +98,19 @@ WarehouseIdentity Warehouse::inspect(const std::string &uri) const {
     check(uri);require(remote(),"identity requires remote warehouse");const auto value=status(uri);
     return {value.first,std::to_string(value.first)+":"+value.second};
 }
+bool Warehouse::closed(const std::string &uri) const {
+    check(uri);
+    require(remote(),"close status requires HDFS");
+    google::protobuf::Struct response;
+    require(google::protobuf::util::JsonStringToMessage(hdfs_->located_blocks_json(uri),&response).ok(),
+            "invalid HDFS LocatedBlocks JSON");
+    const auto blocks=response.fields().find("LocatedBlocks");
+    require(blocks!=response.fields().end() && blocks->second.has_struct_value(),"missing HDFS LocatedBlocks");
+    const auto &fields=blocks->second.struct_value().fields();
+    const auto open=fields.find("isUnderConstruction");
+    require(open!=fields.end() && open->second.has_bool_value(),"missing HDFS construction state");
+    return !open->second.bool_value();
+}
 std::string Warehouse::identity(const std::string &uri) const {return inspect(uri).token;}
 uint64_t Warehouse::size(const std::string &uri) const {check(uri);return remote()?status(uri).first:fs::file_size(uri);}
 std::string Warehouse::range(const std::string &uri,uint64_t offset,uint64_t length) const {

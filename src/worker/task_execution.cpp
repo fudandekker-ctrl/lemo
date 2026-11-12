@@ -25,7 +25,7 @@
 namespace cspark {
 namespace fs = std::filesystem;
 void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, PartitionWriteMode mode, std::vector<std::string> *hashes,
-    std::shared_ptr<worker_detail::ShuffleTaskInputs> runtime_inputs, const LogContext &provided_context,bool consolidated,std::vector<MaterializedShuffleBlock> *blocks,std::shared_ptr<BlockSinkFactory> output_store,std::shared_ptr<BlockSinkFactory> result_store) {
+    std::shared_ptr<worker_detail::ShuffleTaskInputs> runtime_inputs, const LogContext &provided_context,bool consolidated,std::vector<MaterializedShuffleBlock> *blocks,std::shared_ptr<BlockSinkFactory> output_store,std::shared_ptr<BlockSinkFactory> result_store,const UploadIntent &upload_intent) {
     if((output_store || result_store) && !blocks)throw std::invalid_argument("managed output requires a receipt consumer");
     const bool trace = cspark_query_trace_enabled();
     using Clock = std::chrono::steady_clock;
@@ -134,6 +134,15 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
         const auto actual=fingerprint_local_file(source,check);
         if(actual.bytes!=file.bytes)throw std::runtime_error("table output changed before publication");
         file.uri=table_candidate_uri(*spec.table_output,spec.identity,file.partition);file.sha256=actual.sha256;
+    }
+    if(spec.table_output && !spec.table_output->upload_registry.empty()) {
+        if(!upload_intent)throw std::invalid_argument("managed upload registration unavailable");
+        upload_intent(manifest);
+        if(provided_executor)provided_executor->check_stopped();
+    }
+    if(spec.table_output && !spec.table_output->destination.empty()) for(const auto &file:manifest.outputs) {
+        const auto source=temporary/file.path.filename();
+        const auto check=[&]{if(provided_executor)provided_executor->check_stopped();};
         if(file.uri.rfind("hdfs://",0)==0) {
             const auto env=[](const char *key){const auto v=std::getenv(key);return v?std::string(v):std::string();};
             auto writer=std::make_shared<WebHdfsReader>(env("CSPARK_HDFS_ENDPOINT"),env("CSPARK_HDFS_AUTHORITY"),env("CSPARK_HDFS_USER"));

@@ -64,6 +64,7 @@ struct TableOutput {
     Schema schema;
     std::string destination; // Managed operation directory; empty only for legacy output.
     uint32_t identity_partition_source = 0;
+    std::string upload_registry;
 };
 // Immutable Stage computation version. Only the checked factory can create a
 // base; Task-local inputs, output layout and Attempt identity remain separate.

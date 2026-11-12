@@ -4,6 +4,7 @@ No byte operation is emulated: the oracle downloads unchanged objects from the
 real NameNode/DataNode. Only a successful CREATE response can be lost on purpose.
 """
 import base64
+from contextlib import closing
 import hashlib
 import http.client
 import http.server
@@ -72,6 +73,13 @@ class RealHdfsFixture:
         self.fail_after_create = False
         self.fail_after_create_suffix = None
         self.fail_after_delete = False
+        self.fail_delete_path = None
+        self.reject_delete_once_path = None
+        self.reject_data_open_once_path = None
+        self.pause_partial_upload = False
+        self.partial_upload_path = None
+        self.partial_upload_entered = threading.Event()
+        self.partial_upload_release = threading.Event()
         self.pause_delete_path = None
         self.delete_entered = threading.Event()
         self.delete_release = threading.Event()
@@ -174,11 +182,34 @@ print(json.dumps(ports))
                     body = self.rfile.read(int(self.headers.get('Content-Length', '0')))
                     upstream_status, transport_error = None, None
                     try:
-                        status, location, data = self.upstream_connections.request(parsed, self.command, body)
-                        upstream_status = status
+                        if self.command == 'DELETE' and logical == fixture.reject_delete_once_path:
+                            fixture.reject_delete_once_path = None
+                            fixture.reject_data_open_once_path = logical
+                            status, location, data = 503, None, b'DELETE not forwarded'
+                        elif (fixture.pause_partial_upload and self.path.startswith('/relay/')
+                                and query.get('op') == ['CREATE'] and logical.endswith('-file-1.parquet')):
+                            fixture.pause_partial_upload = False
+                            # Deliver only the first half to the real DataNode, then
+                            # hold the upload open while the client Worker is killed.
+                            with closing(http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=15)) as upload:
+                                upload.putrequest(self.command, parsed.path + '?' + parsed.query)
+                                upload.putheader('Content-Length', str(len(body)))
+                                upload.endheaders()
+                                upload.send(body[:len(body) // 2])
+                                fixture.partial_upload_path = logical
+                                fixture.partial_upload_entered.set()
+                                assert fixture.partial_upload_release.wait(10), 'partial upload gate timeout'
+                            status, location, data = 503, None, b'interrupted upload'
+                        else:
+                            status, location, data = self.upstream_connections.request(parsed, self.command, body)
+                            upstream_status = status
                     except (OSError, http.client.HTTPException) as error:
                         transport_error = type(error).__name__
                         status, location, data = 503, None, b'private HDFS backend unavailable'
+                    if (self.path.startswith('/relay/') and query.get('op') == ['OPEN']
+                            and logical == fixture.reject_data_open_once_path):
+                        fixture.reject_data_open_once_path = None
+                        status, data = 404, b'DataNode read unavailable'
                     if location:
                         location = fixture.endpoint + '/relay/' + base64.urlsafe_b64encode(location.encode()).decode()
                     lose_reply = (status == 201 and fixture.fail_after_create and logical.endswith('.parquet')
@@ -199,8 +230,9 @@ print(json.dumps(ports))
                         fixture.pause_metadata_prefix = None
                         fixture.metadata_create_entered.set()
                         assert fixture.metadata_create_release.wait(10), 'metadata publication gate timeout'
-                    if self.command == 'DELETE' and status == 200 and fixture.fail_after_delete:
+                    if self.command == 'DELETE' and status == 200 and (fixture.fail_after_delete or logical == fixture.fail_delete_path):
                         fixture.fail_after_delete = False
+                        fixture.fail_delete_path = None
                         status = 503
                     if self.command == 'DELETE' and status == 200 and logical == fixture.pause_delete_path:
                         fixture.pause_delete_path = None
@@ -310,6 +342,8 @@ print(json.dumps(ports))
     def close(self):
         self.create_release.set()
         self.gc_read_release.set()
+        if hasattr(self,'partial_upload_release'):
+            self.partial_upload_release.set()
         if self.closed:
             return
         self.closed = True

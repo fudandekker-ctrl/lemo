@@ -18,6 +18,8 @@
 
 `RecordWriteAttempt` 供 Master 的内表写入入口调用。派发登记携带原写请求、规范 URI 和 Worker 注册身份。只有调度器明确收到上一 Worker 未接纳时才可按原身份改派。关闭确认必须匹配登记，并记录大小与摘要。Seal 在同一事务中固定胜者并登记已关闭的落选文件，迟到关闭确认按持久裁决处理。分区表以整个 Attempt 的规范命名空间登记，完整关闭清单在单个事务中确认。Seal 校验文件组与确认清单一致。见[写入交接与恢复](../guides/tables/iceberg.md#pg-写入的持久交接与恢复)。
 
+HDFS 分区 Worker 在上传前调用 `RegisterAttemptUploads`，提交已登记 Attempt 的根 URI、Worker 注册身份和逐文件字节指纹。分布式部署时，Master 配置的元信息 RPC 地址需要对 Worker 可达。登记不确认远端写入，关闭回执仍由原完整清单确认；未知关闭的落选候选进入持久核验流程。
+
 ## 内表维护接口
 
 `PreviewExpiration(MetadataExpirationRequest)` 返回当前 metadata URI 和拟过期 snapshot ID，不建立 pin、不提交。`ExpireSnapshots` 接收表、operation、expected_metadata、older_than_ms、retain_last、retain_metadata；服务持久登记后返回，不等待清理。`MaintenanceStatus` 按表及原 operation 查询 state/metadata/error。请求身份和基准不可更换，快照选择及 CAS 使用固定原生 Iceberg；客户端与服务生成协议需配套更新。

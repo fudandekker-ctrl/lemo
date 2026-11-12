@@ -191,6 +191,8 @@ Hudi、远程 Catalog 和只读外部目录的保护与 cleaner 约束按其原�
 
 终端 Task 按实际 BIGINT 值和 NULL 分组，使用有界活跃 Parquet writer 和独立文件序号。Worker 直写不可变 HDFS 候选，Master 在派发前登记 Attempt 命名空间。TM 原子接收完整关闭清单，Seal 要求选中同一 Attempt 的完整文件组。已确认关闭的落选文件逐一回收，未知关闭的对象继续保留。
 
+HDFS 分区 Task 在首个 CREATE 前，通过 TM 持久登记本地已封存文件的精确 URI、字节数和 SHA-256。登记核对派发时绑定的 Worker 身份。正常关闭清单完整确认后，文件移交既有回执和落选回收流程。关闭响应未知时，只有已裁决落选或已放弃的上传进入后台核验。核验按精确 URI 使用 Hadoop 3.4.2 `GET_BLOCK_LOCATIONS` 的 `isUnderConstruction` 和 `GETFILESTATUS` 的 fileId、长度，校验完整 SHA-256 后持久保存已关闭文件身份，再执行非递归删除。删除响应丢失时，已验证身份的精确 URI 不存在可确认完成。仍在写入、字节不符或未经验证就查无文件的对象保留证据继续等待。恢复核验只用于回收，胜者仍需完整关闭清单。
+
 Seal 使用 Parquet footer 的列 ID、计数和上下界证明每个非空文件只含一个分区值，交给原生 DataFile 和 Avro manifest 保存。持久校验清单按固定规格读写；已有无分区操作仍沿原布局恢复。读取使用原生 inclusive 分区投影、manifest 摘要和文件条目裁剪，Worker 执行原谓词。首版不提供分区演进或分区覆盖；自动 manifest 合并仍处理无分区表。
 
 #### 内表 manifest 自动合并

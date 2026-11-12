@@ -136,6 +136,14 @@ void MetadataClient::record_write_attempt(const MetadataWrite &write, const Meta
     request.set_previous_worker(previous_worker);
     (void)exchange<wire::Empty>(endpoint_, request, &wire::Metadata::Stub::RecordWriteAttempt, timeout_ms, cancelled);
 }
+void MetadataClient::register_attempt_uploads(const std::string &root,const std::string &worker,
+                                              const std::vector<MetadataFile> &files) {
+    wire::MetadataUploadIntent request;
+    request.set_root(root);
+    request.set_worker(worker);
+    for(const auto &file:files)*request.add_files()=protobuf::to_wire(file);
+    (void)exchange<wire::Empty>(endpoint_,request,&wire::Metadata::Stub::RegisterAttemptUploads,3000);
+}
 void MetadataClient::record_partition_attempt(const MetadataWrite &write, const MetadataFile &root,
     const std::string &worker, const std::string &previous_worker, const std::vector<MetadataFile> &files,
     int timeout_ms, const CancellationContext &cancelled) {

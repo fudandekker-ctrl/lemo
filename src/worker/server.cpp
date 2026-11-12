@@ -136,7 +136,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         require(next_observation_sequence != UINT64_MAX, "Worker inventory sequence exhausted");
         value.snapshot_sequence=++next_observation_sequence;
         value.worker_id=stable_worker_id; value.duckdb_version=DuckDBExecutor::version();
-        value.task_protocol=78; value.remote_protocol=10; value.scan_preparation_protocol=1; value.hash_semantics="duckdb_hash_2_0_0";
+        value.task_protocol=79; value.remote_protocol=10; value.scan_preparation_protocol=1; value.hash_semantics="duckdb_hash_2_0_0";
         value.slots=resources->slots_locked(); value.threads=resources->status_locked().effective.threads;
         value.memory_bytes=resources->status_locked().effective.memory_bytes;
         for (const auto &item:attempts.active_locked()) value.active_attempts.push_back(item.first);
@@ -156,6 +156,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     const PartitionWriteMode write_mode = shuffle_write_mode();
     Socket root_lock;
     NetworkServer transport;
+    UploadRegistrar upload_registrar;
     fs::path session_root;
     std::string session;
     std::string stable_worker_id, cluster_registration;
@@ -1149,7 +1150,14 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         {
             try {
                 node->execute(spec, *executor, write_mode, &written_hashes, runtime_inputs,*entry->log_context,
-                    output_mode==MaterializedShuffleMode::Consolidated,&written_blocks);
+                    output_mode==MaterializedShuffleMode::Consolidated,&written_blocks,
+                    [&](const ResultManifest &manifest) {
+                        require(bool(upload_registrar),"managed upload registrar is unavailable");
+                        std::ostringstream identity;
+                        identity<<std::quoted(transport.endpoint().str())<<' '<<std::quoted(session)<<' '
+                                <<std::quoted(entry->registration);
+                        upload_registrar(*spec.table_output,identity.str(),manifest);
+                    });
             } catch(...) {
                 // A selected-block fetch failure keeps its recovery identity,
                 // even if native binding reported a secondary file error.
@@ -1321,6 +1329,9 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
 };
 WorkerServer::WorkerServer(Endpoint bind, std::string host, fs::path root)
     : impl_(std::make_unique<Impl>(bind, host, std::move(root))) {}
+void WorkerServer::set_upload_registrar(UploadRegistrar registrar) {
+    impl_->upload_registrar=std::move(registrar);
+}
 WorkerServer::~WorkerServer() = default;
 Endpoint WorkerServer::endpoint() const { return impl_->transport.endpoint(); }
 std::string WorkerServer::incarnation() const { return impl_->session; }
@@ -1390,4 +1401,4 @@ void WorkerServer::confirm_resource_revision(uint64_t revision,const std::string
 void WorkerServer::publish(const std::string &key, const fs::path &file) { impl_->transport.publish(key, file); }
 void WorkerServer::start() { impl_->start(); }
 void WorkerServer::wait() { impl_->transport.wait(); }
-} // namespace cspark
+} // namespace cspark#include <iomanip>

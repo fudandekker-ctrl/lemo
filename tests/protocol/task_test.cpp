@@ -172,6 +172,16 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
                         validate_result_layout(intent,files);
                         files.outputs[1].partition=0;
                         rejects([&]{validate_result_layout(intent,files);});
+                        intent.table_output->destination="hdfs://warehouse/tables/t/data/op";
+                        intent.table_output->upload_registry="127.0.0.1:7001";
+                        const auto registered=encode_task_spec(intent);
+                        const auto registered_parts=task_text_parts(intent);
+                        require(required_task_protocol(intent)==79 && !task_protocol_compatible(intent,78),
+                                "upload intent admitted old Worker");
+                        require(registered_parts.prefix+*registered_parts.computation+registered_parts.suffix==registered &&
+                                encode_task_spec(decode_task_spec(registered))==registered &&
+                                encode_task_spec(protobuf::from_wire(protobuf::to_wire(intent)))==registered,
+                                "upload registry lost in Task codec");
                     }
                 }
             }

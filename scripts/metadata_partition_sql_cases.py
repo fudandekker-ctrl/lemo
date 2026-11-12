@@ -3,6 +3,8 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 import json
+import shlex
+import urllib.request
 import sqlite3
 import time
 from urllib.parse import urlsplit
@@ -14,7 +16,7 @@ from pyiceberg.table import StaticTable
 
 
 def exercise(binary, endpoint, store, root, fixture, run, query, client, new_client,
-             faults, restart_metadata):
+             faults, restart_metadata, workers, replace_worker):
     def sql(statement, args=()):
         with sqlite3.connect(store / 'catalog.db') as db:
             return db.execute(statement, args).fetchall()
@@ -165,7 +167,72 @@ def exercise(binary, endpoint, store, root, fixture, run, query, client, new_cli
     assert Counter((row['user_id'],row['amount']) for row in native.scan().to_arrow().to_pylist()) == expected
     assert Counter((None if key is None else int(key),None if value is None else Decimal(value))
                    for key,value in query('SELECT user_id,amount FROM created.partitioned')) == expected
-    evidence = {'full_scan': full, 'filtered_scan': filtered, 'rows': 18, 'loser_files': len(loser_paths),
-                'partial_attempt_retry': True}
+    # The proxy holds the second real DataNode request with an incomplete body.
+    # The first file already received CREATE 201. Kill the registered Worker.
+    recovery_access_begin = len(fixture.access)
+    fixture.pause_partial_upload = True
+    faults['upload_intents'] = {}
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(concurrent_append, None)
+        try:
+            assert fixture.partial_upload_entered.wait(10), 'second upload did not enter the gate'
+            second_path = fixture.partial_upload_path
+            first_path = second_path.removesuffix('-file-1.parquet') + '-file-0.parquet'
+            first_uri = 'hdfs://warehouse' + first_path
+            second_uri = 'hdfs://warehouse' + second_path
+            assert any(event['path'] == first_path and event['delivered_status'] == 201 for event in fixture.access)
+            deadline = time.monotonic() + 5
+            while True:
+                try:
+                    url = (fixture.upstream + '/webhdfs/v1' + second_path +
+                           '?op=GET_BLOCK_LOCATIONS&offset=0&length=1&user.name=metadata-user')
+                    with urllib.request.urlopen(url, timeout=3) as response:
+                        assert json.load(response)['LocatedBlocks']['isUnderConstruction']
+                    break
+                except HTTPError as error:
+                    assert error.code == 404 and time.monotonic() < deadline
+                    time.sleep(.05)
+            assert sql("SELECT count(*) FROM ice_partition_uploads WHERE root=?", (first_uri,)) == [(3,)]
+            worker_endpoint = shlex.split(faults['upload_intents'][first_uri])[0]
+            fixture.pause_gc_path = first_path
+            worker = workers[worker_endpoint]
+            worker.kill()
+            worker.wait(timeout=10)
+        finally:
+            fixture.partial_upload_release.set()
+            fixture.pause_partial_upload = False
+        # Install a new incarnation at the same endpoint. The Registry fences
+        # the dead one on registration without waiting for its membership lease.
+        replace_worker(worker_endpoint)
+        future.result()
+    assert fixture.gc_read_entered.wait(10), 'recovery did not reach the first file'
+    # Stop in the verification phase, then lose the first successful DELETE
+    # reply. Recovery must confirm absence using the durable inode receipt.
+    fixture.reject_delete_once_path = first_path
+    fixture.fail_delete_path = first_path
+    try:
+        restart_metadata(hard=True)
+    finally:
+        fixture.gc_read_release.set()
+    deadline = time.monotonic() + 10
+    while sql("SELECT done FROM ice_partition_uploads WHERE path=? AND verified!=''", (first_uri,)) != [(1,)]:
+        assert time.monotonic() < deadline, first_uri
+        time.sleep(.05)
+    recovered = fixture.access[recovery_access_begin:]
+    assert any(event['path'] == first_path and event['method'] == 'DELETE'
+               and event['upstream_status'] == 200 and event['delivered_status'] == 503 for event in recovered)
+    assert any(event['path'] == first_path and event['operation'] == ['OPEN']
+               and event['upstream_status'] == 200 and event['delivered_status'] == 404 for event in recovered)
+    assert any(event['path'] == first_path and event['operation'] == ['GETFILESTATUS']
+               and event['upstream_status'] == 404 for event in recovered)
+    assert not any(operation in ('LISTSTATUS','LISTSTATUS_BATCH') for event in recovered
+                   for operation in event['operation'])
+    assert sql("SELECT done,verified FROM ice_partition_uploads WHERE path=?", (second_uri,)) == [(0, '')]
+    assert count('partitioned') == 21
+    native = check_files('partitioned', 21)
+    assert {first_uri, second_uri}.isdisjoint(task.file.file_path for task in native.scan().plan_files())
+    del faults['upload_intents']
+    evidence = {'full_scan': full, 'filtered_scan': filtered, 'rows': 21, 'loser_files': len(loser_paths),
+                'partial_attempt_retry': True, 'worker_crash_upload_recovered': True}
     (root / 'identity-partition.json').write_text(json.dumps(evidence, indent=2) + '\n')
     return evidence

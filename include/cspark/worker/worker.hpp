@@ -22,7 +22,7 @@ public:
         uint64_t bytes, const std::string &sha256);
     void execute(const TaskSpec &spec, DuckDBExecutor &executor, PartitionWriteMode mode = PartitionWriteMode::Immediate, std::vector<std::string> *hashes = nullptr,
         std::shared_ptr<worker_detail::ShuffleTaskInputs> runtime_inputs = {}, const LogContext &log_context = {},
-        bool consolidated = false, std::vector<MaterializedShuffleBlock> *blocks = nullptr);
+        bool consolidated = false, std::vector<MaterializedShuffleBlock> *blocks = nullptr,const UploadIntent &upload_intent = {});
     void reap_remote_results();
     void stop_remote_results();
     bool remote_results_pending() const;

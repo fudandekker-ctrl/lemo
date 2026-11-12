@@ -75,6 +75,7 @@ message TableOutput {
   repeated ColumnField schema = 2;
   string destination = 3;
   uint32 identity_partition_source = 4;
+  string upload_registry = 5;
 }
 enum NativePartitionScopeValue {
   NATIVE_PARTITION_SINGLE = 0;

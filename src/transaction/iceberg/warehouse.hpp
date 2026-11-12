@@ -20,6 +20,7 @@ public:
     std::filesystem::path read(const std::string &, uint64_t limit = 8 * 1024 * 1024) const;
     WarehouseIdentity inspect(const std::string &) const;
     std::string identity(const std::string &) const;
+    bool closed(const std::string &) const;
     uint64_t size(const std::string &) const;
     std::string range(const std::string &, uint64_t, uint64_t) const;
     FileFingerprint fingerprint(const std::string &, uint64_t bytes) const;

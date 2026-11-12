@@ -209,6 +209,8 @@ def main():
                 acknowledged_commits.add(operation)
             if request.service == 'Metadata' and request.method == 'BeginReadTransaction' and 'scan_counts' in faults:
                 faults['scan_counts'].append((request.message.HasField('integer_equality'), len(reply.files)))
+            if request.service == 'Metadata' and request.method == 'RegisterAttemptUploads' and 'upload_intents' in faults:
+                faults['upload_intents'][request.message.root] = request.message.worker
             if request.service == 'Metadata' and request.method == 'CommitWrite' and faults['drop']:
                 faults['drop'] = False
                 faults['lost'] = True
@@ -260,9 +262,9 @@ def main():
             exercise_drop(binary, endpoint, store, root, schema, run, object_path, query, client,
                           frontend, reads_drained, new_ddl_client, faults, restart_ddl_frontend,
                           fixture)
-            def restart_metadata():
+            def restart_metadata(hard=False):
                 nonlocal service
-                service.terminate()
+                service.kill() if hard else service.terminate()
                 service.wait(timeout=10)
                 service, _ = start([metadata, endpoint, store], 'metadata', child_env)
             def restart_master():
@@ -275,9 +277,21 @@ def main():
                 coordinator_args[2] = master_ep
                 master, restarted = start(coordinator_args, 'coordinator')
                 assert restarted == master_ep
+                workers.clear()
+                worker_endpoints.clear()
                 for n in range(2):
-                    start([binary, 'join-worker', master_ep, '127.0.0.1:0', root / f'restarted-worker-{n}'],
+                    worker, worker_endpoint = start([binary, 'join-worker', master_ep, '127.0.0.1:0', root / f'restarted-worker-{n}'],
                           'worker', dict(child_env, CSPARK_WORKER_SLOTS='1', CSPARK_HDFS_USER='worker-reader'))
+                    workers.append(worker)
+                    worker_endpoints.append(worker_endpoint)
+            def replace_worker(worker_endpoint):
+                index=worker_endpoints.index(worker_endpoint)
+                assert workers[index].poll() is not None, 'old Worker is still running'
+                worker, reported = start([binary, 'join-worker', master_ep, worker_endpoint,
+                                          root / f'restarted-worker-{index}'], 'worker',
+                                         dict(child_env, CSPARK_WORKER_SLOTS='1', CSPARK_HDFS_USER='worker-reader'))
+                assert reported == worker_endpoint, (reported, worker_endpoint)
+                workers[index]=worker
             from metadata_create_sql_cases import exercise as exercise_create
             exercise_create(binary, endpoint, store, root, schema, run, query, client, new_ddl_client,
                             faults, restart_ddl_frontend, restart_metadata, restart_master, reads_drained)
@@ -285,7 +299,8 @@ def main():
             if real_hdfs:
                 from metadata_partition_sql_cases import exercise as exercise_partition
                 partition = exercise_partition(binary, endpoint, store, root, fixture, run, query, client,
-                                               new_ddl_client, faults, restart_metadata)
+                                               new_ddl_client, faults, restart_metadata,
+                                               dict(zip(worker_endpoints, workers)), replace_worker)
             (root / 'result.json').write_text(json.dumps({'status': 'passed', 'sql_ddl': True,
                 'real_hadoop': real_hdfs, 'identity_partition': partition}, indent=2) + '\n')
             print('PASS SQL optional-column DDL / PG mapping / plans / crash recovery')

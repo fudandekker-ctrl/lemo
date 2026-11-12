@@ -377,6 +377,17 @@ int main(int argc, char **argv) {
         ok(multi_store.record_attempt(multi,"part-loser-0","worker-b",-1,""));
         const std::vector<SqliteStore::Object> winner_files{{"part-winner-0",5,digest},{"part-winner-1",7,digest}};
         const std::vector<SqliteStore::Object> loser_files{{"part-loser-0",5,digest},{"part-loser-1",7,digest}};
+        check(!multi_store.reserve_partition_uploads("part-winner-0","wrong",winner_files),
+              "foreign Worker registered an upload");
+        check(unwrap(multi_store.reserve_partition_uploads("part-winner-0","worker-a",winner_files)),
+              "winner upload inventory not registered");
+        check(unwrap(multi_store.reserve_partition_uploads("part-loser-0","worker-b",loser_files)),
+              "loser upload inventory not registered");
+        check(!multi_store.reserve_partition_uploads("part-loser-0","worker-b",{{"part-loser-0",5,digest}}),
+              "upload inventory replay changed its cardinality");
+        check(!multi_store.record_attempt(multi,"part-loser-0","new",-1,"","worker-b"),
+              "registered uploads allowed Busy transfer");
+        check(unwrap(multi_store.pending_partition_uploads()).empty(),"active upload was eligible for recovery");
         check(!multi_store.close_partition_attempt(multi,"part-winner-0","wrong",winner_files),"foreign Worker closed inventory");
         ok(multi_store.close_partition_attempt(multi,"part-winner-0","worker-a",winner_files));
         check(!multi_store.validate_partition_attempt(multi,"part-winner-0",1),"subset matched complete inventory");
@@ -384,6 +395,14 @@ int main(int argc, char **argv) {
         ok(multi_store.seal_write(multi,"partition selection",{"part-winner-0","part-winner-1"}));
         SqliteStore resumed_multi(database,"local",multi);
         ok(resumed_multi.Initialize());
+        const auto recoverable=unwrap(resumed_multi.pending_partition_uploads());
+        check(recoverable.size()==2 && recoverable.front().object.path=="part-loser-0",
+              "only discarded uploads must survive in the recovery queue");
+        ok(resumed_multi.progress_partition_upload("part-loser-0",{},false));
+        ok(resumed_multi.progress_partition_upload("part-loser-0","100:123",false));
+        ok(resumed_multi.progress_partition_upload("part-loser-0",{},false));
+        check(!resumed_multi.progress_partition_upload("part-loser-0","100:456",true),
+              "verified inode identity changed on retry");
         ok(resumed_multi.close_partition_attempt(multi,"part-loser-0","worker-b",loser_files));
         const auto multi_disposable=unwrap(resumed_multi.pending_aborted_objects());
         check(std::count_if(multi_disposable.begin(),multi_disposable.end(),[](const auto &entry){

@@ -31,6 +31,7 @@ public:
     WebHdfsReader independent_reader() const;
     // Bounded raw FileStatus JSON; caller must validate its fields before use.
     std::string status_json(const std::string &uri) const;
+    std::string located_blocks_json(const std::string &uri) const;
     // Exact nonempty range, max 8 MiB; rejects short reads and non-200 status.
     std::string read_range(const std::string &uri, uint64_t offset, uint64_t length) const;
     // Private query-result namespace only. CREATE never overwrites an existing
