@@ -223,6 +223,24 @@ int main() {
             task.input_ports={{consumer.native_fragment->sources.at(0).port,{0,1},PartitionReadKind::Narrow,0}};
             task.output_ports={{0,OutputLayout::Single,1,0,0}};consumer.tasks={task};
             ExecutionPlan plan;plan.stages={producer,consumer};plan.result_stage=1;plan.result_port=0;validate_plan(plan);
+            for (unsigned format : {1u, 18u, 31u, 65u}) {
+                auto bad = plan;
+                auto &fragment = *bad.stages.front().native_fragment;
+                fragment.format_version = format;
+                if (format == 1) {
+                    fragment.partitioning = {};
+                    validate_native_task_fragment(fragment);
+                }
+                const std::string expected = format == 1 ? "native Stage requires a partition contract" :
+                    "unsupported native fragment format/engine/build";
+                bool rejected = false;
+                try {
+                    validate_plan(bad);
+                } catch (const std::exception &error) {
+                    rejected = std::string(error.what()).find(expected) != std::string::npos;
+                }
+                require(rejected, "unsupported Stage fragment did not reach the expected validation boundary");
+            }
             const auto encoded = encode_plan(plan,"retired-read");
             require(encoded.rfind("CSPARK_EXECUTION_PLAN 18\n",0)==0 &&
                 encoded.find("local_plan")==std::string::npos && encoded.find("task_plan")==std::string::npos &&
