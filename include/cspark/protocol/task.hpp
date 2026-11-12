@@ -35,6 +35,7 @@ struct TaskInput {
     std::string uri = {}; // Exact immutable S3/HDFS/shared-local file; path empty and bytes zero.
     bool empty = false;
     std::optional<ParquetReadRange> range = {};
+    Schema parquet_read_schema = {}; // Empty retains strict physical matching.
 };
 struct TaskInputPort {
     uint32_t port = 0;
@@ -61,6 +62,7 @@ struct TaskOutputPort {
 struct TableOutput {
     uint32_t port = 0;
     Schema schema;
+    std::string destination; // Managed operation directory; empty only for legacy output.
 };
 // Immutable Stage computation version. Only the checked factory can create a
 // base; Task-local inputs, output layout and Attempt identity remain separate.
@@ -111,6 +113,7 @@ struct OutputFile {
     uint64_t rows = 0;
     uint64_t bytes = 0;
     uint32_t port = 0;
+    std::string uri, sha256; // Closed immutable table candidate; never a filesystem::path URI.
 };
 
 struct ResultManifest {
@@ -126,6 +129,7 @@ inline bool is_table_output(const ResultManifest &result) {
 }
 // Layout validation is shared by local acceptance, network mirroring and recovery.
 void validate_result_layout(const TaskSpec &spec, const ResultManifest &manifest);
+std::string table_candidate_uri(const TableOutput &, const TaskIdentity &);
 std::string output_suffix(uint32_t port, uint32_t partition);
 std::string output_file_name(uint32_t port, uint32_t partition);
 

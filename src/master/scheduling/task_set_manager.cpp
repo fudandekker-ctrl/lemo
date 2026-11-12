@@ -22,7 +22,7 @@ uint64_t dispatch_charge(const RemoteTask &request) {
     for(const auto &input:request.spec.inputs)add(128+input.path.native().size()+input.uri.size());
     for(const auto &port:request.spec.input_ports)add(64+port.inputs.size()*16);
     for(const auto &port:request.spec.output_ports)add(128+port.key_fields.size()*16);
-    if(request.spec.table_output)schema(request.spec.table_output->schema);
+    if(request.spec.table_output){schema(request.spec.table_output->schema);add(request.spec.table_output->destination.size());}
     if(request.spec.computation_base)add(request.spec.computation_base->encoded_fragment().size());
     else if(const auto *fragment=task_native_fragment(request.spec)) {
         add(fragment->payload.size()*2);schema(fragment->output_schema);
@@ -544,6 +544,12 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             try {
                 auto started=state.starting.get();state.request_snapshot=std::move(started.snapshot);
                 state.submitting=std::move(started.reply);
+            } catch (const WorkerBusy &) {
+                // An admission dependency is busy. No Worker rejected this
+                // Task, so retain the exact pending binding and retry it.
+                state.submission_started=false;
+                state.next_submit=Clock::now()+std::chrono::milliseconds(50);
+                continue;
             } catch(const NetworkError &error) {lose(i,error.what());continue;}
         }
         // Pending operations retain their exact Attempt and reservation. No
@@ -677,13 +683,15 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     auto source=state.request_snapshot ? state.request_snapshot : state.prepared_task;
                     check(bool(source),"pipeline request template missing");
                     auto send=backend_->submission_until(selected,state.deadline);auto validate=callbacks_.validate_worker;
+                    auto admit=callbacks_.admit_attempt;const auto rejected=state.rejected_worker;
                     const auto identity=request.spec.identity;const auto registration=request.registration;
                     const auto log_context=request.log_context;
                     auto acquire=callbacks_.acquire_dispatch;auto gate=send_admission_;
                     auto completed=completion(i,scheduler);
-                    auto work=scheduler.sender_pool_->submit([source,send,validate,worker,identity,registration,log_context,acquire,gate,completed]() mutable {
+                    auto work=scheduler.sender_pool_->submit([source,send,validate,admit,rejected,worker,identity,registration,log_context,acquire,gate,completed]() mutable {
                         auto request=*source;request.spec.identity=identity;request.registration=registration;request.log_context=log_context;
-                        {if(validate)validate(request,worker);}
+                        if(validate)validate(request,worker);
+                        if(admit)admit(request,worker,rejected);
                         auto snapshot=std::make_shared<const RemoteTask>(make_remote_task_snapshot(std::move(request)));
                         auto reply=send(*snapshot,[gate,acquire]{return gate->acquire(acquire());},[completed]{
                           completed();});

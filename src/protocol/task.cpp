@@ -80,7 +80,10 @@ void check_spec(const TaskSpec &spec, const NativeTaskFragment *validated = null
     task_binding_detail::validate(*fragment,region,spec,require);
     // These are actual staging locations and byte declarations. Plan validation
     // has no such fields and never fabricates paths to satisfy this contract.
+    size_t read_fields=0;
     for(const auto &input:spec.inputs) {
+        require(input.parquet_read_schema.size()<=100000-read_fields,"read schema budget exceeded");read_fields+=input.parquet_read_schema.size();
+        if(!input.parquet_read_schema.empty()){validate_schema(input.parquet_read_schema);require(input.parquet_read_schema.size()<=1000,"read schema too wide");}
         if(!input.uri.empty()) require(input.path.empty() && !input.bytes,"invalid native object input");
         else if(input.empty) require(input.path.empty() && !input.bytes,"invalid native empty input");
         else check_path(input.path);
@@ -969,6 +972,8 @@ static uint32_t ordinary_task_protocol(const TaskSpec &spec) {
     throw std::invalid_argument("native task fragment required");
 }
 uint32_t required_task_protocol(const TaskSpec &spec) {
+    if(std::any_of(spec.inputs.begin(),spec.inputs.end(),[](const auto &input){return !input.parquet_read_schema.empty();}))return 77;
+    if(spec.table_output && !spec.table_output->destination.empty())return 76;
     if(spec.result_port)return std::max(75u,ordinary_task_protocol(spec));
     if(spec.sparse_shuffle || std::any_of(spec.input_ports.begin(),spec.input_ports.end(),[&](const auto &port) {
         return port.inputs.size()>1 && std::any_of(port.inputs.begin(),port.inputs.end(),[&](auto i){return i<spec.inputs.size() && spec.inputs[i].empty;});
@@ -986,6 +991,18 @@ void result_task_prefix(std::ostream &out,uint32_t port) {
 std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation,
     const std::function<void(std::ostringstream &,const std::string &)> &computation = {}) {
     check_spec(spec);
+    if(std::any_of(spec.inputs.begin(),spec.inputs.end(),[](const auto &input){return !input.parquet_read_schema.empty();})) {
+        auto ordinary=spec;std::ostringstream wrapped;wrapped<<"CSPARK_TASK 77\nread_schemas "<<spec.inputs.size()<<'\n';
+        for(auto &input:ordinary.inputs){wrapped<<"mapped "<<!input.parquet_read_schema.empty()<<'\n';if(!input.parquet_read_schema.empty())schema(wrapped,"read_schema",input.parquet_read_schema);input.parquet_read_schema.clear();}
+        wrapped<<"ordinary_task\n"<<encode_task_spec_impl(ordinary,include_computation);return wrapped.str();
+    }
+    if(spec.table_output && !spec.table_output->destination.empty()) {
+        auto ordinary=spec; ordinary.table_output->destination.clear();
+        std::ostringstream wrapped;
+        wrapped << "CSPARK_TASK 76\ntable_destination " << std::quoted(spec.table_output->destination) << "\nordinary_task\n"
+                << encode_task_spec_impl(ordinary,include_computation);
+        return wrapped.str();
+    }
     if(spec.result_port) {
         auto ordinary=spec;ordinary.result_port.reset();
         std::ostringstream wrapped;
@@ -1029,6 +1046,7 @@ std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation
     }
     out << "inputs " << spec.inputs.size() << '\n';
     for (const auto &input : spec.inputs) {
+        if(!input.parquet_read_schema.empty())validate_schema(input.parquet_read_schema);
         if (input.empty) out << "empty\n";
         else if (input.uri.empty()) out << "input " << std::quoted(input.path.string()) << ' ' << input.bytes << '\n';
         else out << "object " << std::quoted(input.uri) << '\n';
@@ -1044,7 +1062,25 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
     require(base_size <= 16 * 1024 * 1024, "task base payload limit");
     require(!text.empty() && text.size() <= 16 * 1024 * 1024 - base_size && text.find('\0') == std::string::npos, "task payload limit/NUL");
     std::istringstream in(text);
-    field(in, "CSPARK_TASK"); const auto wire_version = number(in, 75);
+    field(in, "CSPARK_TASK"); const auto wire_version = number(in, 77);
+    if(wire_version==77) {
+        field(in,"read_schemas");const auto count=number(in,10000);std::vector<Schema> mappings;
+        for(size_t i=0;i<count;++i){field(in,"mapped");mappings.push_back(number(in,1)?schema(in,"read_schema"):Schema{});}
+        field(in,"ordinary_task");in>>std::ws;const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
+        std::istringstream header(ordinary);field(header,"CSPARK_TASK");(void)number(header,76);
+        auto result=decode_task_spec_impl(ordinary,std::move(base));require(result.inputs.size()==count,"read schema count mismatch");
+        for(size_t i=0;i<count;++i)result.inputs[i].parquet_read_schema=std::move(mappings[i]);
+        require(required_task_protocol(result)==77,"empty read wrapper");check_spec(result);return result;
+    }
+    if(wire_version==76) {
+        field(in,"table_destination");auto destination=quoted(in);
+        require(!destination.empty(),"missing table destination");field(in,"ordinary_task");in >> std::ws;
+        const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
+        std::istringstream header(ordinary);field(header,"CSPARK_TASK");(void)number(header,74);
+        auto result=decode_task_spec_impl(ordinary,std::move(base));
+        require(bool(result.table_output),"table destination requires table intent");
+        result.table_output->destination=destination;check_spec(result);return result;
+    }
     if(wire_version==75) {
         field(in,"result_port");const auto port=static_cast<uint32_t>(number(in,UINT32_MAX));
         field(in,"ordinary_task");in >> std::ws;
@@ -1194,6 +1230,17 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
 
 } // namespace
 TaskTextParts task_text_parts(const TaskSpec &spec) {
+    if(std::any_of(spec.inputs.begin(),spec.inputs.end(),[](const auto &input){return !input.parquet_read_schema.empty();})) {
+        check_spec(spec);auto ordinary=spec;std::ostringstream prefix;
+        prefix<<"CSPARK_TASK 77\nread_schemas "<<spec.inputs.size()<<'\n';
+        for(auto &input:ordinary.inputs){prefix<<"mapped "<<!input.parquet_read_schema.empty()<<'\n';if(!input.parquet_read_schema.empty())schema(prefix,"read_schema",input.parquet_read_schema);input.parquet_read_schema.clear();}
+        auto parts=task_text_parts(ordinary);prefix<<"ordinary_task\n"<<parts.prefix;parts.prefix=prefix.str();return parts;
+    }
+    if(spec.table_output && !spec.table_output->destination.empty()) {
+        check_spec(spec);auto ordinary=spec;ordinary.table_output->destination.clear();auto parts=task_text_parts(ordinary);
+        std::ostringstream prefix;prefix<<"CSPARK_TASK 76\ntable_destination "<<std::quoted(spec.table_output->destination)<<"\nordinary_task\n"<<parts.prefix;
+        parts.prefix=prefix.str();return parts;
+    }
     if(spec.result_port) {
         check_spec(spec);
         auto ordinary=spec;ordinary.result_port.reset();auto parts=task_text_parts(ordinary);
@@ -1225,7 +1272,7 @@ std::string encode_result_manifest(const ResultManifest &manifest) {
     require(!manifest.outputs.empty() && manifest.outputs.size() <= max_entries, "invalid output count");
     std::ostringstream out;
     {
-        out << "CSPARK_RESULT " << (manifest.table_output ? 3 : 2) << "\n";
+        out << "CSPARK_RESULT " << (std::any_of(manifest.outputs.begin(),manifest.outputs.end(),[](const auto &f){return !f.uri.empty();}) ? 4 : manifest.table_output ? 3 : 2) << "\n";
         identity(out, manifest.identity);
         out << "operation local_plan\n";
         if (manifest.table_output) out << "table_output 1\n";
@@ -1235,7 +1282,9 @@ std::string encode_result_manifest(const ResultManifest &manifest) {
             out << "output ";
             out << output.port << ' ';
             out << output.partition << ' ' << std::quoted(output.path.string()) << ' '
-                << output.rows << ' ' << output.bytes << '\n';
+                << output.rows << ' ' << output.bytes;
+            if(!output.uri.empty())out << ' ' << std::quoted(output.uri) << ' ' << std::quoted(output.sha256);
+            out << '\n';
         }
     }
     return out.str();
@@ -1244,7 +1293,7 @@ std::string encode_result_manifest(const ResultManifest &manifest) {
 ResultManifest decode_result_manifest(const std::string &text) {
     require(!text.empty() && text.size() <= 8 * 1024 * 1024 && text.find('\0') == std::string::npos, "result payload limit/NUL");
     std::istringstream in(text);
-    field(in, "CSPARK_RESULT"); auto version = number(in, 3); require(version >= 2, "unsupported result version");
+    field(in, "CSPARK_RESULT"); auto version = number(in, 4); require(version >= 2, "unsupported result version");
     ResultManifest manifest;
     manifest.identity = identity(in);
     check_operation(in);
@@ -1260,7 +1309,9 @@ ResultManifest decode_result_manifest(const std::string &text) {
         const auto rows = number(in);
         const auto bytes = number(in);
         check_path(path);
-        manifest.outputs.push_back({static_cast<uint32_t>(partition), path, rows, bytes, static_cast<uint32_t>(port)});
+        OutputFile output{static_cast<uint32_t>(partition), path, rows, bytes, static_cast<uint32_t>(port)};
+        if(version>=4) {output.uri=quoted(in);output.sha256=quoted(in);}
+        manifest.outputs.push_back(std::move(output));
     }
     end(in);
     return manifest;
@@ -1279,6 +1330,11 @@ void write_result_manifest(const fs::path &path, const ResultManifest &manifest)
 
 ResultManifest read_result_manifest(const fs::path &path) { return decode_result_manifest(read_text(path)); }
 
+std::string table_candidate_uri(const TableOutput &table, const TaskIdentity &id) {
+    require(!table.destination.empty() && table.destination.back()!='/',"invalid table destination");
+    // The immutable operation directory is bound to exactly one Query by the TM.
+    return table.destination + "/" + task_name(id) + ".parquet";
+}
 std::string output_suffix(uint32_t port, uint32_t partition) {
     return "-port-" + std::to_string(port) +
         "-part-" + std::to_string(partition);
@@ -1300,6 +1356,12 @@ void validate_result_layout(const TaskSpec &spec, const ResultManifest &result) 
     for (const auto &output : result.outputs) require(expected.erase({output.port, output.partition}) == 1 &&
         paths.insert(output.path).second, "unexpected/duplicate result port/partition/file");
     require(expected.empty(), "missing result output");
+    for(const auto &file:result.outputs) {
+        const bool direct=spec.table_output && !spec.table_output->destination.empty();
+        if(direct) require(file.uri==table_candidate_uri(*spec.table_output,spec.identity) && file.bytes>0 &&
+            file.sha256.size()==64 && file.sha256.find_first_not_of("0123456789abcdef")==std::string::npos,"invalid closed table candidate");
+        else require(file.uri.empty() && file.sha256.empty(),"unexpected table candidate");
+    }
 }
 
 bool empty_shuffle_output(const TaskSpec &spec,const OutputFile &output) {

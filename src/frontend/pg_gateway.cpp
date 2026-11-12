@@ -1,6 +1,7 @@
 #include "cspark/common/startup_trace.hpp"
 #include "cspark/frontend/pg_bridge.h"
 #include "pg_plan_handle.hpp"
+#include "../plan/query_wire.hpp"
 #include "cspark/plan/statement.hpp"
 #include "cspark/plan/native_analysis.hpp"
 #include "cspark/protocol/write_result.hpp"
@@ -165,7 +166,8 @@ struct Session {
         require(bindings.size()==names.size(),"read context count mismatch");std::map<std::string,SourceBinding> fixed;
         for(size_t i=0;i<names.size();++i){auto seed=std::move(bindings[i]);require(seed.source_name==names[i],"read context source mismatch");fixed.emplace(names[i],std::move(seed));}
         auto bind=[&](const std::string &name,const Schema &expected,std::optional<SourceSnapshot> &snapshot){
-            const auto &seed=fixed.at(name);require(seed.source_schema==expected,"business Schema changed; reprepare the statement after refreshing its foreign table mapping");snapshot=seed.snapshot;
+            const auto &seed=fixed.at(name);require(seed.source_schema==expected,"business Schema changed; reprepare the statement after refreshing its foreign table mapping");
+            require(!snapshot || (seed.snapshot && snapshot->table_id==seed.snapshot->table_id),"source table identity changed; rebind and reprepare");snapshot=seed.snapshot;
         };
         if(auto *relations=bound_relations(plan))for(auto &r:*relations)bind(r.table,r.definition.schema,r.definition.snapshot);
         if(statement.insert_target)bind(statement.insert_target->source_name,statement.insert_target->source_schema,statement.insert_target->snapshot);
@@ -307,6 +309,75 @@ struct Session {
 }
 } // namespace cspark
 extern "C" {
+int cspark_pg_new_identity(char *out,uint32_t capacity,CsparkPgError *error) {
+    return cspark::guard(error,[&]()->void *{auto id=cspark::token();cspark::require(out && id.size()<capacity,"identity buffer too small");std::memcpy(out,id.c_str(),id.size()+1);return out;})?1:0;
+}
+void *cspark_pg_ddl_start(const char *endpoint,const char *principal,const char *source,const char *action,
+    const char *origin,const char *mapping,const char *operation,const char *table_id,
+    const char *column,uint32_t type,uint32_t precision,uint32_t scale,int drop_table,uint32_t namespace_identity,uint32_t owner_identity,const CsparkPgField *columns,uint32_t count,CsparkPgError *error) {
+    return cspark::guard(error,[&]()->void *{
+        cspark::wire::SchemaControlRequest request;
+        cspark::require(endpoint && principal && source && action && origin && mapping && operation && table_id && column,"invalid DDL arguments");
+        for(const auto *value:{principal,source,action,origin,mapping,operation,table_id,column})cspark::require(std::strlen(value)<=16384,"DDL argument too large");
+        request.set_principal(principal);request.set_source(source);request.set_action(action);request.set_origin(origin);request.set_mapping(mapping);request.set_operation(operation);request.set_table_id(table_id);request.set_column_name(column);request.set_drop_table(drop_table!=0);
+        request.mutable_column_type()->set_kind(static_cast<cspark::wire::TypeKindValue>(type));
+        request.mutable_column_type()->set_precision(precision);request.mutable_column_type()->set_scale(scale);
+        if(namespace_identity) {
+            cspark::require(count<=1000 && (!count || columns),"invalid CREATE columns");
+            request.mutable_create()->set_namespace_identity(namespace_identity);
+            request.mutable_create()->set_owner_identity(owner_identity);
+            for(uint32_t i=0;i<count;++i) {
+                const auto &column=columns[i];
+                auto *field=request.mutable_create()->add_columns();
+                field->set_id(column.id);
+                field->set_name(column.name);
+                field->set_nullable(column.nullable!=0);
+                field->mutable_type()->set_kind(static_cast<cspark::wire::TypeKindValue>(column.type));
+                field->mutable_type()->set_precision(column.precision);
+                field->mutable_type()->set_scale(column.scale);
+            }
+        }
+        return new cspark::RpcHandle(endpoint,[request=std::move(request)](cspark::ClusterClient &client){
+            cspark::wire::SchemaControlResponse result;
+            try {result=client.call<cspark::wire::SchemaControlResponse>(request,&cspark::wire::Cluster::Stub::SchemaControl);}
+            catch(const cspark::RpcStatusError &e){if(e.status.error_code()==grpc::StatusCode::UNIMPLEMENTED)throw cspark::GatewayError("0A000","SQL Schema control unavailable");throw;}
+            if(result.has_error())throw cspark::GatewayError(result.error().sqlstate(),result.error().message());
+            cspark::require(result.ByteSizeLong()<=1024*1024 && result.items_size()<=1000,"DDL response too large");return result.SerializeAsString();
+        });
+    });
+}
+void *cspark_pg_ddl_reply(void *rpc,CsparkPgError *error) {
+    return cspark::guard(error,[&]()->void *{auto reply=std::make_unique<cspark::wire::SchemaControlResponse>();cspark::require(rpc && reply->ParseFromString(static_cast<cspark::RpcHandle *>(rpc)->response),"invalid DDL reply");return reply.release();});
+}
+uint32_t cspark_pg_ddl_count(const void *reply) {return reply?static_cast<const cspark::wire::SchemaControlResponse *>(reply)->items_size():0;}
+const char *cspark_pg_ddl_text(const void *reply,uint32_t index,uint32_t field) {
+    if(!reply || index>=cspark_pg_ddl_count(reply))return "";
+    const auto &item=static_cast<const cspark::wire::SchemaControlResponse *>(reply)->items(index);
+    if(field==5)return item.create_owner().c_str();
+    if(field==4)return item.has_drop()?item.drop().table_id().c_str():item.create_namespace_identity()?item.base().table_id().c_str():"";
+    return field==0?item.operation().c_str():field==1?item.mapping().c_str():field==2?item.source().c_str():item.state().c_str();
+}
+uint32_t cspark_pg_ddl_create_namespace(const void *reply,uint32_t index) {
+    if(!reply || index>=cspark_pg_ddl_count(reply))return 0;
+    return static_cast<const cspark::wire::SchemaControlResponse *>(reply)->items(index).create_namespace_identity();
+}
+uint32_t cspark_pg_ddl_create_owner(const void *reply,uint32_t index) {
+    if(!reply || index>=cspark_pg_ddl_count(reply))return 0;
+    return static_cast<const cspark::wire::SchemaControlResponse *>(reply)->items(index).create_owner_identity();
+}
+int cspark_pg_ddl_create_superseded(const void *reply,uint32_t index) {
+    return reply && index<cspark_pg_ddl_count(reply) &&
+        static_cast<const cspark::wire::SchemaControlResponse *>(reply)->items(index).create_superseded();
+}
+void *cspark_pg_ddl_binding(const void *reply,uint32_t index,int result,CsparkPgError *error) {
+    return cspark::guard(error,[&]()->void *{
+        cspark::require(reply && index<cspark_pg_ddl_count(reply),"missing DDL binding");const auto &item=static_cast<const cspark::wire::SchemaControlResponse *>(reply)->items(index);const auto &read=result?item.result():item.base();
+        cspark::wire::SourceBinding binding;binding.set_source_name(item.source());for(const auto &field:read.schema())*binding.add_source_schema()=field;
+        auto *snapshot=binding.mutable_snapshot();snapshot->set_table_id(read.table_id());snapshot->set_catalog_revision(read.revision());snapshot->set_metadata_uri(read.metadata());snapshot->set_snapshot_id(read.snapshot());
+        auto owned=std::make_unique<cspark::PlanHandle>();owned->binding=cspark::protobuf::from_wire(binding);owned->schema=owned->binding->source_schema;return owned.release();
+    });
+}
+void cspark_pg_ddl_free(void *reply) {delete static_cast<cspark::wire::SchemaControlResponse *>(reply);}
 void *cspark_pg_read_context_start(const char *endpoint,const char *principal,
                                    const char *const *sources,uint32_t count,CsparkPgError *error) {
     return cspark::guard(error,[&]()->void *{

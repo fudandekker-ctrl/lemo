@@ -1,0 +1,140 @@
+"""Test-only WebHDFS byte service; no Hadoop cluster or production client code."""
+import http.server
+import json
+from pathlib import Path
+import threading
+import urllib.parse
+
+
+class HdfsFixture:
+    def __init__(self, root):
+        self.root = Path(root)
+        self.root.mkdir()
+        self.requests = []
+        self.pause_create = False
+        self.create_entered = threading.Event()
+        self.create_release = threading.Event()
+        self.fail_after_create = False
+        self.fail_after_delete = False
+        self.fail_status_path = None
+        self.failed_status_paths = []
+        self.pause_gc_path = None
+        self.gc_read_entered = threading.Event()
+        self.gc_read_release = threading.Event()
+        self.uncertain_path = None
+        self.metadata_fault = None
+        self.metadata_fault_paths = []
+        fixture = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1'
+            # Header and small body are separate writes; avoid artificial delayed-ACK stalls.
+            disable_nagle_algorithm = True
+
+            def log_message(self, *_):
+                pass
+
+            def parse(self):
+                url = urllib.parse.urlsplit(self.path)
+                query = urllib.parse.parse_qs(url.query)
+                path = urllib.parse.unquote(url.path)
+                assert path.startswith('/webhdfs/v1/')
+                logical = path[len('/webhdfs/v1'):]
+                assert '..' not in logical.split('/')
+                fixture.requests.append((self.command, logical, query))
+                return fixture.root / logical.lstrip('/'), logical, query
+
+            def reply(self, status, body=b'', location=None):
+                self.send_response(status)
+                self.send_header('Content-Length', str(len(body)))
+                if location:
+                    self.send_header('Location', location)
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+            def do_GET(self):
+                path, logical, query = self.parse()
+                if query.get('op') == ['GETFILESTATUS'] and logical == fixture.fail_status_path:
+                    fixture.fail_status_path = None
+                    fixture.failed_status_paths.append(logical)
+                    return self.reply(503)
+                if query.get('op') == ['OPEN'] and logical == fixture.pause_gc_path:
+                    fixture.pause_gc_path = None
+                    fixture.gc_read_entered.set()
+                    assert fixture.gc_read_release.wait(10), 'GC read isolation gate timeout'
+                if not path.is_file():
+                    return self.reply(404)
+                if query['op'] == ['GETFILESTATUS']:
+                    info = path.stat()
+                    return self.reply(200, json.dumps({'FileStatus': {'type': 'FILE', 'length': info.st_size,
+                        'modificationTime': info.st_mtime_ns // 1000000, 'fileId': info.st_ino}}).encode())
+                assert query['op'] == ['OPEN']
+                with path.open('rb') as source:
+                    source.seek(int(query.get('offset', ['0'])[0]))
+                    data = source.read(int(query.get('length', [str(path.stat().st_size)])[0]))
+                self.reply(200, data)
+
+            def do_PUT(self):
+                path, logical, query = self.parse()
+                assert query['op'] == ['CREATE'] and query['overwrite'] == ['false']
+                if query.get('data') != ['1']:
+                    return self.reply(307, location=fixture.endpoint + self.path + '&data=1')
+                data = self.rfile.read(int(self.headers['Content-Length']))
+                path.parent.mkdir(parents=True, exist_ok=True)
+                metadata_fault = fixture.metadata_fault if '/metadata/' in logical else None
+                if metadata_fault:
+                    fixture.metadata_fault_paths.append(logical)
+                if metadata_fault == 'exists':
+                    # Simulate another creator winning the atomic CREATE race.
+                    with path.open('xb') as out:
+                        out.write(b'existing immutable object')
+                try:
+                    with path.open('xb') as out:
+                        out.write(data[:len(data)//2] if metadata_fault == 'close' else data)
+                except FileExistsError:
+                    return self.reply(409)
+                if metadata_fault == 'close':
+                    return self.reply(500)  # Failed stream close cannot acknowledge the object.
+                if metadata_fault == 'lost':
+                    return self.reply(503)  # Stored and closed, but no successful response delivered.
+                lose_reply = fixture.fail_after_create and logical.endswith('.parquet')
+                if lose_reply: fixture.fail_after_create = False
+                if fixture.pause_create and logical.endswith('.parquet'):
+                    fixture.create_entered.set()
+                    assert fixture.create_release.wait(25), "CREATE cancellation gate timeout"
+                if lose_reply:
+                    fixture.uncertain_path = logical
+                    return self.reply(503)
+                self.reply(201)
+
+            def do_DELETE(self):
+                path, _, query = self.parse()
+                assert query['op'] == ['DELETE'] and query['recursive'] == ['false']
+                existed = path.is_file()
+                if existed:
+                    path.unlink()
+                if fixture.fail_after_delete and existed:
+                    fixture.fail_after_delete = False
+                    return self.reply(503)
+                self.reply(200, json.dumps({'boolean': existed}).encode())
+
+        self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.server.daemon_threads = True
+        self.endpoint = 'http://127.0.0.1:' + str(self.server.server_port)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def path(self, uri):
+        parsed = urllib.parse.urlsplit(uri)
+        assert parsed.scheme == 'hdfs' and parsed.netloc == 'warehouse'
+        return self.root / parsed.path.lstrip('/')
+
+    def close(self):
+        self.create_release.set()
+        self.gc_read_release.set()
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()

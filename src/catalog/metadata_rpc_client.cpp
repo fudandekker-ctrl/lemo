@@ -5,8 +5,10 @@
 namespace cspark {
 namespace {
 template<class Response,class Request,class Method>
-Response exchange(const Endpoint &endpoint,const Request &request,Method method) {
-    try {return invoke_rpc<Response,wire::Metadata::Stub>(endpoint,300000,request,method);}
+Response exchange(const Endpoint &endpoint,const Request &request,Method method,
+                  int timeout_ms = 300000, const CancellationContext &cancelled = {}) {
+    try {return invoke_rpc<Response,wire::Metadata::Stub>(endpoint,timeout_ms,request,method,
+                transport_detail::RpcClass::Control,cancelled);}
     catch(const RpcStatusError &e) {
         MetadataErrorCode code=MetadataErrorCode::Unknown;
         switch(e.status.error_code()) {
@@ -44,12 +46,71 @@ void manage(const Endpoint &endpoint,const std::string &action,const std::string
 }
 }
 
+namespace {
+wire::MetadataAddColumnRequest schema_request(const MetadataAddColumn &value) {
+    wire::MetadataAddColumnRequest q;*q.mutable_table()=protobuf::to_wire(value.table);q.set_operation(value.operation);
+    q.set_expected_table_id(value.table_id);q.set_expected_metadata(value.metadata);q.set_expected_schema_id(value.schema_id);
+    q.set_column_name(value.name);*q.mutable_column_type()=protobuf::to_wire(value.type);return q;
+}
+}
+std::string MetadataClient::schema_control(const std::string &request) {
+    wire::SchemaControlRequest q;if(request.size()>1024*1024 || !q.ParseFromString(request))throw std::invalid_argument("invalid Schema control request");
+    return exchange<wire::SchemaControlResponse>(endpoint_,q,&wire::Metadata::Stub::SchemaControl).SerializeAsString();
+}
+MetadataRead MetadataClient::add_nullable_column(const MetadataAddColumn &value) {
+    return protobuf::from_wire(exchange<wire::MetadataRead>(endpoint_,schema_request(value),&wire::Metadata::Stub::AddNullableColumn));
+}
+std::string MetadataClient::schema_change_status(const MetadataAddColumn &value) {
+    return exchange<wire::Ack>(endpoint_,schema_request(value),&wire::Metadata::Stub::SchemaChangeStatus).state();
+}
+void MetadataClient::abort_schema_change(const MetadataAddColumn &value) {
+    (void)exchange<wire::Ack>(endpoint_,schema_request(value),&wire::Metadata::Stub::AbortSchemaChange);
+}
+MetadataDropResult MetadataClient::drop_table(const MetadataTable &t,const std::string &op,
+    const std::string &id,const std::string &metadata,const std::string &mode) {
+    wire::MetadataDropRequest q;*q.mutable_table()=protobuf::to_wire(t);q.set_operation(op);
+    q.set_expected_table_id(id);q.set_expected_metadata(metadata);q.set_mode(mode);
+    auto r=exchange<wire::MetadataDropResult>(endpoint_,q,&wire::Metadata::Stub::DropTable);
+    return {r.operation(),r.table_id(),r.metadata(),r.mode(),r.state(),r.error()};
+}
+MetadataDropResult MetadataClient::drop_table_status(const std::string &op) {
+    wire::MetadataDropStatusRequest q;q.set_operation(op);
+    auto r=exchange<wire::MetadataDropResult>(endpoint_,q,&wire::Metadata::Stub::DropTableStatus);
+    return {r.operation(),r.table_id(),r.metadata(),r.mode(),r.state(),r.error()};
+}
+MetadataExpirationPreview MetadataClient::preview_expiration(const MetadataTable &table,int64_t older,int32_t retain) {
+    wire::MetadataExpirationRequest q;*q.mutable_table()=protobuf::to_wire(table);q.set_older_than_ms(older);q.set_retain_last(retain);
+    auto r=exchange<wire::MetadataExpirationPreview>(endpoint_,q,&wire::Metadata::Stub::PreviewExpiration);
+    return {r.metadata(),{r.expired_snapshots().begin(),r.expired_snapshots().end()}};
+}
+MetadataMaintenance MetadataClient::expire_snapshots(const MetadataTable &table,const std::string &operation,
+    const std::string &expected,int64_t older,int32_t retain,int32_t metadata) {
+    wire::MetadataExpirationRequest q;*q.mutable_table()=protobuf::to_wire(table);q.set_operation(operation);
+    q.set_expected_metadata(expected);q.set_older_than_ms(older);q.set_retain_last(retain);q.set_retain_metadata(metadata);
+    auto r=exchange<wire::MetadataMaintenanceResult>(endpoint_,q,&wire::Metadata::Stub::ExpireSnapshots);
+    return {r.state(),r.metadata(),r.error()};
+}
+MetadataMaintenance MetadataClient::maintenance_status(const MetadataTable &table,const std::string &operation) {
+    wire::MetadataMaintenanceRequest q;*q.mutable_table()=protobuf::to_wire(table);q.set_operation(operation);
+    auto r=exchange<wire::MetadataMaintenanceResult>(endpoint_,q,&wire::Metadata::Stub::MaintenanceStatus);
+    return {r.state(),r.metadata(),r.error()};
+}
 MetadataRead MetadataClient::create(const MetadataTable &t,const std::string &op,const Schema &schema) {
     wire::MetadataCreateRequest q;*q.mutable_table()=protobuf::to_wire(t);q.set_operation(op);for(const auto &f:schema)*q.add_schema()=protobuf::to_wire(f);
     auto r=exchange<wire::MetadataRead>(endpoint_,q,&wire::Metadata::Stub::CreateTable);return protobuf::from_wire(r);
 }
-MetadataRead MetadataClient::begin_read_transaction(const MetadataTable &t,const std::string &id,int64_t revision) {
+MetadataRead MetadataClient::begin_read_transaction(const MetadataTable &t,const std::string &id,int64_t revision,const std::string &expected_id,
+                                                    std::optional<MetadataIntegerEquality> equality) {
     wire::MetadataBeginReadTransactionRequest q;*q.mutable_table()=protobuf::to_wire(t);q.set_transaction_id(id);q.set_revision(revision);
+    if(!expected_id.empty())q.set_expected_table_id(expected_id);
+    else {
+        try {q.set_expected_table_id(describe_table(t).table_id);}
+        catch(const MetadataError &e) {if(e.code!=MetadataErrorCode::NotFound && e.code!=MetadataErrorCode::Unsupported)throw;q.set_expected_table_id("unresolved");}
+    }
+    if (equality) {
+        q.mutable_integer_equality()->set_field_id(equality->field_id);
+        q.mutable_integer_equality()->set_value(equality->value);
+    }
     auto r=exchange<wire::MetadataRead>(endpoint_,q,&wire::Metadata::Stub::BeginReadTransaction);return protobuf::from_wire(r);
 }
 void MetadataClient::commit_read_transaction(const MetadataTable &t,const std::string &id) {
@@ -59,6 +120,21 @@ void MetadataClient::commit_read_transaction(const MetadataTable &t,const std::s
 void MetadataClient::abort_read_transaction(const MetadataTable &t,const std::string &id) {
     wire::MetadataReadTransactionRequest q;*q.mutable_table()=protobuf::to_wire(t);q.set_transaction_id(id);
     (void)exchange<wire::Empty>(endpoint_,q,&wire::Metadata::Stub::AbortReadTransaction);
+}
+void MetadataClient::cancel_read_acquisition(const MetadataTable &t,const std::string &id) {
+    wire::MetadataReadTransactionRequest q;*q.mutable_table()=protobuf::to_wire(t);q.set_transaction_id(id);
+    (void)exchange<wire::Empty>(endpoint_,q,&wire::Metadata::Stub::CancelReadAcquisition);
+}
+void MetadataClient::record_write_attempt(const MetadataWrite &write, const MetadataFile &file,
+                                          const std::string &worker, bool closed, const std::string &previous_worker,
+                                          int timeout_ms, const CancellationContext &cancelled) {
+    wire::MetadataWriteAttempt request;
+    *request.mutable_write() = protobuf::to_wire(write);
+    *request.mutable_file() = protobuf::to_wire(file);
+    request.set_worker(worker);
+    request.set_closed(closed);
+    request.set_previous_worker(previous_worker);
+    (void)exchange<wire::Empty>(endpoint_, request, &wire::Metadata::Stub::RecordWriteAttempt, timeout_ms, cancelled);
 }
 void MetadataClient::seal(const MetadataWrite &w,const std::vector<MetadataFile> &files) {
     wire::MetadataSealRequest q;*q.mutable_write()=protobuf::to_wire(w);for(const auto &f:files)*q.add_files()=protobuf::to_wire(f);

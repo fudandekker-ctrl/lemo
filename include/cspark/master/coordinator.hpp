@@ -29,11 +29,15 @@ struct DeliveredQueryResult {
     uint64_t bytes = 0;
     std::string sha256;
 };
+using TableAttemptObserver = std::function<void(const TaskSpec &, const SchedulingWorker &, const ResultManifest *,
+                                                const std::optional<SchedulingWorker> &, int, const CancellationContext &)>;
 class NetworkCoordinator {
 public:
     NetworkCoordinator(std::filesystem::path job, NetworkOptions options, SchedulingHooks scheduling,
         std::shared_ptr<TaskSchedulerImpl> scheduler, std::filesystem::path diagnostic_spool = {});
     ~NetworkCoordinator();
+    void attach_table_attempt_observer(TableAttemptObserver);
+    void attach_lifecycle(std::shared_ptr<ExecutionLifecycle>);
     DeliveredQueryResult execute_result(const ExecutionPlan &plan, QueryResultDelivery delivery);
     DeliveredQueryResult execute_result(const CompiledQuery &plan, QueryResultDelivery delivery);
     // Share an already validated query-owned definition; never re-admit a

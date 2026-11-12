@@ -20,10 +20,10 @@ template <class T> T take(iceberg::Result<T> value) {
     throw MetadataError(code, value.error().message);
 }
 }
-InternalIcebergProvider::InternalIcebergProvider(CatalogManager &manager, std::filesystem::path root, IOFactory io)
-    : manager_(manager), root_(std::move(root)), io_(std::move(io)) {}
+InternalIcebergProvider::InternalIcebergProvider(CatalogManager &manager, std::filesystem::path root, IOFactory io, std::string warehouse)
+    : manager_(manager), root_(std::move(root)), io_(std::move(io)), warehouse_(warehouse.empty() ? root_.string() : std::move(warehouse)) {}
 MetadataCatalog InternalIcebergProvider::info(const CatalogObject &value) const {
-    return {value.id, value.name, "sqlite-iceberg", (root_ / value.id).string(), value.configuration_version, value.managed};
+    return {value.id, value.name, "sqlite-iceberg", warehouse_ + "/" + value.id, value.configuration_version, value.managed};
 }
 std::vector<MetadataCatalog> InternalIcebergProvider::catalogs() const {
     std::vector<MetadataCatalog> result;
@@ -36,7 +36,7 @@ MetadataCatalogDescription InternalIcebergProvider::catalog(const std::string &n
     MetadataCapabilities caps{"catalog.describe", "namespace.list", "namespace.describe", "table.list",
                               "table.describe", "table.exists", "layout.describe", "catalog.create", "catalog.rename.empty",
                               "catalog.drop.empty", "namespace.create", "namespace.replace-properties", "namespace.drop.empty"};
-    if (value.managed) caps.push_back("table.create.unpartitioned-v2");
+    if (value.managed) {caps.push_back("table.create.unpartitioned-v2");caps.push_back("table.drop.retain-or-purge");caps.push_back("table.schema.add-nullable.unpartitioned-v2");}
     return {std::move(value), "internal", std::move(caps)};
 }
 std::vector<MetadataNamespace> InternalIcebergProvider::namespaces(const std::string &name) const {
@@ -74,6 +74,7 @@ MetadataTableDescription InternalIcebergProvider::load(const MetadataTable &t, c
     auto source = store(t);
     auto location = version.empty() ? take(source->GetTableMetadataLocation(t.ns, t.name)) : std::optional<std::string>(version);
     if (!location) throw MetadataError(MetadataErrorCode::NotFound, "table not found");
+    if(!version.empty() && !take(source->version_readable(version)))throw MetadataError(MetadataErrorCode::NotFound,"table version expired");
     auto io = io_(source);
     auto md = take(iceberg::TableMetadataUtil::Read(*io, *location));
     MetadataTableDescription result;
@@ -145,6 +146,12 @@ Schema iceberg_public_schema(const iceberg::Schema &schema) {
         case iceberg::TypeId::kDate:
             t.kind = TypeKind::Date;
             break;
+        case iceberg::TypeId::kDecimal: {
+            const auto &decimal = static_cast<const iceberg::DecimalType &>(*f.type());
+            t = {TypeKind::Decimal, static_cast<uint32_t>(decimal.precision()),
+                 static_cast<uint32_t>(decimal.scale())};
+            break;
+        }
         default:
             throw MetadataError(MetadataErrorCode::Unsupported, "unsupported Iceberg type");
         }

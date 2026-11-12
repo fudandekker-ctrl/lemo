@@ -60,7 +60,7 @@ void ArtifactLifecycle::publish_locked(const std::string &key,const Record &reco
     for (size_t i = 0; i < result.outputs.size(); ++i) {
         auto &file = result.outputs[i];
         const auto object = key + output_suffix(file.port, file.partition);
-        if(!empty_shuffle_output(spec,file))artifacts.push_back({object, blocks[i].file, blocks[i].offset,
+        if(file.uri.empty() && !empty_shuffle_output(spec,file))artifacts.push_back({object, blocks[i].file, blocks[i].offset,
             (blocks[i].buffer || blocks[i].segmented) ? std::optional<uint64_t>(blocks[i].bytes) : std::nullopt,log_context,blocks[i].sha256,blocks[i].segments,blocks[i].buffer});
         file.path = fs::path("/objects") / object;
     }

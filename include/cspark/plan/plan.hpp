@@ -30,6 +30,7 @@ struct PlanInput {
     std::optional<ProducerPartition> producer;
     bool empty = false;
     std::optional<ParquetReadRange> range = {};
+    Schema parquet_read_schema = {}; // Empty retains strict physical matching.
 };
 enum class PartitionReadKind { Source = 0, Narrow = 1, Shuffle = 2, Broadcast = 3, Gather = 4, PartitionPairs = 9, MapRange = 10 /* 5..8 retired; never reuse */ };
 struct PlanInputPort {

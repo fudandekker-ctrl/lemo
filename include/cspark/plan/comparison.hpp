@@ -25,7 +25,7 @@ struct Comparison {
     }
     static bool same(const PlanInput &a, const PlanInput &b) {
         return optional(a.producer, b.producer) && a.uri == b.uri &&
-            a.empty == b.empty && a.range == b.range;
+            a.empty == b.empty && a.range == b.range && a.parquet_read_schema==b.parquet_read_schema;
     }
     static bool same(const PlanInputPort &a, const PlanInputPort &b) {
         return a.port == b.port && a.inputs == b.inputs && a.kind == b.kind &&
@@ -44,7 +44,7 @@ struct Comparison {
         return a.id == b.id && a.port == b.port && a.kind == b.kind && a.buckets == b.buckets && a.key_fields == b.key_fields;
     }
     static bool same(const TableOutput &a, const TableOutput &b) {
-        return a.port == b.port && a.schema == b.schema;
+        return a.port == b.port && a.schema == b.schema && a.destination == b.destination;
     }
     static bool same(const NativeTaskFragment &a, const NativeTaskFragment &b) {
         return same_native_task_fragment(a,b);

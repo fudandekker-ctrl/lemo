@@ -81,12 +81,14 @@ struct StageEvidence {
 using Aliases=std::map<std::pair<uint32_t,uint32_t>,uint32_t>;
 inline const std::vector<uint32_t> &no_keys() { static const std::vector<uint32_t> value;return value; }
 inline const std::vector<PhysicalShuffleReadGroup> &no_reads() { static const std::vector<PhysicalShuffleReadGroup> value;return value; }
+inline const Schema &no_read_schema() { static const Schema value;return value; }
 inline const std::string &no_uri() { static const std::string value;return value; }
 struct InputView {
     const std::string &uri;
     std::optional<ProducerPartition> producer;
     bool empty=false;
     std::optional<ParquetReadRange> range;
+    const Schema &parquet_read_schema;
 };
 struct InputPortView {
     uint32_t port=0;
@@ -143,7 +145,7 @@ struct NodeView {
     InputView resolve(const PlanInput &input) const {
         auto producer=input.producer;
         if(producer) { const auto found=aliases.find({producer->stage_id,producer->port});if(found!=aliases.end()){producer->stage_id=found->second;producer->port=0;} }
-        return {input.uri,producer,input.empty,input.range};
+        return {input.uri,producer,input.empty,input.range,input.parquet_read_schema};
     }
     static InputView input(Context c,size_t index) {
         const auto &node=*static_cast<const NodeView *>(c.owner);const auto &task=*static_cast<const PlanTask *>(c.item);
@@ -152,7 +154,7 @@ struct NodeView {
             const auto count=binding.node?1:node.external(task,binding.external).inputs.size();
             if(index<count) {
                 if(binding.node) { const auto &producer=node.evidence.regions.at(task.native_variant)->nodes.at(binding.node-1);
-                    return {no_uri(),ProducerPartition{node.evidence.identities.at(producer.identity),task.id,0,0},false,{}}; }
+                    return {no_uri(),ProducerPartition{node.evidence.identities.at(producer.identity),task.id,0,0},false,{},no_read_schema()}; }
                 return node.resolve(task.inputs.at(node.external(task,binding.external).inputs.at(index)));
             }
             index-=count;

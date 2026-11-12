@@ -29,6 +29,50 @@ namespace fs=std::filesystem;
 using namespace cspark;
 void check(bool ok,const char *message) { if (!ok) throw std::runtime_error(message); }
 template<class F> void rejects(F action) { try { action(); } catch (const std::exception &) { return; } throw std::runtime_error("invalid action accepted"); }
+void read_drain_observers(const fs::path &root) {
+    NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
+    class DrainFixture final : public wire::Worker::CallbackService {
+        NetworkServer &server_;
+    public:
+        std::atomic<int> calls{0},generation{1};std::atomic<bool> closed{false};
+        explicit DrainFixture(NetworkServer &s):server_(s) {s.add_service(this);}
+        grpc::ServerUnaryReactor *CloseQuery(grpc::CallbackServerContext *c,const wire::QueryRequest *q,wire::Ack *r) override {
+            return server_.dispatch(c,[this,q,r] {
+                ++calls;
+                if(q->incarnation()!=(generation.load()==1?"old":"new"))throw std::invalid_argument("incarnation mismatch");
+                r->set_state(closed.load()?"closed":"draining");
+            });
+        }
+    } fixture(server);
+    server.start();
+    {
+        ClusterRegistry registry(500,100);SchedulingWorker worker;worker.endpoint=server.endpoint();worker.incarnation="old";
+        std::atomic<int> confirmed{0};registry.watch_query_drain(worker,"read-scope",[&] {++confirmed;});
+        auto wait_calls=[&](int minimum) {
+            const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+            while(fixture.calls.load()<minimum) {check(std::chrono::steady_clock::now()<until,"drain observer deadline");std::this_thread::sleep_for(std::chrono::milliseconds(5));}
+        };
+        wait_calls(1);check(!confirmed.load(),"draining Worker released a read scope");
+        fixture.generation=2;fixture.closed=true;wait_calls(2);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        check(!confirmed.load() && registry.members().empty(),"replacement/nonmembership confirmed an old Worker close");
+        fixture.generation=1;
+        const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while(!confirmed.load()) {check(std::chrono::steady_clock::now()<until,"old Worker close not observed");std::this_thread::sleep_for(std::chrono::milliseconds(5));}
+        check(confirmed.load()==1,"close observer delivered more than once");
+        std::atomic<int> acknowledgements{0};
+        registry.watch_query_drain(worker,"read-scope-retry",[&] {
+            if(++acknowledgements==1)throw std::runtime_error("journal acknowledgement unavailable");
+        });
+        const auto retry_until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while(acknowledgements.load()<2) {
+            check(std::chrono::steady_clock::now()<retry_until,"failed drain acknowledgement was lost");
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+
+    }
+    server.stop();server.join();
+}
 void member_channel_ownership() {
     const auto capacity=rpc_channel_cache_capacity();
     struct Restore {size_t capacity;~Restore(){configure_rpc_channel_cache(capacity);}} restore{capacity};
@@ -591,6 +635,7 @@ int main(int argc,char **argv) {
         worker_status_outbox(root/"status-outbox");
         if(argc==2 && std::string(argv[1])=="--task-status-only") {std::cout<<"PASS Worker status coalescing, lost ACK and registration fences\n";return 0;}
         stale_resource_inventory(root/"stale-resource-inventory");
+        read_drain_observers(root/"read-drain");
         member_channel_ownership();
         registration_cleanup(root/"reentry-cleanup");
         completed_capacity();
@@ -649,7 +694,7 @@ int main(int argc,char **argv) {
             check(lease==registry.register_worker(stable,old_incarnation,worker.endpoint()),"registration retry changed generation");
             const auto inventory=NetworkClient(worker.endpoint()).inventory(old_incarnation);
             check(inventory.scan_preparation_protocol==1,"Worker lost optional scan preparation capability");
-            check(inventory.snapshot_sequence>0 && inventory.slots==2 && inventory.task_protocol==75 && inventory.remote_protocol==10 && inventory.threads>0 && inventory.memory_bytes>0,"invalid resources");
+            check(inventory.snapshot_sequence>0 && inventory.slots==2 && inventory.task_protocol==77 && inventory.remote_protocol==10 && inventory.threads>0 && inventory.memory_bytes>0,"invalid resources");
             rejects([&] { registry.register_worker("false-id",old_incarnation,worker.endpoint()); });
             auto hooks=registry.scheduling(); const auto node=hooks.discover().at(0);
             check(node.task_protocol == inventory.task_protocol, "registry discovery lost Task capability");

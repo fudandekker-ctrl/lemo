@@ -22,7 +22,7 @@ void compatible(const WorkerInventory &inventory, const std::string &id) {
         "invalid Worker registration readiness protocol/order");
     require(!inventory.registration_ready || (!inventory.installed_registration.empty() && !inventory.retiring_attempts),
         "invalid Worker registration readiness");
-    require(inventory.worker_id==id && inventory.duckdb_version=="v2.0.0" && inventory.task_protocol>=5 && inventory.task_protocol<=75 && inventory.remote_protocol==10 &&
+    require(inventory.worker_id==id && inventory.duckdb_version=="v2.0.0" && inventory.task_protocol>=5 && inventory.task_protocol<=77 && inventory.remote_protocol==10 &&
         inventory.hash_semantics=="duckdb_hash_2_0_0" && inventory.task_result_protocol<=1 && inventory.task_definition_protocol<=1 && inventory.broadcast_metadata_protocol<=1 && inventory.result_archive_protocol<=1, "incompatible Worker identity/protocol/DuckDB/hash");
 }
 void require_same_capabilities(const WorkerInventory &old, const WorkerInventory &next) {
@@ -116,10 +116,45 @@ void ClusterRegistry::schedule_cleanup_locked(Record &record) {
     cleanup_.emplace(record.cleanup_due,record.member.worker_id);
     maintenance_wake_.notify_one();
 }
+void ClusterRegistry::watch_query_drain(const SchedulingWorker &worker,const std::string &query,std::function<void()> confirmed) {
+    require(!worker.incarnation.empty() && !query.empty() && bool(confirmed),"invalid drain observer");
+    std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_);
+    const auto key=worker.endpoint.str()+"|"+worker.incarnation+"|"+query;
+    auto found=drain_watches_.find(key);
+    if(found==drain_watches_.end()) {
+        DrainWatch watch;watch.worker=worker;watch.query=query;
+        found=drain_watches_.emplace(key,std::move(watch)).first;
+        drain_due_.emplace(Clock::now(),key);
+    }
+    found->second.confirmed.push_back(std::move(confirmed));maintenance_wake_.notify_one();
+}
 void ClusterRegistry::maintain() {
     std::unique_lock<SchedulingMutex<std::mutex>> lock(mutex_);
     while (!stopping_) {
         expire_locked();
+        if(!drain_due_.empty() && drain_due_.begin()->first<=Clock::now() &&
+            (cleanup_.empty() || cleanup_.begin()->first>drain_due_.begin()->first)) {
+            const auto key=drain_due_.begin()->second;drain_due_.erase(drain_due_.begin());
+            auto found=drain_watches_.find(key);
+            if(found==drain_watches_.end() || found->second.running)continue;
+            found->second.running=true;
+            const auto worker=found->second.worker;const auto query=found->second.query;
+            const auto callbacks=found->second.confirmed;
+            lock.unlock();bool closed=false;size_t acknowledged=0;
+            try {
+                closed=NetworkClient(worker.endpoint,rpc_timeout_ms_).close_query(worker.incarnation,query);
+                if(closed)for(const auto &callback:callbacks) {callback();++acknowledged;}
+            } catch(const std::exception &) {}
+            lock.lock();found=drain_watches_.find(key);
+            if(found!=drain_watches_.end()) {
+                auto &watch=found->second;
+                watch.confirmed.erase(watch.confirmed.begin(),watch.confirmed.begin()+acknowledged);
+                watch.running=false;
+                if(watch.confirmed.empty())drain_watches_.erase(found);
+                else drain_due_.emplace(Clock::now()+std::chrono::milliseconds(1000),key);
+            }
+            continue;
+        }
         if (!cleanup_.empty() && cleanup_.begin()->first<=Clock::now()) {
             auto found=records_.find(cleanup_.begin()->second); cleanup_.erase(cleanup_.begin());
             if (found==records_.end() || found->second.member.state=="lost" || found->second.closing_queries.empty()) continue;
@@ -152,6 +187,7 @@ void ClusterRegistry::maintain() {
         auto next=Clock::now()+std::chrono::seconds(1);
         if (!deadlines_.empty()) next=std::min(next,deadlines_.begin()->first);
         if (!cleanup_.empty()) next=std::min(next,cleanup_.begin()->first);
+        if (!drain_due_.empty()) next=std::min(next,drain_due_.begin()->first);
         maintenance_wake_.wait_until(lock,next);
     }
 }

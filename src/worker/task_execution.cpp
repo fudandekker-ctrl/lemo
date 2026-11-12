@@ -12,6 +12,9 @@
 #include "cspark/protocol/task.hpp"
 #include "cspark/storage/storage.hpp"
 #include <cstdlib>
+#include "cspark/storage/hdfs.hpp"
+#include "cspark/transport/client.hpp"
+#include "cspark/storage/immutable_file.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/common/schema.hpp"
 
@@ -95,8 +98,11 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
         }
         std::vector<TaskInputBinding> bindings;
         for (const auto &port : spec.input_ports) {
-            TaskInputBinding binding; binding.port = port.port;
+            TaskInputBinding binding; binding.port = port.port; bool first_mapping=true;
             for (auto index : port.inputs) {
+                const auto &mapping=spec.inputs[index].parquet_read_schema;
+                if(!first_mapping && binding.parquet_read_schema!=mapping)throw std::invalid_argument("mixed file read contracts");
+                binding.parquet_read_schema=mapping;first_mapping=false;
                 if (!spec.inputs[index].empty) {
                     binding.locations.push_back(locations[index]);
                     binding.ranges.push_back(spec.inputs[index].range);
@@ -122,6 +128,36 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
     }
     if (provided_executor) provided_executor->check_stopped();
     const auto publication_begin = trace ? Clock::now() : Clock::time_point{};
+    if(spec.table_output && !spec.table_output->destination.empty()) {
+        auto &file=manifest.outputs.at(0);
+        const auto source=temporary/file.path.filename();
+        const auto check=[&]{if(provided_executor)provided_executor->check_stopped();};
+        const auto actual=fingerprint_local_file(source,check);
+        if(actual.bytes!=file.bytes)throw std::runtime_error("table output changed before publication");
+        file.uri=table_candidate_uri(*spec.table_output,spec.identity);file.sha256=actual.sha256;
+        if(file.uri.rfind("hdfs://",0)==0) {
+            const auto env=[](const char *key){const auto v=std::getenv(key);return v?std::string(v):std::string();};
+            auto writer=std::make_shared<WebHdfsReader>(env("CSPARK_HDFS_ENDPOINT"),env("CSPARK_HDFS_AUTHORITY"),env("CSPARK_HDFS_USER"));
+            struct UploadStop {
+                DuckDBExecutor *executor;
+                ~UploadStop(){if(executor)executor->set_stop_handler({});}
+            } upload_stop{provided_executor};
+            if(provided_executor)provided_executor->set_stop_handler([writer]{writer->request_stop();});
+            // CREATE is exclusive and never retried after an uncertain DataNode response.
+            // A later Attempt has another URI. Query cleanup never deletes table objects.
+            try {writer->create_result(file.uri,source);}
+            catch(const std::exception &e) {
+                check();
+                // Storage publication failure is retryable infrastructure, not a SQL error.
+                // Scheduler allocates a fresh Attempt; it never replays this CREATE.
+                throw NetworkError(std::string("table candidate CREATE unconfirmed: ")+e.what());
+            }
+        } else {
+            fs::create_directories(fs::path(file.uri).parent_path());
+            publish_local_file(source,file.uri);
+        }
+        check();
+    }
     validate_result_layout(spec, manifest);
     write_result_manifest(temporary / "manifest.txt", manifest);
     if (provided_executor) provided_executor->check_stopped();

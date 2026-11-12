@@ -13,7 +13,11 @@ struct CommitContext {
     std::string table_id;
     std::string ns;
     std::string table;
+    std::string schema_base; // Nonempty only for a typed metadata-only Schema operation.
+    std::string overwrite_base; // The original requested head for a full overwrite.
 };
+inline constexpr std::string_view kManifestRewritePayload = "CSPARK_REWRITE_MANIFESTS";
+
 struct CommitReceipt {
     std::string metadata_location;
     std::string table_id;
@@ -43,10 +47,11 @@ class SqliteStore final : public iceberg::sql::CatalogStore {
     iceberg::Result<int64_t> RenameTable(std::string_view, std::string_view, std::string_view,
                                          std::string_view) override;
     iceberg::Status RunInTransaction(const std::function<iceberg::Status()> &) override;
-    iceberg::Status begin_write(const CommitContext &);
-    iceberg::Status seal_write(const CommitContext &, std::string_view selected_files);
+    iceberg::Status begin_write(const CommitContext &, std::string_view base_metadata = {});
+    iceberg::Status seal_write(const CommitContext &, std::string_view selected_files,
+                               const std::vector<std::string> &winner_paths = {});
     iceberg::Status mark_committing(const CommitContext &);
-    iceberg::Status abort_write(const CommitContext &);
+    iceberg::Status abort_write(const CommitContext &, bool reclaim_objects = false);
     iceberg::Result<std::string> write_state(const CommitContext &);
     iceberg::Result<std::string> selected_files(const CommitContext &);
     iceberg::Status reconcile_unpublished(const CommitContext &);
@@ -62,17 +67,80 @@ class SqliteStore final : public iceberg::sql::CatalogStore {
         std::string sha256;
     };
     iceberg::Result<std::vector<Object>> objects(const CommitContext &);
+    iceberg::Status record_attempt(const CommitContext &, std::string_view path,
+                                   std::string_view worker, int64_t bytes, std::string_view sha,
+                                   std::string_view previous_worker = {});
+
+    struct AbortedObject {
+        std::string ns, table;
+        Object object;
+    };
+    iceberg::Result<std::vector<AbortedObject>> pending_aborted_objects();
+    iceberg::Status record_aborted_object_cleanup(std::string_view path, bool done);
+
     // Single-table read transactions own private durable pins. No automatic expiry.
     iceberg::Result<std::string> begin_read_transaction(std::string_view transaction_id,
-        std::string_view ns, std::string_view table, int64_t revision = 0);
+        std::string_view ns, std::string_view table, int64_t revision = 0, std::string_view expected_id = {});
     iceberg::Status finish_read_transaction(std::string_view transaction_id,
-        std::string_view ns, std::string_view table, bool commit);
+        std::string_view ns, std::string_view table, bool commit, bool cancel_missing = false);
     iceberg::Result<bool> is_pinned(std::string_view metadata_location);
+    // Compact only terminal transaction pins; transaction identities remain fenced.
+    iceberg::Status compact_finished_read_pins();
+    struct ReadIdentity { std::string table_id, metadata; int64_t revision; };
+    iceberg::Result<ReadIdentity> read_identity(std::string_view transaction);
+    iceberg::Result<std::string> metadata_identity(std::string_view ns, std::string_view table, std::string_view metadata);
+    iceberg::Result<int64_t> revision_by_id(std::string_view table_id, std::string_view metadata);
+    struct Drop { std::string operation, catalog, ns, table, table_id, metadata, payload, mode, state, error; };
+    std::optional<Drop> drop_context;
+    bool sql_drop_context = false;
+    iceberg::Result<std::optional<Drop>> drop_job(std::string_view operation);
+    iceberg::Result<std::vector<Drop>> pending_drops();
+    iceberg::Status stage_drop_paths(const Drop &, const std::vector<std::string> &paths);
+    iceberg::Status seal_drop_plan(const Drop &, const std::vector<std::string> &paths);
+    iceberg::Result<std::vector<Object>> drop_objects(const Drop &);
+    iceberg::Status finish_drop_object(const Drop &, std::string_view path);
+    iceberg::Status drop_error(const Drop &, std::string_view error);
+    iceberg::Status complete_drop(const Drop &);
+    iceberg::Result<bool> drop_readers(const Drop &);
+    struct SavedCommit { CommitContext context; std::string metadata; };
+    iceberg::Result<std::vector<SavedCommit>> saved_commits(std::string_view ns, std::string_view table);
+    iceberg::Result<std::vector<SavedCommit>> saved_commits_by_id(std::string_view table_id);
+    struct Maintenance { std::string operation, ns, table, payload, base, after, state, error; };
+    iceberg::Status enqueue_maintenance(const CommitContext &, std::string_view base);
+    struct RewriteProbe { std::string table_id, ns, table, base; };
+    iceberg::Result<std::vector<RewriteProbe>> rewrite_probes();
+    iceberg::Status retry_rewrite_probe(const RewriteProbe &);
+    iceberg::Status finish_rewrite_probe(const RewriteProbe &, bool qualified);
+    iceberg::Result<std::optional<Object>> committed_object(std::string_view table_id, std::string_view path);
+    iceberg::Status discard_rewrite_outputs(const CommitContext &);
+    iceberg::Result<std::vector<Maintenance>> maintenance_jobs(bool pending_only = true);
+    iceberg::Status maintenance_error(std::string_view operation, std::string_view error, bool terminal = false);
+    iceberg::Status seal_gc_generation(const CommitContext &, std::string_view metadata,
+        const std::vector<std::string> &paths, const std::vector<std::string> &retired);
+    iceberg::Result<std::vector<Object>> gc_objects(std::string_view operation);
+    iceberg::Status fence_gc(std::string_view operation, std::string_view path);
+    iceberg::Status finish_gc_object(std::string_view operation, std::string_view path);
+    iceberg::Status complete_gc(std::string_view operation);
+    iceberg::Result<std::vector<std::string>> read_roots(std::string_view ns, std::string_view table);
+    iceberg::Result<std::vector<std::string>> pending_write_payloads(std::string_view ns, std::string_view table);
+    struct SchemaClient {std::string operation,origin,mapping,source,request,base,payload;};
+    iceberg::Status prepare_schema_client(const CommitContext *, const SchemaClient &);
+    iceberg::Result<bool> sql_drop_aborted(std::string_view operation, bool abort = false);
+    iceberg::Result<std::vector<SchemaClient>> schema_clients(std::string_view origin,std::string_view operation = {});
+    iceberg::Status acknowledge_schema_client(std::string_view origin,std::string_view operation);
+    iceberg::Result<std::vector<std::string>> schema_roots(std::string_view ns, std::string_view table);
+    iceberg::Result<std::vector<std::string>> table_versions(std::string_view ns, std::string_view table);
+    iceberg::Result<bool> version_readable(std::string_view metadata);
+    iceberg::Status save_commit_result(const CommitContext &, std::string_view result);
+    iceberg::Result<std::optional<std::string>> commit_result(const CommitContext &);
+
+    iceberg::Status visit_terminal_writes(const std::function<void(std::string, std::string)> &);
     // Writes without operation identity are rejected. Receipt remains available
     // after subsequent head movement and process restart.
     iceberg::Result<std::optional<CommitReceipt>> receipt(const CommitContext &);
 
   private:
+    iceberg::Status begin_write_locked(const CommitContext &,std::string_view);
     sqlite3 *db_ = nullptr;
     std::string catalog_;
     std::optional<CommitContext> context_;

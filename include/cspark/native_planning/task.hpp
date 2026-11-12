@@ -21,6 +21,7 @@ struct NativeFilePreparation {
     struct File {
         duckdb::vector<duckdb::Identifier> names;
         duckdb::vector<duckdb::LogicalType> types;
+        std::vector<int32_t> field_ids;
         std::optional<std::string> metadata;
         std::vector<duckdb::LogicalType> decoder_types;
         std::shared_ptr<const NativeBoundaryDecoder> decoder;
@@ -43,6 +44,7 @@ struct NativeFileInput {
         bool empty = false;
     };
     std::vector<KeyDomain> key_domains;
+    Schema parquet_read_schema; // Explicit Iceberg IDs, independent of intermediate field identities.
 };
 struct NativeTaskOutputSink {
     std::function<void(duckdb::DataChunk &)> append;

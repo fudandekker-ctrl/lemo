@@ -105,6 +105,8 @@ HUGEINT/UHUGEINT 仅作为内部值角色，BIGNUM、BIT、INTERVAL、TIME_TZ、
 
 正常业务提交使用包含 NativeQuery 与可选目标的 StatementPlan；目标字段、NOT NULL、固定目标版本及选中 Attempt 集合经内部事务提交确认后返回写入成功。PG 的受限自动提交 INSERT SELECT 不提供 overwrite、多语句或跨表事务；CLI 和元信息/表格式的其他入口不据此获得相同能力。源码见 [StatementPlan](../../include/cspark/plan/statement.hpp)、[PG 入口](../../src/frontend/pg/plan_adapter.c)和[服务组合](../../src/cli/cluster.cpp)，操作边界见[内部表指南](../guides/tables/internal.md)。
 
+标准 Iceberg 内表提供 API/CLI 的 retain/purge 删除、读取保护、同名重建身份隔离及持久清理恢复。受管内表支持单表自动提交的 SQL CREATE TABLE 与 DROP TABLE RESTRICT。配置受管 namespace 后可按需发现新表，两类操作均有持久 PG 映射恢复。标准 Iceberg 内表通过独立元信息服务接入上述 PG INSERT，复用原生 metadata/manifest/事务、受管文件验收和原子回执。Worker 直接写数据到 HDFS（本地 warehouse 需共享同一路径），Master 仅交接选中描述，TM 只读 footer 并提交快照；当前为本地或 WebHDFS warehouse、无分区 v2、Parquet 及 BIGINT/INTEGER/BOOLEAN/VARCHAR/DATE/DECIMAL；固定目录 revision 与原生 snapshot ID 分开校验。外部 Iceberg/Hudi 连接器仍只提供已声明的发现/描述，不因内部写入接入获得执行权限。持久交接、显式恢复及未实现边界见[Iceberg 指南](../guides/tables/iceberg.md)。
+
 ### 原生整数生成器
 
 INTEGER/BIGINT generate_series、FROM ordinality 与受控单目标 ProjectSet 已接 owned seed/阶段描述及原生 generator。固定参数、端点、步长、NULL 和空输入均须准入；不开放一般相关 LATERAL、zip、多 SRF 或任意表函数。源码见 `plan_adapter.c::native_generator_value`、`query.cpp` 与 `physical.cpp::extended`；协议由[生成器与 ProjectSet](../reference/protocols/frontend-master.md#原生整数生成器与-projectset)维护。
@@ -142,3 +144,5 @@ INTEGER/BIGINT generate_series、FROM ordinality 与受控单目标 ProjectSet �
 以下为固定历史制品证据；原报告目录未重新核验，不表示当前制品已重新运行引擎验收。
 
 最终本机双 Worker、SF 0.01、默认 20 秒、AQE 关闭的原始 TPC-DS **99/99 执行成功且结果完整匹配**：`runs/tpcds-local-yddkpyz8/observation/report.json`，runner `runs/test-runner/20261031T170425Z-ede7763d/report.json`，binary SHA256 `e7530666a247cee5396dc2370dc6e8d641f975322e7c8e554cc603fa5e6c3eeb`。此规模功能验证不外推为全部 SQL、容量、物理多机性能或当前 HEAD 的重新验收。
+
+受管无分区 Iceberg v2 支持管理 API/CLI 追加一个顶层可空标量列，保留历史 Schema、旧文件缺列 NULL、严格并发写入冲突和持久操作恢复。元信息 API 更新后 PG 需同步映射；SQL ALTER TABLE 可新增一个可空标量列并自动同步目标映射、失效依赖计划及恢复。默认值及其他 Schema 演进未开放；见[指南](../guides/tables/iceberg.md#新增顶层可空列)。

@@ -359,6 +359,7 @@ bool builtin_bigint_add(const d::Expression &expression) {
         binding.snapshot = fixed.snapshot;
         binding.columns = columns;
         binding.empty = fixed.empty_source;
+        binding.parquet_read_schema=fixed.parquet_read_schema;
         size_t group_budget = 100000;
         // The native file_row_number helper cannot coexist with a real column of that name.
         const bool row_number_available = std::none_of(definition.schema.begin(), definition.schema.end(),

@@ -37,9 +37,9 @@ Task 切分本身不是序列化或物化边界。本地计算之间交接原生
 | adapter | PG 描述到 owned 类型、字段、作用域及消费语义；PG 专属表示适配 | 通用关系语义由 master 内固定 DuckDB Binder/Planner/Optimizer 处理；不选择全局 Join 顺序、分布策略或运行时调度 |
 | master 规划 | 关系优化、物理属性、Dataset→RDD→Stage/Task、AQE 决策 | 不重新解析业务 SQL；不将 PG 本地算法固化为全局实现 |
 | master 调度与协调 | 共享资源、依赖推进、Attempt 选择、恢复、Query 与结果生命周期 | 保持每项状态的唯一所有者，详见 master 设计 |
-| Worker / DuckDB | 任务输入、局部优化执行、取消及候选输出发布 | 不修改全局输入域、Exchange、字段身份或输出契约 |
+| Worker / DuckDB | 任务输入、局部优化执行、取消及候选输出发布，业务表数据直接写表存储 | 不修改全局输入域、Exchange、字段身份或输出契约 |
 | Catalog | 目录对象身份、受控表入口和元信息发布；Schema 的权威按表类型区分 | PG 目录是受控映射，不能成为业务元信息第二权威 |
-| 内部 transaction | 内部表快照、提交、结果确认、恢复与回收 | 业务提交不由 PG 本地事务决定 |
+| 内部 transaction | 新内表复用 Iceberg 原生元信息/事务；cspark 管理选中输出、提交确认、恢复与回收 | 独立元信息进程；业务提交不由 PG 本地事务决定，旧自有格式仅兼容保留 |
 | 外部表适配 | 固定原生读取、提交交接及结果确认 | Iceberg/Hudi 等保留各自原生权威 |
 | Shuffle | Exchange 布局、块解析、数据访问和释放；有效位置与统计引用 OutputTracker | 使用调度选中输出，不另选 Attempt |
 | 入口组合层 | 注入来源解析、身份授权和表提交回调，组装角色与适配器 | 不另建关系规划、任务调度或表头权威 |

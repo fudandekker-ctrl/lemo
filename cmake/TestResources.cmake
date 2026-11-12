@@ -16,6 +16,12 @@ cspark_label_tests(resource_1
   transport_endpoint_reuse transport_rpc transport_lifecycle_burst worker_execution worker_node
 )
 cspark_label_tests(resource_2
+  pg_hdfs_iceberg_sql_ddl_real
+  pg_hdfs_iceberg_sql_ddl
+  pg_iceberg_sql_ddl
+  pg_hdfs_iceberg_real
+  pg_hdfs_iceberg
+  pg_iceberg
   transport_channel_cache transport_channel_lookup transport_channel_reuse
   master_offer_alignment
   network_managed_recovery

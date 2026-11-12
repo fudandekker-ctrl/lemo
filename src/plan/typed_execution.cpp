@@ -178,6 +178,7 @@ TaskSpec task_binding(const PlanTask &task, const TaskIdentity &identity, const 
         if (input.empty || !input.uri.empty()) spec.inputs.push_back({{}, 0, input.uri, input.empty});
         else spec.inputs.push_back({directory / ("input-" + std::to_string(i)), 0});
         spec.inputs.back().range = input.range;
+        spec.inputs.back().parquet_read_schema=input.parquet_read_schema;
     }
     return spec;
 }
@@ -281,7 +282,8 @@ static ExpandedRegionPlan expand_regions(const ExecutionPlan &plan,
             const auto &fragment = variant ? stage.native_variants.at(variant-1) : *stage.native_fragment;
             const bool same_action = previous && bool(stage.table_output)==bool(previous->original.table_output) &&
                 (!stage.table_output || (stage.table_output->port==previous->original.table_output->port &&
-                    stage.table_output->schema==previous->original.table_output->schema));
+                    stage.table_output->schema==previous->original.table_output->schema &&
+                    stage.table_output->destination==previous->original.table_output->destination));
             if (same_action && variant <= previous->original.native_variants.size() &&
                 same_native_task_fragment(fragment,variant ? previous->original.native_variants.at(variant-1) :
                     *previous->original.native_fragment))

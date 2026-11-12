@@ -1,0 +1,845 @@
+#!/usr/bin/env python3
+"""PG/Workers -> independent Iceberg TM; verify standard files with PyIceberg."""
+import getpass
+import hashlib
+import json
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
+from pathlib import Path
+import os
+import shlex
+import sqlite3
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+import grpc
+import pyarrow as pa
+import pyarrow.parquet as pq
+from pyiceberg.table import StaticTable
+from grpc_transport import OPTIONS, ProxyServer, call as metadata_rpc, channel, forward
+from test_fixture_cleanup import cleanup_frontend
+from test_pg_custom_scan import packet
+from test_pg_internal import TaggedClient
+from test_worker_resources import rpc
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main():
+    sql_only = '--sql-ddl-only' in sys.argv
+    real_hdfs = '--real-hdfs' in sys.argv
+    hdfs_mode = '--hdfs' in sys.argv or real_hdfs
+    binary, deps, module, metadata = map(lambda p: Path(p).resolve(), [a for a in sys.argv[1:] if a not in ('--hdfs', '--real-hdfs', '--sql-ddl-only')])
+    root = Path(tempfile.mkdtemp(prefix='pg-iceberg-', dir=ROOT / 'runs'))
+    sockets = Path(tempfile.mkdtemp(prefix='cspark-ice-', dir='/tmp'))
+    frontend, store = root / 'frontend', root / 'store'
+    print('artifacts=' + str(root), flush=True)
+    children, logs = [], []
+    client, proxy, pg_started = None, None, False
+    faults = {'drop': False, 'lost': False, 'fail': None, 'drop_read_begin': False, 'drop_read_end': False, 'block_read_end': False, 'read_end_blocked': False, 'ddl_before': None, 'ddl_after': None, 'ddl_block_ack': False, 'ddl_block_recover': False}
+    metadata_calls = []
+    acknowledged_commits = set()
+    fixture = None
+    child_env = dict(os.environ, CSPARK_METADATA_IO_TRACE='1')
+    if hdfs_mode:
+        if real_hdfs:
+            from hdfs_real_fixture import RealHdfsFixture as HdfsFixture
+        else:
+            from hdfs_fixture import HdfsFixture
+        from pyiceberg.io.pyarrow import PyArrowFileIO
+        fixture = HdfsFixture(root / 'hdfs')
+        child_env.update(CSPARK_METADATA_WAREHOUSE='hdfs://warehouse/tables',
+                         CSPARK_HDFS_ENDPOINT=fixture.endpoint, CSPARK_HDFS_AUTHORITY='warehouse',
+                         CSPARK_HDFS_USER='metadata-user')
+        original_parse = PyArrowFileIO.parse_location
+        def parse_location(uri, properties={}):
+            if uri.startswith('hdfs://'):
+                return 'file', '', str(fixture.path(uri))
+            return original_parse(uri, properties)
+        # Only the test transport mapping changes; PyIceberg parses the actual
+        # unchanged standard metadata/Avro and Parquet with canonical HDFS URIs.
+        PyArrowFileIO.parse_location = staticmethod(parse_location)
+
+    def object_path(uri):
+        return fixture.path(uri) if fixture else Path(uri)
+
+    def run(args):
+        p = subprocess.run(list(map(str, args)), capture_output=True, text=True, timeout=45)
+        assert p.returncode == 0, (args, p.stdout, p.stderr)
+        return p.stdout
+
+    def start(args, label, env=None):
+        log = (root / f'{label}-{len(children)}.log').open('w')
+        logs.append(log)
+        p = subprocess.Popen(list(map(str, args)), stdout=log, stderr=log, env=env)
+        children.append(p)
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            assert p.poll() is None, Path(log.name).read_text()
+            for line in Path(log.name).read_text().splitlines():
+                if line.startswith(label + '='):
+                    return p, line.split()[0].split('=', 1)[1]
+            time.sleep(.02)
+        raise AssertionError('startup timed out: ' + str(log.name))
+
+    def location():
+        with sqlite3.connect(store / 'catalog.db') as db:
+            return db.execute("SELECT metadata FROM ice_tables WHERE ns='default' AND name='orders'").fetchone()[0]
+
+    def oracle():
+        return Counter((r['user_id'], r['amount']) for r in
+                       StaticTable.from_metadata(location()).scan().to_arrow().to_pylist())
+
+    def query(sql):
+        rows, errors, _, _ = client.query(sql)
+        assert not errors, (sql, errors)
+        return rows
+
+    def failed(sql, state):
+        _, errors, _, _ = client.query(sql)
+        assert errors and errors[0]['C'] == state, (sql, errors)
+
+    def reads_drained(held_ids=()):
+        deadline = time.monotonic() + 10
+        while True:
+            with sqlite3.connect(store / 'catalog.db') as db:
+                active = db.execute("SELECT count(*) FROM ice_read_transactions WHERE state='active'" +
+                                    (" AND transaction_id NOT IN (" + ','.join('?' for _ in held_ids) + ")" if held_ids else ''), held_ids).fetchone()[0]
+            if active == 0 and not list((root / 'master/metadata-reads').glob('*.read')):
+                return
+            assert time.monotonic() < deadline, ('execution read scopes did not drain', active)
+            time.sleep(.05)
+
+    def new_ddl_client():
+        value = TaggedClient(sockets / '.s.PGSQL.55442');value.socket.settimeout(30)
+        return value
+
+    def restart_ddl_frontend(action):
+        nonlocal client, pg_started
+        if action in ('stop', 'crash'):
+            if action == 'crash':
+                install = Path(json.loads((frontend / 'frontend.json').read_text())['install'])
+                run([install / 'bin/pg_ctl', '-D', frontend / 'data', '-m', 'immediate', '-w', 'stop'])
+            else:
+                run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'stop', frontend])
+            pg_started = False
+            client.socket.close()
+            return None
+        run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'start', frontend]);pg_started = True
+        client = new_ddl_client()
+        return client
+
+    def schema_case(enable_sql):
+        nonlocal service
+        from metadata_schema_cases import exercise as exercise_schema
+        service = exercise_schema(binary, metadata, endpoint, store, root, schema, child_env, service,
+                                  start, run, object_path, query, client, frontend, reads_drained,
+                                  new_ddl_client, faults, restart_ddl_frontend, enable_sql)
+
+    try:
+        if fixture:
+            wrong = dict(child_env, CSPARK_HDFS_AUTHORITY='wrong-authority')
+            result = subprocess.run([str(metadata), '127.0.0.1:0', str(store)], env=wrong, capture_output=True, timeout=20)
+            assert result.returncode != 0, 'invalid first-boot HDFS configuration accepted'
+            # Correcting an unsuccessful first boot must work in the same ROOT.
+        service, endpoint = start([metadata, '127.0.0.1:0', store], 'metadata', child_env)
+        schema = root / 'schema.txt'
+        schema.write_text('2 11 "user_id" 0 0 0 1 29 "amount" 1 38 6 1\n')
+        run([binary, 'metadata-create', endpoint, 'local.default.orders', 'create-orders', schema])
+        first = location()
+        source = root / 'source.parquet'
+        pq.write_table(pa.table({'user_id': pa.array([1, 2, None], pa.int64()),
+                                'amount': pa.array([Decimal('12345678901234567890123456789012.123456'),
+                                                    None, Decimal('-0.000001')], pa.decimal128(38, 6))}), source)
+        bag = Counter([(1, Decimal('12345678901234567890123456789012.123456')),
+                       (2, None), (None, Decimal('-0.000001'))])
+
+        def handle(request, context, connection):
+            read_end = request.service == 'Metadata' and request.method in ('CommitReadTransaction', 'AbortReadTransaction', 'CancelReadAcquisition')
+            if read_end and faults['block_read_end']:
+                faults['read_end_blocked'] = True
+                context.abort(grpc.StatusCode.UNAVAILABLE, 'read end blocked before TM')
+            if request.service == 'Metadata' and request.method == faults['fail']:
+                if request.method == 'CommitWrite':
+                    faults['held_write'] = request.message
+                if request.method != 'CommitWrite':
+                    faults['fail'] = None
+                context.abort(grpc.StatusCode.UNAVAILABLE, 'request did not reach Iceberg TM')
+            if request.service == 'Metadata' and request.method == 'SchemaControl' and request.message.action == 'recover' and faults['ddl_block_recover']:
+                context.abort(grpc.StatusCode.UNAVAILABLE, 'DDL recovery held for mapping replacement')
+            if request.service == 'Metadata' and request.method == 'SchemaControl' and request.message.action == 'ack' and faults['ddl_block_ack']:
+                context.abort(grpc.StatusCode.UNAVAILABLE, 'DDL local application acknowledgement held')
+            is_ddl = request.service == 'Metadata' and request.method == 'SchemaControl' and request.message.action == 'commit'
+            if is_ddl and faults.get('ddl_before_forward'):
+                action = faults.pop('ddl_before_forward')
+                faults['ddl_before_forward'] = None
+                action()
+            if is_ddl and faults['ddl_before']:
+                action = faults['ddl_before']; faults['ddl_before'] = None; action()
+                context.abort(grpc.StatusCode.UNAVAILABLE, 'DDL stopped before metadata publication')
+            is_commit = request.service == 'Metadata' and request.method == 'CommitWrite'
+            operation = request.message.operation if is_commit else ''
+            replay = is_commit and operation in acknowledged_commits
+            started = time.monotonic()
+            started_ns = time.monotonic_ns()
+            request_begin = len(fixture.requests) if fixture else 0
+            try:
+                reply = forward(connection, request, timeout=30)
+            finally:
+                metadata_calls.append({'service': request.service, 'method': request.method,
+                                       'elapsed_seconds': time.monotonic() - started, 'started_ns': started_ns,
+                                       'operation': operation, 'replay': replay,
+                                       'http_request_begin': request_begin,
+                                       'http_request_end': len(fixture.requests) if fixture else 0})
+            if is_ddl and faults['ddl_after']:
+                action = faults['ddl_after']; faults['ddl_after'] = None; action()
+                context.abort(grpc.StatusCode.UNAVAILABLE, 'DDL response lost after metadata publication')
+            if request.service == 'Metadata' and request.method == 'BeginReadTransaction' and faults['drop_read_begin']:
+                faults['drop_read_begin'] = False
+                context.abort(grpc.StatusCode.UNAVAILABLE, 'lost successful read acquisition response')
+            if read_end and faults['drop_read_end']:
+                faults['drop_read_end'] = False
+                context.abort(grpc.StatusCode.UNAVAILABLE, 'lost successful read end response')
+            if request.service == 'Metadata' and request.method == 'CommitWrite':
+                assert not reply.files, 'write confirmation planned a table scan'
+                acknowledged_commits.add(operation)
+            if request.service == 'Metadata' and request.method == 'BeginReadTransaction' and 'scan_counts' in faults:
+                faults['scan_counts'].append((request.message.HasField('integer_equality'), len(reply.files)))
+            if request.service == 'Metadata' and request.method == 'CommitWrite' and faults['drop']:
+                faults['drop'] = False
+                faults['lost'] = True
+                context.abort(grpc.StatusCode.UNAVAILABLE, 'lost successful Iceberg commit response')
+            if (request.service == 'Metadata' and request.method == 'RecordWriteAttempt'
+                    and request.message.closed and faults.pop('lose_closed_attempt', False)):
+                faults['closed_loser'] = request.message
+                fixture.pause_delete_path = '/' + request.message.file.path.split('/', 3)[3]
+                context.abort(grpc.StatusCode.UNAVAILABLE, 'closed Attempt receipt lost before scheduler selection')
+            return reply
+
+        proxy = ProxyServer(endpoint, handle)
+        proxy.start()
+        coordinator_args = [binary, 'coordinator-serve', '127.0.0.1:0', root / 'master',
+                            '--metadata', proxy.endpoint, '--internal-table', 'orders=local.default.orders',
+                            '--internal-table', 'gc_orders=local.default.gc_orders',
+                            '--internal-table', 'concurrent_orders=local.default.concurrent_orders',
+                            '--internal-table', 'schema_orders=local.default.schema_orders',
+                            '--shared-table', 'input=' + str(source), '--frontend-role', getpass.getuser(), '--frontend-role', 'ddl_owner']
+        if sql_only:
+            run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'sql_created', 'sql-created-namespace'])
+            coordinator_args += ['--managed-namespace', 'created=local.sql_created']
+        master, master_ep = start(coordinator_args, 'coordinator')
+        workers, worker_endpoints = [], []
+        for n in range(2):
+            worker, worker_endpoint = start([binary, 'join-worker', master_ep, '127.0.0.1:0', root / f'worker-{n}'],
+                  'worker', dict(child_env, CSPARK_WORKER_SLOTS='1', CSPARK_HDFS_USER='worker-reader'))
+            workers.append(worker)
+            worker_endpoints.append(worker_endpoint)
+        password = root / 'password'
+        password.write_text('iceberg-test\n')
+        password.chmod(0o600)
+        run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'init', frontend, '--deps', deps,
+             '--module', module, '--master', master_ep, '--port', '55442', '--socket-dir', sockets,
+             '--listen', '', '--password-file', password, '--auth-local', 'trust'])
+        run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'start', frontend])
+        pg_started = True
+        for name in ['orders', 'input']:
+            run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'bind', frontend,
+                 '--schema', 'business', '--relation', name, '--source', name])
+        client = TaggedClient(sockets / '.s.PGSQL.55442')
+        client.socket.settimeout(30)
+        if sql_only:
+            query('ALTER TABLE business.orders ADD COLUMN empty_note text')
+            assert query('SELECT COUNT(*),COUNT(empty_note) FROM business.orders') == [['0', '0']]
+            schema_case(True)
+            from metadata_drop_sql_cases import exercise as exercise_drop
+            exercise_drop(binary, endpoint, store, root, schema, run, object_path, query, client,
+                          frontend, reads_drained, new_ddl_client, faults, restart_ddl_frontend,
+                          fixture)
+            def restart_metadata():
+                nonlocal service
+                service.terminate()
+                service.wait(timeout=10)
+                service, _ = start([metadata, endpoint, store], 'metadata', child_env)
+            def restart_master():
+                nonlocal master
+                for worker in workers:
+                    worker.terminate()
+                    worker.wait(timeout=10)
+                master.terminate()
+                master.wait(timeout=10)
+                coordinator_args[2] = master_ep
+                master, restarted = start(coordinator_args, 'coordinator')
+                assert restarted == master_ep
+                for n in range(2):
+                    start([binary, 'join-worker', master_ep, '127.0.0.1:0', root / f'restarted-worker-{n}'],
+                          'worker', dict(child_env, CSPARK_WORKER_SLOTS='1', CSPARK_HDFS_USER='worker-reader'))
+            from metadata_create_sql_cases import exercise as exercise_create
+            exercise_create(binary, endpoint, store, root, schema, run, query, client, new_ddl_client,
+                            faults, restart_ddl_frontend, restart_metadata, restart_master, reads_drained)
+            (root / 'result.json').write_text(json.dumps({'status': 'passed', 'sql_ddl': True, 'real_hadoop': real_hdfs}, indent=2) + '\n')
+            print('PASS SQL optional-column DDL / PG mapping / plans / crash recovery')
+            return
+        insert = 'INSERT INTO business.orders SELECT user_id,amount FROM business.input'
+        assert query('SELECT COUNT(*) FROM business.orders') == [['0']]
+        query('EXPLAIN ' + insert)
+        assert location() == first
+        failed('EXPLAIN ANALYZE ' + insert, '0A000')
+        if real_hdfs:
+            faults['lose_closed_attempt'] = True
+        query(insert)
+        assert client.tags == ['INSERT 0 3'] and oracle() == bag
+        if real_hdfs:
+            loser = faults.pop('closed_loser')
+            try:
+                assert fixture.delete_entered.wait(10), 'closed losing Attempt was not reclaimed'
+                with sqlite3.connect(store / 'catalog.db') as db:
+                    assert db.execute('SELECT closed,discarded FROM ice_write_attempts WHERE path=?',
+                                      (loser.file.path,)).fetchone() == (1, 1)
+                    assert db.execute('SELECT done FROM ice_aborted_gc WHERE path=?',
+                                      (loser.file.path,)).fetchone() == (0,)
+                    assert db.execute("SELECT state FROM ice_operations WHERE operation=?",
+                                      (loser.write.operation,)).fetchone() == ('committed',)
+                    winner = db.execute('SELECT path FROM ice_write_attempts WHERE operation=? AND discarded=0 AND closed=1',
+                                        (loser.write.operation,)).fetchone()[0]
+                    assert winner.rsplit('-attempt-', 1)[0] == loser.file.path.rsplit('-attempt-', 1)[0]
+                service.kill()
+                service.wait(timeout=10)
+                master.kill()
+                master.wait(timeout=10)
+                coordinator_args[2] = master_ep
+                master, _ = start(coordinator_args, 'coordinator')
+            finally:
+                fixture.pause_delete_path = None
+                fixture.delete_release.set()
+            service, _ = start([metadata, endpoint, store], 'metadata', child_env)
+            deadline = time.monotonic() + 10
+            while True:
+                with sqlite3.connect(store / 'catalog.db') as db:
+                    done = db.execute('SELECT done FROM ice_aborted_gc WHERE path=?', (loser.file.path,)).fetchone()
+                if done == (1,):
+                    break
+                assert time.monotonic() < deadline, 'restarted TM did not finish losing Attempt cleanup'
+                time.sleep(.05)
+            fixture.delete_entered.clear()
+            fixture.delete_release.clear()
+            loser_path = '/' + loser.file.path.split('/', 3)[3]
+            assert any(entry['path'] == loser_path and entry['operation'] == ['GETFILESTATUS']
+                       and entry['delivered_status'] == 404 for entry in fixture.access)
+            assert [task.file.file_path for task in StaticTable.from_metadata(location()).scan().plan_files()] == [winner]
+            assert oracle() == bag
+        reads_drained()
+        after_first = location()
+        md = json.loads(object_path(after_first).read_text())
+        assert md['format-version'] == 2 and md['current-snapshot-id'] > 0
+        assert md['current-snapshot-id'] != 2  # Native snapshot identity is not Catalog revision.
+        assert md['snapshots'][-1]['manifest-list'].endswith('.avro')
+        assert query('SELECT COUNT(*) FROM business.orders') == [['3']]
+        faults['scan_counts'] = []
+        assert query('SELECT COUNT(*) FROM business.orders WHERE user_id = 999::bigint') == [['0']]
+        scan_counts = faults.pop('scan_counts')
+        assert scan_counts == [(True, 0)], ('Iceberg planned a file outside its BIGINT bounds', scan_counts)
+        assert query('SELECT COUNT(*) FROM business.orders WHERE user_id = 1::bigint') == [['1']]
+        query('PREPARE filtered(bigint) AS ' + insert + ' WHERE user_id>$1')
+        query('EXECUTE filtered(1)')
+        expected = bag + Counter([(2, None)])
+        assert client.tags == ['INSERT 0 1'] and oracle() == expected
+        query('EXECUTE filtered(100)')
+        assert client.tags == ['INSERT 0 0'] and oracle() == expected
+        faults['drop'] = True
+        query(insert)
+        expected += bag
+        assert faults['lost'] and client.tags == ['INSERT 0 3'] and oracle() == expected
+        op = query('SHOW cspark.last_write_operation')[0][0]
+        journal = root / 'master/metadata-writes' / op
+        assert (journal / 'metadata-write.txt').is_file() and (journal / 'metadata-selected.txt').is_file()
+        # Publication receipt remains sufficient after query-owned files are removed.
+        records = shlex.split((journal / 'metadata-selected.txt').read_text())
+        count = int(records[0])
+        assert len(records) == 1 + count * 8
+        for offset in range(1, len(records), 8):
+            assert object_path(records[offset + 4]).is_file(), 'closed candidate is not durable'
+        assert not list((root / 'master/metadata-writes').rglob('*.parquet')), 'Master staged table payload'
+        assert not list((root / 'master').glob('**/final-input/**/*.parquet')), 'Master downloaded table payload'
+        before = location()
+        assert 'committed metadata=' in run([binary, 'metadata-resume', endpoint, journal])
+        assert location() == before and oracle() == expected
+        if real_hdfs:
+            # Hold A after the DataNode closed its new metadata JSON, before its
+            # SQLite publication. B must publish while that HDFS reply is held.
+            run([binary, 'metadata-create', endpoint, 'local.default.concurrent_orders',
+                 'create-concurrent-orders', schema])
+            run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'bind', frontend,
+                 '--schema', 'business', '--relation', 'concurrent_orders', '--source', 'concurrent_orders'])
+            pending = []
+            for statement in (insert, insert.replace('business.orders', 'business.concurrent_orders')):
+                faults['fail'] = 'CommitWrite'
+                failed(statement, '08007')
+                faults['fail'] = None
+                pending.append(faults.pop('held_write'))
+            write_a, write_b = pending
+            before_a = location()
+            with sqlite3.connect(store / 'catalog.db') as db:
+                before_b = db.execute("SELECT metadata FROM ice_tables WHERE name='concurrent_orders'").fetchone()[0]
+            fixture.pause_metadata_prefix = '/' + before_a.split('/', 3)[3].rsplit('/', 1)[0] + '/'
+            with channel(endpoint) as connection, ThreadPoolExecutor(max_workers=1) as executor:
+                held = executor.submit(metadata_rpc, connection, 'Metadata', 'CommitWrite', write_a)
+                try:
+                    assert fixture.metadata_create_entered.wait(5), 'A did not reach the publication gate'
+                    assert location() == before_a
+                    result_b = metadata_rpc(connection, 'Metadata', 'CommitWrite', write_b)
+                    assert result_b.metadata != before_b and not fixture.metadata_create_release.is_set()
+                    assert location() == before_a
+                    service.kill()
+                    service.wait(timeout=10)
+                    try:
+                        held.result()
+                    except grpc.RpcError:
+                        pass
+                    else:
+                        raise AssertionError('pre-publication crash returned a successful commit')
+                finally:
+                    fixture.pause_metadata_prefix = None
+                    fixture.metadata_create_release.set()
+            service, _ = start([metadata, endpoint, store], 'metadata', child_env)
+            assert location() == before_a
+            # A hard restart must not reuse a gRPC subchannel from the killed server.
+            with grpc.insecure_channel(endpoint, options=(*OPTIONS, ('grpc.use_local_subchannel_pool', 1))) as connection:
+                assert metadata_rpc(connection, 'Metadata', 'WriteStatus', write_a).state == 'ready'
+                result_a = metadata_rpc(connection, 'Metadata', 'CommitWrite', write_a)
+                assert metadata_rpc(connection, 'Metadata', 'CommitWrite', write_a).metadata == result_a.metadata
+                assert metadata_rpc(connection, 'Metadata', 'CommitWrite', write_b).metadata == result_b.metadata
+            expected += bag
+            assert location() == result_a.metadata and oracle() == expected
+            assert query('SELECT COUNT(*) FROM business.concurrent_orders') == [['3']]
+        if not real_hdfs:
+            # Receipt confirmation must not read an unrelated manifest list.
+            # Restore the owned fixture bytes before doing a real table read.
+            current_md = json.loads(object_path(before).read_text())
+            manifest = object_path(current_md['snapshots'][-1]['manifest-list'])
+            hidden = manifest.with_name(manifest.name + '.receipt-test-held')
+            manifest.rename(hidden)
+            try:
+                assert 'committed metadata=' in run([binary, 'metadata-resume', endpoint, journal])
+                assert location() == before
+            finally:
+                hidden.rename(manifest)
+            assert oracle() == expected
+        for method in ['BeginWrite', 'SealWrite', 'CommitWrite']:
+            faults['fail'] = method
+            before = location()
+            failed(insert, '08007')
+            if method == 'CommitWrite':
+                assert faults['fail'] == method, 'Commit gate did not remain armed through retry'
+                faults['fail'] = None
+            assert faults['fail'] is None and location() == before
+            op = query('SHOW cspark.last_write_operation')[0][0]
+            pending = root / 'master/metadata-writes' / op
+            deadline = time.monotonic() + 10
+            while 'CSPARK_QUERIES 1 0' not in rpc(master_ep, 6, 'CSPARK_CLUSTER 1 diagnostics'):
+                assert time.monotonic() < deadline, 'failed Query was not released'
+                time.sleep(.02)
+            if method == 'BeginWrite':
+                assert not (pending / 'metadata-selected.txt').exists(), 'tasks ran before durable begin'
+                result = subprocess.run([str(binary), 'metadata-resume', endpoint, str(pending)], capture_output=True, timeout=40)
+                assert result.returncode != 0, 'resume recomputed missing selection'
+                # The rejected begin did not create a server-side operation.
+                run([binary, 'metadata-rpc', endpoint, 'begin ' + (pending / 'metadata-write.txt').read_text()])
+                run([binary, 'metadata-abort', endpoint, pending])
+                continue
+            selected = shlex.split((pending / 'metadata-selected.txt').read_text())
+            for offset in range(1, len(selected), 8):
+                assert object_path(selected[offset + 4]).is_file(), 'candidate depends on released Query'
+            reuse = hdfs_mode and child_env.get('CSPARK_METADATA_VALIDATION_REUSE') != '0'
+            if method == 'CommitWrite' and reuse:
+                # Ready survives service restart; damaged proof and changed immutable
+                # objects must reject before any table-head publication.
+                records = list((store / 'validated-writes').glob('*.txt'))
+                proof = next(p for p in records if shlex.split(p.read_text().splitlines()[1])[0] == selected[5])
+                artifact = proof.parent / shlex.split(proof.read_text().splitlines()[0])[3]
+                original = artifact.read_bytes()
+                artifact.chmod(0o600)
+                artifact.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+                result = subprocess.run([str(binary), 'metadata-resume', endpoint, str(pending)], capture_output=True, timeout=40)
+                assert result.returncode != 0 and location() == before, 'corrupt validation material was accepted'
+                artifact.write_bytes(original)
+                artifact.chmod(0o444)
+                if not real_hdfs:
+                    candidate = object_path(selected[5])
+                    stat = candidate.stat()
+                    os.utime(candidate, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
+                    result = subprocess.run([str(binary), 'metadata-resume', endpoint, str(pending)], capture_output=True, timeout=40)
+                    assert result.returncode != 0 and location() == before, 'changed sealed file was accepted'
+                    os.utime(candidate, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+                service.terminate()
+                service.wait(timeout=10)
+                service, _ = start([metadata, endpoint, store], 'metadata', child_env)
+                assert proof.is_file() and artifact.is_file(), 'startup removed Ready recovery material'
+            request_begin = len(fixture.requests) if fixture else 0
+            assert 'committed metadata=' in run([binary, 'metadata-resume', endpoint, pending])
+            if method == 'CommitWrite' and reuse:
+                reads = [q for verb, path, q in fixture.requests[request_begin:]
+                         if verb == 'GET' and '/data/' in path and q.get('op') == ['OPEN']
+                         and q.get('user.name') == ['metadata-user']]
+                assert not reads, 'Ready recovery downloaded already verified data footers'
+                assert not proof.exists() and not artifact.exists(), 'committed validation material retained'
+                # A cleanup failure cannot change a committed result. The next
+                # startup retries from the durable operation state, not from mtime.
+                artifact.mkdir()
+                assert 'committed metadata=' in run([binary, 'metadata-resume', endpoint, pending])
+                assert artifact.is_dir() and location() != before
+                artifact.rmdir()
+                artifact.write_bytes(original)
+                service.terminate()
+                service.wait(timeout=10)
+                service, _ = start([metadata, endpoint, store], 'metadata', child_env)
+                assert not artifact.exists(), 'startup did not retry terminal cleanup'
+                if os.geteuid() != 0:  # root bypasses Unix directory permissions.
+                    # An inaccessible optional cache cannot prevent serving a committed
+                    # table. Restore permissions even if the startup assertion fails.
+                    artifact.write_bytes(original)
+                    service.terminate()
+                    service.wait(timeout=10)
+                    directory = artifact.parent
+                    mode = directory.stat().st_mode & 0o777
+                    directory.chmod(0)
+                    try:
+                        service, _ = start([metadata, endpoint, store], 'metadata', child_env)
+                        run([binary, 'metadata-describe', endpoint, 'local.default.orders'])
+                    finally:
+                        directory.chmod(mode)
+                    assert artifact.is_file(), 'unreadable cache unexpectedly reclaimed'
+                    assert 'committed metadata=' in run([binary, 'metadata-resume', endpoint, pending])
+                    assert not artifact.exists(), 'receipt did not retry deferred cleanup'
+            expected += bag
+            assert oracle() == expected
+            if method == 'CommitWrite' and reuse:
+                # Reconnect the Master's cached read channel after the deliberate
+                # service restart. Never retry an unknown INSERT as a new SQL.
+                deadline = time.monotonic() + 10
+                while True:
+                    rows, errors, _, _ = client.query('SELECT COUNT(*) FROM business.orders')
+                    if not errors:
+                        assert rows == [[str(sum(expected.values()))]]
+                        break
+                    assert errors[0]['C'] == '08006' and time.monotonic() < deadline, errors
+                    time.sleep(.05)
+        query('INSERT INTO business.orders SELECT user_id,amount FROM business.orders WHERE user_id=2')
+        expected += Counter({row: n for row, n in expected.items() if row[0] == 2})
+        assert oracle() == expected
+        # Historical metadata remains independently readable after later commits.
+        assert Counter((r['user_id'], r['amount']) for r in
+                       StaticTable.from_metadata(after_first).scan().to_arrow().to_pylist()) == bag
+        failed('BEGIN; ' + insert, '25006')
+        query('ROLLBACK')
+        # The same Portal confirms one operation on repeated Execute.
+        client.socket.sendall(packet(b'P', b'once\0' + insert.encode() + b'\0' + struct.pack('!H', 0)) +
+                              packet(b'B', b'once_portal\0once\0' + struct.pack('!HHH', 0, 0, 0)) +
+                              packet(b'E', b'once_portal\0' + struct.pack('!I', 1)) + packet(b'H'))
+        _, errors, _, kind = client.read_until(b's')
+        assert not errors and kind == b'C' and client.tags == ['INSERT 0 3']
+        before = location()
+        client.socket.sendall(packet(b'E', b'once_portal\0' + struct.pack('!I', 0)) + packet(b'H'))
+        _, errors, _, kind = client.read_until(b's')
+        assert not errors and kind == b'C' and location() == before
+        client.socket.sendall(packet(b'S'))
+        client.read_until(b'Z')
+        expected += bag
+        assert oracle() == expected
+        if fixture:
+            assert location().startswith('hdfs://warehouse/tables/')
+            assert any(method == 'GET' and path.endswith('.parquet') and q.get('user.name') == ['worker-reader']
+                       for method, path, q in fixture.requests), 'Worker did not read HDFS directly'
+            data_writes = [(path, q) for method, path, q in fixture.requests if method == 'PUT' and '/data/' in path]
+            assert data_writes and all(q.get('user.name') == ['worker-reader'] for _, q in data_writes), 'table payload was uploaded by TM/Master'
+            assert all(q.get('user.name') == ['metadata-user'] for method, path, q in fixture.requests
+                       if method == 'PUT' and '/data/' not in path), 'Worker wrote format metadata'
+            # Cancel while the actual data file is closed but CREATE's reply is
+            # still held. Worker execution must drain before the gate is opened.
+            fixture.pause_create = True
+            fixture.create_entered.clear(); fixture.create_release.clear()
+            before_cancel = location()
+            try:
+                client.socket.sendall(packet(b'Q', insert.encode() + b'\0'))
+                assert fixture.create_entered.wait(10), 'Worker never entered CREATE gate'
+                client.cancel()
+                rows, errors, _, _ = client.read_until(b'Z')
+                # PG deliberately reports interrupted writes as outcome unknown; Query cancellation is checked separately.
+                assert errors and errors[0]['C'] == '08007' and 'operation=' in errors[0]['M'] and not rows, errors
+                deadline = time.monotonic() + 10
+                while True:
+                    capacities = [json.loads(run([binary.parent / 'worker_server_fixture', 'capacity', ep]))
+                                  for ep in worker_endpoints]
+                    if all(c['running'] == 0 and c['queued'] == 0 for c in capacities):
+                        break
+                    assert time.monotonic() < deadline, ('cancel did not drain Worker upload', capacities)
+                    time.sleep(.02)
+                assert not fixture.create_release.is_set() and location() == before_cancel
+            finally:
+                fixture.pause_create = False
+                fixture.create_release.set()
+            # TM may read header/footer only, even for tiny files. It must never
+            # use ParquetFileReader tail-prefetch to accidentally download row data.
+            metadata_ranges = 0
+            for method, path, q in fixture.requests:
+                if method != 'GET' or q.get('op') != ['OPEN'] or q.get('user.name') != ['metadata-user'] or '/data/' not in path:
+                    continue
+                if real_hdfs and path == loser_path:
+                    continue  # The proven losing object was read by digest verification during GC.
+                data = object_path('hdfs://warehouse' + path).read_bytes()
+                footer_begin = len(data) - 8 - int.from_bytes(data[-8:-4], 'little')
+                offset, length = int(q['offset'][0]), int(q['length'][0])
+                assert (offset == 0 and length == 4) or offset >= footer_begin, ('TM read payload', path, offset, length)
+                metadata_ranges += 1
+            assert metadata_ranges > 0
+            if real_hdfs:
+                replays = [c for c in metadata_calls if c['replay']]
+                assert replays
+                for call in replays:
+                    rpc_started_ns = call['started_ns']
+                    rpc_finished_ns = rpc_started_ns + int(call['elapsed_seconds'] * 1e9)
+                    avro_reads = [a for a in fixture.access if rpc_started_ns <= a['started_ns'] < rpc_finished_ns
+                                  and a['user'] == ['metadata-user'] and a['path'].endswith('.avro')]
+                    assert not avro_reads, 'committed receipt read historical manifests'
+
+            fixture.fail_after_create = True
+            before = location()
+            query(insert)
+            expected += bag
+            assert oracle() == expected and location() != before
+            op = query('SHOW cspark.last_write_operation')[0][0]
+            assert fixture.uncertain_path and '/data/' + op + '/' in fixture.uncertain_path, 'lost reply belongs to another operation'
+            uncertain_uri = 'hdfs://warehouse' + fixture.uncertain_path
+            checksum = fixture.path(uncertain_uri).read_bytes()
+            current = StaticTable.from_metadata(location())
+            visible = {task.file.file_path for task in current.scan().plan_files()}
+            assert uncertain_uri not in visible, 'unknown failed Attempt became visible'
+            assert fixture.path(uncertain_uri).read_bytes() == checksum
+            before = location()
+            if real_hdfs:
+                fixture.stop_data_node()
+                rows, errors, _, _ = client.query('SELECT COUNT(*) FROM business.orders')
+                assert errors and not rows and location() == before, 'unavailable HDFS returned a successful read'
+                fixture.restart_data_node()
+            service.terminate()
+            service.wait(timeout=10)
+            wrong = dict(child_env, CSPARK_METADATA_WAREHOUSE='hdfs://warehouse/other')
+            result = subprocess.run([str(metadata), endpoint, str(store)], env=wrong, capture_output=True, timeout=20)
+            assert result.returncode != 0 and b'warehouse configuration changed' in result.stderr
+            service, _ = start([metadata, endpoint, store], 'metadata', child_env)
+            # Restart may invalidate the cached transport's first request. The
+            # caller explicitly retries a READ, never an unknown INSERT.
+            deadline = time.monotonic() + 10
+            while True:
+                rows, errors, _, _ = client.query('SELECT COUNT(*) FROM business.orders')
+                if not errors:
+                    assert rows == [[str(sum(expected.values()))]]
+                    break
+                assert errors[0]['C'] == '08006' and time.monotonic() < deadline, errors
+                time.sleep(.05)
+        if fixture:
+            # Native OutputFile closes an exclusive stream. A normal Commit must
+            # not preflight or reopen the metadata objects it just published.
+            normal_commits = [c for c in metadata_calls if c['method'] == 'CommitWrite' and not c['replay']]
+            assert normal_commits
+            for call in normal_commits:
+                requests = fixture.requests[call['http_request_begin']:call['http_request_end']]
+                created = {path for verb, path, q in requests if verb == 'PUT' and '/metadata/' in path
+                           and q.get('op') == ['CREATE']}
+                assert created
+                for path in created:
+                    operations = [q['op'][0] for verb, p, q in requests if p == path]
+                    if child_env.get('CSPARK_METADATA_IO_REUSE') != '0':
+                        assert operations == ['CREATE', 'CREATE'], ('redundant publication roundtrip', path, operations)
+            # Fault assertions follow HadoopStreams.close error propagation and
+            # HdfsWriter's close-before-201. No receipt or object acknowledgement
+            # may be inferred from bytes existing after a failed/unknown close.
+            for fault in (['lost'] if real_hdfs else ['close', 'exists', 'lost']):
+                before = location()
+                fixture.metadata_fault_paths.clear()
+                fixture.metadata_fault = fault
+                try:
+                    failed(insert, '08007')
+                finally:
+                    fixture.metadata_fault = None
+                assert location() == before and fixture.metadata_fault_paths
+                assert len(fixture.metadata_fault_paths) == len(set(fixture.metadata_fault_paths)), 'unknown metadata CREATE was retried'
+                op = query('SHOW cspark.last_write_operation')[0][0]
+                pending = root / 'master/metadata-writes' / op
+                held = {}
+                with sqlite3.connect(store / 'catalog.db') as db:
+                    for path in fixture.metadata_fault_paths:
+                        uri = 'hdfs://warehouse' + path
+                        obj = db.execute('SELECT bytes,sha256 FROM ice_objects WHERE operation=? AND path=?', (op, uri)).fetchone()
+                        assert obj == (-1, ''), ('failed/unknown close was acknowledged', fault, obj)
+                        held[uri] = object_path(uri).read_bytes()
+                if fault == 'close' and child_env.get('CSPARK_METADATA_VALIDATION_REUSE') != '0':
+                    selected = shlex.split((pending / 'metadata-selected.txt').read_text())
+                    proof = next(p for p in (store / 'validated-writes').glob('*.txt')
+                                 if shlex.split(p.read_text().splitlines()[1])[0] == selected[5])
+                    artifact = proof.parent / shlex.split(proof.read_text().splitlines()[0])[3]
+                    run([binary, 'metadata-abort', endpoint, pending])
+                    assert not proof.exists() and not artifact.exists(), 'aborted validation material retained'
+                    paths = [object_path(selected[offset + 4]) for offset in range(1, len(selected), 8)]
+                    deadline = time.monotonic() + 10
+                    while any(path.exists() for path in paths):
+                        assert time.monotonic() < deadline, 'confirmed aborted data not automatically reclaimed'
+                        time.sleep(.05)
+                    run([binary, 'metadata-reclaim', endpoint, pending])
+                    for uri, content in held.items():
+                        assert object_path(uri).read_bytes() == content, 'unknown metadata was reclaimed'
+                    assert location() == before and oracle() == expected
+                    continue
+                assert 'committed metadata=' in run([binary, 'metadata-resume', endpoint, pending])
+                expected += bag
+                assert oracle() == expected
+                visible_md = json.loads(object_path(location()).read_text())
+                visible_paths = {location()} | {s['manifest-list'] for s in visible_md.get('snapshots', [])}
+                visible_paths |= {m.manifest_path for m in StaticTable.from_metadata(location()).current_snapshot().manifests(StaticTable.from_metadata(location()).io)}
+                for uri, content in held.items():
+                    assert uri not in visible_paths and object_path(uri).read_bytes() == content
+                    requests = [q for verb, path, q in fixture.requests
+                                if verb == 'PUT' and path == uri.removeprefix('hdfs://warehouse')]
+                    assert len(requests) == 2, 'recovery retried an unknown object URI'
+            if not real_hdfs:
+                # Independent reads retain remote content validation, even though
+                # successful writer close does not reopen its own immutable output.
+                current_path = object_path(location())
+                content = current_path.read_bytes()
+                uuid = json.loads(content)['table-uuid']
+                changed_uuid = ('1' if uuid[0] != '1' else '2') + uuid[1:]
+                modified = content.replace(uuid.encode(), changed_uuid.encode(), 1)
+                assert len(modified) == len(content) and json.loads(modified)['table-uuid'] == changed_uuid
+                current_path.write_bytes(modified)
+                try:
+                    result = subprocess.run([str(binary), 'metadata-describe', endpoint, 'local.default.orders'],
+                                            capture_output=True, timeout=40)
+                    assert result.returncode != 0 and b'cached immutable HDFS object changed' in result.stderr, result.stderr
+                finally:
+                    current_path.write_bytes(content)
+                assert oracle() == expected
+        reads_drained()
+        with sqlite3.connect(store / 'catalog.db') as db:
+            aborted_before = db.execute("SELECT count(*) FROM ice_read_transactions WHERE state='aborted'").fetchone()[0]
+        _, errors, _, _ = client.query("SELECT user_id + 9223372036854775807 FROM business.orders")
+        assert errors, 'source-dependent integer overflow unexpectedly succeeded'
+        reads_drained()
+        with sqlite3.connect(store / 'catalog.db') as db:
+            assert db.execute("SELECT count(*) FROM ice_read_transactions WHERE state='aborted'").fetchone()[0] > aborted_before, 'failed source execution did not abort its acquired read'
+        faults['drop_read_begin'] = True
+        rows, errors, _, _ = client.query('SELECT COUNT(*) FROM business.orders')
+        assert errors and not rows and not faults['drop_read_begin'], 'lost acquisition did not fail planning'
+        reads_drained()
+        faults['drop_read_end'] = True
+        assert query('SELECT COUNT(*) FROM business.orders') == [[str(sum(expected.values()))]]
+        reads_drained()
+        assert not faults['drop_read_end'], 'read end response loss not injected'
+
+        faults['block_read_end'] = True
+        assert query('SELECT COUNT(*) FROM business.orders') == [[str(sum(expected.values()))]]
+        deadline = time.monotonic() + 10
+        while not faults['read_end_blocked']:
+            assert time.monotonic() < deadline, 'read end never reached fault gate'
+            time.sleep(.02)
+        pending_reads = list((root / 'master/metadata-reads').glob('*.read'))
+        assert pending_reads, 'unknown read end lost recovery journal'
+        master.terminate()
+        master.wait(timeout=10)
+        # Model a crash just before persisting a Worker-close acknowledgement.
+        # The real Worker/query identities were registered before dispatch.
+        recovered_ids = []
+        for path in pending_reads:
+            lines = path.read_text().splitlines()
+            payload = '\n'.join(lines[2:]) + '\n'
+            parts = payload.splitlines()
+            header = shlex.split(parts[0]); count = int(header[7])
+            assert int(header[5]) == 1 and int(header[6]) == 1
+            recovered_ids += [shlex.split(parts[i + 1])[3] for i in range(count)]
+            workers = int(parts[count + 1])
+            assert workers > 0, 'no durable Worker participants before read execution'
+            worker = shlex.split(parts[count + 2]); worker[-1] = '0'
+            parts[count + 2] = ' '.join(json.dumps(v) for v in worker[:3]) + ' 0'
+            payload = '\n'.join(parts) + '\n'
+            path.write_text('CSPARK_RESULT_METADATA 1\n' + hashlib.sha256(payload.encode()).hexdigest() + '\n' + payload)
+        faults['block_read_end'] = False
+        coordinator_args[2] = master_ep
+        master, _ = start(coordinator_args, 'coordinator')
+        reads_drained()
+        with sqlite3.connect(store / 'catalog.db') as db:
+            for identity in recovered_ids:
+                assert db.execute('SELECT state FROM ice_read_transactions WHERE transaction_id=?', (identity,)).fetchone() == ('committed',), 'recovery changed desired read outcome'
+        from metadata_gc_cases import exercise
+        def before_drop():
+            run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'bind', frontend,
+                 '--schema', 'business', '--relation', 'gc_orders', '--source', 'gc_orders'])
+            assert query('SELECT COUNT(*) FROM business.gc_orders') == [['3']]
+            query('PREPARE drop_prepared AS SELECT COUNT(*) FROM business.gc_orders')
+            reads_drained()
+        def after_recreate(new_id):
+            for sql in ('EXECUTE drop_prepared', 'SELECT COUNT(*) FROM business.gc_orders'):
+                _, errors, _, _ = client.query(sql)
+                assert errors, ('old PG binding followed same-name replacement', sql)
+            # Explicitly update only the local PG mapping; this is not SQL DROP TABLE.
+            assert new_id.replace('-', '').replace('_', '').isalnum(), new_id
+            query("ALTER FOREIGN TABLE business.gc_orders OPTIONS (SET table_id '" + new_id + "')")
+            assert query('SELECT COUNT(*) FROM business.gc_orders') == [['0']]
+            reads_drained(('drop-held', 'drop-new-reader'))
+        service = exercise(binary, metadata, endpoint, store, root, source, schema, fixture, child_env,
+                           service, start, run, object_path, bag, before_drop, after_recreate)
+        schema_case(False)
+        rewrite = None
+        if real_hdfs:
+            from metadata_manifest_rewrite_cases import exercise as exercise_rewrite
+            rewrite = exercise_rewrite(binary, metadata, root, schema, source, fixture, child_env, start, run)
+        (root / 'result.json').write_text(json.dumps({'status': 'passed', 'independent_reader': 'PyIceberg',
+            'decimal': '38,6', 'snapshot_not_revision': True, 'lost_commit_response': True,
+            'historical_read': True, 'portal_replay': True, 'real_hadoop': real_hdfs,
+            'cross_table_publication': real_hdfs, 'prepublication_crash_recovered': real_hdfs,
+            'worker_direct_write': True, 'master_payload_handoff': False,
+            'metadata_footer_only': hdfs_mode, 'cancel_upload_drained': hdfs_mode,
+            'metadata_publish_native_close': hdfs_mode,
+            'read_scope_drained': True, 'read_scope_response_loss_and_restart': True,
+            'metadata_publish_faults': (['lost'] if real_hdfs else ['close', 'exists', 'lost']) if hdfs_mode else [],
+            'manifest_rewrite': rewrite, 'rows': sum(expected.values())}, indent=2) + '\n')
+        print('PASS PG Iceberg append/NULL/DECIMAL/empty/self-read, standard oracle, durable replay and response loss')
+    finally:
+        succeeded = sys.exc_info()[0] is None
+        cleanup_errors = []
+        def attempt(action):
+            try:
+                action()
+            except Exception as error:
+                cleanup_errors.append(error)
+        attempt(lambda: (root / 'metadata-rpc.json').write_text(json.dumps(metadata_calls, indent=2) + '\n'))
+        if client:
+            attempt(client.close)
+        if pg_started:
+            attempt(lambda: run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'stop', frontend]))
+        def stop_child(process):
+            if process.poll() is not None:
+                return
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=10)
+        for process in reversed(children):
+            attempt(lambda process=process: stop_child(process))
+        if proxy:
+            attempt(proxy.close)
+        if fixture:
+            attempt(fixture.close)
+        for log in logs:
+            attempt(log.close)
+        attempt(lambda: cleanup_frontend(root, frontend, succeeded=succeeded and not cleanup_errors))
+        if cleanup_errors:
+            (root / 'cleanup-errors.json').write_text(json.dumps([str(e) for e in cleanup_errors], indent=2) + '\n')
+            raise RuntimeError('test cleanup failed; see cleanup-errors.json') from cleanup_errors[0]
+
+
+if __name__ == '__main__':
+    main()

@@ -225,6 +225,10 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 
 `services/catalog/CMakeLists.txt` 分别拥有 `src/catalog/iceberg/sqlite_store.cpp`、`src/catalog/catalog_manager.cpp`、内部/外部目录提供者和 `src/transaction/iceberg/service.cpp`，构建 C++23 的 `cspark_iceberg_store`、`cspark_iceberg_service` 与常驻 `cspark-metadata`。Catalog 管理名称/身份、Namespace 属性和原子管理回执；TM 服务拥有读写生命周期并直接调用 iceberg-cpp。C03 的表列举/存在性与无扫描描述复用同一服务，描述不创建读 pin；管理和读取/提交接口分别保持边界。`catalog/metadata_client.hpp` 是 C++17 RPC 接口，`cli/metadata_execution.cpp` 组合 frontend、master 和客户端；master/Worker 不链接 Catalog/TM 实现。
 
+`transaction/iceberg/service.cpp` 还拥有内表维护任务的后台执行和原生 GC 规划适配；SQLite store 拥有任务、候选代次、版本失效与删除围栏。固定依赖的无删除规划接缝由 `services/catalog/iceberg_gc_patch.py` 纳入来源及包身份校验，不增加执行引擎依赖。
+
+`cli/metadata_read_scope.hpp/.cpp` 属于 cspark_entry，拥有读取身份日志及 TM 收尾适配。Master 只持有通用 `ExecutionLifecycle` 附件并由 Registry 提供精确 Worker/query 的关闭观察，不包含元信息事务身份或链接 TM。`PreparedClusterWrite` 保留完整 `CompiledQuery`，附件不参与计划或 Task 编码。
+
 主构建和独立构建共用的 common Schema、元信息客户端、文件指纹/不可变发布及 transport 源码分别在两套工具链编译，库对象不跨 C++ 标准库边界。源码归属检查只对这些明确列出的基础源码允许两个工具链构建，其他实现仍要求唯一构建归属。实际能力和验证限制见 [iceberg-cpp 接入](../guides/tables/iceberg.md)。
 
 ## master 基础接口
@@ -290,11 +294,13 @@ QueryService 的 `cancel_execution` 统一显式取消、消费过期和停服�
 
 外部目录由 `src/catalog/external_catalog.*` 的 CatalogRouter 管理挂接、路由及本地来源加载，属于独立服务的 cspark_internal_catalog 构建目标。Schema/表头不复制到挂接表；Iceberg 使用原生文件解码，Hudi 调用现有独立 Java bridge 的 metadata-only describe。公共 provider 接口不包含业务事务，外部执行请求在 dispatcher 围栏。测试专用 Java Iceberg oracle 与生产服务依赖分开，详见[外部目录](../guides/tables/external-catalog.md)。
 
+`transaction/iceberg/validated_files.*` 属于独立服务，使用原生 Iceberg Avro 持久化可重建的 Seal 校验材料及精确身份绑定；依据 SqliteStore 已持久化终态清理材料，失败可在重放/重启重试，不拥有表头或事务状态。`transaction/iceberg/warehouse.*` 属于独立 `cspark_iceberg_service`，拥有受管 warehouse URI、持久配置围栏、HDFS 原子不覆盖发布、读取/回收摘要校验与本地暂存；不拥有另一份表头或编解码器。`storage/hdfs.cpp` 的无引擎 WebHDFS 字节客户端分别在 C++17 storage_base 和 C++23 metadata_foundations 编译，独立服务链接自己的对象及 libcurl，不链接主工程运行库。原生 Iceberg FileIO 继续通过 OwnedIO 预留/确认文件，自动删除仍关闭。边界及限制见[HDFS 内表](../guides/tables/iceberg.md#hdfs-内表-warehouse)。
+
 ## 内部表自有 transaction
 
 `table/internal.hpp` / `src/table/internal.cpp` 拥有 `CSPARK_INTERNAL_TABLE 1/2` 快照、`CSPARK_INTERNAL_MANIFEST 1` 清单编解码、manifest 复用描述、校验展开与固定读取，数据格式目前只接受 Parquet。`transaction/internal.hpp` / `src/transaction/internal.cpp` 拥有选定 Attempt、不可变操作日志、文件发布、快照构造、提交协调与恢复。二者在主 C++17 构建中，不链接 iceberg-cpp；复用既有 CatalogClient/SQLite 的条件提交、持久回执、引用索引及回收围栏，未另建表头权威。
 
-`cli/internal_execution.cpp` 组合 Catalog、内部事务、PG 编译及 master/Worker；计算角色不依赖 transaction。既有 `transaction/iceberg` 与 C++23 服务维持 Iceberg 格式路径。内部表详细职责见[权威详细设计](../design/internal-transactions.md)。
+`cli/internal_execution.cpp` 保留旧自有格式管理；`cli/cluster.cpp` 按注册格式组合写入，`cli/metadata_execution.cpp` 拥有 Iceberg 选中输出的不可变本地交接记录、文件锁及原身份恢复调用，不构造 Iceberg 快照。`transaction/iceberg` 与独立 C++23 服务复用原生库执行标准内表事务。计算角色不依赖 transaction；两条格式路径不双写。职责见[元信息设计](../design/metadata.md#内部事务与-catalog)，旧格式见[兼容合同](../design/internal-transactions.md)。
 
 ## 常驻 PG 内部表写入
 
@@ -438,3 +444,5 @@ Worker Shuffle 的进程内取消与代次事件由 [common/cancellation.hpp](..
 `src/common/durable_metadata.hpp` 为 master/Worker 的结果元信息提供有界、带摘要的原子文件与目录同步，不保存计算 payload。master 的 `result-history` 固定成功与期限；Worker 的 `retained-results` / `hdfs-candidates` 保留已确认文件及创建意图，原维护线程执行物理删除。protocol 拥有 `ArchiveResult` 的纯元信息交接，未增加计算阶段、服务进程或 master 对 Worker 实现的依赖。
 
 结果根的纯配置校验 `query_result_storage_root` 由 `storage/uri.cpp` 的 `cspark_storage_base` 拥有，master 不因此依赖 Worker 实现或完整远端引擎适配。
+
+`frontend/pg/ddl.c` 归 `cspark_pg`：PG Utility、原生目录应用、投影回执、固定内部 SPI 控制目录和一个原生后台恢复进程。`frontend/pg_gateway.cpp` 通过既有异常安全 ABI/异步 RPC 交接 owned Schema 控制值；不链接 Catalog 或 Iceberg。Master 的 Schema resolver 由 CLI 入口注入，只解析来源/授权并连接元信息服务；Metadata 持有原生操作和派生客户端信封。无 Worker、Task 协议或数据计算新增边界，详见[DDL 恢复](../design/metadata.md#sql-新增可空列与-pg-映射恢复)。

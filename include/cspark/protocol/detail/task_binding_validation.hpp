@@ -70,6 +70,16 @@ template<class Binding, class Require> void validate(const NativeTaskFragment &c
     }
     if(spec.table_output) {
         const auto &table=*spec.table_output;validate_schema(table.schema);
+        if(!table.destination.empty()) {
+            require(table.destination.size()<=16384 && table.destination.find('\0')==std::string::npos &&
+                table.destination.back()!='/',"invalid table destination");
+            if(table.destination.rfind("hdfs://",0)==0)validate_object_uri(table.destination);
+            else {
+                const std::filesystem::path path(table.destination);
+                require(path.is_absolute() && path.lexically_normal()==path &&
+                    table.destination.find("://")==std::string::npos,"invalid local table destination");
+            }
+        }
         require(spec.output_ports.size()==1 && table.port==output.port && output.layout==OutputLayout::Single &&
             table.schema.size()==fragment->output_schema.size(),"invalid native table output layout/width");
         for(size_t i=0;i<table.schema.size();++i)
@@ -81,9 +91,13 @@ template<class Binding, class Require> void validate(const NativeTaskFragment &c
         require(ports.insert(port.port).second && !port.inputs.empty(), "invalid native input port");
         require(std::any_of(fragment->sources.begin(), fragment->sources.end(),
             [&](const auto &source) { return source.port == port.port; }), "unknown native input port");
+        const Schema *read_schema=nullptr;
         for (auto index : port.inputs) {
             require(index < spec.inputs.size() && indices.insert(index).second, "native input coverage/overlap");
             const auto &input = spec.inputs[index];
+            if(read_schema)require(*read_schema==input.parquet_read_schema,"mixed file read contracts");
+            else read_schema=&input.parquet_read_schema;
+            if(!input.parquet_read_schema.empty())validate_schema(input.parquet_read_schema);
             if(input.range)require(!input.empty && input.range->begin<input.range->end && input.range->end<=uint64_t(INT64_MAX),
                 "invalid native file range");
             if (!input.uri.empty()) {

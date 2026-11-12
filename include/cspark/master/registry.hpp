@@ -36,7 +36,16 @@ public:
     std::vector<ClusterMember> members();
     SchedulingHooks scheduling();
     std::string describe();
+    void watch_query_drain(const SchedulingWorker &, const std::string &, std::function<void()>);
 private:
+    struct DrainWatch {
+        SchedulingWorker worker;
+        std::string query;
+        std::vector<std::function<void()>> confirmed;
+        bool running=false;
+    };
+    std::map<std::string,DrainWatch> drain_watches_;
+    std::set<std::pair<std::chrono::steady_clock::time_point,std::string>> drain_due_;
     struct Reservation { std::string query; };
     struct Record {
         ClusterMember member;

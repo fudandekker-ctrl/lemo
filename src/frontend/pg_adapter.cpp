@@ -376,6 +376,10 @@ int cspark_pg_native_signature(const char *cached,const void *bound,CsparkPgErro
 })?1:0;}
 const char *cspark_pg_plan_wire(const void *p){return p?static_cast<const cspark::PlanHandle *>(p)->wire.c_str():nullptr;}
 const char *cspark_pg_source_name(const void *p){return p && static_cast<const cspark::PlanHandle *>(p)->binding?static_cast<const cspark::PlanHandle *>(p)->binding->source_name.c_str():nullptr;}
+const char *cspark_pg_source_table_id(const void *p){
+    if(!p)return "";const auto &binding=static_cast<const cspark::PlanHandle *>(p)->binding;
+    return binding && binding->snapshot?binding->snapshot->table_id.c_str():"";
+}
 uint32_t cspark_pg_field_count(const void *p){return p && !static_cast<const cspark::PlanHandle *>(p)->plan.native_analysis_only?static_cast<const cspark::PlanHandle *>(p)->schema.size():0;}
 int cspark_pg_field(const void *p,uint32_t index,CsparkPgField *out){
     if(!p || !out || static_cast<const cspark::PlanHandle *>(p)->plan.native_analysis_only)return 0;const auto &schema=static_cast<const cspark::PlanHandle *>(p)->schema;if(index>=schema.size())return 0;

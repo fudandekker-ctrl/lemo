@@ -32,6 +32,14 @@ void ok(Status s) {
     if (!s)
         throw std::runtime_error(s.error().message);
 }
+int scalar(const fs::path &database,const char *sql) {
+    sqlite3 *db=nullptr;sqlite3_stmt *statement=nullptr;
+    check(sqlite3_open(database.c_str(),&db)==SQLITE_OK,"open assertion database");
+    check(sqlite3_prepare_v2(db,sql,-1,&statement,nullptr)==SQLITE_OK,"prepare scalar assertion");
+    check(sqlite3_step(statement)==SQLITE_ROW,"read scalar assertion");
+    const auto result=sqlite3_column_int(statement,0);
+    sqlite3_finalize(statement);sqlite3_close(db);return result;
+}
 void prepare(SqliteStore &store, const CommitContext &ctx) {
     ok(store.begin_write(ctx));
     ok(store.seal_write(ctx, "selected-output-v1"));
@@ -115,6 +123,17 @@ int main(int argc, char **argv) {
         auto second = unwrap(writer->receipt(update));
         check(second.has_value() && second->metadata_location != first->metadata_location,
               "pointer not advanced");
+        // Schema operations protect their base without being parsed as data writes.
+        CommitContext schema_pending{"schema-pending","CSPARK_SCHEMA_ADD 1 fixture","stable-table","db","t",second->metadata_location};
+        SqliteStore schema_store(database,"local",schema_pending);ok(schema_store.Initialize());
+        ok(schema_store.begin_write(schema_pending,second->metadata_location));
+        check(unwrap(schema_store.schema_roots("db","t"))==std::vector<std::string>{second->metadata_location},"pending Schema base not protected");
+        check(unwrap(schema_store.pending_write_payloads("db","t")).empty(),"Schema intent parsed as data write");
+        ok(schema_store.seal_write(schema_pending,"schema-add"));ok(schema_store.mark_committing(schema_pending));
+        check(unwrap(schema_store.schema_roots("db","t")).size()==1,"committing Schema base unprotected");
+        check(!schema_store.abort_write(schema_pending),"unknown Schema operation aborted without reconciliation");
+        ok(schema_store.reconcile_unpublished(schema_pending));ok(schema_store.abort_write(schema_pending));
+        check(unwrap(schema_store.schema_roots("db","t")).empty(),"terminal Schema base retained");
         // An old operation remains confirmable after current head advances.
         SqliteStore restarted(database, "local");
         ok(restarted.Initialize());
@@ -174,6 +193,20 @@ int main(int argc, char **argv) {
         check(ra + rb == 1, "concurrent CAS did not select one winner");
         check(unwrap(restarted.receipt(a)).has_value() != unwrap(restarted.receipt(b)).has_value(),
               "winner receipt not atomic");
+        const std::string current_head = ra ? "head-a" : "head-b";
+        CommitContext overwrite{"overwrite-race", "overwrite-payload", "stable-table", "db", "t",
+                                {}, second->metadata_location};
+        SqliteStore overwrite_store(database, "local", overwrite);
+        ok(overwrite_store.Initialize());
+        prepare(overwrite_store, overwrite);
+        // The native catalog has loaded the new head after TM validated the old one.
+        const auto overwritten = overwrite_store.UpdateTableMetadataLocation(
+            "db", "t", "overwrite-head", current_head, current_head);
+        check(!overwritten && overwritten.error().kind == iceberg::ErrorKind::kCommitFailed,
+              "overwrite accepted a different head after validation");
+        check(*unwrap(restarted.GetTableMetadataLocation("db", "t")) == current_head &&
+                  !unwrap(restarted.receipt(overwrite)),
+              "rejected overwrite published a head or receipt");
         CommitContext wrong{"wrong", "wrong-payload", "recreated-table", "db", "t"};
         SqliteStore wrong_store(database, "local", wrong);
         ok(wrong_store.Initialize());
@@ -198,6 +231,9 @@ int main(int argc, char **argv) {
         check(!restarted.finish_read_transaction("reader", "db", "other", true),
               "transaction committed against a different table");
         ok(restarted.finish_read_transaction("reader", "db", "t", true));
+        check(scalar(database,"SELECT count(*) FROM ice_reads WHERE read_id IN "
+            "(SELECT pin_id FROM ice_read_transactions WHERE transaction_id='reader')")==0,
+            "finished read retained its pin row");
         ok(restarted.finish_read_transaction("reader", "db", "t", true));
         check(unwrap(restarted.is_pinned(first->metadata_location)), "commit released another transaction's protection");
         check(sqlite3_exec(fault,
@@ -215,6 +251,27 @@ int main(int argc, char **argv) {
         check(!unwrap(restarted.is_pinned(first->metadata_location)), "finished transactions retained protection");
         check(!restarted.finish_read_transaction("reader-2", "db", "t", true), "abort changed into commit");
         check(!restarted.begin_read_transaction("reader", "db", "t"), "finished transaction identity reused");
+        // Compact an old-format released pin, preserving active holds and all
+        // terminal transaction tombstones. The replay path must work without a pin.
+        check(sqlite3_open(database.c_str(),&fault)==SQLITE_OK,"open pin migration fixture");
+        check(sqlite3_exec(fault,"INSERT INTO ice_reads SELECT catalog,pin_id,ns,name,'legacy-metadata',1 "
+            "FROM ice_read_transactions WHERE transaction_id='reader'",nullptr,nullptr,nullptr)==SQLITE_OK,
+            "insert legacy released pin");
+        sqlite3_close(fault);
+        (void)unwrap(restarted.begin_read_transaction("still-active","db","t",1));
+        ok(restarted.compact_finished_read_pins());
+        check(scalar(database,"SELECT count(*) FROM ice_reads WHERE metadata='legacy-metadata'")==0,
+            "old released pin not compacted");
+        check(unwrap(restarted.is_pinned(first->metadata_location)),"compaction released an active read");
+        ok(restarted.finish_read_transaction("reader","db","t",true));
+        check(!restarted.begin_read_transaction("reader","db","t"),"compaction lost terminal identity fence");
+        ok(restarted.finish_read_transaction("still-active","db","t",false));
+        check(!restarted.finish_read_transaction("not-acquired","db","t",false),"legacy Abort accepted unknown identity");
+        ok(restarted.finish_read_transaction("not-acquired","db","t",false,true));
+        ok(restarted.finish_read_transaction("not-acquired","db","t",false,true));
+        check(!restarted.begin_read_transaction("not-acquired","db","t"),"late Begin bypassed acquisition cancellation");
+        check(!restarted.finish_read_transaction("not-acquired","db","other",false,true),"cancellation rebound to another table");
+        check(!unwrap(restarted.is_pinned(first->metadata_location)),"cancel-before-begin created a pin");
         CommitContext cancelled{"cancelled", "cancelled-payload", "stable-table", "db", "t"};
         ok(restarted.begin_write(cancelled));
         ok(restarted.abort_write(cancelled));
@@ -251,6 +308,98 @@ int main(int argc, char **argv) {
               "later commit failed");
         check(unwrap(restarted.receipt(process))->metadata_location == "process-head",
               "later head hid committed outcome");
+        CommitContext owner{"gc-owner","owner-payload","stable-table","db","t"};
+        SqliteStore owner_store(database,"local",owner);ok(owner_store.Initialize());
+        ok(owner_store.begin_write(owner));ok(owner_store.reserve_object(owner,"owned-data"));
+        ok(owner_store.acknowledge_object(owner,"owned-data",3,std::string(64,'a')));
+        ok(owner_store.seal_write(owner,"selected"));ok(owner_store.mark_committing(owner));
+        check(unwrap(owner_store.UpdateTableMetadataLocation("db","t","owner-head","later-head","later-head"))==1,"owner publication");
+        ok(owner_store.save_commit_result(owner,"original-result"));
+        check(*unwrap(owner_store.commit_result(owner))=="original-result","durable response missing");
+        (void)unwrap(owner_store.begin_read_transaction("old-read","db","t"));
+        CommitContext maintenance{"expire","CSPARK_EXPIRE 1 1 2","stable-table","db","t"};
+        SqliteStore gc(database,"local",maintenance);ok(gc.Initialize());
+        ok(gc.enqueue_maintenance(maintenance,"owner-head"));ok(gc.seal_write(maintenance,"maintenance expiration"));
+        ok(gc.mark_committing(maintenance));
+        check(!gc.UpdateTableMetadataLocation("db","t","maint-head","owner-head","owner-head"),"unsealed GC publication accepted");
+        check(*unwrap(gc.GetTableMetadataLocation("db","t"))=="owner-head","failed publication changed head");
+        ok(gc.seal_gc_generation(maintenance,"maint-head",{"owned-data"},{"owner-head"}));
+        check(unwrap(gc.UpdateTableMetadataLocation("db","t","maint-head","owner-head","owner-head"))==1,"maintenance publication");
+        check(unwrap(gc.begin_read_transaction("old-read","db","t"))=="owner-head","active reader lost retired version");
+        const auto old_revision=unwrap(gc.revision_of("db","t","owner-head"));
+        check(!gc.begin_read_transaction("new-old-read","db","t",old_revision),"expired revision acquired new pin");
+        CommitContext newcomer{"newcomer","new-payload","stable-table","db","t"};
+        check(!gc.begin_write(newcomer,"owner-head"),"new write acquired expired base");
+        ok(gc.finish_read_transaction("old-read","db","t",true));
+        check(unwrap(gc.gc_objects("expire")).size()==1,"published plan lost candidates");
+        ok(gc.maintenance_error("expire","ownership validation pending",true));
+        check(unwrap(gc.maintenance_jobs(false)).back().state=="published" &&
+            unwrap(gc.maintenance_jobs(false)).back().error=="ownership validation pending","published cleanup lost diagnostic/state");
+        check(unwrap(gc.write_state(maintenance))=="committed","cleanup error aborted a published operation");
+        ok(gc.fence_gc("expire","owned-data"));ok(gc.begin_write(newcomer));
+        check(!gc.reserve_object(newcomer,"owned-data"),"fenced URI resurrected");
+        ok(gc.finish_gc_object("expire","owned-data"));ok(gc.complete_gc("expire"));
+        check(unwrap(gc.maintenance_jobs(false)).back().state=="done","maintenance completion missing");
+        check(*unwrap(gc.commit_result(owner))=="original-result","GC lost immutable response");
+        CommitContext attempt{"attempt-write","attempt-payload","stable-table","db","t"};
+        SqliteStore attempts(database,"local",attempt);ok(attempts.Initialize());
+        ok(attempts.begin_write(attempt,"maint-head"));
+        const std::string digest(64,'a');
+        check(!attempts.record_attempt(attempt,"winner","worker",4,digest),"unregistered close accepted");
+        ok(attempts.record_attempt(attempt,"winner","worker",-1,""));
+        ok(attempts.record_attempt(attempt,"loser","worker-a",-1,""));
+        ok(attempts.record_attempt(attempt,"late","worker-b",-1,""));
+        ok(attempts.record_attempt(attempt,"unknown","worker-c",-1,""));
+        check(!attempts.record_attempt(attempt,"winner","other",-1,""),"Attempt moved to another Worker");
+        check(!attempts.seal_write(attempt,"winner",{"winner"}),"unclosed winner accepted");
+        ok(attempts.record_attempt(attempt,"winner","other",-1,"","worker"));
+        check(!attempts.record_attempt(attempt,"winner","worker",4,digest),"rejected Worker closed transferred Attempt");
+        ok(attempts.record_attempt(attempt,"winner","other",4,digest));
+        ok(attempts.record_attempt(attempt,"loser","worker-a",5,digest));
+        check(unwrap(attempts.pending_aborted_objects()).empty(),"unsealed Attempt became reclaimable");
+        ok(attempts.seal_write(attempt,"winner",{"winner"}));
+        check(!attempts.record_attempt(attempt,"new","worker",-1,""),"dispatch accepted after selection");
+        SqliteStore resumed_attempts(database,"local",attempt);ok(resumed_attempts.Initialize());
+        check(unwrap(resumed_attempts.pending_aborted_objects()).at(0).object.path=="loser",
+              "loser disposition did not survive reopening");
+        ok(resumed_attempts.record_attempt(attempt,"late","worker-b",6,digest));
+        const auto disposable = unwrap(resumed_attempts.pending_aborted_objects());
+        check(disposable.size()==2 && disposable[0].object.path=="loser" && disposable[1].object.path=="late",
+              "late close, winning file or unknown file crossed the cleanup fence");
+        ok(resumed_attempts.record_aborted_object_cleanup("loser",true));
+        ok(resumed_attempts.record_attempt(attempt,"loser","worker-a",5,digest));
+        check(unwrap(resumed_attempts.pending_aborted_objects()).size()==1,"close replay reset completed cleanup");
+        for (int index = 0; index < 17; ++index) {
+            const auto table = "rewrite-probe-" + std::to_string(index);
+            const CommitContext ctx{table,"test probe",table,"default",table};
+            SqliteStore producer(database,"rewrite-probes",ctx);
+            ok(producer.Initialize());
+            prepare(producer,ctx);
+            ok(producer.InsertTable(ctx.ns,ctx.table,table + "-head"));
+        }
+        SqliteStore probe_store(database,"rewrite-probes");
+        ok(probe_store.Initialize());
+        const auto first_probes = unwrap(probe_store.rewrite_probes());
+        check(first_probes.size()==16 && first_probes.back().table=="rewrite-probe-15",
+              "unexpected first manifest probe batch");
+        for (const auto &probe : first_probes)
+            ok(probe_store.retry_rewrite_probe(probe));
+        SqliteStore resumed_probes(database,"rewrite-probes");
+        ok(resumed_probes.Initialize());
+        const auto next_probes = unwrap(resumed_probes.rewrite_probes());
+        check(next_probes.front().table=="rewrite-probe-16",
+              "failed manifest probes starved later tables after restart");
+
+        ok(resumed_probes.finish_rewrite_probe(next_probes.front(),false));
+        const CommitContext fresh{"fresh-probe","test probe","rewrite-probe-16","default","rewrite-probe-16"};
+        SqliteStore fresh_writer(database,"rewrite-probes",fresh);
+        ok(fresh_writer.Initialize());
+        prepare(fresh_writer,fresh);
+        check(unwrap(fresh_writer.UpdateTableMetadataLocation(fresh.ns,fresh.table,"fresh-head",
+                  "rewrite-probe-16-head","rewrite-probe-16-head"))==1,"fresh probe publication failed");
+        check(unwrap(resumed_probes.rewrite_probes()).front().table=="rewrite-probe-0",
+              "fresh work jumped ahead of an older retry");
+
         fs::remove_all(root);
         std::cout << "SqlCatalog create/load/property update; atomic CAS/receipt, rollback, concurrency and "
                      "restart passed\n";

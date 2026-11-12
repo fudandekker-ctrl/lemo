@@ -2,10 +2,13 @@
 #include "../../src/catalog/catalog_manager.hpp"
 #include "cspark/transport/server.hpp"
 #include <filesystem>
+#include <transport.pb.h>
 #include <iostream>
 #include <sqlite3.h>
 #include <unistd.h>
 #include <algorithm>
+#include <thread>
+#include <chrono>
 #include <fstream>
 #include <iomanip>
 #include <sstream>
@@ -165,12 +168,283 @@ void check_contract(MetadataClient &client, const MetadataTable &t, const Schema
 }
 
 }
+// CatalogTests drop modes plus cspark's durable distributed-reader boundary.
+void drop_contract(const fs::path &root) {
+    fs::create_directories(root);MetadataTable t{"local","default","replaceable"};
+    Schema schema{{1,"x",{TypeKind::BigInt},true}};MetadataRead original,replacement;
+    std::string first_location,first_uuid;
+    {
+        metadata::Service service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
+        service.install_rpc(server);server.start();MetadataClient c(server.endpoint());
+        original=c.create(t,"drop-create-a",schema);auto info=c.describe_table_v2(t);
+        first_location=info.table.location;first_uuid=info.source_identity;
+        c.begin_read_transaction(t,"drop-reader-a",0,original.table_id);
+        MetadataWrite pending{t,"drop-pending","drop-query",original.table_id,original.metadata,false,original.schema_id,schema};
+        c.begin(pending);
+        rejects(MetadataErrorCode::Conflict,[&]{c.drop_table(t,"drop-a",original.table_id,original.metadata,"purge");});
+        c.abort(pending);
+        sql(root,"DELETE FROM ice_read_identity WHERE transaction_id='drop-reader-a'");
+        check(c.begin_read_transaction(t,"drop-reader-a",0,original.table_id).metadata==original.metadata,"legacy read identity was not uniquely backfilled");
+        const auto catalog_id=c.describe_catalog("local").id;
+        sql(root,"INSERT INTO ice_reads VALUES('"+catalog_id+"','unknown-old-pin','default','replaceable','unregistered.metadata.json',0)");
+        rejects(MetadataErrorCode::Conflict,[&]{c.drop_table(t,"drop-a",original.table_id,original.metadata,"purge");});
+        sql(root,"DELETE FROM ice_reads WHERE read_id='unknown-old-pin'");
+        sql(root,"UPDATE ice_read_identity SET table_id='invalid-proof' WHERE transaction_id='drop-reader-a'");
+        rejects(MetadataErrorCode::Conflict,[&]{c.drop_table(t,"drop-a",original.table_id,original.metadata,"purge");});
+        sql(root,"DELETE FROM ice_read_identity WHERE transaction_id='drop-reader-a'");
+        check(c.begin_read_transaction(t,"drop-reader-a",0,original.table_id).metadata==original.metadata,"repaired identity did not retain original read");
+        auto result=c.drop_table(t,"drop-a",original.table_id,original.metadata,"purge");
+        check(result.state=="waiting_readers" && !c.table_exists(t),"drop did not detach atomically");
+        check(fs::exists(original.metadata),"active reader lost metadata");
+        replacement=c.create(t,"drop-create-b",schema);info=c.describe_table_v2(t);
+        check(replacement.table_id!=original.table_id && info.source_identity!=first_uuid && info.table.location!=first_location,"same-name recreation reused identity or directory");
+        c.begin_read_transaction(t,"drop-reader-b",0,replacement.table_id);
+        check(c.begin_read_transaction(t,"drop-reader-a",0,original.table_id).metadata==original.metadata,"old acquisition replay followed new head");
+        rejects(MetadataErrorCode::Conflict,[&]{c.begin_read_transaction(t,"drop-late-a",0,original.table_id);});
+        check(c.drop_table(t,"drop-a",original.table_id,original.metadata,"purge").table_id==original.table_id,"drop replay followed replacement");
+        rejects(MetadataErrorCode::Conflict,[&]{c.drop_table(t,"drop-a",replacement.table_id,replacement.metadata,"purge");});
+        rejects(MetadataErrorCode::Conflict,[&]{c.create_namespace("local","collision","drop-a");});
+        check(c.create(t,"drop-create-a",schema).table_id==original.table_id,"old create replay resurrected table");
+        check(c.describe_table(t).table_id==replacement.table_id,"old receipt changed replacement");
+        server.stop();server.join();
+    }
+    {
+        metadata::Service service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
+        service.install_rpc(server);server.start();MetadataClient c(server.endpoint());
+        check(c.drop_table_status("drop-a").state=="waiting_readers" && fs::exists(original.metadata),"restart forgot old reader");
+        c.commit_read_transaction(t,"drop-reader-a");c.commit_read_transaction(t,"drop-reader-a");
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+        while(c.drop_table_status("drop-a").state!="done") {
+            check(std::chrono::steady_clock::now()<deadline,"drop recovery did not converge");std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        check(!fs::exists(original.metadata) && fs::exists(replacement.metadata),"old purge damaged replacement or retained old metadata");
+        check(c.begin_read_transaction(t,"drop-reader-b",0,replacement.table_id).metadata==replacement.metadata,"replacement reader was released by old finish");
+        MetadataWrite late{t,"drop-late-write","late-query",original.table_id,original.metadata,false,original.schema_id,schema};
+        rejects(MetadataErrorCode::Conflict,[&]{c.begin(late);});
+        c.commit_read_transaction(t,"drop-reader-b");
+        check(c.create(t,"drop-create-a",schema).table_id==original.table_id,"deleted JSON broke create receipt");
+        auto result=c.drop_table(t,"retain-b",replacement.table_id,replacement.metadata,"retain");
+        check(result.state=="retained" && fs::exists(replacement.metadata),"retain drop deleted files");
+        c.cancel_read_acquisition(t,"drop-late-cancel");
+        rejects(MetadataErrorCode::Validation,[&]{c.begin_read_transaction(t,"drop-late-cancel",0,replacement.table_id);});
+        check(c.drop_table(t,"retain-b",replacement.table_id,replacement.metadata,"retain").state=="retained","retain replay changed mode");
+        server.stop();server.join();
+    }
+}
+// Native AddOptionalColumn and non-retryable transaction semantics, over durable RPC receipts.
+void schema_contract(const fs::path &root) {
+    fs::create_directories(root);MetadataTable t{"local","default","evolving"};
+    Schema initial{{1,"x",{TypeKind::BigInt},true}};MetadataRead before,after;
+    MetadataAddColumn add;MetadataWrite old;
+    {
+        metadata::Service service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
+        service.install_rpc(server);server.start();MetadataClient c(server.endpoint());
+        before=c.create(t,"schema-create",initial);
+        auto held=c.begin_read_transaction(t,"schema-reader",0,before.table_id);
+        old={t,"schema-old-writer","schema-query",before.table_id,before.metadata,false,before.schema_id,initial};
+        c.begin(old);
+        add={t,"schema-add",before.table_id,before.metadata,before.schema_id,"note",{TypeKind::Varchar}};
+        after=c.add_nullable_column(add);
+        check(after.table_id==before.table_id && after.metadata!=before.metadata && after.schema_id!=before.schema_id,"Schema update did not publish one new definition");
+        check(after.snapshot==before.snapshot && after.schema.size()==2 && after.schema[0]==initial[0] && after.schema[1].id>1 && after.schema[1].nullable,"native Schema IDs or snapshot changed");
+        check(c.schema_change_status(add)=="committed","Schema receipt missing");
+        rejects(MetadataErrorCode::Validation,[&]{c.abort_schema_change(add);});
+        check(c.begin_read_transaction(t,"schema-reader",0,before.table_id).schema==held.schema,"existing reader followed current Schema");
+        auto fresh=c.begin_read_transaction(t,"schema-fresh",0,before.table_id);
+        check(fresh.schema==after.schema,"fresh read used snapshot's old Schema");
+        auto historical=c.begin_read_transaction(t,"schema-historical",before.revision,before.table_id);
+        check(historical.schema==before.schema,"historical metadata lost original Schema");
+        rejects(MetadataErrorCode::Conflict,[&]{c.begin(old);});
+        c.abort(old);
+        auto changed=add;changed.name="other";
+        rejects(MetadataErrorCode::Conflict,[&]{c.add_nullable_column(changed);});
+        auto stale=add;stale.operation="schema-stale";
+        rejects(MetadataErrorCode::Conflict,[&]{c.add_nullable_column(stale);});
+        auto duplicate=add;duplicate.operation="schema-duplicate";duplicate.metadata=after.metadata;duplicate.schema_id=after.schema_id;duplicate.name="NOTE";
+        rejects(MetadataErrorCode::Validation,[&]{c.add_nullable_column(duplicate);});c.abort_schema_change(duplicate);
+        auto second=duplicate;second.operation="schema-second";second.name="another";second.type={TypeKind::BigInt};
+        auto latest=c.add_nullable_column(second);
+        check(latest.schema.back().id>after.schema.back().id,"field ID reused");
+        check(c.add_nullable_column(add).metadata==after.metadata && c.describe_table(t).metadata==latest.metadata,"receipt replay reapplied old Schema");
+        c.commit_read_transaction(t,"schema-reader");c.commit_read_transaction(t,"schema-fresh");c.commit_read_transaction(t,"schema-historical");
+        server.stop();server.join();
+    }
+    {
+        metadata::Service service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
+        service.install_rpc(server);server.start();MetadataClient c(server.endpoint());
+        check(c.schema_change_status(add)=="committed" && c.add_nullable_column(add).schema==after.schema,"restart lost Schema receipt");
+        auto head=c.describe_table(t);auto dropped=c.drop_table(t,"schema-drop",head.table_id,head.metadata,"purge");
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+        while(c.drop_table_status("schema-drop").state!="done") {
+            check(std::chrono::steady_clock::now()<deadline,"Schema table purge did not converge");std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        check(!fs::exists(after.metadata) && c.add_nullable_column(add).metadata==after.metadata,"deleted metadata broke Schema receipt replay");
+        const auto replacement=c.create(t,"schema-recreate",initial);
+        check(c.add_nullable_column(add).metadata==after.metadata && c.describe_table(t).table_id==replacement.table_id,"Schema receipt followed same-name replacement");
+        server.stop();server.join();
+    }
+}
+void sql_schema_contract(const fs::path &root) {
+    fs::create_directories(root);MetadataTable table{"local","default","sql_ddl"};Schema schema{{1,"x",{TypeKind::BigInt},true}};
+    wire::SchemaControlRequest q;q.set_principal("admin");q.set_source("sql_ddl");q.set_origin("frontend-a");q.set_mapping("mapping-a");q.set_operation("ddl-before");q.set_column_name("added");q.mutable_column_type()->set_kind(wire::TYPEKIND_BIGINT);
+    q.mutable_table()->set_catalog("local");q.mutable_table()->set_ns("default");q.mutable_table()->set_name("sql_ddl");MetadataRead base;
+    const auto control=[&](MetadataClient &client,const std::string &action){q.set_action(action);wire::SchemaControlResponse reply;check(reply.ParseFromString(client.schema_control(q.SerializeAsString())),"DDL control codec");return reply;};
+    {
+        metadata::Service service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);service.install_rpc(server);server.start();MetadataClient c(server.endpoint());
+        base=c.create(table,"ddl-create",schema);q.set_table_id(base.table_id);
+        auto prepared=control(c,"prepare");check(prepared.items_size()==1 && prepared.items(0).base().metadata()==base.metadata,"DDL prepare did not freeze base");
+        auto changed=q;changed.set_mapping("other-mapping");rejects(MetadataErrorCode::Conflict,[&]{c.schema_control(changed.SerializeAsString());});
+        check(control(c,"recover").items(0).state()=="aborted" && c.describe_table(table).metadata==base.metadata,"unpublished SQL DDL was not aborted");
+        control(c,"ack");check(control(c,"list").items_size()==0,"aborted SQL DDL remains pending");
+        q.set_operation("ddl-after");control(c,"prepare");auto committed=control(c,"commit");
+        check(committed.items(0).state()=="committed" && committed.items(0).result().schema_size()==2,"SQL DDL did not commit");
+        check(control(c,"prepare").items(0).base().metadata()==base.metadata,"DDL prepare replay followed new head");
+        server.stop();server.join();
+    }
+    {
+        metadata::Service service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);service.install_rpc(server);server.start();MetadataClient c(server.endpoint());
+        auto pending=control(c,"list");check(pending.items_size()==1 && pending.items(0).state()=="committed","SQL DDL identity lost after restart");
+        const auto metadata=c.describe_table(table).metadata;
+        check(control(c,"recover").items(0).result().metadata()==metadata && c.describe_table(table).metadata==metadata,"DDL recovery repeated Schema mutation");
+        control(c,"ack");check(control(c,"list").items_size()==0,"applied SQL DDL remains pending");
+        Schema wide;for(uint32_t i=0;i<900;++i)wide.push_back({i+1,"c"+std::to_string(i)+std::string(58,'x'),{TypeKind::BigInt},true});
+        MetadataTable large{"local","default","wide"};auto large_base=c.create(large,"wide-create",wide);
+        q.mutable_table()->set_name("wide");q.set_table_id(large_base.table_id);q.set_source("wide");q.set_origin("frontend-wide");q.set_column_name("extra");
+        std::vector<std::string> admitted;bool limited=false;
+        for(int i=0;i<16;++i){q.set_operation("wide-op-"+std::to_string(i));q.set_mapping("wide-map-"+std::to_string(i));
+            try{control(c,"prepare");admitted.push_back(q.operation());}
+            catch(const MetadataError &e){check(e.code==MetadataErrorCode::Conflict && std::string(e.what()).find("budget")!=std::string::npos,"unexpected DDL admission failure");limited=true;break;}}
+        check(limited && !admitted.empty(),"pending DDL admission was unbounded");
+        check(control(c,"list").items_size()==int(admitted.size()),"admission failure left an untracked intent");
+        for(size_t i=0;i<admitted.size();++i){q.set_operation(admitted[i]);q.set_mapping("wide-map-"+std::to_string(i));check(control(c,"recover").items(0).state()=="aborted","bounded DDL could not recover");control(c,"ack");}
+        check(control(c,"list").items_size()==0,"bounded DDL did not drain");
+        q.set_operation("wide-after-drain");q.set_mapping("wide-after-drain");control(c,"prepare");control(c,"recover");control(c,"ack");
+        server.stop();server.join();
+    }
+}
+void sql_drop_contract(const fs::path &root) {
+    fs::create_directories(root);
+    MetadataTable table{"local","default","sql_drop"};
+    Schema schema{{1,"x",{TypeKind::BigInt},true}};
+    wire::SchemaControlRequest q;
+    q.set_drop_table(true);q.set_principal("admin");q.set_source("sql_drop");
+    q.set_origin("frontend-drop");q.set_mapping("mapping-drop");q.set_operation("drop-before");
+    q.mutable_table()->set_catalog(table.catalog);q.mutable_table()->set_ns(table.ns);q.mutable_table()->set_name(table.name);
+    const auto control=[&](MetadataClient &client,const std::string &action) {
+        q.set_action(action);
+        wire::SchemaControlResponse reply;
+        check(reply.ParseFromString(client.schema_control(q.SerializeAsString())),"SQL drop response codec");
+        return reply;
+    };
+    MetadataRead base;
+    {
+        metadata::Service service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);service.install_rpc(server);server.start();MetadataClient c(server.endpoint());
+        base=c.create(table,"drop-create",schema);q.set_table_id(base.table_id);
+        auto prepared=control(c,"prepare");
+        check(prepared.items(0).has_drop() && prepared.items(0).state()=="prepared","SQL drop admission");
+        rejects(MetadataErrorCode::Conflict,[&]{c.drop_table(table,q.operation(),base.table_id,base.metadata,"purge");});
+        auto changed=q;changed.set_mapping("other-mapping");
+        rejects(MetadataErrorCode::Conflict,[&]{c.schema_control(changed.SerializeAsString());});
+        check(control(c,"recover").items(0).state()=="aborted","SQL drop abort");
+        rejects(MetadataErrorCode::Conflict,[&]{control(c,"commit");});
+        check(c.describe_table(table).table_id==base.table_id,"late commit deleted live table");
+        control(c,"ack");
+        q.set_operation("drop-after");control(c,"prepare");
+        const auto committed=control(c,"commit");
+        check(committed.items(0).state()=="committed" && committed.items(0).drop().table_id()==base.table_id,"SQL drop publication receipt");
+        server.stop();server.join();
+    }
+    {
+        metadata::Service service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);service.install_rpc(server);server.start();MetadataClient c(server.endpoint());
+        auto replacement=c.create(table,"drop-replacement",schema);
+        check(replacement.table_id!=base.table_id,"SQL drop replacement identity");
+        auto pending=control(c,"list");
+        check(pending.items_size()==1 && pending.items(0).state()=="committed","SQL drop pending receipt lost");
+        q.clear_table();
+        check(control(c,"recover").items(0).drop().table_id()==base.table_id,"SQL drop recovery followed new table");
+        control(c,"ack");
+        check(control(c,"list").items_size()==0 && c.describe_table(table).table_id==replacement.table_id,"SQL drop ack changed replacement");
+        q.set_operation("drop-before");
+        check(control(c,"recover").items(0).state()=="aborted","SQL drop lost abort fence after restart");
+        server.stop();server.join();
+    }
+}
+void sql_create_contract(const fs::path &root) {
+    fs::create_directories(root);
+    const MetadataTable table{"local","sql_create_ns","sql_create"};
+    wire::SchemaControlRequest request;
+    request.set_origin("pg-create");
+    request.set_mapping("map-create");
+    request.set_source("managed:business:sql_create");
+    request.set_principal("admin");
+    request.set_operation("create-abort");
+    request.mutable_table()->set_catalog(table.catalog);
+    request.mutable_table()->set_ns(table.ns);
+    request.mutable_table()->set_name(table.name);
+    auto *create=request.mutable_create();
+    create->set_namespace_identity(100);
+    create->set_owner_identity(10);
+    auto *column=create->add_columns();
+    column->set_id(1);
+    column->set_name("value");
+    column->set_nullable(true);
+    column->mutable_type()->set_kind(wire::TYPEKIND_BIGINT);
+    const auto control=[](MetadataClient &client,const wire::SchemaControlRequest &q) {
+        wire::SchemaControlResponse result;
+        check(result.ParseFromString(client.schema_control(q.SerializeAsString())) && result.items_size()==1,
+              "SQL CREATE response");
+        return result.items(0);
+    };
+    std::string table_id;
+    {
+        metadata::Service service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
+        service.install_rpc(server);server.start();MetadataClient c(server.endpoint());
+        c.create_namespace(table.catalog,table.ns,"create-sql-test-namespace");
+        request.set_action("prepare");
+        const auto prepared=control(c,request);
+        table_id=prepared.base().table_id();
+        check(prepared.state()=="prepared" && !table_id.empty() && !c.table_exists(table),
+              "SQL CREATE prepare published a name");
+        auto changed=request;
+        changed.mutable_create()->mutable_columns(0)->set_name("changed");
+        rejects(MetadataErrorCode::Conflict,[&]{control(c,changed);});
+        server.stop();server.join();
+    }
+    {
+        metadata::Service service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
+        service.install_rpc(server);server.start();MetadataClient c(server.endpoint());
+        auto apply=request;
+        apply.mutable_create()->clear_columns();
+        apply.set_table_id(table_id);
+        apply.set_action("recover");
+        check(control(c,apply).state()=="aborted","SQL CREATE recovery did not abort unpublished intent");
+        apply.set_action("commit");
+        rejects(MetadataErrorCode::Conflict,[&]{control(c,apply);});
+        check(!c.table_exists(table),"late SQL CREATE commit published after abort");
+        request.set_operation("create-publish");
+        apply.set_operation(request.operation());
+        apply.set_table_id(control(c,request).base().table_id());
+        auto wrong_owner=apply;
+        wrong_owner.set_principal("different-admin");
+        rejects(MetadataErrorCode::Conflict,[&]{control(c,wrong_owner);});
+        const auto committed=control(c,apply);
+        check(committed.state()=="committed" && committed.result().table_id()==apply.table_id(),
+              "SQL CREATE commit did not publish original identity");
+        check(control(c,apply).result().metadata()==committed.result().metadata(),"SQL CREATE replay changed result");
+        server.stop();server.join();
+    }
+}
 int main(int argc, char **argv) {
     auto root = fs::temp_directory_path() / ("cspark-metadata-runtime-" + std::to_string(getpid()));
     try {
         check(argc==2,"metadata service executable required");
         fs::create_directories(root);
         catalog_reload_contract(root);
+        drop_contract(root / "drop-contract");
+        schema_contract(root / "schema-contract");
+        sql_schema_contract(root / "sql-schema-contract");
+        sql_drop_contract(root / "sql-drop-contract");
+        sql_create_contract(root / "sql-create-contract");
         catalog_reload_rpc_contract(root / "cache-rpc");
         const auto error_log=root/"cli-error.json";
         posix_spawn_file_actions_t actions;posix_spawn_file_actions_init(&actions);
@@ -261,6 +535,16 @@ int main(int argc, char **argv) {
             rejects(MetadataErrorCode::Conflict, [&] { c.rename_catalog("analytics", "new", "rename-nonempty"); });
             check(scalar(root, "SELECT count(*) FROM ice_reads") == 0, "describe created read pins");
             check(scalar(root, "SELECT count(*) FROM ice_operations") == 3, "description created operation records");
+            const auto preview=c.preview_expiration(t,2000000000000,1);
+            check(preview.metadata==metadata && preview.expired_snapshots.empty(),"empty-table expiration preview");
+            check(scalar(root,"SELECT count(*) FROM ice_operations")==3 && scalar(root,"SELECT count(*) FROM ice_reads")==0,"preview created durable work or a pin");
+            rejects(MetadataErrorCode::Validation,[&] {c.preview_expiration(t,0,1);});
+            rejects(MetadataErrorCode::Validation,[&] {c.expire_snapshots(t,"bad-policy",metadata,1,0);});
+            c.cancel_read_acquisition(t,"late-acquisition");
+            c.cancel_read_acquisition(t,"late-acquisition");
+            rejects(MetadataErrorCode::Validation,[&] {c.begin_read_transaction(t,"late-acquisition");});
+            rejects(MetadataErrorCode::NotFound,[&] {c.abort_read_transaction(t,"never-acquired");});
+            check(scalar(root,"SELECT count(*) FROM ice_reads")==0,"cancel-before-begin allocated a pin");
             auto read = c.begin_read_transaction(t, "read-orders");
             check(read.transaction_id == "read-orders" && read.table_id == table_id && read.schema == schema,
                   "read transaction snapshot mismatch");
@@ -299,6 +583,27 @@ int main(int argc, char **argv) {
             c.drop_namespace("analytics", "rollback", "drop-rollback");
             c.drop_namespace("analytics", "rollback", "drop-rollback");
             check(c.list_catalogs().size() == 2, "catalog listing");
+            const Schema decimal_schema{{7, "amount", {TypeKind::Decimal, 38, 6}, true}};
+            const MetadataTable decimal_table{"local", "types", "decimal"};
+            const auto decimal_read = c.create(decimal_table, "create-decimal", decimal_schema);
+            check(decimal_read.schema.size() == 1 && decimal_read.schema.front().type == decimal_schema.front().type,
+                  "Iceberg DECIMAL precision/scale changed");
+            check(c.describe_table_version(decimal_table, decimal_read.metadata).table.schema == decimal_read.schema,
+                  "versioned DECIMAL description changed");
+            const auto external_root = root / "external-source";
+            fs::create_directories(external_root);
+            c.attach_catalog("thirdparty", "iceberg-hadoop-local", external_root.string(), "attach-thirdparty");
+            check(c.describe_catalog_v2("thirdparty").kind == "external", "external ownership lost");
+            rejects(MetadataErrorCode::Unsupported, [&] {
+                c.create({"thirdparty", "default", "illegal"}, "external-create", schema);
+            });
+            rejects(MetadataErrorCode::Unsupported, [&] {
+                c.begin_read_transaction({"thirdparty", "default", "illegal"}, "external-read");
+            });
+            rejects(MetadataErrorCode::Unsupported,[&] {c.preview_expiration({"thirdparty","default","illegal"},2000000000000,1);});
+            rejects(MetadataErrorCode::Unsupported,[&] {c.expire_snapshots({"thirdparty","default","illegal"},"external-expire","unknown",2000000000000,1);});
+            check(fs::is_empty(external_root), "external execution rejection changed source");
+            c.detach_catalog("thirdparty", "detach-thirdparty");
             MetadataTable partitioned{"local", "fixtures", "partitioned"};
             c.create(partitioned, "partition-fixture", schema);
             auto fixture = c.describe_table(partitioned);

@@ -107,7 +107,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     const auto preparation=std::make_shared<NativeFilePreparation>();
     for (const auto &binding : bindings) {
         NativeFileInput input{binding.port,binding.locations,binding.empty,binding.ranges};
-        input.preparation=preparation;
+        input.preparation=preparation;input.parquet_read_schema=binding.parquet_read_schema;
         if(runtime_inputs)for(const auto &domain:runtime_inputs->scan_keys)if(domain.target_port==binding.port)
             input.key_domains.push_back({domain.target_column,domain.key_column,domain.schema,domain.locations,domain.empty});
         for(const auto &path:binding.locations) {

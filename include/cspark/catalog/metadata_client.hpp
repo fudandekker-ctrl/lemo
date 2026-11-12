@@ -3,6 +3,7 @@
 #include "cspark/transport/client.hpp"
 #include <iosfwd>
 #include <map>
+#include <optional>
 #include <stdexcept>
 namespace cspark {
 enum class MetadataErrorCode { Validation = 1, Conflict = 2, NotFound = 3, IO = 4, Unknown = 5, Unsupported = 6, PermissionDenied = 7 };
@@ -12,6 +13,7 @@ class MetadataError : public std::runtime_error {
     MetadataError(MetadataErrorCode value, const std::string &message)
         : std::runtime_error(message), code(value) {}
 };
+struct MetadataIntegerEquality { uint32_t field_id; int64_t value; };
 struct MetadataTable {
     std::string catalog = "local", ns = "default", name;
 };
@@ -106,8 +108,26 @@ std::vector<MetadataFile> metadata_files(std::istream &);
 void metadata_read(std::ostream &, const MetadataRead &);
 MetadataRead metadata_read(std::istream &);
 // Trusted cluster protocol v1; each mutating call has an immutable operation ID.
+struct MetadataExpirationPreview { std::string metadata; std::vector<int64_t> expired_snapshots; };
+struct MetadataMaintenance { std::string state, metadata, error; };
+struct MetadataAddColumn {
+    MetadataTable table; std::string operation, table_id, metadata;
+    int32_t schema_id=0; std::string name; DataType type;
+};
+struct MetadataDropResult { std::string operation, table_id, metadata, mode, state, error; };
 class MetadataClient {
   public:
+    std::string schema_control(const std::string &request);
+    MetadataRead add_nullable_column(const MetadataAddColumn &);
+    std::string schema_change_status(const MetadataAddColumn &);
+    void abort_schema_change(const MetadataAddColumn &);
+    MetadataDropResult drop_table(const MetadataTable &, const std::string &operation,
+        const std::string &expected_table_id, const std::string &expected_metadata, const std::string &mode);
+    MetadataDropResult drop_table_status(const std::string &operation);
+    MetadataExpirationPreview preview_expiration(const MetadataTable &, int64_t older_than_ms, int32_t retain_last);
+    MetadataMaintenance expire_snapshots(const MetadataTable &, const std::string &operation,
+        const std::string &expected_metadata, int64_t older_than_ms, int32_t retain_last, int32_t retain_metadata = 2);
+    MetadataMaintenance maintenance_status(const MetadataTable &, const std::string &operation);
     explicit MetadataClient(Endpoint endpoint) : endpoint_(std::move(endpoint)) {}
     MetadataCatalogDescription describe_catalog_v2(const std::string &);
     MetadataTableDescription describe_table_v2(const MetadataTable &);
@@ -133,11 +153,18 @@ class MetadataClient {
     MetadataTableInfo describe_table(const MetadataTable &);
     bool table_exists(const MetadataTable &);
     MetadataRead create(const MetadataTable &, const std::string &operation, const Schema &);
-    MetadataRead begin_read_transaction(const MetadataTable &, const std::string &transaction_id, int64_t revision = 0);
+    MetadataRead begin_read_transaction(const MetadataTable &, const std::string &transaction_id, int64_t revision = 0, const std::string &expected_table_id = {},
+                                         std::optional<MetadataIntegerEquality> equality = {});
     void commit_read_transaction(const MetadataTable &, const std::string &transaction_id);
     void abort_read_transaction(const MetadataTable &, const std::string &transaction_id);
+    void cancel_read_acquisition(const MetadataTable &, const std::string &transaction_id);
     void begin(const MetadataWrite &);
+    void record_write_attempt(const MetadataWrite &, const MetadataFile &, const std::string &worker, bool closed,
+                              const std::string &previous_worker, int timeout_ms,
+                              const CancellationContext &);
     void seal(const MetadataWrite &, const std::vector<MetadataFile> &);
+    // Write confirmation describes the committed version; files stay empty.
+    // Only begin_read_transaction plans a fixed data-file set.
     MetadataRead commit(const MetadataWrite &);
     std::string status(const MetadataWrite &);
     void abort(const MetadataWrite &);

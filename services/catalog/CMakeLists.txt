@@ -20,6 +20,7 @@ add_library(iceberg_sql_catalog_static ALIAS iceberg::iceberg_sql_catalog_static
 add_library(iceberg_bundle_static ALIAS iceberg::iceberg_bundle_static)
 set(CSPARK_GRPC_PREFIX "${CSPARK_METADATA_PREFIX}" CACHE PATH "C++23 gRPC package" FORCE)
 find_package(SQLite3 REQUIRED)
+find_package(CURL REQUIRED)
 add_library(cspark_catalog_management ../../src/catalog/catalog_manager.cpp)
 target_link_libraries(cspark_catalog_management PUBLIC SQLite::SQLite3)
 target_compile_options(cspark_catalog_management PRIVATE -Wall -Wextra -Wpedantic)
@@ -39,13 +40,14 @@ add_library(metadata_foundations
   ../../src/common/schema.cpp
   ../../src/catalog/metadata_client.cpp ../../src/catalog/metadata_rpc_client.cpp ../../src/catalog/metadata_wire.cpp
   ../../src/storage/fingerprint.cpp ../../src/storage/immutable_file.cpp
+  ../../src/storage/hdfs.cpp
   ../../src/transport/endpoint.cpp ../../src/transport/client.cpp ../../src/transport/server.cpp ../../src/transport/rpc_pool.cpp ../../src/transport/rpc_trace.cpp ../../src/transport/value_wire.cpp)
 target_include_directories(metadata_foundations PUBLIC ../../include)
 find_package(Threads REQUIRED)
-target_link_libraries(metadata_foundations PUBLIC cspark_grpc_wire Threads::Threads)
+target_link_libraries(metadata_foundations PUBLIC cspark_grpc_wire Threads::Threads CURL::libcurl)
 add_library(cspark_internal_catalog ../../src/catalog/iceberg/provider.cpp ../../src/catalog/external_catalog.cpp)
 target_link_libraries(cspark_internal_catalog PUBLIC cspark_catalog_management cspark_iceberg_store iceberg_bundle_static metadata_foundations)
-add_library(cspark_iceberg_service ../../src/transaction/iceberg/service.cpp)
+add_library(cspark_iceberg_service ../../src/transaction/iceberg/service.cpp ../../src/transaction/iceberg/warehouse.cpp ../../src/transaction/iceberg/validated_files.cpp)
 target_include_directories(cspark_iceberg_service PUBLIC ../../src/transaction/iceberg ../../src/catalog/iceberg ../../include)
 target_link_libraries(cspark_iceberg_service PUBLIC cspark_internal_catalog iceberg_bundle_static metadata_foundations Threads::Threads)
 set(CSPARK_HUDI_BRIDGE "${CMAKE_CURRENT_SOURCE_DIR}/../../.deps/hudi/run" CACHE FILEPATH "Isolated Hudi bridge launcher")

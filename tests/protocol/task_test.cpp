@@ -2,6 +2,7 @@
 #include "../saved_artifact_fixture.hpp"
 #include "../native_resource_fixture.hpp"
 #include "../../src/protocol/worker_wire.hpp"
+#include "../../src/protocol/task_replay.hpp"
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/transport/server.hpp"
@@ -68,6 +69,15 @@ void failure_roundtrip() {
     status={"succeeded",1,{},{},{}};rejects([&]{protobuf::to_wire(status);});
 }
 void result_port_roundtrip(TaskSpec task) {
+    static bool mapped_checked=false;
+    if(!mapped_checked && !task.inputs.empty()) {
+        mapped_checked=true;auto mapped=task;for(auto &input:mapped.inputs)input.parquet_read_schema={{7,"x",{TypeKind::BigInt},true}};
+        const auto wire=encode_task_spec(mapped);
+        if(mapped.computation_base) {const auto parts=task_text_parts(mapped);require(parts.prefix+*parts.computation+parts.suffix==wire,"mapped replay parts lost wrapper");}
+        require(required_task_protocol(mapped)==77 && !task_protocol_compatible(mapped,76),"mapped input admitted old Worker");
+        require(encode_task_spec(decode_task_spec(wire))==wire && encode_task_spec(protobuf::from_wire(protobuf::to_wire(mapped)))==wire &&
+                encode_task_spec(make_task_spec_snapshot(mapped))==wire,"mapped read contract lost in codec");
+    }
     const auto ordinary=encode_task_spec(task);
     const auto required=std::max(75u,required_task_protocol(task));
     task.result_port=task.output_ports.front().port;
@@ -130,6 +140,18 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
         owned.spec.computation_base=make_task_computation_base(*owned.spec.native_fragment);
         owned.spec.native_fragment.reset();
         validate_task_spec(owned.spec);
+        if(!owned.spec.inputs.empty()) {
+            auto mapped=owned.spec;for(auto &input:mapped.inputs)input.parquet_read_schema={{7,"x",{TypeKind::BigInt},true}};
+            for(bool table:{false,true}) {
+                auto intent=mapped;intent.table_output.reset();intent.result_port.reset();
+                if(table)intent.table_output=TableOutput{intent.output_ports.front().port,owned.spec.computation_base->fragment().output_schema,"/iceberg/data/operation"};
+                else intent.result_port=intent.output_ports.front().port;
+                const auto parts=task_text_parts(intent);
+                require(parts.prefix+*parts.computation+parts.suffix==encode_task_spec(intent),"77 and result/table shared replay differed");
+                require(encode_task_spec(decode_task_spec(parts.prefix+*parts.computation+parts.suffix))==encode_task_spec(intent),"mapped intent replay rejected");
+            }
+        }
+
         require(encode_remote_task(owned)==expected,"admission base changed canonical replay bytes");
         require(required_task_protocol(owned.spec)==required_task_protocol(raw.spec),
             "admission base changed sparse wrapper or computation capability");

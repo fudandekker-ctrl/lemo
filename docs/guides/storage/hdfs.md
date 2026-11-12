@@ -1,6 +1,6 @@
 # HDFS 接入与配置
 
-本文维护当前读取配置、身份和资源约束。真实单机验证方法见[测试指南](../../testing/environments/hdfs.md)，固定环境结果见[历史证据](../../history/real-hdfs-validation.md)。HDFS 业务表写入、认证、HA 和物理多机能力不由现有读取接口推导支持。
+本文维护当前读取配置、身份和资源约束。标准 Iceberg 内表的 HDFS warehouse 配置、提交和恢复见[内表指南](../tables/iceberg.md#hdfs-内表-warehouse)。真实单机验证方法见[测试指南](../../testing/environments/hdfs.md)，固定环境结果见[历史证据](../../history/real-hdfs-validation.md)。认证、HA 和物理多机能力不由现有读取或上传接口推导支持。
 
 普通 SELECT 可通过[local/cluster 存储模式](../deployment/cluster.md#local--cluster-存储模式)将临时查询结果写入独占 HDFS 前缀，使用不覆盖的候选写入和非递归 DELETE；这是结果租约能力，不代表 HDFS 业务表 INSERT/CTAS 或事务提交已经支持。
 

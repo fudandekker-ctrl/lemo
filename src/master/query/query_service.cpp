@@ -163,6 +163,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     ClusterReadContextResolver read_context;
     ClusterWriteResolver write_resolver;
     ClusterNativeDescribeResolver native_describe;
+    ClusterSchemaResolver schema_resolver;
     std::vector<ClusterCatalogSource> catalog_sources;
     NetworkOptions options;
     ClusterRegistry registry;
@@ -218,8 +219,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     std::thread dispatcher;
     std::unique_ptr<NetworkServer> server;
     int lock_fd=-1;
-    Impl(Endpoint bind,std::string advertise,fs::path directory,NetworkOptions config,int lease,ClusterPlanResolver resolve,QueryConsumptionOptions consume,ClusterReadContextResolver read,std::vector<ClusterCatalogSource> sources,ClusterWriteResolver write,ClusterNativeDescribeResolver describe)
-        : root(fs::absolute(directory)),plan_resolver(std::move(resolve)),read_context(std::move(read)),write_resolver(std::move(write)),native_describe(std::move(describe)),catalog_sources(std::move(sources)),options(std::move(config)),registry(lease,options.rpc_timeout_ms),consumption(consume),
+    Impl(Endpoint bind,std::string advertise,fs::path directory,NetworkOptions config,int lease,ClusterPlanResolver resolve,QueryConsumptionOptions consume,ClusterReadContextResolver read,std::vector<ClusterCatalogSource> sources,ClusterWriteResolver write,ClusterNativeDescribeResolver describe,ClusterSchemaResolver schema)
+        : root(fs::absolute(directory)),plan_resolver(std::move(resolve)),read_context(std::move(read)),write_resolver(std::move(write)),native_describe(std::move(describe)),schema_resolver(std::move(schema)),catalog_sources(std::move(sources)),options(std::move(config)),registry(lease,options.rpc_timeout_ms),consumption(consume),
           scheduling_queue([this](LogRecord event) {
               return scheduling_events.append(std::move(event));
           }, master_session) {
@@ -1014,6 +1015,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 const auto plan=decode_native_query(request->plan());
                 {std::lock_guard<std::mutex> guard(mutex);require(!stopping,"Coordinator stopping");}
                 auto compiled=plan_resolver(plan,request->partitions(),request->principal(),[] {});
+                if(compiled.lifecycle)compiled.lifecycle->finish(false);
                 const auto inspected=make_plan_snapshot_from_validation(std::move(static_cast<ExecutionPlan &>(compiled)),"explain",compiled.validation);
                 const auto description=std::string("planning_path native")+
                     "\nfallback disabled (explicit path selection)\nworker_capabilities not_checked (validated before dispatch)\n"+describe_plan(*inspected);
@@ -1021,6 +1023,13 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 response->set_description(description);
             });
         },RpcDispatch::Control);
+    }
+    grpc::ServerUnaryReactor *SchemaControl(grpc::CallbackServerContext *context,const wire::SchemaControlRequest *request,wire::SchemaControlResponse *response) override {
+        return server->dispatch(context,[this,request,response]{metadata_reply(response,[&]{
+            if(!schema_resolver)throw ClusterQueryError("0A000","Schema control unavailable");
+            require(request->ByteSizeLong()<=1024*1024,"Schema control request too large");
+            auto result=schema_resolver(request->SerializeAsString());require(result.size()<=1024*1024 && response->ParseFromString(result),"invalid Schema control response");
+        });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *ReadContext(grpc::CallbackServerContext *context,
         const wire::ReadContextRequest *request, wire::ReadContextResponse *response) override {
@@ -1332,6 +1341,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 if(q->insert_target){writing=write_resolver({q->plan,q->insert_target},q->partitions,q->principal,q->operation,check_cancelled);require(bool(writing->publish),"missing write publication callback");}
                 return writing?CompiledQuery(std::move(writing->plan)):plan_resolver(q->plan,q->partitions,q->principal,check_cancelled);
             }();
+            struct LifecycleGuard {
+                std::shared_ptr<ExecutionLifecycle> lifecycle;
+                ~LifecycleGuard() {if(lifecycle)try {lifecycle->finish(false);}catch(...) {}}
+            } lifecycle_guard{compiled.lifecycle};
             {
                 std::lock_guard<std::mutex> guard(mutex);
                 if(q->cancel_accepted || stopping){q->state="cancelled";finish_execution(*q);return;}
@@ -1342,6 +1355,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             auto execution=[&] { StartupTrace timing("master","query.coordinator_create");
                 return std::make_shared<NetworkCoordinator>(root/q->id,options,std::move(hooks),task_scheduler,root/".query-logs"); }();
 
+            execution->attach_lifecycle(compiled.lifecycle);
+            if (writing) execution->attach_table_attempt_observer(writing->table_attempt);
+            if(writing && writing->prepare)writing->prepare(execution->query_id());
+            check_cancelled();
             auto definition=[&] { StartupTrace timing("master","query.snapshot");
                 return make_plan_snapshot_from_validation(std::move(static_cast<ExecutionPlan &>(compiled)),execution->query_id(),compiled.validation); }();
             const auto &plan=definition->plan();
@@ -1359,6 +1376,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             if(writing) {
 
                 auto selected=execution->execute_table(definition);
+                if(compiled.lifecycle)compiled.lifecycle->finish(true);
 
                 {
                     std::unique_lock<std::mutex> guard(mutex);
@@ -1387,6 +1405,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             auto delivered = execution->execute_result(definition, compiled.adaptive, q->partitioned_result ?
                 QueryResultDelivery::RemotePartitions : QueryResultDelivery::LocalFile, compiled.preparation);
 
+            if(compiled.lifecycle)compiled.lifecycle->finish(true);
             auto remote_files = std::move(delivered.remote_files);
             auto result = std::move(delivered.artifact);
             {std::lock_guard<std::mutex> guard(mutex);q->phase=QueryPhase::Result;}
@@ -1440,8 +1459,11 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         }
     }
 };
-ClusterQueryService::ClusterQueryService(Endpoint bind,std::string advertise,fs::path root,NetworkOptions options,int lease_ms,ClusterPlanResolver plan_resolver,QueryConsumptionOptions consumption,ClusterReadContextResolver read_context,std::vector<ClusterCatalogSource> catalog_sources,ClusterWriteResolver write_resolver,ClusterNativeDescribeResolver native_describe)
-    : impl_(std::make_unique<Impl>(bind,std::move(advertise),std::move(root),std::move(options),lease_ms,std::move(plan_resolver),consumption,std::move(read_context),std::move(catalog_sources),std::move(write_resolver),std::move(native_describe))) {}
+ClusterQueryService::ClusterQueryService(Endpoint bind,std::string advertise,fs::path root,NetworkOptions options,int lease_ms,ClusterPlanResolver plan_resolver,QueryConsumptionOptions consumption,ClusterReadContextResolver read_context,std::vector<ClusterCatalogSource> catalog_sources,ClusterWriteResolver write_resolver,ClusterNativeDescribeResolver native_describe,ClusterSchemaResolver schema_resolver)
+    : impl_(std::make_unique<Impl>(bind,std::move(advertise),std::move(root),std::move(options),lease_ms,std::move(plan_resolver),consumption,std::move(read_context),std::move(catalog_sources),std::move(write_resolver),std::move(native_describe),std::move(schema_resolver))) {}
 ClusterQueryService::~ClusterQueryService()=default;
 Endpoint ClusterQueryService::endpoint() const { return impl_->server->endpoint(); }
+void ClusterQueryService::watch_query_drain(const SchedulingWorker &worker,const std::string &query,std::function<void()> closed) {
+    impl_->registry.watch_query_drain(worker,query,std::move(closed));
+}
 } // namespace cspark

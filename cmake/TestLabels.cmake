@@ -36,6 +36,12 @@ cspark_label_tests(it
   typed_execution worker_execution worker_node worker_resources
 )
 cspark_label_tests(e2e
+  pg_hdfs_iceberg_sql_ddl_real
+  pg_hdfs_iceberg_sql_ddl
+  pg_iceberg_sql_ddl
+  pg_hdfs_iceberg_real
+  pg_hdfs_iceberg
+  pg_iceberg
   pg_native_query_scalars pg_native_query_joins pg_native_query_scopes pg_native_query_windows pg_native_query_aggregates
   pg_native_query_grouping_sets pg_native_query_counts pg_native_query_aggregate_execution
   pg_native_query_range pg_native_query_parameters pg_native_query_types
@@ -97,6 +103,12 @@ cspark_label_tests(worker
   worker_execution worker_node worker_resources
 )
 cspark_label_tests(frontend
+  pg_hdfs_iceberg_sql_ddl_real
+  pg_hdfs_iceberg_sql_ddl
+  pg_iceberg_sql_ddl
+  pg_hdfs_iceberg_real
+  pg_hdfs_iceberg
+  pg_iceberg
   pg_native_query_scalars pg_native_query_joins pg_native_query_scopes pg_native_query_windows pg_native_query_aggregates
   pg_native_query_grouping_sets pg_native_query_counts pg_native_query_aggregate_execution
   pg_native_query_range pg_native_query_parameters pg_native_query_types
@@ -115,6 +127,12 @@ cspark_label_tests(frontend
   pg_window_frames pg_window_initialization pg_window_prefix pg_window_values
 )
 cspark_label_tests(table
+  pg_hdfs_iceberg_sql_ddl_real
+  pg_hdfs_iceberg_sql_ddl
+  pg_iceberg_sql_ddl
+  pg_hdfs_iceberg_real
+  pg_hdfs_iceberg
+  pg_iceberg
   catalog catalog_gc catalog_service external_catalog iceberg_scan
   iceberg_store internal_transaction metadata_runtime native_insert_contract pg_internal
   pg_native_insert pg_resident_catalog

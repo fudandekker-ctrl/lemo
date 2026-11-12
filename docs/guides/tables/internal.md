@@ -1,6 +1,8 @@
-# 内部 Parquet 表
+# 内部表
 
-内部表由 cspark 自己实现快照和事务，数据格式当前为 Parquet；与 `metadata-*` 的 Iceberg 格式入口、Hudi 原生适配及普通文件入口分开。设计见[内部事务](../../design/internal-transactions.md)。
+新内部表使用标准 Iceberg v2，由独立 `cspark-metadata` 进程管理；数据文件当前为本地无分区 Parquet。创建、PG 读写、操作恢复及限制见[Iceberg 内表指南](iceberg.md)。外部 Iceberg/Hudi 通过连接器挂接，仍由来源系统拥有权威。
+
+下文仅维护旧 `CSPARK_INTERNAL_TABLE` 格式的兼容操作。已有表不自动转换；新旧路径不能对同一表双写。显式迁移需要独立方案与验证，不通过重命名文件或直接替换表头迁移。
 
 ## 通过常驻 master 使用
 

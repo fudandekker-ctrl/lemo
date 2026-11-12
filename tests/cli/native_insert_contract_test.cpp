@@ -5,6 +5,7 @@
 #include <functional>
 #include <iostream>
 #include <unistd.h>
+#include "../../src/protocol/worker_wire.hpp"
 
 using namespace cspark;
 namespace {
@@ -34,6 +35,22 @@ int main() {
         const auto wire=encode_plan(writing,"native-insert");check(encode_plan(decode_plan(wire,"native-insert"),"native-insert")==wire,"native table intent saved-plan roundtrip");
         const auto task=plan_task_spec(writing,writing.stages.back(),writing.stages.back().tasks.front(),{"native-insert",writing.result_stage,0,0},root/"native-task");
         check(task.native_fragment && task.table_output && task.table_output->schema==target && task.native_fragment->output_schema==computed,"native Task lost separate output acceptance contract");
+        auto direct=writing;
+        direct.stages.back().table_output->destination="hdfs://warehouse/tables/orders/data/op-1";
+        auto direct_wire=encode_plan(direct,"direct-insert");
+        check(encode_plan(decode_plan(direct_wire,"direct-insert"),"direct-insert")==direct_wire,"direct table plan roundtrip");
+        auto direct_task=plan_task_spec(direct,direct.stages.back(),direct.stages.back().tasks.front(),
+            {"direct-insert",direct.result_stage,0,2},root/"direct-task");
+        check(required_task_protocol(direct_task)==76 && !task_protocol_compatible(direct_task,75),"old Worker accepted direct write");
+        check(decode_task_spec(encode_task_spec(direct_task)).table_output->destination==direct_task.table_output->destination,"Task76 lost destination");
+        check(protobuf::from_wire(protobuf::to_wire(direct_task)).table_output->destination==direct_task.table_output->destination,"protobuf lost destination");
+        ResultManifest candidate{direct_task.identity,{{0,root/"direct-task/file.parquet",2,128,0,
+            table_candidate_uri(*direct_task.table_output,direct_task.identity),std::string(64,'a')}},true};
+        validate_result_layout(direct_task,candidate);
+        check(decode_result_manifest(encode_result_manifest(candidate)).outputs[0].uri==candidate.outputs[0].uri,"candidate URI roundtrip");
+        auto stale=candidate;stale.outputs[0].uri+="-foreign";rejects([&]{validate_result_layout(direct_task,stale);});
+        stale=candidate;stale.outputs[0].sha256.clear();rejects([&]{validate_result_layout(direct_task,stale);});
+        stale=candidate;stale.identity.attempt_id=1;rejects([&]{validate_result_layout(direct_task,stale);});
         auto wrong_target=target;wrong_target[0].type={TypeKind::Double};auto rejected=native;
         rejects([&]{plan_table_output(rejected,wrong_target);});check(rejected.stages.back().native_fragment->payload==before.payload && !rejected.stages.back().table_output,"rejected native target partially mutated plan");
         wrong_target=target;wrong_target.push_back({502,"extra",{},true});rejects([&]{auto copy=native;plan_table_output(copy,wrong_target);});

@@ -165,6 +165,8 @@ struct NetworkCoordinator::Impl {
             return true;
         };
         callbacks.validate_worker = [this](const RemoteTask &,const SchedulingWorker &worker) {
+            check_cancelled();
+            if(lifecycle)lifecycle->before_dispatch(worker);
             if(!remote_result)return;
             check_cancelled();
             const auto identity=std::make_pair(worker.endpoint.str(),worker.incarnation);
@@ -185,16 +187,29 @@ struct NetworkCoordinator::Impl {
         // Preparation owns only request-local values and immutable Stage data;
         // Worker capability checks run after binding the selected registration.
         // DAG/output/Attempt transitions remain on the control thread.
+        callbacks.admit_attempt = [this](const RemoteTask &request, const SchedulingWorker &worker,
+                                         const std::optional<SchedulingWorker> &previous) {
+            if (table_attempt && request.spec.table_output)
+                table_attempt(request.spec,worker,nullptr,previous,options.rpc_timeout_ms,
+                              CancellationContext{}.with(result_cancellation.token()));
+        };
         callbacks.prepare_task = [](RemoteTask request) { return make_remote_task_snapshot(std::move(request)); };
         if(options.task_result_metadata)callbacks.read_task_result=[this](const RemoteTask &request,const SchedulingWorker &worker,
             const CancellationContext &cancelled) {
             auto result=NetworkClient(worker.endpoint,std::max(3000,options.rpc_timeout_ms))
                 .fetch_task_result(worker.incarnation,request.spec.identity,cancelled);
-            if(!result.use_legacy)validate_output_candidate(request,*result.result);
+            if (!result.use_legacy) {
+                validate_output_candidate(request,*result.result);
+                if (table_attempt && request.spec.table_output)
+                    table_attempt(request.spec,worker,&*result.result,{},std::max(3000,options.rpc_timeout_ms),
+                                  cancelled.with(result_cancellation.token()));
+            }
             return result;
         };
         callbacks.read_result = [this](const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result) {
             validate_output_candidate(request, result);
+            if (table_attempt && request.spec.table_output) table_attempt(request.spec,worker,&result,{},std::max(3000,options.rpc_timeout_ms),
+                              CancellationContext{}.with(result_cancellation.token()));
             return NetworkClient(worker.endpoint, std::max(3000, options.rpc_timeout_ms)).output_hashes(worker.incarnation, result);
         };
         callbacks.confirm_result = [this](const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result,
@@ -380,6 +395,7 @@ struct NetworkCoordinator::Impl {
                     if (!input.uri.empty() || input.empty) {
                         request.spec.inputs.push_back({{}, 0, input.uri, input.empty});
                         request.spec.inputs.back().range = input.range;
+                        request.spec.inputs.back().parquet_read_schema=input.parquet_read_schema;
                         request.files.push_back({}); continue;
                     }
                     RemoteFile file;
@@ -405,6 +421,7 @@ struct NetworkCoordinator::Impl {
                     request.spec.inputs.push_back({fs::path("/network") /
                         ("input-" + std::to_string(request.files.size()) + ".parquet"), file.bytes});
                     request.spec.inputs.back().range = input.range;
+                        request.spec.inputs.back().parquet_read_schema=input.parquet_read_schema;
                     request.files.push_back(std::move(file));
                 }
                 if(description) apply_shared_broadcast_description(request,description);
@@ -554,7 +571,8 @@ struct NetworkCoordinator::Impl {
                                 same_native_task_fragment(plan_native_fragment(*revised,task),plan_native_fragment(previous,task)) &&
                                 bool(revised->table_output)==bool(previous.table_output) &&
                                 (!revised->table_output || (revised->table_output->port==previous.table_output->port &&
-                                    revised->table_output->schema==previous.table_output->schema));
+                                    revised->table_output->schema==previous.table_output->schema &&
+                                    revised->table_output->destination==previous.table_output->destination));
                             if(admitted_computations.insert({revised->id,task.native_variant}).second && (!base || !same_computation)) {
                                 base=candidate.snapshot->task_base(revised->id,task.native_variant);
                             }
@@ -655,6 +673,8 @@ struct NetworkCoordinator::Impl {
         return output;
     }
 
+    std::shared_ptr<ExecutionLifecycle> lifecycle;
+    TableAttemptObserver table_attempt;
     void cleanup() noexcept {
         // Resource cleanup cannot change an already published result or query error.
 
@@ -709,6 +729,7 @@ struct NetworkCoordinator::Impl {
                 std::lock_guard<SchedulingMutex<std::mutex>> lock(terminal_mutex);
                 final_executor.reset();
             }
+            if(lifecycle)lifecycle->local_drained();
             if (outputs) outputs->release();
             for (const auto &name : {"mirror", "recovered", "final-input", "spill", "result.tmp.parquet"}) {
                 std::error_code error;
@@ -735,6 +756,10 @@ struct NetworkCoordinator::Impl {
             check(is_table_output(manifest) && manifest.outputs.size() == 1, "invalid selected table output");
             auto &file = manifest.outputs.front();
             const auto destination = directory / (task_name(manifest.identity) + ".parquet");
+            if(!file.uri.empty()) {
+                check(file.sha256==task.sha256.at(0),"table candidate digest differs");
+                selected_outputs.push_back(std::move(manifest));continue;
+            }
             const auto receipt = publish_local_file(file.path, destination);
             check(receipt.bytes == file.bytes, "table output size changed");
             file.path = destination;
@@ -822,6 +847,7 @@ struct NetworkCoordinator::Impl {
         for (auto &item : selected) for (size_t i = 0; i < item.local.outputs.size(); ++i) {
             const auto &file = item.local.outputs[i];
             if (!table_mode && file.port != port) continue;
+            if(table_mode && !file.uri.empty())continue;
             check_cancelled();
             try {
                 if (!download_result_file(item, i)) return item.local.identity;
@@ -908,9 +934,18 @@ struct NetworkCoordinator::Impl {
 
 NetworkCoordinator::NetworkCoordinator(fs::path job, NetworkOptions options, SchedulingHooks scheduling, std::shared_ptr<TaskSchedulerImpl> scheduler, fs::path diagnostic_spool)
     : impl_(std::make_unique<Impl>(std::move(job), options, std::move(scheduling), std::move(scheduler),std::move(diagnostic_spool))) {}
+void NetworkCoordinator::attach_table_attempt_observer(TableAttemptObserver observer) {
+    impl_->table_attempt = std::move(observer);
+}
+void NetworkCoordinator::attach_lifecycle(std::shared_ptr<ExecutionLifecycle> lifecycle) {
+    if(!lifecycle)return;
+    lifecycle->bind(impl_->query);
+    impl_->lifecycle=std::move(lifecycle);
+}
 NetworkCoordinator::~NetworkCoordinator() = default;
 fs::path NetworkCoordinator::run(const ExecutionPlan &plan, std::shared_ptr<const ExecutionPlanSnapshot> snapshot) {
     try {
+        if(impl_->lifecycle)impl_->lifecycle->execution_started();
         const auto result = impl_->execute(plan,std::move(snapshot));
         impl_->cleanup();
 

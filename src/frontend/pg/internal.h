@@ -45,6 +45,9 @@
 #include <utils/rel.h>
 #include <utils/wait_event.h>
 
+bool cspark_pg_schema_utility(PlannedStmt *,const char *,bool,ProcessUtilityContext,ParamListInfo,QueryEnvironment *,DestReceiver *,QueryCompletion *,ProcessUtility_hook_type);
+void cspark_pg_register_ddl(void);
+extern bool cspark_pg_control_command;
 extern char *cspark_master_endpoint;
 extern int cspark_partition_count, cspark_batch_rows, cspark_batch_bytes;
 void cspark_pg_unsupported(const char *message) pg_attribute_noreturn();
@@ -52,6 +55,7 @@ void cspark_pg_abi_error(const CsparkPgError *error) pg_attribute_noreturn();
 void cspark_pg_wait_fd(int fd);
 bool cspark_pg_mapped(Oid relid);
 const char *cspark_pg_mapped_source(Oid relid);
+const char *cspark_pg_mapped_table_id(Oid relid);
 bool cspark_pg_business(Query *query);
 bool cspark_pg_integer_series(Node *node);
 bool cspark_pg_generator(Node *node);

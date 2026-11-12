@@ -519,3 +519,9 @@ Time（12）和TimestampTz（13）固定微秒。TIME用HH:MM:SS及最多六位�
 ## 窄/无符号整数来源
 
 TinyInt（14）、UTinyInt（15）、USmallInt（16）、UInteger（17）、UBigInt（18），无precision/scale；元信息及原生中间结果保持原类型，整数结果单元格用精确十进制文本。PG绑定来源时分别映射OID21/21/23/20/1700，UBigInt外表必须NUMERIC(20,0)。转换器在原生Input后放入逐字段精确拓宽Project，再交给PG已绑定的较宽表达式；这不是重写来源Schema或用DOUBLE代替无符号整数。映射、参数/结果和范围见[整数接入](../../work-items/integer-types.md)。
+
+## SQL Schema 控制
+
+`Cluster.SchemaControl` 为有界类型化元信息请求，含注册来源、principal、原 operation、origin/mapping UUID 和列声明。前端不传 SQL、PG 内存对象或自选元信息 endpoint；Master 通过入口 resolver 校验并注入受管目标，Metadata 使用相同消息和原生 Schema 事务。回复最多1MiB/1000操作，错误沿 ResultError 交接。它不创建查询/DAG/Task。字段与 prepare/commit/recover/list/ack 语义见[服务参考](../metadata-service.md#sql-schema-控制与客户端投影)。
+
+受管内表 DROP 通过同一 RPC 的 `drop_table` 字段发起，以 `drop` 返回固定旧对象身份和提交结果。首次提交校验注册目标。恢复及确认根据元信息服务保存的原请求定位，保留来源改绑前的操作身份。

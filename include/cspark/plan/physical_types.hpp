@@ -2,6 +2,7 @@
 
 #include "cspark/duckdb/types.hpp"
 #include "cspark/common/source_snapshot.hpp"
+#include "cspark/common/schema.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -200,6 +201,7 @@ struct FixedSource {
     Columns columns;
     std::vector<SourceRange> ranges; // Keep repeated entries and their multiplicity.
     bool empty = false;
+    Schema parquet_read_schema;
 };
 struct RegionRef {
     SessionId session;
