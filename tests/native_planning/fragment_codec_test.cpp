@@ -230,9 +230,32 @@ void partitioned_subquery_stability_contracts() {
         });
         auto plan=cspark::plan_native_query(connection,parse(connection,
             "SELECT closed_region_identity(x.k),y.label FROM cspark_fragment_input_1() x CROSS JOIN cspark_fragment_input_2() y"));
-        require(bool(cspark::native_subquery_probe_path(*plan.root))==(stability==d::FunctionStability::CONSISTENT),
+        require(bool(cspark::native_subquery_probe_path(*connection.context, *plan.root))==(stability==d::FunctionStability::CONSISTENT),
             "closed region confused per-context stability with cross-task repeatability");
     }
+}
+void partitioned_scalar_guard_roundtrip() {
+    const auto fragment = [] {
+        d::DuckDB database(nullptr);
+        d::Connection sender(database);
+        cspark::register_native_fragment_source(sender, source_a());
+        cspark::register_native_fragment_source(sender, source_b());
+        execute(sender, "PRAGMA disable_optimizer");
+        auto plan = cspark::plan_native_query(sender, parse(sender,
+            "SELECT x.k, (SELECT y.k FROM cspark_fragment_input_2() y WHERE y.k=2) "
+            "FROM cspark_fragment_input_1() x"));
+        return cspark::serialize_native_partitioned_subquery_fragment(sender, plan, 1, {2});
+    }();
+
+    d::DuckDB database(nullptr);
+    d::Connection receiver(database);
+    setup(receiver);
+    cspark::register_native_fragment_source(receiver, source_a());
+    cspark::register_native_fragment_source(receiver, source_b());
+    auto inputs = bind_inputs(receiver, true, "SELECT k,v,unused FROM a WHERE k=3");
+    require(run(receiver, fragment, inputs) == Rows({{"3", "2"}}), "scalar guard roundtrip changed result");
+    inputs[1].query = query(receiver, "SELECT 2::BIGINT AS k,label FROM b");
+    fails([&] { (void)run(receiver, fragment, inputs); }, "More than one row returned by a subquery");
 }
 void roundtrip_contracts() {
     const std::string sql = "SELECT x.k AS renamed, x.v+1 AS adjusted, upper(y.label) AS tag "
@@ -1394,6 +1417,7 @@ int main() {
     try {
         cspark::test::verify_fragment_port_contracts();
         partitioned_subquery_stability_contracts();
+        partitioned_scalar_guard_roundtrip();
         values_runtime_contracts();
         roundtrip_contracts();
         intermediate_batches_contract();

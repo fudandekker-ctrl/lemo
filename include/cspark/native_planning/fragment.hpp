@@ -121,8 +121,8 @@ struct NativeFragment {
 };
 bool native_subquery_graph(duckdb::LogicalOperator &root);
 // Logical child path to the only input whose row domain may be partitioned.
-std::optional<std::vector<uint32_t>> native_subquery_probe_path(duckdb::LogicalOperator &root);
-bool native_subquery_repeatable(duckdb::LogicalOperator &root);
+std::optional<std::vector<uint32_t>> native_subquery_probe_path(duckdb::ClientContext &context, duckdb::LogicalOperator &root);
+bool native_subquery_repeatable(duckdb::ClientContext &context, duckdb::LogicalOperator &root);
 bool native_generator_graph(duckdb::LogicalOperator &root);
 bool native_grouped_union_graph(duckdb::LogicalOperator &root);
 bool native_generator_output_nonnull(duckdb::LogicalOperator &root, size_t ordinal);

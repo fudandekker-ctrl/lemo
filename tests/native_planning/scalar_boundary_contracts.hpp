@@ -17,17 +17,25 @@ inline void verify_scalar_boundary_contracts() {
     const auto left = native_source_function(1) + "()";
     const auto right = native_source_function(2) + "()";
     size_t inline_dependencies = 0;
-    const auto inspect = [&](const std::string &sql, bool enabled, bool forged = false) {
+    enum class GuardChange { None, CountThreshold, FunctionDefinition };
+    const auto inspect = [&](const std::string &sql, bool enabled, GuardChange change = GuardChange::None) {
         d::Parser parser(*connection.context); parser.ParseQuery(sql);
         auto plan = plan_native_query(connection,std::move(parser.statements[0]));
-        if (forged) {
+        if (change != GuardChange::None) {
             bool changed = false;
             const auto visit = [&](const auto &self,d::LogicalOperator &node) -> void {
                 for (auto &expression : node.expressions) if (expression->GetExpressionClass() == d::ExpressionClass::BOUND_CASE) {
                     auto &choice = expression->Cast<d::BoundCaseExpression>();
                     if (choice.CaseChecks().size() == 1 && d::BoundComparisonExpression::IsComparison(*choice.CaseChecks()[0].when_expr)) {
                         auto &comparison = choice.CaseChecksMutable()[0].when_expr->Cast<d::BoundFunctionExpression>();
-                        d::BoundComparisonExpression::RightMutable(comparison) = d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(0));
+                        if (change == GuardChange::CountThreshold) {
+                            d::BoundComparisonExpression::RightMutable(comparison) =
+                                d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(0));
+                        } else {
+                            auto &guard = choice.CaseChecksMutable()[0].then_expr->Cast<d::BoundFunctionExpression>();
+                            auto &function = guard.FunctionMutable();
+                            function.SetDefinition(d::make_shared_ptr<d::ScalarFunction>(*function.GetDefinition()));
+                        }
                         changed = true;
                     }
                 }
@@ -45,8 +53,12 @@ inline void verify_scalar_boundary_contracts() {
     };
     const auto scalar = "(SELECT v FROM " + right + " WHERE k=1)";
     const auto ordinary = "SELECT k,sum(v::DOUBLE) FROM " + left + " WHERE k=" + scalar + " GROUP BY k";
-    if (!inspect(ordinary,true) || inspect(ordinary,false) || inspect(ordinary,true,true))
-        throw std::runtime_error("scalar separation lost its positive proof, opt-out or exact guard identity");
+    if (!inspect(ordinary, true)) throw std::runtime_error("native scalar guard lost its positive proof");
+    if (inspect(ordinary, false)) throw std::runtime_error("scalar separation ignored opt-out");
+    if (inspect(ordinary, true, GuardChange::CountThreshold))
+        throw std::runtime_error("scalar separation accepted a changed count threshold");
+    if (inspect(ordinary, true, GuardChange::FunctionDefinition))
+        throw std::runtime_error("scalar separation accepted a foreign guard definition");
     for (const auto &sql : {
         "SELECT CAST(v AS TINYINT) FROM " + left + " WHERE k=" + scalar,
         "SELECT CAST(sum(v::DOUBLE) AS DECIMAL(1,0)) FROM " + left + " WHERE k=" + scalar

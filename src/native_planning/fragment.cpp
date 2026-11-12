@@ -22,6 +22,7 @@
 #include "cspark/plan/native_aggregate.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
+#include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
 #include <duckdb/common/serializer/binary_deserializer.hpp>
 #include <duckdb/common/serializer/binary_serializer.hpp>
 #include <duckdb/common/serializer/memory_stream.hpp>
@@ -1209,27 +1210,28 @@ NativePartitionContract map_contract(d::LogicalOperator &root, uint32_t probe,
 }
 // A closed scalar failure guard is intentionally volatile in DuckDB to stop
 // folding. It has no observable effect on successful rows. Verify the actual
-// pinned builtin callback and exact native message; arbitrary error/volatile
+// pinned builtin overload definition and exact native message; arbitrary error/volatile
 // functions cannot borrow this exception.
-bool scalar_cardinality_guard(const d::BoundFunctionExpression &call) {
+bool scalar_cardinality_guard(d::ClientContext &context, const d::BoundFunctionExpression &call,
+                              d::shared_ptr<const d::ScalarFunction> &builtin) {
     if(call.Function().GetName().GetIdentifierName()!="error" || call.GetChildren().size()!=1 ||
         call.GetChildren()[0]->GetExpressionClass()!=d::ExpressionClass::BOUND_CONSTANT)return false;
     const auto &message=call.GetChildren()[0]->Cast<d::BoundConstantExpression>().GetValue();
     if(message.type()!=d::LogicalType::VARCHAR || message.IsNull() || message.GetValue<d::string>()!=
         "More than one row returned by a subquery used as an expression - scalar subqueries can only return a single row.\n\nUse \"SET scalar_subquery_error_on_multiple_rows=false\" to revert to previous behavior of returning a random row.")return false;
-    ensure_native_builtin_identities();
-    const auto &builtin=fixed_scalar_error_identity();
-    using Callback=void (*)(d::DataChunk &,d::ExpressionState &,d::Vector &);
-    const auto actual=call.Function().GetFunctionCallback(),expected=builtin.GetFunctionCallback();
-    const auto a=actual.target<Callback>(),b=expected.target<Callback>();
-    return a && b && *a==*b;
+    if (!builtin) {
+        auto &entry = d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(context, "system", "main", "error");
+        builtin = entry.functions.GetFunctionByArguments(context, {d::LogicalType::VARCHAR});
+    }
+    return call.Function().GetDefinition() == builtin;
 }
-bool repeatable_subquery(d::LogicalOperator &root) {
+bool repeatable_subquery(d::ClientContext &context, d::LogicalOperator &root) {
+    d::shared_ptr<const d::ScalarFunction> error_builtin;
     bool safe=true;
     const auto expression=[&](const auto &self,const d::Expression &value)->void {
         if(value.GetExpressionClass()==d::ExpressionClass::BOUND_FUNCTION) {
             const auto &call=value.Cast<d::BoundFunctionExpression>();
-            if(call.Function().GetStability()!=d::FunctionStability::CONSISTENT && !scalar_cardinality_guard(call))safe=false;
+            if(call.Function().GetStability()!=d::FunctionStability::CONSISTENT && !scalar_cardinality_guard(context, call, error_builtin))safe=false;
         }
         if(value.GetExpressionClass()==d::ExpressionClass::BOUND_SUBQUERY ||
             (value.GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF && value.Cast<d::BoundColumnRefExpression>().Depth()))safe=false;
@@ -1242,8 +1244,8 @@ bool repeatable_subquery(d::LogicalOperator &root) {
     };
     visit(visit,root);return safe;
 }
-std::optional<std::vector<uint32_t>> subquery_probe_path(d::LogicalOperator &root) {
-    if(!repeatable_subquery(root))return {};
+std::optional<std::vector<uint32_t>> subquery_probe_path(d::ClientContext &context, d::LogicalOperator &root) {
+    if(!repeatable_subquery(context, root))return {};
     auto *op=&root;std::vector<uint32_t> path;
     while((op->type==d::LogicalOperatorType::LOGICAL_PROJECTION || op->type==d::LogicalOperatorType::LOGICAL_FILTER) && op->children.size()==1) {
         path.push_back(0);op=op->children[0].get();
@@ -1260,8 +1262,8 @@ std::optional<std::vector<uint32_t>> subquery_probe_path(d::LogicalOperator &roo
     if(!preserves)return {};
     path.push_back(flipped?1:0);return path;
 }
-NativePartitionContract partitioned_subquery_contract(d::LogicalOperator &root,uint32_t probe,const std::vector<uint32_t> &builds) {
-    const auto path=subquery_probe_path(root);require(bool(path),"closed subquery has no partition-preserved outer domain");
+NativePartitionContract partitioned_subquery_contract(d::ClientContext &context, d::LogicalOperator &root,uint32_t probe,const std::vector<uint32_t> &builds) {
+    const auto path=subquery_probe_path(context, root);require(bool(path),"closed subquery has no partition-preserved outer domain");
     auto *outer=&root;for(auto side:*path)outer=outer->children.at(side).get();
     std::vector<uint32_t> ports;
     require(row_local(*outer,ports) && ports==std::vector<uint32_t>{probe},"closed subquery probe is not one isolated row-local source");
@@ -1623,8 +1625,16 @@ void sampled_range_same_tree(d::LogicalOperator &actual,d::LogicalOperator &expe
 
 } // namespace
 bool native_subquery_graph(d::LogicalOperator &root) {return subqueries_graph(root);}
-bool native_subquery_repeatable(d::LogicalOperator &root) {return repeatable_subquery(root);}
-std::optional<std::vector<uint32_t>> native_subquery_probe_path(d::LogicalOperator &root) {return subquery_probe_path(root);}
+bool native_subquery_repeatable(d::ClientContext &context, d::LogicalOperator &root) {
+    bool result = false;
+    context.RunFunctionInTransaction([&] { result = repeatable_subquery(context, root); });
+    return result;
+}
+std::optional<std::vector<uint32_t>> native_subquery_probe_path(d::ClientContext &context, d::LogicalOperator &root) {
+    std::optional<std::vector<uint32_t>> result;
+    context.RunFunctionInTransaction([&] { result = subquery_probe_path(context, root); });
+    return result;
+}
 bool native_generator_graph(d::LogicalOperator &root) {return generators_graph(root);}
 bool native_grouped_union_graph(d::LogicalOperator &root) {return GroupedUnionProof{}.prove(root);}
 bool native_generator_output_nonnull(d::LogicalOperator &root, size_t ordinal) {
@@ -1876,7 +1886,9 @@ NativeFragment serialize_native_broadcast_fragment(d::Connection &connection,Nat
 NativeFragment serialize_native_partitioned_subquery_fragment(d::Connection &connection,NativeLogicalPlan &plan,uint32_t probe,const std::vector<uint32_t> &builds) {
     auto result=serialize_fragment(connection,plan,{},true);
     require(!result.topn && !result.range && !result.join_keys,"closed subquery mixed execution capabilities");
-    result.partitioning=partitioned_subquery_contract(*plan.root,probe,builds);
+    connection.context->RunFunctionInTransaction([&] {
+        result.partitioning = partitioned_subquery_contract(*connection.context, *plan.root, probe, builds);
+    });
     result.partitioned_subquery=true;return result;
 }
 NativeFragment serialize_native_ordered_distinct_fragment(d::Connection &connection,NativeLogicalPlan &plan,bool composite_keys) {
@@ -2059,7 +2071,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         if(fragment.partitioned_subquery) {
             require(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::MapPipeline &&
                 !fragment.join_keys && !fragment.topn && !fragment.range && fragment.output_lineage.empty(),"partitioned subquery capability/roles missing");
-            subquery_map=partitioned_subquery_contract(*root,fragment.partitioning->probe_port,fragment.partitioning->build_ports);
+            subquery_map=partitioned_subquery_contract(*connection.context, *root,fragment.partitioning->probe_port,fragment.partitioning->build_ports);
             require(*subquery_map==*fragment.partitioning,"partitioned subquery proof differs from declared roles");
         }
         if(!(fragment.range && fragment.range->sampled)) {

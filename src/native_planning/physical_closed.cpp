@@ -113,7 +113,7 @@ ScalarBoundarySelection ClosedRegionBuilder::separable_scalar_ancestors(d::Logic
     ScalarBoundarySelection selection;
     auto &ancestors = selection.ordinary;
     std::vector<const d::LogicalOperator *> parents;
-    bool safe = ctx_.closed_input_pushdown && ctx_.evaluation.closures.empty() && native_subquery_repeatable(root);
+    bool safe = ctx_.closed_input_pushdown && ctx_.evaluation.closures.empty() && native_subquery_repeatable(*ctx_.connection.context, root);
     size_t scalars = 0;
     const auto pure = [&](d::LogicalOperator &node, bool retains_complete_evaluation = false) {
         bool result = true;
@@ -137,7 +137,7 @@ ScalarBoundarySelection ClosedRegionBuilder::separable_scalar_ancestors(d::Logic
         if (!aggregate.groups.empty() || !aggregate.grouping_functions.empty() || aggregate.grouping_sets.size() > 1 ||
             aggregate.expressions.size() != 2 ||
             choice.CaseChecks().size() != 1 || aggregate.children.size() != 1 ||
-            !owns_subquery_expression(node) || !native_subquery_repeatable(node) ||
+            !owns_subquery_expression(node) || !native_subquery_repeatable(*ctx_.connection.context, node) ||
             !closed_input(node, true, true, true)) return false;
         for (size_t i = 0; i < 2; ++i) {
             if (aggregate.expressions[i]->GetExpressionClass() != d::ExpressionClass::BOUND_AGGREGATE) return false;
@@ -442,7 +442,7 @@ bool ClosedRegionBuilder::evaluation_closure(d::LogicalOperator &op) {
         // intermediates (for example SUM(BIGINT)'s HUGEINT) stay inside DuckDB.
         // Retain the complete native scalar/correlation guard inside this
         // one finite domain; no outer or inner expression crosses its Limit.
-        closed_input(op, true, true, native_subquery_graph(op) && native_subquery_repeatable(op), true);
+        closed_input(op, true, true, native_subquery_graph(op) && native_subquery_repeatable(*ctx_.connection.context, op), true);
 }
 
 // Ordering and windows over a self-contained root own one complete local row domain.
@@ -1018,7 +1018,7 @@ p::OutputRef ClosedRegionBuilder::closed_subquery(d::LogicalOperator &op, p::Dra
     const d::LogicalOperator *probe_node=nullptr;
     if(!grouping && !grouping_private_state && !grouping_private_input && !evaluation_domain && !compression_domain &&
         !aggregate_finalize_domain && !grouped_finalize_domain && !independent_ordered_domain) {
-        if(const auto probe_path=native_subquery_probe_path(op)) {
+        if(const auto probe_path=native_subquery_probe_path(*ctx_.connection.context, op)) {
             auto *candidate=&op;for(auto side:*probe_path)candidate=candidate->children.at(side).get();
             probe_node=candidate;
         }

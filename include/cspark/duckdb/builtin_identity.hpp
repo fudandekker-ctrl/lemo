@@ -8,5 +8,4 @@ void initialize_builtin_identities(duckdb::Connection &);
 bool builtin_identities_ready() noexcept;
 const duckdb::TableFunction &fixed_integer_series_identity();
 const duckdb::ScalarFunction &fixed_bigint_add_identity();
-const duckdb::ScalarFunction &fixed_scalar_error_identity();
 }
