@@ -835,6 +835,12 @@ struct NativePlanningSession::Impl {
                        const std::vector<uint32_t> &path) {
         const auto &parent_output = draft.plan().output(parent);
         const auto child_bindings = op.children.front()->GetColumnBindings();
+        const auto direct_input_nonnull = [&](const d::Expression &expression) -> std::optional<bool> {
+            if (expression.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return std::nullopt;
+            const auto &ref = expression.Cast<d::BoundColumnRefExpression>();
+            if (ref.Depth()) return std::nullopt;
+            return !bound_column(child_bindings, ref.Binding(), parent_output.columns).nullable;
+        };
         const auto original_bindings = op.GetColumnBindings();
         const auto types = boundary_types(op);
         require(types.size() == original_bindings.size(), "local native output dimensions");
@@ -858,38 +864,32 @@ struct NativePlanningSession::Impl {
             } else {
                 const auto &expression = *op.expressions[i];
                 bool nonnull = intrinsic_nonnull(expression);
-                if (expression.GetExpressionClass()==d::ExpressionClass::BOUND_OPERATOR &&
-                    expression.GetExpressionType()==d::ExpressionType::OPERATOR_COALESCE) {
-                    for(const auto &argument:expression.Cast<d::BoundOperatorExpression>().GetChildren()) {
-                        if(argument->GetReturnType()!=expression.GetReturnType())continue;
-                        if(intrinsic_nonnull(*argument)){nonnull=true;break;}
-                        if(argument->GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF)continue;
-                        const auto &ref=argument->Cast<d::BoundColumnRefExpression>();
-                        if(!ref.Depth() && !bound_column(child_bindings,ref.Binding(),parent_output.columns).nullable){nonnull=true;break;}
+                if (expression.GetExpressionClass() == d::ExpressionClass::BOUND_OPERATOR &&
+                    expression.GetExpressionType() == d::ExpressionType::OPERATOR_COALESCE) {
+                    for (const auto &argument : expression.Cast<d::BoundOperatorExpression>().GetChildren()) {
+                        if (argument->GetReturnType() != expression.GetReturnType()) continue;
+                        if (intrinsic_nonnull(*argument) || direct_input_nonnull(*argument).value_or(false)) {
+                            nonnull = true;
+                            break;
+                        }
                     }
                 }
                 if (builtin_bigint_add(expression)) {
-                    nonnull=true;
+                    nonnull = true;
                     for (const auto &argument : expression.Cast<d::BoundFunctionExpression>().GetChildren()) {
-                        if (intrinsic_nonnull(*argument)) continue;
-                        if (argument->GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF) {nonnull=false;break;}
-                        const auto &ref=argument->Cast<d::BoundColumnRefExpression>();
-                        if (ref.Depth() || bound_column(child_bindings,ref.Binding(),parent_output.columns).nullable) {nonnull=false;break;}
+                        if (!intrinsic_nonnull(*argument) && !direct_input_nonnull(*argument).value_or(false)) {
+                            nonnull = false;
+                            break;
+                        }
                     }
                 }
                 if (builtin_count_state_finalize(expression)) {
                     const auto &child = *expression.Cast<d::BoundFunctionExpression>().GetChildren()[0];
-                    if (child.GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF) {
-                        const auto &ref = child.Cast<d::BoundColumnRefExpression>();
-                        if (!ref.Depth()) nonnull = !bound_column(child_bindings, ref.Binding(), parent_output.columns).nullable;
-                    }
+                    nonnull = direct_input_nonnull(child).value_or(nonnull);
                 }
                 if (builtin_integer_narrowing(expression)) {
                     const auto &child = d::BoundCastExpression::Child(expression.Cast<d::BoundFunctionExpression>());
-                    if (child.GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF) {
-                        const auto &column = child.Cast<d::BoundColumnRefExpression>();
-                        if (!column.Depth()) nonnull = !bound_column(child_bindings, column.Binding(), parent_output.columns).nullable;
-                    }
+                    nonnull = direct_input_nonnull(child).value_or(nonnull);
                 }
                 columns.push_back({allocate_id<p::ValueId>(next_value), "__physical_" + std::to_string(i),
                     types[i], !nonnull,
