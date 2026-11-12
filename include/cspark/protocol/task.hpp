@@ -12,6 +12,8 @@
 
 namespace cspark {
 
+inline constexpr uint32_t current_task_protocol = 79;
+
 struct TaskIdentity {
     std::string query_id;
     uint32_t stage_id = 0;
