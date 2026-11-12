@@ -4,7 +4,7 @@
 
 ## 架构与当前范围
 
-PG 负责协议、会话、解析绑定和初始规划；adapter 转换为自有关系语义；C++ master 负责关系优化、分布式规划、调度、恢复和 AQE；Worker 内 DuckDB 负责局部计算。内部表使用自有事务，外部表保留原生权威。详见[总体设计](docs/design/README.md)。
+PG 负责协议、会话、解析绑定和初始规划；adapter 转换为自有关系语义；C++ master 负责关系优化、分布式规划、调度、恢复和 AQE；Worker 内 DuckDB 负责局部计算。新内部表采用标准 Iceberg 与原生事务，由独立元信息服务管理；外部表保留来源权威，旧自有格式保留兼容。详见[总体设计](docs/design/README.md)。
 
 当前支持范围只在[SQL 能力矩阵](docs/development/capabilities.md)维护，进展与验证边界见[开发状态](docs/development/README.md)。支持某个接口或累计查询正确，不代表完整 Spark/PG 兼容、最新制品完整回归、物理多机或生产容量证明。
 
@@ -82,7 +82,7 @@ PG 使用原生密码文件/认证与表权限，默认 SCRAM；不在每次查�
 
 ## 表与元信息入口
 
-内部 Parquet 表的创建、读写和提交恢复见[内部表指南](docs/guides/tables/internal.md)。独立 `cspark-metadata` 服务复用 iceberg-cpp，支持范围、C++23 构建依赖和配置见[Iceberg 指南](docs/guides/tables/iceberg.md)。该服务、旧 Catalog 写入 API 与内部表事务保持各自权威和入口边界。
+新内部表采用标准 Iceberg v2，由独立 `cspark-metadata` 服务管理；本地/HDFS warehouse 的 Parquet 读写、C++23 构建依赖、PG 接入及恢复见[Iceberg 指南](docs/guides/tables/iceberg.md)。[内部表指南](docs/guides/tables/internal.md)保留旧自有格式操作，两条路径不自动迁移或双写。外表通过连接器访问第三方 Iceberg/Hudi，保留来源权威。
 
 ## 代理工作流程
 

@@ -1257,6 +1257,37 @@ void codec_lineage_contracts() {
         (void)restore_native_fragment(receiver,lied,std::move(inputs));
     },"state format mismatch");
 }
+void iceberg_field_id_contracts() {
+    using namespace cspark;
+    const auto directory=std::filesystem::temp_directory_path()/("cspark-schema-read-"+std::to_string(getpid()));
+    std::filesystem::create_directories(directory);
+    d::DuckDB database(nullptr),worker(nullptr);d::Connection owner(database),receiver(worker);
+    Schema schema{{7,"k",{TypeKind::BigInt},true},{12,"note",{TypeKind::Varchar},true}};
+    NativeTaskSource source{1,"iceberg-fixed",schema};register_native_fragment_source(owner,native_source_definition(source));
+    auto graph=plan_native_query(owner,parse(owner,"SELECT k,note FROM cspark_fragment_input_1()"));
+    auto native=serialize_native_fragment(owner,graph);auto output=native_intermediate_schema(graph.types);
+    for(size_t i=0;i<output.size();++i)output[i].name=native.names[i];
+    auto fragment=native_task_fragment(native,{source},output);
+    const auto old=(directory/"old.parquet").string(),fresh=(directory/"new.parquet").string(),invalid=(directory/"no-ids.parquet").string(),wrong=(directory/"wrong.parquet").string();
+    execute(receiver,"COPY (SELECT 1::BIGINT physical_old_name) TO "+sql_string(old)+" (FORMAT PARQUET,FIELD_IDS {physical_old_name:7})");
+    execute(receiver,"COPY (SELECT 'new'::VARCHAR physical_note,2::BIGINT physical_key) TO "+sql_string(fresh)+" (FORMAT PARQUET,FIELD_IDS {physical_note:12,physical_key:7})");
+    execute(receiver,"COPY (SELECT 1::BIGINT k,'x'::VARCHAR note) TO "+sql_string(invalid)+" (FORMAT PARQUET)");
+    execute(receiver,"COPY (SELECT 'wrong'::VARCHAR k) TO "+sql_string(wrong)+" (FORMAT PARQUET,FIELD_IDS {k:7})");
+    const auto run=[&](std::vector<std::string> files,Schema mapping,std::vector<std::optional<ParquetReadRange>> ranges={}) {
+        NativeFileInput input;input.port=1;input.locations=std::move(files);input.ranges=std::move(ranges);input.parquet_read_schema=std::move(mapping);
+        auto result=receiver.Query(d::make_uniq<d::LogicalPlanStatement>(restore_native_task(receiver,fragment,{input})));
+        auto rows=collect(*result);std::sort(rows.begin(),rows.end());return rows;
+    };
+    require(run({old},schema)==Rows{{"1","<NULL>"}},"missing optional field did not produce NULL");
+    const Rows mixed{{"1","<NULL>"},{"2","new"}};
+    require(run({old,fresh},schema)==mixed && run({fresh,old},schema)==mixed,"field IDs depended on file order/name/position");
+    require(run({old},schema,{ParquetReadRange{0,1}})==Rows{{"1","<NULL>"}},"ranged mapped read changed results");
+    const auto rejects=[&](const std::function<void()> &action){bool failed=false;try{action();}catch(const std::exception &){failed=true;}require(failed,"invalid field-ID file accepted");};
+    rejects([&]{run({invalid},schema);});rejects([&]{run({wrong},schema);});
+    auto required=schema;required.back().nullable=false;rejects([&]{run({old},required);});
+    rejects([&]{run({old},{});});
+    std::filesystem::remove_all(directory);
+}
 void map_join_execution_contracts() {
     using namespace cspark;
     const auto directory = std::filesystem::temp_directory_path() /
@@ -1388,6 +1419,7 @@ int main() {
         partial_group_contracts();
         set_partition_contracts();
         optimizer_contract();
+        iceberg_field_id_contracts();
         map_join_execution_contracts();
         std::cout << "PASS native fragment codec, bindings, states, rejection and optimizer controls\n";
         return 0;

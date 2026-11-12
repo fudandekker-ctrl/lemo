@@ -56,6 +56,7 @@ message TaskInput {
   string uri = 3;
   bool empty = 4;
   ParquetReadRange range = 5;
+  repeated ColumnField parquet_read_schema = 6;
 }
 message TaskInputPort {
   uint32 port = 1;
@@ -72,6 +73,9 @@ message TaskOutputPort {
 message TableOutput {
   uint32 port = 1;
   repeated ColumnField schema = 2;
+  string destination = 3;
+  uint32 identity_partition_source = 4;
+  string upload_registry = 5;
 }
 enum NativePartitionScopeValue {
   NATIVE_PARTITION_SINGLE = 0;
@@ -194,6 +198,8 @@ message OutputFile {
   uint64 rows = 3;
   uint64 bytes = 4;
   uint32 port = 5;
+  string uri = 6;
+  string sha256 = 7;
 }
 message ResultManifest {
   TaskIdentity identity = 1;

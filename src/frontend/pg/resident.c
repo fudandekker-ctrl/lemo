@@ -35,8 +35,13 @@ bool cspark_pg_mapped(Oid relid) {
 }
 const char *cspark_pg_mapped_source(Oid relid) {
     ForeignTable *table=GetForeignTable(relid);ListCell *cell;const char *name=NULL;
-    foreach(cell,table->options){DefElem *d=lfirst(cell);if(!strcmp(d->defname,"source")){if(name)cspark_pg_unsupported("duplicate source option");name=defGetString(d);}else cspark_pg_unsupported("unsupported foreign table option");}
+    foreach(cell,table->options){DefElem *d=lfirst(cell);if(!strcmp(d->defname,"source")){if(name)cspark_pg_unsupported("duplicate source option");name=defGetString(d);}else if(strcmp(d->defname,"table_id") && strcmp(d->defname,"mapping_id"))cspark_pg_unsupported("unsupported foreign table option");}
     if(!name || !*name || strlen(name)>256)cspark_pg_unsupported("foreign table requires source option");return name;
+}
+const char *cspark_pg_mapped_table_id(Oid relid) {
+    ForeignTable *table=GetForeignTable(relid);ListCell *cell;
+    foreach(cell,table->options){DefElem *d=lfirst(cell);if(!strcmp(d->defname,"table_id"))return defGetString(d);}
+    return "";
 }
 typedef struct BusinessShape {bool mapped,values,relation;} BusinessShape;
 static bool business_shape(Node *node,void *opaque){
@@ -59,6 +64,7 @@ bool cspark_pg_business(Query *q) {
  * Real PG coercion nodes preserve function signatures during PG optimization. */
 static void analyze(ParseState *pstate,Query *q,JumbleState *jstate) {
     if(old_analyze)old_analyze(pstate,q,jstate);
+    if(cspark_pg_control_command)return;
     /* PG has already analyzed DECLARE's SELECT with this ParseState, but
      * invokes post_parse_analyze only for its utility wrapper. */
     if(q->commandType==CMD_UTILITY && IsA(q->utilityStmt,DeclareCursorStmt) && IsA(((DeclareCursorStmt *)q->utilityStmt)->query,Query))
@@ -152,7 +158,12 @@ Datum cspark_source_ddl(PG_FUNCTION_ARGS) {
             else appendStringInfoString(&ddl,format_type_be(cspark_pg_output_type(field.type)));
             if(!field.nullable)appendStringInfoString(&ddl," NOT NULL");
         }
-        appendStringInfo(&ddl,") SERVER cspark OPTIONS (source %s)",quote_literal_cstr(source));
+        appendStringInfo(&ddl,") SERVER cspark OPTIONS (source %s",quote_literal_cstr(source));
+        if(*cspark_pg_source_table_id(binding)) {
+            char identity[96];if(!cspark_pg_new_identity(identity,sizeof(identity),&error))cspark_pg_abi_error(&error);
+            appendStringInfo(&ddl,", table_id %s, mapping_id %s",quote_literal_cstr(cspark_pg_source_table_id(binding)),quote_literal_cstr(identity));
+        }
+        appendStringInfoChar(&ddl,')');
     }PG_FINALLY();{cspark_pg_plan_free(binding);cspark_pg_context_free(context);}PG_END_TRY();PG_RETURN_TEXT_P(cstring_to_text(ddl.data));
 }
 Datum cspark_compile(PG_FUNCTION_ARGS) {
@@ -175,18 +186,31 @@ static void deny_scan(ForeignScanState *state,int flags){(void)state;if(!(flags&
 static TupleTableSlot *deny_next(ForeignScanState *state){(void)state;cspark_pg_unsupported("local business scan is forbidden");return NULL;}
 static void foreign_end(ForeignScanState *state){(void)state;}
 Datum cspark_fdw_handler(PG_FUNCTION_ARGS){FdwRoutine *fdw=makeNode(FdwRoutine);(void)fcinfo;fdw->GetForeignRelSize=rel_size;fdw->GetForeignPaths=rel_paths;fdw->GetForeignPlan=foreign_plan;fdw->BeginForeignScan=deny_scan;fdw->IterateForeignScan=deny_next;fdw->EndForeignScan=foreign_end;PG_RETURN_POINTER(fdw);}
-Datum cspark_fdw_validator(PG_FUNCTION_ARGS){List *options=untransformRelOptions(PG_GETARG_DATUM(0));Oid catalog=PG_GETARG_OID(1);ListCell *cell;bool seen=false;
-    foreach(cell,options){DefElem *d=lfirst(cell);if(catalog!=ForeignTableRelationId || strcmp(d->defname,"source") || seen || !*defGetString(d) || strlen(defGetString(d))>256)cspark_pg_unsupported("only one foreign table source option is supported");seen=true;}PG_RETURN_VOID();}
+Datum cspark_fdw_validator(PG_FUNCTION_ARGS){
+    List *options=untransformRelOptions(PG_GETARG_DATUM(0));Oid catalog=PG_GETARG_OID(1);ListCell *cell;bool source=false,identity=false,mapping=false;
+    if(catalog==ForeignTableRelationId && !superuser())
+        ereport(ERROR,(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),errmsg("cspark mapping options require a PG administrator")));
+    foreach(cell,options){DefElem *d=lfirst(cell);const char *value=defGetString(d);
+        if(catalog!=ForeignTableRelationId || !*value || strlen(value)>16384)cspark_pg_unsupported("invalid foreign table option");
+        if(!strcmp(d->defname,"source") && !source && strlen(value)<=256)source=true;
+        else if(!strcmp(d->defname,"table_id") && !identity)identity=true;
+        else if(!strcmp(d->defname,"mapping_id") && !mapping && strlen(value)<96)mapping=true;
+        else cspark_pg_unsupported("unknown or duplicate foreign table option");
+    }PG_RETURN_VOID();
+}
 static void utility_guard(Node *node) {
     if(!node)return;
-    if(IsA(node,CreateTableAsStmt) || IsA(node,RefreshMatViewStmt) || IsA(node,CreateStmt) ||
+    if(IsA(node,CreateTableAsStmt) || IsA(node,RefreshMatViewStmt) ||
         IsA(node,TruncateStmt) || IsA(node,DoStmt) || IsA(node,CallStmt))cspark_pg_unsupported("local data writes and procedural business wrappers are unsupported");
     if(IsA(node,SelectStmt) && ((SelectStmt *)node)->intoClause)cspark_pg_unsupported("SELECT INTO is unsupported");
     if(IsA(node,Query))utility_guard(((Query *)node)->utilityStmt);
     if(IsA(node,ExplainStmt))utility_guard(((ExplainStmt *)node)->query);
 }
 static void utility(PlannedStmt *stmt,const char *text,bool readonly,ProcessUtilityContext context,ParamListInfo params,QueryEnvironment *env,DestReceiver *dest,QueryCompletion *completion){
-    Node *node=stmt->utilityStmt;utility_guard(node);
+    Node *node=stmt->utilityStmt;
+    if(cspark_pg_control_command){if(old_utility)old_utility(stmt,text,readonly,context,params,env,dest,completion);else standard_ProcessUtility(stmt,text,readonly,context,params,env,dest,completion);return;}
+    utility_guard(node);
+    if(cspark_pg_schema_utility(stmt,text,readonly,context,params,env,dest,completion,old_utility))return;
     if(IsA(node,CopyStmt))cspark_pg_unsupported("COPY is outside the resident frontend capability set");
     if(IsA(node,DeclareCursorStmt) && (((DeclareCursorStmt *)node)->options&(CURSOR_OPT_HOLD|CURSOR_OPT_SCROLL)))cspark_pg_unsupported("WITH HOLD/SCROLL cursors are unsupported");
     if(IsA(node,TransactionStmt)){
@@ -195,6 +219,7 @@ static void utility(PlannedStmt *stmt,const char *text,bool readonly,ProcessUtil
     if(old_utility)old_utility(stmt,text,readonly,context,params,env,dest,completion);else standard_ProcessUtility(stmt,text,readonly,context,params,env,dest,completion);
 }
 static PlannedStmt *plan_business(Query *query,const char *text,int options,ParamListInfo params) {
+    if(cspark_pg_control_command)return old_planner?old_planner(query,text,options,params):standard_planner(query,text,options,params);
     return cspark_pg_plan_business(query,text,options,params,old_planner);
 }
 void _PG_init(void){
@@ -206,6 +231,7 @@ void _PG_init(void){
     DefineCustomIntVariable("cspark.batch_rows","Result batch row limit",NULL,&cspark_batch_rows,256,1,1024,PGC_USERSET,0,NULL,NULL,NULL);
     DefineCustomIntVariable("cspark.batch_bytes","Result batch encoded byte limit",NULL,&cspark_batch_bytes,262144,256,1048576,PGC_USERSET,0,NULL,NULL,NULL);
     cspark_pg_register_runtime();
+    cspark_pg_register_ddl();
     old_analyze=post_parse_analyze_hook;post_parse_analyze_hook=analyze;old_planner=planner_hook;planner_hook=plan_business;old_utility=ProcessUtility_hook;ProcessUtility_hook=utility;
 }
 

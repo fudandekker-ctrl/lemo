@@ -36,6 +36,9 @@ struct NetworkSchedulingCallbacks {
     // Query-specific immutable capability checks, after reservation and before
     // request preparation/submission. Managed queries run this on the I/O pool.
     std::function<void(const RemoteTask &, const SchedulingWorker &)> validate_worker;
+    // A previous Worker is supplied only after its definitive busy rejection.
+    std::function<void(const RemoteTask &, const SchedulingWorker &,
+                       const std::optional<SchedulingWorker> &)> admit_attempt;
     // Required result pipeline: independent reads precede query-serial
     // confirmation. Neither phase may select an Attempt itself.
     std::function<std::vector<std::string>(const RemoteTask &, const SchedulingWorker &, const ResultManifest &)> read_result;

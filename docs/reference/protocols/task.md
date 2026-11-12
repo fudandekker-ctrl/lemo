@@ -64,7 +64,11 @@ Worker接纳后的canonical可用私有分段凭据共享公共字节；wire与�
 | Remote | v10 | 输入定位、来源分类、全部 Exchange 摘要和独立缓存资格；历史发布目标只供恢复解码 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
-当前 Worker 广告 Task 75 / Remote 10；托管集群的外层准入仍按现有 inventory 检查，派发按原生片段实际最低 Task 能力检查。
+Task 78 在既有 Task 外层携带受管表的 BIGINT identity 源字段 ID，可组合固定 Parquet 字段 ID 的 Task 77。仅受管表末端 Single 输出使用此格式。Result 的输出文件序号从零连续，允许一个成功 Attempt 交付多个候选；每个文件的 URI 由原 Attempt 和序号确定，真实分区值由 TM 验证 Parquet 后写入 Iceberg。旧任务格式和普通 Shuffle 布局继续按原合同验收。
+
+Task 79 在 HDFS 分区写入时携带上传登记服务地址。Worker 在首个 CREATE 前登记已封存的完整候选清单。
+
+当前 Worker 广告 Task 79 / Remote 10；托管集群的外层准入仍按现有 inventory 检查，派发按原生片段实际最低 Task 能力检查。
 原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
 同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../src/master/cluster/registry.cpp)。
 编码器按原生片段实际字段选用兼容版本；
@@ -698,7 +702,7 @@ Task58/59 保留 Task57 引入的 `sparse_shuffle` 与 `computation_task_protoco
 
 格式49 显式准入内部 `combine_aggr(AGGREGATE_STATE)` Window，状态列仍沿现有 native I/O 边界传输。只允许唯一原生输入的 Single 或完整 HashWindow 域，禁止与 Join、生成器、子查询、排名、TopN、Range 路由等能力混合。Worker 按精确状态类型重新绑定原生 combine_aggr，核对直接参数、回调与 bind data；实际树必须含该能力，旧格式不能借用它。一般 Window 的公开函数准入及完整分区域证明不变。
 
-Task60 同样保留 sparse_shuffle/computation_task_protocol 包装；包含格式49 叶子的不可变 region 取子计算最高版本60，不能降级为旧 Task。该能力要求 Worker Task60；现行 inventory 与 Registry 上限为76，Remote 协议仍为10。分布式扫描及验证范围见[全局窗口工作项](../../work-items/native-global-window.md)。
+Task60 同样保留 sparse_shuffle/computation_task_protocol 包装；包含格式49 叶子的不可变 region 取子计算最高版本60，不能降级为旧 Task。该能力要求 Worker Task60；现行 inventory 与 Registry 上限为79，Remote 协议仍为10。分布式扫描及验证范围见[全局窗口工作项](../../work-items/native-global-window.md)。
 
 
 ## Task63：采样 Range 边界
@@ -782,4 +786,16 @@ Worker重新推导路由键、直接输出来源和类型；缺映射、右侧�
 
 Worker 解码实际 LP 后重证 Inner/Cross 类型、两侧来源与精确端口，外连接冒充、相同端口、缺来源、旧格式携带左侧复制及篡改方向均拒绝。旧格式20/34/35/53保持原合同；固定右侧复制和分区配对仍可沿旧格式执行。PP 冻结保留计算身份和字段映射，仅对 Inner/Cross 允许受检的分布角色选择；RDD/Stage 与执行图按选中端口验证 streamed 唯一覆盖及 build 完整复制，不把两侧交换成新的关系树。
 
-格式64及包含该叶子的 Region、sparse 和结果包装最低 Task76；旧 Worker 或降级 Task 拒绝。Worker inventory 与 Registry 上限为76，Remote10、native build、叶子与消息大小预算不变。自动广播关闭、未知或超门限且无合格侧时保留原分区配对和10000任务保护，必要准备及校验始终执行。
+格式64及包含该叶子的 Region、sparse 和结果包装最低 Task76；旧 Worker 或降级 Task 拒绝。Worker inventory 与 Registry 上限为79，Remote10、native build、叶子与消息大小预算不变。自动广播关闭、未知或超门限且无合格侧时保留原分区配对和10000任务保护，必要准备及校验始终执行。
+
+## Task76：受管表候选写入
+
+`TableOutput.destination` 固定表的操作专属 data 目录，protobuf 字段3；普通结果不得携带该字段。Worker 使用 Stage/Task/Attempt 文件名独占写入并关闭后，`OutputFile.uri/sha256`（字段6/7）报告精确 URI 和完整文件摘要，其他输出字段继续报告行数/大小/端口。Master 验收 URI 必须精确匹配任务目标，拒绝其他 Attempt、未知摘要、混合意图和不完整输出，不下载表 payload。普通表输出 destination 为空只用于旧自有格式。
+
+保存 Task76 包装 `table_destination` 与一份最高 Task76 的普通表任务。以首字段区分 `table_destination` 包装与 `query` 开头的 Task76 计算任务，禁止嵌套、无表意图或空目标；Task75 结果包装与表输出互斥。Result v4 保存候选 URI/摘要，v2/v3 保留旧含义。ExecutionPlan v19 将目标纳入保存及快照身份；普通无目标计划保持 v18，不能用 v18 编码携带新目标。派发要求 Worker 至少 Task76，Remote10不变；部署仍要求同版本统一构建。表事务的状态与回收由 [Iceberg 写入合同](../../guides/tables/iceberg.md)拥有。
+
+## Task77：固定 Iceberg Parquet 读取 Schema
+
+`TaskInput.parquet_read_schema`（protobuf 字段6）仅由固定内表来源设置，完整携带真实 Iceberg 字段 ID/名字/类型/可空性，独立于计算中间列 ID。空值保持普通文件/Shuffle 原合同；同端口输入必须一致。Worker 原生按 ID 投影并检查文件 ID/类型，缺 optional 列补 NULL。
+
+保存文本 `CSPARK_TASK 77`、`read_schemas N`、逐输入 `mapped 0|1` 及非空 `read_schema`、`ordinary_task` 后嵌一份最高76的旧任务（可含75/76意图包装）；禁止内层77。总载荷预算及每 Schema 最多1000列保持生效。Protobuf、不可变快照和绑定比较都保留映射；最低 Worker Task77，旧 Worker 不能忽略后降级读取，Remote10不变。ExecutionPlan v20 仅用于含映射的计划，在每个输入范围之后保存 Schema，并纳入计划身份/计数预算；普通计划保持18/19。

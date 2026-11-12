@@ -85,6 +85,13 @@ int main(int argc, char **argv) {
             const auto stats = reader.stats();
             if (stats.status_requests != 8 || stats.range_requests != 16 || stats.range_bytes != 256)
                 throw std::runtime_error("reused reader lost counters");
+            auto independent=reader.independent_reader();
+            if(independent.status_json(argv[3]).empty() || reader.stats().status_requests!=9)
+                throw std::runtime_error("independent connection lost shared accounting");
+            reader.request_stop();
+            bool cancelled=false;
+            try {independent.read_range(argv[3],0,16);}catch(const cspark::Cancelled &) {cancelled=true;}
+            if(!cancelled)throw std::runtime_error("independent connection lost shared cancellation");
             std::cout << "PASS reused read session\n";
             return 0;
         }

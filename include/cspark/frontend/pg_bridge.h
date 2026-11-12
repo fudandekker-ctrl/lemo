@@ -4,7 +4,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* No PG pointers, OIDs, callbacks or allocation cross this ABI. All calls catch
+/* No PG pointers, callbacks or allocation cross this ABI. Numeric recovery identities are opaque. All calls catch
  * C++ exceptions before returning. Returned handles own their strings until free. */
 typedef struct CsparkPgError { char sqlstate[6]; char message[4097]; } CsparkPgError;
 typedef struct CsparkPgField {
@@ -144,6 +144,7 @@ int cspark_pg_native_signature(const char *cached, const void *bound, CsparkPgEr
 void *cspark_pg_insert_plan(const char *query, const char *target, CsparkPgError *error);
 const char *cspark_pg_plan_wire(const void *plan);
 const char *cspark_pg_source_name(const void *plan);
+const char *cspark_pg_source_table_id(const void *plan);
 uint32_t cspark_pg_field_count(const void *plan);
 int cspark_pg_field(const void *plan, uint32_t index, CsparkPgField *out);
 void cspark_pg_plan_free(void *plan);
@@ -160,6 +161,18 @@ int cspark_pg_rpc_poll(void *rpc, const char **response, CsparkPgError *error);
  * Readability follows future value/exception publication; poll remains authority. */
 int cspark_pg_rpc_wait_fd(const void *rpc);
 void cspark_pg_rpc_free(void *rpc);
+int cspark_pg_new_identity(char *out,uint32_t capacity,CsparkPgError *error);
+void *cspark_pg_ddl_start(const char *endpoint,const char *principal,const char *source,const char *action,
+    const char *origin,const char *mapping,const char *operation,const char *table_id,
+    const char *column,uint32_t type,uint32_t precision,uint32_t scale,int drop_table,uint32_t namespace_identity,uint32_t owner_identity,const CsparkPgField *columns,uint32_t count,uint32_t partition_source,CsparkPgError *error);
+void *cspark_pg_ddl_reply(void *rpc,CsparkPgError *error);
+uint32_t cspark_pg_ddl_count(const void *reply);
+const char *cspark_pg_ddl_text(const void *reply,uint32_t index,uint32_t field);
+uint32_t cspark_pg_ddl_create_namespace(const void *reply,uint32_t index);
+uint32_t cspark_pg_ddl_create_owner(const void *reply,uint32_t index);
+int cspark_pg_ddl_create_superseded(const void *reply,uint32_t index);
+void *cspark_pg_ddl_binding(const void *reply,uint32_t index,int result,CsparkPgError *error);
+void cspark_pg_ddl_free(void *reply);
 void *cspark_pg_context(const char *wire, CsparkPgError *error);
 uint32_t cspark_pg_context_count(const void *context);
 const char *cspark_pg_context_binding(const void *context, uint32_t index);

@@ -1,0 +1,355 @@
+"""Nullable-column evolution through native metadata transactions and real PG/Workers."""
+import json
+import hashlib
+from http.client import HTTPConnection
+import urllib.parse
+import pyarrow as pa
+import pyarrow.parquet as pq
+import shlex
+import sqlite3
+import struct
+import subprocess
+import sys
+import time
+from pyiceberg.table import StaticTable
+from test_pg_custom_scan import packet
+
+
+def exercise(binary, metadata, endpoint, store, root, schema, env, service, start, run,
+             object_path, query, client, frontend, reads_drained, new_client, faults, restart_frontend, enable_sql=True):
+    table = 'local.default.schema_orders'
+    quoted = '"local" "default" "schema_orders"'
+    run([binary, 'metadata-create', endpoint, table, 'schema-create', schema])
+    run([sys.executable, root.parents[1] / 'scripts/pg_frontend.py', 'bind', frontend,
+         '--schema', 'business', '--relation', 'schema_orders', '--source', 'schema_orders'])
+    query('INSERT INTO business.schema_orders SELECT user_id,amount FROM business.input')
+    query('PREPARE schema_prepared AS SELECT COUNT(*) FROM business.schema_orders')
+    reads_drained()
+
+    def head():
+        with sqlite3.connect(store / 'catalog.db') as db:
+            return db.execute("SELECT metadata FROM ice_tables WHERE name='schema_orders'").fetchone()[0]
+    before = head()
+    old = json.loads(object_path(before).read_text())
+    info = shlex.split(run([binary, 'metadata-describe', endpoint, table]))
+    column = root / 'nullable-column.txt'
+    column.write_text('1 1 "note" 3 0 0 1\n')
+    args = [binary, 'metadata-add-column', endpoint, table, 'schema-add', info[3], before,
+            str(old['current-schema-id']), column]
+    old_request = quoted + ' ' + ' '.join(json.dumps(v) for v in
+        ('schema-old-write', 'schema-old-query', info[3], before)) + ' 0 ' + str(old['current-schema-id']) + ' ' + ' '.join([info[11]] + [json.dumps(v) if (i % 6) == 1 else v for i, v in enumerate(info[12:])])
+    run([binary, 'metadata-rpc', endpoint, 'begin ' + old_request])
+    # Seal a real old-Schema candidate before DDL; commit must conflict without
+    # silently rebasing it or substituting a new NULL column.
+    values = pq.read_table(root / 'source.parquet')
+    fields = next(s for s in old['schemas'] if s['schema-id'] == old['current-schema-id'])['fields']
+    physical = pa.schema([field.with_metadata({b'PARQUET:field_id': str(fields[i]['id']).encode()})
+                          for i, field in enumerate(values.schema)])
+    candidate_file = root / 'schema-old-candidate.parquet'
+    pq.write_table(pa.Table.from_arrays(values.columns, schema=physical), candidate_file)
+    candidate = str(candidate_file)
+    if before.startswith('hdfs://'):
+        candidate = old['location'] + '/data/schema-old-write/stage-0-task-0-attempt-0.parquet'
+        target = urllib.parse.urlsplit(env['CSPARK_HDFS_ENDPOINT'])
+        conn = HTTPConnection(target.hostname, target.port, timeout=20)
+        conn.request('PUT', '/webhdfs/v1' + urllib.parse.urlsplit(candidate).path + '?op=CREATE&overwrite=false&user.name=schema-test')
+        reply = conn.getresponse();redirect = reply.getheader('Location');reply.read();assert reply.status == 307 and redirect
+        conn.close();target = urllib.parse.urlsplit(redirect);conn = HTTPConnection(target.hostname, target.port, timeout=20)
+        conn.request('PUT', target.path + '?' + target.query, body=candidate_file.read_bytes())
+        reply = conn.getresponse();reply.read();assert reply.status == 201;conn.close()
+    descriptor = '1 "schema-old-query" 0 0 0 ' + json.dumps(candidate) + ' 3 ' + str(candidate_file.stat().st_size) + ' "' + hashlib.sha256(candidate_file.read_bytes()).hexdigest() + '"'
+    run([binary, 'metadata-rpc', endpoint, 'seal ' + old_request + ' ' + descriptor])
+    held = shlex.split(run([binary, 'metadata-rpc', endpoint, 'begin-read ' + quoted + ' "schema-held" 0']))
+
+    # Suspend an already executing Portal while a different process publishes the Schema.
+    client.socket.sendall(packet(b'P', b'schema_portal_stmt\0SELECT user_id,amount FROM business.schema_orders\0' + struct.pack('!H', 0)) +
+                          packet(b'B', b'schema_portal\0schema_portal_stmt\0' + struct.pack('!HHH', 0, 0, 0)) +
+                          packet(b'E', b'schema_portal\0' + struct.pack('!I', 1)) + packet(b'H'))
+    first, errors, _, kind = client.read_until(b's')
+    assert not errors and kind == b's' and len(first) == 1, (first, errors, kind)
+    service.terminate(); service.wait(timeout=10)
+    for boundary in ('before', 'after'):
+        fault, peer = start([metadata.parent / 'metadata_fault_worker', store, boundary], 'metadata', env)
+        result = subprocess.run(list(map(str, [*args[:2], peer, *args[3:]])), capture_output=True, timeout=40)
+        assert result.returncode and fault.wait(timeout=10) == 74, ('Schema crash gate not reached', boundary, result.stderr)
+        assert (head() == before) == (boundary == 'before'), ('non-atomic Schema publication', boundary)
+    service, _ = start([metadata, endpoint, store], 'metadata', env)
+    receipt = run(args)
+    after = head()
+    current = json.loads(object_path(after).read_text())
+    assert current['current-schema-id'] != old['current-schema-id']
+    assert current['current-snapshot-id'] == old['current-snapshot-id'], 'Schema update created a snapshot'
+    assert current['last-column-id'] > old['last-column-id']
+    assert len(current['schemas']) == len(old['schemas']) + 1
+    assert [f.name for f in StaticTable.from_metadata(before).schema().fields] == ['user_id', 'amount']
+    assert [f.name for f in StaticTable.from_metadata(after).schema().fields] == ['user_id', 'amount', 'note']
+    assert all(row['note'] is None for row in StaticTable.from_metadata(after).scan().to_arrow().to_pylist())
+    client.socket.sendall(packet(b'E', b'schema_portal\0' + struct.pack('!I', 0)) + packet(b'H'))
+    rest, errors, _, kind = client.read_until(b's')
+    assert not errors and kind == b'C' and len(first + rest) == 3, (rest, errors, kind)
+    client.socket.sendall(packet(b'S')); client.read_until(b'Z')
+    for sql in ('EXECUTE schema_prepared', 'SELECT COUNT(*) FROM business.schema_orders'):
+        _, errors, _, _ = client.query(sql)
+        assert errors, ('stale PG mapping silently followed new Schema', sql)
+    conflict = subprocess.run(list(map(str, [binary, 'metadata-rpc', endpoint, 'begin ' + old_request])), capture_output=True, timeout=40)
+    assert conflict.returncode and b'concurrent schema change' in conflict.stderr.lower(), conflict.stderr
+    conflict = subprocess.run(list(map(str, [binary, 'metadata-rpc', endpoint, 'commit ' + old_request])), capture_output=True, timeout=40)
+    assert conflict.returncode and b'concurrent schema change' in conflict.stderr.lower(), conflict.stderr
+    run([binary, 'metadata-rpc', endpoint, 'abort ' + old_request])
+    historical = shlex.split(run([binary, 'metadata-rpc', endpoint,
+                                  'begin-read ' + quoted + ' "schema-historical" ' + held[8]]))
+    assert historical[5] == before and historical[7] == str(old['current-schema-id'])
+    query('ALTER FOREIGN TABLE business.schema_orders ADD COLUMN note text')
+    query('DEALLOCATE schema_prepared')
+    assert query('SELECT COUNT(*),COUNT(note) FROM business.schema_orders') == [['3', '0']]
+    assert query('SELECT COUNT(*) FROM business.schema_orders WHERE note IS NULL') == [['3']]
+    query("INSERT INTO business.schema_orders SELECT user_id,amount,'fresh'::text FROM business.input")
+    assert query('SELECT COUNT(*),COUNT(note) FROM business.schema_orders') == [['6', '3']]
+    assert query("SELECT COUNT(*) FROM business.schema_orders WHERE note='fresh'") == [['3']]
+    latest = head()
+    assert run(args) == receipt and head() == latest, 'Schema receipt replay changed head'
+    for read in ('schema-held', 'schema-historical'):
+        run([binary, 'metadata-rpc', endpoint, 'commit-read ' + quoted + ' ' + json.dumps(read)])
+    reads_drained()
+    # Expiration must preserve the metadata revision's current Schema, even when
+    # the retained snapshot was originally written under the old Schema.
+    run([binary, 'metadata-rpc', endpoint,
+         'expire ' + quoted + ' "schema-expire" ' + json.dumps(latest) + ' 2000000000000 1 2'])
+    deadline = time.monotonic() + 10
+    while shlex.split(run([binary, 'metadata-rpc', endpoint, 'maintenance-status ' + quoted + ' "schema-expire"']))[0] != 'done':
+        assert time.monotonic() < deadline, 'Schema expiration failed to converge'
+        time.sleep(.05)
+    assert query('SELECT COUNT(*),COUNT(note) FROM business.schema_orders') == [['6', '3']]
+    assert run(args) == receipt
+    if not enable_sql:
+        (root / 'schema-result.json').write_text(json.dumps({'status': 'passed', 'field_ids': True,
+            'historical_schema': True, 'running_portal_fixed': True, 'stale_pg_mapping_rejected': True,
+            'old_writer_conflict': True, 'new_worker_write': True, 'crash_before_and_after_cas': True,
+            'receipt_replay': True, 'expiration_keeps_current_schema': True}, indent=2) + '\n')
+        return service
+    query('CREATE ROLE ddl_reader')
+    query('GRANT USAGE ON SCHEMA business TO ddl_reader')
+    query('GRANT SELECT ON business.schema_orders TO ddl_reader')
+    with sqlite3.connect(store / 'catalog.db') as db:
+        admitted = db.execute('SELECT count(*) FROM ice_schema_clients').fetchone()[0]
+    query('SET ROLE ddl_reader')
+    _, errors, _, _ = client.query('ALTER TABLE business.schema_orders ADD COLUMN unauthorized bigint')
+    assert errors and errors[0]['C'] == '42501', errors
+    query('RESET ROLE')
+    with sqlite3.connect(store / 'catalog.db') as db:
+        assert db.execute('SELECT count(*) FROM ice_schema_clients').fetchone()[0] == admitted
+    # PostgreSQL relation locks remain authoritative for its local mappings.
+    client.socket.sendall(packet(b'P', b'lock_stmt\0SELECT user_id FROM business.schema_orders\0' + struct.pack('!H', 0)) +
+                          packet(b'B', b'lock_portal\0lock_stmt\0' + struct.pack('!HHH', 0, 0, 0)) +
+                          packet(b'E', b'lock_portal\0' + struct.pack('!I', 1)) + packet(b'H'))
+    first, errors, _, kind = client.read_until(b's');assert not errors and kind == b's' and len(first) == 1
+    blocked = new_client()
+    try:
+        _, errors, _, _ = blocked.query("SET lock_timeout='100ms'");assert not errors
+        _, errors, _, _ = blocked.query('ALTER TABLE business.schema_orders ADD COLUMN locked_column bigint')
+        assert errors and errors[0]['C'] == '55P03', errors
+        with sqlite3.connect(store / 'catalog.db') as db:
+            assert db.execute('SELECT count(*) FROM ice_schema_clients').fetchone()[0] == admitted
+    finally:
+        blocked.close()
+    client.socket.sendall(packet(b'E', b'lock_portal\0' + struct.pack('!I', 0)) + packet(b'H'))
+    rest, errors, _, kind = client.read_until(b's');assert not errors and kind == b'C' and len(first + rest) == 6
+    client.socket.sendall(packet(b'S'));client.read_until(b'Z')
+    query('CREATE ROLE ddl_owner')
+    query('GRANT USAGE ON SCHEMA business TO ddl_owner')
+    query('ALTER FOREIGN TABLE business.schema_orders OWNER TO ddl_owner')
+    query("CREATE FUNCTION public.ddl_equal_trap(text,text) RETURNS boolean LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'untrusted DDL lookup executed'; END $$")
+    query('CREATE OPERATOR public.= (LEFTARG=text, RIGHTARG=text, FUNCTION=public.ddl_equal_trap)')
+    query('SET ROLE ddl_owner')
+    query('SET search_path=public,pg_catalog')
+    query('ALTER TABLE business.schema_orders ADD COLUMN owner_column bigint')
+    assert query('SHOW search_path') == [['public, pg_catalog']]
+    assert query('SELECT current_user') == [['ddl_owner']]
+    query('RESET ROLE');query('RESET search_path')
+    query('PREPARE schema_sql_explicit AS SELECT user_id FROM business.schema_orders')
+    query('PREPARE schema_sql_star AS SELECT * FROM business.schema_orders')
+    sql_before = head()
+    query('ALTER TABLE business.schema_orders ADD COLUMN extra bigint')
+    assert head() != sql_before
+    assert query('SELECT COUNT(*),COUNT(extra) FROM business.schema_orders') == [['6', '0']]
+    assert len(query('EXECUTE schema_sql_explicit')) == 6
+    _, errors, _, _ = client.query('EXECUTE schema_sql_star')
+    assert errors and 'cached plan must not change result type' in errors[0]['M'], errors
+    for ddl in ('ADD COLUMN forbidden bigint NOT NULL', 'ADD COLUMN forbidden bigint DEFAULT 0',
+                'ADD COLUMN forbidden text, ADD COLUMN another text'):
+        _, errors, _, _ = client.query('ALTER TABLE business.schema_orders ' + ddl)
+        assert errors and errors[0]['C'] == '0A000', errors
+    query('BEGIN')
+    _, errors, _, _ = client.query('ALTER TABLE business.schema_orders ADD COLUMN transactional bigint')
+    assert errors and errors[0]['C'] == '25001', errors
+    query('ROLLBACK')
+    # Kill a dedicated PG backend at both remote publication boundaries. The
+    # ordinary client remains available to observe automatic recovery.
+    for boundary in ('before', 'after'):
+        ddl = new_client();killer = new_client()
+        pid_rows, errors, _, _ = ddl.query('SELECT pg_backend_pid()');assert not errors
+        pid = int(pid_rows[0][0])
+        def terminate():
+            rows, errors, _, _ = killer.query('SELECT pg_terminate_backend(' + str(pid) + ')')
+            assert not errors and rows == [['t']], (rows, errors)
+        faults['ddl_' + boundary] = terminate
+        original = head()
+        name = 'recover_' + boundary
+        try:
+            _, errors, _, _ = ddl.query('ALTER TABLE business.schema_orders ADD COLUMN ' + name + ' bigint')
+            assert errors, 'faulted DDL was acknowledged'
+        except RuntimeError as error:
+            assert str(error) == 'PG connection closed', error
+        except (EOFError, ConnectionError, OSError, struct.error):
+            pass
+        finally:
+            ddl.socket.close();killer.close()
+        assert faults['ddl_' + boundary] is None, 'DDL publication fault not reached'
+        assert (head() == original) == (boundary == 'before'), boundary
+        deadline = time.monotonic() + 10
+        while True:
+            with sqlite3.connect(store / 'catalog.db') as db:
+                pending = db.execute("SELECT count(*) FROM ice_schema_clients WHERE acknowledged=0").fetchone()[0]
+            if pending == 0: break
+            assert time.monotonic() < deadline, ('SQL DDL recovery did not converge', boundary, pending)
+            time.sleep(.05)
+        if boundary == 'after':
+            assert query('SELECT COUNT(*),COUNT(' + name + ') FROM business.schema_orders') == [['6', '0']]
+        else:
+            _, errors, _, _ = client.query('SELECT ' + name + ' FROM business.schema_orders')
+            assert errors and errors[0]['C'] == '42703', errors
+    # Restart the full PG instance with the remote commit durable and its
+    # local catalog transaction still uncommitted.
+    ddl = new_client()
+    faults['ddl_after'] = lambda: restart_frontend('stop')
+    original = head()
+    try:
+        _, errors, _, _ = ddl.query('ALTER TABLE business.schema_orders ADD COLUMN restart_column bigint')
+        assert errors, 'stopped frontend acknowledged DDL'
+    except RuntimeError as error:
+        assert str(error) == 'PG connection closed', error
+    except (EOFError, ConnectionError, OSError, struct.error):
+        pass
+    finally:
+        ddl.socket.close()
+    assert faults['ddl_after'] is None and head() != original
+    client = restart_frontend('start')
+    def drained_ddl():
+        deadline = time.monotonic() + 10
+        while True:
+            with sqlite3.connect(store / 'catalog.db') as db:
+                pending = db.execute("SELECT count(*) FROM ice_schema_clients WHERE acknowledged=0").fetchone()[0]
+            if not pending: return
+            assert time.monotonic() < deadline, ('restarted DDL recovery did not converge', pending)
+            time.sleep(.05)
+    drained_ddl()
+    assert query('SELECT COUNT(*),COUNT(restart_column) FROM business.schema_orders') == [['6', '0']]
+    # This time PG commits too, but no application acknowledgement reaches the
+    # metadata service. Restart must consume the local receipt, not add again.
+    faults['ddl_block_ack'] = True
+    query('ALTER TABLE business.schema_orders ADD COLUMN acknowledged_column bigint')
+    committed_head = head()
+    restart_frontend('stop')
+    faults['ddl_block_ack'] = False
+    client = restart_frontend('start')
+    drained_ddl()
+    assert head() == committed_head
+    assert query('SELECT COUNT(*),COUNT(acknowledged_column) FROM business.schema_orders') == [['6', '0']]
+    # A removed mapping must not let an old operation target a new same-name
+    # PG relation, even when both mappings refer to the same business table.
+    faults['ddl_block_recover'] = True
+    ddl = new_client();killer = new_client()
+    rows, errors, _, _ = ddl.query('SELECT pg_backend_pid()');assert not errors
+    pid = int(rows[0][0])
+    def terminate_replaced():
+        rows, errors, _, _ = killer.query('SELECT pg_terminate_backend(' + str(pid) + ')')
+        assert not errors and rows == [['t']]
+    faults['ddl_after'] = terminate_replaced
+    try:
+        _, errors, _, _ = ddl.query('ALTER TABLE business.schema_orders ADD COLUMN replaced_column bigint')
+        assert errors
+    except RuntimeError as error:
+        assert str(error) == 'PG connection closed', error
+    except (EOFError, ConnectionError, OSError, struct.error):
+        pass
+    finally:
+        ddl.socket.close();killer.close()
+    assert faults['ddl_after'] is None
+    with sqlite3.connect(store / 'catalog.db') as db:
+        pending = db.execute('SELECT operation,mapping FROM ice_schema_clients WHERE acknowledged=0').fetchall()
+    assert len(pending) == 1, pending
+    old_operation, old_mapping = pending[0]
+    # Add inheritance after the remote commit but before recovery. Both normal
+    # execution and recovery must retain the single-table boundary.
+    run([sys.executable, root.parents[1] / 'scripts/pg_frontend.py', 'bind', frontend,
+         '--schema', 'business', '--relation', 'ddl_child', '--source', 'schema_orders'])
+    query('ALTER FOREIGN TABLE business.ddl_child INHERIT business.schema_orders')
+    inherited_head = head()
+    with sqlite3.connect(store / 'catalog.db') as db:
+        admitted = db.execute('SELECT count(*) FROM ice_schema_clients').fetchone()[0]
+    for target in ('schema_orders', 'ddl_child'):
+        _, errors, _, _ = client.query('ALTER TABLE business.' + target + ' ADD COLUMN inherited_forbidden bigint')
+        assert errors and errors[0]['C'] == '0A000', errors
+    assert head() == inherited_head
+    with sqlite3.connect(store / 'catalog.db') as db:
+        assert db.execute('SELECT count(*) FROM ice_schema_clients').fetchone()[0] == admitted
+    faults['ddl_block_recover'] = False
+    deadline = time.monotonic() + 10
+    while True:
+        diagnostics = json.loads(query('SELECT pg_catalog.cspark_ddl_status()')[0][0])
+        if any(d['operation'] == old_operation and d['message'] and 'without inheritance' in d['message'] for d in diagnostics): break
+        assert time.monotonic() < deadline, ('inheritance recovery was not rejected', diagnostics)
+        time.sleep(.05)
+    faults['ddl_block_recover'] = True
+    query('ALTER FOREIGN TABLE business.ddl_child NO INHERIT business.schema_orders')
+    query('DROP FOREIGN TABLE business.ddl_child')
+    query('DROP FOREIGN TABLE business.schema_orders')
+    run([sys.executable, root.parents[1] / 'scripts/pg_frontend.py', 'bind', frontend,
+         '--schema', 'business', '--relation', 'schema_orders', '--source', 'schema_orders'])
+    faults['ddl_block_recover'] = False
+    deadline = time.monotonic() + 10
+    while True:
+        diagnostics = json.loads(query('SELECT pg_catalog.cspark_ddl_status()')[0][0])
+        if any(d['operation'] == old_operation and d['mapping'] == old_mapping and d['message'] and 'removed' in d['message'] for d in diagnostics): break
+        assert time.monotonic() < deadline, ('mapping replacement was not diagnosed', diagnostics)
+        time.sleep(.05)
+    # The blocked old identity must not prevent a new operation from completing.
+    query('ALTER TABLE business.schema_orders ADD COLUMN replacement_new bigint')
+    deadline = time.monotonic() + 10
+    while True:
+        with sqlite3.connect(store / 'catalog.db') as db:
+            pending = db.execute('SELECT operation FROM ice_schema_clients WHERE acknowledged=0').fetchall()
+        if not pending: break
+        assert time.monotonic() < deadline, ('old mapping blocked independent recovery', pending)
+        time.sleep(.05)
+    assert query('SELECT COUNT(*),COUNT(replacement_new) FROM business.schema_orders') == [['6', '0']]
+    assert query('SELECT COUNT(*) FROM business.schema_orders WHERE replacement_new = 1::bigint') == [['0']]
+    diagnostics = json.loads(query('SELECT pg_catalog.cspark_ddl_status()')[0][0])
+    assert any(d['operation'] == old_operation and d['outcome'] == 'mapping_removed' for d in diagnostics)
+    for name, kind in (('flag', 'boolean'), ('day_value', 'date'), ('exact_value', 'numeric(38,6)'),
+                       ('int_value', 'integer'), ('text_value', 'text')):
+        query('ALTER TABLE business.schema_orders ADD COLUMN ' + name + ' ' + kind)
+    assert query('SELECT COUNT(*),COUNT(flag),COUNT(day_value),COUNT(exact_value),COUNT(int_value),COUNT(text_value) FROM business.schema_orders') == [['6', '0', '0', '0', '0', '0']]
+    current_schema = StaticTable.from_metadata(head()).schema()
+    expressions = []
+    for field in current_schema.fields:
+        if field.name in ('user_id', 'amount'): value = field.name
+        elif field.name in ('note', 'text_value'): value = "'sql-written'::text"
+        elif field.name == 'flag': value = 'true'
+        elif field.name == 'day_value': value = "'2026-11-11'::date"
+        elif field.name == 'exact_value': value = '12345678901234567890123456789012.123456::numeric(38,6)'
+        elif field.name == 'int_value': value = '7::integer'
+        else: value = 'NULL::bigint'
+        expressions.append(value)
+    query('INSERT INTO business.schema_orders SELECT ' + ','.join(expressions) + ' FROM business.input')
+    assert query('SELECT COUNT(*),COUNT(flag),COUNT(exact_value) FROM business.schema_orders') == [['9', '3', '3']]
+    oracle_rows = StaticTable.from_metadata(head()).scan().to_arrow().to_pylist()
+    assert len(oracle_rows) == 9 and sum(row['flag'] is True for row in oracle_rows) == 3
+    reads_drained()
+    (root / 'schema-result.json').write_text(json.dumps({
+        'status': 'passed', 'field_ids': True, 'historical_schema': True,
+        'running_portal_fixed': True, 'stale_pg_mapping_rejected': True,
+        'old_writer_conflict': True, 'new_worker_write': True,
+        'crash_before_and_after_cas': True, 'receipt_replay': True,
+        'expiration_keeps_current_schema': True, 'sql_ddl_mapping_and_plan_invalidation': True, 'sql_backend_crash_recovery': True, 'sql_postmaster_crash_recovery': True, 'sql_local_commit_receipt_replay': True, 'sql_mapping_generation_fenced': True, 'sql_retired_mapping_terminal': True, 'sql_inheritance_refused_before_prepare_and_recovery': True, 'sql_scalar_types_and_new_schema_write': True, 'sql_owner_control_scope_isolated': True}, indent=2) + '\n')
+    return service

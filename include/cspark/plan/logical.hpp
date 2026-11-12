@@ -16,6 +16,7 @@ struct TableDefinition {
     std::vector<std::filesystem::path> files;
     std::vector<std::string> object_uris;
     bool empty_source = false;
+    Schema parquet_read_schema = {}; // Empty retains strict physical matching.
     Schema schema;
     std::optional<SourceSnapshot> snapshot;
     std::optional<TableStatistics> statistics;

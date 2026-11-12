@@ -92,6 +92,7 @@ std::string get(Curl &request, const std::string &url, size_t limit, bool secure
     require(curl_easy_getinfo(request.handle, CURLINFO_RESPONSE_CODE, &status) == CURLE_OK, "HTTP status unavailable");
     // Never include server bodies, redirects, URLs or user names in errors.
     if (code != CURLE_OK) throw std::runtime_error("WebHDFS: read failed or response exceeded limit");
+    if (status == 404) throw HdfsObjectNotFound();
     if (status != 200) throw std::runtime_error("WebHDFS: unexpected HTTP status " + std::to_string(status));
     return response.bytes;
 }
@@ -123,6 +124,11 @@ WebHdfsReader::WebHdfsReader(std::string endpoint, std::string logical, std::str
     authority(endpoint_.substr(scheme));
     require(user_.size() <= 256 && user_.find('\0') == std::string::npos && user_.find_first_of("\r\n") == std::string::npos,
         "invalid simple user");
+}
+WebHdfsReader WebHdfsReader::independent_reader() const {
+    auto result=*this;
+    result.session_=std::make_shared<ReadSession>();
+    return result;
 }
 std::string WebHdfsReader::url(const std::string &uri, const std::string &operation) const {
     validate_hdfs_uri(uri);
@@ -162,6 +168,9 @@ std::string WebHdfsReader::measured_get(const std::string &location, uint64_t le
 }
 std::string WebHdfsReader::status_json(const std::string &uri) const {
     return measured_get(url(uri, "GETFILESTATUS"), 1048576, false);
+}
+std::string WebHdfsReader::located_blocks_json(const std::string &uri) const {
+    return measured_get(url(uri,"GET_BLOCK_LOCATIONS")+"&offset=0&length=1",1048576,false);
 }
 std::string WebHdfsReader::read_range(const std::string &uri, uint64_t offset, uint64_t length) const {
     require(length > 0 && length <= 8388608 && offset <= INT64_MAX && length <= static_cast<uint64_t>(INT64_MAX) - offset,

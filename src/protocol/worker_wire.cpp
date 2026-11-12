@@ -33,7 +33,7 @@ bool same_file(const RemoteFile &a,const RemoteFile &b) {
         a.fallback.host==b.fallback.host && a.fallback.port==b.fallback.port && a.fallback_key==b.fallback_key && a.origin==b.origin;
 }
 bool same_input(const TaskInput &a,const TaskInput &b) {
-    return a.path==b.path && a.bytes==b.bytes && a.uri==b.uri && a.empty==b.empty && a.range==b.range;
+    return a.path==b.path && a.bytes==b.bytes && a.uri==b.uri && a.empty==b.empty && a.range==b.range && a.parquet_read_schema==b.parquet_read_schema;
 }
 bool same_block(const BroadcastBlock &a,const BroadcastBlock &b) {
     return a.input==b.input && a.producer==b.producer && a.incarnation==b.incarnation && a.port==b.port && a.partition==b.partition;
@@ -245,6 +245,7 @@ wire::TaskInput to_wire(const TaskInput &value) {
     result.set_bytes(value.bytes);
     result.set_uri(value.uri);
     result.set_empty(value.empty);
+    for(const auto &field:value.parquet_read_schema)*result.add_parquet_read_schema()=protobuf::to_wire(field);
     if (value.range) *result.mutable_range() = to_wire(*value.range);
     return result;
 }
@@ -254,6 +255,8 @@ TaskInput from_wire(const wire::TaskInput &value) {
     decoded.bytes = value.bytes();
     decoded.uri = value.uri();
     decoded.empty = value.empty();
+    if(value.parquet_read_schema_size()>1000)throw std::invalid_argument("file read schema too wide");
+    for(const auto &field:value.parquet_read_schema())decoded.parquet_read_schema.push_back(protobuf::from_wire(field));
     if (value.has_range()) decoded.range = from_wire(value.range());
     return decoded;
 }
@@ -294,12 +297,18 @@ TaskOutputPort from_wire(const wire::TaskOutputPort &value) {
 wire::TableOutput to_wire(const TableOutput &value) {
     wire::TableOutput result;
     result.set_port(value.port);
+    result.set_destination(value.destination);
+    result.set_identity_partition_source(value.identity_partition_source);
+    result.set_upload_registry(value.upload_registry);
     for (const auto &item : value.schema) *result.add_schema() = to_wire(item);
     return result;
 }
 TableOutput from_wire(const wire::TableOutput &value) {
     TableOutput decoded{};
     decoded.port = value.port();
+    decoded.destination = value.destination();
+    decoded.identity_partition_source = value.identity_partition_source();
+    decoded.upload_registry = value.upload_registry();
     for (const auto &item : value.schema()) decoded.schema.push_back(from_wire(item));
     return decoded;
 }
@@ -429,6 +438,7 @@ wire::OutputFile to_wire(const OutputFile &value) {
     result.set_path(value.path.string());
     result.set_rows(value.rows);
     result.set_bytes(value.bytes);
+    result.set_uri(value.uri); result.set_sha256(value.sha256);
     result.set_port(value.port);
     return result;
 }
@@ -438,6 +448,7 @@ OutputFile from_wire(const wire::OutputFile &value) {
     decoded.path = value.path();
     decoded.rows = value.rows();
     decoded.bytes = value.bytes();
+    decoded.uri = value.uri(); decoded.sha256 = value.sha256();
     decoded.port = value.port();
     return decoded;
 }

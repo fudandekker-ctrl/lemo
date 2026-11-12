@@ -2,6 +2,7 @@
 #include "../saved_artifact_fixture.hpp"
 #include "../native_resource_fixture.hpp"
 #include "../../src/protocol/worker_wire.hpp"
+#include "../../src/protocol/task_replay.hpp"
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/transport/server.hpp"
@@ -68,6 +69,15 @@ void failure_roundtrip() {
     status={"succeeded",1,{},{},{}};rejects([&]{protobuf::to_wire(status);});
 }
 void result_port_roundtrip(TaskSpec task) {
+    static bool mapped_checked=false;
+    if(!mapped_checked && !task.inputs.empty()) {
+        mapped_checked=true;auto mapped=task;for(auto &input:mapped.inputs)input.parquet_read_schema={{7,"x",{TypeKind::BigInt},true}};
+        const auto wire=encode_task_spec(mapped);
+        if(mapped.computation_base) {const auto parts=task_text_parts(mapped);require(parts.prefix+*parts.computation+parts.suffix==wire,"mapped replay parts lost wrapper");}
+        require(required_task_protocol(mapped)==77 && !task_protocol_compatible(mapped,76),"mapped input admitted old Worker");
+        require(encode_task_spec(decode_task_spec(wire))==wire && encode_task_spec(protobuf::from_wire(protobuf::to_wire(mapped)))==wire &&
+                encode_task_spec(make_task_spec_snapshot(mapped))==wire,"mapped read contract lost in codec");
+    }
     const auto ordinary=encode_task_spec(task);
     const auto required=std::max(75u,required_task_protocol(task));
     task.result_port=task.output_ports.front().port;
@@ -130,6 +140,53 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
         owned.spec.computation_base=make_task_computation_base(*owned.spec.native_fragment);
         owned.spec.native_fragment.reset();
         validate_task_spec(owned.spec);
+        if(!owned.spec.inputs.empty()) {
+            auto mapped=owned.spec;for(auto &input:mapped.inputs)input.parquet_read_schema={{7,"x",{TypeKind::BigInt},true}};
+            for(bool table:{false,true}) {
+                auto intent=mapped;intent.table_output.reset();intent.result_port.reset();
+                if(table)intent.table_output=TableOutput{intent.output_ports.front().port,owned.spec.computation_base->fragment().output_schema,"/iceberg/data/operation"};
+                else intent.result_port=intent.output_ports.front().port;
+                const auto parts=task_text_parts(intent);
+                require(parts.prefix+*parts.computation+parts.suffix==encode_task_spec(intent),"77 and result/table shared replay differed");
+                require(encode_task_spec(decode_task_spec(parts.prefix+*parts.computation+parts.suffix))==encode_task_spec(intent),"mapped intent replay rejected");
+                if(table) {
+                    const auto &schema=intent.table_output->schema;
+                    const auto field=std::find_if(schema.begin(),schema.end(),[](const auto &column){
+                        return column.type.kind==TypeKind::BigInt;
+                    });
+                    if(field!=schema.end()) {
+                        intent.table_output->identity_partition_source=field->id;
+                        const auto text=encode_task_spec(intent);
+                        const auto partitioned=task_text_parts(intent);
+                        require(required_task_protocol(intent)==78 && !task_protocol_compatible(intent,77),
+                                "partitioned table output admitted old Worker");
+                        require(partitioned.prefix+*partitioned.computation+partitioned.suffix==text &&
+                                encode_task_spec(decode_task_spec(text))==text &&
+                                encode_task_spec(protobuf::from_wire(protobuf::to_wire(intent)))==text,
+                                "partition source lost in Task codec");
+                        ResultManifest files{intent.identity,{},true};
+                        for(uint32_t index=0;index<2;++index)
+                            files.outputs.push_back({index,output_file_name(intent.table_output->port,index),1,20,
+                                intent.table_output->port,table_candidate_uri(*intent.table_output,intent.identity,index),
+                                std::string(64,'a')});
+                        validate_result_layout(intent,files);
+                        files.outputs[1].partition=0;
+                        rejects([&]{validate_result_layout(intent,files);});
+                        intent.table_output->destination="hdfs://warehouse/tables/t/data/op";
+                        intent.table_output->upload_registry="127.0.0.1:7001";
+                        const auto registered=encode_task_spec(intent);
+                        const auto registered_parts=task_text_parts(intent);
+                        require(required_task_protocol(intent)==79 && !task_protocol_compatible(intent,78),
+                                "upload intent admitted old Worker");
+                        require(registered_parts.prefix+*registered_parts.computation+registered_parts.suffix==registered &&
+                                encode_task_spec(decode_task_spec(registered))==registered &&
+                                encode_task_spec(protobuf::from_wire(protobuf::to_wire(intent)))==registered,
+                                "upload registry lost in Task codec");
+                    }
+                }
+            }
+        }
+
         require(encode_remote_task(owned)==expected,"admission base changed canonical replay bytes");
         require(required_task_protocol(owned.spec)==required_task_protocol(raw.spec),
             "admission base changed sparse wrapper or computation capability");

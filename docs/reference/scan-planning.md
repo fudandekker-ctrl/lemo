@@ -106,12 +106,10 @@ master 仍读取本地页脚固定 Schema、统计和行组，把文件及元信
 | 规划匹配 | [query.cpp](../../src/native_planning/query.cpp) 的 `compile_native_query` 来源绑定 核对版本身份；[SourceSnapshot](../../include/cspark/common/source_snapshot.hpp) 只有 table_id/catalog_revision/metadata_uri/snapshot_id，不含事务身份或释放能力 |
 | 普通/内部来源 | [scan.cpp](../../src/table/scan.cpp) 的 `ScanPlanner::plan` 仅 load+plan；[internal.cpp](../../src/table/internal.cpp) 从固定 CatalogSnapshot 校验并展开文件。内部历史引用保护与外部不可变约定不能混称读租约 |
 | 独立 Iceberg pin | [service.cpp](../../src/transaction/iceberg/service.cpp) 先 begin_read_transaction，后 describe/PlanFiles；[sqlite_store.cpp](../../src/catalog/iceberg/sqlite_store.cpp) 持久写 ice_reads，以 Catalog/transaction ID 记录事务与私有 pin 映射，提交/回滚原子更新终态与保护，is_pinned 只认可未释放记录，没有到期字段或自动回收 |
-| 管理入口 | [metadata_execution.cpp](../../src/cli/metadata_execution.cpp) 提供 begin-read/commit-read/abort-read 事务管理调用；执行入口的事务自动收尾尚未接入 |
-| resident 退出 | [cluster.cpp](../../src/cli/cluster.cpp) 绑定描述使用无 pin 的 table-describe；类型推导按绑定 URI 使用 DescribeTableVersion；执行规划的来源适配按固定 revision 开始只读事务并生成 transaction ID，返回 TableDefinition 时仅保留版本/Schema/文件。Query 解析接口不承接读取保护；[pg_gateway.cpp](../../src/frontend/pg_gateway.cpp) 的 Context 析构与 Session 清理不释放它。该路径保守保留，与现有指南一致 |
+| 管理入口 | [metadata_execution.cpp](../../src/cli/metadata_execution.cpp) 提供 begin-read/commit-read/abort-read 事务管理调用；另提供 cancel-read 获取取消围栏；自动收尾由入口读取作用域承担 |
+| resident 退出 | [metadata_read_scope.cpp](../../src/cli/metadata_read_scope.cpp) 在获取前持久登记事务身份，以通用生命周期附件跟随编译与执行；本地退出且 Registry 确认所有精确 Worker 关闭后才结束 TM 事务。恢复不以 Registry 空或成员丢失作为退出证据；详细合同与验证边界统一见[可恢复读取作用域](../design/metadata.md#可恢复读取作用域) |
 
-服务在读取事务登记后仍可能因不支持的布局/delete files 或文件扫描失败而无法返回描述；传输丢回复同样可能留下已登记事务。read_context 现仅取描述；执行规划重复或重试开始事务时仍可能再次分配事务身份，当前没有端到端的获取去重与失败回收合同。这里确认的是持有保留及其原因，不是数据错误或已测得的泄漏速率；保留量、存储增长和取消时序尚未测量。
-
-已阅读 [iceberg_store_test.cpp](../../tests/catalog/iceberg_store_test.cpp) 的事务重启后固定版本、终态重放、保护隔离和原子回滚断言，以及 [metadata_runtime_test.cpp](../../tests/catalog/metadata_runtime_test.cpp) 的描述不创建事务和事务生命周期场景。它们不证明 resident 在绑定失败、丢回复、取消或停服时自动释放。未审计 Hudi cleaner、任意远程 Catalog 保留机制、全部 FileIO 生命周期或固定上游的快照过期实现；本次没有迁移或修改这些机制。
+服务在事务登记后仍可能因 describe/PlanFiles 失败或回复丢失而无法返回。作用域保留每次已申请身份，规划失败使用持久取消围栏阻止迟到 Begin；结束回复丢失按原身份重放。未登记作用域的旧活跃事务保持保护。未审计 Hudi cleaner 或任意远程 Catalog 保留机制，不据此宣称通用来源自动回收。
 
 ### 描述与读取保护的机制依据
 
@@ -119,7 +117,7 @@ master 仍读取本地页脚固定 Schema、统计和行组，把文件及元信
 
 同时读取固定 DuckDB 2.0.0 源码包的 `src/planner/binder/tableref/bind_table_function.cpp` 与 `test/api/capi/v1/capi_table_functions.cpp`：Binder 通过 table function 的 bind 回调取得列名/类型，计算回调独立。继续使用现有 Schema 代理，只对已验证的 analysis-only 模板放开执行文件集合要求；真实执行仍严格要求固定来源，未用假路径或伪造空源代替描述。
 
-`SqliteStore::acquire_read/release_read` 继续是已有持久读取保护的权威。执行规划仍可能取得并保守保留 pin；QueryService、SourceSnapshot 和 Worker 不增加持有、续租、释放或恢复能力。自动事务超时、读取资格失效及快照文件 GC 尚未实现，不据本次接口拆分宣称这些机制已闭合。
+`SqliteStore` 继续是事务与私有保护的权威；入口持久作用域只保存交接责任。QueryService 使用通用附件，SourceSnapshot 和 Worker 不携带事务/pin 身份。不增加事务超时释放；内部表版本失效及快照文件 GC 见[持久维护合同](../design/metadata.md#内表快照过期与文件-gc)，不扩展到外部来源。
 
 
 ## 精确远端 Parquet 文件注册

@@ -641,6 +641,7 @@ static void verify_mapping(Oid relid,const char *wire) {
     void *volatile binding=NULL;CsparkPgError error;volatile Relation relation=NULL;uint32_t i;
     binding=cspark_pg_binding(wire,&error);if(!binding)cspark_pg_abi_error(&error);
     PG_TRY();{
+        if(strcmp(cspark_pg_mapped_table_id(relid),cspark_pg_source_table_id(binding)))cspark_pg_unsupported("foreign table identity changed or missing; rebind before reprepare");
         relation=table_open(relid,AccessShareLock);
         if(RelationGetDescr(relation)->natts!=(int)cspark_pg_field_count(binding))cspark_pg_unsupported("foreign table Schema width differs from fixed source");
         for(i=0;i<cspark_pg_field_count(binding);++i){CsparkPgField field;Form_pg_attribute attr=TupleDescAttr(RelationGetDescr(relation),i);

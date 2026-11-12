@@ -4,9 +4,14 @@
 #include <memory>
 #include <string>
 #include <filesystem>
+#include <stdexcept>
 #include "cspark/storage/immutable_file.hpp"
 
 namespace cspark {
+class HdfsObjectNotFound : public std::runtime_error {
+public:
+    HdfsObjectNotFound() : std::runtime_error("WebHDFS: object not found") {}
+};
 // Logical hdfs://authority/absolute-path identity; WebHDFS HTTP endpoint is
 // configured separately (the HDFS RPC port is not its HTTP port).
 void validate_hdfs_uri(const std::string &uri);
@@ -22,8 +27,11 @@ public:
     // Permanent, thread-safe cancellation. Copies share the same stop state.
     void request_stop() const noexcept;
     HdfsReadStats stats() const noexcept;
+    // Independent connection; cancellation and accounting remain shared.
+    WebHdfsReader independent_reader() const;
     // Bounded raw FileStatus JSON; caller must validate its fields before use.
     std::string status_json(const std::string &uri) const;
+    std::string located_blocks_json(const std::string &uri) const;
     // Exact nonempty range, max 8 MiB; rejects short reads and non-200 status.
     std::string read_range(const std::string &uri, uint64_t offset, uint64_t length) const;
     // Private query-result namespace only. CREATE never overwrites an existing

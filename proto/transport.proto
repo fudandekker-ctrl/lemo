@@ -164,6 +164,7 @@ service Cluster {
   rpc QueryArtifact(.cspark.wire.QueryId) returns (.cspark.wire.QueryArtifact);
   rpc CancelQuery(.cspark.wire.QueryId) returns (.cspark.wire.Ack);
   rpc ReleaseQuery(.cspark.wire.QueryId) returns (.cspark.wire.Ack);
+  rpc SchemaControl(.cspark.wire.SchemaControlRequest) returns (.cspark.wire.SchemaControlResponse);
   rpc ReadContext(.cspark.wire.ReadContextRequest) returns (.cspark.wire.ReadContextResponse);
   rpc OpenResult(.cspark.wire.OpenResultRequest) returns (.cspark.wire.ResultDescriptor);
   rpc FetchBatch(.cspark.wire.FetchBatchRequest) returns (.cspark.wire.FetchBatchResponse);
@@ -325,12 +326,76 @@ message MetadataNamespaceProperties { string operation = 1; string catalog = 2; 
 message MetadataAttachmentRequest { string operation = 1; string name = 2; string connector = 3; string root = 4; }
 message MetadataDetachRequest { string operation = 1; string name = 2; }
 message MetadataCreateRequest { MetadataTable table = 1; string operation = 2; repeated ColumnField schema = 3; }
-message MetadataBeginReadTransactionRequest { MetadataTable table = 1; string transaction_id = 2; int64 revision = 3; }
+message MetadataIntegerEquality { uint32 field_id = 1; sint64 value = 2; }
+message MetadataBeginReadTransactionRequest {
+  MetadataTable table = 1;
+  string transaction_id = 2;
+  int64 revision = 3;
+  string expected_table_id = 4;
+  MetadataIntegerEquality integer_equality = 5;
+}
 message MetadataReadTransactionRequest { MetadataTable table = 1; string transaction_id = 2; }
+message MetadataWriteAttempt { MetadataWrite write = 1; MetadataFile file = 2; string worker = 3; bool closed = 4; string previous_worker = 5; bool partitioned = 6; repeated MetadataFile closed_files = 7; }
+message MetadataUploadIntent { string root = 1; string worker = 2; repeated MetadataFile files = 3; }
 message MetadataSealRequest { MetadataWrite write = 1; repeated MetadataFile files = 2; }
 message MetadataLayoutRequest { MetadataTable table = 1; string metadata_uri = 2; }
 message MetadataDescribeVersionRequest { MetadataTable table = 1; string metadata_uri = 2; }
+message MetadataExpirationRequest {
+  MetadataTable table = 1; string operation = 2; string expected_metadata = 3;
+  int64 older_than_ms = 4; int32 retain_last = 5; int32 retain_metadata = 6;
+}
+message MetadataExpirationPreview { string metadata = 1; repeated int64 expired_snapshots = 2; }
+message MetadataMaintenanceRequest { MetadataTable table = 1; string operation = 2; }
+message MetadataMaintenanceResult { string state = 1; string metadata = 2; string error = 3; }
+message MetadataDropRequest {
+  MetadataTable table = 1; string operation = 2; string expected_table_id = 3;
+  string expected_metadata = 4; string mode = 5;
+}
+message MetadataDropStatusRequest { string operation = 1; }
+message MetadataDropResult {
+  string operation = 1; string table_id = 2; string metadata = 3;
+  string mode = 4; string state = 5; string error = 6;
+}
+message SqlCreateMapping {
+  uint32 namespace_identity = 1;
+  repeated ColumnField columns = 2;
+  uint32 owner_identity = 3;
+  uint32 identity_partition_source = 4;
+}
+// Bounded control-plane DDL. Origin/mapping are opaque client identities.
+message SchemaControlRequest {
+  string principal = 1; string source = 2; string action = 3;
+  string origin = 4; string mapping = 5; string operation = 6;
+  string table_id = 7; string column_name = 8; DataType column_type = 9;
+  MetadataTable table = 10;
+  bool drop_table = 11;
+  SqlCreateMapping create = 12;
+}
+message SchemaControlItem {
+  string operation = 1; string mapping = 2; string source = 3;
+  string state = 4; MetadataRead base = 5; MetadataRead result = 6;
+  MetadataDropResult drop = 7;
+  uint32 create_namespace_identity = 8;
+  bool create_superseded = 9;
+  uint32 create_owner_identity = 10;
+  string create_owner = 11;
+}
+message SchemaControlResponse { repeated SchemaControlItem items = 1; ResultError error = 2; }
+message MetadataAddColumnRequest {
+  MetadataTable table = 1; string operation = 2; string expected_table_id = 3;
+  string expected_metadata = 4; int32 expected_schema_id = 5;
+  string column_name = 6; DataType column_type = 7;
+}
 service Metadata {
+  rpc SchemaControl(.cspark.wire.SchemaControlRequest) returns (.cspark.wire.SchemaControlResponse);
+  rpc AddNullableColumn(.cspark.wire.MetadataAddColumnRequest) returns (.cspark.wire.MetadataRead);
+  rpc SchemaChangeStatus(.cspark.wire.MetadataAddColumnRequest) returns (.cspark.wire.Ack);
+  rpc AbortSchemaChange(.cspark.wire.MetadataAddColumnRequest) returns (.cspark.wire.Ack);
+  rpc DropTable(.cspark.wire.MetadataDropRequest) returns (.cspark.wire.MetadataDropResult);
+  rpc DropTableStatus(.cspark.wire.MetadataDropStatusRequest) returns (.cspark.wire.MetadataDropResult);
+  rpc PreviewExpiration(.cspark.wire.MetadataExpirationRequest) returns (.cspark.wire.MetadataExpirationPreview);
+  rpc ExpireSnapshots(.cspark.wire.MetadataExpirationRequest) returns (.cspark.wire.MetadataMaintenanceResult);
+  rpc MaintenanceStatus(.cspark.wire.MetadataMaintenanceRequest) returns (.cspark.wire.MetadataMaintenanceResult);
   rpc ListCatalogs(.cspark.wire.Empty) returns (.cspark.wire.CatalogsResponse);
   rpc DescribeCatalog(.cspark.wire.MetadataName) returns (.cspark.wire.MetadataCatalogDescription);
   rpc ListNamespaces(.cspark.wire.MetadataName) returns (.cspark.wire.NamespacesResponse);
@@ -353,7 +418,10 @@ service Metadata {
   rpc BeginReadTransaction(.cspark.wire.MetadataBeginReadTransactionRequest) returns (.cspark.wire.MetadataRead);
   rpc CommitReadTransaction(.cspark.wire.MetadataReadTransactionRequest) returns (.cspark.wire.Empty);
   rpc AbortReadTransaction(.cspark.wire.MetadataReadTransactionRequest) returns (.cspark.wire.Empty);
+  rpc CancelReadAcquisition(.cspark.wire.MetadataReadTransactionRequest) returns (.cspark.wire.Empty);
   rpc BeginWrite(.cspark.wire.MetadataWrite) returns (.cspark.wire.Empty);
+  rpc RecordWriteAttempt(.cspark.wire.MetadataWriteAttempt) returns (.cspark.wire.Empty);
+  rpc RegisterAttemptUploads(.cspark.wire.MetadataUploadIntent) returns (.cspark.wire.Empty);
   rpc SealWrite(.cspark.wire.MetadataSealRequest) returns (.cspark.wire.Empty);
   rpc CommitWrite(.cspark.wire.MetadataWrite) returns (.cspark.wire.MetadataRead);
   rpc WriteStatus(.cspark.wire.MetadataWrite) returns (.cspark.wire.Ack);

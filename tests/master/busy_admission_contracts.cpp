@@ -18,6 +18,7 @@ struct BusyProbe {
     std::array<unsigned,2> released{{0,0}};
     std::atomic<bool> terminal_ready{false}, cancelled_after_release{false};
     std::atomic<unsigned> first_calls{0},second_calls{0},selected{0},prepared{0};
+    bool admission_busy = false;
     AsyncGate accepted, first;
     std::string mode;
     std::chrono::steady_clock::time_point epoch=std::chrono::steady_clock::now();
@@ -80,6 +81,23 @@ NetworkSchedulingCallbacks callbacks(BusyProbe &probe,std::atomic<bool> &cancell
     hooks.submit_fenced=[](const auto &send){send();};hooks.acquire_dispatch=[] {return std::make_shared<int>(1);};
     hooks.event=[](const auto &){};
     hooks.prepare_task=[&](RemoteTask task){++probe.prepared;return make_remote_task_snapshot(std::move(task));};
+    hooks.admit_attempt=[&](const RemoteTask &task, const SchedulingWorker &worker,
+                           const std::optional<SchedulingWorker> &previous) {
+        std::lock_guard<std::mutex> lock(probe.mutex);
+        const auto prior=std::find_if(probe.requests.rbegin(),probe.requests.rend(),[&](const auto &entry) {
+            return entry.second.spec.identity==task.spec.identity;
+        });
+        if (prior==probe.requests.rend()) {
+            check(!previous,"new Attempt inherited a rejected Worker");
+            if (probe.mode=="credit" && !probe.admission_busy) {
+                probe.admission_busy = true;
+                throw WorkerBusy("test busy admission dependency");
+            }
+        } else if (prior->second.registration!=worker.registration) {
+            check(previous && previous->registration==prior->second.registration,
+                  "Busy re-selection lost its definitive prior Worker binding");
+        }
+    };
     hooks.read_result=[](const auto &,const auto &,const auto &){return std::vector<std::string>{std::string(64,'a')};};
     hooks.confirm_result=[&](const auto &,const auto &,const auto &,const auto &){return PreparedTaskResult{[&]{++probe.selected;}};};
     return hooks;
@@ -169,6 +187,7 @@ void run(const std::string &mode) {
         }
     }
     if(mode=="late")check(posted && terminal_posted,"late old Worker status was not injected");
+    if(mode=="credit")check(probe.admission_busy,"admission dependency saturation was not exercised");
     if(mode!="cancel")query->detach();
     std::cout<<"PASS busy admission "<<mode<<'\n';
 }

@@ -1,6 +1,6 @@
-# 内部表 transaction
+# 旧自有格式内部表 transaction
 
-本页从[元信息与表访问设计](metadata.md#内部事务表与外部表访问)链接，是内部表事务的详细设计。内部表、外部事务表、外部非事务表分开；本页只规定内部表。操作入口见[使用说明](../guides/tables/internal.md)，测试选择及验证要求见[测试规则](../testing/README.md)。
+本页规定旧 `CSPARK_INTERNAL_TABLE` 格式的兼容读取、提交、恢复与回收，不再作为新内部表的格式发展方向。新内部表采用标准 Iceberg v2，由独立元信息服务管理，职责见[元信息设计](metadata.md#内部事务表与外部表访问)，接口及恢复见[Iceberg 指南](../guides/tables/iceberg.md)。旧库、快照和操作记录不自动迁移，两条路径不双写表头。操作入口见[使用说明](../guides/tables/internal.md)，测试选择及验证要求见[测试规则](../testing/README.md)。
 
 ## 存储与事务模型
 

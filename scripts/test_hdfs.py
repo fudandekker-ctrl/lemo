@@ -227,8 +227,8 @@ try:
         before_connections = len(connections)
         before_requests = len(requests)
         assert run(operation='reuse-session') == b'PASS reused read session\n'
-        assert len(requests) - before_requests == 40
-        assert len(connections) - before_connections == 2, 'NN/DataNode connections not reused'
+        assert len(requests) - before_requests == 41
+        assert len(connections) - before_connections == 3, 'shared session or independent NN connection not reused'
         assert json.loads(run(operation='status'))['FileStatus']['length'] == len(payload)
         for mode in ('missing', 'denied', 'short', 'overlong', 'loop', 'bad-redirect'):
             run('hdfs://cluster/' + mode, success=False)

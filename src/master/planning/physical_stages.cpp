@@ -80,7 +80,7 @@ struct ComputationContext : VisitContext {
         PlanInputPort read; read.port = port; read.kind = PartitionReadKind::Source;
         for (const auto &slice : split.slices) {
             const auto &fixed = source.ranges.at(slice.range);
-            PlanInput input;
+            PlanInput input;input.parquet_read_schema=source.parquet_read_schema;
             input.uri = fixed.location.find("://") == std::string::npos ?
                 "file://" + std::filesystem::absolute(fixed.location).lexically_normal().string() : fixed.location;
             const auto range = slice.rows ? slice.rows : fixed.rows;
@@ -88,7 +88,7 @@ struct ComputationContext : VisitContext {
             read.inputs.push_back(static_cast<uint32_t>(task.inputs.size())); task.inputs.push_back(std::move(input));
         }
         if (source.empty) {
-            PlanInput input; input.empty = true;
+            PlanInput input; input.empty = true;input.parquet_read_schema=source.parquet_read_schema;
             read.inputs.push_back(static_cast<uint32_t>(task.inputs.size())); task.inputs.push_back(std::move(input));
         }
         task.input_ports.push_back(std::move(read));

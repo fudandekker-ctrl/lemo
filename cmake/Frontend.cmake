@@ -52,7 +52,7 @@ file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/patches/postgresql/0001-portal-engine.p
 if(NOT pg_portal_patch STREQUAL expected_portal_patch)
   message(FATAL_ERROR "PG Portal patch differs from installed build; provision a fresh PG installation")
 endif()
-add_library(cspark_pg MODULE src/frontend/pg/resident.c src/frontend/pg/plan_adapter.c src/frontend/pg/runtime.c)
+add_library(cspark_pg MODULE src/frontend/pg/resident.c src/frontend/pg/plan_adapter.c src/frontend/pg/runtime.c src/frontend/pg/ddl.c)
 target_compile_options(cspark_pg PRIVATE -Wall -Wextra)
 target_include_directories(cspark_pg PRIVATE include)
 target_include_directories(cspark_pg SYSTEM PRIVATE "${CSPARK_PG_SERVER_INCLUDE}")

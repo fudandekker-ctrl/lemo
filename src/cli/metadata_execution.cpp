@@ -1,10 +1,18 @@
 #include "cspark/cli/metadata_execution.hpp"
 #include "cspark/catalog/metadata_client.hpp"
+#include "cspark/storage/immutable_file.hpp"
+#include "../common/durable_metadata.hpp"
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#include <set>
 #include <iomanip>
 #include <fstream>
 #include <sstream>
 #include <iostream>
+#include <filesystem>
 namespace cspark {
+namespace fs = std::filesystem;
 namespace {
 void require(bool ok, const std::string &s) {
     if (!ok)
@@ -13,7 +21,99 @@ void require(bool ok, const std::string &s) {
 MetadataTable parse_table(const std::string &s) {
     return resolve_metadata_table(s);
 }
+class WriteLock {
+  public:
+    explicit WriteLock(const fs::path &directory) {
+        fd_ = ::open((directory / "lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+        if (fd_ < 0) throw std::runtime_error("cannot open metadata write lock");
+        if (::flock(fd_, LOCK_EX)) { ::close(fd_); throw std::runtime_error("cannot lock metadata write"); }
+    }
+    ~WriteLock() { ::close(fd_); }
+    WriteLock(const WriteLock &) = delete;
+    WriteLock &operator=(const WriteLock &) = delete;
+  private:
+    int fd_;
+};
+void immutable_record(const fs::path &path, const std::string &text) {
+    if (fs::exists(path)) {
+        require(fs::is_regular_file(fs::symlink_status(path)) && fs::file_size(path) == text.size(),
+                "metadata handoff record changed");
+        std::ifstream in(path, std::ios::binary);
+        const std::string previous((std::istreambuf_iterator<char>(in)), {});
+        require(!in.bad() && previous == text, "metadata handoff operation reused with different content");
+    } else {
+        publish_local_bytes(text, path);
+    }
+}
+MetadataRead resume_write(MetadataClient &client, const MetadataWrite &write, const fs::path &job) {
+    std::ifstream selected(job / "metadata-selected.txt");
+    auto files = metadata_files(selected);
+    selected >> std::ws;
+    require(selected.eof(), "selected handoff unavailable; computation is never implicitly restarted");
+    // Begin is idempotent, including after a successful publication. A status
+    // NotFound alone must not be mistaken for another missing dependency.
+    client.begin(write);
+    auto state = client.status(write);
+    if (state == "preparing") {
+        client.seal(write, files);
+    }
+    try { return client.commit(write); }
+    catch (const NetworkError &) { return client.commit(write); }
+    catch (const MetadataError &error) {
+        if (error.code != MetadataErrorCode::Unknown) throw;
+        // Same identity: the server checks its atomic receipt before any retry.
+        return client.commit(write);
+    }
+}
 } // namespace
+void prepare_metadata_output(const Endpoint &endpoint,const fs::path &root,const MetadataWrite &write) {
+    require(!write.operation.empty() && write.operation.size()<=128 &&
+        write.operation.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")==std::string::npos,
+        "invalid metadata operation");
+    const auto job=fs::absolute(root/write.operation).lexically_normal();
+    fs::create_directories(job);
+    for(auto p=job;p!=p.root_path();p=p.parent_path())durable_metadata::sync_directory(p);
+    WriteLock lock(job);
+    std::ostringstream request;metadata_write(request,write);request << '\n';
+    immutable_record(job/"metadata-write.txt",request.str());
+    MetadataClient(endpoint).begin(write);
+}
+MetadataRead commit_metadata_output(const Endpoint &endpoint, const fs::path &root,
+    const MetadataWrite &write, const std::vector<ResultManifest> &selected) {
+    require(!write.operation.empty() && write.operation.size() <= 128 &&
+            write.operation.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == std::string::npos,
+            "invalid metadata write operation");
+    require(!selected.empty(), "missing selected metadata output");
+    std::vector<MetadataFile> files;
+    std::set<uint32_t> tasks;
+    std::set<fs::path> paths;
+    const auto stage = selected.front().identity.stage_id;
+    for (const auto &manifest : selected) {
+        const auto &id = manifest.identity;
+        require(id.query_id == write.query && id.stage_id == stage && tasks.insert(id.task_id).second &&
+                manifest.table_output && !manifest.outputs.empty(), "mixed or duplicate selected metadata Task/Attempt");
+        for(const auto &file:manifest.outputs) {
+            require(paths.insert(file.path).second, "duplicate selected metadata path");
+            require(!file.uri.empty() && file.sha256.size()==64, "missing closed table candidate");
+            files.push_back({write.query,id.stage_id,id.task_id,id.attempt_id,file.uri,
+                             file.rows,file.bytes,file.sha256});
+        }
+    }
+    const auto job = fs::absolute(root / write.operation).lexically_normal();
+    fs::create_directories(job);
+    for (auto path = job; path != path.root_path(); path = path.parent_path())
+        durable_metadata::sync_directory(path);
+    WriteLock lock(job);
+    std::ostringstream request, selection;
+    metadata_write(request, write); request << '\n';
+    metadata_files(selection, files); selection << '\n';
+    // Persist both before the first remote mutation. A failed/unknown call never
+    // authorizes deleting data or starting a new logical operation.
+    immutable_record(job / "metadata-write.txt", request.str());
+    immutable_record(job / "metadata-selected.txt", selection.str());
+    MetadataClient client(endpoint);
+    return resume_write(client, write, job);
+}
 bool run_metadata_cli(int argc, char **argv) {
     if (argc < 2 || std::string(argv[1]).rfind("metadata-", 0) != 0)
         return false;
@@ -98,16 +198,50 @@ bool run_metadata_cli(int argc, char **argv) {
         else { metadata_table_info(std::cout, client.describe_table(t)); std::cout << '\n'; }
         return true;
     }
+    if(command=="metadata-add-column" || command=="metadata-schema-status" || command=="metadata-schema-abort") {
+        require(argc==9,"metadata-add-column|metadata-schema-status|metadata-schema-abort ENDPOINT TABLE OPERATION TABLE_ID METADATA SCHEMA_ID COLUMN_SCHEMA_FILE");
+        MetadataAddColumn request;request.table=parse_table(argv[3]);request.operation=argv[4];request.table_id=argv[5];request.metadata=argv[6];request.schema_id=std::stoi(argv[7]);
+        std::ifstream file(argv[8]);auto column=metadata_schema(file);file>>std::ws;
+        require(file.eof() && column.size()==1 && column[0].nullable,"one nullable column required; ID is allocated by Iceberg");
+        request.name=column[0].name;request.type=column[0].type;
+        if(command=="metadata-add-column")metadata_read(std::cout,client.add_nullable_column(request));
+        else if(command=="metadata-schema-status")std::cout<<client.schema_change_status(request);
+        else {client.abort_schema_change(request);std::cout<<"aborted";}
+        std::cout<<'\n';return true;
+    }
+    if(command=="metadata-drop" || command=="metadata-drop-status") {
+        MetadataDropResult result;
+        if(command=="metadata-drop") {
+            require(argc==8,"metadata-drop ENDPOINT TABLE OPERATION EXPECTED_TABLE_ID EXPECTED_METADATA retain|purge");
+            result=client.drop_table(parse_table(argv[3]),argv[4],argv[5],argv[6],argv[7]);
+        } else {require(argc==4,"metadata-drop-status ENDPOINT OPERATION");result=client.drop_table_status(argv[3]);}
+        std::cout<<std::quoted(result.operation)<<' '<<std::quoted(result.table_id)<<' '<<std::quoted(result.metadata)<<' '
+            <<std::quoted(result.mode)<<' '<<std::quoted(result.state)<<' '<<std::quoted(result.error)<<'\n';return true;
+    }
     if(command=="metadata-rpc") {
         require(argc==4,"metadata-rpc ENDPOINT LOCAL_COMMAND");
         std::istringstream in(argv[3]);std::string verb;in>>verb;
         const auto text=[&]{std::string value;require(bool(in>>std::quoted(value)),"missing local command value");return value;};
         const auto end=[&]{in>>std::ws;require(in.eof(),"trailing local command data");};
         if(verb=="create") {auto table=metadata_table(in);auto op=text();auto schema=metadata_schema(in);end();metadata_read(std::cout,client.create(table,op,schema));}
-        else if(verb=="begin-read" || verb=="commit-read" || verb=="abort-read") {
+        else if(verb=="preview-expiration") {
+            auto table=metadata_table(in);int64_t older;int32_t retain;require(bool(in>>older>>retain),"missing preview policy");end();
+            auto preview=client.preview_expiration(table,older,retain);std::cout<<std::quoted(preview.metadata)<<' '<<preview.expired_snapshots.size();
+            for(auto snapshot:preview.expired_snapshots)std::cout<<' '<<snapshot;
+        }
+        else if(verb=="expire" || verb=="maintenance-status") {
+            auto table=metadata_table(in);auto id=text();MetadataMaintenance result;
+            if(verb=="expire") {auto expected=text();int64_t older;int32_t retain,metadata;
+                require(bool(in>>older>>retain>>metadata),"missing expiration policy");end();
+                result=client.expire_snapshots(table,id,expected,older,retain,metadata);
+            } else {end();result=client.maintenance_status(table,id);}
+            std::cout<<std::quoted(result.state)<<' '<<std::quoted(result.metadata)<<' '<<std::quoted(result.error);
+        }
+        else if(verb=="begin-read" || verb=="commit-read" || verb=="abort-read" || verb=="cancel-read") {
             auto table=metadata_table(in);auto id=text();int64_t revision=0;
-            if(verb=="begin-read"){require(bool(in>>revision),"missing revision");end();metadata_read(std::cout,client.begin_read_transaction(table,id,revision));}
-            else {end();if(verb=="commit-read")client.commit_read_transaction(table,id);else client.abort_read_transaction(table,id);std::cout<<"ok";}
+            if(verb=="begin-read"){require(bool(in>>revision),"missing revision");in>>std::ws;std::string expected;
+                if(!in.eof())expected=text();end();metadata_read(std::cout,client.begin_read_transaction(table,id,revision,expected));}
+            else {end();if(verb=="commit-read")client.commit_read_transaction(table,id);else if(verb=="cancel-read")client.cancel_read_acquisition(table,id);else client.abort_read_transaction(table,id);std::cout<<"ok";}
         } else {
             auto write=metadata_write(in);
             if(verb=="seal"){auto files=metadata_files(in);end();client.seal(write,files);std::cout<<"ok";}
@@ -130,6 +264,29 @@ bool run_metadata_cli(int argc, char **argv) {
         require(in.eof(), "trailing schema data");
         auto r = client.create(parse_table(argv[3]), argv[4], schema);
         std::cout << "committed table=" << r.table_id << " metadata=" << r.metadata << '\n';
+        return true;
+    }
+    const auto job = fs::absolute(argv[3]).lexically_normal();
+    if (command == "metadata-resume-job" || command == "metadata-abort-job" || command == "metadata-reclaim-job") {
+        require(argc == 4, "recovery requires original job directory");
+        require(fs::is_directory(job), "metadata recovery directory missing");
+        WriteLock lock(job);
+        std::ifstream in(job / "metadata-write.txt");
+        auto write = metadata_write(in);
+        in >> std::ws;
+        require(in.eof(), "invalid recovery write");
+        if (command == "metadata-abort-job") {
+            client.abort(write);
+            std::cout << "aborted\n";
+            return true;
+        }
+        if (command == "metadata-reclaim-job") {
+            client.reclaim(write);
+            std::cout << "reclaimed acknowledged aborted objects\n";
+            return true;
+        }
+        auto result = resume_write(client, write, job);
+        std::cout << "committed metadata=" << result.metadata << '\n';
         return true;
     }
     throw std::invalid_argument("unknown administrative command; submit SQL through the master");

@@ -1,0 +1,175 @@
+#include "warehouse.hpp"
+#include "cspark/catalog/metadata_client.hpp"
+#include "../../common/durable_metadata.hpp"
+#include <google/protobuf/struct.pb.h>
+#include <google/protobuf/util/json_util.h>
+#include <cmath>
+#include <cstdlib>
+#include <fstream>
+namespace cspark::metadata {
+namespace fs = std::filesystem;
+namespace {
+void require(bool ok, const char *message) { if (!ok) throw MetadataError(MetadataErrorCode::IO, message); }
+std::string env(const char *name) { const auto value = std::getenv(name); return value ? value : ""; }
+}
+Warehouse::Warehouse(const fs::path &root, bool existing_catalog) : root_(root) {
+    const auto configured = env("CSPARK_METADATA_WAREHOUSE");
+    const auto record = root_ / "warehouse.txt";
+    if (fs::exists(record)) {
+        std::ifstream in(record);
+        std::getline(in, location_);
+        require(in.good() && (configured.empty() || configured == location_), "warehouse configuration changed");
+    } else {
+        location_ = configured.empty() ? root_.string() : configured;
+        // Existing local tables are never silently moved by a new option.
+        require(configured.empty() || !existing_catalog,
+                "configure a remote warehouse only for a new service root");
+    }
+    if (location_.rfind("hdfs://", 0) == 0) {
+        validate_hdfs_uri(location_);
+        require(location_.back() != '/', "warehouse URI must not end in slash");
+        hdfs_ = std::make_unique<WebHdfsReader>(env("CSPARK_HDFS_ENDPOINT"), env("CSPARK_HDFS_AUTHORITY"), env("CSPARK_HDFS_USER"));
+        const auto slash = location_.find('/', 7);
+        require(location_.substr(7, slash - 7) == env("CSPARK_HDFS_AUTHORITY"), "warehouse authority mismatch");
+    } else {
+        require(location_ == root_.string(), "local warehouse must equal service root");
+    }
+    if (!fs::exists(record)) publish_local_bytes(location_ + "\n", record);
+}
+std::shared_ptr<Warehouse> Warehouse::independent_reader(bool maintenance_cache) const {
+    auto result=std::shared_ptr<Warehouse>(new Warehouse);
+    result->root_=root_;result->location_=location_;
+    result->cache_directory_=maintenance_cache?"maintenance-cache":cache_directory_;
+    if(!maintenance_cache)result->cache_locks_=cache_locks_;
+    if(hdfs_)result->hdfs_=std::make_unique<WebHdfsReader>(hdfs_->independent_reader());
+    return result;
+}
+void Warehouse::check(const std::string &uri) const {
+    if (remote()) {
+        validate_hdfs_uri(uri);
+        require(uri.rfind(location_ + "/", 0) == 0, "object outside managed HDFS warehouse");
+    } else {
+        const fs::path p(uri);
+        require(p.is_absolute() && p.lexically_normal() == p && !fs::is_symlink(p), "invalid local warehouse object");
+        const auto relative = fs::weakly_canonical(p.parent_path()).lexically_relative(root_);
+        require(!relative.empty() && *relative.begin() != "..", "object outside managed warehouse");
+    }
+}
+std::pair<uint64_t, std::string> Warehouse::status(const std::string &uri) const {
+    check(uri);
+    std::string json;
+    try { json = hdfs_->status_json(uri); }
+    catch (const HdfsObjectNotFound &) { throw; }
+    catch (const std::exception &error) { throw MetadataError(MetadataErrorCode::IO, error.what()); }
+    google::protobuf::Struct document;
+    require(google::protobuf::util::JsonStringToMessage(json, &document).ok(), "invalid HDFS FileStatus JSON");
+    const auto entry = document.fields().find("FileStatus");
+    require(entry != document.fields().end() && entry->second.has_struct_value(), "missing HDFS FileStatus");
+    const auto &fields = entry->second.struct_value().fields();
+    const auto type = fields.find("type");
+    require(type != fields.end() && type->second.string_value() == "FILE", "HDFS object is not a file");
+    const auto number = [&](const char *key) {
+        const auto value = fields.find(key);
+        require(value != fields.end() && value->second.has_number_value(), "missing HDFS status integer");
+        const auto n = value->second.number_value();
+        // Struct uses doubles: reject values outside its exact integer domain.
+        require(std::isfinite(n) && n >= 0 && n <= 9007199254740991.0 && std::floor(n) == n,
+                "HDFS status integer outside exact supported range");
+        return static_cast<uint64_t>(n);
+    };
+    const auto bytes = number("length"), modified = number("modificationTime");
+    const auto id = fields.contains("fileId") ? std::to_string(number("fileId")) : "";
+    return {bytes, std::to_string(modified) + ":" + id};
+}
+bool Warehouse::exists(const std::string &uri) const {
+    check(uri);
+    if (!remote()) return fs::exists(uri);
+    try { (void)status(uri); return true; } catch (const HdfsObjectNotFound &) { return false; }
+}
+fs::path Warehouse::stage(const std::string &uri) const {
+    check(uri);
+    if (!remote()) return uri;
+    const auto dir = root_ / cache_directory_;
+    fs::create_directories(dir);
+    durable_metadata::sync_directory(root_);
+    return dir / fingerprint_bytes(uri).sha256;
+}
+WarehouseIdentity Warehouse::inspect(const std::string &uri) const {
+    check(uri);require(remote(),"identity requires remote warehouse");const auto value=status(uri);
+    return {value.first,std::to_string(value.first)+":"+value.second};
+}
+bool Warehouse::closed(const std::string &uri) const {
+    check(uri);
+    require(remote(),"close status requires HDFS");
+    google::protobuf::Struct response;
+    require(google::protobuf::util::JsonStringToMessage(hdfs_->located_blocks_json(uri),&response).ok(),
+            "invalid HDFS LocatedBlocks JSON");
+    const auto blocks=response.fields().find("LocatedBlocks");
+    require(blocks!=response.fields().end() && blocks->second.has_struct_value(),"missing HDFS LocatedBlocks");
+    const auto &fields=blocks->second.struct_value().fields();
+    const auto open=fields.find("isUnderConstruction");
+    require(open!=fields.end() && open->second.has_bool_value(),"missing HDFS construction state");
+    return !open->second.bool_value();
+}
+std::string Warehouse::identity(const std::string &uri) const {return inspect(uri).token;}
+uint64_t Warehouse::size(const std::string &uri) const {check(uri);return remote()?status(uri).first:fs::file_size(uri);}
+std::string Warehouse::range(const std::string &uri,uint64_t offset,uint64_t length) const {
+    check(uri);require(remote(),"range requires remote warehouse");return hdfs_->read_range(uri,offset,length);
+}
+FileFingerprint Warehouse::fingerprint(const std::string &uri, uint64_t bytes) const {
+    check(uri);
+    if (!remote()) return fingerprint_local_file(uri);
+    const auto before = status(uri);
+    require(before.first == bytes, "HDFS object length changed");
+    auto result = hdfs_->fingerprint_result(uri, bytes, [] {});
+    require(status(uri) == before, "HDFS object changed during verification");
+    return result;
+}
+fs::path Warehouse::read(const std::string &uri, uint64_t limit) const {
+    check(uri);
+    if (!remote()) return uri;
+    // Serialize the full cold download/publication, not just individual HTTPs.
+    // Independent readers of one cache share stripes; maintenance owns its pool.
+    std::lock_guard cache_guard((*cache_locks_)[std::hash<std::string>{}(uri)%cache_locks_->size()]);
+    const auto before = status(uri);
+    require(before.first <= limit, "HDFS object exceeds read limit");
+    const auto path = stage(uri);
+    if (fs::exists(path)) {
+        const auto local = fingerprint_local_file(path);
+        // Reuse the already captured identity/size. Calling fingerprint() here
+        // would repeat its initial status lookup for the same immutable read.
+        const auto remote = hdfs_->fingerprint_result(uri, before.first, [] {});
+        require(status(uri)==before, "HDFS object changed during cache verification");
+        require(local.bytes == remote.bytes && local.sha256 == remote.sha256, "cached immutable HDFS object changed");
+        return path;
+    }
+    const auto temporary = path.string() + ".download";
+    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+    require(bool(out), "cannot stage HDFS object");
+    for (uint64_t offset = 0; offset < before.first;) {
+        const auto data = hdfs_->read_range(uri, offset, std::min<uint64_t>(8 * 1024 * 1024, before.first - offset));
+        out.write(data.data(), data.size());
+        require(bool(out), "cannot write HDFS staging file");
+        offset += data.size();
+    }
+    out.close(); require(!out.fail(), "cannot close HDFS staging file");
+    require(status(uri) == before, "HDFS object changed during download");
+    publish_local_file(temporary, path);
+    fs::remove(temporary);
+    return path;
+}
+void Warehouse::publish(const std::string &uri, const fs::path &source) const {
+    check(uri);
+    if (!remote()) { publish_local_file(source, uri); return; }
+    // Match HadoopOutputFile: exclusive CREATE + successful stream close is the
+    // storage completion boundary. WebHDFS returns 201 only after out.close().
+    // A preflight exists() races with CREATE, and reopening our own closed output
+    // is not part of the native FileIO write contract. Never replay an unknown PUT.
+    hdfs_->create_result(uri, source);
+}
+void Warehouse::remove(const std::string &uri) const {
+    check(uri);
+    if (remote()) hdfs_->delete_result(uri);
+    else { require(fs::remove(uri), "local removal failed"); durable_metadata::sync_directory(fs::path(uri).parent_path()); }
+}
+}

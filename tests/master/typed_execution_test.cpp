@@ -264,6 +264,20 @@ int main() {
         WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker"); server.start();
         const auto native_plan=native_fixture({a,b},r);
         {
+            auto mapped=native_plan;const Schema ids{{7,"k",{TypeKind::BigInt},true},{12,"v",{TypeKind::BigInt},true}};
+            for(auto &stage:mapped.stages)for(auto &task:stage.tasks)for(auto &input:task.inputs)if(!input.producer)input.parquet_read_schema=ids;
+            const auto wire=encode_plan(mapped,"mapped-schema");
+            require(encode_plan(decode_plan(wire,"mapped-schema"),"mapped-schema")==wire,"mapped plan roundtrip lost read Schema");
+            const auto snapshot=make_plan_snapshot(mapped,"mapped-schema");
+            require(snapshot->sha256()!=make_plan_snapshot(native_plan,"mapped-schema")->sha256(),"read Schema missing from plan identity");
+            const auto &stage=mapped.stages.front();const auto &task=stage.tasks.front();
+            const auto bound=snapshot->task_base(stage.id,task.native_variant)->bind(task,{snapshot->query(),stage.id,task.id,0},"/mapped");
+            require(bound.inputs.front().parquet_read_schema==ids && required_task_protocol(bound)==77,"plan binding dropped fixed field IDs");
+            if(task.inputs.size()>1) {auto bad=mapped;bad.stages.front().tasks.front().inputs.back().parquet_read_schema.clear();
+                bool rejected=false;try{validate_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"mixed input mapping accepted");}
+        }
+
+        {
             const auto job=root/"blocked-plan-paths";
             WorkerServer isolated({"127.0.0.1",0},"127.0.0.1",root/"blocked-plan-worker");
             isolated.start();

@@ -16,9 +16,9 @@
 | 集群成员 | Registry、Worker 注册与成员/资源交接实现有界核验、租约、注册代次围栏与跨查询资源预留 | [Registry](../../src/master/cluster/registry.cpp)、[成员协议](../reference/protocols/cluster.md)。已有旧传输的模拟成员实测不能证明当前 gRPC 的同等容量、物理万机或长期稳定性 |
 | master 规划资源 | 服务拥有一个长期 DuckDB 实例，分析/规划每请求独立 Connection；2026-11-03 的具名交付记录包含聚焦验证，不代表当前 HEAD 全 SQL 验收 | [共享规划实例](../design/physical-plan.md#master-共享规划实例)。内核优化器规则固定为服务配置，不同配置明确拒绝；普通失败隔离，实例级致命失效不自动重建；不代表长期容量或全 SQL 回归 |
 | Worker 资源 | 仅 shared，单个长期 DuckDB 实例及独立任务连接；旧 fixed 多实例模式已退役 | [WorkerNode](../../src/worker/worker.cpp)。单实例内 Task 固定份额仍未实现；槽位、DuckDB 预算、外围 I/O 与进程 RSS 不是同一种限额 |
-| 表与提交 | NativeQuery 读来源和 INSERT 目标使用固定绑定；服务组合将选中表输出交内部事务确认，外部格式保持各自权威 | [StatementPlan](../../include/cspark/plan/statement.hpp)、[入口组合](../../src/cli/cluster.cpp)、[表指南](../guides/tables/internal.md)。受限 PG INSERT SELECT 不等于多语句、跨表或外部格式通用写入；表格式实现未在本页全面重审 |
+| 表与提交 | 新内表采用标准 Iceberg，由独立元信息服务管理原生快照与事务；PG 将完整选中输出及固定目标交接后确认持久回执。外部 Iceberg/Hudi 通过来源 provider 保留第三方权威，旧自有格式保留兼容 | [StatementPlan](../../include/cspark/plan/statement.hpp)、[入口组合](../../src/cli/cluster.cpp)、[表指南](../guides/tables/internal.md)。受限 PG INSERT SELECT 不等于多语句、跨表或外部格式通用写入；范围及恢复见[Iceberg 指南](../guides/tables/iceberg.md) |
 
-配置与独立开关见[优化器参考](../reference/optimizer-framework.md)和[部署手册](../guides/deployment/cluster.md#优化开关使用手册)。HA、自动读取持有释放、单实例固定份额、流式 Exchange、一般能力路由等仍按各自设计问题讨论，不由状态页预定机制。
+配置与独立开关见[优化器参考](../reference/optimizer-framework.md)和[部署手册](../guides/deployment/cluster.md#优化开关使用手册)。HA、广泛 orphan 清理、单实例固定份额、流式 Exchange、一般能力路由等仍按各自设计问题讨论，不由状态页预定机制。
 
 ## 已知问题入口
 
@@ -30,10 +30,10 @@
 |---|---|
 | PG 语义前端迁移评估 | [前端架构待办](../design/frontend.md#pg-semantic-frontend-migration) |
 | 真实派发吞吐与千 Worker 提交超时 | [master 调度](../design/master.md#dispatch-scale-rpc-timeouts) |
-| 慢目录描述阻塞无关元信息请求 | [元信息服务](../design/metadata.md#metadata-description-lock-blocking) |
+| 慢目录描述和同表等待对 RPC 容量的影响 | [元信息服务](../design/metadata.md#metadata-description-lock-blocking) |
+| 受管内表 V1 的恢复、长期验证及扩展待办 | [内表后续项](../design/metadata.md#managed-iceberg-v1-followups) |
 | 规划取消与来源获取退出 | [master](../design/master.md#planning-cancellation-cooperation) |
 | local/cluster 来源准入策略的剩余范围 | [master 结果存储](../design/master.md#result-storage-modes) |
-| 来源读取事务自动结束 | [元信息生命周期](../design/metadata.md#自动释放的目标与尚未闭合处) |
 | 共享输入读取执行器的剩余成本与生产验证 | [Shuffle 输入准备](../design/distributed-execution.md#shuffle-prefetch-thread-creation) |
 | Writer 与外围资源额度 | [Worker](../design/worker.md#writer-output-budget) |
 | 槽位均衡与计算成本差异 | [master 调度](../design/master.md#placement-bias) |

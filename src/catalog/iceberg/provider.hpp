@@ -11,7 +11,7 @@ namespace cspark::metadata {
 class InternalIcebergProvider final : public CatalogProvider {
   public:
     using IOFactory = std::function<std::shared_ptr<iceberg::FileIO>(std::shared_ptr<SqliteStore>)>;
-    InternalIcebergProvider(CatalogManager &, std::filesystem::path root, IOFactory);
+    InternalIcebergProvider(CatalogManager &, std::filesystem::path root, IOFactory, std::string warehouse = {});
     std::vector<MetadataCatalog> catalogs() const override;
     MetadataCatalogDescription catalog(const std::string &) const override;
     std::vector<MetadataNamespace> namespaces(const std::string &) const override;
@@ -26,6 +26,7 @@ class InternalIcebergProvider final : public CatalogProvider {
     CatalogManager &manager_;
     std::filesystem::path root_;
     IOFactory io_;
+    std::string warehouse_;
     MetadataTableDescription load(const MetadataTable &, const std::string &, bool schema) const;
     std::shared_ptr<SqliteStore> store(const MetadataTable &) const;
     MetadataCatalog info(const CatalogObject &) const;

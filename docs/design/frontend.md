@@ -75,7 +75,7 @@ SELECT 的 Portal 准备直接读取本次 adapter 已生成 owned handle 的固
 
 ### 来源描述与执行读取的生命周期
 
-绑定描述与本次执行版本分开：`get_bindings` 在无缓存种子时通过 `read_context` 取得来源，缓存种子路径复核 PG 映射；首次实际执行由网关刷新来源及写入目标，保持原 Schema，master 再校验固定身份。Describe/PortalStart 不提交计算，但不能据此声称所有元信息访问都无 pin 副作用。
+绑定描述与本次执行版本分开：`get_bindings` 在无缓存种子时通过 `read_context` 取得来源，缓存种子路径复核 PG 映射；首次实际执行由网关刷新来源及写入目标，保持原 Schema 与稳定表身份，master 再校验固定身份。具有固定来源身份的 PG 映射保存 table_id；同名重建须显式刷新映射并重新准备，不能仅凭 Schema 相同自动接管新表。Describe/PortalStart 不提交计算，但不能据此声称所有元信息访问都无 pin 副作用。
 
 PG 的 `Context`/owned plan 和 Portal 运行 Session 只拥有本地对象或远端 Query/游标身份。`cspark_pg_context_free` 不结束 TM 事务；Session 清理的 cancel/close_result/release 也不携带来源事务身份。Query 消费租约只兜底查询与结果清理，不能用来证明来源 pin 已退出。来源保护、当前 resident 保守保留及未来释放职责统一见[读取生命周期](metadata.md#描述版本与读取持有)。
 
@@ -168,7 +168,7 @@ Session关闭先设置停止围栏，再取消所属的观察/Fetch RPC并唤醒
 
 ### 5.1 内部表 SELECT 与单语句 INSERT
 
-内部表使用已有 Foreign Table 映射及固定读取上下文，来源解析由入口层选择自有 InternalTableFormat。INSERT 首期只接受完整有序目标列、精确类型的受支持 SELECT；目标必须注册为内部表。PG 解析绑定原始 INSERT，检查目标 INSERT 和输入 SELECT 权限；adapter 规划输入 SELECT，保存只含逻辑名称、Schema 和固定版本的目标 binding，目标权限追加到 PlannedStmt 并在实际 Execute 复核。目标 trigger/rule/check constraint、默认/生成列展开、RETURNING、ON CONFLICT、VALUES 和行级修改明确拒绝，不落回 PG Executor/FDW writer。
+内部表使用已有 Foreign Table 映射及固定读取上下文。入口按注册选择标准 Iceberg 内表的独立服务，或旧自有格式 InternalTableFormat；PG 不理解具体快照编码。INSERT 首期只接受完整有序目标列、精确类型的受支持 SELECT；目标必须注册为内部表，Iceberg 路径还复核内部 Catalog 和受管归属。PG 解析绑定原始 INSERT，检查目标 INSERT 和输入 SELECT 权限；adapter 规划输入 SELECT，保存只含逻辑名称、Schema 和固定版本的目标 binding，目标权限追加到 PlannedStmt 并在实际 Execute 复核。目标 trigger/rule/check constraint、默认/生成列展开、RETURNING、ON CONFLICT、VALUES 和行级修改明确拒绝，不落回 PG Executor/FDW writer。
 
 原生输入 SELECT 已接入相同写入链：输入保留实际计算签名，目标 Schema 独立映射，Worker以Task23表输出组合写出；当前实现及验证范围见[原生 INSERT SELECT](../work-items/native-insert-select.md)。CLI普通SQL公共API已实现，入口切换仍待配置贯通。
 
@@ -202,3 +202,9 @@ Session关闭先设置停止围栏，再取消所属的观察/Fetch RPC并唤醒
 ## 实现、操作与验证入口
 
 当前实现分层见[前端参考](../reference/frontend.md)，部署和升级见[前端指南](../guides/deployment/frontend.md)，支持范围只在[能力矩阵](../development/capabilities.md)维护。协议见[frontend–master](../reference/protocols/frontend-master.md)，历史接入与验收见[工作项](../work-items/README.md)。
+
+受管 Iceberg 新增可空列后，旧映射与旧 PREPARE 的新执行按完整 Schema 拒绝；管理员同步本地映射并重新准备。已有 Portal 固定原 metadata revision/Schema，继续由读取作用域保护。元信息 API 路径不实现跨独立 PG 实例的主动失效广播；SQL 新增列同步目标映射并采用原生 PG 缓存失效；具体合同见[元信息设计](metadata.md#内表新增可空列)。
+
+SQL 新增可空列沿 Utility→owned DDL 控制请求→Master 来源授权→独立元信息服务提交，PG 原生目录事务和应用回执同步提交。一个 PG 后台恢复进程处理原 operation，不执行数据计算；固定内部控制 SQL 与用户 SQL 的权限/规划作用域分离。锁、事务限制、同名映射身份及恢复状态由[元信息设计](metadata.md#sql-新增可空列与-pg-映射恢复)拥有。配置数据库以外的 PG 数据库需独立部署恢复配置。
+
+受管内表 DROP TABLE 复用相同控制链和 PG 恢复进程。PG 原生 RESTRICT 及映射删除先在未提交的目录事务内执行。远端提交后，本地持久提交删除和回执，原生关系失效通知使缓存计划重新验证。详见[内表 SQL DROP TABLE](metadata.md#内表-sql-drop-table)。

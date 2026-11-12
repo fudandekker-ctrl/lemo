@@ -572,19 +572,35 @@ NativeLogicalPlan restore_native_task_plan(d::Connection &connection,const Nativ
 namespace {
 // Construct only an AST. TableFunctionRelation normally binds eagerly in its
 // constructor; the caller below owns the single explicit native bind.
-d::unique_ptr<d::QueryNode> parquet_query(d::Connection &connection,const std::string &path,bool ranged) {
+d::named_parameter_map_t parquet_options(const NativeFragmentSource &definition,const Schema &mapping,bool ranged) {
+    d::named_parameter_map_t options;
+    if(ranged)options["file_row_number"]=d::Value::BOOLEAN(true);
+    if(mapping.empty())return options;
+    d::vector<d::Value> keys,values;
+    for(size_t i=0;i<definition.names.size();++i) {
+        const auto found=std::find_if(mapping.begin(),mapping.end(),[&](const auto &field){return field.name==definition.names[i];});
+        if(found==mapping.end() || !found->id || found->id>INT32_MAX || decode_duckdb_type(found->type)!=definition.types[i])
+            throw std::invalid_argument("Iceberg projection differs from fixed source");
+        keys.push_back(d::Value::INTEGER(found->id));
+        values.push_back(d::Value::STRUCT({{"name",d::Value(definition.names[i])},{"type",d::Value(definition.types[i].ToString())},{"default_value",d::Value()}}));
+    }
+    const auto value_type=values.front().type();
+    options["schema"]=d::Value::MAP(d::LogicalType::INTEGER,value_type,std::move(keys),std::move(values));
+    options["hive_partitioning"]=d::Value::BOOLEAN(false);return options;
+}
+d::unique_ptr<d::QueryNode> parquet_query(d::Connection &connection,const std::string &path,bool ranged,const NativeFragmentSource &definition,const Schema &mapping) {
     if(path.empty() || path.find('\0')!=std::string::npos)throw std::invalid_argument("invalid native file location");
-    d::named_parameter_map_t options;if(ranged)options["file_row_number"]=d::Value::BOOLEAN(true);
+    auto options=parquet_options(definition,mapping,ranged);
     d::TableFunctionRelation relation(connection.context,"read_parquet",{d::Value(path)},std::move(options),nullptr,false);
     return relation.GetQueryNode();
 }
-d::unique_ptr<d::QueryNode> parquet_collection_query(d::Connection &connection,const std::vector<std::string> &paths) {
+d::unique_ptr<d::QueryNode> parquet_collection_query(d::Connection &connection,const std::vector<std::string> &paths,const NativeFragmentSource &definition,const Schema &mapping) {
     d::vector<d::Value> values;
     for(const auto &path:paths) {
         if(path.empty() || path.find('\0')!=std::string::npos)throw std::invalid_argument("invalid native file location");
         values.emplace_back(path);
     }
-    d::TableFunctionRelation relation(connection.context,"read_parquet",{d::Value::LIST(d::LogicalType::VARCHAR,std::move(values))},nullptr,false);
+    d::TableFunctionRelation relation(connection.context,"read_parquet",{d::Value::LIST(d::LogicalType::VARCHAR,std::move(values))},parquet_options(definition,mapping,false),nullptr,false);
     return relation.GetQueryNode();
 }
 d::unique_ptr<d::QueryNode> empty_file_query(const NativeFragmentSource &definition) {
@@ -625,12 +641,31 @@ void check_collection_files(d::Connection &connection,const NativeFragmentSource
         auto *cached=prepared_file(input,file);
         NativeFilePreparation::File fresh;
         auto &facts=cached && !cached->types.empty()?*cached:fresh;
-        if(facts.types.empty()) {
+        if(facts.types.empty() || (!input.parquet_read_schema.empty() && facts.field_ids.empty())) {
+            facts.names.clear();facts.types.clear();facts.field_ids.clear();
             const auto &path=input.locations[file];
             auto reader=bind.initial_reader && bind.initial_reader->GetFileName()==path?bind.initial_reader:
                 bind.multi_file_reader->CreateReader(*connection.context,d::OpenFileInfo(path),*options,bind.file_options,*bind.interface);
             if(input.preparation)++input.preparation->schema_reads;
-            for(const auto &column:reader->GetColumns()){facts.names.push_back(column.name);facts.types.push_back(column.type);}
+            for(const auto &column:reader->GetColumns()){
+                facts.names.push_back(column.name);facts.types.push_back(column.type);
+                if(!input.parquet_read_schema.empty()) {
+                    if(column.identifier.IsNull() || column.identifier.type()!=d::LogicalType::INTEGER)throw std::invalid_argument("Parquet field ID missing");
+                    facts.field_ids.push_back(column.GetIdentifierFieldId());
+                }
+            }
+        }
+        if(!input.parquet_read_schema.empty()) {
+            std::set<int32_t> ids;
+            for(auto id:facts.field_ids)if(id<=0 || !ids.insert(id).second)throw std::invalid_argument("invalid/duplicate Parquet field ID");
+            for(const auto &field:input.parquet_read_schema) {
+                const auto found=std::find(facts.field_ids.begin(),facts.field_ids.end(),static_cast<int32_t>(field.id));
+                if(found==facts.field_ids.end()) {if(!field.nullable)throw std::invalid_argument("required Parquet field ID missing");continue;}
+                const auto index=static_cast<size_t>(found-facts.field_ids.begin());
+                if(!facts.types[index].EqualsIncludingCollation(decode_duckdb_type(field.type)))throw std::invalid_argument("Parquet field ID type mismatch");
+            }
+            if(cached && cached->types.empty())*cached=std::move(fresh);
+            continue;
         }
         if(facts.types.size()!=definition.types.size())throw std::invalid_argument("native file physical schema width mismatch");
         for(size_t i=0;i<facts.types.size();++i) {
@@ -649,7 +684,7 @@ std::shared_ptr<NativeLogicalPlan> file_plan(d::Connection &connection,const Nat
         d::vector<d::unique_ptr<d::LogicalOperator>> parts;
         const bool ranged=std::any_of(input.ranges.begin(),input.ranges.end(),[](const auto &range){return bool(range);});
         if(!ranged && input.locations.size()>1) {
-            auto query=parquet_collection_query(connection,input.locations);
+            auto query=parquet_collection_query(connection,input.locations,definition,input.parquet_read_schema);
             if(input.preparation)++input.preparation->binds;
             auto child=d::Binder::CreateBinder(*connection.context,binder.get());auto bound=child->Bind(*query);
             check_file_columns(definition,bound,false,false);
@@ -662,10 +697,15 @@ std::shared_ptr<NativeLogicalPlan> file_plan(d::Connection &connection,const Nat
                 for(auto &c:name)if(c>='A' && c<='Z')c=char(c-'A'+'a');
                 if(name=="file_row_number")throw std::invalid_argument("native range ordinal name collision");
             }
-            auto query=parquet_query(connection,input.locations[file],bool(range));
+            auto query=parquet_query(connection,input.locations[file],bool(range),definition,input.parquet_read_schema);
             if(input.preparation)++input.preparation->binds;
             auto child=d::Binder::CreateBinder(*connection.context,binder.get());auto bound=child->Bind(*query);
-            check_file_columns(definition,bound,bool(range),false);bound.plan->ResolveOperatorTypes();
+            check_file_columns(definition,bound,bool(range),false);
+            if(!input.parquet_read_schema.empty()) {
+                auto single=input;single.locations={input.locations[file]};single.physical_files.clear();
+                check_collection_files(connection,definition,single,bound,false);
+            }
+            bound.plan->ResolveOperatorTypes();
             if(range) {
                 const auto bindings=bound.plan->GetColumnBindings();
                 auto filter=d::make_uniq<d::LogicalFilter>();
@@ -847,7 +887,7 @@ d::unique_ptr<d::QueryNode> private_file_query(d::Connection &connection,const N
     std::vector<std::shared_ptr<ParquetScanBinding>> scans;
     const size_t count=ranged?input.locations.size():1;
     for(size_t part=0;part<count;++part) {
-        auto query=ranged?parquet_query(connection,input.locations[part],true):parquet_collection_query(connection,input.locations);
+        auto query=ranged?parquet_query(connection,input.locations[part],true,definition,input.parquet_read_schema):parquet_collection_query(connection,input.locations,definition,input.parquet_read_schema);
         auto scan=std::make_shared<ParquetScanBinding>();
         connection.context->RunFunctionInTransaction([&] {
             if(input.preparation)++input.preparation->binds;
