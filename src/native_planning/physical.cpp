@@ -866,7 +866,10 @@ bool builtin_bigint_add(const d::Expression &expression) {
                         if(!ref.Depth() && !bound_column(child_bindings,ref.Binding(),parent_output.columns).nullable){nonnull=true;break;}
                     }
                 }
-                if (builtin_bigint_add(expression)) {
+                const auto offset = generator_ordinality_offsets.find(op.Cast<d::LogicalProjection>().table_index);
+                const bool generated_offset = offset != generator_ordinality_offsets.end() &&
+                    offset->second == &expression;
+                if (generated_offset || builtin_bigint_add(expression)) {
                     nonnull=true;
                     for (const auto &argument : expression.Cast<d::BoundFunctionExpression>().GetChildren()) {
                         if (intrinsic_nonnull(*argument)) continue;

@@ -1,6 +1,8 @@
 // Included inside Impl. Spark v4.0.1 RangeExec partitions element positions;
 // DuckDB v2.0.0 executes each inclusive BIGINT interval. No new runtime state.
 size_t generator_split_budget=0;
+// Compile-local provenance for the exact bound addition created by a slice.
+std::map<d::TableIndex, const d::Expression *> generator_ordinality_offsets;
 void split_constant_generators(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder) {
     for (auto &child : op->children) split_constant_generators(child,binder);
     using K=d::LogicalOperatorType;
@@ -63,6 +65,7 @@ void split_constant_generators(d::unique_ptr<d::LogicalOperator> &op, d::Binder 
         branch->ResolveOperatorTypes();
         const auto bindings=branch->GetColumnBindings();
         d::vector<d::unique_ptr<d::Expression>> fields;
+        const d::Expression *ordinality_offset = nullptr;
         for (size_t i=0;i<bindings.size();++i) {
             d::unique_ptr<d::Expression> value=d::make_uniq<d::BoundColumnRefExpression>(branch->types[i],bindings[i]);
             if (get.ordinality_idx.IsValid() && get.GetColumnIds()[i].GetPrimaryIndex()==get.ordinality_idx.GetIndex()) {
@@ -73,10 +76,14 @@ void split_constant_generators(d::unique_ptr<d::LogicalOperator> &op, d::Binder 
                 d::FunctionBinder functions(*connection->context); d::ErrorData error;
                 value=functions.BindScalarFunction(entry,std::move(arguments),error,false,&binder);
                 if (!value) error.Throw();
+                require(value->GetExpressionClass() == d::ExpressionClass::BOUND_FUNCTION,
+                    "constant Generator offset requires a bound addition");
+                ordinality_offset = value.get();
             }
             fields.push_back(std::move(value));
         }
         auto project=d::make_uniq<d::LogicalProjection>(binder.GenerateTableIndex(),std::move(fields));
+        if (ordinality_offset) generator_ordinality_offsets.emplace(project->table_index, ordinality_offset);
         project->children.push_back(std::move(branch)); branches.push_back(std::move(project));
         consumed+=length;
     }
