@@ -47,7 +47,6 @@ void shared_runtime_contracts() {
     auto &database=runtime->database();
     require(builtin_identities_ready(),"service owner did not capture fixed builtin identities");
     const auto *series_identity=&fixed_integer_series_identity();
-    const auto *add_identity=&fixed_bigint_add_identity();
     auto &connections=d::ConnectionManager::Get(*database.instance);
     NativePlanningOptions options;options.runtime=runtime;
     auto constant=scalar(integer_expression(7)).query;constant.native_analysis_only=false;
@@ -66,7 +65,7 @@ void shared_runtime_contracts() {
     fails([&]{runtime->require_options(incompatible);},"differ from shared instance");
     runtime->require_options({});
     NativePlanningRuntime differently_configured(incompatible);
-    require(&fixed_integer_series_identity()==series_identity && &fixed_bigint_add_identity()==add_identity,"independent service replaced fixed builtin identity snapshot");
+    require(&fixed_integer_series_identity()==series_identity,"independent service replaced fixed builtin identity snapshot");
     require(differently_configured.database().instance->config.IsOptimizerDisabled(d::OptimizerType::TOP_N) &&
         !database.instance->config.IsOptimizerDisabled(d::OptimizerType::TOP_N),
         "service optimizer configurations leaked across engines");

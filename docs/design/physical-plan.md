@@ -153,7 +153,7 @@ DuckDB table-in-out 有两种序号域：携带 projected_input 时每个种子�
 
 对精确证明为单个 DummyScan 加纯常量投影链的常量序列，编译器按元素序号切分 `[0,count)`。使用 DuckDB HUGEINT 中间算术计算闭区间端点及正/负步长，保持末端不可整除、INT64_MIN/MAX 和空范围语义；总行数须符合既有有符号行数准入。每个分片仍由原生 range 执行，UnionAll 拼接袋；带序号时在局部1起始值上加精确的已消费元素数，恢复原单种子连续序号。保留原公开绑定/类型，为分片生成不同内部绑定。静态展开最多16片，且不超过请求分区数与实际行数；仅在全查询32个逻辑节点的静态展开预算内分配新分支，复杂查询保留原树，以保留既有128代理端口预算；没有新运行时状态、数据源协议或恢复权威。无法证明为单种子常量时不套用切片。
 
-序号偏移的 NOT NULL 不是名字推断：只对固定 DuckDB 的真实 checked BIGINT 加法回调、两个已证明非 NULL 的 BIGINT 操作数建立证明；溢出仍为原生错误。nullable 输入、其他重载及同名自定义实现不能借此取得保证。
+序号偏移沿用[整数序列的非空证明](#整数序列的非空证明)中的 BIGINT 加法规则。
 
 实际阅读 Spark **v4.0.1** `GenerateExec.scala` 的 mapPartitionsWithIndexInternal、载荷投影及 terminate，`basicPhysicalOperators.scala::RangeExec` 的按元素序号宽整数端点计算，以及 `DataFrameTableValuedFunctionsSuite.scala` 的 explode/posexplode、空/NULL 用例与 `DataFrameSuite.scala` 的 range 查询用例。DuckDB **v2.0.0**（源码包摘要同本文前述）实际阅读 `src/function/table/range.cpp` 的 GenerateRangeParameters/RangeFunction、`src/execution/operator/projection/physical_tableinout_function.cpp::Execute/SetOrdinality`、`src/function/scalar/operator/arithmetic.cpp::AddFunction::GetFunction`，及 `generate_series_null.test`、`generate_series_overflow.test`、`test/sql/function/list/generate_series.test`。采用逐种子独立计算、精确元素位置切片和原生局部状态；差异是 DuckDB 使用含末端的区间、既有协议和有限静态分支，不迁入 Spark JVM/RangeRDD，不承诺动态种子内部再分片、任意 SRF 或完全相同的 Task 数。未运行上游套件，未迁移上游 spill/调度恢复。
 
@@ -328,9 +328,11 @@ ROW_NUMBER（BIGINT）、PERCENT_RANK／CUME_DIST（DOUBLE）另外按绑定窗�
 
 ### 整数序列的非空证明
 
-整数序列的非空属性只来自已核对固定内置函数身份、三列 BIGINT 流式参数及列映射的 `generate_series`。按 LogicalGet 的实际绑定，只证明本节点生成的 BIGINT 值／ordinality，不给透传种子列附加非空属性。INTEGER 输出经过固定内置的普通 BIGINT→INTEGER CAST 时，仅继承直接输入列已有的证明；不覆盖 TRY_CAST、自定义转换、其他类型转换或可空输入，不从公共 Schema 反推。越界仍报错，不将可能报错等同于可能产出 NULL。 常量切片用固定内置 BIGINT 加法恢复全局序号。物理构造以切片阶段登记的绑定投影和原表达式确认该加法，并逐个证明参数非空。
+整数序列的非空属性只来自已核对固定内置函数身份、三列 BIGINT 流式参数及列映射的 `generate_series`。按 LogicalGet 的实际绑定，只证明本节点生成的 BIGINT 值／ordinality，不给透传种子列附加非空属性。INTEGER 输出经过固定内置的普通 BIGINT→INTEGER CAST 时，仅继承直接输入列已有的证明；不覆盖 TRY_CAST、自定义转换、其他类型转换或可空输入，不从公共 Schema 反推。越界仍报错，不将可能报错等同于可能产出 NULL。
 
 依据 DuckDB v2.0.0 的 [range.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/function/table/range.cpp)（序列向量、NULL 参数与零步长）、[physical_tableinout_function.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/execution/operator/projection/physical_tableinout_function.cpp)（ordinality 与种子透传）、[logical_get.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/operator/logical_get.cpp)（生成列／种子列绑定）和 [cast.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/function/scalar/operator/cast.cpp)（普通 CAST 报错与 TRY_CAST 区分）；另核对 [test_range_function.test](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/table_function/test_range_function.test) 与 [ordinality_inout.test](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/ordinality/ordinality_inout.test)。项目只补物理属性，不改序列执行、参数消费、分布或错误优先级。`native_physical_boundaries` 覆盖 INTEGER／BIGINT、有无 ordinality、函数身份与可空输出／转换拒绝；`worker_execution` 的 6001 行正常序列使用原生片段，零步长、NULL、LIMIT 0 的旧专项断言保留。未运行上游测试。
+
+普通 BIGINT 加法和常量序列切片的全局序号加法共用局部投影的非空证明。物理构造核对当前 DuckDB catalog 的 `system.main.+(BIGINT, BIGINT)` 重载定义，并要求两个参数各自已有非空证明。DuckDB v2.0.0 的 [arithmetic.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/function/scalar/operator/arithmetic.cpp) 根据统计信息选择是否使用溢出检查回调，绑定表达式保留原重载定义。此证明只推导输出属性，NULL 传播与溢出仍由 DuckDB 执行。`native_physical_boundaries` 覆盖普通加法两侧的可空参数，`pg_distributed_generators` 覆盖切片后的全局序号及 BIGINT 加法溢出。未运行上游测试。
 
 ### 多输入 UNION ALL 的分区局部证明
 
@@ -1316,7 +1318,7 @@ Stage lowering 完整校验后，将 opaque `ExecutionPlanValidation` 随 `Lower
 
 ### 复用实例的固定内置身份
 
-Master 的 `NativePlanningRuntime` 与 Worker/执行器的 `DuckDBInstance` 在各自实例创建、尚未发布给请求前，从现有实例取得固定 DuckDB 2.0.0 的 BIGINT `generate_series`、BIGINT `+` 和 VARCHAR `error` 定义。进程只读缓存保留函数定义，不持有数据库或 Connection；首个受管所有者完成初始化，后续所有者不重复捕获。生成器、BIGINT 加法和标量子查询基数守卫继续完整比较原有名称/签名/回调及消息，不再为身份核验另建临时数据库。目录后续替换同名函数不能替换已保存的期望定义。
+Master 的 `NativePlanningRuntime` 与 Worker/执行器的 `DuckDBInstance` 在实例发布前初始化固定 DuckDB 2.0.0 的三参数 BIGINT `generate_series` 定义。首个受管所有者完成进程只读缓存的初始化，后续所有者复用该定义；缓存不持有数据库或 Connection。BIGINT `+` 在物理规划会话的 catalog 事务内取得定义。标量子查询基数守卫在检查表达式的连接及事务内取得 VARCHAR `error` 定义，并核对原生错误消息。
 
 服务实例和配置的隔离保持：一个 Master 仍向规划/分析会话注入同一 Runtime，各请求独立 Connection；Worker 共享模式仍使用其共享执行实例。独立服务的配置和引擎失效不互相传播，显式隔离执行模式不被强行改成共享。没有服务所有者的旧独立编译 API 在首次核验时，通过统一的短生命周期 standalone Runtime 捕获同一只读快照并立即释放，后续复用定义；这是保留独立 API 合同的后备，不能宣称这些入口也只使用调用者的实例。生产 Master/Worker 已在实例发布前捕获，不经过此后备。
 

@@ -1,4 +1,3 @@
-#include "builtin_identity.hpp"
 #include "cspark/common/startup_trace.hpp"
 #include "cspark/native_planning/physical.hpp"
 #include "cspark/native_planning/optimizer.hpp"
@@ -144,18 +143,21 @@ struct NativePlanningSession::Impl {
         return prove(*result);
     }
 
-bool builtin_bigint_add(const d::Expression &expression) {
-    if (expression.GetExpressionClass()!=d::ExpressionClass::BOUND_FUNCTION || expression.GetReturnType()!=d::LogicalType::BIGINT) return false;
-    const auto &call=expression.Cast<d::BoundFunctionExpression>();
-    if (call.Function().GetName().GetIdentifierName()!="+" || call.GetChildren().size()!=2) return false;
-    for (const auto &child : call.GetChildren()) if (child->GetReturnType()!=d::LogicalType::BIGINT) return false;
-    ensure_native_builtin_identities();
-    const auto &builtin=fixed_bigint_add_identity();
-    using Callback=void (*)(d::DataChunk &,d::ExpressionState &,d::Vector &);
-    const auto actual=call.Function().GetFunctionCallback(),expected=builtin.GetFunctionCallback();
-    const auto a=actual.target<Callback>(),b=expected.target<Callback>();
-    return a && b && *a==*b;
-}
+    d::shared_ptr<const d::ScalarFunction> bigint_add_definition;
+
+    bool builtin_bigint_add(const d::Expression &expression) const {
+        if (expression.GetExpressionClass() != d::ExpressionClass::BOUND_FUNCTION ||
+            expression.GetReturnType() != d::LogicalType::BIGINT) return false;
+        const auto &call = expression.Cast<d::BoundFunctionExpression>();
+        // DuckDB can replace the execution callback during statistics propagation.
+        if (!bigint_add_definition || call.Function().GetDefinition() != bigint_add_definition ||
+            call.GetChildren().size() != 2)
+            return false;
+        for (const auto &child : call.GetChildren())
+            if (child->GetReturnType() != d::LogicalType::BIGINT) return false;
+        return true;
+    }
+
     std::shared_ptr<const TaskComputationBase> materialize(std::unique_ptr<TaskProgram> program, d::Connection &encoding) {
         // The task-local body is owned by this one encoding attempt. Retain the
         // frozen region template, but do not clone this disposable plan again.
@@ -866,10 +868,7 @@ bool builtin_bigint_add(const d::Expression &expression) {
                         if(!ref.Depth() && !bound_column(child_bindings,ref.Binding(),parent_output.columns).nullable){nonnull=true;break;}
                     }
                 }
-                const auto offset = generator_ordinality_offsets.find(op.Cast<d::LogicalProjection>().table_index);
-                const bool generated_offset = offset != generator_ordinality_offsets.end() &&
-                    offset->second == &expression;
-                if (generated_offset || builtin_bigint_add(expression)) {
+                if (builtin_bigint_add(expression)) {
                     nonnull=true;
                     for (const auto &argument : expression.Cast<d::BoundFunctionExpression>().GetChildren()) {
                         if (intrinsic_nonnull(*argument)) continue;
@@ -3065,6 +3064,10 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             };
             count_nodes(count_nodes,*logical.root);
             generator_split_budget=generator_nodes<32?32-generator_nodes:0;
+            auto &plus = d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(
+                *connection->context, d::QualifiedName("system", "main", d::Identifier("+")));
+            bigint_add_definition = plus.functions.GetFunctionByArguments(
+                *connection->context, {d::LogicalType::BIGINT, d::LogicalType::BIGINT});
             split_constant_generators(logical.root,*binder);
             defer_topn_payload(logical.root,*binder);
             materialize_keys(logical.root,*binder);

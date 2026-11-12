@@ -2982,6 +2982,32 @@ void integer_series_nonnull_contracts(const TableCatalog &tables) {
     }
 }
 
+void bigint_add_nonnull_contracts(const TableCatalog &tables) {
+    for (const bool nullable : {false, true}) {
+        const auto *name = nullable ? "l" : "nn";
+        for (const bool column_on_left : {false, true}) {
+            auto query = test::scan_query_fixture(name, tables.at(name));
+            const auto column = test::query_column(query, 1, "k");
+            const auto one = integer_expression(1);
+            const auto sum = arithmetic_expression(ExpressionKind::Add,
+                column_on_left ? column : one, column_on_left ? one : column);
+            test::query_outputs(query, {{"sum", sum}});
+            query.native_blocks.front().output_schema.front().nullable = false;
+            bool accepted = false;
+            try {
+                const auto build = build_native_physical_query(query, tables);
+                check(!build.plan.plan().result().columns.front().nullable,
+                    "BIGINT addition lost its non-NULL output");
+                accepted = true;
+            } catch (const physical::PhysicalCapabilityUnavailable &error) {
+                check(std::string(error.what()).find("NOT NULL") != std::string::npos,
+                    "BIGINT addition failed outside the non-NULL proof");
+            }
+            check(accepted == !nullable, "BIGINT addition did not respect operand nullability");
+        }
+    }
+}
+
 void closed_window_proof_contracts(const TableCatalog &tables) {
     for(unsigned scenario=0;scenario<4;++scenario) {
         auto query=scenario==2?test::join_query_fixture(tables,"nn","nn",NativeJoinKind::Left):

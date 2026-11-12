@@ -925,6 +925,24 @@ print(json.dumps(result))
                 expected=db.execute(oracle).fetchall()
                 assert Counter(actual)==Counter(expected),(name,actual,expected)
                 records.append({'name':name,'rows':len(actual),'parallel_result':parallel});print('PASS distributed-generators '+name,flush=True)
+            overflow_sql = (
+                "SELECT v + 1::bigint FROM generate_series("
+                "'9223372036854775803'::bigint, '9223372036854775807'::bigint) AS t(v)"
+            )
+            saved = root / 'addition-overflow.bound'
+            saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(overflow_sql)+')')[0][0])
+            options = ['--native-query', saved, '--partitions', '3', '--aqe', 'off']
+            explain_native(options)
+            try:
+                execute_native(root/'addition-overflow', options)
+            except RuntimeError as failure:
+                _, _, diagnostic = str(failure).partition('\n')
+                expected_error = 'Overflow in addition of INT64 (9223372036854775807 + 1)'
+                assert expected_error in diagnostic, str(failure)
+            else:
+                raise AssertionError('BIGINT addition lost its overflow error')
+            records.append({'name': 'addition_overflow', 'error': expected_error})
+            print('PASS distributed-generators addition_overflow', flush=True)
             deadline=time.monotonic()+5
             while len(workers)<2:
                 for log in root.glob('worker-policy-*.log'):

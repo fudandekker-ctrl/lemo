@@ -11,6 +11,7 @@ void verify_pipeline_boundaries(const TableCatalog &tables) {
     scalar_null_skipping_proof_contracts(tables);
     closed_window_proof_contracts(tables);
     integer_series_nonnull_contracts(tables);
+    bigint_add_nonnull_contracts(tables);
     empty_output_nonnull_contracts();
     union_local_contracts(tables);
     grouped_union_proof_contract(tables);
