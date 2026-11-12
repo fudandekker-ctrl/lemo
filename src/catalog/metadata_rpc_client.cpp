@@ -136,6 +136,19 @@ void MetadataClient::record_write_attempt(const MetadataWrite &write, const Meta
     request.set_previous_worker(previous_worker);
     (void)exchange<wire::Empty>(endpoint_, request, &wire::Metadata::Stub::RecordWriteAttempt, timeout_ms, cancelled);
 }
+void MetadataClient::record_partition_attempt(const MetadataWrite &write, const MetadataFile &root,
+    const std::string &worker, const std::string &previous_worker, const std::vector<MetadataFile> &files,
+    int timeout_ms, const CancellationContext &cancelled) {
+    wire::MetadataWriteAttempt request;
+    *request.mutable_write()=protobuf::to_wire(write);
+    *request.mutable_file()=protobuf::to_wire(root);
+    request.set_worker(worker);
+    request.set_previous_worker(previous_worker);
+    request.set_partitioned(true);
+    request.set_closed(!files.empty());
+    for(const auto &file:files)*request.add_closed_files()=protobuf::to_wire(file);
+    (void)exchange<wire::Empty>(endpoint_,request,&wire::Metadata::Stub::RecordWriteAttempt,timeout_ms,cancelled);
+}
 void MetadataClient::seal(const MetadataWrite &w,const std::vector<MetadataFile> &files) {
     wire::MetadataSealRequest q;*q.mutable_write()=protobuf::to_wire(w);for(const auto &f:files)*q.add_files()=protobuf::to_wire(f);
     auto r=exchange<wire::Empty>(endpoint_,q,&wire::Metadata::Stub::SealWrite);

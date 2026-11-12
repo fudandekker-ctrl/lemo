@@ -572,7 +572,8 @@ struct NetworkCoordinator::Impl {
                                 bool(revised->table_output)==bool(previous.table_output) &&
                                 (!revised->table_output || (revised->table_output->port==previous.table_output->port &&
                                     revised->table_output->schema==previous.table_output->schema &&
-                                    revised->table_output->destination==previous.table_output->destination));
+                                    revised->table_output->destination==previous.table_output->destination &&
+                                    revised->table_output->identity_partition_source==previous.table_output->identity_partition_source));
                             if(admitted_computations.insert({revised->id,task.native_variant}).second && (!base || !same_computation)) {
                                 base=candidate.snapshot->task_base(revised->id,task.native_variant);
                             }
@@ -753,13 +754,17 @@ struct NetworkCoordinator::Impl {
         for (const auto &task : selected) {
             check_cancelled();
             auto manifest = task.local;
-            check(is_table_output(manifest) && manifest.outputs.size() == 1, "invalid selected table output");
-            auto &file = manifest.outputs.front();
-            const auto destination = directory / (task_name(manifest.identity) + ".parquet");
-            if(!file.uri.empty()) {
-                check(file.sha256==task.sha256.at(0),"table candidate digest differs");
+            check(is_table_output(manifest) && !manifest.outputs.empty(),"invalid selected table output");
+            if(!manifest.outputs.front().uri.empty()) {
+                check(manifest.outputs.size()==task.sha256.size(),"table candidate receipt count differs");
+                for(size_t index=0;index<manifest.outputs.size();++index)
+                    check(!manifest.outputs[index].uri.empty() && manifest.outputs[index].sha256==task.sha256[index],
+                          "table candidate digest differs");
                 selected_outputs.push_back(std::move(manifest));continue;
             }
+            check(manifest.outputs.size()==1,"invalid legacy table output count");
+            auto &file = manifest.outputs.front();
+            const auto destination = directory / (task_name(manifest.identity) + ".parquet");
             const auto receipt = publish_local_file(file.path, destination);
             check(receipt.bytes == file.bytes, "table output size changed");
             file.path = destination;

@@ -185,6 +185,14 @@ Hudi、远程 Catalog 和只读外部目录的保护与 cleaner 约束按其原�
 
 本范围不包括外部 Iceberg/Hudi 清理、目录扫描式 orphan GC、分支/tag 管理入口或周期策略调度。原生 refs 保护仍遵守；发现不能安全解析的布局或保护证据保守拒绝。存量无交接记录读取继续保留。实现与源码依据不能代替验收，实际验证见 runner 报告。
 
+#### 内表单列 identity 分区
+
+受管 Iceberg v2 内表可在 SQL 创建时使用 `WITH (cspark_partition_by = '列名')` 指定一个 BIGINT 源字段。PG 建表意图保存字段 ID，TM 使用原生 PartitionSpec 持久化标准分区规格。固定版本决定写入规格，发布前校验当前规格与原基准一致。分区表的写入入口接受追加。
+
+终端 Task 按实际 BIGINT 值和 NULL 分组，使用有界活跃 Parquet writer 和独立文件序号。Worker 直写不可变 HDFS 候选，Master 在派发前登记 Attempt 命名空间。TM 原子接收完整关闭清单，Seal 要求选中同一 Attempt 的完整文件组。已确认关闭的落选文件逐一回收，未知关闭的对象继续保留。
+
+Seal 使用 Parquet footer 的列 ID、计数和上下界证明每个非空文件只含一个分区值，交给原生 DataFile 和 Avro manifest 保存。持久校验清单按固定规格读写；已有无分区操作仍沿原布局恢复。读取使用原生 inclusive 分区投影、manifest 摘要和文件条目裁剪，Worker 执行原谓词。首版不提供分区演进或分区覆盖；自动 manifest 合并仍处理无分区表。
+
 #### 内表 manifest 自动合并
 
 元信息进程对受管、单一无分区规格、仅含数据 manifest 的 Iceberg v2 内表执行后台合并。发布表头时在同一 SQLite 事务更新每张表最新待检查的 metadata URI。后台独立读取 manifest list，以标准 `commit.manifest.target-size-bytes`（默认 8 MiB）的一半识别小 manifest。达到 `CSPARK_METADATA_MANIFEST_REWRITE_MIN_COUNT`（默认 100，0 停止新任务触发）时按大小选择一批，最多 128 个输入且总输入字节数受目标大小约束；原生 writer 按目标大小滚动。升级时一次性登记已有表头。读取失败的检查持久移至队尾，表头更新合并到原有检查项。检查优先复用经发布回执摘要验证的本地元数据和 manifest list 副本，缺少副本时从 warehouse 读取。关闭触发后已入队任务仍可恢复。
@@ -253,7 +261,7 @@ PG 将原映射删除和应用回执一起持久提交，使用 PostgreSQL 17.4 
 | 外部事务表：Iceberg、Hudi 等 | 外部表的 Catalog、快照/timeline 与原生事务系统 | 适配固定读取和原生读写；遵守原生冲突、重试、副作用和恢复机制 |
 | 外部非事务表 | 来源声明的文件及发布规则 | 固定本次输入、执行读写、说明稳定性和发布条件，不提供表事务保证 |
 
-内部表当前开放本地或 WebHDFS warehouse、无分区 Iceberg v2 和 Parquet，新增顶层可空列通过元信息 API 和受限 SQL 入口开放，其他 Schema 演进、分区读写和行级删除仍不开放；快照过期通过上述显式维护入口接入。Schema/规格/快照以标准元信息文件为权威，Catalog 不保存可独立修改的第二份定义。目录 revision、metadata location、schema ID 与 snapshot ID 分开表达。旧自有格式仍按[兼容合同](internal-transactions.md)工作，不将其 revision 等同规则带入 Iceberg。
+内部表当前开放本地或 WebHDFS warehouse、Iceberg v2 和 Parquet，可创建无分区表或单列 BIGINT identity 分区表。无分区表新增顶层可空列通过元信息 API 和受限 SQL 入口开放，其他 Schema 演进、分区演进和行级删除仍不开放；快照过期通过上述显式维护入口接入。Schema/规格/快照以标准元信息文件为权威，Catalog 不保存可独立修改的第二份定义。目录 revision、metadata location、schema ID 与 snapshot ID 分开表达。旧自有格式仍按[兼容合同](internal-transactions.md)工作，不将其 revision 等同规则带入 Iceberg。
 
 ### 与前端、计算的交接
 

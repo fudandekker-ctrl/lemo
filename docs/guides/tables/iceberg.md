@@ -6,7 +6,7 @@
 
 Catalog/TM 是独立 C++23 进程 `cspark-metadata`。现有 frontend、master、Worker 保持 C++17，通过版本化 RPC 连接；运行链路不启动 Python 或 JVM，也不在两套 C++ 标准库之间传递对象或异常。
 
-当前闭环为**本地或 WebHDFS warehouse、无分区 Iceberg v2、单语句单目标表**：
+当前闭环为**本地或 WebHDFS warehouse、受管 Iceberg v2、单语句单目标表**：
 
 - Doris 风格 Catalog → Namespace → Table/Column 组织；Catalog 的稳定 ID 与名称双索引、启动重建、重复检查、注册/改名/卸载与配置版本。必要管理流程按固定 Doris CatalogMgr 适配，持久化改用 SQLite；不移植 Env、Java FE 日志、Tablet/Replica 或 Doris 存储事务。
 - 直接调用 iceberg-cpp SqlCatalog、TableMetadata、固定 metadata/snapshot 扫描、FastAppend、多个有效 Task 文件的 MergeAppend、全表 Overwrite 和单表 Transaction。重试/requirements/updates/manifest/snapshot 算法由上游库执行。
@@ -16,6 +16,8 @@ Catalog/TM 是独立 C++23 进程 `cspark-metadata`。现有 frontend、master�
 - 固定读取通过 iceberg-cpp `UseSnapshot/PlanFiles` 规划；frontend 编译 Schema 与 master/Worker 输入匹配。无快照空表与已有空快照分别处理；直接 Parquet 路径遇到 delete files 明确拒绝。
 
 标量边界为 BIGINT、INTEGER、BOOLEAN、VARCHAR、DATE、DECIMAL（精度不超过 38）；其他标量、嵌套类型、分区执行、DELETE/UPDATE/MERGE、条件覆盖、除新增顶层可空列之外的 Schema 演进、跨表/多语句业务事务不开放。PG 支持受限自动提交 INSERT SELECT；全表 overwrite 仍通过元信息事务 API，不提供 PG overwrite 语法。旧自有格式的其他类型能力不因本路径开放而改变。
+
+受管 SQL 建表可用 `WITH (cspark_partition_by = '列名')` 声明一个 BIGINT identity 分区。分区写入开放追加，分区规格固定在创建时。分区表的文件交接、裁剪及限制见[单列 identity 分区设计](../../design/metadata.md#内表单列-identity-分区)。
 
 ## 构建与固定依赖
 

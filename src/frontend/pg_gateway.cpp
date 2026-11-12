@@ -314,7 +314,7 @@ int cspark_pg_new_identity(char *out,uint32_t capacity,CsparkPgError *error) {
 }
 void *cspark_pg_ddl_start(const char *endpoint,const char *principal,const char *source,const char *action,
     const char *origin,const char *mapping,const char *operation,const char *table_id,
-    const char *column,uint32_t type,uint32_t precision,uint32_t scale,int drop_table,uint32_t namespace_identity,uint32_t owner_identity,const CsparkPgField *columns,uint32_t count,CsparkPgError *error) {
+    const char *column,uint32_t type,uint32_t precision,uint32_t scale,int drop_table,uint32_t namespace_identity,uint32_t owner_identity,const CsparkPgField *columns,uint32_t count,uint32_t partition_source,CsparkPgError *error) {
     return cspark::guard(error,[&]()->void *{
         cspark::wire::SchemaControlRequest request;
         cspark::require(endpoint && principal && source && action && origin && mapping && operation && table_id && column,"invalid DDL arguments");
@@ -326,6 +326,7 @@ void *cspark_pg_ddl_start(const char *endpoint,const char *principal,const char 
             cspark::require(count<=1000 && (!count || columns),"invalid CREATE columns");
             request.mutable_create()->set_namespace_identity(namespace_identity);
             request.mutable_create()->set_owner_identity(owner_identity);
+            request.mutable_create()->set_identity_partition_source(partition_source);
             for(uint32_t i=0;i<count;++i) {
                 const auto &column=columns[i];
                 auto *field=request.mutable_create()->add_columns();

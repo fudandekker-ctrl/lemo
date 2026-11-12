@@ -91,12 +91,13 @@ MetadataRead commit_metadata_output(const Endpoint &endpoint, const fs::path &ro
     for (const auto &manifest : selected) {
         const auto &id = manifest.identity;
         require(id.query_id == write.query && id.stage_id == stage && tasks.insert(id.task_id).second &&
-                manifest.table_output && manifest.outputs.size() == 1, "mixed or duplicate selected metadata Task/Attempt");
-        const auto &file = manifest.outputs.front();
-        require(paths.insert(file.path).second, "duplicate selected metadata path");
-        require(!file.uri.empty() && file.sha256.size()==64, "missing closed table candidate");
-        files.push_back({write.query, id.stage_id, id.task_id, id.attempt_id, file.uri,
-                         file.rows, file.bytes, file.sha256});
+                manifest.table_output && !manifest.outputs.empty(), "mixed or duplicate selected metadata Task/Attempt");
+        for(const auto &file:manifest.outputs) {
+            require(paths.insert(file.path).second, "duplicate selected metadata path");
+            require(!file.uri.empty() && file.sha256.size()==64, "missing closed table candidate");
+            files.push_back({write.query,id.stage_id,id.task_id,id.attempt_id,file.uri,
+                             file.rows,file.bytes,file.sha256});
+        }
     }
     const auto job = fs::absolute(root / write.operation).lexically_normal();
     fs::create_directories(job);

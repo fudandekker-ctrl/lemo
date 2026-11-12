@@ -17,10 +17,95 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
+#include <mutex>
+#include <duckdb/common/types/data_chunk.hpp>
 #include <duckdb/planner/logical_operator.hpp>
 
 namespace cspark::worker_detail {
 namespace fs = std::filesystem;
+namespace {
+// The terminal output port has a variable file set. Its file ordinal is not an
+// Iceberg partition value. Partition values come from the validated Parquet.
+class IdentityTableWriter {
+    using Key = std::optional<int64_t>;
+    struct Active {
+        uint32_t index;
+        std::unique_ptr<ParquetOutputWriter> writer;
+    };
+public:
+    IdentityTableWriter(DuckDBExecutor &executor, const TableOutput &table,
+                        fs::path temporary, fs::path committed)
+        : executor_(executor),table_(table),temporary_(std::move(temporary)),committed_(std::move(committed)) {
+        const auto field=std::find_if(table_.schema.begin(),table_.schema.end(),[&](const auto &column) {
+            return column.id==table_.identity_partition_source;
+        });
+        if(field==table_.schema.end())throw std::invalid_argument("identity partition source missing");
+        column_=static_cast<size_t>(field-table_.schema.begin());
+    }
+    void set_metadata(std::map<std::string,std::string> metadata) {
+        std::lock_guard guard(mutex_);
+        metadata_=std::move(metadata);
+    }
+    void append(duckdb::DataChunk &chunk) {
+        std::lock_guard guard(mutex_);
+        duckdb::UnifiedVectorFormat vector;
+        chunk.data[column_].ToUnifiedFormat(chunk.size(),vector);
+        const auto *values=duckdb::UnifiedVectorFormat::GetData<int64_t>(vector);
+        std::map<Key,std::vector<duckdb::sel_t>> groups;
+        for(duckdb::idx_t row=0;row<chunk.size();++row) {
+            const auto index=vector.sel->get_index(row);
+            const Key key=vector.validity.RowIsValid(index)?Key(values[index]):std::nullopt;
+            groups[key].push_back(static_cast<duckdb::sel_t>(row));
+        }
+        for(auto &[key,rows]:groups) {
+            executor_.check_stopped();
+            auto &writer=for_key(key);
+            duckdb::SelectionVector selection(rows.data(),rows.size());
+            duckdb::DataChunk selected;
+            selected.InitializeEmpty(chunk.GetTypes());
+            selected.Slice(chunk,selection,rows.size());
+            writer.append(reinterpret_cast<duckdb_data_chunk>(&selected));
+        }
+    }
+    std::vector<OutputFile> finish(std::vector<std::string> *hashes) {
+        if(!next_) (void)for_key(std::nullopt);
+        while(!active_.empty()) close(active_.begin());
+        std::sort(outputs_.begin(),outputs_.end(),[](const auto &left,const auto &right) {
+            return left.partition<right.partition;
+        });
+        if(hashes)for(const auto &file:outputs_)hashes->push_back(file.sha256);
+        return std::move(outputs_);
+    }
+private:
+    ParquetOutputWriter &for_key(const Key &key) {
+        const auto found=active_.find(key);
+        if(found!=active_.end())return *found->second.writer;
+        if(next_==10000)throw std::invalid_argument("partitioned table Task exceeds its file limit");
+        if(active_.size()==16)close(active_.begin());
+        const auto index=next_++;
+        auto writer=std::make_unique<ParquetOutputWriter>(executor_,table_.schema,
+            std::vector<fs::path>{temporary_/output_file_name(table_.port,index)},std::nullopt,true);
+        if(!metadata_.empty())writer->set_file_metadata(metadata_);
+        return *active_.emplace(key,Active{index,std::move(writer)}).first->second.writer;
+    }
+    void close(std::map<Key,Active>::iterator entry) {
+        const auto index=entry->second.index;
+        auto files=entry->second.writer->finish();
+        const auto &file=files.at(0);
+        outputs_.push_back({index,committed_/file.file.filename(),file.rows,file.bytes,table_.port,{},file.sha256});
+        active_.erase(entry);
+    }
+    DuckDBExecutor &executor_;
+    const TableOutput &table_;
+    fs::path temporary_,committed_;
+    size_t column_=0;
+    uint32_t next_=0;
+    std::mutex mutex_;
+    std::map<Key,Active> active_;
+    std::map<std::string,std::string> metadata_;
+    std::vector<OutputFile> outputs_;
+};
+}
 std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector<TaskInputBinding> &bindings,
     const TaskOutputPort &port, DuckDBExecutor &executor,
     const fs::path &temporary, const fs::path &committed,
@@ -39,6 +124,9 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     const auto computation=spec.computation_base?spec.computation_base:(is_native_region(fragment)?make_task_computation_base(fragment):nullptr);
     const auto region=computation?computation->region():nullptr;
     const bool sinks=bool(region);
+    std::unique_ptr<IdentityTableWriter> partition_writer;
+    if(table_output && table_output->identity_partition_source)
+        partition_writer=std::make_unique<IdentityTableWriter>(executor,*table_output,temporary,committed);
     std::map<uint32_t,std::shared_ptr<DuckDBShuffleWriter>> writers;
     std::map<uint32_t,NativeTaskFragment> leaves;
     std::map<uint32_t,NativeBoundaryEncoder> encoders;
@@ -51,7 +139,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         }
         const auto &leaf=*leaf_ptr;
         encoders.try_emplace(output.port);
-        writers.emplace(output.port,std::make_shared<DuckDBShuffleWriter>(executor,
+        if(!partition_writer)writers.emplace(output.port,std::make_shared<DuckDBShuffleWriter>(executor,
             table_output?table_output->schema:leaf.output_schema,output,temporary,committed,
             table_output.has_value(),table_output?PartitionWriteMode::Immediate:mode,consolidated && !table_output,spec.sparse_shuffle && !table_output,table_output?nullptr:(result_store && spec.result_port && output.port==*spec.result_port?result_store:output_store)));
         leaves.emplace(output.port,leaf);
@@ -72,12 +160,21 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
             stored_types.resize(width);
             stored_types.push_back(duckdb::LogicalType::BIGINT);
         }
-        if (std::any_of(stored_types.begin(),stored_types.end(),native_value_codec_type))
-            writers.at(output)->set_file_metadata({{native_boundary_metadata_key,native_boundary_metadata(
-                std::vector<duckdb::LogicalType>(stored_types.begin(),stored_types.end()))}});
+        if (std::any_of(stored_types.begin(),stored_types.end(),native_value_codec_type)) {
+            std::map<std::string,std::string> metadata{{native_boundary_metadata_key,native_boundary_metadata(
+                std::vector<duckdb::LogicalType>(stored_types.begin(),stored_types.end()))}};
+            if(partition_writer)partition_writer->set_metadata(std::move(metadata));
+            else writers.at(output)->set_file_metadata(metadata);
+        }
     };
     const auto append_impl = [&](uint32_t output, duckdb::DataChunk &native) {
         executor.check_stopped();
+        if(partition_writer) {
+            if(std::any_of(native.data.begin(),native.data.end(),[](const auto &value) {return native_value_codec_type(value.GetType());}))
+                partition_writer->append(encoders.at(output).encode(native));
+            else partition_writer->append(native);
+            return;
+        }
         const auto &leaf=leaves.at(output); auto &writer=*writers.at(output);
         const auto chunk=reinterpret_cast<duckdb_data_chunk>(&native);
         if(leaf.range && leaf.range->role==NativeRangeRole::Route) { writer.append_range(chunk,*leaf.range); return; }
@@ -160,7 +257,8 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     const auto query_end = now();
     executor.check_stopped();
     std::vector<OutputFile> result;
-    for(const auto &output : spec.output_ports) {
+    if(partition_writer)result=partition_writer->finish(hashes);
+    else for(const auto &output : spec.output_ports) {
         executor.check_stopped();
         auto files=writers.at(output.port)->finish(hashes,blocks);
         result.insert(result.end(),std::make_move_iterator(files.begin()),std::make_move_iterator(files.end()));

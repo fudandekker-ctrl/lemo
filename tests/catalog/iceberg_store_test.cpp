@@ -369,6 +369,27 @@ int main(int argc, char **argv) {
         ok(resumed_attempts.record_aborted_object_cleanup("loser",true));
         ok(resumed_attempts.record_attempt(attempt,"loser","worker-a",5,digest));
         check(unwrap(resumed_attempts.pending_aborted_objects()).size()==1,"close replay reset completed cleanup");
+        const CommitContext multi{"partition-attempt","test partition inventory","owner","default","owner"};
+        SqliteStore multi_store(database,"local",multi);
+        ok(multi_store.Initialize());
+        ok(multi_store.begin_write(multi));
+        ok(multi_store.record_attempt(multi,"part-winner-0","worker-a",-1,""));
+        ok(multi_store.record_attempt(multi,"part-loser-0","worker-b",-1,""));
+        const std::vector<SqliteStore::Object> winner_files{{"part-winner-0",5,digest},{"part-winner-1",7,digest}};
+        const std::vector<SqliteStore::Object> loser_files{{"part-loser-0",5,digest},{"part-loser-1",7,digest}};
+        check(!multi_store.close_partition_attempt(multi,"part-winner-0","wrong",winner_files),"foreign Worker closed inventory");
+        ok(multi_store.close_partition_attempt(multi,"part-winner-0","worker-a",winner_files));
+        check(!multi_store.validate_partition_attempt(multi,"part-winner-0",1),"subset matched complete inventory");
+        ok(multi_store.validate_partition_attempt(multi,"part-winner-0",2));
+        ok(multi_store.seal_write(multi,"partition selection",{"part-winner-0","part-winner-1"}));
+        SqliteStore resumed_multi(database,"local",multi);
+        ok(resumed_multi.Initialize());
+        ok(resumed_multi.close_partition_attempt(multi,"part-loser-0","worker-b",loser_files));
+        const auto multi_disposable=unwrap(resumed_multi.pending_aborted_objects());
+        check(std::count_if(multi_disposable.begin(),multi_disposable.end(),[](const auto &entry){
+            return entry.object.path.rfind("part-loser-",0)==0;
+        })==2,"late multi-file loser was not queued");
+
         for (int index = 0; index < 17; ++index) {
             const auto table = "rewrite-probe-" + std::to_string(index);
             const CommitContext ctx{table,"test probe",table,"default",table};

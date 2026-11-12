@@ -70,6 +70,7 @@ class RealHdfsFixture:
         self.create_entered = threading.Event()
         self.create_release = threading.Event()
         self.fail_after_create = False
+        self.fail_after_create_suffix = None
         self.fail_after_delete = False
         self.pause_delete_path = None
         self.delete_entered = threading.Event()
@@ -180,7 +181,9 @@ print(json.dumps(ports))
                         status, location, data = 503, None, b'private HDFS backend unavailable'
                     if location:
                         location = fixture.endpoint + '/relay/' + base64.urlsafe_b64encode(location.encode()).decode()
-                    lose_reply = status == 201 and fixture.fail_after_create and logical.endswith('.parquet')
+                    lose_reply = (status == 201 and fixture.fail_after_create and logical.endswith('.parquet')
+                                  and (not fixture.fail_after_create_suffix
+                                       or logical.endswith(fixture.fail_after_create_suffix)))
                     if lose_reply: fixture.fail_after_create = False
                     if status == 201 and fixture.pause_create and logical.endswith('.parquet'):
                         fixture.create_entered.set()

@@ -73,9 +73,9 @@ static const char *mapping_id(Oid relid) {
     foreach(cell,table->options){DefElem *option=lfirst(cell);if(!strcmp(option->defname,"mapping_id"))return defGetString(option);}
     cspark_pg_unsupported("mapping requires an identity upgrade before SQL DDL");return NULL;
 }
-static void *ddl_request(const char *source,const char *action,const char *client,const char *mapping,const char *operation,const char *table_id,const char *column,uint32 type,uint32 precision,uint32 scale,bool drop,Oid ns,const CsparkPgField *fields,uint32 count) {
+static void *ddl_request(const char *source,const char *action,const char *client,const char *mapping,const char *operation,const char *table_id,const char *column,uint32 type,uint32 precision,uint32 scale,bool drop,Oid ns,const CsparkPgField *fields,uint32 count,uint32 partition_source) {
     void *volatile rpc=NULL,*volatile reply=NULL;CsparkPgError error;
-    rpc=cspark_pg_ddl_start(cspark_master_endpoint,GetUserNameFromId(GetUserId(),false),source,action,client,mapping,operation,table_id,column,type,precision,scale,drop,ns,count?GetUserId():InvalidOid,fields,count,&error);
+    rpc=cspark_pg_ddl_start(cspark_master_endpoint,GetUserNameFromId(GetUserId(),false),source,action,client,mapping,operation,table_id,column,type,precision,scale,drop,ns,count?GetUserId():InvalidOid,fields,count,partition_source,&error);
     if(!rpc)cspark_pg_abi_error(&error);
     PG_TRY();{
         int state;while(!(state=cspark_pg_rpc_poll(rpc,NULL,&error)))cspark_pg_wait_fd(cspark_pg_rpc_wait_fd(rpc));
@@ -83,12 +83,12 @@ static void *ddl_request(const char *source,const char *action,const char *clien
     }PG_FINALLY();{cspark_pg_rpc_free(rpc);}PG_END_TRY();return reply;
 }
 static void *request(const char *source,const char *action,const char *client,const char *mapping,const char *operation,const char *table_id,const char *column,uint32 type,uint32 precision,uint32 scale,bool drop) {
-    return ddl_request(source,action,client,mapping,operation,table_id,column,type,precision,scale,drop,InvalidOid,NULL,0);
+    return ddl_request(source,action,client,mapping,operation,table_id,column,type,precision,scale,drop,InvalidOid,NULL,0,0);
 }
 
 static void *create_request(const char *source,const char *action,const char *client,const char *mapping,
-                            const char *operation,const char *table,Oid ns,const CsparkPgField *fields,uint32 count) {
-    return ddl_request(source,action,client,mapping,operation,table,"",0,0,0,false,ns,fields,count);
+                            const char *operation,const char *table,Oid ns,const CsparkPgField *fields,uint32 count,uint32 partition_source) {
+    return ddl_request(source,action,client,mapping,operation,table,"",0,0,0,false,ns,fields,count,partition_source);
 }
 static void standalone_mapping(Oid relid) {
     control_sql(psprintf("SELECT 1 FROM pg_catalog.pg_inherits WHERE inhparent=%u OR inhrelid=%u LIMIT 1",relid,relid),true);
@@ -194,7 +194,7 @@ static bool recover_create(const char *client,const char *source,const char *map
     const char *name=sep+1;
     if(!create_name_lock(ns,name,background))return false;
     PG_TRY();{
-        reply=create_request(source,"recover",client,mapping,operation,table,ns,NULL,0);
+        reply=create_request(source,"recover",client,mapping,operation,table,ns,NULL,0,0);
         check_ddl_reply(reply,operation,mapping,source,table);
         if(cspark_pg_ddl_create_namespace(reply,0)!=ns)cspark_pg_unsupported("CREATE namespace identity changed");
         const char *state=cspark_pg_ddl_text(reply,0,3);
@@ -327,7 +327,7 @@ static bool recover_item(const char *client,void *list,uint32 i,bool background,
         /* Only the background worker can acknowledge. A manual invocation
          * may observe its own uncommitted receipt in an explicit transaction. */
         if(background && can_ack) {
-            void *reply=ns?create_request(source,"ack",client,mapping,operation,table,ns,NULL,0):
+            void *reply=ns?create_request(source,"ack",client,mapping,operation,table,ns,NULL,0,0):
                 request(source,"ack",client,mapping,operation,table,"",0,0,0,*table!=0);
             cspark_pg_ddl_free(reply);
             return true;
@@ -543,10 +543,10 @@ static bool create_utility(PlannedStmt *stmt,ProcessUtilityContext context,Query
     if(XactReadOnly || XactIsoLevel!=XACT_READ_COMMITTED)
         cspark_pg_unsupported("CREATE requires writable autocommit at READ COMMITTED");
     if(!count || count>1000 || create->if_not_exists || create->inhRelations || create->partbound ||
-       create->partspec || create->ofTypename || create->constraints || create->options || create->tablespacename ||
+       create->partspec || create->ofTypename || create->constraints || create->tablespacename ||
        create->accessMethod || create->oncommit!=ONCOMMIT_NOOP ||
        create->relation->relpersistence!=RELPERSISTENCE_PERMANENT)
-        cspark_pg_unsupported("CREATE requires a single permanent unpartitioned table with plain columns");
+        cspark_pg_unsupported("CREATE requires a single permanent table with plain columns");
     RangeVar *target=copyObject(create->relation);
     const Oid ns=RangeVarGetAndCheckCreationNamespace(target,NoLock,NULL);
     const char *schema=get_namespace_name(ns),*name=target->relname;
@@ -566,6 +566,18 @@ static bool create_utility(PlannedStmt *stmt,ProcessUtilityContext context,Query
             ereport(ERROR,(errcode(ERRCODE_DUPLICATE_COLUMN),errmsg("column %s already exists",fields[i].name)));
         ++i;
     }
+    uint32 partition_source=0;
+    if(create->options) {
+        DefElem *option=linitial_node(DefElem,create->options);
+        if(list_length(create->options)!=1 || option->defnamespace ||
+           strcmp(option->defname,"cspark_partition_by"))
+            cspark_pg_unsupported("unsupported managed CREATE option");
+        const char *key=defGetString(option);
+        for(uint32 j=0;j<count;++j)if(!strcmp(fields[j].name,key) && fields[j].type==0)
+            partition_source=fields[j].id;
+        if(!partition_source)
+            cspark_pg_unsupported("cspark_partition_by must name a BIGINT column");
+    }
     CsparkPgError error;
     char operation[96],mapping[96];
     if(!cspark_pg_new_identity(operation,sizeof(operation),&error) ||
@@ -578,7 +590,7 @@ static bool create_utility(PlannedStmt *stmt,ProcessUtilityContext context,Query
         PG_TRY();{
             ddl_event_guard();
             const char *client=origin();
-            reply=create_request(source,"prepare",client,mapping,operation,"",ns,fields,count);
+            reply=create_request(source,"prepare",client,mapping,operation,"",ns,fields,count,partition_source);
             const char *table=pstrdup(cspark_pg_ddl_text(reply,0,4));
             check_ddl_reply(reply,operation,mapping,source,table);
             if(!*table || cspark_pg_ddl_create_namespace(reply,0)!=ns ||
@@ -591,7 +603,7 @@ static bool create_utility(PlannedStmt *stmt,ProcessUtilityContext context,Query
                 cspark_pg_unsupported("local CREATE mapping identity changed");
             cspark_pg_ddl_free(reply);reply=NULL;
             committing=true;
-            reply=create_request(source,"commit",client,mapping,operation,table,ns,NULL,0);
+            reply=create_request(source,"commit",client,mapping,operation,table,ns,NULL,0,0);
             check_ddl_reply(reply,operation,mapping,source,table);
             if(strcmp(cspark_pg_ddl_text(reply,0,3),"committed"))
                 cspark_pg_unsupported("SQL CREATE commit is unconfirmed");

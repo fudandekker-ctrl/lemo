@@ -260,6 +260,7 @@ wire::TableOutput to_wire(const TableOutput &value) {
     wire::TableOutput result;
     result.set_port(value.port);
     result.set_destination(value.destination);
+    result.set_identity_partition_source(value.identity_partition_source);
     for (const auto &item : value.schema) *result.add_schema() = to_wire(item);
     return result;
 }
@@ -267,6 +268,7 @@ TableOutput from_wire(const wire::TableOutput &value) {
     TableOutput decoded{};
     decoded.port = value.port();
     decoded.destination = value.destination();
+    decoded.identity_partition_source = value.identity_partition_source();
     for (const auto &item : value.schema()) decoded.schema.push_back(from_wire(item));
     return decoded;
 }

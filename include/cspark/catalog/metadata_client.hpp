@@ -162,6 +162,9 @@ class MetadataClient {
     void record_write_attempt(const MetadataWrite &, const MetadataFile &, const std::string &worker, bool closed,
                               const std::string &previous_worker, int timeout_ms,
                               const CancellationContext &);
+    void record_partition_attempt(const MetadataWrite &, const MetadataFile &root, const std::string &worker,
+                                  const std::string &previous_worker, const std::vector<MetadataFile> &,
+                                  int timeout_ms,const CancellationContext &);
     void seal(const MetadataWrite &, const std::vector<MetadataFile> &);
     // Write confirmation describes the committed version; files stay empty.
     // Only begin_read_transaction plans a fixed data-file set.

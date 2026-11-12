@@ -97,6 +97,9 @@ Status SqliteStore::Initialize() {
             "operation TEXT NOT NULL,worker TEXT NOT NULL,discarded INTEGER NOT NULL DEFAULT 0,closed INTEGER NOT NULL DEFAULT 0,"
             "PRIMARY KEY(catalog,path))"));
         ICEBERG_RETURN_UNEXPECTED(exec(
+            "CREATE TABLE IF NOT EXISTS ice_partition_attempt_sets(catalog TEXT NOT NULL,operation TEXT NOT NULL,"
+            "root TEXT NOT NULL,files INTEGER NOT NULL,PRIMARY KEY(catalog,root))"));
+        ICEBERG_RETURN_UNEXPECTED(exec(
             "CREATE INDEX IF NOT EXISTS ice_write_attempt_operation ON ice_write_attempts(catalog,operation)"));
         ICEBERG_RETURN_UNEXPECTED(exec(
             "CREATE TABLE IF NOT EXISTS ice_aborted_gc(catalog TEXT NOT NULL,path TEXT NOT NULL,"
@@ -872,15 +875,32 @@ Status SqliteStore::acknowledge_object(const CommitContext &ctx, std::string_vie
 }
 Status SqliteStore::record_attempt(const CommitContext &ctx, std::string_view path,
                                    std::string_view worker, int64_t bytes, std::string_view sha,
-                                   std::string_view previous_worker) {
-    return RunInTransaction([&]() -> Status {
+                                   std::string_view previous_worker,std::string_view parent) {
+    return mutate([&]() -> Status {
         ICEBERG_ASSIGN_OR_RAISE(auto state, write_state(ctx));
         try {
             Statement existing(db_,
                 "SELECT operation,worker,discarded,closed FROM ice_write_attempts WHERE catalog=? AND path=?");
             existing.bind(1,catalog_);
             existing.bind(2,path);
-            const bool registered = existing.next();
+            bool registered = existing.next();
+            if (!registered && !parent.empty() && bytes>=0) {
+                Statement owner(db_,"SELECT 1 FROM ice_write_attempts WHERE catalog=? AND path=? AND operation=? AND worker=?");
+                owner.bind(1,catalog_);owner.bind(2,parent);owner.bind(3,ctx.operation_id);owner.bind(4,worker);
+                if(!owner.next())return ValidationFailed("partition file does not match the registered Attempt");
+                // The whole namespace is admitted before dispatch. Extend its
+                // exact object ledger only with definitive close evidence.
+                Statement reserve(db_,"INSERT INTO ice_objects(catalog,path,operation) "
+                    "SELECT ?,?,? WHERE NOT EXISTS(SELECT 1 FROM ice_gc_fences WHERE catalog=? AND path=?)");
+                reserve.bind(1,catalog_);reserve.bind(2,path);reserve.bind(3,ctx.operation_id);
+                reserve.bind(4,catalog_);reserve.bind(5,path);reserve.next();
+                if(sqlite3_changes(db_)!=1)return ValidationFailed("partition file is fenced");
+                Statement child(db_,"INSERT INTO ice_write_attempts(catalog,path,operation,worker,discarded) VALUES(?,?,?,?,?)");
+                child.bind(1,catalog_);child.bind(2,path);child.bind(3,ctx.operation_id);child.bind(4,worker);
+                child.bind(5,state=="preparing"?"0":"1");child.next();
+                ICEBERG_RETURN_UNEXPECTED(record_attempt(ctx,path,worker,bytes,sha));
+                return {};
+            }
             if (registered && existing.text(0)!=ctx.operation_id)
                 return ValidationFailed("attempt operation changed");
             if (bytes < 0) {
@@ -944,6 +964,34 @@ Status SqliteStore::record_attempt(const CommitContext &ctx, std::string_view pa
             return {};
         } catch (const SqlError &e) { return error(e); }
     });
+}
+Status SqliteStore::close_partition_attempt(const CommitContext &ctx,std::string_view root,std::string_view worker,
+    const std::vector<Object> &files) {
+    return RunInTransaction([&]() -> Status {
+        try {
+            Statement set(db_,"SELECT operation,files FROM ice_partition_attempt_sets WHERE catalog=? AND root=?");
+            set.bind(1,catalog_);set.bind(2,root);
+            if(set.next() && (set.text(0)!=ctx.operation_id || set.integer(1)!=static_cast<int64_t>(files.size())))
+                return ValidationFailed("partition Attempt inventory changed");
+            for(const auto &file:files)
+                ICEBERG_RETURN_UNEXPECTED(record_attempt(ctx,file.path,worker,file.bytes,file.sha256,{},
+                                                          file.path==root?std::string_view{}:root));
+            Statement receipt(db_,"INSERT OR IGNORE INTO ice_partition_attempt_sets VALUES(?,?,?,?)");
+            receipt.bind(1,catalog_);receipt.bind(2,ctx.operation_id);receipt.bind(3,root);
+            receipt.bind(4,std::to_string(files.size()));receipt.next();
+            return {};
+        } catch(const SqlError &e) {return error(e);}
+    });
+}
+Status SqliteStore::validate_partition_attempt(const CommitContext &ctx,std::string_view root,size_t files) {
+    std::lock_guard lock(mutex_);
+    try {
+        Statement set(db_,"SELECT files FROM ice_partition_attempt_sets WHERE catalog=? AND operation=? AND root=?");
+        set.bind(1,catalog_);set.bind(2,ctx.operation_id);set.bind(3,root);
+        if(!set.next() || set.integer(0)!=static_cast<int64_t>(files))
+            return ValidationFailed("selection requires the complete closed partition Attempt");
+        return {};
+    } catch(const SqlError &e) {return error(e);}
 }
 Result<std::vector<SqliteStore::AbortedObject>> SqliteStore::pending_aborted_objects() {
     std::lock_guard lock(mutex_);

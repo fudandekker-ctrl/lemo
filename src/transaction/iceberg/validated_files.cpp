@@ -35,7 +35,7 @@ std::string ValidatedFiles::key(const MetadataWrite &write,const std::vector<Met
     return fingerprint_bytes(out.str()).sha256;
 }
 std::optional<ValidatedFileSet> ValidatedFiles::load(const MetadataWrite &write,
-    const std::vector<MetadataFile> &selected,std::shared_ptr<ice::Schema> schema) const {
+    const std::vector<MetadataFile> &selected,std::shared_ptr<ice::Schema> schema, const std::shared_ptr<ice::PartitionSpec> &spec) const {
     if(!enabled())return std::nullopt;
     const auto digest=key(write,selected);
     const auto directory=root_/"validated-writes";
@@ -62,16 +62,16 @@ std::optional<ValidatedFileSet> ValidatedFiles::load(const MetadataWrite &write,
     require(actual.bytes==bytes && actual.sha256==sha,"validation manifest content changed");
     auto io=ice::arrow::ArrowFileSystemFileIO::MakeLocalFileIO();
     auto reader=take(ice::ManifestReader::Make(manifest.string(),bytes,std::move(io),std::move(schema),
-        ice::PartitionSpec::Unpartitioned(),take(ice::InheritableMetadataFactory::Empty()),std::nullopt,false));
+        spec,take(ice::InheritableMetadataFactory::Empty()),std::nullopt,false));
     auto entries=take(reader->Entries());require(entries.size()==selected.size(),"validation manifest count changed");
     for(size_t i=0;i<entries.size();++i) {
         auto file=entries[i].data_file;
         require(entries[i].status==ice::ManifestStatus::kAdded && file &&
             file->content==ice::DataFile::Content::kData && file->file_format==ice::FileFormatType::kParquet &&
-            file->partition.num_fields()==0 && file->file_path==selected[i].path &&
+            file->partition.num_fields()==spec->fields().size() && file->file_path==selected[i].path &&
             file->record_count==static_cast<int64_t>(selected[i].rows) &&
             file->file_size_in_bytes==static_cast<int64_t>(selected[i].bytes),"validation DataFile changed");
-        file->partition_spec_id=0;result.files.push_back(std::move(file));
+        file->partition_spec_id=spec->spec_id();result.files.push_back(std::move(file));
     }
     return result;
 }
@@ -108,14 +108,14 @@ void ValidatedFiles::remove(const MetadataWrite &write,const std::vector<Metadat
     if(removed)durable_metadata::sync_directory(directory);
 }
 void ValidatedFiles::save(const MetadataWrite &write,const std::vector<MetadataFile> &selected,
-    const ValidatedFileSet &validated,std::shared_ptr<ice::Schema> schema) const {
+    const ValidatedFileSet &validated,std::shared_ptr<ice::Schema> schema, const std::shared_ptr<ice::PartitionSpec> &spec) const {
     if(!enabled())return;
     require(selected.size()==validated.files.size() && selected.size()==validated.identities.size(),
             "incomplete validation result");
     const auto digest=key(write,selected);
     const auto directory=root_/"validated-writes";
     if(fs::exists(directory/(digest+".txt"))) {
-        (void)load(write,selected,std::move(schema));return;
+        (void)load(write,selected,std::move(schema),spec);return;
     }
     fs::create_directories(directory);durable_metadata::sync_directory(directory);durable_metadata::sync_directory(root_);
     const auto name=digest+"-"+ice::Uuid::GenerateV4().ToString()+".avro";
@@ -124,7 +124,7 @@ void ValidatedFiles::save(const MetadataWrite &write,const std::vector<MetadataF
     // Private descriptor artifact uses explicit snapshot 0; its entries are never
     // appended as table manifests. Commit passes only the DataFiles to Iceberg.
     auto writer=take(ice::ManifestWriter::MakeWriter(2,int64_t{0},temporary.string(),std::move(io),
-        ice::PartitionSpec::Unpartitioned(),std::move(schema)));
+        spec,std::move(schema)));
     for(const auto &file:validated.files)take(writer->WriteAddedEntry(file));
     take(writer->Close());
     publish_local_file(temporary,manifest);fs::remove(temporary);

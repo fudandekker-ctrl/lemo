@@ -128,13 +128,12 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
     }
     if (provided_executor) provided_executor->check_stopped();
     const auto publication_begin = trace ? Clock::now() : Clock::time_point{};
-    if(spec.table_output && !spec.table_output->destination.empty()) {
-        auto &file=manifest.outputs.at(0);
+    if(spec.table_output && !spec.table_output->destination.empty()) for(auto &file:manifest.outputs) {
         const auto source=temporary/file.path.filename();
         const auto check=[&]{if(provided_executor)provided_executor->check_stopped();};
         const auto actual=fingerprint_local_file(source,check);
         if(actual.bytes!=file.bytes)throw std::runtime_error("table output changed before publication");
-        file.uri=table_candidate_uri(*spec.table_output,spec.identity);file.sha256=actual.sha256;
+        file.uri=table_candidate_uri(*spec.table_output,spec.identity,file.partition);file.sha256=actual.sha256;
         if(file.uri.rfind("hdfs://",0)==0) {
             const auto env=[](const char *key){const auto v=std::getenv(key);return v?std::string(v):std::string();};
             auto writer=std::make_shared<WebHdfsReader>(env("CSPARK_HDFS_ENDPOINT"),env("CSPARK_HDFS_AUTHORITY"),env("CSPARK_HDFS_USER"));

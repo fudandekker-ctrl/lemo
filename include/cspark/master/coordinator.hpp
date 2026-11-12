@@ -1,5 +1,6 @@
 #pragma once
 #include "cspark/common/async_log.hpp"
+#include "cspark/common/cancellation.hpp"
 #include "cspark/master/scheduling.hpp"
 #include "cspark/master/stage_outputs.hpp"
 #include "cspark/plan/plan.hpp"

@@ -283,7 +283,8 @@ static ExpandedRegionPlan expand_regions(const ExecutionPlan &plan,
             const bool same_action = previous && bool(stage.table_output)==bool(previous->original.table_output) &&
                 (!stage.table_output || (stage.table_output->port==previous->original.table_output->port &&
                     stage.table_output->schema==previous->original.table_output->schema &&
-                    stage.table_output->destination==previous->original.table_output->destination));
+                    stage.table_output->destination==previous->original.table_output->destination &&
+                    stage.table_output->identity_partition_source==previous->original.table_output->identity_partition_source));
             if (same_action && variant <= previous->original.native_variants.size() &&
                 same_native_task_fragment(fragment,variant ? previous->original.native_variants.at(variant-1) :
                     *previous->original.native_fragment))

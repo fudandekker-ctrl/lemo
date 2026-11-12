@@ -3,6 +3,7 @@
 #include "cspark/catalog/metadata_client.hpp"
 #include <iceberg/manifest/manifest_entry.h>
 #include <iceberg/schema.h>
+#include <iceberg/partition_spec.h>
 #include <optional>
 namespace cspark::metadata {
 struct ValidatedFileSet {
@@ -16,10 +17,10 @@ public:
     ValidatedFiles(std::filesystem::path root, std::shared_ptr<Warehouse> warehouse)
         : root_(std::move(root)), warehouse_(std::move(warehouse)) {}
     std::optional<ValidatedFileSet> load(const MetadataWrite &, const std::vector<MetadataFile> &,
-                                        std::shared_ptr<iceberg::Schema>) const;
+                                        std::shared_ptr<iceberg::Schema>, const std::shared_ptr<iceberg::PartitionSpec> &) const;
     void remove(const MetadataWrite &, const std::vector<MetadataFile> &) const;
     void save(const MetadataWrite &, const std::vector<MetadataFile> &,
-              const ValidatedFileSet &, std::shared_ptr<iceberg::Schema>) const;
+              const ValidatedFileSet &, std::shared_ptr<iceberg::Schema>, const std::shared_ptr<iceberg::PartitionSpec> &) const;
 private:
     bool enabled() const;
     std::string key(const MetadataWrite &, const std::vector<MetadataFile> &) const;

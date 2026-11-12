@@ -74,6 +74,7 @@ message TableOutput {
   uint32 port = 1;
   repeated ColumnField schema = 2;
   string destination = 3;
+  uint32 identity_partition_source = 4;
 }
 enum NativePartitionScopeValue {
   NATIVE_PARTITION_SINGLE = 0;

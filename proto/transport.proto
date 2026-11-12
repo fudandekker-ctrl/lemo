@@ -338,7 +338,7 @@ message MetadataBeginReadTransactionRequest {
   MetadataIntegerEquality integer_equality = 5;
 }
 message MetadataReadTransactionRequest { MetadataTable table = 1; string transaction_id = 2; }
-message MetadataWriteAttempt { MetadataWrite write = 1; MetadataFile file = 2; string worker = 3; bool closed = 4; string previous_worker = 5; }
+message MetadataWriteAttempt { MetadataWrite write = 1; MetadataFile file = 2; string worker = 3; bool closed = 4; string previous_worker = 5; bool partitioned = 6; repeated MetadataFile closed_files = 7; }
 message MetadataSealRequest { MetadataWrite write = 1; repeated MetadataFile files = 2; }
 message MetadataLayoutRequest { MetadataTable table = 1; string metadata_uri = 2; }
 message MetadataDescribeVersionRequest { MetadataTable table = 1; string metadata_uri = 2; }
@@ -362,6 +362,7 @@ message SqlCreateMapping {
   uint32 namespace_identity = 1;
   repeated ColumnField columns = 2;
   uint32 owner_identity = 3;
+  uint32 identity_partition_source = 4;
 }
 // Bounded control-plane DDL. Origin/mapping are opaque client identities.
 message SchemaControlRequest {

@@ -972,6 +972,7 @@ static uint32_t ordinary_task_protocol(const TaskSpec &spec) {
     throw std::invalid_argument("native task fragment required");
 }
 uint32_t required_task_protocol(const TaskSpec &spec) {
+    if(spec.table_output && spec.table_output->identity_partition_source)return 78;
     if(std::any_of(spec.inputs.begin(),spec.inputs.end(),[](const auto &input){return !input.parquet_read_schema.empty();}))return 77;
     if(spec.table_output && !spec.table_output->destination.empty())return 76;
     if(spec.result_port)return std::max(75u,ordinary_task_protocol(spec));
@@ -991,6 +992,14 @@ void result_task_prefix(std::ostream &out,uint32_t port) {
 std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation,
     const std::function<void(std::ostringstream &,const std::string &)> &computation = {}) {
     check_spec(spec);
+    if(spec.table_output && spec.table_output->identity_partition_source) {
+        auto ordinary=spec;
+        ordinary.table_output->identity_partition_source=0;
+        std::ostringstream wrapped;
+        wrapped<<"CSPARK_TASK 78\npartition_source "<<spec.table_output->identity_partition_source<<"\nordinary_task\n"
+               <<encode_task_spec_impl(ordinary,include_computation,computation);
+        return wrapped.str();
+    }
     if(std::any_of(spec.inputs.begin(),spec.inputs.end(),[](const auto &input){return !input.parquet_read_schema.empty();})) {
         auto ordinary=spec;std::ostringstream wrapped;wrapped<<"CSPARK_TASK 77\nread_schemas "<<spec.inputs.size()<<'\n';
         for(auto &input:ordinary.inputs){wrapped<<"mapped "<<!input.parquet_read_schema.empty()<<'\n';if(!input.parquet_read_schema.empty())schema(wrapped,"read_schema",input.parquet_read_schema);input.parquet_read_schema.clear();}
@@ -1062,7 +1071,17 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
     require(base_size <= 16 * 1024 * 1024, "task base payload limit");
     require(!text.empty() && text.size() <= 16 * 1024 * 1024 - base_size && text.find('\0') == std::string::npos, "task payload limit/NUL");
     std::istringstream in(text);
-    field(in, "CSPARK_TASK"); const auto wire_version = number(in, 77);
+    field(in, "CSPARK_TASK"); const auto wire_version = number(in, 78);
+    if(wire_version==78) {
+        field(in,"partition_source");const auto source=static_cast<uint32_t>(number(in,UINT32_MAX));
+        field(in,"ordinary_task");in>>std::ws;
+        const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
+        std::istringstream header(ordinary);field(header,"CSPARK_TASK");(void)number(header,77);
+        auto result=decode_task_spec_impl(ordinary,std::move(base));
+        require(result.table_output && source,"partitioned task requires a table output and source");
+        result.table_output->identity_partition_source=source;
+        check_spec(result);return result;
+    }
     if(wire_version==77) {
         field(in,"read_schemas");const auto count=number(in,10000);std::vector<Schema> mappings;
         for(size_t i=0;i<count;++i){field(in,"mapped");mappings.push_back(number(in,1)?schema(in,"read_schema"):Schema{});}
@@ -1230,6 +1249,14 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
 
 } // namespace
 TaskTextParts task_text_parts(const TaskSpec &spec) {
+    if(spec.table_output && spec.table_output->identity_partition_source) {
+        check_spec(spec);
+        auto ordinary=spec;ordinary.table_output->identity_partition_source=0;
+        auto parts=task_text_parts(ordinary);
+        parts.prefix="CSPARK_TASK 78\npartition_source "+std::to_string(spec.table_output->identity_partition_source)+
+            "\nordinary_task\n"+parts.prefix;
+        return parts;
+    }
     if(std::any_of(spec.inputs.begin(),spec.inputs.end(),[](const auto &input){return !input.parquet_read_schema.empty();})) {
         check_spec(spec);auto ordinary=spec;std::ostringstream prefix;
         prefix<<"CSPARK_TASK 77\nread_schemas "<<spec.inputs.size()<<'\n';
@@ -1330,10 +1357,11 @@ void write_result_manifest(const fs::path &path, const ResultManifest &manifest)
 
 ResultManifest read_result_manifest(const fs::path &path) { return decode_result_manifest(read_text(path)); }
 
-std::string table_candidate_uri(const TableOutput &table, const TaskIdentity &id) {
+std::string table_candidate_uri(const TableOutput &table, const TaskIdentity &id, uint32_t file_index) {
     require(!table.destination.empty() && table.destination.back()!='/',"invalid table destination");
     // The immutable operation directory is bound to exactly one Query by the TM.
-    return table.destination + "/" + task_name(id) + ".parquet";
+    return table.destination + "/" + task_name(id) +
+        (table.identity_partition_source ? "-file-" + std::to_string(file_index) : "") + ".parquet";
 }
 std::string output_suffix(uint32_t port, uint32_t partition) {
     return "-port-" + std::to_string(port) +
@@ -1350,6 +1378,18 @@ void validate_result_layout(const TaskSpec &spec, const ResultManifest &result) 
     for (const auto &port : spec.output_ports) {
         const auto count = partitioned_output(port.layout) ? port.buckets : 1;
         for (uint32_t i = 0; i < count; ++i) expected.insert({port.port, partitioned_output(port.layout) ? i : port.partition});
+    }
+    if (spec.table_output && spec.table_output->identity_partition_source) {
+        require(!result.outputs.empty() && result.outputs.size() <= 10000,"invalid partitioned table output count");
+        std::set<fs::path> paths;
+        for (size_t index=0;index<result.outputs.size();++index) {
+            const auto &file=result.outputs[index];
+            require(file.port==spec.table_output->port && file.partition==index &&
+                    paths.insert(file.path).second && file.uri==table_candidate_uri(*spec.table_output,spec.identity,file.partition) &&
+                    file.bytes>0 && file.sha256.size()==64 && file.sha256.find_first_not_of("0123456789abcdef")==std::string::npos,
+                    "invalid partitioned table candidate");
+        }
+        return;
     }
     require(result.outputs.size() == expected.size(), "incomplete result ports/partitions");
     std::set<fs::path> paths;

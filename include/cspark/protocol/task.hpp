@@ -63,6 +63,7 @@ struct TableOutput {
     uint32_t port = 0;
     Schema schema;
     std::string destination; // Managed operation directory; empty only for legacy output.
+    uint32_t identity_partition_source = 0;
 };
 // Immutable Stage computation version. Only the checked factory can create a
 // base; Task-local inputs, output layout and Attempt identity remain separate.
@@ -129,7 +130,7 @@ inline bool is_table_output(const ResultManifest &result) {
 }
 // Layout validation is shared by local acceptance, network mirroring and recovery.
 void validate_result_layout(const TaskSpec &spec, const ResultManifest &manifest);
-std::string table_candidate_uri(const TableOutput &, const TaskIdentity &);
+std::string table_candidate_uri(const TableOutput &, const TaskIdentity &, uint32_t file_index = 0);
 std::string output_suffix(uint32_t port, uint32_t partition);
 std::string output_file_name(uint32_t port, uint32_t partition);
 

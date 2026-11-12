@@ -62,7 +62,9 @@ Worker接纳后的canonical可用私有分段凭据共享公共字节；wire与�
 | Remote | v10 | 输入定位、来源分类、全部 Exchange 摘要和独立缓存资格；历史发布目标只供恢复解码 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
-当前 Worker 广告 Task 76 / Remote 10；托管集群的外层准入仍按现有 inventory 检查，派发按原生片段实际最低 Task 能力检查。
+Task 78 在既有 Task 外层携带受管表的 BIGINT identity 源字段 ID，可组合固定 Parquet 字段 ID 的 Task 77。仅受管表末端 Single 输出使用此格式。Result 的输出文件序号从零连续，允许一个成功 Attempt 交付多个候选；每个文件的 URI 由原 Attempt 和序号确定，真实分区值由 TM 验证 Parquet 后写入 Iceberg。旧任务格式和普通 Shuffle 布局继续按原合同验收。
+
+当前 Worker 广告 Task 78 / Remote 10；托管集群的外层准入仍按现有 inventory 检查，派发按原生片段实际最低 Task 能力检查。
 原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
 同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../src/master/cluster/registry.cpp)。
 编码器按原生片段实际字段选用兼容版本；

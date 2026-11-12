@@ -70,6 +70,10 @@ template<class Binding, class Require> void validate(const NativeTaskFragment &c
     }
     if(spec.table_output) {
         const auto &table=*spec.table_output;validate_schema(table.schema);
+        if(table.identity_partition_source)
+            require(!table.destination.empty() && std::any_of(table.schema.begin(),table.schema.end(),[&](const auto &field) {
+                return field.id == table.identity_partition_source && field.type.kind == TypeKind::BigInt;
+            }),"invalid identity partition source");
         if(!table.destination.empty()) {
             require(table.destination.size()<=16384 && table.destination.find('\0')==std::string::npos &&
                 table.destination.back()!='/',"invalid table destination");

@@ -69,8 +69,11 @@ class SqliteStore final : public iceberg::sql::CatalogStore {
     iceberg::Result<std::vector<Object>> objects(const CommitContext &);
     iceberg::Status record_attempt(const CommitContext &, std::string_view path,
                                    std::string_view worker, int64_t bytes, std::string_view sha,
-                                   std::string_view previous_worker = {});
+                                   std::string_view previous_worker = {},std::string_view parent = {});
 
+    iceberg::Status close_partition_attempt(const CommitContext &,std::string_view root,std::string_view worker,
+                                             const std::vector<Object> &);
+    iceberg::Status validate_partition_attempt(const CommitContext &,std::string_view root,size_t files);
     struct AbortedObject {
         std::string ns, table;
         Object object;

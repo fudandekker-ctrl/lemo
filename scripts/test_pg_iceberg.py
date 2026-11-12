@@ -216,7 +216,8 @@ def main():
             if (request.service == 'Metadata' and request.method == 'RecordWriteAttempt'
                     and request.message.closed and faults.pop('lose_closed_attempt', False)):
                 faults['closed_loser'] = request.message
-                fixture.pause_delete_path = '/' + request.message.file.path.split('/', 3)[3]
+                if not faults.get('skip_loser_gate'):
+                    fixture.pause_delete_path = '/' + request.message.file.path.split('/', 3)[3]
                 context.abort(grpc.StatusCode.UNAVAILABLE, 'closed Attempt receipt lost before scheduler selection')
             return reply
 
@@ -280,7 +281,13 @@ def main():
             from metadata_create_sql_cases import exercise as exercise_create
             exercise_create(binary, endpoint, store, root, schema, run, query, client, new_ddl_client,
                             faults, restart_ddl_frontend, restart_metadata, restart_master, reads_drained)
-            (root / 'result.json').write_text(json.dumps({'status': 'passed', 'sql_ddl': True, 'real_hadoop': real_hdfs}, indent=2) + '\n')
+            partition = None
+            if real_hdfs:
+                from metadata_partition_sql_cases import exercise as exercise_partition
+                partition = exercise_partition(binary, endpoint, store, root, fixture, run, query, client,
+                                               new_ddl_client, faults, restart_metadata)
+            (root / 'result.json').write_text(json.dumps({'status': 'passed', 'sql_ddl': True,
+                'real_hadoop': real_hdfs, 'identity_partition': partition}, indent=2) + '\n')
             print('PASS SQL optional-column DDL / PG mapping / plans / crash recovery')
             return
         insert = 'INSERT INTO business.orders SELECT user_id,amount FROM business.input'

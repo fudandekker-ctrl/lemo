@@ -92,8 +92,10 @@ template<class Writer> static void write_checked_fragment(Writer &out, const Nat
 template<class Writer> static void write_plan(Writer &out, const ExecutionPlan &plan, const std::string &query_id,
     const ExecutionPlanSnapshot *definition = nullptr) {
     const bool direct=std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &s){return s.table_output && !s.table_output->destination.empty();});
-    const bool mapped=std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage){return std::any_of(stage.tasks.begin(),stage.tasks.end(),[](const auto &task){return std::any_of(task.inputs.begin(),task.inputs.end(),[](const auto &input){return !input.parquet_read_schema.empty();});});});
-    out << "CSPARK_EXECUTION_PLAN " << (mapped?20:direct?19:18) << "\nquery " << wire_quoted(query_id)
+    const bool partitioned=std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &s){
+        return s.table_output && s.table_output->identity_partition_source;});
+    const bool mapped=partitioned || std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage){return std::any_of(stage.tasks.begin(),stage.tasks.end(),[](const auto &task){return std::any_of(task.inputs.begin(),task.inputs.end(),[](const auto &input){return !input.parquet_read_schema.empty();});});});
+    out << "CSPARK_EXECUTION_PLAN " << (partitioned?21:mapped?20:direct?19:18) << "\nquery " << wire_quoted(query_id)
         << "\npartitions " << plan.partition_count << ' ' << name(plan.partition_rule, rules)
         << "\nresult " << plan.result_stage
         << "\nstrategy " << wire_quoted(plan.strategy_reason) << "\nsnapshots " << plan.snapshots.size() << '\n';
@@ -124,7 +126,7 @@ template<class Writer> static void write_plan(Writer &out, const ExecutionPlan &
             }
         }
         out << "table_output " << bool(s.table_output) << '\n';
-        if (s.table_output) { out << "table_port " << s.table_output->port << '\n'; schema(out,s.table_output->schema); if(direct || mapped)out << "table_destination " << wire_quoted(s.table_output->destination) << '\n'; }
+        if (s.table_output) { out << "table_port " << s.table_output->port << '\n'; schema(out,s.table_output->schema); if(direct || mapped)out << "table_destination " << wire_quoted(s.table_output->destination) << '\n'; if(partitioned)out<<"partition_source "<<s.table_output->identity_partition_source<<'\n'; }
         {
             out << "native_plan "; write_checked_fragment(out, *s.native_fragment,definition?definition->task_base(s.id,0)->computation().get():nullptr); out << '\n';
             {
@@ -292,7 +294,7 @@ std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot_from_validation(
 ExecutionPlan decode_plan(const std::string &text, const std::string &expected_query_id) {
     if(text.size()>max_bytes)throw PlanCapacityExceeded("saved plan: byte capacity exceeded");
     require(!text.empty() && text.find('\0') == std::string::npos, "invalid payload size or NUL");
-    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); const auto version = r.number(20); require(version == 18 || version == 19 || version == 20, "unsupported version; recompile saved plan");
+    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); const auto version = r.number(21); require(version >= 18 && version <= 21, "unsupported version; recompile saved plan");
     r.field("query"); require(!expected_query_id.empty() && r.quoted() == expected_query_id, "query identity mismatch");
     ExecutionPlan plan;
     r.field("partitions"); plan.partition_count = static_cast<uint32_t>(r.number(max_entries)); plan.partition_rule = r.enumeration(rules);
@@ -336,7 +338,7 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
             }
         }
         r.field("table_output");
-        if (r.number(1)) { r.field("table_port"); TableOutput table; table.port = r.number(); table.schema = r.schema(); if(version>=19){r.field("table_destination"); table.destination=r.quoted();} s.table_output = std::move(table); }
+        if (r.number(1)) { r.field("table_port"); TableOutput table; table.port = r.number(); table.schema = r.schema(); if(version>=19){r.field("table_destination"); table.destination=r.quoted();} if(version>=21){r.field("partition_source");table.identity_partition_source=r.number();} s.table_output = std::move(table); }
         r.field("native_plan"); const auto payload = r.quoted();
         if (!payload.empty()) s.native_fragment = decode_native_task_fragment(payload);
         {
@@ -382,7 +384,7 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
                     const auto begin = r.number(INT64_MAX), end = r.number(INT64_MAX);
                     input.range = ParquetReadRange{begin, end};
                 }
-                if(version==20)input.parquet_read_schema=r.schema();
+                if(version>=20)input.parquet_read_schema=r.schema();
                 t.inputs.push_back(input);
             }
             r.field("input_ports"); auto count = r.count();

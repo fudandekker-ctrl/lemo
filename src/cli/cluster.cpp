@@ -333,26 +333,34 @@ bool run_cluster_cli(int argc,char **argv) {
                             base.snapshot == target.snapshot->snapshot_id && base.schema == target.source_schema,
                             "fixed Iceberg INSERT target changed");
                     require(base.format == "iceberg" && base.ownership == "managed" &&
-                            description.layout.default_spec_id == 0 && description.layout.specs.size() == 1 &&
-                            description.layout.specs.front().spec_id == 0 && description.layout.specs.front().fields.empty(),
-                            "Iceberg INSERT requires an unpartitioned managed table");
+                            description.layout.specs.size() == 1 &&
+                            description.layout.specs.front().spec_id == description.layout.default_spec_id,
+                            "Iceberg INSERT requires a managed table with one partition specification");
+                    uint32_t partition_source=0;
+                    const auto &partition_fields=description.layout.specs.front().fields;
+                    if(!partition_fields.empty()) {
+                        require(partition_fields.size()==1 && partition_fields.front().transform=="identity" &&
+                                partition_fields.front().source_id>0,"unsupported Iceberg INSERT partition layout");
+                        partition_source=static_cast<uint32_t>(partition_fields.front().source_id);
+                    }
                     check_cancelled();
                     auto plan = lower(statement.query, partitions, principal, check_cancelled);
                     const auto lifecycle=plan.lifecycle;
                     try {
                     cspark::plan_table_output(plan, base.schema);
-                    for(auto &stage:plan.stages)if(stage.table_output)
+                    for(auto &stage:plan.stages)if(stage.table_output) {
                         stage.table_output->destination=base.location + "/data/" + operation;
+                        stage.table_output->identity_partition_source=partition_source;
+                    }
                     check_cancelled();
                     return cspark::PreparedClusterWrite{std::move(plan),
                         [table,base,operation,catalog_endpoint,metadata_writes]
                         (const std::vector<cspark::ResultManifest> &selected,const std::string &query) {
                             cspark::MetadataWrite write{table,operation,query,base.table_id,base.metadata,false,base.schema_id,base.schema};
                             uint64_t rows = 0;
-                            for (const auto &manifest : selected) {
-                                require(manifest.outputs.size() == 1, "Iceberg INSERT requires one file per Task");
-                                const auto count = manifest.outputs.front().rows;
-                                require(count <= UINT64_MAX - rows, "INSERT row count overflow"); rows += count;
+                            for (const auto &manifest : selected) for(const auto &file:manifest.outputs) {
+                                require(file.rows <= UINT64_MAX - rows, "INSERT row count overflow");
+                                rows += file.rows;
                             }
                             try {
                                 const auto committed = cspark::commit_metadata_output(*catalog_endpoint,metadata_writes,write,selected);
@@ -380,12 +388,6 @@ bool run_cluster_cli(int argc,char **argv) {
                                 base.metadata,false,base.schema_id,base.schema};
                             cspark::MetadataFile file{id.query_id,id.stage_id,id.task_id,id.attempt_id,
                                 cspark::table_candidate_uri(*task.table_output,id),0,0,{}};
-                            if (result) {
-                                const auto &output = result->outputs.at(0);
-                                file.rows = output.rows;
-                                file.bytes = output.bytes;
-                                file.sha256 = output.sha256;
-                            }
                             const auto identity = [](const cspark::SchedulingWorker &value) {
                                 std::ostringstream encoded;
                                 encoded << std::quoted(value.endpoint.str()) << ' '
@@ -393,9 +395,23 @@ bool run_cluster_cli(int argc,char **argv) {
                                 return encoded.str();
                             };
                             try {
-                                cspark::MetadataClient(*catalog_endpoint).record_write_attempt(
-                                    write,file,identity(worker),result != nullptr,previous ? identity(*previous) : std::string{},
-                                    timeout_ms,cancelled);
+                                const auto registered=identity(worker);
+                                cspark::MetadataClient client(*catalog_endpoint);
+                                if(task.table_output->identity_partition_source) {
+                                    std::vector<cspark::MetadataFile> files;
+                                    if(result)for(const auto &output:result->outputs)
+                                        files.push_back({id.query_id,id.stage_id,id.task_id,id.attempt_id,
+                                                         output.uri,output.rows,output.bytes,output.sha256});
+                                    client.record_partition_attempt(write,file,registered,
+                                        previous ? identity(*previous) : std::string{},files,timeout_ms,cancelled);
+                                } else {
+                                    if(result) {
+                                        const auto &output=result->outputs.at(0);
+                                        file.rows=output.rows;file.bytes=output.bytes;file.sha256=output.sha256;
+                                    }
+                                    client.record_write_attempt(write,file,registered,result!=nullptr,
+                                        previous ? identity(*previous) : std::string{},timeout_ms,cancelled);
+                                }
                             } catch (const cspark::MetadataError &error) {
                                 if (error.code == cspark::MetadataErrorCode::Unknown ||
                                     error.code == cspark::MetadataErrorCode::IO)

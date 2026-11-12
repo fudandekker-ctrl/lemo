@@ -36,7 +36,7 @@ MetadataCatalogDescription InternalIcebergProvider::catalog(const std::string &n
     MetadataCapabilities caps{"catalog.describe", "namespace.list", "namespace.describe", "table.list",
                               "table.describe", "table.exists", "layout.describe", "catalog.create", "catalog.rename.empty",
                               "catalog.drop.empty", "namespace.create", "namespace.replace-properties", "namespace.drop.empty"};
-    if (value.managed) {caps.push_back("table.create.unpartitioned-v2");caps.push_back("table.drop.retain-or-purge");caps.push_back("table.schema.add-nullable.unpartitioned-v2");}
+    if (value.managed) {caps.push_back("table.create.unpartitioned-v2");caps.push_back("table.create.identity-bigint-v2");caps.push_back("table.drop.retain-or-purge");caps.push_back("table.schema.add-nullable.unpartitioned-v2");}
     return {std::move(value), "internal", std::move(caps)};
 }
 std::vector<MetadataNamespace> InternalIcebergProvider::namespaces(const std::string &name) const {

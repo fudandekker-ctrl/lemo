@@ -18,6 +18,7 @@
 #include <iceberg/expression/expressions.h>
 #include <iceberg/manifest/manifest_entry.h>
 #include <iceberg/partition_spec.h>
+#include <iceberg/partition_field.h>
 #include <iceberg/schema.h>
 #include <iceberg/sort_order.h>
 #include <iceberg/table.h>
@@ -415,8 +416,24 @@ class OwnedIO final : public ice::FileIO {
     std::mutex inputs_mutex_;
     std::map<std::string,fs::path> inputs_;
 };
+// This checks the native immutable layout at both the pinned base and live head.
+uint32_t partition_source(const ice::PartitionSpec &spec, const Schema &schema) {
+    const auto fields = spec.fields();
+    if (fields.empty()) return 0;
+    require(fields.size() == 1 && fields.front().transform()->transform_type() == ice::TransformType::kIdentity,
+            "managed partition layout requires a single identity field");
+    const auto source_id = fields.front().source_id();
+    const auto source = std::find_if(schema.begin(),schema.end(),[&](const auto &field) {
+        return field.id == static_cast<uint32_t>(source_id);
+    });
+    require(source_id > 0 && source != schema.end() && source->type.kind == TypeKind::BigInt,
+            "managed identity partition source must be BIGINT");
+    return source->id;
+}
 std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, const MetadataFile &f,
-                                                const Schema &schema, const std::shared_ptr<Warehouse> &warehouse = {}, std::string *validated_identity = nullptr) {
+                                                const Schema &schema, const ice::PartitionSpec &spec,
+                                                const std::shared_ptr<Warehouse> &warehouse = {}, std::string *validated_identity = nullptr) {
+    const auto partition_id = partition_source(spec,schema);
     std::shared_ptr<::parquet::FileMetaData> md;
     if(warehouse && warehouse->remote()) {
         const auto identity=warehouse->inspect(f.path);
@@ -453,7 +470,7 @@ std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, const Meta
             "Parquet row count or flat schema mismatch");
     auto file = std::make_shared<ice::DataFile>();
     file->file_path = path.string();
-    file->partition_spec_id = 0;
+    file->partition_spec_id = spec.spec_id();
     file->record_count = f.rows;
     file->file_size_in_bytes = f.bytes;
     for (size_t i = 0; i < schema.size(); ++i) {
@@ -516,6 +533,10 @@ std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, const Meta
             values += chunk->num_values();
             size += chunk->total_compressed_size();
             auto stats = chunk->statistics();
+            if(field.id==partition_id && row_group->num_rows()>0)
+                require(chunk->num_values()==row_group->num_rows() && stats && stats->HasNullCount() &&
+                        stats->null_count()>=0 && stats->null_count()<=row_group->num_rows(),
+                        "partition row group lacks complete value counts");
             if (!stats || !stats->HasNullCount())
                 known = false;
             else
@@ -538,6 +559,16 @@ std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, const Meta
         }
         require(field.nullable || (known && nulls == 0),
                 "required target contains NULL or lacks null evidence");
+        if (partition_id && field.id == partition_id) {
+            require(known, "partition file lacks NULL evidence");
+            if (nulls == md->num_rows()) {
+                file->partition.AddValue(ice::Literal::Null(ice::int64()));
+            } else {
+                require(nulls == 0 && complete_bounds && lower && upper && *lower == *upper,
+                        "partition file must contain one BIGINT identity value");
+                file->partition.AddValue(ice::Literal::Long(*lower));
+            }
+        }
         file->value_counts[field.id] = values;
         file->column_sizes[field.id] = size;
         if (known)
@@ -566,7 +597,7 @@ public:
     }
 };
 ValidatedFileSet validate_remote_files(const std::vector<MetadataFile> &files,
-    const Schema &schema,const std::shared_ptr<Warehouse> &warehouse) {
+    const Schema &schema,const ice::PartitionSpec &spec,const std::shared_ptr<Warehouse> &warehouse) {
     ValidatedFileSet result;
     result.files.resize(files.size());result.identities.resize(files.size());
     const auto flag=std::getenv("CSPARK_METADATA_PARALLEL_VALIDATION");
@@ -577,7 +608,7 @@ ValidatedFileSet validate_remote_files(const std::vector<MetadataFile> &files,
     for(size_t i=0;i<files.size();++i)group.Submit([&,i]() -> ice::Status {
         try {
             auto reader=warehouse->independent_reader();
-            result.files[i]=validate_parquet({},files[i],schema,reader,&result.identities[i]);
+            result.files[i]=validate_parquet({},files[i],schema,spec,reader,&result.identities[i]);
             result.files[i]->file_path=files[i].path;
             return {};
         } catch(const std::exception &error) {return ice::IOError(error.what());}
@@ -600,6 +631,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         std::vector<MetadataFile> files;
         std::string worker, previous_worker;
         bool attempt_closed = false;
+        bool partition_attempt = false;
     };
     struct Response {
         std::string state="ok";
@@ -749,8 +781,10 @@ struct Service::Impl : wire::Metadata::CallbackService {
         if(table)require(table->metadata_file_location()==location,"commit result differs from receipt");
         else table = fixed(t, location, s, std::move(storage));
         auto md = table->metadata();
-        require(md->format_version == 2 && md->default_spec_id == 0 && take(table->spec())->fields().empty(),
-                "only unpartitioned Iceberg v2 supported");
+        require(md->format_version == 2 && md->partition_specs.size() == 1,
+                "managed reads require Iceberg v2 with one partition specification");
+        const auto public_schema = iceberg_public_schema(*take(table->schema()));
+        (void)partition_source(*take(table->spec()),public_schema);
         MetadataRead r;
         r.table = t;
         r.transaction_id = transaction_id;
@@ -759,7 +793,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         r.revision = take(s->revision_by_id(r.table_id, location));
         r.snapshot = md->current_snapshot_id;
         r.schema_id = md->current_schema_id;
-        r.schema = iceberg_public_schema(*take(table->schema()));
+        r.schema = public_schema;
         if (!transaction_id.empty() && r.snapshot != -1 && r.snapshot != 0) {
             MetadataPhase phase("plan_files",transaction_id);
             auto builder = take(table->NewScan());
@@ -808,12 +842,29 @@ struct Service::Impl : wire::Metadata::CallbackService {
         identifier(w.operation);
         return table_location + "/data/" + w.operation + "/" + std::to_string(i) + ".parquet";
     }
-    std::string candidate_path(const MetadataWrite &w,const MetadataFile &f,const std::string &table_location) {
+    std::string candidate_path(const MetadataWrite &w,const MetadataFile &f,const std::string &table_location,std::optional<size_t> index={}) {
         const auto directory=data_path(w,0,table_location);
         return directory.substr(0,directory.rfind('/')+1) + "stage-" + std::to_string(f.stage) + "-task-" +
-            std::to_string(f.task) + "-attempt-" + std::to_string(f.attempt) + ".parquet";
+            std::to_string(f.task) + "-attempt-" + std::to_string(f.attempt) +
+            (index?"-file-"+std::to_string(*index):"") + ".parquet";
     }
-    std::string validate_target(const MetadataWrite &w, std::shared_ptr<SqliteStore> s,
+    std::string selected_candidate(const MetadataWrite &w,const MetadataFile &file,const std::string &location,
+                                   const ice::PartitionSpec &spec) {
+        if(spec.fields().empty())return candidate_path(w,file,location);
+        const auto marker=file.path.rfind("-file-");
+        require(marker!=std::string::npos && marker+6+8<file.path.size() && file.path.ends_with(".parquet"),"partition file ordinal missing");
+        const auto number=std::string_view(file.path).substr(marker+6,file.path.size()-marker-6-8);
+        size_t ordinal=0;
+        const auto parsed=std::from_chars(number.data(),number.data()+number.size(),ordinal);
+        require(parsed.ec==std::errc{} && parsed.ptr==number.data()+number.size() && ordinal<10000,
+                "invalid partition file ordinal");
+        return candidate_path(w,file,location,ordinal);
+    }
+    struct WriteTarget {
+        std::string location;
+        std::shared_ptr<ice::PartitionSpec> spec;
+    };
+    WriteTarget validate_target(const MetadataWrite &w, std::shared_ptr<SqliteStore> s,
                                 const std::shared_ptr<Warehouse> &storage) {
         MetadataPhase phase("validate_target",w.operation);
         require(manager->get(w.table.catalog).managed, "catalog has no write ownership");
@@ -832,7 +883,15 @@ struct Service::Impl : wire::Metadata::CallbackService {
             throw MetadataError(MetadataErrorCode::Conflict,"concurrent schema change");
         if (w.overwrite && *head != w.base_metadata)
             throw MetadataError(MetadataErrorCode::Conflict, "overwrite conflict: base head changed");
-        return base->metadata()->location;
+        auto spec = take(base->spec());
+        const auto current_spec = take(current->spec());
+        require(base->metadata()->format_version == 2 && base->metadata()->partition_specs.size() == 1 &&
+                current->metadata()->partition_specs.size() == 1 &&
+                *spec == *current_spec,
+                "target partition specification changed");
+        const auto source = partition_source(*spec,w.schema);
+        require(!source || !w.overwrite,"partitioned writes require append");
+        return {base->metadata()->location,std::move(spec)};
     }
     MetadataRead commit(const MetadataWrite &w, std::shared_ptr<SqliteStore> s, const CommitContext &ctx,
                         const std::shared_ptr<Warehouse> &storage) {
@@ -845,26 +904,26 @@ struct Service::Impl : wire::Metadata::CallbackService {
         // receipt after prior execution/restart proves no pointer publication.
         take(s->reconcile_unpublished(ctx));
         require(take(s->write_state(ctx)) == "ready", "write is not sealed and ready");
-        const auto table_location=validate_target(w, s, storage);
+        const auto [table_location,spec]=validate_target(w, s, storage);
         std::istringstream sealed(take(s->selected_files(ctx)));
         auto files = metadata_files(sealed);
         end(sealed);
         std::vector<std::shared_ptr<ice::DataFile>> data;
         { MetadataPhase phase("commit.files",w.operation);
           ValidatedFiles validation(root,storage);
-          auto verified=validation.load(w,files,ice_schema(w.schema));
+          auto verified=validation.load(w,files,ice_schema(w.schema),spec);
           if(verified) data=std::move(verified->files);
           else {
             ValidatedFileSet result;
-            if(storage->remote())result=validate_remote_files(files,w.schema,storage);
+            if(storage->remote())result=validate_remote_files(files,w.schema,*spec,storage);
             else for(size_t i=0;i<files.size();++i) {
-                const auto uri=files[i].path==candidate_path(w,files[i],table_location)?files[i].path:data_path(w,i,table_location);
+                const auto uri=files[i].path==selected_candidate(w,files[i],table_location,*spec)?files[i].path:data_path(w,i,table_location);
                 std::string identity;
-                auto file=storage->remote()?validate_parquet({},files[i],w.schema,storage,&identity):
-                    validate_parquet(uri,files[i],w.schema);
+                auto file=storage->remote()?validate_parquet({},files[i],w.schema,*spec,storage,&identity):
+                    validate_parquet(uri,files[i],w.schema,*spec);
                 file->file_path=uri;result.files.push_back(std::move(file));result.identities.push_back(std::move(identity));
             }
-            validation.save(w,files,result,ice_schema(w.schema));data=std::move(result.files);
+            validation.save(w,files,result,ice_schema(w.schema),spec);data=std::move(result.files);
           }
         }
         take(s->mark_committing(ctx));
@@ -1016,15 +1075,33 @@ struct Service::Impl : wire::Metadata::CallbackService {
             return response;
         }
         if (verb == "write-attempt") {
-            require(call.files.size() == 1 && !call.worker.empty() && call.worker.size() <= 1024 &&
+            require(!call.files.empty() && !call.worker.empty() && call.worker.size() <= 1024 &&
                     call.worker.find('\0') == std::string::npos && call.previous_worker.size() <= 1024 &&
                     call.previous_worker.find('\0') == std::string::npos &&
                     (!call.attempt_closed || call.previous_worker.empty()), "invalid write Attempt registration");
             const auto &file = call.files.front();
             const auto location = warehouse->location() + "/" + manager->get(w.table.catalog).id +
                                   "/.tables/" + w.table_id;
-            require(file.query == w.query && file.path == candidate_path(w,file,location),
+            require(file.query == w.query &&
+                    file.path == candidate_path(w,file,location,call.partition_attempt?std::optional<size_t>(0):std::nullopt),
                     "write Attempt path or Query identity changed");
+            if(call.partition_attempt && call.attempt_closed) {
+                require(call.files.size()>1 && call.files.size()<=10001 &&
+                        !file.bytes && !file.rows && file.sha256.empty(),"invalid partition Attempt inventory");
+                std::vector<SqliteStore::Object> files;
+                for(size_t index=1;index<call.files.size();++index) {
+                    const auto &closed=call.files[index];
+                    require(closed.query==file.query && closed.stage==file.stage && closed.task==file.task &&
+                            closed.attempt==file.attempt && closed.path==candidate_path(w,file,location,index-1) &&
+                            closed.bytes>0 && closed.bytes<=INT64_MAX && closed.sha256.size()==64 &&
+                            closed.sha256.find_first_not_of("0123456789abcdef")==std::string::npos,
+                            "invalid closed partition file");
+                    files.push_back({closed.path,static_cast<int64_t>(closed.bytes),closed.sha256});
+                }
+                take(s->close_partition_attempt(ctx,file.path,call.worker,files));
+                return response;
+            }
+            require(call.files.size()==1,"unexpected Attempt file inventory");
             if (call.attempt_closed)
                 require(file.bytes > 0 && file.bytes <= INT64_MAX && file.sha256.size() == 64 &&
                         file.sha256.find_first_not_of("0123456789abcdef") == std::string::npos,
@@ -1041,11 +1118,9 @@ struct Service::Impl : wire::Metadata::CallbackService {
             auto state = take(s->write_state(ctx));
             require(state != "aborted", "write aborted");
             require(!files.empty(), "selected set must include the terminal Task, even for zero-row output");
-            std::set<std::pair<uint32_t, uint32_t>> tasks;
             std::set<std::string> paths;
             for (const auto &f : files) {
-                require(f.query == w.query && tasks.emplace(f.stage, f.task).second &&
-                            paths.insert(f.path).second,
+                require(f.query == w.query && paths.insert(f.path).second,
                         "mixed/duplicate selected Attempt");
                 require(f.bytes > 0 && f.bytes <= INT64_MAX && f.rows <= INT64_MAX && f.sha256.size() == 64 && f.sha256.find_first_not_of("0123456789abcdef")==std::string::npos,
                         "invalid selected descriptor");
@@ -1056,24 +1131,38 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 require(take(s->selected_files(ctx)) == selected.str(), "sealed selection changed");
                 return response;
             }
-            const auto table_location=validate_target(w, s, storage);
+            const auto [table_location,spec]=validate_target(w, s, storage);
+            std::map<std::pair<uint32_t,uint32_t>,std::vector<const MetadataFile *>> tasks;
+            for(const auto &file:files)tasks[{file.stage,file.task}].push_back(&file);
+            for(const auto &[task,group]:tasks) {
+                const auto &first=*group.front();
+                if(spec->fields().empty()) {
+                    require(group.size()==1,"mixed or duplicate selected Attempt");
+                    continue;
+                }
+                for(size_t index=0;index<group.size();++index)
+                    require(group[index]->attempt==first.attempt &&
+                            group[index]->path==candidate_path(w,first,table_location,index),
+                            "mixed or incomplete selected partition Attempt");
+                take(s->validate_partition_attempt(ctx,first.path,group.size()));
+            }
             ValidatedFiles validation(root,storage);
-            auto cached=validation.load(w,files,ice_schema(w.schema));
+            auto cached=validation.load(w,files,ice_schema(w.schema),spec);
             ValidatedFileSet verified;
             if(storage->remote() && !cached) {
                 for(const auto &file:files) {
-                    require(file.path==candidate_path(w,file,table_location),"selected file outside operation/Attempt namespace");
+                    require(file.path==selected_candidate(w,file,table_location,*spec),"selected file outside operation/Attempt namespace");
                     take(s->reserve_object(ctx,file.path));
                 }
-                cached=validate_remote_files(files,w.schema,storage);
+                cached=validate_remote_files(files,w.schema,*spec,storage);
             }
             for (size_t i = 0; i < files.size(); ++i) {
-                const auto candidate=candidate_path(w,files[i],table_location);
+                const auto candidate=selected_candidate(w,files[i],table_location,*spec);
                 if(storage->remote() || files[i].path==candidate) {
                     require(files[i].path==candidate,"selected file outside operation/Attempt namespace");
                     take(s->reserve_object(ctx,candidate));
                     std::string identity;
-                    auto file=cached?cached->files.at(i):validate_parquet(candidate,files[i],w.schema,storage,&identity);
+                    auto file=cached?cached->files.at(i):validate_parquet(candidate,files[i],w.schema,*spec,storage,&identity);
                     file->file_path=candidate;
                     verified.files.push_back(std::move(file));
                     verified.identities.push_back(cached?cached->identities.at(i):std::move(identity));
@@ -1084,16 +1173,16 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 take(s->reserve_object(ctx, destination));
                 // Local administrative compatibility import only. Production
                 // Task writes always use candidate_path; HDFS never enters here.
-                if (storage->exists(destination)) validate_parquet(destination,files[i],w.schema);
+                if (storage->exists(destination)) validate_parquet(destination,files[i],w.schema,*spec);
                 else {
-                    validate_parquet(files[i].path,files[i],w.schema);
+                    validate_parquet(files[i].path,files[i],w.schema,*spec);
                     durable_directories(fs::path(destination).parent_path(),root);
                     storage->publish(destination,files[i].path);
-                    validate_parquet(destination,files[i],w.schema);
+                    validate_parquet(destination,files[i],w.schema,*spec);
                 }
                 take(s->acknowledge_object(ctx, destination, files[i].bytes, files[i].sha256));
             }
-            if(storage->remote())validation.save(w,files,verified,ice_schema(w.schema));
+            if(storage->remote())validation.save(w,files,verified,ice_schema(w.schema),spec);
             std::vector<std::string> winner_paths(paths.begin(),paths.end());
             take(s->seal_write(ctx, selected.str(), winner_paths));
             return response;
@@ -1413,18 +1502,30 @@ struct Service::Impl : wire::Metadata::CallbackService {
         metadata_schema(payload,{{1,request.column_name(),protobuf::from_wire(request.column_type()),true}});
         return {request.operation(),payload.str(),request.expected_table_id(),t.ns,t.name,request.expected_metadata()};
     }
-    CommitContext create_context(const MetadataTable &t,const std::string &op,const Schema &schema,bool sql) {
+    std::shared_ptr<ice::PartitionSpec> create_partition_spec(const Schema &schema, uint32_t source) {
+        if (!source) return ice::PartitionSpec::Unpartitioned();
+        auto field = std::find_if(schema.begin(),schema.end(),[&](const auto &column) {
+            return column.id == source;
+        });
+        require(field != schema.end() && field->type.kind == TypeKind::BigInt,
+                "identity partition source must be a BIGINT field");
+        return take(ice::PartitionSpec::Make(*ice_schema(schema),ice::PartitionSpec::kInitialSpecId,
+            {ice::PartitionField(static_cast<int32_t>(source),ice::PartitionSpec::kLegacyPartitionDataIdStart,
+                                 field->name,ice::Transform::Identity())},false));
+    }
+    CommitContext create_context(const MetadataTable &t,const std::string &op,const Schema &schema,bool sql,uint32_t partition=0) {
         table_identifier(t);identifier(op);validate_schema(schema);
         require(!router->external(t.catalog) && manager->get(t.catalog).managed,"create requires managed catalog");
         std::ostringstream payload;
-        if(sql)payload<<"CSPARK_SQL_CREATE 1 ";
+        if(sql)payload<<(partition ? "CSPARK_SQL_CREATE 2 " : "CSPARK_SQL_CREATE 1 ");
+        if(partition)payload<<partition<<' ';
         metadata_table(payload,t);
         metadata_schema(payload,schema);
         return {op,payload.str(),manager->get(t.catalog).id+"-"+op,t.ns,t.name};
     }
 
-    MetadataRead create_table(const MetadataTable &t,const std::string &op,const Schema &schema,bool sql) {
-        const auto ctx=create_context(t,op,schema,sql);
+    MetadataRead create_table(const MetadataTable &t,const std::string &op,const Schema &schema,bool sql,uint32_t partition=0) {
+        const auto ctx=create_context(t,op,schema,sql,partition);
         auto s=store(t,ctx);
         if(!sql)take(s->begin_write(ctx));
         if(take(s->receipt(ctx)))return committed_result(t,ctx,s);
@@ -1449,7 +1550,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         const auto location=warehouse->location()+"/"+manager->get(t.catalog).id+"/.tables/"+ctx.table_id;
         if(!warehouse->remote())durable_directories(fs::path(location)/"metadata",root);
         static_assert(ice::TableMetadata::kDefaultTableFormatVersion==2,"managed create requires v2");
-        auto table=take(cat->CreateTable(id,ice_schema(schema),ice::PartitionSpec::Unpartitioned(),
+        auto table=take(cat->CreateTable(id,ice_schema(schema),create_partition_spec(schema,partition),
                                         ice::SortOrder::Unsorted(),location,
                                         {{"write.metadata.delete-after-commit.enabled","false"}}));
         return committed_result(t,ctx,s,table);
@@ -1464,7 +1565,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
         std::lock_guard table_guard(*table_mutex);
         Schema schema;
         for(const auto &field:admitted.create().columns())schema.push_back(protobuf::from_wire(field));
-        const auto ctx=create_context(t,client.operation,schema,true);
+        const auto partition=admitted.create().identity_partition_source();
+        const auto ctx=create_context(t,client.operation,schema,true,partition);
         if(action!="list" && (request.create().namespace_identity()!=admitted.create().namespace_identity() ||
            ((action=="commit" || action=="recover" || action=="ack") && request.table_id()!=ctx.table_id)))
             throw MetadataError(MetadataErrorCode::Conflict,"SQL create projection identity changed");
@@ -1475,7 +1577,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         auto state=take(s->write_state(ctx));
         if(action=="commit") {
             if(state=="aborted")throw MetadataError(MetadataErrorCode::Conflict,"SQL create was aborted");
-            *item->mutable_result()=protobuf::to_wire(create_table(t,client.operation,schema,true));
+            *item->mutable_result()=protobuf::to_wire(create_table(t,client.operation,schema,true,partition));
             state="committed";
         } else if(action=="recover") {
             if(saved) {
@@ -1541,7 +1643,9 @@ struct Service::Impl : wire::Metadata::CallbackService {
                             throw MetadataError(MetadataErrorCode::Conflict,"SQL CREATE target already exists");
                         Schema schema;
                         for(const auto &field:request.create().columns())schema.push_back(protobuf::from_wire(field));
-                        const auto ctx=create_context(t,request.operation(),schema,true);
+                        const auto partition=request.create().identity_partition_source();
+                        (void)create_partition_spec(schema,partition);
+                        const auto ctx=create_context(t,request.operation(),schema,true,partition);
                         for(const auto &field:schema)(void)ice_type(field.type);
                         SqliteStore::SchemaClient client{request.operation(),request.origin(),request.mapping(),request.source(),request.SerializeAsString(),"create",""};
                         take(store_->prepare_schema_client(&ctx,client));
@@ -1995,7 +2099,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
     grpc::ServerUnaryReactor *RecordWriteAttempt(grpc::CallbackServerContext *context,
         const wire::MetadataWriteAttempt *request, wire::Empty *) override {
         return rpc_server->dispatch(context,[this,request] {checked([&] {
-            require(request->ByteSizeLong()<=1024*1024 && request->has_write() && request->has_file(),
+            require(request->ByteSizeLong()<=(request->partitioned()?8*1024*1024:1024*1024) &&
+                    request->has_write() && request->has_file(),
                     "invalid write Attempt request");
             Command call;
             call.action="write-attempt";
@@ -2004,6 +2109,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
             call.worker=request->worker();
             call.previous_worker=request->previous_worker();
             call.attempt_closed=request->closed();
+            call.partition_attempt=request->partitioned();
+            for(const auto &file:request->closed_files())call.files.push_back(protobuf::from_wire(file));
             (void)execute(call);
         });},RpcDispatch::Control);
     }

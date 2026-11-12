@@ -149,6 +149,31 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
                 const auto parts=task_text_parts(intent);
                 require(parts.prefix+*parts.computation+parts.suffix==encode_task_spec(intent),"77 and result/table shared replay differed");
                 require(encode_task_spec(decode_task_spec(parts.prefix+*parts.computation+parts.suffix))==encode_task_spec(intent),"mapped intent replay rejected");
+                if(table) {
+                    const auto &schema=intent.table_output->schema;
+                    const auto field=std::find_if(schema.begin(),schema.end(),[](const auto &column){
+                        return column.type.kind==TypeKind::BigInt;
+                    });
+                    if(field!=schema.end()) {
+                        intent.table_output->identity_partition_source=field->id;
+                        const auto text=encode_task_spec(intent);
+                        const auto partitioned=task_text_parts(intent);
+                        require(required_task_protocol(intent)==78 && !task_protocol_compatible(intent,77),
+                                "partitioned table output admitted old Worker");
+                        require(partitioned.prefix+*partitioned.computation+partitioned.suffix==text &&
+                                encode_task_spec(decode_task_spec(text))==text &&
+                                encode_task_spec(protobuf::from_wire(protobuf::to_wire(intent)))==text,
+                                "partition source lost in Task codec");
+                        ResultManifest files{intent.identity,{},true};
+                        for(uint32_t index=0;index<2;++index)
+                            files.outputs.push_back({index,output_file_name(intent.table_output->port,index),1,20,
+                                intent.table_output->port,table_candidate_uri(*intent.table_output,intent.identity,index),
+                                std::string(64,'a')});
+                        validate_result_layout(intent,files);
+                        files.outputs[1].partition=0;
+                        rejects([&]{validate_result_layout(intent,files);});
+                    }
+                }
             }
         }
 
