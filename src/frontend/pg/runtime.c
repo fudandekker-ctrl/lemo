@@ -9,7 +9,7 @@ typedef struct ResidentState {
     void *session;
     const char *wire;
     TupleTableSlot *slot;
-    bool done,ready,writing,cleaned,query_linked;
+    bool done,ready,writing,cleaned,query_linked,overwrite;
     uint64 affected;
     uint32_t row;
     MemoryContext row_context;
@@ -51,7 +51,7 @@ static void start(Portal portal,ParamListInfo params,int flags) {
     state->cleanup.func=close_state;state->cleanup.arg=state;
     MemoryContextRegisterResetCallback(portal->portalContext,&state->cleanup);
     state->writing=plan->commandType==CMD_INSERT;
-    if(state->writing){state->wire=cspark_pg_adapt_plan(plan,params);portal->tupDesc=NULL;++started;return;}
+    if(state->writing){state->overwrite=plan->externalBindings && IsA(llast(plan->externalBindings),List);state->wire=cspark_pg_adapt_plan(plan,params);portal->tupDesc=NULL;++started;return;}
     owned=cspark_pg_adapt_owned_plan(plan,params);
     PG_TRY();{
         state->wire=pstrdup(cspark_pg_plan_wire(owned));
@@ -108,7 +108,8 @@ static uint64 run(Portal portal,bool forward,long count,DestReceiver *dest) {
     ++runs;
     if(state->writing){
         if(!state->done && count>0){
-            if(XactIsoLevel!=XACT_READ_COMMITTED || IsTransactionBlock() || XactReadOnly)
+            if(XactIsoLevel!=XACT_READ_COMMITTED || IsTransactionBlock() || XactReadOnly ||
+               (state->overwrite && IsInTransactionBlock(true)))
                 ereport(ERROR,(errcode(ERRCODE_READ_ONLY_SQL_TRANSACTION),errmsg("cspark INSERT requires writable autocommit at READ COMMITTED")));
             ExecCheckPermissions(plan->rtable,plan->permInfos,true);
             if(!state->session){

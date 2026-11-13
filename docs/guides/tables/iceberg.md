@@ -15,7 +15,7 @@ Catalog/TM 是独立 C++23 进程 `cspark-metadata`。现有 frontend、master�
 - 受管 FileIO 为上游生成的 manifest/metadata 预留所有权、同步文件及目录并保存发布回执。上游 FileIO 直接删除关闭。服务对已确认放弃且内容回执吻合的自有对象执行后台回收。
 - 固定读取通过 iceberg-cpp `UseSnapshot/PlanFiles` 规划；frontend 编译 Schema 与 master/Worker 输入匹配。无快照空表与已有空快照分别处理；直接 Parquet 路径遇到 delete files 明确拒绝。
 
-标量边界为 BIGINT、INTEGER、BOOLEAN、VARCHAR、DATE、DECIMAL（精度不超过 38）；其他标量、嵌套类型、DELETE/UPDATE/MERGE、一般条件覆盖、除新增顶层可空列之外的 Schema 演进、跨表/多语句业务事务不开放。PG 支持受限自动提交 INSERT SELECT；全表及显式分区覆盖通过元信息事务 API，不提供 PG overwrite 语法。旧自有格式的其他类型能力不因本路径开放而改变。
+标量边界为 BIGINT、INTEGER、BOOLEAN、VARCHAR、DATE、DECIMAL（精度不超过 38）；其他标量、嵌套类型、DELETE/UPDATE/MERGE、一般条件覆盖、除新增顶层可空列之外的 Schema 演进、跨表/多语句业务事务不开放。PG 支持受限自动提交 INSERT SELECT 及下文的显式分区覆盖。全表覆盖通过元信息事务 API。旧自有格式的其他类型能力不因本路径开放而改变。
 
 受管 SQL 建表可用 `WITH (cspark_partition_by = '列名')` 声明一个 BIGINT identity 分区。分区写入开放追加，分区规格固定在创建时。分区表的文件交接、裁剪及限制见[单列 identity 分区设计](../../design/metadata.md#内表单列-identity-分区)。
 
@@ -78,7 +78,7 @@ INSERT INTO business.orders SELECT user_id, amount FROM business.input;
 SHOW cspark.last_write_operation;
 ```
 
-仅支持 writable autocommit、READ COMMITTED、目标顺序的完整列集合与精确类型。BEGIN 内写入、INSERT VALUES、RETURNING、ON CONFLICT、SQL overwrite 仍拒绝，已支持的业务 DDL 见本页相应章节。Describe 和普通 EXPLAIN 不产生写入，EXPLAIN ANALYZE INSERT 拒绝；同一 Portal 重复 Execute 只确认原提交，重新 EXECUTE PREPARE 是新操作。目标版本同时核对 table ID、metadata location、Catalog revision、Schema 和 Iceberg snapshot ID；snapshot ID 不等于目录 revision。
+仅支持 writable autocommit、READ COMMITTED、目标顺序的完整列集合与精确类型。BEGIN 内写入、INSERT VALUES、RETURNING、ON CONFLICT 仍拒绝，已支持的业务 DDL 见本页相应章节。Describe 和普通 EXPLAIN 不产生写入，EXPLAIN ANALYZE INSERT 拒绝；同一 Portal 重复 Execute 只确认原提交，重新 EXECUTE PREPARE 是新操作。目标版本同时核对 table ID、metadata location、Catalog revision、Schema 和 Iceberg snapshot ID；snapshot ID 不等于目录 revision。
 
 ### PG 写入的持久交接与恢复
 
@@ -165,6 +165,16 @@ CLI 输出为带引号的内部字段表示：Catalog 为 `id name type warehous
 `BeginWrite` 固定 operation/query、稳定 table_id、基准 metadata、Schema 和操作语义。请求采用规范化完整内容匹配；同 operation 不同内容拒绝。`SealSelectedFiles` 固定精确文件集合和 Attempt 身份，Worker 已关闭文件且 TM 验收其精确描述后才进入 ready。master/CLI 保存原始请求和选中集合为同步的不可变恢复记录。
 
 元信息事务 API 可为受管 BIGINT identity 表指定明确的覆盖值。调用方设置 `overwrite=true`，使用 `overwrite_partition` 指定单值，或使用 `overwrite_partitions` 指定互异值集合，仍通过 Begin、完整 Attempt Seal、Commit 和原身份重放执行。类型化 RPC 的字段分别为 `partition_overwrite.value` 和 `partition_set_overwrite.values`。实际 Schema ID 放在所选载荷内，外层 `schema_id` 设为 `-1`。目标分区没有输出时清空其已有数据。全部目标已无文件且输出零行时返回已验证版本的持久回执，snapshot 和 revision 保持原值。支持范围与冲突条件见[显式分区覆盖设计](../../design/metadata.md#显式分区覆盖)。
+
+PG 显式分区覆盖使用一条可写 READ COMMITTED 自动提交语句，目标为单个受管 BIGINT identity 分区表。保留名称 `cspark_overwrite_partitions` 的 CTE 声明目标集合，SELECT 沿用普通 INSERT 的列映射与权限检查，覆盖另要求目标表的 DELETE 权限。
+
+```sql
+WITH cspark_overwrite_partitions AS (VALUES (1), (-2))
+INSERT INTO business.orders
+SELECT user_id, amount FROM business.input WHERE user_id = 1;
+```
+
+集合接受 1 到 10000 个互异的非 NULL BIGINT 字面量。此例替换分区 1，并清空没有输出的分区 -2。输出落在集合外会拒绝提交。全部目标已空且输出零行时返回原表版本的持久回执，命令标签为 `INSERT 0 0`。同分区冲突返回 `40001`，回执未知时沿原 operation 恢复。
 
 状态为 preparing → ready → committing → committed；preparing/ready 可转 aborted。SqlCatalog 调用自定义 CatalogStore 时，在一个 SQLite `BEGIN IMMEDIATE` 事务内核对身份、预期 head 和写入围栏，CAS 表头，写入不可变结果并转 committed。失败一起回滚；旧提交的回执不依赖当前 head，后续提交不掩盖较早结果。
 

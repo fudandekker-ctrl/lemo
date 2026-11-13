@@ -32,12 +32,14 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     sql_only = '--sql-ddl-only' in sys.argv
+    overwrite_case = '--pg-partition-overwrite' in sys.argv
     native_crash = '--native-upload-crash' in sys.argv
-    if native_crash:
+    small_case = native_crash or overwrite_case
+    if small_case:
         os.environ['CSPARK_PG_RPC_TIMEOUT_MS'] = '5000'
-    real_hdfs = '--real-hdfs' in sys.argv or native_crash
+    real_hdfs = '--real-hdfs' in sys.argv or small_case
     hdfs_mode = '--hdfs' in sys.argv or real_hdfs
-    binary, deps, module, metadata = map(lambda p: Path(p).resolve(), [a for a in sys.argv[1:] if a not in ('--hdfs', '--real-hdfs', '--sql-ddl-only', '--native-upload-crash')])
+    binary, deps, module, metadata = map(lambda p: Path(p).resolve(), [a for a in sys.argv[1:] if a not in ('--hdfs', '--real-hdfs', '--sql-ddl-only', '--native-upload-crash', '--pg-partition-overwrite')])
     root = Path(tempfile.mkdtemp(prefix='pg-iceberg-', dir=ROOT / 'runs'))
     sockets = Path(tempfile.mkdtemp(prefix='cspark-ice-', dir='/tmp'))
     frontend, store = root / 'frontend', root / 'store'
@@ -56,7 +58,7 @@ def main():
         else:
             from hdfs_fixture import HdfsFixture
         from pyiceberg.io.pyarrow import PyArrowFileIO
-        fixture = HdfsFixture(root / 'hdfs', ready_timeout=100) if native_crash else HdfsFixture(root / 'hdfs')
+        fixture = HdfsFixture(root / 'hdfs', ready_timeout=100) if small_case else HdfsFixture(root / 'hdfs')
         child_env.update(CSPARK_HDFS_READ_BACKEND='webhdfs',
                          CSPARK_METADATA_WAREHOUSE='hdfs://warehouse/tables',
                          CSPARK_HDFS_ENDPOINT=fixture.endpoint, CSPARK_HDFS_AUTHORITY='warehouse',
@@ -164,7 +166,7 @@ def main():
         bag = Counter([(1, Decimal('12345678901234567890123456789012.123456')),
                        (2, None), (None, Decimal('-0.000001'))])
 
-        if native_crash:
+        if small_case:
             from test_iceberg_partition_overwrite_hdfs import create_partitioned_table
             with channel(endpoint) as peer:
                 create_partitioned_table(peer, dict(catalog='local', ns='default', name='native_crash'),
@@ -174,8 +176,20 @@ def main():
                 ])
         inode_bound, release_bind = Event(), Event()
         interrupted = []
+        overwrite_gate = None
+        overwrite_commit = None
 
         def handle(request, context, connection):
+            nonlocal overwrite_commit
+            if (overwrite_gate and request.service == 'Metadata' and request.method == 'CommitWrite'
+                    and request.message.HasField('partition_set_overwrite')):
+                entered, release = overwrite_gate
+                entered.set()
+                assert release.wait(20), 'overwrite commit gate timed out'
+            if (overwrite_case and request.service == 'Metadata' and request.method == 'CommitWrite'
+                    and request.message.HasField('partition_set_overwrite')):
+                overwrite_commit = request.message
+
             read_end = request.service == 'Metadata' and request.method in ('CommitReadTransaction', 'AbortReadTransaction', 'CancelReadAcquisition')
             if read_end and faults['block_read_end']:
                 faults['read_end_blocked'] = True
@@ -258,8 +272,10 @@ def main():
                             '--internal-table', 'concurrent_orders=local.default.concurrent_orders',
                             '--internal-table', 'schema_orders=local.default.schema_orders',
                             '--shared-table', 'input=' + str(source), '--frontend-role', getpass.getuser(), '--frontend-role', 'ddl_owner']
-        if native_crash:
+        if small_case:
             coordinator_args += ['--internal-table', 'native_crash=local.default.native_crash']
+        if overwrite_case:
+            coordinator_args += ['--frontend-role', 'overwrite_insert_only']
         if sql_only:
             run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'sql_created', 'sql-created-namespace'])
             coordinator_args += ['--managed-namespace', 'created=local.sql_created']
@@ -269,7 +285,7 @@ def main():
         if native_crash:
             worker_env.update(CSPARK_HDFS_TABLE_WRITE='native',
                               CSPARK_HDFS_RPC_ENDPOINT=f'{fixture.host}:{fixture.ports[0]}')
-        for n in range(1 if native_crash else 2):
+        for n in range(1 if small_case else 2):
             worker, worker_endpoint = start([binary, 'join-worker', master_ep, '127.0.0.1:0', root / f'worker-{n}'],
                   'worker', worker_env)
             workers.append(worker)
@@ -282,11 +298,90 @@ def main():
              '--listen', '', '--password-file', password, '--auth-local', 'trust'])
         run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'start', frontend])
         pg_started = True
-        for name in (['input', 'native_crash'] if native_crash else ['orders', 'input']):
+        for name in (['input', 'native_crash'] if small_case else ['orders', 'input']):
             run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'bind', frontend,
                  '--schema', 'business', '--relation', name, '--source', name])
         client = TaggedClient(sockets / '.s.PGSQL.55442')
         client.socket.settimeout(30)
+        if overwrite_case:
+            insert = 'INSERT INTO business.native_crash SELECT user_id,amount FROM business.input WHERE '
+            def overwrite(keys, predicate):
+                return f'WITH cspark_overwrite_partitions AS (VALUES {keys}) ' + insert + predicate
+
+            def table():
+                return StaticTable.from_metadata(location('native_crash'))
+
+            def keys():
+                return sorted(row['user_id'] for row in table().scan().to_arrow().to_pylist())
+
+            def concurrent_append(key, expected_error=None):
+                nonlocal overwrite_gate
+                entered, release = Event(), Event()
+                overwrite_gate = (entered, release)
+                other = new_ddl_client()
+                try:
+                    with ThreadPoolExecutor(max_workers=1) as executor:
+                        future = executor.submit(client.query, overwrite('(1)', 'user_id=1'))
+                        try:
+                            assert entered.wait(20), 'PG overwrite never reached TM CommitWrite'
+                            _, errors, _, _ = other.query(insert + f'user_id={key}')
+                            assert not errors, errors
+                        finally:
+                            overwrite_gate = None
+                            release.set()
+                        _, errors, _, _ = future.result(timeout=30)
+                    assert [error['C'] for error in errors] == ([expected_error] if expected_error else []), errors
+                finally:
+                    other.close()
+
+            query(insert + 'user_id=1')
+            concurrent_append(1, '40001')
+            assert keys() == [1, 1]
+            concurrent_append(2)
+            assert keys() == [1, 2]
+            faults['drop'] = True
+            query(overwrite('(1),(2)', 'user_id=1'))
+            assert faults['lost'] and keys() == [1]
+            committed = location('native_crash')
+            journal = root / 'master/metadata-writes' / overwrite_commit.operation
+            assert 'committed metadata=' in run([binary, 'metadata-resume-job', endpoint, journal])
+            assert location('native_crash') == committed
+            query(overwrite('(1)', 'false'))
+            assert keys() == []
+            cleared = location('native_crash')
+            query(overwrite('(1),(-9223372036854775808)', 'false'))
+            assert location('native_crash') == cleared and client.tags == ['INSERT 0 0']
+            failed(overwrite('(1)', 'user_id=2'), '22023')
+            failed(overwrite('(NULL)', 'false'), '0A000')
+            failed('WITH cspark_overwrite_partitions AS '
+                   '(SELECT v FROM (VALUES (1)) AS scope(v) WHERE false) ' + insert + 'false', '0A000')
+            query('BEGIN')
+            failed(overwrite('(1)', 'false'), '25006')
+            query('ROLLBACK')
+            query('CREATE ROLE overwrite_insert_only')
+            query('GRANT USAGE ON SCHEMA business TO overwrite_insert_only')
+            query('GRANT SELECT ON business.input TO overwrite_insert_only')
+            query('GRANT INSERT ON business.native_crash TO overwrite_insert_only')
+            query('SET ROLE overwrite_insert_only')
+            failed(overwrite('(1)', 'false'), '42501')
+            query('RESET ROLE')
+            # Bind before the pipeline flag is set, then execute after another
+            # statement in the same extended-protocol batch.
+            def bind_command(name, sql):
+                return (packet(b'P', name + b'\0' + sql.encode() + b'\0' + struct.pack('!H', 0)) +
+                        packet(b'B', name + b'\0' + name + b'\0' + struct.pack('!HHH', 0, 0, 0)))
+            def execute_command(name):
+                return packet(b'E', name + b'\0' + struct.pack('!I', 0))
+            client.socket.sendall(bind_command(b'overwrite', overwrite('(1)', 'false')) +
+                                  bind_command(b'local', 'SELECT 1') +
+                                  execute_command(b'local') + execute_command(b'overwrite') + packet(b'S'))
+            _, errors, _, _ = client.read_until(b'Z')
+            assert [error['C'] for error in errors] == ['25006'], errors
+            assert location('native_crash') == cleared
+            (root / 'result.json').write_text(json.dumps(dict(
+                status='passed', same_partition_conflict=True, disjoint_append_preserved=True,
+                reply_loss_replayed=True, empty_target_cleared=True, empty_noop=True), indent=2) + '\n')
+            return
         if native_crash:
             from urllib.parse import quote, urlsplit
             from test_iceberg_partition_overwrite_hdfs import http

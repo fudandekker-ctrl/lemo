@@ -327,6 +327,8 @@ bool run_cluster_cli(int argc,char **argv) {
             (const cspark::StatementPlan &statement,uint32_t partitions,const std::string &principal,const std::string &operation,const cspark::PlanningCheck &check_cancelled) {
                 check_cancelled();authorize(principal);cspark::validate_statement(statement);
                 const auto &target=*statement.insert_target;
+                if(!iceberg_metadata && !statement.overwrite_partitions.empty())
+                    throw cspark::ClusterQueryError("0A000","partition overwrite requires a managed Iceberg table");
                 if(!iceberg_metadata && !internal_tables.count(target.source_name))throw cspark::ClusterQueryError("0A000","INSERT target is not a registered internal table");
                 if (iceberg_metadata) {
                     cspark::MetadataClient client(*catalog_endpoint);
@@ -350,6 +352,16 @@ bool run_cluster_cli(int argc,char **argv) {
                                 partition_fields.front().source_id>0,"unsupported Iceberg INSERT partition layout");
                         partition_source=static_cast<uint32_t>(partition_fields.front().source_id);
                     }
+                    if (!statement.overwrite_partitions.empty() &&
+                        (!partition_source || std::none_of(base.schema.begin(), base.schema.end(), [&](const auto &field) {
+                            return field.id == partition_source && field.type.kind == cspark::TypeKind::BigInt;
+                        })))
+                        throw cspark::ClusterQueryError("0A000","partition overwrite requires a BIGINT identity partition");
+                    const auto make_write = [table, base, operation, keys=statement.overwrite_partitions](const std::string &query) {
+                        cspark::MetadataWrite write{table,operation,query,base.table_id,base.metadata,!keys.empty(),base.schema_id,base.schema};
+                        if (!keys.empty()) write.overwrite_partitions = keys;
+                        return write;
+                    };
                     check_cancelled();
                     auto plan = lower(statement.query, partitions, principal, check_cancelled);
                     const auto lifecycle=plan.lifecycle;
@@ -363,9 +375,9 @@ bool run_cluster_cli(int argc,char **argv) {
                     }
                     check_cancelled();
                     return cspark::PreparedClusterWrite{std::move(plan),
-                        [table,base,operation,catalog_endpoint,metadata_writes]
+                        [make_write,operation,catalog_endpoint,metadata_writes]
                         (const std::vector<cspark::ResultManifest> &selected,const std::string &query) {
-                            cspark::MetadataWrite write{table,operation,query,base.table_id,base.metadata,false,base.schema_id,base.schema};
+                            const auto write = make_write(query);
                             uint64_t rows = 0;
                             for (const auto &manifest : selected) for(const auto &file:manifest.outputs) {
                                 require(file.rows <= UINT64_MAX - rows, "INSERT row count overflow");
@@ -376,25 +388,25 @@ bool run_cluster_cli(int argc,char **argv) {
                                 return cspark::WriteResult{operation,committed.table_id,committed.metadata,rows,committed.revision};
                             } catch (const cspark::MetadataError &error) {
                                 const auto state = error.code == cspark::MetadataErrorCode::Conflict ? "40001" :
-                                    error.code == cspark::MetadataErrorCode::Unsupported ? "0A000" : "08007";
+                                    error.code == cspark::MetadataErrorCode::Unsupported ? "0A000" :
+                                    write.is_partition_overwrite() && error.code == cspark::MetadataErrorCode::Validation ? "22023" : "08007";
                                 throw cspark::ClusterQueryError(state, std::string(error.what()) + "; operation=" + operation +
                                     "; recovery=" + (metadata_writes / operation).string());
                             } catch (const std::exception &error) {
                                 throw cspark::ClusterQueryError("08007", std::string(error.what()) + "; operation=" + operation +
                                     "; recovery=" + (metadata_writes / operation).string());
                             }
-                        }, [table,base,operation,catalog_endpoint,metadata_writes](const std::string &query) {
+                        }, [make_write,operation,catalog_endpoint,metadata_writes](const std::string &query) {
                             try { cspark::prepare_metadata_output(*catalog_endpoint,metadata_writes,
-                                {table,operation,query,base.table_id,base.metadata,false,base.schema_id,base.schema}); }
+                                make_write(query)); }
                             catch(const std::exception &e) {throw cspark::ClusterQueryError("08007",std::string(e.what()) +
                                 "; operation=" + operation + "; recovery=" + (metadata_writes/operation).string());}
-                        }, [table,base,operation,catalog_endpoint](const cspark::TaskSpec &task,
+                        }, [make_write,catalog_endpoint](const cspark::TaskSpec &task,
                             const cspark::SchedulingWorker &worker, const cspark::ResultManifest *result,
                             const std::optional<cspark::SchedulingWorker> &previous, int timeout_ms,
                             const cspark::CancellationContext &cancelled) {
                             const auto &id = task.identity;
-                            const cspark::MetadataWrite write{table,operation,id.query_id,base.table_id,
-                                base.metadata,false,base.schema_id,base.schema};
+                            const auto write = make_write(id.query_id);
                             cspark::MetadataFile file{id.query_id,id.stage_id,id.task_id,id.attempt_id,
                                 cspark::table_candidate_uri(*task.table_output,id),0,0,{}};
                             const auto identity = [](const cspark::SchedulingWorker &value) {
@@ -427,9 +439,8 @@ bool run_cluster_cli(int argc,char **argv) {
                                     throw cspark::NetworkError(error.what());
                                 throw;
                             }
-                        }, [table,base,operation,catalog_endpoint](const std::string &query) {
-                            const cspark::MetadataWrite write{table,operation,query,base.table_id,
-                                base.metadata,false,base.schema_id,base.schema};
+                        }, [make_write,catalog_endpoint](const std::string &query) {
+                            const auto write = make_write(query);
                             cspark::MetadataClient client(*catalog_endpoint);
                             try {
                                 client.abort(write, 1000);

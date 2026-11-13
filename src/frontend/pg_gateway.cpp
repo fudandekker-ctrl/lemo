@@ -262,7 +262,10 @@ struct Session {
         if(statement.insert_target){
             auto result=call([&]{return client.write_result(id);});
             require(result.operation==operation && result.table_id==statement.insert_target->snapshot->table_id &&
-                    result.revision>statement.insert_target->snapshot->catalog_revision,"INSERT confirmation mismatch");
+                    (result.revision>statement.insert_target->snapshot->catalog_revision ||
+                     (!statement.overwrite_partitions.empty() && result.rows==0 &&
+                      result.revision==statement.insert_target->snapshot->catalog_revision &&
+                      result.metadata==statement.insert_target->snapshot->metadata_uri)),"INSERT confirmation mismatch");
             std::lock_guard<std::mutex> lock(mutex);affected=result.rows;batch.end=true;ready=true;completion.notify();return;
         }
         auto d=[&]{return call([&]{return client.open_result(id,cursor,limits);});}();

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstring>
 #include <set>
+#include <sstream>
 #include <functional>
 
 namespace cspark {
@@ -269,9 +270,15 @@ void *cspark_pg_decode_plan(const char *wire,CsparkPgError *error){return cspark
     if(statement.insert_target){p->schema.clear();p->wire=wire;}
     return p.release();
 });}
-void *cspark_pg_insert_plan(const char *query,const char *target,CsparkPgError *error){return cspark::guard(error,[&]()->void *{
+void *cspark_pg_insert_plan(const char *query,const char *target,const char *partitions,CsparkPgError *error){return cspark::guard(error,[&]()->void *{
     cspark::StatementPlan statement{cspark::decode_native_query(cspark::Adapter::text_wire(query)),
                                   cspark::decode_source_binding(cspark::Adapter::text_wire(target))};
+    if (partitions) {
+        std::istringstream keys(partitions);
+        int64_t key;
+        while (keys >> key) statement.overwrite_partitions.push_back(key);
+        cspark::require(keys.eof() && !statement.overwrite_partitions.empty(), "invalid overwrite partition list");
+    }
     const auto wire=cspark::encode_statement(statement);
     auto p=std::unique_ptr<cspark::PlanHandle>(cspark::handle(std::move(statement.query)));
     p->schema.clear();p->wire=wire;return p.release();

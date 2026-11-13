@@ -116,7 +116,7 @@ service Worker {
 }
 
 message SubmitPlanRequest { reserved 1; reserved "request_id"; uint32 partitions = 2; string principal = 3; NativeQuery plan = 4; uint32 submission_version = 6; }
-message SubmitWritePlanRequest { reserved 1; reserved "request_id"; uint32 partitions = 2; string principal = 3; NativeQuery query = 4; SourceBinding target = 5; uint32 submission_version = 6; string operation_id = 7; }
+message SubmitWritePlanRequest { reserved 1; reserved "request_id"; uint32 partitions = 2; string principal = 3; NativeQuery query = 4; SourceBinding target = 5; uint32 submission_version = 6; string operation_id = 7; repeated sint64 overwrite_partitions = 8; }
 message QuerySubmission { string query_id = 1; }
 message QueryId { string request_id = 1; }
 message WaitQueryRequest { string request_id = 1; uint32 wait_ms = 2; }

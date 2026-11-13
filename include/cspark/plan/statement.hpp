@@ -6,6 +6,7 @@ namespace cspark {
 struct StatementPlan {
     NativeQuery query;
     std::optional<SourceBinding> insert_target;
+    std::vector<int64_t> overwrite_partitions = {};
 };
 Schema statement_query_schema(const NativeQuery &);
 void validate_statement(const StatementPlan &);

@@ -20,6 +20,7 @@ cspark_label_tests(resource_1
   transport_endpoint_reuse transport_rpc transport_lifecycle_burst worker_execution worker_node
 )
 cspark_label_tests(resource_2
+  pg_hdfs_iceberg_partition_overwrite_real
   pg_hdfs_iceberg_native_crash_real
   iceberg_upload_inode_hdfs_real
   iceberg_partition_overwrite_hdfs_real

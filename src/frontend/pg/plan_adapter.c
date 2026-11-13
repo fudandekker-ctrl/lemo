@@ -808,18 +808,85 @@ static CsparkPgExpr *combine(CsparkPgExpr *left,CsparkPgExpr *right) {
     CsparkPgExpr *result;if(!left)return right;if(!right)return left;result=palloc0(sizeof(*result));result->kind=CSPARK_PG_AND;result->type=2;result->children=2;
     result->args=palloc(sizeof(CsparkPgExpr *)*2);result->args[0]=left;result->args[1]=right;return result;
 }
+/* The reserved, unused INSERT CTE is an explicit write scope. Inspect the
+ * analyzed VALUES nodes; no expression in this declaration is executed. */
+static char *overwrite_partition_values(Query *q) {
+    CommonTableExpr *cte;
+    Query *values;
+    RangeTblEntry *input;
+    ListCell *row;
+    StringInfoData keys;
+    if (!q->cteList) return NULL;
+    if (list_length(q->cteList) != 1 || q->hasRecursive)
+        cspark_pg_unsupported("INSERT supports only the cspark_overwrite_partitions CTE");
+    cte = linitial_node(CommonTableExpr, q->cteList);
+    if (strcmp(cte->ctename, "cspark_overwrite_partitions") || cte->cterefcount ||
+        cte->aliascolnames || cte->ctematerialized != CTEMaterializeDefault || !IsA(cte->ctequery, Query))
+        cspark_pg_unsupported("overwrite requires an unused cspark_overwrite_partitions AS (VALUES ...) declaration");
+    values = castNode(Query, cte->ctequery);
+    if (values->commandType != CMD_SELECT || values->cteList || list_length(values->rtable) != 1 ||
+        list_length(values->targetList) != 1 || values->sortClause || values->limitCount ||
+        values->limitOffset || values->rowMarks)
+        cspark_pg_unsupported("overwrite requires a single column of literal BIGINT VALUES");
+    if (!values->jointree || values->jointree->quals ||
+        list_length(values->jointree->fromlist) != 1 || values->distinctClause ||
+        values->groupClause || values->groupingSets || values->havingQual ||
+        values->windowClause || values->setOperations || values->hasTargetSRFs ||
+        !IsA(linitial(values->jointree->fromlist), RangeTblRef) ||
+        linitial_node(RangeTblRef, values->jointree->fromlist)->rtindex != 1)
+        cspark_pg_unsupported("overwrite scope must be an unfiltered VALUES declaration");
+    TargetEntry *projection = linitial_node(TargetEntry, values->targetList);
+    if (projection->resjunk || !IsA(projection->expr, Var) ||
+        ((Var *)projection->expr)->varno != 1 || ((Var *)projection->expr)->varattno != 1 ||
+        ((Var *)projection->expr)->varlevelsup)
+        cspark_pg_unsupported("overwrite scope must project the literal VALUES column");
+    input = linitial_node(RangeTblEntry, values->rtable);
+    if (input->rtekind != RTE_VALUES || input->alias || !input->values_lists || list_length(input->values_lists) > 10000)
+        cspark_pg_unsupported("overwrite requires 1 to 10000 BIGINT partition values");
+    initStringInfo(&keys);
+    foreach(row, input->values_lists) {
+        List *entry = lfirst(row);
+        if (list_length(entry) != 1) cspark_pg_unsupported("overwrite requires a single VALUES column");
+        Node *value = linitial(entry);
+        Const *literal;
+        int64 key;
+        /* VALUES can promote integer literals to a common BIGINT or NUMERIC.
+         * Strip only exact, built-in widening casts. */
+        if (IsA(value, FuncExpr)) {
+            FuncExpr *cast = (FuncExpr *) value;
+            if (cast->funcformat == COERCE_IMPLICIT_CAST && list_length(cast->args) == 1 && (cast->funcid == F_INT8_INT4 ||
+                cast->funcid == F_NUMERIC_INT4 || cast->funcid == F_NUMERIC_INT8))
+                value = linitial(cast->args);
+        }
+        if (!IsA(value, Const) || ((Const *) value)->constisnull)
+            cspark_pg_unsupported("overwrite partition values must be non-NULL BIGINT literals");
+        literal = castNode(Const, value);
+        if (literal->consttype == INT8OID) key = DatumGetInt64(literal->constvalue);
+        else if (literal->consttype == INT4OID) key = DatumGetInt32(literal->constvalue);
+        else if (literal->consttype == NUMERICOID) {
+            char *text = DatumGetCString(DirectFunctionCall1(numeric_out, literal->constvalue));
+            key = DatumGetInt64(DirectFunctionCall1(int8in, CStringGetDatum(text)));
+        } else {
+            cspark_pg_unsupported("overwrite partition values must be BIGINT literals");
+            return NULL;
+        }
+        appendStringInfo(&keys, INT64_FORMAT " ", key);
+    }
+    return keys.data;
+}
 /* INSERT is compiled as an owned SELECT plus a fixed target descriptor.
  * Its target ACL stays in PlannedStmt, but no ModifyTable or FDW writer runs. */
 static PlannedStmt *plan_insert(Query *q,const char *text,int options,ParamListInfo params,planner_hook_type previous) {
     RangeTblEntry *target,*source=NULL,*target_copy;RTEPermissionInfo *permission;Relation relation;
     Query *select;PlannedStmt *planned;ListCell *cell;int index=0,column=0;const char *names[1];
-    void *volatile context=NULL;char *binding=NULL;
-    if(!q->resultRelation || q->returningList || q->onConflict || q->cteList || q->hasSubLinks ||
+    void *volatile context=NULL;char *binding=NULL;char *overwrite=NULL;
+    if(!q->resultRelation || q->returningList || q->onConflict || q->hasSubLinks ||
        q->hasModifyingCTE || q->withCheckOptions || q->override!=OVERRIDING_NOT_SET ||
        !q->jointree || q->jointree->quals || list_length(q->jointree->fromlist)!=1)
         cspark_pg_unsupported("INSERT requires a full-column SELECT without RETURNING/ON CONFLICT/CTE");
     if(IsTransactionBlock() || XactReadOnly)
         ereport(ERROR,(errcode(ERRCODE_READ_ONLY_SQL_TRANSACTION),errmsg("cspark INSERT requires autocommit and a writable session; PG transactions do not enlist business data")));
+    overwrite=overwrite_partition_values(q);
     target=rt_fetch(q->resultRelation,q->rtable);
     if(target->rtekind!=RTE_RELATION || !cspark_pg_mapped(target->relid) || !target->perminfoindex)
         cspark_pg_unsupported("INSERT requires a mapped internal target");
@@ -829,6 +896,8 @@ static PlannedStmt *plan_insert(Query *q,const char *text,int options,ParamListI
     }
     if(!source || source->subquery->commandType!=CMD_SELECT || !cspark_pg_business(source->subquery))
         cspark_pg_unsupported("INSERT VALUES and local input queries are unsupported");
+    if (overwrite)
+        list_nth_node(RTEPermissionInfo,q->rteperminfos,target->perminfoindex-1)->requiredPerms |= ACL_DELETE;
     ExecCheckPermissions(q->rtable,q->rteperminfos,true);
     relation=table_open(target->relid,AccessShareLock);
     if(relation->trigdesc || relation->rd_rel->relhasrules || (relation->rd_att->constr && relation->rd_att->constr->num_check))
@@ -858,6 +927,7 @@ static PlannedStmt *plan_insert(Query *q,const char *text,int options,ParamListI
     planned->rtable=lappend(planned->rtable,target_copy);planned->permInfos=lappend(planned->permInfos,permission);
     planned->relationOids=list_append_unique_oid(planned->relationOids,target->relid);
     planned->externalBindings=lappend(planned->externalBindings,makeString(binding));
+    if (overwrite) planned->externalBindings=lappend(planned->externalBindings,list_make1(makeString(overwrite)));
     planned->externalFunctionChecks=list_concat_unique_oid(planned->externalFunctionChecks,list_copy(q->externalFunctionChecks));
     add_function_dependencies(planned,planned->externalFunctionChecks);
     return planned;
@@ -1688,15 +1758,24 @@ void *cspark_pg_adapt_owned_plan(PlannedStmt *planned,ParamListInfo params) {
         /* The fixed target is an INSERT envelope trailer, never a source
          * seed or cached Query. Rebind the unchanged SELECT envelope first. */
         int size=list_length(planned->externalBindings);
-        if(size<2 || !IsA(llast(planned->externalBindings),String) || !planned->rtable || !planned->permInfos)cspark_pg_unsupported("invalid native INSERT target envelope");
-        const char *target=strVal(llast(planned->externalBindings));PlannedStmt source=*planned;source.commandType=CMD_SELECT;
+        const char *overwrite=NULL;
+        Node *last=llast(planned->externalBindings);
+        if (IsA(last,List)) {
+            List *scope=(List *)last;
+            if (list_length(scope)!=1 || !IsA(linitial(scope),String) ||
+                IsInTransactionBlock(true) || XactReadOnly || XactIsoLevel!=XACT_READ_COMMITTED)
+                cspark_pg_unsupported("partition overwrite requires writable READ COMMITTED autocommit");
+            overwrite=strVal(linitial(scope));--size;
+        }
+        if(size<2 || !IsA(list_nth(planned->externalBindings,size-1),String) || !planned->rtable || !planned->permInfos)cspark_pg_unsupported("invalid native INSERT target envelope");
+        const char *target=strVal(list_nth(planned->externalBindings,size-1));PlannedStmt source=*planned;source.commandType=CMD_SELECT;
         source.externalBindings=list_truncate(list_copy(planned->externalBindings),size-1);
         source.rtable=list_truncate(list_copy(planned->rtable),list_length(planned->rtable)-1);
         source.permInfos=list_truncate(list_copy(planned->permInfos),list_length(planned->permInfos)-1);
         void *volatile input=NULL;
         PG_TRY();{input=cspark_pg_adapt_owned_plan(&source,params);wire=pstrdup(cspark_pg_plan_wire(input));}
         PG_FINALLY();{cspark_pg_plan_free(input);}PG_END_TRY();
-        owned=cspark_pg_insert_plan(wire,target,&error);if(!owned)cspark_pg_abi_error(&error);return owned;
+        owned=cspark_pg_insert_plan(wire,target,overwrite,&error);if(!owned)cspark_pg_abi_error(&error);return owned;
     }
     if(IsA(linitial(planned->externalBindings),String) && !strcmp(strVal(linitial(planned->externalBindings)),"CSPARK_NATIVE_QUERY_4")) {
         int size=list_length(planned->externalBindings);

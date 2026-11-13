@@ -32,6 +32,8 @@ d99a36c499d445152bb097531b3746d2bb4130c801d50fffa93aff63a13b43db135d06d636f9aaf6
 
 同一入口可通过 `CSPARK_HDFS_LEASE_EXPERIMENT=1` 比较自然恢复和主动恢复。单独设置 `CSPARK_TEST_TM_ACTIVE_LEASE=1` 使用默认 HDFS 租约期限，由 TM 后台调用 Hadoop 客户端，夹具只负责把调用转发给私有容器。该模式验证自动回收和旧 inode 恢复期间同路径的新文件仍可写入、关闭和读取。
 
+显式入口 `pg_hdfs_iceberg_partition_overwrite_real` 使用一个 Master 和一个 Worker 验证 PG 显式分区覆盖。它在 TM 提交前暂停覆盖以交错追加，验证同分区冲突、异分区保留、提交回复丢失后的原 operation 重放，以及零行清空和空操作回执。
+
 ## 独立双 NameNode 与三节点验证
 
 小规模主备环境可按 [Hadoop 3.4.2 QJM HA 指南](https://hadoop.apache.org/docs/r3.4.2/hadoop-project-dist/hadoop-hdfs/HDFSHighAvailabilityWithQJM.html) 配置两个 NameNode、三个 JournalNode 和三个 DataNode。名称目录、Journal、DataNode、日志和客户端临时目录均使用独立的非根分区；启动前核对目录所有者、端口与资源限额。格式化仅限全新独占目录，按官方流程初始化 shared edits、启动首个 Active 后 bootstrapStandby；不得把初始化所需的强制激活用于运行中的故障切换。正常切换使用 `haadmin -failover` 并验证仅一个 Active。
