@@ -1380,7 +1380,12 @@ ResultManifest decode_result_manifest(const std::string &text) {
     ResultManifest manifest;
     manifest.identity = identity(in);
     check_operation(in);
-    if (version == 3) { field(in,"table_output"); require(number(in,1) == 1,"missing table result intent"); manifest.table_output = true; }
+    in >> std::ws;
+    if (version == 3 || (version == 4 && in.peek() == 't')) {
+        field(in, "table_output");
+        require(number(in, 1) == 1, "missing table result intent");
+        manifest.table_output = true;
+    }
     field(in, "status"); field(in, "succeeded");
     field(in, "outputs"); const auto count = number(in, max_entries);
     require(count > 0, "empty result manifest");

@@ -1296,6 +1296,26 @@ int main() {
         require(result.identity==task.identity && result.outputs.size()==1 && result.outputs[0].rows==1,"native task result mismatch");
         validate_result_layout(task,result);
         require(encode_result_manifest(decode_result_manifest(encode_result_manifest(result)))==encode_result_manifest(result),"native result roundtrip");
+        auto table_result = result;
+        table_result.table_output = true;
+        const auto local_table_result = encode_result_manifest(table_result);
+        require(local_table_result.find("CSPARK_RESULT 3\n") == 0 &&
+            decode_result_manifest(local_table_result).table_output, "local table result intent lost");
+        auto &candidate = table_result.outputs.front();
+        candidate.uri = "hdfs://warehouse/table/data/operation/candidate.parquet";
+        candidate.sha256 = std::string(64, 'a');
+        const auto direct_table_result = encode_result_manifest(table_result);
+        const auto direct = decode_result_manifest(direct_table_result);
+        require(direct_table_result.find("CSPARK_RESULT 4\n") == 0 && direct.table_output &&
+            direct.outputs.front().uri == candidate.uri && direct.outputs.front().sha256 == candidate.sha256,
+            "direct table result intent or candidate identity lost");
+        table_result.table_output = false;
+        require(!decode_result_manifest(encode_result_manifest(table_result)).table_output,
+            "URI-bearing result without table intent changed");
+        auto invalid_table_result = direct_table_result;
+        invalid_table_result.replace(invalid_table_result.find("table_output 1"),
+            std::string("table_output 1").size(), "table_output 0");
+        rejects([&] { decode_result_manifest(invalid_table_result); });
         auto native_block = result.outputs.front();
         native_block.format = ShuffleFormat::DuckDB;
         auto native_result = result;
