@@ -327,9 +327,14 @@ message MetadataWrite {
   int32 schema_id = 7;
   repeated ColumnField schema = 8;
   MetadataPartitionOverwrite partition_overwrite = 9;
+  MetadataPartitionSetOverwrite partition_set_overwrite = 10;
 }
 message MetadataPartitionOverwrite {
   optional sint64 value = 1;
+  int32 schema_id = 2;
+}
+message MetadataPartitionSetOverwrite {
+  repeated sint64 values = 1;
   int32 schema_id = 2;
 }
 message MetadataName { string name = 1; }

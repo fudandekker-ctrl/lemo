@@ -425,10 +425,13 @@ struct PartitionOverwriteHistory : ice::MergingSnapshotUpdate {
     using ice::MergingSnapshotUpdate::ValidateNoNewDeleteFiles;
 };
 void validate_overwrite_file(const MetadataWrite &write, const ice::DataFile &file) {
-    if (!write.overwrite_partition || !file.record_count) return;
+    if (!write.is_partition_overwrite() || !file.record_count) return;
     const auto values = file.partition.values();
-    require(values.size() == 1 && values.front() == ice::Literal::Long(*write.overwrite_partition),
-            "selected file is outside the overwrite partition");
+    const auto *key = values.size() == 1 ? std::get_if<int64_t>(&values.front().value()) : nullptr;
+    const bool selected = key && (write.overwrite_partitions
+        ? std::binary_search(write.overwrite_partitions->begin(), write.overwrite_partitions->end(), *key)
+        : *key == *write.overwrite_partition);
+    require(selected, "selected file is outside the overwrite partition scope");
 }
 uint32_t partition_source(const ice::PartitionSpec &spec, const Schema &schema) {
     const auto fields = spec.fields();
@@ -851,7 +854,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         std::ostringstream payload;
         metadata_write(payload, w);
         return {w.operation, payload.str(), w.table_id, w.table.ns, w.table.name,
-                {}, w.overwrite && !w.overwrite_partition ? w.base_metadata : std::string{}};
+                {}, w.overwrite && !w.is_partition_overwrite() ? w.base_metadata : std::string{}};
     }
     std::string data_path(const MetadataWrite &w, size_t i, const std::string &table_location) {
         identifier(w.operation);
@@ -886,7 +889,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         require(manager->get(w.table.catalog).managed, "catalog has no write ownership");
         require(take(s->table_identity(w.table.ns, w.table.name)) == w.table_id,
                 "target table identity changed");
-        if (w.overwrite_partition)
+        if (w.is_partition_overwrite())
             require(take(s->metadata_identity(w.table.ns, w.table.name, w.base_metadata)) == w.table_id,
                     "partition overwrite base belongs to another table");
         auto base = fixed(w.table, w.base_metadata, s, storage);
@@ -900,7 +903,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         auto current = *head==w.base_metadata?base:fixed(w.table, *head, s, storage);
         if(current->metadata()->current_schema_id!=w.schema_id || iceberg_public_schema(*take(current->schema()))!=w.schema)
             throw MetadataError(MetadataErrorCode::Conflict,"concurrent schema change");
-        if (w.overwrite && !w.overwrite_partition && *head != w.base_metadata)
+        if (w.overwrite && !w.is_partition_overwrite() && *head != w.base_metadata)
             throw MetadataError(MetadataErrorCode::Conflict, "overwrite conflict: base head changed");
         auto spec = take(base->spec());
         const auto current_spec = take(current->spec());
@@ -909,7 +912,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 *spec == *current_spec,
                 "target partition specification changed");
         const auto source = partition_source(*spec,w.schema);
-        if (w.overwrite_partition) require(w.overwrite && source, "partition overwrite requires BIGINT identity and overwrite intent");
+        if (w.is_partition_overwrite()) require(w.overwrite && source, "partition overwrite requires BIGINT identity and overwrite intent");
         else require(!source || !w.overwrite,"partitioned writes require append");
         return {base->metadata()->location,std::move(spec),base->metadata()->current_snapshot_id};
     }
@@ -947,7 +950,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
           }
         }
         auto commit_context = ctx;
-        if (w.overwrite_partition) {
+        if (w.is_partition_overwrite()) {
             for (const auto &file : data) {
                 validate_overwrite_file(w, *file);
                 if (!file->record_count) commit_context.unused_write_files.push_back(file->file_path);
@@ -961,11 +964,18 @@ struct Service::Impl : wire::Metadata::CallbackService {
         auto cat = catalog(w.table, s, io);
         auto table = take(cat->LoadTable(table_identifier(w.table)));
         std::shared_ptr<ice::Expression> filter = ice::Expressions::AlwaysTrue();
-        if (w.overwrite_partition) {
+        if (w.is_partition_overwrite()) {
             const auto source = partition_source(*spec, w.schema);
             const auto field = std::find_if(w.schema.begin(), w.schema.end(),
                 [source](const auto &column) { return column.id == source; });
-            filter = ice::Expressions::Equal(field->name, ice::Literal::Long(*w.overwrite_partition));
+            if (w.overwrite_partitions) {
+                std::vector<ice::Literal> keys;
+                keys.reserve(w.overwrite_partitions->size());
+                for (const auto value : *w.overwrite_partitions) keys.push_back(ice::Literal::Long(value));
+                filter = ice::Expressions::In(field->name, std::move(keys));
+            } else {
+                filter = ice::Expressions::Equal(field->name, ice::Literal::Long(*w.overwrite_partition));
+            }
             const auto md = table->metadata();
             std::shared_ptr<ice::Snapshot> parent;
             if (md->current_snapshot_id > 0) parent = take(md->SnapshotById(md->current_snapshot_id));
@@ -1001,9 +1011,9 @@ struct Service::Impl : wire::Metadata::CallbackService {
         if (w.overwrite) {
             auto update = take(transaction->NewOverwrite());
             update->OverwriteByRowFilter(filter);
-            const auto start = w.overwrite_partition ? base_snapshot : table->metadata()->current_snapshot_id;
+            const auto start = w.is_partition_overwrite() ? base_snapshot : table->metadata()->current_snapshot_id;
             if (start > 0) update->ValidateFromSnapshot(start);
-            if (w.overwrite_partition) {
+            if (w.is_partition_overwrite()) {
                 update->ConflictDetectionFilter(filter);
                 if (!data.empty()) update->ValidateAddedFilesMatchOverwriteFilter();
             }

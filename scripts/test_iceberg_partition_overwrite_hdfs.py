@@ -110,41 +110,56 @@ def exercise(binary, root, fixture, stack, evidence):
     def hdfs_url(uri, operation, user='partition-fixture'):
         return fixture.endpoint + '/webhdfs/v1' + urlsplit(uri).path + f'?op={operation}&user.name={user}'
 
-    def stage(base, operation, rows, target=None):
+    def stage(base, operation, groups, target=None, seal_error=None):
         write = request('BeginWrite', table=table, operation=operation, query=operation, table_id=base.table_id,
                         base_metadata=base.metadata, schema_id=base.schema_id, schema=base.schema)
         if target is not None:
             write.overwrite = True
-            write.partition_overwrite.value = target
-            write.partition_overwrite.schema_id = base.schema_id
+            if isinstance(target, int):
+                write.partition_overwrite.value = target
+                write.partition_overwrite.schema_id = base.schema_id
+            else:
+                write.partition_set_overwrite.values.extend(target)
+                write.partition_set_overwrite.schema_id = base.schema_id
             write.schema_id = -1
         call(connection, 'Metadata', 'BeginWrite', write)
-        uri = definition.location + f'/data/{operation}/stage-0-task-0-attempt-0-file-0.parquet'
-        attempt = dict(query=operation, path=uri)
-        owner = dict(worker='partition-fixture', partitioned=True, write=write, file=attempt)
+        prefix = definition.location + f'/data/{operation}/stage-0-task-0-attempt-0-file-'
+        uri = prefix + '0.parquet'
+        owner = dict(worker='partition-fixture', partitioned=True, write=write,
+                     file=dict(query=operation, path=uri))
         rpc(connection, 'RecordWriteAttempt', **owner)
-        output = io.BytesIO()
-        pq.write_table(pa.Table.from_pylist(rows, schema=parquet_schema), output)
-        data = output.getvalue()
-        file = dict(**attempt, bytes=len(data), rows=len(rows), sha256=hashlib.sha256(data).hexdigest())
-        rpc(connection, 'RegisterAttemptUploads', root=uri, worker=owner['worker'], files=[file])
-        status, redirect, _ = http('PUT', hdfs_url(uri, 'CREATE') + '&overwrite=false')
-        assert status == 307 and redirect, status
-        status, _, body = http('PUT', redirect, data)
-        assert status == 201, (status, body)
-        status, _, body = http('GET', hdfs_url(uri, 'GETFILESTATUS'))
-        assert status == 200, (status, body)
-        rpc(connection, 'BindAttemptUploadInode', root=uri, worker=owner['worker'], path=uri,
-            file_id=json.loads(body)['FileStatus']['fileId'])
-        rpc(connection, 'RecordWriteAttempt', **owner, closed=True, closed_files=[file])
-        rpc(connection, 'SealWrite', write=write, files=[file])
+        uploads = []
+        for ordinal, rows in enumerate(groups):
+            output = io.BytesIO()
+            pq.write_table(pa.Table.from_pylist(rows, schema=parquet_schema), output)
+            data = output.getvalue()
+            file = dict(query=operation, path=f'{prefix}{ordinal}.parquet', bytes=len(data), rows=len(rows),
+                        sha256=hashlib.sha256(data).hexdigest())
+            uploads.append((file, data))
+        files = [file for file, _ in uploads]
+        rpc(connection, 'RegisterAttemptUploads', root=uri, worker=owner['worker'], files=files)
+        for file, data in uploads:
+            path = file['path']
+            status, redirect, _ = http('PUT', hdfs_url(path, 'CREATE') + '&overwrite=false')
+            assert status == 307 and redirect, status
+            status, _, body = http('PUT', redirect, data)
+            assert status == 201, (status, body)
+            status, _, body = http('GET', hdfs_url(path, 'GETFILESTATUS'))
+            assert status == 200, (status, body)
+            rpc(connection, 'BindAttemptUploadInode', root=uri, worker=owner['worker'], path=path,
+                file_id=json.loads(body)['FileStatus']['fileId'])
+        rpc(connection, 'RecordWriteAttempt', **owner, closed=True, closed_files=files)
+        if seal_error:
+            rejected(lambda: rpc(connection, 'SealWrite', write=write, files=files), seal_error)
+        else:
+            rpc(connection, 'SealWrite', write=write, files=files)
         return write, uri
 
     def commit(write, peer=None):
         return call(connection if peer is None else peer, 'Metadata', 'CommitWrite', write, timeout=25)
 
     def append(operation, key, payload):
-        write, uri = stage(head(), operation, [dict(key=key, payload=payload)])
+        write, uri = stage(head(), operation, [[dict(key=key, payload=payload)]])
         return commit(write), uri
 
     def pin(transaction_id, revision=0):
@@ -170,14 +185,14 @@ def exercise(binary, root, fixture, stack, evidence):
     base, original = append('seed-one', 1, 10)
     old = pin('old-read', base.revision)
     assert list(old.files) == [original] and rows(old) == [(1, 10)]
-    conflict, _ = stage(base, 'same-partition-conflict', [dict(key=1, payload=90)], 1)
+    conflict, _ = stage(base, 'same-partition-conflict', [[dict(key=1, payload=90)]], 1)
     same, _ = append('append-same', 1, 11)
     reason = rejected(lambda: commit(conflict), grpc.StatusCode.ALREADY_EXISTS)
     assert version(head()) == version(same)
     call(connection, 'Metadata', 'AbortWrite', conflict)
     evidence['same_partition_conflict'] = reason
 
-    replace, replacement = stage(same, 'replace-one', [dict(key=1, payload=12)], 1)
+    replace, replacement = stage(same, 'replace-one', [[dict(key=1, payload=12)]], 1)
     disjoint, other = append('append-other', 2, 20)
     replaced = commit(replace)
     assert replaced.revision == disjoint.revision + 1
@@ -188,7 +203,7 @@ def exercise(binary, root, fixture, stack, evidence):
     assert pin('old-read', base.revision) == old and rows(old) == [(1, 10)]
     evidence['old_snapshot_read'] = version(old)
 
-    clear, unused = stage(replaced, 'clear-one', [], 1)
+    clear, unused = stage(replaced, 'clear-one', [[]], 1)
     intercepted = []
 
     def drop_commit_reply(incoming, context, upstream):
@@ -210,7 +225,7 @@ def exercise(binary, root, fixture, stack, evidence):
     assert cleared.revision == replaced.revision + 1 and cleared.snapshot != replaced.snapshot
     assert rows(cleared) == [(2, 20)]
     reclaimed(unused)
-    empty, unused_noop = stage(cleared, 'empty-target', [], 1)
+    empty, unused_noop = stage(cleared, 'empty-target', [[]], 1)
     unchanged = commit(empty)
     assert version(unchanged) == version(cleared)
     assert call(connection, 'Metadata', 'WriteStatus', empty).state == 'committed'
@@ -229,6 +244,54 @@ def exercise(binary, root, fixture, stack, evidence):
     assert pin('old-read', base.revision) == old and rows(old) == [(1, 10)]
     release('old-read')
     evidence['reply_loss_and_restart_replay'] = dict(replayed=version(cleared), current=version(later))
+
+
+    # A conflicting append in any target member blocks the entire operation.
+    multi_conflict, _ = stage(later, 'set-conflict', [[dict(key=2, payload=21)]], [3, 2])
+    conflict_head, _ = append('append-set-member', 3, 31)
+    rejected(lambda: commit(multi_conflict), grpc.StatusCode.ALREADY_EXISTS)
+    assert version(head()) == version(conflict_head)
+    call(connection, 'Metadata', 'AbortWrite', multi_conflict)
+
+    minimum = -(2**63)
+    maximum = 2**63 - 1
+    target = [3, maximum, 2, minimum]
+    outputs = [[dict(key=2, payload=22)], [dict(key=minimum, payload=99)],
+               [dict(key=maximum, payload=100)]]
+    multi, _ = stage(conflict_head, 'replace-set', outputs, target)
+    out_of_scope, _ = stage(conflict_head, 'set-out-of-scope', [[dict(key=1, payload=1)]], target,
+                            seal_error=grpc.StatusCode.INVALID_ARGUMENT)
+    call(connection, 'Metadata', 'AbortWrite', out_of_scope)
+    for index, invalid in enumerate(([], [2, 2], target)):
+        bad = request('BeginWrite', table=table, operation=f'invalid-set-{index}', query='invalid-set',
+                      table_id=definition.table_id, base_metadata=conflict_head.metadata, overwrite=True,
+                      schema_id=-1, schema=definition.schema, partition_set_overwrite=dict(values=invalid))
+        if index == 2:
+            bad.partition_overwrite.value = 2
+        rejected(lambda: call(connection, 'Metadata', 'BeginWrite', bad), grpc.StatusCode.INVALID_ARGUMENT)
+
+    disjoint, _ = append('append-set-disjoint', 0, 40)
+    multi.partition_set_overwrite.values[:] = reversed(target)
+    overwritten = commit(multi)
+    assert overwritten.revision == disjoint.revision + 1
+    assert rows(overwritten) == [(minimum, 99), (0, 40), (2, 22), (maximum, 100)]
+    changed = request('CommitWrite')
+    changed.CopyFrom(multi)
+    changed.partition_set_overwrite.values.append(0)
+    rejected(lambda: commit(changed), grpc.StatusCode.INVALID_ARGUMENT)
+    evidence['multi_partition_atomic_overwrite'] = version(overwritten)
+
+    clear_set, unused_set = stage(overwritten, 'clear-set', [[]], target)
+    cleared_set = commit(clear_set)
+    assert cleared_set.revision == overwritten.revision + 1 and rows(cleared_set) == [(0, 40)]
+    reclaimed(unused_set)
+    empty_set, unused_empty_set = stage(cleared_set, 'empty-set', [[]], target)
+    assert version(commit(empty_set)) == version(cleared_set)
+    reclaimed(unused_empty_set)
+    assert commit(multi) == overwritten and version(head()) == version(cleared_set)
+    evidence['multi_partition_clear_and_noop'] = dict(cleared=version(cleared_set),
+                                                       reclaimed=[unused_set, unused_empty_set])
+
 
 def main():
     binary = Path(sys.argv[1]).resolve()

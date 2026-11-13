@@ -1,4 +1,5 @@
 #include "cspark/catalog/metadata_client.hpp"
+#include <algorithm>
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
@@ -111,8 +112,24 @@ Schema metadata_schema(std::istream &in) {
     validate_schema(result);
     return result;
 }
+void normalize_overwrite_partitions(std::vector<int64_t> &values) {
+    if (values.empty() || values.size() > metadata_overwrite_partition_limit)
+        throw MetadataError(MetadataErrorCode::Validation, "partition overwrite requires 1 to 10000 values");
+    std::sort(values.begin(), values.end());
+    if (std::adjacent_find(values.begin(), values.end()) != values.end())
+        throw MetadataError(MetadataErrorCode::Validation, "partition overwrite values must be distinct");
+}
 void metadata_write(std::ostream &out, const MetadataWrite &w) {
-    if (w.overwrite_partition) out << "partition_overwrite " << *w.overwrite_partition << ' ';
+    if (w.overwrite_partitions) {
+        if (w.overwrite_partition)
+            throw MetadataError(MetadataErrorCode::Validation, "partition overwrite envelopes are mutually exclusive");
+        auto values = *w.overwrite_partitions;
+        normalize_overwrite_partitions(values);
+        out << "partition_set_overwrite " << values.size() << ' ';
+        for (auto value : values) out << value << ' ';
+    } else if (w.overwrite_partition) {
+        out << "partition_overwrite " << *w.overwrite_partition << ' ';
+    }
     metadata_table(out, w.table);
     out << std::quoted(w.operation) << ' ' << std::quoted(w.query) << ' ' << std::quoted(w.table_id) << ' '
         << std::quoted(w.base_metadata) << ' ' << w.overwrite << ' ' << w.schema_id << ' ';
@@ -123,9 +140,18 @@ MetadataWrite metadata_write(std::istream &in) {
     in >> std::ws;
     if (in.peek() == 'p') {
         std::string tag;
-        int64_t value;
-        require(bool(in >> tag >> value) && tag == "partition_overwrite");
-        w.overwrite_partition = value;
+        require(bool(in >> tag));
+        if (tag == "partition_set_overwrite") {
+            size_t count;
+            require(bool(in >> count) && count > 0 && count <= metadata_overwrite_partition_limit);
+            auto &values = w.overwrite_partitions.emplace(count);
+            for (auto &value : values) require(bool(in >> value));
+            normalize_overwrite_partitions(values);
+        } else {
+            int64_t value;
+            require(tag == "partition_overwrite" && bool(in >> value));
+            w.overwrite_partition = value;
+        }
     }
     w.table = metadata_table(in);
     w.operation = text(in);

@@ -97,8 +97,12 @@ struct MetadataWrite {
     bool overwrite = false;
     int32_t schema_id = 0;
     Schema schema;
-    std::optional<int64_t> overwrite_partition = {}; // Requires overwrite=true.
+    std::optional<int64_t> overwrite_partition = {}; // Legacy single-value envelope.
+    std::optional<std::vector<int64_t>> overwrite_partitions = {};
+    bool is_partition_overwrite() const { return overwrite_partition || overwrite_partitions; }
 };
+inline constexpr size_t metadata_overwrite_partition_limit = 10000;
+void normalize_overwrite_partitions(std::vector<int64_t> &);
 void metadata_schema(std::ostream &, const Schema &);
 Schema metadata_schema(std::istream &);
 void metadata_table(std::ostream &, const MetadataTable &);

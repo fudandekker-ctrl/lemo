@@ -207,8 +207,16 @@ wire::MetadataWrite to_wire(const MetadataWrite &value) {
     result.set_base_metadata(value.base_metadata);
     result.set_overwrite(value.overwrite);
     // An older service must reject this request at Schema validation.
-    result.set_schema_id(value.overwrite_partition ? -1 : value.schema_id);
-    if (value.overwrite_partition) {
+    result.set_schema_id(value.is_partition_overwrite() ? -1 : value.schema_id);
+    if (value.overwrite_partitions) {
+        if (value.overwrite_partition)
+            throw MetadataError(MetadataErrorCode::Validation, "partition overwrite envelopes are mutually exclusive");
+        auto values = *value.overwrite_partitions;
+        normalize_overwrite_partitions(values);
+        auto *partition = result.mutable_partition_set_overwrite();
+        partition->set_schema_id(value.schema_id);
+        for (auto key : values) partition->add_values(key);
+    } else if (value.overwrite_partition) {
         auto *partition = result.mutable_partition_overwrite();
         partition->set_value(*value.overwrite_partition);
         partition->set_schema_id(value.schema_id);
@@ -225,9 +233,20 @@ MetadataWrite from_wire(const wire::MetadataWrite &value) {
     result.base_metadata=value.base_metadata();
     result.overwrite=value.overwrite();
     result.schema_id=value.schema_id();
-    if (value.has_partition_overwrite()) {
-        if (value.schema_id() != -1)
-            throw MetadataError(MetadataErrorCode::Validation, "invalid partition overwrite Schema envelope");
+    if (value.has_partition_overwrite() || value.has_partition_set_overwrite()) {
+        if (value.schema_id() != -1 || !value.overwrite() ||
+            (value.has_partition_overwrite() && value.has_partition_set_overwrite()))
+            throw MetadataError(MetadataErrorCode::Validation, "invalid partition overwrite envelope");
+    }
+    if (value.has_partition_set_overwrite()) {
+        const auto &partition = value.partition_set_overwrite();
+        const auto &keys = partition.values();
+        if (static_cast<size_t>(keys.size()) > metadata_overwrite_partition_limit)
+            throw MetadataError(MetadataErrorCode::Validation, "too many partition overwrite values");
+        auto &values = result.overwrite_partitions.emplace(keys.begin(), keys.end());
+        normalize_overwrite_partitions(values);
+        result.schema_id = partition.schema_id();
+    } else if (value.has_partition_overwrite()) {
         if (!value.partition_overwrite().has_value())
             throw MetadataError(MetadataErrorCode::Validation, "partition overwrite requires an explicit value");
         result.overwrite_partition = value.partition_overwrite().value();

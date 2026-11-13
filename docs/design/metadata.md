@@ -187,7 +187,7 @@ Hudi、远程 Catalog 和只读外部目录的保护与 cleaner 约束按其原�
 
 #### 内表单列 identity 分区
 
-受管 Iceberg v2 内表可在 SQL 创建时使用 `WITH (cspark_partition_by = '列名')` 指定一个 BIGINT 源字段。PG 建表意图保存字段 ID，TM 使用原生 PartitionSpec 持久化标准分区规格。固定版本决定写入规格，发布前校验当前规格与原基准一致。分区表接受追加。元信息事务 API 另支持覆盖一个明确给出的非 NULL BIGINT 分区值。
+受管 Iceberg v2 内表可在 SQL 创建时使用 `WITH (cspark_partition_by = '列名')` 指定一个 BIGINT 源字段。PG 建表意图保存字段 ID，TM 使用原生 PartitionSpec 持久化标准分区规格。固定版本决定写入规格，发布前校验当前规格与原基准一致。分区表接受追加。元信息事务 API 另支持覆盖一组明确给出的非 NULL BIGINT 分区值。
 
 终端 Task 按实际 BIGINT 值和 NULL 分组，使用有界活跃 Parquet writer 和独立文件序号。Worker 直写不可变 HDFS 候选，Master 在派发前登记 Attempt 命名空间。TM 原子接收完整关闭清单，Seal 要求选中同一 Attempt 的完整文件组。已确认关闭的落选文件逐一回收，未知关闭的对象继续保留。
 
@@ -195,15 +195,16 @@ HDFS 分区 Task 在首个 CREATE 前，通过 TM 持久登记本地已封存文
 
 Seal 使用 Parquet footer 的列 ID、计数和上下界证明每个非空文件只含一个分区值，交给原生 DataFile 和 Avro manifest 保存。持久校验清单按固定规格读写；已有无分区操作仍沿原布局恢复。读取使用原生 inclusive 分区投影、manifest 摘要和文件条目裁剪，Worker 执行原谓词。分区演进仍未开放。自动 manifest 合并处理无分区表。
 
-#### 显式单分区覆盖
+<a id="显式单分区覆盖"></a>
+#### 显式分区覆盖
 
-`MetadataWrite` 同时设置 `overwrite=true` 和 `overwrite_partition`，其值与表身份、原基准和选中文件集合一起绑定到 operation。单个非 NULL BIGINT 值可为零或负数。Seal 仍要求完整关闭的 Attempt。TM 通过 footer 验证每个非空文件只属于指定分区；零行候选提供关闭证据，终态时进入现有回收队列。
+`MetadataWrite` 设置 `overwrite=true`，并在 `overwrite_partition` 和 `overwrite_partitions` 中选择一个。集合接受 1 到 10000 个互异的非 NULL BIGINT 值，允许零和负数，按值排序后持久保存。覆盖范围与表身份、原基准和选中文件集合一起绑定到 operation。集合顺序改变可重放，成员变更和切换载荷类型会被拒绝。Seal 仍要求完整关闭的 Attempt。TM 通过 footer 验证每个非空文件只属于指定分区；零行候选提供关闭证据，终态时进入现有回收队列。
 
-TM 用同一个分区谓词限定 Iceberg `OverwriteFiles` 的删除和冲突范围，历史从原基准快照开始。目标分区在此后发生新增或删除、历史不足以校验时拒绝，其他分区追加保留。新数据和旧文件移除随同一快照发布，已固定的读者继续读取原快照。
+TM 用同一个分区谓词限定 Iceberg `OverwriteFiles` 的删除和冲突范围，历史从原基准快照开始。任一目标分区在此后发生新增或删除，或历史不足以校验时，拒绝整个覆盖。其他分区追加保留。新数据和旧文件移除随同一快照发布，已固定的读者继续读取原快照。
 
-零行输出清空已有数据的目标分区并发布快照。目标分区已无文件且冲突校验通过时，TM 在同一个 SQLite 事务中核对已验证的表头并持久保存 `committed` 回执、原返回值和回收意图。该操作不更新表头，不增加 snapshot 或 Catalog revision。成功重放返回原回执指向的版本，即使表头已前进。此接口不开放 SQL 覆盖语法。
+即使某个目标分区没有输出，已有数据也随这次覆盖移除。所有目标分区已无文件、输出零行且冲突校验通过时，TM 在同一个 SQLite 事务中核对已验证的表头并持久保存 `committed` 回执、原返回值和回收意图。该操作不更新表头，不增加 snapshot 或 Catalog revision。成功重放返回原回执指向的版本，即使表头已前进。此接口不开放 SQL 覆盖语法。
 
-依据固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 `OverwriteFiles::Validate`、`MergingSnapshotUpdate` 的历史检查及 `overwrite_files_test` 的分区内外冲突和零新增文件用例。原生 SnapshotUpdate 会为已配置的更新创建快照，因此 TM 单独确认无文件变更的请求，沿用原生历史检查及同一 SQLite 表头条件。分区覆盖的 RPC 使用独立载荷并保留原 Schema ID。外层 Schema ID 为拒绝值，旧服务无法将其当作合法的旧写入请求。
+依据固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 `OverwriteFiles::Validate`、`MergingSnapshotUpdate` 的历史检查及 `overwrite_files_test` 的分区内外冲突和零新增文件用例。单值使用相等谓词，集合使用原生 `Expressions::In`，由 `Projections` 对 identity 分区做严格和包容投影。原生 SnapshotUpdate 会为已配置的更新创建快照，因此 TM 单独确认无文件变更的请求，沿用原生历史检查及同一 SQLite 表头条件。分区覆盖的 RPC 使用独立载荷并保留原 Schema ID。外层 Schema ID 为拒绝值，旧服务无法将其当作合法的旧写入请求。
 
 
 <a id="managed-iceberg-v1-followups"></a>
@@ -211,7 +212,7 @@ TM 用同一个分区谓词限定 Iceberg `OverwriteFiles` 的删除和冲突范
 
 - **HDFS 中断上传留下的不完整文件。** 受管分区表 Worker 显式设置 `CSPARK_HDFS_TABLE_WRITE=native` 时，原生 CREATE 返回 inode，Worker 在发送文件数据前由 TM 持久登记。TM 仅处理已裁决落选或已放弃的上传，确认原路径仍指向该 inode 且该 inode 已关闭后，按 inode 路径执行非递归删除。重试以该 inode 是否仍存在判定删除是否完成。原路径已替换而旧 inode 仍存在时保留记录。未绑定 inode 的上传继续沿用完整文件核验，主动租约恢复另行评估。真实 HDFS 的替换、重启和删除响应丢失场景待验收。
 - **长期运行验证（待补）。** 在多 Worker 持续追加、并发读取和后台维护同时运行时，量化回收积压、manifest 数量、扫描规划耗时和重启恢复时间。固定负载、采样窗口及故障边界后再作生产容量判断。
-- **后续能力（待设计）。** 分区演进、多列和其他分区变换、多分区覆盖、行级变更及分区表 manifest 合并按各自边界推进。先以标准 Iceberg 格式、历史快照兼容与并发恢复作为验收条件。
+- **后续能力（待设计）。** 分区演进、多列和其他分区变换、行级变更及分区表 manifest 合并按各自边界推进。先以标准 Iceberg 格式、历史快照兼容与并发恢复作为验收条件。
 
 #### 内表 manifest 自动合并
 

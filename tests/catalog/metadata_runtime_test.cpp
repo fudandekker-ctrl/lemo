@@ -531,8 +531,31 @@ void sql_create_contract(const fs::path &root) {
 void partition_overwrite_contract(const fs::path &root) {
     fs::create_directories(root);
     const MetadataTable table{"local", "default", "partition_overwrite"};
-    MetadataWrite clear, empty, sealed_retry;
+    MetadataWrite clear, empty, sealed_retry, clear_set;
     MetadataRead cleared, unchanged;
+    const auto seal = [&](MetadataClient &c, const MetadataWrite &w, std::optional<int64_t> key) {
+        const auto path = fs::path(c.describe_table_v2(table).table.location) / "data" / w.operation /
+                          "stage-0-task-0-attempt-0-file-0.parquet";
+        MetadataFile attempt{w.query,0,0,0,path.string()};
+        c.record_partition_attempt(w, attempt, "fixture-worker", {}, {}, 5000, {});
+        fs::create_directories(path.parent_path());
+        arrow::Int64Builder values;
+        if (key) check(values.Append(*key).ok(), "fixture append failed");
+        const auto array = values.Finish().ValueOrDie();
+        const auto schema = arrow::schema({arrow::field("key",arrow::int64(),true,
+            arrow::key_value_metadata({"PARQUET:field_id"},{"1"}))});
+        const auto output = arrow::io::FileOutputStream::Open(path.string()).ValueOrDie();
+        check(parquet::arrow::WriteTable(*arrow::Table::Make(schema,{array}),arrow::default_memory_pool(),
+                                        output,1024).ok() && output->Close().ok(), "fixture Parquet write failed");
+        const auto fingerprint = fingerprint_local_file(path);
+        auto file = attempt;
+        file.rows = key ? 1 : 0;
+        file.bytes = fingerprint.bytes;
+        file.sha256 = fingerprint.sha256;
+        c.record_partition_attempt(w, attempt, "fixture-worker", {}, {file}, 5000, {});
+        c.seal(w,{file});
+        return file.path;
+    };
     bool lose_receipt = false;
     {
         metadata::Service service(root, [&](bool durable) {
@@ -567,38 +590,14 @@ void partition_overwrite_contract(const fs::path &root) {
         create.set_table_id(prepared.base().table_id());
         create.mutable_create()->clear_columns();
         check(control("commit").state() == "committed", "partition CREATE failed");
-        const auto definition = c.describe_table_v2(table).table;
         const auto write = [&](const auto &base, const std::string &operation,
                                std::optional<int64_t> partition = {}) {
             return MetadataWrite{table,operation,operation,base.table_id,base.metadata,
                                  partition.has_value(),base.schema_id,base.schema,partition};
         };
-        const auto seal = [&](const MetadataWrite &w, std::optional<int64_t> key) {
-            const auto path = fs::path(definition.location) / "data" / w.operation /
-                              "stage-0-task-0-attempt-0-file-0.parquet";
-            MetadataFile attempt{w.query,0,0,0,path.string()};
-            c.record_partition_attempt(w, attempt, "fixture-worker", {}, {}, 5000, {});
-            fs::create_directories(path.parent_path());
-            arrow::Int64Builder values;
-            if (key) check(values.Append(*key).ok(), "fixture append failed");
-            const auto array = values.Finish().ValueOrDie();
-            const auto schema = arrow::schema({arrow::field("key",arrow::int64(),true,
-                arrow::key_value_metadata({"PARQUET:field_id"},{"1"}))});
-            const auto output = arrow::io::FileOutputStream::Open(path.string()).ValueOrDie();
-            check(parquet::arrow::WriteTable(*arrow::Table::Make(schema,{array}),arrow::default_memory_pool(),
-                                            output,1024).ok() && output->Close().ok(), "fixture Parquet write failed");
-            const auto fingerprint = fingerprint_local_file(path);
-            auto file = attempt;
-            file.rows = key ? 1 : 0;
-            file.bytes = fingerprint.bytes;
-            file.sha256 = fingerprint.sha256;
-            c.record_partition_attempt(w, attempt, "fixture-worker", {}, {file}, 5000, {});
-            c.seal(w,{file});
-            return file.path;
-        };
         const auto append = [&](const std::string &operation, int64_t key) {
             const auto w = write(c.describe_table(table),operation);
-            c.begin(w); seal(w,key);
+            c.begin(w); seal(c,w,key);
             return c.commit(w);
         };
         const auto base = append("append-one",1);
@@ -613,14 +612,14 @@ void partition_overwrite_contract(const fs::path &root) {
         request.mutable_partition_overwrite()->clear_value();
         rejects(MetadataErrorCode::Validation,[&]{protobuf::from_wire(request);});
         c.begin(wrong);
-        rejects(MetadataErrorCode::Validation,[&]{seal(wrong,1);});
+        rejects(MetadataErrorCode::Validation,[&]{seal(c,wrong,1);});
         check(c.status(wrong) == "preparing", "out-of-scope file sealed");
         c.abort(wrong);
 
         auto conflicted = write(base,"same-partition",1);
         auto replaced = write(base,"replace-one",1);
-        c.begin(conflicted); seal(conflicted,1);
-        c.begin(replaced); const auto replacement = seal(replaced,1);
+        c.begin(conflicted); seal(c,conflicted,1);
+        c.begin(replaced); const auto replacement = seal(c,replaced,1);
         const auto other = append("append-two",2);
         const auto replacement_head = c.commit(replaced);
         check(replacement_head.revision == other.revision+1, "different-partition append blocked overwrite");
@@ -634,12 +633,12 @@ void partition_overwrite_contract(const fs::path &root) {
               "overwrite changed old snapshot or lost disjoint append");
 
         auto appended_conflict = write(replacement_head,"same-partition-append",1);
-        c.begin(appended_conflict); seal(appended_conflict,1);
+        c.begin(appended_conflict); seal(c,appended_conflict,1);
         const auto before_clear = append("append-one-again",1);
         rejects(MetadataErrorCode::Conflict,[&]{c.commit(appended_conflict);});
         c.abort(appended_conflict);
         clear = write(before_clear,"clear-one",1);
-        c.begin(clear); seal(clear,{});
+        c.begin(clear); seal(c,clear,{});
         // The service resolves an unknown native publication from its receipt.
         lose_receipt = true;
         cleared = c.commit(clear);
@@ -653,7 +652,7 @@ void partition_overwrite_contract(const fs::path &root) {
               "clear removed a disjoint partition or changed fixed reads");
 
         empty = write(cleared,"unchanged-one",1);
-        c.begin(empty); seal(empty,{});
+        c.begin(empty); seal(c,empty,{});
         lose_receipt = true;
         rejects(MetadataErrorCode::Unknown,[&]{c.commit(empty);});
         unchanged = c.commit(empty);
@@ -666,7 +665,21 @@ void partition_overwrite_contract(const fs::path &root) {
         const auto later = append("append-three",3);
         check(later.revision==cleared.revision+1, "no-op consumed a revision");
         sealed_retry = write(later,"sealed-before-restart",3);
-        c.begin(sealed_retry); seal(sealed_retry,{});
+        c.begin(sealed_retry); seal(c,sealed_retry,{});
+        clear_set = write(later,"set-sealed-before-restart");
+        clear_set.overwrite = true;
+        clear_set.overwrite_partitions = {3,2};
+        std::ostringstream encoded_set;
+        metadata_write(encoded_set, clear_set);
+        std::istringstream set_journal(encoded_set.str());
+        const auto from_journal = metadata_write(set_journal);
+        const auto set_request = protobuf::to_wire(clear_set);
+        const std::vector<int64_t> ordered{2,3};
+        check(from_journal.overwrite_partitions == ordered &&
+              set_request.schema_id() == -1 && set_request.has_partition_set_overwrite() &&
+              protobuf::from_wire(set_request).overwrite_partitions == ordered,
+              "partition set lost normalized identity or the legacy rejection fence");
+        c.begin(clear_set); seal(c,clear_set,{});
         c.commit_read_transaction(table,"original");
         c.commit_read_transaction(table,"after-replace");
         c.commit_read_transaction(table,"after-clear");
@@ -681,6 +694,16 @@ void partition_overwrite_contract(const fs::path &root) {
         check(head.metadata != unchanged.metadata &&
               c.commit(clear).metadata==cleared.metadata && c.commit(empty).metadata==unchanged.metadata &&
               c.describe_table(table).metadata==head.metadata, "restart lost or republished overwrite receipt");
+        rejects(MetadataErrorCode::Conflict,[&]{c.commit(clear_set);});
+        c.abort(clear_set);
+        clear_set.operation = clear_set.query = "set-after-restart";
+        clear_set.base_metadata = head.metadata;
+        c.begin(clear_set); seal(c,clear_set,{});
+        const auto set_head = c.commit(clear_set);
+        check(set_head.revision == head.revision + 1, "set clear did not publish exactly one revision");
+        const auto after_set_clear = c.begin_read_transaction(table,"after-set-clear",0,head.table_id);
+        check(after_set_clear.files.empty(), "set clear retained a target partition");
+        c.commit_read_transaction(table,"after-set-clear");
         server.stop(); server.join();
     }
 }
