@@ -655,7 +655,7 @@ Worker 恢复重新证明实际窗口分区键至来源字段的直接映射，�
 
 每层 STRUCT 的父 NULL 独立保留，DuckDB 原生 Parquet definition levels 负责写读；I/O 适配不注入表达式或接管聚合。路由前把父 NULL 下的后代有效位规范为 NULL；容器独立，必要叶子复制通过原生向量操作完成，避免修改借用缓冲区。旧 BLOB 分桶证明不适用于新嵌套列，完整比较域仍绑定真实原生类型与固定构建。空 STRUCT、不支持叶子或超限类型树整体回退；不能把实际 STRUCT 文件伪装为 BLOB Schema。
 
-本轮仅实现及静态核对，未编译、运行测试或性能基准。实现来源与验证缺口见[工作项](../../work-items/native-state-io-columnar.md)。
+源码核对、测试覆盖及运行证据见[工作项的 Task41 验证记录](../../work-items/native-state-io-columnar.md#task41-verification)。
 
 ### 原生多输出区域
 

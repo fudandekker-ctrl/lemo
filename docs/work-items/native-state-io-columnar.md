@@ -29,3 +29,10 @@
 ## 验证范围
 
 项目测试针对列批次的 NULL、常量、dictionary、宽整数/STRUCT 生命周期与跨实例还原、SUM/AVG 合并、真实 Shuffle 读写及损坏拒绝。不支持布局的拒绝断言替代原空 STRUCT 的 BLOB 回退断言。运行结论以实际测试报告为准，不把历史制品结果算作当前版本通过，也不据删除逐值代码宣称端到端性能提升。
+
+<a id="task41-verification"></a>
+### Task41 协议验证
+
+2026-11-13 按源码基线 `94fe02f4` 静态核对。[协议版本选择](../../src/protocol/task.cpp)在来源或输出 Schema 含内部存储类型时应用 Task41 门禁，区域同时取内部片段的最高要求。[task_protocol 测试源码](../../tests/protocol/task_test.cpp)覆盖嵌套 STRUCT 的文本和 Protobuf 往返、版本 40 不兼容与版本 41 兼容、伪装成 Task40 的文本拒绝、公共 Schema 拒绝内部 STRUCT，以及字段名与子类型数量不匹配时拒绝编码。
+
+历史 runner 报告 `runs/test-runner/20261103T093009Z-6f6df460/report.json` 记录了 `task_protocol` 通过。尚未确认该报告的制品包含上述 Task41 断言，当前源码基线的 Task41 运行结果待核实。

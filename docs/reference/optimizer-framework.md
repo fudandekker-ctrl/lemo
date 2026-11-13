@@ -71,6 +71,10 @@ ALL和DISTINCT的Set节点按左完整元组、右完整对应元组建立同一
 
 固定DuckDB v2.0.0 `plan_set_operation.cpp::CreatePlan/CreatePartitionedRowNumExpression/CreateNotDistinctComparison/GetComparisonTypes`、`test_setops.test` 和 `except_intersect_collation.test` 已读：全部列NOT DISTINCT比较、ALL全元组编号、ANTI/SEMI及去重/比较collation；不支持的collation不作为新Hash资格。固定Spark4.0.1提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的Optimizer集合改写和DataFrameSetOperationsSuite的ALL重复/NULL、空侧测试已读。采用完整等价组共置与次数守恒，保留DuckDB执行和现有Hash，未迁移Spark集合改写或Doris执行器；上游测试未执行。格式59/Task70见[Task协议](protocols/task.md#task70intersectexcept-完整对应元组)。
 
+## 状态聚合开关
+
+编译 API 的 `NativePlanningOptions::state_aggregates` 和物理规划入口的 `PhysicalBuildOptions::state_aggregates` 默认均为 `true`。master 参数与部署默认值见[优化开关使用手册](../guides/deployment/cluster.md#优化开关使用手册)。
+
 <a id="已有单键-hash-分区利用"></a>
 
 ## 已有 Hash 分区利用
