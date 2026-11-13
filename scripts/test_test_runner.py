@@ -702,7 +702,7 @@ class Contracts(unittest.TestCase):
     def test_source_selection_is_complete(self):
         commands, tiers = runner.source_tests(runner.ROOT)
         selected = runner.select_tests(commands, tiers, 'all', [])
-        self.assertEqual(set(selected['main']), set(commands)-{'hdfs_native', 'hdfs_result_contract', 'iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_sql_ddl_real'})
+        self.assertEqual(set(selected['main']), set(commands)-{'hdfs_native', 'hdfs_result_contract', 'iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_native_crash_real', 'pg_hdfs_iceberg_sql_ddl_real'})
         real_hdfs = runner.select_tests(commands, tiers, 'all', ['pg_hdfs_iceberg_real'])
         self.assertEqual(real_hdfs['main'], ['pg_hdfs_iceberg_real'])
         sql_hdfs = runner.select_tests(commands, tiers, 'all', ['pg_hdfs_iceberg_sql_ddl_real'])

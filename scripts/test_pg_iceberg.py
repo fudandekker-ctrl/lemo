@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from threading import Event
 
 import grpc
 import pyarrow as pa
@@ -31,9 +32,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     sql_only = '--sql-ddl-only' in sys.argv
-    real_hdfs = '--real-hdfs' in sys.argv
+    native_crash = '--native-upload-crash' in sys.argv
+    if native_crash:
+        os.environ['CSPARK_PG_RPC_TIMEOUT_MS'] = '5000'
+    real_hdfs = '--real-hdfs' in sys.argv or native_crash
     hdfs_mode = '--hdfs' in sys.argv or real_hdfs
-    binary, deps, module, metadata = map(lambda p: Path(p).resolve(), [a for a in sys.argv[1:] if a not in ('--hdfs', '--real-hdfs', '--sql-ddl-only')])
+    binary, deps, module, metadata = map(lambda p: Path(p).resolve(), [a for a in sys.argv[1:] if a not in ('--hdfs', '--real-hdfs', '--sql-ddl-only', '--native-upload-crash')])
     root = Path(tempfile.mkdtemp(prefix='pg-iceberg-', dir=ROOT / 'runs'))
     sockets = Path(tempfile.mkdtemp(prefix='cspark-ice-', dir='/tmp'))
     frontend, store = root / 'frontend', root / 'store'
@@ -52,7 +56,7 @@ def main():
         else:
             from hdfs_fixture import HdfsFixture
         from pyiceberg.io.pyarrow import PyArrowFileIO
-        fixture = HdfsFixture(root / 'hdfs')
+        fixture = HdfsFixture(root / 'hdfs', ready_timeout=100) if native_crash else HdfsFixture(root / 'hdfs')
         child_env.update(CSPARK_HDFS_READ_BACKEND='webhdfs',
                          CSPARK_METADATA_WAREHOUSE='hdfs://warehouse/tables',
                          CSPARK_HDFS_ENDPOINT=fixture.endpoint, CSPARK_HDFS_AUTHORITY='warehouse',
@@ -160,6 +164,17 @@ def main():
         bag = Counter([(1, Decimal('12345678901234567890123456789012.123456')),
                        (2, None), (None, Decimal('-0.000001'))])
 
+        if native_crash:
+            from test_iceberg_partition_overwrite_hdfs import create_partitioned_table
+            with channel(endpoint) as peer:
+                create_partitioned_table(peer, dict(catalog='local', ns='default', name='native_crash'),
+                                         create_namespace=False, columns=[
+                    dict(id=1, name='user_id', type={}, nullable=True),
+                    dict(id=2, name='amount', type=dict(kind=1, precision=38, scale=6), nullable=True),
+                ])
+        inode_bound, release_bind = Event(), Event()
+        interrupted = []
+
         def handle(request, context, connection):
             read_end = request.service == 'Metadata' and request.method in ('CommitReadTransaction', 'AbortReadTransaction', 'CancelReadAcquisition')
             if read_end and faults['block_read_end']:
@@ -197,6 +212,11 @@ def main():
                                        'operation': operation, 'replay': replay,
                                        'http_request_begin': request_begin,
                                        'http_request_end': len(fixture.requests) if fixture else 0})
+            if (native_crash and request.service == 'Metadata' and request.method == 'BindAttemptUploadInode'
+                    and not interrupted):
+                interrupted.append(request.message)
+                inode_bound.set()
+                assert release_bind.wait(20), 'native inode gate timed out'
             if request.service == 'Metadata' and request.method == 'AbortWrite':
                 abort_requests.append((request.message.operation, request.message.SerializeToString()))
                 if faults.pop('lose_abort_reply', False):
@@ -238,14 +258,20 @@ def main():
                             '--internal-table', 'concurrent_orders=local.default.concurrent_orders',
                             '--internal-table', 'schema_orders=local.default.schema_orders',
                             '--shared-table', 'input=' + str(source), '--frontend-role', getpass.getuser(), '--frontend-role', 'ddl_owner']
+        if native_crash:
+            coordinator_args += ['--internal-table', 'native_crash=local.default.native_crash']
         if sql_only:
             run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'sql_created', 'sql-created-namespace'])
             coordinator_args += ['--managed-namespace', 'created=local.sql_created']
         master, master_ep = start(coordinator_args, 'coordinator')
         workers, worker_endpoints = [], []
-        for n in range(2):
+        worker_env = dict(child_env, CSPARK_WORKER_SLOTS='1', CSPARK_HDFS_USER='worker-reader')
+        if native_crash:
+            worker_env.update(CSPARK_HDFS_TABLE_WRITE='native',
+                              CSPARK_HDFS_RPC_ENDPOINT=f'{fixture.host}:{fixture.ports[0]}')
+        for n in range(1 if native_crash else 2):
             worker, worker_endpoint = start([binary, 'join-worker', master_ep, '127.0.0.1:0', root / f'worker-{n}'],
-                  'worker', dict(child_env, CSPARK_WORKER_SLOTS='1', CSPARK_HDFS_USER='worker-reader'))
+                  'worker', worker_env)
             workers.append(worker)
             worker_endpoints.append(worker_endpoint)
         password = root / 'password'
@@ -256,11 +282,66 @@ def main():
              '--listen', '', '--password-file', password, '--auth-local', 'trust'])
         run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'start', frontend])
         pg_started = True
-        for name in ['orders', 'input']:
+        for name in (['input', 'native_crash'] if native_crash else ['orders', 'input']):
             run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'bind', frontend,
                  '--schema', 'business', '--relation', name, '--source', name])
         client = TaggedClient(sockets / '.s.PGSQL.55442')
         client.socket.settimeout(30)
+        if native_crash:
+            from urllib.parse import quote, urlsplit
+            from test_iceberg_partition_overwrite_hdfs import http
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                result = executor.submit(query, "INSERT INTO business.native_crash "
+                                         "SELECT user_id,amount FROM business.input WHERE user_id=1")
+                try:
+                    assert inode_bound.wait(20), 'Worker never registered a native CREATE inode'
+                    dead = interrupted[0]
+                    assert shlex.split(dead.worker)[0] == worker_endpoints[0]
+                    workers[0].kill()
+                    workers[0].wait(timeout=10)
+                finally:
+                    release_bind.set()
+                _, address = start([binary, 'join-worker', master_ep, worker_endpoints[0],
+                                              root / 'worker-0'], 'worker', worker_env)
+                assert address == worker_endpoints[0]
+                result.result(timeout=30)
+            def database(statement, args=()):
+                with sqlite3.connect(store / 'catalog.db') as db:
+                    return db.execute(statement, args).fetchall()
+
+            assert database("SELECT discarded,closed FROM ice_write_attempts WHERE path=?",
+                            (dead.root,)) == [(1, 0)]
+            active = StaticTable.from_metadata(database(
+                "SELECT metadata FROM ice_tables WHERE ns='default' AND name='native_crash'")[0][0])
+            files = [task.file.file_path for task in active.scan().plan_files()]
+            assert len(files) == 1 and files[0] != dead.path, files
+            assert database("SELECT winner.closed,winner.discarded,winner.worker!=loser.worker "
+                            "FROM ice_write_attempts winner JOIN ice_write_attempts loser "
+                            "ON winner.catalog=loser.catalog AND winner.operation=loser.operation "
+                            "WHERE winner.path=? AND loser.path=?", (files[0], dead.root)) == [(1, 0, 1)]
+            assert len(active.metadata.snapshots) == 1
+            assert Counter((row['user_id'], row['amount']) for row in active.scan().to_arrow().to_pylist()) == Counter(
+                (key, amount) for key, amount in bag if key == 1)
+            path = urlsplit(dead.path).path
+            alias = f'/.reserved/.inodes/{dead.file_id}'
+            def status(path):
+                return http('GET', fixture.upstream + '/webhdfs/v1' + quote(path, safe='/') +
+                            '?op=GETFILESTATUS&user.name=worker-reader')[0]
+
+            assert status(alias) == 200
+            fixture.remote.run(['docker', 'exec', '-e', 'HADOOP_USER_NAME=worker-reader', fixture.nn,
+                                '/hadoop/bin/hdfs', 'debug', 'recoverLease', '-path', path, '-retries', '1'],
+                               timeout=30, check=False)
+            deadline = time.monotonic() + 20
+            while database('SELECT done FROM ice_partition_uploads WHERE path=?', (dead.path,)) != [(1,)]:
+                assert time.monotonic() < deadline, 'old inode was not reclaimed'
+                time.sleep(.15)
+            assert status(alias) == 404 and status(path) == 404
+            (root / 'result.json').write_text(json.dumps(
+                dict(status='passed', discarded_attempt=dead.root, old_inode=dead.file_id,
+                     winner=files[0], snapshot=active.current_snapshot().snapshot_id,
+                     reclaimed=True), indent=2) + '\n')
+            return
         if sql_only:
             query('ALTER TABLE business.orders ADD COLUMN empty_note text')
             assert query('SELECT COUNT(*),COUNT(empty_note) FROM business.orders') == [['0', '0']]
@@ -915,6 +996,7 @@ def main():
         for process in reversed(children):
             attempt(lambda process=process: stop_child(process))
         if proxy:
+            release_bind.set()
             attempt(proxy.close)
         if fixture:
             attempt(fixture.close)

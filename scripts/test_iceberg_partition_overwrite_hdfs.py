@@ -79,9 +79,10 @@ def version(value):
     return (value.revision, value.snapshot, value.metadata)
 
 
-def create_partitioned_table(connection, table):
-    rpc(connection, 'CreateNamespace', catalog='local', ns='default', operation='partition-namespace')
-    columns = [dict(id=i, name=name, type={}, nullable=True)
+def create_partitioned_table(connection, table, create_namespace=True, columns=None):
+    if create_namespace:
+        rpc(connection, 'CreateNamespace', catalog='local', ns='default', operation='partition-namespace')
+    columns = columns or [dict(id=i, name=name, type={}, nullable=True)
                for i, name in enumerate(('key', 'payload'), 1)]
     create = request('SchemaControl', table=table, operation='partition-create', origin='partition-fixture',
                      mapping='partition-map', source='managed:business:partition_overwrite', principal='admin',
@@ -94,6 +95,9 @@ def create_partitioned_table(connection, table):
     create.create.ClearField('columns')
     committed = call(connection, 'Metadata', 'SchemaControl', create, timeout=25)
     assert len(committed.items) == 1 and committed.items[0].state == 'committed', committed
+    create.action = 'ack'
+    acknowledged = call(connection, 'Metadata', 'SchemaControl', create, timeout=25)
+    assert not acknowledged.HasField('error'), acknowledged
     return columns
 
 

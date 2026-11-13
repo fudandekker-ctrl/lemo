@@ -42,6 +42,7 @@ cspark_label_tests(it
   shared_shuffle
 )
 cspark_label_tests(e2e
+  pg_hdfs_iceberg_native_crash_real
   pg_hdfs_iceberg_sql_ddl_real
   pg_hdfs_iceberg_sql_ddl
   pg_iceberg_sql_ddl
@@ -111,6 +112,7 @@ cspark_label_tests(worker
   worker_execution worker_node worker_resources worker_memory_budget
 )
 cspark_label_tests(frontend
+  pg_hdfs_iceberg_native_crash_real
   pg_hdfs_iceberg_sql_ddl_real
   pg_hdfs_iceberg_sql_ddl
   pg_iceberg_sql_ddl
@@ -135,6 +137,7 @@ cspark_label_tests(frontend
   pg_window_frames pg_window_initialization pg_window_prefix pg_window_values
 )
 cspark_label_tests(table
+  pg_hdfs_iceberg_native_crash_real
   iceberg_upload_inode_hdfs_real
   iceberg_partition_overwrite_hdfs_real
   pg_hdfs_iceberg_sql_ddl_real
