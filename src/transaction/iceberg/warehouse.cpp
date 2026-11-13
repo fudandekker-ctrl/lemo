@@ -3,9 +3,18 @@
 #include "../../common/durable_metadata.hpp"
 #include <google/protobuf/struct.pb.h>
 #include <google/protobuf/util/json_util.h>
+#include <algorithm>
+#include <cerrno>
+#include <csignal>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <thread>
+#include <random>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+extern char **environ;
+
 namespace cspark::metadata {
 namespace fs = std::filesystem;
 namespace {
@@ -41,6 +50,17 @@ std::shared_ptr<Warehouse> Warehouse::independent_reader(bool maintenance_cache)
     result->root_=root_;result->location_=location_;
     result->cache_directory_=maintenance_cache?"maintenance-cache":cache_directory_;
     if(!maintenance_cache)result->cache_locks_=cache_locks_;
+    if (maintenance_cache && hdfs_) {
+        result->lease_client_ = env("CSPARK_METADATA_HDFS_LEASE_CLIENT");
+        if (!result->lease_client_.empty()) {
+            result->lease_rpc_ = env("CSPARK_HDFS_RPC_ENDPOINT");
+            require(fs::path(result->lease_client_).is_absolute() && fs::is_regular_file(result->lease_client_),
+                    "HDFS lease recovery requires an absolute Hadoop hdfs executable");
+            require(!result->lease_rpc_.empty() && result->lease_rpc_.find(':') != std::string::npos &&
+                    result->lease_rpc_.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:[]") == std::string::npos,
+                    "HDFS lease recovery requires a native NameNode RPC host:port for this warehouse");
+        }
+    }
     if(hdfs_)result->hdfs_=std::make_unique<WebHdfsReader>(hdfs_->independent_reader());
     return result;
 }
@@ -170,7 +190,92 @@ void Warehouse::publish(const std::string &uri, const fs::path &source) const {
     // is not part of the native FileIO write contract. Never replay an unknown PUT.
     hdfs_->create_result(uri, source);
 }
-bool Warehouse::remove_closed_upload_inode(const std::string &uri, const std::string &inode) const {
+int Warehouse::run_lease_client(std::vector<std::string> args) const {
+    using namespace std::chrono;
+    args.insert(args.begin(), lease_client_);
+    std::vector<char *> argv;
+    for (auto &arg : args) argv.push_back(arg.data());
+    argv.push_back(nullptr);
+    posix_spawnattr_t attributes;
+    require(posix_spawnattr_init(&attributes) == 0, "initialize HDFS lease client");
+    int code = posix_spawnattr_setpgroup(&attributes, 0);
+    if (!code) code = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
+    pid_t child = -1;
+    if (!code) code = posix_spawn(&child, lease_client_.c_str(), nullptr, &attributes, argv.data(), environ);
+    posix_spawnattr_destroy(&attributes);
+    require(code == 0, "start HDFS lease client");
+    const auto deadline = steady_clock::now() + seconds(10);
+    int status = 0;
+    for (;;) {
+        const auto waited = waitpid(child, &status, WNOHANG);
+        // Hadoop may return before asynchronous block recovery completes.
+        // Only a later WebHDFS probe authorizes deleting the file.
+        if (waited == child) return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+        require(waited >= 0 || errno == EINTR, "wait for HDFS lease client");
+        if (steady_clock::now() >= deadline) {
+            kill(-child, SIGKILL);
+            while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+            throw MetadataError(MetadataErrorCode::IO, "HDFS lease client timed out");
+        }
+        std::this_thread::sleep_for(milliseconds(25));
+    }
+}
+void Warehouse::cleanup_lease_probe() const {
+    if (!remote()) return;
+    const auto probe_record = root_ / "hdfs-lease-probe";
+    if (fs::exists(probe_record)) {
+        const auto previous = durable_metadata::read(probe_record);
+        require(previous.starts_with(location_ + "/.lease-check-") &&
+                previous.substr((location_ + "/.lease-check-").size()).find_first_not_of("0123456789-") == std::string::npos,
+                "invalid stored HDFS lease probe");
+        hdfs_->delete_result(previous);
+        durable_metadata::erase(probe_record);
+    }
+}
+void Warehouse::recover_upload_lease(const std::string &alias) {
+    using namespace std::chrono;
+    const auto now = steady_clock::now();
+    if (lease_client_.empty()) return;
+    std::erase_if(lease_retry_, [now](const auto &entry) { return entry.second <= now; });
+    if (lease_retry_.contains(alias)) return;
+    std::erase_if(lease_waiters_, [now](const auto &entry) { return entry.second.second <= now; });
+    auto [waiter, inserted] = lease_waiters_.try_emplace(alias, 0, now);
+    if (inserted) waiter->second.first = ++lease_ticket_;
+    waiter->second.second = now + seconds(30);
+    if (now < next_lease_recovery_) return;
+    const auto oldest = std::min_element(lease_waiters_.begin(), lease_waiters_.end(),
+        [](const auto &left, const auto &right) { return left.second.first < right.second.first; });
+    if (oldest != waiter) return;
+    lease_waiters_.erase(waiter);
+    next_lease_recovery_ = now + seconds(5);
+    lease_retry_[alias] = now + seconds(60);
+
+    // A fresh, unpredictable marker created through WebHDFS proves that the
+    // configured RPC endpoint sees the same namespace before mutating an inode.
+    std::random_device random;
+    std::string nonce;
+    for (int i = 0; i < 8; ++i) nonce += "-" + std::to_string(random());
+    const auto marker = location_ + "/.lease-check" + nonce;
+    const auto rpc_uri = [&](const std::string &uri) {
+        return "hdfs://" + lease_rpc_ + uri.substr(uri.find('/', 7));
+    };
+    const auto probe_record = root_ / "hdfs-lease-probe";
+    cleanup_lease_probe();
+    durable_metadata::write(probe_record, marker);
+    hdfs_->create_result(marker, root_ / "warehouse.txt");
+    const auto verified = run_lease_client({"dfs", "-test", "-e", rpc_uri(marker)});
+    hdfs_->delete_result(marker);
+    durable_metadata::erase(probe_record);
+    require(verified == 0, "HDFS lease RPC endpoint cannot see the WebHDFS warehouse marker");
+    if (!hdfs_closed(alias)) {
+        next_lease_recovery_ = steady_clock::now() + seconds(5);
+        lease_retry_[alias] = steady_clock::now() + seconds(60);
+        // The CLI can report failure while asynchronous block recovery is in
+        // progress. A subsequent WebHDFS probe alone authorizes deletion.
+        (void)run_lease_client({"debug", "recoverLease", "-path", rpc_uri(alias), "-retries", "1"});
+    }
+}
+bool Warehouse::remove_closed_upload_inode(const std::string &uri, const std::string &inode) {
     check(uri);
     require(remote() && !inode.empty() && inode.find_first_not_of("0123456789")==std::string::npos,
             "invalid HDFS upload inode");
@@ -178,14 +283,23 @@ bool Warehouse::remove_closed_upload_inode(const std::string &uri, const std::st
     try {
         (void)hdfs_->status_json(alias);
     } catch(const HdfsObjectNotFound &) {
+        lease_waiters_.erase(alias);
         return true;
     }
-    try {
-        if(!status(uri).second.ends_with(":"+inode))return false;
-    } catch(const HdfsObjectNotFound &) {
+    const auto original_path_matches = [&] {
+        try {
+            return status(uri).second.ends_with(":" + inode);
+        } catch (const HdfsObjectNotFound &) {
+            return false;
+        }
+    };
+    if (lease_client_.empty() && !original_path_matches()) return false;
+    if (!hdfs_closed(alias)) {
+        recover_upload_lease(alias);
         return false;
     }
-    if(!hdfs_closed(alias))return false;
+    lease_waiters_.erase(alias);
+    if (!lease_client_.empty() && !original_path_matches()) return false;
     hdfs_->delete_result(alias);
     return true;
 }

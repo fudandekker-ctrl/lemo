@@ -1579,6 +1579,10 @@ struct Service::Impl : wire::Metadata::CallbackService {
     }
     void maintenance_loop() noexcept {
         while(!maintenance_stopping) {
+            try { maintenance_warehouse->cleanup_lease_probe(); }
+            catch (const std::exception &error) {
+                capture_log([&] { log_stderr("metadata", "gc", "WARN", "lease_probe_cleanup_pending", error.what()); });
+            }
             try {
                 std::vector<CatalogObject> catalogs;{std::shared_lock guard(catalog_changes);catalogs=manager->list();}
                 for(const auto &catalog:catalogs)if(catalog.managed) {

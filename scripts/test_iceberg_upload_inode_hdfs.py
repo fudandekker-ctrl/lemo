@@ -39,6 +39,32 @@ def read_line(process, log):
 
 
 def exercise(binary, writer_binary, root, fixture, stack, evidence, lease_experiment=False):
+    active_tm = os.environ.get('CSPARK_TEST_TM_ACTIVE_LEASE') == '1'
+    if active_tm:
+        # Run the official Hadoop client inside the owned NameNode container.
+        # The TM still owns invocation, URI selection, retries and timeout.
+        client = root / 'hdfs-lease-client'
+        client.write_text(f"""#!{sys.executable}
+import json
+import sys
+from pathlib import Path
+sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})
+from nightly_remote import Remote, site_config
+with open({str(root / 'lease-calls.jsonl')!r}, 'a') as log:
+    log.write(json.dumps(sys.argv[1:]) + '\\n')
+if sys.argv[1] == 'dfs' and Path({str(root / 'reject-probe')!r}).exists():
+    sys.exit(1)
+if sys.argv[1] == 'dfs' and Path({str(root / 'hold-probe')!r}).exists():
+    import time
+    time.sleep(8)
+    sys.exit(1)
+result = Remote(site_config({json.loads(Path(os.environ['CSPARK_HDFS_ICEBERG_REAL_CONFIG']).read_text())['site']!r})).run(
+    ['docker', 'exec', '-e', 'HADOOP_USER_NAME=partition-fixture', {fixture.nn!r},
+     '/hadoop/bin/hdfs', *sys.argv[1:]], timeout=9, check=sys.argv[1] == 'dfs')
+""")
+        client.chmod(0o700)
+        os.environ['CSPARK_METADATA_HDFS_LEASE_CLIENT'] = str(client)
+        os.environ['CSPARK_HDFS_RPC_ENDPOINT'] = f'{fixture.host}:{fixture.ports[0]}'
     tm, endpoint = start(binary, root, fixture, stack)
     peer = stack.enter_context(channel(endpoint))
     table = dict(catalog='local', ns='default', name='upload_inode')
@@ -115,11 +141,13 @@ def exercise(binary, writer_binary, root, fixture, stack, evidence, lease_experi
         assert under_construction(path), 'SIGKILL unexpectedly closed the native upload'
         return write, uri, path, inode
 
-    def recover_lease(path):
+    def recover_lease(path, wait_for_close=True):
         output = fixture.remote.run(['docker', 'exec', '-e', 'HADOOP_USER_NAME=partition-fixture',
                                      fixture.nn, '/hadoop/bin/hdfs', 'debug', 'recoverLease',
-                                     '-path', path, '-retries', '8'], timeout=40)
-        assert 'recoverLease SUCCEEDED' in output, output
+                                     '-path', path, '-retries', '8' if wait_for_close else '1'],
+                                    timeout=40, check=wait_for_close)
+        if wait_for_close:
+            assert 'recoverLease SUCCEEDED' in output, output
 
     def abort(write):
         assert call(peer, 'Metadata', 'AbortWrite', write).state == 'aborted'
@@ -128,13 +156,13 @@ def exercise(binary, writer_binary, root, fixture, stack, evidence, lease_experi
         return progress(uri)[1] > 0
 
     if lease_experiment:
-        for active in (False, True):
+        for active in ((True,) if active_tm else (False, True)):
             label = 'active' if active else 'automatic'
             write, uri, path, inode = interrupt('lease-' + label)
             started = time.monotonic()
             alias = f'/.reserved/.inodes/{inode}'
             abort(write)
-            if active:
+            if active and not active_tm:
                 # A successful delete can race the CLI's confirmation retry.
                 fixture.remote.run(['docker', 'exec', '-e', 'HADOOP_USER_NAME=partition-fixture',
                                     fixture.nn, '/hadoop/bin/hdfs', 'debug', 'recoverLease',
@@ -155,18 +183,82 @@ def exercise(binary, writer_binary, root, fixture, stack, evidence, lease_experi
         assert new_inode != inode and under_construction(alias)
         send(replacement, 'w')
         assert read_line(replacement, log) == 'written'
-        recover_lease(alias)
+        if active_tm:
+            assert not any(alias in line for line in (root / 'lease-calls.jsonl').read_text().splitlines())
+            abort(write)
+            wait_for(lambda: under_construction(alias), False, timeout=25)
+        else:
+            recover_lease(alias)
         assert not under_construction(alias) and under_construction(path)
         assert status(moved)['fileId'] == inode and status(path)['fileId'] == new_inode
         send(replacement, 'c')
         assert replacement.wait(timeout=20) == 0, log.read_text()
         assert fixture.path('hdfs://warehouse' + path).read_bytes() == payload
-        abort(write)
+        if not active_tm:
+            abort(write)
         wait_for(lambda: attempted(uri), True)
         assert progress(uri)[0] == 0 and status(alias)['fileId'] == inode
         assert not any(event['method'] == 'DELETE' and event['path'] in (alias, path)
                        for event in fixture.access)
+        if active_tm:
+            calls = [args for line in (root / 'lease-calls.jsonl').read_text().splitlines()
+                     if (args := json.loads(line))[0] == 'debug']
+            assert {urlsplit(args[3]).path for args in calls} == {
+                f"/.reserved/.inodes/{evidence['active']['inode']}", alias}
+            evidence['tm_lease_calls'] = calls
         evidence['replacement'] = dict(old_inode=inode, new_inode=new_inode, bytes=len(payload))
+        if active_tm:
+            log_path = root / 'lease-calls.jsonl'
+
+            def lease_calls():
+                return [json.loads(line) for line in log_path.read_text().splitlines()]
+
+            def count_recoveries():
+                return sum(args[0] == 'debug' for args in lease_calls())
+
+            before = count_recoveries()
+            rejected = root / 'reject-probe'
+            rejected.touch()
+            write, uri, path, inode = interrupt('lease-wrong-namespace')
+            alias = f'/.reserved/.inodes/{inode}'
+            abort(write)
+            wait_for(lambda: 'HDFS lease RPC endpoint cannot see the WebHDFS warehouse marker'
+                     in (root / 'tm-initial.log').read_text(), True)
+            assert count_recoveries() == before and under_construction(alias)
+            recover_lease(alias, wait_for_close=False)
+            wait_for(lambda: progress(uri)[0], 1)
+            assert status(alias) is None
+            rejected.unlink()
+            evidence['namespace_probe_rejected'] = dict(inode=inode, passive_reclaim=True)
+
+            # Crash while the real probe exists and the native check is held.
+            hold = root / 'hold-probe'
+            hold.touch()
+            record = root / 'store/hdfs-lease-probe'
+            prior_calls = len(lease_calls())
+            write, uri, path, inode = interrupt('lease-probe-crash')
+            alias = f'/.reserved/.inodes/{inode}'
+            abort(write)
+            wait_for(lambda: len(lease_calls()) > prior_calls, True)
+            probe = urlsplit(lease_calls()[-1][-1]).path
+            assert record.is_file()
+            stop(tm)
+            assert record.is_file() and status(probe) is not None
+            hold.unlink()
+            os.environ.pop('CSPARK_METADATA_HDFS_LEASE_CLIENT')
+            # Settle the interrupted upload independently, keeping the genuine
+            # crash record aside until the queue has no eligible open inode.
+            saved = root / 'saved-lease-probe'
+            record.rename(saved)
+            recover_lease(alias)
+            restart('lease-disabled-drain')
+            wait_for(lambda: progress(uri)[0], 1)
+            stop(tm)
+            saved.rename(record)
+            restart('lease-disabled-probe-cleanup')
+            wait_for(lambda: record.exists(), False)
+            assert status(probe) is None and count_recoveries() == before
+            evidence['probe_crash_cleanup'] = dict(probe=probe, active_recovery_disabled=True)
         return
 
     write, uri, path, inode = interrupt('interrupted-native')
@@ -234,7 +326,8 @@ def exercise(binary, writer_binary, root, fixture, stack, evidence, lease_experi
 
 def main():
     binary, writer_binary = (Path(arg).resolve() for arg in sys.argv[1:])
-    lease_experiment = os.environ.get('CSPARK_HDFS_LEASE_EXPERIMENT') == '1'
+    active_tm = os.environ.get('CSPARK_TEST_TM_ACTIVE_LEASE') == '1'
+    lease_experiment = active_tm or os.environ.get('CSPARK_HDFS_LEASE_EXPERIMENT') == '1'
     os.environ['CSPARK_GRPC_PYTHON'] = str(binary.parent / 'generated')
     runs = Path(__file__).resolve().parents[1] / 'runs'
     root = Path(tempfile.mkdtemp(prefix='iceberg-upload-inode-hdfs-', dir=runs))
@@ -242,7 +335,7 @@ def main():
     evidence = {}
     try:
         with ExitStack() as stack:
-            fixture = RealHdfsFixture(root / 'hdfs', ready_timeout=100, lease_experiment=lease_experiment)
+            fixture = RealHdfsFixture(root / 'hdfs', ready_timeout=100, lease_experiment=lease_experiment and not active_tm)
             stack.callback(fixture.close)
             exercise(binary, writer_binary, root, fixture, stack, evidence, lease_experiment)
         evidence['status'] = 'passed'

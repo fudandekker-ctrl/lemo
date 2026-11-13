@@ -1,9 +1,12 @@
 #pragma once
 #include "cspark/storage/hdfs.hpp"
+#include <chrono>
 #include <filesystem>
 #include <memory>
 #include <array>
 #include <mutex>
+#include <map>
+#include <vector>
 namespace cspark::metadata {
 // Table locations are URIs; the service database and staging remain local.
 // Shared byte transport is rebuilt under the service's C++23 toolchain.
@@ -26,10 +29,18 @@ public:
     FileFingerprint fingerprint(const std::string &, uint64_t bytes) const;
     void publish(const std::string &, const std::filesystem::path &) const;
     void remove(const std::string &) const;
-    bool remove_closed_upload_inode(const std::string &uri, const std::string &inode) const;
+    void cleanup_lease_probe() const;
+    bool remove_closed_upload_inode(const std::string &uri, const std::string &inode);
 private:
     Warehouse() = default;
     std::filesystem::path root_;
+    void recover_upload_lease(const std::string &alias);
+    int run_lease_client(std::vector<std::string> args) const;
+    std::string lease_client_, lease_rpc_;
+    std::chrono::steady_clock::time_point next_lease_recovery_{};
+    std::map<std::string, std::chrono::steady_clock::time_point> lease_retry_;
+    std::map<std::string, std::pair<uint64_t, std::chrono::steady_clock::time_point>> lease_waiters_;
+    uint64_t lease_ticket_ = 0;
     bool hdfs_closed(const std::string &uri) const;
     std::string location_;
     std::string cache_directory_ = "warehouse-cache";
