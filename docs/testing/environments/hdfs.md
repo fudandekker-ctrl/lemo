@@ -26,6 +26,8 @@ d99a36c499d445152bb097531b3746d2bb4130c801d50fffa93aff63a13b43db135d06d636f9aaf6
 
 测试使用当前本机 PG/master/两个 Worker/元信息服务访问远端真实 HDFS，验证 Worker 直接写入数据、Master 只交接描述、TM 只读取 footer 并更新格式元信息。HTTP 代理只转发真实 NameNode/DataNode 请求及重定向，可在实际 CREATE 完成后丢弃成功回复，不实现 HDFS 存储语义。代理按下游会话、上游地址复用 HTTP/1.1 连接，完整读完响应后才复用，断连或协议错误关闭连接且不自动重放请求；会话退出释放连接。访问记录分别保留连接复用、建连耗时和请求总耗时，用于区分代理连接开销与实际存储读取。独立 PyIceberg 从实际 HDFS 下载的原样字节解析标准 metadata、Avro manifest/list 和 Parquet；URI 映射只用于 oracle 本地读取，不改写文件。覆盖 append、零行、NULL、DECIMAL(38,6)、历史版本、原 operation 恢复、提交回复丢失、未知上传保留、服务配置/重启，以及 DataNode 停止后读取失败和恢复后新查询成功。后者是调用方新发起的读取，不宣称在途查询自动恢复、HA 或多副本故障恢复。
 
+显式入口 `iceberg_partition_overwrite_hdfs_real` 复用同一配置和夹具。该场景只启动元信息服务，通过类型化 Metadata RPC 与少量 Parquet 候选验证单分区覆盖，使用 PyIceberg 核对实际 HDFS 中的当前及固定旧快照。场景包含重叠冲突、无交集追加、零行清空、候选物理回收、丢失提交回复后的进程重启与回执重放。使用 runner 的 `--tests iceberg_partition_overwrite_hdfs_real --list` 选择，测试报告可定位到专项的 `result.json` 和 WebHDFS 请求记录。
+
 ## 独立双 NameNode 与三节点验证
 
 小规模主备环境可按 [Hadoop 3.4.2 QJM HA 指南](https://hadoop.apache.org/docs/r3.4.2/hadoop-project-dist/hadoop-hdfs/HDFSHighAvailabilityWithQJM.html) 配置两个 NameNode、三个 JournalNode 和三个 DataNode。名称目录、Journal、DataNode、日志和客户端临时目录均使用独立的非根分区；启动前核对目录所有者、端口与资源限额。格式化仅限全新独占目录，按官方流程初始化 shared edits、启动首个 Active 后 bootstrapStandby；不得把初始化所需的强制激活用于运行中的故障切换。正常切换使用 `haadmin -failover` 并验证仅一个 Active。
