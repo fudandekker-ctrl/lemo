@@ -35,6 +35,8 @@ master 组合入口创建服务生命周期的 `NativePlanningRuntime`，同时�
 
 普通确定性 INNER/CROSS 可选择双侧分区配对（`cartesian`）：输出域为父分区数 P×Q，按父域顺序用除法/取余定位左右输入，支持非连续父分区编号。两侧要求 Any/PerPartition，输出不继承 keyed layout 或顺序。可选优化器对 Inner/Cross 分别判断左右输入的已知大小与广播门限：仅一侧合格时选该侧，两侧合格时选较小侧，相等选右侧。未知侧不参与选择；均不合格、禁用自动广播或显式 Shuffle 时采用配对，显式 BroadcastRight 保持广播右侧。逻辑左右输入、完整谓词与输出字段顺序不变，仅选择 streamed/replicated 端口；左侧完整复制使用格式64/Task76，旧格式的固定方向不变。任务数沿用 10000 上限，超出明确拒绝，不放宽容量限制。LEFT/RIGHT/FULL/SEMI/ANTI 不进入配对。
 
+普通聚合在 DuckDB 能提供完整整数分组键范围时，按各键范围的组合数估算最终输出行数，每个键为 NULL 预留一组。最终输出按现有行宽模型登记字节估算，供广播选型使用。未知范围和乘法溢出保留原回退。Spark 使用分组列 NDV，本项目复用固定源已有的精确范围来估算可能的分组数。
+
 左右选边依据实际读取固定 Spark **v4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`** 的 `SparkStrategies.JoinSelection.createBroadcastNLJoin`、`JoinSelectionHelper.getSmallerSide` 和 `BroadcastNestedLoopJoinExec` 的 build/stream、requiredChildDistribution 与原左右输出投影；测试读取 `JoinSuite` 的选型、BuildLeft 控制和 SPARK-34593 分布属性断言。采用双侧资格、较小侧及相等选右规则；复用本项目端口、完整 Broadcast 输入与 DuckDB 原生局部计算，不交换关系树，不接入 Spark JVM 广播对象、运行期改选、更多 Join 类型或内存保证。固定 DuckDB v2.0.0 的 `BuildProbeSideOptimizer` 及其测试说明已有局部换边；它可关闭且成本口径不同，不能代替独立分布选边。未运行上游测试；失败、取消、输入失效和 Attempt 选择沿原所有者，不新增恢复语义。
 
 配对通过既有 Stage/Task/Shuffle 选中输出交接，每个 Task 只消费一个左逻辑分区和一个右逻辑分区；一个逻辑分区可含多个选中块。全图校验左右块域完整、左分组不重叠、每组配对右域恰好一次。沿用已有 Attempt 选择、输入失效恢复和取消，未引入新调度状态或公共阶段。原生格式53/Task64明确区分该合同与完整复制；局部完整谓词及算法由 DuckDB 执行。配对数和输入重复读取可能增加，不承诺总比较量、网络量或运行时间下降。

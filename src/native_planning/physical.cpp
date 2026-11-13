@@ -13,6 +13,7 @@
 #include "physical_builder.hpp"
 #include "physical_closed.hpp"
 #include "physical_window.hpp"
+#include <duckdb/storage/statistics/numeric_stats.hpp>
 #include <duckdb/planner/operator/logical_filter.hpp>
 #include "cspark/native_planning/range.hpp"
 #include "cspark/native_planning/offset.hpp"
@@ -1984,6 +1985,31 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             }};
         return native_physical::build_range_sort(context, op, draft, path, existing_data);
     }
+    void record_group_size(d::LogicalAggregate &aggregate, p::DraftPhysicalPlan &draft, p::OutputRef output) {
+        if (aggregate.grouping_sets.size() > 1 || !aggregate.grouping_functions.empty() ||
+            (!aggregate.grouping_sets.empty() && aggregate.grouping_sets.front().size() != aggregate.groups.size()) ||
+            aggregate.group_stats.size() != aggregate.groups.size()) return;
+        uint64_t groups = 1;
+        for (const auto &stats : aggregate.group_stats) {
+            if (!stats) return;
+            using T = d::LogicalTypeId;
+            switch (stats->GetType().id()) {
+            case T::TINYINT: case T::SMALLINT: case T::INTEGER: case T::BIGINT:
+            case T::UTINYINT: case T::USMALLINT: case T::UINTEGER: break;
+            default: return;
+            }
+            if (!d::NumericStats::HasMinMax(*stats)) return;
+            const auto low = d::NumericStats::Min(*stats).GetValue<int64_t>();
+            const auto high = d::NumericStats::Max(*stats).GetValue<int64_t>();
+            if (high < low) return;
+            const auto span = static_cast<uint64_t>(high) - static_cast<uint64_t>(low);
+            // Reserve a NULL group even when the input range is non-NULL.
+            if (span > UINT64_MAX - 2 || groups > UINT64_MAX / (span + 2)) return;
+            groups *= span + 2;
+        }
+        draft.set_estimate(output, p::with_physical_cardinality({}, groups,
+            draft.plan().output(output).columns, "duckdb-2.0.0/group-key-range"));
+    }
     std::optional<p::OutputRef> build_state_aggregate(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
                                                     const std::vector<uint32_t> &path, std::optional<p::OutputRef> existing_data = {}, bool preserve_state = false) {
         native_physical::AggregateBuildContext context{*connection, buckets, region_build_services(),
@@ -2155,7 +2181,10 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         }
         if (state_aggregates && op.type == d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
             auto phased = build_state_aggregate(op, draft, path);
-            if (phased) return *phased;
+            if (phased) {
+                record_group_size(op.Cast<d::LogicalAggregate>(), draft, *phased);
+                return *phased;
+            }
         }
         if(distributed_topn && op.type==d::LogicalOperatorType::LOGICAL_TOP_N &&
             op.Cast<d::LogicalTopN>().limit>0)
@@ -2244,7 +2273,10 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         }
         if (extended_op) return extended(op, parents, draft, path);
         if (local_op) return local(op, parents.front(), draft, path);
-        return relational(op, parents, draft, path);
+        const auto result = relational(op, parents, draft, path);
+        if (op.type == d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY)
+            record_group_size(op.Cast<d::LogicalAggregate>(), draft, result);
+        return result;
     }
     static bool same_columns(const p::Columns &a, const p::Columns &b) {
         if (a.size() != b.size()) return false;

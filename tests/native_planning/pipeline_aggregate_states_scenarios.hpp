@@ -39,6 +39,34 @@ std::vector<Scenario> make_pipeline_aggregate_states_scenarios(TableCatalog &tab
         }
         check(state_exchanges==1,"ordinary aggregation must have exactly one state Shuffle");
     }
+    for (bool with_range : {false, true}) {
+        auto fixed = tables;
+        fixed.at("l").statistics = TableStatistics{7, 100};
+        if (with_range) {
+            auto &key = fixed.at("l").statistics->columns[1];
+            key.type = fixed.at("l").schema.front().type;
+            key.minimum = 1;
+            key.maximum = 4;
+            key.range_evidence = {StatisticsOrigin::FullScan, StatisticsUnavailable::None};
+        }
+        auto grouped = aggregate_query(fixed.at("l"), true);
+        auto build = build_native_physical_query(grouped, fixed);
+        size_t finals = 0;
+        for (const auto &entry : build.plan.plan().nodes()) {
+            if (entry.second->kind() != physical::PhysicalNodeKind::FinalAggregate) continue;
+            ++finals;
+            const auto &estimates = build.plan.plan().estimates();
+            const auto size = estimates.find({entry.first, 0});
+            if (with_range) {
+                check(size != estimates.end() && size->second.estimated_rows == 5 && size->second.bytes &&
+                    !size->second.rows, "bounded grouped aggregate did not expose a planning-only size");
+            } else {
+                check(size == estimates.end() || !size->second.bytes, "missing group statistics supplied a size");
+            }
+        }
+        check(finals == 1, "group-size fixture did not produce a final aggregate");
+        std::cout << "PASS group-size " << (with_range ? "known range" : "unknown range") << std::endl;
+    }
     // String MIN/MAX states remain native VARCHAR columns through actual
     // Partial/Shuffle/Final planning, including non-inlined string heaps.
     const auto text_a=root/"state-text-a.parquet",text_b=root/"state-text-b.parquet",text_null=root/"state-text-null.parquet";
