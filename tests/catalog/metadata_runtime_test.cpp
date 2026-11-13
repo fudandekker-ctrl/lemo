@@ -8,6 +8,7 @@
 #include <unistd.h>
 #include <algorithm>
 #include <thread>
+#include <future>
 #include <chrono>
 #include <fstream>
 #include <iomanip>
@@ -244,7 +245,23 @@ void schema_contract(const fs::path &root) {
         old={t,"schema-old-writer","schema-query",before.table_id,before.metadata,false,before.schema_id,initial};
         c.begin(old);
         add={t,"schema-add",before.table_id,before.metadata,before.schema_id,"note",{TypeKind::Varchar}};
+        std::promise<void> start_descriptions;
+        const auto ready = start_descriptions.get_future().share();
+        auto describe = [&] {
+            ready.wait();
+            return MetadataClient(server.endpoint()).describe_table(t);
+        };
+        auto first_description = std::async(std::launch::async, describe);
+        auto second_description = std::async(std::launch::async, describe);
+        start_descriptions.set_value();
         after=c.add_nullable_column(add);
+        for (auto *pending : {&first_description, &second_description}) {
+            const auto description = pending->get();
+            const auto &expected = description.metadata == before.metadata ? before : after;
+            check(description.table_id == expected.table_id && description.metadata == expected.metadata &&
+                  description.schema == expected.schema && description.schema_id == expected.schema_id &&
+                  description.revision == expected.revision, "concurrent description mixed table definition versions");
+        }
         check(after.table_id==before.table_id && after.metadata!=before.metadata && after.schema_id!=before.schema_id,"Schema update did not publish one new definition");
         check(after.snapshot==before.snapshot && after.schema.size()==2 && after.schema[0]==initial[0] && after.schema[1].id>1 && after.schema[1].nullable,"native Schema IDs or snapshot changed");
         check(c.schema_change_status(add)=="committed","Schema receipt missing");

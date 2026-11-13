@@ -652,15 +652,15 @@ struct Service::Impl : wire::Metadata::CallbackService {
     std::shared_mutex catalog_changes;
     std::mutex table_locks_mutex;
     using TableKey = std::tuple<std::string, std::string, std::string>;
-    std::map<TableKey, std::weak_ptr<std::mutex>> table_locks;
+    std::map<TableKey, std::weak_ptr<std::shared_mutex>> table_locks;
 
-    std::shared_ptr<std::mutex> table_lock(const MetadataTable &table) {
+    std::shared_ptr<std::shared_mutex> table_lock(const MetadataTable &table) {
         std::lock_guard guard(table_locks_mutex);
         std::erase_if(table_locks, [](const auto &entry) { return entry.second.expired(); });
         auto &entry = table_locks[{table.catalog, table.ns, table.name}];
         auto lock = entry.lock();
         if (!lock) {
-            lock = std::make_shared<std::mutex>();
+            lock = std::make_shared<std::shared_mutex>();
             entry = lock;
         }
         return lock;
@@ -1005,8 +1005,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
                              verb=="abort-read" || verb=="cancel-read";
         const bool writing = verb=="begin" || verb=="seal" || verb=="status" ||
                              verb=="commit" || verb=="abort" || verb=="reclaim" || verb=="write-attempt";
-        const bool table_operation = reading || writing || verb=="create" ||
-                                     verb=="table-describe" || verb=="table-exists" || verb=="table-layout";
+        const bool describing = verb=="table-describe" || verb=="table-exists" || verb=="table-layout";
+        const bool table_operation = reading || writing || verb=="create" || describing;
         std::unique_lock<std::shared_mutex> catalog_write(catalog_changes, std::defer_lock);
         std::shared_lock<std::shared_mutex> catalog_read(catalog_changes, std::defer_lock);
         if (verb=="manage" || verb=="catalog-attach" || verb=="catalog-detach")
@@ -1014,21 +1014,38 @@ struct Service::Impl : wire::Metadata::CallbackService {
         else
             catalog_read.lock();
         const auto &target=writing ? call.write.table : call.table;
+        if (describing) {
+            table_identifier(target);
+            if (verb=="table-layout") require(!call.root.empty(),"missing layout metadata URI");
+        }
+        const bool internal_description = describing && !router->external(target.catalog);
         auto table_mutex = table_operation ? table_lock(target) : nullptr;
-        std::unique_lock<std::mutex> table_guard;
-        if (table_mutex) table_guard = std::unique_lock(*table_mutex);
+        std::shared_lock<std::shared_mutex> table_read;
+        std::unique_lock<std::shared_mutex> table_write;
+        if (table_mutex) {
+            if (internal_description && manager->get(target.catalog).managed)
+                table_read = std::shared_lock(*table_mutex);
+            else
+                table_write = std::unique_lock(*table_mutex);
+        }
         Response response;
         if(verb=="catalogs"){response.catalogs=router->catalogs();return response;}
         if(verb=="catalog-describe"){identifier(call.name);response.catalog=router->catalog(call.name);return response;}
         if(verb=="namespaces"){identifier(call.name);response.namespaces=router->namespaces(call.name);return response;}
         if(verb=="namespace-describe"){identifier(call.name);identifier(call.ns);response.database=router->database(call.name,call.ns);return response;}
         if(verb=="tables"){identifier(call.name);identifier(call.ns);response.tables=router->tables(call.name,call.ns);return response;}
-        if(verb=="table-describe" || verb=="table-exists") {
-            table_identifier(call.table);
-            if(verb=="table-describe")response.table=router->table(call.table,call.root);
-            else response.exists=router->exists(call.table);return response;
+        if (verb=="table-describe") {
+            response.table = internal_description ? provider->table(target,call.root) : router->table(target,call.root);
+            return response;
         }
-        if(verb=="table-layout"){table_identifier(call.table);require(!call.root.empty(),"missing layout metadata URI");response.table=router->table_layout(call.table,call.root);return response;}
+        if (verb=="table-exists") {
+            response.exists = internal_description ? provider->exists(target) : router->exists(target);
+            return response;
+        }
+        if (verb=="table-layout") {
+            response.table = internal_description ? provider->table_layout(target,call.root) : router->table_layout(target,call.root);
+            return response;
+        }
         if(verb=="manage") {
             identifier(call.operation);identifier(call.name);
             const auto &action=call.management_action;
