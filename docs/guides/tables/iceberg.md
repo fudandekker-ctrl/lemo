@@ -90,7 +90,7 @@ Master 在终端写 Task 派发前向 TM 持久登记其规范 URI 和 Worker �
 
 任务尚未运行或没有保存选中集合时，恢复命令明确拒绝，不重算 SQL。Seal/Commit 失败后的原集合可沿同身份恢复；已提交回执优先于数据再校验。已登记但未收到关闭证据的文件保守保留，广泛 orphan 扫描仍未开放；不能根据 Query 超时删除或把普通 SELECT 结果租约当成表文件所有权。
 
-提交成功回复丢失时按原请求确认持久回执；再次失败返回 08007 并携带 operation 与恢复目录。明确版本冲突返回 40001。提交前和结果未知的操作均保守保留，不套用旧自有格式的后台放弃策略；管理员按原请求恢复或显式放弃，不重新运行 SQL 代替确认：
+提交成功回复丢失时按原请求确认持久回执；再次失败返回 08007 并携带 operation 与恢复目录。明确版本冲突返回 40001。Begin 已确认、且 publication 前失败或取消时，Master 仅在本地执行退出且每个已派发 Worker 的原进程代都确认关闭后，按原 operation 自动放弃。放弃回复未知时有界重试一次。退出或放弃未确认时保留恢复记录，当前 Master 退出后仍可手动处理。进入 publication 后按原身份确认结果。管理员使用以下入口恢复、放弃或回收：
 
 ```sh
 ./build/test-runner/cspark metadata-resume-job HOST:PORT /absolute/master/metadata-writes/OPERATION
@@ -98,7 +98,7 @@ Master 在终端写 Task 派发前向 TM 持久登记其规范 URI 和 Worker �
 ./build/test-runner/cspark metadata-reclaim-job HOST:PORT /absolute/master/metadata-writes/OPERATION
 ```
 
-恢复使用原表/请求与同一权威服务；不会重新计算、改变文件集合或迁移到其他 Catalog。已提交身份不能放弃；失败、Unknown、未确认文件及历史版本不因 Query 释放被自动删除。不提供 master 查询重启接续、自动后台空间收敛或服务 HA。
+恢复使用原表/请求与同一权威服务；不会重新计算、改变文件集合或迁移到其他 Catalog。已提交身份不能放弃；失败、Unknown、未确认文件及历史版本不因 Query 释放被自动删除。不提供 Master 重启后的自动写入收尾、查询接续或服务 HA。
 
 ### HDFS 内表 warehouse
 

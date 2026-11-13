@@ -175,7 +175,7 @@ class MetadataClient {
     // Only begin_read_transaction plans a fixed data-file set.
     MetadataRead commit(const MetadataWrite &);
     std::string status(const MetadataWrite &);
-    void abort(const MetadataWrite &);
+    void abort(const MetadataWrite &, int timeout_ms = 300000);
     void reclaim(const MetadataWrite &);
 
   private:

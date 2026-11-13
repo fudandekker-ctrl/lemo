@@ -69,7 +69,7 @@ struct NetworkCoordinator::Impl {
     SchedulingMutex<std::mutex> terminal_mutex;
     BasicDispatchFence<SchedulingMutex<std::mutex>> dispatch_fence{terminal_mutex};
     bool terminal = false, table_handoff_published = false;
-    bool table_mode = false;
+    bool table_mode = false, local_execution_drained = false;
     bool remote_result = false, remote_result_published = false;
     FileFingerprint remote_result_receipt{};
     std::vector<RemoteResultFile> remote_result_files;
@@ -758,6 +758,7 @@ struct NetworkCoordinator::Impl {
                 std::lock_guard<SchedulingMutex<std::mutex>> lock(terminal_mutex);
                 final_executor.reset();
             }
+            local_execution_drained = true;
             if(lifecycle)lifecycle->local_drained();
             if (outputs) outputs->release();
             for (const auto &name : {"mirror", "recovered", "final-input", "spill", "result.tmp.parquet"}) {
@@ -1048,6 +1049,22 @@ std::vector<ResultManifest> NetworkCoordinator::execute_table(std::shared_ptr<co
     impl_->table_mode = true;
     run(plan->plan(),plan);
     return impl_->table_outputs;
+}
+bool NetworkCoordinator::confirm_table_execution_drained() const {
+    if (!impl_->table_mode || !impl_->local_execution_drained) return false;
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() + std::chrono::seconds(1);
+    for (const auto &worker : impl_->task_scheduler->cleanup_workers()) {
+        if (worker.incarnation.empty()) return false;
+        while (true) {
+            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
+            if (remaining.count() <= 0) return false;
+            const auto timeout = std::min(impl_->options.rpc_timeout_ms, static_cast<int>(remaining.count()));
+            if (NetworkClient(worker.endpoint, timeout).close_query(worker.incarnation, impl_->query)) break;
+            std::this_thread::sleep_for(std::min(remaining, std::chrono::milliseconds(20)));
+        }
+    }
+    return true;
 }
 bool NetworkCoordinator::request_cancel(bool before_table_commit) { return impl_->request_cancel(before_table_commit); }
 std::shared_ptr<const NetworkCoordinator::Diagnostics> NetworkCoordinator::diagnostics() const {return impl_->diagnostics;}

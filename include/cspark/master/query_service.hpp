@@ -25,6 +25,7 @@ struct PreparedClusterWrite {
     std::function<WriteResult(const std::vector<ResultManifest> &, const std::string &)> publish;
     std::function<void(const std::string &)> prepare; // Durable begin before any Task dispatch.
     TableAttemptObserver table_attempt;
+    std::function<void(const std::string &)> abort_unpublished;
 };
 using ClusterWriteResolver = std::function<PreparedClusterWrite(const StatementPlan &, uint32_t,
                                                                const std::string &, const std::string &, const PlanningCheck &)>;

@@ -419,6 +419,19 @@ bool run_cluster_cli(int argc,char **argv) {
                                     throw cspark::NetworkError(error.what());
                                 throw;
                             }
+                        }, [table,base,operation,catalog_endpoint](const std::string &query) {
+                            const cspark::MetadataWrite write{table,operation,query,base.table_id,
+                                base.metadata,false,base.schema_id,base.schema};
+                            cspark::MetadataClient client(*catalog_endpoint);
+                            try {
+                                client.abort(write, 1000);
+                                return;
+                            } catch (const cspark::NetworkError &) {
+                                // Retry the original immutable operation after an unknown response.
+                            } catch (const cspark::MetadataError &error) {
+                                if (error.code != cspark::MetadataErrorCode::Unknown) throw;
+                            }
+                            client.abort(write, 1000);
                         }};
                     } catch(...) {if(lifecycle)try {lifecycle->finish(false);}catch(...) {}throw;}
                 }

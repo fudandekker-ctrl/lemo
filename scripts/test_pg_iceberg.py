@@ -43,6 +43,7 @@ def main():
     faults = {'drop': False, 'lost': False, 'fail': None, 'drop_read_begin': False, 'drop_read_end': False, 'block_read_end': False, 'read_end_blocked': False, 'ddl_before': None, 'ddl_after': None, 'ddl_block_ack': False, 'ddl_block_recover': False}
     metadata_calls = []
     acknowledged_commits = set()
+    abort_requests = []
     fixture = None
     child_env = dict(os.environ, CSPARK_METADATA_IO_TRACE='1')
     if hdfs_mode:
@@ -87,9 +88,9 @@ def main():
             time.sleep(.02)
         raise AssertionError('startup timed out: ' + str(log.name))
 
-    def location():
+    def location(table='orders'):
         with sqlite3.connect(store / 'catalog.db') as db:
-            return db.execute("SELECT metadata FROM ice_tables WHERE ns='default' AND name='orders'").fetchone()[0]
+            return db.execute("SELECT metadata FROM ice_tables WHERE ns='default' AND name=?", (table,)).fetchone()[0]
 
     def oracle():
         return Counter((r['user_id'], r['amount']) for r in
@@ -196,6 +197,10 @@ def main():
                                        'operation': operation, 'replay': replay,
                                        'http_request_begin': request_begin,
                                        'http_request_end': len(fixture.requests) if fixture else 0})
+            if request.service == 'Metadata' and request.method == 'AbortWrite':
+                abort_requests.append((request.message.operation, request.message.SerializeToString()))
+                if faults.pop('lose_abort_reply', False):
+                    context.abort(grpc.StatusCode.UNAVAILABLE, 'lost successful write abort response')
             if is_ddl and faults['ddl_after']:
                 action = faults['ddl_after']; faults['ddl_after'] = None; action()
                 context.abort(grpc.StatusCode.UNAVAILABLE, 'DDL response lost after metadata publication')
@@ -229,6 +234,7 @@ def main():
         coordinator_args = [binary, 'coordinator-serve', '127.0.0.1:0', root / 'master',
                             '--metadata', proxy.endpoint, '--internal-table', 'orders=local.default.orders',
                             '--internal-table', 'gc_orders=local.default.gc_orders',
+                            '--internal-table', 'cancel_orders=local.default.cancel_orders',
                             '--internal-table', 'concurrent_orders=local.default.concurrent_orders',
                             '--internal-table', 'schema_orders=local.default.schema_orders',
                             '--shared-table', 'input=' + str(source), '--frontend-role', getpass.getuser(), '--frontend-role', 'ddl_owner']
@@ -582,11 +588,16 @@ def main():
                        if method == 'PUT' and '/data/' not in path), 'Worker wrote format metadata'
             # Cancel while the actual data file is closed but CREATE's reply is
             # still held. Worker execution must drain before the gate is opened.
+            run([binary, 'metadata-create', endpoint, 'local.default.cancel_orders', 'create-cancel-orders', schema])
+            run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'bind', frontend,
+                 '--schema', 'business', '--relation', 'cancel_orders', '--source', 'cancel_orders'])
+            cancel_insert = insert.replace('business.orders', 'business.cancel_orders')
+            faults['lose_abort_reply'] = True
             fixture.pause_create = True
             fixture.create_entered.clear(); fixture.create_release.clear()
-            before_cancel = location()
+            before_cancel = location('cancel_orders')
             try:
-                client.socket.sendall(packet(b'Q', insert.encode() + b'\0'))
+                client.socket.sendall(packet(b'Q', cancel_insert.encode() + b'\0'))
                 assert fixture.create_entered.wait(10), 'Worker never entered CREATE gate'
                 client.cancel()
                 rows, errors, _, _ = client.read_until(b'Z')
@@ -600,10 +611,24 @@ def main():
                         break
                     assert time.monotonic() < deadline, ('cancel did not drain Worker upload', capacities)
                     time.sleep(.02)
-                assert not fixture.create_release.is_set() and location() == before_cancel
+                assert not fixture.create_release.is_set() and location('cancel_orders') == before_cancel
             finally:
                 fixture.pause_create = False
                 fixture.create_release.set()
+            cancelled_op = query('SHOW cspark.last_write_operation')[0][0]
+            deadline = time.monotonic() + 10
+            while True:
+                replays = [payload for op, payload in abort_requests if op == cancelled_op]
+                if len(replays) >= 2:
+                    break
+                assert time.monotonic() < deadline, ('write abort was not replayed', abort_requests)
+                time.sleep(.02)
+            assert len(replays) == 2 and replays[0] == replays[1], 'write abort changed operation identity'
+            with sqlite3.connect(store / 'catalog.db') as db:
+                assert db.execute('SELECT state FROM ice_operations WHERE operation=?', (cancelled_op,)).fetchone() == ('aborted',)
+                table_id, = db.execute("SELECT table_id FROM ice_tables WHERE name='cancel_orders'").fetchone()
+            assert 'retained' in run([binary, 'metadata-drop', endpoint, 'local.default.cancel_orders',
+                                      'drop-cancel-orders', table_id, before_cancel, 'retain'])
             # TM may read header/footer only, even for tiny files. It must never
             # use ParquetFileReader tail-prefetch to accidentally download row data.
             metadata_ranges = 0
@@ -781,8 +806,8 @@ def main():
             header = shlex.split(parts[0]); count = int(header[7])
             assert int(header[5]) == 1 and int(header[6]) == 1
             recovered_ids += [shlex.split(parts[i + 1])[3] for i in range(count)]
-            workers = int(parts[count + 1])
-            assert workers > 0, 'no durable Worker participants before read execution'
+            participant_count = int(parts[count + 1])
+            assert participant_count > 0, 'no durable Worker participants before read execution'
             worker = shlex.split(parts[count + 2]); worker[-1] = '0'
             parts[count + 2] = ' '.join(json.dumps(v) for v in worker[:3]) + ' 0'
             payload = '\n'.join(parts) + '\n'
@@ -817,6 +842,43 @@ def main():
         if real_hdfs:
             from metadata_manifest_rewrite_cases import exercise as exercise_rewrite
             rewrite = exercise_rewrite(binary, metadata, root, schema, source, fixture, child_env, start, run)
+        if hdfs_mode and not real_hdfs:
+            # Lose the exact Worker incarnations while the CREATE reply is held.
+            # Missing Workers must never turn into proof that the query drained.
+            fixture.pause_create = True
+            fixture.create_entered.clear()
+            fixture.create_release.clear()
+            try:
+                client.socket.sendall(packet(b'Q', insert.encode() + b'\0'))
+                assert fixture.create_entered.wait(10), 'Worker never entered unknown-exit gate'
+                before = location()
+                for worker in workers:
+                    worker.kill()
+                    worker.wait(timeout=10)
+                client.cancel()
+                _, errors, _, _ = client.read_until(b'Z')
+                assert errors, 'write succeeded after losing its Workers'
+                unknown_op = query('SHOW cspark.last_write_operation')[0][0]
+                deadline = time.monotonic() + 10
+                master_log = next(log for log in reversed(logs) if Path(log.name).name.startswith('coordinator-'))
+                while True:
+                    events = [json.loads(line) for line in Path(master_log.name).read_text().splitlines()
+                              if line.startswith('{') and line.endswith('}') and unknown_op in line]
+                    if any(event.get('event') == 'query_state' and event.get('state') == 'cancelled'
+                           and event.get('operation_id') == unknown_op for event in events):
+                        break
+                    assert time.monotonic() < deadline, 'unconfirmed write Query did not reach cancelled state'
+                    time.sleep(.02)
+                assert any(event.get('event') == 'write_abort_pending' and event.get('operation') == unknown_op
+                           for event in events), 'missing Worker exit was not reported'
+                with sqlite3.connect(store / 'catalog.db') as db:
+                    assert db.execute('SELECT state FROM ice_operations WHERE operation=?', (unknown_op,)).fetchone() == ('preparing',)
+                    paths = db.execute('SELECT path FROM ice_write_attempts WHERE operation=?', (unknown_op,)).fetchall()
+                assert any(object_path(uri).is_file() for (uri,) in paths)
+                assert not any(op == unknown_op for op, _ in abort_requests) and location() == before
+            finally:
+                fixture.pause_create = False
+                fixture.create_release.set()
         (root / 'result.json').write_text(json.dumps({'status': 'passed', 'independent_reader': 'PyIceberg',
             'decimal': '38,6', 'snapshot_not_revision': True, 'lost_commit_response': True,
             'historical_read': True, 'portal_replay': True, 'real_hadoop': real_hdfs,

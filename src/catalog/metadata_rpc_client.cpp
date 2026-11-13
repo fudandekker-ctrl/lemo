@@ -223,9 +223,11 @@ std::string MetadataClient::status(const MetadataWrite &w) {
     auto q=protobuf::to_wire(w);
     auto r=exchange<wire::Ack>(endpoint_,q,&wire::Metadata::Stub::WriteStatus);return r.state();
 }
-void MetadataClient::abort(const MetadataWrite &w) {
-    auto q=protobuf::to_wire(w);
-    auto r=exchange<wire::Ack>(endpoint_,q,&wire::Metadata::Stub::AbortWrite);
+void MetadataClient::abort(const MetadataWrite &w, int timeout_ms) {
+    const auto request = protobuf::to_wire(w);
+    const auto reply = exchange<wire::Ack>(endpoint_,request,&wire::Metadata::Stub::AbortWrite,timeout_ms);
+    if (reply.state() != "aborted")
+        throw MetadataError(MetadataErrorCode::Unknown, "write abort was not confirmed");
 }
 void MetadataClient::reclaim(const MetadataWrite &w) {
     auto q=protobuf::to_wire(w);

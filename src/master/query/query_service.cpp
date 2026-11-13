@@ -1359,13 +1359,15 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             if(q->cancel_accepted)return;
             q->state="running";q->phase=QueryPhase::Planning;q->started_ms=now_ms();query_state(*q);
         }
+        std::optional<PreparedClusterWrite> writing;
+        std::shared_ptr<NetworkCoordinator> execution;
+        bool write_prepared = false, table_execution_started = false, publication_started = false;
         try {
             const PlanningCheck check_cancelled = [this,q] {
                 std::lock_guard<std::mutex> guard(mutex);
                 if (q->cancel_accepted || stopping) throw Cancelled();
             };
             check_cancelled();
-            std::optional<PreparedClusterWrite> writing;
             auto compiled=[&] {
                 StartupTrace timing("master","query.compile");
                 if(q->insert_target){writing=write_resolver({q->plan,q->insert_target},q->partitions,q->principal,q->operation,check_cancelled);require(bool(writing->publish),"missing write publication callback");}
@@ -1382,13 +1384,16 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
 
             auto hooks=scheduling_queue.scheduling(q->ticket,registry.scheduling());
             hooks.trace_parent=q->trace_parent;
-            auto execution=[&] { StartupTrace timing("master","query.coordinator_create");
+            execution=[&] { StartupTrace timing("master","query.coordinator_create");
                 auto execution_options = options; execution_options.shuffle_metadata_endpoint = server->endpoint();
                 return std::make_shared<NetworkCoordinator>(root/q->id,execution_options,std::move(hooks),task_scheduler,root/".query-logs"); }();
 
             execution->attach_lifecycle(compiled.lifecycle);
             if (writing) execution->attach_table_attempt_observer(writing->table_attempt);
-            if(writing && writing->prepare)writing->prepare(execution->query_id());
+            if (writing && writing->prepare) {
+                writing->prepare(execution->query_id());
+                write_prepared = true;
+            }
             check_cancelled();
             auto definition=[&] { StartupTrace timing("master","query.snapshot");
                 return make_plan_snapshot_from_validation(std::move(static_cast<ExecutionPlan &>(compiled)),execution->query_id(),compiled.validation); }();
@@ -1405,7 +1410,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             }
             if(cancel_after_install)execution->request_cancel();
             if(writing) {
-
+                table_execution_started = true;
                 auto selected=execution->execute_table(definition);
                 if(compiled.lifecycle)compiled.lifecycle->finish(true);
 
@@ -1413,6 +1418,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                     std::unique_lock<std::mutex> guard(mutex);
                     wake.wait(guard,[&] { return q->cancellation_checks==0; });
                     if(q->cancel_accepted || stopping)throw Cancelled();
+                    publication_started = true;
                     q->phase=QueryPhase::Publication;query_state(*q);
                 }
                 // No Query mutex held across the native transaction RPC. Once
@@ -1479,6 +1485,16 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             q->result_schema=std::move(result_schema);q->state="succeeded";
             finish_execution(*q);
         } catch (const std::exception &e) {
+            if (write_prepared && !publication_started && writing->abort_unpublished) {
+                try {
+                    if (table_execution_started && !execution->confirm_table_execution_drained())
+                        throw std::runtime_error("Worker query exit is unconfirmed");
+                    writing->abort_unpublished(execution->query_id());
+                } catch (const std::exception &cleanup_error) {
+                    capture_log([&] { log_stderr("master", "query", "WARN", "write_abort_pending",
+                        cleanup_error.what(), {{"operation", q->operation}}); });
+                }
+            }
             std::lock_guard<std::mutex> guard(mutex);
             if(auto typed=dynamic_cast<const ClusterQueryError *>(&e))q->sqlstate=typed->sqlstate;
             else if(dynamic_cast<const WorkerCapabilityError *>(&e))q->sqlstate="0A000";

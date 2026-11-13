@@ -284,7 +284,7 @@ master 负责 Task 重试、完整有效 Attempt 选择及结果交接；Worker 
 
 独立服务的 SqliteStore 拥有目录身份、metadata location 与原子操作回执，Iceberg 原生库构造并发布标准快照；同一 SQLite 事务执行表头 CAS、回执及写入终态。统一 provider 仅负责访问和描述，不把各格式的事务统一成通用提交算法。内部托管与外部连接器类别分别判定，外部来源未实现的执行/写入必须明确拒绝。
 
-单表写入由 master 选定完整 Attempt 集合，入口在持久 `metadata-writes/OPERATION/` 保存原请求和精确文件描述，Worker 直接写表存储并关闭文件，Master 仅交接候选描述，服务验收后调用原生事务。Query 清理不删除交接记录。网络/提交未知只允许原 operation 确认；不重算 SQL、不自动换身份或删除。PG 只开放受限自动提交 INSERT SELECT，覆盖仍是元信息事务能力。读取保护、恢复、显式放弃及回收边界见[Iceberg 指南](../guides/tables/iceberg.md)。旧自有路径的分层引用索引及后台放弃策略不自动套用到 Iceberg；新路径的未完成写入保守保留并显式恢复/放弃。已封存且确认关闭的落选 Attempt 由持久队列后台回收。
+单表写入由 master 选定完整 Attempt 集合，入口在持久 `metadata-writes/OPERATION/` 保存原请求和精确文件描述，Worker 直接写表存储并关闭文件，Master 仅交接候选描述，服务验收后调用原生事务。Query 清理不删除交接记录。网络/提交未知只允许原 operation 确认；不重算 SQL、不自动换身份或删除。PG 只开放受限自动提交 INSERT SELECT，覆盖仍是元信息事务能力。读取保护、恢复、显式放弃及回收边界见[Iceberg 指南](../guides/tables/iceberg.md)。旧自有路径的分层引用索引及后台放弃策略不自动套用到 Iceberg；受管写入的自动放弃条件与手动恢复入口见上述指南。已封存且确认关闭的落选 Attempt 由持久队列后台回收。
 
 ### 外部事务表与既有实现
 
