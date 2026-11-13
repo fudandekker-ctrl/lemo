@@ -38,7 +38,7 @@ def read_line(process, log):
         return value
 
 
-def exercise(binary, writer_binary, root, fixture, stack, evidence):
+def exercise(binary, writer_binary, root, fixture, stack, evidence, lease_experiment=False):
     tm, endpoint = start(binary, root, fixture, stack)
     peer = stack.enter_context(channel(endpoint))
     table = dict(catalog='local', ns='default', name='upload_inode')
@@ -127,6 +127,48 @@ def exercise(binary, writer_binary, root, fixture, stack, evidence):
     def attempted(uri):
         return progress(uri)[1] > 0
 
+    if lease_experiment:
+        for active in (False, True):
+            label = 'active' if active else 'automatic'
+            write, uri, path, inode = interrupt('lease-' + label)
+            started = time.monotonic()
+            alias = f'/.reserved/.inodes/{inode}'
+            abort(write)
+            if active:
+                # A successful delete can race the CLI's confirmation retry.
+                fixture.remote.run(['docker', 'exec', '-e', 'HADOOP_USER_NAME=partition-fixture',
+                                    fixture.nn, '/hadoop/bin/hdfs', 'debug', 'recoverLease',
+                                    '-path', alias, '-retries', '1'], timeout=25, check=False)
+            wait_for(lambda: progress(uri)[0], 1, timeout=75)
+            elapsed = time.monotonic() - started
+            assert status(path) is None and status(alias) is None
+            assert any(event['method'] == 'DELETE' and event['path'] == alias
+                       and event['upstream_status'] == 200 for event in fixture.access)
+            evidence[label] = dict(seconds_to_reclaim=elapsed, inode=inode)
+
+        write, uri, path, inode = interrupt('lease-replacement')
+        alias = f'/.reserved/.inodes/{inode}'
+        moved = path + '.moved'
+        code, _, body = web(path, 'RENAME', 'PUT', '&destination=' + quote(moved, safe='/'))
+        assert code == 200 and json.loads(body)['boolean'], (code, body)
+        replacement, log, new_inode = native_create(path, 'lease-replacement')
+        assert new_inode != inode and under_construction(alias)
+        send(replacement, 'w')
+        assert read_line(replacement, log) == 'written'
+        recover_lease(alias)
+        assert not under_construction(alias) and under_construction(path)
+        assert status(moved)['fileId'] == inode and status(path)['fileId'] == new_inode
+        send(replacement, 'c')
+        assert replacement.wait(timeout=20) == 0, log.read_text()
+        assert fixture.path('hdfs://warehouse' + path).read_bytes() == payload
+        abort(write)
+        wait_for(lambda: attempted(uri), True)
+        assert progress(uri)[0] == 0 and status(alias)['fileId'] == inode
+        assert not any(event['method'] == 'DELETE' and event['path'] in (alias, path)
+                       for event in fixture.access)
+        evidence['replacement'] = dict(old_inode=inode, new_inode=new_inode, bytes=len(payload))
+        return
+
     write, uri, path, inode = interrupt('interrupted-native')
     alias = f'/.reserved/.inodes/{inode}'
     abort(write)
@@ -192,6 +234,7 @@ def exercise(binary, writer_binary, root, fixture, stack, evidence):
 
 def main():
     binary, writer_binary = (Path(arg).resolve() for arg in sys.argv[1:])
+    lease_experiment = os.environ.get('CSPARK_HDFS_LEASE_EXPERIMENT') == '1'
     os.environ['CSPARK_GRPC_PYTHON'] = str(binary.parent / 'generated')
     runs = Path(__file__).resolve().parents[1] / 'runs'
     root = Path(tempfile.mkdtemp(prefix='iceberg-upload-inode-hdfs-', dir=runs))
@@ -199,9 +242,9 @@ def main():
     evidence = {}
     try:
         with ExitStack() as stack:
-            fixture = RealHdfsFixture(root / 'hdfs', ready_timeout=100)
+            fixture = RealHdfsFixture(root / 'hdfs', ready_timeout=100, lease_experiment=lease_experiment)
             stack.callback(fixture.close)
-            exercise(binary, writer_binary, root, fixture, stack, evidence)
+            exercise(binary, writer_binary, root, fixture, stack, evidence, lease_experiment)
         evidence['status'] = 'passed'
     except Exception as error:
         evidence.update(status='failed', error=str(error))

@@ -63,7 +63,7 @@ class _UpstreamConnections:
 
 
 class RealHdfsFixture:
-    def __init__(self, root, ready_timeout=60):
+    def __init__(self, root, ready_timeout=60, lease_experiment=False):
         self.root = Path(root)
         self.root.mkdir()
         self.requests, self.created, self.access = [], [], []
@@ -137,6 +137,11 @@ print(json.dumps(ports))
                     'dfs.namenode.datanode.registration.ip-hostname-check': 'false',
                     'dfs.replication': '1', 'dfs.permissions.enabled': 'false', 'dfs.webhdfs.enabled': 'true',
                     'dfs.namenode.safemode.extension': '0', 'dfs.client.retry.policy.enabled': 'false'}
+            if lease_experiment:
+                hdfs.update({'dfs.namenode.lease-hard-limit-sec': '40',
+                             'dfs.namenode.lease-recheck-interval-ms': '1000'})
+                self.report['lease_settings'] = {key: value for key, value in hdfs.items()
+                                                 if key.startswith('dfs.namenode.lease-')}
             for name, values in [('core-site.xml', core), ('hdfs-site.xml', hdfs)]:
                 xml = '<configuration>' + ''.join('<property><name>' + escape(k) + '</name><value>' +
                       escape(v) + '</value></property>' for k, v in values.items()) + '</configuration>'
