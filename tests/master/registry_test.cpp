@@ -163,6 +163,102 @@ void stale_resource_inventory(const fs::path &root) {
     }
     source.stop();source.join();
 }
+void inventory_capabilities(const fs::path &root) {
+    NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
+    class InventoryFixture final : public wire::Worker::CallbackService {
+        NetworkServer &server_;
+        std::mutex mutex_;
+        wire::WorkerInventory inventory_;
+    public:
+        explicit InventoryFixture(NetworkServer &server) : server_(server) { server_.add_service(this); }
+        ~InventoryFixture() { server_.stop(); server_.join(); }
+        void set_inventory(const wire::WorkerInventory &inventory) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            inventory_ = inventory;
+        }
+        grpc::ServerUnaryReactor *Inventory(grpc::CallbackServerContext *context,
+            const wire::WorkerSession *request, wire::WorkerInventory *response) override {
+            return server_.dispatch(context,[this,request,response] {
+                check(request->incarnation()==server_.incarnation(),"wrong inventory incarnation");
+                std::lock_guard<std::mutex> lock(mutex_);
+                *response = inventory_;
+            });
+        }
+    } fixture(server);
+
+    WorkerInventory worker;
+    worker.worker_id = "cap-worker";
+    worker.duckdb_version = "v2.0.0";
+    worker.task_protocol = 5;
+    worker.remote_protocol = 10;
+    worker.hash_semantics = "duckdb_hash_2_0_0";
+    worker.slots = worker.resource_config.slots;
+    worker.threads = worker.resource_config.threads;
+    worker.memory_bytes = worker.resource_config.memory_bytes;
+    worker.resource_revision = 1;
+    const auto baseline = protobuf::to_wire(worker);
+    fixture.set_inventory(baseline);
+    server.start();
+    const auto incarnation = server.incarnation();
+    NetworkClient client(server.endpoint(),1000);
+
+    const auto legacy = client.inventory(incarnation);
+    check(legacy.result_lease_protocol==0 && legacy.task_status_protocol==0 && legacy.snapshot_sequence==0,
+        "inventory inferred capabilities or observation order from omitted fields");
+
+    auto reply = baseline;
+    reply.set_result_lease_protocol(1);
+    reply.set_task_status_protocol(1);
+    reply.set_snapshot_sequence(17);
+    fixture.set_inventory(reply);
+    const auto advertised = client.inventory(incarnation);
+    check(advertised.result_lease_protocol==1 && advertised.task_status_protocol==1 &&
+        advertised.snapshot_sequence==17,"inventory lost advertised capabilities or observation order");
+
+    reply.set_task_status_protocol(2);
+    fixture.set_inventory(reply);
+    rejects([&] { client.inventory(incarnation); });
+
+    reply = baseline;
+    reply.set_registration_protocol(1);
+    fixture.set_inventory(reply);
+    rejects([&] { client.inventory(incarnation); });
+
+    ClusterRegistry registry(60000,1000);
+    const auto reject_registration = [&](const wire::WorkerInventory &incompatible) {
+        fixture.set_inventory(incompatible);
+        // The client must accept the Inventory before Registry checks compatibility.
+        (void)client.inventory(incarnation);
+        rejects([&] { registry.register_worker(worker.worker_id,incarnation,server.endpoint()); });
+    };
+    reply = baseline;
+    reply.set_task_protocol(4);
+    reject_registration(reply);
+    reply = baseline;
+    reply.set_duckdb_version("v1.4.3");
+    reject_registration(reply);
+    reply = baseline;
+    reply.set_hash_semantics("duckdb_hash_1_4_3");
+    reject_registration(reply);
+    reply = baseline;
+    reply.set_remote_protocol(9);
+    reject_registration(reply);
+
+    auto registered = baseline;
+    registered.set_result_lease_protocol(1);
+    fixture.set_inventory(registered);
+    const auto registration = registry.register_worker(worker.worker_id,incarnation,server.endpoint());
+    registry.heartbeat(worker.worker_id,incarnation,registration);
+
+    reply = registered;
+    reply.set_task_protocol(6);
+    fixture.set_inventory(reply);
+    rejects([&] { registry.heartbeat(worker.worker_id,incarnation,registration); });
+    reply = registered;
+    reply.set_result_lease_protocol(2);
+    fixture.set_inventory(reply);
+    rejects([&] { registry.heartbeat(worker.worker_id,incarnation,registration); });
+}
 void reported_membership(const fs::path &root) {
     const auto previous_failure_limit=std::getenv("CSPARK_WORKER_HEARTBEAT_MAX_FAILURES");
     const std::optional<std::string> previous_limit=previous_failure_limit ? std::optional<std::string>{previous_failure_limit} : std::nullopt;
@@ -643,49 +739,7 @@ int main(int argc,char **argv) {
         completed_capacity();
         concurrent_registration(root/"registration-race");
         resource_persistence_failure(root/"resource-persistence");
-        {
-            std::mutex wire_mutex;std::string inventory_wire;
-            const auto set_wire=[&](std::string wire) {std::lock_guard<std::mutex> lock(wire_mutex);inventory_wire=std::move(wire);};
-            std::ostringstream prefix;prefix << "CSPARK_WORKER_INVENTORY 3 \"cap-worker\" \"v2.0.0\" 5 10 \"duckdb_hash_2_0_0\" 2 4 512000000 0 1 1 "
-                << std::quoted(encode_worker_resources(WorkerResourceConfig{}));
-            NetworkServer fixture({"127.0.0.1",0},"127.0.0.1",root/"capability-worker");
-            WorkerFixture rpc_fixture(fixture,[&](uint8_t command,const std::string &) {
-                check(command==worker_rpc::inventory_command,"unexpected capability fixture request");
-                std::lock_guard<std::mutex> lock(wire_mutex);return RpcResponse{0,inventory_wire};
-            });fixture.start();
-            NetworkClient client(fixture.endpoint(),1000);
-            set_wire(prefix.str()+" 1");check(client.inventory(fixture.incarnation()).result_lease_protocol==1,"inventory v3 capability lost");
-            set_wire(prefix.str());rejects([&]{client.inventory(fixture.incarnation());});
-            set_wire(prefix.str()+" invalid");rejects([&]{client.inventory(fixture.incarnation());});
-            set_wire(prefix.str()+" 1 trailing");rejects([&]{client.inventory(fixture.incarnation());});
-            auto older=prefix.str();older.replace(0,std::string("CSPARK_WORKER_INVENTORY 3").size(),"CSPARK_WORKER_INVENTORY 2");
-            set_wire(older);check(client.inventory(fixture.incarnation()).result_lease_protocol==0,"inventory v2 guessed result capability");
-            auto pushed=prefix.str();pushed.replace(0,std::string("CSPARK_WORKER_INVENTORY 3").size(),"CSPARK_WORKER_INVENTORY 4");
-            set_wire(pushed+" 1 1");check(client.inventory(fixture.incarnation()).task_status_protocol==1,"inventory v4 lost task status capability");
-            set_wire(pushed+" 1");rejects([&]{client.inventory(fixture.incarnation());});
-            auto sequenced=pushed;sequenced.replace(sequenced.find(" 4 ")+1,1,"5");
-            check(test_fixture::decode_fixture_worker_inventory(sequenced+" 1 1 17").snapshot_sequence==17,"inventory v5 lost snapshot order");
-            rejects([&]{test_fixture::decode_fixture_worker_inventory(sequenced+" 1 1 0");});
-            rejects([&]{test_fixture::decode_fixture_worker_inventory(sequenced+" 1 1");});
-            set_wire(pushed+" 1 2");rejects([&]{client.inventory(fixture.incarnation());});
-            ClusterRegistry registry(60000,1000);
-            auto old_task = prefix.str(); const auto capability = old_task.find(" 5 10 ");
-            check(capability != std::string::npos,"missing Task capability fixture"); old_task.replace(capability,6," 4 10 ");
-            set_wire(old_task+" 1");rejects([&]{registry.register_worker("cap-worker",fixture.incarnation(),fixture.endpoint());});
-            auto old_engine=prefix.str();
-            old_engine.replace(old_engine.find("v2.0.0"),6,"v1.4.3");
-            set_wire(old_engine+" 1");rejects([&]{registry.register_worker("cap-worker",fixture.incarnation(),fixture.endpoint());});
-            auto old_hash=prefix.str();
-            old_hash.replace(old_hash.find("duckdb_hash_2_0_0"),std::string("duckdb_hash_2_0_0").size(),"duckdb_hash_1_4_3");
-            set_wire(old_hash+" 1");rejects([&]{registry.register_worker("cap-worker",fixture.incarnation(),fixture.endpoint());});
-            auto old_remote=prefix.str();old_remote.replace(capability,6," 5 9 ");
-            set_wire(old_remote+" 1");rejects([&]{registry.register_worker("cap-worker",fixture.incarnation(),fixture.endpoint());});
-            set_wire(prefix.str()+" 1");
-            const auto registration=registry.register_worker("cap-worker",fixture.incarnation(),fixture.endpoint());
-            auto upgraded=prefix.str();upgraded.replace(capability,6," 6 10 ");
-            set_wire(upgraded+" 1");rejects([&]{registry.heartbeat("cap-worker",fixture.incarnation(),registration);});
-            set_wire(prefix.str()+" 2");rejects([&]{registry.heartbeat("cap-worker",fixture.incarnation(),registration);});
-        }
+        inventory_capabilities(root/"capability-worker");
         std::string stable,old_incarnation;
         {
             WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker"); worker.start();
