@@ -7,7 +7,7 @@
 
 namespace cspark {
 struct MaterializedShuffleBlock;
-using UploadIntent = std::function<void(const ResultManifest &)>;
+using UploadIntent = std::function<void(const ResultManifest &, const std::string &, uint64_t)>;
 // Writes files and manifest together in a temporary directory, then publishes the directory.
 class DuckDBExecutor;
 class BlockSinkFactory;

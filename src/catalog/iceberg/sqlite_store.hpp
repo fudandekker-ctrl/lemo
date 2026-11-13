@@ -77,10 +77,12 @@ class SqliteStore final : public iceberg::sql::CatalogStore {
     struct UploadCandidate {
         std::string ns, table;
         Object object;
-        std::string verified_identity;
+        std::string verified_identity, inode;
     };
     iceberg::Result<bool> reserve_partition_uploads(std::string_view root,std::string_view worker,
                                                     const std::vector<Object> &);
+    iceberg::Result<bool> bind_partition_upload_inode(std::string_view root,std::string_view worker,
+                                                       std::string_view path,std::string_view inode);
     iceberg::Result<std::vector<UploadCandidate>> pending_partition_uploads();
     iceberg::Status progress_partition_upload(std::string_view path,std::string_view verified_identity,bool done);
     struct AbortedObject {

@@ -1438,6 +1438,12 @@ struct Service::Impl : wire::Metadata::CallbackService {
                                   const std::shared_ptr<SqliteStore> &store) {
         const auto &object=candidate.object;
         const auto &storage=maintenance_warehouse;
+        if(!candidate.inode.empty()) {
+            require(!take(store->is_pinned(object.path)),"upload recovery object is pinned");
+            const auto done=storage->remove_closed_upload_inode(object.path,candidate.inode);
+            take(store->progress_partition_upload(object.path,{},done));
+            return;
+        }
         WarehouseIdentity before;
         try {
             before=storage->inspect(object.path);
@@ -2137,6 +2143,31 @@ struct Service::Impl : wire::Metadata::CallbackService {
             Command call;call.action="cancel-read";call.table=protobuf::from_wire(request->table());
             call.transaction_id=request->transaction_id();(void)execute(call);
         });},RpcDispatch::Lifecycle);
+    }
+    grpc::ServerUnaryReactor *BindAttemptUploadInode(grpc::CallbackServerContext *context,
+        const wire::MetadataUploadInode *request, wire::Empty *) override {
+        return rpc_server->dispatch(context,[this,request] {checked([&] {
+            require(request->ByteSizeLong()<=16384 && !request->worker().empty() &&
+                    request->file_id()>16384 && request->file_id()<=9007199254740991ULL,
+                    "invalid managed upload inode binding");
+            const auto &root=request->root();
+            require(warehouse->remote() && root.ends_with("-file-0.parquet"),"invalid partition Attempt root");
+            warehouse->check(root);
+            warehouse->check(request->path());
+            const auto inode=std::to_string(request->file_id());
+            require(warehouse->identity(request->path()).ends_with(":"+inode),
+                    "HDFS CREATE inode differs from warehouse identity");
+            std::shared_lock guard(catalog_changes);
+            for(const auto &catalog:manager->list()) {
+                if(!catalog.managed || !root.starts_with(warehouse->location()+"/"+catalog.id+"/.tables/"))continue;
+                SqliteStore owner(database,catalog.id);
+                take(owner.Initialize());
+                if(take(owner.bind_partition_upload_inode(root,request->worker(),request->path(),
+                                                           inode)))return;
+                break;
+            }
+            throw MetadataError(MetadataErrorCode::NotFound,"partition upload has no registered intent");
+        });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *RegisterAttemptUploads(grpc::CallbackServerContext *context,
         const wire::MetadataUploadIntent *request, wire::Empty *) override {

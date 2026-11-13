@@ -162,6 +162,8 @@ class MetadataClient {
     void record_write_attempt(const MetadataWrite &, const MetadataFile &, const std::string &worker, bool closed,
                               const std::string &previous_worker, int timeout_ms,
                               const CancellationContext &);
+    void bind_attempt_upload_inode(const std::string &root, const std::string &worker,
+                                   const std::string &path, uint64_t file_id);
     void register_attempt_uploads(const std::string &root,const std::string &worker,const std::vector<MetadataFile> &);
     void record_partition_attempt(const MetadataWrite &, const MetadataFile &root, const std::string &worker,
                                   const std::string &previous_worker, const std::vector<MetadataFile> &,

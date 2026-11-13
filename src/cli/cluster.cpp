@@ -498,14 +498,19 @@ bool run_cluster_cli(int argc,char **argv) {
             } else throw std::invalid_argument("unknown Worker membership option");
         }
         auto worker = std::make_unique<cspark::WorkerServer>(bind,advertise,argv[4]);
-        worker->set_upload_registrar([](const auto &table,const auto &worker_identity,const auto &manifest) {
+        worker->set_upload_registrar([](const auto &table,const auto &worker_identity,const auto &manifest, const std::string &path, uint64_t file_id) {
             const auto &id=manifest.identity;
-            std::vector<cspark::MetadataFile> files;
-            for(const auto &file:manifest.outputs)
-                files.push_back({id.query_id,id.stage_id,id.task_id,id.attempt_id,file.uri,file.rows,file.bytes,file.sha256});
             try {
-                cspark::MetadataClient(cspark::Endpoint::parse(table.upload_registry)).register_attempt_uploads(
-                    cspark::table_candidate_uri(table,id),worker_identity,files);
+                cspark::MetadataClient client(cspark::Endpoint::parse(table.upload_registry));
+                const auto root=cspark::table_candidate_uri(table,id);
+                if(file_id) {
+                    client.bind_attempt_upload_inode(root,worker_identity,path,file_id);
+                    return;
+                }
+                std::vector<cspark::MetadataFile> files;
+                for(const auto &file:manifest.outputs)
+                    files.push_back({id.query_id,id.stage_id,id.task_id,id.attempt_id,file.uri,file.rows,file.bytes,file.sha256});
+                client.register_attempt_uploads(root,worker_identity,files);
             } catch(const cspark::MetadataError &error) {
                 if(error.code==cspark::MetadataErrorCode::Unknown || error.code==cspark::MetadataErrorCode::IO)
                     throw cspark::NetworkError(error.what());

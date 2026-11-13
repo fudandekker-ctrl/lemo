@@ -100,6 +100,9 @@ WarehouseIdentity Warehouse::inspect(const std::string &uri) const {
 }
 bool Warehouse::closed(const std::string &uri) const {
     check(uri);
+    return hdfs_closed(uri);
+}
+bool Warehouse::hdfs_closed(const std::string &uri) const {
     require(remote(),"close status requires HDFS");
     google::protobuf::Struct response;
     require(google::protobuf::util::JsonStringToMessage(hdfs_->located_blocks_json(uri),&response).ok(),
@@ -166,6 +169,25 @@ void Warehouse::publish(const std::string &uri, const fs::path &source) const {
     // A preflight exists() races with CREATE, and reopening our own closed output
     // is not part of the native FileIO write contract. Never replay an unknown PUT.
     hdfs_->create_result(uri, source);
+}
+bool Warehouse::remove_closed_upload_inode(const std::string &uri, const std::string &inode) const {
+    check(uri);
+    require(remote() && !inode.empty() && inode.find_first_not_of("0123456789")==std::string::npos,
+            "invalid HDFS upload inode");
+    const auto alias=uri.substr(0,uri.find('/',7))+"/.reserved/.inodes/"+inode;
+    try {
+        (void)hdfs_->status_json(alias);
+    } catch(const HdfsObjectNotFound &) {
+        return true;
+    }
+    try {
+        if(!status(uri).second.ends_with(":"+inode))return false;
+    } catch(const HdfsObjectNotFound &) {
+        return false;
+    }
+    if(!hdfs_closed(alias))return false;
+    hdfs_->delete_result(alias);
+    return true;
 }
 void Warehouse::remove(const std::string &uri) const {
     check(uri);

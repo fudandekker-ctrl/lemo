@@ -14,6 +14,7 @@ public:
     NativeHdfsWriter(const NativeHdfsWriter &)=delete;
     NativeHdfsWriter &operator=(const NativeHdfsWriter &)=delete;
     void ready();
+    uint64_t file_id() const;
     void append(const void *,uint64_t);
     void close();
     void request_stop();

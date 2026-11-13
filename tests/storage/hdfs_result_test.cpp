@@ -118,6 +118,7 @@ void cspark_hdfs_cancel(CsparkWriter *writer) {
 }
 const char *cspark_hdfs_error(const CsparkWriter *writer){return writer->error.c_str();}
 bool cspark_hdfs_drained(const CsparkWriter *writer){return writer->drained;}
+uint64_t cspark_hdfs_file_id(const CsparkWriter *writer){return writer->owned ? 16385 : 0;}
 bool cspark_hdfs_owned(const CsparkWriter *writer){return writer->owned;}
 bool cspark_hdfs_uncertain(const CsparkWriter *writer){return writer->uncertain;}
 void cspark_hdfs_free(CsparkWriter *writer){

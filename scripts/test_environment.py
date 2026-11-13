@@ -49,7 +49,7 @@ def default_jobs(cpus=None, memory=None):
             memory = (int(subprocess.check_output(['sysctl', '-n', 'hw.memsize'], text=True))
                       if platform.system() == 'Darwin' else
                       os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES'))
-        except (OSError, ValueError):
+        except (OSError, ValueError, subprocess.CalledProcessError):
             memory = 4 * 1024**3
     slots = max(1, memory // (2 * 1024**3))
     return min(8, cpus, slots), min(12, cpus, slots)

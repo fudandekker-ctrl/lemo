@@ -9,6 +9,7 @@ struct CsparkStatus {
     done: bool,
     result: Result<(), String>,
     owned: bool,
+    file_id: u64,
     uncertain: bool,
     drained: bool,
 }
@@ -55,7 +56,7 @@ impl CsparkWriter {
 #[no_mangle]
 pub unsafe extern "C" fn cspark_hdfs_new(url:*const c_char, config:*const c_char, user:*const c_char, path:*const c_char)->*mut CsparkWriter {
     let text=|p:*const c_char|{let s=unsafe{CStr::from_ptr(p)}.to_string_lossy().into_owned();if s.is_empty(){None}else{Some(s)}};
-    let control=Arc::new(CsparkControl{status:Mutex::new(CsparkStatus{done:false,result:Ok(()),owned:false,uncertain:false,drained:false}),changed:Condvar::new(),cancelled:AtomicBool::new(false)});
+    let control=Arc::new(CsparkControl{status:Mutex::new(CsparkStatus{done:false,result:Ok(()),owned:false,file_id:0,uncertain:false,drained:false}),changed:Condvar::new(),cancelled:AtomicBool::new(false)});
     let (tx,mut rx)=tokio::sync::mpsc::unbounded_channel();
     let result=Box::new(CsparkWriter{control:control.clone(),commands:tx,error:Mutex::new(CString::new("").unwrap())});
     let url=text(url);let config=text(config);let user=text(user);let path=text(path).unwrap_or_default();
@@ -78,7 +79,7 @@ pub unsafe extern "C" fn cspark_hdfs_new(url:*const c_char, config:*const c_char
                     let options=WriteOptions::default().overwrite(false).create_parent(true);
                     control.status.lock().unwrap().uncertain=true;
                     let mut writer=client.inner.create(&path,options).await.map_err(|e|e.to_string())?;
-                    {let mut state=control.status.lock().unwrap();state.owned=true;state.uncertain=false;}
+                    {let mut state=control.status.lock().unwrap();state.file_id=writer.cspark_file_id();state.owned=true;state.uncertain=false;}
                     control.complete(Ok(()));
                     while let Some(command)=rx.recv().await {
                         if control.cancelled.load(Ordering::Acquire){break;}
@@ -130,6 +131,8 @@ pub unsafe extern "C" fn cspark_hdfs_error(p:*const CsparkWriter)->*const c_char
 #[no_mangle]
 pub unsafe extern "C" fn cspark_hdfs_drained(p:*const CsparkWriter)->bool {unsafe{&*p}.control.status.lock().unwrap().drained}
 #[no_mangle]
+pub unsafe extern "C" fn cspark_hdfs_file_id(p:*const CsparkWriter)->u64 {unsafe{&*p}.control.status.lock().unwrap().file_id}
+#[no_mangle]
 pub unsafe extern "C" fn cspark_hdfs_owned(p:*const CsparkWriter)->bool {unsafe{&*p}.control.status.lock().unwrap().owned}
 #[no_mangle]
 pub unsafe extern "C" fn cspark_hdfs_free(p:*mut CsparkWriter) {if !p.is_null(){drop(unsafe{Box::from_raw(p)});}}
@@ -144,7 +147,7 @@ mod completion_cancellation_contract {
     #[test]
     fn cspark_cancel_serializes_with_wait_predicate_to_prevent_lost_wakeup() {
         let control=Arc::new(CsparkControl {
-            status:Mutex::new(CsparkStatus {done:false,result:Ok(()),owned:true,uncertain:false,drained:false}),
+            status:Mutex::new(CsparkStatus {done:false,result:Ok(()),owned:true,file_id:0,uncertain:false,drained:false}),
             changed:Condvar::new(),cancelled:AtomicBool::new(false),
         });
         let (tx,_rx)=tokio::sync::mpsc::unbounded_channel();
@@ -167,7 +170,7 @@ mod completion_cancellation_contract {
     #[tokio::test(start_paused = true)]
     async fn cspark_complete_cancel_returns_without_dropping_native_close_or_peer() {
         let control=Arc::new(CsparkControl {
-            status:Mutex::new(CsparkStatus {done:false,result:Ok(()),owned:true,uncertain:false,drained:false}),
+            status:Mutex::new(CsparkStatus {done:false,result:Ok(()),owned:true,file_id:0,uncertain:false,drained:false}),
             changed:Condvar::new(),cancelled:AtomicBool::new(false),
         });
         let (tx,_rx)=tokio::sync::mpsc::unbounded_channel();

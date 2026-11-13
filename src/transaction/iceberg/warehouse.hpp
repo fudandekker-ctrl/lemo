@@ -26,9 +26,11 @@ public:
     FileFingerprint fingerprint(const std::string &, uint64_t bytes) const;
     void publish(const std::string &, const std::filesystem::path &) const;
     void remove(const std::string &) const;
+    bool remove_closed_upload_inode(const std::string &uri, const std::string &inode) const;
 private:
     Warehouse() = default;
     std::filesystem::path root_;
+    bool hdfs_closed(const std::string &uri) const;
     std::string location_;
     std::string cache_directory_ = "warehouse-cache";
     std::shared_ptr<std::array<std::mutex,64>> cache_locks_ = std::make_shared<std::array<std::mutex,64>>();

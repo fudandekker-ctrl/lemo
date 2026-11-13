@@ -13,6 +13,9 @@
 #include "cspark/storage/storage.hpp"
 #include <cstdlib>
 #include "cspark/storage/hdfs.hpp"
+#include "cspark/storage/hdfs_writer.hpp"
+#include <array>
+#include <fstream>
 #include "cspark/transport/client.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include "cspark/executor/executor.hpp"
@@ -137,7 +140,7 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
     }
     if(spec.table_output && !spec.table_output->upload_registry.empty()) {
         if(!upload_intent)throw std::invalid_argument("managed upload registration unavailable");
-        upload_intent(manifest);
+        upload_intent(manifest,{},0);
         if(provided_executor)provided_executor->check_stopped();
     }
     if(spec.table_output && !spec.table_output->destination.empty()) for(const auto &file:manifest.outputs) {
@@ -145,15 +148,39 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
         const auto check=[&]{if(provided_executor)provided_executor->check_stopped();};
         if(file.uri.rfind("hdfs://",0)==0) {
             const auto env=[](const char *key){const auto v=std::getenv(key);return v?std::string(v):std::string();};
-            auto writer=std::make_shared<WebHdfsReader>(env("CSPARK_HDFS_ENDPOINT"),env("CSPARK_HDFS_AUTHORITY"),env("CSPARK_HDFS_USER"));
             struct UploadStop {
                 DuckDBExecutor *executor;
                 ~UploadStop(){if(executor)executor->set_stop_handler({});}
             } upload_stop{provided_executor};
-            if(provided_executor)provided_executor->set_stop_handler([writer]{writer->request_stop();});
-            // CREATE is exclusive and never retried after an uncertain DataNode response.
-            // A later Attempt has another URI. Query cleanup never deletes table objects.
-            try {writer->create_result(file.uri,source);}
+            try {
+                if(!spec.table_output->upload_registry.empty() && env("CSPARK_HDFS_TABLE_WRITE")=="native") {
+                    validate_hdfs_uri(file.uri);
+                    const auto slash=file.uri.find('/',7);
+                    const auto rpc=env("CSPARK_HDFS_RPC_ENDPOINT");
+                    const auto url=rpc.empty()?file.uri.substr(0,slash):"hdfs://"+rpc;
+                    std::ifstream input(source,std::ios::binary);
+                    if(!input)throw std::runtime_error("cannot open table upload source");
+                    auto writer=std::make_shared<NativeHdfsWriter>(url,env("HADOOP_CONF_DIR"),
+                                                                  env("CSPARK_HDFS_USER"),file.uri.substr(slash));
+                    if(provided_executor)provided_executor->set_stop_handler([writer]{writer->request_stop();});
+                    writer->ready();
+                    const auto file_id=writer->file_id();
+                    if(!file_id)throw std::runtime_error("missing HDFS CREATE inode");
+                    upload_intent(manifest,file.uri,file_id);
+                    std::array<char,65536> buffer;
+                    while(input.read(buffer.data(),buffer.size()) || input.gcount()>0) {
+                        check();
+                        writer->append(buffer.data(),static_cast<uint64_t>(input.gcount()));
+                    }
+                    if(input.bad() || !input.eof())throw std::runtime_error("cannot read table upload source");
+                    writer->close();
+                } else {
+                    auto writer=std::make_shared<WebHdfsReader>(env("CSPARK_HDFS_ENDPOINT"),
+                                                               env("CSPARK_HDFS_AUTHORITY"),env("CSPARK_HDFS_USER"));
+                    if(provided_executor)provided_executor->set_stop_handler([writer]{writer->request_stop();});
+                    writer->create_result(file.uri,source);
+                }
+            }
             catch(const std::exception &e) {
                 check();
                 // Storage publication failure is retryable infrastructure, not a SQL error.

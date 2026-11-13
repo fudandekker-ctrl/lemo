@@ -387,6 +387,14 @@ int main(int argc, char **argv) {
               "upload inventory replay changed its cardinality");
         check(!multi_store.record_attempt(multi,"part-loser-0","new",-1,"","worker-b"),
               "registered uploads allowed Busy transfer");
+        check(!multi_store.bind_partition_upload_inode("part-loser-0","wrong","part-loser-0","16385"),
+              "foreign Worker bound an upload inode");
+        check(unwrap(multi_store.bind_partition_upload_inode("part-loser-0","worker-b","part-loser-0","16385")),
+              "upload inode binding failed");
+        check(unwrap(multi_store.bind_partition_upload_inode("part-loser-0","worker-b","part-loser-0","16385")),
+              "upload inode binding was not replayable");
+        check(!multi_store.bind_partition_upload_inode("part-loser-0","worker-b","part-loser-0","16386"),
+              "upload inode changed on replay");
         check(unwrap(multi_store.pending_partition_uploads()).empty(),"active upload was eligible for recovery");
         check(!multi_store.close_partition_attempt(multi,"part-winner-0","wrong",winner_files),"foreign Worker closed inventory");
         ok(multi_store.close_partition_attempt(multi,"part-winner-0","worker-a",winner_files));
@@ -396,7 +404,8 @@ int main(int argc, char **argv) {
         SqliteStore resumed_multi(database,"local",multi);
         ok(resumed_multi.Initialize());
         const auto recoverable=unwrap(resumed_multi.pending_partition_uploads());
-        check(recoverable.size()==2 && recoverable.front().object.path=="part-loser-0",
+        check(recoverable.size()==2 && recoverable.front().object.path=="part-loser-0" &&
+              recoverable.front().inode=="16385" && recoverable.back().inode.empty(),
               "only discarded uploads must survive in the recovery queue");
         ok(resumed_multi.progress_partition_upload("part-loser-0",{},false));
         ok(resumed_multi.progress_partition_upload("part-loser-0","100:123",false));

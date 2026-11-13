@@ -336,6 +336,12 @@ message MetadataBeginReadTransactionRequest {
 }
 message MetadataReadTransactionRequest { MetadataTable table = 1; string transaction_id = 2; }
 message MetadataWriteAttempt { MetadataWrite write = 1; MetadataFile file = 2; string worker = 3; bool closed = 4; string previous_worker = 5; bool partitioned = 6; repeated MetadataFile closed_files = 7; }
+message MetadataUploadInode {
+  string root = 1;
+  string worker = 2;
+  string path = 3;
+  uint64 file_id = 4;
+}
 message MetadataUploadIntent { string root = 1; string worker = 2; repeated MetadataFile files = 3; }
 message MetadataSealRequest { MetadataWrite write = 1; repeated MetadataFile files = 2; }
 message MetadataLayoutRequest { MetadataTable table = 1; string metadata_uri = 2; }
@@ -421,6 +427,7 @@ service Metadata {
   rpc CancelReadAcquisition(.cspark.wire.MetadataReadTransactionRequest) returns (.cspark.wire.Empty);
   rpc BeginWrite(.cspark.wire.MetadataWrite) returns (.cspark.wire.Empty);
   rpc RecordWriteAttempt(.cspark.wire.MetadataWriteAttempt) returns (.cspark.wire.Empty);
+  rpc BindAttemptUploadInode(.cspark.wire.MetadataUploadInode) returns (.cspark.wire.Empty);
   rpc RegisterAttemptUploads(.cspark.wire.MetadataUploadIntent) returns (.cspark.wire.Empty);
   rpc SealWrite(.cspark.wire.MetadataSealRequest) returns (.cspark.wire.Empty);
   rpc CommitWrite(.cspark.wire.MetadataWrite) returns (.cspark.wire.MetadataRead);

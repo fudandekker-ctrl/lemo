@@ -103,6 +103,9 @@ Status SqliteStore::Initialize() {
             "CREATE TABLE IF NOT EXISTS ice_partition_uploads(catalog TEXT NOT NULL,root TEXT NOT NULL,"
             "path TEXT NOT NULL,bytes INTEGER NOT NULL,sha256 TEXT NOT NULL,verified TEXT NOT NULL DEFAULT '',"
             "done INTEGER NOT NULL DEFAULT 0,tries INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(catalog,path))"));
+        ICEBERG_RETURN_UNEXPECTED(exec(
+            "CREATE TABLE IF NOT EXISTS ice_partition_upload_inodes(catalog TEXT NOT NULL,"
+            "path TEXT NOT NULL,inode TEXT NOT NULL,PRIMARY KEY(catalog,path))"));
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE INDEX IF NOT EXISTS ice_partition_upload_root "
             "ON ice_partition_uploads(catalog,root)"));
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE INDEX IF NOT EXISTS ice_partition_upload_pending "
@@ -1011,10 +1014,39 @@ Result<bool> SqliteStore::reserve_partition_uploads(std::string_view root,std::s
     if(!status)return unexpected(status.error());
     return found;
 }
+Result<bool> SqliteStore::bind_partition_upload_inode(std::string_view root,std::string_view worker,
+    std::string_view path,std::string_view inode) {
+    bool found=false;
+    auto status=RunInTransaction([&]() -> Status {
+        try {
+            Statement owner(db_,"SELECT a.worker,w.state,a.discarded,a.closed,u.done "
+                "FROM ice_partition_uploads u JOIN ice_write_attempts a ON a.catalog=u.catalog AND a.path=u.root "
+                "JOIN ice_operations w ON w.catalog=a.catalog AND w.operation=a.operation "
+                "WHERE u.catalog=? AND u.root=? AND u.path=?");
+            owner.bind(1,catalog_);owner.bind(2,root);owner.bind(3,path);
+            if(!owner.next())return {};
+            found=true;
+            if(owner.text(0)!=worker || owner.text(1)!="preparing" || owner.integer(2) || owner.integer(3) || owner.integer(4))
+                return ValidationFailed("inode binding requires an active registered Attempt");
+            Statement old(db_,"SELECT inode FROM ice_partition_upload_inodes WHERE catalog=? AND path=?");
+            old.bind(1,catalog_);old.bind(2,path);
+            if(old.next()) {
+                if(old.text(0)!=inode)return ValidationFailed("upload inode changed");
+                return {};
+            }
+            Statement insert(db_,"INSERT INTO ice_partition_upload_inodes(catalog,path,inode) VALUES(?,?,?)");
+            insert.bind(1,catalog_);insert.bind(2,path);insert.bind(3,inode);insert.next();
+            return {};
+        } catch(const SqlError &e) {return error(e);}
+    });
+    if(!status)return unexpected(status.error());
+    return found;
+}
 Result<std::vector<SqliteStore::UploadCandidate>> SqliteStore::pending_partition_uploads() {
     std::lock_guard lock(mutex_);
     try {
-        Statement rows(db_,"SELECT w.ns,w.name,u.path,u.bytes,u.sha256,u.verified FROM ice_partition_uploads u "
+        Statement rows(db_,"SELECT w.ns,w.name,u.path,u.bytes,u.sha256,u.verified,COALESCE(i.inode,'') FROM ice_partition_uploads u "
+            "LEFT JOIN ice_partition_upload_inodes i ON i.catalog=u.catalog AND i.path=u.path "
             "JOIN ice_write_attempts a ON a.catalog=u.catalog AND a.path=u.root "
             "JOIN ice_operations w ON w.catalog=a.catalog AND w.operation=a.operation "
             "LEFT JOIN ice_objects o ON o.catalog=u.catalog AND o.path=u.path "
@@ -1023,7 +1055,7 @@ Result<std::vector<SqliteStore::UploadCandidate>> SqliteStore::pending_partition
         rows.bind(1,catalog_);
         std::vector<UploadCandidate> result;
         while(rows.next())result.push_back({rows.text(0),rows.text(1),
-            {rows.text(2),rows.integer(3),rows.text(4)},rows.text(5)});
+            {rows.text(2),rows.integer(3),rows.text(4)},rows.text(5),rows.text(6)});
         return result;
     } catch(const SqlError &e) {return error(e);}
 }

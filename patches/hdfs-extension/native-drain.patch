@@ -166,11 +166,13 @@
  
  fn io_error(error: HdfsError) -> io::Error {
      io::Error::other(error)
-@@ -382,7 +384,17 @@
+@@ -382,7 +384,19 @@
          Ok(self.block_writer.as_mut().unwrap())
      }
  
 -    pub async fn write_bytes(&mut self, mut buf: Bytes) -> Result<usize> {
++    pub fn cspark_file_id(&self) -> u64 { self.status.file_id }
++
 +    pub async fn abort_and_join(&mut self) {
 +        if let Some(mut writer) = self.block_writer.take() { writer.abort_and_join().await; }
 +    }
@@ -185,7 +187,7 @@
          let bytes_to_write = buf.len();
          while !buf.is_empty() {
              let block_writer = self.get_block_writer().await?;
-@@ -403,33 +415,14 @@
+@@ -403,33 +417,14 @@
                  None
              };
  

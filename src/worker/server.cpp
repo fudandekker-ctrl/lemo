@@ -1162,12 +1162,12 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             try {
                 node->execute(spec, *executor, write_mode, &written_hashes, runtime_inputs,*entry->log_context,
                     output_mode==MaterializedShuffleMode::Consolidated,&written_blocks,
-                    [&](const ResultManifest &manifest) {
+                    [&](const ResultManifest &manifest, const std::string &path, uint64_t file_id) {
                         require(bool(upload_registrar),"managed upload registrar is unavailable");
                         std::ostringstream identity;
                         identity<<std::quoted(transport.endpoint().str())<<' '<<std::quoted(session)<<' '
                                 <<std::quoted(entry->registration);
-                        upload_registrar(*spec.table_output,identity.str(),manifest);
+                        upload_registrar(*spec.table_output,identity.str(),manifest,path,file_id);
                     });
             } catch(...) {
                 // A selected-block fetch failure keeps its recovery identity,

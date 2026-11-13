@@ -136,6 +136,15 @@ void MetadataClient::record_write_attempt(const MetadataWrite &write, const Meta
     request.set_previous_worker(previous_worker);
     (void)exchange<wire::Empty>(endpoint_, request, &wire::Metadata::Stub::RecordWriteAttempt, timeout_ms, cancelled);
 }
+void MetadataClient::bind_attempt_upload_inode(const std::string &root, const std::string &worker,
+                                               const std::string &path, uint64_t file_id) {
+    wire::MetadataUploadInode request;
+    request.set_root(root);
+    request.set_worker(worker);
+    request.set_path(path);
+    request.set_file_id(file_id);
+    (void)exchange<wire::Empty>(endpoint_,request,&wire::Metadata::Stub::BindAttemptUploadInode,3000);
+}
 void MetadataClient::register_attempt_uploads(const std::string &root,const std::string &worker,
                                               const std::vector<MetadataFile> &files) {
     wire::MetadataUploadIntent request;

@@ -11,6 +11,7 @@ int cspark_hdfs_close(CsparkWriter *);
 void cspark_hdfs_cancel(CsparkWriter *);
 const char *cspark_hdfs_error(const CsparkWriter *);
 bool cspark_hdfs_drained(const CsparkWriter *);
+uint64_t cspark_hdfs_file_id(const CsparkWriter *);
 bool cspark_hdfs_owned(const CsparkWriter *);
 bool cspark_hdfs_uncertain(const CsparkWriter *);
 void cspark_hdfs_free(CsparkWriter *);
@@ -45,6 +46,13 @@ NativeHdfsWriter::~NativeHdfsWriter()=default;
 void NativeHdfsWriter::ready() {
 #ifdef CSPARK_WITH_HDFS_WRITER
     impl_->require(cspark_hdfs_ready(impl_->writer));
+#endif
+}
+uint64_t NativeHdfsWriter::file_id() const {
+#ifdef CSPARK_WITH_HDFS_WRITER
+    return cspark_hdfs_file_id(impl_->writer);
+#else
+    return 0;
 #endif
 }
 void NativeHdfsWriter::append(const void *data,uint64_t bytes) {
