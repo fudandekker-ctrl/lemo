@@ -958,6 +958,8 @@ Range 证据包含边界生产身份、键方向/NULL 规则及桶顺序；仅�
 
 `physical_fragment.cpp` 从 Prepared 节点构造请求，统一核对编码结果的 Schema、端口双射、Hash 键、广播角色、TopN 与 Range 合同。规划期端口不假设等于编码器端口；编译完成后显式重映射分区输入。`compile_execution_regions` 为计算模板编码，按完整内部连接及 read-group 复用组合模板，并在已固定的分区映射与输出布局上完成共享多输出拼装；全过程不创建可调度 Task，返回只含模板、variant 与分区绑定的 move-only `CompiledExecutionPlan`；独立 `expand_execution_tasks` 仅将其展开为最终 Stage/PlanTask，不调用编码器或选择组合边界。编译期头部使用专用值类型，不借用含 Stage 的 ExecutionPlan。输出图经既有完整校验，AQE 读取组从最终图重新推导；编码/核验失败不交付半成品，不触发调度或改变恢复状态。
 
+最终执行区域确定后，`expand_execution_tasks` 按生产者在前的拓扑顺序为初始执行图分配查询内连续 Stage ID，从 0 开始。同一时刻可编号的区域沿用编译顺序。生产者坐标、结果 Stage 和 lowering trace 同步映射，原生模板内部计算身份独立保留。派发、重试和 AQE 修订按已发布的 Stage ID 关联，不重新编号。这个规则只用于新编译的初始执行图，已有保存计划按原编号读取。
+
 单次叶片段编码在同一独立连接上完成本地来源注册、输入重绑和序列化，不跨编码请求复用连接或来源状态。共享多输出拼装先按原分区遍历选取计算 variant，缓存命中时复用不可变计算内容；每个分区仍重新生成 Task 输入/输出绑定，只有未命中时才复制、重映射和校验融合图。
 
 <a id="native-region-cut-copy-cost"></a>

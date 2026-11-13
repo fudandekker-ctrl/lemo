@@ -322,6 +322,8 @@ void verify_default_execution_regions(const TableCatalog &tables) {
     const auto local = compile_native_query(scan,tables,3,options);
     check(local.stages.size() == 1 && local.stages.front().exchanges.empty() &&
         is_native_region(*local.stages.front().native_fragment), "Source/Project must execute in one default Stage");
+    check(local.stages.front().id == 0 && local.result_stage == 0,
+        "single compiled Stage must be numbered zero");
     const auto single_region = decode_native_region(*local.stages.front().native_fragment);
     check(single_region.outputs.size()==1 && single_region.outputs[0].port==0 &&
         single_region.outputs[0].node==single_region.nodes.size() &&
@@ -441,6 +443,24 @@ void verify_default_execution_regions(const TableCatalog &tables) {
     auto join = test::join_query_fixture(tables,"l","r"); options.auto_broadcast = false;
     const auto joined = compile_native_query(join,tables,3,options);
     check(joined.stages.size() == 3,"two Hash Exchanges and their Join should form three Stages");
+    const auto wire = encode_plan(joined, "stage-numbering");
+    const auto decoded = decode_plan(wire, "stage-numbering");
+    check(decoded.result_stage == 2 && decoded.stages.size() == 3,
+        "compiled result Stage identity did not survive plan round trip");
+    const auto explanation = describe_plan(decoded);
+    const auto first = explanation.find("\nstage 0 ");
+    const auto second = explanation.find("\nstage 1 ");
+    const auto third = explanation.find("\nstage 2 ");
+    check(first < second && second < third && third != std::string::npos,
+        "EXPLAIN must list compiled Stages in numbered order");
+    for (size_t i = 0; i < decoded.stages.size(); ++i) {
+        const auto &stage = decoded.stages[i];
+        check(stage.id == i, "compiled Stage IDs must be contiguous in dependency order");
+        for (const auto &task : stage.tasks)
+            for (const auto &input : task.inputs)
+                if (input.producer)
+                    check(input.producer->stage_id < stage.id, "producer must precede its consumer Stage");
+    }
     std::cout << "PASS default execution regions and mandatory boundary contracts" << std::endl;
 }
 void verify_task_boundary_codecs(const ExecutionPlan &plan) {

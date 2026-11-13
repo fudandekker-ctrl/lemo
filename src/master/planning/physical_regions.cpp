@@ -371,15 +371,56 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
 LoweringResult expand_execution_tasks(CompiledExecutionPlan compiled) {
     auto result = std::move(compiled.metadata_);
     require(result.execution.stages.empty(), "native compiler produced schedulable Stages");
-    for (auto &region : compiled.regions_) {
+    auto &regions = compiled.regions_;
+    std::map<uint32_t, size_t> positions;
+    for (size_t i = 0; i < regions.size(); ++i)
+        require(positions.emplace(regions[i].id, i).second, "duplicate compiled region identity");
+    std::vector<std::vector<size_t>> consumers(regions.size());
+    std::vector<size_t> remaining_parents(regions.size());
+    std::set<size_t> ready;
+    for (size_t i = 0; i < regions.size(); ++i) {
+        std::set<size_t> parents;
+        for (const auto &partition : regions[i].partitions)
+            for (const auto &input : partition.inputs)
+                if (input.producer) parents.insert(positions.at(input.producer->stage_id));
+        for (auto parent : parents) consumers[parent].push_back(i);
+        remaining_parents[i] = parents.size();
+        if (parents.empty()) ready.insert(i);
+    }
+    // Preserve the compiler's order among ready regions. Internal computation
+    // identities stay in the native templates and are independent of Stage IDs.
+    std::vector<size_t> order;
+    std::vector<uint32_t> stage_ids(regions.size());
+    while (!ready.empty()) {
+        const auto i = *ready.begin();
+        ready.erase(ready.begin());
+        stage_ids[i] = static_cast<uint32_t>(order.size());
+        order.push_back(i);
+        for (auto child : consumers[i])
+            if (--remaining_parents[child] == 0) ready.insert(child);
+    }
+    require(order.size() == regions.size(), "cyclic compiled region graph");
+    const auto stage_id = [&](uint32_t region) { return stage_ids.at(positions.at(region)); };
+    result.execution.result_stage = stage_id(result.execution.result_stage);
+    for (auto &entry : result.outputs) {
+        auto &output = entry.second;
+        output.stage = stage_id(output.stage);
+        for (auto &partition : output.partitions)
+            for (auto &producer : partition.second) producer.stage_id = stage_id(producer.stage_id);
+    }
+    for (auto &trace : result.traces) trace.stage = stage_id(trace.stage);
+    for (auto index : order) {
+        auto &region = regions[index];
         PlanStage stage;
-        stage.id = region.id;
+        stage.id = stage_ids[index];
         stage.exchanges = std::move(region.exchanges);
         stage.table_output = std::move(region.table_output);
         stage.native_fragment = std::move(region.fragment);
         stage.native_variants = std::move(region.variants);
         stage.checked_computations = std::move(region.checked_computations);
         for (auto &partition : region.partitions) {
+            for (auto &input : partition.inputs)
+                if (input.producer) input.producer->stage_id = stage_id(input.producer->stage_id);
             PlanTask task;
             task.id = partition.id;
             task.inputs = std::move(partition.inputs);

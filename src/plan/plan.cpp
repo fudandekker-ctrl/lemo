@@ -42,8 +42,20 @@ static std::string describe_plan_impl(const ExecutionPlan &plan, const std::vect
         out << "source_snapshot " << std::quoted(snapshot.table_id) << ' ' << snapshot.catalog_revision << ' '
             << snapshot.snapshot_id << ' ' << std::quoted(snapshot.metadata_uri) << '\n';
     out << "result_sql " << std::quoted("SELECT * FROM input") << '\n';
-    for (auto id : order) {
-        const auto &stage = *std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == id; });
+    // Newly compiled plans store Stages in numbered dependency order. Older
+    // plans can retain sparse IDs and use the validated traversal order.
+    bool numbered = true;
+    for (size_t i = 0; numbered && i < plan.stages.size(); ++i) {
+        const auto &stage = plan.stages[i];
+        numbered = stage.id == i;
+        for (const auto &task : stage.tasks)
+            for (const auto &input : task.inputs)
+                if (input.producer && input.producer->stage_id >= stage.id) numbered = false;
+    }
+    for (size_t i = 0; i < order.size(); ++i) {
+        const auto &stage = numbered ? plan.stages[i] : *std::find_if(plan.stages.begin(),
+            plan.stages.end(), [&](const auto &s) { return s.id == order[i]; });
+        const auto id = stage.id;
         if (stage.table_output) out << "table_output port " << stage.table_output->port << " schema "
             << std::quoted(describe_schema(stage.table_output->schema)) << '\n';
         out << "stage " << id;

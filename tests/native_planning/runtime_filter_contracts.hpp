@@ -156,7 +156,7 @@ void verify_runtime_filter(TableCatalog tables,const fs::path &root,WorkerServer
         return out.str();
     };
     std::string unchanged;
-    uint32_t source_stage=0;
+    std::optional<uint32_t> source_stage;
     uint64_t unfiltered_rows=0;
     for(unsigned mode=0;mode<3;++mode) {
         const bool enabled=mode!=0, unavailable=mode==2;
@@ -204,7 +204,7 @@ void verify_runtime_filter(TableCatalog tables,const fs::path &root,WorkerServer
             const auto path=tables.at("l").files.front().string();
             if(input.uri==path || input.uri=="file://"+path)source_stage=stage.id;
         }
-        check(source_stage!=0,"raw fact Scan Stage was not found");
+        check(source_stage.has_value(),"raw fact Scan Stage was not found");
         const auto job=root/(!enabled?"filter-off":unavailable?"filter-unavailable":"filter-on");
         NetworkOptions network;network.aqe_enabled=false;
         {
@@ -218,7 +218,7 @@ void verify_runtime_filter(TableCatalog tables,const fs::path &root,WorkerServer
         const std::regex row_pattern("rows ([0-9]+)");bool found=false;
         while(std::getline(statistics,line)) {
             if(line.find(R"("event":"materialization_ready")")==std::string::npos ||
-                line.find(std::string(R"("stage_id":)")+std::to_string(source_stage)+",")==std::string::npos)continue;
+                line.find(std::string(R"("stage_id":)")+std::to_string(*source_stage)+",")==std::string::npos)continue;
             found=true;
             for(std::sregex_iterator i(line.begin(),line.end(),row_pattern),end;i!=end;++i)produced+=std::stoull((*i)[1]);
         }
@@ -270,10 +270,10 @@ void verify_runtime_filter(TableCatalog tables,const fs::path &root,WorkerServer
             options.optimizer.rules[NativeOptimizerRule::RuntimeFilter]=enabled;options.auto_broadcast_threshold_bytes=8*1024*1024;
             auto plan=compile_native_query(chained,chain,3,options);
             check(!enabled || bool(plan.preparation),"two-hop filter was not installed");
-            uint32_t source_stage=0;
+            std::optional<uint32_t> source_stage;
             for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &in:task.inputs)
                 if(in.uri==chain.at("fact_a").files.front().string() || in.uri=="file://"+chain.at("fact_a").files.front().string())source_stage=stage.id;
-            check(source_stage!=0,"two-hop fact source Stage missing");
+            check(source_stage.has_value(),"two-hop fact source Stage missing");
             const auto job=root/(enabled?"chain-on":"chain-off");
             {NetworkOptions network;network.aqe_enabled=false;test::RegisteredCoordinator coordinator(job,{first.endpoint(),second.endpoint()},network);
                 const auto path=coordinator.execute(plan);auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(path.string())+")");
@@ -281,7 +281,7 @@ void verify_runtime_filter(TableCatalog tables,const fs::path &root,WorkerServer
             std::ifstream input(job/"materializations.log");std::string line;uint64_t count=0;bool found=false;
             const std::regex pattern("rows ([0-9]+)");
             while(std::getline(input,line))if(line.find(R"("event":"materialization_ready")")!=std::string::npos &&
-                line.find(std::string(R"("stage_id":)")+std::to_string(source_stage)+",")!=std::string::npos) {
+                line.find(std::string(R"("stage_id":)")+std::to_string(*source_stage)+",")!=std::string::npos) {
                 found=true;for(std::sregex_iterator it(line.begin(),line.end(),pattern),end;it!=end;++it)count+=std::stoull((*it)[1]);
             }
             check(found,"two-hop source materialization counters missing");produced.push_back(count);
