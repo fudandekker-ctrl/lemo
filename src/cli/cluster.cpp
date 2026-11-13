@@ -68,12 +68,13 @@ bool run_cluster_cli(int argc,char **argv) {
     const std::string command=argv[1];
     if (command=="coordinator-serve") {
         (void)cspark::query_result_storage_root();
-        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --shared-table NAME=FILE | --object-table NAME=URI | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--managed-namespace PG_SCHEMA=CATALOG.NAMESPACE] [--join-strategy auto|shuffle|broadcast-right] [--exchange-reuse on|off] [--reuse-hash-partitioning on|off] [--auto-broadcast on|off] [--auto-broadcast-threshold-bytes N] [--aqe on|off] [--aqe-rule NAME=on|off] [--result-retain-concurrency 1..4] [--task-result-metadata on|off] [--task-definition-reuse on|off] [--broadcast-metadata-reuse on|off]");
+        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --shared-table NAME=FILE | --object-table NAME=URI | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--managed-namespace PG_SCHEMA=CATALOG.NAMESPACE] [--join-strategy auto|shuffle|broadcast-right] [--exchange-reuse on|off] [--reuse-hash-partitioning on|off] [--auto-broadcast on|off] [--auto-broadcast-threshold-bytes N] [--non-equi-broadcast-max-rows N] [--aqe on|off] [--aqe-rule NAME=on|off] [--result-retain-concurrency 1..4] [--task-result-metadata on|off] [--task-definition-reuse on|off] [--broadcast-metadata-reuse on|off]");
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
         cspark::NetworkOptions execution_options;int member_lease_ms=60000;
         cspark::NativeOptimizerOptions native_optimizer;
         cspark::JoinStrategy strategy=cspark::JoinStrategy::Auto;bool strategy_set=false;bool auto_broadcast=true;bool reuse_hash_partitioning=true;bool exchange_reuse=true;bool state_aggregates=true;
         int64_t auto_broadcast_threshold_bytes=10*1024*1024;
+        uint64_t non_equi_broadcast_max_rows=cspark::NativePlanningOptions{}.non_equi_broadcast_max_rows;
         cspark::TableCatalog tables;std::map<std::string,std::string> catalog_tables,managed_namespaces;
         std::map<std::string,std::vector<std::string>> object_tables;
         std::optional<cspark::Endpoint> catalog_endpoint;bool iceberg_metadata=false;
@@ -102,6 +103,12 @@ bool run_cluster_cli(int argc,char **argv) {
                 size_t parsed=0;
                 auto_broadcast_threshold_bytes=std::stoll(value,&parsed);
                 require(parsed==value.size(),"--auto-broadcast-threshold-bytes requires an integer byte count");
+            }
+            else if(option=="--non-equi-broadcast-max-rows") {
+                const auto end = value.data() + value.size();
+                const auto parsed = std::from_chars(value.data(), end, non_equi_broadcast_max_rows);
+                require(parsed.ec == std::errc{} && parsed.ptr == end,
+                    "--non-equi-broadcast-max-rows requires a nonnegative integer");
             }
             else if(option=="--native-optimizer-rule") {
                 const auto equal=value.find('=');require(equal!=std::string::npos,"--native-optimizer-rule requires NAME=on|off");
@@ -291,7 +298,7 @@ bool run_cluster_cli(int argc,char **argv) {
             };
         auto planning_runtime=std::make_shared<cspark::NativePlanningRuntime>(native_optimizer);
         const bool adaptive_coalesce = execution_options.aqe_enabled && execution_options.aqe_rules.coalesce;
-        const auto lower = [read_manager,planning_runtime,fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes,adaptive_coalesce,reuse_hash_partitioning,exchange_reuse,state_aggregates](const cspark::NativeQuery &plan,uint32_t partitions,const std::string &principal,const cspark::PlanningCheck &check_cancelled) {
+        const auto lower = [read_manager,planning_runtime,fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes,non_equi_broadcast_max_rows,adaptive_coalesce,reuse_hash_partitioning,exchange_reuse,state_aggregates](const cspark::NativeQuery &plan,uint32_t partitions,const std::string &principal,const cspark::PlanningCheck &check_cancelled) {
                 const auto scope=read_manager?read_manager->create():std::shared_ptr<cspark::MetadataReadScope>{};
                 try {
                 const auto fixed=[&] { cspark::StartupTrace timing("master","query.fixed_sources");
@@ -304,6 +311,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 native_options.exchange_reuse=exchange_reuse;
                 native_options.adaptive_coalesce=adaptive_coalesce;
                 native_options.auto_broadcast_threshold_bytes=auto_broadcast_threshold_bytes;
+                native_options.non_equi_broadcast_max_rows=non_equi_broadcast_max_rows;
                 check_cancelled();
                 auto compiled=cspark::compile_native_query(plan,fixed,partitions,native_options);
                 compiled.lifecycle=scope;return compiled;

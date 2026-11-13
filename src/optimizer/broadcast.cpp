@@ -53,17 +53,24 @@ DraftPhysicalPlan optimize_physical_plan(DraftPhysicalPlan draft, const Physical
             if(spec.type!=JoinType::Inner && spec.type!=JoinType::Cross) continue;
             BroadcastSelectionInput input;
             input.type=spec.type;
+            std::array<bool, 2> rows_eligible{};
             for(size_t side=0;side<2;++side) {
                 input.ports[side]=node.inputs()[side].port;
                 const auto estimate=estimates.find(node.inputs()[side].producer);
-                if(estimate!=estimates.end())input.bytes[side]=estimate->second.bytes;
+                if (estimate != estimates.end()) {
+                    const auto &stats = estimate->second;
+                    const auto rows = stats.rows ? stats.rows : stats.estimated_rows;
+                    rows_eligible[side] = rows && *rows <= options.non_equi_broadcast_max_rows;
+                    input.bytes[side] = estimate_row_bytes(stats, node.inputs()[side].columns);
+                }
             }
             require(options.join_policy==JoinSelectionPolicy::Auto || options.join_policy==JoinSelectionPolicy::Shuffle ||
                 options.join_policy==JoinSelectionPolicy::BroadcastRight,"unknown Join selection policy");
             std::optional<uint32_t> build_port;
             if(options.join_policy==JoinSelectionPolicy::BroadcastRight)build_port=input.ports[1];
             else if(options.join_policy==JoinSelectionPolicy::Auto && options.auto_broadcast &&
-                options.auto_broadcast_threshold_bytes>=0)build_port=smaller_broadcast_side(input,options,true,true);
+                options.auto_broadcast_threshold_bytes>=0)
+                build_port=smaller_broadcast_side(input,options,rows_eligible[0],rows_eligible[1]);
             spec.cartesian=!build_port;
             if(build_port) {
                 spec.replicated_port=*build_port;

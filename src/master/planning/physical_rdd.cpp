@@ -200,8 +200,21 @@ public:
         if(spec.cartesian) {
             const uint64_t count=uint64_t(c.parent(node,0).partitions.size())*c.parent(node,1).partitions.size();
             require(count > 0,"empty Cartesian partition domain");
-            if (count > max_execution_partitions) throw PlanCapacityExceeded("Cartesian partition pair count " +
-                std::to_string(count) + " exceeds " + std::to_string(max_execution_partitions));
+            if (count > max_execution_partitions) {
+                const auto &estimates = c.prepared.plan().estimates();
+                const auto size = [&](size_t side) {
+                    const auto &port = node.inputs()[side];
+                    const auto found = estimates.find(port.producer);
+                    const auto bytes = found == estimates.end() ? std::nullopt :
+                        estimate_row_bytes(found->second, port.columns);
+                    return bytes ? std::to_string(*bytes) : std::string("unknown");
+                };
+                throw PlanCapacityExceeded("Cartesian partition pair count " + std::to_string(count) +
+                    " exceeds " + std::to_string(max_execution_partitions) + " (" +
+                    std::to_string(c.parent(node,0).partitions.size()) + " x " +
+                    std::to_string(c.parent(node,1).partitions.size()) +
+                    "; estimated input row bytes: left=" + size(0) + ", right=" + size(1) + ")");
+            }
             std::vector<uint32_t> domain(count);std::iota(domain.begin(),domain.end(),0);
             c.add(node,std::move(domain));return;
         }

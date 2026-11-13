@@ -7,8 +7,8 @@ void verify_nested_loop_side_selection(const TableCatalog &tables, const NativeQ
     using Size=std::optional<uint64_t>;
     struct Choice { Size left,right; int side; };
     const std::vector<Choice> choices{{10,1000,0},{1000,10,1},{10,20,0},{20,10,1},
-        {10,10,1},{Size{},10,1},{10,Size{},0},{Size{},Size{},-1},{101,102,-1},{100,101,0}};
-    for(const auto &choice:choices)for(int policy=0;policy<5;++policy) {
+        {10,10,1},{Size{},10,1},{10,Size{},0},{Size{},Size{},-1},{11,12,-1},{10,11,0}};
+    for(const auto &choice:choices)for(int policy=0;policy<6;++policy) {
         PhysicalBuildOptions build_options;
         build_options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide]=false;
         build_options.optimizer.rules[NativeOptimizerRule::JoinOrder]=false;
@@ -19,15 +19,33 @@ void verify_nested_loop_side_selection(const TableCatalog &tables, const NativeQ
                 join=&dynamic_cast<const p::PartitionedNestedLoopJoinNode &>(*entry.second);
         check(join,"side selection fixture lost nested-loop Join");
         const auto original=join->description();const auto spec=join->parameters();const auto id=join->id();
-        for(size_t side=0;side<2;++side) {
-            p::PhysicalEstimate estimate;estimate.bytes=side?choice.right:choice.left;
+        p::PhysicalEstimate one_row;
+        one_row.rows = 1;
+        const auto left_width = p::estimate_row_bytes(one_row, original.inputs[0].columns);
+        const auto right_width = p::estimate_row_bytes(one_row, original.inputs[1].columns);
+        check(left_width && right_width, "side selection fixture requires supported input widths");
+        for (size_t side = 0; side < 2; ++side) {
+            p::PhysicalEstimate estimate;
+            // Swap storage sizes independently of the modeled input size.
+            estimate.bytes = (side + policy) % 2 ? 1 : 1000000;
+            estimate.stored_bytes = estimate.bytes;
+            if (side && choice.right) estimate.estimated_rows = *choice.right * *left_width;
+            if (!side && choice.left) estimate.rows = *choice.left * *right_width;
             build.plan.set_estimate(join->inputs()[side].producer,estimate);
         }
-        p::PhysicalOptimizerOptions options;options.auto_broadcast_threshold_bytes=100;
+        p::PhysicalOptimizerOptions options;
+        options.auto_broadcast_threshold_bytes = 10 * *left_width * *right_width;
         if(policy==1)options.auto_broadcast=false;
         if(policy==2)options.join_policy=p::JoinSelectionPolicy::Shuffle;
         if(policy==3) {options.auto_broadcast=false;options.join_policy=p::JoinSelectionPolicy::BroadcastRight;}
         if(policy==4)options.auto_broadcast_threshold_bytes=-1;
+        // All known fixtures fit this row limit in the byte-limit test.
+        options.non_equi_broadcast_max_rows = 1000 * std::max(*left_width, *right_width);
+        if(policy==5) {
+            // Every nonempty known side fits the byte limit but exceeds the row limit.
+            options.auto_broadcast_threshold_bytes = 1000 * *left_width * *right_width;
+            options.non_equi_broadcast_max_rows = 0;
+        }
         auto optimized=p::optimize_physical_plan(std::move(build.plan),options);
         const auto &selected=dynamic_cast<const p::PartitionedNestedLoopJoinNode &>(optimized.plan().node(id));
         const int expected=policy==3?1:policy==0?choice.side:-1;
@@ -91,9 +109,9 @@ void verify_nested_loop_side_execution(TableCatalog tables,const fs::path &root,
         std::string left_sql=left,right_sql=right;
         if(shape==3) {tables.at("l").files={empty_file};left_sql="read_parquet("+sql_string(empty_file.string())+")";}
         if(shape==4) {tables.at("r").files={empty_file};right_sql="read_parquet("+sql_string(empty_file.string())+")";}
-        tables.at("l").statistics=TableStatistics{0,left_build?10u:1000u};
-        tables.at("r").statistics=TableStatistics{0,left_build?1000u:10u};
-        tables.at("l").statistics->rows_known=false;tables.at("r").statistics->rows_known=false;
+        // Synthetic planning statistics exercise both directions against the same oracle.
+        tables.at("l").statistics=TableStatistics{left_build?1u:1000u,left_build?1000u:10u};
+        tables.at("r").statistics=TableStatistics{left_build?1000u:1u,left_build?10u:1000u};
         auto query=test::join_query_fixture(tables,"l","r");
         if(cross) {query.native_blocks[0].joins.back().condition=comparison_expression("=",integer_expression(1),integer_expression(1));}
         else query.native_blocks[0].joins.back().condition=comparison_expression("<>",test::query_column(query,1,"k"),test::query_column(query,2,"k"));
@@ -204,6 +222,7 @@ std::vector<Scenario> make_pipeline_joins_scenarios(TableCatalog &tables, const 
     verify_nested_loop_side_selection(tables,non_equi);
     auto cross_side=non_equi;cross_side.native_blocks[0].joins.back().condition=comparison_expression("=",integer_expression(1),integer_expression(1));
     verify_nested_loop_side_selection(tables,cross_side);
+    std::cout << "PASS non-equi independent broadcast row and byte limits" << std::endl;
     verify_cartesian_partitions(non_equi,tables);
     {
         auto many=tables;many.at("l").files.resize(257,many.at("l").files.front());many.at("r").files.resize(257,many.at("r").files.front());

@@ -58,6 +58,7 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
     physical::PhysicalOptimizerOptions optimizer;
     optimizer.auto_broadcast = options.auto_broadcast;
     optimizer.auto_broadcast_threshold_bytes = options.auto_broadcast_threshold_bytes;
+    optimizer.non_equi_broadcast_max_rows = options.non_equi_broadcast_max_rows;
     switch (options.join_strategy) {
     case JoinStrategy::Auto: optimizer.join_policy = physical::JoinSelectionPolicy::Auto; break;
     case JoinStrategy::Shuffle: optimizer.join_policy = physical::JoinSelectionPolicy::Shuffle; break;

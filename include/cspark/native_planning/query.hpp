@@ -29,6 +29,7 @@ struct NativePlanningOptions {
     bool exchange_reuse = true;
     bool adaptive_coalesce = true; // Emit optional physical read contracts only when enabled.
     int64_t auto_broadcast_threshold_bytes = 10 * 1024 * 1024;
+    uint64_t non_equi_broadcast_max_rows = 10000;
     bool source_row_group_splitting = true; // Fixed footer hints only; false retains whole files.
     bool source_small_file_packing = true; // Independently group known-size whole occurrences.
     uint64_t source_file_open_cost_bytes = 4ULL * 1024 * 1024;

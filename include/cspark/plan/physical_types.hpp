@@ -178,6 +178,8 @@ struct PhysicalEstimate {
 // count/storage facts separate; never creates a row upper bound.
 PhysicalEstimate with_physical_cardinality(PhysicalEstimate, uint64_t estimated_rows,
     const Columns &output, std::string origin);
+// Estimate decoded input size independently of file and transport bytes.
+std::optional<uint64_t> estimate_row_bytes(const PhysicalEstimate &, const Columns &);
 // Spark 4.0.1 size-only unary propagation, with avgLen/type-default widths.
 // Known rows can supply a model size when bytes are absent. Unsupported types
 // and arithmetic overflow remain unknown. Rows are not re-estimated.

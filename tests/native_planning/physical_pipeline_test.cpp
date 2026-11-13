@@ -807,8 +807,11 @@ void verify_cartesian_partitions(const NativeQuery &query,const TableCatalog &ta
     for(bool small:{false,true}) {
         auto candidate=build_native_physical_query(query,tables,build_options);
         for(const auto &entry:candidate.plan.plan().nodes()) if(entry.second->kind()==p::PhysicalNodeKind::PartitionedNestedLoopJoin) {
-            p::PhysicalEstimate estimate;estimate.bytes=small?1:100000000;
-            candidate.plan.set_estimate(entry.second->inputs()[1].producer,estimate);
+            candidate.plan.set_estimate(entry.second->inputs()[0].producer, {});
+            p::PhysicalEstimate estimate;
+            estimate.rows = small ? 1 : 100000000;
+            estimate.bytes = small ? 100000000 : 1;
+            candidate.plan.set_estimate(entry.second->inputs()[1].producer, estimate);
         }
         candidate.plan=p::optimize_physical_plan(std::move(candidate.plan));
         for(const auto &entry:candidate.plan.plan().nodes()) if(entry.second->kind()==p::PhysicalNodeKind::PartitionedNestedLoopJoin)

@@ -104,6 +104,15 @@ PhysicalEstimate with_physical_cardinality(PhysicalEstimate estimate, uint64_t c
     return estimate;
 }
 
+std::optional<uint64_t> estimate_row_bytes(const PhysicalEstimate &estimate, const Columns &columns) {
+    const auto rows = estimate.rows ? estimate.rows : estimate.estimated_rows;
+    if (!rows) return {};
+    if (!*rows) return 0;
+    const auto width = model_row_width(columns, estimate.average_widths);
+    if (!width || *width > UINT64_MAX / *rows) return {};
+    return *rows * *width;
+}
+
 PhysicalEstimate project_physical_estimate(const PhysicalEstimate &input, const Columns &before,
                                            const Columns &after, bool filter) {
     auto result = input;

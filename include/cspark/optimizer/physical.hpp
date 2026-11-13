@@ -10,6 +10,7 @@ enum class JoinSelectionPolicy { Auto, Shuffle, BroadcastRight };
 struct PhysicalOptimizerOptions {
     bool auto_broadcast = true;
     int64_t auto_broadcast_threshold_bytes = 10 * 1024 * 1024;
+    uint64_t non_equi_broadcast_max_rows = 10000;
     JoinSelectionPolicy join_policy = JoinSelectionPolicy::Auto;
 };
 struct BroadcastSelectionInput {
