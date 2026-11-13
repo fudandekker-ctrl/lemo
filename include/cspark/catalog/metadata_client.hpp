@@ -97,6 +97,7 @@ struct MetadataWrite {
     bool overwrite = false;
     int32_t schema_id = 0;
     Schema schema;
+    std::optional<int64_t> overwrite_partition = {}; // Requires overwrite=true.
 };
 void metadata_schema(std::ostream &, const Schema &);
 Schema metadata_schema(std::istream &);

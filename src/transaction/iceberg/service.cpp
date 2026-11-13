@@ -417,6 +417,19 @@ class OwnedIO final : public ice::FileIO {
     std::map<std::string,fs::path> inputs_;
 };
 // This checks the native immutable layout at both the pinned base and live head.
+// Expose the fixed library's history validators for an unchanged write,
+// which does not apply a SnapshotUpdate.
+struct PartitionOverwriteHistory : ice::MergingSnapshotUpdate {
+    using ice::MergingSnapshotUpdate::ValidateAddedDataFiles;
+    using ice::MergingSnapshotUpdate::ValidateDeletedDataFiles;
+    using ice::MergingSnapshotUpdate::ValidateNoNewDeleteFiles;
+};
+void validate_overwrite_file(const MetadataWrite &write, const ice::DataFile &file) {
+    if (!write.overwrite_partition || !file.record_count) return;
+    const auto values = file.partition.values();
+    require(values.size() == 1 && values.front() == ice::Literal::Long(*write.overwrite_partition),
+            "selected file is outside the overwrite partition");
+}
 uint32_t partition_source(const ice::PartitionSpec &spec, const Schema &schema) {
     const auto fields = spec.fields();
     if (fields.empty()) return 0;
@@ -537,10 +550,12 @@ std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, const Meta
                 require(chunk->num_values()==row_group->num_rows() && stats && stats->HasNullCount() &&
                         stats->null_count()>=0 && stats->null_count()<=row_group->num_rows(),
                         "partition row group lacks complete value counts");
-            if (!stats || !stats->HasNullCount())
-                known = false;
-            else
-                nulls += stats->null_count();
+            if (row_group->num_rows() > 0) {
+                if (!stats || !stats->HasNullCount())
+                    known = false;
+                else
+                    nulls += stats->null_count();
+            }
             if (!complete_bounds || row_group->num_rows() == 0)
                 continue;
             if (stats && stats->HasNullCount() && stats->null_count() == row_group->num_rows())
@@ -836,7 +851,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         std::ostringstream payload;
         metadata_write(payload, w);
         return {w.operation, payload.str(), w.table_id, w.table.ns, w.table.name,
-                {}, w.overwrite ? w.base_metadata : std::string{}};
+                {}, w.overwrite && !w.overwrite_partition ? w.base_metadata : std::string{}};
     }
     std::string data_path(const MetadataWrite &w, size_t i, const std::string &table_location) {
         identifier(w.operation);
@@ -863,6 +878,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
     struct WriteTarget {
         std::string location;
         std::shared_ptr<ice::PartitionSpec> spec;
+        int64_t base_snapshot;
     };
     WriteTarget validate_target(const MetadataWrite &w, std::shared_ptr<SqliteStore> s,
                                 const std::shared_ptr<Warehouse> &storage) {
@@ -870,6 +886,9 @@ struct Service::Impl : wire::Metadata::CallbackService {
         require(manager->get(w.table.catalog).managed, "catalog has no write ownership");
         require(take(s->table_identity(w.table.ns, w.table.name)) == w.table_id,
                 "target table identity changed");
+        if (w.overwrite_partition)
+            require(take(s->metadata_identity(w.table.ns, w.table.name, w.base_metadata)) == w.table_id,
+                    "partition overwrite base belongs to another table");
         auto base = fixed(w.table, w.base_metadata, s, storage);
         require(base->metadata()->current_schema_id == w.schema_id &&
                     iceberg_public_schema(*take(base->schema())) == w.schema,
@@ -881,7 +900,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         auto current = *head==w.base_metadata?base:fixed(w.table, *head, s, storage);
         if(current->metadata()->current_schema_id!=w.schema_id || iceberg_public_schema(*take(current->schema()))!=w.schema)
             throw MetadataError(MetadataErrorCode::Conflict,"concurrent schema change");
-        if (w.overwrite && *head != w.base_metadata)
+        if (w.overwrite && !w.overwrite_partition && *head != w.base_metadata)
             throw MetadataError(MetadataErrorCode::Conflict, "overwrite conflict: base head changed");
         auto spec = take(base->spec());
         const auto current_spec = take(current->spec());
@@ -890,8 +909,9 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 *spec == *current_spec,
                 "target partition specification changed");
         const auto source = partition_source(*spec,w.schema);
-        require(!source || !w.overwrite,"partitioned writes require append");
-        return {base->metadata()->location,std::move(spec)};
+        if (w.overwrite_partition) require(w.overwrite && source, "partition overwrite requires BIGINT identity and overwrite intent");
+        else require(!source || !w.overwrite,"partitioned writes require append");
+        return {base->metadata()->location,std::move(spec),base->metadata()->current_snapshot_id};
     }
     MetadataRead commit(const MetadataWrite &w, std::shared_ptr<SqliteStore> s, const CommitContext &ctx,
                         const std::shared_ptr<Warehouse> &storage) {
@@ -904,7 +924,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         // receipt after prior execution/restart proves no pointer publication.
         take(s->reconcile_unpublished(ctx));
         require(take(s->write_state(ctx)) == "ready", "write is not sealed and ready");
-        const auto [table_location,spec]=validate_target(w, s, storage);
+        const auto [table_location,spec,base_snapshot]=validate_target(w, s, storage);
         std::istringstream sealed(take(s->selected_files(ctx)));
         auto files = metadata_files(sealed);
         end(sealed);
@@ -926,18 +946,67 @@ struct Service::Impl : wire::Metadata::CallbackService {
             validation.save(w,files,result,ice_schema(w.schema),spec);data=std::move(result.files);
           }
         }
+        auto commit_context = ctx;
+        if (w.overwrite_partition) {
+            for (const auto &file : data) {
+                validate_overwrite_file(w, *file);
+                if (!file->record_count) commit_context.unused_write_files.push_back(file->file_path);
+            }
+            std::erase_if(data, [](const auto &file) { return !file->record_count; });
+            s = store(w.table, commit_context);
+        }
         take(s->mark_committing(ctx));
         MetadataPhase native_phase("commit.native_and_describe",w.operation);
         auto io = std::make_shared<OwnedIO>(root, storage, s, ctx);
         auto cat = catalog(w.table, s, io);
         auto table = take(cat->LoadTable(table_identifier(w.table)));
+        std::shared_ptr<ice::Expression> filter = ice::Expressions::AlwaysTrue();
+        if (w.overwrite_partition) {
+            const auto source = partition_source(*spec, w.schema);
+            const auto field = std::find_if(w.schema.begin(), w.schema.end(),
+                [source](const auto &column) { return column.id == source; });
+            filter = ice::Expressions::Equal(field->name, ice::Literal::Long(*w.overwrite_partition));
+            const auto md = table->metadata();
+            std::shared_ptr<ice::Snapshot> parent;
+            if (md->current_snapshot_id > 0) parent = take(md->SnapshotById(md->current_snapshot_id));
+            const auto start = base_snapshot > 0 ? std::optional<int64_t>(base_snapshot) : std::nullopt;
+            if (parent) {
+                const auto check_history = [](ice::Status status) {
+                    if (!status && status.error().kind == ice::ErrorKind::kValidationFailed)
+                        throw MetadataError(MetadataErrorCode::Conflict, status.error().message);
+                    take(std::move(status));
+                };
+                check_history(PartitionOverwriteHistory::ValidateAddedDataFiles(*md, start, filter, parent, table->io()));
+                check_history(PartitionOverwriteHistory::ValidateDeletedDataFiles(*md, start, filter, parent, table->io()));
+                check_history(PartitionOverwriteHistory::ValidateNoNewDeleteFiles(*md, start, filter, parent, table->io()));
+            } else if (start) {
+                throw MetadataError(MetadataErrorCode::Conflict, "partition overwrite base snapshot is no longer an ancestor");
+            }
+            if (data.empty()) {
+                auto scan = take(table->NewScan());
+                scan->Filter(filter);
+                if (!parent || take(take(scan->Build())->PlanFiles()).empty()) {
+                    const std::string head(table->metadata_file_location());
+                    auto result = describe(w.table, head, "", s, table);
+                    std::ostringstream encoded;
+                    metadata_read(encoded, result);
+                    take(s->record_unchanged_write(head, encoded.str()));
+                    cleanup_validation(w, files);
+                    return result;
+                }
+            }
+        }
         auto transaction = take(table->NewTransaction());
         { MetadataPhase phase("commit.snapshot_update",w.operation);
         if (w.overwrite) {
             auto update = take(transaction->NewOverwrite());
-            update->OverwriteByRowFilter(ice::Expressions::AlwaysTrue());
-            if (table->metadata()->current_snapshot_id > 0)
-                update->ValidateFromSnapshot(table->metadata()->current_snapshot_id);
+            update->OverwriteByRowFilter(filter);
+            const auto start = w.overwrite_partition ? base_snapshot : table->metadata()->current_snapshot_id;
+            if (start > 0) update->ValidateFromSnapshot(start);
+            if (w.overwrite_partition) {
+                update->ConflictDetectionFilter(filter);
+                if (!data.empty()) update->ValidateAddedFilesMatchOverwriteFilter();
+            }
             update->ValidateNoConflictingData().ValidateNoConflictingDeletes();
             for (auto &f : data)
                 update->AddFile(f);
@@ -1154,7 +1223,9 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 require(take(s->selected_files(ctx)) == selected, "sealed selection changed");
                 return response;
             }
-            const auto [table_location,spec]=validate_target(w, s, storage);
+            const auto target = validate_target(w, s, storage);
+            const auto &table_location = target.location;
+            const auto &spec = target.spec;
             std::map<std::pair<uint32_t,uint32_t>,std::vector<const MetadataFile *>> tasks;
             for(const auto &file:files)tasks[{file.stage,file.task}].push_back(&file);
             for(const auto &[task,group]:tasks) {
@@ -1186,6 +1257,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                     take(s->reserve_object(ctx,candidate));
                     std::string identity;
                     auto file=cached?cached->files.at(i):validate_parquet(candidate,files[i],w.schema,*spec,storage,&identity);
+                    validate_overwrite_file(w, *file);
                     file->file_path=candidate;
                     verified.files.push_back(std::move(file));
                     verified.identities.push_back(cached?cached->identities.at(i):std::move(identity));

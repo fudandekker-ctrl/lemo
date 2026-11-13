@@ -15,7 +15,7 @@ Catalog/TM 是独立 C++23 进程 `cspark-metadata`。现有 frontend、master�
 - 受管 FileIO 为上游生成的 manifest/metadata 预留所有权、同步文件及目录并保存发布回执。上游 FileIO 直接删除关闭。服务对已确认放弃且内容回执吻合的自有对象执行后台回收。
 - 固定读取通过 iceberg-cpp `UseSnapshot/PlanFiles` 规划；frontend 编译 Schema 与 master/Worker 输入匹配。无快照空表与已有空快照分别处理；直接 Parquet 路径遇到 delete files 明确拒绝。
 
-标量边界为 BIGINT、INTEGER、BOOLEAN、VARCHAR、DATE、DECIMAL（精度不超过 38）；其他标量、嵌套类型、分区执行、DELETE/UPDATE/MERGE、条件覆盖、除新增顶层可空列之外的 Schema 演进、跨表/多语句业务事务不开放。PG 支持受限自动提交 INSERT SELECT；全表 overwrite 仍通过元信息事务 API，不提供 PG overwrite 语法。旧自有格式的其他类型能力不因本路径开放而改变。
+标量边界为 BIGINT、INTEGER、BOOLEAN、VARCHAR、DATE、DECIMAL（精度不超过 38）；其他标量、嵌套类型、DELETE/UPDATE/MERGE、一般条件覆盖、除新增顶层可空列之外的 Schema 演进、跨表/多语句业务事务不开放。PG 支持受限自动提交 INSERT SELECT；全表及单分区覆盖通过元信息事务 API，不提供 PG overwrite 语法。旧自有格式的其他类型能力不因本路径开放而改变。
 
 受管 SQL 建表可用 `WITH (cspark_partition_by = '列名')` 声明一个 BIGINT identity 分区。分区写入开放追加，分区规格固定在创建时。分区表的文件交接、裁剪及限制见[单列 identity 分区设计](../../design/metadata.md#内表单列-identity-分区)。
 
@@ -164,6 +164,8 @@ CLI 输出为带引号的内部字段表示：Catalog 为 `id name type warehous
 
 `BeginWrite` 固定 operation/query、稳定 table_id、基准 metadata、Schema 和操作语义。请求采用规范化完整内容匹配；同 operation 不同内容拒绝。`SealSelectedFiles` 固定精确文件集合和 Attempt 身份，Worker 已关闭文件且 TM 验收其精确描述后才进入 ready。master/CLI 保存原始请求和选中集合为同步的不可变恢复记录。
 
+元信息事务 API 可为受管 BIGINT identity 表指定一个明确的覆盖值。调用方设置 `overwrite=true` 与 `overwrite_partition`，仍通过 Begin、完整 Attempt Seal、Commit 和原身份重放执行。零行输出可清空目标分区。目标已无文件时返回已验证版本的持久回执，snapshot 和 revision 保持原值。支持范围与冲突条件见[单分区覆盖设计](../../design/metadata.md#显式单分区覆盖)。
+
 状态为 preparing → ready → committing → committed；preparing/ready 可转 aborted。SqlCatalog 调用自定义 CatalogStore 时，在一个 SQLite `BEGIN IMMEDIATE` 事务内核对身份、预期 head 和写入围栏，CAS 表头，写入不可变结果并转 committed。失败一起回滚；旧提交的回执不依赖当前 head，后续提交不掩盖较早结果。
 
 SQLite COMMIT 错误保守报告 Unknown，网络失去响应也不能解释为失败。恢复必须先查结果。在**服务独占 root、同表操作串行、先前执行已经退出**的边界下，SQLite 原子日志没有回执即可确认该候选未发布，允许复用封存文件由上游库重新提交；不是对外部远程 SQL 连接器作相同保证。候选对象各自预留、同步并确认，旧候选保守保留。
@@ -263,7 +265,7 @@ python3 scripts/run_tests.py --tests iceberg_store metadata_runtime
 核对 Apache Iceberg 1.10.0 的 `SparkWrite.UnpartitionedDataWriter.commit`、`TaskCommit`、`BaseBatchWrite/commitOperation`，以及 `BaseTaskWriter.complete/abort`、`OutputFileFactory`、`TestOutputFileFactory` 和 `TestSparkDataWrite`（含提交结果未知时保留文件）。采用任务关闭后返回 DataFile 描述、协调端汇总并提交快照、操作与任务身份隔离文件名及未知提交不清理的语义。cspark 适配为 C++17 DuckDB writer、Task76 候选描述和独立 C++23 TM；不引入 Spark/JVM 运行时。TM 使用原固定 iceberg-cpp 提交实现，按 Arrow 25.0.0 `file_reader.cc` 的 footer 边界及原生 Parquet API 验收可信 Worker 描述。尚未移植分区 writer、通用 orphan 扫描或上游完整测试集；本仓测试单独证明已支持边界。
 
 
-提交确认只返回已提交版本的表身份、metadata URI、revision、snapshot 和 Schema，不执行 `PlanFiles`，也不返回全表文件清单；同 operation 的回执重放遵守相同边界。完整文件规划只在 `BeginReadTransaction` 的固定读取内执行，继续检查 delete files 和文件格式。目标校验的 base 与 head 相同则复用同一份不可变元信息，不重复加载；head 改变时仍加载当前版本并执行 Schema/overwrite 检查，最终发布继续由原生事务和 Catalog CAS 决定。固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 `Transaction::Commit/CommitOnce`、`SqlCatalog`、`SnapshotUpdate::Apply` 和 FastAppend/MergeAppend 源码及测试作为依据：原生提交更新并返回 Table，不通过 `DataTableScan::PlanFiles` 构造确认。此处沿用原生机制，修正 cspark 回执适配的多余读取；没有修改上游快照算法或降低完整性校验。
+提交确认只返回已提交版本的表身份、metadata URI、revision、snapshot 和 Schema，不执行 `PlanFiles`，也不返回全表文件清单；同 operation 的回执重放遵守相同边界。固定读取的完整文件规划在 `BeginReadTransaction` 执行。零行分区覆盖在提交前使用限定分区的文件规划，确认是否需要发布清空快照。目标校验的 base 与 head 相同则复用同一份不可变元信息，不重复加载；head 改变时仍加载当前版本并执行 Schema/overwrite 检查，最终发布继续由原生事务和 Catalog CAS 决定。固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 `Transaction::Commit/CommitOnce`、`SqlCatalog`、`SnapshotUpdate::Apply` 和 FastAppend/MergeAppend 源码及测试作为依据：原生提交更新并返回 Table，不通过 `DataTableScan::PlanFiles` 构造确认。此处沿用原生机制，修正 cspark 回执适配的多余读取；没有修改上游快照算法或降低完整性校验。
 
 
 排查元信息 IO 时，可在服务进程设置 `CSPARK_METADATA_IO_TRACE=1`，输出 `metadata_phase` 结构化记录，包含操作身份、阶段、对象 URI（适用时）和 `duration_ns`。`commit`、`commit.native_and_describe` 与其子阶段存在嵌套，不能相加当作提交总耗时；`commit.files`、`commit.snapshot_update` 和 `commit.transaction` 分别定位文件验收、原生快照更新与事务发布。诊断写入失败不替换事务结果或跳过清理。测试的 HTTP/RPC 观察记录使用同一进程的 monotonic 时钟关联请求，用于定位往返数量与等待，不作为集群吞吐结论。

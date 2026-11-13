@@ -206,7 +206,13 @@ wire::MetadataWrite to_wire(const MetadataWrite &value) {
     result.set_table_id(value.table_id);
     result.set_base_metadata(value.base_metadata);
     result.set_overwrite(value.overwrite);
-    result.set_schema_id(value.schema_id);
+    // An older service must reject this request at Schema validation.
+    result.set_schema_id(value.overwrite_partition ? -1 : value.schema_id);
+    if (value.overwrite_partition) {
+        auto *partition = result.mutable_partition_overwrite();
+        partition->set_value(*value.overwrite_partition);
+        partition->set_schema_id(value.schema_id);
+    }
     for(const auto &item:value.schema)*result.add_schema()=to_wire(item);
     return result;
 }
@@ -219,6 +225,14 @@ MetadataWrite from_wire(const wire::MetadataWrite &value) {
     result.base_metadata=value.base_metadata();
     result.overwrite=value.overwrite();
     result.schema_id=value.schema_id();
+    if (value.has_partition_overwrite()) {
+        if (value.schema_id() != -1)
+            throw MetadataError(MetadataErrorCode::Validation, "invalid partition overwrite Schema envelope");
+        if (!value.partition_overwrite().has_value())
+            throw MetadataError(MetadataErrorCode::Validation, "partition overwrite requires an explicit value");
+        result.overwrite_partition = value.partition_overwrite().value();
+        result.schema_id = value.partition_overwrite().schema_id();
+    }
     for(const auto &item:value.schema())result.schema.push_back(from_wire(item));
     return result;
 }

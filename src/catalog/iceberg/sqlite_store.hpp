@@ -15,6 +15,7 @@ struct CommitContext {
     std::string table;
     std::string schema_base; // Nonempty only for a typed metadata-only Schema operation.
     std::string overwrite_base; // The original requested head for a full overwrite.
+    std::vector<std::string> unused_write_files = {};
 };
 inline constexpr std::string_view kManifestRewritePayload = "CSPARK_REWRITE_MANIFESTS";
 
@@ -52,6 +53,7 @@ class SqliteStore final : public iceberg::sql::CatalogStore {
     iceberg::Status seal_write(const CommitContext &, std::string_view selected_files,
                                const std::vector<std::string> &winner_paths = {});
     iceberg::Status mark_committing(const CommitContext &);
+    iceberg::Status record_unchanged_write(std::string_view head, std::string_view result);
     iceberg::Status abort_write(const CommitContext &, bool reclaim_objects = false);
     iceberg::Result<std::string> write_state(const CommitContext &);
     iceberg::Result<std::string> selected_files(const CommitContext &);
@@ -164,6 +166,7 @@ class SqliteStore final : public iceberg::sql::CatalogStore {
     iceberg::Status exec(const char *);
     iceberg::Status mutate(const std::function<iceberg::Status()> &);
     iceberg::Status record(std::string_view ns, std::string_view table, std::string_view location);
+    iceberg::Status finish_write();
     iceberg::Status validate_context(std::string_view ns, std::string_view table);
 };
 } // namespace cspark::metadata

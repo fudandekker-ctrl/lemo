@@ -112,6 +112,7 @@ Schema metadata_schema(std::istream &in) {
     return result;
 }
 void metadata_write(std::ostream &out, const MetadataWrite &w) {
+    if (w.overwrite_partition) out << "partition_overwrite " << *w.overwrite_partition << ' ';
     metadata_table(out, w.table);
     out << std::quoted(w.operation) << ' ' << std::quoted(w.query) << ' ' << std::quoted(w.table_id) << ' '
         << std::quoted(w.base_metadata) << ' ' << w.overwrite << ' ' << w.schema_id << ' ';
@@ -119,6 +120,13 @@ void metadata_write(std::ostream &out, const MetadataWrite &w) {
 }
 MetadataWrite metadata_write(std::istream &in) {
     MetadataWrite w;
+    in >> std::ws;
+    if (in.peek() == 'p') {
+        std::string tag;
+        int64_t value;
+        require(bool(in >> tag >> value) && tag == "partition_overwrite");
+        w.overwrite_partition = value;
+    }
     w.table = metadata_table(in);
     w.operation = text(in);
     w.query = text(in);

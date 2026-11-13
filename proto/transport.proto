@@ -326,6 +326,11 @@ message MetadataWrite {
   bool overwrite = 6;
   int32 schema_id = 7;
   repeated ColumnField schema = 8;
+  MetadataPartitionOverwrite partition_overwrite = 9;
+}
+message MetadataPartitionOverwrite {
+  optional sint64 value = 1;
+  int32 schema_id = 2;
 }
 message MetadataName { string name = 1; }
 message MetadataNamespaceRequest { string catalog = 1; string ns = 2; }

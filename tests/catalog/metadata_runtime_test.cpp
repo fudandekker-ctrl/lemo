@@ -19,6 +19,10 @@
 #include <sys/wait.h>
 #include <fcntl.h>
 extern char **environ;
+#include "cspark/storage/immutable_file.hpp"
+#include <arrow/api.h>
+#include <arrow/io/file.h>
+#include <parquet/arrow/writer.h>
 #include <iceberg/arrow/arrow_io_internal.h>
 #include <iceberg/partition_spec.h>
 #include <iceberg/table_metadata.h>
@@ -524,6 +528,162 @@ void sql_create_contract(const fs::path &root) {
         server.stop();server.join();
     }
 }
+void partition_overwrite_contract(const fs::path &root) {
+    fs::create_directories(root);
+    const MetadataTable table{"local", "default", "partition_overwrite"};
+    MetadataWrite clear, empty, sealed_retry;
+    MetadataRead cleared, unchanged;
+    bool lose_receipt = false;
+    {
+        metadata::Service service(root, [&](bool durable) {
+            if (durable && lose_receipt) {
+                lose_receipt = false;
+                throw MetadataError(MetadataErrorCode::Unknown, "lost durable write acknowledgement");
+            }
+        });
+        NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
+        service.install_rpc(server); server.start();
+        MetadataClient c(server.endpoint());
+        c.create_namespace(table.catalog, table.ns, "partition-test-namespace");
+        wire::SchemaControlRequest create;
+        *create.mutable_table() = protobuf::to_wire(table);
+        create.set_operation("partition-create");
+        create.set_origin("partition-test");
+        create.set_mapping("partition-map");
+        create.set_source("managed:business:partition_overwrite");
+        create.set_principal("admin");
+        create.mutable_create()->set_namespace_identity(100);
+        create.mutable_create()->set_owner_identity(10);
+        create.mutable_create()->set_identity_partition_source(1);
+        *create.mutable_create()->add_columns() = protobuf::to_wire(ColumnField{1,"key",{TypeKind::BigInt},true});
+        const auto control = [&](const std::string &action) {
+            create.set_action(action);
+            wire::SchemaControlResponse response;
+            check(response.ParseFromString(c.schema_control(create.SerializeAsString())) &&
+                  response.items_size() == 1, "partition CREATE response");
+            return response.items(0);
+        };
+        const auto prepared = control("prepare");
+        create.set_table_id(prepared.base().table_id());
+        create.mutable_create()->clear_columns();
+        check(control("commit").state() == "committed", "partition CREATE failed");
+        const auto definition = c.describe_table_v2(table).table;
+        const auto write = [&](const auto &base, const std::string &operation,
+                               std::optional<int64_t> partition = {}) {
+            return MetadataWrite{table,operation,operation,base.table_id,base.metadata,
+                                 partition.has_value(),base.schema_id,base.schema,partition};
+        };
+        const auto seal = [&](const MetadataWrite &w, std::optional<int64_t> key) {
+            const auto path = fs::path(definition.location) / "data" / w.operation /
+                              "stage-0-task-0-attempt-0-file-0.parquet";
+            MetadataFile attempt{w.query,0,0,0,path.string()};
+            c.record_partition_attempt(w, attempt, "fixture-worker", {}, {}, 5000, {});
+            fs::create_directories(path.parent_path());
+            arrow::Int64Builder values;
+            if (key) check(values.Append(*key).ok(), "fixture append failed");
+            const auto array = values.Finish().ValueOrDie();
+            const auto schema = arrow::schema({arrow::field("key",arrow::int64(),true,
+                arrow::key_value_metadata({"PARQUET:field_id"},{"1"}))});
+            const auto output = arrow::io::FileOutputStream::Open(path.string()).ValueOrDie();
+            check(parquet::arrow::WriteTable(*arrow::Table::Make(schema,{array}),arrow::default_memory_pool(),
+                                            output,1024).ok() && output->Close().ok(), "fixture Parquet write failed");
+            const auto fingerprint = fingerprint_local_file(path);
+            auto file = attempt;
+            file.rows = key ? 1 : 0;
+            file.bytes = fingerprint.bytes;
+            file.sha256 = fingerprint.sha256;
+            c.record_partition_attempt(w, attempt, "fixture-worker", {}, {file}, 5000, {});
+            c.seal(w,{file});
+            return file.path;
+        };
+        const auto append = [&](const std::string &operation, int64_t key) {
+            const auto w = write(c.describe_table(table),operation);
+            c.begin(w); seal(w,key);
+            return c.commit(w);
+        };
+        const auto base = append("append-one",1);
+        auto wrong = write(base,"wrong-partition",0);
+        std::ostringstream encoded;
+        metadata_write(encoded, wrong);
+        std::istringstream journal(encoded.str());
+        check(metadata_write(journal).overwrite_partition == 0, "journal lost explicit zero partition");
+        auto request = protobuf::to_wire(wrong);
+        check(request.schema_id() == -1 && protobuf::from_wire(request).overwrite_partition == 0,
+              "wire lost partition presence or legacy rejection fence");
+        request.mutable_partition_overwrite()->clear_value();
+        rejects(MetadataErrorCode::Validation,[&]{protobuf::from_wire(request);});
+        c.begin(wrong);
+        rejects(MetadataErrorCode::Validation,[&]{seal(wrong,1);});
+        check(c.status(wrong) == "preparing", "out-of-scope file sealed");
+        c.abort(wrong);
+
+        auto conflicted = write(base,"same-partition",1);
+        auto replaced = write(base,"replace-one",1);
+        c.begin(conflicted); seal(conflicted,1);
+        c.begin(replaced); const auto replacement = seal(replaced,1);
+        const auto other = append("append-two",2);
+        const auto replacement_head = c.commit(replaced);
+        check(replacement_head.revision == other.revision+1, "different-partition append blocked overwrite");
+        rejects(MetadataErrorCode::Conflict,[&]{c.commit(conflicted);});
+        c.abort(conflicted);
+        const auto original = c.begin_read_transaction(table,"original",base.revision,base.table_id);
+        auto current = c.begin_read_transaction(table,"after-replace",0,base.table_id);
+        check(original.files.size()==1 && current.files.size()==2 &&
+              std::find(current.files.begin(),current.files.end(),replacement)!=current.files.end() &&
+              std::find(current.files.begin(),current.files.end(),original.files.front())==current.files.end(),
+              "overwrite changed old snapshot or lost disjoint append");
+
+        auto appended_conflict = write(replacement_head,"same-partition-append",1);
+        c.begin(appended_conflict); seal(appended_conflict,1);
+        const auto before_clear = append("append-one-again",1);
+        rejects(MetadataErrorCode::Conflict,[&]{c.commit(appended_conflict);});
+        c.abort(appended_conflict);
+        clear = write(before_clear,"clear-one",1);
+        c.begin(clear); seal(clear,{});
+        // The service resolves an unknown native publication from its receipt.
+        lose_receipt = true;
+        cleared = c.commit(clear);
+        check(!lose_receipt && c.commit(clear).metadata == cleared.metadata,
+              "clear failed to recover its durable publication");
+        check(cleared.revision == before_clear.revision+1 && cleared.snapshot != before_clear.snapshot,
+              "empty output failed to publish a clear");
+        const auto after_clear = c.begin_read_transaction(table,"after-clear",0,base.table_id);
+        check(after_clear.files.size()==1 && after_clear.files.front().find("/append-two/")!=std::string::npos &&
+              c.begin_read_transaction(table,"original",base.revision,base.table_id).files==original.files,
+              "clear removed a disjoint partition or changed fixed reads");
+
+        empty = write(cleared,"unchanged-one",1);
+        c.begin(empty); seal(empty,{});
+        lose_receipt = true;
+        rejects(MetadataErrorCode::Unknown,[&]{c.commit(empty);});
+        unchanged = c.commit(empty);
+        check(unchanged.metadata==cleared.metadata && unchanged.revision==cleared.revision &&
+              unchanged.snapshot==cleared.snapshot && c.status(empty)=="committed",
+              "empty target manufactured a table version or lost its receipt");
+        auto changed = empty; changed.overwrite_partition = 2;
+        rejects(MetadataErrorCode::Validation,[&]{c.commit(changed);});
+        rejects(MetadataErrorCode::Validation,[&]{c.abort(empty);});
+        const auto later = append("append-three",3);
+        check(later.revision==cleared.revision+1, "no-op consumed a revision");
+        sealed_retry = write(later,"sealed-before-restart",3);
+        c.begin(sealed_retry); seal(sealed_retry,{});
+        c.commit_read_transaction(table,"original");
+        c.commit_read_transaction(table,"after-replace");
+        c.commit_read_transaction(table,"after-clear");
+        server.stop(); server.join();
+    }
+    {
+        metadata::Service service(root);
+        NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
+        service.install_rpc(server); server.start();
+        MetadataClient c(server.endpoint());
+        const auto head = c.commit(sealed_retry);
+        check(head.metadata != unchanged.metadata &&
+              c.commit(clear).metadata==cleared.metadata && c.commit(empty).metadata==unchanged.metadata &&
+              c.describe_table(table).metadata==head.metadata, "restart lost or republished overwrite receipt");
+        server.stop(); server.join();
+    }
+}
 int main(int argc, char **argv) {
     auto root = fs::temp_directory_path() / ("cspark-metadata-runtime-" + std::to_string(getpid()));
     try {
@@ -536,6 +696,7 @@ int main(int argc, char **argv) {
         sql_schema_contract(root / "sql-schema-contract");
         sql_drop_contract(root / "sql-drop-contract");
         sql_create_contract(root / "sql-create-contract");
+        partition_overwrite_contract(root / "partition-overwrite");
         catalog_reload_rpc_contract(root / "cache-rpc");
         const auto error_log=root/"cli-error.json";
         posix_spawn_file_actions_t actions;posix_spawn_file_actions_init(&actions);

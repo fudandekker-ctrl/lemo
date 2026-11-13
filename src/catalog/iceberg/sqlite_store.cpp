@@ -141,6 +141,9 @@ Status SqliteStore::Initialize() {
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE TABLE IF NOT EXISTS ice_commits(catalog TEXT NOT NULL,operation TEXT NOT "
                     "NULL,payload TEXT NOT NULL,table_id TEXT NOT NULL,ns TEXT NOT NULL,name TEXT NOT "
                     "NULL,metadata TEXT NOT NULL,PRIMARY KEY(catalog,operation))"));
+        ICEBERG_RETURN_UNEXPECTED(exec("CREATE TABLE IF NOT EXISTS ice_unchanged_writes("
+            "catalog TEXT NOT NULL,operation TEXT NOT NULL,payload TEXT NOT NULL,table_id TEXT NOT NULL,"
+            "ns TEXT NOT NULL,name TEXT NOT NULL,metadata TEXT NOT NULL,PRIMARY KEY(catalog,operation))"));
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE TABLE IF NOT EXISTS ice_read_identity(catalog TEXT,transaction_id TEXT,table_id TEXT NOT NULL,metadata TEXT NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(catalog,transaction_id))"));
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE TABLE IF NOT EXISTS ice_drops(operation TEXT PRIMARY KEY,catalog TEXT NOT NULL,ns TEXT NOT NULL,name TEXT NOT NULL,table_id TEXT NOT NULL,metadata TEXT NOT NULL,payload TEXT NOT NULL,mode TEXT NOT NULL,state TEXT NOT NULL,error TEXT NOT NULL DEFAULT '',UNIQUE(catalog,table_id))"));
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE TABLE IF NOT EXISTS ice_drop_plans(operation TEXT PRIMARY KEY)"));
@@ -282,7 +285,8 @@ Result<std::optional<CommitReceipt>> SqliteStore::receipt(const CommitContext &c
     std::lock_guard lock(mutex_);
     try {
         Statement s(
-            db_, "SELECT payload,table_id,ns,name,metadata FROM ice_commits WHERE catalog=? AND operation=?");
+            db_, "SELECT payload,table_id,ns,name,metadata FROM ice_commits WHERE catalog=?1 AND operation=?2 "
+                 "UNION ALL SELECT payload,table_id,ns,name,metadata FROM ice_unchanged_writes WHERE catalog=?1 AND operation=?2");
         s.bind(1, catalog_);
         s.bind(2, ctx.operation_id);
         if (!s.next())
@@ -307,6 +311,60 @@ Status SqliteStore::validate_context(std::string_view ns, std::string_view table
         return ValidationFailed("operation already committed; resolve immutable receipt before retry");
     return {};
 }
+Status SqliteStore::finish_write() {
+    try {
+        Statement finish(db_, "UPDATE ice_operations SET state='committed' WHERE catalog=? AND operation=? "
+                              "AND state='committing'");
+        finish.bind(1, catalog_);
+        finish.bind(2, context_->operation_id);
+        finish.next();
+        if (sqlite3_changes(db_) != 1)
+            return ValidationFailed("write state changed during commit");
+        for (const auto &path : context_->unused_write_files) {
+            Statement discard(db_, "UPDATE ice_write_attempts SET discarded=1 WHERE catalog=? AND operation=? AND path=? AND closed=1");
+            discard.bind(1, catalog_);
+            discard.bind(2, context_->operation_id);
+            discard.bind(3, path);
+            discard.next();
+            if (sqlite3_changes(db_) != 1) return ValidationFailed("unused file lacks closed Attempt");
+            Statement queue(db_, "INSERT OR IGNORE INTO ice_aborted_gc(catalog,path) VALUES(?,?)");
+            queue.bind(1, catalog_);
+            queue.bind(2, path);
+            queue.next();
+        }
+        return {};
+    } catch (const SqlError &e) {
+        return error(e);
+    }
+}
+Status SqliteStore::record_unchanged_write(std::string_view head, std::string_view result) {
+    auto status = RunInTransaction([&]() -> Status {
+        if (!context_) return ValidationFailed("explicit commit context required");
+        const auto &ctx = *context_;
+        ICEBERG_RETURN_UNEXPECTED(validate_context(ctx.ns, ctx.table));
+        ICEBERG_ASSIGN_OR_RAISE(auto identity, table_identity(ctx.ns, ctx.table));
+        ICEBERG_ASSIGN_OR_RAISE(auto current, GetTableMetadataLocation(ctx.ns, ctx.table));
+        if (identity != ctx.table_id || !current || *current != head)
+            return CommitFailed("partition overwrite head changed during no-op confirmation");
+        try {
+            Statement receipt(db_, "INSERT INTO ice_unchanged_writes VALUES(?,?,?,?,?,?,?)");
+            receipt.bind(1, catalog_);
+            receipt.bind(2, ctx.operation_id);
+            receipt.bind(3, ctx.payload);
+            receipt.bind(4, ctx.table_id);
+            receipt.bind(5, ctx.ns);
+            receipt.bind(6, ctx.table);
+            receipt.bind(7, head);
+            receipt.next();
+            ICEBERG_RETURN_UNEXPECTED(save_commit_result(ctx, result));
+            return finish_write();
+        } catch (const SqlError &e) {
+            return error(e);
+        }
+    });
+    if (status && publication_observer) publication_observer(true);
+    return status;
+}
 Status SqliteStore::record(std::string_view ns, std::string_view table, std::string_view location) {
     try {
         Statement s(db_, "INSERT INTO ice_commits VALUES(?,?,?,?,?,?,?)");
@@ -318,13 +376,7 @@ Status SqliteStore::record(std::string_view ns, std::string_view table, std::str
         s.bind(6, table);
         s.bind(7, location);
         s.next();
-        Statement finish(db_, "UPDATE ice_operations SET state='committed' WHERE catalog=? AND operation=? "
-                              "AND state='committing'");
-        finish.bind(1, catalog_);
-        finish.bind(2, context_->operation_id);
-        finish.next();
-        if (sqlite3_changes(db_) != 1)
-            return ValidationFailed("write state changed during commit");
+        ICEBERG_RETURN_UNEXPECTED(finish_write());
         // Coalesce notifications at the same durable boundary as the table head.
         Statement probe(db_, "INSERT INTO ice_rewrite_probes(catalog,table_id,ns,name,base) VALUES(?,?,?,?,?) "
             "ON CONFLICT(catalog,table_id) DO UPDATE SET base=excluded.base");
