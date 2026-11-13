@@ -79,10 +79,7 @@ def version(value):
     return (value.revision, value.snapshot, value.metadata)
 
 
-def exercise(binary, root, fixture, stack, evidence):
-    process, endpoint = start(binary, root, fixture, stack)
-    connection = stack.enter_context(channel(endpoint))
-    table = dict(catalog='local', ns='default', name='partition_overwrite')
+def create_partitioned_table(connection, table):
     rpc(connection, 'CreateNamespace', catalog='local', ns='default', operation='partition-namespace')
     columns = [dict(id=i, name=name, type={}, nullable=True)
                for i, name in enumerate(('key', 'payload'), 1)]
@@ -97,6 +94,14 @@ def exercise(binary, root, fixture, stack, evidence):
     create.create.ClearField('columns')
     committed = call(connection, 'Metadata', 'SchemaControl', create, timeout=25)
     assert len(committed.items) == 1 and committed.items[0].state == 'committed', committed
+    return columns
+
+
+def exercise(binary, root, fixture, stack, evidence):
+    process, endpoint = start(binary, root, fixture, stack)
+    connection = stack.enter_context(channel(endpoint))
+    table = dict(catalog='local', ns='default', name='partition_overwrite')
+    columns = create_partitioned_table(connection, table)
 
     def head():
         return rpc(connection, 'DescribeTable', **table).table
@@ -203,25 +208,35 @@ def exercise(binary, root, fixture, stack, evidence):
     assert pin('old-read', base.revision) == old and rows(old) == [(1, 10)]
     evidence['old_snapshot_read'] = version(old)
 
+    def commit_without_reply(write):
+        intercepted = []
+
+        def drop_commit_reply(incoming, context, upstream):
+            reply = forward(upstream, incoming, timeout=25)
+            if incoming.service == 'Metadata' and incoming.method == 'CommitWrite' and incoming.message == write:
+                intercepted.append(reply)
+                context.abort(grpc.StatusCode.UNAVAILABLE, 'fixture dropped the successful commit reply')
+            return reply
+
+        proxy = ProxyServer(endpoint, drop_commit_reply)
+        proxy.start()
+        try:
+            with channel(proxy.endpoint) as peer:
+                reason = rejected(lambda: commit(write, peer), grpc.StatusCode.UNAVAILABLE)
+            assert reason == 'fixture dropped the successful commit reply' and len(intercepted) == 1, reason
+        finally:
+            proxy.close()
+        return intercepted[0]
+
+    def restart(label):
+        nonlocal process, connection
+        stop(process)
+        connection.close()
+        process, restarted = start(binary, root, fixture, stack, endpoint, label)
+        connection = stack.enter_context(channel(restarted))
+
     clear, unused = stage(replaced, 'clear-one', [[]], 1)
-    intercepted = []
-
-    def drop_commit_reply(incoming, context, upstream):
-        reply = forward(upstream, incoming, timeout=25)
-        if incoming.service == 'Metadata' and incoming.method == 'CommitWrite' and incoming.message == clear:
-            intercepted.append(reply)
-            context.abort(grpc.StatusCode.UNAVAILABLE, 'fixture dropped the successful commit reply')
-        return reply
-
-    proxy = ProxyServer(endpoint, drop_commit_reply)
-    proxy.start()
-    try:
-        with channel(proxy.endpoint) as peer:
-            reason = rejected(lambda: commit(clear, peer), grpc.StatusCode.UNAVAILABLE)
-        assert reason == 'fixture dropped the successful commit reply' and len(intercepted) == 1, reason
-    finally:
-        proxy.close()
-    cleared, = intercepted
+    cleared = commit_without_reply(clear)
     assert cleared.revision == replaced.revision + 1 and cleared.snapshot != replaced.snapshot
     assert rows(cleared) == [(2, 20)]
     reclaimed(unused)
@@ -235,10 +250,7 @@ def exercise(binary, root, fixture, stack, evidence):
 
     later, _ = append('append-later', 3, 30)
     assert later.revision == cleared.revision + 1
-    stop(process)
-    connection.close()
-    _, restarted = start(binary, root, fixture, stack, endpoint, 'restarted')
-    connection = stack.enter_context(channel(restarted))
+    restart('single-replay')
     assert commit(clear) == cleared and commit(empty) == unchanged
     assert version(head()) == version(later) and rows(head()) == [(2, 20), (3, 30)]
     assert pin('old-read', base.revision) == old and rows(old) == [(1, 10)]
@@ -272,23 +284,40 @@ def exercise(binary, root, fixture, stack, evidence):
 
     disjoint, _ = append('append-set-disjoint', 0, 40)
     multi.partition_set_overwrite.values[:] = reversed(target)
-    overwritten = commit(multi)
+    overwritten = commit_without_reply(multi)
     assert overwritten.revision == disjoint.revision + 1
     assert rows(overwritten) == [(minimum, 99), (0, 40), (2, 22), (maximum, 100)]
+    after_overwrite, _ = append('append-after-set-overwrite', 4, 41)
+    assert after_overwrite.revision == overwritten.revision + 1
+    multi.partition_set_overwrite.values[:] = target
+    restart('set-overwrite-replay')
+    assert commit(multi) == overwritten
+    assert version(head()) == version(after_overwrite)
+    assert rows(head()) == [(minimum, 99), (0, 40), (2, 22), (4, 41), (maximum, 100)]
+    evidence['multi_partition_overwrite_restart_replay'] = dict(
+        replayed=version(overwritten), current=version(after_overwrite))
     changed = request('CommitWrite')
     changed.CopyFrom(multi)
     changed.partition_set_overwrite.values.append(0)
     rejected(lambda: commit(changed), grpc.StatusCode.INVALID_ARGUMENT)
     evidence['multi_partition_atomic_overwrite'] = version(overwritten)
 
-    clear_set, unused_set = stage(overwritten, 'clear-set', [[]], target)
+    clear_set, unused_set = stage(after_overwrite, 'clear-set', [[]], target)
     cleared_set = commit(clear_set)
-    assert cleared_set.revision == overwritten.revision + 1 and rows(cleared_set) == [(0, 40)]
+    assert cleared_set.revision == after_overwrite.revision + 1 and rows(cleared_set) == [(0, 40), (4, 41)]
     reclaimed(unused_set)
     empty_set, unused_empty_set = stage(cleared_set, 'empty-set', [[]], target)
-    assert version(commit(empty_set)) == version(cleared_set)
+    empty_receipt = commit_without_reply(empty_set)
+    assert version(empty_receipt) == version(cleared_set)
+    restart('set-noop-replay')
+    empty_set.partition_set_overwrite.values[:] = reversed(target)
+    assert commit(empty_set) == empty_receipt
+    assert call(connection, 'Metadata', 'WriteStatus', empty_set).state == 'committed'
+    assert version(head()) == version(cleared_set) and rows(head()) == [(0, 40), (4, 41)]
     reclaimed(unused_empty_set)
     assert commit(multi) == overwritten and version(head()) == version(cleared_set)
+    evidence['multi_partition_noop_restart_replay'] = dict(
+        replayed=version(empty_receipt), current=version(head()))
     evidence['multi_partition_clear_and_noop'] = dict(cleared=version(cleared_set),
                                                        reclaimed=[unused_set, unused_empty_set])
 
