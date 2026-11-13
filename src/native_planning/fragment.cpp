@@ -295,8 +295,8 @@ bool integer_series_get(const d::LogicalGet &get) {
     for(size_t i=0;i<3;++i)if(signature.GetParameter(i).GetType()!=d::LogicalType::BIGINT)return false;
     return true;
 }
-void validate_integer_series(const d::LogicalGet &get) {
-    require(integer_series_get(get),"native generator requires fixed builtin integer generate_series");
+bool validate_if_integer_series(const d::LogicalGet &get) {
+    if (!integer_series_get(get)) return false;
     require(!get.bind_data && !get.bind_info && get.parameters.empty() && get.named_parameters.empty() && get.children.size()==1 &&
         get.input_table_types==d::vector<d::LogicalType>(3,d::LogicalType::BIGINT),"native generator requires three-column streaming input");
     require(get.children[0]->types.size()>=3,"native generator seed width");
@@ -306,9 +306,11 @@ void validate_integer_series(const d::LogicalGet &get) {
     require(!get.table_filters.HasFilters() && !get.at_clause,"native generator scan metadata");
     for(const auto &column:get.GetColumnIds())require(!column.IsVirtualColumn() && column.HasPrimaryIndex() && column.GetPrimaryIndex()<get.returned_types.size() && !column.HasChildren(),"native generator output column");
     for(auto column:get.projected_input)require(column<get.children[0]->types.size(),"native generator projected input");
+    return true;
 }
 bool generators_graph(d::LogicalOperator &root) {
-    bool found=false;if(root.type==d::LogicalOperatorType::LOGICAL_GET){auto &get=root.Cast<d::LogicalGet>();if(integer_series_get(get)){validate_integer_series(get);found=true;}}
+    bool found = root.type == d::LogicalOperatorType::LOGICAL_GET &&
+        validate_if_integer_series(root.Cast<d::LogicalGet>());
     for(auto &child:root.children)found=generators_graph(*child)||found;return found;
 }
 
@@ -382,8 +384,7 @@ void validate_fragment(d::LogicalOperator &op, size_t depth = 0, std::vector<d::
     }
     case K::LOGICAL_GET: {
         auto &get = op.Cast<d::LogicalGet>();
-        if(integer_series_get(get))validate_integer_series(get);
-        else {
+        if (!validate_if_integer_series(get)) {
             require(get.function.bind == bind_source && get.bind_data && get.children.empty(),"native fragment requires registered source proxies or builtin generator");
             require(!get.table_filters.HasFilters() && get.projected_input.empty(),"unsupported native scan pushdown");
         }
@@ -477,7 +478,7 @@ void replace_sources(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder,
         return;
     }
     auto &get = op->Cast<d::LogicalGet>();
-    if(integer_series_get(get)){validate_integer_series(get);for(auto &child:op->children)replace_sources(child,binder,inputs,used,replacer,shared_references);return;}
+    if(validate_if_integer_series(get)){for(auto &child:op->children)replace_sources(child,binder,inputs,used,replacer,shared_references);return;}
     require(get.function.bind==bind_source && get.bind_data,"native replacement requires source proxy");
     const auto &source = get.bind_data->Cast<SourceData>().source;
     const auto found = inputs.find(source.port);
@@ -556,7 +557,7 @@ std::vector<NativeFragmentSource> native_fragment_sources(d::LogicalOperator &ro
     std::function<void(d::LogicalOperator &)> visit = [&](d::LogicalOperator &op) {
         if (op.type == d::LogicalOperatorType::LOGICAL_GET) {
             const auto &get=op.Cast<d::LogicalGet>();
-            if(integer_series_get(get)){validate_integer_series(get);for(auto &child:op.children)visit(*child);return;}
+            if(validate_if_integer_series(get)){for(auto &child:op.children)visit(*child);return;}
             require(get.function.bind==bind_source && get.bind_data,"native source collection requires source proxy");
             const auto &source = get.bind_data->Cast<SourceData>().source;
             const auto inserted = sources.emplace(source.port, source);
@@ -1315,7 +1316,8 @@ NativePartitionContract seeded_generator_contract(d::LogicalOperator &root) {
     while (op->type==d::LogicalOperatorType::LOGICAL_PROJECTION && op->children.size()==1)
         op=op->children.front().get();
     require(op->type==d::LogicalOperatorType::LOGICAL_GET,"partitioned Generator root");
-    const auto &get=op->Cast<d::LogicalGet>(); validate_integer_series(get);
+    const auto &get = op->Cast<d::LogicalGet>();
+    require(validate_if_integer_series(get), "native generator requires fixed builtin integer generate_series");
     require(!get.ordinality_idx.IsValid() || !get.projected_input.empty(), "partitioned Generator cannot reset global ordinality");
     std::vector<uint32_t> ports;
     require(row_local(*get.children.front(),ports) && ports.size()==1,
@@ -1640,8 +1642,7 @@ bool native_grouped_union_graph(d::LogicalOperator &root) {return GroupedUnionPr
 bool native_generator_output_nonnull(d::LogicalOperator &root, size_t ordinal) {
     if (root.type != d::LogicalOperatorType::LOGICAL_GET) return false;
     const auto &get = root.Cast<d::LogicalGet>();
-    if (!integer_series_get(get)) return false;
-    validate_integer_series(get);
+    if (!validate_if_integer_series(get)) return false;
     const auto bindings = root.GetColumnBindings();
     // Generated columns use this Get's binding; projected seed columns retain
     // their child binding and cannot borrow the sequence's non-NULL guarantee.
