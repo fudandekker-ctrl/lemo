@@ -171,7 +171,7 @@
      }
  
 -    pub async fn write_bytes(&mut self, mut buf: Bytes) -> Result<usize> {
-+    pub fn cspark_file_id(&self) -> u64 { self.status.file_id }
++    pub fn cspark_file_id(&self) -> u64 { self.status.file_id.unwrap_or(0) }
 +
 +    pub async fn abort_and_join(&mut self) {
 +        if let Some(mut writer) = self.block_writer.take() { writer.abort_and_join().await; }

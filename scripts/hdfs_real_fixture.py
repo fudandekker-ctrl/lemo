@@ -63,7 +63,7 @@ class _UpstreamConnections:
 
 
 class RealHdfsFixture:
-    def __init__(self, root):
+    def __init__(self, root, ready_timeout=60):
         self.root = Path(root)
         self.root.mkdir()
         self.requests, self.created, self.access = [], [], []
@@ -148,7 +148,7 @@ print(json.dumps(ports))
             for name, role in [(self.nn, 'namenode'), (self.dn, 'datanode')]:
                 self.created.append(name)
                 self.remote.run(self.container_args(name, role) + ['-d', self.image, '/hadoop/bin/hdfs', role], timeout=30)
-            self.wait_ready()
+            self.wait_ready(ready_timeout)
             fixture = self
 
             class Handler(http.server.BaseHTTPRequestHandler):
@@ -230,14 +230,14 @@ print(json.dumps(ports))
                         fixture.pause_metadata_prefix = None
                         fixture.metadata_create_entered.set()
                         assert fixture.metadata_create_release.wait(10), 'metadata publication gate timeout'
-                    if self.command == 'DELETE' and status == 200 and (fixture.fail_after_delete or logical == fixture.fail_delete_path):
-                        fixture.fail_after_delete = False
-                        fixture.fail_delete_path = None
-                        status = 503
                     if self.command == 'DELETE' and status == 200 and logical == fixture.pause_delete_path:
                         fixture.pause_delete_path = None
                         fixture.delete_entered.set()
                         assert fixture.delete_release.wait(10), 'DELETE acknowledgement gate timeout'
+                    if self.command == 'DELETE' and status == 200 and (fixture.fail_after_delete or logical == fixture.fail_delete_path):
+                        fixture.fail_after_delete = False
+                        fixture.fail_delete_path = None
+                        status = 503
                     if query.get('op') == ['GETFILESTATUS'] and logical == fixture.fail_status_path:
                         fixture.fail_status_path = None
                         fixture.failed_status_paths.append(logical)
@@ -293,8 +293,8 @@ print(json.dumps(ports))
             return ''
         return self.remote.run(['docker', 'inspect', *self.guard_names, '--format', '{{.Name}} {{.Id}} {{.State.StartedAt}} {{.State.Running}}'])
 
-    def wait_ready(self):
-        deadline = time.monotonic() + 60
+    def wait_ready(self, timeout=60):
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             try:
                 with urllib.request.urlopen(self.upstream + '/jmx?qry=Hadoop:service=NameNode,name=NameNodeInfo', timeout=3) as response:

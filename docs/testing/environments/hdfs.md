@@ -28,6 +28,8 @@ d99a36c499d445152bb097531b3746d2bb4130c801d50fffa93aff63a13b43db135d06d636f9aaf6
 
 显式入口 `iceberg_partition_overwrite_hdfs_real` 复用同一配置和夹具。该场景只启动元信息服务，通过类型化 Metadata RPC 与少量 Parquet 候选验证单分区和显式集合覆盖，使用 PyIceberg 核对实际 HDFS 中的当前及固定旧快照。场景包含重叠冲突、无交集追加、零行清空、候选物理回收、丢失提交回复后的进程重启与回执重放。使用 runner 的 `--tests iceberg_partition_overwrite_hdfs_real --list` 选择，测试报告可定位到专项的 `result.json` 和 WebHDFS 请求记录。
 
+显式入口 `iceberg_upload_inode_hdfs_real` 复用同一私有 HDFS 配置。它启动 TM 和链接固定原生 writer 的测试进程，通过 Metadata API 在发送数据前登记 CREATE inode，再用 SIGKILL 中断写入。断言覆盖未关闭 inode 跨 TM 重启保留、Hadoop 恢复租约后按 inode 删除、DELETE 成功回复丢失后的重启确认，以及原路径更换 inode 后保留替换文件。运行前用 `--tests iceberg_upload_inode_hdfs_real --list` 核对选择。夹具显式调用 Hadoop 租约恢复，验证范围是原生 writer、HDFS 与 TM 的回收交接。
+
 ## 独立双 NameNode 与三节点验证
 
 小规模主备环境可按 [Hadoop 3.4.2 QJM HA 指南](https://hadoop.apache.org/docs/r3.4.2/hadoop-project-dist/hadoop-hdfs/HDFSHighAvailabilityWithQJM.html) 配置两个 NameNode、三个 JournalNode 和三个 DataNode。名称目录、Journal、DataNode、日志和客户端临时目录均使用独立的非根分区；启动前核对目录所有者、端口与资源限额。格式化仅限全新独占目录，按官方流程初始化 shared edits、启动首个 Active 后 bootstrapStandby；不得把初始化所需的强制激活用于运行中的故障切换。正常切换使用 `haadmin -failover` 并验证仅一个 Active。

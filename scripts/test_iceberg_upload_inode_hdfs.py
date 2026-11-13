@@ -1,0 +1,214 @@
+"""Validate recovery of native HDFS CREATE inodes after an interrupted upload."""
+from contextlib import ExitStack
+import hashlib
+import json
+import os
+from pathlib import Path
+import selectors
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.parse import quote, urlsplit
+
+from grpc_transport import call, channel
+from hdfs_real_fixture import RealHdfsFixture
+from test_iceberg_partition_overwrite_hdfs import (
+    create_partitioned_table, http, request, rpc, start, stop, version,
+)
+
+
+def wait_for(probe, expected, timeout=25):
+    deadline = time.monotonic() + timeout
+    while True:
+        observed = probe()
+        if observed == expected:
+            return
+        assert time.monotonic() < deadline, (observed, expected)
+        time.sleep(.15)
+
+
+def read_line(process, log):
+    with selectors.DefaultSelector() as ready:
+        ready.register(process.stdout, selectors.EVENT_READ)
+        assert ready.select(20), log.read_text()
+        value = process.stdout.readline().strip()
+        assert value, log.read_text()
+        return value
+
+
+def exercise(binary, writer_binary, root, fixture, stack, evidence):
+    tm, endpoint = start(binary, root, fixture, stack)
+    peer = stack.enter_context(channel(endpoint))
+    table = dict(catalog='local', ns='default', name='upload_inode')
+    create_partitioned_table(peer, table)
+    definition = rpc(peer, 'DescribeTable', **table).table
+    hdfs_endpoint = f'hdfs://{fixture.host}:{fixture.ports[0]}'
+    payload = b'x' * (128 * 1024)
+
+    def restart(label):
+        nonlocal tm, peer
+        stop(tm)
+        peer.close()
+        tm, address = start(binary, root, fixture, stack, endpoint, label)
+        peer = stack.enter_context(channel(address))
+
+    def web(path, operation, method='GET', options=''):
+        return http(method, fixture.upstream + '/webhdfs/v1' + quote(path, safe='/') +
+                    f'?op={operation}&user.name=partition-fixture' + options)
+
+    def status(path):
+        code, _, body = web(path, 'GETFILESTATUS')
+        if code == 404:
+            return None
+        assert code == 200, (path, code, body)
+        return json.loads(body)['FileStatus']
+
+    def under_construction(path):
+        code, _, body = web(path, 'GET_BLOCK_LOCATIONS', options='&offset=0&length=1')
+        assert code == 200, (path, code, body)
+        return json.loads(body)['LocatedBlocks']['isUnderConstruction']
+
+    def progress(uri):
+        with sqlite3.connect(root / 'store/catalog.db') as db:
+            return db.execute('SELECT u.done,u.tries,i.inode FROM ice_partition_uploads u '
+                              'JOIN ice_partition_upload_inodes i USING (catalog,path) WHERE u.path=?',
+                              (uri,)).fetchone()
+
+    def native_create(path, name):
+        log = root / f'writer-{name}.log'
+        with log.open('w') as stderr:
+            child = subprocess.Popen([writer_binary, hdfs_endpoint, path], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=stderr, text=True)
+        stack.callback(child.stdout.close)
+        stack.callback(child.stdin.close)
+        stack.callback(stop, child)
+        inode = int(read_line(child, log))
+        assert inode > 16384 and status(path)['fileId'] == inode, (path, inode)
+        return child, log, inode
+
+    def send(child, command):
+        child.stdin.write(command)
+        child.stdin.flush()
+
+    def interrupt(operation):
+        write = request('BeginWrite', table=table, operation=operation, query=operation,
+                        table_id=definition.table_id, base_metadata=definition.metadata,
+                        schema_id=definition.schema_id, schema=definition.schema)
+        call(peer, 'Metadata', 'BeginWrite', write)
+        uri = definition.location + f'/data/{operation}/stage-0-task-0-attempt-0-file-0.parquet'
+        path = urlsplit(uri).path
+        attempt = dict(query=operation, path=uri)
+        owner = dict(worker='native-upload-fixture', partitioned=True, write=write, file=attempt)
+        rpc(peer, 'RecordWriteAttempt', **owner)
+        planned = payload + b'missing suffix'
+        file = dict(**attempt, bytes=len(planned), rows=1, sha256=hashlib.sha256(planned).hexdigest())
+        rpc(peer, 'RegisterAttemptUploads', root=uri, worker=owner['worker'], files=[file])
+        child, log, inode = native_create(path, operation)
+        rpc(peer, 'BindAttemptUploadInode', root=uri, worker=owner['worker'], path=uri, file_id=inode)
+        send(child, 'w')
+        assert read_line(child, log) == 'written'
+        assert under_construction(path)
+        assert progress(uri) == (0, 0, str(inode))
+        stop(child)
+        assert under_construction(path), 'SIGKILL unexpectedly closed the native upload'
+        return write, uri, path, inode
+
+    def recover_lease(path):
+        output = fixture.remote.run(['docker', 'exec', '-e', 'HADOOP_USER_NAME=partition-fixture',
+                                     fixture.nn, '/hadoop/bin/hdfs', 'debug', 'recoverLease',
+                                     '-path', path, '-retries', '8'], timeout=40)
+        assert 'recoverLease SUCCEEDED' in output, output
+
+    def abort(write):
+        assert call(peer, 'Metadata', 'AbortWrite', write).state == 'aborted'
+
+    def attempted(uri):
+        return progress(uri)[1] > 0
+
+    write, uri, path, inode = interrupt('interrupted-native')
+    alias = f'/.reserved/.inodes/{inode}'
+    abort(write)
+    wait_for(lambda: attempted(uri), True)
+    assert progress(uri)[0] == 0 and under_construction(alias)
+    assert not any(event['path'] == alias and event['method'] == 'DELETE' for event in fixture.access)
+    restart('inode-pending')
+    assert progress(uri)[0] == 0 and under_construction(alias)
+
+    # Pause after the real DELETE and suppress its reply. Restart must resolve
+    # the pending row from the missing old inode.
+    stop(tm)
+    recover_lease(path)
+    closed = status(alias)
+    assert closed['fileId'] == inode and 0 < closed['length'] <= len(payload)
+    assert not under_construction(alias)
+    fixture.pause_delete_path = alias
+    fixture.fail_delete_path = alias
+    try:
+        restart('inode-closed')
+        assert fixture.delete_entered.wait(15), 'closed inode was not sent to HDFS DELETE'
+        assert status(alias) is None and status(path) is None
+        assert progress(uri)[0] == 0
+        restart('inode-delete-replay')
+    finally:
+        fixture.delete_release.set()
+    wait_for(lambda: progress(uri)[0], 1)
+    wait_for(lambda: any(event['path'] == alias and event['method'] == 'DELETE'
+                         and event['upstream_status'] == 200 and event['delivered_status'] == 503
+                         for event in fixture.access), True)
+    evidence['interrupted_upload_reclaimed'] = dict(inode=inode, path=path, alias=alias,
+                                                    lost_delete_reply=True, interrupted_bytes=closed['length'])
+
+    write, uri, path, old_inode = interrupt('replaced-native')
+    old_alias = f'/.reserved/.inodes/{old_inode}'
+    recover_lease(path)
+    moved = path + '.moved'
+    code, _, body = web(path, 'RENAME', 'PUT', '&destination=' + quote(moved, safe='/'))
+    assert code == 200 and json.loads(body)['boolean'], (code, body)
+    replacement, log, new_inode = native_create(path, 'replacement')
+    assert new_inode != old_inode
+    send(replacement, 'w')
+    assert read_line(replacement, log) == 'written'
+    send(replacement, 'c')
+    assert replacement.wait(timeout=20) == 0, log.read_text()
+    abort(write)
+    wait_for(lambda: attempted(uri), True)
+    assert progress(uri)[0] == 0 and status(old_alias)['fileId'] == old_inode
+    moved_status = status(moved)
+    assert moved_status['fileId'] == old_inode and 0 < moved_status['length'] <= len(payload), moved_status
+    restart('inode-path-replaced')
+    previous = progress(uri)[1]
+    wait_for(lambda: progress(uri)[1] > previous, True)
+    assert progress(uri)[0] == 0
+    assert status(path)['fileId'] == new_inode and status(old_alias)['fileId'] == old_inode
+    assert fixture.path('hdfs://warehouse' + path).read_bytes() == payload
+    assert not any(event['method'] == 'DELETE' and event['path'] in (path, old_alias)
+                   for event in fixture.access)
+    assert version(rpc(peer, 'DescribeTable', **table).table) == version(definition)
+    evidence['replacement_protected'] = dict(path=path, old_inode=old_inode, new_inode=new_inode,
+                                             interrupted_bytes=moved_status['length'])
+
+
+def main():
+    binary, writer_binary = (Path(arg).resolve() for arg in sys.argv[1:])
+    os.environ['CSPARK_GRPC_PYTHON'] = str(binary.parent / 'generated')
+    runs = Path(__file__).resolve().parents[1] / 'runs'
+    root = Path(tempfile.mkdtemp(prefix='iceberg-upload-inode-hdfs-', dir=runs))
+    print(f'artifacts={root}', flush=True)
+    evidence = {}
+    try:
+        with ExitStack() as stack:
+            fixture = RealHdfsFixture(root / 'hdfs', ready_timeout=100)
+            stack.callback(fixture.close)
+            exercise(binary, writer_binary, root, fixture, stack, evidence)
+        evidence['status'] = 'passed'
+    except Exception as error:
+        evidence.update(status='failed', error=str(error))
+        raise
+    finally:
+        (root / 'result.json').write_text(json.dumps(evidence, indent=2) + '\n')
+
+
+if __name__ == '__main__':
+    main()

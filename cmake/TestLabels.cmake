@@ -19,6 +19,7 @@ cspark_label_tests(ut
   task_protocol log_record transport_channel_cache
 )
 cspark_label_tests(it
+  iceberg_upload_inode_hdfs_real
   iceberg_partition_overwrite_hdfs_real
   topn_offset_cost
   native_runtime_filter
@@ -134,6 +135,7 @@ cspark_label_tests(frontend
   pg_window_frames pg_window_initialization pg_window_prefix pg_window_values
 )
 cspark_label_tests(table
+  iceberg_upload_inode_hdfs_real
   iceberg_partition_overwrite_hdfs_real
   pg_hdfs_iceberg_sql_ddl_real
   pg_hdfs_iceberg_sql_ddl
@@ -146,6 +148,7 @@ cspark_label_tests(table
   pg_native_insert pg_resident_catalog
 )
 cspark_label_tests(storage
+  iceberg_upload_inode_hdfs_real
   iceberg_partition_overwrite_hdfs_real
   hdfs_scan hdfs_native hdfs_result_contract hdfs_transport iceberg_scan iceberg_store immutable_file
   metadata_runtime s3_scan s3_write
