@@ -24,6 +24,21 @@ from bootstrap_iceberg import extract_source
 
 
 class Contracts(unittest.TestCase):
+    def test_remote_observation_deadline_opt_out_is_explicit_and_scoped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / 'remote.json'
+            env = {'CSPARK_TPCDS_REMOTE_CONFIG': str(config)}
+            for value, expected in [(0, None), (1800, 1800)]:
+                config.write_text(json.dumps({'observation_timeout_seconds': value}))
+                self.assertEqual(runner.auxiliary_timeout('tpcds_remote', env, 900), expected)
+                self.assertEqual(runner.auxiliary_timeout('worker_node', env, 900), 900)
+            config.write_text('{}')
+            self.assertEqual(runner.auxiliary_timeout('tpcds_remote', env, 900), 900)
+            for value in [-1, True, '0', None]:
+                config.write_text(json.dumps({'observation_timeout_seconds': value}))
+                with self.assertRaises(ValueError):
+                    runner.auxiliary_timeout('tpcds_remote', env, 900)
+
     def test_hdfs_toolchain_range_download_checks_ranges_and_assembles(self):
         import bootstrap_hdfs_extension as writer
         payload=b'a'*(2*1024*1024)+b'final'
