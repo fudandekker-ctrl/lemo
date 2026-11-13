@@ -430,7 +430,7 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
                 } else if (node.kind() == PhysicalNodeKind::UnionAll && rdd.concatenated_inputs) {
                     size_t count = 0;
                     for (const auto &branch : rdd.inputs) count += graph.rdds.at(branch.parent).partitions.size();
-                    require(count && count <= 10000, "Union partition count limit");
+                    require(count && count <= max_execution_partitions, "Union partition count limit");
                     std::vector<uint32_t> domain(count); std::iota(domain.begin(), domain.end(), 0);
                     require(rdd.partitions == domain, "Union changed concatenated partition domain");
                 } else if(rdd.partition_local_union) {

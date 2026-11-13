@@ -1,6 +1,7 @@
 #include "union_traversal_counter.hpp"
 #include "../native_query_fixture.hpp"
 #include "cspark/native_planning/physical.hpp"
+#include "cspark/plan/plan.hpp"
 #include "cspark/executor/executor.hpp"
 #include <filesystem>
 #include <iostream>
@@ -55,6 +56,39 @@ bool reference_shared(const p::PreparedPhysicalPlan &prepared,const p::PhysicalR
                 queue.emplace_back(input.producer,depth+1);
     }
     return false;
+}
+void concatenated_capacity(unsigned depth, bool accepted) {
+    p::DraftPhysicalPlan draft({p::PlanId(1), 0}, p::SessionId(1));
+    const p::Columns columns{{p::ValueId(1), "k", duckdb::LogicalType::BIGINT, true, p::ValueRole::Business, {}}};
+    draft.add_node(std::make_unique<p::EmptyNode>(
+        p::NodeDescription{p::NodeId(1), {}, {{0, p::DatasetId(1), columns}}, {}, {}}, p::EmptySpec{}));
+    for (uint64_t id = 2; id <= depth + 1; ++id) {
+        p::InputPort left{0, {p::NodeId(id - 1), 0}, p::InputKind::Data, p::ConsumptionDomain::PerPartition, columns, {{0, 0, p::ValueId(1)}}};
+        auto right = left;
+        right.port = 1;
+        draft.add_node(std::make_unique<p::UnionAllNode>(
+            p::NodeDescription{p::NodeId(id), {left, right}, {{0, p::DatasetId(id), columns}}, {}, {}},
+            p::UnionAllSpec{}));
+    }
+    p::ResultContract result;
+    const p::OutputRef root{p::NodeId(depth + 1), 0};
+    result.root = root;
+    result.columns = columns;
+    result.bindings = {{0, 0, p::ValueId(1)}};
+    draft.set_result(std::move(result));
+    auto prepared = p::prepare_physical_plan(std::move(draft));
+    try {
+        const auto partitioned = p::lower_physical_partitions(prepared);
+        check(accepted, "Union accepted partitions beyond the execution limit");
+        const auto count = uint32_t{1} << depth;
+        check(partitioned.output(root).partitions.size() == count, "Union lost branch occurrences");
+        check(partitioned.reads(root, 0, count / 2).empty(), "Union partition mapped to two branches");
+        const auto reads = partitioned.reads(root, 1, count / 2);
+        check(reads.size() == 1 && reads.front().partition == 0, "Union lost the second branch boundary");
+    } catch (const PlanCapacityExceeded &error) {
+        check(!accepted && std::string(error.what()).find("Union partition count 131072") == 0,
+            "unexpected Union capacity failure");
+    }
 }
 void structural_boundaries(unsigned length,bool short_branch,bool exchange,bool reverse) {
     p::DraftPhysicalPlan draft({p::PlanId(1),0},p::SessionId(1));
@@ -132,6 +166,8 @@ int main() {
         executor.query("COPY (SELECT 42::BIGINT k) TO "+sql_string(input.string())+" (FORMAT PARQUET)");
         const TableDefinition source({input},{{1,"k",{},true}});
         production_shape(source,true);production_shape(source,false);
+        concatenated_capacity(16, true);
+        concatenated_capacity(17, false);
         for(unsigned length:{0u,1u,128u,129u})for(bool reverse:{false,true}) {
             structural_boundaries(length,false,false,reverse);
             structural_boundaries(length,true,false,reverse);

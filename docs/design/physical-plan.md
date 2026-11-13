@@ -385,7 +385,7 @@ Join 或物化 CTE 的消费者不能保证完整消费分组收尾时，不能�
 
 多窗口构造沿固定 DuckDB v2.0.0 `src/execution/physical_plan/plan_window.cpp::CreatePlan` 的分组、窗口链和最终输出投影恢复机制；在已有逻辑模板层完成必要拆分，然后逐个构造现有 WindowNode，每个节点按上述完整组分布合同选择 Hash 或必要 Single，保留其 partition/order/frame。cspark 按完整 partition/order/frame、实际 StartExpr/EndExpr 与 exclusion 保守分组，不采用上游共享排序前缀或跨 frame 合并优化。`LogicalWindow::GetColumnBindings` 的“输入列＋窗口列”完整输出逐槽恢复；`ColumnBindingRewrite::ApplyToChild` 只改当前父子边界，并向祖先传递完整绑定映射，避免改写新窗口链内部引用。核对的上游测试包括 `test_duplicate_partition.test`、`test_rownumber_orderby.test`、`test_window_rows.test`，未运行上游测试。无新增窗口函数、类型或自有优化规则。
 
-RDD 的 `concatenated_inputs` 区分普通分支重编号和已证明共享分区对齐的 Union，`replicated_input` 标记复制输入；验证器按物理 kind/角色核对，不由分区数量猜测。Union 仅允许 nullable false→true，且字段身份、名称、类型和逐组覆盖必须匹配；普通 Narrow 仍精确保留分区和 Schema。Range 的 Gather/Broadcast/Range Exchange 落实到已选生产输出布局，以保存 Bounds/Route 对同一数据袋的证明，不合并计算区域。Route 原生图仅输出数据与低/高边界列，桶号由 Shuffle Writer 在批次交接边界产生；不得将分布式路由实现为注入 DuckDB 的自定义标量函数。桶列的物理 ValueId 由路由合同拥有，不伪造原生表达式绑定。
+RDD 的 `concatenated_inputs` 区分普通分支重编号和已证明共享分区对齐的 Union，`replicated_input` 标记复制输入；验证器按物理 kind/角色核对，不由分区数量猜测。普通 Union 的输出分区数为各分支分区数之和，沿用通用执行分区上限。Union 仅允许 nullable false→true，且字段身份、名称、类型和逐组覆盖必须匹配；普通 Narrow 仍精确保留分区和 Schema。Range 的 Gather/Broadcast/Range Exchange 落实到已选生产输出布局，以保存 Bounds/Route 对同一数据袋的证明，不合并计算区域。Route 原生图仅输出数据与低/高边界列，桶号由 Shuffle Writer 在批次交接边界产生；不得将分布式路由实现为注入 DuckDB 的自定义标量函数。桶列的物理 ValueId 由路由合同拥有，不伪造原生表达式绑定。
 
 ### 求值需求与物化边界
 

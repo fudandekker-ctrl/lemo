@@ -184,7 +184,8 @@ public:
         size_t count = 0;
         for (size_t side = 0; side < node.inputs().size(); ++side) count += c.parent(node, side).partitions.size();
         require(count > 0, "empty Union partition domain");
-        if (count > 10000) throw PlanCapacityExceeded("Union partition count limit");
+        if (count > max_execution_partitions) throw PlanCapacityExceeded("Union partition count " +
+            std::to_string(count) + " exceeds " + std::to_string(max_execution_partitions));
         std::vector<uint32_t> domain(count); std::iota(domain.begin(), domain.end(), 0);
         c.add(node, std::move(domain));
     }
