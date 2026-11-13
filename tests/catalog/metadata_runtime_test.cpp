@@ -1,8 +1,10 @@
 #include "service.hpp"
 #include "../../src/catalog/catalog_manager.hpp"
 #include "cspark/transport/server.hpp"
+#include "cspark/transport/grpc.hpp"
+#include "../../src/catalog/metadata_wire.hpp"
 #include <filesystem>
-#include <transport.pb.h>
+#include <transport.grpc.pb.h>
 #include <iostream>
 #include <sqlite3.h>
 #include <unistd.h>
@@ -231,6 +233,70 @@ void drop_contract(const fs::path &root) {
         check(c.drop_table(t,"retain-b",replacement.table_id,replacement.metadata,"retain").state=="retained","retain replay changed mode");
         server.stop();server.join();
     }
+}
+void seal_budget_contract(const fs::path &root) {
+    fs::create_directories(root);
+    metadata::Service service(root);
+    NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root);
+    service.install_rpc(server);
+    server.start();
+    MetadataClient client(server.endpoint());
+    const MetadataTable table{"local", "default", "seal_budget"};
+    const auto created = client.create(table, "seal-budget-create", {{1, "x", {TypeKind::BigInt}, true}});
+    const MetadataWrite write{table, "seal-budget-write", "query", created.table_id,
+                              created.metadata, false, created.schema_id, created.schema};
+    client.begin(write);
+
+    // Quoted paths expand on disk. Size the actual encoded list, independently
+    // of the budget check and below the protobuf request limit.
+    std::vector<MetadataFile> files{
+        {"query", 0, 0, 0, "file-a", 1, 1, std::string(64, 'a')},
+        {"query", 0, 1, 0, "file-b", 1, 1, std::string(64, 'b')},
+    };
+    std::ostringstream initial;
+    metadata_files(initial, files);
+    const auto remaining = 1024 * 1024 - initial.str().size();
+    files[0].path.append(remaining / 2, '\\');
+    files[1].path.append(remaining % 2, 'x');
+    check(encode_metadata_seal_selection(files).size() == 1024 * 1024,
+          "selection at the byte limit rejected");
+    const auto raw_seal = [&](const MetadataWrite &request_write) {
+        wire::MetadataSealRequest request;
+        *request.mutable_write() = protobuf::to_wire(request_write);
+        for (const auto &file : files) *request.add_files() = protobuf::to_wire(file);
+        check(request.ByteSizeLong() < 8 * 1024 * 1024, "fixture exceeds the RPC limit");
+        return invoke_rpc<wire::Empty, wire::Metadata::Stub>(
+            server.endpoint(), 5000, request, &wire::Metadata::Stub::SealWrite);
+    };
+    auto unregistered = write;
+    unregistered.operation = "seal-budget-unregistered";
+    try {
+        (void)raw_seal(unregistered);
+        throw std::runtime_error("unregistered selection accepted");
+    } catch (const RpcStatusError &error) {
+        check(error.status.error_code() == grpc::StatusCode::NOT_FOUND,
+              "selection at the limit failed before operation lookup");
+    }
+
+    files[1].path += 'x';
+    try {
+        (void)raw_seal(write);
+        throw std::runtime_error("oversized Seal RPC accepted");
+    } catch (const RpcStatusError &error) {
+        check(error.status.error_code() == grpc::StatusCode::INVALID_ARGUMENT &&
+              std::string(error.what()).find("limit 1 MiB") != std::string::npos,
+              "oversized Seal RPC did not report the selection budget");
+    }
+    check(client.status(write) == "preparing" &&
+          scalar(root, "SELECT count(*) FROM ice_objects WHERE operation='seal-budget-write'") == 0,
+          "oversized Seal touched selected objects or advanced the operation");
+    server.stop();
+    server.join();
+    // A stopped endpoint distinguishes local rejection from a transport error.
+    rejects(MetadataErrorCode::Validation, [&] { client.seal(write, files); });
+    rejects(MetadataErrorCode::Validation, [&] {
+        client.seal(write, std::vector<MetadataFile>(10001));
+    });
 }
 // Native AddOptionalColumn and non-retryable transaction semantics, over durable RPC receipts.
 void schema_contract(const fs::path &root) {
@@ -466,6 +532,7 @@ int main(int argc, char **argv) {
         catalog_reload_contract(root);
         drop_contract(root / "drop-contract");
         schema_contract(root / "schema-contract");
+        seal_budget_contract(root / "seal-budget-contract");
         sql_schema_contract(root / "sql-schema-contract");
         sql_drop_contract(root / "sql-drop-contract");
         sql_create_contract(root / "sql-create-contract");

@@ -104,13 +104,13 @@ MetadataRead commit_metadata_output(const Endpoint &endpoint, const fs::path &ro
     for (auto path = job; path != path.root_path(); path = path.parent_path())
         durable_metadata::sync_directory(path);
     WriteLock lock(job);
-    std::ostringstream request, selection;
+    std::ostringstream request;
     metadata_write(request, write); request << '\n';
-    metadata_files(selection, files); selection << '\n';
+    const auto selection = encode_metadata_seal_selection(files);
     // Persist both before the first remote mutation. A failed/unknown call never
     // authorizes deleting data or starting a new logical operation.
     immutable_record(job / "metadata-write.txt", request.str());
-    immutable_record(job / "metadata-selected.txt", selection.str());
+    immutable_record(job / "metadata-selected.txt", selection + '\n');
     MetadataClient client(endpoint);
     return resume_write(client, write, job);
 }

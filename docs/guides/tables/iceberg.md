@@ -86,6 +86,8 @@ SHOW cspark.last_write_operation;
 
 Master 在终端写 Task 派发前向 TM 持久登记其规范 URI 和 Worker 注册身份。明确收到 Worker 未接纳的 Busy 后，可以用原注册身份为条件更新派发目标。收到并校验 Worker 的成功结果后，Master 将关闭证据及大小和摘要交给 TM，随后才允许该 Attempt 参与选择。Master 只选择完整 Attempt 集合，在 `metadata-selected.txt` 同步保存描述，再调用 Seal/Commit；交接目录没有 Parquet 副本，也不从 Worker 下载 payload。TM 校验规范目标路径、操作/Query 身份、大小与 Parquet footer 的 Schema/字段 ID/行数/统计，以原生 Iceberg 事务提交 manifest、manifest list 和快照。HDFS footer 按 Arrow 25.0.0 `SerializedFile` 的长度/魔数边界读取，再由原生 `FileMetaData::Make` 解码，不下载整份数据；完整文件摘要来自可信集群 Worker，不宣称服务重新计算了该摘要。本地 warehouse 的 Worker 必须可访问同一文件系统路径；跨主机使用 HDFS。
 
+一次 Seal 最多包含 10,000 个文件。选中清单按实际持久化编码计最多 1 MiB，完整 protobuf 请求最多 8 MiB。Master 在发送前检查，TM 在读取 footer 或登记选中对象前拒绝超限。Worker 可能已写完候选文件。超限时可按原 operation 放弃，缩小单次写入范围后重新提交。
+
 任务尚未运行或没有保存选中集合时，恢复命令明确拒绝，不重算 SQL。Seal/Commit 失败后的原集合可沿同身份恢复；已提交回执优先于数据再校验。已登记但未收到关闭证据的文件保守保留，广泛 orphan 扫描仍未开放；不能根据 Query 超时删除或把普通 SELECT 结果租约当成表文件所有权。
 
 提交成功回复丢失时按原请求确认持久回执；再次失败返回 08007 并携带 operation 与恢复目录。明确版本冲突返回 40001。提交前和结果未知的操作均保守保留，不套用旧自有格式的后台放弃策略；管理员按原请求恢复或显式放弃，不重新运行 SQL 代替确认：

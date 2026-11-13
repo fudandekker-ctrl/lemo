@@ -1138,7 +1138,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
             return response;
         }
         if (verb == "seal") {
-            auto files=call.files;require(files.size()<=10000,"too many selected files");
+            const auto &files = call.files;
+            const auto selected = encode_metadata_seal_selection(files);
             auto state = take(s->write_state(ctx));
             require(state != "aborted", "write aborted");
             require(!files.empty(), "selected set must include the terminal Task, even for zero-row output");
@@ -1149,10 +1150,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 require(f.bytes > 0 && f.bytes <= INT64_MAX && f.rows <= INT64_MAX && f.sha256.size() == 64 && f.sha256.find_first_not_of("0123456789abcdef")==std::string::npos,
                         "invalid selected descriptor");
             }
-            std::ostringstream selected;
-            metadata_files(selected, files);
             if (state != "preparing") {
-                require(take(s->selected_files(ctx)) == selected.str(), "sealed selection changed");
+                require(take(s->selected_files(ctx)) == selected, "sealed selection changed");
                 return response;
             }
             const auto [table_location,spec]=validate_target(w, s, storage);
@@ -1208,7 +1207,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             }
             if(storage->remote())validation.save(w,files,verified,ice_schema(w.schema),spec);
             std::vector<std::string> winner_paths(paths.begin(),paths.end());
-            take(s->seal_write(ctx, selected.str(), winner_paths));
+            take(s->seal_write(ctx, selected, winner_paths));
             return response;
         }
         if (verb == "status") {
@@ -2246,7 +2245,11 @@ struct Service::Impl : wire::Metadata::CallbackService {
     }
     grpc::ServerUnaryReactor *SealWrite(grpc::CallbackServerContext *context,const wire::MetadataSealRequest *request,wire::Empty *response) override {
         return rpc_server->dispatch(context,[this,request,response] {checked([&] {
-            require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="seal";call.write=protobuf::from_wire(request->write());for(const auto &file:request->files())call.files.push_back(protobuf::from_wire(file));
+            require(request->ByteSizeLong() <= metadata_seal_request_limit, "SealWrite request too large (limit 8 MiB)");
+            Command call;
+            call.action = "seal";
+            call.write = protobuf::from_wire(request->write());
+            for (const auto &file : request->files()) call.files.push_back(protobuf::from_wire(file));
             const auto value=execute(call);
         });},RpcDispatch::Control);
     }

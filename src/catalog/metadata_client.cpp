@@ -134,9 +134,19 @@ void metadata_files(std::ostream &out, const std::vector<MetadataFile> &files) {
         out << std::quoted(f.query) << ' ' << f.stage << ' ' << f.task << ' ' << f.attempt << ' '
             << std::quoted(f.path) << ' ' << f.rows << ' ' << f.bytes << ' ' << std::quoted(f.sha256) << ' ';
 }
+std::string encode_metadata_seal_selection(const std::vector<MetadataFile> &files) {
+    if (files.size() > metadata_seal_file_limit)
+        throw MetadataError(MetadataErrorCode::Validation, "too many selected files for SealWrite (limit 10000)");
+    std::ostringstream out;
+    metadata_files(out, files);
+    auto encoded = out.str();
+    if (encoded.size() > metadata_seal_selection_limit)
+        throw MetadataError(MetadataErrorCode::Validation, "selected file record too large for SealWrite (limit 1 MiB)");
+    return encoded;
+}
 std::vector<MetadataFile> metadata_files(std::istream &in) {
     size_t count = 0;
-    require(bool(in >> count) && count <= 10000);
+    require(bool(in >> count) && count <= metadata_seal_file_limit);
     std::vector<MetadataFile> files;
     for (size_t i = 0; i < count; ++i) {
         MetadataFile f;

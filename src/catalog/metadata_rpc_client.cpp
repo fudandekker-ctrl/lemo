@@ -167,8 +167,13 @@ void MetadataClient::record_partition_attempt(const MetadataWrite &write, const 
     (void)exchange<wire::Empty>(endpoint_,request,&wire::Metadata::Stub::RecordWriteAttempt,timeout_ms,cancelled);
 }
 void MetadataClient::seal(const MetadataWrite &w,const std::vector<MetadataFile> &files) {
-    wire::MetadataSealRequest q;*q.mutable_write()=protobuf::to_wire(w);for(const auto &f:files)*q.add_files()=protobuf::to_wire(f);
-    auto r=exchange<wire::Empty>(endpoint_,q,&wire::Metadata::Stub::SealWrite);
+    (void)encode_metadata_seal_selection(files);
+    wire::MetadataSealRequest request;
+    *request.mutable_write() = protobuf::to_wire(w);
+    for (const auto &file : files) *request.add_files() = protobuf::to_wire(file);
+    if (request.ByteSizeLong() > metadata_seal_request_limit)
+        throw MetadataError(MetadataErrorCode::Validation, "SealWrite request too large (limit 8 MiB)");
+    (void)exchange<wire::Empty>(endpoint_,request,&wire::Metadata::Stub::SealWrite);
 }
 MetadataCatalogDescription MetadataClient::describe_catalog_v2(const std::string &name) {
     auto q=name_request(name);

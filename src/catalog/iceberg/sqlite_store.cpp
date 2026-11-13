@@ -1,4 +1,5 @@
 #include "sqlite_store.hpp"
+#include "cspark/catalog/metadata_seal_limits.hpp"
 #include <stdexcept>
 #include <iceberg/util/macros.h>
 
@@ -545,7 +546,7 @@ Status SqliteStore::begin_write_locked(const CommitContext &ctx,std::string_view
 }
 Status SqliteStore::seal_write(const CommitContext &ctx, std::string_view selected,
                                const std::vector<std::string> &winner_paths) {
-    if (selected.size() > 1048576)
+    if (selected.size() > metadata_seal_selection_limit)
         return InvalidArgument("selected file record too large");
     return RunInTransaction([&]() -> Status {
         ICEBERG_ASSIGN_OR_RAISE(auto state, write_state(ctx));

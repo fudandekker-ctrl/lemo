@@ -1,6 +1,7 @@
 #pragma once
 #include "cspark/common/schema.hpp"
 #include "cspark/transport/client.hpp"
+#include "cspark/catalog/metadata_seal_limits.hpp"
 #include <iosfwd>
 #include <map>
 #include <optional>
@@ -104,6 +105,7 @@ MetadataTable metadata_table(std::istream &);
 void metadata_write(std::ostream &, const MetadataWrite &);
 MetadataWrite metadata_write(std::istream &);
 void metadata_files(std::ostream &, const std::vector<MetadataFile> &);
+std::string encode_metadata_seal_selection(const std::vector<MetadataFile> &);
 std::vector<MetadataFile> metadata_files(std::istream &);
 void metadata_read(std::ostream &, const MetadataRead &);
 MetadataRead metadata_read(std::istream &);
