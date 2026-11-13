@@ -1086,9 +1086,16 @@ struct Service::Impl : wire::Metadata::CallbackService {
         auto ctx = context(w);
         auto s = store(w.table, ctx);
         if (verb == "begin") {
-            take(s->begin_write(ctx,w.base_metadata));
-            if (!take(s->receipt(ctx)))
-                validate_target(w, s, storage);
+            auto state = s->write_state(ctx);
+            if (state) {
+                if (!take(s->receipt(ctx))) validate_target(w, s, storage);
+                return response;
+            }
+            if (state.error().kind != ice::ErrorKind::kNotFound)
+                throw convert(state.error());
+            take(s->validate_new_write(ctx, w.base_metadata));
+            validate_target(w, s, storage);
+            take(s->begin_write(ctx, w.base_metadata));
             return response;
         }
         if (verb == "write-attempt") {

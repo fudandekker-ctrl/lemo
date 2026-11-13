@@ -494,45 +494,54 @@ Result<std::string> SqliteStore::write_state(const CommitContext &ctx) {
 Status SqliteStore::begin_write(const CommitContext &ctx,std::string_view base_metadata) {
     return RunInTransaction([&]() -> Status {return begin_write_locked(ctx,base_metadata);});
 }
-Status SqliteStore::begin_write_locked(const CommitContext &ctx,std::string_view base_metadata) {
+Status SqliteStore::validate_new_write(const CommitContext &ctx, std::string_view base_metadata) {
+    std::lock_guard lock(mutex_);
     if (!valid(ctx.operation_id) || !valid(ctx.table_id) || !valid(ctx.ns) || !valid(ctx.table) ||
         ctx.payload.empty() || ctx.payload.size() > 1048576)
         return InvalidArgument("invalid write identity or payload");
-        auto state = write_state(ctx);
-        if (state)
-            return {};
-        if (state.error().kind != ErrorKind::kNotFound)
-            return unexpected(state.error());
-        try {
-            Statement dropped(db_,"SELECT 1 FROM ice_drops WHERE catalog=? AND table_id=?");dropped.bind(1,catalog_);dropped.bind(2,ctx.table_id);
-            if(dropped.next())return CommitFailed("table was dropped");
-        }catch(const SqlError &e){return error(e);}
-        if(!base_metadata.empty()) {
-            ICEBERG_ASSIGN_OR_RAISE(auto identity,table_identity(ctx.ns,ctx.table));
-            if(identity!=ctx.table_id)return CommitFailed("write target identity changed");
-            if(!ctx.schema_base.empty()) {
-                ICEBERG_ASSIGN_OR_RAISE(auto head,GetTableMetadataLocation(ctx.ns,ctx.table));
-                if(!head || *head!=ctx.schema_base || base_metadata!=ctx.schema_base)return CommitFailed("Schema update base changed");
-            }
-            ICEBERG_ASSIGN_OR_RAISE(auto readable,version_readable(base_metadata));
-            if(!readable)return NotFound("write base version expired");
+    try {
+        Statement dropped(db_, "SELECT 1 FROM ice_drops WHERE catalog=? AND table_id=?");
+        dropped.bind(1, catalog_);
+        dropped.bind(2, ctx.table_id);
+        if (dropped.next()) return CommitFailed("table was dropped");
+    } catch (const SqlError &e) {
+        return error(e);
+    }
+    if (!base_metadata.empty()) {
+        ICEBERG_ASSIGN_OR_RAISE(auto identity, table_identity(ctx.ns, ctx.table));
+        if (identity != ctx.table_id) return CommitFailed("write target identity changed");
+        if (!ctx.schema_base.empty()) {
+            ICEBERG_ASSIGN_OR_RAISE(auto head, GetTableMetadataLocation(ctx.ns, ctx.table));
+            if (!head || *head != ctx.schema_base || base_metadata != ctx.schema_base)
+                return CommitFailed("Schema update base changed");
         }
-        try {
-            Statement s(db_, "INSERT INTO ice_operations VALUES(?,?,?,?,?,?,'preparing',NULL)");
-            s.bind(1, catalog_);
-            s.bind(2, ctx.operation_id);
-            s.bind(3, ctx.payload);
-            s.bind(4, ctx.table_id);
-            s.bind(5, ctx.ns);
-            s.bind(6, ctx.table);
-            s.next();
-            if(!ctx.schema_base.empty()) {
-                Statement kind(db_,"INSERT INTO ice_schema_updates VALUES(?,?,?)");kind.bind(1,catalog_);kind.bind(2,ctx.operation_id);kind.bind(3,ctx.schema_base);kind.next();
-            }
-            return {};
-        } catch (const SqlError &e) {
-            return error(e);
+        ICEBERG_ASSIGN_OR_RAISE(auto readable, version_readable(base_metadata));
+        if (!readable) return NotFound("write base version expired");
+    }
+    return {};
+}
+Status SqliteStore::begin_write_locked(const CommitContext &ctx,std::string_view base_metadata) {
+    auto state = write_state(ctx);
+    if (state) return {};
+    if (state.error().kind != ErrorKind::kNotFound)
+        return unexpected(state.error());
+    ICEBERG_RETURN_UNEXPECTED(validate_new_write(ctx, base_metadata));
+    try {
+        Statement s(db_, "INSERT INTO ice_operations VALUES(?,?,?,?,?,?,'preparing',NULL)");
+        s.bind(1, catalog_);
+        s.bind(2, ctx.operation_id);
+        s.bind(3, ctx.payload);
+        s.bind(4, ctx.table_id);
+        s.bind(5, ctx.ns);
+        s.bind(6, ctx.table);
+        s.next();
+        if(!ctx.schema_base.empty()) {
+            Statement kind(db_,"INSERT INTO ice_schema_updates VALUES(?,?,?)");kind.bind(1,catalog_);kind.bind(2,ctx.operation_id);kind.bind(3,ctx.schema_base);kind.next();
         }
+        return {};
+    } catch (const SqlError &e) {
+        return error(e);
+    }
 }
 Status SqliteStore::seal_write(const CommitContext &ctx, std::string_view selected,
                                const std::vector<std::string> &winner_paths) {

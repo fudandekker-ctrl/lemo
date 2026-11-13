@@ -82,7 +82,7 @@ SHOW cspark.last_write_operation;
 
 ### PG 写入的持久交接与恢复
 
-入口在派发任何任务前，以同一 operation/query 在 TM 开始写入，并在 master ROOT 的 `metadata-writes/OPERATION/metadata-write.txt` 保存不可变请求。Worker 使用 DuckDB 生成带字段 ID 的 Parquet，关闭本地文件后独占 CREATE 到表的 `data/OPERATION/stage-S-task-T-attempt-A.parquet`；只在成功答复后报告 URI、行数、大小和 SHA-256。Worker 本地暂存不跨角色传输，Query 清理不删除 HDFS 表文件。每次重试使用新的 Attempt 路径，未知 CREATE 不重发、不采用原路径。
+入口在派发任何任务前，以同一 operation/query 在 TM 开始写入，并在 master ROOT 的 `metadata-writes/OPERATION/metadata-write.txt` 保存不可变请求。首次 Begin 在目标校验通过后才登记写入。Schema 或分区规格校验拒绝时，TM 不会为该请求留下待处理写入。Worker 使用 DuckDB 生成带字段 ID 的 Parquet，关闭本地文件后独占 CREATE 到表的 `data/OPERATION/stage-S-task-T-attempt-A.parquet`；只在成功答复后报告 URI、行数、大小和 SHA-256。Worker 本地暂存不跨角色传输，Query 清理不删除 HDFS 表文件。每次重试使用新的 Attempt 路径，未知 CREATE 不重发、不采用原路径。
 
 Master 在终端写 Task 派发前向 TM 持久登记其规范 URI 和 Worker 注册身份。明确收到 Worker 未接纳的 Busy 后，可以用原注册身份为条件更新派发目标。收到并校验 Worker 的成功结果后，Master 将关闭证据及大小和摘要交给 TM，随后才允许该 Attempt 参与选择。Master 只选择完整 Attempt 集合，在 `metadata-selected.txt` 同步保存描述，再调用 Seal/Commit；交接目录没有 Parquet 副本，也不从 Worker 下载 payload。TM 校验规范目标路径、操作/Query 身份、大小与 Parquet footer 的 Schema/字段 ID/行数/统计，以原生 Iceberg 事务提交 manifest、manifest list 和快照。HDFS footer 按 Arrow 25.0.0 `SerializedFile` 的长度/魔数边界读取，再由原生 `FileMetaData::Make` 解码，不下载整份数据；完整文件摘要来自可信集群 Worker，不宣称服务重新计算了该摘要。本地 warehouse 的 Worker 必须可访问同一文件系统路径；跨主机使用 HDFS。
 

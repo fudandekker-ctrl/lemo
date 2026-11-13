@@ -47,6 +47,7 @@ class SqliteStore final : public iceberg::sql::CatalogStore {
     iceberg::Result<int64_t> RenameTable(std::string_view, std::string_view, std::string_view,
                                          std::string_view) override;
     iceberg::Status RunInTransaction(const std::function<iceberg::Status()> &) override;
+    iceberg::Status validate_new_write(const CommitContext &, std::string_view base_metadata);
     iceberg::Status begin_write(const CommitContext &, std::string_view base_metadata = {});
     iceberg::Status seal_write(const CommitContext &, std::string_view selected_files,
                                const std::vector<std::string> &winner_paths = {});

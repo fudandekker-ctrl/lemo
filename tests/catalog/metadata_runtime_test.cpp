@@ -272,7 +272,14 @@ void schema_contract(const fs::path &root) {
         auto historical=c.begin_read_transaction(t,"schema-historical",before.revision,before.table_id);
         check(historical.schema==before.schema,"historical metadata lost original Schema");
         rejects(MetadataErrorCode::Conflict,[&]{c.begin(old);});
+        check(c.status(old)=="preparing","Schema conflict changed an admitted write");
+        auto first_begin = old;
+        first_begin.operation = "schema-rejected-first-begin";
+        rejects(MetadataErrorCode::Conflict,[&]{c.begin(first_begin);});
+        rejects(MetadataErrorCode::NotFound,[&]{c.status(first_begin);});
+        rejects(MetadataErrorCode::Conflict,[&]{c.drop_table(t,"schema-pending-drop",after.table_id,after.metadata,"retain");});
         c.abort(old);
+        check(c.status(old)=="aborted","admitted write could not be aborted after Schema conflict");
         auto changed=add;changed.name="other";
         rejects(MetadataErrorCode::Conflict,[&]{c.add_nullable_column(changed);});
         auto stale=add;stale.operation="schema-stale";
