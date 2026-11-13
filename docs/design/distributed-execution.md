@@ -175,12 +175,32 @@ AQE 可在未派发消费链上重映射完整桶/生产者集合；StageOutputT
 
 固定上游机制与保留差异由[源码依据](#固定上游实现依据与保留差异)和[批次分桶对照](#shuffle-partition-boundaries)维护。这些依据不覆盖 External Shuffle Service、Spark 全套 sorter/spill 或网络流式 Exchange；未明确部分只保留目标与待解问题。
 
+### 共享 Shuffle 依赖
+
+<a id="shuffle-dependency-metadata"></a>
+
+<a id="shared-shuffle-dependencies"></a>
+生产 Exchange 保存一次有序 map Task ID 域、输出端口及原始 bucket 数。消费者的 `SharedShuffleRead` 只保存 map ordinal 半开区间和 bucket 半开区间；非连续 Task ID 通过共享域映射，不按 ID 加减推断。窄依赖和旧平铺计划保持原格式，新的 Exchange lowering 不构造每个 reducer 的 map 块向量。规划预算统计实际保存记录，原单项、累计、字节和逻辑输出块上限不变。
+
+AQE coalesce 合并相邻读取区间，保留原始 bucket；skew 使用 map 子区间与分区配对合同；广播转换保留完整 build 域及各 probe map 域。生产 Task 数变化时重新绑定完整 map 域，不能未经证明搬用部分 map 范围。完整性校验对读取矩形做区间扫描，证明无缺失、重复和跨桶读取；配对算子证明两侧分组乘积覆盖，不枚举其块对。关闭 AQE 的基础计划同样使用共享依赖并接受相同校验。
+
+`OutputTracker` 仍是选中输出的唯一权威。Coordinator 在控制回合从已接纳输出生成不可变 metadata lease：token 绑定查询、Exchange、完整 map 域、每个选中 Attempt/incarnation 和输出内容摘要；每个 Exchange 共享一次。Task 派发只带 token、范围与 metadata endpoint。`Cluster.ShuffleMetadata` 每页最多128块，Worker 以完整 token/范围/cursor 为键保留1 MiB有界派生缓存，按原始 bucket/map 顺序解析。lease 由 Task factory/发送请求持有，注册表只留弱引用；旧读者不会混入新 Attempt。退役、查询取消和 RPC 错误仍被检查，不引入第二份恢复状态。
+
+Worker 在接收边界生成当前 Task 的实际文件句柄集合，逻辑 Task 输入槽不展开。空块检查 SHA-256 空证明后不下载；非空块继续走既有有界下载窗口、同机借用和完整内容校验。共享 Broadcast/配对 build 读取在接收端适配已有查询内原子对象缓存，缓存键包含选中快照与范围；不把逐块地址重新塞进派发请求。运行时当前读取集合仍与实际块数成正比，真实输出清单/统计仍可能是 M×R，这不是把所有 Shuffle 元数据降到 O(M+R) 的声明。
+
+下载失败回传逻辑 input 加实际 producer Attempt、incarnation、端口、bucket 和 snapshot。DAG 根据该 Task 原绑定范围及当前选中输出核对：当前失效输出触发原有 Stage 修复，已进入修复的重复事件合并，旧 Attempt 的迟到失败不能撤销替代输出；恶意或不属于原读取域的身份拒绝。重算沿原 DAG 围栏和整 map Task 重试，不由 metadata 服务选新输出。协议版本和兼容见[计划格式](../reference/protocols/execution-plan.md)与[传输](../reference/protocols/transport.md)。
+
+当前证据为[12项去重验证汇总](../../runs/shared-shuffle-implementation-20261110/verification-summary.json)及[Q2只规划](../../runs/q2-shared-dependency-verification-20261110/report.html)：包含10001 map元数据、两个微型非空payload的真实Worker读取、精确失败/替代Attempt、NULL/重复袋对照、AQE与既有恢复路径。不是10001个map Task同时运行的资源证明；完整EXPLAIN随后由[有界描述](../reference/protocols/execution-plan.md#explain-display-boundary)修复，[新只规划验收](../../runs/q2-explain-summary-verification-20261110/report.html)已无错误返回；28 Worker执行及独立Shuffle service不在本次证据内。
+
+固定上游为 Spark **4.0.1** commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。实际读取 `ShuffledRDD` 的共享 `ShuffleDependency`/reader，`ShuffledRowRDD` 的 coalesced/partial-reducer partition specs，`MapOutputTracker` 的按范围查询、epoch与缺失输出处理，`DAGScheduler` 的 FetchFailed/Stage attempt 围栏，以及 `BlockStoreShuffleReader` 的有界拉取；另读 `CoalesceShufflePartitions`、`OptimizeSkewedJoin` 和对应 suite、`MapOutputTrackerSuite` 缺失/注销断言、`DAGSchedulerSuite` 失败重试/迟到失败断言。采用共享依赖、范围读取、唯一选中状态与失败围栏；cspark 使用 C++ 原生片段、不可变 token 分页及既有 DAG 恢复，而非 JVM broadcast/taskBinary、Spark epoch缓存或 External Shuffle Service；没有运行上游测试。
+
 #### Shuffle 代码问题与待验证项
 
 以下区分当前限制、静态性能/清理风险与受控损坏测试失败；不据此认定正常查询已发生错算。读许可公平按下表区分共享执行器及直接许可接口的受控验证边界；2026-11-05 在 `4bada02f` 补核 `server.cpp` 的窗口准入、`shuffle_window.cpp` 的完整块获取/回读、`output_writer.cpp` 与 `output_fingerprint.hpp` 的容器段写出及 `materialize_shuffle_outputs` 的回执校验，移除完整输入一次暂存与事后合并目录的旧限制。相关测试源码存在，不作为本次运行通过证据；其余条目保留原证据边界。
 
 | 问题或限制 | 已核对事实与影响 | 后续证据需求 |
 |---|---|---|
+| <a id="shuffle-q4-plan-capacity"></a>SF1000 Q4规划容量未复核 | 原单次尝试在规划4.664秒后报1000000项预算的`physical graph metadata limit`，未派发Task，也未留存两个计数，见[原Q4报告](../../runs/tpcds-sf1000-q234-20261109/q4/report.html)。共享依赖修复后的验证范围仅Q2只规划及微型回归 | Q4需另行授权只规划复核，不能由Q2通过推断其当前结果；不自动调大上限或重跑大查询 |
 | 块数量与请求放大 | 非空桶是独立完整 Parquet 块；Task57 中间输出的空桶保留逻辑清单但不创建 payload 或发起下载；Consolidated 只减少物理文件数，非空块仍逐逻辑块请求和消费暂存 | 大生产者数×桶数下的清单、请求、空桶开销及正常Task准备、Worker绑定/解码耗时 |
 | 同机复制及大输入准入 | 普通同 Worker 输出按 artifact key 借用受管字节、原文件或精确容器段；完整广播统一经过对象接收/共享路径，同 Worker 广播命中本地不可变 artifact 时直接借用，未命中或需备用地址时才接收副本；远端优先内存、容量不足落盘。磁盘私有输入按有界窗口预留，单块完整验证后按原生读取需求交接；逻辑句柄允许回读被淘汰的块 | 同机网络/磁盘复制、单块超限、窗口回读流量和多个消费者持有预算的进展；不以磁盘实际减少推断账本已释放 |
 | 输出持有与磁盘峰值 | 没有逐块提前释放；Consolidated 通过物理段索引直接写容器；缓冲 Writer、必要 spill 和独立结果保留仍有各自持有成本 | 高桶数、长查询、倾斜与消费暂停时的磁盘/RSS/FD 峰值；输出外围统一额度缺口同时见[Worker 问题](worker.md#task-execution-architecture) |
@@ -195,6 +215,13 @@ AQE 可在未派发消费链上重映射完整桶/生产者集合；StageOutputT
 定位基线为 `d34a2764e3b535b86046b2f2642f5267bbd7bf29` 的 SF10 Q64/Q67/Q72 单次 trace：单机双 Worker、共享准入、无独立预热，三条执行成功且与同文件 oracle 一致。Q64 Stage 22 与 Q72 Stage 3 的前台编码输出全部经过内存页，前台落盘字节为零；该计数不覆盖封存后后台迁移或 DuckDB 自身 spill。Q64 S22/T1 的 Parquet finalize 约 928ms、内存块 seal 约 0.55ms；Q72 S3/T6 的 combine 约 129ms、finalize 约 22ms、seal 约 0.25ms。Combine/finalize 仍可能处理剩余行组，不能解释成单纯落盘或关闭等待。计时有嵌套及并发，不相加为 SQL 墙钟；这是具名历史观察，不代表后续 HEAD 的性能结论。原始证据在忽略目录 `runs/nightly/20261110t073040z-ea785f5c/`，细分分析在 `runs/shuffle-stage-analysis/q64-q72-writer-analysis.json`；未归档 nightly，不保证其他 checkout 保有这些原始文件。
 
 后续需细分分桶/切片、行组缓冲与编码、压缩、统计/Bloom、SHA256、内存追加、封存、内部等待及 spill 成本。该 trace 未开启 Parquet 内层诊断，尚不能确认编码与压缩各自占比或其中某项是主因。重新启动专项时，优先沿现有诊断入口补齐 `buffer_ns`、`prepare_ns/prepare_cpu_ns`、`compress_ns`、`flush_ns/flush_lock_ns`，并同时核对下游读取、编码字节、预算和完整结果。任何候选均须比较读写总成本及 SQL 总耗时；保留原格式、类型、分区/Attempt 身份、摘要、取消、额度与清理合同，不在本待办中预先批准格式替换、预算扩张或并发策略变化。
+
+<a id="shuffle-download-busy"></a>
+#### 下载繁忙与背压
+
+生产端仍限制每个 Worker 至多 36 条活动 artifact 流，停止服务返回 UNAVAILABLE，流额度不足返回 RESOURCE_EXHAUSTED。消费端继续使用共享读取线程、单 Worker 在途额度和每来源额度；这些局部额度不代表跨所有消费者的汇总上限。下载返回 WorkerBusy 或结构化暂时性 I/O 错误（UNAVAILABLE、DEADLINE_EXCEEDED、本流 watchdog 取消）时，读取执行器归还读许可与批次/来源接纳份额，将原块放回原批次，延后该批次同一来源的后续接纳；等待不占读取线程，其他来源保持原公平轮转。每块在同一选中地址最多延迟重试 3 次，每次等待 5 秒；原 Task 的取消/期限检查持续生效，不产生新的 Task 或重新选择 Attempt。每次重新下载从块起点覆盖私有内存或新临时文件，完整字节及选中摘要校验成功后才发布一次成功完成；中间重试不发完成回调，繁忙与暂时 I/O 共用每地址的 3 次预算。预算耗尽沿既有选中 fallback 路径（若存在）读取，否则携带原输入索引报 FetchFailed；缺失、摘要/长度损坏与其他不可恢复错误继续原失败路径，不归入传输重试。
+
+固定依据为 Spark v4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 `ShuffleBlockFetcherIterator.fetchUpToMaxBytes`（在途字节/请求/每来源块约束及延后队列）、`RetryingBlockTransferor`（有限延迟重试未完成块、每块一次终态回调）、`TransportConf`（默认 3 次/5 秒），以及 `ChunkFetchRequestHandler` / `TransportRequestHandler` 的服务端过载拒绝。已阅读 `ShuffleBlockFetcherIteratorSuite`、`RetryingBlockTransferorSuite` 的可恢复/不可恢复失败、已完成块不重试和次数耗尽断言；未运行上游测试。本项目保留 gRPC RESOURCE_EXHAUSTED、同一选中输出及校验后的 fallback，不复制 Spark 的关闭 Netty 连接方式或新增重试线程池；采用结构化繁忙和暂时性 I/O 的延迟重试，其他网络/损坏错误仍沿既有恢复路径。自身入口 `worker_shuffle_busy`、`worker_shuffle_io_retry` 覆盖文件/内存部分传输后重试、等待期间其他来源进展、取消、次数耗尽与永久失败；真实集群容量以专项报告为准。
 
 <a id="shuffle-partition-boundaries"></a>
 普通 Exchange 读取按三类本地介质绑定：同 Worker 原输出借用、远端已验证内存缓冲、远端磁盘副本。只按当前 Worker 的完整 endpoint 和本进程 artifact 表识别本地，不按同主机推断跨进程路径；artifact 读者保护覆盖整文件和容器段。Worker 内部只读文件适配器按逻辑块范围提供随机读取，不将本地路径/偏移增加到远端协议。
@@ -311,7 +338,7 @@ Hash/Range/Gather 等分布语义与执行模式正交。未来流式输入不�
 
 Consolidated 的发布顺序为：
 
-1. DuckDB 保持每个逻辑 Parquet Writer 的行组和追加偏移；存储适配器在容器写锁内分配物理区间，再以独立的定位写并发写出字节，按各逻辑流增量计算摘要。Immediate 保留原生 sink，Buffered 在原生行/字节批次达到目标后立即 prepare/flush，不全量保留所有桶到 finish。
+1. DuckDB 保持每个逻辑 Parquet Writer 的行组和追加偏移；存储适配器在容器写锁内分配物理区间，再以独立的定位写并发写出字节，按各逻辑流增量计算摘要。非 Shuffle 的 Immediate 保留原生 sink；分区 Shuffle 与 Buffered 在原生行/字节批次达到目标后立即 prepare/flush，不全量保留所有桶到 finish。
 2. 全部端口完成异步写和 footer 后，验收各逻辑段连续覆盖、物理段无重叠/缺口、容器最终长度及摘要回执，再发布整个候选目录；不生成再复制独立桶文件。
 3. 文件服务按原对象 key 原子登记全部逻辑文件；远端 Download 按段发送同一个完整 Parquet 流，同 Worker 的文件适配器把逻辑随机读映射到物理段。读者持有整个不可变索引和原 artifact 租约，撤销/失败回退保持原合同；结果保留按段提取独立文件后再交接。
 
@@ -324,7 +351,13 @@ Consolidated 的发布顺序为：
 
 后续 Writer 的机制对照固定为 Spark v4.0.1 的 [BypassMergeSortShuffleWriter](https://github.com/apache/spark/blob/v4.0.1/core/src/main/java/org/apache/spark/shuffle/sort/BypassMergeSortShuffleWriter.java)、[UnsafeShuffleWriter](https://github.com/apache/spark/blob/v4.0.1/core/src/main/java/org/apache/spark/shuffle/sort/UnsafeShuffleWriter.java)、[ShuffleExternalSorter](https://github.com/apache/spark/blob/v4.0.1/core/src/main/java/org/apache/spark/shuffle/sort/ShuffleExternalSorter.java) 和 [LocalDiskSingleSpillMapOutputWriter](https://github.com/apache/spark/blob/v4.0.1/core/src/main/java/org/apache/spark/shuffle/sort/io/LocalDiskSingleSpillMapOutputWriter.java)。Bypass 自身也先写各分区再合并，适用性受 map-side combine 和分区数条件限制；它不能证明事后复制在本项目总有收益。Unsafe 路径先在受管内存中组织记录，按分区号写出运行文件，内存不足时 spill；只有一个运行文件且后端支持时直接接管，多文件才选择合并。`UnsafeShuffleWriterSuite` 的无 spill、强制 spill、压缩/加密合并及失败清理分别提供边界反例；本项目当前未迁移这套完整 Writer。
 
-当前提供显式可选的 `partitioned` 缓冲路径，默认仍为 `immediate`。作用于显式 partitioned 多桶 Hash/Range 的 Worker 编码适配；Single、单桶、表输出和历史专用 Task 保留原路径。分桶后将带类型数据追加到每桶的一组有界 DuckDB `ColumnDataCollection`，采用 `BUFFER_MANAGER_ALLOCATOR`，与计算连接共享实例内存及临时磁盘预算；每次追加结束释放 pins，预算紧张时由原 BufferManager 驱逐到实例临时目录。达到原生行/字节批次目标时即可写出 Parquet 行组。追加按 Parquet `desired_batch_size` 的行数目标及原生 `CopyFunctionBatchAnalyzer` 判定封闭集合；字节切片委托 `CopyBatchSlicer`，不把一个向量当成一个行组；达到批次目标及 finish 收尾时将原集合所有权直接交给 `prepare_batch`，再由 `flush_batch` 同步生成一个 Parquet row group，逐批释放编码状态。没有 Scan→复制 chunk→Append 第二份列集合；桶结束释放文件状态。完整文件、Task 原子发布和调度选择合同保持。
+原生分区写入候选路径通过 `CSPARK_NATIVE_SHUFFLE_COPY=1` 在 Master 和 Worker 同时启用，调度要求 Worker Remote v13。单输出、稀疏、多桶 Hash、Direct Shuffle 可将列批次路由与固定 DuckDB 的 `LogicalCopyToFile` 接在同一计算管线。DuckDB 持有写入、背压和文件轮转。Worker 校验原生文件收据，将同一桶的多个完整 Parquet 文件按稳定顺序拼接成一个受摘要校验的逻辑块，元数据保留各文件长度。读端用各自的只读文件视图交给 Parquet，保留已有选中 Attempt、下载完整性和目录清理。候选在 Attempt 私有目录暂存，须显式配置 `CSPARK_SHUFFLE_OUTPUT_DISK_BYTES=9223372036854775807`；验证集群保留宿主机磁盘余量保护。已启用候选且符合布局条件的任务遇到有限或未配置的磁盘额度时，在写入前拒绝。未启用候选的任务仍使用现有 Writer。Range、非 Direct、多个输出、最终结果和表写沿用原路径。
+
+已编码的 Worker Shuffle 输出页受独立存储上限约束，DuckDB 实例预算覆盖原生计算和编码缓冲。两类驻留均计入进程 RSS，见[Worker内存保护](worker.md#worker-process-memory-admission)。
+
+多桶 Hash/Range Shuffle 输出统一采用原生可 spill 的批次路径，包括配置为 `immediate` 的调用；显式 `partitioned` 模式继续使用同一路径。Single、单桶及非 Shuffle 的 Immediate 表输出保留原路径。分桶后将带类型数据追加到每桶的一组有界 DuckDB `ColumnDataCollection`，采用 `BUFFER_MANAGER_ALLOCATOR`，与计算连接共享实例内存及临时磁盘预算；每次追加结束释放 pins，预算紧张时由原 BufferManager 驱逐到实例临时目录。达到原生行/字节批次目标时即可写出 Parquet 行组。追加按 Parquet `desired_batch_size` 的行数目标及原生 `CopyFunctionBatchAnalyzer` 判定封闭集合；字节切片委托 `CopyBatchSlicer`，不把一个向量当成一个行组；达到批次目标及 finish 收尾时将原集合所有权直接交给 `prepare_batch`，再由 `flush_batch` 同步生成一个 Parquet row group，逐批释放编码状态。没有 Scan→复制 chunk→Append 第二份列集合；桶结束释放文件状态。完整文件、Task 原子发布和调度选择合同保持。
+
+每桶的原生 Parquet local append state 会保留当前 chunk 的 pins；如果所有桶同时保持此状态，预算已记账但不足以驱逐这些活跃块。分区 Shuffle 因此不长期创建这些 local states，而采用上述原生集合临时追加状态，跨批次释放 pins，由共享 BufferManager 管理各桶总驻留量。prepare/flush 在既有串行 sink 中逐批进行，单批按原生行组目标及实例预算的八分之一字节目标切片。该目标限制一次准备的输入批次，不是整个进程 RSS 硬上限；编码临时对象、managed output store、网络和其他并发 Task 的额外开销仍需 Worker 层统筹。无法满足最低工作集或临时磁盘预算时仍返回可控失败，不承诺任意 Task 都能完成，也不改变完整性校验与发布权威。
 
 对应固定 DuckDB **v2.0.0** 的源码依据为 `src/common/types/column/{column_data_collection,column_data_allocator,column_data_collection_segment}.cpp` 的追加/扫描、块 pin 和字符串重定位，以及 `src/storage/standard_buffer_manager.cpp` 的临时块读写。核对 `test/api/capi/v2/test_capi_v2_column_data_collection.cpp` 和 `test/sql/storage/temp_directory/{failed_spill_keeps_block_evictable,temp_file_truncation}.test` 的扫描生命周期、spill 失败与容量释放。直接交接采用 `PhysicalCopyToFile::PrepareBatch/PrepareAndFlushBatch` 的集合所有权转移和 `ParquetWritePrepareBatch`，保留原生扫描、字符串与编码生命周期。不能把整个桶作为一个行组，低内存下会同时需要过大的编码区。
 
@@ -618,3 +651,11 @@ Attempt 的进程内取消 token 随输入准备传递；Prefetch、Window 和�
 共享广播加载属于对象 Entry，独立于首个需求方的 Attempt。每个 acquire 单独登记需求；单个需求取消只离开自身，最后一个 loading 需求离开、对象 destroy、查询关闭或 cache 停止才取消 loader。多对象 acquire 的首次失败取消本组其余需求并 join，其他组仍需要的共享加载继续运行。unpersist、磁盘删除失败保账、对象身份及普通私有输入回退保持原合同。
 
 本次机制对照固定 Spark v4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）：读取 `ShuffleBlockFetcherIterator` 的 fetch 回调、`results.take`、请求/字节额度释放与 cleanup，及 `ShuffleBlockFetcherIteratorSuite` 的提前结束、损坏和 OOM 场景；读取 `Task.kill`、`TaskContextImpl`、`TorrentBroadcast`、`KeyLock` 和对应广播测试。采用完成入队/阻塞等待、取消隔离、退出排空和共享加载需求分离；保留本项目已有有界 reader pool、公平准入、完整 Parquet 块交接和失败分类，不引入 Spark JVM 队列、线程中断或逐块流式消费。上游测试未运行；本地运行证据以交付报告为准，不据静态对照声称跨查询无死锁或集群性能提升。
+
+源码依据仍为固定 Spark v4.0.1 `ShuffleBlockFetcherIterator.next/cleanup` 与对应 Suite 的读者释放、失败和取消，以及 DuckDB v2.0.0 `DataChunk::InitializeEmpty/Reference`、`Vector::ReferenceAndSetType`、`ParquetWriter::FlushRowGroup/Finalize` 和原生定位写机制。保留 cspark 的完整块摘要、Task 发布围栏和窗口重取，不迁移 Spark Netty 或自建引擎内存/spill。定向量测报告 `runs/test-runner/20261104T060356Z-31ad67eb/report.json`：10,000 次驻留 4 KiB 读取，句柄打开 10,000→1、约 104→38 ms；4 MiB 回环传输始终 64 个消息，三种读缓冲的样本中位耗时约 7.15/7.45/6.30 ms。它们只证明该样本的调用与时延，不能外推集群吞吐；未运行上游测试。
+
+#### Shuffle 传输重试与恢复计数
+
+传输重试保持同一份选中输出的身份、地址、长度与摘要，不创建新 Task。到达传输预算或不可恢复错误后才上报 FetchFailed；Master 校验输出身份后按既有依赖失效规则重算，不引入存在性探测或第二份输出权威。Task Attempt 编号跨 Stage 轮次单调分配，仅用于围栏；真实 Task 执行/Executor 丢失失败独立计数，成功选择输出后清零，取消旧轮次不消耗该失败预算。FetchFailed 按有效 Stage 失败轮次去重计数，仍使用原 max_attempts 预算；成功完成 Stage 后清零连续失败轮次，迟到事件不增加次数。
+
+固定依据为 Spark v4.0.1 `RetryingBlockTransferor`、`TransportChannelHandler`、`TaskSetManager` 和 `DAGScheduler`，以及 `RetryingBlockTransferorSuite` 的已完成块不重试/次数耗尽，`RequestTimeoutIntegrationSuite` 的空闲失败，`DAGSchedulerSuite` 的连续失败轮次和迟到 FetchFailed 断言。采用分层失败预算、同块重试与旧代次围栏；保留 gRPC 每流计时及现有有界共享执行器，不照搬 Netty 连接级 120 秒默认值或 JVM 重试线程池。上游源码固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`；未运行上游测试。

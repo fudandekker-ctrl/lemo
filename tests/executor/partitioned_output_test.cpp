@@ -30,19 +30,20 @@ std::string fields(const std::string &i) {
 const Schema schema{{1,"id",{},false},{2,"k",{},true},{3,"s",{TypeKind::Varchar},true},
     {4,"d",{TypeKind::Decimal,38,2},false},{5,"u",{TypeKind::UBigInt},false},{6,"b",{TypeKind::Blob},false}};
 void run_case(const fs::path &root, const std::string &name, uint64_t rows, uint64_t memory,
-              uint64_t spill, bool expect_spill, bool deny_spill, bool cancel, bool skew = false, bool consolidated = false) {
+              uint64_t spill, bool expect_spill, bool deny_spill, bool cancel, bool skew = false, bool consolidated = false, unsigned bucket_count = 7, bool shuffle_output = false) {
     const auto directory = root/name; fs::create_directory(directory);
     auto instance = std::make_shared<DuckDBInstance>((directory/"spill").string(),ExecutorResources{1,memory,spill});
     DuckDBExecutor executor(instance), observer(instance);
     std::vector<fs::path> files;
-    for (unsigned i=0;i<7;++i) files.push_back(directory/("bucket-"+std::to_string(i)+".parquet"));
+    for (unsigned i=0;i<bucket_count;++i) files.push_back(directory/("bucket-"+std::to_string(i)+".parquet"));
     auto source = "SELECT "+fields("i")+" FROM range("+std::to_string(rows)+") t(i)";
     if (skew) source = "SELECT id,0::BIGINT k,s,d,u,b FROM ("+source+") t";
     uint64_t peak_temp = 0, completed = 0; bool failed=false, cancelled=false,streamed=false;
+    std::string failure_message;
     require(temporary_bytes(observer)==0,"fresh instance already has temporary data");
     {
-        ParquetOutputWriter writer(executor,schema,files,1,false,false,PartitionWriteMode::Buffered,{},
-            consolidated ? std::optional<fs::path>{directory/"container.data"} : std::nullopt);
+        ParquetOutputWriter writer(executor,schema,files,1,false,false,shuffle_output ? PartitionWriteMode::Immediate : PartitionWriteMode::Buffered,{},
+            consolidated ? std::optional<fs::path>{directory/"container.data"} : std::nullopt,false,{},shuffle_output);
         try {
             executor.query(source,[&](duckdb_data_chunk chunk) {
                 writer.append(chunk);
@@ -78,7 +79,7 @@ void run_case(const fs::path &root, const std::string &name, uint64_t rows, uint
                     "streamed buffered fingerprint differs from finalized bytes");
             }
         } catch(const Cancelled &) {cancelled=true;}
-        catch(const std::exception &) {if(!deny_spill)throw;failed=true;}
+        catch(const std::exception &error) {if(!deny_spill)throw;failed=true;failure_message=error.what();}
         if (cancel) {
             bool stopped=false;
             try {writer.finish();}catch(const Cancelled &){stopped=true;}
@@ -88,7 +89,11 @@ void run_case(const fs::path &root, const std::string &name, uint64_t rows, uint
     require(temporary_bytes(observer)==0,"buffered writer retained spill quota after release");
     require(observer.query("SELECT 42").rows==1,"buffered failure damaged instance");
     if (deny_spill || cancel) {
-        require(deny_spill ? (failed && completed>=16) : cancelled,"expected buffer failure did not occur after input was consumed");
+        require(deny_spill ? (failed && completed>=(shuffle_output?1U:16U)) : cancelled,"expected buffer failure did not occur after input was consumed");
+        if (deny_spill && shuffle_output)
+            require(failure_message.find("Out of Memory")!=std::string::npos ||
+                    failure_message.find("max_temp_directory_size")!=std::string::npos,
+                    ("Shuffle spill denial failed for an unrelated reason: "+failure_message).c_str());
         require(std::none_of(files.begin(),files.end(),[](const auto &path){return fs::exists(path);}),
             "failed buffered append published payload");
         std::cout<<"PASS buffered "<<name<<" batches="<<completed<<" peak_temp_bytes="<<peak_temp<<'\n';return;
@@ -98,7 +103,7 @@ void run_case(const fs::path &root, const std::string &name, uint64_t rows, uint
     std::string paths="[";
     for(size_t i=0;i<files.size();++i) {
         if(i)paths+=',';paths+=sql_string(files[i].string());
-        require(executor.query("SELECT * FROM read_parquet("+sql_string(files[i].string())+") WHERE hash(k)%7<>"+
+        require(executor.query("SELECT * FROM read_parquet("+sql_string(files[i].string())+") WHERE hash(k)%"+std::to_string(bucket_count)+"<>"+
             std::to_string(i)).rows==0,"buffered output changed Hash routing");
     }
     paths+=']'; const auto actual="read_parquet("+paths+")";
@@ -114,6 +119,31 @@ void run_case(const fs::path &root, const std::string &name, uint64_t rows, uint
         "OR b IS DISTINCT FROM from_hex(lpad(hex(id),8,'0'))").rows==0,"buffered spill changed NULLs or typed payload");
     std::cout<<"PASS buffered "<<name<<" rows="<<rows<<" peak_temp_bytes="<<peak_temp<<'\n';
 }
+// Exercise the pinned engine's file lifecycle before adapting it to the
+// worker's one-logical-block-per-bucket contract.
+void native_partitioned_copy_contract(const fs::path &root) {
+    const auto directory = root/"native-partitioned-copy";
+    DuckDBExecutor executor((root/"native-copy-spill").string(),
+                            ExecutorResources{2,64ULL*1024*1024,256ULL*1024*1024});
+    executor.query("SET partitioned_write_max_open_files=4");
+    executor.query("SET partitioned_write_flush_threshold=2048");
+    const std::string source = "SELECT i::BIGINT id,(i%16)::INTEGER bucket,"
+        "CASE WHEN i%17=0 THEN NULL ELSE md5(i::VARCHAR) END payload "
+        "FROM range(131072) t(i)";
+    executor.query("COPY ("+source+") TO "+sql_string(directory.string())+
+                   " (FORMAT PARQUET, PARTITION_BY(bucket), ROW_GROUP_SIZE 2048, ROW_GROUPS_PER_FILE 1)");
+    const auto files = sql_string((directory/"**"/"*.parquet").string());
+    const auto actual = "SELECT id,bucket::INTEGER bucket,payload FROM read_parquet("+files+
+                        ", hive_partitioning=true)";
+    require(executor.query("SELECT bucket FROM read_parquet("+files+
+        ", hive_partitioning=true, filename=true) GROUP BY bucket HAVING count(DISTINCT filename)>1").rows>0,
+        "native partitioned COPY fixture did not reopen a bucket");
+    require(executor.query("WITH a AS ("+actual+"), e AS ("+source+") "
+        "(SELECT * FROM a EXCEPT ALL SELECT * FROM e) UNION ALL "
+        "(SELECT * FROM e EXCEPT ALL SELECT * FROM a)").rows==0,
+        "native partitioned COPY changed routing, NULLs or row multiplicity");
+}
+
 void native_row_group_contract(const fs::path &root) {
     DuckDBExecutor executor((root/"row-group-spill").string(),ExecutorResources{1,128ULL*1024*1024});
     const Schema fields{{1,"k",{},false},{2,"v",{},false}};
@@ -269,6 +299,11 @@ int main(int argc,char **argv) {
         require(fs::create_directory(root),"buffer test root exists");
         slice_wrapper_contract(root);
         if(!slices_only) {
+            // The default Shuffle entry must release per-bucket pins under one
+            // shared budget; output bags/routing/fingerprints use the same oracle.
+            run_case(root,"shuffle-many-buckets",32768,64ULL*1024*1024,256ULL*1024*1024,true,false,false,false,false,256,true);
+            run_case(root,"shuffle-many-buckets-denied",32768,64ULL*1024*1024,0,false,true,false,false,false,256,true);
+            run_case(root,"shuffle-many-buckets-cancel",8192,64ULL*1024*1024,256ULL*1024*1024,false,false,true,false,false,256,true);
             run_case(root,"in-memory",8192,128ULL*1024*1024,256ULL*1024*1024,false,false,false);
             run_case(root,"spill",131072,32ULL*1024*1024,256ULL*1024*1024,true,false,false);
             run_case(root,"skew-stream",131072,32ULL*1024*1024,256ULL*1024*1024,false,false,false,true);
@@ -279,6 +314,7 @@ int main(int argc,char **argv) {
             range_and_failure(root);
             composite_hash(root);
             native_row_group_contract(root);
+            native_partitioned_copy_contract(root);
             concurrent_fingerprints(root);
         }
         fs::remove_all(root);

@@ -19,7 +19,20 @@
 #include <optional>
 #include <mutex>
 #include <duckdb/common/types/data_chunk.hpp>
+#include "cspark/storage/immutable_file.hpp"
 #include <duckdb/planner/logical_operator.hpp>
+#include <duckdb/planner/operator/logical_extension_operator.hpp>
+#include <duckdb/planner/operator/logical_copy_to_file.hpp>
+#include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/execution/physical_plan_generator.hpp>
+#include <duckdb/common/vector/flat_vector.hpp>
+#include <duckdb/common/vector_operations/vector_operations.hpp>
+#include <duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp>
+#include <duckdb/parser/parsed_data/copy_info.hpp>
+#include <array>
+#include <cstdlib>
+#include <fstream>
+#include <string_view>
 
 namespace cspark::worker_detail {
 namespace fs = std::filesystem;
@@ -105,7 +118,289 @@ private:
     std::map<std::string,std::string> metadata_;
     std::vector<OutputFile> outputs_;
 };
+namespace d = duckdb;
+
+class ShuffleRouteState final : public d::OperatorState {
+public:
+    NativeBoundaryEncoder encoder;
+};
+
+class PhysicalShuffleRoute final : public d::PhysicalOperator {
+public:
+    PhysicalShuffleRoute(d::PhysicalPlan &plan, d::vector<d::LogicalType> types,
+                         std::vector<size_t> keys, uint32_t buckets, bool encode)
+        : PhysicalOperator(plan,d::PhysicalOperatorType::EXTENSION,std::move(types),0),
+          keys_(std::move(keys)), buckets_(buckets), encode_(encode) {}
+    bool ParallelOperator() const override { return true; }
+    d::unique_ptr<d::OperatorState> GetOperatorState(d::ExecutionContext &) const override {
+        return d::make_uniq<ShuffleRouteState>();
+    }
+    d::OperatorResultType Execute(d::ExecutionContext &, d::DataChunk &input, d::DataChunk &output,
+                                  d::GlobalOperatorState &, d::OperatorState &state) const override {
+        const bool encode_keys = std::any_of(keys_.begin(), keys_.end(), [&](size_t key) {
+            return native_value_codec_type(input.data[key].GetType());
+        });
+        auto &hashed = (encode_ || encode_keys) ? state.Cast<ShuffleRouteState>().encoder.encode(input) : input;
+        auto &stored = encode_ ? hashed : input;
+        d::Vector hashes(d::LogicalType::HASH);
+        d::VectorOperations::Hash(hashed.data[keys_.front()], hashes, input.size());
+        for (size_t i = 1; i < keys_.size(); ++i)
+            d::VectorOperations::CombineHash(hashes, hashed.data[keys_[i]], input.size());
+        hashes.Flatten(stored.size());
+        const auto values=d::FlatVector::GetData<d::hash_t>(hashes);
+        for (size_t i=0;i<stored.ColumnCount();++i) output.data[i].Reference(stored.data[i]);
+        d::Vector route(d::LogicalType::BIGINT,stored.size());
+        d::FlatVector::SetSize(route,stored.size());
+        auto bucket=d::FlatVector::GetDataMutable<int64_t>(route);
+        for (d::idx_t i=0;i<stored.size();++i) bucket[i]=values[i]%buckets_;
+        output.data.back().Reference(route);
+        output.SetCardinalityUnsafe(stored.size());
+        return d::OperatorResultType::NEED_MORE_INPUT;
+    }
+private:
+    std::vector<size_t> keys_;
+    uint32_t buckets_;
+    bool encode_;
+};
+
+class LogicalShuffleRoute final : public d::LogicalExtensionOperator {
+public:
+    LogicalShuffleRoute(d::TableIndex index, d::unique_ptr<d::LogicalOperator> child,
+                        std::vector<size_t> keys, uint32_t buckets, bool encode = true)
+        : index_(index), keys_(std::move(keys)), buckets_(buckets), encode_(encode) {
+        const auto bindings=child->GetColumnBindings();
+        for (size_t i=0;i<bindings.size();++i) {
+            expressions.push_back(d::make_uniq<d::BoundColumnRefExpression>(child->types[i],bindings[i]));
+            types_.push_back(encode_ ? native_boundary_storage_type(child->types[i]) : child->types[i]);
+        }
+        types_.push_back(d::LogicalType::BIGINT);
+        children.push_back(std::move(child));
+        ResolveOperatorTypes();
+    }
+    d::string GetExtensionName() const override { return "cspark_shuffle_route"; }
+    bool SupportSerialization() const override { return false; }
+    d::vector<d::ColumnBinding> GetColumnBindings() override { return GenerateColumnBindings(index_,types_.size()); }
+    d::vector<d::TableIndex> GetTableIndex() const override { return {index_}; }
+    d::PhysicalOperator &CreatePlan(d::ClientContext &,d::PhysicalPlanGenerator &planner) override {
+        auto &route=planner.Make<PhysicalShuffleRoute>(types_,keys_,buckets_,encode_);
+        route.children.push_back(planner.CreatePlan(*children.front()));
+        return route;
+    }
+protected:
+    void ResolveTypes() override { types=types_; }
+private:
+    d::TableIndex index_;
+    std::vector<size_t> keys_;
+    uint32_t buckets_;
+    bool encode_;
+    d::vector<d::LogicalType> types_;
+};
+
+d::idx_t highest_table_index(d::LogicalOperator &op) {
+    d::idx_t highest=0;
+    for (const auto index : op.GetTableIndex()) if (index.IsValid()) highest=std::max(highest,index.index);
+    for (auto &child : op.children) highest=std::max(highest,highest_table_index(*child));
+    return highest;
 }
+
+bool native_storage_enabled() {
+    const auto *value = std::getenv("CSPARK_NATIVE_SHUFFLE_STORAGE");
+    return value && std::string_view(value) == "1";
+}
+
+class ShuffleDatabase {
+public:
+    ShuffleDatabase(DuckDBExecutor &executor, const fs::path &path, std::string alias, bool read_only = false)
+        : executor_(executor), alias_(std::move(alias)) {
+        executor_.query("ATTACH " + sql_string(path.string()) + " AS " + alias_ + (read_only ? " (READ_ONLY)" : ""));
+    }
+    ~ShuffleDatabase() {
+        if (!attached_) return;
+        try { executor_.detach_task_database(alias_); } catch (...) {}
+    }
+    void seal() {
+        executor_.query("CHECKPOINT " + alias_);
+        executor_.query("DETACH " + alias_);
+        attached_ = false;
+    }
+private:
+    DuckDBExecutor &executor_;
+    std::string alias_;
+    bool attached_ = true;
+};
+
+std::vector<OutputFile> finish_native_storage(DuckDBExecutor &executor, const TaskOutputPort &port,
+    const fs::path &temporary, const fs::path &committed, const std::string &staging,
+    const fs::path &staging_path, ShuffleDatabase &database, const Schema &schema,
+    std::vector<std::string> *hashes, std::vector<MaterializedShuffleBlock> *blocks) {
+    std::vector<uint64_t> counts(port.buckets);
+    executor.query("SELECT __cspark_bucket, count(*) FROM " + staging + ".payload GROUP BY 1",
+        [&](duckdb_data_chunk raw) {
+            auto &chunk = *reinterpret_cast<d::DataChunk *>(raw);
+            for (d::idx_t row = 0; row < chunk.size(); ++row)
+                counts.at(chunk.GetValue(0, row).GetValue<uint64_t>()) = chunk.GetValue(1, row).GetValue<uint64_t>();
+            return true;
+        });
+    std::string columns;
+    for (const auto &field : schema) {
+        if (!columns.empty()) columns += ", ";
+        columns += sql_identifier(field.name);
+    }
+    std::vector<OutputFile> result;
+    for (uint32_t bucket = 0; bucket < port.buckets; ++bucket) {
+        executor.check_stopped();
+        const auto name = output_suffix(port.port, bucket).substr(1) + ".duckdb";
+        OutputFile output{bucket, committed / name, counts[bucket], 0, port.port};
+        auto digest = fingerprint_bytes("").sha256;
+        if (output.rows) {
+            const auto local = temporary / name;
+            ShuffleDatabase file(executor, local, staging + "_out");
+            executor.query("CREATE TABLE " + staging + "_out.payload AS SELECT " + columns +
+                " FROM " + staging + ".payload WHERE __cspark_bucket = " + std::to_string(bucket));
+            file.seal();
+            if (fs::exists(local.string() + ".wal")) throw std::runtime_error("native Shuffle output has an open WAL");
+            auto receipt = fingerprint_local_file(local, [&] { executor.check_stopped(); });
+            output.bytes = receipt.bytes;
+            output.format = ShuffleFormat::DuckDB;
+            digest = std::move(receipt.sha256);
+        }
+        if (hashes) hashes->push_back(digest);
+        if (blocks) blocks->push_back({output.bytes ? output.path : fs::path{}, 0, output.bytes, false, digest});
+        result.push_back(std::move(output));
+    }
+    database.seal();
+    fs::remove(staging_path);
+    return result;
+}
+
+d::unique_ptr<d::LogicalOperator> native_shuffle_copy(d::Connection &connection,
+    d::unique_ptr<d::LogicalOperator> root, const Schema &schema,
+    const TaskOutputPort &port, const fs::path &directory) {
+    std::vector<size_t> keys;
+    for (const auto id : port.hash_fields()) {
+        const auto key=std::find_if(schema.begin(),schema.end(),[&](const auto &field) { return field.id==id; });
+        if (key==schema.end()) throw std::invalid_argument("unknown native COPY hash key");
+        keys.push_back(static_cast<size_t>(key-schema.begin()));
+    }
+    if (keys.empty() || root->types.size()!=schema.size()) throw std::invalid_argument("invalid native COPY output schema");
+    const auto last=highest_table_index(*root);
+    if (last>UINT64_MAX-2) throw std::invalid_argument("native COPY table index exhausted");
+    const auto native_types=root->types;
+    auto route=d::make_uniq<LogicalShuffleRoute>(d::TableIndex(last+1),std::move(root),std::move(keys),port.buckets);
+    auto info=d::make_uniq<d::CopyInfo>();
+    info->is_from=false;
+    info->format="parquet";
+    info->file_path=directory.string();
+    if (std::any_of(native_types.begin(),native_types.end(),native_value_codec_type)) {
+        d::child_list_t<d::Value> values;
+        values.emplace_back(native_boundary_metadata_key,d::Value::BLOB_RAW(native_boundary_metadata(
+            std::vector<d::LogicalType>(native_types.begin(),native_types.end()))));
+        info->options["kv_metadata"]={d::Value::STRUCT(std::move(values))};
+    }
+    d::vector<d::Identifier> names;
+    for (const auto &field : schema) names.emplace_back(field.name);
+    auto file_types=route->types;
+    file_types.pop_back();
+    auto &entry=d::Catalog::GetEntry<d::CopyFunctionCatalogEntry>(*connection.context,"system","main","parquet");
+    d::CopyFunctionBindInput bind_input(*info);
+    bind_input.file_extension=entry.function.extension;
+    auto bind=entry.function.copy_to_bind(*connection.context,bind_input,names,file_types);
+    auto copy=d::make_uniq<d::LogicalCopyToFile>(entry.function,std::move(bind),std::move(info),d::TableIndex(last+2));
+    copy->file_path=directory.string();
+    copy->file_extension=bind_input.file_extension;
+    copy->use_tmp_file=false;
+    copy->overwrite_mode=d::CopyOverwriteMode::COPY_ERROR_ON_CONFLICT;
+    copy->per_thread_output=false;
+    copy->rotate=false;
+    copy->partition_output=true;
+    copy->write_partition_columns=false;
+    copy->partition_columns={schema.size()};
+    copy->write_empty_file=true;
+    copy->return_type=d::CopyFunctionReturnType::WRITTEN_FILE_STATISTICS;
+    names.emplace_back("__cspark_shuffle_bucket");
+    copy->names=std::move(names);
+    copy->expected_types=route->types;
+    copy->AddChild(std::move(route));
+    copy->ResolveOperatorTypes();
+    return copy;
+}
+} // namespace
+
+std::vector<OutputFile> finish_native_shuffle_copy(DuckDBExecutor &executor, const TaskOutputPort &port,
+    const fs::path &directory, const fs::path &temporary, const fs::path &committed,
+    const std::map<fs::path,std::pair<uint64_t,uint64_t>> &receipts,
+    std::vector<std::string> *hashes, std::vector<MaterializedShuffleBlock> *blocks) {
+    std::vector<std::vector<fs::path>> by_bucket(port.buckets);
+    constexpr std::string_view prefix="__cspark_shuffle_bucket=";
+    if (fs::exists(directory)) for (const auto &entry : fs::directory_iterator(directory)) {
+        if (!fs::is_directory(entry.symlink_status())) throw std::runtime_error("invalid native COPY bucket directory");
+        const auto name=entry.path().filename().string();
+        if (name.compare(0,prefix.size(),prefix)!=0) throw std::runtime_error("invalid native COPY bucket name");
+        const auto id=name.substr(prefix.size());
+        if (id.empty() || id.size()>5 || id.find_first_not_of("0123456789")!=std::string::npos)
+            throw std::runtime_error("invalid native COPY bucket index");
+        const auto bucket=std::stoul(id);
+        if (bucket>=port.buckets) throw std::runtime_error("native COPY bucket outside declared layout");
+        for (const auto &file : fs::directory_iterator(entry.path())) {
+            if (!fs::is_regular_file(file.symlink_status()) || file.path().extension()!=".parquet")
+                throw std::runtime_error("invalid native COPY Parquet output");
+            by_bucket[bucket].push_back(file.path());
+        }
+    }
+    std::array<char,65536> buffer;
+    std::vector<OutputFile> results;
+    size_t files_seen=0;
+    for (uint32_t bucket=0;bucket<port.buckets;++bucket) {
+        executor.check_stopped();
+        auto &parts=by_bucket[bucket];
+        std::sort(parts.begin(),parts.end());
+        const auto name=output_file_name(port.port,bucket);
+        const auto local=temporary/name;
+        OutputFile output{bucket,committed/name,0,0,port.port};
+        for (const auto &part : parts) {
+            const auto found=receipts.find(fs::canonical(part));
+            if (found==receipts.end()) throw std::runtime_error("native COPY file lacks a matching engine receipt");
+            const auto [rows,bytes]=found->second;
+            if (!rows || bytes!=fs::file_size(part) || bytes>uint64_t(INT64_MAX)-output.bytes ||
+                rows>UINT64_MAX-output.rows)
+                throw std::runtime_error("invalid native COPY output accounting");
+            ++files_seen;
+            output.rows+=rows;
+            output.bytes+=bytes;
+            if (parts.size()>1) output.parquet_parts.push_back(bytes);
+        }
+        validate_parquet_parts(output.parquet_parts,output.bytes);
+        auto digest=fingerprint_bytes("").sha256;
+        if (parts.size()==1) fs::rename(parts.front(),local);
+        if (parts.size()>1) {
+            std::ofstream packed(local,std::ios::binary);
+            for (const auto &part : parts) {
+                std::ifstream input(part,std::ios::binary);
+                if (!input) throw std::runtime_error("cannot open native COPY Parquet part");
+                while (input.read(buffer.data(),buffer.size()) || input.gcount()) {
+                    executor.check_stopped();
+                    if (!packed.write(buffer.data(),input.gcount())) throw std::runtime_error("cannot pack Shuffle part");
+                }
+                if (!input.eof()) throw std::runtime_error("cannot read native COPY Parquet part");
+                fs::remove(part);
+            }
+            packed.close();
+            if (!packed) throw std::runtime_error("cannot close packed Shuffle output");
+        }
+        if (!parts.empty()) {
+            const auto receipt=fingerprint_local_file(local,[&] { executor.check_stopped(); });
+            if (receipt.bytes!=output.bytes) throw std::runtime_error("native COPY file size changed");
+            digest=receipt.sha256;
+        }
+        if (hashes) hashes->push_back(digest);
+        if (blocks) blocks->push_back({parts.empty()?fs::path{}:output.path,0,output.bytes,false,digest});
+        results.push_back(std::move(output));
+    }
+    if (files_seen!=receipts.size()) throw std::runtime_error("native COPY receipts do not match output files");
+    fs::remove_all(directory);
+    return results;
+}
+
 std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector<TaskInputBinding> &bindings,
     const TaskOutputPort &port, DuckDBExecutor &executor,
     const fs::path &temporary, const fs::path &committed,
@@ -123,10 +418,39 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     const auto &fragment=*task_native_fragment(spec);
     const auto computation=spec.computation_base?spec.computation_base:(is_native_region(fragment)?make_task_computation_base(fragment):nullptr);
     const auto region=computation?computation->region():nullptr;
-    const bool sinks=bool(region);
+    const bool single_result = !region || region->outputs.size() == 1;
     std::unique_ptr<IdentityTableWriter> partition_writer;
     if(table_output && table_output->identity_partition_source)
         partition_writer=std::make_unique<IdentityTableWriter>(executor,*table_output,temporary,committed);
+    const auto native_setting=std::getenv("CSPARK_NATIVE_SHUFFLE_COPY");
+    const bool native_storage = native_storage_enabled() && single_result && spec.output_ports.size() == 1 &&
+        !table_output && spec.sparse_shuffle && !consolidated && port.layout == OutputLayout::Hash && port.buckets > 1;
+    const auto staging = "cspark_staging_" + fingerprint_bytes(temporary.string()).sha256.substr(0, 24);
+    const auto staging_path = temporary / "staging.duckdb";
+    std::optional<ShuffleDatabase> database;
+    if (native_storage) {
+        const auto *disk_setting = std::getenv("CSPARK_SHUFFLE_OUTPUT_DISK_BYTES");
+        if (!disk_setting || std::string_view(disk_setting) != "9223372036854775807")
+            throw std::invalid_argument("native Shuffle staging requires the explicitly uncapped disk configuration");
+        database.emplace(executor, staging_path, staging);
+    }
+    const bool native_copy=!native_storage && native_setting && std::string_view(native_setting)=="1" &&
+        single_result && spec.output_ports.size()==1 && !table_output && spec.sparse_shuffle &&
+        !consolidated && port.layout==OutputLayout::Hash && port.buckets>1;
+    const bool sinks = region && !native_copy && !native_storage;
+    const auto copy_directory=temporary/"native-copy";
+    if (native_copy) {
+        const auto disk_setting=std::getenv("CSPARK_SHUFFLE_OUTPUT_DISK_BYTES");
+        if (!disk_setting || std::string_view(disk_setting)!="9223372036854775807")
+            throw std::invalid_argument("native Shuffle COPY staging requires the explicitly uncapped disk configuration");
+        executor.query("LOAD parquet");
+        if (trace) capture_log([&] {
+            LogRecord record("worker","task_execution","DEBUG","native_shuffle_copy_started");
+            record.context(task_log_context(spec.identity)).field("message","")
+                .field("buckets",uint64_t(port.buckets));
+            emit_log(std::cout,std::move(record));
+        });
+    }
     std::map<uint32_t,std::shared_ptr<DuckDBShuffleWriter>> writers;
     std::map<uint32_t,NativeTaskFragment> leaves;
     std::map<uint32_t,NativeBoundaryEncoder> encoders;
@@ -139,7 +463,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         }
         const auto &leaf=*leaf_ptr;
         encoders.try_emplace(output.port);
-        if(!partition_writer)writers.emplace(output.port,std::make_shared<DuckDBShuffleWriter>(executor,
+        if (!partition_writer && !native_copy && !native_storage) writers.emplace(output.port,std::make_shared<DuckDBShuffleWriter>(executor,
             table_output?table_output->schema:leaf.output_schema,output,temporary,committed,
             table_output.has_value(),table_output?PartitionWriteMode::Immediate:mode,consolidated && !table_output,spec.sparse_shuffle && !table_output,table_output?nullptr:(result_store && spec.result_port && output.port==*spec.result_port?result_store:output_store)));
         leaves.emplace(output.port,leaf);
@@ -201,10 +525,13 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         }
     } writer_registration{executor, storage};
     std::vector<NativeFileInput> inputs;
+    std::vector<std::unique_ptr<ShuffleDatabase>> read_databases;
     const auto preparation=std::make_shared<NativeFilePreparation>();
     for (const auto &binding : bindings) {
         NativeFileInput input{binding.port,binding.locations,binding.empty,binding.ranges};
         input.preparation=preparation;input.parquet_read_schema=binding.parquet_read_schema;
+        for (const auto &path : binding.native_files)
+            input.native_catalogs.emplace(path, "cspark_read_" + fingerprint_bytes(path).sha256.substr(0, 24));
         if(runtime_inputs)for(const auto &domain:runtime_inputs->scan_keys)if(domain.target_port==binding.port)
             input.key_domains.push_back({domain.target_column,domain.key_column,domain.schema,domain.locations,domain.empty});
         for(const auto &path:binding.locations) {
@@ -219,7 +546,19 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         }
         inputs.push_back(std::move(input));
     }
-    DuckDBPlan plan{[fragment = *task_native_fragment(spec), inputs = std::move(inputs),writers,runtime_inputs,&executor,&append,&set_native_metadata,&spec,sinks,computation,&now,&ns,&bind_ns,trace](duckdb::Connection &connection) {
+    if (runtime_inputs && std::any_of(inputs.begin(), inputs.end(), [](const auto &input) { return !input.native_catalogs.empty(); })) {
+        executor.query(DuckDBPlan{[&](d::Connection &connection) {
+            executor.initialize_shared("shuffle-input-files-v1", [&] {
+                d::FileSystem::GetFileSystem(*connection.context).RegisterSubSystem(shuffle_input_file_system(runtime_inputs->store));
+            });
+            return connection.ExtractPlan("SELECT 1");
+        }});
+        std::set<std::string> attached;
+        for (const auto &input : inputs) for (const auto &[path, alias] : input.native_catalogs)
+            if (attached.insert(alias).second)
+                read_databases.push_back(std::make_unique<ShuffleDatabase>(executor, path, alias, true));
+    }
+    DuckDBPlan plan{[fragment = *task_native_fragment(spec), inputs = std::move(inputs),writers,runtime_inputs,&executor,&append,&set_native_metadata,&spec,sinks,computation,&now,&ns,&bind_ns,trace,native_copy,native_storage,&copy_directory,&port,&leaves](duckdb::Connection &connection) {
         const auto bind_begin = now();
         if(runtime_inputs)executor.initialize_shared("shuffle-input-files-v1",[&] {
             auto &fs=duckdb::FileSystem::GetFileSystem(*connection.context);
@@ -236,15 +575,53 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         if(runtime_inputs && !runtime_inputs->scan_keys.empty())prepare_native_scan_filters(connection,*root);
         if(fragment.offset || fragment.rank)bind_native_task_partition(*root,spec.identity.task_id);
         root->ResolveOperatorTypes();
-        if (!sinks) set_native_metadata(spec.output_ports.front().port,root->types);
+        if (native_copy) {
+            connection.context->RunFunctionInTransaction([&] {
+                root=native_shuffle_copy(connection,std::move(root),leaves.at(port.port).output_schema,port,copy_directory);
+            });
+        } else if (!sinks && !native_storage) set_native_metadata(spec.output_ports.front().port,root->types);
         if(trace)bind_ns.fetch_add(ns(now(), bind_begin), std::memory_order_relaxed);
         return root;
 
     }};
+    if (native_storage) plan.statement = [&](d::Connection &connection, d::unique_ptr<d::LogicalOperator> root) {
+        const auto &schema = leaves.at(port.port).output_schema;
+        const auto expected = decode_duckdb_schema(schema);
+        if (root->types.size() != expected.size()) throw std::invalid_argument("native Shuffle output width mismatch");
+        d::vector<d::Identifier> names;
+        for (size_t i = 0; i < expected.size(); ++i) {
+            if (!native_boundary_storage_type(root->types[i]).EqualsIncludingCollation(expected[i].type))
+                throw std::invalid_argument("native Shuffle storage schema mismatch");
+            names.emplace_back(schema[i].name);
+        }
+        std::vector<size_t> keys;
+        for (const auto field : port.hash_fields()) {
+            const auto key = std::find_if(schema.begin(), schema.end(), [&](const auto &column) { return column.id == field; });
+            if (key == schema.end()) throw std::invalid_argument("unknown native Shuffle key");
+            keys.push_back(static_cast<size_t>(key - schema.begin()));
+        }
+        if (keys.empty()) throw std::invalid_argument("missing native Shuffle keys");
+        const auto index = d::TableIndex(highest_table_index(*root) + 1);
+        auto route = d::make_uniq<LogicalShuffleRoute>(index, std::move(root), std::move(keys), port.buckets, false);
+        names.emplace_back("__cspark_bucket");
+        return native_create_table_statement(connection,
+            "CREATE TABLE " + staging + ".payload AS SELECT * FROM cspark_native_write_source() ORDER BY __cspark_bucket",
+            std::move(route), std::move(names));
+    };
+    std::map<fs::path,std::pair<uint64_t,uint64_t>> copy_receipts;
     const auto query_begin = now();
     try {executor.query(plan, [&](duckdb_data_chunk chunk) {
         executor.check_stopped();
-        if(!sinks)append(port.port,*reinterpret_cast<duckdb::DataChunk *>(chunk));
+        if (native_copy) {
+            auto &batch=*reinterpret_cast<duckdb::DataChunk *>(chunk);
+            for (duckdb::idx_t i=0;i<batch.size();++i) {
+                const auto path=fs::canonical(batch.GetValue(0,i).GetValue<std::string>());
+                const auto rows=batch.GetValue(1,i).GetValue<uint64_t>();
+                const auto bytes=batch.GetValue(2,i).GetValue<uint64_t>();
+                if (!copy_receipts.emplace(path,std::make_pair(rows,bytes)).second)
+                    throw std::runtime_error("duplicate native COPY file receipt");
+            }
+        } else if (!sinks && !native_storage) append(port.port,*reinterpret_cast<duckdb::DataChunk *>(chunk));
         return true;
     });} catch(...) {
         executor.check_stopped();
@@ -258,6 +635,9 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     executor.check_stopped();
     std::vector<OutputFile> result;
     if(partition_writer)result=partition_writer->finish(hashes);
+    else if (native_storage) result = finish_native_storage(executor, port, temporary, committed, staging, staging_path,
+        *database, leaves.at(port.port).output_schema, hashes, blocks);
+    else if (native_copy) result=finish_native_shuffle_copy(executor,port,copy_directory,temporary,committed,copy_receipts,hashes,blocks);
     else for(const auto &output : spec.output_ports) {
         executor.check_stopped();
         auto files=writers.at(output.port)->finish(hashes,blocks);
@@ -265,15 +645,19 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     }
     const auto finish_end = now();
     if(trace)capture_log([&] {
-        uint64_t rows=0, bytes=0;
-        for(const auto &file:result){rows+=file.rows;bytes+=file.bytes;}
+        uint64_t rows=0, bytes=0, parts=0;
+        for(const auto &file:result) {
+            rows+=file.rows;bytes+=file.bytes;
+            if (file.bytes) parts+=std::max<size_t>(1,file.parquet_parts.size());
+        }
         LogRecord record("worker", "task_execution", "DEBUG", "fragment_execution_timing");
         record.context(task_log_context(spec.identity)).field("message", "")
             .field("setup_ns", ns(query_begin, fragment_begin))
             .field("bind_ns", bind_ns.load()).field("query_ns", ns(query_end, query_begin))
             .field("append_ns", append_ns.load()).field("append_calls", append_calls.load())
             .field("finish_ns", ns(finish_end, query_end)).field("fragment_ns", ns(finish_end, fragment_begin))
-            .field("native_sinks", uint64_t(sinks)).field("output_rows", rows).field("output_bytes", bytes);
+            .field("native_sinks", uint64_t(sinks)).field("native_shuffle_copy",uint64_t(native_copy))
+            .field("output_parquet_parts",parts).field("output_rows", rows).field("output_bytes", bytes);
         emit_log(std::cout, std::move(record));
     });
     return result;

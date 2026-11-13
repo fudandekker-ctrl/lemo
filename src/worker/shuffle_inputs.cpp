@@ -50,17 +50,43 @@ std::shared_ptr<ShuffleInputBlock> ShuffleInputStore::find(const std::string &pa
     std::lock_guard<std::mutex> lock(mutex_);auto found=blocks_.find(path);
     return found==blocks_.end() ? nullptr : found->second.lock();
 }
-ShuffleTaskInputs::~ShuffleTaskInputs() {for(const auto &input:inputs)store->erase(input.second.first);}
+ShuffleTaskInputs::~ShuffleTaskInputs() {
+    for (const auto &input : inputs) store->erase(input.second.first);
+    for (const auto &input : parts_)
+        for (const auto &part : input.second) store->erase(part.first);
+}
 void ShuffleTaskInputs::add(uint32_t input,const std::shared_ptr<ShuffleInputBlock> &block) {
     if(inputs.count(input))throw std::invalid_argument("duplicate Shuffle input binding");
     const auto path=store->register_block(block);
     try {inputs.emplace(input,std::make_pair(path,block));}catch(...){store->erase(path);throw;}
 }
-void ShuffleTaskInputs::record_failure(uint32_t input,const std::string &message) {
-    std::lock_guard<std::mutex> lock(failure_mutex_);if(!failure_)failure_=std::make_pair(input,message.substr(0,4096));
+void ShuffleTaskInputs::register_parquet_parts(uint32_t input, const std::vector<uint64_t> &parts) {
+    if (parts.empty()) return;
+    const auto &backing=block(input);
+    validate_parquet_parts(parts, backing->bytes);
+    const auto inserted=parts_.try_emplace(input);
+    if (!inserted.second) throw std::invalid_argument("duplicate multipart Shuffle binding");
+    auto &registered=inserted.first->second;
+    registered.reserve(parts.size());
+    uint64_t offset=0;
+    for (const auto bytes : parts) {
+        auto part=std::make_shared<ShuffleInputBlock>(*backing);
+        part->physical_identity=std::make_shared<const char>(0);
+        part->bytes=bytes;
+        part->payload_offset=offset;
+        auto path=store->register_block(part);
+        registered.emplace_back(std::move(path),std::move(part));
+        offset+=bytes;
+    }
+}
+void ShuffleTaskInputs::record_failure(uint32_t input,const std::string &message,std::optional<ShuffleBlockIdentity> identity) {
+    std::lock_guard<std::mutex> lock(failure_mutex_);if(!failure_){failure_=std::make_pair(input,message.substr(0,4096));shuffle_failure_=std::move(identity);}
 }
 std::optional<std::pair<uint32_t,std::string>> ShuffleTaskInputs::failure() const {
     std::lock_guard<std::mutex> lock(failure_mutex_);return failure_;
+}
+std::optional<ShuffleBlockIdentity> ShuffleTaskInputs::shuffle_failure() const {
+    std::lock_guard<std::mutex> lock(failure_mutex_);return shuffle_failure_;
 }
 namespace {
 class InputFileSystem final : public duckdb::FileSystem {
@@ -96,7 +122,9 @@ public:
     duckdb::unique_ptr<duckdb::FileHandle> OpenFile(const std::string &path,duckdb::FileOpenFlags flags,
         duckdb::optional_ptr<duckdb::FileOpener> opener=nullptr) override {
         if(!flags.OpenForReading() || flags.OpenForWriting())throw std::invalid_argument("Shuffle inputs are read-only");
-        auto block=store_->find(path);if(!block)throw std::runtime_error("Shuffle input registration expired");
+        auto block=store_->find(path);
+        if (!block && flags.ReturnNullIfNotExists()) return nullptr;
+        if (!block) throw std::runtime_error("Shuffle input registration expired: " + path);
         if(block->check_cancelled)block->check_cancelled();
         auto handle=duckdb::make_uniq<Handle>(*this,path,flags,std::move(block));
         const auto await_begin=handle->stamp();
@@ -115,6 +143,7 @@ public:
             if(block.check_cancelled)block.check_cancelled();
             if(bytes<0 || offset>block.bytes || static_cast<uint64_t>(bytes)>block.bytes-offset)
                 throw std::runtime_error("Shuffle input read outside selected block");
+            offset+=block.payload_offset;
             if(block.memory) {if(bytes)std::memcpy(buffer,block.memory.get()+offset,static_cast<size_t>(bytes));}
             else if(block.read_at)block.read_at(buffer,bytes,offset);
             else if(block.local.segments)visit_file_segments(*block.local.segments,offset,static_cast<uint64_t>(bytes),

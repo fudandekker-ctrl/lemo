@@ -1,3 +1,4 @@
+#include "cspark/common/startup_trace.hpp"
 #include "cspark/master/dag_scheduler.hpp"
 #include "cspark/common/cancellation.hpp"
 #include <algorithm>
@@ -189,14 +190,17 @@ void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &
                 continue;
             }
         }
-        if (callbacks.prepare) callbacks.prepare(id);
+        if (callbacks.prepare) { StartupTrace timing("master", "stage.prepare", id, outputs_.query().c_str()); callbacks.prepare(id); }
         const auto missing = outputs_.missing(id);
         const auto definition = std::find_if(plan_->stages.begin(), plan_->stages.end(),
             [&](const auto &value) { return value.id == id; });
         require(definition != plan_->stages.end(), "stage definition missing");
         const std::set<uint32_t> missing_ids(missing.begin(), missing.end());
-        auto materialize = callbacks.make_task_factory ? callbacks.make_task_factory(*definition)
-            : std::function<RemoteTask(const TaskIdentity &)>{};
+        auto materialize = [&] {
+            StartupTrace timing("master", "stage.task_factory", id, outputs_.query().c_str());
+            return callbacks.make_task_factory ? callbacks.make_task_factory(*definition)
+                : std::function<RemoteTask(const TaskIdentity &)>{};
+        }();
         require(bool(materialize) || bool(callbacks.make_task), "empty Task factory");
         std::vector<RemoteTask> tasks;
         for (const auto &task : definition->tasks)
@@ -209,6 +213,7 @@ void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &
             }
         const auto execution = begin(id, missing);
         try {
+            StartupTrace timing("master", "stage.submit_tasks", id, outputs_.query().c_str());
             stage.task_set = scheduler.submit_tasks(execution, std::move(tasks), std::move(materialize));
         } catch (const Cancelled &) {
             set_state(id,State::Cancelled,"submission cancelled");
@@ -240,28 +245,36 @@ void DAGScheduler::handle_events(TaskSchedulerQuery &scheduler, const Callbacks 
         if (event.kind == TaskSetEventKind::Completed) {
             {
 
+                StartupTrace timing("master", "stage.collect_outputs", event.execution.stage_id, outputs_.query().c_str());
                 outputs_.collect(event.execution.stage_id, event.results);
             }
             if (outputs_.missing(event.execution.stage_id).empty()) {
                 {
 
+                    StartupTrace timing("master", "stage.commit_outputs", event.execution.stage_id, outputs_.query().c_str());
                     outputs_.commit(event.execution.stage_id,event.execution.round);
+                    stage.failed_rounds.clear();
                 }
                 {
 
                     // A complete selected downstream remains valid after an upstream loss.
                     set_state(event.execution.stage_id,State::Completed);
                 }
-                if (callbacks.completed) callbacks.completed(event.execution.stage_id);
+                if (callbacks.completed) { StartupTrace timing("master", "stage.completed_callback", event.execution.stage_id, outputs_.query().c_str()); callbacks.completed(event.execution.stage_id); }
             } else {
                 set_state(event.execution.stage_id,State::Waiting,"selected partitions lost during execution");
             }
         } else {
             outputs_.collect(event.execution.stage_id, event.results);
             if (event.kind == TaskSetEventKind::FetchFailed) {
+                stage.failed_rounds.insert(event.execution.round);
+                if (stage.failed_rounds.size() >= scheduler.failure_limit()) {
+                    set_state(event.execution.stage_id,State::Failed,event.detail);
+                    throw std::runtime_error("stage fetch failure limit reached: " + event.detail);
+                }
                 set_state(event.execution.stage_id,State::Waiting,event.detail);
                 if (!event.failed_task || !event.failed_input) throw std::logic_error("FetchFailed without input identity");
-                const auto producer = outputs_.input_lost(*event.failed_task, *event.failed_input);
+                const auto producer = outputs_.input_lost(*event.failed_task, *event.failed_input, event.failure ? event.failure->shuffle : std::nullopt);
                 if (producer) {
                     if (!stage.parents.count(producer->stage)) throw std::logic_error("FetchFailed producer is not a Stage parent");
                     if (producer->identity)
@@ -293,7 +306,10 @@ void DAGScheduler::run(TaskSchedulerQuery &scheduler, const Callbacks &callbacks
     try {
         while (!finished()) {
             submit_ready(scheduler, callbacks);
-            const auto events = scheduler.wait_events(next_preparation_);
+            const auto events = [&] {
+                StartupTrace timing("master", "stage.scheduler_poll", UINT64_MAX, outputs_.query().c_str());
+                return scheduler.wait_events(next_preparation_);
+            }();
             handle_events(scheduler, callbacks, events, scheduler.take_worker_losses());
             scheduler.acknowledge_events();
         }

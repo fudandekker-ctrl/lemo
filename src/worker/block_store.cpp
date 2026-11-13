@@ -76,7 +76,7 @@ struct Page {
     std::shared_ptr<Budget> budget;
     std::array<char,page_bytes> data;
     uint64_t used=0;
-    explicit Page(std::shared_ptr<Budget> value):budget(std::move(value)) {}
+    explicit Page(std::shared_ptr<Budget> value) : budget(std::move(value)) {}
     ~Page(){budget->release(page_bytes);}
 };
 struct Memory {
@@ -242,7 +242,7 @@ struct ShuffleBlockStore::Impl {
     bool stopping=false,requested=false,working=false;
     std::mutex stop_mutex;
     std::thread maintenance;
-    Impl(fs::path path,uint64_t mem,uint64_t storage):root(std::move(path)) {
+    Impl(fs::path path,uint64_t mem,uint64_t storage) : root(std::move(path)) {
         if(mem>INT64_MAX || storage>INT64_MAX)throw std::invalid_argument("Shuffle store budget exceeds supported size");
         fs::create_directories(root);memory->capacity=mem;disk->capacity=storage;
         maintenance=std::thread([this]{
@@ -309,8 +309,12 @@ struct ShuffleBlockStore::Impl {
             if(!memory_->pages.empty() && memory_->pages.back()->used<page_bytes)return true;
             if(!owner_->memory->reserve(page_bytes))return false;
             std::shared_ptr<Page> allocated;
-            try{allocated=std::make_shared<Page>(owner_->memory);}
-            catch(...){owner_->memory->release(page_bytes);throw;}
+            try {
+                allocated=std::make_shared<Page>(owner_->memory);
+            } catch (...) {
+                owner_->memory->release(page_bytes);
+                throw;
+            }
             memory_->pages.push_back(std::move(allocated));
             return true;
         }

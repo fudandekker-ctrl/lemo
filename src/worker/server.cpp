@@ -1,10 +1,13 @@
 #include "cspark/storage/s3_result.hpp"
 #include "cspark/common/rpc_trace.hpp"
+#include "cspark/common/query_trace.h"
+#include <fstream>
 #include "cspark/common/async_log.hpp"
 #include "cspark/common/log_record.hpp"
 #include "cspark/protocol/log_context.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/client.hpp"
+#include "shuffle_metadata_cache.hpp"
 #include "cspark/worker/worker.hpp"
 #include "cspark/worker/shuffle_io.hpp"
 #include "cspark/storage/immutable_file.hpp"
@@ -19,6 +22,7 @@
 #include "task_result_metadata.hpp"
 #include "task_definition_cache.hpp"
 #include "resource_configuration.hpp"
+#include "memory_admission.hpp"
 #include "result_store.hpp"
 #include "../common/runtime_sessions.hpp"
 #include "../common/runtime_log.hpp"
@@ -104,6 +108,12 @@ Socket lock_worker_root(const fs::path &root) {
 }
 
 using FetchFailure = ShuffleFetchFailure;
+class SharedFetchFailure : public ShuffleFetchFailure {
+public:
+    SharedFetchFailure(uint32_t input,ShuffleBlockIdentity block,const std::string &message)
+        : ShuffleFetchFailure(input,message),block(std::move(block)) {}
+    ShuffleBlockIdentity block;
+};
 
 }
 struct WorkerServer::Impl : wire::Worker::CallbackService {
@@ -137,7 +147,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         require(next_observation_sequence != UINT64_MAX, "Worker inventory sequence exhausted");
         value.snapshot_sequence=++next_observation_sequence;
         value.worker_id=stable_worker_id; value.duckdb_version=DuckDBExecutor::version();
-        value.task_protocol=current_task_protocol; value.remote_protocol=10; value.scan_preparation_protocol=1; value.hash_semantics="duckdb_hash_2_0_0";
+        value.task_protocol=current_task_protocol; value.remote_protocol=14; value.scan_preparation_protocol=1; value.hash_semantics="duckdb_hash_2_0_0";
         value.slots=resources->slots_locked(); value.threads=resources->status_locked().effective.threads;
         value.memory_bytes=resources->status_locked().effective.memory_bytes;
         for (const auto &item:attempts.active_locked()) value.active_attempts.push_back(item.first);
@@ -182,6 +192,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     const bool local_shuffle_reads=local_shuffle_reads_enabled();
     std::unique_ptr<BroadcastInputCache> broadcast_cache;
     worker_detail::TaskMetadataCache<protobuf::CheckedBroadcastMetadata> broadcast_metadata{"CSPARK_BROADCAST_METADATA_CACHE_BYTES","CSPARK_BROADCAST_METADATA_QUERY_BYTES"};
+    worker_detail::ShuffleMetadataCache shuffle_metadata_cache;
     std::shared_ptr<worker_detail::ShuffleInputStore> shuffle_inputs;
     std::condition_variable task_ready;
     std::unique_ptr<worker_detail::ResourceConfiguration> resources;
@@ -222,6 +233,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         return source;
     }
     std::vector<std::thread> execution_threads;
+    worker_detail::MemoryAdmission memory_admission{worker_detail::MemoryAdmission::environment_limit()};
 
     Impl(Endpoint bind, const std::string &advertise, fs::path directory)
         : root(fs::absolute(directory).lexically_normal()), root_lock(lock_worker_root(root)),
@@ -554,10 +566,16 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 return definition->replay_computation(task,build);
             };
             auto canonical = make_task_replay(request,sharing,prepared,computation);
+            const auto resident=worker_detail::MemoryAdmission::rss();
             {
                 std::lock_guard<std::mutex> lock(mutex);
+                const bool memory_ready=memory_admission.allow(resident,
+                    resources->status_locked().effective.memory_bytes/8);
+                // Notification only; migration runs outside this lock.
+                if(!memory_ready)node->request_output_spill();
                 const auto accepted=attempts.admit_locked(std::move(request),canonical,
-                    {bool(stopping),cluster_managed,!registration_cleanup_queries.empty(),resources->ready_locked(),
+                    {bool(stopping),cluster_managed,!registration_cleanup_queries.empty(),
+                        resources->ready_locked() && memory_ready,
                         cluster_registration,resources->slots_locked(),resources->status_locked().revision},
                     [this](AttemptReceipt &entry,const RemoteTask &task) {
                         entry.trace_parent=current_rpc_trace_parent();
@@ -982,6 +1000,74 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         const auto check_input=[weak_inputs] {
             const auto inputs=weak_inputs.lock();if(!inputs)throw Cancelled();inputs->check_stopped();
         };
+        using SharedRoute = std::pair<uint32_t,ShuffleBlockIdentity>;
+        auto shared_routes = std::make_shared<std::map<uint32_t,SharedRoute>>();
+        std::vector<ShuffleReadRequest> shared_reads;
+        std::map<uint32_t,std::vector<uint64_t>> parquet_parts;
+        uint64_t shared_bytes=0,shared_largest=0;
+        uint64_t physical_input=spec.inputs.size(),resolved_blocks=0;
+        for (const auto &read : entry->execution->request.shuffle_reads) {
+            std::vector<uint32_t> collection;
+            std::vector<ShuffleBlockMetadata> blocks;
+            const uint64_t total=uint64_t(read.map_end-read.map_begin)*(read.bucket_end-read.bucket_begin);
+            require(total<=1000000-resolved_blocks,"shared Shuffle logical block budget exceeded");
+            resolved_blocks+=total;
+            for (uint64_t offset=0;offset<total;) {
+                check_cancel();
+                const auto page=shuffle_metadata_cache.get({spec.identity.query_id,read,offset,128},check_cancel);
+                for (const auto &block : page->blocks) {
+                    if (block.empty) {require(block.sha256==fingerprint_bytes("").sha256,"invalid shared empty-block proof");continue;}
+                    blocks.push_back(block);
+                }
+                offset+=page->blocks.size();
+            }
+            // Reuse the existing atomic Broadcast object cache at the receiver.
+            // This is a runtime payload view, never a TaskSpec or wire expansion.
+            RemoteTask cache_request;cache_request.spec.identity=spec.identity;
+            BroadcastObject object;object.id=fingerprint_bytes(read.snapshot+" "+std::to_string(read.map_begin)+" "+
+                std::to_string(read.map_end)+" "+std::to_string(read.bucket_begin)+" "+std::to_string(read.bucket_end)).sha256;
+            if(read.broadcast)for(size_t i=0;i<blocks.size();++i) {
+                const auto &block=blocks[i];cache_request.files.push_back(block.file);cache_request.input_sha256.emplace(i,block.sha256);
+                object.blocks.push_back({static_cast<uint32_t>(i),block.identity.producer,block.identity.incarnation,block.identity.port,block.identity.bucket});
+            }
+            std::optional<BroadcastObjectLease> cached;
+            if(read.broadcast && !blocks.empty()) {
+                object.version=broadcast_version(cache_request,object);
+                try {cached=broadcast_cache->acquire(cache_request,object,read_budget,shuffle_inputs,check_cancel,*entry->log_context,
+                    [this](const auto &request,const auto &check) {return local_shuffle_reads?borrow_local_shuffle_input(transport,request,check):nullptr;});}
+                catch(const ShuffleFetchFailure &error) {throw SharedFetchFailure(read.input,blocks.at(error.input).identity,error.what());}
+            }
+            for(size_t ordinal=0;ordinal<blocks.size();++ordinal) {
+                check_cancel();const auto &block=blocks[ordinal];
+                require(physical_input<UINT32_MAX,"shared physical input identity exhausted");
+                const auto index=static_cast<uint32_t>(physical_input++);
+                shared_routes->emplace(index,SharedRoute{read.input,block.identity});collection.push_back(index);
+                if (block.file.format == ShuffleFormat::DuckDB) {
+                    require(block.file.parquet_parts.empty(), "native Shuffle cannot have Parquet parts");
+                    runtime_inputs->native_files.insert(index);
+                }
+                if (!block.file.parquet_parts.empty()) parquet_parts.emplace(index,block.file.parquet_parts);
+                ShuffleReadRequest request{index,block.file,folder/"inputs"/(std::to_string(index)+".parquet"),block.sha256};
+                std::shared_ptr<worker_detail::ShuffleInputBlock> borrowed;
+                if(cached) {
+                    auto &lease=cached->blocks.at(ordinal);const auto backing=lease.local?lease.local:lease.memory;
+                    borrowed=backing?std::make_shared<worker_detail::ShuffleInputBlock>(*backing):std::make_shared<worker_detail::ShuffleInputBlock>();
+                    if(!backing){borrowed->bytes=block.file.bytes;borrowed->local.file=lease.path;borrowed->local.bytes=block.file.bytes;}
+                    borrowed->memory_lease=lease.hold;broadcast_leases.push_back(lease);
+                } else if(local_shuffle_reads)borrowed=borrow_local_shuffle_input(transport,request,check_cancel);
+                if(borrowed) {
+                    borrowed->check_cancelled=check_input;
+                    borrowed->read_failed=[weak_inputs,route=SharedRoute{read.input,block.identity}](const std::string &message) {
+                        if(auto inputs=weak_inputs.lock())inputs->record_failure(route.first,message,route.second);
+                    };
+                    runtime_inputs->add(index,borrowed);
+                } else {
+                    require(block.file.bytes<=UINT64_MAX-shared_bytes,"shared Shuffle byte count overflow");
+                    shared_bytes+=block.file.bytes;shared_largest=std::max(shared_largest,block.file.bytes);shared_reads.push_back(std::move(request));
+                }
+            }
+            runtime_inputs->collection(read.input,std::move(collection));
+        }
         // Task-private physical identity includes fallback and digest. Logical
         // ports, ranges and multiplicity remain in the original TaskSpec.
         using PhysicalKey=std::tuple<std::string,std::string,uint64_t,std::string,std::string,std::string>;
@@ -1072,7 +1158,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             }
 
         }
-        uint64_t staging_bytes=0,largest_block=0;
+        uint64_t staging_bytes=shared_bytes,largest_block=shared_largest;
         for (size_t i = 0; i < entry->execution->request.files.size(); ++i) {
             if (!entry->execution->request.spec.inputs[i].uri.empty() || entry->execution->request.spec.inputs[i].empty || cached_inputs.count(static_cast<uint32_t>(i))) continue;
             require(entry->execution->request.files[i].bytes <= UINT64_MAX - staging_bytes, "Shuffle input size overflow");
@@ -1083,7 +1169,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         staging_bytes=staging.bytes;
         auto input_cleanup=artifacts->stage_inputs(key,entry->artifacts,std::move(staging.hold),entry->log_context);
         require(fs::space(folder).available >= staging_bytes, "insufficient free disk for task inputs");
-        std::vector<ShuffleReadRequest> reads;
+        std::vector<ShuffleReadRequest> reads=std::move(shared_reads);
         for (size_t i = 0; i < entry->execution->request.files.size(); ++i) {
             check_cancel();
             if (!spec.inputs[i].uri.empty() || spec.inputs[i].empty) continue;
@@ -1100,15 +1186,22 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         for(const auto &read:reads)if(!read.memory) {
             auto block=std::make_shared<worker_detail::ShuffleInputBlock>();block->bytes=read.source.bytes;
             block->local.file=read.destination;block->check_cancelled=check_input;
-            block->read_failed=[weak_inputs,index=read.input](const std::string &message) {
-                if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);
+            block->read_failed=[weak_inputs,shared_routes,index=read.input](const std::string &message) {
+                if(auto inputs=weak_inputs.lock()) {
+                    const auto route=shared_routes->find(index);
+                    if(route==shared_routes->end())inputs->record_failure(index,message);
+                    else inputs->record_failure(route->second.first,message,route->second.second);
+                }
             };
             runtime_inputs->add(read.input,block);pending_inputs.emplace(read.input,std::move(block));
         }
         auto window=std::make_shared<worker_detail::ShuffleReadWindow>(std::move(reads),read_budget,staging_bytes,check_cancel);
         for(const auto &input:pending_inputs) {
             const auto weak=std::weak_ptr<worker_detail::ShuffleReadWindow>(window);const auto index=input.first;
-            input.second->await_ready=[weak,index] {auto read=weak.lock();if(!read)throw Cancelled();read->wait(index);};
+            input.second->await_ready=[weak,index,failed=input.second->read_failed] {
+                auto read=weak.lock();if(!read)throw Cancelled();
+                try {read->wait(index);} catch (const ShuffleFetchFailure &error) {if(failed)failed(error.what());throw;}
+            };
             input.second->read_at=[weak,index](void *buffer,int64_t bytes,uint64_t offset) {
                 auto read=weak.lock();if(!read)throw Cancelled();read->read(index,buffer,bytes,offset);
             };
@@ -1133,6 +1226,21 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             };
             runtime_inputs->add(index,input);
         }
+        for (uint32_t index=0; index<entry->execution->request.files.size(); ++index) {
+            if (entry->execution->request.files[index].format == ShuffleFormat::DuckDB) runtime_inputs->native_files.insert(index);
+            const auto &parts=entry->execution->request.files[index].parquet_parts;
+            if (!parts.empty()) parquet_parts.emplace(index,parts);
+        }
+        for (const auto &input : parquet_parts)
+            runtime_inputs->register_parquet_parts(input.first,input.second);
+        const auto finish_inputs = [&] {
+            try {memory_prefetch->finish();window->finish();}
+            catch (const ShuffleFetchFailure &error) {
+                const auto route=shared_routes->find(error.input);
+                if(route!=shared_routes->end())throw SharedFetchFailure(route->second.first,route->second.second,error.what());
+                throw;
+            }
+        };
         auto executor = node->open_task();
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -1174,14 +1282,19 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 // even if native binding reported a secondary file error.
                 const auto execution_error=std::current_exception();
                 check_cancel();
-                try {memory_prefetch->finish();window->finish();}
+                try {finish_inputs();}
                 catch(const ShuffleFetchFailure &) {
-                    if(const auto failure=runtime_inputs->failure())throw ShuffleFetchFailure(failure->first,failure->second);
+                    if(const auto failure=runtime_inputs->failure()) {
+                        if(const auto block=runtime_inputs->shuffle_failure())throw SharedFetchFailure(failure->first,*block,failure->second);
+                        throw ShuffleFetchFailure(failure->first,failure->second);
+                    }
                     throw;
                 }
+                if (const auto failure=runtime_inputs->failure()) if(const auto block=runtime_inputs->shuffle_failure())
+                    throw SharedFetchFailure(failure->first,*block,failure->second);
                 std::rethrow_exception(execution_error);
             }
-            memory_prefetch->finish();window->finish();
+            finish_inputs();
         }
         auto result=read_result_manifest(spec.output_directory/"manifest.txt");
         validate_result_layout(spec,result);
@@ -1200,10 +1313,41 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     void start() {
         retained_reaper=std::thread([this] {
             std::map<std::pair<std::string,std::string>,std::string> maintenance_errors;
+            auto memory_trace_due = std::chrono::steady_clock::now();
             std::unique_lock<std::mutex> lock(mutex);
             while(!stopping) {
                 retained_changed.wait_for(lock,std::chrono::milliseconds(100));
                 if(!stopping) {
+                    lock.unlock();
+                    const auto resident=worker_detail::MemoryAdmission::rss();
+                    node->reclaim_output_memory();
+                    // Diagnostic accounting only: no reservations, SQL or admission changes.
+                    const auto trace_now = std::chrono::steady_clock::now();
+                    if (cspark_query_trace_enabled() && trace_now >= memory_trace_due) {
+                        memory_trace_due = trace_now + std::chrono::seconds(5);
+                        try {
+                            const auto trace_path = session_root / "memory-accounting.jsonl";
+                            if (fs::exists(session_root / "memory-accounting.enabled") &&
+                                (!fs::exists(trace_path) || fs::file_size(trace_path) < 1024 * 1024)) {
+                            const auto usage = node->memory_usage();
+                            const auto epoch = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::system_clock::now().time_since_epoch()).count();
+                            std::ofstream trace(session_root / "memory-accounting.jsonl", std::ios::app);
+                            trace << "{\"timestamp_ms\":" << epoch
+                                  << ",\"rss\":" << resident.value_or(0)
+                                  << ",\"rss_available\":" << (resident ? "true" : "false")
+                                  << ",\"duckdb_budget_used\":" << usage.first
+                                  << ",\"shuffle_output_resident\":" << usage.second
+                                  << ",\"shuffle_input_resident\":" << shuffle_inputs->used()
+                                  << ",\"admission_limit\":" << memory_admission.limit() << "}\n";
+                            }
+                        } catch (...) { /* Best-effort observations cannot fail maintenance. */ }
+                    }
+                    lock.lock();
+                    const bool memory_ready=memory_admission.allow(resident);
+                    if(!memory_ready) {
+                        lock.unlock();node->request_output_spill();lock.lock();
+                    }
                     const auto maintain=[&](const char *phase,const std::string &scope,auto action) {
                         std::string error;
                         try {action();}
@@ -1266,7 +1410,11 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     status_changed(*entry);
                 }
                 try { execute(entry); }
-                catch (const FetchFailure &error) {
+                catch (const SharedFetchFailure &error) {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    TaskFailure failure{TaskFailureCategory::Fetch,error.what(),error.input,{}};
+                    failure.shuffle=error.block;attempts.fail_locked(*entry,std::move(failure));
+                } catch (const FetchFailure &error) {
                     std::lock_guard<std::mutex> lock(mutex);
                     attempts.fail_locked(*entry,{TaskFailureCategory::Fetch,error.what(),error.input,{}});
                 } catch (const NetworkError &error) {

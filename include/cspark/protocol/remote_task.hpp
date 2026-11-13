@@ -5,6 +5,7 @@
 #include "cspark/transport/endpoint.hpp"
 #include <optional>
 #include <map>
+#include <memory>
 
 namespace cspark {
 struct WorkerCapacity { uint32_t slots = 0, running = 0, queued = 0; };
@@ -43,6 +44,43 @@ struct RemoteFile {
     Endpoint fallback;
     std::string fallback_key;
     InputOrigin origin = InputOrigin::Unknown;
+    std::vector<uint64_t> parquet_parts;
+    ShuffleFormat format = ShuffleFormat::Parquet;
+};
+
+// Immutable selected-output snapshot plus a logical Exchange slice. Locations
+// are resolved in bounded pages by the reader, never copied into every Task.
+struct RemoteShuffleRead {
+    uint32_t input = 0;
+    Endpoint tracker;
+    std::string snapshot;
+    uint32_t stage = 0, port = 0, exchange = 0;
+    uint32_t map_begin = 0, map_end = 0;
+    uint32_t bucket_begin = 0, bucket_end = 0;
+    bool broadcast = false;
+};
+struct ShuffleBlockIdentity {
+    TaskIdentity producer;
+    std::string incarnation;
+    uint32_t port = 0, bucket = 0;
+    std::string snapshot;
+};
+struct ShuffleBlockMetadata {
+    ShuffleBlockIdentity identity;
+    RemoteFile file;
+    std::string sha256;
+    bool empty = false;
+};
+struct ShuffleMetadataRequest {
+    std::string query;
+    RemoteShuffleRead read;
+    uint64_t offset = 0;
+    uint32_t count = 128;
+};
+struct ShuffleMetadataPage {
+    std::string snapshot;
+    uint64_t offset = 0, total = 0;
+    std::vector<ShuffleBlockMetadata> blocks;
 };
 
 // A complete immutable consumption domain, derived from selected outputs.
@@ -111,6 +149,9 @@ struct RemoteTask {
     std::vector<ScanKeyDomain> scan_keys = {};
     std::shared_ptr<const SharedBroadcastDescription> broadcast_description = {};
     bool broadcast_metadata_eligible = false; // Master-local hint; never bypasses wire validation.
+    std::vector<RemoteShuffleRead> shuffle_reads = {};
+    // Sender-local lifetime only; excluded from wire/canonical comparison.
+    std::shared_ptr<const void> shuffle_snapshot_hold = {};
 };
 
 // Location-independent selected-content fingerprint. Keeps order/occurrences,
@@ -137,6 +178,7 @@ struct TaskFailure {
     std::string message;
     std::optional<uint32_t> input;
     std::optional<EngineDiagnostic> engine;
+    std::optional<ShuffleBlockIdentity> shuffle = {};
 };
 void validate_task_failure(const TaskFailure &failure);
 const char *task_failure_category_name(TaskFailureCategory category);

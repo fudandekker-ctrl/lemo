@@ -200,6 +200,8 @@ message OutputFile {
   uint32 port = 5;
   string uri = 6;
   string sha256 = 7;
+  repeated uint64 parquet_parts = 8;
+  uint32 shuffle_format = 9;
 }
 message ResultManifest {
   TaskIdentity identity = 1;
@@ -218,6 +220,8 @@ message RemoteFile {
   Endpoint fallback = 4;
   string fallback_key = 5;
   InputOriginValue origin = 6;
+  repeated uint64 parquet_parts = 7;
+  uint32 shuffle_format = 8;
 }
 message InputDigest {
   uint32 index = 1;
@@ -258,6 +262,33 @@ message RemoteTask {
   repeated BroadcastObject broadcasts = 9;
   // Bounded canonical scan preparation references; absent preserves Remote10.
   bytes scan_keys = 10;
+  repeated RemoteShuffleRead shuffle_reads = 11;
+}
+message RemoteShuffleRead {
+  uint32 input = 1;
+  Endpoint tracker = 2;
+  string snapshot = 3;
+  uint32 stage = 4;
+  uint32 port = 5;
+  uint32 exchange = 6;
+  uint32 map_begin = 7;
+  uint32 map_end = 8;
+  uint32 bucket_begin = 9;
+  uint32 bucket_end = 10;
+  bool broadcast = 11;
+}
+message ShuffleBlockIdentity {
+  TaskIdentity producer = 1;
+  string incarnation = 2;
+  uint32 port = 3;
+  uint32 bucket = 4;
+  string snapshot = 5;
+}
+message ShuffleBlockMetadata {
+  ShuffleBlockIdentity identity = 1;
+  RemoteFile file = 2;
+  string sha256 = 3;
+  bool empty = 4;
 }
 message BroadcastInputMetadata {
   RemoteTask fields = 1;
@@ -276,6 +307,7 @@ message TaskFailure {
   string message = 2;
   optional uint32 input = 3;
   EngineDiagnostic engine = 4;
+  ShuffleBlockIdentity shuffle = 5;
 }
 message RemoteStatus {
   string state = 1;

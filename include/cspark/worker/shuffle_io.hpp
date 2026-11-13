@@ -17,6 +17,7 @@ struct ShuffleReadExecutionStats {
     size_t threads=0, queued=0, running=0, capacity=0;
     size_t batches=0, batch_share=0, owner_share=0;
     size_t max_batch_admitted=0, max_owner_admitted=0;
+    uint64_t busy_retries=0;
 };
 enum class MaterializedShuffleMode { Direct, Consolidated };
 // Explicit Worker storage policy, independent of Exchange partition semantics.

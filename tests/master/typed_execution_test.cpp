@@ -31,7 +31,7 @@ Expression column(uint32_t input, const ColumnField &field) {
 
 // Bind each computation independently; keep the original four-Stage 3/5-bucket
 // work definition instead of letting the distributed compiler choose a topology.
-ExecutionPlan native_fixture(const std::vector<fs::path> &left, const fs::path &right) {
+ExecutionPlan native_fixture(const std::vector<fs::path> &left, const fs::path &right, uint32_t join_buckets = 3, uint32_t aggregate_buckets = 5) {
     require(!left.empty(),"native fixture requires left inputs");
     const Schema source_schema{{17,"k",{},true},{18,"v",{},true}};
     const Schema joined_schema{{101,"k",{},true},{102,"v",{},true}};
@@ -40,13 +40,13 @@ ExecutionPlan native_fixture(const std::vector<fs::path> &left, const fs::path &
     scan_query.native_blocks.front().output_schema=source_schema;
     PlanStage a;a.id=0;a.native_fragment=test::fixed_task_fragment(scan_query,{{"native_scan",source}});
     require(a.native_fragment->partitioning.scope==NativePartitionScope::RowLocal,"native scan lost RowLocal proof");
-    a.exchanges={{20,0,ExchangeKind::Hash,3,17}};
+    a.exchanges={{20,0,ExchangeKind::Hash,join_buckets,17}};
     for(const auto &file:left) {
         PlanTask task;task.id=a.tasks.size();task.inputs={{"file://"+file.string(),{}}};
         task.input_ports={{a.native_fragment->sources.at(0).port,{0},PartitionReadKind::Source,0}};
-        task.output_ports={{0,OutputLayout::Hash,3,0,17}};a.tasks.push_back(std::move(task));
+        task.output_ports={{0,OutputLayout::Hash,join_buckets,0,17}};a.tasks.push_back(std::move(task));
     }
-    auto b=a;b.id=1;b.exchanges={{21,0,ExchangeKind::Hash,3,17}};
+    auto b=a;b.id=1;b.exchanges={{21,0,ExchangeKind::Hash,join_buckets,17}};
     b.tasks.resize(1);b.tasks[0].inputs={{"file://"+right.string(),{}}};
     const TableCatalog join_sources{{"native_left",source},{"native_right",TableDefinition({right},source_schema)}};
     auto join_query=test::join_query_fixture(join_sources,"native_left","native_right");
@@ -55,8 +55,8 @@ ExecutionPlan native_fixture(const std::vector<fs::path> &left, const fs::path &
     PlanStage c;c.id=2;c.native_fragment=test::fixed_task_fragment(join_query,join_sources);
     require(c.native_fragment->partitioning.scope==NativePartitionScope::HashJoin &&
         c.native_fragment->partitioning.keys.size()==2,"native Join lacks HashJoin proof");
-    c.exchanges={{22,0,ExchangeKind::Hash,5,101}};
-    for(uint32_t bucket=0;bucket<3;++bucket) {
+    c.exchanges={{22,0,ExchangeKind::Hash,aggregate_buckets,101}};
+    for(uint32_t bucket=0;bucket<join_buckets;++bucket) {
         PlanTask task;task.id=bucket;
         for(const auto &input:c.native_fragment->sources) {
             require(input.identity=="native_left" || input.identity=="native_right","unknown native Join source");
@@ -67,7 +67,7 @@ ExecutionPlan native_fixture(const std::vector<fs::path> &left, const fs::path &
             }
             task.input_ports.push_back(std::move(port));
         }
-        task.output_ports={{0,OutputLayout::Hash,5,0,101}};c.tasks.push_back(std::move(task));
+        task.output_ports={{0,OutputLayout::Hash,aggregate_buckets,0,101}};c.tasks.push_back(std::move(task));
     }
     const TableDefinition joined(left,joined_schema);
     auto aggregate_query=test::scan_query_fixture("native_joined",joined);
@@ -81,7 +81,7 @@ ExecutionPlan native_fixture(const std::vector<fs::path> &left, const fs::path &
     PlanStage d;d.id=3;d.native_fragment=test::fixed_task_fragment(aggregate_query,{{"native_joined",joined}});
     require(d.native_fragment->partitioning.scope==NativePartitionScope::HashAggregate &&
         d.native_fragment->partitioning.keys.size()==1,"native SUM lacks HashAggregate proof");
-    for(uint32_t bucket=0;bucket<5;++bucket) {
+    for(uint32_t bucket=0;bucket<aggregate_buckets;++bucket) {
         PlanTask task;task.id=bucket;
         PlanInputPort port{d.native_fragment->sources.at(0).port,{},PartitionReadKind::Shuffle,22};
         for(const auto &producer:c.tasks) {
@@ -204,6 +204,22 @@ int main() {
     const auto root=fs::temp_directory_path()/("cspark-typed-execution-"+std::to_string(getpid()));
     try {
         fs::create_directories(root);
+        // A 1536-map / 256-reducer boundary has 393216 dependency references.
+        // Its legal Shuffle coverage must survive snapshot and wire admission.
+        {
+            auto large = native_fixture({root/"large-left.parquet"}, root/"large-right.parquet", 1536, 256);
+            const auto snapshot = make_plan_snapshot(large, "large-shuffle");
+            const auto wire = snapshot->wire();
+            require(wire.size() > 8 * 1024 * 1024, "large fixture did not exercise the old byte boundary");
+            require(encode_plan(decode_plan(wire, "large-shuffle"), "large-shuffle") == wire,
+                "large Shuffle snapshot/wire roundtrip changed dependencies");
+            large.stages.back().tasks.front().inputs.pop_back();
+            large.stages.back().tasks.front().input_ports.front().inputs.pop_back();
+            bool rejected = false;
+            try { (void)make_plan_snapshot(std::move(large), "missing-large-input"); }
+            catch (const std::exception &) { rejected = true; }
+            require(rejected, "large Shuffle admission skipped input coverage validation");
+        }
         {
             const Schema schema{{1,"v",{},false}};
             const TableDefinition source({root/"coverage-0.parquet",root/"coverage-1.parquet"},schema);

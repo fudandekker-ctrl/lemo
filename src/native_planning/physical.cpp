@@ -1444,8 +1444,10 @@ struct NativePlanningSession::Impl {
             auto &join=op->Cast<d::LogicalComparisonJoin>();
             const auto visible=op->GetColumnBindings(); const auto visible_types=op->types;
             std::vector<std::vector<d::unique_ptr<d::Expression> *>> join_keys(2);
-            const auto local_key=[](const d::Expression &expression,d::LogicalOperator &child) {
-                if (expression.IsVolatile() || expression.CanThrow()) return false;
+            const auto local_key=[](const d::Expression &expression,d::LogicalOperator &child,
+                                    bool eager_native_build_key) {
+                if (expression.IsVolatile() || expression.HasSubquery() ||
+                    (expression.CanThrow() && (!eager_native_build_key || !expression.IsConsistent()))) return false;
                 const auto bindings=child.GetColumnBindings();
                 bool local=true,referenced=false;
                 d::ExpressionIterator::VisitExpressionClass(expression,d::ExpressionClass::BOUND_COLUMN_REF,[&](const d::Expression &value) {
@@ -1464,7 +1466,13 @@ struct NativePlanningSession::Impl {
                 auto &left=condition.LeftReference(); auto &right=condition.RightReference();
                 if (!left->GetReturnType().EqualsIncludingCollation(right->GetReturnType()) ||
                     !native_join_hash_type(left->GetReturnType(),true) ||
-                    !local_key(*left,*op->children[0]) || !local_key(*right,*op->children[1])) continue;
+                    !local_key(*left,*op->children[0],false) ||
+                    // DuckDB v2.0.0 builds RHS keys before probing LHS. For an
+                    // ordinary Inner equijoin this preserves the original eager
+                    // key domain, including errors when the probe is empty.
+                    // Probe keys can be skipped for an empty build: keep their
+                    // CanThrow guard. Other Join families remain conservative.
+                    !local_key(*right,*op->children[1],join.join_type==d::JoinType::INNER)) continue;
                 join_keys[0].push_back(&left); join_keys[1].push_back(&right);
             }
             d::BindingReplacementGraph inputs;
@@ -3199,6 +3207,63 @@ p::EncodedPhysicalFragment encode_native_region(NativePlanningSession &owner, co
     std::lock_guard<std::mutex> guard(state.copy_mutex);
     return state.encode(request);
 }
+namespace {
+struct JoinOrderCost {
+    long double pairs = 0;
+    long double shuffle_values = 0;
+    size_t keyed = 0;
+    size_t unkeyed = 0;
+};
+
+// Compare two DuckDB-produced trees in the same units. The volume proxy is
+// estimated rows times projected columns, not an encoded byte measurement.
+std::optional<long double> join_order_cost(d::LogicalOperator &op, d::ClientContext &context,
+        uint32_t buckets, JoinStrategy strategy, JoinOrderCost &cost) {
+    using K = d::LogicalOperatorType;
+    if (op.HasSideEffects() || op.HasVolatileExpressions()) return {};
+    std::vector<long double> inputs;
+    for (auto &child : op.children) {
+        const auto rows = join_order_cost(*child, context, buckets, strategy, cost);
+        if (!rows) return {};
+        inputs.push_back(*rows);
+    }
+    if (op.type == K::LOGICAL_ANY_JOIN || op.type == K::LOGICAL_DELIM_JOIN ||
+        op.type == K::LOGICAL_CROSS_PRODUCT) return {};
+    if (op.type != K::LOGICAL_COMPARISON_JOIN)
+        return static_cast<long double>(op.EstimateCardinality(context));
+
+    auto &join = op.Cast<d::LogicalComparisonJoin>();
+    if (join.join_type != d::JoinType::INNER || inputs.size() != 2) return {};
+    const auto hash_key = [](const auto &condition) {
+        if (!condition.IsComparison()) return false;
+        const auto comparison_type = condition.GetComparisonType();
+        if (comparison_type != d::ExpressionType::COMPARE_EQUAL &&
+            comparison_type != d::ExpressionType::COMPARE_NOT_DISTINCT_FROM) return false;
+        const auto &left = condition.GetLHS();
+        const auto &right = condition.GetRHS();
+        return left.GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF &&
+            right.GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF &&
+            left.GetReturnType() == right.GetReturnType() &&
+            native_join_hash_type(left.GetReturnType(), true);
+    };
+    const bool keyed = std::any_of(join.conditions.begin(), join.conditions.end(), hash_key);
+    const auto left = inputs[0] * op.children[0]->types.size();
+    const auto right = inputs[1] * op.children[1]->types.size();
+    if (keyed) {
+        ++cost.keyed;
+        cost.pairs += inputs[0] + inputs[1];
+        cost.shuffle_values += strategy == JoinStrategy::BroadcastRight ? right * buckets : left + right;
+    } else {
+        ++cost.unkeyed;
+        cost.pairs += inputs[0] * inputs[1];
+        cost.shuffle_values += right * buckets;
+    }
+    const auto rows = static_cast<long double>(op.EstimateCardinality(context));
+    cost.shuffle_values += rows * op.types.size();
+    return rows;
+}
+} // namespace
+
 NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const TableCatalog &fixed,
                                                const PhysicalBuildOptions &options) {
     if (query.native_analysis_only) unavailable("analysis template cannot execute");
@@ -3248,6 +3313,34 @@ NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const 
     if (!root_block.grouping_sets.empty() && native_grouping_sets) state.closed_grouping = root_block;
     auto plan = [&] { StartupTrace timing("master","native.physical_graph");
         return state.finish(&root_block.output_schema); }();
+    const auto join_order = options.optimizer.rules.find(NativeOptimizerRule::JoinOrder);
+    if (options.buckets > 1 && (join_order == options.optimizer.rules.end() || join_order->second)) {
+        JoinOrderCost baseline;
+        if (join_order_cost(*state.logical.root, *state.connection->context, options.buckets,
+                options.join_strategy, baseline) && baseline.unkeyed && baseline.keyed) {
+            // The second candidate uses the original SQL association with all
+            // other DuckDB passes enabled. Its isolated runtime avoids changing
+            // the optimizer options of concurrent queries.
+            auto alternative_options = options;
+            alternative_options.runtime.reset();
+            alternative_options.optimizer.rules[NativeOptimizerRule::JoinOrder] = false;
+            try {
+                StartupTrace timing("master", "native.join_order_alternative");
+                auto alternative = build_native_physical_query(query, fixed, alternative_options);
+                auto &alternate_state = alternative.session->state();
+                JoinOrderCost alternate;
+                if (join_order_cost(*alternate_state.logical.root, *alternate_state.connection->context,
+                        options.buckets, options.join_strategy, alternate) &&
+                    alternate.pairs + alternate.shuffle_values < baseline.pairs + baseline.shuffle_values) {
+                    StartupTrace selected("master", "native.join_order_alternative_selected");
+                    return alternative;
+                }
+            } catch (const p::PhysicalCapabilityUnavailable &) {
+                // The existing executable plan remains the fallback.
+            }
+        }
+    }
     return {std::move(session), std::move(plan)};
 }
+
 } // namespace cspark

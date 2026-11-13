@@ -4,6 +4,7 @@
 #include <duckdb/common/file_system.hpp>
 #include <duckdb/main/http/http_transport_manager.hpp>
 #include <duckdb/main/config.hpp>
+#include <duckdb/main/client_context.hpp>
 #include <duckdb/storage/buffer_manager.hpp>
 #include <duckdb/parallel/task_scheduler.hpp>
 
@@ -115,8 +116,19 @@ DuckDBInstance::DuckDBInstance(const std::string &temp_directory, const Executor
             throw;
         }
     }
+    try {
+        Connection connection;
+        if (duckdb_connect(database_, &connection.value) == DuckDBError)
+            throw std::runtime_error("cannot connect to initialize shared memory accounting");
+        auto &native = *reinterpret_cast<duckdb::Connection *>(connection.value);
+        // ClientContext's manager is connection-owned in DuckDB 2.0.0.
+        // Use the database-owned manager beyond this connection lifetime.
+        buffer_manager_ = &duckdb::BufferManager::GetBufferManager(*native.context->db);
+    } catch (...) { duckdb_close(&database_); throw; }
 }
 DuckDBInstance::~DuckDBInstance() { duckdb_close(&database_); }
+
+uint64_t DuckDBInstance::memory_used() const { return buffer_manager_->GetUsedMemory(); }
 
 ExecutorResources DuckDBInstance::resources() const {
     std::lock_guard<std::mutex> lock(configuration_mutex_);
@@ -226,6 +238,11 @@ duckdb::FileSystem &DuckDBExecutor::register_file_system(const std::string &key,
         duckdb::FileSystem::GetFileSystem(*connection.context).RegisterSubSystem(std::move(native));
     } catch (...) { instance_->file_systems_.erase(entry.first); throw; }
     return *entry.first->second;
+}
+
+void DuckDBExecutor::detach_task_database(const std::string &alias) {
+    DuckDBExecutor cleanup(instance_);
+    cleanup.query("DETACH " + sql_identifier(alias));
 }
 
 QueryStats DuckDBExecutor::query(const std::string &sql,

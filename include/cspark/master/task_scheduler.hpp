@@ -55,6 +55,7 @@ struct SharedResourceOffers;
 // Test backends use this same master-owned context and event-driven path.
 class TaskSchedulerQuery {
 public:
+    uint32_t failure_limit() const { return options_.max_attempts; }
     void initialize();
     uint64_t submit_tasks(StageExecutionIdentity execution, std::vector<RemoteTask> requests,
         std::function<RemoteTask(const TaskIdentity &)> materialize = {});
@@ -149,6 +150,7 @@ private:
     std::unordered_map<std::string, size_t> history_index_;
     struct AttemptLocation { TaskSetManager *manager; size_t index; };
     std::unordered_map<std::string, AttemptLocation> attempt_locations_;
+    // Identity allocation never doubles as a failure budget.
     std::map<std::pair<uint32_t, uint32_t>, uint32_t> next_attempt_;
     SchedulingMutex<std::recursive_mutex> mutex_;
     std::shared_ptr<SchedulingEvent> dag_wake_ = std::make_shared<SchedulingEvent>();
@@ -156,6 +158,7 @@ private:
     std::shared_ptr<void> resource_subscription_, execution_subscription_;
     bool dag_handoff_pending_ = false;
     std::chrono::steady_clock::time_point next_wake_ = std::chrono::steady_clock::time_point::max();
+    std::map<std::pair<uint32_t, uint32_t>, uint32_t> task_failures_;
     bool detached_ = false;
     AsyncWorkPool *transport_pool_ = nullptr, *result_pool_ = nullptr;
     AsyncWorkPool *preparation_pool_ = nullptr, *sender_pool_ = nullptr;

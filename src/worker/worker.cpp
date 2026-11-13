@@ -97,6 +97,15 @@ WorkerNode::WorkerNode(const std::filesystem::path &root, const WorkerResourceCo
         budget("CSPARK_SHUFFLE_OUTPUT_DISK_BYTES",8ULL*1024*1024*1024,INT64_MAX,0));
 }
 WorkerResourceConfig WorkerNode::configuration() const { std::lock_guard<std::mutex> lock(mutex_); return configuration_; }
+void WorkerNode::request_output_spill() { if(output_store_)output_store_->request_spill(); }
+std::pair<uint64_t, uint64_t> WorkerNode::memory_usage() const {
+    return {instance_->memory_used(), output_store_ ? output_store_->memory_used() : 0};
+}
+void WorkerNode::reclaim_output_memory() {
+    if(!output_store_ || !output_store_->memory_used())return;
+    const auto limit=instance_->resources().memory_bytes;
+    if(instance_->memory_used()>=limit-limit/5)output_store_->request_spill();
+}
 std::shared_ptr<DuckDBExecutor> WorkerNode::open_task() {
     std::lock_guard<std::mutex> lock(mutex_);
     return std::make_shared<DuckDBExecutor>(instance_);

@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
@@ -134,6 +135,16 @@ public:
         owner.lock();
     }
     template<class Mutex> void wait(std::unique_lock<Mutex> &owner) const { wait(owner, version()); }
+    template<class Mutex> void wait_until(std::unique_lock<Mutex> &owner,
+        std::chrono::steady_clock::time_point deadline) const {
+        const auto seen = version();
+        owner.unlock();
+        try {
+            std::unique_lock<std::mutex> lock(state_->mutex);
+            state_->changed.wait_until(lock, deadline, [&] { return state_->generation != seen; });
+        } catch (...) { owner.lock(); throw; }
+        owner.lock();
+    }
 private:
     std::shared_ptr<State> state_ = std::make_shared<State>();
 };

@@ -18,6 +18,7 @@ struct NetworkOptions {
     bool task_result_metadata = true;
     bool task_definition_reuse = true;
     bool broadcast_metadata_reuse = true;
+    Endpoint shuffle_metadata_endpoint;
 };
 
 // Stage execution identity is allocated in memory by DAGScheduler and

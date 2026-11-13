@@ -153,7 +153,20 @@ message TaskStatusUpdatesRequest { string worker_id = 1; string incarnation = 2;
 message DrainWorkerRequest { string worker_id = 1; bool enabled = 2; }
 message ClusterMember { string worker_id = 1; string incarnation = 2; string registration = 3; Endpoint endpoint = 4; string state = 5; uint32 slots = 6; uint64 threads = 7; uint64 memory_bytes = 8; uint32 reserved = 9; uint32 occupied = 10; }
 message MembersResponse { repeated ClusterMember members = 1; }
+message ShuffleMetadataRequest {
+  string query = 1;
+  RemoteShuffleRead read = 2;
+  uint64 offset = 3;
+  uint32 count = 4;
+}
+message ShuffleMetadataPage {
+  string snapshot = 1;
+  uint64 offset = 2;
+  uint64 total = 3;
+  repeated ShuffleBlockMetadata blocks = 4;
+}
 service Cluster {
+  rpc ShuffleMetadata(.cspark.wire.ShuffleMetadataRequest) returns (.cspark.wire.ShuffleMetadataPage);
   rpc DescribeNative(.cspark.wire.NativeDescribeRequest) returns (.cspark.wire.NativeDescribeResponse);
   rpc ExplainPlan(.cspark.wire.PlanExplanationRequest) returns (.cspark.wire.PlanExplanationResponse);
   rpc SubmitPlan(.cspark.wire.SubmitPlanRequest) returns (.cspark.wire.QuerySubmission);

@@ -3,6 +3,7 @@ from collections import Counter
 import struct
 import time
 from test_pg_custom_scan import packet
+from plan_description import stage_sections,first_task_id
 
 def run_protocol(*, client, distributed_explain, expected, query, root, sql):
     query('BEGIN READ ONLY')
@@ -18,8 +19,8 @@ def run_protocol(*, client, distributed_explain, expected, query, root, sql):
     hot_physical=distributed_explain(hot)
     native_hot_stage=int(hot_physical.split('\nresult_stage ',1)[1].splitlines()[0])
     # Observe a real result-stage task from the current plan before cancelling.
-    result_lines=hot_physical.split('stage '+str(native_hot_stage)+' native_fragment\n',1)[1].splitlines()
-    native_hot_bucket=int(next(line.split()[1] for line in result_lines if line.startswith('task ')))
+    result_section=next(s for s in stage_sections(hot_physical) if int(s.split()[0])==native_hot_stage)
+    native_hot_bucket=first_task_id(result_section)
     native_dispatch_offsets={path:path.stat().st_size for path in (root/'master').rglob('scheduling.log')}
     client.socket.sendall(packet(b'Q',hot.encode()+b'\0'))
     deadline=time.monotonic()+10

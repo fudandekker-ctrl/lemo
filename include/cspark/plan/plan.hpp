@@ -24,6 +24,16 @@ struct ProducerPartition {
     uint32_t partition = 0;
     uint32_t port = 0;
 };
+// A read of a shared Exchange domain, not an expanded list of its blocks.
+// Map bounds index the producing Stage's Task-ID-sorted domain. The producer
+// coordinate supplies Stage/output port and the first (original) bucket.
+// Runtime selected Attempts and locations never belong to this logical value.
+struct SharedShuffleRead {
+    uint32_t map_begin = 0, map_end = 0, bucket_end = 0;
+    bool operator==(const SharedShuffleRead &other) const {
+        return map_begin == other.map_begin && map_end == other.map_end && bucket_end == other.bucket_end;
+    }
+};
 struct PlanInput {
     // Exactly one source: Worker-readable storage URI, selected producer, or empty.
     std::string uri;
@@ -31,6 +41,7 @@ struct PlanInput {
     bool empty = false;
     std::optional<ParquetReadRange> range = {};
     Schema parquet_read_schema = {}; // Empty retains strict physical matching.
+    std::optional<SharedShuffleRead> shuffle = {};
 };
 enum class PartitionReadKind { Source = 0, Narrow = 1, Shuffle = 2, Broadcast = 3, Gather = 4, PartitionPairs = 9, MapRange = 10 /* 5..8 retired; never reuse */ };
 struct PlanInputPort {
@@ -172,7 +183,9 @@ struct PhysicalShuffleReadAnalysis {
 PhysicalShuffleReadAnalysis analyze_physical_shuffle_reads(const ExecutionPlan &, const PlanStage &);
 void validate_plan_header(const ExecutionPlan &plan);
 std::vector<uint32_t> validate_plan(const ExecutionPlan &plan);
-std::string describe_plan(const ExecutionPlan &plan);
+// Diagnostic text only. Byte budgets never change plan validation or wire data.
+inline constexpr size_t max_plan_description_bytes = 480 * 1024;
+std::string describe_plan(const ExecutionPlan &plan, size_t max_bytes = max_plan_description_bytes);
 // Versioned plan interchange, bound to the query. Decoding validates the whole graph.
 std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id);
 // Optionally retain the independent result of the same mandatory round-trip
@@ -184,7 +197,7 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
 // Runtime admission never encodes/decodes the graph; wire() is explicit export.
 class ExecutionPlanValidation;
 class ExecutionPlanSnapshot;
-std::string describe_plan(const ExecutionPlanSnapshot &plan);
+std::string describe_plan(const ExecutionPlanSnapshot &plan, size_t max_bytes = max_plan_description_bytes);
 struct PlanValidationReuse {
     // Counts expanded computation records, not necessarily schedulable Stages.
     size_t reused_stages = 0;

@@ -9,6 +9,12 @@
 #include <exception>
 
 namespace cspark {
+// Eligible for a bounded restart of the same immutable artifact transfer.
+class RetryableNetworkError : public NetworkError {
+public:
+    using NetworkError::NetworkError;
+};
+
 // Process-local unowned channel budget, shared by all three RPC domains.
 void configure_rpc_channel_cache(size_t capacity);
 size_t rpc_channel_cache_capacity();

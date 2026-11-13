@@ -54,11 +54,11 @@ int main(int argc,char **argv){
         const auto plan=test::scan_query_fixture("orders",TableDefinition({file},raw_schema()));const auto wire=encode_native_query(plan);
         if(argc==2 && std::string(argv[1])=="--status-retry") {verify_status_retry(plan,file);fs::remove_all(root);return 0;}
         verify_result_events(plan,file);
-        std::atomic<bool> changed{false};std::atomic<unsigned> resolved{0};
+        std::atomic<bool> changed{false},large_explain{false};std::atomic<unsigned> resolved{0};
         ClusterQueryService master({"127.0.0.1",0},"127.0.0.1",root/"master",{},5000,
             [&](const NativeQuery &p,uint32_t partitions,const std::string &role,const cspark::PlanningCheck &){
                 if(role!="reader")throw ClusterQueryError("42501","frontend role not authorized");
-                ++resolved;return compile_native_query(p,{{"orders",TableDefinition({file},raw_schema())}},partitions);
+                ++resolved;return compile_native_query(p,{{"orders",TableDefinition(large_explain?std::vector<fs::path>(4096,file):std::vector<fs::path>{file},raw_schema())}},partitions);
             },
             {2500,20},[&](const std::vector<std::string> &names,const std::string &role){
                 check(names==std::vector<std::string>{"orders"} && role=="reader","context identity");auto binding=source_binding("orders",TableDefinition({file},raw_schema()));
@@ -107,7 +107,13 @@ int main(int argc,char **argv){
             std::unique_ptr<void,decltype(&cspark_pg_rpc_free)> malformed(
                 cspark_pg_explain_start(address.c_str(),"malformed","reader",2,&failure),cspark_pg_rpc_free);
             check(!malformed && !strcmp(failure.sqlstate,"0A000") && resolved==2,"malformed explanation reached compiler");
-            resolved=0;
+            large_explain=true;
+            std::string large;
+            check(explain(wire,"reader",large)==1,failure.message);
+            check(large.find("task_count 4096\n")!=std::string::npos && large.find("task_details shown 2 omitted 4094")!=std::string::npos &&
+                large.size()<512*1024,"large plan failed bounded Stage summary over real PG ABI");
+            check(inspect.diagnostics().find("CSPARK_QUERIES 1 0")!=std::string::npos,"large explanation admitted a Query");
+            large_explain=false;resolved=0;
         }
         WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker.start();WorkerRegistration registration(master.endpoint(),worker,50);
         const auto endpoint=master.endpoint().str();CsparkPgError error{};

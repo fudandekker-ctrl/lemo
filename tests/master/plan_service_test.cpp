@@ -422,6 +422,13 @@ void planning_cancellation_contract(const fs::path &root, const fs::path &file) 
 }
 }
 int main() {
+    struct TraceCapture {
+        std::ostringstream text;
+        std::streambuf *previous=std::cerr.rdbuf(text.rdbuf());
+        TraceCapture() { setenv("CSPARK_QUERY_TRACE","1",1); }
+        void finish() { if(previous) {drain_logging();std::cerr.rdbuf(previous);previous=nullptr;} }
+        ~TraceCapture() { finish();unsetenv("CSPARK_QUERY_TRACE"); }
+    } trace;
     const auto root=fs::temp_directory_path()/("cspark-plan-service-"+std::to_string(getpid()));
     try {
         fs::create_directories(root);
@@ -442,6 +449,15 @@ int main() {
             db.query("COPY (SELECT user_id,amount FROM read_parquet("+sql_string(source.string())+") CROSS JOIN range("+std::to_string(copies)+")) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
             scan_files.push_back(file);
         }
+        // Real empty Parquet outputs before, between and after populated Tasks.
+        // They still complete and are selected; only result delivery omits them.
+        std::vector<fs::path> empty_scan_files;
+        for (unsigned i=0;i<3;++i) {
+            const auto file=root/("scan-empty-"+std::to_string(i)+".parquet");
+            db.query("COPY (SELECT * FROM read_parquet("+sql_string(source.string())+") WHERE FALSE) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+            empty_scan_files.push_back(file);
+        }
+        scan_files={empty_scan_files[0],scan_files[0],empty_scan_files[1],scan_files[1],empty_scan_files[2]};
         auto plan=test::scan_query_fixture("orders",TableDefinition({source},raw_schema()));
         auto &block=plan.native_blocks[0];block.aggregation=true;
         block.aggregates={{"sum",{TypeKind::Decimal,38,0},{bind_column(1,"s",raw_schema(),"amount")}}};
@@ -597,6 +613,26 @@ int main() {
         };
         check(call("close_result 1 \"partitioned\" \"rows\"")=="closed","partitioned cursor close");
         check(call("release \"partitioned\"")=="released","partitioned release failed");
+
+        auto empty_plan=scan_plan;
+        empty_plan.native_blocks.front().filter=comparison_expression("<",
+            test::query_column(empty_plan,1,"user_id"),integer_expression(-1));
+        check(call("submit_cursor_plan 1 \"all-empty\" 3 \"reader\" "+quote(encode_native_query(empty_plan)))=="accepted","empty result submit");
+        check(await_terminal("all-empty").state=="succeeded","empty result failed");
+        check(remote_refs_for("all-empty").size()==1,"all-empty result must keep one schema/EOF representative");
+        const auto empty_descriptor=test_rpc::result_descriptor(call("open_result 1 \"all-empty\" \"empty-rows\" 3 512"));
+        check(empty_descriptor.schema.size()==raw_schema().size(),"empty result lost schema");
+        for (size_t i=0;i<empty_descriptor.schema.size();++i) {
+            const auto &actual=empty_descriptor.schema[i];const auto expected=raw_schema()[i];
+            check(actual.name==expected.name && actual.type.kind==expected.type.kind && actual.nullable==expected.nullable,
+                "empty result changed column name/type/nullability");
+        }
+        const auto empty_response=call("fetch_batch 1 \"all-empty\" \"empty-rows\" 0");
+        const auto empty_batch=test_rpc::result_batch(empty_response,empty_descriptor.limits);
+        check(empty_batch.rows.empty() && empty_batch.end,"all-empty result must return EOF without rows");
+        check(empty_response==call("fetch_batch 1 \"all-empty\" \"empty-rows\" 0"),"empty EOF replay changed");
+        check(call("close_result 1 \"all-empty\" \"empty-rows\"")=="closed","empty result close failed");
+        check(call("release \"all-empty\"")=="released","empty result release failed");
         check(call("submit_cursor_plan 1 \"lost-result\" 3 \"reader\" "+quote(encode_native_query(scan_plan)))=="accepted","lost result submit");
         check(await_terminal("lost-result").state=="succeeded","lost result execution failed");
         const auto lost_refs=remote_refs_for("lost-result");check(lost_refs.size()==2,"lost result fixture partitions");
@@ -713,6 +749,18 @@ int main() {
         }
         check(read_file(expired_record).find("expired failure fixture")!=std::string::npos,"failure diagnostics did not survive service shutdown");
         std::cout<<"PASS owned plan submission without SQL compiler, server query identity, fixed source execution and release\n";
-    } catch(const std::exception &error) {std::cerr<<error.what()<<" artifacts="<<root<<'\n';return 1;}
+    } catch(const std::exception &error) {trace.finish();std::cerr<<error.what()<<" artifacts="<<root<<'\n';return 1;}
+    trace.finish();
+    for (const auto *phase : {"stage.prepare","stage.task_factory","stage.submit_tasks","stage.collect_outputs",
+                              "stage.commit_outputs","stage.scheduler_poll"}) {
+        const auto text=trace.text.str();
+        const auto begin=text.find(std::string("\"phase\":\"")+phase+"\"");
+        const auto end=begin==std::string::npos?begin:text.find('\n',begin);
+        const auto event=begin==std::string::npos?std::string{}:text.substr(begin,end-begin);
+        if(event.find("\"query\":\"")==std::string::npos || event.find("\"duration_ns\":")==std::string::npos ||
+            (std::string(phase)!="stage.scheduler_poll" && event.find("\"stage\":")==std::string::npos)) {
+            std::cerr<<"missing stage timing identity/duration: "<<phase<<" artifacts="<<root<<'\n';return 1;
+        }
+    }
     fs::remove_all(root);return 0;
 }

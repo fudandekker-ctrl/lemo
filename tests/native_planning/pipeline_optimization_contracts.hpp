@@ -1347,15 +1347,15 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
         [](const auto &stage) { return !stage.shuffle_reads.empty(); });
     check(sink != plan.stages.end(), "physical grouped aggregate has no adaptive read contract");
     const auto wire = encode_plan(plan, "coalesce-contract");
-    check(wire.rfind("CSPARK_EXECUTION_PLAN 18\n",0) == 0 &&
+    check(wire.rfind("CSPARK_EXECUTION_PLAN 19\n",0) == 0 &&
         same_adaptive_plan(plan,decode_plan(wire,"coalesce-contract")), "physical read codec round trip");
     NativePlanningOptions disabled_options; disabled_options.adaptive_coalesce = false;
     const auto disabled_plan = compile_native_query(query, tables, 8, disabled_options);
     check(std::none_of(disabled_plan.stages.begin(), disabled_plan.stages.end(),
         [](const auto &stage) { return !stage.shuffle_reads.empty(); }),
         "disabled compilation emitted AQE read contracts");
-    check(encode_plan(disabled_plan,"coalesce-contract").rfind("CSPARK_EXECUTION_PLAN 18\n",0) == 0,
-        "disabled compilation changed the original plan encoding version");
+    check(encode_plan(disabled_plan,"coalesce-contract").rfind("CSPARK_EXECUTION_PLAN 19\n",0) == 0,
+        "AQE-off compilation lost the mandatory shared dependency encoding");
     // Compare lowering with exactly the same selected physical graph/session.
     // Off must differ only by the absent optional AQE descriptors.
     PhysicalBuildOptions build_options; build_options.buckets = 8;
@@ -1487,15 +1487,15 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
     escaped.strategy_reason = "quotes \" and slash \\ and newline\n";
     check_wire_size(escaped, "quoted-\"query\\");
     auto at_capacity = plan;
-    at_capacity.strategy_reason.assign(8 * 1024 * 1024 - wire.size() + plan.strategy_reason.size(), 'x');
+    at_capacity.strategy_reason.assign(64 * 1024 * 1024 - wire.size() + plan.strategy_reason.size(), 'x');
     const auto full_snapshot = make_plan_snapshot(at_capacity, "coalesce-contract");
-    check(full_snapshot->wire_size().bytes == 8 * 1024 * 1024 &&
+    check(full_snapshot->wire_size().bytes == 64 * 1024 * 1024 &&
         encode_plan(at_capacity, "coalesce-contract").size() == full_snapshot->wire_size().bytes,
         "owned snapshot changed inclusive byte-capacity boundary");
     for (unsigned fault = 0; fault < 6; ++fault) {
         auto invalid = plan;
         std::string query = "coalesce-contract";
-        if (fault == 0) invalid.strategy_reason.assign(8 * 1024 * 1024, 'x');
+        if (fault == 0) invalid.strategy_reason.assign(64 * 1024 * 1024, 'x');
         if (fault == 1) invalid.snapshots.resize(10001);
         if (fault == 2) invalid.strategy_reason = std::string("bad\0value", 9);
         if (fault == 3) query = std::string("bad\0query", 9);
@@ -1745,7 +1745,7 @@ void verify_runtime_skew(const fs::path &root,WorkerServer &first,WorkerServer &
         SchedulingHooks hooks;hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &task){if(task.stage_id==stage_id)tasks.insert(task.task_id);return true;};
         auto scheduling=registry.scheduling();const auto reserve=scheduling.reserve;
         scheduling.reserve=[&](const SchedulingWorker &worker,const TaskIdentity &task){return hooks.reserve(worker,task) && reserve(worker,task);};
-        NetworkCoordinator coordinator(job,runtime,std::move(scheduling),scheduler);
+        test::MetadataCoordinator coordinator(job,runtime,std::move(scheduling),scheduler);
         const auto result=coordinator.execute(program);
         std::string paths="[";for(size_t i=0;i<files.size();++i){if(i)paths+=",";paths+=sql_string(files[i].string());}paths+="]";
         const auto expected=rows(db,"SELECT hex(max(l.v)),count(*) FROM read_parquet("+paths+") l JOIN read_parquet("+sql_string(right.string())+") r ON l.k=r.k");
@@ -1919,9 +1919,9 @@ void verify_partition_pair_proofs(TableCatalog tables) {
         rules.skew=false;
         check(!replan_physical_stage(*program.adaptive,program,id,inputs[0],inputs[1],rules),"skew rule off still selected");
     }
-    // The admitted graph fits the codec. Splitting one hot bucket repeats
-    // the small opposite input enough to exceed the global entry budget.
-    // That is an optional-candidate rejection, not a query failure.
+    // Shared read ranges retain one opposite domain per group: this formerly
+    // expanded candidate fits without changing any field or entry capacity.
+    // Real replication-policy exhaustion must still decline the optional plan.
     {
         auto many=tables;
         many.at("l").files=std::vector<fs::path>(300,tables.at("l").files.front());
@@ -1949,8 +1949,17 @@ void verify_partition_pair_proofs(TableCatalog tables) {
             values[side].generation=1;values[side].statistics=summarize_stage(bounded,"bounded-pair",digest,parent,selected);
         }
         AdaptiveOptimizationOptions rules;rules.broadcast=false;rules.coalesce=false;
-        check(!replan_physical_stage(*bounded.adaptive,bounded,target,values[0],values[1],rules),"oversized physical candidate did not fall back");
-        check(encode_plan(bounded,"bounded-pair").size()>0,"capacity rejection changed the admitted graph");
+        const auto compact=replan_physical_stage(*bounded.adaptive,bounded,target,values[0],values[1],rules);
+        check(compact && compact->rule==AdaptiveRule::Skew,"shared skew candidate retained expanded dependency cost");
+        validate_plan(compact->plan);
+        const auto &revised=*std::find_if(compact->plan.stages.begin(),compact->plan.stages.end(),[&](const auto &s){return s.id==target;});
+        for(const auto &task:revised.tasks) {
+            check(task.inputs.size()==2,"shared skew duplicated map references");
+            for(const auto &input:task.inputs)check(input.shuffle.has_value(),"shared skew dropped its read domain");
+        }
+        rules.replication_bytes=1;
+        check(!replan_physical_stage(*bounded.adaptive,bounded,target,values[0],values[1],rules),"shared skew ignored replication budget");
+        check(fingerprint_bytes(encode_plan(bounded,"bounded-pair")).sha256==digest,"candidate selection changed the admitted graph");
     }
     auto outer=test::join_query_fixture(tables,"l","r",NativeJoinKind::Left);
     const auto outer_plan=compile_native_query(outer,tables,8,options);

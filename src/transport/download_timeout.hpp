@@ -21,6 +21,7 @@ class DownloadTimeout {
         std::mutex mutex;
         std::condition_variable changed;
         bool done = false;
+        bool waiting = true;
         bool pending = false;
         bool expired = false;
         std::exception_ptr error;
@@ -44,7 +45,7 @@ class DownloadTimeout {
     static void fired(std::shared_ptr<State> state, grpc::Alarm *alarm, bool ok) {
         std::lock_guard<std::mutex> lock(state->mutex);
         state->pending = false;
-        if (!state->done && ok) {
+        if (!state->done && ok && state->waiting) {
             if (Clock::now() >= state->expires) {
                 state->expired = true;
                 state->context.TryCancel();
@@ -80,7 +81,16 @@ public:
     void received() {
         std::lock_guard<std::mutex> lock(state_->mutex);
         if (state_->error) std::rethrow_exception(state_->error);
+        // Local consumption is not a network stall. The next Read/Finish
+        // resumes a fresh bounded wait; completed bytes alone are not success.
+        state_->waiting = false;
+    }
+    void resume() {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        if (state_->error) std::rethrow_exception(state_->error);
+        state_->waiting = true;
         state_->expires = Clock::now() + state_->interval;
+        if (!state_->pending && !state_->expired) arm(state_, &alarm_);
     }
     bool expired() const {
         std::lock_guard<std::mutex> lock(state_->mutex);

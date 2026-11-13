@@ -5,6 +5,7 @@
 #include "cspark/master/dag_scheduler.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/master/coordinator.hpp"
+#include "cspark/master/shuffle_metadata.hpp"
 #include "cspark/master/task_scheduler.hpp"
 #include "cspark/master/dispatch_fence.hpp"
 #include "result_retention.hpp"
@@ -56,6 +57,7 @@ struct NetworkCoordinator::Impl {
     std::shared_ptr<TaskSchedulerImpl> scheduler_owner;
     std::shared_ptr<Diagnostics> diagnostics=std::make_shared<Diagnostics>();
     std::unique_ptr<StageOutputTracker> outputs;
+    ShuffleMetadataRegistry shuffle_metadata;
     fs::path job;
     std::string query = query_token();
     NetworkOptions options;
@@ -127,8 +129,8 @@ struct NetworkCoordinator::Impl {
         check(scheduling.discover && (scheduling.reserve && scheduling.release && scheduling.valid && scheduling.accept && scheduling.finish_query), "incomplete scheduling hooks");
         check(options.max_attempts > 0 && options.max_attempts <= 1000 &&
               options.rpc_timeout_ms > 0 && options.rpc_timeout_ms <= 60000 &&
-              options.task_timeout_ms > 0 && options.task_timeout_ms <= 3600000 &&
-              options.admission_timeout_ms > 0 && options.admission_timeout_ms <= 3600000 &&
+              options.task_timeout_ms >= 0 && options.task_timeout_ms <= 3600000 &&
+              options.admission_timeout_ms >= 0 && options.admission_timeout_ms <= 3600000 &&
               options.result_retention_concurrency>=1 && options.result_retention_concurrency<=4, "invalid workers/retry/timeout settings");
         fs::create_directories(job.parent_path());
         check(fs::create_directory(job), "job directory already exists");
@@ -293,7 +295,7 @@ struct NetworkCoordinator::Impl {
         Selected selected{result, {}, worker, {}};
         for (const auto &file : result.outputs) {
             selected.sources.push_back({worker.endpoint, file.path.filename().string(), file.bytes,
-                {}, "", InputOrigin::ExchangeOutput});
+                {}, "", InputOrigin::ExchangeOutput, file.parquet_parts, file.format});
         }
         return selected;
     }
@@ -342,7 +344,7 @@ struct NetworkCoordinator::Impl {
                 for(size_t i=0;i<selected->local.outputs.size();++i) {
                     const auto &output=selected->local.outputs[i];
                     if(output.port!=port)continue;
-                    if(domain.blocks.size()>=64 || output.bytes>1024*1024-bytes)return {};
+                    if(output.format != ShuffleFormat::Parquet || !output.parquet_parts.empty() || domain.blocks.size()>=64 || output.bytes>1024*1024-bytes)return {};
                     bytes+=output.bytes;
                     const bool empty=!output.rows && !output.bytes;
                     domain.blocks.push_back({selected->local.identity,selected->worker.incarnation,port,output.partition,
@@ -364,11 +366,20 @@ struct NetworkCoordinator::Impl {
                 tasks.emplace(task.id, &task);
             }
             auto scan_keys=preparation && active_plan==preparation_plan?preparation->scan_inputs(planned.id,selected_domain):std::vector<ScanKeyDomain>{};
-            return [snapshot = active_plan, bases = std::move(bases), scan_keys=std::move(scan_keys),
+            auto selected_inputs = outputs->inputs(planned.id);
+            std::map<std::pair<uint32_t,uint32_t>,std::shared_ptr<const ShuffleMetadataRegistry::View>> shared_views;
+            PlanShuffleDomains domains(active_plan->plan());
+            for (const auto &task : planned.tasks) for (const auto &input : task.inputs) if (input.shuffle) {
+                check(options.shuffle_metadata_endpoint.port,"shared Shuffle metadata endpoint unavailable");
+                const auto &domain = domains.check(input);
+                const auto key = std::make_pair(domain.stage,domain.port);
+                if (!shared_views.count(key)) shared_views.emplace(key,shuffle_metadata.publish(query,domain,selected_inputs));
+            }
+            return [snapshot = active_plan, bases = std::move(bases), shared_views = std::move(shared_views), tracker = options.shuffle_metadata_endpoint, scan_keys=std::move(scan_keys),
                     tasks = std::move(tasks), master_session = scheduling.master_session,
                     common=std::make_shared<master_detail::StageBroadcastDescriptions>(broadcast_budget,outputs->inputs(planned.id)),
                     cancellation=result_cancellation.token(),
-                    reuse=options.broadcast_metadata_reuse && options.task_definition_reuse](const TaskIdentity &identity) {
+                    reuse=!std::any_of(planned.tasks.begin(),planned.tasks.end(),[](const auto &task) { return std::any_of(task.inputs.begin(),task.inputs.end(),[](const auto &input) { return bool(input.shuffle); }); }) && options.broadcast_metadata_reuse && options.task_definition_reuse](const TaskIdentity &identity) {
                 const auto check_active=[&] { if(cancellation.cancelled()) throw Cancelled(); };
                 check_active();
                 check(snapshot && identity.query_id == snapshot->query(), "task factory query mismatch");
@@ -376,6 +387,7 @@ struct NetworkCoordinator::Impl {
                 const auto &task = *tasks.at(identity.task_id);
                 RemoteTask request;
                 request.spec = bases.at(task.native_variant)->bind(task, identity, "/network/output");
+                if (!shared_views.empty()) request.shuffle_snapshot_hold = std::make_shared<const decltype(shared_views)>(shared_views);
                 request.scan_keys=scan_keys;
                 if(identity.stage_id==snapshot->plan().result_stage && !request.spec.table_output)
                     request.spec.result_port=snapshot->plan().result_port;
@@ -392,6 +404,20 @@ struct NetworkCoordinator::Impl {
                     if(description && description->covers(static_cast<uint32_t>(request.files.size()))) {
                         request.spec.inputs.push_back({});request.files.push_back({});continue;
                     }
+                    if (input.shuffle) {
+                        const auto &ref = *input.producer;
+                        const auto &read = *input.shuffle;
+                        const auto &view = *shared_views.at({ref.stage_id,ref.port});
+                        request.shuffle_reads.push_back({static_cast<uint32_t>(request.spec.inputs.size()),tracker,view.token,
+                            ref.stage_id,ref.port,view.domain.exchange,read.map_begin,read.map_end,ref.partition,read.bucket_end,
+                            std::any_of(task.input_ports.begin(),task.input_ports.end(),[&](const auto &port) {
+                                return (port.kind==PartitionReadKind::Broadcast || port.kind==PartitionReadKind::PartitionPairs) &&
+                                    std::find(port.inputs.begin(),port.inputs.end(),request.spec.inputs.size())!=port.inputs.end();
+                            })});
+                        request.spec.inputs.push_back({{},0,{},true}); request.files.push_back({});
+                        continue;
+                    }
+
                     if (!input.uri.empty() || input.empty) {
                         request.spec.inputs.push_back({{}, 0, input.uri, input.empty});
                         request.spec.inputs.back().range = input.range;
@@ -429,6 +455,7 @@ struct NetworkCoordinator::Impl {
                     if(description) break;
                     check_active();
                     if(port.kind!=PartitionReadKind::Broadcast && port.kind!=PartitionReadKind::PartitionPairs)continue;
+                    if (std::any_of(port.inputs.begin(),port.inputs.end(),[&](auto index) { return bool(task.inputs.at(index).shuffle); })) continue;
                     BroadcastObject object;object.port=port.port;
                     std::ostringstream identity_key;
                     identity_key << std::quoted(master_session) << ' ' << std::quoted(snapshot->query()) << ' '
@@ -1024,6 +1051,10 @@ std::vector<ResultManifest> NetworkCoordinator::execute_table(std::shared_ptr<co
 }
 bool NetworkCoordinator::request_cancel(bool before_table_commit) { return impl_->request_cancel(before_table_commit); }
 std::shared_ptr<const NetworkCoordinator::Diagnostics> NetworkCoordinator::diagnostics() const {return impl_->diagnostics;}
+ShuffleMetadataPage NetworkCoordinator::shuffle_metadata(const ShuffleMetadataRequest &request) const {
+    impl_->check_cancelled();
+    return impl_->shuffle_metadata.page(request);
+}
 const std::string &NetworkCoordinator::query_id() const { return impl_->query; }
 const std::vector<RemoteAttempt> &NetworkCoordinator::attempts() const { return impl_->task_scheduler->attempts(); }
 } // namespace cspark

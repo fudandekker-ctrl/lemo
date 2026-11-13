@@ -440,6 +440,8 @@ wire::OutputFile to_wire(const OutputFile &value) {
     result.set_bytes(value.bytes);
     result.set_uri(value.uri); result.set_sha256(value.sha256);
     result.set_port(value.port);
+    for (const auto size : value.parquet_parts) result.add_parquet_parts(size);
+    result.set_shuffle_format(static_cast<uint32_t>(value.format));
     return result;
 }
 OutputFile from_wire(const wire::OutputFile &value) {
@@ -450,6 +452,12 @@ OutputFile from_wire(const wire::OutputFile &value) {
     decoded.bytes = value.bytes();
     decoded.uri = value.uri(); decoded.sha256 = value.sha256();
     decoded.port = value.port();
+    if (value.parquet_parts_size() > 10000) throw std::invalid_argument("too many Parquet parts");
+    decoded.parquet_parts.assign(value.parquet_parts().begin(), value.parquet_parts().end());
+    validate_parquet_parts(decoded.parquet_parts, decoded.bytes);
+    if (value.shuffle_format() > 1 || (value.shuffle_format() && !decoded.parquet_parts.empty()))
+        throw std::invalid_argument("invalid Shuffle block format");
+    decoded.format = static_cast<ShuffleFormat>(value.shuffle_format());
     return decoded;
 }
 wire::ResultManifest to_wire(const ResultManifest &value) {
@@ -476,6 +484,8 @@ wire::RemoteFile to_wire(const RemoteFile &value) {
     *result.mutable_fallback() = to_wire(value.fallback);
     result.set_fallback_key(value.fallback_key);
     result.set_origin(static_cast<wire::InputOriginValue>(value.origin));
+    for (const auto size : value.parquet_parts) result.add_parquet_parts(size);
+    result.set_shuffle_format(static_cast<uint32_t>(value.format));
     return result;
 }
 RemoteFile from_wire(const wire::RemoteFile &value) {
@@ -487,11 +497,82 @@ RemoteFile from_wire(const wire::RemoteFile &value) {
     decoded.fallback_key = value.fallback_key();
     if (!wire::InputOriginValue_IsValid(value.origin())) throw std::invalid_argument("invalid InputOrigin");
     decoded.origin = static_cast<InputOrigin>(value.origin());
+    if (value.parquet_parts_size() > 10000) throw std::invalid_argument("too many Parquet parts");
+    decoded.parquet_parts.assign(value.parquet_parts().begin(), value.parquet_parts().end());
+    validate_parquet_parts(decoded.parquet_parts, decoded.bytes);
+    if (value.shuffle_format() > 1 || (value.shuffle_format() && !decoded.parquet_parts.empty()))
+        throw std::invalid_argument("invalid Shuffle block format");
+    decoded.format = static_cast<ShuffleFormat>(value.shuffle_format());
     return decoded;
+}
+wire::RemoteShuffleRead to_wire(const RemoteShuffleRead &value) {
+    wire::RemoteShuffleRead result;
+    result.set_input(value.input);
+    result.set_snapshot(value.snapshot);
+    result.set_stage(value.stage);
+    result.set_port(value.port);
+    result.set_exchange(value.exchange);
+    result.set_map_begin(value.map_begin);
+    result.set_map_end(value.map_end);
+    result.set_bucket_begin(value.bucket_begin);
+    result.set_bucket_end(value.bucket_end);
+    result.set_broadcast(value.broadcast);
+    *result.mutable_tracker() = to_wire(value.tracker);
+    return result;
+}
+RemoteShuffleRead from_wire(const wire::RemoteShuffleRead &value) {
+    RemoteShuffleRead result;
+    result.input = value.input();
+    result.snapshot = value.snapshot();
+    result.stage = value.stage();
+    result.port = value.port();
+    result.exchange = value.exchange();
+    result.map_begin = value.map_begin();
+    result.map_end = value.map_end();
+    result.bucket_begin = value.bucket_begin();
+    result.bucket_end = value.bucket_end();
+    result.broadcast = value.broadcast();
+    result.tracker = from_wire(value.tracker());
+    return result;
+}
+wire::ShuffleBlockIdentity to_wire(const ShuffleBlockIdentity &value) {
+    wire::ShuffleBlockIdentity result;
+    result.set_incarnation(value.incarnation);
+    result.set_port(value.port);
+    result.set_bucket(value.bucket);
+    result.set_snapshot(value.snapshot);
+    *result.mutable_producer() = to_wire(value.producer);
+    return result;
+}
+ShuffleBlockIdentity from_wire(const wire::ShuffleBlockIdentity &value) {
+    ShuffleBlockIdentity result;
+    result.incarnation = value.incarnation();
+    result.port = value.port();
+    result.bucket = value.bucket();
+    result.snapshot = value.snapshot();
+    result.producer = from_wire(value.producer());
+    return result;
+}
+wire::ShuffleBlockMetadata to_wire(const ShuffleBlockMetadata &value) {
+    wire::ShuffleBlockMetadata result;
+    result.set_sha256(value.sha256);
+    result.set_empty(value.empty);
+    *result.mutable_identity() = to_wire(value.identity);
+    *result.mutable_file() = to_wire(value.file);
+    return result;
+}
+ShuffleBlockMetadata from_wire(const wire::ShuffleBlockMetadata &value) {
+    ShuffleBlockMetadata result;
+    result.sha256 = value.sha256();
+    result.empty = value.empty();
+    result.identity = from_wire(value.identity());
+    result.file = from_wire(value.file());
+    return result;
 }
 wire::RemoteTask remote_to_wire(const RemoteTask &value, bool computation, const SharedBroadcastDescription *shared = nullptr) {
     validate_scan_key_domains(value.scan_keys,value.spec);
     wire::RemoteTask result;
+    for (const auto &read : value.shuffle_reads) *result.add_shuffle_reads() = to_wire(read);
     if(!value.scan_keys.empty())result.set_scan_keys(encode_scan_key_domains(value.scan_keys));
     *result.mutable_spec() = task_spec_to_wire(value.spec,computation,shared);
     for (size_t i=0;i<value.files.size();++i) {auto *file=result.add_files();if(!shared || !shared->covers(static_cast<uint32_t>(i)))*file=to_wire(value.files[i]);}
@@ -521,6 +602,8 @@ RemoteTask remote_from_wire(const wire::RemoteTask &value, std::shared_ptr<const
     const CheckedBroadcastMetadata *metadata = nullptr) {
     RemoteTask decoded{};
     decoded.spec = task_spec_from_wire(value.spec(),std::move(base),metadata);
+    if (value.shuffle_reads_size() > 10000) throw std::invalid_argument("too many shared Shuffle reads");
+    for (const auto &read : value.shuffle_reads()) decoded.shuffle_reads.push_back(from_wire(read));
     decoded.scan_keys=decode_scan_key_domains(value.scan_keys());
     validate_scan_key_domains(decoded.scan_keys,decoded.spec);
     for(int i=0;i<value.files_size();++i) {
@@ -703,6 +786,7 @@ wire::RemoteStatus to_wire(const RemoteStatus &value) {
     result.set_cancellation_reason(value.cancellation_reason);
     if(value.failure) {
         const auto &failure=*value.failure;auto &out=*result.mutable_failure();
+        if (failure.shuffle) *out.mutable_shuffle() = to_wire(*failure.shuffle);
         out.set_category(static_cast<wire::TaskFailure::Category>(failure.category));out.set_message(failure.message);
         if(failure.input)out.set_input(*failure.input);
         if(failure.engine) {
@@ -723,6 +807,7 @@ RemoteStatus from_wire(const wire::RemoteStatus &value) {
         const auto &failure=value.failure();
         TaskFailure item{static_cast<TaskFailureCategory>(failure.category()),failure.message(),{}, {}};
         if(failure.has_input())item.input=failure.input();
+        if(failure.has_shuffle())item.shuffle=from_wire(failure.shuffle());
         if(failure.has_engine()) {
             const auto &engine=failure.engine();
             item.engine=EngineDiagnostic{engine.engine(),engine.version(),static_cast<EngineErrorPhase>(engine.phase()),{}};

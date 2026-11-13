@@ -1,4 +1,5 @@
 #include "cspark/master/planning.hpp"
+#include "cspark/plan/shared_shuffle.hpp"
 #include <algorithm>
 #include <stdexcept>
 #include <tuple>
@@ -73,6 +74,15 @@ bool rebind_consumers(const ExecutionPlan &original,AdaptiveResultPlan &r,
                             if(port.kind==PartitionReadKind::Source)return false;
                             const auto ex=std::find_if(producer.exchanges.begin(),producer.exchanges.end(),[&](const auto &e){return e.id==port.exchange && e.port==input.producer->port;});
                             if(ex==producer.exchanges.end())return false;
+                            if (input.shuffle) {
+                                if (input.shuffle->map_begin || input.shuffle->map_end!=producer.tasks.size()) return false;
+                                const auto &revised=stage(r.plan,id);
+                                if (revised.tasks.empty() || inputs.size()>=10000 || ++rebound_inputs>100000) return false;
+                                input.shuffle->map_end=revised.tasks.size();
+                                input.producer->task_id=std::min_element(revised.tasks.begin(),revised.tasks.end(),
+                                    [](const auto &a,const auto &b){return a.id<b.id;})->id;
+                                port.inputs.push_back(inputs.size());inputs.push_back(std::move(input));continue;
+                            }
                             for(auto target:entry.second.at(input.producer->task_id)) {
                                 auto replacement=input;replacement.producer->task_id=target;
                                 if(seen.insert(identity(*replacement.producer)).second) {if(inputs.size()>=10000 || ++rebound_inputs>100000)return false;port.inputs.push_back(inputs.size());inputs.push_back(std::move(replacement));}
@@ -91,9 +101,7 @@ bool candidate_fits(AdaptiveResultPlan &candidate, const ValidatedAdaptivePlan *
         make_plan_snapshot(candidate.plan,candidate.query_id);return true; }
     catch(const PlanCapacityExceeded &) { return false; }
 }
-void append_input(PlanTask &task,PlanInputPort &port,const ProducerPartition &ref) {
-    port.inputs.push_back(task.inputs.size());task.inputs.push_back({{},ref});
-}
+
 }
 std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPlan &context,
     const ExecutionPlan &plan,uint32_t id,const Materialization &left,const Materialization &right,
@@ -123,6 +131,14 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
         if(!sources[side])return {};
     }
     if(parents[0]==parents[1])return {}; // Shared occurrences need separate domain proofs.
+    const PlanShuffleDomains domains(plan);
+    const auto compact_block = [&](const ProducerPartition &ref) {
+        const auto &domain=domains.domain(ref);
+        const auto map=std::lower_bound(domain.maps->begin(),domain.maps->end(),ref.task_id);
+        require(map!=domain.maps->end() && *map==ref.task_id,"adaptive block outside shared map domain");
+        const auto ordinal=static_cast<uint32_t>(map-domain.maps->begin());
+        PlanInput input;input.producer=ref;input.shuffle=SharedShuffleRead{ordinal,ordinal+1,ref.partition+1};return input;
+    };
     AdaptiveResultPlan result{plan,left.statistics.stage_id,left.generation,left.statistics.query_id,
         left.statistics.plan_sha256,left.statistics.selected,{},options.target_bytes,id,{id},
         AdaptiveSourceBinding{right.statistics.stage_id,right.generation,right.statistics.selected}};
@@ -130,9 +146,9 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
     std::map<uint32_t,std::vector<uint32_t>> mapping;
     // Materialization is Stage-wide; an AQE Join input is one Exchange output.
     // Other output ports can belong to different computations in the same Task.
-    uint64_t bytes[2]{};size_t block_counts[2]{};
+    uint64_t bytes[2]{};
     for(size_t side=0;side<2;++side)for(const auto &b:sources[side]->blocks)if(b.output.port==output_ports[side]) {
-        bytes[side]=add(bytes[side],b.output.bytes);++block_counts[side];
+        bytes[side]=add(bytes[side],b.output.bytes);
     }
     const auto public_columns=[](const physical::Columns &columns) {
         return std::none_of(columns.begin(),columns.end(),[](const auto &column){return column.role==physical::ValueRole::AggregateState || column.role==physical::ValueRole::NativeValue;});
@@ -145,8 +161,9 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
         const auto selected=context.select_broadcast(join->parameters().type,input_ports,{bytes[0],bytes[1]},options.broadcast_bytes);
         if(selected) {
             const size_t build=*selected==input_ports[0]?0:1,probe=1-build;
-            std::map<uint32_t,std::vector<ProducerPartition>> maps;
-            for(const auto &b:sources[probe]->blocks)if(b.output.port==output_ports[probe])maps[b.producer.task_id].push_back({b.producer.stage_id,b.producer.task_id,b.output.partition,b.output.port});
+            const auto &probe_domain=domains.domain(ProducerPartition{parents[probe],0,0,output_ports[probe]});
+            const auto &build_domain=domains.domain(ProducerPartition{parents[build],0,0,output_ports[build]});
+            const auto &maps=*probe_domain.maps;
             // Avoid replacing a partitioned Hash Join with strictly more
             // replicated input and no reduction in consumer work units.
             if(!maps.empty() && maps.size()<sink.tasks.size() && bytes[build]<=options.replication_bytes/maps.size()) {
@@ -159,13 +176,21 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
                 if(encoded.fragment.output_schema!=sink.native_fragment->output_schema)return {};
                 updated.native_fragment=encoded.fragment;updated.checked_computations={encoded.checked};updated.tasks.clear();uint32_t next=0;size_t input_count=0;
                 for(const auto &map:maps) {
-                    const auto count=map.second.size()+block_counts[build];
+                    const size_t count=2;
                     if(count>10000 || count>100000-input_count)return {};input_count+=count;
                     PlanTask task;task.id=next++;task.output_ports=sink.tasks.front().output_ports;
                     for(size_t side=0;side<2;++side) {
                         PlanInputPort port{ports[side],{},side==build?PartitionReadKind::Broadcast:PartitionReadKind::MapRange,exchanges[side]};
-                        if(side==probe)for(const auto &ref:map.second)append_input(task,port,ref);
-                        else for(const auto &b:sources[build]->blocks)if(b.output.port==output_ports[build])append_input(task,port,{b.producer.stage_id,b.producer.task_id,b.output.partition,b.output.port});
+                        PlanInput input;
+                        if(side==probe) {
+                            const auto ordinal=static_cast<uint32_t>(&map-maps.data());
+                            input.producer=ProducerPartition{parents[side],map,0,output_ports[side]};
+                            input.shuffle=SharedShuffleRead{ordinal,ordinal+1,probe_domain.buckets};
+                        } else {
+                            input.producer=ProducerPartition{parents[side],build_domain.maps->front(),0,output_ports[side]};
+                            input.shuffle=SharedShuffleRead{0,static_cast<uint32_t>(build_domain.maps->size()),build_domain.buckets};
+                        }
+                        append_shared_plan_input(task,port,std::move(input));
                         task.input_ports.push_back(std::move(port));
                     }
                     if(task.inputs.size()>10000)return {};
@@ -206,16 +231,24 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
         for(size_t side=0;side<2;++side) {
             const auto port=std::find_if(old.input_ports.begin(),old.input_ports.end(),[&](const auto &p){return p.port==ports[side];});
             if(port==old.input_ports.end() || port->kind!=PartitionReadKind::Shuffle || port->inputs.empty())return {};
-            uint64_t current=0;std::vector<PlanInput> group;
+            uint64_t current=0;PlanTask group;PlanInputPort group_port;
+            const auto append = [&](const ProducerPartition &ref) {
+                const auto size=sizes.at(identity(ref));
+                const bool hot=bucket_sizes[side].at(ref.partition)>thresholds[side];
+                if(hot && !group.inputs.empty() && size>options.target_bytes-std::min(current,options.target_bytes)) {
+                    groups[side].push_back(std::move(group.inputs));group.inputs.clear();group_port.inputs.clear();current=0;
+                }
+                append_shared_plan_input(group,group_port,compact_block(ref));current=add(current,size);
+            };
             for(auto index:port->inputs) {
                 const auto &in=old.inputs.at(index);if(!in.producer)return {};
                 if(bucket && *bucket!=in.producer->partition)return {};bucket=in.producer->partition;
-                const auto size=sizes.at(identity(*in.producer));
-                const bool hot=bucket_sizes[side].at(*bucket)>thresholds[side];
-                if(hot && !group.empty() && size>options.target_bytes-std::min(current,options.target_bytes)) {groups[side].push_back(std::move(group));group.clear();current=0;}
-                group.push_back(in);current=add(current,size);
+                if(in.shuffle) {
+                    if(in.shuffle->bucket_end!=*bucket+1)return {};
+                    domains.for_each_block(in,append);
+                } else append(*in.producer);
             }
-            if(!group.empty())groups[side].push_back(std::move(group));
+            if(!group.inputs.empty())groups[side].push_back(std::move(group.inputs));
         }
         split|=groups[0].size()>1 || groups[1].size()>1;
         const auto left_bytes=bucket_sizes[0].at(*bucket),right_bytes=bucket_sizes[1].at(*bucket);
@@ -229,7 +262,7 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
             PlanTask task;task.id=next++;task.output_ports=old.output_ports;
             for(size_t side=0;side<2;++side) {
                 PlanInputPort port{ports[side],{},PartitionReadKind::PartitionPairs,exchanges[side]};
-                for(const auto &in:side?b:a)append_input(task,port,*in.producer);task.input_ports.push_back(std::move(port));
+                for(const auto &in:side?b:a)append_shared_plan_input(task,port,in);task.input_ports.push_back(std::move(port));
             }
             mapping[old.id].push_back(task.id);updated.tasks.push_back(std::move(task));
             if(updated.tasks.size()>4096)return {};

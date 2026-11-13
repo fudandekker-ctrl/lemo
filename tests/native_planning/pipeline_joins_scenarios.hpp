@@ -206,12 +206,12 @@ std::vector<Scenario> make_pipeline_joins_scenarios(TableCatalog &tables, const 
     verify_nested_loop_side_selection(tables,cross_side);
     verify_cartesian_partitions(non_equi,tables);
     {
-        auto many=tables;many.at("l").files.resize(101,many.at("l").files.front());many.at("r").files.resize(101,many.at("r").files.front());
+        auto many=tables;many.at("l").files.resize(257,many.at("l").files.front());many.at("r").files.resize(257,many.at("r").files.front());
         auto candidate=build_native_physical_query(non_equi,many);
         p::PhysicalOptimizerOptions options;options.auto_broadcast=false;
         candidate.plan=p::optimize_physical_plan(std::move(candidate.plan),options);
         auto prepared=p::prepare_physical_plan(std::move(candidate.plan));
-        bool rejected=false;try{(void)p::lower_physical_partitions(prepared);}catch(const PlanCapacityExceeded &error){rejected=std::string(error.what()).find("pair count exceeds 10000")!=std::string::npos;}
+        bool rejected=false;try{(void)p::lower_physical_partitions(prepared);}catch(const PlanCapacityExceeded &error){rejected=std::string(error.what()).find("exceeds 65536")!=std::string::npos;}
         check(rejected,"Cartesian exceeded existing Task budget");
     }
 

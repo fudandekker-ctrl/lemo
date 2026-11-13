@@ -10,9 +10,9 @@ namespace cspark {
 // Trace-only local intervals. Nested intervals are not additive wall time.
 class StartupTrace {
 public:
-    StartupTrace(const char *role, const char *phase) noexcept
+    StartupTrace(const char *role, const char *phase, uint64_t stage = UINT64_MAX, const char *query = nullptr) noexcept
         : role_(role), phase_(phase), enabled_(cspark_query_trace_enabled()),
-          exceptions_(std::uncaught_exceptions()) {
+          exceptions_(std::uncaught_exceptions()), stage_(stage), query_(query) {
         if (enabled_) {
             begin_ = Clock::now();
             unix_begin_ = std::chrono::system_clock::now();
@@ -27,6 +27,8 @@ public:
                 .field("begin_unix_ns", ticks(unix_begin_)).field("duration_ns", ticks(end - begin_))
                 .field("trace_parent", current_rpc_trace_parent()).field("pid", uint64_t(getpid()))
                 .field("completed", uint64_t(std::uncaught_exceptions() == exceptions_));
+            if (stage_ != UINT64_MAX) record.field("stage", stage_);
+            if (query_) record.field("query", query_);
             emit_log(std::cerr, std::move(record));
         });
     }
@@ -43,6 +45,8 @@ private:
     const char *role_, *phase_;
     bool enabled_;
     int exceptions_;
+    uint64_t stage_;
+    const char *query_;
     Clock::time_point begin_;
     std::chrono::system_clock::time_point unix_begin_;
 };

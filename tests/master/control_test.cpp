@@ -167,6 +167,7 @@ public:
     std::vector<std::pair<SchedulingWorker, std::string>> close_requests;
     bool multi_output = false, completed_shared = false, shared_input = false;
     std::set<std::string> cancelled;
+    unsigned remaining_fetch_failures = 0, fetch_failure_count = 0;
     bool fetch_failure = false, failure_seen = false, producer_recomputed = false, delay_shared_failure = true;
     void initialize() override { for (auto &node : nodes) node.task_protocol = WorkerInventory{}.task_protocol; }
     bool lose_worker = false, worker_lost = false;
@@ -193,7 +194,7 @@ public:
         if (stage == 10) {
             if (!launched.count(20)) return {"running",1,{},{},{}};
             if (identity.attempt_id > 0) {
-                check(active.count(20), "input repair drained an unrelated running branch");
+                if(!producer_recomputed)check(active.count(20), "input repair drained an unrelated running branch");
                 producer_recomputed = true;
             }
         }
@@ -203,7 +204,9 @@ public:
             return {"running",1,{},{},{}};
         if (fetch_failure && shared_input && (stage == 30 || stage == 35) && identity.attempt_id == 0 &&
             (!launched.count(30) || !launched.count(35))) return {"running",1,{},{},{}};
-        if (fetch_failure && (stage == 30 || (stage == 35 && !completed_shared)) && identity.attempt_id == 0) {
+        if (fetch_failure && (stage == 30 || (stage == 35 && !completed_shared)) && (identity.attempt_id == 0 || remaining_fetch_failures)) {
+            if(remaining_fetch_failures)--remaining_fetch_failures;
+            ++fetch_failure_count;
             failure_seen = true; active.erase(stage);
             return {"fetch_failed",1,TaskFailure{TaskFailureCategory::Fetch,"test input loss",0,{}},{},{}};
         }
@@ -284,7 +287,7 @@ void optional_preparation_contract() {
     rejects([] { OptionalPreparation invalid(std::chrono::milliseconds(1001)); });
 }
 void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoveryScenario::None,
-        bool optional_delay = false) {
+        bool optional_delay = false, unsigned repeated_failures = 0) {
     fs::create_directories(root);
     const bool multi_output = scenario == RecoveryScenario::SharedOutputLoss;
     const bool completed_shared = multi_output || scenario == RecoveryScenario::SharedSingleOutputLoss;
@@ -332,6 +335,7 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     gate->completed_shared = completed_shared;
     gate->shared_input = shared_failure;
     gate->fetch_failure = repair_failure;
+    gate->remaining_fetch_failures = repeated_failures;
     gate->delay_shared_failure = scenario != RecoveryScenario::ConcurrentConsumers;
     std::atomic<unsigned> checks{0};
     std::atomic<bool> cancel_requested{false};
@@ -448,6 +452,14 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
             dag.handle_events(scheduler, hooks, events, losses);
         }
     };
+    if (repeated_failures) {
+        bool exhausted=false;
+        try {drive();}catch(const std::runtime_error &error) {
+            exhausted=std::string(error.what()).find("stage fetch failure limit reached")!=std::string::npos;
+        }
+        check(exhausted && gate->fetch_failure_count==3,"Stage failure rounds lost their bounded budget");
+        scheduler.abandon(true);scheduler.detach();dag.abort(false);return;
+    }
     if (cancel_during_repair) {
         bool was_cancelled = false;
         try { drive(); } catch (const Cancelled &) { was_cancelled = true; }
@@ -574,7 +586,7 @@ public:
     void cancel(size_t, const TaskIdentity &) override { std::lock_guard<std::mutex> lock(mutex); ++cancelled; }
     bool close_query(size_t, const std::string &) override { return true; }
 };
-void retired_rounds(const fs::path &root, bool executor_loss = false) {
+void retired_rounds(const fs::path &root, bool executor_loss = false, bool unbounded = false) {
     auto backend = std::make_unique<RetiringBackend>(); auto *remote = backend.get();
     remote->executor_loss = executor_loss;
     std::vector<TaskIdentity> accepted;
@@ -591,7 +603,8 @@ void retired_rounds(const fs::path &root, bool executor_loss = false) {
     };
     hooks.event = [](const auto &) {};
     auto owner=std::make_shared<TaskSchedulerImpl>();
-    auto context=owner->create_query("retire",{},{},cspark::test::with_dispatch(hooks),std::move(backend));
+    NetworkOptions limits; if (unbounded) { limits.task_timeout_ms=0; limits.admission_timeout_ms=0; }
+    auto context=owner->create_query("retire",limits,{},cspark::test::with_dispatch(hooks),std::move(backend));
     auto &scheduler=*context;
     const auto event=[&] {
         std::vector<TaskSetEvent> events;
@@ -614,6 +627,13 @@ void retired_rounds(const fs::path &root, bool executor_loss = false) {
     check(accepted.size()==(executor_loss?1u:2u), "late retired output reached selection");
     for (const auto &id:accepted) check(id.attempt_id==1,"old-round result selected");
     if (!executor_loss) check(remote->cancelled==1,"old Stage peer not retired");
+    if (!executor_loss) for(uint64_t round=3;round<=6;++round) {
+        scheduler.submit_tasks({1,round},{task(0),task(1)});
+        const auto result=event();
+        check(result.size()==1 && result[0].kind==TaskSetEventKind::Completed,
+            "healthy replacement round consumed the Task failure budget");
+        check(accepted.back().attempt_id==round-1,"Attempt identity was reused across rounds");
+    }
     check(cspark::test::observe_scheduler(scheduler).empty(), "old Stage emitted another completion");
     {std::lock_guard<std::mutex> lock(remote->mutex);remote->malformed = true;}
     scheduler.submit_tasks({3,1},{simulated_task("retire",3,1)});
@@ -626,6 +646,47 @@ void retired_rounds(const fs::path &root, bool executor_loss = false) {
     rejects([&] { scheduler.submit_tasks({2,1},{simulated_task("retire",2,0)}); });
     scheduler.detach();
     check(remote->active.empty(), "cancelled scheduler dispatched new work");
+}
+// Successful output selection resets failure budget, not the monotonic identity.
+void successful_round_resets_failures(const fs::path &) {
+    struct RecoveringBackend final : cspark::test::SchedulerBackendFixture {
+        std::vector<SchedulingNode> nodes;
+        RecoveringBackend() {
+            for(uint16_t port=1;port<=4;++port)nodes.push_back({{"127.0.0.1",port},"instance",true,1});
+        }
+        void initialize() override {for(auto &node:nodes)node.task_protocol=WorkerInventory{}.task_protocol;}
+        void refresh() override {}
+        void cancel(size_t,const TaskIdentity &) override {}
+        bool close_query(size_t,const std::string &) override {return true;}
+        std::vector<SchedulingNode> &workers() override {return nodes;}
+        void submit(size_t,const RemoteTask &) override {}
+        RemoteStatus status(size_t,const TaskIdentity &id) override {
+            if(id.attempt_id%2==0)return {"lost",1,TaskFailure{TaskFailureCategory::Infrastructure,"test worker lost",{},{}},{},{}};
+            return {"succeeded",1,{},ResultManifest{id,{{0,fs::path("/objects")/(remote_task_key(id)+"-port-0-part-0"),1,100}}},{}};
+        }
+    };
+    NetworkSchedulingCallbacks hooks;
+    hooks.check_cancelled=[]{};hooks.submit_fenced=[](const auto &f){f();};hooks.event=[](const auto &){};
+    hooks.read_result=[](const auto &,const auto &,const auto &){return std::vector<std::string>{std::string(64,'a')};};
+    hooks.confirm_result=[](const auto &,const auto &,const auto &,const auto &){return PreparedTaskResult{[]{}};};
+    TaskSchedulerImpl owner;
+    auto context=owner.create_query("reset-failures",{},{},cspark::test::with_dispatch(hooks),std::make_unique<RecoveringBackend>());
+    context->initialize();
+    for(uint64_t round=1;round<=3;++round) {
+        context->submit_tasks({1,round},{simulated_task("reset-failures",1,0)});
+        std::vector<TaskSetEvent> events;
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        while(events.empty() && std::chrono::steady_clock::now()<deadline) {
+            events=context->poll();
+            if(events.empty())std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if(events.size()==1 && events[0].kind!=TaskSetEventKind::Completed)
+            std::cerr<<"reset-failures round="<<round<<" detail="<<events[0].detail<<'\n';
+        check(events.size()==1 && events[0].kind==TaskSetEventKind::Completed &&
+            events[0].results.front().identity.attempt_id==round*2-1,
+            "successful round did not reset consecutive ExecutorLost failures");
+    }
+    context->detach();
 }
 // Two selected partitions are still inside an unfinished TaskSet when their
 // producing session disappears. They must not leak into the completion event.
@@ -2140,7 +2201,7 @@ void sparse_task_events(const fs::path &root) {
     callbacks.confirm_result = [&](const auto &, const auto &, const auto &, const auto &) {
         return PreparedTaskResult{ [&] { ++selected; }};
     };
-    NetworkOptions options; options.task_timeout_ms = 10000;
+    NetworkOptions options; options.task_timeout_ms = 0; options.admission_timeout_ms = 0;
     auto query = owner.create_query("sparse-events", options, {},cspark::test::with_dispatch(callbacks), std::move(backend));
     query->initialize();
     std::vector<RemoteTask> tasks;
@@ -2179,7 +2240,7 @@ void sparse_task_events(const fs::path &root) {
     std::cout << "Sparse events " << count << " running tasks/50ms: " << idle_checks << " cancellation checks, " << idle_steps << " task steps\n";
     query->detach();
 }
-void event_deadlines(const fs::path &root, bool admission) {
+void event_deadlines(const fs::path &root, bool admission, bool disabled = false) {
     TaskSchedulerImpl owner;
     auto backend = std::make_unique<PushedStatusBackend>(); auto *remote = backend.get();
     if (admission) remote->nodes[0].slots = 0;
@@ -2197,13 +2258,36 @@ void event_deadlines(const fs::path &root, bool admission) {
     callbacks.check_cancelled = [] {};
     callbacks.submit_fenced = [](const auto &action) { action(); };
     callbacks.event = [](const auto &) {};
-    callbacks.read_result = [](const auto &, const auto &, const auto &) { return std::vector<std::string>{}; };
-    callbacks.confirm_result = [](const auto &, const auto &, const auto &, const auto &) { throw std::runtime_error("deadline selected output"); return PreparedTaskResult{ {}}; };
+    callbacks.read_result = [](const auto &, const auto &, const auto &) { return std::vector<std::string>{std::string(64, 'a')}; };
+    callbacks.confirm_result = [disabled](const auto &, const auto &, const auto &, const auto &) { if (disabled) return PreparedTaskResult{ [] {} }; throw std::runtime_error("deadline selected output"); return PreparedTaskResult{ {}}; };
     NetworkOptions options; options.max_attempts = 1;
     options.admission_timeout_ms = admission ? 40 : 1000; options.task_timeout_ms = 40;
+    if (disabled) { options.task_timeout_ms = 0; options.admission_timeout_ms = 0; options.rpc_timeout_ms = 1; }
     const auto name = admission ? "admission-deadline" : "notice-deadline";
     auto query = owner.create_query(name, options, ledger,cspark::test::with_dispatch(callbacks), std::move(backend));
     query->initialize(); query->submit_tasks({1, 1}, {simulated_task(name, 1, 91)});
+    if (disabled) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        if (!admission) while (remote->submits != 1) {
+            check(std::chrono::steady_clock::now() < until, "unbounded Task did not submit");
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        const auto steps = query->work_stats().task_steps;
+        std::this_thread::sleep_for(std::chrono::milliseconds(120));
+        check(query->poll().empty(), "disabled fixed bound expired healthy work");
+        check(query->work_stats().task_steps - steps < 32, "unbounded deadline spun the scheduler");
+        if (!admission) {
+            owner.status_updates(worker, {{1, {name, 1, 91, 0}, "succeeded"}});
+            std::vector<TaskSetEvent> events;
+            while (events.empty()) {
+                check(std::chrono::steady_clock::now() < until, "unbounded Task completion was lost");
+                events = query->poll();
+            }
+            check(events.size()==1 && events[0].kind==TaskSetEventKind::Completed && remote->submits==1,
+                "unbounded Task changed completion or retried");
+        } else check(remote->submits==0, "unavailable capacity admitted a Task");
+        query->detach(); return;
+    }
     bool expired = false;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     while (!expired) {

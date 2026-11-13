@@ -24,7 +24,7 @@ RPC 边界追踪统一通过 gRPC 拦截器和 metadata 接入；字段、开关
 
 `RemoteTask.scan_keys` / protobuf 字段10携带有界规范文本 `SCAN_KEYS 1`，只编码完整辅助输入的 Schema、生产 Task/Attempt/incarnation、端口/分区、不可变文件引用和 SHA-256，以及目标扫描端口/列和键列。不是业务列数据、通用 Task codec 或新的恢复输入。最多16个键域，每域64块与1MiB存储字节，规范文本总计最多1MiB；只支持同类型有符号整数键。完整域选择在 master 的当前已选物化边界核对，Worker 核对查询/目标/类型/摘要，不能以缺失块代替空域。重复坐标、混合 Stage/端口、跨查询与越界均拒绝。
 
-仅携带此扩展的请求编码 Remote11；缺省仍沿既有 Remote1/2/4/5/7/8/9/10 选择与字节布局。Remote11 保留 Remote10 广播对象布局，再增加 `scan_keys` 槽。Worker inventory 保持 remote_protocol=10，另以 scan_preparation_protocol=1 宣告可选能力；客户端发现能力缺失或未知版本时省略可选扫描准备，不改变 TaskSpec 或原业务输入。不同过滤绑定参与同 Attempt 的规范重放比较。生成与消费职责见[可选扫描准备](../../design/distributed-execution.md#可选扫描准备与-runtime-filter)。
+仅携带此扩展的请求编码 Remote11；缺省仍沿既有 Remote1/2/4/5/7/8/9/10 选择与字节布局。Remote11 保留 Remote10 广播对象布局，再增加 `scan_keys` 槽。Worker inventory 当前 remote_protocol=12（旧 Worker 为10），另以 scan_preparation_protocol=1 宣告可选能力；客户端发现能力缺失或未知版本时省略可选扫描准备，不改变 TaskSpec 或原业务输入。不同过滤绑定参与同 Attempt 的规范重放比较。生成与消费职责见[可选扫描准备](../../design/distributed-execution.md#可选扫描准备与-runtime-filter)。
 
 ## 客户端生命周期与超时
 
@@ -46,9 +46,9 @@ PG、Catalog、CLI、直接节点探测及 Registry 清理仍保留同步接口�
 
 文件使用独立 channel 和无进展超时：连接等待及连续未收到 chunk 超过原 timeout_ms 时取消流，不把短 RPC timeout 当成大文件的整体完成期限。每块检查调用方取消；文件系统调用本身不保证可中断。底层流控不替代暂存预算或 artifact reader 租约。
 
-每条下载流用固定 gRPC 的 callback `Alarm` 登记到共享 EventEngine，不再创建本次下载专用 watchdog 线程。计时从 `read_artifact` 建立 context 后开始，覆盖 channel/stub 获取与连接、响应头等待；每次收到 chunk 在调用消费回调前更新该流的单调时钟期限。每流最多一个未完成 Alarm，进度更新不逐块排队新定时任务；原期限触发时复核最新进度，尚未到期则续设。超时仍只 `TryCancel` 本流，其他流的活跃流量不会延长期限；错误诊断保留 `watchdog_expired` 字段。退出先在同一流的锁下停止续设、取消 Alarm 并等待终态回调放弃 context，再销毁 RPC 上下文；不在计时回调执行用户消费或文件操作。续设失败取消本流并把原异常交回读取方，不能从 gRPC 回调逸出。
+每条下载流用固定 gRPC 的 callback `Alarm` 登记到共享 EventEngine，不再创建本次下载专用 watchdog 线程。计时从 `read_artifact` 建立 context 后开始，覆盖 channel/stub 获取与连接、响应头等待；每次收到 chunk 后暂停网络等待计时，消费回调结束后为下一次 Read/Finish 恢复新的单调时钟期限。本地落盘、摘要消费时间不记作网络无进展；连接和未完成流仍有原期限保护。每流最多一个未完成 Alarm，进度更新不逐块排队新定时任务；原期限触发时复核最新进度，尚未到期则续设。超时仍只 `TryCancel` 本流，其他流的活跃流量不会延长期限；错误诊断保留 `watchdog_expired` 字段。退出先在同一流的锁下停止续设、取消 Alarm 并等待终态回调放弃 context，再销毁 RPC 上下文；不在计时回调执行用户消费或文件操作。续设失败取消本流并把原异常交回读取方，不能从 gRPC 回调逸出。
 
-机制依据为固定 gRPC 1.76.0 `src/cpp/common/alarm.cc` 的共享 `EventEngine::RunAfter/Cancel`、`include/grpcpp/alarm.h` 的 Set/Cancel 顺序约束，以及 `test/cpp/common/alarm_test.cc` 的 CallbackCancellation、CallbackCancellationLocked、CallbackSetDestruction、CallbackSetInCallback。对照 Spark 4.0.1 `TransportClientFactory` 的共享 EventLoopGroup、`TransportContext` 的 IdleStateHandler 与 `TransportChannelHandler::userEventTriggered`；采用共享定时调度，保留本项目逐流无进展语义，不采用连接级 ALL_IDLE/关闭整个 channel，也不引入 Netty。上游测试未运行；本项目 `transport_rpc` 覆盖同 channel 的16条停滞/部分传输超时、并行长流持续进度、消费异常与暂存清理、连接尚未就绪时取消、最后一块消费期间超时且不发布未成功结束的流；不据此声称物理多机或峰值容量已验证。
+机制依据为固定 gRPC 1.76.0 `src/cpp/common/alarm.cc` 的共享 `EventEngine::RunAfter/Cancel`、`include/grpcpp/alarm.h` 的 Set/Cancel 顺序约束，以及 `test/cpp/common/alarm_test.cc` 的 CallbackCancellation、CallbackCancellationLocked、CallbackSetDestruction、CallbackSetInCallback。对照 Spark 4.0.1 `TransportClientFactory` 的共享 EventLoopGroup、`TransportContext` 的 IdleStateHandler 与 `TransportChannelHandler::userEventTriggered`；采用共享定时调度，保留本项目逐流无进展语义，不采用连接级 ALL_IDLE/关闭整个 channel，也不引入 Netty。上游测试未运行；本项目 `transport_rpc` 覆盖同 channel 的16条停滞/部分传输超时、并行长流持续进度、消费异常与暂存清理、连接尚未就绪时取消、慢消费不算网络停滞、消费结束后未成功结束的流仍超时且不发布；不据此声称物理多机或峰值容量已验证。
 
 运行时对象按需创建，PG postmaster 不初始化 gRPC，backend 在 fork 后首次使用时建立自己的对象。已经初始化 gRPC 的进程不支持继续 fork 后在未 exec 的子进程调用 gRPC；不得把旧自研池的任意 fork 隔离承诺套用到新框架。PG 原有 C ABI、辅助线程、完成通知和信号归属保持。
 
@@ -103,3 +103,15 @@ Worker `BroadcastLifecycle` 请求携带 incarnation、query_id、id、version �
 核对 gRPC v1.76.0（`f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`）的 `ClientContext::TryCancel`、`sync_stream.h` 的 `ClientReader::Read/Finish` 及 `CancelRpcBeforeStart` 测试；采用单 RPC 取消和调用前取消语义，未运行上游测试。cspark 的真实流测试分别观察空闲流、收到部分数据后的取消、先取消再调用，以及同 channel 其他流继续完成；最终结果以本次测试报告为准。
 
 观察/结果消费的unary RPC可携带进程内CancellationContext，登记单ClientContext的TryCancel；调用结束或完成回调前撤销并排空订阅，再交付结果/异常。取消分类先于网络错误翻译。默认无token调用保留原语义，生命周期清理不继承消费的停止token；不关闭共享channel、不改变线协议、准入额度或deadline。异步调用仍由原gRPC回调执行完成，不新增每请求线程。
+
+Artifact 下载流额度不足返回 RESOURCE_EXHAUSTED，服务停止返回 UNAVAILABLE；消费者的有限重试、等待归还额度与失败边界见[下载繁忙与背压](../../design/distributed-execution.md#shuffle-download-busy)。普通 RPC 的 WorkerBusy 分类不改变。
+
+## Remote12 与 ShuffleMetadata
+
+共享读取编码 `CSPARK_REMOTE 12`：兼容 Remote11 原布局，在 scan_keys 后增加 `shuffle_reads`。每项为逻辑 input、tracker endpoint、不可变 snapshot token、生产 stage/port/exchange、map_begin/map_end、bucket_begin/bucket_end、broadcast标志。逻辑输入是无文件地址的类型化占位，不携带 map 块清单；broadcast仅选择既有接收缓存，不改变读取域。无共享读取保持旧版本选择。Worker inventory 的 remote_protocol=12 是必要能力；已知旧 Worker 不接收新请求，未知能力先探测，不静默把共享占位当空输入执行。
+
+`Cluster.ShuffleMetadata` 请求包含 query、完整 read、offset、count（1..128）；回复包含相同 snapshot/offset、精确 total、连续块页。块包含选中 producer Attempt/incarnation、port/bucket/snapshot、位置/字节、SHA-256、empty证明。Master只服务原 immutable lease；Worker验证游标、数量、查询/Stage/端口/桶身份及哈希格式，非空块走原下载和内容校验。缓存、AQE和生命周期见[共享依赖](../../design/distributed-execution.md#shared-shuffle-dependencies)。
+
+Fetch类型的 `TaskFailure.shuffle` 可携带上述精确块身份，必须与逻辑 input及原snapshot/范围匹配；其他失败类型不得携带。DAG仍拥有选中输出失效与Stage重算，metadata RPC不改变选中Attempt。此扩展只传元数据，不是新行格式或本地计算协议。
+
+下载的 UNAVAILABLE、DEADLINE_EXCEEDED 及本流 watchdog 触发的 CANCELLED 在本进程保留为可重试 I/O 类型；NOT_FOUND、DATA_LOSS、摘要/长度错误及调用方取消不因此获得传输重试资格。最后一次成功 OnWriteDone 后直接结束流，不再将纯结束操作放入文件 I/O 队列；仍要求客户端取得成功 Finish 并通过长度及选中摘要校验。

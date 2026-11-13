@@ -13,6 +13,9 @@
 #include <iostream>
 #include <set>
 #include <thread>
+#include <future>
+#include <transport.grpc.pb.h>
+#include <grpcpp/grpcpp.h>
 namespace fs=std::filesystem;
 using namespace cspark;
 namespace {
@@ -101,4 +104,121 @@ void multi_fetch_contracts(const fs::path &root,bool shared_readers_required,boo
         }
     }
     server.stop();server.join();
+}
+
+namespace {
+class BusyArtifacts final : public wire::Transport::Service {
+public:
+    bool transient_io = false;
+    std::mutex mutex;
+    std::map<std::string,unsigned> calls;
+    unsigned count(const std::string &key) {std::lock_guard<std::mutex> lock(mutex);return calls[key];}
+    grpc::Status Download(grpc::ServerContext *context,const wire::ArtifactRequest *request,
+        grpc::ServerWriter<wire::ArtifactChunk> *writer) override {
+        unsigned call;
+        {std::lock_guard<std::mutex> lock(mutex);call=++calls[request->key()];}
+        if(request->key()=="missing")return {grpc::StatusCode::NOT_FOUND,"missing selected output"};
+        wire::ArtifactChunk chunk;
+        if(transient_io && request->key()=="watchdog-once" && call==1) {
+            chunk.set_data("re");writer->Write(chunk);
+            const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+            while(!context->IsCancelled() && std::chrono::steady_clock::now()<end)
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            return grpc::Status::CANCELLED;
+        }
+        if(request->key()=="always" || (request->key().find("once")==0 && call==1)) {
+            // Exercise whole-block restart after a partial transfer too.
+            chunk.set_data(transient_io && request->key()=="once-memory"?"ready":"re");writer->Write(chunk);
+            return {transient_io?(request->key()=="once-memory"?grpc::StatusCode::DEADLINE_EXCEEDED:grpc::StatusCode::UNAVAILABLE):grpc::StatusCode::RESOURCE_EXHAUSTED,"artifact transfer temporarily unavailable"};
+        }
+        chunk.set_data(request->key()=="corrupt"?"wrong":"ready");writer->Write(chunk);
+        return grpc::Status::OK;
+    }
+};
+}
+void shuffle_busy_contracts(const fs::path &root,bool transient_io) {
+    fs::create_directories(root);
+    BusyArtifacts service;service.transient_io=transient_io;grpc::ServerBuilder builder;int port=0;
+    builder.AddListeningPort("127.0.0.1:0",grpc::InsecureServerCredentials(),&port);
+    builder.RegisterService(&service);auto server=builder.BuildAndStart();
+    check(server && port,"busy fixture did not start");
+    struct Stop {grpc::Server *server;~Stop(){server->Shutdown();server->Wait();}} stop{server.get()};
+    const Endpoint busy{"127.0.0.1",static_cast<uint16_t>(port)};
+    const auto file=root/"source";{std::ofstream out(file);out<<"ready";}
+    NetworkServer healthy({"127.0.0.1",0},"127.0.0.1",root/"healthy");healthy.publish("block",file);healthy.start();
+    const auto digest=fingerprint_local_file(file).sha256;
+    const auto wait=[&](auto condition) {
+        const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+        while(!condition()) {check(std::chrono::steady_clock::now()<until,"busy fixture progress timed out");std::this_thread::sleep_for(std::chrono::milliseconds(5));}
+    };
+    for(bool memory:{false,true}) {
+        ShuffleReadBudget budget(100,1,1);
+        worker_detail::ShuffleInputStore store(100,"busy-inputs");
+        const std::string key=memory?"once-memory":"once-file";
+        ShuffleReadRequest request{17,{busy,key,5},root/key,digest};
+        if(memory){request.destination.clear();request.memory=store.allocate(5);}
+        ShuffleReadRequest other{18,{healthy.endpoint(),"block",5},root/(key+"-healthy"),digest};
+        std::atomic<unsigned> completed{0},healthy_done{0};
+        auto work=std::async(std::launch::async,[&] {
+            ShuffleReader{}.fetch_many({request,other},budget,[]{},[&](uint32_t input,bool success) {
+                check(success,"retry emitted a failed completion");++completed;if(input==18)++healthy_done;
+            });
+        });
+        wait([&]{return healthy_done.load()==1 && service.count(key)==1;});
+        check(work.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready,
+            "busy retry did not defer the source");
+        // A single read lane must be available to other sources during backoff.
+        work.get();check(completed==2 && service.count(key)==2,"busy completion was duplicated or request was lost");
+        check(memory?std::string(request.memory->memory.get(),5)=="ready":fingerprint_local_file(request.destination).sha256==digest,
+            "partial busy retry changed selected block bytes");
+        check(budget.execution_stats().running==0,"busy retry retained a reader lane");
+    }
+    {
+        ShuffleReadBudget budget(100,1,1);std::atomic<bool> cancel{false};std::atomic<unsigned> callbacks{0};
+        ShuffleReadRequest request{21,{busy,"always",5},root/"cancel",digest};
+        auto work=std::async(std::launch::async,[&] {
+            try {ShuffleReader{}.fetch_many({request},budget,[&]{if(cancel)throw Cancelled();},[&](uint32_t,bool){++callbacks;});}
+            catch(const Cancelled &){return true;}return false;
+        });
+        wait([&]{return service.count("always")==1;});cancel=true;
+        check(work.wait_for(std::chrono::seconds(1))==std::future_status::ready && work.get(),"busy backoff ignored cancellation");
+        check(callbacks==0 && budget.execution_stats().running==0 && !fs::exists(request.destination),"cancelled busy read retained work");
+    }
+    {
+        ShuffleReadBudget budget(100,1,1);unsigned callbacks=0;const auto before=service.count("always");
+        ShuffleReadRequest request{31,{busy,"always",5},root/"exhausted",digest};bool failed=false;
+        try {ShuffleReader{}.fetch_many({request},budget,[]{},[&](uint32_t input,bool success){check(input==31 && !success,"wrong final busy completion");++callbacks;});}
+        catch(const ShuffleFetchFailure &error){failed=error.input==31;}
+        check(failed && callbacks==1 && service.count("always")==before+4 && budget.execution_stats().busy_retries==(transient_io?0u:3u),
+            "persistent busy did not exhaust its bounded fetch retries");
+        check(!fs::exists(request.destination),"busy exhaustion published partial data");
+    }
+    {
+        ShuffleReadBudget budget(100,1,1);
+        auto lease=ShuffleReader{}.fetch(51,{busy,"once-single",5},root/"single",[]{},&budget,digest);
+        check(bool(lease) && budget.execution_stats().busy_retries==(transient_io?0u:1u) && service.count("once-single")==2,
+            "single window read did not preserve its successful read lease after busy retry");
+        lease.reset();
+    }
+    {
+        ShuffleReadBudget budget(100,1,1);ShuffleReadRequest request{61,{busy,"always",5},root/"fallback",digest};
+        request.source.fallback=healthy.endpoint();request.source.fallback_key="block";
+        ShuffleReader{}.fetch_many({request},budget,[]{},{});
+        check(fingerprint_local_file(request.destination).sha256==digest && budget.execution_stats().busy_retries==(transient_io?0u:3u),
+            "busy exhaustion lost the selected fallback output");
+    }
+    for(const auto &key:{"missing","corrupt"}) {
+        ShuffleReadBudget budget(100,1,1);ShuffleReadRequest request{41,{busy,key,5},root/key,digest};bool failed=false;
+        try {ShuffleReader{}.fetch_many({request},budget,[]{},{});}catch(const ShuffleFetchFailure &error){failed=error.input==41;}
+        check(failed && service.count(key)==1 && budget.execution_stats().busy_retries==0,"permanent fetch error entered busy retry");
+    }
+    if(transient_io) {
+        ShuffleReadBudget budget(100,1,1);
+        ShuffleReadRequest request{71,{busy,"watchdog-once",5},root/"watchdog-once",digest};
+        unsigned completed=0;
+        ShuffleReader{}.fetch_many({request},budget,[]{},[&](uint32_t,bool success){check(success,"watchdog retry reported interim failure");++completed;});
+        check(completed==1 && service.count("watchdog-once")==2 &&
+            fingerprint_local_file(request.destination).sha256==digest,"watchdog timeout did not restart and verify the same block");
+    }
+    healthy.stop();healthy.join();
 }

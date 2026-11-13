@@ -1,3 +1,4 @@
+#include "cspark/plan/capacity.hpp"
 #include "cspark/plan/rdd.hpp"
 #include <limits>
 #include <numeric>
@@ -198,7 +199,8 @@ public:
         if(spec.cartesian) {
             const uint64_t count=uint64_t(c.parent(node,0).partitions.size())*c.parent(node,1).partitions.size();
             require(count > 0,"empty Cartesian partition domain");
-            if (count > 10000) throw PlanCapacityExceeded("Cartesian partition pair count exceeds 10000");
+            if (count > max_execution_partitions) throw PlanCapacityExceeded("Cartesian partition pair count " +
+                std::to_string(count) + " exceeds " + std::to_string(max_execution_partitions));
             std::vector<uint32_t> domain(count);std::iota(domain.begin(),domain.end(),0);
             c.add(node,std::move(domain));return;
         }

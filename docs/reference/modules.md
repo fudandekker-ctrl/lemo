@@ -448,3 +448,11 @@ Worker Shuffle 的进程内取消与代次事件由 [common/cancellation.hpp](..
 结果根的纯配置校验 `query_result_storage_root` 由 `storage/uri.cpp` 的 `cspark_storage_base` 拥有，master 不因此依赖 Worker 实现或完整远端引擎适配。
 
 `frontend/pg/ddl.c` 归 `cspark_pg`：PG Utility、原生目录应用、投影回执、固定内部 SPI 控制目录和一个原生后台恢复进程。`frontend/pg_gateway.cpp` 通过既有异常安全 ABI/异步 RPC 交接 owned Schema 控制值；不链接 Catalog 或 Iceberg。Master 的 Schema resolver 由 CLI 入口注入，只解析来源/授权并连接元信息服务；Metadata 持有原生操作和派生客户端信封。无 Worker、Task 协议或数据计算新增边界，详见[DDL 恢复](../design/metadata.md#sql-新增可空列与-pg-映射恢复)。
+
+### 共享 Shuffle 元数据归属
+
+`plan/shared_shuffle.hpp` 维护无运行状态的生产 map 域和读取区间覆盖证明；不选择 Attempt。`master/shuffle_metadata.hpp` 从 `OutputTracker` 接纳的输出派生不可变 lease，Coordinator 控制回合发布，Cluster服务仅分页读取，注册表弱引用不延长消费者生命周期。`worker/shuffle_metadata_cache.hpp` 是1 MiB有界派生页缓存；Worker将选中位置绑定到当前 Task 的 `ShuffleTaskInputs` 逻辑集合，再交给原下载窗口/广播缓存和 `TaskInputBinding`。payload、quota、失败重算权威不迁入这些元数据组件，合同见[共享 Shuffle 依赖](../design/distributed-execution.md#shared-shuffle-dependencies)。
+
+计划诊断文本由`plan.cpp::describe_plan`负责Stage/Exchange汇总、有限Task样例和构造期字节预算；`query_service.cpp`分别传入EXPLAIN/查询上下文的展示预算，保留自身512 KiB回复校验。文本不提供执行状态、不会改写快照，完整Plan/Task校验仍沿原所有者。输出合同见[EXPLAIN展示](protocols/execution-plan.md#explain-display-boundary)。
+
+`tools/console/diagnostics.py`消费Stage摘要的真实任务数和父依赖，旧平铺日志解析只用于历史文本兼容；`scripts/plan_description.py`供PG/AQE测试共享读取摘要，完整性断言不从Task样例推断。控制台对缺失计数显示未知，查询总计读取头部`summary`并随服务响应交付，不将截断后的子集当完整任务数。

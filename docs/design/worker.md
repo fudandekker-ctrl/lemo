@@ -207,7 +207,7 @@ Task 内的原生区域沿 DuckDB 图连接，不在局部算子之间增加文�
 
 | 问题或限制 | 源码事实与影响 | 后续所需证据 |
 |---|---|---|
-| <a id="writer-output-budget"></a>Writer 与外围资源缺少统一额度（未实现目标；待讨论） | [fragment_execution](../../src/worker/fragment_execution.cpp) 按输出端口创建 Writer，[ParquetOutputWriter](../../src/executor/output_writer.cpp) 持有各桶原生状态和缓冲。可选受管输出的编码payload已有独立有界内存/磁盘预算及后台迁移，见[Shuffle块存储](distributed-execution.md#shuffle-block-storage)；旧文件输出、URI I/O及各类外围缓冲仍没有统一额度；这不等于所有原生缓冲都逃离 DuckDB 内存管理，也不证明已发生 OOM | 先界定输入暂存、DuckDB 管理内存、输出磁盘及外围缓冲的计量和负责者，再选择高桶数、宽行、并发及取消回收验证；不直接承诺进程硬隔离 |
+| <a id="writer-output-budget"></a>Writer 与外围资源的统一额度仍有剩余范围 | [fragment_execution](../../src/worker/fragment_execution.cpp) 按输出端口创建 Writer，[ParquetOutputWriter](../../src/executor/output_writer.cpp) 持有各桶原生状态和缓冲。已编码的受管输出页使用 Worker 独立存储额度；Writer 的原生编码缓冲仍计入 DuckDB 实例预算，磁盘额度及后台迁移保持，见[Shuffle块存储](distributed-execution.md#shuffle-block-storage)；旧文件输出、URI I/O及各类外围缓冲仍没有统一额度；这不等于所有原生缓冲都逃离 DuckDB 内存管理，也不证明已发生 OOM | 输出页的独立计费及进程准入见下节；输入/URI I/O、编码临时对象与 allocator 开销仍非完整原生计费，不能据此承诺进程硬隔离 |
 | 取消与资源链活性未整体证明 | 输入等待、桥接请求、计算、Writer、传输 reader 和清理各有退出条件；共享实例没有每Task固定资源份额或严格公平性 | 结合下节等待关系验证取消、慢文件系统、spill/OOM 和并发任务进展，不能仅凭局部取消检查承诺固定退出时延 |
 
 <a id="publication-cleanup-evidence"></a>
@@ -341,6 +341,19 @@ Worker 持有本地资源策略、实例/槽位归属、配置版本和 Attempt 
 Worker 配置分别表达执行槽位数、DuckDB 线程预算、DuckDB 内存预算、spill 预算、策略标识与受校验的策略参数。运行报告还应区分请求配置、当前生效配置、配置更新状态与失败原因；配置版本与 Worker incarnation、registration 各自独立。当前实际值、请求目标和观测占用不得共用同一个含义不明的资源数值。
 
 线程预算限制 DuckDB 执行并行度，不是 CPU 使用率、CPU 时间或绑核保证；查询调用线程也参与执行，原生共享的多个调用线程必须纳入实际并发核算。内存预算限制 DuckDB 管理的内存，不是进程 RSS 硬上限；spill 预算不包括输入下载、桥接文件、候选输出和发布恢复文件。这些外围资源及进程开销不能由 DuckDB 预算反推为已被覆盖。
+
+<a id="worker-process-memory-admission"></a>
+### 实例与 Shuffle 存储计费及进程压力准入
+
+生产 Worker 的 `ShuffleBlockStore` 用自身容量约束已编码的驻留页，额度不足时走既有磁盘路径。后台迁移及在途读者退出后才归还驻留页额度，保留输出身份和摘要。Task 计算和 Writer 的原生缓冲共享 DuckDB 实例预算；已编码的存储页由 Worker 管理，生命周期与 DuckDB 实例分离。Worker 的 RSS 准入覆盖两者的实际驻留。
+
+`CSPARK_WORKER_PROCESS_MEMORY_BYTES` 是可选的启动期进程保护上限，要求正整数字节；Linux 默认读取可见 cgroup v1/v2 有限上限，并取显式值与可见限制的较小值。未取得有限 cgroup 上限且没有显式值时，不把整机物理内存当成独占预算，进程准入保护不启用；实例与存储额度仍生效。进程上限不改变原 DuckDB 预算或 OS 限额，不随在线实例配置更新自动变化。
+
+新请求在原 Worker 状态锁下将当前 RSS 及下一批编码目标所需余量纳入现有 TaskRuntime 准入：RSS 达到进程上限的90%时暂停新 Task，回落至80%才恢复；准入还为下一批次留出当前实例预算1/8的目标余量。这是保守的未来准备空间，不是已发生的额外内存消费或 Task 固定份额。RSS 已包含原生内存和输出页，不能再次叠加这两者的已用量。观测不可用时，对已启用的保护拒绝新工作。已登记 Attempt 的精确重放和预取消仍按原合同处理，不重复计费或入队。配置版本、有效槽位、Master 预留及 inventory 的 resource_ready 含义不变；内存暂缺通过原 WorkerBusy 交接，不是 TaskError/FetchFailed。
+
+原100ms维护循环在状态锁外读取RSS，并在原生预算达到80%或进程压力时通知已有输出维护线程迁移；不增加执行调度器。保护仅暂停接纳，不终止已经接纳的排队/在跑 Attempt，不清理已发布输出，不把资源压力冒充用户取消或上游丢块。用户取消、原生 OOM、磁盘不足与执行退出继续原失败/清理流程。请求spill不代表完成，allocator保留、编码临时对象、输入/网络、其他进程共用cgroup和突发分配仍可导致OOM；这是协作保护，不是RSS硬准入或全部分配拦截。OS/cgroup仍负责最终硬隔离，本轮未实现每Task固定份额。
+
+固定 DuckDB 2.0.0 的 `StandardBufferManager::ReserveMemory` 把外部预留计入 EXTENSION，回收需要调用方归还。已编码的 Shuffle 页已有自身驻留上限和迁移机制，因此由存储层独立核算，进程压力仍用 RSS 判断。
 
 <a id="52-单实例-task-固定份额目标尚未实现"></a>
 ### 单实例 Task 固定份额（目标，尚未实现）

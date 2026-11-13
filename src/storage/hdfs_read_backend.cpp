@@ -70,6 +70,15 @@ class NativeBackend final : public HdfsReadBackend {
     bool connected_ = false;
     std::map<std::string, std::shared_ptr<File>> files_;
     std::atomic<uint64_t> status_count_{0}, range_count_{0}, failures_{0}, status_ns_{0}, range_ns_{0}, bytes_{0};
+    std::atomic<uint64_t> range_connect_ns_{0}, range_open_ns_{0}, range_read_ns_{0};
+    struct Interval {
+        std::atomic<uint64_t> &counter;
+        std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
+        ~Interval() {
+            counter.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now()-begin).count(), std::memory_order_relaxed);
+        }
+    };
     void check() const { if (stopped_) throw Cancelled(); }
     void accept(const hdfs::Status &status) const {
         check();
@@ -173,13 +182,15 @@ public:
         measured(true, [&] {
             if (!buffer || !length || length>8*1024*1024 || offset>INT64_MAX || length>INT64_MAX-offset)
                 throw std::invalid_argument("invalid native HDFS range");
-            connect(); auto file = open(uri);
+            { Interval timing{range_connect_ns_}; connect(); }
+            auto file = [&] { Interval timing{range_open_ns_}; return open(uri); }();
             // Hadoop 3.4.2 permits concurrent PositionRead on one FileHandle.
             // operation() still fences dispatch against stop; each call owns
             // its buffer, completion and shared File until all callbacks finish.
             auto *data = static_cast<char *>(buffer); size_t total = 0;
             while (total < length) {
                 size_t count = 0;
+                Interval timing{range_read_ns_};
                 operation([&](auto complete) {
                     file->handle->PositionRead(data+total, length-total, offset+total,
                         [&, complete](const hdfs::Status &status, size_t value) { count=value; complete(status); });
@@ -191,7 +202,8 @@ public:
         });
     }
     HdfsReadStats stats() const noexcept override {
-        return {status_count_.load(), range_count_.load(), failures_.load(), status_ns_.load(), range_ns_.load(), bytes_.load()};
+        return {status_count_.load(), range_count_.load(), failures_.load(), status_ns_.load(), range_ns_.load(), bytes_.load(),
+            range_connect_ns_.load(), range_open_ns_.load(), 0, range_read_ns_.load()};
     }
 };
 #endif

@@ -227,6 +227,17 @@ def junit_results(path, namespace, expected):
     return results
 
 
+def auxiliary_timeout(name, env, default):
+    """Only an explicit remote-observation config may opt out of its process deadline."""
+    path = env.get('CSPARK_TPCDS_REMOTE_CONFIG') if name == 'tpcds_remote' else None
+    if not path:
+        return default
+    value = json.loads(Path(path).read_text()).get('observation_timeout_seconds', default)
+    if type(value) is not int or value < 0:
+        raise ValueError('observation_timeout_seconds must be a non-negative integer; 0 disables it')
+    return value or None
+
+
 def positive(value):
     number = int(value)
     if number < 1:
@@ -606,7 +617,7 @@ class Runner:
         for name in selection['auxiliary']:
             python = environment.python if name in ('resident_binding', 'membership_remote', 'scheduler_remote') else sys.executable
             result = self.command([python, '-m', 'unittest', 'discover', '-s', 'scripts',
-                                   '-p', AUXILIARY[name][1]], env=env, allow_failure=True, timeout=self.args.prepare_timeout)
+                                   '-p', AUXILIARY[name][1]], env=env, allow_failure=True, timeout=auxiliary_timeout(name, env, self.args.prepare_timeout))
             output = Path(self.report['commands'][-1]['log']).read_text()
             count = re.search(r'Ran (\d+) tests?', output)
             skipped = re.search(r'skipped=(\d+)', output)

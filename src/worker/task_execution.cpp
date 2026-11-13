@@ -82,7 +82,7 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
         } stop_registration{executor};
         std::vector<std::string> uris;
         for (size_t index = 0; index < spec.inputs.size(); ++index) {
-            if (runtime_inputs && runtime_inputs->contains(static_cast<uint32_t>(index))) continue;
+            if (runtime_inputs && (runtime_inputs->contains(static_cast<uint32_t>(index)) || runtime_inputs->collection(static_cast<uint32_t>(index)))) continue;
             const auto &input = spec.inputs[index];
             uris.push_back(input.uri.empty() ? input.path.string() : input.uri);
         }
@@ -94,22 +94,42 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
         std::vector<std::string> locations;
         for (size_t index = 0; index < spec.inputs.size(); ++index) {
             const auto &input = spec.inputs[index];
+            if (runtime_inputs && runtime_inputs->collection(static_cast<uint32_t>(index))) { locations.emplace_back(); continue; }
             if (runtime_inputs && runtime_inputs->contains(static_cast<uint32_t>(index))) {
                 locations.push_back(runtime_inputs->location(static_cast<uint32_t>(index))); continue;
             }
             locations.push_back(storage->location(input.uri.empty() ? input.path.string() : input.uri));
         }
         std::vector<TaskInputBinding> bindings;
+        const auto append_input = [&](TaskInputBinding &binding, uint32_t index) {
+            if (runtime_inputs && runtime_inputs->native_files.count(index))
+                binding.native_files.insert(runtime_inputs->location(index));
+            const auto parts=runtime_inputs?runtime_inputs->parquet_parts(index):nullptr;
+            if (parts) {
+                for (const auto &part : *parts) {
+                    binding.locations.push_back(part.first);
+                    binding.ranges.push_back({});
+                }
+                return;
+            }
+            if (index >= spec.inputs.size()) {
+                binding.locations.push_back(runtime_inputs->location(index));
+                binding.ranges.push_back({});
+            } else if (!spec.inputs[index].empty) {
+                binding.locations.push_back(locations[index]);
+                binding.ranges.push_back(spec.inputs[index].range);
+            }
+        };
         for (const auto &port : spec.input_ports) {
             TaskInputBinding binding; binding.port = port.port; bool first_mapping=true;
             for (auto index : port.inputs) {
                 const auto &mapping=spec.inputs[index].parquet_read_schema;
                 if(!first_mapping && binding.parquet_read_schema!=mapping)throw std::invalid_argument("mixed file read contracts");
                 binding.parquet_read_schema=mapping;first_mapping=false;
-                if (!spec.inputs[index].empty) {
-                    binding.locations.push_back(locations[index]);
-                    binding.ranges.push_back(spec.inputs[index].range);
-                }
+                const auto *collection = runtime_inputs ? runtime_inputs->collection(index) : nullptr;
+                if (collection) {
+                    for (const auto block : *collection) append_input(binding,block);
+                } else append_input(binding,index);
             }
             binding.empty=binding.locations.empty();
             bindings.push_back(std::move(binding));
@@ -123,7 +143,9 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
                 record.field("message", "").context(log_context)
                     .field("status_requests", stats.status_requests).field("range_requests", stats.range_requests)
                     .field("failed_requests", stats.failed_requests).field("status_ns", stats.status_ns)
-                    .field("range_ns", stats.range_ns).field("range_bytes", stats.range_bytes);
+                    .field("range_ns", stats.range_ns).field("range_bytes", stats.range_bytes)
+                    .field("range_connect_ns", stats.range_connect_ns).field("range_open_ns", stats.range_open_ns)
+                    .field("range_lock_ns", stats.range_lock_ns).field("range_read_ns", stats.range_read_ns);
                 log_task_field(record,spec.identity);emit_log(std::cout,std::move(record));
             });
         }

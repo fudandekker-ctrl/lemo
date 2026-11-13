@@ -192,7 +192,7 @@ Worker 初次加入或收到master明确的重新注册要求时清空本地 adm
 
 ## 服务边界与关闭
 
-当前常驻 master 使用一个全局 TaskScheduler 控制线程；最多 64 个活跃查询调用上下文、64 个排队项及 1024 个保留查询。调用上下文承担规划、DAG 事件消费和最终交付，活跃名额满时新接请求继续排队，排队或登记满时显式拒绝；不再固定为两个同步查询执行线程。通信池为 8 线程、结果池为 4 线程，各最多 256 个待执行工作；饱和时调度等待，不增加 Worker 槽位。采用上述 TaskSet FIFO；没有公平调度、多租户配额或动态资源分配保证。保留查询可显式 release，避免终态索引永久占满。无 Worker 时已接查询可以等待加入，最长受现有 admission timeout 约束。参数错误和不支持的 SQL 在编译阶段转 failed，不回退其他绑定器。
+当前常驻 master 使用一个全局 TaskScheduler 控制线程；最多 64 个活跃查询调用上下文、64 个排队项及 1024 个保留查询。调用上下文承担规划、DAG 事件消费和最终交付，活跃名额满时新接请求继续排队，排队或登记满时显式拒绝；不再固定为两个同步查询执行线程。通信池为 8 线程、结果池为 4 线程，各最多 256 个待执行工作；饱和时调度等待，不增加 Worker 槽位。采用上述 TaskSet FIFO；没有公平调度、多租户配额或动态资源分配保证。保留查询可显式 release，避免终态索引永久占满。无 Worker 时已接查询可以等待加入，配置正值 admission timeout 时受该期限约束，0 时不设固定容量等待期限。参数错误和不支持的 SQL 在编译阶段转 failed，不回退其他绑定器。
 
 Coordinator 根目录由进程锁独占，每次启动创建新的 `session-*` 命名空间。成员表、request ID、状态索引只在内存；重启后 Worker 会自动重新注册，但旧查询不会自动接管，旧 request ID 不具备跨进程幂等保证。查询目录可保留计划与诊断，但旧续跑工具已撤下；未完成查询需重新提交，不提供 Coordinator HA。SIGINT/SIGTERM 会取消在执行查询、加入查询线程后退出；编译中的私有 PG 调用须先返回。
 
@@ -225,3 +225,7 @@ SQL 支持范围见[能力矩阵](../../development/capabilities.md)；受限 AQ
 `--broadcast-metadata-reuse on|off` 默认 `on`，依赖定义复用及注册节点的独立元信息能力；关闭时仍可复用计算定义，输入描述保持完整。Worker 缓存额度与回退见 [Broadcast 元信息](../../reference/protocols/task.md#broadcast-公共输入元信息复用)。
 
 `--task-definition-reuse on|off` 默认 `on`，仅对注册快照声明定义引用能力的 Worker 使用。关闭或缓存不可用仍完整提交，保留原 Task 并发、FIFO 和能力校验；协议及额度见 [Task 定义复用](../../reference/protocols/task.md#worker-公共计算定义复用)及 [Worker 缓存](../../design/worker.md#worker-definition-cache)。
+
+### 固定 Task 期限的显式关闭
+
+`coordinator-serve --task-timeout-ms 0 --admission-timeout-ms 0` 分别关闭 Task 运行和容量等待的固定期限；正值仍为 1..3600000 ms。RPC、心跳失联、Shuffle 进度检测保持；取消后的核对仍有界，详见 [Master 调度合同](../../design/master.md#task-placement)。SQL 的 `statement_timeout` 与客户端等待独立配置，不能仅关闭一层就宣称查询不限时。默认值不变，不自动修改已有常驻进程；启动参数变更需受控重启生效。

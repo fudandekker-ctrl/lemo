@@ -24,6 +24,7 @@ from test_pg_custom_scan import Client,packet
 from test_worker_resources import rpc
 from pg_frontend import identifier
 from native_oracle_sql import native_count_sql as oracle_count_sql,native_numeric_sql as oracle_numeric_sql,prepared_definition,prepared_reference
+from plan_description import stage_sections as explain_stage_sections,task_count as explain_task_count,task_counts as explain_task_counts,source_stages
 ROOT=Path(__file__).resolve().parents[1]
 
 def literal(s):return "'"+str(s).replace("'","''")+"'"
@@ -72,7 +73,7 @@ def main():
     parser.add_argument('--timing',action='store_true',default=os.environ.get('CSPARK_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     # These scenarios assert advisory records; request them explicitly.
-    if args.case in (None, 'resident-aqe', 'trace-contract'):
+    if args.case in (None, 'resident-aqe', 'trace-contract', 'optimizer-next'):
         os.environ['CSPARK_QUERY_TRACE']='1'
     if args.case == 'tpcds-cardinality-audit':
         dataset = Path(os.environ['CSPARK_TPCDS_DATASET']).resolve()
@@ -358,6 +359,16 @@ def main():
                 name='join_order_'+str(index);path=root/(name+'.parquet')
                 db.execute('COPY (SELECT (i%10)::BIGINT k,CASE WHEN i%7=0 THEN NULL ELSE (i%3)::BIGINT END v FROM range('+str(rows)+') t(i)) TO '+literal(path)+' (FORMAT PARQUET)')
                 optimizer_tables.append((name,path))
+            optimizer_inputs = {
+                'cost_fact': 'SELECT i%128 AS a, (i/7)::BIGINT%128 AS b FROM range(6000) t(i)',
+                'cost_dim': 'SELECT i AS k, i%5 AS s FROM range(128) t(i)',
+                'state_fact': 'SELECT i%1000 AS k, CASE WHEN i%11=0 THEN NULL ELSE (i*17)%100 END AS v FROM range(100000) t(i)',
+                'state_dim': 'SELECT i AS k, i%7 AS g1, i%11 AS g2, i%13 AS g3, i%17 AS g4 FROM range(1000) t(i)',
+            }
+            for name, source_sql in optimizer_inputs.items():
+                path = root / (name + '.parquet')
+                db.execute('COPY (' + source_sql + ') TO ' + literal(path) + ' (FORMAT PARQUET)')
+                optimizer_tables.append((name, path))
         if args.case=='optimizer-audit':
             path=root/'audit_values.parquet'
             db.execute("COPY (SELECT i::BIGINT id,CASE WHEN i<900 THEN 0 ELSE 1+i%10 END::BIGINT k,CASE WHEN i<900 THEN 0 ELSE 1+i%10 END::BIGINT g,CASE WHEN i%5=0 THEN NULL ELSE i END::BIGINT nullable,CASE WHEN i%2=0 THEN 'x' ELSE 'yy' END::VARCHAR AS label FROM range(1000) t(i)) TO "+literal(path)+" (FORMAT PARQUET)")
@@ -911,8 +922,8 @@ print(json.dumps(result))
                 described=explain_native(options);(root/(name+'-plan.txt')).write_text(described)
                 if parallel:
                     result_stage=next(int(line.split()[1]) for line in described.splitlines() if line.startswith('result_stage '))
-                    section=next(stage for stage in described.split('stage ')[1:] if stage.startswith(str(result_stage)+' '))
-                    assert sum(line.startswith('task ') for line in section.splitlines())>=3,(name,described)
+                    section=next(stage for stage in explain_stage_sections(described) if stage.startswith(str(result_stage)+' '))
+                    assert explain_task_count(section)>=3,(name,described)
                 output=execute_native(root/name,options)
                 if name=='seed_rows':
                     handle=next(line.split('query_id=',1)[1] for line in output.splitlines() if 'accepted query_id=' in line)
@@ -988,11 +999,11 @@ print(json.dumps(result))
                 saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
                 options=['--native-query',saved,'--partitions','3','--aqe','off','--native-optimizer-rule','top-n=off']
                 described=explain_native(options);(root/(name+'-plan.txt')).write_text(described)
-                offset_stages=[stage for stage in described.split('stage ')[1:] if any('format '+str(version)+' scope 13' in stage for version in (43,44))]
+                offset_stages=[stage for stage in explain_stage_sections(described) if any('format '+str(version)+' scope 13' in stage for version in (43,44))]
                 if name.startswith('offset_') or name=='join_after_offset':
-                    assert any(sum(line.startswith('task ') for line in stage.splitlines())>=3 for stage in offset_stages),(name,described)
+                    assert any(explain_task_count(stage)>=3 for stage in offset_stages),(name,described)
                 if candidate:
-                    assert any('required_task_protocol '+str(version) in stage and sum(line.startswith('task ') for line in stage.splitlines())>=3 for stage in described.split('stage ')[1:] for version in (49,50)),(name,described)
+                    assert any('required_task_protocol '+str(version) in stage and explain_task_count(stage)>=3 for stage in explain_stage_sections(described) for version in (49,50)),(name,described)
                 output=execute_native(root/name,options)
                 result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
                 if offset_stages:
@@ -1001,8 +1012,8 @@ print(json.dumps(result))
 
                 if name=='unordered':
                     handle=next(line.split('query_id=',1)[1] for line in output.splitlines() if 'accepted query_id=' in line)
-                    for stage in described.split('stage ')[1:]:
-                        if any('required_task_protocol '+str(version) in stage for version in (49,50)) and sum(line.startswith('task ') for line in stage.splitlines())>=3:
+                    for stage in explain_stage_sections(described):
+                        if any('required_task_protocol '+str(version) in stage for version in (49,50)) and explain_task_count(stage)>=3:
                             executions.add((handle,int(stage.split()[0])))
                 actual=db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall()
                 oracle=sql.replace('business.items','read_parquet('+literal(typed)+')')
@@ -1147,11 +1158,10 @@ print(json.dumps(result))
                         for a,b in zip(row,other)) for row,other in zip(actual,expected)),(name,mode,actual,expected)
                     if name=='basic' and mode=='on':
                         handle=next(line.split('query_id=',1)[1] for line in output.splitlines() if 'accepted query_id=' in line)
-                        stage=None;source_stage=None
-                        for line in described.splitlines():
-                            if line.startswith('stage '):stage=int(line.split()[1])
-                            if line.startswith('source ') and 'items-map-' in line:source_stage=stage
-                        assert source_stage is not None,described
+                        counts=explain_task_counts(described)
+                        candidates={stage for stage in source_stages(described) if counts[stage]>=3}
+                        assert len(candidates)==1,described
+                        source_stage=next(iter(candidates))
                         executions.add((handle,source_stage))
                 records.append(record);print('PASS distributed-topn '+name,flush=True)
             deadline=time.monotonic()+5
@@ -1203,11 +1213,10 @@ print(json.dumps(result))
                     output=execute_native(root/(name+'-'+mode),options)
                     if name=='global' and mode=='on':
                         handle=next(line.split('query_id=',1)[1] for line in output.splitlines() if 'accepted query_id=' in line)
-                        source_stage=None;stage=None
-                        for line in described.splitlines():
-                            if line.startswith('stage '):stage=int(line.split()[1])
-                            if line.startswith('source ') and 'items-map-' in line:source_stage=stage
-                        assert source_stage is not None,described
+                        counts=explain_task_counts(described)
+                        candidates={stage for stage in source_stages(described) if counts[stage]>=3}
+                        assert len(candidates)==1,described
+                        source_stage=next(iter(candidates))
                         map_executions.add((handle,source_stage))
 
                     result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
@@ -1273,18 +1282,11 @@ print(json.dumps(result))
                 saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
                 options=['--native-query',saved,'--partitions','3','--aqe','off']
                 described=explain_native(options);(root/(name+'-plan.txt')).write_text(described)
-                stages=[]
-                for line in described.splitlines():
-                    if line.startswith('stage '):stages.append([])
-                    elif line.startswith('task '):stages[-1].append(line)
+                stages=list(explain_task_counts(described).values())
                 # No final ORDER/aggregate: the subquery result itself owns the
                 # original outer partition domain, not merely its scans.
                 result_stage=int(next(line.split()[1] for line in described.splitlines() if line.startswith('result_stage ')))
-                task_counts={}
-                current=None
-                for line in described.splitlines():
-                    if line.startswith('stage '):current=int(line.split()[1]);task_counts[current]=0
-                    elif line.startswith('task '):task_counts[current]+=1
+                task_counts=explain_task_counts(described)
                 expected_parts=2 if name=='duplicate_outer' else 6 if name=='consumer_union' else 3
                 assert task_counts[result_stage]==expected_parts,(name,described)
                 output=execute_native(root/(name+'-execution'),options)
@@ -1301,10 +1303,7 @@ print(json.dumps(result))
             options=['--native-query',saved,'--partitions','3','--aqe','off']
             described=explain_native(options)
             result_stage=int(next(line.split()[1] for line in described.splitlines() if line.startswith('result_stage ')))
-            count=0;current=None
-            for line in described.splitlines():
-                if line.startswith('stage '):current=int(line.split()[1])
-                elif line.startswith('task ') and current==result_stage:count+=1
+            count=explain_task_counts(described)[result_stage]
             assert count==3,described
             try:execute_native(root/'cardinality-error-execution',options)
             except RuntimeError as failure:assert 'more than one row' in str(failure).lower(),str(failure)
@@ -1399,11 +1398,8 @@ print(json.dumps(result))
                 if distributed:
                     assert any(row[row.index('kind')+1]=='0' for row in exchanges),(name,described)
                     assert not any(row[row.index('kind')+1]=='2' for row in exchanges),(name,described)
-                    stages=[]
-                    for line in described.splitlines():
-                        if line.startswith('stage '):stages.append([])
-                        elif line.startswith('task '):stages[-1].append(line)
-                    assert any(len(tasks)==3 for tasks in stages),(name,described)
+                    stages=list(explain_task_counts(described).values())
+                    assert any(count==3 for count in stages),(name,described)
                 output=execute_native(root/(name+'-execution'),options)
                 result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
                 actual='SELECT * FROM read_parquet('+literal(result)+')'
@@ -1562,11 +1558,8 @@ print(json.dumps(result))
                 if distributed:
                     assert any(row[row.index('kind')+1]=='0' for row in exchanges),(name,described)
                     assert not any(row[row.index('kind')+1]=='2' for row in exchanges),(name,described)
-                    stages=[]
-                    for line in described.splitlines():
-                        if line.startswith('stage '):stages.append([])
-                        elif line.startswith('task '):stages[-1].append(line)
-                    assert any(len(tasks)==3 for tasks in stages),(name,described)
+                    stages=list(explain_task_counts(described).values())
+                    assert any(count==3 for count in stages),(name,described)
                 elif name=='global_window':
                     assert not any(row[row.index('kind')+1]=='0' for row in exchanges),(name,described)
                     assert any(row[row.index('kind')+1]=='2' for row in exchanges),(name,described)
@@ -2677,6 +2670,44 @@ print(json.dumps(result))
                     assert replay.returncode==2 and 'Usage:' in replay.stderr and 'resume-query' not in replay.stderr,replay
                     assert not (job/'execution.plan').exists() and not (job/'plan.txt').exists(),'unsupported resume created a plan file'
 
+
+            # Compare the same logical SQL through the normal PG and master paths.
+            # DuckDB independently evaluates the source Parquet bags.
+            for name, small_sql in (
+                ('non-equi-join-cost',
+                 'SELECT f.a,count(*) FROM business.cost_fact f JOIN business.cost_dim a ON f.a=a.k '
+                 'JOIN business.cost_dim b ON f.b=b.k AND a.s<>b.s GROUP BY f.a'),
+                ('exported-group-state',
+                 'SELECT d.g1,d.g2,d.g3,d.g4,sum(f.v),count(*) FROM business.state_fact f '
+                 'JOIN business.state_dim d ON f.k=d.k GROUP BY d.g1,d.g2,d.g3,d.g4'),
+            ):
+                oracle_sql = small_sql
+                for table, path in optimizer_tables:
+                    oracle_sql = oracle_sql.replace('business.' + table, 'read_parquet(' + literal(path) + ')')
+                expected = Counter(tuple(None if value is None else str(value) for value in row)
+                                   for row in db.execute(oracle_sql).fetchall())
+                log = root / 'coordinator.log'
+                offset = log.stat().st_size
+                plan = '\n'.join(row[0] for row in query('EXPLAIN (ANALYZE FALSE) ' + small_sql))
+                with log.open('rb') as stream:
+                    stream.seek(offset)
+                    trace = stream.read()
+                (root / (name + '-explain.txt')).write_text(plan)
+                if name == 'non-equi-join-cost':
+                    assert b'native.join_order_alternative_selected' in trace, (plan, trace)
+                    assert 'scope=12' not in plan and ' scope 12' not in plan, plan
+                else:
+                    bound = root / (name + '.bound')
+                    bound.write_text(query('SELECT pg_catalog.cspark_compile(' + literal(small_sql) + ')')[0][0])
+                    conservative = explain_native(['--native-query', bound, '--state-aggregates', 'off'])
+                    (root / (name + '-complete.txt')).write_text(conservative)
+                    assert b'native.aggregate_split_exported_state' in trace, (plan, trace)
+                    # The state split adds one local computation. Fusion keeps
+                    # the same materialized Stage count for this shape.
+                    enabled_regions = int(plan.split('execution-regions internal=',1)[1].split()[0])
+                    disabled_regions = int(conservative.split('execution-regions internal=',1)[1].split()[0])
+                    assert enabled_regions == disabled_regions + 1, (plan, conservative)
+                assert expected and Counter(map(tuple, query(small_sql))) == expected, name
 
             comparisons=[
                 ("SELECT id FROM business.items WHERE id>=3 AND id<=7",'range'),

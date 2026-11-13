@@ -799,3 +799,15 @@ Worker 解码实际 LP 后重证 Inner/Cross 类型、两侧来源与精确端�
 `TaskInput.parquet_read_schema`（protobuf 字段6）仅由固定内表来源设置，完整携带真实 Iceberg 字段 ID/名字/类型/可空性，独立于计算中间列 ID。空值保持普通文件/Shuffle 原合同；同端口输入必须一致。Worker 原生按 ID 投影并检查文件 ID/类型，缺 optional 列补 NULL。
 
 保存文本 `CSPARK_TASK 77`、`read_schemas N`、逐输入 `mapped 0|1` 及非空 `read_schema`、`ordinary_task` 后嵌一份最高76的旧任务（可含75/76意图包装）；禁止内层77。总载荷预算及每 Schema 最多1000列保持生效。Protobuf、不可变快照和绑定比较都保留映射；最低 Worker Task77，旧 Worker 不能忽略后降级读取，Remote10不变。ExecutionPlan v20 仅用于含映射的计划，在每个输入范围之后保存 Schema，并纳入计划身份/计数预算；普通计划保持18/19。
+
+
+### DuckDB 原生 Shuffle 块
+
+`RemoteFile.shuffle_format` 和 `OutputFile.shuffle_format` 缺省为 Parquet。Remote14
+支持显式 DuckDB 格式。该格式携带一份完整、已 checkpoint 并关闭的 DuckDB 文件，
+禁止 Parquet parts 和行组范围。接收端以只读方式打开 `main.payload`，
+按原生片段的完整列类型绑定扫描，包括 DuckDB 聚合状态。Parquet 仍使用已有边界编码。现有块定位、摘要验证、下载及选中 Attempt 不变。
+默认写出 Parquet。启用 DuckDB 原生格式需要在 Master 和 Worker 同时设置
+`CSPARK_NATIVE_SHUFFLE_STORAGE=1`，并使用同一集成制品的 Remote14 Worker。此前集群实验制品也声明 Remote14，
+其结果字段编号与集成版不同，切换时须统一更新 Master 和 Worker。恢复默认配置时移除
+`CSPARK_NATIVE_SHUFFLE_STORAGE` 和分区 COPY 实验开关 `CSPARK_NATIVE_SHUFFLE_COPY`。

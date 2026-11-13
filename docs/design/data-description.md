@@ -186,4 +186,4 @@ AQE 继续读取已选中有效输出的实际 rows/bytes；未来全局 Shuffle
 <a id="estimation-and-join-order"></a>
 ## NULL 安全、范围、外连接与 Join 顺序
 
-Join 顺序由固定 DuckDB 关系优化器决定；统计估计不能代替 NULL、范围或外连接的语义证明。NULL、范围和外连接的有效业务语义仍由[类型设计](types.md)、[SQL 语义参考](../reference/sql-semantics.md)与当前原生规划实现维护。
+Join 顺序默认由固定 DuckDB 关系优化器决定。多分区计划同时出现纯内连接的有键和无键形态时，cspark 可比较一次保持原 SQL 关联的候选，按估计配对次数及 Shuffle 数据量代理选择。统计估计不能代替 NULL、范围或外连接的语义证明。NULL、范围和外连接的有效业务语义仍由[类型设计](types.md)、[SQL 语义参考](../reference/sql-semantics.md)与当前原生规划实现维护。

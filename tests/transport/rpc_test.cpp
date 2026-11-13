@@ -82,6 +82,7 @@ public:
             }
             return grpc::Status::OK;
         }
+        if(request->key()=="complete") {writer->Write(chunk);return grpc::Status::OK;}
         ++stalled_started;
         if(request->key()=="partial")writer->Write(chunk);
         const auto limit=std::chrono::steady_clock::now()+5s;
@@ -181,8 +182,8 @@ void download_timeout_contracts(const fs::path &root) {
     catch(const std::logic_error &error){cancelled=std::string(error.what())=="consumer-cancel";}
     check(cancelled && !fs::exists(root/"timeout-cancel") && !has_download_staging(root),
         "consumer cancellation lost its exception or staging cleanup");
-    // The last chunk is not stream completion. Hold its consumer until the
-    // server observes cancellation, then let read_artifact reach Finish().
+    // Slow local consumption must not expire a network wait. A server that
+    // never finishes still times out after the consumer returns.
     std::promise<void> consuming,release;
     auto consuming_future=consuming.get_future(),released=release.get_future();
     auto last_chunk=std::async(std::launch::async,[&] {
@@ -198,9 +199,14 @@ void download_timeout_contracts(const fs::path &root) {
     });
     try {
         check(consuming_future.wait_for(3s)==std::future_status::ready,"last-chunk consumer did not start");
-        wait_for([&]{return service.cancelled==17;});
+        std::this_thread::sleep_for(600ms);
+        check(service.cancelled==16,"local consumer time was charged as network idle");
     } catch(...) {release.set_value();last_chunk.wait();throw;}
     release.set_value();last_chunk.get();
+    wait_for([&]{return service.cancelled==17;});
+    RpcClient(endpoint,400).download("complete",1,root/"slow-consumer",{},
+        [](const char *,size_t){std::this_thread::sleep_for(600ms);});
+    check(fs::file_size(root/"slow-consumer")==1,"completed stream failed after slow local consumption");
     check(!fs::exists(root/"timeout-last-chunk") && !has_download_staging(root),
         "unfinished stream published its last chunk or leaked staging");
     download_connection_timeout(root);

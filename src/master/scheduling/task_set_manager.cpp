@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "cspark/master/task_scheduler.hpp"
 #include "cspark/transport/client.hpp"
 #include "cspark/common/cancellation.hpp"
@@ -9,6 +10,13 @@ namespace cspark {
 namespace {
 void check(bool condition, const std::string &message) {
     if (!condition) throw std::runtime_error("network coordinator: " + message);
+}
+using DeadlineClock = std::chrono::steady_clock;
+DeadlineClock::time_point deadline_after(DeadlineClock::time_point begin, int timeout_ms) {
+    return timeout_ms == 0 ? DeadlineClock::time_point::max() : begin + std::chrono::milliseconds(timeout_ms);
+}
+DeadlineClock::time_point deadline_tick(DeadlineClock::time_point deadline) {
+    return deadline == DeadlineClock::time_point::max() ? deadline : deadline + std::chrono::nanoseconds(1);
 }
 // Conservative local queue charge, computed once per logical Task. Shared base
 // bytes are charged per entry as well, covering later full-message assembly.
@@ -161,11 +169,12 @@ void TaskSetManager::discard_unreserved() {
     }
 }
 void TaskSetManager::enable_events(const NetworkOptions &options) {
-    for (auto i : pending_) arm(i, tasks_[i].waiting_since + std::chrono::milliseconds(options.admission_timeout_ms));
+    for (auto i : pending_) arm(i, deadline_after(tasks_[i].waiting_since, options.admission_timeout_ms));
 }
 void TaskSetManager::arm(size_t index, Clock::time_point when) {
     auto &task = tasks_.at(index);
     if (task.wake_at) deadlines_.erase({*task.wake_at, index});
+    if (when == Clock::time_point::max()) { task.wake_at.reset(); return; }
     task.wake_at = when;
     deadlines_[{when, index}] = requests_[index].spec.identity.attempt_id;
 }
@@ -245,7 +254,7 @@ void TaskSetManager::reschedule(size_t index, TaskSchedulerQuery &scheduler) {
     if (task.producing.valid()) { if(reply_ready(task.producing))queue_task(index);return; }
     if (!task.active) {
         const auto deadline = task.reselecting ? task.deadline :
-            task.waiting_since + std::chrono::milliseconds(scheduler.options_.admission_timeout_ms);
+            deadline_after(task.waiting_since, scheduler.options_.admission_timeout_ms);
         auto when=deadline > now ? deadline : retry;
         if(task.reselecting && task.next_submit>now)when=std::min(when,task.next_submit);
         if(task.balance_wait_until && *task.balance_wait_until>now)when=std::min(when,*task.balance_wait_until);
@@ -266,7 +275,7 @@ void TaskSetManager::reschedule(size_t index, TaskSchedulerQuery &scheduler) {
     }
     if (zombie_) {
         if (!task.cancel_sent || !scheduler.uses_task_status_updates(task.node)) arm(index, retry);
-        else arm(index, task.deadline > now ? task.deadline + std::chrono::nanoseconds(1) : retry);
+        else arm(index, task.deadline > now ? deadline_tick(task.deadline) : retry);
         return;
     }
     if (!task.submitted) {
@@ -285,10 +294,10 @@ void TaskSetManager::reschedule(size_t index, TaskSchedulerQuery &scheduler) {
             if (task.next_status > now) arm(index, task.next_status);
             else local_waiters_.insert(index);
         }
-        else arm(index, task.deadline > now ? task.deadline + std::chrono::nanoseconds(1) : retry);
+        else arm(index, task.deadline > now ? deadline_tick(task.deadline) : retry);
     } else {
         auto when = task.next_status > now ? task.next_status : retry;
-        if (task.deadline > now) when = std::min(when, task.deadline + std::chrono::nanoseconds(1));
+        if (task.deadline > now) when = std::min(when, deadline_tick(task.deadline));
         arm(index, when);
     }
 }
@@ -361,7 +370,11 @@ void TaskSetManager::retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t>
         scheduler.clear_result_waiters(*this);
         for (auto i : runnable_) tasks_[i].work_queued = false;
         runnable_.clear(); deadlines_.clear(); pending_.clear();
-        for (auto i : active_) { tasks_[i].wake_at.reset(); queue_task(i); }
+        for (auto i : active_) {
+            if (tasks_[i].deadline == Clock::time_point::max())
+                tasks_[i].deadline = deadline_after(Clock::now(), std::max({30000, scheduler.options_.rpc_timeout_ms * 8, scheduler.options_.admission_timeout_ms}));
+            tasks_[i].wake_at.reset(); queue_task(i);
+        }
     }
     const auto work = take_work(scheduler, offers, budget);
     for (auto i : work) {
@@ -519,9 +532,10 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
         remove_running_attempt(i, scheduler, occupied, offers);
         record(state.history_index, "lost", detail, failure);
         const TaskFailureReason reason{TaskFailureKind::ExecutorLost};
-        if (reason.counts_towards_task_failures()) ++state.failures;
-        if (!reason.retry_task() || state.tries >= options_.max_attempts ||
-            next_attempt_.at({execution_.stage_id, requests[i].spec.identity.task_id}) >= options_.max_attempts)
+        ++state.failures;
+        auto &failures = scheduler.task_failures_[{execution_.stage_id, requests[i].spec.identity.task_id}];
+        ++failures;
+        if (!reason.retry_task() || failures >= options_.max_attempts)
             fail(TaskFailureKind::ExecutorLost, "attempt limit reached for task " + std::to_string(i), i, {}, false, std::move(failure));
     };
     auto work = take_work(scheduler, offers, budget);
@@ -574,17 +588,15 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                 if(Clock::now()<state.next_submit)continue;
             }
             if (!scheduler.admitting_) {
-                if (scheduling_.discover) check(state.reselecting ? Clock::now()<state.deadline :
-                    Clock::now()-state.waiting_since<std::chrono::milliseconds(options_.admission_timeout_ms),
+                if (scheduling_.discover) check(options_.admission_timeout_ms==0 || (state.reselecting ? Clock::now()<state.deadline :
+                    Clock::now()-state.waiting_since<std::chrono::milliseconds(options_.admission_timeout_ms)),
                     "cluster capacity wait deadline exceeded");
                 continue;
             }
             if(!state.prepared_task)continue;
             check(state.reselecting || state.tries < options_.max_attempts, "attempt limit reached");
             auto &attempt = next_attempt_[{request.spec.identity.stage_id, request.spec.identity.task_id}];
-            if (!state.reselecting && attempt >= options_.max_attempts) {
-                fail(TaskFailureKind::ExecutorLost, "attempt limit reached during lineage recovery", i); break;
-            }
+            check(attempt < std::numeric_limits<uint32_t>::max(), "task attempt identity exhausted");
             if(!state.reselecting)request.spec.identity.attempt_id = attempt;
             SchedulingReadiness readiness;
             {
@@ -598,22 +610,37 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                 return !old || worker.endpoint.str()!=old->endpoint.str() || worker.incarnation!=old->incarnation ||
                     worker.registration!=old->registration;
             };
+            const auto native_copy_setting=std::getenv("CSPARK_NATIVE_SHUFFLE_COPY");
+            const bool multipart=(native_copy_setting && std::string(native_copy_setting)=="1") ||
+                std::any_of(request.files.begin(),request.files.end(),[](const auto &file) { return !file.parquet_parts.empty(); });
+            const auto *native_storage = std::getenv("CSPARK_NATIVE_SHUFFLE_STORAGE");
+            const auto protocol_ok=[&](uint32_t version) {
+                if ((native_storage && std::string_view(native_storage) == "1") ||
+                    std::any_of(request.files.begin(), request.files.end(),
+                        [](const auto &file) { return file.format == ShuffleFormat::DuckDB; }))
+                    return version >= 14;
+                if (multipart) return version>=13;
+                return request.shuffle_reads.empty() || !version || version>=12;
+            };
             const bool alternative=state.rejected_worker && std::any_of(offers.candidates().begin(),offers.candidates().end(),
                 [&](const SchedulingCandidate &candidate) {
                     return candidate.available && candidate.occupied<candidate.worker.slots && different_target(candidate.worker) &&
                         task_protocol_compatible(request.spec,candidate.worker.task_protocol) &&
+                        protocol_ok(candidate.worker.remote_protocol) &&
                         scheduler.dispatch_budget_->can_send(scheduler.query_,state.dispatch_bytes,candidate.worker);
                 });
             const auto placement = reserve_worker(offers, i + state.tries,
                 request.spec.identity, scheduling_, [&](const SchedulingWorker &worker) {
-                    return (!alternative || different_target(worker)) && task_protocol_compatible(request.spec, worker.task_protocol);
+                    return (!alternative || different_target(worker)) && task_protocol_compatible(request.spec, worker.task_protocol) &&
+                        protocol_ok(worker.remote_protocol);
                 },std::move(readiness));
 
             const auto selected = placement.value_or(nodes_.size());
             if (!scheduling_.discover) {
                 check(std::any_of(nodes_.begin(), nodes_.end(), [](const auto &node) { return node.alive; }), "no live workers remain");
                 check(std::any_of(nodes_.begin(), nodes_.end(), [&](const auto &node) {
-                    return node.alive && node.schedulable && task_protocol_compatible(request.spec,node.task_protocol);
+                    return node.alive && node.schedulable && task_protocol_compatible(request.spec,node.task_protocol) &&
+                        protocol_ok(node.remote_protocol);
                 }), "no compatible live workers support Task protocol");
             }
             if (selected == nodes_.size()) {
@@ -621,8 +648,8 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                 // execution placement. No reservation is held during this grace.
                 if(!state.balance_wait_until)
                     state.balance_wait_until=Clock::now()+std::chrono::milliseconds(50);
-                if (scheduling_.discover) check(state.reselecting ? Clock::now()<state.deadline :
-                    Clock::now()-state.waiting_since<std::chrono::milliseconds(options_.admission_timeout_ms),
+                if (scheduling_.discover) check(options_.admission_timeout_ms==0 || (state.reselecting ? Clock::now()<state.deadline :
+                    Clock::now()-state.waiting_since<std::chrono::milliseconds(options_.admission_timeout_ms)),
                     "cluster capacity wait deadline exceeded");
                 break; // A rejected offer does not probe every pending partition.
             }
@@ -660,7 +687,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             state.active = true; ++occupied[selected];
             offers.update(selected, nodes_[selected].alive && nodes_[selected].schedulable, occupied[selected]);
             if(!state.reselecting)
-                state.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(options_.admission_timeout_ms);
+                state.deadline = deadline_after(Clock::now(), options_.admission_timeout_ms);
             state.prepared_credit.reset();
             queue_task(i);
             continue;
@@ -736,7 +763,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             state.submitted = true;
             state.reselecting=false;state.rejected_worker.reset();
             state.prepared_task.reset();
-            state.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(options_.task_timeout_ms);
+            state.deadline = deadline_after(Clock::now(), options_.task_timeout_ms);
             record(state.history_index, "running");
             // A push-capable Worker will notify the terminal transition. Only
             // legacy peers need a running-task status probe after submission.
@@ -913,6 +940,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     fail(TaskFailureKind::InvalidResult, error.what(), i); break;
                 }
                 remove_running_attempt(i, scheduler, occupied, offers);
+                scheduler.task_failures_.erase({request.spec.identity.stage_id, request.spec.identity.task_id});
                 record(state.history_index, "selected");
                 // An unfinished TaskSet may revoke this selection after Worker
                 // output loss. Retain the full request for re-preparation until
@@ -922,17 +950,17 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                 record(state.history_index, "fetch_failed", status.detail(), status.failure);
                 release_completed(scheduling_, nodes_[state.node].descriptor(), request.spec.identity, status.observation_sequence);
                 remove_running_attempt(i, scheduler, occupied, offers);
-                if (next_attempt_.at({request.spec.identity.stage_id, request.spec.identity.task_id}) >= options_.max_attempts)
-                    fail(TaskFailureKind::FetchFailed, "attempt limit reached after fetch failure", i, status.failed_input(), true, status.failure);
-                else fail(TaskFailureKind::FetchFailed, status.detail(), i, status.failed_input(), false, status.failure);
+                fail(TaskFailureKind::FetchFailed, status.detail(), i, status.failed_input(), false, status.failure);
             } else if (status.state == "failed") {
                 record(state.history_index, "failed", status.detail(), status.failure);
                 release_completed(scheduling_, nodes_[state.node].descriptor(), request.spec.identity, status.observation_sequence);
                 remove_running_attempt(i, scheduler, occupied, offers);
                 const TaskFailureReason reason{TaskFailureKind::TaskError};
-                if (reason.counts_towards_task_failures()) ++state.failures;
-                if (!reason.retry_task() || state.failures >= options_.max_attempts ||
-                    next_attempt_.at({request.spec.identity.stage_id, request.spec.identity.task_id}) >= options_.max_attempts)
+                if (reason.counts_towards_task_failures()) {
+                    ++state.failures;
+                    ++scheduler.task_failures_[{request.spec.identity.stage_id, request.spec.identity.task_id}];
+                }
+                if (!reason.retry_task() || scheduler.task_failures_[{request.spec.identity.stage_id, request.spec.identity.task_id}] >= options_.max_attempts)
                     fail(reason.kind, "remote task error: " + status.detail(), i, {}, false, status.failure);
                 else state.waiting_since = std::chrono::steady_clock::now();
             } else if (status.state == "cancelled") {
@@ -961,7 +989,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
         work.resize(visited);
     }
     finish_work(work, scheduler);
-    check(std::chrono::steady_clock::now() - manager.started_ <
+    check(options_.task_timeout_ms==0 || options_.admission_timeout_ms==0 || std::chrono::steady_clock::now() - manager.started_ <
         std::chrono::milliseconds((static_cast<int64_t>(options_.task_timeout_ms) + options_.admission_timeout_ms + options_.rpc_timeout_ms * 8) *
             options_.max_attempts * (requests.size() + 1)), "stage deadline exceeded");
 }

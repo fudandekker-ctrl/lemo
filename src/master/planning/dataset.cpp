@@ -1,4 +1,5 @@
 #include "cspark/master/planning.hpp"
+#include "cspark/plan/shared_shuffle.hpp"
 
 #include <map>
 #include <algorithm>
@@ -152,6 +153,34 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
         require(checked.selected == source->statistics.selected && encode_stage_statistics(checked) == encode_stage_statistics(source->statistics),
             "adaptive statistics differ from complete selected blocks");
     }
+    const PlanShuffleDomains domains(plan);
+    std::map<uint32_t,const StageStatistics *> statistics;
+    statistics.emplace(producer.statistics.stage_id,&producer.statistics);
+    if (secondary) statistics.emplace(secondary->statistics.stage_id,&secondary->statistics);
+    std::map<std::pair<uint32_t,uint32_t>,std::vector<uint64_t>> prefixes;
+    const auto read_bytes = [&](const PlanInput &input) {
+        uint64_t bytes = 0;
+        const auto add_bytes = [&](uint64_t value) {require(value<=UINT64_MAX-bytes,"adaptive byte count overflow");bytes+=value;};
+        const auto &ref = *input.producer;
+        if (!input.shuffle) {add_bytes(sizes.at(Block{ref.stage_id,ref.task_id,ref.port,ref.partition}));return bytes;}
+        const auto &domain = domains.check(input); const auto &read = *input.shuffle;
+        if (!read.map_begin && read.map_end == domain.maps->size()) {
+            const auto key = std::make_pair(ref.stage_id,ref.port);
+            auto found = prefixes.find(key);
+            if (found == prefixes.end()) {
+                std::vector<uint64_t> prefix{0};
+                const auto &stats = *statistics.at(ref.stage_id);
+                for (uint32_t bucket=0;bucket<domain.buckets;++bucket) {
+                    const auto value=stats.port_partitions.at({ref.port,bucket}).stored_bytes;
+                    require(value<=UINT64_MAX-prefix.back(),"adaptive bucket prefix overflow");prefix.push_back(prefix.back()+value);
+                }
+                found=prefixes.emplace(key,std::move(prefix)).first;
+            }
+            return found->second.at(read.bucket_end)-found->second.at(ref.partition);
+        }
+        domains.for_each_block(input,[&](const auto &block) {add_bytes(sizes.at(Block{block.stage_id,block.task_id,block.port,block.partition}));});
+        return bytes;
+    };
     AdaptiveResultPlan result{plan,producer.statistics.stage_id,producer.generation,producer.statistics.query_id,
         producer.statistics.plan_sha256,producer.statistics.selected,{}};
     result.target_bytes = target_bytes; result.consumer_stage = stage_id; result.revised_stages = {stage_id};
@@ -179,9 +208,8 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
                     const auto &ref = *task.inputs.at(index).producer;
                     uses_primary |= ref.stage_id == producer.statistics.stage_id;
                     if (!sources.count(ref.stage_id)) { applicable = false; break; }
-                    const auto found = sizes.find(Block{ref.stage_id,ref.task_id,ref.port,ref.partition});
-                    require(found != sizes.end() && found->second <= UINT64_MAX-size,"missing/oversized adaptive input");
-                    size += found->second;
+                    const auto bytes = read_bytes(task.inputs.at(index));
+                    require(bytes <= UINT64_MAX-size,"missing/oversized adaptive input"); size += bytes;
                 }
             }
             bytes.push_back(size);
@@ -228,8 +256,8 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
                 for (auto index : input->inputs) {
                     const auto &value = other.inputs.at(index); require(value.producer.has_value(),"coalesce requires immutable producer blocks");
                     const auto &ref = *value.producer;
-                    if (!unique.emplace(ref.stage_id,ref.task_id,ref.port,ref.partition).second) continue;
-                    port.inputs.push_back(static_cast<uint32_t>(task.inputs.size())); task.inputs.push_back(value);
+                    if (!value.shuffle && !unique.emplace(ref.stage_id,ref.task_id,ref.port,ref.partition).second) continue;
+                    append_shared_plan_input(task,port,value);
                 }
             }
         }
@@ -255,9 +283,13 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
                             if (port.kind == PartitionReadKind::Narrow) return skip("unproved-narrow-output-exchange-consumer");
                             const auto exchange = std::find_if(sink->exchanges.begin(),sink->exchanges.end(),[&](const auto &e){return e.id == port.exchange && e.port == input.producer->port;});
                             if (exchange == sink->exchanges.end()) return skip("consumer-exchange-identity-mismatch");
+                            if (input.shuffle) {
+                                if (input.shuffle->map_begin || input.shuffle->map_end != sink->tasks.size()) return skip("unproved-shared-map-subdomain-rebinding");
+                                input.shuffle->map_end = updated.tasks.size();
+                            }
                             input.producer->task_id = mapping.at(input.producer->task_id); revised = true;
                         }
-                        if (input.producer) {
+                        if (input.producer && !input.shuffle) {
                             const auto &ref = *input.producer;
                             if (!unique.emplace(ref.stage_id,ref.task_id,ref.port,ref.partition).second) continue;
                         }
@@ -334,9 +366,16 @@ std::optional<AdaptiveResultPlan> coalesce_stage_partitions(const ExecutionPlan 
             for (const auto &input : original.inputs) {
                 if (!input.producer || input.producer->stage_id != parent->id || input.producer->port != source_port) return {};
                 const auto &ref = *input.producer;
-                const auto found = sizes.find(Block{ref.task_id, ref.port, ref.partition});
-                require(found != sizes.end() && found->second <= UINT64_MAX - size, "missing or oversized adaptive input");
-                size += found->second;
+                if (input.shuffle) {
+                    require(!input.shuffle->map_begin && input.shuffle->map_end == parent->tasks.size(),"partial shared map domain cannot be coalesced as a full bucket");
+                    for (auto bucket=ref.partition;bucket<input.shuffle->bucket_end;++bucket) {
+                        const auto bytes=producer.statistics.port_partitions.at({ref.port,bucket}).stored_bytes;
+                        require(bytes<=UINT64_MAX-size,"adaptive byte count overflow");size+=bytes;
+                    }
+                } else {
+                    const auto found = sizes.find(Block{ref.task_id, ref.port, ref.partition});
+                    require(found != sizes.end() && found->second <= UINT64_MAX - size, "missing or oversized adaptive input");size += found->second;
+                }
             }
             partition_bytes.push_back(size);
         }
@@ -373,7 +412,7 @@ std::optional<AdaptiveResultPlan> coalesce_stage_partitions(const ExecutionPlan 
             task = original; task.inputs.clear(); task.input_ports[0].inputs.clear();
         }
         for (const auto &input : original.inputs) {
-            task.input_ports[0].inputs.push_back(static_cast<uint32_t>(task.inputs.size())); task.inputs.push_back(input);
+            append_shared_plan_input(task,task.input_ports[0],input);
         }
         group.push_back(original.id);
     }

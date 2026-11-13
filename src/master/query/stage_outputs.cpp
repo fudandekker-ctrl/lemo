@@ -142,9 +142,33 @@ std::vector<TaskIdentity> StageOutputTracker::on_worker(const SchedulingWorker &
     return result;
 }
 
-std::optional<StageOutputTracker::InputLoss> StageOutputTracker::input_lost(const RemoteTask &failed, uint32_t index) const {
+std::optional<StageOutputTracker::InputLoss> StageOutputTracker::input_lost(const RemoteTask &failed, uint32_t index,
+    const std::optional<ShuffleBlockIdentity> &shared) const {
     require(failed.spec.identity.query_id == query_, "foreign query input failure");
     require(index < failed.files.size(), "input failure missing remote source");
+    const auto descriptor = std::find_if(failed.shuffle_reads.begin(),failed.shuffle_reads.end(),
+        [&](const auto &read) {return read.input == index;});
+    if (descriptor != failed.shuffle_reads.end()) {
+        require(shared.has_value(),"shared FetchFailed lacks block identity");
+        require(shared->snapshot == descriptor->snapshot && shared->producer.query_id == query_ &&
+            shared->producer.stage_id == descriptor->stage && shared->port == descriptor->port &&
+            shared->bucket >= descriptor->bucket_begin && shared->bucket < descriptor->bucket_end,
+            "shared FetchFailed outside bound read");
+        const auto &parent = tracker_.stage_definition(descriptor->stage);
+        std::vector<uint32_t> maps;
+        for (const auto &task : parent.tasks) maps.push_back(task.id);
+        std::sort(maps.begin(),maps.end());
+        const auto map = std::lower_bound(maps.begin(),maps.end(),shared->producer.task_id);
+        require(map != maps.end() && *map == shared->producer.task_id &&
+            size_t(map-maps.begin()) >= descriptor->map_begin && size_t(map-maps.begin()) < descriptor->map_end,
+            "shared FetchFailed map outside bound domain");
+        const auto selected = find(descriptor->stage,shared->producer.task_id);
+        if (!selected) return InputLoss{descriptor->stage,{}};
+        if (!(selected->local.identity == shared->producer) || selected->worker.incarnation != shared->incarnation) return {};
+        (void)selected->output_index(shared->port,shared->bucket);
+        return InputLoss{descriptor->stage,selected->local.identity};
+    }
+    require(!shared,"concrete FetchFailed carries shared block identity");
     const auto &stage = tracker_.stage_definition(failed.spec.identity.stage_id);
     const auto task = std::find_if(stage.tasks.begin(), stage.tasks.end(), [&](const auto &task) {
         return task.id == failed.spec.identity.task_id;

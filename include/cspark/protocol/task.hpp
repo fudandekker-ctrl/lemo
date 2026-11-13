@@ -111,6 +111,8 @@ struct TaskSpec {
 const NativeTaskFragment *task_native_fragment(const TaskSpec &spec);
 TaskSpec make_task_spec_snapshot(const TaskSpec &spec);
 
+enum class ShuffleFormat { Parquet, DuckDB };
+
 struct OutputFile {
     uint32_t partition = 0;
     std::filesystem::path path;
@@ -118,7 +120,13 @@ struct OutputFile {
     uint64_t bytes = 0;
     uint32_t port = 0;
     std::string uri, sha256; // Closed immutable table candidate; never a filesystem::path URI.
+    // A packed Shuffle payload contains complete Parquet files in this order.
+    // Empty retains the ordinary single-file representation.
+    std::vector<uint64_t> parquet_parts;
+    ShuffleFormat format = ShuffleFormat::Parquet;
 };
+
+void validate_parquet_parts(const std::vector<uint64_t> &parts, uint64_t bytes);
 
 struct ResultManifest {
     TaskIdentity identity;

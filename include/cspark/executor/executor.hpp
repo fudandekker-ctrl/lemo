@@ -14,7 +14,7 @@
 #include <stdexcept>
 #include <string>
 
-namespace duckdb { class FileSystem; }
+namespace duckdb { class FileSystem; class BufferManager; }
 
 namespace cspark {
 namespace executor_detail { struct OutputFingerprintRegistry; }
@@ -58,6 +58,8 @@ public:
     DuckDBInstance(const DuckDBInstance &) = delete;
     DuckDBInstance &operator=(const DuckDBInstance &) = delete;
     ExecutorResources resources() const;
+    // Current usage reported by the database-owned Buffer Manager.
+    uint64_t memory_used() const;
     // Instance-wide SET. Serializes management updates, never holds a task connection lock.
     void configure(const ExecutorResources &);
 private:
@@ -66,6 +68,7 @@ private:
     friend class S3ResultWriter;
     friend class ParquetOutputWriter;
     duckdb_database database_ = nullptr;
+    duckdb::BufferManager *buffer_manager_ = nullptr;
     ExecutorResources resources_;
     // A failed SET/RESET may mutate engine configuration before throwing.
     bool spill_configuration_uncertain_ = false;
@@ -105,6 +108,7 @@ public:
     // Register an instance-owned native filesystem once; return the existing
     // filesystem for the same key. Storage owns its implementation and key.
     duckdb::FileSystem &register_file_system(const std::string &key, std::unique_ptr<duckdb::FileSystem> filesystem);
+    void detach_task_database(const std::string &alias);
     const DuckDBInstance *instance() const { return instance_.get(); }
     ExecutorResources resources() const { return instance_->resources(); }
     static std::string version();

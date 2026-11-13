@@ -3,7 +3,7 @@
 #include <filesystem>
 
 namespace cspark {
-// Worker-owned encoded payload storage, separate from DuckDB execution memory.
+// Worker-owned encoded payload storage with separate memory and disk limits.
 // Read handles retain exact content across memory -> disk residency changes.
 class ShuffleBlockStore final : public BlockSinkFactory {
 public:
@@ -17,8 +17,7 @@ public:
     std::shared_ptr<BlockSinkFactory> scoped(const std::filesystem::path &directory);
     uint64_t memory_used() const;
     uint64_t disk_used() const;
-    // Maintenance never changes output identity/validity. The explicit request
-    // is also used when foreground reservation sees memory pressure.
+    // Maintenance never changes output identity or validity.
     void request_spill();
     void wait_idle();
 private:

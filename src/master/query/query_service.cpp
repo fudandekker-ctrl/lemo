@@ -100,7 +100,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         explicit PlanDescription(std::shared_ptr<const ExecutionPlanSnapshot> plan) : plan_(std::move(plan)) {}
         std::string text() const {
             std::call_once(render_once_, [&] {
-                description_ = describe_plan(*plan_).substr(0,32768);
+                description_ = describe_plan(*plan_,32768);
                 plan_.reset();
             });
             return description_;
@@ -860,7 +860,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                             };
                             auto remote=std::make_shared<RemoteCursor>();remote->files=q.remote_files;
                             remote->descriptor={q.key,q.result_schema,limits};remote->id=cursor_id;
-                            remote->timeout=std::max(3000,options.task_timeout_ms);
+                            remote->timeout=std::max(3000,options.task_timeout_ms ? options.task_timeout_ms : NetworkOptions{}.task_timeout_ms);
                             remote->resolve=[this](RemoteResultFile file){return current_result_owner(std::move(file));};
                             q.cursor=std::make_shared<ResultCursor>(remote->descriptor,
                                 [remote](uint64_t sequence,const CancellationContext &cancelled){return remote->fetch(sequence,cancelled);},[remote]{remote->close();});
@@ -1013,6 +1013,26 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 response->set_result(std::move(result));
             });
         },RpcDispatch::Control);
+    }
+    grpc::ServerUnaryReactor *ShuffleMetadata(grpc::CallbackServerContext *context,
+        const wire::ShuffleMetadataRequest *request,wire::ShuffleMetadataPage *response) override {
+        return server->dispatch(context,[this,request,response] {
+            require(request->count() && request->count() <= 128,"invalid Shuffle metadata page size");
+            std::shared_ptr<NetworkCoordinator> execution;
+            {
+                std::lock_guard<std::mutex> guard(mutex);
+                require(!stopping,"Coordinator stopping");
+                for (const auto &entry : queries) if (entry.second->execution &&
+                    entry.second->execution->query_id() == request->query()) {
+                    execution = entry.second->execution; break;
+                }
+            }
+            require(bool(execution),"unknown/retired Shuffle query");
+            ShuffleMetadataRequest call{request->query(),protobuf::from_wire(request->read()),request->offset(),request->count()};
+            const auto page = execution->shuffle_metadata(call);
+            response->set_snapshot(page.snapshot); response->set_offset(page.offset); response->set_total(page.total);
+            for (const auto &block : page.blocks) *response->add_blocks() = protobuf::to_wire(block);
+        });
     }
     grpc::ServerUnaryReactor *ExplainPlan(grpc::CallbackServerContext *context,
         const wire::PlanExplanationRequest *request,wire::PlanExplanationResponse *response) override {
@@ -1363,7 +1383,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             auto hooks=scheduling_queue.scheduling(q->ticket,registry.scheduling());
             hooks.trace_parent=q->trace_parent;
             auto execution=[&] { StartupTrace timing("master","query.coordinator_create");
-                return std::make_shared<NetworkCoordinator>(root/q->id,options,std::move(hooks),task_scheduler,root/".query-logs"); }();
+                auto execution_options = options; execution_options.shuffle_metadata_endpoint = server->endpoint();
+                return std::make_shared<NetworkCoordinator>(root/q->id,execution_options,std::move(hooks),task_scheduler,root/".query-logs"); }();
 
             execution->attach_lifecycle(compiled.lifecycle);
             if (writing) execution->attach_table_attempt_observer(writing->table_attempt);

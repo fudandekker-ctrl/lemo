@@ -152,8 +152,13 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
         std::atomic<bool> cancelled{false};
         FileStream(Impl &server, const wire::ArtifactRequest &request)
             : owner(server), key(request.key()), remaining(request.expected_bytes()), total(remaining) {
-            if (owner.active_files.fetch_add(1) >= 36 || owner.stopping) {
-                Finish({grpc::StatusCode::RESOURCE_EXHAUSTED, "too many artifact streams or stopping"});
+            const auto active=owner.active_files.fetch_add(1);
+            if (owner.stopping) {
+                Finish({grpc::StatusCode::UNAVAILABLE, "artifact server stopping"});
+                return;
+            }
+            if (active >= 36) {
+                Finish({grpc::StatusCode::RESOURCE_EXHAUSTED, "too many artifact streams"});
                 return;
             }
             schedule(true);
@@ -231,7 +236,15 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
         }
         void OnWriteDone(bool ok) override {
             if (!ok) { Finish({grpc::StatusCode::CANCELLED, "artifact stream closed"}); return; }
-            try {if(cursor<buffered.size())write_buffered();else schedule(false);}
+            try {
+                if(cursor<buffered.size())write_buffered();
+                else if(!remaining) {
+                    // No more disk work. Publish stream completion directly
+                    // after the last successful write, outside the file queue.
+                    ++owner.files_sent;owner.bytes_sent.fetch_add(total);
+                    Finish(grpc::Status::OK);
+                } else schedule(false);
+            }
             catch(const std::exception &error){Finish({grpc::StatusCode::INTERNAL,error.what()});}
         }
         void OnCancel() override { cancelled = true; }

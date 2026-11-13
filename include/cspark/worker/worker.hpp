@@ -4,6 +4,7 @@
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/protocol/worker_resources.hpp"
 #include <filesystem>
+#include <utility>
 
 namespace cspark {
 struct MaterializedShuffleBlock;
@@ -28,6 +29,9 @@ public:
     bool remote_results_pending() const;
     bool remote_results_drained(const std::string &) const;
     WorkerResourceConfig configuration() const;
+    void request_output_spill();
+    void reclaim_output_memory();
+    std::pair<uint64_t, uint64_t> memory_usage() const;
     void configure(const WorkerResourceConfig &resources);
     static WorkerResourceConfig environment_configuration();
 private:

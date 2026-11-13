@@ -50,6 +50,12 @@ std::string broadcast_version(const RemoteTask &task, const BroadcastObject &obj
         out << ' ' << std::quoted(remote_task_key(block.producer)) << ' ' << std::quoted(block.incarnation)
             << ' ' << block.port << ' ' << block.partition << ' ' << task.files[block.input].bytes
             << ' ' << std::quoted(task.input_sha256.at(block.input));
+        const auto &parts = task.files[block.input].parquet_parts;
+        if (task.files[block.input].format == ShuffleFormat::DuckDB) out << " format duckdb";
+        if (!parts.empty()) {
+            out << " parts " << parts.size();
+            for (const auto size : parts) out << ' ' << size;
+        }
     }
     if(!object.empty_blocks.empty()) {
         out << " empty_blocks " << object.empty_blocks.size();
@@ -67,6 +73,24 @@ namespace {
 // envelope here; decoding must not serialize the checked computation again.
 void validate_remote_envelope(const RemoteTask &task) {
     validate_scan_key_domains(task.scan_keys, task.spec);
+    require(task.shuffle_reads.size() <= 10000, "too many shared Shuffle reads");
+    std::set<uint32_t> shared_inputs;
+    for (const auto &read : task.shuffle_reads) {
+        require(read.input < task.spec.inputs.size() && shared_inputs.insert(read.input).second,
+            "invalid/duplicate shared Shuffle input");
+        const auto &input = task.spec.inputs[read.input];
+        require(input.empty && input.uri.empty() && input.path.empty() && !input.range,
+            "shared Shuffle requires a typed logical placeholder");
+        require(read.tracker.port && !read.tracker.host.empty() && read.exchange &&
+            read.snapshot.size() == 64 && read.snapshot.find_first_not_of("0123456789abcdef") == std::string::npos,
+            "invalid shared Shuffle snapshot identity");
+        require(read.map_begin < read.map_end && read.map_end <= 65536 &&
+            read.bucket_begin < read.bucket_end && read.bucket_end <= 10000,
+            "invalid shared Shuffle range");
+        require(!task.input_sha256.count(read.input) && !task.broadcast_inputs.count(read.input),
+            "shared Shuffle cannot also bind a concrete input");
+    }
+
     require(task.files.size() == task.spec.inputs.size(), "input reference count mismatch");
     const auto key = remote_task_key(task.spec.identity);
     for (const auto &port : task.spec.output_ports) {
@@ -126,6 +150,13 @@ void validate_remote_envelope(const RemoteTask &task) {
     if(!task.broadcasts.empty())require(covered.size()==task.broadcast_inputs.size(), "incomplete broadcast objects");
     for (size_t i = 0; i < task.files.size(); ++i) {
         const auto &file = task.files[i];
+        validate_parquet_parts(file.parquet_parts, file.bytes);
+        if (file.format == ShuffleFormat::DuckDB)
+            require(file.parquet_parts.empty() && file.bytes && task.spec.inputs[i].uri.empty() &&
+                    !task.spec.inputs[i].empty, "invalid native Shuffle input");
+        if (!file.parquet_parts.empty() || file.format == ShuffleFormat::DuckDB)
+            require(file.origin == InputOrigin::ExchangeOutput && !task.spec.inputs[i].range,
+                    "multipart input requires a whole Shuffle block");
         if (!task.spec.inputs[i].uri.empty() || task.spec.inputs[i].empty) {
             require(file.key.empty() && !file.owner.port && !file.bytes && file.fallback_key.empty() && !file.fallback.port && file.origin == InputOrigin::Unknown,
                     "object input cannot carry network source");
@@ -166,14 +197,19 @@ void write_remote_task(std::ostringstream &out,const RemoteTask &task,
     const std::function<void(std::ostringstream &)> &spec,
     const std::function<void(std::ostringstream &,size_t,const BroadcastObject &,bool)> &broadcast_body = {}) {
     validate_remote_envelope(task);
-    const bool scan_v11 = !task.scan_keys.empty();
+    const bool formatted = std::any_of(task.files.begin(), task.files.end(),
+        [](const auto &file) { return file.format != ShuffleFormat::Parquet; });
+    const bool multipart = formatted || std::any_of(task.files.begin(), task.files.end(),
+        [](const auto &file) { return !file.parquet_parts.empty(); });
+    const bool shared_v12 = multipart || !task.shuffle_reads.empty();
+    const bool scan_v11 = shared_v12 || !task.scan_keys.empty();
     const bool objects_v9 = scan_v11 || !task.broadcasts.empty();
     const bool objects_v10=scan_v11 || std::any_of(task.broadcasts.begin(),task.broadcasts.end(),[](const auto &object){return !object.empty_blocks.empty();});
     const bool verified = objects_v9 || !task.input_sha256.empty();
     const bool broadcast = !task.broadcast_inputs.empty();
     const bool classified = verified || broadcast || !task.registration.empty() || std::any_of(task.files.begin(), task.files.end(), [](const auto &file) { return file.origin != InputOrigin::Unknown; });
     const bool objects = classified || std::any_of(task.spec.inputs.begin(), task.spec.inputs.end(), [](const auto &input) { return !input.uri.empty() || input.empty; });
-    out << "CSPARK_REMOTE " << (scan_v11 ? 11 : objects_v10 ? 10 : objects_v9 ? 9 : verified ? 8 : broadcast ? 7 : (!task.registration.empty() ? 5 : (classified ? 4 : (objects ? 2 : 1)))) << '\n';
+    out << "CSPARK_REMOTE " << (formatted ? 14 : multipart ? 13 : shared_v12 ? 12 : scan_v11 ? 11 : objects_v10 ? 10 : objects_v9 ? 9 : verified ? 8 : broadcast ? 7 : (!task.registration.empty() ? 5 : (classified ? 4 : (objects ? 2 : 1)))) << '\n';
     spec(out);out << '\n' << task.files.size() << '\n';
     for (size_t i = 0; i < task.files.size(); ++i) {
         const auto &file = task.files[i];
@@ -183,7 +219,13 @@ void write_remote_task(std::ostringstream &out,const RemoteTask &task,
         if (objects) out << "file ";
         if (classified) out << (file.origin == InputOrigin::ExchangeOutput ? "exchange " : "unknown ");
         out << std::quoted(file.owner.str()) << ' ' << std::quoted(file.key) << ' ' << file.bytes << ' '
-            << std::quoted(file.fallback_key.empty() ? "" : file.fallback.str()) << ' ' << std::quoted(file.fallback_key) << '\n';
+            << std::quoted(file.fallback_key.empty() ? "" : file.fallback.str()) << ' ' << std::quoted(file.fallback_key);
+        if (formatted) out << ' ' << static_cast<unsigned>(file.format);
+        if (multipart) {
+            out << ' ' << file.parquet_parts.size();
+            for (const auto size : file.parquet_parts) out << ' ' << size;
+        }
+        out << '\n';
     }
     if (classified) out << "has_publication 0\n";
     if (verified || broadcast || !task.registration.empty())
@@ -209,6 +251,14 @@ void write_remote_task(std::ostringstream &out,const RemoteTask &task,
         }
     }
     if(scan_v11) out << "scan_keys " << std::quoted(encode_scan_key_domains(task.scan_keys)) << '\n';
+    if (shared_v12) {
+        out << "shuffle_reads " << task.shuffle_reads.size() << '\n';
+        for (const auto &read : task.shuffle_reads)
+            out << read.input << ' ' << std::quoted(read.tracker.str()) << ' ' << std::quoted(read.snapshot)
+                << ' ' << read.stage << ' ' << read.port << ' ' << read.exchange
+                << ' ' << read.map_begin << ' ' << read.map_end
+                << ' ' << read.bucket_begin << ' ' << read.bucket_end << ' ' << read.broadcast << '\n';
+    }
 }
 } // namespace
 std::string encode_remote_task(const RemoteTask &task) {
@@ -246,7 +296,11 @@ TaskReplayProof make_task_replay(const RemoteTask &task,const TaskReplayShare &s
 RemoteTask decode_remote_task(const std::string &text) {
     std::istringstream in(text);
     std::string name, version, count;
-    require(bool(in >> name >> version) && name == "CSPARK_REMOTE" && (version == "1" || version == "2" || version == "4" || version == "5" || version == "7" || (version == "8" || version == "9" || (version == "10" || version == "11"))), "unsupported remote task");
+    require(bool(in >> name >> version) && name == "CSPARK_REMOTE", "invalid remote task header");
+    const bool formatted = version == "14";
+    const bool multipart = formatted || version == "13";
+    if (multipart) version = "12";
+    require((version == "1" || version == "2" || version == "4" || version == "5" || version == "7" || (version == "8" || version == "9" || (version == "10" || (version == "11" || version == "12")))), "unsupported remote task");
     RemoteTask task;
     task.spec = decode_task_spec(quoted(in));
     require(bool(in >> count), "missing input count");
@@ -262,7 +316,7 @@ RemoteTask decode_remote_task(const std::string &text) {
             require(kind == "file" && task.spec.inputs[i].uri.empty() && !task.spec.inputs[i].empty, "invalid file marker");
         } else require(task.spec.inputs[i].uri.empty() && !task.spec.inputs[i].empty, "object input requires remote v2");
         RemoteFile file;
-        if (version == "4" || version == "5" || version == "7" || (version == "8" || version == "9" || (version == "10" || version == "11"))) {
+        if (version == "4" || version == "5" || version == "7" || (version == "8" || version == "9" || (version == "10" || (version == "11" || version == "12")))) {
             std::string origin; in >> origin;
             require(origin == "exchange" || origin == "unknown", "retired or invalid input origin");
             file.origin = origin == "exchange" ? InputOrigin::ExchangeOutput : InputOrigin::Unknown;
@@ -275,15 +329,29 @@ RemoteTask decode_remote_task(const std::string &text) {
         auto fallback = quoted(in);
         file.fallback_key = quoted(in);
         if (!fallback.empty()) file.fallback = Endpoint::parse(fallback);
+        if (formatted) {
+            std::string format;
+            require(bool(in >> format), "missing Shuffle format");
+            file.format = static_cast<ShuffleFormat>(integer(format, 1));
+        }
+        if (multipart) {
+            std::string count;
+            require(bool(in >> count), "missing Parquet part count");
+            for (auto n = integer(count, 10000); n; --n) {
+                std::string part;
+                require(bool(in >> part), "missing Parquet part size");
+                file.parquet_parts.push_back(integer(part, UINT64_MAX));
+            }
+        }
         task.files.push_back(std::move(file));
     }
-    if (version == "4" || version == "5" || version == "7" || (version == "8" || version == "9" || (version == "10" || version == "11"))) {
+    if (version == "4" || version == "5" || version == "7" || (version == "8" || version == "9" || (version == "10" || (version == "11" || version == "12")))) {
         std::string marker, flag; in >> marker >> flag;
         require(marker == "has_publication" && flag == "0", "retired or invalid publication flag");
     }
-    if (version == "5" || version == "7" || (version == "8" || version == "9" || (version == "10" || version == "11"))) {
+    if (version == "5" || version == "7" || (version == "8" || version == "9" || (version == "10" || (version == "11" || version == "12")))) {
         std::string marker; in >> marker; require(marker == "registration", "missing cluster registration");
-        task.registration = quoted(in); require(((version == "7" || (version == "8" || version == "9" || (version == "10" || version == "11"))) && task.registration.empty()) || valid_key(task.registration), "invalid cluster registration");
+        task.registration = quoted(in); require(((version == "7" || (version == "8" || version == "9" || (version == "10" || (version == "11" || version == "12")))) && task.registration.empty()) || valid_key(task.registration), "invalid cluster registration");
     }
     if (version == "7") {
         std::string marker, size; in >> marker >> size;
@@ -295,7 +363,7 @@ RemoteTask decode_remote_task(const std::string &text) {
             require(task.broadcast_inputs.emplace(value, quoted(in)).second, "duplicate broadcast index");
         }
     }
-    if ((version == "8" || version == "9" || (version == "10" || version == "11"))) {
+    if ((version == "8" || version == "9" || (version == "10" || (version == "11" || version == "12")))) {
         for (const auto &marker : {"input_sha256", "cache_inputs"}) {
             std::string name, count; require(bool(in >> name >> count) && name == marker, "missing input digest map");
             auto &values = name == "input_sha256" ? task.input_sha256 : task.broadcast_inputs;
@@ -311,10 +379,10 @@ RemoteTask decode_remote_task(const std::string &text) {
             require(task.files[i].origin!=InputOrigin::ExchangeOutput || task.input_sha256.count(static_cast<uint32_t>(i)),
                 "selected Exchange input lacks digest");
     } else task.input_sha256 = task.broadcast_inputs;
-    if(version=="9" || version=="10" || version=="11") {
+    if(version=="9" || version=="10" || (version=="11" || version=="12")) {
         const auto number=[&](uint64_t maximum) {std::string n;require(bool(in>>n),"missing broadcast field");return integer(n,maximum);};
         std::string marker;require(bool(in>>marker) && marker=="broadcast_objects","missing broadcast objects");
-        const auto count=number(128);require(count>0 || version=="11","empty broadcast objects");
+        const auto count=number(128);require(count>0 || (version=="11" || version=="12"),"empty broadcast objects");
         for(uint64_t i=0;i<count;++i) {
             BroadcastObject object;object.id=quoted(in);object.version=quoted(in);object.port=number(UINT32_MAX);
             for(uint64_t n=number(10000);n;--n) {
@@ -326,7 +394,7 @@ RemoteTask decode_remote_task(const std::string &text) {
                 b.producer.task_id=number(UINT32_MAX);b.producer.attempt_id=number(UINT32_MAX);b.incarnation=quoted(in);
                 b.port=number(UINT32_MAX);b.partition=number(UINT32_MAX);object.blocks.push_back(std::move(b));
             }
-            if(version=="10" || version=="11")for(uint64_t n=number(10000);n;--n) {
+            if(version=="10" || (version=="11" || version=="12"))for(uint64_t n=number(10000);n;--n) {
                 BroadcastBlock b;b.input=number(UINT32_MAX);b.producer.query_id=quoted(in);b.producer.stage_id=number(UINT32_MAX);
                 b.producer.task_id=number(UINT32_MAX);b.producer.attempt_id=number(UINT32_MAX);b.incarnation=quoted(in);
                 b.port=number(UINT32_MAX);b.partition=number(UINT32_MAX);object.empty_blocks.push_back(std::move(b));
@@ -334,7 +402,21 @@ RemoteTask decode_remote_task(const std::string &text) {
             task.broadcasts.push_back(std::move(object));
         }
     }
-    if(version=="11") { require(bool(in >> name) && name=="scan_keys", "missing scan keys"); task.scan_keys=decode_scan_key_domains(quoted(in)); }
+    if((version=="11" || version=="12")) { require(bool(in >> name) && name=="scan_keys", "missing scan keys"); task.scan_keys=decode_scan_key_domains(quoted(in)); }
+    if (version == "12") {
+        require(bool(in >> name) && name == "shuffle_reads", "missing shared Shuffle reads");
+        const auto number = [&](uint64_t maximum) { std::string text; require(bool(in >> text),"missing shared Shuffle field"); return integer(text,maximum); };
+        const auto count = number(10000); require(count || multipart,"empty shared Shuffle reads");
+        for (uint64_t i = 0; i < count; ++i) {
+            RemoteShuffleRead read;
+            read.input = number(UINT32_MAX); read.tracker = Endpoint::parse(quoted(in)); read.snapshot = quoted(in);
+            read.stage = number(UINT32_MAX); read.port = number(UINT32_MAX); read.exchange = number(UINT32_MAX);
+            read.map_begin = number(65536); read.map_end = number(65536);
+            read.bucket_begin = number(10000); read.bucket_end = number(10000);
+            read.broadcast = number(1);
+            task.shuffle_reads.push_back(std::move(read));
+        }
+    }
     finish(in);
     validate_remote_envelope(task);
     return task;
@@ -343,6 +425,7 @@ RemoteTask decode_remote_task(const std::string &text) {
 RemoteTask make_remote_task_snapshot(RemoteTask task) {
     task.spec = make_task_spec_snapshot(task.spec);
     validate_remote_envelope(task);
+    for (auto &read : task.shuffle_reads) read.tracker=Endpoint::parse(read.tracker.str());
     // Match the Remote decoder's canonical values and endpoint checks. Source
     // placeholders and absent fallbacks have no serialized endpoint fields.
     for (size_t i = 0; i < task.files.size(); ++i) {
@@ -383,10 +466,17 @@ void validate_task_failure(const TaskFailure &failure) {
     switch(failure.category) {
     case TaskFailureCategory::Execution:
     case TaskFailureCategory::Infrastructure:
-        require(!failure.input,"non-fetch failure carries input identity");break;
+        require(!failure.input && !failure.shuffle,"non-fetch failure carries input identity");break;
     case TaskFailureCategory::Fetch:
         require(failure.input && *failure.input<10000,"fetch failure requires input identity");break;
     default: throw std::invalid_argument("invalid task failure category");
+    }
+    if (failure.shuffle) {
+        const auto &block = *failure.shuffle;
+        require(failure.category == TaskFailureCategory::Fetch && block.snapshot.size() == 64 &&
+            block.snapshot.find_first_not_of("0123456789abcdef") == std::string::npos && valid_key(block.incarnation),
+            "invalid shared Shuffle failure identity");
+        (void)remote_task_key(block.producer);
     }
     if(failure.engine) {
         require(failure.category==TaskFailureCategory::Execution,"non-execution failure carries engine diagnostic");

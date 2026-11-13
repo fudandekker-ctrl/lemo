@@ -1,4 +1,5 @@
 #include "cspark/common/rpc_trace.hpp"
+#include <algorithm>
 #include "cspark/worker/client.hpp"
 #include "cspark/common/cancellation.hpp"
 #include "../transport/grpc_detail.hpp"
@@ -133,6 +134,38 @@ wire::ResultLeaseRequest lease_request(const std::string &incarnation, const std
 
 }
 NetworkClient::NetworkClient(Endpoint endpoint, int timeout_ms) : RpcClient(std::move(endpoint), timeout_ms) {}
+ShuffleMetadataPage NetworkClient::shuffle_metadata(const ShuffleMetadataRequest &request,
+    const std::function<void()> &check_cancelled) {
+    if (check_cancelled) check_cancelled();
+    if (!request.count || request.count > 128 || request.read.map_begin >= request.read.map_end ||
+        request.read.bucket_begin >= request.read.bucket_end) throw std::invalid_argument("invalid Shuffle metadata request");
+    wire::ShuffleMetadataRequest call;
+    call.set_query(request.query); *call.mutable_read() = protobuf::to_wire(request.read);
+    call.set_offset(request.offset); call.set_count(request.count);
+    wire::ShuffleMetadataPage reply;
+    unary(endpoint_,timeout_ms_,[&](auto channel,auto &context) {
+        return wire::Cluster::NewStub(channel)->ShuffleMetadata(&context,call,&reply);
+    });
+    if (check_cancelled) check_cancelled();
+    const auto maps = uint64_t(request.read.map_end-request.read.map_begin);
+    const auto total = maps*(request.read.bucket_end-request.read.bucket_begin);
+    if (request.offset > total || reply.snapshot() != request.read.snapshot || reply.offset() != request.offset ||
+        reply.total() != total || uint64_t(reply.blocks_size()) != std::min<uint64_t>(request.count,total-request.offset))
+        throw NetworkError("incomplete or foreign Shuffle metadata page");
+    ShuffleMetadataPage result{reply.snapshot(),reply.offset(),reply.total(),{}};
+    for (const auto &item : reply.blocks()) {
+        auto block = protobuf::from_wire(item);
+        const auto ordinal = request.offset+result.blocks.size();
+        if (block.identity.snapshot != request.read.snapshot || block.identity.producer.query_id != request.query ||
+            block.identity.producer.stage_id != request.read.stage || block.identity.port != request.read.port ||
+            block.identity.bucket != request.read.bucket_begin+ordinal/maps || block.identity.incarnation.empty() ||
+            block.sha256.size() != 64 || block.sha256.find_first_not_of("0123456789abcdef") != std::string::npos ||
+            (!block.empty && (block.file.origin != InputOrigin::ExchangeOutput || !block.file.owner.port || block.file.key.empty())))
+            throw NetworkError("invalid selected Shuffle block metadata");
+        result.blocks.push_back(std::move(block));
+    }
+    return result;
+}
 WorkerCapacity NetworkClient::capacity(const std::string &incarnation) {
     auto result=protobuf::from_wire(call_worker<wire::WorkerCapacity>(endpoint_,timeout_ms_,session_request<wire::WorkerSession>(incarnation),&wire::Worker::Stub::Capacity));
     require(result.slots && result.slots<=10000 && result.running<=10000 && result.queued<=10000,"invalid capacity");
@@ -161,6 +194,14 @@ void NetworkClient::submit(const std::string &incarnation, const RemoteTask &tas
     validate_task_spec(task.spec);
     validate_scan_key_domains(task.scan_keys,task.spec);
     const auto capabilities=inventory(incarnation);
+    if (capabilities.remote_protocol < 14 && std::any_of(task.files.begin(), task.files.end(),
+        [](const auto &file) { return file.format == ShuffleFormat::DuckDB; }))
+        throw WorkerCapabilityError("Worker lacks native Shuffle format support");
+    if (capabilities.remote_protocol<13 && std::any_of(task.files.begin(),task.files.end(),
+        [](const auto &file) { return !file.parquet_parts.empty(); }))
+        throw WorkerCapabilityError("Worker lacks multipart Shuffle protocol");
+    if(!task.shuffle_reads.empty() && capabilities.remote_protocol<12)
+        throw WorkerCapabilityError("Worker lacks shared Shuffle dependency protocol");
     if(!task.broadcasts.empty() && capabilities.remote_protocol<9)
         throw WorkerCapabilityError("Worker does not support Broadcast objects");
     if(capabilities.remote_protocol<10 && std::any_of(task.broadcasts.begin(),task.broadcasts.end(),[](const auto &object){return !object.empty_blocks.empty();}))
@@ -462,6 +503,14 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
                             inventory.memory_bytes && inventory.active_attempts.size() <= 4096, "invalid inventory");
                         validate_worker_resources(inventory.resource_config);
                         if(inventory.scan_preparation_protocol!=1) {self->scan_preparation=false;self->request.mutable_task()->clear_scan_keys();}
+                        if (inventory.remote_protocol < 14 && std::any_of(self->request.task().files().begin(),
+                            self->request.task().files().end(), [](const auto &file) { return file.shuffle_format() != 0; }))
+                            throw WorkerCapabilityError("Worker lacks native Shuffle format support");
+                        if (inventory.remote_protocol<13 && std::any_of(self->request.task().files().begin(),
+                            self->request.task().files().end(),[](const auto &file) { return file.parquet_parts_size()!=0; }))
+                            throw WorkerCapabilityError("Worker lacks multipart Shuffle protocol");
+                        if(self->request.task().shuffle_reads_size() && inventory.remote_protocol<12)
+                            throw WorkerCapabilityError("Worker lacks shared Shuffle dependency protocol");
                         if(self->request.task().broadcasts_size() && inventory.remote_protocol<9)
                             throw WorkerCapabilityError("Worker does not support Broadcast objects");
                         if(inventory.remote_protocol<10 && std::any_of(self->request.task().broadcasts().begin(),self->request.task().broadcasts().end(),
@@ -538,12 +587,25 @@ std::future<int> NetworkClient::submit_async(const std::string &incarnation, con
 }
 std::future<int> NetworkClient::submit_registered_async(const std::string &incarnation,
     const std::string &registration, uint32_t task_protocol, const RemoteTask &task,
-    std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, uint32_t scan_preparation_protocol, std::shared_ptr<TaskDefinitionState> definitions, std::chrono::steady_clock::time_point until, bool broadcast_metadata) {
+    std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, uint32_t scan_preparation_protocol, std::shared_ptr<TaskDefinitionState> definitions, std::chrono::steady_clock::time_point until, bool broadcast_metadata, uint32_t remote_protocol) {
     require(!incarnation.empty() && valid_key(registration) && task.registration == registration,
         "registered Task session mismatch");
     if (!task_protocol || task_protocol > WorkerInventory{}.task_protocol ||
         !task_protocol_compatible(task.spec, task_protocol))
         throw WorkerCapabilityError("registered Worker does not support Task protocol");
+    if (std::any_of(task.files.begin(), task.files.end(), [](const auto &file) { return file.format == ShuffleFormat::DuckDB; })) {
+        if (!remote_protocol)
+            return start_submit_async(incarnation,task,std::move(acquire),std::move(completed),true,scan_preparation_protocol==1);
+        if (remote_protocol < 14) throw WorkerCapabilityError("Worker lacks native Shuffle format support");
+    }
+    if (std::any_of(task.files.begin(),task.files.end(),[](const auto &file) { return !file.parquet_parts.empty(); })) {
+        if (!remote_protocol)
+            return start_submit_async(incarnation,task,std::move(acquire),std::move(completed),true,scan_preparation_protocol==1);
+        if (remote_protocol<13) throw WorkerCapabilityError("Worker lacks multipart Shuffle protocol");
+    }
+    if (!task.shuffle_reads.empty() && !remote_protocol)
+        return start_submit_async(incarnation,task,std::move(acquire),std::move(completed),true,scan_preparation_protocol==1);
+    if (!task.shuffle_reads.empty() && remote_protocol < 12) throw WorkerCapabilityError("Worker lacks shared Shuffle dependency protocol");
     return start_submit_async(incarnation, task, std::move(acquire), std::move(completed), false, scan_preparation_protocol==1,std::move(definitions),until,broadcast_metadata);
 }
 std::future<int> NetworkClient::start_submit_async(const std::string &incarnation, const RemoteTask &task,

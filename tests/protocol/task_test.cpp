@@ -1296,6 +1296,18 @@ int main() {
         require(result.identity==task.identity && result.outputs.size()==1 && result.outputs[0].rows==1,"native task result mismatch");
         validate_result_layout(task,result);
         require(encode_result_manifest(decode_result_manifest(encode_result_manifest(result)))==encode_result_manifest(result),"native result roundtrip");
+        auto native_block = result.outputs.front();
+        native_block.format = ShuffleFormat::DuckDB;
+        auto native_result = result;
+        native_result.outputs.front() = native_block;
+        require(decode_result_manifest(encode_result_manifest(native_result)).outputs.front().format ==
+            ShuffleFormat::DuckDB, "native result format lost in manifest");
+        require(protobuf::from_wire(protobuf::to_wire(native_result)).outputs.front().format ==
+            ShuffleFormat::DuckDB, "native result format lost on wire");
+        RemoteFile native_file{{"127.0.0.1", 12001}, "native-shuffle", native_block.bytes,
+            {}, "", InputOrigin::ExchangeOutput, {}, ShuffleFormat::DuckDB};
+        require(protobuf::from_wire(protobuf::to_wire(native_file)).format == ShuffleFormat::DuckDB,
+            "native Shuffle input format lost on wire");
         std::cout << "PASS native Task/Remote/Result and retired computation rejection\n";
         return 0;
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}

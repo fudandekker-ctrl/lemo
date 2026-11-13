@@ -45,6 +45,7 @@ struct NativeFileInput {
     };
     std::vector<KeyDomain> key_domains;
     Schema parquet_read_schema; // Explicit Iceberg IDs, independent of intermediate field identities.
+    std::map<std::string, std::string> native_catalogs;
 };
 struct NativeTaskOutputSink {
     std::function<void(duckdb::DataChunk &)> append;

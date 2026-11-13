@@ -39,6 +39,10 @@ master 组合入口创建服务生命周期的 `NativePlanningRuntime`，同时�
 
 配对通过既有 Stage/Task/Shuffle 选中输出交接，每个 Task 只消费一个左逻辑分区和一个右逻辑分区；一个逻辑分区可含多个选中块。全图校验左右块域完整、左分组不重叠、每组配对右域恰好一次。沿用已有 Attempt 选择、输入失效恢复和取消，未引入新调度状态或公共阶段。原生格式53/Task64明确区分该合同与完整复制；局部完整谓词及算法由 DuckDB 执行。配对数和输入重复读取可能增加，不承诺总比较量、网络量或运行时间下降。
 
+
+<a id="sf1000-q2-task-input-validation"></a>
+SF1000 Q2 共享依赖验证：表达式 build 等值键及共享读取采用通用机制，[原输入的只规划证据](../../runs/q2-shared-dependency-verification-20261110/report.html)已通过内部图和快照容量校验。仍为9个Stage、2308个Task、Hash Join节点ID为25，无Cartesian；输入记录528131→4612、单Task最大1282→3。原SQL、1281个HDFS文件、256分区、AQE开启、0 Worker，未改变上限。Stage21的1280 maps×256 buckets保留真实读取关系，但256个reduce共保存768条范围记录。当前完整EXPLAIN已按[有界Stage/Exchange摘要](../reference/protocols/execution-plan.md#explain-display-boundary)实现，并在[新只规划验收](../../runs/q2-explain-summary-verification-20261110/report.html)无错误返回11646字节；未执行Q2数据计算，也未复核Q4。
+
 上游依据：Spark 4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `CartesianRDD::getPartitions/getDependencies/compute`、`CartesianProductExec::doExecute` 与 `JoinSuite` 关闭自动广播的非等值 INNER/外连接选择测试。采用分区配对与完整谓词语义；不移植 UnsafeCartesianRDD 的 JVM 行缓冲。实际读取 DuckDB v2.0.0 `physical_cross_product.cpp`、`physical_blockwise_nl_join.cpp`、`physical_nested_loop_join.cpp` 的 Sink/Finalize/ExecuteInternal 和 `test/sql/join/cross_product/test_cross_product.test`，局部缓存、NULL 与空输入仍由原生引擎负责；未运行上游测试，未声称所有局部 Join 算法都有相同 spill 能力。
 
 
@@ -56,7 +60,7 @@ DuckDB 已生成的 export / Join / combine_aggr / finalize 保留原生表达�
 
 #### 自动 map 端聚合与最终合并
 
-`state_aggregates` 默认开启。普通 LogicalAggregate 逐个核对原生状态类型完整、combine 回调及成对 export/import 回调，选择显式 Partial → 必要 Exchange → Merge → Final；资格不足保留合法 Complete，不以函数名白名单或 SQL 文本选路。关闭开关只停止该选择，不省略完整组输入准备。原生已经导出的状态继续遵守原完整域，不能根据返回类型推断 Partial。FILTER 留在 Partial 的原调用中，Merge 不再应用输入过滤；DISTINCT 先由固定 DuckDB 的去重分支改写，剩余 DISTINCT 调用不能直接导出并合并局部状态。
+`state_aggregates` 默认开启。普通 LogicalAggregate 逐个核对原生状态类型完整、combine 回调及成对 export/import 回调，选择显式 Partial → 必要 Exchange → Merge → Final；资格不足保留合法 Complete，不以函数名白名单或 SQL 文本选路。关闭开关只停止该选择，不省略完整组输入准备。已含状态导出的普通非空分组也逐项核对状态类型、合并能力和输出布局。合格时在生产分区上导出状态，按原分组键汇合后合并，逐列保留原来的状态输出或最终化为原标量。资格不足时按原完整组合同执行。FILTER 留在 Partial 的原调用中，Merge 不再应用输入过滤；DISTINCT 先由固定 DuckDB 的去重分支改写，剩余 DISTINCT 调用不能直接导出并合并局部状态。
 
 分组键先沿已有键物化得到值；每个 map 分区输出组键与状态，跨分区按完整键建立同组输入，再合并、最终化。全局聚合只汇集各 map 状态，最终单任务不集中原始输入。状态使用现有固定构建和完整类型身份的信封，DuckDB 执行状态导出/合并/最终化，不在本项目复制 SUM、AVG 或统计函数的状态公式。空输入、全 NULL、COUNT 的零值与 SUM 的 NULL 由原生状态保持。有限消费和可失败最终投影沿已有需求闭合规则，不能为了部分聚合提前求值被 LIMIT/OFFSET 抑制的表达式。
 
@@ -215,11 +219,11 @@ MARK 保留完整 build 的 NULL/空集状态，SINGLE 和 Scalar 保留多行�
 
 ### Join 计算等值键
 
-必需键物化也处理普通 comparison Join：从现有原生条件中选择一个普通等值或 `IS NOT DISTINCT FROM` 等值键，要求两侧类型（含 collation）相同、具有现有 Hash 合同，且各表达式只引用对应输入、非易变并由固定内核证明 `CanThrow()==false`。计算表达式进入对应子输入的投影，Join 与 Exchange 消费同一类型化中间列；原完整条件、残余比较和 Join 类型保留，输出投影隐藏内部键。此步骤独立于可选优化开关，不新增 Task 格式、不放宽片段字段或分区校验。
+必需键物化也处理普通 comparison Join：从现有原生条件中选择一个普通等值或 `IS NOT DISTINCT FROM` 等值键，要求两侧类型（含 collation）相同、具有现有 Hash 合同，且各表达式只引用对应输入、非易变、不含子查询。通常仍要求固定内核证明 `CanThrow()==false`；普通 Inner comparison Join 的原右侧 build 键在额外通过 `IsConsistent()` 后例外：固定 DuckDB HashJoin 在 probe 前完整计算右侧键，故允许保留可抛错表达式在其原右侧输入域物化。左侧 probe 键仍必须不可抛错，避免空 build 原本跳过的键被提前计算；其他 Join 族暂不扩大这项资格。计算表达式进入对应子输入的投影，Join 与 Exchange 消费同一类型化中间列；原完整条件、残余比较和 Join 类型保留，输出投影隐藏内部键。此步骤独立于可选优化开关，不新增 Task 格式、不放宽片段字段或分区校验。
 
-不能证明安全的表达式（包括内核判为可能抛错的窄化 CAST 和部分字符串函数）保留已有保守路径，避免 Shuffle 前求值在另一侧为空时引入额外错误。没有可提取等值键的 OR 条件不由此获得 Hash 能力。自动策略仍可选择广播或复用已有 Exchange；测试应验证合法分布及结果，不能固定要求两个 Hash Exchange。
+原 build 键的放行不是抹去异常：原表达式及其 `CanThrow` 属性保留，错误由 DuckDB 正常抛出；原输入子树的 Filter/Limit 位置不变，有限消费域仍经现有求值域闭合处理。probe 侧可抛错 CAST/算术、易变或跨作用域键，以及尚未证明的 Join 类型继续保留保守路径。没有可提取等值键的 OR 条件不由此获得 Hash 能力。自动策略仍可选择广播或复用已有 Exchange；测试应验证合法分布及结果，不能固定要求两个 Hash Exchange。
 
-源码依据为固定 DuckDB v2.0.0 `plan_comparison_join.cpp`、`physical_hash_join.cpp` 的左右表达式执行器，以及 `Expression::CanThrow`、`BoundFunctionExpression::CanThrow`、`BoundCastExpression::CastCanThrow`；核对 `test_complex_join_expr.test` 和 `iejoin/predicate_expressions.test` 的计算条件、残余条件及 Outer Join。分布式部分对照固定 Spark v4.0.1 [ExtractEquiJoinKeys](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/planning/patterns.scala)、[ShuffleExchangeExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/ShuffleExchangeExec.scala) 和 [JoinSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/JoinSuite.scala) 的计算键与残余条件。采用单侧等值键提取和按表达式值分区，保留 DuckDB 原生 NULL 安全比较，不迁入 Spark 的 NULL 键改写或 JVM 执行；额外保守限制可失败表达式，未运行上游测试。项目验证入口为 `pg_resident --case computed-join` 与 `native_physical_boundaries` 的键物化/编码合同。
+源码依据为固定 DuckDB v2.0.0 `plan_comparison_join.cpp`、`physical_hash_join.cpp` 的左右表达式执行器，以及 `Expression::CanThrow`、`BoundFunctionExpression::CanThrow`、`BoundCastExpression::CastCanThrow`；核对 `test_complex_join_expr.test` 和 `iejoin/predicate_expressions.test` 的计算条件、残余条件及 Outer Join。分布式部分对照固定 Spark v4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）[ExtractEquiJoinKeys](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/planning/patterns.scala)、[ShuffleExchangeExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/ShuffleExchangeExec.scala) 和 [JoinSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/JoinSuite.scala) 的计算键与残余条件。采用单侧等值键提取和按表达式值分区，保留 DuckDB 原生 NULL 安全比较，不迁入 Spark 的 NULL 键改写或 JVM 执行；采用固定 DuckDB v2.0.0（官方 tag 指向 `d54cbbe3df17e8e5ce68312f483b4155836112aa`）`PhysicalJoin::BuildJoinPipelines` 的 RHS build 依赖、`HashJoinLocalSinkState` 的 RHS 表达式执行器和 `PhysicalHashJoin::ExecuteInternal` 的空 build/probe 跳过边界；这项资格仅限普通 Inner 原 build 侧，不照搬 Spark 的双侧 Shuffle 提前求值。未运行上游测试。项目新增边界入口为 `native_expression_join_keys`；已有验证入口为 `pg_resident --case computed-join` 与 `native_physical_boundaries` 的键物化/编码合同。
 
 ### TopN 的局部候选与最终选择
 
@@ -1325,3 +1329,11 @@ Master 的 `NativePlanningRuntime` 与 Worker/执行器的 `DuckDBInstance` 在�
 服务实例和配置的隔离保持：一个 Master 仍向规划/分析会话注入同一 Runtime，各请求独立 Connection；Worker 共享模式仍使用其共享执行实例。独立服务的配置和引擎失效不互相传播，显式隔离执行模式不被强行改成共享。没有服务所有者的旧独立编译 API 在首次核验时，通过统一的短生命周期 standalone Runtime 捕获同一只读快照并立即释放，后续复用定义；这是保留独立 API 合同的后备，不能宣称这些入口也只使用调用者的实例。生产 Master/Worker 已在实例发布前捕获，不经过此后备。
 
 源码依据为固定 DuckDB 2.0.0 `range.cpp` 的内置函数注册、NULL/overflow 测试及既有标量函数身份核验合同。只调整固定定义的取得与所有权，不改变生成算法、聚合/窗口计算或恢复行为。捕获在实例启动时记录 `native.builtin_identity_capture`；须同时报告启动和查询边界，不能把初始化时机变化本身等同于节约相同工作。
+
+### 计划校验的输出域与容量
+
+Master 的生产输出完整性校验按 `(Stage, port)` 缓存每个生产 Task 的桶区间；合法性用身份和区间成员关系，完整性用所选坐标去重后的基数与域成员关系共同证明。按桶读取只比较该桶上的生产 Task 域，不构造全部 `Map×Reduce` 坐标集合。显式输入路径仍保存实际输入坐标，以检查重复、漏读、错误来源；共享读取继续沿范围覆盖证明，PartitionPairs 保留配对唯一性与完整性约束。原生 Region 的拆解校验证明沿用相同规则，不改变运行时 Stage、Attempt、AQE 或重试身份。
+
+图容量保持原有百万条预算，但按实际 Stage、Task、Exchange、输入、端口、端口索引及输出键描述计数，不以潜在逻辑块数替代存储量。快照/原生模板/传输字节等既有独立保护保持；此条数保护不是 RSS、磁盘或网络预算。Shuffle 运行时的块索引和下载展开另归 Shuffle，不在本次 Master 校验修复内。
+
+依据为 Spark **v3.5.2** `ShuffledRowRDD.scala` 的共享 `ShuffleDependency`、`CoalescedPartitionSpec`/`PartialReducerPartitionSpec`/`PartialMapperPartitionSpec` 范围，以及 `ShufflePartitionsUtilSuite.scala` 的单/多 Shuffle、空分区和合并范围测试；`MapOutputTracker.scala::ShuffleStatus` 将运行期选中 Map 输出状态另行管理。采用共享域/范围原则，cspark 继续独立验证原生片段的来源与完整覆盖，不迁移 JVM、MapStatus 编码或全部 Spark AQE。未运行上游测试。Q4 的旧制品只规划证据见 `runs/q4-graph-capacity-diagnostic-20261110/report.html`，不作为新制品验收证据。

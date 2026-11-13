@@ -110,7 +110,9 @@ Worker 登记固定输入后，文件读取等待对应块完成摘要验证；�
 
 `CSPARK_SHUFFLE_STORAGE=direct|consolidated` 在 Worker 启动时读取并固定，默认 `direct`；空值和未知值使启动失败，不静默回退。它不通过在线资源更新改变，也不改变 Exchange 的分区或 Attempt 选择语义。`direct` 直接发布 Task 已写出的桶文件，不做额外合并复制；`consolidated` 将各桶的逻辑 Parquet 流交错写入每端口容器，由不可变段索引恢复完整桶文件，不再全量缓冲所有桶或完成桶文件后复制合并。后者减少物理文件数，仍有原生行组缓冲、spill、段索引和消费窗口成本，不保证查询更快。格式和生命周期见[Shuffle 设计](../../design/distributed-execution.md#shuffle-materialization)。
 
-`CSPARK_SHUFFLE_BUFFERING=immediate|partitioned` 独立控制 Worker 编码适配，启动时固定，默认 `immediate`，空值/未知值拒绝启动。`partitioned` 先在共享 DuckDB 实例的受管列集合中缓冲多桶 Hash/Range 数据，按原内存/临时磁盘预算 spill，结束后逐桶按批次编码最终 Parquet；Single、单桶和表输出沿原路径。`partitioned` + `direct` 保留普通桶文件；`consolidated` 多桶必须顺序封闭每段，因此即使配置 immediate 也使用这条受管缓冲路径，Single/单桶/表输出保持原行为。此选项仍需按数据形状测量，可能增加内存复制、spill IO 和小行组；不自动切换，也不保证加速。资源及上游适配限制见[Writer 设计](../../design/distributed-execution.md#shuffle-writer-evolution)。
+`CSPARK_WORKER_PROCESS_MEMORY_BYTES` 可选，启动时设为正整数字节。Linux 未显式配置时使用可见有限 cgroup 内存上限；显式值不能覆盖更小的可见 OS 限额。RSS达到90%时暂停新Task，回落至80%恢复，并为下一批编码目标保留余量；不会因进程压力终止在跑Task。共享DuckDB预算现在也包含受管Shuffle输出驻留页，`CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES`是输出子上限，不是额外计算内存。没有有限OS上限且未显式配置时不启用进程准入保护；平台观测和剩余预算外开销见[Worker内存保护](../../design/worker.md#worker-process-memory-admission)。这些设置不提高容器限制，也不构成RSS硬隔离。
+
+`CSPARK_SHUFFLE_BUFFERING=immediate|partitioned` 在启动时固定，保留默认值 `immediate` 及空值/未知值拒绝规则。多桶 Hash/Range Shuffle 在两种配置下均使用原生受管批次路径：每批追加后释放 pins，由共享 DuckDB 实例按原内存/临时磁盘预算 spill，达到原生行/字节目标即编码最终 Parquet。不能用 `immediate` 恢复每桶长期持有活跃 append pins 的路径。Single、单桶及表输出沿原路径。Direct/Consolidated 仍只决定产物存储布局；不据本次内存修复承诺性能提升，批次准备目标也不等于进程 RSS 硬限制。资源及上游适配限制见[Writer 设计](../../design/distributed-execution.md#shuffle-writer-evolution)。
 
 Worker 连续心跳失败达到 `CSPARK_WORKER_HEARTBEAT_MAX_FAILURES`（默认60）后主动退役旧执行注册，停止旧任务并自动重连；短暂丢回复不会立即取消。进程根目录需独占，重启自动回收旧临时会话。运行错误日志位于 `logs/worker.log`，与会话目录分开轮转。
 

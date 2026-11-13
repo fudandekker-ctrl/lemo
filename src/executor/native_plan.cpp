@@ -8,6 +8,14 @@
 #include <duckdb/common/error_data.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/catalog/catalog.hpp>
+#include <duckdb/parser/parsed_data/create_table_function_info.hpp>
+#include <duckdb/parser/parsed_data/create_table_info.hpp>
+#include <duckdb/parser/query_node/select_node.hpp>
+#include <duckdb/parser/statement/create_statement.hpp>
+#include <duckdb/parser/tableref/table_function_ref.hpp>
+#include <duckdb/planner/binder.hpp>
+#include <mutex>
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
@@ -94,6 +102,71 @@ private:
     std::optional<duckdb::Value> prior_;
 };
 }
+namespace {
+namespace d = duckdb;
+
+struct NativeWriteSource : d::TableFunctionInfo {
+    d::unique_ptr<d::LogicalOperator> plan;
+    d::vector<d::Identifier> names;
+};
+
+d::unique_ptr<d::LogicalOperator> bind_write_source(d::ClientContext &,
+    d::TableFunctionBindInput &input, d::TableIndex index, d::vector<d::Identifier> &names) {
+    if (!input.ref.bind_info) throw std::invalid_argument("missing native write source");
+    auto &source = input.ref.bind_info->Cast<NativeWriteSource>();
+    if (!source.plan) throw std::invalid_argument("native write source already bound");
+    auto root = std::move(source.plan);
+    auto highest = index.index;
+    std::vector<d::LogicalOperator *> pending{root.get()};
+    while (!pending.empty()) {
+        auto *node = pending.back();
+        pending.pop_back();
+        for (const auto table : node->GetTableIndex())
+            if (table.IsValid()) highest = std::max(highest, table.index);
+        for (const auto binding : node->GetColumnBindings())
+            if (binding.table_index.IsValid()) highest = std::max(highest, binding.table_index.index);
+        for (auto &child : node->children) pending.push_back(child.get());
+    }
+    // Future allocations by the enclosing CTAS binder must follow the imported indices.
+    if (highest > 1000000) throw std::invalid_argument("native write source table index exceeds bind limit");
+    while (input.binder->GenerateTableIndex().index <= highest) {}
+    const auto bindings = root->GetColumnBindings();
+    if (bindings.size() != root->types.size() || bindings.size() != source.names.size())
+        throw std::invalid_argument("native write source width mismatch");
+    d::vector<d::unique_ptr<d::Expression>> columns;
+    for (size_t i = 0; i < bindings.size(); ++i)
+        columns.push_back(d::make_uniq<d::BoundColumnRefExpression>(root->types[i], bindings[i]));
+    auto projection = d::make_uniq<d::LogicalProjection>(index, std::move(columns));
+    projection->children.push_back(std::move(root));
+    names = source.names;
+    return projection;
+}
+}
+
+d::unique_ptr<d::SQLStatement> native_create_table_statement(
+    d::Connection &connection, const std::string &sql,
+    d::unique_ptr<d::LogicalOperator> source, d::vector<d::Identifier> names) {
+    static std::mutex registration;
+    {
+        std::lock_guard<std::mutex> lock(registration);
+        connection.context->RunFunctionInTransaction([&] {
+            d::TableFunction function(d::Identifier("cspark_native_write_source"), {}, nullptr);
+            function.bind_operator = bind_write_source;
+            d::CreateTableFunctionInfo info(std::move(function));
+            info.on_conflict = d::OnCreateConflict::IGNORE_ON_CONFLICT;
+            d::Catalog::GetSystemCatalog(*connection.context).CreateTableFunction(*connection.context, info);
+        });
+    }
+    auto statements = connection.ExtractStatements(sql);
+    auto &create = statements.at(0)->Cast<d::CreateStatement>().info->Cast<d::CreateTableInfo>();
+    auto &ref = create.query->node->Cast<d::SelectNode>().from_table->Cast<d::TableFunctionRef>();
+    auto state = d::make_shared_ptr<NativeWriteSource>();
+    state->plan = std::move(source);
+    state->names = std::move(names);
+    ref.bind_info = std::move(state);
+    return std::move(statements.front());
+}
+
 DuckDBExecutor::~DuckDBExecutor() {
     if (connection_) {
         // The pinned ClientContext still skips Destroy during exception unwinding. Drain
@@ -127,19 +200,28 @@ QueryStats DuckDBExecutor::query(const DuckDBPlan &plan,
     // Pinned v2.0.0 C API creates the handle as a Connection*, in capi/v1/duckdb-c.cpp.
     auto &connection = *reinterpret_cast<duckdb::Connection *>(connection_);
     duckdb::unique_ptr<duckdb::LogicalOperator> root;
+    duckdb::unique_ptr<duckdb::SQLStatement> statement;
+    bool unordered = false;
     try {
         root = plan.bind(connection);
         if (!root) throw std::invalid_argument("native plan binder returned no root");
         root->ResolveOperatorTypes();
         root = preserve_output_bindings(std::move(root));
+        unordered = contains_union(*root);
+        if (plan.statement) {
+            statement = plan.statement(connection, std::move(root));
+            if (!statement) throw std::invalid_argument("missing native write statement");
+        } else {
+            statement = duckdb::make_uniq<duckdb::LogicalPlanStatement>(std::move(root));
+        }
     } catch (const Cancelled &) { throw; }
     catch (const duckdb::Exception &error) {
         fail(error.what(), DuckDBQueryPhase::Prepare, native_error_type(duckdb::ErrorData(error).Type()));
     }
     catch (const std::exception &error) { fail(error.what(), DuckDBQueryPhase::Prepare); }
     check();
-    UnionResultOrder result_order(connection, contains_union(*root));
-    auto handle = connection.Submit(duckdb::make_uniq<duckdb::LogicalPlanStatement>(std::move(root)));
+    UnionResultOrder result_order(connection, unordered);
+    auto handle = connection.Submit(std::move(statement));
     if (handle->HasError())
         fail(handle->GetError(), DuckDBQueryPhase::Pending, native_error_type(handle->GetErrorType()));
     duckdb::QueryResultStream<> result(std::move(handle));

@@ -551,8 +551,11 @@ void download_shuffle_batch(const std::array<const ShuffleReadRequest *,2> &requ
 }
 struct ShuffleReadBudget::Executor {
     static constexpr size_t none=std::numeric_limits<size_t>::max();
-    struct Source {std::string owner;size_t first=none,last=none;};
-    struct Link {size_t next=none,primary=none,backup=none;bool fallback=false;};
+    using Clock = std::chrono::steady_clock;
+    static constexpr unsigned max_transfer_retries = 3;
+    static constexpr auto transfer_retry_wait = std::chrono::seconds(5);
+    struct Source {std::string owner;size_t first=none,last=none;Clock::time_point ready={};};
+    struct Link {size_t next=none,primary=none,backup=none;bool fallback=false;unsigned transfer_retries=0;};
     struct Batch : std::enable_shared_from_this<Batch> {
         const std::vector<ShuffleReadRequest> &requests;
         CancellationContext cancelled;
@@ -603,6 +606,7 @@ struct ShuffleReadBudget::Executor {
     ShuffleReadBudget &budget;
     std::vector<Job> pending;
     size_t admitted=0,running=0,batches=0;
+    uint64_t busy_retries=0;
     Batch *cursor=nullptr; // Last admitted batch; the next scan starts at cursor->next.
     std::map<std::string,size_t> owner_admitted;
     size_t batch_share() const {return std::min<size_t>(4,std::max<size_t>(1,budget.pending_reads_/2));}
@@ -647,7 +651,7 @@ struct ShuffleReadBudget::Executor {
                 if(!batch->stopped && batch->active<batch_share())try {
                     for(size_t n=0;n<batch->sources.size();++n) {
                         const auto index=(batch->source_cursor+n)%batch->sources.size();
-                        auto &source=batch->sources[index];if(source.first==none)continue;
+                        auto &source=batch->sources[index];if(source.first==none || source.ready>Clock::now())continue;
                         const auto used=owner_admitted.find(source.owner);
                         if(used!=owner_admitted.end() && used->second>=owner_share())continue;
                         const auto reading=budget.owner_reads_.find(source.owner);
@@ -670,6 +674,22 @@ struct ShuffleReadBudget::Executor {
         }
     }
     bool batch_fetch=true;
+    Clock::time_point next_retry() {
+        auto next = Clock::time_point::max();
+        if(cursor) {
+            auto *batch=cursor;
+            do {
+                for(auto &source:batch->sources)if(source.ready!=Clock::time_point{}) {
+                    next=std::min(next,source.ready);
+                    // Return an expired deadline once, then rescan admission.
+                    // Otherwise expiry between admission and wait can lose its wakeup.
+                    if(source.ready<=Clock::now())source.ready={};
+                }
+                batch=batch->next;
+            } while(batch!=cursor);
+        }
+        return next;
+    }
     std::atomic<bool> stopping{false};
     std::vector<std::thread> threads;
     explicit Executor(ShuffleReadBudget &owner):budget(owner) {
@@ -759,7 +779,7 @@ struct ShuffleReadBudget::Executor {
                     discard_stopped();admit_waiters();
                     auto selected=pending.end();
                     for(auto it=pending.begin();it!=pending.end();) {
-                        if(it->batch->stopped) {++it;continue;}
+                        if(it->batch->stopped || it->source->ready>Clock::now()) {++it;continue;}
                         if(it->batch->running<4) {
                             try {
                                 permit=budget.try_reserve_read_locked(it->source->owner);
@@ -789,7 +809,9 @@ struct ShuffleReadBudget::Executor {
                     }
                     // No operation has started. Quota release, new work and
                     // cancellation all share this predicate mutex and wakeup.
-                    budget.changed_.wait(lock);
+                    const auto next=next_retry();
+                    if(next==Clock::time_point::max())budget.changed_.wait(lock);
+                    else budget.changed_.wait_until(lock,next);
                 }
             }
             if(companion){run_group({job,*companion},{std::move(permit),std::move(companion_permit)});continue;}
@@ -802,7 +824,7 @@ struct ShuffleReadBudget::Executor {
                 budget.changed_.notify_all();
                 batch->finished(request.input,success);
             };
-            std::exception_ptr failure;bool fallback=false,started=bool(admission_failure);
+            std::exception_ptr failure;bool fallback=false,retry=false,busy_retry=false,started=bool(admission_failure);
             try {
                 // Trace setup, permit allocation and download failures all
                 // become a batch failure, never an exception escaping a reader.
@@ -816,13 +838,25 @@ struct ShuffleReadBudget::Executor {
                 try {
                     if(request.memory)download_shuffle_memory(request,owner,key,check);
                     else download_shuffle_file(request,owner,key,check);
+                } catch(const WorkerBusy &error) {
+                    check();
+                    if(batch->links[job.index].transfer_retries>=max_transfer_retries) {
+                        if(!job.fallback && !request.source.fallback_key.empty())fallback=true;
+                        else throw ShuffleFetchFailure(request.input,error.what());
+                    } else {retry=true;busy_retry=true;}
+                } catch(const RetryableNetworkError &error) {
+                    check();
+                    if(batch->links[job.index].transfer_retries>=max_transfer_retries) {
+                        if(!job.fallback && !request.source.fallback_key.empty())fallback=true;
+                        else throw ShuffleFetchFailure(request.input,error.what());
+                    } else retry=true;
                 } catch(const NetworkError &error) {
                     check();
                     if(!job.fallback && !request.source.fallback_key.empty())fallback=true;
                     else throw ShuffleFetchFailure(request.input,error.what());
                 }
-                if(!fallback && !batch->retain_read)permit.reset();
-                if(!fallback && batch->finished) {
+                if(retry || (!fallback && !batch->retain_read))permit.reset();
+                if(!fallback && !retry && batch->finished) {
                     started=false; // A successful callback failure is not a second failed-input callback.
                     finish(true);
                 }
@@ -844,8 +878,14 @@ struct ShuffleReadBudget::Executor {
                     batch->cancellation.cancel();
                 }
                 release(job);
-                if(fallback && !batch->stopped && !stopping)batch->enqueue(job.index,true);
-                else {
+                if((fallback || retry) && !batch->stopped && !stopping) {
+                    if(fallback)batch->links[job.index].transfer_retries=0;
+                    if(retry) {
+                        ++batch->links[job.index].transfer_retries;if(busy_retry)++busy_retries;
+                        job.source->ready=Clock::now()+transfer_retry_wait;
+                    }
+                    batch->enqueue(job.index,fallback || job.fallback);
+                } else {
                     if(permit)batch->hold=std::move(permit);
                     --batch->remaining;
                 }
@@ -868,6 +908,7 @@ ShuffleReadExecutionStats ShuffleReadBudget::execution_stats() {
     if(executor_) {
         auto &pool=*executor_;stats.batches=pool.batches;
         stats.batch_share=pool.batch_share();stats.owner_share=pool.owner_share();
+        stats.busy_retries=pool.busy_retries;
         if(pool.cursor) {
             auto *batch=pool.cursor;
             do {stats.max_batch_admitted=std::max(stats.max_batch_admitted,batch->active);batch=batch->next;}

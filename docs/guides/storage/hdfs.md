@@ -182,6 +182,12 @@ RPC 端点与逻辑 authority 分离，当前只接受显式 numeric IPv4:port�
 
 每个 Task 私有 FileSystem、两个 I/O 工作线程、NameNode 连接及文件句柄；不跨 Task 共享 SDK 实例，因为上游 FileSystem 析构会停止其 IoService。适配层通过 SDK 的 IoService 接口持有两个线程，在最终销毁 FileSystem 之前停止并 join；上游 Stop 只设置停止信号，不能当作线程已退出。连接在安装 Task 停止处理器之后按需建立。每个精确 URI 复用已打开句柄；同文件的定点读取按固定 SDK 的 PositionRead 线程约定并发执行，顺序读取游标仍由句柄锁保护，不新增读取线程或修改 DuckDB 的预取策略。原生后端直接填充调用方缓冲区，不再为每个范围申请临时字符串并复制；WebHDFS 后备路径保留原有字符串读取和连接互斥。只有精确读取及后置身份校验成功后调用方才能消费缓冲区，失败时缓冲区可能已有部分字节，不能当作成功结果。上游 PositionRead 可能在块边界返回部分数据，适配层循环补足精确长度，拒绝零进展、短读和越界。沿用注册/打开/读取前后长度、毫秒 mtime、fileId 校验，不新增数据缓存或跳过身份检查。计时包含等待及必要连接/打开成本，不能当作纯网络耗时；状态/Range 计数表示适配层逻辑调用次数，不等于底层 RPC、HTTP 重定向或跨块传输次数。
 
+Worker 的 `hdfs_request_summary` 另提供原生 Range 的累计子段：`range_connect_ns`（含连接锁）、`range_open_ns`（句柄查找/打开）、`range_read_ns`（PositionRead 请求发起至完成，包括提交短锁、SDK等待及跨块循环）。原 `range_lock_ns` 保留为兼容字段，整段读锁移除后为零；历史报告中的锁等待数值不改写。失败/取消退出也累计已进入的子段；WebHDFS 的这些原生字段为零。它们与 `range_ns` 嵌套，并发调用可能重叠，不能相加推算 SQL 墙钟或视为纯网络计时；缓冲分配等仍留在总计中。
+
+同文件并发依据固定 Hadoop 3.4.2 `lib/fs/filehandle.h` 的线程模型：`PositionRead` 明确允许同一句柄并发/重复调用。`filehandle.cc::AsyncPreadSome` 为每次读取创建独立 DataNodeConnection/BlockReader，文件块元信息只读、读取字节计数为 atomic；`readergroup.cc` 用互斥锁登记/取得活跃读取器，`BadDataNodeTracker` 的共享状态也加锁。适配层每个请求拥有独立缓冲、offset/计数和完成 promise，不在等待数据时持有同文件锁；保留 `dispatch_` 短锁，把请求安装与终态取消围栏串行化，保证取消枚举所有已发起的读取器。SDK 的共享游标 `Read/Seek` 不属于这项并发保证，文件系统的顺序游标锁仍保留。未新增线程池、句柄池或放大资源上限。
+
+TCP 适配门槛用预热后的单一句柄发起两个有重叠区间的跨块读取：模拟 DataNode 必须同时收到两个请求才返回首批字节，核对一个 Open、各自精确内容和长度；并发取消门槛在两个请求均进入 DataNode 后持续停顿到客户端关闭，核对全部请求排空、重复停止、停止后拒绝及另一读取会话继续有效。这个门闩验证并发可达性，不以耗时阈值宣称Q2提速。上游同时核对 `RemoteBlockReaderTest.TestCancelWhileReceiving/TestReadCancelBetweenPackets`；源码读取与实际测试结果分别报告。
+
 永久停止先围栏新 dispatch，再取消本 Task 的 NameNode 请求与已打开句柄；等待 SDK 完成回调交付结果后才释放读取缓冲；沿用上游同步封装的共享 promise 所有权，完成状态在回调返回前不会被等待者销毁。采用 `patches/hdfspp/0001-terminal-rpc-cancellation.patch` 修补上游 CancelPendingConnect 仅设置标志、在途元数据仍等待正常超时的缺口：在 engine 锁下设置终态，捕获连接后通过已有 CommsError 路径关闭 socket、清空排队/在途请求并完成回调，不缩短正常 RPC 超时，不改变 Worker 槽位或 closed/draining 权威。
 
 定点读取并发及调用方缓冲区依据同版 `fs/filehandle.h` 的 PositionRead 线程约定、`fs/filehandle.cc` 的独立 BlockReader、`reader/readergroup.cc` 的登记/取消同步，以及 Doris 4.1.3 `HdfsFileReader::do_read_at_impl` 的 Slice/hdfsPread。保留本项目 Task 私有取消域和每次读前后状态检查；不迁移 Doris 的 JNI 客户端、全局句柄池或较弱的路径变化检测。

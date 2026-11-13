@@ -56,6 +56,7 @@ private:
     struct Stage {
         std::set<uint32_t> parents, tasks;
         uint64_t round = 0;
+        std::set<uint64_t> failed_rounds;
         State state = State::Waiting;
         std::optional<uint64_t> task_set;
         OptionalPreparation optional_preparation;

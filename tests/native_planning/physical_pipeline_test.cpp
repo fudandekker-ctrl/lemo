@@ -1,3 +1,4 @@
+#include "cspark/plan/capacity.hpp"
 #include "cspark/native_planning/range.hpp"
 #include "cspark/common/async_log.hpp"
 #include <regex>
@@ -1124,7 +1125,7 @@ void verify_grouped_aggregate_finalize(const NativeQuery &query, const TableCata
             tuple=tuple || exchange.key_fields.size()==query.native_blocks[0].groups.size();
         check(tuple,"composite grouping was lowered to a scalar Shuffle");
         const auto wire=encode_plan(lowered.execution,"composite-grouping");
-        check(wire.rfind("CSPARK_EXECUTION_PLAN 18\n",0)==0 &&
+        check(wire.rfind("CSPARK_EXECUTION_PLAN 19\n",0)==0 &&
             encode_plan(decode_plan(wire,"composite-grouping"),"composite-grouping")==wire,
             "execution plan lost ordered composite Shuffle fields");
         auto forged=lowered.execution;
@@ -3159,6 +3160,7 @@ void window_nonnull_output_contracts(const TableCatalog &tables) {
 #include "window_limit_contracts.hpp"
 #include "join_choice_audit.hpp"
 #include "runtime_filter_contracts.hpp"
+#include "expression_build_key_contracts.hpp"
 
 int main(int argc,char **argv) {
     if(argc!=1 && !(argc==2 && (std::string(argv[1])=="--window-group-limit" ||
@@ -3172,7 +3174,7 @@ int main(int argc,char **argv) {
     }
     const std::string pipeline_group = argc == 3 && std::string(argv[1]) == "--pipeline-group" ? argv[2] : "execution";
     if (pipeline_group != "execution" && pipeline_group != "boundaries" && pipeline_group != "count-nullability" && pipeline_group != "codec" &&
-        pipeline_group != "mapping" && pipeline_group != "errors" && pipeline_group != "joins" &&
+        pipeline_group != "expression-join-keys" && pipeline_group != "cartesian-capacity" && pipeline_group != "mapping" && pipeline_group != "errors" && pipeline_group != "joins" &&
         pipeline_group != "global-windows" && pipeline_group != "global-window-positions" && pipeline_group != "global-window-halos" && pipeline_group != "global-window-dynamic-tails" && pipeline_group != "global-window-range-tails" && pipeline_group != "global-window-state-exclude" && pipeline_group != "global-window-ordered-states" && pipeline_group != "ordering" && pipeline_group != "aggregates" && pipeline_group != "aggregate-states" &&
         pipeline_group != "aggregate-finalize" && pipeline_group != "aggregate-demand") {
         std::cerr << "unknown physical pipeline group\n"; return 1;
@@ -3186,6 +3188,14 @@ int main(int argc,char **argv) {
         check(created != nullptr, "cannot create isolated physical pipeline fixture");
         root = created;
         DuckDBExecutor db((root / "oracle").string());
+        if(pipeline_group=="expression-join-keys") {
+            {
+                WorkerServer first({"127.0.0.1",0},"127.0.0.1",root/"worker-a");
+                WorkerServer second({"127.0.0.1",0},"127.0.0.1",root/"worker-b");
+                first.start();second.start();verify_expression_build_keys(root,first,second,db);
+            }
+            fs::remove_all(root);return 0;
+        }
         if(argc==3 && std::string(argv[1])=="--join-choice-audit") {
             {
                 WorkerServer first({"127.0.0.1",0},"127.0.0.1",root/"worker-a");
@@ -3213,6 +3223,38 @@ int main(int argc,char **argv) {
         write(b, "(1,5),(3,NULL),(4,40)");
         write(r, "(1,100),(1,101),(2,200),(NULL,300)");
         TableCatalog tables{{"l", TableDefinition({a,b}, schema)}, {"r", TableDefinition({r}, schema)}};
+        if(pipeline_group=="cartesian-capacity") {
+            auto query=test::join_query_fixture(tables,"l","r");
+            query.native_blocks[0].joins.back().condition=comparison_expression("<>",
+                test::query_column(query,1,"k"),test::query_column(query,2,"k"));
+            test::query_outputs(query,{{"k",test::query_column(query,1,"k")}});
+            tables.at("l").files.resize(256,tables.at("l").files.front());
+            tables.at("r").files.resize(256,tables.at("r").files.front());
+            auto build=build_native_physical_query(query,tables);
+            physical::PhysicalOptimizerOptions options;options.auto_broadcast=false;
+            build.plan=physical::optimize_physical_plan(std::move(build.plan),options);
+            auto prepared=physical::prepare_physical_plan(std::move(build.plan));
+            auto partitioned=physical::lower_physical_partitions(prepared);
+            auto lowered=physical::lower_physical_stages(prepared,partitioned,
+                [&](const physical::FragmentRequest &request){return encode_native_region(*build.session,request);});
+            size_t largest=0;
+            for(const auto &stage:lowered.execution.stages)largest=std::max(largest,stage.tasks.size());
+            check(largest==max_execution_partitions,"256 x 256 Cartesian Task coverage");
+            auto snapshot=make_plan_snapshot(std::move(lowered.execution),"cartesian-capacity");
+            auto decoded=decode_plan(snapshot->wire(),"cartesian-capacity");
+            size_t decoded_largest=0;
+            for(const auto &stage:decoded.stages)decoded_largest=std::max(decoded_largest,stage.tasks.size());
+            check(decoded_largest==largest,"large Cartesian snapshot roundtrip");
+            tables.at("r").files.push_back(tables.at("r").files.front());
+            auto excessive=build_native_physical_query(query,tables);
+            excessive.plan=physical::optimize_physical_plan(std::move(excessive.plan),options);
+            auto excessive_prepared=physical::prepare_physical_plan(std::move(excessive.plan));
+            bool rejected=false;
+            try{(void)physical::lower_physical_partitions(excessive_prepared);}
+            catch(const PlanCapacityExceeded &error){rejected=std::string(error.what()).find("65792 exceeds 65536")!=std::string::npos;}
+            check(rejected,"Cartesian above capacity accepted");
+            fs::remove_all(root);return 0;
+        }
         if(pipeline_group=="count-nullability") {
             self_join_count_nonnull_contracts(tables,db,root);fs::remove_all(root);return 0;
         }

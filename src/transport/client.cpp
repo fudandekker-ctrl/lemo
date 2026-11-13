@@ -49,6 +49,8 @@ void RpcClient::read_artifact(const std::string &key, uint64_t bytes,
                     "invalid artifact chunk");
             consume(chunk.data().data(),chunk.data().size());
             remaining -= chunk.data().size();
+            if (check_cancelled) check_cancelled();
+            progress.resume();
         }
         const auto status=reader->Finish();
         finished = true;
@@ -66,6 +68,10 @@ void RpcClient::read_artifact(const std::string &key, uint64_t bytes,
                 <<" peer="<<std::quoted(context.peer())<<" debug="<<std::quoted(debug)<<']';
             // Reuse the same status classifier; callbacks and local file errors
             // continue through the original catch/cleanup without translation.
+            if (status.error_code()==grpc::StatusCode::UNAVAILABLE ||
+                status.error_code()==grpc::StatusCode::DEADLINE_EXCEEDED ||
+                (status.error_code()==grpc::StatusCode::CANCELLED && progress.expired()))
+                throw RetryableNetworkError(detail.str());
             check_status(grpc::Status(status.error_code(),detail.str(),status.error_details()));
         }
         require(remaining == 0, "artifact size mismatch");

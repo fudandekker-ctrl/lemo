@@ -261,7 +261,9 @@ CSPARK_SCHEDULER_REMOTE_CONFIG=/ops/taskset-remote.json \
 
 `tpcds_remote` 只按名称运行，不随 `all/e2e` 自动连接环境。操作端先建立 SSH 认证，再以 `CSPARK_TPCDS_REMOTE_CONFIG` 指定不含凭据的 JSON：`output` 是本 checkout 的 `runs/` 子目录，`driver` 是该目录内的观测脚本，`main_commit` 固定被测提交，`queries`、`rounds` 是必须完整记录的查询与轮次；可选 `engines` 为 `cspark`、`spark` 的非空子集，省略时要求两者。单引擎诊断不启动或填充另一引擎。脚本负责独立环境的部署、原始结果、错误、HTML 和 `comparison.json` 收集；构建与环境准备仍调用统一 runner。
 
-先执行 `python3 scripts/run_tests.py --tests tpcds_remote --list`，然后通过同入口执行，按观测总时长设置 `--prepare-timeout`。此项通过仅表示观测及报告完整，不表示 SQL 全部成功、结果一致或性能通过；具体结论必须读取报告中每条查询的状态和比较结果。
+显式远程观测可用正整数 `scale_factor` 指定数据规模，省略时为 10；报告使用对应的 `groups.tpcds_sf<scale_factor>`，不得将其他规模标记为 SF10。该字段只用于显式驱动的记录核对，不改变内置 nightly 固定 SF10、99 SQL 和轮次合同；数据身份、实际拓扑及重复结果由本次驱动核验并记录。
+
+先执行 `python3 scripts/run_tests.py --tests tpcds_remote --list`，然后通过同入口执行，默认按观测总时长设置 `--prepare-timeout`；显式远程配置可用非负整数 `observation_timeout_seconds` 单独设置观测进程期限，0 表示不设该期限。该字段仅作用于 `tpcds_remote` 观测子进程，不改变准备/构建、其他测试、SQL、网络或运行时故障期限。此项通过仅表示观测及报告完整，不表示 SQL 全部成功、结果一致或性能通过；具体结论必须读取报告中每条查询的状态和比较结果。
 
 ## 编译缓存与固定依赖复用
 

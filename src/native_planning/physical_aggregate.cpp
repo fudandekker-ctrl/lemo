@@ -1,4 +1,5 @@
 #include "physical_builder.hpp"
+#include "cspark/common/startup_trace.hpp"
 #include "cspark/native_planning/distribution.hpp"
 #include "cspark/native_planning/state.hpp"
 #include <duckdb/function/scalar/generic_common.hpp>
@@ -27,16 +28,18 @@ bool state_aggregate_eligible(const d::LogicalAggregate &aggregate) {
         if (expression->GetExpressionClass() != d::ExpressionClass::BOUND_AGGREGATE) return false;
         const auto &call = expression->Cast<d::BoundAggregateExpression>();
         const auto &function = call.Function();
+        const bool exported_state = call.StateExportMode() == d::AggregateStateExportMode::STATE_EXPORT;
         if (call.IsDistinct() || call.GetOrderBys() ||
-            call.StateExportMode() != d::AggregateStateExportMode::NONE ||
+            (call.StateExportMode() != d::AggregateStateExportMode::NONE && !exported_state) ||
+            (exported_state && (aggregate.groups.empty() || !call.GetReturnType().IsAggregateState())) ||
             !function.HasGetStateTypeCallback() || !function.HasStateCombineCallback() ||
             function.HasExportAggregateStateCallback() != function.HasImportAggregateStateCallback()) return false;
         if (!function.GetStateType(call.BindInfo().get()).type.IsComplete()) return false;
         // Capability selection happens before constructing partial phases. Only
         // an unsupported column layout declines this optional optimization;
         // native binding errors still propagate.
-        auto exported = d::ExportAggregateFunction::Bind(
-            d::unique_ptr_cast<d::Expression,d::BoundAggregateExpression>(call.Copy()));
+        auto exported = d::unique_ptr_cast<d::Expression,d::BoundAggregateExpression>(call.Copy());
+        if (!exported_state) exported = d::ExportAggregateFunction::Bind(std::move(exported));
         try { (void)native_boundary_storage_type(exported->GetReturnType()); }
         catch (const UnsupportedTypeEncoding &) { return false; }
     }
@@ -101,7 +104,7 @@ public:
         return d::make_uniq<d::FunctionExpression>(d::Identifier(name), std::move(arguments));
     }
     NativeLogicalPlan state_consumer(const NativeRegionInput &input, size_t groups,
-            const d::vector<d::LogicalType> &state_types, bool preserve_state) {
+            const d::vector<d::LogicalType> &state_types, const std::vector<bool> &retain_state) {
         auto query = d::make_uniq<d::SelectNode>();
         // TableFunction may bind its columns, so construct it before entering the
         // context transaction used by the explicit Binder below.
@@ -119,7 +122,7 @@ public:
                 combine.push_back(std::move(expression));
                 expression = state_function("combine_aggr", std::move(combine));
             }
-            if(!preserve_state) {
+            if(!retain_state[i]) {
                 d::vector<d::unique_ptr<d::ParsedExpression>> consume;
                 consume.push_back(std::move(expression));
                 expression = state_function("finalize", std::move(consume));
@@ -202,6 +205,10 @@ std::optional<p::OutputRef> build_local_groups(d::LogicalAggregate &aggregate, p
         auto &aggregate = op.Cast<d::LogicalAggregate>();
         if (aggregate.expressions.empty()) return build_local_groups(aggregate,draft,path,existing_data);
         if (!state_aggregate_eligible(aggregate)) return {};
+        const bool exported_input = std::any_of(aggregate.expressions.begin(), aggregate.expressions.end(), [](const auto &expression) {
+            return expression->GetReturnType().IsAggregateState();
+        });
+        StartupTrace timing("master", exported_input ? "native.aggregate_split_exported_state" : "native.aggregate_split");
         require(op.children.size() == 1, "state aggregate input arity");
         const auto final_types = op.types; // No implicit HUGEINT-to-DECIMAL narrowing.
         const size_t groups = aggregate.groups.size();
@@ -232,7 +239,10 @@ std::optional<p::OutputRef> build_local_groups(d::LogicalAggregate &aggregate, p
             d::ColumnBindingRewrite::ApplyToChild(local, 0, before, replacements);
             for (auto &expression : local->expressions) {
                 auto call = d::unique_ptr_cast<d::Expression,d::BoundAggregateExpression>(std::move(expression));
-                expression = d::ExportAggregateFunction::Bind(std::move(call));
+                if (call->StateExportMode() == d::AggregateStateExportMode::STATE_EXPORT)
+                    expression = std::move(call);
+                else
+                    expression = d::ExportAggregateFunction::Bind(std::move(call));
                 state_types.push_back(expression->GetReturnType());
             }
             local->ResolveOperatorTypes();
@@ -270,14 +280,19 @@ std::optional<p::OutputRef> build_local_groups(d::LogicalAggregate &aggregate, p
         // The complete group domain is either finalized or retained as a
         // native MergeAggregate state for a subsequent associative scan.
         auto final_input = ctx_.input(partial_ref,draft);
-        auto final = state_consumer(final_input,groups,state_types,preserve_state);
-        auto expected_types=op.types;
-        if(preserve_state)for(size_t i=0;i<state_types.size();++i)expected_types[groups+i]=state_types[i];
+        std::vector<bool> retain_state;
+        auto expected_types = op.types;
+        for (size_t i = 0; i < state_types.size(); ++i) {
+            retain_state.push_back(preserve_state || final_types[groups + i].IsAggregateState());
+            if (preserve_state) expected_types[groups + i] = state_types[i];
+        }
+        const bool merges_state = std::any_of(retain_state.begin(), retain_state.end(), [](bool retained) { return retained; });
+        auto final = state_consumer(final_input, groups, state_types, retain_state);
         require(final.root->types==expected_types,"aggregate consumer changed its exact native result types");
         p::Columns final_columns;
         for (size_t i = 0; i < groups; ++i) final_columns.push_back(state_columns[i]);
         for (size_t i = groups; i < final_types.size(); ++i) {
-            if(preserve_state) {
+            if(retain_state[i-groups]) {
                 auto column=state_columns[i];column.value=ctx_.services.value_id();
                 final_columns.push_back(column);continue;
             }
@@ -301,12 +316,19 @@ std::optional<p::OutputRef> build_local_groups(d::LogicalAggregate &aggregate, p
             final_spec.hash = std::move(contract);
         }
         const auto result_bindings=preserve_state?final.root->GetColumnBindings():op.GetColumnBindings();
-        if(preserve_state)for(size_t i=0;i<final_spec.states.size();++i)
-            final_spec.states[i].state_columns={final_description.outputs[0].columns[groups+i]};
+        if (merges_state) {
+            final_spec.states.clear();
+            for (size_t i = 0; i < retain_state.size(); ++i) {
+                if (!retain_state[i]) continue;
+                auto signature = partial_spec.states[i];
+                signature.state_columns = {final_description.outputs.front().columns[groups + i]};
+                final_spec.states.push_back(std::move(signature));
+            }
+        }
         remember_state(final_description,std::move(final),std::move(final_input),result_bindings, final_spec.states,
-            preserve_state?p::PhysicalNodeKind::MergeAggregate:p::PhysicalNodeKind::FinalAggregate);
+            merges_state?p::PhysicalNodeKind::MergeAggregate:p::PhysicalNodeKind::FinalAggregate);
         const p::OutputRef result{final_description.id,0};
-        if(preserve_state) {
+        if(merges_state) {
             auto node=std::make_unique<p::MergeAggregateNode>(final_description,std::move(final_spec));
             ctx_.services.freeze(*node);draft.add_node(std::move(node));return result;
         }

@@ -18,6 +18,8 @@ void validate_hdfs_uri(const std::string &uri);
 struct HdfsReadStats {
     uint64_t status_requests = 0, range_requests = 0, failed_requests = 0;
     uint64_t status_ns = 0, range_ns = 0, range_bytes = 0;
+    // Native range subintervals, cumulative across concurrent calls; not wall time.
+    uint64_t range_connect_ns = 0, range_open_ns = 0, range_lock_ns = 0, range_read_ns = 0;
 };
 class WebHdfsReader {
 public:

@@ -68,6 +68,7 @@ public:
     struct Diagnostics {AsyncLogFile events;std::filesystem::path owned_directory;};
     std::shared_ptr<const Diagnostics> diagnostics() const;
     const std::string &query_id() const;
+    ShuffleMetadataPage shuffle_metadata(const ShuffleMetadataRequest &request) const;
     const std::vector<RemoteAttempt> &attempts() const;
 private:
     std::filesystem::path run(const ExecutionPlan &plan,

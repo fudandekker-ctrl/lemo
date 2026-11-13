@@ -34,6 +34,8 @@
 #include <duckdb/parser/query_node/select_node.hpp>
 #include <duckdb/parser/expression/constant_expression.hpp>
 #include <duckdb/parser/tableref/emptytableref.hpp>
+#include <duckdb/parser/tableref/basetableref.hpp>
+#include <duckdb/parser/expression/star_expression.hpp>
 #include <duckdb/planner/operator/logical_extension_operator.hpp>
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
@@ -475,8 +477,7 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
     inherit_native_fragment_inputs(*lifetime->connections.back(),connection);
     d::unique_ptr<d::LogicalOperator> root;
     std::map<d::TableIndex,uint32_t> root_references;
-    if (!metadata) {
-        if (!outputs) throw std::invalid_argument("multi-output region requires Shuffle sinks");
+    if (!metadata && outputs) {
         connection.context->RunFunctionInTransaction([&] {
         auto binder=d::Binder::CreateBinder(*connection.context);
         d::vector<d::unique_ptr<d::LogicalOperator>> sinks;
@@ -494,6 +495,8 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
         root->ResolveOperatorTypes();
         });
     } else {
+        if (!metadata && region.outputs.size() != 1)
+            throw std::invalid_argument("multi-output region requires Shuffle sinks");
         const auto selected=region.outputs.front().node-1;
         root=std::move(plans.at(selected)->root); root_references=plans.at(selected)->shared_references;
     }
@@ -677,13 +680,19 @@ void check_collection_files(d::Connection &connection,const NativeFragmentSource
     }
 }
 std::shared_ptr<NativeLogicalPlan> file_plan(d::Connection &connection,const NativeFragmentSource &definition,
-        const NativeFileInput &input) {
+        const NativeFileInput &input, d::unique_ptr<d::QueryNode> decoded_parquet = {}) {
     auto result=std::make_shared<NativeLogicalPlan>();
     connection.context->RunFunctionInTransaction([&] {
         auto binder=d::Binder::CreateBinder(*connection.context);
         d::vector<d::unique_ptr<d::LogicalOperator>> parts;
         const bool ranged=std::any_of(input.ranges.begin(),input.ranges.end(),[](const auto &range){return bool(range);});
-        if(!ranged && input.locations.size()>1) {
+        if (decoded_parquet) {
+            auto child = d::Binder::CreateBinder(*connection.context, binder.get());
+            auto bound = child->Bind(*decoded_parquet);
+            check_file_columns(definition, bound, false, false);
+            parts.push_back(std::move(bound.plan));
+        }
+        if(!ranged && input.locations.size()>1 && input.native_catalogs.empty()) {
             auto query=parquet_collection_query(connection,input.locations,definition,input.parquet_read_schema);
             if(input.preparation)++input.preparation->binds;
             auto child=d::Binder::CreateBinder(*connection.context,binder.get());auto bound=child->Bind(*query);
@@ -691,13 +700,26 @@ std::shared_ptr<NativeLogicalPlan> file_plan(d::Connection &connection,const Nat
             check_collection_files(connection,definition,input,bound,false);
             result->root=std::move(bound.plan);
         }
-        for(size_t file=0;(ranged || input.locations.size()==1) && file<input.locations.size();++file) {
+        for(size_t file=0;(ranged || input.locations.size()==1 || !input.native_catalogs.empty()) && file<input.locations.size();++file) {
             const auto range=input.ranges.empty()?std::optional<ParquetReadRange>{}:input.ranges[file];
             if(range)for(auto name:definition.names) {
                 for(auto &c:name)if(c>='A' && c<='Z')c=char(c-'A'+'a');
                 if(name=="file_row_number")throw std::invalid_argument("native range ordinal name collision");
             }
-            auto query=parquet_query(connection,input.locations[file],bool(range),definition,input.parquet_read_schema);
+            const auto native = input.native_catalogs.find(input.locations[file]);
+            if (native != input.native_catalogs.end() && range)
+                throw std::invalid_argument("native Shuffle input does not support Parquet ranges");
+            d::unique_ptr<d::QueryNode> query;
+            if (native == input.native_catalogs.end()) {
+                query = parquet_query(connection, input.locations[file], bool(range), definition, input.parquet_read_schema);
+            } else {
+                auto select = d::make_uniq<d::SelectNode>();
+                auto table = d::make_uniq<d::BaseTableRef>();
+                table->SetQualifiedName(d::Identifier(native->second), d::Identifier("main"), d::Identifier("payload"));
+                select->from_table = std::move(table);
+                select->select_list.push_back(d::make_uniq<d::StarExpression>());
+                query = std::move(select);
+            }
             if(input.preparation)++input.preparation->binds;
             auto child=d::Binder::CreateBinder(*connection.context,binder.get());auto bound=child->Bind(*query);
             check_file_columns(definition,bound,bool(range),false);
@@ -722,7 +744,7 @@ std::shared_ptr<NativeLogicalPlan> file_plan(d::Connection &connection,const Nat
                 auto project=d::make_uniq<d::LogicalProjection>(binder->GenerateTableIndex(),std::move(columns));
                 project->children.push_back(std::move(filter));bound.plan=std::move(project);
             }
-            if(ranged || input.locations.size()==1)parts.push_back(std::move(bound.plan));
+            parts.push_back(std::move(bound.plan));
         }
         if(!result->root) {
             if(parts.size()==1)result->root=std::move(parts.front());
@@ -938,6 +960,27 @@ d::unique_ptr<d::QueryNode> private_file_query(d::Connection &connection,const N
     }
     return std::move(parts.front());
 }
+std::shared_ptr<NativeLogicalPlan> mixed_private_file_plan(d::Connection &connection,
+    const NativeFragmentSource &definition, const NativeFileInput &input) {
+    auto native = input;
+    auto parquet = input;
+    native.locations.clear();
+    native.ranges.clear();
+    native.physical_files.clear();
+    parquet.locations.clear();
+    parquet.ranges.clear();
+    parquet.physical_files.clear();
+    parquet.native_catalogs.clear();
+    for (size_t i = 0; i < input.locations.size(); ++i) {
+        auto &target = input.native_catalogs.count(input.locations[i]) ? native : parquet;
+        target.locations.push_back(input.locations[i]);
+        if (!input.ranges.empty()) target.ranges.push_back(input.ranges[i]);
+        if (!input.physical_files.empty()) target.physical_files.push_back(input.physical_files[i]);
+    }
+    auto decoded = parquet.locations.empty() ? nullptr : private_file_query(connection, definition, parquet);
+    return file_plan(connection, definition, native, std::move(decoded));
+}
+
 d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs,
     const RegionPlans &internal, bool metadata, std::map<d::TableIndex,uint32_t> *shared_references) {
@@ -969,9 +1012,10 @@ d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &connection,
             throw std::invalid_argument("invalid native range binding");
         NativeFragmentInput binding;binding.source=definition;
         if(input->empty)binding.query=empty_file_query(definition);
-        else if(std::any_of(definition.types.begin(),definition.types.end(),native_value_codec_type))
-            binding.query=private_file_query(connection,definition,*input);
-        else binding.logical=file_plan(connection,definition,*input);
+        else if (std::any_of(definition.types.begin(), definition.types.end(), native_value_codec_type)) {
+            if (input->native_catalogs.empty()) binding.query = private_file_query(connection, definition, *input);
+            else binding.logical = mixed_private_file_plan(connection, definition, *input);
+        } else binding.logical = file_plan(connection, definition, *input);
         bindings.push_back(std::move(binding));
     }
     if (!metadata && bindings.size() != inputs.size() + internal.size()) throw std::invalid_argument("unused native file input");

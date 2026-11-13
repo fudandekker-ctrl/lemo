@@ -1,3 +1,4 @@
+#include "cspark/plan/capacity.hpp"
 #include "cspark/plan/rdd.hpp"
 #include <algorithm>
 #include <limits>
@@ -366,9 +367,9 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
                 "Range Bounds and Route read different evaluated bags");
         }
         require(output.dataset == rdd.dataset, "RDD DatasetId differs from physical output");
-        require(!rdd.partitions.empty() && rdd.partitions.size() <= 10000, "partition domain size");
+        require(!rdd.partitions.empty() && rdd.partitions.size() <= max_execution_partitions, "partition domain size");
         partitions += rdd.partitions.size();
-        if (partitions > 100000) throw PlanCapacityExceeded("physical RDD partition metadata limit");
+        if (partitions > max_rdd_partition_entries) throw PlanCapacityExceeded("physical RDD partition metadata limit");
         const std::set<uint32_t> ids(rdd.partitions.begin(), rdd.partitions.end());
         require(ids.size() == rdd.partitions.size(), "duplicate RDD partition");
         require(rdd.inputs.size() == node.inputs().size(), "physical input arity differs");
@@ -421,7 +422,7 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
                 if (rdd.cartesian_inputs) {
                     const uint64_t count=uint64_t(graph.rdds.at(rdd.inputs[0].parent).partitions.size())*
                         graph.rdds.at(rdd.inputs[1].parent).partitions.size();
-                    require(count && count<=10000,"Cartesian partition count limit");
+                    require(count && count<=max_execution_partitions,"Cartesian partition count limit");
                     std::vector<uint32_t> domain(count);std::iota(domain.begin(),domain.end(),0);
                     require(rdd.partitions==domain,"Cartesian pair coverage differs");
                 } else if (replicated) {

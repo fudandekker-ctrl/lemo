@@ -83,7 +83,9 @@ PhysicalShuffleReadAnalysis analyze(const Plan &plan,const Stage &stage) {
             for (auto index : port.inputs) {
                 const auto &input = task.inputs.at(index).producer;
                 if (!input || input->stage_id != parent->id || input->port != exchange->port) {reason = "mixed-shuffle-producers";break;}
-                actual.insert(input->partition);
+                const auto &entry = task.inputs.at(index);
+                const auto end = entry.shuffle ? entry.shuffle->bucket_end : input->partition + 1;
+                for (auto bucket = input->partition; bucket < end; ++bucket) actual.insert(bucket);
             }
             if (!reason.empty()) break;
             if (!first && (owned != actual || buckets != exchange->buckets)) {reason = "incompatible-input-buckets";break;}

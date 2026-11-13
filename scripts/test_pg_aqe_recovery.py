@@ -18,6 +18,7 @@ from collections import Counter
 import grpc
 from grpc_transport import ProxyServer, forward
 from rpc_fixture import call, convert, observe_queries
+from plan_description import task_counts,producer_stages
 from test_pg_custom_scan import packet
 from test_worker_resources import quote, rpc
 
@@ -65,14 +66,6 @@ class ExchangeTaskGate:
         self.proxy.close()
         if kind is None:
             assert not self.errors, self.errors
-
-
-def _task_counts(plan):
-    counts = {}; stage = None
-    for line in plan.splitlines():
-        if line.startswith('stage '): stage = int(line.split()[1]); counts[stage] = 0
-        elif line.startswith('task '): counts[stage] += 1
-    return counts
 
 
 def _submission(body):
@@ -169,7 +162,7 @@ def check_aqe_crash(binary, root, endpoint, master_process, client, db, run):
             assert len(jobs) == 1, jobs
             companion_job = jobs[0]
             assert not (companion_job/'execution.plan').exists() and not (companion_job/'plan.txt').exists()
-            original_tasks = _task_counts(companion_plan)
+            original_tasks = task_counts(companion_plan)
             effective={};stage=None
             for line in (companion_job/'stage-statistics.txt').read_text().splitlines():
                 if line.startswith('stage '):stage=int(line.split()[1]);effective[stage]=0
@@ -177,10 +170,7 @@ def check_aqe_crash(binary, root, endpoint, master_process, client, db, run):
             reduced=[stage for stage,count in effective.items() if count<original_tasks[stage]]
             assert len(reduced)==1,(original_tasks,effective)
             consumer=reduced[0];assert original_tasks[consumer]==3
-            producers=set();stage=None
-            for line in companion_plan.splitlines():
-                if line.startswith('stage '):stage=int(line.split()[1])
-                elif line.startswith('producer ') and stage==consumer:producers.add(int(line.split()[1]))
+            producers=producer_stages(companion_plan,consumer)
             assert len(producers)==2 and all(effective[p]==original_tasks[p] for p in producers),(producers,effective)
             evidence = root/'aqe-crash-diagnostic-companion'; evidence.mkdir()
             (evidence/'observed-plan.txt').write_text(companion_plan)

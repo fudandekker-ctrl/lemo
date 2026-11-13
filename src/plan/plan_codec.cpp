@@ -1,3 +1,4 @@
+#include "cspark/plan/capacity.hpp"
 #include "cspark/common/startup_trace.hpp"
 #include "cspark/plan/plan.hpp"
 #include "cspark/storage/immutable_file.hpp"
@@ -10,8 +11,9 @@
 
 namespace cspark {
 namespace {
-constexpr size_t max_bytes = 8 * 1024 * 1024;
+constexpr size_t max_bytes = 64 * 1024 * 1024;
 constexpr uint64_t max_entries = 10000;
+constexpr uint64_t max_total_entries = 1000000;
 const std::vector<std::pair<PartitionRule, std::string>> rules{
     {PartitionRule::DuckDBHash, "duckdb_hash_2_0_0"}};
 const std::vector<std::pair<TypeKind, std::string>> types{
@@ -25,8 +27,8 @@ template <class T> std::string name(T value, const std::vector<std::pair<T, std:
     for (const auto &entry : names) if (entry.first == value) return entry.second;
     throw std::runtime_error("saved plan: unknown enum");
 }
-void count_entries(uint64_t size, uint64_t &entries) {
-    if (size > max_entries || size > 100000 - entries)
+void count_entries(uint64_t size, uint64_t &entries, uint64_t maximum = max_entries) {
+    if (size > maximum || size > max_total_entries - entries)
         throw PlanCapacityExceeded("saved plan: entry capacity exceeded");
     entries += size;
 }
@@ -42,9 +44,9 @@ struct Reader {
         require(result.ec == std::errc{} && result.ptr == s.data() + s.size() && value <= maximum, "invalid integer");
         return value;
     }
-    uint64_t count() {
+    uint64_t count(uint64_t maximum = max_entries) {
         const auto value = number();
-        count_entries(value, entries); return value;
+        count_entries(value, entries, maximum); return value;
     }
     std::string quoted() {
         in >> std::ws; require(in.peek() == '"', "expected quoted string");
@@ -97,7 +99,12 @@ template<class Writer> static void write_plan(Writer &out, const ExecutionPlan &
     const bool partitioned=std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &s){
         return s.table_output && s.table_output->identity_partition_source;});
     const bool mapped=partitioned || std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage){return std::any_of(stage.tasks.begin(),stage.tasks.end(),[](const auto &task){return std::any_of(task.inputs.begin(),task.inputs.end(),[](const auto &input){return !input.parquet_read_schema.empty();});});});
-    out << "CSPARK_EXECUTION_PLAN " << (registered?22:partitioned?21:mapped?20:direct?19:18) << "\nquery " << wire_quoted(query_id)
+    const bool shared = std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage) {
+        return std::any_of(stage.tasks.begin(),stage.tasks.end(),[](const auto &task) {
+            return std::any_of(task.inputs.begin(),task.inputs.end(),[](const auto &input) { return bool(input.shuffle); });
+        });
+    });
+    out << "CSPARK_EXECUTION_PLAN " << (shared?23:registered?22:partitioned?21:mapped?20:direct?19:18) << "\nquery " << wire_quoted(query_id)
         << "\npartitions " << plan.partition_count << ' ' << name(plan.partition_rule, rules)
         << "\nresult " << plan.result_stage
         << "\nstrategy " << wire_quoted(plan.strategy_reason) << "\nsnapshots " << plan.snapshots.size() << '\n';
@@ -128,7 +135,7 @@ template<class Writer> static void write_plan(Writer &out, const ExecutionPlan &
             }
         }
         out << "table_output " << bool(s.table_output) << '\n';
-        if (s.table_output) { out << "table_port " << s.table_output->port << '\n'; schema(out,s.table_output->schema); if(direct || mapped)out << "table_destination " << wire_quoted(s.table_output->destination) << '\n'; if(partitioned)out<<"partition_source "<<s.table_output->identity_partition_source<<'\n'; if(registered)out<<"upload_registry "<<wire_quoted(s.table_output->upload_registry)<<'\n'; }
+        if (s.table_output) { out << "table_port " << s.table_output->port << '\n'; schema(out,s.table_output->schema); if(shared || direct || mapped)out << "table_destination " << wire_quoted(s.table_output->destination) << '\n'; if(shared || partitioned)out<<"partition_source "<<s.table_output->identity_partition_source<<'\n'; if(shared || registered)out<<"upload_registry "<<wire_quoted(s.table_output->upload_registry)<<'\n'; }
         {
             out << "native_plan "; write_checked_fragment(out, *s.native_fragment,definition?definition->task_base(s.id,0)->computation().get():nullptr); out << '\n';
             {
@@ -162,8 +169,12 @@ template<class Writer> static void write_plan(Writer &out, const ExecutionPlan &
                 else throw std::invalid_argument("input requires a Worker-readable storage URI");
                 out << " range " << i.range.has_value();
                 if (i.range) out << ' ' << i.range->begin << ' ' << i.range->end;
+                if (shared) {
+                    out << " shared_shuffle " << bool(i.shuffle);
+                    if (i.shuffle) out << ' ' << i.shuffle->map_begin << ' ' << i.shuffle->map_end << ' ' << i.shuffle->bucket_end;
+                }
                 out << '\n';
-                if(mapped)schema(out,i.parquet_read_schema);
+                if(mapped || shared)schema(out,i.parquet_read_schema);
             }
             {
                 out << "input_ports " << t.input_ports.size() << '\n';
@@ -236,7 +247,7 @@ static void validate_snapshot_capacity(const ExecutionPlan &plan, const std::str
             // v18 counts every output key list; empty lists add zero.
             count(exchange.key_fields.size());
         }
-        count(stage.tasks.size());
+        count_entries(stage.tasks.size(), entries, max_execution_partitions);
         for (const auto &task : stage.tasks) {
             require(task.native_variant <= 128, "task variant limit");
             count(task.inputs.size());
@@ -296,7 +307,7 @@ std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot_from_validation(
 ExecutionPlan decode_plan(const std::string &text, const std::string &expected_query_id) {
     if(text.size()>max_bytes)throw PlanCapacityExceeded("saved plan: byte capacity exceeded");
     require(!text.empty() && text.find('\0') == std::string::npos, "invalid payload size or NUL");
-    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); const auto version = r.number(22); require(version >= 18 && version <= 22, "unsupported version; recompile saved plan");
+    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); const auto version = r.number(23); require(version >= 18 && version <= 23, "unsupported version; recompile saved plan");
     r.field("query"); require(!expected_query_id.empty() && r.quoted() == expected_query_id, "query identity mismatch");
     ExecutionPlan plan;
     r.field("partitions"); plan.partition_count = static_cast<uint32_t>(r.number(max_entries)); plan.partition_rule = r.enumeration(rules);
@@ -360,7 +371,7 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
             }
             s.exchanges.push_back(exchange);
         }
-        r.field("tasks"); const auto tasks = r.count();
+        r.field("tasks"); const auto tasks = r.count(max_execution_partitions);
         for (uint64_t j = 0; j < tasks; ++j) {
             r.field("task"); PlanTask t; t.id = static_cast<uint32_t>(r.number());
             const auto inputs = r.count();
@@ -385,6 +396,16 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
                 if (r.number(1)) {
                     const auto begin = r.number(INT64_MAX), end = r.number(INT64_MAX);
                     input.range = ParquetReadRange{begin, end};
+                }
+                if (version >= 23) {
+                    r.field("shared_shuffle");
+                    if (r.number(1)) {
+                        SharedShuffleRead read;
+                        read.map_begin = r.number(max_execution_partitions);
+                        read.map_end = r.number(max_execution_partitions);
+                        read.bucket_end = r.number(max_entries);
+                        input.shuffle = read;
+                    }
                 }
                 if(version>=20)input.parquet_read_schema=r.schema();
                 t.inputs.push_back(input);

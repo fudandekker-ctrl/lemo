@@ -3,6 +3,10 @@
 #include "cspark/master/task_scheduler.hpp"
 #include "cspark/master/registry.hpp"
 #include "cspark/worker/client.hpp"
+#include "cspark/transport/server.hpp"
+#include "../src/protocol/worker_wire.hpp"
+#include <transport.grpc.pb.h>
+#include <grpcpp/grpcpp.h>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -96,12 +100,47 @@ protected:
 private:
     std::shared_ptr<RegisteredWorkers> cluster_;
 };
-class RegisteredCoordinator : private RegisteredClusterLease, public NetworkCoordinator {
+// The production resident Cluster service routes metadata to its Coordinator.
+// Direct-Coordinator fixtures install the same typed RPC at a private endpoint.
+class RegisteredShuffleMetadata : private wire::Cluster::CallbackService {
+protected:
+    explicit RegisteredShuffleMetadata(const std::filesystem::path &job)
+        : transport_({"127.0.0.1",0},"127.0.0.1",job.parent_path()/(job.filename().string()+"-metadata-rpc"),ServerOptions{128,32,2}) {
+        transport_.add_service(this);transport_.start();
+    }
+    NetworkOptions metadata_options(NetworkOptions options) const {
+        if(!options.shuffle_metadata_endpoint.port)options.shuffle_metadata_endpoint=transport_.endpoint();return options;
+    }
+    void metadata_bind(NetworkCoordinator *coordinator) {coordinator_.store(coordinator);}
+    void metadata_stop() {transport_.stop();transport_.join();coordinator_.store(nullptr);}
+private:
+    grpc::ServerUnaryReactor *ShuffleMetadata(grpc::CallbackServerContext *context,
+        const wire::ShuffleMetadataRequest *request,wire::ShuffleMetadataPage *response) override {
+        return transport_.dispatch(context,[this,request,response] {
+            auto *coordinator=coordinator_.load();
+            if(!coordinator)throw std::runtime_error("test metadata Coordinator unavailable");
+            const auto page=coordinator->shuffle_metadata({request->query(),protobuf::from_wire(request->read()),request->offset(),request->count()});
+            response->set_snapshot(page.snapshot);response->set_offset(page.offset);response->set_total(page.total);
+            for(const auto &block:page.blocks)*response->add_blocks()=protobuf::to_wire(block);
+        });
+    }
+    NetworkServer transport_;
+    std::atomic<NetworkCoordinator *> coordinator_{nullptr};
+};
+// For fixtures that already own a Registry and shared scheduler authority.
+class MetadataCoordinator : private RegisteredShuffleMetadata, public NetworkCoordinator {
+public:
+    MetadataCoordinator(std::filesystem::path job,NetworkOptions options,SchedulingHooks hooks,
+                        std::shared_ptr<TaskSchedulerImpl> scheduler)
+        : RegisteredShuffleMetadata(job),NetworkCoordinator(std::move(job),metadata_options(options),std::move(hooks),std::move(scheduler)) {metadata_bind(this);}
+    ~MetadataCoordinator() {request_cancel();metadata_stop();}
+};
+class RegisteredCoordinator : private RegisteredClusterLease, private RegisteredShuffleMetadata, public NetworkCoordinator {
 public:
     RegisteredCoordinator(std::filesystem::path job, std::vector<Endpoint> workers,
                           NetworkOptions options = {}, SchedulingHooks injected = {})
-        : RegisteredClusterLease(std::move(workers)),
-          NetworkCoordinator(std::move(job), options, RegisteredClusterLease::scheduling(std::move(injected)), RegisteredClusterLease::scheduler()) {}
-
+        : RegisteredClusterLease(std::move(workers)),RegisteredShuffleMetadata(job),
+          NetworkCoordinator(std::move(job), metadata_options(options), RegisteredClusterLease::scheduling(std::move(injected)), RegisteredClusterLease::scheduler()) {metadata_bind(this);}
+    ~RegisteredCoordinator() {request_cancel();metadata_stop();}
 };
 } // namespace cspark::test

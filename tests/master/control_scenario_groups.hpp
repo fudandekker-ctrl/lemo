@@ -60,10 +60,14 @@ void run_control_group(const fs::path &root, const std::string &group) {
         sparse_task_events(root / "sparse-events");
         event_deadlines(root / "notice-deadline", false);
         event_deadlines(root / "admission-deadline", true);
+        event_deadlines(root / "runtime-unbounded", false, true);
+        event_deadlines(root / "admission-unbounded", true, true);
         indexed_status_queries(root / "indexed-status");
     }
     else if (group == "recovery") {
         dag_scheduling(root / "optional-preparation",RecoveryScenario::None,true);
+        successful_round_resets_failures(root / "reset-failures");
+        dag_scheduling(root / "stage-failure-budget",RecoveryScenario::SingleLoss,false,3);
         for(auto scenario : {RecoveryScenario::None,RecoveryScenario::Preselected,RecoveryScenario::SingleLoss,
             RecoveryScenario::StaleConsumer,RecoveryScenario::ConcurrentConsumers,RecoveryScenario::Cancel,
             RecoveryScenario::WorkerLoss,RecoveryScenario::WorkerLossNoDemand,RecoveryScenario::SharedOutputLoss,RecoveryScenario::SharedSingleOutputLoss})
@@ -75,6 +79,8 @@ void run_control_group(const fs::path &root, const std::string &group) {
             retirement_admission_contract(scenario);
         retired_rounds(root / "retire",false);
         retired_rounds(root / "executor-loss",true);
+        retired_rounds(root / "retire-unbounded",false,true);
+        retired_rounds(root / "loss-unbounded",true,true);
     }
     else if (group == "pushed-status") pushed_task_status(root/"pushed-status");
     else throw std::invalid_argument("unknown control-plane group");

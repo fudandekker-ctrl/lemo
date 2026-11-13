@@ -70,7 +70,7 @@ Worker `/proc/PID/io` 差值是整个进程的调用字节/脏页写入计数，
 
 ### Shuffle Writer 的细分诊断
 
-trace 开启时，每个成功完成的 Parquet Writer 输出 `shuffle_writer_timing`，以 `output_path` 关联所属 Task/输出端口。`validation_ns`、`hash_ns`、`partition_ns`、`slice_ns` 分别覆盖批次合同校验、DuckDB Hash/CombineHash、行索引分桶和借用列切片；`open_ns` 覆盖 Parquet 全局/局部状态初始化。`sink_ns`、`combine_ns`、`finalize_ns`（以及 buffered 路径的 `prepare_batch_ns` / `flush_batch_ns`）为原样调用 DuckDB Parquet 回调的累计墙钟，不是纯压缩 CPU 时间，也不改变默认的 immediate/direct 路径或任何写入选项。
+trace 开启时，每个成功完成的 Parquet Writer 输出 `shuffle_writer_timing`，以 `output_path` 关联所属 Task/输出端口。`validation_ns`、`hash_ns`、`partition_ns`、`slice_ns` 分别覆盖批次合同校验、DuckDB Hash/CombineHash、行索引分桶和借用列切片；`open_ns` 覆盖 Parquet 全局/局部状态初始化。`sink_ns`、`combine_ns`、`finalize_ns`（以及 buffered 路径的 `prepare_batch_ns` / `flush_batch_ns`）为原样调用 DuckDB Parquet 回调的累计墙钟，不是纯压缩 CPU 时间，也不改变写入选项；分区 Shuffle 的 immediate 配置也采用原生受管批次路径，按事件字段中的实际 buffered 值解释。
 
 同一 Writer 的私有指纹文件系统累计成功调用的 `write_ns` / `write_calls` / `write_bytes`、`close_ns`、`sync_ns` / `sync_calls`，另记顺序写入锁与 offset 准入等待 `ordered_wait_ns` 和 SHA256 更新/收尾 `fingerprint_ns`。底层 Write 是文件系统调用边界，可能只写到页缓存，不能当作物理磁盘服务时间；未调用 Sync 就不报告已同步落盘。文件写入可以异步或并行，与 Parquet 回调嵌套，累计时间不能无条件从回调墙钟相减。Hash 分桶与 SHA256 完整性指纹是不同工作，必须分列。
 
@@ -98,7 +98,7 @@ python3 scripts/run_tests.py --tests shuffle_materialization --list
 python3 scripts/run_tests.py --tests shuffle_materialization --jobs 1 --build-jobs 3
 ```
 
-该入口使用固定 32768 行的 NULL/重复值数据，分别覆盖 8 桶窄行、128 桶窄行及 128 桶宽行倾斜。每个场景分别对 immediate/partitioned 编码路径按 Direct→Consolidated、Consolidated→Direct 两轮运行，共 24 个样本，每个样本是全新子进程，使用 2 线程/256000000 字节 DuckDB 预算；测试在本次 CTest 中串行，不能排除其他 checkout/应用干扰。它验证结果行袋、每桶 Hash 路由和同一模式重复运行的完整 payload 摘要一致；显式 partitioned 下再比较 Direct/Consolidated 字节一致。Consolidated 多桶必须使用受管缓冲，immediate Direct 与它可能产生不同 row group 和压缩字节，以行袋/路由验证等价，不设时间阈值或性能胜负断言。
+该入口使用固定 32768 行的 NULL/重复值数据，分别覆盖 8 桶窄行、128 桶窄行及 128 桶宽行倾斜。每个场景分别对 immediate/partitioned 编码路径按 Direct→Consolidated、Consolidated→Direct 两轮运行，共 24 个样本，每个样本是全新子进程，使用 2 线程/256000000 字节 DuckDB 预算；测试在本次 CTest 中串行，不能排除其他 checkout/应用干扰。它验证结果行袋、每桶 Hash 路由和同一模式重复运行的完整 payload 摘要一致；显式 partitioned 下再比较 Direct/Consolidated 字节一致。多桶 Shuffle 的两种配置现在均使用受管批次路径；历史 immediate Direct 样本的 row group 和压缩字节不能作为当前配置差异。继续以行袋/路由验证等价，不设时间阈值或性能胜负断言。
 
 每个样本输出 `sample.json`，`buffering` 区分编码路径、`mode` 区分存储布局：`write_seconds` 包含来源读取、本地计算、Parquet 写出及本地结果验收；`publication_seconds` 包含布局选择/合并、摘要和对象登记；`fetch_seconds` 是回环网络逐块下载及摘要核验；`scan_seconds` 是下载后完整扫描。来源生成、服务启动、最后的袋/分桶正确性检查不在四个阶段内，不能把它们之和称为用户 SQL 请求延迟。进程 CPU 覆盖四阶段之间的完整区间，峰值 RSS 还包含来源生成；`ru_inblock/ru_oublock` 保留平台原始计数，不换算为物理读写字节。
 

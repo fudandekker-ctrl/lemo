@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-from diagnostics import parse_plan, attempts
+from diagnostics import plan_summary, parse_plan, attempts
 from retention import SessionWorkspace
 from resident import Catalog, PgLibrary, observations, members, source_catalogs, process_info
 
@@ -256,7 +256,7 @@ class Console:
         if own:own['execution_id']=q['id']
         return {**q,'mode':'execute','sql':own['sql'] if own else '外部 frontend 查询（SQL 文本未采集）',
                 'sql_query_id':own['id'] if own else None,'frontend':'pg','partitions':own['partitions'] if own else None,
-                'plan_origin':'execution','stages':parse_plan(q['plan']),'attempts':attempts(q['events'],q.get('observed_at')),
+                'plan_origin':'execution',**plan_summary(q['plan']),'stages':parse_plan(q['plan']),'attempts':attempts(q['events'],q.get('observed_at')),
                 'logs':q['events'],'result':None,'binding':None,'observation_note':'最近 16 个释放查询；计划与事件各最多 32 KiB，可能截断'}
 
     def execution_detail(self,identity):
@@ -279,7 +279,7 @@ class Console:
                 q=next((q for q in self.executions if q['id']==job['execution_id']),None)
                 if q:
                     result.update(plan=q['plan'],plan_origin='execution',stages=parse_plan(q['plan']),attempts=attempts(q['events'],q.get('observed_at')),
-                                  logs=q['events'],stage_statistics=q['stage_statistics'])
+                                  logs=q['events'],stage_statistics=q['stage_statistics'],**plan_summary(q['plan']))
             if job['status']=='succeeded' and (job['folder']/'result.json').exists():
                 result['result']=json.loads((job['folder']/'result.json').read_text())
             return result

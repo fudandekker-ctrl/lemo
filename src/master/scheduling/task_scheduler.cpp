@@ -94,7 +94,7 @@ TaskSchedulerQuery::TaskSchedulerQuery(std::string query_id, NetworkOptions sett
         callbacks_.prepare_task && callbacks_.read_result && callbacks_.confirm_result && callbacks_.event,
         "incomplete network scheduling callbacks");
     check(options_.max_attempts > 0 && options_.max_attempts <= 1000 && options_.rpc_timeout_ms > 0 && options_.rpc_timeout_ms <= 60000 &&
-        options_.task_timeout_ms > 0 && options_.task_timeout_ms <= 3600000 && options_.admission_timeout_ms > 0 &&
+        options_.task_timeout_ms >= 0 && options_.task_timeout_ms <= 3600000 && options_.admission_timeout_ms >= 0 &&
         options_.admission_timeout_ms <= 3600000, "invalid retry/timeout settings");
 }
 void TaskSchedulerQuery::initialize() {

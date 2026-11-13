@@ -70,7 +70,7 @@ bool OutputTracker::register_selected(SelectedTaskOutput value) {
     for (size_t i=0;i<value.sources.size();++i) {
         const auto &source=value.sources[i];const auto &file=value.local.outputs[i];
         require(source.owner.str()==value.worker.endpoint.str() && source.key==remote_task_key(id)+
-            output_suffix(file.port,file.partition) && source.bytes==file.bytes &&
+            output_suffix(file.port,file.partition) && source.bytes==file.bytes && source.parquet_parts==file.parquet_parts && source.format==file.format &&
             source.origin==InputOrigin::ExchangeOutput,"output location mismatch");
         require(source.fallback_key.empty() || source.fallback.port!=0,"missing fallback endpoint");
         require(value.output_indices.emplace(std::make_pair(file.port,file.partition),i).second,"duplicate output port/partition");
@@ -149,9 +149,18 @@ std::vector<TaskIdentity> OutputTracker::outputs_on_worker(const Endpoint &endpo
 }
 OutputTracker::InputSnapshot OutputTracker::inputs(uint32_t consumer) const {
     InputSnapshot result;
+    std::set<uint32_t> shared_stages;
     for (const auto &task : stage_definition(consumer).tasks) for (const auto &input : task.inputs) {
         if (!input.producer) continue;
         const auto &ref = *input.producer;
+        if (input.shuffle) {
+            if (!shared_stages.insert(ref.stage_id).second) continue;
+            require(!is_table_output(stage_definition(ref.stage_id)), "table handoff is not an Exchange block");
+            require(ready(ref.stage_id), "stage not ready for shared binding");
+            for (const auto &selected : stages_.at(ref.stage_id).tasks)
+                result.emplace(std::make_pair(ref.stage_id,selected.first),selected.second);
+            continue;
+        }
         const auto key = std::make_pair(ref.stage_id, ref.task_id);
         if (result.count(key)) continue;
         require(!is_table_output(stage_definition(ref.stage_id)), "table handoff is not an Exchange block");

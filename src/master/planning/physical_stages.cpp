@@ -69,6 +69,16 @@ struct ComputationContext : VisitContext {
     }
     void input(ComputationPartition &task, uint32_t native_port, const PhysicalStageOutput &parent, uint32_t partition) {
         PlanInputPort port; port.port = native_port; port.kind = parent.read_kind; port.exchange = parent.exchange;
+        if (parent.shared_maps) {
+            require(parent.partitions.count(partition) && parent.shared_maps->count,"unknown shared Exchange partition");
+            PlanInput input;
+            input.producer = ProducerPartition{parent.stage,parent.shared_maps->first,partition,parent.port};
+            input.shuffle = SharedShuffleRead{0,parent.shared_maps->count,partition+1};
+            port.inputs.push_back(static_cast<uint32_t>(task.inputs.size()));
+            task.inputs.push_back(std::move(input));
+            task.input_ports.push_back(std::move(port));
+            return;
+        }
         for (const auto &producer : parent.partitions.at(partition)) {
             port.inputs.push_back(static_cast<uint32_t>(task.inputs.size()));
             PlanInput in; in.producer = producer; task.inputs.push_back(std::move(in));
@@ -203,9 +213,9 @@ struct ComputationContext : VisitContext {
         output.exchange = exchange_id;
         output.read_kind = range_route ? PartitionReadKind::Shuffle :
             bounds_broadcast ? PartitionReadKind::Broadcast : PartitionReadKind::Gather;
-        for (auto destination : partitioned.output(ref).partitions)
-            for (const auto &task : found->partitions)
-                output.partitions[destination].push_back({found->id, task.id, range_route ? destination : 0, parent.port});
+        output.shared_maps = PhysicalStageOutput::SharedMaps{static_cast<uint32_t>(found->partitions.size()),
+            std::min_element(found->partitions.begin(),found->partitions.end(),[](const auto &a,const auto &b) {return a.id < b.id;})->id};
+        for (auto destination : partitioned.output(ref).partitions) output.partitions.emplace(destination,std::vector<ProducerPartition>{});
         result.outputs.emplace(ref, std::move(output));
         result.traces.push_back({node.id(), found->id, {}, {}});
         return true;
@@ -366,9 +376,9 @@ struct ComputationContext : VisitContext {
         output.stage = stage->id; output.exchange = exchange_id;
         output.read_kind = hash ? PartitionReadKind::Shuffle :
             spec.mode == ExchangeMode::Broadcast ? PartitionReadKind::Broadcast : PartitionReadKind::Gather;
-        for (auto destination : partitioned.output(ref).partitions)
-            for (const auto &task : stage->partitions)
-                output.partitions[destination].push_back({stage->id, task.id, hash ? destination : 0, 0});
+        output.shared_maps = PhysicalStageOutput::SharedMaps{static_cast<uint32_t>(stage->partitions.size()),
+            std::min_element(stage->partitions.begin(),stage->partitions.end(),[](const auto &a,const auto &b) {return a.id < b.id;})->id};
+        for (auto destination : partitioned.output(ref).partitions) output.partitions.emplace(destination,std::vector<ProducerPartition>{});
         result.outputs.erase(producer);
         result.inline_outputs.emplace(producer, node.id());
         result.outputs.emplace(ref, std::move(output));
@@ -424,9 +434,9 @@ struct ComputationContext : VisitContext {
                 spec.mode == ExchangeMode::Hash ? spec.buckets : 1, 0, key, keys}};
             stage.partitions.push_back(std::move(task));
         }
-        for (auto destination : partitioned.output(ref).partitions)
-            for (const auto &task : stage.partitions)
-                output.partitions[destination].push_back({stage.id, task.id, spec.mode == ExchangeMode::Hash ? destination : 0, 0});
+        output.shared_maps = PhysicalStageOutput::SharedMaps{static_cast<uint32_t>(stage.partitions.size()),
+            std::min_element(stage.partitions.begin(),stage.partitions.end(),[](const auto &a,const auto &b) {return a.id < b.id;})->id};
+        for (auto destination : partitioned.output(ref).partitions) output.partitions.emplace(destination,std::vector<ProducerPartition>{});
         result.outputs.emplace(ref, std::move(output));
         result.traces.push_back({node.id(), stage.id, {}, ports}); result.computations.push_back(std::move(stage));
     }

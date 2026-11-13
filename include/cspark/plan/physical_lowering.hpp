@@ -111,9 +111,13 @@ struct PhysicalStageOutput {
     uint32_t stage = 0, port = 0;
     PartitionReadKind read_kind = PartitionReadKind::Narrow;
     uint32_t exchange = 0;
-    // Logical RDD partition -> immutable producer coordinates. Exchange output
-    // partitions may each refer to a bucket from several map tasks.
+    // Narrow RDD partitions retain immutable producer coordinates. Shared
+    // Exchange destinations retain keys only; shared_maps names one map domain.
     std::map<uint32_t, std::vector<ProducerPartition>> partitions;
+    // Shared Exchange producer domain. Destination keys remain logical RDD
+    // partitions; their vectors are empty rather than M copied coordinates.
+    struct SharedMaps { uint32_t count = 0, first = 0; };
+    std::optional<SharedMaps> shared_maps;
 };
 struct PhysicalStageTrace {
     NodeId node;

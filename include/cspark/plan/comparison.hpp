@@ -25,7 +25,7 @@ struct Comparison {
     }
     static bool same(const PlanInput &a, const PlanInput &b) {
         return optional(a.producer, b.producer) && a.uri == b.uri &&
-            a.empty == b.empty && a.range == b.range && a.parquet_read_schema==b.parquet_read_schema;
+            a.empty == b.empty && a.range == b.range && a.parquet_read_schema==b.parquet_read_schema && a.shuffle == b.shuffle;
     }
     static bool same(const PlanInputPort &a, const PlanInputPort &b) {
         return a.port == b.port && a.inputs == b.inputs && a.kind == b.kind &&

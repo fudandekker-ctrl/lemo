@@ -7,6 +7,7 @@
 #include "cspark/executor/executor.hpp"
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/worker/server.hpp"
+#include "cspark/worker/worker.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/transport/server.hpp"
 #include "cspark/storage/immutable_file.hpp"

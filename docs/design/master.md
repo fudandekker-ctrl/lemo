@@ -353,12 +353,18 @@ Stage 执行轮次由 DAGScheduler 的查询内存 Stage 记录分配并原样�
 <a id="task-placement"></a>
 ### Task 分配给 Worker 的功能契约
 
+`NetworkOptions::task_timeout_ms` 与 `admission_timeout_ms` 默认为 60000 ms；支持 0..3600000，0 分别关闭固定 Task 运行期限、容量等待期限。任一为 0 时，不再由二者派生固定 Stage 总期限。关闭期限不关闭取消围栏、Registry 心跳租约、每次 RPC 的期限、Shuffle 传输进度检测或失败计数；没有期限的健康 push Task 等待事件，不把无限时刻加入定时队列，也不对无限时刻做加法。
+
+无固定运行期限的 Attempt 在退役时改用独立的有界终止确认窗口：取正值 admission timeout、8 倍控制 RPC 期限及 30 秒的最大值。未知终止仍保留预留；在途 future 必须完成后才可释放其所有者。远端最终结果保留/读取保留有界操作期限：正值 Task 期限沿用原预算，Task 期限关闭时退回原默认 60 秒操作预算（至少 3 秒），不是查询总时限。此项不提供自动挂起任务诊断或查询自动恢复。
+
+源码依据为固定 Spark v4.0.1 的 `TaskSetManager.resourceOffer/executorLost`、`HeartbeatReceiver.expireDeadHosts` 与 `HeartbeatReceiverSuite` 的失联场景，以及 `Executor.TaskReaper` 将取消后的处理与正常运行区分的方式；本项目采用可显式关闭绝对运行期限、保留成员失联与取消核对的适配，不移植 JVM/TaskReaper 线程模型，不声称已运行上游测试。
+
 本节定义任务分配的可观察行为；下节说明当前实现这些行为的架构和选择策略。DAG 决定哪些任务输入已就绪，TaskScheduler 决定资源供给顺序，TaskSetManager 为具体 Attempt 选择目标，Registry 裁决共享容量；Worker 接收和最终输出选中是后续独立事实。
 
 | 场景 | 当前行为与边界 |
 |---|---|
 | 多查询、多 Stage 竞争 | 先推进已有 Attempt，再按查询接纳 ticket、查询内 Stage ID 向就绪 TaskSet 供给资源；pending 按 TaskSet 请求下标处理，不按业务 task_id 大小排序。查询锁忙时跳过，准备/派发额度限制接纳，不承诺所有情形的严格全局 FIFO或公平份额 |
-| 无可预留 Worker | 不创建已派发事实；保留 pending 并等待容量或成员变化，受 admission timeout 约束。一次选择失败停止继续探测该批其他 pending Task，避免无资源时逐分区重复扫描 |
+| 无可预留 Worker | 不创建已派发事实；保留 pending 并等待容量或成员变化；配置正值 admission timeout 时受其约束，0 关闭固定容量等待期限。一次选择失败停止继续探测该批其他 pending Task，避免无资源时逐分区重复扫描 |
 | 选定目标 | 主路径先独立准备，再按完整 Attempt 与当前 Worker 注册关系原子预留，随后绑定目标并提交。预留成功不等于 Worker 接收；同一 Attempt 不重复扣费 |
 | Worker 明确忙 | 保持同一 Worker、Attempt 和预留，延迟后重试提交，受容量等待期限约束；当前不会因此立即换到其他空闲 Worker |
 | Submit 丢回复或连接异常 | 一次提交工作最多发送两次同一 Attempt，由 Worker 按规范请求去重；仍不能确认则进入现有失联处理及有限新 Attempt 重试，未知执行的全局预留仍保留 |
@@ -558,6 +564,12 @@ ResultCursor 本地文件路径对每行只构造一次 protobuf 行并计算一
 Worker 结果 RPC 客户端将受检的解码批次以独占可修改对象交给 Master；Master 原地调整分区内序号和结束标记为全局游标语义，然后转为不可变共享批次交给 ResultCursor 重放，不为这两个字段复制行内容。Worker 自身的不可变重放批次仍独立保留；线协议、背压、取消、关闭及超时不变。
 
 远端结果准备由查询私有 `ResultRetentionBatch` 按完成事件推进：每查询最多 4 个在途 RPC、每 Worker 实例最多 1 个，可配置窗口 1；派发前登记尝试身份，失败/取消停止接纳并排空客户端调用。准备期按 key 的实际期限续租，交付前逐 key 续租，安装仍按原分区顺序。该对象不拥有输出选择或 Worker 存储状态；取消客户端不证明远端上传停止。未知写入及清理额度仍由 ResultStore 负责，协议、上游差异与验证范围见[远端结果工作项](../work-items/remote-query-results.md#结果保留的事件调度)。
+
+远端普通 SELECT 在完整 Task/Attempt、输出布局、来源及摘要元信息验收后，从选中输出中仅为非零行分区建立结果租约；没有行的输出不进入结果传输集合。所有 Task 仍必须完成并参与选中校验，不能跳过 Stage 完整性校验。全空结果按原顺序保留一个分区，沿既有 Worker 读取路径交付 schema 和 EOF；混合结果保持非空分区原有顺序。表写入和显式本地文件交付不受此裁剪影响。保留分区继续执行既有内容摘要、租约、取消和释放检查；裁剪分区不创建结果租约，随原 Task 输出生命周期回收。
+
+此处核对 Spark 4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 [SparkPlan.getByteArrayRdd/executeCollect/executeCollectIterator](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkPlan.scala) 及 ResultTask、DAGScheduler 的成功分区选择和 DAGSchedulerSuite 的结果回调/重复完成场景：采用所有分区先完成、空分区不贡献行、按分区顺序消费的语义。cspark 保留 Worker Parquet 与租约批次交付，不迁移 Spark 的收集缓冲或 JVM 编码；本实现的空分区租约裁剪是基于已选输出行数的适配，并非 Spark 原样机制，上游测试未运行。
+
+开启既有 `CSPARK_QUERY_TRACE` 时，`startup_timing` 的 `stage.*` 阶段记录输出收敛、提交物化、完成回调、下阶段准备、Task factory、提交及 scheduler poll；包含 query，分区阶段另含 stage。区间由 steady clock 计时，嵌套/并发区间不能相加；poll 包含正常等待，不直接代表 Master CPU 开销。不开启时不产生这些事件，不改变推进或恢复规则。
 
 每次启动在取得根目录进程独占锁后回收旧的 `session-<32位十六进制身份>` 目录；当前会话、符号链接、非匹配目录、持久配置和日志不参与此回收。失败写日志并由现有维护线程每10秒重试；旧执行内存状态不恢复。该目录是运行临时数据，不是表数据仓库。应用日志位于根目录 `logs/`；scheduling.log 保留当前及一个约8MiB轮转文件，失败诊断全服务跨会话最多16份。
 

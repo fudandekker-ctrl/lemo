@@ -1329,12 +1329,27 @@ TaskSpec make_task_spec_snapshot(const TaskSpec &spec) {
     return decode_task_spec_impl(encode_task_spec_impl(spec, false), spec.computation_base);
 }
 
+void validate_parquet_parts(const std::vector<uint64_t> &parts, uint64_t bytes) {
+    if (parts.empty()) return;
+    require(parts.size() >= 2 && parts.size() <= max_entries, "invalid Parquet part count");
+    for (const auto size : parts) {
+        require(size >= 12 && size <= bytes, "invalid Parquet part size");
+        bytes -= size;
+    }
+    require(bytes == 0, "Parquet parts do not cover the Shuffle payload");
+}
+
 std::string encode_result_manifest(const ResultManifest &manifest) {
     check_identity(manifest.identity);
     require(!manifest.outputs.empty() && manifest.outputs.size() <= max_entries, "invalid output count");
     std::ostringstream out;
     {
-        out << "CSPARK_RESULT " << (std::any_of(manifest.outputs.begin(),manifest.outputs.end(),[](const auto &f){return !f.uri.empty();}) ? 4 : manifest.table_output ? 3 : 2) << "\n";
+        const auto multipart = std::any_of(manifest.outputs.begin(), manifest.outputs.end(),
+            [](const auto &output) { return !output.parquet_parts.empty(); });
+        const auto formatted = std::any_of(manifest.outputs.begin(), manifest.outputs.end(),
+            [](const auto &output) { return output.format != ShuffleFormat::Parquet; });
+        require(!(multipart || formatted) || !manifest.table_output, "invalid table output format");
+        out << "CSPARK_RESULT " << (formatted ? 6 : multipart ? 5 : std::any_of(manifest.outputs.begin(), manifest.outputs.end(), [](const auto &f) { return !f.uri.empty(); }) ? 4 : manifest.table_output ? 3 : 2) << "\n";
         identity(out, manifest.identity);
         out << "operation local_plan\n";
         if (manifest.table_output) out << "table_output 1\n";
@@ -1346,6 +1361,12 @@ std::string encode_result_manifest(const ResultManifest &manifest) {
             out << output.partition << ' ' << std::quoted(output.path.string()) << ' '
                 << output.rows << ' ' << output.bytes;
             if(!output.uri.empty())out << ' ' << std::quoted(output.uri) << ' ' << std::quoted(output.sha256);
+            validate_parquet_parts(output.parquet_parts, output.bytes);
+            if (formatted) out << ' ' << static_cast<unsigned>(output.format);
+            if (multipart || formatted) {
+                out << ' ' << output.parquet_parts.size();
+                for (const auto size : output.parquet_parts) out << ' ' << size;
+            }
             out << '\n';
         }
     }
@@ -1355,11 +1376,11 @@ std::string encode_result_manifest(const ResultManifest &manifest) {
 ResultManifest decode_result_manifest(const std::string &text) {
     require(!text.empty() && text.size() <= 8 * 1024 * 1024 && text.find('\0') == std::string::npos, "result payload limit/NUL");
     std::istringstream in(text);
-    field(in, "CSPARK_RESULT"); auto version = number(in, 4); require(version >= 2, "unsupported result version");
+    field(in, "CSPARK_RESULT"); auto version = number(in, 6); require(version >= 2, "unsupported result version");
     ResultManifest manifest;
     manifest.identity = identity(in);
     check_operation(in);
-    if (version >= 3) { field(in,"table_output"); require(number(in,1) == 1,"missing table result intent"); manifest.table_output = true; }
+    if (version == 3) { field(in,"table_output"); require(number(in,1) == 1,"missing table result intent"); manifest.table_output = true; }
     field(in, "status"); field(in, "succeeded");
     field(in, "outputs"); const auto count = number(in, max_entries);
     require(count > 0, "empty result manifest");
@@ -1372,7 +1393,13 @@ ResultManifest decode_result_manifest(const std::string &text) {
         const auto bytes = number(in);
         check_path(path);
         OutputFile output{static_cast<uint32_t>(partition), path, rows, bytes, static_cast<uint32_t>(port)};
-        if(version>=4) {output.uri=quoted(in);output.sha256=quoted(in);}
+        if(version==4) {output.uri=quoted(in);output.sha256=quoted(in);}
+        if (version == 6) output.format = static_cast<ShuffleFormat>(number(in, 1));
+        if (version >= 5) {
+            const auto parts = number(in, max_entries);
+            for (uint64_t part = 0; part < parts; ++part) output.parquet_parts.push_back(number(in));
+            validate_parquet_parts(output.parquet_parts, bytes);
+        }
         manifest.outputs.push_back(std::move(output));
     }
     end(in);
@@ -1436,6 +1463,17 @@ void validate_result_layout(const TaskSpec &spec, const ResultManifest &result) 
         if(direct) require(file.uri==table_candidate_uri(*spec.table_output,spec.identity) && file.bytes>0 &&
             file.sha256.size()==64 && file.sha256.find_first_not_of("0123456789abcdef")==std::string::npos,"invalid closed table candidate");
         else require(file.uri.empty() && file.sha256.empty(),"unexpected table candidate");
+    }
+    for (const auto &output : result.outputs) {
+        validate_parquet_parts(output.parquet_parts, output.bytes);
+        if (output.format == ShuffleFormat::DuckDB)
+            require(!result.table_output && output.rows && output.bytes && output.parquet_parts.empty(),
+                "invalid native Shuffle output");
+        if (output.parquet_parts.empty()) continue;
+        require(!result.table_output && output.rows &&
+            std::any_of(spec.output_ports.begin(), spec.output_ports.end(), [&](const auto &port) {
+                return port.port == output.port && partitioned_output(port.layout) && port.buckets > 1;
+            }), "multipart output requires a populated Shuffle bucket");
     }
 }
 

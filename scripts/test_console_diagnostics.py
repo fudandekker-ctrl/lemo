@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from types import SimpleNamespace as Record
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools/console'))
-from diagnostics import attempts,parse_plan
+from diagnostics import attempts,parse_plan,plan_summary
 from resident import Catalog,process_info
 from server import Console
 
@@ -167,6 +167,28 @@ class DiagnosticContracts(unittest.TestCase):
         stages=parse_plan('stage 1 local_plan\ntask 0\nproducer 0 0 0 0\nproducer ')
         self.assertEqual(stages[0]['tasks'],1)
         self.assertEqual(stages[0]['parents'],[0])
+    def test_stage_summary_does_not_count_or_reparent_samples(self):
+        text='CSPARK_PLAN 1\nsummary stages 2 tasks 10003\nstage 2 native_fragment\ntask_count 10001\ntask_id_envelope 7 30007\ninput_summary port 1 kind 0 exchange 0 producer_stage_id 0 output_port 0 records 10001 shared_reads 0 source_records 10001 empty_records 0\nstage 9 native_fragment\ntask_count 2\ntask_id_envelope 11 19\ninput_summary port 1 kind 2 exchange 5 producer_stage_id 2 output_port 0 records 2 shared_reads 2 source_records 0 empty_records 0\ntask_detail stage_id 2 task_id 7\nproducer 77 0 0 0\ntask_details shown 1 omitted 10002\n'
+        stages=parse_plan(text)
+        self.assertEqual([stage['tasks'] for stage in stages],[10001,2])
+        self.assertEqual([stage['parents'] for stage in stages],[[],[2]])
+        from plan_description import task_counts,producer_stages,source_stages,stage_sections,first_task_id
+        self.assertEqual(task_counts(text),{2:10001,9:2})
+        self.assertEqual(producer_stages(text,9),{2})
+        self.assertEqual(source_stages(text),{2})
+        self.assertEqual(first_task_id(stage_sections(text)[1]),11)
+        partial=text.split('task_count 2')[0]+'description_truncated omitted_stages 0\n'
+        self.assertIsNone(parse_plan(partial)[1]['tasks'])
+        with self.assertRaises(AssertionError):task_counts(partial)
+        omitted=text.split('stage 9 native_fragment')[0]+'description_truncated omitted_stages 1\n'
+        self.assertEqual(len(parse_plan(omitted)),1)
+        self.assertEqual(plan_summary(omitted),{'planned_stages':2,'planned_tasks':10003})
+        console=Console.__new__(Console);console.jobs={}
+        detail=console._execution({'id':'q','plan':omitted,'events':''})
+        self.assertEqual(detail['planned_tasks'],10003)
+        self.assertEqual(detail['planned_stages'],2)
+        with self.assertRaises(AssertionError):task_counts(omitted)
+
     def test_process_identity_and_restart_fence(self):
         with patch('resident.rpc',return_value=Record(pid=1234,incarnation='session-new')):
             self.assertEqual(process_info('worker:1','session-new'),1234)

@@ -32,7 +32,10 @@ class RemoteTpcds(unittest.TestCase):
         report = json.loads((directory / 'comparison.json').read_text())
         self.assertEqual(report['status'], 'complete')
         self.assertEqual(report['main_commit'], config['main_commit'])
-        items = report['groups']['tpcds_sf10']
+        scale = config.get('scale_factor', 10)
+        self.assertIs(type(scale), int)
+        self.assertGreater(scale, 0)
+        items = report['groups']['tpcds_sf%d' % scale]
         self.assertEqual([item['query'] for item in items], config['queries'])
         rounds = set(config['rounds'])
         for item in items:

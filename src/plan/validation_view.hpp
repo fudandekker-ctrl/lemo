@@ -89,6 +89,7 @@ struct InputView {
     bool empty=false;
     std::optional<ParquetReadRange> range;
     const Schema &parquet_read_schema;
+    std::optional<SharedShuffleRead> shuffle = {};
 };
 struct InputPortView {
     uint32_t port=0;
@@ -145,7 +146,7 @@ struct NodeView {
     InputView resolve(const PlanInput &input) const {
         auto producer=input.producer;
         if(producer) { const auto found=aliases.find({producer->stage_id,producer->port});if(found!=aliases.end()){producer->stage_id=found->second;producer->port=0;} }
-        return {input.uri,producer,input.empty,input.range,input.parquet_read_schema};
+        return {input.uri,producer,input.empty,input.range,input.parquet_read_schema,input.shuffle};
     }
     static InputView input(Context c,size_t index) {
         const auto &node=*static_cast<const NodeView *>(c.owner);const auto &task=*static_cast<const PlanTask *>(c.item);

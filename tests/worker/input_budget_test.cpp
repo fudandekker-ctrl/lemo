@@ -59,6 +59,7 @@ void cancellation_event_contracts() {
     std::cout<<"PASS cancellation events: early notification revoked subscription callback drain idle staging cancellation\n";
 }
 void multi_fetch_contracts(const std::filesystem::path &,bool,bool);
+void shuffle_busy_contracts(const std::filesystem::path &,bool);
 #include "input_admission_contracts.hpp"
 int main(int argc,char **argv) {
     using namespace cspark;
@@ -67,6 +68,10 @@ int main(int argc,char **argv) {
         std::filesystem::create_directories(directory);
         if(argc==2 && std::string(argv[1])=="--multi-fetch-cost-only") {
             multi_fetch_contracts(directory/"multi-cost",false,true);
+            std::filesystem::remove_all(directory);return 0;
+        }
+        if(argc==2 && (std::string(argv[1])=="--busy-contract-only" || std::string(argv[1])=="--io-retry-contract-only")) {
+            shuffle_busy_contracts(directory/"busy-contract",std::string(argv[1])=="--io-retry-contract-only");
             std::filesystem::remove_all(directory);return 0;
         }
         require(argc==1,"unexpected input budget argument");

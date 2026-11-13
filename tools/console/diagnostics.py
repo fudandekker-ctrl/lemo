@@ -5,15 +5,25 @@ import shlex
 
 def parse_plan(text):
     stages, current = [], None
+    summary = any(line.startswith("summary stages ") for line in text.splitlines())
     for line in text.splitlines():
         match = re.fullmatch(r'stage (\d+) (\w+)', line)
         if match:
-            current = {'id': int(match[1]), 'operation': match[2], 'tasks': 0, 'parents': [], 'sql': ''}
+            current = {'id': int(match[1]), 'operation': match[2], 'tasks': None if summary else 0, 'parents': [], 'sql': ''}
             stages.append(current)
         elif current is not None:
-            if re.match(r'\s*task \d+(?: |$)', line):
+            if line.startswith('task_count '):
+                try:current['tasks']=int(line.split()[1])
+                except (ValueError,IndexError):pass
+            elif summary and line.startswith('input_summary '):
+                try:
+                    fields=shlex.split(line)[1:];row=dict(zip(fields[::2],fields[1::2]))
+                    parent=int(row['producer_stage_id'])
+                    if int(row['kind'])!=0 and parent not in current['parents']:current['parents'].append(parent)
+                except (ValueError,IndexError,KeyError):pass
+            elif not summary and re.match(r'\s*task \d+(?: |$)', line):
                 current['tasks'] += 1
-            elif line.lstrip().startswith('producer '):
+            elif not summary and line.lstrip().startswith('producer '):
                 try:parent = int(line.split()[1])
                 except (ValueError,IndexError):continue
                 if parent not in current['parents']:
@@ -24,6 +34,12 @@ def parse_plan(text):
                 except (ValueError, IndexError):
                     current['sql'] = line[4:]
     return stages
+
+
+def plan_summary(text):
+    match=re.search(r'(?m)^summary stages (\d+) tasks (\d+)$',text)
+    if not match:return {}
+    return {'planned_stages':int(match[1]),'planned_tasks':int(match[2])}
 
 
 def attempts(text, observed_at=None):

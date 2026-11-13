@@ -141,7 +141,7 @@ bool run_cluster_cli(int argc,char **argv) {
             }
             else if(option=="--task-timeout-ms" || option=="--admission-timeout-ms"){
                 int timeout=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),timeout);
-                require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && timeout>0 && timeout<=3600000,"Coordinator timeout must be 1..3600000 ms");
+                require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && timeout>=0 && timeout<=3600000,"Coordinator timeout must be 0..3600000 ms (0 disables the fixed bound)");
                 if(option=="--task-timeout-ms")execution_options.task_timeout_ms=timeout;else execution_options.admission_timeout_ms=timeout;
             }
             else if(option=="--member-lease-ms") {

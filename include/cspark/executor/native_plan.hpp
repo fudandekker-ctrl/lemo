@@ -10,5 +10,10 @@ namespace cspark {
 // ownership to ClientContext for optimization and execution.
 struct DuckDBPlan {
     std::function<duckdb::unique_ptr<duckdb::LogicalOperator>(duckdb::Connection &)> bind;
+    std::function<duckdb::unique_ptr<duckdb::SQLStatement>(
+        duckdb::Connection &, duckdb::unique_ptr<duckdb::LogicalOperator>)> statement = {};
 };
+duckdb::unique_ptr<duckdb::SQLStatement> native_create_table_statement(
+    duckdb::Connection &connection, const std::string &sql,
+    duckdb::unique_ptr<duckdb::LogicalOperator> source, duckdb::vector<duckdb::Identifier> names);
 } // namespace cspark

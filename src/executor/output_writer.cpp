@@ -69,7 +69,11 @@ struct ParquetOutputWriter::Impl {
         }
         const bool keyed = !hash_columns.empty();
         container=std::move(backing);
-        buffered = mode == PartitionWriteMode::Buffered && keyed && files.size() > 1;
+        // Partitioned Shuffle must not retain one pinned Parquet append state
+        // per bucket. Native collections release append pins between chunks,
+        // so the shared DuckDB buffer manager can spill across all buckets.
+        buffered = keyed && files.size() > 1 &&
+            (shuffle_output || mode == PartitionWriteMode::Buffered);
         if(container && (!keyed || files.size()<=1 || container->parent_path()!=files.front().parent_path()))
             throw std::invalid_argument("Shuffle container requires partitioned output in one private directory");
         if (DuckDBExecutor::version() != "v2.0.0") throw std::runtime_error("output writer requires DuckDB v2.0.0");

@@ -1,0 +1,98 @@
+#pragma once
+#include "cspark/master/output_tracker.hpp"
+#include "cspark/plan/shared_shuffle.hpp"
+#include "cspark/common/fingerprint.hpp"
+#include <mutex>
+#include <iomanip>
+#include <sstream>
+
+namespace cspark {
+// Immutable leases derived on the Coordinator control turn. Weak lookup entries
+// do not select outputs or extend a consumer's lifetime. OutputTracker remains
+// the sole selection authority; a lease can never switch to a newer Attempt.
+class ShuffleMetadataRegistry {
+public:
+    struct View {
+        std::string token, query;
+        PlanShuffleDomains::Domain domain;
+        std::vector<std::shared_ptr<const SelectedTaskOutput>> selected;
+    };
+    std::shared_ptr<const View> publish(const std::string &query,
+        const PlanShuffleDomains::Domain &domain, const OutputTracker::InputSnapshot &outputs) {
+        auto view = std::make_shared<View>(); view->query = query; view->domain = domain;
+        std::ostringstream identity;
+        identity << "shared-shuffle-v1 " << std::quoted(query) << ' ' << domain.stage << ' '
+            << domain.port << ' ' << domain.exchange << ' ' << domain.buckets << ' ' << unsigned(domain.kind);
+        for (auto map : *domain.maps) {
+            const auto found = outputs.find({domain.stage,map});
+            require(found != outputs.end(),"selected map missing at read binding");
+            const auto &selected = *found->second;
+            require(selected.local.identity.query_id == query && selected.local.identity.stage_id == domain.stage &&
+                selected.local.identity.task_id == map,"foreign selected map identity");
+            identity << ' ' << map << ' ' << selected.local.identity.attempt_id << ' '
+                << std::quoted(selected.worker.incarnation);
+            // Acceptance already verified the complete immutable manifest. The
+            // digest binds all its bytes/coordinates, including empty proofs.
+            std::ostringstream map_identity;
+            for (uint32_t bucket = 0; bucket < domain.buckets; ++bucket) {
+                const auto index = selected.output_index(domain.port,bucket);
+                const auto &output = selected.local.outputs.at(index);
+                map_identity << ' ' << bucket << ' ' << output.bytes << ' ' << output.rows << ' '
+                    << selected.sha256.at(index);
+            }
+            identity << ' ' << fingerprint_bytes(map_identity.str()).sha256;
+            view->selected.push_back(found->second);
+        }
+        view->token = fingerprint_bytes(identity.str()).sha256;
+        std::lock_guard<std::mutex> guard(mutex_);
+        for (auto it = views_.begin(); it != views_.end();)
+            if (it->second.expired()) it = views_.erase(it); else ++it;
+        const auto existing = views_.find(view->token);
+        if (existing != views_.end()) if (auto previous = existing->second.lock()) return previous;
+        views_[view->token] = view;
+        return view;
+    }
+    ShuffleMetadataPage page(const ShuffleMetadataRequest &request) const {
+        require(request.count && request.count <= 128,"metadata page budget exceeded");
+        std::shared_ptr<const View> view;
+        {
+            std::lock_guard<std::mutex> guard(mutex_);
+            const auto found = views_.find(request.read.snapshot);
+            if (found != views_.end()) view = found->second.lock();
+        }
+        require(bool(view),"read snapshot retired or unknown");
+        const auto &read = request.read; const auto &domain = view->domain;
+        require(request.query == view->query && read.stage == domain.stage && read.port == domain.port &&
+            read.exchange == domain.exchange,"foreign read snapshot");
+        require(read.map_begin < read.map_end && read.map_end <= domain.maps->size() &&
+            read.bucket_begin < read.bucket_end && read.bucket_end <= domain.buckets,"read outside snapshot domain");
+        const uint64_t maps = read.map_end - read.map_begin;
+        const uint64_t total = maps * (read.bucket_end - read.bucket_begin);
+        require(request.offset <= total,"metadata cursor outside read");
+        ShuffleMetadataPage result{view->token,request.offset,total,{}};
+        const auto count = std::min<uint64_t>(request.count,total-request.offset);
+        for (uint64_t i = 0; i < count; ++i) {
+            const auto ordinal = request.offset+i;
+            const auto map = read.map_begin + ordinal % maps;
+            const auto bucket = read.bucket_begin + ordinal / maps;
+            const auto &selected = *view->selected.at(map);
+            const auto index = selected.output_index(domain.port,bucket);
+            const auto &output = selected.local.outputs.at(index);
+            ShuffleBlockMetadata block;
+            block.identity = {selected.local.identity,selected.worker.incarnation,domain.port,
+                static_cast<uint32_t>(bucket),view->token};
+            block.file = selected.sources.at(index); block.sha256 = selected.sha256.at(index);
+            block.empty = !output.rows && !output.bytes;
+            if (block.empty) require(block.sha256 == fingerprint_bytes("").sha256,"invalid empty output proof");
+            result.blocks.push_back(std::move(block));
+        }
+        return result;
+    }
+private:
+    static void require(bool valid,const char *message) {
+        if (!valid) throw std::invalid_argument(std::string("Shuffle metadata: ") + message);
+    }
+    mutable std::mutex mutex_;
+    std::map<std::string,std::weak_ptr<const View>> views_;
+};
+} // namespace cspark
