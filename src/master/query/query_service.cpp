@@ -45,6 +45,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     struct Request {
         std::string id, principal, cursor, operation;
         uint32_t partitions=0;
+        bool pg_receipt=false;
         std::optional<NativeQuery> plan;
         std::optional<SourceBinding> target;
         std::vector<int64_t> overwrite_partitions;
@@ -126,6 +127,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         std::set<std::pair<std::chrono::steady_clock::time_point,size_t>> renewal_due;
         std::map<size_t,std::shared_future<std::string>> renewing;
         std::string principal, operation;
+        bool pg_receipt=false;
         QueryPhase phase=QueryPhase::Admission;
         Schema result_schema;
         std::string cursor_id;
@@ -166,6 +168,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     ClusterWriteResolver write_resolver;
     ClusterNativeDescribeResolver native_describe;
     ClusterSchemaResolver schema_resolver;
+    ClusterWriteReceiptResolver write_receipt;
     std::vector<ClusterCatalogSource> catalog_sources;
     NetworkOptions options;
     ClusterRegistry registry;
@@ -221,8 +224,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     std::thread dispatcher;
     std::unique_ptr<NetworkServer> server;
     int lock_fd=-1;
-    Impl(Endpoint bind,std::string advertise,fs::path directory,NetworkOptions config,int lease,ClusterPlanResolver resolve,QueryConsumptionOptions consume,ClusterReadContextResolver read,std::vector<ClusterCatalogSource> sources,ClusterWriteResolver write,ClusterNativeDescribeResolver describe,ClusterSchemaResolver schema)
-        : root(fs::absolute(directory)),plan_resolver(std::move(resolve)),read_context(std::move(read)),write_resolver(std::move(write)),native_describe(std::move(describe)),schema_resolver(std::move(schema)),catalog_sources(std::move(sources)),options(std::move(config)),registry(lease,options.rpc_timeout_ms),consumption(consume),
+    Impl(Endpoint bind,std::string advertise,fs::path directory,NetworkOptions config,int lease,ClusterPlanResolver resolve,QueryConsumptionOptions consume,ClusterReadContextResolver read,std::vector<ClusterCatalogSource> sources,ClusterWriteResolver write,ClusterNativeDescribeResolver describe,ClusterSchemaResolver schema,ClusterWriteReceiptResolver receipt)
+        : root(fs::absolute(directory)),plan_resolver(std::move(resolve)),read_context(std::move(read)),write_resolver(std::move(write)),native_describe(std::move(describe)),schema_resolver(std::move(schema)),write_receipt(std::move(receipt)),catalog_sources(std::move(sources)),options(std::move(config)),registry(lease,options.rpc_timeout_ms),consumption(consume),
           scheduling_queue([this](LogRecord event) {
               return scheduling_events.append(std::move(event));
           }, master_session) {
@@ -761,7 +764,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             auto q=std::make_shared<Query>();q->id=id;q->partitions=partitions;
             q->partitioned_result=partitioned;q->plan=std::move(*plan);q->insert_target=std::move(target);
             q->overwrite_partitions=call.overwrite_partitions;
-            q->principal=std::move(principal);q->operation=call.operation;
+            q->principal=std::move(principal);q->operation=call.operation;q->pg_receipt=call.pg_receipt;
             renew(*q);q->ticket=scheduling_queue.admit(id);queue.push_back(q);
             query_state(*q);queries.emplace(id,q);wake.notify_all();response.id=id;
             response.state="accepted";return response;
@@ -984,9 +987,11 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         return server->dispatch(context,[this,request,response] {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
             require((request->submission_version()==1 && request->overwrite_partitions().empty()) ||
-                    (request->submission_version()==2 && !request->overwrite_partitions().empty()),
+                    (request->submission_version()==2 && !request->overwrite_partitions().empty()) ||
+                    request->submission_version()==3,
                     "unsupported write submission version");
             Request call;
+            call.pg_receipt = request->submission_version() == 3;
             call.overwrite_partitions.assign(request->overwrite_partitions().begin(),request->overwrite_partitions().end());
             call.operation=request->operation_id();call.partitions=request->partitions();call.principal=request->principal();call.plan=protobuf::from_wire(request->query());call.target=protobuf::from_wire(request->target());
             const auto value=handle("submit_write_plan",call);response->set_query_id(value.id);
@@ -1060,6 +1065,19 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 response->set_description(description);
             });
         },RpcDispatch::Control);
+    }
+    grpc::ServerUnaryReactor *LookupWriteReceipt(grpc::CallbackServerContext *context,
+        const wire::WriteReceiptRequest *request, wire::WriteReceiptResponse *response) override {
+        return server->dispatch(context,[this,request,response]{metadata_reply(response,[&] {
+            require(request->ByteSizeLong() <= 1024, "write receipt request too large");
+            if (!write_receipt) throw ClusterQueryError("0A000", "write receipt lookup unavailable");
+            identity(request->operation());
+            require(!request->principal().empty() && request->principal().size() <= 256,
+                "invalid frontend principal");
+            const auto result = write_receipt(request->operation(), request->principal());
+            require(result.size() <= 64 * 1024 && response->ParseFromString(result),
+                "invalid write receipt response");
+        });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *SchemaControl(grpc::CallbackServerContext *context,const wire::SchemaControlRequest *request,wire::SchemaControlResponse *response) override {
         return server->dispatch(context,[this,request,response]{metadata_reply(response,[&]{
@@ -1377,7 +1395,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             check_cancelled();
             auto compiled=[&] {
                 StartupTrace timing("master","query.compile");
-                if(q->insert_target){writing=write_resolver({q->plan,q->insert_target,q->overwrite_partitions},q->partitions,q->principal,q->operation,check_cancelled);require(bool(writing->publish),"missing write publication callback");}
+                if(q->insert_target){writing=write_resolver({q->plan,q->insert_target,q->overwrite_partitions},q->partitions,q->principal,q->operation,q->pg_receipt,check_cancelled);require(bool(writing->publish),"missing write publication callback");}
                 return writing?CompiledQuery(std::move(writing->plan)):plan_resolver(q->plan,q->partitions,q->principal,check_cancelled);
             }();
             struct LifecycleGuard {
@@ -1516,8 +1534,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         }
     }
 };
-ClusterQueryService::ClusterQueryService(Endpoint bind,std::string advertise,fs::path root,NetworkOptions options,int lease_ms,ClusterPlanResolver plan_resolver,QueryConsumptionOptions consumption,ClusterReadContextResolver read_context,std::vector<ClusterCatalogSource> catalog_sources,ClusterWriteResolver write_resolver,ClusterNativeDescribeResolver native_describe,ClusterSchemaResolver schema_resolver)
-    : impl_(std::make_unique<Impl>(bind,std::move(advertise),std::move(root),std::move(options),lease_ms,std::move(plan_resolver),consumption,std::move(read_context),std::move(catalog_sources),std::move(write_resolver),std::move(native_describe),std::move(schema_resolver))) {}
+ClusterQueryService::ClusterQueryService(Endpoint bind,std::string advertise,fs::path root,NetworkOptions options,int lease_ms,ClusterPlanResolver plan_resolver,QueryConsumptionOptions consumption,ClusterReadContextResolver read_context,std::vector<ClusterCatalogSource> catalog_sources,ClusterWriteResolver write_resolver,ClusterNativeDescribeResolver native_describe,ClusterSchemaResolver schema_resolver,ClusterWriteReceiptResolver write_receipt)
+    : impl_(std::make_unique<Impl>(bind,std::move(advertise),std::move(root),std::move(options),lease_ms,std::move(plan_resolver),consumption,std::move(read_context),std::move(catalog_sources),std::move(write_resolver),std::move(native_describe),std::move(schema_resolver),std::move(write_receipt))) {}
 ClusterQueryService::~ClusterQueryService()=default;
 Endpoint ClusterQueryService::endpoint() const { return impl_->server->endpoint(); }
 void ClusterQueryService::watch_query_drain(const SchedulingWorker &worker,const std::string &query,std::function<void()> closed) {

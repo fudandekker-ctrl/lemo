@@ -70,6 +70,8 @@ CLI：
 扩展既有 metadata_runtime 检查：v1 编码、v2 描述、无 pin/操作副作用、多 Catalog 重启与重放、历史布局及 bucket 参数、未知变换保真、畸形规格拒绝、分区执行仍拒绝。布局测试使用独立的元信息 fixture，不引入生产分区建表/写入能力。既有 iceberg_store 覆盖原子提交接缝；最终验证结果记录在开发进展，源码实现不代替运行证据。
 
 
+`LookupWriteReceipt` 是受信任 Master 使用的只读 RPC。仅识别由 PG frontend 派生且在 `MetadataWrite.pg_receipt` 中声明的操作；该标记随不可变原请求一起持久化。TM 在一个 SQLite 读取快照中取得登记状态、提交记录和选中文件行数。已提交状态返回原表身份、metadata、revision 和写入行数。未登记返回 `unknown`。此 RPC 不执行 `WriteStatus` 的内部对账，也不规划文件、获取 pin 或启动提交。
+
 `CommitWrite` 沿用 MetadataRead 消息承载已提交版本描述，`transaction_id` 与 `files` 为空；成功提交及原操作回执重放不启动读取事务、不规划全表文件。只有 `BeginReadTransaction` 返回可执行的固定文件集合。两者不得因复用消息载体而复用扫描或 pin 生命周期。
 
 ## 内表 Schema 更新接口

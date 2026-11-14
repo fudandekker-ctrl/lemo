@@ -172,11 +172,11 @@ Session关闭先设置停止围栏，再取消所属的观察/Fetch RPC并唤醒
 
 原生输入 SELECT 已接入相同写入链：输入保留实际计算签名，目标 Schema 独立映射，Worker以Task23表输出组合写出；当前实现及验证范围见[原生 INSERT SELECT](../work-items/native-insert-select.md)。CLI普通SQL公共API已实现，入口切换仍待配置贯通。
 
-公共 StatementPlan 包含 NativeQuery 和可选单一 INSERT target。PortalStart/Bind/Describe 只适配并固定输出描述，INSERT 返回 NoData。首次实际 Execute 按当前执行上下文刷新输入及目标版本、检查 Schema，然后提交一次。PG 预先生成独立写入 operation ID，提交后使用 master 返回的查询 ID 观察和取消；首次提交回复丢失不自动重发，仍保留 operation 供事务核对。master 使用入口注入的写入解析/发布回调，执行已有 WriteTable sink、选择有效 Attempt，再交内部 transaction；不在 master 内解释原生事务或链接事务实现。持久回执确认后才返回 INSERT 0 N。append 的并发重试由内部 transaction 承接；PG 校验同一 operation/table ID 及提交版本大于固定目标版本，允许多轮追加后得到更大的 revision。查询输入仍保持固定快照。同一 Portal 重复 Execute 不重复提交，新的 PREPARE Execute 使用新操作身份。
+公共 StatementPlan 包含 NativeQuery 和可选单一 INSERT target。PortalStart/Bind/Describe 只适配并固定输出描述，INSERT 返回 NoData。首次实际 Execute 按当前执行上下文刷新输入及目标版本、检查 Schema，然后提交一次。PG 预先生成独立写入 operation ID，提交后使用 master 返回的查询 ID 观察和取消；首次提交回复丢失不自动重发，仍保留 operation 供事务核对。master 使用入口注入的写入解析/发布回调，执行已有 WriteTable sink、选择有效 Attempt，再交内部 transaction；不在 master 内解释原生事务或链接事务实现。持久回执确认后才返回 INSERT 0 N。append 的并发重试由内部 transaction 承接；PG 校验同一 operation/table ID 及提交版本大于固定目标版本，允许多轮追加后得到更大的 revision。查询输入仍保持固定快照。同一 Portal 重复 Execute 不重复提交，未显式设置操作 ID 时，新的 PREPARE Execute 使用新操作身份。
 
 内部 INSERT 只允许 writable autocommit、READ COMMITTED；显式事务及多语句 Simple Query 批次拒绝，不把 PG COMMIT/ROLLBACK 绑定为内部表事务。普通 EXPLAIN 无副作用；EXPLAIN ANALYZE INSERT 拒绝。业务 Executor 和 CustomScan 计数继续为零。
 
-取消与发布在 master 的查询锁下裁决，进入 publication 之前可取消；进入之后 RPC 在锁外进行，取消、消费租约和正常停止不能把已提交结果改成 cancelled。写入中断或提交确认未知保守报告 08007 并保留操作 ID；版本冲突返回 40001。backend 最近操作身份可通过只读 cspark.last_write_operation 查询，在语句错误后保留；backend 死亡后需依据持久日志核对，不承诺跨连接自动恢复。未知不能据此换身份重写或删除文件。
+取消与发布在 master 的查询锁下裁决，进入 publication 之前可取消；进入之后 RPC 在锁外进行，取消、消费租约和正常停止不能把已提交结果改成 cancelled。写入中断或提交确认未知保守报告 08007 并保留操作 ID；版本冲突返回 40001。backend 最近操作身份可通过只读 cspark.last_write_operation 查询，在语句错误后保留；断连前已设置客户端操作 ID 的受管 Iceberg 写入可跨连接只读查询 TM 持久回执，查询身份由 PG 实例、数据库和有效角色限定。既有自动分配身份由管理员依据持久日志核对。未知不能据此换身份重写或删除文件。操作见[PG 断连后查询写入回执](../guides/tables/iceberg.md#pg-断连后查询写入回执)。
 
 ## 待评估的架构事项
 

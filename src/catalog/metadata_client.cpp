@@ -120,6 +120,7 @@ void normalize_overwrite_partitions(std::vector<int64_t> &values) {
         throw MetadataError(MetadataErrorCode::Validation, "partition overwrite values must be distinct");
 }
 void metadata_write(std::ostream &out, const MetadataWrite &w) {
+    if (w.pg_receipt) out << "pg_receipt ";
     if (w.overwrite_partitions) {
         if (w.overwrite_partition)
             throw MetadataError(MetadataErrorCode::Validation, "partition overwrite envelopes are mutually exclusive");
@@ -138,9 +139,17 @@ void metadata_write(std::ostream &out, const MetadataWrite &w) {
 MetadataWrite metadata_write(std::istream &in) {
     MetadataWrite w;
     in >> std::ws;
+    std::string tag;
     if (in.peek() == 'p') {
-        std::string tag;
         require(bool(in >> tag));
+        if (tag == "pg_receipt") {
+            w.pg_receipt = true;
+            tag.clear();
+            in >> std::ws;
+            if (in.peek() == 'p') require(bool(in >> tag));
+        }
+    }
+    if (!tag.empty()) {
         if (tag == "partition_set_overwrite") {
             size_t count;
             require(bool(in >> count) && count > 0 && count <= metadata_overwrite_partition_limit);

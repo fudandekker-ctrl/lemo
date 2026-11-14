@@ -99,6 +99,7 @@ struct MetadataWrite {
     Schema schema;
     std::optional<int64_t> overwrite_partition = {}; // Legacy single-value envelope.
     std::optional<std::vector<int64_t>> overwrite_partitions = {};
+    bool pg_receipt = false;
     bool is_partition_overwrite() const { return overwrite_partition || overwrite_partitions; }
 };
 inline constexpr size_t metadata_overwrite_partition_limit = 10000;
@@ -124,6 +125,7 @@ struct MetadataAddColumn {
 struct MetadataDropResult { std::string operation, table_id, metadata, mode, state, error; };
 class MetadataClient {
   public:
+    std::string lookup_write_receipt(const std::string &operation);
     std::string schema_control(const std::string &request);
     MetadataRead add_nullable_column(const MetadataAddColumn &);
     std::string schema_change_status(const MetadataAddColumn &);

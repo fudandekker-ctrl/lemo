@@ -72,6 +72,11 @@ def main():
                 module=literal(config['module'])
                 psql(config,"CREATE OR REPLACE FUNCTION pg_catalog.cspark_ddl_initialize() RETURNS void AS "+module+",'cspark_ddl_initialize' LANGUAGE C; CREATE OR REPLACE FUNCTION pg_catalog.cspark_ddl_status() RETURNS text AS "+module+",'cspark_ddl_status' LANGUAGE C; CREATE OR REPLACE FUNCTION pg_catalog.cspark_recover_ddl() RETURNS void AS "+module+",'cspark_recover_ddl' LANGUAGE C; REVOKE ALL ON FUNCTION pg_catalog.cspark_ddl_initialize(),pg_catalog.cspark_recover_ddl(),pg_catalog.cspark_ddl_status() FROM PUBLIC; SELECT pg_catalog.cspark_ddl_initialize()",args)
                 (root/'ddl-bootstrapped').write_text('DDL projection recovery v1\n')
+            if not (root/'write-receipt-bootstrapped').exists():
+                module = literal(config['module'])
+                psql(config, "CREATE OR REPLACE FUNCTION pg_catalog.cspark_write_receipt(text) RETURNS text AS "
+                     + module + ",'cspark_write_receipt' LANGUAGE C STRICT", args)
+                (root/'write-receipt-bootstrapped').write_text('Write receipt lookup v1\n')
         except BaseException:
             if status.returncode==3:
                 subprocess.run([str(ctl),'-D',str(root/'data'),'-m','fast','-w','stop'],capture_output=True)

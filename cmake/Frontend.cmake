@@ -22,7 +22,7 @@ cspark_module(cspark_cluster_client src/client/cluster.cpp)
 target_link_libraries(cspark_cluster_client PUBLIC cspark_query_plan cspark_transport)
 cspark_module(cspark_frontend_runtime src/frontend/pg_adapter.cpp src/frontend/pg_gateway.cpp)
 # The public frontend ABI contains only C values and opaque handles.
-target_link_libraries(cspark_frontend_runtime PRIVATE cspark_cluster_client)
+target_link_libraries(cspark_frontend_runtime PRIVATE cspark_cluster_client cspark_fingerprint)
 
 # Apply the same public ABI boundaries in full and frontend-only builds.
 cspark_forbid_public_dependencies(cspark_query_protocol cspark_transport cspark_grpc_wire)

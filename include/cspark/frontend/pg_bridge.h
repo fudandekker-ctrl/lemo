@@ -179,6 +179,10 @@ const char *cspark_pg_context_binding(const void *context, uint32_t index);
 void cspark_pg_context_free(void *context);
 void *cspark_pg_session_start(const char *endpoint, const char *wire, const char *principal,
                              uint32_t partitions, uint32_t rows, uint32_t bytes, CsparkPgError *error);
+void *cspark_pg_write_session_start(const char *endpoint, const char *wire, const char *principal,
+    const char *scope, const char *operation, uint32_t partitions, uint32_t rows, uint32_t bytes, CsparkPgError *error);
+void *cspark_pg_write_receipt_start(const char *endpoint, const char *principal,
+    const char *scope, const char *operation, CsparkPgError *error);
 int cspark_pg_session_wait_fd(const void *session); /* Readiness hint; poll owns state. */
 int cspark_pg_session_poll(void *session, CsparkPgError *error); /* 0 wait, 1 batch, -1 error */
 uint32_t cspark_pg_session_rows(const void *session);

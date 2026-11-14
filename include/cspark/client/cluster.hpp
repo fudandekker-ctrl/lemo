@@ -34,7 +34,7 @@ public:
     std::string describe_native(const std::string &principal,const std::string &analysis);
     std::string explain_plan(const std::string &principal,uint32_t partitions,const std::string &plan);
     std::string submit_plan(uint32_t partitions,const std::string &principal,const NativeQuery &plan,bool cursor=false);
-    std::string submit_write(const std::string &operation,uint32_t partitions,const std::string &principal,const StatementPlan &plan);
+    std::string submit_write(const std::string &operation,uint32_t partitions,const std::string &principal,const StatementPlan &plan,bool pg_receipt=false);
     QueryStatus query_status(const std::string &id,const CancellationContext &cancelled = {});
     QueryStatus wait_query(const std::string &id,uint32_t wait_ms,const CancellationContext &cancelled = {});
     wire::QueryArtifact query_artifact(const std::string &id);

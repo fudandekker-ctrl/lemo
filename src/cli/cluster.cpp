@@ -324,14 +324,23 @@ bool run_cluster_cli(int argc,char **argv) {
                 return bindings;
             },std::move(source_catalogs),
             [lower,authorize,internal_tables,catalog_tables,catalog_endpoint,internal_warehouse,transaction_cleanup,iceberg_metadata,metadata_writes,internal_target]
-            (const cspark::StatementPlan &statement,uint32_t partitions,const std::string &principal,const std::string &operation,const cspark::PlanningCheck &check_cancelled) {
+            (const cspark::StatementPlan &statement,uint32_t partitions,const std::string &principal,const std::string &operation,bool pg_receipt,const cspark::PlanningCheck &check_cancelled) {
                 check_cancelled();authorize(principal);cspark::validate_statement(statement);
                 const auto &target=*statement.insert_target;
+                if (!iceberg_metadata && pg_receipt)
+                    throw cspark::ClusterQueryError("0A000", "client write operation requires managed Iceberg");
                 if(!iceberg_metadata && !statement.overwrite_partitions.empty())
                     throw cspark::ClusterQueryError("0A000","partition overwrite requires a managed Iceberg table");
                 if(!iceberg_metadata && !internal_tables.count(target.source_name))throw cspark::ClusterQueryError("0A000","INSERT target is not a registered internal table");
                 if (iceberg_metadata) {
                     cspark::MetadataClient client(*catalog_endpoint);
+                    if (pg_receipt) {
+                        cspark::wire::WriteReceiptResponse receipt;
+                        require(receipt.ParseFromString(client.lookup_write_receipt(operation)),
+                            "invalid metadata write receipt response");
+                        if (receipt.state() != "unknown")
+                            throw cspark::ClusterQueryError("23505", "write operation already registered");
+                    }
                     const auto table = internal_target(target.source_name);
                     const auto catalog = client.describe_catalog_v2(table.catalog);
                     if (catalog.kind != "internal" || !catalog.catalog.managed)
@@ -357,8 +366,9 @@ bool run_cluster_cli(int argc,char **argv) {
                             return field.id == partition_source && field.type.kind == cspark::TypeKind::BigInt;
                         })))
                         throw cspark::ClusterQueryError("0A000","partition overwrite requires a BIGINT identity partition");
-                    const auto make_write = [table, base, operation, keys=statement.overwrite_partitions](const std::string &query) {
+                    const auto make_write = [table, base, operation, keys=statement.overwrite_partitions,pg_receipt](const std::string &query) {
                         cspark::MetadataWrite write{table,operation,query,base.table_id,base.metadata,!keys.empty(),base.schema_id,base.schema};
+                        write.pg_receipt = pg_receipt;
                         if (!keys.empty()) write.overwrite_partitions = keys;
                         return write;
                     };
@@ -510,6 +520,11 @@ bool run_cluster_cli(int argc,char **argv) {
                     const auto state=error.code==cspark::MetadataErrorCode::Conflict?"40001":error.code==cspark::MetadataErrorCode::Unsupported?"0A000":error.code==cspark::MetadataErrorCode::Validation?"22023":"08007";
                     throw cspark::ClusterQueryError(state,std::string(error.what())+"; operation="+request.operation());
                 }
+            },[authorize,catalog_endpoint,iceberg_metadata](const std::string &operation,const std::string &principal) {
+                authorize(principal);
+                if (!iceberg_metadata || !catalog_endpoint)
+                    throw cspark::ClusterQueryError("0A000", "write receipt lookup requires managed Iceberg");
+                return cspark::MetadataClient(*catalog_endpoint).lookup_write_receipt(operation);
             });
         struct StopReads {std::shared_ptr<cspark::MetadataReadManager> manager;~StopReads(){if(manager)manager->stop();}} stop_reads{read_manager};
         if(read_manager)read_manager->activate([&service](const cspark::SchedulingWorker &worker,const std::string &query,std::function<void()> closed) {

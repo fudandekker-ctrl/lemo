@@ -39,9 +39,10 @@ std::string ClusterClient::submit_plan(uint32_t partitions,const std::string &pr
     const auto response=call<wire::QuerySubmission>(request,cursor?&wire::Cluster::Stub::SubmitCursorPlan:&wire::Cluster::Stub::SubmitPlan);
     wire_text::require(!response.query_id().empty(),"missing server query ID");return response.query_id();
 }
-std::string ClusterClient::submit_write(const std::string &operation,uint32_t partitions,const std::string &principal,const StatementPlan &plan) {
+std::string ClusterClient::submit_write(const std::string &operation,uint32_t partitions,const std::string &principal,const StatementPlan &plan,bool pg_receipt) {
     wire_text::require(plan.insert_target.has_value(),"missing write target");
-    wire::SubmitWritePlanRequest request;request.set_submission_version(plan.overwrite_partitions.empty() ? 1 : 2);request.set_operation_id(operation);
+    wire::SubmitWritePlanRequest request;request.set_submission_version(pg_receipt ? 3 :
+        plan.overwrite_partitions.empty() ? 1 : 2);request.set_operation_id(operation);
     for (const auto key : plan.overwrite_partitions) request.add_overwrite_partitions(key);request.set_partitions(partitions);request.set_principal(principal);
     *request.mutable_query()=protobuf::to_wire(plan.query);*request.mutable_target()=protobuf::to_wire(*plan.insert_target);
     const auto response=call<wire::QuerySubmission>(request,&wire::Cluster::Stub::SubmitWritePlan);

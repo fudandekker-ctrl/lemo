@@ -55,6 +55,9 @@ class SqliteStore final : public iceberg::sql::CatalogStore {
     iceberg::Status mark_committing(const CommitContext &);
     iceberg::Status record_unchanged_write(std::string_view head, std::string_view result);
     iceberg::Status abort_write(const CommitContext &, bool reclaim_objects = false);
+    iceberg::Status enable_query_only();
+    struct WriteReceiptRow { std::string state, table_id, metadata, selected; int64_t revision = 0; };
+    iceberg::Result<std::optional<WriteReceiptRow>> lookup_write_receipt(std::string_view operation);
     iceberg::Result<std::string> write_state(const CommitContext &);
     iceberg::Result<std::string> selected_files(const CommitContext &);
     iceberg::Status reconcile_unpublished(const CommitContext &);

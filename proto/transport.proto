@@ -129,6 +129,8 @@ message ReadContextRequest { string principal = 1; repeated string sources = 2; 
 message ReadContextResponse { repeated SourceBinding bindings = 1; }
 message QueryStatus { string id = 1; string state = 2; string phase = 3; string sqlstate = 4; string message = 5; }
 message QueryArtifact { string state = 1; string detail = 2; string key = 3; uint64 bytes = 4; string sha256 = 5; }
+message WriteReceiptRequest { string operation = 1; string principal = 2; }
+message WriteReceiptResponse { string state = 1; WriteResult receipt = 2; ResultError error = 3; }
 message WriteResult { string operation = 1; string table_id = 2; string metadata = 3; uint64 rows = 4; int64 revision = 5; }
 message ResultLimits { uint32 rows = 1; uint32 bytes = 2; }
 message ResultDescriptor { string token = 1; repeated ColumnField schema = 2; ResultLimits limits = 3; }
@@ -177,6 +179,7 @@ service Cluster {
   rpc QueryArtifact(.cspark.wire.QueryId) returns (.cspark.wire.QueryArtifact);
   rpc CancelQuery(.cspark.wire.QueryId) returns (.cspark.wire.Ack);
   rpc ReleaseQuery(.cspark.wire.QueryId) returns (.cspark.wire.Ack);
+  rpc LookupWriteReceipt(.cspark.wire.WriteReceiptRequest) returns (.cspark.wire.WriteReceiptResponse);
   rpc SchemaControl(.cspark.wire.SchemaControlRequest) returns (.cspark.wire.SchemaControlResponse);
   rpc ReadContext(.cspark.wire.ReadContextRequest) returns (.cspark.wire.ReadContextResponse);
   rpc OpenResult(.cspark.wire.OpenResultRequest) returns (.cspark.wire.ResultDescriptor);
@@ -328,6 +331,7 @@ message MetadataWrite {
   repeated ColumnField schema = 8;
   MetadataPartitionOverwrite partition_overwrite = 9;
   MetadataPartitionSetOverwrite partition_set_overwrite = 10;
+  bool pg_receipt = 11;
 }
 message MetadataPartitionOverwrite {
   optional sint64 value = 1;
@@ -416,6 +420,7 @@ message MetadataAddColumnRequest {
   string column_name = 6; DataType column_type = 7;
 }
 service Metadata {
+  rpc LookupWriteReceipt(.cspark.wire.WriteReceiptRequest) returns (.cspark.wire.WriteReceiptResponse);
   rpc SchemaControl(.cspark.wire.SchemaControlRequest) returns (.cspark.wire.SchemaControlResponse);
   rpc AddNullableColumn(.cspark.wire.MetadataAddColumnRequest) returns (.cspark.wire.MetadataRead);
   rpc SchemaChangeStatus(.cspark.wire.MetadataAddColumnRequest) returns (.cspark.wire.Ack);

@@ -3,6 +3,7 @@
 import getpass
 import hashlib
 import json
+import socket
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
@@ -15,7 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from threading import Event
+from threading import Barrier, Event
 
 import grpc
 import pyarrow as pa
@@ -226,6 +227,10 @@ def main():
                                        'operation': operation, 'replay': replay,
                                        'http_request_begin': request_begin,
                                        'http_request_end': len(fixture.requests) if fixture else 0})
+            if (request.service == 'Metadata' and request.method == 'LookupWriteReceipt'
+                    and faults.get('duplicate_preflight')):
+                assert reply.state == 'unknown', reply
+                faults['duplicate_preflight'].wait(timeout=15)
             if (native_crash and request.service == 'Metadata' and request.method == 'BindAttemptUploadInode'
                     and not interrupted):
                 interrupted.append(request.message)
@@ -251,6 +256,9 @@ def main():
                 faults['scan_counts'].append((request.message.HasField('integer_equality'), len(reply.files)))
             if request.service == 'Metadata' and request.method == 'RegisterAttemptUploads' and 'upload_intents' in faults:
                 faults['upload_intents'][request.message.root] = request.message.worker
+            if is_commit and faults.get('disconnect_on_commit'):
+                disconnect = faults.pop('disconnect_on_commit')
+                disconnect()
             if request.service == 'Metadata' and request.method == 'CommitWrite' and faults['drop']:
                 faults['drop'] = False
                 faults['lost'] = True
@@ -378,9 +386,103 @@ def main():
             _, errors, _, _ = client.read_until(b'Z')
             assert [error['C'] for error in errors] == ['25006'], errors
             assert location('native_crash') == cleared
+            failed("SET cspark.write_operation = ''", '22023')
+            failed("SET cspark.write_operation = 'invalid'", '22023')
+            operation = 'f61207ecdff040c8a243d570152d91ee'
+            lookup = f"SELECT pg_catalog.cspark_write_receipt('{operation}')"
+            assert json.loads(query(lookup)[0][0]) == {'state': 'unknown'}
+            query(f"SET cspark.write_operation = '{operation}'")
+            disconnected = Event()
+            def disconnect():
+                client.socket.shutdown(socket.SHUT_RDWR)
+                disconnected.set()
+            faults['disconnect_on_commit'] = disconnect
+            entered, release = Event(), Event()
+            overwrite_gate = (entered, release)
+            observer = new_ddl_client()
+            try:
+                client.socket.sendall(packet(b'Q', overwrite('(1)', 'user_id=1').encode() + b'\0'))
+                assert entered.wait(20), 'PG write did not reach TM CommitWrite'
+                pending, errors, _, _ = observer.query(lookup)
+                assert not errors and json.loads(pending[0][0]) == {'state': 'ready'}, (pending, errors)
+                assert location('native_crash') == cleared
+            finally:
+                overwrite_gate = None
+                release.set()
+                observer.close()
+            assert disconnected.wait(30), 'PG client did not disconnect after TM publication'
+            client.socket.close()
+            client = new_ddl_client()
+            committed = location('native_crash')
+            receipt = json.loads(query(lookup)[0][0])
+            assert receipt['state'] == 'committed' and receipt['receipt']['operation'] == operation, receipt
+            assert receipt['receipt']['metadata'] == committed and receipt['receipt']['rows'] == '1', receipt
+            assert int(receipt['receipt']['revision']) > 0 and keys() == [1], receipt
+            query('SET ROLE overwrite_insert_only')
+            assert json.loads(query(lookup)[0][0]) == {'state': 'unknown'}
+            query('RESET ROLE')
+            assert json.loads(query(lookup)[0][0]) == receipt
+            assert location('native_crash') == committed
+            query(f"SET cspark.write_operation = '{operation}'")
+            failed(insert + 'user_id=2', '23505')
+            query('RESET cspark.write_operation')
+            assert location('native_crash') == committed and keys() == [1]
+            noop_id = 'f61207ecdff040c8a243d570152d91ef'
+            query(f"SET cspark.write_operation = '{noop_id}'")
+            query(overwrite('(2)', 'false'))
+            query('RESET cspark.write_operation')
+            noop = json.loads(query(f"SELECT pg_catalog.cspark_write_receipt('{noop_id}')")[0][0])
+            assert noop == {'state': 'committed', 'receipt': dict(receipt['receipt'], operation=noop_id, rows='0')}, noop
+            assert location('native_crash') == committed and keys() == [1]
+            append_id = 'f61207ecdff040c8a243d570152d91f0'
+            query(f"SET cspark.write_operation = '{append_id}'")
+            query(insert + 'user_id=2')
+            query('RESET cspark.write_operation')
+            appended = json.loads(query(f"SELECT pg_catalog.cspark_write_receipt('{append_id}')")[0][0])
+            assert appended['state'] == 'committed' and appended['receipt']['rows'] == '1', appended
+            assert appended['receipt']['metadata'] == location('native_crash') != committed and keys() == [1, 2]
+            assert json.loads(query(lookup)[0][0]) == receipt
+
+            # Hold both successful preflight reads until both submissions have
+            # passed lookup without seeing a registered operation.
+            duplicate_id = 'f61207ecdff040c8a243d570152d91f1'
+            duplicate_lookup = f"SELECT pg_catalog.cspark_write_receipt('{duplicate_id}')"
+            second = new_ddl_client()
+            try:
+                set_duplicate = f"SET cspark.write_operation = '{duplicate_id}'"
+                query(set_duplicate)
+                assert not second.query(set_duplicate)[1]
+                faults['duplicate_preflight'] = Barrier(2)
+                with ThreadPoolExecutor(max_workers=2) as executor:
+                    first_write = executor.submit(client.query, insert + 'user_id=1')
+                    second_write = executor.submit(second.query, insert + 'user_id=1')
+                    outcomes = [future.result(timeout=40) for future in (first_write, second_write)]
+                assert sorted(tuple(error['C'] for error in outcome[1]) for outcome in outcomes) == [(), ('08007',)], outcomes
+                winner = client if not outcomes[0][1] else second
+                assert winner.tags == ['INSERT 0 1'], winner.tags
+            finally:
+                faults.pop('duplicate_preflight', None)
+                second.close()
+            query('RESET cspark.write_operation')
+            duplicate = json.loads(query(duplicate_lookup)[0][0])
+            before_restart = location('native_crash')
+            assert duplicate['state'] == 'committed' and duplicate['receipt']['rows'] == '1', duplicate
+            assert duplicate['receipt']['metadata'] == before_restart and keys() == [1, 1, 2]
+            assert int(duplicate['receipt']['revision']) == int(appended['receipt']['revision']) + 1, duplicate
+
+            previous_pid = service.pid
+            service.kill()
+            service.wait(timeout=10)
+            service, restarted_endpoint = start([metadata, endpoint, store], 'metadata', child_env)
+            assert service.pid != previous_pid and restarted_endpoint == endpoint
+            assert json.loads(query(lookup)[0][0]) == receipt
+            assert json.loads(query(duplicate_lookup)[0][0]) == duplicate
+            assert location('native_crash') == before_restart and keys() == [1, 1, 2]
             (root / 'result.json').write_text(json.dumps(dict(
                 status='passed', same_partition_conflict=True, disjoint_append_preserved=True,
-                reply_loss_replayed=True, empty_target_cleared=True, empty_noop=True), indent=2) + '\n')
+                reply_loss_replayed=True, empty_target_cleared=True, empty_noop=True,
+                disconnected_pg_receipt=receipt, receipt_after_tm_restart=True,
+                concurrent_duplicate_receipt=duplicate), indent=2) + '\n')
             return
         if native_crash:
             from urllib.parse import quote, urlsplit

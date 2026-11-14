@@ -5,6 +5,7 @@
 #include <parser/parse_expr.h>
 PG_MODULE_MAGIC;
 PG_FUNCTION_INFO_V1(cspark_source_ddl);
+PG_FUNCTION_INFO_V1(cspark_write_receipt);
 PG_FUNCTION_INFO_V1(cspark_count_transition);
 PG_FUNCTION_INFO_V1(cspark_compile);
 PG_FUNCTION_INFO_V1(cspark_fdw_handler);
@@ -14,6 +15,7 @@ static planner_hook_type old_planner;
 static post_parse_analyze_hook_type old_analyze;
 static ProcessUtility_hook_type old_utility;
 char *cspark_master_endpoint=NULL;
+char *cspark_write_operation=NULL;
 static char *last_write_operation=NULL,*last_query_id=NULL;
 int cspark_partition_count=2,cspark_batch_rows=256,cspark_batch_bytes=262144;
 void cspark_pg_unsupported(const char *message) {ereport(ERROR,(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),errmsg("cspark: %s",message)));}
@@ -25,6 +27,38 @@ void cspark_pg_wait_fd(int fd) {
     CHECK_FOR_INTERRUPTS();
     (void)WaitLatchOrSocket(MyLatch,WL_LATCH_SET|WL_SOCKET_READABLE|WL_EXIT_ON_PM_DEATH,fd,-1,PG_WAIT_EXTENSION);
     ResetLatch(MyLatch);CHECK_FOR_INTERRUPTS();
+}
+static bool check_write_operation(char **value, void **extra, GucSource source) {
+    (void)extra;
+    (void)source;
+    if (!*value || (strlen(*value) == 32 && strspn(*value, "0123456789abcdef") == 32))
+        return true;
+    GUC_check_errdetail("Write operation must be 32 lowercase hexadecimal characters.");
+    return false;
+}
+char *cspark_pg_write_scope(void) {
+    return psprintf(UINT64_FORMAT ":%u:%u", GetSystemIdentifier(), MyDatabaseId, GetUserId());
+}
+Datum cspark_write_receipt(PG_FUNCTION_ARGS) {
+    char *operation = text_to_cstring(PG_GETARG_TEXT_PP(0));
+    if (VARSIZE_ANY_EXHDR(PG_GETARG_TEXT_PP(0)) != 32)
+        ereport(ERROR,(errcode(ERRCODE_INVALID_PARAMETER_VALUE),errmsg("write operation must be 32 lowercase hexadecimal characters")));
+    CsparkPgError error;
+    void *rpc = cspark_pg_write_receipt_start(cspark_master_endpoint,
+        GetUserNameFromId(GetUserId(), false), cspark_pg_write_scope(), operation, &error);
+    if (!rpc) cspark_pg_abi_error(&error);
+    text *result = NULL;
+    PG_TRY(); {
+        const char *response = NULL;
+        int state;
+        while (!(state = cspark_pg_rpc_poll(rpc, &response, &error)))
+            cspark_pg_wait_fd(cspark_pg_rpc_wait_fd(rpc));
+        if (state < 0) cspark_pg_abi_error(&error);
+        result = cstring_to_text(response);
+    } PG_FINALLY(); {
+        cspark_pg_rpc_free(rpc);
+    } PG_END_TRY();
+    PG_RETURN_TEXT_P(result);
 }
 static void wait_source_rpc(void *rpc) {cspark_pg_wait_fd(cspark_pg_rpc_wait_fd(rpc));}
 bool cspark_pg_mapped(Oid relid) {
@@ -226,6 +260,8 @@ void _PG_init(void){
     DefineCustomStringVariable("cspark.last_query_id","Last confirmed master query identity",NULL,&last_query_id,"",PGC_INTERNAL,0,NULL,NULL,NULL);
     external_preserve_explicit_casts=true;
     DefineCustomStringVariable("cspark.master_endpoint","Trusted master endpoint",NULL,&cspark_master_endpoint,"",PGC_SUSET,0,NULL,NULL,NULL);
+    DefineCustomStringVariable("cspark.write_operation","Client operation ID for managed Iceberg writes",
+        NULL,&cspark_write_operation,NULL,PGC_USERSET,0,check_write_operation,NULL,NULL);
     DefineCustomStringVariable("cspark.last_write_operation","Last internal write operation identity",NULL,&last_write_operation,"",PGC_INTERNAL,0,NULL,NULL,NULL);
     DefineCustomIntVariable("cspark.partitions","Business query partitions",NULL,&cspark_partition_count,2,1,10000,PGC_USERSET,0,NULL,NULL,NULL);
     DefineCustomIntVariable("cspark.batch_rows","Result batch row limit",NULL,&cspark_batch_rows,256,1,1024,PGC_USERSET,0,NULL,NULL,NULL);

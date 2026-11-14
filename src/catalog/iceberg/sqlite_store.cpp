@@ -82,6 +82,8 @@ Status SqliteStore::Initialize() {
             "TEXT NOT NULL,table_id TEXT NOT NULL,ns TEXT NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL "
             "CHECK(state IN ('preparing','ready','committing','committed','aborted')),selected TEXT,PRIMARY "
             "KEY(catalog,operation))"));
+        ICEBERG_RETURN_UNEXPECTED(exec("CREATE UNIQUE INDEX IF NOT EXISTS ice_pg_write_operation "
+            "ON ice_operations(operation) WHERE payload GLOB 'pg_receipt *'"));
         ICEBERG_RETURN_UNEXPECTED(
             exec("CREATE TABLE IF NOT EXISTS ice_reads(catalog TEXT NOT NULL,read_id TEXT NOT NULL,ns TEXT "
                  "NOT NULL,name TEXT NOT NULL,metadata TEXT NOT NULL,released INTEGER NOT NULL DEFAULT "
@@ -527,6 +529,28 @@ Result<int64_t> SqliteStore::RenameTable(std::string_view, std::string_view, std
 
 namespace cspark::metadata {
 using namespace iceberg;
+Status SqliteStore::enable_query_only() {
+    return exec("PRAGMA query_only=ON");
+}
+Result<std::optional<SqliteStore::WriteReceiptRow>> SqliteStore::lookup_write_receipt(std::string_view operation) {
+    std::lock_guard lock(mutex_);
+    try {
+        // One SQLite statement observes the atomic publication and selected files.
+        Statement row(db_,
+            "SELECT w.state,w.table_id,coalesce(c.metadata,u.metadata,''),coalesce(w.selected,''),"
+            "(SELECT count(*) FROM ice_commits h WHERE h.catalog=w.catalog AND h.table_id=w.table_id "
+            "AND h.rowid<=(SELECT v.rowid FROM ice_commits v WHERE v.catalog=w.catalog "
+            "AND v.table_id=w.table_id AND v.metadata=coalesce(c.metadata,u.metadata))) "
+            "FROM ice_operations w LEFT JOIN ice_commits c ON c.catalog=w.catalog AND c.operation=w.operation "
+            "LEFT JOIN ice_unchanged_writes u ON u.catalog=w.catalog AND u.operation=w.operation "
+            "WHERE w.payload GLOB 'pg_receipt *' AND w.operation=?");
+        row.bind(1, operation);
+        if (!row.next()) return std::optional<WriteReceiptRow>{};
+        return std::optional(WriteReceiptRow{row.text(0), row.text(1), row.text(2), row.bytes(3), row.integer(4)});
+    } catch (const SqlError &e) {
+        return error(e);
+    }
+}
 Result<std::string> SqliteStore::write_state(const CommitContext &ctx) {
     std::lock_guard lock(mutex_);
     try {

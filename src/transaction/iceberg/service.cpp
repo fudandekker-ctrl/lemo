@@ -111,6 +111,10 @@ void identifier(const std::string &s) {
                     s.npos,
             "invalid identifier");
 }
+bool valid_pg_receipt_operation(const std::string &operation) {
+    return operation.size() == 75 && operation.rfind("pg-receipt-", 0) == 0 &&
+        operation.find_first_not_of("0123456789abcdef", 11) == std::string::npos;
+}
 void sync_file(const fs::path &path) {
     int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     require(fd >= 0, "open for durability failed");
@@ -688,6 +692,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
     std::condition_variable maintenance_wake;
     std::thread maintenance_thread;
     std::unique_ptr<CatalogManager> manager;
+    std::shared_ptr<SqliteStore> receipt_reader;
     std::shared_ptr<Warehouse> warehouse, maintenance_warehouse;
     std::unique_ptr<InternalIcebergProvider> provider;
     std::unique_ptr<CatalogRouter> router;
@@ -722,6 +727,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
         manager = std::make_unique<CatalogManager>(database);
         auto initialized = std::make_shared<SqliteStore>(database, manager->list().front().id);
         take(initialized->Initialize());
+        receipt_reader = std::move(initialized);
+        take(receipt_reader->enable_query_only());
         sync_dir(root);
         sync_dir(root.parent_path());
         ice::avro::RegisterAll();
@@ -1162,6 +1169,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         table_identifier(w.table);
         identifier(w.operation);
         require(!w.query.empty(), "query identity required");
+        if (w.pg_receipt) require(valid_pg_receipt_operation(w.operation), "invalid scoped write operation");
         auto ctx = context(w);
         auto s = store(w.table, ctx);
         if (verb == "begin") {
@@ -2349,6 +2357,33 @@ struct Service::Impl : wire::Metadata::CallbackService {
         return rpc_server->dispatch(context,[this,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="commit";call.write=protobuf::from_wire(*request);
             const auto value=execute(call);*response=protobuf::to_wire(value.read);
+        });},RpcDispatch::Control);
+    }
+    grpc::ServerUnaryReactor *LookupWriteReceipt(grpc::CallbackServerContext *context,
+        const wire::WriteReceiptRequest *request, wire::WriteReceiptResponse *response) override {
+        return rpc_server->dispatch(context,[this,request,response] {checked([&] {
+            const auto &operation = request->operation();
+            require(request->ByteSizeLong() <= 1024 && request->principal().empty() &&
+                valid_pg_receipt_operation(operation),
+                "invalid scoped write operation");
+            const auto record = take(receipt_reader->lookup_write_receipt(operation));
+            if (!record) { response->set_state("unknown"); return; }
+            response->set_state(record->state);
+            if (record->state != "committed") return;
+            require(!record->metadata.empty() && record->revision > 0, "missing durable write receipt");
+            std::istringstream selected(record->selected);
+            uint64_t rows = 0;
+            for (const auto &file : metadata_files(selected)) {
+                require(file.rows <= UINT64_MAX - rows, "write receipt row count overflow");
+                rows += file.rows;
+            }
+            end(selected);
+            auto *receipt = response->mutable_receipt();
+            receipt->set_operation(operation);
+            receipt->set_table_id(record->table_id);
+            receipt->set_metadata(record->metadata);
+            receipt->set_revision(record->revision);
+            receipt->set_rows(rows);
         });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *WriteStatus(grpc::CallbackServerContext *context,const wire::MetadataWrite *request,wire::Ack *response) override {

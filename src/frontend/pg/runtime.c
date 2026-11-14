@@ -113,7 +113,14 @@ static uint64 run(Portal portal,bool forward,long count,DestReceiver *dest) {
                 ereport(ERROR,(errcode(ERRCODE_READ_ONLY_SQL_TRANSACTION),errmsg("cspark INSERT requires writable autocommit at READ COMMITTED")));
             ExecCheckPermissions(plan->rtable,plan->permInfos,true);
             if(!state->session){
-                state->session=cspark_pg_session_start(cspark_master_endpoint,state->wire,GetUserNameFromId(GetUserId(),false),cspark_partition_count,cspark_batch_rows,cspark_batch_bytes,&error);
+                const char *principal = GetUserNameFromId(GetUserId(), false);
+                if (cspark_write_operation)
+                    state->session = cspark_pg_write_session_start(cspark_master_endpoint, state->wire, principal,
+                        cspark_pg_write_scope(), cspark_write_operation, cspark_partition_count,
+                        cspark_batch_rows, cspark_batch_bytes, &error);
+                else
+                    state->session = cspark_pg_session_start(cspark_master_endpoint, state->wire, principal,
+                        cspark_partition_count, cspark_batch_rows, cspark_batch_bytes, &error);
                 if(!state->session)cspark_pg_abi_error(&error);
 
                 SetConfigOption("cspark.last_write_operation",cspark_pg_session_operation(state->session),PGC_INTERNAL,PGC_S_OVERRIDE);

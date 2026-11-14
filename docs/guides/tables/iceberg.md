@@ -100,6 +100,26 @@ Master 在终端写 Task 派发前向 TM 持久登记其规范 URI 和 Worker �
 
 恢复使用原表/请求与同一权威服务；不会重新计算、改变文件集合或迁移到其他 Catalog。已提交身份不能放弃；失败、Unknown、未确认文件及历史版本不因 Query 释放被自动删除。不提供 Master 重启后的自动写入收尾、查询接续或服务 HA。
 
+### PG 断连后查询写入回执
+
+客户端为每次受管 Iceberg INSERT 或显式分区覆盖生成并保存一个全新的 128 位随机操作 ID，编码为 32 个小写十六进制字符。在同一连接上分别发送 SET 和写入语句，使用独立的自动提交请求。写入完成或收到错误后，执行 `RESET cspark.write_operation`，或者为下一条写入设置新的 ID。
+
+```sql
+SET cspark.write_operation = 'f61207ecdff040c8a243d570152d91ee';
+INSERT INTO business.orders SELECT user_id, amount FROM business.input;
+RESET cspark.write_operation;
+```
+
+断连后，使用原 PostgreSQL 实例、数据库与有效角色重新连接，查询原 ID。
+
+```sql
+SELECT pg_catalog.cspark_write_receipt('f61207ecdff040c8a243d570152d91ee')::jsonb;
+```
+
+返回的 `state` 为 `committed` 时，`receipt` 包含原操作 ID、表身份、提交的 metadata 位置、写入行数和 catalog revision。行数与 revision 在 JSON 中使用十进制字符串。零行空操作返回原 revision。状态 `preparing`、`ready` 和 `committing` 表示 TM 已登记操作且尚无提交结论，`aborted` 表示 TM 已确认放弃。`unknown` 表示当前身份下查不到登记，原请求仍可能尚未到达 TM，不能据此重发 SQL。查询不会变更事务状态，且不会下载文件或读取当前表头。
+
+显式 ID 与 PG 实例系统标识、数据库 OID、有效角色 OID 一起派生为 TM 操作身份。其他获准访问 Master 的有效角色使用同一个客户端 ID 时查询到 `unknown`。未获准的角色会收到授权错误。已登记 ID 不能用于新写入。该入口需要支持此协议的 PG frontend、Master 和 TM；升级已有 frontend 后由 `pg_frontend.py start` 注册函数。普通写入仍可省略 SET，沿用 backend 自生成的操作 ID 和管理员恢复入口。
+
 ### HDFS 内表 warehouse
 
 对全新、独占的服务 ROOT 配置：

@@ -14,6 +14,7 @@ using ClusterPlanResolver = std::function<CompiledQuery(const NativeQuery &, uin
 using ClusterNativeDescribeResolver = std::function<NativeAnalysisResult(const NativeAnalysisRequest &, const std::string &)>;
 using ClusterSchemaResolver = std::function<std::string(const std::string &)>;
 using ClusterReadContextResolver = std::function<std::vector<SourceBinding>(const std::vector<std::string> &, const std::string &)>;
+using ClusterWriteReceiptResolver = std::function<std::string(const std::string &, const std::string &)>;
 struct ClusterQueryError : std::runtime_error {
     std::string sqlstate;
     ClusterQueryError(std::string state, const std::string &message)
@@ -28,7 +29,7 @@ struct PreparedClusterWrite {
     std::function<void(const std::string &)> abort_unpublished;
 };
 using ClusterWriteResolver = std::function<PreparedClusterWrite(const StatementPlan &, uint32_t,
-                                                               const std::string &, const std::string &, const PlanningCheck &)>;
+                                                               const std::string &, const std::string &, bool, const PlanningCheck &)>;
 struct QueryConsumptionOptions {
     int lease_ms = 30000;
     int sweep_ms = 250;
@@ -42,7 +43,7 @@ class ClusterQueryService {
 public:
     ClusterQueryService(Endpoint bind, std::string advertise_host, std::filesystem::path root,
                         NetworkOptions options = {}, int lease_ms = 60000,
-                        ClusterPlanResolver plan_resolver = {}, QueryConsumptionOptions consumption = {}, ClusterReadContextResolver read_context = {}, std::vector<ClusterCatalogSource> catalog_sources = {}, ClusterWriteResolver write_resolver = {}, ClusterNativeDescribeResolver native_describe = {}, ClusterSchemaResolver schema_resolver = {});
+                        ClusterPlanResolver plan_resolver = {}, QueryConsumptionOptions consumption = {}, ClusterReadContextResolver read_context = {}, std::vector<ClusterCatalogSource> catalog_sources = {}, ClusterWriteResolver write_resolver = {}, ClusterNativeDescribeResolver native_describe = {}, ClusterSchemaResolver schema_resolver = {}, ClusterWriteReceiptResolver write_receipt = {});
     ~ClusterQueryService();
     Endpoint endpoint() const;
     // Registry owns remote closing; observers receive only exact closed facts.

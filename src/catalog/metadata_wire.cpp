@@ -205,6 +205,7 @@ wire::MetadataWrite to_wire(const MetadataWrite &value) {
     result.set_query(value.query);
     result.set_table_id(value.table_id);
     result.set_base_metadata(value.base_metadata);
+    result.set_pg_receipt(value.pg_receipt);
     result.set_overwrite(value.overwrite);
     // An older service must reject this request at Schema validation.
     result.set_schema_id(value.is_partition_overwrite() ? -1 : value.schema_id);
@@ -231,6 +232,7 @@ MetadataWrite from_wire(const wire::MetadataWrite &value) {
     result.query=value.query();
     result.table_id=value.table_id();
     result.base_metadata=value.base_metadata();
+    result.pg_receipt=value.pg_receipt();
     result.overwrite=value.overwrite();
     result.schema_id=value.schema_id();
     if (value.has_partition_overwrite() || value.has_partition_set_overwrite()) {

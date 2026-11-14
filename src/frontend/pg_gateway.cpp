@@ -5,6 +5,8 @@
 #include "cspark/plan/statement.hpp"
 #include "cspark/plan/native_analysis.hpp"
 #include "cspark/protocol/write_result.hpp"
+#include "cspark/common/fingerprint.hpp"
+#include <google/protobuf/json/json.h>
 #include "cspark/protocol/read_context.hpp"
 #include "cspark/protocol/query_status.hpp"
 #include "cspark/protocol/result_batch.hpp"
@@ -57,6 +59,13 @@ int rpc_timeout() {
     return value;
 }
 std::string token(){std::random_device random;std::ostringstream out;out<<"pg-"<<getpid()<<"-";for(int i=0;i<4;++i)out<<std::hex<<std::setw(8)<<std::setfill('0')<<random();return out.str();}
+std::string scoped_write_operation(const char *scope, const char *operation) {
+    require(scope && *scope && operation, "missing write operation scope");
+    const std::string id(operation);
+    if (id.size() != 32 || id.find_first_not_of("0123456789abcdef") != id.npos)
+        throw GatewayError("22023", "write operation must be 32 lowercase hexadecimal characters");
+    return "pg-receipt-" + fingerprint_bytes(std::string(scope) + ":" + id).sha256;
+}
 // PG signal handlers belong to its backend thread. Network helpers inherit a
 // blocked mask; restore the creator before returning across the C ABI.
 struct HelperSignalMask {
@@ -135,13 +144,19 @@ struct Session {
     uint32_t partitions;ResultLimits limits;Schema schema;ResultBatch batch;
     std::mutex mutex;std::condition_variable wake;std::atomic<bool> stopping{false};
     CancellationSource cancellation;
+    bool pg_receipt=false;
     bool ready=false,want=true,opened=false;int failed=0;CsparkPgError failure{};
     RpcCompletion completion;
     std::thread thread;uint64_t sequence=0,affected=0;
 
-    Session(std::string endpoint,std::string wire,std::string role,uint32_t count,ResultLimits bounds)
+    Session(std::string endpoint,std::string wire,std::string role,uint32_t count,ResultLimits bounds,std::string write_operation={})
         :client(Endpoint::parse(endpoint),rpc_timeout()),statement(decode_statement(wire)),plan(statement.query),principal(std::move(role)),partitions(count),limits(bounds){
         limits.validate();require(partitions && partitions<=10000 && !principal.empty() && principal.size()<=256,"invalid session options");
+        if (!write_operation.empty()) {
+            require(statement.insert_target.has_value(), "operation identity requires an INSERT target");
+            operation = std::move(write_operation);
+            pg_receipt = true;
+        }
         if(!statement.insert_target)schema=statement_query_schema(plan);
         if(active_sessions.load()>=32)throw GatewayError("54000","too many active business Portals");
         HelperSignalMask mask;thread=std::thread([this]{run();});++active_sessions;
@@ -250,7 +265,7 @@ struct Session {
 
             // Preserve master-assigned identity and non-replayed submission.
             const auto assigned=[&] { cspark::StartupTrace timing("frontend","frontend.submit");
-                return statement.insert_target?client.submit_write(operation,partitions,principal,statement):
+                return statement.insert_target?client.submit_write(operation,partitions,principal,statement,pg_receipt):
                 client.submit_plan(partitions,principal,plan,true); }();
             {std::lock_guard<std::mutex> lock(mutex);id=assigned;completion.notify();}
 
@@ -478,6 +493,39 @@ uint32_t cspark_pg_context_count(const void *p){return p?static_cast<const cspar
 const char *cspark_pg_context_binding(const void *p,uint32_t i){if(!p)return nullptr;const auto &v=static_cast<const cspark::Context *>(p)->bindings;return i<v.size()?v[i].c_str():nullptr;}
 void cspark_pg_context_free(void *p){delete static_cast<cspark::Context *>(p);}
 void *cspark_pg_session_start(const char *endpoint,const char *wire,const char *principal,uint32_t partitions,uint32_t rows,uint32_t bytes,CsparkPgError *error){return cspark::guard(error,[&]()->void *{cspark::require(endpoint && wire && principal,"missing session input");return new cspark::Session(endpoint,wire,principal,partitions,{rows,bytes});});}
+void *cspark_pg_write_session_start(const char *endpoint, const char *wire, const char *principal,
+    const char *scope, const char *operation, uint32_t partitions, uint32_t rows, uint32_t bytes, CsparkPgError *error) {
+    return cspark::guard(error,[&]()->void * {
+        cspark::require(endpoint && wire && principal, "missing write session input");
+        return new cspark::Session(endpoint, wire, principal, partitions, {rows,bytes},
+            cspark::scoped_write_operation(scope, operation));
+    });
+}
+void *cspark_pg_write_receipt_start(const char *endpoint, const char *principal,
+    const char *scope, const char *operation, CsparkPgError *error) {
+    return cspark::guard(error,[&]()->void * {
+        cspark::require(endpoint && *endpoint && principal, "missing write receipt input");
+        cspark::wire::WriteReceiptRequest request;
+        request.set_operation(cspark::scoped_write_operation(scope, operation));
+        request.set_principal(principal);
+        return new cspark::RpcHandle(endpoint,[request=std::move(request), operation=std::string(operation)](cspark::ClusterClient &client) {
+            auto result = client.call<cspark::wire::WriteReceiptResponse>(request, &cspark::wire::Cluster::Stub::LookupWriteReceipt);
+            if (result.has_error())
+                throw cspark::GatewayError(result.error().sqlstate(), result.error().message());
+            cspark::require(result.state() == "committed" ? result.has_receipt() &&
+                result.receipt().operation() == request.operation() : !result.has_receipt() &&
+                (result.state() == "unknown" || result.state() == "preparing" || result.state() == "ready" ||
+                 result.state() == "committing" || result.state() == "aborted"), "invalid write receipt");
+            if (result.has_receipt()) result.mutable_receipt()->set_operation(operation);
+            std::string json;
+            google::protobuf::json::PrintOptions options;
+            options.preserve_proto_field_names = true;
+            options.always_print_fields_with_no_presence = true;
+            cspark::require(google::protobuf::json::MessageToJsonString(result, &json, options).ok(), "write receipt encoding failed");
+            return json;
+        });
+    });
+}
 int cspark_pg_session_wait_fd(const void *p){return p?static_cast<const cspark::Session *>(p)->completion.descriptors[0]:-1;}
 int cspark_pg_session_poll(void *p,CsparkPgError *error){if(!p)return -1;auto &s=*static_cast<cspark::Session *>(p);std::lock_guard<std::mutex> lock(s.mutex);if(s.failed){if(error)*error=s.failure;return -1;}if(!s.ready)s.completion.reset();return s.ready?1:0;}
 uint64_t cspark_pg_session_affected(const void *p){return p?static_cast<const cspark::Session *>(p)->affected:0;}

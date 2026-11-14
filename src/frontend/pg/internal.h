@@ -5,6 +5,7 @@
 #include <access/table.h>
 #include <access/reloptions.h>
 #include <access/xact.h>
+#include <access/xlog.h>
 #include <catalog/pg_foreign_table_d.h>
 #include <catalog/pg_class_d.h>
 #include <catalog/pg_collation_d.h>
@@ -39,6 +40,8 @@
 #include <utils/datum.h>
 #include <utils/datetime.h>
 #include <utils/guc.h>
+extern char *cspark_write_operation;
+char *cspark_pg_write_scope(void);
 #include <utils/lsyscache.h>
 #include <utils/memutils.h>
 #include <utils/pg_locale.h>
