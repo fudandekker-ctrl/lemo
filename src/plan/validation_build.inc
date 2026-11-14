@@ -79,6 +79,18 @@ static std::shared_ptr<ExecutionPlanValidation> build_validation_evidence(
                     }
                 }
             }
+            for (const auto &exchange : stage.exchanges) {
+                const auto output = proof->output_nodes.find(exchange.port);
+                require(output != proof->output_nodes.end(), "region Exchange has no declared output port");
+                const auto node = std::find_if(nodes.begin(), nodes.end(), [&](const auto &entry) {
+                    return entry.second.id == output->second;
+                });
+                require(node != nodes.end() && node->second.tasks.size() == stage.tasks.size() &&
+                    std::all_of(node->second.bindings.begin(), node->second.bindings.end(), [&](const auto &binding) {
+                        return binding.second.output_port == exchange.port;
+                    }),
+                    "region Exchange output must cover every producer Task");
+            }
             for(auto &entry:nodes)proof->nodes.push_back(std::move(entry.second));
         }
         require(checked->stages.emplace(stage.id,std::move(proof)).second,"duplicate Stage");
@@ -109,7 +121,8 @@ static bool same_validation_node(const validation_detail::NodeView &a,const vali
         if(x.id!=y.id || x.native_variant!=y.native_variant || x.partition_id!=y.partition_id ||
             x.inputs.size()!=y.inputs.size() || x.input_ports.size()!=y.input_ports.size() || x.output_ports.size()!=y.output_ports.size())return false;
         for(size_t j=0;j<x.inputs.size();++j) {const auto p=x.inputs[j],q=y.inputs[j];
-            if(!Comparison::optional(p.producer,q.producer) || p.uri!=q.uri || p.empty!=q.empty || !(p.range==q.range))return false;
+            if(!Comparison::optional(p.producer,q.producer) || p.uri!=q.uri || p.empty!=q.empty ||
+                !(p.range==q.range) || !(p.shuffle==q.shuffle))return false;
         }
         for(size_t j=0;j<x.input_ports.size();++j) {const auto p=x.input_ports[j],q=y.input_ports[j];
             if(p.port!=q.port || p.kind!=q.kind || p.exchange!=q.exchange || p.read_group!=q.read_group || p.inputs.size()!=q.inputs.size())return false;

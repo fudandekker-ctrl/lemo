@@ -92,7 +92,7 @@ template<class Plan,class Stage> void validate_shared_partition_pairs(const Plan
         cartesian?fragment.partitioning.broadcast->build_port:fragment.partitioning.keys[1].port};
     struct Domain {uint32_t stage,port,buckets;std::vector<uint32_t> maps;};
     std::vector<Domain> domains;
-    const PlanShuffleDomains shared(plan.origin);
+    const PlanShuffleDomains shared(plan);
     std::optional<DataType> key_type;
     for (size_t side=0;side<2;++side) {
         const auto &task=stage.tasks.front();
@@ -587,7 +587,9 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
             for (const auto &output:task.output_ports) account(output.key_fields.size());
         }
     }
-    const PlanShuffleDomains shared_domains(plan.origin);
+    // Region output aliases rebind both the producer node and its port.
+    // Index Exchange domains in the same coordinates as the resolved reads.
+    const PlanShuffleDomains shared_domains(plan);
     const auto shared_complete = [&](const TaskView &task,const InputPortView &port,uint32_t begin,uint32_t end) {
         SharedShuffleCoverage coverage;
         if (port.inputs.empty()) return false;

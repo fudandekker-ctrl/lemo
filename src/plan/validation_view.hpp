@@ -203,13 +203,12 @@ inline NodeView::NodeView(const StageEvidence &stage,const NodeDefinition &node,
      native_variants({this,nullptr,0},node.computations.empty()?0:node.computations.size()-1,fragment),
      shuffle_reads(node.region?no_reads():stage.original.shuffle_reads) {}
 struct GraphView {
-    const ExecutionPlan &origin;
     Aliases aliases;
     std::deque<NodeView> storage;
     Range<const NodeView &> stages;
     uint32_t result_stage,result_port,partition_count;
     PartitionRule partition_rule;
-    explicit GraphView(const ExecutionPlan &plan):origin(plan),result_stage(plan.result_stage),result_port(plan.result_port),partition_count(plan.partition_count),partition_rule(plan.partition_rule) {}
+    explicit GraphView(const ExecutionPlan &plan):result_stage(plan.result_stage),result_port(plan.result_port),partition_count(plan.partition_count),partition_rule(plan.partition_rule) {}
     GraphView(const GraphView &)=delete;
     GraphView &operator=(const GraphView &)=delete;
     static const NodeView &node(Context c,size_t i) {return static_cast<const GraphView *>(c.owner)->storage.at(i);}

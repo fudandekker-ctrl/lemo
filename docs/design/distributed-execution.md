@@ -184,6 +184,8 @@ AQE 可在未派发消费链上重映射完整桶/生产者集合；StageOutputT
 
 AQE coalesce 合并相邻读取区间，保留原始 bucket；skew 使用 map 子区间与分区配对合同；广播转换保留完整 build 域及各 probe map 域。生产 Task 数变化时重新绑定完整 map 域，不能未经证明搬用部分 map 范围。完整性校验对读取矩形做区间扫描，证明无缺失、重复和跨桶读取；配对算子证明两侧分组乘积覆盖，不枚举其块对。关闭 AQE 的基础计划同样使用共享依赖并接受相同校验。
 
+校验展开原生执行区域时，共享读取和生产 Exchange 域都使用该校验视图重绑定后的节点与端口。复用校验结果时，map 或 bucket 区间变化会触发重新校验。
+
 `OutputTracker` 仍是选中输出的唯一权威。Coordinator 在控制回合从已接纳输出生成不可变 metadata lease：token 绑定查询、Exchange、完整 map 域、每个选中 Attempt/incarnation 和输出内容摘要；每个 Exchange 共享一次。Task 派发只带 token、范围与 metadata endpoint。`Cluster.ShuffleMetadata` 每页最多128块，Worker 以完整 token/范围/cursor 为键保留1 MiB有界派生缓存，按原始 bucket/map 顺序解析。lease 由 Task factory/发送请求持有，注册表只留弱引用；旧读者不会混入新 Attempt。退役、查询取消和 RPC 错误仍被检查，不引入第二份恢复状态。
 
 Worker 在接收边界生成当前 Task 的实际文件句柄集合，逻辑 Task 输入槽不展开。空块检查 SHA-256 空证明后不下载；非空块继续走既有有界下载窗口、同机借用和完整内容校验。共享 Broadcast/配对 build 读取在接收端适配已有查询内原子对象缓存，缓存键包含选中快照与范围；不把逐块地址重新塞进派发请求。运行时当前读取集合仍与实际块数成正比，真实输出清单/统计仍可能是 M×R，这不是把所有 Shuffle 元数据降到 O(M+R) 的声明。
