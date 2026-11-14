@@ -83,6 +83,7 @@ struct MetadataRead {
     int32_t schema_id = 0;
     Schema schema;
     std::vector<std::string> files;
+    std::optional<uint64_t> deleted_rows;
 };
 struct MetadataFile {
     std::string query;
@@ -100,6 +101,7 @@ struct MetadataWrite {
     std::optional<int64_t> overwrite_partition = {}; // Legacy single-value envelope.
     std::optional<std::vector<int64_t>> overwrite_partitions = {};
     bool pg_receipt = false;
+    std::optional<MetadataIntegerEquality> cow_delete;
     bool is_partition_overwrite() const { return overwrite_partition || overwrite_partitions; }
 };
 inline constexpr size_t metadata_overwrite_partition_limit = 10000;

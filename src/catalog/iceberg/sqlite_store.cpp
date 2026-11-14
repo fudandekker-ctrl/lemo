@@ -140,6 +140,7 @@ Status SqliteStore::Initialize() {
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE INDEX IF NOT EXISTS ice_schema_clients_operation ON ice_schema_clients(operation)"));
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE TABLE IF NOT EXISTS ice_sql_drop_aborts(operation TEXT PRIMARY KEY)"));
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE TABLE IF NOT EXISTS ice_commit_results(catalog TEXT,operation TEXT,result TEXT NOT NULL,PRIMARY KEY(catalog,operation))"));
+        ICEBERG_RETURN_UNEXPECTED(exec("CREATE TABLE IF NOT EXISTS ice_deleted_rows(catalog TEXT,operation TEXT,rows TEXT NOT NULL,PRIMARY KEY(catalog,operation))"));
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE TABLE IF NOT EXISTS ice_commits(catalog TEXT NOT NULL,operation TEXT NOT "
                     "NULL,payload TEXT NOT NULL,table_id TEXT NOT NULL,ns TEXT NOT NULL,name TEXT NOT "
                     "NULL,metadata TEXT NOT NULL,PRIMARY KEY(catalog,operation))"));
@@ -322,6 +323,13 @@ Status SqliteStore::finish_write() {
         finish.next();
         if (sqlite3_changes(db_) != 1)
             return ValidationFailed("write state changed during commit");
+        if (context_->deleted_rows) {
+            Statement count(db_, "INSERT INTO ice_deleted_rows VALUES(?,?,?)");
+            count.bind(1, catalog_);
+            count.bind(2, context_->operation_id);
+            count.bind(3, std::to_string(*context_->deleted_rows));
+            count.next();
+        }
         for (const auto &path : context_->unused_write_files) {
             Statement discard(db_, "UPDATE ice_write_attempts SET discarded=1 WHERE catalog=? AND operation=? AND path=? AND closed=1");
             discard.bind(1, catalog_);
@@ -541,12 +549,27 @@ Result<std::optional<SqliteStore::WriteReceiptRow>> SqliteStore::lookup_write_re
             "(SELECT count(*) FROM ice_commits h WHERE h.catalog=w.catalog AND h.table_id=w.table_id "
             "AND h.rowid<=(SELECT v.rowid FROM ice_commits v WHERE v.catalog=w.catalog "
             "AND v.table_id=w.table_id AND v.metadata=coalesce(c.metadata,u.metadata))) "
-            "FROM ice_operations w LEFT JOIN ice_commits c ON c.catalog=w.catalog AND c.operation=w.operation "
+            ",coalesce(d.rows,'') FROM ice_operations w LEFT JOIN ice_commits c ON c.catalog=w.catalog AND c.operation=w.operation "
             "LEFT JOIN ice_unchanged_writes u ON u.catalog=w.catalog AND u.operation=w.operation "
+            "LEFT JOIN ice_deleted_rows d ON d.catalog=w.catalog AND d.operation=w.operation "
             "WHERE w.payload GLOB 'pg_receipt *' AND w.operation=?");
         row.bind(1, operation);
         if (!row.next()) return std::optional<WriteReceiptRow>{};
-        return std::optional(WriteReceiptRow{row.text(0), row.text(1), row.text(2), row.bytes(3), row.integer(4)});
+        const auto count = row.text(5);
+        return std::optional(WriteReceiptRow{row.text(0), row.text(1), row.text(2), row.bytes(3), row.integer(4),
+            count.empty() ? std::nullopt : std::optional<uint64_t>(std::stoull(count))});
+    } catch (const SqlError &e) {
+        return error(e);
+    }
+}
+Result<std::optional<uint64_t>> SqliteStore::deleted_rows(const CommitContext &ctx) {
+    std::lock_guard lock(mutex_);
+    try {
+        Statement row(db_, "SELECT rows FROM ice_deleted_rows WHERE catalog=? AND operation=?");
+        row.bind(1, catalog_);
+        row.bind(2, ctx.operation_id);
+        if (!row.next()) return std::optional<uint64_t>{};
+        return std::optional<uint64_t>(std::stoull(row.text(0)));
     } catch (const SqlError &e) {
         return error(e);
     }

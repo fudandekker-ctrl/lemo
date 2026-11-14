@@ -212,7 +212,7 @@ TM 用同一个分区谓词限定 Iceberg `OverwriteFiles` 的删除和冲突范
 
 - **HDFS 中断上传留下的不完整文件。** 受管分区表 Worker 显式设置 `CSPARK_HDFS_TABLE_WRITE=native` 时，原生 CREATE 返回 inode，Worker 在发送文件数据前由 TM 持久登记。TM 仅处理已裁决落选或已放弃的上传，确认原路径仍指向该 inode 且该 inode 已关闭后，按 inode 路径执行非递归删除。重试以该 inode 是否仍存在判定删除是否完成。原路径已替换而旧 inode 仍存在时保留记录。未绑定 inode 的上传继续沿用完整文件核验。TM 默认等待 HDFS 关闭文件。配置 `CSPARK_METADATA_HDFS_LEASE_CLIENT` 为 Hadoop `hdfs` 可执行文件的绝对路径，并设置同一 warehouse 的 `CSPARK_HDFS_RPC_ENDPOINT` 后，后台可对已裁决落选或放弃且仍未关闭的绑定 inode 发起一次 `recoverLease`。TM 全局至少间隔 5 秒启动一次恢复尝试，同一 inode 至少间隔 60 秒。每次先用 WebHDFS 在 warehouse 创建临时探针，并要求原生客户端通过 RPC 看到同一探针，才允许调用恢复。每次客户端调用最多等待 10 秒，使用该 Hadoop 客户端配置的身份和权限。调用结果不授权删除，后台继续核对 HDFS 关闭状态和原路径身份。原路径已替换时仍可恢复旧 inode，但保留旧 inode 和待回收记录。[真实 HDFS 专项](../testing/environments/hdfs.md#标准-iceberg-内表的真实-hdfs-验收)使用原生 writer 和 Metadata API 验证了未关闭 inode 跨重启保留、删除回复丢失后的重启确认，以及同路径替换保护。
 - **长期运行验证（待补）。** 在多 Worker 持续追加、并发读取和后台维护同时运行时，量化回收积压、manifest 数量、扫描规划耗时和重启恢复时间。固定负载、采样窗口及故障边界后再作生产容量判断。
-- **后续能力（待设计）。** 分区演进、多列和其他分区变换、行级变更及分区表 manifest 合并按各自边界推进。先以标准 Iceberg 格式、历史快照兼容与并发恢复作为验收条件。
+- **后续能力（待设计）。** 分区演进、多列和其他分区变换、扩展行级变更及分区表 manifest 合并按各自边界推进。先以标准 Iceberg 格式、历史快照兼容与并发恢复作为验收条件。
 
 #### 内表 manifest 自动合并
 
@@ -282,7 +282,7 @@ PG 将原映射删除和应用回执一起持久提交，使用 PostgreSQL 17.4 
 | 外部事务表：Iceberg、Hudi 等 | 外部表的 Catalog、快照/timeline 与原生事务系统 | 适配固定读取和原生读写；遵守原生冲突、重试、副作用和恢复机制 |
 | 外部非事务表 | 来源声明的文件及发布规则 | 固定本次输入、执行读写、说明稳定性和发布条件，不提供表事务保证 |
 
-内部表当前开放本地或 WebHDFS warehouse、Iceberg v2 和 Parquet，可创建无分区表或单列 BIGINT identity 分区表。无分区表新增顶层可空列通过元信息 API 和受限 SQL 入口开放，其他 Schema 演进、分区演进和行级删除仍不开放；快照过期通过上述显式维护入口接入。Schema/规格/快照以标准元信息文件为权威，Catalog 不保存可独立修改的第二份定义。目录 revision、metadata location、schema ID 与 snapshot ID 分开表达。旧自有格式仍按[兼容合同](internal-transactions.md)工作，不将其 revision 等同规则带入 Iceberg。
+内部表当前开放本地或 WebHDFS warehouse、Iceberg v2 和 Parquet，可创建无分区表或单列 BIGINT identity 分区表。无分区表新增顶层可空列通过元信息 API 和受限 SQL 入口开放，其他 Schema 演进、分区演进及 delete files 仍不开放；快照过期通过上述显式维护入口接入。Schema/规格/快照以标准元信息文件为权威，Catalog 不保存可独立修改的第二份定义。目录 revision、metadata location、schema ID 与 snapshot ID 分开表达。旧自有格式仍按[兼容合同](internal-transactions.md)工作，不将其 revision 等同规则带入 Iceberg。
 
 ### 与前端、计算的交接
 
@@ -296,7 +296,7 @@ master 负责 Task 重试、完整有效 Attempt 选择及结果交接；Worker 
 
 独立服务的 SqliteStore 拥有目录身份、metadata location 与原子操作回执，Iceberg 原生库构造并发布标准快照；同一 SQLite 事务执行表头 CAS、回执及写入终态。统一 provider 仅负责访问和描述，不把各格式的事务统一成通用提交算法。内部托管与外部连接器类别分别判定，外部来源未实现的执行/写入必须明确拒绝。
 
-单表写入由 master 选定完整 Attempt 集合，入口在持久 `metadata-writes/OPERATION/` 保存原请求和精确文件描述，Worker 直接写表存储并关闭文件，Master 仅交接候选描述，服务验收后调用原生事务。Query 清理不删除交接记录。网络/提交未知只允许原 operation 确认；不重算 SQL、不自动换身份或删除。PG 开放受限自动提交 INSERT SELECT 和显式分区覆盖。读取保护、恢复、显式放弃及回收边界见[Iceberg 指南](../guides/tables/iceberg.md)。旧自有路径的分层引用索引及后台放弃策略不自动套用到 Iceberg；受管写入的自动放弃条件与手动恢复入口见上述指南。已封存且确认关闭的落选 Attempt 由持久队列后台回收。
+单表写入由 master 选定完整 Attempt 集合，入口在持久 `metadata-writes/OPERATION/` 保存原请求和精确文件描述，Worker 直接写表存储并关闭文件，Master 仅交接候选描述，服务验收后调用原生事务。Query 清理不删除交接记录。网络/提交未知只允许原 operation 确认；不重算 SQL、不自动换身份或删除。PG 开放受限自动提交 INSERT SELECT、显式分区覆盖和单表 COW DELETE。读取保护、恢复、显式放弃及回收边界见[Iceberg 指南](../guides/tables/iceberg.md)。旧自有路径的分层引用索引及后台放弃策略不自动套用到 Iceberg；受管写入的自动放弃条件与手动恢复入口见上述指南。已封存且确认关闭的落选 Attempt 由持久队列后台回收。
 
 ### 外部事务表与既有实现
 

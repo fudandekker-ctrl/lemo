@@ -1,5 +1,6 @@
 #include "cspark/plan/statement.hpp"
 #include "cspark/common/wire_text.hpp"
+#include <algorithm>
 #include <sstream>
 #include <set>
 namespace cspark {
@@ -18,10 +19,43 @@ void validate_statement(const StatementPlan &s) {
             std::set<int64_t>(s.overwrite_partitions.begin(), s.overwrite_partitions.end()).size() == s.overwrite_partitions.size(),
             "overwrite requires distinct BIGINT partition values");
     if (!s.insert_target) {
-        require(s.overwrite_partitions.empty(), "overwrite requires an INSERT target");
+        require(!s.cow_delete && s.overwrite_partitions.empty(), "overwrite requires an INSERT target");
         return;
     }
     const auto &target = *s.insert_target;
+    if (s.cow_delete) {
+        require(s.overwrite_partitions.empty(), "DELETE cannot overwrite partitions");
+        require(std::any_of(target.source_schema.begin(), target.source_schema.end(), [&](const auto &f) {
+            return f.id == s.cow_delete->field_id && f.type.kind == TypeKind::BigInt;
+        }), "DELETE requires BIGINT field");
+        require(s.query.native_blocks.size() == 1 && s.query.native_root == 1,
+            "DELETE retained-row query must have one SELECT");
+        const auto &block = s.query.native_blocks.front();
+        require(block.kind == NativeQueryKind::Select && block.inputs.size() == 1 &&
+            block.inputs.front().kind == NativeQueryInputKind::Existing &&
+            block.inputs.front().source == 1 && !block.inputs.front().query &&
+            block.joins.size() == 1 && block.join_root == 1 && block.joins.front().source == 1 &&
+            !block.aggregation && !block.distinct && !block.has_slice && block.windows.empty() &&
+            block.groups.empty() && block.grouping_sets.empty() && block.distinct_on.empty() &&
+            block.subqueries.empty() && !block.project_set && !block.having &&
+            block.projections.size() == target.source_schema.size(), "invalid DELETE retained-row SELECT");
+        const auto is_column = [](const Expression &e, uint32_t id) {
+            return e && e->kind == ExpressionKind::Column && e->relation_id == 1 && e->column_id == id;
+        };
+        for (size_t i = 0; i < block.projections.size(); ++i)
+            require(is_column(block.projections[i].expression, target.source_schema[i].id),
+                "DELETE must preserve the complete row");
+        const auto &keep = block.filter;
+        require(keep && keep->kind == ExpressionKind::Scalar && keep->name == "distinct_from" &&
+            keep->children.size() == 2, "DELETE requires a NULL-preserving filter");
+        const auto &match = keep->children[0];
+        const auto &yes = keep->children[1];
+        require(yes->kind == ExpressionKind::BooleanLiteral && yes->integer == 1 &&
+            match->kind == ExpressionKind::Compare && match->name == "=" && match->children.size() == 2 &&
+            is_column(match->children[0], s.cow_delete->field_id) &&
+            match->children[1]->kind == ExpressionKind::Integer &&
+            match->children[1]->integer == s.cow_delete->value, "DELETE filter differs from the write predicate");
+    }
     validate_source_binding(target);
     require(target.snapshot && target.snapshot->catalog_revision < INT64_MAX,
             "INSERT requires fixed target binding");
@@ -33,12 +67,13 @@ std::string encode_statement(const StatementPlan &s) {
     validate_statement(s);
     if (!s.insert_target) return encode_native_query(s.query); // Preserve the SELECT wire contract.
     std::ostringstream out;
-    out << "CSPARK_STATEMENT " << (s.overwrite_partitions.empty() ? 2 : 3) << " INSERT " << std::quoted(encode_native_query(s.query)) << ' '
+    out << "CSPARK_STATEMENT " << (s.cow_delete ? 4 : s.overwrite_partitions.empty() ? 2 : 3) << (s.cow_delete ? " DELETE " : " INSERT ") << std::quoted(encode_native_query(s.query)) << ' '
         << std::quoted(encode_source_binding(*s.insert_target));
     if (!s.overwrite_partitions.empty()) {
         out << ' ' << s.overwrite_partitions.size();
         for (const auto key : s.overwrite_partitions) out << ' ' << key;
     }
+    if (s.cow_delete) out << ' ' << s.cow_delete->field_id << ' ' << s.cow_delete->value;
     const auto wire = out.str();
     require(wire.size() <= 512 * 1024, "statement size limit");
     return wire;
@@ -48,13 +83,17 @@ StatementPlan decode_statement(const std::string &wire) {
     require(wire.size() <= 512 * 1024, "statement size limit");
     std::istringstream in(wire); std::string magic, version, command;
     in >> magic >> version >> command;
-    require(magic == "CSPARK_STATEMENT" && (version == "2" || version == "3") && command == "INSERT", "statement version/command");
+    require(magic == "CSPARK_STATEMENT" && (((version == "2" || version == "3") && command == "INSERT") || (version == "4" && command == "DELETE")), "statement version/command");
     StatementPlan s{decode_native_query(wire_text::quoted(in)), decode_source_binding(wire_text::quoted(in))};
     if (version == "3") {
         size_t count = 0;
         require(bool(in >> count) && count > 0 && count <= 10000, "overwrite partition count");
         s.overwrite_partitions.resize(count);
         for (auto &key : s.overwrite_partitions) require(bool(in >> key), "overwrite partition value");
+    }
+    if (version == "4") {
+        auto &predicate = s.cow_delete.emplace();
+        require(bool(in >> predicate.field_id >> predicate.value), "invalid DELETE equality");
     }
     wire_text::finish(in); validate_statement(s); return s;
 }

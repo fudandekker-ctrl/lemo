@@ -91,7 +91,7 @@
 
 +            if (pstmt->externalExecution)
 +            {
-+                if ((pstmt->commandType != CMD_SELECT && pstmt->commandType != CMD_INSERT) || pstmt->hasModifyingCTE)
++                if ((pstmt->commandType != CMD_SELECT && pstmt->commandType != CMD_INSERT && pstmt->commandType != CMD_DELETE) || pstmt->hasModifyingCTE)
 +                    elog(ERROR, "invalid external Portal statement");
 +                return PORTAL_EXTERNAL_SELECT;
 +            }

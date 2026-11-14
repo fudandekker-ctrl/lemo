@@ -121,6 +121,7 @@ void normalize_overwrite_partitions(std::vector<int64_t> &values) {
 }
 void metadata_write(std::ostream &out, const MetadataWrite &w) {
     if (w.pg_receipt) out << "pg_receipt ";
+    if (w.cow_delete) out << "cow_delete " << w.cow_delete->field_id << ' ' << w.cow_delete->value << ' ';
     if (w.overwrite_partitions) {
         if (w.overwrite_partition)
             throw MetadataError(MetadataErrorCode::Validation, "partition overwrite envelopes are mutually exclusive");
@@ -146,9 +147,15 @@ MetadataWrite metadata_write(std::istream &in) {
             w.pg_receipt = true;
             tag.clear();
             in >> std::ws;
-            if (in.peek() == 'p') require(bool(in >> tag));
         }
     }
+    if (tag.empty() && in.peek() == 'c') {
+        std::string marker;
+        auto &predicate = w.cow_delete.emplace();
+        require(bool(in >> marker >> predicate.field_id >> predicate.value) && marker == "cow_delete");
+        in >> std::ws;
+    }
+    if (tag.empty() && in.peek() == 'p') require(bool(in >> tag));
     if (!tag.empty()) {
         if (tag == "partition_set_overwrite") {
             size_t count;

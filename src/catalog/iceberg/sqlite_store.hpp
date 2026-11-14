@@ -16,6 +16,7 @@ struct CommitContext {
     std::string schema_base; // Nonempty only for a typed metadata-only Schema operation.
     std::string overwrite_base; // The original requested head for a full overwrite.
     std::vector<std::string> unused_write_files = {};
+    std::optional<uint64_t> deleted_rows;
 };
 inline constexpr std::string_view kManifestRewritePayload = "CSPARK_REWRITE_MANIFESTS";
 
@@ -56,7 +57,8 @@ class SqliteStore final : public iceberg::sql::CatalogStore {
     iceberg::Status record_unchanged_write(std::string_view head, std::string_view result);
     iceberg::Status abort_write(const CommitContext &, bool reclaim_objects = false);
     iceberg::Status enable_query_only();
-    struct WriteReceiptRow { std::string state, table_id, metadata, selected; int64_t revision = 0; };
+    iceberg::Result<std::optional<uint64_t>> deleted_rows(const CommitContext &);
+    struct WriteReceiptRow { std::string state, table_id, metadata, selected; int64_t revision = 0; std::optional<uint64_t> deleted_rows; };
     iceberg::Result<std::optional<WriteReceiptRow>> lookup_write_receipt(std::string_view operation);
     iceberg::Result<std::string> write_state(const CommitContext &);
     iceberg::Result<std::string> selected_files(const CommitContext &);

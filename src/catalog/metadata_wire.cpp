@@ -159,6 +159,7 @@ wire::MetadataRead to_wire(const MetadataRead &value) {
     result.set_schema_id(value.schema_id);
     for(const auto &item:value.schema)*result.add_schema()=to_wire(item);
     for(const auto &item:value.files)result.add_files(item);
+    if (value.deleted_rows) result.set_deleted_rows(*value.deleted_rows);
     return result;
 }
 MetadataRead from_wire(const wire::MetadataRead &value) {
@@ -172,6 +173,7 @@ MetadataRead from_wire(const wire::MetadataRead &value) {
     result.schema_id=value.schema_id();
     for(const auto &item:value.schema())result.schema.push_back(from_wire(item));
     for(const auto &item:value.files())result.files.push_back(item);
+    if (value.has_deleted_rows()) result.deleted_rows=value.deleted_rows();
     return result;
 }
 wire::MetadataFile to_wire(const MetadataFile &value) {
@@ -206,9 +208,14 @@ wire::MetadataWrite to_wire(const MetadataWrite &value) {
     result.set_table_id(value.table_id);
     result.set_base_metadata(value.base_metadata);
     result.set_pg_receipt(value.pg_receipt);
+    if (value.cow_delete) {
+        result.mutable_cow_delete()->set_field_id(value.cow_delete->field_id);
+        result.mutable_cow_delete()->set_value(value.cow_delete->value);
+        result.set_cow_delete_schema_id(value.schema_id);
+    }
     result.set_overwrite(value.overwrite);
     // An older service must reject this request at Schema validation.
-    result.set_schema_id(value.is_partition_overwrite() ? -1 : value.schema_id);
+    result.set_schema_id(value.cow_delete || value.is_partition_overwrite() ? -1 : value.schema_id);
     if (value.overwrite_partitions) {
         if (value.overwrite_partition)
             throw MetadataError(MetadataErrorCode::Validation, "partition overwrite envelopes are mutually exclusive");
@@ -235,6 +242,12 @@ MetadataWrite from_wire(const wire::MetadataWrite &value) {
     result.pg_receipt=value.pg_receipt();
     result.overwrite=value.overwrite();
     result.schema_id=value.schema_id();
+    if (value.has_cow_delete()) {
+        if (value.schema_id() != -1 || value.overwrite() || value.has_partition_overwrite() || value.has_partition_set_overwrite())
+            throw MetadataError(MetadataErrorCode::Validation, "invalid COW DELETE envelope");
+        result.cow_delete = MetadataIntegerEquality{value.cow_delete().field_id(), value.cow_delete().value()};
+        result.schema_id = value.cow_delete_schema_id();
+    }
     if (value.has_partition_overwrite() || value.has_partition_set_overwrite()) {
         if (value.schema_id() != -1 || !value.overwrite() ||
             (value.has_partition_overwrite() && value.has_partition_set_overwrite()))

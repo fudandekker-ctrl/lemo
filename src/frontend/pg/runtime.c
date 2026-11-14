@@ -50,7 +50,7 @@ static void start(Portal portal,ParamListInfo params,int flags) {
 
     state->cleanup.func=close_state;state->cleanup.arg=state;
     MemoryContextRegisterResetCallback(portal->portalContext,&state->cleanup);
-    state->writing=plan->commandType==CMD_INSERT;
+    state->writing=plan->commandType==CMD_INSERT || plan->commandType==CMD_DELETE;
     if(state->writing){state->overwrite=plan->externalBindings && IsA(llast(plan->externalBindings),List);state->wire=cspark_pg_adapt_plan(plan,params);portal->tupDesc=NULL;++started;return;}
     owned=cspark_pg_adapt_owned_plan(plan,params);
     PG_TRY();{
@@ -142,7 +142,7 @@ static uint64 run(Portal portal,bool forward,long count,DestReceiver *dest) {
             state->affected=cspark_pg_session_affected(state->session);state->done=true;++finished;
             cspark_pg_session_free(state->session);state->session=NULL;
         }
-        SetQueryCompletion(&portal->qc,CMDTAG_INSERT,state->affected);
+        SetQueryCompletion(&portal->qc,plan->commandType==CMD_DELETE ? CMDTAG_DELETE : CMDTAG_INSERT,state->affected);
         portal->atStart=false;portal->atEnd=state->done;return state->affected;
     }
     dest->rStartup(dest,CMD_SELECT,portal->tupDesc);
@@ -185,9 +185,10 @@ static void explain(PlannedStmt *stmt,ExplainState *es,const char *text,ParamLis
     /* The external hook runs before ExplainOnePlan opens its Query group. */
     ExplainOpenGroup("Query",NULL,true,es);
     ExplainPropertyText("Execution Engine","Cspark Portal (PG Executor bypassed)",es);
-    if(stmt->commandType==CMD_INSERT && es->analyze)cspark_pg_unsupported("EXPLAIN ANALYZE INSERT is unsupported");
+    if((stmt->commandType==CMD_INSERT || stmt->commandType==CMD_DELETE) && es->analyze)cspark_pg_unsupported("EXPLAIN ANALYZE write is unsupported");
     if(!es->analyze){
         if(stmt->commandType==CMD_INSERT)ExplainPropertyText("Planning Scope","INSERT source query",es);
+        if(stmt->commandType==CMD_DELETE)ExplainPropertyText("Planning Scope","DELETE retained-row query",es);
         const char *wire=cspark_pg_adapt_plan(stmt,params);
         explain_native_plan(wire,es);
         ExplainCloseGroup("Query",NULL,true,es);

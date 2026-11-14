@@ -429,7 +429,8 @@ struct PartitionOverwriteHistory : ice::MergingSnapshotUpdate {
     using ice::MergingSnapshotUpdate::ValidateNoNewDeleteFiles;
 };
 void validate_overwrite_file(const MetadataWrite &write, const ice::DataFile &file) {
-    if (!write.is_partition_overwrite() || !file.record_count) return;
+    if (!file.record_count) return;
+    if (!write.is_partition_overwrite()) return;
     const auto values = file.partition.values();
     const auto *key = values.size() == 1 ? std::get_if<int64_t>(&values.front().value()) : nullptr;
     const bool selected = key && (write.overwrite_partitions
@@ -852,10 +853,12 @@ struct Service::Impl : wire::Metadata::CallbackService {
     MetadataRead committed_result(const MetadataTable &t,const CommitContext &ctx,
         const std::shared_ptr<SqliteStore> &s,std::shared_ptr<ice::Table> table = {},
         std::shared_ptr<Warehouse> storage = {}) {
-        if(auto saved=take(s->commit_result(ctx))) {std::istringstream in(*saved);auto result=metadata_read(in);end(in);return result;}
+        const auto deleted = ctx.payload.starts_with("cow_delete ") || ctx.payload.starts_with("pg_receipt cow_delete ") ?
+            take(s->deleted_rows(ctx)) : std::optional<uint64_t>{};
+        if(auto saved=take(s->commit_result(ctx))) {std::istringstream in(*saved);auto result=metadata_read(in);end(in);result.deleted_rows=deleted;return result;}
         const auto receipt=take(s->receipt(ctx));require(receipt.has_value(),"missing commit receipt");
         auto result=describe(t,receipt->metadata_location,"",s,std::move(table),std::move(storage));
-        std::ostringstream encoded;metadata_read(encoded,result);take(s->save_commit_result(ctx,encoded.str()));return result;
+        std::ostringstream encoded;metadata_read(encoded,result);take(s->save_commit_result(ctx,encoded.str()));result.deleted_rows=deleted;return result;
     }
     CommitContext context(const MetadataWrite &w) {
         std::ostringstream payload;
@@ -896,7 +899,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         require(manager->get(w.table.catalog).managed, "catalog has no write ownership");
         require(take(s->table_identity(w.table.ns, w.table.name)) == w.table_id,
                 "target table identity changed");
-        if (w.is_partition_overwrite())
+        if (w.is_partition_overwrite() || w.cow_delete)
             require(take(s->metadata_identity(w.table.ns, w.table.name, w.base_metadata)) == w.table_id,
                     "partition overwrite base belongs to another table");
         auto base = fixed(w.table, w.base_metadata, s, storage);
@@ -919,9 +922,26 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 *spec == *current_spec,
                 "target partition specification changed");
         const auto source = partition_source(*spec,w.schema);
+        if (w.cow_delete) {
+            require(!source && !w.overwrite && !w.is_partition_overwrite(), "COW DELETE requires an unpartitioned table");
+            (void)delete_filter(w);
+            if (base->metadata()->current_snapshot_id > 0) {
+                const auto snapshot = take(base->metadata()->SnapshotById(base->metadata()->current_snapshot_id));
+                require(snapshot->schema_id.value_or(ice::Schema::kInitialSchemaId) == w.schema_id,
+                    "COW DELETE requires a base snapshot with the current schema");
+            }
+        }
         if (w.is_partition_overwrite()) require(w.overwrite && source, "partition overwrite requires BIGINT identity and overwrite intent");
         else require(!source || !w.overwrite,"partitioned writes require append");
         return {base->metadata()->location,std::move(spec),base->metadata()->current_snapshot_id};
+    }
+    std::shared_ptr<ice::Expression> delete_filter(const MetadataWrite &w) {
+        const auto &predicate = *w.cow_delete;
+        const auto field = std::find_if(w.schema.begin(), w.schema.end(), [&](const auto &column) {
+            return column.id == predicate.field_id && column.type.kind == TypeKind::BigInt;
+        });
+        require(field != w.schema.end(), "COW DELETE requires one BIGINT field");
+        return ice::Expressions::Equal(field->name, ice::Literal::Long(predicate.value));
     }
     MetadataRead commit(const MetadataWrite &w, std::shared_ptr<SqliteStore> s, const CommitContext &ctx,
                         const std::shared_ptr<Warehouse> &storage) {
@@ -965,12 +985,43 @@ struct Service::Impl : wire::Metadata::CallbackService {
             std::erase_if(data, [](const auto &file) { return !file->record_count; });
             s = store(w.table, commit_context);
         }
+        std::vector<std::shared_ptr<ice::DataFile>> replaced;
+        if (w.cow_delete) {
+            uint64_t original_rows = 0, retained_rows = 0;
+            if (base_snapshot > 0) {
+                auto base = fixed(w.table, w.base_metadata, s, storage);
+                auto builder = take(base->NewScan());
+                builder->UseSnapshot(base_snapshot).Project(take(base->schema())).Filter(delete_filter(w));
+                for (const auto &task : take(take(builder->Build())->PlanFiles())) {
+                    require(task->delete_files().empty() && task->data_file()->file_format == ice::FileFormatType::kParquet,
+                        "COW DELETE requires data-only Parquet");
+                    const auto &file = task->data_file();
+                    require(file->record_count >= 0 && uint64_t(file->record_count) <= UINT64_MAX - original_rows,
+                        "COW DELETE input row count overflow");
+                    original_rows += file->record_count;
+                    replaced.push_back(file);
+                }
+            }
+            for (const auto &file : data) {
+                require(file->record_count >= 0 && uint64_t(file->record_count) <= UINT64_MAX - retained_rows,
+                    "COW DELETE output row count overflow");
+                retained_rows += file->record_count;
+            }
+            require(retained_rows <= original_rows, "COW DELETE output exceeds input rows");
+            commit_context.deleted_rows = original_rows - retained_rows;
+            for (const auto &file : data)
+                if (!*commit_context.deleted_rows || !file->record_count)
+                    commit_context.unused_write_files.push_back(file->file_path);
+            std::erase_if(data, [](const auto &file) { return !file->record_count; });
+            s = store(w.table, commit_context);
+        }
         take(s->mark_committing(ctx));
         MetadataPhase native_phase("commit.native_and_describe",w.operation);
         auto io = std::make_shared<OwnedIO>(root, storage, s, ctx);
         auto cat = catalog(w.table, s, io);
         auto table = take(cat->LoadTable(table_identifier(w.table)));
         std::shared_ptr<ice::Expression> filter = ice::Expressions::AlwaysTrue();
+        if (w.cow_delete) filter = delete_filter(w);
         if (w.is_partition_overwrite()) {
             const auto source = partition_source(*spec, w.schema);
             const auto field = std::find_if(w.schema.begin(), w.schema.end(),
@@ -983,6 +1034,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
             } else {
                 filter = ice::Expressions::Equal(field->name, ice::Literal::Long(*w.overwrite_partition));
             }
+        }
+        if (w.is_partition_overwrite() || w.cow_delete) {
             const auto md = table->metadata();
             std::shared_ptr<ice::Snapshot> parent;
             if (md->current_snapshot_id > 0) parent = take(md->SnapshotById(md->current_snapshot_id));
@@ -999,23 +1052,33 @@ struct Service::Impl : wire::Metadata::CallbackService {
             } else if (start) {
                 throw MetadataError(MetadataErrorCode::Conflict, "partition overwrite base snapshot is no longer an ancestor");
             }
-            if (data.empty()) {
+            const bool unchanged = w.cow_delete ? *commit_context.deleted_rows == 0 : [&] {
+                if (!data.empty()) return false;
                 auto scan = take(table->NewScan());
                 scan->Filter(filter);
-                if (!parent || take(take(scan->Build())->PlanFiles()).empty()) {
-                    const std::string head(table->metadata_file_location());
-                    auto result = describe(w.table, head, "", s, table);
-                    std::ostringstream encoded;
-                    metadata_read(encoded, result);
-                    take(s->record_unchanged_write(head, encoded.str()));
-                    cleanup_validation(w, files);
-                    return result;
-                }
+                return !parent || take(take(scan->Build())->PlanFiles()).empty();
+            }();
+            if (unchanged) {
+                const std::string head(table->metadata_file_location());
+                auto result = describe(w.table, head, "", s, table);
+                std::ostringstream encoded;
+                metadata_read(encoded, result);
+                take(s->record_unchanged_write(head, encoded.str()));
+                cleanup_validation(w, files);
+                result.deleted_rows = commit_context.deleted_rows;
+                return result;
             }
         }
         auto transaction = take(table->NewTransaction());
         { MetadataPhase phase("commit.snapshot_update",w.operation);
-        if (w.overwrite) {
+        if (w.cow_delete) {
+            auto update = take(transaction->NewOverwrite());
+            if (base_snapshot > 0) update->ValidateFromSnapshot(base_snapshot);
+            update->ConflictDetectionFilter(filter).ValidateNoConflictingData().ValidateNoConflictingDeletes();
+            for (const auto &file : replaced) update->DeleteFile(file);
+            for (const auto &file : data) update->AddFile(file);
+            take(update->Commit());
+        } else if (w.overwrite) {
             auto update = take(transaction->NewOverwrite());
             update->OverwriteByRowFilter(filter);
             const auto start = w.is_partition_overwrite() ? base_snapshot : table->metadata()->current_snapshot_id;
@@ -2383,7 +2446,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             receipt->set_table_id(record->table_id);
             receipt->set_metadata(record->metadata);
             receipt->set_revision(record->revision);
-            receipt->set_rows(rows);
+            receipt->set_rows(record->deleted_rows.value_or(rows));
         });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *WriteStatus(grpc::CallbackServerContext *context,const wire::MetadataWrite *request,wire::Ack *response) override {

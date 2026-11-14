@@ -255,12 +255,13 @@ bool run_cluster_cli(int argc,char **argv) {
         std::vector<cspark::ClusterCatalogSource> source_catalogs;
         if(iceberg_metadata)for(const auto &entry:catalog_tables)
             source_catalogs.push_back({entry.first,catalog_endpoint->str(),entry.second});
-        const auto fixed_sources = [resolve,authorize](const cspark::NativeQuery &plan,const std::string &principal,SourceAccess access,const cspark::PlanningCheck &check_cancelled = {},const std::shared_ptr<cspark::MetadataReadScope> &scope = {}) {
+        const auto fixed_sources = [resolve,authorize](const cspark::NativeQuery &plan,const std::string &principal,SourceAccess access,const cspark::PlanningCheck &check_cancelled = {},const std::shared_ptr<cspark::MetadataReadScope> &scope = {},
+            std::optional<cspark::MetadataIntegerEquality> delete_equality = {}) {
                 if(check_cancelled)check_cancelled();
                 authorize(principal);
-                std::optional<cspark::MetadataIntegerEquality> equality;
+                auto equality = delete_equality;
                 const auto *relations = cspark::bound_relations(plan);
-                if (access == SourceAccess::Read && relations && relations->size() == 1 &&
+                if (!equality && access == SourceAccess::Read && relations && relations->size() == 1 &&
                     plan.native_blocks.size() == 1 && plan.native_root == 1) {
                     const auto &block = plan.native_blocks.front();
                     const auto &filter = block.filter;
@@ -298,11 +299,12 @@ bool run_cluster_cli(int argc,char **argv) {
             };
         auto planning_runtime=std::make_shared<cspark::NativePlanningRuntime>(native_optimizer);
         const bool adaptive_coalesce = execution_options.aqe_enabled && execution_options.aqe_rules.coalesce;
-        const auto lower = [read_manager,planning_runtime,fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes,non_equi_broadcast_max_rows,adaptive_coalesce,reuse_hash_partitioning,exchange_reuse,state_aggregates](const cspark::NativeQuery &plan,uint32_t partitions,const std::string &principal,const cspark::PlanningCheck &check_cancelled) {
+        const auto lower_with_scope = [read_manager,planning_runtime,fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes,non_equi_broadcast_max_rows,adaptive_coalesce,reuse_hash_partitioning,exchange_reuse,state_aggregates](const cspark::NativeQuery &plan,uint32_t partitions,const std::string &principal,const cspark::PlanningCheck &check_cancelled,
+            std::optional<cspark::MetadataIntegerEquality> delete_equality) {
                 const auto scope=read_manager?read_manager->create():std::shared_ptr<cspark::MetadataReadScope>{};
                 try {
                 const auto fixed=[&] { cspark::StartupTrace timing("master","query.fixed_sources");
-                    return fixed_sources(plan,principal,SourceAccess::Read,check_cancelled,scope); }();
+                    return fixed_sources(plan,principal,SourceAccess::Read,check_cancelled,scope,delete_equality); }();
                 auto native_options=cspark::native_entry_options(strategy,native_optimizer);
                 native_options.runtime=planning_runtime;
                 native_options.auto_broadcast=auto_broadcast;
@@ -317,17 +319,21 @@ bool run_cluster_cli(int argc,char **argv) {
                 compiled.lifecycle=scope;return compiled;
                 } catch(...) {if(scope)try {scope->finish(false);}catch(...) {}throw;}
             };
+        const auto lower = [lower_with_scope](const auto &query, uint32_t partitions, const std::string &principal,
+            const cspark::PlanningCheck &check_cancelled) {
+            return lower_with_scope(query, partitions, principal, check_cancelled, std::nullopt);
+        };
         cspark::ClusterQueryService service(bind,advertise,argv[3],execution_options,member_lease_ms,
             lower,consumption,[resolve,authorize](const std::vector<std::string> &names,const std::string &principal) {
                 authorize(principal);std::vector<cspark::SourceBinding> bindings;
                 for(const auto &name:names)bindings.push_back(cspark::source_binding(name,resolve(name,{},SourceAccess::Describe)));
                 return bindings;
             },std::move(source_catalogs),
-            [lower,authorize,internal_tables,catalog_tables,catalog_endpoint,internal_warehouse,transaction_cleanup,iceberg_metadata,metadata_writes,internal_target]
+            [lower,lower_with_scope,authorize,internal_tables,catalog_tables,catalog_endpoint,internal_warehouse,transaction_cleanup,iceberg_metadata,metadata_writes,internal_target]
             (const cspark::StatementPlan &statement,uint32_t partitions,const std::string &principal,const std::string &operation,bool pg_receipt,const cspark::PlanningCheck &check_cancelled) {
                 check_cancelled();authorize(principal);cspark::validate_statement(statement);
                 const auto &target=*statement.insert_target;
-                if (!iceberg_metadata && pg_receipt)
+                if (!iceberg_metadata && (pg_receipt || statement.cow_delete))
                     throw cspark::ClusterQueryError("0A000", "client write operation requires managed Iceberg");
                 if(!iceberg_metadata && !statement.overwrite_partitions.empty())
                     throw cspark::ClusterQueryError("0A000","partition overwrite requires a managed Iceberg table");
@@ -366,14 +372,27 @@ bool run_cluster_cli(int argc,char **argv) {
                             return field.id == partition_source && field.type.kind == cspark::TypeKind::BigInt;
                         })))
                         throw cspark::ClusterQueryError("0A000","partition overwrite requires a BIGINT identity partition");
-                    const auto make_write = [table, base, operation, keys=statement.overwrite_partitions,pg_receipt](const std::string &query) {
+                    std::optional<cspark::MetadataIntegerEquality> delete_equality;
+                    if (statement.cow_delete) {
+                        if (partition_source) throw cspark::ClusterQueryError("0A000", "COW DELETE requires an unpartitioned table");
+                        const auto *sources = cspark::bound_relations(statement.query);
+                        require(sources && sources->size() == 1 &&
+                            sources->front().definition.snapshot &&
+                            sources->front().definition.snapshot->table_id == target.snapshot->table_id &&
+                            sources->front().definition.snapshot->metadata_uri == target.snapshot->metadata_uri &&
+                            sources->front().definition.snapshot->catalog_revision == target.snapshot->catalog_revision &&
+                            sources->front().table == target.source_name, "DELETE source differs from the fixed target");
+                        delete_equality = cspark::MetadataIntegerEquality{statement.cow_delete->field_id,statement.cow_delete->value};
+                    }
+                    const auto make_write = [table, base, operation, keys=statement.overwrite_partitions,pg_receipt,delete_equality](const std::string &query) {
                         cspark::MetadataWrite write{table,operation,query,base.table_id,base.metadata,!keys.empty(),base.schema_id,base.schema};
                         write.pg_receipt = pg_receipt;
+                        write.cow_delete = delete_equality;
                         if (!keys.empty()) write.overwrite_partitions = keys;
                         return write;
                     };
                     check_cancelled();
-                    auto plan = lower(statement.query, partitions, principal, check_cancelled);
+                    auto plan = lower_with_scope(statement.query, partitions, principal, check_cancelled, delete_equality);
                     const auto lifecycle=plan.lifecycle;
                     try {
                     cspark::plan_table_output(plan, base.schema);
@@ -395,7 +414,9 @@ bool run_cluster_cli(int argc,char **argv) {
                             }
                             try {
                                 const auto committed = cspark::commit_metadata_output(*catalog_endpoint,metadata_writes,write,selected);
-                                return cspark::WriteResult{operation,committed.table_id,committed.metadata,rows,committed.revision};
+                                require(!write.cow_delete || committed.deleted_rows.has_value(), "missing DELETE row count");
+                                return cspark::WriteResult{operation,committed.table_id,committed.metadata,
+                                    committed.deleted_rows.value_or(rows),committed.revision};
                             } catch (const cspark::MetadataError &error) {
                                 const auto state = error.code == cspark::MetadataErrorCode::Conflict ? "40001" :
                                     error.code == cspark::MetadataErrorCode::Unsupported ? "0A000" :

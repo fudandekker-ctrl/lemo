@@ -4,9 +4,11 @@
 namespace cspark {
 // Logical statement only: no task graph, data-file bindings or transaction implementation.
 struct StatementPlan {
+    struct DeleteEquality { uint32_t field_id; int64_t value; };
     NativeQuery query;
     std::optional<SourceBinding> insert_target;
     std::vector<int64_t> overwrite_partitions = {};
+    std::optional<DeleteEquality> cow_delete = {};
 };
 Schema statement_query_schema(const NativeQuery &);
 void validate_statement(const StatementPlan &);

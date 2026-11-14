@@ -100,9 +100,17 @@ Master 在终端写 Task 派发前向 TM 持久登记其规范 URI 和 Worker �
 
 恢复使用原表/请求与同一权威服务；不会重新计算、改变文件集合或迁移到其他 Catalog。已提交身份不能放弃；失败、Unknown、未确认文件及历史版本不因 Query 释放被自动删除。不提供 Master 重启后的自动写入收尾、查询接续或服务 HA。
 
+### PG 单表 COW DELETE
+
+`DELETE FROM business.orders WHERE user_id = 42` 在可写 READ COMMITTED 自动提交中支持单张无分区受管 Iceberg v2 表。谓词为一个 BIGINT 列与整数常量的等值比较。PG 检查目标 DELETE 权限及谓词列 SELECT 权限。该入口要求基准快照使用当前 Schema，并拒绝 delete files。
+
+TM 从固定基准快照按等值条件筛出可能命中的 Parquet 文件。Worker 在该文件集合内保留谓词结果为 false 或 NULL 的行。TM 使用原生 OverwriteFiles 在一次快照提交中移除候选旧文件并加入保留行文件。基准后可能命中的新增或删除文件引起冲突，可证明无关的追加保留。零匹配提交持久回执，但不推进表头。已固定的旧读者仍能读原数据。
+
+首次使用需要带 DELETE Portal 支持的 PG 构建。可在写入前设置客户端操作 ID，按下一节查询结果。回执及命令标签的行数是实际删除数。
+
 ### PG 断连后查询写入回执
 
-客户端为每次受管 Iceberg INSERT 或显式分区覆盖生成并保存一个全新的 128 位随机操作 ID，编码为 32 个小写十六进制字符。在同一连接上分别发送 SET 和写入语句，使用独立的自动提交请求。写入完成或收到错误后，执行 `RESET cspark.write_operation`，或者为下一条写入设置新的 ID。
+客户端为每次受管 Iceberg INSERT、显式分区覆盖或 COW DELETE 生成并保存一个全新的 128 位随机操作 ID，编码为 32 个小写十六进制字符。在同一连接上分别发送 SET 和写入语句，使用独立的自动提交请求。写入完成或收到错误后，执行 `RESET cspark.write_operation`，或者为下一条写入设置新的 ID。
 
 ```sql
 SET cspark.write_operation = 'f61207ecdff040c8a243d570152d91ee';

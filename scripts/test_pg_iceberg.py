@@ -183,7 +183,7 @@ def main():
         def handle(request, context, connection):
             nonlocal overwrite_commit
             if (overwrite_gate and request.service == 'Metadata' and request.method == 'CommitWrite'
-                    and request.message.HasField('partition_set_overwrite')):
+                    and (request.message.HasField('partition_set_overwrite') or request.message.HasField('cow_delete'))):
                 entered, release = overwrite_gate
                 entered.set()
                 assert release.wait(20), 'overwrite commit gate timed out'
@@ -306,7 +306,7 @@ def main():
              '--listen', '', '--password-file', password, '--auth-local', 'trust'])
         run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'start', frontend])
         pg_started = True
-        for name in (['input', 'native_crash'] if small_case else ['orders', 'input']):
+        for name in (['input', 'native_crash', 'orders'] if overwrite_case else ['input', 'native_crash'] if small_case else ['orders', 'input']):
             run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'bind', frontend,
                  '--schema', 'business', '--relation', name, '--source', name])
         client = TaggedClient(sockets / '.s.PGSQL.55442')
@@ -478,7 +478,65 @@ def main():
             assert json.loads(query(lookup)[0][0]) == receipt
             assert json.loads(query(duplicate_lookup)[0][0]) == duplicate
             assert location('native_crash') == before_restart and keys() == [1, 1, 2]
+            delete = 'DELETE FROM business.orders WHERE user_id = '
+            load = 'INSERT INTO business.orders SELECT user_id,amount FROM business.input'
+            query(load)
+            old = location('orders')
+            old_rows = Counter(r['user_id'] for r in StaticTable.from_metadata(old).scan().to_arrow().to_pylist())
+            assert old_rows == Counter([1, 2, None])
+            def order_keys():
+                return Counter(r['user_id'] for r in StaticTable.from_metadata(location('orders')).scan().to_arrow().to_pylist())
+            def append_during_delete(key, expected_error):
+                nonlocal overwrite_gate
+                entered, release = Event(), Event()
+                overwrite_gate = (entered, release)
+                other = new_ddl_client()
+                try:
+                    with ThreadPoolExecutor(max_workers=1) as executor:
+                        pending = executor.submit(client.query, delete + '1')
+                        try:
+                            assert entered.wait(20), 'DELETE did not reach TM commit'
+                            assert not other.query(load + f' WHERE user_id={key}')[1]
+                        finally:
+                            overwrite_gate = None
+                            release.set()
+                        _, errors, _, _ = pending.result(timeout=30)
+                    assert [error['C'] for error in errors] == expected_error, errors
+                finally:
+                    other.close()
+            append_during_delete(1, ['40001'])
+            assert order_keys() == Counter([1, 1, 2, None])
+            append_during_delete(2, [])
+            assert client.tags == ['DELETE 2'], client.tags
+            assert order_keys() == Counter([2, 2, None])
+            assert Counter(r['user_id'] for r in StaticTable.from_metadata(old).scan().to_arrow().to_pylist()) == old_rows
+            unchanged = location('orders')
+            query(delete + '99')
+            assert client.tags == ['DELETE 0'] and location('orders') == unchanged
+            failed('DELETE FROM business.orders WHERE user_id > 0', '0A000')
+            failed('DELETE FROM business.native_crash WHERE user_id = 1', '0A000')
+
+            delete_id = 'f61207ecdff040c8a243d570152d91f2'
+            query(f"SET cspark.write_operation = '{delete_id}'")
+            faults['drop'] = True
+            faults['lost'] = False
+            query(delete + '2')
+            assert faults['lost'] and client.tags == ['DELETE 2'] and order_keys() == Counter([None])
+            deleted_head = location('orders')
+            delete_lookup = f"SELECT pg_catalog.cspark_write_receipt('{delete_id}')"
+            deleted_receipt = json.loads(query(delete_lookup)[0][0])
+            assert deleted_receipt['state'] == 'committed' and deleted_receipt['receipt']['rows'] == '2'
+            service.kill()
+            service.wait(timeout=10)
+            service, _ = start([metadata, endpoint, store], 'metadata', child_env)
+            # The proxy may still hold the channel to the killed process.
+            # Wait for that same transport to reconnect before querying PG.
+            grpc.channel_ready_future(proxy.connection).result(timeout=10)
+            assert json.loads(query(delete_lookup)[0][0]) == deleted_receipt
+            assert location('orders') == deleted_head and order_keys() == Counter([None])
+            query('RESET cspark.write_operation')
             (root / 'result.json').write_text(json.dumps(dict(
+                cow_delete_receipt=deleted_receipt,
                 status='passed', same_partition_conflict=True, disjoint_append_preserved=True,
                 reply_loss_replayed=True, empty_target_cleared=True, empty_noop=True,
                 disconnected_pg_receipt=receipt, receipt_after_tm_restart=True,

@@ -11,7 +11,7 @@
 | DescribeNative | principal、独立原生分析值（最多512KiB） | 独立分析结果或结构化SQLSTATE；不创建查询/Stage/Task |
 | ExplainPlan | principal、partitions、独立保存计划值（最多512KiB） | 实际规划描述或结构化SQLSTATE；不派发Worker |
 | SubmitPlan / SubmitCursorPlan | submission_version=1、partitions、principal、NativeQuery | QuerySubmission.query_id |
-| SubmitWritePlan | submission_version=1（追加）、2（分区覆盖）或 3（客户端操作身份）；operation_id、partitions、principal、输入 NativeQuery、目标 SourceBinding、可选覆盖集合 | QuerySubmission.query_id |
+| SubmitWritePlan | submission_version=1（追加）、2（分区覆盖）、3（客户端操作身份）或 4（COW DELETE）；operation_id、partitions、principal、输入 NativeQuery、目标 SourceBinding、可选覆盖集合 | QuerySubmission.query_id |
 | ReadContext | principal、去重来源名称列表 | 同序结构化来源绑定 |
 | QueryStatus | request_id | id、state、phase、sqlstate、message |
 | WaitQuery | request_id、wait_ms（1..1000） | 同 QueryStatus；终态立即回复，否则有界等待 |
