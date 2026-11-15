@@ -111,10 +111,10 @@ TM 从固定基准快照按等值条件筛出可能命中的 Parquet 文件。Wo
 ### 手动合并 Parquet 小文件
 
 ```sh
-cspark cluster-rewrite-files MASTER PRINCIPAL SOURCE OPERATION FILE FILE [FILE ...]
+cspark cluster-rewrite-files MASTER PRINCIPAL SOURCE OPERATION [--partition BIGINT] FILE FILE [FILE ...]
 ```
 
-`SOURCE` 是 Master 注册的受管无分区表名。传入当前快照中 2 到 32 个不同 Parquet 文件的原始路径，合计最多 64 MiB。命令以一个 Worker 任务写出一个新文件，返回提交的 metadata URI 与写入行数。输入被并发替换时返回 `40001`。若提交结果未知，使用原操作的 `<master-root>/metadata-writes/<operation>` 执行 `metadata-resume-job`。每个新操作使用独立操作 ID。
+`SOURCE` 是 Master 注册的受管表名。单列 BIGINT identity 分区表必须用 `--partition BIGINT` 指定一个值，所有输入文件必须属于该分区。无分区表沿用原命令。传入当前快照中 2 到 32 个不同 Parquet 文件的原始路径，合计最多 64 MiB。命令以一个 Worker 任务写出一个新文件，返回提交的 metadata URI 与写入行数。输入被并发替换时返回 `40001`。若提交结果未知，使用原操作的 `<master-root>/metadata-writes/<operation>` 执行 `metadata-resume-job`。每个新操作使用独立操作 ID。
 
 ### PG 单表 COW UPDATE
 

@@ -35,13 +35,14 @@ def main():
     sql_only = '--sql-ddl-only' in sys.argv
     overwrite_case = '--pg-partition-overwrite' in sys.argv
     native_crash = '--native-upload-crash' in sys.argv
-    rewrite_case = '--rewrite-files' in sys.argv
+    partition_rewrite = '--rewrite-partition-files' in sys.argv
+    rewrite_case = '--rewrite-files' in sys.argv or partition_rewrite
     small_case = native_crash or overwrite_case or rewrite_case
     if small_case:
         os.environ['CSPARK_PG_RPC_TIMEOUT_MS'] = '5000'
     real_hdfs = '--real-hdfs' in sys.argv or small_case
     hdfs_mode = '--hdfs' in sys.argv or real_hdfs
-    binary, deps, module, metadata = map(lambda p: Path(p).resolve(), [a for a in sys.argv[1:] if a not in ('--hdfs', '--real-hdfs', '--sql-ddl-only', '--native-upload-crash', '--pg-partition-overwrite', '--rewrite-files')])
+    binary, deps, module, metadata = map(lambda p: Path(p).resolve(), [a for a in sys.argv[1:] if a not in ('--hdfs', '--real-hdfs', '--sql-ddl-only', '--native-upload-crash', '--pg-partition-overwrite', '--rewrite-files', '--rewrite-partition-files')])
     root = Path(tempfile.mkdtemp(prefix='pg-iceberg-', dir=ROOT / 'runs'))
     sockets = Path(tempfile.mkdtemp(prefix='cspark-ice-', dir='/tmp'))
     frontend, store = root / 'frontend', root / 'store'
@@ -168,7 +169,7 @@ def main():
         bag = Counter([(1, Decimal('12345678901234567890123456789012.123456')),
                        (2, None), (None, Decimal('-0.000001'))])
 
-        if small_case and not rewrite_case:
+        if small_case and (not rewrite_case or partition_rewrite):
             from test_iceberg_partition_overwrite_hdfs import create_partitioned_table
             with channel(endpoint) as peer:
                 create_partitioned_table(peer, dict(catalog='local', ns='default', name='native_crash'),
@@ -290,7 +291,7 @@ def main():
                             '--internal-table', 'concurrent_orders=local.default.concurrent_orders',
                             '--internal-table', 'schema_orders=local.default.schema_orders',
                             '--shared-table', 'input=' + str(source), '--frontend-role', getpass.getuser(), '--frontend-role', 'ddl_owner']
-        if small_case and not rewrite_case:
+        if small_case and (not rewrite_case or partition_rewrite):
             coordinator_args += ['--internal-table', 'native_crash=local.default.native_crash']
         if overwrite_case:
             coordinator_args += ['--frontend-role', 'overwrite_insert_only']
@@ -316,18 +317,28 @@ def main():
              '--listen', '', '--password-file', password, '--auth-local', 'trust'])
         run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'start', frontend])
         pg_started = True
-        for name in (['input', 'native_crash', 'orders'] if overwrite_case else ['input', 'native_crash'] if native_crash else ['orders', 'input']):
+        for name in (['input', 'native_crash', 'orders'] if overwrite_case else ['input', 'native_crash'] if native_crash or partition_rewrite else ['orders', 'input']):
             run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'bind', frontend,
                  '--schema', 'business', '--relation', name, '--source', name])
         client = TaggedClient(sockets / '.s.PGSQL.55442')
         client.socket.settimeout(30)
         if rewrite_case:
             from test_iceberg_partition_overwrite_hdfs import rpc as tm
-            table = dict(catalog='local', ns='default', name='orders')
-            load = 'INSERT INTO business.orders SELECT user_id,amount FROM business.input'
+            name = 'native_crash' if partition_rewrite else 'orders'
+            table = dict(catalog='local', ns='default', name=name)
+            load = f'INSERT INTO business.{name} SELECT user_id,amount FROM business.input'
+            rewrite_options = ['--partition', '1'] if partition_rewrite else []
 
-            def files_at(head):
-                return {task.file.file_path for task in StaticTable.from_metadata(head).scan().plan_files()}
+            def head():
+                return location(name)
+
+            def files_at(metadata_uri, key=None):
+                return {task.file.file_path for task in StaticTable.from_metadata(metadata_uri).scan().plan_files()
+                        if key is None or task.file.partition[0] == key}
+
+            def rewrite_args(operation, paths, options=rewrite_options):
+                return [binary, 'cluster-rewrite-files', master_ep, getpass.getuser(),
+                        name, operation, *options, *sorted(paths)]
 
             def rows_at(head):
                 return Counter((row['user_id'], row['amount']) for row in
@@ -338,49 +349,68 @@ def main():
                 entered, release = Event(), Event()
                 rewrite_gate = operation, entered, release
                 with ThreadPoolExecutor(max_workers=1) as executor:
-                    args = [binary, 'cluster-rewrite-files', master_ep, getpass.getuser(),
-                            'orders', operation, *sorted(paths)]
+                    args = rewrite_args(operation, paths)
                     result = executor.submit(subprocess.run, list(map(str, args)), capture_output=True,
                                              text=True, timeout=90)
                     try:
                         assert entered.wait(40), ('rewrite did not reach commit', result.result() if result.done() else operation)
                         query(concurrent_sql)
-                        after_concurrent = location()
+                        after_concurrent = head()
                         faults['drop'] = lose_reply
                     finally:
                         rewrite_gate = None
                         release.set()
                     return result.result(), after_concurrent
 
-            query(load)
+            query(load + ' WHERE user_id = 1' if partition_rewrite else load)
             query(load + ' WHERE user_id = 1')
-            original = location()
-            inputs = files_at(original)
+            if partition_rewrite:
+                query(load + ' WHERE user_id = 2')
+            original = head()
+            inputs = files_at(original, 1 if partition_rewrite else None)
             original_rows = rows_at(original)
             assert len(inputs) == 2 and max(original_rows.values()) == 2
+            if partition_rewrite:
+                mixed = {next(iter(inputs)), next(iter(files_at(original, 2)))}
+                rejected = subprocess.run(list(map(str, rewrite_args('compact-cross-partition', mixed))),
+                                          capture_output=True, text=True, timeout=45)
+                assert rejected.returncode != 0 and 'rewrite input is outside the explicit partition' in rejected.stderr, rejected
+                missing = subprocess.run(list(map(str, rewrite_args('compact-missing-partition', inputs, []))),
+                                         capture_output=True, text=True, timeout=45)
+                assert missing.returncode != 0 and 'partition value must match the table layout' in missing.stderr, missing
+                assert head() == original
             with channel(endpoint) as peer:
                 pinned = tm(peer, 'BeginReadTransaction', table=table, transaction_id='rewrite-old-reader',
                             revision=0, expected_table_id=tm(peer, 'DescribeTable', **table).table.table_id)
                 try:
-                    assert pinned.metadata == original and set(pinned.files) == inputs
+                    assert pinned.metadata == original and set(pinned.files) == files_at(original)
                     result, appended = rewrite_with_concurrent_write(
-                        'compact-with-append', inputs, load + ' WHERE user_id = 2', lose_reply=True)
+                        'compact-with-append', inputs, load +
+                        (' WHERE user_id IS NOT NULL' if partition_rewrite else ' WHERE user_id = 2'),
+                        lose_reply=True)
                     assert result.returncode == 0 and faults['lost'] and rewrite_receipt, result
-                    assert 'rows=4' in result.stdout, result
-                    committed = location()
-                    appended_paths = files_at(appended) - inputs
-                    assert len(appended_paths) == 1 and len(files_at(appended)) == 3
+                    assert ('rows=2' if partition_rewrite else 'rows=4') in result.stdout, result
+                    committed = head()
+                    appended_paths = files_at(appended) - files_at(original)
+                    assert len(appended_paths) == (2 if partition_rewrite else 1)
                     final_paths = files_at(committed)
-                    assert len(final_paths) == 2 and appended_paths <= final_paths and not inputs & final_paths
+                    assert len(final_paths) == len(files_at(appended)) - 1
+                    assert (files_at(appended) - inputs) < final_paths and not inputs & final_paths
+                    if partition_rewrite:
+                        assert len(appended_paths & files_at(committed, 1)) == 1
+                        assert len(appended_paths & files_at(committed, 2)) == 1
+                        assert len(files_at(committed, 1)) == 2
                     assert rows_at(committed) == rows_at(appended)
                     assert rows_at(pinned.metadata) == original_rows
                 finally:
                     tm(peer, 'CommitReadTransaction', table=table, transaction_id='rewrite-old-reader')
 
-            conflict, after_update = rewrite_with_concurrent_write(
-                'compact-replaced-input', final_paths, 'UPDATE business.orders SET amount = 0.00 WHERE user_id = 1')
+            conflict_paths = files_at(committed, 1) if partition_rewrite else final_paths
+            replacement = ('WITH cspark_overwrite_partitions AS (VALUES (1)) ' + load + ' WHERE user_id = 1'
+                           if partition_rewrite else 'UPDATE business.orders SET amount = 0.00 WHERE user_id = 1')
+            conflict, after_update = rewrite_with_concurrent_write('compact-replaced-input', conflict_paths, replacement)
             assert conflict.returncode != 0 and '40001' in conflict.stderr, conflict
-            assert location() == after_update and files_at(after_update) != final_paths
+            assert head() == after_update and conflict_paths - files_at(after_update)
 
             service.kill()
             service.wait(timeout=10)
@@ -389,15 +419,18 @@ def main():
             request, receipt = rewrite_receipt
             with channel(recovered_endpoint) as restarted:
                 replay = metadata_rpc(restarted, 'Metadata', 'CommitWrite', request, timeout=20)
-            assert replay == receipt and replay.metadata == committed and location() == after_update
+            assert replay == receipt and replay.metadata == committed and head() == after_update
             journal = root / 'master/metadata-writes' / request.operation
             assert run([binary, 'metadata-resume-job', recovered_endpoint, journal]).strip() == 'committed metadata=' + committed
-            assert location() == after_update
+            assert head() == after_update
 
-            (root / 'result.json').write_text(json.dumps(dict(
-                status='passed', old_files=len(files_at(appended)), new_files=len(final_paths),
-                rows_preserved=True, duplicate_preserved=True, concurrent_append_preserved=True,
-                replaced_input_conflict=True, old_snapshot_readable=True, original_receipt_replayed=True), indent=2))
+            result = dict(status='passed', old_files=len(files_at(appended)), new_files=len(final_paths),
+                          rows_preserved=True, duplicate_preserved=True, concurrent_append_preserved=True,
+                          replaced_input_conflict=True, old_snapshot_readable=True, original_receipt_replayed=True)
+            if partition_rewrite:
+                result.update(cross_partition_rejected=True, missing_partition_rejected=True,
+                              same_partition_append_preserved=True, other_partition_append_preserved=True)
+            (root / 'result.json').write_text(json.dumps(result, indent=2))
             return
         if overwrite_case:
             insert = 'INSERT INTO business.native_crash SELECT user_id,amount FROM business.input WHERE '

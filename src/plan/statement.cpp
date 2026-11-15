@@ -38,6 +38,7 @@ Schema statement_query_schema(const NativeQuery &p) {
 }
 void validate_statement(const StatementPlan &s) {
     const auto output = statement_query_schema(s.query);
+    require(!s.rewrite_partition || !s.rewrite_files.empty(), "rewrite partition requires fixed files");
     require(!s.cow_update || s.cow_delete.has_value(), "UPDATE requires equality");
     require(s.overwrite_partitions.size() <= 10000 &&
             std::set<int64_t>(s.overwrite_partitions.begin(), s.overwrite_partitions.end()).size() == s.overwrite_partitions.size(),
@@ -130,8 +131,9 @@ std::string encode_statement(const StatementPlan &s) {
     validate_statement(s);
     if (!s.insert_target) return encode_native_query(s.query); // Preserve the SELECT wire contract.
     std::ostringstream out;
-    out << "CSPARK_STATEMENT " << (!s.rewrite_files.empty() ? 6 : s.cow_update ? 5 : s.cow_delete ? 4 : s.overwrite_partitions.empty() ? 2 : 3) << (!s.rewrite_files.empty() ? " REWRITE " : s.cow_update ? " UPDATE " : s.cow_delete ? " DELETE " : " INSERT ") << std::quoted(encode_native_query(s.query)) << ' '
+    out << "CSPARK_STATEMENT " << (s.rewrite_partition ? 7 : !s.rewrite_files.empty() ? 6 : s.cow_update ? 5 : s.cow_delete ? 4 : s.overwrite_partitions.empty() ? 2 : 3) << (!s.rewrite_files.empty() ? " REWRITE " : s.cow_update ? " UPDATE " : s.cow_delete ? " DELETE " : " INSERT ") << std::quoted(encode_native_query(s.query)) << ' '
         << std::quoted(encode_source_binding(*s.insert_target));
+    if (s.rewrite_partition) out << ' ' << *s.rewrite_partition;
     if (!s.rewrite_files.empty()) {
         out << ' ' << s.rewrite_files.size();
         for (const auto &file : s.rewrite_files) out << ' ' << std::quoted(file);
@@ -150,9 +152,10 @@ StatementPlan decode_statement(const std::string &wire) {
     require(wire.size() <= 512 * 1024, "statement size limit");
     std::istringstream in(wire); std::string magic, version, command;
     in >> magic >> version >> command;
-    require(magic == "CSPARK_STATEMENT" && (((version == "2" || version == "3") && command == "INSERT") || (version == "4" && command == "DELETE") || (version == "5" && command == "UPDATE") || (version == "6" && command == "REWRITE")), "statement version/command");
+    require(magic == "CSPARK_STATEMENT" && (((version == "2" || version == "3") && command == "INSERT") || (version == "4" && command == "DELETE") || (version == "5" && command == "UPDATE") || ((version == "6" || version == "7") && command == "REWRITE")), "statement version/command");
     StatementPlan s{decode_native_query(wire_text::quoted(in)), decode_source_binding(wire_text::quoted(in))};
-    if (version == "6") {
+    if (version == "7") require(bool(in >> s.rewrite_partition.emplace()), "missing rewrite partition");
+    if (version == "6" || version == "7") {
         size_t count = 0;
         require(bool(in >> count) && count >= 2 && count <= 32, "rewrite file count");
         for (size_t i = 0; i < count; ++i) s.rewrite_files.push_back(wire_text::quoted(in));

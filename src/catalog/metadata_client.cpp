@@ -121,7 +121,9 @@ void normalize_overwrite_partitions(std::vector<int64_t> &values) {
 }
 void metadata_write(std::ostream &out, const MetadataWrite &w) {
     if (!w.rewrite_files.empty()) {
-        out << "rewrite_files " << w.rewrite_files.size() << ' ';
+        if (w.rewrite_partition) out << "rewrite_partition " << *w.rewrite_partition << ' ';
+        else out << "rewrite_files ";
+        out << w.rewrite_files.size() << ' ';
         for (const auto &file : w.rewrite_files) out << std::quoted(file) << ' ';
     }
     if (w.pg_receipt) out << "pg_receipt ";
@@ -147,7 +149,10 @@ MetadataWrite metadata_write(std::istream &in) {
     if (in.peek() == 'r') {
         std::string marker;
         size_t count;
-        require(bool(in >> marker >> count) && marker == "rewrite_files" && count >= 2 && count <= 32);
+        require(bool(in >> marker));
+        if (marker == "rewrite_partition") require(bool(in >> w.rewrite_partition.emplace()));
+        else require(marker == "rewrite_files");
+        require(bool(in >> count) && count >= 2 && count <= 32);
         for (size_t i = 0; i < count; ++i) w.rewrite_files.push_back(text(in));
         in >> std::ws;
     }

@@ -405,15 +405,16 @@ bool run_cluster_cli(int argc,char **argv) {
                             sources->front().table == target.source_name, "DELETE source differs from the fixed target");
                         delete_equality = cspark::MetadataIntegerEquality{statement.cow_delete->field_id,statement.cow_delete->value};
                     }
-                    if (!statement.rewrite_files.empty() && partition_source)
-                        throw cspark::ClusterQueryError("0A000", "file rewrite requires an unpartitioned table");
+                    if (!statement.rewrite_files.empty() && bool(partition_source) != statement.rewrite_partition.has_value())
+                        throw cspark::ClusterQueryError("0A000", "file rewrite partition value must match the table layout");
                     const auto make_write = [table, base, operation, keys=statement.overwrite_partitions,pg_receipt,delete_equality,
-                        update=statement.cow_update,rewrite_files=statement.rewrite_files](const std::string &query) {
+                        update=statement.cow_update,rewrite_files=statement.rewrite_files,rewrite_partition=statement.rewrite_partition](const std::string &query) {
                         cspark::MetadataWrite write{table,operation,query,base.table_id,base.metadata,!keys.empty(),base.schema_id,base.schema};
                         write.pg_receipt = pg_receipt;
                         write.cow_delete = delete_equality;
                         write.cow_update = update;
                         write.rewrite_files = rewrite_files;
+                        write.rewrite_partition = rewrite_partition;
                         if (!keys.empty()) write.overwrite_partitions = keys;
                         return write;
                     };
@@ -642,11 +643,21 @@ bool run_cluster_cli(int argc,char **argv) {
     } else if (command=="cluster-result") {
         require(argc==5,"cluster-result COORDINATOR QUERY_ID NEW_FILE"); download(coordinator,status(coordinator,argv[3]),argv[4]);
     } else if (command=="cluster-rewrite-files") {
-        require(argc >= 8 && argc <= 38, "cluster-rewrite-files MASTER PRINCIPAL SOURCE OPERATION FILE FILE [FILE ...]");
+        const bool partitioned = argc > 6 && std::string(argv[6]) == "--partition";
+        const int first_file = partitioned ? 8 : 6;
+        require(argc >= first_file + 2 && argc <= first_file + 32,
+            "cluster-rewrite-files MASTER PRINCIPAL SOURCE OPERATION [--partition BIGINT] FILE FILE [FILE ...]");
+        std::optional<int64_t> partition;
+        if (partitioned) {
+            const std::string value = argv[7];
+            const auto parsed = std::from_chars(value.data(), value.data() + value.size(), partition.emplace());
+            require(parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size(), "invalid BIGINT partition value");
+        }
         cspark::ClusterClient client(coordinator, 3000);
         const auto target = client.read_context(argv[3], {argv[4]}).at(0);
         cspark::StatementPlan rewrite{cspark::rewrite_files_query(target), target};
-        rewrite.rewrite_files.assign(argv + 6, argv + argc);
+        rewrite.rewrite_files.assign(argv + first_file, argv + argc);
+        rewrite.rewrite_partition = partition;
         const auto id = client.submit_write(argv[5], 1, argv[3], rewrite);
         std::cout << "accepted query_id=" << id << std::endl;
         try {

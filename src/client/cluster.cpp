@@ -41,8 +41,9 @@ std::string ClusterClient::submit_plan(uint32_t partitions,const std::string &pr
 }
 std::string ClusterClient::submit_write(const std::string &operation,uint32_t partitions,const std::string &principal,const StatementPlan &plan,bool pg_receipt) {
     wire_text::require(plan.insert_target.has_value(),"missing write target");
-    wire::SubmitWritePlanRequest request;request.set_submission_version(!plan.rewrite_files.empty() ? 6 : plan.cow_update ? 5 : plan.cow_delete ? 4 : pg_receipt ? 3 :
+    wire::SubmitWritePlanRequest request;request.set_submission_version(plan.rewrite_partition ? 7 : !plan.rewrite_files.empty() ? 6 : plan.cow_update ? 5 : plan.cow_delete ? 4 : pg_receipt ? 3 :
         plan.overwrite_partitions.empty() ? 1 : 2);request.set_operation_id(operation);
+    if (plan.rewrite_partition) request.set_rewrite_partition(*plan.rewrite_partition);
     for (const auto &file : plan.rewrite_files) request.add_rewrite_files(file);
     if (plan.cow_delete) {
         request.mutable_cow_delete()->set_field_id(plan.cow_delete->field_id);

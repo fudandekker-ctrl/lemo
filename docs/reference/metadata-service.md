@@ -92,4 +92,4 @@ Metadata/Cluster `SchemaControl` 使用同一有界 protobuf 请求，action 仅
 
 SQL CREATE 的 `create` 字段携带 PG namespace/owner 恢复身份与规范列定义。prepare 持久登记原生建表 intent，commit 复用同一目录发布与回执，recover 串行确认并终止未发布操作或返回原建表结果。配置的目标 namespace 必须已存在。
 
-手动文件合并复用 `MetadataWrite` 的 Begin/Seal/Commit，`rewrite_files` 携带固定输入文件路径，`rewrite_schema_id` 携带基准 Schema ID。提交按原操作返回回执。
+手动文件合并复用 `MetadataWrite` 的 Begin/Seal/Commit，`rewrite_files` 携带固定输入文件路径，无分区表用 `rewrite_schema_id` 携带基准 Schema ID，分区表用 `rewrite_partition` 携带显式值及基准 Schema ID，同时将旧字段置为 -1，使旧服务拒绝该请求。提交按原操作返回回执。

@@ -527,4 +527,4 @@ TinyInt（14）、UTinyInt（15）、USmallInt（16）、UInteger（17）、UBig
 
 受管内表 DROP 通过同一 RPC 的 `drop_table` 字段发起，以 `drop` 返回固定旧对象身份和提交结果。首次提交校验注册目标。恢复及确认根据元信息服务保存的原请求定位，保留来源改绑前的操作身份。
 
-手动文件合并通过 `SubmitWritePlan` v6 发送固定目标绑定与文件路径集合。Master 验证查询为该绑定的逐列复制，将扫描限制在读事务已固定的文件集合内。
+手动文件合并通过 `SubmitWritePlan` v6 发送无分区表的固定目标绑定与文件路径集合；v7 用于单个 BIGINT identity 分区，并携带显式分区值。Master 验证查询为该绑定的逐列复制，将扫描限制在读事务已固定的文件集合内。

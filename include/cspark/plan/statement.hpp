@@ -11,6 +11,7 @@ struct StatementPlan {
     std::optional<DeleteEquality> cow_delete = {};
     bool cow_update = false;
     std::vector<std::string> rewrite_files = {};
+    std::optional<int64_t> rewrite_partition = {};
 };
 NativeQuery rewrite_files_query(const SourceBinding &);
 Schema statement_query_schema(const NativeQuery &);

@@ -429,11 +429,14 @@ struct PartitionOverwriteHistory : ice::MergingSnapshotUpdate {
     using ice::MergingSnapshotUpdate::ValidateDeletedDataFiles;
     using ice::MergingSnapshotUpdate::ValidateNoNewDeleteFiles;
 };
-void validate_overwrite_file(const MetadataWrite &write, const ice::DataFile &file) {
-    if (!file.record_count) return;
-    if (!write.is_partition_overwrite()) return;
+std::optional<int64_t> file_partition_value(const ice::DataFile &file) {
     const auto values = file.partition.values();
     const auto *key = values.size() == 1 ? std::get_if<int64_t>(&values.front().value()) : nullptr;
+    return key ? std::optional<int64_t>(*key) : std::nullopt;
+}
+void validate_overwrite_file(const MetadataWrite &write, const ice::DataFile &file) {
+    if (!file.record_count || !write.is_partition_overwrite()) return;
+    const auto key = file_partition_value(file);
     const bool selected = key && (write.overwrite_partitions
         ? std::binary_search(write.overwrite_partitions->begin(), write.overwrite_partitions->end(), *key)
         : *key == *write.overwrite_partition);
@@ -924,8 +927,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 "target partition specification changed");
         const auto source = partition_source(*spec,w.schema);
         if (!w.rewrite_files.empty())
-            require(!source && base->metadata()->current_snapshot_id > 0,
-                "file rewrite requires an unpartitioned table with a current snapshot");
+            require(bool(source) == w.rewrite_partition.has_value() && base->metadata()->current_snapshot_id > 0,
+                "file rewrite requires a current snapshot and a partition value matching the table layout");
         if (w.cow_delete) {
             require(!source && !w.overwrite && !w.is_partition_overwrite(), "COW DELETE requires an unpartitioned table");
             (void)delete_filter(w);
@@ -961,6 +964,10 @@ struct Service::Impl : wire::Metadata::CallbackService {
             if (!paths.erase(file->file_path)) continue;
             require(task->delete_files().empty() && file->file_format == ice::FileFormatType::kParquet,
                 "rewrite requires data-only Parquet");
+            if (w.rewrite_partition)
+                require(file->partition_spec_id == table->metadata()->default_spec_id &&
+                    file_partition_value(*file) == w.rewrite_partition,
+                    "rewrite input is outside the explicit partition");
             require(file->file_size_in_bytes > 0 && file->file_size_in_bytes <= max_bytes - total_bytes,
                 "rewrite input exceeds 64 MiB");
             total_bytes += file->file_size_in_bytes;
@@ -1060,6 +1067,9 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 rows += file->record_count;
             }
             require(data.size() == 1 && data.front()->record_count == rows, "rewrite must preserve the input row count");
+            if (w.rewrite_partition)
+                require(file_partition_value(*data.front()) == w.rewrite_partition,
+                    "rewrite output is outside the explicit partition");
         }
         take(s->mark_committing(ctx));
         MetadataPhase native_phase("commit.native_and_describe",w.operation);
@@ -1404,6 +1414,9 @@ struct Service::Impl : wire::Metadata::CallbackService {
                     std::string identity;
                     auto file=cached?cached->files.at(i):validate_parquet(candidate,files[i],w.schema,*spec,storage,&identity);
                     validate_overwrite_file(w, *file);
+                    if (w.rewrite_partition)
+                        require(file_partition_value(*file) == w.rewrite_partition,
+                            "rewrite output is outside the explicit partition");
                     file->file_path=candidate;
                     verified.files.push_back(std::move(file));
                     verified.identities.push_back(cached?cached->identities.at(i):std::move(identity));

@@ -105,6 +105,7 @@ struct MetadataWrite {
     std::optional<MetadataIntegerEquality> cow_delete;
     bool cow_update = false;
     std::vector<std::string> rewrite_files = {};
+    std::optional<int64_t> rewrite_partition = {};
     bool is_partition_overwrite() const { return overwrite_partition || overwrite_partitions; }
 };
 inline constexpr size_t metadata_overwrite_partition_limit = 10000;
