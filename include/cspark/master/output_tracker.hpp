@@ -6,6 +6,11 @@
 
 namespace cspark {
 struct SelectedTaskOutput {
+    SelectedTaskOutput() = default;
+    SelectedTaskOutput(ResultManifest manifest, std::vector<RemoteFile> locations,
+        SchedulingWorker producer, std::vector<std::string> hashes)
+        : local(std::move(manifest)), sources(std::move(locations)),
+          worker(std::move(producer)), sha256(std::move(hashes)) {}
     // Selected metadata; normal output paths name Worker objects, not Master files.
     ResultManifest local;
     std::vector<RemoteFile> sources;
@@ -14,6 +19,12 @@ struct SelectedTaskOutput {
     // Derived once when accepting the immutable selection; never wire authority.
     std::map<std::pair<uint32_t,uint32_t>,size_t> output_indices;
     size_t output_index(uint32_t port,uint32_t partition) const;
+    bool has_compact_empty_buckets() const { return bool(empty_); }
+    bool is_compact_empty(uint32_t port, uint32_t partition) const;
+    const EmptyShuffleBuckets *empty_buckets() const { return empty_.get(); }
+private:
+    friend class OutputTracker;
+    std::shared_ptr<const EmptyShuffleBuckets> empty_;
 };
 struct TrackedOutputBlock {
     TaskIdentity producer;
@@ -29,6 +40,8 @@ class OutputTracker {
 public:
     OutputTracker(const ExecutionPlan &plan, std::string query, std::string plan_sha256);
     OutputTracker(std::shared_ptr<const ExecutionPlanSnapshot> plan, std::string query, std::string plan_sha256);
+    // Validate the full receipt before replacing fileless Shuffle records with a bitmap.
+    static SelectedTaskOutput prepare_selected(const TaskSpec &spec, SelectedTaskOutput selected);
     // Idempotent for identical metadata. A valid selection cannot be replaced.
     bool register_selected(SelectedTaskOutput selected);
     // Borrowed until the next adaptive replacement; never retain across a control turn.

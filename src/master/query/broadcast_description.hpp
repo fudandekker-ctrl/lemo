@@ -117,6 +117,12 @@ public:
             const auto &input=task.inputs.at(index);if(!input.producer)continue;
             const auto &ref=*input.producer;
             const auto &value=*selected_.at({ref.stage_id,ref.task_id});
+            if (value.is_compact_empty(ref.port, ref.partition)) {
+                const auto key = remote_task_key(value.local.identity) + output_suffix(ref.port, ref.partition);
+                estimate += 1024 + value.local.identity.query_id.size() + value.worker.incarnation.size() +
+                    value.worker.endpoint.host.size() + key.size() + 64; // Same charge as the full empty proof.
+                continue;
+            }
             const auto offset=value.output_index(ref.port,ref.partition);
             const auto &file=value.sources.at(offset);
             estimate+=1024+value.local.identity.query_id.size()+value.worker.incarnation.size()+

@@ -17,6 +17,13 @@ std::string materialization_evidence(const Materialization &source) {
         out<<std::quoted(id.query_id)<<' '<<id.stage_id<<' '<<id.task_id<<' '<<id.attempt_id<<' '
             <<file.port<<' '<<file.partition<<' '<<std::quoted(file.path.string())<<' '<<file.rows<<' '<<file.bytes<<'\n';
     }
+    for (const auto &id : source.statistics.selected)
+        if (const auto *empty = source.blocks.empty_buckets(id.task_id))
+            for (const auto &port : empty->ports()) {
+                out << "empty " << id.task_id << ' ' << id.attempt_id << ' ' << port.first << ' ' << port.second.buckets;
+                for (auto word : port.second.words) out << ' ' << word;
+                out << '\n';
+            }
     return out.str();
 }
 template<class Writer> void revision_header(Writer &out, const AdaptiveResultPlan &decision) {

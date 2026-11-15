@@ -1,4 +1,5 @@
 #include "cspark/master/output_tracker.hpp"
+#include "cspark/common/fingerprint.hpp"
 #include <algorithm>
 #include <iomanip>
 #include <limits>
@@ -22,11 +23,35 @@ void require(bool ok, const char *message) {
 bool digest(const std::string &value) {
     return value.size()==64 && value.find_first_not_of("0123456789abcdef")==std::string::npos;
 }
+void validate_locations(SelectedTaskOutput &value, bool index = true) {
+    const auto &id = value.local.identity;
+    const auto object = remote_task_key(id);
+    require(!value.worker.incarnation.empty() && value.worker.endpoint.port!=0,"missing producing Worker");
+    require(value.sha256.size()==value.local.outputs.size(),"missing output hashes");
+    for (const auto &hash:value.sha256) require(digest(hash),"invalid output hash");
+    require(value.sources.size()==value.local.outputs.size(),"missing output locations");
+    value.output_indices.clear();
+    for (size_t i=0;i<value.sources.size();++i) {
+        const auto &source=value.sources[i];const auto &file=value.local.outputs[i];
+        require(source.owner.str()==value.worker.endpoint.str() && source.key==object+
+            output_suffix(file.port,file.partition) && source.bytes==file.bytes && source.parquet_parts==file.parquet_parts && source.format==file.format &&
+            source.origin==InputOrigin::ExchangeOutput,"output location mismatch");
+        require(source.fallback_key.empty() || source.fallback.port!=0,"missing fallback endpoint");
+        if (index) require(value.output_indices.emplace(std::make_pair(file.port,file.partition),i).second,"duplicate output port/partition");
+    }
+}
 std::string metadata(const SelectedTaskOutput &value) {
     std::ostringstream out;
-    out << value.sources.size() << ' ' << value.sha256.size() << ' '
-        << encode_result_manifest(value.local) << std::quoted(value.worker.endpoint.str())
+    out << value.sources.size() << ' ' << value.sha256.size() << ' ';
+    if (!value.local.outputs.empty()) out << encode_result_manifest(value.local);
+    out << std::quoted(value.worker.endpoint.str())
         << std::quoted(value.worker.incarnation) << std::quoted(value.worker.registration);
+    if (const auto *empty = value.empty_buckets()) {
+        for (const auto &entry : empty->ports()) {
+            out << ' ' << entry.first << ' ' << entry.second.buckets;
+            for (auto word : entry.second.words) out << ' ' << word;
+        }
+    }
     for (const auto &source:value.sources)
         out << std::quoted(source.owner.str()) << std::quoted(source.key) << source.bytes << ' '
             << std::quoted(source.fallback.str()) << std::quoted(source.fallback_key) << static_cast<int>(source.origin);
@@ -38,6 +63,49 @@ size_t SelectedTaskOutput::output_index(uint32_t port,uint32_t partition) const 
     const auto found=output_indices.find({port,partition});
     require(found!=output_indices.end(),"unknown output port/partition");
     return found->second;
+}
+bool SelectedTaskOutput::is_compact_empty(uint32_t port, uint32_t partition) const {
+    return empty_ && empty_->contains(port, partition);
+}
+SelectedTaskOutput OutputTracker::prepare_selected(const TaskSpec &spec, SelectedTaskOutput value) {
+    if (!spec.sparse_shuffle) return value;
+    validate_result_layout(spec, value.local);
+    validate_locations(value, false);
+    auto empty = std::make_shared<EmptyShuffleBuckets>();
+    std::vector<size_t> payload;
+    for (size_t i = 0; i < value.local.outputs.size(); ++i) {
+        const auto &output = value.local.outputs[i];
+        if (!empty_shuffle_output(spec, output) || !value.sources[i].fallback_key.empty()) {
+            payload.push_back(i);
+            continue;
+        }
+        static const auto empty_digest = fingerprint_bytes("").sha256;
+        require(output.path == std::filesystem::path("/objects") / value.sources[i].key,
+            "invalid empty Shuffle output location");
+        require(value.sha256[i] == empty_digest, "invalid empty Shuffle output digest");
+        const auto port = std::find_if(spec.output_ports.begin(), spec.output_ports.end(),
+            [&](const auto &entry) { return entry.port == output.port; });
+        auto &bitmap = empty->ports_[output.port];
+        if (!bitmap.buckets) {
+            bitmap.buckets = port->buckets;
+            bitmap.words.resize((port->buckets + 63) / 64);
+        }
+        bitmap.words[output.partition / 64] |= uint64_t{1} << (output.partition % 64);
+        ++bitmap.count;
+    }
+    if (empty->ports().empty()) return value;
+    SelectedTaskOutput compact{{std::move(value.local.identity), {}, value.local.table_output},
+        {}, std::move(value.worker), {}};
+    compact.empty_ = std::move(empty);
+    compact.local.outputs.reserve(payload.size());
+    compact.sources.reserve(payload.size());
+    compact.sha256.reserve(payload.size());
+    for (auto i : payload) {
+        compact.local.outputs.push_back(std::move(value.local.outputs[i]));
+        compact.sources.push_back(std::move(value.sources[i]));
+        compact.sha256.push_back(std::move(value.sha256[i]));
+    }
+    return compact;
 }
 OutputTracker::OutputTracker(const ExecutionPlan &plan, std::string query, std::string hash)
     : query_(std::move(query)), materializations_(plan,query_,hash) {
@@ -61,20 +129,10 @@ bool OutputTracker::register_selected(SelectedTaskOutput value) {
     const auto &planned=stage_definition(id.stage_id);
     const auto task=materializations_.plan_->find_task(planned.id,id.task_id);
     require(task!=nullptr,"unknown task");
-    validate_result_layout(materializations_.plan_->task_base(planned.id,task->native_variant)->bind(*task,id,"/validate"),value.local);
-    require(!value.worker.incarnation.empty() && value.worker.endpoint.port!=0,"missing producing Worker");
-    require(value.sha256.size()==value.local.outputs.size(),"missing output hashes");
-    for (const auto &hash:value.sha256) require(digest(hash),"invalid output hash");
-    require(value.sources.size()==value.local.outputs.size(),"missing output locations");
-    value.output_indices.clear();
-    for (size_t i=0;i<value.sources.size();++i) {
-        const auto &source=value.sources[i];const auto &file=value.local.outputs[i];
-        require(source.owner.str()==value.worker.endpoint.str() && source.key==remote_task_key(id)+
-            output_suffix(file.port,file.partition) && source.bytes==file.bytes && source.parquet_parts==file.parquet_parts && source.format==file.format &&
-            source.origin==InputOrigin::ExchangeOutput,"output location mismatch");
-        require(source.fallback_key.empty() || source.fallback.port!=0,"missing fallback endpoint");
-        require(value.output_indices.emplace(std::make_pair(file.port,file.partition),i).second,"duplicate output port/partition");
-    }
+    const auto spec = materializations_.plan_->task_base(planned.id,task->native_variant)->bind(*task,id,"/validate");
+    if (value.empty_) value.empty_->validate_layout(spec, value.local);
+    else validate_result_layout(spec, value.local);
+    validate_locations(value);
     const auto key=std::make_pair(id.stage_id,id.task_id);
     const auto prior=latest_.find(key);
     require((prior==latest_.end() || id.attempt_id>=prior->second) &&
@@ -100,10 +158,11 @@ const Materialization *OutputTracker::complete(uint32_t id) {
     if (outputs.ready) return materializations_.ready(id);
     const Materialization *view=nullptr;
     if (!is_table_output(planned)) {
-        MaterializedBlocks::Producers manifests;
+        MaterializedBlocks manifests;
         for (const auto &task:planned.tasks) {
             const auto &selected = outputs.tasks.at(task.id);
-            manifests.emplace_back(selected, &selected->local);
+            manifests.producers.emplace_back(selected, &selected->local);
+            if (selected->empty_) manifests.empty_.emplace(task.id, selected->empty_);
         }
         view=&materializations_.build(id,manifests);
     }
@@ -126,6 +185,13 @@ std::optional<TrackedOutputBlock> OutputTracker::block(const ProducerPartition &
     require(ready(ref.stage_id),"stage not ready for binding");
     const auto *producer=selected(ref.stage_id,ref.task_id);
     if (!producer) return {};
+    if (producer->is_compact_empty(ref.port, ref.partition)) {
+        static const auto empty_digest = fingerprint_bytes("").sha256;
+        const auto object = remote_task_key(producer->local.identity) + output_suffix(ref.port, ref.partition);
+        return TrackedOutputBlock{producer->local.identity,
+            {ref.partition, std::filesystem::path("/objects") / object, 0, 0, ref.port},
+            {producer->worker.endpoint, object, 0, {}, {}, InputOrigin::ExchangeOutput}, empty_digest, epoch_};
+    }
     const auto index=producer->output_index(ref.port,ref.partition);
     return TrackedOutputBlock{producer->local.identity,producer->local.outputs.at(index),producer->sources.at(index),producer->sha256.at(index),epoch_};
 }

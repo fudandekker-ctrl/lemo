@@ -219,9 +219,12 @@ struct NetworkCoordinator::Impl {
         };
         callbacks.confirm_result = [this](const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result,
             const std::vector<std::string> &hashes) {
-            auto selected = std::make_shared<Selected>(select_output(request, worker, result));
+            auto output = select_output(request, worker, result);
+            output.sha256 = hashes;
+            auto selected = std::make_shared<Selected>(
+                OutputTracker::prepare_selected(request.spec, std::move(output)));
             PreparedTaskResult prepared;
-            selected->sha256 = hashes;
+            if (selected->has_compact_empty_buckets()) prepared.compact_receipt = selected->local;
             prepared.selected = [this, selected] {
                 outputs->selected(std::move(*selected));
             };
@@ -346,14 +349,30 @@ struct NetworkCoordinator::Impl {
             for(const auto &task:stage.tasks) {
                 const auto *selected=outputs->find(id,task.id);
                 if(!selected)return {};
-                for(size_t i=0;i<selected->local.outputs.size();++i) {
-                    const auto &output=selected->local.outputs[i];
-                    if(output.port!=port)continue;
-                    if(output.format != ShuffleFormat::Parquet || !output.parquet_parts.empty() || domain.blocks.size()>=64 || output.bytes>1024*1024-bytes)return {};
-                    bytes+=output.bytes;
-                    const bool empty=!output.rows && !output.bytes;
-                    domain.blocks.push_back({selected->local.identity,selected->worker.incarnation,port,output.partition,
-                        empty?RemoteFile{}:selected->sources.at(i),selected->sha256.at(i),empty});
+                const auto append = [&](size_t i) {
+                    const auto &output = selected->local.outputs[i];
+                    if (output.format != ShuffleFormat::Parquet || !output.parquet_parts.empty() ||
+                        domain.blocks.size() >= 64 || output.bytes > 1024 * 1024 - bytes) return false;
+                    bytes += output.bytes;
+                    const bool empty = !output.rows && !output.bytes;
+                    domain.blocks.push_back({selected->local.identity, selected->worker.incarnation, port, output.partition,
+                        empty ? RemoteFile{} : selected->sources.at(i), selected->sha256.at(i), empty});
+                    return true;
+                };
+                const auto *empty = selected->empty_buckets();
+                if (empty && empty->ports().count(port)) {
+                    const auto buckets = empty->ports().at(port).buckets;
+                    if (buckets > 64 - domain.blocks.size()) return {};
+                    static const auto empty_digest = fingerprint_bytes("").sha256;
+                    for (uint32_t bucket = 0; bucket < buckets; ++bucket) {
+                        if (empty->contains(port, bucket))
+                            domain.blocks.push_back({selected->local.identity, selected->worker.incarnation, port,
+                                bucket, {}, empty_digest, true});
+                        else if (!append(selected->output_index(port, bucket))) return {};
+                    }
+                } else {
+                    for (size_t i = 0; i < selected->local.outputs.size(); ++i)
+                        if (selected->local.outputs[i].port == port && !append(i)) return {};
                 }
             }
             if(domain.blocks.empty())return {};
@@ -435,6 +454,9 @@ struct NetworkCoordinator::Impl {
                         std::string sha256;
                         const auto &ref = *input.producer;
                         const auto &selected = *inputs.at({ref.stage_id, ref.task_id});
+                        if (selected.is_compact_empty(ref.port, ref.partition)) {
+                            request.spec.inputs.push_back({{},0,{},true});request.files.push_back({});continue;
+                        }
                         const auto offset = selected.output_index(ref.port,ref.partition);
                         const auto &output=selected.local.outputs.at(offset);
                         if(!output.rows && !output.bytes) {

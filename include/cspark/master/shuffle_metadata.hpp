@@ -23,6 +23,13 @@ public:
         std::ostringstream identity;
         identity << "shared-shuffle-v1 " << std::quoted(query) << ' ' << domain.stage << ' '
             << domain.port << ' ' << domain.exchange << ' ' << domain.buckets << ' ' << unsigned(domain.kind);
+        static const auto empty_digest = fingerprint_bytes("").sha256;
+        const auto write_empty = [&](auto &stream, uint32_t bucket) {
+            stream << ' ' << bucket << " 0 0 " << empty_digest;
+        };
+        std::ostringstream empty_map;
+        for (uint32_t bucket = 0; bucket < domain.buckets; ++bucket) write_empty(empty_map, bucket);
+        const auto empty_map_digest = fingerprint_bytes(empty_map.str()).sha256;
         for (auto map : *domain.maps) {
             const auto found = outputs.find({domain.stage,map});
             require(found != outputs.end(),"selected map missing at read binding");
@@ -33,8 +40,22 @@ public:
                 << std::quoted(selected.worker.incarnation);
             // Acceptance already verified the complete immutable manifest. The
             // digest binds all its bytes/coordinates, including empty proofs.
+            const auto *empty = selected.empty_buckets();
+            if (empty) {
+                const auto port = empty->ports().find(domain.port);
+                if (port != empty->ports().end() && port->second.buckets == domain.buckets &&
+                    port->second.count == domain.buckets) {
+                    identity << ' ' << empty_map_digest;
+                    view->selected.push_back(found->second);
+                    continue;
+                }
+            }
             std::ostringstream map_identity;
             for (uint32_t bucket = 0; bucket < domain.buckets; ++bucket) {
+                if (selected.is_compact_empty(domain.port, bucket)) {
+                    write_empty(map_identity, bucket);
+                    continue;
+                }
                 const auto index = selected.output_index(domain.port,bucket);
                 const auto &output = selected.local.outputs.at(index);
                 map_identity << ' ' << bucket << ' ' << output.bytes << ' ' << output.rows << ' '
@@ -76,14 +97,21 @@ public:
             const auto map = read.map_begin + ordinal % maps;
             const auto bucket = read.bucket_begin + ordinal / maps;
             const auto &selected = *view->selected.at(map);
-            const auto index = selected.output_index(domain.port,bucket);
-            const auto &output = selected.local.outputs.at(index);
             ShuffleBlockMetadata block;
             block.identity = {selected.local.identity,selected.worker.incarnation,domain.port,
                 static_cast<uint32_t>(bucket),view->token};
-            block.file = selected.sources.at(index); block.sha256 = selected.sha256.at(index);
-            block.empty = !output.rows && !output.bytes;
-            if (block.empty) require(block.sha256 == fingerprint_bytes("").sha256,"invalid empty output proof");
+            static const auto empty_digest = fingerprint_bytes("").sha256;
+            if (selected.is_compact_empty(domain.port, bucket)) {
+                block.empty = true;
+                block.sha256 = empty_digest;
+            } else {
+                const auto index = selected.output_index(domain.port, bucket);
+                const auto &output = selected.local.outputs.at(index);
+                block.file = selected.sources.at(index);
+                block.sha256 = selected.sha256.at(index);
+                block.empty = !output.rows && !output.bytes;
+                if (block.empty) require(block.sha256 == empty_digest, "invalid empty output proof");
+            }
             result.blocks.push_back(std::move(block));
         }
         return result;

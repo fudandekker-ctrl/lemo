@@ -144,6 +144,90 @@ void recovery_contracts(const fs::path &root) {
     foreign=failure;foreign.bucket=1;rejects([&]{outputs.input_lost(request,0,foreign);});
     rejects([&]{outputs.input_lost(request,0);});
 }
+void compact_empty_contracts(const fs::path &root) {
+    const auto plan = shape_plan(2, 65); // Cross the bitmap word boundary.
+    const auto query = "compact-empty";
+    const auto hash = std::string(64, 'a');
+    StageOutputTracker outputs(plan, query, hash, root);
+    const auto receipt = [&](size_t map, uint32_t attempt, bool payload) {
+        const auto &task = plan.stages.front().tasks.at(map);
+        const TaskIdentity id{query, 3, task.id, attempt};
+        SelectedTaskOutput output;
+        output.local.identity = id;
+        output.worker.endpoint = {"127.0.0.1", 1234};
+        output.worker.incarnation = map ? "stable" : attempt ? "replacement" : "lost";
+        output.worker.registration = output.worker.incarnation;
+        for (uint32_t bucket = 0; bucket < 65; ++bucket) {
+            const auto key = remote_task_key(id) + output_suffix(0, bucket);
+            const bool present = payload && bucket == 64;
+            output.local.outputs.push_back({bucket, fs::path("/objects") / key, present ? 2u : 0u,
+                present ? 101u : 0u, 0});
+            output.sources.push_back({output.worker.endpoint, key, present ? 101u : 0u, {}, {},
+                InputOrigin::ExchangeOutput});
+            output.sha256.push_back(present ? std::string(64, 'b') : fingerprint_bytes("").sha256);
+        }
+        auto spec = StageTaskBase(plan.stages.front(), 0).bind(task, id, "/validate");
+        spec.sparse_shuffle = true;
+        return std::make_pair(std::move(spec), std::move(output));
+    };
+    auto [spec, dense] = receipt(0, 0, true);
+    auto incomplete = dense;
+    incomplete.local.outputs.pop_back();
+    rejects([&] { OutputTracker::prepare_selected(spec, incomplete); });
+    auto wrong_location = dense;
+    wrong_location.local.outputs[0].path = "/objects/foreign";
+    rejects([&] { OutputTracker::prepare_selected(spec, wrong_location); });
+    auto wrong_digest = dense;
+    wrong_digest.sha256[0] = std::string(64, 'c');
+    rejects([&] { OutputTracker::prepare_selected(spec, wrong_digest); });
+
+    auto first = OutputTracker::prepare_selected(spec, dense);
+    auto [other_spec, other_dense] = receipt(1, 0, false);
+    auto other = OutputTracker::prepare_selected(other_spec, other_dense);
+    check(first.local.outputs.size() == 1 && first.sources.size() == 1 && first.sha256.size() == 1 &&
+        other.local.outputs.empty() && other.sources.empty() && other.sha256.empty(), "empty buckets retain dense metadata");
+    check(first.is_compact_empty(0, 63) && !first.is_compact_empty(0, 64) &&
+        other.is_compact_empty(0, 64) && !other.is_compact_empty(0, 65) &&
+        !other.is_compact_empty(1, 64), "bitmap confused missing coordinates with empty buckets");
+
+    const auto lost_worker = first.worker;
+    const auto old = first.local.identity;
+    outputs.selected(std::move(first));
+    outputs.selected(std::move(other));
+    const auto lost = outputs.on_worker(lost_worker);
+    check(lost == std::vector<TaskIdentity>{old}, "unfinished Stage lost the compact selection identity");
+    check(outputs.invalidate(old), "lost pending compact selection survived");
+    outputs.collect(3, {{other_dense.local.identity, {}}});
+    check(outputs.missing(3) == std::vector<uint32_t>{old.task_id}, "healthy sibling was lost or missing producer looked empty");
+
+    auto [retry_spec, retry_dense] = receipt(0, 1, true);
+    outputs.selected(OutputTracker::prepare_selected(retry_spec, retry_dense));
+    outputs.collect(3, {{retry_dense.local.identity, {}}});
+    outputs.commit(3);
+    const auto &materialization = *outputs.materialization(3);
+    const auto expected = summarize_stage(plan, query, hash, 3, {retry_dense.local, other_dense.local});
+    check(encode_stage_statistics(materialization.statistics) == encode_stage_statistics(expected) &&
+        encode_stage_statistics(summarize_materialized_stage(plan, materialization)) == encode_stage_statistics(expected),
+        "compact selection changed stage statistics or omitted an all-empty producer");
+
+    ShuffleMetadataRegistry registry;
+    const PlanShuffleDomains domains(plan);
+    const auto &domain = domains.domain({3, 7, 0, 0});
+    const auto view = registry.publish(query, domain, outputs.inputs(7));
+    RemoteShuffleRead read{0, {"127.0.0.1", 2345}, view->token, 3, 0, 5, 0, 2, 63, 65};
+    const auto page = registry.page({query, read, 0, 4});
+    check(page.blocks.size() == 4 && page.blocks[0].empty && page.blocks[1].empty &&
+        !page.blocks[2].empty && page.blocks[2].file.bytes == 101 && page.blocks[3].empty &&
+        page.blocks[0].identity.producer == retry_dense.local.identity &&
+        page.blocks[3].sha256 == fingerprint_bytes("").sha256,
+        "metadata page lost empty proofs, payload, or replacement attempt");
+    const auto wire = protobuf::from_wire(protobuf::to_wire(page.blocks[3]));
+    check(wire.empty && wire.sha256 == page.blocks[3].sha256 &&
+        wire.identity.producer == other_dense.local.identity, "wire changed compact empty proof");
+    check(!outputs.invalidate(old), "stale Worker loss erased replacement");
+    check(outputs.invalidate(retry_dense.local.identity) && !outputs.ready(3), "published compact selection survived loss");
+    rejects([&] { outputs.inputs(7); });
+}
 class MetadataPeer : private wire::Cluster::CallbackService {
 public:
     explicit MetadataPeer(const fs::path &root):transport({"127.0.0.1",0},"127.0.0.1",root,ServerOptions{128,32,2}) {
@@ -255,6 +339,6 @@ void worker_contracts(const fs::path &root,DuckDBExecutor &db) {
 }
 int main() {
     char name[]="/tmp/cspark-shared-shuffle-XXXXXX";const auto *directory=mkdtemp(name);if(!directory)return 1;const fs::path root=directory;
-    try {shape_contracts();description_contracts();recovery_contracts(root/"recovery");DuckDBExecutor db((root/"spill").string());worker_contracts(root,db);fs::remove_all(root);std::cout<<"PASS shared Shuffle shape, bounded Worker metadata, selected Attempt failure/retry, NULL/duplicate bag and AQE on/off\n";return 0;}
+    try {shape_contracts();description_contracts();recovery_contracts(root/"recovery");compact_empty_contracts(root/"compact");DuckDBExecutor db((root/"spill").string());worker_contracts(root,db);fs::remove_all(root);std::cout<<"PASS shared Shuffle shape, bounded Worker metadata, selected Attempt failure/retry, NULL/duplicate bag and AQE on/off\n";return 0;}
     catch(const std::exception &error){std::cerr<<error.what()<<"\nretained "<<root<<'\n';return 1;}
 }

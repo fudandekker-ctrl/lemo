@@ -17,6 +17,10 @@ namespace cspark {
 // Digests remain owned by the independent read phase, never rewritten here.
 struct PreparedTaskResult {
     std::function<void()> selected;
+    // Optional Master-local completion receipt. Empty Shuffle bucket proofs
+    // already belong to the selected output, while DAG events need its identity
+    // and row/byte totals.
+    std::optional<ResultManifest> compact_receipt = {};
 };
 struct NetworkSchedulingCallbacks {
     std::function<void()> check_cancelled;

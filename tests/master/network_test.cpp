@@ -500,10 +500,67 @@ void run_memory_state(const fs::path &root) {
     }
     std::cout<<"PASS memory-only outcomes, lost submit reply deduplication and no restart state\n";
 }
+void run_sparse_worker_loss(const fs::path &executable, const fs::path &root) {
+    using namespace cspark;
+    fs::create_directories(root);
+    DuckDBExecutor db((root / "spill").string());
+    const auto source = root / "input.parquet";
+    db.query("COPY (SELECT 7::BIGINT user_id, 11::BIGINT amount) TO " + sql_string(source.string()) + " (FORMAT PARQUET)");
+    Worker primary(executable, root / "primary"), replacement(executable, root / "replacement");
+    NetworkClient client(primary.endpoint, 500);
+    const auto incarnation = client.health();
+    constexpr uint32_t buckets = 65;
+    auto plan = aggregate_plan({source}, buckets);
+    bool lost = false, replay_reserved = false;
+    SchedulingHooks hooks;
+    hooks.reserve = [&](const SchedulingWorker &worker, const TaskIdentity &id) {
+        const bool original = worker.endpoint.str() == primary.endpoint.str();
+        if (id.stage_id == 0) {
+            if (!lost) return original;
+            if (original) return false;
+            check(id.attempt_id == 1, "sparse producer did not advance its Attempt");
+            replay_reserved = true;
+            return true;
+        }
+        if (!lost) {
+            // The DAG has already accepted the complete sparse producer and
+            // is offering its consumer. Kill the actual producing process.
+            const auto status = client.status(incarnation, {id.query_id, 0, 0, 0});
+            check(status.state == "succeeded" && status.result && status.result->outputs.size() == buckets,
+                "worker loss fixture did not select a full sparse manifest");
+            const auto empty = std::count_if(status.result->outputs.begin(), status.result->outputs.end(),
+                [](const auto &file) { return !file.rows && !file.bytes; });
+            check(empty == buckets - 1, "worker loss fixture did not produce sparse buckets");
+            primary.stop();
+            lost = true;
+        }
+        // The existing consumer can still read the accepted empty buckets.
+        // Its nonempty read forces repair if the producer is already gone.
+        return !original;
+    };
+    test::RegisteredCoordinator query(root / "query", {primary.endpoint, replacement.endpoint}, {}, hooks);
+    verify(db, {source}, query.execute(plan));
+    check(lost && replay_reserved, "worker loss did not exercise sparse producer re-dispatch");
+    unsigned invalidated = 0, selected = 0;
+    for (const auto &attempt : query.attempts()) {
+        if (attempt.identity.stage_id != 0) continue;
+        if (attempt.identity.attempt_id == 0 && attempt.state == "invalidated") ++invalidated;
+        if (attempt.identity.attempt_id == 1 && attempt.state == "selected" &&
+            attempt.worker.str() == replacement.endpoint.str()) ++selected;
+    }
+    check(invalidated == 1 && selected == 1, "lost sparse producer did not converge on exactly one replacement");
+    std::cout << "PASS sparse Shuffle producer re-dispatched after Worker SIGKILL\n";
+}
 int main(int argc, char **argv) {
     const auto root = fs::temp_directory_path() / ("cspark network 'quoted'-" + std::to_string(getpid()));
     try {
-        if (argc == 3 && std::string(argv[1]) == "--memory") {check(fs::create_directory(root),"fresh memory directory required");run_memory_state(root);fs::remove_all(root);return 0;}
+        if (argc == 3 && std::string(argv[1]) == "--memory") {
+            check(fs::create_directory(root), "fresh memory directory required");
+            run_memory_state(root);
+            run_sparse_worker_loss(fs::canonical(argv[2]), root / "sparse-loss");
+            fs::remove_all(root);
+            return 0;
+        }
         if (argc == 3 && std::string(argv[1]) == "--lifecycle") {
             check(fs::create_directory(root), "fresh lifecycle test directory required");
             run_lifecycle(root); fs::remove_all(root); return 0;

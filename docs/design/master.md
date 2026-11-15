@@ -239,6 +239,8 @@ Worker 两条元信息入口共用原读者/文件检查：锁内核对成功回
 
 调度状态锁、取消终态锁和 Registry 锁各保护自己的状态；不得在 master 全局控制路径等待长 RPC 或来源准备。现有注册围栏中的选中回调是短临界交接，不能随意扩展为网络/存储操作。来源持有的退出还须遵守[元信息生命周期](metadata.md#从绑定到执行的生命周期)，不由 detach 推导已经释放。
 
+对显式无文件的稀疏 Shuffle 输出，Master 先校验 Worker 的完整清单、坐标、位置和摘要。选中输出按端口保留已验证的空桶位图，实际块仍保存完整位置和精确摘要；TaskSet 的完成回执只保留用于行数和字节数汇总的输出。输出跟踪器按 Attempt 管理位图，Worker 丢失时连同该 Attempt 的块一起失效。共享 Shuffle 元数据分页仍按计划域交付原有空块证明，缺失生产者或未知坐标不能作为空块。AQE 汇总和单块查询使用同一位图，零行零字节的桶继续参与分区统计。空域表示参考 Spark v4.0.1 的 [HighlyCompressedMapStatus](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/MapStatus.scala#L162-L204) 和 [MapStatusSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/MapStatusSuite.scala#L51-L94)。cspark 沿用精确块大小及摘要，位图仅替代已验证的空记录。
+
 <a id="432-queryservice-与-coordinator-的执行终态交接"></a>
 <a id="result-storage-modes"></a>
 ### 结果存储模式与生命周期

@@ -138,38 +138,39 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
             source->statistics.plan_sha256 == producer.statistics.plan_sha256,"mixed adaptive source snapshots");
         const auto parent = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id == source->statistics.stage_id;});
         require(parent != plan.stages.end() && sources.insert(parent->id).second,"duplicate/foreign adaptive source");
-        std::map<uint32_t,ResultManifest> manifests;
         for (const auto &block : source->blocks) {
             const auto &identity = block.producer;
-            require(identity.stage_id == parent->id,"foreign adaptive block");
-            auto manifest = manifests.emplace(identity.task_id,ResultManifest{identity,{}});
-            require(manifest.first->second.identity == identity,"mixed adaptive producer attempts");
-            manifest.first->second.outputs.push_back(block.output);
+            require(identity.stage_id == parent->id, "foreign adaptive block");
             require(sizes.emplace(Block{parent->id,identity.task_id,block.output.port,block.output.partition},block.output.bytes).second,
                 "duplicate adaptive block");
         }
-        std::vector<ResultManifest> selected; for (const auto &entry : manifests) selected.push_back(entry.second);
-        const auto checked = summarize_stage(plan,source->statistics.query_id,source->statistics.plan_sha256,parent->id,selected,validated);
+        const auto checked = summarize_materialized_stage(plan, *source, validated);
         require(checked.selected == source->statistics.selected && encode_stage_statistics(checked) == encode_stage_statistics(source->statistics),
             "adaptive statistics differ from complete selected blocks");
     }
     const PlanShuffleDomains domains(plan);
-    std::map<uint32_t,const StageStatistics *> statistics;
-    statistics.emplace(producer.statistics.stage_id,&producer.statistics);
-    if (secondary) statistics.emplace(secondary->statistics.stage_id,&secondary->statistics);
+    std::map<uint32_t, const Materialization *> materializations{{producer.statistics.stage_id, &producer}};
+    if (secondary) materializations.emplace(secondary->statistics.stage_id, secondary);
+    const auto block_bytes = [&](const ProducerPartition &ref) {
+        const auto found = sizes.find({ref.stage_id, ref.task_id, ref.port, ref.partition});
+        if (found != sizes.end()) return found->second;
+        require(materializations.at(ref.stage_id)->blocks.is_empty(ref.task_id, ref.port, ref.partition),
+            "missing adaptive block");
+        return uint64_t{0};
+    };
     std::map<std::pair<uint32_t,uint32_t>,std::vector<uint64_t>> prefixes;
     const auto read_bytes = [&](const PlanInput &input) {
         uint64_t bytes = 0;
         const auto add_bytes = [&](uint64_t value) {require(value<=UINT64_MAX-bytes,"adaptive byte count overflow");bytes+=value;};
         const auto &ref = *input.producer;
-        if (!input.shuffle) {add_bytes(sizes.at(Block{ref.stage_id,ref.task_id,ref.port,ref.partition}));return bytes;}
+        if (!input.shuffle) {add_bytes(block_bytes(ref));return bytes;}
         const auto &domain = domains.check(input); const auto &read = *input.shuffle;
         if (!read.map_begin && read.map_end == domain.maps->size()) {
             const auto key = std::make_pair(ref.stage_id,ref.port);
             auto found = prefixes.find(key);
             if (found == prefixes.end()) {
                 std::vector<uint64_t> prefix{0};
-                const auto &stats = *statistics.at(ref.stage_id);
+                const auto &stats = materializations.at(ref.stage_id)->statistics;
                 for (uint32_t bucket=0;bucket<domain.buckets;++bucket) {
                     const auto value=stats.port_partitions.at({ref.port,bucket}).stored_bytes;
                     require(value<=UINT64_MAX-prefix.back(),"adaptive bucket prefix overflow");prefix.push_back(prefix.back()+value);
@@ -178,7 +179,7 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
             }
             return found->second.at(read.bucket_end)-found->second.at(ref.partition);
         }
-        domains.for_each_block(input,[&](const auto &block) {add_bytes(sizes.at(Block{block.stage_id,block.task_id,block.port,block.partition}));});
+        domains.for_each_block(input,[&](const auto &block) {add_bytes(block_bytes(block));});
         return bytes;
     };
     AdaptiveResultPlan result{plan,producer.statistics.stage_id,producer.generation,producer.statistics.query_id,
@@ -337,20 +338,13 @@ std::optional<AdaptiveResultPlan> coalesce_stage_partitions(const ExecutionPlan 
     if (shuffled && exchange == parent->exchanges.end()) return {};
     if (first.inputs.empty() || !first.inputs[0].producer) return {};
     const auto source_port = shuffled ? exchange->port : first.inputs[0].producer->port;
-    std::map<uint32_t, ResultManifest> manifests;
     using Block = std::tuple<uint32_t, uint32_t, uint32_t>;
     std::map<Block, uint64_t> sizes;
     for (const auto &block : producer.blocks) {
-        const auto &identity = block.producer;
-        auto inserted = manifests.emplace(identity.task_id, ResultManifest{identity, {}});
-        require(inserted.first->second.identity == identity, "mixed adaptive producer attempts");
-        inserted.first->second.outputs.push_back(block.output);
-        require(sizes.emplace(Block{identity.task_id, block.output.port, block.output.partition}, block.output.bytes).second,
+        require(sizes.emplace(Block{block.producer.task_id, block.output.port, block.output.partition}, block.output.bytes).second,
             "duplicate adaptive block");
     }
-    std::vector<ResultManifest> selected;
-    for (const auto &entry : manifests) selected.push_back(entry.second);
-    const auto checked = summarize_stage(plan, producer.statistics.query_id, producer.statistics.plan_sha256, parent->id, selected,validated);
+    const auto checked = summarize_materialized_stage(plan, producer, validated);
     require(checked.selected == producer.statistics.selected &&
         encode_stage_statistics(checked) == encode_stage_statistics(producer.statistics), "adaptive statistics differ from complete blocks");
     AdaptiveResultPlan result{plan, parent->id, producer.generation, checked.query_id, checked.plan_sha256, checked.selected, {}};
@@ -374,7 +368,12 @@ std::optional<AdaptiveResultPlan> coalesce_stage_partitions(const ExecutionPlan 
                     }
                 } else {
                     const auto found = sizes.find(Block{ref.task_id, ref.port, ref.partition});
-                    require(found != sizes.end() && found->second <= UINT64_MAX - size, "missing or oversized adaptive input");size += found->second;
+                    if (found == sizes.end()) {
+                        require(producer.blocks.is_empty(ref.task_id, ref.port, ref.partition), "missing adaptive input");
+                    } else {
+                        require(found->second <= UINT64_MAX - size, "oversized adaptive input");
+                        size += found->second;
+                    }
                 }
             }
             partition_bytes.push_back(size);

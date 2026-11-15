@@ -165,6 +165,7 @@ std::optional<StageOutputTracker::InputLoss> StageOutputTracker::input_lost(cons
         const auto selected = find(descriptor->stage,shared->producer.task_id);
         if (!selected) return InputLoss{descriptor->stage,{}};
         if (!(selected->local.identity == shared->producer) || selected->worker.incarnation != shared->incarnation) return {};
+        if (selected->is_compact_empty(shared->port, shared->bucket)) return {};
         (void)selected->output_index(shared->port,shared->bucket);
         return InputLoss{descriptor->stage,selected->local.identity};
     }
@@ -179,12 +180,8 @@ std::optional<StageOutputTracker::InputLoss> StageOutputTracker::input_lost(cons
     const auto ref = *task->inputs[index].producer;
     const auto producer = find(ref.stage_id, ref.task_id);
     if (!producer) return InputLoss{ref.stage_id, {}};
-    const auto &files = producer->local.outputs;
-    const auto file = std::find_if(files.begin(), files.end(), [&](const auto &output) {
-        return output.partition == ref.partition && output.port == ref.port;
-    });
-    require(file != files.end(), "lineage partition missing");
-    const auto &source = producer->sources.at(static_cast<size_t>(file - files.begin()));
+    if (producer->is_compact_empty(ref.port, ref.partition)) return {};
+    const auto &source = producer->sources.at(producer->output_index(ref.port, ref.partition));
     if (source.key != failed.files.at(index).key || source.owner.str() != failed.files.at(index).owner.str()) return {};
     return InputLoss{ref.stage_id, producer->local.identity};
 }

@@ -17,17 +17,12 @@ const PlanStage &stage(const ExecutionPlan &p,uint32_t id) {
 }
 PlanStage &stage(ExecutionPlan &p,uint32_t id) { return const_cast<PlanStage &>(stage(static_cast<const ExecutionPlan &>(p),id)); }
 uint64_t add(uint64_t a,uint64_t b) { require(b<=UINT64_MAX-a,"adaptive byte overflow");return a+b; }
-std::map<Block,uint64_t> checked_blocks(const ExecutionPlan &p,const Materialization &m,const ValidatedAdaptivePlan *validated) {
-    require(m.generation>0,"adaptive materialization is unversioned");
-    std::map<uint32_t,ResultManifest> manifests;std::map<Block,uint64_t> result;
-    for(const auto &b:m.blocks) {
-        auto i=manifests.emplace(b.producer.task_id,ResultManifest{b.producer,{}}).first;
-        require(i->second.identity==b.producer,"mixed adaptive Attempts");i->second.outputs.push_back(b.output);
-        require(result.emplace(Block{b.producer.stage_id,b.producer.task_id,b.output.port,b.output.partition},b.output.bytes).second,"duplicate adaptive block");
-    }
-    std::vector<ResultManifest> selected;for(const auto &m:manifests)selected.push_back(m.second);
-    const auto stats=summarize_stage(p,m.statistics.query_id,m.statistics.plan_sha256,m.statistics.stage_id,selected,validated);
-    require(encode_stage_statistics(stats)==encode_stage_statistics(m.statistics),"adaptive blocks/statistics disagree");return result;
+void check_materialization(const ExecutionPlan &plan, const Materialization &materialization,
+    const ValidatedAdaptivePlan *validated) {
+    require(materialization.generation > 0, "unversioned adaptive materialization");
+    const auto stats = summarize_materialized_stage(plan, materialization, validated);
+    require(encode_stage_statistics(stats) == encode_stage_statistics(materialization.statistics),
+        "adaptive blocks/statistics disagree");
 }
 // All output layouts remain unchanged. Wide consumers get the new map domain;
 // no narrow consumer is silently allowed to inherit an obsolete partition proof.
@@ -138,8 +133,8 @@ std::optional<AdaptiveResultPlan> split_cartesian_stage(const ExecutionPlan &pla
     if (left.statistics.query_id != right.statistics.query_id ||
         left.statistics.plan_sha256 != right.statistics.plan_sha256 ||
         left.statistics.stage_id == right.statistics.stage_id) return {};
-    checked_blocks(plan, left, validated);
-    checked_blocks(plan, right, validated);
+    check_materialization(plan, left, validated);
+    check_materialization(plan, right, validated);
     std::map<Block, PartitionStatistics> stats;
     for (const auto *source : {&left, &right}) for (const auto &block : source->blocks)
         stats.emplace(Block{block.producer.stage_id, block.producer.task_id, block.output.port,
@@ -180,13 +175,18 @@ std::optional<AdaptiveResultPlan> split_cartesian_stage(const ExecutionPlan &pla
             auto &value = it->second;
             if (inserted) for (const auto &key : it->first) {
                 const auto found = stats.find(key);
-                if (found == stats.end()) return {};
                 const auto &[stage, map, port, bucket] = key;
+                PartitionStatistics block;
+                if (found != stats.end()) block = found->second;
+                else {
+                    const auto &source = stage == left.statistics.stage_id ? left : right;
+                    if (stage != source.statistics.stage_id || !source.blocks.is_empty(map, port, bucket)) return {};
+                }
                 PlanInput input;
                 input.producer = ProducerPartition{stage, map, bucket, port};
-                value.blocks.push_back({std::move(input), found->second.rows});
-                value.rows = add(value.rows, found->second.rows);
-                value.bytes = add(value.bytes, found->second.stored_bytes);
+                value.blocks.push_back({std::move(input), block.rows});
+                value.rows = add(value.rows, block.rows);
+                value.bytes = add(value.bytes, block.stored_bytes);
             }
             sides[side] = &value;
         }
@@ -308,8 +308,13 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
     const auto *join=dynamic_cast<const physical::HashPartitionedJoinNode *>(request.selected_node.get());
     if(!join || join->parameters().keys.size()!=1 || sink.tasks.front().input_ports.size()!=2)return {};
     if(left.statistics.query_id!=right.statistics.query_id || left.statistics.plan_sha256!=right.statistics.plan_sha256)return {};
-    const auto l=checked_blocks(plan,left,validated),rr=checked_blocks(plan,right,validated);
-    std::map<Block,uint64_t> sizes=l;for(const auto &b:rr)require(sizes.emplace(b).second,"adaptive sources overlap");
+    check_materialization(plan, left, validated);
+    check_materialization(plan, right, validated);
+    std::map<Block, uint64_t> sizes;
+    for (const auto *source : {&left, &right})
+        for (const auto &block : source->blocks)
+            require(sizes.emplace(identity({block.producer.stage_id, block.producer.task_id,
+                block.output.partition, block.output.port}), block.output.bytes).second, "adaptive sources overlap");
     const Materialization *sources[2]{};uint32_t ports[2]{},parents[2]{},output_ports[2]{},exchanges[2]{};
     const auto &keys=region->second.keys;if(keys.size()!=2)return {};
     for(size_t side=0;side<2;++side) {
@@ -429,7 +434,8 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
     // Spark uses max(median*factor, threshold), with complete map-block ranges.
     std::map<uint32_t,uint64_t> bucket_sizes[2];uint64_t thresholds[2]{};
     for(size_t side=0;side<2;++side) {
-        for(const auto &b:sources[side]->blocks)if(b.output.port==output_ports[side])bucket_sizes[side][b.output.partition]=add(bucket_sizes[side][b.output.partition],b.output.bytes);
+        for (const auto &entry : sources[side]->statistics.port_partitions)
+            if (entry.first.first == output_ports[side]) bucket_sizes[side][entry.first.second] = entry.second.stored_bytes;
         std::vector<uint64_t> all;for(const auto &v:bucket_sizes[side])all.push_back(v.second);
         if(all.empty())return {};std::sort(all.begin(),all.end());
         const auto middle=all.size()/2;const auto median=all.size()%2?all[middle]:all[middle-1]+(all[middle]-all[middle-1])/2;
@@ -446,7 +452,11 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
             if(port==old.input_ports.end() || port->kind!=PartitionReadKind::Shuffle || port->inputs.empty())return {};
             uint64_t current=0;PlanTask group;PlanInputPort group_port;
             const auto append = [&](const ProducerPartition &ref) {
-                const auto size=sizes.at(identity(ref));
+                const auto found = sizes.find(identity(ref));
+                if (found == sizes.end())
+                    require(ref.stage_id == sources[side]->statistics.stage_id &&
+                        sources[side]->blocks.is_empty(ref.task_id, ref.port, ref.partition), "missing adaptive block");
+                const auto size = found == sizes.end() ? 0 : found->second;
                 const bool hot=bucket_sizes[side].at(ref.partition)>thresholds[side];
                 if(hot && !group.inputs.empty() && size>options.target_bytes-std::min(current,options.target_bytes)) {
                     groups[side].push_back(std::move(group.inputs));group.inputs.clear();group_port.inputs.clear();current=0;

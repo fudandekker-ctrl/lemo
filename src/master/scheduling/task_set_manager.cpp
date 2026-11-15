@@ -911,7 +911,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                         state.prepared_result = state.validating.get();
                     }
 
-                    const auto &prepared = *state.prepared_result;
+                    auto &prepared = *state.prepared_result;
                     check(bool(prepared.selected), "missing result selection callback");
                     const auto publish = [&] {
                         {
@@ -919,7 +919,8 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                             validate_memory_selection(*state.request_snapshot, *status.result,
                                 state.output_hashes.value()); }
                         prepared.selected();
-                        state.selected = *status.result;
+                        if (prepared.compact_receipt) state.selected = std::move(*prepared.compact_receipt);
+                        else state.selected = *status.result;
                     };
                     const auto select = [&] {
                         if (scheduling_.accept) {
