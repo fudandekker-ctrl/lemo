@@ -217,6 +217,30 @@ try:
     assert {row['request_id'] for row in events}=={query_id(address,label) for label in ('parallel-a','parallel-b')},events
     assert all(not any(all(e[k]==old_attempt[k] for k in ('query_id','task','worker')) and e['state']=='selected' for e in events) for old_attempt in lost),events
     assert any(e['state']=='selected' and e['attempt_id']==1 for e in events),events
+    history_path=root/'fixture'/'logs'/'query-history.log'
+    def released_history(label):
+        request=query_id(address,label)
+        def read():
+            if not history_path.exists():
+                return None
+            rows=[json.loads(line) for line in history_path.read_text().splitlines(keepends=True)
+                  if line.endswith('\n')]
+            rows=[row for row in rows if row.get('request_id')==request]
+            return rows if any(row['event']=='query_released' for row in rows) else None
+        return wait(read)
+    for label,job in zip(('parallel-a','parallel-b'),jobs):
+        cli('cluster-release',address,label)
+        rows=released_history(label)
+        assert not job.exists()
+        stages=[row for row in rows if row['event']=='stage_state' and row['state']=='completed']
+        assert len(stages)==3,rows
+        for stage in stages:
+            attempts=[row for row in rows if row['event']=='attempt_state' and row['stage_id']==stage['stage_id']
+                      and row['stage_round']==stage['stage_round']]
+            assert stage['round_tasks']==stage['round_selected_tasks']==1 and stage['duration_ns']>0,stage
+            assert stage['round_output_rows']==(2 if stage['stage_id']==2 else 1) and stage['round_output_bytes']>0,stage
+            assert sum(row['state']=='lost' for row in attempts)==stage['failed_attempts'],attempts
+            assert sum(row['state']=='selected' and row['attempt_id']>0 for row in attempts)==stage['retried_attempts'],attempts
     wait(lambda: all(m['reserved']==0 for m in members(address) if m['state']=='alive'))
     w1,e1,_=worker(address,'w1')
     restarted=wait(lambda: next((m for m in members(address) if m['id']==old['id'] and m['inc']!=old['inc'] and m['state']=='alive'),None))
@@ -243,6 +267,11 @@ try:
     finish(address,'cancel-running','cancelled')
     cli('cluster-cancel',address,'cancel-running')
     cli('cluster-cancel',address,'cancel-running')
+    cli('cluster-release',address,'cancel-running')
+    cancel_history=released_history('cancel-running')
+    assert any(row['event']=='query_state' and row['state']=='cancelled' for row in cancel_history),cancel_history
+    assert any(row['event']=='stage_state' and row['state']=='cancelled' and row['round_ended']==1
+               for row in cancel_history),cancel_history
     cli('cluster-resume',address,restarted['id'])
     # Force one small request onto the replacement generation; preserve the
     # existing failure scenario, task counts and timeout settings above.
@@ -261,6 +290,9 @@ try:
     cli('cluster-result',address,'healthy',root/'healthy.parquet',ok=False)
     healthy_job=next((root/'fixture').glob('session-*/'+query_id(address,'healthy')))
     cli('cluster-release',address,'healthy')
+    healthy_history=released_history('healthy')
+    assert any(row['event']=='query_state' and row['state']=='succeeded' and row['finished_ms']>=row['started_ms']
+               for row in healthy_history),healthy_history
     cli('cluster-release',address,'healthy',ok=False) # released handles are no longer retained
     assert not healthy_job.exists()
     cli('cluster-status',address,'healthy',ok=False)

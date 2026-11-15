@@ -590,6 +590,12 @@ QueryService 的事件/Task 计时观察及失败归档读取有界内存尾部�
 
 QueryService 在接纳请求前保留 session 下的 `.query-logs` 命名空间。每个执行在其中拥有独立的诊断暂存目录，Query 目录的 `events.log` 是同一文件的硬链接；建立失败计入 capture_failures 并退回直接文件输出。暂存只保存运行事件，不保存数据或恢复状态。Query 数据目录回收后，日志接收器封闭新接纳，队列在此前接纳的记录之后关闭并删除暂存；不等待日志队列，不延迟计算或数据配额归还。失败归档保留有界错误与事件尾部，不再保存内部计时或 AQE trace。角色关闭在工作线程和 RPC 停止后排空已接纳诊断，再释放根目录锁。旧会话沿既有启动回收策略处理，不恢复执行。
 
+按 `request_id` 可在 Master 根目录 `logs/query-history.log` 和上一轮转文件 `query-history.log.1` 中查找已释放查询的关键事件。当前文件达到 32 MiB 后在下一次写入时轮转，仅保留上一份。历史包括查询状态、游标打开和关闭、结果读取失败、释放、Stage 状态及 Master 观测到的 Attempt 终态和失效。每次打开游标后首次产生 EOF 批次时记录 `result_eof`，表示结果服务已生成尾批，客户端是否收到仍由客户端侧决定。持久结果的消费分离记录 `result_consumer_detached`，最终回收另记 `query_released`。查询暂存和失败归档继续沿原生命周期。
+
+`stage_state` 在离开 running 时带本轮任务数及单调时钟耗时。已收到对应 TaskSet 终态时再记本轮选中任务数、失败 Attempt 数（含失联、读取失败及候选无效）、重新派发的新 Attempt 数及本轮选中输出的行数和字节数。重新绑定明确未被接纳的同一 Attempt 不计作重试，补算轮次各自计数。取消或围栏先于 TaskSet 终态时，事件保留已经确认的阶段和耗时。Worker 在原 `logs/worker.log` 记录本地 Attempt 终态、最后进入的执行边界、已开始执行的耗时和输入绑定数，成功时附加 manifest 输出条目、行数和字节数。输出条目包含空 Shuffle 块。HDFS 请求和实读字节仍在同一 Attempt 的 `hdfs_request_summary`。
+
+此处对照 Spark v4.0.1 的 `DAGScheduler.postTaskEnd/markStageAsFinished`、`Executor.TaskRunner`、`EventLoggingListener.onTaskEnd/onStageCompleted` 和 `EventLoggingListenerSuite` 的历史日志解析断言。采用按实际结束边界记录身份和可用计量的做法，使用既有 C++ 异步日志与本地轮转。未移植 Spark History Server、执行器计量协议或同步 flush，未运行上游测试。
+
 文件写入/刷新失败后，后台关闭故障句柄并清除流错误状态；后续新记录会重新打开同一路径，不在后台循环重放失败记录。恢复后的首次写入补一个行分隔符，将可能写了一部分的旧记录与新记录隔开；该标记随接收器保存，不因句柄缓存淘汰丢失。写入失败期间的记录仍可能丢失或残缺，计数表示失败操作而非确切丢失条数。
 
 物化 generation 完成后以共享只读对象持有已构造的统计和块元信息；日志仅捕获该快照的共享引用，在后台编码，不再在调度锁内复制统计容器。预算在物化构建的原遍历中累计，包含被引用的统计和块元信息。OutputTracker 仍独占当前选中、ready 和 invalidation 裁决；失效/补算/销毁不会破坏排队日志的读取寿命，但旧快照不能证明当前输出仍有效，也不持有数据文件或 Worker 租约。

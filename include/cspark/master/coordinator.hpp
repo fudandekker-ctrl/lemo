@@ -35,7 +35,8 @@ using TableAttemptObserver = std::function<void(const TaskSpec &, const Scheduli
 class NetworkCoordinator {
 public:
     NetworkCoordinator(std::filesystem::path job, NetworkOptions options, SchedulingHooks scheduling,
-        std::shared_ptr<TaskSchedulerImpl> scheduler, std::filesystem::path diagnostic_spool = {});
+        std::shared_ptr<TaskSchedulerImpl> scheduler, std::filesystem::path diagnostic_spool = {},
+        AsyncLogFile history = {});
     ~NetworkCoordinator();
     void attach_table_attempt_observer(TableAttemptObserver);
     void attach_lifecycle(std::shared_ptr<ExecutionLifecycle>);

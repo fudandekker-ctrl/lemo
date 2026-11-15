@@ -557,6 +557,11 @@ void run(const fs::path &executable,const fs::path &root) {
         "cancellation was diagnosed as a native engine failure");
     auto after=produce;after.spec.identity.stage_id=6;
     right.submit(second.incarnation,after);success(second,after);
+    const auto success_log=diagnostic_line(second.root,after.spec.identity);
+    require(success_log.find("\"state\":\"succeeded\"")!=std::string::npos &&
+        success_log.find("\"duration_ns\":")!=std::string::npos &&
+        success_log.find("\"output_bytes\":")!=std::string::npos,
+        "successful Attempt lost its terminal timing or output totals");
     {
         std::ifstream log(second.root/"logs"/"worker.log");std::string line;unsigned count=0;
         const auto needle="\"attempt_key\":\""+remote_task_key(conversion.spec.identity)+"\"";

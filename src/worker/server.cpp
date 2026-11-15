@@ -325,14 +325,29 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         context.stage_id=identity.stage_id;context.task_id=identity.task_id;context.attempt_id=identity.attempt_id;
         context.stage_round=identity.stage_round;context.registration=cluster_managed?request.registration:std::string{};return context;
     }
+    struct AttemptSummary {
+        const char *last_phase = "input_preparation";
+        uint64_t input_bindings = 0, output_rows = 0, output_bytes = 0, output_entries = 0;
+        std::optional<uint64_t> duration_ns;
+        bool output_known = false;
+    };
     void log_error(const std::string &key, const std::string &phase, const std::string &detail,
         const LogContext &context, const char *key_field = "attempt_key",
-        const std::optional<TaskFailure> &failure = {}) noexcept {
+        const std::optional<TaskFailure> &failure = {}, const AttemptSummary *summary = nullptr) noexcept {
         capture_log([&] {
             const auto *level = phase == "cleanup_completed" || phase == "result_cleanup_completed" ||
-                phase == "cancelled" || (phase.size()>=10 && phase.compare(phase.size()-10,10,"_recovered")==0) ? "INFO" : "ERROR";
+                phase == "cancelled" || phase == "succeeded" ||
+                (phase.size()>=10 && phase.compare(phase.size()-10,10,"_recovered")==0) ? "INFO" : "ERROR";
             LogRecord record("worker", "worker_server", level, "attempt_diagnostic");
             record.context(context).field(key_field, key).field("phase", phase).field("message", detail);
+            if(summary) {
+                record.field("state",phase).field("last_phase",summary->last_phase);
+                if(summary->duration_ns)record.field("duration_ns",*summary->duration_ns)
+                    .field("input_bindings",summary->input_bindings);
+                if(summary->output_known && phase=="succeeded")
+                    record.field("output_rows",summary->output_rows).field("output_bytes",summary->output_bytes)
+                        .field("output_entries",summary->output_entries);
+            }
             if(failure) {
                 record.field("failure_category",task_failure_category_name(failure->category));
                 if(failure->input)record.field("failed_input",uint64_t(*failure->input));
@@ -353,9 +368,9 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         bool whole_task, worker_detail::CleanupClaim &cleanup) {
         if(entry->state()!="succeeded" && !entry->error_reported) {
             entry->error_reported=true;
-            const auto state=entry->state(),detail=entry->detail();
-            const auto failure=entry->failure;
-            cleanup.run([&] {log_error(key,state,detail,*entry->log_context,"attempt_key",failure);return true;});
+            AttemptSummary summary;
+            summary.last_phase = "queued";
+            log_error(key,entry->state(),entry->detail(),*entry->log_context,"attempt_key",entry->failure,&summary);
         }
         attempts.release_execution_locked(*entry);
         return artifacts->remove_locked(key,entry->artifacts,whole_task,cleanup,*entry->log_context);
@@ -980,7 +995,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         },RpcDispatch::Lifecycle);
     }
 
-    void execute(const std::shared_ptr<AttemptReceipt> &entry) {
+    void execute(const std::shared_ptr<AttemptReceipt> &entry, AttemptSummary &summary) {
         RpcTraceContext trace_context(entry->trace_parent);
         const auto check_cancel = CancellationContext([this,entry] {
             std::lock_guard<std::mutex> lock(mutex);
@@ -1267,6 +1282,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     return local_shuffle_reads?borrow_local_shuffle_input(transport,request,check):nullptr;
                 });
         {
+            summary.last_phase = "fragment_execution";
             try {
                 node->execute(spec, *executor, write_mode, &written_hashes, runtime_inputs,*entry->log_context,
                     output_mode==MaterializedShuffleMode::Consolidated,&written_blocks,
@@ -1294,10 +1310,22 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     throw SharedFetchFailure(failure->first,*block,failure->second);
                 std::rethrow_exception(execution_error);
             }
+            summary.last_phase = "input_drain";
             finish_inputs();
         }
+        summary.last_phase = "candidate_publication";
         auto result=read_result_manifest(spec.output_directory/"manifest.txt");
         validate_result_layout(spec,result);
+        summary.output_known = true;
+        summary.output_entries = result.outputs.size();
+        for (const auto &file : result.outputs) {
+            if (file.rows > UINT64_MAX - summary.output_rows || file.bytes > UINT64_MAX - summary.output_bytes) {
+                summary.output_known = false;
+                break;
+            }
+            summary.output_rows += file.rows;
+            summary.output_bytes += file.bytes;
+        }
         std::vector<MaterializedShuffleBlock> blocks;
         {
             blocks = materialize_shuffle_outputs(spec,result,check_cancel,output_mode,nullptr,written_hashes,*entry->log_context,written_blocks);
@@ -1409,7 +1437,10 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     entry=attempts.start_next_locked();
                     status_changed(*entry);
                 }
-                try { execute(entry); }
+                const auto started = std::chrono::steady_clock::now();
+                AttemptSummary summary;
+                summary.input_bindings = entry->execution->request.spec.inputs.size();
+                try { execute(entry,summary); }
                 catch (const SharedFetchFailure &error) {
                     std::lock_guard<std::mutex> lock(mutex);
                     TaskFailure failure{TaskFailureCategory::Fetch,error.what(),error.input,{}};
@@ -1440,12 +1471,14 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 // failed deletion retains the artifact owner's staging quota for retry.
                 {
                     std::unique_lock<std::mutex> lock(mutex);
-                    if(entry->state()!="succeeded" && !entry->error_reported) {
+                    if(!entry->error_reported) {
                         entry->error_reported=true;
-                        const auto key=remote_task_key(entry->identity);
-                        const auto state=entry->state(),detail=entry->detail();
-                        const auto failure=entry->failure;
-                        lock.unlock();log_error(key,state,detail,*entry->log_context,"attempt_key",failure);lock.lock();
+                        summary.duration_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now()-started).count();
+                        capture_log([&] {
+                            log_error(remote_task_key(entry->identity),entry->state(),entry->detail(),
+                                *entry->log_context,"attempt_key",entry->failure,&summary);
+                        });
                     }
                     attempts.execution_exited_locked(*entry);
                     status_changed(*entry);

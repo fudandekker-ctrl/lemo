@@ -673,12 +673,27 @@ int main() {
         rejects([&]{call("fetch_batch 2 \"async-result\" \"other-cursor\" 0");});
         uint64_t async_rows=test_rpc::result_batch(first,{3,512}).rows.size();
         for(uint64_t sequence=1;;++sequence) {
-            const auto batch=test_rpc::result_batch(poll_batch(sequence),{3,512});async_rows+=batch.rows.size();if(batch.end)break;
+            const auto response=poll_batch(sequence);
+            const auto batch=test_rpc::result_batch(response,{3,512});async_rows+=batch.rows.size();
+            if(batch.end){check(poll_batch(sequence)==response,"EOF replay changed");break;}
         }
         check(async_rows==132,"async polling duplicated or skipped rows");
         call("close_result 1 \"async-result\" \"async\"");
         rejects([&]{test_rpc::result_batch(call("fetch_batch 2 \"async-result\" \"async\" 0"),{3,512});});
         call("release \"async-result\"");
+        drain_logging();
+        const auto history=[&] {
+            std::ifstream in(root/"master"/"logs"/"query-history.log");
+            return std::string(std::istreambuf_iterator<char>(in),{});
+        }();
+        const auto result_request="\"request_id\":"+quote(client.query_id("async-result"));
+        const auto eof=history.find("\"event\":\"result_eof\","+result_request);
+        check(eof!=std::string::npos && history.find("\"event\":\"result_eof\","+result_request,eof+1)==std::string::npos,
+            "query history lost result EOF or counted replay twice");
+        const auto failed_fetch="\"event\":\"result_fetch_failed\",\"request_id\":"+quote(client.query_id("lost-result"));
+        const auto fetch_at=history.find(failed_fetch);
+        check(fetch_at!=std::string::npos && history.substr(fetch_at,history.find('\n',fetch_at)-fetch_at)
+            .find("\"sqlstate\":\"08006\"")!=std::string::npos,"query history lost the post-success result fetch failure");
         // A blocked logger must not block Query completion/release. Retained
         // spool files are archived only after the accepted Attempt records.
         {

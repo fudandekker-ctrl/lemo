@@ -123,8 +123,11 @@ struct NetworkCoordinator::Impl {
         return true;
     }
 
-    Impl(fs::path directory, NetworkOptions settings, SchedulingHooks hooks, std::shared_ptr<TaskSchedulerImpl> scheduler, fs::path diagnostic_spool)
-        : scheduling(std::move(hooks)), scheduler_owner(std::move(scheduler)), job(fs::absolute(directory).lexically_normal()), options(settings) {
+    AsyncLogFile history;
+    Impl(fs::path directory, NetworkOptions settings, SchedulingHooks hooks, std::shared_ptr<TaskSchedulerImpl> scheduler,
+        fs::path diagnostic_spool, AsyncLogFile query_history)
+        : scheduling(std::move(hooks)), scheduler_owner(std::move(scheduler)), job(fs::absolute(directory).lexically_normal()),
+          options(settings), history(std::move(query_history)) {
         check(bool(scheduler_owner), "master scheduler owner required");
         check(scheduling.discover && (scheduling.reserve && scheduling.release && scheduling.valid && scheduling.accept && scheduling.finish_query), "incomplete scheduling hooks");
         check(options.max_attempts > 0 && options.max_attempts <= 1000 &&
@@ -256,8 +259,9 @@ struct NetworkCoordinator::Impl {
         const auto wall_ms=[] {return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count());};
         if(state=="running" && !clock.started) {clock.started=std::chrono::steady_clock::now();clock.started_ms=wall_ms();}
-        if(clock.started && !clock.finished_ms && (state=="selected" || state=="failed" || state=="lost" ||
-            state=="fetch_failed" || state=="cancelled" || state=="abandoned")) {
+        const bool terminal = state=="selected" || state=="failed" || state=="lost" || state=="fetch_failed" ||
+            state=="cancelled" || state=="abandoned" || state=="invalid_result";
+        if(clock.started && !clock.finished_ms && terminal) {
             clock.duration_ns=elapsed(*clock.started);clock.finished_ms=wall_ms();
         }
         LogRecord record("master", "coordinator", "INFO", "attempt_state");
@@ -278,6 +282,7 @@ struct NetworkCoordinator::Impl {
         if(clock.finished_ms)record.field("finished_ms", clock.finished_ms).field("duration_ns", clock.duration_ns);
         const auto message=log_message(std::move(record));
         diagnostics->events.append(message);
+        if(terminal || state=="invalidated") history.append(message);
     });}
 
     void validate_output_candidate(const RemoteTask &request, const ResultManifest &result) const {
@@ -491,7 +496,7 @@ struct NetworkCoordinator::Impl {
             };
         };
         auto dag = [&] { StartupTrace timing("master","execution.dag_create");
-            return DAGScheduler(active_plan, *outputs); }();
+            return DAGScheduler(active_plan, *outputs, history); }();
         DAGScheduler::Callbacks dag_callbacks;
         if(preparation)dag_callbacks.optional_preparation=[&](uint32_t stage) {
             return active_plan==preparation_plan?preparation->before_stage(stage,selected_domain):std::optional<OptionalPreparation::Time>{};
@@ -975,8 +980,10 @@ struct NetworkCoordinator::Impl {
     }
 };
 
-NetworkCoordinator::NetworkCoordinator(fs::path job, NetworkOptions options, SchedulingHooks scheduling, std::shared_ptr<TaskSchedulerImpl> scheduler, fs::path diagnostic_spool)
-    : impl_(std::make_unique<Impl>(std::move(job), options, std::move(scheduling), std::move(scheduler),std::move(diagnostic_spool))) {}
+NetworkCoordinator::NetworkCoordinator(fs::path job, NetworkOptions options, SchedulingHooks scheduling,
+    std::shared_ptr<TaskSchedulerImpl> scheduler, fs::path diagnostic_spool, AsyncLogFile history)
+    : impl_(std::make_unique<Impl>(std::move(job), options, std::move(scheduling), std::move(scheduler),
+          std::move(diagnostic_spool), std::move(history))) {}
 void NetworkCoordinator::attach_table_attempt_observer(TableAttemptObserver observer) {
     impl_->table_attempt = std::move(observer);
 }

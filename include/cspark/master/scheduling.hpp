@@ -46,6 +46,7 @@ struct TaskSetEvent {
     std::optional<RemoteTask> failed_task;
     std::optional<uint32_t> failed_input;
     std::optional<TaskFailure> failure;
+    uint64_t failed_attempts = 0, retried_attempts = 0;
 };
 
 struct RemoteAttempt {

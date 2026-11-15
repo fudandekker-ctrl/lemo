@@ -26,7 +26,7 @@ public:
         std::function<std::optional<OptionalPreparation::Time>(uint32_t)> optional_preparation;
     };
     DAGScheduler(const ExecutionPlan &plan, StageOutputTracker &outputs);
-    DAGScheduler(std::shared_ptr<const ExecutionPlanSnapshot> plan, StageOutputTracker &outputs);
+    DAGScheduler(std::shared_ptr<const ExecutionPlanSnapshot> plan, StageOutputTracker &outputs, AsyncLogFile history = {});
     // Prepare/check task domains before the Coordinator installs output state.
     // The callback runs synchronously on the same serialized control turn; it
     // must not reenter this DAG. Failure propagates and terminates the query.
@@ -52,11 +52,13 @@ private:
     void initialize_stages();
     OptionalPreparation::Time next_preparation_ = OptionalPreparation::Time::max();
     enum class State { Waiting, Running, Completed, Failed, Cancelled };
-    void set_state(uint32_t stage, State state, const std::string &detail = {});
+    void set_state(uint32_t stage, State state, const std::string &detail = {}, const TaskSetEvent *event = nullptr);
     struct Stage {
         std::set<uint32_t> parents, tasks;
         uint64_t round = 0;
         std::set<uint64_t> failed_rounds;
+        size_t round_tasks = 0;
+        std::chrono::steady_clock::time_point round_started;
         State state = State::Waiting;
         std::optional<uint64_t> task_set;
         OptionalPreparation optional_preparation;
@@ -70,6 +72,7 @@ private:
     std::shared_ptr<const ExecutionPlanSnapshot> plan_snapshot_;
     const ExecutionPlan *plan_;
     StageOutputTracker &outputs_;
+    AsyncLogFile history_;
     std::vector<uint32_t> order_;
     std::map<uint32_t, Stage> stages_;
 };

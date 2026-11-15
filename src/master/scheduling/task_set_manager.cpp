@@ -493,6 +493,8 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
 
     auto record = [&](size_t index, const std::string &state, const std::string &detail = std::string{},
         std::optional<TaskFailure> failure = {}) {
+        if (state == "lost" || state == "failed" || state == "fetch_failed" || state == "invalid_result")
+            ++failed_attempts_;
         scheduler.record(index, state, detail, std::move(failure));
     };
     auto &requests = manager.requests_;
@@ -666,6 +668,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                 cleanup_worker.incarnation, cleanup_worker.registration), cleanup_worker);
 
             if(!state.reselecting) {
+                if (state.tries) ++retried_attempts_;
                 ++state.tries;
                 state.history_index = history_.size();
                 history_.push_back({request.spec.identity, nodes_[selected].endpoint, "pending", {}, execution_.round,

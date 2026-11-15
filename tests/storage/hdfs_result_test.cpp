@@ -2,6 +2,7 @@
 #include "cspark/worker/hdfs_results.hpp"
 #include "cspark/executor/output_writer.hpp"
 #include "cspark/common/fingerprint.hpp"
+#include "cspark/common/async_log.hpp"
 #include "cspark/worker/worker.hpp"
 #include "cspark/worker/shuffle_io.hpp"
 #include "../native_task_fragment_fixture.hpp"
@@ -202,6 +203,19 @@ void retained_query_restart(const fs::path &root) {
         check(reply.has_batch() && reply.batch().rows_size()==2,"archive reopen did not fetch a fresh batch");
         client.close_result(id,cursor);
         check(retained_status(master->endpoint(),id).state=="succeeded","closing a reopened cursor left its renewal fence installed");
+    }
+    drain_logging();
+    {
+        std::ifstream log(root/"master/logs/query-history.log");
+        std::string line;
+        unsigned closed=0, detached=0, eof=0;
+        while(std::getline(log,line)) {
+            if(line.find("\"request_id\":\""+id+"\"")==std::string::npos)continue;
+            if(line.find("\"event\":\"result_cursor_closed\"")!=std::string::npos)++closed;
+            if(line.find("\"event\":\"result_consumer_detached\"")!=std::string::npos)++detached;
+            if(line.find("\"event\":\"result_eof\"")!=std::string::npos)++eof;
+        }
+        check(closed==4 && detached==1 && eof==1,"retained result history lost per-cursor EOF/close or consumer release");
     }
 
     registration.reset();master.reset();check(fs::exists(file),"Master shutdown deleted retained SELECT");

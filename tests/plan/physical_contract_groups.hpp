@@ -62,6 +62,7 @@ void run_physical_contract_group(const std::string &group) {
         heterogeneous_union_contract();
         repeated_branch_contract();
         narrow_contract();
+        rdd_partition_capacity_diagnostic();
         mapped_columns_contract();
     } else if (group == "distribution") {
         window_tuple_contract();

@@ -8,10 +8,10 @@
 namespace cspark {
 DAGScheduler::DAGScheduler(const ExecutionPlan &plan, StageOutputTracker &outputs)
     : plan_(&plan), outputs_(outputs), order_(validate_plan(plan)) { initialize_stages(); }
-DAGScheduler::DAGScheduler(std::shared_ptr<const ExecutionPlanSnapshot> plan, StageOutputTracker &outputs)
+DAGScheduler::DAGScheduler(std::shared_ptr<const ExecutionPlanSnapshot> plan, StageOutputTracker &outputs, AsyncLogFile history)
     : plan_snapshot_(std::move(plan)),
       plan_(plan_snapshot_ ? &plan_snapshot_->plan() : throw std::invalid_argument("missing DAG snapshot")),
-      outputs_(outputs), order_(plan_snapshot_->topological_order()) { initialize_stages(); }
+      outputs_(outputs), history_(std::move(history)), order_(plan_snapshot_->topological_order()) { initialize_stages(); }
 void DAGScheduler::initialize_stages() {
     for (const auto &definition : plan_->stages) {
         auto &stage = stages_[definition.id];
@@ -65,9 +65,10 @@ void DAGScheduler::replace_unstarted_tasks(std::shared_ptr<const ExecutionPlanSn
     plan_snapshot_ = std::move(plan);
     plan_ = &plan_snapshot_->plan();
 }
-void DAGScheduler::set_state(uint32_t id, State state, const std::string &detail) {
+void DAGScheduler::set_state(uint32_t id, State state, const std::string &detail, const TaskSetEvent *event) {
     auto &stage=stages_.at(id);
     if(stage.state==state)return;
+    const bool round_ended = stage.state == State::Running;
     stage.state=state;
     capture_log([&] {
         const char *name="waiting";
@@ -82,7 +83,25 @@ void DAGScheduler::set_state(uint32_t id, State state, const std::string &detail
         if(stage.round)context.stage_round=stage.round;
         LogRecord record("master","dag_scheduler",state==State::Failed?"ERROR":"INFO","stage_state");
         record.context(context).field("state",name).field("message",detail);
-        emit_log(std::clog,std::move(record));
+        if (round_ended) {
+            const auto elapsed = std::chrono::steady_clock::now() - stage.round_started;
+            record.field("round_ended",uint64_t(1)).field("round_tasks",uint64_t(stage.round_tasks))
+                .field("duration_ns",uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count()));
+            if (event) {
+                uint64_t rows = 0, bytes = 0;
+                bool overflow = false;
+                for (const auto &manifest : event->results) for (const auto &file : manifest.outputs) {
+                    if (file.rows > UINT64_MAX - rows || file.bytes > UINT64_MAX - bytes) overflow = true;
+                    else {rows += file.rows; bytes += file.bytes;}
+                }
+                record.field("round_selected_tasks",uint64_t(event->results.size()))
+                    .field("failed_attempts",event->failed_attempts).field("retried_attempts",event->retried_attempts);
+                if (!overflow) record.field("round_output_rows",rows).field("round_output_bytes",bytes);
+            }
+        }
+        const auto message = log_message(std::move(record));
+        emit_log(std::clog,message);
+        history_.append(message);
     });
 }
 StageExecutionIdentity DAGScheduler::begin(uint32_t id, const std::vector<uint32_t> &tasks) {
@@ -93,6 +112,8 @@ StageExecutionIdentity DAGScheduler::begin(uint32_t id, const std::vector<uint32
     for (auto task : tasks) require(stage.tasks.count(task) && unique.insert(task).second, "invalid task subset");
     require(stage.round < std::numeric_limits<uint64_t>::max(), "round exhausted");
     ++stage.round;
+    stage.round_tasks = tasks.size();
+    stage.round_started = std::chrono::steady_clock::now();
     set_state(id,State::Running);
     return {id, stage.round};
 }
@@ -258,21 +279,21 @@ void DAGScheduler::handle_events(TaskSchedulerQuery &scheduler, const Callbacks 
                 {
 
                     // A complete selected downstream remains valid after an upstream loss.
-                    set_state(event.execution.stage_id,State::Completed);
+                    set_state(event.execution.stage_id,State::Completed,{},&event);
                 }
                 if (callbacks.completed) { StartupTrace timing("master", "stage.completed_callback", event.execution.stage_id, outputs_.query().c_str()); callbacks.completed(event.execution.stage_id); }
             } else {
-                set_state(event.execution.stage_id,State::Waiting,"selected partitions lost during execution");
+                set_state(event.execution.stage_id,State::Waiting,"selected partitions lost during execution",&event);
             }
         } else {
             outputs_.collect(event.execution.stage_id, event.results);
             if (event.kind == TaskSetEventKind::FetchFailed) {
                 stage.failed_rounds.insert(event.execution.round);
                 if (stage.failed_rounds.size() >= scheduler.failure_limit()) {
-                    set_state(event.execution.stage_id,State::Failed,event.detail);
+                    set_state(event.execution.stage_id,State::Failed,event.detail,&event);
                     throw std::runtime_error("stage fetch failure limit reached: " + event.detail);
                 }
-                set_state(event.execution.stage_id,State::Waiting,event.detail);
+                set_state(event.execution.stage_id,State::Waiting,event.detail,&event);
                 if (!event.failed_task || !event.failed_input) throw std::logic_error("FetchFailed without input identity");
                 const auto producer = outputs_.input_lost(*event.failed_task, *event.failed_input, event.failure ? event.failure->shuffle : std::nullopt);
                 if (producer) {
@@ -284,10 +305,10 @@ void DAGScheduler::handle_events(TaskSchedulerQuery &scheduler, const Callbacks 
                 }
             } else {
                 if (event.reason.kind == TaskFailureKind::Cancelled) {
-                    set_state(event.execution.stage_id,State::Cancelled,event.detail);
+                    set_state(event.execution.stage_id,State::Cancelled,event.detail,&event);
                     throw Cancelled();
                 }
-                set_state(event.execution.stage_id,State::Failed,event.detail);
+                set_state(event.execution.stage_id,State::Failed,event.detail,&event);
                 throw std::runtime_error(event.detail);
             }
         }

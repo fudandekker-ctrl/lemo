@@ -131,6 +131,7 @@ private:
     std::shared_ptr<WorkInbox> inbox_ = std::make_shared<WorkInbox>();
     StageExecutionIdentity execution_;
     bool zombie_ = false, event_emitted_ = false;
+    uint64_t failed_attempts_ = 0, retried_attempts_ = 0;
     std::optional<TaskSetEvent> failure_;
     std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
 };

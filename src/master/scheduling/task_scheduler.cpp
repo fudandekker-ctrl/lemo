@@ -506,13 +506,16 @@ std::vector<TaskSetEvent> TaskSchedulerQuery::advance() {
             auto event = *manager.failure_;
             event.task_set = it->first;
             event.results = manager.results();
+            event.failed_attempts = manager.failed_attempts_;
+            event.retried_attempts = manager.retried_attempts_;
             events.push_back(std::move(event));
             manager.event_emitted_ = true;
             withdraw(manager);
         }
         const bool completed = !manager.zombie_ && manager.finished();
         if (completed)
-            events.push_back({it->first, manager.execution_, TaskSetEventKind::Completed, manager.results(), {}, {}, {}, {}});
+            events.push_back({it->first, manager.execution_, TaskSetEventKind::Completed, manager.results(), {}, {}, {}, {}, {},
+                manager.failed_attempts_, manager.retried_attempts_});
         if (completed || (manager.zombie_ && !manager.in_flight())) {
             for (const auto &request : manager.requests_) {
                 const auto key = remote_task_key(request.spec.identity);

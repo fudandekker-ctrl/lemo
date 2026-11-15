@@ -238,6 +238,38 @@ p::DraftPhysicalPlan narrow_plan() {
     result(draft,{p::NodeId(3),0});
     return draft;
 }
+void rdd_partition_capacity_diagnostic() {
+    const auto plan_with_partitions = [](size_t ranges) {
+        const p::SessionId session(2);
+        p::DraftPhysicalPlan draft({p::PlanId(2),0},session);
+        source(draft,1,false,ranges);
+        for (uint64_t id = 2; id <= 101; ++id) {
+            const p::RegionRef region{session,p::RegionId(id)};
+            p::NodeDescription node{p::NodeId(id),{edge(draft,0,id-1)},
+                {{0,p::DatasetId(id),columns(1,false)}},{region},{}};
+            p::LocalRegionSpec spec;
+            spec.steps = {{p::LocalStepKind::Project,region}};
+            draft.add_node(std::make_unique<p::PartitionLocalNode>(std::move(node),std::move(spec)));
+        }
+        result(draft,{p::NodeId(101),0});
+        return p::prepare_physical_plan(std::move(draft));
+    };
+
+    (void)p::lower_physical_partitions(plan_with_partitions(9900));
+    try {
+        (void)p::lower_physical_partitions(plan_with_partitions(10000));
+    } catch (const PlanCapacityExceeded &error) {
+        const std::string message = error.what();
+        check(message.find("limit_entries=1000000 cumulative_before=1000000 cumulative_after=1010000") != std::string::npos,
+            "RDD capacity error omitted the threshold or cumulative counts");
+        check(message.find("crossing=[rdd=101 node=101 port=0 kind=PartitionLocal entries=10000]") != std::string::npos,
+            "RDD capacity error omitted the crossing node");
+        check(message.find("top_prior_contributors=[rdd=1 node=1 port=0 kind=Source entries=10000") != std::string::npos,
+            "RDD capacity error omitted a leading contributor");
+        return;
+    }
+    throw std::runtime_error("RDD graph accepted a cumulative partition count above its limit");
+}
 std::vector<p::PhysicalSourcePartition> splits(const p::FixedSource &source) {
     if (source.id == p::SourceId(1)) return {{7,{{0,{}}}},{9,{{1,{}}}}};
     return {{4,{{0,{}}}}};

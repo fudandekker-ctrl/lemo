@@ -368,8 +368,35 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
         }
         require(output.dataset == rdd.dataset, "RDD DatasetId differs from physical output");
         require(!rdd.partitions.empty() && rdd.partitions.size() <= max_execution_partitions, "partition domain size");
+        const size_t previous_partitions = partitions;
         partitions += rdd.partitions.size();
-        if (partitions > max_rdd_partition_entries) throw PlanCapacityExceeded("physical RDD partition metadata limit");
+        if (partitions > max_rdd_partition_entries) {
+            const auto describe = [&](const PhysicalRDD &contributor) {
+                const auto &producer = plan.node(contributor.output.node);
+                return "rdd=" + std::to_string(contributor.id.value) +
+                    " node=" + std::to_string(producer.id().value) +
+                    " port=" + std::to_string(contributor.output.port) +
+                    " kind=" + std::string(node_descriptor(producer.kind()).name) +
+                    " entries=" + std::to_string(contributor.partitions.size());
+            };
+            std::vector<const PhysicalRDD *> contributors;
+            for (auto it = graph.rdds.begin(); it->first < rdd.id; ++it)
+                contributors.push_back(&it->second);
+            const auto top_end = contributors.begin() + std::min<size_t>(5, contributors.size());
+            std::partial_sort(contributors.begin(), top_end, contributors.end(), [](const auto *a, const auto *b) {
+                if (a->partitions.size() != b->partitions.size()) return a->partitions.size() > b->partitions.size();
+                return a->id < b->id;
+            });
+            auto message = "physical RDD partition metadata limit: limit_entries=" + std::to_string(max_rdd_partition_entries) +
+                " cumulative_before=" + std::to_string(previous_partitions) +
+                " cumulative_after=" + std::to_string(partitions) + " crossing=[" + describe(rdd) + "]";
+            message += " top_prior_contributors=[";
+            for (auto it = contributors.begin(); it != top_end; ++it) {
+                if (it != contributors.begin()) message += ", ";
+                message += describe(**it);
+            }
+            throw PlanCapacityExceeded(message + "]");
+        }
         const std::set<uint32_t> ids(rdd.partitions.begin(), rdd.partitions.end());
         require(ids.size() == rdd.partitions.size(), "duplicate RDD partition");
         require(rdd.inputs.size() == node.inputs().size(), "physical input arity differs");
