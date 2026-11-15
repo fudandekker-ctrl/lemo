@@ -3232,7 +3232,7 @@ int main(int argc,char **argv) {
                 test::query_column(query,1,"k"),test::query_column(query,2,"k"));
             test::query_outputs(query,{{"k",test::query_column(query,1,"k")}});
             tables.at("l").files.resize(256,tables.at("l").files.front());
-            tables.at("r").files.resize(256,tables.at("r").files.front());
+            tables.at("r").files.resize(512,tables.at("r").files.front());
             auto build=build_native_physical_query(query,tables);
             physical::PhysicalOptimizerOptions options;options.auto_broadcast=false;
             build.plan=physical::optimize_physical_plan(std::move(build.plan),options);
@@ -3242,7 +3242,7 @@ int main(int argc,char **argv) {
                 [&](const physical::FragmentRequest &request){return encode_native_region(*build.session,request);});
             size_t largest=0;
             for(const auto &stage:lowered.execution.stages)largest=std::max(largest,stage.tasks.size());
-            check(largest==max_execution_partitions,"256 x 256 Cartesian Task coverage");
+            check(largest==max_execution_partitions,"256 x 512 Cartesian Task coverage");
             auto snapshot=make_plan_snapshot(std::move(lowered.execution),"cartesian-capacity");
             auto decoded=decode_plan(snapshot->wire(),"cartesian-capacity");
             size_t decoded_largest=0;
@@ -3254,7 +3254,7 @@ int main(int argc,char **argv) {
             auto excessive_prepared=physical::prepare_physical_plan(std::move(excessive.plan));
             bool rejected=false;
             try{(void)physical::lower_physical_partitions(excessive_prepared);}
-            catch(const PlanCapacityExceeded &error){rejected=std::string(error.what()).find("65792 exceeds 65536")!=std::string::npos;}
+            catch(const PlanCapacityExceeded &error){rejected=std::string(error.what()).find("131328 exceeds 131072")!=std::string::npos;}
             check(rejected,"Cartesian above capacity accepted");
             fs::remove_all(root);return 0;
         }

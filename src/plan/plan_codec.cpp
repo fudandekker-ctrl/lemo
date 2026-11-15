@@ -13,7 +13,7 @@ namespace cspark {
 namespace {
 constexpr size_t max_bytes = 64 * 1024 * 1024;
 constexpr uint64_t max_entries = 10000;
-constexpr uint64_t max_total_entries = 1000000;
+constexpr uint64_t max_total_entries = 4000000;
 const std::vector<std::pair<PartitionRule, std::string>> rules{
     {PartitionRule::DuckDBHash, "duckdb_hash_2_0_0"}};
 const std::vector<std::pair<TypeKind, std::string>> types{

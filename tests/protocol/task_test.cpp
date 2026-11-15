@@ -1,3 +1,4 @@
+#include "cspark/protocol/execution_capacity.hpp"
 #include "cspark/common/wire_size.hpp"
 #include "../saved_artifact_fixture.hpp"
 #include "../native_resource_fixture.hpp"
@@ -474,6 +475,16 @@ int main() {
             require(identity.sources.size() == 1, "region protocol fixture lost identity source");
             auto scan=task;scan.native_fragment=identity;
             scan.inputs={{{},0,{},true}};scan.input_ports={{identity.sources.front().port,{0}}};
+            RemoteTask wide;
+            wide.spec = scan;
+            wide.files = {{}};
+            wide.shuffle_reads = {{0, {"127.0.0.1", 2345}, std::string(64, 'a'),
+                                   3, 0, 5, 0, max_execution_partitions, 0, 1}};
+            const auto wide_wire = encode_remote_task(wide);
+            require(decode_remote_task(wide_wire).shuffle_reads[0].map_end == max_execution_partitions,
+                    "shared Shuffle map range lost at execution partition limit");
+            ++wide.shuffle_reads[0].map_end;
+            rejects([&] { make_remote_task_snapshot(wide); });
             scan_key_roundtrip(std::move(scan));
             for(bool codec:{false,true}) {
                 auto window=identity;window.format_version=55;window.state_codec=codec;window.window=true;window.window_frames=true;

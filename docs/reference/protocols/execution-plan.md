@@ -31,7 +31,7 @@ Gather 表达的完整域要求可以由已有分布满足，保存图不要求�
 
 区域证明展开按 Stage/variant 复用已解码的内部图；不可变快照可跨修订共享这些只读计算对象，仍为每个 Task 构造独立绑定并核对完整计算域。内部片段按全部 owned 字段精确比较，不为判等再次编码/解析。此局部复用不修改线格式、codec 独立快照、AQE generation/Attempt 围栏或 Worker 接纳。
 
-`make_plan_snapshot` 专用于本进程生成计划的不可变接纳快照：`ExecutionPlan`、原生片段及其嵌套字段均为自有值，外部 lvalue 输入复制建立独立对象，运行时独占候选通过移动交接（调用方放弃其可变别名）；首次接纳执行完整图校验，并直接检查与 decoder 相同的字段和条目容量。编码器与长度计数器共用字段遍历，计数路径不生成完整计划文本，也不将原生 payload 转成十六进制字符串；保留精确的 64 MiB 计划字节限制、普通单计数 10000、单 Stage Task 数 65536 和累计计数 1000000。快照保存对象、校验得到的拓扑顺序及字节/引号/反斜线计数，`wire()` 用于计算查询绑定的计划摘要或显式导出；AQE 修订预算使用嵌套转义后的精确长度，不构造修订文本。公开 `encode_plan`/`decode_plan` 的完整往返及外部输入检查保持。带同查询基版本的快照入口自动按全部字段精确比较 Stage，复用未变 Stage 的展开记录和已验证结果；生产者变化使所有下游依赖的局部检查结果递归失效，不由优化规则提供免检列表。变化 Stage 可复用完全相同片段的只读区域解析结果，但新任务绑定、输出布局、跨 Stage 输入域仍检查。全局身份唯一性、总容量、DAG 可达性/环路、结果出口及 Top-N/Range 配对检查始终执行；图头变化或新外部 Stage ID 与缓存内部 ID 冲突时保守重新展开。校验记录只由成功校验产生，跨版本共享且不持有历史版本链，不能由外部数据伪造；失效 generation/Attempt 与未启动围栏仍由运行时所有者核对。AQE 由候选生成方创建快照，状态所有者直接持有已冻结版本；Shuffle 注册和 Coordinator 输出动作检查接收同一快照，分别建立布局索引、检查读/写结果出口，不重新校验整图；原始值入口仍完整校验。能力回调只取得小型修订元信息副本和只读图，不能修改实际候选。证明持有当前/基版本及自己的修改域，签发者推进或销毁不使借用悬空；输出安装核对基版本，旧证明不得覆盖已安装的新版本。
+`make_plan_snapshot` 专用于本进程生成计划的不可变接纳快照：`ExecutionPlan`、原生片段及其嵌套字段均为自有值，外部 lvalue 输入复制建立独立对象，运行时独占候选通过移动交接（调用方放弃其可变别名）；首次接纳执行完整图校验，并直接检查与 decoder 相同的字段和条目容量。编码器与长度计数器共用字段遍历，计数路径不生成完整计划文本，也不将原生 payload 转成十六进制字符串；保留精确的 64 MiB 计划字节限制、普通单计数 10000、单 Stage Task 数 131072 和累计计数 4000000。快照保存对象、校验得到的拓扑顺序及字节/引号/反斜线计数，`wire()` 用于计算查询绑定的计划摘要或显式导出；AQE 修订预算使用嵌套转义后的精确长度，不构造修订文本。公开 `encode_plan`/`decode_plan` 的完整往返及外部输入检查保持。带同查询基版本的快照入口自动按全部字段精确比较 Stage，复用未变 Stage 的展开记录和已验证结果；生产者变化使所有下游依赖的局部检查结果递归失效，不由优化规则提供免检列表。变化 Stage 可复用完全相同片段的只读区域解析结果，但新任务绑定、输出布局、跨 Stage 输入域仍检查。全局身份唯一性、总容量、DAG 可达性/环路、结果出口及 Top-N/Range 配对检查始终执行；图头变化或新外部 Stage ID 与缓存内部 ID 冲突时保守重新展开。校验记录只由成功校验产生，跨版本共享且不持有历史版本链，不能由外部数据伪造；失效 generation/Attempt 与未启动围栏仍由运行时所有者核对。AQE 由候选生成方创建快照，状态所有者直接持有已冻结版本；Shuffle 注册和 Coordinator 输出动作检查接收同一快照，分别建立布局索引、检查读/写结果出口，不重新校验整图；原始值入口仍完整校验。能力回调只取得小型修订元信息副本和只读图，不能修改实际候选。证明持有当前/基版本及自己的修改域，签发者推进或销毁不使借用悬空；输出安装核对基版本，旧证明不得覆盖已安装的新版本。
 
 初始计划身份由不可变快照的 `sha256()` 在内存中按相同 canonical wire 字节惰性计算一次；Coordinator、统计和 AQE 共享该摘要，不落盘后再读回计算，也不为每个引用重复编码。线程安全的摘要缓存不改变计划内容、校验或版本身份。正常查询及开启诊断都不自动生成 `execution.plan`、`plan.txt`，计划诊断由 QueryService 内存观测与 EXPLAIN 返回，可读执行计划仅在 Observe 请求时生成并线程安全缓存；执行与释放不提前渲染。未渲染的诊断共享既有不可变计划引用，首次渲染成功后只缓存最多 32 KiB 文本并释放该诊断持有的计划引用；渲染失败不发布半成品，后续观察可重试。已释放查询最多保留 16 份观测及对应的未渲染计划或缓存文本，逐出时一并释放，渲染在查询注册表锁外完成；只有调用方明确要求导出时才由客户端保存。删除本地计划保存入口，不提供旧落盘兼容模式。
 
@@ -98,7 +98,7 @@ DAGScheduler、TaskScheduler 和选中输出链路保持；AQE 针对当前原�
 PG 可选聚合入口由 lower_native_aggregate 组合完整组或分段路径，默认 PG 路径保持；超出范围明确拒绝，
 不生成半个可执行计划或隐式回退。实现与验证见[自动切分记录](../../work-items/duckdb-native-auto-stage.md)。
 
-解码 payload 非空、最多 64 MiB 且不含 NUL；普通单个计数最多 10000，单 Stage Task 数最多 65536，累计计数最多 1000000。query 必须与调用者预期身份一致，Schema/枚举、依赖拓扑、端口布局、完整读取域和输出动作继续由共享校验器重验。encode_plan 也经过同一 decode 校验，可返回独立解码图供 writer 使用；不能把一份结构可读文本当作有效恢复凭据。
+解码 payload 非空、最多 64 MiB 且不含 NUL；普通单个计数最多 10000，单 Stage Task 数最多 131072，累计计数最多 4000000。query 必须与调用者预期身份一致，Schema/枚举、依赖拓扑、端口布局、完整读取域和输出动作继续由共享校验器重验。encode_plan 也经过同一 decode 校验，可返回独立解码图供 writer 使用；不能把一份结构可读文本当作有效恢复凭据。
 
 要查看或改变计划应通过公共 API 和规划链路，不直接改写持久文件。旧格式字段顺序和条件分支的精确实现由本节链接的 codec 维护；历史快照仅保存当时示例和验收。
 
@@ -123,15 +123,15 @@ Stage/端口；组内读取块不重复，跨 Task 合起来覆盖该生产端�
 
 PlanInput 携带 Worker 可读URI、选中生产分区、显式空源或共享Exchange域，不含master本地文件成员。来源记录保留 `uri`/`producer`/`empty` 及可选range，Plan19另有 `shared_shuffle`，旧计划的 `file` 来源在解码时明确拒绝。普通本地路径由来源 lowering 固定为 file:/// 绝对路径，传给 Worker 直接打开；不存在 master 补传回退。固定版本、范围、重复来源的袋重数和 Shuffle 选中输出合同保持。
 
-全图校验的输入引用和逻辑输出块预算分别为 1000000；共享输入按实际范围记录计数，逻辑输出块仍按原始 map×bucket 布局计数；不改变单 Task 或普通 gRPC 消息上限。共享机制与验证边界见[Shuffle 依赖](../../design/distributed-execution.md#shared-shuffle-dependencies)。
+全图校验的累计元数据预算为 4000000；共享输入按实际范围记录计数，逻辑输出块仍按原始 map×bucket 布局计数；不改变单 Task 或普通 gRPC 消息上限。共享机制与验证边界见[Shuffle 依赖](../../design/distributed-execution.md#shared-shuffle-dependencies)。
 
-Cartesian 分区对按左右分区位置的商/余数映射，单 RDD 域和单 Stage Task 数最多 65536；全 RDD 分区元数据最多 1000000。该边界允许 256×256 个实际任务，保留完整分区对覆盖校验、普通 Exchange 桶数和单 Task 字段上限，不改变并发资源准入。乘积在分配前以 64 位计算并检查。固定依据为 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `CartesianRDD.getPartitions/getDependencies` 与 `RDDSuite` 的 Cartesian/溢出测试；本项目保留更小的有界容量，未采用 Spark 的 Int.MaxValue 数组上限。
+Cartesian 分区对按左右分区位置的商/余数映射，单 RDD 域和单 Stage Task 数最多 131072；全 RDD 分区元数据最多 4000000。该边界允许 256×512 个实际任务，保留完整分区对覆盖校验、普通 Exchange 桶数和单 Task 字段上限，不改变并发资源准入。乘积在分配前以 64 位计算并检查。固定依据为 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `CartesianRDD.getPartitions/getDependencies` 与 `RDDSuite` 的 Cartesian/溢出测试；本项目保留更小的有界容量，未采用 Spark 的 Int.MaxValue 数组上限。
 
 ## Plan19 共享 Exchange 读取
 
 存在 `PlanInput.shuffle` 时编码 `CSPARK_EXECUTION_PLAN 23`；无共享读取仍按计划特性选用 18 至 22。每个输入在原 source range 后增加 `shared_shuffle <0|1>`，存在时紧跟 `map_begin map_end bucket_end`，随后保留 Parquet 字段映射。原 `producer` 指向生产 Stage/输出端口、map_begin 对应的稳定 Task ID和 bucket_begin；map/bucket 均为半开区间。map 域由生产 Stage 的 Task ID 排序得到，同 Exchange 读者共享，不在每个输入重存 map 列表。
 
-共享输入只用于整块 Exchange，必须无 URI/empty/source range，端口 Exchange 身份、Schema、map anchor、区间、覆盖和布局均校验。不能混用平铺块与共享域来绕过同一依赖的完整性证明。coalesce/skew/broadcast 的范围证明见[共享 Shuffle 依赖](../../design/distributed-execution.md#shared-shuffle-dependencies)。容量沿用单项10000、每 Stage Task65536、累计1000000及64 MiB；范围标量受同一现有域上限约束，逻辑输出块预算不变。
+共享输入只用于整块 Exchange，必须无 URI/empty/source range，端口 Exchange 身份、Schema、map anchor、区间、覆盖和布局均校验。不能混用平铺块与共享域来绕过同一依赖的完整性证明。coalesce/skew/broadcast 的范围证明见[共享 Shuffle 依赖](../../design/distributed-execution.md#shared-shuffle-dependencies)。容量沿用单项10000、每 Stage Task131072、累计4000000及64 MiB；范围标量受同一现有域上限约束，逻辑输出块预算不变。
 
 ## EXPLAIN 展示边界
 

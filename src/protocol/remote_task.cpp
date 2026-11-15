@@ -1,4 +1,5 @@
 #include "task_replay.hpp"
+#include "cspark/protocol/execution_capacity.hpp"
 #include "cspark/protocol/remote_task.hpp"
 #include "cspark/storage/uri.hpp"
 #include "cspark/storage/immutable_file.hpp"
@@ -84,7 +85,7 @@ void validate_remote_envelope(const RemoteTask &task) {
         require(read.tracker.port && !read.tracker.host.empty() && read.exchange &&
             read.snapshot.size() == 64 && read.snapshot.find_first_not_of("0123456789abcdef") == std::string::npos,
             "invalid shared Shuffle snapshot identity");
-        require(read.map_begin < read.map_end && read.map_end <= 65536 &&
+        require(read.map_begin < read.map_end && read.map_end <= max_execution_partitions &&
             read.bucket_begin < read.bucket_end && read.bucket_end <= 10000,
             "invalid shared Shuffle range");
         require(!task.input_sha256.count(read.input) && !task.broadcast_inputs.count(read.input),
@@ -411,7 +412,7 @@ RemoteTask decode_remote_task(const std::string &text) {
             RemoteShuffleRead read;
             read.input = number(UINT32_MAX); read.tracker = Endpoint::parse(quoted(in)); read.snapshot = quoted(in);
             read.stage = number(UINT32_MAX); read.port = number(UINT32_MAX); read.exchange = number(UINT32_MAX);
-            read.map_begin = number(65536); read.map_end = number(65536);
+            read.map_begin = number(max_execution_partitions); read.map_end = number(max_execution_partitions);
             read.bucket_begin = number(10000); read.bucket_end = number(10000);
             read.broadcast = number(1);
             task.shuffle_reads.push_back(std::move(read));

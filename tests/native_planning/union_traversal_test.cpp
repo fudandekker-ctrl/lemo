@@ -86,7 +86,7 @@ void concatenated_capacity(unsigned depth, bool accepted) {
         const auto reads = partitioned.reads(root, 1, count / 2);
         check(reads.size() == 1 && reads.front().partition == 0, "Union lost the second branch boundary");
     } catch (const PlanCapacityExceeded &error) {
-        check(!accepted && std::string(error.what()).find("Union partition count 131072") == 0,
+        check(!accepted && std::string(error.what()).find("Union partition count 262144") == 0,
             "unexpected Union capacity failure");
     }
 }
@@ -166,8 +166,8 @@ int main() {
         executor.query("COPY (SELECT 42::BIGINT k) TO "+sql_string(input.string())+" (FORMAT PARQUET)");
         const TableDefinition source({input},{{1,"k",{},true}});
         production_shape(source,true);production_shape(source,false);
-        concatenated_capacity(16, true);
-        concatenated_capacity(17, false);
+        concatenated_capacity(17, true);
+        concatenated_capacity(18, false);
         for(unsigned length:{0u,1u,128u,129u})for(bool reverse:{false,true}) {
             structural_boundaries(length,false,false,reverse);
             structural_boundaries(length,true,false,reverse);
