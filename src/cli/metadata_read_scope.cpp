@@ -194,5 +194,17 @@ std::shared_ptr<MetadataReadScope> MetadataReadManager::create() {
     state.endpoint=p.endpoint.str();auto scope=std::make_shared<Scope>(state,p.root/(state.id+".read"));
     scope->save(state);p.scopes.emplace(state.id,scope);p.wake.notify_one();return scope;
 }
+bool MetadataReadManager::query_drained(const std::string &query) const {
+    auto &p = *impl_;
+    std::lock_guard<std::mutex> guard(p.mutex);
+    require(p.active && !p.stopping && !query.empty(),"read drain evidence unavailable");
+    for (const auto &item : p.scopes) {
+        std::lock_guard<std::mutex> state_guard(item.second->mutex);
+        if (item.second->state.query == query && !item.second->done) return false;
+    }
+    // A scope with dispatched participants is removed only after their drain
+    // proofs and read release. No dispatch can precede the durable bind.
+    return true;
+}
 void MetadataReadManager::stop() {impl_->stop();}
 }

@@ -94,6 +94,10 @@ MetadataRewriteOperation MetadataClient::rewrite_operation(const MetadataTable &
     return {reply.state(),reply.conflict(),reply.receipt().table_id(),reply.receipt().metadata(),
         reply.receipt().rows(),reply.receipt().revision()};
 }
+std::string MetadataClient::abort_unsealed_rewrite(const MetadataWrite &write, int timeout_ms) {
+    const auto request = protobuf::to_wire(write);
+    return exchange<wire::Ack>(endpoint_,request,&wire::Metadata::Stub::AbortUnsealedRewrite,timeout_ms).state();
+}
 MetadataRewritePreview MetadataClient::preview_rewrite(const MetadataTable &table, int64_t partition, int timeout_ms) {
     wire::MetadataRewritePreviewRequest request;
     *request.mutable_table() = protobuf::to_wire(table);

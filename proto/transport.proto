@@ -495,5 +495,6 @@ service Metadata {
   rpc CommitWrite(.cspark.wire.MetadataWrite) returns (.cspark.wire.MetadataRead);
   rpc WriteStatus(.cspark.wire.MetadataWrite) returns (.cspark.wire.Ack);
   rpc AbortWrite(.cspark.wire.MetadataWrite) returns (.cspark.wire.Ack);
+  rpc AbortUnsealedRewrite(.cspark.wire.MetadataWrite) returns (.cspark.wire.Ack);
   rpc ReclaimWrite(.cspark.wire.MetadataWrite) returns (.cspark.wire.Ack);
 }

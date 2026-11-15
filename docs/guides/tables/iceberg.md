@@ -136,7 +136,7 @@ cspark metadata-resume-rewrite METADATA CATALOG.NAMESPACE.TABLE OPERATION
 
 Master 默认关闭自动合并。可在 `coordinator-serve` 显式配置 `--auto-rewrite SOURCE,BIGINT,PRINCIPAL`，其中 SOURCE 必须解析到已注册的受管表，PRINCIPAL 必须是已授权的前端角色。可用 `--auto-rewrite-min-files` 指定触发所需候选数（默认 4，范围 2 到 32），用 `--auto-rewrite-interval-ms` 指定检查间隔（默认 10000 毫秒）。
 
-一个 Master 工作目录最多跟踪一组。Master 在提交前持久化 `auto-rewrite.pending`，重启后继续按原操作 ID 查询和恢复。未登记或未封存的操作保留记录等待确认；确认冲突或终止后才能针对新快照重新预览。停用配置时保留未完成记录，同一配置可重新启用继续跟踪。
+一个 Master 工作目录最多跟踪一组。Master 在提交前持久化 `auto-rewrite.pending`，重启后继续按原操作 ID 查询和恢复。已登记但尚未封存的操作等待原 Worker 退出证明。TM 确认放弃后按新快照重新预览。未登记或无法确认退出时保留原待办。停用配置时保留未完成记录，同一配置可重新启用继续跟踪。
 
 ### PG 单表 COW UPDATE
 

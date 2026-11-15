@@ -16,6 +16,8 @@ public:
     ~MetadataReadManager();
     void activate(DrainObserver);
     void stop();
+    // The caller supplies a query obtained from a durable handoff in this root.
+    bool query_drained(const std::string &query) const;
     std::shared_ptr<MetadataReadScope> create();
 private:
     struct Impl;

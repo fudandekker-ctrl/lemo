@@ -159,6 +159,7 @@ class MetadataClient {
     MetadataDropResult drop_table_status(const std::string &operation);
     MetadataRewriteOperation rewrite_operation(const MetadataTable &, const std::string &operation, bool resume = false,
         int timeout_ms = 300000);
+    std::string abort_unsealed_rewrite(const MetadataWrite &, int timeout_ms);
     MetadataRewritePreview preview_rewrite(const MetadataTable &, int64_t partition, int timeout_ms = 300000);
     MetadataExpirationPreview preview_expiration(const MetadataTable &, int64_t older_than_ms, int32_t retain_last);
     MetadataMaintenance expire_snapshots(const MetadataTable &, const std::string &operation,

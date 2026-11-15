@@ -10,6 +10,7 @@ from decimal import Decimal
 from pathlib import Path
 import os
 import shlex
+import signal
 import sqlite3
 import struct
 import subprocess
@@ -35,7 +36,8 @@ def main():
     sql_only = '--sql-ddl-only' in sys.argv
     overwrite_case = '--pg-partition-overwrite' in sys.argv
     native_crash = '--native-upload-crash' in sys.argv
-    auto_rewrite_case = '--auto-rewrite-case' in sys.argv
+    auto_rewrite_unsealed = '--auto-rewrite-unsealed' in sys.argv
+    auto_rewrite_case = '--auto-rewrite-case' in sys.argv or auto_rewrite_unsealed
     partition_rewrite = '--rewrite-partition-files' in sys.argv
     rewrite_case = '--rewrite-files' in sys.argv or partition_rewrite
     small_case = native_crash or overwrite_case or rewrite_case or auto_rewrite_case
@@ -43,7 +45,7 @@ def main():
         os.environ['CSPARK_PG_RPC_TIMEOUT_MS'] = '5000'
     real_hdfs = '--real-hdfs' in sys.argv or small_case
     hdfs_mode = '--hdfs' in sys.argv or real_hdfs
-    binary, deps, module, metadata = map(lambda p: Path(p).resolve(), [a for a in sys.argv[1:] if a not in ('--hdfs', '--real-hdfs', '--sql-ddl-only', '--native-upload-crash', '--pg-partition-overwrite', '--rewrite-files', '--rewrite-partition-files', '--auto-rewrite-case')])
+    binary, deps, module, metadata = map(lambda p: Path(p).resolve(), [a for a in sys.argv[1:] if a not in ('--hdfs', '--real-hdfs', '--sql-ddl-only', '--native-upload-crash', '--pg-partition-overwrite', '--rewrite-files', '--rewrite-partition-files', '--auto-rewrite-case', '--auto-rewrite-unsealed')])
     root = Path(tempfile.mkdtemp(prefix='pg-iceberg-', dir=ROOT / 'runs'))
     sockets = Path(tempfile.mkdtemp(prefix='cspark-ice-', dir='/tmp'))
     frontend, store = root / 'frontend', root / 'store'
@@ -203,7 +205,7 @@ def main():
                     and request.message.HasField('partition_set_overwrite')):
                 overwrite_commit = request.message
 
-            if (auto_rewrite_case and request.service == 'Metadata' and request.method == 'CommitWrite'
+            if (auto_rewrite_case and not auto_rewrite_unsealed and request.service == 'Metadata' and request.method == 'CommitWrite'
                     and request.message.operation.startswith('auto-rewrite-') and auto_commit is None):
                 auto_commit = request.message
                 auto_entered.set()
@@ -358,6 +360,57 @@ def main():
             below = current()
             assert len(files_at(below)) == 2
             assert not auto_entered.wait(3) and not journal.exists() and current() == below
+            if auto_rewrite_unsealed:
+                def operations():
+                    with sqlite3.connect(store / 'catalog.db') as db:
+                        return db.execute("SELECT operation,state FROM ice_operations "
+                                          "WHERE operation LIKE 'auto-rewrite-%' ORDER BY rowid").fetchall()
+
+                fixture.pause_create_path_fragment = '/auto-rewrite-'
+                fixture.pause_create = True
+                try:
+                    query(insert)
+                    base = current()
+                    assert fixture.create_entered.wait(30), 'automatic Worker did not reach real HDFS CREATE'
+                    assert len(operations()) == 1 and operations()[0][1] == 'preparing'
+                    operation = operations()[0][0]
+                    old_pending = journal.read_bytes()
+                    worker.send_signal(signal.SIGSTOP)
+                    master.kill()
+                    master.wait(timeout=10)
+                    restart_args = list(coordinator_args)
+                    restart_args[2] = master_ep
+                    master, restarted_ep = start(restart_args, 'coordinator')
+                    assert restarted_ep == master_ep
+                    time.sleep(4)
+                    assert operations() == [(operation, 'preparing')] and journal.read_bytes() == old_pending
+                    assert current() == base
+                finally:
+                    if worker.poll() is None:
+                        worker.send_signal(signal.SIGCONT)
+                    fixture.pause_create = False
+                    fixture.create_release.set()
+
+                deadline = time.monotonic() + 60
+                while True:
+                    records = operations()
+                    if len(records) == 2 and records[1][1] == 'committed' and not journal.exists():
+                        break
+                    assert time.monotonic() < deadline, records
+                    time.sleep(.1)
+                assert records[0] == (operation, 'aborted') and records[1][0] != operation
+                committed = current()
+                assert len(files_at(base)) == 3 and len(files_at(committed)) == 1
+                assert rows_at(committed) == rows_at(base)
+                before = StaticTable.from_metadata(base).metadata.current_snapshot_id
+                assert StaticTable.from_metadata(committed).current_snapshot().parent_snapshot_id == before
+                time.sleep(3)
+                assert current() == committed and operations() == records and not journal.exists()
+                (root / 'result.json').write_text(json.dumps(dict(
+                    status='passed', original_operation=operation, replacement_operation=records[1][0],
+                    held_until_worker_drain=True, unsealed_operation_aborted=True, rows_preserved=True,
+                    single_publication=True, old_files=3, new_files=1),indent=2))
+                return
             query(insert)
             base = current()
             try:
@@ -366,6 +419,7 @@ def main():
                 assert set(auto_commit.rewrite_files) == files_at(base) and len(auto_commit.rewrite_files) == 3
                 with channel(endpoint) as peer:
                     assert state(peer).state == 'ready'
+                    assert metadata_rpc(peer, 'Metadata', 'AbortUnsealedRewrite', auto_commit).state == 'ready'
                 query(insert)
                 appended = current()
                 new_file = files_at(appended) - files_at(base)

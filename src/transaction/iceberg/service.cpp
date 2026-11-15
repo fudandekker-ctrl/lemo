@@ -1244,7 +1244,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         const bool reading = verb=="begin-read" || verb=="commit-read" ||
                              verb=="abort-read" || verb=="cancel-read";
         const bool writing = verb=="begin" || verb=="seal" || verb=="status" ||
-                             verb=="commit" || verb=="abort" || verb=="reclaim" || verb=="write-attempt";
+                             verb=="commit" || verb=="abort" || verb=="reclaim" || verb=="write-attempt" || verb=="abort-unsealed-rewrite";
         const bool describing = verb=="table-describe" || verb=="table-exists" || verb=="table-layout";
         const bool table_operation = reading || writing || verb=="create" || describing;
         std::unique_lock<std::shared_mutex> catalog_write(catalog_changes, std::defer_lock);
@@ -1480,6 +1480,15 @@ struct Service::Impl : wire::Metadata::CallbackService {
         }
         if (verb == "commit") {
             response.read=publish_write(w,s,ctx,storage);return response;
+        }
+        if (verb == "abort-unsealed-rewrite") {
+            require(w.rewrite_partition && !w.rewrite_files.empty(), "expected a partition rewrite");
+            response.state = take(s->write_state(ctx));
+            if (response.state == "preparing") {
+                take(s->abort_write(ctx,true));
+                response.state = "aborted";
+            }
+            return response;
         }
         if (verb == "abort" || verb == "reclaim") {
             take(s->reconcile_unpublished(ctx));
@@ -2681,6 +2690,16 @@ struct Service::Impl : wire::Metadata::CallbackService {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="status";call.write=protobuf::from_wire(*request);
             const auto value=execute(call);response->set_state(value.state);
         });},RpcDispatch::Control);
+    }
+    grpc::ServerUnaryReactor *AbortUnsealedRewrite(grpc::CallbackServerContext *context,
+        const wire::MetadataWrite *request, wire::Ack *response) override {
+        return rpc_server->dispatch(context,[this,request,response] { checked([&] {
+            require(request->ByteSizeLong() <= 1024*1024, "rewrite request too large");
+            Command call;
+            call.action = "abort-unsealed-rewrite";
+            call.write = protobuf::from_wire(*request);
+            response->set_state(execute(call).state);
+        }); },RpcDispatch::Lifecycle);
     }
     grpc::ServerUnaryReactor *AbortWrite(grpc::CallbackServerContext *context,const wire::MetadataWrite *request,wire::Ack *response) override {
         return rpc_server->dispatch(context,[this,request,response] {checked([&] {

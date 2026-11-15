@@ -67,6 +67,13 @@ MetadataRead resume_write(MetadataClient &client, const MetadataWrite &write, co
     }
 }
 } // namespace
+MetadataWrite read_metadata_write(const fs::path &job) {
+    std::ifstream in(job / "metadata-write.txt");
+    auto write = metadata_write(in);
+    in >> std::ws;
+    require(in.eof(), "invalid recovery write");
+    return write;
+}
 void prepare_metadata_output(const Endpoint &endpoint,const fs::path &root,const MetadataWrite &write) {
     require(!write.operation.empty() && write.operation.size()<=128 &&
         write.operation.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")==std::string::npos,
@@ -292,10 +299,7 @@ bool run_metadata_cli(int argc, char **argv) {
         require(argc == 4, "recovery requires original job directory");
         require(fs::is_directory(job), "metadata recovery directory missing");
         WriteLock lock(job);
-        std::ifstream in(job / "metadata-write.txt");
-        auto write = metadata_write(in);
-        in >> std::ws;
-        require(in.eof(), "invalid recovery write");
+        auto write = read_metadata_write(job);
         if (command == "metadata-abort-job") {
             client.abort(write);
             std::cout << "aborted\n";

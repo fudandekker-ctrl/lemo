@@ -68,6 +68,7 @@ class RealHdfsFixture:
         self.root.mkdir()
         self.requests, self.created, self.access = [], [], []
         self.pause_create = False
+        self.pause_create_path_fragment = ""
         self.create_entered = threading.Event()
         self.create_release = threading.Event()
         self.fail_after_create = False
@@ -221,7 +222,8 @@ print(json.dumps(ports))
                                   and (not fixture.fail_after_create_suffix
                                        or logical.endswith(fixture.fail_after_create_suffix)))
                     if lose_reply: fixture.fail_after_create = False
-                    if status == 201 and fixture.pause_create and logical.endswith('.parquet'):
+                    if (status == 201 and fixture.pause_create and logical.endswith('.parquet')
+                            and fixture.pause_create_path_fragment in logical):
                         fixture.create_entered.set()
                         assert fixture.create_release.wait(25), "CREATE cancellation gate timeout"
                     if lose_reply:

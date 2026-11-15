@@ -74,9 +74,11 @@ bool terminal_rewrite(const std::string &state) {
 class AutoRewriteScheduler {
 public:
     AutoRewriteScheduler(AutoRewriteConfig config, cspark::MetadataTable table,
-        const cspark::Endpoint &metadata, const cspark::Endpoint &coordinator, const fs::path &root)
+        const cspark::Endpoint &metadata, const cspark::Endpoint &coordinator, const fs::path &root,
+        std::shared_ptr<cspark::MetadataReadManager> reads)
         : config_(std::move(config)), table_(std::move(table)), metadata_(metadata), cluster_(coordinator,3000),
-          journal_(fs::absolute(root / "auto-rewrite.pending").lexically_normal()), worker_([this] { run(); }) {}
+          journal_(fs::absolute(root / "auto-rewrite.pending").lexically_normal()), reads_(std::move(reads)),
+          recovering_(fs::exists(fs::symlink_status(journal_))), worker_([this] { run(); }) {}
     ~AutoRewriteScheduler() {
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -134,10 +136,27 @@ private:
             }
         }
         auto result = metadata_.rewrite_operation(table_,operation,false,5000);
+        if (recovering_ && result.state == "preparing") {
+            const std::string prefix = "auto-rewrite-";
+            require(operation.size() == prefix.size()+32 && operation.rfind(prefix,0)==0 &&
+                operation.find_first_not_of("0123456789abcdef",prefix.size())==operation.npos,
+                "invalid recovered automatic rewrite identity");
+            const auto write = cspark::read_metadata_write(journal_.parent_path() / "metadata-writes" / operation);
+            std::vector<std::string> paths;
+            for (const auto &candidate : preview.files) paths.push_back(candidate.path);
+            require(write.operation == operation && write.table.catalog == table_.catalog &&
+                write.table.ns == table_.ns && write.table.name == table_.name &&
+                write.table_id == preview.base.table_id && write.base_metadata == preview.base.metadata &&
+                write.rewrite_partition == preview.partition && write.rewrite_files == paths,
+                "recovered rewrite handoff differs from its pending record");
+            if (reads_->query_drained(write.query))
+                result.state = metadata_.abort_unsealed_rewrite(write,5000);
+        }
         if (result.state == "ready" || result.state == "committing")
             result = metadata_.rewrite_operation(table_,operation,true,10000);
         if (terminal_rewrite(result.state)) {
             cspark::durable_metadata::erase(journal_);
+            recovering_ = false;
             query_.clear();
             last_message_.clear();
             report("auto_rewrite_finished",operation,result.state);
@@ -168,6 +187,8 @@ private:
     cspark::MetadataClient metadata_;
     cspark::ClusterClient cluster_;
     fs::path journal_;
+    std::shared_ptr<cspark::MetadataReadManager> reads_;
+    bool recovering_;
     std::mutex mutex_;
     std::condition_variable wake_;
     bool stopping_ = false;
@@ -741,7 +762,7 @@ bool run_cluster_cli(int argc,char **argv) {
         });
         std::optional<AutoRewriteScheduler> rewrite_scheduler;
         if (auto_rewrite_table)
-            rewrite_scheduler.emplace(std::move(auto_rewrite),*auto_rewrite_table,*catalog_endpoint,service.endpoint(),argv[3]);
+            rewrite_scheduler.emplace(std::move(auto_rewrite),*auto_rewrite_table,*catalog_endpoint,service.endpoint(),argv[3],read_manager);
         cspark::write_log_line(std::cout,"coordinator="+service.endpoint().str(),true);
         wait_for_stop(); return true;
     }
