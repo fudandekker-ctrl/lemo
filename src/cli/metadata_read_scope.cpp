@@ -33,28 +33,32 @@ struct ReadState {
     std::map<std::string,Participant> workers;
 };
 std::string encode(const ReadState &s) {
-    std::ostringstream out;out<<"CSPARK_READ_SCOPE 2 "<<std::quoted(s.id)<<' '<<std::quoted(s.endpoint)<<' '
+    std::ostringstream out;out<<"CSPARK_READ_SCOPE 3 "<<std::quoted(s.id)<<' '<<std::quoted(s.endpoint)<<' '
         <<std::quoted(s.query)<<' '<<s.desired<<' '<<s.local_drained<<' '<<s.reads.size()<<'\n';
     for(const auto &r:s.reads) {metadata_table(out,r.table);out<<std::quoted(r.id)<<' '<<r.revision<<' '<<std::quoted(r.table_id)<<'\n';}
     out<<s.workers.size()<<'\n';
     for(const auto &item:s.workers) {const auto &p=item.second;out<<std::quoted(p.worker.endpoint.str())<<' '
-        <<std::quoted(p.worker.incarnation)<<' '<<std::quoted(p.worker.registration)<<' '<<p.closed<<'\n';}
+        <<std::quoted(p.worker.incarnation)<<' '<<std::quoted(p.worker.registration)<<' '<<p.closed<<' '
+        <<std::quoted(p.worker.worker_id)<<' '<<std::quoted(p.worker.root_lock_identity)<<'\n';}
     return out.str();
 }
 ReadState decode(const std::string &bytes) {
     std::istringstream in(bytes);ReadState s;std::string tag;int version=0;size_t count=0;
     require(bool(in>>tag>>version>>std::quoted(s.id)>>std::quoted(s.endpoint)>>std::quoted(s.query)
-        >>s.desired>>s.local_drained>>count) && tag=="CSPARK_READ_SCOPE" && (version==1 || version==2) &&
+        >>s.desired>>s.local_drained>>count) && tag=="CSPARK_READ_SCOPE" && (version>=1 && version<=3) &&
         s.id.size()==32 && s.id.find_first_not_of("0123456789abcdef")==s.id.npos &&
         s.desired>=-1 && s.desired<=1 && count<=65536,"invalid read scope journal");
     for(size_t i=0;i<count;++i) {ReadEntry r;r.table=metadata_table(in);
         require(bool(in>>std::quoted(r.id)>>r.revision) && r.revision>=0 && r.id=="read-"+s.id+"-"+std::to_string(i),"invalid read scope identity");
-        if(version==2)require(bool(in>>std::quoted(r.table_id)),"missing read source identity");
+        if(version>=2)require(bool(in>>std::quoted(r.table_id)),"missing read source identity");
         s.reads.push_back(std::move(r));}
     require(bool(in>>count) && count<=65536,"invalid read participant count");
     for(size_t i=0;i<count;++i) {std::string endpoint;Participant p;
         require(bool(in>>std::quoted(endpoint)>>std::quoted(p.worker.incarnation)>>std::quoted(p.worker.registration)>>p.closed)
             && !p.worker.incarnation.empty() && !s.query.empty(),"invalid read participant");
+        if (version >= 3)
+            require(bool(in >> std::quoted(p.worker.worker_id) >> std::quoted(p.worker.root_lock_identity)),
+                "missing read participant root identity");
         p.worker.endpoint=Endpoint::parse(endpoint);
         require(s.workers.emplace(worker_key(p.worker),std::move(p)).second,"duplicate read participant");}
     in>>std::ws;require(in.eof(),"trailing read scope journal data");return s;

@@ -12,6 +12,7 @@ from pathlib import Path
 import os
 import re
 import shlex
+import shutil
 import signal
 import sqlite3
 import struct
@@ -329,6 +330,8 @@ def main():
         if auto_rewrite_case:
             coordinator_args += ['--auto-rewrite', f'native_crash,1,{getpass.getuser()}',
                                  '--auto-rewrite-interval-ms', '1000', '--auto-rewrite-min-files', '3']
+        if worker_restart_proof:
+            coordinator_args += ['--member-lease-ms', '2000']
         if overwrite_case:
             coordinator_args += ['--frontend-role', 'overwrite_insert_only']
         if sql_only:
@@ -423,8 +426,16 @@ def main():
                         else:
                             raise AssertionError('replacement answered for the old Worker incarnation')
 
+                def inventory(address, incarnation):
+                    from grpc_transport import message_class, method_descriptor
+                    cls = message_class(method_descriptor('Worker', 'Inventory').input_type)
+                    with grpc.insecure_channel(address, options=(*OPTIONS, ('grpc.use_local_subchannel_pool', 1))) as peer:
+                        return metadata_rpc(peer, 'Worker', 'Inventory', cls(incarnation=incarnation))
+
                 worker_root = root / 'worker-0'
                 old_id, old_incarnation = identity(logs[-1])
+                original_inventory = inventory(worker_endpoint,old_incarnation)
+                assert len(original_inventory.root_lock_identity) == 64 and not original_inventory.previous_incarnation
                 root_identity = file_identity(worker_root)
                 lock_identity = file_identity(worker_root / 'worker.lock')
                 assert (worker_root / 'worker.id').read_text().strip() == old_id and lock_is_held(worker_root)
@@ -450,27 +461,34 @@ def main():
                 assert restarted_ep == master_ep
 
                 other_root = root / 'different-worker-root'
+                other_root.mkdir()
+                for name in ('worker.id', 'worker-incarnation'):
+                    shutil.copyfile(worker_root / name, other_root / name)
                 other_worker, other_endpoint, (other_id, other_incarnation) = restart_worker(other_root, worker_endpoint)
                 assert other_endpoint == worker_endpoint
-                assert other_id != old_id and other_incarnation != old_incarnation
+                assert other_id == old_id and other_incarnation != old_incarnation
+                other_inventory = inventory(other_endpoint,other_incarnation)
+                assert len(other_inventory.root_lock_identity) == 64
+                assert other_inventory.root_lock_identity != original_inventory.root_lock_identity
+                assert not other_inventory.previous_incarnation
                 assert lock_is_held(other_root) and not lock_is_held(worker_root)
                 old_instance_rejected(other_endpoint)
                 time.sleep(4)
                 assert operations() == [(write.operation, 'preparing')] and current() == base
                 other_worker.terminate()
                 other_worker.wait(timeout=10)
+                # The same stable ID can move endpoints once the copied root's lease expires.
+                time.sleep(3)
 
                 successor, next_endpoint, (next_id, next_incarnation) = restart_worker(worker_root, '127.0.0.1:0')
                 assert next_endpoint != worker_endpoint
                 assert successor.poll() is None and next_id == old_id and next_incarnation != old_incarnation
                 assert file_identity(worker_root) == root_identity
                 assert file_identity(worker_root / 'worker.lock') == lock_identity and lock_is_held(worker_root)
+                successor_inventory = inventory(next_endpoint,next_incarnation)
+                assert successor_inventory.root_lock_identity == original_inventory.root_lock_identity
+                assert successor_inventory.previous_incarnation == old_incarnation
                 old_instance_rejected(next_endpoint)
-                time.sleep(3)
-                assert operations() == [(write.operation, 'preparing')] and current() == base
-                # Test-only proof consumer. The production Registry still waits for the old incarnation.
-                with channel(endpoint) as peer:
-                    assert metadata_rpc(peer, 'Metadata', 'AbortUnsealedRewrite', write).state == 'aborted'
                 deadline = time.monotonic() + 45
                 while True:
                     records = operations()
@@ -489,8 +507,8 @@ def main():
                 (root / 'result.json').write_text(json.dumps(dict(
                     status='passed', same_root_lock_proof=True, stable_worker_id=old_id,
                     original_incarnation=old_incarnation, successor_incarnation=next_incarnation,
-                    different_root_cannot_confirm=True, registry_consumes_proof=False,
-                    adjudication_initiated_by='test fixture', original_operation=write.operation,
+                    different_root_cannot_confirm=True, registry_consumes_proof=True,
+                    adjudication_initiated_by='automatic scheduler', original_operation=write.operation,
                     replacement_operation=records[-1][0], single_publication=True, rows_preserved=True,
                     old_files=3, new_files=1),indent=2))
                 return

@@ -20,6 +20,7 @@ struct SchedulingWorker {
     uint32_t task_definition_protocol = 0;
     uint32_t broadcast_metadata_protocol = 0;
     uint32_t remote_protocol = 0;
+    std::string root_lock_identity = {};
 };
 // Query-local scheduling view; membership authority remains in ClusterRegistry.
 struct SchedulingCandidate {

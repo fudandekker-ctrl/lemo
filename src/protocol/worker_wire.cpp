@@ -893,6 +893,8 @@ wire::WorkerInventory to_wire(const WorkerInventory &value) {
     result.set_task_definition_protocol(value.task_definition_protocol);
     result.set_broadcast_metadata_protocol(value.broadcast_metadata_protocol);
     result.set_result_archive_protocol(value.result_archive_protocol);
+    result.set_root_lock_identity(value.root_lock_identity);
+    result.set_previous_incarnation(value.previous_incarnation);
     result.set_hash_semantics(value.hash_semantics);
     result.set_slots(value.slots);
     result.set_threads(value.threads);
@@ -921,6 +923,15 @@ WorkerInventory from_wire(const wire::WorkerInventory &value) {
     decoded.task_definition_protocol=value.task_definition_protocol();
     decoded.broadcast_metadata_protocol=value.broadcast_metadata_protocol();
     decoded.result_archive_protocol=value.result_archive_protocol();
+    decoded.root_lock_identity=value.root_lock_identity();
+    decoded.previous_incarnation=value.previous_incarnation();
+    const auto hex = [](const std::string &text, size_t size) {
+        return text.size() == size && text.find_first_not_of("0123456789abcdef") == text.npos;
+    };
+    if ((!decoded.root_lock_identity.empty() && !hex(decoded.root_lock_identity,64)) ||
+        (!decoded.previous_incarnation.empty() &&
+         (decoded.root_lock_identity.empty() || !hex(decoded.previous_incarnation,32))))
+        throw std::invalid_argument("invalid Worker root restart evidence");
     decoded.hash_semantics = value.hash_semantics();
     decoded.slots = value.slots();
     decoded.threads = value.threads();

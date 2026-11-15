@@ -25,6 +25,11 @@
 #include "memory_admission.hpp"
 #include "result_store.hpp"
 #include "../common/runtime_sessions.hpp"
+#include "../common/durable_metadata.hpp"
+#include <sys/stat.h>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
 #include "../common/runtime_log.hpp"
 #include "cspark/result/cursor.hpp"
 #include "../protocol/result_wire.hpp"
@@ -107,6 +112,42 @@ Socket lock_worker_root(const fs::path &root) {
     return lock;
 }
 
+// The boot discriminator and both inode identities prevent a copied root or
+// a replaced lock file from making a claim for the prior lock holder.
+std::string worker_root_lock_identity(const fs::path &root, int lock_fd, const std::string &worker_id) {
+    std::string boot;
+#if defined(__APPLE__)
+    char uuid[128] = {};
+    size_t size = sizeof(uuid);
+    if (::sysctlbyname("kern.bootsessionuuid",uuid,&size,nullptr,0) != 0 || size >= sizeof(uuid)) return {};
+    boot = uuid;
+#elif defined(__linux__)
+    std::ifstream("/proc/sys/kernel/random/boot_id") >> boot;
+#endif
+    struct stat directory {}, lock {};
+    if (boot.empty() || ::stat(root.c_str(),&directory) || ::fstat(lock_fd,&lock)) return {};
+    std::ostringstream identity;
+    identity << boot << ' ' << directory.st_dev << ' ' << directory.st_ino << ' '
+             << lock.st_dev << ' ' << lock.st_ino << ' ' << worker_id;
+    return fingerprint_bytes(identity.str()).sha256;
+}
+std::string persist_worker_incarnation(const fs::path &root, const std::string &lock_identity,
+    const std::string &session) {
+    const auto path = root / "worker-incarnation";
+    std::string previous;
+    if (fs::exists(fs::symlink_status(path))) {
+        std::istringstream in(durable_metadata::read(path));
+        std::string saved_identity, saved_session;
+        require(bool(in >> saved_identity >> saved_session) &&
+            saved_session.size() == 32 && saved_session.find_first_not_of("0123456789abcdef") == saved_session.npos,
+            "invalid Worker incarnation journal");
+        wire_text::finish(in);
+        if (saved_identity == lock_identity && saved_session != session) previous = std::move(saved_session);
+    }
+    durable_metadata::write(path,lock_identity + ' ' + session + '\n');
+    return previous;
+}
+
 using FetchFailure = ShuffleFetchFailure;
 class SharedFetchFailure : public ShuffleFetchFailure {
 public:
@@ -147,6 +188,8 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         require(next_observation_sequence != UINT64_MAX, "Worker inventory sequence exhausted");
         value.snapshot_sequence=++next_observation_sequence;
         value.worker_id=stable_worker_id; value.duckdb_version=DuckDBExecutor::version();
+        value.root_lock_identity=root_lock_identity;
+        value.previous_incarnation=previous_incarnation;
         value.task_protocol=current_task_protocol; value.remote_protocol=14; value.scan_preparation_protocol=1; value.hash_semantics="duckdb_hash_2_0_0";
         value.slots=resources->slots_locked(); value.threads=resources->status_locked().effective.threads;
         value.memory_bytes=resources->status_locked().effective.memory_bytes;
@@ -171,6 +214,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     fs::path session_root;
     std::string session;
     std::string stable_worker_id, cluster_registration;
+    std::string root_lock_identity, previous_incarnation;
     struct PendingStatus { std::string registration; TaskStatusUpdate update; };
     std::map<std::string,PendingStatus> pending_status;
     using DefinitionCache=worker_detail::TaskMetadataCache<protobuf::CheckedTaskDefinition>;
@@ -252,6 +296,15 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             std::ifstream in(identity); in >> stable_worker_id; in >> std::ws;
             require(in.eof() && stable_worker_id.size() == 32 &&
                 stable_worker_id.find_first_not_of("0123456789abcdef") == std::string::npos, "invalid persistent Worker identity");
+        }
+        try {
+            auto identity = worker_root_lock_identity(root,root_lock.fd,stable_worker_id);
+            if (!identity.empty()) {
+                previous_incarnation = persist_worker_incarnation(root,identity,session);
+                root_lock_identity = std::move(identity);
+            }
+        } catch (const std::exception &error) {
+            capture_log([&] { log_stderr("worker","runtime","WARN","root_restart_proof_unavailable",error.what()); });
         }
         reap_runtime_sessions(root,"session-"+session);
         shuffle_inputs=std::make_shared<worker_detail::ShuffleInputStore>(shuffle_memory_limit(),session);
