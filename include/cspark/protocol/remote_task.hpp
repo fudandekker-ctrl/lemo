@@ -35,6 +35,8 @@ struct WorkerInventory {
     uint32_t broadcast_metadata_protocol = 0;
     uint32_t result_archive_protocol = 0;
     std::string root_lock_identity = {}, previous_incarnation = {};
+    std::string boot_sequence_id = {};
+    uint64_t boot_generation = 0;
 };
 
 enum class InputOrigin { Unknown = 0, ExchangeOutput = 2 };

@@ -48,7 +48,7 @@ Report 在成员锁内核对当前代次、能力、单调资源版本和预算�
 
 WorkerInventory 新增 registration_protocol、installed_registration、registration_ready、retiring_attempts。托管 Worker 声明协议 1；未声明的旧能力及显式无注册循环 fixture 为 0，保留原准入语义，不据此声称具备重入清理保证。能力在 incarnation 内固定。协议 1 注册后必须报告已安装当前 registration 且 ready、retiring_attempts=0 才能进入可派发状态；否则为 reconciling，心跳正常续租。draining/updating 与该准备门禁分别维护，drain/resume 不可绕过准备。
 
-Inventory 可附带 `root_lock_identity` 和 `previous_incarnation`。Registry 只用经反向 Inventory 核对的证据确认旧查询退出，并要求 Worker ID、锁身份、原 incarnation 均与持久派发记录一致。缺失字段时沿用原 CloseQuery。
+Inventory 可附带 `root_lock_identity`、`previous_incarnation`、`boot_sequence_id` 和 `boot_generation`。Registry 只用经反向 Inventory 核对的证据确认旧查询退出。对带代次的派发记录，要求持久 Worker ID、锁身份、启动序列标识匹配，实例 ID 不同，且代次严格更高。缺失代次的旧派发记录仍可核对直接前任。未取得有效证据时沿用 CloseQuery。
 
 协议 1 要求非零 snapshot_sequence。准备报告遵守 inventory snapshot_sequence，旧观察不覆盖当前状态；registration_ready 必须有非空 installed_registration 且 retiring_attempts=0。token 与 Registry 当前关系不符时不开放容量。普通 Heartbeat 的反向 inventory 核对保留同一门禁。Worker 本地注册请求序号不新增 wire 字段：单在途注册 future 保存其请求序号，安装时由本地 Worker 核验；请求超时后重试仍由原注册幂等合同处理。
 

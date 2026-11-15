@@ -1,5 +1,6 @@
 #include "cspark/cli/metadata_read_scope.hpp"
 #include "cspark/common/log_record.hpp"
+#include "cspark/common/wire_text.hpp"
 #include "../common/durable_metadata.hpp"
 #include <condition_variable>
 #include <fstream>
@@ -33,19 +34,20 @@ struct ReadState {
     std::map<std::string,Participant> workers;
 };
 std::string encode(const ReadState &s) {
-    std::ostringstream out;out<<"CSPARK_READ_SCOPE 3 "<<std::quoted(s.id)<<' '<<std::quoted(s.endpoint)<<' '
+    std::ostringstream out;out<<"CSPARK_READ_SCOPE 4 "<<std::quoted(s.id)<<' '<<std::quoted(s.endpoint)<<' '
         <<std::quoted(s.query)<<' '<<s.desired<<' '<<s.local_drained<<' '<<s.reads.size()<<'\n';
     for(const auto &r:s.reads) {metadata_table(out,r.table);out<<std::quoted(r.id)<<' '<<r.revision<<' '<<std::quoted(r.table_id)<<'\n';}
     out<<s.workers.size()<<'\n';
     for(const auto &item:s.workers) {const auto &p=item.second;out<<std::quoted(p.worker.endpoint.str())<<' '
         <<std::quoted(p.worker.incarnation)<<' '<<std::quoted(p.worker.registration)<<' '<<p.closed<<' '
-        <<std::quoted(p.worker.worker_id)<<' '<<std::quoted(p.worker.root_lock_identity)<<'\n';}
+        <<std::quoted(p.worker.worker_id)<<' '<<std::quoted(p.worker.root_lock_identity)<<' '
+        <<std::quoted(p.worker.boot_sequence_id)<<' '<<p.worker.boot_generation<<'\n';}
     return out.str();
 }
 ReadState decode(const std::string &bytes) {
     std::istringstream in(bytes);ReadState s;std::string tag;int version=0;size_t count=0;
     require(bool(in>>tag>>version>>std::quoted(s.id)>>std::quoted(s.endpoint)>>std::quoted(s.query)
-        >>s.desired>>s.local_drained>>count) && tag=="CSPARK_READ_SCOPE" && (version>=1 && version<=3) &&
+        >>s.desired>>s.local_drained>>count) && tag=="CSPARK_READ_SCOPE" && (version>=1 && version<=4) &&
         s.id.size()==32 && s.id.find_first_not_of("0123456789abcdef")==s.id.npos &&
         s.desired>=-1 && s.desired<=1 && count<=65536,"invalid read scope journal");
     for(size_t i=0;i<count;++i) {ReadEntry r;r.table=metadata_table(in);
@@ -59,6 +61,15 @@ ReadState decode(const std::string &bytes) {
         if (version >= 3)
             require(bool(in >> std::quoted(p.worker.worker_id) >> std::quoted(p.worker.root_lock_identity)),
                 "missing read participant root identity");
+        if (version >= 4) {
+            std::string generation;
+            require(bool(in >> std::quoted(p.worker.boot_sequence_id) >> generation),
+                "missing read participant boot generation");
+            p.worker.boot_generation = wire_text::integer(generation, UINT64_MAX);
+            require(p.worker.boot_sequence_id.empty() == (p.worker.boot_generation == 0) &&
+                (!p.worker.boot_generation || (!p.worker.root_lock_identity.empty() && !p.worker.worker_id.empty())),
+                "invalid read participant boot sequence");
+        }
         p.worker.endpoint=Endpoint::parse(endpoint);
         require(s.workers.emplace(worker_key(p.worker),std::move(p)).second,"duplicate read participant");}
     in>>std::ws;require(in.eof(),"trailing read scope journal data");return s;

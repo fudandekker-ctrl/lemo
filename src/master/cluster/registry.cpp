@@ -26,7 +26,8 @@ void compatible(const WorkerInventory &inventory, const std::string &id) {
         inventory.hash_semantics=="duckdb_hash_2_0_0" && inventory.task_result_protocol<=1 && inventory.task_definition_protocol<=1 && inventory.broadcast_metadata_protocol<=1 && inventory.result_archive_protocol<=1, "incompatible Worker identity/protocol/DuckDB/hash");
 }
 void require_same_capabilities(const WorkerInventory &old, const WorkerInventory &next) {
-    require(old.root_lock_identity==next.root_lock_identity && old.previous_incarnation==next.previous_incarnation,
+    require(old.root_lock_identity==next.root_lock_identity && old.previous_incarnation==next.previous_incarnation &&
+        old.boot_sequence_id==next.boot_sequence_id && old.boot_generation==next.boot_generation,
         "Worker restart evidence changed within incarnation");
     require(old.registration_protocol==next.registration_protocol,"Worker registration capability changed within incarnation");
     require(old.task_protocol==next.task_protocol && old.remote_protocol==next.remote_protocol &&
@@ -143,10 +144,17 @@ void ClusterRegistry::maintain() {
             const auto worker=found->second.worker;const auto query=found->second.query;
             const auto callbacks=found->second.confirmed;
             const auto successor = records_.find(worker.worker_id);
-            const bool replaced = successor != records_.end() && !worker.worker_id.empty() &&
-                !worker.root_lock_identity.empty() && successor->second.member.worker.incarnation != worker.incarnation &&
-                successor->second.member.inventory.root_lock_identity == worker.root_lock_identity &&
-                successor->second.member.inventory.previous_incarnation == worker.incarnation;
+            bool replaced = false;
+            if (successor != records_.end() && !worker.worker_id.empty() && !worker.root_lock_identity.empty()) {
+                const auto &member = successor->second.member;
+                const auto &inventory = member.inventory;
+                if (member.worker.incarnation != worker.incarnation &&
+                    inventory.root_lock_identity == worker.root_lock_identity) {
+                    replaced = worker.boot_generation ? inventory.boot_sequence_id == worker.boot_sequence_id &&
+                        inventory.boot_generation > worker.boot_generation :
+                        inventory.previous_incarnation == worker.incarnation;
+                }
+            }
             lock.unlock();size_t acknowledged=0;
             try {
                 const bool closed = replaced || NetworkClient(worker.endpoint,rpc_timeout_ms_).close_query(worker.incarnation,query);
@@ -309,6 +317,8 @@ std::string ClusterRegistry::register_worker(const std::string &id, const std::s
     }
     record.member.worker.slots=inventory.slots;
     record.member.worker.root_lock_identity=inventory.root_lock_identity;
+    record.member.worker.boot_sequence_id=inventory.boot_sequence_id;
+    record.member.worker.boot_generation=inventory.boot_generation;
     record.channel_peer=std::move(channel_peer);
     record.member.worker.task_status_updates=inventory.task_status_protocol==1;
     record.member.worker.task_protocol=inventory.task_protocol;

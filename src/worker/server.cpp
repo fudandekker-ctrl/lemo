@@ -131,21 +131,45 @@ std::string worker_root_lock_identity(const fs::path &root, int lock_fd, const s
              << lock.st_dev << ' ' << lock.st_ino << ' ' << worker_id;
     return fingerprint_bytes(identity.str()).sha256;
 }
-std::string persist_worker_incarnation(const fs::path &root, const std::string &lock_identity,
+struct WorkerBootRecord {
+    std::string previous_incarnation, sequence_id;
+    uint64_t generation;
+};
+
+WorkerBootRecord persist_worker_incarnation(const fs::path &root, const std::string &lock_identity,
     const std::string &session) {
     const auto path = root / "worker-incarnation";
-    std::string previous;
+    WorkerBootRecord record{{}, session, 1};
     if (fs::exists(fs::symlink_status(path))) {
         std::istringstream in(durable_metadata::read(path));
         std::string saved_identity, saved_session;
         require(bool(in >> saved_identity >> saved_session) &&
             saved_session.size() == 32 && saved_session.find_first_not_of("0123456789abcdef") == saved_session.npos,
             "invalid Worker incarnation journal");
+        std::string sequence_id;
+        uint64_t generation = 0;
+        in >> std::ws;
+        if (!in.eof()) {
+            std::string number;
+            require(bool(in >> sequence_id >> number) && sequence_id.size() == 32 &&
+                sequence_id.find_first_not_of("0123456789abcdef") == sequence_id.npos,
+                "invalid Worker boot sequence");
+            generation = wire_text::integer(number, UINT64_MAX);
+            require(generation != 0, "invalid Worker boot generation");
+        }
         wire_text::finish(in);
-        if (saved_identity == lock_identity && saved_session != session) previous = std::move(saved_session);
+        if (saved_identity == lock_identity && saved_session != session) {
+            record.previous_incarnation = std::move(saved_session);
+            if (generation) {
+                require(generation != UINT64_MAX, "Worker boot generation exhausted");
+                record.sequence_id = std::move(sequence_id);
+                record.generation = generation + 1;
+            }
+        }
     }
-    durable_metadata::write(path,lock_identity + ' ' + session + '\n');
-    return previous;
+    durable_metadata::write(path, lock_identity + ' ' + session + ' ' + record.sequence_id + ' ' +
+        std::to_string(record.generation) + '\n');
+    return record;
 }
 
 using FetchFailure = ShuffleFetchFailure;
@@ -189,7 +213,9 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         value.snapshot_sequence=++next_observation_sequence;
         value.worker_id=stable_worker_id; value.duckdb_version=DuckDBExecutor::version();
         value.root_lock_identity=root_lock_identity;
-        value.previous_incarnation=previous_incarnation;
+        value.previous_incarnation=boot_record.previous_incarnation;
+        value.boot_sequence_id=boot_record.sequence_id;
+        value.boot_generation=boot_record.generation;
         value.task_protocol=current_task_protocol; value.remote_protocol=14; value.scan_preparation_protocol=1; value.hash_semantics="duckdb_hash_2_0_0";
         value.slots=resources->slots_locked(); value.threads=resources->status_locked().effective.threads;
         value.memory_bytes=resources->status_locked().effective.memory_bytes;
@@ -214,7 +240,8 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     fs::path session_root;
     std::string session;
     std::string stable_worker_id, cluster_registration;
-    std::string root_lock_identity, previous_incarnation;
+    std::string root_lock_identity;
+    WorkerBootRecord boot_record{};
     struct PendingStatus { std::string registration; TaskStatusUpdate update; };
     std::map<std::string,PendingStatus> pending_status;
     using DefinitionCache=worker_detail::TaskMetadataCache<protobuf::CheckedTaskDefinition>;
@@ -300,7 +327,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         try {
             auto identity = worker_root_lock_identity(root,root_lock.fd,stable_worker_id);
             if (!identity.empty()) {
-                previous_incarnation = persist_worker_incarnation(root,identity,session);
+                boot_record = persist_worker_incarnation(root,identity,session);
                 root_lock_identity = std::move(identity);
             }
         } catch (const std::exception &error) {

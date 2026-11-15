@@ -436,6 +436,7 @@ def main():
                 old_id, old_incarnation = identity(logs[-1])
                 original_inventory = inventory(worker_endpoint,old_incarnation)
                 assert len(original_inventory.root_lock_identity) == 64 and not original_inventory.previous_incarnation
+                assert len(original_inventory.boot_sequence_id) == 32 and original_inventory.boot_generation == 1
                 root_identity = file_identity(worker_root)
                 lock_identity = file_identity(worker_root / 'worker.lock')
                 assert (worker_root / 'worker.id').read_text().strip() == old_id and lock_is_held(worker_root)
@@ -471,6 +472,8 @@ def main():
                 assert len(other_inventory.root_lock_identity) == 64
                 assert other_inventory.root_lock_identity != original_inventory.root_lock_identity
                 assert not other_inventory.previous_incarnation
+                assert other_inventory.boot_sequence_id != original_inventory.boot_sequence_id
+                assert other_inventory.boot_generation == 1
                 assert lock_is_held(other_root) and not lock_is_held(worker_root)
                 old_instance_rejected(other_endpoint)
                 time.sleep(4)
@@ -480,6 +483,24 @@ def main():
                 # The same stable ID can move endpoints once the copied root's lease expires.
                 time.sleep(3)
 
+                # B persists a boot generation but cannot register: this address has no Cluster RPC server.
+                with socket.socket() as blocked:
+                    blocked.bind(('127.0.0.1', 0))
+                    blocked.listen()
+                    unreachable = f'127.0.0.1:{blocked.getsockname()[1]}'
+                    middle, middle_endpoint = start([binary, 'join-worker', unreachable, '127.0.0.1:0',
+                                                      worker_root, '--heartbeat-ms', '500'], 'worker', worker_env)
+                    middle_id, middle_incarnation = identity(logs[-1])
+                    middle_inventory = inventory(middle_endpoint, middle_incarnation)
+                    assert middle_id == old_id and lock_is_held(worker_root)
+                    assert middle_inventory.root_lock_identity == original_inventory.root_lock_identity
+                    assert middle_inventory.previous_incarnation == old_incarnation
+                    assert middle_inventory.boot_sequence_id == original_inventory.boot_sequence_id
+                    assert middle_inventory.boot_generation == original_inventory.boot_generation + 1
+                    middle.kill()
+                    middle.wait(timeout=10)
+                assert not lock_is_held(worker_root)
+
                 successor, next_endpoint, (next_id, next_incarnation) = restart_worker(worker_root, '127.0.0.1:0')
                 assert next_endpoint != worker_endpoint
                 assert successor.poll() is None and next_id == old_id and next_incarnation != old_incarnation
@@ -487,7 +508,9 @@ def main():
                 assert file_identity(worker_root / 'worker.lock') == lock_identity and lock_is_held(worker_root)
                 successor_inventory = inventory(next_endpoint,next_incarnation)
                 assert successor_inventory.root_lock_identity == original_inventory.root_lock_identity
-                assert successor_inventory.previous_incarnation == old_incarnation
+                assert successor_inventory.previous_incarnation == middle_incarnation
+                assert successor_inventory.boot_sequence_id == original_inventory.boot_sequence_id
+                assert successor_inventory.boot_generation == original_inventory.boot_generation + 2
                 old_instance_rejected(next_endpoint)
                 deadline = time.monotonic() + 45
                 while True:
@@ -506,7 +529,10 @@ def main():
                 assert current() == committed and operations() == records
                 (root / 'result.json').write_text(json.dumps(dict(
                     status='passed', same_root_lock_proof=True, stable_worker_id=old_id,
-                    original_incarnation=old_incarnation, successor_incarnation=next_incarnation,
+                    original_incarnation=old_incarnation, intermediate_incarnation=middle_incarnation,
+                    successor_incarnation=next_incarnation,
+                    boot_generations=[original_inventory.boot_generation, middle_inventory.boot_generation,
+                                      successor_inventory.boot_generation],
                     different_root_cannot_confirm=True, registry_consumes_proof=True,
                     adjudication_initiated_by='automatic scheduler', original_operation=write.operation,
                     replacement_operation=records[-1][0], single_publication=True, rows_preserved=True,

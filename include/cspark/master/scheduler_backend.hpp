@@ -24,8 +24,9 @@ struct SchedulingNode {
     uint32_t task_definition_protocol = 0;
     uint32_t broadcast_metadata_protocol = 0;
     uint32_t remote_protocol = 0;
-    std::string root_lock_identity;
-    SchedulingWorker descriptor() const { return {endpoint, incarnation, registration, slots, task_status_updates, task_protocol, worker_id, scan_preparation_protocol, task_result_protocol, task_definition_protocol, broadcast_metadata_protocol, remote_protocol, root_lock_identity}; }
+    std::string root_lock_identity = {}, boot_sequence_id = {};
+    uint64_t boot_generation = 0;
+    SchedulingWorker descriptor() const { return {endpoint, incarnation, registration, slots, task_status_updates, task_protocol, worker_id, scan_preparation_protocol, task_result_protocol, task_definition_protocol, broadcast_metadata_protocol, remote_protocol, root_lock_identity, boot_sequence_id, boot_generation}; }
 };
 // Spark SchedulerBackend boundary: membership/offers and task transport, without
 // TaskSet policy. Called by the owning scheduler's event pump and cleanup.
