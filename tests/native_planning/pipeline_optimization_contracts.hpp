@@ -1839,6 +1839,120 @@ void verify_adaptive_output_port_domains(const TableCatalog &tables) {
     }
     check(covered>=2 && nonzero,"multi-output AQE fixture did not cover both output ports");
 }
+void verify_non_equi_adaptive_split(TableCatalog tables, const fs::path &root,
+    WorkerServer &first, WorkerServer &second, DuckDBExecutor &db) {
+    auto query = test::join_query_fixture(tables, "l", "r");
+    query.native_blocks[0].joins.back().condition = comparison_expression("<>",
+        test::query_column(query,1,"k"), test::query_column(query,2,"k"));
+    NativePlanningOptions compile;
+    compile.auto_broadcast = false;
+    const auto program = compile_native_query(query, tables, 3, compile);
+    const auto found = std::find_if(program.stages.begin(), program.stages.end(), [&](const auto &stage) {
+        const auto it = program.adaptive->regions.find(stage.id);
+        return it != program.adaptive->regions.end() && bool(it->second.cartesian_ports);
+    });
+    check(found != program.stages.end() && program.adaptive->regions.count(found->id),
+        "Cartesian AQE region missing");
+    // A logical parent partition can already consist of multiple selected
+    // blocks. Combine the complete domains into one pair to exercise that path.
+    auto plan = static_cast<const ExecutionPlan &>(program);
+    auto &sink = *std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) {return s.id == found->id;});
+    if (plan.result_stage != sink.id) {
+        // Keep the proof focused on the two input domains and the Join output.
+        plan.result_stage = sink.id;
+        plan.result_port = sink.tasks.front().output_ports.front().port;
+        plan.stages.erase(std::remove_if(plan.stages.begin(),plan.stages.end(),
+            [&](const auto &s) {return s.id > found->id;}),plan.stages.end());
+    }
+    auto &join = *std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) {return s.id == found->id;});
+    auto combined = join.tasks.front();
+    combined.inputs.clear();
+    Materialization inputs[2];
+    for (size_t side = 0; side < 2; ++side) {
+        auto &port = combined.input_ports.at(side);
+        port.inputs.clear();
+        std::map<std::tuple<uint32_t,uint32_t,uint32_t,uint32_t>,PlanInput> unique;
+        for (const auto &task : join.tasks) {
+            const auto &read = *std::find_if(task.input_ports.begin(),task.input_ports.end(),
+                [&](const auto &p) {return p.port == port.port;});
+            for (auto i : read.inputs) {
+                const auto &input = task.inputs.at(i);
+                check(input.producer && !input.shuffle,"expected directly named pair blocks");
+                const auto &ref = *input.producer;
+                unique.emplace(std::make_tuple(ref.stage_id,ref.task_id,ref.port,ref.partition),input);
+            }
+        }
+        for (const auto &entry : unique) {
+            port.inputs.push_back(combined.inputs.size());
+            combined.inputs.push_back(entry.second);
+        }
+    }
+    join.tasks = {std::move(combined)};
+    join.shuffle_reads.clear();
+    join.physical_read.reset();
+    validate_plan(plan);
+    const std::string query_id = "non-equi-adaptive";
+    const auto digest = fingerprint_bytes(encode_plan(plan,query_id)).sha256;
+    for (size_t side = 0; side < 2; ++side) {
+        const auto parent = join.tasks.front().inputs.at(join.tasks.front().input_ports.at(side).inputs.front()).producer->stage_id;
+        const auto &producer = *std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id == parent;});
+        std::vector<ResultManifest> selected;
+        for (const auto &task : producer.tasks) {
+            ResultManifest manifest{{query_id,parent,task.id,0},{}};
+            for (const auto &port : task.output_ports) for (uint32_t bucket=0;bucket<port.buckets;++bucket)
+                manifest.outputs.push_back({bucket, "/tmp/non-equi-adaptive-" +
+                    std::to_string(parent) + "-" + std::to_string(task.id) + "-" +
+                    std::to_string(port.port) + "-" + std::to_string(bucket), 10, 10, port.port});
+            inputs[side].blocks.producers.push_back(std::make_shared<const ResultManifest>(manifest));
+            selected.push_back(std::move(manifest));
+        }
+        inputs[side].generation=1;
+        inputs[side].statistics=summarize_stage(plan,query_id,digest,parent,selected);
+    }
+    AdaptiveOptimizationOptions rules;
+    rules.non_equi_target_pairs=100;
+    const auto decide = [&] {return replan_physical_stage(*program.adaptive,plan,join.id,inputs[0],inputs[1],rules);};
+    check(!decide(),"disabled Cartesian AQE selected a split");
+    set_adaptive_rule(rules,"non-equi-split",true);
+    const auto decision = decide();
+    check(decision && decision->rule == AdaptiveRule::NonEquiSplit,"hot Cartesian pair did not split");
+    const auto &revised = *std::find_if(decision->plan.stages.begin(),decision->plan.stages.end(),
+        [&](const auto &s){return s.id == join.id;});
+    check(revised.tasks.size() == 2 && same_native_task_fragment(*revised.native_fragment,*join.native_fragment),
+        "Cartesian split changed computation or pair count");
+    validate_plan(decision->plan);
+    rules.non_equi_target_pairs=99;
+    check(!decide(),"Cartesian AQE split an indivisible block");
+
+    CompiledQuery execution(plan);
+    execution.adaptive = program.adaptive;
+    decltype(rows(db, "")) expected;
+    size_t original_tasks = 0;
+    for (bool enabled : {false,true}) {
+        NetworkOptions runtime;
+        runtime.aqe_rules.non_equi_split = enabled;
+        runtime.aqe_rules.non_equi_target_pairs = 16;
+        std::set<uint32_t> tasks;
+        SchedulingHooks hooks;
+        hooks.reserve = [&](const SchedulingWorker &, const TaskIdentity &task) {
+            if (task.stage_id == join.id) tasks.insert(task.task_id);
+            return true;
+        };
+        test::RegisteredCoordinator coordinator(root / (enabled ? "non-equi-aqe-on" : "non-equi-aqe-off"),
+            {first.endpoint(),second.endpoint()}, runtime, hooks);
+        const auto result = coordinator.execute(execution);
+        auto actual = rows(db,"SELECT * FROM read_parquet("+sql_string(result.string())+")");
+        std::sort(actual.begin(), actual.end());
+        if (!enabled) {
+            original_tasks = tasks.size();
+            expected = std::move(actual);
+        } else {
+            check(actual == expected && !expected.empty(), "Cartesian AQE changed the result bag");
+            check(tasks.size() > original_tasks, "Cartesian AQE did not dispatch the revised tasks");
+        }
+    }
+}
+
 void verify_partition_pair_proofs(TableCatalog tables) {
     tables.at("l").files=std::vector<fs::path>(4,tables.at("l").files.front());
     tables.at("r").files=std::vector<fs::path>(4,tables.at("r").files.front());

@@ -68,7 +68,7 @@ bool run_cluster_cli(int argc,char **argv) {
     const std::string command=argv[1];
     if (command=="coordinator-serve") {
         (void)cspark::query_result_storage_root();
-        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --shared-table NAME=FILE | --object-table NAME=URI | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--managed-namespace PG_SCHEMA=CATALOG.NAMESPACE] [--join-strategy auto|shuffle|broadcast-right] [--exchange-reuse on|off] [--reuse-hash-partitioning on|off] [--auto-broadcast on|off] [--auto-broadcast-threshold-bytes N] [--non-equi-broadcast-max-rows N] [--aqe on|off] [--aqe-rule NAME=on|off] [--result-retain-concurrency 1..4] [--task-result-metadata on|off] [--task-definition-reuse on|off] [--broadcast-metadata-reuse on|off]");
+        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --shared-table NAME=FILE | --object-table NAME=URI | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--managed-namespace PG_SCHEMA=CATALOG.NAMESPACE] [--join-strategy auto|shuffle|broadcast-right] [--exchange-reuse on|off] [--reuse-hash-partitioning on|off] [--auto-broadcast on|off] [--auto-broadcast-threshold-bytes N] [--non-equi-broadcast-max-rows N] [--aqe on|off] [--aqe-rule NAME=on|off] [--aqe-non-equi-target-pairs N] [--result-retain-concurrency 1..4] [--task-result-metadata on|off] [--task-definition-reuse on|off] [--broadcast-metadata-reuse on|off]");
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
         cspark::NetworkOptions execution_options;int member_lease_ms=60000;
         cspark::NativeOptimizerOptions native_optimizer;
@@ -125,6 +125,13 @@ bool run_cluster_cli(int argc,char **argv) {
                 throw std::invalid_argument("--aqe-rule requires NAME=on|off");
             cspark::set_adaptive_rule(execution_options.aqe_rules, value.substr(0,equal), value.substr(equal+1)=="on");
         }
+            else if(option=="--aqe-non-equi-target-pairs") {
+                auto &target = execution_options.aqe_rules.non_equi_target_pairs;
+                const auto end = value.data() + value.size();
+                const auto parsed = std::from_chars(value.data(), end, target);
+                require(parsed.ec == std::errc{} && parsed.ptr == end && target,
+                    "--aqe-non-equi-target-pairs requires a positive integer");
+            }
             else if(option=="--aqe"){require(value=="on" || value=="off","--aqe requires on or off");execution_options.aqe_enabled=value=="on";}
             else if(option=="--catalog" || option=="--metadata") {
                 require(!catalog_endpoint, "choose exactly one --catalog or --metadata endpoint");

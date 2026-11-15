@@ -626,6 +626,15 @@ struct NetworkCoordinator::Impl {
 
             });
 
+            if (decision->rule == AdaptiveRule::NonEquiSplit) capture_log([&] {
+                LogRecord record("master", "coordinator", "INFO", "adaptive_non_equi_split");
+                record.context(query_context()).field("stage_id", id)
+                    .field("original_tasks", find_stage(id).tasks.size())
+                    .field("revised_tasks", std::find_if(next_plan->plan().stages.begin(),
+                        next_plan->plan().stages.end(), [&](const auto &s) { return s.id == id; })->tasks.size())
+                    .field("target_pairs", adaptive_rules.non_equi_target_pairs);
+                diagnostics->events.append(log_message(std::move(record)));
+            });
             active_plan.swap(next_plan);
             task_bases.swap(candidate_bases); // In-flight Tasks retain their previous immutable bases.
 

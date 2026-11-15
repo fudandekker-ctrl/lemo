@@ -10,7 +10,7 @@
 #include <iomanip>
 
 namespace cspark {
-enum class AdaptiveRule { None, Coalesce, Broadcast, Skew };
+enum class AdaptiveRule { None, Coalesce, Broadcast, Skew, NonEquiSplit };
 enum class AdaptiveCandidateResult { Disabled, NoCandidate, Selected, NotReached };
 struct AdaptiveDecisionDiagnostic {
     uint32_t stage = 0;

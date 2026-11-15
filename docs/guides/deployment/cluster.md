@@ -119,7 +119,8 @@ cluster-result 仅在查询成功后取回结果，并核对大小/SHA-256；acc
 - `--native-optimizer-rule runtime-filter=on|off` 独立控制小广播键域到原始扫描的可选过滤，默认 `on`；关闭不安装准备附件或增加等待，业务 Stage/Task 图保持不变。首期只有同类型有符号整数 Inner 等值键，单跳有限等待100ms、多跳按链深最多1000ms，小输入实际传输上限1MiB；不支持或准备不可用则走原路径。具体准入、资源成本和验证边界见[可选扫描准备](../../design/distributed-execution.md#可选扫描准备与-runtime-filter)。
 - `--native-optimizer-rule NAME=on|off` 控制原生规划使用的 DuckDB 优化规则及 cspark 分布式候选规则；未知名称或非法值拒绝。`distributed-topn=off` 关闭局部 TopN 候选，保留完整全局 TopN，独立于内核 `top-n` 改写。`window-group-limit=off` 关闭安全排名上界的局部候选裁剪，保留原完整域 Window；准入和边界见[窗口合同](../../work-items/native-window.md#windowgrouplimit-的候选裁剪合同)。`closed-input-pushdown=off` 关闭有限求值域内安全过滤/投影的输入前置，保留原保守闭合域。`distributed-grouping-sets=off` 保留原生级联分组路径；`in-clause=on` 恢复节点内 IN→MARK 改写。两者默认采用分布式适配，合同见[优化器参考](../../reference/optimizer-framework.md#分布式-grouping-sets-与-in-表达式)。规则范围见[原生规划设计](../../design/duckdb-distributed-planning.md)。
 - `--join-strategy auto|shuffle|broadcast-right` 指定原生 Join 策略；具体适用条件见[Join 策略工作项](../../work-items/native-join-strategies.md)。
-- <a id="aqe-rule-documentation-drift"></a>`--aqe on|off` 控制运行时 AQE，默认开启；`--aqe-rule coalesce=off`、`--aqe-rule broadcast=off`、`--aqe-rule skew=off` 分别关闭合并、动态广播、热点拆分，三者默认开启。规则只接受 `coalesce`、`broadcast`、`skew`，值只接受 `on|off`；`avoid-sparse-broadcast` 等其他名称拒绝。
+- <a id="aqe-rule-documentation-drift"></a>`--aqe on|off` 控制运行时 AQE，默认开启；`--aqe-rule coalesce=off`、`--aqe-rule broadcast=off`、`--aqe-rule skew=off` 分别关闭合并、动态广播、热点拆分，三者默认开启。规则只接受 `coalesce`、`broadcast`、`skew`、`non-equi-split`，值只接受 `on|off`；`avoid-sparse-broadcast` 等其他名称拒绝。
+- `--aqe-rule non-equi-split=on|off` 控制纯非等值配对的运行时拆分，默认关闭。`--aqe-non-equi-target-pairs N` 设置正整数候选行对目标，默认 100000000，仅在规则开启时使用。此值尚未做生产校准。
 - 普通 SQL 主链路接通兼容读取组 coalesce，以及有冻结物理/原生证明的 Join 动态广播和热点拆分；显式 Shuffle 仅禁止动态广播。总开关关闭保持合法初始任务域，单条规则关闭仍允许其他规则独立选择。边界见[物理读取修订](../../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)。
 
 

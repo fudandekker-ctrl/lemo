@@ -74,7 +74,8 @@ std::optional<AdaptivePlanRevision> AdaptivePlanState::select_and_append(const E
         return {};
     }
     computations_.clear();
-    if(decision->rule!=AdaptiveRule::Coalesce)computations_.push_back(decision->consumer_stage);
+    if(decision->rule==AdaptiveRule::Broadcast || decision->rule==AdaptiveRule::Skew)
+        computations_.push_back(decision->consumer_stage);
     previous_state_=current_state_;current_state_=decision->snapshot;bytes_+=payload_size;++revisions_;
     return candidate;
 }

@@ -3264,7 +3264,7 @@ int main(int argc,char **argv) {
         if((argc==2 && std::string(argv[1])=="--optimizations-only") ||
             (argc==3 && std::string(argv[1])=="--optimization-group")) {
             const std::string group=argc==3 ? argv[2] : "pipelines";
-            if(group!="runtime-filter" && group!="reuse" && group!="adaptive" && group!="adaptive-skew" && group!="pipelines")
+            if(group!="runtime-filter" && group!="reuse" && group!="adaptive" && group!="adaptive-skew" && group!="adaptive-non-equi" && group!="pipelines")
                 throw std::invalid_argument("unknown optimization group");
             auto empty=TableDefinition({},schema);empty.empty_source=true;
             tables.emplace("empty",empty);
@@ -3288,6 +3288,8 @@ int main(int argc,char **argv) {
                     verify_broadcast_hash_retention(tables,root,first,second,db,left);
                 } else if(group=="adaptive-skew") {
                     verify_runtime_skew(root,first,second,db);
+                } else if(group=="adaptive-non-equi") {
+                    verify_non_equi_adaptive_split(tables,root,first,second,db);
                 } else if(group=="adaptive") {
                     verify_partition_pair_proofs(tables);
                     verify_runtime_physical_join(tables,root,first,second,db,left);

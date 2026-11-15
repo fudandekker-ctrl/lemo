@@ -1,6 +1,8 @@
 #include "cspark/master/planning.hpp"
 #include "cspark/plan/shared_shuffle.hpp"
 #include <algorithm>
+#include <cmath>
+#include "cspark/plan/capacity.hpp"
 #include <stdexcept>
 #include <tuple>
 
@@ -102,6 +104,186 @@ bool candidate_fits(AdaptiveResultPlan &candidate, const ValidatedAdaptivePlan *
     catch(const PlanCapacityExceeded &) { return false; }
 }
 
+struct PairBlock {
+    PlanInput input;
+    uint64_t rows;
+};
+using PairBlocks = std::vector<PairBlock>;
+using PairGroups = std::vector<std::pair<size_t,size_t>>;
+
+PairGroups split_pair_blocks(const PairBlocks &blocks, uint64_t target) {
+    PairGroups groups;
+    size_t begin = 0;
+    uint64_t rows = 0;
+    for (size_t i = 0; i < blocks.size(); ++i) {
+        if (blocks[i].rows > target) return {};
+        if (blocks[i].rows > target - rows) {
+            groups.emplace_back(begin, i);
+            begin = i;
+            rows = 0;
+        }
+        rows += blocks[i].rows;
+    }
+    groups.emplace_back(begin, blocks.size());
+    return groups;
+}
+
+std::optional<AdaptiveResultPlan> split_cartesian_stage(const ExecutionPlan &plan, const PlanStage &sink,
+    const std::array<uint32_t,2> &ports,
+    const Materialization &left, const Materialization &right, const AdaptiveOptimizationOptions &options,
+    const ValidatedAdaptivePlan *validated) {
+    const auto target = options.non_equi_target_pairs;
+    if (!options.non_equi_split || !target || sink.tasks.empty() || sink.table_output ||
+        !sink.native_variants.empty()) return {};
+    if (left.statistics.query_id != right.statistics.query_id ||
+        left.statistics.plan_sha256 != right.statistics.plan_sha256 ||
+        left.statistics.stage_id == right.statistics.stage_id) return {};
+    checked_blocks(plan, left, validated);
+    checked_blocks(plan, right, validated);
+    std::map<Block, PartitionStatistics> stats;
+    for (const auto *source : {&left, &right}) for (const auto &block : source->blocks)
+        stats.emplace(Block{block.producer.stage_id, block.producer.task_id, block.output.port,
+            block.output.partition}, PartitionStatistics{block.output.rows, block.output.bytes});
+
+    const PlanShuffleDomains domains(plan);
+    struct Input {
+        PairBlocks blocks;
+        uint64_t rows = 0, bytes = 0;
+    };
+    using Domain = std::vector<Block>;
+    std::array<std::map<Domain,Input>,2> inputs;
+    struct Pair { const PlanTask *task; const Input *left; const Input *right; };
+    std::vector<Pair> pairs;
+    std::map<const Input *,uint64_t> max_right;
+    size_t references = 0;
+    bool hot = false;
+    for (const auto &task : sink.tasks) {
+        if (task.input_ports.size() != 2 || task.partition_id) return {};
+        const Input *sides[2]{};
+        for (size_t side = 0; side < 2; ++side) {
+            const auto port = std::find_if(task.input_ports.begin(), task.input_ports.end(),
+                [&](const auto &p) { return p.port == ports[side]; });
+            if (port == task.input_ports.end() || port->kind != PartitionReadKind::PartitionPairs ||
+                port->inputs.empty()) return {};
+            Domain key;
+            for (auto index : port->inputs) {
+                const auto &input = task.inputs.at(index);
+                if (!input.producer || input.empty || input.range || !input.uri.empty()) return {};
+                const auto count = input.shuffle ? domains.block_count(input) : 1;
+                if (count > 100000 - references) return {};
+                references += count;
+                const auto append = [&](const auto &ref) { key.push_back(identity(ref)); };
+                if (input.shuffle) domains.for_each_block(input, append);
+                else append(*input.producer);
+            }
+            auto [it, inserted] = inputs[side].try_emplace(std::move(key));
+            auto &value = it->second;
+            if (inserted) for (const auto &key : it->first) {
+                const auto found = stats.find(key);
+                if (found == stats.end()) return {};
+                const auto &[stage, map, port, bucket] = key;
+                PlanInput input;
+                input.producer = ProducerPartition{stage, map, bucket, port};
+                value.blocks.push_back({std::move(input), found->second.rows});
+                value.rows = add(value.rows, found->second.rows);
+                value.bytes = add(value.bytes, found->second.stored_bytes);
+            }
+            sides[side] = &value;
+        }
+        pairs.push_back({&task, sides[0], sides[1]});
+        auto &maximum = max_right[sides[0]];
+        maximum = std::max(maximum, sides[1]->rows);
+        hot |= sides[1]->rows && sides[0]->rows > target / sides[1]->rows;
+    }
+    if (!hot) return {};
+
+    // The validator requires each left group to be identical across its
+    // complete right domain. Size it once against its heaviest right partner.
+    struct Candidate {
+        std::vector<std::pair<PairGroups,PairGroups>> groups;
+        uint64_t replication = 0, tasks = 0;
+    };
+    std::optional<Candidate> best;
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        Candidate candidate;
+        size_t input_count = 0;
+        for (const auto &pair : pairs) {
+            const auto &l = *pair.left;
+            const auto &r = *pair.right;
+            const auto right_max = max_right.at(&l);
+            uint64_t left_target = l.rows;
+            if (right_max && l.rows > target / right_max) {
+                if (mode == 0) left_target = target / right_max;
+                if (mode == 2) {
+                    const auto balanced = std::sqrt(static_cast<long double>(target) * l.rows / right_max);
+                    if (balanced < static_cast<long double>(l.rows))
+                        left_target = std::max<uint64_t>(1, static_cast<uint64_t>(balanced));
+                }
+            }
+            auto a = split_pair_blocks(l.blocks, left_target);
+            if (a.empty()) break;
+            uint64_t heaviest = 0;
+            for (const auto &[begin,end] : a) {
+                uint64_t rows = 0;
+                for (size_t i = begin; i < end; ++i) rows += l.blocks[i].rows;
+                heaviest = std::max(heaviest, rows);
+            }
+            const auto right_target = mode == 0 || !heaviest ? r.rows : target / heaviest;
+            auto b = split_pair_blocks(r.blocks, right_target);
+            if (b.empty()) break;
+            const auto count = uint64_t(a.size()) * b.size();
+            if (count > max_execution_partitions - candidate.tasks) break;
+            const auto reads = uint64_t(l.blocks.size()) * b.size() + uint64_t(r.blocks.size()) * a.size();
+            if (reads > 100000 - input_count) break;
+            input_count += reads;
+            if (a.size() - 1 > options.replication_bytes / std::max<uint64_t>(1,r.bytes) ||
+                b.size() - 1 > options.replication_bytes / std::max<uint64_t>(1,l.bytes)) break;
+            const auto extra = add(r.bytes * (a.size() - 1), l.bytes * (b.size() - 1));
+            if (extra > options.replication_bytes - candidate.replication) break;
+            candidate.replication += extra;
+            candidate.tasks += count;
+            candidate.groups.emplace_back(std::move(a), std::move(b));
+        }
+        if (candidate.groups.size() == pairs.size() &&
+            (!best || std::tie(candidate.replication,candidate.tasks) < std::tie(best->replication,best->tasks)))
+            best = std::move(candidate);
+    }
+    if (!best || best->tasks <= sink.tasks.size()) return {};
+    AdaptiveResultPlan result{plan,left.statistics.stage_id,left.generation,left.statistics.query_id,
+        left.statistics.plan_sha256,left.statistics.selected,{},options.target_bytes,sink.id,{sink.id},
+        AdaptiveSourceBinding{right.statistics.stage_id,right.generation,right.statistics.selected}};
+    auto &updated = stage(result.plan,sink.id);
+    updated.tasks.clear();
+    updated.shuffle_reads.clear();
+    updated.physical_read.reset();
+    std::map<uint32_t,std::vector<uint32_t>> mapping;
+    for (size_t i = 0; i < pairs.size(); ++i) {
+        const auto &pair = pairs[i];
+        const auto &[left_groups,right_groups] = best->groups[i];
+        for (const auto &a : left_groups) for (const auto &b : right_groups) {
+            auto task = *pair.task;
+            task.id = updated.tasks.size();
+            task.inputs.clear();
+            for (auto &port : task.input_ports) {
+                port.inputs.clear();
+                const bool right_side = port.port == ports[1];
+                const auto &[begin,end] = right_side ? b : a;
+                const auto &blocks = right_side ? pair.right->blocks : pair.left->blocks;
+                if (end - begin > 10000 - task.inputs.size()) return {};
+                for (size_t j = begin; j < end; ++j) {
+                    port.inputs.push_back(task.inputs.size());
+                    task.inputs.push_back(blocks[j].input);
+                }
+            }
+            mapping[pair.task->id].push_back(task.id);
+            updated.tasks.push_back(std::move(task));
+        }
+    }
+    result.rule = AdaptiveRule::NonEquiSplit;
+    if (!rebind_consumers(plan,result,mapping) || !candidate_fits(result,validated)) return {};
+    return result;
+}
+
 }
 std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPlan &context,
     const ExecutionPlan &plan,uint32_t id,const Materialization &left,const Materialization &right,
@@ -109,11 +291,16 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
     require(options.target_bytes>0 && options.skew_factor>0 && options.broadcast_bytes<=uint64_t(INT64_MAX),"invalid adaptive physical policy");
     if (validated) require(validated->matches(plan,left.statistics.query_id),"physical AQE input differs from validated snapshot");
     const auto region=context.regions.find(id);
-    if(region==context.regions.end() || (!options.broadcast && !options.skew))return {};
+    if(region==context.regions.end())return {};
     const auto &sink=stage(plan,id);
     if(sink.table_output || sink.tasks.empty() || !sink.native_variants.empty() || !sink.native_fragment ||
        !same_native_task_fragment(*sink.native_fragment,region->second.original))return {};
-    const auto &request=region->second.request;
+    if (region->second.cartesian_ports) {
+        if (!options.non_equi_split) return {};
+        return split_cartesian_stage(plan, sink, *region->second.cartesian_ports, left, right, options, validated);
+    }
+    if ((!options.broadcast && !options.skew) || !region->second.request) return {};
+    const auto &request=*region->second.request;
     const auto *join=dynamic_cast<const physical::HashPartitionedJoinNode *>(request.selected_node.get());
     if(!join || join->parameters().keys.size()!=1 || sink.tasks.front().input_ports.size()!=2)return {};
     if(left.statistics.query_id!=right.statistics.query_id || left.statistics.plan_sha256!=right.statistics.plan_sha256)return {};

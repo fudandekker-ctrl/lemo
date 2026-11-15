@@ -10,6 +10,8 @@ struct AdaptiveOptimizationOptions {
     bool coalesce = true;
     bool broadcast = true;
     bool skew = true;
+    bool non_equi_split = false;
+    uint64_t non_equi_target_pairs = 100000000;
     uint64_t target_bytes = 64ULL * 1024 * 1024;
     // Planning capacity, supplied from the scheduler's live eligible registrations.
     // Busy slots still count; this is not a resource reservation or free-slot count.
@@ -23,6 +25,7 @@ inline void set_adaptive_rule(AdaptiveOptimizationOptions &options, const std::s
     if (name == "coalesce") options.coalesce = enabled;
     else if (name == "broadcast") options.broadcast = enabled;
     else if (name == "skew") options.skew = enabled;
+    else if (name == "non-equi-split") options.non_equi_split = enabled;
     else throw std::invalid_argument("unknown AQE rule: " + name);
 }
 } // namespace cspark

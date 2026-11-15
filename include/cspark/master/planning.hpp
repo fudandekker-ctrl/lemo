@@ -72,10 +72,11 @@ std::optional<AdaptiveResultPlan> select_adaptive_plan(const ExecutionPlan &plan
 // Frozen physical contracts and native regions outlive lowering. There is no
 // selected-output state here; every candidate consumes fresh live materializations.
 struct AdaptivePhysicalRegion {
-    physical::FragmentRequest request;
+    std::optional<physical::FragmentRequest> request; // Cartesian splits reuse the frozen fragment.
     NativeTaskFragment original;
     std::vector<NativeHashKey> keys;
     bool ordinary_join = false;
+    std::optional<std::array<uint32_t,2>> cartesian_ports = {};
 };
 struct AdaptivePhysicalPlan {
     std::shared_ptr<const physical::PreparedPhysicalPlan> prepared;

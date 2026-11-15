@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "cspark/master/adaptive_compilation.hpp"
 
 namespace cspark {
@@ -12,7 +13,38 @@ std::shared_ptr<const AdaptivePhysicalPlan> prepare_adaptive_physical_plan(
     std::map<physical::NodeId, physical::NativeFragmentFactory> encoders;
     for (const auto &stage : lowered.execution.stages) {
         if (!stage.native_fragment || !stage.native_variants.empty()) continue;
-        auto capability = callbacks.inspect(checked_stage_computation(stage,0));
+        const auto checked = checked_stage_computation(stage,0);
+        const auto &region = checked->region();
+        const auto &leaf = region ? region->nodes.front().fragment : *stage.native_fragment;
+        if (leaf.format_version == 53 && leaf.partition_pairs && leaf.partitioning.broadcast) {
+            const auto roles = *leaf.partitioning.broadcast;
+            std::array<uint32_t,2> ports{roles.probe_port, roles.build_port};
+            bool eligible = !region || (region->nodes.front().inputs.size() == 2 &&
+                region->outputs.size() <= 1);
+            if (region && eligible) {
+                for (auto &port : ports) {
+                    const auto &bindings = region->nodes.front().inputs;
+                    const auto found = std::find_if(bindings.begin(), bindings.end(),
+                        [&](const auto &input) { return input.port == port; });
+                    if (found == bindings.end() || !found->external || found->node || found->read_group) {
+                        eligible = false;
+                        break;
+                    }
+                    port = found->external;
+                }
+                for (size_t i = 1; i < region->nodes.size(); ++i) {
+                    const auto &node = region->nodes[i];
+                    eligible &= node.fragment.partitioning.scope == NativePartitionScope::RowLocal &&
+                        node.inputs.size() == 1 && node.inputs.front().node == i &&
+                        !node.inputs.front().external;
+                }
+            }
+            if (eligible)
+                context->regions.emplace(stage.id, AdaptivePhysicalRegion{
+                    {}, *stage.native_fragment, {}, false, ports});
+            continue;
+        }
+        auto capability = callbacks.inspect(checked);
         if (!capability) continue;
         const physical::FragmentRequest *request = nullptr;
         for (const auto &trace : lowered.traces) {
@@ -36,7 +68,8 @@ std::shared_ptr<const AdaptivePhysicalPlan> prepare_adaptive_physical_plan(
         return found == encoders.end() ? fallback(request) : found->second(request);
     };
     for (auto it = context->regions.begin(); it != context->regions.end();) {
-        const auto encoded = context->encode(it->second.request);
+        if (it->second.cartesian_ports) { ++it; continue; }
+        const auto encoded = context->encode(*it->second.request);
         if (!same_native_task_fragment(encoded.fragment, it->second.original))
             it = context->regions.erase(it);
         else ++it;
