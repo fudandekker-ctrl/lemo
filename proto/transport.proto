@@ -427,6 +427,15 @@ message MetadataAddColumnRequest {
   string expected_metadata = 4; int32 expected_schema_id = 5;
   string column_name = 6; DataType column_type = 7;
 }
+message MetadataRewriteOperationRequest {
+  MetadataTable table = 1;
+  string operation = 2;
+}
+message MetadataRewriteOperation {
+  string state = 1;
+  WriteResult receipt = 2;
+  string conflict = 3;
+}
 message MetadataRewritePreviewRequest {
   MetadataTable table = 1;
   optional sint64 partition = 2;
@@ -442,6 +451,8 @@ message MetadataRewritePreview {
   repeated MetadataRewriteCandidate files = 3;
 }
 service Metadata {
+  rpc GetRewriteOperation(.cspark.wire.MetadataRewriteOperationRequest) returns (.cspark.wire.MetadataRewriteOperation);
+  rpc ResumeRewriteOperation(.cspark.wire.MetadataRewriteOperationRequest) returns (.cspark.wire.MetadataRewriteOperation);
   rpc PreviewRewrite(.cspark.wire.MetadataRewritePreviewRequest) returns (.cspark.wire.MetadataRewritePreview);
   rpc LookupWriteReceipt(.cspark.wire.WriteReceiptRequest) returns (.cspark.wire.WriteReceiptResponse);
   rpc SchemaControl(.cspark.wire.SchemaControlRequest) returns (.cspark.wire.SchemaControlResponse);

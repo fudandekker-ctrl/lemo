@@ -257,6 +257,17 @@ bool run_metadata_cli(int argc, char **argv) {
         }
         std::cout<<'\n';return true;
     }
+    if (command == "metadata-rewrite-status" || command == "metadata-resume-rewrite") {
+        require(argc == 5, "metadata-rewrite-status|metadata-resume-rewrite ENDPOINT TABLE OPERATION");
+        const auto result = client.rewrite_operation(parse_table(argv[3]),argv[4],command == "metadata-resume-rewrite");
+        std::cout << "state=" << result.state;
+        if (result.state == "committed")
+            std::cout << " operation=" << argv[4] << " table_id=" << std::quoted(result.table_id)
+                << " metadata=" << std::quoted(result.metadata) << " rows=" << result.rows << " revision=" << result.revision;
+        if (!result.conflict.empty()) std::cout << " conflict=" << std::quoted(result.conflict);
+        std::cout << '\n';
+        return true;
+    }
     if (command == "metadata-preview-rewrite") {
         require(argc == 5, "metadata-preview-rewrite ENDPOINT TABLE BIGINT");
         const std::string value = argv[4];

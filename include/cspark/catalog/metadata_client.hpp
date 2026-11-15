@@ -124,6 +124,11 @@ MetadataRead metadata_read(std::istream &);
 // Trusted cluster protocol v1; each mutating call has an immutable operation ID.
 inline constexpr uint64_t metadata_rewrite_byte_limit = 64ULL * 1024 * 1024;
 inline constexpr size_t metadata_rewrite_file_limit = 32;
+struct MetadataRewriteOperation {
+    std::string state, conflict, table_id, metadata;
+    uint64_t rows = 0;
+    int64_t revision = 0;
+};
 struct MetadataRewriteCandidate {
     std::string path;
     uint64_t bytes = 0, rows = 0;
@@ -152,6 +157,7 @@ class MetadataClient {
     MetadataDropResult drop_table(const MetadataTable &, const std::string &operation,
         const std::string &expected_table_id, const std::string &expected_metadata, const std::string &mode);
     MetadataDropResult drop_table_status(const std::string &operation);
+    MetadataRewriteOperation rewrite_operation(const MetadataTable &, const std::string &operation, bool resume = false);
     MetadataRewritePreview preview_rewrite(const MetadataTable &, int64_t partition);
     MetadataExpirationPreview preview_expiration(const MetadataTable &, int64_t older_than_ms, int32_t retain_last);
     MetadataMaintenance expire_snapshots(const MetadataTable &, const std::string &operation,

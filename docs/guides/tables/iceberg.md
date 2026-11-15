@@ -125,6 +125,15 @@ cspark cluster-rewrite-files MASTER PRINCIPAL SOURCE OPERATION --preview rewrite
 
 预览从当前固定快照按文件大小、路径升序选择一个文件组，仅计入有数据且不带 delete files 的 Parquet 文件。单文件最多 32 MiB，整组 2 到 32 个文件、最多 64 MiB；凑不齐两个文件时返回空组。输出包含基准 metadata URI、快照绑定以及文件路径、大小和行数。预览不建立读取事务；执行用原绑定建立读取事务并提交原文件集。已过期的基准需重新预览，任何已被替换的输入文件会使操作冲突；期间追加的文件继续保留。
 
+单分区合并可以直接按表和操作 ID 查状态或恢复：
+
+```sh
+cspark metadata-rewrite-status METADATA CATALOG.NAMESPACE.TABLE OPERATION
+cspark metadata-resume-rewrite METADATA CATALOG.NAMESPACE.TABLE OPERATION
+```
+
+已登记操作返回 `preparing`、`ready`、`committing`、`committed`、`conflict` 或 `aborted`。未登记返回 `unknown`。恢复对已封存输出继续提交，对已提交操作返回原回执，对尚未封存的操作返回原状态。确认的冲突保留原因。重复提交复用操作 ID 会被拒绝，可用原 ID 查询。
+
 ### PG 单表 COW UPDATE
 
 `UPDATE business.orders SET amount = 0.00 WHERE user_id = 42` 沿用 COW DELETE 的单表、无分区、受管 Iceberg v2、可写 READ COMMITTED 自动提交和 BIGINT 等值范围。只允许给一个非谓词列赋类型匹配的常量。PG 检查目标列 UPDATE 和谓词列 SELECT 权限。

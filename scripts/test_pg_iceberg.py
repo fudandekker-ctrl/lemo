@@ -344,23 +344,56 @@ def main():
                 return Counter((row['user_id'], row['amount']) for row in
                                StaticTable.from_metadata(head).scan().to_arrow().to_pylist())
 
+            def operation_state(operation, method='GetRewriteOperation', ep=endpoint):
+                with channel(ep) as peer:
+                    return tm(peer, method, table=table, operation=operation)
+
             def rewrite_with_concurrent_write(operation, paths, concurrent_sql, lose_reply=False, options=rewrite_options):
                 nonlocal rewrite_gate
                 entered, release = Event(), Event()
                 rewrite_gate = operation, entered, release
-                with ThreadPoolExecutor(max_workers=1) as executor:
-                    args = rewrite_args(operation, [] if options and options[0] == "--preview" else paths, options)
-                    result = executor.submit(subprocess.run, list(map(str, args)), capture_output=True,
-                                             text=True, timeout=90)
-                    try:
-                        assert entered.wait(40), ('rewrite did not reach commit', result.result() if result.done() else operation)
-                        query(concurrent_sql)
-                        after_concurrent = head()
-                        faults['drop'] = lose_reply
-                    finally:
-                        rewrite_gate = None
-                        release.set()
-                    return result.result(), after_concurrent
+                args = rewrite_args(operation, [] if options and options[0] == '--preview' else paths, options)
+                disconnect = partition_rewrite and lose_reply
+                duplicate = None
+                try:
+                    with subprocess.Popen(list(map(str, args)), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
+                        try:
+                            assert entered.wait(40), ('rewrite did not reach commit', operation)
+                            if disconnect:
+                                assert operation_state(operation).state == 'ready'
+                                duplicate = subprocess.Popen(list(map(str, args)), stdout=subprocess.PIPE,
+                                                             stderr=subprocess.PIPE, text=True)
+                                assert duplicate.stdout.readline().startswith('accepted query_id=')
+                            query(concurrent_sql)
+                            after_concurrent = head()
+                            faults['drop'] = lose_reply
+                            if disconnect:
+                                process.kill()
+                        finally:
+                            rewrite_gate = None
+                            release.set()
+                        stdout, stderr = process.communicate(timeout=90)
+                        result = subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
+                    if disconnect:
+                        _, duplicate_error = duplicate.communicate(timeout=30)
+                        assert duplicate.returncode != 0 and 'operation reused' in duplicate_error, duplicate_error
+                        deadline = time.monotonic() + 30
+                        while True:
+                            status = operation_state(operation)
+                            if status.state == 'committed' and faults['lost']:
+                                break
+                            assert time.monotonic() < deadline, status
+                            time.sleep(.05)
+                        different_paths = sorted(files_at(head(), 1))[:2]
+                        different = subprocess.run(list(map(str, rewrite_args(operation, different_paths))),
+                                                   capture_output=True, text=True, timeout=30)
+                        assert different.returncode != 0 and any(reason in different.stderr for reason in
+                            ('operation reused', 'metadata handoff record changed')), different
+                finally:
+                    if duplicate is not None and duplicate.poll() is None:
+                        duplicate.kill()
+                        duplicate.communicate()
+                return result, after_concurrent
 
             query(load + ' WHERE user_id = 1' if partition_rewrite else load)
             query(load + ' WHERE user_id = 1')
@@ -415,8 +448,13 @@ def main():
                         'compact-with-append', inputs, load +
                         (' WHERE user_id IS NOT NULL' if partition_rewrite else ' WHERE user_id = 2'),
                         lose_reply=True, options=['--preview', plan_path] if partition_rewrite else rewrite_options)
-                    assert result.returncode == 0 and faults['lost'] and rewrite_receipt, result
-                    assert ('rows=2' if partition_rewrite else 'rows=4') in result.stdout, result
+                    assert faults['lost'] and rewrite_receipt, result
+                    if partition_rewrite:
+                        assert result.returncode < 0, result
+                        original_status = operation_state('compact-with-append')
+                        assert original_status.state == 'committed' and original_status.receipt.rows == 2
+                    else:
+                        assert result.returncode == 0 and 'rows=4' in result.stdout, result
                     committed = head()
                     appended_paths = files_at(appended) - files_at(pre_submit if partition_rewrite else original)
                     assert len(appended_paths) == (2 if partition_rewrite else 1)
@@ -450,6 +488,22 @@ def main():
                 assert head() == after_update
                 stale_job = root / 'master/metadata-writes/compact-stale-preview'
                 assert not (stale_job / 'metadata-selected.txt').exists()
+                for operation in ('compact-replaced-input', 'compact-stale-preview'):
+                    status = operation_state(operation)
+                    assert status.state == 'conflict' and status.conflict, status
+                assert operation_state('compact-never-submitted').state == 'unknown'
+                query(load + ' WHERE user_id = 1')
+                after_update = head()
+                recovery_inputs = files_at(after_update, 1)
+                assert len(recovery_inputs) == 2
+                faults['fail'] = 'CommitWrite'
+                try:
+                    pending_args = rewrite_args('compact-ready-to-resume', recovery_inputs)
+                    pending = subprocess.run(list(map(str, pending_args)), capture_output=True, text=True, timeout=45)
+                    assert pending.returncode != 0 and '08007' in pending.stderr, pending
+                finally:
+                    faults['fail'] = None
+                assert operation_state('compact-ready-to-resume').state == 'ready' and head() == after_update
 
             service.kill()
             service.wait(timeout=10)
@@ -462,6 +516,20 @@ def main():
             journal = root / 'master/metadata-writes' / request.operation
             assert run([binary, 'metadata-resume-job', recovered_endpoint, journal]).strip() == 'committed metadata=' + committed
             assert head() == after_update
+            if partition_rewrite:
+                assert operation_state(request.operation, ep=recovered_endpoint) == original_status
+                assert operation_state(request.operation, 'ResumeRewriteOperation', recovered_endpoint) == original_status
+                assert operation_state('compact-replaced-input', ep=recovered_endpoint).state == 'conflict'
+                resumed = operation_state('compact-ready-to-resume', 'ResumeRewriteOperation', recovered_endpoint)
+                assert resumed.state == 'committed' and resumed.receipt.rows == 2, resumed
+                assert resumed.receipt.metadata == head() and head() != after_update
+                assert rows_at(head()) == rows_at(after_update)
+                assert not recovery_inputs & files_at(head())
+                assert operation_state('compact-ready-to-resume', 'ResumeRewriteOperation', recovered_endpoint) == resumed
+                assert head() == resumed.receipt.metadata
+                for command in ('metadata-rewrite-status', 'metadata-resume-rewrite'):
+                    output = run([binary, command, recovered_endpoint, f'local.default.{name}', request.operation])
+                    assert 'state=committed' in output and original_status.receipt.metadata in output
 
             result = dict(status='passed', old_files=len(files_at(appended)), new_files=len(final_paths),
                           rows_preserved=True, duplicate_preserved=True, concurrent_append_preserved=True,
@@ -469,7 +537,10 @@ def main():
             if partition_rewrite:
                 result.update(cross_partition_rejected=True, missing_partition_rejected=True,
                               same_partition_append_preserved=True, other_partition_append_preserved=True,
-                              preview_stable=True, preview_base_preserved=True, stale_preview_rejected=True)
+                              preview_stable=True, preview_base_preserved=True, stale_preview_rejected=True,
+                              duplicate_operation_rejected=True, different_selection_rejected=True,
+                              disconnected_client_receipt=True, conflict_status_persisted=True,
+                              sealed_rewrite_resumed_by_id=True)
             (root / 'result.json').write_text(json.dumps(result, indent=2))
             return
         if overwrite_case:

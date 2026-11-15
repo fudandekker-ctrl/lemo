@@ -1191,6 +1191,19 @@ struct Service::Impl : wire::Metadata::CallbackService {
         cleanup_validation(w,files);
         return committed_result(w.table,ctx,s,*result);
     }
+    MetadataRead publish_write(const MetadataWrite &w, const std::shared_ptr<SqliteStore> &s,
+        const CommitContext &ctx, const std::shared_ptr<Warehouse> &storage) {
+        try {
+            return commit(w,s,ctx,storage);
+        } catch (const MetadataError &error) {
+            if (w.rewrite_partition && error.code == MetadataErrorCode::Conflict && !take(s->receipt(ctx))) {
+                take(s->reconcile_unpublished(ctx));
+                take(s->abort_write(ctx,true,std::string_view(error.what()).substr(0,4096)));
+                cleanup_validation(w,s);
+            }
+            throw;
+        }
+    }
     void reclaim_aborted_object(const SqliteStore::Object &object,
                                 const std::shared_ptr<SqliteStore> &s,
                                 const std::shared_ptr<Warehouse> &storage) {
@@ -1325,8 +1338,15 @@ struct Service::Impl : wire::Metadata::CallbackService {
             const auto target = validate_target(w, s, storage);
             if (!w.rewrite_files.empty()) {
                 (void)rewrite_inputs(w, target.base);
-                if (target.base->metadata()->current_snapshot_id != target.current->metadata()->current_snapshot_id)
-                    (void)rewrite_inputs(w, target.current, true);
+                if (target.base->metadata()->current_snapshot_id != target.current->metadata()->current_snapshot_id) {
+                    try {
+                        (void)rewrite_inputs(w, target.current, true);
+                    } catch (const MetadataError &error) {
+                        if (w.rewrite_partition && error.code == MetadataErrorCode::Conflict)
+                            take(s->abort_write(ctx,true,std::string_view(error.what()).substr(0,4096),w.base_metadata));
+                        throw;
+                    }
+                }
             }
             take(s->begin_write(ctx, w.base_metadata));
             return response;
@@ -1459,7 +1479,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             response.state=take(s->write_state(ctx));return response;
         }
         if (verb == "commit") {
-            response.read=commit(w,s,ctx,storage);return response;
+            response.read=publish_write(w,s,ctx,storage);return response;
         }
         if (verb == "abort" || verb == "reclaim") {
             take(s->reconcile_unpublished(ctx));
@@ -2205,6 +2225,72 @@ struct Service::Impl : wire::Metadata::CallbackService {
             auto job=take(s->drop_job(request->operation()));
             if(!job)throw MetadataError(MetadataErrorCode::NotFound,"drop operation not found");drop_response(*job,response);
         });},RpcDispatch::Control);
+    }
+    void rewrite_operation(const wire::MetadataRewriteOperationRequest &request, wire::MetadataRewriteOperation &response,
+        bool resume) {
+        std::shared_lock catalog_guard(catalog_changes);
+        require(request.ByteSizeLong() <= 16384, "rewrite operation request too large");
+        const auto t = protobuf::from_wire(request.table());
+        table_identifier(t);
+        identifier(request.operation());
+        if (router->external(t.catalog) || !manager->get(t.catalog).managed)
+            throw MetadataError(MetadataErrorCode::Unsupported, "rewrite operation requires a managed internal table");
+        auto mutex = table_lock(t);
+        std::unique_lock<std::shared_mutex> write_lock(*mutex,std::defer_lock);
+        std::shared_lock<std::shared_mutex> read_lock(*mutex,std::defer_lock);
+        if (resume) write_lock.lock();
+        else read_lock.lock();
+        auto s = store(t);
+        auto row = take(s->lookup_rewrite(t.ns,t.name,request.operation()));
+        if (!row) { response.set_state("unknown"); return; }
+        if (resume && (row->state == "ready" || row->state == "committing")) {
+            std::istringstream payload(row->payload);
+            const auto w = metadata_write(payload);
+            end(payload);
+            const auto ctx = context(w);
+            try {
+                (void)publish_write(w,store(t,ctx),ctx,warehouse->independent_reader());
+            } catch (const MetadataError &error) {
+                if (error.code != MetadataErrorCode::Conflict) throw;
+            }
+            row = take(s->lookup_rewrite(t.ns,t.name,request.operation()));
+            require(row.has_value(), "rewrite operation disappeared");
+        }
+        if (!row->conflict.empty()) {
+            response.set_state("conflict");
+            response.set_conflict(row->conflict);
+            return;
+        }
+        response.set_state(row->state);
+        if (row->state != "committed") return;
+        std::istringstream payload(row->payload);
+        const auto w = metadata_write(payload);
+        end(payload);
+        const auto ctx = context(w);
+        const auto receipt = take(s->receipt(ctx));
+        require(receipt.has_value(), "missing durable rewrite receipt");
+        std::istringstream selected(take(s->selected_files(ctx)));
+        const auto files = metadata_files(selected);
+        end(selected);
+        require(files.size() == 1, "invalid durable rewrite selection");
+        auto *result = response.mutable_receipt();
+        result->set_operation(request.operation());
+        result->set_table_id(w.table_id);
+        result->set_metadata(receipt->metadata_location);
+        result->set_revision(take(s->revision_by_id(w.table_id,receipt->metadata_location)));
+        result->set_rows(files.front().rows);
+    }
+    grpc::ServerUnaryReactor *GetRewriteOperation(grpc::CallbackServerContext *context,
+        const wire::MetadataRewriteOperationRequest *request, wire::MetadataRewriteOperation *response) override {
+        return rpc_server->dispatch(context,[this,request,response] { checked([&] {
+            rewrite_operation(*request,*response,false);
+        }); },RpcDispatch::Control);
+    }
+    grpc::ServerUnaryReactor *ResumeRewriteOperation(grpc::CallbackServerContext *context,
+        const wire::MetadataRewriteOperationRequest *request, wire::MetadataRewriteOperation *response) override {
+        return rpc_server->dispatch(context,[this,request,response] { checked([&] {
+            rewrite_operation(*request,*response,true);
+        }); },RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *PreviewRewrite(grpc::CallbackServerContext *context,
         const wire::MetadataRewritePreviewRequest *request, wire::MetadataRewritePreview *response) override {

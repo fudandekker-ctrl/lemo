@@ -84,6 +84,16 @@ MetadataDropResult MetadataClient::drop_table_status(const std::string &op) {
     auto r=exchange<wire::MetadataDropResult>(endpoint_,q,&wire::Metadata::Stub::DropTableStatus);
     return {r.operation(),r.table_id(),r.metadata(),r.mode(),r.state(),r.error()};
 }
+MetadataRewriteOperation MetadataClient::rewrite_operation(const MetadataTable &table,
+    const std::string &operation, bool resume) {
+    wire::MetadataRewriteOperationRequest request;
+    *request.mutable_table() = protobuf::to_wire(table);
+    request.set_operation(operation);
+    const auto reply = exchange<wire::MetadataRewriteOperation>(endpoint_, request,
+        resume ? &wire::Metadata::Stub::ResumeRewriteOperation : &wire::Metadata::Stub::GetRewriteOperation);
+    return {reply.state(),reply.conflict(),reply.receipt().table_id(),reply.receipt().metadata(),
+        reply.receipt().rows(),reply.receipt().revision()};
+}
 MetadataRewritePreview MetadataClient::preview_rewrite(const MetadataTable &table, int64_t partition) {
     wire::MetadataRewritePreviewRequest request;
     *request.mutable_table() = protobuf::to_wire(table);

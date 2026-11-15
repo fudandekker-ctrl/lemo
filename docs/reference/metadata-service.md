@@ -95,3 +95,5 @@ SQL CREATE 的 `create` 字段携带 PG namespace/owner 恢复身份与规范列
 手动文件合并复用 `MetadataWrite` 的 Begin/Seal/Commit，`rewrite_files` 携带固定输入文件路径，无分区表用 `rewrite_schema_id` 携带基准 Schema ID，分区表用 `rewrite_partition` 携带显式值及基准 Schema ID，同时将旧字段置为 -1，使旧服务拒绝该请求。提交按原操作返回回执。
 
 `PreviewRewrite` 接收受管表及显式 BIGINT 分区值，返回固定基准绑定和候选路径、字节数、行数。空候选表示当前分区没有符合限制的合并组。预览不登记写入、不建立读取事务。
+
+`GetRewriteOperation` 和 `ResumeRewriteOperation` 接收受管表及单分区合并 operation ID。查找只匹配原操作记录。恢复只在 ready 或 committing 接续原提交；终态返回原回执或冲突原因，preparing 返回原状态。

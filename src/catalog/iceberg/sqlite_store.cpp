@@ -82,6 +82,9 @@ Status SqliteStore::Initialize() {
             "TEXT NOT NULL,table_id TEXT NOT NULL,ns TEXT NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL "
             "CHECK(state IN ('preparing','ready','committing','committed','aborted')),selected TEXT,PRIMARY "
             "KEY(catalog,operation))"));
+        ICEBERG_RETURN_UNEXPECTED(exec(
+            "CREATE TABLE IF NOT EXISTS ice_rewrite_conflicts(catalog TEXT NOT NULL,operation TEXT NOT NULL,"
+            "error TEXT NOT NULL,PRIMARY KEY(catalog,operation))"));
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE UNIQUE INDEX IF NOT EXISTS ice_pg_write_operation "
             "ON ice_operations(operation) WHERE payload GLOB 'pg_receipt *'"));
         ICEBERG_RETURN_UNEXPECTED(
@@ -574,6 +577,24 @@ Result<std::optional<uint64_t>> SqliteStore::deleted_rows(const CommitContext &c
         return error(e);
     }
 }
+Result<std::optional<SqliteStore::RewriteOperation>> SqliteStore::lookup_rewrite(
+    std::string_view ns, std::string_view table, std::string_view operation) {
+    std::lock_guard lock(mutex_);
+    try {
+        Statement row(db_,
+            "SELECT w.state,w.payload,coalesce(c.error,'') FROM ice_operations w "
+            "LEFT JOIN ice_rewrite_conflicts c ON c.catalog=w.catalog AND c.operation=w.operation "
+            "WHERE w.catalog=? AND w.ns=? AND w.name=? AND w.operation=? AND w.payload GLOB 'rewrite_partition *'");
+        row.bind(1,catalog_);
+        row.bind(2,ns);
+        row.bind(3,table);
+        row.bind(4,operation);
+        if (!row.next()) return std::optional<RewriteOperation>{};
+        return std::optional(RewriteOperation{row.text(0),row.text(1),row.text(2)});
+    } catch (const SqlError &e) {
+        return error(e);
+    }
+}
 Result<std::string> SqliteStore::write_state(const CommitContext &ctx) {
     std::lock_guard lock(mutex_);
     try {
@@ -722,8 +743,12 @@ Status SqliteStore::mark_committing(const CommitContext &ctx) {
         }
     });
 }
-Status SqliteStore::abort_write(const CommitContext &ctx, bool reclaim_objects) {
+Status SqliteStore::abort_write(const CommitContext &ctx, bool reclaim_objects, std::string_view conflict,
+    std::string_view begin_base) {
     return RunInTransaction([&]() -> Status {
+        if (!begin_base.empty()) {
+            ICEBERG_RETURN_UNEXPECTED(begin_write_locked(ctx,begin_base));
+        }
         ICEBERG_ASSIGN_OR_RAISE(auto state, write_state(ctx));
         // A restart in committing is unresolved until receipt reconciliation.
         if (state == "committing")
@@ -735,6 +760,13 @@ Status SqliteStore::abort_write(const CommitContext &ctx, bool reclaim_objects) 
             s.bind(1, catalog_);
             s.bind(2, ctx.operation_id);
             s.next();
+            if (!conflict.empty()) {
+                Statement record(db_, "INSERT OR IGNORE INTO ice_rewrite_conflicts VALUES(?,?,?)");
+                record.bind(1,catalog_);
+                record.bind(2,ctx.operation_id);
+                record.bind(3,conflict);
+                record.next();
+            }
             if (reclaim_objects) {
                 Statement queue(db_,
                     "INSERT OR IGNORE INTO ice_aborted_gc(catalog,path) SELECT catalog,path FROM ice_objects "
