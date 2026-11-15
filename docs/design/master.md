@@ -489,7 +489,7 @@ AQE 以已验收的生产者 generation、完整选中 Attempt、Schema/分布/�
 
 Shuffle 分区合并采用 Spark 4.0.1 `CoalesceShufflePartitions` / `ShufflePartitionsUtil` 的 parallelism-first 策略：以已验收、被读取端口的实际分区字节为依据，将并行度按独立读取组大小分配，同组多个 Shuffle 输入共同计算连续分区边界。实际目标为 `max(最小分区字节, min(建议分区字节, ceil(组字节 / 组并行度)))`；建议大小默认64MiB、最小大小默认1MiB，极小输入仍可合成单路。调度器在候选准备时提供当前存活且可调度 Worker 的槽位容量，包含占用中的槽位；它是规划建议，不是空闲额度或第二份资源账本，成员变化由原调度围栏处理。cspark 按现有 Stage 读取组及完整物化边界分配容量，不跨未完成的 Stage 推测大小；Broadcast 端口和无关输出端口不计入 Shuffle 组字节。已修订读取、完整输入域、输出布局、候选接纳和失效重算合同不变，空块仍保留在邻接区间中以满足完整覆盖校验，不复制 Spark 的空输入跳过方式。
 
-纯非等值 INNER/CROSS 的 `non-equi-split` 默认关闭。仅接纳已有 format 53 配对片段和两个完整物化生产者，按已选块行数估算候选行对。沿完整块切分，比较左切、右切和双侧切的额外读取字节与任务数，左组对不同右分区保持一致。目标是候选行对数，不是输出或内存硬上限。块不可再切、容量不足或消费者无法重绑时保留原计划。复用原片段与配对覆盖校验，不引入新 wire 或执行阶段。Q64 的融合片段不属于当前资格。
+纯非等值 INNER/CROSS 的 `non-equi-split` 默认开启。仅接纳已有 format 53 配对片段和两个完整物化生产者，按已选块行数估算候选行对。沿完整块切分，比较左切、右切和双侧切的额外读取字节与任务数，左组对不同右分区保持一致。目标是候选行对数，不是输出或内存硬上限。块不可再切、容量不足或消费者无法重绑时保留原计划。复用原片段与配对覆盖校验，不引入新 wire 或执行阶段。Q64 的融合片段不属于当前资格。
 
 固定 Spark v4.0.1 的 [OptimizeSkewedJoin](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeSkewedJoin.scala#L131) 使用物化块范围、切片完整配对及分布不满足时回退，[AdaptiveQueryExecSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L738) 核对结果与回退。此处复用这些约束，以非等值候选行对作为触发指标。未运行 Spark 上游测试。
 

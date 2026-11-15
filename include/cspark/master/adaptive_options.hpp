@@ -10,7 +10,7 @@ struct AdaptiveOptimizationOptions {
     bool coalesce = true;
     bool broadcast = true;
     bool skew = true;
-    bool non_equi_split = false;
+    bool non_equi_split = true;
     uint64_t non_equi_target_pairs = 100000000;
     uint64_t target_bytes = 64ULL * 1024 * 1024;
     // Planning capacity, supplied from the scheduler's live eligible registrations.

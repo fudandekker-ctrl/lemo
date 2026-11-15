@@ -1912,8 +1912,6 @@ void verify_non_equi_adaptive_split(TableCatalog tables, const fs::path &root,
     AdaptiveOptimizationOptions rules;
     rules.non_equi_target_pairs=100;
     const auto decide = [&] {return replan_physical_stage(*program.adaptive,plan,join.id,inputs[0],inputs[1],rules);};
-    check(!decide(),"disabled Cartesian AQE selected a split");
-    set_adaptive_rule(rules,"non-equi-split",true);
     const auto decision = decide();
     check(decision && decision->rule == AdaptiveRule::NonEquiSplit,"hot Cartesian pair did not split");
     const auto &revised = *std::find_if(decision->plan.stages.begin(),decision->plan.stages.end(),
@@ -1921,6 +1919,9 @@ void verify_non_equi_adaptive_split(TableCatalog tables, const fs::path &root,
     check(revised.tasks.size() == 2 && same_native_task_fragment(*revised.native_fragment,*join.native_fragment),
         "Cartesian split changed computation or pair count");
     validate_plan(decision->plan);
+    set_adaptive_rule(rules,"non-equi-split",false);
+    check(!decide(),"disabled Cartesian AQE selected a split");
+    set_adaptive_rule(rules,"non-equi-split",true);
     rules.non_equi_target_pairs=99;
     check(!decide(),"Cartesian AQE split an indivisible block");
 
@@ -1930,7 +1931,7 @@ void verify_non_equi_adaptive_split(TableCatalog tables, const fs::path &root,
     size_t original_tasks = 0;
     for (bool enabled : {false,true}) {
         NetworkOptions runtime;
-        runtime.aqe_rules.non_equi_split = enabled;
+        if (!enabled) set_adaptive_rule(runtime.aqe_rules,"non-equi-split",false);
         runtime.aqe_rules.non_equi_target_pairs = 16;
         std::set<uint32_t> tasks;
         SchedulingHooks hooks;
