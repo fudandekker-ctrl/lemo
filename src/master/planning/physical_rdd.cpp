@@ -184,8 +184,18 @@ public:
         size_t count = 0;
         for (size_t side = 0; side < node.inputs().size(); ++side) count += c.parent(node, side).partitions.size();
         require(count > 0, "empty Union partition domain");
-        if (count > max_execution_partitions) throw PlanCapacityExceeded("Union partition count " +
-            std::to_string(count) + " exceeds " + std::to_string(max_execution_partitions));
+        if (count > max_execution_partitions) {
+            std::string inputs;
+            const auto shown = std::min<size_t>(node.inputs().size(), 16);
+            for (size_t side = 0; side < shown; ++side) {
+                const auto &parent = c.parent(node,side);
+                inputs += " node=" + std::to_string(parent.output.node.value) +
+                    "/partitions=" + std::to_string(parent.partitions.size());
+            }
+            throw PlanCapacityExceeded("Union partition count " + std::to_string(count) +
+                " exceeds " + std::to_string(max_execution_partitions) + " node=" + std::to_string(node.id().value) + " input_count=" +
+                std::to_string(node.inputs().size()) + " inputs_shown=" + std::to_string(shown) + inputs);
+        }
         std::vector<uint32_t> domain(count); std::iota(domain.begin(), domain.end(), 0);
         c.add(node, std::move(domain));
     }
@@ -198,7 +208,8 @@ public:
         auto &c = get(context);
         const auto &spec=node.parameters();
         if(spec.cartesian) {
-            const uint64_t count=uint64_t(c.parent(node,0).partitions.size())*c.parent(node,1).partitions.size();
+            const auto left = c.parent(node,0).partitions.size(), right = c.parent(node,1).partitions.size();
+            const uint64_t count=uint64_t(left)*right;
             require(count > 0,"empty Cartesian partition domain");
             if (count > max_execution_partitions) {
                 const auto &estimates = c.prepared.plan().estimates();
@@ -213,7 +224,9 @@ public:
                     " exceeds " + std::to_string(max_execution_partitions) + " (" +
                     std::to_string(c.parent(node,0).partitions.size()) + " x " +
                     std::to_string(c.parent(node,1).partitions.size()) +
-                    "; estimated input row bytes: left=" + size(0) + ", right=" + size(1) + ")");
+                    "; estimated input row bytes: left=" + size(0) + ", right=" + size(1) + ") node=" + std::to_string(node.id().value) +
+                    " left_partitions=" + std::to_string(left) + " right_partitions=" + std::to_string(right) +
+                    " pairs=" + std::to_string(count));
             }
             std::vector<uint32_t> domain(count);std::iota(domain.begin(),domain.end(),0);
             c.add(node,std::move(domain));return;

@@ -287,9 +287,13 @@ std::optional<AdaptiveResultPlan> split_cartesian_stage(const ExecutionPlan &pla
 }
 std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPlan &context,
     const ExecutionPlan &plan,uint32_t id,const Materialization &left,const Materialization &right,
-    const AdaptiveOptimizationOptions &options, const ValidatedAdaptivePlan *validated) {
+    const AdaptiveOptimizationOptions &options, const ValidatedAdaptivePlan *validated, AdaptiveDecisionDiagnostic *diagnostic) {
     require(options.target_bytes>0 && options.skew_factor>0 && options.broadcast_bytes<=uint64_t(INT64_MAX),"invalid adaptive physical policy");
     if (validated) require(validated->matches(plan,left.statistics.query_id),"physical AQE input differs from validated snapshot");
+    AdaptiveDecisionDiagnostic local;
+    auto &trace=diagnostic?*diagnostic:local;
+    trace.broadcast_reason=options.broadcast?"ineligible-region":"disabled";
+    trace.skew_reason=options.skew?"ineligible-region":"disabled";
     const auto region=context.regions.find(id);
     if(region==context.regions.end())return {};
     const auto &sink=stage(plan,id);
@@ -337,12 +341,17 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
     for(size_t side=0;side<2;++side)for(const auto &b:sources[side]->blocks)if(b.output.port==output_ports[side]) {
         bytes[side]=add(bytes[side],b.output.bytes);
     }
+    trace.join_input_bytes=std::array<uint64_t,2>{bytes[0],bytes[1]};
+    trace.join_input_stages={parents[0],parents[1]};
+    trace.join_output_ports={output_ports[0],output_ports[1]};
     const auto public_columns=[](const physical::Columns &columns) {
         return std::none_of(columns.begin(),columns.end(),[](const auto &column){return column.role==physical::ValueRole::AggregateState || column.role==physical::ValueRole::NativeValue;});
     };
     bool broadcast_codec=true;
     for(const auto &port:join->inputs())broadcast_codec &= public_columns(port.columns);
     for(const auto &port:join->outputs())broadcast_codec &= public_columns(port.columns);
+    if(options.broadcast)trace.broadcast_reason=!broadcast_codec?"unsupported-native-codec":
+        !context.select_broadcast?"no-policy":"no-eligible-build-side";
     if(options.broadcast && broadcast_codec && context.select_broadcast) {
         const std::array<uint32_t,2> input_ports{{join->inputs()[0].port,join->inputs()[1].port}};
         const auto selected=context.select_broadcast(join->parameters().type,input_ports,{bytes[0],bytes[1]},options.broadcast_bytes);
@@ -351,9 +360,16 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
             const auto &probe_domain=domains.domain(ProducerPartition{parents[probe],0,0,output_ports[probe]});
             const auto &build_domain=domains.domain(ProducerPartition{parents[build],0,0,output_ports[build]});
             const auto &maps=*probe_domain.maps;
+            trace.build_port=*selected;
+            trace.probe_tasks=maps.size();
+            if(!maps.empty() && bytes[build]<=UINT64_MAX/maps.size())
+                trace.broadcast_replication_bytes=bytes[build]*maps.size();
+            trace.broadcast_reason=maps.empty()?"empty-probe":
+                maps.size()>=sink.tasks.size()?"no-task-reduction":"replication-budget";
             // Avoid replacing a partitioned Hash Join with strictly more
             // replicated input and no reduction in consumer work units.
             if(!maps.empty() && maps.size()<sink.tasks.size() && bytes[build]<=options.replication_bytes/maps.size()) {
+                trace.broadcast_reason="output-schema-changed";
                 auto replacement=request;replacement.kind=physical::PhysicalNodeKind::BroadcastJoin;
                 auto description=join->description();physical::BroadcastJoinSpec spec{join->parameters(),input_ports[build],input_ports[probe]};
                 for(auto &port:description.inputs)port.domain=port.port==spec.build_port?physical::ConsumptionDomain::ReplicatedBuild:physical::ConsumptionDomain::PerPartition;
@@ -361,6 +377,7 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
                 replacement.broadcast=physical::PhysicalBroadcastPorts{spec.build_port,spec.probe_port};
                 const auto encoded=context.encode(replacement);
                 if(encoded.fragment.output_schema!=sink.native_fragment->output_schema)return {};
+                trace.broadcast_reason="input-reference-limit";
                 updated.native_fragment=encoded.fragment;updated.checked_computations={encoded.checked};updated.tasks.clear();uint32_t next=0;size_t input_count=0;
                 for(const auto &map:maps) {
                     const size_t count=2;
@@ -397,11 +414,18 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
                     physical::ordering_satisfies(children.at(required.port).ordering,required.ordering),"runtime Broadcast input requirement changed");
                 (void)replacement.selected_node->derive_output_properties(children);
                 result.rule=AdaptiveRule::Broadcast;
-                if(!rebind_consumers(plan,result,mapping) || !candidate_fits(result,validated))return {};return result;
+                trace.broadcast_reason="consumer-rebind-rejected";
+                if(!rebind_consumers(plan,result,mapping))return {};
+                trace.broadcast_reason="candidate-capacity-limit";
+                if(!candidate_fits(result,validated))return {};
+                trace.broadcast_reason="candidate";
+                return result;
             }
         }
     }
+    if(options.skew)trace.skew_reason="ineligible-join";
     if(!options.skew || join->parameters().type!=physical::JoinType::Inner || !region->second.ordinary_join)return {};
+    trace.skew_reason="missing-bucket-statistics";
     // Spark uses max(median*factor, threshold), with complete map-block ranges.
     std::map<uint32_t,uint64_t> bucket_sizes[2];uint64_t thresholds[2]{};
     for(size_t side=0;side<2;++side) {
@@ -412,8 +436,10 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
         const auto scaled=options.skew_factor && median>UINT64_MAX/options.skew_factor?UINT64_MAX:median*options.skew_factor;
         thresholds[side]=std::max(options.target_bytes,scaled);
     }
+    trace.skew_thresholds=std::array<uint64_t,2>{thresholds[0],thresholds[1]};
     updated.tasks.clear();uint32_t next=0;bool split=false;uint64_t replication=0;size_t input_count=0;
     for(const auto &old:sink.tasks) {
+        trace.skew_reason="incompatible-shuffle-input";
         std::vector<std::vector<PlanInput>> groups[2];std::optional<uint32_t> bucket;
         for(size_t side=0;side<2;++side) {
             const auto port=std::find_if(old.input_ports.begin(),old.input_ports.end(),[&](const auto &p){return p.port==ports[side];});
@@ -439,10 +465,13 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
         }
         split|=groups[0].size()>1 || groups[1].size()>1;
         const auto left_bytes=bucket_sizes[0].at(*bucket),right_bytes=bucket_sizes[1].at(*bucket);
+        trace.skew_reason="replication-budget";
         if(groups[1].size()-1>options.replication_bytes/std::max<uint64_t>(1,left_bytes) ||
            groups[0].size()-1>options.replication_bytes/std::max<uint64_t>(1,right_bytes))return {};
         replication=add(replication,add(left_bytes*(groups[1].size()-1),right_bytes*(groups[0].size()-1)));
+        trace.skew_extra_replication_bytes=replication;
         if(replication>options.replication_bytes)return {};
+        trace.skew_reason="candidate-capacity-limit";
         for(const auto &a:groups[0])for(const auto &b:groups[1]) {
             const auto count=a.size()+b.size();
             if(count>10000 || count>100000-input_count)return {};input_count+=count;
@@ -455,10 +484,16 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
             if(updated.tasks.size()>4096)return {};
         }
     }
-    if(!split)return {};
+    if(!split){trace.skew_reason="no-splittable-bucket";return {};}
+    trace.skew_reason="output-schema-changed";
     auto replacement=request;replacement.partition_pairs=true;const auto encoded=context.encode(replacement);
     if(encoded.fragment.output_schema!=sink.native_fragment->output_schema)return {};
     updated.native_fragment=encoded.fragment;updated.checked_computations={encoded.checked};result.rule=AdaptiveRule::Skew;
-    if(!rebind_consumers(plan,result,mapping) || !candidate_fits(result,validated))return {};return result;
+    trace.skew_reason="consumer-rebind-rejected";
+    if(!rebind_consumers(plan,result,mapping))return {};
+    trace.skew_reason="candidate-capacity-limit";
+    if(!candidate_fits(result,validated))return {};
+    trace.skew_reason="candidate";
+    return result;
 }
 } // namespace cspark

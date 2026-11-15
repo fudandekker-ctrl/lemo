@@ -510,6 +510,7 @@ struct NetworkCoordinator::Impl {
             // Independent branches are separate AQE read groups. Each revision
             // is validated and installed against its own complete source pair.
             const auto &initial = find_stage(id);
+            const bool has_shuffle_reads = !initial.shuffle_reads.empty();
             std::set<std::pair<uint32_t,uint32_t>> source_groups;
             std::map<std::pair<uint32_t,uint32_t>,uint64_t> source_bytes;
             std::map<uint32_t,const PlanTask *> initial_tasks;
@@ -560,7 +561,8 @@ struct NetworkCoordinator::Impl {
             std::vector<uint64_t> group_sizes;
             for (const auto &group : source_groups) group_sizes.push_back(source_bytes[group]);
             const auto budgets = coalesce_group_parallelism(group_sizes,parallelism);
-            const auto prepare_one = [&](const Materialization *read_source, const Materialization *read_secondary, uint32_t group_parallelism) {
+            const auto prepare_one = [&](const Materialization *read_source, const Materialization *read_secondary,
+                uint32_t group_parallelism, std::optional<uint64_t> read_group_bytes) {
             const auto &sink = find_stage(id);
             if (!sink.native_fragment || sink.tasks.empty() || sink.tasks[0].inputs.empty() ||
                 !sink.tasks[0].inputs[0].producer) {return;}
@@ -584,6 +586,52 @@ struct NetworkCoordinator::Impl {
                 adaptive_state.emplace(active_plan);
             }
             AdaptiveDecisionDiagnostic choice;
+            const auto tasks_before = sink.tasks.size();
+            const auto log_decision = [&](const char *outcome, size_t tasks_after, size_t revised_stages) noexcept {
+                if(!cspark_query_trace_enabled())return;
+                capture_log([&] {
+                    auto context=query_context();context.stage_id=id;
+                    LogRecord record("master","aqe","DEBUG","adaptive_decision");
+                    const char *rule="none";
+                    switch(choice.candidate) {
+                    case AdaptiveRule::None: break;
+                    case AdaptiveRule::Coalesce: rule="coalesce";break;
+                    case AdaptiveRule::Broadcast: rule="broadcast";break;
+                    case AdaptiveRule::Skew: rule="skew";break;
+                    case AdaptiveRule::NonEquiSplit: rule="non_equi_split";break;
+                    }
+                    record.context(context).field("outcome",outcome).field("candidate_rule",rule)
+                        .field("tasks_before",uint64_t(tasks_before)).field("tasks_after",uint64_t(tasks_after))
+                        .field("revised_stages",uint64_t(revised_stages))
+                        .field("source_stage",uint64_t(materialized->statistics.stage_id))
+                        .field("source_generation",materialized->generation)
+                        .field("target_bytes",adaptive_rules.target_bytes)
+                        .field("broadcast_threshold_bytes",adaptive_rules.broadcast_bytes)
+                        .field("replication_budget_bytes",adaptive_rules.replication_bytes)
+                        .field("coalesce_parallelism",uint64_t(adaptive_rules.coalesce_parallelism))
+                        .field("broadcast_reason",choice.broadcast_reason).field("skew_reason",choice.skew_reason)
+                        .field("coalesce_reason",choice.coalesce==AdaptiveCandidateResult::Disabled?"disabled":
+                            choice.coalesce_reason.empty()?"not-reached":choice.coalesce_reason);
+                    if(secondary)record.field("secondary_stage",uint64_t(secondary->statistics.stage_id))
+                        .field("secondary_generation",secondary->generation);
+                    if(read_group_bytes)record.field("coalesce_group_bytes",*read_group_bytes);
+                    if(choice.join_input_bytes)record.field("left_bytes",(*choice.join_input_bytes)[0])
+                        .field("right_bytes",(*choice.join_input_bytes)[1])
+                        .field("left_source_stage",uint64_t(choice.join_input_stages[0]))
+                        .field("right_source_stage",uint64_t(choice.join_input_stages[1]))
+                        .field("left_output_port",uint64_t(choice.join_output_ports[0]))
+                        .field("right_output_port",uint64_t(choice.join_output_ports[1]));
+                    if(choice.skew_thresholds)record.field("left_skew_threshold",(*choice.skew_thresholds)[0])
+                        .field("right_skew_threshold",(*choice.skew_thresholds)[1]);
+                    if(choice.build_port)record.field("build_port",uint64_t(*choice.build_port));
+                    if(choice.probe_tasks)record.field("probe_tasks",*choice.probe_tasks);
+                    if(choice.broadcast_replication_bytes)
+                        record.field("broadcast_replication_bytes",*choice.broadcast_replication_bytes);
+                    if(choice.skew_extra_replication_bytes)
+                        record.field("skew_extra_replication_bytes",*choice.skew_extra_replication_bytes);
+                    emit_log(std::clog,std::move(record));
+                });
+            };
             check_cancelled();
             auto candidate_bases=task_bases;
             std::set<std::pair<uint32_t,uint32_t>> admitted_computations;
@@ -618,7 +666,7 @@ struct NetworkCoordinator::Impl {
                 });
 
             if(!decision) {
-
+                log_decision(choice.outcome,tasks_before,0);
                 return;
             }
 
@@ -642,18 +690,20 @@ struct NetworkCoordinator::Impl {
             });
             active_plan.swap(next_plan);
             task_bases.swap(candidate_bases); // In-flight Tasks retain their previous immutable bases.
+            log_decision("installed",find_stage(id).tasks.size(),decision->revised_stages.size());
 
             };
             size_t group_index = 0;
-            if (source_groups.empty()) prepare_one(nullptr,nullptr,parallelism);
+            if (source_groups.empty()) prepare_one(nullptr,nullptr,parallelism,{});
             else for (const auto &sources : source_groups) {
-                const auto group_parallelism = budgets.at(group_index++);
+                const auto group_parallelism = budgets.at(group_index);
+                const auto group_bytes = group_sizes.at(group_index++);
                 const auto *left = outputs->materialization(sources.first);
                 const auto *right = sources.second == UINT32_MAX ? nullptr : outputs->materialization(sources.second);
                 if (!left || (sources.second != UINT32_MAX && !right)) {
                      continue;
                 }
-                prepare_one(left,right,group_parallelism);
+                prepare_one(left,right,group_parallelism,has_shuffle_reads?std::optional<uint64_t>(group_bytes):std::nullopt);
             }
 
         };

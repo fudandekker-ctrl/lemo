@@ -198,7 +198,7 @@ bool run_cluster_cli(int argc,char **argv) {
         std::shared_ptr<cspark::InternalTransactionCleanup> transaction_cleanup;
         if (!internal_tables.empty() && !iceberg_metadata) transaction_cleanup = std::make_shared<cspark::InternalTransactionCleanup>(*catalog_endpoint, internal_warehouse);
         const auto metadata_writes = fs::absolute(fs::path(argv[3]) / "metadata-writes").lexically_normal();
-        for(auto &entry:tables)entry.second=cspark::discover_shared_parquet_table(entry.second.files);
+        for(auto &entry:tables)entry.second=cspark::discover_shared_parquet_table(entry.second.files,entry.first);
         for(const auto &entry:object_tables) {
             const auto &uris=entry.second;
             const bool s3=uris.front().rfind("s3://",0)==0;
@@ -209,7 +209,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 const auto env=[](const char *key){const auto value=std::getenv(key);return std::string(value?value:"");};
                 io=std::make_unique<cspark::HdfsFileIO>(env("CSPARK_HDFS_ENDPOINT"),env("CSPARK_HDFS_AUTHORITY"),env("CSPARK_HDFS_USER"));
             }
-            tables.emplace(entry.first,cspark::discover_object_parquet_table(uris,*io));
+            tables.emplace(entry.first,cspark::discover_object_parquet_table(uris,*io,10000,entry.first));
         }
         const auto authorize=[roles](const std::string &principal){require(roles.count(principal),"frontend role not authorized");};
         std::shared_ptr<cspark::MetadataReadManager> read_manager;

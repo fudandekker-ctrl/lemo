@@ -1,4 +1,5 @@
 #include "cspark/plan/physical_plan.hpp"
+#include "cspark/common/startup_trace.hpp"
 #include <algorithm>
 #include <limits>
 #include <set>
@@ -234,7 +235,8 @@ PreparedPhysicalPlan prepare_physical_plan(DraftPhysicalPlan draft, const Physic
         return NodeDescription{NodeId(next_node++), {input},
             {{0, DatasetId(next_dataset++), source.columns}}, {}, {{}, "physical requirement enforcement"}};
     };
-    auto satisfy = [&](OutputRef producer, InputRequirement requirement, bool allow_hash_reuse = false) {
+    auto satisfy = [&](OutputRef producer, InputRequirement requirement, bool allow_hash_reuse = false,
+                       NodeId consumer = NodeId{}) {
         const auto &producer_node = result.plan().node(producer.node);
         // Facts remain intact. The scoped optimization choice controls whether
         // this consumer may omit a conservative Exchange across computation.
@@ -243,7 +245,15 @@ PreparedPhysicalPlan prepare_physical_plan(DraftPhysicalPlan draft, const Physic
         const bool selected_output = hash_reuse_eligible.at(producer);
         const bool keep_exchange = computed_hash && !(allow_hash_reuse && selected_output) &&
             requirement.distribution.kind == DistributionKind::Clustered;
-        if (keep_exchange || !distribution_satisfies(properties.at(producer), requirement.distribution)) {
+        const bool insert_exchange = keep_exchange || !distribution_satisfies(properties.at(producer), requirement.distribution);
+        if(computed_hash && requirement.distribution.kind==DistributionKind::Clustered)
+            log_planning_decision("physical_preparation","hash_reuse_decision",[&](LogRecord &record) {
+                record.field("node_id",consumer.value).field("input_port",uint64_t(requirement.port))
+                    .field("producer_node",producer.node.value).field("producer_port",uint64_t(producer.port))
+                    .field("choice",insert_exchange?"insert_exchange":"reuse")
+                    .field("reason",keep_exchange?"reuse-ineligible":insert_exchange?"distribution-mismatch":"matching-distribution");
+            });
+        if (insert_exchange) {
             ExchangeSpec spec;
             const auto &r = requirement.distribution;
             if (r.kind == DistributionKind::Single) { spec.mode = ExchangeMode::Gather; spec.buckets = 1; }
@@ -284,7 +294,7 @@ PreparedPhysicalPlan prepare_physical_plan(DraftPhysicalPlan draft, const Physic
                 [&](const InputPort &input) { return input.port == r.port; });
             require(found != description.inputs.end(), "requirement refers to unknown input port");
             found->producer = satisfy(found->producer, r,
-                options.hash_reuse && options.hash_reuse->consumers.count(node.id()));
+                options.hash_reuse && options.hash_reuse->consumers.count(node.id()),node.id());
         }
         append(rebound(node, std::move(description)), "DeriveSelectedPhysicalContract");
         done.insert(item.first);

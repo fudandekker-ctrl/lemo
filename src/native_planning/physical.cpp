@@ -431,6 +431,12 @@ struct NativePlanningSession::Impl {
         }
         estimate = p::project_physical_estimate(estimate, full_columns, columns, false);
         estimate.origin = "fixed-source/" + estimate.origin;
+        log_planning_decision("source_statistics","physical_source_estimate",[&](LogRecord &record) {
+            record.field("node_id",id.value).field("source_id",source_id.value)
+                .field("source_port",uint64_t(definition.port)).field("estimate_origin",estimate.origin);
+            if(estimate.bytes)record.field("bytes",*estimate.bytes);
+            else record.field("bytes_unavailable",estimate.bytes_unavailable);
+        });
         draft.set_estimate({id, 0}, std::move(estimate));
         source_bindings.push_back({source_id, definition, std::move(positions)});
         NativeLogicalPlan body;

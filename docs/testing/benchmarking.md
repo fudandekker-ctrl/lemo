@@ -58,6 +58,12 @@ Worker `/proc/PID/io` 差值是整个进程的调用字节/脏页写入计数，
 
 实现对照固定 gRPC 1.76.0（`f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`）的 `support/interceptor.h`、`support/client_interceptor.h`、`support/server_interceptor.h`、`src/cpp/client/client_interceptor.cc`、`support/sync_stream.h`、`examples/cpp/interceptors/server.cc` 及客户端 interceptor end-to-end 测试；采用 metadata/状态生命周期观察及原请求继续执行，未采用缓存/hijack。OpenTelemetry C++ v1.23.0 的 [gRPC 客户端](https://github.com/open-telemetry/opentelemetry-cpp/blob/v1.23.0/examples/grpc/client.cc)和[服务端](https://github.com/open-telemetry/opentelemetry-cpp/blob/v1.23.0/examples/grpc/server.cc)用于核对 CLIENT/SERVER、父子上下文和 metadata 传递。保留 C++17 和现有日志设施，不引入 OpenTelemetry SDK、Collector、采样系统或内部阶段埋点；未运行上游回归。
 
+### 规划与 AQE 决策
+
+开启 `CSPARK_QUERY_TRACE=1` 后，Master 进程日志记录 Parquet footer 条目预算和文件覆盖、来源列范围是否可用、来源分区选择、Join 两侧估算与广播门限、Hash 分区复用、Exchange 复用及运行时过滤器候选。用 `query_state` 的 `trace_parent` 关联规划事件与 `request_id`，包括创建执行 Query 前的失败。容量拒绝的操作数、实际阈值和越线位置随原错误返回，关闭追踪时仍可用。
+
+`adaptive_decision` 记录实际进入 AQE 选择的消费者 Stage、物化来源及 generation、策略门限和结果。Join 候选使用所读 Exchange 端口的实际字节。广播、倾斜和合并各有决策原因；已生成的候选可以因 Worker 能力或修订预算被拒绝，只有安装完成才记 `installed`。候选比较参考 Spark v4.0.1 的 [JoinSelectionHelper](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/joins.scala)、[AdaptiveSparkPlanExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala) 和 [AdaptiveQueryExecSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala) 的广播选择与拒绝场景。cspark 使用现有本地决策证据和异步日志，未运行上游测试。
+
 ### Worker 片段与候选发布的附加诊断
 
 同一 `CSPARK_QUERY_TRACE=1` 下，成功完成的原生片段额外尽力输出 `fragment_execution_timing`：`setup_ns` 为 Writer/输入描述准备，`bind_ns` 为原生计划恢复与输入绑定，`query_ns` 包含绑定、DuckDB Submit/Fetch 以及输出回调，`append_ns` 为输出回调累计耗时（含必要原生边界编码和 Writer append），`finish_ns` 为 Writer finish，`fragment_ns` 覆盖上述片段区间。另记录 `append_calls`、`native_sinks`、输出行数与编码字节数。finish 包含尚未写完的分区批次、Parquet finalize、指纹回执与文件尺寸核验，不等同单一磁盘 flush。

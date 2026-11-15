@@ -3,6 +3,25 @@
 #include <stdexcept>
 
 namespace cspark {
+const char *statistics_unavailable_name(StatisticsUnavailable value) noexcept {
+    switch(value) {
+    case StatisticsUnavailable::None: return "none";
+    case StatisticsUnavailable::NotCollected: return "not-collected";
+    case StatisticsUnavailable::NotInMetadata: return "not-in-metadata";
+    case StatisticsUnavailable::RequiresScan: return "requires-scan";
+    case StatisticsUnavailable::UnsupportedType: return "unsupported-type";
+    case StatisticsUnavailable::UnsupportedSource: return "unsupported-source";
+    case StatisticsUnavailable::UnsupportedValue: return "unsupported-value";
+    case StatisticsUnavailable::IncompleteMetadata: return "incomplete-metadata";
+    case StatisticsUnavailable::InvalidMetadata: return "invalid-metadata";
+    case StatisticsUnavailable::BudgetExceeded: return "budget-exceeded";
+    case StatisticsUnavailable::NoNonNullValues: return "no-non-null-values";
+    case StatisticsUnavailable::NotApplicable: return "not-applicable";
+    case StatisticsUnavailable::MissingInput: return "missing-input";
+    case StatisticsUnavailable::Overflow: return "overflow";
+    }
+    return "unknown";
+}
 bool statistics_has_exact_range(const ColumnStatistics &column, DataType expected_type) {
     const auto &proof = column.range_evidence;
     return column.type == expected_type && column.range_exact && column.minimum && column.maximum &&

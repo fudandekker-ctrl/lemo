@@ -382,7 +382,7 @@ void planning_cancellation_contract(const fs::path &root, const fs::path &file) 
         const auto directory=root/(std::string(writing?"write-":"read-")+std::to_string(stop_after));
         ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",directory,{},5000,lower,{}, {}, {},
             [&](const StatementPlan &statement,uint32_t partitions,const std::string &principal,
-                const std::string &,const PlanningCheck &check_cancelled)->PreparedClusterWrite {
+                const std::string &,bool,const PlanningCheck &check_cancelled)->PreparedClusterWrite {
                 auto result=lower(statement.query,partitions,principal,check_cancelled);
                 return {std::move(result),[&](const auto &,const auto &)->WriteResult {++published;return {};}};
             });

@@ -1,5 +1,6 @@
 #pragma once
 #include "cspark/plan/logical.hpp"
+#include <string_view>
 
 namespace cspark {
 class DuckDBExecutor;
@@ -18,17 +19,18 @@ void collect_local_row_groups(TableDefinition &source, uint64_t max_groups = 100
 // Optional local footer facts only; no data scan or implicit ANALYZE. Missing or
 // incomplete metadata stays unknown. Existing provided values survive.
 // The retained metadata-entry budget is source-wide and counts column chunks.
-void collect_parquet_footer_statistics(TableDefinition &source, uint64_t max_entries = 10000);
+void collect_parquet_footer_statistics(TableDefinition &source, uint64_t max_entries = 10000,
+                                      std::string_view source_name = {});
 // Reads each local Parquet file's schema, rejects unsupported/mixed structures.
 // Ordinal field IDs are query-local until a persistent catalog owns their identity.
-TableDefinition discover_parquet_table(const std::vector<std::filesystem::path> &files);
+TableDefinition discover_parquet_table(const std::vector<std::filesystem::path> &files, std::string_view source_name = {});
 // Explicit deployment contract: identical immutable files exist at these absolute
 // paths on every eligible Worker. Keep footer/range facts; bypass master downloads.
-TableDefinition discover_shared_parquet_table(const std::vector<std::filesystem::path> &files);
+TableDefinition discover_shared_parquet_table(const std::vector<std::filesystem::path> &files, std::string_view source_name = {});
 // Exact immutable object occurrences, inspected through FileIO. Read locations
 // remain process-local; only canonical identities enter the returned plan.
 // Collects the same optional column-footer facts as local discovery, with a
 // source-wide column-chunk budget (at most 10000; zero skips column collection).
 TableDefinition discover_object_parquet_table(const std::vector<std::string> &uris, const FileIO &io,
-                                             uint64_t max_entries = 10000);
+                                             uint64_t max_entries = 10000, std::string_view source_name = {});
 } // namespace cspark

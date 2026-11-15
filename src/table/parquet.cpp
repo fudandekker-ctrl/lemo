@@ -1,4 +1,5 @@
 #include "cspark/table/parquet.hpp"
+#include "cspark/common/startup_trace.hpp"
 #include "cspark/table/scan.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/storage/uri.hpp"
@@ -152,6 +153,15 @@ void collect_local_row_groups(TableDefinition &source, uint64_t max_groups) {
     source.file_row_groups = std::move(collected);
 }
 namespace {
+void log_footer_collection(std::string_view source_name, size_t files, size_t unique_files, size_t budget_skipped_files,
+    uint64_t budget, uint64_t remaining) {
+    log_planning_decision("parquet","footer_statistics",[&](LogRecord &record) {
+        record.field("file_occurrences",uint64_t(files)).field("unique_files",uint64_t(unique_files))
+            .field("budget_skipped_files",uint64_t(budget_skipped_files)).field("entry_budget",budget)
+            .field("entries_charged",budget-remaining);
+        if(!source_name.empty())record.field("source",std::string(source_name));
+    });
+}
 TableStatistics footer_columns(DuckDBExecutor &executor,const std::string &location,const Schema &schema,
     TableStatistics base,uint64_t &remaining) {
     base.columns.clear();base.column_evidence=evidence(StatisticsOrigin::ParquetFooter);
@@ -261,7 +271,7 @@ TableStatistics footer_columns(DuckDBExecutor &executor,const std::string &locat
     return base;
 }
 }
-void collect_parquet_footer_statistics(TableDefinition &source,uint64_t max_entries) {
+void collect_parquet_footer_statistics(TableDefinition &source,uint64_t max_entries,std::string_view source_name) {
     if(max_entries>10000) throw std::invalid_argument("footer statistics budget exceeds limit");
     if(!source.statistics) return; // Do not invent rows/bytes when the base facts are absent.
     validate_schema(source.schema);
@@ -275,6 +285,7 @@ void collect_parquet_footer_statistics(TableDefinition &source,uint64_t max_entr
         for(const auto &f:source.schema){ColumnStatistics c;c.type=f.type;c.null_count=0;derive_trivial_ndv(c,0);source.statistics->columns.emplace(f.id,c);}return;}
     Temporary temporary;DuckDBExecutor executor((temporary.path/"spill").string());
     std::map<fs::path,TableStatistics> files;TableStatistics combined;uint64_t remaining=max_entries;
+    size_t budget_skipped_files=0;
     for(const auto &file:source.files) {
         if(!files.count(file)) {
             const auto fixed=source.file_statistics.find(file.string());
@@ -289,7 +300,9 @@ void collect_parquet_footer_statistics(TableDefinition &source,uint64_t max_entr
                 }return true;
             });
             if(field!=source.schema.size()) throw std::runtime_error("footer statistics differ from fixed Schema");
-            files.emplace(file,footer_columns(executor,file.string(),source.schema,actual,remaining));
+            auto stats=footer_columns(executor,file.string(),source.schema,actual,remaining);
+            budget_skipped_files+=stats.column_evidence.unavailable==StatisticsUnavailable::BudgetExceeded;
+            files.emplace(file,std::move(stats));
         }
         add_statistics(combined,files.at(file));
     }
@@ -310,8 +323,9 @@ void collect_parquet_footer_statistics(TableDefinition &source,uint64_t max_entr
     if(!source.statistics->rows_known) {source.statistics->rows=combined.rows;source.statistics->rows_known=true;}
     if(!source.statistics->data_bytes_known) {source.statistics->data_bytes=combined.data_bytes;source.statistics->data_bytes_known=true;}
     source.statistics->columns=std::move(combined.columns);source.statistics->column_evidence=combined.column_evidence;
+    log_footer_collection(source_name,source.files.size(),files.size(),budget_skipped_files,max_entries,remaining);
 }
-TableDefinition discover_parquet_table(const std::vector<fs::path> &files) {
+TableDefinition discover_parquet_table(const std::vector<fs::path> &files,std::string_view source_name) {
     if (files.empty() || files.size() > 10000) throw std::invalid_argument("invalid table file count");
     Temporary temporary;
     DuckDBExecutor executor((temporary.path / "spill").string());
@@ -349,11 +363,11 @@ TableDefinition discover_parquet_table(const std::vector<fs::path> &files) {
         if (result.schema.empty()) result.schema = std::move(schema);
         else if (result.schema != schema) throw std::invalid_argument("inconsistent Parquet schema: " + path.string());
     }
-    collect_parquet_footer_statistics(result);
+    collect_parquet_footer_statistics(result,10000,source_name);
     return result;
 }
-TableDefinition discover_shared_parquet_table(const std::vector<fs::path> &files) {
-    auto result = discover_parquet_table(files);
+TableDefinition discover_shared_parquet_table(const std::vector<fs::path> &files,std::string_view source_name) {
+    auto result = discover_parquet_table(files,source_name);
     std::map<std::string, TableStatistics> statistics;
     std::map<std::string, std::vector<ParquetRowGroup>> groups;
     for (const auto &file : result.files) {
@@ -370,7 +384,7 @@ TableDefinition discover_shared_parquet_table(const std::vector<fs::path> &files
     return result;
 }
 TableDefinition discover_object_parquet_table(const std::vector<std::string> &uris, const FileIO &io,
-                                             uint64_t max_entries) {
+                                             uint64_t max_entries, std::string_view source_name) {
     if (uris.empty() || uris.size() > 10000) throw std::invalid_argument("invalid table file count");
     if (max_entries > 10000) throw std::invalid_argument("footer statistics budget exceeds limit");
     // Validate the whole fixed input before starting remote I/O.
@@ -386,6 +400,7 @@ TableDefinition discover_object_parquet_table(const std::vector<std::string> &ur
     result.statistics = TableStatistics{};
     uint64_t remaining_groups = 10000;
     uint64_t remaining_entries = max_entries;
+    size_t budget_skipped_files=0;
     for (const auto &identity : identities) {
         if (!result.file_statistics.count(identity)) {
             const auto location = io.scan_location(identity);
@@ -401,8 +416,9 @@ TableDefinition discover_object_parquet_table(const std::vector<std::string> &ur
             if (result.schema.empty()) result.schema = std::move(schema);
             else if (result.schema != schema) throw std::invalid_argument("inconsistent remote Parquet schema");
             const auto statistics = parquet_statistics(executor, location);
-            result.file_statistics.emplace(identity,
-                footer_columns(executor, location, result.schema, statistics, remaining_entries));
+            auto stats=footer_columns(executor, location, result.schema, statistics, remaining_entries);
+            budget_skipped_files+=stats.column_evidence.unavailable==StatisticsUnavailable::BudgetExceeded;
+            result.file_statistics.emplace(identity,std::move(stats));
             if (remaining_groups) {
                 auto groups = parquet_row_groups(executor, location, statistics.rows, remaining_groups);
                 if (groups.size() > 1) {
@@ -423,6 +439,7 @@ TableDefinition discover_object_parquet_table(const std::vector<std::string> &ur
             column.ndv_evidence = file.columns.at(id).ndv_evidence;
         }
     }
+    log_footer_collection(source_name,identities.size(),result.file_statistics.size(),budget_skipped_files,max_entries,remaining_entries);
     return result;
 }
 } // namespace cspark

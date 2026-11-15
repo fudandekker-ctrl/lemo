@@ -230,7 +230,13 @@ std::vector<Scenario> make_pipeline_joins_scenarios(TableCatalog &tables, const 
         p::PhysicalOptimizerOptions options;options.auto_broadcast=false;
         candidate.plan=p::optimize_physical_plan(std::move(candidate.plan),options);
         auto prepared=p::prepare_physical_plan(std::move(candidate.plan));
-        bool rejected=false;try{(void)p::lower_physical_partitions(prepared);}catch(const PlanCapacityExceeded &error){rejected=std::string(error.what()).find("exceeds 65536")!=std::string::npos;}
+        bool rejected=false;
+        try {(void)p::lower_physical_partitions(prepared);}
+        catch(const PlanCapacityExceeded &error) {
+            const std::string message=error.what();
+            rejected=message.find("pair count 66049 exceeds 65536")!=std::string::npos &&
+                message.find("left_partitions=257 right_partitions=257 pairs=66049")!=std::string::npos;
+        }
         check(rejected,"Cartesian exceeded existing Task budget");
     }
 

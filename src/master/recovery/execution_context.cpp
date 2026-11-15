@@ -49,19 +49,27 @@ std::optional<AdaptivePlanRevision> AdaptivePlanState::select_and_append(const E
     uint32_t stage, const Materialization &source, const Materialization *secondary,
     const AdaptiveOptimizationOptions &options, AdaptiveDecisionDiagnostic *diagnostic,
     const AdaptivePhysicalPlan *physical, const std::function<bool(AdaptivePlanRevision)> &admit) {
-    if(revisions_>=64)return {};
+    if(diagnostic)*diagnostic={};
+    if(revisions_>=64) {
+        if(diagnostic)diagnostic->outcome="revision-count-limit";
+        return {};
+    }
     const auto proof=validated_plan();
     const auto revision=revisions_;
     const auto source_evidence=materialization_evidence(source);
     const auto secondary_evidence=secondary?materialization_evidence(*secondary):std::string{};
     require(proof.matches(current,source.statistics.query_id),"adaptive current plan differs from live state");
-    auto decision=physical && secondary ? replan_physical_stage(*physical,current,stage,source,*secondary,options,&proof) : std::nullopt;
+    auto decision=physical && secondary ? replan_physical_stage(*physical,current,stage,source,*secondary,options,&proof,diagnostic) : std::nullopt;
     if(!decision)decision=select_adaptive_plan(current,stage,source,secondary,options,diagnostic,&proof);
 
     if(!decision)return {};
     require(decision->snapshot && decision->snapshot->query()==query_, "missing candidate snapshot");
     AdaptivePlanRevision candidate{decision->snapshot, decision->revised_stages, decision->rule};
-    if(admit && !admit(candidate))return {};
+    if(diagnostic)diagnostic->candidate=decision->rule;
+    if(admit && !admit(candidate)) {
+        if(diagnostic)diagnostic->outcome="worker-capability-rejected";
+        return {};
+    }
     require(revisions_==revision && proof.matches(current,query_) &&
         source_evidence==materialization_evidence(source) &&
         secondary_evidence==(secondary?materialization_evidence(*secondary):std::string{}),
@@ -70,13 +78,14 @@ std::optional<AdaptivePlanRevision> AdaptivePlanState::select_and_append(const E
     require(decision->query_id==query_ && decision->original_plan_sha256==original_sha256_,"adaptive source identity differs");
     const auto payload_size=revision_size(*decision);
     if(payload_size>adaptive_file_limit || payload_size>adaptive_total_limit-bytes_) {
-        if(diagnostic)diagnostic->coalesce_reason="revision-budget";
+        if(diagnostic)diagnostic->outcome="revision-byte-limit";
         return {};
     }
     computations_.clear();
     if(decision->rule==AdaptiveRule::Broadcast || decision->rule==AdaptiveRule::Skew)
         computations_.push_back(decision->consumer_stage);
     previous_state_=current_state_;current_state_=decision->snapshot;bytes_+=payload_size;++revisions_;
+    if(diagnostic)diagnostic->outcome="admitted";
     return candidate;
 }
 

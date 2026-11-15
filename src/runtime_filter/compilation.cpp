@@ -1,5 +1,6 @@
 #include "cspark/runtime_filter/program.hpp"
 #include "cspark/common/log_record.hpp"
+#include "cspark/common/rpc_trace.hpp"
 #include <algorithm>
 #include <set>
 
@@ -77,6 +78,7 @@ ExecutionPreparationFactory compile_preparation(const physical::PhysicalPlan &pl
         parents[*target_stage].insert(build->second.stage);
         capture_log([&] {
             LogRecord record("master","runtime_filter","INFO","runtime_filter_binding");
+            if(cspark_query_trace_enabled())record.field("trace_parent",current_rpc_trace_parent());
             record.field("producer_stage",build->second.stage).field("producer_port",build->second.port)
                 .field("key_column",candidate.build_column).field("target_stage",*target_stage)
                 .field("target_port",*target_port).field("target_column",source->output_to_source_column[candidate.source_column]);
@@ -85,6 +87,7 @@ ExecutionPreparationFactory compile_preparation(const physical::PhysicalPlan &pl
     }
     capture_log([&] {
         LogRecord record("master","runtime_filter","INFO","runtime_filter_selection");
+        if(cspark_query_trace_enabled())record.field("trace_parent",current_rpc_trace_parent());
         record.field("candidates",selected.size()).field("installed",bindings.size())
             .field("skipped_local_join",local_joins).field("skipped_ambiguous_join",ambiguous_joins);
         emit_log(std::clog,std::move(record));

@@ -1828,8 +1828,22 @@ void verify_adaptive_output_port_domains(const TableCatalog &tables) {
                 inputs[side].generation=1;inputs[side].statistics=summarize_stage(program,job,digest,producer.id,selected);
             }
             AdaptiveOptimizationOptions options;options.coalesce=false;options.broadcast=broadcast;options.skew=!broadcast;
-            const auto decision=replan_physical_stage(*program.adaptive,program,id,inputs[0],inputs[1],options);
+            AdaptiveDecisionDiagnostic trace;
+            const auto decision=replan_physical_stage(*program.adaptive,program,id,inputs[1],inputs[0],options,nullptr,&trace);
             check(decision && decision->rule==(broadcast?AdaptiveRule::Broadcast:AdaptiveRule::Skew),"unrelated output bytes changed selected Exchange adaptation");
+            check(trace.join_input_bytes && std::string(broadcast?trace.broadcast_reason:trace.skew_reason)=="candidate",
+                "AQE diagnostic lost candidate outcome");
+            check(trace.join_input_stages[0]!=trace.join_input_stages[1],
+                "AQE diagnostic repeated a producer Stage");
+            for(size_t side=0;side<2;++side) {
+                const auto input=trace.join_input_stages[side]==parents[0]?0:1;
+                check(trace.join_input_stages[side]==parents[input] && trace.join_output_ports[side]==ports[input],
+                    "AQE diagnostic attributed bytes to the wrong Exchange output");
+                uint64_t expected_bytes=0;
+                for(const auto &block:inputs[input].blocks)
+                    if(block.output.port==ports[input])expected_bytes+=block.output.bytes;
+                check((*trace.join_input_bytes)[side]==expected_bytes,"AQE diagnostic counted unrelated Exchange output");
+            }
             const auto &revised=*std::find_if(decision->plan.stages.begin(),decision->plan.stages.end(),[&](const auto &s){return s.id==id;});
             for(const auto &task:revised.tasks)for(const auto &port:task.input_ports) {
                 const auto side=port.port==consumer.tasks.front().input_ports.front().port?0:1;
@@ -1988,7 +2002,9 @@ void verify_partition_pair_proofs(TableCatalog tables) {
         if(!hot_sides){check(!decision,"uniform tiny buckets selected skew");continue;}
         check(decision && decision->rule==AdaptiveRule::Skew,"single/dual sided partition split missing");
         auto budget=rules;budget.replication_bytes=0;
-        check(!replan_physical_stage(*program.adaptive,program,id,inputs[0],inputs[1],budget),"replication budget ignored");
+        AdaptiveDecisionDiagnostic budget_trace;
+        check(!replan_physical_stage(*program.adaptive,program,id,inputs[0],inputs[1],budget,nullptr,&budget_trace) &&
+            std::string(budget_trace.skew_reason)=="replication-budget","replication budget rejection or diagnostic missing");
         validate_plan(decision->plan);
         const auto &split=*std::find_if(decision->plan.stages.begin(),decision->plan.stages.end(),[&](const auto &s){return s.id==id;});
         check(split.tasks.size()==(hot_sides==3?11:9),"partition split pairing count changed");

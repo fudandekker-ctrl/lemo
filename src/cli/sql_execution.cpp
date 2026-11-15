@@ -34,6 +34,16 @@ TableCatalog resolve_native_sources(const NativeQuery &query,
             same_fixed_snapshot(existing->second.snapshot, relation.definition.snapshot)) continue;
         auto table = resolve(relation.table, relation.definition.snapshot);
         if (check_cancelled) check_cancelled();
+        log_planning_decision("planning","source_statistics",[&](LogRecord &record) {
+            record.field("source",relation.table).field("source_id",uint64_t(relation.id))
+                .field("file_occurrences",uint64_t(table.files.size()+table.object_uris.size()));
+            if(!table.statistics) {record.field("reason","missing-table-statistics");return;}
+            const auto &stats=*table.statistics;
+            if(stats.rows_known)record.field("rows",stats.rows);
+            if(stats.data_bytes_known)record.field("stored_bytes",stats.data_bytes);
+            record.field("column_evidence",statistics_unavailable_name(stats.column_evidence.unavailable))
+                .field("column_entries",uint64_t(stats.columns.size()));
+        });
         fixed.emplace(relation.table, std::move(table));
     }
     if (check_cancelled) check_cancelled();
@@ -49,7 +59,11 @@ PhysicalBuildOptions build_options(uint32_t buckets, const NativePlanningOptions
     const auto window_limit = options.optimizer.rules.find(NativeOptimizerRule::WindowGroupLimit);
     const bool window_enabled = window_limit == options.optimizer.rules.end() || window_limit->second;
     if (window_enabled) result.window_group_limit_selector = [](const auto &candidates) {
-        return physical::select_window_group_limits(candidates);
+        auto selected=physical::select_window_group_limits(candidates);
+        log_planning_decision("optimizer","window_group_limit_selection",[&](LogRecord &record) {
+            record.field("candidates",uint64_t(candidates.size())).field("selected",uint64_t(selected.size()));
+        });
+        return selected;
     };
     result.buckets = buckets; result.optimizer = options.optimizer;
     result.source_layout = options.source_layout; result.join_strategy = options.join_strategy; result.range_sort = options.range_sort; result.state_aggregates = options.state_aggregates; result.global_windows = options.global_windows; return result;
@@ -68,6 +82,11 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
     auto draft = startup_phase("compile.physical_optimize",[&] { return physical::optimize_physical_plan(std::move(build.plan), optimizer); });
     physical::PhysicalPreparationOptions preparation;
     preparation.hash_reuse = startup_phase("compile.hash_reuse",[&] { return physical::select_hash_partitioning_reuse(draft.plan(), options.reuse_hash_partitioning); });
+    log_planning_decision("optimizer","hash_partitioning_reuse",[&](LogRecord &record) {
+        record.field("enabled",uint64_t(options.reuse_hash_partitioning))
+            .field("eligible_consumers",uint64_t(preparation.hash_reuse->consumers.size()))
+            .field("eligible_outputs",uint64_t(preparation.hash_reuse->retained_outputs.size()));
+    });
     auto prepared = startup_phase("compile.physical_prepare",[&] { return physical::prepare_physical_plan(std::move(draft), preparation); });
     if (!options.source_partition_bytes) throw physical::InvalidPhysicalPlan("zero source partition byte target");
     source_repartitioned = false;
@@ -81,6 +100,13 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
         if (!source.empty && !changed) for (size_t i = 0; i < parts.size(); ++i)
             changed |= parts[i].slices.size() != 1 || parts[i].slices[0].range != i || bool(parts[i].slices[0].rows);
         source_repartitioned |= changed;
+        log_planning_decision("planning","source_partition_selection",[&](LogRecord &record) {
+            record.field("source_id",source.id.value).field("file_occurrences",uint64_t(source.ranges.size()))
+                .field("partitions",uint64_t(parts.size())).field("changed",uint64_t(changed))
+                .field("target_bytes",options.source_partition_bytes)
+                .field("row_group_splitting",uint64_t(options.source_row_group_splitting))
+                .field("small_file_packing",uint64_t(options.source_small_file_packing));
+        });
         return parts;
     }); });
     if (source_repartitioned) {
@@ -91,7 +117,10 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
             for (const auto &input : entry.second.inputs) {
                 const auto reads = partitioned.reads(entry.second.output, input.port, part);
                 if (reads.size() > 100000 - references)
-                    throw PlanCapacityExceeded("source partition dependency reference budget");
+                    throw PlanCapacityExceeded("source partition dependency reference budget: limit=100000 rdd=" +
+                        std::to_string(entry.first.value) + " partition=" + std::to_string(part) +
+                        " input_port=" + std::to_string(input.port) + " prior_references=" +
+                        std::to_string(references) + " added_references=" + std::to_string(reads.size()));
                 references += reads.size();
             }
     }
@@ -102,6 +131,24 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
         return verify_native_exchange_reuse(*build.session,actual,partitions,proof,reuse_options);
     };
     const auto selected = startup_phase("compile.exchange_select",[&] { return physical::select_physical_exchange_reuse(prepared,partitioned,reuse,verify); });
+    log_planning_decision("optimizer","exchange_reuse",[&](LogRecord &record) {
+        record.field("enabled",uint64_t(reuse.enabled)).field("candidates",uint64_t(reuse.candidates.size()))
+            .field("selected",uint64_t(selected.references().size())).field("skipped",uint64_t(reuse.skipped.size()));
+    });
+    if(cspark_query_trace_enabled()) {
+        for(const auto &entry:selected.references())
+            log_planning_decision("optimizer","exchange_reuse_selected",[&](LogRecord &record) {
+                const auto &[output,representative]=entry;
+                record.field("node_id",output.node.value).field("output_port",uint64_t(output.port))
+                    .field("representative_node",representative.node.value)
+                    .field("representative_port",uint64_t(representative.port));
+            });
+        for(const auto &entry:reuse.skipped)
+            log_planning_decision("optimizer","exchange_reuse_skipped",[&](LogRecord &record) {
+                const auto &[output,reason]=entry;
+                record.field("node_id",output.node.value).field("output_port",uint64_t(output.port)).field("reason",reason);
+            });
+    }
     std::map<physical::NodeId, physical::FragmentRequest> requests;
     physical::PhysicalStageLoweringOptions lowering;
     lowering.adaptive_coalesce = options.adaptive_coalesce;
@@ -126,7 +173,8 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
     };
     const auto filter=options.optimizer.rules.find(NativeOptimizerRule::RuntimeFilter);
     ExecutionPreparationFactory preparation_factory;
-    if(filter==options.optimizer.rules.end() || filter->second) {
+    const bool filter_enabled=filter==options.optimizer.rules.end() || filter->second;
+    if(filter_enabled) {
         physical::RuntimeFilterOptions policy;policy.enabled=true;
         policy.build_has_filter=[&](const auto &node) {
             return native_scan_filter_has_predicate(*session,node,query);
@@ -138,6 +186,9 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
         for(const auto &source:session->source_bindings())sources.push_back({source.source,source.proxy,source.output_to_source_column});
         preparation_factory=runtime_filter::compile_preparation(prepared.plan(),lowered,candidates,sources);
     }
+    log_planning_decision("optimizer","runtime_filter_policy",[&](LogRecord &record) {
+        record.field("enabled",uint64_t(filter_enabled));
+    });
     auto context = startup_phase("compile.adaptive_prepare",[&] { return prepare_adaptive_physical_plan(
         std::make_shared<physical::PreparedPhysicalPlan>(std::move(prepared)),
         lowered, requests, std::move(callbacks)); });
@@ -167,10 +218,13 @@ CompiledQuery compile_native_query(const NativeQuery &query, const TableCatalog 
         }
     };
     try { return compile(options); }
-    catch (const PlanCapacityExceeded &) {
+    catch (const PlanCapacityExceeded &error) {
         // Retry only optional source repartitioning and explicit capacity rejection. Broken
         // contracts, metadata, binding/encoding errors and runtime failures are not fallback.
         if ((!options.source_row_group_splitting && !options.source_small_file_packing) || !source_repartitioned) throw;
+        log_planning_decision("planning","planning_fallback",[&](LogRecord &record) {
+            record.field("choice","whole_file_partitions").field("message",error.what());
+        });
         auto whole = options; whole.source_row_group_splitting = false; whole.source_small_file_packing = false;
         return compile(whole);
     }

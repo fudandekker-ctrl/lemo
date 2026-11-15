@@ -566,25 +566,28 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
     std::map<uint32_t, std::pair<uint32_t, ExchangeView>> exchanges;
     std::map<std::pair<uint32_t,uint32_t>, TaskView> tasks;
     uint64_t metadata_entries = 0;
-    const auto account = [&](uint64_t entries) {
+    const auto account = [&](uint64_t entries, uint32_t stage, std::optional<uint32_t> task = {}) {
         if (entries>max_rdd_partition_entries-metadata_entries)
-            throw PlanCapacityExceeded("physical graph metadata limit");
+            throw PlanCapacityExceeded("physical graph metadata limit: stage=" + std::to_string(stage) +
+                (task ? " task=" + std::to_string(*task) : "") + " limit_entries=" +
+                std::to_string(max_rdd_partition_entries) + " prior_entries=" + std::to_string(metadata_entries) +
+                " added_entries=" + std::to_string(entries));
         metadata_entries+=entries;
     };
     // Rebuild global identity registries and capacity totals even for reused
     // proofs: new Stages may collide with unchanged IDs or exceed graph limits.
     for (const auto &stage : plan.stages) {
         require(stages.emplace(stage.id, &stage).second && !stage.tasks.empty() && stage.tasks.size() <= max_execution_partitions, "duplicate stage/invalid tasks");
-        account(1+stage.tasks.size()+stage.exchanges.size());
+        account(1+stage.tasks.size()+stage.exchanges.size(), stage.id);
         for (const auto &exchange : stage.exchanges) {
-            account(exchange.key_fields.size());
+            account(exchange.key_fields.size(), stage.id);
             require(exchanges.emplace(exchange.id, std::make_pair(stage.id, exchange)).second, "duplicate exchange ID");
         }
         for (const auto &task : stage.tasks) {
             require(tasks.emplace(std::make_pair(stage.id,task.id), task).second, "duplicate task");
-            account(task.inputs.size()+task.input_ports.size()+task.output_ports.size());
-            for (const auto &port:task.input_ports) account(port.inputs.size());
-            for (const auto &output:task.output_ports) account(output.key_fields.size());
+            account(task.inputs.size()+task.input_ports.size()+task.output_ports.size(), stage.id, task.id);
+            for (const auto &port:task.input_ports) account(port.inputs.size(), stage.id, task.id);
+            for (const auto &output:task.output_ports) account(output.key_fields.size(), stage.id, task.id);
         }
     }
     // Region output aliases rebind both the producer node and its port.

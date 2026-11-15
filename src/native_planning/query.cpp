@@ -8,6 +8,7 @@
 #include "cspark/duckdb/types.hpp"
 #include "cspark/native_planning/optimizer.hpp"
 #include "cspark/common/integer_series.hpp"
+#include "cspark/common/startup_trace.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
 #include <duckdb/parser/parsed_data/create_table_function_info.hpp>
@@ -855,9 +856,25 @@ NativeTaskSource register_source(d::Connection &connection,NativeTaskSource logi
     if (fixed.statistics) for (size_t index = 0; index < logical.schema.size(); ++index) {
         const auto &field = logical.schema[index];
         const auto found = fixed.statistics->columns.find(field.id);
+        const bool usable = found != fixed.statistics->columns.end() && statistics_has_exact_range(found->second, field.type);
+        log_planning_decision("source_statistics","source_range_decision",[&](LogRecord &record) {
+            record.field("source_port",uint64_t(logical.port)).field("column_id",uint64_t(field.id))
+                .field("column",field.name).field("usable",uint64_t(usable));
+            if(found==fixed.statistics->columns.end()) {
+                record.field("reason","missing-column-statistics")
+                    .field("evidence",statistics_unavailable_name(fixed.statistics->column_evidence.unavailable));
+                return;
+            }
+            const auto &column=found->second;
+            record.field("has_minimum",uint64_t(column.minimum.has_value()))
+                .field("has_maximum",uint64_t(column.maximum.has_value()))
+                .field("range_exact",uint64_t(column.range_exact))
+                .field("evidence",statistics_unavailable_name(column.range_evidence.unavailable))
+                .field("origin",uint64_t(column.range_evidence.origin));
+        });
         if (found == fixed.statistics->columns.end()) continue;
         const auto &column = found->second;
-        if (!statistics_has_exact_range(column, field.type)) continue;
+        if (!usable) continue;
         const auto position = layout ? layout->logical_to_physical[index] : index;
         const auto type = decode_duckdb_type(field.type);
         const auto bound = [&](int64_t value) {

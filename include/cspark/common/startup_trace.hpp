@@ -7,6 +7,16 @@
 #include <unistd.h>
 
 namespace cspark {
+template<class Describe>
+void log_planning_decision(const char *component, const char *event, Describe &&describe) noexcept {
+    if (!cspark_query_trace_enabled()) return;
+    capture_log([&] {
+        LogRecord record("master",component,"DEBUG",event);
+        record.field("trace_parent",current_rpc_trace_parent());
+        describe(record);
+        emit_log(std::clog,std::move(record));
+    });
+}
 // Trace-only local intervals. Nested intervals are not additive wall time.
 class StartupTrace {
 public:

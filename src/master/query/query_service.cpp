@@ -470,6 +470,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             if(q.state=="failed")record.field("sqlstate",q.sqlstate);
             if(q.state=="cancelled")record.field("sqlstate","57014");
             record.field("created_ms",q.created_ms);
+            if(!q.trace_parent.empty())record.field("trace_parent",q.trace_parent);
             if(q.started_ms)record.field("started_ms",q.started_ms);
             if(q.finished_ms)record.field("finished_ms",q.finished_ms);
             const auto message=log_message(std::move(record));

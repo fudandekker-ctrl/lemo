@@ -1,4 +1,5 @@
 #include "cspark/optimizer/physical.hpp"
+#include "cspark/common/startup_trace.hpp"
 #include <algorithm>
 
 namespace cspark::physical {
@@ -48,6 +49,35 @@ DraftPhysicalPlan optimize_physical_plan(DraftPhysicalPlan draft, const Physical
     std::vector<PhysicalNodePtr> replacements;
     for (const auto &entry : draft.plan().nodes()) {
         const auto &node = *entry.second;
+        const auto log_choice = [&](const BroadcastSelection &selection, const char *strategy) {
+            log_planning_decision("optimizer","join_selection",[&](LogRecord &record) {
+                record.field("node_id",node.id().value).field("strategy",strategy).field("reason",selection.reason)
+                    .field("broadcast_threshold_bytes",std::to_string(options.auto_broadcast_threshold_bytes))
+                    .field("auto_broadcast",uint64_t(options.auto_broadcast));
+                const bool non_equi=node.kind()==PhysicalNodeKind::PartitionedNestedLoopJoin;
+                if(non_equi)record.field("non_equi_broadcast_max_rows",options.non_equi_broadcast_max_rows);
+                if(selection.build_port)record.field("build_port",uint64_t(*selection.build_port));
+                for(size_t side=0;side<2;++side) {
+                    const bool left=side==0;
+                    const auto producer=node.inputs()[side].producer;
+                    record.field(left?"left_node":"right_node",producer.node.value)
+                        .field(left?"left_output_port":"right_output_port",uint64_t(producer.port));
+                    const auto estimate=estimates.find(producer);
+                    if(selection.input_bytes[side])
+                        record.field(left?"left_bytes":"right_bytes",*selection.input_bytes[side]);
+                    else record.field(left?"left_bytes_unavailable":"right_bytes_unavailable",
+                        estimate==estimates.end() || estimate->second.bytes_unavailable.empty() ?
+                            "missing-estimate" : estimate->second.bytes_unavailable);
+                    if(non_equi && estimate!=estimates.end()) {
+                        const auto rows=estimate->second.rows?estimate->second.rows:estimate->second.estimated_rows;
+                        if(rows)record.field(left?"left_rows":"right_rows",*rows);
+                    }
+                    if(estimate!=estimates.end())
+                        record.field(left?"left_estimate_origin":"right_estimate_origin",estimate->second.origin)
+                            .field(left?"left_cardinality_origin":"right_cardinality_origin",estimate->second.cardinality_origin);
+                }
+            });
+        };
         if (node.kind()==PhysicalNodeKind::PartitionedNestedLoopJoin) {
             auto spec=dynamic_cast<const PartitionedNestedLoopJoinNode &>(node).parameters();
             if(spec.type!=JoinType::Inner && spec.type!=JoinType::Cross) continue;
@@ -72,6 +102,15 @@ DraftPhysicalPlan optimize_physical_plan(DraftPhysicalPlan draft, const Physical
                 options.auto_broadcast_threshold_bytes>=0)
                 build_port=smaller_broadcast_side(input,options,rows_eligible[0],rows_eligible[1]);
             spec.cartesian=!build_port;
+            if(cspark_query_trace_enabled())capture_log([&] {
+                BroadcastSelection choice;
+                choice.input_bytes=input.bytes;choice.build_port=build_port;
+                choice.reason=options.join_policy==JoinSelectionPolicy::BroadcastRight?"explicit-broadcast-right":
+                    options.join_policy==JoinSelectionPolicy::Shuffle?"explicit-shuffle":
+                    !options.auto_broadcast?"automatic-disabled":options.auto_broadcast_threshold_bytes<0?"threshold-disabled":
+                    build_port?"automatic-size":"no-eligible-size";
+                log_choice(choice,build_port?"broadcast_nested_loop":"partition_pairs");
+            });
             if(build_port) {
                 spec.replicated_port=*build_port;
                 spec.stream_port=input.ports[spec.replicated_port==input.ports[0]?1:0];
@@ -103,6 +142,7 @@ DraftPhysicalPlan optimize_physical_plan(DraftPhysicalPlan draft, const Physical
             // Existing selected nodes are retained, including their exact roles.
             BroadcastSelection selection; selection.input_bytes = input.bytes;
             selection.build_port = broadcast.build_port; selection.reason = "selected-broadcast";
+            log_choice(selection,"broadcast_hash");
             selections.emplace(entry.first, std::move(selection));
         } else {
             require(options.join_policy != JoinSelectionPolicy::BroadcastRight,
@@ -134,6 +174,7 @@ DraftPhysicalPlan optimize_physical_plan(DraftPhysicalPlan draft, const Physical
                 }
                 replacements.push_back(std::make_unique<BroadcastJoinNode>(std::move(description), std::move(broadcast)));
             }
+            log_choice(selection,selection.build_port?"broadcast_hash":"partitioned_hash");
             selections.emplace(entry.first, std::move(selection));
         }
     }

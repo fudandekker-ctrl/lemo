@@ -9,6 +9,7 @@ namespace cspark {
 enum class StatisticsOrigin { Unknown, Provided, ParquetFooter, FullScan, Derived, TypeModel };
 enum class StatisticsUnavailable { None, NotCollected, NotInMetadata, RequiresScan, UnsupportedType,
     UnsupportedSource, UnsupportedValue, IncompleteMetadata, InvalidMetadata, BudgetExceeded, NoNonNullValues, NotApplicable, MissingInput, Overflow };
+const char *statistics_unavailable_name(StatisticsUnavailable) noexcept;
 struct StatisticsEvidence {
     StatisticsOrigin origin = StatisticsOrigin::Unknown;
     StatisticsUnavailable unavailable = StatisticsUnavailable::NotCollected;

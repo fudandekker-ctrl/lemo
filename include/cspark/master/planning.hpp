@@ -87,5 +87,6 @@ struct AdaptivePhysicalPlan {
 };
 std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPlan &,
     const ExecutionPlan &, uint32_t, const Materialization &, const Materialization &,
-    const AdaptiveOptimizationOptions &, const ValidatedAdaptivePlan *validated = nullptr);
+    const AdaptiveOptimizationOptions &, const ValidatedAdaptivePlan *validated = nullptr,
+    AdaptiveDecisionDiagnostic *diagnostic = nullptr);
 } // namespace cspark
