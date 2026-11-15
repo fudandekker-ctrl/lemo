@@ -12,6 +12,7 @@ struct Context { const void *owner=nullptr, *item=nullptr; size_t offset=0; };
 template<class T> class Range {
 public:
     using Getter=T (*)(Context,size_t);
+    using Filter=bool (*)(Context,size_t);
     class Iterator {
     public:
         using value_type=std::remove_cv_t<std::remove_reference_t<T>>;
@@ -19,34 +20,41 @@ public:
         using pointer=const value_type *;
         using difference_type=std::ptrdiff_t;
         using iterator_category=std::forward_iterator_tag;
-        Iterator(Context context,Getter getter,size_t index):context_(context),getter_(getter),index_(index) {}
-        Iterator(const Iterator &other):Iterator(other.context_,other.getter_,other.index_) {}
-        Iterator &operator=(const Iterator &other) { context_=other.context_;getter_=other.getter_;index_=other.index_;cache_.reset();return *this; }
+        Iterator(Context context,Getter getter,size_t index,size_t end,Filter filter)
+            :context_(context),getter_(getter),index_(index),end_(end),filter_(filter) { skip(); }
+        Iterator(const Iterator &other):Iterator(other.context_,other.getter_,other.index_,other.end_,other.filter_) {}
+        Iterator &operator=(const Iterator &other) { context_=other.context_;getter_=other.getter_;index_=other.index_;end_=other.end_;filter_=other.filter_;cache_.reset();return *this; }
         T operator*() const { return getter_(context_,index_); }
         pointer operator->() const {
             if constexpr(std::is_reference_v<T>) return &getter_(context_,index_);
             else { cache_.emplace(getter_(context_,index_));return &*cache_; }
         }
-        Iterator &operator++() { ++index_;cache_.reset();return *this; }
+        Iterator &operator++() { ++index_;skip();cache_.reset();return *this; }
         Iterator operator++(int) { auto before=*this;++*this;return before; }
         bool operator==(const Iterator &other) const { return index_==other.index_ && context_.owner==other.context_.owner && context_.item==other.context_.item && getter_==other.getter_; }
         bool operator!=(const Iterator &other) const { return !(*this==other); }
     private:
-        Context context_;Getter getter_;size_t index_;
+        void skip() { while (filter_ && index_ < end_ && !filter_(context_, index_)) ++index_; }
+        Context context_;Getter getter_;size_t index_,end_;Filter filter_;
         mutable std::optional<value_type> cache_;
     };
     Range()=default;
-    Range(Context context,size_t count,Getter getter):context_(context),count_(count),getter_(getter) {}
+    Range(Context context,size_t count,Getter getter):Range(context,count,getter,count,nullptr) {}
+    Range(Context context,size_t count,Getter getter,size_t extent,Filter filter)
+        :context_(context),count_(count),extent_(extent),getter_(getter),filter_(filter) {}
     size_t size() const { return count_; }
     bool empty() const { return !count_; }
-    T at(size_t i) const { if(i>=count_)throw std::out_of_range("validation view index");return getter_(context_,i); }
+    T at(size_t i) const {
+        if(i>=count_)throw std::out_of_range("validation view index");
+        return filter_ ? *std::next(begin(),i) : getter_(context_,i);
+    }
     T operator[](size_t i) const { return at(i); }
     T front() const { return at(0); }
     T back() const { return at(count_-1); }
-    Iterator begin() const { return {context_,getter_,0}; }
-    Iterator end() const { return {context_,getter_,count_}; }
+    Iterator begin() const { return {context_,getter_,0,extent_,filter_}; }
+    Iterator end() const { return {context_,getter_,extent_,extent_,filter_}; }
 private:
-    Context context_;size_t count_=0;Getter getter_=nullptr;
+    Context context_;size_t count_=0,extent_=0;Getter getter_=nullptr;Filter filter_=nullptr;
 };
 template<class T> class OptionalRef {
 public:
@@ -65,7 +73,8 @@ struct NodeDefinition {
     uint32_t id=0, identity=0;
     bool region=false, root=false;
     std::optional<uint32_t> output_port;
-    std::vector<size_t> tasks, exchanges;
+    size_t task_count=0;
+    std::vector<size_t> exchanges;
     std::map<uint32_t,LeafBinding> bindings;
     std::vector<std::shared_ptr<const TaskComputationBase>> computations;
 };
@@ -116,6 +125,7 @@ struct TaskView {
     Range<OutputView> output_ports;
     uint32_t native_variant;
     std::optional<uint32_t> partition_id;
+    bool publishes_output;
     TaskView(const NodeView &,const PlanTask &);
 };
 struct NodeView {
@@ -182,7 +192,23 @@ struct NodeView {
         for(const auto &p:task.output_ports)if(p.port==*port)return {0,p.layout,p.buckets,p.partition,p.key_fields};
         throw std::invalid_argument("typed execution plan: region output contract missing");
     }
-    static TaskView task(Context c,size_t i) { const auto &node=*static_cast<const NodeView *>(c.owner);return {node,node.evidence.original.tasks.at(node.definition.tasks.at(i))}; }
+    bool includes_task(const PlanTask &task) const {
+        return !definition.region || definition.bindings.count(task.native_variant);
+    }
+    const PlanTask *find_task(uint32_t id) const {
+        const auto position = evidence.task_positions.find(id);
+        if (position == evidence.task_positions.end()) return nullptr;
+        const auto &task = evidence.original.tasks.at(position->second);
+        return includes_task(task) ? &task : nullptr;
+    }
+    static bool task_present(Context c,size_t i) {
+        const auto &node = *static_cast<const NodeView *>(c.owner);
+        return node.includes_task(node.evidence.original.tasks.at(i));
+    }
+    static TaskView task(Context c,size_t i) {
+        const auto &node = *static_cast<const NodeView *>(c.owner);
+        return {node,node.evidence.original.tasks.at(i)};
+    }
     static ExchangeView exchange(Context c,size_t i) {
         const auto &node=*static_cast<const NodeView *>(c.owner);const auto &e=node.evidence.original.exchanges.at(node.definition.exchanges.at(i));
         return {e.id,node.definition.region?0:e.port,e.kind,e.buckets,e.key_fields};
@@ -193,9 +219,11 @@ inline TaskView::TaskView(const NodeView &node,const PlanTask &task)
     :id(task.id),inputs({&node,&task,0},node.input_count(task),NodeView::input),
      input_ports({&node,&task,0},node.definition.region?node.leaf(task).inputs.size():task.input_ports.size(),NodeView::port),
      output_ports({&node,&task,0},node.definition.region?1:task.output_ports.size(),NodeView::output),
-     native_variant(node.variant(task)),partition_id(task.partition_id) {}
+     native_variant(node.variant(task)),partition_id(task.partition_id),
+     publishes_output(!node.definition.region || node.definition.bindings.at(task.native_variant).output_port.has_value()) {}
 inline NodeView::NodeView(const StageEvidence &stage,const NodeDefinition &node,const Aliases &map)
-    :evidence(stage),definition(node),aliases(map),id(node.id),tasks({this,nullptr,0},node.tasks.size(),task),
+    :evidence(stage),definition(node),aliases(map),id(node.id),tasks({this,nullptr,0},node.task_count,task,stage.original.tasks.size(),
+        node.task_count == stage.original.tasks.size() ? nullptr : task_present),
      exchanges({this,nullptr,0},node.exchanges.size(),exchange),
      table_output((!node.region || node.root) && stage.original.table_output?&*stage.original.table_output:nullptr),
      native_fragment(node.computations.empty()?nullptr:&node.computations.front()->fragment()),
@@ -205,6 +233,7 @@ inline NodeView::NodeView(const StageEvidence &stage,const NodeDefinition &node,
 struct GraphView {
     Aliases aliases;
     std::deque<NodeView> storage;
+    std::vector<const PlanStage *> original_stages;
     Range<const NodeView &> stages;
     uint32_t result_stage,result_port,partition_count;
     PartitionRule partition_rule;
@@ -212,7 +241,7 @@ struct GraphView {
     GraphView(const GraphView &)=delete;
     GraphView &operator=(const GraphView &)=delete;
     static const NodeView &node(Context c,size_t i) {return static_cast<const GraphView *>(c.owner)->storage.at(i);}
-    void add(const StageEvidence &stage) { for(const auto &node:stage.nodes)storage.emplace_back(stage,node,aliases);stages=Range<const NodeView &>({this,nullptr,0},storage.size(),node); }
+    void add(const StageEvidence &stage) { original_stages.push_back(&stage.original);for(const auto &node:stage.nodes)storage.emplace_back(stage,node,aliases);stages=Range<const NodeView &>({this,nullptr,0},storage.size(),node); }
 };
 inline const NativeTaskFragment &plan_native_fragment(const NodeView &stage,const TaskView &task) { return task.native_variant?stage.native_variants.at(task.native_variant-1):stage.native_fragment.value(); }
 inline bool is_table_output(const NodeView &stage) { return bool(stage.table_output); }

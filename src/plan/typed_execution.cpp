@@ -6,6 +6,8 @@
 #include "shuffle_read_analysis.hpp"
 #include "cspark/plan/shared_shuffle.hpp"
 #include <algorithm>
+#include <array>
+#include <sstream>
 #include <functional>
 #include <map>
 #include <set>
@@ -41,7 +43,20 @@ public:
             size_+=end-begin;
         }
     }
+    BlockDomain(const validation_detail::NodeView &stage, uint32_t port) : node_(&stage), port_(port) {
+        for (const auto &task : stage.tasks) {
+            const auto range = output_range(task);
+            size_ += range.end - range.begin;
+        }
+    }
     bool count(const Block &block) const {
+        if (node_) {
+            if (port_ != std::get<1>(block)) return false;
+            const auto *task = node_->find_task(std::get<0>(block));
+            if (!task) return false;
+            const auto range = output_range(validation_detail::TaskView{*node_, *task});
+            return range.begin <= std::get<2>(block) && std::get<2>(block) < range.end;
+        }
         const auto found=ranges_.find(std::get<0>(block));
         return found!=ranges_.end() && found->second.port==std::get<1>(block) &&
             found->second.begin<=std::get<2>(block) && std::get<2>(block)<found->second.end;
@@ -50,7 +65,12 @@ public:
         uint64_t expected=size_;
         if (bucket) {
             expected=0;
-            for (const auto &entry:ranges_)
+            if (node_) {
+                for (const auto &task : node_->tasks) {
+                    const auto range = output_range(task);
+                    expected += range.begin <= *bucket && *bucket < range.end;
+                }
+            } else for (const auto &entry:ranges_)
                 expected+=entry.second.begin<=*bucket && *bucket<entry.second.end;
         }
         if (selected.size()!=expected) return false;
@@ -72,7 +92,19 @@ public:
     }
 private:
     struct Range {uint32_t port;uint64_t begin,end;};
+
+    Range output_range(const validation_detail::TaskView &task) const {
+        const auto output = std::find_if(task.output_ports.begin(), task.output_ports.end(),
+            [&](const auto &value) { return value.port == port_; });
+        require(output != task.output_ports.end(), "missing producer port layout");
+        const bool partitioned = partitioned_output(output->layout);
+        const uint64_t begin = partitioned ? 0 : output->partition;
+        return {port_, begin, partitioned ? output->buckets : begin + 1};
+    }
+
     std::map<uint32_t,Range> ranges_;
+    const validation_detail::NodeView *node_ = nullptr;
+    uint32_t port_ = 0;
     uint64_t size_=0;
 };
 
@@ -83,7 +115,7 @@ private:
 using BlockInterval = std::pair<uint64_t,uint64_t>;
 // A sweep over logical block intervals proves the product domain. It stores
 // Task read specs only, never one record per left-block/right-block pair.
-template<class Plan,class Stage> void validate_shared_partition_pairs(const Plan &plan,const Stage &stage) {
+template<class Plan,class Stage> void validate_shared_partition_pairs(const Plan &plan,const Stage &stage, const PlanShuffleDomains &shared) {
     const auto &fragment=*stage.native_fragment;
     const bool cartesian=fragment.format_version==53;
     require(fragment.partition_pairs && stage.native_variants.empty() && !stage.tasks.empty(),"unqualified shared partition pairs");
@@ -92,7 +124,6 @@ template<class Plan,class Stage> void validate_shared_partition_pairs(const Plan
         cartesian?fragment.partitioning.broadcast->build_port:fragment.partitioning.keys[1].port};
     struct Domain {uint32_t stage,port,buckets;std::vector<uint32_t> maps;};
     std::vector<Domain> domains;
-    const PlanShuffleDomains shared(plan);
     std::optional<DataType> key_type;
     for (size_t side=0;side<2;++side) {
         const auto &task=stage.tasks.front();
@@ -183,10 +214,10 @@ template<class Plan,class Stage> void validate_shared_partition_pairs(const Plan
         require(previous==rows && !covered && active.empty() && owners.empty(),"incomplete shared pair coverage");
     }
 }
-template<class Plan,class Stage> void validate_partition_pairs(const Plan &plan, const Stage &stage) {
+template<class Plan,class Stage> void validate_partition_pairs(const Plan &plan, const Stage &stage, const PlanShuffleDomains &shared) {
     if (std::any_of(stage.tasks.begin(),stage.tasks.end(),[](const auto &task) {
         return std::any_of(task.inputs.begin(),task.inputs.end(),[](const auto &input) {return bool(input.shuffle);});
-    })) {validate_shared_partition_pairs(plan,stage);return;}
+    })) {validate_shared_partition_pairs(plan,stage,shared);return;}
     const auto &fragment=*stage.native_fragment;
     if(fragment.format_version==53) {
         require(fragment.partition_pairs && stage.native_variants.empty() && !stage.tasks.empty(),"unqualified Cartesian pairs");
@@ -364,7 +395,6 @@ class InspectionValidation {
 public:
     struct Stage {
         PlanStage original;
-        std::map<uint32_t,size_t> task_positions;
         PhysicalShuffleReadAnalysis shuffle_analysis;
         std::vector<PlanStage> expanded;
         std::map<uint32_t,uint32_t> output_nodes;
@@ -423,7 +453,6 @@ static ExpandedRegionPlan expand_regions(const ExecutionPlan &plan,
         }
         auto proof = std::make_shared<InspectionValidation::Stage>();
         proof->original = stage;
-        for(size_t i=0;i<stage.tasks.size();++i)proof->task_positions.emplace(stage.tasks[i].id,i);
         for (uint32_t variant = 0; variant <= stage.native_variants.size(); ++variant) {
             const auto &fragment = variant ? stage.native_variants.at(variant-1) : *stage.native_fragment;
             const bool same_action = previous && bool(stage.table_output)==bool(previous->original.table_output) &&
@@ -560,40 +589,127 @@ using validation_detail::NodeView;
 using validation_detail::TaskView;
 using validation_detail::InputPortView;
 using validation_detail::ExchangeView;
+enum class GraphEntry : size_t {
+    Nodes, Tasks, Exchanges, ExchangeKeys, Inputs, InputPorts, OutputPorts,
+    InputIndexes, OutputKeys, Count
+};
+
+static constexpr std::array<const char *, static_cast<size_t>(GraphEntry::Count)> graph_entry_names{
+    "nodes", "tasks", "exchanges", "exchange_keys", "input_references", "input_ports",
+    "output_ports", "input_indexes", "output_keys"
+};
+
+template<class Stage, class Account>
+static void account_node_metadata(const Stage &stage, Account account) {
+    account(GraphEntry::Nodes, 1);
+    account(GraphEntry::Tasks, stage.tasks.size());
+    account(GraphEntry::Exchanges, stage.exchanges.size());
+    for (const auto &exchange : stage.exchanges)
+        account(GraphEntry::ExchangeKeys, exchange.key_fields.size());
+    for (const auto &task : stage.tasks) {
+        account(GraphEntry::Inputs, task.inputs.size(), task.id);
+        account(GraphEntry::InputPorts, task.input_ports.size(), task.id);
+        account(GraphEntry::OutputPorts, task.output_ports.size(), task.id);
+        for (const auto &port : task.input_ports)
+            account(GraphEntry::InputIndexes, port.inputs.size(), task.id);
+        for (const auto &output : task.output_ports)
+            account(GraphEntry::OutputKeys, output.key_fields.size(), task.id);
+    }
+}
+
+struct GraphEntryCounts {
+    std::array<uint64_t, graph_entry_names.size()> by_category{};
+    uint64_t total = 0;
+
+    void add(GraphEntry category, uint64_t count) {
+        by_category[static_cast<size_t>(category)] += count;
+        total += count;
+    }
+
+    void describe(std::ostream &out) const {
+        out << "entries=" << total;
+        for (size_t i = 0; i < by_category.size(); ++i)
+            out << ',' << graph_entry_names[i] << '=' << by_category[i];
+    }
+};
+
+static std::string graph_metadata_breakdown(const validation_detail::GraphView &plan) {
+    GraphEntryCounts totals;
+    struct StageCounts {
+        GraphEntryCounts counts;
+        uint64_t prior_entries;
+    };
+    std::map<uint32_t, StageCounts> stages;
+    for (const auto *node : plan.original_stages) {
+        auto &stage = stages.try_emplace(node->id, StageCounts{{}, totals.total}).first->second;
+        account_node_metadata(*node, [&](GraphEntry category, uint64_t count, std::optional<uint32_t> = {}) {
+            stage.counts.add(category, count);
+            totals.add(category, count);
+        });
+    }
+    std::vector<std::pair<uint32_t, const StageCounts *>> ranked;
+    for (const auto &stage : stages) ranked.emplace_back(stage.first, &stage.second);
+    const auto shown = std::min<size_t>(5, ranked.size());
+    std::partial_sort(ranked.begin(), ranked.begin() + shown, ranked.end(), [](const auto &a, const auto &b) {
+        if (a.second->counts.total != b.second->counts.total) return a.second->counts.total > b.second->counts.total;
+        return a.first < b.first;
+    });
+    std::ostringstream out;
+    out << " graph_totals={";
+    totals.describe(out);
+    out << "} top_stages=[";
+    for (size_t i = 0; i < shown; ++i) {
+        if (i) out << ';';
+        const auto &stage = *ranked[i].second;
+        out << "{stage=" << ranked[i].first << ",prior_entries=" << stage.prior_entries
+            << ",after_entries=" << stage.prior_entries + stage.counts.total << ',';
+        stage.counts.describe(out);
+        out << '}';
+    }
+    out << ']';
+    return out.str();
+}
+
 static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphView &plan, const std::set<uint32_t> &reused) {
     require(!plan.stages.empty() && plan.stages.size()<=10000,"invalid stage count");
     std::map<uint32_t, const NodeView *> stages;
     std::map<std::pair<uint32_t,uint32_t>,bool> local_union_domains;
     std::map<uint32_t, std::pair<uint32_t, ExchangeView>> exchanges;
-    std::map<std::pair<uint32_t,uint32_t>, TaskView> tasks;
     uint64_t metadata_entries = 0;
-    const auto account = [&](uint64_t entries, uint32_t stage, std::optional<uint32_t> task = {}) {
-        if (entries>max_rdd_partition_entries-metadata_entries)
-            throw PlanCapacityExceeded("physical graph metadata limit: stage=" + std::to_string(stage) +
-                (task ? " task=" + std::to_string(*task) : "") + " limit_entries=" +
-                std::to_string(max_rdd_partition_entries) + " prior_entries=" + std::to_string(metadata_entries) +
-                " added_entries=" + std::to_string(entries));
-        metadata_entries+=entries;
-    };
-    // Rebuild global identity registries and capacity totals even for reused
-    // proofs: new Stages may collide with unchanged IDs or exceed graph limits.
+    for (const auto *stage : plan.original_stages) {
+        account_node_metadata(*stage, [&](GraphEntry category, uint64_t entries, std::optional<uint32_t> task = {}) {
+            if (entries <= max_rdd_partition_entries - metadata_entries) {
+                metadata_entries += entries;
+                return;
+            }
+            std::ostringstream error;
+            error << "physical graph metadata limit: stage=" << stage->id;
+            if (task) error << " task=" << *task;
+            error << " limit_entries=" << max_rdd_partition_entries << " prior_entries=" << metadata_entries
+                  << " added_entries=" << entries << " category=" << graph_entry_names[static_cast<size_t>(category)]
+                  << " original_stage=" << stage->id;
+            error << graph_metadata_breakdown(plan);
+            throw PlanCapacityExceeded(error.str());
+        });
+    }
+    // Keep a separate bound on logical Task checks. Region nodes borrow the
+    // outer Stage's Task index and use the Task variant to resolve membership.
+    uint64_t task_visits = 0;
     for (const auto &stage : plan.stages) {
         require(stages.emplace(stage.id, &stage).second && !stage.tasks.empty() && stage.tasks.size() <= max_execution_partitions, "duplicate stage/invalid tasks");
-        account(1+stage.tasks.size()+stage.exchanges.size(), stage.id);
-        for (const auto &exchange : stage.exchanges) {
-            account(exchange.key_fields.size(), stage.id);
+        const auto scan_size = stage.evidence.original.tasks.size();
+        if (scan_size > max_validation_task_visits - task_visits)
+            throw PlanCapacityExceeded("physical graph validation Task limit: stage=" + std::to_string(stage.id) +
+                " original_stage=" + std::to_string(stage.evidence.original.id) +
+                " limit=" + std::to_string(max_validation_task_visits) +
+                " prior=" + std::to_string(task_visits) + " added=" + std::to_string(scan_size));
+        task_visits += scan_size;
+        for (const auto &exchange : stage.exchanges)
             require(exchanges.emplace(exchange.id, std::make_pair(stage.id, exchange)).second, "duplicate exchange ID");
-        }
-        for (const auto &task : stage.tasks) {
-            require(tasks.emplace(std::make_pair(stage.id,task.id), task).second, "duplicate task");
-            account(task.inputs.size()+task.input_ports.size()+task.output_ports.size(), stage.id, task.id);
-            for (const auto &port:task.input_ports) account(port.inputs.size(), stage.id, task.id);
-            for (const auto &output:task.output_ports) account(output.key_fields.size(), stage.id, task.id);
-        }
     }
     // Region output aliases rebind both the producer node and its port.
     // Index Exchange domains in the same coordinates as the resolved reads.
-    const PlanShuffleDomains shared_domains(plan);
+    const PlanShuffleDomains shared_domains(plan, true);
     const auto shared_complete = [&](const TaskView &task,const InputPortView &port,uint32_t begin,uint32_t end) {
         SharedShuffleCoverage coverage;
         if (port.inputs.empty()) return false;
@@ -697,43 +813,35 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
         if (found == emitted_blocks.end()) found = emitted_blocks.emplace(key,BlockDomain(*stages.at(stage),port)).first;
         return found->second;
     };
-    std::map<std::pair<uint32_t,uint32_t>,bool> complete_tasks;
     const auto complete_partition_reads = [&](const NodeView &stage, const TaskView &task) {
-        const auto key = std::make_pair(stage.id,task.id);
-        const auto known = complete_tasks.find(key);
-        if (known != complete_tasks.end()) return known->second;
-        const bool complete = [&] {
-            if (stage.tasks.size() == 1)
-                return std::all_of(task.input_ports.begin(),task.input_ports.end(),[](const auto &port) {
-                    return port.kind == PartitionReadKind::Source || port.kind == PartitionReadKind::Gather ||
-                        port.kind == PartitionReadKind::Narrow;
-                });
-            // Union concatenates parent partitions. A branch with one complete
-            // input stays complete even when its Task now shares a larger Stage.
-            if (!task.partition_id || task.input_ports.empty()) return false;
-            for (const auto &port : task.input_ports) {
-                if (!port.read_group || port.inputs.empty() ||
-                    (port.kind != PartitionReadKind::Narrow && port.kind != PartitionReadKind::Gather)) return false;
-                if (task.inputs.at(port.inputs.front()).shuffle) {
-                    const auto &domain=shared_domains.check(task.inputs.at(port.inputs.front()));
-                    if (!shared_complete(task,port,0,domain.buckets)) return false;
-                    continue;
-                }
-                std::optional<std::pair<uint32_t,uint32_t>> parent;
-                std::set<Block> selected;
-                for (auto index : port.inputs) {
-                    const auto &ref = task.inputs.at(index).producer;
-                    if (!ref || !stages.count(ref->stage_id)) return false;
-                    const auto actual = std::make_pair(ref->stage_id,ref->port);
-                    if (parent && *parent != actual) return false;
-                    parent = actual; selected.emplace(ref->task_id,ref->port,ref->partition);
-                }
-                if (!parent || selected != emitted(parent->first,parent->second)) return false;
+        if (stage.tasks.size() == 1)
+            return std::all_of(task.input_ports.begin(),task.input_ports.end(),[](const auto &port) {
+                return port.kind == PartitionReadKind::Source || port.kind == PartitionReadKind::Gather ||
+                    port.kind == PartitionReadKind::Narrow;
+            });
+        // Union concatenates parent partitions. A branch with one complete
+        // input stays complete even when its Task now shares a larger Stage.
+        if (!task.partition_id || task.input_ports.empty()) return false;
+        for (const auto &port : task.input_ports) {
+            if (!port.read_group || port.inputs.empty() ||
+                (port.kind != PartitionReadKind::Narrow && port.kind != PartitionReadKind::Gather)) return false;
+            if (task.inputs.at(port.inputs.front()).shuffle) {
+                const auto &domain=shared_domains.check(task.inputs.at(port.inputs.front()));
+                if (!shared_complete(task,port,0,domain.buckets)) return false;
+                continue;
             }
-            return true;
-        }();
-        complete_tasks.emplace(key,complete);
-        return complete;
+            std::optional<std::pair<uint32_t,uint32_t>> parent;
+            std::set<Block> selected;
+            for (auto index : port.inputs) {
+                const auto &ref = task.inputs.at(index).producer;
+                if (!ref || !stages.count(ref->stage_id)) return false;
+                const auto actual = std::make_pair(ref->stage_id,ref->port);
+                if (parent && *parent != actual) return false;
+                parent = actual; selected.emplace(ref->task_id,ref->port,ref->partition);
+            }
+            if (!parent || selected != emitted(parent->first,parent->second)) return false;
+        }
+        return true;
     };
     {
         // A local candidate fragment never exposes a terminal result. Its sole
@@ -776,6 +884,13 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
         }
         require(plan.partition_rule == PartitionRule::DuckDBHash, "native Stage requires DuckDB hash rule");
         using NativeLayout=std::pair<uint32_t,std::set<uint32_t>>;
+        const auto preserves_bucket = [](const TaskView &task, const NativeLayout &layout) {
+            if (layout.second.size() != 1 || *layout.second.begin() >= layout.first) return false;
+            // An unpublished computation has no independent Task coordinate.
+            // Its proven input bucket can differ from the enclosing Task's partition.
+            return !task.publishes_output ||
+                *layout.second.begin() == task.partition_id.value_or(task.id);
+        };
         std::map<const NativeTaskFragment *,std::map<uint32_t,NativeHashKey>> lineage_indexes;
         std::function<NativeLayout(const TaskView &,uint32_t,const std::vector<uint32_t> &,unsigned)> native_tuple_layout;
         native_tuple_layout=[&](const TaskView &task,uint32_t port_id,const std::vector<uint32_t> &fields,unsigned depth)->NativeLayout {
@@ -803,8 +918,12 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
             for(auto index:port->inputs) {
                 const auto &ref=task.inputs.at(index).producer;
                 require(ref.has_value() && ref->port==0,"native Hash lineage requires native producer");
-                const auto &parent_task=tasks.at({ref->stage_id,ref->task_id});
-                const auto &fragment=plan_native_fragment(*stages.at(ref->stage_id),parent_task);
+                const auto parent_stage=stages.find(ref->stage_id);
+                require(parent_stage!=stages.end(),"missing producer stage/task");
+                const auto *parent_binding=parent_stage->second->find_task(ref->task_id);
+                require(parent_binding,"missing producer stage/task");
+                const TaskView parent_task{*parent_stage->second,*parent_binding};
+                const auto &fragment=plan_native_fragment(*parent_stage->second,parent_task);
                 auto cached=lineage_indexes.emplace(&fragment,std::map<uint32_t,NativeHashKey>{});
                 if(cached.second)for(const auto &lineage:fragment.output_lineage)
                     require(cached.first->second.emplace(lineage.output,lineage.source).second,"duplicate native output lineage");
@@ -816,7 +935,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                     source_port=lineage->second.port;upstream.push_back(lineage->second.field);
                 }
                 const auto actual=native_tuple_layout(parent_task,*source_port,upstream,depth+1);
-                require(actual.second==std::set<uint32_t>{parent_task.partition_id.value_or(ref->task_id)},
+                require(preserves_bucket(parent_task,actual),
                     "native Narrow producer changed logical bucket identity");
                 require(!result || *result==actual,"native Narrow read mixed bucket ownership");result=actual;
             }
@@ -906,7 +1025,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                             auto known=local_union_domains.find(key);
                             if(known==local_union_domains.end()) {
                                 const bool same=parent.tasks.size()<=stage.tasks.size() && std::all_of(parent.tasks.begin(),parent.tasks.end(),
-                                    [&](const auto &part){return tasks.count(std::make_pair(stage.id,part.id))!=0;});
+                                    [&](const auto &part){return stage.find_task(part.id)!=nullptr;});
                                 known=local_union_domains.emplace(key,same).first;
                             }
                             return known->second;
@@ -916,15 +1035,33 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                 if(plan_native_fragment(stage,task).format_version==62) {
                     std::vector<uint32_t> fields;for(const auto &key:contract.keys)fields.push_back(key.field);
                     const auto actual=native_tuple_layout(task,contract.keys.front().port,fields,0);
-                    require(actual.second==std::set<uint32_t>{task.partition_id.value_or(task.id)},
+                    require(preserves_bucket(task,actual),
                         "aggregate tuple output changed logical bucket identity");
                 }
                 if((plan_native_fragment(stage,task).format_version==54 || plan_native_fragment(stage,task).format_version==56)) {
                     std::optional<NativeLayout> retained;
                     for(const auto &lineage:plan_native_fragment(stage,task).output_lineage) {
                         const auto actual=native_layout(task,lineage.source.port,lineage.source.field,0);
-                        require(actual.second==std::set<uint32_t>{task.partition_id.value_or(task.id)} &&
-                            (!retained || *retained==actual),"aggregate output changed logical bucket identity");
+                        const auto expected = task.partition_id.value_or(task.id);
+                        if (!preserves_bucket(task,actual) || (retained && *retained != actual)) {
+                            std::ostringstream detail;
+                            detail << "typed execution plan: aggregate output changed logical bucket identity"
+                                   << " stage=" << stage.evidence.original.id << " node=" << stage.id
+                                   << " computation=" << stage.definition.identity << " task=" << task.id
+                                   << " variant=" << task.native_variant
+                                   << " scope=" << unsigned(contract.scope)
+                                   << " outer_partition=" << expected
+                                   << " published=" << task.publishes_output
+                                   << " input_port=" << lineage.source.port << " input_field=" << lineage.source.field
+                                   << " input_bucket_count=" << actual.first << " input_buckets=";
+                            size_t shown = 0;
+                            for (auto bucket : actual.second) {
+                                if (shown++ == 8) { detail << "..."; break; }
+                                detail << bucket << ',';
+                            }
+                            if (retained) detail << " retained_bucket_count=" << retained->first;
+                            throw std::invalid_argument(detail.str());
+                        }
                         retained=actual;
                     }
                     require(retained.has_value(),"aggregate output lacks Hash lineage");
@@ -968,7 +1105,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                 }
                 if (contract.scope==NativePartitionScope::HashJoin && (!plan_native_fragment(stage, task).output_lineage.empty() ||
                     std::any_of(task.input_ports.begin(),task.input_ports.end(),[](const auto &port){return port.kind==PartitionReadKind::Narrow;})))
-                    require(layout && layout->second==std::set<uint32_t>{task.partition_id.value_or(task.id)},
+                    require(layout && preserves_bucket(task,*layout),
                         "native Hash output changed logical bucket identity");
             }
         }
@@ -1201,7 +1338,8 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
         }else{
             require(range.role==NativeRangeRole::Sort && stage.tasks.size()==range.buckets,"native Range Sort must own its complete bucket domain");
             std::optional<std::pair<uint32_t,uint32_t>> route_binding;
-            for(size_t bucket=0;bucket<stage.tasks.size();++bucket){const auto &task=stage.tasks[bucket];require(task.id==bucket && task.input_ports.size()==1,"native Range Sort task order/domain");
+            size_t index=0;
+            for(const auto &task:stage.tasks){const auto bucket=index++;require(task.id==bucket && task.input_ports.size()==1,"native Range Sort task order/domain");
                 const auto &read=range_read(task,range.data_port);require(read.kind==PartitionReadKind::Shuffle,"native Range Sort requires bucket Shuffle");
                 const auto parent=range_parent(task,read);require(!route_binding || *route_binding==parent,"native Range Sort mixes Route stages");route_binding=parent;
                 const auto edge=exchanges.find(read.exchange);require(edge!=exchanges.end() && edge->second.first==parent.first && edge->second.second.kind==ExchangeKind::Range && edge->second.second.buckets==range.buckets,"native Range Sort exchange contract");
@@ -1261,11 +1399,12 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                 const bool build=(contract.scope==NativePartitionScope::MapPipeline || contract.scope==NativePartitionScope::BroadcastJoin || contract.scope==NativePartitionScope::PartitionedNestedLoopJoin) && native_build_port(contract,port.port);
                 // A single global consumer is complete only after the native
                 // narrow coverage check below proves it reads every parent block.
-                const bool complete_narrow = complete_partition_reads(stage,task);
-                const bool row_narrow = (contract.scope == NativePartitionScope::UnionLocal || contract.scope == NativePartitionScope::PartialGroups || contract.scope==NativePartitionScope::RangePartialBounds || contract.scope == NativePartitionScope::PartialWindow || contract.scope == NativePartitionScope::RowLocal ||
+                const bool row_narrow = port.kind == PartitionReadKind::Narrow && (contract.scope == NativePartitionScope::UnionLocal || contract.scope == NativePartitionScope::PartialGroups || contract.scope==NativePartitionScope::RangePartialBounds || contract.scope == NativePartitionScope::PartialWindow || contract.scope == NativePartitionScope::RowLocal ||
                     (contract.scope == NativePartitionScope::HashJoin && (!port.read_group || has_native_partition_domains(stage))) ||
                     (plan_native_fragment(stage,task).format_version==54 || plan_native_fragment(stage,task).format_version==56 || plan_native_fragment(stage,task).format_version==62) ||
-                    (contract.scope == NativePartitionScope::PartialAggregate && contract.keys.empty()) || complete_narrow || probe || (range_route && port.port==plan_native_fragment(stage, task).range->data_port)) && port.kind == PartitionReadKind::Narrow;
+                    (contract.scope == NativePartitionScope::PartialAggregate && contract.keys.empty()) || probe ||
+                    (range_route && port.port==plan_native_fragment(stage, task).range->data_port) ||
+                    complete_partition_reads(stage,task));
                 const bool broadcast=(build || (probe && stage.tasks.size()==1) || (range_route && port.port==plan_native_fragment(stage, task).range->bounds_port)) && port.kind==PartitionReadKind::Broadcast;
                 // Concatenated branch tasks share one row-local identity
                 // fragment. Each read group remains a separate parent dataset
@@ -1291,8 +1430,9 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                     continue;
                 }
                 const auto ref = *input.producer;
-                require(stages.count(ref.stage_id) && tasks.count({ref.stage_id,ref.task_id}), "missing producer stage/task");
-                const auto &parent = *stages.at(ref.stage_id);
+                const auto parent_stage=stages.find(ref.stage_id);
+                require(parent_stage!=stages.end() && parent_stage->second->find_task(ref.task_id), "missing producer stage/task");
+                const auto &parent = *parent_stage->second;
                 require(!is_table_output(parent), "table output cannot feed another stage");
                 const auto &producer_schema = stage_output_schema(parent,ref.port);
                 bool schema_matches = *input_schema == producer_schema;
@@ -1374,7 +1514,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                 require(inserted || (port.kind != PartitionReadKind::Shuffle && port.kind != PartitionReadKind::Narrow && port.kind!=PartitionReadKind::MapRange), "repeated narrow/shuffle block");
             }
         }
-        if(stage.native_fragment && stage.native_fragment->partition_pairs)validate_partition_pairs(plan,stage);
+        if(stage.native_fragment && stage.native_fragment->partition_pairs)validate_partition_pairs(plan,stage,shared_domains);
         for (const auto &kind : read_kinds) if ((stage.native_fragment && kind.second == PartitionReadKind::Narrow) || kind.second == PartitionReadKind::Shuffle || kind.second==PartitionReadKind::MapRange) {
             const auto parent = parent_ports.at(kind.first);
             if (shared_modes[kind.first]) {

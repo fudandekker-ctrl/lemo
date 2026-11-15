@@ -18,7 +18,8 @@ static std::shared_ptr<ExecutionPlanValidation> build_validation_evidence(
             require(checked->stages.emplace(stage.id,previous->stages.at(stage.id)).second,"duplicate Stage");continue;
         }
         auto proof=std::make_shared<StageEvidence>();proof->original=stage;
-        for(size_t i=0;i<stage.tasks.size();++i)proof->task_positions.emplace(stage.tasks[i].id,i);
+        for(size_t i=0;i<stage.tasks.size();++i)
+            require(proof->task_positions.emplace(stage.tasks[i].id,i).second,"duplicate task");
         for(uint32_t variant=0;variant<=stage.native_variants.size();++variant) {
             const auto &fragment=variant?stage.native_variants.at(variant-1):*stage.native_fragment;
             const bool same_action=old && bool(stage.table_output)==bool(old->original.table_output) &&
@@ -32,7 +33,7 @@ static std::shared_ptr<ExecutionPlanValidation> build_validation_evidence(
         proof->shuffle_analysis=analyze_physical_shuffle_reads(plan,proof->original);
         if(!is_native_region(*stage.native_fragment)) {
             NodeDefinition node;node.id=stage.id;
-            for(size_t i=0;i<stage.tasks.size();++i)node.tasks.push_back(i);
+            node.task_count=stage.tasks.size();
             for(size_t i=0;i<stage.exchanges.size();++i)node.exchanges.push_back(i);
             for(const auto &base:proof->task_bases)node.computations.push_back(base.second->computation());
             proof->nodes.push_back(std::move(node));
@@ -64,7 +65,9 @@ static std::shared_ptr<ExecutionPlanValidation> build_validation_evidence(
                     for(;variant<node.computations.size();++variant)if(same_native_task_fragment(node.computations[variant]->fragment(),part.fragment))break;
                     const auto child=base->computation()->children().at(n);
                     if(variant==node.computations.size())node.computations.push_back(child);else node.computations[variant]=child;
-                    node.bindings.emplace(task.native_variant,LeafBinding{variant,n,output});node.tasks.push_back(task_index);
+                    const auto binding = node.bindings.emplace(task.native_variant,LeafBinding{variant,n,output});
+                    require(binding.second || binding.first->second.node==n,"duplicate region computation identity");
+                    ++node.task_count;
                     for(const auto &binding:part.inputs)if(!binding.node) {
                         const auto external=std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port==binding.external;});
                         require(external!=task.input_ports.end(),"region Task external port missing");
@@ -85,7 +88,7 @@ static std::shared_ptr<ExecutionPlanValidation> build_validation_evidence(
                 const auto node = std::find_if(nodes.begin(), nodes.end(), [&](const auto &entry) {
                     return entry.second.id == output->second;
                 });
-                require(node != nodes.end() && node->second.tasks.size() == stage.tasks.size() &&
+                require(node != nodes.end() && node->second.task_count == stage.tasks.size() &&
                     std::all_of(node->second.bindings.begin(), node->second.bindings.end(), [&](const auto &binding) {
                         return binding.second.output_port == exchange.port;
                     }),
@@ -117,8 +120,9 @@ static bool same_validation_node(const validation_detail::NodeView &a,const vali
     for(size_t i=0;i<a.exchanges.size();++i) {const auto x=a.exchanges[i],y=b.exchanges[i];
         if(x.id!=y.id || x.port!=y.port || x.kind!=y.kind || x.buckets!=y.buckets || x.key_fields!=y.key_fields)return false;
     }
-    for(size_t i=0;i<a.tasks.size();++i) {const auto x=a.tasks[i],y=b.tasks[i];
-        if(x.id!=y.id || x.native_variant!=y.native_variant || x.partition_id!=y.partition_id ||
+    auto other_task=b.tasks.begin();
+    for(const auto &x:a.tasks) {const auto y=*other_task++;
+        if(x.id!=y.id || x.native_variant!=y.native_variant || x.partition_id!=y.partition_id || x.publishes_output!=y.publishes_output ||
             x.inputs.size()!=y.inputs.size() || x.input_ports.size()!=y.input_ports.size() || x.output_ports.size()!=y.output_ports.size())return false;
         for(size_t j=0;j<x.inputs.size();++j) {const auto p=x.inputs[j],q=y.inputs[j];
             if(!Comparison::optional(p.producer,q.producer) || p.uri!=q.uri || p.empty!=q.empty ||

@@ -3258,6 +3258,26 @@ int main(int argc,char **argv) {
             size_t decoded_largest=0;
             for(const auto &stage:decoded.stages)decoded_largest=std::max(decoded_largest,stage.tasks.size());
             check(decoded_largest==largest,"large Cartesian snapshot roundtrip");
+            const auto ordinary = std::find_if(decoded.stages.begin(), decoded.stages.end(), [](const auto &stage) {
+                return stage.native_fragment && !is_native_region(*stage.native_fragment);
+            });
+            check(ordinary != decoded.stages.end(), "capacity diagnostic needs an ordinary Stage");
+            ExecutionPlan overflow;
+            overflow.stages.push_back(*ordinary);
+            auto &stage = overflow.stages.front();
+            stage.tasks.resize(1);
+            auto &task = stage.tasks.front();
+            PlanInputPort port;
+            port.kind = PartitionReadKind::Narrow;
+            port.inputs.resize(max_rdd_partition_entries);
+            task.input_ports.push_back(std::move(port));
+            std::string capacity_detail;
+            try { (void)validate_typed_execution_plan(overflow); }
+            catch (const PlanCapacityExceeded &error) { capacity_detail = error.what(); }
+            check(capacity_detail.find("category=input_indexes original_stage=" + std::to_string(stage.id)) != std::string::npos &&
+                capacity_detail.find("graph_totals={entries=") != std::string::npos &&
+                capacity_detail.find("top_stages=[{stage=" + std::to_string(stage.id) + ",prior_entries=0") != std::string::npos,
+                "graph capacity failure omitted entry category or Stage totals");
             tables.at("r").files.push_back(tables.at("r").files.front());
             auto excessive=build_native_physical_query(query,tables);
             excessive.plan=physical::optimize_physical_plan(std::move(excessive.plan),options);

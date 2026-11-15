@@ -15,8 +15,9 @@ public:
         ExchangeKind kind = ExchangeKind::Hash;
         std::shared_ptr<const std::vector<uint32_t>> maps;
     };
-    template<class Plan> explicit PlanShuffleDomains(const Plan &plan) {
+    template<class Plan> explicit PlanShuffleDomains(const Plan &plan, bool task_domains_checked = false) {
         for (const auto &stage : plan.stages) {
+            if (task_domains_checked && stage.exchanges.empty()) continue;
             auto maps = std::make_shared<std::vector<uint32_t>>();
             for (const auto &task : stage.tasks) maps->push_back(task.id);
             std::sort(maps->begin(),maps->end());

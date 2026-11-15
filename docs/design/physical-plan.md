@@ -1334,8 +1334,8 @@ Master 的 `NativePlanningRuntime` 与 Worker/执行器的 `DuckDBInstance` 在�
 
 ### 计划校验的输出域与容量
 
-Master 的生产输出完整性校验按 `(Stage, port)` 缓存每个生产 Task 的桶区间；合法性用身份和区间成员关系，完整性用所选坐标去重后的基数与域成员关系共同证明。按桶读取只比较该桶上的生产 Task 域，不构造全部 `Map×Reduce` 坐标集合。显式输入路径仍保存实际输入坐标，以检查重复、漏读、错误来源；共享读取继续沿范围覆盖证明，PartitionPairs 保留配对唯一性与完整性约束。原生 Region 的拆解校验证明沿用相同规则，不改变运行时 Stage、Attempt、AQE 或重试身份。
+Master 的生产输出完整性校验按 `(Stage, port)` 缓存输出域总基数，通过 Stage 的 Task 索引取得具体生产 Task 的桶区间；合法性用身份和区间成员关系，完整性用所选坐标去重后的基数与域成员关系共同证明。按桶读取只比较该桶上的生产 Task 域，不构造全部 `Map×Reduce` 坐标集合。显式输入路径仍保存实际输入坐标，以检查重复、漏读、错误来源；共享读取继续沿范围覆盖证明，PartitionPairs 保留配对唯一性与完整性约束。原生 Region 的拆解校验证明沿用相同规则，不改变运行时 Stage、Attempt、AQE 或重试身份。 区域内未发布的 Hash 计算按已绑定输入证明唯一逻辑桶和键布局。分支拼接或配对可以给外层 Task 另编号，只有发布输出的计算才将推导结果与 Task 声明的分区核对。
 
-图容量保持原有百万条预算，但按实际 Stage、Task、Exchange、输入、端口、端口索引及输出键描述计数，不以潜在逻辑块数替代存储量。快照/原生模板/传输字节等既有独立保护保持；此条数保护不是 RSS、磁盘或网络预算。Shuffle 运行时的块索引和下载展开另归 Shuffle，不在本次 Master 校验修复内。
+图容量上限为 400 万条，按原始执行 Stage 持有的 Task、Exchange、输入引用、端口、端口索引和键字段计数。超限时记录 Stage、Task、越线类别、全图分项合计和条目最多的五个 Stage。分项汇总只在超限后计算。融合区域的每个校验节点借用原始 Stage 的 Task 索引，按 Task 的计算变体推导节点成员以及输出域，不保存逐节点的 Task 位置或输出索引。展开后的节点与 Task 配对仍逐一验证。独立的 400 万条扫描上限按节点可能检查的外层 Task 位置数累计，包括变体过滤时跳过的位置。快照/原生模板/传输字节等既有独立保护保持；此条数保护不是 RSS、磁盘或网络预算。Shuffle 运行时的块索引和下载展开另归 Shuffle，不在本次 Master 校验修复内。
 
 依据为 Spark **v3.5.2** `ShuffledRowRDD.scala` 的共享 `ShuffleDependency`、`CoalescedPartitionSpec`/`PartialReducerPartitionSpec`/`PartialMapperPartitionSpec` 范围，以及 `ShufflePartitionsUtilSuite.scala` 的单/多 Shuffle、空分区和合并范围测试；`MapOutputTracker.scala::ShuffleStatus` 将运行期选中 Map 输出状态另行管理。采用共享域/范围原则，cspark 继续独立验证原生片段的来源与完整覆盖，不迁移 JVM、MapStatus 编码或全部 Spark AQE。未运行上游测试。Q4 的旧制品只规划证据见 `runs/q4-graph-capacity-diagnostic-20261110/report.html`，不作为新制品验收证据。
