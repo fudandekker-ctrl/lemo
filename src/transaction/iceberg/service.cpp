@@ -28,6 +28,7 @@
 #include <iceberg/transform.h>
 #include <iceberg/type.h>
 #include <iceberg/update/expire_snapshots.h>
+#include <iceberg/update/rewrite_files.h>
 #include <iceberg/update/update_properties.h>
 #include <iceberg/update/update_schema.h>
 #include <iceberg/snapshot.h>
@@ -899,7 +900,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         require(manager->get(w.table.catalog).managed, "catalog has no write ownership");
         require(take(s->table_identity(w.table.ns, w.table.name)) == w.table_id,
                 "target table identity changed");
-        if (w.is_partition_overwrite() || w.cow_delete)
+        if (w.is_partition_overwrite() || w.cow_delete || !w.rewrite_files.empty())
             require(take(s->metadata_identity(w.table.ns, w.table.name, w.base_metadata)) == w.table_id,
                     "partition overwrite base belongs to another table");
         auto base = fixed(w.table, w.base_metadata, s, storage);
@@ -922,6 +923,9 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 *spec == *current_spec,
                 "target partition specification changed");
         const auto source = partition_source(*spec,w.schema);
+        if (!w.rewrite_files.empty())
+            require(!source && base->metadata()->current_snapshot_id > 0,
+                "file rewrite requires an unpartitioned table with a current snapshot");
         if (w.cow_delete) {
             require(!source && !w.overwrite && !w.is_partition_overwrite(), "COW DELETE requires an unpartitioned table");
             (void)delete_filter(w);
@@ -942,6 +946,28 @@ struct Service::Impl : wire::Metadata::CallbackService {
         });
         require(field != w.schema.end(), "COW DELETE requires one BIGINT field");
         return ice::Expressions::Equal(field->name, ice::Literal::Long(predicate.value));
+    }
+    std::vector<std::shared_ptr<ice::DataFile>> rewrite_inputs(const MetadataWrite &w, int64_t snapshot,
+        const std::shared_ptr<SqliteStore> &s, const std::shared_ptr<Warehouse> &storage) {
+        auto table = fixed(w.table, w.base_metadata, s, storage);
+        auto builder = take(table->NewScan());
+        builder->UseSnapshot(snapshot).Project(take(table->schema()));
+        std::set<std::string> paths(w.rewrite_files.begin(), w.rewrite_files.end());
+        std::vector<std::shared_ptr<ice::DataFile>> inputs;
+        int64_t total_bytes = 0;
+        constexpr int64_t max_bytes = 64 * 1024 * 1024;
+        for (const auto &task : take(take(builder->Build())->PlanFiles())) {
+            const auto &file = task->data_file();
+            if (!paths.erase(file->file_path)) continue;
+            require(task->delete_files().empty() && file->file_format == ice::FileFormatType::kParquet,
+                "rewrite requires data-only Parquet");
+            require(file->file_size_in_bytes > 0 && file->file_size_in_bytes <= max_bytes - total_bytes,
+                "rewrite input exceeds 64 MiB");
+            total_bytes += file->file_size_in_bytes;
+            inputs.push_back(file);
+        }
+        require(paths.empty(), "rewrite input is not live in the fixed snapshot");
+        return inputs;
     }
     MetadataRead commit(const MetadataWrite &w, std::shared_ptr<SqliteStore> s, const CommitContext &ctx,
                         const std::shared_ptr<Warehouse> &storage) {
@@ -1026,6 +1052,15 @@ struct Service::Impl : wire::Metadata::CallbackService {
             std::erase_if(data, [](const auto &file) { return !file->record_count; });
             s = store(w.table, commit_context);
         }
+        if (!w.rewrite_files.empty()) {
+            replaced = rewrite_inputs(w, base_snapshot, s, storage);
+            int64_t rows = 0;
+            for (const auto &file : replaced) {
+                require(file->record_count >= 0 && file->record_count <= INT64_MAX - rows, "rewrite row count overflow");
+                rows += file->record_count;
+            }
+            require(data.size() == 1 && data.front()->record_count == rows, "rewrite must preserve the input row count");
+        }
         take(s->mark_committing(ctx));
         MetadataPhase native_phase("commit.native_and_describe",w.operation);
         auto io = std::make_shared<OwnedIO>(root, storage, s, ctx);
@@ -1082,7 +1117,16 @@ struct Service::Impl : wire::Metadata::CallbackService {
         }
         auto transaction = take(table->NewTransaction());
         { MetadataPhase phase("commit.snapshot_update",w.operation);
-        if (w.cow_delete) {
+        if (!w.rewrite_files.empty()) {
+            auto rewrite = take(transaction->NewRewriteFiles());
+            rewrite->ValidateFromSnapshot(base_snapshot);
+            for (const auto &file : replaced) rewrite->DeleteDataFile(file);
+            rewrite->AddDataFile(data.front());
+            auto staged = rewrite->Commit();
+            if (!staged && staged.error().kind == ice::ErrorKind::kValidationFailed)
+                throw MetadataError(MetadataErrorCode::Conflict, staged.error().message);
+            take(std::move(staged));
+        } else if (w.cow_delete) {
             auto update = take(transaction->NewOverwrite());
             if (base_snapshot > 0) update->ValidateFromSnapshot(base_snapshot);
             update->ConflictDetectionFilter(filter).ValidateNoConflictingData().ValidateNoConflictingDeletes();
@@ -1120,6 +1164,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 cleanup_validation(w,s);
                 return committed_result(w.table,ctx,s,{},storage);
             }
+            if (!w.rewrite_files.empty() && result.error().kind == ice::ErrorKind::kValidationFailed)
+                throw MetadataError(MetadataErrorCode::Conflict, result.error().message);
             throw convert(result.error());
         }
         auto receipt = take(s->receipt(ctx));
@@ -1147,6 +1193,10 @@ struct Service::Impl : wire::Metadata::CallbackService {
             valid_text(*value,16384);
         for (const auto *value:{&call.write.operation,&call.write.query,&call.write.table_id,&call.write.base_metadata})
             valid_text(*value);
+        for (const auto &file : call.write.rewrite_files) {
+            valid_text(file, 4096);
+            require(!file.empty(), "empty rewrite file path");
+        }
         require(call.properties.size()<=1000,"too many metadata properties");
         for (const auto &[key,value]:call.properties) {
             valid_text(key,128);valid_text(value,16384);
@@ -1255,7 +1305,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
             if (state.error().kind != ice::ErrorKind::kNotFound)
                 throw convert(state.error());
             take(s->validate_new_write(ctx, w.base_metadata));
-            validate_target(w, s, storage);
+            const auto target = validate_target(w, s, storage);
+            if (!w.rewrite_files.empty()) (void)rewrite_inputs(w, target.base_snapshot, s, storage);
             take(s->begin_write(ctx, w.base_metadata));
             return response;
         }
@@ -1303,6 +1354,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             const auto selected = encode_metadata_seal_selection(files);
             auto state = take(s->write_state(ctx));
             require(state != "aborted", "write aborted");
+            require(w.rewrite_files.empty() || files.size() == 1, "rewrite requires one selected Parquet file");
             require(!files.empty(), "selected set must include the terminal Task, even for zero-row output");
             std::set<std::string> paths;
             for (const auto &f : files) {

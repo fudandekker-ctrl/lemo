@@ -10,7 +10,9 @@ struct StatementPlan {
     std::vector<int64_t> overwrite_partitions = {};
     std::optional<DeleteEquality> cow_delete = {};
     bool cow_update = false;
+    std::vector<std::string> rewrite_files = {};
 };
+NativeQuery rewrite_files_query(const SourceBinding &);
 Schema statement_query_schema(const NativeQuery &);
 void validate_statement(const StatementPlan &);
 std::string encode_statement(const StatementPlan &);

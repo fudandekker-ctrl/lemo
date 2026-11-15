@@ -120,6 +120,10 @@ void normalize_overwrite_partitions(std::vector<int64_t> &values) {
         throw MetadataError(MetadataErrorCode::Validation, "partition overwrite values must be distinct");
 }
 void metadata_write(std::ostream &out, const MetadataWrite &w) {
+    if (!w.rewrite_files.empty()) {
+        out << "rewrite_files " << w.rewrite_files.size() << ' ';
+        for (const auto &file : w.rewrite_files) out << std::quoted(file) << ' ';
+    }
     if (w.pg_receipt) out << "pg_receipt ";
     if (w.cow_delete) out << (w.cow_update ? "cow_update " : "cow_delete ") << w.cow_delete->field_id << ' ' << w.cow_delete->value << ' ';
     if (w.overwrite_partitions) {
@@ -140,6 +144,13 @@ void metadata_write(std::ostream &out, const MetadataWrite &w) {
 MetadataWrite metadata_write(std::istream &in) {
     MetadataWrite w;
     in >> std::ws;
+    if (in.peek() == 'r') {
+        std::string marker;
+        size_t count;
+        require(bool(in >> marker >> count) && marker == "rewrite_files" && count >= 2 && count <= 32);
+        for (size_t i = 0; i < count; ++i) w.rewrite_files.push_back(text(in));
+        in >> std::ws;
+    }
     std::string tag;
     if (in.peek() == 'p') {
         require(bool(in >> tag));

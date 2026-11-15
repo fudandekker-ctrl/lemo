@@ -91,6 +91,14 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
     if (!options.source_partition_bytes) throw physical::InvalidPhysicalPlan("zero source partition byte target");
     source_repartitioned = false;
     auto partitioned = startup_phase("compile.partitions",[&] { return physical::lower_physical_partitions(prepared, [&](const physical::FixedSource &source) {
+        if (options.single_source_partition) {
+            auto whole = physical::fixed_source_partitions(source);
+            auto &slices = whole.front().slices;
+            for (size_t i = 1; i < whole.size(); ++i) slices.push_back(whole[i].slices.front());
+            whole.resize(1);
+            source_repartitioned |= !source.empty && source.ranges.size() > 1;
+            return whole;
+        }
         auto parts = options.source_row_group_splitting ? physical::parquet_source_partitions(source, options.source_partition_bytes) :
             physical::fixed_source_partitions(source);
         if (options.source_small_file_packing)

@@ -214,6 +214,12 @@ TM 用同一个分区谓词限定 Iceberg `OverwriteFiles` 的删除和冲突范
 - **长期运行验证（待补）。** 在多 Worker 持续追加、并发读取和后台维护同时运行时，量化回收积压、manifest 数量、扫描规划耗时和重启恢复时间。固定负载、采样窗口及故障边界后再作生产容量判断。
 - **后续能力（待设计）。** 分区演进、多列和其他分区变换、扩展行级变更及分区表 manifest 合并按各自边界推进。先以标准 Iceberg 格式、历史快照兼容与并发恢复作为验收条件。
 
+#### 内表手动数据文件合并
+
+Master 从受管无分区 Iceberg v2 表的固定读取版本中选择调用方指定的 Parquet 文件。一次操作仅处理 2 到 32 个不同的当前快照文件、输入合计不超过 64 MiB。一个 Worker 任务沿普通 Parquet 读取和表写入路径逐行复制，产出一个新文件；TM 在 Begin 验证输入范围，在提交时从固定快照取原生文件描述并核对新旧记录总数。
+
+固定 iceberg-cpp 的 `RewriteFiles` 使用 `ValidateFromSnapshot` 检查新增的行级删除，通过必需删除文件检查拒绝已被替换的输入，并发布 `replace` 快照。选中范围之外的并发追加保留。旧文件继续随保留快照和读事务可读，物理回收由快照过期与 GC 管理。发布仍经过现有所有权、CAS 和原子回执流程，已封存写入按原日志或原请求恢复。
+
 #### 内表 manifest 自动合并
 
 元信息进程对受管、单一无分区规格、仅含数据 manifest 的 Iceberg v2 内表执行后台合并。发布表头时在同一 SQLite 事务更新每张表最新待检查的 metadata URI。后台独立读取 manifest list，以标准 `commit.manifest.target-size-bytes`（默认 8 MiB）的一半识别小 manifest。达到 `CSPARK_METADATA_MANIFEST_REWRITE_MIN_COUNT`（默认 100，0 停止新任务触发）时按大小选择一批，最多 128 个输入且总输入字节数受目标大小约束；原生 writer 按目标大小滚动。升级时一次性登记已有表头。读取失败的检查持久移至队尾，表头更新合并到原有检查项。检查优先复用经发布回执摘要验证的本地元数据和 manifest list 副本，缺少副本时从 warehouse 读取。关闭触发后已入队任务仍可恢复。

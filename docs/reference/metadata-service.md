@@ -91,3 +91,5 @@ Metadata/Cluster `SchemaControl` 使用同一有界 protobuf 请求，action 仅
 `ice_schema_clients` 与已有 intent 原子登记，只保存不可变请求和派生恢复信封、应用确认。recover 不重执行未提交 SQL：未发布操作串行 abort，已发布操作返回原结果。list 仅返回该 origin 未确认记录，ack 仅允许原生终态；确认投影流程不改变业务提交结果。PG 映射 UUID 和本地回执由 PG 控制目录持久保存，实际行为及边界见[SQL 设计](../design/metadata.md#sql-新增可空列与-pg-映射恢复)。
 
 SQL CREATE 的 `create` 字段携带 PG namespace/owner 恢复身份与规范列定义。prepare 持久登记原生建表 intent，commit 复用同一目录发布与回执，recover 串行确认并终止未发布操作或返回原建表结果。配置的目标 namespace 必须已存在。
+
+手动文件合并复用 `MetadataWrite` 的 Begin/Seal/Commit，`rewrite_files` 携带固定输入文件路径，`rewrite_schema_id` 携带基准 Schema ID。提交按原操作返回回执。

@@ -104,6 +104,7 @@ struct MetadataWrite {
     bool pg_receipt = false;
     std::optional<MetadataIntegerEquality> cow_delete;
     bool cow_update = false;
+    std::vector<std::string> rewrite_files = {};
     bool is_partition_overwrite() const { return overwrite_partition || overwrite_partitions; }
 };
 inline constexpr size_t metadata_overwrite_partition_limit = 10000;

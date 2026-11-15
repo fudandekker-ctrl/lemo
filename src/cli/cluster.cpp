@@ -23,6 +23,7 @@
 #include <set>
 #include "cspark/storage/immutable_file.hpp"
 #include "cspark/storage/storage.hpp"
+#include <algorithm>
 #include <charconv>
 #include <cstdlib>
 #include <csignal>
@@ -307,12 +308,25 @@ bool run_cluster_cli(int argc,char **argv) {
         auto planning_runtime=std::make_shared<cspark::NativePlanningRuntime>(native_optimizer);
         const bool adaptive_coalesce = execution_options.aqe_enabled && execution_options.aqe_rules.coalesce;
         const auto lower_with_scope = [read_manager,planning_runtime,fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes,non_equi_broadcast_max_rows,adaptive_coalesce,reuse_hash_partitioning,exchange_reuse,state_aggregates](const cspark::NativeQuery &plan,uint32_t partitions,const std::string &principal,const cspark::PlanningCheck &check_cancelled,
-            std::optional<cspark::MetadataIntegerEquality> delete_equality) {
+            std::optional<cspark::MetadataIntegerEquality> delete_equality,
+            const std::vector<std::string> &rewrite_files) {
                 const auto scope=read_manager?read_manager->create():std::shared_ptr<cspark::MetadataReadScope>{};
                 try {
-                const auto fixed=[&] { cspark::StartupTrace timing("master","query.fixed_sources");
+                auto fixed=[&] { cspark::StartupTrace timing("master","query.fixed_sources");
                     return fixed_sources(plan,principal,SourceAccess::Read,check_cancelled,scope,delete_equality); }();
+                if (!rewrite_files.empty()) {
+                    auto &input = fixed.begin()->second;
+                    const std::set<std::string> paths(rewrite_files.begin(), rewrite_files.end());
+                    auto &uris = input.object_uris;
+                    uris.erase(std::remove_if(uris.begin(), uris.end(), [&](const auto &uri) { return !paths.count(uri); }), uris.end());
+                    auto &files = input.files;
+                    files.erase(std::remove_if(files.begin(), files.end(), [&](const auto &file) {
+                        return !paths.count(file.string());
+                    }), files.end());
+                    require(uris.size() + files.size() == paths.size(), "rewrite inputs differ from the pinned snapshot");
+                }
                 auto native_options=cspark::native_entry_options(strategy,native_optimizer);
+                native_options.single_source_partition = !rewrite_files.empty();
                 native_options.runtime=planning_runtime;
                 native_options.auto_broadcast=auto_broadcast;
                 native_options.state_aggregates=state_aggregates;
@@ -328,7 +342,7 @@ bool run_cluster_cli(int argc,char **argv) {
             };
         const auto lower = [lower_with_scope](const auto &query, uint32_t partitions, const std::string &principal,
             const cspark::PlanningCheck &check_cancelled) {
-            return lower_with_scope(query, partitions, principal, check_cancelled, std::nullopt);
+            return lower_with_scope(query, partitions, principal, check_cancelled, std::nullopt, {});
         };
         cspark::ClusterQueryService service(bind,advertise,argv[3],execution_options,member_lease_ms,
             lower,consumption,[resolve,authorize](const std::vector<std::string> &names,const std::string &principal) {
@@ -340,7 +354,7 @@ bool run_cluster_cli(int argc,char **argv) {
             (const cspark::StatementPlan &statement,uint32_t partitions,const std::string &principal,const std::string &operation,bool pg_receipt,const cspark::PlanningCheck &check_cancelled) {
                 check_cancelled();authorize(principal);cspark::validate_statement(statement);
                 const auto &target=*statement.insert_target;
-                if (!iceberg_metadata && (pg_receipt || statement.cow_delete))
+                if (!iceberg_metadata && (pg_receipt || statement.cow_delete || !statement.rewrite_files.empty()))
                     throw cspark::ClusterQueryError("0A000", "client write operation requires managed Iceberg");
                 if(!iceberg_metadata && !statement.overwrite_partitions.empty())
                     throw cspark::ClusterQueryError("0A000","partition overwrite requires a managed Iceberg table");
@@ -391,16 +405,21 @@ bool run_cluster_cli(int argc,char **argv) {
                             sources->front().table == target.source_name, "DELETE source differs from the fixed target");
                         delete_equality = cspark::MetadataIntegerEquality{statement.cow_delete->field_id,statement.cow_delete->value};
                     }
-                    const auto make_write = [table, base, operation, keys=statement.overwrite_partitions,pg_receipt,delete_equality,update=statement.cow_update](const std::string &query) {
+                    if (!statement.rewrite_files.empty() && partition_source)
+                        throw cspark::ClusterQueryError("0A000", "file rewrite requires an unpartitioned table");
+                    const auto make_write = [table, base, operation, keys=statement.overwrite_partitions,pg_receipt,delete_equality,
+                        update=statement.cow_update,rewrite_files=statement.rewrite_files](const std::string &query) {
                         cspark::MetadataWrite write{table,operation,query,base.table_id,base.metadata,!keys.empty(),base.schema_id,base.schema};
                         write.pg_receipt = pg_receipt;
                         write.cow_delete = delete_equality;
                         write.cow_update = update;
+                        write.rewrite_files = rewrite_files;
                         if (!keys.empty()) write.overwrite_partitions = keys;
                         return write;
                     };
                     check_cancelled();
-                    auto plan = lower_with_scope(statement.query, partitions, principal, check_cancelled, delete_equality);
+                    auto plan = lower_with_scope(statement.query, statement.rewrite_files.empty() ? partitions : 1,
+                        principal, check_cancelled, delete_equality, statement.rewrite_files);
                     const auto lifecycle=plan.lifecycle;
                     try {
                     cspark::plan_table_output(plan, base.schema, statement.cow_update);
@@ -622,6 +641,28 @@ bool run_cluster_cli(int argc,char **argv) {
         require(argc==4,"cluster-status COORDINATOR QUERY_ID"); auto value=status(coordinator,argv[3]);std::cout<<"CSPARK_QUERY 1 "<<value.state<<' '<<qtext(value.detail)<<' '<<qtext(value.key)<<' '<<value.bytes<<' '<<qtext(value.sha256)<<'\n';
     } else if (command=="cluster-result") {
         require(argc==5,"cluster-result COORDINATOR QUERY_ID NEW_FILE"); download(coordinator,status(coordinator,argv[3]),argv[4]);
+    } else if (command=="cluster-rewrite-files") {
+        require(argc >= 8 && argc <= 38, "cluster-rewrite-files MASTER PRINCIPAL SOURCE OPERATION FILE FILE [FILE ...]");
+        cspark::ClusterClient client(coordinator, 3000);
+        const auto target = client.read_context(argv[3], {argv[4]}).at(0);
+        cspark::StatementPlan rewrite{cspark::rewrite_files_query(target), target};
+        rewrite.rewrite_files.assign(argv + 6, argv + argc);
+        const auto id = client.submit_write(argv[5], 1, argv[3], rewrite);
+        std::cout << "accepted query_id=" << id << std::endl;
+        try {
+            while (true) {
+                const auto status = client.wait_query(id, 1000);
+                if (status.state == "succeeded") break;
+                if (status.state == "failed" || status.state == "cancelled")
+                    throw std::runtime_error(status.sqlstate + ": " + status.message);
+            }
+            const auto result = client.write_result(id);
+            std::cout << "committed metadata=" << result.metadata << " rows=" << result.rows << '\n';
+        } catch (...) {
+            try { client.release_query(id); } catch (...) {}
+            throw;
+        }
+        client.release_query(id);
     } else if (command=="cluster-submit" || command=="cluster-sql") {
         const int first_option=command=="cluster-sql"?4:3;
         require(argc>=first_option+4 && (argc-first_option)%2==0,"cluster-submit COORDINATOR --native-query FILE --principal ROLE [--partitions N]; cluster-sql COORDINATOR NEW_JOB --native-query FILE --principal ROLE");

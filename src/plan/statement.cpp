@@ -1,6 +1,7 @@
 #include "cspark/plan/statement.hpp"
 #include "cspark/common/wire_text.hpp"
 #include <algorithm>
+#include <iomanip>
 #include <sstream>
 #include <set>
 namespace cspark {
@@ -8,6 +9,28 @@ namespace {
 void require(bool ok, const char *message) {
     if (!ok) throw std::invalid_argument(std::string("statement: ") + message);
 }
+}
+NativeQuery rewrite_files_query(const SourceBinding &target) {
+    validate_source_binding(target);
+    TableDefinition definition;
+    definition.schema = target.source_schema;
+    definition.snapshot = target.snapshot;
+    NativeQuery query;
+    query.relational = LogicalPlan{{{1, target.source_name, "rewrite_input", std::move(definition)}}};
+    NativeQueryBlock block;
+    NativeQueryInput input;
+    input.source = 1;
+    input.alias = "rewrite_input";
+    input.schema = target.source_schema;
+    block.inputs.push_back(std::move(input));
+    block.joins.push_back({1});
+    block.join_root = 1;
+    block.output_schema = target.source_schema;
+    for (const auto &field : target.source_schema)
+        block.projections.push_back({field.name, bind_column(1, "rewrite_input", target.source_schema, field.name)});
+    query.native_root = 1;
+    query.native_blocks.push_back(std::move(block));
+    return query;
 }
 Schema statement_query_schema(const NativeQuery &p) {
     validate_native_query(p);
@@ -20,10 +43,20 @@ void validate_statement(const StatementPlan &s) {
             std::set<int64_t>(s.overwrite_partitions.begin(), s.overwrite_partitions.end()).size() == s.overwrite_partitions.size(),
             "overwrite requires distinct BIGINT partition values");
     if (!s.insert_target) {
-        require(!s.cow_delete && s.overwrite_partitions.empty(), "overwrite requires an INSERT target");
+        require(!s.cow_delete && s.overwrite_partitions.empty() && s.rewrite_files.empty(), "overwrite requires an INSERT target");
         return;
     }
     const auto &target = *s.insert_target;
+    if (!s.rewrite_files.empty()) {
+        require(!s.cow_delete && s.overwrite_partitions.empty(), "rewrite cannot combine write modes");
+        require(s.rewrite_files.size() >= 2 && s.rewrite_files.size() <= 32 &&
+            std::set<std::string>(s.rewrite_files.begin(), s.rewrite_files.end()).size() == s.rewrite_files.size(),
+            "rewrite requires 2 to 32 distinct files");
+        for (const auto &file : s.rewrite_files)
+            require(!file.empty() && file.size() <= 4096 && file.find('\0') == file.npos, "invalid rewrite file path");
+        require(encode_native_query(s.query) == encode_native_query(rewrite_files_query(target)),
+            "rewrite must copy the complete fixed source");
+    }
     if (s.cow_delete) {
         require(s.overwrite_partitions.empty(), "DELETE cannot overwrite partitions");
         require(std::any_of(target.source_schema.begin(), target.source_schema.end(), [&](const auto &f) {
@@ -97,8 +130,12 @@ std::string encode_statement(const StatementPlan &s) {
     validate_statement(s);
     if (!s.insert_target) return encode_native_query(s.query); // Preserve the SELECT wire contract.
     std::ostringstream out;
-    out << "CSPARK_STATEMENT " << (s.cow_update ? 5 : s.cow_delete ? 4 : s.overwrite_partitions.empty() ? 2 : 3) << (s.cow_update ? " UPDATE " : s.cow_delete ? " DELETE " : " INSERT ") << std::quoted(encode_native_query(s.query)) << ' '
+    out << "CSPARK_STATEMENT " << (!s.rewrite_files.empty() ? 6 : s.cow_update ? 5 : s.cow_delete ? 4 : s.overwrite_partitions.empty() ? 2 : 3) << (!s.rewrite_files.empty() ? " REWRITE " : s.cow_update ? " UPDATE " : s.cow_delete ? " DELETE " : " INSERT ") << std::quoted(encode_native_query(s.query)) << ' '
         << std::quoted(encode_source_binding(*s.insert_target));
+    if (!s.rewrite_files.empty()) {
+        out << ' ' << s.rewrite_files.size();
+        for (const auto &file : s.rewrite_files) out << ' ' << std::quoted(file);
+    }
     if (!s.overwrite_partitions.empty()) {
         out << ' ' << s.overwrite_partitions.size();
         for (const auto key : s.overwrite_partitions) out << ' ' << key;
@@ -113,8 +150,13 @@ StatementPlan decode_statement(const std::string &wire) {
     require(wire.size() <= 512 * 1024, "statement size limit");
     std::istringstream in(wire); std::string magic, version, command;
     in >> magic >> version >> command;
-    require(magic == "CSPARK_STATEMENT" && (((version == "2" || version == "3") && command == "INSERT") || (version == "4" && command == "DELETE") || (version == "5" && command == "UPDATE")), "statement version/command");
+    require(magic == "CSPARK_STATEMENT" && (((version == "2" || version == "3") && command == "INSERT") || (version == "4" && command == "DELETE") || (version == "5" && command == "UPDATE") || (version == "6" && command == "REWRITE")), "statement version/command");
     StatementPlan s{decode_native_query(wire_text::quoted(in)), decode_source_binding(wire_text::quoted(in))};
+    if (version == "6") {
+        size_t count = 0;
+        require(bool(in >> count) && count >= 2 && count <= 32, "rewrite file count");
+        for (size_t i = 0; i < count; ++i) s.rewrite_files.push_back(wire_text::quoted(in));
+    }
     if (version == "3") {
         size_t count = 0;
         require(bool(in >> count) && count > 0 && count <= 10000, "overwrite partition count");

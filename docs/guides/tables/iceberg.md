@@ -108,6 +108,14 @@ TM 从固定基准快照按等值条件筛出可能命中的 Parquet 文件。Wo
 
 首次使用需要带 DELETE Portal 支持的 PG 构建。可在写入前设置客户端操作 ID，按下一节查询结果。回执及命令标签的行数是实际删除数。
 
+### 手动合并 Parquet 小文件
+
+```sh
+cspark cluster-rewrite-files MASTER PRINCIPAL SOURCE OPERATION FILE FILE [FILE ...]
+```
+
+`SOURCE` 是 Master 注册的受管无分区表名。传入当前快照中 2 到 32 个不同 Parquet 文件的原始路径，合计最多 64 MiB。命令以一个 Worker 任务写出一个新文件，返回提交的 metadata URI 与写入行数。输入被并发替换时返回 `40001`。若提交结果未知，使用原操作的 `<master-root>/metadata-writes/<operation>` 执行 `metadata-resume-job`。每个新操作使用独立操作 ID。
+
 ### PG 单表 COW UPDATE
 
 `UPDATE business.orders SET amount = 0.00 WHERE user_id = 42` 沿用 COW DELETE 的单表、无分区、受管 Iceberg v2、可写 READ COMMITTED 自动提交和 BIGINT 等值范围。只允许给一个非谓词列赋类型匹配的常量。PG 检查目标列 UPDATE 和谓词列 SELECT 权限。

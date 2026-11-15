@@ -526,3 +526,5 @@ TinyInt（14）、UTinyInt（15）、USmallInt（16）、UInteger（17）、UBig
 `Cluster.SchemaControl` 为有界类型化元信息请求，含注册来源、principal、原 operation、origin/mapping UUID 和列声明。前端不传 SQL、PG 内存对象或自选元信息 endpoint；Master 通过入口 resolver 校验并注入受管目标，Metadata 使用相同消息和原生 Schema 事务。回复最多1MiB/1000操作，错误沿 ResultError 交接。它不创建查询/DAG/Task。字段与 prepare/commit/recover/list/ack 语义见[服务参考](../metadata-service.md#sql-schema-控制与客户端投影)。
 
 受管内表 DROP 通过同一 RPC 的 `drop_table` 字段发起，以 `drop` 返回固定旧对象身份和提交结果。首次提交校验注册目标。恢复及确认根据元信息服务保存的原请求定位，保留来源改绑前的操作身份。
+
+手动文件合并通过 `SubmitWritePlan` v6 发送固定目标绑定与文件路径集合。Master 验证查询为该绑定的逐列复制，将扫描限制在读事务已固定的文件集合内。

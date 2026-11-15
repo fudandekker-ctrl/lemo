@@ -1,4 +1,5 @@
 #include "metadata_wire.hpp"
+#include <algorithm>
 namespace cspark::protobuf {
 wire::MetadataTable to_wire(const MetadataTable &value) {
     wire::MetadataTable result;
@@ -218,7 +219,11 @@ wire::MetadataWrite to_wire(const MetadataWrite &value) {
     }
     result.set_overwrite(value.overwrite);
     // An older service must reject this request at Schema validation.
-    result.set_schema_id(value.cow_delete || value.is_partition_overwrite() ? -1 : value.schema_id);
+    result.set_schema_id(value.cow_delete || value.is_partition_overwrite() || !value.rewrite_files.empty() ? -1 : value.schema_id);
+    if (!value.rewrite_files.empty()) {
+        result.set_rewrite_schema_id(value.schema_id);
+        for (const auto &file : value.rewrite_files) result.add_rewrite_files(file);
+    }
     if (value.overwrite_partitions) {
         if (value.overwrite_partition)
             throw MetadataError(MetadataErrorCode::Validation, "partition overwrite envelopes are mutually exclusive");
@@ -248,6 +253,17 @@ MetadataWrite from_wire(const wire::MetadataWrite &value) {
         throw MetadataError(MetadataErrorCode::Validation, "UPDATE requires an equality predicate");
     result.overwrite=value.overwrite();
     result.schema_id=value.schema_id();
+    if (!value.rewrite_files().empty()) {
+        if (value.schema_id() != -1 || value.overwrite() || value.has_cow_delete() || value.pg_receipt() ||
+            value.has_partition_overwrite() || value.has_partition_set_overwrite() ||
+            value.rewrite_files_size() < 2 || value.rewrite_files_size() > 32)
+            throw MetadataError(MetadataErrorCode::Validation, "invalid rewrite envelope");
+        result.schema_id = value.rewrite_schema_id();
+        result.rewrite_files.assign(value.rewrite_files().begin(), value.rewrite_files().end());
+        std::sort(result.rewrite_files.begin(), result.rewrite_files.end());
+        if (std::adjacent_find(result.rewrite_files.begin(), result.rewrite_files.end()) != result.rewrite_files.end())
+            throw MetadataError(MetadataErrorCode::Validation, "rewrite file paths must be distinct");
+    }
     if (value.has_cow_delete()) {
         if (value.schema_id() != -1 || value.overwrite() || value.has_partition_overwrite() || value.has_partition_set_overwrite())
             throw MetadataError(MetadataErrorCode::Validation, "invalid COW DELETE envelope");
