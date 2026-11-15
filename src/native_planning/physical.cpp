@@ -145,6 +145,7 @@ struct NativePlanningSession::Impl {
     }
 
     d::shared_ptr<const d::ScalarFunction> bigint_add_definition;
+    d::shared_ptr<const d::ScalarFunction> count_finalizer;
 
     bool builtin_bigint_add(const d::Expression &expression) const {
         if (expression.GetExpressionClass() != d::ExpressionClass::BOUND_FUNCTION ||
@@ -890,7 +891,7 @@ struct NativePlanningSession::Impl {
                         }
                     }
                 }
-                if (builtin_count_state_finalize(expression)) {
+                if (builtin_count_state_finalize(expression, count_finalizer)) {
                     const auto &child = *expression.Cast<d::BoundFunctionExpression>().GetChildren()[0];
                     nonnull = direct_input_nonnull(child).value_or(nonnull);
                 }
@@ -1808,7 +1809,7 @@ struct NativePlanningSession::Impl {
     native_physical::ClosedRegionBuilder &closed_builder() {
         if (!closed_regions_) closed_regions_ = std::make_unique<native_physical::ClosedRegionBuilder>(
             native_physical::ClosedBuildContext{*connection, buckets, closed_input_pushdown,
-            evaluation, closed_grouping_outputs, region_build_services(),
+            evaluation, closed_grouping_outputs, count_finalizer, region_build_services(),
             [this](uint64_t index) { return shared_builder().contains(index); },
             [this](d::LogicalOperator &op, p::DraftPhysicalPlan &draft, const std::vector<uint32_t> &path) {
                 return source(op, draft, path);
@@ -3114,6 +3115,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
                 *connection->context, d::QualifiedName("system", "main", d::Identifier("+")));
             bigint_add_definition = plus.functions.GetFunctionByArguments(
                 *connection->context, {d::LogicalType::BIGINT, d::LogicalType::BIGINT});
+            count_finalizer = count_finalizer_definition(*connection->context);
             split_constant_generators(logical.root,*binder);
             defer_topn_payload(logical.root,*binder);
             materialize_keys(logical.root,*binder);

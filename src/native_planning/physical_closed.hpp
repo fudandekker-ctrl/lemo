@@ -17,6 +17,7 @@ struct ClosedBuildContext {
     bool closed_input_pushdown;
     const native_query_detail::EvaluationDemands &evaluation;
     const duckdb::vector<duckdb::ColumnBinding> &grouping_outputs;
+    const duckdb::shared_ptr<const duckdb::ScalarFunction> &count_finalizer;
     RegionBuildServices services;
     std::function<bool(uint64_t)> has_shared;
     std::function<physical::OutputRef(duckdb::LogicalOperator &, physical::DraftPhysicalPlan &, const std::vector<uint32_t> &)> source;

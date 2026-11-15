@@ -1347,14 +1347,14 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
         [](const auto &stage) { return !stage.shuffle_reads.empty(); });
     check(sink != plan.stages.end(), "physical grouped aggregate has no adaptive read contract");
     const auto wire = encode_plan(plan, "coalesce-contract");
-    check(wire.rfind("CSPARK_EXECUTION_PLAN 19\n",0) == 0 &&
-        same_adaptive_plan(plan,decode_plan(wire,"coalesce-contract")), "physical read codec round trip");
+    check(wire.rfind("CSPARK_EXECUTION_PLAN 23\n",0) == 0, "physical read needs the shared Shuffle wire version");
+    check(same_adaptive_plan(plan,decode_plan(wire,"coalesce-contract")), "physical read codec round trip");
     NativePlanningOptions disabled_options; disabled_options.adaptive_coalesce = false;
     const auto disabled_plan = compile_native_query(query, tables, 8, disabled_options);
     check(std::none_of(disabled_plan.stages.begin(), disabled_plan.stages.end(),
         [](const auto &stage) { return !stage.shuffle_reads.empty(); }),
         "disabled compilation emitted AQE read contracts");
-    check(encode_plan(disabled_plan,"coalesce-contract").rfind("CSPARK_EXECUTION_PLAN 19\n",0) == 0,
+    check(encode_plan(disabled_plan,"coalesce-contract").rfind("CSPARK_EXECUTION_PLAN 23\n",0) == 0,
         "AQE-off compilation lost the mandatory shared dependency encoding");
     // Compare lowering with exactly the same selected physical graph/session.
     // Off must differ only by the absent optional AQE descriptors.
@@ -1735,6 +1735,10 @@ void verify_runtime_skew(const fs::path &root,WorkerServer &first,WorkerServer &
     summary.output_schema={{1,"mx",{TypeKind::Blob},true},{2,"n",{},false}};
     query.native_blocks.push_back(summary);query.native_root=2;
     NativePlanningOptions compile;compile.join_strategy=JoinStrategy::Shuffle;
+    // Skew can rewrite an ordinary Join plus a row-local chain. Keep the
+    // downstream aggregate across its Gather instead of fusing a partial
+    // aggregate into the Join's execution region.
+    compile.state_aggregates=false;
     const bool pipeline=true;
     const auto program=compile_native_query(query,tables,8,compile);
     check(program.adaptive && !program.adaptive->regions.empty(),"skew physical region was not retained");
@@ -1762,7 +1766,7 @@ void verify_runtime_skew(const fs::path &root,WorkerServer &first,WorkerServer &
         check(largest>64ULL*1024*1024,"fixture did not materialize a real >64MiB bucket");
         check(enabled?tasks.size()>8:tasks.size()==8,"skew did not change actual dispatched tasks");
     }
-    std::cout<<"PASS real >64MiB hot Shuffle, skew/rule-off, downstream Hash/Gather and BLOB max"<<std::endl;
+    std::cout<<"PASS real >64MiB hot Shuffle, skew/rule-off, downstream Gather and BLOB max"<<std::endl;
 }
 
 // Two shared sources feed joins on different keys, then a third Join forces

@@ -121,13 +121,15 @@ Stage/端口；组内读取块不重复，跨 Task 合起来覆盖该生产端�
 
 ## Worker 直接读取来源
 
-PlanInput 携带 Worker 可读URI、选中生产分区、显式空源或共享Exchange域，不含master本地文件成员。来源记录保留 `uri`/`producer`/`empty` 及可选range，Plan19另有 `shared_shuffle`，旧计划的 `file` 来源在解码时明确拒绝。普通本地路径由来源 lowering 固定为 file:/// 绝对路径，传给 Worker 直接打开；不存在 master 补传回退。固定版本、范围、重复来源的袋重数和 Shuffle 选中输出合同保持。
+PlanInput 携带 Worker 可读URI、选中生产分区、显式空源或共享Exchange域，不含master本地文件成员。来源记录保留 `uri`/`producer`/`empty` 及可选range，执行计划 v23 另有 `shared_shuffle`，旧计划的 `file` 来源在解码时明确拒绝。普通本地路径由来源 lowering 固定为 file:/// 绝对路径，传给 Worker 直接打开；不存在 master 补传回退。固定版本、范围、重复来源的袋重数和 Shuffle 选中输出合同保持。
 
 全图校验的累计元数据预算为 4000000；共享输入按实际范围记录计数，逻辑输出块仍按原始 map×bucket 布局计数；不改变单 Task 或普通 gRPC 消息上限。共享机制与验证边界见[Shuffle 依赖](../../design/distributed-execution.md#shared-shuffle-dependencies)。
 
 Cartesian 分区对按左右分区位置的商/余数映射，单 RDD 域和单 Stage Task 数最多 131072；全 RDD 分区元数据最多 4000000。该边界允许 256×512 个实际任务，保留完整分区对覆盖校验、普通 Exchange 桶数和单 Task 字段上限，不改变并发资源准入。乘积在分配前以 64 位计算并检查。固定依据为 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `CartesianRDD.getPartitions/getDependencies` 与 `RDDSuite` 的 Cartesian/溢出测试；本项目保留更小的有界容量，未采用 Spark 的 Int.MaxValue 数组上限。
 
-## Plan19 共享 Exchange 读取
+## 执行计划 v23 共享 Exchange 读取
+
+<a id="plan19-共享-exchange-读取"></a>
 
 存在 `PlanInput.shuffle` 时编码 `CSPARK_EXECUTION_PLAN 23`；无共享读取仍按计划特性选用 18 至 22。每个输入在原 source range 后增加 `shared_shuffle <0|1>`，存在时紧跟 `map_begin map_end bucket_end`，随后保留 Parquet 字段映射。原 `producer` 指向生产 Stage/输出端口、map_begin 对应的稳定 Task ID和 bucket_begin；map/bucket 均为半开区间。map 域由生产 Stage 的 Task ID 排序得到，同 Exchange 读者共享，不在每个输入重存 map 列表。
 
@@ -136,7 +138,7 @@ Cartesian 分区对按左右分区位置的商/余数映射，单 RDD 域和单 
 ## EXPLAIN 展示边界
 
 <a id="explain-display-boundary"></a>
-默认EXPLAIN使用Stage/Exchange摘要：保留`CSPARK_PLAN 1`头、结果Stage、计算format/scope/所需Task协议、真实`task_count`、输入记录与逻辑Shuffle块计数，按输入端口/Exchange/生产Stage聚合读取关系，并汇总输出布局。共享读取的`map_envelope`/`bucket_envelope`（文本为`shared_read_envelope`）是范围外包络，不代替完整覆盖证明，不能据此认定区间内无缺口。EXPLAIN始终先编译、校验并接纳完整不可变计划；摘要和截断不改变Plan19、Task绑定或容量/Schema/依赖检查。
+默认EXPLAIN使用Stage/Exchange摘要：保留`CSPARK_PLAN 1`头、结果Stage、计算format/scope/所需Task协议、真实`task_count`、输入记录与逻辑Shuffle块计数，按输入端口/Exchange/生产Stage聚合读取关系，并汇总输出布局。共享读取的`map_envelope`/`bucket_envelope`（文本为`shared_read_envelope`）是范围外包络，不代替完整覆盖证明，不能据此认定区间内无缺口。EXPLAIN始终先编译、校验并接纳完整不可变计划；摘要和截断不改变执行计划编码、Task绑定或容量/Schema/依赖检查。
 
 总描述预算最多480 KiB，低于服务原有512 KiB回复守卫；查询上下文描述使用同一构造器的32 KiB预算，不再先生成全文再硬切。构造时按完整记录接纳并预留截断提示空间，超出时明确`description_truncated`及未展示Stage数。每Stage最多展示64组输入、64组输出、64个Exchange/读取组；额外记录计数仍完整统计并标出省略，源码中的这些展示预算不改变运行容量。
 

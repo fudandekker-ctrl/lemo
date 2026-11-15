@@ -13,7 +13,9 @@ void remap_join_bindings_once(duckdb::LogicalOperator &,
 [[noreturn]] void unavailable(const std::string &);
 bool intrinsic_nonnull(const duckdb::Expression &);
 bool aggregate_nonnull(const duckdb::BoundAggregateExpression &);
-bool builtin_count_state_finalize(const duckdb::Expression &);
+duckdb::shared_ptr<const duckdb::ScalarFunction> count_finalizer_definition(duckdb::ClientContext &);
+bool builtin_count_state_finalize(const duckdb::Expression &,
+    const duckdb::shared_ptr<const duckdb::ScalarFunction> &);
 bool builtin_integer_narrowing(const duckdb::Expression &);
 bool window_nonnull(const duckdb::BoundWindowExpression &);
 uint64_t compilation_identity();

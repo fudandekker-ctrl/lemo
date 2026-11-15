@@ -157,16 +157,18 @@ try:
     first_job=next((root/'fixture').glob('session-*/'+query_id(address,'fifo-first')))
     second_job=next((root/'fixture').glob('session-*/'+query_id(address,'fifo-second')))
     grants=[json.loads(line) for line in (first_job.parent.parent/'logs'/'scheduling.log').read_text().splitlines()]
-    # Compare each query's durable admissions, allowing inter-query overlap.
+    # Compare each query's first dispatch per Attempt, allowing inter-query
+    # overlap and reselection of the same Attempt after a known non-admission.
     # The controlled taskset_offers case proves Query priority when both queries
     # can accept offers; this real-service case also has bounded preparation.
     for name,suffixes in (
             ('fifo-first',[f'-stage-{i}-task-0-attempt-0' for i in range(9)]),
             ('fifo-second',[f'-stage-0-task-{i}-attempt-0' for i in range(2)])):
-        admitted=[row for row in grants if row['event']=='dispatch' and row['request_id']==query_id(address,name)]
-        assert len(admitted)==len(suffixes),admitted
-        assert all(row['task'].endswith(suffix) for row,suffix in zip(admitted,suffixes)),admitted
-        assert all(row['worker']==initial[0]['endpoint'] for row in admitted),admitted
+        dispatches=[row for row in grants if row['event']=='dispatch' and row['request_id']==query_id(address,name)]
+        attempts=list(dict.fromkeys(row['task'] for row in dispatches))
+        assert len(attempts)==len(suffixes),dispatches
+        assert all(task.endswith(suffix) for task,suffix in zip(attempts,suffixes)),dispatches
+        assert all(row['worker']==initial[0]['endpoint'] for row in dispatches),dispatches
     for job,count in ((first_job,9),(second_job,2)):
         events=[json.loads(line) for line in (job/'events.log').read_text().splitlines()]
         for row in events:

@@ -886,14 +886,25 @@ struct NetworkCoordinator::Impl {
     std::optional<TaskIdentity> prepare_remote_results(const std::vector<Selected> &selected,uint32_t port) {
         struct Input {const Selected *selected;size_t output;};
         std::vector<Input> inputs;std::vector<RemoteResultFile> ordered;std::vector<std::string> owners;
-        for(const auto &item:selected)for(size_t i=0;i<item.local.outputs.size();++i) {
-            const auto &file=item.local.outputs[i];if(!table_mode && file.port!=port)continue;
+        const auto append=[&](const Selected &item,size_t i) {
+            const auto &file=item.local.outputs[i];
             check(ordered.size()<10000,"remote result file limit");
             inputs.push_back({&item,i});owners.push_back(item.worker.endpoint.str()+" "+item.worker.incarnation);
             ordered.push_back({item.local.identity,static_cast<uint32_t>(i),item.worker.endpoint,item.worker.incarnation,
                 remote_task_key(item.local.identity)+"-result-"+std::to_string(i)+"-held",file.bytes,item.sha256.at(i),
                 query_result_storage_root().rfind("hdfs://",0)==0?item.worker.worker_id:std::string{}});
+        };
+        std::optional<Input> empty_result;
+        for(const auto &item:selected)for(size_t i=0;i<item.local.outputs.size();++i) {
+            const auto &file=item.local.outputs[i];
+            if(!table_mode && file.port!=port)continue;
+            if(!table_mode && !file.rows) {
+                if(!empty_result)empty_result=Input{&item,i};
+                continue;
+            }
+            append(item,i);
         }
+        if(ordered.empty() && empty_result)append(*empty_result->selected,empty_result->output);
         check(!ordered.empty(),"empty remote result selection");
         remote_result_files.reserve(ordered.size());
         constexpr uint32_t lease_ms=3600000;

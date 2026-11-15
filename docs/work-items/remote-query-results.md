@@ -43,7 +43,7 @@ HDFS 结果消费及表 FileIO 与 Task 复用原生 HdfsReadSession，不再经
 
 聚焦入口为 `worker_output_contract`（并发发布/取消、独立持有、删除失败/reaper）、`result_cursor`（有界批次、重放、等待中关闭）、`s3_write` 和 `hdfs_transport`（生产 Worker 保留及读批、删除本地副本后远端消费、空结果、NULL/顺序和回收；生产 Coordinator 全局排序、超过 3 秒的上传、取消后晚到创建的回收），以及 `module_boundaries`、`documentation`。结果流、QueryService 与 PG 消费回归使用原 `result_stream`、`cluster_service`、`pg_resident_protocol`。接口夹具不是真实 MinIO/Hadoop 或物理多机验收；最终报告与独立审查单独核对。
 
-宽入口的两个失败不属于本项完成声明：`cluster_service` 的 service-join ExplainPlan 在进入结果保留前，被既有公共非空证明合同拒绝（`aggregate_contract_fixture.cpp` 的 COUNT 输出 n 与 `physical.cpp` 的可空性推导冲突）；`pg_resident_protocol` 的 AQE 故障夹具用执行 ID 索引按请求 ID 建立的 Observe 表，在结果阶段前发生 KeyError。相关夹具、规划判断及观察 ID 逻辑与本项开始前一致，未对旧制品重新运行对照，也未在本项放宽其断言或修改规划/AQE。较窄的 `pg_native_query_protocol` 单独覆盖 PG 消费交接，不能替代上述恢复场景。
+宽入口仍有一项独立证据缺口。`pg_resident_protocol` 的 AQE 故障夹具用执行 ID 索引按请求 ID 建立的 Observe 表，在结果阶段前发生 KeyError。较窄的 `pg_native_query_protocol` 单独覆盖 PG 消费交接，不能替代该恢复场景。
 
 ## 真实三节点 HDFS 专项边界
 

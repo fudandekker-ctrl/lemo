@@ -1,5 +1,7 @@
 #include "physical_builder.hpp"
 #include "cspark/native_planning/state.hpp"
+#include <duckdb/catalog/catalog.hpp>
+#include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/planner/expression/bound_operator_expression.hpp>
@@ -96,16 +98,28 @@ bool aggregate_nonnull(const d::BoundAggregateExpression &call) {
             finalize == builtin_count_export().Function().GetStateFinalizeCallback()) ||
         (name == "combine_aggr" && finalize == d::CombineAggrFun::GetFunction().GetStateFinalizeCallback());
 }
-bool builtin_count_state_finalize(const d::Expression &expression) {
+d::shared_ptr<const d::ScalarFunction> count_finalizer_definition(d::ClientContext &context) {
+    auto &entry = d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(
+        context, d::QualifiedName("system", "main", d::Identifier("finalize")));
+    return entry.functions.GetFunctionByArguments(context, {builtin_count_export().GetReturnType()});
+}
+bool builtin_count_state_finalize(const d::Expression &expression,
+    const d::shared_ptr<const d::ScalarFunction> &builtin) {
     if (expression.GetExpressionClass() != d::ExpressionClass::BOUND_FUNCTION ||
         expression.GetReturnType() != d::LogicalType::BIGINT) return false;
     const auto &call = expression.Cast<d::BoundFunctionExpression>();
-    if (call.GetChildren().size() != 1 || !count_state_type(call.GetChildren()[0]->GetReturnType())) return false;
+    const auto &function = call.Function();
+    if (!builtin || function.GetDefinition() != builtin || call.GetChildren().size() != 1 ||
+        !count_state_type(call.GetChildren()[0]->GetReturnType())) return false;
     using Callback = void (*)(d::DataChunk &, d::ExpressionState &, d::Vector &);
-    const auto actual = call.Function().GetFunctionCallback();
-    const auto expected = d::FinalizeFun::GetFunction().GetFunctionCallback();
+    const auto actual = function.GetFunctionCallback();
+    const auto expected = builtin->GetFunctionCallback();
+    if (actual.target_type() != expected.target_type()) return false;
     const auto a = actual.target<Callback>(), b = expected.target<Callback>();
-    return a && b && *a == *b;
+    // Hidden DuckDB RTTI on Apple Silicon can prevent extracting either function
+    // pointer. Both callable types still compare within the DuckDB image, and
+    // DuckDB's finalize binder retains the catalog definition's execution callback.
+    return a && b ? *a == *b : !a && !b;
 }
 bool builtin_integer_narrowing(const d::Expression &expression) {
     if (!d::BoundCastExpression::IsCast(expression)) return false;

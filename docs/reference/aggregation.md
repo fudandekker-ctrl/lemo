@@ -18,7 +18,7 @@
 
 ### COUNT 状态最终化的非空证明
 
-统计驱动的固定 DuckDB 部分聚合下推可能把 Join 后的 `count_star` 改写为 `EXPORT_STATE → combine_aggr → finalize`。LP→PP 对普通与闭合区域使用同一证明：完整原生状态类型必须与固定内核生成的内置 `count_star` 状态身份一致；只有真实导出/合并回调建立有效状态，内置最终化回调且输入列已证明非空时，输出才可保持 BIGINT NOT NULL。证明跨直接别名传递，不能穿过未证明的多输入节点或外连接的 NULL 扩展；NULL 状态最终化仍为 NULL。其他状态签名和可空聚合结果不借用该证明，公开 Schema 的 NOT NULL 声明不能自行成为依据。状态聚合关闭时仍保留合法完整聚合路径。
+统计驱动的固定 DuckDB 部分聚合下推可能把 Join 后的 `count_star` 改写为 `EXPORT_STATE → combine_aggr → finalize`，其中双侧下推的 `combine_aggr` 另接对侧计数作为重数。LP→PP 对普通与闭合区域使用同一证明：完整原生状态类型必须与固定内核生成的内置 `count_star` 状态身份一致；真实导出/合并回调建立有效状态，内置最终化函数身份及输入非空证明共同确定 BIGINT NOT NULL。最终化函数匹配当前 DuckDB 系统目录中的定义和执行回调类型；可提取函数指针时还比较指针。Apple Silicon 的 DuckDB 动态库隐藏 RTTI 时，使用目录定义和库内回调类型；固定内核的 `BindAggregateState` 保留该定义的执行回调。证明跨直接别名传递，不能穿过未证明的多输入节点或外连接的 NULL 扩展；NULL 状态最终化仍为 NULL。其他状态签名和可空聚合结果不借用该证明，公开 Schema 的 NOT NULL 声明不能自行成为依据。状态聚合关闭时仍保留合法完整聚合路径。
 
 依据实际读取的 DuckDB **v2.0.0** `partial_aggregate_pushdown.cpp::TryDoubleEagerPushdown/TryPushdownAggregate`、`aggregate_export.cpp::SetStateExport/CombineAggrFinalize/AggregateStateFinalize` 和 `count.cpp`：采用原生状态身份与 NULL 语义，仅补充物理输出证明，不改变内核改写、计算、状态编码或调度。对照了上游 `test_count_star.test` 和 `statistics_count_not_null_join_pruning.test`，未运行上游套件。仓库 `native_count_nullability` 覆盖生产来源统计触发的改写、双 Worker 精确重复计数、状态聚合开关及可空结果/同名回调反例；`cluster_service` 覆盖真实 Explain 入口。
 

@@ -301,7 +301,7 @@ bool ClosedRegionBuilder::closed_output_nonnull(d::LogicalOperator &op, size_t o
     if (op.type == K::LOGICAL_PROJECTION) {
         const auto &expression = *op.expressions.at(ordinal);
         if (intrinsic_nonnull(expression)) return true;
-        const auto &source = builtin_count_state_finalize(expression) ?
+        const auto &source = builtin_count_state_finalize(expression, ctx_.count_finalizer) ?
             *expression.Cast<d::BoundFunctionExpression>().GetChildren()[0] : expression;
         if (source.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return false;
         const auto &reference = source.Cast<d::BoundColumnRefExpression>();

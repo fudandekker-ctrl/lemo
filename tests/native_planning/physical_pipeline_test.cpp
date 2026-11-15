@@ -40,6 +40,7 @@
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include "cspark/cli/sql_execution.hpp"
 #include "cspark/native_planning/physical.hpp"
+#include "cspark/native_planning/runtime.hpp"
 #include "cspark/native_planning/task.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/executor/output_writer.hpp"
@@ -2892,22 +2893,31 @@ void self_join_count_nonnull_contracts(TableCatalog tables,DuckDBExecutor &db,co
     first.start();second.start();
     for (bool states : {true,false}) {
         PhysicalBuildOptions options;options.join_strategy=JoinStrategy::Auto;options.state_aggregates=states;
+        options.runtime=std::make_shared<NativePlanningRuntime>(options.optimizer);
         const auto build=build_native_physical_query(query,tables,options);
         check(!build.plan.plan().result().columns[1].nullable,"self-join COUNT lost non-NULL proof");
         auto logical=build.session->copy_logical_plan();
         struct FinalizerCheck final : duckdb::LogicalOperatorVisitor {
+            duckdb::shared_ptr<const duckdb::ScalarFunction> builtin;
             size_t found=0;
             duckdb::unique_ptr<duckdb::Expression> VisitReplace(duckdb::BoundFunctionExpression &call,
                     duckdb::unique_ptr<duckdb::Expression> *) override {
-                if (!native_physical::builtin_count_state_finalize(call)) return nullptr;
+                if (!native_physical::builtin_count_state_finalize(call,builtin)) return nullptr;
                 ++found;
                 auto spoof=call.Copy();
-                spoof->Cast<duckdb::BoundFunctionExpression>().FunctionMutable().SetFunctionCallback(
-                    [](duckdb::DataChunk &,duckdb::ExpressionState &,duckdb::Vector &) {});
-                check(!native_physical::builtin_count_state_finalize(*spoof),"same-name custom finalizer acquired COUNT proof");
+                auto &function=spoof->Cast<duckdb::BoundFunctionExpression>().FunctionMutable();
+                const auto custom=[](duckdb::DataChunk &,duckdb::ExpressionState &,duckdb::Vector &) {};
+                function.SetFunctionCallback(custom);
+                check(!native_physical::builtin_count_state_finalize(*spoof,builtin),"same-name custom finalizer acquired COUNT proof");
+                function.SetFunctionCallback(+custom);
+                check(!native_physical::builtin_count_state_finalize(*spoof,builtin),"custom function pointer acquired COUNT proof");
                 return nullptr;
             }
         } inspect;
+        duckdb::Connection connection(options.runtime->database());
+        connection.context->RunFunctionInTransaction([&] {
+            inspect.builtin=native_physical::count_finalizer_definition(*connection.context);
+        });
         inspect.VisitOperator(*logical.root);
         check(inspect.found>0,"COUNT fixture did not exercise the native state finalizer");
         NativePlanningOptions compilation;compilation.state_aggregates=states;
