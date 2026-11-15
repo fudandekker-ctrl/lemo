@@ -895,7 +895,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
     struct WriteTarget {
         std::string location;
         std::shared_ptr<ice::PartitionSpec> spec;
-        int64_t base_snapshot;
+        std::shared_ptr<ice::Table> base, current;
     };
     WriteTarget validate_target(const MetadataWrite &w, std::shared_ptr<SqliteStore> s,
                                 const std::shared_ptr<Warehouse> &storage) {
@@ -940,7 +940,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         }
         if (w.is_partition_overwrite()) require(w.overwrite && source, "partition overwrite requires BIGINT identity and overwrite intent");
         else require(!source || !w.overwrite,"partitioned writes require append");
-        return {base->metadata()->location,std::move(spec),base->metadata()->current_snapshot_id};
+        return {base->metadata()->location,std::move(spec),std::move(base),std::move(current)};
     }
     std::shared_ptr<ice::Expression> delete_filter(const MetadataWrite &w) {
         const auto &predicate = *w.cow_delete;
@@ -950,15 +950,17 @@ struct Service::Impl : wire::Metadata::CallbackService {
         require(field != w.schema.end(), "COW DELETE requires one BIGINT field");
         return ice::Expressions::Equal(field->name, ice::Literal::Long(predicate.value));
     }
-    std::vector<std::shared_ptr<ice::DataFile>> rewrite_inputs(const MetadataWrite &w, int64_t snapshot,
-        const std::shared_ptr<SqliteStore> &s, const std::shared_ptr<Warehouse> &storage) {
-        auto table = fixed(w.table, w.base_metadata, s, storage);
+    std::vector<std::shared_ptr<ice::DataFile>> rewrite_inputs(const MetadataWrite &w,
+        const std::shared_ptr<ice::Table> &table, bool checking_current = false) {
+        const auto snapshot = table->metadata()->current_snapshot_id;
+        if (checking_current && snapshot <= 0)
+            throw MetadataError(MetadataErrorCode::Conflict, "rewrite input is no longer live");
         auto builder = take(table->NewScan());
         builder->UseSnapshot(snapshot).Project(take(table->schema()));
         std::set<std::string> paths(w.rewrite_files.begin(), w.rewrite_files.end());
         std::vector<std::shared_ptr<ice::DataFile>> inputs;
         int64_t total_bytes = 0;
-        constexpr int64_t max_bytes = 64 * 1024 * 1024;
+        constexpr int64_t max_bytes = metadata_rewrite_byte_limit;
         for (const auto &task : take(take(builder->Build())->PlanFiles())) {
             const auto &file = task->data_file();
             if (!paths.erase(file->file_path)) continue;
@@ -973,6 +975,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
             total_bytes += file->file_size_in_bytes;
             inputs.push_back(file);
         }
+        if (checking_current && !paths.empty())
+            throw MetadataError(MetadataErrorCode::Conflict, "rewrite input is no longer live: " + *paths.begin());
         require(paths.empty(), "rewrite input is not live in the fixed snapshot");
         return inputs;
     }
@@ -987,7 +991,10 @@ struct Service::Impl : wire::Metadata::CallbackService {
         // receipt after prior execution/restart proves no pointer publication.
         take(s->reconcile_unpublished(ctx));
         require(take(s->write_state(ctx)) == "ready", "write is not sealed and ready");
-        const auto [table_location,spec,base_snapshot]=validate_target(w, s, storage);
+        const auto target = validate_target(w, s, storage);
+        const auto &table_location = target.location;
+        const auto &spec = target.spec;
+        const auto base_snapshot = target.base->metadata()->current_snapshot_id;
         std::istringstream sealed(take(s->selected_files(ctx)));
         auto files = metadata_files(sealed);
         end(sealed);
@@ -1022,7 +1029,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         if (w.cow_delete) {
             uint64_t original_rows = 0, retained_rows = 0;
             if (base_snapshot > 0) {
-                auto base = fixed(w.table, w.base_metadata, s, storage);
+                const auto &base = target.base;
                 auto builder = take(base->NewScan());
                 builder->UseSnapshot(base_snapshot).Project(take(base->schema())).Filter(delete_filter(w));
                 for (const auto &task : take(take(builder->Build())->PlanFiles())) {
@@ -1060,7 +1067,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             s = store(w.table, commit_context);
         }
         if (!w.rewrite_files.empty()) {
-            replaced = rewrite_inputs(w, base_snapshot, s, storage);
+            replaced = rewrite_inputs(w, target.base);
             int64_t rows = 0;
             for (const auto &file : replaced) {
                 require(file->record_count >= 0 && file->record_count <= INT64_MAX - rows, "rewrite row count overflow");
@@ -1316,7 +1323,11 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 throw convert(state.error());
             take(s->validate_new_write(ctx, w.base_metadata));
             const auto target = validate_target(w, s, storage);
-            if (!w.rewrite_files.empty()) (void)rewrite_inputs(w, target.base_snapshot, s, storage);
+            if (!w.rewrite_files.empty()) {
+                (void)rewrite_inputs(w, target.base);
+                if (target.base->metadata()->current_snapshot_id != target.current->metadata()->current_snapshot_id)
+                    (void)rewrite_inputs(w, target.current, true);
+            }
             take(s->begin_write(ctx, w.base_metadata));
             return response;
         }
@@ -2193,6 +2204,58 @@ struct Service::Impl : wire::Metadata::CallbackService {
             auto s=std::make_shared<SqliteStore>(database,"drop-status");take(s->Initialize());
             auto job=take(s->drop_job(request->operation()));
             if(!job)throw MetadataError(MetadataErrorCode::NotFound,"drop operation not found");drop_response(*job,response);
+        });},RpcDispatch::Control);
+    }
+    grpc::ServerUnaryReactor *PreviewRewrite(grpc::CallbackServerContext *context,
+        const wire::MetadataRewritePreviewRequest *request, wire::MetadataRewritePreview *response) override {
+        return rpc_server->dispatch(context,[this,request,response] {checked([&] {
+            std::shared_lock catalog_guard(catalog_changes);
+            require(request->ByteSizeLong() <= 16384 && request->has_partition(), "rewrite preview requires an explicit BIGINT partition");
+            const auto t = protobuf::from_wire(request->table());
+            table_identifier(t);
+            if (router->external(t.catalog) || !manager->get(t.catalog).managed)
+                throw MetadataError(MetadataErrorCode::Unsupported, "rewrite preview requires a managed internal table");
+            const auto mutex = table_lock(t);
+            std::shared_lock table_guard(*mutex);
+            auto s = store(t);
+            const auto head = take(s->GetTableMetadataLocation(t.ns,t.name));
+            if (!head) throw MetadataError(MetadataErrorCode::NotFound, "table not found");
+            auto table = fixed(t,*head,s);
+            auto base = describe(t,*head,"",s,table);
+            const auto spec = take(table->spec());
+            const auto source = partition_source(*spec,base.schema);
+            require(source != 0, "rewrite preview requires a BIGINT identity partition");
+            *response->mutable_base() = protobuf::to_wire(base);
+            response->set_partition(request->partition());
+            if (base.snapshot <= 0) return;
+
+            const auto field = std::find_if(base.schema.begin(),base.schema.end(),
+                [source](const auto &column) { return column.id == source; });
+            auto builder = take(table->NewScan());
+            builder->UseSnapshot(base.snapshot).Project(take(table->schema())).Filter(
+                ice::Expressions::Equal(field->name, ice::Literal::Long(request->partition())));
+            std::map<std::pair<uint64_t,std::string>,uint64_t> smallest;
+            for (const auto &task : take(take(builder->Build())->PlanFiles())) {
+                const auto &file = *task->data_file();
+                if (!task->delete_files().empty() || file.file_format != ice::FileFormatType::kParquet ||
+                    file.partition_spec_id != spec->spec_id() || file_partition_value(file) != std::optional<int64_t>(request->partition()) ||
+                    file.record_count <= 0 || file.file_size_in_bytes <= 0 ||
+                    uint64_t(file.file_size_in_bytes) > metadata_rewrite_byte_limit / 2 || file.file_path.size() > 4096)
+                    continue;
+                smallest.emplace(std::make_pair(uint64_t(file.file_size_in_bytes),file.file_path),uint64_t(file.record_count));
+                if (smallest.size() > metadata_rewrite_file_limit) smallest.erase(std::prev(smallest.end()));
+            }
+            if (smallest.size() < 2) return;
+            uint64_t total = 0;
+            for (const auto &[key,rows] : smallest) {
+                const auto &[bytes,path] = key;
+                if (bytes > metadata_rewrite_byte_limit - total) break;
+                auto *file = response->add_files();
+                file->set_path(path);
+                file->set_bytes(bytes);
+                file->set_rows(rows);
+                total += bytes;
+            }
         });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *PreviewExpiration(grpc::CallbackServerContext *context,const wire::MetadataExpirationRequest *request,wire::MetadataExpirationPreview *response) override {

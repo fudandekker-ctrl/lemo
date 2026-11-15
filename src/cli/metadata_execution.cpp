@@ -6,6 +6,7 @@
 #include <sys/file.h>
 #include <unistd.h>
 #include <set>
+#include <charconv>
 #include <iomanip>
 #include <fstream>
 #include <sstream>
@@ -255,6 +256,15 @@ bool run_metadata_cli(int argc, char **argv) {
             }
         }
         std::cout<<'\n';return true;
+    }
+    if (command == "metadata-preview-rewrite") {
+        require(argc == 5, "metadata-preview-rewrite ENDPOINT TABLE BIGINT");
+        const std::string value = argv[4];
+        int64_t partition = 0;
+        const auto parsed = std::from_chars(value.data(), value.data() + value.size(), partition);
+        require(parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size(), "invalid BIGINT partition value");
+        metadata_rewrite_preview(std::cout, client.preview_rewrite(parse_table(argv[3]), partition));
+        return true;
     }
     if (command == "metadata-create") {
         require(argc == 6, "metadata-create ENDPOINT CATALOG.NS.TABLE OPERATION SCHEMA_FILE");

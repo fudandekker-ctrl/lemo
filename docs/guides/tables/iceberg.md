@@ -116,6 +116,15 @@ cspark cluster-rewrite-files MASTER PRINCIPAL SOURCE OPERATION [--partition BIGI
 
 `SOURCE` 是 Master 注册的受管表名。单列 BIGINT identity 分区表必须用 `--partition BIGINT` 指定一个值，所有输入文件必须属于该分区。无分区表沿用原命令。传入当前快照中 2 到 32 个不同 Parquet 文件的原始路径，合计最多 64 MiB。命令以一个 Worker 任务写出一个新文件，返回提交的 metadata URI 与写入行数。输入被并发替换时返回 `40001`。若提交结果未知，使用原操作的 `<master-root>/metadata-writes/<operation>` 执行 `metadata-resume-job`。每个新操作使用独立操作 ID。
 
+分区表可先预览，再执行固定文件组：
+
+```sh
+cspark metadata-preview-rewrite METADATA CATALOG.NAMESPACE.TABLE BIGINT > rewrite.preview
+cspark cluster-rewrite-files MASTER PRINCIPAL SOURCE OPERATION --preview rewrite.preview
+```
+
+预览从当前固定快照按文件大小、路径升序选择一个文件组，仅计入有数据且不带 delete files 的 Parquet 文件。单文件最多 32 MiB，整组 2 到 32 个文件、最多 64 MiB；凑不齐两个文件时返回空组。输出包含基准 metadata URI、快照绑定以及文件路径、大小和行数。预览不建立读取事务；执行用原绑定建立读取事务并提交原文件集。已过期的基准需重新预览，任何已被替换的输入文件会使操作冲突；期间追加的文件继续保留。
+
 ### PG 单表 COW UPDATE
 
 `UPDATE business.orders SET amount = 0.00 WHERE user_id = 42` 沿用 COW DELETE 的单表、无分区、受管 Iceberg v2、可写 READ COMMITTED 自动提交和 BIGINT 等值范围。只允许给一个非谓词列赋类型匹配的常量。PG 检查目标列 UPDATE 和谓词列 SELECT 权限。

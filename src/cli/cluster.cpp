@@ -28,6 +28,7 @@
 #include <cstdlib>
 #include <csignal>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -456,8 +457,14 @@ bool run_cluster_cli(int argc,char **argv) {
                                     "; recovery=" + (metadata_writes / operation).string());
                             }
                         }, [make_write,operation,catalog_endpoint,metadata_writes](const std::string &query) {
-                            try { cspark::prepare_metadata_output(*catalog_endpoint,metadata_writes,
-                                make_write(query)); }
+                            const auto write = make_write(query);
+                            try { cspark::prepare_metadata_output(*catalog_endpoint,metadata_writes,write); }
+                            catch (const cspark::MetadataError &e) {
+                                const auto state = !write.rewrite_files.empty() && e.code == cspark::MetadataErrorCode::Conflict
+                                    ? "40001" : "08007";
+                                throw cspark::ClusterQueryError(state,std::string(e.what()) +
+                                    "; operation=" + operation + "; recovery=" + (metadata_writes/operation).string());
+                            }
                             catch(const std::exception &e) {throw cspark::ClusterQueryError("08007",std::string(e.what()) +
                                 "; operation=" + operation + "; recovery=" + (metadata_writes/operation).string());}
                         }, [make_write,catalog_endpoint](const cspark::TaskSpec &task,
@@ -643,21 +650,34 @@ bool run_cluster_cli(int argc,char **argv) {
     } else if (command=="cluster-result") {
         require(argc==5,"cluster-result COORDINATOR QUERY_ID NEW_FILE"); download(coordinator,status(coordinator,argv[3]),argv[4]);
     } else if (command=="cluster-rewrite-files") {
-        const bool partitioned = argc > 6 && std::string(argv[6]) == "--partition";
-        const int first_file = partitioned ? 8 : 6;
-        require(argc >= first_file + 2 && argc <= first_file + 32,
-            "cluster-rewrite-files MASTER PRINCIPAL SOURCE OPERATION [--partition BIGINT] FILE FILE [FILE ...]");
-        std::optional<int64_t> partition;
-        if (partitioned) {
-            const std::string value = argv[7];
-            const auto parsed = std::from_chars(value.data(), value.data() + value.size(), partition.emplace());
-            require(parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size(), "invalid BIGINT partition value");
-        }
+        require(argc >= 8, "cluster-rewrite-files MASTER PRINCIPAL SOURCE OPERATION --preview FILE or [--partition BIGINT] FILE FILE [FILE ...]");
         cspark::ClusterClient client(coordinator, 3000);
-        const auto target = client.read_context(argv[3], {argv[4]}).at(0);
-        cspark::StatementPlan rewrite{cspark::rewrite_files_query(target), target};
-        rewrite.rewrite_files.assign(argv + first_file, argv + argc);
-        rewrite.rewrite_partition = partition;
+        cspark::StatementPlan rewrite;
+        const std::string mode = argv[6];
+        if (mode == "--preview") {
+            require(argc == 8 && fs::is_regular_file(argv[7]) && fs::file_size(argv[7]) <= 512 * 1024,
+                "rewrite requires one bounded preview file");
+            std::ifstream in(argv[7]);
+            const auto preview = cspark::metadata_rewrite_preview(in);
+            in >> std::ws;
+            require(in.eof() && !preview.files.empty(), "preview has no eligible group or contains trailing data");
+            const auto &base = preview.base;
+            rewrite.insert_target = cspark::SourceBinding{argv[4],base.schema,
+                cspark::SourceSnapshot{base.table_id,base.revision,base.metadata,base.snapshot}};
+            rewrite.rewrite_partition = preview.partition;
+            for (const auto &file : preview.files) rewrite.rewrite_files.push_back(file.path);
+        } else {
+            const int first_file = mode == "--partition" ? 8 : 6;
+            require(argc >= first_file + 2 && argc <= first_file + 32, "rewrite requires 2 to 32 files");
+            if (mode == "--partition") {
+                const std::string value = argv[7];
+                const auto parsed = std::from_chars(value.data(), value.data() + value.size(), rewrite.rewrite_partition.emplace());
+                require(parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size(), "invalid BIGINT partition value");
+            }
+            rewrite.insert_target = client.read_context(argv[3], {argv[4]}).at(0);
+            rewrite.rewrite_files.assign(argv + first_file, argv + argc);
+        }
+        rewrite.query = cspark::rewrite_files_query(*rewrite.insert_target);
         const auto id = client.submit_write(argv[5], 1, argv[3], rewrite);
         std::cout << "accepted query_id=" << id << std::endl;
         try {

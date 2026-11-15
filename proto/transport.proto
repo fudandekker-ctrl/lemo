@@ -427,7 +427,22 @@ message MetadataAddColumnRequest {
   string expected_metadata = 4; int32 expected_schema_id = 5;
   string column_name = 6; DataType column_type = 7;
 }
+message MetadataRewritePreviewRequest {
+  MetadataTable table = 1;
+  optional sint64 partition = 2;
+}
+message MetadataRewriteCandidate {
+  string path = 1;
+  uint64 bytes = 2;
+  uint64 rows = 3;
+}
+message MetadataRewritePreview {
+  MetadataRead base = 1;
+  sint64 partition = 2;
+  repeated MetadataRewriteCandidate files = 3;
+}
 service Metadata {
+  rpc PreviewRewrite(.cspark.wire.MetadataRewritePreviewRequest) returns (.cspark.wire.MetadataRewritePreview);
   rpc LookupWriteReceipt(.cspark.wire.WriteReceiptRequest) returns (.cspark.wire.WriteReceiptResponse);
   rpc SchemaControl(.cspark.wire.SchemaControlRequest) returns (.cspark.wire.SchemaControlResponse);
   rpc AddNullableColumn(.cspark.wire.MetadataAddColumnRequest) returns (.cspark.wire.MetadataRead);

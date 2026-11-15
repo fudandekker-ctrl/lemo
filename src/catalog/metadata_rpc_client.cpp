@@ -84,6 +84,15 @@ MetadataDropResult MetadataClient::drop_table_status(const std::string &op) {
     auto r=exchange<wire::MetadataDropResult>(endpoint_,q,&wire::Metadata::Stub::DropTableStatus);
     return {r.operation(),r.table_id(),r.metadata(),r.mode(),r.state(),r.error()};
 }
+MetadataRewritePreview MetadataClient::preview_rewrite(const MetadataTable &table, int64_t partition) {
+    wire::MetadataRewritePreviewRequest request;
+    *request.mutable_table() = protobuf::to_wire(table);
+    request.set_partition(partition);
+    const auto reply = exchange<wire::MetadataRewritePreview>(endpoint_, request, &wire::Metadata::Stub::PreviewRewrite);
+    MetadataRewritePreview result{protobuf::from_wire(reply.base()), reply.partition(), {}};
+    for (const auto &file : reply.files()) result.files.push_back({file.path(), file.bytes(), file.rows()});
+    return result;
+}
 MetadataExpirationPreview MetadataClient::preview_expiration(const MetadataTable &table,int64_t older,int32_t retain) {
     wire::MetadataExpirationRequest q;*q.mutable_table()=protobuf::to_wire(table);q.set_older_than_ms(older);q.set_retain_last(retain);
     auto r=exchange<wire::MetadataExpirationPreview>(endpoint_,q,&wire::Metadata::Stub::PreviewExpiration);

@@ -344,12 +344,12 @@ def main():
                 return Counter((row['user_id'], row['amount']) for row in
                                StaticTable.from_metadata(head).scan().to_arrow().to_pylist())
 
-            def rewrite_with_concurrent_write(operation, paths, concurrent_sql, lose_reply=False):
+            def rewrite_with_concurrent_write(operation, paths, concurrent_sql, lose_reply=False, options=rewrite_options):
                 nonlocal rewrite_gate
                 entered, release = Event(), Event()
                 rewrite_gate = operation, entered, release
                 with ThreadPoolExecutor(max_workers=1) as executor:
-                    args = rewrite_args(operation, paths)
+                    args = rewrite_args(operation, [] if options and options[0] == "--preview" else paths, options)
                     result = executor.submit(subprocess.run, list(map(str, args)), capture_output=True,
                                              text=True, timeout=90)
                     try:
@@ -379,19 +379,46 @@ def main():
                                          capture_output=True, text=True, timeout=45)
                 assert missing.returncode != 0 and 'partition value must match the table layout' in missing.stderr, missing
                 assert head() == original
+
+                def preview(destination):
+                    with channel(endpoint) as peer:
+                        info = tm(peer, 'PreviewRewrite', table=table, partition=1)
+                        assert tm(peer, 'PreviewRewrite', table=table, partition=1) == info
+                        assert not tm(peer, 'PreviewRewrite', table=table, partition=99).files
+                    args = [binary, 'metadata-preview-rewrite', endpoint, f'local.default.{name}', '1']
+                    encoded = run(args)
+                    assert run(args) == encoded
+                    destination.write_text(encoded)
+                    return info
+
+                plan_path = root / 'rewrite-preview.txt'
+                planned = preview(plan_path)
+                assert planned.base.metadata == original and planned.partition == 1
+                assert {file.path for file in planned.files} == inputs
+                assert [(file.bytes, file.path) for file in planned.files] == sorted(
+                    (file.bytes, file.path) for file in planned.files)
+                assert sum(file.bytes for file in planned.files) <= 64 * 1024 * 1024
+                for file in planned.files:
+                    assert file.rows == 1 and file.bytes > 0
+                assert head() == original
+                query(load + ' WHERE user_id = 1')
+                pre_submit = head()
+                assert len(files_at(pre_submit) - files_at(original)) == 1
             with channel(endpoint) as peer:
+                definition = tm(peer, 'DescribeTable', **table).table
                 pinned = tm(peer, 'BeginReadTransaction', table=table, transaction_id='rewrite-old-reader',
-                            revision=0, expected_table_id=tm(peer, 'DescribeTable', **table).table.table_id)
+                            revision=planned.base.revision if partition_rewrite else 0,
+                            expected_table_id=definition.table_id)
                 try:
                     assert pinned.metadata == original and set(pinned.files) == files_at(original)
                     result, appended = rewrite_with_concurrent_write(
                         'compact-with-append', inputs, load +
                         (' WHERE user_id IS NOT NULL' if partition_rewrite else ' WHERE user_id = 2'),
-                        lose_reply=True)
+                        lose_reply=True, options=['--preview', plan_path] if partition_rewrite else rewrite_options)
                     assert result.returncode == 0 and faults['lost'] and rewrite_receipt, result
                     assert ('rows=2' if partition_rewrite else 'rows=4') in result.stdout, result
                     committed = head()
-                    appended_paths = files_at(appended) - files_at(original)
+                    appended_paths = files_at(appended) - files_at(pre_submit if partition_rewrite else original)
                     assert len(appended_paths) == (2 if partition_rewrite else 1)
                     final_paths = files_at(committed)
                     assert len(final_paths) == len(files_at(appended)) - 1
@@ -399,18 +426,30 @@ def main():
                     if partition_rewrite:
                         assert len(appended_paths & files_at(committed, 1)) == 1
                         assert len(appended_paths & files_at(committed, 2)) == 1
-                        assert len(files_at(committed, 1)) == 2
+                        assert len(files_at(committed, 1)) == 3
+                        request, _ = rewrite_receipt
+                        assert request.base_metadata == original and set(request.rewrite_files) == inputs
                     assert rows_at(committed) == rows_at(appended)
                     assert rows_at(pinned.metadata) == original_rows
                 finally:
                     tm(peer, 'CommitReadTransaction', table=table, transaction_id='rewrite-old-reader')
 
+            if partition_rewrite:
+                stale_path = root / 'stale-rewrite-preview.txt'
+                assert preview(stale_path).base.metadata == committed
             conflict_paths = files_at(committed, 1) if partition_rewrite else final_paths
             replacement = ('WITH cspark_overwrite_partitions AS (VALUES (1)) ' + load + ' WHERE user_id = 1'
                            if partition_rewrite else 'UPDATE business.orders SET amount = 0.00 WHERE user_id = 1')
             conflict, after_update = rewrite_with_concurrent_write('compact-replaced-input', conflict_paths, replacement)
             assert conflict.returncode != 0 and '40001' in conflict.stderr, conflict
             assert head() == after_update and conflict_paths - files_at(after_update)
+            if partition_rewrite:
+                stale_args = rewrite_args('compact-stale-preview', [], ['--preview', stale_path])
+                stale = subprocess.run(list(map(str, stale_args)), capture_output=True, text=True, timeout=45)
+                assert stale.returncode != 0 and '40001' in stale.stderr and 'no longer live' in stale.stderr, stale
+                assert head() == after_update
+                stale_job = root / 'master/metadata-writes/compact-stale-preview'
+                assert not (stale_job / 'metadata-selected.txt').exists()
 
             service.kill()
             service.wait(timeout=10)
@@ -429,7 +468,8 @@ def main():
                           replaced_input_conflict=True, old_snapshot_readable=True, original_receipt_replayed=True)
             if partition_rewrite:
                 result.update(cross_partition_rejected=True, missing_partition_rejected=True,
-                              same_partition_append_preserved=True, other_partition_append_preserved=True)
+                              same_partition_append_preserved=True, other_partition_append_preserved=True,
+                              preview_stable=True, preview_base_preserved=True, stale_preview_rejected=True)
             (root / 'result.json').write_text(json.dumps(result, indent=2))
             return
         if overwrite_case:

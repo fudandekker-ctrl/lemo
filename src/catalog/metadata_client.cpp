@@ -258,6 +258,33 @@ MetadataRead metadata_read(std::istream &in) {
         r.files.push_back(text(in));
     return r;
 }
+void metadata_rewrite_preview(std::ostream &out, const MetadataRewritePreview &preview) {
+    out << "CSPARK_REWRITE_PREVIEW 1 ";
+    metadata_read(out, preview.base);
+    out << preview.partition << ' ' << preview.files.size() << '\n';
+    for (const auto &file : preview.files)
+        out << std::quoted(file.path) << ' ' << file.bytes << ' ' << file.rows << '\n';
+}
+MetadataRewritePreview metadata_rewrite_preview(std::istream &in) {
+    std::string tag;
+    int version = 0;
+    require(bool(in >> tag >> version) && tag == "CSPARK_REWRITE_PREVIEW" && version == 1);
+    MetadataRewritePreview preview;
+    preview.base = metadata_read(in);
+    require(preview.base.files.empty() && preview.base.transaction_id.empty());
+    size_t count = 0;
+    require(bool(in >> preview.partition >> count) && count != 1 && count <= metadata_rewrite_file_limit);
+    uint64_t bytes = 0;
+    for (size_t i = 0; i < count; ++i) {
+        MetadataRewriteCandidate file;
+        file.path = text(in);
+        require(!file.path.empty() && file.path.size() <= 4096 && bool(in >> file.bytes >> file.rows) &&
+                file.bytes > 0 && file.bytes <= metadata_rewrite_byte_limit - bytes && file.rows <= INT64_MAX);
+        bytes += file.bytes;
+        preview.files.push_back(std::move(file));
+    }
+    return preview;
+}
 } // namespace cspark
 
 
