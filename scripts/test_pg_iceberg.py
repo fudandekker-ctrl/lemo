@@ -35,14 +35,15 @@ def main():
     sql_only = '--sql-ddl-only' in sys.argv
     overwrite_case = '--pg-partition-overwrite' in sys.argv
     native_crash = '--native-upload-crash' in sys.argv
+    auto_rewrite_case = '--auto-rewrite-case' in sys.argv
     partition_rewrite = '--rewrite-partition-files' in sys.argv
     rewrite_case = '--rewrite-files' in sys.argv or partition_rewrite
-    small_case = native_crash or overwrite_case or rewrite_case
+    small_case = native_crash or overwrite_case or rewrite_case or auto_rewrite_case
     if small_case:
         os.environ['CSPARK_PG_RPC_TIMEOUT_MS'] = '5000'
     real_hdfs = '--real-hdfs' in sys.argv or small_case
     hdfs_mode = '--hdfs' in sys.argv or real_hdfs
-    binary, deps, module, metadata = map(lambda p: Path(p).resolve(), [a for a in sys.argv[1:] if a not in ('--hdfs', '--real-hdfs', '--sql-ddl-only', '--native-upload-crash', '--pg-partition-overwrite', '--rewrite-files', '--rewrite-partition-files')])
+    binary, deps, module, metadata = map(lambda p: Path(p).resolve(), [a for a in sys.argv[1:] if a not in ('--hdfs', '--real-hdfs', '--sql-ddl-only', '--native-upload-crash', '--pg-partition-overwrite', '--rewrite-files', '--rewrite-partition-files', '--auto-rewrite-case')])
     root = Path(tempfile.mkdtemp(prefix='pg-iceberg-', dir=ROOT / 'runs'))
     sockets = Path(tempfile.mkdtemp(prefix='cspark-ice-', dir='/tmp'))
     frontend, store = root / 'frontend', root / 'store'
@@ -183,9 +184,11 @@ def main():
         overwrite_commit = None
         rewrite_receipt = None
         rewrite_gate = None
+        auto_entered, auto_release = Event(), Event()
+        auto_commit = None
 
         def handle(request, context, connection):
-            nonlocal overwrite_commit, rewrite_receipt
+            nonlocal overwrite_commit, rewrite_receipt, auto_commit
             if (overwrite_gate and request.service == 'Metadata' and request.method == 'CommitWrite'
                     and (request.message.HasField('partition_set_overwrite') or request.message.HasField('cow_delete'))):
                 entered, release = overwrite_gate
@@ -199,6 +202,12 @@ def main():
             if (overwrite_case and request.service == 'Metadata' and request.method == 'CommitWrite'
                     and request.message.HasField('partition_set_overwrite')):
                 overwrite_commit = request.message
+
+            if (auto_rewrite_case and request.service == 'Metadata' and request.method == 'CommitWrite'
+                    and request.message.operation.startswith('auto-rewrite-') and auto_commit is None):
+                auto_commit = request.message
+                auto_entered.set()
+                assert auto_release.wait(40), 'automatic rewrite commit gate timed out'
 
             read_end = request.service == 'Metadata' and request.method in ('CommitReadTransaction', 'AbortReadTransaction', 'CancelReadAcquisition')
             if read_end and faults['block_read_end']:
@@ -293,6 +302,9 @@ def main():
                             '--shared-table', 'input=' + str(source), '--frontend-role', getpass.getuser(), '--frontend-role', 'ddl_owner']
         if small_case and (not rewrite_case or partition_rewrite):
             coordinator_args += ['--internal-table', 'native_crash=local.default.native_crash']
+        if auto_rewrite_case:
+            coordinator_args += ['--auto-rewrite', f'native_crash,1,{getpass.getuser()}',
+                                 '--auto-rewrite-interval-ms', '1000', '--auto-rewrite-min-files', '3']
         if overwrite_case:
             coordinator_args += ['--frontend-role', 'overwrite_insert_only']
         if sql_only:
@@ -317,11 +329,79 @@ def main():
              '--listen', '', '--password-file', password, '--auth-local', 'trust'])
         run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'start', frontend])
         pg_started = True
-        for name in (['input', 'native_crash', 'orders'] if overwrite_case else ['input', 'native_crash'] if native_crash or partition_rewrite else ['orders', 'input']):
+        for name in (['input', 'native_crash', 'orders'] if overwrite_case else ['input', 'native_crash'] if native_crash or partition_rewrite or auto_rewrite_case else ['orders', 'input']):
             run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'bind', frontend,
                  '--schema', 'business', '--relation', name, '--source', name])
         client = TaggedClient(sockets / '.s.PGSQL.55442')
         client.socket.settimeout(30)
+        if auto_rewrite_case:
+            from test_iceberg_partition_overwrite_hdfs import rpc as tm
+            table = dict(catalog='local', ns='default', name='native_crash')
+            insert = 'INSERT INTO business.native_crash SELECT user_id,amount FROM business.input WHERE user_id = 1'
+            journal = root / 'master/auto-rewrite.pending'
+
+            def current():
+                return location('native_crash')
+
+            def files_at(uri):
+                return {task.file.file_path for task in StaticTable.from_metadata(uri).scan().plan_files()}
+
+            def rows_at(uri):
+                return Counter((row['user_id'], row['amount']) for row in
+                               StaticTable.from_metadata(uri).scan().to_arrow().to_pylist())
+
+            def state(peer):
+                return tm(peer, 'GetRewriteOperation', table=table, operation=auto_commit.operation)
+
+            query(insert)
+            query(insert)
+            below = current()
+            assert len(files_at(below)) == 2
+            assert not auto_entered.wait(3) and not journal.exists() and current() == below
+            query(insert)
+            base = current()
+            try:
+                assert auto_entered.wait(35), 'automatic rewrite did not reach commit'
+                assert journal.exists() and auto_commit.base_metadata == base
+                assert set(auto_commit.rewrite_files) == files_at(base) and len(auto_commit.rewrite_files) == 3
+                with channel(endpoint) as peer:
+                    assert state(peer).state == 'ready'
+                query(insert)
+                appended = current()
+                new_file = files_at(appended) - files_at(base)
+                assert len(new_file) == 1
+                # Lose the Master after Seal but before forwarding CommitWrite.
+                faults['fail'] = 'CommitWrite'
+                master.kill()
+                master.wait(timeout=10)
+            finally:
+                auto_release.set()
+            worker.terminate()
+            worker.wait(timeout=10)
+            assert current() == appended
+            with channel(endpoint) as peer:
+                assert state(peer).state == 'ready'
+                master, restarted_master_ep = start(coordinator_args, 'coordinator')
+                assert restarted_master_ep != master_ep
+                deadline = time.monotonic() + 40
+                while True:
+                    receipt = state(peer)
+                    if receipt.state == 'committed' and not journal.exists():
+                        break
+                    assert time.monotonic() < deadline, receipt
+                    time.sleep(.1)
+                committed = current()
+                assert receipt.receipt.metadata == committed and receipt.receipt.rows == 3
+                assert len(files_at(committed)) == 2 and new_file <= files_at(committed)
+                assert rows_at(committed) == rows_at(appended)
+                assert not files_at(base) & files_at(committed)
+                time.sleep(4)
+                assert current() == committed and state(peer) == receipt and not journal.exists()
+            (root / 'result.json').write_text(json.dumps(dict(
+                status='passed', threshold_respected=True, original_operation_resumed=True,
+                concurrent_append_preserved=True, rows_preserved=True, repeated_checks_no_publish=True,
+                old_files=4, new_files=2),indent=2))
+            return
         if rewrite_case:
             from test_iceberg_partition_overwrite_hdfs import rpc as tm
             name = 'native_crash' if partition_rewrite else 'orders'

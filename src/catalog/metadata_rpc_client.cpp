@@ -85,20 +85,20 @@ MetadataDropResult MetadataClient::drop_table_status(const std::string &op) {
     return {r.operation(),r.table_id(),r.metadata(),r.mode(),r.state(),r.error()};
 }
 MetadataRewriteOperation MetadataClient::rewrite_operation(const MetadataTable &table,
-    const std::string &operation, bool resume) {
+    const std::string &operation, bool resume, int timeout_ms) {
     wire::MetadataRewriteOperationRequest request;
     *request.mutable_table() = protobuf::to_wire(table);
     request.set_operation(operation);
     const auto reply = exchange<wire::MetadataRewriteOperation>(endpoint_, request,
-        resume ? &wire::Metadata::Stub::ResumeRewriteOperation : &wire::Metadata::Stub::GetRewriteOperation);
+        resume ? &wire::Metadata::Stub::ResumeRewriteOperation : &wire::Metadata::Stub::GetRewriteOperation, timeout_ms);
     return {reply.state(),reply.conflict(),reply.receipt().table_id(),reply.receipt().metadata(),
         reply.receipt().rows(),reply.receipt().revision()};
 }
-MetadataRewritePreview MetadataClient::preview_rewrite(const MetadataTable &table, int64_t partition) {
+MetadataRewritePreview MetadataClient::preview_rewrite(const MetadataTable &table, int64_t partition, int timeout_ms) {
     wire::MetadataRewritePreviewRequest request;
     *request.mutable_table() = protobuf::to_wire(table);
     request.set_partition(partition);
-    const auto reply = exchange<wire::MetadataRewritePreview>(endpoint_, request, &wire::Metadata::Stub::PreviewRewrite);
+    const auto reply = exchange<wire::MetadataRewritePreview>(endpoint_, request, &wire::Metadata::Stub::PreviewRewrite, timeout_ms);
     MetadataRewritePreview result{protobuf::from_wire(reply.base()), reply.partition(), {}};
     for (const auto &file : reply.files()) result.files.push_back({file.path(), file.bytes(), file.rows()});
     return result;
