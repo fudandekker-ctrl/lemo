@@ -25,6 +25,8 @@ cspark_label_tests(resource_2
   pg_hdfs_iceberg_rewrite_partition_files_real
   pg_hdfs_iceberg_auto_rewrite_real
   pg_hdfs_iceberg_auto_rewrite_unsealed_real
+  pg_hdfs_iceberg_auto_rewrite_before_handoff_real
+  pg_hdfs_iceberg_auto_rewrite_before_begin_real
   pg_hdfs_iceberg_native_crash_real
   iceberg_upload_inode_hdfs_real
   iceberg_partition_overwrite_hdfs_real

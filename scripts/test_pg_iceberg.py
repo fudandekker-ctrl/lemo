@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from pathlib import Path
 import os
+import re
 import shlex
 import signal
 import sqlite3
@@ -37,7 +38,10 @@ def main():
     overwrite_case = '--pg-partition-overwrite' in sys.argv
     native_crash = '--native-upload-crash' in sys.argv
     auto_rewrite_unsealed = '--auto-rewrite-unsealed' in sys.argv
-    auto_rewrite_case = '--auto-rewrite-case' in sys.argv or auto_rewrite_unsealed
+    auto_before_handoff = '--auto-rewrite-before-handoff' in sys.argv
+    auto_before_begin = '--auto-rewrite-before-begin' in sys.argv
+    auto_begin_recovery = auto_before_handoff or auto_before_begin
+    auto_rewrite_case = '--auto-rewrite-case' in sys.argv or auto_rewrite_unsealed or auto_begin_recovery
     partition_rewrite = '--rewrite-partition-files' in sys.argv
     rewrite_case = '--rewrite-files' in sys.argv or partition_rewrite
     small_case = native_crash or overwrite_case or rewrite_case or auto_rewrite_case
@@ -45,7 +49,7 @@ def main():
         os.environ['CSPARK_PG_RPC_TIMEOUT_MS'] = '5000'
     real_hdfs = '--real-hdfs' in sys.argv or small_case
     hdfs_mode = '--hdfs' in sys.argv or real_hdfs
-    binary, deps, module, metadata = map(lambda p: Path(p).resolve(), [a for a in sys.argv[1:] if a not in ('--hdfs', '--real-hdfs', '--sql-ddl-only', '--native-upload-crash', '--pg-partition-overwrite', '--rewrite-files', '--rewrite-partition-files', '--auto-rewrite-case', '--auto-rewrite-unsealed')])
+    binary, deps, module, metadata = map(lambda p: Path(p).resolve(), [a for a in sys.argv[1:] if a not in ('--hdfs', '--real-hdfs', '--sql-ddl-only', '--native-upload-crash', '--pg-partition-overwrite', '--rewrite-files', '--rewrite-partition-files', '--auto-rewrite-case', '--auto-rewrite-unsealed', '--auto-rewrite-before-handoff', '--auto-rewrite-before-begin')])
     root = Path(tempfile.mkdtemp(prefix='pg-iceberg-', dir=ROOT / 'runs'))
     sockets = Path(tempfile.mkdtemp(prefix='cspark-ice-', dir='/tmp'))
     frontend, store = root / 'frontend', root / 'store'
@@ -188,9 +192,11 @@ def main():
         rewrite_gate = None
         auto_entered, auto_release = Event(), Event()
         auto_commit = None
+        begin_entered, begin_release = Event(), Event()
+        held_begin = None
 
         def handle(request, context, connection):
-            nonlocal overwrite_commit, rewrite_receipt, auto_commit
+            nonlocal overwrite_commit, rewrite_receipt, auto_commit, held_begin
             if (overwrite_gate and request.service == 'Metadata' and request.method == 'CommitWrite'
                     and (request.message.HasField('partition_set_overwrite') or request.message.HasField('cow_delete'))):
                 entered, release = overwrite_gate
@@ -205,11 +211,20 @@ def main():
                     and request.message.HasField('partition_set_overwrite')):
                 overwrite_commit = request.message
 
-            if (auto_rewrite_case and not auto_rewrite_unsealed and request.service == 'Metadata' and request.method == 'CommitWrite'
+            if (auto_rewrite_case and not auto_rewrite_unsealed and not auto_begin_recovery and request.service == 'Metadata' and request.method == 'CommitWrite'
                     and request.message.operation.startswith('auto-rewrite-') and auto_commit is None):
                 auto_commit = request.message
                 auto_entered.set()
                 assert auto_release.wait(40), 'automatic rewrite commit gate timed out'
+
+            if (auto_begin_recovery and held_begin is None and request.service == 'Metadata'
+                    and ((auto_before_handoff and request.method == 'BeginReadTransaction'
+                          and request.message.table.name == 'native_crash')
+                         or (auto_before_begin and request.method == 'BeginWrite'
+                             and request.message.operation.startswith('auto-rewrite-')))):
+                held_begin = request
+                begin_entered.set()
+                assert begin_release.wait(60), 'automatic rewrite Begin recovery gate timed out'
 
             read_end = request.service == 'Metadata' and request.method in ('CommitReadTransaction', 'AbortReadTransaction', 'CancelReadAcquisition')
             if read_end and faults['block_read_end']:
@@ -360,12 +375,85 @@ def main():
             below = current()
             assert len(files_at(below)) == 2
             assert not auto_entered.wait(3) and not journal.exists() and current() == below
-            if auto_rewrite_unsealed:
-                def operations():
-                    with sqlite3.connect(store / 'catalog.db') as db:
-                        return db.execute("SELECT operation,state FROM ice_operations "
-                                          "WHERE operation LIKE 'auto-rewrite-%' ORDER BY rowid").fetchall()
+            def operations():
+                with sqlite3.connect(store / 'catalog.db') as db:
+                    return db.execute("SELECT operation,state FROM ice_operations "
+                                      "WHERE operation LIKE 'auto-rewrite-%' ORDER BY rowid").fetchall()
 
+            if auto_begin_recovery:
+                def original_state(peer):
+                    return tm(peer, 'GetRewriteOperation', table=table, operation=operation).state
+
+                def pending_operation_is_original():
+                    try:
+                        return operation in journal.read_text()
+                    except FileNotFoundError:
+                        return False
+
+                def rejected_begin(peer):
+                    try:
+                        metadata_rpc(peer, 'Metadata', 'BeginWrite', held_begin.message)
+                    except grpc.RpcError as error:
+                        assert error.code() == grpc.StatusCode.ALREADY_EXISTS, error
+                    else:
+                        raise AssertionError('late BeginWrite resurrected aborted operation')
+
+                try:
+                    query(insert)
+                    base = current()
+                    assert begin_entered.wait(30), 'automatic operation did not reach the Begin recovery gate'
+                    operation = re.search(r'"(auto-rewrite-[a-f0-9]{32})"', journal.read_text())[1]
+                    handoff = root / 'master/metadata-writes' / operation / 'metadata-write.txt'
+                    assert handoff.exists() == auto_before_begin
+                    if auto_before_begin:
+                        assert held_begin.message.operation == operation
+                    with channel(endpoint) as peer:
+                        assert original_state(peer) == 'unknown' and not operations()
+                        master.kill()
+                        master.wait(timeout=10)
+                        restart_args = list(coordinator_args)
+                        restart_args[2] = master_ep
+                        master, restarted_ep = start(restart_args, 'coordinator')
+                        assert restarted_ep == master_ep
+                        deadline = time.monotonic() + 45
+                        while True:
+                            if auto_before_begin and original_state(peer) == 'aborted':
+                                rejected_begin(peer)
+                                break
+                            if auto_before_handoff and not pending_operation_is_original():
+                                assert original_state(peer) == 'unknown'
+                                break
+                            assert time.monotonic() < deadline, operations()
+                            time.sleep(.05)
+                        begin_release.set()
+                        while True:
+                            records = operations()
+                            if records and records[-1][1] == 'committed' and not journal.exists():
+                                break
+                            assert time.monotonic() < deadline, records
+                            time.sleep(.1)
+                        if auto_before_begin:
+                            assert records[0] == (operation, 'aborted') and len(records) == 2
+                            rejected_begin(peer)
+                            assert original_state(peer) == 'aborted'
+                        else:
+                            assert len(records) == 1 and original_state(peer) == 'unknown'
+                        assert records[-1][0] != operation
+                        committed = current()
+                        assert len(files_at(base)) == 3 and len(files_at(committed)) == 1
+                        assert rows_at(committed) == rows_at(base)
+                        before = StaticTable.from_metadata(base).metadata.current_snapshot_id
+                        assert StaticTable.from_metadata(committed).current_snapshot().parent_snapshot_id == before
+                        time.sleep(3)
+                        assert current() == committed and operations() == records and not journal.exists()
+                finally:
+                    begin_release.set()
+                (root / 'result.json').write_text(json.dumps(dict(
+                    status='passed', handoff_present=auto_before_begin, original_operation=operation,
+                    replacement_operation=records[-1][0], late_begin_rejected=auto_before_begin,
+                    single_publication=True, rows_preserved=True, old_files=3, new_files=1),indent=2))
+                return
+            if auto_rewrite_unsealed:
                 fixture.pause_create_path_fragment = '/auto-rewrite-'
                 fixture.pause_create = True
                 try:

@@ -612,6 +612,30 @@ Result<std::string> SqliteStore::write_state(const CommitContext &ctx) {
         return error(e);
     }
 }
+Result<std::string> SqliteStore::fence_unregistered_rewrite(const CommitContext &ctx) {
+    if (!valid(ctx.operation_id) || !valid(ctx.table_id) || !valid(ctx.ns) || !valid(ctx.table) ||
+        ctx.payload.empty() || ctx.payload.size() > 1048576)
+        return InvalidArgument("invalid rewrite identity or payload");
+    std::string result;
+    auto status = RunInTransaction([&]() -> Status {
+        try {
+            Statement insert(db_, "INSERT OR IGNORE INTO ice_operations VALUES(?,?,?,?,?,?,'aborted',NULL)");
+            insert.bind(1,catalog_);
+            insert.bind(2,ctx.operation_id);
+            insert.bind(3,ctx.payload);
+            insert.bind(4,ctx.table_id);
+            insert.bind(5,ctx.ns);
+            insert.bind(6,ctx.table);
+            insert.next();
+            ICEBERG_ASSIGN_OR_RAISE(result,write_state(ctx));
+            return {};
+        } catch (const SqlError &e) {
+            return error(e);
+        }
+    });
+    if (!status) return unexpected(status.error());
+    return result;
+}
 Status SqliteStore::begin_write(const CommitContext &ctx,std::string_view base_metadata) {
     return RunInTransaction([&]() -> Status {return begin_write_locked(ctx,base_metadata);});
 }

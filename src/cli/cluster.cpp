@@ -136,30 +136,35 @@ private:
             }
         }
         auto result = metadata_.rewrite_operation(table_,operation,false,5000);
-        if (recovering_ && result.state == "preparing") {
+        bool no_handoff = false;
+        if (recovering_ && (result.state == "preparing" || result.state == "unknown")) {
             const std::string prefix = "auto-rewrite-";
             require(operation.size() == prefix.size()+32 && operation.rfind(prefix,0)==0 &&
                 operation.find_first_not_of("0123456789abcdef",prefix.size())==operation.npos,
                 "invalid recovered automatic rewrite identity");
-            const auto write = cspark::read_metadata_write(journal_.parent_path() / "metadata-writes" / operation);
-            std::vector<std::string> paths;
-            for (const auto &candidate : preview.files) paths.push_back(candidate.path);
-            require(write.operation == operation && write.table.catalog == table_.catalog &&
-                write.table.ns == table_.ns && write.table.name == table_.name &&
-                write.table_id == preview.base.table_id && write.base_metadata == preview.base.metadata &&
-                write.rewrite_partition == preview.partition && write.rewrite_files == paths,
-                "recovered rewrite handoff differs from its pending record");
-            if (reads_->query_drained(write.query))
-                result.state = metadata_.abort_unsealed_rewrite(write,5000);
+            const auto job = journal_.parent_path() / "metadata-writes" / operation;
+            no_handoff = result.state == "unknown" && !fs::exists(fs::symlink_status(job / "metadata-write.txt"));
+            if (!no_handoff) {
+                const auto write = cspark::read_metadata_write(job);
+                std::vector<std::string> paths;
+                for (const auto &candidate : preview.files) paths.push_back(candidate.path);
+                require(write.operation == operation && write.table.catalog == table_.catalog &&
+                    write.table.ns == table_.ns && write.table.name == table_.name &&
+                    write.table_id == preview.base.table_id && write.base_metadata == preview.base.metadata &&
+                    write.rewrite_partition == preview.partition && write.rewrite_files == paths,
+                    "recovered rewrite handoff differs from its pending record");
+                if (reads_->query_drained(write.query))
+                    result.state = metadata_.abort_unsealed_rewrite(write,5000);
+            }
         }
         if (result.state == "ready" || result.state == "committing")
             result = metadata_.rewrite_operation(table_,operation,true,10000);
-        if (terminal_rewrite(result.state)) {
+        if (no_handoff || terminal_rewrite(result.state)) {
             cspark::durable_metadata::erase(journal_);
             recovering_ = false;
             query_.clear();
             last_message_.clear();
-            report("auto_rewrite_finished",operation,result.state);
+            report("auto_rewrite_finished",operation,no_handoff ? "not_submitted" : result.state);
         } else if (result.state != last_message_) {
             last_message_ = result.state;
             report("auto_rewrite_waiting",operation,result.state);

@@ -1329,6 +1329,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
         if (verb == "begin") {
             auto state = s->write_state(ctx);
             if (state) {
+                if (w.rewrite_partition && *state == "aborted")
+                    throw MetadataError(MetadataErrorCode::Conflict,"partition rewrite operation was aborted");
                 if (!take(s->receipt(ctx))) validate_target(w, s, storage);
                 return response;
             }
@@ -1483,7 +1485,10 @@ struct Service::Impl : wire::Metadata::CallbackService {
         }
         if (verb == "abort-unsealed-rewrite") {
             require(w.rewrite_partition && !w.rewrite_files.empty(), "expected a partition rewrite");
-            response.state = take(s->write_state(ctx));
+            auto state = s->write_state(ctx);
+            if (!state && state.error().kind == ice::ErrorKind::kNotFound)
+                state = s->fence_unregistered_rewrite(ctx);
+            response.state = take(std::move(state));
             if (response.state == "preparing") {
                 take(s->abort_write(ctx,true));
                 response.state = "aborted";
