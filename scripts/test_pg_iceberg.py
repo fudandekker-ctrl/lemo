@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """PG/Workers -> independent Iceberg TM; verify standard files with PyIceberg."""
+import fcntl
 import getpass
 import hashlib
 import json
@@ -37,11 +38,12 @@ def main():
     sql_only = '--sql-ddl-only' in sys.argv
     overwrite_case = '--pg-partition-overwrite' in sys.argv
     native_crash = '--native-upload-crash' in sys.argv
+    worker_restart_proof = '--auto-rewrite-worker-proof' in sys.argv
     auto_rewrite_unsealed = '--auto-rewrite-unsealed' in sys.argv
     auto_before_handoff = '--auto-rewrite-before-handoff' in sys.argv
     auto_before_begin = '--auto-rewrite-before-begin' in sys.argv
     auto_begin_recovery = auto_before_handoff or auto_before_begin
-    auto_rewrite_case = '--auto-rewrite-case' in sys.argv or auto_rewrite_unsealed or auto_begin_recovery
+    auto_rewrite_case = '--auto-rewrite-case' in sys.argv or auto_rewrite_unsealed or auto_begin_recovery or worker_restart_proof
     partition_rewrite = '--rewrite-partition-files' in sys.argv
     rewrite_case = '--rewrite-files' in sys.argv or partition_rewrite
     small_case = native_crash or overwrite_case or rewrite_case or auto_rewrite_case
@@ -49,7 +51,7 @@ def main():
         os.environ['CSPARK_PG_RPC_TIMEOUT_MS'] = '5000'
     real_hdfs = '--real-hdfs' in sys.argv or small_case
     hdfs_mode = '--hdfs' in sys.argv or real_hdfs
-    binary, deps, module, metadata = map(lambda p: Path(p).resolve(), [a for a in sys.argv[1:] if a not in ('--hdfs', '--real-hdfs', '--sql-ddl-only', '--native-upload-crash', '--pg-partition-overwrite', '--rewrite-files', '--rewrite-partition-files', '--auto-rewrite-case', '--auto-rewrite-unsealed', '--auto-rewrite-before-handoff', '--auto-rewrite-before-begin')])
+    binary, deps, module, metadata = map(lambda p: Path(p).resolve(), [a for a in sys.argv[1:] if a not in ('--hdfs', '--real-hdfs', '--sql-ddl-only', '--native-upload-crash', '--pg-partition-overwrite', '--rewrite-files', '--rewrite-partition-files', '--auto-rewrite-case', '--auto-rewrite-unsealed', '--auto-rewrite-before-handoff', '--auto-rewrite-before-begin', '--auto-rewrite-worker-proof')])
     root = Path(tempfile.mkdtemp(prefix='pg-iceberg-', dir=ROOT / 'runs'))
     sockets = Path(tempfile.mkdtemp(prefix='cspark-ice-', dir='/tmp'))
     frontend, store = root / 'frontend', root / 'store'
@@ -194,9 +196,10 @@ def main():
         auto_commit = None
         begin_entered, begin_release = Event(), Event()
         held_begin = None
+        worker_proof_write = None
 
         def handle(request, context, connection):
-            nonlocal overwrite_commit, rewrite_receipt, auto_commit, held_begin
+            nonlocal overwrite_commit, rewrite_receipt, auto_commit, held_begin, worker_proof_write
             if (overwrite_gate and request.service == 'Metadata' and request.method == 'CommitWrite'
                     and (request.message.HasField('partition_set_overwrite') or request.message.HasField('cow_delete'))):
                 entered, release = overwrite_gate
@@ -211,7 +214,7 @@ def main():
                     and request.message.HasField('partition_set_overwrite')):
                 overwrite_commit = request.message
 
-            if (auto_rewrite_case and not auto_rewrite_unsealed and not auto_begin_recovery and request.service == 'Metadata' and request.method == 'CommitWrite'
+            if (auto_rewrite_case and not auto_rewrite_unsealed and not auto_begin_recovery and not worker_restart_proof and request.service == 'Metadata' and request.method == 'CommitWrite'
                     and request.message.operation.startswith('auto-rewrite-') and auto_commit is None):
                 auto_commit = request.message
                 auto_entered.set()
@@ -225,6 +228,10 @@ def main():
                 held_begin = request
                 begin_entered.set()
                 assert begin_release.wait(60), 'automatic rewrite Begin recovery gate timed out'
+
+            if (worker_restart_proof and request.service == 'Metadata' and request.method == 'BeginWrite'
+                    and request.message.operation.startswith('auto-rewrite-') and worker_proof_write is None):
+                worker_proof_write = request.message
 
             read_end = request.service == 'Metadata' and request.method in ('CommitReadTransaction', 'AbortReadTransaction', 'CancelReadAcquisition')
             if read_end and faults['block_read_end']:
@@ -380,6 +387,113 @@ def main():
                     return db.execute("SELECT operation,state FROM ice_operations "
                                       "WHERE operation LIKE 'auto-rewrite-%' ORDER BY rowid").fetchall()
 
+            if worker_restart_proof:
+                def identity(log):
+                    line = next(line for line in Path(log.name).read_text().splitlines() if line.startswith('worker='))
+                    values = dict(part.split('=', 1) for part in line.split())
+                    return values['id'], values['incarnation']
+
+                def lock_is_held(directory):
+                    with (directory / 'worker.lock').open('rb') as lock:
+                        try:
+                            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            return True
+                        fcntl.flock(lock, fcntl.LOCK_UN)
+                        return False
+
+                def file_identity(path):
+                    stat = path.stat()
+                    return stat.st_dev, stat.st_ino
+
+                def restart_worker(directory, listen):
+                    process, reported = start([binary, 'join-worker', master_ep, listen, directory,
+                                               '--heartbeat-ms', '500'], 'worker', worker_env)
+                    return process, reported, identity(logs[-1])
+
+                def old_instance_rejected(address):
+                    from grpc_transport import message_class, method_descriptor
+                    cls = message_class(method_descriptor('Worker', 'CloseQuery').input_type)
+                    with grpc.insecure_channel(address, options=(*OPTIONS, ('grpc.use_local_subchannel_pool', 1))) as peer:
+                        try:
+                            metadata_rpc(peer, 'Worker', 'CloseQuery',
+                                         cls(incarnation=old_incarnation, query_id=worker_proof_write.query))
+                        except grpc.RpcError as error:
+                            assert error.code() == grpc.StatusCode.FAILED_PRECONDITION, error
+                        else:
+                            raise AssertionError('replacement answered for the old Worker incarnation')
+
+                worker_root = root / 'worker-0'
+                old_id, old_incarnation = identity(logs[-1])
+                root_identity = file_identity(worker_root)
+                lock_identity = file_identity(worker_root / 'worker.lock')
+                assert (worker_root / 'worker.id').read_text().strip() == old_id and lock_is_held(worker_root)
+                fixture.pause_create_path_fragment = '/auto-rewrite-'
+                fixture.pause_create = True
+                try:
+                    query(insert)
+                    base = current()
+                    assert fixture.create_entered.wait(30), 'old Worker did not reach real HDFS CREATE'
+                    write = worker_proof_write
+                    assert write and operations() == [(write.operation, 'preparing')]
+                    master.kill()
+                    master.wait(timeout=10)
+                    worker.kill()
+                    worker.wait(timeout=10)
+                finally:
+                    fixture.pause_create = False
+                    fixture.create_release.set()
+                assert not lock_is_held(worker_root)
+                restart_args = list(coordinator_args)
+                restart_args[2] = master_ep
+                master, restarted_ep = start(restart_args, 'coordinator')
+                assert restarted_ep == master_ep
+
+                other_root = root / 'different-worker-root'
+                other_worker, other_endpoint, (other_id, other_incarnation) = restart_worker(other_root, worker_endpoint)
+                assert other_endpoint == worker_endpoint
+                assert other_id != old_id and other_incarnation != old_incarnation
+                assert lock_is_held(other_root) and not lock_is_held(worker_root)
+                old_instance_rejected(other_endpoint)
+                time.sleep(4)
+                assert operations() == [(write.operation, 'preparing')] and current() == base
+                other_worker.terminate()
+                other_worker.wait(timeout=10)
+
+                successor, next_endpoint, (next_id, next_incarnation) = restart_worker(worker_root, '127.0.0.1:0')
+                assert next_endpoint != worker_endpoint
+                assert successor.poll() is None and next_id == old_id and next_incarnation != old_incarnation
+                assert file_identity(worker_root) == root_identity
+                assert file_identity(worker_root / 'worker.lock') == lock_identity and lock_is_held(worker_root)
+                old_instance_rejected(next_endpoint)
+                time.sleep(3)
+                assert operations() == [(write.operation, 'preparing')] and current() == base
+                # Test-only proof consumer. The production Registry still waits for the old incarnation.
+                with channel(endpoint) as peer:
+                    assert metadata_rpc(peer, 'Metadata', 'AbortUnsealedRewrite', write).state == 'aborted'
+                deadline = time.monotonic() + 45
+                while True:
+                    records = operations()
+                    if len(records) == 2 and records[-1][1] == 'committed' and not journal.exists():
+                        break
+                    assert time.monotonic() < deadline, records
+                    time.sleep(.1)
+                assert records[0] == (write.operation, 'aborted') and records[-1][0] != write.operation
+                committed = current()
+                assert len(files_at(base)) == 3 and len(files_at(committed)) == 1
+                assert rows_at(committed) == rows_at(base)
+                before = StaticTable.from_metadata(base).metadata.current_snapshot_id
+                assert StaticTable.from_metadata(committed).current_snapshot().parent_snapshot_id == before
+                time.sleep(3)
+                assert current() == committed and operations() == records
+                (root / 'result.json').write_text(json.dumps(dict(
+                    status='passed', same_root_lock_proof=True, stable_worker_id=old_id,
+                    original_incarnation=old_incarnation, successor_incarnation=next_incarnation,
+                    different_root_cannot_confirm=True, registry_consumes_proof=False,
+                    adjudication_initiated_by='test fixture', original_operation=write.operation,
+                    replacement_operation=records[-1][0], single_publication=True, rows_preserved=True,
+                    old_files=3, new_files=1),indent=2))
+                return
             if auto_begin_recovery:
                 def original_state(peer):
                     return tm(peer, 'GetRewriteOperation', table=table, operation=operation).state

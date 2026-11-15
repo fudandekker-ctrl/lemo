@@ -49,6 +49,7 @@ cspark_label_tests(e2e
   pg_hdfs_iceberg_auto_rewrite_unsealed_real
   pg_hdfs_iceberg_auto_rewrite_before_handoff_real
   pg_hdfs_iceberg_auto_rewrite_before_begin_real
+  pg_hdfs_iceberg_auto_rewrite_worker_proof_real
   pg_hdfs_iceberg_native_crash_real
   pg_hdfs_iceberg_sql_ddl_real
   pg_hdfs_iceberg_sql_ddl
@@ -126,6 +127,7 @@ cspark_label_tests(frontend
   pg_hdfs_iceberg_auto_rewrite_unsealed_real
   pg_hdfs_iceberg_auto_rewrite_before_handoff_real
   pg_hdfs_iceberg_auto_rewrite_before_begin_real
+  pg_hdfs_iceberg_auto_rewrite_worker_proof_real
   pg_hdfs_iceberg_native_crash_real
   pg_hdfs_iceberg_sql_ddl_real
   pg_hdfs_iceberg_sql_ddl
@@ -158,6 +160,7 @@ cspark_label_tests(table
   pg_hdfs_iceberg_auto_rewrite_unsealed_real
   pg_hdfs_iceberg_auto_rewrite_before_handoff_real
   pg_hdfs_iceberg_auto_rewrite_before_begin_real
+  pg_hdfs_iceberg_auto_rewrite_worker_proof_real
   pg_hdfs_iceberg_native_crash_real
   iceberg_upload_inode_hdfs_real
   iceberg_partition_overwrite_hdfs_real
