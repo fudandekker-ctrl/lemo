@@ -3240,6 +3240,97 @@ p::EncodedPhysicalFragment encode_native_region(NativePlanningSession &owner, co
     return state.encode(request);
 }
 namespace {
+void join_conjuncts(const Expression &expression, std::vector<Expression> &terms) {
+    if (!expression) return;
+    if (expression->kind == ExpressionKind::And) {
+        for (const auto &child : expression->children) join_conjuncts(child, terms);
+    } else {
+        terms.push_back(expression);
+    }
+}
+
+Expression join_conjunction(std::vector<Expression> terms) {
+    if (terms.empty()) return {};
+    if (terms.size() == 1) return std::move(terms.front());
+    return std::make_shared<const BoundExpression>(BoundExpression{
+        ExpressionKind::And, {TypeKind::Boolean}, true, 0, 0, {}, {}, 0, std::move(terms)});
+}
+
+struct JoinEdge {
+    Expression predicate;
+    uint32_t left;
+    uint32_t right;
+    bool equality;
+};
+
+std::optional<JoinEdge> local_join_edge(const Expression &term, size_t inputs) {
+    if (term->kind != ExpressionKind::Compare || term->children.size() != 2) return {};
+    const auto &left = *term->children[0];
+    const auto &right = *term->children[1];
+    if (left.kind != ExpressionKind::Column || right.kind != ExpressionKind::Column ||
+        !left.relation_id || left.relation_id > inputs || !right.relation_id ||
+        right.relation_id > inputs || left.relation_id == right.relation_id ||
+        left.type != right.type) return {};
+    return JoinEdge{term, left.relation_id, right.relation_id, term->name == "="};
+}
+
+// One bounded candidate using only explicit Inner Join edges. Source IDs and
+// lexical bindings stay stable. Keep other WHERE terms on their original owner.
+bool prefer_equality_edges(NativeQueryBlock &block) {
+    const auto count = block.inputs.size();
+    if (block.kind != NativeQueryKind::Select || count < 3 || count > 32 ||
+        !block.join_root || block.joins.size() != 2 * count - 1 || !block.subqueries.empty()) return false;
+    std::vector<JoinEdge> edges;
+    for (const auto &join : block.joins) {
+        if (join.source) continue;
+        if (join.kind != NativeJoinKind::Inner) return false;
+        std::vector<Expression> terms;
+        join_conjuncts(join.condition, terms);
+        for (const auto &term : terms) {
+            if (term->kind == ExpressionKind::BooleanLiteral && term->integer == 1) continue;
+            const auto edge = local_join_edge(term, count);
+            if (!edge) return false;
+            edges.push_back(*edge);
+        }
+    }
+    std::vector<Expression> filters, remaining;
+    join_conjuncts(block.filter, filters);
+    for (const auto &filter : filters) {
+        if (const auto edge = local_join_edge(filter, count)) edges.push_back(*edge);
+        else remaining.push_back(filter);
+    }
+    if (remaining.size() > 10000 || edges.size() > 10000) return false;
+    if (std::none_of(edges.begin(), edges.end(), [](const auto &edge) { return !edge.equality; })) return false;
+
+    std::vector<bool> selected(count + 1);
+    selected[1] = true;
+    std::vector<NativeJoinNode> joins{{1, 0, 0, NativeJoinKind::Inner, {}}};
+    uint32_t root = 1;
+    for (size_t joined = 1; joined < count; ++joined) {
+        uint32_t next = 0;
+        for (const auto &edge : edges) {
+            if (!edge.equality || selected[edge.left] == selected[edge.right]) continue;
+            const auto candidate = selected[edge.left] ? edge.right : edge.left;
+            if (!next || candidate < next) next = candidate;
+        }
+        if (!next) return false;
+        std::vector<Expression> predicates;
+        for (const auto &edge : edges) {
+            if ((edge.left == next && selected[edge.right]) ||
+                (edge.right == next && selected[edge.left])) predicates.push_back(edge.predicate);
+        }
+        selected[next] = true;
+        joins.push_back({next, 0, 0, NativeJoinKind::Inner, {}});
+        joins.push_back({0, root, static_cast<uint32_t>(joins.size()), NativeJoinKind::Inner,
+                         join_conjunction(std::move(predicates))});
+        root = static_cast<uint32_t>(joins.size());
+    }
+    block.joins = std::move(joins);
+    block.join_root = root;
+    block.filter = join_conjunction(std::move(remaining));
+    return true;
+}
+
 struct JoinOrderCost {
     long double pairs = 0;
     long double shuffle_values = 0;
@@ -3259,13 +3350,14 @@ std::optional<long double> join_order_cost(d::LogicalOperator &op, d::ClientCont
         if (!rows) return {};
         inputs.push_back(*rows);
     }
-    if (op.type == K::LOGICAL_ANY_JOIN || op.type == K::LOGICAL_DELIM_JOIN ||
-        op.type == K::LOGICAL_CROSS_PRODUCT) return {};
-    if (op.type != K::LOGICAL_COMPARISON_JOIN)
+    if (op.type == K::LOGICAL_DELIM_JOIN) return {};
+    const auto comparison = op.type == K::LOGICAL_COMPARISON_JOIN;
+    const auto arbitrary = op.type == K::LOGICAL_ANY_JOIN;
+    if (!comparison && !arbitrary && op.type != K::LOGICAL_CROSS_PRODUCT)
         return static_cast<long double>(op.EstimateCardinality(context));
 
-    auto &join = op.Cast<d::LogicalComparisonJoin>();
-    if (join.join_type != d::JoinType::INNER || inputs.size() != 2) return {};
+    if (inputs.size() != 2 || ((comparison || arbitrary) &&
+        op.Cast<d::LogicalJoin>().join_type != d::JoinType::INNER)) return {};
     const auto hash_key = [](const auto &condition) {
         if (!condition.IsComparison()) return false;
         const auto comparison_type = condition.GetComparisonType();
@@ -3278,7 +3370,10 @@ std::optional<long double> join_order_cost(d::LogicalOperator &op, d::ClientCont
             left.GetReturnType() == right.GetReturnType() &&
             native_join_hash_type(left.GetReturnType(), true);
     };
-    const bool keyed = std::any_of(join.conditions.begin(), join.conditions.end(), hash_key);
+    const bool keyed = comparison && [&] {
+        const auto &conditions = op.Cast<d::LogicalComparisonJoin>().conditions;
+        return std::any_of(conditions.begin(), conditions.end(), hash_key);
+    }();
     const auto left = inputs[0] * op.children[0]->types.size();
     const auto right = inputs[1] * op.children[1]->types.size();
     if (keyed) {
@@ -3356,19 +3451,38 @@ NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const 
             auto alternative_options = options;
             alternative_options.runtime.reset();
             alternative_options.optimizer.rules[NativeOptimizerRule::JoinOrder] = false;
-            try {
-                StartupTrace timing("master", "native.join_order_alternative");
-                auto alternative = build_native_physical_query(query, fixed, alternative_options);
-                auto &alternate_state = alternative.session->state();
-                JoinOrderCost alternate;
-                if (join_order_cost(*alternate_state.logical.root, *alternate_state.connection->context,
-                        options.buckets, options.join_strategy, alternate) &&
-                    alternate.pairs + alternate.shuffle_values < baseline.pairs + baseline.shuffle_values) {
-                    StartupTrace selected("master", "native.join_order_alternative_selected");
-                    return alternative;
+            std::optional<NativePhysicalBuild> best;
+            auto best_cost = baseline.pairs + baseline.shuffle_values;
+            bool equality_selected = false;
+            const auto consider = [&](const NativeQuery &candidate, const char *phase, bool equality) {
+                try {
+                    StartupTrace timing("master", phase);
+                    auto alternative = build_native_physical_query(candidate, fixed, alternative_options);
+                    auto &alternate_state = alternative.session->state();
+                    JoinOrderCost alternate;
+                    if (join_order_cost(*alternate_state.logical.root, *alternate_state.connection->context,
+                            options.buckets, options.join_strategy, alternate) &&
+                        alternate.pairs + alternate.shuffle_values < best_cost) {
+                        best_cost = alternate.pairs + alternate.shuffle_values;
+                        equality_selected = equality;
+                        best.emplace(std::move(alternative));
+                    }
+                } catch (const p::PhysicalCapabilityUnavailable &) {
+                    // The existing executable plan remains the fallback.
                 }
-            } catch (const p::PhysicalCapabilityUnavailable &) {
-                // The existing executable plan remains the fallback.
+            };
+            auto equality_query = query;
+            bool reordered = false;
+            for (auto &block : equality_query.native_blocks)
+                reordered |= prefer_equality_edges(block);
+            consider(query, "native.join_order_alternative", false);
+            if (reordered) consider(equality_query, "native.join_order_equality_alternative", true);
+            if (best) {
+                StartupTrace selected("master", "native.join_order_alternative_selected");
+                if (equality_selected) {
+                    StartupTrace selected_equality("master", "native.join_order_equality_selected");
+                }
+                return std::move(*best);
             }
         }
     }

@@ -1101,7 +1101,7 @@ Exchange 复用是独立可选规则，其证明见[复用合同](../reference/o
 
 ### 5.5 确定性构建与设计样例
 
-`PhysicalBuildOptions` 要求显式桶数 N（1～4096）和必要资源/来源配置；Auto 通过独立初始广播选择落实，不提供 CBO 搜索入口。优化后的 DuckDB 子节点顺序沿用内核结果，cspark 不重新搜索 Join 顺序。满足求值合同后优先匹配已支持具体算子；只有下述显式 Limit/CTE 需求域因不能安全切分而采用 ClosedEvaluation，不以整个查询封装 SingleRegion 作为通用后备。
+`PhysicalBuildOptions` 要求显式桶数 N（1～4096）和必要资源/来源配置；Auto 通过独立初始广播选择落实。原生规划沿用 DuckDB 的 Join 顺序，并按[有限候选规则](data-description.md#estimation-and-join-order)比较可执行备选。满足求值合同后优先匹配已支持具体算子；只有下述显式 Limit/CTE 需求域因不能安全切分而采用 ClosedEvaluation，不以整个查询封装 SingleRegion 作为通用后备。
 
 | 逻辑输入 | 确定性构建 | 不满足条件时 |
 |---|---|---|

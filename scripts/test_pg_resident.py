@@ -362,6 +362,7 @@ def main():
             optimizer_inputs = {
                 'cost_fact': 'SELECT i%128 AS a, (i/7)::BIGINT%128 AS b FROM range(6000) t(i)',
                 'cost_dim': 'SELECT i AS k, i%5 AS s FROM range(128) t(i)',
+                'cost_wide_dim': 'SELECT i%2048 AS k, CASE WHEN i%13=0 THEN NULL ELSE i%5 END AS s FROM range(4096) t(i)',
                 'state_fact': 'SELECT i%1000 AS k, CASE WHEN i%11=0 THEN NULL ELSE (i*17)%100 END AS v FROM range(100000) t(i)',
                 'state_dim': 'SELECT i AS k, i%7 AS g1, i%11 AS g2, i%13 AS g3, i%17 AS g4 FROM range(1000) t(i)',
             }
@@ -2677,6 +2678,9 @@ print(json.dumps(result))
                 ('non-equi-join-cost',
                  'SELECT f.a,count(*) FROM business.cost_fact f JOIN business.cost_dim a ON f.a=a.k '
                  'JOIN business.cost_dim b ON f.b=b.k AND a.s<>b.s GROUP BY f.a'),
+                ('non-equi-join-equality-candidate',
+                 'SELECT f.a,count(*) FROM business.cost_wide_dim a, business.cost_wide_dim b, business.cost_fact f '
+                 'WHERE f.a=a.k AND f.b=b.k AND a.s<>b.s GROUP BY f.a'),
                 ('exported-group-state',
                  'SELECT d.g1,d.g2,d.g3,d.g4,sum(f.v),count(*) FROM business.state_fact f '
                  'JOIN business.state_dim d ON f.k=d.k GROUP BY d.g1,d.g2,d.g3,d.g4'),
@@ -2693,9 +2697,10 @@ print(json.dumps(result))
                     stream.seek(offset)
                     trace = stream.read()
                 (root / (name + '-explain.txt')).write_text(plan)
-                if name == 'non-equi-join-cost':
-                    assert b'native.join_order_alternative_selected' in trace, (plan, trace)
+                if name.startswith('non-equi-join-'):
                     assert 'scope=12' not in plan and ' scope 12' not in plan, plan
+                    if name == 'non-equi-join-cost':
+                        assert b'native.join_order_alternative_selected' in trace, (plan, trace)
                 else:
                     bound = root / (name + '.bound')
                     bound.write_text(query('SELECT pg_catalog.cspark_compile(' + literal(small_sql) + ')')[0][0])
