@@ -186,6 +186,7 @@ wire::MetadataFile to_wire(const MetadataFile &value) {
     result.set_rows(value.rows);
     result.set_bytes(value.bytes);
     result.set_sha256(value.sha256);
+    if (value.matched_rows) result.set_matched_rows(*value.matched_rows);
     return result;
 }
 MetadataFile from_wire(const wire::MetadataFile &value) {
@@ -198,6 +199,7 @@ MetadataFile from_wire(const wire::MetadataFile &value) {
     result.rows=value.rows();
     result.bytes=value.bytes();
     result.sha256=value.sha256();
+    if (value.has_matched_rows()) result.matched_rows=value.matched_rows();
     return result;
 }
 wire::MetadataWrite to_wire(const MetadataWrite &value) {
@@ -208,6 +210,7 @@ wire::MetadataWrite to_wire(const MetadataWrite &value) {
     result.set_table_id(value.table_id);
     result.set_base_metadata(value.base_metadata);
     result.set_pg_receipt(value.pg_receipt);
+    result.set_cow_update(value.cow_update);
     if (value.cow_delete) {
         result.mutable_cow_delete()->set_field_id(value.cow_delete->field_id);
         result.mutable_cow_delete()->set_value(value.cow_delete->value);
@@ -240,6 +243,9 @@ MetadataWrite from_wire(const wire::MetadataWrite &value) {
     result.table_id=value.table_id();
     result.base_metadata=value.base_metadata();
     result.pg_receipt=value.pg_receipt();
+    result.cow_update=value.cow_update();
+    if (result.cow_update && !value.has_cow_delete())
+        throw MetadataError(MetadataErrorCode::Validation, "UPDATE requires an equality predicate");
     result.overwrite=value.overwrite();
     result.schema_id=value.schema_id();
     if (value.has_cow_delete()) {

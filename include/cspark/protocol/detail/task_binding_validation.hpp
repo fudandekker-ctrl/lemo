@@ -88,8 +88,13 @@ template<class Binding, class Require> void validate(const NativeTaskFragment &c
                     table.destination.find("://")==std::string::npos,"invalid local table destination");
             }
         }
+        if (table.count_matched_rows)
+            require(!table.identity_partition_source &&
+                fragment->output_schema.size() == table.schema.size()+1 &&
+                fragment->output_schema.back().type.kind == TypeKind::Boolean,
+                "invalid UPDATE output marker");
         require(spec.output_ports.size()==1 && table.port==output.port && output.layout==OutputLayout::Single &&
-            table.schema.size()==fragment->output_schema.size(),"invalid native table output layout/width");
+            table.schema.size()+table.count_matched_rows==fragment->output_schema.size(),"invalid native table output layout/width");
         for(size_t i=0;i<table.schema.size();++i)
             require(table.schema[i].id<=INT32_MAX && table.schema[i].type==fragment->output_schema[i].type,
                 "native table output target type/field ID mismatch");

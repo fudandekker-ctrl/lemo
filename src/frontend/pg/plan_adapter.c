@@ -933,13 +933,14 @@ static PlannedStmt *plan_insert(Query *q,const char *text,int options,ParamListI
     return planned;
 }
 static PlannedStmt *plan_native_query(Query *q);
-static PlannedStmt *plan_delete(Query *q) {
+static PlannedStmt *plan_cow_write(Query *q) {
+    const bool updating = q->commandType == CMD_UPDATE;
     if (!q->jointree || list_length(q->rtable) != 1 || q->resultRelation != 1 ||
         list_length(q->jointree->fromlist) != 1 || !q->jointree->quals || !IsA(q->jointree->quals, OpExpr) ||
         q->returningList || q->cteList || q->hasSubLinks)
-        cspark_pg_unsupported("DELETE requires one mapped table and one BIGINT equality");
+        cspark_pg_unsupported("COW write requires one mapped table and one BIGINT equality");
     if (IsInTransactionBlock(true) || XactReadOnly || XactIsoLevel != XACT_READ_COMMITTED)
-        ereport(ERROR,(errcode(ERRCODE_READ_ONLY_SQL_TRANSACTION),errmsg("cspark DELETE requires writable READ COMMITTED autocommit")));
+        ereport(ERROR,(errcode(ERRCODE_READ_ONLY_SQL_TRANSACTION),errmsg("cspark COW write requires writable READ COMMITTED autocommit")));
     RangeTblEntry *target = linitial_node(RangeTblEntry, q->rtable);
     if (target->rtekind != RTE_RELATION || !cspark_pg_mapped(target->relid) || !target->perminfoindex)
         cspark_pg_unsupported("DELETE requires a mapped internal target");
@@ -966,6 +967,31 @@ static PlannedStmt *plan_delete(Query *q) {
     Query *select = copyObject(q);
     select->commandType = CMD_SELECT;
     select->resultRelation = 0;
+    int assignment = 0;
+    Const *assigned = NULL;
+    if (updating) {
+        if (list_length(q->targetList) != 1) cspark_pg_unsupported("UPDATE requires one constant assignment");
+        TargetEntry *entry = linitial_node(TargetEntry,q->targetList);
+        assignment = entry->resno;
+        Expr *expression = entry->expr;
+        if (IsA(expression,FuncExpr)) {
+            FuncExpr *cast = castNode(FuncExpr, expression);
+            if (cast->funcid == F_NUMERIC_NUMERIC_INT4 && cast->funcformat == COERCE_IMPLICIT_CAST &&
+                list_length(cast->args) == 2 && IsA(linitial(cast->args),Const) &&
+                IsA(lsecond(cast->args),Const))
+                expression = (Expr *)eval_const_expressions(NULL,(Node *)expression);
+        }
+        if (entry->resjunk || assignment <= 0 || assignment > RelationGetDescr(relation)->natts ||
+            assignment == column->varattno || !IsA(expression,Const))
+            cspark_pg_unsupported("UPDATE requires a constant for one non-predicate column");
+        Form_pg_attribute attr = TupleDescAttr(RelationGetDescr(relation),assignment-1);
+        assigned = copyObject(castNode(Const,expression));
+        if (attr->attisdropped || attr->attgenerated || attr->attidentity ||
+            assigned->consttype != attr->atttypid || (assigned->constisnull && attr->attnotnull))
+            cspark_pg_unsupported("UPDATE constant must match the writable target type");
+        if (attr->atttypid == NUMERICOID && !assigned->constisnull && attr->atttypmod >= VARHDRSZ)
+            assigned->consttypmod = attr->atttypmod;
+    }
     select->targetList = NIL;
     for (int i = 0; i < RelationGetDescr(relation)->natts; ++i) {
         Form_pg_attribute attr = TupleDescAttr(RelationGetDescr(relation),i);
@@ -988,12 +1014,32 @@ static PlannedStmt *plan_delete(Query *q) {
     keep->arg = (Expr *)comparison;
     keep->booltesttype = IS_NOT_TRUE;
     keep->location = -1;
-    select->jointree->quals = (Node *)keep;
+    if (updating) {
+        TargetEntry *entry = list_nth_node(TargetEntry,select->targetList,assignment-1);
+        CaseWhen *arm = makeNode(CaseWhen);
+        arm->expr = (Expr *)copyObject(comparison);
+        arm->result = (Expr *)assigned;
+        arm->location = -1;
+        CaseExpr *choice = makeNode(CaseExpr);
+        choice->casetype = exprType((Node *)entry->expr);
+        choice->casecollid = exprCollation((Node *)entry->expr);
+        choice->args = list_make1(arm);
+        choice->defresult = entry->expr;
+        choice->location = -1;
+        entry->expr = (Expr *)choice;
+        if (assigned->consttype == NUMERICOID && assigned->consttypmod >= VARHDRSZ)
+            entry->expr = (Expr *)makeRelabelType(entry->expr, NUMERICOID, assigned->consttypmod,
+                InvalidOid, COERCE_EXPLICIT_CAST);
+        select->targetList = lappend(select->targetList,
+            makeTargetEntry((Expr *)comparison,list_length(select->targetList)+1,
+                pstrdup("__cspark_update_match"),false));
+        select->jointree->quals = NULL;
+    } else select->jointree->quals = (Node *)keep;
     PlannedStmt *planned = plan_native_query(select);
     int size = list_length(planned->externalBindings);
     if (size != 4) cspark_pg_unsupported("DELETE requires one native source");
     const char *binding = strVal(list_nth(planned->externalBindings,2));
-    planned->commandType = CMD_DELETE;
+    planned->commandType = q->commandType;
     planned->externalBindings = lappend(planned->externalBindings, makeString(pstrdup(binding)));
     planned->externalBindings = lappend(planned->externalBindings,
         list_make2(makeString(field),makeString(psprintf(INT64_FORMAT,value))));
@@ -1807,7 +1853,7 @@ PlannedStmt *cspark_pg_plan_business(Query *q,const char *text,int options,Param
     }
     if(!q->externalFunctionChecksSet)cspark_pg_unsupported("business query lacks original function permission metadata");
     check_function_permissions(q->externalFunctionChecks);
-    if(q->commandType==CMD_DELETE)return plan_delete(q);
+    if(q->commandType==CMD_DELETE || q->commandType==CMD_UPDATE)return plan_cow_write(q);
     if(q->commandType==CMD_INSERT)return plan_insert(q,text,options,params,old_planner);
     if(XactIsoLevel!=XACT_READ_COMMITTED)cspark_pg_unsupported("native business reads require READ COMMITTED");
     if(IsTransactionBlock() && !XactReadOnly)
@@ -1821,13 +1867,13 @@ void *cspark_pg_adapt_owned_plan(PlannedStmt *planned,ParamListInfo params) {
     if(!planned->externalExecution || !planned->externalBindings)cspark_pg_unsupported("plan lacks Portal ownership");
     check_function_permissions(planned->externalFunctionChecks);
     ExecCheckPermissions(planned->rtable,planned->permInfos,true);memset(&context,0,sizeof(context));context.params=params;
-    if((planned->commandType==CMD_INSERT || planned->commandType==CMD_DELETE) && IsA(linitial(planned->externalBindings),String) &&
+    if((planned->commandType==CMD_INSERT || planned->commandType==CMD_DELETE || planned->commandType==CMD_UPDATE) && IsA(linitial(planned->externalBindings),String) &&
        !strncmp(strVal(linitial(planned->externalBindings)),"CSPARK_NATIVE_QUERY",strlen("CSPARK_NATIVE_QUERY"))){
         /* The fixed target is an INSERT envelope trailer, never a source
          * seed or cached Query. Rebind the unchanged SELECT envelope first. */
         int size=list_length(planned->externalBindings);
         const char *overwrite=NULL;
-        const bool deleting=planned->commandType==CMD_DELETE;
+        const bool deleting=planned->commandType!=CMD_INSERT;
         Node *last=llast(planned->externalBindings);
         if (IsA(last,List)) {
             List *scope=(List *)last;
@@ -1849,7 +1895,7 @@ void *cspark_pg_adapt_owned_plan(PlannedStmt *planned,ParamListInfo params) {
         if (deleting) {
             if (!IsA(last,List) || !IsA(lsecond((List *)last),String)) cspark_pg_unsupported("missing DELETE equality");
             int64 value=DatumGetInt64(DirectFunctionCall1(int8in,CStringGetDatum(strVal(lsecond((List *)last)))));
-            owned=cspark_pg_delete_plan(wire,target,overwrite,value,&error);
+            owned=cspark_pg_delete_plan(wire,target,overwrite,value,planned->commandType==CMD_UPDATE,&error);
         } else owned=cspark_pg_insert_plan(wire,target,overwrite,&error);if(!owned)cspark_pg_abi_error(&error);return owned;
     }
     if(IsA(linitial(planned->externalBindings),String) && !strcmp(strVal(linitial(planned->externalBindings)),"CSPARK_NATIVE_QUERY_4")) {

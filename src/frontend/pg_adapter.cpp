@@ -270,7 +270,7 @@ void *cspark_pg_decode_plan(const char *wire,CsparkPgError *error){return cspark
     if(statement.insert_target){p->schema.clear();p->wire=wire;}
     return p.release();
 });}
-void *cspark_pg_delete_plan(const char *query,const char *target,const char *field,int64_t value,CsparkPgError *error) {
+void *cspark_pg_delete_plan(const char *query,const char *target,const char *field,int64_t value,int updating,CsparkPgError *error) {
     return cspark::guard(error,[&]()->void * {
         cspark::StatementPlan statement{cspark::decode_native_query(cspark::Adapter::text_wire(query)),
             cspark::decode_source_binding(cspark::Adapter::text_wire(target))};
@@ -278,6 +278,7 @@ void *cspark_pg_delete_plan(const char *query,const char *target,const char *fie
         const auto column = std::find_if(schema.begin(), schema.end(), [&](const auto &f) { return f.name == field; });
         cspark::require(column != schema.end(), "DELETE field missing");
         statement.cow_delete = cspark::StatementPlan::DeleteEquality{column->id,value};
+        statement.cow_update = updating;
         const auto wire = cspark::encode_statement(statement);
         auto plan = std::unique_ptr<cspark::PlanHandle>(cspark::handle(std::move(statement.query)));
         plan->schema.clear();

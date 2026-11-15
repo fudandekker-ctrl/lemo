@@ -22,7 +22,7 @@ static std::shared_ptr<ExecutionPlanValidation> build_validation_evidence(
         for(uint32_t variant=0;variant<=stage.native_variants.size();++variant) {
             const auto &fragment=variant?stage.native_variants.at(variant-1):*stage.native_fragment;
             const bool same_action=old && bool(stage.table_output)==bool(old->original.table_output) &&
-                (!stage.table_output || (stage.table_output->port==old->original.table_output->port && stage.table_output->schema==old->original.table_output->schema));
+                (!stage.table_output || plan_comparison_detail::Comparison::same(*stage.table_output,*old->original.table_output));
             if(same_action && variant<=old->original.native_variants.size() && same_native_task_fragment(fragment,
                 variant?old->original.native_variants.at(variant-1):*old->original.native_fragment))proof->task_bases.emplace(variant,old->task_bases.at(variant));
             else proof->task_bases.emplace(variant,std::make_shared<const StageTaskBase>(stage,variant));

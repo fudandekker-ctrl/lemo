@@ -15,6 +15,7 @@ Schema statement_query_schema(const NativeQuery &p) {
 }
 void validate_statement(const StatementPlan &s) {
     const auto output = statement_query_schema(s.query);
+    require(!s.cow_update || s.cow_delete.has_value(), "UPDATE requires equality");
     require(s.overwrite_partitions.size() <= 10000 &&
             std::set<int64_t>(s.overwrite_partitions.begin(), s.overwrite_partitions.end()).size() == s.overwrite_partitions.size(),
             "overwrite requires distinct BIGINT partition values");
@@ -38,36 +39,65 @@ void validate_statement(const StatementPlan &s) {
             !block.aggregation && !block.distinct && !block.has_slice && block.windows.empty() &&
             block.groups.empty() && block.grouping_sets.empty() && block.distinct_on.empty() &&
             block.subqueries.empty() && !block.project_set && !block.having &&
-            block.projections.size() == target.source_schema.size(), "invalid DELETE retained-row SELECT");
+            block.projections.size() == target.source_schema.size()+s.cow_update, "invalid DELETE retained-row SELECT");
         const auto is_column = [](const Expression &e, uint32_t id) {
             return e && e->kind == ExpressionKind::Column && e->relation_id == 1 && e->column_id == id;
         };
-        for (size_t i = 0; i < block.projections.size(); ++i)
-            require(is_column(block.projections[i].expression, target.source_schema[i].id),
-                "DELETE must preserve the complete row");
-        const auto &keep = block.filter;
-        require(keep && keep->kind == ExpressionKind::Scalar && keep->name == "distinct_from" &&
-            keep->children.size() == 2, "DELETE requires a NULL-preserving filter");
-        const auto &match = keep->children[0];
-        const auto &yes = keep->children[1];
-        require(yes->kind == ExpressionKind::BooleanLiteral && yes->integer == 1 &&
-            match->kind == ExpressionKind::Compare && match->name == "=" && match->children.size() == 2 &&
-            is_column(match->children[0], s.cow_delete->field_id) &&
-            match->children[1]->kind == ExpressionKind::Integer &&
-            match->children[1]->integer == s.cow_delete->value, "DELETE filter differs from the write predicate");
+        const auto is_match = [&](const Expression &match) {
+            return match && match->kind == ExpressionKind::Compare && match->name == "=" &&
+                match->children.size() == 2 && is_column(match->children[0], s.cow_delete->field_id) &&
+                match->children[1]->kind == ExpressionKind::Integer &&
+                match->children[1]->integer == s.cow_delete->value;
+        };
+        if (s.cow_update) {
+            require(!block.filter && is_match(block.projections.back().expression), "invalid UPDATE match marker");
+            unsigned assignments = 0;
+            for (size_t i = 0; i < target.source_schema.size(); ++i) {
+                const auto &column = target.source_schema[i];
+                auto expression = block.projections[i].expression;
+                if (is_column(expression,column.id)) continue;
+                if (expression->kind == ExpressionKind::Cast && expression->children.size() == 1 &&
+                    expression->type == column.type)
+                    expression = expression->children.front();
+                require(++assignments == 1 && column.id != s.cow_delete->field_id &&
+                    expression->kind == ExpressionKind::Case && expression->children.size() == 3 &&
+                    is_match(expression->children[0]) && is_column(expression->children[2],column.id),
+                    "invalid UPDATE assignment");
+                auto constant = expression->children[1];
+                if (constant->kind == ExpressionKind::Cast && constant->children.size() == 1 &&
+                    constant->type == column.type)
+                    constant = constant->children.front();
+                require(constant->kind == ExpressionKind::Integer || constant->kind == ExpressionKind::Null ||
+                    constant->kind == ExpressionKind::BooleanLiteral || constant->kind == ExpressionKind::TextLiteral ||
+                    constant->kind == ExpressionKind::DecimalLiteral || constant->kind == ExpressionKind::DoubleLiteral,
+                    "UPDATE assignment must be constant");
+            }
+            require(assignments == 1, "missing UPDATE assignment");
+        } else {
+            for (size_t i = 0; i < block.projections.size(); ++i)
+                require(is_column(block.projections[i].expression, target.source_schema[i].id),
+                    "DELETE must preserve the complete row");
+            const auto &keep = block.filter;
+            require(keep && keep->kind == ExpressionKind::Scalar && keep->name == "distinct_from" &&
+                keep->children.size() == 2, "DELETE requires a NULL-preserving filter");
+            const auto &yes = keep->children[1];
+            require(yes->kind == ExpressionKind::BooleanLiteral && yes->integer == 1 &&
+                is_match(keep->children[0]), "DELETE filter differs from the write predicate");
+        }
     }
     validate_source_binding(target);
     require(target.snapshot && target.snapshot->catalog_revision < INT64_MAX,
             "INSERT requires fixed target binding");
-    require(output.size() == target.source_schema.size(), "INSERT output width mismatch");
-    for (size_t i = 0; i < output.size(); ++i)
+    if (s.cow_update) require(output.back().type.kind == TypeKind::Boolean, "UPDATE marker must be BOOLEAN");
+    require(output.size() == target.source_schema.size()+s.cow_update, "INSERT output width mismatch");
+    for (size_t i = 0; i < target.source_schema.size(); ++i)
         require(output[i].type == target.source_schema[i].type, "INSERT output type mismatch");
 }
 std::string encode_statement(const StatementPlan &s) {
     validate_statement(s);
     if (!s.insert_target) return encode_native_query(s.query); // Preserve the SELECT wire contract.
     std::ostringstream out;
-    out << "CSPARK_STATEMENT " << (s.cow_delete ? 4 : s.overwrite_partitions.empty() ? 2 : 3) << (s.cow_delete ? " DELETE " : " INSERT ") << std::quoted(encode_native_query(s.query)) << ' '
+    out << "CSPARK_STATEMENT " << (s.cow_update ? 5 : s.cow_delete ? 4 : s.overwrite_partitions.empty() ? 2 : 3) << (s.cow_update ? " UPDATE " : s.cow_delete ? " DELETE " : " INSERT ") << std::quoted(encode_native_query(s.query)) << ' '
         << std::quoted(encode_source_binding(*s.insert_target));
     if (!s.overwrite_partitions.empty()) {
         out << ' ' << s.overwrite_partitions.size();
@@ -83,7 +113,7 @@ StatementPlan decode_statement(const std::string &wire) {
     require(wire.size() <= 512 * 1024, "statement size limit");
     std::istringstream in(wire); std::string magic, version, command;
     in >> magic >> version >> command;
-    require(magic == "CSPARK_STATEMENT" && (((version == "2" || version == "3") && command == "INSERT") || (version == "4" && command == "DELETE")), "statement version/command");
+    require(magic == "CSPARK_STATEMENT" && (((version == "2" || version == "3") && command == "INSERT") || (version == "4" && command == "DELETE") || (version == "5" && command == "UPDATE")), "statement version/command");
     StatementPlan s{decode_native_query(wire_text::quoted(in)), decode_source_binding(wire_text::quoted(in))};
     if (version == "3") {
         size_t count = 0;
@@ -91,7 +121,8 @@ StatementPlan decode_statement(const std::string &wire) {
         s.overwrite_partitions.resize(count);
         for (auto &key : s.overwrite_partitions) require(bool(in >> key), "overwrite partition value");
     }
-    if (version == "4") {
+    s.cow_update = version == "5";
+    if (version == "4" || s.cow_update) {
         auto &predicate = s.cow_delete.emplace();
         require(bool(in >> predicate.field_id >> predicate.value), "invalid DELETE equality");
     }

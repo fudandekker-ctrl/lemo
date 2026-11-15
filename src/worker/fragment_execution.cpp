@@ -484,6 +484,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
             stored_types.resize(width);
             stored_types.push_back(duckdb::LogicalType::BIGINT);
         }
+        if (table_output && table_output->count_matched_rows) stored_types.pop_back();
         if (std::any_of(stored_types.begin(),stored_types.end(),native_value_codec_type)) {
             std::map<std::string,std::string> metadata{{native_boundary_metadata_key,native_boundary_metadata(
                 std::vector<duckdb::LogicalType>(stored_types.begin(),stored_types.end()))}};
@@ -491,8 +492,32 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
             else writers.at(output)->set_file_metadata(metadata);
         }
     };
-    const auto append_impl = [&](uint32_t output, duckdb::DataChunk &native) {
+    std::atomic<uint64_t> matched_rows{0};
+    const auto append_impl = [&](uint32_t output, duckdb::DataChunk &input) {
         executor.check_stopped();
+        duckdb::DataChunk projected;
+        if (table_output && table_output->count_matched_rows) {
+            if (input.ColumnCount() != table_output->schema.size()+1 ||
+                input.data.back().GetType() != duckdb::LogicalType::BOOLEAN)
+                throw std::invalid_argument("invalid UPDATE output batch");
+            auto &marker = input.data.back();
+            duckdb::UnifiedVectorFormat values;
+            marker.ToUnifiedFormat(input.size(), values);
+            const auto matches = duckdb::UnifiedVectorFormat::GetData<bool>(values);
+            uint64_t count = 0;
+            for (duckdb::idx_t i = 0; i < input.size(); ++i) {
+                const auto index = values.sel->get_index(i);
+                count += values.validity.RowIsValid(index) && matches[index];
+            }
+            matched_rows.fetch_add(count,std::memory_order_relaxed);
+            auto types = input.GetTypes();
+            types.pop_back();
+            projected.InitializeEmpty(types);
+            for (size_t i = 0; i < table_output->schema.size(); ++i)
+                projected.data[i].Reference(input.data[i]);
+            projected.SetCardinalityUnsafe(input.size());
+        }
+        auto &native = table_output && table_output->count_matched_rows ? projected : input;
         if(partition_writer) {
             if(std::any_of(native.data.begin(),native.data.end(),[](const auto &value) {return native_value_codec_type(value.GetType());}))
                 partition_writer->append(encoders.at(output).encode(native));
@@ -642,6 +667,11 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         executor.check_stopped();
         auto files=writers.at(output.port)->finish(hashes,blocks);
         result.insert(result.end(),std::make_move_iterator(files.begin()),std::make_move_iterator(files.end()));
+    }
+    if (table_output && table_output->count_matched_rows) {
+        if (result.size() != 1 || matched_rows.load() > result.front().rows)
+            throw std::invalid_argument("invalid UPDATE output count");
+        result.front().matched_rows = matched_rows.load();
     }
     const auto finish_end = now();
     if(trace)capture_log([&] {

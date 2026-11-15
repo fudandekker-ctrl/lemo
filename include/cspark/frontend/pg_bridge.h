@@ -141,7 +141,7 @@ void cspark_pg_startup_phase(const char *phase,uint64_t begin,uint32_t sources,u
 void *cspark_pg_describe_native_start(const char *endpoint,const char *principal,const char *wire,CsparkPgError *error);
 void *cspark_pg_describe_native_plan_start(const char *endpoint,const char *principal,const void *request,CsparkPgError *error);
 int cspark_pg_native_signature(const char *cached, const void *bound, CsparkPgError *error);
-void *cspark_pg_delete_plan(const char *query,const char *target,const char *field,int64_t value,CsparkPgError *error);
+void *cspark_pg_delete_plan(const char *query,const char *target,const char *field,int64_t value,int updating,CsparkPgError *error);
 void *cspark_pg_insert_plan(const char *query, const char *target, const char *partitions, CsparkPgError *error);
 const char *cspark_pg_plan_wire(const void *plan);
 const char *cspark_pg_source_name(const void *plan);

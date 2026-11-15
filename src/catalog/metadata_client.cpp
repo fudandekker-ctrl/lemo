@@ -121,7 +121,7 @@ void normalize_overwrite_partitions(std::vector<int64_t> &values) {
 }
 void metadata_write(std::ostream &out, const MetadataWrite &w) {
     if (w.pg_receipt) out << "pg_receipt ";
-    if (w.cow_delete) out << "cow_delete " << w.cow_delete->field_id << ' ' << w.cow_delete->value << ' ';
+    if (w.cow_delete) out << (w.cow_update ? "cow_update " : "cow_delete ") << w.cow_delete->field_id << ' ' << w.cow_delete->value << ' ';
     if (w.overwrite_partitions) {
         if (w.overwrite_partition)
             throw MetadataError(MetadataErrorCode::Validation, "partition overwrite envelopes are mutually exclusive");
@@ -152,7 +152,8 @@ MetadataWrite metadata_write(std::istream &in) {
     if (tag.empty() && in.peek() == 'c') {
         std::string marker;
         auto &predicate = w.cow_delete.emplace();
-        require(bool(in >> marker >> predicate.field_id >> predicate.value) && marker == "cow_delete");
+        require(bool(in >> marker >> predicate.field_id >> predicate.value) && (marker == "cow_delete" || marker == "cow_update"));
+        w.cow_update = marker == "cow_update";
         in >> std::ws;
     }
     if (tag.empty() && in.peek() == 'p') require(bool(in >> tag));
@@ -179,10 +180,15 @@ MetadataWrite metadata_write(std::istream &in) {
     return w;
 }
 void metadata_files(std::ostream &out, const std::vector<MetadataFile> &files) {
+    const bool counted = std::any_of(files.begin(), files.end(), [](const auto &f) {return f.matched_rows.has_value();});
+    if (counted) out << "matched_rows ";
     out << files.size() << ' ';
-    for (const auto &f : files)
+    for (const auto &f : files) {
+        require(!counted || f.matched_rows.has_value());
         out << std::quoted(f.query) << ' ' << f.stage << ' ' << f.task << ' ' << f.attempt << ' '
             << std::quoted(f.path) << ' ' << f.rows << ' ' << f.bytes << ' ' << std::quoted(f.sha256) << ' ';
+        if (counted) out << *f.matched_rows << ' ';
+    }
 }
 std::string encode_metadata_seal_selection(const std::vector<MetadataFile> &files) {
     if (files.size() > metadata_seal_file_limit)
@@ -195,6 +201,9 @@ std::string encode_metadata_seal_selection(const std::vector<MetadataFile> &file
     return encoded;
 }
 std::vector<MetadataFile> metadata_files(std::istream &in) {
+    in >> std::ws;
+    const bool counted = in.peek() == 'm';
+    if (counted) { std::string tag; require(bool(in >> tag) && tag == "matched_rows"); }
     size_t count = 0;
     require(bool(in >> count) && count <= metadata_seal_file_limit);
     std::vector<MetadataFile> files;
@@ -205,6 +214,7 @@ std::vector<MetadataFile> metadata_files(std::istream &in) {
         f.path = text(in);
         require(bool(in >> f.rows >> f.bytes));
         f.sha256 = text(in);
+        if (counted) require(bool(in >> f.matched_rows.emplace()) && *f.matched_rows <= f.rows);
         files.push_back(f);
     }
     return files;

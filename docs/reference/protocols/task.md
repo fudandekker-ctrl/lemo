@@ -702,7 +702,7 @@ Task58/59 保留 Task57 引入的 `sparse_shuffle` 与 `computation_task_protoco
 
 格式49 显式准入内部 `combine_aggr(AGGREGATE_STATE)` Window，状态列仍沿现有 native I/O 边界传输。只允许唯一原生输入的 Single 或完整 HashWindow 域，禁止与 Join、生成器、子查询、排名、TopN、Range 路由等能力混合。Worker 按精确状态类型重新绑定原生 combine_aggr，核对直接参数、回调与 bind data；实际树必须含该能力，旧格式不能借用它。一般 Window 的公开函数准入及完整分区域证明不变。
 
-Task60 同样保留 sparse_shuffle/computation_task_protocol 包装；包含格式49 叶子的不可变 region 取子计算最高版本60，不能降级为旧 Task。该能力要求 Worker Task60；现行 inventory 与 Registry 上限为79，Remote 协议仍为10。分布式扫描及验证范围见[全局窗口工作项](../../work-items/native-global-window.md)。
+Task60 同样保留 sparse_shuffle/computation_task_protocol 包装；包含格式49 叶子的不可变 region 取子计算最高版本60，不能降级为旧 Task。该能力要求 Worker Task60；现行 inventory 与 Registry 上限为80，Remote 协议仍为10。分布式扫描及验证范围见[全局窗口工作项](../../work-items/native-global-window.md)。
 
 
 ## Task63：采样 Range 边界
@@ -786,7 +786,7 @@ Worker重新推导路由键、直接输出来源和类型；缺映射、右侧�
 
 Worker 解码实际 LP 后重证 Inner/Cross 类型、两侧来源与精确端口，外连接冒充、相同端口、缺来源、旧格式携带左侧复制及篡改方向均拒绝。旧格式20/34/35/53保持原合同；固定右侧复制和分区配对仍可沿旧格式执行。PP 冻结保留计算身份和字段映射，仅对 Inner/Cross 允许受检的分布角色选择；RDD/Stage 与执行图按选中端口验证 streamed 唯一覆盖及 build 完整复制，不把两侧交换成新的关系树。
 
-格式64及包含该叶子的 Region、sparse 和结果包装最低 Task76；旧 Worker 或降级 Task 拒绝。Worker inventory 与 Registry 上限为79，Remote10、native build、叶子与消息大小预算不变。自动广播关闭、未知或超门限且无合格侧时保留原分区配对和10000任务保护，必要准备及校验始终执行。
+格式64及包含该叶子的 Region、sparse 和结果包装最低 Task76；旧 Worker 或降级 Task 拒绝。Worker inventory 与 Registry 上限为80，Remote10、native build、叶子与消息大小预算不变。自动广播关闭、未知或超门限且无合格侧时保留原分区配对和10000任务保护，必要准备及校验始终执行。
 
 ## Task76：受管表候选写入
 
@@ -811,3 +811,8 @@ Worker 解码实际 LP 后重证 Inner/Cross 类型、两侧来源与精确端�
 `CSPARK_NATIVE_SHUFFLE_STORAGE=1`，并使用同一集成制品的 Remote14 Worker。此前集群实验制品也声明 Remote14，
 其结果字段编号与集成版不同，切换时须统一更新 Master 和 Worker。恢复默认配置时移除
 `CSPARK_NATIVE_SHUFFLE_STORAGE` 和分区 COPY 实验开关 `CSPARK_NATIVE_SHUFFLE_COPY`。
+
+
+## Task80 表更新命中计数
+
+UPDATE 表输出的 `count_matched_rows` 声明终端片段最后一列为可空 BOOLEAN。Worker 只统计 true，写入 Parquet 前移除该列，在单文件关闭回执保存 `matched_rows`，含显式零。Master 核对计数存在且不超过输出行数后才接受该 Attempt。Task80 声明能力，结果文本 v7 保存计数，旧 Worker 不接纳该任务。

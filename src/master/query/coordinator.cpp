@@ -654,7 +654,8 @@ struct NetworkCoordinator::Impl {
                                     revised->table_output->schema==previous.table_output->schema &&
                                     revised->table_output->destination==previous.table_output->destination &&
                                     revised->table_output->identity_partition_source==previous.table_output->identity_partition_source &&
-                                    revised->table_output->upload_registry==previous.table_output->upload_registry));
+                                    revised->table_output->upload_registry==previous.table_output->upload_registry &&
+                                    revised->table_output->count_matched_rows==previous.table_output->count_matched_rows));
                             if(admitted_computations.insert({revised->id,task.native_variant}).second && (!base || !same_computation)) {
                                 base=candidate.snapshot->task_base(revised->id,task.native_variant);
                             }

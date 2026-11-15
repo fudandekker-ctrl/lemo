@@ -15,7 +15,7 @@ Catalog/TM 是独立 C++23 进程 `cspark-metadata`。现有 frontend、master�
 - 受管 FileIO 为上游生成的 manifest/metadata 预留所有权、同步文件及目录并保存发布回执。上游 FileIO 直接删除关闭。服务对已确认放弃且内容回执吻合的自有对象执行后台回收。
 - 固定读取通过 iceberg-cpp `UseSnapshot/PlanFiles` 规划；frontend 编译 Schema 与 master/Worker 输入匹配。无快照空表与已有空快照分别处理；直接 Parquet 路径遇到 delete files 明确拒绝。
 
-标量边界为 BIGINT、INTEGER、BOOLEAN、VARCHAR、DATE、DECIMAL（精度不超过 38）；其他标量、嵌套类型、DELETE/UPDATE/MERGE、一般条件覆盖、除新增顶层可空列之外的 Schema 演进、跨表/多语句业务事务不开放。PG 支持受限自动提交 INSERT SELECT 及下文的显式分区覆盖。全表覆盖通过元信息事务 API。旧自有格式的其他类型能力不因本路径开放而改变。
+标量边界为 BIGINT、INTEGER、BOOLEAN、VARCHAR、DATE、DECIMAL（精度不超过 38）；其他标量、嵌套类型、MERGE、一般条件覆盖、除新增顶层可空列之外的 Schema 演进、跨表/多语句业务事务不开放。PG 支持受限自动提交 INSERT SELECT、显式分区覆盖及下文限定范围内的 COW DELETE 和 COW UPDATE。全表覆盖通过元信息事务 API。旧自有格式的其他类型能力不因本路径开放而改变。
 
 受管 SQL 建表可用 `WITH (cspark_partition_by = '列名')` 声明一个 BIGINT identity 分区。分区写入开放追加，分区规格固定在创建时。分区表的文件交接、裁剪及限制见[单列 identity 分区设计](../../design/metadata.md#内表单列-identity-分区)。
 
@@ -108,9 +108,15 @@ TM 从固定基准快照按等值条件筛出可能命中的 Parquet 文件。Wo
 
 首次使用需要带 DELETE Portal 支持的 PG 构建。可在写入前设置客户端操作 ID，按下一节查询结果。回执及命令标签的行数是实际删除数。
 
+### PG 单表 COW UPDATE
+
+`UPDATE business.orders SET amount = 0.00 WHERE user_id = 42` 沿用 COW DELETE 的单表、无分区、受管 Iceberg v2、可写 READ COMMITTED 自动提交和 BIGINT 等值范围。只允许给一个非谓词列赋类型匹配的常量。PG 检查目标列 UPDATE 和谓词列 SELECT 权限。
+
+Worker 对候选文件逐行更新，保留未命中行和原总行数。内部 BOOLEAN 匹配标记在 Parquet 写入前移除，计数只取选中 Attempt，随封存文件记录持久化。TM 在提交时核对输入输出总行数相等，在原子提交中保存实际命中行数。赋相同的值仍计入命中行。没有匹配时保存 `UPDATE 0` 回执，表头保持原版本。写入需要支持 UPDATE 的 PG、Master、TM 和 Task80 Worker。
+
 ### PG 断连后查询写入回执
 
-客户端为每次受管 Iceberg INSERT、显式分区覆盖或 COW DELETE 生成并保存一个全新的 128 位随机操作 ID，编码为 32 个小写十六进制字符。在同一连接上分别发送 SET 和写入语句，使用独立的自动提交请求。写入完成或收到错误后，执行 `RESET cspark.write_operation`，或者为下一条写入设置新的 ID。
+客户端为每次受管 Iceberg INSERT、显式分区覆盖、COW DELETE 或 COW UPDATE 生成并保存一个全新的 128 位随机操作 ID，编码为 32 个小写十六进制字符。在同一连接上分别发送 SET 和写入语句，使用独立的自动提交请求。写入完成或收到错误后，执行 `RESET cspark.write_operation`，或者为下一条写入设置新的 ID。
 
 ```sql
 SET cspark.write_operation = 'f61207ecdff040c8a243d570152d91ee';

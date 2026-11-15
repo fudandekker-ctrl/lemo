@@ -12,7 +12,7 @@
 
 namespace cspark {
 
-inline constexpr uint32_t current_task_protocol = 79;
+inline constexpr uint32_t current_task_protocol = 80;
 
 struct TaskIdentity {
     std::string query_id;
@@ -67,6 +67,7 @@ struct TableOutput {
     std::string destination; // Managed operation directory; empty only for legacy output.
     uint32_t identity_partition_source = 0;
     std::string upload_registry;
+    bool count_matched_rows = false;
 };
 // Immutable Stage computation version. Only the checked factory can create a
 // base; Task-local inputs, output layout and Attempt identity remain separate.
@@ -124,6 +125,7 @@ struct OutputFile {
     // Empty retains the ordinary single-file representation.
     std::vector<uint64_t> parquet_parts;
     ShuffleFormat format = ShuffleFormat::Parquet;
+    std::optional<uint64_t> matched_rows;
 };
 
 void validate_parquet_parts(const std::vector<uint64_t> &parts, uint64_t bytes);

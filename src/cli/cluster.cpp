@@ -391,10 +391,11 @@ bool run_cluster_cli(int argc,char **argv) {
                             sources->front().table == target.source_name, "DELETE source differs from the fixed target");
                         delete_equality = cspark::MetadataIntegerEquality{statement.cow_delete->field_id,statement.cow_delete->value};
                     }
-                    const auto make_write = [table, base, operation, keys=statement.overwrite_partitions,pg_receipt,delete_equality](const std::string &query) {
+                    const auto make_write = [table, base, operation, keys=statement.overwrite_partitions,pg_receipt,delete_equality,update=statement.cow_update](const std::string &query) {
                         cspark::MetadataWrite write{table,operation,query,base.table_id,base.metadata,!keys.empty(),base.schema_id,base.schema};
                         write.pg_receipt = pg_receipt;
                         write.cow_delete = delete_equality;
+                        write.cow_update = update;
                         if (!keys.empty()) write.overwrite_partitions = keys;
                         return write;
                     };
@@ -402,7 +403,7 @@ bool run_cluster_cli(int argc,char **argv) {
                     auto plan = lower_with_scope(statement.query, partitions, principal, check_cancelled, delete_equality);
                     const auto lifecycle=plan.lifecycle;
                     try {
-                    cspark::plan_table_output(plan, base.schema);
+                    cspark::plan_table_output(plan, base.schema, statement.cow_update);
                     for(auto &stage:plan.stages)if(stage.table_output) {
                         stage.table_output->destination=base.location + "/data/" + operation;
                         stage.table_output->identity_partition_source=partition_source;
@@ -466,7 +467,7 @@ bool run_cluster_cli(int argc,char **argv) {
                                 } else {
                                     if(result) {
                                         const auto &output=result->outputs.at(0);
-                                        file.rows=output.rows;file.bytes=output.bytes;file.sha256=output.sha256;
+                                        file.rows=output.rows;file.bytes=output.bytes;file.sha256=output.sha256;file.matched_rows=output.matched_rows;
                                     }
                                     client.record_write_attempt(write,file,registered,result!=nullptr,
                                         previous ? identity(*previous) : std::string{},timeout_ms,cancelled);

@@ -431,7 +431,8 @@ static ExpandedRegionPlan expand_regions(const ExecutionPlan &plan,
                     stage.table_output->schema==previous->original.table_output->schema &&
                     stage.table_output->destination==previous->original.table_output->destination &&
                     stage.table_output->identity_partition_source==previous->original.table_output->identity_partition_source &&
-                    stage.table_output->upload_registry==previous->original.table_output->upload_registry));
+                    stage.table_output->upload_registry==previous->original.table_output->upload_registry &&
+                    stage.table_output->count_matched_rows==previous->original.table_output->count_matched_rows));
             if (same_action && variant <= previous->original.native_variants.size() &&
                 same_native_task_fragment(fragment,variant ? previous->original.native_variants.at(variant-1) :
                     *previous->original.native_fragment))
@@ -612,7 +613,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
             if(stage.native_fragment) {
                 const auto &source=stage.native_fragment->output_schema;const auto &target=stage.table_output->schema;
                 validate_schema(target);
-                require(stage.table_output->port==0 && source.size()==target.size(),"native table output width/port mismatch");
+                require(stage.table_output->port==0 && source.size()==target.size()+stage.table_output->count_matched_rows,"native table output width/port mismatch");
                 for(size_t i=0;i<target.size();++i)
                     require(source[i].type==target[i].type && target[i].id<=INT32_MAX,"native table output target type/field ID mismatch");
                 for(const auto &task:stage.tasks)

@@ -44,7 +44,9 @@ struct Comparison {
         return a.id == b.id && a.port == b.port && a.kind == b.kind && a.buckets == b.buckets && a.key_fields == b.key_fields;
     }
     static bool same(const TableOutput &a, const TableOutput &b) {
-        return a.port == b.port && a.schema == b.schema && a.destination == b.destination;
+        return a.port == b.port && a.schema == b.schema && a.destination == b.destination &&
+            a.identity_partition_source == b.identity_partition_source && a.upload_registry == b.upload_registry &&
+            a.count_matched_rows == b.count_matched_rows;
     }
     static bool same(const NativeTaskFragment &a, const NativeTaskFragment &b) {
         return same_native_task_fragment(a,b);

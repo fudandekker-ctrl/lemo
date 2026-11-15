@@ -9,6 +9,7 @@ struct StatementPlan {
     std::optional<SourceBinding> insert_target;
     std::vector<int64_t> overwrite_partitions = {};
     std::optional<DeleteEquality> cow_delete = {};
+    bool cow_update = false;
 };
 Schema statement_query_schema(const NativeQuery &);
 void validate_statement(const StatementPlan &);

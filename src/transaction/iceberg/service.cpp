@@ -853,7 +853,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
     MetadataRead committed_result(const MetadataTable &t,const CommitContext &ctx,
         const std::shared_ptr<SqliteStore> &s,std::shared_ptr<ice::Table> table = {},
         std::shared_ptr<Warehouse> storage = {}) {
-        const auto deleted = ctx.payload.starts_with("cow_delete ") || ctx.payload.starts_with("pg_receipt cow_delete ") ?
+        const auto deleted = ctx.payload.starts_with("cow_") || ctx.payload.starts_with("pg_receipt cow_") ?
             take(s->deleted_rows(ctx)) : std::optional<uint64_t>{};
         if(auto saved=take(s->commit_result(ctx))) {std::istringstream in(*saved);auto result=metadata_read(in);end(in);result.deleted_rows=deleted;return result;}
         const auto receipt=take(s->receipt(ctx));require(receipt.has_value(),"missing commit receipt");
@@ -1008,7 +1008,18 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 retained_rows += file->record_count;
             }
             require(retained_rows <= original_rows, "COW DELETE output exceeds input rows");
-            commit_context.deleted_rows = original_rows - retained_rows;
+            if (w.cow_update) {
+                require(retained_rows == original_rows, "UPDATE must preserve the input row count");
+                uint64_t matched = 0;
+                for (const auto &file : files) {
+                    require(file.matched_rows && *file.matched_rows <= file.rows &&
+                        *file.matched_rows <= UINT64_MAX - matched, "invalid selected UPDATE count");
+                    matched += *file.matched_rows;
+                }
+                commit_context.deleted_rows = matched;
+            } else {
+                commit_context.deleted_rows = original_rows - retained_rows;
+            }
             for (const auto &file : data)
                 if (!*commit_context.deleted_rows || !file->record_count)
                     commit_context.unused_write_files.push_back(file->file_path);
@@ -1295,6 +1306,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
             require(!files.empty(), "selected set must include the terminal Task, even for zero-row output");
             std::set<std::string> paths;
             for (const auto &f : files) {
+                require(f.matched_rows.has_value() == w.cow_update && (!f.matched_rows || *f.matched_rows <= f.rows),
+                    "invalid selected UPDATE row count");
                 require(f.query == w.query && paths.insert(f.path).second,
                         "mixed/duplicate selected Attempt");
                 require(f.bytes > 0 && f.bytes <= INT64_MAX && f.rows <= INT64_MAX && f.sha256.size() == 64 && f.sha256.find_first_not_of("0123456789abcdef")==std::string::npos,

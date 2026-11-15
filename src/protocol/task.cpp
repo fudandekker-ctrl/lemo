@@ -973,6 +973,7 @@ static uint32_t ordinary_task_protocol(const TaskSpec &spec) {
     throw std::invalid_argument("native task fragment required");
 }
 uint32_t required_task_protocol(const TaskSpec &spec) {
+    if (spec.table_output && spec.table_output->count_matched_rows) return 80;
     if(spec.table_output && !spec.table_output->upload_registry.empty())return 79;
     if(spec.table_output && spec.table_output->identity_partition_source)return 78;
     if(std::any_of(spec.inputs.begin(),spec.inputs.end(),[](const auto &input){return !input.parquet_read_schema.empty();}))return 77;
@@ -994,6 +995,20 @@ void result_task_prefix(std::ostream &out,uint32_t port) {
 std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation,
     const std::function<void(std::ostringstream &,const std::string &)> &computation = {}) {
     check_spec(spec);
+    if (spec.table_output && spec.table_output->count_matched_rows) {
+        auto ordinary = spec;
+        ordinary.table_output->count_matched_rows = false;
+        // The nested form carries the full computation signature. Restore
+        // the physical table schema after decoding the wrapper.
+        auto marker = task_native_fragment(spec)->output_schema.back();
+        marker.id = 1;
+        while (std::any_of(ordinary.table_output->schema.begin(),ordinary.table_output->schema.end(),
+            [&](const auto &field) { return field.id == marker.id; })) ++marker.id;
+        while (std::any_of(ordinary.table_output->schema.begin(),ordinary.table_output->schema.end(),
+            [&](const auto &field) { return field.name == marker.name; })) marker.name += "_";
+        ordinary.table_output->schema.push_back(std::move(marker));
+        return "CSPARK_TASK 80\nordinary_task\n" + encode_task_spec_impl(ordinary,include_computation,computation);
+    }
     if(spec.table_output && !spec.table_output->upload_registry.empty()) {
         auto ordinary=spec;ordinary.table_output->upload_registry.clear();
         std::ostringstream wrapped;
@@ -1081,6 +1096,15 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
     require(!text.empty() && text.size() <= 16 * 1024 * 1024 - base_size && text.find('\0') == std::string::npos, "task payload limit/NUL");
     std::istringstream in(text);
     field(in, "CSPARK_TASK"); const auto wire_version = number(in, current_task_protocol);
+    if (wire_version==80) {
+        field(in,"ordinary_task"); in >> std::ws;
+        auto spec=decode_task_spec_impl(std::string(std::istreambuf_iterator<char>(in),{}),std::move(base));
+        require(spec.table_output && !spec.table_output->schema.empty(), "missing UPDATE output contract");
+        spec.table_output->schema.pop_back();
+        spec.table_output->count_matched_rows=true;
+        check_spec(spec);
+        return spec;
+    }
     if(wire_version==79) {
         field(in,"upload_registry");auto registry=quoted(in);
         field(in,"ordinary_task");in>>std::ws;
@@ -1276,6 +1300,20 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
 
 } // namespace
 TaskTextParts task_text_parts(const TaskSpec &spec) {
+    if (spec.table_output && spec.table_output->count_matched_rows) {
+        auto ordinary = spec;
+        ordinary.table_output->count_matched_rows = false;
+        auto marker = task_native_fragment(spec)->output_schema.back();
+        marker.id = 1;
+        while (std::any_of(ordinary.table_output->schema.begin(),ordinary.table_output->schema.end(),
+            [&](const auto &field) { return field.id == marker.id; })) ++marker.id;
+        while (std::any_of(ordinary.table_output->schema.begin(),ordinary.table_output->schema.end(),
+            [&](const auto &field) { return field.name == marker.name; })) marker.name += "_";
+        ordinary.table_output->schema.push_back(std::move(marker));
+        auto parts = task_text_parts(ordinary);
+        parts.prefix = "CSPARK_TASK 80\nordinary_task\n" + parts.prefix;
+        return parts;
+    }
     if(spec.table_output && !spec.table_output->upload_registry.empty()) {
         check_spec(spec);
         auto ordinary=spec;ordinary.table_output->upload_registry.clear();
@@ -1349,7 +1387,11 @@ std::string encode_result_manifest(const ResultManifest &manifest) {
         const auto formatted = std::any_of(manifest.outputs.begin(), manifest.outputs.end(),
             [](const auto &output) { return output.format != ShuffleFormat::Parquet; });
         require(!(multipart || formatted) || !manifest.table_output, "invalid table output format");
-        out << "CSPARK_RESULT " << (formatted ? 6 : multipart ? 5 : std::any_of(manifest.outputs.begin(), manifest.outputs.end(), [](const auto &f) { return !f.uri.empty(); }) ? 4 : manifest.table_output ? 3 : 2) << "\n";
+        const bool counted = std::any_of(manifest.outputs.begin(), manifest.outputs.end(),
+            [](const auto &output) { return output.matched_rows.has_value(); });
+        require(!counted || (manifest.table_output && manifest.outputs.size() == 1 &&
+            !manifest.outputs.front().uri.empty()), "invalid UPDATE result");
+        out << "CSPARK_RESULT " << (counted ? 7 : formatted ? 6 : multipart ? 5 : std::any_of(manifest.outputs.begin(), manifest.outputs.end(), [](const auto &f) { return !f.uri.empty(); }) ? 4 : manifest.table_output ? 3 : 2) << "\n";
         identity(out, manifest.identity);
         out << "operation local_plan\n";
         if (manifest.table_output) out << "table_output 1\n";
@@ -1362,6 +1404,7 @@ std::string encode_result_manifest(const ResultManifest &manifest) {
                 << output.rows << ' ' << output.bytes;
             if(!output.uri.empty())out << ' ' << std::quoted(output.uri) << ' ' << std::quoted(output.sha256);
             validate_parquet_parts(output.parquet_parts, output.bytes);
+            if (counted) out << ' ' << *output.matched_rows;
             if (formatted) out << ' ' << static_cast<unsigned>(output.format);
             if (multipart || formatted) {
                 out << ' ' << output.parquet_parts.size();
@@ -1376,12 +1419,12 @@ std::string encode_result_manifest(const ResultManifest &manifest) {
 ResultManifest decode_result_manifest(const std::string &text) {
     require(!text.empty() && text.size() <= 8 * 1024 * 1024 && text.find('\0') == std::string::npos, "result payload limit/NUL");
     std::istringstream in(text);
-    field(in, "CSPARK_RESULT"); auto version = number(in, 6); require(version >= 2, "unsupported result version");
+    field(in, "CSPARK_RESULT"); auto version = number(in, 7); require(version >= 2, "unsupported result version");
     ResultManifest manifest;
     manifest.identity = identity(in);
     check_operation(in);
     in >> std::ws;
-    if (version == 3 || (version == 4 && in.peek() == 't')) {
+    if (version == 3 || version == 7 || (version == 4 && in.peek() == 't')) {
         field(in, "table_output");
         require(number(in, 1) == 1, "missing table result intent");
         manifest.table_output = true;
@@ -1398,9 +1441,10 @@ ResultManifest decode_result_manifest(const std::string &text) {
         const auto bytes = number(in);
         check_path(path);
         OutputFile output{static_cast<uint32_t>(partition), path, rows, bytes, static_cast<uint32_t>(port)};
-        if(version==4) {output.uri=quoted(in);output.sha256=quoted(in);}
+        if(version==4 || version==7) {output.uri=quoted(in);output.sha256=quoted(in);}
+        if (version==7) output.matched_rows=number(in);
         if (version == 6) output.format = static_cast<ShuffleFormat>(number(in, 1));
-        if (version >= 5) {
+        if (version == 5 || version == 6) {
             const auto parts = number(in, max_entries);
             for (uint64_t part = 0; part < parts; ++part) output.parquet_parts.push_back(number(in));
             validate_parquet_parts(output.parquet_parts, bytes);
@@ -1441,6 +1485,9 @@ void validate_result_layout(const TaskSpec &spec, const ResultManifest &result) 
     check_spec(spec);
     require(result.table_output == spec.table_output.has_value(), "result output intent mismatch");
     require(result.identity == spec.identity, "result identity mismatch");
+    for (const auto &file : result.outputs)
+        require(file.matched_rows.has_value() == bool(spec.table_output && spec.table_output->count_matched_rows) &&
+            (!file.matched_rows || *file.matched_rows <= file.rows), "invalid UPDATE match count");
     std::set<std::pair<uint32_t, uint32_t>> expected;
     for (const auto &port : spec.output_ports) {
         const auto count = partitioned_output(port.layout) ? port.buckets : 1;

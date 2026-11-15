@@ -76,6 +76,7 @@ message TableOutput {
   string destination = 3;
   uint32 identity_partition_source = 4;
   string upload_registry = 5;
+  bool count_matched_rows = 6;
 }
 enum NativePartitionScopeValue {
   NATIVE_PARTITION_SINGLE = 0;
@@ -202,6 +203,7 @@ message OutputFile {
   string sha256 = 7;
   repeated uint64 parquet_parts = 8;
   uint32 shuffle_format = 9;
+  optional uint64 matched_rows = 10;
 }
 message ResultManifest {
   TaskIdentity identity = 1;

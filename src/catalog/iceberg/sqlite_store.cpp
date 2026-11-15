@@ -858,7 +858,7 @@ Status SqliteStore::visit_terminal_writes(const std::function<void(std::string,s
     std::lock_guard lock(mutex_);
     try {
         Statement rows(db_, "SELECT payload,selected FROM ice_operations WHERE payload NOT LIKE 'CSPARK_EXPIRE %' AND catalog=? "
-            "AND state IN ('committed','aborted') AND selected GLOB '[0-9]*'");
+            "AND state IN ('committed','aborted') AND (selected GLOB '[0-9]*' OR selected GLOB 'matched_rows *')");
         rows.bind(1,catalog_);
         while(rows.next())visit(rows.text(0),rows.text(1));
         return {};

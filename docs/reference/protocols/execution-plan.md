@@ -145,3 +145,6 @@ Stage/Exchange摘要优先；随后展示Task样例，全局最多16个、每Sta
 上游固定为Spark4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实际读取`TreeNode.treeString`/`generateTreeString`、`StringUtils.PlanStringConcat`与字段截断helper，以及`TreeNodeSuite`的plan长度/零预算、`StringUtilsSuite`的长度计数/字段省略测试。采用字段和总长度预算、预留省略提示、诊断文本截断不改变执行树的机制；cspark按Stage/Exchange/共享读取域汇总，并以UTF-8传输字节及ASCII转义预算适配现有C ABI，不复制JVM对象或配置默认值。未运行上游测试。
 
 SF1000 Q2的[完整EXPLAIN只规划验收](../../../runs/q2-explain-summary-verification-20261110/report.html)已无错误返回，PG展示文本11646字节；原1281个HDFS文件、256分区、AQE开启，仍为9个Stage/2308个Task、4612条输入记录/3073条共享读取记录。Worker为0、调度日志0字节，没有执行Q2数据计算，没有改变容量上限。[10项聚焦验证](../../../runs/explain-summary-fix-20261110/explain-acceptance-tests/report.json)及[控制台整Stage省略补充检查](../../../runs/explain-summary-fix-20261110/console-final-check/report.json)覆盖描述预算、真实PG ABI、上下文与直接消费者。旧展示错误的证据保留于原报告，不作为当前限制；真实Q2执行和28 Worker表现仍未验证。
+
+
+Plan24 在表输出中保存 `count_matched_rows`。终端计算多出一列 BOOLEAN，Worker 去掉该列后写出目标 Schema，并在关闭回执记录实际命中行数。普通计划继续用既有格式。

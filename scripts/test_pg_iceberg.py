@@ -475,6 +475,7 @@ def main():
             service.wait(timeout=10)
             service, restarted_endpoint = start([metadata, endpoint, store], 'metadata', child_env)
             assert service.pid != previous_pid and restarted_endpoint == endpoint
+            grpc.channel_ready_future(proxy.connection).result(timeout=10)
             assert json.loads(query(lookup)[0][0]) == receipt
             assert json.loads(query(duplicate_lookup)[0][0]) == duplicate
             assert location('native_crash') == before_restart and keys() == [1, 1, 2]
@@ -535,7 +536,50 @@ def main():
             assert json.loads(query(delete_lookup)[0][0]) == deleted_receipt
             assert location('orders') == deleted_head and order_keys() == Counter([None])
             query('RESET cspark.write_operation')
+            update = 'UPDATE business.orders SET amount = 0.00 WHERE user_id = '
+            query(load)
+            original = location('orders')
+            query(update + '99')
+            assert client.tags == ['UPDATE 0'] and location('orders') == original
+            entered, release = Event(), Event()
+            overwrite_gate = (entered, release)
+            other = new_ddl_client()
+            try:
+                with ThreadPoolExecutor(max_workers=1) as executor:
+                    pending = executor.submit(client.query, update + '1')
+                    try:
+                        assert entered.wait(20), 'UPDATE did not reach TM commit'
+                        assert not other.query(load + ' WHERE user_id=1')[1]
+                    finally:
+                        overwrite_gate = None
+                        release.set()
+                    _, errors, _, _ = pending.result(timeout=30)
+                assert [error['C'] for error in errors] == ['40001'], errors
+            finally:
+                other.close()
+            update_id = 'f61207ecdff040c8a243d570152d91f3'
+            query(f"SET cspark.write_operation = '{update_id}'")
+            faults['drop'] = True
+            faults['lost'] = False
+            query(update + '1')
+            assert faults['lost'] and client.tags == ['UPDATE 2'], client.tags
+            updated_head = location('orders')
+            rows = StaticTable.from_metadata(updated_head).scan().to_arrow().to_pylist()
+            assert Counter((r['user_id'], r['amount']) for r in rows) == Counter(
+                [(1, Decimal('0')), (1, Decimal('0')), (2, None),
+                 (None, Decimal('-0.000001')), (None, Decimal('-0.000001'))])
+            update_lookup = f"SELECT pg_catalog.cspark_write_receipt('{update_id}')"
+            updated_receipt = json.loads(query(update_lookup)[0][0])
+            assert updated_receipt['state'] == 'committed' and updated_receipt['receipt']['rows'] == '2'
+            service.kill()
+            service.wait(timeout=10)
+            service, _ = start([metadata, endpoint, store], 'metadata', child_env)
+            grpc.channel_ready_future(proxy.connection).result(timeout=10)
+            assert json.loads(query(update_lookup)[0][0]) == updated_receipt
+            assert location('orders') == updated_head
+            query('RESET cspark.write_operation')
             (root / 'result.json').write_text(json.dumps(dict(
+                cow_update_receipt=updated_receipt,
                 cow_delete_receipt=deleted_receipt,
                 status='passed', same_partition_conflict=True, disjoint_append_preserved=True,
                 reply_loss_replayed=True, empty_target_cleared=True, empty_noop=True,

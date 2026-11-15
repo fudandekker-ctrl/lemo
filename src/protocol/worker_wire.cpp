@@ -300,6 +300,7 @@ wire::TableOutput to_wire(const TableOutput &value) {
     result.set_destination(value.destination);
     result.set_identity_partition_source(value.identity_partition_source);
     result.set_upload_registry(value.upload_registry);
+    result.set_count_matched_rows(value.count_matched_rows);
     for (const auto &item : value.schema) *result.add_schema() = to_wire(item);
     return result;
 }
@@ -309,6 +310,7 @@ TableOutput from_wire(const wire::TableOutput &value) {
     decoded.destination = value.destination();
     decoded.identity_partition_source = value.identity_partition_source();
     decoded.upload_registry = value.upload_registry();
+    decoded.count_matched_rows = value.count_matched_rows();
     for (const auto &item : value.schema()) decoded.schema.push_back(from_wire(item));
     return decoded;
 }
@@ -442,6 +444,7 @@ wire::OutputFile to_wire(const OutputFile &value) {
     result.set_port(value.port);
     for (const auto size : value.parquet_parts) result.add_parquet_parts(size);
     result.set_shuffle_format(static_cast<uint32_t>(value.format));
+    if (value.matched_rows) result.set_matched_rows(*value.matched_rows);
     return result;
 }
 OutputFile from_wire(const wire::OutputFile &value) {
@@ -458,6 +461,7 @@ OutputFile from_wire(const wire::OutputFile &value) {
     if (value.shuffle_format() > 1 || (value.shuffle_format() && !decoded.parquet_parts.empty()))
         throw std::invalid_argument("invalid Shuffle block format");
     decoded.format = static_cast<ShuffleFormat>(value.shuffle_format());
+    if (value.has_matched_rows()) decoded.matched_rows = value.matched_rows();
     return decoded;
 }
 wire::ResultManifest to_wire(const ResultManifest &value) {

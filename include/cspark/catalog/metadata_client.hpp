@@ -91,6 +91,7 @@ struct MetadataFile {
     std::string path;
     uint64_t rows = 0, bytes = 0;
     std::string sha256;
+    std::optional<uint64_t> matched_rows;
 };
 struct MetadataWrite {
     MetadataTable table;
@@ -102,6 +103,7 @@ struct MetadataWrite {
     std::optional<std::vector<int64_t>> overwrite_partitions = {};
     bool pg_receipt = false;
     std::optional<MetadataIntegerEquality> cow_delete;
+    bool cow_update = false;
     bool is_partition_overwrite() const { return overwrite_partition || overwrite_partitions; }
 };
 inline constexpr size_t metadata_overwrite_partition_limit = 10000;

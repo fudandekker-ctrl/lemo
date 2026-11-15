@@ -96,7 +96,7 @@ MetadataRead commit_metadata_output(const Endpoint &endpoint, const fs::path &ro
             require(paths.insert(file.path).second, "duplicate selected metadata path");
             require(!file.uri.empty() && file.sha256.size()==64, "missing closed table candidate");
             files.push_back({write.query,id.stage_id,id.task_id,id.attempt_id,file.uri,
-                             file.rows,file.bytes,file.sha256});
+                             file.rows,file.bytes,file.sha256,file.matched_rows});
         }
     }
     const auto job = fs::absolute(root / write.operation).lexically_normal();

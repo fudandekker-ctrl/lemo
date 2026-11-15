@@ -320,6 +320,7 @@ message MetadataFile {
   uint64 rows = 6;
   uint64 bytes = 7;
   string sha256 = 8;
+  optional uint64 matched_rows = 9;
 }
 message MetadataWrite {
   MetadataTable table = 1;
@@ -335,6 +336,7 @@ message MetadataWrite {
   bool pg_receipt = 11;
   MetadataIntegerEquality cow_delete = 12;
   int32 cow_delete_schema_id = 13;
+  bool cow_update = 14;
 }
 message MetadataPartitionOverwrite {
   optional sint64 value = 1;
