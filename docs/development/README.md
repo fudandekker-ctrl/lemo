@@ -41,7 +41,6 @@
 | 查询调度公平性 | [master 调度](../design/master.md#query-scheduling-fairness) |
 | 多查询候选重建成本 | [master 调度](../design/master.md#offer-candidate-rebuild) |
 | Shuffle 写出耗时细分与性能优化 | [Shuffle 后续专项](../design/distributed-execution.md#shuffle-write-cost-breakdown) |
-
 | Q4规划容量未复核 | [Shuffle](../design/distributed-execution.md#shuffle-q4-plan-capacity) |
 | Shuffle 读许可公平性 | [Shuffle](../design/distributed-execution.md#shuffle-read-fairness) |
 | 混精度 DECIMAL Join 的精确范围证明 | [物理规划](../design/physical-plan.md#mixed-decimal-join-range-proof) |
