@@ -224,6 +224,106 @@ std::vector<Scenario> make_pipeline_aggregate_demand_scenarios(TableCatalog &tab
 
         }
     }
+    // Exercise real source types, rather than casting the aggregate input in
+    // the plan, so the oracle and distributed Binder start from the same schema.
+    for (const auto &type : {DataType{TypeKind::Float}, DataType{TypeKind::Double},
+            DataType{TypeKind::Decimal, 4, 2}, DataType{TypeKind::Decimal, 9, 4},
+            DataType{TypeKind::Decimal, 18, 6}, DataType{TypeKind::Decimal, 38, 14}, DataType{TypeKind::Decimal, 38, 0},
+            DataType{TypeKind::Varchar}, DataType{TypeKind::Date}, DataType{TypeKind::Time},
+            DataType{TypeKind::Timestamp}, DataType{TypeKind::TimestampTz}}) {
+        const bool decimal = type.kind == TypeKind::Decimal;
+        const bool numeric = decimal || type.kind == TypeKind::Float || type.kind == TypeKind::Double;
+        const std::string name = "typed_demand_" + std::to_string(static_cast<unsigned>(type.kind)) +
+            "_" + std::to_string(type.precision) + "_" + std::to_string(type.scale);
+        const auto path = root / (name + ".parquet");
+        std::string value;
+        switch (type.kind) {
+        case TypeKind::Varchar: value = "repeat(v::VARCHAR, 40)"; break;
+        case TypeKind::Date: value = "DATE '2024-02-28' + v::INTEGER"; break;
+        case TypeKind::Time: value = "TIME '00:00:00' + v * INTERVAL '1 microsecond'"; break;
+        case TypeKind::Timestamp: value = "TIMESTAMP '2024-02-28 23:59:59.999999' + v * INTERVAL '1 microsecond'"; break;
+        case TypeKind::TimestampTz: value = "TIMESTAMPTZ '2024-02-28 23:59:59.999999+08:00' + v * INTERVAL '1 microsecond'"; break;
+        default: value = "v::DECIMAL(8,2) * 0.25::DECIMAL(3,2)"; break;
+        }
+        const bool overflow = decimal && type.precision == 38 && type.scale == 0;
+        const auto input = overflow
+            ? "SELECT 1::BIGINT AS k, v::DECIMAL(38,0) AS v FROM (VALUES ('99999999999999999999999999999999999999'), ('1')) t(v)"
+            : "SELECT k, (" + value + ")::" + type_sql(type) + " AS v FROM " + left;
+        db.query("COPY (" + input + ") TO " + sql_string(path.string()) + " (FORMAT PARQUET)");
+        auto source = tables.at("mixed_demand");
+        source.schema[1].type = type;
+        source.files = {path};
+        if (overflow) source.statistics->rows = 2;
+        tables.emplace(name, std::move(source));
+        const std::string scan = "read_parquet(" + sql_string(path.string()) + ")";
+        const std::vector<std::vector<std::string>> calls = numeric
+            ? std::vector<std::vector<std::string>>{{"sum"}, {"avg"}, {"sum", "avg"}}
+            : std::vector<std::vector<std::string>>{{"min"}, {"max"}, {"min", "max"}};
+        for (const auto &functions : calls) {
+            auto query = aggregate_demand_query(tables, false, "mixed_demand_right", 38, false, name);
+            auto &producer = query.native_blocks.front();
+            auto &consumer = query.native_blocks.back();
+            const auto argument = test::query_column(query, 1, "v");
+            producer.aggregates.clear();
+            producer.projections.resize(1);
+            producer.output_schema.resize(1);
+            consumer.projections.erase(consumer.projections.begin() + 1);
+            consumer.output_schema.erase(consumer.output_schema.begin() + 1);
+            consumer.output_schema.back().id = 2;
+            std::string aggregate_sql, output_sql, suffix;
+            for (const auto &function : functions) {
+                DataType result = type;
+                if (numeric)
+                    result = decimal && function == "sum" ? DataType{TypeKind::Decimal, 38, type.scale} : DataType{TypeKind::Double};
+                producer.aggregates.push_back({function, result, {argument}});
+                const auto index = static_cast<uint32_t>(producer.aggregates.size());
+                producer.projections.push_back({function, test::aggregate_reference(result, index)});
+                producer.output_schema.push_back({index + 1, function, result, true});
+                aggregate_sql += "," + function + "(v) AS " + function;
+                output_sql += ",a." + function;
+                suffix += "_" + function;
+            }
+            consumer.inputs[0].schema = producer.output_schema;
+            for (const auto &function : functions) {
+                auto column = bind_column(1, "a", producer.output_schema, function);
+                consumer.output_schema.push_back({
+                    static_cast<uint32_t>(consumer.output_schema.size() + 1), function, column->type, column->nullable});
+                consumer.projections.push_back({function, std::move(column)});
+            }
+            const auto sql = "SELECT a.k,b.v" + output_sql + " FROM (SELECT k" + aggregate_sql +
+                " FROM " + scan + " GROUP BY k) a JOIN " + mixed_right + " b ON a.k=b.k";
+            const auto oracle = rows(db, "DESCRIBE " + sql);
+            for (const bool states : {false, true}) {
+                const auto case_name = name + suffix + (states ? "_default" : "_complete");
+                PhysicalBuildOptions physical;
+                physical.state_aggregates = states;
+                const auto built = build_native_physical_query(query, tables, physical);
+                const auto &columns = built.plan.plan().result().columns;
+                check(columns.size() == oracle.size(), case_name + ": result width differs from DuckDB");
+                for (size_t i = 0; i < columns.size(); ++i)
+                    check(columns[i].type.ToString() == oracle[i][1], case_name + ": result type differs from DuckDB");
+                NativePlanningOptions options;
+                options.state_aggregates = states;
+                const auto plan = expand_native_execution_regions_for_validation(compile_native_query(query, tables, 3, options));
+                size_t keyed_tasks = 0;
+                for (const auto &stage : plan.stages)
+                    if (!stage.tasks.empty() &&
+                        plan_native_fragment(stage, stage.tasks.front()).partitioning.scope == NativePartitionScope::HashAggregate)
+                        keyed_tasks += stage.tasks.size();
+                std::cout << case_name << " keyed aggregate tasks=" << keyed_tasks << std::endl;
+                check(keyed_tasks == 3, case_name + ": expected three keyed aggregate tasks");
+                const bool expect_error = overflow && functions.front() == "sum";
+                scenarios.push_back({case_name, query, sql, false, options,
+                    expect_error ? "Overflow in SUM of DECIMAL" : ""});
+                if (expect_error) {
+                    auto unused = query;
+                    unused.native_blocks.back().has_slice = true;
+                    unused.native_blocks.back().limit = 0;
+                    scenarios.push_back({case_name + "_unconsumed", std::move(unused), sql + " LIMIT 0", false, options});
+                }
+            }
+        }
+    }
     auto demand_shared=aggregate_demand_query(tables,true,"r",38,true);
     verify_aggregate_demand_contracts(demand_shared,tables,true);
     scenarios.push_back({"aggregate_demand_shared",demand_shared,

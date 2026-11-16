@@ -1,5 +1,7 @@
 """Native PG aggregate execution scenarios."""
 from collections import Counter
+from datetime import datetime
+from decimal import Decimal
 import struct
 
 def run_aggregate_execution(*, assert_composition, client, db, distributed_explain, file, literal, native_expected, native_files, native_stats, query):
@@ -60,6 +62,44 @@ def run_aggregate_execution(*, assert_composition, client, db, distributed_expla
             at = desc.index(b'\0', 2) + 1
             assert struct.unpack_from('!I', desc, at+6)[0] == 1700, (sql, desc)
             assert struct.unpack_from('!i', desc, at+12)[0] == (38<<16)+4, (sql, desc)
+    for expression, functions, oids in [
+        ("(user_id % 8)::REAL", ("sum", "avg"), (701, 701)),
+        ("(user_id % 8)::DOUBLE PRECISION", ("sum", "avg"), (701, 701)),
+        ("(user_id % 8)::DECIMAL(18,4)", ("sum", "avg"), (1700, 701)),
+        ("CASE WHEN user_id % 8 < 4 THEN 'alpha'::TEXT ELSE 'zeta'::TEXT END", ("min", "max"), (25, 25)),
+        ("CASE WHEN user_id % 8 < 4 THEN DATE '2024-02-29' ELSE DATE '2024-03-01' END", ("min", "max"), (1082, 1082)),
+        ("CASE WHEN user_id % 8 < 4 THEN TIME '12:00:00.000001' ELSE TIME '12:00:00.000002' END", ("min", "max"), (1083, 1083)),
+        ("CASE WHEN user_id % 8 < 4 THEN TIMESTAMP '2024-02-29 00:00:00.000001' ELSE TIMESTAMP '2024-03-01 00:00:00.000002' END", ("min", "max"), (1114, 1114)),
+        ("CASE WHEN user_id % 8 < 4 THEN TIMESTAMPTZ '2024-02-29 00:00:00.000001+08:00' ELSE TIMESTAMPTZ '2024-03-01 00:00:00.000002+08:00' END", ("min", "max"), (1184, 1184)),
+    ]:
+        first, second = functions
+        sql = (f'SELECT a.lo,a.hi FROM (SELECT k,{first}(v) AS lo,{second}(v) AS hi '
+               f'FROM (SELECT user_id % 3 AS k,{expression} AS v FROM business.orders) t GROUP BY k) a '
+               'JOIN business.orders r ON a.k=r.user_id')
+        rows, errors, desc, _ = client.query(sql)
+        assert not errors and desc, (sql, errors)
+        actual = []
+        position = 2
+        for oid in oids:
+            position = desc.index(b'\0', position) + 1
+            actual.append(struct.unpack_from('!I', desc, position + 6)[0])
+            if oid == 1700:
+                assert struct.unpack_from('!i', desc, position + 12)[0] == ((38 << 16) | 4) + 4, (sql, desc)
+            position += 18
+        assert tuple(actual) == oids, (sql, actual)
+        if oids[0] == 1184:
+            # Compare instants without the DuckDB Python client's optional pytz conversion.
+            oracle_sql = sql.replace('business.orders', 'read_parquet(' + literal(file) + ')')
+            expected = db.execute('SELECT lo::VARCHAR,hi::VARCHAR FROM (' + oracle_sql + ') q').fetchall()
+            normalize = lambda row: tuple(datetime.fromisoformat(value) for value in row)
+            assert Counter(map(normalize, rows)) == Counter(map(normalize, expected)), sql
+        elif first == "sum":
+            expected = native_expected(sql)
+            normalize = lambda row: tuple(Decimal(value) for value in row)
+            assert Counter(map(normalize, rows)) == Counter(map(normalize, expected.elements())), (sql, rows, expected)
+        else:
+            assert Counter(map(tuple, rows)) == native_expected(sql), (sql, rows)
+        distributed_explain(sql)
     query('PREPARE native_aggregate_parameter(bigint) AS SELECT count(*),CAST(sum(l.amount) AS NUMERIC(38,0))'+aggregate_from+' WHERE l.amount>$1 HAVING count(*)>$1')
     for value in [0,998,None,2]:
         sql_value='NULL' if value is None else str(value)
