@@ -723,63 +723,118 @@ bool ClosedRegionBuilder::sensitive_finalize_projection(d::LogicalOperator &op) 
         };
         if (pure_input(pure_input, *aggregate->children.front())) {
             const auto &group = aggregate->Cast<d::LogicalAggregate>();
-            const auto bounded_sum = [](const auto &expression) {
+            uint64_t row_limit = INT64_MAX;
+            const auto bounded_aggregate = [&](const auto &expression) {
                 if (expression->GetExpressionClass() != d::ExpressionClass::BOUND_AGGREGATE) return false;
-                const auto &sum = expression->template Cast<d::BoundAggregateExpression>();
-                const auto name = sum.Function().GetName().GetIdentifierName();
-                if ((name != "sum" && name != "sum_no_overflow") || sum.IsDistinct() ||
-                    sum.GetOrderBys() || sum.GetChildren().size() != 1 ||
-                    (sum.GetFilter() && (sum.GetFilter()->CanThrow() || sum.GetFilter()->IsVolatile()))) return false;
-                const auto &argument = *sum.GetChildren().front();
-                if (argument.CanThrow() || argument.IsVolatile()) return false;
-                const auto &type = argument.GetReturnType();
+                const auto &call = expression->template Cast<d::BoundAggregateExpression>();
+                const auto &function = call.Function();
+                if (function.GetCatalogName() != d::Identifier("system") ||
+                    function.GetSchemaName() != d::Identifier("main")) return false;
+                const auto name = function.GetName().GetIdentifierName();
+                const auto &args = call.GetChildren();
+                if (call.IsDistinct() || call.GetOrderBys() || call.IsVolatile() ||
+                    (call.GetFilter() && (call.GetFilter()->CanThrow() || call.GetFilter()->IsVolatile()))) return false;
+                // COUNT cannot exceed the same verified row bound.
+                if (name == "count_star" && args.empty()) return call.GetReturnType() == d::LogicalType::BIGINT;
+                if (args.size() != 1 || args.front()->CanThrow() || args.front()->IsVolatile()) return false;
+                const auto &type = args.front()->GetReturnType();
+                if (name == "count") return call.GetReturnType() == d::LogicalType::BIGINT;
+                if (name == "min" || name == "max")
+                    return type.EqualsIncludingCollation(call.GetReturnType()) && native_join_hash_type(type, true);
+
+                const bool integer_sum = (name == "sum" || name == "sum_no_overflow") &&
+                    call.GetReturnType() == d::LogicalType::HUGEINT;
+                const bool integer_avg = name == "avg" && call.GetReturnType() == d::LogicalType::DOUBLE;
+                if (integer_sum || integer_avg) {
+                    if (type == d::LogicalType::SMALLINT) {
+                        // DuckDB accumulates SMALLINT SUM/AVG in a signed 64-bit state.
+                        constexpr uint64_t max_magnitude = uint64_t(INT16_MAX) + 1;
+                        row_limit = uint64_t(INT64_MAX) / max_magnitude;
+                        return true;
+                    }
+                    return type == d::LogicalType::INTEGER || type == d::LogicalType::BIGINT;
+                }
                 // At most INT64_MAX summands of at most 19 decimal digits
                 // fit in DECIMAL(38) in the original unscaled units.
-                return ((type == d::LogicalType::INTEGER || type == d::LogicalType::BIGINT) &&
-                        sum.GetReturnType() == d::LogicalType::HUGEINT) ||
-                    (type.id() == d::LogicalTypeId::DECIMAL && d::DecimalType::GetWidth(type) >= 5 &&
-                     d::DecimalType::GetWidth(type) <= 19 && sum.GetReturnType() == d::LogicalType::DECIMAL(38, d::DecimalType::GetScale(type)));
+                return (name == "sum" || name == "sum_no_overflow") &&
+                    type.id() == d::LogicalTypeId::DECIMAL && d::DecimalType::GetWidth(type) >= 5 &&
+                    d::DecimalType::GetWidth(type) <= 19 &&
+                    call.GetReturnType() == d::LogicalType::DECIMAL(38, d::DecimalType::GetScale(type));
             };
-            if (std::all_of(group.expressions.begin(), group.expressions.end(), bounded_sum))
+            if (std::all_of(group.expressions.begin(), group.expressions.end(), bounded_aggregate)) {
                 rows = input_rows_upper(*aggregate->children.front());
+                if (rows && *rows > row_limit) rows.reset();
+            }
         }
     }
+
+    const auto aggregate_result = [&](const d::Expression *value, d::LogicalOperator *input)
+        -> const d::BoundAggregateExpression * {
+        while (input->type == K::LOGICAL_PROJECTION) {
+            if (value->GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return nullptr;
+            const auto binding = value->Cast<d::BoundColumnRefExpression>().Binding();
+            const auto outputs = input->GetColumnBindings();
+            const auto pos = std::find(outputs.begin(), outputs.end(), binding);
+            if (pos == outputs.end()) return nullptr;
+            value = input->expressions.at(pos - outputs.begin()).get();
+            input = input->children.front().get();
+        }
+        if (input != aggregate || value->GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF)
+            return nullptr;
+        const auto binding = value->Cast<d::BoundColumnRefExpression>().Binding();
+        const auto &group = aggregate->Cast<d::LogicalAggregate>();
+        if (binding.table_index != group.aggregate_index || binding.column_index.GetIndex() >= group.expressions.size())
+            return nullptr;
+        return &group.expressions[binding.column_index.GetIndex()]->Cast<d::BoundAggregateExpression>();
+    };
+    const auto default_cast = [](const d::Expression &value, const d::LogicalType &source, const d::LogicalType &target) {
+        if (value.GetReturnType() != target || !d::BoundCastExpression::IsCast(value)) return false;
+        const auto &cast = value.Cast<d::BoundFunctionExpression>();
+        if (!d::BoundCastExpression::HasValidBindData(cast) || d::BoundCastExpression::IsTryCast(cast) ||
+            d::BoundCastExpression::SourceType(cast) != source) return false;
+        d::CastFunctionSet casts;
+        d::GetCastFunctionInput input;
+        return d::BoundCastExpression::GetBoundCast(cast).Equals(casts.GetCastFunction(source, target, input));
+    };
+    const auto safe_average = [&](const d::Expression &value, d::LogicalOperator *input) {
+        if (value.GetExpressionClass() != d::ExpressionClass::BOUND_FUNCTION ||
+            value.GetReturnType() != d::LogicalType::DOUBLE) return false;
+        const auto &divide = value.Cast<d::BoundFunctionExpression>();
+        const auto &args = divide.GetChildren();
+        const auto &function = divide.Function();
+        if (function.GetCatalogName() != d::Identifier("system") ||
+            function.GetSchemaName() != d::Identifier("main") ||
+            function.GetName() != d::Identifier("/") || args.size() != 2 ||
+            !default_cast(*args[0], d::LogicalType::HUGEINT, d::LogicalType::DOUBLE) ||
+            !default_cast(*args[1], d::LogicalType::BIGINT, d::LogicalType::DOUBLE)) return false;
+        const auto *sum = aggregate_result(&d::BoundCastExpression::Child(args[0]->Cast<d::BoundFunctionExpression>()), input);
+        const auto *count = aggregate_result(&d::BoundCastExpression::Child(args[1]->Cast<d::BoundFunctionExpression>()), input);
+        if (!sum || !count || sum->GetReturnType() != d::LogicalType::HUGEINT ||
+            count->GetReturnType() != d::LogicalType::BIGINT) return false;
+        const auto sum_name = sum->Function().GetName().GetIdentifierName();
+        const auto count_name = count->Function().GetName().GetIdentifierName();
+        // DuckDB lowers a shared AVG to SUM/COUNT. When SUM is non-NULL, a
+        // count of the same input (or of all its rows) must be positive.
+        if ((sum_name != "sum" && sum_name != "sum_no_overflow") ||
+            !d::Expression::Equals(sum->GetFilter(), count->GetFilter())) return false;
+        return (count_name == "count_star" && count->GetChildren().empty()) ||
+            (count_name == "count" && count->GetChildren().size() == 1 &&
+             sum->GetChildren().front()->Equals(*count->GetChildren().front()));
+    };
 
     for (auto *node = &op; node->type == K::LOGICAL_PROJECTION && node->children.size() == 1;
          node = node->children.front().get()) {
         for (const auto &expression : node->expressions) {
             if (!expression->CanThrow() && !expression->IsVolatile()) continue;
-            // INT64_MAX signed BIGINT values cannot exceed 2^126 in
-            // magnitude, which fits HUGEINT and DECIMAL(38,0). Treat only
-            // the original default checked CAST of a proved signed SUM as safe.
-            if (!rows || *rows > uint64_t(INT64_MAX) || !d::BoundCastExpression::IsCast(*expression) ||
-                expression->GetReturnType() != d::LogicalType::DECIMAL(38, 0)) return true;
-            const auto &cast = expression->Cast<d::BoundFunctionExpression>();
-            if (!d::BoundCastExpression::HasValidBindData(cast) || d::BoundCastExpression::IsTryCast(cast) ||
-                d::BoundCastExpression::SourceType(cast) != d::LogicalType::HUGEINT) return true;
-            static const auto builtin = [] {
-                d::CastFunctionSet casts;
-                d::GetCastFunctionInput input;
-                return casts.GetCastFunction(d::LogicalType::HUGEINT, d::LogicalType::DECIMAL(38, 0), input);
-            }();
-            if (!d::BoundCastExpression::GetBoundCast(cast).Equals(builtin)) return true;
-            const auto *value = &d::BoundCastExpression::Child(cast);
+            if (!rows || expression->IsVolatile()) return true;
             auto *input = node->children.front().get();
-            while (input->type == K::LOGICAL_PROJECTION) {
-                if (value->GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return true;
-                const auto binding = value->Cast<d::BoundColumnRefExpression>().Binding();
-                const auto outputs = input->GetColumnBindings();
-                const auto pos = std::find(outputs.begin(), outputs.end(), binding);
-                if (pos == outputs.end()) return true;
-                value = input->expressions.at(pos - outputs.begin()).get();
-                input = input->children.front().get();
-            }
-            if (input != aggregate || value->GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return true;
-            const auto binding = value->Cast<d::BoundColumnRefExpression>().Binding();
-            const auto &group = aggregate->Cast<d::LogicalAggregate>();
-            if (binding.table_index != group.aggregate_index || binding.column_index.GetIndex() >= group.expressions.size()) return true;
-            if (group.expressions[binding.column_index.GetIndex()]->GetReturnType() != d::LogicalType::HUGEINT)
-                return true;
+            if (safe_average(*expression, input)) continue;
+            // INT64_MAX signed BIGINT values cannot exceed 2^126 in
+            // magnitude, which fits HUGEINT and DECIMAL(38,0).
+            if (!default_cast(*expression, d::LogicalType::HUGEINT, d::LogicalType::DECIMAL(38, 0))) return true;
+            const auto &cast = expression->Cast<d::BoundFunctionExpression>();
+            const auto *sum = aggregate_result(&d::BoundCastExpression::Child(cast), input);
+            if (!sum || sum->GetReturnType() != d::LogicalType::HUGEINT) return true;
         }
     }
     return false;

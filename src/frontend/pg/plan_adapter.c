@@ -1050,14 +1050,33 @@ static bool query_has_sublink(Node *node,void *unused) {
     if(IsA(node,SubLink))return true;
     return expression_tree_walker(node,query_has_sublink,NULL);
 }
-/* Existing public SUM is bounded DECIMAL(38,0) for integer input. Keep
- * HUGEINT opaque inside the kernel; only an actual HUGEINT public result
- * containing this SUM receives that checked boundary after Describe. */
+/* Integer SUM uses the same public result domain for a group or a window. */
+static bool native_integer_sum_call(Node *node) {
+    if (!node) return false;
+    Oid function = InvalidOid;
+    Node *argument = NULL;
+    if (IsA(node,Aggref)) {
+        Aggref *sum = (Aggref *)node;
+        function = sum->aggfnoid;
+        if (list_length(sum->args) == 1)
+            argument = (Node *)linitial_node(TargetEntry,sum->args)->expr;
+    } else if (IsA(node,WindowFunc)) {
+        WindowFunc *sum = (WindowFunc *)node;
+        if (sum->winagg) function = sum->winfnoid;
+        if (list_length(sum->args) == 1) argument = linitial(sum->args);
+    }
+    if (!argument || !OidIsValid(function) || get_func_namespace(function) != PG_CATALOG_NAMESPACE)
+        return false;
+    const char *name = get_func_name(function);
+    if (!name || strcmp(name,"sum")) return false;
+    Oid type = exprType(argument);
+    return type == INT2OID || type == INT4OID || type == INT8OID;
+}
+/* Composed results can still require the checked public boundary after Describe. */
 static bool native_integer_sum(Node *node,void *unused){
-    if(!node)return false;check_stack_depth();List *args=NIL;Oid function=InvalidOid;
-    if(IsA(node,Aggref)){Aggref *sum=(Aggref *)node;function=sum->aggfnoid;if(list_length(sum->args)==1)args=list_make1(((TargetEntry *)linitial(sum->args))->expr);}
-    else if(IsA(node,WindowFunc)){WindowFunc *sum=(WindowFunc *)node;if(sum->winagg){function=sum->winfnoid;args=sum->args;}}
-    if(OidIsValid(function) && get_func_namespace(function)==PG_CATALOG_NAMESPACE && !strcmp(get_func_name(function),"sum") && list_length(args)==1){Oid type=exprType(linitial(args));if(type==INT2OID || type==INT4OID || type==INT8OID)return true;}
+    if (!node) return false;
+    check_stack_depth();
+    if (native_integer_sum_call(node)) return true;
     if(IsA(node,Query))return query_tree_walker((Query *)node,native_integer_sum,NULL,QTW_EXAMINE_SORTGROUP);
     return expression_tree_walker(node,native_integer_sum,unused);
 }
@@ -1190,6 +1209,7 @@ static CsparkPgExpr *native_aggregate_value(Aggref *aggregate,PlanContext *conte
     if(!context->scope || !context->native_aggregates)native_unsupported("unsupported_aggregate_scope","native aggregate requires SELECT scope");
     uint32 slot=1;ListCell *cell;foreach(cell,context->native_aggregate_nodes){if(equal(aggregate,lfirst(cell)))break;++slot;}
     CsparkPgExpr *out=palloc0(sizeof(*out));out->kind=CSPARK_PG_NATIVE_AGGREGATE;out->type=owned_type(aggregate->aggtype);out->slot=slot;
+    if (native_integer_sum_call((Node *)aggregate)) out->type=1;
     if(out->type==1){out->precision=38;out->scale=0;}
     if(slot<=context->native_aggregate_count)return out;
     if(context->native_aggregate_count>=10000)native_unsupported("unsupported_aggregate_count","native aggregate call limit");
@@ -1222,6 +1242,7 @@ static CsparkPgExpr *native_window_value(WindowFunc *window,PlanContext *context
     if(!context->scope || !context->native_windows)native_unsupported("unsupported_window_scope","native window requires SELECT scope");
     uint32 slot=1;ListCell *cell;foreach(cell,context->native_window_nodes){if(equal(window,lfirst(cell)))break;++slot;}
     CsparkPgExpr *out=palloc0(sizeof(*out));out->kind=CSPARK_PG_WINDOW;out->type=owned_type(window->wintype);out->slot=slot;
+    if (native_integer_sum_call((Node *)window)) out->type=1;
     if(out->type==1){out->precision=38;out->scale=0;}
     const char *name=get_func_name(window->winfnoid);
     if(name && !strcmp(name,"stddev"))name="stddev_samp";
@@ -1818,18 +1839,13 @@ static void native_prepare_scope(ParseState *pstate,QueryScope *scope){
         if(entry->resjunk)continue;
         CsparkPgField *field=&fields[position++];
         Node *value=(Node *)entry->expr;
-        bool bound_sum=false;
-        if(!sublinks && !query->hasTargetSRFs && !query->sortClause && !query->distinctClause &&
-           IsA(value,Aggref) && field->type==1 && field->precision==38 && field->scale==0){
-            Aggref *aggregate=(Aggref *)value;
-            const char *name=get_func_name(aggregate->aggfnoid);
-            bound_sum=name && !strcmp(name,"sum") && get_func_namespace(aggregate->aggfnoid)==PG_CATALOG_NAMESPACE &&
-                list_length(aggregate->args)==1 &&
-                exprType((Node *)linitial_node(TargetEntry,aggregate->args)->expr)==INT8OID;
-        }
-        if(bound_sum){
-            // Describe has observed the native checked result. Record PG's
-            // typmod without exporting a second value conversion.
+        if (!sublinks && !query->hasTargetSRFs && !query->sortClause && !query->distinctClause &&
+            field->type == 1 && field->precision == 38 && field->scale == 0 &&
+            native_integer_sum_call(value)) {
+            // Record the native public result in the PG metadata tree. The
+            // aggregate/window descriptor still identifies the original call.
+            if (IsA(value,Aggref)) ((Aggref *)value)->aggtype = NUMERICOID;
+            else ((WindowFunc *)value)->wintype = NUMERICOID;
             RelabelType *metadata=makeNode(RelabelType);
             metadata->arg=entry->expr;
             metadata->resulttype=NUMERICOID;

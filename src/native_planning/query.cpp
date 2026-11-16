@@ -433,19 +433,27 @@ d::unique_ptr<d::Expression> lower_public_sum_result(d::FunctionBindExpressionIn
     return value;
 }
 
-// A bare public BIGINT SUM uses a checked result conversion at the owning
+// A bare public integer SUM uses a checked result conversion at the owning
 // SELECT boundary. Preserve the native aggregate in HAVING and in enclosing
 // expressions, where converting it sooner could change arithmetic or errors.
 d::unique_ptr<d::ParsedExpression> bind_public_sum_projection(
     const Expression &value, const NativeQueryBlock &block,
     const std::function<d::unique_ptr<d::ParsedExpression>(const Expression &)> &bind) {
     const auto expression = native_transparent_analysis_expression(value);
-    if (!expression || expression->kind != ExpressionKind::Scalar ||
-        expression->name != "__cspark_native_aggregate") return bind(value);
-    const auto &call = block.aggregates.at(expression->integer - 1);
-    if (call.function != "sum" || call.arguments.size() != 1 ||
-        call.arguments.front()->type.kind != TypeKind::BigInt ||
-        !(call.type == DataType{TypeKind::Decimal, 38, 0})) return bind(value);
+    if (!expression || expression->kind != ExpressionKind::Scalar) return bind(value);
+    const auto integer_sum = [](const auto &call) {
+        if (call.function != "sum" || call.arguments.size() != 1 ||
+            !(call.type == DataType{TypeKind::Decimal, 38, 0})) return false;
+        const auto kind = call.arguments.front()->type.kind;
+        return kind == TypeKind::SmallInt || kind == TypeKind::Integer || kind == TypeKind::BigInt;
+    };
+    if (expression->name == "__cspark_native_aggregate") {
+        if (!integer_sum(block.aggregates.at(expression->integer - 1))) return bind(value);
+    } else if (expression->name == "__cspark_native_window") {
+        if (!integer_sum(block.windows.at(expression->integer - 1))) return bind(value);
+    } else {
+        return bind(value);
+    }
 
     // The same observed SUM expression can also occur in HAVING or a
     // larger expression. Keep its observer below the SELECT result cast

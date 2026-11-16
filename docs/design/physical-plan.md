@@ -377,7 +377,7 @@ GroupedUnionLocal 独立于单来源 RowLocal 和独立 Source UnionLocal。先�
 
 Join 或物化 CTE 的消费者不能保证完整消费分组收尾时，不能把 Unknown/Prefix 需求提升为 Complete。对于已识别的有符号整数 SUM 收尾，LP→PP 可选择显式 `SingleRegion(ClosedEvaluation, aggregate_demand)`：要求区域根是完整消费的 Join 或物化 CTE，保留可失败收尾及控制其启动、停止的本地消费者，外部纯业务输入仍通过既有 PP 子图提供。内部宽值不成为传输列，CTE producer 和每个 read occurrence 不复制；普通完整消费的分组仍使用 Hash CompleteAggregate，共享域仍沿既有 Shared 路径。含易变、副作用、顺序或未闭合绑定的候选不准入，不以普通构造失败作为选择条件。
 
-固定输入能证明 INTEGER 或 BIGINT SUM 的最坏绝对值仍在 DECIMAL(38,0) 范围内时，该结果转换不需要 aggregate-demand 闭合。上界依据当前固定来源的已知行数及已证明不增加行数或有界增行的算子推导，不以估算代替。其他可能失败的转换及无法证明的输入仍沿原合同。
+固定输入能证明 SMALLINT、INTEGER 或 BIGINT SUM 的累加和最终 DECIMAL(38,0) 转换安全时，该转换不需要 aggregate-demand 闭合。DuckDB 2.0.0 的 SMALLINT SUM 和 AVG 使用有符号 64 位累加状态，其行数上界须满足 INT64_MAX / 32768。同组的普通 COUNT、受同一累加上界约束的有符号整数 AVG，以及保留可物化输入类型的 MIN/MAX 可参与安全证明。若 DuckDB 将 AVG 展开为 DOUBLE 除法，沿原生列绑定证明分子是该 SUM、分母是同一 FILTER 和参数的 COUNT 或同一 FILTER 的 COUNT(*)。SUM 非 NULL 即证明分母大于零。参数或 FILTER 可失败、易变、DISTINCT 或聚合内排序时保留原保护。上界依据当前固定来源的已知行数及已证明不增加行数或有界增行的算子推导，不以估算代替。其他可能失败的转换及无法证明的输入仍沿原合同。
 
 为使排序保持显式 PP，物化 CTE 的作用域可穿过直接列引用投影，以及确实会完整读取输入的 Order/正数、零 offset、无动态剪枝 TopN 外壳；保持原绑定和输出类型，不跨表达式投影、Filter、Join 或 Limit，不改变 producer/read、Join 顺序或表达式。显式聚合状态与私有 GroupingSets 状态不走此归一化。编码重新验证区域家族和冻结证明；Stage/RDD 复用既有 ClosedEvaluation 的完整 Single 输入合同。该有限适配不提供任意部分消费子图的自动闭合。
 

@@ -1176,8 +1176,8 @@ void verify_grouped_aggregate_finalize(const NativeQuery &query, const TableCata
 }
 
 NativeQuery aggregate_demand_query(const TableCatalog &tables, bool shared, const std::string &right="r",
-                                 uint32_t precision=38, bool sorted=false) {
-    auto query=test::scan_query_fixture("l",tables.at("l"));
+                                 uint32_t precision=38, bool sorted=false, const std::string &source="l") {
+    auto query=test::scan_query_fixture(source,tables.at(source));
     auto &producer=query.native_blocks[0]; producer.aggregation=true; producer.materialized=shared;
     const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
     const DataType decimal{TypeKind::Decimal,precision,0};
@@ -3391,7 +3391,7 @@ int main(int argc,char **argv) {
         else if (pipeline_group == "aggregates") scenarios = make_pipeline_aggregates_scenarios(tables,root,left);
         else if (pipeline_group == "aggregate-states") scenarios = make_pipeline_aggregate_states_scenarios(tables,root,db,left);
         else if (pipeline_group == "aggregate-finalize") scenarios = make_pipeline_aggregate_finalize_scenarios(tables,root,left);
-        else if (pipeline_group == "aggregate-demand") scenarios = make_pipeline_aggregate_demand_scenarios(tables,root,left,right);
+        else if (pipeline_group == "aggregate-demand") scenarios = make_pipeline_aggregate_demand_scenarios(tables,root,db,left,right);
         else { verify_default_execution_regions(tables); verify_shared_region_execution(root);
             std::cerr<<"RUN basic scenario construction"<<std::endl;
             scenarios = make_pipeline_basic_scenarios(tables,left); }
