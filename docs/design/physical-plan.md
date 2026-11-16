@@ -246,6 +246,16 @@ Range排序的保留键以首个输出ValueId出现位置建立证明；同值�
 
 实际核对固定DuckDB **v2.0.0** `LogicalOrder::GetColumnBindings/ResolveTypes`、`LogicalOperatorDeepCopy::DeepCopy` 和 `ColumnBindingReplacer` 的绑定与投影映射，以及 `test/sql/order/test_order_by.test` 的隐藏键、多键、输出序号与OFFSET。采用原生绑定作为字段来源依据，项目只在自己的ValueId/列槽到原生片段交接处统一同值别名位置，不改内核排序、排名或Range算法。未运行上游测试。
 
+<a id="mixed-decimal-join-range-proof"></a>
+
+### 混精度 DECIMAL Join 的精确范围证明
+
+**未实现目标，待办。** 在 `5870b6f0` 的固定来源 INNER 等值 Join 验证中，DuckDB 将 `DECIMAL(38,0)` 键绑定为 `DECIMAL(38,10)`。该转换对安全数据仍可能使 cspark 采用 Single Join，因为规划器无法证明来源值都适合目标精度。现有 [ColumnStatistics](../../include/cspark/common/statistics.hpp) 使用 `int64_t` 范围端点，[Parquet 统计入口](../../src/table/parquet.cpp) 将 DECIMAL 标为不支持范围统计。
+
+后续为固定来源提供覆盖同一输入快照所有文件及行组的精确 DECIMAL 非 NULL 最小值和最大值。在保留精度和 scale 的前提下，用固定 DuckDB 的 CAST 规则检验端点。对上述转换，两个端点都须严格落在 `(-10^28, 10^28)` 内。只有覆盖完整且证明成立时，才可提前物化并按转换后的键进行 Hash 分区。证据缺失、不完整或超界时，保留原生求值路径，包括实际溢出报错与空构建侧跳过探测键转换的行为。
+
+验收对照固定版本 DuckDB 单机的绑定类型、结果和报错。覆盖安全范围及其边界、NULL、真实溢出、空构建侧和统计缺失，记录安全用例的 Hash Exchange 和 Join Task 数。
+
 <a id="topn-offset-amplification"></a>
 #### 大 OFFSET 候选规模
 
