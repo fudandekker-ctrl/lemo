@@ -101,6 +101,8 @@ UT/IT/E2E 的目标责任及现有入口映射见[测试架构](README.md#测试
 
 原生依赖使用 DuckDB v2.0.0 源归档（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`），以及 httpfs `77392a72077a85897db2519fae11e2c0da972b8a` 归档（SHA256 `59ba72ff83edabde5a2d05d9731ac01623d13fe95d3e809c84428a711fb42a16`）。准备入口应用 `patches/duckdb`、`patches/httpfs`，构建带静态 httpfs 的 DuckDB。首次准备需要 C++ 编译器、Ninja、OpenSSL 开发文件和较长编译时间；`--build-jobs` 控制并发，仍使用 Release 构建该内核依赖。
 
+DuckDB 先应用请求取消补丁，再应用 [异步写入顺序补丁](../../patches/duckdb/0003-async-write-submission-order.patch)。顺序补丁让受管写入按照取出顺序进入底层队列，避免顺序写入的 Shuffle 输出在同一批次内等待排在后面的数据。httpfs 仍应用原有请求取消补丁。
+
 内置远端准备沿用该入口，在自己的增量构建目录准备带补丁的 DuckDB；站点旧依赖目录只读用于 PG 与下载归档，不把其中旧官方 DuckDB 当作当前内核。构建容器允许访问固定源码下载地址，所有下载仍核对摘要；不会写入站点依赖目录。
 
 补丁、准备脚本、库、头文件、源码归档和 `cancel-build.json` 纳入内容回执；旧官方二进制依赖不能作为取消适配的合格制品。可用 `--cache-from` 复制下载归档，但不会修改来源安装。后续复用核对字节与配方，不仅检查 `v2.0.0` 版本字符串。动态 Avro/Iceberg 仍使用固定签名扩展，兼容性以实际加载与扫描回归为准，不能外推到任意同版本扩展。
@@ -401,7 +403,7 @@ nightly / 单轮 / trace / 准备均由 `nightly_resources.py` 动态申请远�
 
 选定 SQL trace 可使用 `--trace-runtime-filter on|off`，仅允许 `--tpcds-trace`。两组固定AQE off、保留生产Parquet和原有资源预算，配置写入本次 `nightly-config.json`，不污染标准nightly默认值。先 `--list`，核验匹配制品并 `--check-only` 后执行；新源码须先通过既有独立 `--nightly --prepare-only` 准备。比较同一制品的输出行数/字节、传播选择与实际扫描准备日志、SQL耗时及同文件oracle；未及时就绪的可选过滤不当作成功。该模式不是完整nightly，不自动归档。语义与等待边界见[多跳过滤](../design/distributed-execution.md#8-shuffle)。
 
-选定 SQL 的 Parquet 内部诊断可使用 `--duckdb-parquet-diagnostics`，制品准备、trace 预检及执行须保持一致；计时定义、固定源码补丁与嵌套关系见[性能计量](benchmarking.md#选配-parquet-内部计时制品)。普通库和诊断库独立保留，不替换共享依赖。两者均包含固定 DuckDB/httpfs 取消适配及静态 httpfs；诊断库另叠加 Parquet 观测补丁，使用自己的已打补丁头文件和内容回执。
+选定 SQL 的 Parquet 内部诊断可使用 `--duckdb-parquet-diagnostics`，制品准备、trace 预检及执行须保持一致；计时定义、固定源码补丁与嵌套关系见[性能计量](benchmarking.md#选配-parquet-内部计时制品)。普通库和诊断库独立保留，不替换共享依赖。两者均包含固定 DuckDB/httpfs 取消适配、异步写入顺序补丁及静态 httpfs。诊断库另叠加 Parquet 观测补丁，使用自己的已打补丁头文件和内容回执。
 
 源码快照排除顶层 `.deps/`、`build/`、`runs/` 和 `.git/`，包括其中已提交的文件；增量同步保留缓存及运行证据目录，继续拒绝这些路径进入源码清单。
 

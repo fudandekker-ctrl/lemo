@@ -8,6 +8,8 @@ import tarfile
 import os
 import ctypes
 
+from bootstrap_duckdb_cancel import BASE_PATCHES, apply_base_patches
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PATCH = ROOT / 'patches/duckdb/0001-parquet-diagnostics.patch'
 OPTIONS_PATCH = ROOT / 'patches/duckdb/0002-shuffle-parquet-options.patch'
@@ -21,8 +23,10 @@ def identity():
     return {'sdk_recipe_sha256': sha(ROOT / 'scripts/bootstrap_duckdb.py'),
             'patch_sha256': sha(PATCH), 'recipe_sha256': sha(__file__), 'options_patch_sha256': sha(OPTIONS_PATCH),
             'cancellation_recipe_sha256': sha(ROOT / 'scripts/bootstrap_duckdb_cancel.py'),
-            'cancellation_patch_sha256': sha(ROOT / 'patches/duckdb/0001-request-cancellation.patch'),
-            'httpfs_patch_sha256': sha(ROOT / 'patches/httpfs/0001-request-cancellation.patch'),
+            'base_patch_sha256': {
+                f'{component}/{name}': sha(ROOT / 'patches' / component / name)
+                for component, names in BASE_PATCHES.items() for name in names
+            },
             'build_type': 'Release', 'kind': 'parquet-diagnostics-and-opt-in-shuffle-options'}
 
 
@@ -69,12 +73,10 @@ def build(root, library, jobs):
                 target = source / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(bundle.extractfile(member).read())
-        subprocess.run(['patch', '-p1', '--batch', '--forward', '-i',
-                        str(ROOT / 'patches/duckdb/0001-request-cancellation.patch')], cwd=source, check=True)
+        apply_base_patches(ROOT, source, 'duckdb')
         httpfs = source / '.cspark-httpfs'
         extract(httpfs_archive(root), httpfs, 'duckdb-httpfs-' + HTTPFS_COMMIT + '/')
-        subprocess.run(['patch', '-p1', '--batch', '--forward', '-i',
-                        str(ROOT / 'patches/httpfs/0001-request-cancellation.patch')], cwd=httpfs, check=True)
+        apply_base_patches(ROOT, httpfs, 'httpfs')
         subprocess.run(['patch', '-p1', '--batch', '--forward', '-i', str(PATCH)], cwd=source, check=True)
         subprocess.run(['patch', '-p1', '--batch', '--forward', '-i', str(OPTIONS_PATCH)], cwd=source, check=True)
         marker.write_text(json.dumps(recipe, sort_keys=True))

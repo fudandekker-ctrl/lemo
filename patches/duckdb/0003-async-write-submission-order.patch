@@ -1,0 +1,146 @@
+--- a/src/common/serializer/async_write_queue.cpp
++++ b/src/common/serializer/async_write_queue.cpp
+@@ -119,12 +119,6 @@
+ 		return;
+ 	}
+ 	auto request_size = request.Size();
+-	if (executor && executor->HasError()) {
+-		auto error = executor->GetError();
+-		request.payload.reset();
+-		CompleteRequest(request, request_size, error);
+-		error.Throw();
+-	}
+ 	if (!executor) {
+ 		VerifyOpen();
+ 		WriteRequest(std::move(request));
+@@ -132,20 +126,31 @@
+ 	}
+ 
+ 	try {
+-		lock_guard<mutex> guard(lock);
+-		VerifyOpen();
+-		pending_requests.emplace_back(std::move(request), request_size);
+-		pending_bytes += request_size;
++		Enqueue(request, request_size);
+ 	} catch (...) {
+-		auto error_ptr = std::current_exception();
+-		auto error = ErrorDataFromExceptionPtr(error_ptr);
+-		request.payload.reset();
+-		CompleteRequest(request, request_size, error);
+-		std::rethrow_exception(error_ptr);
++		FailSubmission(request, request_size);
+ 	}
+ 	ScheduleTasksInternal();
+ }
+ 
++void AsyncWriteQueue::Enqueue(AsyncWriteRequest &request, idx_t request_size) {
++	if (executor->HasError()) {
++		executor->GetError().Throw();
++	}
++	lock_guard<mutex> guard(lock);
++	VerifyOpen();
++	pending_requests.emplace_back(std::move(request), request_size);
++	pending_bytes += request_size;
++}
++
++void AsyncWriteQueue::FailSubmission(AsyncWriteRequest &request, idx_t request_size) {
++	auto error_ptr = std::current_exception();
++	auto error = ErrorDataFromExceptionPtr(error_ptr);
++	request.payload.reset();
++	CompleteRequest(request, request_size, error);
++	std::rethrow_exception(error_ptr);
++}
++
+ idx_t AsyncWriteQueue::PendingBytes() {
+ 	lock_guard<mutex> guard(lock);
+ 	return pending_bytes + in_flight_bytes;
+@@ -644,10 +649,23 @@
+ 
+ 	while (true) {
+ 		AsyncWriteRequest request;
+-		if (!TakePendingWriteRequest(request, policy)) {
+-			return;
++		idx_t request_size;
++		{
++			unique_lock<mutex> guard(lock);
++			request_size = TakePendingWriteRequest(request, policy);
++			if (!request_size) {
++				return;
++			}
++			// Keep the take and publication ordered against completion-driven refill.
++			// Scheduling and completion callbacks can run after releasing this lock.
++			try {
++				write_queue->Enqueue(request, request_size);
++			} catch (...) {
++				guard.unlock();
++				write_queue->FailSubmission(request, request_size);
++			}
+ 		}
+-		write_queue->Submit(std::move(request));
++		write_queue->ScheduleTasksInternal();
+ 	}
+ }
+ 
+@@ -689,17 +707,16 @@
+ 	return max_tasks * task_budget;
+ }
+ 
+-bool ManagedAsyncWriteQueue::TakePendingWriteRequest(AsyncWriteRequest &request, SchedulePolicy policy) {
+-	lock_guard<mutex> guard(lock);
++idx_t ManagedAsyncWriteQueue::TakePendingWriteRequest(AsyncWriteRequest &request, SchedulePolicy policy) {
+ 	if (pending_writes.empty()) {
+-		return false;
++		return 0;
+ 	}
+ 	if (policy == SchedulePolicy::THRESHOLD) {
+ 		if (submitted_bytes >= SubmittedByteWindow()) {
+-			return false;
++			return 0;
+ 		}
+ 		if (submitted_requests > 0 && pending_bytes < DrainTaskByteBudget()) {
+-			return false;
++			return 0;
+ 		}
+ 	}
+ 
+@@ -712,7 +729,7 @@
+ 	submitted_bytes += request_size;
+ 	submitted_requests++;
+ 	request.completion = std::move(completion);
+-	return true;
++	return request_size;
+ }
+ 
+ AsyncWriteCompletionCallback
+--- a/src/include/duckdb/common/serializer/async_write_queue.hpp
++++ b/src/include/duckdb/common/serializer/async_write_queue.hpp
+@@ -82,6 +82,7 @@
+ class AsyncWriteQueue {
+ 	friend class AsyncWriteQueueTask;
+ 	friend class AsyncWriteQueueTaskGuard;
++	friend class ManagedAsyncWriteQueue;
+ 
+ public:
+ 	DUCKDB_API AsyncWriteQueue(ClientContext &client_context, AsyncWriteTarget &target);
+@@ -122,6 +123,10 @@
+ 	};
+ 
+ private:
++	//! Publish a request without scheduling work or invoking completion callbacks.
++	void Enqueue(AsyncWriteRequest &request, idx_t request_size);
++	//! Complete a request that failed before its ownership transferred to the queue.
++	[[noreturn]] void FailSubmission(AsyncWriteRequest &request, idx_t request_size);
+ 	//! Schedule pending requests until max_active_tasks is reached.
+ 	void ScheduleTasksInternal(bool force = false);
+ 	//! Return the byte budget for one task.
+@@ -281,8 +286,8 @@
+ 	//! Return how many physical bytes can be submitted to the low-level queue before refilling should pause.
+ 	idx_t SubmittedByteWindow() const;
+ 
+-	//! Move one pending positional write into a physical async request.
+-	bool TakePendingWriteRequest(AsyncWriteRequest &request, SchedulePolicy policy);
++	//! Move one pending positional write into a physical async request. Caller holds lock.
++	idx_t TakePendingWriteRequest(AsyncWriteRequest &request, SchedulePolicy policy);
+ 	//! Prepare a callback that releases submitted-byte accounting before user callbacks run.
+ 	AsyncWriteCompletionCallback CreateCompletionAccounting(const AsyncWriteCompletionCallback &user_completion);
+ 	//! Release byte accounting for one submitted physical request.

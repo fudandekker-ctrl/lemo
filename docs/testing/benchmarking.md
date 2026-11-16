@@ -138,7 +138,7 @@ python3 scripts/run_tests.py --tests shuffle_materialization --jobs 1 --build-jo
 
 ### 选配 Parquet 内部计时制品
 
-`--duckdb-parquet-diagnostics` 可用于 `prepare_dev.py`、runner 的本地准备/检查及内置 nightly 独立准备、选定 SQL trace。远端准备使用 `--nightly --prepare-only --duckdb-parquet-diagnostics`，随后以同一选项进行 `--tpcds-trace 72 --check-only` 和执行。该制品从固定 DuckDB 2.0.0 源归档应用 `patches/duckdb/0001-parquet-diagnostics.patch` 构建，独立保存原始归档、补丁/配方及实际库摘要；不改共享依赖，不与普通制品混用。普通准备仍用官方库。内部日志仅在 `CSPARK_QUERY_TRACE=1` 开启，不改变压缩参数、行组阈值、回调或执行顺序。
+`--duckdb-parquet-diagnostics` 可用于 `prepare_dev.py`、runner 的本地准备/检查及内置 nightly 独立准备、选定 SQL trace。远端准备使用 `--nightly --prepare-only --duckdb-parquet-diagnostics`，随后以同一选项进行 `--tpcds-trace 72 --check-only` 和执行。该制品从固定 DuckDB 2.0.0 源归档应用[普通制品的基础补丁](runner.md#固定-duckdb--httpfs-取消适配)，再叠加 Parquet 观测和 Shuffle 写入选项补丁，独立保存原始归档、补丁/配方及实际库摘要；不改共享依赖，不与普通制品混用。内部日志仅在 `CSPARK_QUERY_TRACE=1` 开启，不改变压缩参数、行组阈值、回调或执行顺序。
 
 每个完整 Parquet 文件的 `parquet_internal_timing` 以 `output_path` 关联 Task/Attempt/端口/桶：`buffer_ns` 为原生 ColumnDataCollection 追加（包含其分配/复制及可能的内部等待，不是纯 memcpy）；`prepare_ns` 为 PrepareRowGroup 的扫描、类型转换、统计、编码及压缩，`prepare_cpu_ns` 为同线程 CPU；`compress_ns` 为其内部 CompressPage（含压缩输出分配），已嵌套，不能重复相加。`flush_ns` 为 FlushRowGroup 的写出交接，`flush_lock_ns` 只计其显式锁获取，不代表所有队列/调度等待。CPU 与墙钟差额不直接等同锁等待。固定源码读取了 ParquetWriteSink/Combine/Finalize、PrepareRowGroup/FlushRowGroup/Flush、CompressPage；未运行 DuckDB 上游测试，不声称迁移新机制。
 

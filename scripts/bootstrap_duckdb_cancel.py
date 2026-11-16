@@ -16,6 +16,18 @@ HTTPFS_SHA256 = '59ba72ff83edabde5a2d05d9731ac01623d13fe95d3e809c84428a711fb42a1
 SOURCES = ['scripts/bootstrap_duckdb.py', 'scripts/bootstrap_duckdb_cancel.py',
            'scripts/bootstrap_provenance.py', 'patches/duckdb', 'patches/httpfs']
 
+BASE_PATCHES = {
+    'duckdb': ('0001-request-cancellation.patch', '0003-async-write-submission-order.patch'),
+    'httpfs': ('0001-request-cancellation.patch',),
+}
+
+
+def apply_base_patches(root, source, component):
+    for patch_file in BASE_PATCHES[component]:
+        subprocess.run(['patch', '--batch', '--forward', '-p1', '-i',
+                        str((root / 'patches' / component / patch_file).resolve())],
+                       cwd=source, check=True)
+
 
 def outputs(library):
     return ['duckdb.h', library, 'source/src/include', 'v2.0.0-source.tar.gz',
@@ -93,10 +105,8 @@ def prepare(root, destination, library, jobs):
         stage.mkdir()
         extract(destination / 'v2.0.0-source.tar.gz', stage / 'duckdb', 'duckdb-2.0.0/')
         extract(archive, stage / 'httpfs', 'duckdb-httpfs-' + HTTPFS_COMMIT + '/')
-        for name in ('duckdb', 'httpfs'):
-            subprocess.run(['patch', '--batch', '--forward', '-p1', '-i',
-                            str((root / 'patches' / name / '0001-request-cancellation.patch').resolve())],
-                           cwd=stage / name, check=True)
+        for name in BASE_PATCHES:
+            apply_base_patches(root, stage / name, name)
             target = work / name
             target.mkdir(parents=True, exist_ok=True)
             for source in (stage / name).rglob('*'):
