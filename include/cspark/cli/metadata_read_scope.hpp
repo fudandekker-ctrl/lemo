@@ -5,7 +5,8 @@ namespace cspark {
 class MetadataReadScope : public ExecutionLifecycle {
 public:
     virtual MetadataRead acquire(const MetadataTable &, int64_t revision, const std::string &expected_id,
-                                 std::optional<MetadataIntegerEquality> equality = {}) = 0;
+                                 std::optional<MetadataIntegerEquality> equality = {},
+                                 bool snapshot_only = false) = 0;
 };
 // Entry/transaction adapter owns identities and durable recovery. Master sees
 // only ExecutionLifecycle; Registry owns all remote drain RPCs.

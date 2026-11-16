@@ -7,7 +7,7 @@
 namespace cspark::runtime_filter {
 ExecutionPreparationFactory compile_preparation(const physical::PhysicalPlan &plan,
     const physical::LoweringResult &lowered,const std::vector<physical::RuntimeFilterCandidate> &selected,
-    const std::vector<SourceBinding> &sources) {
+    const std::vector<SourceBinding> &sources, const PartitionFileSelectors &selectors, bool row_filters) {
     std::map<uint32_t,std::set<uint32_t>> parents;
     for(const auto &stage:lowered.execution.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)
         if(input.producer)parents[stage.id].insert(input.producer->stage_id);
@@ -48,14 +48,13 @@ ExecutionPreparationFactory compile_preparation(const physical::PhysicalPlan &pl
         }
         if(!target_stage || ambiguous || depends(build->second.stage,*target_stage))continue;
         // The candidate identifies the exact business Join/key proven by the
-        // selector. If that Join already executes with this Source, leave the
-        // local filtering opportunity to DuckDB rather than add a second SEMI
-        // over the same input. Only crossing a Stage can avoid materialization.
+        // selector. In the Join Stage, a managed identity partition can avoid
+        // file reads. Row filtering there is already owned by the local Join.
         std::set<uint32_t> join_stages;
         for(const auto &trace:lowered.traces)
             if(trace.node==candidate.join)join_stages.insert(trace.stage);
         if(join_stages.size()!=1) {++ambiguous_joins;continue;}
-        if(*join_stages.begin()==*target_stage) {++local_joins;continue;}
+
         const auto stage=std::find_if(lowered.execution.stages.begin(),lowered.execution.stages.end(),
             [&](const auto &value){return value.id==*target_stage;});
         if(stage==lowered.execution.stages.end() || !stage->native_fragment)continue;
@@ -71,8 +70,50 @@ ExecutionPreparationFactory compile_preparation(const physical::PhysicalPlan &pl
             consistent=consistent && input!=variant.sources.end() && input->identity==source->proxy.identity && input->schema==source->proxy.schema;
         }
         if(!consistent)continue;
-        bindings.push_back({build->second.stage,build->second.port,candidate.build_column,*target_stage,*target_port,
-            source->output_to_source_column[candidate.source_column]});
+        const auto target_column = source->output_to_source_column[candidate.source_column];
+        Binding binding{build->second.stage,build->second.port,candidate.build_column,*target_stage,*target_port,target_column,{}};
+        if (*join_stages.begin() == *target_stage) {
+            const auto &fixed = plan.sources().at(source->source);
+            const auto selector = fixed.snapshot ? selectors.find({fixed.snapshot->table_id,fixed.snapshot->metadata_uri}) : selectors.end();
+            const bool matching_field = selector != selectors.end() && target_column < source->proxy.schema.size() &&
+                source->proxy.schema[target_column].id == selector->second.field_id &&
+                build_schema[candidate.build_column].type.kind == TypeKind::BigInt;
+            // Require this exact build port to be the ordinary broadcast input
+            // of every task whose file selection could change.
+            const bool consumes_build = matching_field && std::all_of(stage->tasks.begin(),stage->tasks.end(),[&](const auto &task) {
+                return std::any_of(task.input_ports.begin(),task.input_ports.end(),[&](const auto &port) {
+                    if (port.kind != PartitionReadKind::Broadcast || port.exchange != build->second.exchange)
+                        return false;
+                    std::set<uint32_t> producers;
+                    for (const auto index : port.inputs) {
+                        const auto &input = task.inputs.at(index);
+                        if (!input.producer || input.producer->stage_id != binding.producer_stage ||
+                            input.producer->port != binding.producer_port || input.producer->partition != 0)
+                            return false;
+                        if (input.shuffle) {
+                            const auto &read = *input.shuffle;
+                            return port.inputs.size() == 1 && read.map_begin == 0 &&
+                                read.map_end == build_stage->tasks.size() && read.bucket_end == 1;
+                        }
+                        producers.insert(input.producer->task_id);
+                    }
+                    return producers.size() == build_stage->tasks.size();
+                });
+            });
+            if (!consumes_build) {
+                if (candidate.partition_only || matching_field) capture_log([&] {
+                    LogRecord record("master","runtime_filter","DEBUG","partition_pruning_skipped");
+                    record.field("stage",*target_stage).field("producer_stage",binding.producer_stage)
+                        .field("partition_field_matches",matching_field).field("broadcast_matches",consumes_build);
+                    emit_log(std::clog,std::move(record));
+                });
+                ++local_joins;
+                continue;
+            }
+            binding.partition_files = selector->second;
+        }
+        if (!binding.partition_files && (candidate.partition_only || !row_filters)) continue;
+        bindings.push_back(std::move(binding));
         // Optional edges are also dependencies for admission, never new DAG
         // authority. Reject cycles including previously admitted filter hops.
         parents[*target_stage].insert(build->second.stage);

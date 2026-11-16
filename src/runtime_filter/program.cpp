@@ -25,7 +25,7 @@ public:
         const auto now=OptionalPreparation::Clock::now();
         auto &deadline=deadlines_[stage];
         bool missing=false;
-        for(const auto &binding:bindings_) if(binding.target_stage==stage && !read(binding.producer_stage,binding.producer_port))missing=true;
+        for(const auto &binding:bindings_) if(!binding.partition_files && binding.target_stage==stage && !read(binding.producer_stage,binding.producer_port))missing=true;
         if(!missing)return {};
         if(!deadline)deadline=now+wait_;
         return *deadline;
@@ -34,7 +34,7 @@ public:
         std::vector<ScanKeyDomain> result;
         uint64_t available=1024*1024-128;
         for(const auto &binding:bindings_) {
-            if(binding.target_stage!=stage)continue;
+            if(binding.partition_files || binding.target_stage!=stage)continue;
             auto domain=read(binding.producer_stage,binding.producer_port);
             if(!domain || binding.key_column>=domain->schema.size())continue;
             const auto bytes=envelope_bytes(*domain);
@@ -42,6 +42,19 @@ public:
             available-=bytes;
             domain->key_column=binding.key_column;domain->target_port=binding.target_port;
             domain->target_column=binding.target_column;result.push_back(std::move(*domain));
+        }
+        return result;
+    }
+    std::vector<PartitionScanInput> partition_inputs(uint32_t stage, const SelectedDomainReader &read) const override {
+        std::vector<PartitionScanInput> result;
+        for (const auto &binding : bindings_) {
+            if (!binding.partition_files || binding.target_stage != stage) continue;
+            auto domain = read(binding.producer_stage, binding.producer_port);
+            if (domain && binding.key_column < domain->schema.size()) {
+                domain->key_column = binding.key_column;
+                domain->target_port = binding.target_port;
+            } else domain.reset();
+            result.push_back({binding.producer_stage,std::move(domain),*binding.partition_files});
         }
         return result;
     }

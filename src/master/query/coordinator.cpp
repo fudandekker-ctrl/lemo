@@ -378,6 +378,7 @@ struct NetworkCoordinator::Impl {
             if(domain.blocks.empty())return {};
             return domain;
         };
+        std::set<uint32_t> versioned_scan_producers;
         auto broadcast_budget=std::make_shared<master_detail::BroadcastDescriptionBudget>();
         std::map<std::pair<uint32_t,uint32_t>, std::shared_ptr<const StageTaskBase>> task_bases;
         auto make_request_factory = [&](const PlanStage &planned) -> std::function<RemoteTask(const TaskIdentity &)> {
@@ -390,6 +391,19 @@ struct NetworkCoordinator::Impl {
                 tasks.emplace(task.id, &task);
             }
             auto scan_keys=preparation && active_plan==preparation_plan?preparation->scan_inputs(planned.id,selected_domain):std::vector<ScanKeyDomain>{};
+            std::vector<std::pair<uint32_t,std::set<std::string>>> partition_files;
+            if (preparation && active_plan == preparation_plan) {
+                for (const auto &scan : preparation->partition_inputs(planned.id,selected_domain)) {
+                    versioned_scan_producers.insert(scan.producer_stage);
+                    if (!scan.domain) continue;
+                    const auto keys = read_partition_keys(*scan.domain);
+                    if (!keys) continue;
+                    check_cancelled();
+                    auto excluded = scan.files.exclude(*keys);
+                    check_cancelled();
+                    partition_files.emplace_back(scan.domain->target_port,std::move(excluded));
+                }
+            }
             auto selected_inputs = outputs->inputs(planned.id);
             std::map<std::pair<uint32_t,uint32_t>,std::shared_ptr<const ShuffleMetadataRegistry::View>> shared_views;
             PlanShuffleDomains domains(active_plan->plan());
@@ -400,7 +414,7 @@ struct NetworkCoordinator::Impl {
                 if (!shared_views.count(key)) shared_views.emplace(key,shuffle_metadata.publish(query,domain,selected_inputs));
             }
             return [snapshot = active_plan, bases = std::move(bases), shared_views = std::move(shared_views), tracker = options.shuffle_metadata_endpoint, scan_keys=std::move(scan_keys),
-                    tasks = std::move(tasks), master_session = scheduling.master_session,
+                    partition_files = std::move(partition_files), tasks = std::move(tasks), master_session = scheduling.master_session,
                     common=std::make_shared<master_detail::StageBroadcastDescriptions>(broadcast_budget,outputs->inputs(planned.id)),
                     cancellation=result_cancellation.token(),
                     reuse=!std::any_of(planned.tasks.begin(),planned.tasks.end(),[](const auto &task) { return std::any_of(task.inputs.begin(),task.inputs.end(),[](const auto &input) { return bool(input.shuffle); }); }) && options.broadcast_metadata_reuse && options.task_definition_reuse](const TaskIdentity &identity) {
@@ -423,8 +437,27 @@ struct NetworkCoordinator::Impl {
                 auto *entry=reuse?common->prepare(task,request.spec):nullptr;
                 const auto description=entry?entry->description:nullptr;
                 request.spec.inputs.clear();
+                std::set<uint32_t> pruned_inputs;
+                for (const auto &selection : partition_files) {
+                    const auto port = std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &value) {
+                        return value.kind == PartitionReadKind::Source && value.port == selection.first;
+                    });
+                    if (port == task.input_ports.end()) continue;
+                    for (const auto index : port->inputs) {
+                        const auto &input = task.inputs.at(index);
+                        if (selection.second.count(input.uri)) pruned_inputs.insert(index);
+                    }
+                }
                 for (const auto &input : task.inputs) {
                     check_active();
+                    if (pruned_inputs.count(request.spec.inputs.size())) {
+                        // Keep the split slot typed and preserve producer and
+                        // broadcast input indices in the immutable Task base.
+                        request.spec.inputs.push_back({{},0,{},true});
+                        request.spec.inputs.back().parquet_read_schema = input.parquet_read_schema;
+                        request.files.push_back({});
+                        continue;
+                    }
                     if(description && description->covers(static_cast<uint32_t>(request.files.size()))) {
                         request.spec.inputs.push_back({});request.files.push_back({});continue;
                     }
@@ -731,6 +764,9 @@ struct NetworkCoordinator::Impl {
 
         };
         dag_callbacks.make_task_factory = make_request_factory;
+        dag_callbacks.versioned_scan_dependency = [&](uint32_t producer) {
+            return versioned_scan_producers.count(producer) != 0;
+        };
         dag_callbacks.worker_lost = [&](const SchedulingWorker &worker) {
             check_cancelled();
             std::set<uint32_t> affected;
@@ -848,7 +884,7 @@ struct NetworkCoordinator::Impl {
             local_execution_drained = true;
             if(lifecycle)lifecycle->local_drained();
             if (outputs) outputs->release();
-            for (const auto &name : {"mirror", "recovered", "final-input", "spill", "result.tmp.parquet"}) {
+            for (const auto &name : {"mirror", "recovered", "final-input", "partition-keys", "spill", "result.tmp.parquet"}) {
                 std::error_code error;
                 const auto removed=fs::remove_all(job / name, error);
                 if(!removed && !error)continue;
@@ -951,6 +987,54 @@ struct NetworkCoordinator::Impl {
         // Completion order never becomes the public partition order. The
         // attempted-hold ledger above also survives every failure/unknown reply.
         remote_result_files=std::move(ordered);return {};
+    }
+    std::optional<std::set<int64_t>> read_partition_keys(const ScanKeyDomain &domain) {
+        const auto directory = job / "partition-keys";
+        fs::create_directories(directory);
+        std::string paths;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        for (const auto &block : domain.blocks) {
+            check_cancelled();
+            if (block.empty) continue;
+            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - std::chrono::steady_clock::now()).count();
+            if (remaining <= 0) return {};
+            const auto path = directory / (remote_task_key(block.producer) + "-" +
+                output_file_name(block.port,block.partition));
+            try {
+                if (!fs::exists(path)) {
+                    NetworkClient(block.file.owner,static_cast<int>(remaining))
+                        .download(block.file.key,block.file.bytes,path,[this] { check_cancelled(); });
+                }
+            } catch (const NetworkError &) {
+                return {};
+            }
+            if (fingerprint_local_file(path,[this] { check_cancelled(); }).sha256 != block.sha256) {
+                fs::remove(path);
+                return {};
+            }
+            if (!paths.empty()) paths += ",";
+            paths += sql_string(path.string());
+        }
+        std::set<int64_t> keys;
+        if (paths.empty()) return keys;
+        DuckDBExecutor executor((directory / "spill").string());
+        const auto key = sql_identifier(domain.schema.at(domain.key_column).name);
+        try {
+            executor.query("SELECT DISTINCT CAST(" + key + " AS BIGINT) FROM read_parquet([" + paths + "]) WHERE " +
+                key + " IS NOT NULL LIMIT 10001", [&](duckdb_data_chunk chunk) {
+                    check_cancelled();
+                    const auto column = duckdb_data_chunk_get_vector(chunk,0);
+                    const auto values = static_cast<const int64_t *>(duckdb_vector_get_data(column));
+                    keys.insert(values,values + duckdb_data_chunk_get_size(chunk));
+                    return true;
+                });
+        } catch (const DuckDBQueryError &) {
+            check_cancelled();
+            return {};
+        }
+        if (keys.size() > 10000) return {};
+        return keys;
     }
     bool download_result_file(Selected &item, size_t index) {
         auto &file = item.local.outputs.at(index);

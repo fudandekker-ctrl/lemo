@@ -36,7 +36,17 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
+    master_scan = None
+    if '--master-scan' in sys.argv:
+        i = sys.argv.index('--master-scan')
+        master_scan = Path(sys.argv[i + 1]).resolve()
+        del sys.argv[i:i + 2]
     sql_only = '--sql-ddl-only' in sys.argv
+    tpcds_nightly = '--tpcds-nightly-partition' in sys.argv
+    tpcds_partition = '--tpcds-partition' in sys.argv or tpcds_nightly
+    pruning_suite = os.environ.get('CSPARK_ICEBERG_PRUNING_SF10_SOURCE') if tpcds_nightly else None
+    if tpcds_partition:
+        os.environ['CSPARK_PG_RPC_TIMEOUT_MS'] = '300000' if tpcds_nightly else '180000'
     overwrite_case = '--pg-partition-overwrite' in sys.argv
     native_crash = '--native-upload-crash' in sys.argv
     worker_restart_proof = '--auto-rewrite-worker-proof' in sys.argv
@@ -52,10 +62,23 @@ def main():
         os.environ['CSPARK_PG_RPC_TIMEOUT_MS'] = '5000'
     real_hdfs = '--real-hdfs' in sys.argv or small_case
     hdfs_mode = '--hdfs' in sys.argv or real_hdfs
-    binary, deps, module, metadata = map(lambda p: Path(p).resolve(), [a for a in sys.argv[1:] if a not in ('--hdfs', '--real-hdfs', '--sql-ddl-only', '--native-upload-crash', '--pg-partition-overwrite', '--rewrite-files', '--rewrite-partition-files', '--auto-rewrite-case', '--auto-rewrite-unsealed', '--auto-rewrite-before-handoff', '--auto-rewrite-before-begin', '--auto-rewrite-worker-proof')])
+    if master_scan and real_hdfs:
+        os.environ.setdefault('CSPARK_PG_RPC_TIMEOUT_MS', '5000')
+    binary, deps, module, metadata = map(lambda p: Path(p).resolve(), [a for a in sys.argv[1:] if a not in ('--hdfs', '--real-hdfs', '--sql-ddl-only', '--native-upload-crash', '--pg-partition-overwrite', '--rewrite-files', '--rewrite-partition-files', '--auto-rewrite-case', '--auto-rewrite-unsealed', '--auto-rewrite-before-handoff', '--auto-rewrite-before-begin', '--auto-rewrite-worker-proof', '--tpcds-partition', '--tpcds-nightly-partition')])
     root = Path(tempfile.mkdtemp(prefix='pg-iceberg-', dir=ROOT / 'runs'))
     sockets = Path(tempfile.mkdtemp(prefix='cspark-ice-', dir='/tmp'))
     frontend, store = root / 'frontend', root / 'store'
+    q55_source = os.environ.get('CSPARK_MASTER_SCAN_Q55_SOURCE') if master_scan else None
+    daily_source = os.environ.get('CSPARK_MASTER_SCAN_DAILY_SOURCE') if master_scan else None
+    assert not (q55_source and daily_source)
+    benchmark_source = daily_source or q55_source
+    benchmark_prepare = benchmark_source == 'prepare'
+    if benchmark_source:
+        benchmark_source = root if benchmark_prepare else Path(benchmark_source).resolve()
+        assert benchmark_source.parent == ROOT / 'runs' and benchmark_source.name.startswith('pg-iceberg-')
+        store = benchmark_source / 'store'
+        benchmark_dataset = Path(os.environ['CSPARK_TPCDS_SF10_DATASET']).resolve()
+    compact_source = os.environ.get('CSPARK_TPCDS_COMPACT_SOURCE') if tpcds_partition and not tpcds_nightly else None
     print('artifacts=' + str(root), flush=True)
     children, logs = [], []
     client, proxy, pg_started = None, None, False
@@ -107,9 +130,9 @@ def main():
             time.sleep(.02)
         raise AssertionError('startup timed out: ' + str(log.name))
 
-    def location(table='orders'):
+    def location(table='orders', namespace='default'):
         with sqlite3.connect(store / 'catalog.db') as db:
-            return db.execute("SELECT metadata FROM ice_tables WHERE ns='default' AND name=?", (table,)).fetchone()[0]
+            return db.execute("SELECT metadata FROM ice_tables WHERE ns=? AND name=?", (namespace, table)).fetchone()[0]
 
     def oracle():
         return Counter((r['user_id'], r['amount']) for r in
@@ -162,6 +185,25 @@ def main():
                                   new_ddl_client, faults, restart_ddl_frontend, enable_sql)
 
     try:
+        if tpcds_nightly:
+            from tpcds_managed_nightly import execute_nightly, execute_pruning_suite, prepare_nightly, prepare_pruning_suite
+            if pruning_suite:
+                experiment = prepare_pruning_suite(ROOT, root, pruning_suite)
+                if experiment['previous']:
+                    store = experiment['previous'] / 'store'
+            else:
+                experiment = prepare_nightly(ROOT, root)
+            faults['tpcds_reads'] = []
+        elif tpcds_partition:
+            from tpcds_managed_partition import TABLES, prepare, compare, prepare_compaction, compact_and_compare
+            if compact_source:
+                previous = Path(compact_source).resolve()
+                assert previous.parent == ROOT / 'runs' and previous.name.startswith('pg-iceberg-')
+                experiment = prepare_compaction(previous)
+                store = previous / 'store'
+            else:
+                experiment = prepare(root)
+            faults['tpcds_reads'] = []
         if fixture:
             wrong = dict(child_env, CSPARK_HDFS_AUTHORITY='wrong-authority')
             result = subprocess.run([str(metadata), '127.0.0.1:0', str(store)], env=wrong, capture_output=True, timeout=20)
@@ -170,7 +212,8 @@ def main():
         service, endpoint = start([metadata, '127.0.0.1:0', store], 'metadata', child_env)
         schema = root / 'schema.txt'
         schema.write_text('2 11 "user_id" 0 0 0 1 29 "amount" 1 38 6 1\n')
-        run([binary, 'metadata-create', endpoint, 'local.default.orders', 'create-orders', schema])
+        if not compact_source and (not benchmark_source or benchmark_prepare) and (not pruning_suite or not experiment['previous']):
+            run([binary, 'metadata-create', endpoint, 'local.default.orders', 'create-orders', schema])
         first = location()
         source = root / 'source.parquet'
         pq.write_table(pa.table({'user_id': pa.array([1, 2, None], pa.int64()),
@@ -263,6 +306,11 @@ def main():
             started = time.monotonic()
             started_ns = time.monotonic_ns()
             request_begin = len(fixture.requests) if fixture else 0
+            legacy_read = (master_scan and request.service == 'Metadata'
+                           and request.method == 'BeginReadTransaction' and request.message.snapshot_only
+                           and faults.pop('legacy_master_read', False))
+            if legacy_read:
+                request.message.ClearField('snapshot_only')
             try:
                 reply = forward(connection, request, timeout=30)
             finally:
@@ -295,6 +343,21 @@ def main():
             if request.service == 'Metadata' and request.method == 'BeginReadTransaction' and faults['drop_read_begin']:
                 faults['drop_read_begin'] = False
                 context.abort(grpc.StatusCode.UNAVAILABLE, 'lost successful read acquisition response')
+            if master_scan and request.service == 'Metadata' and request.method == 'BeginReadTransaction':
+                if legacy_read:
+                    assert not reply.pinned_iceberg_uuid and len(reply.files) == 3
+                if request.message.snapshot_only:
+                    assert reply.pinned_iceberg_uuid and not reply.files
+                    if benchmark_source:
+                        if daily_source:
+                            faults.setdefault('daily_reads', []).append((request.message.table.name, reply))
+                        else:
+                            faults.setdefault('q55_reads', []).append(reply)
+                    if gate := faults.pop('hold_snapshot', None):
+                        entered, release = gate
+                        faults['pinned_reply'] = reply
+                        entered.set()
+                        assert release.wait(25), 'fixed snapshot gate timed out'
             if read_end and faults['drop_read_end']:
                 faults['drop_read_end'] = False
                 context.abort(grpc.StatusCode.UNAVAILABLE, 'lost successful read end response')
@@ -303,6 +366,13 @@ def main():
                 acknowledged_commits.add(operation)
             if request.service == 'Metadata' and request.method == 'BeginReadTransaction' and 'scan_counts' in faults:
                 faults['scan_counts'].append((request.message.HasField('integer_equality'), len(reply.files)))
+            if request.service == 'Metadata' and request.method == 'BeginReadTransaction' and tpcds_partition:
+                faults['tpcds_reads'].append({
+                    'table': request.message.table.name,
+                    'integer_equality': request.message.HasField('integer_equality'),
+                    'paths': list(reply.files),
+                    'snapshot': reply.snapshot,
+                })
             if request.service == 'Metadata' and request.method == 'RegisterAttemptUploads' and 'upload_intents' in faults:
                 faults['upload_intents'][request.message.root] = request.message.worker
             if is_commit and faults.get('disconnect_on_commit'):
@@ -351,14 +421,56 @@ def main():
         if sql_only:
             run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'sql_created', 'sql-created-namespace'])
             coordinator_args += ['--managed-namespace', 'created=local.sql_created']
-        master, master_ep = start(coordinator_args, 'coordinator')
+        if tpcds_partition:
+            if not compact_source and (not pruning_suite or not experiment['previous']):
+                run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'tpcds', 'tpcds-namespace'])
+            coordinator_args += ['--managed-namespace', 'bench=local.tpcds']
+            for name, paths in experiment['sources'].items():
+                for path in paths:
+                    coordinator_args += ['--shared-table', f'{name}={path}']
+        if tpcds_nightly:
+            coordinator_args += ['--aqe', 'on', '--task-timeout-ms', '300000', '--admission-timeout-ms', '300000']
+        if pruning_suite:
+            coordinator_args += ['--iceberg-partition-pruning', experiment['mode']]
+        if master_scan:
+            coordinator_args += ['--managed-iceberg-scan', 'master', '--extensions', master_scan]
+            if not benchmark_source and not tpcds_nightly:
+                coordinator_args += ['--managed-namespace', 'prune=local.default']
+        if benchmark_source:
+            from metadata_master_scan_cases import DAILY_QUERIES, prepare_daily, prepare_q55_daily
+            daily_case = DAILY_QUERIES[os.environ.get('CSPARK_MASTER_SCAN_DAILY_QUERY', 'q56')] if daily_source else None
+            dimensions = daily_case.dimensions if daily_case else ('date_dim', 'item')
+            if benchmark_prepare:
+                run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'tpcds', 'tpcds-namespace'])
+                if daily_source:
+                    sources = prepare_daily(ROOT, root, benchmark_dataset, daily_case)
+                else:
+                    prepare_q55_daily(ROOT, root, benchmark_dataset)
+                    sources = {'q55_sales': root / 'q55-sales.parquet'}
+                for name, path in sources.items():
+                    coordinator_args += ['--shared-table', f'{name}={path}']
+            coordinator_args += ['--iceberg-partition-pruning', os.environ['CSPARK_ICEBERG_PRUNING_BENCHMARK']]
+            coordinator_args += ['--managed-namespace', 'bench=local.tpcds', '--aqe', 'on',
+                                 '--task-timeout-ms', '300000', '--admission-timeout-ms', '300000']
+            for dimension in dimensions:
+                for path in sorted((benchmark_dataset / dimension).glob('*.parquet')):
+                    coordinator_args += ['--shared-table', f'{dimension}={path}']
+        master, master_ep = start(coordinator_args, 'coordinator',
+                                  dict(child_env, CSPARK_QUERY_TRACE='1') if master_scan else None)
         workers, worker_endpoints = [], []
         worker_env = dict(child_env, CSPARK_WORKER_SLOTS='10' if use_default_auto_budget else '1',
                           CSPARK_HDFS_USER='worker-reader')
         if native_crash:
             worker_env.update(CSPARK_HDFS_TABLE_WRITE='native',
                               CSPARK_HDFS_RPC_ENDPOINT=f'{fixture.host}:{fixture.ports[0]}')
-        for n in range(1 if small_case else 2):
+        if tpcds_partition:
+            worker_env.update(CSPARK_WORKER_THREADS='2', CSPARK_WORKER_MEMORY_BYTES=str(1024**3))
+        if tpcds_nightly or benchmark_source:
+            worker_env['CSPARK_WORKER_THREADS'] = '2'
+            worker_env.update(CSPARK_WORKER_SLOTS='2', CSPARK_WORKER_MEMORY_BYTES=str(3 * 1024**3))
+        if benchmark_source or pruning_suite:
+            worker_env['CSPARK_QUERY_TRACE'] = '1'
+        for n in range(1 if small_case or (tpcds_partition and not tpcds_nightly) else 2):
             worker, worker_endpoint = start([binary, 'join-worker', master_ep, '127.0.0.1:0', root / f'worker-{n}'],
                   'worker', worker_env)
             workers.append(worker)
@@ -377,6 +489,62 @@ def main():
                  '--schema', 'business', '--relation', name, '--source', bound_source])
         client = TaggedClient(sockets / '.s.PGSQL.55442')
         client.socket.settimeout(30)
+        if master_scan and not tpcds_nightly:
+            from metadata_master_scan_cases import exercise, load_daily, q55, q55_daily, run_daily
+            if daily_source:
+                def bind(name, schema_name, source_name):
+                    run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'bind', frontend,
+                         '--schema', schema_name, '--relation', name, '--source', source_name])
+                for dimension in dimensions:
+                    bind(dimension, 'business', dimension)
+                if benchmark_prepare:
+                    for name in sources:
+                        bind(name, 'business', name)
+                    load_daily(ROOT, root, daily_case, query, reads_drained, location)
+                else:
+                    for name in daily_case.facts:
+                        bind(name, 'bench', f'managed:bench:{name}')
+                run_daily(root, benchmark_source, benchmark_dataset, daily_case, client, query, reads_drained, location, faults)
+            elif benchmark_source:
+                if benchmark_prepare:
+                    from metadata_master_scan_cases import load_q55_daily
+                    run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'bind', frontend,
+                         '--schema', 'business', '--relation', 'q55_sales', '--source', 'q55_sales'])
+                    load_q55_daily(ROOT, root, query, reads_drained, location)
+                bindings = [('date_dim', 'business', 'date_dim'), ('item', 'business', 'item')]
+                if not benchmark_prepare:
+                    bindings.append(('store_sales', 'bench', 'managed:bench:store_sales'))
+                for name, schema_name, source_name in bindings:
+                    run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'bind', frontend,
+                         '--schema', schema_name, '--relation', name, '--source', source_name])
+                if (benchmark_source / 'q55-daily-fixture.json').is_file():
+                    q55_daily(root, benchmark_source, benchmark_dataset, client, query, reads_drained, location, faults)
+                else:
+                    q55(root, benchmark_source, benchmark_dataset, client, query, reads_drained, location, faults)
+            else:
+                exercise(root, endpoint, new_ddl_client, query, reads_drained, location, object_path, faults)
+            return
+        if tpcds_nightly:
+            client.socket.settimeout(360)
+            if pruning_suite:
+                execute_pruning_suite(root, experiment, client, query, reads_drained, faults['tpcds_reads'], location)
+            else:
+                execute_nightly(root, experiment, client, query, reads_drained, faults['tpcds_reads'], location)
+            return
+        if tpcds_partition:
+            client.socket.settimeout(180)
+            for name in experiment['sources']:
+                run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'bind', frontend,
+                     '--schema', 'business', '--relation', name, '--source', name])
+            if compact_source:
+                for name in TABLES:
+                    run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'bind', frontend,
+                         '--schema', 'bench', '--relation', name, '--source', 'managed:bench:' + name])
+                compact_and_compare(root, experiment, query, reads_drained, faults['tpcds_reads'],
+                                    location, run, binary, master_ep, getpass.getuser())
+            else:
+                compare(root, experiment, query, reads_drained, faults['tpcds_reads'], location)
+            return
         if auto_rewrite_case:
             from test_iceberg_partition_overwrite_hdfs import rpc as tm
             table = dict(catalog='local', ns='default', name='native_crash')

@@ -2,6 +2,7 @@
 #include "cspark/storage/storage.hpp"
 #include "cspark/table/table.hpp"
 #include "cspark/executor/executor.hpp"
+#include "cspark/common/startup_trace.hpp"
 #include <algorithm>
 #include <charconv>
 #include <fstream>
@@ -24,6 +25,25 @@ int64_t integer(const std::string &value) {
     require(result.ec == std::errc{} && result.ptr == value.data() + value.size() && number >= 0, "invalid metadata integer");
     return number;
 }
+// Iceberg LONG partition bounds are signed 64-bit little-endian values.
+std::optional<int64_t> partition_bound(const std::string &hex) {
+    if (hex.size() != 16) return std::nullopt;
+    uint64_t bits = 0;
+    for (size_t byte = 0; byte < 8; ++byte) {
+        unsigned value = 0;
+        const auto start = hex.data() + byte * 2;
+        const auto end = start + 2;
+        const auto result = std::from_chars(start, end, value, 16);
+        if (result.ec != std::errc{} || result.ptr != end) return std::nullopt;
+        bits |= uint64_t(value) << (byte * 8);
+    }
+    if (bits <= INT64_MAX) return static_cast<int64_t>(bits);
+    return -1 - static_cast<int64_t>(UINT64_MAX - bits);
+}
+struct IdentityPartition {
+    int64_t spec_id;
+    const std::set<int64_t> *keys;
+};
 DataType iceberg_type(std::string type) {
     if (type == "int") return {TypeKind::Integer};
     if (type == "date") return {TypeKind::Date};
@@ -87,6 +107,17 @@ std::string S3FileIO::read_metadata(const std::string &uri) const {
 }
 IcebergTableFormat::IcebergTableFormat(fs::path extensions) : extension_directory_(fs::absolute(extensions).lexically_normal()) {}
 PlannedScan IcebergTableFormat::plan(const CatalogSnapshot &snapshot, const FileIO &io) const {
+    return plan_impl(snapshot, io, std::nullopt, {}, false);
+}
+PlannedScan IcebergTableFormat::plan_pinned(const CatalogSnapshot &snapshot, int64_t snapshot_id,
+                                          const FileIO &io, const IcebergPartitionKeys &keys,
+                                          bool retain_partition_values) const {
+    require(snapshot_id >= 0, "invalid pinned snapshot ID");
+    return plan_impl(snapshot, io, snapshot_id, keys, retain_partition_values);
+}
+PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const FileIO &io,
+                                        std::optional<int64_t> pinned_snapshot,
+                                        const IcebergPartitionKeys &keys, bool retain_partition_values) const {
     require(snapshot.revision > 0 && !snapshot.table_id.empty(), "invalid Catalog snapshot");
     validate_schema(snapshot.schema);
     const auto metadata = io.read_metadata(snapshot.metadata_uri);
@@ -98,16 +129,25 @@ PlannedScan IcebergTableFormat::plan(const CatalogSnapshot &snapshot, const File
     io.configure(executor);
     executor.query("CREATE TEMP TABLE metadata AS SELECT " + sql_string(metadata) + "::JSON AS doc");
     PlannedScan result; result.catalog_snapshot = snapshot;
+    std::string managed_root;
     executor.query("SELECT json_extract_string(doc,'$.\"format-version\"'), json_extract_string(doc,'$.\"table-uuid\"'), "
                    "COALESCE(json_extract_string(doc,'$.\"current-snapshot-id\"'),'0'), "
-                   "CAST(COALESCE(json_array_length(doc,'$.snapshots'),0) AS VARCHAR) FROM metadata", [&](duckdb_data_chunk chunk) {
+                   "CAST(COALESCE(json_array_length(doc,'$.snapshots'),0) AS VARCHAR), "
+                   "json_extract_string(doc,'$.location') FROM metadata", [&](duckdb_data_chunk chunk) {
         require(text(chunk, 0, 0) == "2", "only Iceberg v2 is supported");
         require(text(chunk, 1, 0) == snapshot.table_id, "table UUID differs from Catalog identity");
         const auto id = text(chunk, 2, 0);
         result.table_snapshot_id = id == "-1" ? 0 : integer(id);
         require(result.table_snapshot_id > 0 || integer(text(chunk, 3, 0)) == 0, "missing current snapshot with nonempty history");
+        if (pinned_snapshot) {
+            managed_root = io.canonical_uri(text(chunk, 4, 0));
+            require(io.canonical_uri(snapshot.metadata_uri).rfind(managed_root + "/metadata/", 0) == 0,
+                    "pinned metadata outside managed table location");
+        }
         return true;
     });
+    require(!pinned_snapshot || result.table_snapshot_id == *pinned_snapshot,
+            "Iceberg snapshot differs from pinned read");
     Schema schema;
     executor.query("SELECT json_extract_string(f.value,'$.id'), json_extract_string(f.value,'$.name'), "
         "json_extract_string(f.value,'$.type'), json_extract_string(f.value,'$.required') "
@@ -122,9 +162,44 @@ PlannedScan IcebergTableFormat::plan(const CatalogSnapshot &snapshot, const File
             return true;
         });
     require(schema == snapshot.schema, "Iceberg schema differs from Catalog schema");
+    std::optional<IdentityPartition> partition;
+    if (pinned_snapshot && (retain_partition_values || !keys.empty())) {
+        executor.query("SELECT json_extract_string(s.value,'$.\"spec-id\"'), "
+                       "json_extract_string(s.value,'$.fields[0].\"source-id\"') "
+                       "FROM metadata, json_each(doc,'$.\"partition-specs\"') s "
+                       "WHERE json_array_length(doc,'$.\"partition-specs\"')=1 "
+                       "AND json_array_length(s.value,'$.fields')=1 "
+                       "AND json_extract_string(s.value,'$.fields[0].transform')='identity'",
+            [&](duckdb_data_chunk chunk) {
+                if (!duckdb_data_chunk_get_size(chunk)) return true;
+                const auto id = integer(text(chunk, 1, 0));
+                const auto field = std::find_if(schema.begin(), schema.end(), [&](const auto &column) {
+                    return column.id == id && column.type.kind == TypeKind::BigInt;
+                });
+                if (field != schema.end()) {
+                    result.integer_identity_partition = field->id;
+                    const auto values = keys.find(field->id);
+                    partition.emplace(IdentityPartition{integer(text(chunk, 0, 0)),
+                        values == keys.end() ? nullptr : &values->second});
+                }
+                return true;
+            });
+    }
     // Resolve every metadata edge through FileIO; never let an extension bypass
     // its URI mapping by recursively opening paths from the pinned JSON.
-    std::vector<std::string> manifests;
+    const auto metadata_edge = [&](const std::string &uri) {
+        auto path = io.canonical_uri(uri);
+        if (pinned_snapshot) {
+            require(path.rfind(managed_root + "/metadata/", 0) == 0, "manifest outside managed table");
+            if (path.front() == '/') {
+                require(!fs::is_symlink(path) && fs::weakly_canonical(fs::path(path).parent_path()).string()
+                        == fs::path(path).parent_path().string(), "invalid local managed manifest");
+            }
+        }
+        return path;
+    };
+    const auto *static_keys = partition ? partition->keys : nullptr;
+    std::vector<std::pair<std::string, bool>> manifests;
     std::set<std::string> manifest_seen;
     if (result.table_snapshot_id > 0) {
         std::string list;
@@ -132,17 +207,31 @@ PlannedScan IcebergTableFormat::plan(const CatalogSnapshot &snapshot, const File
             "WHERE json_extract_string(s.value,'$.\"snapshot-id\"')=" + sql_string(std::to_string(result.table_snapshot_id)),
             [&](duckdb_data_chunk chunk) {
                 require(list.empty() && duckdb_data_chunk_get_size(chunk) == 1, "ambiguous current snapshot");
-                list = io.canonical_uri(text(chunk, 0, 0)); return true;
+                list = metadata_edge(text(chunk, 0, 0)); return true;
             });
         require(!list.empty(), "current snapshot missing manifest list");
-        executor.query("SELECT manifest_path,CAST(content AS VARCHAR) FROM read_avro(" +
+        executor.query("SELECT manifest_path,CAST(content AS VARCHAR)" +
+            std::string(partition ? ",CAST(partition_spec_id AS VARCHAR)" : "") +
+            (static_keys ? ",coalesce(hex((partitions[1]).lower_bound),''),"
+                "coalesce(hex((partitions[1]).upper_bound),'')" : "") +
+            " FROM read_avro(" +
             sql_string(io.scan_location(list)) + ")", [&](duckdb_data_chunk chunk) {
                 for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {
                     require(text(chunk, 1, row) == "0", "delete manifests are not supported");
                     const auto manifest = io.canonical_uri(text(chunk, 0, row));
                     require(manifest_seen.insert(manifest).second, "duplicate manifest");
-                    require(manifests.size() < 10000, "too many manifests");
-                    manifests.push_back(manifest);
+                    require(manifest_seen.size() <= 10000, "too many manifests");
+                    const bool matching_spec = partition && integer(text(chunk, 2, row)) == partition->spec_id;
+                    if (matching_spec && static_keys) {
+                        if (static_keys->empty()) continue;
+                        const auto lower = partition_bound(text(chunk, 3, row));
+                        const auto upper = partition_bound(text(chunk, 4, row));
+                        if (lower && upper && *lower <= *upper) {
+                            const auto first = static_keys->lower_bound(*lower);
+                            if (first == static_keys->end() || *first > *upper) continue;
+                        }
+                    }
+                    manifests.emplace_back(metadata_edge(manifest), matching_spec);
                 }
                 return true;
             });
@@ -150,9 +239,15 @@ PlannedScan IcebergTableFormat::plan(const CatalogSnapshot &snapshot, const File
     std::set<std::string> unique;
     std::vector<std::string> identities;
     size_t entries = 0;
-    for (const auto &manifest : manifests) {
+    for (const auto &entry : manifests) {
+        const auto &manifest = entry.first;
+        const bool matching_spec = entry.second;
         executor.query("SELECT CAST(status AS VARCHAR),CAST(data_file.content AS VARCHAR),"
-            "data_file.file_path,data_file.file_format FROM read_avro(" + sql_string(io.scan_location(manifest)) + ")",
+            "data_file.file_path,upper(data_file.file_format)" +
+            std::string(pinned_snapshot ? ",CAST(data_file.file_size_in_bytes AS VARCHAR)" : "") +
+            (matching_spec ? ",data_file.partition IS NULL,"
+                "CAST(struct_extract_at(data_file.partition,1) AS BIGINT)" : "") +
+            " FROM read_avro(" + sql_string(io.scan_location(manifest)) + ")",
             [&](duckdb_data_chunk chunk) {
                 for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {
                     require(++entries <= 100000, "too many manifest entries");
@@ -161,8 +256,32 @@ PlannedScan IcebergTableFormat::plan(const CatalogSnapshot &snapshot, const File
                     if (status == "2") continue;
                     require(text(chunk, 1, row) == "0", "delete files are not supported");
                     require(text(chunk, 3, row) == "PARQUET", "only Parquet data files supported");
+                    bool known_partition = false;
+                    std::optional<int64_t> partition_value;
+                    if (matching_spec) {
+                        const auto missing = duckdb_data_chunk_get_vector(chunk, 5);
+                        known_partition = !static_cast<const bool *>(duckdb_vector_get_data(missing))[row];
+                        if (known_partition) {
+                            const auto value = duckdb_data_chunk_get_vector(chunk, 6);
+                            const auto validity = duckdb_vector_get_validity(value);
+                            if (!validity || duckdb_validity_row_is_valid(validity,row))
+                                partition_value = static_cast<const int64_t *>(duckdb_vector_get_data(value))[row];
+                            if (static_keys && (!partition_value || !static_keys->count(*partition_value))) continue;
+                        }
+                    }
                     const auto identity = io.canonical_uri(text(chunk, 2, row));
+                    if (retain_partition_values && known_partition)
+                        result.file_partition_values.emplace(identity.front() == '/' ? "file://" + identity : identity,
+                                                             partition_value);
                     require(unique.insert(identity).second, "duplicate live data file");
+                    if (pinned_snapshot) {
+                        require(identity.rfind(managed_root + "/data/", 0) == 0, "data file outside managed table");
+                        TableStatistics statistics;
+                        statistics.data_bytes = integer(text(chunk, 4, row));
+                        statistics.rows_known = false;
+                        require(statistics.data_bytes > 0, "invalid Iceberg data file size");
+                        result.table.file_statistics.emplace(identity, std::move(statistics));
+                    }
                     identities.push_back(identity);
                     if (identity.rfind("s3://", 0) == 0 || identity.rfind("hdfs://", 0) == 0) {
                         validate_object_uri(identity);
@@ -174,6 +293,17 @@ PlannedScan IcebergTableFormat::plan(const CatalogSnapshot &snapshot, const File
             });
     }
     result.table.empty_source = identities.empty();
+    result.table.schema = schema;
+    result.table.snapshot = SourceSnapshot{snapshot.table_id, snapshot.revision, snapshot.metadata_uri, result.table_snapshot_id};
+    if (pinned_snapshot) {
+        log_planning_decision("planning", "iceberg_partition_pruning", [&](LogRecord &record) {
+            record.field("source", snapshot.name).field("applied", uint64_t(bool(static_keys)))
+                .field("manifest_count", uint64_t(manifest_seen.size())).field("manifests_read", uint64_t(manifests.size()))
+                .field("files_selected", uint64_t(identities.size()));
+        });
+        result.table.parquet_read_schema = schema;
+        return result;
+    }
     result.table.statistics = TableStatistics{};
     uint64_t remaining_groups = 10000;
     for (const auto &identity : identities) {
@@ -210,8 +340,6 @@ PlannedScan IcebergTableFormat::plan(const CatalogSnapshot &snapshot, const File
         });
         require(ordinal == schema.size(), "Parquet field count mismatch");
     }
-    result.table.schema = schema;
-    result.table.snapshot = SourceSnapshot{snapshot.table_id, snapshot.revision, snapshot.metadata_uri, result.table_snapshot_id};
     return result;
 }
 ScanPlanner::ScanPlanner(CatalogClient &catalog, const TableFormat &format, const FileIO &io)

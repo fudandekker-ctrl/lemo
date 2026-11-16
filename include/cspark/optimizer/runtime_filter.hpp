@@ -15,6 +15,7 @@ struct RuntimeFilterOptions {
     // Native owner reports an effective business predicate, not expression
     // structure. Missing evidence conservatively disables candidate admission.
     std::function<bool(const PhysicalNode &)> build_has_filter;
+    std::function<bool(const FixedSource &, uint32_t)> partition_target;
 };
 // The native owner proves expression safety through each opaque local region.
 // Policy code cannot inspect or reconstruct the engine's expression graph.

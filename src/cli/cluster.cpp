@@ -47,6 +47,62 @@ void wait_for_stop() {
     while (!stopped) std::this_thread::sleep_for(std::chrono::milliseconds(100));
 }
 void require(bool ok,const std::string &message) { if (!ok) throw std::invalid_argument(message); }
+std::optional<std::pair<cspark::Expression, int64_t>> bigint_equality(const cspark::Expression &filter) {
+    using cspark::ExpressionKind;
+    using cspark::TypeKind;
+    if (!filter || filter->kind != ExpressionKind::Compare || filter->name != "=" ||
+        filter->children.size() != 2) return {};
+    auto column = filter->children[0];
+    auto value = filter->children[1];
+    if (value->kind == ExpressionKind::Column) std::swap(column, value);
+    if (value->kind == ExpressionKind::Cast && value->type.kind == TypeKind::BigInt &&
+        value->children.size() == 1) value = value->children.front();
+    if (column->kind != ExpressionKind::Column || column->type.kind != TypeKind::BigInt ||
+        value->kind != ExpressionKind::Integer ||
+        (value->type.kind != TypeKind::BigInt && value->type.kind != TypeKind::Integer &&
+         value->type.kind != TypeKind::SmallInt)) return {};
+    return std::make_pair(column, value->integer);
+}
+
+std::map<std::string, cspark::IcebergPartitionKeys> scan_equalities(const cspark::NativeQuery &plan) {
+    using namespace cspark;
+    std::map<std::string, IcebergPartitionKeys> result;
+    const auto *relations = bound_relations(plan);
+    if (!relations || plan.native_blocks.size() != 1 || plan.native_root != 1) return result;
+    const auto &block = plan.native_blocks.front();
+    if (block.kind != NativeQueryKind::Select || !block.subqueries.empty() ||
+        std::any_of(block.joins.begin(), block.joins.end(), [](const auto &join) {
+            return join.kind != NativeJoinKind::Inner;
+        })) return result;
+    std::map<std::string, size_t> occurrences;
+    for (const auto &relation : *relations) ++occurrences[relation.table];
+    std::map<uint32_t, size_t> inputs;
+    for (const auto &input : block.inputs) if (input.source) ++inputs[input.source];
+    const auto collect = [&](const auto &self, const Expression &filter) -> void {
+        if (filter && filter->kind == ExpressionKind::And) {
+            for (const auto &child : filter->children) self(self, child);
+            return;
+        }
+        const auto equality = bigint_equality(filter);
+        if (!equality) return;
+        const auto &[column, value] = *equality;
+        if (column->relation_id == 0 || column->relation_id > block.inputs.size()) return;
+        const auto &input = block.inputs[column->relation_id - 1];
+        if (input.kind != NativeQueryInputKind::Existing || input.query || input.source == 0 ||
+            input.source > relations->size() || inputs.at(input.source) != 1) return;
+        const auto &relation = relations->at(input.source - 1);
+        // Fixed descriptors are shared per registered name. An occurrence-local
+        // predicate must never narrow another occurrence of the same table.
+        if (!relation.definition.snapshot || occurrences.at(relation.table) != 1) return;
+        for (const auto &field : relation.definition.schema)
+            if (field.id == column->column_id && field.name == column->name && field.type == column->type)
+                result[relation.table].try_emplace(field.id, std::set<int64_t>{value});
+    };
+    collect(collect, block.filter);
+    for (const auto &join : block.joins) collect(collect, join.condition);
+    return result;
+}
+
 cspark::Endpoint bind_endpoint(const std::string &s) {
     if (s.size()>2 && s.substr(s.size()-2)==":0") {
         auto endpoint=cspark::Endpoint::parse(s.substr(0,s.size()-1)+"1"); endpoint.port=0; return endpoint;
@@ -245,7 +301,8 @@ bool run_cluster_cli(int argc,char **argv) {
         uint64_t non_equi_broadcast_max_rows=cspark::NativePlanningOptions{}.non_equi_broadcast_max_rows;
         cspark::TableCatalog tables;std::map<std::string,std::string> catalog_tables,managed_namespaces;
         std::map<std::string,std::vector<std::string>> object_tables;
-        std::optional<cspark::Endpoint> catalog_endpoint;bool iceberg_metadata=false;
+        std::optional<cspark::Endpoint> catalog_endpoint;bool iceberg_metadata=false, master_iceberg_scan=false;
+        bool iceberg_partition_pruning=true;
         std::set<std::string> internal_tables;fs::path internal_warehouse;
         fs::path extensions=".deps/duckdb_extensions";cspark::QueryConsumptionOptions consumption;std::set<std::string> roles;
         AutoRewriteConfig auto_rewrite;
@@ -348,6 +405,14 @@ bool run_cluster_cli(int argc,char **argv) {
                 require(!catalog_endpoint, "choose exactly one --catalog or --metadata endpoint");
                 catalog_endpoint=cspark::Endpoint::parse(value);iceberg_metadata=option=="--metadata";
             }
+            else if(option=="--managed-iceberg-scan") {
+                require(value=="master" || value=="metadata","--managed-iceberg-scan requires master|metadata");
+                master_iceberg_scan=value=="master";
+            }
+            else if(option=="--iceberg-partition-pruning") {
+                require(value=="on" || value=="off","--iceberg-partition-pruning requires on|off");
+                iceberg_partition_pruning=value=="on";
+            }
             else if(option=="--internal-warehouse")internal_warehouse=fs::absolute(value).lexically_normal();
             else if(option=="--extensions")extensions=fs::absolute(value);
             else if(option=="--broadcast-metadata-reuse") {
@@ -405,6 +470,11 @@ bool run_cluster_cli(int argc,char **argv) {
         if(roles.empty())roles.insert("postgres");
         require(!tables.empty() || !catalog_tables.empty() || !object_tables.empty() || !managed_namespaces.empty(),"missing registered sources");
         require(catalog_tables.empty() || bool(catalog_endpoint),"Catalog tables require --catalog");
+        if (master_iceberg_scan) {
+            require(iceberg_metadata, "--managed-iceberg-scan master requires --metadata");
+            require(fs::is_regular_file(extensions / "avro.duckdb_extension"),
+                    "--managed-iceberg-scan master requires the Avro extension");
+        }
         require(internal_tables.empty() || iceberg_metadata || !internal_warehouse.empty(),"legacy internal tables require --catalog and --internal-warehouse");
         std::shared_ptr<cspark::InternalTransactionCleanup> transaction_cleanup;
         if (!internal_tables.empty() && !iceberg_metadata) transaction_cleanup = std::make_shared<cspark::InternalTransactionCleanup>(*catalog_endpoint, internal_warehouse);
@@ -484,7 +554,8 @@ bool run_cluster_cli(int argc,char **argv) {
         };
         enum class SourceAccess { Describe, Read };
         const auto resolve=[tables,catalog_tables,catalog_endpoint,extensions,iceberg_metadata,internal_tables,managed_target](const std::string &name,const std::optional<cspark::SourceSnapshot> &snapshot,SourceAccess access,const std::shared_ptr<cspark::MetadataReadScope> &scope = {},
-            std::optional<cspark::MetadataIntegerEquality> equality = {}) {
+            std::optional<cspark::MetadataIntegerEquality> equality = {}, bool snapshot_only = false,
+            const cspark::IcebergPartitionKeys &partitions = {}, cspark::PartitionFileSelectors *selectors = nullptr) {
             const auto revision=snapshot?std::optional<int64_t>(snapshot->catalog_revision):std::nullopt;
             const auto local=tables.find(name);
             if(local!=tables.end()){require(!revision,"local source cannot have Catalog revision");return local->second;}
@@ -500,12 +571,47 @@ bool run_cluster_cli(int argc,char **argv) {
                     result.snapshot=cspark::SourceSnapshot{description.table_id,description.revision,description.metadata,description.snapshot};return result;
                 }
                 require(bool(scope),"missing execution read scope");
-                auto read=scope->acquire(id,revision.value_or(0),snapshot?snapshot->table_id:client.describe_table(id).table_id,equality);cspark::TableDefinition result;result.schema=read.schema;result.parquet_read_schema=read.schema;result.empty_source=read.files.empty();
+                const auto read=scope->acquire(id,revision.value_or(0),snapshot?snapshot->table_id:client.describe_table(id).table_id,
+                                              equality,snapshot_only);
+                const cspark::SourceSnapshot fixed{read.table_id,read.revision,read.metadata,read.snapshot};
+                if (!read.pinned_iceberg_uuid.empty()) {
+                    cspark::StartupTrace timing("master","query.managed_manifest");
+                    require(snapshot_only && read.files.empty(),"unexpected snapshot-only metadata reply");
+                    const cspark::CatalogSnapshot manifest{read.pinned_iceberg_uuid,name,read.revision,read.metadata,read.schema};
+                    const cspark::IcebergTableFormat format(extensions);
+                    std::unique_ptr<cspark::FileIO> io;
+                    if (read.metadata.rfind("hdfs://",0)==0) {
+                        const auto env=[](const char *key){const auto value=std::getenv(key);return std::string(value?value:"");};
+                        io=std::make_unique<cspark::HdfsFileIO>(env("CSPARK_HDFS_ENDPOINT"),env("CSPARK_HDFS_AUTHORITY"),env("CSPARK_HDFS_USER"));
+                    } else io=std::make_unique<cspark::LocalFileIO>();
+                    auto scan=format.plan_pinned(manifest,read.snapshot,*io,partitions,bool(selectors));
+                    if (selectors && scan.integer_identity_partition && !scan.file_partition_values.empty()) {
+                        using PartitionValues = decltype(scan.file_partition_values);
+                        auto values = std::make_shared<const PartitionValues>(std::move(scan.file_partition_values));
+                        const auto file_count = scan.table.files.size() + scan.table.object_uris.size();
+                        selectors->insert_or_assign(std::make_pair(read.table_id,read.metadata),
+                            cspark::PartitionFileSelector{*scan.integer_identity_partition,
+                            [name,values=std::move(values),file_count](const std::set<int64_t> &keys) {
+                                std::set<std::string> excluded;
+                                for (const auto &[file,value] : *values)
+                                    if (!value || !keys.count(*value)) excluded.insert(file);
+                                cspark::log_planning_decision("planning","iceberg_partition_pruning",[&](auto &record) {
+                                    record.field("source",name).field("phase","dispatch").field("applied",uint64_t(1))
+                                        .field("manifests_read",uint64_t(0)).field("files_selected",file_count-excluded.size());
+                                });
+                                return excluded;
+                            }});
+                    }
+                    auto result=std::move(scan.table);
+                    result.snapshot=fixed;
+                    return result;
+                }
+                cspark::TableDefinition result;result.schema=read.schema;result.parquet_read_schema=read.schema;result.empty_source=read.files.empty();
                 for(const auto &file:read.files) {
                     if (file.rfind("hdfs://",0)==0) result.object_uris.push_back(file);
                     else result.files.emplace_back(file);
                 }
-                result.snapshot=cspark::SourceSnapshot{read.table_id,read.revision,read.metadata,read.snapshot};return result;
+                result.snapshot=fixed;return result;
             }
             cspark::CatalogClient catalog(*catalog_endpoint);cspark::LocalFileIO io;cspark::IcebergTableFormat format(extensions);
             return cspark::ScanPlanner(catalog,format,io).plan(remote->second,revision).table;
@@ -513,13 +619,16 @@ bool run_cluster_cli(int argc,char **argv) {
         std::vector<cspark::ClusterCatalogSource> source_catalogs;
         if(iceberg_metadata)for(const auto &entry:catalog_tables)
             source_catalogs.push_back({entry.first,catalog_endpoint->str(),entry.second});
-        const auto fixed_sources = [resolve,authorize](const cspark::NativeQuery &plan,const std::string &principal,SourceAccess access,const cspark::PlanningCheck &check_cancelled = {},const std::shared_ptr<cspark::MetadataReadScope> &scope = {},
-            std::optional<cspark::MetadataIntegerEquality> delete_equality = {}) {
+        const auto fixed_sources = [resolve,authorize,iceberg_partition_pruning](const cspark::NativeQuery &plan,const std::string &principal,SourceAccess access,const cspark::PlanningCheck &check_cancelled = {},const std::shared_ptr<cspark::MetadataReadScope> &scope = {},
+            std::optional<cspark::MetadataIntegerEquality> delete_equality = {}, bool master_scan = false, cspark::PartitionFileSelectors *selectors = nullptr) {
                 if(check_cancelled)check_cancelled();
                 authorize(principal);
                 auto equality = delete_equality;
+                const auto per_source = master_scan && iceberg_partition_pruning ? scan_equalities(plan) :
+                    std::map<std::string, cspark::IcebergPartitionKeys>{};
+                const cspark::IcebergPartitionKeys no_partitions;
                 const auto *relations = cspark::bound_relations(plan);
-                if (!equality && access == SourceAccess::Read && relations && relations->size() == 1 &&
+                if (!master_scan && !equality && access == SourceAccess::Read && relations && relations->size() == 1 &&
                     plan.native_blocks.size() == 1 && plan.native_root == 1) {
                     const auto &block = plan.native_blocks.front();
                     const auto &filter = block.filter;
@@ -527,43 +636,35 @@ bool run_cluster_cli(int argc,char **argv) {
                         block.inputs.front().kind == cspark::NativeQueryInputKind::Existing &&
                         block.inputs.front().source == 1 && !block.inputs.front().query &&
                         block.joins.size() == 1 && block.join_root == 1 &&
-                        block.joins.front().source == 1 && block.subqueries.empty() &&
-                        filter && filter->kind == cspark::ExpressionKind::Compare &&
-                        filter->name == "=" && filter->children.size() == 2) {
-                        auto column = filter->children[0];
-                        auto value = filter->children[1];
-                        if (value->kind == cspark::ExpressionKind::Column) std::swap(column, value);
-                        if (value->kind == cspark::ExpressionKind::Cast &&
-                            value->type.kind == cspark::TypeKind::BigInt && value->children.size() == 1)
-                            value = value->children.front();
-                        if (column->kind == cspark::ExpressionKind::Column && column->relation_id == 1 &&
-                            column->type.kind == cspark::TypeKind::BigInt &&
-                            value->kind == cspark::ExpressionKind::Integer &&
-                            (value->type.kind == cspark::TypeKind::BigInt ||
-                             value->type.kind == cspark::TypeKind::Integer ||
-                             value->type.kind == cspark::TypeKind::SmallInt)) {
+                        block.joins.front().source == 1 && block.subqueries.empty()) {
+                        if (const auto match = bigint_equality(filter); match && match->first->relation_id == 1) {
+                            const auto &[column, value] = *match;
                             const auto &schema = relations->front().definition.schema;
                             for (const auto &field : schema) {
                                 if (field.id == column->column_id && field.name == column->name &&
                                     field.type == column->type)
-                                    equality = cspark::MetadataIntegerEquality{field.id, value->integer};
+                                    equality = cspark::MetadataIntegerEquality{field.id, value};
                             }
                         }
                     }
                 }
                 return cspark::resolve_native_sources(plan,[&](const auto &name,const auto &snapshot) {
-                    return resolve(name,snapshot,access,scope,snapshot ? equality : std::nullopt);
+                    const auto pruning = per_source.find(name);
+                    return resolve(name,snapshot,access,scope,snapshot ? equality : std::nullopt,master_scan,
+                                   pruning == per_source.end() ? no_partitions : pruning->second,
+                                   iceberg_partition_pruning ? selectors : nullptr);
                 },check_cancelled);
             };
         auto planning_runtime=std::make_shared<cspark::NativePlanningRuntime>(native_optimizer);
         const bool adaptive_coalesce = execution_options.aqe_enabled && execution_options.aqe_rules.coalesce;
         const auto lower_with_scope = [read_manager,planning_runtime,fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes,non_equi_broadcast_max_rows,adaptive_coalesce,reuse_hash_partitioning,exchange_reuse,state_aggregates](const cspark::NativeQuery &plan,uint32_t partitions,const std::string &principal,const cspark::PlanningCheck &check_cancelled,
             std::optional<cspark::MetadataIntegerEquality> delete_equality,
-            const std::vector<std::string> &rewrite_files) {
+            const std::vector<std::string> &rewrite_files, bool master_scan) {
                 const auto scope=read_manager?read_manager->create():std::shared_ptr<cspark::MetadataReadScope>{};
                 try {
+                cspark::PartitionFileSelectors selectors;
                 auto fixed=[&] { cspark::StartupTrace timing("master","query.fixed_sources");
-                    return fixed_sources(plan,principal,SourceAccess::Read,check_cancelled,scope,delete_equality); }();
+                    return fixed_sources(plan,principal,SourceAccess::Read,check_cancelled,scope,delete_equality,master_scan,&selectors); }();
                 if (!rewrite_files.empty()) {
                     auto &input = fixed.begin()->second;
                     const std::set<std::string> paths(rewrite_files.begin(), rewrite_files.end());
@@ -576,6 +677,7 @@ bool run_cluster_cli(int argc,char **argv) {
                     require(uris.size() + files.size() == paths.size(), "rewrite inputs differ from the pinned snapshot");
                 }
                 auto native_options=cspark::native_entry_options(strategy,native_optimizer);
+                if (rewrite_files.empty()) native_options.partition_files = std::move(selectors);
                 native_options.single_source_partition = !rewrite_files.empty();
                 native_options.runtime=planning_runtime;
                 native_options.auto_broadcast=auto_broadcast;
@@ -590,9 +692,9 @@ bool run_cluster_cli(int argc,char **argv) {
                 compiled.lifecycle=scope;return compiled;
                 } catch(...) {if(scope)try {scope->finish(false);}catch(...) {}throw;}
             };
-        const auto lower = [lower_with_scope](const auto &query, uint32_t partitions, const std::string &principal,
+        const auto lower = [lower_with_scope,master_iceberg_scan](const auto &query, uint32_t partitions, const std::string &principal,
             const cspark::PlanningCheck &check_cancelled) {
-            return lower_with_scope(query, partitions, principal, check_cancelled, std::nullopt, {});
+            return lower_with_scope(query, partitions, principal, check_cancelled, std::nullopt, {},master_iceberg_scan);
         };
         cspark::ClusterQueryService service(bind,advertise,argv[3],execution_options,member_lease_ms,
             lower,consumption,[resolve,authorize](const std::vector<std::string> &names,const std::string &principal) {
@@ -670,7 +772,7 @@ bool run_cluster_cli(int argc,char **argv) {
                     };
                     check_cancelled();
                     auto plan = lower_with_scope(statement.query, statement.rewrite_files.empty() ? partitions : 1,
-                        principal, check_cancelled, delete_equality, statement.rewrite_files);
+                        principal, check_cancelled, delete_equality, statement.rewrite_files,false);
                     const auto lifecycle=plan.lifecycle;
                     try {
                     cspark::plan_table_output(plan, base.schema, statement.cow_update);

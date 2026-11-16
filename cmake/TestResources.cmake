@@ -20,6 +20,9 @@ cspark_label_tests(resource_1
   transport_endpoint_reuse transport_rpc transport_lifecycle_burst worker_execution worker_node
 )
 cspark_label_tests(resource_2
+  pg_iceberg_master_scan
+  pg_hdfs_iceberg_master_scan_real
+  pg_iceberg_tpcds_partition
   pg_hdfs_iceberg_partition_overwrite_real
   pg_hdfs_iceberg_rewrite_files_real
   pg_hdfs_iceberg_rewrite_partition_files_real
@@ -68,6 +71,7 @@ cspark_label_tests(resource_2
   shuffle_materialization typed_execution shared_shuffle worker_resources
 )
 cspark_label_tests(resource_4
+  pg_iceberg_tpcds_nightly_partition
   topn_offset_cost
   external_catalog hdfs_scan iceberg_scan network_cluster s3_scan
 )

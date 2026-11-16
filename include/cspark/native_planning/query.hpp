@@ -38,6 +38,7 @@ struct NativePlanningOptions {
     bool range_sort = true; // Distributed terminal ORDER BY when the native proof is available.
     bool global_windows = true; // Proven aggregate/ranking decomposition; otherwise retain the native complete domain.
     bool state_aggregates = true; // Select proven Partial/Merge/Final; otherwise retain Complete.
+    PartitionFileSelectors partition_files;
     std::function<std::optional<NativeSourceLayout>(const std::string &, const TableDefinition &)> source_layout;
 };
 } // namespace cspark

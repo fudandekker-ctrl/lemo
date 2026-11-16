@@ -3,6 +3,8 @@
 #include "cspark/common/source_snapshot.hpp"
 #include "cspark/common/statistics.hpp"
 #include <filesystem>
+#include <functional>
+#include <set>
 #include <map>
 #include <optional>
 
@@ -29,6 +31,12 @@ struct TableDefinition {
     TableDefinition(std::vector<std::filesystem::path> inputs, Schema columns)
         : files(std::move(inputs)), schema(std::move(columns)) {}
 };
+// Identifies excluded files from retained partition values of one pinned scan.
+struct PartitionFileSelector {
+    uint32_t field_id;
+    std::function<std::set<std::string>(const std::set<int64_t> &)> exclude;
+};
+using PartitionFileSelectors = std::map<std::pair<std::string,std::string>, PartitionFileSelector>;
 using TableCatalog = std::map<std::string, TableDefinition>;
 struct BoundRelation {
     uint32_t id;

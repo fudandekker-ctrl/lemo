@@ -310,6 +310,8 @@ message MetadataRead {
   repeated ColumnField schema = 8;
   repeated string files = 9;
   optional uint64 deleted_rows = 10;
+  // Present only when BeginReadTransaction granted a snapshot-only read.
+  string pinned_iceberg_uuid = 11;
 }
 message MetadataFile {
   string query = 1;
@@ -368,6 +370,7 @@ message MetadataBeginReadTransactionRequest {
   int64 revision = 3;
   string expected_table_id = 4;
   MetadataIntegerEquality integer_equality = 5;
+  bool snapshot_only = 6;
 }
 message MetadataReadTransactionRequest { MetadataTable table = 1; string transaction_id = 2; }
 message MetadataWriteAttempt { MetadataWrite write = 1; MetadataFile file = 2; string worker = 3; bool closed = 4; string previous_worker = 5; bool partitioned = 6; repeated MetadataFile closed_files = 7; }

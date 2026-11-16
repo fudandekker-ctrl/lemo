@@ -41,6 +41,27 @@
 
 候选映射还要求已证明的业务 Join 与目标 Source 不在同一个 Stage。Join 身份来自物理候选、执行区域来自 lowering trace；同一 Stage 已能由 DuckDB 沿原有业务 Join 提供本地过滤，不重复添加扫描 SEMI。缺失或多义的 Join 映射保守跳过；此规则只决定可选附件，不修改 Stage/Task 图或业务 Join。`runtime_filter_selection` 记录候选、安装、同区域及多义跳过数量，Worker 的 `optional_scan_input_ready` 记录实际辅助输入准备；采集容器日志必须保留 stdout 和 stderr。
 
+<a id="runtime-filter-subquery-partition-pruning"></a>
+### 子查询约束的日期广播裁剪
+
+**未实现目标，已接受待实施。** Q58 的三个销售分支用嵌套标量子查询和 `IN` 求目标周。当前 [来源证明](../../src/native_planning/filter_proof.cpp) 只将来源列与常量比较及受限的 AND/OR 组合识别为起点。原样 Q58 的本地开关对照中，Master 记录 `skipped_no_reduction=3`、`installed=0`。每张表仍打开 35 个日期分区，目标周在每张表各占 7 个。两组 31 行与 DuckDB 同序一致。复现用统一 runner 的 `pg_iceberg_master_scan`，设置 `CSPARK_MASTER_SCAN_DAILY_QUERY=q58`。
+
+后续核对通用的子查询来源与键域证明。可识别时复用业务 Join 实际消费的完整选中广播，用已有固定快照的文件分区值筛选 Split。缺少完整域或作用域证明时沿原扫描路径执行。验收使用原样 Q58，同一快照和资源对照开关，核对三表实际打开的文件及有序结果，并覆盖空域、NULL、标量子查询失败和广播版本失效。
+
+<a id="runtime-filter-shared-aggregate-partition-pruning"></a>
+### 共享周聚合的日期分区裁剪
+
+**未实现目标，已接受待实施。** Q59 的两个分支分别用月份条件筛选周，随后消费同一个 `wss` 聚合。当前 [Runtime Filter 选择器](../../src/optimizer/runtime_filter.cpp) 在聚合和共享求值路径停止追踪，原样 Q59 记录 `candidates=0`、`installed=0`。本地开关对照均打开 151 个分区、181 个文件，100 行与 DuckDB 同序一致。复现用统一 runner 的 `pg_iceberg_master_scan`，设置 `CSPARK_MASTER_SCAN_DAILY_QUERY=q59`。
+
+后续证明共享聚合所有消费者所需分组的并集，将周键映射成完整日期键域，再评估能否复用已有固定快照的 Split 裁剪。跨月周须保留参加该周聚合的完整日期，任一消费者缺少安全约束时保留原扫描。验收覆盖原样 Q59、两个分支的不同月份条件、跨月周及存在未受约束消费者的反例。
+
+<a id="runtime-filter-partition-pruning-validation"></a>
+### 受管分区裁剪的性能与恢复验证
+
+**证据缺口，待专项验证。** 2026-11-16 本地 SF10 先关后开各执行原样 99 条 SQL 一轮，共用构建、双 Worker 配置及三张销售表的销售日期快照。两轮各成功 99 条，按该次要求记录了返回行数，省略 DuckDB 结果比对。开启时 41 条触发裁剪，其中 40 条实际少打开 Parquet 文件。累计 SQL 耗时为关闭 571.7 秒、开启 548.1 秒。未触发裁剪的 58 条累计从 339.2 秒变为 344.7 秒。本轮报告位于 `runs/pg-iceberg-vcph_nx3/pruning-sf10-comparison.html`，单轮先后顺序和本地缓存波动仍需控制。
+
+验证优先核对首次 manifest 保留分区值及派发取键成本，使用固定快照交替运行开关，分别比较全量与触发裁剪的查询。真实 HDFS 仍需补同配置测量和广播失效故障注入，核对旧 Attempt 输出撤销、新版本重筛及无法取键时的保守扫描与查询正确性。本次销售日期布局的 Q62 使用发货日期过滤，发货日期分区已有独立小样本对照。
+
 ### 原生消费及成本
 
 首期传输复用完整的小型广播输出，而不是自定义 Bloom 二进制或 master 构造的 IN 数组。扫描 Worker 以这些已核验文件绑定 DuckDB 原生 SEMI 键域限制，保留探测行的重复数、普通等值的 NULL 语义和完整空域语义，再在最终 Worker 逻辑计划上调用固定 DuckDB `JoinFilterPushdownOptimizer` 连接原生 Join/Scan。所有匹配、哈希构造、扫描过滤及 spill 由 DuckDB 执行；不添加逐行回调或 Task I/O 编解码层，不重新解析业务 SQL。该额外 SEMI 是原生键域消费适配，不替代后面的业务 Join。

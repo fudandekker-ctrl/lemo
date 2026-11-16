@@ -17,6 +17,7 @@ public:
         std::function<std::function<RemoteTask(const TaskIdentity &)>(const PlanStage &)> make_task_factory;
         // Optional observer; output/scheduler owners perform invalidation.
         std::function<void(const TaskIdentity &, const std::string &)> invalidated;
+        std::function<bool(uint32_t)> versioned_scan_dependency;
         std::function<void(uint32_t)> completed;
         std::function<std::vector<uint32_t>(const SchedulingWorker &)> worker_lost;
         std::function<void(uint32_t)> prepare;

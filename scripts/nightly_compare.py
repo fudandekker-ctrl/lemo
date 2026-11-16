@@ -78,7 +78,7 @@ def assemble(directory, config):
     return report
 
 
-def assemble_cspark_once(directory, config):
+def assemble_cspark_once(directory, config, *, render_preview=True):
     """A reduced observation, deliberately separate from the nightly schema/history."""
     directory = Path(directory)
     read = lambda p: json.loads(p.read_text())
@@ -116,7 +116,7 @@ def assemble_cspark_once(directory, config):
               'oracle_matched': sum(x['check']['comparison_ok'] for x in items),
               'queries': items}
     (directory/'cspark-single-round.json').write_text(json.dumps(report, ensure_ascii=False, indent=2)+'\n')
-    if config.get('mode') != 'cspark-trace':
+    if render_preview and config.get('mode') != 'cspark-trace':
         from nightly_report import preview_cspark_once
         preview_cspark_once(directory, config['spark_baseline'])
     return report

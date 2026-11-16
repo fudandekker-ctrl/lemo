@@ -2,6 +2,7 @@
 #include "cspark/catalog/catalog_service.hpp"
 #include "cspark/plan/logical.hpp"
 #include <memory>
+#include <set>
 
 namespace cspark {
 class DuckDBExecutor;
@@ -53,7 +54,12 @@ struct PlannedScan {
     CatalogSnapshot catalog_snapshot;
     int64_t table_snapshot_id = 0;
     TableDefinition table;
+    std::optional<uint32_t> integer_identity_partition;
+    // Only files with proven partition data are present. A null value is a
+    // known SQL NULL; absent files must be retained by dynamic pruning.
+    std::map<std::string,std::optional<int64_t>> file_partition_values;
 };
+using IcebergPartitionKeys = std::map<uint32_t, std::set<int64_t>>;
 class TableFormat {
 public:
     virtual ~TableFormat() = default;
@@ -65,7 +71,15 @@ class IcebergTableFormat final : public TableFormat {
 public:
     explicit IcebergTableFormat(std::filesystem::path extension_directory);
     PlannedScan plan(const CatalogSnapshot &snapshot, const FileIO &io) const override;
+    // Caller holds a read transaction and supplies the native Iceberg UUID in
+    // snapshot.table_id. The managed writer has already validated Parquet.
+    PlannedScan plan_pinned(const CatalogSnapshot &snapshot, int64_t snapshot_id,
+                            const FileIO &io, const IcebergPartitionKeys &keys = {},
+                            bool retain_partition_values = false) const;
 private:
+    PlannedScan plan_impl(const CatalogSnapshot &snapshot, const FileIO &io,
+                          std::optional<int64_t> pinned_snapshot,
+                          const IcebergPartitionKeys &keys, bool retain_partition_values) const;
     std::filesystem::path extension_directory_;
 };
 // Conservative v2 reachability through the supplied FileIO: includes all snapshots, manifest entries

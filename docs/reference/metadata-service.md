@@ -8,6 +8,10 @@
 
 事务状态为 active/committed/aborted。开始重放只确认原活跃快照；同终态结束重放幂等，冲突终态和终态身份复用拒绝。TM 持久事务与 pin 映射，结束事务时原子解除自己的保护；未增加自动过期。执行适配以持久作用域对接通用执行生命周期，确认本地和精确 Worker 参与者退出后自动结束；来源适配和管理入口调用事务 API，计算角色只接收固定来源描述。完整生命周期由[元信息设计](../design/metadata.md#描述版本与读取持有)维护。
 
+Master 可通过 `--managed-iceberg-scan master --extensions <扩展目录>` 为受管表的普通只读扫描请求 `snapshot_only`。Metastore 固定快照并返回事务身份、目录表身份、元信息 URI、revision、快照 ID、Schema 和 `pinned_iceberg_uuid`。Master 读取该版本的 manifest list 和 manifest，把其中的文件路径及字节数交给现有 Split 打包。HDFS 模式要求 Master 能通过配置的 HDFS FileIO 读取这些元信息文件。扩展目录须包含 Avro 扩展。
+
+默认 `--managed-iceberg-scan metadata` 由 Metastore 返回文件列表。Master 规划模式支持[静态等值及广播分区裁剪](scan-planning.md#受管-iceberg-分区裁剪)。写入和文件重写由 Metastore 选文件。旧服务返回的文件列表仍可使用，空表的 snapshot-only 回执也包含 `pinned_iceberg_uuid`。读事务持有期间覆盖 Master 规划及 Worker 执行。
+
 ## 类型化服务接口
 
 内部网络使用 `Metadata` gRPC 服务。目录管理、描述、固定读取和事务均有独立方法与结构化消息，不再区分 CSPARK_METADATA 1/2 或保留通用文本入口。`DescribeCatalog` / `DescribeTable` 返回完整描述；C++ 的基础描述 helper 只提取相应基础信息，扩展描述 helper 保留布局和能力。`DescribeTableVersion` 按明确元信息 URI 返回已登记表版本的完整描述，拒绝空 URI 和其他表的版本；不追随当前表头，不建立 pin 或扫描 manifest。`DescribeLayout` 按明确元信息 URI 读取布局。CLI 的 metadata-rpc 只解析本地命令，再调用这些类型化方法。文件式 metadata-resume/metadata-abort/metadata-reclaim 已退役，不读取或删除历史作业记录；服务端事务和持久化编码不随之退出，恢复边界见[Iceberg 指南](../guides/tables/iceberg.md#持久化原子提交与恢复)。

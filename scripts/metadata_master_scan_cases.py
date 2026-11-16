@@ -1,0 +1,475 @@
+"""Verify that Master enumerates the exact snapshot protected by its read lease."""
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+import hashlib
+import json
+import os
+from pathlib import Path
+from threading import Event
+import time
+from urllib.error import HTTPError
+
+from grpc_transport import channel
+from nightly_compare import compare, normalize
+from pyiceberg.table import StaticTable
+from test_iceberg_partition_overwrite_hdfs import rpc
+
+
+def exercise(root, endpoint, new_client, query, reads_drained, location, object_path, faults):
+    def exists(uri):
+        try:
+            return object_path(uri).is_file()
+        except HTTPError as error:
+            if error.code == 404:
+                return False
+            raise
+
+    select = 'SELECT count(*) FROM business.orders'
+    assert query(select) == [['0']]
+    for _ in range(3):
+        query('INSERT INTO business.orders SELECT user_id,amount FROM business.input')
+    reads_drained()
+    original = StaticTable.from_metadata(location())
+    old_snapshot = original.current_snapshot()
+    old_files = {task.file.file_path for task in original.scan().plan_files()}
+    old_metadata = {old_snapshot.manifest_list}
+    old_metadata.update(m.manifest_path for m in old_snapshot.manifests(original.io))
+    assert len(old_files) == 3
+    faults['legacy_master_read'] = True
+    assert query(select) == [['9']] and 'legacy_master_read' not in faults
+
+    reader = new_client()
+    entered, release = Event(), Event()
+    faults['hold_snapshot'] = entered, release
+    ref = dict(catalog='local', ns='default', name='orders')
+    try:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            pending = executor.submit(reader.query, select)
+            try:
+                assert entered.wait(10), 'Master did not request a snapshot-only transaction'
+                reply = faults['pinned_reply']
+                assert reply.metadata == original.metadata_location and reply.snapshot == old_snapshot.snapshot_id
+                query('DELETE FROM business.orders WHERE user_id = 1')
+                latest = StaticTable.from_metadata(location())
+                retired = old_files - {task.file.file_path for task in latest.scan().plan_files()}
+                assert retired
+                with channel(endpoint) as peer:
+                    operation = 'expire-with-master-reader'
+                    request = rpc(peer, 'ExpireSnapshots', table=ref, operation=operation,
+                                  expected_metadata=latest.metadata_location,
+                                  older_than_ms=int(time.time() * 1000) + 1000, retain_last=1, retain_metadata=2)
+                    deadline = time.monotonic() + 10
+                    while request.state != 'published':
+                        assert request.state == 'queued' and time.monotonic() < deadline, request
+                        time.sleep(.05)
+                        request = rpc(peer, 'MaintenanceStatus', table=ref, operation=operation)
+                assert len(StaticTable.from_metadata(location()).snapshots()) == 1
+                assert all(exists(uri) for uri in old_metadata | retired)
+            finally:
+                release.set()
+            rows, errors, _, _ = pending.result(timeout=15)
+            assert not errors and rows == [['9']], (rows, errors)
+    finally:
+        reader.close()
+    reads_drained()
+    assert query(select) == [['6']]
+    deadline = time.monotonic() + 10
+    while any(exists(uri) for uri in retired):
+        assert time.monotonic() < deadline, retired
+        time.sleep(.05)
+    (root / 'master-snapshot-scan.json').write_text(json.dumps({
+        'pinned_snapshot': old_snapshot.snapshot_id, 'old_rows': 9, 'latest_rows': 6,
+        'protected_metadata_objects': len(old_metadata), 'retired_data_files_reclaimed': len(retired),
+    }, indent=2) + '\n')
+    partition_cases(root, query)
+
+
+def trace_events(path, offset=0):
+    with path.open() as log:
+        log.seek(offset)
+        return [json.loads(line) for line in log if line.startswith('{') and line.endswith('\n')]
+
+
+def partition_cases(root, query):
+    query('CREATE SCHEMA prune')
+    query("""CREATE TABLE prune.events (part_key BIGINT, v BIGINT) WITH (cspark_partition_by = 'part_key')""")
+    query('INSERT INTO prune.events SELECT -1::bigint,user_id FROM business.input WHERE user_id = 1')
+    query('INSERT INTO prune.events SELECT user_id,user_id FROM business.input WHERE user_id = 2 OR user_id IS NULL')
+    log, = root.glob('coordinator-*.log')
+    cases = [
+        ('SELECT count(*) FROM prune.events WHERE part_key = -1', 1, 1, True),
+        ('SELECT count(*) FROM prune.events WHERE part_key = -10', 0, 0, True),
+        ('SELECT count(*) FROM prune.events WHERE part_key = -1 OR part_key IS NULL', 2, 3, False),
+        ('SELECT count(*) FROM prune.events WHERE v = 1', 1, 3, False),
+        ('SELECT count(*) FROM prune.events p JOIN business.input i ON p.v=i.user_id AND p.part_key = -1', 1, 1, True),
+        ('SELECT count(*) FROM prune.events a CROSS JOIN prune.events b WHERE a.part_key = -1', 3, 3, False),
+        ('SELECT count(*) FROM business.input i LEFT JOIN prune.events p ON p.v=i.user_id AND p.part_key = -1', 3, 3, False),
+    ]
+    for sql, count, selected, applied in cases:
+        offset = log.stat().st_size
+        assert query(sql) == [[str(count)]], sql
+        events = [event for event in trace_events(log, offset)
+                  if event.get('event') == 'iceberg_partition_pruning' and event['source'] == 'managed:prune:events']
+        assert events and all(event['files_selected'] == selected and event['applied'] == applied
+                              for event in events), (sql, events)
+        if applied:
+            assert all(event['manifests_read'] < event['manifest_count'] for event in events), (sql, events)
+
+
+def q55(root, previous, dataset, client, query, reads_drained, location, faults):
+    mode = os.environ['CSPARK_ICEBERG_PRUNING_BENCHMARK']
+    layout = json.loads((previous / 'store-sales-layout.json').read_text())
+    reference = json.loads((previous / 'oracle/q55.json').read_text())
+    assert layout['metadata'] == location('store_sales', 'tpcds') and layout['files'] == 62
+    sql = (dataset / 'queries/q55.sql').read_bytes()
+    repo = Path(__file__).resolve().parents[1]
+    manifest = json.loads((repo / 'scripts/nightly/dataset.json').read_text())
+    assert hashlib.sha256(sql).hexdigest() == manifest['query_sha256']['q55.sql']
+    table = StaticTable.from_metadata(layout['metadata'])
+    files = [task.file for task in table.scan().plan_files()]
+    sizes = {file.file_path: file.file_size_in_bytes for file in files}
+    month = {file.file_path for file in files if file.partition[0] == 199911}
+    assert len(sizes) == 62 and len(month) == 1
+    query("SET statement_timeout='300s'; SET timezone='UTC'; SET cspark.partitions=16")
+    query('SET search_path TO bench,business,pg_catalog,public')
+    aggregate = 'SELECT count(*), sum(ss_ext_sales_price) FROM store_sales'
+    q55_sql = sql.decode().replace('WHERE d_date_sk', 'WHERE store_sales.sale_month = 199911 AND d_date_sk', 1)
+    assert q55_sql != sql.decode()
+    cases = [('single_month', aggregate + ' WHERE sale_month = 199911'),
+             ('q55_with_month', q55_sql), ('full_scan', aggregate)]
+    coordinator_log, = root.glob('coordinator-*.log')
+    worker_logs = sorted(root.glob('worker-*.log'))
+    assert len(worker_logs) == 2
+    report = {'mode': mode, 'snapshot': layout['snapshot'], 'cases': {}}
+    for name, statement in cases:
+        offset = coordinator_log.stat().st_size
+        worker_offsets = {log: log.stat().st_size for log in worker_logs}
+        read_offset = len(faults.get('q55_reads', []))
+        start = time.perf_counter()
+        rows, errors, _, _ = client.query(statement)
+        elapsed = time.perf_counter() - start
+        assert not errors, (name, errors)
+        reads_drained()
+        pinned, = faults['q55_reads'][read_offset:]
+        assert pinned.snapshot == layout['snapshot']
+        expected = month if mode == 'on' and name != 'full_scan' else set(sizes)
+        deadline = time.monotonic() + 3
+        while True:
+            observed = {event['path'].removeprefix('file://')
+                        for log, pos in worker_offsets.items() for event in trace_events(log, pos)
+                        if event.get('event') == 'managed_parquet_footer'}
+            if expected.issubset(observed) or time.monotonic() >= deadline:
+                break
+            time.sleep(.02)
+        observed &= sizes.keys()
+        assert observed == expected, (name, mode, len(expected), len(observed), expected - observed, observed - expected)
+        picked, = [x for x in trace_events(coordinator_log, offset)
+                   if x.get('event') == 'iceberg_partition_pruning' and x['source'] == 'managed:bench:store_sales']
+        assert picked['files_selected'] == len(expected)
+        assert picked['applied'] == (mode == 'on' and name != 'full_scan')
+        if name == 'q55_with_month':
+            check = compare(normalize(rows, reference['types'], True),
+                            normalize(reference['rows'], reference['types'], True),
+                            reference['ordered'], reference['order_keys'])
+            assert check['comparison_ok'], check
+        else:
+            assert int(rows[0][0]) == sum(file.record_count for file in files
+                                        if name == 'full_scan' or file.file_path in month)
+        report['cases'][name] = {'seconds': elapsed, 'rows': rows,
+                                 'files_opened': len(observed), 'file_bytes': sum(sizes[path] for path in observed),
+                                 'manifests': picked['manifest_count'], 'manifests_read': picked['manifests_read']}
+        print(f'{mode} {name}: {len(observed)} files, {elapsed:.3f} seconds', flush=True)
+    (root / 'iceberg-partition-pruning.json').write_text(json.dumps(report, indent=2) + '\n')
+
+
+def prepare_q55_daily(repo, root, dataset):
+    import duckdb
+
+    manifest = json.loads((repo / 'scripts/nightly/dataset.json').read_text())
+    sales = next(table for table in manifest['tables'] if table['name'] == 'store_sales')
+    fields = ', '.join('s."' + field['name'] + '"' for field in sales['fields'])
+    with duckdb.connect(config={'threads': '2', 'memory_limit': '2GB'}) as db:
+        db.read_parquet(str(dataset / 'store_sales/*.parquet')).create_view('sales_input')
+        db.read_parquet(str(dataset / 'date_dim/*.parquet')).create_view('date_input')
+        sample = db.sql(f"""
+            SELECT {fields}
+            FROM sales_input s JOIN date_input d ON s.ss_sold_date_sk = d.d_date_sk
+            WHERE d.d_year = 1999 AND d.d_moy BETWEEN 10 AND 12
+            QUALIFY row_number() OVER (
+                PARTITION BY s.ss_sold_date_sk ORDER BY s.ss_ticket_number, s.ss_item_sk
+            ) <= 500
+        """)
+        sample.write_parquet(str(root / 'q55-sales.parquet'))
+        keys = [row[0] for row in db.sql(
+            'SELECT d_date_sk FROM date_input WHERE d_year = 1999 AND d_moy = 11'
+        ).fetchall()]
+    (root / 'q55-daily-input.json').write_text(json.dumps(keys) + '\n')
+
+
+def load_q55_daily(repo, root, query, reads_drained, location):
+    manifest = json.loads((repo / 'scripts/nightly/dataset.json').read_text())
+    sales = next(table for table in manifest['tables'] if table['name'] == 'store_sales')
+    columns = ', '.join(f"{field['name']} {field['type']}" for field in sales['fields'])
+    query("SET statement_timeout='300s'; SET cspark.partitions=16")
+    query('CREATE SCHEMA bench')
+    query(f"CREATE TABLE bench.store_sales ({columns}) WITH (cspark_partition_by = 'ss_sold_date_sk')")
+    query('INSERT INTO bench.store_sales SELECT * FROM business.q55_sales')
+    reads_drained()
+    metadata = location('store_sales', 'tpcds')
+    table = StaticTable.from_metadata(metadata)
+    assert [field.name for field in table.spec().fields] == ['ss_sold_date_sk']
+    fixture = {
+        'metadata': metadata, 'snapshot': table.current_snapshot().snapshot_id,
+        'matching_keys': json.loads((root / 'q55-daily-input.json').read_text()),
+    }
+    (root / 'q55-daily-fixture.json').write_text(json.dumps(fixture, indent=2) + '\n')
+
+
+def q55_daily(root, previous, dataset, client, query, reads_drained, location, faults):
+    fixture = json.loads((previous / 'q55-daily-fixture.json').read_text())
+    assert fixture['metadata'] == location('store_sales', 'tpcds')
+    table = StaticTable.from_metadata(fixture['metadata'])
+    files = {task.file.file_path.removeprefix('file://'): task.file for task in table.scan().plan_files()}
+    keys = set(fixture['matching_keys'])
+    assert 0 < sum(file.partition[0] in keys for file in files.values()) < len(files)
+    mode = os.environ['CSPARK_ICEBERG_PRUNING_BENCHMARK']
+    expected = {path for path, file in files.items() if mode == 'off' or file.partition[0] in keys}
+
+    sql = (dataset / 'queries/q55.sql').read_bytes()
+    repo = Path(__file__).resolve().parents[1]
+    manifest = json.loads((repo / 'scripts/nightly/dataset.json').read_text())
+    assert hashlib.sha256(sql).hexdigest() == manifest['query_sha256']['q55.sql']
+    query("SET statement_timeout='300s'; SET timezone='UTC'; SET cspark.partitions=16")
+    query('SET search_path TO bench,business,pg_catalog,public')
+    coordinator_log, = root.glob('coordinator-*.log')
+    offset = coordinator_log.stat().st_size
+    workers = {log: log.stat().st_size for log in root.glob('worker-*.log')}
+    assert len(workers) == 2
+    read_offset = len(faults.get('q55_reads', []))
+    start = time.perf_counter()
+    rows, errors, _, _ = client.query(sql.decode())
+    elapsed = time.perf_counter() - start
+    assert not errors and rows, errors
+    reads_drained()
+    pinned, = faults['q55_reads'][read_offset:]
+    assert pinned.snapshot == fixture['snapshot'] and pinned.metadata == fixture['metadata']
+    observed = {event['path'].removeprefix('file://')
+                for log, pos in workers.items() for event in trace_events(log, pos)
+                if event.get('event') == 'managed_parquet_footer'} & files.keys()
+    picked = [event for event in trace_events(coordinator_log, offset)
+              if event.get('event') == 'iceberg_partition_pruning' and event['source'] == 'managed:bench:store_sales']
+    report = {
+        'mode': mode, 'snapshot': pinned.snapshot, 'metadata': pinned.metadata,
+        'sql_sha256': hashlib.sha256(sql).hexdigest(), 'seconds': elapsed, 'rows': rows,
+        'files_opened': len(observed), 'partitions_opened': len({files[path].partition[0] for path in observed}),
+        'table_files': len(files), 'table_partitions': len({file.partition[0] for file in files.values()}),
+        'input_rows': sum(file.record_count for file in files.values()), 'manifest_scans': picked,
+        'expected_files_opened': len(expected),
+    }
+    (root / 'q55-daily-report.json').write_text(json.dumps(report, indent=2) + '\n')
+    assert observed == expected, (mode, len(observed), len(expected), sorted(observed ^ expected)[:5])
+    assert bool(any(event['applied'] for event in picked)) == (mode == 'on'), picked
+    if mode == 'off':
+        other = json.loads((previous / 'q55-daily-report.json').read_text())
+        assert other['mode'] == 'on' and other['snapshot'] == report['snapshot']
+        from collections import Counter
+        assert Counter(map(tuple, other['rows'])) == Counter(map(tuple, rows))
+    print(f'Q55 {mode}: {report["partitions_opened"]} partitions, {len(observed)} files, '
+          f'{len(rows)} result rows, {elapsed:.3f}s, report={root / "q55-daily-report.json"}', flush=True)
+
+
+@dataclass(frozen=True)
+class DailyQuery:
+    name: str
+    facts: dict[str, str]
+    dimensions: tuple[str, ...]
+    sample_dates: str
+    matching_dates: str
+    order_keys: tuple[int, ...]
+    keep_matching_rows: bool = False
+    require_pruning: bool = True
+    pruning_dispatches: int = 1
+    date_column: str = "sold_date_sk"
+    rows_per_day: int = 500
+
+
+DAILY_QUERIES = {
+    'q56': DailyQuery(
+        'q56', {'store_sales': 'ss', 'catalog_sales': 'cs', 'web_sales': 'ws'},
+        ('date_dim', 'item', 'customer_address'),
+        'd.d_year = 2001 AND d.d_moy BETWEEN 1 AND 3',
+        'd.d_year = 2001 AND d.d_moy = 2', (1, 0)),
+    'q57': DailyQuery(
+        'q57', {'catalog_sales': 'cs'}, ('date_dim', 'item', 'call_center'),
+        "d.d_date BETWEEN DATE '1998-11-01' AND DATE '2000-02-29'",
+        'd.d_year = 1999 OR (d.d_year = 1998 AND d.d_moy = 12) OR (d.d_year = 2000 AND d.d_moy = 1)',
+        ()),
+    'q58': DailyQuery(
+        'q58', {'store_sales': 'ss', 'catalog_sales': 'cs', 'web_sales': 'ws'},
+        ('date_dim', 'item'),
+        "d.d_date BETWEEN DATE '1999-12-20' AND DATE '2000-01-23'",
+        "d.d_week_seq = (SELECT d_week_seq FROM date_dim WHERE d_date = DATE '2000-01-03')",
+        (0, 1), keep_matching_rows=True, require_pruning=False),
+    'q59': DailyQuery(
+        'q59', {'store_sales': 'ss'}, ('date_dim', 'store'),
+        'd.d_month_seq IN (1211, 1212, 1213, 1224, 1225, 1236)',
+        'd.d_week_seq IN (SELECT d_week_seq FROM date_dim WHERE d_month_seq BETWEEN 1212 AND 1235)',
+        (0, 1, 2), require_pruning=False),
+    'q60': DailyQuery(
+        'q60', {'store_sales': 'ss', 'catalog_sales': 'cs', 'web_sales': 'ws'},
+        ('date_dim', 'item', 'customer_address'),
+        'd.d_year = 1998 AND d.d_moy BETWEEN 8 AND 10',
+        'd.d_year = 1998 AND d.d_moy = 9', (0, 1)),
+    'q61': DailyQuery(
+        'q61', {'store_sales': 'ss'},
+        ('date_dim', 'store', 'promotion', 'customer', 'customer_address', 'item'),
+        'd.d_year = 1998 AND d.d_moy BETWEEN 10 AND 12',
+        'd.d_year = 1998 AND d.d_moy = 11', (), pruning_dispatches=2, rows_per_day=2500),
+    'q62': DailyQuery(
+        'q62', {'web_sales': 'ws'}, ('date_dim', 'warehouse', 'ship_mode', 'web_site'),
+        'd.d_month_seq IN (1199, 1200, 1205, 1211, 1212)',
+        'd.d_month_seq BETWEEN 1200 AND 1211', (0, 1, 2),
+        require_pruning=False, date_column='ship_date_sk'),
+}
+
+
+def daily_inputs(repo, dataset, case):
+    manifest = json.loads((repo / 'scripts/nightly/dataset.json').read_text())
+    sql_file = f'{case.name}.sql'
+    sql = (dataset / 'queries' / sql_file).read_bytes()
+    digest = hashlib.sha256(sql).hexdigest()
+    assert digest == manifest['query_sha256'][sql_file]
+    tables = {table['name']: table['fields'] for table in manifest['tables']}
+    return sql.decode(), digest, tables
+
+
+def prepare_daily(repo, root, dataset, case):
+    import duckdb
+
+    sql, digest, schemas = daily_inputs(repo, dataset, case)
+    sources = {}
+    with duckdb.connect(config={'threads': '2', 'memory_limit': '2GB'}) as db:
+        for name in case.dimensions:
+            db.read_parquet(str(dataset / name / '*.parquet')).create_view(name)
+        for table, prefix in case.facts.items():
+            order_key = 'ss_ticket_number' if prefix == 'ss' else f'{prefix}_order_number'
+            fields = ', '.join('s."' + field['name'] + '"' for field in schemas[table])
+            date_key = f'{prefix}_{case.date_column}'
+            db.read_parquet(str(dataset / table / '*.parquet')).create_view('raw_' + table)
+            keep_matching = f'({case.matching_dates}) OR ' if case.keep_matching_rows else ''
+            sample = db.sql(f"""
+                SELECT {fields}
+                FROM raw_{table} s JOIN date_dim d ON s.{date_key} = d.d_date_sk
+                WHERE {case.sample_dates}
+                QUALIFY {keep_matching}row_number() OVER (
+                    PARTITION BY s.{date_key} ORDER BY s.{order_key}, s.{prefix}_item_sk
+                ) <= {case.rows_per_day}
+            """)
+            source = f'{case.name}_{table}'
+            sources[source] = root / f'{source}.parquet'
+            sample.write_parquet(str(sources[source]))
+            db.read_parquet(str(sources[source])).create_view(table)
+        oracle = db.sql(sql)
+        rows = oracle.fetchall()
+        assert rows, f'{case.name} sample returned no DuckDB rows'
+        keys = db.sql(f'SELECT d_date_sk FROM date_dim d WHERE {case.matching_dates}').fetchall()
+        reference = {'sql_sha256': digest, 'types': [str(typ) for typ in oracle.types],
+                     'rows': rows, 'keys': [row[0] for row in keys]}
+    (root / f'{case.name}-daily-oracle.json').write_text(json.dumps(reference, default=str, indent=2) + '\n')
+    return sources
+
+
+def load_daily(repo, root, case, query, reads_drained, location):
+    manifest = json.loads((repo / 'scripts/nightly/dataset.json').read_text())
+    schemas = {table['name']: table['fields'] for table in manifest['tables']}
+    query("SET statement_timeout='300s'; SET cspark.partitions=16")
+    query('CREATE SCHEMA bench')
+    snapshots = {}
+    for name, prefix in case.facts.items():
+        date_key = f'{prefix}_{case.date_column}'
+        columns = ', '.join(f"{field['name']} {field['type']}" for field in schemas[name])
+        query(f"CREATE TABLE bench.{name} ({columns}) WITH (cspark_partition_by = '{date_key}')")
+        query(f'INSERT INTO bench.{name} SELECT * FROM business.{case.name}_{name}')
+        reads_drained()
+        metadata = location(name, 'tpcds')
+        table = StaticTable.from_metadata(metadata)
+        assert [field.name for field in table.spec().fields] == [date_key]
+        snapshots[name] = {'metadata': metadata, 'snapshot': table.current_snapshot().snapshot_id}
+    (root / f'{case.name}-daily-fixture.json').write_text(json.dumps(snapshots, indent=2) + '\n')
+
+
+def run_daily(root, previous, dataset, case, client, query, reads_drained, location, faults):
+    snapshots = json.loads((previous / f'{case.name}-daily-fixture.json').read_text())
+    reference = json.loads((previous / f'{case.name}-daily-oracle.json').read_text())
+    sql, digest, _ = daily_inputs(Path(__file__).resolve().parents[1], dataset, case)
+    assert digest == reference['sql_sha256']
+    for name, snapshot in snapshots.items():
+        assert snapshot['metadata'] == location(name, 'tpcds')
+    query("SET statement_timeout='300s'; SET timezone='UTC'; SET cspark.partitions=16")
+    query('SET search_path TO bench,business,pg_catalog,public')
+    coordinator, = root.glob('coordinator-*.log')
+    offset = coordinator.stat().st_size
+    workers = {log: log.stat().st_size for log in root.glob('worker-*.log')}
+    assert len(workers) == 2
+    read_offset = len(faults.get('daily_reads', []))
+    client.socket.settimeout(150)
+    start = time.perf_counter()
+    rows, errors, _, _ = client.query(sql)
+    seconds = time.perf_counter() - start
+    reads_drained()
+    mode = os.environ['CSPARK_ICEBERG_PRUNING_BENCHMARK']
+    report = {'mode': mode, 'sql_sha256': digest, 'snapshots': snapshots, 'seconds': seconds,
+              'rows': rows, 'errors': errors, 'tables': {}}
+    path = root / f'{case.name}-daily-report.json'
+    if errors:
+        path.write_text(json.dumps(report, indent=2) + '\n')
+        raise AssertionError(errors)
+
+    pinned = faults['daily_reads'][read_offset:]
+    assert {name for name, _ in pinned} == snapshots.keys()
+    for name, reply in pinned:
+        assert snapshots[name] == {'metadata': reply.metadata, 'snapshot': reply.snapshot}
+    observed = {event['path'].removeprefix('file://')
+                for log, pos in workers.items() for event in trace_events(log, pos)
+                if event.get('event') == 'managed_parquet_footer'}
+    events = trace_events(coordinator, offset)
+    keys = set(reference['keys'])
+    valid_scans = True
+    for name, snapshot in snapshots.items():
+        table = StaticTable.from_metadata(snapshot['metadata'])
+        files = {task.file.file_path.removeprefix('file://'): task.file for task in table.scan().plan_files()}
+        before = {file.partition[0] for file in files.values()}
+        matching = {path for path, file in files.items() if file.partition[0] in keys}
+        assert 0 < len(matching) < len(files)
+        opened = observed & files.keys()
+        scans = [e for e in events if e.get('event') == 'iceberg_partition_pruning'
+                 and e['source'] == f'managed:bench:{name}']
+        applied = any(e['applied'] for e in scans)
+        expected = matching if applied else files.keys()
+        initial = [e for e in scans if e.get('phase') != 'dispatch']
+        dispatch = [e for e in scans if e.get('phase') == 'dispatch']
+        valid_scans &= opened == expected and (mode == 'on' or not applied)
+        valid_scans &= not (mode == 'on' and case.require_pruning) or applied
+        valid_scans &= len(initial) == 1 and initial[0]['files_selected'] == len(files)
+        valid_scans &= len(dispatch) == (case.pruning_dispatches if applied else 0) and all(
+            e['manifests_read'] == 0 and e['files_selected'] == len(matching) for e in dispatch)
+        report['tables'][name] = {
+            'input_rows': sum(file.record_count for file in files.values()),
+            'files_opened': len(opened), 'partitions_opened': len({files[p].partition[0] for p in opened}),
+            'table_files': len(files), 'table_partitions': len(before),
+            'matching_files': len(matching), 'matching_partitions': len(before & keys),
+            'pruning_applied': applied, 'manifest_scans': scans,
+        }
+    report['comparison'] = compare(normalize(rows, reference['types'], True),
+                                   normalize(reference['rows'], reference['types'], True),
+                                   True, case.order_keys)
+    if mode == 'off':
+        on_report = Path(os.environ.get('CSPARK_MASTER_SCAN_DAILY_ON_REPORT',
+                                        previous / f'{case.name}-daily-report.json'))
+        other = json.loads(on_report.read_text())
+        assert other['mode'] == 'on' and other['snapshots'] == snapshots and other['sql_sha256'] == digest
+        report['on_off_equal'] = other['rows'] == rows
+    path.write_text(json.dumps(report, indent=2) + '\n')
+    assert report['comparison']['comparison_ok'] and report.get('on_off_equal', True), report['comparison']
+    assert valid_scans, report['tables']
+    print(f'{case.name.upper()} {mode}: {len(rows)} result rows, {seconds:.3f}s, report={path}', flush=True)

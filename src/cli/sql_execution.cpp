@@ -182,20 +182,31 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
     const auto filter=options.optimizer.rules.find(NativeOptimizerRule::RuntimeFilter);
     ExecutionPreparationFactory preparation_factory;
     const bool filter_enabled=filter==options.optimizer.rules.end() || filter->second;
-    if(filter_enabled) {
+    if(filter_enabled || !options.partition_files.empty()) {
         physical::RuntimeFilterOptions policy;policy.enabled=true;
         policy.build_has_filter=[&](const auto &node) {
             return native_scan_filter_has_predicate(*session,node,query);
+        };
+        if (!options.partition_files.empty()) policy.partition_target = [&](const auto &fixed, uint32_t ordinal) {
+            if (!fixed.snapshot) return false;
+            const auto selector = options.partition_files.find({fixed.snapshot->table_id,fixed.snapshot->metadata_uri});
+            if (selector == options.partition_files.end()) return false;
+            const auto &bindings = session->source_bindings();
+            const auto source = std::find_if(bindings.begin(),bindings.end(),[&](const auto &value) {
+                return value.source == fixed.id;
+            });
+            return source != bindings.end() && ordinal < source->output_to_source_column.size() &&
+                source->proxy.schema.at(source->output_to_source_column[ordinal]).id == selector->second.field_id;
         };
         const auto candidates=physical::select_runtime_filters(prepared.plan(),[&](const auto &node,auto value) {
             return native_scan_filter_path_proven(*session,node,value);
         },policy);
         std::vector<runtime_filter::SourceBinding> sources;
         for(const auto &source:session->source_bindings())sources.push_back({source.source,source.proxy,source.output_to_source_column});
-        preparation_factory=runtime_filter::compile_preparation(prepared.plan(),lowered,candidates,sources);
+        preparation_factory=runtime_filter::compile_preparation(prepared.plan(),lowered,candidates,sources,options.partition_files,filter_enabled);
     }
     log_planning_decision("optimizer","runtime_filter_policy",[&](LogRecord &record) {
-        record.field("enabled",uint64_t(filter_enabled));
+        record.field("enabled",uint64_t(filter_enabled)).field("partitioned_sources",options.partition_files.size());
     });
     auto context = startup_phase("compile.adaptive_prepare",[&] { return prepare_adaptive_physical_plan(
         std::make_shared<physical::PreparedPhysicalPlan>(std::move(prepared)),

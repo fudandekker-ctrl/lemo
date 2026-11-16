@@ -25,7 +25,7 @@ void propagate_domains(const PhysicalPlan &plan, const RuntimeFilterPathProof &p
     const RuntimeFilterOptions &options, std::vector<RuntimeFilterCandidate> &result) {
     struct Key { SourceId source; ValueId value; uint32_t column; duckdb::LogicalType type; };
     struct Edge { Key from, to; NodeId join; };
-    struct Domain { OutputRef output; bool filtered; };
+    struct Domain { OutputRef output; NodeId join; bool filtered; bool row_filter; };
     std::map<OutputRef,size_t> consumers;
     for(const auto &entry:plan.nodes())for(const auto &in:entry.second->inputs())++consumers[in.producer];
     const auto spec=[](const PhysicalNode &node)->const JoinSpec * {
@@ -84,7 +84,8 @@ void propagate_domains(const PhysicalPlan &plan, const RuntimeFilterPathProof &p
                     filtered=filtered || (options.build_has_filter && options.build_has_filter(current));
                     if(current.kind()==PhysicalNodeKind::Source) {
                         const auto source=dynamic_cast<const SourceNode &>(current).parameters().source;
-                        domains.emplace(source,Domain{input->producer,filtered && *estimate->second.bytes<=options.maximum_build_bytes});
+                        domains.emplace(source,Domain{input->producer, node.id(), filtered,
+                            *estimate->second.bytes<=options.maximum_build_bytes});
                         break;
                     }
                     if((current.kind()!=PhysicalNodeKind::Exchange && current.kind()!=PhysicalNodeKind::PartitionLocal) ||
@@ -115,7 +116,7 @@ void propagate_domains(const PhysicalPlan &plan, const RuntimeFilterPathProof &p
         }
     }
     std::map<SourceId,unsigned> reached;
-    for(const auto &entry:domains)if(entry.second.filtered)reached.emplace(entry.first,0);
+    for(const auto &entry:domains)if(entry.second.filtered && entry.second.row_filter)reached.emplace(entry.first,0);
     unsigned maximum_hops=0;
     bool changed=true;
     while(changed && result.size()<options.maximum_filters) {
@@ -137,6 +138,20 @@ void propagate_domains(const PhysicalPlan &plan, const RuntimeFilterPathProof &p
             const auto depth=root->second+1;
             reached.emplace(edge.to.source,depth);maximum_hops=std::max(maximum_hops,depth);changed=true;
         }
+    }
+    if (options.partition_target) for (const auto &edge : edges) {
+        if (result.size() >= options.maximum_filters) break;
+        const auto domain = domains.find(edge.from.source);
+        if (domain == domains.end() || !domain->second.filtered || domain->second.join != edge.join ||
+            !options.partition_target(plan.sources().at(edge.to.source),edge.to.column)) continue;
+        const auto &columns = plan.output(domain->second.output).columns;
+        const auto *field = column(columns,edge.from.value);
+        if (!field || field->type != edge.from.type) continue;
+        const auto ordinal = static_cast<uint32_t>(field - columns.data());
+        if (std::none_of(result.begin(),result.end(),[&](const auto &candidate) {
+            return candidate.build == domain->second.output && candidate.build_column == ordinal &&
+                candidate.source == edge.to.source && candidate.source_column == edge.to.column;
+        })) result.push_back({edge.join,domain->second.output,ordinal,edge.to.source,edge.to.column,edge.to.type,true});
     }
     capture_log([&] {
         LogRecord record("master","runtime_filter","INFO","runtime_filter_propagation");
@@ -213,11 +228,11 @@ std::vector<RuntimeFilterCandidate> select_runtime_filters(const PhysicalPlan &p
                 if (!column(plan.output(output).columns, value)) return;
                 if (current.kind() == PhysicalNodeKind::Source) {
                     const auto source = dynamic_cast<const SourceNode &>(current).parameters().source;
-                    const auto &columns = plan.sources().at(source).columns;
-                    const auto *target = column(columns, value);
-                    if (target && target->type == build_type->type)
-                        result.push_back({node.id(), build.producer, build_key.ordinal, source,
-                            static_cast<uint32_t>(target - columns.data()), target->type});
+                    const auto &fixed = plan.sources().at(source);
+                    const auto *target = column(fixed.columns, value);
+                    if (!target || target->type != build_type->type) return;
+                    const auto ordinal = static_cast<uint32_t>(target - fixed.columns.data());
+                    result.push_back({node.id(), build.producer, build_key.ordinal, source, ordinal, target->type});
                     return;
                 }
                 bool transparent = current.kind() == PhysicalNodeKind::Exchange;

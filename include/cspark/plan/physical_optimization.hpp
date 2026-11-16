@@ -15,6 +15,7 @@ struct RuntimeFilterCandidate {
     SourceId source;
     uint32_t source_column = 0;
     duckdb::LogicalType type;
+    bool partition_only = false;
 };
 // A scoped choice to consume derived facts, never a supplied distribution proof.
 struct HashPartitioningReusePlan {

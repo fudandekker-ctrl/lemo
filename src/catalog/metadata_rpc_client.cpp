@@ -134,7 +134,7 @@ MetadataRead MetadataClient::create(const MetadataTable &t,const std::string &op
     auto r=exchange<wire::MetadataRead>(endpoint_,q,&wire::Metadata::Stub::CreateTable);return protobuf::from_wire(r);
 }
 MetadataRead MetadataClient::begin_read_transaction(const MetadataTable &t,const std::string &id,int64_t revision,const std::string &expected_id,
-                                                    std::optional<MetadataIntegerEquality> equality) {
+                                                    std::optional<MetadataIntegerEquality> equality, bool snapshot_only) {
     wire::MetadataBeginReadTransactionRequest q;*q.mutable_table()=protobuf::to_wire(t);q.set_transaction_id(id);q.set_revision(revision);
     if(!expected_id.empty())q.set_expected_table_id(expected_id);
     else {
@@ -145,6 +145,7 @@ MetadataRead MetadataClient::begin_read_transaction(const MetadataTable &t,const
         q.mutable_integer_equality()->set_field_id(equality->field_id);
         q.mutable_integer_equality()->set_value(equality->value);
     }
+    if (snapshot_only) q.set_snapshot_only(true);
     auto r=exchange<wire::MetadataRead>(endpoint_,q,&wire::Metadata::Stub::BeginReadTransaction);return protobuf::from_wire(r);
 }
 void MetadataClient::commit_read_transaction(const MetadataTable &t,const std::string &id) {

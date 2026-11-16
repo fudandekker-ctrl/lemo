@@ -13,6 +13,8 @@
 #include "cspark/native_planning/task.hpp"
 #include "cspark/native_planning/scan_preparation.hpp"
 #include "cspark/native_planning/state.hpp"
+#include "cspark/common/log_record.hpp"
+#include "cspark/common/query_trace.h"
 #include <duckdb/common/multi_file/multi_file_states.hpp>
 #include <duckdb/common/multi_file/multi_file_reader.hpp>
 #include <duckdb/common/multi_file/multi_file_function.hpp>
@@ -649,6 +651,11 @@ void check_collection_files(d::Connection &connection,const NativeFragmentSource
             const auto &path=input.locations[file];
             auto reader=bind.initial_reader && bind.initial_reader->GetFileName()==path?bind.initial_reader:
                 bind.multi_file_reader->CreateReader(*connection.context,d::OpenFileInfo(path),*options,bind.file_options,*bind.interface);
+            if (!input.parquet_read_schema.empty() && cspark_query_trace_enabled()) capture_log([&] {
+                LogRecord record("worker", "parquet", "DEBUG", "managed_parquet_footer");
+                record.field("path", path);
+                emit_log(std::clog, std::move(record));
+            });
             if(input.preparation)++input.preparation->schema_reads;
             for(const auto &column:reader->GetColumns()){
                 facts.names.push_back(column.name);facts.types.push_back(column.type);

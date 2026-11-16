@@ -720,6 +720,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         std::string worker, previous_worker;
         bool attempt_closed = false;
         bool partition_attempt = false;
+        bool snapshot_only = false;
     };
     struct Response {
         std::string state="ok";
@@ -901,7 +902,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
     MetadataRead describe(const MetadataTable &t, const std::string &location, const std::string &transaction_id,
                           std::shared_ptr<SqliteStore> s, std::shared_ptr<ice::Table> table = {},
                           std::shared_ptr<Warehouse> storage = {},
-                          std::optional<MetadataIntegerEquality> equality = {}) {
+                          std::optional<MetadataIntegerEquality> equality = {}, bool snapshot_only = false) {
         if(table)require(table->metadata_file_location()==location,"commit result differs from receipt");
         else table = fixed(t, location, s, std::move(storage));
         auto md = table->metadata();
@@ -915,10 +916,16 @@ struct Service::Impl : wire::Metadata::CallbackService {
         r.table_id = take(s->metadata_identity(t.ns, t.name, location));
         r.metadata = location;
         r.revision = take(s->revision_by_id(r.table_id, location));
-        r.snapshot = md->current_snapshot_id;
+        r.snapshot = std::max<int64_t>(0, md->current_snapshot_id);
         r.schema_id = md->current_schema_id;
         r.schema = public_schema;
-        if (!transaction_id.empty() && r.snapshot != -1 && r.snapshot != 0) {
+        if (snapshot_only) {
+            require(!transaction_id.empty() && !equality && !md->table_uuid.empty(),
+                    "snapshot-only read requires a fixed transaction without a file predicate");
+            r.pinned_iceberg_uuid = md->table_uuid;
+            return r;
+        }
+        if (!transaction_id.empty() && r.snapshot != 0) {
             MetadataPhase phase("plan_files",transaction_id);
             auto builder = take(table->NewScan());
             builder->UseSnapshot(r.snapshot).Project(take(table->schema()));
@@ -945,7 +952,6 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 r.files.push_back(task->data_file()->file_path);
             }
         }
-        if(r.snapshot == -1)r.snapshot = 0;
         return r;
     }
     MetadataRead committed_result(const MetadataTable &t,const CommitContext &ctx,
@@ -1426,8 +1432,9 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 return response;
             }
             require(!call.expected_id.empty(),"read acquisition requires expected table identity; update client");
+            require(!call.snapshot_only || !call.equality, "snapshot-only read cannot carry a file predicate");
             const auto location = take(s->begin_read_transaction(id, t.ns, t.name, revision, call.expected_id));
-            response.read=describe(t,location,id,s,{},storage,call.equality);return response;
+            response.read=describe(t,location,id,s,{},storage,call.equality,call.snapshot_only);return response;
         }
         auto w=call.write;validate_schema(w.schema);
         table_identifier(w.table);
@@ -2765,6 +2772,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="begin-read";call.table=protobuf::from_wire(request->table());call.transaction_id=request->transaction_id();call.revision=request->revision();call.expected_id=request->expected_table_id();
             if (request->has_integer_equality())
                 call.equality = MetadataIntegerEquality{request->integer_equality().field_id(), request->integer_equality().value()};
+            call.snapshot_only = request->snapshot_only();
             const auto value=execute(call);*response=protobuf::to_wire(value.read);
         });},RpcDispatch::Control);
     }

@@ -98,6 +98,9 @@ def preview(directory, config):
 
 def render(report):
     esc = lambda value: html.escape(str(value))
+    reference_only = report.get('historical_reference_only', False)
+    seconds = lambda value: '%.3f' % value if value is not None else '—'
+    ratio = lambda current, baseline: '%.3f×' % (current / baseline) if baseline and not reference_only else '—'
     table = lambda headers, rows: '<table><tr>' + ''.join('<th>'+esc(h)+'</th>' for h in headers) + '</tr>' + ''.join('<tr>'+''.join('<td>'+str(c)+'</td>' for c in r)+'</tr>' for r in rows)+'</table>'
     rows = report['queries']
     summary = '<p>cspark 执行成功 <strong>%d/99</strong>，失败 <strong>%d</strong>；Spark 执行成功 <strong>%d/99</strong>，失败 <strong>%d</strong>；cspark 与 oracle 相同 <strong>%d/99</strong>。</p>' % (
@@ -108,8 +111,8 @@ def render(report):
     for t in report['totals']:
         selected = [r for r in rows if r['query'] in t['queries']]
         failed = [sum(not r[e]['success'] for r in selected) for e in ('cspark', 'spark')]
-        totals_rows.append([t['count'], '%.3f'%t['cspark'], '%.3f'%t['spark'],
-                            '%.3f×'%(t['cspark']/t['spark']) if t['spark'] else '—',
+        totals_rows.append([t['count'], seconds(t['cspark']), seconds(t['spark']),
+                            ratio(t['cspark'], t['spark']),
                             '%d / %d'%tuple(failed), t['equal_queries'],
                             '%d / %s'%(sum(r['oracle_checks'] is True for r in selected), str(sum(r.get('spark_oracle_checks') is True for r in selected)) if any(r.get('spark_oracle_checks') is not None for r in selected) else '—')])
     totals = table(['SQL 集合', 'cspark 秒', 'Spark SQL 秒', 'cspark / Spark',
@@ -119,15 +122,57 @@ def render(report):
                           [[r['query'], '成功' if r['cspark']['success'] else '失败', '成功' if r['spark']['success'] else '失败', result(r['oracle_checks']), result(r.get('spark_oracle_checks')), result(r['checks'])] for r in rows])
     allocation=report['metadata'].get('resources',{}).get('allocation')
     shared=allocation is not None and not allocation['exclusive']
+    performance_rows = []
+    for r in rows:
+        current, baseline = r['cspark']['seconds'], r['spark']['seconds']
+        eligibility = '仅尝试耗时'
+        if reference_only:
+            eligibility = '历史参考' if baseline is not None else '历史轮次未全部成功'
+        elif r['checks'] is True and r['cspark']['success'] and r['spark']['success']:
+            eligibility = '共享环境参考' if shared else '复用基线参考' if report.get('spark_reused') else '可比'
+        delta = seconds(current - baseline) if baseline is not None and not reference_only else '—'
+        performance_rows.append([r['query'], seconds(current), seconds(baseline), delta,
+                                 ratio(current, baseline), eligibility])
     performance = table(['SQL', 'cspark 秒', 'Spark SQL 秒', '差值 秒', 'cspark / Spark', '比较资格'],
-                        [[r['query'], '%.3f'%r['cspark']['seconds'], '%.3f'%r['spark']['seconds'], '%.3f'%(r['cspark']['seconds']-r['spark']['seconds']), '%.3f×'%(r['cspark']['seconds']/r['spark']['seconds']) if r['spark']['seconds'] else '—', ('共享环境参考' if shared else '复用基线参考' if report.get('spark_reused') else '可比') if r['checks'] is True and r['cspark']['success'] and r['spark']['success'] else '仅尝试耗时'] for r in rows])
+                        performance_rows)
     if shared:
         performance='<p>共享资源验证：耗时仅供参考，不作为性能提升或退化证据。</p>'+performance
     metadata = dict(report['metadata'])
     metadata['源码快照 SHA-256'] = report.get('source_sha256') or '未提供'
     info = table(['项目', '记录'], [[esc(k), '<pre>'+esc(json.dumps(v,ensure_ascii=False,indent=2))+'</pre>' if isinstance(v,(dict,list)) else esc(v)] for k,v in metadata.items() if k != 'cohorts'])
     sampling_note = report.get('sampling_note', '排除 R0，取 R1–R3 均值后求和；失败尝试和结果差异保留标记，不视为等价性能成绩。执行失败按 SQL 计数，R1–R3 任一轮失败即计入；失败和 oracle 相同列均按 cspark / Spark 顺序显示；— 表示未直接校验。oracle 不一致单列，不计入执行失败；缺少比较证据为未验证。65/91/99 是相互包含的固定集合，不可相加，也不表示通过数。')
-    return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Nightly 报告</title><style>body{max-width:1200px;margin:30px auto;padding:20px;background:#f5f7fa;color:#203044;font:14px/1.7 system-ui}section{background:white;padding:24px;margin:20px 0;border-radius:10px}table{width:100%;border-collapse:collapse}td,th{padding:10px;border-bottom:1px solid #ddd;text-align:left}pre{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}</style><h1>Nightly · TPC-DS SF10 · 99 SQL</h1><p>状态：'+esc(report['status'])+' · 版本：'+esc(report['main_commit'])+'</p><section><h2>结论摘要</h2>'+summary+totals+'<p>'+esc(sampling_note)+'</p></section><section><details><summary>基本信息与测试过程</summary>'+info+'</details></section><section><h2>功能回归</h2><details><summary>展开 99 条结果</summary>'+functionality+'</details></section><section><h2>性能回归 · cspark vs Spark SQL</h2>'+performance+'</section></html>'
+    layout = report.get('cspark_layout_comparison')
+    layout_html = render_cspark_layout(layout, table, seconds) if layout else ''
+    return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Nightly 报告</title><style>body{max-width:1200px;margin:30px auto;padding:20px;background:#f5f7fa;color:#203044;font:14px/1.7 system-ui}section{background:white;padding:24px;margin:20px 0;border-radius:10px}table{width:100%;border-collapse:collapse}td,th{padding:10px;border-bottom:1px solid #ddd;text-align:left}pre{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}</style><h1>Nightly · TPC-DS SF10 · 99 SQL</h1><p>状态：'+esc(report['status'])+' · 版本：'+esc(report['main_commit'])+'</p><section><h2>结论摘要</h2>'+summary+totals+'<p>'+esc(sampling_note)+'</p></section>'+layout_html+'<section><details><summary>基本信息与测试过程</summary>'+info+'</details></section><section><h2>功能回归</h2><details><summary>展开 99 条结果</summary>'+functionality+'</details></section><section><h2>性能回归 · cspark vs Spark SQL</h2>'+performance+'</section></html>'
+
+
+def render_cspark_layout(layout, table, seconds):
+    totals = table(['SQL 集合', '历史无分区秒', '本轮月分区秒', 'oracle 相同（历史 / 本轮）'],
+                   [[r['count'], seconds(r['plain_seconds']), seconds(r['partition_seconds']),
+                     f"{r['plain_oracle']} / {r['partition_oracle']}"] for r in layout['totals']])
+    result = lambda value: '一致' if value is True else '差异' if value is False else '未验证'
+    details = table(['SQL', '历史无分区秒', '本轮月分区秒', '历史 oracle', '本轮 oracle'],
+                    [[f"Q{r['query']:02}", seconds(r['plain_seconds']), seconds(r['partition_seconds']),
+                      result(r['plain_oracle']), result(r['partition_oracle'])] for r in layout['rows']])
+    cases = []
+    for row in layout['cases']:
+        evidence = row['profile']
+        max_tasks = evidence['largest_stage_tasks']
+        largest = [s for s in evidence['stages'] if s['tasks'] == max_tasks]
+        scanned = row['store_sales_files']
+        description = '未读 store_sales'
+        if scanned:
+            description = (f"选中 {scanned[0]} 个文件，{len(largest)} 个 Stage 各有 {max_tasks} 个任务，"
+                           f"最长一个耗时 {seconds(max(s['ms'] for s in largest) / 1000)} 秒。")
+        cases.append([f"Q{row['query']:02}", seconds(row['plain_seconds']), seconds(row['partition_seconds']),
+                      seconds(evidence['file_planning_ms']) if scanned else '—', description])
+    observations = table(['SQL', '历史无分区秒', '本轮月分区秒', '本轮 Iceberg 文件规划毫秒', '本轮日志'],
+                         cases)
+    return ('<section><h2>cspark · 历史无分区与本轮月分区</h2>'
+            '<p>无分区取 11 月 6 日 nightly 正式轮 R1–R3 均值，月分区取本机单轮。'
+            '机器、制品、资源和预热条件不同，耗时仅作历史参考。</p>'
+            + totals + '<details><summary>展开 99 条 cspark 对照</summary>' + details + '</details>'
+            '<h3>代表查询的现有日志</h3>' + observations + '</section>')
 
 
 HISTORY_STYLE = '*{box-sizing:border-box}body{margin:0;background:#f4f6f8;color:#203044;font:14px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}aside{position:fixed;width:220px;height:100vh;background:#142738;color:#c6d3df;padding:32px 22px}aside strong{color:white;font-size:25px}aside small{display:block;color:#8ba2b5;margin-bottom:42px}aside button{display:block;width:100%;text-align:left;border:0;background:transparent;color:inherit;padding:12px;border-radius:6px;margin:6px 0;cursor:pointer}aside button.active{background:#294356;color:white}main{margin-left:220px;padding:32px 42px;max-width:1600px}.top{display:flex;justify-content:space-between;align-items:center}.eyebrow{font-size:12px;letter-spacing:2px;color:#678093}h1{font-size:29px;margin:6px 0}h2{font-size:19px;margin:0 0 15px}h3{font-size:15px}.muted{color:#718094}.badge{display:inline-block;border-radius:4px;padding:3px 9px;font-size:12px;background:#e6edf3;color:#486177}.green{background:#e2f2eb;color:#207754}.amber{background:#fff0d5;color:#92601a}.panel{background:white;border:1px solid #e0e6eb;border-radius:10px;padding:24px;margin:22px 0}.notice{padding:12px 16px;border-left:3px solid #d9a34a;background:#fff7e8;margin-top:20px}.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin:20px 0}.card{background:white;border:1px solid #e0e6eb;border-radius:8px;padding:19px}.card b{display:block;font-size:28px;margin:4px 0}.card small{color:#718094}table{width:100%;border-collapse:collapse;text-align:left}th{font-size:12px;color:#718094;background:#f6f8fa}td,th{padding:13px 12px;border-bottom:1px solid #e9edf1;vertical-align:top}td small{display:block;color:#718094}.link,a{color:#267e88;cursor:pointer;text-decoration:none}.timeline{display:flex;gap:0;margin-top:18px}.step{flex:1;border-top:3px solid #3c8b80;padding:14px 14px 0 0}.step.pending{border-color:#d8e0e7;color:#8b98a4}.step b,.step small{display:block}.toolbar{display:flex;gap:10px;margin-bottom:18px}input,select,button.action{font:inherit;border:1px solid #d6dfe6;border-radius:5px;background:white;padding:8px 12px}input{min-width:220px}.meta{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}.meta small{display:block;color:#718094}details{margin-top:14px}summary{cursor:pointer;color:#267e88}.hidden{display:none}.scroll{overflow:auto}.selected{background:#f0f8f7}.footer{color:#718094;font-size:12px;margin:28px 0}.sample{border:1px dashed #c6d2dd;padding:16px;margin-top:18px}.metric{font-variant-numeric:tabular-nums}@media(max-width:900px){aside{position:static;width:auto;height:auto;padding:15px}aside small,aside button{display:none}main{margin:0;padding:20px}.cards,.meta{grid-template-columns:repeat(2,1fr)}}\n.button{display:inline-block;border-radius:5px;padding:9px 15px;background:#267e88;color:white;font-weight:600}.top{gap:16px;flex-wrap:wrap}.card b{font-variant-numeric:tabular-nums}.empty{text-align:center;padding:60px 24px}.empty h2{font-size:23px}.legend{display:flex;gap:24px}.chart svg{display:block;width:100%;max-height:260px}.top h2{margin-bottom:0}.meta-time{font-variant-numeric:tabular-nums}button:focus-visible,a:focus-visible{outline:3px solid #69b6ac;outline-offset:3px}.card small{display:block}aside .nav-note{margin-top:60px;font-size:12px;color:#8ba2b5}@media(max-width:900px){aside .nav-note{display:none}aside button{display:inline-block;width:auto;margin:4px}aside strong{font-size:22px}.timeline{flex-direction:column;gap:14px}.meta{grid-template-columns:1fr}}@media(max-width:520px){main{padding:16px}.cards{grid-template-columns:1fr 1fr}.card{padding:14px}.card b{font-size:24px}.panel{padding:18px}h1{font-size:25px}}'

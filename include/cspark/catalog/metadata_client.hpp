@@ -84,6 +84,7 @@ struct MetadataRead {
     Schema schema;
     std::vector<std::string> files;
     std::optional<uint64_t> deleted_rows;
+    std::string pinned_iceberg_uuid = {};
 };
 struct MetadataFile {
     std::string query;
@@ -192,7 +193,7 @@ class MetadataClient {
     bool table_exists(const MetadataTable &);
     MetadataRead create(const MetadataTable &, const std::string &operation, const Schema &);
     MetadataRead begin_read_transaction(const MetadataTable &, const std::string &transaction_id, int64_t revision = 0, const std::string &expected_table_id = {},
-                                         std::optional<MetadataIntegerEquality> equality = {});
+                                         std::optional<MetadataIntegerEquality> equality = {}, bool snapshot_only = false);
     void commit_read_transaction(const MetadataTable &, const std::string &transaction_id);
     void abort_read_transaction(const MetadataTable &, const std::string &transaction_id);
     void cancel_read_acquisition(const MetadataTable &, const std::string &transaction_id);

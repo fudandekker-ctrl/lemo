@@ -127,7 +127,7 @@ Iceberg v2 路径为：固定 snapshot → 读取 manifest list → 裁剪并读
 
 普通 Table 描述用于发现和绑定；`SourceSnapshot` 固定本次执行的来源版本；TM 内部的 pin 防止对应文件被回收。pin 的身份、持有记录和释放条件完全归 TM，调用方只使用 transaction ID 及事务接口。复制版本描述不会转移事务生命周期责任。Query 消费租约、Worker 结果保留和输入缓存分别管理自身资源。
 
-`read_context` 返回可复制的绑定描述。独立元信息来源使用不开始事务、不扫描文件的 `DescribeTable`；类型推导通过 `DescribeTableVersion` 读取已绑定版本的 Schema。执行来源适配按指定 revision 调用 `begin_read_transaction`，取得事务内固定的表快照、Schema 与文件集合；计算计划仅接收来源描述，不携带 transaction ID 或内部 pin 身份。
+`read_context` 返回可复制的绑定描述。独立元信息来源使用不开始事务、不扫描文件的 `DescribeTable`。类型推导通过 `DescribeTableVersion` 读取已绑定版本的 Schema。执行来源适配按指定 revision 调用 `begin_read_transaction`，取得事务内固定的表快照与 Schema。文件集合由元信息服务规划，或由 Master 按事务返回的固定元信息读取 manifest 生成。两条路径沿用同一事务和 pin 生命周期，协议见[元信息服务参考](../reference/metadata-service.md#单表只读事务协议)。计算计划仅接收来源描述，不携带 transaction ID 或内部 pin 身份。
 
 #### 当前来源的保护与退出方式
 
@@ -310,7 +310,7 @@ PG 将原映射删除和应用回执一起持久提交，使用 PostgreSQL 17.4 
 
 frontend 使用与固定读取视图匹配的 Schema 编译；master 按固定来源规划执行，任务重试不重新解析 latest。多表分别固定来源不表示同一时刻的跨表快照。固定视图不自动保护外部文件，外部适配须说明 cleaner 和保留条件。
 
-master 负责 Task 重试、完整有效 Attempt 选择及结果交接；Worker 执行计算和对应 Writer。内部 transaction 接收选定结果并验证、持久化、封存及提交；master 不解释快照或 Catalog CAS。外部 Writer 的键、分区、分布、索引、副作用和重试限制由适配表达，普通 Parquet 文件不能冒充合法 Hudi 写入。
+master 负责 Task 重试、完整有效 Attempt 选择及结果交接。Worker 执行计算和对应 Writer。内部 transaction 接收选定结果并验证、持久化、封存及提交，独立负责发布快照及 Catalog CAS。外部 Writer 的键、分区、分布、索引、副作用和重试限制由适配表达，普通 Parquet 文件不能冒充合法 Hudi 写入。
 
 计算完成、输出发布和表提交成功分别表达。内部表只在 Catalog 原子发布及回执持久化后成功；外部事务表取得原生提交证据后成功；无事务来源按自己的发布契约报告。Query、Task/Attempt、逻辑写入操作和表版本分开关联。相同操作身份核对完整请求，Unknown 先确认，不能换身份重写或清理。
 

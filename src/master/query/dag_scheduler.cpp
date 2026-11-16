@@ -145,11 +145,13 @@ bool DAGScheduler::output_lost(const TaskIdentity &identity, TaskSchedulerQuery 
     const auto consumers = std::count_if(stages_.begin(), stages_.end(), [&](const auto &entry) {
         return entry.second.parents.count(identity.stage_id) != 0;
     });
-    if (consumers > 1 || (definition != plan_->stages.end() &&
+    const bool versioned_scan = callbacks.versioned_scan_dependency && callbacks.versioned_scan_dependency(identity.stage_id);
+    if (versioned_scan || consumers > 1 || (definition != plan_->stages.end() &&
             std::any_of(definition->tasks.begin(), definition->tasks.end(),
                 [](const auto &task) { return task.output_ports.size() > 1; }))) {
-        // A shared producer can contain volatile expressions. Retrying all its
-        // ports is insufficient if a descendant retains an older evaluation.
+        // A shared producer may change on retry. A versioned scan also uses
+        // its chosen build generation to select file inputs. Retire affected
+        // descendants before any partial output can be combined with a retry.
         // Fence every dependent round before revoking its selected/pending data.
         std::set<uint32_t> affected{identity.stage_id}, descendants;
         for (auto id : order_) {
@@ -163,7 +165,8 @@ bool DAGScheduler::output_lost(const TaskIdentity &identity, TaskSchedulerQuery 
         for (auto id : descendants) {
             auto &stage = stages_.at(id);
             stage.task_set.reset();
-            set_state(id, State::Waiting, "shared producer generation invalidated");
+            set_state(id, State::Waiting, versioned_scan ?
+                "scan broadcast generation invalidated" : "shared producer generation invalidated");
             for (const auto &selected : outputs_.stage_identities(id)) {
                 if (!outputs_.invalidate(selected)) continue;
                 scheduler.invalidate(selected, detail);

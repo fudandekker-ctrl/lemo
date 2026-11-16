@@ -36,9 +36,21 @@
 
 选择真实 Iceberg 表格式和自有 Catalog，复用 DuckDB 扩展解析 Avro，避免引入自定义 manifest 格式。优点是与现有 DuckDB 内核复用依赖，并可直接对照 iceberg_scan；代价是扩展 ABI/元信息函数行为需固定和测试。采用元信息枚举后由 C++ 分配文件，行组范围已由来源适配支持，分区裁剪按具体路径另定。当前不是 Iceberg REST Catalog。
 
-该 IcebergTableFormat 路径允许平坦 BIGINT/string/boolean/decimal 字段、Parquet 数据文件与已有快照。支持分区表的文件枚举，但尚不裁剪。跳过 DELETED manifest entries，拒绝 delete manifests/files；无文件的空快照使用显式空源任务执行；新建表尚无 snapshot 时使用 snapshot_id=0 标记，Catalog 修订号仍为正数。逐文件核对物理列名、顺序、类型与 Iceberg field ID；缺失列、重命名、类型提升和列映射尚未实现。不会把带 delete files 的表当作普通 Parquet 表扫描。
+该 IcebergTableFormat 路径允许平坦 BIGINT/string/boolean/decimal 字段、Parquet 数据文件与已有快照。受管 Master 扫描的裁剪条件见下节。跳过 DELETED manifest entries，拒绝 delete manifests/files；无文件的空快照使用显式空源任务执行；新建表尚无 snapshot 时使用 snapshot_id=0 标记，Catalog 修订号仍为正数。逐文件核对物理列名、顺序、类型与 Iceberg field ID；缺失列、重命名、类型提升和列映射尚未实现。不会把带 delete files 的表当作普通 Parquet 表扫描。
 
 这些限制属于读取适配范围，不能宣称完整 Iceberg 兼容。append/overwrite 写入与提交前对象验证已由独立写入路径实现，见 [写入说明](iceberg-writing.md)；Schema 演进和过期快照回收尚未实现。依据：[Iceberg 规范](https://iceberg.apache.org/spec/)、[DuckDB Iceberg 函数](https://duckdb.org/docs/current/core_extensions/iceberg/iceberg_functions)。运行行为以本项目固定扩展实测为准。
+
+### 受管 Iceberg 分区裁剪
+
+`--managed-iceberg-scan master` 默认启用分区裁剪，可用 `--iceberg-partition-pruning off` 在同一规划路径关闭。独立 SELECT 块的单表及内连接可以传递 WHERE 或 JOIN ON 的合取项。仅接收绑定到唯一来源的 BIGINT 列与整数常量的等值条件，并保留 SQL 原谓词。静态谓词路径在涉及外连接、同名来源多次出现、子查询或无法证明的谓词时保留完整文件集合。
+
+Master 从已固定的 metadata JSON 匹配单列 BIGINT identity PartitionSpec 与来源字段 ID。manifest list 中合法的分区上下界可以排除分区谓词不可能匹配的 manifest，缺少有效摘要时读取该 manifest。随后使用存活条目的精确分区值选文件，再按文件大小规划 Split。分区范围和文件映射来自 manifest，整个规划和扫描由同一读事务保护。
+
+对已有广播内连接，Master 还可用 Join 的普通等值键裁剪同 Stage 的受管扫描。运行时过滤的原生证明必须能追到唯一的来源端口，目标列必须对应单列 BIGINT identity 分区。每个任务必须消费同一个完整的广播域。Master 在派发前校验选中广播块的 Attempt、来源和摘要，由 DuckDB 投影非空去重键，再用首次读取 manifest 时保留的文件分区值筛选原 Split。缺少可靠分区值的文件继续保留，已知 NULL 的分区按普通等值连接语义排除。派发阶段的文件过滤只读取内存中的分区值，沿用现有的任务 ID、行范围与 Shuffle 路由。拿不到完整键域、超出预算或活动计划已修订时使用原 Split。可证明的空键域仍参与裁剪。分区路径允许使用预算内已安排的维表广播，派发前读取的完整键域限定为最多 64 个块和 1 MiB。
+
+广播选中输出失效时，DAG 撤销依赖该版本的下游选中和在途结果，等广播重新选中后用同一份固定快照的文件分区值重新筛选 Split。旧 Attempt 的完成消息沿用现有轮次检查。Worker 直接读取最终 Split 中的业务表文件。
+
+该路径借鉴 Spark 4.0.1 的复用广播优先、无法复用时放行策略。cspark 直接使用已选中的列式广播和固定快照，恢复由现有 DAG 的输出失效与重派发处理。上游核对范围包括 [PlanDynamicPruningFilters](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/dynamicpruning/PlanDynamicPruningFilters.scala)、[DynamicPartitionPruningSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/DynamicPartitionPruningSuite.scala) 的复用及空广播用例，以及 [DAGScheduler](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala) 的 FetchFailed 处理。
 
 ## 环境与测试
 
@@ -105,7 +117,7 @@ master 仍读取本地页脚固定 Schema、统计和行组，把文件及元信
 | 执行刷新 | [pg_gateway.cpp](../../src/frontend/pg_gateway.cpp) 的 `Session::refresh` 逐来源匹配 Schema、替换 snapshot；`execute` 随后提交。[cluster.cpp](../../src/cli/cluster.cpp) 的 read_context 回调逐名称调用 resolve，lower 又按固定 revision 解析；没有跨来源原子获取 |
 | 规划匹配 | [query.cpp](../../src/native_planning/query.cpp) 的 `compile_native_query` 来源绑定 核对版本身份；[SourceSnapshot](../../include/cspark/common/source_snapshot.hpp) 只有 table_id/catalog_revision/metadata_uri/snapshot_id，不含事务身份或释放能力 |
 | 普通/内部来源 | [scan.cpp](../../src/table/scan.cpp) 的 `ScanPlanner::plan` 仅 load+plan；[internal.cpp](../../src/table/internal.cpp) 从固定 CatalogSnapshot 校验并展开文件。内部历史引用保护与外部不可变约定不能混称读租约 |
-| 独立 Iceberg pin | [service.cpp](../../src/transaction/iceberg/service.cpp) 先 begin_read_transaction，后 describe/PlanFiles；[sqlite_store.cpp](../../src/catalog/iceberg/sqlite_store.cpp) 持久写 ice_reads，以 Catalog/transaction ID 记录事务与私有 pin 映射，提交/回滚原子更新终态与保护，is_pinned 只认可未释放记录，没有到期字段或自动回收 |
+| 独立 Iceberg pin | [service.cpp](../../src/transaction/iceberg/service.cpp) 先 begin_read_transaction，再取得固定描述。默认调用 PlanFiles，Master 规划按[只读事务协议](metadata-service.md#单表只读事务协议)自行枚举固定 manifest。[sqlite_store.cpp](../../src/catalog/iceberg/sqlite_store.cpp) 以 Catalog/transaction ID 持久记录事务与私有 pin 映射，提交/回滚原子更新终态与保护，is_pinned 只认可未释放记录，没有到期字段或自动回收 |
 | 管理入口 | [metadata_execution.cpp](../../src/cli/metadata_execution.cpp) 提供 begin-read/commit-read/abort-read 事务管理调用；另提供 cancel-read 获取取消围栏；自动收尾由入口读取作用域承担 |
 | resident 退出 | [metadata_read_scope.cpp](../../src/cli/metadata_read_scope.cpp) 在获取前持久登记事务身份，以通用生命周期附件跟随编译与执行；本地退出且 Registry 确认所有精确 Worker 关闭后才结束 TM 事务。恢复不以 Registry 空或成员丢失作为退出证据；详细合同与验证边界统一见[可恢复读取作用域](../design/metadata.md#可恢复读取作用域) |
 
