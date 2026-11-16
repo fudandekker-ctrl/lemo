@@ -97,5 +97,43 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
         check(!has_hash(q,tables,options),"build-key exception scope expanded to Outer Join");
 
     }
+    // The default optimizer may flip equal-cost native sources whose actual
+    // file cardinalities are unknown. The probe cast must remain lazy.
+    const auto date_file = root / "join-probe-date.parquet";
+    const auto timestamp_file = root / "join-build-timestamp.parquet";
+    write(date_file, "SELECT DATE '1000000-01-01' AS k");
+    const Schema dates{{1,"k",{TypeKind::Date},true}};
+    const Schema timestamps{{1,"k",{TypeKind::Timestamp},true}};
+    for (const auto &[empty_build, filtered] : {std::pair{true, false}, std::pair{false, false}, std::pair{true, true}}) {
+        const auto build_file = timestamp_file.parent_path() /
+            (empty_build ? "join-build-empty.parquet" : timestamp_file.filename().string());
+        write(build_file, std::string("SELECT TIMESTAMP '2024-02-29' AS k") + (empty_build ? " WHERE false" : ""));
+        const TableCatalog tables{{"l", TableDefinition({date_file}, dates)},
+                                  {"r", TableDefinition({build_file}, timestamps)}};
+        auto q = test::scan_query_fixture("l", tables.at("l"));
+        auto &block = q.native_blocks.front();
+        q.relational->relations.push_back({2,"r","r",TableDefinition({},timestamps)});
+        block.inputs.push_back({2,0,"r",timestamps});
+        block.joins.push_back({2,0,0,NativeJoinKind::Inner,{}});
+        BoundExpression predicate{ExpressionKind::Compare,{TypeKind::Boolean},true};
+        predicate.name = "=";
+        predicate.children = {test::query_column(q,1,"k"), test::query_column(q,2,"k")};
+        block.joins.push_back({0,1,2,NativeJoinKind::Inner,std::make_shared<const BoundExpression>(std::move(predicate))});
+        block.join_root = 3;
+        if (filtered) {
+            BoundExpression nonnull{ExpressionKind::IsNotNull,{TypeKind::Boolean},false};
+            nonnull.children = {test::query_column(q,1,"k")};
+            block.filter = std::make_shared<const BoundExpression>(std::move(nonnull));
+        }
+        const auto sql = "SELECT l.k FROM read_parquet(" + sql_string(date_file.string()) +
+            ") l JOIN read_parquet(" + sql_string(build_file.string()) + ") r ON l.k=r.k" + (filtered ? " WHERE l.k IS NOT NULL" : "");
+        bool oracle_error = false, cspark_error = false;
+        try { check(rows(db,sql).empty(),"unexpected DuckDB DATE match"); }
+        catch (const std::exception &error) { oracle_error = std::string(error.what()).find("can't be cast") != std::string::npos; if (!oracle_error) throw; }
+        try { check(execute(q,tables,{}).empty(),"unexpected cspark DATE match"); }
+        catch (const std::exception &error) { cspark_error = std::string(error.what()).find("can't be cast") != std::string::npos; if (!cspark_error) throw; }
+        check(oracle_error == !empty_build && cspark_error == oracle_error,
+              "DATE probe cast changed DuckDB empty-build error behavior");
+    }
     std::cout<<"PASS expression build keys, NULL/duplicates, empty-side errors, LIMIT0 and probe/Outer guards"<<std::endl;
 }

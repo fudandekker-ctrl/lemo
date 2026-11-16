@@ -3407,6 +3407,36 @@ std::optional<long double> join_order_cost(d::LogicalOperator &op, d::ClientCont
 }
 } // namespace
 
+// For a single inner comparison join, track which side owns fallible
+// keys. Reordering this join can turn lazy probe evaluation into eager
+// build evaluation when fixed-source cardinality is unavailable.
+static std::optional<std::pair<bool,bool>> single_inner_fallible_keys(d::LogicalOperator &root) {
+    auto *op = &root;
+    while (op->children.size() == 1 &&
+           (op->type == d::LogicalOperatorType::LOGICAL_PROJECTION ||
+            (op->type == d::LogicalOperatorType::LOGICAL_FILTER && !native_query_detail::evaluation_sensitive(*op))))
+        op = op->children.front().get();
+    if (op->type != d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) return {};
+    const auto &join = op->Cast<d::LogicalComparisonJoin>();
+    if (join.join_type != d::JoinType::INNER || join.conditions.empty()) return {};
+    const auto source = [](d::LogicalOperator *input) {
+        while ((input->type == d::LogicalOperatorType::LOGICAL_PROJECTION ||
+                input->type == d::LogicalOperatorType::LOGICAL_FILTER) && input->children.size() == 1)
+            input = input->children.front().get();
+        return input->type == d::LogicalOperatorType::LOGICAL_GET && input->children.empty() &&
+            native_fragment_sources(*input).size() == 1;
+    };
+    if (!source(op->children[0].get()) || !source(op->children[1].get())) return {};
+    std::pair<bool,bool> fallible{};
+    for (const auto &condition : join.conditions) {
+        if (!condition.IsComparison() || condition.GetComparisonType() != d::ExpressionType::COMPARE_EQUAL)
+            return {};
+        fallible.first |= condition.GetLHS().CanThrow();
+        fallible.second |= condition.GetRHS().CanThrow();
+    }
+    return fallible;
+}
+
 NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const TableCatalog &fixed,
                                                const PhysicalBuildOptions &options) {
     if (query.native_analysis_only) unavailable("analysis template cannot execute");
@@ -3425,11 +3455,30 @@ NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const 
 
     // Preserve finite payload evaluation before optional optimizer passes can
     // insert compressed-key projection layers between Order and its payload.
+    const auto disabled = disabled_native_optimizer_rules(options.optimizer);
+    const bool can_reorder = !disabled.count(NativeOptimizerRule::JoinOrder) ||
+        !disabled.count(NativeOptimizerRule::BuildSideProbeSide);
+    const bool uncertain_rows = std::any_of(sources.begin(), sources.end(), [&](const auto &source) {
+        const auto &table = fixed.at(source.identity);
+        return !table.empty_source && (!table.statistics || !table.statistics->rows_known);
+    });
+    std::optional<std::pair<bool,bool>> original_keys;
     state.logical = [&] { StartupTrace timing("master","native.logical_plan");
         return plan_native_query(*state.connection, std::move(statement),
         [&](d::unique_ptr<d::LogicalOperator> &root, d::Binder &binder) {
+            if (can_reorder && uncertain_rows) original_keys = single_inner_fallible_keys(*root);
             state.defer_topn_payload(root, binder);
         }); }();
+    if (original_keys && original_keys->first && !original_keys->second) {
+        const auto optimized = single_inner_fallible_keys(*state.logical.root);
+        if (optimized && optimized->second && !optimized->first) {
+            auto retained = options;
+            retained.runtime.reset();
+            retained.optimizer.rules[NativeOptimizerRule::JoinOrder] = false;
+            retained.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide] = false;
+            return build_native_physical_query(query, fixed, retained);
+        }
+    }
     if (state.independent_grouping_sets) {
         StartupTrace timing("master","native.grouping_rewrite");
         state.connection->context->RunFunctionInTransaction([&] {
