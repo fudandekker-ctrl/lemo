@@ -105,7 +105,9 @@ void ValidatedFiles::remove(const MetadataWrite &write,const std::vector<Metadat
         if(removed)durable_metadata::sync_directory(directory);
         throw;
     }
-    if(removed)durable_metadata::sync_directory(directory);
+    // An earlier cleanup may have unlinked the entries without syncing the
+    // directory. Make their absence durable before discarding the seal log.
+    durable_metadata::sync_directory(directory);
 }
 void ValidatedFiles::save(const MetadataWrite &write,const std::vector<MetadataFile> &selected,
     const ValidatedFileSet &validated,std::shared_ptr<ice::Schema> schema, const std::shared_ptr<ice::PartitionSpec> &spec) const {

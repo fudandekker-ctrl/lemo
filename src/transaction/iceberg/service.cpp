@@ -10,6 +10,7 @@
 #include "../../catalog/catalog_manager.hpp"
 #include "../../catalog/iceberg/provider.hpp"
 #include "../../catalog/external_catalog.hpp"
+#include "../../common/durable_metadata.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include <iceberg/arrow/arrow_io_internal.h>
 #include <iceberg/avro/avro_register.h>
@@ -138,6 +139,57 @@ void durable_directories(const fs::path &directory, const fs::path &root) {
             break;
     }
     sync_dir(root.parent_path());
+}
+struct SealSummary {
+    std::string digest;
+    uint64_t rows = 0;
+    bool has_log = false;
+
+    std::string encode() const {
+        return std::string(has_log ? "seal_log_v1 " : "seal_summary_v1 ") + digest + ' ' + std::to_string(rows);
+    }
+};
+std::optional<SealSummary> seal_summary(std::string_view record) {
+    const bool has_log = record.starts_with("seal_log_v1 ");
+    if (!has_log && !record.starts_with("seal_summary_v1 ")) return std::nullopt;
+    std::istringstream in{std::string(record)};
+    std::string tag;
+    SealSummary summary;
+    summary.has_log = has_log;
+    require(bool(in >> tag >> summary.digest >> summary.rows) && summary.digest.size() == 64 &&
+            summary.digest.find_first_not_of("0123456789abcdef") == std::string::npos,
+            "invalid durable seal summary");
+    end(in);
+    return summary;
+}
+std::vector<MetadataFile> decode_seal(std::string_view selected) {
+    std::istringstream in{std::string(selected)};
+    auto files = metadata_files(in);
+    end(in);
+    return files;
+}
+uint64_t selected_row_count(const std::vector<MetadataFile> &files) {
+    uint64_t rows = 0;
+    for (const auto &file : files) {
+        require(file.rows <= UINT64_MAX - rows, "write receipt row count overflow");
+        rows += file.rows;
+    }
+    return rows;
+}
+fs::path seal_log_path(const fs::path &root, std::string_view payload) {
+    return root / "sealed-writes" / (fingerprint_bytes(payload).sha256 + ".txt");
+}
+std::string read_seal_log(const fs::path &path, const std::optional<SealSummary> &summary) {
+    std::string selected;
+    try {
+        selected = durable_metadata::read(path);
+    } catch (const std::exception &error) {
+        throw MetadataError(MetadataErrorCode::IO, std::string("cannot read durable seal log: ") + error.what());
+    }
+    if (selected.size() > metadata_seal_selection_limit ||
+        (summary && summary->digest != fingerprint_bytes(selected).sha256))
+        throw MetadataError(MetadataErrorCode::IO, "durable seal log does not match the operation");
+    return selected;
 }
 ice::TableIdentifier table_identifier(const MetadataTable &t) {
     identifier(t.catalog);
@@ -743,16 +795,18 @@ struct Service::Impl : wire::Metadata::CallbackService {
             auto compact=lifecycle->compact_finished_read_pins();
             if(!compact)capture_log([&] {log_stderr("metadata","iceberg","WARN","read_pin_compaction_pending",compact.error().message);});
             try {
-                if(fs::exists(root/"validated-writes") && !fs::is_empty(root/"validated-writes"))
-                    take(lifecycle->visit_terminal_writes(
-                        [this](std::string payload,std::string selected) {
-                            try {
-                                std::istringstream request(payload),selection(selected);
-                                auto write=metadata_write(request);end(request);
-                                auto files=metadata_files(selection);end(selection);
-                                cleanup_validation(write,files);
-                            } catch(const std::exception &error) {validation_cleanup_error(error);}
-                        }));
+                // Read the old records from one connection while upgrading them on another.
+                SqliteStore writer(database, catalog.id);
+                take(writer.Initialize());
+                take(lifecycle->visit_terminal_writes([this, &writer](std::string payload, std::string record) {
+                    try {
+                        if (record.empty() && !seal_log_exists(seal_log_path(root, payload))) return;
+                        std::istringstream request(payload);
+                        const auto write = metadata_write(request);
+                        end(request);
+                        cleanup_seal(write, writer, record);
+                    } catch (const std::exception &error) { validation_cleanup_error(error); }
+                }));
             } catch(const std::exception &error) {validation_cleanup_error(error);}
         }
         provider = std::make_unique<InternalIcebergProvider>(*manager, root,
@@ -792,17 +846,48 @@ struct Service::Impl : wire::Metadata::CallbackService {
     void validation_cleanup_error(const std::exception &error) {
         capture_log([&] {log_stderr("metadata","iceberg","WARN","validation_cleanup_pending",error.what());});
     }
-    void cleanup_validation(const MetadataWrite &write,const std::vector<MetadataFile> &files) {
-        try {ValidatedFiles(root,warehouse).remove(write,files);}
-        catch(const std::exception &error) {validation_cleanup_error(error);}
+    bool seal_log_exists(const fs::path &path) {
+        auto temporary = path;
+        temporary += ".tmp";
+        return fs::exists(fs::symlink_status(path)) || fs::exists(fs::symlink_status(temporary));
     }
-    void cleanup_validation(const MetadataWrite &write,const std::shared_ptr<SqliteStore> &s) {
+    void save_seal_log(const MetadataWrite &write, const CommitContext &ctx, const std::string &selected) {
+        const auto path = seal_log_path(root, ctx.payload);
+        if (fs::exists(fs::symlink_status(path))) {
+            const auto previous = read_seal_log(path, {});
+            if (previous != selected) ValidatedFiles(root, warehouse).remove(write, decode_seal(previous));
+        }
+        durable_directories(path.parent_path(), root);
+        durable_metadata::write(path, selected);
+    }
+    void cleanup_seal(const MetadataWrite &write, SqliteStore &s, std::string_view record) {
+        auto summary = seal_summary(record);
+        if (summary && !summary->has_log) return;
+        const auto ctx = context(write);
+        const auto path = seal_log_path(root, ctx.payload);
+        if (summary || record.empty()) {
+            // The terminal state already owns the receipt and all Attempt cleanup fences.
+            // Removing validation material first makes a missing log safe on another restart.
+            if (fs::exists(fs::symlink_status(path)))
+                ValidatedFiles(root, warehouse).remove(write, decode_seal(read_seal_log(path, summary)));
+            auto temporary = path;
+            temporary += ".tmp";
+            fs::remove(temporary);
+            if (fs::exists(path.parent_path())) durable_metadata::erase(path);
+            if (!summary) return;
+        } else {
+            const auto files = decode_seal(record);
+            ValidatedFiles(root, warehouse).remove(write, files);
+            summary = SealSummary{fingerprint_bytes(record).sha256, selected_row_count(files), false};
+        }
+        summary->has_log = false;
+        take(s.compact_terminal_seal(ctx, record, summary->encode()));
+    }
+    void cleanup_seal(const MetadataWrite &write, const std::shared_ptr<SqliteStore> &s) {
         try {
-            auto selected=s->selected_files(context(write));
-            if(!selected)return; // A preparing/aborted operation may have no sealed set.
-            std::istringstream in(*selected);auto files=metadata_files(in);end(in);
-            cleanup_validation(write,files);
-        } catch(const std::exception &error) {validation_cleanup_error(error);}
+            auto record = take(s->seal_record(context(write)));
+            cleanup_seal(write, *s, record ? std::string_view(*record) : std::string_view{});
+        } catch (const std::exception &error) { validation_cleanup_error(error); }
     }
     MetadataRead describe(const MetadataTable &t, const std::string &location, const std::string &transaction_id,
                           std::shared_ptr<SqliteStore> s, std::shared_ptr<ice::Table> table = {},
@@ -984,7 +1069,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                         const std::shared_ptr<Warehouse> &storage) {
         MetadataPhase phase("commit",w.operation);
         if (auto old = take(s->receipt(ctx))) {
-            cleanup_validation(w,s);
+            cleanup_seal(w,s);
             return committed_result(w.table,ctx,s,{},storage);
         }
         // Exclusive process ownership + serialized handler means a missing SQLite
@@ -995,26 +1080,44 @@ struct Service::Impl : wire::Metadata::CallbackService {
         const auto &table_location = target.location;
         const auto &spec = target.spec;
         const auto base_snapshot = target.base->metadata()->current_snapshot_id;
-        std::istringstream sealed(take(s->selected_files(ctx)));
-        auto files = metadata_files(sealed);
-        end(sealed);
+        const auto record = take(s->seal_record(ctx));
+        require(record.has_value(), "write has no sealed files");
+        const auto summary = seal_summary(*record);
+        require(!summary || summary->has_log, "unpublished write has no seal log");
+        const auto files = decode_seal(summary ? read_seal_log(seal_log_path(root, ctx.payload), summary) : *record);
         std::vector<std::shared_ptr<ice::DataFile>> data;
         { MetadataPhase phase("commit.files",w.operation);
           ValidatedFiles validation(root,storage);
           auto verified=validation.load(w,files,ice_schema(w.schema),spec);
-          if(verified) data=std::move(verified->files);
-          else {
-            ValidatedFileSet result;
-            if(storage->remote())result=validate_remote_files(files,w.schema,*spec,storage);
+          const bool reused = verified.has_value();
+          if(!reused) {
+            verified.emplace();
+            if(storage->remote()) *verified=validate_remote_files(files,w.schema,*spec,storage);
             else for(size_t i=0;i<files.size();++i) {
                 const auto uri=files[i].path==selected_candidate(w,files[i],table_location,*spec)?files[i].path:data_path(w,i,table_location);
-                std::string identity;
-                auto file=storage->remote()?validate_parquet({},files[i],w.schema,*spec,storage,&identity):
-                    validate_parquet(uri,files[i],w.schema,*spec);
-                file->file_path=uri;result.files.push_back(std::move(file));result.identities.push_back(std::move(identity));
+                auto file=validate_parquet(uri,files[i],w.schema,*spec);
+                file->file_path=uri;
+                verified->files.push_back(std::move(file));
+                verified->identities.emplace_back();
             }
-            validation.save(w,files,result,ice_schema(w.schema),spec);data=std::move(result.files);
           }
+          if (storage->remote()) {
+              const auto objects = take(s->objects(ctx));
+              std::map<std::string_view, std::string_view> bindings;
+              for (const auto &object : objects) bindings.emplace(object.path, object.gc_identity);
+              std::set<std::string_view> namespaces;
+              for (size_t i = 0; i < files.size(); ++i) {
+                  const auto binding = bindings.at(files[i].path);
+                  if (binding.empty()) continue; // Pre-upgrade seal.
+                  const auto split = binding.find('/');
+                  require(split != binding.npos && binding.substr(split + 1) == verified->identities.at(i),
+                          "sealed HDFS object identity changed");
+                  namespaces.insert(binding.substr(0, split));
+              }
+              for (const auto token : namespaces) storage->require_gc_namespace(token);
+          }
+          if (!reused) validation.save(w,files,*verified,ice_schema(w.schema),spec);
+          data=std::move(verified->files);
         }
         auto commit_context = ctx;
         if (w.is_partition_overwrite()) {
@@ -1127,7 +1230,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 std::ostringstream encoded;
                 metadata_read(encoded, result);
                 take(s->record_unchanged_write(head, encoded.str()));
-                cleanup_validation(w, files);
+                cleanup_seal(w, s);
                 result.deleted_rows = commit_context.deleted_rows;
                 return result;
             }
@@ -1178,7 +1281,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         auto result = [&] {MetadataPhase phase("commit.transaction",w.operation);return transaction->Commit();}();
         if (!result) {
             if (auto receipt = take(s->receipt(ctx))) {
-                cleanup_validation(w,s);
+                cleanup_seal(w,s);
                 return committed_result(w.table,ctx,s,{},storage);
             }
             if (!w.rewrite_files.empty() && result.error().kind == ice::ErrorKind::kValidationFailed)
@@ -1188,7 +1291,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         auto receipt = take(s->receipt(ctx));
         if (!receipt)
             throw MetadataError(MetadataErrorCode::Unknown, "commit returned without atomic receipt");
-        cleanup_validation(w,files);
+        cleanup_seal(w,s);
         return committed_result(w.table,ctx,s,*result);
     }
     MetadataRead publish_write(const MetadataWrite &w, const std::shared_ptr<SqliteStore> &s,
@@ -1199,7 +1302,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             if (w.rewrite_partition && error.code == MetadataErrorCode::Conflict && !take(s->receipt(ctx))) {
                 take(s->reconcile_unpublished(ctx));
                 take(s->abort_write(ctx,true,std::string_view(error.what()).substr(0,4096)));
-                cleanup_validation(w,s);
+                cleanup_seal(w,s);
             }
             throw;
         }
@@ -1408,8 +1511,13 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 require(f.bytes > 0 && f.bytes <= INT64_MAX && f.rows <= INT64_MAX && f.sha256.size() == 64 && f.sha256.find_first_not_of("0123456789abcdef")==std::string::npos,
                         "invalid selected descriptor");
             }
+            const SealSummary summary{fingerprint_bytes(selected).sha256, selected_row_count(files), true};
             if (state != "preparing") {
-                require(take(s->selected_files(ctx)) == selected, "sealed selection changed");
+                const auto record = take(s->seal_record(ctx));
+                require(record.has_value(), "write has no sealed files");
+                const auto previous = seal_summary(*record);
+                require(previous ? previous->digest == summary.digest && previous->rows == summary.rows
+                                 : *record == selected, "sealed selection changed");
                 return response;
             }
             const auto target = validate_target(w, s, storage);
@@ -1432,6 +1540,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             ValidatedFiles validation(root,storage);
             auto cached=validation.load(w,files,ice_schema(w.schema),spec);
             ValidatedFileSet verified;
+            std::string gc_namespace;
             if(storage->remote() && !cached) {
                 for(const auto &file:files) {
                     require(file.path==selected_candidate(w,file,table_location,*spec),"selected file outside operation/Attempt namespace");
@@ -1453,7 +1562,13 @@ struct Service::Impl : wire::Metadata::CallbackService {
                     file->file_path=candidate;
                     verified.files.push_back(std::move(file));
                     verified.identities.push_back(cached?cached->identities.at(i):std::move(identity));
-                    take(s->acknowledge_object(ctx,candidate,files[i].bytes,files[i].sha256));
+                    const auto &observed = verified.identities.back();
+                    std::string gc_identity;
+                    if (!observed.empty() && !observed.ends_with(':')) {
+                        if (gc_namespace.empty()) gc_namespace = storage->gc_namespace();
+                        gc_identity = gc_namespace + '/' + observed;
+                    }
+                    take(s->acknowledge_object(ctx,candidate,files[i].bytes,files[i].sha256,gc_identity));
                     continue;
                 }
                 auto destination = data_path(w, i,table_location);
@@ -1469,9 +1584,10 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 }
                 take(s->acknowledge_object(ctx, destination, files[i].bytes, files[i].sha256));
             }
+            save_seal_log(w, ctx, selected);
             if(storage->remote())validation.save(w,files,verified,ice_schema(w.schema),spec);
             std::vector<std::string> winner_paths(paths.begin(),paths.end());
-            take(s->seal_write(ctx, selected, winner_paths));
+            take(s->seal_write(ctx, summary.encode(), winner_paths));
             return response;
         }
         if (verb == "status") {
@@ -1491,6 +1607,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             response.state = take(std::move(state));
             if (response.state == "preparing") {
                 take(s->abort_write(ctx,true));
+                cleanup_seal(w,s);
                 response.state = "aborted";
             }
             return response;
@@ -1498,7 +1615,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         if (verb == "abort" || verb == "reclaim") {
             take(s->reconcile_unpublished(ctx));
             take(s->abort_write(ctx, true));
-            cleanup_validation(w,s);
+            cleanup_seal(w,s);
             if (verb == "reclaim") {
                 for (const auto &object : take(s->objects(ctx))) {
                     if (object.bytes < 0 || object.sha256.size() != 64) continue;
@@ -1653,6 +1770,16 @@ struct Service::Impl : wire::Metadata::CallbackService {
         if(!result && !take(s->receipt(ctx)))throw convert(result.error());
         (void)committed_result(t,ctx,s,result?*result:fixed(t,take(s->receipt(ctx))->metadata_location,s,maintenance_warehouse));
     }
+    void remove_committed_object(const SqliteStore::Object &object, const char *identity_error) {
+        if (!object.gc_identity.empty()) {
+            maintenance_warehouse->remove_committed_inode(object.path, object.gc_identity);
+            return;
+        }
+        if (!maintenance_warehouse->exists(object.path)) return;
+        const auto actual = maintenance_warehouse->fingerprint(object.path, object.bytes);
+        require(actual.bytes == static_cast<uint64_t>(object.bytes) && actual.sha256 == object.sha256, identity_error);
+        maintenance_warehouse->remove(object.path);
+    }
     void collect_expiration(const MetadataTable &t,const SqliteStore::Maintenance &job) {
         std::shared_lock catalog_guard(catalog_changes);
         auto s=store(t);std::set<std::string> protected_paths;
@@ -1674,11 +1801,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             if(protected_paths.count(object.path))continue;
             require(object.bytes>=0 && object.sha256.size()==64,"GC ownership confirmation missing");
             take(s->fence_gc(job.operation,object.path));
-            if(maintenance_warehouse->exists(object.path)) {
-                auto fingerprint=maintenance_warehouse->fingerprint(object.path,object.bytes);
-                require(fingerprint.bytes==static_cast<uint64_t>(object.bytes) && fingerprint.sha256==object.sha256,"GC object identity changed");
-                maintenance_warehouse->remove(object.path);
-            }
+            remove_committed_object(object, "GC object identity changed");
             take(s->finish_gc_object(job.operation,object.path));
             if(++reclaimed==32)break;
         }
@@ -1724,11 +1847,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         }
         for(const auto &object:take(s->drop_objects(job))) {
             if(maintenance_stopping)return;
-            if(maintenance_warehouse->exists(object.path)) {
-                auto actual=maintenance_warehouse->fingerprint(object.path,object.bytes);
-                require(actual.bytes==static_cast<uint64_t>(object.bytes) && actual.sha256==object.sha256,"drop object identity changed");
-                maintenance_warehouse->remove(object.path);
-            }
+            remove_committed_object(object, "drop object identity changed");
             take(s->finish_drop_object(job,object.path));
         }
         take(s->complete_drop(job));
@@ -2283,16 +2402,22 @@ struct Service::Impl : wire::Metadata::CallbackService {
         const auto ctx = context(w);
         const auto receipt = take(s->receipt(ctx));
         require(receipt.has_value(), "missing durable rewrite receipt");
-        std::istringstream selected(take(s->selected_files(ctx)));
-        const auto files = metadata_files(selected);
-        end(selected);
-        require(files.size() == 1, "invalid durable rewrite selection");
+        const auto record = take(s->seal_record(ctx));
+        require(record.has_value(), "missing durable rewrite selection");
+        const auto summary = seal_summary(*record);
+        uint64_t rows = 0;
+        if (summary) rows = summary->rows;
+        else {
+            const auto files = decode_seal(*record);
+            require(files.size() == 1, "invalid durable rewrite selection");
+            rows = files.front().rows;
+        }
         auto *result = response.mutable_receipt();
         result->set_operation(request.operation());
         result->set_table_id(w.table_id);
         result->set_metadata(receipt->metadata_location);
         result->set_revision(take(s->revision_by_id(w.table_id,receipt->metadata_location)));
-        result->set_rows(files.front().rows);
+        result->set_rows(rows);
     }
     grpc::ServerUnaryReactor *GetRewriteOperation(grpc::CallbackServerContext *context,
         const wire::MetadataRewriteOperationRequest *request, wire::MetadataRewriteOperation *response) override {
@@ -2675,13 +2800,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
             response->set_state(record->state);
             if (record->state != "committed") return;
             require(!record->metadata.empty() && record->revision > 0, "missing durable write receipt");
-            std::istringstream selected(record->selected);
-            uint64_t rows = 0;
-            for (const auto &file : metadata_files(selected)) {
-                require(file.rows <= UINT64_MAX - rows, "write receipt row count overflow");
-                rows += file.rows;
-            }
-            end(selected);
+            const auto summary = seal_summary(record->selected);
+            const auto rows = summary ? summary->rows : selected_row_count(decode_seal(record->selected));
             auto *receipt = response->mutable_receipt();
             receipt->set_operation(operation);
             receipt->set_table_id(record->table_id);

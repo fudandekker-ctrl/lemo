@@ -69,8 +69,10 @@ class HdfsFixture:
                     return self.reply(404)
                 if query['op'] == ['GETFILESTATUS']:
                     info = path.stat()
+                    # This byte fixture has no Hadoop inode namespace. Use the
+                    # unbound size/SHA path; real HDFS exercises inode deletion.
                     return self.reply(200, json.dumps({'FileStatus': {'type': 'FILE', 'length': info.st_size,
-                        'modificationTime': info.st_mtime_ns // 1000000, 'fileId': info.st_ino}}).encode())
+                        'modificationTime': info.st_mtime_ns // 1000000}}).encode())
                 assert query['op'] == ['OPEN']
                 with path.open('rb') as source:
                     source.seek(int(query.get('offset', ['0'])[0]))

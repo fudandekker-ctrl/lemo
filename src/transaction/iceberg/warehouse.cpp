@@ -20,6 +20,13 @@ namespace fs = std::filesystem;
 namespace {
 void require(bool ok, const char *message) { if (!ok) throw MetadataError(MetadataErrorCode::IO, message); }
 std::string env(const char *name) { const auto value = std::getenv(name); return value ? value : ""; }
+bool namespace_token(std::string_view token) {
+    return token.size() == 64 && token.find_first_not_of("0123456789abcdef") == token.npos;
+}
+std::string inode_alias(const std::string &uri, std::string_view inode) {
+    require(!inode.empty() && inode.find_first_not_of("0123456789") == inode.npos, "invalid HDFS inode");
+    return uri.substr(0, uri.find('/', 7)) + "/.reserved/.inodes/" + std::string(inode);
+}
 }
 Warehouse::Warehouse(const fs::path &root, bool existing_catalog) : root_(root) {
     const auto configured = env("CSPARK_METADATA_WAREHOUSE");
@@ -48,6 +55,7 @@ Warehouse::Warehouse(const fs::path &root, bool existing_catalog) : root_(root) 
 std::shared_ptr<Warehouse> Warehouse::independent_reader(bool maintenance_cache) const {
     auto result=std::shared_ptr<Warehouse>(new Warehouse);
     result->root_=root_;result->location_=location_;
+    result->gc_namespace_mutex_=gc_namespace_mutex_;
     result->cache_directory_=maintenance_cache?"maintenance-cache":cache_directory_;
     if(!maintenance_cache)result->cache_locks_=cache_locks_;
     if (maintenance_cache && hdfs_) {
@@ -63,6 +71,43 @@ std::shared_ptr<Warehouse> Warehouse::independent_reader(bool maintenance_cache)
     }
     if(hdfs_)result->hdfs_=std::make_unique<WebHdfsReader>(hdfs_->independent_reader());
     return result;
+}
+void Warehouse::require_gc_namespace(std::string_view token) const {
+    require(remote() && namespace_token(token), "invalid HDFS GC namespace identity");
+    const auto marker = location_ + "/.cspark-gc-namespace-" + std::string(token);
+    require(hdfs_->read_range(marker, 0, token.size()) == token, "HDFS GC namespace marker differs");
+}
+std::string Warehouse::gc_namespace() const {
+    require(remote(), "GC namespace identity requires HDFS");
+    std::lock_guard lock(*gc_namespace_mutex_);
+    const auto record = root_ / "hdfs-gc-namespace";
+    const auto pending = root_ / "hdfs-gc-namespace.pending";
+    if (fs::exists(record)) {
+        const auto token = durable_metadata::read(record);
+        require_gc_namespace(token);
+        return token;
+    }
+    if (!fs::exists(pending)) {
+        std::random_device random;
+        std::string entropy;
+        for (int i = 0; i < 8; ++i) entropy += std::to_string(random()) + ":";
+        durable_metadata::write(pending, fingerprint_bytes(entropy).sha256);
+    }
+    auto token = durable_metadata::read(pending);
+    require(namespace_token(token), "invalid pending HDFS GC namespace identity");
+    const auto marker = location_ + "/.cspark-gc-namespace-" + token;
+    const auto source = root_ / "hdfs-gc-namespace.payload";
+    if (!exists(marker)) {
+        // A prior interrupted bootstrap can leave this private staging file.
+        fs::remove(source);
+        publish_local_bytes(token, source);
+        hdfs_->create_result(marker, source);
+    }
+    require_gc_namespace(token);
+    fs::remove(source);
+    fs::rename(pending, record);
+    durable_metadata::sync_directory(root_);
+    return token;
 }
 void Warehouse::check(const std::string &uri) const {
     if (remote()) {
@@ -279,7 +324,7 @@ bool Warehouse::remove_closed_upload_inode(const std::string &uri, const std::st
     check(uri);
     require(remote() && !inode.empty() && inode.find_first_not_of("0123456789")==std::string::npos,
             "invalid HDFS upload inode");
-    const auto alias=uri.substr(0,uri.find('/',7))+"/.reserved/.inodes/"+inode;
+    const auto alias=inode_alias(uri,inode);
     try {
         (void)hdfs_->status_json(alias);
     } catch(const HdfsObjectNotFound &) {
@@ -302,6 +347,35 @@ bool Warehouse::remove_closed_upload_inode(const std::string &uri, const std::st
     if (!lease_client_.empty() && !original_path_matches()) return false;
     hdfs_->delete_result(alias);
     return true;
+}
+void Warehouse::remove_committed_inode(const std::string &uri, std::string_view binding) const {
+    check(uri);
+    const auto delimiter = binding.find('/');
+    require(delimiter != binding.npos, "invalid committed HDFS binding");
+    require_gc_namespace(binding.substr(0, delimiter));
+    const auto expected = binding.substr(delimiter + 1);
+    const auto inode_delimiter = expected.rfind(':');
+    require(inode_delimiter != expected.npos, "missing committed HDFS inode");
+    const auto alias = inode_alias(uri, expected.substr(inode_delimiter + 1));
+    const auto inode_absent = [&] {
+        std::string not_found;
+        if (!hdfs_->status_json(alias, &not_found).empty()) return false;
+        google::protobuf::Struct response;
+        require(google::protobuf::util::JsonStringToMessage(not_found, &response).ok(),
+                "unconfirmed HDFS inode absence");
+        const auto error = response.fields().find("RemoteException");
+        require(error != response.fields().end() && error->second.has_struct_value(), "unconfirmed HDFS inode absence");
+        const auto &fields = error->second.struct_value().fields();
+        const auto type = fields.find("javaClassName");
+        require(type != fields.end() && type->second.string_value() == "java.io.FileNotFoundException",
+                "unconfirmed HDFS inode absence");
+        return true;
+    };
+    if (inode_absent()) return;
+    require(identity(uri) == expected, "committed HDFS object identity changed");
+    require(hdfs_closed(alias), "committed HDFS inode is under construction");
+    hdfs_->delete_result(alias);
+    require(inode_absent(), "committed HDFS inode still exists after delete");
 }
 void Warehouse::remove(const std::string &uri) const {
     check(uri);

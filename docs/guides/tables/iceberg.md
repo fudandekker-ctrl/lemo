@@ -86,7 +86,7 @@ SHOW cspark.last_write_operation;
 
 Master 在终端写 Task 派发前向 TM 持久登记其规范 URI 和 Worker 注册身份。明确收到 Worker 未接纳的 Busy 后，可以用原注册身份为条件更新派发目标。收到并校验 Worker 的成功结果后，Master 将关闭证据及大小和摘要交给 TM，随后才允许该 Attempt 参与选择。Master 只选择完整 Attempt 集合，在 `metadata-selected.txt` 同步保存描述，再调用 Seal/Commit；交接目录没有 Parquet 副本，也不从 Worker 下载 payload。TM 校验规范目标路径、操作/Query 身份、大小与 Parquet footer 的 Schema/字段 ID/行数/统计，以原生 Iceberg 事务提交 manifest、manifest list 和快照。HDFS footer 按 Arrow 25.0.0 `SerializedFile` 的长度/魔数边界读取，再由原生 `FileMetaData::Make` 解码，不下载整份数据；完整文件摘要来自可信集群 Worker，不宣称服务重新计算了该摘要。本地 warehouse 的 Worker 必须可访问同一文件系统路径；跨主机使用 HDFS。
 
-一次 Seal 最多包含 10,000 个文件。选中清单按实际持久化编码计最多 1 MiB，完整 protobuf 请求最多 8 MiB。Master 在发送前检查，TM 在读取 footer 或登记选中对象前拒绝超限。Worker 可能已写完候选文件。超限时可按原 operation 放弃，缩小单次写入范围后重新提交。
+一次 Seal 最多包含 10,000 个文件。选中清单按实际持久化编码计最多 1 MiB，完整 protobuf 请求最多 8 MiB。Master 在发送前检查，TM 在读取 footer 或登记选中对象前拒绝超限。Worker 可能已写完候选文件。超限时可按原 operation 放弃，缩小单次写入范围后重新提交。服务端恢复所需的 `sealed-writes` 随服务根目录和 Catalog 数据库一起保留，详见[写入封存与回执](../../design/metadata.md#写入封存与回执)。
 
 任务尚未运行或没有保存选中集合时，恢复命令明确拒绝，不重算 SQL。Seal/Commit 失败后的原集合可沿同身份恢复；已提交回执优先于数据再校验。已登记但未收到关闭证据的文件保守保留，广泛 orphan 扫描仍未开放；不能根据 Query 超时删除或把普通 SELECT 结果租约当成表文件所有权。
 
@@ -177,6 +177,8 @@ export CSPARK_HDFS_USER=writer
 ```
 
 Catalog SQLite、操作回执和读取保护仍在本地 ROOT，标准 metadata JSON、Avro manifest/list 及 Parquet 在 HDFS。warehouse URI 写入不可变 `warehouse.txt`；重启可省略该变量并沿用原位置，显式指定不同位置会拒绝启动。旧服务 ROOT 不接受通过新增配置静默迁移；HDFS 前缀必须由该服务独占，不能由多个 Catalog 实例或其他写入者共享。一个服务只映射一个 authority；WebHDFS Simple user，不提供 Kerberos 或 NameNode HA。
+
+TM 的 HDFS 身份须能在 warehouse 前缀直接创建并读回 `.cspark-gc-namespace-*` 标记。首次封存带 inode 的文件时建立标记。保留本地 ROOT 的 `hdfs-gc-namespace` 及原 HDFS 标记，并将服务恢复到原 HDFS 命名空间。标记缺失或不匹配时，带绑定的 Seal、Commit 或回收会暂停，避免把另一命名空间的 inode 当成本地对象。
 
 Worker 配置相同 endpoint/authority 及所需写入身份，直接 CREATE 表的候选数据文件，也直接读取计划中的规范 `hdfs://` 文件。Master 无需数据路径可见性；TM 仅读取状态和 footer 并发布格式元信息。TM 的 `warehouse-cache` 只暂存原生库所需的 metadata/Avro，不为提交暂存完整 Parquet；缓存路径不会写入标准元信息。
 
@@ -274,7 +276,7 @@ resident 的绑定、准备和执行前描述刷新只读取元信息，不开�
 
 ### 终态本地资源回收
 
-SQLite 的写入回执或持久 aborted 状态是私有校验材料回收的前提。提交确认、回执重放及放弃会尝试删除精确请求/选中集合 digest 下的 sidecar、UUID Avro 和临时 Avro；服务重启会流式检查已终结且有封存集合的操作，补做清理。只删除 `validated-writes` 内属于该 digest 的规范普通文件，不跟随符号链接、不递归删除目录、不触碰 warehouse-cache 或 HDFS 表对象。清理失败仅记录 `validation_cleanup_pending`，不会把已提交结果改成失败/Unknown；恢复身份、选中集合与所有权记录继续保存。preparing、ready 和结果未确认的操作继续保留材料；崩溃发生在校验材料落盘而选中集合尚未封存时，材料仍保守保留，不据文件时间推断可删。
+SQLite 的写入回执或持久 aborted 状态是私有材料回收的前提。提交确认、回执重放及放弃会尝试删除 `validated-writes` 下归属该操作的 sidecar、UUID Avro 和临时 Avro，随后回收 `sealed-writes` 中的封存日志。清理失败记录 `validation_cleanup_pending`，原提交结果和待清理记录可继续重放。重启继续清理未完成的终态操作，成功后 SQLite 保留集合摘要和行数。未终结操作保留恢复材料，清理仅使用精确身份和持久终态，详见[写入封存与回执](../../design/metadata.md#写入封存与回执)。
 
 显式读取事务结束时，在同一 SQLite 事务中删除其 pin 行并保存 committed/aborted 终态；失败则两者一起回滚。终态事务身份保留，重复结束幂等，冲突结束及同 ID 重新开始仍拒绝。服务启动仅收缩旧格式中已经 released 且存在终态事务的 pin 行，不释放活跃读取。执行入口按上述作用域自动结束；历史版本保留、快照过期和文件 GC 由下述维护入口管理；广泛 orphan 扫描仍未开放。
 
@@ -294,7 +296,7 @@ SQLite 的写入回执或持久 aborted 状态是私有校验材料回收的前�
 
 expire 仅持久登记并返回状态，不在 RPC 中等待远端删除。状态输出为 quoted state/metadata/error；queued 尚未发布，published 已过期但清理可能受读写保护，done 清单全部完成，failed 是已确认未发布的参数/并发冲突。暂时错误保留原操作自动重试；重复请求必须保持原参数。预览基准改变应重新预览并使用新 operation，不能改写原请求。
 
-过期版本拒绝新读取及新写入基准；已活跃事务继续沿原身份。历史 JSON 删除不影响原提交回执重放。后台使用独立 HDFS 连接及私有维护缓存核对所有权、保护引用、大小和 SHA，再非递归删除；DELETE 回复丢失按原清单重试，文件已不存在视为完成。未知读取、损坏保护记录、摘要变化或存储故障都不能绕过保护。服务重启自动恢复 pending，未选中/创建未知对象及广泛 orphan 不在此清理范围。外部目录拒绝该维护入口。
+过期版本拒绝新读取及新写入基准；已活跃事务继续沿原身份。历史 JSON 删除不影响原提交回执重放。后台使用独立 HDFS 连接及私有维护缓存核对所有权和保护引用。带 HDFS 身份绑定的文件通过 inode 别名非递归删除，DELETE 回复丢失时按同一 NameNode 的旧 inode 状态对账。其余文件继续核对大小和 SHA，并按原 URI 非递归删除。未知读取、损坏保护记录、身份变化或存储故障都不能绕过保护。服务重启自动恢复 pending，未选中/创建未知对象及广泛 orphan 不在此清理范围。外部目录拒绝该维护入口。
 
 源码分工和固定原生实现差异见[维护合同](../../design/metadata.md#内表快照过期与文件-gc)。
 

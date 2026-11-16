@@ -66,18 +66,21 @@ class SqliteStore final : public iceberg::sql::CatalogStore {
     iceberg::Result<std::optional<WriteReceiptRow>> lookup_write_receipt(std::string_view operation);
     iceberg::Result<std::string> write_state(const CommitContext &);
     iceberg::Result<std::string> fence_unregistered_rewrite(const CommitContext &);
-    iceberg::Result<std::string> selected_files(const CommitContext &);
+    iceberg::Result<std::optional<std::string>> seal_record(const CommitContext &);
+    iceberg::Status compact_terminal_seal(const CommitContext &, std::string_view previous,
+                                         std::string_view summary);
     iceberg::Status reconcile_unpublished(const CommitContext &);
     iceberg::Result<std::string> table_identity(std::string_view ns, std::string_view table);
     iceberg::Result<int64_t> revision_of(std::string_view ns, std::string_view table,
                                          std::string_view location);
     iceberg::Status reserve_object(const CommitContext &, std::string_view path);
     iceberg::Status acknowledge_object(const CommitContext &, std::string_view path, int64_t bytes,
-                                       std::string_view sha256);
+                                       std::string_view sha256, std::string_view gc_identity = "");
     struct Object {
         std::string path;
         int64_t bytes;
         std::string sha256;
+        std::string gc_identity = {};
     };
     iceberg::Result<std::vector<Object>> objects(const CommitContext &);
     iceberg::Status record_attempt(const CommitContext &, std::string_view path,

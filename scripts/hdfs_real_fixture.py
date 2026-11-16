@@ -84,9 +84,14 @@ class RealHdfsFixture:
         self.pause_delete_path = None
         self.delete_entered = threading.Event()
         self.delete_release = threading.Event()
+        self.pause_before_delete_path = None
+        self.before_delete_entered = threading.Event()
+        self.before_delete_release = threading.Event()
+        self.bare_not_found_path = None
         self.fail_status_path = None
         self.failed_status_paths = []
         self.pause_gc_path = None
+        self.pause_gc_operation = 'OPEN'
         self.gc_read_entered = threading.Event()
         self.gc_read_release = threading.Event()
         self.uncertain_path = None
@@ -188,6 +193,10 @@ print(json.dumps(ports))
                     body = self.rfile.read(int(self.headers.get('Content-Length', '0')))
                     upstream_status, transport_error = None, None
                     try:
+                        if self.command == 'DELETE' and logical == fixture.pause_before_delete_path:
+                            fixture.pause_before_delete_path = None
+                            fixture.before_delete_entered.set()
+                            assert fixture.before_delete_release.wait(15), 'DELETE submission gate timeout'
                         if self.command == 'DELETE' and logical == fixture.reject_delete_once_path:
                             fixture.reject_delete_once_path = None
                             fixture.reject_data_open_once_path = logical
@@ -249,7 +258,10 @@ print(json.dumps(ports))
                         fixture.fail_status_path = None
                         fixture.failed_status_paths.append(logical)
                         status, data = 503, b'injected planning input failure'
-                    if query.get('op') == ['OPEN'] and logical == fixture.pause_gc_path:
+                    if query.get('op') == ['GETFILESTATUS'] and logical == fixture.bare_not_found_path:
+                        fixture.bare_not_found_path = None
+                        status, data = 404, b'proxy route unavailable'
+                    if query.get('op') == [fixture.pause_gc_operation] and logical == fixture.pause_gc_path:
                         fixture.pause_gc_path = None
                         fixture.gc_read_entered.set()
                         assert fixture.gc_read_release.wait(10), 'GC read isolation gate timeout'
@@ -349,6 +361,8 @@ print(json.dumps(ports))
     def close(self):
         self.create_release.set()
         self.gc_read_release.set()
+        if hasattr(self, 'before_delete_release'):
+            self.before_delete_release.set()
         if hasattr(self,'partial_upload_release'):
             self.partial_upload_release.set()
         if self.closed:

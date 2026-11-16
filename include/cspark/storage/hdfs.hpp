@@ -32,7 +32,8 @@ public:
     // Independent connection; cancellation and accounting remain shared.
     WebHdfsReader independent_reader() const;
     // Bounded raw FileStatus JSON; caller must validate its fields before use.
-    std::string status_json(const std::string &uri) const;
+    // With a 404 body receiver, return an empty status and let the caller verify the error document.
+    std::string status_json(const std::string &uri, std::string *not_found_body = nullptr) const;
     std::string located_blocks_json(const std::string &uri) const;
     // Exact nonempty range, max 8 MiB; rejects short reads and non-200 status.
     std::string read_range(const std::string &uri, uint64_t offset, uint64_t length) const;
@@ -52,7 +53,8 @@ private:
         std::atomic<uint64_t> status_ns{0}, range_ns{0}, range_bytes{0};
     };
     std::shared_ptr<Counters> counters_ = std::make_shared<Counters>();
-    std::string measured_get(const std::string &url, uint64_t length, bool range) const;
+    std::string measured_get(const std::string &url, uint64_t length, bool range,
+                             std::string *not_found_body = nullptr) const;
     std::string endpoint_, authority_, user_;
     std::shared_ptr<std::atomic<bool>> stopped_ = std::make_shared<std::atomic<bool>>(false);
     std::string url(const std::string &uri, const std::string &operation) const;

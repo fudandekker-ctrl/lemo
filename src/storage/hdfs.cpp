@@ -67,7 +67,8 @@ struct Curl {
 int progress(void *state, curl_off_t, curl_off_t, curl_off_t, curl_off_t) noexcept {
     return static_cast<const std::atomic<bool> *>(state)->load() ? 1 : 0;
 }
-std::string get(Curl &request, const std::string &url, size_t limit, bool secure, const std::atomic<bool> &stopped) {
+std::string get(Curl &request, const std::string &url, size_t limit, bool secure, const std::atomic<bool> &stopped,
+                std::string *not_found_body) {
     if (stopped.load()) throw Cancelled();
     curl_easy_reset(request.handle); // Reset request options, retain this session's connection cache.
     Response response{{}, limit};
@@ -92,7 +93,11 @@ std::string get(Curl &request, const std::string &url, size_t limit, bool secure
     require(curl_easy_getinfo(request.handle, CURLINFO_RESPONSE_CODE, &status) == CURLE_OK, "HTTP status unavailable");
     // Never include server bodies, redirects, URLs or user names in errors.
     if (code != CURLE_OK) throw std::runtime_error("WebHDFS: read failed or response exceeded limit");
-    if (status == 404) throw HdfsObjectNotFound();
+    if (status == 404) {
+        if (!not_found_body) throw HdfsObjectNotFound();
+        *not_found_body = std::move(response.bytes);
+        return {};
+    }
     if (status != 200) throw std::runtime_error("WebHDFS: unexpected HTTP status " + std::to_string(status));
     return response.bytes;
 }
@@ -142,7 +147,8 @@ HdfsReadStats WebHdfsReader::stats() const noexcept {
     return {counters_->status_requests.load(), counters_->range_requests.load(), counters_->failed_requests.load(),
         counters_->status_ns.load(), counters_->range_ns.load(), counters_->range_bytes.load()};
 }
-std::string WebHdfsReader::measured_get(const std::string &location, uint64_t length, bool range) const {
+std::string WebHdfsReader::measured_get(const std::string &location, uint64_t length, bool range,
+                                        std::string *not_found_body) const {
     auto &count = range ? counters_->range_requests : counters_->status_requests;
     auto &elapsed = range ? counters_->range_ns : counters_->status_ns;
     ++count;
@@ -158,7 +164,8 @@ std::string WebHdfsReader::measured_get(const std::string &location, uint64_t le
             if (stopped_->load()) throw Cancelled();
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
-        auto data = get(session_->request, location, static_cast<size_t>(length), endpoint_.rfind("https://", 0) == 0, *stopped_);
+        auto data = get(session_->request, location, static_cast<size_t>(length), endpoint_.rfind("https://", 0) == 0,
+                        *stopped_, not_found_body);
         if (range) {
             require(data.size() == length, "short range read");
             counters_->range_bytes.fetch_add(data.size());
@@ -166,8 +173,8 @@ std::string WebHdfsReader::measured_get(const std::string &location, uint64_t le
         return data;
     } catch (...) { ++counters_->failed_requests; throw; }
 }
-std::string WebHdfsReader::status_json(const std::string &uri) const {
-    return measured_get(url(uri, "GETFILESTATUS"), 1048576, false);
+std::string WebHdfsReader::status_json(const std::string &uri, std::string *not_found_body) const {
+    return measured_get(url(uri, "GETFILESTATUS"), 1048576, false, not_found_body);
 }
 std::string WebHdfsReader::located_blocks_json(const std::string &uri) const {
     return measured_get(url(uri,"GET_BLOCK_LOCATIONS")+"&offset=0&length=1",1048576,false);

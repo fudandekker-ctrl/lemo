@@ -1499,6 +1499,14 @@ def main():
                 service.wait(timeout=10)
                 service, _ = start([metadata, endpoint, store], 'metadata', child_env)
                 assert proof.is_file() and artifact.is_file(), 'startup removed Ready recovery material'
+                with sqlite3.connect(store / 'catalog.db') as db:
+                    payload, = db.execute('SELECT payload FROM ice_operations WHERE operation=?', (op,)).fetchone()
+                seal_log = store / 'sealed-writes' / (hashlib.sha256(payload.encode()).hexdigest() + '.txt')
+                assert seal_log.is_file(), 'startup removed the Ready seal log'
+                # A directory at the operation's private temporary path makes the
+                # first cleanup fail while the valid Avro remains usable for Commit.
+                blocked = artifact.with_suffix('.avro.tmp')
+                blocked.mkdir()
             request_begin = len(fixture.requests) if fixture else 0
             assert 'committed metadata=' in run([binary, 'metadata-resume-job', endpoint, pending])
             if method == 'CommitWrite' and reuse:
@@ -1506,22 +1514,18 @@ def main():
                          if verb == 'GET' and '/data/' in path and q.get('op') == ['OPEN']
                          and q.get('user.name') == ['metadata-user']]
                 assert not reads, 'Ready recovery downloaded already verified data footers'
-                assert not proof.exists() and not artifact.exists(), 'committed validation material retained'
-                # A cleanup failure cannot change a committed result. The next
-                # startup retries from the durable operation state, not from mtime.
-                artifact.mkdir()
+                assert seal_log.is_file() and blocked.is_dir(), 'first cleanup left no pending seal record'
+                committed_head = location()
+                assert committed_head != before
                 assert 'committed metadata=' in run([binary, 'metadata-resume-job', endpoint, pending])
-                assert artifact.is_dir() and location() != before
-                artifact.rmdir()
-                artifact.write_bytes(original)
-                service.terminate()
-                service.wait(timeout=10)
-                service, _ = start([metadata, endpoint, store], 'metadata', child_env)
-                assert not artifact.exists(), 'startup did not retry terminal cleanup'
+                assert seal_log.is_file() and location() == committed_head
+                with sqlite3.connect(store / 'catalog.db') as db:
+                    state, record = db.execute('SELECT state,selected FROM ice_operations WHERE operation=?', (op,)).fetchone()
+                assert state == 'committed' and record.startswith('seal_log_v1 '), (state, record)
+                blocked.rmdir()
                 if os.geteuid() != 0:  # root bypasses Unix directory permissions.
                     # An inaccessible optional cache cannot prevent serving a committed
-                    # table. Restore permissions even if the startup assertion fails.
-                    artifact.write_bytes(original)
+                    # table. The original cleanup record remains available for retry.
                     service.terminate()
                     service.wait(timeout=10)
                     directory = artifact.parent
@@ -1532,9 +1536,16 @@ def main():
                         run([binary, 'metadata-describe', endpoint, 'local.default.orders'])
                     finally:
                         directory.chmod(mode)
-                    assert artifact.is_file(), 'unreadable cache unexpectedly reclaimed'
-                    assert 'committed metadata=' in run([binary, 'metadata-resume-job', endpoint, pending])
-                    assert not artifact.exists(), 'receipt did not retry deferred cleanup'
+                    assert seal_log.is_file(), 'startup discarded the pending cleanup with an unreadable cache'
+                service.terminate()
+                service.wait(timeout=10)
+                service, _ = start([metadata, endpoint, store], 'metadata', child_env)
+                assert not any(path.exists() for path in (seal_log, proof, artifact)), 'startup did not finish cleanup'
+                with sqlite3.connect(store / 'catalog.db') as db:
+                    state, record = db.execute('SELECT state,selected FROM ice_operations WHERE operation=?', (op,)).fetchone()
+                assert state == 'committed' and record.startswith('seal_summary_v1 '), (state, record)
+                assert 'committed metadata=' in run([binary, 'metadata-resume-job', endpoint, pending])
+                assert location() == committed_head
             expected += bag
             assert oracle() == expected
             if method == 'CommitWrite' and reuse:
@@ -1800,8 +1811,10 @@ def main():
             recovered_ids += [shlex.split(parts[i + 1])[3] for i in range(count)]
             participant_count = int(parts[count + 1])
             assert participant_count > 0, 'no durable Worker participants before read execution'
-            worker = shlex.split(parts[count + 2]); worker[-1] = '0'
-            parts[count + 2] = ' '.join(json.dumps(v) for v in worker[:3]) + ' 0'
+            index = count + 2
+            # Preserve Worker root identity and boot generation in newer journals.
+            parts[index], changed = re.subn(r'^((?:"(?:[^"\\]|\\.)*"\s+){3})1(?=\s|$)', r'\g<1>0', parts[index])
+            assert changed == 1, 'expected a durable Worker-close acknowledgement'
             payload = '\n'.join(parts) + '\n'
             path.write_text('CSPARK_RESULT_METADATA 1\n' + hashlib.sha256(payload.encode()).hexdigest() + '\n' + payload)
         faults['block_read_end'] = False

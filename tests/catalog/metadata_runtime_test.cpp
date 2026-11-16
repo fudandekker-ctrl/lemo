@@ -533,6 +533,20 @@ void partition_overwrite_contract(const fs::path &root) {
     const MetadataTable table{"local", "default", "partition_overwrite"};
     MetadataWrite clear, empty, sealed_retry, clear_set;
     MetadataRead cleared, unchanged;
+    const auto scoped_operation = "pg-receipt-" + std::string(64, 'a');
+    std::string legacy_selection;
+    MetadataFile retry_file;
+    const auto log_path = [&](const MetadataWrite &write) {
+        std::ostringstream payload;
+        metadata_write(payload, write);
+        return root / "sealed-writes" / (fingerprint_bytes(payload.str()).sha256 + ".txt");
+    };
+    const auto check_receipt = [&](MetadataClient &client) {
+        wire::WriteReceiptResponse response;
+        check(response.ParseFromString(client.lookup_write_receipt(scoped_operation)) &&
+              response.state() == "committed" && response.receipt().rows() == 1 &&
+              response.receipt().revision() == 2, "lost the scoped write's row count or original revision");
+    };
     const auto seal = [&](MetadataClient &c, const MetadataWrite &w, std::optional<int64_t> key) {
         const auto path = fs::path(c.describe_table_v2(table).table.location) / "data" / w.operation /
                           "stage-0-task-0-attempt-0-file-0.parquet";
@@ -554,7 +568,7 @@ void partition_overwrite_contract(const fs::path &root) {
         file.sha256 = fingerprint.sha256;
         c.record_partition_attempt(w, attempt, "fixture-worker", {}, {file}, 5000, {});
         c.seal(w,{file});
-        return file.path;
+        return file;
     };
     bool lose_receipt = false;
     {
@@ -600,7 +614,20 @@ void partition_overwrite_contract(const fs::path &root) {
             c.begin(w); seal(c,w,key);
             return c.commit(w);
         };
-        const auto base = append("append-one",1);
+        auto scoped = write(c.describe_table(table), scoped_operation);
+        scoped.pg_receipt = true;
+        c.begin(scoped);
+        const auto scoped_file = seal(c, scoped, 1);
+        legacy_selection = encode_metadata_seal_selection({scoped_file});
+        lose_receipt = true;
+        const auto base = c.commit(scoped); // Native Commit reconciles the injected error using the durable receipt.
+        check(!lose_receipt && !fs::exists(log_path(scoped)), "publication reconciliation retained its seal log");
+        check_receipt(c);
+        check(c.commit(scoped).metadata == base.metadata, "scoped write replay changed the published version");
+        c.seal(scoped, {scoped_file});
+        auto altered = scoped_file;
+        ++altered.rows;
+        rejects(MetadataErrorCode::Validation, [&] { c.seal(scoped, {altered}); });
         auto wrong = write(base,"wrong-partition",0);
         std::ostringstream encoded;
         metadata_write(encoded, wrong);
@@ -619,7 +646,7 @@ void partition_overwrite_contract(const fs::path &root) {
         auto conflicted = write(base,"same-partition",1);
         auto replaced = write(base,"replace-one",1);
         c.begin(conflicted); seal(c,conflicted,1);
-        c.begin(replaced); const auto replacement = seal(c,replaced,1);
+        c.begin(replaced); const auto replacement = seal(c,replaced,1).path;
         const auto other = append("append-two",2);
         const auto replacement_head = c.commit(replaced);
         check(replacement_head.revision == other.revision+1, "different-partition append blocked overwrite");
@@ -665,7 +692,10 @@ void partition_overwrite_contract(const fs::path &root) {
         const auto later = append("append-three",3);
         check(later.revision==cleared.revision+1, "no-op consumed a revision");
         sealed_retry = write(later,"sealed-before-restart",3);
-        c.begin(sealed_retry); seal(c,sealed_retry,{});
+        c.begin(sealed_retry); retry_file = seal(c,sealed_retry,{});
+        check(fs::exists(log_path(sealed_retry)) && scalar(root, "SELECT count(*) FROM ice_operations "
+            "WHERE operation='sealed-before-restart' AND selected GLOB 'seal_log_v1 *' AND length(selected)<128") == 1,
+            "ready write did not use a compact reference and a durable seal log");
         clear_set = write(later,"set-sealed-before-restart");
         clear_set.overwrite = true;
         clear_set.overwrite_partitions = {3,2};
@@ -685,17 +715,40 @@ void partition_overwrite_contract(const fs::path &root) {
         c.commit_read_transaction(table,"after-clear");
         server.stop(); server.join();
     }
+    // Restore a pre-upgrade SQLite selection for the already committed scoped write.
+    std::string escaped_selection;
+    for (const char ch : legacy_selection) {
+        escaped_selection += ch;
+        if (ch == '\'') escaped_selection += ch;
+    }
+    sql(root, "UPDATE ice_operations SET selected='" + escaped_selection + "' WHERE operation='" + scoped_operation + "'");
     {
         metadata::Service service(root);
         NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
         service.install_rpc(server); server.start();
         MetadataClient c(server.endpoint());
+        check_receipt(c);
+        check(scalar(root, "SELECT count(*) FROM ice_operations WHERE payload GLOB 'pg_receipt *' "
+            "AND selected GLOB 'seal_summary_v1 *' AND length(selected)<128") == 1,
+            "legacy committed selection was not compacted");
+        const auto durable_log = log_path(sealed_retry);
+        const auto saved_log = durable_log.string() + ".saved";
+        fs::rename(durable_log, saved_log);
+        rejects(MetadataErrorCode::IO, [&] { c.commit(sealed_retry); });
+        check(c.status(sealed_retry) == "ready", "missing seal log changed publication state");
+        fs::copy_file(log_path(clear_set), durable_log);
+        rejects(MetadataErrorCode::IO, [&] { c.commit(sealed_retry); });
+        check(c.status(sealed_retry) == "ready", "unrelated seal log changed publication state");
+        fs::rename(saved_log, durable_log);
+        c.seal(sealed_retry, {retry_file});
         const auto head = c.commit(sealed_retry);
+        check(!fs::exists(durable_log), "recovered commit retained its seal log");
         check(head.metadata != unchanged.metadata &&
               c.commit(clear).metadata==cleared.metadata && c.commit(empty).metadata==unchanged.metadata &&
               c.describe_table(table).metadata==head.metadata, "restart lost or republished overwrite receipt");
         rejects(MetadataErrorCode::Conflict,[&]{c.commit(clear_set);});
         c.abort(clear_set);
+        check(!fs::exists(log_path(clear_set)), "aborted operation retained its seal log");
         clear_set.operation = clear_set.query = "set-after-restart";
         clear_set.base_metadata = head.metadata;
         c.begin(clear_set); seal(c,clear_set,{});

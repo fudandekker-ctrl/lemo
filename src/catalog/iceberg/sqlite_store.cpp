@@ -98,6 +98,10 @@ Status SqliteStore::Initialize() {
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE TABLE IF NOT EXISTS ice_objects(catalog TEXT NOT NULL,path "
                                        "TEXT NOT NULL,operation TEXT NOT NULL,bytes INTEGER NOT NULL DEFAULT "
                                        "-1,sha256 TEXT NOT NULL DEFAULT '',PRIMARY KEY(catalog,path))"));
+        try {
+            Statement column(db_, "SELECT 1 FROM pragma_table_info('ice_objects') WHERE name='gc_identity'");
+            if (!column.next()) ICEBERG_RETURN_UNEXPECTED(exec("ALTER TABLE ice_objects ADD COLUMN gc_identity TEXT"));
+        } catch (const SqlError &e) { return error(e); }
         ICEBERG_RETURN_UNEXPECTED(exec(
             "CREATE TABLE IF NOT EXISTS ice_write_attempts(catalog TEXT NOT NULL,path TEXT NOT NULL,"
             "operation TEXT NOT NULL,worker TEXT NOT NULL,discarded INTEGER NOT NULL DEFAULT 0,closed INTEGER NOT NULL DEFAULT 0,"
@@ -546,7 +550,7 @@ Status SqliteStore::enable_query_only() {
 Result<std::optional<SqliteStore::WriteReceiptRow>> SqliteStore::lookup_write_receipt(std::string_view operation) {
     std::lock_guard lock(mutex_);
     try {
-        // One SQLite statement observes the atomic publication and selected files.
+        // One SQLite statement observes publication and its seal summary (or legacy selection).
         Statement row(db_,
             "SELECT w.state,w.table_id,coalesce(c.metadata,u.metadata,''),coalesce(w.selected,''),"
             "(SELECT count(*) FROM ice_commits h WHERE h.catalog=w.catalog AND h.table_id=w.table_id "
@@ -913,8 +917,10 @@ Status SqliteStore::compact_finished_read_pins() {
 Status SqliteStore::visit_terminal_writes(const std::function<void(std::string,std::string)> &visit) {
     std::lock_guard lock(mutex_);
     try {
-        Statement rows(db_, "SELECT payload,selected FROM ice_operations WHERE payload NOT LIKE 'CSPARK_EXPIRE %' AND catalog=? "
-            "AND state IN ('committed','aborted') AND (selected GLOB '[0-9]*' OR selected GLOB 'matched_rows *')");
+        Statement rows(db_, "SELECT payload,coalesce(selected,'') FROM ice_operations "
+            "WHERE payload NOT LIKE 'CSPARK_EXPIRE %' AND catalog=? AND state IN ('committed','aborted') "
+            "AND (selected GLOB '[0-9]*' OR selected GLOB 'matched_rows *' OR selected GLOB 'seal_log_v1 *' "
+            "OR (state='aborted' AND selected IS NULL))");
         rows.bind(1,catalog_);
         while(rows.next())visit(rows.text(0),rows.text(1));
         return {};
@@ -935,7 +941,7 @@ Result<bool> SqliteStore::is_pinned(std::string_view metadata) {
 
 namespace cspark::metadata {
 using namespace iceberg;
-Result<std::string> SqliteStore::selected_files(const CommitContext &ctx) {
+Result<std::optional<std::string>> SqliteStore::seal_record(const CommitContext &ctx) {
     std::lock_guard lock(mutex_);
     ICEBERG_ASSIGN_OR_RAISE(auto state, write_state(ctx));
     try {
@@ -944,11 +950,32 @@ Result<std::string> SqliteStore::selected_files(const CommitContext &ctx) {
         s.bind(2, ctx.operation_id);
         s.next();
         if (sqlite3_column_type(s.stmt, 0) == SQLITE_NULL)
-            return ValidationFailed("write has no sealed files");
-        return s.text(0);
+            return std::optional<std::string>{};
+        return std::optional(s.text(0));
     } catch (const SqlError &e) {
         return error(e);
     }
+}
+Status SqliteStore::compact_terminal_seal(const CommitContext &ctx, std::string_view previous,
+                                          std::string_view summary) {
+    return RunInTransaction([&]() -> Status {
+        ICEBERG_ASSIGN_OR_RAISE(auto state, write_state(ctx));
+        if (state != "committed" && state != "aborted")
+            return ValidationFailed("seal compaction requires a terminal write");
+        try {
+            Statement update(db_, "UPDATE ice_operations SET selected=? WHERE catalog=? AND operation=? AND selected=?");
+            update.bind(1, summary);
+            update.bind(2, catalog_);
+            update.bind(3, ctx.operation_id);
+            update.bind(4, previous);
+            update.next();
+            if (sqlite3_changes(db_) != 1)
+                return ValidationFailed("seal record changed during compaction");
+            return {};
+        } catch (const SqlError &e) {
+            return error(e);
+        }
+    });
 }
 Status SqliteStore::reconcile_unpublished(const CommitContext &ctx) {
     // Caller must own the exclusive service/process lock and serialize operations.
@@ -1012,7 +1039,7 @@ Status SqliteStore::reserve_object(const CommitContext &ctx, std::string_view pa
     });
 }
 Status SqliteStore::acknowledge_object(const CommitContext &ctx, std::string_view path, int64_t bytes,
-                                       std::string_view sha) {
+                                       std::string_view sha, std::string_view gc_identity) {
     return RunInTransaction([&]() -> Status {
         ICEBERG_ASSIGN_OR_RAISE(auto state, write_state(ctx));
         if (state == "aborted" || state == "committed")
@@ -1026,7 +1053,7 @@ Status SqliteStore::acknowledge_object(const CommitContext &ctx, std::string_vie
             Statement fence(db_, "SELECT 1 FROM ice_gc_fences WHERE catalog=? AND path=?");
             fence.bind(1,catalog_);fence.bind(2,path);if(fence.next())return ValidationFailed("object is fenced for GC");
             Statement old(db_,
-                          "SELECT bytes,sha256 FROM ice_objects WHERE catalog=? AND path=? AND operation=?");
+                          "SELECT bytes,sha256,coalesce(gc_identity,'') FROM ice_objects WHERE catalog=? AND path=? AND operation=?");
             old.bind(1, catalog_);
             old.bind(2, path);
             old.bind(3, ctx.operation_id);
@@ -1035,13 +1062,24 @@ Status SqliteStore::acknowledge_object(const CommitContext &ctx, std::string_vie
             if (sqlite3_column_int64(old.stmt, 0) >= 0 &&
                 (sqlite3_column_int64(old.stmt, 0) != bytes || old.text(1) != sha))
                 return ValidationFailed("immutable object content changed");
+            if (!gc_identity.empty()) {
+                if (!old.text(2).empty() && old.text(2) != gc_identity)
+                    return ValidationFailed("immutable HDFS object identity changed");
+                Statement upload(db_, "SELECT inode FROM ice_partition_upload_inodes WHERE catalog=? AND path=?");
+                upload.bind(1, catalog_);
+                upload.bind(2, path);
+                if (upload.next() && !gc_identity.ends_with(":" + upload.text(0)))
+                    return ValidationFailed("sealed HDFS inode differs from the registered upload");
+            }
             Statement s(db_,
-                        "UPDATE ice_objects SET bytes=?,sha256=? WHERE catalog=? AND path=? AND operation=?");
+                        "UPDATE ice_objects SET bytes=?,sha256=?,gc_identity=coalesce(gc_identity,nullif(?,'')) "
+                        "WHERE catalog=? AND path=? AND operation=?");
             sqlite3_bind_int64(s.stmt, 1, bytes);
             s.bind(2, sha);
-            s.bind(3, catalog_);
-            s.bind(4, path);
-            s.bind(5, ctx.operation_id);
+            s.bind(3, gc_identity);
+            s.bind(4, catalog_);
+            s.bind(5, path);
+            s.bind(6, ctx.operation_id);
             s.next();
             return {};
         } catch (const SqlError &e) {
@@ -1318,12 +1356,12 @@ Result<std::vector<SqliteStore::Object>> SqliteStore::objects(const CommitContex
     ICEBERG_ASSIGN_OR_RAISE(auto state, write_state(ctx));
     try {
         Statement s(
-            db_, "SELECT path,bytes,sha256 FROM ice_objects WHERE catalog=? AND operation=? ORDER BY path");
+            db_, "SELECT path,bytes,sha256,coalesce(gc_identity,'') FROM ice_objects WHERE catalog=? AND operation=? ORDER BY path");
         s.bind(1, catalog_);
         s.bind(2, ctx.operation_id);
         std::vector<Object> result;
         while (s.next())
-            result.push_back({s.text(0), sqlite3_column_int64(s.stmt, 1), s.text(2)});
+            result.push_back({s.text(0), s.integer(1), s.text(2), s.text(3)});
         return result;
     } catch (const SqlError &e) {
         return error(e);
@@ -1470,9 +1508,9 @@ Status SqliteStore::seal_gc_generation(const CommitContext &ctx,std::string_view
 Result<std::vector<SqliteStore::Object>> SqliteStore::gc_objects(std::string_view op) {
     std::lock_guard lock(mutex_);
     try {
-        Statement q(db_,"SELECT g.path,coalesce(o.bytes,-1),coalesce(o.sha256,'') FROM ice_gc_items g JOIN ice_maintenance m ON m.catalog=g.catalog AND m.operation=g.operation AND m.after=g.metadata LEFT JOIN ice_objects o ON o.catalog=g.catalog AND o.path=g.path WHERE g.catalog=? AND g.operation=? AND g.done=0 AND m.state='published' ORDER BY g.path");
+        Statement q(db_,"SELECT g.path,coalesce(o.bytes,-1),coalesce(o.sha256,''),coalesce(o.gc_identity,'') FROM ice_gc_items g JOIN ice_maintenance m ON m.catalog=g.catalog AND m.operation=g.operation AND m.after=g.metadata LEFT JOIN ice_objects o ON o.catalog=g.catalog AND o.path=g.path WHERE g.catalog=? AND g.operation=? AND g.done=0 AND m.state='published' ORDER BY g.path");
         q.bind(1,catalog_);q.bind(2,op);std::vector<Object> result;
-        while(q.next())result.push_back({q.text(0),sqlite3_column_int64(q.stmt,1),q.text(2)});return result;
+        while(q.next())result.push_back({q.text(0),q.integer(1),q.text(2),q.text(3)});return result;
     }catch(const SqlError &e){return error(e);}
 }
 Status SqliteStore::fence_gc(std::string_view op,std::string_view path) {
@@ -1619,8 +1657,8 @@ Status SqliteStore::seal_drop_plan(const Drop &d,const std::vector<std::string> 
 Result<std::vector<SqliteStore::Object>> SqliteStore::drop_objects(const Drop &d) {
     std::lock_guard lock(mutex_);
     try {
-        Statement q(db_,"SELECT i.path,o.bytes,o.sha256 FROM ice_drop_items i JOIN ice_drop_plans p ON p.operation=i.operation JOIN ice_drops d ON d.operation=i.operation JOIN ice_objects o ON o.catalog=d.catalog AND o.path=i.path JOIN ice_operations w ON w.catalog=o.catalog AND w.operation=o.operation WHERE i.operation=? AND i.done=0 AND d.state='deleting' AND w.table_id=d.table_id AND w.state='committed' ORDER BY i.path LIMIT 32");
-        q.bind(1,d.operation);std::vector<Object> result;while(q.next())result.push_back({q.text(0),sqlite3_column_int64(q.stmt,1),q.text(2)});return result;
+        Statement q(db_,"SELECT i.path,o.bytes,o.sha256,coalesce(o.gc_identity,'') FROM ice_drop_items i JOIN ice_drop_plans p ON p.operation=i.operation JOIN ice_drops d ON d.operation=i.operation JOIN ice_objects o ON o.catalog=d.catalog AND o.path=i.path JOIN ice_operations w ON w.catalog=o.catalog AND w.operation=o.operation WHERE i.operation=? AND i.done=0 AND d.state='deleting' AND w.table_id=d.table_id AND w.state='committed' ORDER BY i.path LIMIT 32");
+        q.bind(1,d.operation);std::vector<Object> result;while(q.next())result.push_back({q.text(0),q.integer(1),q.text(2),q.text(3)});return result;
     }catch(const SqlError &e){return error(e);}
 }
 Status SqliteStore::finish_drop_object(const Drop &d,std::string_view path) {

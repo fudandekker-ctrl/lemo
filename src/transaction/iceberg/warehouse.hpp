@@ -29,6 +29,9 @@ public:
     FileFingerprint fingerprint(const std::string &, uint64_t bytes) const;
     void publish(const std::string &, const std::filesystem::path &) const;
     void remove(const std::string &) const;
+    std::string gc_namespace() const;
+    void require_gc_namespace(std::string_view identity) const;
+    void remove_committed_inode(const std::string &uri, std::string_view identity) const;
     void cleanup_lease_probe() const;
     bool remove_closed_upload_inode(const std::string &uri, const std::string &inode);
 private:
@@ -45,6 +48,7 @@ private:
     std::string location_;
     std::string cache_directory_ = "warehouse-cache";
     std::shared_ptr<std::array<std::mutex,64>> cache_locks_ = std::make_shared<std::array<std::mutex,64>>();
+    std::shared_ptr<std::mutex> gc_namespace_mutex_ = std::make_shared<std::mutex>();
     std::unique_ptr<WebHdfsReader> hdfs_;
     std::pair<uint64_t, std::string> status(const std::string &) const;
 };

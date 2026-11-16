@@ -45,6 +45,11 @@ def exercise(binary, metadata, endpoint, store, root, source, schema, fixture, e
         status, _, _ = http('GET', fixture.endpoint + '/webhdfs/v1' + path + '?op=GETFILESTATUS&user.name=gc-test')
         assert status in (200, 404), status
         return status == 200
+    def inode_alias(uri):
+        with sqlite3.connect(store / 'catalog.db') as db:
+            binding, = db.execute('SELECT gc_identity FROM ice_objects WHERE path=?', (uri,)).fetchone()
+        assert binding, ('missing committed HDFS inode binding', uri)
+        return '/.reserved/.inodes/' + binding.rsplit(':', 1)[1]
     def upload(uri):
         if not fixture:
             return str(source)
@@ -183,12 +188,16 @@ def exercise(binary, metadata, endpoint, store, root, source, schema, fixture, e
     wait_state('gc-expire', {'published'})
     if fixture:
         fixture.fail_after_delete = True
-        fixture.pause_gc_path = urllib.parse.urlsplit(a_data).path
+        if real_delete_gate:
+            fixture.pause_gc_path = inode_alias(a_data)
+            fixture.pause_gc_operation = 'GETFILESTATUS'
+        else:
+            fixture.pause_gc_path = urllib.parse.urlsplit(a_data).path
     rpc('abort ' + pending)
     if fixture:
         try:
             assert fixture.gc_read_entered.wait(10), 'GC data verification never reached isolation gate'
-            # A blocked background 8-MiB read may not hold the foreground HDFS
+            # A blocked background identity check may not hold the foreground HDFS
             # connection lock. Two seconds is below the ten-second fault gate.
             commands = [[str(binary), 'metadata-describe', endpoint, 'local.default.gc_orders'],
                         [str(binary), 'metadata-rpc', endpoint, f'preview-expiration {table} {cutoff} 1']]
@@ -248,10 +257,28 @@ def exercise(binary, metadata, endpoint, store, root, source, schema, fixture, e
     stop(service)
     service, _ = start([metadata, endpoint, store], 'metadata', env)
     assert exists(c_data) and exists(old_head), 'restart forgot old read protection'
-    if fixture:
+    if real_delete_gate:
+        purge_alias = inode_alias(c_data)
+        fixture.delete_entered.clear()
+        fixture.delete_release.clear()
+        fixture.pause_delete_path = purge_alias
+        fixture.fail_delete_path = purge_alias
+    elif fixture:
         fixture.fail_after_delete = True
     rpc('commit-read ' + table + ' "drop-held"')
-    if fixture:
+    if real_delete_gate:
+        try:
+            assert fixture.delete_entered.wait(10), 'purge did not reach inode DELETE'
+            assert not exists(c_data), 'NameNode did not remove the purged inode'
+            with sqlite3.connect(store / 'catalog.db') as db:
+                assert db.execute('SELECT done FROM ice_drop_items WHERE operation=? AND path=?',
+                                  ('drop-orders', c_data)).fetchone() == (0,)
+            service.kill()
+            service.wait(timeout=10)
+        finally:
+            fixture.delete_release.set()
+        service, _ = start([metadata, endpoint, store], 'metadata', env)
+    elif fixture:
         deadline = time.monotonic() + 10
         while fixture.fail_after_delete:
             assert time.monotonic() < deadline, 'drop did not reach lost DELETE acknowledgement'
@@ -269,12 +296,17 @@ def exercise(binary, metadata, endpoint, store, root, source, schema, fixture, e
         time.sleep(.05)
     assert not exists(old_head) and not exists(c_data), 'dropped committed files retained'
     assert exists(new_head) and rpc('commit ' + c_request) == c_receipt
+    if real_delete_gate:
+        assert any(event['method'] == 'DELETE' and event['path'] == purge_alias
+                   and event['upstream_status'] == 200 and event['delivered_status'] == 503
+                   for event in fixture.access), 'purge inode DELETE reply loss was not injected'
     rpc('commit-read ' + table + ' "drop-new-reader"')
     retained = shlex.split(run([binary, 'metadata-drop', endpoint, 'local.default.gc_orders',
                                'drop-retain', new_id, new_head, 'retain']))
     assert retained[4] == 'retained' and exists(new_head)
     (root / 'drop-result.json').write_text(json.dumps({'status': 'passed', 'held_reader_survives_drop': True,
         'same_name_identity_and_location_isolated': True, 'crash_after_drop_commit_recovered': True,
-        'crash_during_cleanup_recovered': bool(fixture), 'old_commit_receipt_after_json_deletion': True,
+        'crash_during_cleanup_recovered': bool(fixture), 'purge_delete_target': purge_alias if real_delete_gate else None,
+        'old_commit_receipt_after_json_deletion': True,
         'retain_preserves_files': True, 'pg_binding_identity_fenced': bool(after_recreate)}, indent=2) + '\n')
     return service
