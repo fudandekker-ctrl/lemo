@@ -3,6 +3,7 @@
 #include "cspark/master/scheduling_signal.hpp"
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
@@ -34,7 +35,8 @@ public:
                           const std::string &registration, WorkerInventory inventory);
     void drain(const std::string &id, bool enabled);
     std::vector<ClusterMember> members();
-    SchedulingHooks scheduling();
+    bool maintenance_available(uint32_t percent);
+    SchedulingHooks scheduling(std::optional<uint32_t> maintenance_percent = std::nullopt);
     std::string describe();
     void watch_query_drain(const SchedulingWorker &, const std::string &, std::function<void()>);
 private:
@@ -46,7 +48,7 @@ private:
     };
     std::map<std::string,DrainWatch> drain_watches_;
     std::set<std::pair<std::chrono::steady_clock::time_point,std::string>> drain_due_;
-    struct Reservation { std::string query; };
+    struct Reservation { std::string query; bool maintenance = false; };
     struct Record {
         ClusterMember member;
         std::shared_ptr<void> channel_peer;
@@ -85,7 +87,8 @@ private:
     void maintain();
     Record *find_locked(const SchedulingWorker &worker);
     static uint32_t occupied(const Record &record);
-    bool reserve(const SchedulingWorker &, const TaskIdentity &);
+    bool maintenance_available_locked(uint32_t percent) const;
+    bool reserve(const SchedulingWorker &, const TaskIdentity &, std::optional<uint32_t> maintenance_percent);
     void update_inventory(Record &, WorkerInventory);
     void erase_reservation(Record &, const std::string &);
     void erase_query_reservations(Record &, const std::string &);

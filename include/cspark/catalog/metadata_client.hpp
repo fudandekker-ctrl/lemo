@@ -135,7 +135,7 @@ struct MetadataRewriteCandidate {
 };
 struct MetadataRewritePreview {
     MetadataRead base;
-    int64_t partition = 0;
+    std::optional<int64_t> partition;
     std::vector<MetadataRewriteCandidate> files;
 };
 void metadata_rewrite_preview(std::ostream &, const MetadataRewritePreview &);
@@ -160,7 +160,8 @@ class MetadataClient {
     MetadataRewriteOperation rewrite_operation(const MetadataTable &, const std::string &operation, bool resume = false,
         int timeout_ms = 300000);
     std::string abort_unsealed_rewrite(const MetadataWrite &, int timeout_ms);
-    MetadataRewritePreview preview_rewrite(const MetadataTable &, int64_t partition, int timeout_ms = 300000);
+    MetadataRewritePreview preview_rewrite(const MetadataTable &, std::optional<int64_t> partition, int timeout_ms = 300000,
+        uint32_t minimum_files = 0, uint64_t target_bytes = 0);
     MetadataExpirationPreview preview_expiration(const MetadataTable &, int64_t older_than_ms, int32_t retain_last);
     MetadataMaintenance expire_snapshots(const MetadataTable &, const std::string &operation,
         const std::string &expected_metadata, int64_t older_than_ms, int32_t retain_last, int32_t retain_metadata = 2);
@@ -186,7 +187,7 @@ class MetadataClient {
     void replace_namespace_properties(const std::string &catalog, const std::string &ns,
                                       const std::string &operation, const MetadataProperties &properties);
     void drop_namespace(const std::string &catalog, const std::string &ns, const std::string &operation);
-    std::vector<MetadataTable> list_tables(const std::string &catalog, const std::string &ns);
+    std::vector<MetadataTable> list_tables(const std::string &catalog, const std::string &ns, int timeout_ms = 300000);
     MetadataTableInfo describe_table(const MetadataTable &);
     bool table_exists(const MetadataTable &);
     MetadataRead create(const MetadataTable &, const std::string &operation, const Schema &);

@@ -414,13 +414,30 @@ std::vector<ClusterMember> ClusterRegistry::members() {
     }
     return result;
 }
-bool ClusterRegistry::reserve(const SchedulingWorker &worker,const TaskIdentity &task) {
+bool ClusterRegistry::maintenance_available_locked(uint32_t percent) const {
+    uint64_t slots = 0, reserved = 0;
+    for (const auto &entry : records_) {
+        const auto &node = entry.second;
+        if (node.member.state == "alive") slots += node.member.worker.slots;
+        for (const auto &reservation : node.reservations)
+            if (reservation.second.maintenance) ++reserved;
+    }
+    return reserved < slots * percent / 100;
+}
+bool ClusterRegistry::maintenance_available(uint32_t percent) {
+    std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_);
+    expire_locked();
+    return maintenance_available_locked(percent);
+}
+bool ClusterRegistry::reserve(const SchedulingWorker &worker,const TaskIdentity &task,
+    std::optional<uint32_t> maintenance_percent) {
     const auto key=remote_task_key(task);
     std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_); expire_locked(); auto *record=find_locked(worker);
     if (!record || record->member.state!="alive") return false;
     if (record->reservations.count(key)) return true;
     if (!record->active_keys.count(key) && occupied(*record)>=record->member.worker.slots) return false;
-    record->reservations.emplace(key,Reservation{task.query_id});
+    if (maintenance_percent && !maintenance_available_locked(*maintenance_percent)) return false;
+    record->reservations.emplace(key,Reservation{task.query_id, maintenance_percent.has_value()});
     if (!record->active_keys.count(key)) ++record->occupied_count;
     return true;
 }
@@ -453,7 +470,7 @@ void ClusterRegistry::finish_query(const SchedulingWorker &worker,const std::str
     erase_query_reservations(*record, query);
     record->closing_queries.erase(query);
 }
-SchedulingHooks ClusterRegistry::scheduling() {
+SchedulingHooks ClusterRegistry::scheduling(std::optional<uint32_t> maintenance_percent) {
     SchedulingHooks hooks{
         [this] {
             std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_); expire_locked();
@@ -461,7 +478,7 @@ SchedulingHooks ClusterRegistry::scheduling() {
             for (const auto &entry:records_) if (entry.second.member.state=="alive") result.push_back(entry.second.member.worker);
             return result;
         },
-        [this](const auto &w,const auto &t) { return reserve(w,t); },
+        [this,maintenance_percent](const auto &w,const auto &t) { return reserve(w,t,maintenance_percent); },
         [this](const auto &w,const auto &t) { release(w,t); },
         [this](const auto &w) { return valid(w); },
         [this](const auto &w,const std::function<void()> &publish) {

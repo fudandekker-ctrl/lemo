@@ -588,7 +588,7 @@ Result<std::optional<SqliteStore::RewriteOperation>> SqliteStore::lookup_rewrite
         Statement row(db_,
             "SELECT w.state,w.payload,coalesce(c.error,'') FROM ice_operations w "
             "LEFT JOIN ice_rewrite_conflicts c ON c.catalog=w.catalog AND c.operation=w.operation "
-            "WHERE w.catalog=? AND w.ns=? AND w.name=? AND w.operation=? AND w.payload GLOB 'rewrite_partition *'");
+            "WHERE w.catalog=? AND w.ns=? AND w.name=? AND w.operation=? AND (w.payload GLOB 'rewrite_partition *' OR w.payload GLOB 'rewrite_files *')");
         row.bind(1,catalog_);
         row.bind(2,ns);
         row.bind(3,table);

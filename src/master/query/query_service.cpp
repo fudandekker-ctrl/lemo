@@ -45,7 +45,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     struct Request {
         std::string id, principal, cursor, operation;
         uint32_t partitions=0;
-        bool pg_receipt=false;
+        bool pg_receipt=false, maintenance=false;
         std::optional<NativeQuery> plan;
         std::optional<SourceBinding> target;
         std::vector<int64_t> overwrite_partitions;
@@ -122,7 +122,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         std::optional<SourceBinding> insert_target;
         std::vector<int64_t> overwrite_partitions;
         std::optional<StatementPlan::DeleteEquality> cow_delete;
-        bool cow_update=false;
+        bool cow_update=false, maintenance=false;
         std::vector<std::string> rewrite_files;
         std::optional<int64_t> rewrite_partition;
         std::optional<cspark::WriteResult> write_result;
@@ -743,6 +743,9 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                     if(!work)break;
                     q.renewing.emplace(index,work->share());q.renewal_due.erase(q.renewal_due.begin());
                 }
+                // An in-process maintenance scheduler owns the query until it
+                // finishes. Its polling interval is independent of client leases.
+                if(q.maintenance && (q.state == "queued" || q.state == "running"))continue;
                 if(q.publication_in_progress() || (!q.release_requested && !q.expired && now<q.deadline))continue;
                 if(now>=q.deadline && !q.expired){q.expired=true;query_event(q,"query_expired");}
                 if(q.cleanup_pending || q.releasing || (q.cancel_accepted && (q.execution || q.state=="running")))continue;
@@ -795,6 +798,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             q->partitioned_result=partitioned;q->plan=std::move(*plan);q->insert_target=std::move(target);
             q->overwrite_partitions=call.overwrite_partitions;q->cow_delete=call.cow_delete;q->cow_update=call.cow_update;q->rewrite_files=call.rewrite_files;
             q->rewrite_partition=call.rewrite_partition;
+            q->maintenance=call.maintenance;
             q->principal=std::move(principal);q->operation=call.operation;q->pg_receipt=call.pg_receipt;
             renew(*q);q->ticket=scheduling_queue.admit(id);queue.push_back(q);
             query_state(*q);queries.emplace(id,q);wake.notify_all();response.id=id;
@@ -1450,7 +1454,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 if(q->cancel_accepted || stopping){q->state="cancelled";finish_execution(*q);return;}
             }
 
-            auto hooks=scheduling_queue.scheduling(q->ticket,registry.scheduling());
+            const auto maintenance_percent = q->maintenance
+                ? std::optional<uint32_t>(options.automatic_rewrite_percent) : std::nullopt;
+            auto hooks=scheduling_queue.scheduling(q->ticket,registry.scheduling(maintenance_percent));
+            if (q->maintenance) hooks.priority = UINT64_MAX;
             hooks.trace_parent=q->trace_parent;
             execution=[&] { StartupTrace timing("master","query.coordinator_create");
                 auto execution_options = options; execution_options.shuffle_metadata_endpoint = server->endpoint();
@@ -1581,6 +1588,35 @@ ClusterQueryService::ClusterQueryService(Endpoint bind,std::string advertise,fs:
     : impl_(std::make_unique<Impl>(bind,std::move(advertise),std::move(root),std::move(options),lease_ms,std::move(plan_resolver),consumption,std::move(read_context),std::move(catalog_sources),std::move(write_resolver),std::move(native_describe),std::move(schema_resolver),std::move(write_receipt))) {}
 ClusterQueryService::~ClusterQueryService()=default;
 Endpoint ClusterQueryService::endpoint() const { return impl_->server->endpoint(); }
+bool ClusterQueryService::maintenance_available() {
+    return impl_->registry.maintenance_available(impl_->options.automatic_rewrite_percent);
+}
+bool ClusterQueryService::maintenance_query_running(const std::string &query) {
+    std::unique_lock<std::mutex> guard(impl_->mutex);
+    const auto found = impl_->queries.find(query);
+    if (found == impl_->queries.end()) return false;
+    auto &state = *found->second;
+    if (state.state == "queued" || state.state == "running" || state.execution) {
+        impl_->renew(state);
+        return true;
+    }
+    impl_->release(found,guard);
+    return false;
+}
+std::string ClusterQueryService::submit_maintenance_rewrite(const std::string &operation,
+    const std::string &principal, const StatementPlan &plan) {
+    require(!plan.rewrite_files.empty(),"maintenance submission requires rewrite files");
+    Impl::Request request;
+    request.operation = operation;
+    request.principal = principal;
+    request.partitions = 1;
+    request.maintenance = true;
+    request.plan = plan.query;
+    request.target = plan.insert_target;
+    request.rewrite_partition = plan.rewrite_partition;
+    request.rewrite_files = plan.rewrite_files;
+    return impl_->handle("submit_write_plan",request).id;
+}
 void ClusterQueryService::watch_query_drain(const SchedulingWorker &worker,const std::string &query,std::function<void()> closed) {
     impl_->registry.watch_query_drain(worker,query,std::move(closed));
 }

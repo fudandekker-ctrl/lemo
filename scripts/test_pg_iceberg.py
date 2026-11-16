@@ -194,6 +194,7 @@ def main():
         rewrite_receipt = None
         rewrite_gate = None
         auto_entered, auto_release = Event(), Event()
+        resume_published, resume_release = Event(), Event()
         auto_commit = None
         begin_entered, begin_release = Event(), Event()
         held_begin = None
@@ -270,6 +271,11 @@ def main():
                                        'operation': operation, 'replay': replay,
                                        'http_request_begin': request_begin,
                                        'http_request_end': len(fixture.requests) if fixture else 0})
+            if (auto_commit and request.service == 'Metadata' and request.method == 'ResumeRewriteOperation'
+                    and request.message.operation == auto_commit.operation and reply.state == 'committed'):
+                resume_published.set()
+                assert resume_release.wait(40), 'automatic rewrite receipt gate timed out'
+                context.abort(grpc.StatusCode.UNAVAILABLE, 'lost successful rewrite resume response')
             if (request.service == 'Metadata' and request.method == 'LookupWriteReceipt'
                     and faults.get('duplicate_preflight')):
                 assert reply.state == 'unknown', reply
@@ -325,11 +331,19 @@ def main():
                             '--internal-table', 'concurrent_orders=local.default.concurrent_orders',
                             '--internal-table', 'schema_orders=local.default.schema_orders',
                             '--shared-table', 'input=' + str(source), '--frontend-role', getpass.getuser(), '--frontend-role', 'ddl_owner']
-        if small_case and (not rewrite_case or partition_rewrite):
+        use_default_auto_budget = (auto_rewrite_case and not
+                                   (worker_restart_proof or auto_begin_recovery or auto_rewrite_unsealed))
+        if use_default_auto_budget:
+            coordinator_args += ['--managed-namespace', 'aaa_missing=local.missing_namespace',
+                                 '--managed-namespace', 'auto=local.default']
+        elif small_case and (not rewrite_case or partition_rewrite):
             coordinator_args += ['--internal-table', 'native_crash=local.default.native_crash']
         if auto_rewrite_case:
-            coordinator_args += ['--auto-rewrite', f'native_crash,1,{getpass.getuser()}',
-                                 '--auto-rewrite-interval-ms', '1000', '--auto-rewrite-min-files', '3']
+            coordinator_args += ['--auto-rewrite-interval-ms', '1000', '--auto-rewrite-min-files', '3']
+            if not use_default_auto_budget:
+                rewrite_source = 'native_crash,1' if worker_restart_proof else 'native_crash'
+                coordinator_args += ['--auto-rewrite', f'{rewrite_source},{getpass.getuser()}',
+                                     '--auto-rewrite-resource-percent', '100']
         if worker_restart_proof:
             coordinator_args += ['--member-lease-ms', '2000']
         if overwrite_case:
@@ -339,7 +353,8 @@ def main():
             coordinator_args += ['--managed-namespace', 'created=local.sql_created']
         master, master_ep = start(coordinator_args, 'coordinator')
         workers, worker_endpoints = [], []
-        worker_env = dict(child_env, CSPARK_WORKER_SLOTS='1', CSPARK_HDFS_USER='worker-reader')
+        worker_env = dict(child_env, CSPARK_WORKER_SLOTS='10' if use_default_auto_budget else '1',
+                          CSPARK_HDFS_USER='worker-reader')
         if native_crash:
             worker_env.update(CSPARK_HDFS_TABLE_WRITE='native',
                               CSPARK_HDFS_RPC_ENDPOINT=f'{fixture.host}:{fixture.ports[0]}')
@@ -357,14 +372,17 @@ def main():
         run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'start', frontend])
         pg_started = True
         for name in (['input', 'native_crash', 'orders'] if overwrite_case else ['input', 'native_crash'] if native_crash or partition_rewrite or auto_rewrite_case else ['orders', 'input']):
+            bound_source = 'managed:auto:native_crash' if use_default_auto_budget and name == 'native_crash' else name
             run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'bind', frontend,
-                 '--schema', 'business', '--relation', name, '--source', name])
+                 '--schema', 'business', '--relation', name, '--source', bound_source])
         client = TaggedClient(sockets / '.s.PGSQL.55442')
         client.socket.settimeout(30)
         if auto_rewrite_case:
             from test_iceberg_partition_overwrite_hdfs import rpc as tm
             table = dict(catalog='local', ns='default', name='native_crash')
-            insert = 'INSERT INTO business.native_crash SELECT user_id,amount FROM business.input WHERE user_id = 1'
+            insert = 'INSERT INTO business.native_crash SELECT user_id,amount FROM business.input WHERE '
+            other_partition_insert = insert + 'user_id = 2'
+            insert += 'user_id IS NULL' if use_default_auto_budget else 'user_id = 1'
             journal = root / 'master/auto-rewrite.pending'
 
             def current():
@@ -657,12 +675,15 @@ def main():
                     held_until_worker_drain=True, unsealed_operation_aborted=True, rows_preserved=True,
                     single_publication=True, old_files=3, new_files=1),indent=2))
                 return
+            query(other_partition_insert)
+            unrelated = files_at(current()) - files_at(below)
+            assert len(unrelated) == 1
             query(insert)
             base = current()
             try:
                 assert auto_entered.wait(35), 'automatic rewrite did not reach commit'
                 assert journal.exists() and auto_commit.base_metadata == base
-                assert set(auto_commit.rewrite_files) == files_at(base) and len(auto_commit.rewrite_files) == 3
+                assert set(auto_commit.rewrite_files) == files_at(base) - unrelated and len(auto_commit.rewrite_files) == 3
                 with channel(endpoint) as peer:
                     assert state(peer).state == 'ready'
                     assert metadata_rpc(peer, 'Metadata', 'AbortUnsealedRewrite', auto_commit).state == 'ready'
@@ -681,8 +702,17 @@ def main():
             assert current() == appended
             with channel(endpoint) as peer:
                 assert state(peer).state == 'ready'
-                master, restarted_master_ep = start(coordinator_args, 'coordinator')
+                master, restarted_master_ep = start(coordinator_args + ['--auto-rewrite-enabled', 'off'], 'coordinator')
                 assert restarted_master_ep != master_ep
+                try:
+                    assert resume_published.wait(35), 'restart did not publish the original rewrite'
+                    assert state(peer).state == 'committed' and journal.exists()
+                    master.kill()
+                    master.wait(timeout=10)
+                finally:
+                    resume_release.set()
+                master, final_master_ep = start(coordinator_args + ['--auto-rewrite-enabled', 'off'], 'coordinator')
+                assert final_master_ep != restarted_master_ep
                 deadline = time.monotonic() + 40
                 while True:
                     receipt = state(peer)
@@ -692,15 +722,17 @@ def main():
                     time.sleep(.1)
                 committed = current()
                 assert receipt.receipt.metadata == committed and receipt.receipt.rows == 3
-                assert len(files_at(committed)) == 2 and new_file <= files_at(committed)
+                assert len(files_at(committed)) == 3 and new_file | unrelated <= files_at(committed)
                 assert rows_at(committed) == rows_at(appended)
-                assert not files_at(base) & files_at(committed)
+                assert files_at(base) & files_at(committed) == unrelated
                 time.sleep(4)
                 assert current() == committed and state(peer) == receipt and not journal.exists()
             (root / 'result.json').write_text(json.dumps(dict(
                 status='passed', threshold_respected=True, original_operation_resumed=True,
                 concurrent_append_preserved=True, rows_preserved=True, repeated_checks_no_publish=True,
-                old_files=4, new_files=2),indent=2))
+                default_enabled=True, mapped_namespace_discovered=True, missing_namespace_isolated=True,
+                disabled_master_published=True, disabled_master_replayed_receipt=True,
+                resume_receipt_lost=True, null_partition=True, unrelated_partition_preserved=True, old_files=5, new_files=3),indent=2))
             return
         if rewrite_case:
             from test_iceberg_partition_overwrite_hdfs import rpc as tm

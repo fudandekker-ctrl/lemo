@@ -46,6 +46,10 @@ public:
                         ClusterPlanResolver plan_resolver = {}, QueryConsumptionOptions consumption = {}, ClusterReadContextResolver read_context = {}, std::vector<ClusterCatalogSource> catalog_sources = {}, ClusterWriteResolver write_resolver = {}, ClusterNativeDescribeResolver native_describe = {}, ClusterSchemaResolver schema_resolver = {}, ClusterWriteReceiptResolver write_receipt = {});
     ~ClusterQueryService();
     Endpoint endpoint() const;
+    bool maintenance_available();
+    bool maintenance_query_running(const std::string &query);
+    std::string submit_maintenance_rewrite(const std::string &operation, const std::string &principal,
+        const StatementPlan &plan);
     // Registry owns remote closing; observers receive only exact closed facts.
     void watch_query_drain(const SchedulingWorker &, const std::string &, std::function<void()>);
 private:
