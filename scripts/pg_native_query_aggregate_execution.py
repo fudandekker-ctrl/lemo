@@ -46,6 +46,12 @@ def run_aggregate_execution(*, assert_composition, client, db, distributed_expla
     assert not sum_errors and Counter(map(tuple,sum_rows))==native_expected(native_plain_sum),(sum_rows,sum_errors)
     at=sum_desc.index(b'\0',2)+1
     assert struct.unpack_from('!I',sum_desc,at+6)[0]==1700 and struct.unpack_from('!i',sum_desc,at+12)[0]==(38<<16)+4,sum_desc
+    native_bigint_sum = ('SELECT sum(l.user_id::BIGINT)'+aggregate_from+
+                        ' HAVING sum(l.user_id::BIGINT)>0')
+    bigint_rows,bigint_errors,bigint_desc,_=client.query(native_bigint_sum)
+    assert not bigint_errors and Counter(map(tuple,bigint_rows))==native_expected(native_bigint_sum),(bigint_rows,bigint_errors)
+    at=bigint_desc.index(b'\0',2)+1
+    assert struct.unpack_from('!I',bigint_desc,at+6)[0]==1700 and struct.unpack_from('!i',bigint_desc,at+12)[0]==(38<<16)+4,bigint_desc
     query('PREPARE native_aggregate_parameter(bigint) AS SELECT count(*),CAST(sum(l.amount) AS NUMERIC(38,0))'+aggregate_from+' WHERE l.amount>$1 HAVING count(*)>$1')
     for value in [0,998,None,2]:
         sql_value='NULL' if value is None else str(value)

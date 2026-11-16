@@ -39,6 +39,7 @@ inline NativeTaskFragment fixed_task_fragment(const NativeQuery &query, const Ta
     apply_native_optimizer_options(config,{});
     duckdb::DuckDB database(nullptr,&config);
     duckdb::Connection connection(database);
+    native_query_detail::register_public_sum_result(connection);
     const auto available = native_query_detail::bind_sources(connection,query,tables);
     auto statement = duckdb::make_uniq<duckdb::SelectStatement>();
     statement->node = native_query_detail::build_query(connection,query);

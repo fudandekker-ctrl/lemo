@@ -108,7 +108,10 @@ NativeAnalysisResult analyze_native_query(const NativeAnalysisRequest &request,c
     const auto expected=requested_ids(request.query);
     auto private_database=runtime ? nullptr : std::make_unique<d::DuckDB>(nullptr);
     d::Connection connection(runtime ? runtime->database() : *private_database);
-    if(private_database && !builtin_identities_ready())initialize_builtin_identities(connection);
+    if(private_database) {
+        if(!builtin_identities_ready())initialize_builtin_identities(connection);
+        native_query_detail::register_public_sum_result(connection);
+    }
     auto observations=connection.context->registered_state->GetOrCreate<Observations>("cspark_native_analysis_observations_v1");
     static std::mutex registration_mutex;
     {

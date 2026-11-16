@@ -4,6 +4,7 @@
 #include "cspark/native_planning/query.hpp"
 #include <duckdb/parser/tableref.hpp>
 namespace cspark::native_query_detail {
+void register_public_sum_result(duckdb::Connection &);
 duckdb::unique_ptr<duckdb::QueryNode> build_query(duckdb::Connection &,const NativeQuery &);
 std::vector<NativeTaskSource> bind_sources(duckdb::Connection &,const NativeQuery &,const TableCatalog &,const NativePlanningOptions & = {});
 NativeTaskSource register_source(duckdb::Connection &,NativeTaskSource,const TableDefinition &,const NativePlanningOptions &);

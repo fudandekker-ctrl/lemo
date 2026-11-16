@@ -150,6 +150,26 @@ void contracts() {
     const auto basic=scalar(observe(1,std::make_shared<const BoundExpression>(no_op)));
     const auto result=analyze_native_query(decode_native_analysis(encode_native_analysis(basic)),{});
     require(result.fields.size()==1 && result.fields[0].name=="value" && result.expressions.size()==2,"no-op cast lost observer or output name");
+    const DataType wide_decimal{TypeKind::Decimal,38,0};
+    BoundExpression sum_ref{ExpressionKind::Scalar,wide_decimal,true};
+    sum_ref.name="__cspark_native_aggregate";sum_ref.integer=1;
+    auto public_sum=scalar(observe(3,std::make_shared<const BoundExpression>(sum_ref)));
+    auto &sum_block=public_sum.query.native_blocks.front();
+    sum_block.aggregation=true;
+    sum_block.aggregates={{"sum",wide_decimal,{integer_expression(7)}}};
+    BoundExpression is_null{ExpressionKind::IsNull,{TypeKind::Boolean},false};
+    is_null.children={observe(3,std::make_shared<const BoundExpression>(sum_ref))};
+    sum_block.projections.push_back({"empty",std::make_shared<const BoundExpression>(is_null)});
+    sum_block.output_schema.push_back({2,"empty",{TypeKind::Boolean},false});
+    const auto sum_description=analyze_native_query(public_sum,{});
+    require(sum_description.fields[0].type.public_type==std::optional<DataType>(wide_decimal) &&
+            sum_description.expressions[0].kernel_type=="HUGEINT",
+            "BIGINT SUM public result depends on frontend type repair");
+    BoundExpression quotient{ExpressionKind::Divide,{},true};
+    quotient.children={integer_expression(3),integer_expression(2)};
+    sum_block.aggregates.front().arguments={std::make_shared<const BoundExpression>(quotient)};
+    require(analyze_native_query(public_sum,{}).fields[0].type.kernel_type=="DOUBLE",
+            "BIGINT nominal division narrowed native DOUBLE SUM");
     const auto null=analyze_native_query(scalar(observe(1,null_expression({}))),{});
     require(null.expressions.size()==1,"NULL bypassed observer binding");
     BoundExpression divide{ExpressionKind::Divide,{},true};divide.children={integer_expression(1),integer_expression(2)};
@@ -347,7 +367,11 @@ void contracts() {
         sum_block.inputs={input};sum_block.joins={{1,0,0,NativeJoinKind::Inner,{}}};sum_block.join_root=1;sum_block.aggregation=true;
         NativeQueryAggregate sum;sum.function="sum";sum.type={TypeKind::Decimal,38,0};sum.arguments={bind_column(1,"s1",input_schema,"v")};sum_block.aggregates={sum};
         auto value=private_value("__cspark_native_aggregate",1,{TypeKind::Decimal,38,0});sum_block.projections={{"value",value}};
-        const auto opaque=analyze_native_query(sum_request,{});require(opaque.fields[0].type.kernel_type=="HUGEINT" && !opaque.fields[0].type.public_type,"SUM HUGEINT was falsely mapped to a public Decimal");
+        const auto inferred_sum=analyze_native_query(sum_request,{});
+        require(inferred_sum.fields[0].type.public_type==std::optional<DataType>(DataType{TypeKind::Decimal,38,0}),
+                "public BIGINT SUM must bind directly to the checked Decimal38 result");
+        require(execute_owned(sum_query)==std::vector<std::string>{"18446744073709551614"},
+                "bare BIGINT SUM changed the native accumulator range");
         BoundExpression boundary{ExpressionKind::Cast,{TypeKind::Decimal,38,0},true};boundary.children={value};auto checked=std::make_shared<const BoundExpression>(boundary);sum_block.projections[0].expression=checked;
         const auto described=analyze_native_query(sum_request,{});require(described.fields[0].type.public_type && *described.fields[0].type.public_type==DataType{TypeKind::Decimal,38,0},"checked SUM boundary did not describe Decimal38");
         require(execute_owned(sum_query)==std::vector<std::string>{"18446744073709551614"},"bounded SUM narrowed to BIGINT");

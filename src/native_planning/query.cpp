@@ -11,6 +11,9 @@
 #include "cspark/common/startup_trace.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
+#include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
+#include <duckdb/parser/parsed_data/create_scalar_function_info.hpp>
+#include <duckdb/planner/expression/bound_cast_expression.hpp>
 #include <duckdb/parser/parsed_data/create_table_function_info.hpp>
 #include <duckdb/planner/binder.hpp>
 #include <duckdb/planner/operator/logical_get.hpp>
@@ -416,6 +419,44 @@ std::string owner_value_key(const Expression &value) {
     std::ostringstream out;out<<unsigned(semantic->kind)<<':'<<unsigned(semantic->type.kind)<<':'<<semantic->type.precision<<':'<<semantic->type.scale<<':'<<semantic->relation_id<<':'<<semantic->column_id<<':'<<semantic->integer<<':'<<std::quoted(semantic->name)<<':'<<std::quoted(semantic->qualifier)<<'[';
     for(const auto &child:semantic->children)out<<owner_value_key(child)<<';';out<<']';return out.str();
 }
+constexpr const char *public_sum_result_name = "__cspark_public_sum_result";
+d::unique_ptr<d::FunctionData> bind_public_sum_result(d::BindScalarFunctionInput &input) {
+    const auto &type = input.GetArguments().front()->GetReturnType();
+    input.GetBoundFunction().SetReturnType(
+        type == d::LogicalType::HUGEINT ? d::LogicalType::DECIMAL(38, 0) : type);
+    return nullptr;
+}
+d::unique_ptr<d::Expression> lower_public_sum_result(d::FunctionBindExpressionInput &input) {
+    auto value = std::move(input.children.front());
+    if (value->GetReturnType() == d::LogicalType::HUGEINT)
+        return d::BoundCastExpression::AddCastToType(input.context, std::move(value), d::LogicalType::DECIMAL(38, 0));
+    return value;
+}
+
+// A bare public BIGINT SUM uses a checked result conversion at the owning
+// SELECT boundary. Preserve the native aggregate in HAVING and in enclosing
+// expressions, where converting it sooner could change arithmetic or errors.
+d::unique_ptr<d::ParsedExpression> bind_public_sum_projection(
+    const Expression &value, const NativeQueryBlock &block,
+    const std::function<d::unique_ptr<d::ParsedExpression>(const Expression &)> &bind) {
+    const auto expression = native_transparent_analysis_expression(value);
+    if (!expression || expression->kind != ExpressionKind::Scalar ||
+        expression->name != "__cspark_native_aggregate") return bind(value);
+    const auto &call = block.aggregates.at(expression->integer - 1);
+    if (call.function != "sum" || call.arguments.size() != 1 ||
+        call.arguments.front()->type.kind != TypeKind::BigInt ||
+        !(call.type == DataType{TypeKind::Decimal, 38, 0})) return bind(value);
+
+    // The same observed SUM expression can also occur in HAVING or a
+    // larger expression. Keep its observer below the SELECT result cast
+    // so a shared observation identity always sees the native SUM type.
+    d::vector<d::unique_ptr<d::ParsedExpression>> args;
+    args.push_back(bind(value));
+    auto result = d::make_uniq<d::FunctionExpression>(d::Identifier(public_sum_result_name), std::move(args));
+    result->SetQualifiedName(d::QualifiedName("system", "main", d::Identifier(public_sum_result_name)));
+    return result;
+}
+
 d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const NativeQuery &query) {
     std::set<uint32_t> reachable;
     std::function<void(uint32_t)> visit=[&](uint32_t id) {
@@ -751,7 +792,14 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                 if(ties_applied)ties_alias=phase_alias;
             } else if(block.having)select->having=expression(block.having,false,&block.windows,&block.aggregates,query.native_query_version>=18,&scope);
             for(size_t i=0;i<block.projections.size();++i) {
-                auto value=expression(block.projections[i].expression,false,&block.windows,&block.aggregates,query.native_query_version>=18,&scope);
+                const auto bind = [&](const Expression &projection) {
+                    return expression(projection, false, &block.windows, &block.aggregates,
+                                      query.native_query_version >= 18, &scope);
+                };
+                auto value = query.native_query_version >= 18 && !staged &&
+                    block.order.empty() && !block.distinct && block.distinct_on.empty()
+                    ? bind_public_sum_projection(block.projections[i].expression, block, bind)
+                    : bind(block.projections[i].expression);
                 value->SetAlias(d::Identifier(block.output_schema[i].name));select->select_list.push_back(std::move(value));
             }
             if(block.distinct)select->AddDistinct();
@@ -891,6 +939,16 @@ NativeTaskSource register_source(d::Connection &connection,NativeTaskSource logi
     register_native_fragment_source(connection,native_source_definition(physical),estimated_rows,ranges);
     sources->projections.emplace(physical.port,std::move(projection));
     return physical;
+}
+void register_public_sum_result(d::Connection &connection) {
+    connection.context->RunFunctionInTransaction([&] {
+        d::ScalarFunction function(d::Identifier(public_sum_result_name), {d::LogicalType::ANY},
+                                   d::LogicalType::ANY, nullptr, bind_public_sum_result);
+        function.SetNullHandling(d::FunctionNullHandling::SPECIAL_HANDLING);
+        function.SetBindExpressionCallback(lower_public_sum_result);
+        d::CreateScalarFunctionInfo info(std::move(function));
+        d::Catalog::GetSystemCatalog(*connection.context).CreateFunction(*connection.context, info);
+    });
 }
 d::unique_ptr<d::QueryNode> build_query(d::Connection &connection,const NativeQuery &query) {return composition_query(connection,query);}
 std::vector<NativeTaskSource> bind_sources(d::Connection &connection,const NativeQuery &query,const TableCatalog &fixed,const NativePlanningOptions &options) {

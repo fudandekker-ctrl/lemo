@@ -81,6 +81,34 @@ std::vector<Scenario> make_pipeline_aggregate_demand_scenarios(const TableCatalo
     scenarios.push_back({"aggregate_demand_join",demand_join,
         "SELECT a.k,a.total,b.v FROM (SELECT k,sum(v)::DECIMAL(38,0) total FROM "+left+
             " GROUP BY k) a JOIN "+right+" b ON a.k=b.k"});
+    {
+        auto fixed=tables;
+        fixed.at("l").statistics=TableStatistics{7,0};
+        fixed.at("l").statistics->data_bytes_known=false;
+        const auto has_demand_region=[&](const NativeQuery &query) {
+            const auto build=build_native_physical_query(query,fixed);
+            return std::any_of(build.plan.plan().nodes().begin(),build.plan.plan().nodes().end(),
+                [](const auto &entry) {
+                    if(entry.second->kind()==physical::PhysicalNodeKind::ClosedSubquery)
+                        return bool(dynamic_cast<const physical::ClosedSubqueryNode &>(*entry.second).parameters().stream_port);
+                    if(entry.second->kind()!=physical::PhysicalNodeKind::SingleRegion) return false;
+                    const auto &node=dynamic_cast<const physical::SingleRegionNode &>(*entry.second);
+                    return node.parameters().semantic_families==std::vector<std::string>{"aggregate_demand"};
+                });
+        };
+        check(!has_demand_region(demand_join),"a proved BIGINT SUM result conversion retained a closed aggregate region");
+        NativePlanningOptions complete;
+        complete.state_aggregates=false;
+        const auto plan=compile_native_query(demand_join,fixed,3,complete);
+        const auto has_partitioned_reduce=std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage) {
+            if(stage.tasks.size()!=3) return false;
+            const auto partitioning=plan_native_fragment(stage,stage.tasks.front()).partitioning;
+            return partitioning.scope==NativePartitionScope::HashAggregate && partitioning.keys.size()==1;
+        });
+        check(has_partitioned_reduce,"the proved aggregate did not produce a keyed reduce stage");
+        check(has_demand_region(aggregate_demand_query(tables,false,"r",1)),
+              "a narrowing Decimal cast escaped the aggregate evaluation guard");
+    }
     auto demand_shared=aggregate_demand_query(tables,true,"r",38,true);
     verify_aggregate_demand_contracts(demand_shared,tables,true);
     scenarios.push_back({"aggregate_demand_shared",demand_shared,

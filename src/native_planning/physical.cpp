@@ -1829,7 +1829,15 @@ struct NativePlanningSession::Impl {
                 register_native_fragment_source(*connection, proxy);
                 return proxy;
             },
-            [this](p::RegionRef ref, p::GroupingSetsSpec spec) { regions.at(ref.region).info.grouping_sets = std::move(spec); }});
+            [this](p::RegionRef ref, p::GroupingSetsSpec spec) { regions.at(ref.region).info.grouping_sets = std::move(spec); },
+            [this](d::LogicalOperator &op) -> std::optional<uint64_t> {
+                const auto sources = native_fragment_sources(op);
+                if (sources.size() != 1) return {};
+                const auto fixed = fixed_sources.find(sources.front().port);
+                if (fixed == fixed_sources.end() || !fixed->second.statistics ||
+                    !fixed->second.statistics->rows_known) return {};
+                return fixed->second.statistics->rows;
+            }});
         return *closed_regions_;
     }
 

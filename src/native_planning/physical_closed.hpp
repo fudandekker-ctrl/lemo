@@ -24,6 +24,7 @@ struct ClosedBuildContext {
     std::function<std::optional<physical::OutputRef>(duckdb::LogicalOperator &, physical::DraftPhysicalPlan &, const std::vector<uint32_t> &)> shared;
     std::function<NativeFragmentSource(duckdb::LogicalOperator &)> proxy;
     std::function<void(physical::RegionRef, physical::GroupingSetsSpec)> set_grouping;
+    std::function<std::optional<uint64_t>(d::LogicalOperator &)> source_rows;
 };
 class ClosedRegionBuilder {
     ClosedBuildContext ctx_;
@@ -57,6 +58,7 @@ private:
     bool shared_global_aggregate_finalize(d::LogicalOperator &root);
     bool aggregate_finalize_family(d::LogicalOperator &op, bool grouped);
     bool sensitive_finalize_projection(d::LogicalOperator &op);
+    std::optional<uint64_t> input_rows_upper(d::LogicalOperator &op);
     bool contains_sensitive_aggregate_finalize(d::LogicalOperator &op);
     bool contains_private_aggregate_state(d::LogicalOperator &root);
 };

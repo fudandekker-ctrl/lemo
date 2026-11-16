@@ -47,6 +47,7 @@ inline void audit_native_optimizer_inputs(const std::filesystem::path &manifest)
         d::DBConfig config;
         apply_native_optimizer_options(config,{});
         d::DuckDB db(nullptr,&config); d::Connection connection(db);
+        native_query_detail::register_public_sum_result(connection);
         const auto sources=native_query_detail::bind_sources(connection,query,tables);
         std::map<std::string,std::string> identities;
         for (const auto &source:sources) identities.emplace(native_source_function(source.port),source.identity);

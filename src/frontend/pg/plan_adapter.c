@@ -1812,7 +1812,34 @@ static void native_prepare_scope(ParseState *pstate,QueryScope *scope){
         if(fields[public_index++].type==1 && native_unbounded_numeric_parameter((Node *)entry->expr,NULL))
             native_unsupported("numeric_output_typmod","native NUMERIC parameter output requires an explicit fixed typmod cast");}
     NativeApplyContext apply={pstate,scope,context.observations};updated=query_tree_mutator(query,native_apply_expression,&apply,QTW_IGNORE_RT_SUBQUERIES|QTW_IGNORE_CTE_SUBQUERIES);*query=*updated;native_relink_scope_queries(scope);
-    uint32 position=0;foreach(cell,query->targetList){TargetEntry *entry=lfirst(cell);if(!entry->resjunk)entry->expr=(Expr *)native_declared_boundary(pstate,(Node *)entry->expr,&fields[position++]);}
+    uint32 position=0;
+    foreach(cell,query->targetList){
+        TargetEntry *entry=lfirst(cell);
+        if(entry->resjunk)continue;
+        CsparkPgField *field=&fields[position++];
+        Node *value=(Node *)entry->expr;
+        bool bound_sum=false;
+        if(!sublinks && !query->hasTargetSRFs && !query->sortClause && !query->distinctClause &&
+           IsA(value,Aggref) && field->type==1 && field->precision==38 && field->scale==0){
+            Aggref *aggregate=(Aggref *)value;
+            const char *name=get_func_name(aggregate->aggfnoid);
+            bound_sum=name && !strcmp(name,"sum") && get_func_namespace(aggregate->aggfnoid)==PG_CATALOG_NAMESPACE &&
+                list_length(aggregate->args)==1 &&
+                exprType((Node *)linitial_node(TargetEntry,aggregate->args)->expr)==INT8OID;
+        }
+        if(bound_sum){
+            // Describe has observed the native checked result. Record PG's
+            // typmod without exporting a second value conversion.
+            RelabelType *metadata=makeNode(RelabelType);
+            metadata->arg=entry->expr;
+            metadata->resulttype=NUMERICOID;
+            metadata->resulttypmod=native_field_typmod(field);
+            metadata->resultcollid=InvalidOid;
+            metadata->relabelformat=COERCE_IMPLICIT_CAST;
+            metadata->location=-1;
+            entry->expr=(Expr *)metadata;
+        }else entry->expr=(Expr *)native_declared_boundary(pstate,value,field);
+    }
     List *clauses=list_concat(list_concat(list_copy(query->sortClause),list_copy(query->groupClause)),list_copy(query->distinctClause));foreach(cell,clauses){SortGroupClause *key=lfirst(cell);TargetEntry *target=get_sortgroupclause_tle(key,query->targetList);bool descending=OidIsValid(key->sortop) && !strcmp(get_opname(key->sortop),">");Oid lt,eq,gt;get_sort_group_operators(exprType((Node *)target->expr),true,true,true,&lt,&eq,&gt,&key->hashable);key->eqop=eq;if(OidIsValid(key->sortop))key->sortop=descending?gt:lt;}
     scope->converted=true;
 }

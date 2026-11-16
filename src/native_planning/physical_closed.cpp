@@ -10,6 +10,8 @@
 #include <duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/planner/expression/bound_case_expression.hpp>
+#include <duckdb/planner/expression/bound_cast_expression.hpp>
+#include <duckdb/function/cast/cast_function_set.hpp>
 #include <duckdb/function/scalar/compressed_materialization_utils.hpp>
 #include <duckdb/planner/operator/logical_cross_product.hpp>
 #include <cspark/native_planning/state.hpp>
@@ -51,8 +53,6 @@
 #include <duckdb/planner/operator/logical_limit.hpp>
 #include <duckdb/planner/operator/logical_top_n.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
-#include <duckdb/planner/expression/bound_cast_expression.hpp>
-#include <duckdb/function/cast/cast_function_set.hpp>
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/planner/logical_operator_visitor.hpp>
@@ -670,11 +670,117 @@ bool ClosedRegionBuilder::aggregate_finalize_family(d::LogicalOperator &op, bool
 }
 bool ClosedRegionBuilder::global_aggregate_finalize_family(d::LogicalOperator &op) { return aggregate_finalize_family(op,false); }
 bool ClosedRegionBuilder::grouped_aggregate_finalize_family(d::LogicalOperator &op) { return aggregate_finalize_family(op,true); }
+std::optional<uint64_t> ClosedRegionBuilder::input_rows_upper(d::LogicalOperator &op) {
+    using K = d::LogicalOperatorType;
+    if (op.type == K::LOGICAL_GET && op.children.empty() && ctx_.source_rows) return ctx_.source_rows(op);
+    if (op.type == K::LOGICAL_EMPTY_RESULT) return 0;
+    if (op.type == K::LOGICAL_FILTER && op.children.size() == 1 &&
+        op.children.front()->type == K::LOGICAL_COMPARISON_JOIN) {
+        auto &join = op.children.front()->Cast<d::LogicalComparisonJoin>();
+        if (join.join_type == d::JoinType::LEFT) {
+            // For LEFT JOIN ... ON l.k = r.k WHERE r.k IS NULL, a matched
+            // right key cannot be NULL. The filter only keeps unmatched rows.
+            for (const auto &predicate : op.expressions) {
+                if (predicate->GetExpressionType() != d::ExpressionType::OPERATOR_IS_NULL ||
+                    predicate->GetExpressionClass() != d::ExpressionClass::BOUND_OPERATOR) continue;
+                const auto &args = predicate->Cast<d::BoundOperatorExpression>().GetChildren();
+                if (args.size() != 1 || args.front()->GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) continue;
+                const auto binding = args.front()->Cast<d::BoundColumnRefExpression>().Binding();
+                for (const auto &condition : join.conditions) {
+                    if (condition.IsComparison() && condition.GetComparisonType() == d::ExpressionType::COMPARE_EQUAL &&
+                        condition.GetRHS().GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF &&
+                        condition.GetRHS().Cast<d::BoundColumnRefExpression>().Binding() == binding)
+                        return input_rows_upper(*join.children.front());
+                }
+            }
+        }
+    }
+    if ((op.type == K::LOGICAL_PROJECTION || op.type == K::LOGICAL_FILTER) && op.children.size() == 1)
+        return input_rows_upper(*op.children.front());
+    if (op.type != K::LOGICAL_COMPARISON_JOIN || op.children.size() != 2) return {};
+    const auto type = op.Cast<d::LogicalComparisonJoin>().join_type;
+    if (type == d::JoinType::SEMI || type == d::JoinType::ANTI) return input_rows_upper(*op.children[0]);
+    if (type != d::JoinType::INNER && type != d::JoinType::LEFT && type != d::JoinType::RIGHT) return {};
+    auto left = input_rows_upper(*op.children[0]), right = input_rows_upper(*op.children[1]);
+    if (!left || !right) return {};
+    if (type == d::JoinType::LEFT) *right = std::max<uint64_t>(*right, 1);
+    if (type == d::JoinType::RIGHT) *left = std::max<uint64_t>(*left, 1);
+    if (*right && *left > UINT64_MAX / *right) return {};
+    return *left * *right;
+}
+
 bool ClosedRegionBuilder::sensitive_finalize_projection(d::LogicalOperator &op) {
-    auto *node = &op;
-    while (node->type == d::LogicalOperatorType::LOGICAL_PROJECTION && node->children.size() == 1) {
-        if (native_query_detail::evaluation_sensitive(*node)) return true;
-        node = node->children[0].get();
+    using K = d::LogicalOperatorType;
+    auto *aggregate = &op;
+    while (aggregate->type == K::LOGICAL_PROJECTION && aggregate->children.size() == 1)
+        aggregate = aggregate->children.front().get();
+    std::optional<uint64_t> rows;
+    if (aggregate->type == K::LOGICAL_AGGREGATE_AND_GROUP_BY && aggregate->children.size() == 1) {
+        const auto pure_input = [&](auto &self, d::LogicalOperator &input) -> bool {
+            if (native_query_detail::evaluation_sensitive(input)) return false;
+            return std::all_of(input.children.begin(), input.children.end(),
+                               [&](const auto &child) { return self(self, *child); });
+        };
+        if (pure_input(pure_input, *aggregate->children.front())) {
+            const auto &group = aggregate->Cast<d::LogicalAggregate>();
+            const auto bounded_sum = [](const auto &expression) {
+                if (expression->GetExpressionClass() != d::ExpressionClass::BOUND_AGGREGATE) return false;
+                const auto &sum = expression->template Cast<d::BoundAggregateExpression>();
+                const auto name = sum.Function().GetName().GetIdentifierName();
+                if ((name != "sum" && name != "sum_no_overflow") || sum.IsDistinct() ||
+                    sum.GetOrderBys() || sum.GetChildren().size() != 1 ||
+                    (sum.GetFilter() && (sum.GetFilter()->CanThrow() || sum.GetFilter()->IsVolatile()))) return false;
+                const auto &argument = *sum.GetChildren().front();
+                if (argument.CanThrow() || argument.IsVolatile()) return false;
+                const auto &type = argument.GetReturnType();
+                // At most INT64_MAX summands of at most 19 decimal digits
+                // fit in DECIMAL(38) in the original unscaled units.
+                return ((type == d::LogicalType::INTEGER || type == d::LogicalType::BIGINT) &&
+                        sum.GetReturnType() == d::LogicalType::HUGEINT) ||
+                    (type.id() == d::LogicalTypeId::DECIMAL && d::DecimalType::GetWidth(type) >= 5 &&
+                     d::DecimalType::GetWidth(type) <= 19 && sum.GetReturnType() == d::LogicalType::DECIMAL(38, d::DecimalType::GetScale(type)));
+            };
+            if (std::all_of(group.expressions.begin(), group.expressions.end(), bounded_sum))
+                rows = input_rows_upper(*aggregate->children.front());
+        }
+    }
+
+    for (auto *node = &op; node->type == K::LOGICAL_PROJECTION && node->children.size() == 1;
+         node = node->children.front().get()) {
+        for (const auto &expression : node->expressions) {
+            if (!expression->CanThrow() && !expression->IsVolatile()) continue;
+            // INT64_MAX signed BIGINT values cannot exceed 2^126 in
+            // magnitude, which fits HUGEINT and DECIMAL(38,0). Treat only
+            // the original default checked CAST of a proved signed SUM as safe.
+            if (!rows || *rows > uint64_t(INT64_MAX) || !d::BoundCastExpression::IsCast(*expression) ||
+                expression->GetReturnType() != d::LogicalType::DECIMAL(38, 0)) return true;
+            const auto &cast = expression->Cast<d::BoundFunctionExpression>();
+            if (!d::BoundCastExpression::HasValidBindData(cast) || d::BoundCastExpression::IsTryCast(cast) ||
+                d::BoundCastExpression::SourceType(cast) != d::LogicalType::HUGEINT) return true;
+            static const auto builtin = [] {
+                d::CastFunctionSet casts;
+                d::GetCastFunctionInput input;
+                return casts.GetCastFunction(d::LogicalType::HUGEINT, d::LogicalType::DECIMAL(38, 0), input);
+            }();
+            if (!d::BoundCastExpression::GetBoundCast(cast).Equals(builtin)) return true;
+            const auto *value = &d::BoundCastExpression::Child(cast);
+            auto *input = node->children.front().get();
+            while (input->type == K::LOGICAL_PROJECTION) {
+                if (value->GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return true;
+                const auto binding = value->Cast<d::BoundColumnRefExpression>().Binding();
+                const auto outputs = input->GetColumnBindings();
+                const auto pos = std::find(outputs.begin(), outputs.end(), binding);
+                if (pos == outputs.end()) return true;
+                value = input->expressions.at(pos - outputs.begin()).get();
+                input = input->children.front().get();
+            }
+            if (input != aggregate || value->GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return true;
+            const auto binding = value->Cast<d::BoundColumnRefExpression>().Binding();
+            const auto &group = aggregate->Cast<d::LogicalAggregate>();
+            if (binding.table_index != group.aggregate_index || binding.column_index.GetIndex() >= group.expressions.size()) return true;
+            if (group.expressions[binding.column_index.GetIndex()]->GetReturnType() != d::LogicalType::HUGEINT)
+                return true;
+        }
     }
     return false;
 }
