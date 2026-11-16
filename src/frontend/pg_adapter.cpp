@@ -148,7 +148,10 @@ struct Adapter {
         case CSPARK_PG_OR:value.kind=ExpressionKind::Or;break;
         case CSPARK_PG_IS_NULL:value.kind=ExpressionKind::IsNull;break;
         case CSPARK_PG_IS_NOT_NULL:value.kind=ExpressionKind::IsNotNull;break;
-        case CSPARK_PG_CAST:value.kind=ExpressionKind::Cast;break;
+        case CSPARK_PG_CAST:
+            value.kind=ExpressionKind::Cast;
+            if(e->value) value.name=text(e->value);
+            break;
         case CSPARK_PG_COALESCE:value.kind=ExpressionKind::Coalesce;break;
         case CSPARK_PG_CASE:value.kind=ExpressionKind::Case;break;
         case CSPARK_PG_SCALAR:value.kind=ExpressionKind::Scalar;value.name=text(e->value);break;

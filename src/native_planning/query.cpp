@@ -265,6 +265,13 @@ d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqua
     }
     if(value->kind==E::Cast) {
         require(args.size()==1,"native cast arity");
+        if (value->name == "__cspark_bigint_to_text") {
+            require(value->type == DataType{TypeKind::Varchar}, "native BIGINT to TEXT result type");
+            const d::Identifier name("__cspark_bigint_to_text");
+            auto function = d::make_uniq<d::FunctionExpression>(name, std::move(args));
+            function->SetQualifiedName(d::QualifiedName("system", "main", name));
+            return function;
+        }
         const auto type=native_source_definition({1,"cast",{{1,"v",value->type,true}}}).types[0];
         return d::make_uniq<d::CastExpression>(type,std::move(args[0]));
     }
@@ -948,6 +955,13 @@ NativeTaskSource register_source(d::Connection &connection,NativeTaskSource logi
     sources->projections.emplace(physical.port,std::move(projection));
     return physical;
 }
+static d::unique_ptr<d::Expression> bind_bigint_to_text(d::FunctionBindExpressionInput &input) {
+    auto argument = std::move(input.children.front());
+    if (argument->GetReturnType() != d::LogicalType::BIGINT)
+        throw d::BinderException("native BIGINT to TEXT requires a BIGINT source after binding");
+    return d::BoundCastExpression::AddCastToType(input.context, std::move(argument), d::LogicalType::VARCHAR);
+}
+
 void register_public_sum_result(d::Connection &connection) {
     connection.context->RunFunctionInTransaction([&] {
         d::ScalarFunction function(d::Identifier(public_sum_result_name), {d::LogicalType::ANY},
@@ -955,7 +969,14 @@ void register_public_sum_result(d::Connection &connection) {
         function.SetNullHandling(d::FunctionNullHandling::SPECIAL_HANDLING);
         function.SetBindExpressionCallback(lower_public_sum_result);
         d::CreateScalarFunctionInfo info(std::move(function));
-        d::Catalog::GetSystemCatalog(*connection.context).CreateFunction(*connection.context, info);
+        auto &catalog = d::Catalog::GetSystemCatalog(*connection.context);
+        catalog.CreateFunction(*connection.context, info);
+        d::ScalarFunction bigint_to_text(d::Identifier("__cspark_bigint_to_text"), {d::LogicalType::ANY},
+                                         d::LogicalType::VARCHAR, nullptr);
+        bigint_to_text.SetNullHandling(d::FunctionNullHandling::SPECIAL_HANDLING);
+        bigint_to_text.SetBindExpressionCallback(bind_bigint_to_text);
+        d::CreateScalarFunctionInfo bigint_to_text_info(std::move(bigint_to_text));
+        catalog.CreateFunction(*connection.context, bigint_to_text_info);
     });
 }
 d::unique_ptr<d::QueryNode> build_query(d::Connection &connection,const NativeQuery &query) {return composition_query(connection,query);}

@@ -3,6 +3,7 @@ from collections import Counter
 from datetime import datetime
 from decimal import Decimal
 import struct
+from test_pg_custom_scan import packet
 
 def run_aggregate_execution(*, assert_composition, client, db, distributed_explain, file, literal, native_expected, native_files, native_stats, query):
     single_overflow='SELECT CAST(sum(o.amount) AS SMALLINT) FROM business.orders o'
@@ -62,11 +63,37 @@ def run_aggregate_execution(*, assert_composition, client, db, distributed_expla
             at = desc.index(b'\0', 2) + 1
             assert struct.unpack_from('!I', desc, at+6)[0] == 1700, (sql, desc)
             assert struct.unpack_from('!i', desc, at+12)[0] == (38<<16)+4, (sql, desc)
+    text_parameter = 'SELECT CAST($1 AS TEXT) AS value FROM business.orders WHERE user_id=1'
+    statement = b'bigint_text_describe'
+    client.socket.sendall(packet(b'P', statement + b'\0' + text_parameter.encode() + b'\0' + struct.pack('!HI', 1, 20))
+                          + packet(b'D', b'S' + statement + b'\0') + packet(b'S'))
+    rows, errors, statement_desc, _ = client.read_until(b'Z')
+    assert not errors and not rows and statement_desc, (rows, errors)
+    client.socket.sendall(packet(b'C', b'S' + statement + b'\0') + packet(b'S'))
+    client.read_until(b'Z')
+    query('PREPARE native_bigint_to_text(BIGINT) AS ' + text_parameter)
+    for value in [-(1 << 63), -123, 0, (1 << 63) - 1, None]:
+        argument = 'NULL' if value is None else str(value)
+        rows, errors, desc, _ = client.query('EXECUTE native_bigint_to_text(' + argument + ')')
+        assert not errors and desc, (argument, errors)
+        assert Counter(map(tuple, rows)) == native_expected(text_parameter, [value]), (argument, rows)
+        for description in (statement_desc, desc):
+            at = description.index(b'\0', 2) + 1
+            assert struct.unpack_from('!I', description, at+6)[0] == 25 and struct.unpack_from('!i', description, at+12)[0] == -1, description
+    query('DEALLOCATE native_bigint_to_text')
+    for widened in ['(user_id::BIGINT / 2::BIGINT)', 'sum(user_id::INTEGER)']:
+        _, errors, desc, _ = client.query(
+            f'PREPARE native_widened_to_text AS SELECT {widened}::TEXT FROM business.orders')
+        assert errors and not desc and 'requires a BIGINT source after binding' in errors[0]['M'], (widened, errors)
+    _, errors, desc, _ = client.query(
+        'SELECT t.v FROM (VALUES ((3::BIGINT / 2::BIGINT)::TEXT)) t(v) '
+        'CROSS JOIN business.orders o WHERE o.user_id=1')
+    assert errors and not desc and 'requires a BIGINT source after binding' in errors[0]['M'], errors
     for expression, functions, oids in [
         ("(user_id % 8)::REAL", ("sum", "avg"), (701, 701)),
         ("(user_id % 8)::DOUBLE PRECISION", ("sum", "avg"), (701, 701)),
         ("(user_id % 8)::DECIMAL(18,4)", ("sum", "avg"), (1700, 701)),
-        ("CASE WHEN user_id % 8 < 4 THEN 'alpha'::TEXT ELSE 'zeta'::TEXT END", ("min", "max"), (25, 25)),
+        ("(user_id % 16)::BIGINT::TEXT", ("min", "max"), (25, 25)),
         ("CASE WHEN user_id % 8 < 4 THEN DATE '2024-02-29' ELSE DATE '2024-03-01' END", ("min", "max"), (1082, 1082)),
         ("CASE WHEN user_id % 8 < 4 THEN TIME '12:00:00.000001' ELSE TIME '12:00:00.000002' END", ("min", "max"), (1083, 1083)),
         ("CASE WHEN user_id % 8 < 4 THEN TIMESTAMP '2024-02-29 00:00:00.000001' ELSE TIMESTAMP '2024-03-01 00:00:00.000002' END", ("min", "max"), (1114, 1114)),
@@ -99,7 +126,16 @@ def run_aggregate_execution(*, assert_composition, client, db, distributed_expla
             assert Counter(map(normalize, rows)) == Counter(map(normalize, expected.elements())), (sql, rows, expected)
         else:
             assert Counter(map(tuple, rows)) == native_expected(sql), (sql, rows)
-        distributed_explain(sql)
+        physical = distributed_explain(sql)
+        if expression.endswith("::BIGINT::TEXT"):
+            # Automatic planning broadcasts the small Join side. The result
+            # region consumes the producer's keyed exchange in parallel.
+            stages = {stage.splitlines()[0].split()[0]: stage for stage in physical.split("\nstage ")[1:]}
+            result_stage = next(line.split()[1] for line in physical.splitlines() if line.startswith("result_stage "))
+            consumers = stages[result_stage].splitlines()
+            assert any(line.startswith("task_count ") and int(line.split()[1]) > 1 for line in consumers), physical
+            assert any(line.startswith("input_summary ") and " kind 2 " in line for line in consumers), physical
+            assert any(line.startswith("input_summary ") and " kind 3 " in line for line in consumers), physical
     query('PREPARE native_aggregate_parameter(bigint) AS SELECT count(*),CAST(sum(l.amount) AS NUMERIC(38,0))'+aggregate_from+' WHERE l.amount>$1 HAVING count(*)>$1')
     for value in [0,998,None,2]:
         sql_value='NULL' if value is None else str(value)

@@ -395,10 +395,17 @@ static CsparkPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) 
     }
     if(IsA(node,CoerceViaIO)){
         CoerceViaIO *cast=(CoerceViaIO *)node;
-        if(exprType((Node *)cast->arg)!=TEXTOID ||
-            (cast->resulttype!=INT2OID && cast->resulttype!=INT4OID && cast->resulttype!=INT8OID))
-            native_unsupported("unsupported_io_cast","native textual IO CAST requires a public signed integer target");
+        const Oid source = exprType((Node *)cast->arg);
+        const Oid target = cast->resulttype;
+        const bool text_to_integer = source == TEXTOID &&
+            (target == INT2OID || target == INT4OID || target == INT8OID);
+        const bool bigint_to_text = source == INT8OID && target == TEXTOID &&
+            cast->coerceformat == COERCE_EXPLICIT_CAST &&
+            (!OidIsValid(cast->resultcollid) || lc_collate_is_c(cast->resultcollid));
+        if (!text_to_integer && !bigint_to_text)
+            native_unsupported("unsupported_io_cast","unsupported native I/O cast signature");
         out=palloc0(sizeof(*out));out->kind=CSPARK_PG_CAST;out->type=owned_type(cast->resulttype);
+        if (bigint_to_text) out->value = "__cspark_bigint_to_text";
         children(out,list_make1(cast->arg),context,depth);return out;
     }
     if(IsA(node,Var)){

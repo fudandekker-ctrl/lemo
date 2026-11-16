@@ -122,7 +122,7 @@ Parquet 往返可能使 INTERVAL、纳秒或其他原生类型丢失精度/类�
 
 ### 原生前端的文本整数 CAST 与有界 NUMERIC
 
-PG CoerceViaIO的TEXT→SMALLINT/INTEGER/BIGINT现映射到DuckDB原生CAST，保原IO函数权限身份；
+PG CoerceViaIO 的 TEXT→SMALLINT/INTEGER/BIGINT 和显式 BIGINT→TEXT 映射到 DuckDB 原生 CAST，保留原 IO 函数权限身份。BIGINT→TEXT 使用 VARCHAR 的十进制整数表示，遵守现有文本 collation 边界。BIGINT→TEXT 的输入在原生绑定后仍须是 BIGINT。
 采用固定DuckDB字符串转换语义（包括小数字符串舍入），不宣称与PG整数输入函数逐值一致。
 有界NUMERIC参数和RANGE lexeme在绑定时拒NaN/±Infinity，FLOAT非有限值不受此变更影响。
 普通AVG整数经公共Binder定为DOUBLE并更新PG Describe；这与无约束NUMERIC参数输出仍需固定typmod是不同边界。
