@@ -192,7 +192,7 @@ Worker 在接收边界生成当前 Task 的实际文件句柄集合，逻辑 Tas
 
 下载失败回传逻辑 input 加实际 producer Attempt、incarnation、端口、bucket 和 snapshot。DAG 根据该 Task 原绑定范围及当前选中输出核对：当前失效输出触发原有 Stage 修复，已进入修复的重复事件合并，旧 Attempt 的迟到失败不能撤销替代输出；恶意或不属于原读取域的身份拒绝。重算沿原 DAG 围栏和整 map Task 重试，不由 metadata 服务选新输出。协议版本和兼容见[计划格式](../reference/protocols/execution-plan.md)与[传输](../reference/protocols/transport.md)。
 
-当前证据为[12项去重验证汇总](../../runs/shared-shuffle-implementation-20261110/verification-summary.json)及[Q2只规划](../../runs/q2-shared-dependency-verification-20261110/report.html)：包含10001 map元数据、两个微型非空payload的真实Worker读取、精确失败/替代Attempt、NULL/重复袋对照、AQE与既有恢复路径。不是10001个map Task同时运行的资源证明；完整EXPLAIN随后由[有界描述](../reference/protocols/execution-plan.md#explain-display-boundary)修复，[新只规划验收](../../runs/q2-explain-summary-verification-20261110/report.html)已无错误返回；28 Worker执行及独立Shuffle service不在本次证据内。
+2026-11-10 的共享依赖验证覆盖 10001 个 map 的元数据、两个微型非空块的真实 Worker 读取、失效输出与替代 Attempt、含 NULL 和重复行的结果对照，以及 AQE 和恢复路径。SF1000 的规模证据限于 [Q2 只规划验收](physical-plan.md#sf1000-q2-task-input-validation)。10001 个 map Task 同时运行及 28 Worker 执行均未在该次验证中覆盖。
 
 固定上游为 Spark **4.0.1** commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。实际读取 `ShuffledRDD` 的共享 `ShuffleDependency`/reader，`ShuffledRowRDD` 的 coalesced/partial-reducer partition specs，`MapOutputTracker` 的按范围查询、epoch与缺失输出处理，`DAGScheduler` 的 FetchFailed/Stage attempt 围栏，以及 `BlockStoreShuffleReader` 的有界拉取；另读 `CoalesceShufflePartitions`、`OptimizeSkewedJoin` 和对应 suite、`MapOutputTrackerSuite` 缺失/注销断言、`DAGSchedulerSuite` 失败重试/迟到失败断言。采用共享依赖、范围读取、唯一选中状态与失败围栏；cspark 使用 C++ 原生片段、不可变 token 分页及既有 DAG 恢复，而非 JVM broadcast/taskBinary、Spark epoch缓存或 External Shuffle Service；没有运行上游测试。
 
@@ -202,7 +202,7 @@ Worker 在接收边界生成当前 Task 的实际文件句柄集合，逻辑 Tas
 
 | 问题或限制 | 已核对事实与影响 | 后续证据需求 |
 |---|---|---|
-| <a id="shuffle-q4-plan-capacity"></a>SF1000 Q4规划容量未复核 | 原单次尝试在规划4.664秒后报1000000项预算的`physical graph metadata limit`，未派发Task，也未留存两个计数，见[原Q4报告](../../runs/tpcds-sf1000-q234-20261109/q4/report.html)。共享依赖修复后的验证范围仅Q2只规划及微型回归 | Q4需另行授权只规划复核，不能由Q2通过推断其当前结果；不自动调大上限或重跑大查询 |
+| <a id="shuffle-q4-plan-capacity"></a>SF1000 Q4 规划容量未复核 | 2026-11-09 在 28 Worker、256 分区、AQE 开启的配置下试跑一次，约 4.664 秒时在规划阶段触发当时 100 万项预算的 `physical graph metadata limit`，未派发 Task，也未留存两个计数。共享依赖修复后的规模验证限于 [Q2 只规划](physical-plan.md#sf1000-q2-task-input-validation) | 按 Q4 原输入单独复核规划容量 |
 | 块数量与请求放大 | 非空桶是独立完整 Parquet 块；Task57 中间输出的空桶保留逻辑清单但不创建 payload 或发起下载；Consolidated 只减少物理文件数，非空块仍逐逻辑块请求和消费暂存 | 大生产者数×桶数下的清单、请求、空桶开销及正常Task准备、Worker绑定/解码耗时 |
 | 同机复制及大输入准入 | 普通同 Worker 输出按 artifact key 借用受管字节、原文件或精确容器段；完整广播统一经过对象接收/共享路径，同 Worker 广播命中本地不可变 artifact 时直接借用，未命中或需备用地址时才接收副本；远端优先内存、容量不足落盘。磁盘私有输入按有界窗口预留，单块完整验证后按原生读取需求交接；逻辑句柄允许回读被淘汰的块 | 同机网络/磁盘复制、单块超限、窗口回读流量和多个消费者持有预算的进展；不以磁盘实际减少推断账本已释放 |
 | 输出持有与磁盘峰值 | 没有逐块提前释放；Consolidated 通过物理段索引直接写容器；缓冲 Writer、必要 spill 和独立结果保留仍有各自持有成本 | 高桶数、长查询、倾斜与消费暂停时的磁盘/RSS/FD 峰值；输出外围统一额度缺口同时见[Worker 问题](worker.md#task-execution-architecture) |

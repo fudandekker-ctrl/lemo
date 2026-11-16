@@ -43,7 +43,7 @@ master 组合入口创建服务生命周期的 `NativePlanningRuntime`，同时�
 
 
 <a id="sf1000-q2-task-input-validation"></a>
-SF1000 Q2 共享依赖验证：表达式 build 等值键及共享读取采用通用机制，[原输入的只规划证据](../../runs/q2-shared-dependency-verification-20261110/report.html)已通过内部图和快照容量校验。仍为9个Stage、2308个Task、Hash Join节点ID为25，无Cartesian；输入记录528131→4612、单Task最大1282→3。原SQL、1281个HDFS文件、256分区、AQE开启、0 Worker，未改变上限。Stage21的1280 maps×256 buckets保留真实读取关系，但256个reduce共保存768条范围记录。当前完整EXPLAIN已按[有界Stage/Exchange摘要](../reference/protocols/execution-plan.md#explain-display-boundary)实现，并在[新只规划验收](../../runs/q2-explain-summary-verification-20261110/report.html)无错误返回11646字节；未执行Q2数据计算，也未复核Q4。
+2026-11-10 的 SF1000 Q2 只规划验收通过内部图和快照容量校验。使用原 SQL、1281 个 HDFS 文件、256 分区，开启 AQE，启动 0 个 Worker，沿用当时的容量上限。保持 9 个 Stage、2308 个 Task，Hash Join 节点 ID 为 25，无 Cartesian。输入记录从 528131 降至 4612，单 Task 的最大输入记录数从 1282 降至 3。Stage 21 的 1280 个 map 与 256 个 bucket 的逻辑读取关系保持完整，256 个 reduce 共保存 768 条范围记录。PG 展示验收见 [有界 EXPLAIN 摘要](../reference/protocols/execution-plan.md#explain-display-boundary)。
 
 上游依据：Spark 4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `CartesianRDD::getPartitions/getDependencies/compute`、`CartesianProductExec::doExecute` 与 `JoinSuite` 关闭自动广播的非等值 INNER/外连接选择测试。采用分区配对与完整谓词语义；不移植 UnsafeCartesianRDD 的 JVM 行缓冲。实际读取 DuckDB v2.0.0 `physical_cross_product.cpp`、`physical_blockwise_nl_join.cpp`、`physical_nested_loop_join.cpp` 的 Sink/Finalize/ExecuteInternal 和 `test/sql/join/cross_product/test_cross_product.test`，局部缓存、NULL 与空输入仍由原生引擎负责；未运行上游测试，未声称所有局部 Join 算法都有相同 spill 能力。
 
