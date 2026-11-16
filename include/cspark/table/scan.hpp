@@ -1,6 +1,7 @@
 #pragma once
 #include "cspark/catalog/catalog_service.hpp"
 #include "cspark/plan/logical.hpp"
+#include <stdexcept>
 #include <memory>
 #include <set>
 
@@ -58,6 +59,10 @@ struct PlannedScan {
     // Only files with proven partition data are present. A null value is a
     // known SQL NULL; absent files must be retained by dynamic pruning.
     std::map<std::string,std::optional<int64_t>> file_partition_values;
+};
+class IcebergManifestScanLimit : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
 };
 using IcebergPartitionKeys = std::map<uint32_t, std::set<int64_t>>;
 class TableFormat {

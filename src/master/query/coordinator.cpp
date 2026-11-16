@@ -988,7 +988,8 @@ struct NetworkCoordinator::Impl {
         // attempted-hold ledger above also survives every failure/unknown reply.
         remote_result_files=std::move(ordered);return {};
     }
-    std::optional<std::set<int64_t>> read_partition_keys(const ScanKeyDomain &domain) {
+    std::optional<std::set<int64_t>> read_partition_keys(const ScanKeyDomain &domain) try {
+        const auto stop = CancellationContext([this] { check_cancelled(); }).with(result_cancellation.token());
         const auto directory = job / "partition-keys";
         fs::create_directories(directory);
         std::string paths;
@@ -1001,15 +1002,11 @@ struct NetworkCoordinator::Impl {
             if (remaining <= 0) return {};
             const auto path = directory / (remote_task_key(block.producer) + "-" +
                 output_file_name(block.port,block.partition));
-            try {
-                if (!fs::exists(path)) {
-                    NetworkClient(block.file.owner,static_cast<int>(remaining))
-                        .download(block.file.key,block.file.bytes,path,[this] { check_cancelled(); });
-                }
-            } catch (const NetworkError &) {
-                return {};
+            if (!fs::exists(path)) {
+                NetworkClient(block.file.owner,static_cast<int>(remaining))
+                    .download(block.file.key,block.file.bytes,path,stop);
             }
-            if (fingerprint_local_file(path,[this] { check_cancelled(); }).sha256 != block.sha256) {
+            if (fingerprint_local_file(path,stop).sha256 != block.sha256) {
                 fs::remove(path);
                 return {};
             }
@@ -1020,21 +1017,27 @@ struct NetworkCoordinator::Impl {
         if (paths.empty()) return keys;
         DuckDBExecutor executor((directory / "spill").string());
         const auto key = sql_identifier(domain.schema.at(domain.key_column).name);
-        try {
-            executor.query("SELECT DISTINCT CAST(" + key + " AS BIGINT) FROM read_parquet([" + paths + "]) WHERE " +
-                key + " IS NOT NULL LIMIT 10001", [&](duckdb_data_chunk chunk) {
-                    check_cancelled();
-                    const auto column = duckdb_data_chunk_get_vector(chunk,0);
-                    const auto values = static_cast<const int64_t *>(duckdb_vector_get_data(column));
-                    keys.insert(values,values + duckdb_data_chunk_get_size(chunk));
-                    return true;
-                });
-        } catch (const DuckDBQueryError &) {
-            check_cancelled();
-            return {};
-        }
+        const auto subscription = stop.subscribe([&executor] { executor.request_stop(); });
+        stop();
+        executor.query("SELECT DISTINCT CAST(" + key + " AS BIGINT) FROM read_parquet([" + paths + "]) WHERE " +
+            key + " IS NOT NULL LIMIT 10001", [&](duckdb_data_chunk chunk) {
+                stop();
+                const auto column = duckdb_data_chunk_get_vector(chunk,0);
+                const auto values = static_cast<const int64_t *>(duckdb_vector_get_data(column));
+                keys.insert(values,values + duckdb_data_chunk_get_size(chunk));
+                return true;
+            });
+        stop();
         if (keys.size() > 10000) return {};
         return keys;
+    } catch (const Cancelled &) {
+        throw;
+    } catch (const std::runtime_error &error) {
+        check_cancelled();
+        capture_log([&] {
+            log_stderr("master","coordinator","INFO","partition_keys_unavailable",error.what(),{},query_context());
+        });
+        return {};
     }
     bool download_result_file(Selected &item, size_t index) {
         auto &file = item.local.outputs.at(index);

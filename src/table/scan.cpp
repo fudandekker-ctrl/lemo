@@ -82,7 +82,9 @@ fs::path LocalFileIO::local_path(const std::string &uri) const {
 std::string LocalFileIO::read_metadata(const std::string &uri) const {
     const auto path = local_path(uri);
     const auto size = fs::file_size(path);
-    require(size > 0 && size <= 8 * 1024 * 1024, "metadata size outside 1..8 MiB");
+    require(size > 0, "empty metadata file");
+    if (size > 8 * 1024 * 1024)
+        throw IcebergManifestScanLimit("scan planner: metadata exceeds 8 MiB");
     std::ifstream in(path, std::ios::binary); require(bool(in), "cannot open metadata");
     std::string result(size, '\0'); in.read(result.data(), static_cast<std::streamsize>(size));
     require(in.gcount() == static_cast<std::streamsize>(size) && in.peek() == EOF, "metadata changed while reading");
@@ -220,7 +222,8 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
                     require(text(chunk, 1, row) == "0", "delete manifests are not supported");
                     const auto manifest = io.canonical_uri(text(chunk, 0, row));
                     require(manifest_seen.insert(manifest).second, "duplicate manifest");
-                    require(manifest_seen.size() <= 10000, "too many manifests");
+                    if (manifest_seen.size() > 10000)
+                        throw IcebergManifestScanLimit("scan planner: too many manifests");
                     const bool matching_spec = partition && integer(text(chunk, 2, row)) == partition->spec_id;
                     if (matching_spec && static_keys) {
                         if (static_keys->empty()) continue;
@@ -231,6 +234,9 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
                             if (first == static_keys->end() || *first > *upper) continue;
                         }
                     }
+                    // One HDFS route is already occupied by the manifest list.
+                    if (pinned_snapshot && list.rfind("hdfs://",0) == 0 && manifests.size() == 9999)
+                        throw IcebergManifestScanLimit("scan planner: too many HDFS manifest routes");
                     manifests.emplace_back(metadata_edge(manifest), matching_spec);
                 }
                 return true;
@@ -250,7 +256,8 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
             " FROM read_avro(" + sql_string(io.scan_location(manifest)) + ")",
             [&](duckdb_data_chunk chunk) {
                 for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {
-                    require(++entries <= 100000, "too many manifest entries");
+                    if (++entries > 100000)
+                        throw IcebergManifestScanLimit("scan planner: too many manifest entries");
                     const auto status = text(chunk, 0, row);
                     require(status == "0" || status == "1" || status == "2", "unknown manifest status");
                     if (status == "2") continue;
@@ -287,7 +294,8 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
                         validate_object_uri(identity);
                         result.table.object_uris.push_back(identity);
                     } else result.table.files.push_back(identity);
-                    require(identities.size() <= 10000, "too many scan files");
+                    if (identities.size() > 10000)
+                        throw IcebergManifestScanLimit("scan planner: too many scan files");
                 }
                 return true;
             });

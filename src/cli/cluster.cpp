@@ -571,7 +571,7 @@ bool run_cluster_cli(int argc,char **argv) {
                     result.snapshot=cspark::SourceSnapshot{description.table_id,description.revision,description.metadata,description.snapshot};return result;
                 }
                 require(bool(scope),"missing execution read scope");
-                const auto read=scope->acquire(id,revision.value_or(0),snapshot?snapshot->table_id:client.describe_table(id).table_id,
+                auto read=scope->acquire(id,revision.value_or(0),snapshot?snapshot->table_id:client.describe_table(id).table_id,
                                               equality,snapshot_only);
                 const cspark::SourceSnapshot fixed{read.table_id,read.revision,read.metadata,read.snapshot};
                 if (!read.pinned_iceberg_uuid.empty()) {
@@ -584,27 +584,42 @@ bool run_cluster_cli(int argc,char **argv) {
                         const auto env=[](const char *key){const auto value=std::getenv(key);return std::string(value?value:"");};
                         io=std::make_unique<cspark::HdfsFileIO>(env("CSPARK_HDFS_ENDPOINT"),env("CSPARK_HDFS_AUTHORITY"),env("CSPARK_HDFS_USER"));
                     } else io=std::make_unique<cspark::LocalFileIO>();
-                    auto scan=format.plan_pinned(manifest,read.snapshot,*io,partitions,bool(selectors));
-                    if (selectors && scan.integer_identity_partition && !scan.file_partition_values.empty()) {
-                        using PartitionValues = decltype(scan.file_partition_values);
-                        auto values = std::make_shared<const PartitionValues>(std::move(scan.file_partition_values));
-                        const auto file_count = scan.table.files.size() + scan.table.object_uris.size();
-                        selectors->insert_or_assign(std::make_pair(read.table_id,read.metadata),
-                            cspark::PartitionFileSelector{*scan.integer_identity_partition,
-                            [name,values=std::move(values),file_count](const std::set<int64_t> &keys) {
-                                std::set<std::string> excluded;
-                                for (const auto &[file,value] : *values)
-                                    if (!value || !keys.count(*value)) excluded.insert(file);
-                                cspark::log_planning_decision("planning","iceberg_partition_pruning",[&](auto &record) {
-                                    record.field("source",name).field("phase","dispatch").field("applied",uint64_t(1))
-                                        .field("manifests_read",uint64_t(0)).field("files_selected",file_count-excluded.size());
-                                });
-                                return excluded;
-                            }});
+                    try {
+                        auto scan=format.plan_pinned(manifest,read.snapshot,*io,partitions,bool(selectors));
+                        if (selectors && scan.integer_identity_partition && !scan.file_partition_values.empty()) {
+                            using PartitionValues = decltype(scan.file_partition_values);
+                            auto values = std::make_shared<const PartitionValues>(std::move(scan.file_partition_values));
+                            const auto file_count = scan.table.files.size() + scan.table.object_uris.size();
+                            selectors->insert_or_assign(std::make_pair(read.table_id,read.metadata),
+                                cspark::PartitionFileSelector{*scan.integer_identity_partition,
+                                [name,values=std::move(values),file_count](const std::set<int64_t> &keys) {
+                                    std::set<std::string> excluded;
+                                    for (const auto &[file,value] : *values)
+                                        if (!value || !keys.count(*value)) excluded.insert(file);
+                                    cspark::log_planning_decision("planning","iceberg_partition_pruning",[&](auto &record) {
+                                        record.field("source",name).field("phase","dispatch").field("applied",uint64_t(1))
+                                            .field("manifests_read",uint64_t(0)).field("files_selected",file_count-excluded.size());
+                                    });
+                                    return excluded;
+                                }});
+                        }
+                        auto result=std::move(scan.table);
+                        result.snapshot=fixed;
+                        return result;
+                    } catch (const cspark::IcebergManifestScanLimit &limit) {
+                        // Replay the original transaction. A new acquisition
+                        // could be denied after a concurrent drop or expiry.
+                        auto fallback = client.begin_read_transaction(id,read.transaction_id,read.revision,read.table_id);
+                        require(fallback.transaction_id == read.transaction_id && fallback.table_id == read.table_id &&
+                            fallback.revision == read.revision && fallback.metadata == read.metadata &&
+                            fallback.snapshot == read.snapshot && fallback.schema_id == read.schema_id &&
+                            fallback.schema == read.schema && fallback.pinned_iceberg_uuid.empty(),
+                            "metadata scan fallback differs from pinned read");
+                        cspark::log_planning_decision("planning","iceberg_manifest_scan_fallback",[&](auto &record) {
+                            record.field("source",name).field("reason",limit.what());
+                        });
+                        read = std::move(fallback);
                     }
-                    auto result=std::move(scan.table);
-                    result.snapshot=fixed;
-                    return result;
                 }
                 cspark::TableDefinition result;result.schema=read.schema;result.parquet_read_schema=read.schema;result.empty_source=read.files.empty();
                 for(const auto &file:read.files) {
