@@ -114,7 +114,7 @@ TM 从固定基准快照按等值条件筛出可能命中的 Parquet 文件。Wo
 cspark cluster-rewrite-files MASTER PRINCIPAL SOURCE OPERATION [--partition BIGINT] FILE FILE [FILE ...]
 ```
 
-`SOURCE` 是 Master 注册的受管表名。单列 BIGINT identity 分区表必须用 `--partition BIGINT` 指定一个值，所有输入文件必须属于该分区。无分区表沿用原命令。传入当前快照中 2 到 32 个不同 Parquet 文件的原始路径，合计最多 64 MiB。命令以一个 Worker 任务写出一个新文件，返回提交的 metadata URI 与写入行数。输入被并发替换时返回 `40001`。若提交结果未知，使用原操作的 `<master-root>/metadata-writes/<operation>` 执行 `metadata-resume-job`。每个新操作使用独立操作 ID。
+`SOURCE` 是 Master 注册的受管表名。单列 BIGINT identity 分区表用 `--partition BIGINT` 选择非 NULL 分区，省略选项时仅接受 NULL 分区的文件。无分区表直接提供文件路径。传入当前快照中 2 到 32 个不同 Parquet 文件的原始路径，合计最多 64 MiB。命令以一个 Worker 任务写出一个新文件，返回提交的 metadata URI 与写入行数。输入被并发替换时返回 `40001`。若提交结果未知，使用原操作的 `<master-root>/metadata-writes/<operation>` 执行 `metadata-resume-job`。每个新操作使用独立操作 ID。
 
 分区表可先预览，再执行固定文件组：
 
@@ -125,7 +125,7 @@ cspark cluster-rewrite-files MASTER PRINCIPAL SOURCE OPERATION --preview rewrite
 
 预览从当前固定快照按文件大小、路径升序选择一个文件组，仅计入有数据且不带 delete files 的 Parquet 文件。单文件最多 32 MiB，整组 2 到 32 个文件、最多 64 MiB；凑不齐两个文件时返回空组。输出包含基准 metadata URI、快照绑定以及文件路径、大小和行数。预览不建立读取事务；执行用原绑定建立读取事务并提交原文件集。已过期的基准需重新预览，任何已被替换的输入文件会使操作冲突；期间追加的文件继续保留。
 
-单分区合并可以直接按表和操作 ID 查状态或恢复：
+数据文件合并可以直接按表和操作 ID 查状态或恢复：
 
 ```sh
 cspark metadata-rewrite-status METADATA CATALOG.NAMESPACE.TABLE OPERATION
@@ -134,9 +134,11 @@ cspark metadata-resume-rewrite METADATA CATALOG.NAMESPACE.TABLE OPERATION
 
 已登记操作返回 `preparing`、`ready`、`committing`、`committed`、`conflict` 或 `aborted`。未登记返回 `unknown`。恢复对已封存输出继续提交，对已提交操作返回原回执，对尚未封存的操作返回原状态。确认的冲突保留原因。重复提交复用操作 ID 会被拒绝，可用原 ID 查询。
 
-Master 默认关闭自动合并。可在 `coordinator-serve` 显式配置 `--auto-rewrite SOURCE,BIGINT,PRINCIPAL`，其中 SOURCE 必须解析到已注册的受管表，PRINCIPAL 必须是已授权的前端角色。可用 `--auto-rewrite-min-files` 指定触发所需候选数（默认 4，范围 2 到 32），用 `--auto-rewrite-interval-ms` 指定检查间隔（默认 10000 毫秒）。
+受管 Iceberg 自动合并默认开启，轮询 `--internal-table` 注册的表和 `--managed-namespace` 映射中的表。默认选取 Master 授权角色中字典序最前的角色（无显式角色时为 `postgres`）。`--auto-rewrite SOURCE,PRINCIPAL` 可指定只处理一张表并选择授权身份。`--auto-rewrite-enabled off` 停止创建新合并。Master 定期请求 TM 从当前快照按文件大小选择一组候选；分区归属从 manifest 自动推导，包括 NULL 分区。策略适用于现有受管写入路径支持的表布局。未达到 `--auto-rewrite-min-files`（默认 4）时，只有达到目标大小的 75% 才触发。候选文件不得超过目标大小的 75%，组输入不得超过 `--auto-rewrite-target-bytes`（默认及上限 64 MiB），组至少有两个文件。旧配置格式仍可恢复已有部署。
 
-一个 Master 工作目录最多跟踪一组。Master 在提交前持久化 `auto-rewrite.pending`，重启后继续按原操作 ID 查询和恢复。已登记但尚未封存的操作等待原 Worker 退出证明。TM 确认放弃后按新快照重新预览。Master 重启后，尚未登记且无交接日志时重新预览。交接日志已落盘时先由 TM 裁决，迟到的 BeginWrite 被拒绝。无法确认退出时保留原待办。停用配置时保留未完成记录，同一配置可重新启用继续跟踪。
+`--auto-rewrite-resource-percent` 默认为 10。Registry 对登记的后台 Attempt 按可调度 Worker 总槽位向下取整，在派发时检查全局额度，前台任务优先派发。容量缩小时已有 Attempt 完成后释放额度。`--auto-rewrite-interval-ms` 默认 10000 毫秒。`--auto-rewrite-bytes-per-second` 默认 8 MiB/s，按每次计划读取的压缩字节数推迟下一轮派发。此值描述计划读取的节奏；实际 HDFS 瞬时速率由任务与存储共同决定。
+
+一个 Master 工作目录最多跟踪一组。Master 在提交前持久化 `auto-rewrite.pending`，重启后继续按原操作 ID 查询和恢复。已登记但尚未封存的操作等待原 Worker 退出证明。TM 确认放弃后按新快照重新预览。Master 重启后，尚未登记且无交接日志时重新预览。交接日志已落盘时先由 TM 裁决，迟到的 BeginWrite 被拒绝。无法确认退出时保留原待办。关闭新合并后，仍按原表映射和操作 ID 收尾已有待办。
 
 ### PG 单表 COW UPDATE
 

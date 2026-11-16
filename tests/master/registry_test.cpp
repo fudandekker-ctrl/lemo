@@ -546,6 +546,36 @@ void concurrent_registration(const fs::path &root) {
             registry.members().at(0).reserved==1,"same-generation retry was not idempotent");
     }
 }
+void maintenance_capacity() {
+    WorkerInventory inventory;
+    inventory.duckdb_version = "v2.0.0";
+    inventory.hash_semantics = "duckdb_hash_2_0_0";
+    inventory.slots = 5;
+    inventory.threads = 5;
+    inventory.memory_bytes = 1024;
+    inventory.snapshot_sequence = 1;
+    ClusterRegistry registry(60000, 500, [&](const Endpoint &, const std::string &) { return inventory; });
+    inventory.worker_id = "maintenance-a";
+    registry.register_worker(inventory.worker_id, "instance-a", {"127.0.0.1",12345});
+    inventory.worker_id = "maintenance-b";
+    registry.register_worker(inventory.worker_id, "instance-b", {"127.0.0.1",12346});
+    auto foreground = registry.scheduling();
+    auto maintenance = registry.scheduling(10);
+    auto nodes = foreground.discover();
+    check(nodes.size() == 2, "maintenance capacity fixture needs both Workers");
+    TaskIdentity first{"rewrite-1",0,0,0}, second{"rewrite-2",0,0,0}, sql{"sql",0,0,0};
+    check(maintenance.reserve(nodes[0],first) && maintenance.reserve(nodes[0],first),
+        "10 slots did not admit one background reservation or preserve its retry");
+    check(!maintenance.reserve(nodes[1],second) && foreground.reserve(nodes[1],sql),
+        "background budget was not shared or blocked foreground capacity");
+    maintenance.release(nodes[0],first);
+    check(maintenance.reserve(nodes[1],second), "confirmed release did not restore budget");
+    maintenance.release(nodes[1],second);
+    registry.drain(nodes[0].worker_id, true);
+    check(!maintenance.reserve(nodes[1],second), "five remaining slots rounded up the background budget");
+    check(registry.scheduling(20).reserve(nodes[1],second), "configured percentage did not apply");
+}
+
 // A stale activity snapshot must never undo a scheduler-confirmed terminal.
 void completed_capacity() {
     WorkerInventory inventory;
@@ -727,6 +757,11 @@ void registration_cleanup(const fs::path &root) {
 int main(int argc,char **argv) {
     const auto root=fs::temp_directory_path()/("cspark-registry-"+std::to_string(getpid()));
     try {
+        if (argc == 2 && std::string(argv[1]) == "--maintenance-capacity") {
+            maintenance_capacity();
+            std::cout << "PASS cluster background slot budget and resource shrink\n";
+            return 0;
+        }
         fs::create_directory(root);
         reported_membership(root/"reported");
         cleanup_isolation(root/"cleanup");

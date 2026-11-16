@@ -64,7 +64,10 @@ cspark::StatementPlan preview_statement(const std::string &source, const cspark:
 }
 struct AutoRewriteConfig {
     std::string source, principal;
-    int64_t partition = 0;
+    std::optional<int64_t> partition;
+    bool enabled = true;
+    uint64_t target_bytes = cspark::metadata_rewrite_byte_limit;
+    uint64_t bytes_per_second = 8 * 1024 * 1024;
     int interval_ms = 10000;
     size_t min_files = 4;
 };
@@ -73,12 +76,16 @@ bool terminal_rewrite(const std::string &state) {
 }
 class AutoRewriteScheduler {
 public:
-    AutoRewriteScheduler(AutoRewriteConfig config, cspark::MetadataTable table,
-        const cspark::Endpoint &metadata, const cspark::Endpoint &coordinator, const fs::path &root,
+    using Targets = std::map<std::string,cspark::MetadataTable>;
+    using Discover = std::function<Targets(cspark::MetadataClient &)>;
+    using Resolve = std::function<cspark::MetadataTable(const std::string &)>;
+    AutoRewriteScheduler(AutoRewriteConfig config, Discover discover, Resolve resolve,
+        const cspark::Endpoint &metadata, cspark::ClusterQueryService &coordinator, const fs::path &root,
         std::shared_ptr<cspark::MetadataReadManager> reads)
-        : config_(std::move(config)), table_(std::move(table)), metadata_(metadata), cluster_(coordinator,3000),
+        : config_(std::move(config)), discover_(std::move(discover)), resolve_(std::move(resolve)),
+          metadata_(metadata), coordinator_(coordinator),
           journal_(fs::absolute(root / "auto-rewrite.pending").lexically_normal()), reads_(std::move(reads)),
-          recovering_(fs::exists(fs::symlink_status(journal_))), worker_([this] { run(); }) {}
+          worker_([this] { run(); }) {}
     ~AutoRewriteScheduler() {
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -92,26 +99,40 @@ private:
     void report(const char *event, const std::string &operation, const std::string &message) {
         cspark::capture_log([&] {
             cspark::LogRecord record("master","auto_rewrite","INFO",event);
-            record.field("operation_id",operation).field("source",config_.source).field("message",message);
+            record.field("operation_id",operation).field("source",active_source_).field("message",message);
             cspark::emit_log(std::clog,std::move(record));
         });
     }
     void step() {
         if (!fs::exists(fs::symlink_status(journal_))) {
-            const auto preview = metadata_.preview_rewrite(table_,config_.partition,5000);
-            if (preview.files.size() < config_.min_files) return;
-            const auto rewrite = preview_statement(config_.source,preview);
+            const auto now = std::chrono::steady_clock::now();
+            if (!config_.enabled || now < next_rewrite_ || !coordinator_.maintenance_available()) return;
+            const auto targets = discover_(metadata_);
+            if (targets.empty()) return;
+            auto candidate = targets.upper_bound(active_source_);
+            if (candidate == targets.end()) candidate = targets.begin();
+            const auto &[source, table] = *candidate;
+            active_source_ = source;
+            const auto preview = config_.partition
+                ? metadata_.preview_rewrite(table,config_.partition,5000)
+                : metadata_.preview_rewrite(table,std::nullopt,5000,config_.min_files,config_.target_bytes);
+            if (preview.files.size() < (config_.partition ? config_.min_files : 2)) return;
+            uint64_t bytes = 0;
+            for (const auto &file : preview.files) bytes += file.bytes;
+            next_rewrite_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(
+                (bytes * 1000 + config_.bytes_per_second - 1) / config_.bytes_per_second);
+            const auto rewrite = preview_statement(source,preview);
             cspark::validate_statement(rewrite);
             std::random_device random;
             std::ostringstream id;
             id << "auto-rewrite-";
             for (int i = 0; i < 4; ++i) id << std::hex << std::setw(8) << std::setfill('0') << random();
             std::ostringstream payload;
-            payload << std::quoted(config_.source) << ' ' << std::quoted(config_.principal) << ' '
+            payload << std::quoted(source) << ' ' << std::quoted(config_.principal) << ' '
                     << std::quoted(id.str()) << '\n';
             cspark::metadata_rewrite_preview(payload,preview);
             cspark::durable_metadata::write(journal_,payload.str());
-            query_ = cluster_.submit_write(id.str(),1,config_.principal,rewrite);
+            query_ = coordinator_.submit_maintenance_rewrite(id.str(),config_.principal,rewrite);
             report("auto_rewrite_submitted",id.str(),query_);
             return;
         }
@@ -121,23 +142,18 @@ private:
             "invalid automatic rewrite journal");
         const auto preview = cspark::metadata_rewrite_preview(input);
         input >> std::ws;
-        require(input.eof() && source == config_.source && principal == config_.principal &&
-            preview.partition == config_.partition && preview.base.table.catalog == table_.catalog &&
-            preview.base.table.ns == table_.ns && preview.base.table.name == table_.name,
-            "pending automatic rewrite belongs to a different configuration");
+        const auto table = resolve_(source);
+        require(input.eof() && preview.base.table.catalog == table.catalog &&
+            preview.base.table.ns == table.ns && preview.base.table.name == table.name,
+            "pending automatic rewrite belongs to a different table mapping");
+        active_source_ = source;
         if (!query_.empty()) {
-            try {
-                const auto status = cluster_.query_status(query_);
-                if (status.state == "queued" || status.state == "running") return;
-                cluster_.release_query(query_);
-                query_.clear();
-            } catch (const std::exception &) {
-                // The query registry is transient. Let TM confirm the operation.
-            }
+            if (coordinator_.maintenance_query_running(query_)) return;
+            query_.clear();
         }
-        auto result = metadata_.rewrite_operation(table_,operation,false,5000);
+        auto result = metadata_.rewrite_operation(table,operation,false,5000);
         bool no_handoff = false;
-        if (recovering_ && (result.state == "preparing" || result.state == "unknown")) {
+        if (result.state == "preparing" || result.state == "unknown") {
             const std::string prefix = "auto-rewrite-";
             require(operation.size() == prefix.size()+32 && operation.rfind(prefix,0)==0 &&
                 operation.find_first_not_of("0123456789abcdef",prefix.size())==operation.npos,
@@ -148,8 +164,8 @@ private:
                 const auto write = cspark::read_metadata_write(job);
                 std::vector<std::string> paths;
                 for (const auto &candidate : preview.files) paths.push_back(candidate.path);
-                require(write.operation == operation && write.table.catalog == table_.catalog &&
-                    write.table.ns == table_.ns && write.table.name == table_.name &&
+                require(write.operation == operation && write.table.catalog == table.catalog &&
+                    write.table.ns == table.ns && write.table.name == table.name &&
                     write.table_id == preview.base.table_id && write.base_metadata == preview.base.metadata &&
                     write.rewrite_partition == preview.partition && write.rewrite_files == paths,
                     "recovered rewrite handoff differs from its pending record");
@@ -158,10 +174,9 @@ private:
             }
         }
         if (result.state == "ready" || result.state == "committing")
-            result = metadata_.rewrite_operation(table_,operation,true,10000);
+            result = metadata_.rewrite_operation(table,operation,true,10000);
         if (no_handoff || terminal_rewrite(result.state)) {
             cspark::durable_metadata::erase(journal_);
-            recovering_ = false;
             query_.clear();
             last_message_.clear();
             report("auto_rewrite_finished",operation,no_handoff ? "not_submitted" : result.state);
@@ -188,16 +203,17 @@ private:
     }
 
     AutoRewriteConfig config_;
-    cspark::MetadataTable table_;
+    Discover discover_;
+    Resolve resolve_;
     cspark::MetadataClient metadata_;
-    cspark::ClusterClient cluster_;
+    cspark::ClusterQueryService &coordinator_;
     fs::path journal_;
     std::shared_ptr<cspark::MetadataReadManager> reads_;
-    bool recovering_;
     std::mutex mutex_;
     std::condition_variable wake_;
     bool stopping_ = false;
-    std::string query_, last_message_, last_error_;
+    std::string active_source_, query_, last_message_, last_error_;
+    std::chrono::steady_clock::time_point next_rewrite_{};
     std::thread worker_;
 };
 std::string qtext(const std::string &s) { std::ostringstream out; out<<std::quoted(s); return out.str(); }
@@ -220,7 +236,7 @@ bool run_cluster_cli(int argc,char **argv) {
     const std::string command=argv[1];
     if (command=="coordinator-serve") {
         (void)cspark::query_result_storage_root();
-        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --shared-table NAME=FILE | --object-table NAME=URI | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--managed-namespace PG_SCHEMA=CATALOG.NAMESPACE] [--join-strategy auto|shuffle|broadcast-right] [--exchange-reuse on|off] [--reuse-hash-partitioning on|off] [--auto-broadcast on|off] [--auto-broadcast-threshold-bytes N] [--non-equi-broadcast-max-rows N] [--aqe on|off] [--aqe-rule NAME=on|off] [--aqe-non-equi-target-pairs N] [--result-retain-concurrency 1..4] [--task-result-metadata on|off] [--task-definition-reuse on|off] [--broadcast-metadata-reuse on|off] [--auto-rewrite SOURCE,BIGINT,PRINCIPAL] [--auto-rewrite-min-files N] [--auto-rewrite-interval-ms MS]");
+        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --shared-table NAME=FILE | --object-table NAME=URI | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--managed-namespace PG_SCHEMA=CATALOG.NAMESPACE] [--join-strategy auto|shuffle|broadcast-right] [--exchange-reuse on|off] [--reuse-hash-partitioning on|off] [--auto-broadcast on|off] [--auto-broadcast-threshold-bytes N] [--non-equi-broadcast-max-rows N] [--aqe on|off] [--aqe-rule NAME=on|off] [--aqe-non-equi-target-pairs N] [--result-retain-concurrency 1..4] [--task-result-metadata on|off] [--task-definition-reuse on|off] [--broadcast-metadata-reuse on|off] [--auto-rewrite-enabled on|off] [--auto-rewrite SOURCE,PRINCIPAL] [--auto-rewrite-resource-percent N] [--auto-rewrite-target-bytes N] [--auto-rewrite-bytes-per-second N] [--auto-rewrite-min-files N] [--auto-rewrite-interval-ms MS]");
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
         cspark::NetworkOptions execution_options;int member_lease_ms=60000;
         cspark::NativeOptimizerOptions native_optimizer;
@@ -236,16 +252,36 @@ bool run_cluster_cli(int argc,char **argv) {
         for(int i=4;i<argc;i+=2) {
             const std::string option=argv[i],value=argv[i+1];
             if(option=="--advertise-host")advertise=value;
-            else if (option == "--auto-rewrite") {
+            else if (option == "--auto-rewrite-enabled") {
+                require(value == "on" || value == "off","--auto-rewrite-enabled requires on|off");
+                auto_rewrite.enabled = value == "on";
+            } else if (option == "--auto-rewrite") {
                 const auto first = value.find(',');
                 const auto last = value.rfind(',');
-                require(auto_rewrite.source.empty() && first != value.npos && first < last && first > 0 && last + 1 < value.size(),
-                    "--auto-rewrite requires SOURCE,BIGINT,PRINCIPAL");
-                const auto key = std::string_view(value).substr(first + 1,last - first - 1);
-                const auto parsed = std::from_chars(key.data(),key.data()+key.size(),auto_rewrite.partition);
-                require(parsed.ec == std::errc{} && parsed.ptr == key.data()+key.size(),"invalid automatic rewrite partition");
+                require(auto_rewrite.source.empty() && first != value.npos && first > 0 && last + 1 < value.size(),
+                    "--auto-rewrite requires SOURCE,PRINCIPAL");
+                if (first != last) {
+                    const auto key = std::string_view(value).substr(first + 1,last - first - 1);
+                    const auto parsed = std::from_chars(key.data(),key.data()+key.size(),auto_rewrite.partition.emplace());
+                    require(parsed.ec == std::errc{} && parsed.ptr == key.data()+key.size(),"invalid legacy automatic rewrite partition");
+                }
                 auto_rewrite.source = value.substr(0,first);
                 auto_rewrite.principal = value.substr(last+1);
+            } else if (option == "--auto-rewrite-resource-percent" || option == "--auto-rewrite-target-bytes" ||
+                       option == "--auto-rewrite-bytes-per-second") {
+                uint64_t number = 0;
+                const auto parsed = std::from_chars(value.data(), value.data() + value.size(), number);
+                require(parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size(), "invalid automatic rewrite budget");
+                if (option == "--auto-rewrite-resource-percent") {
+                    require(number <= 100, "automatic rewrite percentage must be 0..100");
+                    execution_options.automatic_rewrite_percent = static_cast<uint32_t>(number);
+                } else if (option == "--auto-rewrite-target-bytes") {
+                    require(number >= 4 && number <= cspark::metadata_rewrite_byte_limit, "invalid automatic rewrite target size");
+                    auto_rewrite.target_bytes = number;
+                } else {
+                    require(number > 0 && number <= INT64_MAX, "invalid automatic rewrite bytes per second");
+                    auto_rewrite.bytes_per_second = number;
+                }
             } else if (option == "--auto-rewrite-interval-ms" || option == "--auto-rewrite-min-files") {
                 int number = 0;
                 const auto parsed = std::from_chars(value.data(),value.data()+value.size(),number);
@@ -406,12 +442,46 @@ bool run_cluster_cli(int argc,char **argv) {
             if(!internal_tables.count(source))throw cspark::ClusterQueryError("0A000","target is not a registered internal table");
             return cspark::resolve_metadata_table(catalog_tables.at(source));
         };
-        std::optional<cspark::MetadataTable> auto_rewrite_table;
-        if (!auto_rewrite.source.empty()) {
-            require(iceberg_metadata && catalog_endpoint, "automatic rewrite requires --metadata");
-            authorize(auto_rewrite.principal);
-            auto_rewrite_table = internal_target(auto_rewrite.source);
+        AutoRewriteScheduler::Targets registered_rewrite_tables;
+        if (iceberg_metadata) {
+            if (auto_rewrite.source.empty()) {
+                auto_rewrite.principal = *roles.begin();
+                for (const auto &source : internal_tables)
+                    registered_rewrite_tables.emplace(source,internal_target(source));
+            } else {
+                authorize(auto_rewrite.principal);
+                registered_rewrite_tables.emplace(auto_rewrite.source,internal_target(auto_rewrite.source));
+            }
+        } else {
+            require(auto_rewrite.source.empty(),"automatic rewrite requires --metadata");
         }
+        const bool discover_rewrite_namespaces = auto_rewrite.source.empty();
+        const auto discover_rewrites =
+            [registered_rewrite_tables, managed_namespaces, discover_rewrite_namespaces](cspark::MetadataClient &metadata) {
+            auto targets = registered_rewrite_tables;
+            if (discover_rewrite_namespaces) {
+                for (const auto &mapping : managed_namespaces) {
+                    const auto &name = mapping.second;
+                    const auto separator = name.find('.');
+                    try {
+                        for (auto &table : metadata.list_tables(name.substr(0,separator),name.substr(separator+1),5000)) {
+                            if (table.name.size() < 64 && !table.name.empty() &&
+                                table.name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") == table.name.npos) {
+                                auto source = "managed:"+mapping.first+":"+table.name;
+                                targets.emplace(std::move(source),std::move(table));
+                            }
+                        }
+                    } catch (const cspark::MetadataError &error) {
+                        if (error.code != cspark::MetadataErrorCode::NotFound) cspark::capture_log([&] {
+                            cspark::LogRecord record("master","auto_rewrite","WARN","auto_rewrite_discovery_failed");
+                            record.field("namespace",name).field("message",error.what());
+                            cspark::emit_log(std::clog,std::move(record));
+                        });
+                    }
+                }
+            }
+            return targets;
+        };
         enum class SourceAccess { Describe, Read };
         const auto resolve=[tables,catalog_tables,catalog_endpoint,extensions,iceberg_metadata,internal_tables,managed_target](const std::string &name,const std::optional<cspark::SourceSnapshot> &snapshot,SourceAccess access,const std::shared_ptr<cspark::MetadataReadScope> &scope = {},
             std::optional<cspark::MetadataIntegerEquality> equality = {}) {
@@ -585,7 +655,7 @@ bool run_cluster_cli(int argc,char **argv) {
                             sources->front().table == target.source_name, "DELETE source differs from the fixed target");
                         delete_equality = cspark::MetadataIntegerEquality{statement.cow_delete->field_id,statement.cow_delete->value};
                     }
-                    if (!statement.rewrite_files.empty() && bool(partition_source) != statement.rewrite_partition.has_value())
+                    if (statement.rewrite_partition && !partition_source)
                         throw cspark::ClusterQueryError("0A000", "file rewrite partition value must match the table layout");
                     const auto make_write = [table, base, operation, keys=statement.overwrite_partitions,pg_receipt,delete_equality,
                         update=statement.cow_update,rewrite_files=statement.rewrite_files,rewrite_partition=statement.rewrite_partition](const std::string &query) {
@@ -766,8 +836,9 @@ bool run_cluster_cli(int argc,char **argv) {
             service.watch_query_drain(worker,query,std::move(closed));
         });
         std::optional<AutoRewriteScheduler> rewrite_scheduler;
-        if (auto_rewrite_table)
-            rewrite_scheduler.emplace(std::move(auto_rewrite),*auto_rewrite_table,*catalog_endpoint,service.endpoint(),argv[3],read_manager);
+        if (iceberg_metadata)
+            rewrite_scheduler.emplace(std::move(auto_rewrite),discover_rewrites,internal_target,
+                *catalog_endpoint,service,argv[3],read_manager);
         cspark::write_log_line(std::cout,"coordinator="+service.endpoint().str(),true);
         wait_for_stop(); return true;
     }

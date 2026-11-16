@@ -439,6 +439,8 @@ message MetadataRewriteOperation {
 message MetadataRewritePreviewRequest {
   MetadataTable table = 1;
   optional sint64 partition = 2;
+  uint32 minimum_files = 3;
+  uint64 target_bytes = 4;
 }
 message MetadataRewriteCandidate {
   string path = 1;
@@ -447,7 +449,7 @@ message MetadataRewriteCandidate {
 }
 message MetadataRewritePreview {
   MetadataRead base = 1;
-  sint64 partition = 2;
+  optional sint64 partition = 2;
   repeated MetadataRewriteCandidate files = 3;
 }
 service Metadata {

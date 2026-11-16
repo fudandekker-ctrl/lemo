@@ -42,6 +42,7 @@
 #include <iceberg/update/merge_append.h>
 #include <iceberg/update/overwrite_files.h>
 #include <iceberg/util/macros.h>
+#include <iceberg/util/partition_value_util.h>
 #include <iceberg/util/task_group.h>
 #include <arrow/util/thread_pool.h>
 #include <map>
@@ -485,6 +486,14 @@ std::optional<int64_t> file_partition_value(const ice::DataFile &file) {
     const auto values = file.partition.values();
     const auto *key = values.size() == 1 ? std::get_if<int64_t>(&values.front().value()) : nullptr;
     return key ? std::optional<int64_t>(*key) : std::nullopt;
+}
+bool rewrite_partition_matches(const ice::DataFile &file, const ice::PartitionSpec &spec,
+    const std::optional<int64_t> &partition) {
+    if (file.partition_spec_id != spec.spec_id()) return false;
+    const auto values = file.partition.values();
+    if (spec.fields().empty()) return !partition && values.empty();
+    if (partition) return file_partition_value(file) == partition;
+    return values.size() == 1 && values.front().IsNull();
 }
 void validate_overwrite_file(const MetadataWrite &write, const ice::DataFile &file) {
     if (!file.record_count || !write.is_partition_overwrite()) return;
@@ -1012,7 +1021,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 "target partition specification changed");
         const auto source = partition_source(*spec,w.schema);
         if (!w.rewrite_files.empty())
-            require(bool(source) == w.rewrite_partition.has_value() && base->metadata()->current_snapshot_id > 0,
+            require((source || !w.rewrite_partition) && base->metadata()->current_snapshot_id > 0,
                 "file rewrite requires a current snapshot and a partition value matching the table layout");
         if (w.cow_delete) {
             require(!source && !w.overwrite && !w.is_partition_overwrite(), "COW DELETE requires an unpartitioned table");
@@ -1040,6 +1049,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         const auto snapshot = table->metadata()->current_snapshot_id;
         if (checking_current && snapshot <= 0)
             throw MetadataError(MetadataErrorCode::Conflict, "rewrite input is no longer live");
+        const auto spec = take(table->spec());
         auto builder = take(table->NewScan());
         builder->UseSnapshot(snapshot).Project(take(table->schema()));
         std::set<std::string> paths(w.rewrite_files.begin(), w.rewrite_files.end());
@@ -1051,10 +1061,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
             if (!paths.erase(file->file_path)) continue;
             require(task->delete_files().empty() && file->file_format == ice::FileFormatType::kParquet,
                 "rewrite requires data-only Parquet");
-            if (w.rewrite_partition)
-                require(file->partition_spec_id == table->metadata()->default_spec_id &&
-                    file_partition_value(*file) == w.rewrite_partition,
-                    "rewrite input is outside the explicit partition");
+            require(rewrite_partition_matches(*file,*spec,w.rewrite_partition),
+                "rewrite input is outside the selected partition");
             require(file->file_size_in_bytes > 0 && file->file_size_in_bytes <= max_bytes - total_bytes,
                 "rewrite input exceeds 64 MiB");
             total_bytes += file->file_size_in_bytes;
@@ -1177,9 +1185,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 rows += file->record_count;
             }
             require(data.size() == 1 && data.front()->record_count == rows, "rewrite must preserve the input row count");
-            if (w.rewrite_partition)
-                require(file_partition_value(*data.front()) == w.rewrite_partition,
-                    "rewrite output is outside the explicit partition");
+            require(rewrite_partition_matches(*data.front(),*spec,w.rewrite_partition),
+                "rewrite output is outside the selected partition");
         }
         take(s->mark_committing(ctx));
         MetadataPhase native_phase("commit.native_and_describe",w.operation);
@@ -1299,7 +1306,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         try {
             return commit(w,s,ctx,storage);
         } catch (const MetadataError &error) {
-            if (w.rewrite_partition && error.code == MetadataErrorCode::Conflict && !take(s->receipt(ctx))) {
+            if (!w.rewrite_files.empty() && error.code == MetadataErrorCode::Conflict && !take(s->receipt(ctx))) {
                 take(s->reconcile_unpublished(ctx));
                 take(s->abort_write(ctx,true,std::string_view(error.what()).substr(0,4096)));
                 cleanup_seal(w,s);
@@ -1432,8 +1439,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
         if (verb == "begin") {
             auto state = s->write_state(ctx);
             if (state) {
-                if (w.rewrite_partition && *state == "aborted")
-                    throw MetadataError(MetadataErrorCode::Conflict,"partition rewrite operation was aborted");
+                if (!w.rewrite_files.empty() && *state == "aborted")
+                    throw MetadataError(MetadataErrorCode::Conflict,"file rewrite operation was aborted");
                 if (!take(s->receipt(ctx))) validate_target(w, s, storage);
                 return response;
             }
@@ -1447,7 +1454,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                     try {
                         (void)rewrite_inputs(w, target.current, true);
                     } catch (const MetadataError &error) {
-                        if (w.rewrite_partition && error.code == MetadataErrorCode::Conflict)
+                        if (error.code == MetadataErrorCode::Conflict)
                             take(s->abort_write(ctx,true,std::string_view(error.what()).substr(0,4096),w.base_metadata));
                         throw;
                     }
@@ -1556,9 +1563,9 @@ struct Service::Impl : wire::Metadata::CallbackService {
                     std::string identity;
                     auto file=cached?cached->files.at(i):validate_parquet(candidate,files[i],w.schema,*spec,storage,&identity);
                     validate_overwrite_file(w, *file);
-                    if (w.rewrite_partition)
-                        require(file_partition_value(*file) == w.rewrite_partition,
-                            "rewrite output is outside the explicit partition");
+                    if (!w.rewrite_files.empty())
+                        require(rewrite_partition_matches(*file,*spec,w.rewrite_partition),
+                            "rewrite output is outside the selected partition");
                     file->file_path=candidate;
                     verified.files.push_back(std::move(file));
                     verified.identities.push_back(cached?cached->identities.at(i):std::move(identity));
@@ -1600,7 +1607,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             response.read=publish_write(w,s,ctx,storage);return response;
         }
         if (verb == "abort-unsealed-rewrite") {
-            require(w.rewrite_partition && !w.rewrite_files.empty(), "expected a partition rewrite");
+            require(!w.rewrite_files.empty(), "expected a file rewrite");
             auto state = s->write_state(ctx);
             if (!state && state.error().kind == ice::ErrorKind::kNotFound)
                 state = s->fence_unregistered_rewrite(ctx);
@@ -2431,11 +2438,20 @@ struct Service::Impl : wire::Metadata::CallbackService {
             rewrite_operation(*request,*response,true);
         }); },RpcDispatch::Control);
     }
+    std::mutex auto_rewrite_preview_mutex;
     grpc::ServerUnaryReactor *PreviewRewrite(grpc::CallbackServerContext *context,
         const wire::MetadataRewritePreviewRequest *request, wire::MetadataRewritePreview *response) override {
         return rpc_server->dispatch(context,[this,request,response] {checked([&] {
+            std::unique_lock auto_scan(auto_rewrite_preview_mutex,std::defer_lock);
+            if (!request->has_partition() && !auto_scan.try_lock())
+                throw MetadataError(MetadataErrorCode::Conflict,"automatic rewrite preview already running");
             std::shared_lock catalog_guard(catalog_changes);
-            require(request->ByteSizeLong() <= 16384 && request->has_partition(), "rewrite preview requires an explicit BIGINT partition");
+            const auto minimum = request->minimum_files();
+            const auto target = request->target_bytes();
+            require(request->ByteSizeLong() <= 16384 &&
+                ((request->has_partition() && !minimum && !target) ||
+                 (!request->has_partition() && minimum >= 2 && minimum <= metadata_rewrite_file_limit &&
+                  target >= 4 && target <= metadata_rewrite_byte_limit)), "invalid rewrite preview policy");
             const auto t = protobuf::from_wire(request->table());
             table_identifier(t);
             if (router->external(t.catalog) || !manager->get(t.catalog).managed)
@@ -2449,37 +2465,118 @@ struct Service::Impl : wire::Metadata::CallbackService {
             auto base = describe(t,*head,"",s,table);
             const auto spec = take(table->spec());
             const auto source = partition_source(*spec,base.schema);
-            require(source != 0, "rewrite preview requires a BIGINT identity partition");
+            require(!request->has_partition() || source, "explicit rewrite partition requires a partitioned table");
             *response->mutable_base() = protobuf::to_wire(base);
-            response->set_partition(request->partition());
+            if (request->has_partition()) response->set_partition(request->partition());
             if (base.snapshot <= 0) return;
+            if (target) {
+                // Preview is speculative. Begin rechecks the exact snapshot and
+                // inputs; a concurrent expiry can make this preview retry.
+                table_guard.unlock();
+                catalog_guard.unlock();
+            }
 
-            const auto field = std::find_if(base.schema.begin(),base.schema.end(),
-                [source](const auto &column) { return column.id == source; });
             auto builder = take(table->NewScan());
-            builder->UseSnapshot(base.snapshot).Project(take(table->schema())).Filter(
-                ice::Expressions::Equal(field->name, ice::Literal::Long(request->partition())));
-            std::map<std::pair<uint64_t,std::string>,uint64_t> smallest;
-            for (const auto &task : take(take(builder->Build())->PlanFiles())) {
+            builder->UseSnapshot(base.snapshot).Project(take(table->schema()));
+            if (request->has_partition()) {
+                const auto field = std::find_if(base.schema.begin(),base.schema.end(),
+                    [source](const auto &column) { return column.id == source; });
+                builder->Filter(ice::Expressions::Equal(field->name, ice::Literal::Long(request->partition())));
+            }
+            using Candidates = std::vector<const ice::DataFile *>;
+            const auto tasks = take(take(builder->Build())->PlanFiles());
+            // Iceberg's expression equality treats NULL as unordered.
+            // Partition identity groups NULL values of the same type together.
+            const auto same_partition = [](const ice::PartitionValues &a,const ice::PartitionValues &b) {
+                return std::ranges::equal(a.values(), b.values(), [](const auto &left,const auto &right) {
+                    if (left.IsNull() && right.IsNull()) return left.type()->type_id() == right.type()->type_id();
+                    return left == right;
+                });
+            };
+            std::unordered_map<ice::PartitionValues,Candidates,ice::PartitionValuesHash,decltype(same_partition)>
+                groups(0,ice::PartitionValuesHash{},same_partition);
+            const auto limit = target ? target : metadata_rewrite_byte_limit;
+            const auto small_file_limit = target ? target * 3 / 4 : limit / 2;
+            for (const auto &task : tasks) {
                 const auto &file = *task->data_file();
                 if (!task->delete_files().empty() || file.file_format != ice::FileFormatType::kParquet ||
-                    file.partition_spec_id != spec->spec_id() || file_partition_value(file) != std::optional<int64_t>(request->partition()) ||
-                    file.record_count <= 0 || file.file_size_in_bytes <= 0 ||
-                    uint64_t(file.file_size_in_bytes) > metadata_rewrite_byte_limit / 2 || file.file_path.size() > 4096)
+                    file.partition_spec_id != spec->spec_id() || file.record_count <= 0 ||
+                    file.file_size_in_bytes <= 0 || uint64_t(file.file_size_in_bytes) > small_file_limit ||
+                    file.file_path.size() > 4096)
                     continue;
-                smallest.emplace(std::make_pair(uint64_t(file.file_size_in_bytes),file.file_path),uint64_t(file.record_count));
-                if (smallest.size() > metadata_rewrite_file_limit) smallest.erase(std::prev(smallest.end()));
+                if (request->has_partition() && file_partition_value(file) != request->partition()) continue;
+                groups[file.partition].push_back(&file);
             }
-            if (smallest.size() < 2) return;
-            uint64_t total = 0;
-            for (const auto &[key,rows] : smallest) {
-                const auto &[bytes,path] = key;
-                if (bytes > metadata_rewrite_byte_limit - total) break;
-                auto *file = response->add_files();
-                file->set_path(path);
-                file->set_bytes(bytes);
-                file->set_rows(rows);
-                total += bytes;
+            Candidates selected;
+            const ice::PartitionValues *partition = nullptr;
+            uint64_t selected_bytes = 0;
+            auto consider = [&](const ice::PartitionValues &key,
+                Candidates &group, uint64_t bytes) {
+                if (group.size() < 2 || (target && group.size() < minimum && bytes < small_file_limit)) return;
+                if (group.size() < selected.size()) return;
+                if (group.size() == selected.size() &&
+                    (bytes < selected_bytes || (bytes == selected_bytes && group.front()->file_path >= selected.front()->file_path))) return;
+                partition = &key;
+                selected = std::move(group);
+                selected_bytes = bytes;
+            };
+            for (auto &[key, files] : groups) {
+                std::sort(files.begin(),files.end(),[](const auto *left, const auto *right) {
+                    return std::tie(left->file_size_in_bytes,left->file_path) <
+                           std::tie(right->file_size_in_bytes,right->file_path);
+                });
+                if (!target) {
+                    uint64_t bytes = 0;
+                    Candidates group;
+                    for (const auto *file : files) {
+                        const auto size = uint64_t(file->file_size_in_bytes);
+                        if (size > limit - bytes || group.size() == metadata_rewrite_file_limit) break;
+                        bytes += size;
+                        group.push_back(file);
+                    }
+                    consider(key,group,bytes);
+                    continue;
+                }
+                // Pack larger candidates first. Index open groups by remaining
+                // space so a smaller file can fill an earlier group.
+                std::vector<Candidates> bins;
+                std::multimap<uint64_t,size_t> remaining;
+                for (auto it = files.rbegin(); it != files.rend(); ++it) {
+                    const auto *file = *it;
+                    const auto size = uint64_t(file->file_size_in_bytes);
+                    auto space = remaining.lower_bound(size);
+                    uint64_t free = limit;
+                    size_t bin = bins.size();
+                    if (space == remaining.end()) {
+                        bins.emplace_back();
+                    } else {
+                        free = space->first;
+                        bin = space->second;
+                        remaining.erase(space);
+                    }
+                    auto &group = bins[bin];
+                    group.push_back(file);
+                    if (group.size() == metadata_rewrite_file_limit || free == size)
+                        consider(key,group,limit - (free - size));
+                    else
+                        remaining.emplace(free - size,bin);
+                }
+                for (const auto &[free, bin] : remaining)
+                    consider(key,bins[bin],limit - free);
+            }
+            if (partition && source) {
+                // The existing managed writer carries the selected identity value.
+                const auto values = partition->values();
+                const auto *value = values.size() == 1 ? std::get_if<int64_t>(&values.front().value()) : nullptr;
+                require(value || (values.size() == 1 && values.front().IsNull()),
+                    "rewrite group cannot be represented by the managed writer");
+                if (value) response->set_partition(*value);
+            }
+            for (const auto &file : selected) {
+                auto *output = response->add_files();
+                output->set_path(file->file_path);
+                output->set_bytes(file->file_size_in_bytes);
+                output->set_rows(file->record_count);
             }
         });},RpcDispatch::Control);
     }

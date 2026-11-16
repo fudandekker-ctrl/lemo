@@ -98,12 +98,17 @@ std::string MetadataClient::abort_unsealed_rewrite(const MetadataWrite &write, i
     const auto request = protobuf::to_wire(write);
     return exchange<wire::Ack>(endpoint_,request,&wire::Metadata::Stub::AbortUnsealedRewrite,timeout_ms).state();
 }
-MetadataRewritePreview MetadataClient::preview_rewrite(const MetadataTable &table, int64_t partition, int timeout_ms) {
+MetadataRewritePreview MetadataClient::preview_rewrite(const MetadataTable &table, std::optional<int64_t> partition, int timeout_ms,
+    uint32_t minimum_files, uint64_t target_bytes) {
     wire::MetadataRewritePreviewRequest request;
     *request.mutable_table() = protobuf::to_wire(table);
-    request.set_partition(partition);
+    if (partition) request.set_partition(*partition);
+    request.set_minimum_files(minimum_files);
+    request.set_target_bytes(target_bytes);
     const auto reply = exchange<wire::MetadataRewritePreview>(endpoint_, request, &wire::Metadata::Stub::PreviewRewrite, timeout_ms);
-    MetadataRewritePreview result{protobuf::from_wire(reply.base()), reply.partition(), {}};
+    MetadataRewritePreview result{protobuf::from_wire(reply.base()), std::nullopt, {}};
+    if (reply.has_partition()) result.partition = reply.partition();
+    else if (partition == 0) result.partition = 0; // Older servers omit the default scalar.
     for (const auto &file : reply.files()) result.files.push_back({file.path(), file.bytes(), file.rows()});
     return result;
 }
@@ -274,9 +279,9 @@ std::vector<MetadataNamespace> MetadataClient::list_namespaces(const std::string
     if(r.namespaces_size()>100000)throw MetadataError(MetadataErrorCode::Validation,"metadata list too large");
     std::vector<MetadataNamespace> result;for(const auto &item:r.namespaces())result.push_back(protobuf::from_wire(item));return result;
 }
-std::vector<MetadataTable> MetadataClient::list_tables(const std::string &catalog,const std::string &ns) {
+std::vector<MetadataTable> MetadataClient::list_tables(const std::string &catalog,const std::string &ns,int timeout_ms) {
     auto q=namespace_request(catalog,ns);
-    const auto r=exchange<wire::TablesResponse>(endpoint_,q,&wire::Metadata::Stub::ListTables);
+    const auto r=exchange<wire::TablesResponse>(endpoint_,q,&wire::Metadata::Stub::ListTables,timeout_ms);
     if(r.tables_size()>100000)throw MetadataError(MetadataErrorCode::Validation,"metadata list too large");
     std::vector<MetadataTable> result;for(const auto &item:r.tables())result.push_back(protobuf::from_wire(item));return result;
 }
