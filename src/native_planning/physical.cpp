@@ -1449,13 +1449,14 @@ struct NativePlanningSession::Impl {
             operand.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return false;
         auto binding = operand.Cast<d::BoundColumnRefExpression>().Binding();
         auto *node = &input;
-        bool date_extremum = false;
+        bool aggregate_key = false;
+        auto input_type = source_type;
         while (node->children.size() == 1 && (node->type == K::LOGICAL_FILTER || node->type == K::LOGICAL_PROJECTION ||
-                (date && !date_extremum && node->type == K::LOGICAL_AGGREGATE_AND_GROUP_BY))) {
+                (!aggregate_key && node->type == K::LOGICAL_AGGREGATE_AND_GROUP_BY))) {
             // A safe key does not make a skipped payload or filter safe to run.
             if (node->HasSideEffects()) return false;
             if (native_query_detail::evaluation_sensitive(*node) &&
-                (!date || node->type != K::LOGICAL_PROJECTION ||
+                (node->type != K::LOGICAL_PROJECTION ||
                  std::any_of(node->expressions.begin(), node->expressions.end(), [](const auto &value) {
                      return value->IsVolatile() || (value->CanThrow() && !proven_integral_compression_cast(*value));
                  }))) return false;
@@ -1478,29 +1479,40 @@ struct NativePlanningSession::Impl {
                 if (output == outputs.end()) return false;
                 const auto ordinal = static_cast<size_t>(output - outputs.begin()) - aggregate.groups.size();
                 if (ordinal >= aggregate.expressions.size()) return false;
-                // A sibling aggregate travels with this input. Limit the proof
-                // to native DATE extrema with direct local arguments.
+                // The entire aggregate moves with the key. Only a sole
+                // proved SUM or safe native DATE extrema may move here.
+                if (decimal && aggregate.expressions.size() != 1) return false;
                 for (size_t i = 0; i < aggregate.expressions.size(); ++i) {
                     const auto &call = aggregate.expressions[i]->Cast<d::BoundAggregateExpression>();
                     const auto &name = call.Function().GetName();
-                    if ((name != d::Identifier("min") && name != d::Identifier("max")) ||
-                        call.GetReturnType() != d::LogicalType::DATE || call.GetFilter() || call.GetOrderBys() ||
-                        call.IsDistinct() || call.GetChildren().size() != 1) return false;
+                    if (call.GetFilter() || call.GetOrderBys() || call.IsDistinct() || call.GetChildren().size() != 1 ||
+                        call.GetReturnType() != source_type) return false;
+                    if (date && name != d::Identifier("min") && name != d::Identifier("max")) return false;
+                    if (decimal && (name != d::Identifier("sum") || d::DecimalType::GetWidth(source_type) != 38))
+                        return false;
                     auto &entry = d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(
                         *connection->context, d::QualifiedName("system", "main", name));
-                    const auto builtin = entry.functions.GetFunctionByArguments(*connection->context, {d::LogicalType::ANY});
+                    const auto signature = date ? d::LogicalType::ANY : d::LogicalType(d::LogicalTypeId::DECIMAL);
+                    const auto builtin = entry.functions.GetFunctionByArguments(*connection->context, {signature});
                     const auto &child = *call.GetChildren().front();
-                    if (call.Function().GetDefinition() != builtin || child.GetReturnType() != d::LogicalType::DATE ||
+                    const auto &child_type = child.GetReturnType();
+                    if (call.Function().GetDefinition() != builtin ||
                         child.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return false;
+                    if (date && child_type != d::LogicalType::DATE) return false;
+                    if (decimal && (child_type.id() != d::LogicalTypeId::DECIMAL || child_type.HasAlias() ||
+                        d::DecimalType::GetScale(child_type) != d::DecimalType::GetScale(source_type))) return false;
                     const auto &reference = child.Cast<d::BoundColumnRefExpression>();
                     if (reference.Depth()) return false;
-                    if (i == ordinal) binding = reference.Binding();
+                    if (i == ordinal) {
+                        binding = reference.Binding();
+                        input_type = child_type;
+                    }
                 }
-                date_extremum = true;
+                aggregate_key = true;
             }
             node = node->children.front().get();
         }
-        if ((date && !date_extremum) || node->type != K::LOGICAL_GET || !node->children.empty()) return false;
+        if ((date && !aggregate_key) || node->type != K::LOGICAL_GET || !node->children.empty()) return false;
         const auto bindings = node->GetColumnBindings();
         if (std::find(bindings.begin(), bindings.end(), binding) == bindings.end()) return false;
         const auto &get = node->Cast<d::LogicalGet>();
@@ -1520,7 +1532,7 @@ struct NativePlanningSession::Impl {
         const auto logical = std::find_if(schema.begin(), schema.end(), [&](const auto &column) {
             return column.name == field.name && column.type == field.type;
         });
-        if (logical == schema.end() || decode_duckdb_type(field.type) != source_type) return false;
+        if (logical == schema.end() || decode_duckdb_type(field.type) != input_type) return false;
         const auto &columns = fixed->second.statistics->columns;
         const auto stats = columns.find(logical->id);
         if (stats == columns.end()) return false;
@@ -1534,15 +1546,46 @@ struct NativePlanningSession::Impl {
             return fits_date(*stats->second.minimum) && fits_date(*stats->second.maximum);
         }
         if (!statistics_has_exact_decimal_range(stats->second, field.type)) return false;
+        auto lower = stats->second.decimal_range->minimum;
+        auto upper = stats->second.decimal_range->maximum;
+        if (aggregate_key) {
+            const auto &table = fixed->second;
+            uint64_t rows = 0;
+            const auto count_file = [&](const std::string &location) {
+                const auto file = table.file_statistics.find(location);
+                if (file == table.file_statistics.end() || !file->second.rows_known ||
+                    file->second.rows > UINT64_MAX - rows) return false;
+                rows += file->second.rows;
+                return true;
+            };
+            for (const auto &file : table.files)
+                if (!count_file(file.string())) return false;
+            for (const auto &uri : table.object_uris)
+                if (!count_file(uri)) return false;
+            if (!rows || rows != table.statistics->rows) return false;
+
+            // Bound every partial as well as final sum, regardless of grouping,
+            // NULLs or accumulation order. Divide before multiplying.
+            lower = std::min<__int128>(lower, 0);
+            upper = std::max<__int128>(upper, 0);
+            __int128 limit = 1;
+            for (int digit = 0; digit < 38; ++digit) limit *= 10;
+            --limit;
+            if (input_type.InternalType() == d::PhysicalType::INT16)
+                limit = INT64_MAX;
+            if (-lower > limit / rows || upper > limit / rows) return false;
+            lower *= rows;
+            upper *= rows;
+        }
         const auto fits = [&](const __int128 endpoint) {
             const auto bits = static_cast<unsigned __int128>(endpoint);
             const d::hugeint_t native(static_cast<int64_t>(bits >> 64), static_cast<uint64_t>(bits));
-            const auto decimal = d::Value::DECIMAL(native, field.type.precision, field.type.scale);
+            const auto decimal = d::Value::DECIMAL(native, d::DecimalType::GetWidth(source_type), d::DecimalType::GetScale(source_type));
             return bool(decimal.TryCastAs(*connection->context, target_type));
         };
         // With unchanged or increased scale, DECIMAL rescaling is monotone
         // and lossless. Keep the original checked cast in the worker fragment.
-        return fits(stats->second.decimal_range->minimum) && fits(stats->second.decimal_range->maximum);
+        return fits(lower) && fits(upper);
     }
 
     // Mandatory input construction: each remaining key occurrence becomes an

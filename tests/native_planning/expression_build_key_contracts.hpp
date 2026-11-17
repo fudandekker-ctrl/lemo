@@ -291,36 +291,85 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
     write(timestamp_keys, "SELECT 1::BIGINT k,v FROM "
         "(VALUES (TIMESTAMP '2024-02-28'),(TIMESTAMP '2024-02-29'),(NULL)) t(v)");
     write(empty_keys, "SELECT 1::BIGINT k,NULL::TIMESTAMP v WHERE false");
-    struct DateExtremumCase {
+    struct AggregateKeyCase {
         std::string name;
-        fs::path dates;
-        fs::path timestamps;
-        bool drop_stats, hash, conversion_error;
+        fs::path source;
+        fs::path build;
+        bool drop_stats, hash;
         size_t count;
+        std::string error = {};
+        bool drop_file_rows = false;
+        fs::path second_source = {};
     };
-    const std::vector<DateExtremumCase> date_cases{
-        {"safe", extrema_file, timestamp_keys, false, true, false, 1},
-        {"safe_empty_build", extrema_file, empty_keys, false, true, false, 0},
-        {"missing", extrema_file, timestamp_keys, true, false, false, 1},
-        {"all_null", null_dates, timestamp_keys, false, false, false, 0},
-        {"overflow", wide_dates, timestamp_keys, false, false, true, 0},
-        {"overflow_empty_build", wide_dates, empty_keys, false, false, false, 0},
+    const std::vector<AggregateKeyCase> date_cases{
+        {"safe", extrema_file, timestamp_keys, false, true, 1},
+        {"safe_empty_build", extrema_file, empty_keys, false, true, 0},
+        {"missing", extrema_file, timestamp_keys, true, false, 1},
+        {"all_null", null_dates, timestamp_keys, false, false, 0},
+        {"overflow", wide_dates, timestamp_keys, false, false, 0, "can't be cast"},
+        {"overflow_empty_build", wide_dates, empty_keys, false, false, 0},
     };
-    for (const auto &scenario : date_cases) for (const std::string function : {"min", "max"}) {
-        const auto name = function + "_date_key_" + scenario.name;
-        TableCatalog tables{{"l", discover_parquet_table({scenario.dates})},
-                            {"r", discover_parquet_table({scenario.timestamps})}};
+    const auto safe_decimal = root / "sum-key-safe.parquet";
+    const auto cast_overflow = root / "sum-key-cast-overflow.parquet";
+    const auto sum_overflow = root / "sum-key-overflow.parquet";
+    const auto decimal_keys = root / "sum-build-keys.parquet";
+    const auto empty_decimals = root / "sum-empty-build.parquet";
+    write(safe_decimal, "SELECT k::BIGINT k,v::DECIMAL(28,0) v FROM (VALUES (1,14),(1,-7),(2,NULL)) t(k,v)");
+    write(cast_overflow, "SELECT 1::BIGINT k,'6000000000000000000000000000'::DECIMAL(38,0) v FROM range(2)");
+    write(sum_overflow, "SELECT 1::BIGINT k,'50000000000000000000000000000000000000'::DECIMAL(38,0) v FROM range(2)");
+    write(decimal_keys, "SELECT 1::BIGINT k,7::DECIMAL(38,10) v");
+    write(empty_decimals, "SELECT 1::BIGINT k,NULL::DECIMAL(38,10) v WHERE false");
+    const auto scaled_first = root / "sum-key-scaled-first.parquet";
+    const auto scaled_second = root / "sum-key-scaled-second.parquet";
+    const auto scaled_keys = root / "sum-key-scaled-build.parquet";
+    db.query("SET threads=1");
+    for (const auto &[path, amount] : {std::pair{scaled_first, "1.25"}, std::pair{scaled_second, "-0.50"}}) {
+        db.query("COPY (SELECT CASE WHEN i=0 OR i=2048 THEN 1::BIGINT ELSE 2::BIGINT END k,"
+                 "CASE WHEN i=0 OR i=2048 THEN " + std::string(amount) + "::DECIMAL(18,2) END v "
+                 "FROM range(4096) t(i)) TO " + sql_string(path.string()) +
+                 " (FORMAT PARQUET, ROW_GROUP_SIZE 2048)");
+    }
+    write(scaled_keys, "SELECT 1::BIGINT k,1.50::DECIMAL(38,10) v");
+    const std::vector<AggregateKeyCase> sum_cases{
+        {"safe", safe_decimal, decimal_keys, false, true, 1},
+        {"missing", safe_decimal, decimal_keys, true, false, 1},
+        {"missing_file_rows", safe_decimal, decimal_keys, false, false, 1, {}, true},
+        {"cast_overflow", cast_overflow, decimal_keys, false, false, 0, "Casting value"},
+        {"cast_overflow_empty_build", cast_overflow, empty_decimals, false, false, 0},
+        {"sum_overflow", sum_overflow, decimal_keys, false, false, 0, "Overflow in SUM of DECIMAL"},
+        {"sum_overflow_empty_build", sum_overflow, empty_decimals, false, false, 0, "Overflow in SUM of DECIMAL"},
+        {"scaled_multi_file", scaled_first, scaled_keys, false, true, 1, {}, false, scaled_second},
+        {"scaled_multi_file_missing_rows", scaled_first, scaled_keys, false, false, 1, {}, true, scaled_second},
+    };
+    const auto verify_aggregate_key = [&](const AggregateKeyCase &scenario, const std::string &function) {
+        const bool sum = function == "sum";
+        const auto name = function + (sum ? "_decimal_key_" : "_date_key_") + scenario.name;
+        std::vector<fs::path> files{scenario.source};
+        if (!scenario.second_source.empty()) files.push_back(scenario.second_source);
+        TableCatalog tables{{"l", discover_parquet_table(files)},
+                            {"r", discover_parquet_table({scenario.build})}};
         auto &left = tables.at("l");
-        const auto &date_stats = left.statistics->columns.at(2);
-        if (scenario.dates != null_dates)
-            check(statistics_has_exact_range(date_stats, {TypeKind::Date}), name + ": missing fixture range");
+        const auto value_type = sum ? DataType{TypeKind::Decimal, 38, left.schema.at(1).type.scale} :
+            DataType{TypeKind::Date};
+        const auto comparison_type = tables.at("r").schema.at(1).type;
+        if (files.size() > 1) {
+            check(left.file_row_groups.size() == 2 && left.statistics->rows == 8192,
+                  name + ": expected two fixed files with a complete row count");
+            for (const auto &file : left.file_row_groups)
+                check(file.second.size() == 2, name + ": expected two row groups in each file");
+        }
+        const auto &bounds = left.statistics->columns.at(2);
+        if (sum) check(statistics_has_exact_decimal_range(bounds, left.schema.at(1).type), name + ": missing Decimal range");
+        else if (scenario.source != null_dates)
+            check(statistics_has_exact_range(bounds, value_type), name + ": missing DATE range");
         if (scenario.drop_stats) left.statistics->columns.erase(2);
+        if (scenario.drop_file_rows) left.file_statistics.at(files.back().string()).rows_known = false;
 
         auto q = aggregate_demand_query(tables, false);
         auto &producer = q.native_blocks.front();
-        producer.aggregates = {{function, {TypeKind::Date}, {test::query_column(q, 1, "v")}}};
+        producer.aggregates = {{function, value_type, {test::query_column(q, 1, "v")}}};
         test::query_outputs(q, {{"k", test::query_column(q, 1, "k")},
-                                {"value", test::aggregate_reference({TypeKind::Date}, 1)}});
+                                {"value", test::aggregate_reference(value_type, 1)}});
         auto &join = q.native_blocks.back();
         join.inputs[0].schema = producer.output_schema;
         const auto lkey = bind_column(1, "a", producer.output_schema, "value");
@@ -330,15 +379,21 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
         predicate.children = {lkey, rkey};
         join.joins.back().condition = std::make_shared<const BoundExpression>(std::move(predicate));
         join.projections = {{"d", lkey}, {"ts", rkey}};
-        join.output_schema = {{1, "d", {TypeKind::Date}, true}, {2, "ts", {TypeKind::Timestamp}, true}};
+        join.output_schema = {{1, "d", value_type, true}, {2, "ts", comparison_type, true}};
 
-        const auto sql = "SELECT a.value AS d,b.v AS ts FROM (SELECT k," + function + "(v) AS value FROM read_parquet(" +
-            sql_string(scenario.dates.string()) + ") GROUP BY k) a JOIN read_parquet(" +
-            sql_string(scenario.timestamps.string()) + ") b ON a.value=b.v";
+        std::string scan = "read_parquet([";
+        for (const auto &file : files) {
+            if (scan.back() != '[') scan += ",";
+            scan += sql_string(file.string());
+        }
+        scan += "])";
+        const auto sql = "SELECT a.value AS d,b.v AS ts FROM (SELECT k," + function + "(v) AS value FROM " +
+            scan + " GROUP BY k) a JOIN read_parquet(" +
+            sql_string(scenario.build.string()) + ") b ON a.value=b.v";
         const auto expected_schema = rows(db, "DESCRIBE " + sql);
         const auto oracle_plan = rows(db, "EXPLAIN " + sql);
-        check(oracle_plan.at(0).at(1).value().find("AS TIMESTAMP") != std::string::npos,
-              name + ": DuckDB comparison did not bind a TIMESTAMP cast");
+        check(oracle_plan.at(0).at(1).value().find("AS " + type_sql(comparison_type)) != std::string::npos,
+              name + ": DuckDB comparison did not bind the expected cast");
         PhysicalBuildOptions build;
         build.buckets = 3;
         build.optimizer = options.optimizer;
@@ -350,7 +405,7 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
         for (const auto &entry : built.plan.plan().nodes()) {
             if (entry.second->kind() != p::PhysicalNodeKind::HashPartitionedJoin) continue;
             const auto &contract = dynamic_cast<const p::HashPartitionedJoinNode &>(*entry.second).parameters();
-            check(contract.hash.key_types == std::vector<duckdb::LogicalType>{duckdb::LogicalType::TIMESTAMP},
+            check(contract.hash.key_types == std::vector<duckdb::LogicalType>{decode_duckdb_type(comparison_type)},
                   name + ": Hash key type differs from the DuckDB comparison");
         }
         const auto plan = expand_native_execution_regions_for_validation(compile_native_query(q, tables, 3, options));
@@ -370,19 +425,22 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
                 std::sort(result.begin(), result.end());
                 return result;
             } catch (const std::exception &error) {
-                if (std::string(error.what()).find("can't be cast") == std::string::npos) throw;
+                if (scenario.error.empty() || std::string(error.what()).find(scenario.error) == std::string::npos) throw;
                 return std::nullopt;
             }
         };
         const auto expected = capture([&] { return rows(db, sql); });
         const auto actual = capture([&] { return execute(q, tables, options); });
-        check(expected.has_value() == !scenario.conversion_error && actual == expected,
+        check(expected.has_value() == scenario.error.empty() && actual == expected,
               name + ": DuckDB result or conversion error differs");
         if (expected) check(expected->size() == scenario.count, name + ": unexpected DuckDB result count");
         std::cout << name << " hash_exchanges=" << hash_exchanges << " hash_join_tasks=" << hash_tasks
                   << " nested_join_tasks=" << nested_tasks << " output="
-                  << (actual ? std::to_string(actual->size()) : "conversion error") << std::endl;
-    }
+                  << (actual ? std::to_string(actual->size()) : scenario.error) << std::endl;
+    };
+    for (const auto &scenario : date_cases) for (const std::string function : {"min", "max"})
+        verify_aggregate_key(scenario, function);
+    for (const auto &scenario : sum_cases) verify_aggregate_key(scenario, "sum");
     db.query("PRAGMA enable_optimizer");
     std::cout<<"PASS expression build keys, NULL/duplicates, empty-side errors, LIMIT0 and probe/Outer guards"<<std::endl;
 }
