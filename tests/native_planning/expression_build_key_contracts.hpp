@@ -135,5 +135,94 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
         check(oracle_error == !empty_build && cspark_error == oracle_error,
               "DATE probe cast changed DuckDB empty-build error behavior");
     }
+    struct CastKeyCase {
+        std::string name;
+        DataType source_type;
+        DataType key_type;
+        std::string probe_sql;
+        std::string build_value;
+        bool implicit;
+        bool overflow;
+    };
+    const std::vector<CastKeyCase> cast_cases{
+        {"bigint-double", {TypeKind::BigInt}, {TypeKind::Double},
+         "SELECT k::BIGINT k FROM (VALUES (9007199254740992), (9007199254740993), (9007199254740994), (NULL)) t(k)",
+         "9007199254740992", true, false},
+        {"bigint-integer", {TypeKind::BigInt}, {TypeKind::Integer},
+         "SELECT 2147483648::BIGINT k", "0", false, true},
+        {"double-float", {TypeKind::Double}, {TypeKind::Float},
+         "SELECT 1e100::DOUBLE k", "0", false, true},
+        {"varchar-integer", {TypeKind::Varchar}, {TypeKind::Integer},
+         "SELECT 'invalid'::VARCHAR k", "0", false, true},
+        {"varchar-date", {TypeKind::Varchar}, {TypeKind::Date},
+         "SELECT 'invalid'::VARCHAR k", "'2024-02-29'", false, true},
+        {"decimal-scale", {TypeKind::Decimal, 38, 0}, {TypeKind::Decimal, 38, 10},
+         "SELECT '10000000000000000000000000000'::DECIMAL(38,0) k", "0", true, true},
+    };
+    db.query("PRAGMA disable_optimizer");
+    for (const auto &scenario : cast_cases) {
+        const auto probe_file = root / (scenario.name + "-probe.parquet");
+        write(probe_file, scenario.probe_sql);
+        for (bool empty_build : {false, true}) {
+            const auto build_file = root / (scenario.name + (empty_build ? "-empty.parquet" : "-build.parquet"));
+            const auto key_sql = type_sql(scenario.key_type);
+            write(build_file, "SELECT " + scenario.build_value + "::" + key_sql +
+                             " k" + (empty_build ? " WHERE false" : ""));
+            const TableCatalog tables{
+                {"l", TableDefinition({probe_file}, {{1, "k", scenario.source_type, true}})},
+                {"r", TableDefinition({build_file}, {{1, "k", scenario.key_type, true}})},
+            };
+            auto q = test::scan_query_fixture("l", tables.at("l"));
+            auto &block = q.native_blocks.front();
+            const auto &right_schema = tables.at("r").schema;
+            q.relational->relations.push_back({2, "r", "r", TableDefinition({}, right_schema)});
+            block.inputs.push_back({2, 0, "r", right_schema});
+            block.joins.push_back({2, 0, 0, NativeJoinKind::Inner, {}});
+            block.join_root = 3;
+            auto lhs = test::query_column(q, 1, "k");
+            auto rhs = test::query_column(q, 2, "k");
+            BoundExpression predicate{ExpressionKind::Compare, {TypeKind::Boolean}, true};
+            predicate.name = "=";
+            predicate.children = {scenario.implicit ? lhs : cast_expression(lhs, scenario.key_type), rhs};
+            block.joins.push_back({0, 1, 2, NativeJoinKind::Inner,
+                                   std::make_shared<const BoundExpression>(std::move(predicate))});
+            test::query_outputs(q, {{"l", lhs}, {"r", rhs}});
+
+            PhysicalBuildOptions build;
+            build.buckets = 3;
+            build.optimizer = options.optimizer;
+            const auto candidate = build_native_physical_query(q, tables, build);
+            const auto &nodes = candidate.plan.plan().nodes();
+            const bool hash = std::any_of(nodes.begin(), nodes.end(), [](const auto &entry) {
+                return entry.second->kind() == p::PhysicalNodeKind::HashPartitionedJoin;
+            });
+            check(hash == !scenario.overflow, scenario.name + ": unexpected Hash eligibility");
+
+            const auto probe_key = scenario.implicit ? "l.k" : "CAST(l.k AS " + key_sql + ")";
+            const auto sql = "SELECT l.k,r.k FROM read_parquet(" + sql_string(probe_file.string()) +
+                ") l JOIN read_parquet(" + sql_string(build_file.string()) + ") r ON " + probe_key + "=r.k";
+            using RowBag = decltype(rows(db, sql));
+            const auto capture = [&](auto run) -> std::optional<RowBag> {
+                try {
+                    auto result = run();
+                    std::sort(result.begin(), result.end());
+                    return result;
+                } catch (const std::exception &error) {
+                    if (std::string(error.what()).find("Conversion Error") == std::string::npos) throw;
+                    return std::nullopt;
+                }
+            };
+            const auto expected = capture([&] { return rows(db, sql); });
+            const auto actual = capture([&] { return execute(q, tables, options); });
+            check(expected.has_value() == (empty_build || !scenario.overflow),
+                  scenario.name + ": unexpected DuckDB conversion outcome");
+            if (expected) {
+                check(expected->size() == (empty_build ? 0 : 2),
+                      scenario.name + ": unexpected DuckDB match count");
+            }
+            check(actual == expected, scenario.name + ": cspark and DuckDB differ on the Join result or conversion error");
+        }
+    }
+    db.query("PRAGMA enable_optimizer");
     std::cout<<"PASS expression build keys, NULL/duplicates, empty-side errors, LIMIT0 and probe/Outer guards"<<std::endl;
 }

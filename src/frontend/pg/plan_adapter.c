@@ -402,7 +402,9 @@ static CsparkPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) 
         const bool bigint_to_text = source == INT8OID && target == TEXTOID &&
             cast->coerceformat == COERCE_EXPLICIT_CAST &&
             (!OidIsValid(cast->resultcollid) || lc_collate_is_c(cast->resultcollid));
-        if (!text_to_integer && !bigint_to_text)
+        const bool text_to_date = source == TEXTOID && target == DATEOID &&
+            cast->coerceformat == COERCE_EXPLICIT_CAST;
+        if (!text_to_integer && !bigint_to_text && !text_to_date)
             native_unsupported("unsupported_io_cast","unsupported native I/O cast signature");
         out=palloc0(sizeof(*out));out->kind=CSPARK_PG_CAST;out->type=owned_type(cast->resulttype);
         if (bigint_to_text) out->value = "__cspark_bigint_to_text";

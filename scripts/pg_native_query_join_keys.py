@@ -34,6 +34,19 @@ def run_join_keys(*, distributed_explain, native_expected, native_ordered_expect
             distributed_explain(complete_join_body,join_strategy='shuffle')
         else:
             distributed_explain(complete_join_body)
+    # The explicit cast of a row-dependent text value must reach DuckDB.
+    date_keys = """
+        SELECT l.user_id, r.user_id
+        FROM business.native_values l JOIN business.native_values r
+        ON CAST(CASE WHEN l.user_id < 2 THEN '2024-02-29'::TEXT
+                     ELSE NULL::TEXT END AS DATE)
+           = CASE WHEN r.user_id < 2 THEN DATE '2024-02-29' ELSE NULL END
+    """
+    date_actual = query(date_keys)
+    date_expected = native_expected(date_keys)
+    assert date_expected and numeric_bag(date_actual) == numeric_bag(date_expected.elements()), (
+        date_actual, date_expected)
+    distributed_explain(date_keys, join_strategy='shuffle')
     complete_join_ordered='SELECT l.user_id,l.amount,r.user_id,r.amount FROM business.native_values l FULL JOIN business.native_values r ON l.user_id<r.user_id ORDER BY COALESCE(l.user_id,r.user_id) NULLS LAST,l.amount NULLS FIRST,r.user_id NULLS FIRST,r.amount NULLS FIRST LIMIT 7 OFFSET 2'
     complete_join_actual=query(complete_join_ordered)
     assert [tuple(None if value is None else Decimal(value) for value in row) for row in complete_join_actual]==native_ordered_expected(complete_join_ordered),(complete_join_ordered,complete_join_actual)

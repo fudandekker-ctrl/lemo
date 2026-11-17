@@ -92,6 +92,7 @@ AVG 应基于完整的 SUM 与非 NULL COUNT 状态合并，再执行最终除�
 | SUBSTRING | DuckDB 起点/长度行为，包括负起点语义 |
 | LIKE | 显式 escape/not_escape，保留 PG 默认反斜线转义和已准入 collation 边界 |
 | CONCAT | 忽略 NULL，全 NULL 返回空串；仅开放已登记文本签名 |
+| 显式 TEXT → DATE | 由 DuckDB CAST 解析日期，沿用其转换错误和 NULL 行为 |
 | ROUND | PG FLOAT8 单参以 round_even 显式映射；其他计算/类型由 Binder 及 DuckDB round 决定 |
 | REPEAT/LPAD/RPAD | 直接采用已准入的 DuckDB 内置函数 |
 
