@@ -262,6 +262,10 @@ Master 用固定 DuckDB 的 CAST 检验两个端点，成功后在 Hash 分区�
 
 上游核对固定 DuckDB 2.0.0 的 `extension/core_functions/aggregate/distributive/sum.cpp` 中 `BindDecimalSum`、`DecimalSumOperation::Finalize`、`SumPropagateStats` 及 `test_sum_decimal_overflow.test`。沿用上游用端点和最大行数限制 SUM 的思路，cspark 只使用固定 Parquet 行数元信息与整袋精确范围来决定是否允许提前物化。局部累加、合并、错误和结果 CAST 仍用原生内核。
 
+同一范围证明也可用于只有一个普通等值条件的 `FULL JOIN`。双方键表达式须一致、可本地求值。任何可能抛错的键都须在各自输入上证明安全。符合条件的两侧按转换后的键共分区，由各 Task 的原生 FULL Join 保留重复、NULL 与未匹配行。对缺证据的可失败键，沿用原生完整域的单任务 FULL Join，避免一侧为空时提前执行原本可跳过的键转换。此范围证明不改变显式请求右广播时的准入。
+
+上游核对 DuckDB 2.0.0 的 `PhysicalHashJoin::ExecuteInternal`、`ConstructEmptyJoinResult`、`ScanFullOuter` 及 `test_full_outer_join.test`。空构建侧直接补 NULL，局部执行沿内核原语。cspark 复用现有共分区 FULL Hash 路径，不增加执行阶段或协议。
+
 **剩余范围。** 其他派生值、降 scale、混合聚合和复杂 Join 的求值域仍需单独证明。缺乏证明时，探测侧的可失败转换留在 Join 内求值。
 
 <a id="topn-offset-amplification"></a>

@@ -1607,12 +1607,17 @@ struct NativePlanningSession::Impl {
             auto &join=op->Cast<d::LogicalComparisonJoin>();
             const auto visible=op->GetColumnBindings(); const auto visible_types=op->types;
             std::vector<std::vector<d::unique_ptr<d::Expression> *>> join_keys(2);
+            const bool proven_full_key = join.join_type == d::JoinType::OUTER && join.conditions.size() == 1 &&
+                join.conditions.front().IsComparison() &&
+                join.conditions.front().GetComparisonType() == d::ExpressionType::COMPARE_EQUAL &&
+                join_strategy != JoinStrategy::BroadcastRight;
             const auto local_key=[&](const d::Expression &expression,d::LogicalOperator &child,
                                     bool eager_native_build_key) {
                 if (expression.IsVolatile() || expression.HasSubquery() ||
                     (expression.CanThrow() && (!expression.IsConsistent() ||
                      (!eager_native_build_key &&
-                      (join.join_type != d::JoinType::INNER || !proven_join_key_cast(expression, child)))))) return false;
+                      ((join.join_type != d::JoinType::INNER && !proven_full_key) ||
+                       !proven_join_key_cast(expression, child)))))) return false;
                 const auto bindings=child.GetColumnBindings();
                 bool local=true,referenced=false;
                 d::ExpressionIterator::VisitExpressionClass(expression,d::ExpressionClass::BOUND_COLUMN_REF,[&](const d::Expression &value) {
@@ -1629,14 +1634,17 @@ struct NativePlanningSession::Impl {
                     (condition.GetComparisonType()!=d::ExpressionType::COMPARE_EQUAL &&
                      condition.GetComparisonType()!=d::ExpressionType::COMPARE_NOT_DISTINCT_FROM)) continue;
                 auto &left=condition.LeftReference(); auto &right=condition.RightReference();
-                if (!left->GetReturnType().EqualsIncludingCollation(right->GetReturnType()) ||
+                // A proven FULL key is evaluated on both sides before Shuffle.
+                if ((proven_full_key && (left->CanThrow() || right->CanThrow()) &&
+                     (!left->IsConsistent() || !right->IsConsistent())) ||
+                    !left->GetReturnType().EqualsIncludingCollation(right->GetReturnType()) ||
                     !native_join_hash_type(left->GetReturnType(),true) ||
                     !local_key(*left,*op->children[0],false) ||
                     // DuckDB v2.0.0 builds RHS keys before probing LHS. For an
                     // ordinary Inner equijoin this preserves the original eager
                     // key domain, including errors when the probe is empty.
                     // Probe keys can be skipped for an empty build: keep their
-                    // CanThrow guard. Other Join families remain conservative.
+                    // CanThrow guard. FULL requires a proof on either side.
                     !local_key(*right,*op->children[1],join.join_type==d::JoinType::INNER)) continue;
                 join_keys[0].push_back(&left); join_keys[1].push_back(&right);
             }

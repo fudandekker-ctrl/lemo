@@ -324,8 +324,8 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
     const auto scaled_keys = root / "sum-key-scaled-build.parquet";
     db.query("SET threads=1");
     for (const auto &[path, amount] : {std::pair{scaled_first, "1.25"}, std::pair{scaled_second, "-0.50"}}) {
-        db.query("COPY (SELECT CASE WHEN i=0 OR i=2048 THEN 1::BIGINT ELSE 2::BIGINT END k,"
-                 "CASE WHEN i=0 OR i=2048 THEN " + std::string(amount) + "::DECIMAL(18,2) END v "
+        db.query("COPY (SELECT CASE WHEN i=0 OR i=2048 THEN 1::BIGINT WHEN i=1 THEN 3::BIGINT ELSE 2::BIGINT END k,"
+                 "CASE WHEN i=0 OR i=1 OR i=2048 THEN " + std::string(amount) + "::DECIMAL(18,2) END v "
                  "FROM range(4096) t(i)) TO " + sql_string(path.string()) +
                  " (FORMAT PARQUET, ROW_GROUP_SIZE 2048)");
     }
@@ -341,9 +341,24 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
         {"scaled_multi_file", scaled_first, scaled_keys, false, true, 1, {}, false, scaled_second},
         {"scaled_multi_file_missing_rows", scaled_first, scaled_keys, false, false, 1, {}, true, scaled_second},
     };
-    const auto verify_aggregate_key = [&](const AggregateKeyCase &scenario, const std::string &function) {
+    const auto full_build = root / "sum-full-build.parquet";
+    const auto empty_probe = root / "sum-full-empty-probe.parquet";
+    write(full_build, "SELECT 1::BIGINT k,v::DECIMAL(38,10) v FROM (VALUES (1.50),(1.50),(9.25),(NULL)) t(v)");
+    write(empty_probe, "SELECT 1::BIGINT k,NULL::DECIMAL(18,2) v WHERE false");
+    const std::vector<AggregateKeyCase> full_cases{
+        {"safe", scaled_first, full_build, false, true, 6, {}, false, scaled_second},
+        {"safe_empty_build", scaled_first, empty_decimals, false, true, 3, {}, false, scaled_second},
+        {"empty_probe", empty_probe, full_build, false, false, 4},
+        {"missing", scaled_first, full_build, true, false, 6, {}, false, scaled_second},
+        {"missing_file_rows", scaled_first, full_build, false, false, 6, {}, true, scaled_second},
+        {"cast_overflow", cast_overflow, decimal_keys, false, false, 0, "Casting value"},
+        {"cast_overflow_empty_build", cast_overflow, empty_decimals, false, false, 1},
+        {"sum_overflow", sum_overflow, decimal_keys, false, false, 0, "Overflow in SUM of DECIMAL"},
+        {"sum_overflow_empty_build", sum_overflow, empty_decimals, false, false, 0, "Overflow in SUM of DECIMAL"},
+    };
+    const auto verify_aggregate_key = [&](const AggregateKeyCase &scenario, const std::string &function, bool full = false) {
         const bool sum = function == "sum";
-        const auto name = function + (sum ? "_decimal_key_" : "_date_key_") + scenario.name;
+        const auto name = function + (sum ? "_decimal_key_" : "_date_key_") + (full ? "full_" : "") + scenario.name;
         std::vector<fs::path> files{scenario.source};
         if (!scenario.second_source.empty()) files.push_back(scenario.second_source);
         TableCatalog tables{{"l", discover_parquet_table(files)},
@@ -359,8 +374,9 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
                 check(file.second.size() == 2, name + ": expected two row groups in each file");
         }
         const auto &bounds = left.statistics->columns.at(2);
-        if (sum) check(statistics_has_exact_decimal_range(bounds, left.schema.at(1).type), name + ": missing Decimal range");
-        else if (scenario.source != null_dates)
+        if (sum && scenario.source != empty_probe)
+            check(statistics_has_exact_decimal_range(bounds, left.schema.at(1).type), name + ": missing Decimal range");
+        else if (!sum && scenario.source != null_dates)
             check(statistics_has_exact_range(bounds, value_type), name + ": missing DATE range");
         if (scenario.drop_stats) left.statistics->columns.erase(2);
         if (scenario.drop_file_rows) left.file_statistics.at(files.back().string()).rows_known = false;
@@ -377,6 +393,7 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
         BoundExpression predicate{ExpressionKind::Compare, {TypeKind::Boolean}, true};
         predicate.name = "=";
         predicate.children = {lkey, rkey};
+        if (full) join.joins.back().kind = NativeJoinKind::Full;
         join.joins.back().condition = std::make_shared<const BoundExpression>(std::move(predicate));
         join.projections = {{"d", lkey}, {"ts", rkey}};
         join.output_schema = {{1, "d", value_type, true}, {2, "ts", comparison_type, true}};
@@ -388,7 +405,7 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
         }
         scan += "])";
         const auto sql = "SELECT a.value AS d,b.v AS ts FROM (SELECT k," + function + "(v) AS value FROM " +
-            scan + " GROUP BY k) a JOIN read_parquet(" +
+            scan + " GROUP BY k) a " + (full ? "FULL " : "") + "JOIN read_parquet(" +
             sql_string(scenario.build.string()) + ") b ON a.value=b.v";
         const auto expected_schema = rows(db, "DESCRIBE " + sql);
         const auto oracle_plan = rows(db, "EXPLAIN " + sql);
@@ -402,7 +419,9 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
         check(columns.size() == expected_schema.size(), name + ": DuckDB result width differs");
         for (size_t i = 0; i < columns.size(); ++i)
             check(columns[i].type.ToString() == expected_schema[i][1], name + ": DuckDB result type differs");
+        bool single_join = false;
         for (const auto &entry : built.plan.plan().nodes()) {
+            single_join |= entry.second->kind() == p::PhysicalNodeKind::SingleJoin;
             if (entry.second->kind() != p::PhysicalNodeKind::HashPartitionedJoin) continue;
             const auto &contract = dynamic_cast<const p::HashPartitionedJoinNode &>(*entry.second).parameters();
             check(contract.hash.key_types == std::vector<duckdb::LogicalType>{decode_duckdb_type(comparison_type)},
@@ -418,6 +437,9 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
             if (scope == NativePartitionScope::PartitionedNestedLoopJoin) nested_tasks += stage.tasks.size();
         }
         check(hash_tasks == (scenario.hash ? 3 : 0), name + ": unexpected Hash Join task count");
+        if (full)
+            check(single_join == !scenario.hash && plan.stages.back().tasks.size() == (scenario.hash ? 3 : 1),
+                  name + ": FULL Join did not preserve the expected task domain");
         using RowBag = decltype(rows(db, sql));
         const auto capture = [&](auto run) -> std::optional<RowBag> {
             try {
@@ -435,12 +457,16 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
               name + ": DuckDB result or conversion error differs");
         if (expected) check(expected->size() == scenario.count, name + ": unexpected DuckDB result count");
         std::cout << name << " hash_exchanges=" << hash_exchanges << " hash_join_tasks=" << hash_tasks
-                  << " nested_join_tasks=" << nested_tasks << " output="
+                  << " nested_join_tasks=" << nested_tasks << " final_tasks=" << plan.stages.back().tasks.size()
+                  << " output="
                   << (actual ? std::to_string(actual->size()) : scenario.error) << std::endl;
     };
     for (const auto &scenario : date_cases) for (const std::string function : {"min", "max"})
         verify_aggregate_key(scenario, function);
     for (const auto &scenario : sum_cases) verify_aggregate_key(scenario, "sum");
+    for (const auto &scenario : full_cases) verify_aggregate_key(scenario, "sum", true);
+    for (const std::string function : {"min", "max"})
+        verify_aggregate_key({"safe", extrema_file, timestamp_keys, false, true, 4}, function, true);
     db.query("PRAGMA enable_optimizer");
     std::cout<<"PASS expression build keys, NULL/duplicates, empty-side errors, LIMIT0 and probe/Outer guards"<<std::endl;
 }
