@@ -392,17 +392,8 @@ bool ClosedRegionBuilder::closed_input(d::LogicalOperator &root, bool full_input
                 // generated casts whose input domain was proven by native stats.
                 // Keep that cast unchanged; an ordinary user cast has no CM bind
                 // identity and still requires its original evaluation domain.
-                bool proven_compression_cast = false;
-                if (value.GetExpressionClass() == d::ExpressionClass::BOUND_FUNCTION) {
-                    const auto &call = value.Cast<d::BoundFunctionExpression>();
-                    proven_compression_cast = d::CMUtils::GetExpressionType(call) == d::CMExpressionType::CAST &&
-                        call.GetChildren().size() == 1 &&
-                        call.GetChildren()[0]->GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF &&
-                        d::TypeIsIntegral(call.GetReturnType().InternalType()) &&
-                        d::TypeIsIntegral(call.GetChildren()[0]->GetReturnType().InternalType());
-                }
                 if(!demand && !retain_evaluation && !(private_intermediates && full_input) &&
-                    (value.IsVolatile() || (value.CanThrow() && !proven_compression_cast))) safe=false;
+                    (value.IsVolatile() || (value.CanThrow() && !proven_integral_compression_cast(value)))) safe=false;
                 if(value.GetExpressionClass()==d::ExpressionClass::BOUND_SUBQUERY) safe=false;
                 if(value.GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF) {
                     const auto &ref=value.Cast<d::BoundColumnRefExpression>();

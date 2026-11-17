@@ -254,7 +254,11 @@ Range排序的保留键以首个输出ValueId出现位置建立证明；同值�
 
 Master 用固定 DuckDB 的 CAST 检验两个端点，成功后在 Hash 分区前物化原 CAST。对 `DECIMAL(38,0) → DECIMAL(38,10)`，两个端点须严格落在 `(-10^28, 10^28)`。Worker 仍执行原有检查，范围缺失、不完整或超界时保持原求值路径，包括溢出报错和空构建侧跳过探测键转换。
 
-**剩余证据缺口。** 聚合结果不是固定来源的直接列。聚焦回归对照 DuckDB 单机，覆盖 `SUM` 浮点和 Decimal、`AVG` Decimal，以及 `MIN/MAX` 日期时间的混类型 Join 键。探测侧需要可失败 CAST 的 Decimal SUM 和 DATE MIN 仍在 Join 内求值，并保留构建侧的完整输入。降 scale、派生值范围和复杂 Join 求值域不在当前范围证明内。
+普通分组的原生 `MIN/MAX(DATE)` 可把固定来源 DATE 列的精确范围用于 `DATE → TIMESTAMP` Join 键证明。允许透传投影、安全过滤及 DuckDB 自己标记的统计感知整数压缩 CAST。聚合输入必须是直接 DATE 列，聚合层只含可验证的原生 DATE 极值。非 NULL 极值取自输入，有限 DATE 到午夜 TIMESTAMP 在可表示区间内单调。Master 用原生 CAST 验证两个端点，Worker 保留原 CAST。统计缺失、全 NULL 来源无可用端点或端点越界时，保留原来的 Join 求值路径。
+
+上游核对固定 DuckDB 2.0.0 的 `minmax.cpp` 及 `minmax_export_state.test`、`TryCast::Operation(date_t, timestamp_t&)`、`Timestamp::TryFromDatetime` 和 `CMHelper::CreateDefaultStatsAwareCast`。沿用 NULL、溢出和整数压缩的内核语义，范围证明及 Hash 路由由 cspark 在 Master 完成。
+
+**剩余范围。** Decimal SUM、其他派生值、降 scale 和复杂 Join 的求值域仍需单独证明。缺乏证明时，探测侧的可失败转换留在 Join 内求值。
 
 <a id="topn-offset-amplification"></a>
 #### 大 OFFSET 候选规模

@@ -14,6 +14,7 @@
 #include <duckdb/function/aggregate/distributive_functions.hpp>
 #include <duckdb/function/scalar/system_functions.hpp>
 #include <duckdb/function/scalar/generic_common.hpp>
+#include <duckdb/function/scalar/compressed_materialization_utils.hpp>
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
 #include <atomic>
 #include <limits>
@@ -120,6 +121,15 @@ bool builtin_count_state_finalize(const d::Expression &expression,
     // pointer. Both callable types still compare within the DuckDB image, and
     // DuckDB's finalize binder retains the catalog definition's execution callback.
     return a && b ? *a == *b : !a && !b;
+}
+bool proven_integral_compression_cast(const d::Expression &expression) {
+    if (expression.GetExpressionClass() != d::ExpressionClass::BOUND_FUNCTION) return false;
+    const auto &call = expression.Cast<d::BoundFunctionExpression>();
+    return d::CMUtils::GetExpressionType(call) == d::CMExpressionType::CAST &&
+        call.GetChildren().size() == 1 &&
+        call.GetChildren()[0]->GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF &&
+        d::TypeIsIntegral(call.GetReturnType().InternalType()) &&
+        d::TypeIsIntegral(call.GetChildren()[0]->GetReturnType().InternalType());
 }
 bool builtin_integer_narrowing(const d::Expression &expression) {
     if (!d::BoundCastExpression::IsCast(expression)) return false;

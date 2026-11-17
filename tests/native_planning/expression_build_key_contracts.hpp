@@ -279,6 +279,110 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
             check(actual == expected, scenario.name + ": cspark and DuckDB differ on the Join result or conversion error");
         }
     }
+    const auto extrema_file = root / "date-extrema.parquet";
+    const auto null_dates = root / "date-extrema-all-null.parquet";
+    const auto wide_dates = root / "date-extrema-out-of-range.parquet";
+    const auto timestamp_keys = root / "date-extrema-timestamp-keys.parquet";
+    const auto empty_keys = root / "date-extrema-empty-keys.parquet";
+    write(extrema_file, "SELECT k::BIGINT k,v FROM (VALUES "
+        "(1,DATE '2024-02-28'),(1,DATE '2024-02-29'),(1,NULL),(2,NULL)) t(k,v)");
+    write(null_dates, "SELECT 1::BIGINT k,NULL::DATE v");
+    write(wide_dates, "SELECT 1::BIGINT k,DATE '1000000-01-01' v");
+    write(timestamp_keys, "SELECT 1::BIGINT k,v FROM "
+        "(VALUES (TIMESTAMP '2024-02-28'),(TIMESTAMP '2024-02-29'),(NULL)) t(v)");
+    write(empty_keys, "SELECT 1::BIGINT k,NULL::TIMESTAMP v WHERE false");
+    struct DateExtremumCase {
+        std::string name;
+        fs::path dates;
+        fs::path timestamps;
+        bool drop_stats, hash, conversion_error;
+        size_t count;
+    };
+    const std::vector<DateExtremumCase> date_cases{
+        {"safe", extrema_file, timestamp_keys, false, true, false, 1},
+        {"safe_empty_build", extrema_file, empty_keys, false, true, false, 0},
+        {"missing", extrema_file, timestamp_keys, true, false, false, 1},
+        {"all_null", null_dates, timestamp_keys, false, false, false, 0},
+        {"overflow", wide_dates, timestamp_keys, false, false, true, 0},
+        {"overflow_empty_build", wide_dates, empty_keys, false, false, false, 0},
+    };
+    for (const auto &scenario : date_cases) for (const std::string function : {"min", "max"}) {
+        const auto name = function + "_date_key_" + scenario.name;
+        TableCatalog tables{{"l", discover_parquet_table({scenario.dates})},
+                            {"r", discover_parquet_table({scenario.timestamps})}};
+        auto &left = tables.at("l");
+        const auto &date_stats = left.statistics->columns.at(2);
+        if (scenario.dates != null_dates)
+            check(statistics_has_exact_range(date_stats, {TypeKind::Date}), name + ": missing fixture range");
+        if (scenario.drop_stats) left.statistics->columns.erase(2);
+
+        auto q = aggregate_demand_query(tables, false);
+        auto &producer = q.native_blocks.front();
+        producer.aggregates = {{function, {TypeKind::Date}, {test::query_column(q, 1, "v")}}};
+        test::query_outputs(q, {{"k", test::query_column(q, 1, "k")},
+                                {"value", test::aggregate_reference({TypeKind::Date}, 1)}});
+        auto &join = q.native_blocks.back();
+        join.inputs[0].schema = producer.output_schema;
+        const auto lkey = bind_column(1, "a", producer.output_schema, "value");
+        const auto rkey = bind_column(2, "b", tables.at("r").schema, "v");
+        BoundExpression predicate{ExpressionKind::Compare, {TypeKind::Boolean}, true};
+        predicate.name = "=";
+        predicate.children = {lkey, rkey};
+        join.joins.back().condition = std::make_shared<const BoundExpression>(std::move(predicate));
+        join.projections = {{"d", lkey}, {"ts", rkey}};
+        join.output_schema = {{1, "d", {TypeKind::Date}, true}, {2, "ts", {TypeKind::Timestamp}, true}};
+
+        const auto sql = "SELECT a.value AS d,b.v AS ts FROM (SELECT k," + function + "(v) AS value FROM read_parquet(" +
+            sql_string(scenario.dates.string()) + ") GROUP BY k) a JOIN read_parquet(" +
+            sql_string(scenario.timestamps.string()) + ") b ON a.value=b.v";
+        const auto expected_schema = rows(db, "DESCRIBE " + sql);
+        const auto oracle_plan = rows(db, "EXPLAIN " + sql);
+        check(oracle_plan.at(0).at(1).value().find("AS TIMESTAMP") != std::string::npos,
+              name + ": DuckDB comparison did not bind a TIMESTAMP cast");
+        PhysicalBuildOptions build;
+        build.buckets = 3;
+        build.optimizer = options.optimizer;
+        const auto built = build_native_physical_query(q, tables, build);
+        const auto &columns = built.plan.plan().result().columns;
+        check(columns.size() == expected_schema.size(), name + ": DuckDB result width differs");
+        for (size_t i = 0; i < columns.size(); ++i)
+            check(columns[i].type.ToString() == expected_schema[i][1], name + ": DuckDB result type differs");
+        for (const auto &entry : built.plan.plan().nodes()) {
+            if (entry.second->kind() != p::PhysicalNodeKind::HashPartitionedJoin) continue;
+            const auto &contract = dynamic_cast<const p::HashPartitionedJoinNode &>(*entry.second).parameters();
+            check(contract.hash.key_types == std::vector<duckdb::LogicalType>{duckdb::LogicalType::TIMESTAMP},
+                  name + ": Hash key type differs from the DuckDB comparison");
+        }
+        const auto plan = expand_native_execution_regions_for_validation(compile_native_query(q, tables, 3, options));
+        size_t hash_tasks = 0, nested_tasks = 0, hash_exchanges = 0;
+        for (const auto &stage : plan.stages) {
+            for (const auto &exchange : stage.exchanges) hash_exchanges += exchange.kind == ExchangeKind::Hash;
+            if (stage.tasks.empty()) continue;
+            const auto scope = plan_native_fragment(stage, stage.tasks.front()).partitioning.scope;
+            if (scope == NativePartitionScope::HashJoin) hash_tasks += stage.tasks.size();
+            if (scope == NativePartitionScope::PartitionedNestedLoopJoin) nested_tasks += stage.tasks.size();
+        }
+        check(hash_tasks == (scenario.hash ? 3 : 0), name + ": unexpected Hash Join task count");
+        using RowBag = decltype(rows(db, sql));
+        const auto capture = [&](auto run) -> std::optional<RowBag> {
+            try {
+                auto result = run();
+                std::sort(result.begin(), result.end());
+                return result;
+            } catch (const std::exception &error) {
+                if (std::string(error.what()).find("can't be cast") == std::string::npos) throw;
+                return std::nullopt;
+            }
+        };
+        const auto expected = capture([&] { return rows(db, sql); });
+        const auto actual = capture([&] { return execute(q, tables, options); });
+        check(expected.has_value() == !scenario.conversion_error && actual == expected,
+              name + ": DuckDB result or conversion error differs");
+        if (expected) check(expected->size() == scenario.count, name + ": unexpected DuckDB result count");
+        std::cout << name << " hash_exchanges=" << hash_exchanges << " hash_join_tasks=" << hash_tasks
+                  << " nested_join_tasks=" << nested_tasks << " output="
+                  << (actual ? std::to_string(actual->size()) : "conversion error") << std::endl;
+    }
     db.query("PRAGMA enable_optimizer");
     std::cout<<"PASS expression build keys, NULL/duplicates, empty-side errors, LIMIT0 and probe/Outer guards"<<std::endl;
 }

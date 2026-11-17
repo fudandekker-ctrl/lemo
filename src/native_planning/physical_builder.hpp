@@ -17,6 +17,7 @@ duckdb::shared_ptr<const duckdb::ScalarFunction> count_finalizer_definition(duck
 bool builtin_count_state_finalize(const duckdb::Expression &,
     const duckdb::shared_ptr<const duckdb::ScalarFunction> &);
 bool builtin_integer_narrowing(const duckdb::Expression &);
+bool proven_integral_compression_cast(const duckdb::Expression &);
 bool window_nonnull(const duckdb::BoundWindowExpression &);
 uint64_t compilation_identity();
 NativePlanningOptions binding_options(const PhysicalBuildOptions &);

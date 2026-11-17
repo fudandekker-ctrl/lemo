@@ -1433,23 +1433,32 @@ struct NativePlanningSession::Impl {
         outer->ResolveOperatorTypes();
         op = std::move(outer);
     }
-    bool proven_decimal_key_cast(const d::Expression &expression, d::LogicalOperator &input) const {
+    bool proven_join_key_cast(const d::Expression &expression, d::LogicalOperator &input) const {
         using K = d::LogicalOperatorType;
-        if (expression.GetReturnType().id() != d::LogicalTypeId::DECIMAL ||
-            !d::BoundCastExpression::IsCast(expression)) return false;
+        if (!d::BoundCastExpression::IsCast(expression)) return false;
         const auto &cast = expression.Cast<d::BoundFunctionExpression>();
         if (!d::BoundCastExpression::HasValidBindData(cast)) return false;
         const auto &operand = d::BoundCastExpression::Child(cast);
         const auto &source_type = operand.GetReturnType();
         const auto &target_type = expression.GetReturnType();
-        if (source_type.id() != d::LogicalTypeId::DECIMAL || source_type.HasAlias() || target_type.HasAlias() ||
-            d::DecimalType::GetScale(source_type) > d::DecimalType::GetScale(target_type) ||
+        const bool decimal = source_type.id() == d::LogicalTypeId::DECIMAL &&
+            target_type.id() == d::LogicalTypeId::DECIMAL &&
+            d::DecimalType::GetScale(source_type) <= d::DecimalType::GetScale(target_type);
+        const bool date = source_type == d::LogicalType::DATE && target_type == d::LogicalType::TIMESTAMP;
+        if ((!decimal && !date) || source_type.HasAlias() || target_type.HasAlias() ||
             operand.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return false;
         auto binding = operand.Cast<d::BoundColumnRefExpression>().Binding();
         auto *node = &input;
-        while (node->children.size() == 1 && (node->type == K::LOGICAL_FILTER || node->type == K::LOGICAL_PROJECTION)) {
+        bool date_extremum = false;
+        while (node->children.size() == 1 && (node->type == K::LOGICAL_FILTER || node->type == K::LOGICAL_PROJECTION ||
+                (date && !date_extremum && node->type == K::LOGICAL_AGGREGATE_AND_GROUP_BY))) {
             // A safe key does not make a skipped payload or filter safe to run.
-            if (node->HasSideEffects() || native_query_detail::evaluation_sensitive(*node)) return false;
+            if (node->HasSideEffects()) return false;
+            if (native_query_detail::evaluation_sensitive(*node) &&
+                (!date || node->type != K::LOGICAL_PROJECTION ||
+                 std::any_of(node->expressions.begin(), node->expressions.end(), [](const auto &value) {
+                     return value->IsVolatile() || (value->CanThrow() && !proven_integral_compression_cast(*value));
+                 }))) return false;
             if (node->type == K::LOGICAL_PROJECTION) {
                 const auto bindings = node->GetColumnBindings();
                 const auto it = std::find(bindings.begin(), bindings.end(), binding);
@@ -1459,10 +1468,39 @@ struct NativePlanningSession::Impl {
                 const auto &reference = value.Cast<d::BoundColumnRefExpression>();
                 if (reference.Depth()) return false;
                 binding = reference.Binding();
+            } else if (node->type == K::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+                const auto &aggregate = node->Cast<d::LogicalAggregate>();
+                if (aggregate.groups.empty() || aggregate.grouping_sets.size() > 1 ||
+                    !aggregate.grouping_functions.empty() || binding.table_index != aggregate.aggregate_index)
+                    return false;
+                const auto outputs = node->GetColumnBindings();
+                const auto output = std::find(outputs.begin(), outputs.end(), binding);
+                if (output == outputs.end()) return false;
+                const auto ordinal = static_cast<size_t>(output - outputs.begin()) - aggregate.groups.size();
+                if (ordinal >= aggregate.expressions.size()) return false;
+                // A sibling aggregate travels with this input. Limit the proof
+                // to native DATE extrema with direct local arguments.
+                for (size_t i = 0; i < aggregate.expressions.size(); ++i) {
+                    const auto &call = aggregate.expressions[i]->Cast<d::BoundAggregateExpression>();
+                    const auto &name = call.Function().GetName();
+                    if ((name != d::Identifier("min") && name != d::Identifier("max")) ||
+                        call.GetReturnType() != d::LogicalType::DATE || call.GetFilter() || call.GetOrderBys() ||
+                        call.IsDistinct() || call.GetChildren().size() != 1) return false;
+                    auto &entry = d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(
+                        *connection->context, d::QualifiedName("system", "main", name));
+                    const auto builtin = entry.functions.GetFunctionByArguments(*connection->context, {d::LogicalType::ANY});
+                    const auto &child = *call.GetChildren().front();
+                    if (call.Function().GetDefinition() != builtin || child.GetReturnType() != d::LogicalType::DATE ||
+                        child.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return false;
+                    const auto &reference = child.Cast<d::BoundColumnRefExpression>();
+                    if (reference.Depth()) return false;
+                    if (i == ordinal) binding = reference.Binding();
+                }
+                date_extremum = true;
             }
             node = node->children.front().get();
         }
-        if (node->type != K::LOGICAL_GET || !node->children.empty()) return false;
+        if ((date && !date_extremum) || node->type != K::LOGICAL_GET || !node->children.empty()) return false;
         const auto bindings = node->GetColumnBindings();
         if (std::find(bindings.begin(), bindings.end(), binding) == bindings.end()) return false;
         const auto &get = node->Cast<d::LogicalGet>();
@@ -1485,7 +1523,17 @@ struct NativePlanningSession::Impl {
         if (logical == schema.end() || decode_duckdb_type(field.type) != source_type) return false;
         const auto &columns = fixed->second.statistics->columns;
         const auto stats = columns.find(logical->id);
-        if (stats == columns.end() || !statistics_has_exact_decimal_range(stats->second, field.type)) return false;
+        if (stats == columns.end()) return false;
+        if (date) {
+            if (!statistics_has_exact_range(stats->second, field.type)) return false;
+            const auto fits_date = [&](int64_t day) {
+                return bool(d::Value::DATE(d::date_t(static_cast<int32_t>(day))).TryCastAs(*connection->context, target_type));
+            };
+            // An extremum is NULL or an input date. Finite dates map
+            // monotonically to midnight over the representable interval.
+            return fits_date(*stats->second.minimum) && fits_date(*stats->second.maximum);
+        }
+        if (!statistics_has_exact_decimal_range(stats->second, field.type)) return false;
         const auto fits = [&](const __int128 endpoint) {
             const auto bits = static_cast<unsigned __int128>(endpoint);
             const d::hugeint_t native(static_cast<int64_t>(bits >> 64), static_cast<uint64_t>(bits));
@@ -1521,7 +1569,7 @@ struct NativePlanningSession::Impl {
                 if (expression.IsVolatile() || expression.HasSubquery() ||
                     (expression.CanThrow() && (!expression.IsConsistent() ||
                      (!eager_native_build_key &&
-                      (join.join_type != d::JoinType::INNER || !proven_decimal_key_cast(expression, child)))))) return false;
+                      (join.join_type != d::JoinType::INNER || !proven_join_key_cast(expression, child)))))) return false;
                 const auto bindings=child.GetColumnBindings();
                 bool local=true,referenced=false;
                 d::ExpressionIterator::VisitExpressionClass(expression,d::ExpressionClass::BOUND_COLUMN_REF,[&](const d::Expression &value) {
