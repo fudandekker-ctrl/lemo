@@ -34,6 +34,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <sstream>
 #include <thread>
 #include <unistd.h>
@@ -47,59 +48,225 @@ void wait_for_stop() {
     while (!stopped) std::this_thread::sleep_for(std::chrono::milliseconds(100));
 }
 void require(bool ok,const std::string &message) { if (!ok) throw std::invalid_argument(message); }
-std::optional<std::pair<cspark::Expression, int64_t>> bigint_equality(const cspark::Expression &filter) {
+std::optional<int64_t> bigint_literal(cspark::Expression value) {
     using cspark::ExpressionKind;
     using cspark::TypeKind;
+    if (value->kind == ExpressionKind::Cast && value->type.kind == TypeKind::BigInt &&
+        value->children.size() == 1) value = value->children.front();
+    if (value->kind != ExpressionKind::Integer ||
+        (value->type.kind != TypeKind::BigInt && value->type.kind != TypeKind::Integer &&
+         value->type.kind != TypeKind::SmallInt)) return {};
+    return value->integer;
+}
+
+std::optional<std::pair<cspark::Expression, int64_t>> bigint_equality(const cspark::Expression &filter) {
+    using cspark::ExpressionKind;
     if (!filter || filter->kind != ExpressionKind::Compare || filter->name != "=" ||
         filter->children.size() != 2) return {};
     auto column = filter->children[0];
     auto value = filter->children[1];
     if (value->kind == ExpressionKind::Column) std::swap(column, value);
-    if (value->kind == ExpressionKind::Cast && value->type.kind == TypeKind::BigInt &&
-        value->children.size() == 1) value = value->children.front();
-    if (column->kind != ExpressionKind::Column || column->type.kind != TypeKind::BigInt ||
-        value->kind != ExpressionKind::Integer ||
-        (value->type.kind != TypeKind::BigInt && value->type.kind != TypeKind::Integer &&
-         value->type.kind != TypeKind::SmallInt)) return {};
-    return std::make_pair(column, value->integer);
+    if (column->kind != ExpressionKind::Column || column->type.kind != cspark::TypeKind::BigInt) return {};
+    if (const auto key = bigint_literal(value)) return std::make_pair(column, *key);
+    return {};
 }
 
-std::map<std::string, cspark::IcebergPartitionKeys> scan_equalities(const cspark::NativeQuery &plan) {
+using PartitionDomain = cspark::IcebergPartitionDomain;
+using ScanDomains = std::map<std::string, cspark::IcebergPartitionDomains>;
+
+PartitionDomain intersect_domains(const PartitionDomain &left, const PartitionDomain &right) {
+    PartitionDomain result{{}, left.includes_null && right.includes_null};
+    auto a = left.intervals.begin(), b = right.intervals.begin();
+    while (a != left.intervals.end() && b != right.intervals.end()) {
+        const auto lower = std::max(a->first, b->first);
+        const auto upper = std::min(a->second, b->second);
+        if (lower <= upper) result.intervals.emplace_back(lower, upper);
+        if (a->second < b->second) ++a;
+        else ++b;
+    }
+    return result;
+}
+
+PartitionDomain union_domains(const PartitionDomain &left, const PartitionDomain &right) {
+    PartitionDomain result{{}, left.includes_null || right.includes_null};
+    auto a = left.intervals.begin(), b = right.intervals.begin();
+    while (a != left.intervals.end() || b != right.intervals.end()) {
+        const auto &interval = b == right.intervals.end() ||
+            (a != left.intervals.end() && *a < *b) ? *a++ : *b++;
+        if (result.intervals.empty() || result.intervals.back().second < interval.first)
+            result.intervals.push_back(interval);
+        else
+            result.intervals.back().second = std::max(result.intervals.back().second, interval.second);
+    }
+    return result;
+}
+
+void intersect_scan_domains(ScanDomains &result, ScanDomains next) {
+    for (auto &[source, fields] : next) {
+        auto &target = result[source];
+        for (auto &[field, domain] : fields) {
+            auto [it, inserted] = target.try_emplace(field, domain);
+            if (!inserted) it->second = intersect_domains(it->second, domain);
+        }
+    }
+}
+
+ScanDomains union_scan_domains(const ScanDomains &left, const ScanDomains &right) {
+    ScanDomains result;
+    for (const auto &[source, fields] : left) {
+        const auto target = right.find(source);
+        if (target == right.end()) continue;
+        for (const auto &[field, domain] : fields) {
+            const auto other = target->second.find(field);
+            if (other != target->second.end()) result[source].emplace(field, union_domains(domain, other->second));
+        }
+    }
+    return result;
+}
+
+std::optional<std::pair<cspark::Expression, PartitionDomain>> partition_domain(const cspark::Expression &filter) {
+    using cspark::ExpressionKind;
+    using cspark::TypeKind;
+    constexpr int64_t min = INT64_MIN, max = INT64_MAX;
+    PartitionDomain result;
+    if (filter->kind == ExpressionKind::Compare && filter->children.size() == 2) {
+        auto column = filter->children[0], value = filter->children[1];
+        auto operation = filter->name;
+        if (value->kind == ExpressionKind::Column) {
+            std::swap(column, value);
+            if (operation == "<") operation = ">";
+            else if (operation == "<=") operation = ">=";
+            else if (operation == ">") operation = "<";
+            else if (operation == ">=") operation = "<=";
+        }
+        if (column->kind != ExpressionKind::Column || column->type.kind != TypeKind::BigInt) return {};
+        const auto key = bigint_literal(value);
+        if (!key) return {};
+        if (operation == "=") result.intervals.emplace_back(*key, *key);
+        else if (operation == "<=") result.intervals.emplace_back(min, *key);
+        else if (operation == ">=") result.intervals.emplace_back(*key, max);
+        else if (operation == "<") {
+            if (*key != min) result.intervals.emplace_back(min, *key - 1);
+        } else if (operation == ">") {
+            if (*key != max) result.intervals.emplace_back(*key + 1, max);
+        } else return {};
+        return std::make_pair(column, std::move(result));
+    }
+    if (filter->children.empty()) return {};
+    const auto &column = filter->children.front();
+    if (column->kind != ExpressionKind::Column || column->type.kind != TypeKind::BigInt) return {};
+    if (filter->kind == ExpressionKind::IsNull && filter->children.size() == 1) {
+        result.includes_null = true;
+    } else if (filter->kind == ExpressionKind::IsNotNull && filter->children.size() == 1) {
+        result.intervals.emplace_back(min, max);
+    } else if (filter->kind == ExpressionKind::Scalar && filter->name == "in" && filter->children.size() > 1) {
+        for (auto it = std::next(filter->children.begin()); it != filter->children.end(); ++it) {
+            if ((*it)->kind == ExpressionKind::Null) continue;
+            const auto key = bigint_literal(*it);
+            if (!key) return {};
+            result.intervals.emplace_back(*key, *key);
+        }
+        std::sort(result.intervals.begin(), result.intervals.end());
+        result.intervals.erase(std::unique(result.intervals.begin(), result.intervals.end()), result.intervals.end());
+    } else return {};
+    return std::make_pair(column, std::move(result));
+}
+
+using ScanColumn = std::pair<std::string, uint32_t>;
+using EqualScanColumns = std::map<ScanColumn, std::set<ScanColumn>>;
+
+void propagate_scan_domains(ScanDomains &domains, const EqualScanColumns &equalities) {
+    std::set<ScanColumn> visited;
+    // Bound the additional interval copies when a large domain has many peers.
+    size_t remaining_intervals = 100000;
+    for (const auto &entry : equalities) {
+        const auto &start = entry.first;
+        if (!visited.insert(start).second) continue;
+        std::vector<ScanColumn> component{start};
+        std::optional<PartitionDomain> inferred;
+        for (size_t i = 0; i < component.size(); ++i) {
+            const auto &[source, field] = component[i];
+            const auto source_domains = domains.find(source);
+            if (source_domains != domains.end()) {
+                const auto domain = source_domains->second.find(field);
+                if (domain != source_domains->second.end())
+                    inferred = inferred ? intersect_domains(*inferred, domain->second) : domain->second;
+            }
+            for (const auto &peer : equalities.at(component[i])) {
+                if (visited.insert(peer).second) component.push_back(peer);
+            }
+        }
+        if (!inferred || inferred->intervals.size() > remaining_intervals / component.size()) continue;
+        remaining_intervals -= inferred->intervals.size() * component.size();
+        // Every qualifying row must match all ordinary equality predicates.
+        inferred->includes_null = false;
+        for (const auto &[source, field] : component) domains[source].insert_or_assign(field, *inferred);
+    }
+}
+
+ScanDomains scan_partition_domains(const cspark::NativeQuery &plan, bool propagate_join_keys) {
     using namespace cspark;
-    std::map<std::string, IcebergPartitionKeys> result;
     const auto *relations = bound_relations(plan);
-    if (!relations || plan.native_blocks.size() != 1 || plan.native_root != 1) return result;
+    if (!relations || plan.native_blocks.size() != 1 || plan.native_root != 1) return {};
     const auto &block = plan.native_blocks.front();
     if (block.kind != NativeQueryKind::Select || !block.subqueries.empty() ||
         std::any_of(block.joins.begin(), block.joins.end(), [](const auto &join) {
             return join.kind != NativeJoinKind::Inner;
-        })) return result;
+        })) return {};
     std::map<std::string, size_t> occurrences;
     for (const auto &relation : *relations) ++occurrences[relation.table];
     std::map<uint32_t, size_t> inputs;
     for (const auto &input : block.inputs) if (input.source) ++inputs[input.source];
-    const auto collect = [&](const auto &self, const Expression &filter) -> void {
-        if (filter && filter->kind == ExpressionKind::And) {
-            for (const auto &child : filter->children) self(self, child);
-            return;
-        }
-        const auto equality = bigint_equality(filter);
-        if (!equality) return;
-        const auto &[column, value] = *equality;
-        if (column->relation_id == 0 || column->relation_id > block.inputs.size()) return;
+    const auto resolve_column = [&](const Expression &column) -> std::optional<ScanColumn> {
+        if (column->kind != ExpressionKind::Column || column->type.kind != TypeKind::BigInt ||
+            column->relation_id == 0 || column->relation_id > block.inputs.size()) return {};
         const auto &input = block.inputs[column->relation_id - 1];
         if (input.kind != NativeQueryInputKind::Existing || input.query || input.source == 0 ||
-            input.source > relations->size() || inputs.at(input.source) != 1) return;
+            input.source > relations->size() || inputs.at(input.source) != 1) return {};
         const auto &relation = relations->at(input.source - 1);
         // Fixed descriptors are shared per registered name. An occurrence-local
         // predicate must never narrow another occurrence of the same table.
-        if (!relation.definition.snapshot || occurrences.at(relation.table) != 1) return;
+        if (occurrences.at(relation.table) != 1) return {};
         for (const auto &field : relation.definition.schema)
             if (field.id == column->column_id && field.name == column->name && field.type == column->type)
-                result[relation.table].try_emplace(field.id, std::set<int64_t>{value});
+                return ScanColumn{relation.table, field.id};
+        return {};
     };
-    collect(collect, block.filter);
-    for (const auto &join : block.joins) collect(collect, join.condition);
+    EqualScanColumns equalities;
+    const auto collect = [&](const auto &self, const Expression &filter, bool conjunctive) -> ScanDomains {
+        if (!filter) return {};
+        if (filter->kind == ExpressionKind::And) {
+            ScanDomains result;
+            for (const auto &child : filter->children) intersect_scan_domains(result, self(self, child, conjunctive));
+            return result;
+        }
+        if (filter->kind == ExpressionKind::Or && !filter->children.empty()) {
+            auto result = self(self, filter->children.front(), false);
+            for (auto it = std::next(filter->children.begin()); it != filter->children.end() && !result.empty(); ++it)
+                result = union_scan_domains(result, self(self, *it, false));
+            return result;
+        }
+        if (propagate_join_keys && conjunctive && filter->kind == ExpressionKind::Compare && filter->name == "=" &&
+            filter->children.size() == 2) {
+            const auto left = resolve_column(filter->children[0]);
+            const auto right = resolve_column(filter->children[1]);
+            if (left && right && left->first != right->first) {
+                equalities[*left].insert(*right);
+                equalities[*right].insert(*left);
+                return {};
+            }
+        }
+        auto match = partition_domain(filter);
+        if (!match) return {};
+        const auto column = resolve_column(match->first);
+        if (!column) return {};
+        ScanDomains result;
+        result[column->first].emplace(column->second, std::move(match->second));
+        return result;
+    };
+    auto result = collect(collect, block.filter, true);
+    for (const auto &join : block.joins) intersect_scan_domains(result, collect(collect, join.condition, true));
+    if (!result.empty()) propagate_scan_domains(result, equalities);
     return result;
 }
 
@@ -302,7 +469,7 @@ bool run_cluster_cli(int argc,char **argv) {
         cspark::TableCatalog tables;std::map<std::string,std::string> catalog_tables,managed_namespaces;
         std::map<std::string,std::vector<std::string>> object_tables;
         std::optional<cspark::Endpoint> catalog_endpoint;bool iceberg_metadata=false, master_iceberg_scan=false;
-        bool iceberg_partition_pruning=true;
+        bool iceberg_partition_pruning=true, iceberg_join_partition_pruning=true;
         std::set<std::string> internal_tables;fs::path internal_warehouse;
         fs::path extensions=".deps/duckdb_extensions";cspark::QueryConsumptionOptions consumption;std::set<std::string> roles;
         AutoRewriteConfig auto_rewrite;
@@ -412,6 +579,10 @@ bool run_cluster_cli(int argc,char **argv) {
             else if(option=="--iceberg-partition-pruning") {
                 require(value=="on" || value=="off","--iceberg-partition-pruning requires on|off");
                 iceberg_partition_pruning=value=="on";
+            }
+            else if(option=="--iceberg-join-partition-pruning") {
+                require(value=="on" || value=="off","--iceberg-join-partition-pruning requires on|off");
+                iceberg_join_partition_pruning=value=="on";
             }
             else if(option=="--internal-warehouse")internal_warehouse=fs::absolute(value).lexically_normal();
             else if(option=="--extensions")extensions=fs::absolute(value);
@@ -555,7 +726,7 @@ bool run_cluster_cli(int argc,char **argv) {
         enum class SourceAccess { Describe, Read };
         const auto resolve=[tables,catalog_tables,catalog_endpoint,extensions,iceberg_metadata,internal_tables,managed_target](const std::string &name,const std::optional<cspark::SourceSnapshot> &snapshot,SourceAccess access,const std::shared_ptr<cspark::MetadataReadScope> &scope = {},
             std::optional<cspark::MetadataIntegerEquality> equality = {}, bool snapshot_only = false,
-            const cspark::IcebergPartitionKeys &partitions = {}, cspark::PartitionFileSelectors *selectors = nullptr) {
+            const cspark::IcebergPartitionDomains &partitions = {}, cspark::PartitionFileSelectors *selectors = nullptr) {
             const auto revision=snapshot?std::optional<int64_t>(snapshot->catalog_revision):std::nullopt;
             const auto local=tables.find(name);
             if(local!=tables.end()){require(!revision,"local source cannot have Catalog revision");return local->second;}
@@ -634,14 +805,14 @@ bool run_cluster_cli(int argc,char **argv) {
         std::vector<cspark::ClusterCatalogSource> source_catalogs;
         if(iceberg_metadata)for(const auto &entry:catalog_tables)
             source_catalogs.push_back({entry.first,catalog_endpoint->str(),entry.second});
-        const auto fixed_sources = [resolve,authorize,iceberg_partition_pruning](const cspark::NativeQuery &plan,const std::string &principal,SourceAccess access,const cspark::PlanningCheck &check_cancelled = {},const std::shared_ptr<cspark::MetadataReadScope> &scope = {},
+        const auto fixed_sources = [resolve,authorize,iceberg_partition_pruning,iceberg_join_partition_pruning](const cspark::NativeQuery &plan,const std::string &principal,SourceAccess access,const cspark::PlanningCheck &check_cancelled = {},const std::shared_ptr<cspark::MetadataReadScope> &scope = {},
             std::optional<cspark::MetadataIntegerEquality> delete_equality = {}, bool master_scan = false, cspark::PartitionFileSelectors *selectors = nullptr) {
                 if(check_cancelled)check_cancelled();
                 authorize(principal);
                 auto equality = delete_equality;
-                const auto per_source = master_scan && iceberg_partition_pruning ? scan_equalities(plan) :
-                    std::map<std::string, cspark::IcebergPartitionKeys>{};
-                const cspark::IcebergPartitionKeys no_partitions;
+                const auto per_source = master_scan && iceberg_partition_pruning ? scan_partition_domains(plan,iceberg_join_partition_pruning) :
+                    ScanDomains{};
+                const cspark::IcebergPartitionDomains no_partitions;
                 const auto *relations = cspark::bound_relations(plan);
                 if (!master_scan && !equality && access == SourceAccess::Read && relations && relations->size() == 1 &&
                     plan.native_blocks.size() == 1 && plan.native_root == 1) {

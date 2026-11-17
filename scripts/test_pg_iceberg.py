@@ -432,6 +432,10 @@ def main():
             coordinator_args += ['--aqe', 'on', '--task-timeout-ms', '300000', '--admission-timeout-ms', '300000']
         if pruning_suite:
             coordinator_args += ['--iceberg-partition-pruning', experiment['mode']]
+        master_scan_contract = master_scan and not tpcds_nightly and not benchmark_source
+        if master_scan_contract:
+            # Isolate static pruning from broadcast file pruning in the on/off comparison.
+            coordinator_args += ['--join-strategy', 'shuffle']
         if master_scan:
             coordinator_args += ['--managed-iceberg-scan', 'master', '--extensions', master_scan]
             if not benchmark_source and not tpcds_nightly:
@@ -468,7 +472,7 @@ def main():
         if tpcds_nightly or benchmark_source:
             worker_env['CSPARK_WORKER_THREADS'] = '2'
             worker_env.update(CSPARK_WORKER_SLOTS='2', CSPARK_WORKER_MEMORY_BYTES=str(3 * 1024**3))
-        if benchmark_source or pruning_suite:
+        if benchmark_source or pruning_suite or master_scan_contract:
             worker_env['CSPARK_QUERY_TRACE'] = '1'
         for n in range(1 if small_case or (tpcds_partition and not tpcds_nightly) else 2):
             worker, worker_endpoint = start([binary, 'join-worker', master_ep, '127.0.0.1:0', root / f'worker-{n}'],
@@ -490,7 +494,7 @@ def main():
         client = TaggedClient(sockets / '.s.PGSQL.55442')
         client.socket.settimeout(30)
         if master_scan and not tpcds_nightly:
-            from metadata_master_scan_cases import exercise, load_daily, q55, q55_daily, run_daily
+            from metadata_master_scan_cases import exercise, join_partition_cases, load_daily, q55, q55_daily, run_daily
             if daily_source:
                 def bind(name, schema_name, source_name):
                     run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'bind', frontend,
@@ -523,6 +527,28 @@ def main():
                     q55(root, benchmark_source, benchmark_dataset, client, query, reads_drained, location, faults)
             else:
                 exercise(root, endpoint, new_ddl_client, query, reads_drained, location, object_path, faults)
+                query('CREATE TABLE prune.keys (k BIGINT)')
+                query('INSERT INTO prune.keys SELECT user_id FROM business.input')
+                events_metadata = location('events')
+                join_partition_cases(root, next(root.glob('coordinator-*.log')), query,
+                                     reads_drained, events_metadata, enabled=True)
+                client.close()
+                client = None
+                for worker in workers:
+                    worker.terminate()
+                    worker.wait(timeout=10)
+                master.terminate()
+                master.wait(timeout=10)
+                coordinator_args[2] = master_ep
+                master, _ = start(coordinator_args + ['--iceberg-join-partition-pruning', 'off'],
+                                  'coordinator', dict(child_env, CSPARK_QUERY_TRACE='1'))
+                coordinator_log = Path(logs[-1].name)
+                for n in range(len(workers)):
+                    start([binary, 'join-worker', master_ep, '127.0.0.1:0', root / f'worker-pruning-off-{n}'],
+                          'worker', worker_env)
+                client = new_ddl_client()
+                assert location('events') == events_metadata
+                join_partition_cases(root, coordinator_log, query, reads_drained, events_metadata, enabled=False)
             return
         if tpcds_nightly:
             client.socket.settimeout(360)

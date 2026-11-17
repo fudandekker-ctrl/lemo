@@ -1,4 +1,5 @@
 """Verify that Master enumerates the exact snapshot protected by its read lease."""
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import hashlib
@@ -96,24 +97,91 @@ def partition_cases(root, query):
     query('INSERT INTO prune.events SELECT -1::bigint,user_id FROM business.input WHERE user_id = 1')
     query('INSERT INTO prune.events SELECT user_id,user_id FROM business.input WHERE user_id = 2 OR user_id IS NULL')
     log, = root.glob('coordinator-*.log')
+    # Counts, selected files, whether a domain was applied, and whether a
+    # complete manifest must also be skipped for this fixture.
     cases = [
-        ('SELECT count(*) FROM prune.events WHERE part_key = -1', 1, 1, True),
-        ('SELECT count(*) FROM prune.events WHERE part_key = -10', 0, 0, True),
-        ('SELECT count(*) FROM prune.events WHERE part_key = -1 OR part_key IS NULL', 2, 3, False),
-        ('SELECT count(*) FROM prune.events WHERE v = 1', 1, 3, False),
-        ('SELECT count(*) FROM prune.events p JOIN business.input i ON p.v=i.user_id AND p.part_key = -1', 1, 1, True),
-        ('SELECT count(*) FROM prune.events a CROSS JOIN prune.events b WHERE a.part_key = -1', 3, 3, False),
-        ('SELECT count(*) FROM business.input i LEFT JOIN prune.events p ON p.v=i.user_id AND p.part_key = -1', 3, 3, False),
+        ('SELECT count(*) FROM prune.events WHERE part_key = -1', 1, 1, True, True),
+        ('SELECT count(*) FROM prune.events WHERE part_key = -10', 0, 0, True, True),
+        ('SELECT count(*) FROM prune.events WHERE -2 < part_key AND part_key < 2', 1, 1, True, True),
+        ('SELECT count(*) FROM prune.events WHERE part_key BETWEEN -1 AND 2', 2, 2, True, False),
+        ('SELECT count(*) FROM prune.events WHERE part_key IN (-1, -1, 99, NULL)', 1, 1, True, True),
+        ('SELECT count(*) FROM prune.events WHERE part_key IS NULL', 1, 1, True, True),
+        ('SELECT count(*) FROM prune.events WHERE part_key IS NOT NULL', 2, 2, True, False),
+        ('SELECT count(*) FROM prune.events WHERE part_key = -1 AND part_key = 2', 0, 0, True, True),
+        ('SELECT count(*) FROM prune.events WHERE part_key > 9223372036854775807', 0, 0, True, True),
+        ("SELECT count(*) FROM prune.events WHERE part_key < '-9223372036854775808'::bigint", 0, 0, True, True),
+        ('SELECT count(*) FROM prune.events WHERE part_key = -1 OR part_key IS NULL', 2, 2, True, False),
+        ('SELECT count(*) FROM prune.events WHERE (part_key = -1 AND v = 9) OR (part_key = 2 AND v = 2)',
+         1, 2, True, False),
+        ('SELECT count(*) FROM prune.events WHERE part_key = -1 OR v = 2', 2, 3, False, False),
+        ('SELECT count(*) FROM prune.events WHERE v = 1', 1, 3, False, False),
+        ('SELECT count(*) FROM prune.events p JOIN business.input i ON p.v=i.user_id AND p.part_key = -1',
+         1, 1, True, True),
+        ('SELECT count(*) FROM prune.events a CROSS JOIN prune.events b WHERE a.part_key = -1',
+         3, 3, False, False),
+        ('SELECT count(*) FROM business.input i LEFT JOIN prune.events p ON p.v=i.user_id AND p.part_key = -1',
+         3, 3, False, False),
     ]
-    for sql, count, selected, applied in cases:
+    for sql, count, selected, applied, skips_manifest in cases:
         offset = log.stat().st_size
         assert query(sql) == [[str(count)]], sql
         events = [event for event in trace_events(log, offset)
                   if event.get('event') == 'iceberg_partition_pruning' and event['source'] == 'managed:prune:events']
         assert events and all(event['files_selected'] == selected and event['applied'] == applied
                               for event in events), (sql, events)
-        if applied:
+        if skips_manifest:
             assert all(event['manifests_read'] < event['manifest_count'] for event in events), (sql, events)
+
+
+def join_partition_cases(root, log, query, reads_drained, metadata_uri, enabled):
+    join = 'SELECT p.part_key, p.v FROM prune.events p JOIN business.input i ON '
+    keys = 'p.part_key = i.user_id'
+    range_queries = (
+        join + keys + ' WHERE i.user_id BETWEEN 2 AND 4',
+        'SELECT p.part_key, p.v FROM prune.events p, business.input i WHERE '
+        + keys + ' AND i.user_id BETWEEN 2 AND 4',
+    )
+    cases = [
+        (sql, [['2', '2']], 1, 3, False) for sql in range_queries
+    ] + [
+        (join + keys + ' WHERE i.user_id IS NULL', [], 0, 3, False),
+        (join + keys + ' WHERE i.user_id = 2 AND p.part_key IN (-1, 2)', [['2', '2']], 1, 2, True),
+        (join + keys + ' AND i.user_id = 2', [['2', '2']], 1, 3, False),
+        ('SELECT p.part_key, p.v FROM prune.events p JOIN prune.keys d ON p.part_key = d.k '
+         'JOIN business.input i ON d.k = i.user_id WHERE i.user_id = 2', [['2', '2']], 1, 3, False),
+        ('SELECT p.part_key, p.v FROM prune.events p JOIN prune.keys d ON p.part_key = d.k '
+         'CROSS JOIN business.input i WHERE d.k = i.user_id AND i.user_id = 2', [['2', '2']], 1, 3, False),
+        (join + keys + ' OR p.v = i.user_id WHERE i.user_id = 1', [['-1', '1']], 3, 3, False),
+        ('SELECT p.part_key, p.v FROM prune.events p, business.input i WHERE (' + keys +
+         ' OR p.v = i.user_id) AND i.user_id = 1', [['-1', '1']], 3, 3, False),
+        (join + 'p.part_key = i.user_id::integer WHERE i.user_id = 2', [['2', '2']], 3, 3, False),
+        (join + 'p.part_key IS NOT DISTINCT FROM i.user_id WHERE i.user_id IS NULL', [[None, None]], 3, 3, False),
+        ('SELECT p.part_key, p.v FROM prune.events p LEFT JOIN business.input i ON '
+         'p.part_key = i.user_id AND i.user_id = 2', [['-1', '1'], ['2', '2'], [None, None]], 3, 3, False),
+        ('SELECT p.part_key, p.v FROM prune.events p LEFT JOIN business.input i ON ' + keys +
+         ' WHERE i.user_id = 2', [['2', '2']], 3, 3, False),
+    ]
+    table = StaticTable.from_metadata(metadata_uri)
+    paths = {task.file.file_path.removeprefix('file://'): task.file.partition[0]
+             for task in table.scan().plan_files()}
+    worker_logs = list(root.glob('worker-*.log'))
+    for sql, expected, on_files, off_files, direct in cases:
+        offset = log.stat().st_size
+        worker_offsets = {path: path.stat().st_size for path in worker_logs}
+        assert Counter(map(tuple, query(sql))) == Counter(map(tuple, expected)), sql
+        reads_drained()
+        events = [event for event in trace_events(log, offset)
+                  if event.get('event') == 'iceberg_partition_pruning' and event['source'] == 'managed:prune:events']
+        selected = on_files if enabled else off_files
+        assert events and all(event['files_selected'] == selected and
+                              event['applied'] == (direct or (enabled and on_files < off_files))
+                              for event in events), (sql, enabled, events)
+        if sql in range_queries:
+            observed = {event['path'].removeprefix('file://')
+                        for path, pos in worker_offsets.items() for event in trace_events(path, pos)
+                        if event.get('event') == 'managed_parquet_footer'}
+            expected_paths = {path for path, key in paths.items() if not enabled or key == 2}
+            assert observed.intersection(paths) == expected_paths, (sql, enabled, observed, expected_paths)
 
 
 def q55(root, previous, dataset, client, query, reads_drained, location, faults):

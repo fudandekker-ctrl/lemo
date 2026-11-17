@@ -10,7 +10,7 @@
 
 Master 可通过 `--managed-iceberg-scan master --extensions <扩展目录>` 为受管表的普通只读扫描请求 `snapshot_only`。Metastore 固定快照并返回事务身份、目录表身份、元信息 URI、revision、快照 ID、Schema 和 `pinned_iceberg_uuid`。Master 读取该版本的 manifest list 和 manifest，把其中的文件路径及字节数交给现有 Split 打包。HDFS 模式要求 Master 能通过配置的 HDFS FileIO 读取这些元信息文件。扩展目录须包含 Avro 扩展。
 
-默认 `--managed-iceberg-scan metadata` 由 Metastore 返回文件列表。Master 规划模式支持[静态等值及广播分区裁剪](scan-planning.md#受管-iceberg-分区裁剪)。写入和文件重写由 Metastore 选文件。旧服务返回的文件列表仍可使用，空表的 snapshot-only 回执也包含 `pinned_iceberg_uuid`。读事务持有期间覆盖 Master 规划及 Worker 执行。 Master 枚举达到元信息、manifest 或文件预算时，重放同一个读事务获取 Metastore 文件列表，校验返回的快照和 Schema，沿保守路径执行。
+默认 `--managed-iceberg-scan metadata` 由 Metastore 返回文件列表。Master 规划模式支持[静态谓词及广播分区裁剪](scan-planning.md#受管-iceberg-分区裁剪)。写入和文件重写由 Metastore 选文件。旧服务返回的文件列表仍可使用，空表的 snapshot-only 回执也包含 `pinned_iceberg_uuid`。读事务持有期间覆盖 Master 规划及 Worker 执行。 Master 枚举达到元信息、manifest 或文件预算时，重放同一个读事务获取 Metastore 文件列表，校验返回的快照和 Schema，沿保守路径执行。
 
 ## 类型化服务接口
 
