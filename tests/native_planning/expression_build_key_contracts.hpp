@@ -467,6 +467,106 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
     for (const auto &scenario : full_cases) verify_aggregate_key(scenario, "sum", true);
     for (const std::string function : {"min", "max"})
         verify_aggregate_key({"safe", extrema_file, timestamp_keys, false, true, 4}, function, true);
+    const auto direct_dates = root / "full-direct-date.parquet";
+    const auto direct_wide_dates = root / "full-direct-date-wide.parquet";
+    const auto direct_timestamps = root / "full-direct-timestamp.parquet";
+    const auto direct_empty = root / "full-direct-timestamp-empty.parquet";
+    write(direct_dates, "SELECT k,v,row_number() OVER () AS n FROM (VALUES "
+        "(DATE '2024-02-28',DATE '2024-02-29'),(DATE '2024-02-28',DATE '2024-02-29'),(NULL,NULL)) t(k,v)");
+    write(direct_wide_dates, "SELECT DATE '1000000-01-01' k, DATE '2024-02-29' v,1::BIGINT n");
+    write(direct_timestamps, "SELECT k,v,row_number() OVER () AS n FROM (VALUES "
+        "(TIMESTAMP '2024-02-28',TIMESTAMP '2024-02-29'),(TIMESTAMP '2024-03-01',TIMESTAMP '2024-03-02'),(NULL,NULL)) t(k,v)");
+    write(direct_empty, "SELECT NULL::TIMESTAMP k,NULL::TIMESTAMP v,1::BIGINT n WHERE false");
+    struct DirectFullCase {
+        std::string name;
+        fs::path probe, build;
+        std::string extra;
+        size_t hash_keys;
+        bool missing = false;
+        bool error = false;
+    };
+    const std::vector<DirectFullCase> direct_cases{
+        {"direct", direct_dates, direct_timestamps, "", 1},
+        {"composite", direct_dates, direct_timestamps, "=", 2},
+        {"safe_residual", direct_dates, direct_timestamps, "safe", 1},
+        {"fallible_residual", direct_dates, direct_timestamps, "<", 0},
+        {"partial_proof", direct_dates, direct_timestamps, "=", 0, true},
+        {"wide", direct_wide_dates, direct_timestamps, "", 0, false, true},
+        {"wide_empty", direct_wide_dates, direct_empty, "", 0},
+        {"safe_empty", direct_dates, direct_empty, "", 1},
+    };
+    for (const auto &scenario : direct_cases) {
+        const auto name = "full_date_" + scenario.name;
+        TableCatalog tables{{"l", discover_parquet_table({scenario.probe})},
+                            {"r", discover_parquet_table({scenario.build})}};
+        if (scenario.missing) tables.at("l").statistics->columns.erase(2);
+        auto q = test::scan_query_fixture("l", tables.at("l"));
+        auto &block = q.native_blocks.front();
+        const auto &right_schema = tables.at("r").schema;
+        q.relational->relations.push_back({2, "r", "r", TableDefinition({}, right_schema)});
+        block.inputs.push_back({2, 0, "r", right_schema});
+        block.joins.push_back({2, 0, 0, NativeJoinKind::Inner, {}});
+        block.join_root = 3;
+        const auto lk = test::query_column(q, 1, "k"), rk = test::query_column(q, 2, "k");
+        const auto lv = test::query_column(q, 1, "v"), rv = test::query_column(q, 2, "v");
+        const auto cmp = [](const std::string &op, const Expression &lhs, const Expression &rhs) {
+            BoundExpression value{ExpressionKind::Compare, {TypeKind::Boolean}, true};
+            value.name = op;
+            value.children = {lhs, rhs};
+            return std::make_shared<const BoundExpression>(std::move(value));
+        };
+        auto predicate = cmp("=", lk, rk);
+        std::string extra;
+        if (scenario.extra == "safe") {
+            predicate = boolean_expression(ExpressionKind::And, {
+                predicate, cmp("<", test::query_column(q, 1, "n"), test::query_column(q, 2, "n"))});
+            extra = " AND l.n<r.n";
+        } else if (!scenario.extra.empty()) {
+            predicate = boolean_expression(ExpressionKind::And, {predicate, cmp(scenario.extra, lv, rv)});
+            extra = " AND l.v" + scenario.extra + "r.v";
+        }
+        block.joins.push_back({0, 1, 2, NativeJoinKind::Full, predicate});
+        test::query_outputs(q, {{"lk", lk}, {"lv", lv}, {"rk", rk}, {"rv", rv}});
+        PhysicalBuildOptions build;
+        build.buckets = 3;
+        build.optimizer = options.optimizer;
+        const auto built = build_native_physical_query(q, tables, build);
+        size_t keys = 0;
+        bool single = false;
+        for (const auto &entry : built.plan.plan().nodes()) {
+            single |= entry.second->kind() == p::PhysicalNodeKind::SingleJoin;
+            if (entry.second->kind() == p::PhysicalNodeKind::HashPartitionedJoin)
+                keys = dynamic_cast<const p::HashPartitionedJoinNode &>(*entry.second).parameters().keys.size();
+        }
+        check(keys == scenario.hash_keys && single == (keys == 0), name + ": unexpected FULL Join plan");
+        const auto plan = expand_native_execution_regions_for_validation(compile_native_query(q, tables, 3, options));
+        const auto tasks = plan.stages.back().tasks.size();
+        check(tasks == (keys ? 3 : 1), name + ": unexpected FULL Join task count");
+        const auto sql = "SELECT l.k AS lk,l.v AS lv,r.k AS rk,r.v AS rv FROM read_parquet(" +
+            sql_string(scenario.probe.string()) + ") l FULL JOIN read_parquet(" +
+            sql_string(scenario.build.string()) + ") r ON l.k=r.k" + extra;
+        const auto schema = rows(db, "DESCRIBE " + sql);
+        const auto &columns = built.plan.plan().result().columns;
+        check(columns.size() == schema.size(), name + ": wrong output width");
+        for (size_t i = 0; i < columns.size(); ++i)
+            check(columns[i].type.ToString() == schema[i][1], name + ": wrong output type");
+        using RowBag = decltype(rows(db, sql));
+        const auto capture = [&](auto run) -> std::optional<RowBag> {
+            try {
+                auto result = run();
+                std::sort(result.begin(), result.end());
+                return result;
+            } catch (const std::exception &error) {
+                if (std::string(error.what()).find("can't be cast") == std::string::npos) throw;
+                return std::nullopt;
+            }
+        };
+        const auto expected = capture([&] { return rows(db, sql); });
+        const auto actual = capture([&] { return execute(q, tables, options); });
+        check(expected.has_value() == !scenario.error && actual == expected, name + ": DuckDB result or error differs");
+        std::cout << name << " hash_keys=" << keys << " tasks=" << tasks
+                  << " output=" << (actual ? std::to_string(actual->size()) : "conversion error") << std::endl;
+    }
     db.query("PRAGMA enable_optimizer");
     std::cout<<"PASS expression build keys, NULL/duplicates, empty-side errors, LIMIT0 and probe/Outer guards"<<std::endl;
 }

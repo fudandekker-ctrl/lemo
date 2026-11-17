@@ -1512,7 +1512,7 @@ struct NativePlanningSession::Impl {
             }
             node = node->children.front().get();
         }
-        if ((date && !aggregate_key) || node->type != K::LOGICAL_GET || !node->children.empty()) return false;
+        if (node->type != K::LOGICAL_GET || !node->children.empty()) return false;
         const auto bindings = node->GetColumnBindings();
         if (std::find(bindings.begin(), bindings.end(), binding) == bindings.end()) return false;
         const auto &get = node->Cast<d::LogicalGet>();
@@ -1607,9 +1607,7 @@ struct NativePlanningSession::Impl {
             auto &join=op->Cast<d::LogicalComparisonJoin>();
             const auto visible=op->GetColumnBindings(); const auto visible_types=op->types;
             std::vector<std::vector<d::unique_ptr<d::Expression> *>> join_keys(2);
-            const bool proven_full_key = join.join_type == d::JoinType::OUTER && join.conditions.size() == 1 &&
-                join.conditions.front().IsComparison() &&
-                join.conditions.front().GetComparisonType() == d::ExpressionType::COMPARE_EQUAL &&
+            bool proven_full_key = join.join_type == d::JoinType::OUTER &&
                 join_strategy != JoinStrategy::BroadcastRight;
             const auto local_key=[&](const d::Expression &expression,d::LogicalOperator &child,
                                     bool eager_native_build_key) {
@@ -1626,6 +1624,23 @@ struct NativePlanningSession::Impl {
                 });
                 return local && referenced;
             };
+            if (proven_full_key) {
+                // A newly partitioned FULL Join can have an empty build in
+                // individual buckets. Do not leave fallible comparisons in
+                // the native Join when adding a route based on a proof.
+                proven_full_key = std::all_of(join.conditions.begin(), join.conditions.end(), [&](const auto &condition) {
+                    if (!condition.IsComparison()) return false;
+                    const auto &left = condition.GetLHS();
+                    const auto &right = condition.GetRHS();
+                    if (!left.IsConsistent() || !right.IsConsistent() || left.IsVolatile() || right.IsVolatile() ||
+                        left.HasSubquery() || right.HasSubquery()) return false;
+                    if (!left.CanThrow() && !right.CanThrow()) return true;
+                    return condition.GetComparisonType() == d::ExpressionType::COMPARE_EQUAL &&
+                        left.GetReturnType().EqualsIncludingCollation(right.GetReturnType()) &&
+                        native_join_hash_type(left.GetReturnType(), true) &&
+                        local_key(left, *op->children[0], false) && local_key(right, *op->children[1], false);
+                });
+            }
             // Materialize every safe local equality in its existing order.
             // Residual predicates remain native; no expression CSE or predicate pushdown.
             for (auto &condition:join.conditions) {
@@ -1634,10 +1649,7 @@ struct NativePlanningSession::Impl {
                     (condition.GetComparisonType()!=d::ExpressionType::COMPARE_EQUAL &&
                      condition.GetComparisonType()!=d::ExpressionType::COMPARE_NOT_DISTINCT_FROM)) continue;
                 auto &left=condition.LeftReference(); auto &right=condition.RightReference();
-                // A proven FULL key is evaluated on both sides before Shuffle.
-                if ((proven_full_key && (left->CanThrow() || right->CanThrow()) &&
-                     (!left->IsConsistent() || !right->IsConsistent())) ||
-                    !left->GetReturnType().EqualsIncludingCollation(right->GetReturnType()) ||
+                if (!left->GetReturnType().EqualsIncludingCollation(right->GetReturnType()) ||
                     !native_join_hash_type(left->GetReturnType(),true) ||
                     !local_key(*left,*op->children[0],false) ||
                     // DuckDB v2.0.0 builds RHS keys before probing LHS. For an
