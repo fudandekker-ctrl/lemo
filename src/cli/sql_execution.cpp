@@ -88,6 +88,7 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
             .field("eligible_outputs",uint64_t(preparation.hash_reuse->retained_outputs.size()));
     });
     auto prepared = startup_phase("compile.physical_prepare",[&] { return physical::prepare_physical_plan(std::move(draft), preparation); });
+    build.session->validate_distributed_execution(prepared);
     if (!options.source_partition_bytes) throw physical::InvalidPhysicalPlan("zero source partition byte target");
     source_repartitioned = false;
     auto partitioned = startup_phase("compile.partitions",[&] { return physical::lower_physical_partitions(prepared, [&](const physical::FixedSource &source) {

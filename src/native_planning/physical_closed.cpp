@@ -1072,12 +1072,20 @@ p::OutputRef ClosedRegionBuilder::closed_subquery(d::LogicalOperator &op, p::Dra
         }
         return false;
     };
-    std::function<bool(d::LogicalOperator &)> has_fixed_input=[&](d::LogicalOperator &node) {
-        if(node.type==d::LogicalOperatorType::LOGICAL_GET && !native_generator_graph(node)) return true;
-        if(node.type==d::LogicalOperatorType::LOGICAL_CTE_REF && ctx_.has_shared(node.Cast<d::LogicalCTERef>().cte_index.index)) return true;
-        for(auto &child:node.children) if(has_fixed_input(*child)) return true;
-        return false;
-    };
+    std::function<bool(d::LogicalOperator &, std::set<uint64_t> *)> has_fixed_input =
+        [&](d::LogicalOperator &node, std::set<uint64_t> *followed_ctes) {
+            if (node.type == d::LogicalOperatorType::LOGICAL_GET && !native_generator_graph(node)) return true;
+            if (node.type == d::LogicalOperatorType::LOGICAL_CTE_REF) {
+                const auto index = node.Cast<d::LogicalCTERef>().cte_index.index;
+                if (ctx_.has_shared(index)) return true;
+                const auto owner = ctes.find(index);
+                return followed_ctes && owner != ctes.end() && followed_ctes->insert(index).second &&
+                    has_fixed_input(*owner->second, followed_ctes);
+            }
+            return std::any_of(node.children.begin(), node.children.end(), [&](const auto &child) {
+                return has_fixed_input(*child, followed_ctes);
+            });
+        };
     p::SubqueryMode mode = p::SubqueryMode::Scalar;
     bool has_mark = false;
     std::function<void(d::LogicalOperator &, std::vector<uint32_t>,bool,std::optional<size_t>,bool)> collect =
@@ -1117,13 +1125,20 @@ p::OutputRef ClosedRegionBuilder::closed_subquery(d::LogicalOperator &op, p::Dra
             const bool retained_demand=aggregate_demand_domain && contains_sensitive_aggregate_finalize(node);
             const bool eligible=!retained_state && !retained_compression && !retained_demand && !position.empty() &&
                 (!grouped_finalize_domain || selected_grouped_input) &&
-                (grouping ? input_domain : has_fixed_input(node));
+                (grouping ? input_domain : has_fixed_input(node, nullptr));
             // Finite demand still owns throwing/volatile expressions and guards.
             // Only pure Filter/Project inputs may cross that boundary; the full
             // descendant proof uses incomplete demand, never the parent's Limit.
-            const bool safe_evaluation_input=ctx_.closed_input_pushdown &&
-                (node.type==d::LogicalOperatorType::LOGICAL_FILTER ||
-                 node.type==d::LogicalOperatorType::LOGICAL_PROJECTION);
+            const auto join_type = node.type == d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN ?
+                node.Cast<d::LogicalComparisonJoin>().join_type :
+                node.type == d::LogicalOperatorType::LOGICAL_ANY_JOIN ?
+                    node.Cast<d::LogicalAnyJoin>().join_type : d::JoinType::INVALID;
+            const bool ordinary_join = node.type == d::LogicalOperatorType::LOGICAL_CROSS_PRODUCT ||
+                join_type == d::JoinType::INNER || join_type == d::JoinType::LEFT || join_type == d::JoinType::RIGHT ||
+                join_type == d::JoinType::OUTER || join_type == d::JoinType::SEMI || join_type == d::JoinType::ANTI;
+            const bool safe_evaluation_input = ordinary_join ||
+                (ctx_.closed_input_pushdown && (node.type == d::LogicalOperatorType::LOGICAL_FILTER ||
+                                               node.type == d::LogicalOperatorType::LOGICAL_PROJECTION));
             const bool subtree=selected_grouped_input ||
                 (!grouped_finalize_domain && (!evaluation_domain || safe_evaluation_input) &&
                  eligible && closed_input(node,grouping && full_demand));
@@ -1140,6 +1155,11 @@ p::OutputRef ClosedRegionBuilder::closed_subquery(d::LogicalOperator &op, p::Dra
                 auto proxy = ctx_.proxy(node);
                 leaves.push_back({std::move(position), producer, std::move(proxy),node.GetColumnBindings(),&node});
                 return;
+            }
+            if (evaluation_domain && ordinary_join) {
+                std::set<uint64_t> followed_ctes;
+                if (has_fixed_input(node, &followed_ctes))
+                    unavailable("JOIN has no safe distributed plan: finite evaluation would require a single join task");
             }
             bool child_domain=input_domain;
             bool child_demand=full_demand && consumes_all_rows(node.type);

@@ -307,24 +307,19 @@ std::vector<Scenario> make_pipeline_joins_scenarios(TableCatalog &tables, const 
             integer_expression(std::numeric_limits<int64_t>::max())),test::query_column(fallible_full,2,"k"));
     test::query_outputs(fallible_full,{{"lk",test::query_column(fallible_full,1,"k")},
         {"rk",test::query_column(fallible_full,2,"k")}});
-    const auto fallible_expected="SELECT l.k,r.k FROM "+left+" l FULL JOIN read_parquet("+
-        sql_string(fallible_empty_file.string())+") r ON l.k+9223372036854775807<r.k";
-    // Error activation must compare the same physical empty input, not a
-    // WHERE false substitute that the oracle can remove during optimization.
-    std::string fallible_error;
-    try{(void)rows(db,fallible_expected);}catch(const std::exception &error) {
-        check(std::string(error.what()).find("Overflow")!=std::string::npos,"unexpected empty-build oracle error");
-        fallible_error="Overflow";
-    }
-    scenarios.push_back({"full_fallible_empty_build",fallible_full,fallible_expected,false,{},fallible_error});
-    auto fallible_proof=build_native_physical_query(fallible_full,tables);
-    check(std::any_of(fallible_proof.plan.plan().nodes().begin(),fallible_proof.plan.plan().nodes().end(),[](const auto &entry) {
-        return entry.second->kind()==p::PhysicalNodeKind::SingleJoin;
-    }),"fallible Full Join lost its complete native evaluation domain");
+    const auto require_fallible_rejection = [&](const NativeQuery &query) {
+        bool rejected = false;
+        try { (void)build_native_physical_query(query, tables); }
+        catch (const physical::PhysicalCapabilityUnavailable &error) {
+            if (std::string(error.what()).find("FULL JOIN has no safe distributed plan") == std::string::npos) throw;
+            rejected = true;
+        }
+        check(rejected, "fallible FULL Join without a safe distributed plan must fail during planning");
+    };
+    require_fallible_rejection(fallible_full);
     auto fallible_nonempty=fallible_full;
     fallible_nonempty.relational->relations[1]=test::join_query_fixture(tables,"l","r").relational->relations[1];
-    scenarios.push_back({"full_fallible_nonempty_error",fallible_nonempty,
-        "SELECT l.k,r.k FROM "+left+" l FULL JOIN "+right+" r ON l.k+9223372036854775807<r.k",false,{},"Overflow"});
+    require_fallible_rejection(fallible_nonempty);
     // A right occurrence matched by one left partition must not be emitted as
     // unmatched by another. Repeated files and duplicate rows retain bag identity.
     const auto full_l1=root/"full-l1.parquet",full_l2=root/"full-l2.parquet",full_r=root/"full-r.parquet";

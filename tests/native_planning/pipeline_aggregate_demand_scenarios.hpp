@@ -175,6 +175,25 @@ std::vector<Scenario> make_pipeline_aggregate_demand_scenarios(TableCatalog &tab
                 check(result[i].type.ToString() == oracle[i][1], name + ": result type differs from DuckDB");
             NativePlanningOptions complete;
             complete.state_aggregates = false;
+            if (precision == 1) {
+                verify_aggregate_demand_contracts(mixed, tables, false);
+                bool rejected = false, oracle_overflow = false;
+                try {
+                    (void)compile_native_query(mixed, tables, 3, complete);
+                } catch (const physical::PhysicalCapabilityUnavailable &error) {
+                    rejected = std::string(error.what()).find("no safe distributed plan") != std::string::npos;
+                }
+                try {
+                    (void)rows(db, sql);
+                } catch (const std::exception &error) {
+                    oracle_overflow = std::string(error.what()).find(decimal) != std::string::npos;
+                }
+                check(rejected && oracle_overflow, name + ": unsafe closure was not rejected during planning");
+                mixed.native_blocks.back().has_slice = true;
+                mixed.native_blocks.back().limit = 0;
+                scenarios.push_back({name + "_unconsumed", std::move(mixed), sql + " LIMIT 0", false, complete});
+                continue;
+            }
             const auto plan = compile_native_query(mixed, tables, 3, complete);
             size_t keyed_tasks = 0;
             for (const auto &stage : plan.stages) {
@@ -183,45 +202,22 @@ std::vector<Scenario> make_pipeline_aggregate_demand_scenarios(TableCatalog &tab
                     keyed_tasks += stage.tasks.size();
             }
             std::cout << name << " keyed aggregate tasks=" << keyed_tasks << std::endl;
-            if (precision == 38 && keyed_tasks != 3) {
-                const auto logical = built.session->copy_logical_plan();
-                std::cout << logical.root->ToString();
-                const auto visit = [&](auto &self, duckdb::LogicalOperator &op) -> void {
-                    duckdb::LogicalOperatorVisitor::EnumerateExpressions(op, [](auto *expr) {
-                        std::cout << "expression " << (*expr)->ToString() << " type=" <<
-                            (*expr)->GetReturnType().ToString() << " throws=" << (*expr)->CanThrow() << '\n';
-                    });
-                    for (auto &child : op.children) self(self, *child);
+            check(keyed_tasks == 3, name + ": safe mixed aggregate did not partition by key");
+            const auto phased = compile_native_query(mixed, tables, 3);
+            check(std::any_of(phased.stages.begin(), phased.stages.end(), [](const auto &stage) {
+                if (stage.tasks.size() != 3) return false;
+                const auto fragment = plan_native_fragment(stage, stage.tasks.front());
+                const auto hashed = [](const auto &leaf) {
+                    return leaf.partitioning.scope == NativePartitionScope::HashAggregate;
                 };
-                visit(visit, *logical.root);
-            }
-            if (precision == 38)
-                check(keyed_tasks == 3, name + ": safe mixed aggregate did not partition by key");
-            else
-                verify_aggregate_demand_contracts(mixed, tables, false);
-            if (precision == 1) {
-                auto skipped = mixed;
-                skipped.native_blocks.back().has_slice = true;
-                skipped.native_blocks.back().limit = 0;
-                scenarios.push_back({name + "_unconsumed", std::move(skipped), sql + " LIMIT 0", false, complete});
-            } else {
-                const auto phased = compile_native_query(mixed, tables, 3);
-                check(std::any_of(phased.stages.begin(), phased.stages.end(), [](const auto &stage) {
-                    if (stage.tasks.size() != 3) return false;
-                    const auto fragment = plan_native_fragment(stage, stage.tasks.front());
-                    const auto hashed = [](const auto &leaf) {
-                        return leaf.partitioning.scope == NativePartitionScope::HashAggregate;
-                    };
-                    if (!is_native_region(fragment)) return hashed(fragment);
-                    const auto region = decode_native_region(fragment);
-                    return std::any_of(region.nodes.begin(), region.nodes.end(), [&](const auto &node) {
-                        return hashed(node.fragment);
-                    });
-                }), name + ": default plan lost keyed aggregation");
-                scenarios.push_back({name + "_default", mixed, sql});
-            }
-            scenarios.push_back({name, std::move(mixed), sql, false, complete, precision == 1 ? decimal : ""});
-
+                if (!is_native_region(fragment)) return hashed(fragment);
+                const auto region = decode_native_region(fragment);
+                return std::any_of(region.nodes.begin(), region.nodes.end(), [&](const auto &node) {
+                    return hashed(node.fragment);
+                });
+            }), name + ": default plan lost keyed aggregation");
+            scenarios.push_back({name + "_default", mixed, sql});
+            scenarios.push_back({name, std::move(mixed), sql, false, complete});
         }
     }
     // Exercise real source types, rather than casting the aggregate input in
@@ -399,9 +395,17 @@ std::vector<Scenario> make_pipeline_aggregate_demand_scenarios(TableCatalog &tab
     }
     auto demand_shared=aggregate_demand_query(tables,true,"r",38,true);
     verify_aggregate_demand_contracts(demand_shared,tables,true);
-    scenarios.push_back({"aggregate_demand_shared",demand_shared,
-        "WITH g AS MATERIALIZED (SELECT k,sum(v)::DECIMAL(38,0) total FROM "+left+
-            " GROUP BY k) SELECT a.k,a.total,b.total FROM g a JOIN g b ON a.k<b.k ORDER BY a.k,b.k LIMIT 3",true});
+    const auto shared_sql =
+        "WITH g AS MATERIALIZED (SELECT k,sum(v)::DECIMAL(38,0) total FROM " + left +
+        " GROUP BY k) SELECT a.k,a.total,b.total FROM g a JOIN g b ON a.k<b.k ORDER BY a.k,b.k LIMIT 3";
+    check(!rows(db, shared_sql).empty(), "DuckDB produced no rows for the shared demand fixture");
+    bool shared_rejected = false;
+    try {
+        (void)compile_native_query(demand_shared, tables, 3);
+    } catch (const physical::PhysicalCapabilityUnavailable &error) {
+        shared_rejected = std::string(error.what()).find("closed evaluation would execute GROUP BY") != std::string::npos;
+    }
+    check(shared_rejected, "shared demand silently executed GROUP BY in a single task");
     auto complete_shared=aggregate_demand_query(tables,true);
     auto &complete_reader=complete_shared.native_blocks.back();
     complete_reader.inputs.resize(1);

@@ -718,8 +718,9 @@ struct NativePlanningSession::Impl {
                 description.inputs[1-stream].domain = p::ConsumptionDomain::ReplicatedBuild;
                 node = std::make_unique<p::PartitionedNestedLoopJoinNode>(description,std::move(nested));
             } else if (spec.keys.empty()) {
-                for (auto &input : description.inputs) input.domain = p::ConsumptionDomain::Complete;
-                node = std::make_unique<p::SingleJoinNode>(description, p::SingleJoinSpec{spec.type, ref});
+                if (spec.type == p::JoinType::Full)
+                    unavailable("FULL JOIN has no safe distributed plan: unsupported comparison domain");
+                unavailable("JOIN has no safe distributed plan: unsupported comparison domain");
             } else if (join_strategy == JoinStrategy::BroadcastRight) {
                 p::BroadcastJoinSpec broadcast; broadcast.join = std::move(spec);
                 broadcast.build_port = description.inputs[1].port; broadcast.probe_port = description.inputs[0].port;
@@ -1137,22 +1138,24 @@ struct NativePlanningSession::Impl {
             }
             node = std::make_unique<p::WindowNode>(description, std::move(spec));
         } else {
-            p::SingleJoinSpec spec;
-            if (type == d::LogicalOperatorType::LOGICAL_CROSS_PRODUCT) spec.type = p::JoinType::Cross;
-            else { spec.type = physical_join_type(op.Cast<d::LogicalAnyJoin>().join_type); spec.predicate = ref; }
-            if(type==d::LogicalOperatorType::LOGICAL_ANY_JOIN && spec.type==p::JoinType::Full &&
-                !op.HasSideEffects() && !op.HasVolatileExpressions()) return partitioned_full_join(op,parents,draft,path);
+            const auto join_type = type == d::LogicalOperatorType::LOGICAL_CROSS_PRODUCT ?
+                p::JoinType::Cross : physical_join_type(op.Cast<d::LogicalAnyJoin>().join_type);
+            if (join_type == p::JoinType::Full) {
+                if (op.HasSideEffects() || op.HasVolatileExpressions())
+                    unavailable("FULL JOIN has no safe distributed plan: volatile or side-effecting condition");
+                return partitioned_full_join(op,parents,draft,path);
+            }
             const bool cross = type==d::LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
-            const bool allowed = cross || spec.type==p::JoinType::Inner || spec.type==p::JoinType::Left ||
-                spec.type==p::JoinType::Right || spec.type==p::JoinType::LeftSemi || spec.type==p::JoinType::LeftAnti;
-            if(allowed && !op.HasSideEffects() && !op.HasVolatileExpressions()) {
-                p::PartitionedNestedLoopJoinSpec nested; nested.type=spec.type; nested.predicate=ref;
-                const size_t stream=spec.type==p::JoinType::Right ? 1 : 0;
-                nested.stream_port=description.inputs[stream].port;nested.replicated_port=description.inputs[1-stream].port;
-                description.inputs[stream].domain=p::ConsumptionDomain::PerPartition;
-                description.inputs[1-stream].domain=p::ConsumptionDomain::ReplicatedBuild;
-                node=std::make_unique<p::PartitionedNestedLoopJoinNode>(description,nested);
-            }else node = std::make_unique<p::SingleJoinNode>(description, std::move(spec));
+            const bool allowed = cross || join_type==p::JoinType::Inner || join_type==p::JoinType::Left ||
+                join_type==p::JoinType::Right || join_type==p::JoinType::LeftSemi || join_type==p::JoinType::LeftAnti;
+            if (!allowed || op.HasSideEffects() || op.HasVolatileExpressions())
+                unavailable("JOIN has no safe distributed plan: unsupported or volatile join domain");
+            p::PartitionedNestedLoopJoinSpec nested; nested.type=join_type; nested.predicate=ref;
+            const size_t stream=join_type==p::JoinType::Right ? 1 : 0;
+            nested.stream_port=description.inputs[stream].port;nested.replicated_port=description.inputs[1-stream].port;
+            description.inputs[stream].domain=p::ConsumptionDomain::PerPartition;
+            description.inputs[1-stream].domain=p::ConsumptionDomain::ReplicatedBuild;
+            node=std::make_unique<p::PartitionedNestedLoopJoinNode>(description,nested);
         }
         cut_region(op, description, path); freeze_computation(*node);
         draft.add_node(std::move(node)); return result;
@@ -1442,14 +1445,14 @@ struct NativePlanningSession::Impl {
         const auto &source_type = operand.GetReturnType();
         const auto &target_type = expression.GetReturnType();
         const bool decimal = source_type.id() == d::LogicalTypeId::DECIMAL &&
-            target_type.id() == d::LogicalTypeId::DECIMAL &&
-            d::DecimalType::GetScale(source_type) <= d::DecimalType::GetScale(target_type);
+            target_type.id() == d::LogicalTypeId::DECIMAL;
         const bool date = source_type == d::LogicalType::DATE && target_type == d::LogicalType::TIMESTAMP;
         if ((!decimal && !date) || source_type.HasAlias() || target_type.HasAlias() ||
             operand.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return false;
         auto binding = operand.Cast<d::BoundColumnRefExpression>().Binding();
         auto *node = &input;
         bool aggregate_key = false;
+        bool has_count = false;
         auto input_type = source_type;
         while (node->children.size() == 1 && (node->type == K::LOGICAL_FILTER || node->type == K::LOGICAL_PROJECTION ||
                 (!aggregate_key && node->type == K::LOGICAL_AGGREGATE_AND_GROUP_BY))) {
@@ -1479,28 +1482,39 @@ struct NativePlanningSession::Impl {
                 if (output == outputs.end()) return false;
                 const auto ordinal = static_cast<size_t>(output - outputs.begin()) - aggregate.groups.size();
                 if (ordinal >= aggregate.expressions.size()) return false;
-                // The entire aggregate moves with the key. Only a sole
-                // proved SUM or safe native DATE extrema may move here.
-                if (decimal && aggregate.expressions.size() != 1) return false;
+                // The entire aggregate moves with the key. Its siblings
+                // may only be safe native extrema or bounded COUNT over direct columns.
                 for (size_t i = 0; i < aggregate.expressions.size(); ++i) {
                     const auto &call = aggregate.expressions[i]->Cast<d::BoundAggregateExpression>();
                     const auto &name = call.Function().GetName();
-                    if (call.GetFilter() || call.GetOrderBys() || call.IsDistinct() || call.GetChildren().size() != 1 ||
-                        call.GetReturnType() != source_type) return false;
-                    if (date && name != d::Identifier("min") && name != d::Identifier("max")) return false;
-                    if (decimal && (name != d::Identifier("sum") || d::DecimalType::GetWidth(source_type) != 38))
+                    if (call.GetFilter() || call.GetOrderBys() || call.IsDistinct() || call.GetChildren().size() != 1)
                         return false;
+                    const bool sum_key = decimal && i == ordinal;
+                    const bool count = decimal && i != ordinal && name == d::Identifier("count");
+                    if (sum_key) {
+                        if (name != d::Identifier("sum") || call.GetReturnType() != source_type ||
+                            d::DecimalType::GetWidth(source_type) != 38) return false;
+                    } else if (!count && name != d::Identifier("min") && name != d::Identifier("max")) {
+                        return false;
+                    }
                     auto &entry = d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(
                         *connection->context, d::QualifiedName("system", "main", name));
-                    const auto signature = date ? d::LogicalType::ANY : d::LogicalType(d::LogicalTypeId::DECIMAL);
+                    const auto signature = sum_key ? d::LogicalType(d::LogicalTypeId::DECIMAL) : d::LogicalType::ANY;
                     const auto builtin = entry.functions.GetFunctionByArguments(*connection->context, {signature});
                     const auto &child = *call.GetChildren().front();
                     const auto &child_type = child.GetReturnType();
                     if (call.Function().GetDefinition() != builtin ||
                         child.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return false;
-                    if (date && child_type != d::LogicalType::DATE) return false;
-                    if (decimal && (child_type.id() != d::LogicalTypeId::DECIMAL || child_type.HasAlias() ||
-                        d::DecimalType::GetScale(child_type) != d::DecimalType::GetScale(source_type))) return false;
+                    if (sum_key) {
+                        if (child_type.id() != d::LogicalTypeId::DECIMAL || child_type.HasAlias() ||
+                            d::DecimalType::GetScale(child_type) != d::DecimalType::GetScale(source_type)) return false;
+                    } else if (count) {
+                        if (call.GetReturnType() != d::LogicalType::BIGINT) return false;
+                        has_count = true;
+                    } else if ((date ? child_type != d::LogicalType::DATE : child_type.id() != d::LogicalTypeId::DECIMAL) ||
+                               child_type.HasAlias() || child_type != call.GetReturnType()) {
+                        return false;
+                    }
                     const auto &reference = child.Cast<d::BoundColumnRefExpression>();
                     if (reference.Depth()) return false;
                     if (i == ordinal) {
@@ -1562,7 +1576,7 @@ struct NativePlanningSession::Impl {
                 if (!count_file(file.string())) return false;
             for (const auto &uri : table.object_uris)
                 if (!count_file(uri)) return false;
-            if (!rows || rows != table.statistics->rows) return false;
+            if (!rows || rows != table.statistics->rows || (has_count && rows > uint64_t(INT64_MAX))) return false;
 
             // Bound every partial as well as final sum, regardless of grouping,
             // NULLs or accumulation order. Divide before multiplying.
@@ -1583,8 +1597,9 @@ struct NativePlanningSession::Impl {
             const auto decimal = d::Value::DECIMAL(native, d::DecimalType::GetWidth(source_type), d::DecimalType::GetScale(source_type));
             return bool(decimal.TryCastAs(*connection->context, target_type));
         };
-        // With unchanged or increased scale, DECIMAL rescaling is monotone
-        // and lossless. Keep the original checked cast in the worker fragment.
+        // DuckDB decimal rescaling (including rounding when reducing scale)
+        // has a contiguous accepted value interval. Use the native checked
+        // cast on the endpoints and retain that same cast on the Worker.
         return fits(lower) && fits(upper);
     }
 
@@ -1603,6 +1618,10 @@ struct NativePlanningSession::Impl {
             for (auto &item : items) keys.push_back(&item.expression);
         };
         const auto kind=op->type;
+        if (!windows_only && kind == d::LogicalOperatorType::LOGICAL_ANY_JOIN &&
+            op->Cast<d::LogicalAnyJoin>().join_type == d::JoinType::OUTER &&
+            !full_join_predicate_can_partition(*op))
+            unavailable("FULL JOIN has no safe distributed plan: condition cannot be partitioned safely");
         if (!windows_only && kind==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
             auto &join=op->Cast<d::LogicalComparisonJoin>();
             const auto visible=op->GetColumnBindings(); const auto visible_types=op->types;
@@ -1625,20 +1644,22 @@ struct NativePlanningSession::Impl {
                 return local && referenced;
             };
             if (proven_full_key) {
-                // A newly partitioned FULL Join can have an empty build in
-                // individual buckets. Do not leave fallible comparisons in
-                // the native Join when adding a route based on a proof.
+                // Individual buckets can have an empty build. Every operand
+                // that could fail must be proven total before adding a route.
+                // Non-key comparisons stay in the native Join.
                 proven_full_key = std::all_of(join.conditions.begin(), join.conditions.end(), [&](const auto &condition) {
-                    if (!condition.IsComparison()) return false;
+                    if (!condition.IsComparison()) {
+                        const auto &predicate = condition.GetJoinExpression();
+                        return !predicate.CanThrow() && predicate.IsConsistent() && !predicate.IsVolatile() &&
+                            !predicate.HasSubquery();
+                    }
                     const auto &left = condition.GetLHS();
                     const auto &right = condition.GetRHS();
                     if (!left.IsConsistent() || !right.IsConsistent() || left.IsVolatile() || right.IsVolatile() ||
                         left.HasSubquery() || right.HasSubquery()) return false;
-                    if (!left.CanThrow() && !right.CanThrow()) return true;
-                    return condition.GetComparisonType() == d::ExpressionType::COMPARE_EQUAL &&
-                        left.GetReturnType().EqualsIncludingCollation(right.GetReturnType()) &&
-                        native_join_hash_type(left.GetReturnType(), true) &&
-                        local_key(left, *op->children[0], false) && local_key(right, *op->children[1], false);
+                    if (left.CanThrow() && !local_key(left, *op->children[0], false)) return false;
+                    if (right.CanThrow() && !local_key(right, *op->children[1], false)) return false;
+                    return true;
                 });
             }
             // Materialize every safe local equality in its existing order.
@@ -1660,6 +1681,29 @@ struct NativePlanningSession::Impl {
                     !local_key(*right,*op->children[1],join.join_type==d::JoinType::INNER)) continue;
                 join_keys[0].push_back(&left); join_keys[1].push_back(&right);
             }
+            const bool ordinary = join.join_type == d::JoinType::INNER || join.join_type == d::JoinType::LEFT ||
+                join.join_type == d::JoinType::RIGHT || join.join_type == d::JoinType::OUTER ||
+                join.join_type == d::JoinType::SEMI || join.join_type == d::JoinType::ANTI;
+            const bool arbitrary = std::any_of(join.conditions.begin(), join.conditions.end(),
+                [](const auto &condition) { return !condition.IsComparison(); });
+            if (ordinary && join_keys[0].empty() && arbitrary && join.left_projection_map.empty() &&
+                join.right_projection_map.empty() && full_join_predicate_can_partition(*op)) {
+                // Keep the original bound conjunction. The Any Join route
+                // already preserves a partitioned stream and complete build.
+                auto any = d::make_uniq<d::LogicalAnyJoin>(join.join_type);
+                any->condition = d::JoinCondition::CreateExpression(std::move(join.conditions));
+                any->children = std::move(join.children);
+                any->ResolveOperatorTypes();
+                require(any->GetColumnBindings() == visible && any->types == visible_types,
+                        "comparison to Any Join changed visible columns");
+                op = std::move(any);
+                return {};
+            }
+            // Check before any ancestor can retain a closed native region
+            // and bypass ordinary Join lowering.
+            if (join.join_type == d::JoinType::OUTER && join_keys[0].empty() &&
+                !full_join_predicate_can_partition(*op))
+                unavailable("FULL JOIN has no safe distributed plan: no usable Hash key and predicate safety is unproven");
             d::BindingReplacementGraph inputs;
             bool changed=false;
             for (size_t side=0;side<2;++side) {
@@ -3422,6 +3466,102 @@ NativeLogicalPlan NativePlanningSession::copy_logical_plan() const {
     std::lock_guard<std::mutex> guard(session.copy_mutex);
     return session.copy(session.logical);
 }
+void NativePlanningSession::validate_distributed_execution(const p::PreparedPhysicalPlan &prepared) const {
+    using K = d::LogicalOperatorType;
+    const auto reject = [](const p::PhysicalNode &node, const std::string &reason) {
+        unavailable("no safe distributed plan for node " + std::to_string(node.id().value) + ": " + reason);
+    };
+    // Closed native bodies can contain a whole relational operator even though
+    // the outer node only describes a scalar or evaluation boundary.
+    const auto scalar_input = [](const auto &self, const d::LogicalOperator &op) -> bool {
+        switch (op.type) {
+        case K::LOGICAL_DUMMY_SCAN:
+        case K::LOGICAL_EMPTY_RESULT:
+            return true;
+        case K::LOGICAL_AGGREGATE_AND_GROUP_BY: {
+            const auto &aggregate = op.Cast<d::LogicalAggregate>();
+            return aggregate.groups.empty() && aggregate.grouping_sets.size() <= 1;
+        }
+        case K::LOGICAL_LIMIT: {
+            const auto &limit = op.Cast<d::LogicalLimit>();
+            if (limit.limit_val.Type() == d::LimitNodeType::CONSTANT_VALUE &&
+                limit.limit_val.GetConstantValue() <= 1) return true;
+            break;
+        }
+        default:
+            break;
+        }
+        return (op.type == K::LOGICAL_PROJECTION || op.type == K::LOGICAL_FILTER || op.type == K::LOGICAL_LIMIT) &&
+            op.children.size() == 1 && self(self, *op.children.front());
+    };
+    const auto check_closed = [&](const p::PhysicalNode &node, p::RegionRef region) {
+        const auto &root = *state().get(region).plan.root;
+        const auto walk = [&](const auto &self, const d::LogicalOperator &op) -> void {
+            const auto join_type = op.type == K::LOGICAL_COMPARISON_JOIN ? op.Cast<d::LogicalComparisonJoin>().join_type :
+                op.type == K::LOGICAL_ANY_JOIN ? op.Cast<d::LogicalAnyJoin>().join_type : d::JoinType::INVALID;
+            const bool ordinary_join = op.type == K::LOGICAL_CROSS_PRODUCT || (join_type != d::JoinType::INVALID &&
+                join_type != d::JoinType::MARK && join_type != d::JoinType::SINGLE);
+            const auto has_non_scalar_input = [&] {
+                return std::any_of(op.children.begin(), op.children.end(), [&](const auto &child) {
+                    return !scalar_input(scalar_input, *child);
+                });
+            };
+            if (ordinary_join && has_non_scalar_input())
+                reject(node, "closed evaluation would execute an ordinary JOIN in a single task");
+            if (op.type == K::LOGICAL_AGGREGATE_AND_GROUP_BY &&
+                !op.Cast<d::LogicalAggregate>().groups.empty() && has_non_scalar_input())
+                reject(node, "closed evaluation would execute GROUP BY in a single task");
+            if (op.type == K::LOGICAL_DISTINCT && has_non_scalar_input())
+                reject(node, "closed evaluation would execute DISTINCT in a single task");
+            if ((op.type == K::LOGICAL_INTERSECT || op.type == K::LOGICAL_EXCEPT) && has_non_scalar_input())
+                reject(node, "closed evaluation would execute INTERSECT or EXCEPT in a single task");
+            if (op.type == K::LOGICAL_WINDOW && has_non_scalar_input() &&
+                std::any_of(op.expressions.begin(), op.expressions.end(), [](const auto &expression) {
+                    return !expression->template Cast<d::BoundWindowExpression>().Partitions().empty();
+                }))
+                reject(node, "closed evaluation would execute a partitioned window in a single task");
+            for (const auto &child : op.children) self(self, *child);
+        };
+        walk(walk, root);
+    };
+    for (const auto &entry : prepared.plan().nodes()) {
+        const auto &node = *entry.second;
+        switch (node.kind()) {
+        case p::PhysicalNodeKind::SingleJoin:
+            reject(node, "JOIN would gather its inputs into a single task");
+            break;
+        case p::PhysicalNodeKind::Distinct:
+            if (!dynamic_cast<const p::DistinctNode &>(node).parameters().hash)
+                reject(node, "DISTINCT has no complete group partitioning");
+            break;
+        case p::PhysicalNodeKind::OrderedDistinct:
+            if (!dynamic_cast<const p::OrderedDistinctNode &>(node).parameters().hash)
+                reject(node, "DISTINCT ON has no complete group partitioning");
+            break;
+        case p::PhysicalNodeKind::SetOperation:
+            if (!dynamic_cast<const p::SetOperationNode &>(node).parameters().hash)
+                reject(node, "INTERSECT or EXCEPT has no complete group partitioning");
+            break;
+        case p::PhysicalNodeKind::Window: {
+            const auto &window = dynamic_cast<const p::WindowNode &>(node).parameters();
+            if (!window.partition_keys.empty() && !window.hash)
+                reject(node, "partitioned window has no complete group partitioning");
+            break;
+        }
+        case p::PhysicalNodeKind::SingleRegion:
+            check_closed(node, dynamic_cast<const p::SingleRegionNode &>(node).parameters().computation);
+            break;
+        case p::PhysicalNodeKind::ClosedSubquery: {
+            const auto &subquery = dynamic_cast<const p::ClosedSubqueryNode &>(node).parameters();
+            if (!subquery.stream_port) check_closed(node, subquery.computation);
+            break;
+        }
+        default:
+            break;
+        }
+    }
+}
+
 NativePhysicalBuild::NativePhysicalBuild(std::unique_ptr<NativePlanningSession> owner, p::DraftPhysicalPlan draft)
     : session(std::move(owner)), plan(std::move(draft)) {
     require(session && session->id() == plan.plan().session() && session->identity() == plan.plan().identity(),

@@ -1,20 +1,31 @@
 """Native PG join keys scenarios, independent of other scenario sessions."""
 from decimal import Decimal
 
-def run_join_keys(*, distributed_explain, native_expected, native_ordered_expected, numeric_bag, query):
+def run_join_keys(*, distributed_explain, native_expected, native_ordered_expected, numeric_bag, query, query_errors):
     # Non-Hash Join domains are complete native regions, never a
     # per-file approximation or an automatic retry through the old route.
     complete_join_from=' FROM business.native_values l {kind} JOIN business.native_values r ON '
     complete_join_cases=[]
+    rejected_full_joins=[]
     for complete_join_kind in ['INNER','LEFT','RIGHT','FULL']:
         complete_join_base=complete_join_from.format(kind=complete_join_kind)
         complete_join_cases.extend([
             ('SELECT l.user_id,l.amount,r.user_id,r.amount'+complete_join_base+'l.user_id<r.user_id',True),
-            ('SELECT l.user_id,l.amount,r.user_id,r.amount'+complete_join_base+'l.user_id+1::BIGINT=r.user_id',False),
-            ('SELECT l.user_id,l.amount,r.user_id,r.amount'+complete_join_base+'CAST(l.user_id AS NUMERIC(18,2))=CAST(r.user_id AS NUMERIC(18,2))',False),
             ('SELECT l.user_id,l.amount,r.user_id,r.amount'+complete_join_base+'CAST(l.user_id AS DOUBLE PRECISION)=CAST(r.user_id AS DOUBLE PRECISION)',False),
             ("SELECT l.user_id,l.amount,r.user_id,r.amount"+complete_join_base+
              "CASE WHEN l.user_id<2 THEN 'low'::TEXT ELSE 'high'::TEXT END=CASE WHEN r.user_id<2 THEN 'low'::TEXT ELSE 'high'::TEXT END",'computed_hash')])
+        computed_keys = [
+            'SELECT l.user_id,l.amount,r.user_id,r.amount'+complete_join_base+'l.user_id+1::BIGINT=r.user_id',
+            'SELECT l.user_id,l.amount,r.user_id,r.amount'+complete_join_base+
+            'CAST(l.user_id AS NUMERIC(18,2))=CAST(r.user_id AS NUMERIC(18,2))',
+        ]
+        if complete_join_kind == 'FULL':
+            rejected_full_joins.extend(computed_keys)
+        else:
+            complete_join_cases.extend((sql, False) for sql in computed_keys)
+    for sql in rejected_full_joins:
+        errors = query_errors(sql)
+        assert 'FULL JOIN has no safe distributed plan' in str(errors), (sql, errors)
     complete_join_cases.extend([
         ('SELECT l.user_id,l.amount,r.user_id,r.amount FROM business.native_values l FULL JOIN business.native_values r ON FALSE',True),
         ('SELECT l.user_id,l.amount,r.user_id,r.amount FROM business.native_values l FULL JOIN business.native_values r ON NULL::BOOLEAN',True),
@@ -50,7 +61,7 @@ def run_join_keys(*, distributed_explain, native_expected, native_ordered_expect
     complete_join_ordered='SELECT l.user_id,l.amount,r.user_id,r.amount FROM business.native_values l FULL JOIN business.native_values r ON l.user_id<r.user_id ORDER BY COALESCE(l.user_id,r.user_id) NULLS LAST,l.amount NULLS FIRST,r.user_id NULLS FIRST,r.amount NULLS FIRST LIMIT 7 OFFSET 2'
     complete_join_actual=query(complete_join_ordered)
     assert [tuple(None if value is None else Decimal(value) for value in row) for row in complete_join_actual]==native_ordered_expected(complete_join_ordered),(complete_join_ordered,complete_join_actual)
-    complete_join_parameter='SELECT l.user_id,l.amount,r.user_id,r.amount FROM business.native_values l FULL JOIN business.native_values r ON l.user_id<r.user_id+$1 AND $2 ORDER BY COALESCE(l.user_id,r.user_id) NULLS LAST,l.amount NULLS FIRST,r.user_id NULLS FIRST,r.amount NULLS FIRST'
+    complete_join_parameter='SELECT l.user_id,l.amount,r.user_id,r.amount FROM business.native_values l FULL JOIN business.native_values r ON l.user_id<r.user_id AND r.user_id>$1 AND $2 ORDER BY COALESCE(l.user_id,r.user_id) NULLS LAST,l.amount NULLS FIRST,r.user_id NULLS FIRST,r.amount NULLS FIRST'
     for complete_join_cache in ['force_generic_plan','force_custom_plan']:
         complete_join_name='native_complete_'+complete_join_cache
         query('SET plan_cache_mode='+complete_join_cache+'; PREPARE '+complete_join_name+'(bigint,boolean) AS '+complete_join_parameter)
@@ -66,4 +77,4 @@ def run_join_keys(*, distributed_explain, native_expected, native_ordered_expect
             assert [tuple(None if value is None else Decimal(value) for value in row) for row in complete_join_actual]==native_ordered_expected(complete_join_parameter,[0,True]),(complete_join_cache,complete_join_actual)
             distributed_explain('EXECUTE '+complete_join_name+'(0,TRUE)')
         query('SET plan_cache_mode=auto')
-    print('PASS native complete Join regions: non-equi/computed/non-integer domains, outer NULL/duplicates/empty, ON/WHERE, aggregate/Top-N and generic/custom parameter rebinding',flush=True)
+    print('PASS native distributed Join regions: unsupported FULL planning errors, non-equi/computed keys, outer NULL/duplicates/empty, ON/WHERE, aggregate/Top-N and generic/custom parameter rebinding',flush=True)

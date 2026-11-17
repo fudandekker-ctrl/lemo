@@ -101,13 +101,15 @@ DuckDB 已生成的 export / Join / combine_aggr / finalize 保留原生表达�
 
 普通确定性比较谓词、Any 与 Cross 可在保留侧逐分区执行，另一侧完整广播；Right 保留右侧域，Semi/Anti 只输出保留侧。无可用 Hash 键也不需要先把两侧原始数据 Gather 到一个执行 Task。全外连接不能逐分区重复输出广播侧未匹配行。
 
-无可用 Hash 键且条件无副作用、非易变、一致且不会抛错的 FULL comparison/Any Join，固定右侧为 build：先用原生全局 `row_number() OVER ()` 为已求值右输入的每个行实例编号，再执行保留左分区域的原生 LEFT JOIN。业务与标记分支各执行一次原生 LEFT JOIN；标记分支只投影编号，过滤 NULL 编号、全局 DISTINCT，右输入按编号对匹配集合执行原生等值 ANTI JOIN，补左侧 NULL 后 UNION ALL。编号不是业务键或行 Hash，相同值及重复文件中的行实例分别保留；空左输入时匹配集合为空，右行各输出一次。FULL 输出不继承分区/排序保证。可用 Hash 键的 FULL 仍沿原 Hash 路径；切分后仍可能抛错或不一致的条件使用既有 SingleJoin 完整域，保持原始原生 FULL 算子，不拆成 LEFT/ANTI，以免在另一侧为空时激活原本不求值的表达式。
+无可用 Hash 键且条件无副作用、非易变、一致且不会抛错的 FULL comparison/Any Join，固定右侧为 build：先用原生全局 `row_number() OVER ()` 为已求值右输入的每个行实例编号，再执行保留左分区域的原生 LEFT JOIN。业务与标记分支各执行一次原生 LEFT JOIN；标记分支只投影编号，过滤 NULL 编号、全局 DISTINCT，右输入按编号对匹配集合执行原生等值 ANTI JOIN，补左侧 NULL 后 UNION ALL。编号不是业务键或行 Hash，相同值及重复文件中的行实例分别保留；空左输入时匹配集合为空，右行各输出一次。FULL 输出不继承分区/排序保证。可用 Hash 键的 FULL 仍沿原 Hash 路径；无法安全选择分布式路径的 FULL Join 在规划阶段报错。保留已准入的 Hash 路径和安全的 LEFT/ANTI 分解。
+
+普通 Comparison、Any 和 Cross Join 优先使用已有 Hash 或分区嵌套循环。无合法 Hash 键、无需保留 Join 内部投影映射的安全组合谓词可转入原生 Any Join，复用现有分区域和完整构建侧合同。无法满足这些条件的普通 Join 在规划阶段拒绝。已准入计划最终可以因输入规模而只有一个执行 Task。固定 DuckDB 2.0.0 的 `PlanComparisonJoin` 在不能使用专用比较算子时将条件构造成 `PhysicalBlockwiseNLJoin` 谓词；cspark 复用既有 Any Join 片段及 Worker 的原生谓词执行。
 
 FULL 改写重绑输入时，原计划与新代理属于两个列编号域，允许编号交叠或互换。连接条件中的每个原始列引用只查表替换一次，不沿目标编号继续追踪；只修改当前 Join 自有的表达式，已绑定子计划、列类型及输出槽不随之改写。固定 DuckDB 2.0.0 的 `ColumnBindingReplacer::VisitReplace` 及 `test/optimizer/column_binding_rewrite.cpp` 保留传递替换语义，不能直接充当两个编号域之间的同时重命名；桥接层复用其原生表达式 visitor，按一次映射保留输入来源。
 
 所有计算由 DuckDB 原生算子完成；共享计算、GlobalRank 编号、Shuffle/Gather、Task/Attempt 及校验复用现有合同，不新增片段格式或单机匹配状态接口。两个分支读取同一份已编号右输入，谓词分别计算；不为复用谓词结果而保留整个业务连接 bag。编号生产者重新求值时，旧编号对应的匹配集合及传递下游结果必须一起失效，见 [DAG 恢复](master.md#生命周期与不变量)。单输出跨 Stage 扇出的共享生产者与多输出生产者适用同一代际围栏；未丢失的生产任务仍复用其选中输出。
 
-上游依据为 Spark **v4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`** `BroadcastNestedLoopJoinExec.defaultJoin/getMatchedBroadcastRowsBitSetRDD`：固定广播行身份、分区匹配标记的全局并集及一次未匹配补行；实际读取 `OuterJoinSuite` 中重复/NULL 数据及左右 build 的 BNLJ 外连接检查。DuckDB **v2.0.0** 读取 `plan_any_join.cpp`、`physical_blockwise_nl_join.cpp` 的原生条件与局部 outer marker、`test/sql/join/full_outer/test_full_outer_join.test` 的匹配、混合比较和空 RHS 预期。未运行上游测试或审计完整内核 spill。项目采用原生关系编号集合而非 Spark 位图，固定右侧而非新增小侧选择器；完整域回退的空输入反例为 `l.k + 9223372036854775807 < r.k`：不能以子查询 `WHERE false` 代替真实空文件的 oracle 对照。全局去重后的编号集合最多为 build 行数；缺少局部去重时，中间编号传输仍可能随匹配对数增长。不承诺 Spark 的位图空间成本或总体性能改善。已编号输入共享、全局匹配汇总与恢复是项目既有机制的组合适配，不迁入 JVM、逐行 serde 或第二套 Join 内核。
+上游依据为 Spark **v4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`** `BroadcastNestedLoopJoinExec.defaultJoin/getMatchedBroadcastRowsBitSetRDD`：固定广播行身份、分区匹配标记的全局并集及一次未匹配补行；实际读取 `OuterJoinSuite` 中重复/NULL 数据及左右 build 的 BNLJ 外连接检查。DuckDB **v2.0.0** 读取 `plan_any_join.cpp`、`physical_blockwise_nl_join.cpp` 的原生条件与局部 outer marker、`test/sql/join/full_outer/test_full_outer_join.test` 的匹配、混合比较和空 RHS 预期。未运行上游测试或审计完整内核 spill。项目采用原生关系编号集合而非 Spark 位图，固定右侧而非新增小侧选择器；需要保留空侧求值域的反例为 `l.k + 9223372036854775807 < r.k`：不能以子查询 `WHERE false` 代替真实空文件的 oracle 对照。全局去重后的编号集合最多为 build 行数；缺少局部去重时，中间编号传输仍可能随匹配对数增长。不承诺 Spark 的位图空间成本或总体性能改善。已编号输入共享、全局匹配汇总与恢复是项目既有机制的组合适配，不迁入 JVM、逐行 serde 或第二套 Join 内核。
 
 对固定来源行数未知的单层普通 INNER 等值 Join，若仅原探测侧含可失败等值键，而 DuckDB 的优化将它移到构建侧，使用独立规划实例关闭 Join 顺序和构建/探测换边，保留原绑定的求值角色。空构建侧仍可跳过探测键转换。能通过类型或范围证明安全的键继续使用原生 Hash；没有该证明的混精度 DECIMAL 转换保留原生溢出行为。
 
@@ -250,7 +252,7 @@ Range排序的保留键以首个输出ValueId出现位置建立证明；同值�
 
 ### 混精度 DECIMAL Join 的精确范围证明
 
-固定来源的 DECIMAL 列经直接引用或不含可失败、易变和副作用表达式的透传投影及过滤进入普通 INNER 等值 Join 时，规划器可用覆盖输入全部文件、行组和非 NULL 值的精确范围证明同 scale 或升 scale 的 CAST 安全。Parquet footer 的范围保留完整 38 位逻辑类型和有符号端点，依旧要求两端精确并遵循现有采集预算。[统计契约](../reference/optimizer-statistics.md)说明证据边界。
+固定来源的 DECIMAL 列经直接引用或不含可失败、易变和副作用表达式的透传投影及过滤进入普通 INNER 等值 Join 时，规划器可用覆盖输入全部文件、行组和非 NULL 值的精确范围证明 CAST 安全，包括降低 scale 时的舍入。Parquet footer 的范围保留完整 38 位逻辑类型和有符号端点，依旧要求两端精确并遵循现有采集预算。[统计契约](../reference/optimizer-statistics.md)说明证据边界。
 
 Master 用固定 DuckDB 的 CAST 检验两个端点，成功后在 Hash 分区前物化原 CAST。对 `DECIMAL(38,0) → DECIMAL(38,10)`，两个端点须严格落在 `(-10^28, 10^28)`。Worker 仍执行原有检查，范围缺失、不完整或超界时保持原求值路径，包括溢出报错和空构建侧跳过探测键转换。
 
@@ -258,15 +260,25 @@ Master 用固定 DuckDB 的 CAST 检验两个端点，成功后在 Hash 分区�
 
 上游核对固定 DuckDB 2.0.0 的 `minmax.cpp` 及 `minmax_export_state.test`、`TryCast::Operation(date_t, timestamp_t&)`、`Timestamp::TryFromDatetime` 和 `CMHelper::CreateDefaultStatsAwareCast`。沿用 NULL、溢出和整数压缩的内核语义，范围证明及 Hash 路由由 cspark 在 Master 完成。
 
-普通分组的单个原生 `SUM(DECIMAL)` 在精确范围与全文件行数均可用时，可证明同 scale 或升 scale 的 Join 键 CAST。逐个固定文件计入全部出现次数并核对来源总数。用未缩放端点向零扩展后乘以总行数，为任意组和任意先后顺序的部分累加保留上下界。乘法前检查 `DECIMAL(38,s)` 容量，窄 Decimal 输入另采用更保守的 BIGINT 容量，再用 DuckDB 原生 CAST 验证结果端点。证据不足时保留原生聚合及 Join 求值域，区分 SUM 溢出和键 CAST 溢出。
+普通分组的单个原生 `SUM(DECIMAL)` 在精确范围与全文件行数均可用时，可证明 Join 键 CAST。伴随聚合限于直接 DECIMAL 列的原生 `MIN/MAX` 和保留单个直接列参数的原生 `COUNT`。被 DuckDB 改写成无参 `count_star` 的调用沿用原路径。有 COUNT 时还须证明整个来源行数不超过 BIGINT 容量。逐个固定文件计入全部出现次数并核对来源总数。用未缩放端点向零扩展后乘以总行数，为任意组和任意先后顺序的部分累加保留上下界。乘法前检查 `DECIMAL(38,s)` 容量，窄 Decimal 输入另采用更保守的 BIGINT 容量，再用 DuckDB 原生 CAST 验证结果端点。证据不足时保留原生聚合及 Join 求值域，区分 SUM 溢出和键 CAST 溢出。
 
 上游核对固定 DuckDB 2.0.0 的 `extension/core_functions/aggregate/distributive/sum.cpp` 中 `BindDecimalSum`、`DecimalSumOperation::Finalize`、`SumPropagateStats` 及 `test_sum_decimal_overflow.test`。沿用上游用端点和最大行数限制 SUM 的思路，cspark 只使用固定 Parquet 行数元信息与整袋精确范围来决定是否允许提前物化。局部累加、合并、错误和结果 CAST 仍用原生内核。
 
-同一范围证明也可用于 `FULL JOIN` 的单个或多个普通等值条件。只有所有可能抛错的比较都能作为等值键并在各自输入上证明安全时，才新增 Hash 路径。其余比较必须可一致求值且无副作用，作为原生 Join 谓词保留。符合条件的两侧按转换后的键共分区，由各 Task 的原生 FULL Join 保留重复、NULL 与未匹配行。可失败键缺证据时保持原有分区资格。若无其他合法 Hash 键，则沿用原生完整域的单任务 FULL Join，避免一侧为空时提前执行原本可跳过的键转换。此范围证明不改变显式请求右广播时的准入。
+同一范围证明也可用于 `FULL JOIN` 的单个或多个普通等值条件。新增 Hash 路径前，所有可能抛错的比较操作数都须在各自输入上证明安全。等值键用于分区，非等值比较留在原生 Join 内求值。各 Task 的原生 FULL Join 保留重复、NULL 与未匹配行。缺乏证据时保留既有合法分区路径；若无法选出合法分布式计划，Master 报 `FULL JOIN has no safe distributed plan`。此规则针对物理计划能力，已准入的分布式计划可以只有一个实际 Task。显式请求右广播时沿用既有准入。
 
 上游核对 DuckDB 2.0.0 的 `PhysicalHashJoin::ExecuteInternal`、`ConstructEmptyJoinResult`、`ScanFullOuter` 及 `test_full_outer_join.test`。空构建侧直接补 NULL，局部执行沿内核原语。cspark 复用现有共分区 FULL Hash 路径，不增加执行阶段或协议。
 
-**剩余范围。** 其他派生值、降 scale、混合聚合和复杂 Join 的求值域仍需单独证明。缺乏证明时，探测侧的可失败转换留在 Join 内求值。
+降低 scale 时，沿用 DuckDB 2.0.0 `decimal_cast.cpp` 中 `DecimalScaleDownOperator` 和 `CanScaleDownDecimal` 的原生舍入及越界检查。可转换区间连续，Master 检验精确上下界，Worker 保留原 CAST。COUNT 的 BIGINT 累计边界对应 `count.cpp` 的 `BaseCountFunction` 和 `CountFunctionBase`。
+
+**剩余范围。** 其他派生值、未准入的伴随聚合和复杂 Join 的求值域仍需单独证明。缺乏证明时，探测侧的可失败转换留在 Join 内求值。
+
+### Stage 生成前的单任务检查
+
+SQL 编译在物理属性准备之后、分区与 Stage 生成之前检查具体节点及封闭区域的原生计算体。普通 `SingleJoin`、缺少 Hash 分区合同的 DISTINCT、DISTINCT ON、INTERSECT/EXCEPT 和有分区键的 Window 均报 `physical_capability_unavailable`。同一检查拒绝在单任务封闭域中处理非标量输入的普通 Join、GROUP BY、DISTINCT、INTERSECT/EXCEPT 或有分区键的 Window。完整原生域才能保留窄 CAST 的求值顺序时，若该域包含上述计算，查询在规划阶段被拒绝。已消去的表达式（例如 `LIMIT 0`）仍无需执行。
+
+空输入、全局归约收尾、结果收集以及范围边界、排名和 OFFSET 的控制状态可以使用单任务。Gather 也用于已有广播合同。Hash 路由合同只需生成一个物理桶时仍可执行，因此校验不读取 Task 数及计划文本。
+
+仍需核查的完整输入路径包括原生 GroupingSets 后备、没有分区键且未被已有分布式 Window 路径覆盖的计算、无法使用 Range 的全局 Sort，以及需要完整原始行的全局 Aggregate。它们可能消费原始记录，不能仅凭其输出形状归为全局收尾。封闭域的标量豁免当前只依赖显式标量算子和常量 Limit，不沿 CTE 或物理输入代理追踪基数。
 
 <a id="topn-offset-amplification"></a>
 #### 大 OFFSET 候选规模
@@ -437,9 +449,9 @@ RDD 的 `concatenated_inputs` 区分普通分支重编号和已证明共享分�
 
 Project 传递输出需求；Filter 的有限输出不证明有限输入行数；Union 的部分消费不证明各分支必达；Join 等未证明的关系边标记 Unknown。完整消费的 Aggregate/Order/TopN/Window/Distinct 可要求完整输入；已确定启动的 Aggregate/Order/TopN 即使只需有限输出仍要求完整候选输入，但可能未启动的 Union/Join 分支不能据阻塞算子升级为 Complete。无有限来源的普通 Join Unknown 不自动触发 CTE 闭合。任何内层 Limit 都重新建立前缀需求，故完整 CTE 输出不意味着其内部每个表达式完整求值。以上是输出行域分析，不替代参数、列级或条件表达式的需求证明。区域的公开输出还必须显式投影固定槽顺序，避免内部 Cross Join 重排改变结果列位置。
 
-针对显式 Limit 或物化 CTE 控制范围内、非完整需求下的 CanThrow/IsVolatile 计算，构造前选择最近的控制祖先为必要求值域；CTE producer 的控制祖先包含 owner、producer 和全部本地读者。复用已有原生叶替换机制，只提取固定 Source/外部 Shared 叶，不把域内危险 Project 提前物化；内部原始 Limit、Filter、共享读者仍由固定 DuckDB 执行。采用 `SingleRegion(ClosedEvaluation, evaluation_demand)`，不是构造失败后兜底，也不按 SQL 名称选路。不增加网络流式共享、Task 提前成功、取消转成功、恢复状态或自有优化规则；Stage 正常完成后发布这个有限结果域的完整输出。有限需求域保留 DuckDB 的内部窗口/聚合类型；只有闭合域边界需要传输，边界仅允许公共业务类型或已有无损 NativeValue codec，AggregateState 不作为业务结果输出。不移动原 Limit、Filter 或错误求值位置。
+针对显式 Limit 或物化 CTE 控制范围内、非完整需求下的 CanThrow/IsVolatile 计算，构造前选择最近的控制祖先为必要求值域；CTE producer 的控制祖先包含 owner、producer 和全部本地读者。复用已有原生叶替换机制，提取固定 Source/外部 Shared 叶和经证明可提前完整执行的普通 Join。保留域内危险 Project。源数据仍需在闭合域内执行普通 Join 且没有安全拆法时，规划阶段拒绝；内部原始 Limit、Filter、共享读者仍由固定 DuckDB 执行。采用 `SingleRegion(ClosedEvaluation, evaluation_demand)`，不是构造失败后兜底，也不按 SQL 名称选路。不增加网络流式共享、Task 提前成功、取消转成功、恢复状态或自有优化规则；Stage 正常完成后发布这个有限结果域的完整输出。有限需求域保留 DuckDB 的内部窗口/聚合类型；只有闭合域边界需要传输，边界仅允许公共业务类型或已有无损 NativeValue codec，AggregateState 不作为业务结果输出。不移动原 Limit、Filter 或错误求值位置。
 
-准入要求为已支持的常量/UNSET Limit 或 CTE 根、可传输的边界及域内原生类型证明、非副作用、无内部排序需求且作用域闭合；百分比、动态与 scan-pruned offset 不借此区域放开。未知/相关/递归节点、未闭合依赖、排序或私有类型缺少证明时明确拒绝。已有 GroupingSets/private-state/subquery 专用区域保持原合同。`SharedSpec.complete_production` 仍是跨 Stage 完整发布承诺，不能直接改为 false 代表流式早停。ClosedEvaluation family、理由、完整外部输入、单次独立 seed 及冻结计算规格分别校验；任意 family 不可作为单机后备。
+准入要求为已支持的常量/UNSET Limit 或 CTE 根、可传输的边界及域内原生类型证明、非副作用、无内部排序需求且作用域闭合；百分比、动态与 scan-pruned offset 不借此区域放开。未知/相关/递归节点、未闭合依赖、排序或私有类型缺少证明时明确拒绝。GroupingSets/private-state/subquery 专用区域仍使用已有物理合同。`SharedSpec.complete_production` 仍是跨 Stage 完整发布承诺，不能直接改为 false 代表流式早停。ClosedEvaluation family、理由、完整外部输入、单次独立 seed 及冻结计算规格分别校验；任意 family 不可作为单机后备。
 
 适用范围仅为上述显式消费控制边界；没有 Limit/CTE 控制祖先的 Unknown（例如普通 Join 两侧的条件可达性）、列级和窗口参数需求、精确 volatile 次数、固定 Source 的存储/解码晚错误仍未统一解决。不得据新增合同宣称全部求值边界已完整。
 
@@ -743,7 +755,7 @@ Scan 是 Source 对固定读取的描述，不另造重复 Scan 节点。原生�
 |---|---|---|---|
 | O07 HashPartitionedJoin | JoinSpec、完整条件与 residual、等值比较模式；2 输入、1 输出 | CoPartitioned；两侧 Hash 合同及桶组相容；普通 Inner 可保留对应键，Semi/Anti/Outer 只传播经证明的保留侧 | 对每个桶组执行完整本地 Join；Outer 未匹配行仅归属所属桶；无等值键/比较域不合法拒绝，不用 Hash 相等替代完整匹配 |
 | O08 BroadcastJoin | JoinSpec + 明确 build/probe 侧；2 输入、1 输出 | probe PerPartition、build 完整 ReplicatedBuild；通常保留 probe 分布，无顺序保证 | build 全量发布后每个 probe Task 读取一次；Inner 可任选合法侧，Left/左 Semi/左 Anti 只能 build 右侧，Right/右 Semi/右 Anti 反之；Full 不支持此实现，除非另行设计全局未匹配归属 |
-| O09 SingleJoin | Join 类型、完整谓词/输出模板；2 输入、1 输出 | 两侧 Complete+Single；输出 Single，无顺序 | Gather 两侧后执行非等值、Cross 或完整域 Join；条件为空仅在 Cross 合法。不能把此合同当作每分区重复读两侧完整表 |
+| O09 SingleJoin | Join 类型、完整谓词/输出模板；2 输入、1 输出 | 两侧 Complete+Single；输出 Single，无顺序 | 既有完整域 Join 合同。普通 SQL Join 规划不再生成该节点；历史图的校验与解码继续使用原合同 |
 | O29 PartitionedNestedLoopJoin | Inner/Cross、Left/Right、LeftSemi/LeftAnti、完整谓词、streamed/replicated 端口；2 输入、1 输出 | 复制模式为保留侧 Any、另一侧完整 Broadcast；Cartesian 为两侧 Any、输出 Unknown，不新增顺序保证 | Right 流右侧，其他流左侧；INNER/CROSS 可按 P×Q 配对；原生片段重证实际类型、来源与角色。Full 不直接进入该局部节点 |
 | O10 ClosedSubquery | Scalar/Mark/Single/Delim 模式、外层/相关域键、NULL/多行处理、原生封闭区域；按区域声明 1..N 输入、1 输出 | 有 stream_port 时外层 PerPartition、其余完整 Broadcast，输出沿外层分区域；否则 Complete+Single/独立 seed | 原生区域保留三值、基数错误与相关域；不宣称输出 Hash/全局顺序，不将未封闭外引用变成跨 Task Apply |
 

@@ -45,6 +45,15 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
         return found;
     };
     unsigned serial=0;
+    const auto check_full_rejected = [&](const NativeQuery &query, const TableCatalog &tables) {
+        bool rejected = false;
+        try { (void)compile_native_query(query, tables, 3, options); }
+        catch (const p::PhysicalCapabilityUnavailable &error) {
+            if (std::string(error.what()).find("FULL JOIN has no safe distributed plan") == std::string::npos) throw;
+            rejected = true;
+        }
+        check(rejected, "unsafe FULL Join must be rejected before execution");
+    };
     const auto execute=[&](const NativeQuery &q,const TableCatalog &tables,const NativePlanningOptions &opts) {
         const auto plan=compile_native_query(q,tables,3,opts);
         test::RegisteredCoordinator coordinator(root/("expression-key-"+std::to_string(serial++)),{first.endpoint(),second.endpoint()});
@@ -356,9 +365,9 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
         {"sum_overflow", sum_overflow, decimal_keys, false, false, 0, "Overflow in SUM of DECIMAL"},
         {"sum_overflow_empty_build", sum_overflow, empty_decimals, false, false, 0, "Overflow in SUM of DECIMAL"},
     };
-    const auto verify_aggregate_key = [&](const AggregateKeyCase &scenario, const std::string &function, bool full = false) {
+    const auto verify_aggregate_key = [&](const AggregateKeyCase &scenario, const std::string &function, bool full = false, bool companions = false) {
         const bool sum = function == "sum";
-        const auto name = function + (sum ? "_decimal_key_" : "_date_key_") + (full ? "full_" : "") + scenario.name;
+        const auto name = function + (sum ? "_decimal_key_" : "_date_key_") + (full ? "full_" : "") + (companions ? "mixed_" : "") + scenario.name;
         std::vector<fs::path> files{scenario.source};
         if (!scenario.second_source.empty()) files.push_back(scenario.second_source);
         TableCatalog tables{{"l", discover_parquet_table(files)},
@@ -386,6 +395,16 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
         producer.aggregates = {{function, value_type, {test::query_column(q, 1, "v")}}};
         test::query_outputs(q, {{"k", test::query_column(q, 1, "k")},
                                 {"value", test::aggregate_reference(value_type, 1)}});
+        if (companions) {
+            const auto source_type = left.schema.at(1).type;
+            for (const std::string function : {"min", "max", "count"}) {
+                const auto type = function == "count" ? DataType{TypeKind::BigInt} : source_type;
+                producer.aggregates.push_back({function, type, {test::query_column(q, 1, "v")}});
+                const auto index = static_cast<uint32_t>(producer.aggregates.size());
+                producer.projections.push_back({function, test::aggregate_reference(type, index)});
+                producer.output_schema.push_back({index + 1, function, type, true});
+            }
+        }
         auto &join = q.native_blocks.back();
         join.inputs[0].schema = producer.output_schema;
         const auto lkey = bind_column(1, "a", producer.output_schema, "value");
@@ -398,13 +417,21 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
         join.projections = {{"d", lkey}, {"ts", rkey}};
         join.output_schema = {{1, "d", value_type, true}, {2, "ts", comparison_type, true}};
 
+        if (companions) {
+            for (const std::string function : {"min", "max", "count"}) {
+                const auto column = bind_column(1, "a", producer.output_schema, function);
+                join.projections.push_back({function, column});
+                join.output_schema.push_back({static_cast<uint32_t>(join.output_schema.size() + 1), function, column->type, true});
+            }
+        }
         std::string scan = "read_parquet([";
         for (const auto &file : files) {
             if (scan.back() != '[') scan += ",";
             scan += sql_string(file.string());
         }
         scan += "])";
-        const auto sql = "SELECT a.value AS d,b.v AS ts FROM (SELECT k," + function + "(v) AS value FROM " +
+        const auto sql = std::string("SELECT a.value AS d,b.v AS ts") + (companions ? ",a.min,a.max,a.cnt" : "") +
+            " FROM (SELECT k," + function + "(v) AS value" + (companions ? ",min(v) AS min,max(v) AS max,count(v) AS cnt" : "") + " FROM " +
             scan + " GROUP BY k) a " + (full ? "FULL " : "") + "JOIN read_parquet(" +
             sql_string(scenario.build.string()) + ") b ON a.value=b.v";
         const auto expected_schema = rows(db, "DESCRIBE " + sql);
@@ -414,14 +441,17 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
         PhysicalBuildOptions build;
         build.buckets = 3;
         build.optimizer = options.optimizer;
+        if (full && !scenario.hash) {
+            check_full_rejected(q, tables);
+            std::cout << name << " rejected during planning" << std::endl;
+            return;
+        }
         const auto built = build_native_physical_query(q, tables, build);
         const auto &columns = built.plan.plan().result().columns;
         check(columns.size() == expected_schema.size(), name + ": DuckDB result width differs");
         for (size_t i = 0; i < columns.size(); ++i)
             check(columns[i].type.ToString() == expected_schema[i][1], name + ": DuckDB result type differs");
-        bool single_join = false;
         for (const auto &entry : built.plan.plan().nodes()) {
-            single_join |= entry.second->kind() == p::PhysicalNodeKind::SingleJoin;
             if (entry.second->kind() != p::PhysicalNodeKind::HashPartitionedJoin) continue;
             const auto &contract = dynamic_cast<const p::HashPartitionedJoinNode &>(*entry.second).parameters();
             check(contract.hash.key_types == std::vector<duckdb::LogicalType>{decode_duckdb_type(comparison_type)},
@@ -438,7 +468,7 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
         }
         check(hash_tasks == (scenario.hash ? 3 : 0), name + ": unexpected Hash Join task count");
         if (full)
-            check(single_join == !scenario.hash && plan.stages.back().tasks.size() == (scenario.hash ? 3 : 1),
+            check(plan.stages.back().tasks.size() == 3,
                   name + ": FULL Join did not preserve the expected task domain");
         using RowBag = decltype(rows(db, sql));
         const auto capture = [&](auto run) -> std::optional<RowBag> {
@@ -467,6 +497,73 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
     for (const auto &scenario : full_cases) verify_aggregate_key(scenario, "sum", true);
     for (const std::string function : {"min", "max"})
         verify_aggregate_key({"safe", extrema_file, timestamp_keys, false, true, 4}, function, true);
+    verify_aggregate_key({"safe", scaled_first, full_build, false, true, 6, {}, false, scaled_second},
+                         "sum", true, true);
+    verify_aggregate_key({"missing", scaled_first, full_build, true, false, 6, {}, false, scaled_second},
+                         "sum", true, true);
+    {
+        const TableCatalog tables{{"l", source(left)}, {"r", source(right)}};
+        auto finite = query(tables, false, false);
+        finite.native_blocks.front().has_slice = true;
+        finite.native_blocks.front().limit = 1;
+        bool rejected = false;
+        try { (void)compile_native_query(finite, tables, 3, options); }
+        catch (const p::PhysicalCapabilityUnavailable &error) {
+            if (std::string(error.what()).find("finite evaluation would require a single join task") == std::string::npos)
+                throw;
+            rejected = true;
+        }
+        check(rejected, "finite demand cannot silently force a source-backed Join into one task");
+    }
+    {
+        const auto ones = root / "finite-join-ones.parquet";
+        write(ones, "SELECT 1::INTEGER k FROM range(2)");
+        const TableCatalog tables{{"l", source(ones)}, {"r", source(ones)}};
+        auto finite = test::join_query_fixture(tables, "l", "r");
+        const auto key = test::query_column(finite, 1, "k");
+        test::query_outputs(finite, {{"v", cast_expression(key, {TypeKind::Decimal, 1, 0})}});
+        finite.native_blocks.front().has_slice = true;
+        finite.native_blocks.front().limit = 1;
+        const auto built = build_native_physical_query(finite, tables);
+        const auto &nodes = built.plan.plan().nodes();
+        check(std::any_of(nodes.begin(), nodes.end(), [](const auto &entry) {
+            return entry.second->kind() == p::PhysicalNodeKind::HashPartitionedJoin;
+        }), "a pure Join below a finite fallible projection must retain its Hash route");
+        const auto scan = "read_parquet(" + sql_string(ones.string()) + ")";
+        const auto sql = "SELECT l.k::DECIMAL(1,0) v FROM " + scan + " l JOIN " + scan + " r ON l.k=r.k LIMIT 1";
+        const auto expected = rows(db, sql);
+        check(expected.size() == 1 && execute(finite, tables, options) == expected,
+              "finite projection over a partitioned Join differs from DuckDB");
+    }
+    {
+        const TableCatalog tables{{"l", source(left)}};
+        auto finite = test::scan_query_fixture("l", tables.at("l"));
+        const auto key = test::query_column(finite, 1, "k");
+        test::query_outputs(finite, {{"k", key}, {"v", cast_expression(key, {TypeKind::Decimal, 1, 0})}});
+        auto &producer = finite.native_blocks.front();
+        producer.materialized = true;
+        const auto &fields = producer.output_schema;
+        NativeQueryBlock consumer;
+        consumer.inputs = {{0, 1, "a", fields}, {0, 1, "b", fields}};
+        consumer.joins = {{1, 0, 0, NativeJoinKind::Inner, {}}, {2, 0, 0, NativeJoinKind::Inner, {}},
+            {0, 1, 2, NativeJoinKind::Inner,
+             comparison_expression("=", bind_column(1, "a", fields, "k"), bind_column(2, "b", fields, "k"))}};
+        consumer.join_root = 3;
+        consumer.projections = {{"v", bind_column(1, "a", fields, "v")}};
+        consumer.output_schema = {{1, "v", {TypeKind::Decimal, 1, 0}, true}};
+        consumer.has_slice = true;
+        consumer.limit = 1;
+        finite.native_blocks.push_back(std::move(consumer));
+        finite.native_root = 2;
+        bool rejected = false;
+        try { (void)compile_native_query(finite, tables, 3, options); }
+        catch (const p::PhysicalCapabilityUnavailable &error) {
+            if (std::string(error.what()).find("finite evaluation would require a single join task") == std::string::npos)
+                throw;
+            rejected = true;
+        }
+        check(rejected, "source-backed local CTE must not hide a single-task Join");
+    }
     const auto direct_dates = root / "full-direct-date.parquet";
     const auto direct_wide_dates = root / "full-direct-date-wide.parquet";
     const auto direct_timestamps = root / "full-direct-timestamp.parquet";
@@ -477,6 +574,18 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
     write(direct_timestamps, "SELECT k,v,row_number() OVER () AS n FROM (VALUES "
         "(TIMESTAMP '2024-02-28',TIMESTAMP '2024-02-29'),(TIMESTAMP '2024-03-01',TIMESTAMP '2024-03-02'),(NULL,NULL)) t(k,v)");
     write(direct_empty, "SELECT NULL::TIMESTAMP k,NULL::TIMESTAMP v,1::BIGINT n WHERE false");
+    const auto decimal_round = root / "full-decimal-round.parquet";
+    const auto decimal_round_wide = root / "full-decimal-round-wide.parquet";
+    const auto decimal_round_wide_negative = root / "full-decimal-round-wide-negative.parquet";
+    const auto decimal_round_build = root / "full-decimal-round-build.parquet";
+    const auto decimal_round_empty = root / "full-decimal-round-empty.parquet";
+    write(decimal_round, "SELECT k::DECIMAL(4,2) k,0::BIGINT v FROM (VALUES "
+        "(99.94),(-99.94),(1.25),(-1.25),(1.26),(NULL)) t(k)");
+    write(decimal_round_wide, "SELECT 99.95::DECIMAL(4,2) k,0::BIGINT v");
+    write(decimal_round_wide_negative, "SELECT -99.95::DECIMAL(4,2) k,0::BIGINT v");
+    write(decimal_round_build, "SELECT k::DECIMAL(3,1) k,0::BIGINT v FROM "
+        "(VALUES (99.9),(-99.9),(1.3),(-1.3),(0),(NULL)) t(k)");
+    write(decimal_round_empty, "SELECT NULL::DECIMAL(3,1) k,0::BIGINT v WHERE false");
     struct DirectFullCase {
         std::string name;
         fs::path probe, build;
@@ -484,22 +593,29 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
         size_t hash_keys;
         bool missing = false;
         bool error = false;
+        bool downscale = false;
     };
     const std::vector<DirectFullCase> direct_cases{
         {"direct", direct_dates, direct_timestamps, "", 1},
         {"composite", direct_dates, direct_timestamps, "=", 2},
         {"safe_residual", direct_dates, direct_timestamps, "safe", 1},
-        {"fallible_residual", direct_dates, direct_timestamps, "<", 0},
+        {"proven_residual_cast", direct_dates, direct_timestamps, "<", 1},
         {"partial_proof", direct_dates, direct_timestamps, "=", 0, true},
+        {"residual_missing_proof", direct_dates, direct_timestamps, "<", 0, true},
         {"wide", direct_wide_dates, direct_timestamps, "", 0, false, true},
         {"wide_empty", direct_wide_dates, direct_empty, "", 0},
         {"safe_empty", direct_dates, direct_empty, "", 1},
+        {"round", decimal_round, decimal_round_build, "", 1, false, false, true},
+        {"round_missing", decimal_round, decimal_round_build, "", 0, true, false, true},
+        {"round_wide", decimal_round_wide, decimal_round_build, "", 0, false, true, true},
+        {"round_wide_negative", decimal_round_wide_negative, decimal_round_build, "", 0, false, true, true},
+        {"round_wide_empty", decimal_round_wide, decimal_round_empty, "", 0, false, false, true},
     };
     for (const auto &scenario : direct_cases) {
-        const auto name = "full_date_" + scenario.name;
+        const auto name = (scenario.downscale ? "full_decimal_" : "full_date_") + scenario.name;
         TableCatalog tables{{"l", discover_parquet_table({scenario.probe})},
                             {"r", discover_parquet_table({scenario.build})}};
-        if (scenario.missing) tables.at("l").statistics->columns.erase(2);
+        if (scenario.missing) tables.at("l").statistics->columns.erase(scenario.downscale ? 1 : 2);
         auto q = test::scan_query_fixture("l", tables.at("l"));
         auto &block = q.native_blocks.front();
         const auto &right_schema = tables.at("r").schema;
@@ -515,7 +631,7 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
             value.children = {lhs, rhs};
             return std::make_shared<const BoundExpression>(std::move(value));
         };
-        auto predicate = cmp("=", lk, rk);
+        auto predicate = cmp("=", scenario.downscale ? cast_expression(lk, rk->type) : lk, rk);
         std::string extra;
         if (scenario.extra == "safe") {
             predicate = boolean_expression(ExpressionKind::And, {
@@ -530,21 +646,30 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
         PhysicalBuildOptions build;
         build.buckets = 3;
         build.optimizer = options.optimizer;
+        if (!scenario.hash_keys) {
+            check_full_rejected(q, tables);
+            if (scenario.name == "residual_missing_proof") {
+                auto limited = q;
+                limited.native_blocks.front().has_slice = true;
+                limited.native_blocks.front().limit = 1;
+                check_full_rejected(limited, tables);
+            }
+            std::cout << name << " rejected during planning" << std::endl;
+            continue;
+        }
         const auto built = build_native_physical_query(q, tables, build);
         size_t keys = 0;
-        bool single = false;
         for (const auto &entry : built.plan.plan().nodes()) {
-            single |= entry.second->kind() == p::PhysicalNodeKind::SingleJoin;
             if (entry.second->kind() == p::PhysicalNodeKind::HashPartitionedJoin)
                 keys = dynamic_cast<const p::HashPartitionedJoinNode &>(*entry.second).parameters().keys.size();
         }
-        check(keys == scenario.hash_keys && single == (keys == 0), name + ": unexpected FULL Join plan");
+        check(keys == scenario.hash_keys, name + ": unexpected FULL Join plan");
         const auto plan = expand_native_execution_regions_for_validation(compile_native_query(q, tables, 3, options));
         const auto tasks = plan.stages.back().tasks.size();
-        check(tasks == (keys ? 3 : 1), name + ": unexpected FULL Join task count");
+        check(tasks == 3, name + ": unexpected FULL Join task count");
         const auto sql = "SELECT l.k AS lk,l.v AS lv,r.k AS rk,r.v AS rv FROM read_parquet(" +
             sql_string(scenario.probe.string()) + ") l FULL JOIN read_parquet(" +
-            sql_string(scenario.build.string()) + ") r ON l.k=r.k" + extra;
+            sql_string(scenario.build.string()) + ") r ON " + (scenario.downscale ? "CAST(l.k AS DECIMAL(3,1))" : "l.k") + "=r.k" + extra;
         const auto schema = rows(db, "DESCRIBE " + sql);
         const auto &columns = built.plan.plan().result().columns;
         check(columns.size() == schema.size(), name + ": wrong output width");
@@ -557,11 +682,20 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
                 std::sort(result.begin(), result.end());
                 return result;
             } catch (const std::exception &error) {
-                if (std::string(error.what()).find("can't be cast") == std::string::npos) throw;
+                if (std::string(error.what()).find(scenario.downscale ? "Casting value" : "can't be cast") == std::string::npos) throw;
                 return std::nullopt;
             }
         };
         const auto expected = capture([&] { return rows(db, sql); });
+        if (scenario.name == "direct") {
+            const auto small = compile_native_query(q, tables, 1, options);
+            check(small.stages.back().tasks.size() == 1, "valid FULL Hash plan must accept a one-bucket execution");
+            test::RegisteredCoordinator coordinator(root / "full-small-bucket", {first.endpoint(), second.endpoint()});
+            const auto result = coordinator.execute(small);
+            auto actual = rows(db, "SELECT * FROM read_parquet(" + sql_string(result.string()) + ")");
+            std::sort(actual.begin(), actual.end());
+            check(expected && actual == *expected, "one-bucket FULL Hash plan differs from DuckDB");
+        }
         const auto actual = capture([&] { return execute(q, tables, options); });
         check(expected.has_value() == !scenario.error && actual == expected, name + ": DuckDB result or error differs");
         std::cout << name << " hash_keys=" << keys << " tasks=" << tasks

@@ -2481,7 +2481,7 @@ print(json.dumps(result))
                 run_joins(assert_composition=assert_composition, distributed_explain=distributed_explain, failed=failed, literal=literal, native_expected=native_expected, native_ordered_expected=native_ordered_expected, numeric_bag=numeric_bag, query=query)
             elif args.case=='native-query-join-keys':
                 from pg_native_query_join_keys import run_join_keys
-                run_join_keys(distributed_explain=distributed_explain, native_expected=native_expected, native_ordered_expected=native_ordered_expected, numeric_bag=numeric_bag, query=query)
+                run_join_keys(distributed_explain=distributed_explain, native_expected=native_expected, native_ordered_expected=native_ordered_expected, numeric_bag=numeric_bag, query=query, query_errors=lambda sql: client.query(sql)[1])
             elif args.case=='native-query-join-trees':
                 from pg_native_query_join_trees import run_join_trees
                 run_join_trees(assert_composition=assert_composition, distributed_explain=distributed_explain, failed=failed, literal=literal, native_expected=native_expected, native_ordered_expected=native_ordered_expected, numeric_bag=numeric_bag, query=query)

@@ -155,30 +155,28 @@ p::OutputRef append_rewrite_values(p::OutputRef data,const d::vector<d::ColumnBi
 // entirely with native relations. Only the numbered build is shared: the
 // marker branch projects identities before transport, without retaining the
 // complete business Join bag. No DuckDB join state is exported or intercepted.
+bool full_join_predicate_can_partition(d::LogicalOperator &op) {
+    if (op.HasSideEffects() || op.HasVolatileExpressions()) return false;
+    const auto safe = [](const d::Expression &value) {
+        return !value.CanThrow() && value.IsConsistent() && !value.HasSubquery();
+    };
+    if (op.type == d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+        const auto &conditions = op.Cast<d::LogicalComparisonJoin>().conditions;
+        return !conditions.empty() && std::all_of(conditions.begin(), conditions.end(), [&](const auto &condition) {
+            if (!condition.IsComparison()) return safe(condition.GetJoinExpression());
+            return safe(condition.GetLHS()) && safe(condition.GetRHS());
+        });
+    }
+    return safe(*op.Cast<d::LogicalAnyJoin>().condition);
+}
+
 p::OutputRef partitioned_full_join(d::LogicalOperator &op,const std::vector<p::OutputRef> &parents,
         p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
-    require(op.children.size()==2 && parents.size()==2 && !op.HasSideEffects() && !op.HasVolatileExpressions(),
-        "Full Join match ownership requires deterministic evaluated inputs");
-    // LEFT/reverse-ANTI decomposition can activate a fallible comparison even
-    // when the other side is empty. Preserve the original native FULL operator
-    // over a complete domain instead; no optional rewrite owns error semantics.
-    bool safe=true;
-    if(op.type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
-        for(const auto &condition:op.Cast<d::LogicalComparisonJoin>().conditions)
-            safe &= !condition.GetLHS().CanThrow() && !condition.GetRHS().CanThrow() &&
-                condition.GetLHS().IsConsistent() && condition.GetRHS().IsConsistent();
-    } else {
-        const auto &condition=*op.Cast<d::LogicalAnyJoin>().condition;
-        safe = !condition.CanThrow() && condition.IsConsistent();
-    }
-    if(!safe) {
-        auto description=describe(op,parents,join_columns(op,parents,draft,d::JoinType::OUTER),draft);
-        for(auto &input:description.inputs)input.domain=p::ConsumptionDomain::Complete;
-        const p::OutputRef result{description.id,0};
-        auto node=std::make_unique<p::SingleJoinNode>(description,
-            p::SingleJoinSpec{p::JoinType::Full,description.regions.front()});
-        cut_region(op,description,path);freeze_computation(*node);draft.add_node(std::move(node));return result;
-    }
+    require(op.children.size()==2 && parents.size()==2, "Full Join requires exactly two inputs");
+    // The LEFT/reverse-ANTI path can activate a fallible comparison
+    // when the other side is empty.
+    if (!full_join_predicate_can_partition(op))
+        unavailable("FULL JOIN has no safe distributed plan: no usable Hash key and predicate safety is unproven");
     auto right=range_input(0,parents[1],draft);
     const auto right_width=op.children[1]->types.size();
     const auto numbered=build_rewrite_query("SELECT d.*,row_number() OVER () AS __full_row FROM "+
