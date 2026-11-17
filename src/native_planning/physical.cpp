@@ -1433,6 +1433,70 @@ struct NativePlanningSession::Impl {
         outer->ResolveOperatorTypes();
         op = std::move(outer);
     }
+    bool proven_decimal_key_cast(const d::Expression &expression, d::LogicalOperator &input) const {
+        using K = d::LogicalOperatorType;
+        if (expression.GetReturnType().id() != d::LogicalTypeId::DECIMAL ||
+            !d::BoundCastExpression::IsCast(expression)) return false;
+        const auto &cast = expression.Cast<d::BoundFunctionExpression>();
+        if (!d::BoundCastExpression::HasValidBindData(cast)) return false;
+        const auto &operand = d::BoundCastExpression::Child(cast);
+        const auto &source_type = operand.GetReturnType();
+        const auto &target_type = expression.GetReturnType();
+        if (source_type.id() != d::LogicalTypeId::DECIMAL || source_type.HasAlias() || target_type.HasAlias() ||
+            d::DecimalType::GetScale(source_type) > d::DecimalType::GetScale(target_type) ||
+            operand.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return false;
+        auto binding = operand.Cast<d::BoundColumnRefExpression>().Binding();
+        auto *node = &input;
+        while (node->children.size() == 1 && (node->type == K::LOGICAL_FILTER || node->type == K::LOGICAL_PROJECTION)) {
+            // A safe key does not make a skipped payload or filter safe to run.
+            if (node->HasSideEffects() || native_query_detail::evaluation_sensitive(*node)) return false;
+            if (node->type == K::LOGICAL_PROJECTION) {
+                const auto bindings = node->GetColumnBindings();
+                const auto it = std::find(bindings.begin(), bindings.end(), binding);
+                if (it == bindings.end()) return false;
+                const auto &value = *node->expressions.at(it - bindings.begin());
+                if (value.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return false;
+                const auto &reference = value.Cast<d::BoundColumnRefExpression>();
+                if (reference.Depth()) return false;
+                binding = reference.Binding();
+            }
+            node = node->children.front().get();
+        }
+        if (node->type != K::LOGICAL_GET || !node->children.empty()) return false;
+        const auto bindings = node->GetColumnBindings();
+        if (std::find(bindings.begin(), bindings.end(), binding) == bindings.end()) return false;
+        const auto &get = node->Cast<d::LogicalGet>();
+        if (get.dynamic_filters || get.table_filters.HasFilters()) return false;
+        const auto &index = get.GetColumnIndex(binding);
+        if (!index.HasPrimaryIndex() || index.IsVirtualColumn() || index.HasChildren()) return false;
+        const auto sources = native_fragment_sources(*node);
+        if (sources.size() != 1) return false;
+        const auto port = sources.front().port;
+        const auto fixed = fixed_sources.find(port);
+        const auto proxy = proxies.find(port);
+        const auto ordinal = index.GetPrimaryIndex();
+        if (fixed == fixed_sources.end() || proxy == proxies.end() || ordinal >= proxy->second.schema.size() ||
+            !fixed->second.statistics || !fixed->second.statistics->rows_known) return false;
+        const auto &field = proxy->second.schema[ordinal];
+        const auto &schema = fixed->second.schema;
+        const auto logical = std::find_if(schema.begin(), schema.end(), [&](const auto &column) {
+            return column.name == field.name && column.type == field.type;
+        });
+        if (logical == schema.end() || decode_duckdb_type(field.type) != source_type) return false;
+        const auto &columns = fixed->second.statistics->columns;
+        const auto stats = columns.find(logical->id);
+        if (stats == columns.end() || !statistics_has_exact_decimal_range(stats->second, field.type)) return false;
+        const auto fits = [&](const __int128 endpoint) {
+            const auto bits = static_cast<unsigned __int128>(endpoint);
+            const d::hugeint_t native(static_cast<int64_t>(bits >> 64), static_cast<uint64_t>(bits));
+            const auto decimal = d::Value::DECIMAL(native, field.type.precision, field.type.scale);
+            return bool(decimal.TryCastAs(*connection->context, target_type));
+        };
+        // With unchanged or increased scale, DECIMAL rescaling is monotone
+        // and lossless. Keep the original checked cast in the worker fragment.
+        return fits(stats->second.decimal_range->minimum) && fits(stats->second.decimal_range->maximum);
+    }
+
     // Mandatory input construction: each remaining key occurrence becomes an
     // explicit column at its consumer boundary, without expression CSE/pushdown.
     d::BindingReplacementGraph materialize_keys(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder,bool windows_only=false) {
@@ -1452,10 +1516,12 @@ struct NativePlanningSession::Impl {
             auto &join=op->Cast<d::LogicalComparisonJoin>();
             const auto visible=op->GetColumnBindings(); const auto visible_types=op->types;
             std::vector<std::vector<d::unique_ptr<d::Expression> *>> join_keys(2);
-            const auto local_key=[](const d::Expression &expression,d::LogicalOperator &child,
+            const auto local_key=[&](const d::Expression &expression,d::LogicalOperator &child,
                                     bool eager_native_build_key) {
                 if (expression.IsVolatile() || expression.HasSubquery() ||
-                    (expression.CanThrow() && (!eager_native_build_key || !expression.IsConsistent()))) return false;
+                    (expression.CanThrow() && (!expression.IsConsistent() ||
+                     (!eager_native_build_key &&
+                      (join.join_type != d::JoinType::INNER || !proven_decimal_key_cast(expression, child)))))) return false;
                 const auto bindings=child.GetColumnBindings();
                 bool local=true,referenced=false;
                 d::ExpressionIterator::VisitExpressionClass(expression,d::ExpressionClass::BOUND_COLUMN_REF,[&](const d::Expression &value) {

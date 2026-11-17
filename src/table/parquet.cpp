@@ -18,6 +18,27 @@ std::string text_at(duckdb_vector vector, idx_t row) {
     auto values = static_cast<duckdb_string_t *>(duckdb_vector_get_data(vector));
     return {duckdb_string_t_data(&values[row]), duckdb_string_t_length(values[row])};
 }
+std::optional<__int128> decimal_endpoint(const std::string &text, DataType type) {
+    if (text.empty() || type.precision == 0 || type.precision > 38 || type.scale > type.precision) return {};
+    const bool negative = text.front() == '-';
+    size_t digits = 0, fraction = 0;
+    bool after_point = false;
+    __int128 unscaled = 0;
+    for (size_t i = negative ? 1 : 0; i < text.size(); ++i) {
+        const char digit = text[i];
+        if (digit == '.' && !after_point && digits) {
+            after_point = true;
+            continue;
+        }
+        if (digit < '0' || digit > '9' || ++digits > 39) return {};
+        if (after_point) ++fraction;
+        // A leading zero is allowed when width equals scale.
+        if (digits == 39 && text[negative ? 1 : 0] != '0') return {};
+        unscaled = unscaled * 10 + (digit - '0');
+    }
+    if (!digits || fraction != type.scale || after_point != (type.scale != 0)) return {};
+    return negative ? -unscaled : unscaled;
+}
 DataType parse_type(const std::string &text) {
     if (text == "BIGINT") return {};
     if (text == "DATE") return {TypeKind::Date};
@@ -181,6 +202,7 @@ TableStatistics footer_columns(DuckDBExecutor &executor,const std::string &locat
     struct Accumulator {
         uint64_t rows=0, groups=0; bool nulls=true, range=true, exact=true;
         uint64_t null_count=0;StatisticsUnavailable range_issue=StatisticsUnavailable::IncompleteMetadata;std::optional<uint64_t> ndv;std::optional<int64_t> low,high;
+        std::optional<DecimalStatisticsRange> decimal;
     };
     std::vector<Accumulator> columns(schema.size());
     std::map<uint64_t,std::set<uint32_t>> seen;
@@ -221,14 +243,28 @@ TableStatistics footer_columns(DuckDBExecutor &executor,const std::string &locat
             const auto nulls=number(6,row);
             if(!nulls || *nulls>*rows) column.nulls=false;else column.null_count+=*nulls;
             if(!nulls || *nulls!=*rows) {
-                const auto low=integer(7,row),high=integer(8,row);
-                if(!low || !high || !statistics_valid_range(schema[*id].type,*low,*high)) {
-                    column.range=false;
-                    if(!statistics_range_type(schema[*id].type)) column.range_issue=StatisticsUnavailable::UnsupportedType;
-                    else if(optional_text(12,row)==std::optional<std::string>{"true"})
-                        column.range_issue=schema[*id].type.kind==TypeKind::Date?StatisticsUnavailable::UnsupportedValue:StatisticsUnavailable::InvalidMetadata;
+                if (schema[*id].type.kind == TypeKind::Decimal) {
+                    const auto low_text = optional_text(7, row), high_text = optional_text(8, row);
+                    const auto low = low_text ? decimal_endpoint(*low_text, schema[*id].type) : std::nullopt;
+                    const auto high = high_text ? decimal_endpoint(*high_text, schema[*id].type) : std::nullopt;
+                    if (!low || !high || *low > *high) {
+                        column.range = false;
+                    } else if (!column.decimal) {
+                        column.decimal = DecimalStatisticsRange{*low, *high};
+                    } else {
+                        column.decimal->minimum = std::min(column.decimal->minimum, *low);
+                        column.decimal->maximum = std::max(column.decimal->maximum, *high);
+                    }
+                } else {
+                    const auto low=integer(7,row),high=integer(8,row);
+                    if(!low || !high || !statistics_valid_range(schema[*id].type,*low,*high)) {
+                        column.range=false;
+                        if(!statistics_range_type(schema[*id].type)) column.range_issue=StatisticsUnavailable::UnsupportedType;
+                        else if(optional_text(12,row)==std::optional<std::string>{"true"})
+                            column.range_issue=schema[*id].type.kind==TypeKind::Date?StatisticsUnavailable::UnsupportedValue:StatisticsUnavailable::InvalidMetadata;
+                    }
+                    else {column.low=column.low?std::min(*column.low,*low):*low;column.high=column.high?std::max(*column.high,*high):*high;}
                 }
-                else {column.low=column.low?std::min(*column.low,*low):*low;column.high=column.high?std::max(*column.high,*high):*high;}
                 column.exact &= optional_text(9,row)==std::optional<std::string>{"true"} && optional_text(10,row)==std::optional<std::string>{"true"};
             }
             const auto ndv=number(11,row);
@@ -251,9 +287,17 @@ TableStatistics footer_columns(DuckDBExecutor &executor,const std::string &locat
         }
         if(raw.nulls) {value.null_count=raw.null_count;value.null_evidence=evidence(StatisticsOrigin::ParquetFooter);}
         if(raw.groups==1 && raw.ndv) {value.distinct_count=raw.ndv;value.ndv_evidence=evidence(StatisticsOrigin::ParquetFooter);}
-        value.range_evidence=evidence(StatisticsOrigin::ParquetFooter,statistics_range_type(value.type)?raw.range_issue:StatisticsUnavailable::UnsupportedType);
+        value.range_evidence=evidence(StatisticsOrigin::ParquetFooter,(statistics_range_type(value.type) || value.type.kind == TypeKind::Decimal)?raw.range_issue:StatisticsUnavailable::UnsupportedType);
         if(raw.range && raw.low) {
             value.minimum=raw.low;value.maximum=raw.high;value.range_exact=raw.exact;value.range_evidence=evidence(StatisticsOrigin::ParquetFooter);
+        }
+        if (raw.range && raw.exact && raw.decimal) {
+            value.decimal_range = raw.decimal;
+            value.range_evidence = evidence(StatisticsOrigin::ParquetFooter);
+            if (!statistics_has_exact_decimal_range(value, value.type)) {
+                value.decimal_range.reset();
+                value.range_evidence = evidence(StatisticsOrigin::ParquetFooter, StatisticsUnavailable::InvalidMetadata);
+            }
         }
         if(value.null_count==std::optional<uint64_t>{base.rows}) {
             value.range_evidence=evidence(StatisticsOrigin::Derived,StatisticsUnavailable::NoNonNullValues);

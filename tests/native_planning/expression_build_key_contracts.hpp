@@ -1,4 +1,5 @@
 #pragma once
+#include "cspark/table/parquet.hpp"
 // Native HashJoin builds RHS keys eagerly; an empty RHS can suppress LHS keys.
 // Independent oracle disables optional rewrites to retain that native pipeline domain.
 void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
@@ -143,6 +144,7 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
         std::string build_value;
         bool implicit;
         bool overflow;
+        bool prove_range = false;
     };
     const std::vector<CastKeyCase> cast_cases{
         {"bigint-double", {TypeKind::BigInt}, {TypeKind::Double},
@@ -156,6 +158,9 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
          "SELECT 'invalid'::VARCHAR k", "0", false, true},
         {"varchar-date", {TypeKind::Varchar}, {TypeKind::Date},
          "SELECT 'invalid'::VARCHAR k", "'2024-02-29'", false, true},
+        {"decimal-safe", {TypeKind::Decimal, 38, 0}, {TypeKind::Decimal, 38, 10},
+         "SELECT k::DECIMAL(38,0) k FROM (VALUES ('9999999999999999999999999999'), ('1'), (NULL)) t(k)",
+         "1", true, false, true},
         {"decimal-scale", {TypeKind::Decimal, 38, 0}, {TypeKind::Decimal, 38, 10},
          "SELECT '10000000000000000000000000000'::DECIMAL(38,0) k", "0", true, true},
     };
@@ -163,13 +168,25 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
     for (const auto &scenario : cast_cases) {
         const auto probe_file = root / (scenario.name + "-probe.parquet");
         write(probe_file, scenario.probe_sql);
+        std::vector<fs::path> probe_paths{probe_file};
+        if (scenario.prove_range) {
+            const auto second_file = root / (scenario.name + "-probe-second.parquet");
+            write(second_file, "SELECT k::DECIMAL(38,0) k FROM (VALUES ('-9999999999999999999999999999'), ('1')) t(k)");
+            probe_paths.push_back(second_file);
+        }
+        std::string probe_scan = "read_parquet([";
+        for (const auto &path : probe_paths) {
+            if (probe_scan.back() != '[') probe_scan += ",";
+            probe_scan += sql_string(path.string());
+        }
+        probe_scan += "])";
         for (bool empty_build : {false, true}) {
             const auto build_file = root / (scenario.name + (empty_build ? "-empty.parquet" : "-build.parquet"));
             const auto key_sql = type_sql(scenario.key_type);
             write(build_file, "SELECT " + scenario.build_value + "::" + key_sql +
                              " k" + (empty_build ? " WHERE false" : ""));
-            const TableCatalog tables{
-                {"l", TableDefinition({probe_file}, {{1, "k", scenario.source_type, true}})},
+            TableCatalog tables{
+                {"l", TableDefinition(probe_paths, {{1, "k", scenario.source_type, true}})},
                 {"r", TableDefinition({build_file}, {{1, "k", scenario.key_type, true}})},
             };
             auto q = test::scan_query_fixture("l", tables.at("l"));
@@ -191,16 +208,55 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
             PhysicalBuildOptions build;
             build.buckets = 3;
             build.optimizer = options.optimizer;
-            const auto candidate = build_native_physical_query(q, tables, build);
-            const auto &nodes = candidate.plan.plan().nodes();
-            const bool hash = std::any_of(nodes.begin(), nodes.end(), [](const auto &entry) {
-                return entry.second->kind() == p::PhysicalNodeKind::HashPartitionedJoin;
-            });
-            check(hash == !scenario.overflow, scenario.name + ": unexpected Hash eligibility");
+            const auto hash_eligible = [&](const NativeQuery &query) {
+                const auto candidate = build_native_physical_query(query, tables, build);
+                const auto &nodes = candidate.plan.plan().nodes();
+                return std::any_of(nodes.begin(), nodes.end(), [](const auto &entry) {
+                    return entry.second->kind() == p::PhysicalNodeKind::HashPartitionedJoin;
+                });
+            };
+            if (scenario.prove_range) {
+                check(!hash_eligible(q), scenario.name + ": missing range unexpectedly enabled Hash");
+                const auto discovered = discover_parquet_table(probe_paths);
+                auto &probe = tables.at("l");
+                probe = discovered;
+                probe.statistics->columns.clear();
+                collect_parquet_footer_statistics(probe, 1);
+                check(!hash_eligible(q), scenario.name + ": incomplete footer range enabled Hash");
+                probe = discovered;
+                check(statistics_has_exact_decimal_range(probe.statistics->columns.at(1), scenario.source_type),
+                      scenario.name + ": expected an exact fixed-source Decimal range");
+                check(hash_eligible(q), scenario.name + ": complete Decimal range did not enable a physical Hash Join");
+                auto throwing_filter = test::scan_query_fixture("l", probe);
+                const auto decimal_key = test::query_column(throwing_filter, 1, "k");
+                const DataType narrow{TypeKind::Decimal, 1, 0};
+                throwing_filter.native_blocks.front().filter = comparison_expression(
+                    ">", cast_expression(decimal_key, narrow), cast_expression(integer_expression(0), narrow));
+                auto filtered_join = q.native_blocks.front();
+                filtered_join.inputs[0].source = 0;
+                filtered_join.inputs[0].query = 1;
+                throwing_filter.relational = q.relational;
+                throwing_filter.native_blocks.push_back(std::move(filtered_join));
+                throwing_filter.native_root = 2;
+                check(!hash_eligible(throwing_filter), scenario.name + ": fallible filter admitted an early key route");
+                const auto plan = expand_native_execution_regions_for_validation(compile_native_query(q, tables, 3, options));
+                size_t join_tasks = 0;
+                for (const auto &stage : plan.stages)
+                    if (!stage.tasks.empty() &&
+                        plan_native_fragment(stage, stage.tasks.front()).partitioning.scope == NativePartitionScope::HashJoin)
+                        join_tasks += stage.tasks.size();
+                check(join_tasks == 3, scenario.name + ": expected three Hash Join tasks with complete statistics");
+            }
+            if (scenario.name == "decimal-scale") {
+                tables.at("l") = discover_parquet_table(probe_paths);
+                check(statistics_has_exact_decimal_range(tables.at("l").statistics->columns.at(1), scenario.source_type),
+                      scenario.name + ": overflow control lacks exact statistics");
+            }
+            check(hash_eligible(q) == !scenario.overflow, scenario.name + ": unexpected Hash eligibility");
 
             const auto probe_key = scenario.implicit ? "l.k" : "CAST(l.k AS " + key_sql + ")";
-            const auto sql = "SELECT l.k,r.k FROM read_parquet(" + sql_string(probe_file.string()) +
-                ") l JOIN read_parquet(" + sql_string(build_file.string()) + ") r ON " + probe_key + "=r.k";
+            const auto sql = "SELECT l.k,r.k FROM " + probe_scan +
+                " l JOIN read_parquet(" + sql_string(build_file.string()) + ") r ON " + probe_key + "=r.k";
             using RowBag = decltype(rows(db, sql));
             const auto capture = [&](auto run) -> std::optional<RowBag> {
                 try {

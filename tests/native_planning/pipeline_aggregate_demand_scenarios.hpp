@@ -290,6 +290,79 @@ std::vector<Scenario> make_pipeline_aggregate_demand_scenarios(TableCatalog &tab
                     static_cast<uint32_t>(consumer.output_schema.size() + 1), function, column->type, column->nullable});
                 consumer.projections.push_back({function, std::move(column)});
             }
+            if (functions.size() == 1 && !overflow &&
+                ((type.kind == TypeKind::Float && functions[0] == "sum") ||
+                 (type == DataType{TypeKind::Decimal, 18, 6} && functions[0] == "avg") ||
+                 (type == DataType{TypeKind::Decimal, 38, 14} && functions[0] == "sum") ||
+                 (type.kind == TypeKind::Date && functions[0] == "min") ||
+                 (type.kind == TypeKind::Timestamp && functions[0] == "max"))) {
+                const auto &function = functions.front();
+                const auto result = producer.output_schema.back().type;
+                const auto key_type = type.kind == TypeKind::Date ? DataType{TypeKind::Timestamp} :
+                    type.kind == TypeKind::Timestamp ? DataType{TypeKind::Date} :
+                    result == type ? DataType{TypeKind::Decimal, 38, 16} : type;
+                const auto case_name = name + suffix + "_value_key";
+                const auto keys_path = root / (case_name + ".parquet");
+                const auto reference = "SELECT k" + aggregate_sql + " FROM " + scan + " GROUP BY k";
+                db.query("COPY (SELECT k,CAST(" + function + " AS " + type_sql(key_type) +
+                         ") AS v FROM (" + reference + ")) TO " + sql_string(keys_path.string()) + " (FORMAT PARQUET)");
+                auto key_source = tables.at("mixed_demand_right");
+                key_source.files = {keys_path};
+                key_source.statistics.reset();
+                key_source.schema[1].type = key_type;
+                tables.emplace(case_name, key_source);
+
+                auto keyed = query;
+                keyed.relational->relations.back().table = case_name;
+                keyed.relational->relations.back().definition = TableDefinition({}, key_source.schema);
+                auto &join = keyed.native_blocks.back();
+                join.inputs[1].schema = key_source.schema;
+                auto left_key = bind_column(1, "a", producer.output_schema, function);
+                auto right_key = bind_column(2, "b", key_source.schema, "v");
+                BoundExpression equality{ExpressionKind::Compare, {TypeKind::Boolean}, true};
+                equality.name = "=";
+                equality.children = {left_key, right_key};
+                join.joins.back().condition = std::make_shared<const BoundExpression>(std::move(equality));
+                join.projections[1].expression = right_key;
+                join.output_schema[1].type = key_type;
+                const auto oracle_sql = "SELECT a.k,b.v,a." + function + " FROM (" + reference +
+                    ") a JOIN read_parquet(" + sql_string(keys_path.string()) + ") b ON a." + function + "=b.v";
+                NativePlanningOptions options;
+                options.join_strategy = JoinStrategy::Shuffle;
+                options.auto_broadcast = false;
+                options.optimizer.rules[NativeOptimizerRule::JoinOrder] = false;
+                options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide] = false;
+                options.optimizer.rules[NativeOptimizerRule::FilterPushdown] = false;
+                const auto plan = expand_native_execution_regions_for_validation(compile_native_query(keyed, tables, 3, options));
+                const auto oracle_schema = rows(db, "DESCRIBE " + oracle_sql);
+                for (size_t i = 0; i < join.output_schema.size(); ++i) {
+                    check(oracle_schema.at(i).at(1) == type_sql(join.output_schema[i].type),
+                          case_name + ": declared result type differs from DuckDB");
+                }
+                size_t hash_join_tasks = 0, nested_join_tasks = 0;
+                size_t hash_exchanges = 0, gather_exchanges = 0, broadcast_exchanges = 0;
+                for (const auto &stage : plan.stages) {
+                    for (const auto &exchange : stage.exchanges) {
+                        hash_exchanges += exchange.kind == ExchangeKind::Hash;
+                        gather_exchanges += exchange.kind == ExchangeKind::Gather;
+                        broadcast_exchanges += exchange.kind == ExchangeKind::Broadcast;
+                    }
+                    if (stage.tasks.empty()) continue;
+                    const auto scope = plan_native_fragment(stage, stage.tasks.front()).partitioning.scope;
+                    if (scope == NativePartitionScope::HashJoin || scope == NativePartitionScope::HashJoinAggregate)
+                        hash_join_tasks += stage.tasks.size();
+                    if (scope == NativePartitionScope::PartitionedNestedLoopJoin)
+                        nested_join_tasks += stage.tasks.size();
+                }
+                const bool fallible_probe = type.kind == TypeKind::Date || (result == type && type.kind == TypeKind::Decimal);
+                check(hash_join_tasks == (fallible_probe ? 0 : 3), case_name + ": unexpected Hash Join task count");
+                std::cout << case_name << " hash_join_tasks=" << hash_join_tasks
+                          << " hash_exchanges=" << hash_exchanges << " gather_exchanges=" << gather_exchanges
+                          << " broadcast_exchanges=" << broadcast_exchanges
+                          << " nested_join_tasks=" << nested_join_tasks
+                          << " final_tasks=" << plan.stages.back().tasks.size() << std::endl;
+                scenarios.push_back({case_name, std::move(keyed), oracle_sql, false, options});
+            }
             const auto sql = "SELECT a.k,b.v" + output_sql + " FROM (SELECT k" + aggregate_sql +
                 " FROM " + scan + " GROUP BY k) a JOIN " + mixed_right + " b ON a.k=b.k";
             const auto oracle = rows(db, "DESCRIBE " + sql);

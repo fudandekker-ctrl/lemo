@@ -250,11 +250,11 @@ Range排序的保留键以首个输出ValueId出现位置建立证明；同值�
 
 ### 混精度 DECIMAL Join 的精确范围证明
 
-**未实现目标，待办。** 在 `5870b6f0` 的固定来源 INNER 等值 Join 验证中，DuckDB 将 `DECIMAL(38,0)` 键绑定为 `DECIMAL(38,10)`。该转换对安全数据仍可能使 cspark 采用 Single Join，因为规划器无法证明来源值都适合目标精度。现有 [ColumnStatistics](../../include/cspark/common/statistics.hpp) 使用 `int64_t` 范围端点，[Parquet 统计入口](../../src/table/parquet.cpp) 将 DECIMAL 标为不支持范围统计。
+固定来源的 DECIMAL 列经直接引用或不含可失败、易变和副作用表达式的透传投影及过滤进入普通 INNER 等值 Join 时，规划器可用覆盖输入全部文件、行组和非 NULL 值的精确范围证明同 scale 或升 scale 的 CAST 安全。Parquet footer 的范围保留完整 38 位逻辑类型和有符号端点，依旧要求两端精确并遵循现有采集预算。[统计契约](../reference/optimizer-statistics.md)说明证据边界。
 
-后续为固定来源提供覆盖同一输入快照所有文件及行组的精确 DECIMAL 非 NULL 最小值和最大值。在保留精度和 scale 的前提下，用固定 DuckDB 的 CAST 规则检验端点。对上述转换，两个端点都须严格落在 `(-10^28, 10^28)` 内。只有覆盖完整且证明成立时，才可提前物化并按转换后的键进行 Hash 分区。证据缺失、不完整或超界时，保留原生求值路径，包括实际溢出报错与空构建侧跳过探测键转换的行为。
+Master 用固定 DuckDB 的 CAST 检验两个端点，成功后在 Hash 分区前物化原 CAST。对 `DECIMAL(38,0) → DECIMAL(38,10)`，两个端点须严格落在 `(-10^28, 10^28)`。Worker 仍执行原有检查，范围缺失、不完整或超界时保持原求值路径，包括溢出报错和空构建侧跳过探测键转换。
 
-验收对照固定版本 DuckDB 单机的绑定类型、结果和报错。覆盖安全范围及其边界、NULL、真实溢出、空构建侧和统计缺失，记录安全用例的 Hash Exchange 和 Join Task 数。
+**剩余证据缺口。** 聚合结果不是固定来源的直接列。聚焦回归对照 DuckDB 单机，覆盖 `SUM` 浮点和 Decimal、`AVG` Decimal，以及 `MIN/MAX` 日期时间的混类型 Join 键。探测侧需要可失败 CAST 的 Decimal SUM 和 DATE MIN 仍在 Join 内求值，并保留构建侧的完整输入。降 scale、派生值范围和复杂 Join 求值域不在当前范围证明内。
 
 <a id="topn-offset-amplification"></a>
 #### 大 OFFSET 候选规模

@@ -30,6 +30,18 @@ bool statistics_has_exact_range(const ColumnStatistics &column, DataType expecte
          proof.origin == StatisticsOrigin::Derived) &&
         statistics_valid_range(expected_type, *column.minimum, *column.maximum);
 }
+bool statistics_has_exact_decimal_range(const ColumnStatistics &column, DataType expected_type) {
+    const auto &proof = column.range_evidence;
+    if (expected_type.kind != TypeKind::Decimal || expected_type.precision == 0 || expected_type.precision > 38 ||
+        expected_type.scale > expected_type.precision || column.type != expected_type ||
+        !column.range_exact || !column.decimal_range || proof.unavailable != StatisticsUnavailable::None ||
+        (proof.origin != StatisticsOrigin::ParquetFooter && proof.origin != StatisticsOrigin::FullScan &&
+         proof.origin != StatisticsOrigin::Derived)) return false;
+    __int128 limit = 1;
+    for (uint8_t digit = 0; digit < expected_type.precision; ++digit) limit *= 10;
+    const auto range = *column.decimal_range;
+    return range.minimum > -limit && range.minimum <= range.maximum && range.maximum < limit;
+}
 namespace {
 StatisticsEvidence evidence(StatisticsOrigin origin, StatisticsUnavailable why = StatisticsUnavailable::None) { return {origin,why}; }
 } // namespace
@@ -67,6 +79,29 @@ ColumnStatistics combine_columns(const ColumnStatistics &left,const ColumnStatis
         else if (right.minimum) {result.minimum=right.minimum;result.maximum=right.maximum;}
         result.range_exact=(!left.minimum || left.range_exact) && (!right.minimum || right.range_exact);
         result.range_evidence=evidence(StatisticsOrigin::Derived,result.minimum?StatisticsUnavailable::None:StatisticsUnavailable::NoNonNullValues);
+    }
+    if (left.type.kind == TypeKind::Decimal) {
+        const bool left_exact = statistics_has_exact_decimal_range(left, left.type);
+        const bool right_exact = statistics_has_exact_decimal_range(right, right.type);
+        const auto all_null = [](const ColumnStatistics &column, bool counted) {
+            return counted && column.range_evidence.unavailable == StatisticsUnavailable::NoNonNullValues &&
+                (column.range_evidence.origin == StatisticsOrigin::ParquetFooter ||
+                 column.range_evidence.origin == StatisticsOrigin::Derived);
+        };
+        const bool left_empty = all_null(left, ln);
+        const bool right_empty = all_null(right, rn);
+        if (left_exact && right_exact) {
+            result.decimal_range = DecimalStatisticsRange{
+                std::min(left.decimal_range->minimum, right.decimal_range->minimum),
+                std::max(left.decimal_range->maximum, right.decimal_range->maximum)};
+        } else if (left_exact && right_empty) {
+            result.decimal_range = left.decimal_range;
+        } else if (right_exact && left_empty) {
+            result.decimal_range = right.decimal_range;
+        }
+        if (result.decimal_range) result.range_evidence = evidence(StatisticsOrigin::Derived);
+        else if (left_empty && right_empty)
+            result.range_evidence = evidence(StatisticsOrigin::Derived, StatisticsUnavailable::NoNonNullValues);
     }
     // Do not add distinct counts or average compressed/uncompressed chunk bytes.
     // Exact whole-bag scans are deliberately separate from footer composition.

@@ -22,6 +22,10 @@ struct CommonValueFrequency {
 };
 
 constexpr size_t max_common_values = 16, max_frequency_columns = 16;
+struct DecimalStatisticsRange {
+    __int128 minimum;
+    __int128 maximum;
+};
 struct ColumnStatistics {
     DataType type;
     std::optional<uint64_t> distinct_count;
@@ -34,6 +38,8 @@ struct ColumnStatistics {
     // Exact counts over this fixed source bag; absent means not collected.
     std::optional<std::vector<CommonValueFrequency>> common_values = {};
     StatisticsEvidence frequency_evidence = {};
+    // Exact unscaled endpoints, with width and scale supplied by type.
+    std::optional<DecimalStatisticsRange> decimal_range = {};
 };
 inline bool statistics_range_type(DataType type) {
     switch (type.kind) {
@@ -67,6 +73,7 @@ void derive_trivial_ndv(ColumnStatistics &, uint64_t rows);
 // Shared evidence gate. Consumers do not interpret format-specific origins.
 // Preserve the existing exact-range eligibility; this does not estimate cost.
 bool statistics_has_exact_range(const ColumnStatistics &, DataType expected_type);
+bool statistics_has_exact_decimal_range(const ColumnStatistics &, DataType expected_type);
 // Merge fixed-source bag occurrences; never sum distinct counts.
 void add_statistics(TableStatistics &total, const TableStatistics &file);
 } // namespace cspark

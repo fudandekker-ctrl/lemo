@@ -41,6 +41,8 @@
 
 native_planning 在来源绑定时，按字段 ID、完整类型及物理列布局，将固定来源的可靠非 NULL 范围注册到当前编译连接的 TableFunction `statistics` 回调。仅接纳范围完整、`range_exact` 有效、证据可用且来源为 ParquetFooter/FullScan/Derived 的整袋统计；Unknown/Provided、部分或非法范围及未支持类型保持未知。当前范围类型沿 `statistics_valid_range`，不将浮点/DECIMAL 转成整数或 DOUBLE。范围不提供 NULL 性、精确计数或新的上界证明。
 
+Parquet 的精确 DECIMAL 范围使用原类型的 scale 和有符号未缩放端点，仅以 `statistics_has_exact_decimal_range` 供固定来源 Join 键物化消费。整袋合并覆盖每份文件的精确范围或有证据的全 NULL 文件，不把该范围转换成已有整数统计，也不将其注册给通用统计传播。
+
 DuckDB 原生优化器负责范围传播、谓词简化和永不匹配 Join 的空结果裁剪；桥接层不改 Join 条件、求值顺序或 AQE。统计属于固定输入的编译证据，不进入 NativeFragmentSource/Task 线协议；同一连接的计划复制保留它，其他连接和 schema-only 注册不取得其他连接的范围，冲突注册拒绝。已有来源快照/Schema 校验继续先于绑定，字段重排按实际物理序号交接，不能将整来源统计附给任意 Task 分片。
 
 实际核对固定 DuckDB v2.0.0 的 `TableFunction::statistics`、`StatisticsPropagator::PropagateStatistics(LogicalGet/LogicalJoin)`、`propagate_comparison.cpp`、`NumericStats::CreateUnknown/SetMin/SetMax`，以及 `statistics_early_join_range.test`、`statistics_join.test` 和 `test_throwing_filter_pushdown.test`。采用原生统计消费和空 Join 裁剪；保留 C++ 固定来源、连接状态和现有执行协议，未修改内核或运行上游套件。列范围也会激活原生整数压缩。已有闭合区域的输入准入仅对 `CMHelper::CreateDefaultStatsAwareCast` 产生、由 `CMUtils::GetExpressionType` 核对内部 bind/deserialize 身份、单个本层字段输入且输入输出均为整数的 CAST 认可其原生范围证明，保留计算原样，不将其误收成普通危险 CAST 的单任务域；用户显式 CAST、算术及其他 CM 变体不获得该资格。另实际核对 `compressed_materialization.cpp` 的统计感知 CAST 构造及 `compressed_materialization_utils.cpp` 的身份标记和禁止用户绑定路径。统计裁剪产生的类型化 EmptyResult 沿现有 EmptyNode 作为闭合区域的完整输入交接，保留 MARK 等子查询的原 probe 分区域，不将空 build 误作缺失输入或改写 Join。缺乏范围证明时，不承诺无匹配 Join 避免比较侧表达式溢出；真正执行的溢出仍由原生内核报告。

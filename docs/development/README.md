@@ -46,7 +46,7 @@
 | Shuffle 写出耗时细分与性能优化 | [Shuffle 后续专项](../design/distributed-execution.md#shuffle-write-cost-breakdown) |
 | Q4规划容量未复核 | [Shuffle](../design/distributed-execution.md#shuffle-q4-plan-capacity) |
 | Shuffle 读许可公平性 | [Shuffle](../design/distributed-execution.md#shuffle-read-fairness) |
-| 混精度 DECIMAL Join 的精确范围证明 | [物理规划](../design/physical-plan.md#mixed-decimal-join-range-proof) |
+| 派生值作混类型 Join 键的范围证明 | [物理规划](../design/physical-plan.md#mixed-decimal-join-range-proof) |
 | 大 OFFSET 候选规模 | [物理规划](../design/physical-plan.md#topn-offset-amplification) |
 
 远端结果发布前的串行租约 RPC 属于过渡实现，用户已明确[暂不修复](../design/master.md#remote-result-prepublication-rpcs)，不列入自动选题；目标方向见[结果存储模式](../design/master.md#result-storage-modes)。
