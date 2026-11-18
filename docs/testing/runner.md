@@ -415,6 +415,8 @@ nightly / 单轮 / trace / 准备均由 `nightly_resources.py` 动态申请远�
 
 HDFS 选定 SQL trace 的 `object_source.environment` 未指定或留空 `CSPARK_HDFS_READ_BACKEND` 时默认使用 libhdfspp，需提供 `CSPARK_HDFS_RPC_ENDPOINT`；显式 `webhdfs` 保留兼容读取。远端准备对默认/显式原生 HDFS 来源或 HDFS 结果读取沿现有 `prepare_dev.py --with-hdfspp` 构建 SDK，普通本地/S3 来源不隐式增加该依赖。站点可选 `duckdb_root` / `hdfspp_root` 只读挂载，并交给既有来源回执核验；不复用其他 checkout 的 build。选定 trace 还可指定 `CSPARK_STORAGE_MODE` / `CSPARK_RESULT_ROOT` 固定结果介质；常规 nightly 默认不变。
 
+nightly 的显式准备在远端构建容器内先生成 `build-dependencies.json`，随后才启动 Scala 和 C++ 构建。DuckDB 优先复用显式 `duckdb_root`、当前构建工作区或站点 `dependencies/duckdb` 中核验通过的安装；gRPC 使用显式 `grpc_prefix` / `grpc_install`，否则核验工作区及站点 `dependencies/grpc`。启用 libhdfspp 时需要已验证的 gRPC 安装。匹配该 gRPC 的 SDK 可从 `hdfspp_root` 或当前工作区复用；需要构建 SDK 时，在工作区和只读 `hdfspp_archive_cache` 中核对固定 Hadoop、googletest 和 Boost 归档。没有安装可复用且固定归档缺失或摘要不符时，报告列出缺项并在编译前退出。显式指向的安装校验失败也会提前退出。正式构建仍由 `prepare_dev.py` 执行，`--check-only` 继续只检查执行环境和已登记制品。
+
 性能独占站点若依赖长期存储服务，可用 `service_containers` 将精确容器名映射为 `{"id": "完整64位DockerID", "role": "hdfs"}`；另仅允许 `idle-tool` 角色，其容器命令及进程列表必须都是单个 `sleep infinity`。存储角色只接受 NameNode/DataNode/JournalNode 命令。已有停止容器可逐 ID 声明 `inactive`，仅当状态为 exited、非 Running 且 PID 为 0 时成立；若重新启动则拒绝，保留原容器和现场，不删除他人的历史实例。资源申请与每次容器创建前重新核验 ID/运行状态/角色，身份变化、工具中出现工作进程或 Docker 无法确认时拒绝例外，不按名称前缀豁免、不停止容器、不忽略已有资源租约。例外记录进入资源报告；CPU/内存仍需为常驻服务留余量。此配置不能阻止不遵循资源协议的进程在最后一次核验后启动；共享 HDFS 的其他存储负载也仍可能影响测量。
 
 

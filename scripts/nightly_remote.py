@@ -35,7 +35,7 @@ def digest(path):
 
 def site_config(path=None):
     site = read(path or os.environ.get('CSPARK_NIGHTLY_SITE', DEFAULT_SITE))
-    for key in ('dataset','dependencies','grpc_archives','spark','java','oracle_python','remote_parent','pg_archive','java_tzdb', *[k for k in ('grpc_install','extensions','duckdb_root','hdfspp_root','hdfs_writer_git_bundle') if k in site]):
+    for key in ('dataset','dependencies','grpc_archives','spark','java','oracle_python','remote_parent','pg_archive','java_tzdb', *[k for k in ('grpc_install','extensions','duckdb_root','hdfspp_root','hdfspp_archive_cache','hdfs_writer_git_bundle') if k in site]):
         value = site[key]
         if not re.fullmatch(r'/[A-Za-z0-9_./-]+',value) or '..' in Path(value).parts:
             raise ValueError('unsafe site path: '+key)
@@ -148,8 +148,6 @@ def preflight(site):
     sql_pins=read(ROOT/'scripts/tpcds/query-manifest.json')['query_sha256']
     remote.run(['sh','-c','cd '+shlex.quote(site['dataset'])+' && sha256sum -c -'],
                input='\n'.join(sha+'  queries/'+name for name,sha in sql_pins.items())+'\n',timeout=60)
-    pins=read(ROOT/'scripts/grpc-sources.json')
-    remote.run(['sh','-c','cd '+shlex.quote(site['grpc_archives'])+' && sha256sum -c -'],input='\n'.join(p['sha256']+'  '+p['archive'] for p in pins)+'\n',timeout=120)
     hashes=remote.run(['sha256sum',site['java']+'/bin/java',site['oracle_python']+'/_duckdb.abi3.so',site['pg_archive'],site['java_tzdb']]).splitlines()
     from bootstrap_pg import SHA256
     if [line.split()[0] for line in hashes] != [site['java_sha256'],site['oracle_module_sha256'],SHA256,site['java_tzdb_sha256']]:
@@ -168,8 +166,6 @@ def preflight(site):
     sockets=remote.run(['ss','-lnt'])
     for port in (site['ports'].values() if site.get('_allocation') else []):
         if re.search(r':'+str(port)+r'\s',sockets):raise ValueError('nightly port already occupied: '+str(port))
-    # These dependencies are mounted read-only; the remote runner proves provenance.
-    remote.run(['test','-f',site['dependencies']+'/duckdb/libduckdb.so'])
     facts={'host':site['host'],'time':datetime.now(timezone.utc).isoformat(),
            'hardware':remote.run(['lscpu']),'os_release':remote.run(['cat','/etc/os-release']),
            'memory':memory,'load':loads,
@@ -392,44 +388,78 @@ class Deployment:
                                                    'mode':'incremental','source_sha256':config['source_sha256']})
         # Remove tracked files deleted in the source checkout: git reset recreates only index,
         # not worktree files; the archive is the sole filesystem snapshot.
+        dependency_mounts = [
+            (self.site.get(key), target, True) for key, target in (
+                ('dependencies', '/deps'), ('grpc_archives', '/grpc-cache'),
+                ('duckdb_root', '/duckdb-install'), ('hdfspp_root', '/hdfspp-install'),
+                ('hdfspp_archive_cache', '/hdfspp-archives'))
+        ]
+        dependency_mounts.append((self.site.get('grpc_prefix') or self.site.get('grpc_install'),
+                                  '/grpc-install', True))
+        configured = [mount for mount in dependency_mounts if mount[0]]
+        available = set(self.remote.run([
+            'sh', '-c', 'for path do if test -d "$path"; then printf "%s\\n" "$path"; fi; done',
+            'nightly-dependencies', *(path for path, _, _ in configured)
+        ]).splitlines())
+        # Check all configured inputs in the container even if a host bind source
+        # is absent. Docker would otherwise stop at the first missing mount.
+        mounts = [(base,'/work',False), (base,'/snapshot',True),
+                  (workspace+'/source','/work/source',False), (workspace,'/build-cache',False),
+                  (self.site['pg_archive'],'/pg-source.tar.bz2',True), (self.site['spark'],'/spark',True)]
+        mounts += [mount for mount in configured if mount[0] in available]
+        if self.site.get('hdfs_writer_git_bundle'):
+            mounts.append((self.site['hdfs_writer_git_bundle'], '/hdfs-native.bundle', True))
         r=self.site['resources']
-        build=self.launch('build',self.site['images']['build'],['sleep','infinity'],r['control_cpus'],self.site['build_memory'],
-                          [(base,'/work',False),(base,'/snapshot',True),(workspace+'/source','/work/source',False),(workspace,'/build-cache',False),(self.site['dependencies'],'/deps',True),(self.site['grpc_archives'],'/grpc-cache',True),(self.site['pg_archive'],'/pg-source.tar.bz2',True),(self.site['spark'],'/spark',True)]+java_mounts(self.site)+
-                          ([((self.site.get('grpc_prefix') or self.site['grpc_install']),'/grpc-install',True)] if (self.site.get('grpc_prefix') or self.site.get('grpc_install')) else [])+
-                          [(self.site[key],target,True) for key,target in [('duckdb_root','/duckdb-install'),('hdfspp_root','/hdfspp-install'),('hdfs_writer_git_bundle','/hdfs-native.bundle')] if self.site.get(key)],network='host')
+        build=self.launch('build',self.site['images']['build'],['sleep','infinity'],r['control_cpus'],
+                          self.site['build_memory'],mounts+java_mounts(self.site),network='host')
         self.docker('exec',build,'python3','-c',sync_script,'/snapshot','/build-cache',timeout=300)
         self.docker('exec','-w','/work/source',build,'sh','-c',
                     'git init -q && git fetch -q /work/source.bundle HEAD && git reset --mixed -q FETCH_HEAD',timeout=300)
-        compiler_output=self.docker('exec',build,'/java/bin/java','-cp','/spark/jars/*','scala.tools.nsc.Main',
-                                    '-usejavacp','-d','/work/classes','/work/source/scripts/nightly/FullRunner.scala',timeout=300)
-        (self.directory/'spark-compile.log').write_text(compiler_output)
-        self.docker('exec',build,'/java/bin/jar','cf','/work/full-runner.jar','-C','/work/classes','.')
-        # Environment and project build details belong to the supported preparation entry.
         command=['python3','scripts/prepare_dev.py',
                  '--pg-source-archive','/pg-source.tar.bz2','--dependency-reuse','off',
                  '--cache-from','/grpc-cache','--cache-from','/deps',
                  '--build-type','Release',
                  '--jobs','1','--build-jobs',str(build_jobs),'--prepare-timeout','14400']
-        if self.site.get('object_source',{}).get('environment',{}).get('CSPARK_HDFS_RESULT_WRITE') == 'native':
+        source = self.site.get('object_source', {})
+        environment = source.get('environment', {})
+        backend = environment.get('CSPARK_HDFS_READ_BACKEND', '')
+        hdfs_read = any(uri.startswith('hdfs://') for uri in
+                        (source.get('prefix', ''), environment.get('CSPARK_RESULT_ROOT', '')))
+        options = {
+            'duckdb': '/duckdb-install' if self.site.get('duckdb_root') else None,
+            'grpc': '/grpc-install' if self.site.get('grpc_prefix') or self.site.get('grpc_install') else None,
+            'hdfspp': '/hdfspp-install' if self.site.get('hdfspp_root') else None,
+            'archives': '/hdfspp-archives' if self.site.get('hdfspp_archive_cache') else None,
+            'with_hdfspp': bool(self.site.get('hdfspp_root')
+                                or backend == 'libhdfspp' or (not backend and hdfs_read)),
+            'diagnostics': bool(config.get('duckdb_parquet_diagnostics')),
+        }
+        if getattr(self, 'progress', None):
+            self.progress.update('检查构建依赖及固定归档；尚未启动编译')
+        dependency_plan = json.loads(self.docker(
+            'exec', '-w', '/work/source', build, 'python3', '-B',
+            'scripts/nightly_build_dependencies.py', json.dumps(options), timeout=300))
+        dependency_plan['mounts'] = {target: {'host_path': path, 'mounted': path in available}
+                                     for path, target, _ in configured}
+        write(self.directory/'build-dependencies.json', dependency_plan)
+        for name, status in dependency_plan['dependencies'].items():
+            print(f'Nightly build dependency {name}: {status}', flush=True)
+        if dependency_plan['errors']:
+            raise ValueError('Nightly build dependencies failed preflight:\n'
+                             + '\n'.join(dependency_plan['errors'])
+                             + '\nReport: ' + str(self.directory/'build-dependencies.json'))
+        if getattr(self, 'progress', None):
+            self.progress.update('依赖已核验，开始显式构建与打包；不执行 SQL')
+        command += dependency_plan['arguments']
+        if environment.get('CSPARK_HDFS_RESULT_WRITE') == 'native':
             command += ['--with-hdfs-writer']
-        if config.get('duckdb_parquet_diagnostics'):
-            command += ['--duckdb-parquet-diagnostics']
-        if self.site.get('grpc_prefix') or self.site.get('grpc_install'):
-            command += ['--grpc-prefix','/grpc-install']
-        if self.site.get('duckdb_root'):
-            command += ['--duckdb-root','/duckdb-install']
         if self.site.get('hdfs_writer_git_bundle'):
             command += ['--hdfs-writer-git-bundle','/hdfs-native.bundle']
-        if self.site.get('hdfspp_root'):
-            command += ['--with-hdfspp','--hdfspp-root','/hdfspp-install']
-        else:
-            source = self.site.get('object_source', {})
-            environment = source.get('environment', {})
-            backend = environment.get('CSPARK_HDFS_READ_BACKEND', '')
-            hdfs_read = any(uri.startswith('hdfs://') for uri in
-                            (source.get('prefix', ''), environment.get('CSPARK_RESULT_ROOT', '')))
-            if backend == 'libhdfspp' or (not backend and hdfs_read):
-                command += ['--with-hdfspp']
+
+        compiler_output=self.docker('exec',build,'/java/bin/java','-cp','/spark/jars/*','scala.tools.nsc.Main',
+                                    '-usejavacp','-d','/work/classes','/work/source/scripts/nightly/FullRunner.scala',timeout=300)
+        (self.directory/'spark-compile.log').write_text(compiler_output)
+        self.docker('exec',build,'/java/bin/jar','cf','/work/full-runner.jar','-C','/work/classes','.')
         self.build_step(build, [*command, '--phase'], 'all')
 
         # Compare remote snapshot identity with the sending checkout before packaging.
