@@ -41,4 +41,4 @@ description: Use when forming or reviewing cspark feature designs, mechanism fix
 
 未理解的机制只确定目标、边界和下一步取证，不虚构完整状态机或排期；必要时交付“边界已明确、关键假设待验证”，而非强行定案。
 
-交付先给建议及成立条件，再按复杂度说明：问题与证据、最小方案及取舍、职责/合同变化、验证计划、未解决问题与后续范围。小修可在讨论中讲清；复杂稳定结论更新已有 owner，文档归位和表述使用 [cspark-documentation](../cspark-documentation/SKILL.md)。方案形成、实现授权、实现完成和运行验证分别表述，不把方案审阅写成已经支持。
+交付先给建议及成立条件，再按复杂度说明：问题与证据、最小方案及取舍、职责/合同变化、验证计划、未解决问题与后续范围。讨论时在聊天中给出结论和拟归属。当前授权涵盖文档更新时，按 [cspark-documentation](../cspark-documentation/SKILL.md) 将已定结论更新到已有 owner。方案形成、实现授权、实现完成和运行验证分别表述，不把方案审阅写成已经支持。
