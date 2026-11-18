@@ -37,9 +37,6 @@ public:
     // Also accepts narrow/result blocks without an explicit Exchange.
     // Requires a complete Stage; table handoffs remain forbidden.
     std::optional<TrackedOutputBlock> block(const ProducerPartition &ref) const;
-    // Whole Parquet blocks only. No arbitrary byte slicing or new partitioning.
-    std::vector<TrackedOutputBlock> range(uint32_t exchange,
-        const std::vector<uint32_t> &producers, const std::vector<uint32_t> &buckets) const;
 private:
     const ShuffleManager &manager_;
     const OutputTracker &outputs_;

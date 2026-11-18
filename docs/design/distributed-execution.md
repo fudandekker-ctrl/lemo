@@ -174,7 +174,7 @@ flowchart TD
 | 规划与任务协议 | Exchange 身份、Schema、桶域及生产者引用属于工作定义；ProducerPartition 不预先指定某次 Attempt 或当前位置 |
 | [ShuffleManager / Resolver](../../src/master/query/shuffle_manager.cpp) | 查询级布局登记及 Active→Retiring→Released；按 Exchange 校验生产者/桶，解析完整块。Manager 不保存第二份选中输出，不执行远端删除 |
 | [OutputTracker](../../src/master/query/output_tracker.cpp) | 保存已选完整 Attempt、Worker 归属、逻辑块位置/字节/摘要及派生统计。Worker 成功、存储路径存在均不能自行登记为有效选择 |
-| [StageOutputTracker](../../src/master/query/stage_outputs.cpp) / [Coordinator](../../src/master/query/coordinator.cpp) | 短期待交接选择收集后进入 Tracker；消费 Stage 就绪时取得不可变选中记录引用，调度准备管线逐 Task 按 ProducerPartition 展开 RemoteFile 和 input_sha256，广播/倾斜缓存资格独立标记。`StageOutputTracker::input` 仍通过Resolver的 `block` 按单块解析；`range` 保留为批量解析helper，在 `9de53962` 的源码静态核对中没有生产调用者，其完整块结果集合构造不属于正常Task准备路径 |
+| [StageOutputTracker](../../src/master/query/stage_outputs.cpp) / [Coordinator](../../src/master/query/coordinator.cpp) | 短期待交接选择收集后进入 Tracker；消费 Stage 就绪时取得不可变选中记录引用，调度准备管线逐 Task 按 ProducerPartition 展开 RemoteFile 和 input_sha256，广播/倾斜缓存资格独立标记。`StageOutputTracker::input` 通过 `ShuffleBlockResolver::block` 逐块解析。 |
 | [Worker Writer](../../src/worker/duckdb_shuffle_writer.cpp) / [物化存储](../../src/worker/shuffle_io.cpp) | Writer 按既定布局写完整候选；materialize_shuffle_outputs 返回与 manifest 同序的位置索引，Direct 保留文件，Consolidated 使用容器区间；开启受管输出时使用不可变字节句柄及其驻留store。全部 artifact 登记后才报告成功，随后仍须 master 选择 |
 | [ShuffleReader / ReadBudget / Cache](../../src/worker/shuffle_io.cpp) | Reader 拉取并校验不可变 payload；ReadBudget 管私有输入字节与全局/owner 并发，缓存持有独立预算和消费租约；URI 和 empty 输入绕过文件 Reader |
 | [通用 transport](../../src/transport/server.cpp) | 根据服务端 artifact key 提供受管字节、整文件或固定区间流，批量登记与 reader 撤销/排空；不解释 Exchange、不选择 Attempt，也不创建复制副本 |
@@ -365,7 +365,7 @@ Hash/Range/Gather 等分布语义与执行模式正交。未来流式输入不�
 
 Consolidated 的发布顺序为：
 
-1. DuckDB 保持每个逻辑 Parquet Writer 的行组和追加偏移；存储适配器在容器写锁内分配物理区间，再以独立的定位写并发写出字节，按各逻辑流增量计算摘要。非 Shuffle 的 Immediate 保留原生 sink；分区 Shuffle 与 Buffered 在原生行/字节批次达到目标后立即 prepare/flush，不全量保留所有桶到 finish。
+1. DuckDB 保持每个逻辑 Parquet Writer 的行组和追加偏移；存储适配器在容器写锁内分配物理区间，再以独立的定位写并发写出字节，按各逻辑流增量计算摘要。批次写出与内存约束见[Writer 架构](#shuffle-writer-evolution)。
 2. 全部端口完成异步写和 footer 后，验收各逻辑段连续覆盖、物理段无重叠/缺口、容器最终长度及摘要回执，再发布整个候选目录；不生成再复制独立桶文件。
 3. 文件服务按原对象 key 原子登记全部逻辑文件；远端 Download 按段发送同一个完整 Parquet 流，同 Worker 的文件适配器把逻辑随机读映射到物理段。读者持有整个不可变索引和原 artifact 租约，撤销/失败回退保持原合同；结果保留按段提取独立文件后再交接。
 
@@ -382,15 +382,13 @@ Consolidated 的发布顺序为：
 
 已编码的 Worker Shuffle 输出页受独立存储上限约束，DuckDB 实例预算覆盖原生计算和编码缓冲。两类驻留均计入进程 RSS，见[Worker内存保护](worker.md#worker-process-memory-admission)。
 
-多桶 Hash/Range Shuffle 输出统一采用原生可 spill 的批次路径，包括配置为 `immediate` 的调用；显式 `partitioned` 模式继续使用同一路径。Single、单桶及非 Shuffle 的 Immediate 表输出保留原路径。分桶后将带类型数据追加到每桶的一组有界 DuckDB `ColumnDataCollection`，采用 `BUFFER_MANAGER_ALLOCATOR`，与计算连接共享实例内存及临时磁盘预算；每次追加结束释放 pins，预算紧张时由原 BufferManager 驱逐到实例临时目录。达到原生行/字节批次目标时即可写出 Parquet 行组。追加按 Parquet `desired_batch_size` 的行数目标及原生 `CopyFunctionBatchAnalyzer` 判定封闭集合；字节切片委托 `CopyBatchSlicer`，不把一个向量当成一个行组；达到批次目标及 finish 收尾时将原集合所有权直接交给 `prepare_batch`，再由 `flush_batch` 同步生成一个 Parquet row group，逐批释放编码状态。没有 Scan→复制 chunk→Append 第二份列集合；桶结束释放文件状态。完整文件、Task 原子发布和调度选择合同保持。
+常规 Writer 的多桶 Hash/Range Shuffle 在 Direct 和 Consolidated 下共用可 spill 的原生批次路径，涵盖 `immediate` 和 `partitioned`。Single、单桶及非 Shuffle 的 Immediate 表输出沿用原生 sink。分桶后，带类型的数据追加到每桶的有界 DuckDB `ColumnDataCollection`，使用 `BUFFER_MANAGER_ALLOCATOR`，与计算连接共享实例内存及临时磁盘预算。临时追加状态在每次追加后释放 pins，使 BufferManager 能在内存压力下驱逐各桶的块。
 
-每桶的原生 Parquet local append state 会保留当前 chunk 的 pins；如果所有桶同时保持此状态，预算已记账但不足以驱逐这些活跃块。分区 Shuffle 因此不长期创建这些 local states，而采用上述原生集合临时追加状态，跨批次释放 pins，由共享 BufferManager 管理各桶总驻留量。prepare/flush 在既有串行 sink 中逐批进行，单批按原生行组目标及实例预算的八分之一字节目标切片。该目标限制一次准备的输入批次，不是整个进程 RSS 硬上限；编码临时对象、managed output store、网络和其他并发 Task 的额外开销仍需 Worker 层统筹。无法满足最低工作集或临时磁盘预算时仍返回可控失败，不承诺任意 Task 都能完成，也不改变完整性校验与发布权威。
+批次按 Parquet `desired_batch_size`、`CopyFunctionBatchAnalyzer` 和 `CopyBatchSlicer` 选择行数及字节范围，字节目标取 DuckDB 实例内存预算的 1/8。达到目标或 finish 收尾时，串行 sink 将原集合直接交给 `prepare_batch`，再由 `flush_batch` 写出行组并释放编码状态。各桶只保留尾批。字节目标约束单次准备的输入，编码临时对象、受管输出、网络及其他并发 Task 的开销仍由 Worker 层统筹。最低工作集或临时磁盘额度不足时，写出可失败且候选不会发布。
 
-对应固定 DuckDB **v2.0.0** 的源码依据为 `src/common/types/column/{column_data_collection,column_data_allocator,column_data_collection_segment}.cpp` 的追加/扫描、块 pin 和字符串重定位，以及 `src/storage/standard_buffer_manager.cpp` 的临时块读写。核对 `test/api/capi/v2/test_capi_v2_column_data_collection.cpp` 和 `test/sql/storage/temp_directory/{failed_spill_keeps_block_evictable,temp_file_truncation}.test` 的扫描生命周期、spill 失败与容量释放。直接交接采用 `PhysicalCopyToFile::PrepareBatch/PrepareAndFlushBatch` 的集合所有权转移和 `ParquetWritePrepareBatch`，保留原生扫描、字符串与编码生命周期。不能把整个桶作为一个行组，低内存下会同时需要过大的编码区。
+固定 DuckDB **v2.0.0** 的 `src/common/types/column/{column_data_collection,column_data_allocator,column_data_collection_segment}.cpp` 和 `src/storage/standard_buffer_manager.cpp` 提供块持有、字符串重定位和临时块读写。批次交接沿用 `PhysicalCopyToFile::PrepareBatch/PrepareAndFlushBatch`、`CopyFunctionBatchAnalyzer`、`CopyBatchSlicer` 和 Parquet 的 `ParquetWriteDesiredBatchSize/PrepareBatch/FlushBatch`，直接转移列集合。源码对照覆盖 `test_capi_v2_column_data_collection.cpp` 的扫描生命周期、`failed_spill_keeps_block_evictable.test` 与 `temp_file_truncation.test` 的 spill 失败和容量释放，以及 `parquet_verify_row_group_size.test_slow` 与 `row_group_size_bytes_wide.test` 的行组边界。未执行上游测试。
 
-编码对照固定 DuckDB v2.0.0 `physical_copy_to_file.cpp::Sink/PrepareBatch`、`copy_function.cpp::CopyFunctionBatchAnalyzer`、`CopyBatchSlicer`，以及 Parquet 的 `ParquetWriteDesiredBatchSize/PrepareBatch/FlushBatch`。读取 `parquet_verify_row_group_size.test_slow` 和 `row_group_size_bytes_wide.test` 的行组目标、宽行字节切分及尾组断言；未运行上游测试。Direct 与 Consolidated 都在原生批次达到行/字节目标时立即 prepare/flush 并释放集合，只保留各桶尾批；Consolidated 用物理段索引维持逻辑文件顺序，不再以全量缓冲换取单一连续区间。cspark 保留差异：每个待准备批次的字节目标取执行实例内存预算的 1/8，以给计算和编码临时区留出空间，资源仍由原生 BufferManager 分配/spill。这只是行组准备目标，不是新的全局内存治理或硬 RSS 保证；极宽单值仍可 OOM。低内存场景不以提高预算或缩小数据规避。
-
-采用 Spark 受管缓冲、内存压力 spill、按分区排空和失败不提交的约束；保留差异是使用 DuckDB 类型化列集合与已有实例资源归属，不引入 JVM 序列化页、Spark 多运行文件合并或新行格式。缓冲数据可能 spill 后再读，且原生编码仍有分配和复制；只保证最终桶文件直接生成，不承诺总数据仅一次读写或整体更快。列集合元数据、分桶索引和部分编码内存不等于进程 RSS 的硬准入，各桶尾批的有界缓冲不等于已完成全节点 Shuffle 内存治理。直接写共享容器与输入窗口淘汰已接入；输入淘汰允许回读，不能等同生产者输出的逐块提前释放。独立编码运行文件合并及流式 Exchange 仍未实现。
+Spark v4.0.1 的对照提供受管缓冲、内存压力下 spill、按分区排空及失败时中止提交的约束。cspark 使用 DuckDB 类型化列集合和实例内存治理，最终文件由 Writer 直接生成。spill 回读和编码仍有 IO 与内存开销，独立编码运行文件合并及流式 Exchange 仍待实现。
 
 测试入口 `partitioned_output` 覆盖内存内、32 MiB 预算真实 spill、禁止 spill、取消、Range 空桶与文件失败；`partitioned_output_types` 覆盖现有 19 种类型的 Hash 往返。`shuffle_materialization` 比较 immediate/partitioned 与 Direct/Consolidated 的组合，核对 Worker 启动配置、实际 row group、结果保留和清理。指标边界以[计量指南](../testing/benchmarking.md#shuffle-storage-comparison)为准，固定本机对照不能证明生产性能收益。
 

@@ -22,10 +22,6 @@ struct ShuffleReadExecutionStats {
 enum class MaterializedShuffleMode { Direct, Consolidated };
 // Explicit Worker storage policy, independent of Exchange partition semantics.
 MaterializedShuffleMode parse_materialized_shuffle_mode(const std::string &value);
-struct ShuffleMaterializationMetrics {
-    // Payload bytes copied by consolidation, not physical filesystem IO.
-    uint64_t copied_bytes = 0;
-};
 // Worker-local location index for an accepted materialized output. One logical
 // block is a complete Parquet payload, even when backed by a container segment.
 // This is storage metadata, not a second selected-Attempt ledger.
@@ -38,15 +34,15 @@ struct MaterializedShuffleBlock {
     std::shared_ptr<const ManagedBuffer> buffer;
 };
 // Called after local Task acceptance, before any remote artifact is published.
-// Direct preserves final bucket files without copying. Consolidated optionally
-// packs multi-bucket Task Hash/Range ports without decoding payloads.
-// The returned index follows manifest order. Single/table/legacy files stay whole.
+// Validates the Writer's block receipts and returns an index in manifest order.
+// The Writer produces bucket files in Direct mode and writes multi-bucket
+// Hash/Range streams into port containers in Consolidated mode.
+// Ordinary closed files can also be indexed where the layout permits them.
 // A failure leaves the Attempt unpublished; the caller owns task-directory cleanup.
 std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec &spec,
     const ResultManifest &manifest, const CancellationContext &check_cancelled,
     MaterializedShuffleMode mode = MaterializedShuffleMode::Direct,
-    ShuffleMaterializationMetrics *metrics = nullptr,
-    const std::vector<std::string> &written_hashes = {}, const LogContext &log_context = {},
+    const std::vector<std::string> &written_hashes = {},
     const std::vector<MaterializedShuffleBlock> &written_blocks = {});
 
 class ShuffleFetchFailure : public std::runtime_error {

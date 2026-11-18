@@ -51,23 +51,4 @@ std::optional<TrackedOutputBlock> ShuffleBlockResolver::block(const ProducerPart
     }
     return outputs_.block(ref);
 }
-std::vector<TrackedOutputBlock> ShuffleBlockResolver::range(uint32_t id,
-    const std::vector<uint32_t> &producers, const std::vector<uint32_t> &buckets) const {
-    const auto &layout = manager_.exchange(id);
-    std::set<uint32_t> maps, reduces;
-    for (auto producer : producers)
-        require(layout.producers.count(producer) && maps.insert(producer).second, "unknown/duplicate producing task");
-    for (auto bucket : buckets)
-        require((partitioned_exchange(layout.kind) ? bucket < layout.buckets : bucket == 0) &&
-            reduces.insert(bucket).second, "invalid/duplicate bucket");
-    if (layout.kind == ExchangeKind::Broadcast)
-        require(maps == layout.producers && reduces == std::set<uint32_t>{0}, "broadcast requires complete input");
-    std::vector<TrackedOutputBlock> result;
-    for (auto bucket : buckets) for (auto producer : producers) {
-        auto value = block({layout.stage,producer,bucket,layout.port});
-        require(value.has_value(), "selected block missing");
-        result.push_back(std::move(*value));
-    }
-    return result;
-}
 } // namespace cspark

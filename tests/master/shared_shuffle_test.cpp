@@ -7,6 +7,7 @@
 #include "cspark/master/shuffle_metadata.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/master/stage_outputs.hpp"
+#include "cspark/plan/capacity.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/client.hpp"
 #include <transport.grpc.pb.h>
@@ -59,7 +60,7 @@ void shape_contracts() {
     // The admission budget measures stored metadata, not the Map x bucket product.
     {
         auto oversized=shape_plan(1,1);
-        oversized.stages.back().tasks.front().input_ports.front().inputs.resize(1000001,0);
+        oversized.stages.back().tasks.front().input_ports.front().inputs.resize(max_rdd_partition_entries + 1, 0);
         bool capacity=false;
         try {validate_plan(oversized);} catch(const PlanCapacityExceeded &) {capacity=true;}
         check(capacity,"stored metadata did not retain a bounded capacity guard");
@@ -170,7 +171,9 @@ void compact_empty_contracts(const fs::path &root) {
         spec.sparse_shuffle = true;
         return std::make_pair(std::move(spec), std::move(output));
     };
-    auto [spec, dense] = receipt(0, 0, true);
+    const auto dense_receipt = receipt(0, 0, true);
+    const auto &spec = dense_receipt.first;
+    const auto &dense = dense_receipt.second;
     auto incomplete = dense;
     incomplete.local.outputs.pop_back();
     rejects([&] { OutputTracker::prepare_selected(spec, incomplete); });
