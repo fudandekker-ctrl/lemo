@@ -17,13 +17,7 @@ description: Use when preparing cspark handoff, integrating completed changes, a
 
 ## 对照最终制品核对证据
 
-把最终改动与已验收基线按行为比较：相关运行源码、依赖/构建配置、测试实现/命令及真实模块交接。文本无冲突不证明无行为交互，commit hash 不同也不自动废弃全部证据。
-
-- 等价制品、额外仅文档：按 owner 复用有效测试证据，只补文档检查，不为提交/合并重复回归。
-- 有未验增量或冲突解决改变行为：识别失效证据与两侧交互，补相应边界；不能把各分支测试成功拼成最终制品全仓通过。
-- 影响不能可靠限定：说明原因，按授权与测试规则对最终整合制品做范围匹配的完整回归。已有明确同范围授权就继续，不逐个配套动作询问。
-
-具体场景与验证执行按需使用 [cspark-testing](../cspark-testing/SKILL.md)，环境准备使用 [cspark-environment](../cspark-environment/SKILL.md)。交付不是自动再跑 quick、acceptance 或全模块的理由。失败、中断、复测结果分别保留和报告；修复后局部通过不能把原失败完整报告改写为一次全通过。
+对照最终源码或制品与已验收基线，说明相关源码、依赖和构建配置、测试实现和命令、模块交接有哪些变化。按[合并与证据复用规则](../../docs/testing/README.md#合并与证据复用)判断哪些证据仍适用、哪些边界需要补验。已获授权的补验按需使用 [cspark-testing](../cspark-testing/SKILL.md)，环境准备使用 [cspark-environment](../cspark-environment/SKILL.md)。
 
 最终用户摘要和 PR 描述突出最终状态、相关限制及必要报告链接；原始失败、中断与复测证据分别保留以便追溯，不必把中间排查流水账塞进正文。简洁展示不等于覆盖原始记录，也不省略影响最终结论的失败或未验证项。
 

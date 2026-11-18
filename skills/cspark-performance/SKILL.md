@@ -17,7 +17,7 @@ description: Use when analyzing cspark performance evidence, identifying measure
 
 说明测量起止点和包含项：环境准备、编译/链接、数据准备、规划、调度等待、Worker 执行、Shuffle、结果编码/消费、oracle/校验及清理。按实际观测粒度拆分，不要求每个实验全链路打点。阶段可能嵌套、并行或包含等待，不相加重叠时间，也不将墙钟残差自动归给解释器或某一组件；测试总耗时不是纯引擎耗时。
 
-通过内置 nightly / 单轮 / trace 实际开展已明确要求的性能测试时，按 [资源模式选择](../cspark-testing/references/nightly.md#选择共享或性能独占)显式添加 `--nightly-exclusive`，必要准备阶段保持同一选择。普通功能验证默认共享；读取本 skill、解释历史报告或看到耗时数据不自动切换独占，也不授权运行。共享环境记录可用于定位线索，不能直接作为稳定性能结论。
+执行已授权的 nightly、单轮对照或 trace 时，按专项的[共享与独占规则](../cspark-testing/references/nightly.md#选择共享或性能独占)选择资源模式。共享环境的记录可作为定位线索，单凭这些记录无法得出稳定的性能结论。
 
 ## 先判断可比，再比较速度
 
