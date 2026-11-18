@@ -48,7 +48,17 @@ std::vector<Scenario> make_pipeline_ordering_scenarios(TableCatalog &tables, con
     test::query_outputs(hidden,{{"k",test::query_column(hidden,1,"k")}});
     scenarios.push_back({"range_hidden_multikey",hidden,"SELECT k FROM "+left+" ORDER BY v DESC NULLS FIRST,k",true});
     NativePlanningOptions conservative;conservative.range_sort=false;
-    scenarios.push_back({"complete_sort_switch_off",sort,"SELECT * FROM "+left+" ORDER BY v DESC NULLS FIRST,k",true,conservative});
+    bool raw_gather_rejected = false;
+    try { (void)compile_native_query(sort, tables, 3, conservative); }
+    catch (const physical::PhysicalCapabilityUnavailable &error) {
+        raw_gather_rejected = std::string(error.what()).find("global sort would gather input rows") != std::string::npos;
+    }
+    check(raw_gather_rejected, "Range disabled allowed full sorting of gathered source rows");
+    auto single = test::scan_query_fixture("r", tables.at("r"));
+    single.native_blocks[0].order = {{test::query_column(single, 1, "v"), true, true},
+        {test::query_column(single, 1, "k"), false, false}};
+    scenarios.push_back({"single_input_sort_switch_off",single,
+        "SELECT * FROM "+right+" ORDER BY v DESC NULLS FIRST,k",true,conservative});
     NativePlanningOptions no_partial;no_partial.state_aggregates=false;
     scenarios.push_back({"range_without_aggregate_optimization",sort,"SELECT * FROM "+left+" ORDER BY v DESC NULLS FIRST,k",true,no_partial});
     for (const auto &field : {"v"}) {

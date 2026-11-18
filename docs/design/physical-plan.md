@@ -280,7 +280,9 @@ SQL 编译在物理属性准备之后、分区与 Stage 生成之前检查具体
 
 分区推导后，SQL 编译检查原生 GroupingSets 后备节点的直接 Gather 输入、受支持的单输入上游链中的原始行 Gather，以及直接上游闭合窗口前对多分区源数据的 Gather。该检查独立于可选展开规则，具体边界见[分布式 GroupingSets](../reference/optimizer-framework.md#分布式-grouping-sets-与-in-表达式)。 同一分区校验入口还检查有限消费的全局窗口后备。原生规划会话提供消费域及闭合体的语义证据，Prepared PP 和 RDD 提供 Gather 以及实际生产分区证据。两类证据共同确定是否在 Stage 生成前拒绝，见[有限消费窗口的物理校验](../work-items/native-global-window.md#有限消费窗口的物理校验)。
 
-仍需核查的完整输入路径包括其他上游已变成 Single 的 GroupingSets 后备、其他没有分区键且未被已有分布式 Window 路径覆盖的计算、无法使用 Range 的全局 Sort，以及需要完整原始行的全局 Aggregate。它们可能消费原始记录，不能仅凭其输出形状归为全局收尾。封闭域的标量豁免当前只依赖显式标量算子和常量 Limit，不沿 CTE 或物理输入代理追踪基数。
+完整全局 Sort 复用同一分区校验入口。对于扫描、局部计算和 UNION ALL 组成的原始行输入，若在已识别的单输入链中发现 Gather 正把多个实际生产分区集中到一个完整排序域，Stage 生成前报能力错误。目标桶数为 1 本身不证明源是单分区。实际单生产分区仍可排序，Range 的样本 Gather 继续服务于边界计算。
+
+仍需核查的完整输入路径包括其他上游已变成 Single 的 GroupingSets 后备、其他没有分区键且未被已有分布式 Window 路径覆盖的计算、超出上述来源证明的全局 Sort，以及需要完整原始行的全局 Aggregate。它们可能消费原始记录，不能仅凭其输出形状归为全局收尾。封闭域的标量豁免当前只依赖显式标量算子和常量 Limit，不沿 CTE 或物理输入代理追踪基数。
 
 <a id="topn-offset-amplification"></a>
 #### 大 OFFSET 候选规模
@@ -794,7 +796,9 @@ O07 的 JoinType 目录包含 Inner、Left/Right/Full、左右 Semi/Anti；每�
 
 Top-N 的 GlobalFinal 约束作用于它自己的完整输入域：单 Task、单完整 Gather/Single Narrow 输入；不要求它是查询末端，也不禁止其结果继续进入 Join 或其他 Exchange。固定 Spark v4.0.1 的 [limit.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala) 中 `TakeOrderedAndProjectExec.doExecute/outputPartitioning` 将 Top-N 汇成 SinglePartition，后继分布由 [EnsureRequirements.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala) 按消费者要求补齐；已读取 [TakeOrderedAndProjectSuite.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/TakeOrderedAndProjectSuite.scala) 的空/单/多分区、非根节点和投影对照，并核对实现中的 offset 处理；未运行上游测试。cspark 继续使用自有 Stage/Task 与 DuckDB 片段，不引入 Spark JVM 或改动局部候选算法。`native_physical_pipeline` 验证两个子查询 Top-N 接 LEFT/INNER JOIN 的真实结果，并保留多 Task 和分区输入的拒绝反例；PG 正式入口由 resident 场景观察。
 
-完整 ORDER BY（包括中间排序）默认选择分布式 Range 路径；关闭 `range_sort` 保留合法完整 Single Sort。必要准备保留隐藏键及完整字段身份。`SampledRangeV1` 按全部已证明的直接排序键、方向和 NULL 顺序形成 DuckDB 原生比较键；同一完整键进入同桶。桶内仍按原全部键执行 DuckDB Sort。中间 Range Sort 覆盖每个路由桶的全部生产者，下游必要排序由独立准备满足，不能把局部顺序当作 Single。
+完整 ORDER BY（包括中间排序）默认选择分布式 Range 路径；关闭 `range_sort` 仍可对真实单生产分区执行完整 Sort，多分区原始行 Gather 受 Stage 生成前校验约束。必要准备保留隐藏键及完整字段身份。`SampledRangeV1` 按全部已证明的直接排序键、方向和 NULL 顺序形成 DuckDB 原生比较键；同一完整键进入同桶。桶内仍按原全部键执行 DuckDB Sort。中间 Range Sort 覆盖每个路由桶的全部生产者，下游必要排序由独立准备满足，不能把局部顺序当作 Single。
+
+固定 Spark v4.0.1 的 [SortExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/SortExec.scala) 以 `OrderedDistribution` 表达全局顺序要求，[`ShuffleExchangeExec`](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/ShuffleExchangeExec.scala) 对 Range 分布单独采样并构造边界，[PartitioningSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/PartitioningSuite.scala) 覆盖分区采样上限和空输入。Doris 3.0.3-rc01 的 [LogicalSortToPhysicalQuickSort](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/nereids/rules/implementation/LogicalSortToPhysicalQuickSort.java) 分别构造本地排序后归并与完整输入 Gather 排序。cspark 复用既有 Range 和 DuckDB Sort，只对已证明的多分区原始行集中施加准入校验。未运行上游测试。
 
 阶段仍为 `RangeBounds(Partial) → Gather 样本 → RangeBounds(Final) → Broadcast`，再由原 Route、Range Exchange、Local Sort 消费。Partial 是普通 Task：同一个 DuckDB 原生全局聚合执行 `count(*)` 与 `arg_min(完整排序键, random(), 1024)`，以随机优先级保留至多1024个行 occurrence；只在聚合后展开有限样本，输出 `(BLOB 排序键, DOUBLE 权重)`，每个样本权重为原分区行数/实际样本数。空输入不产生样本，NULL及重复键经原生排序键正常参与；不缓冲全量业务数据或另造采样执行器。
 
@@ -1151,7 +1155,7 @@ Exchange 复用是独立可选规则，其证明见[复用合同](../reference/o
 | 普通 Inner 比较 Join | 按优化树条件顺序选择首个直接、同类型域、受支持的等值键，完整条件含 residual 保留；两侧 HashExchange(N)→HashPartitionedJoin | 无合法键或非 Inner 作为未恢复能力；不自动 Broadcast、不丢 residual、不隐式改为 Gather Join |
 | 普通 complete GROUP BY | 选择首个具备 Hash 合同的直接分组值，HashExchange(N)→CompleteAggregate；其余分组键保留在模板 | 分组形状/类型未接通则拒绝，不临时猜测 partial 状态 |
 | 全局无分组聚合 | Gather→CompleteAggregate；空输入语义由 DuckDB 模板实现 | 公共输出类型或模板缺失明确拒绝 |
-| 普通结果 ORDER BY / LIMIT / OFFSET | Gather→Sort/Limit；原 TopN 可表达为全局排序+切片，非必要保留的优化形式 | 嵌套需求/帧/求值边界未覆盖则拒绝，不逐分区 offset |
+| 普通结果 ORDER BY / LIMIT / OFFSET | 完整 ORDER BY 优先使用 Range 后分区内排序。有限排序/切片可使用局部候选及全局收尾 | 已证明的多分区原始行 Gather 后完整排序、未覆盖的求值边界均拒绝；OFFSET 由完整消费或分区前缀合同处理 |
 | 无源/typed empty | 允许显式零输入 SingleRegion，固定唯一 Task 和公开 Schema | 工厂未支持该形状则拒绝，不冒充文件 Scan |
 | 未支持图形 | 不生成占位方案 | 返回统一能力错误 |
 
@@ -1163,7 +1167,7 @@ Exchange 复用是独立可选规则，其证明见[复用合同](../reference/o
 | `SELECT a.k FROM a JOIN b ON a.k=b.k` | 两个 Source/局部链→两侧 HashExchange→HashPartitionedJoin→局部 Project | 左右生产阶段；Join 桶 i 的 Task 读两侧所有生产者的 i 桶；公开输出映射为 a.k 对应值 |
 | 上述 Join 后 `GROUP BY a.k` | Join→新 HashExchange→CompleteAggregate | 不能证明沿用 Join Hash 时保留第二次交换，聚合 Task 消费完整组 |
 | `SELECT SUM(v) FROM a` | Source/局部链→Gather→CompleteAggregate | 全部源分区进入唯一聚合 Task；不把各分区 SUM 的最终值直接相加 |
-| `SELECT k FROM a ORDER BY k LIMIT 10 OFFSET 5` | Source/局部链→Gather→Sort→Limit | 唯一完整域消费者排序后裁剪；局部区域可融合，不能把 offset 分发到每个源 Task |
+| `SELECT k FROM a ORDER BY k LIMIT 10 OFFSET 5` | Source/局部链→局部 Top-N 15→Gather→全局 Top-N | 各源 Task 提供有界候选，offset 由最终阶段执行 |
 
 这些推演用于构建、分区与 Stage 接口审阅，须说明每个公开输出/隐藏键/聚合值如何从模板映射到物理节点、RDD 和片段端口。只画出“有几个 Stage”不足以交接。
 

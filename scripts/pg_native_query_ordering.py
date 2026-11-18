@@ -1,9 +1,33 @@
 """Native PG ordering scenarios, independent of other scenario sessions."""
 from decimal import Decimal
+import shlex
 from pg_native_query_checks import assert_native_explain
 
-def run_ordering(*, assert_composition, distributed_explain, explain_native, failed, file, literal, native_ordered_expected, query, root, sql):
+def run_ordering(*, assert_composition, db, distributed_explain, execute_native, explain_native, failed, file, literal, native_ordered_expected, query, root, sql):
     cli_wire=root/'native-explain.bound'
+    scan = 'SELECT user_id,amount FROM business.native_values'
+    sort_order = ' ORDER BY amount ASC NULLS LAST,user_id DESC NULLS FIRST'
+    two_inputs = f'SELECT user_id,amount FROM ({scan} UNION ALL {scan}) AS source_rows' + sort_order
+    one_input = scan + sort_order
+    cli_wire.write_text(query('SELECT cspark_compile(' + literal(two_inputs) + ')')[0][0])
+    sort_options = ['--native-query', cli_wire, '--partitions']
+    explain_native(sort_options + ['1'],
+                   expected_error='ORDER BY has no safe distributed plan: global sort would gather input rows')
+
+    for name, body, buckets in [('range-sort', two_inputs, '2'), ('single-input-sort', one_input, '1')]:
+        cli_wire.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+        options = sort_options + [buckets]
+        physical = explain_native(options)
+        assert_native_explain(physical)
+        has_range = any(line.startswith('exchange ') and ' kind 3 buckets ' in line
+                        for line in physical.splitlines())
+        assert has_range == (name == 'range-sort'), physical
+        output = execute_native(root / name, options)
+        result = next(shlex.split(line.split('=', 1)[1])[0] for line in output.splitlines()
+                      if line.startswith('result='))
+        rows = db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()
+        assert rows == native_ordered_expected(body), (name, rows)
+
     order_cases=[
         'SELECT o.user_id,o.amount FROM business.native_values o ORDER BY o.user_id ASC NULLS LAST,o.amount DESC NULLS FIRST',
         'SELECT o.amount FROM business.native_values o ORDER BY o.user_id DESC NULLS FIRST,o.amount ASC NULLS LAST LIMIT 4 OFFSET 1',

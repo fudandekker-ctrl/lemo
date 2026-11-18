@@ -2466,7 +2466,7 @@ print(json.dumps(result))
                 run_core(assert_composition=assert_composition, client=client, db=db, distributed_explain=distributed_explain, expected=expected, explain_native=explain_native, failed=failed, file=file, literal=literal, native_expected=native_expected, native_files=native_files, numeric_bag=numeric_bag, query=query, root=root, sql=sql)
             elif args.case=='native-query-ordering':
                 from pg_native_query_ordering import run_ordering
-                run_ordering(assert_composition=assert_composition, distributed_explain=distributed_explain, explain_native=explain_native, failed=failed, file=file, literal=literal, native_ordered_expected=native_ordered_expected, query=query, root=root, sql=sql)
+                run_ordering(assert_composition=assert_composition, db=db, distributed_explain=distributed_explain, execute_native=execute_native, explain_native=explain_native, failed=failed, file=file, literal=literal, native_ordered_expected=native_ordered_expected, query=query, root=root, sql=sql)
             elif args.case=='native-query-protocol':
                 from pg_native_query_protocol import run_protocol
                 run_protocol(client=client, distributed_explain=distributed_explain, expected=expected, query=query, root=root, sql=sql)

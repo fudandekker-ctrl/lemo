@@ -3675,13 +3675,7 @@ void NativePlanningSession::validate_partitioned_execution(
             return false;
         }
     };
-    // GroupingSets has its own complete-domain fallback. Keep its diagnostics
-    // ahead of the standalone checks on upstream operators.
-    for (const auto &entry : plan.nodes()) {
-        const auto &node = *entry.second;
-        if (node.kind() != P::GroupingSetsAggregate) continue;
-        const auto direct_input = node.inputs().front().producer;
-        auto upstream = direct_input;
+    const auto first_concentrating_gather = [&](p::OutputRef upstream) -> std::optional<p::OutputRef> {
         // A candidate applied to an already-Single input cannot bound an
         // earlier Gather. Follow it, and any Gather with one producer
         // partition, until the first boundary that actually concentrates rows.
@@ -3689,31 +3683,49 @@ void NativePlanningSession::validate_partitioned_execution(
             const auto &input = plan.node(upstream.node);
             if (is_gather(input)) {
                 const auto producer = input.inputs().front().producer;
-                if (partitioned.output(producer).partitions.size() <= 1) {
-                    upstream = producer;
-                    continue;
-                }
-                const auto &columns = plan.output(producer).columns;
-                const bool direct = upstream == direct_input;
-                if ((direct || source_partitions(source_partitions, producer) > 1) &&
-                    std::none_of(columns.begin(), columns.end(), is_state)) {
-                    if (direct)
-                        unavailable("GROUPING SETS has no safe distributed plan: native fallback would gather input rows into one task");
-                    unavailable("GROUPING SETS has no safe distributed plan: upstream operator would gather input rows into one task");
-                }
+                if (partitioned.output(producer).partitions.size() > 1) return upstream;
+            } else if (input.inputs().size() != 1 || !traces_single_input(input)) {
                 break;
             }
-            if (upstream == direct_input && closed_window(input, false) && concentrates_source_rows(input))
-                unavailable("GROUPING SETS has no safe distributed plan: upstream window would gather input rows into one task");
-            if (input.inputs().size() != 1 || !traces_single_input(input)) break;
             upstream = input.inputs().front().producer;
         }
+        return {};
+    };
+    const auto gathers_input_rows = [&](p::OutputRef gather, bool require_source_proof) {
+        const auto producer = plan.node(gather.node).inputs().front().producer;
+        const auto &columns = plan.output(producer).columns;
+        return (!require_source_proof || source_partitions(source_partitions, producer) > 1) &&
+            std::none_of(columns.begin(), columns.end(), is_state);
+    };
+
+    // Keep GroupingSets diagnostics ahead of those on upstream operators.
+    for (const auto &entry : plan.nodes()) {
+        const auto &node = *entry.second;
+        if (node.kind() != P::GroupingSetsAggregate) continue;
+        const auto direct_input = node.inputs().front().producer;
+        if (const auto gather = first_concentrating_gather(direct_input)) {
+            const bool direct = *gather == direct_input;
+            if (gathers_input_rows(*gather, !direct)) {
+                if (direct)
+                    unavailable("GROUPING SETS has no safe distributed plan: native fallback would gather input rows into one task");
+                unavailable("GROUPING SETS has no safe distributed plan: upstream operator would gather input rows into one task");
+            }
+        }
+        const auto &input = plan.node(direct_input.node);
+        if (closed_window(input, false) && concentrates_source_rows(input))
+            unavailable("GROUPING SETS has no safe distributed plan: upstream window would gather input rows into one task");
     }
     // Native builders have already selected the decompositions they can prove.
     // Keep the complete Window contract and reject this unscalable finite
     // fallback only when the prepared source domains actually concentrate.
     for (const auto &entry : plan.nodes()) {
         const auto &node = *entry.second;
+        if (node.kind() == P::Sort &&
+            static_cast<const p::SortNode &>(node).parameters().scope == p::OrderScope::Global) {
+            const auto gather = first_concentrating_gather(node.inputs().front().producer);
+            if (gather && gathers_input_rows(*gather, true))
+                unavailable("ORDER BY has no safe distributed plan: global sort would gather input rows into one task");
+        }
         if ((state().finite_global_windows.count(node.id()) || closed_window(node, true)) &&
             concentrates_source_rows(node))
             unavailable("global window has no safe distributed plan: finite consumption would gather input rows into one task");
