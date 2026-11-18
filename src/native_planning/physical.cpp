@@ -3664,21 +3664,50 @@ void NativePlanningSession::validate_partitioned_execution(
         }
         return false;
     };
-    // GroupingSets has its own complete-domain fallback. Check it first so an
-    // upstream closure retains the consumer-specific diagnostic.
+    const auto traces_single_input = [](const p::PhysicalNode &node) {
+        switch (node.kind()) {
+        case P::PartitionLocal:
+        case P::TopN:
+        case P::Limit:
+        case P::Sort:
+            return true;
+        default:
+            return false;
+        }
+    };
+    // GroupingSets has its own complete-domain fallback. Keep its diagnostics
+    // ahead of the standalone checks on upstream operators.
     for (const auto &entry : plan.nodes()) {
         const auto &node = *entry.second;
         if (node.kind() != P::GroupingSetsAggregate) continue;
-        const auto &input = plan.node(node.inputs().front().producer.node);
-        if (is_gather(input)) {
-            const auto producer = input.inputs().front().producer;
-            const auto &columns = plan.output(producer).columns;
-            if (partitioned.output(producer).partitions.size() > 1 &&
-                std::none_of(columns.begin(), columns.end(), is_state))
-                unavailable("GROUPING SETS has no safe distributed plan: native fallback would gather input rows into one task");
+        const auto direct_input = node.inputs().front().producer;
+        auto upstream = direct_input;
+        // A candidate applied to an already-Single input cannot bound an
+        // earlier Gather. Follow it, and any Gather with one producer
+        // partition, until the first boundary that actually concentrates rows.
+        while (partitioned.output(upstream).partitions.size() == 1) {
+            const auto &input = plan.node(upstream.node);
+            if (is_gather(input)) {
+                const auto producer = input.inputs().front().producer;
+                if (partitioned.output(producer).partitions.size() <= 1) {
+                    upstream = producer;
+                    continue;
+                }
+                const auto &columns = plan.output(producer).columns;
+                const bool direct = upstream == direct_input;
+                if ((direct || source_partitions(source_partitions, producer) > 1) &&
+                    std::none_of(columns.begin(), columns.end(), is_state)) {
+                    if (direct)
+                        unavailable("GROUPING SETS has no safe distributed plan: native fallback would gather input rows into one task");
+                    unavailable("GROUPING SETS has no safe distributed plan: upstream operator would gather input rows into one task");
+                }
+                break;
+            }
+            if (upstream == direct_input && closed_window(input, false) && concentrates_source_rows(input))
+                unavailable("GROUPING SETS has no safe distributed plan: upstream window would gather input rows into one task");
+            if (input.inputs().size() != 1 || !traces_single_input(input)) break;
+            upstream = input.inputs().front().producer;
         }
-        if (closed_window(input, false) && concentrates_source_rows(input))
-            unavailable("GROUPING SETS has no safe distributed plan: upstream window would gather input rows into one task");
     }
     // Native builders have already selected the decompositions they can prove.
     // Keep the complete Window contract and reject this unscalable finite

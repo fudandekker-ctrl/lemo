@@ -81,6 +81,55 @@ def run_grouping_sets(*, assert_composition, client, db, execute_native, explain
                      union_source + ') a')
     query('EXPLAIN (FORMAT JSON) ' + finite_window(reduced_input))
 
+    # The final stages have the same Single layout in these cases. The
+    # difference is whether the Gather consumes raw rows or reduced input.
+    def grouped_counts(source, sets):
+        return f'SELECT count(*) AS n FROM ({source}) g' + sets
+
+    def top_n(source):
+        return f'SELECT amount FROM {source} ORDER BY amount NULLS LAST LIMIT 4'
+
+    def check_upstream_result(label, body, options):
+        output = execute_native(root / label, options)
+        result = next(shlex.split(line.split('=', 1)[1])[0] for line in output.splitlines()
+                      if line.startswith('result='))
+        rows = db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()
+        native_advanced_check(body, actual=[[str(value) for value in row] for row in rows])
+
+    top_n_off = ['--native-optimizer-rule', 'distributed-topn=off']
+    upstream_options = ['--native-query', grouping_wire, '--partitions', '2']
+    for sets, policy in [(oversized_sets, []),
+                         (' GROUP BY GROUPING SETS ((),(),())',
+                          ['--native-optimizer-rule', 'distributed-grouping-sets=off',
+                           '--native-optimizer-rule', 'grouping-sets=off'])]:
+        options = upstream_options + policy
+        body = grouped_counts(top_n(union_source), sets)
+        grouping_wire.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+        explain_native(options + top_n_off,
+                       expected_error='upstream operator would gather input rows into one task')
+        explain_native(options)
+        # With the kernel Top-N rewrite off, Sort can concentrate rows
+        # before a Limit candidate sees the already-Single input.
+        one_bucket = ['--native-query', grouping_wire, '--partitions', '1'] + policy
+        explain_native(one_bucket + ['--native-optimizer-rule', 'top-n=off'],
+                       expected_error='upstream operator would gather input rows into one task')
+        if policy:
+            check_upstream_result('grouping-upstream-topn', body, options)
+
+        gathered_state = grouped_counts('SELECT count(amount) FROM ' + union_source, sets)
+        grouping_wire.write_text(query('SELECT cspark_compile(' + literal(gathered_state) + ')')[0][0])
+        explain_native(options + top_n_off)
+        if policy:
+            check_upstream_result('grouping-upstream-count', gathered_state, options + top_n_off)
+
+        bounded_limit = grouped_counts('SELECT amount FROM ' + union_source + ' LIMIT 4', sets)
+        grouping_wire.write_text(query('SELECT cspark_compile(' + literal(bounded_limit) + ')')[0][0])
+        explain_native(options + top_n_off)
+
+        single_partition = grouped_counts(top_n('business.native_values'), sets)
+        grouping_wire.write_text(query('SELECT cspark_compile(' + literal(single_partition) + ')')[0][0])
+        explain_native(options + top_n_off)
+
     for key in ('user_id', 'amount'):
         keyed_sets = ','.join(['(' + key + ')', '()'] * 512 + ['(' + key + ')'])
         projection = 'SELECT ' + key + ',count(*) FROM '

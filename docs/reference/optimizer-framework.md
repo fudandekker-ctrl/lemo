@@ -144,6 +144,10 @@ ALL和DISTINCT的Set节点按左完整元组、右完整对应元组建立同一
 
 分组集直接消费带窗口的单输入闭合区域时，若区域先从扫描、过滤、投影或这些来源的 UNION ALL Gather 多个分区的行再执行窗口，同样在 Stage 生成前拒绝。窗口后保留的 LIMIT 不改变窗口读取完整输入的要求。已在窗口前进行归约的输入、聚合状态汇总和实际单生产分区按各自的分布合同判断。
 
+如果原生分组集后备的输入已经是 Single，校验沿已知的单输入物理链检查局部投影/过滤、Sort、Top-N 和 Limit，找到第一个接收多个真实生产分区的 Gather 后核查其输入。已在 Single 上执行的局部候选及只读取一个分区的 Gather 可以继续向上追溯。只有通过扫描、局部计算和 UNION ALL 证明该 Gather 集中多分区业务原始行时才拒绝。局部 Top-N/Limit 候选、聚合状态和实际单生产分区保留各自的合同。其他算子或多路输入在证明范围之外。分区证据来自 Prepared PP/RDD，检查在 Stage 生成前进行。
+
+此处参考 Spark v4.0.1 的 [TakeOrderedAndProjectExec.doExecute](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala) 和 Doris 3.0.3-rc01 的 [LogicalTopNToPhysicalTopN.twoPhaseSort](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/nereids/rules/implementation/LogicalTopNToPhysicalTopN.java)。前者先按分区保留有界候选，后者显式区分 `LOCAL_SORT → MERGE_SORT` 和完整输入的 `GATHER_SORT`。cspark 复用既有候选合同，仅对原生分组集后备检查完整输入收集。核对了 Spark 的 `TakeOrderedAndProjectSuite`，未运行上游测试。
+
 原生分组集保留 DuckDB 压缩后的键及其恢复投影。固定 DuckDB v2.0.0 的 `compressed_materialization.cpp::CMHelper::CreateIntegralCastCompress` 根据统计范围选择无损窄整数 CAST 并以 `CMUtils::MarkCast` 标记，`compress_aggregate.cpp::CompressedMaterialization::CompressAggregate` 保留键绑定和恢复投影。cspark 复用已标记的直接窄整数 CAST 追溯原始物理输入列，窄化及恢复继续在 Worker 原生区域内执行。上游 `compressed_materialization_grouping_sets.test` 提供合成 NULL、结果类型恢复与压缩计划依据。
 
 分布式规划默认关闭节点内 `in-clause` 优化，将 IN/NOT IN 保留为原生表达式执行，避免常量列表变成 MARK/CHUNK_GET 后扩大完整子查询域；不是把 MARK 当作 INNER Join 或丢弃 NULL 语义。显式 `in-clause=on` 可恢复原有节点内改写，原完整子查询封闭与标量基数守卫继续生效。仅分布式规划连接采用这些默认值，独立 DuckDB oracle 和任务局部配置不改动。`grouping-sets` 控制原生内核规则；启用分布式展开时由后者优先保留集合，关闭分布式展开后才沿内核配置处理。
