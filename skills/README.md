@@ -12,6 +12,7 @@
 | 为需求或机制问题形成方案、分析取舍 | [cspark-design](cspark-design/SKILL.md) | 验证计划用 testing；设计结论归位用 documentation |
 | 选择测试、执行验证或判断证据是否充分 | [cspark-testing](cspark-testing/SKILL.md) | 准备缺项用 environment；失败原因不明确时用 diagnose |
 | 完整 nightly，或 cspark 99 SQL 单轮并复用历史 Spark | [cspark-testing 的 nightly 专项](cspark-testing/references/nightly.md) | 经 testing 分流，区分完整观测和单轮快照，遵守专项授权与基线证据合同，不自动叠加普通回归 |
+| 采集选定 TPC-DS SQL 的 RPC trace | [cspark-testing 的 trace 入口](cspark-testing/references/nightly.md#判断本次操作) | 运行流程见 [runner 的 trace 专项](../docs/testing/runner.md#选定-sql-的-rpc-trace-诊断)；仅解释已有 trace 时按需使用 performance 或 diagnose，只读现有证据 |
 | 审查文档设计符合性，或复核完成状态、失效结论与过期待办 | [cspark-documentation](cspark-documentation/SKILL.md) | 状态复核与过期清理使用该 skill 的专门模式；改变设计决策用 design，验证范围用 testing |
 | 审查 diff、commit、PR，或明确范围的现有模块/项目快照 | [cspark-review](cspark-review/SKILL.md) | 先区分改动审查与现状审计；修复交付按风险使用独立 agent 和固定源码环境 |
 | 从架构/设计/实现/文档/产品视角巡检、复核已有问题或记录设计偏差 | [cspark-audit](cspark-audit/SKILL.md) | 缺陷判定用 review；问题归属用 documentation；不自动修复或创建定时任务 |

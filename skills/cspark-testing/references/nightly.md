@@ -1,4 +1,4 @@
-# cspark nightly 与单轮 TPC-DS
+# cspark nightly、单轮 TPC-DS 与选定 SQL trace
 
 在当前 cspark checkout 工作。先读仓库 [AGENTS.md](../../../AGENTS.md) 和 [nightly owner](../../../docs/testing/runner.md#nightly-测试与显式归档)，涉及证据复用或产物清理时读[测试规则](../../../docs/testing/README.md)。命令模式、站点、规模、轮次、认证、报告口径和清理合同由 owner 与配置维护；不复制站点信息或凭据，不另写驱动。
 
@@ -9,6 +9,7 @@
 | 讨论流程、设计 skill、解释历史报告 | 只读；不因加载 skill 而预检远端或启动任务 |
 | 检查能否运行 | 预览选择并按授权预检；远端预检会连接远端。用户要求离线时只检查本地资料，明确远端未核验 |
 | 只跑 cspark 99 SQL 一次、无预热，用历史 Spark 比较 | 选择单轮专项；不启动 Spark，不把单轮结果归入完整 nightly 趋势 |
+| 采集选定 TPC-DS SQL 的 RPC trace | 走 [runner 的 trace 专项](../../../docs/testing/runner.md#选定-sql-的-rpc-trace-诊断)，只运行选定 SQL 及同文件 DuckDB oracle |
 | 运行 nightly | 先核验匹配制品；按当前 owner 完成必要准备与构建后完整执行；归档另行授权 |
 | 准备／构建 nightly | 显式准备制品；仅准备请求不自动启动 SQL |
 | 保存／保留／归档结果 | 确认指定的是哪次报告，核对后走独立归档入口；不重新测试 |
@@ -50,7 +51,7 @@ python3 scripts/run_tests.py --tpcds-cspark-once --spark-baseline /absolute/prev
 
 ## 执行与跟进
 
-从仓库根目录使用 `python3 scripts/run_tests.py`，先按上节选定模式并执行相应 `--list`；完整 nightly 使用 `--nightly --list`，单轮使用 `--tpcds-cspark-once --list`，再按当前 owner 选择预检、独立准备或运行。完整 nightly 遵守固定完整观测合同。时间紧、环境失效或局部修复均不授权缩小规模来冒充 nightly。
+从仓库根目录使用 `python3 scripts/run_tests.py`。根据本次操作选择完整 nightly、99 条单轮或选定 SQL trace，按 [runner](../../../docs/testing/runner.md#nightly-测试与显式归档) 先执行相应 `--list`，再按授权处理独立准备、预检或运行。完整 nightly 遵守固定完整观测合同。时间紧、环境失效或局部修复均不授权缩小规模来冒充 nightly。
 
 启动前说明本次操作、制品与证据范围。工具返回 session/cell 表示仍在运行：保持回合，按工具规则持续等待终态，约每分钟读取状态并在聊天中同步阶段、进度及异常。无新日志不等于完成，也不单独证明挂起；结合状态、进程及现有超时判断。状态文件 heartbeat 不替代聊天跟进。仅用户明确要求脱离跟进时交接。
 

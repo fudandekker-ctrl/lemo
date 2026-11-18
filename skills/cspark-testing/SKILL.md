@@ -1,6 +1,6 @@
 ---
 name: cspark-testing
-description: Use when selecting or executing cspark verification, reviewing test evidence, diagnosing validation failures, or handling nightly preparation, execution, reports and retention. Analysis and historical-report requests do not authorize execution.
+description: Use when selecting or executing cspark verification, reviewing test evidence, diagnosing validation failures, or handling nightly, single-round TPC-DS and selected SQL RPC trace workflows. Analysis and historical-report requests do not authorize execution.
 ---
 
 # cspark 测试与证据
@@ -9,7 +9,7 @@ description: Use when selecting or executing cspark verification, reviewing test
 
 ## 先分流
 
-- nightly 预检、显式准备、运行、报告解释或归档，以及只跑一次 cspark TPC-DS 99 并对比历史 Spark：读取 [nightly 专项](references/nightly.md)，按其独立模式、授权与证据合同处理，不自动叠加普通回归。
+- nightly 预检、显式准备、运行、报告解释或归档，以及 cspark TPC-DS 99 条单轮对照和选定 SQL 的 RPC trace：读取 [nightly 专项](references/nightly.md)，按其独立模式、授权与证据合同处理，不自动叠加普通回归。
 - 普通改动验证：按下方方法选择证据，必要准备与执行遵守 runner 的当前模式。
 - 讨论方案、只读核查或历史报告解释：仅分析，不自行构建或测试。用户限定离线时，不执行会连接远端的预检。
 
