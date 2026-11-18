@@ -398,7 +398,7 @@ DAILY_QUERIES = {
         ('date_dim', 'item'),
         "d.d_date BETWEEN DATE '1999-12-20' AND DATE '2000-01-23'",
         "d.d_week_seq = (SELECT d_week_seq FROM date_dim WHERE d_date = DATE '2000-01-03')",
-        (0, 1), keep_matching_rows=True, require_pruning=False),
+        (0, 1), keep_matching_rows=True),
     'q59': DailyQuery(
         'q59', {'store_sales': 'ss'}, ('date_dim', 'store'),
         'd.d_month_seq IN (1211, 1212, 1213, 1224, 1225, 1236)',
@@ -566,4 +566,24 @@ def run_daily(root, previous, dataset, case, client, query, reads_drained, locat
     path.write_text(json.dumps(report, indent=2) + '\n')
     assert report['comparison']['comparison_ok'] and report.get('on_off_equal', True), report['comparison']
     assert valid_scans, report['tables']
+    if case.name == 'q58':
+        scalar = "SELECT d_week_seq\n             FROM date_dim\n             WHERE d_date = '2000-01-03'"
+        assert sql.count(scalar) == 3
+        empty_sql = sql.replace("'2000-01-03'", "'2500-01-03'")
+        empty_rows, empty_errors, _, _ = client.query(empty_sql)
+        reads_drained()
+        assert not empty_rows and not empty_errors, ('empty scalar domain', empty_rows, empty_errors)
+        null_sql = sql.replace(scalar, 'SELECT CAST(NULL AS BIGINT)')
+        null_rows, null_errors, _, _ = client.query(null_sql)
+        reads_drained()
+        assert not null_rows and not null_errors, ('NULL scalar domain', null_rows, null_errors)
+        multi_sql = sql.replace("d_date = '2000-01-03'",
+                                "d_date IN ('2000-01-03', '2000-01-04')")
+        multi_rows, multi_errors, _, _ = client.query(multi_sql)
+        reads_drained()
+        assert not multi_rows and any('More than one row' in str(error) for error in multi_errors), (
+            'multi-row scalar domain', multi_rows, multi_errors)
+        report['boundary_checks'] = {'empty_domain_rows': len(empty_rows), 'null_domain_rows': len(null_rows),
+                                     'scalar_multirow_error': True}
+        path.write_text(json.dumps(report, indent=2) + '\n')
     print(f'{case.name.upper()} {mode}: {len(rows)} result rows, {seconds:.3f}s, report={path}', flush=True)

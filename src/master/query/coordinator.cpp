@@ -14,6 +14,7 @@
 #include "cspark/master/stage_statistics.hpp"
 #include "cspark/master/materialization.hpp"
 #include "cspark/master/adaptive_plan_state.hpp"
+#include "cspark/plan/broadcast_coverage.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include "cspark/storage/uri.hpp"
@@ -341,7 +342,7 @@ struct NetworkCoordinator::Impl {
         auto preparation=preparation_factory && !table_mode?preparation_factory():nullptr;
         const auto preparation_plan=active_plan;
         const SelectedDomainReader selected_domain=[&](uint32_t id,uint32_t port)->std::optional<ScanKeyDomain> {
-            if(active_plan!=preparation_plan || !outputs->ready(id) || !outputs->materialization(id))return {};
+            if(!outputs->ready(id) || !outputs->materialization(id))return {};
             const auto &stage=find_stage(id);
             if(stage.tasks.size()>64)return {};
             ScanKeyDomain domain;domain.schema=stage_output_schema(stage,port);
@@ -381,6 +382,52 @@ struct NetworkCoordinator::Impl {
         std::set<uint32_t> versioned_scan_producers;
         auto broadcast_budget=std::make_shared<master_detail::BroadcastDescriptionBudget>();
         std::map<std::pair<uint32_t,uint32_t>, std::shared_ptr<const StageTaskBase>> task_bases;
+        const auto compatible_partition_revision=[&](uint32_t stage_id,const PartitionScanInput &scan)->bool {
+            if(active_plan==preparation_plan)return true;
+            if(!scan.domain || scan.domain->blocks.empty())return false;
+            const auto find=[&](const ExecutionPlan &plan,uint32_t id)->const PlanStage * {
+                const auto it=std::find_if(plan.stages.begin(),plan.stages.end(),
+                    [&](const auto &stage){return stage.id==id;});
+                return it==plan.stages.end()?nullptr:&*it;
+            };
+            const auto *old_target=find(preparation_plan->plan(),stage_id);
+            const auto *new_target=find(active_plan->plan(),stage_id);
+            const auto *old_build=find(preparation_plan->plan(),scan.producer_stage);
+            const auto *new_build=find(active_plan->plan(),scan.producer_stage);
+            const auto &old_snapshots=preparation_plan->plan().snapshots;
+            const auto &new_snapshots=active_plan->plan().snapshots;
+            const bool same_snapshots=old_snapshots.size()==new_snapshots.size() &&
+                std::equal(old_snapshots.begin(),old_snapshots.end(),new_snapshots.begin(),
+                    [](const auto &a,const auto &b) {
+                        return a.table_id==b.table_id && a.catalog_revision==b.catalog_revision &&
+                            a.metadata_uri==b.metadata_uri && a.snapshot_id==b.snapshot_id;
+                    });
+            if(!same_snapshots || !old_target || !new_target || !old_build || !new_build ||
+                !old_target->native_fragment || !new_target->native_fragment ||
+                !old_build->native_fragment || !new_build->native_fragment ||
+                !same_native_task_fragment(*old_target->native_fragment,*new_target->native_fragment) ||
+                !same_native_task_fragment(*old_build->native_fragment,*new_build->native_fragment) ||
+                old_target->native_variants.size()!=new_target->native_variants.size() ||
+                old_build->native_variants.size()!=new_build->native_variants.size() ||
+                stage_output_schema(*old_build,scan.domain->blocks.front().port)!=
+                    stage_output_schema(*new_build,scan.domain->blocks.front().port))return false;
+            for(size_t i=0;i<old_target->native_variants.size();++i)
+                if(!same_native_task_fragment(old_target->native_variants[i],new_target->native_variants[i]))return false;
+            for(size_t i=0;i<old_build->native_variants.size();++i)
+                if(!same_native_task_fragment(old_build->native_variants[i],new_build->native_variants[i]))return false;
+            const auto source_files=[&](const PlanStage &stage) {
+                std::multiset<std::string> files;
+                for(const auto &task:stage.tasks)for(const auto &port:task.input_ports)
+                    if(port.kind==PartitionReadKind::Source && port.port==scan.domain->target_port)
+                        for(auto index:port.inputs)files.insert(task.inputs.at(index).uri);
+                return files;
+            };
+            if(source_files(*old_target).empty() || source_files(*old_target)!=source_files(*new_target))return false;
+            const auto producer_port=scan.domain->blocks.front().port;
+            return std::all_of(new_target->tasks.begin(),new_target->tasks.end(),[&](const auto &task) {
+                return consumes_complete_broadcast(task,*new_build,producer_port,scan.exchange);
+            });
+        };
         auto make_request_factory = [&](const PlanStage &planned) -> std::function<RemoteTask(const TaskIdentity &)> {
             std::map<uint32_t, std::shared_ptr<const StageTaskBase>> bases;
             std::map<uint32_t, const PlanTask *> tasks;
@@ -392,10 +439,10 @@ struct NetworkCoordinator::Impl {
             }
             auto scan_keys=preparation && active_plan==preparation_plan?preparation->scan_inputs(planned.id,selected_domain):std::vector<ScanKeyDomain>{};
             std::vector<std::pair<uint32_t,std::set<std::string>>> partition_files;
-            if (preparation && active_plan == preparation_plan) {
+            if (preparation) {
                 for (const auto &scan : preparation->partition_inputs(planned.id,selected_domain)) {
+                    if (!scan.domain || !compatible_partition_revision(planned.id,scan)) continue;
                     versioned_scan_producers.insert(scan.producer_stage);
-                    if (!scan.domain) continue;
                     const auto keys = read_partition_keys(*scan.domain);
                     if (!keys) continue;
                     check_cancelled();

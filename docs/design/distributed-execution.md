@@ -16,7 +16,7 @@
 <a id="8-shuffle"></a>
 ## 可选扫描准备与 Runtime Filter
 
-本节描述独立可选优化的基础接口与首期实现边界，不代表远端 SF10 性能验收。Runtime Filter 默认开启，通过 `--native-optimizer-rule runtime-filter=off` 可显式关闭；关闭时不安装准备工厂、不增加等待或辅助输入，固定 ExecutionPlan 的 Stage、Task、输入域和业务 Join 保持相同。优化不依赖 AQE；AQE 更换活动计划后停止给未提交 Task 绑定原计划的辅助过滤输入。
+本节描述独立可选优化的基础接口与首期实现边界，不代表远端 SF10 性能验收。Runtime Filter 默认开启，通过 `--native-optimizer-rule runtime-filter=off` 可显式关闭；关闭时不安装准备工厂、不增加等待或辅助输入。Q58 的半连接下推是业务逻辑计划的独立等价改写，不随 Runtime Filter 开关变化。AQE 更换活动计划后，行过滤辅助输入仍停用；受管文件裁剪仅在重新核对目标计算、来源文件集合、生产端输出 Schema 和原业务 Broadcast exchange 的完整消费关系后复用当前计划的已选输出，否则保守扫描。
 
 ### 基础设施职责
 
@@ -29,7 +29,7 @@
 
 纯选择规则在 `optimizer/runtime_filter.cpp`；原生表达式证明在 `native_planning/filter_proof.cpp`；Stage 映射、环检查与有限等待策略在独立 `runtime_filter` 模块；入口层仅组合。master 不包含 Runtime Filter 规则或键集合，生命周期仍由原有输出与查询所有者维护。扩展通过每次读取当前完整域响应失效，不缓存已失效的选中事实。
 
-首期只接纳 Inner 普通等值 Join、同类型有符号整数直接键和已选小型广播 build。单跳基础路径及多跳扩展均要求来源证明；仅经过已证明安全的逐行 Filter/Project、Inner Join、Exchange，外连接只允许沿保留侧追踪直接字段。对重复值槽、共享输出、多消费域、未知/超预算规模、派生键或键类型转换、函数计算、聚合、外连接补NULL侧、Anti、LIMIT、窗口与不明确映射保守跳过。build 仅接受可证明重复读取语义稳定的固定来源及简单 Filter/Project。生产 Stage 依赖目标扫描 Stage 时不接纳，禁止增加循环等待。
+首期只接纳 Inner 普通等值业务 Join、同类型有符号整数直接键和已选小型广播 build。单跳基础路径及多跳扩展均要求来源证明；仅经过已证明安全的逐行 Filter/Project、Inner Join、Exchange，外连接只允许沿保留侧追踪直接字段。对重复值槽、共享输出、多消费域、未知/超预算规模、派生键或键类型转换、函数计算、聚合、外连接补NULL侧、Anti、LIMIT、窗口与不明确映射保守跳过。build 接受可证明重复读取语义稳定的固定来源及简单 Filter/Project；受管文件裁剪还可使用已选且完整的 RightSemi 输出作为过滤后的业务键域，仍须核对实际业务 Join 的 Broadcast 消费和固定快照字段。生产 Stage 依赖目标扫描 Stage 时不接纳，禁止增加循环等待。
 
 跨 Stage 多跳传播复用已存在的小广播输出：规划器沿普通 Inner 等值键建立字段来源关系，以具有业务谓词的小维表为起点，允许已被键域限制的小维表从另一整数列继续发布键域。独立起点须估算不超过1MiB；每个中间来源须是已经选中的、估算解码大小不超过8MiB的单来源 Filter/Project 广播输出，实际完整域传输仍受原有1MiB存储字节上限约束；不复制业务 Join 子树、不增加业务 Stage 或公共协议。目标来源及字段路径要求单消费者；键的只读来源追踪与提前裁剪目标分开证明，来自另一生产分支的可能抛错表达式不因此被删除或重排；无法提前裁剪的生产路径必须已位于现有Exchange物化边界后，防止过滤后的空对端跳过其求值；目标裁剪路径仍保留异常求值屏障。只允许穿过安全 Filter/Project、Inner Join，或外连接的保留侧，不穿过外连接的补 NULL 侧、聚合、窗口、LIMIT 或共享求值屏障。表达式证明沿DuckDB的不会抛错、非易变且一致的求值合同接受安全残余表达式；这不把计算后的派生键当作来源直通列。
 
@@ -46,9 +46,11 @@
 <a id="runtime-filter-subquery-partition-pruning"></a>
 ### 子查询约束的日期广播裁剪
 
-**未实现目标，已接受待实施。** Q58 的三个销售分支用嵌套标量子查询和 `IN` 求目标周。当前 [来源证明](../../src/native_planning/filter_proof.cpp) 只将来源列与常量比较及受限的 AND/OR 组合识别为起点。原样 Q58 的本地开关对照中，Master 记录 `skipped_no_reduction=3`、`installed=0`。每张表仍打开 35 个日期分区，目标周在每张表各占 7 个。两组 31 行与 DuckDB 同序一致。复现用统一 runner 的 `pg_iceberg_master_scan`，设置 `CSPARK_MASTER_SCAN_DAILY_QUERY=q58`。
+Q58 的三个销售分支用嵌套标量子查询和 `IN` 求目标周。基线 `5073c84d` 在物理规划阶段把普通 Join 封入无流输入的 `ClosedSubquery`；修复后，已有分布式构造支持的 ComparisonJoin 在封闭子查询子节点输出处分界。原样执行随后暴露另一层缺口：三个业务广播来自完整 `date_dim`，不是目标周的 `date_sk` 键域；仅放宽[来源谓词识别](../../src/native_planning/filter_proof.cpp)会得到错误的裁剪依据。
 
-后续核对通用的子查询来源与键域证明。可识别时复用业务 Join 实际消费的完整选中广播，用已有固定快照的文件分区值筛选 Split。缺少完整域或作用域证明时沿原扫描路径执行。验收使用原样 Q58，同一快照和资源对照开关，核对三表实际打开的文件及有序结果，并覆盖空域、NULL、标量子查询失败和广播版本失效。
+当前[原生逻辑改写](../../src/native_planning/physical.cpp)仅在 RightSemi 的普通等值键直接属于下层纯 Inner Join 的一个输入、输出列编号和类型保持一致时，把半连接移到该输入上；生产侧标量子查询仍由原计划求值。过滤后的日期维表输出成为事实表业务 Join 的实际 Broadcast build，[选择器](../../src/optimizer/runtime_filter.cpp)将已选完整 RightSemi 输出视为候选键域。受管文件裁剪沿现有可选准备读取选中输出；AQE 修订后逐项重核目标计算、来源文件、生产 Schema 和原业务 Broadcast exchange 的完整覆盖，失配或版本失效则扫描原文件。编译与修订重核共用[完整广播消费判定](../../include/cspark/plan/broadcast_coverage.hpp)，不能把来自相同 Stage 的另一条广播误认作业务 Join 的键域。固定 Spark 4.0.1 `PartitionPruning.scala`/`PlanDynamicPruningFilters.scala` 提供“过滤侧完整域、可复用广播或独立子查询、无收益则放弃”的依据；本项目只复用业务侧真实过滤输出，不复制子查询或增加业务 Stage。DuckDB 2.0.0 `filter_pushdown.cpp`/`pushdown_semi_anti_join.cpp` 的过滤下推发生在 Join 重排前，尚不处理重排后出现的 RightSemi；本项目补此窄范围重排。上游源码已静态阅读，未运行上游测试。
+
+验收以原样 Q58、同一快照和资源对照开关核对三表实际打开文件及有序结果；空域、NULL、标量子查询错误和广播版本失效属于本机制的失败边界，未经相应验证前不能外推为完整覆盖。
 
 <a id="runtime-filter-shared-aggregate-partition-pruning"></a>
 ### 共享周聚合的日期分区裁剪

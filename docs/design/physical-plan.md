@@ -146,7 +146,7 @@ FULL 改写重绑输入时，原计划与新代理属于两个列编号域，允
 
 | 路径 | 当前边界 | 通用补齐方向 |
 |---|---|---|
-| ClosedSubquery Scalar/Mark/Single/Delim | 有唯一外层物化输入、其余完整 build 的证明时，沿外层分区域执行；原生相关域及 NULL/多行错误保留 | 下游聚合、窗口、DISTINCT 与集合操作在闭合子查询输出外独立选择分布；闭合域内部的全局操作、源无输入 seed、易变或未证明的读取仍完整域；不提供任意跨 Task Apply |
+| ClosedSubquery Scalar/Mark/Single/Delim | 有唯一外层物化输入、其余完整 build 的证明时，沿外层分区域执行；原生相关域及 NULL/多行错误保留 | 下游已有分布式构造支持的 ComparisonJoin、聚合、窗口、DISTINCT 与集合操作在闭合子查询输出外独立选择分布；MARK/SINGLE 及 Join 自身拥有子查询表达式时仍由封闭域负责，闭合域内部的全局操作、源无输入 seed、易变或未证明的读取仍完整域；不提供任意跨 Task Apply |
 | Limit/Offset 与中间 Sort | 常量有限 Limit 使用逐分区 N+offset 候选再全局截断；中间 Sort 可使用已有 Range 路由，Project/Filter 保留分区及局部顺序 | OFFSET-only 使用同一物化输入的计数前缀和分区截断；有序输入必须证明完整 Range 域。未证明顺序的形状保持完整消费。可失败/易变表达式仍受有限求值域保护 |
 | Generator / Values 的种子域 | 固定三 BIGINT streaming generate_series 按已物化种子分区展开；单行常量范围按元素序号切片。Values 的独立字面量种子只执行一次 | 规范物化 seed 可按元素位置切片，连续 ordinality 通过同源位置恢复；未证明布局保留完整域。动态/相关参数沿既有前端准入 |
 | GroupingSets 残余闭合状态图 | 默认展开共享输入与独立分组分支。关闭规则或超出展开预算时可进入原生完整输入路径，集中多个分区原始行的已识别后备会[在规划时报错](../reference/optimizer-framework.md#分布式-grouping-sets-与-in-表达式) | 保留集合 occurrence、GROUPING 掩码与合成 NULL，逐分支建立完整组或 Partial/Merge 状态证明；不能把多集合直接按第一组键分桶 |

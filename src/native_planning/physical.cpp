@@ -2399,8 +2399,18 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         // A downstream relational consumer does not own the child's Delim/
         // MARK/SINGLE evaluation domain. Cut the closed child at its output,
         // then give the consumer its ordinary distribution/state requirements.
+        const auto ordinary_comparison_join=[&] {
+            if(op.type!=d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN)return false;
+            switch(op.Cast<d::LogicalComparisonJoin>().join_type) {
+            case d::JoinType::INNER: case d::JoinType::LEFT: case d::JoinType::RIGHT:
+            case d::JoinType::OUTER: case d::JoinType::SEMI: case d::JoinType::ANTI:
+            case d::JoinType::RIGHT_SEMI: case d::JoinType::RIGHT_ANTI:return true;
+            default:return false;
+            }
+        };
         const bool subquery_consumer=!op.children.empty() &&
-            (op.type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
+            (ordinary_comparison_join() ||
+             op.type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
              op.type==d::LogicalOperatorType::LOGICAL_WINDOW || op.type==d::LogicalOperatorType::LOGICAL_DISTINCT ||
              op.type==d::LogicalOperatorType::LOGICAL_UNION || op.type==d::LogicalOperatorType::LOGICAL_INTERSECT ||
              op.type==d::LogicalOperatorType::LOGICAL_EXCEPT) &&
@@ -3974,6 +3984,62 @@ static std::optional<std::pair<bool,bool>> single_inner_fallible_keys(d::Logical
     return fallible;
 }
 
+// DuckDB's filter pushdown runs before join ordering can produce RIGHT_SEMI.
+// Move a one-key existence test below a pure inner join when its key belongs
+// to exactly one input. This keeps the joined side's bindings and the original
+// semi-join producer while making the filtered input available to the Join.
+static void push_right_semi_below_inner(d::unique_ptr<d::LogicalOperator> &root) {
+    for (auto &child : root->children) push_right_semi_below_inner(child);
+    if (root->type != d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN || root->children.size() != 2) return;
+    auto &semi = root->Cast<d::LogicalComparisonJoin>();
+    if (semi.join_type != d::JoinType::RIGHT_SEMI || semi.conditions.size() != 1 ||
+        !semi.conditions.front().IsComparison() ||
+        semi.conditions.front().GetComparisonType() != d::ExpressionType::COMPARE_EQUAL ||
+        root->children[1]->type != d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) return;
+    auto &inner = root->children[1]->Cast<d::LogicalComparisonJoin>();
+    if (inner.join_type != d::JoinType::INNER || inner.children.size() != 2 || inner.conditions.empty()) return;
+    const auto safe_tree = [&](const auto &self,d::LogicalOperator &node)->bool {
+        if (native_query_detail::evaluation_sensitive(node)) return false;
+        for (auto &child:node.children) if (!self(self,*child)) return false;
+        return true;
+    };
+    if (native_query_detail::evaluation_sensitive(inner) ||
+        !safe_tree(safe_tree,*inner.children[0]) || !safe_tree(safe_tree,*inner.children[1])) return;
+    const auto &key = semi.conditions.front().GetRHS();
+    const auto &other_key = semi.conditions.front().GetLHS();
+    if (key.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF ||
+        other_key.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return;
+    const auto &ref = key.Cast<d::BoundColumnRefExpression>();
+    const auto &other_ref = other_key.Cast<d::BoundColumnRefExpression>();
+    if (ref.Depth() != 0 || other_ref.Depth() != 0) return;
+    const auto contains = [&](d::LogicalOperator &node,d::ColumnBinding binding) {
+        const auto bindings = node.GetColumnBindings();
+        return std::find(bindings.begin(), bindings.end(), binding) != bindings.end();
+    };
+    if (!contains(*root->children[0],other_ref.Binding())) return;
+    const bool first = contains(*inner.children[0],ref.Binding());
+    const bool second = contains(*inner.children[1],ref.Binding());
+    if (first == second) return;
+    const size_t side = first ? 0 : 1;
+    const auto before = root->GetColumnBindings();
+    const auto before_types = root->types;
+    auto projection = std::move(semi.right_projection_map);
+    auto moved_semi = std::move(root);
+    auto moved_inner = std::move(moved_semi->children[1]);
+    moved_semi->children[1] = std::move(moved_inner->children[side]);
+    moved_inner->children[side] = std::move(moved_semi);
+    if (projection.empty()) root = std::move(moved_inner);
+    else {
+        auto filter = d::make_uniq<d::LogicalFilter>();
+        filter->projection_map = std::move(projection);
+        filter->children.push_back(std::move(moved_inner));
+        root = std::move(filter);
+    }
+    root->ResolveOperatorTypes();
+    require(root->GetColumnBindings() == before && root->types == before_types,
+        "semi pushdown changed output bindings or types");
+}
+
 NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const TableCatalog &fixed,
                                                const PhysicalBuildOptions &options) {
     if (query.native_analysis_only) unavailable("analysis template cannot execute");
@@ -4006,6 +4072,7 @@ NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const 
             if (can_reorder && uncertain_rows) original_keys = single_inner_fallible_keys(*root);
             state.defer_topn_payload(root, binder);
         }); }();
+    push_right_semi_below_inner(state.logical.root);
     if (original_keys && original_keys->first && !original_keys->second) {
         const auto optimized = single_inner_fallible_keys(*state.logical.root);
         if (optimized && optimized->second && !optimized->first) {

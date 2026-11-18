@@ -180,9 +180,16 @@ std::vector<RuntimeFilterCandidate> select_runtime_filters(const PhysicalPlan &p
                 [&](const auto &input) { return input.port == id; });
         };
         const auto &build = port(spec.build_port), &probe = port(spec.probe_port);
+        const auto filtering_semi = [](const PhysicalNode &current) {
+            return current.kind() == PhysicalNodeKind::HashPartitionedJoin &&
+                dynamic_cast<const HashPartitionedJoinNode &>(current).parameters().type == JoinType::RightSemi;
+        };
         const auto safe_build=[&](const auto &self,OutputRef output)->bool {
             const auto &current=plan.node(output.node);
-            if(current.kind()==PhysicalNodeKind::Source || current.kind()==PhysicalNodeKind::Empty)return true;
+            // A selected RIGHT_SEMI output is already the complete filtered
+            // business key domain. Its producer must finish before optional
+            // scan pruning; no predicate is re-evaluated on the Master.
+            if(current.kind()==PhysicalNodeKind::Source || current.kind()==PhysicalNodeKind::Empty || filtering_semi(current))return true;
             if(current.kind()==PhysicalNodeKind::Exchange)
                 return current.inputs().size()==1 && self(self,current.inputs().front().producer);
             if(current.kind()!=PhysicalNodeKind::PartitionLocal || !prove(current,ValueId{}))return false;
@@ -205,7 +212,7 @@ std::vector<RuntimeFilterCandidate> select_runtime_filters(const PhysicalPlan &p
         // justify inventing an NDV or a selectivity estimate.
         const auto filtered_build=[&](const auto &self,OutputRef output)->bool {
             const auto &current=plan.node(output.node);
-            if(options.build_has_filter && options.build_has_filter(current))return true;
+            if(filtering_semi(current) || (options.build_has_filter && options.build_has_filter(current)))return true;
             if((current.kind()==PhysicalNodeKind::Exchange || current.kind()==PhysicalNodeKind::PartitionLocal) &&
                 current.inputs().size()==1)return self(self,current.inputs().front().producer);
             return false;

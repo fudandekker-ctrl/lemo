@@ -7,6 +7,7 @@ struct Binding {
     uint32_t producer_stage=0, producer_port=0, key_column=0;
     uint32_t target_stage=0, target_port=0, target_column=0;
     std::optional<PartitionFileSelector> partition_files;
+    uint32_t exchange=0;
 };
 struct SourceBinding {
     physical::SourceId source;
