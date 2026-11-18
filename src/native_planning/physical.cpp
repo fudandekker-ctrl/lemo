@@ -3755,6 +3755,9 @@ void NativePlanningSession::validate_partitioned_execution(
         if (node.kind() == P::Sort &&
             static_cast<const p::SortNode &>(node).parameters().scope == p::OrderScope::Global) {
             gather_error = "ORDER BY has no safe distributed plan: global sort would gather input rows into one task";
+        } else if (node.kind() == P::TopN &&
+            static_cast<const p::TopNNode &>(node).parameters().slice.role == p::SliceRole::GlobalFinal) {
+            gather_error = "TOP N has no safe distributed plan: global TopN would gather input rows into one task";
         } else if (node.kind() == P::CompleteAggregate &&
             static_cast<const p::CompleteAggregateNode &>(node).parameters().groups.empty()) {
             gather_error = "aggregate has no safe distributed plan: complete global aggregate would gather input rows into one task";

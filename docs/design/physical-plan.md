@@ -235,7 +235,7 @@ MARK 保留完整 build 的 NULL/空集状态，SINGLE 和 Scalar 保留多行�
 
 `distributed-topn` 默认开启：对已绑定为有限 LogicalTopN 的节点，在原输入分区先取 `N + offset` 个候选，再经显式 Gather 交给原 TopN，最终取 N 并应用 offset。LocalCandidate 的 offset 严格为零，排序为分区内；GlobalFinal 保留原完整排序键、方向、NULL 顺序和最终输入域。候选和原输入相同列布局，隐藏排序键在最终裁列前保留。即使父输入已是 Single，所选局部候选仍与唯一 Gather/Global 配对，不能作为终端结果或旁路输入。
 
-计算规格冻结后，编码同时核对请求的角色、limit/offset、排序位置和方向；Worker 从真实树再次推导合同。全图继续要求唯一 Gather、唯一 Global 消费者、相同 Schema/keys、`local.limit = global.limit + global.offset` 及全部生产者块覆盖。所有数量均先核对 INT64 界限与加法；空/零 limit、没有 LIMIT 的排序、动态或尚未消费的扫描剪枝 offset 不借此取得候选资格。关闭本规则保留原完整 GlobalTopN；关闭内核 `top-n` 时，实际 Sort/Limit 沿原合法路径，不强制转换。输出顺序只由所选排序键定义，不额外承诺相同键行的稳定顺序。
+计算规格冻结后，编码同时核对请求的角色、limit/offset、排序位置和方向；Worker 从真实树再次推导合同。全图继续要求唯一 Gather、唯一 Global 消费者、相同 Schema/keys、`local.limit = global.limit + global.offset` 及全部生产者块覆盖。所有数量均先核对 INT64 界限与加法；空/零 limit、没有 LIMIT 的排序、动态或尚未消费的扫描剪枝 offset 不借此取得候选资格。关闭本规则保留原完整 GlobalTopN 的分布要求。分区确定后，若沿实际输入链证明它会 Gather 多个生产分区的源记录，Stage 生成前拒绝。局部候选和真实单生产分区仍可执行。关闭内核 `top-n` 时，实际 Sort/Limit 沿各自的准入路径。输出顺序只由所选排序键定义，不额外承诺相同键行的稳定顺序。
 
 内部宽值或聚合状态载荷继续使用现有 codec，不按信封字节排序；排序键须携带完整的 decoded_type 证明；仅 HUGEINT/UHUGEINT 私有键可在还原整数后排序，AggregateState 和其他私有类型仍拒绝。字段映射、复用、冻结计算和片段输入同时核对该证明，编码端再与冻结计算类型核对，不按自由文本类型名授权。局部 codec TopN 使用独立格式32/Task42：只允许单来源 RowLocal 输入、固定身份的等宽直接列/pack 输出投影、零 offset 和真实有限 TopN，拒绝重排/丢列/任意输出计算；普通局部及全局 TopN 保持格式5原有边界。WITH TIES 保留现有排名和 peers 路径，不能用固定 N 个候选截断并列；有限消费与可失败投影仍沿既有需求闭合证明，不将未证明的闭合域强拆成局部任务。
 
@@ -282,6 +282,8 @@ SQL 编译在物理属性准备之后、分区与 Stage 生成之前检查具体
 
 完整全局 Sort 复用同一分区校验入口。对于扫描、局部计算和 UNION ALL 组成的原始行输入，若在已识别的单输入链中发现 Gather 正把多个实际生产分区集中到一个完整排序域，Stage 生成前报能力错误。目标桶数为 1 本身不证明源是单分区。实际单生产分区仍可排序，Range 的样本 Gather 继续服务于边界计算。
 
+全局 `TopN(GlobalFinal)` 也复用此来源和实际分区证明。只在已识别的 Gather 会集中多分区源记录时拒绝，局部 `N+offset` 候选仍在各分区生产并在全局阶段汇总。本地排序、最终 offset 和载荷求值位置沿既有合同执行。固定 Spark v4.0.1 的 [TakeOrderedAndProjectExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala) 与 Doris 3.0.3-rc01 的 [LogicalTopNToPhysicalTopN](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/nereids/rules/implementation/LogicalTopNToPhysicalTopN.java) 区分分区内候选和全局选择，Doris 也提供直接 Gather 候选。此处的拒绝是 cspark 的后备准入策略。
+
 无分组键的 `CompleteAggregate` 复用同一分区校验。沿已识别的单输入链证明 Gather 将多个实际生产分区的源记录送入完整聚合时，Stage 生成前报能力错误。关闭 `state_aggregates` 仍停止显式状态拆分，命中此门禁的查询返回能力错误。真实单生产分区、空输入及 `FinalAggregate` 的部分状态汇总按原合同执行。此校验使用现有物理节点、分区及载荷证明。
 
 固定 Spark v4.0.1 的 [AggUtils.planAggregateWithoutDistinct](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/AggUtils.scala#L126) 和 Doris 3.0.3-rc01 的 [AggregateStrategies.twoPhaseAggregateWithoutDistinct](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/nereids/rules/implementation/AggregateStrategies.java#L1250) 分别以局部聚合缓冲区供最终聚合消费。cspark 保留现有 DuckDB 状态生成和合并，此处新增的是完整输入后备的准入检查。另核对 Spark [DataFrameAggregateSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/DataFrameAggregateSuite.scala#L870) 的空输入 COUNT 断言，未运行上游测试。
@@ -297,7 +299,7 @@ SQL 编译在物理属性准备之后、分区与 Stage 生成之前检查具体
 
 每分区最多保留 `N + offset` 行再 Gather；足够大的 P 个输入分区可产生 `P × (N + offset)` 候选，受实际输入行数上限约束。全局 OFFSET 只能应用一次，不能直接把局部保留缩成N或让各分区先跳offset。例如3个分区按 `id % 3` 分布全局0..2999，各自先跳100行会从id=300附近开始，无法得到全局 OFFSET 100 要求的100..104。现有行为符合两阶段TopN合同，不将候选放大直接列为错算。
 
-`topn_offset_cost` 固定3000行、BIGINT唯一排序键和128字符payload，在两个同进程真实 WorkerServer、真实编译/Stage/Shuffle/结果交接上运行。输入分区为1/3/6，LIMIT固定5，OFFSET为0/100/1000/4000/10000，分别执行 DistributedTopN 开关两路；总计30种条件。结果对照固定DuckDB直接查询，并用独立的ID顺序及切片算术检查offset只应用一次。启用且选中局部TopN的条件要求候选数等于各输入分区的 `min(分区行数,N+offset)` 之和；关闭或内核选择其他合法家族时标为NA，不把其他阶段数据当局部TopN候选。
+`topn_offset_cost` 固定3000行、BIGINT唯一排序键和128字符payload，在两个同进程真实 WorkerServer、真实编译/Stage/Shuffle/结果交接上运行。输入分区为1/3/6，LIMIT固定5，OFFSET为0/100/1000/4000/10000，分别检查 DistributedTopN 开关两路，共30种条件。已证明汇集多分区源行的后备检查规划拒绝；可执行的结果对照固定DuckDB直接查询，并用独立的ID顺序及切片算术检查offset只应用一次。启用且选中局部TopN的条件要求候选数等于各输入分区的 `min(分区行数,N+offset)` 之和；可执行且未产生局部候选的条件标为 NA。
 
 在3分区、OFFSET为0/100/1000时，选中候选实际为15/315/3000行，而最终都返回5行；对应 `stored_bytes` 约3.4/16.9/136.9KB。6分区的候选为30/630/3000行。OFFSET 4000超过输入总数时返回0行，局部TopN仍可物化全部3000行。此处字节是选中候选编码大小，不是网络传输总量、磁盘峰值或最终端内存；同Worker借读、压缩和元信息开销仍各自存在。数据生成、编译、注册宿主构造及参考查询/结果校验不在记录的execute耗时内；各条件只执行一次，不用墙钟样本推导稳定性能或SQL回退。未测试真实深分页业务规模、跨进程/物理多机或最终端资源峰值。
 

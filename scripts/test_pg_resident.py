@@ -1129,6 +1129,17 @@ print(json.dumps(result))
                 ('ties','SELECT label FROM business.items ORDER BY label NULLS FIRST OFFSET 2 ROWS FETCH FIRST 2 ROWS WITH TIES',
                  'SELECT label FROM (SELECT label,row_number() OVER (ORDER BY label NULLS FIRST) AS rn,rank() OVER (ORDER BY label NULLS FIRST) AS r FROM business.items) q WHERE rn>2 AND r<=4 ORDER BY label NULLS FIRST'),
             ]
+            raw_topn_error = 'global TopN would gather input rows into one task'
+            # These off-mode plans keep a GlobalFinal TopN fed by the three
+            # source partitions. Empty inputs, reduced producers and Range
+            # Sort controls continue through the existing result checks.
+            raw_topn_off = {
+                'basic', 'hidden_key', 'computed_key', 'nulls_first', 'nulls_last',
+                'floating', 'offset_past', 'large_limit', 'duplicate_bag',
+                'deferred_case', 'deferred_nested', 'deferred_computed_key',
+                'deferred_reordered', 'deferred_desc', 'deferred_case_offset',
+                'nested', 'window_consumer',
+            }
             # Payload deferral must not hide errors in selected rows or keys.
             for name,sql in [
                 ('selected_case_error','SELECT CASE WHEN id<2 THEN id ELSE CAST(label AS INTEGER) END AS v FROM business.items ORDER BY id LIMIT 3'),
@@ -1140,6 +1151,9 @@ print(json.dumps(result))
                 for mode in ['on','off','sort','sort_off']:
                     options=['--native-query',saved,'--partitions','3','--native-optimizer-rule','distributed-topn='+('on' if mode in ('on','sort') else 'off')]
                     if mode in ('sort','sort_off'):options+=['--native-optimizer-rule','top-n=off']
+                    if mode == 'off':
+                        explain_native(options, expected_error=raw_topn_error)
+                        continue
                     try:execute_native(root/(name+'-'+mode),options)
                     except RuntimeError as error:assert 'Could not convert string' in str(error),(name,mode,error)
                     else:raise AssertionError((name,mode,'required evaluation error was hidden'))
@@ -1152,6 +1166,9 @@ print(json.dumps(result))
                 for mode in (['on','off','sort','sort_off'] if name.startswith(('deferred_','hidden_wide_')) else ['on','off']):
                     options=['--native-query',saved,'--partitions','3','--aqe','off','--native-optimizer-rule','distributed-topn='+('on' if mode in ('on','sort') else 'off')]
                     if mode in ('sort','sort_off'):options+=['--native-optimizer-rule','top-n=off']
+                    if mode == 'off' and name in raw_topn_off:
+                        explain_native(options, expected_error=raw_topn_error)
+                        continue
                     described=explain_native(options);(root/(name+'-'+mode+'-plan.txt')).write_text(described)
                     output=execute_native(root/(name+'-'+mode),options)
                     result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))

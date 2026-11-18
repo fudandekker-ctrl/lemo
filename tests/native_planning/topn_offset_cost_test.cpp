@@ -79,6 +79,17 @@ void run(DuckDBExecutor &db,const fs::path &root,WorkerServer &first,WorkerServe
                 query.native_blocks[0].order={{test::query_column(query,1,"id"),false,false}};
                 query.native_blocks[0].has_slice=true;query.native_blocks[0].limit=limit;query.native_blocks[0].offset=offset;
                 NativePlanningOptions options;options.optimizer.rules[NativeOptimizerRule::DistributedTopN]=enabled;
+                if (!enabled && partitions > 1 && offset <= 4000) {
+                    bool rejected = false;
+                    try { (void)compile_native_query(query,tables,partitions,options); }
+                    catch (const physical::PhysicalCapabilityUnavailable &error) {
+                        rejected = std::string(error.what()).find("global TopN would gather input rows") != std::string::npos;
+                    }
+                    check(rejected,"disabled TopN allowed complete multi-partition source input");
+                    std::cout << "TOPN_OFFSET partitions=" << partitions << " offset=" << offset
+                              << " enabled=0 planning_rejected=1\n";
+                    continue;
+                }
                 const auto plan=compile_native_query(query,tables,partitions,options);
                 std::set<uint32_t> candidates;
                 for(const auto &stage:plan.stages)if(stage.native_fragment && local_topn(*stage.native_fragment)) {

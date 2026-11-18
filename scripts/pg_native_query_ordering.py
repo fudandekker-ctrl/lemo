@@ -28,6 +28,25 @@ def run_ordering(*, assert_composition, db, distributed_explain, execute_native,
         rows = db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()
         assert rows == native_ordered_expected(body), (name, rows)
 
+    amount_inputs = ('SELECT amount FROM (SELECT amount FROM business.native_values UNION ALL '
+                     'SELECT amount FROM business.native_values) AS source_rows')
+    topn_order = ' ORDER BY amount NULLS LAST LIMIT 4'
+    two_input_topn = amount_inputs + topn_order
+    single_input_topn = 'SELECT amount FROM business.native_values' + topn_order
+    cli_wire.write_text(query('SELECT cspark_compile(' + literal(two_input_topn) + ')')[0][0])
+    topn_options = sort_options + ['2', '--native-optimizer-rule']
+    explain_native(topn_options + ['distributed-topn=off'],
+                   expected_error='global TopN would gather input rows into one task')
+    for name, body, mode in [('topn-local-candidates', two_input_topn, 'on'),
+                             ('topn-single-source', single_input_topn, 'off')]:
+        cli_wire.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+        options = topn_options + [f'distributed-topn={mode}']
+        output = execute_native(root / name, options)
+        result = next(shlex.split(line.split('=', 1)[1])[0] for line in output.splitlines()
+                      if line.startswith('result='))
+        rows = db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()
+        assert rows == native_ordered_expected(body), (name, rows)
+
     order_cases=[
         'SELECT o.user_id,o.amount FROM business.native_values o ORDER BY o.user_id ASC NULLS LAST,o.amount DESC NULLS FIRST',
         'SELECT o.amount FROM business.native_values o ORDER BY o.user_id DESC NULLS FIRST,o.amount ASC NULLS LAST LIMIT 4 OFFSET 1',

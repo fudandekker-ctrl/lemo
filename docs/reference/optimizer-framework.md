@@ -169,7 +169,7 @@ AQE 候选接纳与后续派发共用每个 Stage/variant 的不可变 `StageTas
 
 ### 分布式 TopN 候选
 
-`distributed-topn` 默认开启，选择分区内 N+offset 候选与最终完整 TopN；关闭只省略该候选，保留合法全局计算及必要准备。它独立于 DuckDB 的 `top-n` 关系改写，后者关闭后不再假定实际树含 TopN；也不扩充窗口排名或 WITH TIES 的资格。字段、数量、作用域及版本合同见[物理设计](../design/physical-plan.md#topn-的局部候选与最终选择)。
+`distributed-topn` 默认开启，选择分区内 N+offset 候选与最终完整 TopN；关闭只省略该候选，保留必要准备及全局 TopN 的物理准入，已证明的多分区源记录集中在 Stage 前拒绝。它独立于 DuckDB 的 `top-n` 关系改写，后者关闭后不再假定实际树含 TopN；也不扩充窗口排名或 WITH TIES 的资格。字段、数量、作用域及版本合同见[物理设计](../design/physical-plan.md#topn-的局部候选与最终选择)。
 
 ### 复合 Hash 沿用的上游依据与边界
 
