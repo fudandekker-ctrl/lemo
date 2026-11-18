@@ -125,7 +125,10 @@ std::vector<Scenario> make_pipeline_global_windows_scenarios(const TableCatalog 
                 if (position == 1) {
                     NativePlanningOptions off; off.global_windows = false;
                     auto fallback = scenarios.back(); fallback.name = "global_value_off_" + source + "_" + function;
-                    fallback.options = off; scenarios.push_back(std::move(fallback));
+                    fallback.options = off;
+                    if (source == "l")
+                        fallback.window_fixture = WindowFixture::RejectThenSingleSource;
+                    scenarios.push_back(std::move(fallback));
                     if (function == "nth_value") for (const auto &column : {std::string("k"), std::string("v")}) {
                         auto dynamic = q;
                         dynamic.native_blocks[0].windows[0].arguments[1] = test::query_column(dynamic,1,column);
@@ -208,6 +211,8 @@ std::vector<Scenario> make_pipeline_global_windows_scenarios(const TableCatalog 
         }
         scenarios.push_back({std::string(variant==3 || variant==4?"global_value_off_ntile_":variant==2?"global_value_ntile_empty_":"global_value_ntile_")+std::to_string(variant),q,
             "SELECT k,ntile("+std::string(variant==1?"v":"k")+") OVER (ORDER BY k,v) FROM "+left+(variant==2?" WHERE false":variant==4?" LIMIT 1":""),false,options});
+        if (variant == 3) scenarios.back().window_fixture = WindowFixture::RejectThenSingleSource;
+        if (variant == 4) scenarios.back().window_fixture = WindowFixture::SingleSource;
     }
     }
     return scenarios;
@@ -309,6 +314,8 @@ std::vector<Scenario> make_pipeline_global_window_halo_scenarios(const TableCata
         result.push_back({std::string(off || finite?"global_value_off_halo_":"global_value_halo_")+std::to_string(variant),q,
             "SELECT k,count(*) OVER (ORDER BY "+ordering+" "+frame+"),nth_value(k,2) OVER (ORDER BY "+ordering+" "+frame+") FROM "+left+
             (empty?" WHERE false":"")+(finite?" LIMIT 1":""),false,options});
+        if (off) result.back().window_fixture = WindowFixture::RejectThenSingleSource;
+        if (finite) result.back().window_fixture = WindowFixture::SingleSource;
     }
     for(unsigned variant=0;variant<4;++variant) {
         auto failure=result[variant==2?1:variant==3?8:0];
@@ -338,6 +345,7 @@ std::vector<Scenario> make_pipeline_global_window_halo_scenarios(const TableCata
         }
         const auto at=mixed.expected.find("nth_value(k,2)");mixed.expected.replace(at,std::string("nth_value(k,2)").size(),sql);
         mixed.name="global_value_off_halo_mixed_"+function;
+        mixed.window_fixture = WindowFixture::SingleSource;
         PhysicalBuildOptions options;options.buckets=3;
         const auto built=build_native_physical_query(mixed.query,tables,options);
         for(const auto &entry:built.plan.plan().nodes())check(entry.second->kind()!=physical::PhysicalNodeKind::GlobalRank,
@@ -390,6 +398,8 @@ std::vector<Scenario> make_pipeline_global_window_tail_scenarios(const TableCata
         result.push_back({std::string(off || finite?"global_value_off_tail_":"global_value_tail_")+(range?"range_":"dynamic_")+std::to_string(variant)+(empty?"_empty":""),q,
             "SELECT k,count(v) OVER (ORDER BY "+ordering+" "+frame+"),nth_value(k,2) OVER (ORDER BY "+ordering+" "+frame+") FROM "+
             input+(empty?" WHERE false":"")+(finite?" LIMIT 1":""),false,options});
+        if (off) result.back().window_fixture = WindowFixture::RejectThenSingleSource;
+        if (finite) result.back().window_fixture = WindowFixture::SingleSource;
     }
     for(unsigned variant=0;variant<2;++variant) {
         auto failure=result[0];
@@ -478,6 +488,8 @@ std::vector<Scenario> make_pipeline_global_window_state_frame_scenarios(const Ta
             (ordered?"": " AS DECIMAL(38,0))")+","+
             (ordered?"avg(v::DOUBLE)":"count(v)")+" OVER (ORDER BY "+order+" "+frame+") FROM "+input+
             (empty?" WHERE false":"")+(finite?" LIMIT 1":""),false,options});
+        if (off) result.back().window_fixture = WindowFixture::RejectThenSingleSource;
+        if (finite || (ordered && variant == 5)) result.back().window_fixture = WindowFixture::SingleSource;
     }
     return result;
 }

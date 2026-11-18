@@ -2520,7 +2520,10 @@ print(json.dumps(result))
                 run_windows(assert_composition=assert_composition, client=client, distributed_explain=distributed_explain, file=file, literal=literal, native_baseline=native_baseline, native_expected=native_expected, native_files=native_files, native_ordered_expected=native_ordered_expected, numeric_bag=numeric_bag, query=query, root=root)
             elif args.case=='native-query-window-values':
                 from pg_native_query_window_values import run_window_values
-                run_window_values(assert_composition=assert_composition, client=client, db=db, distributed_explain=distributed_explain, literal=literal, native_advanced_check=native_advanced_check, native_files=native_files, query=query)
+                run_window_values(assert_composition=assert_composition, client=client, db=db,
+                                  distributed_explain=distributed_explain, execute_native=execute_native,
+                                  explain_native=explain_native, literal=literal, native_advanced_check=native_advanced_check,
+                                  native_files=native_files, query=query, root=root)
             elif args.case=='native-query-range':
                 from pg_native_query_range import run_range
                 run_range(assert_composition=assert_composition, client=client, literal=literal, native_advanced_check=native_advanced_check, native_expected=native_expected, native_files=native_files, native_oracle=native_oracle, query=query, root=root)

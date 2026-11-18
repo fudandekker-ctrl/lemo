@@ -1,8 +1,10 @@
 """Native PG window values scenarios, independent of other scenario sessions."""
+import shlex
 import struct
 from test_pg_custom_scan import packet
 
-def run_window_values(*, assert_composition, client, db, distributed_explain, literal, native_advanced_check, native_files, query):
+def run_window_values(*, assert_composition, client, db, distributed_explain, execute_native,
+                      explain_native, literal, native_advanced_check, native_files, query, root):
     single_source = 'SELECT user_id,amount,0 AS branch FROM business.native_values'
     two_sources = single_source + ' UNION ALL SELECT user_id,amount,1 AS branch FROM business.native_values'
     constant_branch = ' UNION ALL SELECT 42::BIGINT,0::BIGINT,2'
@@ -38,6 +40,27 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, li
     constant = global_window('2', two_sources) + ' LIMIT 1'
     assert any(' kind 3 ' in line for line in distributed_explain(constant).splitlines()
                if line.startswith('exchange ')), constant
+
+    full_window = global_window(dynamic, two_sources)
+    wire = root / 'complete-global-window.bound'
+    wire.write_text(query('SELECT cspark_compile(' + literal(full_window) + ')')[0][0])
+    options = ['--native-query', wire, '--aqe', 'off', '--partitions']
+    explain_native(options + ['1'],
+                   expected_error='complete window would gather input rows into one task')
+    for label, body, buckets in [('global-window-range', full_window, '2'),
+                                 ('global-window-single', global_window(dynamic, single_source), '1')]:
+        wire.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+        plan = explain_native(options + [buckets])
+        (root / (label + '-plan.txt')).write_text(plan)
+        has_range = any(line.startswith('exchange ') and ' kind 3 ' in line for line in plan.splitlines())
+        assert has_range == (buckets == '2'), (label, plan)
+        output = execute_native(root / label, options + [buckets])
+        result = next(shlex.split(line.split('=', 1)[1])[0] for line in output.splitlines()
+                      if line.startswith('result='))
+        actual = db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()
+        oracle = body.replace('business.native_values', 'read_parquet(' + literal(native_files['native_values']) + ')')
+        expected = db.execute(oracle).fetchall()
+        assert sorted(actual, key=repr) == sorted(expected, key=repr), (label, actual, expected)
 
     query('CREATE ROLE native_window_reader; GRANT USAGE ON SCHEMA business TO native_window_reader')
     # Native window values follow pinned DuckDB evaluation, including

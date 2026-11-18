@@ -150,7 +150,7 @@ FULL 改写重绑输入时，原计划与新代理属于两个列编号域，允
 | Limit/Offset 与中间 Sort | 常量有限 Limit 使用逐分区 N+offset 候选再全局截断；中间 Sort 可使用已有 Range 路由，Project/Filter 保留分区及局部顺序 | OFFSET-only 使用同一物化输入的计数前缀和分区截断；有序输入必须证明完整 Range 域。未证明顺序的形状保持完整消费。可失败/易变表达式仍受有限求值域保护 |
 | Generator / Values 的种子域 | 固定三 BIGINT streaming generate_series 按已物化种子分区展开；单行常量范围按元素序号切片。Values 的独立字面量种子只执行一次 | 规范物化 seed 可按元素位置切片，连续 ordinality 通过同源位置恢复；未证明布局保留完整域。动态/相关参数沿既有前端准入 |
 | GroupingSets 残余闭合状态图 | 默认展开共享输入与独立分组分支。关闭规则或超出展开预算时可进入原生完整输入路径，集中多个分区原始行的已识别后备会[在规划时报错](../reference/optimizer-framework.md#分布式-grouping-sets-与-in-表达式) | 保留集合 occurrence、GROUPING 掩码与合成 NULL，逐分支建立完整组或 Partial/Merge 状态证明；不能把多集合直接按第一组键分桶 |
-| 无 PARTITION BY Window、全局聚合最终合并、源无输入标量 | 必要全局语义或单种子；不等于原始输入都需要 Gather | 全局聚合先局部状态再合并已实现；整分区/累计可合并聚合、有限 ROWS/GROUPS/当前 peer 和已证明排名采用显式分布式分解；未证明无分区 Window 保留 AllTuples，见 [全局窗口](../work-items/native-global-window.md) |
+| 无 PARTITION BY Window、全局聚合最终合并、源无输入标量 | 必要全局语义或单种子；不等于原始输入都需要 Gather | 全局聚合先局部状态再合并已实现；整分区/累计可合并聚合、有限 ROWS/GROUPS/当前 peer 和已证明排名采用显式分布式分解；普通无分区键 Window 仍要求 AllTuples，完整输入后备受 Stage 前准入校验，见 [全局窗口](../work-items/native-global-window.md) |
 | 易变/可失败 ClosedEvaluation 与未证明类型域 | `SingleRegion` 的求值次数、错误、精确类型与来源保护 | 先建立需求/来源证明，不能以取消校验代替算法 |
 
 核对参考包括实际读取的 Spark v4.0.1 `limit.scala::CollectLimitExec`（局部候选再全局 offset）、`WindowExecBase::requiredChildDistribution`，以及 DuckDB v2.0.0 `limit_pushdown.cpp`（offset 与 volatile 限制）、`range.cpp` 的逐输入种子状态。该清单是源码范围核对，不声称通用分布式 Apply、范围生成器切分或任意 Window 已实现；对应未实现目标需要独立合同和验证，不能作为同一门禁放开。
@@ -284,13 +284,15 @@ SQL 编译在物理属性准备之后、分区与 Stage 生成之前检查具体
 
 全局 `TopN(GlobalFinal)` 也复用此来源和实际分区证明。只在已识别的 Gather 会集中多分区源记录时拒绝，局部 `N+offset` 候选仍在各分区生产并在全局阶段汇总。本地排序、最终 offset 和载荷求值位置沿既有合同执行。固定 Spark v4.0.1 的 [TakeOrderedAndProjectExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala) 与 Doris 3.0.3-rc01 的 [LogicalTopNToPhysicalTopN](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/nereids/rules/implementation/LogicalTopNToPhysicalTopN.java) 区分分区内候选和全局选择，Doris 也提供直接 Gather 候选。此处的拒绝是 cspark 的后备准入策略。
 
+普通无分区键的 `Window` 复用同一分区校验。分布式分解未被选择时，已证明的多生产分区原始行 Gather 在 Stage 前报能力错误。真实单生产分区可执行完整窗口，Range 路径的采样和控制状态按原合同汇总。有限消费窗口原有的专用检查及诊断继续适用。
+
 无分组键的 `CompleteAggregate` 复用同一分区校验。沿已识别的单输入链证明 Gather 将多个实际生产分区的源记录送入完整聚合时，Stage 生成前报能力错误。关闭 `state_aggregates` 仍停止显式状态拆分，命中此门禁的查询返回能力错误。真实单生产分区、空输入及 `FinalAggregate` 的部分状态汇总按原合同执行。此校验使用现有物理节点、分区及载荷证明。
 
 固定 Spark v4.0.1 的 [AggUtils.planAggregateWithoutDistinct](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/AggUtils.scala#L126) 和 Doris 3.0.3-rc01 的 [AggregateStrategies.twoPhaseAggregateWithoutDistinct](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/nereids/rules/implementation/AggregateStrategies.java#L1250) 分别以局部聚合缓冲区供最终聚合消费。cspark 保留现有 DuckDB 状态生成和合并，此处新增的是完整输入后备的准入检查。另核对 Spark [DataFrameAggregateSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/DataFrameAggregateSuite.scala#L870) 的空输入 COUNT 断言，未运行上游测试。
 
 关闭状态拆分时，`global_aggregate_finalize` 的单路原生闭合后备也执行此校验。原生会话从实际无分组聚合的输入沿投影和过滤找到扫描代理，再通过已冻结的区域输入映射定位 Prepared PP 上同一端口。只有该端口已证明经 Gather 读取多生产分区的源记录时才拒绝。共享 CTE 等复杂聚合输入需要另外的来源证明。校验读取原生树和物理分区，保留 LIMIT/OFFSET 与最终 CAST 的原有位置。
 
-仍需核查的完整输入路径包括其他上游已变成 Single 的 GroupingSets 后备、其他没有分区键且未被已有分布式 Window 路径覆盖的计算、超出上述来源证明的全局 Sort，以及其他全局聚合闭合区域和超出上述来源证明的输入。它们可能消费原始记录，不能仅凭其输出形状归为全局收尾。封闭域的标量豁免当前只依赖显式标量算子和常量 Limit，不沿 CTE 或物理输入代理追踪基数。
+仍需核查的完整输入路径包括其他上游已变成 Single 的 GroupingSets 后备、超出原始行来源证明的普通全局 Window 及其他闭合窗口、超出上述来源证明的全局 Sort，以及其他全局聚合闭合区域和超出上述来源证明的输入。它们可能消费原始记录，不能仅凭其输出形状归为全局收尾。封闭域的标量豁免当前只依赖显式标量算子和常量 Limit，不沿 CTE 或物理输入代理追踪基数。
 
 <a id="topn-offset-amplification"></a>
 #### 大 OFFSET 候选规模

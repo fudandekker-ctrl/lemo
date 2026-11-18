@@ -645,6 +645,8 @@ void verify_distributed_topn(const NativeQuery &query,const TableCatalog &tables
         check(dynamic_cast<const p::TopNNode &>(*entry.second).parameters().slice.role==p::SliceRole::GlobalFinal,
             "disabled distributed TopN still selected a local candidate");
 }
+enum class WindowFixture { Original, SingleSource, RejectThenSingleSource };
+
 struct Scenario {
     std::string name;
     NativeQuery query;
@@ -652,6 +654,7 @@ struct Scenario {
     bool ordered = false;
     NativePlanningOptions options;
     std::string expected_error = {};
+    WindowFixture window_fixture = WindowFixture::Original;
 };
 // Test Worker storage fault: remove only declared data blocks, never manifests.
 // The production Worker, transport and native execution paths remain unchanged.
@@ -3403,6 +3406,14 @@ int main(int argc,char **argv) {
         else { verify_default_execution_regions(tables); verify_shared_region_execution(root);
             std::cerr<<"RUN basic scenario construction"<<std::endl;
             scenarios = make_pipeline_basic_scenarios(tables,left); }
+        auto single_source_tables = tables;
+        if (std::any_of(scenarios.begin(), scenarios.end(), [](const auto &scenario) {
+                return scenario.window_fixture != WindowFixture::Original;
+            })) {
+            const auto single = root / "left single.parquet";
+            db.query("COPY (SELECT * FROM " + left + ") TO " + sql_string(single.string()) + " (FORMAT PARQUET)");
+            single_source_tables.at("l") = TableDefinition({single}, schema);
+        }
         {
             FileBackedShuffleFixture file_outputs(std::any_of(scenarios.begin(), scenarios.end(), [](const auto &scenario) {
                 return scenario.name == "full_global_match_ownership";
@@ -3415,7 +3426,18 @@ int main(int argc,char **argv) {
             if(pipeline_group=="joins")verify_nested_loop_side_execution(tables,root,first,second,db,left,right);
             for (const auto &scenario : scenarios) {
                 std::cout << "RUN " << scenario.name << std::endl;
-                const auto plan = compile_native_query(scenario.query, tables, 3, scenario.options);
+                if (scenario.window_fixture == WindowFixture::RejectThenSingleSource) {
+                    bool rejected = false;
+                    try {
+                        (void)compile_native_query(scenario.query, tables, 3, scenario.options);
+                    } catch (const physical::PhysicalCapabilityUnavailable &error) {
+                        rejected = std::string(error.what()).find("complete window would gather input rows into one task") !=
+                            std::string::npos;
+                    }
+                    check(rejected, scenario.name + ": complete global Window accepted multiple raw source partitions");
+                }
+                const auto &execution_tables = scenario.window_fixture == WindowFixture::Original ? tables : single_source_tables;
+                const auto plan = compile_native_query(scenario.query, execution_tables, 3, scenario.options);
                 test::verify_validation_view(plan);
                 check(!plan.stages.empty(), scenario.name + ": no stages");
                 if (std::getenv("CSPARK_AUDIT_RANGE_TOPOLOGY") && scenario.name == "range_sort") {

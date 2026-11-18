@@ -3751,6 +3751,9 @@ void NativePlanningSession::validate_partitioned_execution(
     // concentrate source rows instead of using a proven decomposition.
     for (const auto &entry : plan.nodes()) {
         const auto &node = *entry.second;
+        if ((state().finite_global_windows.count(node.id()) || closed_window(node, true)) &&
+            concentrates_source_rows(node))
+            unavailable("global window has no safe distributed plan: finite consumption would gather input rows into one task");
         const char *gather_error = nullptr;
         if (node.kind() == P::Sort &&
             static_cast<const p::SortNode &>(node).parameters().scope == p::OrderScope::Global) {
@@ -3758,6 +3761,9 @@ void NativePlanningSession::validate_partitioned_execution(
         } else if (node.kind() == P::TopN &&
             static_cast<const p::TopNNode &>(node).parameters().slice.role == p::SliceRole::GlobalFinal) {
             gather_error = "TOP N has no safe distributed plan: global TopN would gather input rows into one task";
+        } else if (node.kind() == P::Window &&
+            static_cast<const p::WindowNode &>(node).parameters().partition_keys.empty()) {
+            gather_error = "global window has no safe distributed plan: complete window would gather input rows into one task";
         } else if (node.kind() == P::CompleteAggregate &&
             static_cast<const p::CompleteAggregateNode &>(node).parameters().groups.empty()) {
             gather_error = "aggregate has no safe distributed plan: complete global aggregate would gather input rows into one task";
@@ -3773,9 +3779,6 @@ void NativePlanningSession::validate_partitioned_execution(
                     unavailable("aggregate has no safe distributed plan: closed global aggregate would gather input rows into one task");
             }
         }
-        if ((state().finite_global_windows.count(node.id()) || closed_window(node, true)) &&
-            concentrates_source_rows(node))
-            unavailable("global window has no safe distributed plan: finite consumption would gather input rows into one task");
     }
 }
 

@@ -92,13 +92,22 @@ void verify_window_group_limit(DuckDBExecutor &db,const fs::path &root,
         ++scenario;
     }
     // Local candidate pruning remains independent of global rank decomposition.
-    for(bool enabled:{false,true}) {
+    {
         auto global=make_query("rank",0,false);
         NativePlanningOptions options;options.global_windows=false;
-        options.optimizer.rules[NativeOptimizerRule::WindowGroupLimit]=enabled;
+        options.optimizer.rules[NativeOptimizerRule::WindowGroupLimit]=false;
+        bool rejected = false;
+        try {
+            (void)compile_native_query(global,tables,3,options);
+        } catch (const p::PhysicalCapabilityUnavailable &error) {
+            rejected = std::string(error.what()).find("complete window would gather input rows into one task") !=
+                std::string::npos;
+        }
+        check(rejected,"Disabling both rank strategies accepted a Gather of raw partitions");
+        options.optimizer.rules[NativeOptimizerRule::WindowGroupLimit]=true;
         const auto plan=compile_native_query(global,tables,3,options);
-        check(candidate_count(plan)==(enabled?1:0),"GlobalRank switch disabled independent local candidates");
-        test::RegisteredCoordinator coordinator(root/(enabled?"window-limit-global-off-on":"window-limit-global-off-off"),{first.endpoint(),second.endpoint()});
+        check(candidate_count(plan)==1,"GlobalRank switch disabled independent local candidates");
+        test::RegisteredCoordinator coordinator(root/"window-limit-global-off-on",{first.endpoint(),second.endpoint()});
         auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(coordinator.execute(plan).string())+")");
         auto expected=rows(db,"SELECT * FROM (SELECT *,rank() OVER (ORDER BY v DESC NULLS LAST) rk FROM "+scan+") WHERE rk<=2");
         std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());
