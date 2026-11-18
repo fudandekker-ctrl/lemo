@@ -2116,30 +2116,25 @@ struct NativePlanningSession::Impl {
     }
 
 
-    NativeRegionInput state_input(p::OutputRef parent, const p::DraftPhysicalPlan &draft) {
-        // Query-wide proxy identities are normalized to bounded Task-local ports
-        // during encoding, just like ordinary native regions.
-        require(next_proxy && next_proxy < std::numeric_limits<uint32_t>::max(), "state region proxy identity exhausted");
-        NativeTaskSource source{next_proxy++, "physical-state-input-" + std::to_string(session.value) + "-" +
+    NativeRegionInput register_region_input(uint32_t port, p::OutputRef parent, const p::DraftPhysicalPlan &draft,
+            const char *identity_prefix, const char *exhausted_message) {
+        // Encoding normalizes query-wide proxy identities to bounded Task-local ports.
+        require(next_proxy && next_proxy < std::numeric_limits<uint32_t>::max(), exhausted_message);
+        NativeTaskSource source{next_proxy++, identity_prefix + std::to_string(session.value) + "-" +
             std::to_string(next_region), p::physical_wire_schema(draft.plan().output(parent).columns)};
         auto proxy = native_source_definition(source);
         const auto &columns = draft.plan().output(parent).columns;
         for (size_t i = 0; i < columns.size(); ++i) proxy.types[i] = computational_type(columns[i]);
         register_native_fragment_source(*connection, proxy);
-        return {0, parent, std::move(proxy)};
+        return {port, parent, std::move(proxy)};
+    }
+
+    NativeRegionInput state_input(p::OutputRef parent, const p::DraftPhysicalPlan &draft) {
+        return register_region_input(0, parent, draft, "physical-state-input-", "state region proxy identity exhausted");
     }
 
     NativeRegionInput range_input(uint32_t port, p::OutputRef parent, const p::DraftPhysicalPlan &draft) {
-        // Session identities are remapped to 1..N independently for each
-        // encoded fragment. The wire input-count limit belongs to that boundary.
-        require(next_proxy && next_proxy < std::numeric_limits<uint32_t>::max(), "Range proxy identity exhausted");
-        NativeTaskSource source{next_proxy++, "physical-range-input-" + std::to_string(session.value) + "-" +
-            std::to_string(next_region), p::physical_wire_schema(draft.plan().output(parent).columns)};
-        auto proxy = native_source_definition(source);
-        const auto &columns=draft.plan().output(parent).columns;
-        for(size_t i=0;i<columns.size();++i)proxy.types[i]=computational_type(columns[i]);
-        register_native_fragment_source(*connection, proxy);
-        return {port,parent,std::move(proxy)};
+        return register_region_input(port, parent, draft, "physical-range-input-", "Range proxy identity exhausted");
     }
 
 p::NodeDescription range_description(const std::vector<p::OutputRef> &parents, p::Columns columns,
