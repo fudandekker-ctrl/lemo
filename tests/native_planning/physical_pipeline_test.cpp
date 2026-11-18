@@ -1129,9 +1129,17 @@ void verify_grouped_aggregate_finalize(const NativeQuery &query, const TableCata
             tuple=tuple || exchange.key_fields.size()==query.native_blocks[0].groups.size();
         check(tuple,"composite grouping was lowered to a scalar Shuffle");
         const auto wire=encode_plan(lowered.execution,"composite-grouping");
-        check(wire.rfind("CSPARK_EXECUTION_PLAN 19\n",0)==0 &&
-            encode_plan(decode_plan(wire,"composite-grouping"),"composite-grouping")==wire,
+        const auto decoded=decode_plan(wire,"composite-grouping");
+        const auto composite_keys=[](const ExecutionPlan &plan) {
+            std::vector<std::vector<uint32_t>> keys;
+            for (const auto &stage : plan.stages) for (const auto &exchange : stage.exchanges)
+                if (exchange.key_fields.size()>1) keys.push_back(exchange.key_fields);
+            return keys;
+        };
+        check(composite_keys(decoded)==composite_keys(lowered.execution),
             "execution plan lost ordered composite Shuffle fields");
+        check(encode_plan(decoded,"composite-grouping")==wire,
+            "composite grouping execution plan did not round trip");
         auto forged=lowered.execution;
         for (auto &stage : forged.stages) for (auto &exchange : stage.exchanges) if (exchange.key_fields.size()>1) {
             std::reverse(exchange.key_fields.begin(),exchange.key_fields.end());

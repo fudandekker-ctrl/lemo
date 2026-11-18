@@ -39,17 +39,17 @@ Gather 表达的完整域要求可以由已有分布满足，保存图不要求�
 
 ## 编码格式与兼容
 
-编码包含原 query ID 与固定 snapshots；`decode_plan` 校验完整图及预期身份。可解码不表示可恢复查询；当前计划文本只用于通信、诊断和初始计划摘要，不承载 Task/Attempt 或输出选择权威。当前仅接受 v18，不保留旧保存图的兼容入口。
+编码包含原 query ID 与固定 snapshots；`decode_plan` 校验完整图及预期身份。可解码不表示可恢复查询；当前计划文本只用于通信、诊断和初始计划摘要，不承载 Task/Attempt 或输出选择权威。当前解码器接受 v18–v24，低于 v18 的保存图须重新编译。
 
-v18 统一保存原生片段、变体、physical_read 和 Shuffle 读取兼容组。Exchange/Task 输出使用唯一的有序键列表。旧模分区及 FileRoundRobin 规则均不再准入，当前只保留 DuckDBHash。未知版本和不能证明的读取布局明确拒绝，不引入第二套规划或恢复路径。
+编码器按计划特性选用格式版本。v18 为基础格式，v19 保存直写目的地，v20 保存 Parquet 读取字段映射，v21 保存表写入分区来源，v22 保存上传登记，v23 保存共享 Shuffle 读取，v24 保存表写入是否统计匹配行的标志 `count_matched_rows`。各版本均使用唯一的有序 Exchange/Task 输出键列表。旧模分区及 FileRoundRobin 规则均不再准入，当前只保留 DuckDBHash。未知版本和不能证明的读取布局明确拒绝，不引入第二套规划或恢复路径。
 
 ## 保存字段与校验边界
 
 [保存 codec](../../../src/plan/plan_codec.cpp)以 `CSPARK_EXECUTION_PLAN VERSION` 开头，依次保存 query、DuckDBHash 分区规则、结果 Stage、策略说明、固定 snapshots、result_port 和 Stage 集合。Stage 必须携带 native_plan。
 
-Task 保存 task ID、原生变体/逻辑分区身份和精确输入集合。输入按 producer（Stage/Task/partition/port）、empty、uri 或 file 编码，始终保存 range 标志；输入端口包含 kind、Exchange、输入索引及 read_group 标志。读取种类接受 Source(0)、Narrow(1)、Shuffle(2)、Broadcast(3)、Gather(4)、PartitionPairs(9)、MapRange(10)；旧 skew 读取编号 5..8 废弃、不复用，内存校验和解码均拒绝。PartitionPairs 要求图格式26的实际 Inner Join 资格，逐桶核对不交叠左子集与每组右侧完整覆盖；MapRange 仅允许广播/MapPipeline 的 probe，保持完整且不重复的块覆盖，不继承原 Hash/顺序属性。独立 TableOutput、Range 读取继续由当前原生图合同校验，不再决定旧图格式版本。
+Task 保存 task ID、原生变体/逻辑分区身份和精确输入集合。输入按 producer（Stage/Task/partition/port）、empty 或 uri 编码，始终保存 range 标志；输入端口包含 kind、Exchange、输入索引及 read_group 标志。读取种类接受 Source(0)、Narrow(1)、Shuffle(2)、Broadcast(3)、Gather(4)、PartitionPairs(9)、MapRange(10)；旧 skew 读取编号 5..8 废弃、不复用，内存校验和解码均拒绝。PartitionPairs 要求图格式26的实际 Inner Join 资格，逐桶核对不交叠左子集与每组右侧完整覆盖；MapRange 仅允许广播/MapPipeline 的 probe，保持完整且不重复的块覆盖，不继承原 Hash/顺序属性。TableOutput 和 Range 读取继续由原生图合同校验。
 
-编码器和解码器统一使用 v18，physical_read、native_variants、shuffle_reads 始终显式保存（可为空）；Exchange 和 Task 输出键统一保存有序字段 ID 列表，Single/Broadcast/Gather 为空，单列 Hash/Range 为一列，复合 Hash 为多列。不补全旧占位或转换旧表示。输入完整性、分区证明及 AQE 修订校验保持。
+physical_read、native_variants、shuffle_reads 始终显式保存（可为空）；Exchange 和 Task 输出键统一保存有序字段 ID 列表，Single/Broadcast/Gather 为空，单列 Hash/Range 为一列，复合 Hash 为多列。不补全旧占位或转换旧表示。输入完整性、分区证明及 AQE 修订校验保持。
 
 
 ## 原生 Stage
@@ -117,7 +117,7 @@ Stage/端口；组内读取块不重复，跨 Task 合起来覆盖该生产端�
 
 ### 执行计划 v18：统一 Hash 键
 
-含复合 Hash 的执行图同样编码为 v18。Exchange 与所有生产 Task 的完整布局必须一致，消费端逐端口核对完整键顺序、桶域和块覆盖。运行时只保存 `key_fields` 列表；Task 文本和 Protobuf 同样直接传递键列表，计算能力版本门禁不变。见 [Task v34](task.md#task-v34-复合-hash-键)。
+复合 Hash 键使用自 v18 起共有的键列表格式，执行图按其实际特性选用版本。Exchange 与所有生产 Task 的完整布局必须一致，消费端逐端口核对完整键顺序、桶域和块覆盖。运行时只保存 `key_fields` 列表；Task 文本和 Protobuf 同样直接传递键列表，计算能力版本门禁不变。见 [Task v34](task.md#task-v34-复合-hash-键)。
 
 ## Worker 直接读取来源
 
@@ -131,7 +131,7 @@ Cartesian 分区对按左右分区位置的商/余数映射，单 RDD 域和单 
 
 <a id="plan19-共享-exchange-读取"></a>
 
-存在 `PlanInput.shuffle` 时编码 `CSPARK_EXECUTION_PLAN 23`；无共享读取仍按计划特性选用 18 至 22。每个输入在原 source range 后增加 `shared_shuffle <0|1>`，存在时紧跟 `map_begin map_end bucket_end`，随后保留 Parquet 字段映射。原 `producer` 指向生产 Stage/输出端口、map_begin 对应的稳定 Task ID和 bucket_begin；map/bucket 均为半开区间。map 域由生产 Stage 的 Task ID 排序得到，同 Exchange 读者共享，不在每个输入重存 map 列表。
+共享读取使用 v23 引入的格式。v24 保留相同的共享读取字段，并增加表写入匹配行统计标志。每个输入在原 source range 后增加 `shared_shuffle <0|1>`，存在时紧跟 `map_begin map_end bucket_end`，随后保留 Parquet 字段映射。原 `producer` 指向生产 Stage/输出端口、map_begin 对应的稳定 Task ID和 bucket_begin；map/bucket 均为半开区间。map 域由生产 Stage 的 Task ID 排序得到，同 Exchange 读者共享，不在每个输入重存 map 列表。
 
 共享输入只用于整块 Exchange，必须无 URI/empty/source range，端口 Exchange 身份、Schema、map anchor、区间、覆盖和布局均校验。不能混用平铺块与共享域来绕过同一依赖的完整性证明。coalesce/skew/broadcast 的范围证明见[共享 Shuffle 依赖](../../design/distributed-execution.md#shared-shuffle-dependencies)。容量沿用单项10000、每 Stage Task131072、累计4000000及64 MiB；范围标量受同一现有域上限约束，逻辑输出块预算不变。
 
