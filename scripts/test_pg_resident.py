@@ -189,6 +189,11 @@ def main():
             db.execute("COPY (SELECT 1::BIGINT user_id,i::BIGINT amount FROM range(10000) t(i)) TO "+literal(native_files['native_hot'])+" (FORMAT PARQUET)")
             db.execute("COPY (SELECT id::BIGINT AS id,g::BIGINT AS g,n::DECIMAL(12,3) AS n,n::FLOAT AS r,d::DATE AS d,t::TIME AS t,ts::TIMESTAMP AS ts,tz::TIMESTAMPTZ AS tz FROM (VALUES (1,1,'0.125','2024-01-31','23:30:00','2024-01-31 23:30:00','2024-01-31 23:30:00+00'),(2,1,'1.500','2024-02-29','00:30:00','2024-02-29 00:30:00','2024-02-29 00:30:00+00'),(3,1,'1.500','2024-02-29','00:30:00','2024-02-29 00:30:00','2024-02-29 00:30:00+00'),(4,2,'3.125','2024-03-01','12:00:00','2024-03-01 12:00:00','2024-03-01 12:00:00+00'),(5,2,NULL,NULL,NULL,NULL,NULL),(6,NULL,'4.000','2024-03-31','23:59:59','2024-03-31 23:59:59','2024-03-31 23:59:59+00')) v(id,g,n,d,t,ts,tz)) TO "+literal(native_files['native_range_values'])+" (FORMAT PARQUET)")
         typed=root/'typed.parquet';db.execute("COPY (SELECT i::INTEGER AS id, (i*10)::BIGINT AS amount,CASE WHEN i%5=0 THEN NULL ELSE '你好' END::VARCHAR AS label,CASE WHEN i%7=0 THEN NULL ELSE i%2=0 END::BOOLEAN AS active, DATE '2026-10-23' AS day FROM range(23) t(i)) TO "+literal(typed)+" (FORMAT PARQUET)")
+        if args.case == 'native-query-window-values':
+            range_edge = root / 'native_window_range_edge.parquet'
+            db.execute("COPY (SELECT * FROM (VALUES (1::BIGINT,'-9223372036854775808'::BIGINT),"
+                       "(2,120),(NULL,130)) t(user_id,amount)) TO " + literal(range_edge) + " (FORMAT PARQUET)")
+            native_files['native_window_range_edge'] = range_edge
         money=root/'money.parquet'
         db.execute('CREATE TABLE money(id BIGINT,price DECIMAL(18,2),wide DECIMAL(38,0),fraction DECIMAL(38,38))')
         maximum='9'*38;small='0.'+'0'*37+'1'

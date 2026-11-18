@@ -1,6 +1,7 @@
 """Native PG window values scenarios, independent of other scenario sessions."""
 import shlex
 import struct
+import duckdb
 from test_pg_custom_scan import packet
 
 def run_window_values(*, assert_composition, client, db, distributed_explain, execute_native,
@@ -161,6 +162,33 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
     assert 'required_task_protocol 60' in cumulative_plan, cumulative_plan
     (root / 'global-cumulative-full-join-plan.txt').write_text(cumulative_plan)
     native_advanced_check(cumulative)
+
+    edge_join = hash_input.replace('business.native_values b', 'business.native_window_range_edge b')
+
+    def range_frame(sort_key):
+        return (f'SELECT {fields}, COUNT(*) OVER (ORDER BY {sort_key} '
+                'RANGE BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) FROM ' + edge_join)
+
+    safe_range = range_frame('a.amount')
+    overflow_range = range_frame('b.amount')
+    for label, body in [('safe', safe_range), ('overflow', overflow_range)]:
+        plan = distributed_explain(body)
+        assert 'required_task_protocol 60' in plan, plan
+        (root / f'global-range-frame-{label}-plan.txt').write_text(plan)
+
+    overflow_message = 'Overflow in subtraction of INT64 (-9223372036854775808 - 1)'
+    oracle = overflow_range
+    for table in ('native_values', 'native_window_range_edge'):
+        oracle = oracle.replace('business.' + table, 'read_parquet(' + literal(native_files[table]) + ')')
+    try:
+        db.execute(oracle).fetchall()
+    except duckdb.OutOfRangeException as error:
+        assert overflow_message in str(error), error
+    else:
+        raise AssertionError('DuckDB accepted an overflowing RANGE boundary')
+    rows, errors, _, _ = client.query(overflow_range)
+    assert not rows and any(overflow_message in error['M'] for error in errors), (rows, errors)
+    native_advanced_check(safe_range)
 
     query('SET cspark.partitions=1')
     single_hash = join_window(hash_input, fallible_offset)

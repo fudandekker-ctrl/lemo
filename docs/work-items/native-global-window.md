@@ -61,7 +61,7 @@ IGNORE NULLS 已对照 DuckDB **v2.0.0** `window_value_function.cpp` 的有效�
 
 ## 无界偏移与混合调用
 
-常量、动态 ROWS/GROUPS 和带值偏移 RANGE 共用目标坐标描述。动态偏移仅在 Complete、无有限来源且不可跳过的输出域内展开；ROW/GROUP 偏移须纯净，RANGE 边界须一致且非易变。原生 singleton COUNT Window 保留原边界表达式和 RANGE 诊断元数据，验证 ROWS 的 NULL/负值、GROUPS 的 NULL 当前 peer/负值和 RANGE 的非法边界；其 0/1 结果参与目标表达式，不另造错误函数。动态 GROUPS 的 NULL 在校验后映射为零偏移。有限消费者和未证明表达式保留原求值域。
+常量、动态 ROWS/GROUPS 和带值偏移 RANGE 共用目标坐标描述。动态偏移仅在 Complete、无有限来源且不可跳过的输出域内展开；ROW/GROUP 偏移须纯净，RANGE 边界须一致且非易变。原生 singleton COUNT Window 按输入槽一次映射原始列引用，保留原边界表达式和 RANGE 诊断元数据，验证 ROWS 的 NULL/负值、GROUPS 的 NULL 当前 peer/负值和 RANGE 的非法边界；其 0/1 结果参与目标表达式，不另造错误函数。动态 GROUPS 的 NULL 在校验后映射为零偏移。有限消费者和未证明表达式保留原求值域。
 
 累计/后缀聚合复用既有原生状态扫描，按动态目标坐标回接；FIRST/LAST/NTH_VALUE 复用既有子区间长度与位置查找。未命中的累计帧仍使用原生空聚合结果，取值窗口仍按 native NULL/非正/越界 N 语义处理。
 

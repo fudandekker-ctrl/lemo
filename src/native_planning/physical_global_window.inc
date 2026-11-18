@@ -58,9 +58,10 @@ p::OutputRef append_window_frame_guard(p::OutputRef data,const d::vector<d::Colu
         guard.GetChildrenMutable().clear();guard.FilterMutable().reset();guard.ArgOrdersMutable().clear();
         guard.IgnoreNullsMutable()=false;guard.DistinctMutable()=false;
         guard.WindowExcludeMutable()=d::WindowExcludeMode::NO_OTHER;
-        d::ColumnBindingReplacer replace;
-        for(size_t i=0;i<original.size();++i)replace.replacement_bindings.emplace_back(original[i],bindings[i]);
-        window->expressions.push_back(std::move(copy));replace.VisitOperatorBindings(*window);
+        d::column_binding_map_t<d::ColumnBinding> replacements;
+        for(size_t i=0;i<original.size();++i)replacements.emplace(original[i],bindings[i]);
+        window->expressions.push_back(std::move(copy));
+        remap_expression_bindings_once(*window,replacements);
         window->expressions[0]->Cast<d::BoundWindowExpression>().PartitionsMutable().push_back(
             d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,bindings[row]));
         window->children.push_back(std::move(body.root));window->ResolveOperatorTypes();body.root=std::move(window);
