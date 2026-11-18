@@ -3747,47 +3747,57 @@ void NativePlanningSession::validate_partitioned_execution(
             std::none_of(columns.begin(), columns.end(), is_state);
     };
 
-    const auto closed_global_source_input = [&](const p::SingleRegionNode &node) -> std::optional<p::OutputRef> {
+    const auto validate_closed_global_aggregate = [&](const p::SingleRegionNode &node) {
         const auto &spec = node.parameters();
         if (spec.reason != p::SingleRegionReason::ClosedNativeRegion ||
-            spec.semantic_families != std::vector<std::string>{"global_aggregate_finalize"}) return {};
+            spec.semantic_families != std::vector<std::string>{"global_aggregate_finalize"}) return;
         const auto &region = state().get(spec.computation);
 
-        // Walk the actual ungrouped aggregate chain. An outer aggregate may
-        // consume reduced rows while an inner aggregate still reads raw input
-        // in this same region. Stop at operators with an unproven row domain.
-        CteScope scope;
-        auto *op = region.plan.root.get();
-        bool found_aggregate = false;
-        while (op) {
-            if (op->type == K::LOGICAL_MATERIALIZED_CTE || op->type == K::LOGICAL_CTE_REF) {
-                op = cte_input(*op, scope);
-                continue;
-            }
-            if (op->type == K::LOGICAL_GET && op->children.empty()) break;
-            if (op->children.size() != 1) return {};
-            if (op->type == K::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-                if (!op->Cast<d::LogicalAggregate>().groups.empty()) return {};
-                found_aggregate = true;
-            } else if (op->type != K::LOGICAL_PROJECTION &&
-                       (found_aggregate ? op->type != K::LOGICAL_FILTER : op->type != K::LOGICAL_LIMIT)) {
-                return {};
-            }
-            op = op->children.front().get();
-        }
-        if (!op || !found_aggregate) return {};
-        const auto sources = native_fragment_sources(*op);
-        if (sources.size() != 1) return {};
-        const auto region_input = std::find_if(region.info.inputs.begin(), region.info.inputs.end(),
-            [&](const NativeRegionInput &input) { return input.proxy.port == sources.front().port; });
-        if (region_input == region.info.inputs.end()) return {};
+        // Check the prepared producer of each proxy reached through an
+        // ungrouped aggregate. Preparation may have inserted a Gather.
+        const auto validate_proxy = [&](d::LogicalOperator &op) {
+            const auto sources = native_fragment_sources(op);
+            if (sources.size() != 1) return;
+            const auto region_input = std::find_if(region.info.inputs.begin(), region.info.inputs.end(),
+                [&](const NativeRegionInput &input) { return input.proxy.port == sources.front().port; });
+            if (region_input == region.info.inputs.end()) return;
+            const auto prepared_input = std::find_if(node.inputs().begin(), node.inputs().end(),
+                [&](const p::InputPort &input) { return input.port == region_input->port; });
+            if (prepared_input == node.inputs().end()) return;
+            const auto gather = first_concentrating_gather(prepared_input->producer);
+            if (gather && gathers_input_rows(*gather, true, JoinRows::Partitioned))
+                unavailable("aggregate has no safe distributed plan: closed global aggregate would gather input rows into one task");
+        };
 
-        // Preparation can insert a Gather. Follow the Prepared producer for
-        // this port, rather than the original producer stored in the region.
-        const auto prepared_input = std::find_if(node.inputs().begin(), node.inputs().end(),
-            [&](const p::InputPort &input) { return input.port == region_input->port; });
-        if (prepared_input == node.inputs().end()) return {};
-        return prepared_input->producer;
+        // Scalar CROSS JOIN branches can read the same bound CTE producer.
+        // Keep each branch's scope and remember whether its path crossed an
+        // aggregate, even when an outer aggregate already consumes reduced rows.
+        std::set<const d::LogicalOperator *> visited[2];
+        const auto walk = [&](const auto &self, d::LogicalOperator &op, CteScope scope, bool found_aggregate) -> void {
+            if (!visited[found_aggregate].insert(&op).second) return;
+            if (op.type == K::LOGICAL_MATERIALIZED_CTE || op.type == K::LOGICAL_CTE_REF) {
+                if (auto *input = cte_input(op, scope)) self(self, *input, std::move(scope), found_aggregate);
+                return;
+            }
+            if (op.type == K::LOGICAL_CROSS_PRODUCT && op.children.size() == 2) {
+                for (const auto &child : op.children) self(self, *child, scope, found_aggregate);
+                return;
+            }
+            if (op.type == K::LOGICAL_GET && op.children.empty()) {
+                if (found_aggregate) validate_proxy(op);
+                return;
+            }
+            if (op.children.size() != 1) return;
+            if (op.type == K::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+                if (!op.Cast<d::LogicalAggregate>().groups.empty()) return;
+                found_aggregate = true;
+            } else if (op.type != K::LOGICAL_PROJECTION &&
+                       (found_aggregate ? op.type != K::LOGICAL_FILTER : op.type != K::LOGICAL_LIMIT)) {
+                return;
+            }
+            self(self, *op.children.front(), std::move(scope), found_aggregate);
+        };
+        walk(walk, *region.plan.root, {}, false);
     };
 
     // Keep GroupingSets diagnostics ahead of those on upstream operators.
@@ -3833,13 +3843,8 @@ void NativePlanningSession::validate_partitioned_execution(
             const auto join_rows = node.kind() == P::CompleteAggregate ? JoinRows::Hash : JoinRows::None;
             if (gather && gathers_input_rows(*gather, true, join_rows)) unavailable(gather_error);
         }
-        if (node.kind() == P::SingleRegion) {
-            if (const auto input = closed_global_source_input(static_cast<const p::SingleRegionNode &>(node))) {
-                const auto gather = first_concentrating_gather(*input);
-                if (gather && gathers_input_rows(*gather, true, JoinRows::Partitioned))
-                    unavailable("aggregate has no safe distributed plan: closed global aggregate would gather input rows into one task");
-            }
-        }
+        if (node.kind() == P::SingleRegion)
+            validate_closed_global_aggregate(static_cast<const p::SingleRegionNode &>(node));
     }
 }
 
