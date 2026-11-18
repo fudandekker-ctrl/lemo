@@ -99,6 +99,13 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
                 locations.push_back(runtime_inputs->location(static_cast<uint32_t>(index))); continue;
             }
             locations.push_back(storage->location(input.uri.empty() ? input.path.string() : input.uri));
+            if (trace && !input.parquet_read_schema.empty() && input.uri.rfind("hdfs://", 0) == 0) {
+                capture_log([&] {
+                    LogRecord record("worker", "task_execution", "DEBUG", "managed_hdfs_scan_location");
+                    record.context(log_context).field("path", locations.back()).field("uri", input.uri);
+                    emit_log(std::clog, std::move(record));
+                });
+            }
         }
         std::vector<TaskInputBinding> bindings;
         const auto append_input = [&](TaskInputBinding &binding, uint32_t index) {

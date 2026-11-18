@@ -349,6 +349,17 @@ class Environment:
         if 'metadata' in features:
             from metadata_package import acquire
             self.metadata_prefix = acquire(self, prepare)
+        if 'metadata_hdfs' in features:
+            sdk = load_module(self.root, 'bootstrap_hdfspp')
+            compiler = self.metadata_configuration()['compiler']
+            self.metadata_hdfspp = self.base / ('metadata-hdfspp-' + self.metadata_prefix.name)
+            arguments = ['--destination', self.metadata_hdfspp, '--grpc-prefix', self.metadata_prefix,
+                         '--compiler', compiler, '--jobs', str(self.args.build_jobs)]
+            if self.args.hdfspp_archive_cache:
+                arguments += ['--archive-cache', self.args.hdfspp_archive_cache]
+            require(lambda: sdk.verified(self.root, self.metadata_hdfspp, self.metadata_prefix, compiler),
+                    'metadata libhdfspp SDK provenance mismatch',
+                    lambda: self.bootstrap('bootstrap_hdfspp.py', arguments))
         if 'fixture' in features:
             def prepare_fixture():
                 from bootstrap_provenance import write_receipt
@@ -391,6 +402,8 @@ class Environment:
                 'compiler_launcher': launcher(self.args.compiler_cache),
                 'debug_link_mode': getattr(self.args, 'debug_link_mode', 'standard'),
                 'build_type': self.args.build_type, 'hudi_bridge': str(self.hudi / 'run'),
+                'hdfspp': str(self.metadata_hdfspp) if hasattr(self, 'metadata_hdfspp') else '',
+                'hdfs_writer': str(self.hdfs_writer) if hasattr(self, 'metadata_hdfspp') else '',
                 'environment': {name: os.environ.get(name, '') for name in
                                 ('CFLAGS', 'CXXFLAGS', 'LDFLAGS', 'SDKROOT', 'MACOSX_DEPLOYMENT_TARGET')}}
 
@@ -404,7 +417,8 @@ class Environment:
         configure = [sys.executable, self.root / 'scripts/configure_metadata.py',
                      '--compiler', configuration['compiler'], '--build-type', self.args.build_type,
                      '--build-dir', self.metadata, '--compiler-launcher', configuration['compiler_launcher'],
-                     '--hudi-bridge', self.hudi / 'run', '--dependency-prefix', self.metadata_prefix]
+                     '--hudi-bridge', self.hudi / 'run', '--dependency-prefix', self.metadata_prefix,
+                     '--hdfspp-root', configuration['hdfspp'], '--hdfs-writer-root', configuration['hdfs_writer']]
         requested = project_build.signature(self.root, configure + [configuration['debug_link_mode']])
         if not project_build.matches(self.metadata, requested):
             self.command(configure)
@@ -436,6 +450,9 @@ class Environment:
         if 'hdfspp' in features:
             paths['hdfspp'] = str(self.hdfspp)
             paths['hdfspp_receipt'] = digest(self.hdfspp / 'receipt.json')
+        if 'metadata_hdfs' in features:
+            paths['metadata_hdfspp'] = str(self.metadata_hdfspp)
+            paths['metadata_hdfspp_receipt'] = digest(self.metadata_hdfspp / 'receipt.json')
         if 'metadata' in features:
             paths['metadata_prefix'] = str(self.metadata_prefix)
         for feature, value in [('python', self.python), ('extensions', self.extensions),

@@ -6,7 +6,7 @@
 
 Catalog/TM 是独立 C++23 进程 `cspark-metadata`。现有 frontend、master、Worker 保持 C++17，通过版本化 RPC 连接；运行链路不启动 Python 或 JVM，也不在两套 C++ 标准库之间传递对象或异常。
 
-当前闭环为**本地或 WebHDFS warehouse、受管 Iceberg v2、单语句单目标表**：
+当前闭环为**本地或 HDFS warehouse、受管 Iceberg v2、单语句单目标表**：
 
 - Doris 风格 Catalog → Namespace → Table/Column 组织；Catalog 的稳定 ID 与名称双索引、启动重建、重复检查、注册/改名/卸载与配置版本。必要管理流程按固定 Doris CatalogMgr 适配，持久化改用 SQLite；不移植 Env、Java FE 日志、Tablet/Replica 或 Doris 存储事务。
 - 直接调用 iceberg-cpp SqlCatalog、TableMetadata、固定 metadata/snapshot 扫描、FastAppend、多个有效 Task 文件的 MergeAppend、全表 Overwrite 和单表 Transaction。重试/requirements/updates/manifest/snapshot 算法由上游库执行。
@@ -172,23 +172,25 @@ SELECT pg_catalog.cspark_write_receipt('f61207ecdff040c8a243d570152d91ee')::json
 
 ```sh
 export CSPARK_METADATA_WAREHOUSE=hdfs://warehouse/cspark-tables
-export CSPARK_HDFS_ENDPOINT=http://namenode:9870
+export CSPARK_HDFS_RPC_ENDPOINT=192.0.2.10:8020
 export CSPARK_HDFS_AUTHORITY=warehouse
 export CSPARK_HDFS_USER=writer
 .deps/test-runner/metadata-build/cspark-metadata 127.0.0.1:9100 /absolute/metadata-state
 ```
 
-Catalog SQLite、操作回执和读取保护仍在本地 ROOT，标准 metadata JSON、Avro manifest/list 及 Parquet 在 HDFS。warehouse URI 写入不可变 `warehouse.txt`；重启可省略该变量并沿用原位置，显式指定不同位置会拒绝启动。旧服务 ROOT 不接受通过新增配置静默迁移；HDFS 前缀必须由该服务独占，不能由多个 Catalog 实例或其他写入者共享。一个服务只映射一个 authority；WebHDFS Simple user，不提供 Kerberos 或 NameNode HA。
+HDFS warehouse 与 Master、Worker 的扫描使用同一个 `CSPARK_HDFS_READ_BACKEND`。默认 `libhdfspp` 路径用 Hadoop 3.4.2 C++ SDK 查询状态、读取、确认关闭与非递归删除，用固定原生 writer 进行独占创建并等待关闭。通过 `python3 scripts/run_tests.py --tests metadata_runtime --with-hdfspp --with-hdfs-writer --prepare-only` 准备带原生 warehouse 的 TM，runner 单独为 TM 的工具链和 Protobuf 准备 SDK。显式选择 `webhdfs` 时用 `CSPARK_HDFS_ENDPOINT` 指定 HTTP endpoint。两种方式使用同一个逻辑 warehouse URI。
+
+Catalog SQLite、操作回执和读取保护仍在本地 ROOT，标准 metadata JSON、Avro manifest/list 及 Parquet 在 HDFS。warehouse URI 写入不可变 `warehouse.txt`；重启可省略该变量并沿用原位置，显式指定不同位置会拒绝启动。旧服务 ROOT 不接受通过新增配置静默迁移；HDFS 前缀必须由该服务独占，不能由多个 Catalog 实例或其他写入者共享。一个服务只映射一个 authority；当前支持 Simple user。
 
 TM 的 HDFS 身份须能在 warehouse 前缀直接创建并读回 `.cspark-gc-namespace-*` 标记。首次封存带 inode 的文件时建立标记。保留本地 ROOT 的 `hdfs-gc-namespace` 及原 HDFS 标记，并将服务恢复到原 HDFS 命名空间。标记缺失或不匹配时，带绑定的 Seal、Commit 或回收会暂停，避免把另一命名空间的 inode 当成本地对象。
 
-Worker 配置相同 endpoint/authority 及所需写入身份，直接 CREATE 表的候选数据文件，也直接读取计划中的规范 `hdfs://` 文件。Master 无需数据路径可见性；TM 仅读取状态和 footer 并发布格式元信息。TM 的 `warehouse-cache` 只暂存原生库所需的 metadata/Avro，不为提交暂存完整 Parquet；缓存路径不会写入标准元信息。
+Worker 配置同一 HDFS namespace 和所需写入身份，直接 CREATE 表的候选数据文件，也直接读取计划中的规范 `hdfs://` 文件。Master 无需数据路径可见性；TM 仅读取状态和 footer 并发布格式元信息。TM 的 `warehouse-cache` 只暂存原生库所需的 metadata/Avro，不为提交暂存完整 Parquet；缓存路径不会写入标准元信息。
 
-Worker CREATE 不覆盖且不自动重发；成功关闭后才上报候选描述。响应未知的 Attempt 不提供可选描述，后续 Attempt 使用另一条路径，未知对象不会被认领或自动删除。TM 的封存事务按精确 URI 标记胜者与落选者，并将已关闭的落选对象登记到持久回收队列。封存后迟到的关闭确认也可入队。明确放弃的操作仍可用 reclaim；已提交操作不得放弃。HDFS 状态解析目前限制整数在 2^53−1 内，超出明确拒绝。
+Worker CREATE 不覆盖且不自动重发；成功关闭后才上报候选描述。响应未知的 Attempt 不提供可选描述，后续 Attempt 使用另一条路径，未知对象不会被认领或自动删除。TM 的封存事务按精确 URI 标记胜者与落选者，并将已关闭的落选对象登记到持久回收队列。封存后迟到的关闭确认也可入队。明确放弃的操作仍可用 reclaim；已提交操作不得放弃。WebHDFS 状态解析目前限制整数在 2^53−1 内，超出明确拒绝。
 
-机制依据为固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 FileIO/InputFile/OutputFile 和关闭错误传播，以及 Iceberg 1.10.0 `HadoopOutputFile.create` 的不覆盖语义与 `TestHadoopFileIO` 的存在性/删除合同；字节传输复用项目 WebHDFS 客户端，遵守 Hadoop 3.4.2 CREATE 的两阶段重定向和非递归删除。未引入生产 JVM、libhdfs 或另一套 Parquet/Avro 编码器；未运行上游测试。
+机制依据为固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 FileIO/InputFile/OutputFile 和关闭错误传播，以及 Iceberg 1.10.0 `HadoopOutputFile.create` 的不覆盖语义与 `TestHadoopFileIO` 的存在性/删除合同；原生路径通过 Hadoop SDK 读取文件状态、块位置和关闭状态，并通过现有原生 writer 执行独占 CREATE。WebHDFS 兼容路径沿用 Hadoop 3.4.2 CREATE 的两阶段重定向和非递归删除。未引入生产 JVM、libhdfs 或另一套 Parquet/Avro 编码器；未运行上游测试。
 
-元数据发布采用原生 FileIO 的完成边界：本地生成并同步 metadata JSON/Avro 后，记录源文件大小和 SHA，远端仅执行 `CREATE(overwrite=false)` 的 NameNode 重定向与 DataNode 上传；收到 201 才确认该对象，随后仍由原生事务和 Catalog CAS 发布表头。不先调用远端 exists，也不在成功关闭后整份回读计算 SHA。原子不覆盖由 HDFS CREATE 保证，预先 GETFILESTATUS 无法消除创建竞争。远端独立读取时的身份/内容校验、Seal 对数据文件的校验和 reclaim 前的完整摘要比对仍保留；本地 SHA 是所发送内容的所有权证据，不宣称为逐次远端回读结果。存储成功关闭后的内容完整性依赖受管 HDFS 的原生写入/校验合同；不适用于会在返回成功后改写对象的非合同后端。
+元数据发布采用原生 FileIO 的完成边界：本地生成并同步 metadata JSON/Avro 后，记录源文件大小和 SHA，远端使用 `CREATE(overwrite=false)`，确认关闭后仍由原生事务和 Catalog CAS 发布表头。WebHDFS 收到 201 表示关闭成功。原生 writer 以成功的 close 响应确认。成功关闭后无需整份回读计算 SHA。原子不覆盖由 HDFS CREATE 保证，预先 GETFILESTATUS 无法消除创建竞争。远端独立读取时的身份/内容校验、Seal 对数据文件的校验和 reclaim 前的完整摘要比对仍保留；本地 SHA 是所发送内容的所有权证据，不宣称为逐次远端回读结果。存储成功关闭后的内容完整性依赖受管 HDFS 的原生写入/校验合同；不适用于会在返回成功后改写对象的非合同后端。
 
 依据为 Iceberg 1.10.0 [HadoopOutputFile.create](https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/core/src/main/java/org/apache/iceberg/hadoop/HadoopOutputFile.java)、[HadoopStreams.HadoopPositionOutputStream.close](https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/core/src/main/java/org/apache/iceberg/hadoop/HadoopStreams.java) 与 `TestHadoopStreams.closeShouldThrowIOExceptionWhenInterrupted`（S3 中断关闭专用，非 HDFS 运行证据）、`TestHadoopFileIO.testFileExists`，以及 Hadoop 3.4.2 [WebHdfsHandler.onCreate](https://github.com/apache/hadoop/blob/rel/release-3.4.2/hadoop-hdfs-project/hadoop-hdfs/src/main/java/org/apache/hadoop/hdfs/server/datanode/web/webhdfs/WebHdfsHandler.java) 和 [HdfsWriter.channelRead0/releaseDfsResourcesAndThrow](https://github.com/apache/hadoop/blob/rel/release-3.4.2/hadoop-hdfs-project/hadoop-hdfs/src/main/java/org/apache/hadoop/hdfs/server/datanode/web/webhdfs/HdfsWriter.java)：输出流与 DFSClient 关闭成功后才发送 201；关闭异常传播失败。cspark 以现有 WebHDFS 字节适配这一语义，不引入 JVM 或改变 Catalog 权威。响应失败/丢失不会借助文件存在性认领结果、不自动重发同一 CREATE、不确认所有权、不发布表头；恢复仍使用原操作身份，由原生库产生新候选，旧未知对象保守保留。未运行上游测试集。
 
@@ -350,7 +352,7 @@ python3 scripts/run_tests.py --tests iceberg_store metadata_runtime
 
 Seal 成功前，TM 将完整校验得到的原生 DataFile（含字段统计）写入本地 `validated-writes` 的 Iceberg Avro 描述，并原子保存操作请求、精确选中集合和 HDFS 文件身份的绑定。Commit（包括 Ready 后重启恢复）校验绑定、描述文件摘要和每个候选的大小/mtime/fileId，再交给原生事务；不重复读取同一批数据 footer。该目录是可重建的私有校验材料，不是表 manifest、表头或另一份事务权威；SQLite 的原有 Ready/Committing/回执/CAS 顺序保持不变。缺失绑定记录走完整校验重建，损坏材料或文件身份变化则拒绝提交；已封存写入进入 committed/aborted 后清理这份私有材料，失败保留并重试（见下节）。此复用依赖受管数据文件关闭后不可变的合同，不支持外部绕过服务原地覆盖候选文件。
 
-首次远端校验最多使用两个独立 WebHDFS 读连接，采用同版本 iceberg-cpp `TaskGroup` 的等待全部工作及错误汇总语义，适配 Arrow 线程池。读连接共享取消和计量；任务仅生成分槽校验结果，服务控制线程负责预留、确认和状态迁移，全部校验成功才封存。这项校验优化只涉及单次请求内部，不改动超时。单个原生事务的 FileIO 复用已经验证的不可变 metadata/Avro 及刚发布且存储关闭成功的输出；新事务仍重新获取并验证输入。成功提交直接使用上游返回的 Table 构造确认，恢复回执仍按固定 metadata URI 加载。
+首次远端校验最多使用两个独立的 HDFS 读取会话，采用同版本 iceberg-cpp `TaskGroup` 的等待全部工作及错误汇总语义，适配 Arrow 线程池。任务仅生成分槽校验结果，服务控制线程负责预留、确认和状态迁移，全部校验成功才封存。这项校验优化只涉及单次请求内部，不改动超时。单个原生事务的 FileIO 复用已经验证的不可变 metadata/Avro 及刚发布且存储关闭成功的输出；新事务仍重新获取并验证输入。成功提交直接使用上游返回的 Table 构造确认，恢复回执仍按固定 metadata URI 加载。
 
 三个优化分别可用 `CSPARK_METADATA_VALIDATION_REUSE=0`、`CSPARK_METADATA_IO_REUSE=0`、`CSPARK_METADATA_PARALLEL_VALIDATION=0` 关闭；关闭后保留完整校验、原生提交和恢复路径。原生依据还包括上述固定版本的 `ManifestWriter/ManifestReader` 与 `TestManifestReaderWithEmptyInheritableMetadata`、`TaskGroup` 与 `ParallelSubmitsAll/ParallelAggregatesErrors/ParallelSubmitErrors`。私有描述采用显式 snapshot 0，仅取回 DataFile，不作为实际表快照发布；没有运行上游测试集。
 

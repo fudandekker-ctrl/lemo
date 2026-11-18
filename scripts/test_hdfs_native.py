@@ -111,7 +111,6 @@ class Name(socketserver.StreamRequestHandler):
                         permission={'perm':420},owner='reader',group='reader',modification_time=1234567890123,
                         access_time=0,fileId=78 if owner.changed else 77,blocksize=8192))
                 elif method=='getBlockLocations':
-                    with owner.lock:owner.opens+=1
                     if owner.mode=='open':owner.marker.touch();continue
                     response=N.GetBlockLocationsResponseProto()
                     blocks=response.locations;blocks.fileLength=8192;blocks.underConstruction=False;blocks.isLastBlockComplete=True

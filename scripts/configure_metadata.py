@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Configure service targets against an already verified dependency install."""
 import argparse
+import os
 from pathlib import Path
 from bootstrap_iceberg import configure_metadata
 
@@ -13,7 +14,11 @@ def main():
     parser.add_argument('--hudi-bridge', type=Path, required=True)
     parser.add_argument('--compiler-launcher', default='')
     parser.add_argument('--dependency-prefix', required=True)
+    parser.add_argument('--hdfspp-root', default='')
+    parser.add_argument('--hdfs-writer-root', default='')
     args = parser.parse_args()
+    os.environ['CSPARK_METADATA_HDFSPP_ROOT'] = args.hdfspp_root
+    os.environ['CSPARK_METADATA_HDFS_WRITER_ROOT'] = args.hdfs_writer_root
     configure_metadata(args.build_dir, args.compiler, args.build_type, args.hudi_bridge,
                        args.compiler_launcher, args.dependency_prefix)
 

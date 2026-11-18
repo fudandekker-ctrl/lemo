@@ -62,6 +62,10 @@ def main():
         os.environ['CSPARK_PG_RPC_TIMEOUT_MS'] = '5000'
     real_hdfs = '--real-hdfs' in sys.argv or small_case
     hdfs_mode = '--hdfs' in sys.argv or real_hdfs
+    webhdfs_read = '--webhdfs-read' in sys.argv
+    if webhdfs_read:
+        assert hdfs_mode
+        sys.argv.remove('--webhdfs-read')
     if master_scan and real_hdfs:
         os.environ.setdefault('CSPARK_PG_RPC_TIMEOUT_MS', '5000')
     binary, deps, module, metadata = map(lambda p: Path(p).resolve(), [a for a in sys.argv[1:] if a not in ('--hdfs', '--real-hdfs', '--sql-ddl-only', '--native-upload-crash', '--pg-partition-overwrite', '--rewrite-files', '--rewrite-partition-files', '--auto-rewrite-case', '--auto-rewrite-unsealed', '--auto-rewrite-before-handoff', '--auto-rewrite-before-begin', '--auto-rewrite-worker-proof', '--tpcds-partition', '--tpcds-nightly-partition')])
@@ -95,10 +99,17 @@ def main():
             from hdfs_fixture import HdfsFixture
         from pyiceberg.io.pyarrow import PyArrowFileIO
         fixture = HdfsFixture(root / 'hdfs', ready_timeout=100) if small_case else HdfsFixture(root / 'hdfs')
-        child_env.update(CSPARK_HDFS_READ_BACKEND='webhdfs',
-                         CSPARK_METADATA_WAREHOUSE='hdfs://warehouse/tables',
+        child_env.update(CSPARK_METADATA_WAREHOUSE='hdfs://warehouse/tables',
                          CSPARK_HDFS_ENDPOINT=fixture.endpoint, CSPARK_HDFS_AUTHORITY='warehouse',
                          CSPARK_HDFS_USER='metadata-user')
+        if real_hdfs and not webhdfs_read:
+            child_env.pop('CSPARK_HDFS_READ_BACKEND', None)
+            child_env['CSPARK_HDFS_RPC_ENDPOINT'] = f'{fixture.host}:{fixture.ports[0]}'
+            scan_backend = 'libhdfspp'
+        else:
+            child_env['CSPARK_HDFS_READ_BACKEND'] = 'webhdfs'
+            scan_backend = 'webhdfs'
+        print(f'HDFS backend (Master/Worker scan, TM warehouse): {scan_backend}', flush=True)
         original_parse = PyArrowFileIO.parse_location
         def parse_location(uri, properties={}):
             if uri.startswith('hdfs://'):
@@ -459,8 +470,8 @@ def main():
             for dimension in dimensions:
                 for path in sorted((benchmark_dataset / dimension).glob('*.parquet')):
                     coordinator_args += ['--shared-table', f'{dimension}={path}']
-        master, master_ep = start(coordinator_args, 'coordinator',
-                                  dict(child_env, CSPARK_QUERY_TRACE='1') if master_scan else None)
+        coordinator_env = dict(child_env, CSPARK_QUERY_TRACE='1') if master_scan else child_env
+        master, master_ep = start(coordinator_args, 'coordinator', coordinator_env)
         workers, worker_endpoints = [], []
         worker_env = dict(child_env, CSPARK_WORKER_SLOTS='10' if use_default_auto_budget else '1',
                           CSPARK_HDFS_USER='worker-reader')
@@ -541,7 +552,7 @@ def main():
                 master.wait(timeout=10)
                 coordinator_args[2] = master_ep
                 master, _ = start(coordinator_args + ['--iceberg-join-partition-pruning', 'off'],
-                                  'coordinator', dict(child_env, CSPARK_QUERY_TRACE='1'))
+                                  'coordinator', coordinator_env)
                 coordinator_log = Path(logs[-1].name)
                 for n in range(len(workers)):
                     start([binary, 'join-worker', master_ep, '127.0.0.1:0', root / f'worker-pruning-off-{n}'],
@@ -549,6 +560,9 @@ def main():
                 client = new_ddl_client()
                 assert location('events') == events_metadata
                 join_partition_cases(root, coordinator_log, query, reads_drained, events_metadata, enabled=False)
+                if real_hdfs and not webhdfs_read:
+                    assert not any(q.get('user.name') == ['metadata-user'] for _, _, q in fixture.requests), (
+                        'native TM issued WebHDFS requests')
             return
         if tpcds_nightly:
             client.socket.settimeout(360)
@@ -670,7 +684,7 @@ def main():
                 assert not lock_is_held(worker_root)
                 restart_args = list(coordinator_args)
                 restart_args[2] = master_ep
-                master, restarted_ep = start(restart_args, 'coordinator')
+                master, restarted_ep = start(restart_args, 'coordinator', coordinator_env)
                 assert restarted_ep == master_ep
 
                 other_root = root / 'different-worker-root'
@@ -783,7 +797,7 @@ def main():
                         master.wait(timeout=10)
                         restart_args = list(coordinator_args)
                         restart_args[2] = master_ep
-                        master, restarted_ep = start(restart_args, 'coordinator')
+                        master, restarted_ep = start(restart_args, 'coordinator', coordinator_env)
                         assert restarted_ep == master_ep
                         deadline = time.monotonic() + 45
                         while True:
@@ -838,7 +852,7 @@ def main():
                     master.wait(timeout=10)
                     restart_args = list(coordinator_args)
                     restart_args[2] = master_ep
-                    master, restarted_ep = start(restart_args, 'coordinator')
+                    master, restarted_ep = start(restart_args, 'coordinator', coordinator_env)
                     assert restarted_ep == master_ep
                     time.sleep(4)
                     assert operations() == [(operation, 'preparing')] and journal.read_bytes() == old_pending
@@ -896,7 +910,7 @@ def main():
             assert current() == appended
             with channel(endpoint) as peer:
                 assert state(peer).state == 'ready'
-                master, restarted_master_ep = start(coordinator_args + ['--auto-rewrite-enabled', 'off'], 'coordinator')
+                master, restarted_master_ep = start(coordinator_args + ['--auto-rewrite-enabled', 'off'], 'coordinator', coordinator_env)
                 assert restarted_master_ep != master_ep
                 try:
                     assert resume_published.wait(35), 'restart did not publish the original rewrite'
@@ -905,7 +919,7 @@ def main():
                     master.wait(timeout=10)
                 finally:
                     resume_release.set()
-                master, final_master_ep = start(coordinator_args + ['--auto-rewrite-enabled', 'off'], 'coordinator')
+                master, final_master_ep = start(coordinator_args + ['--auto-rewrite-enabled', 'off'], 'coordinator', coordinator_env)
                 assert final_master_ep != restarted_master_ep
                 deadline = time.monotonic() + 40
                 while True:
@@ -1500,7 +1514,7 @@ def main():
                 master.terminate()
                 master.wait(timeout=10)
                 coordinator_args[2] = master_ep
-                master, restarted = start(coordinator_args, 'coordinator')
+                master, restarted = start(coordinator_args, 'coordinator', coordinator_env)
                 assert restarted == master_ep
                 workers.clear()
                 worker_endpoints.clear()
@@ -1558,7 +1572,7 @@ def main():
                 master.kill()
                 master.wait(timeout=10)
                 coordinator_args[2] = master_ep
-                master, _ = start(coordinator_args, 'coordinator')
+                master, _ = start(coordinator_args, 'coordinator', coordinator_env)
             finally:
                 fixture.pause_delete_path = None
                 fixture.delete_release.set()
@@ -2045,7 +2059,7 @@ def main():
             path.write_text('CSPARK_RESULT_METADATA 1\n' + hashlib.sha256(payload.encode()).hexdigest() + '\n' + payload)
         faults['block_read_end'] = False
         coordinator_args[2] = master_ep
-        master, _ = start(coordinator_args, 'coordinator')
+        master, _ = start(coordinator_args, 'coordinator', coordinator_env)
         reads_drained()
         with sqlite3.connect(store / 'catalog.db') as db:
             for identity in recovered_ids:

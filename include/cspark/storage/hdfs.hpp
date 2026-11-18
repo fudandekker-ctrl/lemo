@@ -10,7 +10,7 @@
 namespace cspark {
 class HdfsObjectNotFound : public std::runtime_error {
 public:
-    HdfsObjectNotFound() : std::runtime_error("WebHDFS: object not found") {}
+    HdfsObjectNotFound() : std::runtime_error("HDFS: object not found") {}
 };
 // Logical hdfs://authority/absolute-path identity; WebHDFS HTTP endpoint is
 // configured separately (the HDFS RPC port is not its HTTP port).

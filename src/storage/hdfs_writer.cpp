@@ -1,5 +1,4 @@
 #include "cspark/storage/hdfs_writer.hpp"
-#include "hdfs_read_backend.hpp"
 #include <stdexcept>
 #ifdef CSPARK_WITH_HDFS_WRITER
 extern "C" {
@@ -94,10 +93,5 @@ bool NativeHdfsWriter::creation_uncertain() const {
 #else
     return false;
 #endif
-}
-void read_hdfs_output(const std::string &uri,uint64_t size,uint64_t offset,void *data,uint64_t bytes) {
-    auto reader=configured_hdfs_backend();
-    if(reader->stat(uri).bytes!=size)throw std::runtime_error("HDFS candidate size changed");
-    reader->read_range(uri,offset,data,bytes);
 }
 }

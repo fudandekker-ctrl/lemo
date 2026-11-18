@@ -177,9 +177,13 @@ def join_partition_cases(root, log, query, reads_drained, metadata_uri, enabled)
                               event['applied'] == (direct or (enabled and on_files < off_files))
                               for event in events), (sql, enabled, events)
         if sql in range_queries:
-            observed = {event['path'].removeprefix('file://')
-                        for path, pos in worker_offsets.items() for event in trace_events(path, pos)
-                        if event.get('event') == 'managed_parquet_footer'}
+            observed = set()
+            for path, pos in worker_offsets.items():
+                events = trace_events(path, pos)
+                hdfs_uris = {event['path']: event['uri'] for event in events
+                             if event.get('event') == 'managed_hdfs_scan_location'}
+                observed.update(hdfs_uris.get(event['path'], event['path']).removeprefix('file://')
+                                for event in events if event.get('event') == 'managed_parquet_footer')
             expected_paths = {path for path, key in paths.items() if not enabled or key == 2}
             assert observed.intersection(paths) == expected_paths, (sql, enabled, observed, expected_paths)
 

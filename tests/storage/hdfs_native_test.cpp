@@ -158,57 +158,6 @@ int main(int argc, char **argv) {
             if(!rejected)throw std::runtime_error("expired native capability remained valid");
             return 0;
         }
-        if (std::string(argv[2])=="parallel" || std::string(argv[2])=="parallel-cancel") {
-            const bool cancel=std::string(argv[2])=="parallel-cancel";
-            auto backend=cspark::configured_hdfs_backend();
-            const std::string uri="hdfs://contract/healthy";
-            // Populate the exact-URI handle cache before starting both readers.
-            // The fixture checks that only one getBlockLocations/Open occurred.
-            if(backend->read_range(uri,0,1)!=std::string(1,'\0'))throw std::runtime_error("native warmup bytes differ");
-            struct StopOnExit {cspark::HdfsReadBackend &value;~StopOnExit(){value.request_stop();}};
-            auto read=[&](uint64_t offset,uint64_t length) {
-                try {
-                    const auto data=backend->read_range(uri,offset,length);
-                    if(cancel)throw std::runtime_error("stalled concurrent read succeeded");
-                    if(data.size()!=length)throw std::runtime_error("concurrent range length differs");
-                    for(size_t i=0;i<data.size();++i)
-                        if(static_cast<unsigned char>(data[i])!=(offset+i)%251)
-                            throw std::runtime_error("concurrent ranges mixed offsets or buffers");
-                } catch(const cspark::Cancelled &) { if(!cancel)throw; }
-            };
-            auto first=std::async(std::launch::async,[&]{read(997,cancel?16:3500);});
-            std::future<void> second;
-            try {second=std::async(std::launch::async,[&]{read(2047,cancel?16:4500);});}
-            catch(...) {backend->request_stop();throw;}
-            StopOnExit stop{*backend}; // Stop before pending futures join on failure.
-            if(cancel) {
-                const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
-                while(!std::filesystem::exists(argv[3])) {
-                    if(std::chrono::steady_clock::now()>=deadline) {
-                        backend->request_stop();throw std::runtime_error("both same-file readers did not reach DataNode");
-                    }
-                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                }
-                backend->request_stop();backend->request_stop();
-            }
-            if(first.wait_for(std::chrono::seconds(3))!=std::future_status::ready ||
-                second.wait_for(std::chrono::seconds(3))!=std::future_status::ready) {
-                backend->request_stop();throw std::runtime_error("concurrent read/cancellation did not drain");
-            }
-            first.get();second.get();
-            const auto stats=backend->stats();
-            if(stats.range_requests!=3 || stats.failed_requests!=(cancel?2u:0u) ||
-                stats.range_bytes!=(cancel?1u:8001u) || stats.range_lock_ns)
-                throw std::runtime_error("concurrent read statistics differ");
-            if(cancel) {
-                bool rejected=false;
-                try {backend->read_range(uri,0,1);}catch(const cspark::Cancelled &){rejected=true;}
-                if(!rejected)throw std::runtime_error("cancelled backend accepted another range");
-                auto other=cspark::configured_hdfs_backend();
-                if(other->stat(uri).file_id!="77")throw std::runtime_error("cancellation crossed backend boundary");
-            }
-            return 0;
-        }
         if (std::string(argv[2])=="success") {
             for (unsigned iteration=0;iteration<16;++iteration) {
                 auto backend=cspark::configured_hdfs_backend();

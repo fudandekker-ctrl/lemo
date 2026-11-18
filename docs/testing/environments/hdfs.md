@@ -20,7 +20,11 @@ d99a36c499d445152bb097531b3746d2bb4130c801d50fffa93aff63a13b43db135d06d636f9aaf6
 
 ## 标准 Iceberg 内表的真实 HDFS 验收
 
+真实 HDFS 的 Master Scan、分区覆盖和文件重写等专项默认用 `libhdfspp` 读数据。Runner 为所选入口准备固定 SDK 和原生写入 bridge，夹具把本轮私有 NameNode 的 RPC 端点传给 Master、Worker 和 TM。TM 的 warehouse 读取、发布和回收均走原生路径。Master Scan 同时检查 TM 没有发出 WebHDFS 请求。
+
 显式入口 `pg_hdfs_iceberg_real` 不加入默认回归。通过 `CSPARK_HDFS_ICEBERG_REAL_CONFIG` 指向本次 `runs/` 下的配置，先 `python3 scripts/run_tests.py --tests pg_hdfs_iceberg_real --list`，再由统一入口准备/执行。配置须声明 `private_instance=true`、已登记站点配置 `site`、固定 runtime image digest、只读 Hadoop 3.4.2 安装 `hadoop`、实际 `hadoop_common_sha256` 和需要保持不变的 `guard_containers`；认证由既有 Remote 处理，不把凭据写入配置或日志。
+
+`pg_hdfs_iceberg_real` 和 `pg_hdfs_iceberg_sql_ddl_real` 显式使用 WebHDFS 扫描。前者按 HTTP 请求核对 Worker 直读、写入身份和故障边界，后者用 HTTP OPEN 请求核对分区裁剪前后实际访问的 manifest 和 Parquet 文件。模拟 HDFS 的协议测试同样由夹具显式选择 WebHDFS。
 
 夹具仅在站点非根数据分区的新随机目录中格式化本轮 NameNode，创建带唯一所有者标签的私有 NameNode/DataNode 容器，使用独立端口和各 1 CPU/1 GiB 限额。Hadoop/Java 安装只读复用；不停止或修改已有 Hadoop 服务。退出时核对名称与所有者标签，删除自有容器，保留状态/日志目录及本地报告，并核对指定既有服务的身份、启动时间和运行状态。环境准备失败和产品断言失败分别说明。
 

@@ -222,7 +222,7 @@ result = Remote(site_config({json.loads(Path(os.environ['CSPARK_HDFS_ICEBERG_REA
             write, uri, path, inode = interrupt('lease-wrong-namespace')
             alias = f'/.reserved/.inodes/{inode}'
             abort(write)
-            wait_for(lambda: 'HDFS lease RPC endpoint cannot see the WebHDFS warehouse marker'
+            wait_for(lambda: 'HDFS lease RPC endpoint cannot see the warehouse marker'
                      in (root / 'tm-initial.log').read_text(), True)
             assert count_recoveries() == before and under_construction(alias)
             recover_lease(alias, wait_for_close=False)

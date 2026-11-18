@@ -173,6 +173,7 @@ def main():
             "src/common/schema.cpp", "src/common/async_log.cpp", "src/catalog/metadata_client.cpp",
             "src/catalog/metadata_rpc_client.cpp", "src/catalog/metadata_wire.cpp", "src/transport/value_wire.cpp",
             "src/storage/fingerprint.cpp", "src/storage/immutable_file.cpp", "src/storage/hdfs.cpp",
+            "src/storage/hdfs_native_backend.cpp", "src/storage/hdfs_writer.cpp",
             "src/transport/endpoint.cpp", "src/transport/client.cpp", "src/transport/server.cpp", "src/transport/rpc_pool.cpp", "src/transport/rpc_trace.cpp",
         }
         expected = 2 if source in isolated_foundations else 1

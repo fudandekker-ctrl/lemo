@@ -40,11 +40,32 @@ add_library(metadata_foundations
   ../../src/common/schema.cpp
   ../../src/catalog/metadata_client.cpp ../../src/catalog/metadata_rpc_client.cpp ../../src/catalog/metadata_wire.cpp
   ../../src/storage/fingerprint.cpp ../../src/storage/immutable_file.cpp
-  ../../src/storage/hdfs.cpp
+  ../../src/storage/hdfs.cpp ../../src/storage/hdfs_native_backend.cpp ../../src/storage/hdfs_writer.cpp
   ../../src/transport/endpoint.cpp ../../src/transport/client.cpp ../../src/transport/server.cpp ../../src/transport/rpc_pool.cpp ../../src/transport/rpc_trace.cpp ../../src/transport/value_wire.cpp)
 target_include_directories(metadata_foundations PUBLIC ../../include)
 find_package(Threads REQUIRED)
 target_link_libraries(metadata_foundations PUBLIC cspark_grpc_wire Threads::Threads CURL::libcurl)
+set(CSPARK_HDFSPP_ROOT "" CACHE PATH "Verified libhdfspp built for the metadata toolchain")
+set(CSPARK_HDFS_WRITER_ROOT "" CACHE PATH "Pinned HDFS extension writer bridge")
+if(DEFINED ENV{CSPARK_METADATA_HDFSPP_ROOT})
+  set(CSPARK_HDFSPP_ROOT "$ENV{CSPARK_METADATA_HDFSPP_ROOT}" CACHE PATH "Managed metadata libhdfspp SDK" FORCE)
+  set(CSPARK_HDFS_WRITER_ROOT "$ENV{CSPARK_METADATA_HDFS_WRITER_ROOT}" CACHE PATH "Managed metadata native writer" FORCE)
+endif()
+if(CSPARK_HDFSPP_ROOT OR CSPARK_HDFS_WRITER_ROOT)
+  if(NOT CSPARK_HDFSPP_ROOT OR NOT CSPARK_HDFS_WRITER_ROOT)
+    message(FATAL_ERROR "Native HDFS warehouse requires both libhdfspp and the native writer")
+  endif()
+  find_package(OpenSSL REQUIRED)
+  unset(CSPARK_HDFSPP_LIBRARY CACHE)
+  find_library(CSPARK_HDFSPP_LIBRARY hdfspp_static PATHS "${CSPARK_HDFSPP_ROOT}/install/lib" NO_DEFAULT_PATH REQUIRED)
+  target_compile_definitions(metadata_foundations PRIVATE CSPARK_WITH_HDFSPP=1 CSPARK_WITH_HDFS_WRITER=1)
+  target_include_directories(metadata_foundations SYSTEM PRIVATE "${CSPARK_HDFSPP_ROOT}/install/include" "${CSPARK_HDFSPP_ROOT}/boost/include")
+  target_link_libraries(metadata_foundations PRIVATE "${CSPARK_HDFSPP_LIBRARY}" protobuf::libprotobuf
+    OpenSSL::SSL OpenSSL::Crypto "${CSPARK_HDFS_WRITER_ROOT}/lib/libhdfs_bridge.a" ${CMAKE_DL_LIBS})
+  if(APPLE)
+    target_link_libraries(metadata_foundations PRIVATE "-framework Security" "-framework SystemConfiguration" "-framework CoreFoundation" iconv)
+  endif()
+endif()
 add_library(cspark_internal_catalog ../../src/catalog/iceberg/provider.cpp ../../src/catalog/external_catalog.cpp)
 target_link_libraries(cspark_internal_catalog PUBLIC cspark_catalog_management cspark_iceberg_store iceberg_bundle_static metadata_foundations)
 add_library(cspark_iceberg_service ../../src/transaction/iceberg/service.cpp ../../src/transaction/iceberg/warehouse.cpp ../../src/transaction/iceberg/validated_files.cpp)

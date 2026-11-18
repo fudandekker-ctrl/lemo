@@ -1,5 +1,5 @@
 #pragma once
-#include "cspark/storage/hdfs.hpp"
+#include "../../storage/hdfs_native_backend.hpp"
 #include <chrono>
 #include <filesystem>
 #include <memory>
@@ -16,7 +16,7 @@ public:
     Warehouse(const std::filesystem::path &service_root, bool existing_catalog);
     std::shared_ptr<Warehouse> independent_reader(bool maintenance_cache = false) const;
     const std::string &location() const { return location_; }
-    bool remote() const { return bool(hdfs_); }
+    bool remote() const { return bool(hdfs_) || bool(native_hdfs_); }
     void check(const std::string &) const;
     bool exists(const std::string &) const;
     std::filesystem::path stage(const std::string &) const;
@@ -50,6 +50,10 @@ private:
     std::shared_ptr<std::array<std::mutex,64>> cache_locks_ = std::make_shared<std::array<std::mutex,64>>();
     std::shared_ptr<std::mutex> gc_namespace_mutex_ = std::make_shared<std::mutex>();
     std::unique_ptr<WebHdfsReader> hdfs_;
+    std::unique_ptr<HdfsNativeBackend> native_hdfs_;
+    std::string rpc_endpoint_, authority_, user_, hadoop_conf_;
+    FileFingerprint remote_fingerprint(const std::string &uri, uint64_t bytes) const;
+    void remove_remote(const std::string &uri) const;
     std::pair<uint64_t, std::string> status(const std::string &) const;
 };
 }

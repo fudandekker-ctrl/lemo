@@ -1,15 +1,10 @@
 #pragma once
-#include "cspark/storage/hdfs.hpp"
+#include "hdfs_native_backend.hpp"
 #include <duckdb/third_party/yyjson.hpp>
 #include <memory>
 #include <set>
 #include <stdexcept>
 namespace cspark { namespace hdfs_detail {
-struct Status {
-    uint64_t bytes = 0, modified = 0;
-    std::string file_id;
-    bool operator==(const Status &other) const { return bytes == other.bytes && modified == other.modified && file_id == other.file_id; }
-};
 inline Status stat(const WebHdfsReader &reader, const std::string &uri) {
     const auto require = [](bool ok, const char *message) { if (!ok) throw std::runtime_error(std::string("HDFS status: ") + message); };
         const auto json = reader.status_json(uri);

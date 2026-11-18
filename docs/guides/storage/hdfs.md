@@ -165,6 +165,8 @@ Task 原生 HDFS 扫描通过 HdfsReadSession 调用所选后端，不再经过 
 
 ## libhdfspp 默认读取后端
 
+生产 HDFS 扫描使用默认的 `libhdfspp`。需要 WebHDFS 兼容读取的部署可显式指定该后端。
+
 `src/storage/hdfs_read_backend.hpp` 是 storage 内部的精确状态、定点读取、统计和永久停止接口。`HdfsReadSession` 只消费此接口；计划、Task 协议和 DuckDB Parquet reader 不感知传输实现。未设置 `CSPARK_HDFS_READ_BACKEND` 或为空时默认使用 `libhdfspp`，显式 `libhdfspp` 等价；仅显式 `webhdfs` 才选择兼容读取。未知值直接拒绝；默认原生路径未编译 SDK、缺少 RPC 端点或配置不合法时明确失败，不静默切回 WebHDFS。该选择统一作用于 Task、表 FileIO/元数据及 HDFS 结果读取，不改变结果写入后端。
 
 HDFS 默认读取部署须使用 `python3 scripts/prepare_dev.py --with-hdfspp` 构建；不含 SDK 的构建仍可用于非 HDFS 工作负载或显式 WebHDFS 读取。统一 runner 按固定来源准备 checkout 自己的 `.deps/test-runner/hdfspp-3.4.2`；`--hdfspp-root` 是经过来源校验的只读覆盖，`--hdfspp-archive-cache` 仅复用校验一致的下载归档。SDK 是 Hadoop 3.4.2 内的 libhdfspp（其库自身版本号为 0.1.0），不是 JNI libhdfs，也不引入 JVM。来源固定为 Hadoop commit `84e8b89ee2ebe6923691205b9e171badde7a495c`，依赖 Boost 1.84.0、上游测试固定的 GoogleTest commit `703bd9caab50b139428cea1aaff9974ebee5742e`，SHA256 由 `scripts/bootstrap_hdfspp.py` 唯一维护。Protobuf 复用既有校验过的 gRPC 前缀；部署包校验 SDK 收据并携带来源及许可。

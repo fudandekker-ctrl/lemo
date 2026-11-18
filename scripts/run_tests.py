@@ -122,6 +122,8 @@ def features_for(selection, commands, prepare_targets=()):
                                 ('CSPARK_METADATA_BINARY', 'metadata'), ('CSPARK_ICEBERG_FIXTURE', 'fixture')]:
             if marker in body:
                 features.add(feature)
+        if name.startswith('pg_hdfs_iceberg_') and name.endswith('_real') and '--webhdfs-read' not in body:
+            features.update({'hdfspp', 'hdfs_writer', 'metadata_hdfs'})
     if {'hdfs_result_contract', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_native_crash_real'} & set(selection['main']):
         features.update({'native', 'hdfs_writer'})
     if 'hdfs_native' in selection['main']:
@@ -648,6 +650,8 @@ class Runner:
             features.update({'native', 'hdfs_writer'})
         if self.args.with_hdfspp:
             features.update({'native', 'hdfspp'})
+        if {'metadata', 'hdfspp', 'hdfs_writer'} <= features:
+            features.add('metadata_hdfs')
         self.report['features'] = sorted(features)
         if self.args.tpcds_trace:
             self.report['trace_queries'] = self.args.tpcds_trace
