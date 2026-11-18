@@ -2162,25 +2162,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         std::vector<NativeRegionInput> inputs, const d::vector<d::ColumnBinding> &logical_bindings) {
     NativeRegionInfo info{description.regions.front(),description.id,
         description.outputs,std::move(inputs),{}};
-    for (const auto &input : info.inputs) {
-        d::LogicalOperator *proxy = nullptr;
-        std::function<void(d::LogicalOperator &)> find_proxy = [&](d::LogicalOperator &op) {
-            if (op.type == d::LogicalOperatorType::LOGICAL_GET) {
-                const auto sources = native_fragment_sources(op);
-                if (sources.size() == 1 && sources.front().port == input.proxy.port) {
-                    require(!proxy, "Range proxy occurs more than once"); proxy = &op;
-                }
-            }
-            for (auto &child : op.children) find_proxy(*child);
-        };
-        find_proxy(*body.root); require(proxy, "Range region has no declared input proxy");
-        const auto bindings = proxy->GetColumnBindings();
-        const auto &columns = description.inputs.at(input.port).columns;
-        require(bindings.size() == columns.size(), "Range input proxy width differs");
-        for (size_t i = 0; i < columns.size(); ++i)
-            info.bindings.push_back({info.ref,{input.producer,static_cast<uint32_t>(i),columns[i].value},
-                bindings[i],NativeBindingDirection::Input,input.port,static_cast<uint32_t>(i)});
-    }
+    native_physical::bind_region_inputs(info, description, *body.root);
     remember(std::move(info),std::move(body),logical_bindings);
 }
 
@@ -2341,11 +2323,6 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         freeze_computation(*node); draft.add_node(std::move(node));
         // Global OFFSET is applied exactly once, after gathering bounded candidates.
         return relational(op,{candidate},draft,path);
-    }
-    bool phased_finalize_family(d::LogicalOperator &op) {
-        if(!state_aggregates)return false;
-        auto *node=&op;while(node->type==d::LogicalOperatorType::LOGICAL_PROJECTION && node->children.size()==1)node=node->children[0].get();
-        return node->type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && state_aggregate_eligible(node->Cast<d::LogicalAggregate>());
     }
     p::OutputRef build(d::LogicalOperator &op, p::DraftPhysicalPlan &draft, std::vector<uint32_t> path = {}) {
         const auto output = build_node(op,draft,std::move(path));

@@ -38,25 +38,7 @@ public:
             std::vector<NativeRegionInput> inputs, const d::vector<d::ColumnBinding> &logical_bindings) {
         NativeRegionInfo info{description.regions.front(),description.id,
             description.outputs,std::move(inputs),{}};
-        for (const auto &input : info.inputs) {
-            d::LogicalOperator *proxy = nullptr;
-            std::function<void(d::LogicalOperator &)> find_proxy = [&](d::LogicalOperator &op) {
-                if (op.type == d::LogicalOperatorType::LOGICAL_GET) {
-                    const auto sources = native_fragment_sources(op);
-                    if (sources.size() == 1 && sources.front().port == input.proxy.port) {
-                        require(!proxy, "Range proxy occurs more than once"); proxy = &op;
-                    }
-                }
-                for (auto &child : op.children) find_proxy(*child);
-            };
-            find_proxy(*body.root); require(proxy, "Range region has no declared input proxy");
-            const auto bindings = proxy->GetColumnBindings();
-            const auto &columns = description.inputs.at(input.port).columns;
-            require(bindings.size() == columns.size(), "Range input proxy width differs");
-            for (size_t i = 0; i < columns.size(); ++i)
-                info.bindings.push_back({info.ref,{input.producer,static_cast<uint32_t>(i),columns[i].value},
-                    bindings[i],NativeBindingDirection::Input,input.port,static_cast<uint32_t>(i)});
-        }
+        bind_region_inputs(info, description, *body.root);
         if (!description.outputs[0].columns.empty() && description.outputs[0].columns.back().role == p::ValueRole::Bucket) {
             // The last storage column belongs to the Shuffle writer, not to a
             // DuckDB expression. Native output carries its comparison key and borrowed boundary STRUCT.

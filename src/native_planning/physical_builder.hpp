@@ -6,6 +6,8 @@
 
 namespace cspark::native_physical {
 void require(bool, const std::string &);
+void bind_region_inputs(NativeRegionInfo &info, const physical::NodeDescription &description,
+    duckdb::LogicalOperator &root);
 // Translate one Join input namespace simultaneously; targets are not further
 // replacement sources, and already-bound child plans are not visited.
 void remap_join_bindings_once(duckdb::LogicalOperator &,
