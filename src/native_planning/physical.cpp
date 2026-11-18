@@ -3569,14 +3569,15 @@ void NativePlanningSession::validate_partitioned_execution(
     const auto is_state = [](const auto &column) { return column.role == p::ValueRole::AggregateState; };
     // A capped lower bound in the selected partition domain. An aligned
     // Union can overlay branches, while concatenated Union allocates disjoint
-    // partition IDs. Global aggregate fallbacks also check unaggregated
-    // rows produced by a partitioned Hash Join.
+    // partition IDs. Global aggregate fallbacks can also recognize
+    // unaggregated Join output domains.
+    enum class JoinRows { None, Hash, HashAndBroadcast };
     const auto forwards_source_partitions = [](P kind) {
         return kind == P::PartitionLocal || kind == P::SharedRead || kind == P::SharedBoundary;
     };
-    std::map<std::pair<p::OutputRef, bool>, size_t> source_partition_bounds;
-    const auto source_partitions = [&](const auto &self, p::OutputRef ref, bool include_hash_join) -> size_t {
-        const auto key = std::make_pair(ref, include_hash_join);
+    std::map<std::pair<p::OutputRef, JoinRows>, size_t> source_partition_bounds;
+    const auto source_partitions = [&](const auto &self, p::OutputRef ref, JoinRows join_rows) -> size_t {
+        const auto key = std::make_pair(ref, join_rows);
         const auto cached = source_partition_bounds.find(key);
         if (cached != source_partition_bounds.end()) return cached->second;
         const auto &node = plan.node(ref.node);
@@ -3588,14 +3589,15 @@ void NativePlanningSession::validate_partitioned_execution(
             const bool known_empty = estimate != plan.estimates().end() && estimate->second.rows == 0;
             if (!plan.sources().at(source).empty && !known_empty)
                 count = partitioned.output(ref).partitions.size();
-        } else if (include_hash_join && node.kind() == P::HashPartitionedJoin) {
+        } else if ((join_rows != JoinRows::None && node.kind() == P::HashPartitionedJoin) ||
+                   (join_rows == JoinRows::HashAndBroadcast && node.kind() == P::BroadcastJoin)) {
             count = partitioned.output(ref).partitions.size();
         } else if (forwards_source_partitions(node.kind())) {
-            count = self(self, node.inputs().front().producer, include_hash_join);
+            count = self(self, node.inputs().front().producer, join_rows);
         } else if (node.kind() == P::UnionAll) {
             const bool concatenated = partitioned.output(ref).concatenated_inputs;
             for (const auto &branch : node.inputs()) {
-                const auto child = self(self, branch.producer, include_hash_join);
+                const auto child = self(self, branch.producer, join_rows);
                 count = concatenated ? count + child : std::max(count, child);
                 if (count >= 2) break;
             }
@@ -3628,7 +3630,7 @@ void NativePlanningSession::validate_partitioned_execution(
                 }
             }
             if (std::none_of(columns.begin(), columns.end(), is_state) && producers.insert(producer).second)
-                partitions += source_partitions(source_partitions, producer, false);
+                partitions += source_partitions(source_partitions, producer, JoinRows::None);
             if (partitions > 1) return true;
         }
         return false;
@@ -3737,10 +3739,10 @@ void NativePlanningSession::validate_partitioned_execution(
         }
         return {};
     };
-    const auto gathers_input_rows = [&](p::OutputRef gather, bool require_source_proof, bool include_hash_join = false) {
+    const auto gathers_input_rows = [&](p::OutputRef gather, bool require_source_proof, JoinRows join_rows = JoinRows::None) {
         const auto producer = plan.node(gather.node).inputs().front().producer;
         const auto &columns = plan.output(producer).columns;
-        return (!require_source_proof || source_partitions(source_partitions, producer, include_hash_join) > 1) &&
+        return (!require_source_proof || source_partitions(source_partitions, producer, join_rows) > 1) &&
             std::none_of(columns.begin(), columns.end(), is_state);
     };
 
@@ -3827,13 +3829,13 @@ void NativePlanningSession::validate_partitioned_execution(
         }
         if (gather_error) {
             const auto gather = first_concentrating_gather(node.inputs().front().producer);
-            if (gather && gathers_input_rows(*gather, true, node.kind() == P::CompleteAggregate))
-                unavailable(gather_error);
+            const auto join_rows = node.kind() == P::CompleteAggregate ? JoinRows::Hash : JoinRows::None;
+            if (gather && gathers_input_rows(*gather, true, join_rows)) unavailable(gather_error);
         }
         if (node.kind() == P::SingleRegion) {
             if (const auto input = closed_global_source_input(static_cast<const p::SingleRegionNode &>(node))) {
                 const auto gather = first_concentrating_gather(*input);
-                if (gather && gathers_input_rows(*gather, /*require_source_proof=*/true, /*include_hash_join=*/true))
+                if (gather && gathers_input_rows(*gather, true, JoinRows::HashAndBroadcast))
                     unavailable("aggregate has no safe distributed plan: closed global aggregate would gather input rows into one task");
             }
         }

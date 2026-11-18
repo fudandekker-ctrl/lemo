@@ -102,8 +102,23 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
     (root / 'closed-grouping-join-single-plan.txt').write_text(
         explain_native(['--native-query', count_bound, '--partitions', '1']))
 
+    # The default Auto policy broadcasts the small right input. The left
+    # UNION ALL supplies two Probe partitions even with a single input file.
+    probe_scan = 'SELECT user_id, amount FROM business.native_values'
+    broadcast_build = ' LEFT JOIN business.native_values b ON a.user_id=b.user_id'
+    broadcast_source = f' FROM ({probe_scan} UNION ALL {probe_scan}) a' + broadcast_build
+    body = count_grouping_sets(broadcast_source, 1025, join_value)
+    count_bound.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+    explain_native(count_options,
+                   expected_error='closed global aggregate would gather input rows into one task')
+    single_probe = ' FROM business.native_values a' + broadcast_build
+    body = count_grouping_sets(single_probe, 1025, join_value)
+    count_bound.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+    (root / 'closed-grouping-broadcast-single-plan.txt').write_text(explain_native(count_options))
+
     for name, body in [('expanded-grouping-states', count_grouping_sets(multi_source, 2)),
-                       ('expanded-grouping-join-states', count_grouping_sets(join_source, 2, join_value))]:
+                       ('expanded-grouping-join-states', count_grouping_sets(join_source, 2, join_value)),
+                       ('expanded-grouping-broadcast-states', count_grouping_sets(broadcast_source, 2, join_value))]:
         count_bound.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
         (root / (name + '-plan.txt')).write_text(explain_native(count_options))
         output = execute_native(root / name, count_options)
