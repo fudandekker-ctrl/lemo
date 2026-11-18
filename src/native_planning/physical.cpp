@@ -34,6 +34,7 @@
 #include <duckdb/main/config.hpp>
 #include <duckdb/optimizer/optimizer.hpp>
 #include <duckdb/optimizer/aggregate_rewrite_helper.hpp>
+#include <duckdb/optimizer/multi_stage_aggregate_rewriter.hpp>
 #include <duckdb/main/relation.hpp>
 #include <duckdb/main/relation/table_function_relation.hpp>
 #include <duckdb/optimizer/column_binding_replacer.hpp>

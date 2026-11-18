@@ -59,6 +59,11 @@ bool IndependentGroupingSets::expand(unique_ptr<LogicalOperator> &op) {
     }
     const idx_t group_count = aggr.groups.size();
     const idx_t aggregate_count = aggr.expressions.size();
+    const bool rewrite_distinct = !optimizer.OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE) &&
+        std::any_of(aggr.expressions.begin(), aggr.expressions.end(), [](const auto &expression) {
+            return expression->GetExpressionClass() == ExpressionClass::BOUND_AGGREGATE &&
+                expression->template Cast<BoundAggregateExpression>().IsDistinct();
+        });
 
     AggregateRewriteHelper::StageVolatileAggregateInputs(optimizer, aggr, op->children[0]);
 
@@ -122,9 +127,15 @@ bool IndependentGroupingSets::expand(unique_ptr<LogicalOperator> &op) {
                 make_uniq<BoundConstantExpression>(Value::BIGINT(GetGroupingValue(grouping_set, grouping_function))));
         }
 
-        auto projection =
+        unique_ptr<LogicalOperator> projection =
             make_uniq<LogicalProjection>(optimizer.binder.GenerateTableIndex(), std::move(projection_expressions));
         projection->children.push_back(std::move(branch_aggregate));
+        if (rewrite_distinct) {
+            // The kernel pass ran before this branch existed. Visit its
+            // projection as well so the rewriter can update output bindings.
+            MultiStageAggregateRewriter rewrite(optimizer, AggregateRewritePolicy::UNCONDITIONAL, true);
+            rewrite.VisitOperator(projection);
+        }
         branches[grouping_set_idx] = std::move(projection);
     }
 
