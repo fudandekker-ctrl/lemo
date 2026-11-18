@@ -362,10 +362,27 @@ class DailyQuery:
     require_pruning: bool = True
     pruning_dispatches: int = 1
     date_column: str = "sold_date_sk"
+    date_columns: dict[str, str] | None = None
     rows_per_day: int = 500
 
 
 DAILY_QUERIES = {
+    'q12': DailyQuery(
+        'q12', {'web_sales': 'ws'}, ('date_dim', 'item'),
+        "d.d_date BETWEEN DATE '1999-02-01' AND DATE '1999-04-15'",
+        "d.d_date BETWEEN DATE '1999-02-22' AND DATE '1999-03-24'",
+        (2, 3, 0, 1, 6)),
+    'q77': DailyQuery(
+        'q77', {'store_sales': 'ss', 'store_returns': 'sr',
+                'catalog_sales': 'cs', 'catalog_returns': 'cr',
+                'web_sales': 'ws', 'web_returns': 'wr'},
+        ('date_dim', 'store', 'web_page'),
+        "d.d_date BETWEEN DATE '2000-08-01' AND DATE '2000-10-15'",
+        "d.d_date BETWEEN DATE '2000-08-23' AND DATE '2000-09-22'",
+        (0, 1, 3),
+        date_columns={'store_returns': 'returned_date_sk',
+                      'catalog_returns': 'returned_date_sk',
+                      'web_returns': 'returned_date_sk'}),
     'q56': DailyQuery(
         'q56', {'store_sales': 'ss', 'catalog_sales': 'cs', 'web_sales': 'ws'},
         ('date_dim', 'item', 'customer_address'),
@@ -415,6 +432,10 @@ def daily_inputs(repo, dataset, case):
     return sql.decode(), digest, tables
 
 
+def daily_date_key(case, table, prefix):
+    return f'{prefix}_{(case.date_columns or {}).get(table, case.date_column)}'
+
+
 def prepare_daily(repo, root, dataset, case):
     import duckdb
 
@@ -424,9 +445,10 @@ def prepare_daily(repo, root, dataset, case):
         for name in case.dimensions:
             db.read_parquet(str(dataset / name / '*.parquet')).create_view(name)
         for table, prefix in case.facts.items():
-            order_key = 'ss_ticket_number' if prefix == 'ss' else f'{prefix}_order_number'
+            order_key = next(field['name'] for field in schemas[table]
+                             if field['name'] in (f'{prefix}_ticket_number', f'{prefix}_order_number'))
             fields = ', '.join('s."' + field['name'] + '"' for field in schemas[table])
-            date_key = f'{prefix}_{case.date_column}'
+            date_key = daily_date_key(case, table, prefix)
             db.read_parquet(str(dataset / table / '*.parquet')).create_view('raw_' + table)
             keep_matching = f'({case.matching_dates}) OR ' if case.keep_matching_rows else ''
             sample = db.sql(f"""
@@ -458,7 +480,7 @@ def load_daily(repo, root, case, query, reads_drained, location):
     query('CREATE SCHEMA bench')
     snapshots = {}
     for name, prefix in case.facts.items():
-        date_key = f'{prefix}_{case.date_column}'
+        date_key = daily_date_key(case, name, prefix)
         columns = ', '.join(f"{field['name']} {field['type']}" for field in schemas[name])
         query(f"CREATE TABLE bench.{name} ({columns}) WITH (cspark_partition_by = '{date_key}')")
         query(f'INSERT INTO bench.{name} SELECT * FROM business.{case.name}_{name}')
