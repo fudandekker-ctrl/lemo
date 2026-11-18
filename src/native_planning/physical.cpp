@@ -3750,18 +3750,29 @@ void NativePlanningSession::validate_partitioned_execution(
             spec.semantic_families != std::vector<std::string>{"global_aggregate_finalize"}) return {};
         const auto &region = state().get(spec.computation);
 
-        // Prove that the ungrouped aggregate consumes an external source
-        // through row-local operations. A region's final row count and its
-        // other inputs do not prove what this aggregate reads.
+        // Walk the actual ungrouped aggregate chain. An outer aggregate may
+        // consume reduced rows while an inner aggregate still reads raw input
+        // in this same region. Stop at operators with an unproven row domain.
+        CteScope scope;
         auto *op = region.plan.root.get();
-        while (op->children.size() == 1 && (op->type == K::LOGICAL_PROJECTION || op->type == K::LOGICAL_LIMIT))
+        bool found_aggregate = false;
+        while (op) {
+            if (op->type == K::LOGICAL_MATERIALIZED_CTE || op->type == K::LOGICAL_CTE_REF) {
+                op = cte_input(*op, scope);
+                continue;
+            }
+            if (op->type == K::LOGICAL_GET && op->children.empty()) break;
+            if (op->children.size() != 1) return {};
+            if (op->type == K::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+                if (!op->Cast<d::LogicalAggregate>().groups.empty()) return {};
+                found_aggregate = true;
+            } else if (op->type != K::LOGICAL_PROJECTION &&
+                       (found_aggregate ? op->type != K::LOGICAL_FILTER : op->type != K::LOGICAL_LIMIT)) {
+                return {};
+            }
             op = op->children.front().get();
-        if (op->type != K::LOGICAL_AGGREGATE_AND_GROUP_BY || op->children.size() != 1 ||
-            !op->Cast<d::LogicalAggregate>().groups.empty()) return {};
-        op = op->children.front().get();
-        while (op->children.size() == 1 && (op->type == K::LOGICAL_PROJECTION || op->type == K::LOGICAL_FILTER))
-            op = op->children.front().get();
-        if (op->type != K::LOGICAL_GET || !op->children.empty()) return {};
+        }
+        if (!op || !found_aggregate) return {};
         const auto sources = native_fragment_sources(*op);
         if (sources.size() != 1) return {};
         const auto region_input = std::find_if(region.info.inputs.begin(), region.info.inputs.end(),
@@ -3819,7 +3830,7 @@ void NativePlanningSession::validate_partitioned_execution(
             if (gather && gathers_input_rows(*gather, true, node.kind() == P::CompleteAggregate))
                 unavailable(gather_error);
         }
-        if (!state().state_aggregates && node.kind() == P::SingleRegion) {
+        if (node.kind() == P::SingleRegion) {
             if (const auto input = closed_global_source_input(static_cast<const p::SingleRegionNode &>(node))) {
                 const auto gather = first_concentrating_gather(*input);
                 if (gather && gathers_input_rows(*gather, true))

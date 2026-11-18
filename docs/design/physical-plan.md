@@ -294,7 +294,7 @@ SQL 编译在物理属性准备之后、分区与 Stage 生成之前检查具体
 
 固定 Spark v4.0.1 的 [AggUtils.planAggregateWithoutDistinct](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/AggUtils.scala#L126) 和 Doris 3.0.3-rc01 的 [AggregateStrategies.twoPhaseAggregateWithoutDistinct](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/nereids/rules/implementation/AggregateStrategies.java#L1250) 分别以局部聚合缓冲区供最终聚合消费。cspark 保留现有 DuckDB 状态生成和合并，此处新增的是完整输入后备的准入检查。另核对 Spark [DataFrameAggregateSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/DataFrameAggregateSuite.scala#L870) 的空输入 COUNT 断言，未运行上游测试。
 
-关闭状态拆分时，`global_aggregate_finalize` 的单路原生闭合后备也执行此校验。原生会话从实际无分组聚合的输入沿投影和过滤找到扫描代理，再通过已冻结的区域输入映射定位 Prepared PP 上同一端口。只有该端口已证明经 Gather 读取多生产分区的源记录时才拒绝。共享 CTE 等复杂聚合输入需要另外的来源证明。校验读取原生树和物理分区，保留 LIMIT/OFFSET 与最终 CAST 的原有位置。
+无论状态拆分开关如何，`global_aggregate_finalize` 的闭合后备都执行此校验。原生会话沿区域实际消费的无分组聚合链、绑定 CTE 与投影／过滤追踪扫描代理，再通过冻结的映射定位 Prepared PP 上同一端口。链可以包含未展开的空分组集合；检查的是内层聚合实际读取的记录。已证明该端口经 Gather 读取多生产分区的源记录时，Stage 生成前拒绝。通过独立计划完成的局部归约、状态合并与真实单生产分区仍按各自合同处理。
 
 仍需核查的完整输入路径包括其他上游已变成 Single 的 GroupingSets 后备、超出原始行来源证明的普通全局 Window 及其他闭合窗口、超出上述来源证明的全局 Sort，以及其他全局聚合闭合区域和超出上述来源证明的输入。它们可能消费原始记录，不能仅凭其输出形状归为全局收尾。封闭域的标量豁免当前只依赖显式标量算子和常量 Limit，不沿 CTE 或物理输入代理追踪基数。
 

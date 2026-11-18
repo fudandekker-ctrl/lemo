@@ -71,6 +71,33 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
             else:
                 raise AssertionError('consumed final CAST did not report overflow')
 
+    def count_grouping_sets(source, occurrences):
+        sets = ', '.join(['()'] * occurrences)
+        return ('SELECT CAST(SUM(n) AS BIGINT) FROM (SELECT COUNT(*) FILTER (WHERE v % 2 = 0) AS n'
+                + source + f' GROUP BY GROUPING SETS ({sets})) AS counts')
+
+    multi_source = two_partition_values('amount')
+    single_source = ' FROM (SELECT amount AS v FROM business.native_values) AS values_by_partition'
+    body = count_grouping_sets(multi_source, 1025)
+    count_bound.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+    for policy in ([], no_state):
+        explain_native(count_options + policy,
+                       expected_error='closed global aggregate would gather input rows into one task')
+    # The residual 1025-set control exercises Single admission. The wide
+    # SUM checks above cover execution of a single-partition closed aggregate.
+    body = count_grouping_sets(single_source, 1025)
+    count_bound.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+    (root / 'closed-grouping-single-plan.txt').write_text(explain_native(count_options))
+
+    body = count_grouping_sets(multi_source, 2)
+    count_bound.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+    (root / 'expanded-grouping-states-plan.txt').write_text(explain_native(count_options))
+    output = execute_native(root / 'expanded-grouping-states', count_options)
+    result = next(shlex.split(line.split('=', 1)[1])[0] for line in output.splitlines()
+                  if line.startswith('result='))
+    rows = db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()
+    native_advanced_check(body, actual=[[str(value) for value in row] for row in rows])
+
     mixed = 'SELECT count(*) AS n, count(DISTINCT v) AS d, CAST(sum(v) AS BIGINT) AS s'
     mixed_body = mixed + two_partition_values('amount')
     rows, errors, description, _ = client.query(mixed_body)
