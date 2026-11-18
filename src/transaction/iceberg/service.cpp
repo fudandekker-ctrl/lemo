@@ -1505,6 +1505,11 @@ struct Service::Impl : wire::Metadata::CallbackService {
             else
                 require(file.bytes == 0 && file.rows == 0 && file.sha256.empty(),
                         "dispatch registration cannot confirm a file");
+            if (call.attempt_closed && warehouse->remote()) {
+                take(s->close_single_file_attempt(ctx, {file.path, static_cast<int64_t>(file.bytes), file.sha256},
+                                                  call.worker));
+                return response;
+            }
             take(s->record_attempt(ctx,file.path,call.worker,
                                   call.attempt_closed ? static_cast<int64_t>(file.bytes) : -1,file.sha256,call.previous_worker));
             return response;
@@ -2802,7 +2807,9 @@ struct Service::Impl : wire::Metadata::CallbackService {
                     request->file_id()>16384 && request->file_id()<=9007199254740991ULL,
                     "invalid managed upload inode binding");
             const auto &root=request->root();
-            require(warehouse->remote() && root.ends_with("-file-0.parquet"),"invalid partition Attempt root");
+            require(warehouse->remote() && root.ends_with(".parquet") &&
+                    (root.ends_with("-file-0.parquet") || request->path() == root),
+                    "invalid upload Attempt root or file");
             warehouse->check(root);
             warehouse->check(request->path());
             const auto inode=std::to_string(request->file_id());
@@ -2817,7 +2824,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                                                            inode)))return;
                 break;
             }
-            throw MetadataError(MetadataErrorCode::NotFound,"partition upload has no registered intent");
+            throw MetadataError(MetadataErrorCode::NotFound,"upload has no registered intent");
         });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *RegisterAttemptUploads(grpc::CallbackServerContext *context,
@@ -2828,18 +2835,22 @@ struct Service::Impl : wire::Metadata::CallbackService {
                     request->worker().size()<=1024 && request->worker().find('\0')==std::string::npos,
                     "invalid managed upload inventory");
             const auto &root_uri=request->root();
-            require(warehouse->remote() && root_uri.ends_with("-file-0.parquet"),"invalid partition Attempt root");
+            const bool partitioned = root_uri.ends_with("-file-0.parquet");
+            require(warehouse->remote() && root_uri.ends_with(".parquet") &&
+                    (partitioned || request->files_size() == 1), "invalid upload Attempt root or inventory");
             warehouse->check(root_uri);
-            const auto prefix=root_uri.substr(0,root_uri.size()-std::string_view("0.parquet").size());
+            const auto prefix = partitioned ?
+                root_uri.substr(0, root_uri.size() - std::string_view("0.parquet").size()) : std::string{};
             const auto &first=request->files(0);
             std::vector<SqliteStore::Object> files;
             for(int index=0;index<request->files_size();++index) {
                 const auto &file=request->files(index);
-                require(file.path()==prefix+std::to_string(index)+".parquet" &&
+                const auto expected_path = partitioned ? prefix + std::to_string(index) + ".parquet" : root_uri;
+                require(file.path() == expected_path &&
                         file.query()==first.query() && file.stage()==first.stage() && file.task()==first.task() &&
                         file.attempt()==first.attempt() && file.bytes()>0 && file.bytes()<=INT64_MAX &&
                         file.sha256().size()==64 && file.sha256().find_first_not_of("0123456789abcdef")==std::string::npos,
-                        "invalid registered partition file");
+                        "invalid registered upload file");
                 files.push_back({file.path(),static_cast<int64_t>(file.bytes()),file.sha256()});
             }
             std::shared_lock guard(catalog_changes);
@@ -2850,7 +2861,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 if(take(owner.reserve_partition_uploads(root_uri,request->worker(),files)))return;
                 break;
             }
-            throw MetadataError(MetadataErrorCode::NotFound,"partition Attempt has no dispatch registration");
+            throw MetadataError(MetadataErrorCode::NotFound,"upload Attempt has no dispatch registration");
         });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *RecordWriteAttempt(grpc::CallbackServerContext *context,

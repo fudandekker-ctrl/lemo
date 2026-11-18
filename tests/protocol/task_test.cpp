@@ -183,6 +183,21 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
                                 encode_task_spec(decode_task_spec(registered))==registered &&
                                 encode_task_spec(protobuf::from_wire(protobuf::to_wire(intent)))==registered,
                                 "upload registry lost in Task codec");
+                        auto single_upload = intent;
+                        single_upload.table_output->identity_partition_source = 0;
+                        const auto single_wire = encode_task_spec(single_upload);
+                        const auto single_parts = task_text_parts(single_upload);
+                        require(required_task_protocol(single_upload) == 81 &&
+                                !task_protocol_compatible(single_upload, 80) &&
+                                task_protocol_compatible(single_upload, 81), "single-file upload Task capability differs");
+                        require(single_parts.prefix + *single_parts.computation + single_parts.suffix == single_wire &&
+                                encode_task_spec(decode_task_spec(single_wire)) == single_wire &&
+                                encode_task_spec(protobuf::from_wire(protobuf::to_wire(single_upload))) == single_wire,
+                                "single-file upload registry lost in Task codec");
+                        auto old_wrapper = single_wire;
+                        old_wrapper.replace(12, 2, "79");
+                        rejects([&]{decode_task_spec(old_wrapper);});
+                        rejects([&]{decode_task_spec("CSPARK_TASK 80\nordinary_task\n" + single_wire);});
                     }
                 }
             }

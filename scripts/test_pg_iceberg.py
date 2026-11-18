@@ -48,7 +48,8 @@ def main():
     if tpcds_partition:
         os.environ['CSPARK_PG_RPC_TIMEOUT_MS'] = '300000' if tpcds_nightly else '180000'
     overwrite_case = '--pg-partition-overwrite' in sys.argv
-    native_crash = '--native-upload-crash' in sys.argv
+    native_unpartitioned_crash = '--native-unpartitioned-upload-crash' in sys.argv
+    native_crash = '--native-upload-crash' in sys.argv or native_unpartitioned_crash
     worker_restart_proof = '--auto-rewrite-worker-proof' in sys.argv
     auto_rewrite_unsealed = '--auto-rewrite-unsealed' in sys.argv
     auto_before_handoff = '--auto-rewrite-before-handoff' in sys.argv
@@ -68,7 +69,7 @@ def main():
         sys.argv.remove('--webhdfs-read')
     if master_scan and real_hdfs:
         os.environ.setdefault('CSPARK_PG_RPC_TIMEOUT_MS', '5000')
-    binary, deps, module, metadata = map(lambda p: Path(p).resolve(), [a for a in sys.argv[1:] if a not in ('--hdfs', '--real-hdfs', '--sql-ddl-only', '--native-upload-crash', '--pg-partition-overwrite', '--rewrite-files', '--rewrite-partition-files', '--auto-rewrite-case', '--auto-rewrite-unsealed', '--auto-rewrite-before-handoff', '--auto-rewrite-before-begin', '--auto-rewrite-worker-proof', '--tpcds-partition', '--tpcds-nightly-partition')])
+    binary, deps, module, metadata = map(lambda p: Path(p).resolve(), [a for a in sys.argv[1:] if a not in ('--hdfs', '--real-hdfs', '--sql-ddl-only', '--native-upload-crash', '--native-unpartitioned-upload-crash', '--pg-partition-overwrite', '--rewrite-files', '--rewrite-partition-files', '--auto-rewrite-case', '--auto-rewrite-unsealed', '--auto-rewrite-before-handoff', '--auto-rewrite-before-begin', '--auto-rewrite-worker-proof', '--tpcds-partition', '--tpcds-nightly-partition')])
     root = Path(tempfile.mkdtemp(prefix='pg-iceberg-', dir=ROOT / 'runs'))
     sockets = Path(tempfile.mkdtemp(prefix='cspark-ice-', dir='/tmp'))
     frontend, store = root / 'frontend', root / 'store'
@@ -233,7 +234,10 @@ def main():
         bag = Counter([(1, Decimal('12345678901234567890123456789012.123456')),
                        (2, None), (None, Decimal('-0.000001'))])
 
-        if small_case and (not rewrite_case or partition_rewrite):
+        if native_unpartitioned_crash:
+            run([binary, 'metadata-create', endpoint, 'local.default.native_crash', 'create-native-crash', schema])
+            child_env['CSPARK_HDFS_TABLE_WRITE'] = 'native'
+        elif small_case and (not rewrite_case or partition_rewrite):
             from test_iceberg_partition_overwrite_hdfs import create_partitioned_table
             with channel(endpoint) as peer:
                 create_partitioned_table(peer, dict(catalog='local', ns='default', name='native_crash'),
@@ -1488,6 +1492,14 @@ def main():
                 assert time.monotonic() < deadline, 'old inode was not reclaimed'
                 time.sleep(.15)
             assert status(alias) == 404 and status(path) == 404
+            if native_unpartitioned_crash:
+                assert dead.path == dead.root and '-file-' not in path.rsplit('/', 1)[-1]
+                assert database("SELECT done FROM ice_partition_uploads WHERE path=?", (files[0],)) == [(1,)]
+                query('UPDATE business.native_crash SET amount = 0.00 WHERE user_id = 1')
+                assert client.tags == ['UPDATE 1'], client.tags
+                assert query('SELECT count(*) FROM business.native_crash WHERE user_id=1 AND amount=0') == [['1']]
+                assert not any(method == 'PUT' and request.get('user.name') == ['worker-reader']
+                               for method, _, request in fixture.requests), 'Worker fell back to WebHDFS'
             (root / 'result.json').write_text(json.dumps(
                 dict(status='passed', discarded_attempt=dead.root, old_inode=dead.file_id,
                      winner=files[0], snapshot=active.current_snapshot().snapshot_id,

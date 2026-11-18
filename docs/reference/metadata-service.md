@@ -22,7 +22,7 @@ Master 可通过 `--managed-iceberg-scan master --extensions <扩展目录>` 为
 
 `RecordWriteAttempt` 供 Master 的内表写入入口调用。派发登记携带原写请求、规范 URI 和 Worker 注册身份。只有调度器明确收到上一 Worker 未接纳时才可按原身份改派。关闭确认必须匹配登记，并记录大小与摘要。Seal 在同一事务中固定胜者并登记已关闭的落选文件，迟到关闭确认按持久裁决处理。分区表以整个 Attempt 的规范命名空间登记，完整关闭清单在单个事务中确认。Seal 校验文件组与确认清单一致。见[写入交接与恢复](../guides/tables/iceberg.md#pg-写入的持久交接与恢复)。
 
-HDFS 分区 Worker 在上传前调用 `RegisterAttemptUploads`，提交已登记 Attempt 的根 URI、Worker 注册身份和逐文件字节指纹。分布式部署时，Master 配置的元信息 RPC 地址需要对 Worker 可达。登记不确认远端写入，关闭回执仍由原完整清单确认；未知关闭的落选候选进入持久核验流程。
+受管 HDFS 上传通过 `RegisterAttemptUploads` 登记已派发 Attempt 的根 URI、Worker 注册身份和逐文件字节指纹。分区上传可登记多个连续编号的文件，未分区原生上传只能登记与根 URI 相同的单个文件。分布式部署时，Master 配置的元信息 RPC 地址需要对 Worker 可达。原生 CREATE 成功后，Worker 先调用 `BindAttemptUploadInode` 再发送数据。单文件关闭回执在同一事务中核对 inode 绑定和原登记指纹，并将候选交给既有胜负处理。未知关闭的落选候选进入持久核验流程。
 
 ## 内表维护接口
 

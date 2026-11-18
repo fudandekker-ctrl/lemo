@@ -44,6 +44,19 @@ int main() {
         check(required_task_protocol(direct_task)==76 && !task_protocol_compatible(direct_task,75),"old Worker accepted direct write");
         check(decode_task_spec(encode_task_spec(direct_task)).table_output->destination==direct_task.table_output->destination,"Task76 lost destination");
         check(protobuf::from_wire(protobuf::to_wire(direct_task)).table_output->destination==direct_task.table_output->destination,"protobuf lost destination");
+        auto registered = direct;
+        registered.stages.back().table_output->upload_registry = "127.0.0.1:7001";
+        const auto registered_wire = encode_plan(registered, "registered-insert");
+        check(registered_wire.rfind("CSPARK_EXECUTION_PLAN 22\n", 0) == 0,
+              "single-file registered output lost saved-plan version");
+        auto restored = decode_plan(registered_wire, "registered-insert");
+        const auto &restored_stage = restored.stages.back();
+        const auto restored_task = plan_task_spec(restored, restored_stage, restored_stage.tasks.front(),
+            {"registered-insert", restored.result_stage, 0, 0}, root / "registered-task");
+        check(encode_plan(restored, "registered-insert") == registered_wire &&
+              required_task_protocol(restored_task) == 81 &&
+              restored_task.table_output->upload_registry == "127.0.0.1:7001",
+              "single-file upload registry lost in saved-plan roundtrip");
         ResultManifest candidate{direct_task.identity,{{0,root/"direct-task/file.parquet",2,128,0,
             table_candidate_uri(*direct_task.table_output,direct_task.identity),std::string(64,'a')}},true};
         validate_result_layout(direct_task,candidate);

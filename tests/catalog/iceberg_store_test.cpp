@@ -369,6 +369,21 @@ int main(int argc, char **argv) {
         ok(resumed_attempts.record_aborted_object_cleanup("loser",true));
         ok(resumed_attempts.record_attempt(attempt,"loser","worker-a",5,digest));
         check(unwrap(resumed_attempts.pending_aborted_objects()).size()==1,"close replay reset completed cleanup");
+        const CommitContext single{"single-native-attempt","test single upload","owner","default","owner"};
+        SqliteStore single_store(database,"local",single);
+        ok(single_store.Initialize());
+        ok(single_store.begin_write(single));
+        ok(single_store.record_attempt(single,"single-file","worker",-1,""));
+        const SqliteStore::Object single_file{"single-file",4,digest};
+        check(unwrap(single_store.reserve_partition_uploads("single-file","worker",{single_file})),
+              "single-file upload was not registered");
+        check(!single_store.close_single_file_attempt(single,single_file,"worker"),"close accepted without native inode");
+        check(unwrap(single_store.bind_partition_upload_inode("single-file","worker","single-file","18400")),
+              "single-file upload inode not bound");
+        check(!single_store.close_single_file_attempt(single,{"single-file",5,digest},"worker"),
+              "close accepted changed native upload");
+        ok(single_store.close_single_file_attempt(single,single_file,"worker"));
+        ok(single_store.close_single_file_attempt(single,single_file,"worker"));
         const CommitContext multi{"partition-attempt","test partition inventory","owner","default","owner"};
         SqliteStore multi_store(database,"local",multi);
         ok(multi_store.Initialize());

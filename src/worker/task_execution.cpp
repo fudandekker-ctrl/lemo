@@ -182,7 +182,8 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
                 ~UploadStop(){if(executor)executor->set_stop_handler({});}
             } upload_stop{provided_executor};
             try {
-                if(!spec.table_output->upload_registry.empty() && env("CSPARK_HDFS_TABLE_WRITE")=="native") {
+                if (!spec.table_output->upload_registry.empty() &&
+                    (!spec.table_output->identity_partition_source || env("CSPARK_HDFS_TABLE_WRITE") == "native")) {
                     validate_hdfs_uri(file.uri);
                     const auto slash=file.uri.find('/',7);
                     const auto rpc=env("CSPARK_HDFS_RPC_ENDPOINT");

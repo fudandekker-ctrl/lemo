@@ -1,4 +1,5 @@
 #include "cspark/storage/s3_result.hpp"
+#include "cspark/storage/hdfs_writer.hpp"
 #include "cspark/common/rpc_trace.hpp"
 #include "cspark/common/query_trace.h"
 #include <fstream>
@@ -216,7 +217,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         value.previous_incarnation=boot_record.previous_incarnation;
         value.boot_sequence_id=boot_record.sequence_id;
         value.boot_generation=boot_record.generation;
-        value.task_protocol=current_task_protocol; value.remote_protocol=14; value.scan_preparation_protocol=1; value.hash_semantics="duckdb_hash_2_0_0";
+        value.task_protocol=native_hdfs_writer_available() ? current_task_protocol : 80; value.remote_protocol=14; value.scan_preparation_protocol=1; value.hash_semantics="duckdb_hash_2_0_0";
         value.slots=resources->slots_locked(); value.threads=resources->status_locked().effective.threads;
         value.memory_bytes=resources->status_locked().effective.memory_bytes;
         for (const auto &item:attempts.active_locked()) value.active_attempts.push_back(item.first);

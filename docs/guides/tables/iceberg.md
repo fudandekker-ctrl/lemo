@@ -186,6 +186,8 @@ TM 的 HDFS 身份须能在 warehouse 前缀直接创建并读回 `.cspark-gc-na
 
 Worker 配置同一 HDFS namespace 和所需写入身份，直接 CREATE 表的候选数据文件，也直接读取计划中的规范 `hdfs://` 文件。Master 无需数据路径可见性；TM 仅读取状态和 footer 并发布格式元信息。TM 的 `warehouse-cache` 只暂存原生库所需的 metadata/Avro，不为提交暂存完整 Parquet；缓存路径不会写入标准元信息。
 
+未分区内表的原生 HDFS 写入在 Master 设置 `CSPARK_HDFS_TABLE_WRITE=native`，且至少有一个带原生 writer 的 Task 81 Worker。Worker 使用同一 warehouse 的 `CSPARK_HDFS_RPC_ENDPOINT`。分区表沿用 Worker 侧的 `CSPARK_HDFS_TABLE_WRITE=native` 设置。升级顺序见 [Task 协议](../../reference/protocols/task.md#协议对象和版本)。
+
 Worker CREATE 不覆盖且不自动重发；成功关闭后才上报候选描述。响应未知的 Attempt 不提供可选描述，后续 Attempt 使用另一条路径，未知对象不会被认领或自动删除。TM 的封存事务按精确 URI 标记胜者与落选者，并将已关闭的落选对象登记到持久回收队列。封存后迟到的关闭确认也可入队。明确放弃的操作仍可用 reclaim；已提交操作不得放弃。WebHDFS 状态解析目前限制整数在 2^53−1 内，超出明确拒绝。
 
 机制依据为固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 FileIO/InputFile/OutputFile 和关闭错误传播，以及 Iceberg 1.10.0 `HadoopOutputFile.create` 的不覆盖语义与 `TestHadoopFileIO` 的存在性/删除合同；原生路径通过 Hadoop SDK 读取文件状态、块位置和关闭状态，并通过现有原生 writer 执行独占 CREATE。WebHDFS 兼容路径沿用 Hadoop 3.4.2 CREATE 的两阶段重定向和非递归删除。未引入生产 JVM、libhdfs 或另一套 Parquet/Avro 编码器；未运行上游测试。

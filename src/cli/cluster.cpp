@@ -965,8 +965,11 @@ bool run_cluster_cli(int argc,char **argv) {
                     for(auto &stage:plan.stages)if(stage.table_output) {
                         stage.table_output->destination=base.location + "/data/" + operation;
                         stage.table_output->identity_partition_source=partition_source;
-                        if(partition_source && base.location.rfind("hdfs://",0)==0)
-                            stage.table_output->upload_registry=catalog_endpoint->str();
+                        const auto *table_write_backend = std::getenv("CSPARK_HDFS_TABLE_WRITE");
+                        const bool native_table_write = table_write_backend &&
+                            std::string_view(table_write_backend) == "native";
+                        if ((partition_source || native_table_write) && base.location.rfind("hdfs://", 0) == 0)
+                            stage.table_output->upload_registry = catalog_endpoint->str();
                     }
                     check_cancelled();
                     return cspark::PreparedClusterWrite{std::move(plan),

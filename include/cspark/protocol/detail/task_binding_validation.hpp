@@ -71,7 +71,7 @@ template<class Binding, class Require> void validate(const NativeTaskFragment &c
     if(spec.table_output) {
         const auto &table=*spec.table_output;validate_schema(table.schema);
         if(!table.upload_registry.empty())
-            require(table.identity_partition_source && table.destination.rfind("hdfs://",0)==0 &&
+            require(table.destination.rfind("hdfs://",0)==0 &&
                     table.upload_registry.size()<=1024 && table.upload_registry.find('\0')==std::string::npos,
                     "invalid managed upload registry");
         if(table.identity_partition_source)
