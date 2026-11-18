@@ -149,7 +149,7 @@ resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `-
 | `pg_native_query_scopes` | `native-query-scopes` / `pg_native_query_scopes.py` | 派生作用域、DISTINCT/UNION 行袋与局部排序、共享 CTE、投影裁剪、需求错误和缓存撤权 |
 | `pg_native_query_set_operations` | `native-query-set-operations` / `pg_native_query_set_operations.py` | INTERSECT/EXCEPT DISTINCT/ALL、完整元组/重复次数、NULL/空域、嵌套消费者、排序与参数重绑定 |
 | `pg_native_query_windows` | `native-query-windows` / `pg_native_query_windows.py` | 排名/聚合窗、ROWS/GROUPS/帧排除、动态边界、过滤/排序消费者、参数/关系 ACL |
-| `pg_native_query_window_values` | `native-query-window-values` / `pg_native_query_window_values.py` | LAG/LEAD/FIRST/LAST/NTH/NTILE、FILTER/统计窗口、默认/动态控制、消费者、参数、Describe/Portal/函数 ACL。动态 NTILE 对照多分区原始行后备拒绝、Range 和真实单分区结果 |
+| `pg_native_query_window_values` | `native-query-window-values` / `pg_native_query_window_values.py` | LAG/LEAD/FIRST/LAST/NTH/NTILE、FILTER/统计窗口、默认/动态控制、消费者、参数、Describe/Portal/函数 ACL。动态 NTILE 对照多分区原始行后备拒绝、Range、真实单分区和已归约 CTE 输入，并核验窗口位于物化 CTE 内和读取外部共享 CTE 的两条路径 |
 | `pg_native_query_range` | `native-query-range` / `pg_native_query_range.py` | 数值与日历 RANGE、无约束 NUMERIC cast、负 offset/空需求、精度/interval 参数重绑定、Describe/Portal/ACL |
 | `pg_native_query_aggregates` | `native-query-aggregates` / `pg_native_query_aggregates.py` | DISTINCT/FILTER/统计聚合描述、NULL/空输入、消费者、参数和原函数 ACL |
 | `pg_native_query_grouping_sets` | `native-query-grouping-sets` / `pg_native_query_grouping_sets.py` | GROUPING SETS/ROLLUP/CUBE、重复集合/NULL provenance、GROUPING 类型、参数/Portal/ACL |

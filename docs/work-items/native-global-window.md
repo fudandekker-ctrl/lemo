@@ -99,7 +99,11 @@ Spark **v4.0.1** 官方源文件：
 
 ## 有限消费窗口的物理校验
 
-普通无分区键窗口仍声明完整输入域。有限消费者下，能证明合法的 Range、前缀或状态分解继续由原有构造器选择。原生规划会话用已有的求值需求识别保留的普通 Window，并从单输入或多输入 ClosedEvaluation 的原生体识别 LIMIT 下的全局窗口。分区确定后，仅在已识别的完整执行路径会把多个物理生产分区的原始行送入同一个 Task 时拒绝。来源证明沿 Scan、行局部 Projection/Filter 和 UNION ALL，连续窗口保留输入行域。混合 UNION ALL 按 RDD 的拼接或对齐方式核对源分区下界，常量分支和已局部归约的输入不增加原始行分区证据。Stage 编译继续接收已选并校验的物理计划，Worker 的 DuckDB 原生窗口、求值和内存职责沿用既有接口。
+普通无分区键窗口仍声明完整输入域。有限消费者下，能证明合法的 Range、前缀或状态分解继续由原有构造器选择。原生规划会话用已有的求值需求识别保留的普通 Window，并从单输入或多输入 ClosedEvaluation 的原生体识别 LIMIT 下的全局窗口。分区确定后，仅在已识别的完整执行路径会把多个物理生产分区的原始行送入同一个 Task 时拒绝。来源证明沿 Scan、行局部 Projection/Filter 和 UNION ALL，连续窗口保留输入行域。混合 UNION ALL 按 RDD 的拼接或对齐方式核对源分区下界，常量分支和已局部归约的输入不增加原始行分区证据。
+
+对于闭合区域内的 `MATERIALIZED CTE`，从有限消费者沿绑定的 `LogicalCTERef` 进入其可见的生产者。窗口子树中实际使用的输入代理映射到 Prepared PP 的对应端口。原始行证明可穿过只转发原分区的 `SharedRead` 和 `SharedBoundary`，同一物化生产者被多次读取时只计算一次分区来源，遇到聚合等归约算子停止。DuckDB v2.0.0 的 `bind_cte_node.cpp` 和 `test_materialized_cte.test` 提供绑定身份、作用域和有限消费对照。
+
+Stage 编译继续接收已选并校验的物理计划，Worker 的 DuckDB 原生窗口、求值和内存职责沿用既有接口。
 
 Spark v4.0.1 的 [WindowExecBase](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExecBase.scala#L32) 与 Doris 3.0.3-rc01 的 [LogicalWindowToPhysicalWindow](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/nereids/rules/implementation/LogicalWindowToPhysicalWindow.java#L138) 分别以 AllTuples 或 Gather 声明无分区键窗口的完整输入。Spark 的 [InferWindowGroupLimit](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/InferWindowGroupLimit.scala#L48) 排除依赖总行数的窗口，SPARK-45543 测试覆盖同一节点包含完整帧函数的反例。Doris 的 [LogicalWindow](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/nereids/trees/plans/logical/LogicalWindow.java#L185) 限定 PartitionTopN 的函数与帧，[回归用例](https://github.com/apache/doris/blob/3.0.3-rc01/regression-test/suites/query_p0/sql_functions/window_functions/test_partition_topn.groovy#L59) 验证按分区的 row_number 条件。cspark 采用输入分布合同及单独的优化准入。对于无法使用既有分布式路径的有限消费形状，cspark 在已证明会集中多分区原始行时返回规划错误，上游普通窗口会执行完整域计划。cspark 也对普通无分区键的 Window 后备执行 [Stage 前校验](../design/physical-plan.md#stage-生成前的单任务检查)，沿已识别的单输入链证明实际多生产分区的 Gather 集中原始行时拒绝。一个目标桶仍可能接收多个生产分区。
 

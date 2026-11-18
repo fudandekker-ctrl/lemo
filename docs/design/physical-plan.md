@@ -278,7 +278,7 @@ SQL 编译在物理属性准备之后、分区与 Stage 生成之前检查具体
 
 空输入、全局归约收尾、结果收集以及范围边界、排名和 OFFSET 的控制状态可以使用单任务。Gather 也用于已有广播合同。Hash 路由合同只需生成一个物理桶时仍可执行，因此校验不读取 Task 数及计划文本。
 
-分区推导后，SQL 编译检查原生 GroupingSets 后备节点的直接 Gather 输入、受支持的单输入上游链中的原始行 Gather，以及直接上游闭合窗口前对多分区源数据的 Gather。该检查独立于可选展开规则，具体边界见[分布式 GroupingSets](../reference/optimizer-framework.md#分布式-grouping-sets-与-in-表达式)。 同一分区校验入口还检查有限消费的全局窗口后备。原生规划会话提供消费域及闭合体的语义证据，Prepared PP 和 RDD 提供 Gather 以及实际生产分区证据。两类证据共同确定是否在 Stage 生成前拒绝，见[有限消费窗口的物理校验](../work-items/native-global-window.md#有限消费窗口的物理校验)。
+分区推导后，SQL 编译检查原生 GroupingSets 后备节点的直接 Gather 输入、受支持的单输入上游链中的原始行 Gather，以及直接上游闭合窗口前对多分区源数据的 Gather。该检查独立于可选展开规则，具体边界见[分布式 GroupingSets](../reference/optimizer-framework.md#分布式-grouping-sets-与-in-表达式)。 同一分区校验入口还检查有限消费的全局窗口后备。原生规划会话提供消费域及闭合体的语义证据。闭合窗口沿绑定的 CTE 找到实际读取的端口，再由 Prepared PP 和 RDD 核对 Gather、共享 CTE 的生产者和实际分区。两类证据共同确定是否在 Stage 生成前拒绝，见[有限消费窗口的物理校验](../work-items/native-global-window.md#有限消费窗口的物理校验)。
 
 完整全局 Sort 复用同一分区校验入口。对于扫描、局部计算和 UNION ALL 组成的原始行输入，若在已识别的单输入链中发现 Gather 正把多个实际生产分区集中到一个完整排序域，Stage 生成前报能力错误。目标桶数为 1 本身不证明源是单分区。实际单生产分区仍可排序，Range 的样本 Gather 继续服务于边界计算。
 

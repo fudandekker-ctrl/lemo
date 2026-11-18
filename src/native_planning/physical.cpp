@@ -3590,9 +3590,14 @@ void NativePlanningSession::validate_partitioned_execution(
     // A capped lower bound in the selected partition domain. An aligned
     // Union can overlay branches, while concatenated Union allocates disjoint
     // partition IDs. Non-source branches contribute no evidence.
-    std::map<p::OutputRef, size_t> source_partition_bounds;
-    const auto source_partitions = [&](const auto &self, p::OutputRef ref) -> size_t {
-        const auto cached = source_partition_bounds.find(ref);
+    const auto forwards_source_partitions = [](P kind, bool follow_shared) {
+        return kind == P::PartitionLocal ||
+            (follow_shared && (kind == P::SharedRead || kind == P::SharedBoundary));
+    };
+    std::map<std::pair<p::OutputRef, bool>, size_t> source_partition_bounds;
+    const auto source_partitions = [&](const auto &self, p::OutputRef ref, bool follow_shared) -> size_t {
+        const auto key = std::make_pair(ref, follow_shared);
+        const auto cached = source_partition_bounds.find(key);
         if (cached != source_partition_bounds.end()) return cached->second;
         const auto &node = plan.node(ref.node);
         size_t count = 0;
@@ -3603,22 +3608,24 @@ void NativePlanningSession::validate_partitioned_execution(
             const bool known_empty = estimate != plan.estimates().end() && estimate->second.rows == 0;
             if (!plan.sources().at(source).empty && !known_empty)
                 count = partitioned.output(ref).partitions.size();
-        } else if (node.kind() == P::PartitionLocal) {
-            count = self(self, node.inputs().front().producer);
+        } else if (forwards_source_partitions(node.kind(), follow_shared)) {
+            count = self(self, node.inputs().front().producer, follow_shared);
         } else if (node.kind() == P::UnionAll) {
             const bool concatenated = partitioned.output(ref).concatenated_inputs;
             for (const auto &branch : node.inputs()) {
-                const auto child = self(self, branch.producer);
+                const auto child = self(self, branch.producer, follow_shared);
                 count = concatenated ? count + child : std::max(count, child);
                 if (count >= 2) break;
             }
         }
-        return source_partition_bounds.emplace(ref, std::min<size_t>(2, count)).first->second;
+        return source_partition_bounds.emplace(key, std::min<size_t>(2, count)).first->second;
     };
-    const auto concentrates_source_rows = [&](const p::PhysicalNode &consumer) {
+    const auto concentrates_source_rows = [&](const p::PhysicalNode &consumer,
+                                              const std::set<uint32_t> *window_ports = nullptr) {
         std::set<p::OutputRef> producers;
         size_t partitions = 0;
         for (const auto &edge : consumer.inputs()) {
+            if (window_ports && !window_ports->count(edge.port)) continue;
             auto ref = edge.producer;
             const auto *input = &plan.node(ref.node);
             if (input->kind() == P::Sort &&
@@ -3628,37 +3635,92 @@ void NativePlanningSession::validate_partitioned_execution(
             }
             if (is_gather(*input)) ref = input->inputs().front().producer;
             const auto &columns = plan.output(ref).columns;
-            if (std::none_of(columns.begin(), columns.end(), is_state) && producers.insert(ref).second)
-                partitions += source_partitions(source_partitions, ref);
+            auto producer = ref;
+            if (window_ports) {
+                // Two ports can read the same materialized occurrence. Its
+                // forwarding nodes do not create another producer partition.
+                for (;;) {
+                    const auto &forward = plan.node(producer.node);
+                    if (!forwards_source_partitions(forward.kind(), true)) break;
+                    producer = forward.inputs().front().producer;
+                }
+            }
+            if (std::none_of(columns.begin(), columns.end(), is_state) && producers.insert(producer).second)
+                partitions += source_partitions(source_partitions, producer, window_ports != nullptr);
             if (partitions > 1) return true;
         }
         return false;
     };
-    const auto native_source_rows = [](const auto &self, const d::LogicalOperator &op) -> bool {
-        if (op.type == K::LOGICAL_GET || op.type == K::LOGICAL_DUMMY_SCAN || op.type == K::LOGICAL_EMPTY_RESULT)
-            return op.children.empty();
-        if (op.type == K::LOGICAL_UNION && op.Cast<d::LogicalSetOperation>().setop_all)
-            return std::all_of(op.children.begin(), op.children.end(), [&](const auto &child) {
-                return self(self, *child);
-            });
-        return (op.type == K::LOGICAL_PROJECTION || op.type == K::LOGICAL_FILTER ||
-                op.type == K::LOGICAL_ORDER_BY || op.type == K::LOGICAL_WINDOW ||
-                op.type == K::LOGICAL_EXPRESSION_GET) &&
-            op.children.size() == 1 && self(self, *op.children.front());
+    // A materialized CTE outputs its continuation. A bound read enters
+    // that owner's producer in its outer scope, where the owner is not visible.
+    using CteScope = std::vector<d::LogicalOperator *>;
+    const auto cte_input = [](d::LogicalOperator &op, CteScope &scope) -> d::LogicalOperator * {
+        if (op.type == K::LOGICAL_MATERIALIZED_CTE) {
+            if (op.children.size() != 2 ||
+                !op.Cast<d::LogicalMaterializedCTE>().correlated_columns.empty()) return nullptr;
+            scope.push_back(&op);
+            return op.children[1].get();
+        }
+        const auto &ref = op.Cast<d::LogicalCTERef>();
+        if (ref.is_recurring || ref.correlated_columns) return nullptr;
+        while (!scope.empty()) {
+            auto &owner = *scope.back();
+            scope.pop_back();
+            if (owner.Cast<d::LogicalMaterializedCTE>().table_index == ref.cte_index)
+                return owner.children[0].get();
+        }
+        return nullptr;
     };
-    const auto closed_window = [&](const p::PhysicalNode &node, bool require_finite) {
+    const auto closed_window_concentrates = [&](const p::PhysicalNode &node, bool require_finite) {
         if (node.kind() != P::SingleRegion) return false;
-        const auto &region = static_cast<const p::SingleRegionNode &>(node).parameters();
-        if (require_finite && region.reason != p::SingleRegionReason::ClosedEvaluation) return false;
-        const auto *op = state().get(region.computation).plan.root.get();
+        const auto &spec = static_cast<const p::SingleRegionNode &>(node).parameters();
+        if (require_finite && spec.reason != p::SingleRegionReason::ClosedEvaluation) return false;
+        const auto &region = state().get(spec.computation);
+        std::set<uint32_t> ports;
+        std::set<const d::LogicalOperator *> visited;
+        const auto collect_ports = [&](const auto &self, d::LogicalOperator &op, CteScope scope) -> bool {
+            // A shared native producer can be reached by multiple bound reads.
+            if (!visited.insert(&op).second) return true;
+            if (op.type == K::LOGICAL_MATERIALIZED_CTE || op.type == K::LOGICAL_CTE_REF) {
+                auto *input = cte_input(op, scope);
+                return input && self(self, *input, std::move(scope));
+            }
+            if (op.type == K::LOGICAL_GET && op.children.empty()) {
+                const auto sources = native_fragment_sources(op);
+                if (sources.size() != 1) return false;
+                const auto mapped = std::find_if(region.info.inputs.begin(), region.info.inputs.end(),
+                    [&](const NativeRegionInput &input) { return input.proxy.port == sources.front().port; });
+                if (mapped == region.info.inputs.end()) return false;
+                ports.insert(mapped->port);
+                return true;
+            }
+            if (op.type == K::LOGICAL_DUMMY_SCAN || op.type == K::LOGICAL_EMPTY_RESULT)
+                return op.children.empty();
+            if (op.type == K::LOGICAL_UNION && op.Cast<d::LogicalSetOperation>().setop_all)
+                return std::all_of(op.children.begin(), op.children.end(), [&](const auto &child) {
+                    return self(self, *child, scope);
+                });
+            return (op.type == K::LOGICAL_PROJECTION || op.type == K::LOGICAL_FILTER ||
+                    op.type == K::LOGICAL_ORDER_BY || op.type == K::LOGICAL_WINDOW ||
+                    op.type == K::LOGICAL_EXPRESSION_GET) &&
+                op.children.size() == 1 && self(self, *op.children.front(), std::move(scope));
+        };
+        CteScope scope;
         bool finite = false;
-        while (op->children.size() == 1) {
+        auto *op = region.plan.root.get();
+        while (op) {
+            if (op->type == K::LOGICAL_MATERIALIZED_CTE || op->type == K::LOGICAL_CTE_REF) {
+                op = cte_input(*op, scope);
+                continue;
+            }
+            if (op->children.size() != 1) break;
             switch (op->type) {
             case K::LOGICAL_WINDOW:
                 return (!require_finite || finite) &&
                     std::all_of(op->expressions.begin(), op->expressions.end(), [](const auto &expression) {
                         return expression->template Cast<d::BoundWindowExpression>().Partitions().empty();
-                    }) && native_source_rows(native_source_rows, *op->children.front());
+                    }) && collect_ports(collect_ports, *op->children.front(), std::move(scope)) &&
+                    concentrates_source_rows(node, &ports);
             case K::LOGICAL_PROJECTION:
             case K::LOGICAL_FILTER:
             case K::LOGICAL_ORDER_BY:
@@ -3704,7 +3766,7 @@ void NativePlanningSession::validate_partitioned_execution(
     const auto gathers_input_rows = [&](p::OutputRef gather, bool require_source_proof) {
         const auto producer = plan.node(gather.node).inputs().front().producer;
         const auto &columns = plan.output(producer).columns;
-        return (!require_source_proof || source_partitions(source_partitions, producer) > 1) &&
+        return (!require_source_proof || source_partitions(source_partitions, producer, false) > 1) &&
             std::none_of(columns.begin(), columns.end(), is_state);
     };
 
@@ -3754,15 +3816,15 @@ void NativePlanningSession::validate_partitioned_execution(
             }
         }
         const auto &input = plan.node(direct_input.node);
-        if (closed_window(input, false) && concentrates_source_rows(input))
+        if (closed_window_concentrates(input, false))
             unavailable("GROUPING SETS has no safe distributed plan: upstream window would gather input rows into one task");
     }
     // Keep required complete domains, but reject a fallback that would
     // concentrate source rows instead of using a proven decomposition.
     for (const auto &entry : plan.nodes()) {
         const auto &node = *entry.second;
-        if ((state().finite_global_windows.count(node.id()) || closed_window(node, true)) &&
-            concentrates_source_rows(node))
+        if ((state().finite_global_windows.count(node.id()) && concentrates_source_rows(node)) ||
+            closed_window_concentrates(node, true))
             unavailable("global window has no safe distributed plan: finite consumption would gather input rows into one task");
         const char *gather_error = nullptr;
         if (node.kind() == P::Sort &&

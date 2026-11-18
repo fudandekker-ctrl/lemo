@@ -385,6 +385,12 @@ def main():
             master_args[master_args.index('items='+str(typed))]='items='+str(parts[0])
             for part in parts[1:]:master_args.extend(['--shared-table','items='+str(part)])
 
+        if args.case == 'native-query-window-values':
+            for partition in range(2):
+                part = root / f'window-cte-{partition}.parquet'
+                db.execute('COPY (SELECT * FROM read_parquet(' + literal(typed) + ') WHERE id%2=' +
+                           str(partition) + ') TO ' + literal(part) + ' (FORMAT PARQUET)')
+                master_args.extend(['--shared-table', 'window_cte_split=' + str(part)])
         master_args.extend(['--shared-table','floating='+str(floating_file),'--shared-table','small_numbers='+str(small_file),'--shared-table','real_numbers='+str(real_file),'--shared-table','date_values='+str(dates_file),'--shared-table','date_infinite='+str(date_inf_file)])
         for name,path in statistics_tables:master_args.extend(['--shared-table',name+'='+str(path)])
         for name,path in optimizer_tables:master_args.extend(['--shared-table',name+'='+str(path)])
@@ -498,6 +504,8 @@ def main():
             return output
         run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','orders','--source','orders'])
         bind_test_source(sockets/'.s.PGSQL.55439', 'items', 'items')
+        if args.case == 'native-query-window-values':
+            bind_test_source(sockets/'.s.PGSQL.55439', 'window_cte_split', 'window_cte_split')
         bind_test_source(sockets/'.s.PGSQL.55439', 'money', 'money')
         for name in extra_tables+['money_overflow','floating','small_numbers','real_numbers','date_values','date_infinite']+list(using_files):
             bind_test_source(sockets/'.s.PGSQL.55439', name, name)
@@ -2523,7 +2531,7 @@ print(json.dumps(result))
                 run_window_values(assert_composition=assert_composition, client=client, db=db,
                                   distributed_explain=distributed_explain, execute_native=execute_native,
                                   explain_native=explain_native, literal=literal, native_advanced_check=native_advanced_check,
-                                  native_files=native_files, query=query, root=root)
+                                  native_files=native_files, query=query, root=root, window_source_file=typed)
             elif args.case=='native-query-range':
                 from pg_native_query_range import run_range
                 run_range(assert_composition=assert_composition, client=client, literal=literal, native_advanced_check=native_advanced_check, native_expected=native_expected, native_files=native_files, native_oracle=native_oracle, query=query, root=root)

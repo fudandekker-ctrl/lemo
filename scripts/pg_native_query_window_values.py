@@ -4,7 +4,7 @@ import struct
 from test_pg_custom_scan import packet
 
 def run_window_values(*, assert_composition, client, db, distributed_explain, execute_native,
-                      explain_native, literal, native_advanced_check, native_files, query, root):
+                      explain_native, literal, native_advanced_check, native_files, query, root, window_source_file):
     single_source = 'SELECT user_id,amount,0 AS branch FROM business.native_values'
     two_sources = single_source + ' UNION ALL SELECT user_id,amount,1 AS branch FROM business.native_values'
     constant_branch = ' UNION ALL SELECT 42::BIGINT,0::BIGINT,2'
@@ -61,6 +61,37 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
         oracle = body.replace('business.native_values', 'read_parquet(' + literal(native_files['native_values']) + ')')
         expected = db.execute(oracle).fetchall()
         assert sorted(actual, key=repr) == sorted(expected, key=repr), (label, actual, expected)
+
+    cte_window = ('SELECT user_id,amount,ntile(CAST(COALESCE(abs(user_id),1)+1 AS INTEGER)) '
+                  'OVER (ORDER BY user_id,amount) AS n FROM ')
+    split_rows = 'SELECT id::BIGINT AS user_id,amount FROM business.window_cte_split'
+    single_rows = split_rows.replace('window_cte_split', 'items')
+    counts = 'SELECT count(*) AS user_id,count(amount) AS amount FROM business.window_cte_split'
+    from_cte = 'WITH r AS MATERIALIZED ({}) '
+    window_cte = 'w AS MATERIALIZED (' + cte_window
+    closed_split = 'WITH ' + window_cte + '(' + split_rows + ') s) SELECT * FROM w'
+    shared_split = from_cte.format(split_rows) + cte_window + 'r'
+    closed_single = 'WITH ' + window_cte + '(' + single_rows + ') s) SELECT * FROM w'
+    shared_reduced = from_cte.format(counts).rstrip() + ', ' + window_cte + 'r) SELECT * FROM w'
+    shared_twice = (from_cte.format(single_rows).rstrip() + ', ' + window_cte +
+                    '(SELECT * FROM r UNION ALL SELECT * FROM r) s) SELECT * FROM w')
+    cte_options = options + ['2']
+    for body in (closed_split, shared_split):
+        wire.write_text(query('SELECT cspark_compile(' + literal(body + ' LIMIT 1') + ')')[0][0])
+        explain_native(cte_options, expected_error='finite consumption would gather input rows into one task')
+    for label, body in [('closed-window-cte-single', closed_single), ('closed-window-cte-reduced', shared_reduced),
+                        ('closed-window-cte-shared-twice', shared_twice)]:
+        wire.write_text(query('SELECT cspark_compile(' + literal(body + ' LIMIT 1') + ')')[0][0])
+        plan = explain_native(cte_options)
+        (root / (label + '-plan.txt')).write_text(plan)
+        output = execute_native(root / label, cte_options)
+        result = next(shlex.split(line.split('=', 1)[1])[0] for line in output.splitlines()
+                      if line.startswith('result='))
+        actual = db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()
+        source = 'read_parquet(' + literal(window_source_file) + ')'
+        oracle = body.replace('business.window_cte_split', source).replace('business.items', source)
+        expected = db.execute(oracle).fetchall()
+        assert len(actual) == 1 and actual[0] in expected, (label, actual, expected)
 
     query('CREATE ROLE native_window_reader; GRANT USAGE ON SCHEMA business TO native_window_reader')
     # Native window values follow pinned DuckDB evaluation, including
