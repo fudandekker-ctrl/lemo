@@ -488,7 +488,8 @@ std::optional<int64_t> file_partition_value(const ice::DataFile &file) {
     return key ? std::optional<int64_t>(*key) : std::nullopt;
 }
 bool identity_partition_type(TypeKind kind) {
-    return kind == TypeKind::BigInt || kind == TypeKind::Integer || kind == TypeKind::Date || kind == TypeKind::Varchar;
+    return kind == TypeKind::BigInt || kind == TypeKind::Integer || kind == TypeKind::Date ||
+        kind == TypeKind::Varchar || kind == TypeKind::Boolean || kind == TypeKind::Decimal;
 }
 bool rewrite_partition_matches(const ice::DataFile &file, const ice::PartitionSpec &spec,
     const std::optional<int64_t> &partition) {
@@ -516,13 +517,39 @@ uint32_t partition_source(const ice::PartitionSpec &spec, const Schema &schema) 
         return field.id == static_cast<uint32_t>(source_id);
     });
     require(source_id > 0 && source != schema.end() && identity_partition_type(source->type.kind),
-            "managed identity partition source must be BIGINT, INTEGER, DATE, or TEXT");
+            "unsupported managed identity partition source type");
     return source->id;
 }
 bool bigint_partition(uint32_t source, const Schema &schema) {
     return std::any_of(schema.begin(), schema.end(), [&](const auto &field) {
         return field.id == source && field.type.kind == TypeKind::BigInt;
     });
+}
+std::pair<ice::int128_t, ice::int128_t> decimal_bounds(const ::parquet::Statistics &stats,
+                                                    const ::parquet::ColumnDescriptor &column) {
+    switch (column.physical_type()) {
+    case ::parquet::Type::INT32: {
+        const auto &values = static_cast<const ::parquet::Int32Statistics &>(stats);
+        return {values.min(), values.max()};
+    }
+    case ::parquet::Type::INT64: {
+        const auto &values = static_cast<const ::parquet::Int64Statistics &>(stats);
+        return {values.min(), values.max()};
+    }
+    case ::parquet::Type::FIXED_LEN_BYTE_ARRAY: {
+        const auto &values = static_cast<const ::parquet::FLBAStatistics &>(stats);
+        return {take(ice::Decimal::FromBigEndian(values.min().ptr, column.type_length())).value(),
+                take(ice::Decimal::FromBigEndian(values.max().ptr, column.type_length())).value()};
+    }
+    case ::parquet::Type::BYTE_ARRAY: {
+        const auto &values = static_cast<const ::parquet::ByteArrayStatistics &>(stats);
+        require(values.min().len <= 16 && values.max().len <= 16, "invalid DECIMAL partition bounds length");
+        return {take(ice::Decimal::FromBigEndian(values.min().ptr, values.min().len)).value(),
+                take(ice::Decimal::FromBigEndian(values.max().ptr, values.max().len)).value()};
+    }
+    default:
+        throw MetadataError(MetadataErrorCode::Validation, "invalid DECIMAL partition statistics type");
+    }
 }
 std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, const MetadataFile &f,
                                                 const Schema &schema, const ice::PartitionSpec &spec,
@@ -621,13 +648,18 @@ std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, const Meta
         const bool int32_partition = partition_id == field.id && field.type.kind == TypeKind::Integer;
         const bool text_partition = partition_id == field.id && field.type.kind == TypeKind::Varchar;
         std::optional<std::string> text_value;
-        bool complete_bounds = field.type.kind == TypeKind::BigInt || date_partition || int32_partition;
-        const auto literal = [date_partition, int32_partition](int64_t value) {
+        const bool boolean_partition = partition_id == field.id && field.type.kind == TypeKind::Boolean;
+        const bool decimal_partition = partition_id == field.id && field.type.kind == TypeKind::Decimal;
+        bool complete_bounds = field.type.kind == TypeKind::BigInt || date_partition || int32_partition ||
+            boolean_partition || decimal_partition;
+        const auto literal = [&](ice::int128_t value) {
             if (date_partition) return ice::Literal::Date(static_cast<int32_t>(value));
             if (int32_partition) return ice::Literal::Int(static_cast<int32_t>(value));
-            return ice::Literal::Long(value);
+            if (boolean_partition) return ice::Literal::Boolean(value != 0);
+            if (decimal_partition) return ice::Literal::Decimal(value, field.type.precision, field.type.scale);
+            return ice::Literal::Long(static_cast<int64_t>(value));
         };
-        std::optional<int64_t> lower, upper;
+        std::optional<ice::int128_t> lower, upper;
         for (int g = 0; g < md->num_row_groups(); ++g) {
             auto row_group = md->RowGroup(g);
             auto chunk = row_group->ColumnChunk(i);
@@ -667,8 +699,17 @@ std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, const Meta
                 complete_bounds = false;
                 continue;
             }
-            int64_t min_value, max_value;
-            if (date_partition || int32_partition) {
+            ice::int128_t min_value, max_value;
+            if (decimal_partition) {
+                std::tie(min_value, max_value) = decimal_bounds(*stats, *col);
+                require(ice::Decimal(min_value).FitsInPrecision(field.type.precision) &&
+                        ice::Decimal(max_value).FitsInPrecision(field.type.precision),
+                        "DECIMAL partition bounds exceed declared precision");
+            } else if (boolean_partition) {
+                const auto &boolean = static_cast<const ::parquet::BoolStatistics &>(*stats);
+                min_value = boolean.min();
+                max_value = boolean.max();
+            } else if (date_partition || int32_partition) {
                 const auto &integer = static_cast<const ::parquet::Int32Statistics &>(*stats);
                 min_value = integer.min();
                 max_value = integer.max();
@@ -2042,7 +2083,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             return column.id == source;
         });
         require(field != schema.end() && identity_partition_type(field->type.kind),
-                "identity partition source must be a BIGINT, INTEGER, DATE, or TEXT field");
+                "unsupported identity partition source type");
         return take(ice::PartitionSpec::Make(*ice_schema(schema),ice::PartitionSpec::kInitialSpecId,
             {ice::PartitionField(static_cast<int32_t>(source),ice::PartitionSpec::kLegacyPartitionDataIdStart,
                                  field->name,ice::Transform::Identity())},false));

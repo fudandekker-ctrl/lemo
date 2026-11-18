@@ -17,7 +17,7 @@ Catalog/TM 是独立 C++23 进程 `cspark-metadata`。现有 frontend、master�
 
 标量边界为 BIGINT、INTEGER、BOOLEAN、VARCHAR、DATE、DECIMAL（精度不超过 38）；其他标量、嵌套类型、MERGE、一般条件覆盖、除新增顶层可空列之外的 Schema 演进、跨表/多语句业务事务不开放。PG 支持受限自动提交 INSERT SELECT、显式分区覆盖及下文限定范围内的 COW DELETE 和 COW UPDATE。全表覆盖通过元信息事务 API。旧自有格式的其他类型能力不因本路径开放而改变。
 
-受管 SQL 建表可用 `WITH (cspark_partition_by = '列名')` 按一个 BIGINT、INTEGER、DATE 或 TEXT 列的原值分区。这些类型都支持追加，分区规格固定在创建时。Master 规划模式支持这些类型的静态裁剪，TEXT 支持等值、常量 IN 和 IS NULL。分区表的文件交接、裁剪及限制见[单列 identity 分区设计](../../design/metadata.md#内表单列-identity-分区)。
+受管 SQL 建表可用 `WITH (cspark_partition_by = '列名')` 按一个 BIGINT、INTEGER、DATE、TEXT、BOOLEAN 或 DECIMAL 列的原值分区。这些类型都支持追加，分区规格固定在创建时。Master 规划模式支持这些类型的静态裁剪，TEXT 支持等值、常量 IN 和 IS NULL。分区表的文件交接、裁剪及限制见[单列 identity 分区设计](../../design/metadata.md#内表单列-identity-分区)。
 
 ## 构建与固定依赖
 

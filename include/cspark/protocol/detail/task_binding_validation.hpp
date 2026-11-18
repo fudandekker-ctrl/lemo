@@ -78,7 +78,8 @@ template<class Binding, class Require> void validate(const NativeTaskFragment &c
             require(!table.destination.empty() && std::any_of(table.schema.begin(),table.schema.end(),[&](const auto &field) {
                 return field.id == table.identity_partition_source &&
                     (field.type.kind == TypeKind::BigInt || field.type.kind == TypeKind::Integer ||
-                     field.type.kind == TypeKind::Date || field.type.kind == TypeKind::Varchar);
+                     field.type.kind == TypeKind::Date || field.type.kind == TypeKind::Varchar ||
+                     field.type.kind == TypeKind::Boolean || field.type.kind == TypeKind::Decimal);
             }),"invalid identity partition source");
         if(!table.destination.empty()) {
             require(table.destination.size()<=16384 && table.destination.find('\0')==std::string::npos &&

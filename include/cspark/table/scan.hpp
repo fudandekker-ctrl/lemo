@@ -67,13 +67,13 @@ public:
     using std::runtime_error::runtime_error;
 };
 struct IcebergPartitionDomain {
-    // Sorted disjoint closed intervals of non-null integers or DATE epoch days.
-    std::vector<std::pair<int64_t, int64_t>> intervals;
+    // Sorted disjoint closed intervals. DECIMAL values are signed unscaled integers.
+    std::vector<std::pair<__int128, __int128>> intervals;
     bool includes_null = false;
     // TEXT predicates contribute discrete binary-equality values.
     std::optional<std::set<std::string, std::less<>>> text_values;
 
-    bool overlaps(int64_t lower, int64_t upper) const;
+    bool overlaps(__int128 lower, __int128 upper) const;
 };
 using IcebergPartitionDomains = std::map<uint32_t, IcebergPartitionDomain>;
 class TableFormat {

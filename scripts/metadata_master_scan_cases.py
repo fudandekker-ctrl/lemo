@@ -119,7 +119,22 @@ def typed_partition_cases(log, query):
         (f"part_key = '{first}' OR v = 2", 3, 5, False),
         (f"part_key < '{second}'", 3, 5, False),
     ]
-    for table, cases in [('events', date_cases), ('integers', integer_cases), ('strings', text_cases)]:
+    from metadata_partition_sql_cases import DECIMAL_KEYS
+    decimal_first, decimal_second = DECIMAL_KEYS
+    boolean_cases = [
+        ('part_key = true', 1, 1, True),
+        ('part_key = false', 2, 2, False),
+        ('part_key IS NULL', 1, 1, True),
+    ]
+    decimal_cases = [
+        (f"part_key = '{decimal_first}'::numeric(38,6)", 2, 2, False),
+        (f"part_key = '{decimal_second}'::numeric(38,6)", 1, 1, True),
+        ("part_key < 0::numeric(38,6)", 2, 2, False),
+        ("part_key IS NULL", 1, 1, True),
+        (f"part_key IN ('{decimal_second}'::numeric(38,6), NULL)", 1, 1, True),
+    ]
+    for table, cases in [('events', date_cases), ('integers', integer_cases), ('strings', text_cases),
+                         ('booleans', boolean_cases), ('decimals38', decimal_cases)]:
         for predicate, count, selected, skips_manifest in cases:
             offset = log.stat().st_size
             assert query(f'SELECT count(*) FROM dates.{table} WHERE {predicate}') == [[str(count)]], predicate

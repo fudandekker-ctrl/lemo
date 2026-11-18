@@ -43,8 +43,8 @@ namespace {
 // The terminal output port has a variable file set. Its file ordinal is not an
 // Iceberg partition value. Partition values come from the validated Parquet.
 class IdentityTableWriter {
-    using BatchKey = std::variant<std::monostate, int64_t, std::string_view>;
-    using Key = std::variant<std::monostate, int64_t, std::string>;
+    using BatchKey = std::variant<std::monostate, int64_t, duckdb::hugeint_t, std::string_view>;
+    using Key = std::variant<std::monostate, int64_t, duckdb::hugeint_t, std::string>;
     struct Active {
         uint32_t index;
         std::unique_ptr<ParquetOutputWriter> writer;
@@ -79,6 +79,21 @@ public:
                     key = int64_t(date.days);
                 } else if (partition_type_ == TypeKind::Integer) {
                     key = int64_t(duckdb::UnifiedVectorFormat::GetData<int32_t>(vector)[index]);
+                } else if (partition_type_ == TypeKind::Boolean) {
+                    key = int64_t(duckdb::UnifiedVectorFormat::GetData<bool>(vector)[index]);
+                } else if (partition_type_ == TypeKind::Decimal) {
+                    switch (chunk.data[column_].GetType().InternalType()) {
+                    case duckdb::PhysicalType::INT16:
+                        key = int64_t(duckdb::UnifiedVectorFormat::GetData<int16_t>(vector)[index]); break;
+                    case duckdb::PhysicalType::INT32:
+                        key = int64_t(duckdb::UnifiedVectorFormat::GetData<int32_t>(vector)[index]); break;
+                    case duckdb::PhysicalType::INT64:
+                        key = duckdb::UnifiedVectorFormat::GetData<int64_t>(vector)[index]; break;
+                    case duckdb::PhysicalType::INT128:
+                        key = duckdb::UnifiedVectorFormat::GetData<duckdb::hugeint_t>(vector)[index]; break;
+                    default:
+                        throw std::invalid_argument("invalid DECIMAL partition vector");
+                    }
                 } else if (partition_type_ == TypeKind::Varchar) {
                     const auto &text = duckdb::UnifiedVectorFormat::GetData<duckdb::string_t>(vector)[index];
                     key = std::string_view(text.GetData(), text.GetSize());
