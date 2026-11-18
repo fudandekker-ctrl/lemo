@@ -3590,14 +3590,12 @@ void NativePlanningSession::validate_partitioned_execution(
     // A capped lower bound in the selected partition domain. An aligned
     // Union can overlay branches, while concatenated Union allocates disjoint
     // partition IDs. Non-source branches contribute no evidence.
-    const auto forwards_source_partitions = [](P kind, bool follow_shared) {
-        return kind == P::PartitionLocal ||
-            (follow_shared && (kind == P::SharedRead || kind == P::SharedBoundary));
+    const auto forwards_source_partitions = [](P kind) {
+        return kind == P::PartitionLocal || kind == P::SharedRead || kind == P::SharedBoundary;
     };
-    std::map<std::pair<p::OutputRef, bool>, size_t> source_partition_bounds;
-    const auto source_partitions = [&](const auto &self, p::OutputRef ref, bool follow_shared) -> size_t {
-        const auto key = std::make_pair(ref, follow_shared);
-        const auto cached = source_partition_bounds.find(key);
+    std::map<p::OutputRef, size_t> source_partition_bounds;
+    const auto source_partitions = [&](const auto &self, p::OutputRef ref) -> size_t {
+        const auto cached = source_partition_bounds.find(ref);
         if (cached != source_partition_bounds.end()) return cached->second;
         const auto &node = plan.node(ref.node);
         size_t count = 0;
@@ -3608,17 +3606,17 @@ void NativePlanningSession::validate_partitioned_execution(
             const bool known_empty = estimate != plan.estimates().end() && estimate->second.rows == 0;
             if (!plan.sources().at(source).empty && !known_empty)
                 count = partitioned.output(ref).partitions.size();
-        } else if (forwards_source_partitions(node.kind(), follow_shared)) {
-            count = self(self, node.inputs().front().producer, follow_shared);
+        } else if (forwards_source_partitions(node.kind())) {
+            count = self(self, node.inputs().front().producer);
         } else if (node.kind() == P::UnionAll) {
             const bool concatenated = partitioned.output(ref).concatenated_inputs;
             for (const auto &branch : node.inputs()) {
-                const auto child = self(self, branch.producer, follow_shared);
+                const auto child = self(self, branch.producer);
                 count = concatenated ? count + child : std::max(count, child);
                 if (count >= 2) break;
             }
         }
-        return source_partition_bounds.emplace(key, std::min<size_t>(2, count)).first->second;
+        return source_partition_bounds.emplace(ref, std::min<size_t>(2, count)).first->second;
     };
     const auto concentrates_source_rows = [&](const p::PhysicalNode &consumer,
                                               const std::set<uint32_t> *window_ports = nullptr) {
@@ -3641,12 +3639,12 @@ void NativePlanningSession::validate_partitioned_execution(
                 // forwarding nodes do not create another producer partition.
                 for (;;) {
                     const auto &forward = plan.node(producer.node);
-                    if (!forwards_source_partitions(forward.kind(), true)) break;
+                    if (!forwards_source_partitions(forward.kind())) break;
                     producer = forward.inputs().front().producer;
                 }
             }
             if (std::none_of(columns.begin(), columns.end(), is_state) && producers.insert(producer).second)
-                partitions += source_partitions(source_partitions, producer, window_ports != nullptr);
+                partitions += source_partitions(source_partitions, producer);
             if (partitions > 1) return true;
         }
         return false;
@@ -3736,16 +3734,8 @@ void NativePlanningSession::validate_partitioned_execution(
         }
         return false;
     };
-    const auto traces_single_input = [](const p::PhysicalNode &node) {
-        switch (node.kind()) {
-        case P::PartitionLocal:
-        case P::TopN:
-        case P::Limit:
-        case P::Sort:
-            return true;
-        default:
-            return false;
-        }
+    const auto traces_single_input = [&](P kind) {
+        return forwards_source_partitions(kind) || kind == P::TopN || kind == P::Limit || kind == P::Sort;
     };
     const auto first_concentrating_gather = [&](p::OutputRef upstream) -> std::optional<p::OutputRef> {
         // A candidate applied to an already-Single input cannot bound an
@@ -3756,7 +3746,7 @@ void NativePlanningSession::validate_partitioned_execution(
             if (is_gather(input)) {
                 const auto producer = input.inputs().front().producer;
                 if (partitioned.output(producer).partitions.size() > 1) return upstream;
-            } else if (input.inputs().size() != 1 || !traces_single_input(input)) {
+            } else if (input.inputs().size() != 1 || !traces_single_input(input.kind())) {
                 break;
             }
             upstream = input.inputs().front().producer;
@@ -3766,7 +3756,7 @@ void NativePlanningSession::validate_partitioned_execution(
     const auto gathers_input_rows = [&](p::OutputRef gather, bool require_source_proof) {
         const auto producer = plan.node(gather.node).inputs().front().producer;
         const auto &columns = plan.output(producer).columns;
-        return (!require_source_proof || source_partitions(source_partitions, producer, false) > 1) &&
+        return (!require_source_proof || source_partitions(source_partitions, producer) > 1) &&
             std::none_of(columns.begin(), columns.end(), is_state);
     };
 

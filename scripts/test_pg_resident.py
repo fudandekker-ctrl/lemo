@@ -385,7 +385,7 @@ def main():
             master_args[master_args.index('items='+str(typed))]='items='+str(parts[0])
             for part in parts[1:]:master_args.extend(['--shared-table','items='+str(part)])
 
-        if args.case == 'native-query-window-values':
+        if args.case in ('native-query-ordering', 'native-query-window-values'):
             for partition in range(2):
                 part = root / f'window-cte-{partition}.parquet'
                 db.execute('COPY (SELECT * FROM read_parquet(' + literal(typed) + ') WHERE id%2=' +
@@ -504,7 +504,7 @@ def main():
             return output
         run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','orders','--source','orders'])
         bind_test_source(sockets/'.s.PGSQL.55439', 'items', 'items')
-        if args.case == 'native-query-window-values':
+        if args.case in ('native-query-ordering', 'native-query-window-values'):
             bind_test_source(sockets/'.s.PGSQL.55439', 'window_cte_split', 'window_cte_split')
         bind_test_source(sockets/'.s.PGSQL.55439', 'money', 'money')
         for name in extra_tables+['money_overflow','floating','small_numbers','real_numbers','date_values','date_infinite']+list(using_files):
@@ -2495,7 +2495,7 @@ print(json.dumps(result))
                 run_core(assert_composition=assert_composition, client=client, db=db, distributed_explain=distributed_explain, expected=expected, explain_native=explain_native, failed=failed, file=file, literal=literal, native_expected=native_expected, native_files=native_files, numeric_bag=numeric_bag, query=query, root=root, sql=sql)
             elif args.case=='native-query-ordering':
                 from pg_native_query_ordering import run_ordering
-                run_ordering(assert_composition=assert_composition, db=db, distributed_explain=distributed_explain, execute_native=execute_native, explain_native=explain_native, failed=failed, file=file, literal=literal, native_ordered_expected=native_ordered_expected, query=query, root=root, sql=sql)
+                run_ordering(assert_composition=assert_composition, db=db, distributed_explain=distributed_explain, execute_native=execute_native, explain_native=explain_native, failed=failed, file=file, literal=literal, native_ordered_expected=native_ordered_expected, query=query, root=root, sql=sql, cte_source_file=typed)
             elif args.case=='native-query-protocol':
                 from pg_native_query_protocol import run_protocol
                 run_protocol(client=client, distributed_explain=distributed_explain, expected=expected, query=query, root=root, sql=sql)
