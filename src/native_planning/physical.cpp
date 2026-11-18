@@ -3825,6 +3825,7 @@ void NativePlanningSession::validate_partitioned_execution(
             closed_window_concentrates(node, true))
             unavailable("global window has no safe distributed plan: finite consumption would gather input rows into one task");
         const char *gather_error = nullptr;
+        auto join_rows = JoinRows::None;
         if (node.kind() == P::Sort &&
             static_cast<const p::SortNode &>(node).parameters().scope == p::OrderScope::Global) {
             gather_error = "ORDER BY has no safe distributed plan: global sort would gather input rows into one task";
@@ -3834,13 +3835,14 @@ void NativePlanningSession::validate_partitioned_execution(
         } else if (node.kind() == P::Window &&
             static_cast<const p::WindowNode &>(node).parameters().partition_keys.empty()) {
             gather_error = "global window has no safe distributed plan: complete window would gather input rows into one task";
+            join_rows = JoinRows::Partitioned;
         } else if (node.kind() == P::CompleteAggregate &&
             static_cast<const p::CompleteAggregateNode &>(node).parameters().groups.empty()) {
             gather_error = "aggregate has no safe distributed plan: complete global aggregate would gather input rows into one task";
+            join_rows = JoinRows::Hash;
         }
         if (gather_error) {
             const auto gather = first_concentrating_gather(node.inputs().front().producer);
-            const auto join_rows = node.kind() == P::CompleteAggregate ? JoinRows::Hash : JoinRows::None;
             if (gather && gathers_input_rows(*gather, true, join_rows)) unavailable(gather_error);
         }
         if (node.kind() == P::SingleRegion)

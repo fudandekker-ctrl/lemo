@@ -93,6 +93,48 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
         expected = db.execute(oracle).fetchall()
         assert len(actual) == 1 and actual[0] in expected, (label, actual, expected)
 
+    partitions = query('SHOW cspark.partitions')[0][0]
+    query('RESET cspark.partitions')
+    scan = 'SELECT user_id,amount FROM business.native_values'
+    union_probe = f'({scan} UNION ALL {scan})'
+    single_probe = 'business.native_values'
+    hash_input = 'business.native_values a FULL JOIN business.native_values b ON a.user_id = b.user_id'
+    left_join = '{probe} a LEFT JOIN business.native_values b ON a.user_id {op} b.user_id'
+
+    def join_window(source, offset):
+        return (f'SELECT a.user_id, LAG(a.amount, {offset}, -1) '
+                'OVER (ORDER BY a.user_id, b.user_id, a.amount, b.amount) AS prev FROM ' + source)
+
+    # A potentially failing cast in the offset retains the complete window.
+    # FULL JOIN uses Hash; the LEFT JOINs stream the actual Probe partitions.
+    fallible_offset = 'CAST(100.0 / (b.amount - 7) AS INTEGER)'
+    for source in (hash_input, left_join.format(probe=union_probe, op='='),
+                   left_join.format(probe=union_probe, op='<')):
+        body = join_window(source, fallible_offset)
+        _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + body)
+        assert any('complete window would gather input rows into one task' in error['M']
+                   for error in errors), (body, errors)
+
+    for op in ('=', '<'):
+        body = join_window(left_join.format(probe=single_probe, op=op), fallible_offset)
+        distributed_explain(body)
+        native_advanced_check(body)
+
+    # Ranking uses a distributed Range plan over the same JOIN.
+    decomposed = ('SELECT a.user_id, ROW_NUMBER() '
+                  'OVER (ORDER BY a.user_id, b.user_id, a.amount, b.amount) FROM ' + hash_input)
+    plan = distributed_explain(decomposed)
+    assert any(' kind 3 ' in line for line in plan.splitlines() if line.startswith('exchange ')), plan
+    (root / 'global-window-full-join-range-plan.txt').write_text(plan)
+    native_advanced_check(decomposed)
+    native_advanced_check('SELECT a.user_id, COUNT(*) OVER () FROM ' + hash_input)
+
+    query('SET cspark.partitions=1')
+    single_hash = join_window(hash_input, fallible_offset)
+    (root / 'global-window-single-hash-plan.txt').write_text(distributed_explain(single_hash))
+    native_advanced_check(single_hash)
+    query('SET cspark.partitions=' + partitions)
+
     query('CREATE ROLE native_window_reader; GRANT USAGE ON SCHEMA business TO native_window_reader')
     # Native window values follow pinned DuckDB evaluation, including
     # per-row NTILE arguments; historical PG demand guards are separate.

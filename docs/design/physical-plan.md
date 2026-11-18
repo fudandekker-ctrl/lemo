@@ -288,7 +288,7 @@ SQL 编译在物理属性准备之后、分区与 Stage 生成之前检查具体
 
 全局 `TopN(GlobalFinal)` 也复用此来源和实际分区证明。只在已识别的 Gather 会集中多分区源记录时拒绝，局部 `N+offset` 候选仍在各分区生产并在全局阶段汇总。本地排序、最终 offset 和载荷求值位置沿既有合同执行。固定 Spark v4.0.1 的 [TakeOrderedAndProjectExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala) 与 Doris 3.0.3-rc01 的 [LogicalTopNToPhysicalTopN](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/nereids/rules/implementation/LogicalTopNToPhysicalTopN.java) 区分分区内候选和全局选择，Doris 也提供直接 Gather 候选。此处的拒绝是 cspark 的后备准入策略。
 
-普通无分区键的 `Window` 复用同一分区校验。分布式分解未被选择时，已证明的多生产分区原始行 Gather 在 Stage 前报能力错误。真实单生产分区可执行完整窗口，Range 路径的采样和控制状态按原合同汇总。有限消费窗口原有的专用检查及诊断继续适用。
+普通无分区键的 `Window` 复用同一分区校验。分布式分解未被选择时，已证明的多生产分区原始行 Gather 在 Stage 前报能力错误。来源证明包括 Hash Join、Broadcast Join 和 `PartitionedNestedLoopJoin` 的逐行输出，按 RDD 推导的实际生产分区判断。真实单生产分区可执行完整窗口，Range 路径的采样和控制状态按原合同汇总。有限消费窗口原有的专用检查及诊断继续适用。
 
 无分组键的 `CompleteAggregate` 复用同一分区校验。沿已识别的输入链证明 Gather 将多个实际生产分区的源记录或 Hash Join 的逐行输出送入完整聚合时，Stage 生成前报能力错误。Hash Join 的分区数取自 RDD 推导结果。关闭 `state_aggregates` 仍停止显式状态拆分，命中此门禁的查询返回能力错误。真实单生产分区、空输入及 `FinalAggregate` 的部分状态汇总按原合同执行。此校验使用现有物理节点、分区及载荷证明。
 
