@@ -154,6 +154,14 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
     (root / 'global-bounded-full-join-plan.txt').write_text(bounded_plan)
     native_advanced_check(bounded)
 
+    cumulative_order = f'OVER (ORDER BY {order_keys} ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)'
+    cumulative = (f'SELECT {fields}, COUNT(a.amount) {cumulative_order}, '
+                  f'COUNT(b.amount) {cumulative_order} FROM ' + hash_input)
+    cumulative_plan = distributed_explain(cumulative)
+    assert 'required_task_protocol 60' in cumulative_plan, cumulative_plan
+    (root / 'global-cumulative-full-join-plan.txt').write_text(cumulative_plan)
+    native_advanced_check(cumulative)
+
     query('SET cspark.partitions=1')
     single_hash = join_window(hash_input, fallible_offset)
     (root / 'global-window-single-hash-plan.txt').write_text(distributed_explain(single_hash))

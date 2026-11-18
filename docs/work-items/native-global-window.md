@@ -17,7 +17,7 @@ LAG/LEAD 在无额外参数排序、无 NULL 跳过且参数纯净时，按 Duck
 
 FIRST_VALUE、LAST_VALUE、NTH_VALUE 的 `UNBOUNDED PRECEDING … UNBOUNDED FOLLOWING` 整帧复用上述同源编号与等值 Left Join 查找。目标位置分别为1、总行数和当前行的 N；不复制完整帧。NULL/非正/超出行域的 N 返回 NULL，目标行值为 NULL 时仍返回 NULL。保持与普通导航相同的纯净参数、排序键、无 IGNORE NULLS/参数内排序/排除规则门禁；其他帧仍由原有 Window 或已有有界路径处理。该补充已由本机双 Worker 的原生窗口场景核验，含动态/NULL/非正/极值位置和关闭全局窗口优化的回退；报告入口见[能力矩阵](../development/capabilities.md#物理计划的既有验证证据)。
 
-具备原生状态导出/合并能力的累计/后缀聚合（UNBOUNDED PRECEDING 到 CURRENT ROW 或反向后缀）采用原生状态扫描：按唯一行位置或完整 peer 组导出原生聚合状态，owner 内以原生 combine_aggr Window 扫描，owner 摘要通过原生有序 combine_aggr 按坐标合并，只保留每分片一份状态，摘要前缀/后缀广播后由原生 combine/finalize 收尾，再按唯一位置/peer 身份与原数据分布式连接。ROWS 不混淆并列行位置；RANGE/GROUPS 不拆 peer。格式49、Task60 单独准入原生状态 Window，Worker 重新绑定 combine_aggr 并核对状态类型、直接输入、回调与 bind data；仍限 Single 或完整 HashWindow 域，旧格式不接纳状态 Window。
+具备原生状态导出/合并能力的累计/后缀聚合（UNBOUNDED PRECEDING 到 CURRENT ROW 或反向后缀）采用原生状态扫描：按原输入槽一次映射聚合参数与 FILTER 的列引用，再按唯一行位置或完整 peer 组导出原生聚合状态，owner 内以原生 combine_aggr Window 扫描，owner 摘要通过原生有序 combine_aggr 按坐标合并，只保留每分片一份状态，摘要前缀/后缀广播后由原生 combine/finalize 收尾，再按唯一位置/peer 身份与原数据分布式连接。ROWS 不混淆并列行位置；RANGE/GROUPS 不拆 peer。格式49、Task60 单独准入原生状态 Window，Worker 重新绑定 combine_aggr 并核对状态类型、直接输入、回调与 bind data；仍限 Single 或完整 HashWindow 域，旧格式不接纳状态 Window。
 
 未证明边界求值域的 RANGE、状态能力不足的顺序敏感整分区聚合、不可合并整分区聚合、未证明的 NTILE 参数求值、键或其他求值形态保留原路径。DISTINCT 窗口聚合及 IGNORE NULLS 尚非当前 PG 前端支持面，不能归类为已有 SQL 的单机分布式缺口。特别是没有把普通全局 Window 的 Single 要求改成 RowLocal。未声称支持全局任意帧窗口，值域重叠、坐标定位与动态边界的精确范围见下节。
 
