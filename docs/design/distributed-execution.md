@@ -57,6 +57,8 @@ Q58 的三个销售分支用嵌套标量子查询和 `IN` 求目标周。基线 
 
 **未实现目标，已接受待实施。** Q59 的两个分支分别用月份条件筛选周，随后消费同一个 `wss` 聚合。当前 [Runtime Filter 选择器](../../src/optimizer/runtime_filter.cpp) 在聚合和共享求值路径停止追踪，原样 Q59 记录 `candidates=0`、`installed=0`。本地开关对照均打开 151 个分区、181 个文件，100 行与 DuckDB 同序一致。复现用统一 runner 的 `pg_iceberg_master_scan`，设置 `CSPARK_MASTER_SCAN_DAILY_QUERY=q59`。
 
+Spark 4.0.1 本地对照使用同一批 75,500 行销售数据，按 `ss_sold_date_sk` 重写为 151 个 Parquet 日期分区，并显式保留该键的 BIGINT 类型。原样 Q59 在 DPP 关闭、DPP 开启及 DPP+AQE 开启时均返回相同的 100 行；前两组销售 Scan 均读取 151/151 个分区和文件，AQE 最终计划中的两个销售 Scan 也只有 `IS NOT NULL` 分区条件，没有动态裁剪表达式。Spark 将共享聚合展开为两个销售分支，常规 DPP 未从下游月份条件推导出完整日期键域。因此本目标是超出该对照中 Spark 常规 DPP 的跨聚合约束推导，不能当作既有 DPP 规则的遗漏来修。该对照重写了物理文件布局，不用于比较 Spark 与 cspark 的文件数或耗时。
+
 后续证明共享聚合所有消费者所需分组的并集，将周键映射成完整日期键域，再评估能否复用已有固定快照的 Split 裁剪。跨月周须保留参加该周聚合的完整日期，任一消费者缺少安全约束时保留原扫描。验收覆盖原样 Q59、两个分支的不同月份条件、跨月周及存在未受约束消费者的反例。
 
 <a id="runtime-filter-partition-pruning-validation"></a>
