@@ -11,6 +11,7 @@
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/transport/server.hpp"
 #include "cspark/storage/immutable_file.hpp"
+#include "cspark/storage/hdfs_writer.hpp"
 #include "../rpc_fixture.hpp"
 #include <duckdb/parser/parser.hpp>
 #include <duckdb/common/types/data_chunk.hpp>
@@ -185,6 +186,21 @@ void run(const fs::path &executable,const fs::path &root) {
         std::cout<<"MEASURE ordinary_prepare logical_files=2 binds="<<metrics->binds<<" schema_reads="<<metrics->schema_reads<<'\n';
     }
     auto produce=task(root,"native-network",0,producer,{{{},0,"file://"+a.string()},{ {},0,"file://"+b.string()}},{{},{}});
+    if (!native_hdfs_writer_available()) {
+        auto write = produce;
+        write.spec.identity.query_id = "no-native-hdfs-writer";
+        write.spec.table_output = TableOutput{0, columns(), "hdfs://warehouse/tables/example/data/op-1",
+            0, "127.0.0.1:1"};
+        bool rejected = false;
+        try {
+            left.submit(first.incarnation, write);
+        } catch (const std::exception &error) {
+            rejected = std::string_view(error.what()) == "native HDFS table writer is not built";
+        }
+        require(rejected, "Worker must reject missing writer capability at submission");
+        require(left.inventory(first.incarnation).active_attempts.empty(),
+            "missing native HDFS writer created an active Attempt");
+    }
     for (uint32_t old_protocol : {5u,6u}) {
         NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-worker");
         WorkerFixture old_rpc(old,[&](uint8_t command,const std::string &) {

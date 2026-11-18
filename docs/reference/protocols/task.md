@@ -70,7 +70,7 @@ Task 79 在 HDFS 分区写入时携带上传登记服务地址。Worker 在首�
 
 Task 80 携带 COW UPDATE 的匹配行数合同。Task 81 为未分区 HDFS 内表的原生写入携带上传登记服务地址，可包装普通表输出或 Task 80。候选仍用原单文件 Attempt 路径。Worker 在 CREATE 前登记文件摘要，收到 inode 后先向 TM 绑定再发送数据。
 
-带原生 HDFS writer 的 Worker 广告 Task 81，其他 Worker 广告到 Task 80。调度只向满足 Task 最低版本的 Worker 派发。旧版 Master 拒绝高于其版本上限的 Worker inventory，升级时先更新 Master。
+开发阶段 Master 和 Worker 使用同版本。所有 Worker 广告当前 Task 协议版本。原生 HDFS writer 是构建能力，Worker 在接纳要求原生表写入的任务时直接检查。gRPC 提交沿用 `TableOutput.upload_registry`，Task 81 文本用于任务快照和 Attempt 精确重放比较。
 原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
 同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../src/master/cluster/registry.cpp)。
 编码器按原生片段实际字段选用兼容版本；

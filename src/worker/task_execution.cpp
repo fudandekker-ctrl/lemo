@@ -5,6 +5,7 @@
 #include "cspark/protocol/log_context.hpp"
 #include "cspark/worker/task_execution.hpp"
 #include "task_computation.hpp"
+#include "table_write.hpp"
 #include "shuffle_inputs.hpp"
 #include "cspark/worker/shuffle_io.hpp"
 #include "staging_cleanup.hpp"
@@ -42,6 +43,7 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
     std::vector<std::string> written_hashes;
     std::vector<MaterializedShuffleBlock> written_blocks;
     validate_task_spec(spec);
+    const bool native_table_write = worker_detail::use_native_table_writer(spec);
     if (std::any_of(spec.inputs.begin(), spec.inputs.end(), [](const auto &input) { return input.range.has_value(); }) &&
         DuckDBExecutor::version() != "v2.0.0")
         throw std::runtime_error("Parquet range protocol requires DuckDB v2.0.0");
@@ -182,8 +184,7 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
                 ~UploadStop(){if(executor)executor->set_stop_handler({});}
             } upload_stop{provided_executor};
             try {
-                if (!spec.table_output->upload_registry.empty() &&
-                    (!spec.table_output->identity_partition_source || env("CSPARK_HDFS_TABLE_WRITE") == "native")) {
+                if (native_table_write) {
                     validate_hdfs_uri(file.uri);
                     const auto slash=file.uri.find('/',7);
                     const auto rpc=env("CSPARK_HDFS_RPC_ENDPOINT");
