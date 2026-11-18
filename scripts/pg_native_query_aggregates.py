@@ -71,10 +71,11 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
             else:
                 raise AssertionError('consumed final CAST did not report overflow')
 
-    def count_grouping_sets(source, occurrences):
+    def count_grouping_sets(source, occurrences, filter_value='v'):
         sets = ', '.join(['()'] * occurrences)
-        return ('SELECT CAST(SUM(n) AS BIGINT) FROM (SELECT COUNT(*) FILTER (WHERE v % 2 = 0) AS n'
-                + source + f' GROUP BY GROUPING SETS ({sets})) AS counts')
+        return ('SELECT CAST(SUM(n) AS BIGINT) FROM ('
+                f'SELECT COUNT(*) FILTER (WHERE {filter_value} % 2 = 0) AS n'
+                f'{source} GROUP BY GROUPING SETS ({sets})) AS counts')
 
     multi_source = two_partition_values('amount')
     single_source = ' FROM (SELECT amount AS v FROM business.native_values) AS values_by_partition'
@@ -89,14 +90,27 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
     count_bound.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
     (root / 'closed-grouping-single-plan.txt').write_text(explain_native(count_options))
 
-    body = count_grouping_sets(multi_source, 2)
+    # FULL JOIN keeps the default Auto policy on Hash Join, even for this
+    # small fixture. Each scan itself has one partition.
+    join_source = (' FROM business.native_values a FULL OUTER JOIN business.native_values b'
+                   ' ON a.user_id=b.user_id')
+    join_value = 'COALESCE(a.amount, b.amount)'
+    body = count_grouping_sets(join_source, 1025, join_value)
     count_bound.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
-    (root / 'expanded-grouping-states-plan.txt').write_text(explain_native(count_options))
-    output = execute_native(root / 'expanded-grouping-states', count_options)
-    result = next(shlex.split(line.split('=', 1)[1])[0] for line in output.splitlines()
-                  if line.startswith('result='))
-    rows = db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()
-    native_advanced_check(body, actual=[[str(value) for value in row] for row in rows])
+    explain_native(count_options,
+                   expected_error='closed global aggregate would gather input rows into one task')
+    (root / 'closed-grouping-join-single-plan.txt').write_text(
+        explain_native(['--native-query', count_bound, '--partitions', '1']))
+
+    for name, body in [('expanded-grouping-states', count_grouping_sets(multi_source, 2)),
+                       ('expanded-grouping-join-states', count_grouping_sets(join_source, 2, join_value))]:
+        count_bound.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+        (root / (name + '-plan.txt')).write_text(explain_native(count_options))
+        output = execute_native(root / name, count_options)
+        result = next(shlex.split(line.split('=', 1)[1])[0] for line in output.splitlines()
+                      if line.startswith('result='))
+        rows = db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()
+        native_advanced_check(body, actual=[[str(value) for value in row] for row in rows])
 
     mixed = 'SELECT count(*) AS n, count(DISTINCT v) AS d, CAST(sum(v) AS BIGINT) AS s'
     mixed_body = mixed + two_partition_values('amount')

@@ -3569,7 +3569,7 @@ void NativePlanningSession::validate_partitioned_execution(
     const auto is_state = [](const auto &column) { return column.role == p::ValueRole::AggregateState; };
     // A capped lower bound in the selected partition domain. An aligned
     // Union can overlay branches, while concatenated Union allocates disjoint
-    // partition IDs. Complete global aggregation also checks unaggregated
+    // partition IDs. Global aggregate fallbacks also check unaggregated
     // rows produced by a partitioned Hash Join.
     const auto forwards_source_partitions = [](P kind) {
         return kind == P::PartitionLocal || kind == P::SharedRead || kind == P::SharedBoundary;
@@ -3833,7 +3833,7 @@ void NativePlanningSession::validate_partitioned_execution(
         if (node.kind() == P::SingleRegion) {
             if (const auto input = closed_global_source_input(static_cast<const p::SingleRegionNode &>(node))) {
                 const auto gather = first_concentrating_gather(*input);
-                if (gather && gathers_input_rows(*gather, true))
+                if (gather && gathers_input_rows(*gather, /*require_source_proof=*/true, /*include_hash_join=*/true))
                     unavailable("aggregate has no safe distributed plan: closed global aggregate would gather input rows into one task");
             }
         }
