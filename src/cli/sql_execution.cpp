@@ -118,7 +118,7 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
         });
         return parts;
     }); });
-    build.session->validate_grouping_sets_execution(prepared, partitioned);
+    build.session->validate_partitioned_execution(prepared, partitioned);
     if (source_repartitioned) {
         // Bound prospective dependency references before Stage expansion can materialize a
         // maps x buckets (or paired-source) product. Counting unfused reads is conservative.

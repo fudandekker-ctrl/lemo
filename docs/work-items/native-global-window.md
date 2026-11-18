@@ -97,6 +97,14 @@ Spark **v4.0.1** 官方源文件：
 
 采用原生聚合状态语义及分区计数前缀机制；将排名适配为本项目 Range 文件 Exchange 和显式摘要阶段。Spark 普通 Window 并未提供本项目整条排名分解实现；不能称为直接移植。没有运行上游测试，也未审查其完整 spill、故障恢复与所有窗口函数。
 
+## 有限消费窗口的物理校验
+
+普通无分区键窗口仍声明完整输入域。有限消费者下，能证明合法的 Range、前缀或状态分解继续由原有构造器选择。原生规划会话用已有的求值需求识别保留的普通 Window，并从单输入或多输入 ClosedEvaluation 的原生体识别 LIMIT 下的全局窗口。分区确定后，仅在已识别的完整执行路径会把多个物理生产分区的原始行送入同一个 Task 时拒绝。来源证明沿 Scan、行局部 Projection/Filter 和 UNION ALL，连续窗口保留输入行域。混合 UNION ALL 按 RDD 的拼接或对齐方式核对源分区下界，常量分支和已局部归约的输入不增加原始行分区证据。Stage 编译继续接收已选并校验的物理计划，Worker 的 DuckDB 原生窗口、求值和内存职责沿用既有接口。
+
+Spark v4.0.1 的 [WindowExecBase](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExecBase.scala#L32) 与 Doris 3.0.3-rc01 的 [LogicalWindowToPhysicalWindow](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/nereids/rules/implementation/LogicalWindowToPhysicalWindow.java#L138) 分别以 AllTuples 或 Gather 声明无分区键窗口的完整输入。Spark 的 [InferWindowGroupLimit](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/InferWindowGroupLimit.scala#L48) 排除依赖总行数的窗口，SPARK-45543 测试覆盖同一节点包含完整帧函数的反例。Doris 的 [LogicalWindow](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/nereids/trees/plans/logical/LogicalWindow.java#L185) 限定 PartitionTopN 的函数与帧，[回归用例](https://github.com/apache/doris/blob/3.0.3-rc01/regression-test/suites/query_p0/sql_functions/window_functions/test_partition_topn.groovy#L59) 验证按分区的 row_number 条件。cspark 采用输入分布合同及单独的优化准入。对于无法使用既有分布式路径的有限消费形状，cspark 在已证明会集中多分区原始行时返回规划错误，上游普通窗口会执行完整域计划。
+
+Spark 的 NTILE 桶数在分析时要求可折叠。DuckDB v2.0.0 的 `WindowNtileExecutor::GetData` 则在输出批次按行检查动态桶数。SQL LIMIT 在缺少终端 ORDER BY 时允许任意结果子集，后段非法桶数是否在 LIMIT 结束前被某个并行批次评估也受调度影响。验证以规划域、匹配配置下的原生错误及可比较的结果为准。上游源码和测试已核对，未运行上游测试套件。
+
 ## 验证
 
 原生验证按 `native_global_windows`、`native_global_window_positions` 与 `native_global_window_halos` 分开登记，复用同一双 Worker 夹具，分别拥有既有窗口、坐标位置与有界重叠场景；另有 `native_global_window_dynamic_tails` 与 `native_global_window_range_tails` 分别拥有无界动态/值域坐标场景；五个入口均保留120秒期限和既有输入规模。PG 正式入口仍由 `pg_global_windows` 承接。拆分只分开行为集合，不删除旧场景、不增加超时或复用旧结果冒充本批运行。

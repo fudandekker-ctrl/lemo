@@ -259,6 +259,7 @@ struct NativePlanningSession::Impl {
     std::set<const d::LogicalOperator *> order_stops;
     std::map<p::OutputRef, p::SortKeys> semantic_order;
     native_query_detail::EvaluationDemands evaluation;
+    std::set<p::NodeId> finite_global_windows;
     std::set<const d::LogicalOperator *> separable_scalar_ancestors;
     std::vector<std::pair<const d::LogicalOperator *,const d::LogicalOperator *>> native_inline_dependencies;
     std::map<const d::LogicalOperator *,p::OutputRef> built_outputs;
@@ -1136,6 +1137,10 @@ struct NativePlanningSession::Impl {
                 spec.buckets=buckets;
                 description.inputs.front().domain=p::ConsumptionDomain::CoPartitioned;
             }
+            const auto demand = evaluation.outputs.find(&op);
+            if (spec.partition_keys.empty() && demand != evaluation.outputs.end() &&
+                native_query_detail::finite_demand(demand->second))
+                finite_global_windows.insert(description.id);
             node = std::make_unique<p::WindowNode>(description, std::move(spec));
         } else {
             const auto join_type = type == d::LogicalOperatorType::LOGICAL_CROSS_PRODUCT ?
@@ -3562,73 +3567,127 @@ void NativePlanningSession::validate_distributed_execution(const p::PreparedPhys
     }
 }
 
-void NativePlanningSession::validate_grouping_sets_execution(
+void NativePlanningSession::validate_partitioned_execution(
     const p::PreparedPhysicalPlan &prepared, const p::PartitionedPhysicalPlan &partitioned) const {
     using K = d::LogicalOperatorType;
+    using P = p::PhysicalNodeKind;
     const auto &plan = prepared.plan();
-    const auto gathered_rows = [&](const p::PhysicalNode &input) -> std::optional<p::OutputRef> {
-        if (input.kind() != p::PhysicalNodeKind::Exchange ||
-            static_cast<const p::ExchangeNode &>(input).parameters().mode != p::ExchangeMode::Gather)
-            return {};
-        const auto producer = input.inputs().front().producer;
-        const auto &columns = plan.output(producer).columns;
-        if (partitioned.output(producer).partitions.size() <= 1 ||
-            std::any_of(columns.begin(), columns.end(), [](const auto &column) {
-                return column.role == p::ValueRole::AggregateState;
-            }))
-            return {};
-        return producer;
+    const auto is_gather = [](const p::PhysicalNode &node) {
+        return node.kind() == P::Exchange &&
+            static_cast<const p::ExchangeNode &>(node).parameters().mode == p::ExchangeMode::Gather;
     };
-    const auto row_local_source = [&](p::OutputRef output) {
-        const auto *node = &plan.node(output.node);
-        while (node->kind() == p::PhysicalNodeKind::PartitionLocal)
-            node = &plan.node(node->inputs().front().producer.node);
-        return node->kind() == p::PhysicalNodeKind::Source;
+    const auto is_state = [](const auto &column) { return column.role == p::ValueRole::AggregateState; };
+    // A capped lower bound in the selected partition domain. An aligned
+    // Union can overlay branches, while concatenated Union allocates disjoint
+    // partition IDs. Non-source branches contribute no evidence.
+    std::map<p::OutputRef, size_t> source_partition_bounds;
+    const auto source_partitions = [&](const auto &self, p::OutputRef ref) -> size_t {
+        const auto cached = source_partition_bounds.find(ref);
+        if (cached != source_partition_bounds.end()) return cached->second;
+        const auto &node = plan.node(ref.node);
+        size_t count = 0;
+        if (node.kind() == P::Source) {
+            const auto source = static_cast<const p::SourceNode &>(node).parameters().source;
+            const auto estimate = plan.estimates().find(ref);
+            // A zero-row Parquet occurrence can still have one read partition.
+            const bool known_empty = estimate != plan.estimates().end() && estimate->second.rows == 0;
+            if (!plan.sources().at(source).empty && !known_empty)
+                count = partitioned.output(ref).partitions.size();
+        } else if (node.kind() == P::PartitionLocal) {
+            count = self(self, node.inputs().front().producer);
+        } else if (node.kind() == P::UnionAll) {
+            const bool concatenated = partitioned.output(ref).concatenated_inputs;
+            for (const auto &branch : node.inputs()) {
+                const auto child = self(self, branch.producer);
+                count = concatenated ? count + child : std::max(count, child);
+                if (count >= 2) break;
+            }
+        }
+        return source_partition_bounds.emplace(ref, std::min<size_t>(2, count)).first->second;
     };
-    const auto closed_window_input = [&](const p::PhysicalNode &input) {
-        if (input.kind() != p::PhysicalNodeKind::SingleRegion || input.inputs().size() != 1)
-            return false;
-        const auto &region = static_cast<const p::SingleRegionNode &>(input).parameters();
+    const auto concentrates_source_rows = [&](const p::PhysicalNode &consumer) {
+        std::set<p::OutputRef> producers;
+        size_t partitions = 0;
+        for (const auto &edge : consumer.inputs()) {
+            auto ref = edge.producer;
+            const auto *input = &plan.node(ref.node);
+            if (input->kind() == P::Sort &&
+                static_cast<const p::SortNode &>(*input).parameters().scope == p::OrderScope::PartitionLocal) {
+                ref = input->inputs().front().producer;
+                input = &plan.node(ref.node);
+            }
+            if (is_gather(*input)) ref = input->inputs().front().producer;
+            const auto &columns = plan.output(ref).columns;
+            if (std::none_of(columns.begin(), columns.end(), is_state) && producers.insert(ref).second)
+                partitions += source_partitions(source_partitions, ref);
+            if (partitions > 1) return true;
+        }
+        return false;
+    };
+    const auto native_source_rows = [](const auto &self, const d::LogicalOperator &op) -> bool {
+        if (op.type == K::LOGICAL_GET || op.type == K::LOGICAL_DUMMY_SCAN || op.type == K::LOGICAL_EMPTY_RESULT)
+            return op.children.empty();
+        if (op.type == K::LOGICAL_UNION && op.Cast<d::LogicalSetOperation>().setop_all)
+            return std::all_of(op.children.begin(), op.children.end(), [&](const auto &child) {
+                return self(self, *child);
+            });
+        return (op.type == K::LOGICAL_PROJECTION || op.type == K::LOGICAL_FILTER ||
+                op.type == K::LOGICAL_ORDER_BY || op.type == K::LOGICAL_WINDOW ||
+                op.type == K::LOGICAL_EXPRESSION_GET) &&
+            op.children.size() == 1 && self(self, *op.children.front());
+    };
+    const auto closed_window = [&](const p::PhysicalNode &node, bool require_finite) {
+        if (node.kind() != P::SingleRegion) return false;
+        const auto &region = static_cast<const p::SingleRegionNode &>(node).parameters();
+        if (require_finite && region.reason != p::SingleRegionReason::ClosedEvaluation) return false;
         const auto *op = state().get(region.computation).plan.root.get();
-        bool window = false;
-        // The outer LIMIT may require a complete native evaluation region. A
-        // reduction before its window is a different input domain.
+        bool finite = false;
         while (op->children.size() == 1) {
             switch (op->type) {
             case K::LOGICAL_WINDOW:
-                window = true;
-                break;
+                return (!require_finite || finite) &&
+                    std::all_of(op->expressions.begin(), op->expressions.end(), [](const auto &expression) {
+                        return expression->template Cast<d::BoundWindowExpression>().Partitions().empty();
+                    }) && native_source_rows(native_source_rows, *op->children.front());
             case K::LOGICAL_PROJECTION:
             case K::LOGICAL_FILTER:
             case K::LOGICAL_ORDER_BY:
                 break;
             case K::LOGICAL_LIMIT:
             case K::LOGICAL_TOP_N:
-                if (window) return false;
+                finite = true;
                 break;
             default:
                 return false;
             }
             op = op->children.front().get();
         }
-        if (!window || op->type != K::LOGICAL_GET) return false;
-        const auto producer = gathered_rows(plan.node(input.inputs().front().producer.node));
-        if (!producer) return false;
-        const auto &rows = plan.node(producer->node);
-        if (rows.kind() != p::PhysicalNodeKind::UnionAll) return row_local_source(*producer);
-        return std::all_of(rows.inputs().begin(), rows.inputs().end(), [&](const auto &branch) {
-            return row_local_source(branch.producer);
-        });
+        return false;
     };
-    // Capability validation also applies when the optional rewrite is off.
+    // GroupingSets has its own complete-domain fallback. Check it first so an
+    // upstream closure retains the consumer-specific diagnostic.
     for (const auto &entry : plan.nodes()) {
         const auto &node = *entry.second;
-        if (node.kind() != p::PhysicalNodeKind::GroupingSetsAggregate) continue;
+        if (node.kind() != P::GroupingSetsAggregate) continue;
         const auto &input = plan.node(node.inputs().front().producer.node);
-        if (gathered_rows(input))
-            unavailable("GROUPING SETS has no safe distributed plan: native fallback would gather input rows into one task");
-        if (closed_window_input(input))
+        if (is_gather(input)) {
+            const auto producer = input.inputs().front().producer;
+            const auto &columns = plan.output(producer).columns;
+            if (partitioned.output(producer).partitions.size() > 1 &&
+                std::none_of(columns.begin(), columns.end(), is_state))
+                unavailable("GROUPING SETS has no safe distributed plan: native fallback would gather input rows into one task");
+        }
+        if (closed_window(input, false) && concentrates_source_rows(input))
             unavailable("GROUPING SETS has no safe distributed plan: upstream window would gather input rows into one task");
+    }
+    // Native builders have already selected the decompositions they can prove.
+    // Keep the complete Window contract and reject this unscalable finite
+    // fallback only when the prepared source domains actually concentrate.
+    for (const auto &entry : plan.nodes()) {
+        const auto &node = *entry.second;
+        if ((state().finite_global_windows.count(node.id()) || closed_window(node, true)) &&
+            concentrates_source_rows(node))
+            unavailable("global window has no safe distributed plan: finite consumption would gather input rows into one task");
     }
 }
 

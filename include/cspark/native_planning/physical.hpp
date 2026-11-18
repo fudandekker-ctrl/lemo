@@ -71,7 +71,7 @@ public:
     NativeLogicalPlan copy_logical_plan() const;
     // Check structural single-domain computations before Stage lowering.
     void validate_distributed_execution(const physical::PreparedPhysicalPlan &) const;
-    void validate_grouping_sets_execution(const physical::PreparedPhysicalPlan &,
+    void validate_partitioned_execution(const physical::PreparedPhysicalPlan &,
                                          const physical::PartitionedPhysicalPlan &) const;
 private:
     struct Impl;

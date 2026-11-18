@@ -2,7 +2,43 @@
 import struct
 from test_pg_custom_scan import packet
 
-def run_window_values(*, assert_composition, client, distributed_explain, literal, native_advanced_check, query):
+def run_window_values(*, assert_composition, client, db, distributed_explain, literal, native_advanced_check, native_files, query):
+    single_source = 'SELECT user_id,amount,0 AS branch FROM business.native_values'
+    two_sources = single_source + ' UNION ALL SELECT user_id,amount,1 AS branch FROM business.native_values'
+    constant_branch = ' UNION ALL SELECT 42::BIGINT,0::BIGINT,2'
+    empty_branch = ' UNION ALL SELECT user_id,amount,2 AS branch FROM business.native_empty'
+    def global_window(argument, source, extra=''):
+        return ('SELECT branch,user_id,amount,ntile(' + argument + ') OVER '
+                '(ORDER BY branch,user_id NULLS LAST,amount NULLS LAST) AS n' + extra +
+                ' FROM (' + source + ') s')
+
+    dynamic = 'CAST(COALESCE(abs(user_id),1) AS INTEGER)'
+    late_invalid = 'CASE WHEN branch=1 AND amount=9999 THEN 0 ELSE 2 END'
+    large_input = two_sources.replace('native_values', 'native_hot')
+    stacked_window = ',rank() OVER (ORDER BY amount,branch) AS r'
+    for body in (global_window(dynamic, two_sources), global_window(late_invalid, large_input),
+                 global_window(dynamic, two_sources + constant_branch),
+                 global_window(dynamic, two_sources, stacked_window)):
+        _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + body + ' LIMIT 1')
+        assert any('finite consumption would gather input rows' in error['M'] for error in errors), (body, errors)
+    assert query(global_window(late_invalid, large_input) + ' LIMIT 0') == []
+    _, errors, _, _ = client.query(global_window(late_invalid, large_input))
+    assert any('Argument for ntile must be greater than zero' in error['M'] for error in errors), errors
+
+    # A window ORDER BY establishes window coordinates. The LIMIT without an
+    # outer ORDER BY may select any result row, so compare it to the full bag.
+    for body in (global_window(dynamic, single_source), global_window(dynamic, single_source + constant_branch),
+                 global_window(dynamic, single_source + empty_branch), global_window('2', two_sources)):
+        actual = query(body + ' LIMIT 1')
+        oracle = body
+        for table in ('native_values', 'native_empty'):
+            oracle = oracle.replace('business.' + table, 'read_parquet(' + literal(native_files[table]) + ')')
+        expected = [[None if value is None else str(value) for value in row] for row in db.execute(oracle).fetchall()]
+        assert len(actual) == 1 and actual[0] in expected, (actual, expected)
+    constant = global_window('2', two_sources) + ' LIMIT 1'
+    assert any(' kind 3 ' in line for line in distributed_explain(constant).splitlines()
+               if line.startswith('exchange ')), constant
+
     query('CREATE ROLE native_window_reader; GRANT USAGE ON SCHEMA business TO native_window_reader')
     # Native window values follow pinned DuckDB evaluation, including
     # per-row NTILE arguments; historical PG demand guards are separate.
