@@ -64,13 +64,13 @@ DuckDB 已生成的 export / Join / combine_aggr / finalize 保留原生表达�
 
 `state_aggregates` 默认开启。普通 LogicalAggregate 逐个核对原生状态类型完整、combine 回调及成对 export/import 回调，选择显式 Partial → 必要 Exchange → Merge → Final；资格不足保留合法 Complete，不以函数名白名单或 SQL 文本选路。关闭开关只停止该选择，不省略完整组输入准备。已含状态导出的普通非空分组也逐项核对状态类型、合并能力和输出布局。合格时在生产分区上导出状态，按原分组键汇合后合并，逐列保留原来的状态输出或最终化为原标量。资格不足时按原完整组合同执行。FILTER 留在 Partial 的原调用中，Merge 不再应用输入过滤；DISTINCT 先由固定 DuckDB 的去重分支改写，剩余 DISTINCT 调用不能直接导出并合并局部状态。
 
-分组键先沿已有键物化得到值；每个 map 分区输出组键与状态，跨分区按完整键建立同组输入，再合并、最终化。全局聚合只汇集各 map 状态，最终单任务不集中原始输入。状态使用现有固定构建和完整类型身份的信封，DuckDB 执行状态导出/合并/最终化，不在本项目复制 SUM、AVG 或统计函数的状态公式。空输入、全 NULL、COUNT 的零值与 SUM 的 NULL 由原生状态保持。有限消费和可失败最终投影沿已有需求闭合规则，不能为了部分聚合提前求值被 LIMIT/OFFSET 抑制的表达式。
+分组键先沿已有键物化得到值；每个 map 分区输出组键与状态，跨分区按完整键建立同组输入，再合并、最终化。分阶段的全局聚合只汇集各 map 状态，最终单任务合并状态。状态使用现有固定构建和完整类型身份的信封，DuckDB 执行状态导出/合并/最终化，不在本项目复制 SUM、AVG 或统计函数的状态公式。空输入、全 NULL、COUNT 的零值与 SUM 的 NULL 由原生状态保持。有限消费和可失败最终投影沿已有需求闭合规则，不能为了部分聚合提前求值被 LIMIT/OFFSET 抑制的表达式。
 
 无聚合函数的普通 GROUP BY（也包括 DISTINCT 改写后的去重分支）选择局部分组和完整组归并；局部分组只有键，不虚构聚合状态。PP PartialAggregate 的空状态变体要求非空键及严格仅键输出；独立格式46/Task56/scope19 `PartialGroups` 在 Worker 恢复时证明单来源、无聚合调用、普通非空完整分组及逐行输入，不沿旧格式放宽资格。ROLLUP/CUBE/重复或空 grouping set 沿已有共享输入独立分支展开，每个分支采用上述普通聚合或全局状态合并，原集合 occurrence 和 GROUPING/NULL 身份保持。
 
 实际读取 Spark **v4.0.1** `AggUtils.planAggregateWithoutDistinct/planAggregateWithOneDistinct`：无分布要求的 Partial、按组聚集的 Final，以及去重键参与中间分组；`DataFrameAggregateSuite` 的空输入、AVG、COUNT DISTINCT、多列去重和 ROLLUP/CUBE。固定 DuckDB **v2.0.0**（归档 SHA256 同上）的 `aggregate_export.cpp::ExportAggregateFunction::Bind`、`AggregateStateSerialization` 调用和 combine 异常清理，`multi_stage_aggregate_rewriter.cpp::TryRewrite/CreateDistinctBranch` 的 FILTER/去重分支及全局空行连接，`partial_aggregate_pushdown.cpp::IsSupportedAggregate` 的局部提前聚合资格；阅读 `partial_aggregate_pushdown.test`、`distinct_aggregate_rewrite.test`、`bool_and_export_state.test`、`test_corr_state_export.test` 和 SUM/AVG 状态测试。采用阶段、状态合并和独立去重机制；此处仅跨 Exchange 分阶段，不迁移上游 Join 下推重数算法，也不引入 JVM、内核修改或新的恢复权威。上游套件未执行，Task 失败、取消及重试仍沿已有生命周期。
 
-项目验证入口为 `pg_distributed_aggregates`（固定输入分成三个文件、双 Worker，开关两路比较）、聚合阶段/最终化/需求合同、片段与 Task 协议测试。不从源码或本机正确性结果推导性能、物理多机和任意扩展聚合函数能力。
+项目验证入口为 `pg_distributed_aggregates`（固定输入分成三个文件、双 Worker，核对开关两路的结果或规划准入）、聚合阶段/最终化/需求合同、片段与 Task 协议测试。不从源码或本机正确性结果推导性能、物理多机和任意扩展聚合函数能力。
 
 #### 内部宽整数与已展开 GroupingSets
 
@@ -282,7 +282,13 @@ SQL 编译在物理属性准备之后、分区与 Stage 生成之前检查具体
 
 完整全局 Sort 复用同一分区校验入口。对于扫描、局部计算和 UNION ALL 组成的原始行输入，若在已识别的单输入链中发现 Gather 正把多个实际生产分区集中到一个完整排序域，Stage 生成前报能力错误。目标桶数为 1 本身不证明源是单分区。实际单生产分区仍可排序，Range 的样本 Gather 继续服务于边界计算。
 
-仍需核查的完整输入路径包括其他上游已变成 Single 的 GroupingSets 后备、其他没有分区键且未被已有分布式 Window 路径覆盖的计算、超出上述来源证明的全局 Sort，以及需要完整原始行的全局 Aggregate。它们可能消费原始记录，不能仅凭其输出形状归为全局收尾。封闭域的标量豁免当前只依赖显式标量算子和常量 Limit，不沿 CTE 或物理输入代理追踪基数。
+无分组键的 `CompleteAggregate` 复用同一分区校验。沿已识别的单输入链证明 Gather 将多个实际生产分区的源记录送入完整聚合时，Stage 生成前报能力错误。关闭 `state_aggregates` 仍停止显式状态拆分，命中此门禁的查询返回能力错误。真实单生产分区、空输入及 `FinalAggregate` 的部分状态汇总按原合同执行。此校验使用现有物理节点、分区及载荷证明。
+
+固定 Spark v4.0.1 的 [AggUtils.planAggregateWithoutDistinct](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/AggUtils.scala#L126) 和 Doris 3.0.3-rc01 的 [AggregateStrategies.twoPhaseAggregateWithoutDistinct](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/nereids/rules/implementation/AggregateStrategies.java#L1250) 分别以局部聚合缓冲区供最终聚合消费。cspark 保留现有 DuckDB 状态生成和合并，此处新增的是完整输入后备的准入检查。另核对 Spark [DataFrameAggregateSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/DataFrameAggregateSuite.scala#L870) 的空输入 COUNT 断言，未运行上游测试。
+
+关闭状态拆分时，`global_aggregate_finalize` 的单路原生闭合后备也执行此校验。原生会话从实际无分组聚合的输入沿投影和过滤找到扫描代理，再通过已冻结的区域输入映射定位 Prepared PP 上同一端口。只有该端口已证明经 Gather 读取多生产分区的源记录时才拒绝。共享 CTE 等复杂聚合输入需要另外的来源证明。校验读取原生树和物理分区，保留 LIMIT/OFFSET 与最终 CAST 的原有位置。
+
+仍需核查的完整输入路径包括其他上游已变成 Single 的 GroupingSets 后备、其他没有分区键且未被已有分布式 Window 路径覆盖的计算、超出上述来源证明的全局 Sort，以及其他全局聚合闭合区域和超出上述来源证明的输入。它们可能消费原始记录，不能仅凭其输出形状归为全局收尾。封闭域的标量豁免当前只依赖显式标量算子和常量 Limit，不沿 CTE 或物理输入代理追踪基数。
 
 <a id="topn-offset-amplification"></a>
 #### 大 OFFSET 候选规模
@@ -403,7 +409,7 @@ GroupedUnionLocal 独立于单来源 RowLocal 和独立 Source UnionLocal。先�
 <a id="global-aggregate-finalize"></a>
 原生聚合改写可能先使用 STRUCT 等内部值去重，再产生公共标量结果。LP→PP 在投影、聚合或本地 CTE 所有者处识别 `private_aggregate` 闭合域：必须存在聚合与未登记传输的内部类型，无副作用、易变表达式或内部排序，输出仅为已有业务类型，并满足完整输入和绑定闭合证明。区域采用已有 `SingleRegion(ClosedNativeRegion)`，保留原生 FILTER、NULL、DISTINCT、CTE 和错误求值位置；内部聚合状态不进入该家族，已有 codec 的边界仍沿原通道处理。浮点元组可留在原生域内去重，不因此获得分布式 Hash 或公共嵌套类型能力，也不以普通构造失败作为后备选择条件。固定 DuckDB **v2.0.0** 源码依据为 `multi_stage_aggregate_rewriter.cpp::TryRewrite/CreateDistinctBranch/JoinBranches` 及 `distinct_aggregate_rewrite.test`、`struct_distinct.test`；采用其原生多分支与完整输入语义，保留项目既有 Single 传输合同，未运行上游测试套件。
 
-全局聚合的收尾 `Projection → … → Aggregate`（中间可含常量 Limit/Offset）在具有原生整数 SUM 的 HUGEINT 中间值、输入与最终输出均为已有业务类型时，LP→PP 的闭合后备路径使用 `SingleRegion(ClosedNativeRegion, global_aggregate_finalize)`。区域保留原生 SUM/COUNT、除法及显式最终 CAST，完整输入和单行结果沿既有 Single 合同传递；空输入和全 NULL 的 NULL/COUNT 行为、累计溢出及最终 CAST 错误由固定 DuckDB 执行。仅接受无分组键/分组函数的全局聚合，宽值必须来自已有有符号整数 SUM，拒绝易变或有副作用区域。常量切片保留在原 LP 位置，不删除、不跨越投影；OFFSET 跳过单行聚合结果时，上层可失败 CAST 不提前执行。动态/百分比或带未消费剪枝状态的切片仍拒绝，分组收尾不因此穿过 Limit。区域编码复核家族和冻结快照；不新增公共宽整数、分组聚合区域、部分聚合策略或优化器规则。
+全局聚合的收尾 `Projection → … → Aggregate`（中间可含常量 Limit/Offset）在具有原生整数 SUM 的 HUGEINT 中间值、输入与最终输出均为已有业务类型时，LP→PP 的闭合后备路径使用 `SingleRegion(ClosedNativeRegion, global_aggregate_finalize)`。区域保留原生 SUM/COUNT、除法及显式最终 CAST，通过[单任务准入检查](#stage-生成前的单任务检查)的完整输入和单行结果沿既有 Single 合同传递；空输入和全 NULL 的 NULL/COUNT 行为、累计溢出及最终 CAST 错误由固定 DuckDB 执行。仅接受无分组键/分组函数的全局聚合，宽值必须来自已有有符号整数 SUM，拒绝易变或有副作用区域。常量切片保留在原 LP 位置，不删除、不跨越投影；OFFSET 跳过单行聚合结果时，上层可失败 CAST 不提前执行。动态/百分比或带未消费剪枝状态的切片仍拒绝，分组收尾不因此穿过 Limit。区域编码复核家族和冻结快照；不新增公共宽整数、分组聚合区域、部分聚合策略或优化器规则。
 
 已证明的全局聚合收尾区域允许把 VALUES/Dummy 等无外部来源的输入完整保留在原生体内，此时没有外部输入端口，仍只生成一个 Task；这不将其他闭合原生族改为任意无输入区域。LP 家族证明、编码时冻结计算核对及恢复绑定检查保持生效。依据固定 DuckDB 2.0.0 的 `plan_aggregate.cpp` 无分组聚合分支、`plan_dummy_scan.cpp`，以及 `test_empty_aggregate.test`、`test_sum.test` 的聚合与空输入语义；该设计仅修正 cspark 外部输入准入，未更换上游算法或运行上游测试。
 
@@ -1154,7 +1160,7 @@ Exchange 复用是独立可选规则，其证明见[复用合同](../reference/o
 | 固定 Scan、分区内 Filter/Project | Source→PartitionLocal，保留模板表达式及值映射 | 来源或表达式桥接缺失明确拒绝，不生成业务 SQL 回退 |
 | 普通 Inner 比较 Join | 按优化树条件顺序选择首个直接、同类型域、受支持的等值键，完整条件含 residual 保留；两侧 HashExchange(N)→HashPartitionedJoin | 无合法键或非 Inner 作为未恢复能力；不自动 Broadcast、不丢 residual、不隐式改为 Gather Join |
 | 普通 complete GROUP BY | 选择首个具备 Hash 合同的直接分组值，HashExchange(N)→CompleteAggregate；其余分组键保留在模板 | 分组形状/类型未接通则拒绝，不临时猜测 partial 状态 |
-| 全局无分组聚合 | Gather→CompleteAggregate；空输入语义由 DuckDB 模板实现 | 公共输出类型或模板缺失明确拒绝 |
+| 全局无分组聚合 | 合格时 Partial→Gather 状态→Final；合法单生产分区可用 CompleteAggregate，空输入由 DuckDB 执行 | 已证明的多分区源记录 Gather 后完整聚合、缺失的公共类型或模板均拒绝 |
 | 普通结果 ORDER BY / LIMIT / OFFSET | 完整 ORDER BY 优先使用 Range 后分区内排序。有限排序/切片可使用局部候选及全局收尾 | 已证明的多分区原始行 Gather 后完整排序、未覆盖的求值边界均拒绝；OFFSET 由完整消费或分区前缀合同处理 |
 | 无源/typed empty | 允许显式零输入 SingleRegion，固定唯一 Task 和公开 Schema | 工厂未支持该形状则拒绝，不冒充文件 Scan |
 | 未支持图形 | 不生成占位方案 | 返回统一能力错误 |
@@ -1166,7 +1172,7 @@ Exchange 复用是独立可选规则，其证明见[复用合同](../reference/o
 | `SELECT k FROM a WHERE k > 0` | Source(a)→PartitionLocal(Filter/Project) | 每个源 Split 一个分区计算；没有为 Filter 添加 Shuffle |
 | `SELECT a.k FROM a JOIN b ON a.k=b.k` | 两个 Source/局部链→两侧 HashExchange→HashPartitionedJoin→局部 Project | 左右生产阶段；Join 桶 i 的 Task 读两侧所有生产者的 i 桶；公开输出映射为 a.k 对应值 |
 | 上述 Join 后 `GROUP BY a.k` | Join→新 HashExchange→CompleteAggregate | 不能证明沿用 Join Hash 时保留第二次交换，聚合 Task 消费完整组 |
-| `SELECT SUM(v) FROM a` | Source/局部链→Gather→CompleteAggregate | 全部源分区进入唯一聚合 Task；不把各分区 SUM 的最终值直接相加 |
+| `SELECT SUM(v) FROM a` | Source/局部链→Partial→Gather 状态→Final | 各源分区输出原生 SUM 状态，最终 Task 合并并最终化 |
 | `SELECT k FROM a ORDER BY k LIMIT 10 OFFSET 5` | Source/局部链→局部 Top-N 15→Gather→全局 Top-N | 各源 Task 提供有界候选，offset 由最终阶段执行 |
 
 这些推演用于构建、分区与 Stage 接口审阅，须说明每个公开输出/隐藏键/聚合值如何从模板映射到物理节点、RDD 和片段端口。只画出“有几个 Stage”不足以交接。

@@ -1213,6 +1213,10 @@ print(json.dumps(result))
                 oracle=sql.replace('business.items','read_parquet('+literal(typed)+')')
                 for mode in ['on','off']:
                     options=['--native-query',saved,'--partitions','3','--aqe','off','--state-aggregates',mode]
+                    if name == 'global' and mode == 'off':
+                        explain_native(options,
+                                       expected_error='closed global aggregate would gather input rows into one task')
+                        continue
                     described=explain_native(options);(root/(name+'-'+mode+'-plan.txt')).write_text(described)
                     output=execute_native(root/(name+'-'+mode),options)
                     if name=='global' and mode=='on':
@@ -2505,7 +2509,7 @@ print(json.dumps(result))
                 run_range(assert_composition=assert_composition, client=client, literal=literal, native_advanced_check=native_advanced_check, native_expected=native_expected, native_files=native_files, native_oracle=native_oracle, query=query, root=root)
             elif args.case=='native-query-aggregates':
                 from pg_native_query_aggregates import run_aggregates
-                run_aggregates(assert_composition=assert_composition, client=client, distributed_explain=distributed_explain, explain_native=explain_native, literal=literal, native_advanced_check=native_advanced_check, query=query, root=root)
+                run_aggregates(assert_composition=assert_composition, client=client, db=db, distributed_explain=distributed_explain, execute_native=execute_native, explain_native=explain_native, literal=literal, native_advanced_check=native_advanced_check, query=query, root=root)
             elif args.case=='native-query-grouping-sets':
                 from pg_native_query_grouping_sets import run_grouping_sets
                 run_grouping_sets(assert_composition=assert_composition, client=client, db=db, execute_native=execute_native, explain_native=explain_native, literal=literal, native_advanced_check=native_advanced_check, query=query, root=root)

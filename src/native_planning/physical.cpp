@@ -3698,6 +3698,38 @@ void NativePlanningSession::validate_partitioned_execution(
             std::none_of(columns.begin(), columns.end(), is_state);
     };
 
+    const auto closed_global_source_input = [&](const p::SingleRegionNode &node) -> std::optional<p::OutputRef> {
+        const auto &spec = node.parameters();
+        if (spec.reason != p::SingleRegionReason::ClosedNativeRegion ||
+            spec.semantic_families != std::vector<std::string>{"global_aggregate_finalize"}) return {};
+        const auto &region = state().get(spec.computation);
+
+        // Prove that the ungrouped aggregate consumes an external source
+        // through row-local operations. A region's final row count and its
+        // other inputs do not prove what this aggregate reads.
+        auto *op = region.plan.root.get();
+        while (op->children.size() == 1 && (op->type == K::LOGICAL_PROJECTION || op->type == K::LOGICAL_LIMIT))
+            op = op->children.front().get();
+        if (op->type != K::LOGICAL_AGGREGATE_AND_GROUP_BY || op->children.size() != 1 ||
+            !op->Cast<d::LogicalAggregate>().groups.empty()) return {};
+        op = op->children.front().get();
+        while (op->children.size() == 1 && (op->type == K::LOGICAL_PROJECTION || op->type == K::LOGICAL_FILTER))
+            op = op->children.front().get();
+        if (op->type != K::LOGICAL_GET || !op->children.empty()) return {};
+        const auto sources = native_fragment_sources(*op);
+        if (sources.size() != 1) return {};
+        const auto region_input = std::find_if(region.info.inputs.begin(), region.info.inputs.end(),
+            [&](const NativeRegionInput &input) { return input.proxy.port == sources.front().port; });
+        if (region_input == region.info.inputs.end()) return {};
+
+        // Preparation can insert a Gather. Follow the Prepared producer for
+        // this port, rather than the original producer stored in the region.
+        const auto prepared_input = std::find_if(node.inputs().begin(), node.inputs().end(),
+            [&](const p::InputPort &input) { return input.port == region_input->port; });
+        if (prepared_input == node.inputs().end()) return {};
+        return prepared_input->producer;
+    };
+
     // Keep GroupingSets diagnostics ahead of those on upstream operators.
     for (const auto &entry : plan.nodes()) {
         const auto &node = *entry.second;
@@ -3715,16 +3747,28 @@ void NativePlanningSession::validate_partitioned_execution(
         if (closed_window(input, false) && concentrates_source_rows(input))
             unavailable("GROUPING SETS has no safe distributed plan: upstream window would gather input rows into one task");
     }
-    // Native builders have already selected the decompositions they can prove.
-    // Keep the complete Window contract and reject this unscalable finite
-    // fallback only when the prepared source domains actually concentrate.
+    // Keep required complete domains, but reject a fallback that would
+    // concentrate source rows instead of using a proven decomposition.
     for (const auto &entry : plan.nodes()) {
         const auto &node = *entry.second;
+        const char *gather_error = nullptr;
         if (node.kind() == P::Sort &&
             static_cast<const p::SortNode &>(node).parameters().scope == p::OrderScope::Global) {
+            gather_error = "ORDER BY has no safe distributed plan: global sort would gather input rows into one task";
+        } else if (node.kind() == P::CompleteAggregate &&
+            static_cast<const p::CompleteAggregateNode &>(node).parameters().groups.empty()) {
+            gather_error = "aggregate has no safe distributed plan: complete global aggregate would gather input rows into one task";
+        }
+        if (gather_error) {
             const auto gather = first_concentrating_gather(node.inputs().front().producer);
-            if (gather && gathers_input_rows(*gather, true))
-                unavailable("ORDER BY has no safe distributed plan: global sort would gather input rows into one task");
+            if (gather && gathers_input_rows(*gather, true)) unavailable(gather_error);
+        }
+        if (!state().state_aggregates && node.kind() == P::SingleRegion) {
+            if (const auto input = closed_global_source_input(static_cast<const p::SingleRegionNode &>(node))) {
+                const auto gather = first_concentrating_gather(*input);
+                if (gather && gathers_input_rows(*gather, true))
+                    unavailable("aggregate has no safe distributed plan: closed global aggregate would gather input rows into one task");
+            }
         }
         if ((state().finite_global_windows.count(node.id()) || closed_window(node, true)) &&
             concentrates_source_rows(node))

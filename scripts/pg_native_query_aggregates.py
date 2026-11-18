@@ -1,12 +1,59 @@
 """Native PG aggregates scenarios."""
 
 import re
+import shlex
 import struct
 
-def run_aggregates(*, assert_composition, client, distributed_explain, explain_native, literal, native_advanced_check, query, root):
+def run_aggregates(*, assert_composition, client, db, distributed_explain, execute_native, explain_native, literal, native_advanced_check, query, root):
     def two_partition_values(value):
         scan = f'SELECT {value} AS v FROM business.native_values'
         return f' FROM ({scan} UNION ALL {scan}) AS values_by_partition'
+
+    multi_count = 'SELECT count(*) AS n' + two_partition_values('amount')
+    single_count = 'SELECT count(*) AS n FROM business.native_values'
+    count_bound = root / 'complete-count.bound'
+    count_bound.write_text(query('SELECT cspark_compile(' + literal(multi_count) + ')')[0][0])
+    count_options = ['--native-query', count_bound, '--partitions', '2']
+    no_state = ['--state-aggregates', 'off']
+    explain_native(count_options + no_state,
+                   expected_error='complete global aggregate would gather input rows into one task')
+    for name, body, policy in [('count-states', multi_count, []),
+                               ('count-single-source', single_count, no_state),
+                               ('count-empty-source', 'SELECT count(*) AS n FROM business.native_empty', no_state)]:
+        count_bound.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+        options = count_options + policy
+        explain_native(options)
+        output = execute_native(root / name, options)
+        result = next(shlex.split(line.split('=', 1)[1])[0] for line in output.splitlines()
+                      if line.startswith('result='))
+        rows = db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()
+        native_advanced_check(body, actual=[[str(value) for value in row] for row in rows])
+
+    # A true single source can retain a wide SUM and its final CAST in
+    # the native region. OFFSET may suppress that CAST on the same row.
+    wide_input = ('SELECT sum(CASE WHEN amount IS NOT NULL THEN 9223372036854775807::BIGINT END) AS total'
+                  ' FROM business.native_values')
+    final_cast = 'SELECT CAST(total AS BIGINT) FROM ('
+    for skip in (1, 0):
+        body = final_cast + wide_input + f' LIMIT 100 OFFSET {skip}) AS totals'
+        count_bound.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+        options = count_options + no_state
+        explain_native(options)
+        if skip:
+            output = execute_native(root / 'closed-aggregate-skip-cast', options)
+            result = next(shlex.split(line.split('=', 1)[1])[0] for line in output.splitlines()
+                          if line.startswith('result='))
+            rows = db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()
+            native_advanced_check(body, actual=rows)
+        else:
+            try:
+                execute_native(root / 'closed-aggregate-cast-overflow', options)
+            except RuntimeError as error:
+                message = str(error)
+                assert 'remote task error: Conversion Error: Failed to cast decimal value' in message, error
+                assert 'to type INT64' in message, error
+            else:
+                raise AssertionError('consumed final CAST did not report overflow')
 
     mixed = 'SELECT count(*) AS n, count(DISTINCT v) AS d, CAST(sum(v) AS BIGINT) AS s'
     mixed_body = mixed + two_partition_values('amount')
