@@ -477,11 +477,14 @@ def main():
                     time.sleep(.03)
                 entry[2]=True
             return entry[0],entry[1]
-        def explain_native(options):
+        def explain_native(options, *, expected_error=None):
             from grpc_transport import channel,call,_messages
             saved,partitions,policy=native_request(options);address,_=policy_master(policy)
             request=_messages().PlanExplanationRequest(principal=getpass.getuser(),partitions=partitions,plan=saved.read_bytes())
             with channel(address) as connection:response=call(connection,'Cluster','ExplainPlan',request,timeout=30)
+            if expected_error is not None:
+                assert response.HasField('error') and expected_error in response.error.message, response
+                return
             assert not response.HasField('error'),response
             return response.description
         def execute_native(job,options):
@@ -2505,7 +2508,7 @@ print(json.dumps(result))
                 run_aggregates(assert_composition=assert_composition, client=client, distributed_explain=distributed_explain, literal=literal, native_advanced_check=native_advanced_check, query=query)
             elif args.case=='native-query-grouping-sets':
                 from pg_native_query_grouping_sets import run_grouping_sets
-                run_grouping_sets(assert_composition=assert_composition, client=client, literal=literal, native_advanced_check=native_advanced_check, query=query)
+                run_grouping_sets(assert_composition=assert_composition, client=client, explain_native=explain_native, literal=literal, native_advanced_check=native_advanced_check, query=query, root=root)
             elif args.case=='native-query-counts':
                 from pg_native_query_counts import run_counts
                 run_counts(assert_composition=assert_composition, client=client, literal=literal, native_advanced_check=native_advanced_check, query=query)

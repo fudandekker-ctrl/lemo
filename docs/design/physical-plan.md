@@ -149,7 +149,7 @@ FULL 改写重绑输入时，原计划与新代理属于两个列编号域，允
 | ClosedSubquery Scalar/Mark/Single/Delim | 有唯一外层物化输入、其余完整 build 的证明时，沿外层分区域执行；原生相关域及 NULL/多行错误保留 | 下游聚合、窗口、DISTINCT 与集合操作在闭合子查询输出外独立选择分布；闭合域内部的全局操作、源无输入 seed、易变或未证明的读取仍完整域；不提供任意跨 Task Apply |
 | Limit/Offset 与中间 Sort | 常量有限 Limit 使用逐分区 N+offset 候选再全局截断；中间 Sort 可使用已有 Range 路由，Project/Filter 保留分区及局部顺序 | OFFSET-only 使用同一物化输入的计数前缀和分区截断；有序输入必须证明完整 Range 域。未证明顺序的形状保持完整消费。可失败/易变表达式仍受有限求值域保护 |
 | Generator / Values 的种子域 | 固定三 BIGINT streaming generate_series 按已物化种子分区展开；单行常量范围按元素序号切片。Values 的独立字面量种子只执行一次 | 规范物化 seed 可按元素位置切片，连续 ordinality 通过同源位置恢复；未证明布局保留完整域。动态/相关参数沿既有前端准入 |
-| GroupingSets 残余闭合状态图 | 默认 independent grouping-sets 已展开共享输入与独立分组分支；保守开关、静态展开预算外及未证明私有状态闭合域仍 Single | 保留集合 occurrence、GROUPING 掩码与合成 NULL，逐分支建立完整组或 Partial/Merge 状态证明；不能把多集合直接按第一组键分桶 |
+| GroupingSets 残余闭合状态图 | 默认展开共享输入与独立分组分支。关闭规则或超出展开预算时可进入原生完整输入路径，直接 Gather 多个分区的原始行会[在规划时报错](../reference/optimizer-framework.md#分布式-grouping-sets-与-in-表达式) | 保留集合 occurrence、GROUPING 掩码与合成 NULL，逐分支建立完整组或 Partial/Merge 状态证明；不能把多集合直接按第一组键分桶 |
 | 无 PARTITION BY Window、全局聚合最终合并、源无输入标量 | 必要全局语义或单种子；不等于原始输入都需要 Gather | 全局聚合先局部状态再合并已实现；整分区/累计可合并聚合、有限 ROWS/GROUPS/当前 peer 和已证明排名采用显式分布式分解；未证明无分区 Window 保留 AllTuples，见 [全局窗口](../work-items/native-global-window.md) |
 | 易变/可失败 ClosedEvaluation 与未证明类型域 | `SingleRegion` 的求值次数、错误、精确类型与来源保护 | 先建立需求/来源证明，不能以取消校验代替算法 |
 
@@ -278,7 +278,9 @@ SQL 编译在物理属性准备之后、分区与 Stage 生成之前检查具体
 
 空输入、全局归约收尾、结果收集以及范围边界、排名和 OFFSET 的控制状态可以使用单任务。Gather 也用于已有广播合同。Hash 路由合同只需生成一个物理桶时仍可执行，因此校验不读取 Task 数及计划文本。
 
-仍需核查的完整输入路径包括原生 GroupingSets 后备、没有分区键且未被已有分布式 Window 路径覆盖的计算、无法使用 Range 的全局 Sort，以及需要完整原始行的全局 Aggregate。它们可能消费原始记录，不能仅凭其输出形状归为全局收尾。封闭域的标量豁免当前只依赖显式标量算子和常量 Limit，不沿 CTE 或物理输入代理追踪基数。
+分区推导后，SQL 编译检查原生 GroupingSets 后备节点的直接 Gather 输入。该检查独立于可选展开规则。多个生产分区的原始行会触发能力错误，具体边界见[分布式 GroupingSets](../reference/optimizer-framework.md#分布式-grouping-sets-与-in-表达式)。
+
+仍需核查的完整输入路径包括已在上游变成 Single 的 GroupingSets 后备、没有分区键且未被已有分布式 Window 路径覆盖的计算、无法使用 Range 的全局 Sort，以及需要完整原始行的全局 Aggregate。它们可能消费原始记录，不能仅凭其输出形状归为全局收尾。封闭域的标量豁免当前只依赖显式标量算子和常量 Limit，不沿 CTE 或物理输入代理追踪基数。
 
 <a id="topn-offset-amplification"></a>
 #### 大 OFFSET 候选规模

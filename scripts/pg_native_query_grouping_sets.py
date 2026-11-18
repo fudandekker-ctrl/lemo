@@ -4,7 +4,7 @@ import json
 import os
 from test_pg_custom_scan import packet
 
-def run_grouping_sets(*, assert_composition, client, literal, native_advanced_check, query):
+def run_grouping_sets(*, assert_composition, client, explain_native, literal, native_advanced_check, query, root):
     # Explicit night-audit mutation probe: exercise the real comparison helper
     # with deliberately different exact results and an equivalent unordered bag.
     if os.environ.get('CSPARK_AUDIT_ORACLE_MUTATIONS') == '1':
@@ -52,6 +52,20 @@ def run_grouping_sets(*, assert_composition, client, literal, native_advanced_ch
         native_advanced_check(native_grouping_body)
         native_grouping_wire=query('SELECT cspark_compile('+literal(native_grouping_body)+')')[0][0]
         assert_composition(native_grouping_wire)
+    oversized_sets = ' GROUP BY GROUPING SETS (' + ','.join(['()'] * 1025) + ')'
+    single_input = 'SELECT count(*) FROM business.native_values'
+    native_advanced_check(single_input + oversized_sets)
+    multiple_inputs = ('SELECT count(*) FROM (SELECT * FROM business.native_values '
+                       'UNION ALL SELECT * FROM business.native_values) s')
+    _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + multiple_inputs + oversized_sets)
+    assert any('GROUPING SETS has no safe distributed plan' in error['M'] for error in errors), errors
+    grouping_wire = root / 'oversized_grouping.wire'
+    rule_off = ['--native-query', grouping_wire, '--partitions', '5',
+                '--native-optimizer-rule', 'distributed-grouping-sets=off']
+    grouping_wire.write_text(query('SELECT cspark_compile('+literal(single_input + oversized_sets)+')')[0][0])
+    explain_native(rule_off)
+    grouping_wire.write_text(query('SELECT cspark_compile('+literal(multiple_inputs + oversized_sets)+')')[0][0])
+    explain_native(rule_off, expected_error='GROUPING SETS has no safe distributed plan')
     native_grouping_parameter='SELECT user_id,GROUPING(user_id) AS mask,count(*) FILTER (WHERE amount>$1 AND $2) AS n'+native_grouping_from+' GROUP BY ROLLUP(user_id)'
     for native_grouping_cache in ['force_generic_plan','force_custom_plan']:
         native_grouping_name='native_grouping_'+native_grouping_cache
