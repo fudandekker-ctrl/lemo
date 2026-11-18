@@ -74,14 +74,16 @@ class Catalog:
         if not 0<len(fields)<=1000:raise ValueError('Invalid Catalog schema size')
         kinds={0:'int64',1:'decimal',2:'boolean',3:'text',4:'date',5:'int32',6:'double',7:'int16',8:'float',9:'uuid',10:'blob',11:'timestamp',12:'time',13:'timestamptz',14:'int8',15:'uint8',16:'uint16',17:'uint32',18:'uint64'}
         return [{'field_id':f.id,'name':f.name,'type':kinds[f.type.kind],'precision':f.type.precision,'scale':f.type.scale,'nullable':f.nullable} for f in fields]
-    def tables(self):
-        m=messages();tables=[]
+    def inventory(self):
+        m=messages();catalogs=[];tables=[]
         for catalog in self.call('ListCatalogs').catalogs:
+            catalogs.append({'name':catalog.name,'type':catalog.type,'managed':catalog.managed,
+                             'version':str(catalog.configuration_version)})
             for ns in self.call('ListNamespaces',m.MetadataName(name=catalog.name)).namespaces:
                 for row in self.call('ListTables',m.MetadataNamespaceRequest(catalog=catalog.name,ns=ns.name)).tables:
                     tables.append({'name':'.'.join((row.catalog,row.ns,row.name)),'catalog':row.catalog,'namespace':row.ns,'table':row.name,'kind':'internal'})
                     if len(tables)>1000:raise ValueError('Catalog browser limit is 1000 tables')
-        return tables
+        return catalogs,tables
     def layout(self,source,metadata_uri):
         parts=source.split('.')
         if len(parts)!=3:raise ValueError('Expected catalog.namespace.table')

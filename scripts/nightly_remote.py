@@ -437,7 +437,7 @@ class Deployment:
         if receipt['source_sha256']!=config['source_sha256']:raise ValueError('remote source snapshot differs')
         write(self.directory/'build-receipt.json',receipt)
         self.docker('exec','-w','/work/source',build,'python3','scripts/deploy_cluster.py','pack','--source','/work/source',
-                    '--build','/work/source/build/test-runner','--pg-deps',receipt['dependencies']['pg'],'--duckdb-root',receipt['dependencies']['duckdb'],'--output','/work/release.tar.gz',timeout=1800)
+                    '--build','/work/source/build/test-runner','--pg-deps',receipt['dependencies']['pg'],'--duckdb-root',receipt['dependencies']['duckdb'],'--output','/work/release.tar.gz','--without-metadata',timeout=1800)
         self.docker('exec',build,'tar','-xzf','/work/release.tar.gz','-C','/work/release',timeout=300)
         self.docker('exec',build,'chmod','-R','a+rX','/work/release')
         self.remote.run(['chmod','777',base,base+'/results',base+'/results/telemetry',base+'/logs',base+'/worker'])
@@ -450,6 +450,59 @@ class Deployment:
         self.docker('rm','-f',build)
         self.owned.remove(build)
         print('Nightly isolated build/package prepared; no SQL executed',flush=True)
+
+    def start_compute(self, config, mounts, env, source):
+        site = self.site
+        resources = site['resources']
+        host = site['host']
+        master = f'{host}:{site["ports"]["master"]}'
+        native_env = {key: value for key, value in env.items() if key.startswith('CSPARK_')}
+        container_env = {key: value for key, value in env.items() if key not in native_env}
+        runtime_filter = config.get('runtime_filter')
+        options = {'--aqe': 'off' if runtime_filter is not None else 'on',
+                   '--task-timeout-ms': 300000, '--admission-timeout-ms': 300000}
+        if runtime_filter is not None:
+            options['--native-optimizer-rule'] = 'runtime-filter=' + runtime_filter
+        tables = read(self.directory/'run.json')['manifest']['tables']
+        shared_tables = {}
+        if source:
+            options['--object-table'] = [f'{table["name"]}={source["prefix"]}{file["file"]}'
+                                         for table in tables for file in table['files']]
+            options['--extensions'] = '/extensions'
+        else:
+            shared_tables = {table['name']: ['/work/dataset/' + file['file'] for file in table['files']]
+                             for table in tables}
+        master_config = dict(listen=master, advertise_host=host, state_directory='/work/results/master',
+                             frontend_roles=['bench'], metadata=None, shared_tables=shared_tables,
+                             options=options, environment=native_env)
+        instances = [('control', 'master', master_config, resources['control_cpus'],
+                      resources['control_memory'], mounts)]
+        for index in range(2):
+            name = f'worker{index}'
+            worker_config = dict(master=master, listen=f'{host}:{site["ports"][name]}', advertise_host=host,
+                                 state_directory=f'/work/worker/state{index}', slots=resources['slots'],
+                                 threads=resources['threads'], memory_bytes=resources['worker_execution_bytes'],
+                                 options={'--heartbeat-ms': 1000},
+                                 environment={**native_env, 'CSPARK_WORKER_RESOURCE_MODE': 'shared'})
+            instances.append((name, 'worker', worker_config, resources['worker_cpus'][index],
+                              resources['worker_memory'], [mounts[0], mounts[-1]] if source else mounts))
+        for name, role, settings, _, _, _ in instances:
+            relative = Path('instances') / name
+            local = self.directory / relative / 'conf' / (role + '.conf')
+            local.parent.mkdir(parents=True)
+            write(local, settings)
+            remote = f'{self.base}/{relative.as_posix()}'
+            self.remote.run(['install', '-d', '-m', '755', remote + '/conf'])
+            # The unprivileged launcher writes its snapshot into the instance directory.
+            self.remote.run(['chown', '1001:1001', remote])
+            self.remote.run(['chmod', '755', remote])
+            self.remote.upload(local, remote + '/conf/' + local.name)
+            self.remote.run(['chmod', '644', remote + '/conf/' + local.name])
+        return [self.launch(name, site['images']['cspark'],
+                            ['python3', '/work/release/scripts/start_role.py', role,
+                             '--instance-dir', '/work/instances/' + name],
+                            cpus, memory, role_mounts, container_env, 1001)
+                for name, role, _, cpus, memory, role_mounts in instances]
 
     def execute(self,config):
         self.trace = config.get('mode') == 'cspark-trace'
@@ -474,21 +527,13 @@ class Deployment:
             env['CSPARK_SHUFFLE_PARQUET_EXPERIMENT'] = config.get('parquet_experiment','baseline')
             for key, value in config.get('shuffle_output_budgets', {}).items():
                 env['CSPARK_SHUFFLE_OUTPUT_' + key.upper() + '_BYTES'] = str(value)
-        master=config['nightly']['environment']['host']+':'+str(s['ports']['master'])
-        args=['/work/release/bin/cspark','coordinator-serve',master,'/work/results/master','--frontend-role','bench','--aqe',('off' if config.get('runtime_filter') is not None else 'on'),'--task-timeout-ms','300000','--admission-timeout-ms','300000']
-        if config.get('runtime_filter') is not None:args+=['--native-optimizer-rule','runtime-filter='+config['runtime_filter']]
-        for table in read(self.directory/'run.json')['manifest']['tables']:
-            for f in table['files']:args+=[('--object-table' if source else '--shared-table'),table['name']+'='+(source['prefix'] if source else '/work/dataset/')+f['file']]
-        if source:args+=['--extensions','/extensions']
-        control=self.launch('control',s['images']['cspark'],args,r['control_cpus'],r['control_memory'],mounts,env,1001)
-        workers=[]
-        for i in range(2):
-            we=dict(env,CSPARK_WORKER_RESOURCE_MODE='shared',CSPARK_WORKER_SLOTS=str(r['slots']),CSPARK_WORKER_THREADS=str(r['threads']),CSPARK_WORKER_MEMORY_BYTES=str(r['worker_execution_bytes']))
-            workers.append(self.launch('worker'+str(i),s['images']['cspark'],['/work/release/bin/cspark','join-worker',master,s['host']+':'+str(s['ports']['worker'+str(i)]),'/work/worker/state'+str(i),'--heartbeat-ms','1000'],r['worker_cpus'][i],r['worker_memory'],[mounts[0],mounts[-1]] if source else mounts,we,1001))
+        workload=self.start_compute(config,mounts,env,source)
+        control=workload[0]
         # The client waits for two registered idle Workers before signalling ready.
-        self.docker('exec','-d',control,'sh','-c','exec python3 /work/source/scripts/nightly/cspark_client.py > /work/logs/cspark.log 2>&1')
-        self.wait('cspark.ready',180,[control,*workers])
-        workload=[control,*workers]
+        self.docker('exec','-d',*[arg for key,value in env.items() if key.startswith('CSPARK_')
+                                 for arg in ('-e',f'{key}={value}')],control,
+                    'sh','-c','exec python3 /work/source/scripts/nightly/cspark_client.py > /work/logs/cspark.log 2>&1')
+        self.wait('cspark.ready',180,workload)
         once=config.get('mode') in ('cspark-single-round', 'cspark-trace')
         if not once:
             sm=[(b,b,False),(s['dataset'],b+'/dataset',True),(s['spark'],'/spark',True),*java_mounts(s)]
@@ -659,6 +704,10 @@ def prepared_input(root, path=None):
     actual_names.add('CMakeLists.txt')
     if set(expected) != actual_names or any(digest(root/k)!=v for k,v in expected.items()):
         raise ValueError('制品源码与当前构建输入不一致；请先运行 --nightly --prepare-only，再预检并运行；执行阶段不隐式重编译')
+    launcher = 'scripts/start_role.py'
+    release = read(directory/'release-manifest.json')['files']
+    if release.get(launcher) != digest(root/launcher):
+        raise ValueError('制品缺少当前角色启动脚本；请先运行 --nightly --prepare-only')
     return directory, state
 
 

@@ -295,6 +295,8 @@ gRPC 保留上游 CMake 导入目标的相对前缀，pkg-config 元数据改为
 
 Nightly 是手动触发的固定 TPC-DS SF10 完整观测，不是定时任务，也不代替默认功能回归。内置 `scripts/nightly_remote.py` 驱动负责独立目录、当前 checkout 源码快照、独立的制品准备、部署、两引擎采样、oracle、报告及清理；不复用其他活动 checkout 的构建。默认站点由 `scripts/nightly/site.json` 维护，使用 .194 单机双 Worker / 双 Executor，不自动占用 .192、.193。
 
+内置驱动按本次分配的地址、端口和资源生成 `instances/control/conf/master.conf` 及 `instances/worker0/conf/worker.conf`、`instances/worker1/conf/worker.conf`，将文件保存在运行目录并复制到远端。三个进程使用发布包中的 `start_role.py` 启动，R0–R3 复用该次运行的实例。PG 仍通过 `pg_frontend.py` 生成原生配置。本次运行需要包含当前角色启动脚本的已登记制品，旧包在预检时提示重新准备。
+
 nightly 默认共享验证；每次动态申请 CPU、内存和端口，不限制固定槽位数。增加 `--nightly-exclusive` 显式申请性能独占，适用于 nightly、cspark 单轮与 trace；准备阶段需要独占时同样显式传入。增量构建目录按构建镜像和本地 checkout 身份隔离，同一身份的并发准备互斥，固定依赖只读共享。
 
 ```sh

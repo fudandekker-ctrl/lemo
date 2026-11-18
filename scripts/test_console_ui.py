@@ -8,6 +8,63 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 class ConsoleUIContracts(unittest.TestCase):
+    def test_role_views_group_protocol_instances_and_compute_roles(self):
+        program=r'''
+const fs=require('fs'), vm=require('vm'), assert=require('assert');
+const source=fs.readFileSync(process.argv[1],'utf8');
+const view=source.slice(source.indexOf('function roleGroups('),source.indexOf('function renderTables('));
+const elements={};
+let updatedInstance;
+const instanceKey=JSON.stringify(['master',null,'master-a']);
+elements['role-configuration']={querySelectorAll(selector){
+  if(selector==='details[open]')return updatedInstance?.open?[updatedInstance]:[];
+  updatedInstance={dataset:{instance:instanceKey}};
+  return [updatedInstance];
+}};
+const peers=(role,endpoints,protocol)=>endpoints.map(endpoint=>({role,endpoint,protocol,state:'在线'}));
+const c={
+  $:id=>elements[id]??={},
+  h:value=>String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;'),
+  bytes:value=>value+' B',workerState:()=>'在线',
+  document:{activeElement:null},configurationMarkup:'',
+  state:{
+    services:[...peers('frontend',['10.0.0.1:5432','pg-b'],'PostgreSQL'),...peers('frontend',['other-a'],'Other'),
+              ...peers('master',['master-a','master-b']),...peers('catalog',['catalog-a'])],
+    workers:[{endpoint:'worker-a',online:true,slots:2,thread_budget:3,memory_budget:1024},
+             {endpoint:'worker-b',online:false,slots:4,thread_budget:5,memory_budget:512}],
+    configuration:{postgresql:{postgres_version:'17.4',portal_abi:2,master:'master-a',
+                               settings:{listen_addresses:'10.0.0.1',port:5432,max_connections:100}},
+                   master:{endpoint:'master-a',frontend_roles:['bench']},
+                   catalog:{endpoint:'catalog-a',directories:[{name:'local',managed:true,version:'1'}]},
+                   workers:{'worker-a':{cpus:'12-13',container_memory_bytes:2048},
+                            'worker-b':{cpus:'14-15',container_memory_bytes:4096}}},
+  },
+};
+vm.createContext(c);vm.runInContext(view+'renderRoles();renderConfiguration();',c);
+const roles=elements['role-processes'].innerHTML;
+assert.match(roles,/<h3>协议层<\/h3>.*<h4>PostgreSQL<\/h4>.*10\.0\.0\.1:5432.*pg-b.*<h4>Other<\/h4>.*other-a/s);
+assert.match(roles,/<h3>计算节点<\/h3>.*<h4>Master<\/h4>.*master-a.*master-b.*<h4>Worker<\/h4>.*worker-a/s);
+assert.doesNotMatch(roles,/<h4>Catalog<\/h4>/);
+const config=elements['role-configuration'].innerHTML;
+assert.match(elements['configuration-overview'].innerHTML,/PG 端口.*5432.*总槽位.*6.*线程预算.*8.*1536 B/s);
+assert.doesNotMatch(elements['configuration-overview'].innerHTML+config,/在线|失联/);
+assert.doesNotMatch(config,/<details[^>]*\bopen\b/);
+assert.match(config,/10\.0\.0\.1:5432.*17\.4.*最大连接数.*100.*pg-b.*暂无配置数据/s);
+assert.match(config,/master-a.*bench.*master-b.*暂无配置数据/s);
+assert.match(config,/worker-a.*1024 B.*12-13.*2048 B.*worker-b.*512 B.*14-15.*4096 B/s);
+assert.equal(updatedInstance.open,false);
+const before=updatedInstance;
+before.open=true;
+vm.runInContext('renderConfiguration()',c);
+assert.equal(updatedInstance,before,'unchanged render replaced the accordion');
+c.state.configuration.master.frontend_roles=['operator'];
+vm.runInContext('renderConfiguration()',c);
+assert.equal(updatedInstance.open,true,'refresh lost the expanded instance');
+'''
+        result=subprocess.run([shutil.which('node') or 'node','-e',program,
+                               str(ROOT/'tools/console/web/app.js')],capture_output=True,text=True,timeout=15)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
     def test_poll_submit_and_expiration_order(self):
         program=r'''
 const fs=require('fs'), vm=require('vm'), assert=require('assert');
@@ -25,7 +82,7 @@ function context(handler){
     schemaReady:false,currentBinding:null,resolveVersion:0,activeView:'workbench',notices:[],
     $:id=>elements[id]??=( {value:id==='sql'?'SELECT 1':id==='partitions'?'4':'shuffle',focus(){}} ),
     busy:status=>status==='running',notify:message=>c.notices.push(message)};
-  for(const name of ['setTab','setView','renderDetail','renderSchema','renderMetrics','renderWorkers',
+  for(const name of ['setTab','setView','updateNavigation','renderDetail','renderSchema','renderMetrics','renderWorkers',
                     'renderHistory','renderExecutions','renderRoles','renderTables','renderExecution'])c[name]=()=>{};
   vm.createContext(c);vm.runInContext(submit+poll,c);return c;
 }

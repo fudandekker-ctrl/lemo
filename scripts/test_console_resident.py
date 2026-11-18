@@ -2,6 +2,7 @@
 """Real resident services -> Web -> PG Portal -> master -> Workers acceptance."""
 import argparse
 import csv
+from deploy_cluster import console_ready
 import getpass
 import json
 import os
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -61,22 +63,49 @@ class Fixture:
                                 '--metadata',self.catalog,'--catalog-table','orders=local.default.orders',
                                 '--frontend-role',getpass.getuser()],'coordinator')
         self.workers=[self.start([a.binary,'join-worker',self.master,'127.0.0.1:0',self.root/('worker-'+str(i))],'worker') for i in range(2)]
+        deployment=self.root/'console-deployment.json'
+        missing_worker='127.0.0.1:1'
+        deployment.write_text(json.dumps({'name':'fixture','commit':'fixture-version','release':'fixture-bundle',
+                                          'phase':'start','host':'localhost','failed':False,'updated_at':time.time(),
+                                          'workers':self.workers+[missing_worker]}))
+        self.start_web(deployment_info=deployment)
+        assert console_ready(urlsplit(self.url).port,'fixture','fixture-bundle')==self.url+'/'
+        state=self.wait_deployed_web(frontend_ready=False)
+        assert state['deployment']['missing_workers']==[missing_worker] and not state['catalog_configured'],state
+        assert not state['frontend_ready'] and not state['catalogs'],state
         password=self.root/'password';password.write_text('fixture-only-password\n');password.chmod(0o600)
         with socket.socket() as frontend_port:
             frontend_port.bind(('127.0.0.1',0));port=frontend_port.getsockname()[1]
         self.run([sys.executable,ROOT/'scripts/pg_frontend.py','init',self.frontend,'--deps',a.pg_deps,'--module',a.pg_module,
-                  '--master',self.master,'--socket-dir',self.socket,'--port',str(port),'--listen','127.0.0.1','--auth-local','trust','--password-file',password])
+                  '--master',self.master,'--socket-dir',self.socket,'--port',str(port),'--listen','127.0.0.1','--auth-local','trust','--password-file',password,
+                  '--allow-host','samenet','--allow-host','192.0.2.0/24'])
+        hba=(self.frontend/'data/pg_hba.conf').read_text()
+        assert 'host all all samenet scram-sha-256' in hba and 'host all all 192.0.2.0/24 scram-sha-256' in hba
         self.run([sys.executable,ROOT/'scripts/pg_frontend.py','start',self.frontend]);self.pg_started=True
         self.run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',self.frontend,'--schema','business','--relation','orders','--source','orders'])
         assert self.read_transactions()==self.seed_reads,'frontend binding created a read transaction'
         self.config=json.loads((self.frontend/'frontend.json').read_text());self.postmaster=(self.frontend/'data/postmaster.pid').read_text().splitlines()[0]
+        state=self.wait_deployed_web(frontend_ready=True)
+        assert state['deployment']['missing_workers']==[missing_worker] and not state['catalog_configured'],state
+        self.server.terminate();self.server.wait(timeout=15)
+        print('PASS deployed Web serves before PG and without Catalog, reports missing Worker and detects PG readiness',flush=True)
         self.start_web()
 
-    def start_web(self,retention_seconds=3600):
+    def wait_deployed_web(self, frontend_ready):
+        deadline=time.monotonic()+15
+        while time.monotonic()<deadline:
+            state=self.api('/api/state')
+            if len(state['workers'])==2 and state['frontend_ready']==frontend_ready:
+                return state
+            time.sleep(.1)
+        raise AssertionError(state)
+
+    def start_web(self,retention_seconds=3600,deployment_info=None):
         ready=self.root/'web-ready.json';ready.unlink(missing_ok=True)
         log=(self.root/('web-'+str(len(self.logs))+'.log')).open('w');self.logs.append(log)
+        connection=['--master',self.master,'--deployment-info',str(deployment_info)] if deployment_info else ['--catalog',self.catalog]
         self.server=subprocess.Popen([sys.executable,str(ROOT/'tools/console/server.py'),'--frontend-dir',str(self.frontend),
-                                      '--catalog',self.catalog,'--port','0','--ready-file',str(ready),
+                                      *connection,'--port','0','--ready-file',str(ready),
                                       '--workspace-root',str(self.root/'console-workspaces'),
                                       '--result-retention-seconds',str(retention_seconds),'--cleanup-interval-seconds','0.05'],
                                      env=self.environment,stdout=log,stderr=log)
@@ -135,6 +164,15 @@ def main():
             signal.signal(signal.SIGTERM,lambda *_:sys.exit(0))
             while True:time.sleep(1)
         assert {s['role'] for s in state['services']}=={'frontend','catalog','master'}
+        assert next(s for s in state['services'] if s['role']=='frontend')['protocol']=='PostgreSQL'
+        configuration=state['configuration']
+        pg=configuration['postgresql']
+        assert set(pg)=={'postgres_version','portal_abi','master','user','settings','mappings'}
+        assert pg['postgres_version']=='17.4' and pg['portal_abi']==2 and pg['master']==fixture.master
+        assert pg['settings']['port']==str(fixture.config['port']) and pg['settings']['listen_addresses']=='127.0.0.1'
+        assert pg['settings']['max_connections'] and pg['settings']['cspark.batch_rows']
+        assert configuration['master']['endpoint']==fixture.master and configuration['master']['sources'][0]['source']=='orders'
+        assert configuration['catalog']['endpoint']==fixture.catalog and configuration['catalog']['directories'][0]['name']=='local'
         assert all(s['state']=='在线' for s in state['services']) and not state['processes']
         assert next(s['endpoint'] for s in state['services'] if s['role']=='frontend').startswith('127.0.0.1:')
         assert all(not w['owned'] and w['membership']=='alive' for w in state['workers'])

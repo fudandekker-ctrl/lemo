@@ -1,4 +1,5 @@
 """Deployment boundary fixtures: no SSH, Docker, services or dependency downloads."""
+from contextlib import redirect_stdout
 import copy
 import io
 import json
@@ -15,6 +16,7 @@ from unittest.mock import patch
 
 import deploy_cluster as deploy
 import run_tests as runner
+from start_role import launch_spec
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -63,6 +65,7 @@ class DeploymentContracts(unittest.TestCase):
 
     def test_start_preserves_existing_state_without_launching(self):
         config = self.config()
+        config['catalog_endpoint'] = '192.0.2.20:19092'
         with tempfile.TemporaryDirectory() as tmp:
             config['root'] = tmp
             root = Path(tmp); (root / 'deployment.json').write_text(json.dumps(config))
@@ -70,7 +73,7 @@ class DeploymentContracts(unittest.TestCase):
             (release / 'manifest.json').write_text(json.dumps({'files': {}, 'machine': platform.machine()}))
             (root / 'state').mkdir(); (root / 'state/evidence').write_text('keep')
             with patch.object(deploy.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)), patch.object(deploy, 'command') as command:
-                with self.assertRaisesRegex(ValueError, 'state already exists'):
+                with self.assertRaisesRegex(ValueError, 'instance configuration is missing'):
                     deploy.node_action(config, config['nodes'][0], 'start', 'a')
                 command.assert_not_called()
             self.assertEqual((root / 'state/evidence').read_text(), 'keep')
@@ -80,8 +83,189 @@ class DeploymentContracts(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'ownership'):
                 deploy.owned_container(self.config(), 'control', Path('/srv/release'))
 
+    def test_start_launches_catalog_and_routes_master_and_console_to_it(self):
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                config = self.config()
+                config['root'] = tmp
+                if enabled:
+                    config.pop('console_port', None)
+                else:
+                    config['console_port'] = None
+                (root / 'deployment.json').write_text(json.dumps(config))
+                release = root / 'releases/a'
+                release.mkdir(parents=True)
+                metadata = release / deploy.METADATA_BINARY
+                metadata.parent.mkdir()
+                metadata.write_text('metadata fixture')
+                launcher = release / 'scripts/start_role.py'
+                launcher.parent.mkdir()
+                launcher.write_text('launcher fixture')
+                (release / 'manifest.json').write_text(json.dumps({
+                    'files': {deploy.METADATA_BINARY: deploy.digest(metadata),
+                              'scripts/start_role.py': deploy.digest(launcher)},
+                    'machine': platform.machine(), 'source_commit': 'test-commit'}))
+                events = []
+                with patch.object(deploy.os, 'chown'), patch.object(deploy.os, 'fchown'), \
+                     patch.object(deploy.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)), \
+                     patch.object(deploy, 'command', side_effect=lambda argv: events.append(argv)), \
+                     patch.object(deploy, 'list_catalogs', side_effect=lambda *args, **kwargs: events.append('catalog-ready')), \
+                     patch.object(deploy, 'console_ready', side_effect=lambda port, name, release: events.append(port)):
+                    deploy.node_action(config, config['nodes'][0], 'initialize', 'a')
+                    init, = events
+                    self.assertIn('init', init)
+                    self.assertEqual(init[init.index('--listen')+1], config['control'])
+                    self.assertEqual(init[-4:], ['--allow-host', 'samehost', '--allow-host', 'samenet'])
+                    events.clear()
+                    deploy.node_action(config, config['nodes'][0], 'start', 'a')
+                endpoint = f'{config["control"]}:{deploy.catalog_port(config)}'
+
+                def read(role):
+                    return json.loads((root / f'state/instances/{role}/conf/{role}.conf').read_text())
+
+                if enabled:
+                    console, port, *events = events
+                    self.assertEqual(console[-2:], ['/release/scripts/start_role.py', 'console'])
+                    self.assertEqual(read('console')['metadata'], endpoint)
+                    self.assertEqual(port, 18765)
+                    status = json.loads((root / 'state/console-deployment.json').read_text())
+                    self.assertEqual((status['phase'], status['commit'], len(status['workers'])), ('start', 'test-commit', 3))
+                else:
+                    self.assertFalse((root / 'state/console-deployment.json').exists())
+                catalog, ready, master, pg, worker = events
+                self.assertEqual(catalog[-2:], ['/release/scripts/start_role.py', 'metadata'])
+                self.assertEqual(ready, 'catalog-ready')
+                self.assertEqual(read('metadata')['listen'], endpoint)
+                self.assertEqual(master[-2:], ['/release/scripts/start_role.py', 'master'])
+                self.assertEqual(read('master')['metadata'], endpoint)
+                self.assertEqual(pg[-3:], ['start', '/state/frontend', '--runtime-only'])
+                self.assertEqual(worker[-2:], ['/release/scripts/start_role.py', 'worker'])
+                self.assertEqual(read('worker')['slots'], config['nodes'][0]['slots'])
+
+    def test_workers_launch_from_independent_role_settings(self):
+        config = self.config()
+        node_a, node_b = config['nodes'][:2]
+        node_b.update(slots=4, threads=6, memory_bytes=4 * 1024**3)
+        worker_a, worker_b = [deploy.role_configuration(config, node, 'worker', None) for node in (node_a, node_b)]
+        worker_b['options'] = {'--heartbeat-ms': 5000}
+        args_a, env_a = launch_spec('worker', worker_a, Path('/release'))
+        args_b, env_b = launch_spec('worker', worker_b, Path('/release'))
+        self.assertIn(worker_a['listen'], args_a)
+        self.assertIn(worker_b['listen'], args_b)
+        self.assertEqual(args_b[-2:], ['--heartbeat-ms', '5000'])
+        self.assertEqual(env_a['CSPARK_WORKER_SLOTS'], '8')
+        self.assertEqual(env_b, {'CSPARK_WORKER_SLOTS': '4', 'CSPARK_WORKER_THREADS': '6',
+                                 'CSPARK_WORKER_MEMORY_BYTES': str(4 * 1024**3)})
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            launch_spec('worker', {**worker_b, 'options': {'--advertise-host': 'other'}})
+
+    def test_launcher_reads_explicit_instance_directory_without_changing_cwd(self):
+        import start_role
+        config = self.config()
+        settings = deploy.role_configuration(config, config['nodes'][0], 'worker', None)
+        with tempfile.TemporaryDirectory() as tmp:
+            instance = Path(tmp)
+            (instance/'conf').mkdir()
+            (instance/'conf/worker.conf').write_text(json.dumps(settings))
+            cwd = Path.cwd()
+            with patch.object(sys, 'argv', ['start_role.py', 'worker', '--instance-dir', tmp]), \
+                 patch.object(start_role.os, 'execve') as execve:
+                start_role.main()
+            self.assertEqual(Path.cwd(), cwd)
+            self.assertEqual(json.loads((instance/'worker.startup.json').read_text()), settings)
+            _, argv, environment = execve.call_args.args
+            self.assertEqual(argv[1], 'join-worker')
+            self.assertEqual(environment['CSPARK_WORKER_SLOTS'], str(settings['slots']))
+
+    def test_deploy_reports_verify_failure_without_stopping_console(self):
+        config = self.config()
+        calls = []
+        def remote(config, node, action, release, progress=None):
+            calls.append((action, node['host'], progress))
+            if action == 'verify':
+                raise ValueError('smoke failed')
+        with tempfile.NamedTemporaryFile() as bundle, \
+             patch.object(deploy, 'load_config', return_value=config), \
+             patch.object(deploy, 'stage'), patch.object(deploy, 'remote', side_effect=remote), \
+             patch.object(sys, 'argv', ['deploy_cluster.py', 'deploy', '--config', 'unused', '--bundle', bundle.name]):
+            with self.assertRaisesRegex(ValueError, 'smoke failed'):
+                deploy.main()
+        control = config['control']
+        self.assertEqual(calls[-2:], [
+            ('verify', control, None),
+            ('progress', control, {'phase': 'verify', 'host': control, 'failed': True}),
+        ])
+
+    def test_successful_deploy_ends_with_console_access_for_configured_port(self):
+        for port in (18766, None):
+            with self.subTest(port=port):
+                config = self.config()
+                config['console_port'] = port
+                stdout = io.StringIO()
+                with tempfile.NamedTemporaryFile() as bundle, redirect_stdout(stdout), \
+                     patch.object(deploy, 'load_config', return_value=config), \
+                     patch.object(deploy, 'stage'), patch.object(deploy, 'remote'), \
+                     patch.object(sys, 'argv', ['deploy_cluster.py', 'deploy', '--config', 'unused', '--bundle', bundle.name]):
+                    deploy.main()
+                lines = stdout.getvalue().splitlines()
+                if port is None:
+                    self.assertEqual(lines, ['Completed: deploy', 'PostgreSQL: 192.0.2.10:55589 (database postgres, user bench)'])
+                else:
+                    control = next(node for node in config['nodes'] if node['host'] == config['control'])
+                    self.assertEqual(lines, [
+                        'Completed: deploy',
+                        'PostgreSQL: 192.0.2.10:55589 (database postgres, user bench)',
+                        f'Web console: http://127.0.0.1:{port}/',
+                        f'SSH tunnel: ssh -N -L 127.0.0.1:{port}:127.0.0.1:{port} '
+                        f'{control["ssh_user"]}@{control["host"]}',
+                    ])
+
+    def test_status_preserves_existing_deployments_without_console_artifacts(self):
+        config = self.config()
+        config.pop('console_port', None)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config['root'] = tmp
+            (root / 'deployment.json').write_text(json.dumps(config))
+            release = root / 'releases/old'
+            release.mkdir(parents=True)
+            (release / 'manifest.json').write_text(json.dumps({'files': {}, 'machine': platform.machine()}))
+            control = config['nodes'][0]
+            with patch.object(deploy, 'owned_container') as owned, patch.object(deploy, 'command'):
+                deploy.node_action(config, control, 'progress', 'old', {'phase': 'verify', 'host': control['host']})
+                owned.assert_not_called()
+                deploy.node_action(config, control, 'status', 'old')
+                self.assertEqual([call.args[1] for call in owned.call_args_list], ['control', 'worker'])
+
+    def test_verify_listens_on_control_address_and_checks_tcp_path(self):
+        config = self.config()
+        config['nodes'] = config['nodes'][:1]
+        config['console_port'] = None
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config['root'] = tmp
+            (root / 'deployment.json').write_text(json.dumps(config))
+            release = root / 'releases/fixture'
+            release.mkdir(parents=True)
+            (release / 'manifest.json').write_text(json.dumps({'files': {}, 'machine': platform.machine()}))
+            def output(argv):
+                if 'cluster-members' in argv:
+                    return 'CSPARK_MEMBERS 1 1\na b c addr alive 2 2 1024 0 0'
+                return {'SHOW listen_addresses': config['control'], 'SELECT 1': '1',
+                        "SELECT to_regclass('business.orders') IS NOT NULL": 't'}.get(argv[-1], '')
+            with patch.object(deploy, 'owned_container'), patch.object(deploy, 'command') as commands, \
+                 patch.object(deploy, 'output', side_effect=output) as queries:
+                deploy.node_action(config, config['nodes'][0], 'verify', 'fixture')
+            commands.assert_not_called()
+            self.assertFalse(any('CREATE' in call.args[0][-1] for call in queries.call_args_list))
+            tcp = [call.args[0] for call in queries.call_args_list if config['control'] in call.args[0]]
+            self.assertEqual([argv[-1] for argv in tcp], ['SELECT 1', 'SELECT * FROM business."orders" LIMIT 1'])
+            self.assertTrue(all('python3' in argv for argv in tcp))
+
     def test_missing_libpq_fails_target_runtime_check(self):
         config = self.config()
+        config['catalog_endpoint'] = '192.0.2.20:19092'
         config['tables'] = {}
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); config['root'] = tmp
@@ -126,8 +310,9 @@ class DeploymentContracts(unittest.TestCase):
         for call in invoke.call_args_list:
             args = runner.parser().parse_args(call.args[0][2:])
             self.assertEqual(args.prepare_target, ['cspark', 'cspark_pg'])
-            self.assertEqual(runner.features_for({'main': args.tests, 'metadata': [], 'auxiliary': []},
-                                                 commands, args.prepare_target), {'native'})
+            self.assertEqual(args.tests, ['module_boundaries', 'metadata_runtime'])
+            self.assertEqual(runner.features_for({'main': ['module_boundaries'], 'metadata': ['metadata_runtime'], 'auxiliary': []},
+                                                 commands, args.prepare_target), {'native', 'metadata'})
         self.assertIn('deployment', runner.AUXILIARY)
 
     def test_prepare_target_records_module_digest(self):

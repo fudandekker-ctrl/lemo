@@ -24,4 +24,14 @@ body{color:#263b49}.muted,.page-footnote,.metric-note,.page-heading p{color:#607
 
 .location-cell{min-width:180px;max-width:520px;white-space:normal;overflow-wrap:anywhere}
 
-.role-group{margin:0 18px 20px}.role-group h3{font-size:12px;font-weight:550;color:var(--ink);margin:18px 0 10px}.role-group table{table-layout:fixed}.role-group th:nth-child(3){width:42%}
+.role-group{margin:0 18px 20px}.role-group h3{font-size:14px;font-weight:600;color:var(--ink);margin:18px 0 10px}
+.role-instances{margin:0 0 14px}.role-instances h4{font-size:12px;font-weight:550;margin:0 0 6px;color:#405d6c}
+.role-group table{table-layout:fixed}.role-group th:first-child{width:55%}
+.configuration-instance{border:1px solid var(--line);border-radius:8px;margin:6px 0}
+.configuration-instance summary{cursor:pointer;padding:11px 14px;color:var(--ink);overflow-wrap:anywhere}
+.configuration-instance summary:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+.configuration-instance[open] summary{border-bottom:1px solid var(--line)}
+.configuration-instance .coverage-note{margin:12px 14px}
+.configuration-values{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px 16px;padding:14px 18px;margin:0}
+.configuration-values dt{color:#405d6c}.configuration-values dd{margin:0;overflow-wrap:anywhere}
+@media(max-width:680px){.navigation{grid-template-columns:repeat(auto-fit,minmax(54px,1fr))}}

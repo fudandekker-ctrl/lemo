@@ -15,6 +15,7 @@
     <button data-view="tables" class="nav-button"><span class="nav-icon">▤</span>表</button>
     <button data-view="workbench" class="nav-button active"><span class="nav-icon">⌘</span>SQL</button>
     <button data-view="execution" class="nav-button"><span class="nav-icon">◷</span>执行</button>
+    <button data-view="configuration" class="nav-button"><span class="nav-icon">⚙</span>配置</button>
   </nav>
   <footer class="sidebar-footer"><span class="tiny-dot"></span>常驻服务控制台<small id="session-label">正在连接…</small></footer>
 </aside>
@@ -59,6 +60,12 @@ WHERE id &gt; 10;</textarea></div>
       <section class="panel execution-detail"><div class="panel-header"><div class="panel-title">执行详情</div><button id="execution-sql" class="button secondary">查看 SQL 与结果</button></div><div id="execution-info"></div></section>
     </section>
     <section id="resources-view" class="view" hidden><section class="panel"><div class="panel-header"><div class="panel-title">角色与进程</div><span class="muted">当前控制台可观测范围</span></div><div id="role-processes"></div></section><div class="resource-intro"><h2>Worker 资源</h2><p>槽位、线程与内存预算来自 master 成员清单；CPU 与 RSS 未采集时显示未知。</p></div><div id="resource-workers" class="resource-grid"></div><section class="panel telemetry-panel"><div class="panel-header"><div class="panel-title">累计运行指标</div><span class="muted">未采集的计量显示未知</span></div><div id="telemetry"></div></section><p class="page-footnote">任务耗时为已完成 Attempt 的累计值；并发时间不可相加解释为单次查询延迟。发送字节不等于纯 Shuffle 流量。</p></section>
+    <section id="configuration-view" class="view" hidden>
+      <div id="configuration-overview" class="metric-grid" aria-label="集群配置总览"></div>
+      <section class="panel" aria-label="实例配置">
+        <div id="role-configuration"></div>
+      </section>
+    </section>
     <footer class="main-footer"><span>cspark test console</span><span>真实引擎 · 当前会话观测</span></footer>
   </main>
 </div>

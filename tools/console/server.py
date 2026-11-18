@@ -31,19 +31,21 @@ JOIN pg_catalog.pg_foreign_server s ON s.oid=f.ftserver
 CROSS JOIN LATERAL pg_catalog.pg_options_to_table(f.ftoptions) o
 WHERE s.srvname='cspark' AND o.option_name='source'
 ORDER BY n.nspname,c.relname"""
+PG_SETTINGS_SQL="""SELECT name, current_setting(name) FROM pg_catalog.pg_settings
+WHERE name IN ('listen_addresses','unix_socket_directories','port','max_connections','shared_buffers',
+    'statement_timeout','ssl','password_encryption','cspark.partitions','cspark.batch_rows','cspark.batch_bytes',
+    'config_file','hba_file')"""
 
 
 class Console:
     def __init__(self,opts):
         self.opts=opts
-        self.config=json.loads((opts.frontend_dir/'frontend.json').read_text())
-        if self.config.get('version')!=1 or self.config.get('portal_abi')!=2:
-            raise ValueError('Expected a resident Portal frontend deployment')
-        self.master=opts.master or self.config['master']
-        if self.master!=self.config['master']:
-            raise ValueError('Web master must match the resident frontend deployment')
-        self.pg=PgLibrary(self.config['install'])
-        self.catalog=Catalog(opts.catalog)
+        self.master=opts.master
+        self.config=None
+        self.pg=None
+        if opts.frontend_dir and not opts.deployment_info:
+            self._load_frontend()
+        self.catalog=Catalog(opts.catalog) if opts.catalog else None
         self.workspace=SessionWorkspace(opts.workspace_root)
         self.root=self.workspace.root
         self.retention_seconds=opts.result_retention_seconds
@@ -53,12 +55,26 @@ class Console:
         self.started=time.time();self.closed=threading.Event();self.lock=threading.RLock()
         self.jobs={};self.query_threads=[];self.cancels={};self.gate=threading.Semaphore(2)
         self.workers=[];self.services=[];self.catalogs=[];self.mappings=[];self.executions=[];self.source_catalogs=[]
+        self.pg_settings={};self.pg_auth_rules=[];self.catalog_settings=[]
         self.errors={};self.sampler=threading.Thread(target=self._sample_loop,daemon=True)
         self.sampler.start()
         self.cleaner=threading.Thread(target=self._cleanup_loop,name="console-cleaner",daemon=True)
         self.cleaner.start()
 
+    def _load_frontend(self):
+        config=json.loads((self.opts.frontend_dir/'frontend.json').read_text())
+        if config.get('version')!=1 or config.get('portal_abi')!=2:
+            raise ValueError('Expected a resident Portal frontend deployment')
+        if self.master and self.master!=config['master']:
+            raise ValueError('Web master must match the resident frontend deployment')
+        pg=PgLibrary(config['install'])
+        self.master=config['master']
+        self.config=config
+        self.pg=pg
+
     def _frontend(self):
+        if self.pg is None:
+            self._load_frontend()
         connection=self.pg.connect(self.config)
         try:
             # Verify that this PG actually loaded cspark; do not mistake an ordinary PG for frontend.
@@ -67,8 +83,12 @@ class Console:
             pid=int(match.group(1)) if match else None
             if connection.query('SHOW cspark.master_endpoint')!=[[self.master]]:
                 raise ValueError('frontend master differs from configured master')
-            addresses=connection.query('SHOW listen_addresses')[0][0]
-            port=connection.query('SHOW port')[0][0]
+            settings=dict(connection.query(PG_SETTINGS_SQL))
+            rules=connection.query("""SELECT type, array_to_string(database, ', '),
+                array_to_string(user_name, ', '), coalesce(address, ''), coalesce(netmask, ''), auth_method
+                FROM pg_catalog.pg_hba_file_rules WHERE error IS NULL ORDER BY rule_number""")
+            addresses=settings['listen_addresses']
+            port=settings['port']
             endpoints=[]
             for address in addresses.split(','):
                 address=address.strip()
@@ -76,7 +96,7 @@ class Console:
                 if address=='*':address='0.0.0.0'
                 if address=='localhost':address='127.0.0.1'
                 endpoints.append(('['+address+']' if ':' in address else address)+':'+port)
-            return {'endpoint':', '.join(endpoints) or '未启用 TCP','pid':pid,
+            return {'endpoint':', '.join(endpoints) or '未启用 TCP','pid':pid,'settings':settings,'auth_rules':rules,
                     'mappings':[{'schema':schema,'relation':relation,'source':source}
                     for schema,relation,source in connection.query(MAPPINGS_SQL)]}
         finally:connection.close()
@@ -87,16 +107,22 @@ class Console:
             if not worker['online']:return
             try:worker['pid']=process_info(worker['endpoint'],worker['incarnation'])
             except Exception as error:worker['pid_error']=str(error)[:256]
-        with ThreadPoolExecutor(max_workers=8) as pool:list(pool.map(sample_pid,workers))
-        return workers,observations(self.master),source_catalogs(self.master)
+        if not self.opts.deployment_info:
+            with ThreadPoolExecutor(max_workers=8) as pool:list(pool.map(sample_pid,workers))
+        return workers,observations(self.master),source_catalogs(self.master) if self.catalog else []
 
     def _sample(self):
         services=[];errors={}
         with ThreadPoolExecutor(max_workers=3) as pool:
-            work=[('frontend',None,pool.submit(self._frontend)),
-                  ('master',self.master,pool.submit(self._master)),
-                  ('catalog',self.opts.catalog,pool.submit(self.catalog.tables))]
+            work=[('master',self.master,pool.submit(self._master))]
+            if self.opts.frontend_dir:
+                work.append(('frontend',None,pool.submit(self._frontend)))
+            if self.catalog:
+                work.append(('catalog',self.opts.catalog,pool.submit(self.catalog.inventory)))
             for role,endpoint,future in work:
+                service={'role':role}
+                if role=='frontend':
+                    service['protocol']='PostgreSQL'
                 try:
                     value=future.result()
                     pid=value['pid'] if role=='frontend' else None
@@ -105,13 +131,14 @@ class Console:
                         except Exception:pass
                     with self.lock:
                         if role=='frontend':
-                            self.mappings=value['mappings'];endpoint=value['endpoint']
-                        elif role=='catalog':self.catalogs=value
+                            self.mappings=value['mappings'];self.pg_settings=value['settings'];self.pg_auth_rules=value['auth_rules']
+                            endpoint=value['endpoint']
+                        elif role=='catalog':self.catalog_settings,self.catalogs=value
                         else:self.workers,self.executions,self.source_catalogs=value
-                    services.append({'role':role,'endpoint':endpoint,'state':'在线','pid':pid,'detail':'只读服务接口校验','sampled_at':time.time()})
+                    services.append({**service,'endpoint':endpoint,'state':'在线','pid':pid,'detail':'只读服务接口校验','sampled_at':time.time()})
                 except Exception as error:
                     errors[role]=str(error)
-                    services.append({'role':role,'endpoint':endpoint,'state':'不可达 / 探测失败','pid':None,'detail':str(error)[:256],'sampled_at':time.time()})
+                    services.append({**service,'endpoint':endpoint,'state':'不可达 / 探测失败','pid':None,'detail':str(error)[:256],'sampled_at':time.time()})
                     if role=='master':
                         with self.lock:
                             self.workers=[{**w,'online':False,'stale':True,'pid':None} for w in self.workers]
@@ -125,7 +152,24 @@ class Console:
     def summary(self,job):
         return {k:v for k,v in job.items() if k not in ('folder','preview','compile_plan','backend_pid','_deadline','_readers')}
 
+    def _local_startup_config(self, role):
+        if not self.opts.deployment_info:
+            return {}
+        directory=self.opts.deployment_info.parent/'instances'/role
+        try:
+            data=json.loads((directory/(role+'.startup.json')).read_text())
+            return {**data,'config_file':str(directory/'conf'/(role+'.conf'))}
+        except (OSError, ValueError, TypeError):
+            return {}
+
     def state(self):
+        deployment=None
+        deployment_error=None
+        if self.opts.deployment_info:
+            try:
+                deployment=json.loads(self.opts.deployment_info.read_text())
+            except (OSError, ValueError) as error:
+                deployment_error=str(error)
         with self.lock:
             mappings=list(self.mappings)
             tables=[]
@@ -135,8 +179,34 @@ class Console:
                 relation=next((m for m in mappings if m['source'] in sources),None)
                 tables.append({**table,'sql_schema':relation['schema'] if relation else None,'sql_relation':relation['relation'] if relation else None})
             executions=[self._execution(q) for q in self.executions]
-            return {'session':self.root.name,'workspace':str(self.root),'demo':False,'pg_available':True,
-                    'catalog_pg_available':True,'tables':[],'catalogs':tables,'workers':list(self.workers),
+            online={service['role'] for service in self.services if service['state']=='在线'}
+            if deployment:
+                active={worker['endpoint'] for worker in self.workers if worker['online']}
+                deployment['missing_workers']=(sorted(set(deployment['workers'])-active) if 'master' in online else None)
+            frontend_config=self.config or {}
+            start_config=(deployment or {}).get('configuration',{})
+            worker_config=dict(start_config.get('workers',{}))
+            local_worker=self._local_startup_config('worker')
+            if local_worker:
+                endpoint=local_worker['listen']
+                worker_config[endpoint]={**worker_config.get(endpoint,{}),**local_worker}
+            configuration={
+                'postgresql':{**{key:frontend_config.get(key) for key in ('postgres_version','portal_abi','master','user')},
+                              'settings':self.pg_settings if 'frontend' in online else {},
+                              'auth_rules':self.pg_auth_rules if 'frontend' in online else [],
+                              'mappings':mappings if 'frontend' in online else []} if self.opts.frontend_dir else None,
+                'master':{**start_config.get('master',{}),**self._local_startup_config('master'),'endpoint':self.master,
+                          'sources':self.source_catalogs if 'master' in online else []},
+                'catalog':{**start_config.get('catalog',{}),**self._local_startup_config('metadata'),'endpoint':self.opts.catalog,
+                           'directories':self.catalog_settings if 'catalog' in online else []} if self.catalog else None,
+                'workers':worker_config,
+                'console':self._local_startup_config('console'),
+            }
+            return {'session':self.root.name,'workspace':str(self.root),'demo':False,'pg_available':'frontend' in online,
+                    'frontend_ready':'frontend' in online,'catalog_configured':self.catalog is not None,
+                    'deployment':deployment,'deployment_error':deployment_error,'catalog_pg_available':self.catalog is not None,
+                    'configuration':configuration,
+                    'tables':[],'catalogs':tables,'workers':list(self.workers),
                     'worker_count':len(self.workers),'started_at':self.started,'services':list(self.services),
                     'processes':[],'queries':[self.summary(j) for j in reversed(list(self.jobs.values()))
                                  if j.get('_deadline',float('inf'))>time.monotonic()],
@@ -144,6 +214,8 @@ class Console:
                     'resident':True,'history_limit':16,'result_retention_seconds':self.retention_seconds}
 
     def resolve_table(self,request):
+        if self.catalog is None:
+            raise ValueError('未配置 Catalog')
         source=request.get('table')
         with self.lock:
             table=next((t for t in self.catalogs if t['name']==source),None)
@@ -165,6 +237,7 @@ class Console:
             raise ValueError('无效的操作或分区数')
         with self.lock:
             if self.closed.is_set():raise ValueError('Web 已停止')
+            if self.pg is None:raise ValueError('frontend 尚未就绪')
             if sum(j['status'] in ('queued','planning','running') for j in self.jobs.values())>=8:
                 raise ValueError('等待中的 SQL 已达 8 条')
             self.query_threads[:]=[thread for thread in self.query_threads if thread.is_alive()]
@@ -445,15 +518,19 @@ def positive_seconds(value):
 
 def options(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--frontend-dir',required=True,type=Path,help='Existing resident frontend deployment')
-    parser.add_argument('--catalog',required=True,help='Existing metadata Catalog service HOST:PORT')
-    parser.add_argument('--master',help='Must match the frontend deployment; defaults to its master')
+    parser.add_argument('--frontend-dir',type=Path,help='Resident frontend deployment')
+    parser.add_argument('--catalog',help='Existing metadata Catalog service HOST:PORT')
+    parser.add_argument('--master',help='Required without a ready frontend; must match the frontend when present')
+    parser.add_argument('--deployment-info',type=Path,help='Deployment status written by deploy_cluster.py')
     parser.add_argument('--port',type=int,default=18765)
     parser.add_argument('--ready-file',type=Path)
     parser.add_argument('--workspace-root',type=Path,default=ROOT/'runs/console')
     parser.add_argument('--result-retention-seconds',type=positive_seconds,default=3600)
     parser.add_argument('--cleanup-interval-seconds',type=positive_seconds,default=30)
-    return parser.parse_args(argv)
+    opts=parser.parse_args(argv)
+    if not opts.master and (not opts.frontend_dir or opts.deployment_info):
+        parser.error('--master is required without an existing frontend or with --deployment-info')
+    return opts
 
 
 def main():

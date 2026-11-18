@@ -3,6 +3,7 @@
 import argparse
 import getpass
 import hashlib
+from ipaddress import ip_network
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,14 @@ ROOT=Path(__file__).resolve().parents[1]
 
 def literal(value):return "'"+str(value).replace("'","''")+"'"
 def identifier(value):return '"'+value.replace('"','""')+'"'
+def host_network(value):
+    if value in ('samehost','samenet'):
+        return value
+    try:
+        return str(ip_network(value))
+    except ValueError as error:
+        raise argparse.ArgumentTypeError('expected a CIDR, samehost, or samenet') from error
+
 def command(args,env=None,capture=False):
     result=subprocess.run(list(map(str,args)),env=env,text=True,capture_output=capture)
     if result.returncode:raise RuntimeError(result.stderr if capture else 'command failed: '+str(args[0]))
@@ -35,9 +44,11 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__);sub=parser.add_subparsers(dest='command',required=True)
     init=sub.add_parser('init');init.add_argument('root',type=Path);init.add_argument('--deps',type=Path,default=ROOT/'.deps/pg-portal');init.add_argument('--module',type=Path,default=ROOT/'build/cspark_pg.so')
     init.add_argument('--master',required=True);init.add_argument('--port',type=int,default=55432);init.add_argument('--listen',default='127.0.0.1');init.add_argument('--socket-dir',type=Path)
+    init.add_argument('--allow-host',type=host_network,action='append',default=[],help='Additional source network for PostgreSQL SCRAM connections')
     init.add_argument('--user',default=getpass.getuser());init.add_argument('--password-file',type=Path,required=True);init.add_argument('--auth-local',choices=['scram-sha-256','trust','peer'],default='scram-sha-256')
-    for name in ['start','stop','status','bind']:
+    for name in ['start','bootstrap','stop','status','bind']:
         p=sub.add_parser(name);p.add_argument('root',type=Path);p.add_argument('--password-file',type=Path)
+        if name=='start':p.add_argument('--runtime-only',action='store_true')
         if name=='bind':p.add_argument('--schema',default='business');p.add_argument('--relation',required=True);p.add_argument('--source',required=True)
     args=parser.parse_args();root=args.root.resolve()
     if args.command=='init':
@@ -54,15 +65,22 @@ def main():
         socket.mkdir(mode=0o700,exist_ok=True)
         if socket.stat().st_uid!=os.getuid():raise ValueError('socket directory has a different owner')
         command([install/'bin/initdb','-D',root/'data','--username',args.user,'--auth-local',args.auth_local,'--auth-host','scram-sha-256','--pwfile',args.password_file.resolve(),'--no-locale','--encoding=UTF8'])
+        if args.allow_host:
+            with (root/'data/pg_hba.conf').open('a') as hba:
+                for network in args.allow_host:
+                    hba.write(f'\nhost all all {network} scram-sha-256\n')
         with (root/'data/postgresql.conf').open('a') as f:
             f.write('\nshared_preload_libraries='+literal(root/'modules/cspark_pg.so')+'\ncspark.ddl_role='+literal(args.user)+'\ncspark.master_endpoint='+literal(args.master)+'\nlisten_addresses='+literal(args.listen)+'\nunix_socket_directories='+literal(socket)+'\nport='+str(args.port)+'\npassword_encryption=\'scram-sha-256\'\n')
         config={'version':1,'portal_abi':2,'builtin_compatibility_revision':2,'pg_patch_sha256':expected,'postgres_version':'17.4','install':str(install),'module':str(root/'modules/cspark_pg.so'),'module_sha256':hashlib.sha256(module.read_bytes()).hexdigest(),'socket':str(socket),'port':str(args.port),'user':args.user,'master':args.master}
         (root/'frontend.json').write_text(json.dumps(config,indent=2)+'\n');print('Initialized resident frontend:',root);return
     config=load(root);ctl=Path(config['install'])/'bin/pg_ctl'
-    if args.command=='start':
+    if args.command in ('start','bootstrap'):
         status=subprocess.run([str(ctl),'-D',str(root/'data'),'status'],capture_output=True,text=True)
-        if status.returncode==3:command([ctl,'-D',root/'data','-l',root/'postgres.log','-w','start'])
+        started = args.command=='start' and status.returncode==3
+        if started:command([ctl,'-D',root/'data','-l',root/'postgres.log','-w','start'])
         elif status.returncode:raise RuntimeError(status.stderr)
+        if args.command=='start' and args.runtime_only:
+            print('Resident frontend started:',root);return
         try:
             if not (root/'bootstrapped').exists():
                 module=literal(config['module'])
@@ -78,7 +96,7 @@ def main():
                      + module + ",'cspark_write_receipt' LANGUAGE C STRICT", args)
                 (root/'write-receipt-bootstrapped').write_text('Write receipt lookup v1\n')
         except BaseException:
-            if status.returncode==3:
+            if started:
                 subprocess.run([str(ctl),'-D',str(root/'data'),'-m','fast','-w','stop'],capture_output=True)
             raise
         print('Resident frontend socket:',config['socket'],'port:',config['port']);return

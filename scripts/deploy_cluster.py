@@ -2,6 +2,8 @@
 """Package and deploy an isolated Linux Docker cluster; no dependency installation."""
 import argparse
 import hashlib
+from http.client import HTTPConnection, HTTPException
+from ipaddress import ip_network
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -14,6 +16,16 @@ import sys
 import tarfile
 import tempfile
 import time
+
+
+DEFAULT_CONSOLE_PORT = 18765
+DEFAULT_CATALOG_PORT = 19092
+METADATA_BINARY = 'bin/cspark-metadata'
+CONSOLE_FILES = (
+    'tools/console/server.py', 'tools/console/resident.py', 'tools/console/diagnostics.py',
+    'tools/console/retention.py', 'tools/console/web/index.html', 'tools/console/web/app.js',
+    'tools/console/web/style.css', 'scripts/grpc_transport.py',
+)
 
 
 def check(condition, message):
@@ -37,6 +49,15 @@ def output(args, **kwargs):
     return command(args, text=True, capture_output=True, **kwargs).stdout.strip()
 
 
+def catalog_port(config):
+    return None if config.get('catalog_endpoint') else config.get('catalog_port', DEFAULT_CATALOG_PORT)
+
+
+def catalog_endpoint(config, bundled):
+    port = catalog_port(config)
+    return config.get('catalog_endpoint') or (f'{config["control"]}:{port}' if port is not None and bundled else None)
+
+
 def load_config(path):
     config = json.loads(Path(path).read_text())
     check(config.get('version') == 1, 'config version must be 1')
@@ -58,7 +79,24 @@ def load_config(path):
             check(type(node[key]) is int and node[key] > 0, 'invalid node ' + key)
         check(node['slots'] <= 64 and node['container_memory_bytes'] > node['memory_bytes'], 'invalid worker budget')
     ports = [config[k] for k in ('master_port', 'worker_port', 'pg_port')]
-    check(all(type(p) is int and 1 <= p <= 65535 for p in ports) and len(set(ports)) == 3, 'distinct valid ports required')
+    console_port = config.get('console_port', DEFAULT_CONSOLE_PORT)
+    if console_port is not None:
+        ports.append(console_port)
+    metadata_port = catalog_port(config)
+    if metadata_port is not None:
+        ports.append(metadata_port)
+    check(config.get('catalog_endpoint') or metadata_port is not None, 'catalog_port is required for managed Catalog')
+    check(all(type(p) is int and 1 <= p <= 65535 for p in ports) and len(set(ports)) == len(ports), 'distinct valid ports required')
+    pg_networks = config.get('pg_client_networks', ['samenet'])
+    check(isinstance(pg_networks, list) and all(isinstance(network, str) for network in pg_networks),
+          'pg_client_networks must be a list of CIDRs')
+    for network in pg_networks:
+        if network not in ('samehost', 'samenet'):
+            ip_network(network)
+    catalog = config.get('catalog_endpoint')
+    if catalog is not None:
+        match = re.fullmatch(r'(?:[a-zA-Z0-9_.-]+|\[[0-9a-fA-F:]+\]):([0-9]{1,5})', catalog) if isinstance(catalog, str) else None
+        check(match and 1 <= int(match[1]) <= 65535, 'invalid catalog endpoint')
     check(re.fullmatch(r'[0-9,-]+', config['control_cpus']), 'invalid control CPU set')
     check(type(config['control_memory_bytes']) is int and config['control_memory_bytes'] > 0, 'invalid control budget')
     check(config['tables'], 'at least one registered source is required by coordinator-serve')
@@ -86,6 +124,27 @@ def libraries(text):
             if not re.fullmatch(r'lib(c|m|dl|rt|pthread|resolv|util|nss_\w+)\.so(?:\..*)?', name):
                 found[name] = Path(path)
     return found
+
+
+def copy_libraries(paths, destination, environment):
+    deps = {}
+    for path in paths:
+        if not path.is_file():
+            continue
+        with path.open('rb') as stream:
+            if stream.read(4) != b'\x7fELF':
+                continue
+        result = subprocess.run(['ldd', str(path)], env=environment, text=True, capture_output=True)
+        if 'not a dynamic executable' in result.stderr or 'statically linked' in result.stdout:
+            continue
+        check(result.returncode == 0, 'ldd failed: ' + str(path))
+        for name, dependency in libraries(result.stdout).items():
+            check(name not in deps or digest(deps[name]) == digest(dependency), 'conflicting library: ' + name)
+            deps[name] = dependency
+    destination.mkdir(parents=True, exist_ok=True)
+    for name, dependency in deps.items():
+        shutil.copy2(dependency, destination / name)
+    return deps
 
 
 def verify_files(root, manifest):
@@ -136,8 +195,14 @@ def pack(args):
         check(receipt['dependencies'].get('hdfs_writer_receipt') == digest(Path(writer_sdk) / 'receipt.json'),
               'native HDFS writer changed after build')
     for path in (build / 'cspark', build / 'cspark_pg.so'):
-
         check(receipt['artifacts_sha256'].get(str(path)) == digest(path), 'artifact not covered by build receipt: ' + str(path))
+    metadata = None
+    if not args.without_metadata:
+        metadata_dir = receipt.get('dependencies', {}).get('metadata')
+        check(metadata_dir, 'metadata build receipt missing; run deploy_cluster.py prepare')
+        metadata = (Path(metadata_dir) / 'cspark-metadata').resolve()
+        check(metadata.is_file() and receipt['artifacts_sha256'].get(str(metadata)) == digest(metadata),
+              'cspark-metadata not covered by build receipt')
     check(not args.output.exists(), 'refusing to overwrite output')
     with tempfile.TemporaryDirectory(prefix='cspark-package-') as temporary:
         root = Path(temporary)
@@ -159,30 +224,30 @@ def pack(args):
                         target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(license_file,target)
         shutil.copy2(build / 'cspark', root / 'bin/cspark')
         shutil.copy2(build / 'cspark_pg.so', root / 'lib/cspark_pg.so')
+        if metadata:
+            shutil.copy2(metadata, root / METADATA_BINARY)
+            libs = copy_libraries([metadata], root / 'metadata/lib', None)
+            check(any(name.startswith('libarrow.so.') for name in libs) and
+                  any(name.startswith('libparquet.so.') for name in libs), 'metadata Arrow/Parquet runtime closure missing')
+            shutil.copytree(source / 'services/catalog/licenses', root / 'third_party/metadata/licenses')
+            shutil.copy2(source / 'services/catalog/THIRD_PARTY.md', root / 'third_party/metadata/THIRD_PARTY.md')
         shutil.copytree(pg / 'install', root / 'pg/install', symlinks=False)
         shutil.copy2(pg / 'portal-build.json', root / 'pg/portal-build.json')
-        shutil.copy2(source / 'scripts/pg_frontend.py', root / 'scripts/pg_frontend.py')
+        for script in ('pg_frontend.py', 'start_role.py'):
+            shutil.copy2(source / 'scripts' / script, root / 'scripts' / script)
+        for name in CONSOLE_FILES:
+            destination = root / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source / name, destination)
+        (root / 'generated').mkdir()
+        for name in ('transport_pb2.py', 'values_pb2.py'):
+            shutil.copy2(build / 'generated' / name, root / 'generated' / name)
         shutil.copy2(source / 'patches/postgresql/0001-portal-engine.patch', root / 'patches/postgresql/0001-portal-engine.patch')
         shutil.copy2(Path(__file__), root / 'deploy_cluster.py')
         # ldd traverses dependencies, including libpq and its SSL/compression dependencies.
         env = dict(os.environ, LD_LIBRARY_PATH=str(duckdb) + ':' + str(pg / 'install/lib'))
         candidates = [build / 'cspark', build / 'cspark_pg.so'] + list((pg / 'install').rglob('*'))
-        deps = {}
-        for path in candidates:
-            if not path.is_file():
-                continue
-            with path.open('rb') as stream:
-                if stream.read(4) != b'\x7fELF':
-                    continue
-            result = subprocess.run(['ldd', str(path)], env=env, text=True, capture_output=True)
-            if 'not a dynamic executable' in result.stderr or 'statically linked' in result.stdout:
-                continue
-            check(result.returncode == 0, 'ldd failed: ' + str(path))
-            for name, dependency in libraries(result.stdout).items():
-                check(name not in deps or digest(deps[name]) == digest(dependency), 'conflicting library: ' + name)
-                deps[name] = dependency
-        for name, dependency in deps.items():
-            shutil.copy2(dependency, root / 'lib' / name)
+        copy_libraries(candidates, root / 'lib', env)
         manifest = {'version': 1, 'machine': platform.machine(), 'build_receipt': receipt,
                     'source_commit': output(['git', '-C', source, 'rev-parse', 'HEAD']),
                     'files': {str(p.relative_to(root)): digest(p) for p in sorted(root.rglob('*')) if p.is_file()}}
@@ -198,9 +263,15 @@ def pack(args):
 def prepare(args):
     check(platform.system() == 'Linux', 'prepare must run in the Linux build environment')
     runner = args.source.resolve() / 'scripts/run_tests.py'
-    base = [sys.executable, str(runner), '--tests', 'module_boundaries', '--prepare-target', 'cspark', '--prepare-target', 'cspark_pg',
+    base = [sys.executable, str(runner), '--tests', 'module_boundaries', 'metadata_runtime', '--prepare-target', 'cspark', '--prepare-target', 'cspark_pg',
             '--build-dir', str(args.build), '--build-type', 'Release', '--build-jobs', str(args.build_jobs),
             '--jobs', '1', '--pg-deps', str(args.pg_deps.resolve()), '--duckdb-root', str(args.duckdb_root.resolve())]
+    for option in ('grpc_prefix', 'metadata_dependency_cache', 'metadata_compiler'):
+        value = getattr(args, option, None)
+        if value:
+            base += ['--' + option.replace('_', '-'), str(value)]
+    for cache in getattr(args, 'cache_from', []):
+        base += ['--cache-from', str(cache)]
     command(base + ['--list'], cwd=args.source)
     command(base + ['--prepare-only'], cwd=args.source)
 
@@ -226,17 +297,155 @@ def owned_container(config, role, release_path):
     return details
 
 
-def node_action(config, node, action, release):
+def write_console_status(config, release, manifest, phase, host, failed=False, check_name=None):
+    path = Path(config['root']) / 'state/console-deployment.json'
+    if failed and not check_name:
+        try:
+            previous = json.loads(path.read_text())
+            if (previous['phase'], previous['host']) == (phase, host):
+                check_name = previous.get('check')
+        except (OSError, ValueError, KeyError):
+            pass
+    status = {'name': config['name'], 'commit': manifest.get('source_commit'), 'release': release,
+              'phase': phase, 'host': host, 'failed': failed, 'check': check_name, 'updated_at': time.time(),
+              'workers': [n['host'] + ':' + str(config['worker_port']) for n in config['nodes']],
+              'configuration': {
+                  'master': {'cpus': config['control_cpus'], 'container_memory_bytes': config['control_memory_bytes']},
+                  'catalog': {'cpus': config['control_cpus'], 'container_memory_bytes': config['control_memory_bytes']}
+                             if catalog_port(config) is not None and METADATA_BINARY in manifest['files'] else {},
+                  'workers': {f'{n["host"]}:{config["worker_port"]}':
+                              {'cpus': n['cpus'], 'container_memory_bytes': n['container_memory_bytes'],
+                               'config_file': '/state/instances/worker/conf/worker.conf',
+                               'master': f'{config["control"]}:{config["master_port"]}',
+                               'state_directory': '/state/worker'} for n in config['nodes']},
+              }}
+    with tempfile.NamedTemporaryFile(mode='w', prefix='.console-deployment-', dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            json.dump(status, stream)
+            stream.flush()
+            temporary.chmod(0o644)
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def console_ready(port, name, release):
+    url = f'http://127.0.0.1:{port}/'
+    deadline = time.monotonic() + 10
+    while True:
+        connection = HTTPConnection('127.0.0.1', port, timeout=1)
+        try:
+            connection.request('GET', '/api/state')
+            with connection.getresponse() as response:
+                body = json.load(response) if response.status == 200 else None
+            deployment = body.get('deployment') if isinstance(body, dict) else None
+            if isinstance(deployment, dict) and (deployment.get('name'), deployment.get('release')) == (name, release):
+                connection.request('GET', '/')
+                with connection.getresponse() as response:
+                    if response.status == 200 and b'id="resources-view"' in response.read():
+                        return url
+        except (OSError, HTTPException, ValueError):
+            pass
+        finally:
+            connection.close()
+        check(time.monotonic() < deadline, 'console did not serve its page at ' + url)
+        time.sleep(.2)
+
+
+def print_console_access(node, port):
+    print(f'Web console: http://127.0.0.1:{port}/', flush=True)
+    print(f'SSH tunnel: ssh -N -L 127.0.0.1:{port}:127.0.0.1:{port} '
+          f'{node["ssh_user"]}@{node["host"]}', flush=True)
+
+
+def list_catalogs(config, endpoint, role, wait=False):
+    argv = docker(config, role, '/release/bin/cspark', 'metadata-catalog', endpoint, 'list')
+    deadline = time.monotonic() + 20
+    while True:
+        try:
+            catalogs = output(argv, timeout=4)
+            check(catalogs, 'Catalog has no configured directories: ' + endpoint)
+            return catalogs
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            if not wait or time.monotonic() >= deadline:
+                raise ValueError('Catalog RPC failed at ' + endpoint + ': ' + (error.stderr or str(error))) from error
+            time.sleep(.25)
+
+
+INSTANCE_ROLES = {'control': 'master', 'catalog': 'metadata', 'worker': 'worker', 'console': 'console'}
+
+
+def role_configuration(config, node, role, metadata_endpoint):
+    master = f'{config["control"]}:{config["master_port"]}'
+    if role == 'master':
+        return dict(listen=master, advertise_host=node['host'], state_directory='/state/master',
+                    metadata=metadata_endpoint, frontend_roles=[config['pg_user']],
+                    shared_tables={name: [item['path'] for item in files] for name, files in config['tables'].items()})
+    if role == 'worker':
+        return dict(master=master, listen=f'{node["host"]}:{config["worker_port"]}',
+                    advertise_host=node['host'], state_directory='/state/worker',
+                    **{key: node[key] for key in ('slots', 'threads', 'memory_bytes')})
+    if role == 'metadata':
+        return dict(listen=metadata_endpoint, state_directory='/state/catalog')
+    return dict(master=master, metadata=metadata_endpoint, frontend_directory='/state/frontend',
+                port=config.get('console_port', DEFAULT_CONSOLE_PORT), workspace_directory='/state/console',
+                deployment_info='/state/console-deployment.json', result_retention_seconds=3600,
+                cleanup_interval_seconds=30)
+
+
+def runtime_mounts(release_path, state, uid):
+    return ['--user', f'{uid}:{uid}', '-e', 'LD_LIBRARY_PATH=/release/lib:/release/pg/install/lib',
+            '--mount', f'type=bind,src={release_path},dst=/release,readonly',
+            '--mount', f'type=bind,src={state},dst=/state']
+
+
+def initialize_frontend(config, node, release_path, state):
+    password = state / 'pg-password'
+    with os.fdopen(os.open(password, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as stream:
+        stream.write(os.urandom(32).hex() + '\n')
+        os.fchown(stream.fileno(), config['uid'], config['uid'])
+    networks = dict.fromkeys(['samehost', *config.get('pg_client_networks', ['samenet'])])
+    access = [arg for network in networks for arg in ('--allow-host', network)]
+    command(['docker', 'run', '--rm', '--network', 'none',
+             *runtime_mounts(release_path, state, config['uid']), node['image'],
+             'python3', '/release/scripts/pg_frontend.py', 'init', '/state/frontend',
+             '--deps', '/release/pg', '--module', '/release/lib/cspark_pg.so',
+             '--master', f'{config["control"]}:{config["master_port"]}', '--port', str(config['pg_port']),
+             '--socket-dir', '/state/socket', '--listen', config['control'], '--user', config['pg_user'],
+             '--password-file', '/state/pg-password', '--auth-local', 'peer', *access])
+
+
+def pg_sql(config, statement, tcp_host=None):
+    client = ['/release/pg/install/bin/psql', '-XAtw', '-v', 'ON_ERROR_STOP=1', '-h',
+              tcp_host or '/state/socket', '-p', str(config['pg_port']),
+              '-U', config['pg_user'], '-d', 'postgres', '-c', statement]
+    if tcp_host:
+        login = ('import os,sys; from pathlib import Path; '
+                 'os.environ["PGPASSWORD"]=Path("/state/pg-password").read_text().strip(); '
+                 'os.execv(sys.argv[1],sys.argv[1:])')
+        client = ['python3', '-c', login, *client]
+    return output(docker(config, 'control', *client))
+
+
+def node_action(config, node, action, release, progress=None):
     root = Path(config['root']); control = node['host'] == config['control']
+    console_port = config.get('console_port', DEFAULT_CONSOLE_PORT) if control else None
     marker = root / 'deployment.json'
     if action == 'preflight':
         check(platform.system() == 'Linux', 'Linux target required')
         output(['docker', 'image', 'inspect', node['image']])
         check(not root.exists() or (marker.is_file() and json.loads(marker.read_text()) == config), 'root is not owned by this exact configuration')
         import socket
-        for port in [config['worker_port']] + ([config['master_port'], config['pg_port']] if control else []):
+        ports = [config['worker_port']] + ([config['master_port'], config['pg_port']] if control else [])
+        if control and catalog_port(config) is not None:
+            ports.append(catalog_port(config))
+        for port in ports:
             with socket.socket() as sock:
                 sock.bind(('0.0.0.0', port))
+        if console_port is not None:
+            with socket.socket() as sock:
+                sock.bind(('127.0.0.1', console_port))
         for files in config['tables'].values():
             for item in files:
                 check(Path(item['path']).is_file() and digest(item['path']) == item['sha256'], 'data missing/changed: ' + item['path'])
@@ -244,8 +453,22 @@ def node_action(config, node, action, release):
     check(marker.is_file() and json.loads(marker.read_text()) == config, 'deployment ownership mismatch')
     release_path = root / 'releases' / release
     manifest = json.loads((release_path / 'manifest.json').read_text())
+    bundled_metadata = METADATA_BINARY in manifest['files']
+    managed_catalog = control and catalog_port(config) is not None and bundled_metadata
+    metadata_endpoint = catalog_endpoint(config, bundled_metadata)
+    if control and action in ('runtime', 'initialize', 'start') and catalog_port(config) is not None:
+        check(bundled_metadata, 'managed Catalog requires a bundle with cspark-metadata; prepare and pack again')
+    if action in ('status', 'verify', 'progress') and 'tools/console/server.py' not in manifest['files']:
+        console_port = None
+    if action == 'progress':
+        if console_port is not None:
+            owned_container(config, 'console', release_path)
+            write_console_status(config, release, manifest, **progress)
+        return
     verify_files(release_path, manifest)
     check(platform.machine() == manifest['machine'], 'artifact machine mismatch')
+    roles = ((['console'] if console_port is not None else []) + (['catalog'] if managed_catalog else []) +
+             (['control', 'worker'] if control else ['worker']))
     if action == 'runtime':
         mounts = ['--mount', 'type=bind,src=' + str(release_path) + ',dst=/release,readonly']
         data_paths = sorted({item['path'] for files in config['tables'].values() for item in files})
@@ -272,40 +495,112 @@ shared=subprocess.run(['/release/pg/install/bin/pg_config','--sharedir'],capture
 assert (Path(shared)/'postgres.bki').is_file(), 'PG sharedir relocation failed'
 subprocess.run(['/release/pg/install/bin/initdb','--version'],check=True)
 """
+        if managed_catalog:
+            code += """
+import os
+metadata=subprocess.run(['ldd','/release/bin/cspark-metadata'],capture_output=True,text=True,check=True,
+    env=dict(os.environ,LD_LIBRARY_PATH='/release/metadata/lib'))
+assert 'not found' not in metadata.stdout+metadata.stderr, metadata.stdout+metadata.stderr
+"""
+        if console_port is not None:
+            code += """
+try:
+ sys.path[:0]=['/release/scripts', '/release/tools/console', '/release/generated']
+ from server import options
+ from grpc_transport import _messages
+ _messages()
+except Exception as error:
+ raise RuntimeError('Console requires compatible grpcio, protobuf, and the console release files') from error
+"""
         command(['docker', 'run', '--rm', '--read-only', '--network', 'none', '--user', str(config['uid']) + ':' + str(config['uid']), '-e', 'LD_LIBRARY_PATH=/release/lib:/release/pg/install/lib', *mounts, node['image'], 'python3', '-c', code, str(config['uid']), config['pg_user'], manifest['machine'], json.dumps(data_paths)]); return
 
-    if action == 'start':
-        # Always check every target's staged runtime before invoking start.
-        for role in (['control', 'worker'] if control else ['worker']):
+    state = root / 'state'
+    if action in ('initialize', 'start'):
+        for role in roles:
             name = container_name(config, role)
-            check(subprocess.run(['docker', 'container', 'inspect', name], capture_output=True).returncode != 0, 'container already exists; inspect status instead: ' + name)
-        state = root / 'state'
-        check(not state.exists(), 'state already exists; refusing to initialize or restart over it')
-        state.mkdir(); state.chmod(0o750); os.chown(state, config['uid'], config['uid'])
-        for role in (['control', 'worker'] if control else ['worker']):
-            runtime = ['docker', 'run', '-d', '--name', container_name(config, role), '--label', 'cspark.deployment=' + identity(config), '--network', 'host', '--cpuset-cpus', config['control_cpus'] if role == 'control' else node['cpus'], '--memory', str(config['control_memory_bytes'] if role == 'control' else node['container_memory_bytes']), '--user', str(config['uid']) + ':' + str(config['uid']), '-e', 'LD_LIBRARY_PATH=/release/lib:/release/pg/install/lib', '--mount', 'type=bind,src=' + str(release_path) + ',dst=/release,readonly', '--mount', 'type=bind,src=' + str(state) + ',dst=/state']
-            for path in sorted({f['path'] for files in config['tables'].values() for f in files}):
-                runtime += ['--mount', 'type=bind,src=' + path + ',dst=' + path + ',readonly']
-            if role == 'worker':
-                for key, value in {'THREADS': node['threads'], 'SLOTS': node['slots'], 'MEMORY_BYTES': node['memory_bytes']}.items():
-                    runtime += ['-e', 'CSPARK_WORKER_' + key + '=' + str(value)]
-                runtime += [node['image'], '/release/bin/cspark', 'join-worker', config['control'] + ':' + str(config['master_port']), node['host'] + ':' + str(config['worker_port']), '/state/worker', '--advertise-host', node['host']]
-            else:
-                runtime += [node['image'], '/release/bin/cspark', 'coordinator-serve', config['control'] + ':' + str(config['master_port']), '/state/master', '--frontend-role', config['pg_user'], '--advertise-host', node['host']]
-                for table, files in config['tables'].items():
-                    for item in files:
-                        runtime += ['--shared-table', table + '=' + item['path']]
-            command(runtime)
+            check(subprocess.run(['docker', 'container', 'inspect', name], capture_output=True).returncode != 0,
+                  'container already exists; inspect status instead: ' + name)
+    if action == 'initialize':
+        check('scripts/start_role.py' in manifest['files'], 'role configuration requires a newly packed release')
+        check(not state.exists(), 'state already exists; refusing to initialize over it')
+        state.mkdir(mode=0o750)
+        os.chown(state, config['uid'], config['uid'])
+        for container in roles:
+            role = INSTANCE_ROLES[container]
+            directory = state / 'instances' / role / 'conf'
+            directory.mkdir(parents=True)
+            os.chown(directory.parent, config['uid'], config['uid'])
+            (directory / (role + '.conf')).write_text(
+                json.dumps(role_configuration(config, node, role, metadata_endpoint), indent=2) + '\n')
+        if control:
+            initialize_frontend(config, node, release_path, state)
+        (state / '.initialized-release').write_text(release + '\n')
         return
-    for role in (['control', 'worker'] if control else ['worker']):
+    if action == 'start':
+        initialized = state / '.initialized-release'
+        check(initialized.is_file() and initialized.read_text().strip() == release,
+              'instance configuration is missing or belongs to another release; run initialize')
+        for container in roles:
+            role = INSTANCE_ROLES[container]
+            check((state / 'instances' / role / 'conf' / (role + '.conf')).is_file(),
+                  'missing instance configuration for ' + role)
+        for role in roles:
+            instance_role = INSTANCE_ROLES[role]
+            runtime = ['docker', 'run', '-d', '--name', container_name(config, role),
+                       '--label', 'cspark.deployment=' + identity(config), '--network', 'host',
+                       '--cpuset-cpus', node['cpus'] if role == 'worker' else config['control_cpus'],
+                       '--memory', str(node['container_memory_bytes'] if role == 'worker' else config['control_memory_bytes']),
+                       *runtime_mounts(release_path, state, config['uid']),
+                       '--workdir', '/state/instances/' + instance_role]
+            if role in ('control', 'worker'):
+                for path in sorted({f['path'] for files in config['tables'].values() for f in files}):
+                    runtime += ['--mount', 'type=bind,src=' + path + ',dst=' + path + ',readonly']
+            if role == 'console':
+                write_console_status(config, release, manifest, 'start', node['host'])
+            runtime += [node['image'], 'python3', '/release/scripts/start_role.py', instance_role]
+            try:
+                command(runtime)
+                if role == 'catalog':
+                    list_catalogs(config, metadata_endpoint, 'catalog', wait=True)
+                if role == 'control':
+                    command(docker(config, 'control', 'python3', '/release/scripts/pg_frontend.py',
+                                   'start', '/state/frontend', '--runtime-only'))
+            except (ValueError, OSError, subprocess.CalledProcessError):
+                if role != 'console' and console_port is not None:
+                    write_console_status(config, release, manifest, 'start', node['host'], failed=True, check_name=role)
+                raise
+            if role == 'console':
+                console_ready(console_port, config['name'], release)
+                print_console_access(node, console_port)
+        return
+    for role in roles:
         owned_container(config, role, release_path)
-    if action == 'status':
-        for role in (['control', 'worker'] if control else ['worker']):
+        if action == 'status':
             command(['docker', 'inspect', '--format', '{{.Name}} {{.State.Status}} {{.State.ExitCode}}', container_name(config, role)])
+            if role == 'console':
+                print(f'Console on {node["host"]}: http://127.0.0.1:{console_port}/')
+    if action == 'status':
+        return
+    if action == 'bind':
+        if control:
+            command(docker(config, 'control', 'python3', '/release/scripts/pg_frontend.py',
+                           'bootstrap', '/state/frontend'))
+            pg_sql(config, 'CREATE SCHEMA IF NOT EXISTS business')
+            for table in config['tables']:
+                exists = pg_sql(config, "SELECT to_regclass('business." + table + "') IS NOT NULL")
+                if exists == 'f':
+                    pg_sql(config, pg_sql(config, "SELECT pg_catalog.cspark_source_ddl('business','" + table + "','" + table + "')"))
         return
     check(action == 'verify', 'unknown node action')
     if not control:
         command(docker(config, 'worker', '/release/bin/cspark', 'worker-stats', node['host'] + ':' + str(config['worker_port']))); return
+    if metadata_endpoint:
+        if console_port is not None:
+            write_console_status(config, release, manifest, 'verify', node['host'], check_name='catalog')
+        catalogs = list_catalogs(config, metadata_endpoint, 'control')
+        print('Catalog RPC verified at ' + metadata_endpoint + '\n' + catalogs)
+    if console_port is not None:
+        write_console_status(config, release, manifest, 'verify', node['host'], check_name='membership')
     raw = output(docker(config, 'control', '/release/bin/cspark', 'cluster-members', config['control'] + ':' + str(config['master_port'])))
     rows = [shlex.split(line) for line in raw.splitlines()[1:]]
     deadline = time.monotonic() + 90
@@ -314,25 +609,20 @@ subprocess.run(['/release/pg/install/bin/initdb','--version'],check=True)
         raw = output(docker(config, 'control', '/release/bin/cspark', 'cluster-members', config['control'] + ':' + str(config['master_port'])))
         rows = [shlex.split(line) for line in raw.splitlines()[1:]]
     check(len(rows) == len(config['nodes']) and all(row[4] == 'alive' for row in rows), 'workers not all alive: ' + raw)
-    frontend = '/state/frontend'
-    # Keep PG in the control container, using the existing PG lifecycle implementation.
-    helper = 'import os,subprocess; from pathlib import Path; p=Path("/state/pg-password"); fd=os.open(str(p),os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600); os.write(fd,os.urandom(32).hex().encode()+bytes([10])); os.close(fd)'
-    if not (root / 'state/frontend').exists():
-        command(docker(config, 'control', 'python3', '-c', helper))
-        command(docker(config, 'control', 'python3', '/release/scripts/pg_frontend.py', 'init', frontend, '--deps', '/release/pg', '--module', '/release/lib/cspark_pg.so', '--master', config['control'] + ':' + str(config['master_port']), '--port', str(config['pg_port']), '--socket-dir', '/state/socket', '--listen', '', '--user', config['pg_user'], '--password-file', '/state/pg-password', '--auth-local', 'peer'))
-    command(docker(config, 'control', 'python3', '/release/scripts/pg_frontend.py', 'start', frontend))
-    def sql(statement):
-        return output(docker(config, 'control', '/release/pg/install/bin/psql', '-XAtw', '-v', 'ON_ERROR_STOP=1', '-h', '/state/socket', '-p', str(config['pg_port']), '-U', config['pg_user'], '-d', 'postgres', '-c', statement))
-    check(sql('SELECT 1') == '1', 'frontend smoke failed')
-    sql('CREATE SCHEMA IF NOT EXISTS business')
-    for table in config['tables']:
-        exists = sql("SELECT to_regclass('business." + table + "') IS NOT NULL")
-        if exists == 'f':
-            sql(sql("SELECT pg_catalog.cspark_source_ddl('business','" + table + "','" + table + "')"))
+    if console_port is not None:
+        write_console_status(config, release, manifest, 'verify', node['host'], check_name='frontend')
+    listen = pg_sql(config, 'SHOW listen_addresses')
+    tcp_host = ('127.0.0.1' if listen == '127.0.0.1' else config['control']) if listen else None
+    if tcp_host:
+        check(pg_sql(config, 'SELECT 1', tcp_host) == '1', 'PostgreSQL TCP smoke failed')
+        print(f'PostgreSQL TCP: {tcp_host}:{config["pg_port"]}')
+    check(pg_sql(config, 'SELECT 1') == '1', 'frontend smoke failed')
     # Execute distributed work as well as PG-local SELECT 1.
     if config['tables']:
+        if console_port is not None:
+            write_console_status(config, release, manifest, 'verify', node['host'], check_name='query')
         table = next(iter(config['tables']))
-        sql('SELECT * FROM business."' + table + '" LIMIT 1')
+        pg_sql(config, 'SELECT * FROM business."' + table + '" LIMIT 1', tcp_host)
     print('frontend and distributed smoke OK' if config['tables'] else 'frontend OK; no table configured for distributed smoke')
 
 
@@ -380,10 +670,12 @@ with tempfile.TemporaryDirectory(prefix='.incoming-',dir=releases) as tmp:
         ssh(node, ['python3', '-c', receiver, config['root'], checksum, json.dumps(config)], stdin=stream)
 
 
-def remote(config, node, action, release):
+def remote(config, node, action, release, progress=None):
     # Use stdin source rather than writing helper files into a remote test directory.
     script = Path(__file__).read_text()
     args = ['python3', '-c', script, '_node', '--config-json', json.dumps(config), '--host', node['host'], '--action', action, '--release', release]
+    if progress is not None:
+        args += ['--progress-json', json.dumps(progress)]
     ssh(node, args)
 
 
@@ -395,15 +687,21 @@ def main():
     for name in ('source', 'build', 'pg-deps', 'duckdb-root'):
         preparation.add_argument('--' + name, required=True, type=Path)
     preparation.add_argument('--build-jobs', type=int, default=4)
+    preparation.add_argument('--grpc-prefix', type=Path)
+    preparation.add_argument('--metadata-dependency-cache', type=Path)
+    preparation.add_argument('--metadata-compiler')
+    preparation.add_argument('--cache-from', action='append', type=Path, default=[])
     package = sub.add_parser('pack')
     for name in ('source', 'build', 'pg-deps', 'duckdb-root', 'output'):
         package.add_argument('--' + name, required=True, type=Path)
-    for name in ('plan', 'preflight', 'stage', 'runtime', 'start', 'status', 'verify', 'deploy'):
+    package.add_argument('--without-metadata', action='store_true', help='Compute benchmark bundle for an independent runtime')
+    for name in ('plan', 'preflight', 'stage', 'runtime', 'initialize', 'start', 'bind', 'status', 'verify', 'deploy'):
         p = sub.add_parser(name); p.add_argument('--config', type=Path, required=True)
         if name not in ('plan', 'preflight'):
             p.add_argument('--bundle', type=Path, required=True)
     node = sub.add_parser('_node')
     node.add_argument('--config-json'); node.add_argument('--host'); node.add_argument('--action'); node.add_argument('--release')
+    node.add_argument('--progress-json', type=json.loads)
     args = parser.parse_args()
     if args.command == 'prepare':
         prepare(args); return
@@ -411,20 +709,51 @@ def main():
         pack(args); return
     if args.command == '_node':
         config = json.loads(args.config_json)
-        node_action(config, next(n for n in config['nodes'] if n['host'] == args.host), args.action, args.release); return
+        node_action(config, next(n for n in config['nodes'] if n['host'] == args.host), args.action, args.release, args.progress_json); return
     config = load_config(args.config)
     if args.command == 'plan':
-        print(json.dumps({'configuration_sha256': identity(config), 'configuration': config, 'order': ['preflight all nodes', 'stage immutable bundle', 'runtime loader check all nodes', 'start control and workers', 'verify membership and PG/distributed smoke']}, indent=2)); return
+        console_port = config.get('console_port', DEFAULT_CONSOLE_PORT)
+        start = 'start managed Catalog, control and workers' if catalog_port(config) is not None else 'start control and workers with external Catalog'
+        if console_port is not None:
+            start = 'start console, then ' + start.removeprefix('start ')
+        print(json.dumps({'configuration_sha256': identity(config), 'configuration': config, 'console_port': console_port,
+                          'catalog_endpoint': catalog_endpoint(config, True),
+                          'order': ['preflight all nodes', 'stage immutable bundle', 'runtime loader check all nodes', 'initialize instance configuration and PG data', start, 'bootstrap PG and bind tables',
+                                    'verify Catalog, membership and PG/distributed smoke']}, indent=2)); return
     release = digest(args.bundle) if hasattr(args, 'bundle') else ''
-    actions = (['preflight', 'stage', 'runtime', 'start', 'verify'] if args.command == 'deploy' else
+    actions = (['preflight', 'stage', 'runtime', 'initialize', 'start', 'bind', 'verify'] if args.command == 'deploy' else
                ['runtime', 'start'] if args.command == 'start' else [args.command])
+    nodes = sorted(config['nodes'], key=lambda n: n['host'] != config['control'])
+    console_port = config.get('console_port', DEFAULT_CONSOLE_PORT)
     for action in actions:
-        for node in sorted(config['nodes'], key=lambda n: n['host'] != config['control']):
-            if action == 'stage':
-                stage(config, node, args.bundle)
-            else:
-                remote(config, node, action, release)
+        track = console_port is not None and action in ('start', 'verify')
+        control_started = False
+        try:
+            for node in nodes:
+                if track and action == 'verify':
+                    remote(config, nodes[0], 'progress', release, dict(phase=action, host=node['host']))
+                if action == 'bind' and node != nodes[0]:
+                    continue
+                if action == 'stage':
+                    stage(config, node, args.bundle)
+                else:
+                    remote(config, node, action, release)
+                    if action == 'start' and node == nodes[0]:
+                        control_started = True
+        except (ValueError, OSError, subprocess.CalledProcessError):
+            if track and (action == 'verify' or control_started):
+                try:
+                    remote(config, nodes[0], 'progress', release, dict(phase=action, host=node['host'], failed=True))
+                except (ValueError, OSError, subprocess.CalledProcessError) as error:
+                    print('Could not update console deployment status: ' + str(error), file=sys.stderr)
+            raise
+        if track:
+            remote(config, nodes[0], 'progress', release, dict(phase='verified' if action == 'verify' else 'started', host=None))
     print('Completed: ' + args.command)
+    if args.command == 'deploy':
+        print(f'PostgreSQL: {config["control"]}:{config["pg_port"]} (database postgres, user {config["pg_user"]})')
+    if console_port is not None and args.command in ('deploy', 'start'):
+        print_console_access(nodes[0], console_port)
 
 
 if __name__ == '__main__':

@@ -343,7 +343,8 @@ class NightlyReport(unittest.TestCase):
         self.assertIn("(base,'/snapshot',True)",source)
         self.assertIn("sync_script,'/snapshot','/build-cache'",source)
         self.assertLess(source.index('scala.tools.nsc.Main'),source.index("scripts/prepare_dev.py"))
-        self.assertNotIn("'--pg-source-archive'", source) # explicit PG dependency stays read-only
+        self.assertIn("(self.site['pg_archive'],'/pg-source.tar.bz2',True)", source)
+        self.assertIn("'--pg-source-archive','/pg-source.tar.bz2'", source)
 
     def test_site_and_fixed_sql_manifest(self):
         import hashlib
@@ -391,6 +392,107 @@ class NightlyReport(unittest.TestCase):
             self.assertFalse(changed[0]['spark_oracle_checks'])
             self.assertFalse(changed[1]['spark_oracle_checks'])
             self.assertTrue(changed[2]['spark_oracle_checks'])
+
+    def test_nightly_stages_instance_configs_before_starting_compute(self):
+        from unittest.mock import Mock
+        from nightly_remote import Deployment
+        from start_role import launch_spec
+        for object_source in (None, {'prefix': 'hdfs://fixture/tpcds/'}):
+            with self.subTest(object_source=object_source), tempfile.TemporaryDirectory() as temp:
+                deployment = object.__new__(Deployment)
+                deployment.directory = Path(temp)
+                deployment.base = '/remote/run'
+                deployment.site = {
+                    'host': '192.0.2.10', 'ports': {'master': 33190, 'worker0': 33191, 'worker1': 33192},
+                    'images': {'cspark': 'compute'},
+                    'resources': {'control_cpus': '0', 'control_memory': '2g', 'worker_cpus': ['1', '2'],
+                                  'worker_memory': '4g', 'slots': 3, 'threads': 5, 'worker_execution_bytes': 123456789},
+                }
+                write(deployment.directory/'run.json', {'manifest': {'tables': [
+                    {'name': 'orders', 'files': [{'file': 'orders/a.parquet'}, {'file': 'orders/b.parquet'}]},
+                ]}})
+                deployment.remote = Mock()
+                deployment.launch = Mock(side_effect=lambda name, *_: name)
+                events = Mock()
+                events.attach_mock(deployment.remote.upload, 'upload')
+                events.attach_mock(deployment.launch, 'launch')
+                mounts = [('/remote/run', '/work', False), ('/data', '/work/dataset', True)]
+                if object_source:
+                    mounts += [('/extensions-cache', '/extensions', True)]
+                config = {'runtime_filter': 'on'} if object_source else {}
+                env = {'HOME': '/home/bench', 'CSPARK_PG_RPC_TIMEOUT_MS': '360000'}
+                names = deployment.start_compute(config, mounts, env, object_source)
+                self.assertEqual(names, ['control', 'worker0', 'worker1'])
+                self.assertEqual([call[0] for call in events.mock_calls], ['upload'] * 3 + ['launch'] * 3)
+
+                for index, (upload, launch) in enumerate(zip(deployment.remote.upload.call_args_list,
+                                                             deployment.launch.call_args_list)):
+                    local, remote = upload.args
+                    name, image, command, cpus, memory, role_mounts, runtime_env, uid = launch.args
+                    role = 'master' if index == 0 else 'worker'
+                    self.assertEqual(remote, f'/remote/run/instances/{name}/conf/{role}.conf')
+                    self.assertEqual(command, ['python3', '/work/release/scripts/start_role.py', role,
+                                               '--instance-dir', f'/work/instances/{name}'])
+                    self.assertEqual((image, cpus, memory, runtime_env, uid),
+                                     ('compute', str(index), '2g' if not index else '4g', {'HOME': '/home/bench'}, 1001))
+                    self.assertEqual(role_mounts, [mounts[0], mounts[-1]] if index and object_source else mounts)
+                    args, native_env = launch_spec(role, json.loads(local.read_text()), Path('/work/release'))
+                    self.assertEqual(native_env['CSPARK_PG_RPC_TIMEOUT_MS'], '360000')
+                    self.assertIn(f'192.0.2.10:{33190 + index}', args)
+                    if index:
+                        self.assertEqual(args[-2:], ['--heartbeat-ms', '1000'])
+                        self.assertIn(f'/work/worker/state{index - 1}', args)
+                        self.assertEqual(native_env['CSPARK_WORKER_SLOTS'], '3')
+                        self.assertEqual(native_env['CSPARK_WORKER_THREADS'], '5')
+                        self.assertEqual(native_env['CSPARK_WORKER_MEMORY_BYTES'], '123456789')
+                    else:
+                        self.assertEqual(args[args.index('--aqe')+1], 'off' if object_source else 'on')
+                        self.assertEqual(args[args.index('--task-timeout-ms')+1], '300000')
+                        self.assertEqual(args[args.index('--admission-timeout-ms')+1], '300000')
+                        prefix = object_source['prefix'] if object_source else '/work/dataset/'
+                        table_option = '--object-table' if object_source else '--shared-table'
+                        self.assertEqual([args[i+1] for i, arg in enumerate(args) if arg == table_option],
+                                         [f'orders={prefix}orders/a.parquet', f'orders={prefix}orders/b.parquet'])
+                        if object_source:
+                            self.assertIn('runtime-filter=on', args)
+                            self.assertEqual(args[args.index('--extensions')+1], '/extensions')
+
+    def test_nightly_pg_client_keeps_its_process_environment(self):
+        from unittest.mock import Mock
+        from nightly_remote import Deployment
+        deployment = object.__new__(Deployment)
+        deployment.site = {'resources': {}, 'dataset': '/data'}
+        deployment.base = '/remote/run'
+        deployment.start_compute = Mock(return_value=['control', 'worker0', 'worker1'])
+        deployment.docker = Mock()
+        deployment.wait = Mock(side_effect=RuntimeError('stop at PG readiness'))
+        with self.assertRaisesRegex(RuntimeError, 'stop at PG readiness'):
+            deployment.execute({'mode': 'cspark-trace', 'shuffle_output_budgets': {'memory': 0}})
+        deployment.docker.assert_called_once_with(
+            'exec', '-d', '-e', 'CSPARK_PG_RPC_TIMEOUT_MS=360000', '-e', 'CSPARK_QUERY_TRACE=1',
+            '-e', 'CSPARK_SHUFFLE_PARQUET_EXPERIMENT=baseline', '-e', 'CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES=0',
+            'control', 'sh', '-c',
+            'exec python3 /work/source/scripts/nightly/cspark_client.py > /work/logs/cspark.log 2>&1',
+        )
+        deployment.wait.assert_called_once_with('cspark.ready', 180, ['control', 'worker0', 'worker1'])
+
+    def test_nightly_preflight_requires_the_packaged_role_launcher(self):
+        from nightly_remote import digest, prepared_input
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root/'CMakeLists.txt').touch()
+            (root/'scripts').mkdir()
+            launcher = root/'scripts/start_role.py'
+            launcher.write_text('fixture')
+            package = root/'prepared'
+            package.mkdir()
+            write(package/'state.json', {'status': 'prepared'})
+            write(package/'source-manifest.json', {'CMakeLists.txt': digest(root/'CMakeLists.txt')})
+            write(package/'release-manifest.json', {'files': {}})
+            with self.assertRaisesRegex(ValueError, '缺少当前角色启动脚本'):
+                prepared_input(root, package)
+            write(package/'release-manifest.json', {'files': {'scripts/start_role.py': digest(launcher)}})
+            self.assertEqual(prepared_input(root, package)[0], package)
 
     def test_container_logs_include_stderr_without_merging_other_commands(self):
         from unittest.mock import Mock

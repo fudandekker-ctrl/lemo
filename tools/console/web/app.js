@@ -8,6 +8,7 @@ let state = null, selected = null, detail = null, activeTab = 'result', activeVi
 let inspectedTable = '', inspectedExecution = null, executionDetail = null, executionVersion = 0;
 let selectedSource = '', currentBinding = null, resolveVersion = 0;
 let polling = false, submitting = false, dirty = false, lastDetail = '', schemaReady = false, connectionLost = false;
+let configurationMarkup = '';
 const bytes = n => {if(n == null)return '未知'; if(n<1000)return n+' B'; const u=['kB','MB','GB','TB']; let x=n/1000,i=0;while(x>=1000&&i<u.length-1){x/=1000;i++;}return x.toLocaleString('en-US',{maximumFractionDigits:x<10?2:1})+' '+u[i];};
 const duration = seconds => seconds==null?'—':seconds<1?Math.round(seconds*1000)+' ms':seconds.toFixed(2)+' s';
 const elapsed = job => !job?.started_at ? null : (job.finished_at || Date.now()/1000)-job.started_at;
@@ -23,14 +24,22 @@ async function api(path, options={}) {
   return body;
 }
 function setView(view) {
+  if (view==='workbench' && state?.frontend_ready===false) view='resources';
+  if (view==='tables' && state?.catalog_configured===false) view='resources';
   activeView=view;
-  const titles={tables:['表','查看数据结构、固定快照与 Location。'],execution:['执行','从 Stage 到 Task / Attempt，定位计算分配与失败。'],workbench:['SQL 工作台','从一条 SQL 开始，观察计划如何成为真实的分布式执行。'],history:['执行历史','回看本次会话的 SQL、结果与每一次执行。'],resources:['集群资源','观察 Worker 的执行槽位、配置预算和实测资源。']};
-  ['workbench','tables','execution','resources'].forEach(v=>$(v+'-view').hidden=v!==view);
+  const titles={tables:['表','查看数据结构、固定快照与 Location。'],execution:['执行','从 Stage 到 Task / Attempt，定位计算分配与失败。'],workbench:['SQL 工作台','从一条 SQL 开始，观察计划如何成为真实的分布式执行。'],history:['执行历史','回看本次会话的 SQL、结果与每一次执行。'],resources:['集群资源','观察 Worker 的执行槽位、配置预算和实测资源。'],configuration:['配置','查看各角色的连接参数与 Worker 生效资源。']};
+  ['workbench','tables','execution','resources','configuration'].forEach(v=>$(v+'-view').hidden=v!==view);
   document.querySelectorAll('[data-view]').forEach(b=>b.classList.toggle('active',b.dataset.view===view));
   $('page-title').textContent=titles[view][0];$('breadcrumb-title').textContent=titles[view][0];$('page-subtitle').textContent=titles[view][1];
   if(view==='tables')renderTables();
   if(view==='execution')renderExecutions();
+  if(view==='configuration')renderConfiguration();
   $('metrics').hidden=view!=='resources';
+}
+function updateNavigation(firstSnapshot) {
+  document.querySelector('[data-view="tables"]').hidden=state.catalog_configured===false;
+  document.querySelector('[data-view="workbench"]').disabled=state.frontend_ready===false;
+  if (firstSnapshot && (state.deployment || state.deployment_error || state.frontend_ready===false)) setView('resources');
 }
 function setTab(tab) {
   activeTab=tab;
@@ -203,7 +212,7 @@ async function loadQuery(id, restore=false) {
   renderDetail();
 }
 async function submit(mode) {
-  if(submitting)return;
+  if(submitting||state?.frontend_ready===false)return;
   const sql=$('sql').value;
   if(!sql.trim()){notify('请先输入 SQL。');$('sql').focus();return;}
   submitting=true;$('explain').disabled=true;$('execute').disabled=true;notify('');
@@ -221,11 +230,14 @@ async function poll() {
   try{
     const next=await api('/api/state');
     if(state && state.session!==next.session){selected=null;detail=null;inspectedExecution=null;executionDetail=null;executionVersion++;inspectedTable='';$('table-info').innerHTML='';$('execution-info').innerHTML='';lastDetail='';schemaReady=false;selectedSource='';currentBinding=null;resolveVersion++;renderDetail();}
+    const firstSnapshot=!state;
     state={...next,catalogs:next.catalogs || []};
+    updateNavigation(firstSnapshot);
     if(selected&&selected===selectedAtPollStart&&!state.queries.some(q=>q.id===selected)){selected=null;detail=null;lastDetail='';renderDetail();notify('查询记录已过期，结果已停止保留。');}
     if(connectionLost){notify('');connectionLost=false;}
     renderSchema();renderMetrics();renderWorkers();renderHistory();renderExecutions();renderRoles();
     if(activeView==='tables')renderTables();
+    if(activeView==='configuration')renderConfiguration();
     if(inspectedExecution){const id=inspectedExecution,version=executionVersion;const q=await api('/api/executions/'+id);if(id===inspectedExecution&&version===executionVersion){executionDetail=q;renderExecution();}}
     $('refresh-label').textContent='每 2 秒刷新';
     if(selected){
@@ -265,15 +277,111 @@ $('catalog').addEventListener('change',()=>{directoryTables($('catalog').value);
 $('catalog-table').addEventListener('change',()=>chooseSource($('catalog-table').value).catch(e=>notify(e.message)));
 $('refresh-source').addEventListener('click',()=>resolveSource().then(()=>notify('')).catch(e=>notify(e.message)));
 
+function roleGroups() {
+  const services=state.services || [];
+  const protocols=new Map();
+  for(const service of services.filter(s=>s.role==='frontend')){
+    const protocol=service.protocol || 'PostgreSQL';
+    if(!protocols.has(protocol))protocols.set(protocol,[]);
+    protocols.get(protocol).push(service);
+  }
+  if(!protocols.size)protocols.set('PostgreSQL',[]);
+  return [
+    ['协议层',[...protocols]],
+    ['元信息',[[null,services.filter(s=>s.role==='catalog')]]],
+    ['计算节点',[['Master',services.filter(s=>s.role==='master')],
+      ['Worker',state.workers.map(w=>({...w,role:'worker',state:workerState(w)}))]]],
+  ];
+}
+function renderRoleGroups(renderInstances) {
+  return roleGroups().map(([name,subgroups])=>
+    `<section class="role-group" aria-label="${name}"><h3>${name}</h3>${subgroups.map(([label,instances])=>
+      `<section class="role-instances"${label?` aria-label="${h(label)}"`:''}>${label?`<h4>${h(label)}</h4>`:''}
+      ${renderInstances(instances)}</section>`).join('')}</section>`).join('');
+}
 function renderRoles() {
   if(!state)return;
-  const services=state.services || [];
-  const serviceRow=p=>`<tr><td>${h(p.role)}</td><td title="${p.role==='frontend'?'PostgreSQL 主进程':'服务进程'}">${h(p.pid ?? '未知')}</td><td>${h(p.endpoint || '未知')}</td><td>${h(p.state)}</td></tr>`;
-  const workers=state.workers.map(w=>`<tr><td>worker</td><td>${h(w.pid ?? '未知')}</td><td>${h(w.endpoint)}</td><td>${h(workerState(w))}</td></tr>`).join('');
-  const groups=[['前端',services.filter(p=>p.role==='frontend').map(serviceRow).join('')],
-    ['元信息',services.filter(p=>p.role==='catalog').map(serviceRow).join('')],
-    ['计算节点',services.filter(p=>p.role==='master').map(serviceRow).join('')+workers]];
-  $('role-processes').innerHTML=groups.map(([name,rows])=>`<section class="role-group" aria-label="${name}"><h3>${name}</h3><div class="table-wrap"><table><thead><tr><th>角色</th><th>PID</th><th>地址</th><th>状态</th></tr></thead><tbody>${rows || '<tr><td colspan="4">暂无实例</td></tr>'}</tbody></table></div></section>`).join('');
+  $('role-processes').innerHTML=renderRoleGroups(instances=>
+    `<div class="table-wrap"><table><thead><tr><th>地址</th><th>PID</th><th>状态</th></tr></thead><tbody>
+    ${instances.map(service=>`<tr><td>${h(service.endpoint || '未知')}</td><td>${h(service.pid ?? '未知')}</td><td>${h(service.state)}</td></tr>`).join('') || '<tr><td colspan="3">暂无实例</td></tr>'}
+    </tbody></table></div>`);
+}
+function instanceConfiguration(instance) {
+  const config=state.configuration || {};
+  const list=items=>items?.length ? items.join('、') : null;
+  if(instance.role==='frontend'){
+    // The current snapshot configures one PG endpoint. Match its observed address
+    // before attaching settings when a snapshot contains additional instances.
+    const pg=config.postgresql;
+    const settings=pg?.settings || {};
+    const frontends=state.services.filter(service=>service.role==='frontend' &&
+      (!service.protocol || service.protocol==='PostgreSQL'));
+    const matchesAddress=settings.listen_addresses?.split(',').some(address=>{
+      const host=address.trim().replace(/^localhost$/,'127.0.0.1').replace(/^\*$/,'0.0.0.0');
+      return instance.endpoint?.split(', ').includes(`${host.includes(':')?`[${host}]`:host}:${settings.port}`);
+    });
+    if(!pg || (instance.protocol && instance.protocol!=='PostgreSQL') ||
+       (frontends.length>1 && !matchesAddress))return [];
+    return [['服务参数文件',settings.config_file],['连接认证文件',settings.hba_file],
+      ['连接认证规则',list(pg.auth_rules?.map(rule=>rule.filter(Boolean).join(' ')))],
+      ['PostgreSQL 版本',pg.postgres_version],['Portal ABI',pg.portal_abi],
+      ['监听地址',settings.listen_addresses===''?'未启用 TCP':settings.listen_addresses],['服务端口',settings.port],
+      ['Unix socket 目录',settings.unix_socket_directories],['部署用户',pg.user],['下游 Master',pg.master],
+      ['最大连接数',settings.max_connections],['共享缓冲区',settings.shared_buffers],['语句超时',settings.statement_timeout],
+      ['TLS',settings.ssl],['密码加密方式',settings.password_encryption],['默认计算分区数',settings['cspark.partitions']],
+      ['结果批次行数',settings['cspark.batch_rows']],['结果批次字节数',settings['cspark.batch_bytes']],
+      ['已绑定的 SQL 表',list(pg.mappings?.map(m=>m.schema+'.'+m.relation))]];
+  }
+  const deployed=instance.role==='worker' ? config.workers?.[instance.endpoint] || {} : config[instance.role];
+  if(!deployed || (instance.role!=='worker' && deployed.endpoint!==instance.endpoint))return [];
+  const resources=[['配置文件',deployed.config_file],['状态目录',deployed.state_directory],['容器 CPU 集',deployed.cpus],
+    ['容器内存上限',bytes(deployed.container_memory_bytes)]];
+  if(instance.role==='master')return [...resources,['监听地址',deployed.listen],['元信息地址',deployed.metadata],['允许的 frontend 用户',list(deployed.frontend_roles)],
+    ['登记的文件来源',list(deployed.shared_tables ? Object.entries(deployed.shared_tables).map(([name,paths])=>name+' → '+paths.join(', ')) : deployed.file_sources)],['元信息表映射',list(deployed.sources?.map(s=>s.source+' → '+s.table))]];
+  if(instance.role==='catalog')return [...resources,['监听地址',deployed.listen],...(deployed.directories || []).map(d=>
+    [d.name,[d.type,d.managed?'受管':'外部','配置版本 '+d.version].filter(Boolean).join(' · ')])];
+  return [['上游 Master',deployed.master],['槽位',instance.slots],['任务线程预算',instance.thread_budget],
+    ['DuckDB 内存预算',bytes(instance.memory_budget)],...resources];
+}
+function renderConfiguration() {
+  if(!state)return;
+  const workers=state.workers;
+  const budget=field=>workers.length && workers.every(worker=>Number.isFinite(worker[field]))?
+    workers.reduce((total,worker)=>total+worker[field],0):null;
+  const summaries=[
+    ['PG 端口',state.configuration?.postgresql?.settings?.port],
+    ['Worker 总槽位',budget('slots')],
+    ['Worker 线程预算',budget('thread_budget')],
+    ['Worker DuckDB 内存预算',bytes(budget('memory_budget'))],
+  ];
+  $('configuration-overview').innerHTML=summaries.map(([label,value])=>`<article class="metric">
+    <div class="metric-label">${h(label)}</div><div class="metric-value">${h(value ?? '未知')}</div></article>`).join('');
+  const panel=$('role-configuration');
+  const consoleConfig=state.configuration?.console;
+  const configDetails=(key,title,rows)=>`<details class="configuration-instance" data-instance="${h(key)}">
+    <summary>${h(title)}</summary>
+    ${rows.length?`<dl class="configuration-values">${rows.map(([label,value])=>
+      `<dt>${h(label)}</dt><dd>${h(value ?? '未知')}</dd>`).join('')}</dl>`:'<p class="coverage-note">暂无配置数据</p>'}
+  </details>`;
+  const markup=renderRoleGroups(instances=>instances.map(instance=>{
+    const key=JSON.stringify([instance.role,instance.protocol,instance.worker_id || instance.endpoint]);
+    return configDetails(key,instance.endpoint || '地址未知',instanceConfiguration(instance));
+  }).join('') || '<p class="coverage-note">暂无实例</p>')+(consoleConfig?.config_file?
+    configDetails('console','Web 控制台',[
+      ['配置文件',consoleConfig.config_file],['监听端口',consoleConfig.port],
+      ['Master',consoleConfig.master],['元信息地址',consoleConfig.metadata],
+      ['PG 实例目录',consoleConfig.frontend_directory],['工作目录',consoleConfig.workspace_directory],
+      ['结果保留秒数',consoleConfig.result_retention_seconds],['清理间隔秒数',consoleConfig.cleanup_interval_seconds]
+    ]):'');
+  if(markup===configurationMarkup)return;
+  configurationMarkup=markup;
+  const expanded=new Set([...panel.querySelectorAll('details[open]')].map(detail=>detail.dataset.instance));
+  const focused=document.activeElement?.parentElement?.dataset.instance;
+  panel.innerHTML=markup;
+  for(const detail of panel.querySelectorAll('details')){
+    detail.open=expanded.has(detail.dataset.instance);
+    if(detail.dataset.instance===focused)detail.querySelector('summary').focus({preventScroll:true});
+  }
 }
 function renderTables() {
   if(!state)return;

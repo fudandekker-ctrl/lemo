@@ -7,6 +7,7 @@
 - 操作端使用 Python 3.9+、SSH 密钥或 agent；脚本使用 BatchMode，不读取密码，也不在配置中保存凭据。
 - 构建和打包在 Linux 构建环境中执行；固定 DuckDB 和 PG Portal 安装必须已存在且通过仓库来源核验。没有合格安装时先按既有部署指南准备，脚本不会修改这些安装。
 - 节点需要 Python 3.9+、Docker，以及预先安装的运行镜像。镜像提供 Python、`ldd`、glibc 和配置的非 root 用户；镜像使用本机 `sha256:...` ID 固定。不会拉取镜像或修改宿主机包。
+- 控制节点默认一起启动 Web 控制台。该节点的镜像还须预装控制台使用的 Python `grpcio` 和 `protobuf`（仓库测试使用 1.76.0 和 6.33.0）；`runtime` 在目标镜像中验证模块与包中的生成代码能一起加载。
 - 镜像必须与 Linux 制品架构和运行库兼容。PG 安装、模块、cspark、非 glibc 动态库均进入版本包，包括 `libpq`、DuckDB 及其传递依赖。目标镜像中的加载检查负责发现 glibc/加载器不兼容；不承诺任意 Linux 发行版通用。
 - 普通 Parquet 来源使用 `--shared-table`，三机必须已有相同绝对路径和 SHA256 的文件。数据只读挂载。表名限定为小写普通标识符。
 
@@ -22,7 +23,10 @@
 | 节点与控制节点 | `nodes[].host`、`control` | 填写本次目标地址，control 必须属于 nodes |
 | SSH 登录用户 | `nodes[].ssh_user` | 只是用户名；密钥和 agent 由 SSH 配置管理 |
 | 运行镜像 | `nodes[].image` | 各节点已安装镜像的完整 `sha256:...` ID，不能使用会变的 tag |
-| 服务端口 | `master_port`、`worker_port`、`pg_port` | 三个不同端口，并确认目标机上未被占用 |
+| 服务端口 | `master_port`、`worker_port`、`pg_port`、`catalog_port` | 使用不同的空闲端口。内置元信息服务默认使用控制节点内网地址和端口 19092 |
+| PG 客户端网络 | `pg_client_networks` | 默认允许同子网客户端。跨子网时填写客户端 CIDR 列表，控制节点本机始终允许 |
+| 控制台 | `console_port` | 默认在控制节点回环地址监听 18765，通过 SSH 转发访问。可改用其他空闲端口，设为 `null` 可关闭 |
+| 外置元信息服务 | `catalog_endpoint` | 指定后，Master 和 Web 使用该地址，部署复用已有服务。默认随控制节点启动 `cspark-metadata` |
 | 进程身份 | `uid`、`pg_user` | UID 必须在目标镜像中对应这个 PG 用户，不能使用 root |
 | Worker 资源 | `nodes[].cpus`、`threads`、`slots`、`memory_bytes`、`container_memory_bytes` | CPU 是目标主机编号；内存均以字节填写，容器上限大于引擎预算 |
 | 控制节点资源 | `control_cpus`、`control_memory_bytes` | 按本次主机资源填写；CPU 绑定不代表独占 |
@@ -71,7 +75,7 @@ python3 scripts/deploy_cluster.py pack \
   --output /artifacts/cspark-release.tar.gz
 ```
 
-`prepare` 通过统一 runner 的 `--list` 与 `--prepare-only` 构建 `cspark`、PG 模块及最小原生选择；不执行测试，不触发 resident Python 测试环境下载。`pack` 要求构建回执覆盖两个运行制品、源码摘要仍匹配，且 PG/DuckDB 固定安装通过来源检查；过期或缺回执时拒绝打包。打包输出不能覆盖。
+`prepare` 通过统一 runner 的 `--list` 与 `--prepare-only` 构建 `cspark`、PG 模块和独立的 `cspark-metadata`，并核对注册。构建环境需要支持元信息服务的 C++23 工具链，可用 `--metadata-compiler`、`--metadata-dependency-cache`、`--grpc-prefix` 和 `--cache-from` 复用合格依赖。`pack` 核对源码摘要、三个制品的构建回执及固定 PG/DuckDB 安装。元信息的 Arrow、Parquet 等动态库单独放进版本包，并在目标镜像内检查加载。已有版本包不能覆盖。
 
 将包带到操作端后，先查看计划（不连接节点）：
 
@@ -86,16 +90,34 @@ python3 scripts/deploy_cluster.py deploy \
   --config /ops/cluster.json --bundle /artifacts/cspark-release.tar.gz
 ```
 
-也可以分别执行 `preflight`、`stage`、`runtime`、`start`、`verify`。`preflight` 只需 `--config`；其余需要 `--config` 和 `--bundle`。
+也可以分别执行 `preflight`、`stage`、`runtime`、`initialize`、`start`、`bind`、`verify`。`preflight` 只需 `--config`；其余需要 `--config` 和 `--bundle`。
 
 | 步骤 | 实际行为 |
 |---|---|
 | preflight | 核对镜像存在、目录归属、端口可绑定、全体输入文件 SHA256；不准备安装、不启动服务 |
 | stage | 新建独立部署目录和所有权标记；按包 SHA256 存入 `releases/`。传输、解包清单与逐文件摘要都核对；同一包已完整存在则复用，不重复传输 |
 | runtime | 在每个目标镜像中短暂运行只读、无网络的检查容器；以实际运行 UID 核对用户、输入可读性及 Parquet 文件头、架构、动态库及 PG 安装重定位。所有节点检查成功后，`deploy` 才开始启动 |
-| start | 固定镜像 ID、新建命名容器、配置资源预算及数据只读挂载，启动 master/Worker。已有容器或 state 一律拒绝，不自动重启或覆盖 |
-| verify | 等待 Worker alive；启动 PG 前端、验证 SELECT 1；绑定 Foreign Table 并执行一条 LIMIT 1 分布式查询。SQL 设置30秒 statement timeout |
+| initialize | 写入角色配置，为 PG 创建数据目录及两份原生配置文件。已有状态目录时拒绝覆盖 |
+| start | 从实例目录启动控制台和元信息服务，目录 RPC 就绪后启动 Master、PG 和 Worker。使用当前实例文件及已经初始化的 PG 目录 |
+| bind | 初始化 PG 的 cspark SQL 对象，通过 Unix socket 绑定配置的 Foreign Table |
+| verify | 检查元信息目录 RPC、Worker 注册和 PG 连接，通过 TCP 执行一条 LIMIT 1 分布式查询 |
 | status | 查询该部署拥有的容器状态；核对所有权标签与版本挂载 |
+
+### 实例配置与启动入口
+
+`cluster.json` 管理整套部署。每台节点的配置按实例生成到部署根下的 `state/`，各进程启动时从自己的文件取值：
+
+| 进程 | 相对于 `state/` 的配置文件 |
+|---|---|
+| Master | `instances/master/conf/master.conf` |
+| Worker | `instances/worker/conf/worker.conf` |
+| 元信息 | `instances/metadata/conf/metadata.conf` |
+| Web | `instances/console/conf/console.conf` |
+| PostgreSQL | `frontend/data/postgresql.conf`、`frontend/data/pg_hba.conf` |
+
+四份 cspark `.conf` 使用 JSON。Master 和 Worker 可在文件的 `options` 对象中添加现有进程选项，例如 `"--heartbeat-ms": 5000`。支持重复的选项可以用数组。已有的 `CSPARK_*` 进程设置可用 `environment` 对象填写。Worker 若已有在线资源调整的持久记录，槽位、线程和内存的生效值按 [Worker 资源配置](worker.md) 的恢复规则确定。必填字段以 `initialize` 生成的实例文件为准。容器镜像、CPU 集、容器内存等由 `cluster.json` 负责。
+
+容器以自己的实例目录为工作目录，执行 `python3 /release/scripts/start_role.py worker` 等角色启动命令。现有容器可由 Docker 重启并重新读取该实例的配置。Master 容器重启后还需启动该容器里的 PG，使用 `python3 /release/scripts/pg_frontend.py start /state/frontend --runtime-only`。首次部署由 `deploy` 调用这些入口并处理后续 SQL 初始化和表绑定。
 
 查看状态：
 
@@ -104,12 +126,14 @@ python3 scripts/deploy_cluster.py status \
   --config /ops/cluster.json --bundle /artifacts/cspark-release.tar.gz
 ```
 
-PG 只监听容器内 Unix socket，使用 peer 认证；初始化密码在所属 state 目录随机生成，不输出。控制容器的非 root 用户必须与 PG 用户同名。
+新部署的 PG 默认监听 `control:pg_port`，允许同子网客户端直接通过 TCP 和 SCRAM 密码认证连接。跨子网来源可用 `pg_client_networks` 明确配置。PG 同时保留 Unix socket 和 peer 认证，供控制台和本地绑定操作使用。初始化密码在所属 state 目录随机生成，脚本不输出密码。控制容器的非 root 用户必须与 PG 用户同名。已有部署可继续用 `verify` 检查原有监听方式。
+
+控制台就绪时会打印 Web 地址和 SSH 转发命令。完整 `deploy` 验收后，输出末尾同时列出 PG 内网地址和 Web 访问方式。按打印的命令建立 SSH 转发，再在浏览器打开 `http://127.0.0.1:18765/`（使用实际配置端口）。转发两端使用相同端口，以通过控制台的 Host 校验。集群和执行视图通过 Master 的只读接口取数。表页读取元信息服务；`tables` 配置的 Parquet 绑定仍属于 PG 外部表。部署阶段和失败节点记录在 `state/console-deployment.json`。
 
 ## 重复运行、更新与失败
 
-版本目录不可原地覆盖；同一包的 `stage` 可以重复运行并校验复用，`status`/`verify` 可重复执行。完整 `deploy` 不是原地升级命令：已有服务占用端口时 preflight 拒绝，已有 state 时 start 拒绝。更新使用新的名称、目录和空闲端口，复用已准备的依赖和数据；旧部署继续保留。
+版本目录不可原地覆盖；同一包的 `stage` 可以重复运行并校验复用，`status`/`verify` 可重复执行。完整 `deploy` 不是原地升级命令：已有服务占用端口时 preflight 拒绝，已有 state 时 initialize 拒绝，已有角色容器时 start 拒绝。更新使用新的名称、目录和空闲端口，复用已准备的依赖和数据；旧部署继续保留。
 
-脚本不自动停止、删除容器或清理目录，也不切换业务流量。出现部分启动失败时保留已创建的资源及 Docker 日志，退出非零；先通过 status 和 `docker logs cspark-<name>-control/worker` 检查。不要删除 state 试图绕过围栏。PG 初始化中途失败的目录也保留，应排查或改用新部署目录。
+脚本不自动停止、删除容器或清理目录，也不切换业务流量。出现部分启动或验收失败时保留已启动的控制台和其他资源，并退出非零。可查看 `state/console-deployment.json` 中的失败阶段及节点，再用 `status` 或 `docker logs cspark-<name>-console` 等检查对应容器。PG 初始化中途失败仍保留 state，应排查或改用新部署目录。
 
 这些检查是部署验收，不替代引擎回归、TPC-DS 正确性验证、负载测试或生产容量证明。首次真实目标机部署仍需独立验收；本脚本的本地契约测试不等于已在三机运行通过。

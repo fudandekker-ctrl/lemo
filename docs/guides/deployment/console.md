@@ -1,8 +1,10 @@
 # 常驻集群 Web 控制台
 
-Web 是已部署 cspark 服务的客户端，只展示状态、浏览表、提交 SQL 和查看计算执行。它不启动、停止或替代 frontend、catalog、master、worker。页面不把网页 HTTP 进程作为集群角色。
+Web 是已部署 cspark 服务的客户端，支持查看状态和配置、浏览表、提交 SQL 及查看计算执行。它不启动、停止或替代 frontend、catalog、master、worker。页面不把网页 HTTP 进程作为集群角色。
 
 ## 连接已有服务
+
+使用[独立集群部署脚本](script.md)时，默认随控制节点启动 Web 控制台，按部署命令打印的 SSH 转发方式访问。管理首页展示服务和 Worker 的运行状态。集群和执行视图可先于 PG 初始化打开，SQL 在 PG 就绪后开放，表浏览在配置 Catalog 时可用。
 
 先按 [常驻 frontend](frontend.md) 和 [Catalog 服务](../tables/catalog-query.md) 部署集群。这里的 catalog 使用 `cspark-metadata` 的类型化 `Metadata` gRPC 接口，与 master 的 `--metadata` 来源保持一致。旧 SQLite `catalog-serve` 不是此浏览器接口。
 
@@ -16,16 +18,20 @@ CSPARK_GRPC_PYTHON=build/generated python3 tools/console/server.py \
 
 master 地址默认读取 frontend 部署信息；可显式指定 `--master`，但必须与 frontend 的配置一致。Worker 从该 master 的成员清单发现，不需要在 Web 再注册一份。Web 不生成演示表、不安装依赖、不开启 `CSPARK_PRIVATE_PG_DEBUG`，也不接受旧 `--demo` / `--local-workers` / `--binary` 参数。
 
-## 四个入口
+只观察集群和执行时可单独使用 `--master HOST:PORT`。随部署运行时通过 Master 的成员清单更新 Worker 状态，省去逐节点 PID 探测，Worker PID 显示未知。
 
-- **集群**：frontend、catalog、master 服务接口的实际探测状态；worker 成员、启动身份、地址、在线/预下线/失联状态、槽位及线程/内存预算。PID 来自服务自身：frontend 显示 PostgreSQL 主进程 PID，其他角色显示监听服务所属进程 PID；Worker 还核对成员 incarnation。未采集进程 RSS 和 CPU，因此这些指标显示未知，不用角色数量推算物理进程数量。角色名称直接显示 frontend、catalog、master、worker。集群列表只显示角色、PID、地址和状态；frontend 地址读取 PG 实际 listen_addresses/port，内部 libpq 使用的 Unix socket 路径不作为服务地址。仅 Unix socket 部署会明确显示未启用 TCP，不能捏造 IP 监听。
+## 五个入口
+
+- **集群**：展示 PostgreSQL、Catalog、Master 的探测状态，以及 Worker 成员、槽位、线程和内存预算。实例行显示地址、PID 和状态。PostgreSQL 使用主进程 PID 与实际的 `listen_addresses`、`port`，仅 Unix socket 部署显示「未启用 TCP」。其他角色的 PID 来自监听服务，Worker 探测还会核对 incarnation。未采集的 RSS 和 CPU 显示未知。
 - **表**：通过 catalog 枚举 Catalog → Namespace → Table，读取 Schema、表 ID、revision、snapshot、表根 Location 与 Metadata Location。仅从表 metadata 读取当前/历史 partition spec、源字段与变换（包括 bucket[N]），不再调用 PlanFiles 或遍历 manifest，不获取文件数、行数、大小、实际布局组和文件明细。无规则明确显示“未分区、未分桶”。规则与表头按同一 metadata URI 读取；当前表读写实现仍只接受未分区 Iceberg v2，展示规则不代表扩展执行能力。
 - **SQL**：通过常驻 frontend 原生 PG 协议执行已支持的业务 SELECT。先调用同一 frontend 的 compile-only 接口作为单语句/业务能力检查；“查看计划”到此结束，执行则由 PG Portal 完成实际提交。设置只读默认事务、120 秒语句超时和请求分区数。真实 PG SQLSTATE 和错误保留。SQL 使用已部署的 Foreign Table 名称，Web 不创建映射、不修改 Catalog。表与 SQL 名称按 master 显式公布的 source → catalog 地址/表名映射关联，支持不同 SQL 别名；仅名称相似不视为同一表；展示过程不调用 acquire/read_context，不创建读取引用。
 - **执行**：从 master 的只读 `observe` 接口读取近期计算，不局限于本 Web 提交的查询。包含 Stage 显式依赖、Task 数、Attempt、执行轮次、Worker 分配、状态、错误、每次 Attempt 的起止时间/总耗时，以及 Coordinator 分阶段统计。来自其他客户端的 SQL 原文/结果未采集，明确注明；本 Web 查询可按 frontend 实际生成的身份关联回 SQL。
 
 Web “查看表头”读取当前 Catalog 版本，不把它当作某条 SQL 的实际固定快照。执行时由 frontend 向 master 刷新和固定读取上下文；相关固定身份保留在实际执行计划的 `source_snapshot` 中。SQL 编译计划与实际 Stage 计划分别标注。
 
-左侧只保留四个主入口；目录表选择在表/SQL 页面中，查询历史留在 SQL 页面，不在侧栏重复。
+- **配置**：顶部展示 PG 端口和已登记 Worker 的槽位、线程、内存预算合计。下方按集群页的角色分组列出实例，点开实例查看自身配置。PG 展示原生服务参数与认证文件路径、认证文件中的规则，以及监听、连接数、缓冲区、超时、结果批次和表绑定，Master 提供启动配置和来源映射，元信息服务提供目录配置。Worker 的槽位、线程和 DuckDB 内存预算取自成员快照，CPU 集、容器内存上限和状态目录取自该实例的部署记录。正式部署还显示角色配置文件路径及 Web 实例配置。同主机角色展示启动读取的主要字段，远端 Worker 的资源预算取自成员快照。在线、失联等运行状态在集群页查看。
+
+目录表选择在表/SQL 页面中，查询历史留在 SQL 页面。
 
 查询结果经 PG 逐行接收，最多在页面预览 100 行，完整结果流式写入当前 Web 会话的 CSV 下载文件。整数与 NUMERIC 保持文本精度。CSV 中 NULL 用未加引号的 `\N` 表示，所有非 NULL 字段均加双引号，空串与字面 `\N` 因而可区分；可按 PostgreSQL COPY CSV 的 `HEADER`、`NULL '\N'` 约定导入。没有 ORDER BY 不承诺行序。服务端不加载 DuckDB 读取查询结果。
 
@@ -55,7 +61,7 @@ python3 scripts/run_tests.py --tests console_resident module_boundaries
 `Transport.ProcessInfo` 接收 Empty，返回类型化 ProcessInfoResponse 的 pid 与 incarnation，PID 在服务端取自 getpid。Worker 的 incarnation 必须等于 master 成员清单中的 incarnation；失联或实例变化不沿用旧 PID。frontend 的 cspark_execution_stats 新增 postmaster_pid 字段，取自 PostgreSQL PostmasterPid，区别于每次探测连接的 backend_pid。旧服务未支持该接口或探测失败时仍明确显示未知，不能用 Web 本机进程猜测远端 PID。
 
 
-角色按前端、元信息、计算节点分组；计算节点先 master 后 worker。同一角色按实例展示，分组不表示高可用。
+协议层按协议列出服务实例，当前探测 PostgreSQL。元信息列出 Catalog 实例，计算节点分列 Master 和 Worker。当前控制台连接一个 PG 部署和一个 Master，角色分组保留实例列表。协议负载均衡及 Master 高可用属于后续设计。
 
 控制台验证通过 runner 选择 `console_resident`，先预览注册与所需环境；浏览器观测、查询语义及跨进程交接各按实际报告说明，不以服务已启动代替验收。
 

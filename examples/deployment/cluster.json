@@ -8,6 +8,8 @@
   "master_port": 33190,
   "worker_port": 33191,
   "pg_port": 55589,
+  "catalog_port": 19092,
+  "console_port": 18765,
   "control_cpus": "8-11",
   "control_memory_bytes": 17179869184,
   "tables": {
