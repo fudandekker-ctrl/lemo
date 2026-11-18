@@ -290,7 +290,7 @@ SQL 编译在物理属性准备之后、分区与 Stage 生成之前检查具体
 
 普通无分区键的 `Window` 复用同一分区校验。分布式分解未被选择时，已证明的多生产分区原始行 Gather 在 Stage 前报能力错误。真实单生产分区可执行完整窗口，Range 路径的采样和控制状态按原合同汇总。有限消费窗口原有的专用检查及诊断继续适用。
 
-无分组键的 `CompleteAggregate` 复用同一分区校验。沿已识别的单输入链证明 Gather 将多个实际生产分区的源记录送入完整聚合时，Stage 生成前报能力错误。关闭 `state_aggregates` 仍停止显式状态拆分，命中此门禁的查询返回能力错误。真实单生产分区、空输入及 `FinalAggregate` 的部分状态汇总按原合同执行。此校验使用现有物理节点、分区及载荷证明。
+无分组键的 `CompleteAggregate` 复用同一分区校验。沿已识别的输入链证明 Gather 将多个实际生产分区的源记录或 Hash Join 的逐行输出送入完整聚合时，Stage 生成前报能力错误。Hash Join 的分区数取自 RDD 推导结果。关闭 `state_aggregates` 仍停止显式状态拆分，命中此门禁的查询返回能力错误。真实单生产分区、空输入及 `FinalAggregate` 的部分状态汇总按原合同执行。此校验使用现有物理节点、分区及载荷证明。
 
 固定 Spark v4.0.1 的 [AggUtils.planAggregateWithoutDistinct](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/AggUtils.scala#L126) 和 Doris 3.0.3-rc01 的 [AggregateStrategies.twoPhaseAggregateWithoutDistinct](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/nereids/rules/implementation/AggregateStrategies.java#L1250) 分别以局部聚合缓冲区供最终聚合消费。cspark 保留现有 DuckDB 状态生成和合并，此处新增的是完整输入后备的准入检查。另核对 Spark [DataFrameAggregateSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/DataFrameAggregateSuite.scala#L870) 的空输入 COUNT 断言，未运行上游测试。
 
@@ -1168,7 +1168,7 @@ Exchange 复用是独立可选规则，其证明见[复用合同](../reference/o
 | 固定 Scan、分区内 Filter/Project | Source→PartitionLocal，保留模板表达式及值映射 | 来源或表达式桥接缺失明确拒绝，不生成业务 SQL 回退 |
 | 普通 Inner 比较 Join | 按优化树条件顺序选择首个直接、同类型域、受支持的等值键，完整条件含 residual 保留；两侧 HashExchange(N)→HashPartitionedJoin | 无合法键或非 Inner 作为未恢复能力；不自动 Broadcast、不丢 residual、不隐式改为 Gather Join |
 | 普通 complete GROUP BY | 选择首个具备 Hash 合同的直接分组值，HashExchange(N)→CompleteAggregate；其余分组键保留在模板 | 分组形状/类型未接通则拒绝，不临时猜测 partial 状态 |
-| 全局无分组聚合 | 合格时 Partial→Gather 状态→Final；合法单生产分区可用 CompleteAggregate，空输入由 DuckDB 执行 | 已证明的多分区源记录 Gather 后完整聚合、缺失的公共类型或模板均拒绝 |
+| 全局无分组聚合 | 合格时 Partial→Gather 状态→Final；合法单生产分区可用 CompleteAggregate，空输入由 DuckDB 执行 | 完整后备遵循 [Stage 生成前的单任务检查](#stage-生成前的单任务检查)，缺失公共类型或模板时拒绝 |
 | 普通结果 ORDER BY / LIMIT / OFFSET | 完整 ORDER BY 优先使用 Range 后分区内排序。有限排序/切片可使用局部候选及全局收尾 | 已证明的多分区原始行 Gather 后完整排序、未覆盖的求值边界均拒绝；OFFSET 由完整消费或分区前缀合同处理 |
 | 无源/typed empty | 允许显式零输入 SingleRegion，固定唯一 Task 和公开 Schema | 工厂未支持该形状则拒绝，不冒充文件 Scan |
 | 未支持图形 | 不生成占位方案 | 返回统一能力错误 |

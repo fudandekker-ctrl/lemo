@@ -29,6 +29,22 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
         rows = db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()
         native_advanced_check(body, actual=[[str(value) for value in row] for row in rows])
 
+    join_count = ('SELECT count(*) AS n FROM business.native_values a '
+                  'JOIN business.native_values b ON a.user_id=b.user_id')
+    count_bound.write_text(query('SELECT cspark_compile(' + literal(join_count) + ')')[0][0])
+    join_options = ['--native-query', count_bound, '--join-strategy', 'shuffle', '--aqe', 'off']
+    explain_native(join_options + ['--partitions', '2'] + no_state,
+                   expected_error='complete global aggregate would gather input rows into one task')
+    for name, policy in [('join-count-states', ['--partitions', '2']),
+                         ('join-count-single', ['--partitions', '1'] + no_state)]:
+        options = join_options + policy
+        (root / (name + '-plan.txt')).write_text(explain_native(options))
+        output = execute_native(root / name, options)
+        result = next(shlex.split(line.split('=', 1)[1])[0] for line in output.splitlines()
+                      if line.startswith('result='))
+        rows = db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()
+        native_advanced_check(join_count, actual=[[str(value) for value in row] for row in rows])
+
     # A true single source can retain a wide SUM and its final CAST in
     # the native region. OFFSET may suppress that CAST on the same row.
     wide_input = ('SELECT sum(CASE WHEN amount IS NOT NULL THEN 9223372036854775807::BIGINT END) AS total'
