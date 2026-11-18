@@ -115,6 +115,17 @@ void verify_runtime_filter(TableCatalog tables,const fs::path &root,WorkerServer
         probe_only.native_blocks.front().filter=comparison_expression("<=",test::query_column(probe_only,1,"k"),integer_expression(1));
         check(!compile_native_query(probe_only,tables,3,options).preparation,
             "predicate propagated from probe was counted as build reduction");
+        auto cast_filtered=query;
+        BoundExpression literal;literal.kind=ExpressionKind::TextLiteral;literal.type={TypeKind::Varchar};
+        literal.nullable=false;literal.name="101";
+        const auto constant=cast_expression(std::make_shared<const BoundExpression>(std::move(literal)),{TypeKind::BigInt});
+        cast_filtered.native_blocks.front().filter=comparison_expression("<=",test::query_column(cast_filtered,3,"v"),constant);
+        check(bool(compile_native_query(cast_filtered,tables,3,options).preparation),
+            "CAST of a constant literal did not prove build reduction");
+        auto cast_probe_only=query;
+        cast_probe_only.native_blocks.front().filter=comparison_expression("<=",test::query_column(cast_probe_only,1,"v"),constant);
+        check(!compile_native_query(cast_probe_only,tables,3,options).preparation,
+            "CAST constant on probe was attributed to build source");
         auto nonnull=query;
         BoundExpression guard;guard.kind=ExpressionKind::IsNotNull;guard.type={TypeKind::Boolean};guard.nullable=false;
         guard.children={test::query_column(nonnull,3,"k")};

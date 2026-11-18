@@ -37,8 +37,13 @@ bool native_scan_filter_has_predicate(NativePlanningSession &session,const physi
             const auto reference=[&](const auto &value) {
                 return value && value->kind==ExpressionKind::Column && value->relation_id==index+1;
             };
-            const auto constant=[](const auto &value) {
+            const auto constant=[](const auto &self,const auto &value)->bool {
                 if(!value)return false;
+                // PG keeps typed literals as CAST(literal AS type). The cast is
+                // still independent of every source column; execution retains
+                // responsibility for its value and any conversion error.
+                if(value->kind==ExpressionKind::Cast)
+                    return value->children.size()==1 && self(self,value->children.front());
                 switch(value->kind) {
                 case ExpressionKind::Integer: case ExpressionKind::DecimalLiteral:
                 case ExpressionKind::DateLiteral: case ExpressionKind::TextLiteral:
@@ -47,7 +52,8 @@ bool native_scan_filter_has_predicate(NativePlanningSession &session,const physi
                 }
             };
             const auto &left=expr->children[0], &right=expr->children[1];
-            return (reference(left) && constant(right)) || (constant(left) && reference(right));
+            return (reference(left) && constant(constant,right)) ||
+                (constant(constant,left) && reference(right));
         };
         filtered=predicate(predicate,block.filter);
     }
