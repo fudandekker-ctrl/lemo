@@ -102,6 +102,16 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
     hash_input = 'business.native_values a FULL JOIN business.native_values b ON a.user_id = b.user_id'
     left_join = '{probe} a LEFT JOIN business.native_values b ON a.user_id {op} b.user_id'
 
+    joined_amount = 'COALESCE(a.amount,0) + COALESCE(b.amount,0)'
+    filter_query = 'SELECT a.user_id,b.amount FROM {} WHERE {}'
+    filter_predicate = f'CAST(100.0 / ({joined_amount} - 7) AS INTEGER) > 0'
+    for source in (hash_input, left_join.format(probe=union_probe, op='='),
+                   left_join.format(probe=union_probe, op='<')):
+        finite = filter_query.format(source, filter_predicate) + ' LIMIT 1'
+        _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + finite)
+        assert any('finite filter would gather input rows into one task' in error['M']
+                   for error in errors), (finite, errors)
+
     def join_window(source, offset):
         return (f'SELECT a.user_id, LAG(a.amount, {offset}, -1) '
                 'OVER (ORDER BY a.user_id, b.user_id, a.amount, b.amount) AS prev FROM ' + source)
@@ -200,6 +210,30 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
     native_advanced_check(safe_range)
 
     query('SET cspark.partitions=1')
+    fallible_filter = filter_query.format(hash_input, filter_predicate)
+    (root / 'finite-filter-single-hash-plan.txt').write_text(distributed_explain(fallible_filter + ' LIMIT 1'))
+    actual = query(fallible_filter + ' LIMIT 1')
+    parquet = 'read_parquet(' + literal(native_files['native_values']) + ')'
+    oracle = fallible_filter.replace('business.native_values', parquet)
+    expected = [[None if value is None else str(value) for value in row] for row in db.execute(oracle).fetchall()]
+    # Without an outer ORDER BY, LIMIT can return any surviving row.
+    assert len(actual) == 1 and actual[0] in expected, (fallible_filter, actual, expected)
+
+    overflowing_filter = filter_query.format(
+        hash_input, f'CAST(2147483648::BIGINT + ABS({joined_amount}) AS INTEGER) > 0')
+    oracle = overflowing_filter.replace('business.native_values', parquet)
+    assert query(overflowing_filter + ' LIMIT 0') == db.execute(oracle + ' LIMIT 0').fetchall() == []
+    distributed_explain(overflowing_filter + ' LIMIT 1')
+    try:
+        db.execute(oracle + ' LIMIT 1').fetchall()
+    except duckdb.ConversionException as error:
+        assert 'out of range' in str(error) and 'INT32' in str(error), error
+    else:
+        raise AssertionError('DuckDB accepted an overflowing filter cast')
+    rows, errors, _, _ = client.query(overflowing_filter + ' LIMIT 1')
+    assert not rows and any('out of range' in error['M'] and 'INT32' in error['M']
+                            for error in errors), (rows, errors)
+
     single_hash = join_window(hash_input, fallible_offset)
     (root / 'global-window-single-hash-plan.txt').write_text(distributed_explain(single_hash))
     native_advanced_check(single_hash)

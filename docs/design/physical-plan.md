@@ -473,6 +473,8 @@ Project 传递输出需求；Filter 的有限输出不证明有限输入行数�
 
 准入要求为已支持的常量/UNSET Limit 或 CTE 根、可传输的边界及域内原生类型证明、非副作用、无内部排序需求且作用域闭合；百分比、动态与 scan-pruned offset 不借此区域放开。未知/相关/递归节点、未闭合依赖、排序或私有类型缺少证明时明确拒绝。GroupingSets/private-state/subquery 专用区域仍使用已有物理合同。`SharedSpec.complete_production` 仍是跨 Stage 完整发布承诺，不能直接改为 false 代表流式早停。ClosedEvaluation family、理由、完整外部输入、单次独立 seed 及冻结计算规格分别校验；任意 family 不可作为单机后备。
 
+对正数 LIMIT 根的闭合求值，若其投影／过滤链含可失败或易变的过滤条件，并通过 Gather 读取 Hash Join、Broadcast Join 或 `PartitionedNestedLoopJoin` 的多分区逐行结果，Stage 生成前报能力错误。分区数取自 RDD 推导的实际 JOIN 输出。真实单生产分区继续由 DuckDB 执行原有 Filter 与 LIMIT，保留原生的批次求值和转换错误。
+
 适用范围仅为上述显式消费控制边界；没有 Limit/CTE 控制祖先的 Unknown（例如普通 Join 两侧的条件可达性）、列级和窗口参数需求、精确 volatile 次数、固定 Source 的存储/解码晚错误仍未统一解决。不得据新增合同宣称全部求值边界已完整。
 
 跨 Stage streaming、消费者退订及共享广播 Exchange 尚需设计调度、发布和退出契约。必要原生求值区域不自动解决存储 I/O、取消/重试或任意副作用语义；这些问题须按各自状态所有者明确机制。

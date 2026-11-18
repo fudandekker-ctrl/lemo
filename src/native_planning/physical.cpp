@@ -3572,6 +3572,10 @@ void NativePlanningSession::validate_partitioned_execution(
     // partition IDs. Window and aggregate fallbacks can also recognize
     // unaggregated Join output domains.
     enum class JoinRows { None, Hash, Partitioned };
+    const auto is_partitioned_join = [](P kind) {
+        return kind == P::HashPartitionedJoin || kind == P::BroadcastJoin ||
+            kind == P::PartitionedNestedLoopJoin;
+    };
     const auto forwards_source_partitions = [](P kind) {
         return kind == P::PartitionLocal || kind == P::SharedRead || kind == P::SharedBoundary;
     };
@@ -3589,9 +3593,8 @@ void NativePlanningSession::validate_partitioned_execution(
             const bool known_empty = estimate != plan.estimates().end() && estimate->second.rows == 0;
             if (!plan.sources().at(source).empty && !known_empty)
                 count = partitioned.output(ref).partitions.size();
-        } else if ((join_rows != JoinRows::None && node.kind() == P::HashPartitionedJoin) ||
-                   (join_rows == JoinRows::Partitioned &&
-                    (node.kind() == P::BroadcastJoin || node.kind() == P::PartitionedNestedLoopJoin))) {
+        } else if ((join_rows == JoinRows::Hash && node.kind() == P::HashPartitionedJoin) ||
+                   (join_rows == JoinRows::Partitioned && is_partitioned_join(node.kind()))) {
             count = partitioned.output(ref).partitions.size();
         } else if (forwards_source_partitions(node.kind())) {
             count = self(self, node.inputs().front().producer, join_rows);
@@ -3748,6 +3751,36 @@ void NativePlanningSession::validate_partitioned_execution(
             std::none_of(columns.begin(), columns.end(), is_state);
     };
 
+    const auto validate_closed_finite_filter = [&](const p::SingleRegionNode &node) {
+        const auto &spec = node.parameters();
+        if (spec.reason != p::SingleRegionReason::ClosedEvaluation ||
+            spec.semantic_families != std::vector<std::string>{"evaluation_demand"} ||
+            node.inputs().size() != 1) return;
+        const auto &root = *state().get(spec.computation).plan.root;
+        if (root.type != K::LOGICAL_LIMIT || root.children.size() != 1) return;
+        const auto &limit = root.Cast<d::LogicalLimit>().limit_val;
+        if (limit.Type() != d::LimitNodeType::CONSTANT_VALUE || limit.GetConstantValue() == 0) return;
+
+        // A filter below LIMIT can need an unbounded number of input rows.
+        // Keep its original evaluation position and inspect only the raw JOIN input.
+        bool sensitive_filter = false;
+        auto *op = root.children.front().get();
+        while (op->children.size() == 1 && (op->type == K::LOGICAL_FILTER || op->type == K::LOGICAL_PROJECTION)) {
+            if (op->type == K::LOGICAL_FILTER)
+                sensitive_filter |= native_query_detail::evaluation_sensitive(*op);
+            op = op->children.front().get();
+        }
+        if (!sensitive_filter || op->type != K::LOGICAL_GET || !op->children.empty()) return;
+        const auto gather = first_concentrating_gather(node.inputs().front().producer);
+        if (!gather) return;
+        auto producer = plan.node(gather->node).inputs().front().producer;
+        while (forwards_source_partitions(plan.node(producer.node).kind()))
+            producer = plan.node(producer.node).inputs().front().producer;
+        if (is_partitioned_join(plan.node(producer.node).kind()) &&
+            gathers_input_rows(*gather, true, JoinRows::Partitioned))
+            unavailable("filter has no safe distributed plan: finite filter would gather input rows into one task");
+    };
+
     const auto validate_closed_global_aggregate = [&](const p::SingleRegionNode &node) {
         const auto &spec = node.parameters();
         if (spec.reason != p::SingleRegionReason::ClosedNativeRegion ||
@@ -3846,8 +3879,11 @@ void NativePlanningSession::validate_partitioned_execution(
             const auto gather = first_concentrating_gather(node.inputs().front().producer);
             if (gather && gathers_input_rows(*gather, true, join_rows)) unavailable(gather_error);
         }
-        if (node.kind() == P::SingleRegion)
-            validate_closed_global_aggregate(static_cast<const p::SingleRegionNode &>(node));
+        if (node.kind() == P::SingleRegion) {
+            const auto &region = static_cast<const p::SingleRegionNode &>(node);
+            validate_closed_global_aggregate(region);
+            validate_closed_finite_filter(region);
+        }
     }
 }
 
