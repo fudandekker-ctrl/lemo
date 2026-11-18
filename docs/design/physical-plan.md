@@ -191,6 +191,8 @@ LAG/LEAD 可将全局编号偏移后通过分布式等值 Left Join 查找目标
 
 实际阅读 Spark **v4.0.1** `sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala` 的 CollectLimitExec、LocalLimitExec、GlobalLimitExec，`SortExec.scala` 的 OrderedDistribution 和 outputPartitioning，及 `SortSuite.scala` 的排序后 Limit、全 NULL、多键与十进制用例。DuckDB **v2.0.0**（固定包 SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）实际阅读 `src/optimizer/limit_pushdown.cpp`、`src/execution/operator/helper/physical_limit.cpp`、`test/optimizer/limit_pushdown.test`：采用局部候选/最终 offset 分工、原生局部截断、offset 前 volatile 的保守位置及现有分布准备。cspark 的现行采样边界见下文 Range 合同，不迁入 Spark 的 RDD/JVM；Spark SQL 的 OFFSET-only 仍采用 AllTuples；cspark 的计数前缀适配见下节。未运行上游套件，未审计其完整 spill/恢复；本项目验证以交付的具名场景为准。
 
+普通 `Limit` 与 `TopN` 的常量 `LIMIT + OFFSET` 上限为 `INT64_MAX`。组合超出上限时物理规划返回能力错误，Stage 不会生成。
+
 ### OFFSET-only 的分区计数前缀
 
 常量无界 Offset 在既有求值域证明之后展开为 `Offset(Count) → Gather 计数 → Offset(Prefix) → Broadcast 跳过量`，再由 `Offset(Apply)` 逐分区截断。Count 和 Apply 引用完全相同的物化生产输出，不重新执行上游表达式，也不重新解析来源。每个分区输出一行 `(partition_id, count)`，空分区输出 count=0。前缀按原分区编号计算，局部跳过量为 `max(global_offset - sum(previous_counts), 0)`；SUM 使用 DuckDB HUGEINT，截断到非负且不超过原 offset 后才转 BIGINT。集中处理的只有每分区两列计数元数据。

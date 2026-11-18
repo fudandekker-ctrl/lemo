@@ -2261,10 +2261,14 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             [this](p::OutputRef input, const p::DraftPhysicalPlan &plan) { return state_input(input, plan); }};
         return native_physical::build_local_group_candidates(context, *groups, parent, draft, path).value_or(parent);
     }
+    static void validate_slice_bound(uint64_t limit, uint64_t offset) {
+        constexpr auto max_bound = uint64_t(INT64_MAX);
+        if (offset > max_bound || limit > max_bound - offset)
+            unavailable("LIMIT + OFFSET exceeds INT64_MAX");
+    }
     p::OutputRef build_distributed_topn(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
             const std::vector<uint32_t> &path) {
         const auto &top=op.Cast<d::LogicalTopN>();
-        require(top.limit>0 && top.limit<=uint64_t(INT64_MAX)-top.offset,"TopN candidate bound overflow");
         auto child_path=path;child_path.push_back(0);
         const auto parent=build(*op.children.front(),draft,std::move(child_path));
         d::unique_ptr<d::LogicalOperator> local;
@@ -2414,9 +2418,11 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
                 return *phased;
             }
         }
-        if(distributed_topn && op.type==d::LogicalOperatorType::LOGICAL_TOP_N &&
-            op.Cast<d::LogicalTopN>().limit>0)
-            return build_distributed_topn(op,draft,path);
+        if (op.type == d::LogicalOperatorType::LOGICAL_TOP_N) {
+            const auto &top = op.Cast<d::LogicalTopN>();
+            validate_slice_bound(top.limit, top.offset);
+            if (distributed_topn && top.limit > 0) return build_distributed_topn(op, draft, path);
+        }
         if (op.type == d::LogicalOperatorType::LOGICAL_LIMIT) {
             const auto &limit = op.Cast<d::LogicalLimit>();
             if (!limit.unpruned_offset.IsValid() && limit.limit_val.Type()==d::LimitNodeType::UNSET &&
@@ -2426,7 +2432,8 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
                 (limit.offset_val.Type() == d::LimitNodeType::UNSET || limit.offset_val.Type() == d::LimitNodeType::CONSTANT_VALUE)) {
                 const auto count = limit.limit_val.GetConstantValue();
                 const auto offset = limit.offset_val.Type() == d::LimitNodeType::CONSTANT_VALUE ? limit.offset_val.GetConstantValue() : 0;
-                if (count > 0 && offset <= uint64_t(INT64_MAX) && count <= uint64_t(INT64_MAX) - offset) return build_distributed_limit(op,draft,path);
+                validate_slice_bound(count, offset);
+                if (count > 0) return build_distributed_limit(op, draft, path);
             }
         }
         const bool generator = op.type == d::LogicalOperatorType::LOGICAL_GET && native_generator_graph(op);

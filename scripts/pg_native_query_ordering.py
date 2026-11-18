@@ -80,6 +80,14 @@ def run_ordering(*, assert_composition, db, distributed_explain, execute_native,
         oracle = body.replace('business.window_cte_split', cte_oracle).replace('business.items', cte_oracle)
         assert rows == db.execute(oracle).fetchall(), (name, rows)
 
+    for body in (amount_inputs, split_cte):
+        cli_wire.write_text(query('SELECT cspark_compile(' +
+                                  literal(body + ' LIMIT 9223372036854775807 OFFSET 1') + ')')[0][0])
+        explain_native(sort_options + ['2'], expected_error='LIMIT + OFFSET exceeds INT64_MAX')
+    # Both values are valid BIGINTs and their sum is exactly INT64_MAX.
+    assert len(query(amount_inputs + ' LIMIT 9223372036854775806 OFFSET 1')) == 11
+    assert query(amount_inputs + ' OFFSET 100') == []
+
     order_cases=[
         'SELECT o.user_id,o.amount FROM business.native_values o ORDER BY o.user_id ASC NULLS LAST,o.amount DESC NULLS FIRST',
         'SELECT o.amount FROM business.native_values o ORDER BY o.user_id DESC NULLS FIRST,o.amount ASC NULLS LAST LIMIT 4 OFFSET 1',
