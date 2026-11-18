@@ -13,7 +13,7 @@ GlobalRank 独立物理规格冻结阶段、数据宽度、函数/NTILE 常量�
 
 有界 ROWS/GROUPS、CURRENT ROW 到 CURRENT ROW 的 RANGE 聚合/取值窗口、固定整数偏移 LAG/LEAD 新增逻辑分片重叠输入路径：全局唯一行位置与 NTILE 分片建立一次，按分片汇总最小/最大位置，只把帧所需的邻接行复制到对应逻辑分片。原生 Window 按 owner 完整 Hash 分区执行，完成后才剔除边界副本。ROWS 支持 NO OTHERS/CURRENT ROW 排除，peer 空间支持 GROUP/TIES；动态或非法偏移、未证明的 RANGE 帧、求值不稳定/可能抛错的参数仍保留原路径。唯一 tie-break 使用原生 create_sort_key，不用于传输编码。
 
-LAG/LEAD 在无额外参数排序、无 NULL 跳过且参数纯净时，按 DuckDB `LeadLagIndex` 的行号/偏移/目标查找算法拆为分布式等值 Left Join。原始值/偏移/默认值先对同一物化源求值；Hugeint 目标位置运算避免中间整数溢出，仅在真实行域内转为 BIGINT。NULL 偏移直接输出 NULL，缺失目标使用默认值，目标值自身为 NULL 不误用默认值。固定及动态偏移使用同一机制；带未证明帧属性或可失败求值的情况保留原路径/有限帧路径，不新增 DuckDB 算子或函数。
+LAG/LEAD 在无额外参数排序、无 NULL 跳过且参数纯净时，按 DuckDB `LeadLagIndex` 的行号/偏移/目标查找算法拆为分布式等值 Left Join。原始值/偏移/默认值先对同一物化源求值。跨 Binder 复制参数时，每个原始列引用按输入槽映射一次，保留外连接两侧各自的列身份。Hugeint 目标位置运算避免中间整数溢出，仅在真实行域内转为 BIGINT。NULL 偏移直接输出 NULL，缺失目标使用默认值，目标值自身为 NULL 不误用默认值。固定及动态偏移使用同一机制；带未证明帧属性或可失败求值的情况保留原路径/有限帧路径，不新增 DuckDB 算子或函数。
 
 FIRST_VALUE、LAST_VALUE、NTH_VALUE 的 `UNBOUNDED PRECEDING … UNBOUNDED FOLLOWING` 整帧复用上述同源编号与等值 Left Join 查找。目标位置分别为1、总行数和当前行的 N；不复制完整帧。NULL/非正/超出行域的 N 返回 NULL，目标行值为 NULL 时仍返回 NULL。保持与普通导航相同的纯净参数、排序键、无 IGNORE NULLS/参数内排序/排除规则门禁；其他帧仍由原有 Window 或已有有界路径处理。该补充已由本机双 Worker 的原生窗口场景核验，含动态/NULL/非正/极值位置和关闭全局窗口优化的回退；报告入口见[能力矩阵](../development/capabilities.md#物理计划的既有验证证据)。
 

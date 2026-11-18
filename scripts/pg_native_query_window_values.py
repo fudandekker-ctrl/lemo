@@ -129,6 +129,20 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
     native_advanced_check(decomposed)
     native_advanced_check('SELECT a.user_id, COUNT(*) OVER () FROM ' + hash_input)
 
+    # Rebinding the navigation arguments must keep the two JOIN sides
+    # distinct, including the NULL-extended rows. Offset zero reads this row.
+    order = 'OVER (ORDER BY a.user_id, b.user_id, a.amount, b.amount)'
+    fields = 'a.user_id,b.user_id,a.amount,b.amount'
+    native_advanced_check(join_window(hash_input, '1'))
+    navigation = (f'SELECT {fields}, LAG(a.amount, 0, -1) {order}, '
+                  f'LAG(a.amount, 1, -1) {order}, LEAD(a.amount, 1, -1) {order} '
+                  'FROM ' + hash_input)
+    navigation_plan = distributed_explain(navigation)
+    assert any(' kind 3 ' in line for line in navigation_plan.splitlines()
+               if line.startswith('exchange ')), navigation_plan
+    (root / 'global-navigation-full-join-range-plan.txt').write_text(navigation_plan)
+    native_advanced_check(navigation)
+
     query('SET cspark.partitions=1')
     single_hash = join_window(hash_input, fallible_offset)
     (root / 'global-window-single-hash-plan.txt').write_text(distributed_explain(single_hash))

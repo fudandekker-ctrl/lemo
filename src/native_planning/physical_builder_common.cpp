@@ -56,13 +56,11 @@ void bind_region_inputs(NativeRegionInfo &info, const p::NodeDescription &descri
 [[noreturn]] void unavailable(const std::string &message) {
     throw p::PhysicalCapabilityUnavailable("native physical session: " + message);
 }
-void remap_join_bindings_once(d::LogicalOperator &op,
+void remap_expression_bindings_once(d::LogicalOperator &op,
         const d::column_binding_map_t<d::ColumnBinding> &bindings) {
-    require(op.type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
-        op.type==d::LogicalOperatorType::LOGICAL_ANY_JOIN,"input remapping requires an ordinary Join");
     struct Replacer final : d::LogicalOperatorVisitor {
         explicit Replacer(const d::column_binding_map_t<d::ColumnBinding> &bindings) : bindings_(bindings) {}
-        void apply(d::LogicalOperator &join) { VisitOperatorExpressions(join); }
+        void apply(d::LogicalOperator &op) { VisitOperatorExpressions(op); }
     private:
         d::unique_ptr<d::Expression> VisitReplace(d::BoundColumnRefExpression &expression,
                 d::unique_ptr<d::Expression> *) override {
