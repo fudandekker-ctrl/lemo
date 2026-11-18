@@ -1,6 +1,53 @@
 """Native PG aggregates scenarios."""
 
-def run_aggregates(*, assert_composition, client, distributed_explain, literal, native_advanced_check, query):
+import re
+import struct
+
+def run_aggregates(*, assert_composition, client, distributed_explain, explain_native, literal, native_advanced_check, query, root):
+    def two_partition_values(value):
+        scan = f'SELECT {value} AS v FROM business.native_values'
+        return f' FROM ({scan} UNION ALL {scan}) AS values_by_partition'
+
+    mixed = 'SELECT count(*) AS n, count(DISTINCT v) AS d, CAST(sum(v) AS BIGINT) AS s'
+    mixed_body = mixed + two_partition_values('amount')
+    rows, errors, description, _ = client.query(mixed_body)
+    assert not errors and rows == [['12', '5', '402']], (rows, errors)
+    offset = 2
+    for name in (b'n', b'd', b's'):
+        end = description.index(b'\0', offset)
+        assert description[offset:end] == name and struct.unpack_from('!I', description, end + 7)[0] == 20
+        offset = end + 19
+    native_advanced_check(mixed_body, actual=rows)
+
+    plan = distributed_explain(mixed_body)
+    stages = re.split(r'^stage \d+ ', plan, flags=re.MULTILINE)[1:]
+    scans = [stage for stage in stages if 'source_records 2' in stage]
+    assert len(scans) == 1 and 'task_count 2\n' in scans[0], plan
+    hash_output = re.search(r'^exchange (\d+) output_port \d+ kind 0 buckets (\d+) .* keys \d',
+                            scans[0], re.MULTILINE)
+    assert hash_output and int(hash_output[2]) > 1, plan
+    distinct_stages = [stage for stage in stages
+                       if re.search(rf'^input_summary port \d+ kind 2 exchange {hash_output[1]} ',
+                                    stage, re.MULTILINE)]
+    assert len(distinct_stages) == 1, plan
+    assert re.search(r'^exchange \d+ output_port \d+ kind 2 buckets 1 ', distinct_stages[0], re.MULTILINE), plan
+    print('Mixed global SUM/DISTINCT stage topology:')
+    for line in plan.splitlines():
+        if line.startswith(('stage ', 'task_count ', 'input_summary ', 'exchange ')):
+            print(line)
+    bound = root / 'mixed-global-sum.bound'
+    bound.write_text(query('SELECT cspark_compile(' + literal(mixed_body) + ')')[0][0])
+    explain_native(['--native-query', bound, '--partitions', '5', '--state-aggregates', 'off'],
+                   expected_error='closed evaluation would execute GROUP BY in a single task')
+    native_advanced_check(mixed + two_partition_values('amount') + ' WHERE false')
+    native_advanced_check(mixed + two_partition_values('NULL::BIGINT'))
+
+    overflow = mixed + two_partition_values(
+        'CASE WHEN amount IS NULL THEN NULL ELSE 9223372036854775807::BIGINT END')
+    distributed_explain(overflow)
+    _, errors, _, _ = client.query(overflow)
+    assert errors and 'out of range' in errors[0]['M'], errors
+
     # Occurrence reservation is an upper bound; export still deduplicates calls.
     for body in [
         'SELECT count(*) AS a,count(*) AS b FROM business.native_values',

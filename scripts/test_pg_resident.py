@@ -2505,7 +2505,7 @@ print(json.dumps(result))
                 run_range(assert_composition=assert_composition, client=client, literal=literal, native_advanced_check=native_advanced_check, native_expected=native_expected, native_files=native_files, native_oracle=native_oracle, query=query, root=root)
             elif args.case=='native-query-aggregates':
                 from pg_native_query_aggregates import run_aggregates
-                run_aggregates(assert_composition=assert_composition, client=client, distributed_explain=distributed_explain, literal=literal, native_advanced_check=native_advanced_check, query=query)
+                run_aggregates(assert_composition=assert_composition, client=client, distributed_explain=distributed_explain, explain_native=explain_native, literal=literal, native_advanced_check=native_advanced_check, query=query, root=root)
             elif args.case=='native-query-grouping-sets':
                 from pg_native_query_grouping_sets import run_grouping_sets
                 run_grouping_sets(assert_composition=assert_composition, client=client, db=db, execute_native=execute_native, explain_native=explain_native, literal=literal, native_advanced_check=native_advanced_check, query=query, root=root)

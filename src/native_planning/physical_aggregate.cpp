@@ -45,11 +45,33 @@ bool state_aggregate_eligible(const d::LogicalAggregate &aggregate) {
     }
     return true;
 }
-// Closure families may own several aggregates. Keep their existing conservative
-// construction if any aggregate cannot use the selected state representation.
+namespace {
+bool local_groups_eligible(const d::LogicalAggregate &aggregate) {
+    if (!aggregate.expressions.empty() || aggregate.groups.empty() || !aggregate.grouping_functions.empty() ||
+        aggregate.grouping_sets.size() > 1) return false;
+    if (!aggregate.grouping_sets.empty()) {
+        const auto &set = aggregate.grouping_sets.front();
+        if (set.size() != aggregate.groups.size()) return false;
+        for (size_t i = 0; i < aggregate.groups.size(); ++i)
+            if (!set.count(d::ProjectionIndex(i))) return false;
+    }
+    for (const auto &group : aggregate.groups)
+        if (!native_join_hash_type(group->GetReturnType(), true)) return false;
+    return true;
+}
+} // namespace
+
+// A closure family can contain both aggregate state and key-only deduplication
+// phases. Use the distributed path when each aggregate has a supported phase.
 bool state_aggregate_subtree_eligible(const d::LogicalOperator &op) {
-    if (op.type == d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
-        !state_aggregate_eligible(op.Cast<d::LogicalAggregate>())) return false;
+    if (op.type == d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+        const auto &aggregate = op.Cast<d::LogicalAggregate>();
+        if (aggregate.expressions.empty()) {
+            if (!local_groups_eligible(aggregate)) return false;
+        } else if (!state_aggregate_eligible(aggregate)) {
+            return false;
+        }
+    }
     for (const auto &child : op.children)
         if (!state_aggregate_subtree_eligible(*child)) return false;
     return true;
@@ -142,15 +164,7 @@ public:
     }
 std::optional<p::OutputRef> build_local_groups(d::LogicalAggregate &aggregate, p::DraftPhysicalPlan &draft,
         const std::vector<uint32_t> &path, std::optional<p::OutputRef> existing_data = {}, bool partial_only = false) {
-    if(!aggregate.expressions.empty() || aggregate.groups.empty() || !aggregate.grouping_functions.empty() ||
-        aggregate.grouping_sets.size()>1)return {};
-    if(!aggregate.grouping_sets.empty()) {
-        const auto &set=aggregate.grouping_sets.front();
-        if(set.size()!=aggregate.groups.size())return {};
-        for(size_t i=0;i<aggregate.groups.size();++i)if(!set.count(d::ProjectionIndex(i)))return {};
-    }
-    for(const auto &group:aggregate.groups)
-        if(!native_join_hash_type(group->GetReturnType(),true))return {};
+    if (!local_groups_eligible(aggregate)) return {};
     // The final node compares the original full key tuple. The map node
     // merely removes duplicates within each original input partition.
     auto child_path=path;child_path.push_back(0);
