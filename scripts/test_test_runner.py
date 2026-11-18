@@ -180,8 +180,9 @@ class Contracts(unittest.TestCase):
                         deployment.prepare(runner.ROOT, {'source_sha256': 'fixture'}, 2, {})
                     self.assertEqual('--with-hdfspp' in commands[-1], expected)
             command = commands[0]
-            self.assertEqual(command[command.index('--pg-deps') + 1], '/deps/pg')
-            self.assertNotIn('--pg-source-archive', command)
+            self.assertNotIn('--pg-deps', command)
+            self.assertEqual(command[command.index('--pg-source-archive') + 1], '/pg-source.tar.bz2')
+            self.assertEqual(command[command.index('--dependency-reuse') + 1], 'off')
             self.assertEqual([command[i+1] for i, value in enumerate(command) if value=='--cache-from'], ['/grpc-cache','/deps'])
 
     def test_duckdb_sdk_verifies_json_header_and_cancellation_receipt(self):
