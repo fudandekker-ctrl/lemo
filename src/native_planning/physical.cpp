@@ -3571,7 +3571,7 @@ void NativePlanningSession::validate_partitioned_execution(
     // Union can overlay branches, while concatenated Union allocates disjoint
     // partition IDs. Global aggregate fallbacks can also recognize
     // unaggregated Join output domains.
-    enum class JoinRows { None, Hash, HashAndBroadcast };
+    enum class JoinRows { None, Hash, Partitioned };
     const auto forwards_source_partitions = [](P kind) {
         return kind == P::PartitionLocal || kind == P::SharedRead || kind == P::SharedBoundary;
     };
@@ -3590,7 +3590,8 @@ void NativePlanningSession::validate_partitioned_execution(
             if (!plan.sources().at(source).empty && !known_empty)
                 count = partitioned.output(ref).partitions.size();
         } else if ((join_rows != JoinRows::None && node.kind() == P::HashPartitionedJoin) ||
-                   (join_rows == JoinRows::HashAndBroadcast && node.kind() == P::BroadcastJoin)) {
+                   (join_rows == JoinRows::Partitioned &&
+                    (node.kind() == P::BroadcastJoin || node.kind() == P::PartitionedNestedLoopJoin))) {
             count = partitioned.output(ref).partitions.size();
         } else if (forwards_source_partitions(node.kind())) {
             count = self(self, node.inputs().front().producer, join_rows);
@@ -3835,7 +3836,7 @@ void NativePlanningSession::validate_partitioned_execution(
         if (node.kind() == P::SingleRegion) {
             if (const auto input = closed_global_source_input(static_cast<const p::SingleRegionNode &>(node))) {
                 const auto gather = first_concentrating_gather(*input);
-                if (gather && gathers_input_rows(*gather, true, JoinRows::HashAndBroadcast))
+                if (gather && gathers_input_rows(*gather, true, JoinRows::Partitioned))
                     unavailable("aggregate has no safe distributed plan: closed global aggregate would gather input rows into one task");
             }
         }
