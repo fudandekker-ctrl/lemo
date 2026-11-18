@@ -115,11 +115,20 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
         _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + body)
         assert any('complete window would gather input rows into one task' in error['M']
                    for error in errors), (body, errors)
+        _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + body + ' LIMIT 1')
+        assert any('finite consumption would gather input rows into one task' in error['M']
+                   for error in errors), (body, errors)
 
     for op in ('=', '<'):
         body = join_window(left_join.format(probe=single_probe, op=op), fallible_offset)
         distributed_explain(body)
         native_advanced_check(body)
+        finite = body + ' LIMIT 1'
+        distributed_explain(finite)
+        actual = query(finite)
+        oracle = body.replace('business.native_values', 'read_parquet(' + literal(native_files['native_values']) + ')')
+        expected = [[None if value is None else str(value) for value in row] for row in db.execute(oracle).fetchall()]
+        assert len(actual) == 1 and actual[0] in expected, (finite, actual, expected)
 
     # Ranking uses a distributed Range plan over the same JOIN.
     decomposed = ('SELECT a.user_id, ROW_NUMBER() '

@@ -3569,7 +3569,7 @@ void NativePlanningSession::validate_partitioned_execution(
     const auto is_state = [](const auto &column) { return column.role == p::ValueRole::AggregateState; };
     // A capped lower bound in the selected partition domain. An aligned
     // Union can overlay branches, while concatenated Union allocates disjoint
-    // partition IDs. Global aggregate fallbacks can also recognize
+    // partition IDs. Window and aggregate fallbacks can also recognize
     // unaggregated Join output domains.
     enum class JoinRows { None, Hash, Partitioned };
     const auto forwards_source_partitions = [](P kind) {
@@ -3606,6 +3606,7 @@ void NativePlanningSession::validate_partitioned_execution(
         return source_partition_bounds.emplace(key, std::min<size_t>(2, count)).first->second;
     };
     const auto concentrates_source_rows = [&](const p::PhysicalNode &consumer,
+                                              JoinRows join_rows,
                                               const std::set<uint32_t> *window_ports = nullptr) {
         std::set<p::OutputRef> producers;
         size_t partitions = 0;
@@ -3631,7 +3632,7 @@ void NativePlanningSession::validate_partitioned_execution(
                 }
             }
             if (std::none_of(columns.begin(), columns.end(), is_state) && producers.insert(producer).second)
-                partitions += source_partitions(source_partitions, producer, JoinRows::None);
+                partitions += source_partitions(source_partitions, producer, join_rows);
             if (partitions > 1) return true;
         }
         return false;
@@ -3705,7 +3706,7 @@ void NativePlanningSession::validate_partitioned_execution(
                     std::all_of(op->expressions.begin(), op->expressions.end(), [](const auto &expression) {
                         return expression->template Cast<d::BoundWindowExpression>().Partitions().empty();
                     }) && collect_ports(collect_ports, *op->children.front(), std::move(scope)) &&
-                    concentrates_source_rows(node, &ports);
+                    concentrates_source_rows(node, JoinRows::Partitioned, &ports);
             case K::LOGICAL_PROJECTION:
             case K::LOGICAL_FILTER:
             case K::LOGICAL_ORDER_BY:
@@ -3821,7 +3822,7 @@ void NativePlanningSession::validate_partitioned_execution(
     // concentrate source rows instead of using a proven decomposition.
     for (const auto &entry : plan.nodes()) {
         const auto &node = *entry.second;
-        if ((state().finite_global_windows.count(node.id()) && concentrates_source_rows(node)) ||
+        if ((state().finite_global_windows.count(node.id()) && concentrates_source_rows(node, JoinRows::None)) ||
             closed_window_concentrates(node, true))
             unavailable("global window has no safe distributed plan: finite consumption would gather input rows into one task");
         const char *gather_error = nullptr;
