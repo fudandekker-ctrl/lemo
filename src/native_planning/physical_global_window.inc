@@ -436,10 +436,10 @@ std::optional<p::OutputRef> build_global_bounded_window(d::LogicalOperator &op,
         auto binder=d::Binder::CreateBinder(*connection->context);
         auto window=d::make_uniq<d::LogicalWindow>(rewrite_table_index(*body.root));
         const auto bindings=body.root->GetColumnBindings(),original=op.children[0]->GetColumnBindings();
-        d::ColumnBindingReplacer replace;
-        for(size_t i=0;i<m;++i)replace.replacement_bindings.emplace_back(original[i],bindings[i]);
+        d::column_binding_map_t<d::ColumnBinding> replacements;
+        for(size_t i=0;i<m;++i)replacements.emplace(original[i],bindings[i]);
         for(const auto &expression:op.expressions)window->expressions.push_back(expression->Copy());
-        replace.VisitOperatorBindings(*window);
+        remap_expression_bindings_once(*window,replacements);
         for(auto &expression:window->expressions) {
             auto &w=expression->Cast<d::BoundWindowExpression>();
             w.PartitionsMutable().push_back(d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,bindings[m+1]));

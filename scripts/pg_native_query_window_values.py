@@ -131,7 +131,8 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
 
     # Rebinding the navigation arguments must keep the two JOIN sides
     # distinct, including the NULL-extended rows. Offset zero reads this row.
-    order = 'OVER (ORDER BY a.user_id, b.user_id, a.amount, b.amount)'
+    order_keys = 'a.user_id, b.user_id, a.amount, b.amount'
+    order = f'OVER (ORDER BY {order_keys})'
     fields = 'a.user_id,b.user_id,a.amount,b.amount'
     native_advanced_check(join_window(hash_input, '1'))
     navigation = (f'SELECT {fields}, LAG(a.amount, 0, -1) {order}, '
@@ -142,6 +143,16 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
                if line.startswith('exchange ')), navigation_plan
     (root / 'global-navigation-full-join-range-plan.txt').write_text(navigation_plan)
     native_advanced_check(navigation)
+
+    # A one-row frame exposes a wrong-side binding on both NULL-extended rows.
+    bounded_order = f'OVER (ORDER BY {order_keys} ROWS BETWEEN CURRENT ROW AND CURRENT ROW)'
+    bounded = (f'SELECT {fields}, COUNT(a.amount) {bounded_order}, '
+               f'COUNT(b.amount) {bounded_order} FROM ' + hash_input)
+    bounded_plan = distributed_explain(bounded)
+    assert any(' kind 3 ' in line for line in bounded_plan.splitlines()
+               if line.startswith('exchange ')), bounded_plan
+    (root / 'global-bounded-full-join-plan.txt').write_text(bounded_plan)
+    native_advanced_check(bounded)
 
     query('SET cspark.partitions=1')
     single_hash = join_window(hash_input, fallible_offset)
