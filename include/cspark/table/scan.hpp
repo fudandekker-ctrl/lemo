@@ -67,9 +67,11 @@ public:
     using std::runtime_error::runtime_error;
 };
 struct IcebergPartitionDomain {
-    // Sorted disjoint closed intervals of non-null BIGINT values.
+    // Sorted disjoint closed intervals of non-null integers or DATE epoch days.
     std::vector<std::pair<int64_t, int64_t>> intervals;
     bool includes_null = false;
+    // TEXT predicates contribute discrete binary-equality values.
+    std::optional<std::set<std::string, std::less<>>> text_values;
 
     bool overlaps(int64_t lower, int64_t upper) const;
 };

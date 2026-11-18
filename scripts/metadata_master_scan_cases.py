@@ -91,6 +91,45 @@ def trace_events(path, offset=0):
         return [json.loads(line) for line in log if line.startswith('{') and line.endswith('\n')]
 
 
+def typed_partition_cases(log, query):
+    date_cases = [
+        ("biz_date = DATE '1969-12-31'", 2, 2, False),
+        ("biz_date >= DATE '1970-01-01'", 1, 1, True),
+        ("biz_date IN (DATE '1970-01-02', DATE '1970-01-03')", 1, 1, True),
+        ("biz_date IS NULL", 1, 1, True),
+        ("biz_date = DATE '1969-12-31' OR v = 2", 3, 4, False),
+    ]
+    integer_cases = [
+        ('part_key = 2147483647', 1, 1, True),
+        ('part_key < 0', 2, 2, False),
+        ('part_key IN (2147483647, NULL)', 1, 1, True),
+        ('part_key IS NULL', 1, 1, True),
+        ('part_key = 2147483648::bigint', 0, 4, False),
+    ]
+    from metadata_partition_sql_cases import TEXT_KEYS
+    first, second = TEXT_KEYS
+    text_cases = [
+        (f"part_key = '{first}'", 2, 2, False),
+        (f"part_key = '{second}'", 1, 1, True),
+        ("part_key = ''", 1, 1, True),
+        (f"part_key IN ('', '{second}', NULL)", 2, 2, True),
+        ("part_key IS NULL", 1, 1, True),
+        (f"part_key = '{first}' AND part_key = '{second}'", 0, 0, True),
+        (f"part_key = '{first}' OR part_key IS NULL", 3, 3, False),
+        (f"part_key = '{first}' OR v = 2", 3, 5, False),
+        (f"part_key < '{second}'", 3, 5, False),
+    ]
+    for table, cases in [('events', date_cases), ('integers', integer_cases), ('strings', text_cases)]:
+        for predicate, count, selected, skips_manifest in cases:
+            offset = log.stat().st_size
+            assert query(f'SELECT count(*) FROM dates.{table} WHERE {predicate}') == [[str(count)]], predicate
+            events = [event for event in trace_events(log, offset)
+                      if event.get('event') == 'iceberg_partition_pruning' and event['source'] == f'managed:dates:{table}']
+            assert events and all(event['files_selected'] == selected for event in events), (predicate, events)
+            if skips_manifest:
+                assert all(event['manifests_read'] < event['manifest_count'] for event in events), (predicate, events)
+
+
 def partition_cases(root, query):
     query('CREATE SCHEMA prune')
     query("""CREATE TABLE prune.events (part_key BIGINT, v BIGINT) WITH (cspark_partition_by = 'part_key')""")

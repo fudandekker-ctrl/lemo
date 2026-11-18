@@ -7,29 +7,34 @@
 #include <charconv>
 #include <fstream>
 #include <set>
+#include <string_view>
 #include <unistd.h>
 
 namespace cspark {
 namespace fs = std::filesystem;
 namespace {
 void require(bool ok, const char *message) { if (!ok) throw std::runtime_error(std::string("scan planner: ") + message); }
-std::string text(duckdb_data_chunk chunk, idx_t column, idx_t row) {
-    const auto vector = duckdb_data_chunk_get_vector(chunk, column);
-    auto validity = duckdb_vector_get_validity(vector);
-    require(!validity || duckdb_validity_row_is_valid(validity, row), "missing metadata field");
+std::optional<std::string_view> bytes_at(duckdb_vector vector, idx_t row) {
+    const auto validity = duckdb_vector_get_validity(vector);
+    if (validity && !duckdb_validity_row_is_valid(validity, row)) return {};
     auto data = static_cast<duckdb_string_t *>(duckdb_vector_get_data(vector));
-    return {duckdb_string_t_data(&data[row]), duckdb_string_t_length(data[row])};
+    return std::string_view(duckdb_string_t_data(&data[row]), duckdb_string_t_length(data[row]));
+}
+std::string text(duckdb_data_chunk chunk, idx_t column, idx_t row) {
+    const auto value = bytes_at(duckdb_data_chunk_get_vector(chunk, column), row);
+    require(value.has_value(), "missing metadata field");
+    return std::string(*value);
 }
 int64_t integer(const std::string &value) {
     int64_t number = 0; const auto result = std::from_chars(value.data(), value.data() + value.size(), number);
     require(result.ec == std::errc{} && result.ptr == value.data() + value.size() && number >= 0, "invalid metadata integer");
     return number;
 }
-// Iceberg LONG partition bounds are signed 64-bit little-endian values.
-std::optional<int64_t> partition_bound(const std::string &hex) {
-    if (hex.size() != 16) return std::nullopt;
+// Iceberg LONG, INT and DATE bounds are signed little-endian values.
+std::optional<int64_t> partition_bound(const std::string &hex, size_t width) {
+    if (hex.size() != 2 * width) return std::nullopt;
     uint64_t bits = 0;
-    for (size_t byte = 0; byte < 8; ++byte) {
+    for (size_t byte = 0; byte < width; ++byte) {
         unsigned value = 0;
         const auto start = hex.data() + byte * 2;
         const auto end = start + 2;
@@ -37,11 +42,13 @@ std::optional<int64_t> partition_bound(const std::string &hex) {
         if (result.ec != std::errc{} || result.ptr != end) return std::nullopt;
         bits |= uint64_t(value) << (byte * 8);
     }
-    if (bits <= INT64_MAX) return static_cast<int64_t>(bits);
-    return -1 - static_cast<int64_t>(UINT64_MAX - bits);
+    const auto max = width == 4 ? uint64_t(INT32_MAX) : uint64_t(INT64_MAX);
+    if (bits <= max) return static_cast<int64_t>(bits);
+    return -1 - static_cast<int64_t>(2 * max + 1 - bits);
 }
 struct IdentityPartition {
     int64_t spec_id;
+    TypeKind kind;
     const IcebergPartitionDomain *domain;
 };
 DataType iceberg_type(std::string type) {
@@ -182,12 +189,14 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
                 if (!duckdb_data_chunk_get_size(chunk)) return true;
                 const auto id = integer(text(chunk, 1, 0));
                 const auto field = std::find_if(schema.begin(), schema.end(), [&](const auto &column) {
-                    return column.id == id && column.type.kind == TypeKind::BigInt;
+                    return column.id == id &&
+                        (column.type.kind == TypeKind::BigInt || column.type.kind == TypeKind::Integer ||
+                         column.type.kind == TypeKind::Date || column.type.kind == TypeKind::Varchar);
                 });
                 if (field != schema.end()) {
-                    result.integer_identity_partition = field->id;
+                    if (field->type.kind == TypeKind::BigInt) result.integer_identity_partition = field->id;
                     const auto values = domains.find(field->id);
-                    partition.emplace(IdentityPartition{integer(text(chunk, 0, 0)),
+                    partition.emplace(IdentityPartition{integer(text(chunk, 0, 0)), field->type.kind,
                         values == domains.end() ? nullptr : &values->second});
                 }
                 return true;
@@ -206,7 +215,9 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
         }
         return path;
     };
-    const auto *domain = partition ? partition->domain : nullptr;
+    const bool text_partition = partition && partition->kind == TypeKind::Varchar;
+    const auto *domain = partition && partition->domain &&
+        partition->domain->text_values.has_value() == text_partition ? partition->domain : nullptr;
     std::vector<std::pair<std::string, bool>> manifests;
     std::set<std::string> manifest_seen;
     if (result.table_snapshot_id > 0) {
@@ -220,9 +231,12 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
         require(!list.empty(), "current snapshot missing manifest list");
         executor.query("SELECT manifest_path,CAST(content AS VARCHAR)" +
             std::string(partition ? ",CAST(partition_spec_id AS VARCHAR)" : "") +
-            (domain ? ",coalesce(hex((partitions[1]).lower_bound),''),"
-                "coalesce(hex((partitions[1]).upper_bound),''),"
-                "coalesce(CAST((partitions[1]).contains_null AS VARCHAR),'')" : "") +
+            (domain ? (text_partition
+                ? ",(partitions[1]).lower_bound,(partitions[1]).upper_bound,"
+                  "coalesce(CAST((partitions[1]).contains_null AS VARCHAR),'')"
+                : ",coalesce(hex((partitions[1]).lower_bound),''),"
+                  "coalesce(hex((partitions[1]).upper_bound),''),"
+                  "coalesce(CAST((partitions[1]).contains_null AS VARCHAR),'')") : "") +
             " FROM read_avro(" +
             sql_string(io.scan_location(list)) + ")", [&](duckdb_data_chunk chunk) {
                 for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {
@@ -234,10 +248,21 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
                     const bool matching_spec = partition && integer(text(chunk, 2, row)) == partition->spec_id;
                     if (matching_spec && domain) {
                         const bool null_may_match = domain->includes_null && text(chunk, 5, row) != "false";
-                        const auto lower = partition_bound(text(chunk, 3, row));
-                        const auto upper = partition_bound(text(chunk, 4, row));
-                        const bool value_may_match = !domain->intervals.empty() &&
-                            (!lower || !upper || *lower > *upper || domain->overlaps(*lower, *upper));
+                        bool value_may_match;
+                        if (text_partition) {
+                            const auto lower = bytes_at(duckdb_data_chunk_get_vector(chunk, 3), row);
+                            const auto upper = bytes_at(duckdb_data_chunk_get_vector(chunk, 4), row);
+                            if (lower && upper && *lower <= *upper) {
+                                const auto value = domain->text_values->lower_bound(*lower);
+                                value_may_match = value != domain->text_values->end() && *value <= *upper;
+                            } else value_may_match = !domain->text_values->empty();
+                        } else {
+                            const auto width = partition->kind == TypeKind::BigInt ? 8 : 4;
+                            const auto lower = partition_bound(text(chunk, 3, row), width);
+                            const auto upper = partition_bound(text(chunk, 4, row), width);
+                            value_may_match = !domain->intervals.empty() &&
+                                (!lower || !upper || *lower > *upper || domain->overlaps(*lower, *upper));
+                        }
                         if (!null_may_match && !value_may_match) continue;
                     }
                     // One HDFS route is already occupied by the manifest list.
@@ -257,10 +282,19 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
         executor.query("SELECT CAST(status AS VARCHAR),CAST(data_file.content AS VARCHAR),"
             "data_file.file_path,upper(data_file.file_format)" +
             std::string(pinned_snapshot ? ",CAST(data_file.file_size_in_bytes AS VARCHAR)" : "") +
-            (matching_spec ? ",data_file.partition IS NULL,"
-                "CAST(struct_extract_at(data_file.partition,1) AS BIGINT)" : "") +
+            (matching_spec ? ",data_file.partition IS NULL,struct_extract_at(data_file.partition,1)" : "") +
             " FROM read_avro(" + sql_string(io.scan_location(manifest)) + ")",
             [&](duckdb_data_chunk chunk) {
+                auto value = matching_spec ? duckdb_data_chunk_get_vector(chunk, 6) : nullptr;
+                auto type = value ? duckdb_vector_get_column_type(value) : nullptr;
+                const auto kind = type ? duckdb_get_type_id(type) : DUCKDB_TYPE_INVALID;
+                if (type) duckdb_destroy_logical_type(&type);
+                const bool known_type = matching_spec &&
+                    ((partition->kind == TypeKind::BigInt && kind == DUCKDB_TYPE_BIGINT) ||
+                     ((partition->kind == TypeKind::Integer || partition->kind == TypeKind::Date) &&
+                      kind == DUCKDB_TYPE_INTEGER) ||
+                     (partition->kind == TypeKind::Date && kind == DUCKDB_TYPE_DATE) ||
+                     (text_partition && kind == DUCKDB_TYPE_VARCHAR));
                 for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {
                     if (++entries > 100000)
                         throw IcebergManifestScanLimit("scan planner: too many manifest entries");
@@ -271,20 +305,27 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
                     require(text(chunk, 3, row) == "PARQUET", "only Parquet data files supported");
                     bool known_partition = false;
                     std::optional<int64_t> partition_value;
-                    if (matching_spec) {
+                    if (known_type) {
                         const auto missing = duckdb_data_chunk_get_vector(chunk, 5);
                         known_partition = !static_cast<const bool *>(duckdb_vector_get_data(missing))[row];
-                        if (known_partition) {
-                            const auto value = duckdb_data_chunk_get_vector(chunk, 6);
+                        if (known_partition && text_partition) {
+                            const auto key = bytes_at(value, row);
+                            if (domain && (key ? !domain->text_values->count(*key)
+                                               : !domain->includes_null)) continue;
+                        } else if (known_partition) {
                             const auto validity = duckdb_vector_get_validity(value);
-                            if (!validity || duckdb_validity_row_is_valid(validity,row))
-                                partition_value = static_cast<const int64_t *>(duckdb_vector_get_data(value))[row];
+                            if (!validity || duckdb_validity_row_is_valid(validity,row)) {
+                                const auto *data = duckdb_vector_get_data(value);
+                                if (kind == DUCKDB_TYPE_DATE) partition_value = static_cast<const duckdb_date *>(data)[row].days;
+                                else if (kind == DUCKDB_TYPE_INTEGER) partition_value = static_cast<const int32_t *>(data)[row];
+                                else partition_value = static_cast<const int64_t *>(data)[row];
+                            }
                             if (domain && !(partition_value ? domain->overlaps(*partition_value, *partition_value)
                                                             : domain->includes_null)) continue;
                         }
                     }
                     const auto identity = io.canonical_uri(text(chunk, 2, row));
-                    if (retain_partition_values && known_partition)
+                    if (retain_partition_values && result.integer_identity_partition && known_partition)
                         result.file_partition_values.emplace(identity.front() == '/' ? "file://" + identity : identity,
                                                              partition_value);
                     require(unique.insert(identity).second, "duplicate live data file");

@@ -101,7 +101,7 @@ UT/IT/E2E 的目标责任及现有入口映射见[测试架构](README.md#测试
 
 原生依赖使用 DuckDB v2.0.0 源归档（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`），以及 httpfs `77392a72077a85897db2519fae11e2c0da972b8a` 归档（SHA256 `59ba72ff83edabde5a2d05d9731ac01623d13fe95d3e809c84428a711fb42a16`）。准备入口应用 `patches/duckdb`、`patches/httpfs`，构建带静态 httpfs 的 DuckDB。首次准备需要 C++ 编译器、Ninja、OpenSSL 开发文件和较长编译时间；`--build-jobs` 控制并发，仍使用 Release 构建该内核依赖。
 
-DuckDB 先应用请求取消补丁，再应用 [异步写入顺序补丁](../../patches/duckdb/0003-async-write-submission-order.patch)。顺序补丁让受管写入按照取出顺序进入底层队列，避免顺序写入的 Shuffle 输出在同一批次内等待排在后面的数据。httpfs 仍应用原有请求取消补丁。
+DuckDB 先应用请求取消补丁，再应用 [异步写入顺序补丁](../../patches/duckdb/0003-async-write-submission-order.patch)。顺序补丁让受管写入按照取出顺序进入底层队列，避免顺序写入的 Shuffle 输出在同一批次内等待排在后面的数据。受管表 TEXT 分区的精确 Parquet 统计使用[按列统计补丁](../../patches/duckdb/0004-exact-string-partition-statistics.patch)。该内部选项复用 DuckDB 原有字符串统计和 Parquet footer，配置在未序列化的原生表写入回调。httpfs 仍应用原有请求取消补丁。
 
 内置远端准备沿用该入口，在自己的增量构建目录准备带补丁的 DuckDB；站点旧依赖目录只读用于 PG 与下载归档，不把其中旧官方 DuckDB 当作当前内核。构建容器允许访问固定源码下载地址，所有下载仍核对摘要；不会写入站点依赖目录。
 

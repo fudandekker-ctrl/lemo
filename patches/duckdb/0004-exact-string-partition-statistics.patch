@@ -1,0 +1,86 @@
+--- a/extension/parquet/parquet_extension.cpp
++++ b/extension/parquet/parquet_extension.cpp
+@@ -103,4 +103,5 @@
+ 	//! e.g., due to less data or row_group_size_bytes
+ 	optional_idx dictionary_size_limit;
++	string cspark_exact_string_statistics_column;
+ 
+ 	//! This is huge but we grow it starting from 1 MB
+@@ -301,4 +302,10 @@
+ 		           option_name == "row_group_size_bytes" || option_name == "row_groups_per_file") {
+ 			// deprecated, ignore setting
++		} else if (option_name == "cspark_exact_string_statistics_column") {
++			const auto column = option_values[0].GetValue<idx_t>();
++			if (column >= sql_types.size() || sql_types[column].id() != LogicalTypeId::VARCHAR) {
++				throw BinderException("Exact Parquet string statistics require a top-level VARCHAR column");
++			}
++			bind_data->cspark_exact_string_statistics_column = names[column].GetIdentifierName();
+ 		} else if (option_name == "dictionary_size_limit") {
+ 			auto val = option_values[0].GetValue<int64_t>();
+@@ -407,4 +414,5 @@
+ 	options.sql_types = parquet_bind.sql_types;
+ 	options.column_names = parquet_bind.column_names;
++	options.cspark_exact_string_statistics_column = parquet_bind.cspark_exact_string_statistics_column;
+ 	options.codec = parquet_bind.codec, options.field_ids = parquet_bind.field_ids.Copy();
+ 	options.shredding_types = parquet_bind.shredding_types.Copy();
+@@ -770,4 +778,7 @@
+                                  const CopyFunction &function) {
+ 	auto &bind_data = bind_data_p.Cast<ParquetWriteBindData>();
++	if (!bind_data.cspark_exact_string_statistics_column.empty()) {
++		throw NotImplementedException("Exact Parquet string statistics are only supported by the native table writer");
++	}
+ 	serializer.WriteProperty(100, "sql_types", bind_data.sql_types);
+ 	serializer.WriteProperty(101, "column_names", bind_data.column_names);
+--- a/extension/parquet/include/parquet_writer.hpp
++++ b/extension/parquet/include/parquet_writer.hpp
+@@ -158,4 +158,6 @@
+ 	//! Names of the columns
+ 	vector<string> column_names;
++	//! Top-level VARCHAR column with exact bounds in a managed table write
++	string cspark_exact_string_statistics_column;
+ 	//! The compression codec to use for the written file
+ 	duckdb_parquet::CompressionCodec::type codec;
+@@ -233,4 +235,8 @@
+ 		return options.dictionary_size_limit;
+ 	}
++	bool ExactStringStatistics(const vector<Identifier> &path) const {
++		return !options.cspark_exact_string_statistics_column.empty() && path.size() == 1 &&
++		       path.front().GetIdentifierName() == options.cspark_exact_string_statistics_column;
++	}
+ 	idx_t StringDictionaryPageSizeLimit() const {
+ 		return options.string_dictionary_page_size_limit;
+--- a/extension/parquet/include/writer/parquet_write_stats.hpp
++++ b/extension/parquet/include/writer/parquet_write_stats.hpp
+@@ -104,4 +104,5 @@
+ 	bool max_truncated;
+ 	bool failed_truncate = false;
++	bool exact_bounds = false;
+ 	string min;
+ 	string max;
+@@ -117,5 +118,5 @@
+ 		}
+ 		if (!has_stats || LessThan::Operation(val, string_t(min))) {
+-			if (val.GetSize() > MAX_STRING_STATISTICS_SIZE) {
++			if (!exact_bounds && val.GetSize() > MAX_STRING_STATISTICS_SIZE) {
+ 				// string value exceeds our max string stats size - truncate
+ 				min = TruncateMin(val, MAX_STRING_STATISTICS_SIZE);
+@@ -127,5 +128,5 @@
+ 		}
+ 		if (!has_stats || GreaterThan::Operation(val, string_t(max))) {
+-			if (val.GetSize() > MAX_STRING_STATISTICS_SIZE) {
++			if (!exact_bounds && val.GetSize() > MAX_STRING_STATISTICS_SIZE) {
+ 				// string value exceeds our max string stats size - truncate
+ 				if (!TryTruncateMax(val, MAX_STRING_STATISTICS_SIZE, max)) {
+--- a/extension/parquet/include/writer/templated_column_writer.hpp
++++ b/extension/parquet/include/writer/templated_column_writer.hpp
+@@ -264,5 +264,9 @@
+ 
+ 	unique_ptr<ColumnWriterStatistics> InitializeStatsState() override {
+-		return OP::template InitializeStats<SRC, TGT>();
++		auto stats = OP::template InitializeStats<SRC, TGT>();
++		if constexpr (std::is_same<OP, ParquetStringOperator>::value) {
++			stats->template Cast<StringStatisticsState>().exact_bounds = writer.ExactStringStatistics(schema_path);
++		}
++		return stats;
+ 	}
+ 

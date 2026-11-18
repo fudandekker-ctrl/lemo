@@ -21,6 +21,7 @@
 #include "cspark/transaction/internal.hpp"
 #include "cspark/cli/internal_execution.hpp"
 #include "cspark/cli/metadata_execution.hpp"
+#include <duckdb/common/types/date.hpp>
 #include <set>
 #include "cspark/storage/immutable_file.hpp"
 #include "cspark/storage/storage.hpp"
@@ -71,11 +72,40 @@ std::optional<std::pair<cspark::Expression, int64_t>> bigint_equality(const cspa
     return {};
 }
 
+std::optional<int64_t> partition_literal(const cspark::Expression &value, cspark::TypeKind type) {
+    using cspark::ExpressionKind;
+    using cspark::TypeKind;
+    if (type == TypeKind::BigInt) return bigint_literal(value);
+    if (type == TypeKind::Integer) {
+        const auto key = bigint_literal(value->kind == ExpressionKind::Cast &&
+            value->type.kind == TypeKind::Integer && value->children.size() == 1
+            ? value->children.front() : value);
+        if (key && *key >= INT32_MIN && *key <= INT32_MAX) return key;
+        return {};
+    }
+    if (type != TypeKind::Date || value->kind != ExpressionKind::Cast ||
+        value->type.kind != TypeKind::Date || value->children.size() != 1 ||
+        value->children.front()->kind != ExpressionKind::TextLiteral) return {};
+    const auto &text = value->children.front()->name;
+    duckdb::idx_t position = 0;
+    duckdb::date_t date;
+    bool special = false;
+    if (duckdb::Date::TryConvertDate(text.data(), text.size(), position, date, special, true) !=
+            duckdb::DateCastResult::SUCCESS || special || position != text.size()) return {};
+    return date.days;
+}
+
 using PartitionDomain = cspark::IcebergPartitionDomain;
 using ScanDomains = std::map<std::string, cspark::IcebergPartitionDomains>;
 
 PartitionDomain intersect_domains(const PartitionDomain &left, const PartitionDomain &right) {
-    PartitionDomain result{{}, left.includes_null && right.includes_null};
+    PartitionDomain result{{}, left.includes_null && right.includes_null, {}};
+    if (left.text_values && right.text_values) {
+        auto &values = result.text_values.emplace();
+        std::set_intersection(left.text_values->begin(), left.text_values->end(),
+            right.text_values->begin(), right.text_values->end(), std::inserter(values, values.end()));
+        return result;
+    }
     auto a = left.intervals.begin(), b = right.intervals.begin();
     while (a != left.intervals.end() && b != right.intervals.end()) {
         const auto lower = std::max(a->first, b->first);
@@ -88,7 +118,12 @@ PartitionDomain intersect_domains(const PartitionDomain &left, const PartitionDo
 }
 
 PartitionDomain union_domains(const PartitionDomain &left, const PartitionDomain &right) {
-    PartitionDomain result{{}, left.includes_null || right.includes_null};
+    PartitionDomain result{{}, left.includes_null || right.includes_null, {}};
+    if (left.text_values && right.text_values) {
+        result.text_values = left.text_values;
+        result.text_values->insert(right.text_values->begin(), right.text_values->end());
+        return result;
+    }
     auto a = left.intervals.begin(), b = right.intervals.begin();
     while (a != left.intervals.end() || b != right.intervals.end()) {
         const auto &interval = b == right.intervals.end() ||
@@ -124,6 +159,16 @@ ScanDomains union_scan_domains(const ScanDomains &left, const ScanDomains &right
     return result;
 }
 
+bool add_text_literal(PartitionDomain &domain, cspark::Expression literal) {
+    using cspark::ExpressionKind;
+    using cspark::TypeKind;
+    if (literal->kind == ExpressionKind::Cast && literal->type.kind == TypeKind::Varchar &&
+        literal->children.size() == 1) literal = literal->children.front();
+    if (literal->kind != ExpressionKind::TextLiteral || literal->type.kind != TypeKind::Varchar) return false;
+    domain.text_values->insert(literal->name);
+    return true;
+}
+
 std::optional<std::pair<cspark::Expression, PartitionDomain>> partition_domain(const cspark::Expression &filter) {
     using cspark::ExpressionKind;
     using cspark::TypeKind;
@@ -139,8 +184,13 @@ std::optional<std::pair<cspark::Expression, PartitionDomain>> partition_domain(c
             else if (operation == ">") operation = "<";
             else if (operation == ">=") operation = "<=";
         }
-        if (column->kind != ExpressionKind::Column || column->type.kind != TypeKind::BigInt) return {};
-        const auto key = bigint_literal(value);
+        if (column->kind != ExpressionKind::Column) return {};
+        if (column->type.kind == TypeKind::Varchar) {
+            result.text_values.emplace();
+            if (operation != "=" || !add_text_literal(result, value)) return {};
+            return std::make_pair(column, std::move(result));
+        }
+        const auto key = partition_literal(value, column->type.kind);
         if (!key) return {};
         if (operation == "=") result.intervals.emplace_back(*key, *key);
         else if (operation == "<=") result.intervals.emplace_back(min, *key);
@@ -154,15 +204,23 @@ std::optional<std::pair<cspark::Expression, PartitionDomain>> partition_domain(c
     }
     if (filter->children.empty()) return {};
     const auto &column = filter->children.front();
-    if (column->kind != ExpressionKind::Column || column->type.kind != TypeKind::BigInt) return {};
+    if (column->kind != ExpressionKind::Column) return {};
+    const bool text = column->type.kind == TypeKind::Varchar;
+    if (text) result.text_values.emplace();
+    else if (column->type.kind != TypeKind::BigInt && column->type.kind != TypeKind::Integer &&
+             column->type.kind != TypeKind::Date) return {};
     if (filter->kind == ExpressionKind::IsNull && filter->children.size() == 1) {
         result.includes_null = true;
-    } else if (filter->kind == ExpressionKind::IsNotNull && filter->children.size() == 1) {
+    } else if (!text && filter->kind == ExpressionKind::IsNotNull && filter->children.size() == 1) {
         result.intervals.emplace_back(min, max);
     } else if (filter->kind == ExpressionKind::Scalar && filter->name == "in" && filter->children.size() > 1) {
         for (auto it = std::next(filter->children.begin()); it != filter->children.end(); ++it) {
             if ((*it)->kind == ExpressionKind::Null) continue;
-            const auto key = bigint_literal(*it);
+            if (text) {
+                if (!add_text_literal(result, *it)) return {};
+                continue;
+            }
+            const auto key = partition_literal(*it, column->type.kind);
             if (!key) return {};
             result.intervals.emplace_back(*key, *key);
         }
@@ -218,7 +276,7 @@ ScanDomains scan_partition_domains(const cspark::NativeQuery &plan, bool propaga
     std::map<uint32_t, size_t> inputs;
     for (const auto &input : block.inputs) if (input.source) ++inputs[input.source];
     const auto resolve_column = [&](const Expression &column) -> std::optional<ScanColumn> {
-        if (column->kind != ExpressionKind::Column || column->type.kind != TypeKind::BigInt ||
+        if (column->kind != ExpressionKind::Column ||
             column->relation_id == 0 || column->relation_id > block.inputs.size()) return {};
         const auto &input = block.inputs[column->relation_id - 1];
         if (input.kind != NativeQueryInputKind::Existing || input.query || input.source == 0 ||
@@ -247,7 +305,8 @@ ScanDomains scan_partition_domains(const cspark::NativeQuery &plan, bool propaga
             return result;
         }
         if (propagate_join_keys && conjunctive && filter->kind == ExpressionKind::Compare && filter->name == "=" &&
-            filter->children.size() == 2) {
+            filter->children.size() == 2 && filter->children[0]->type.kind == TypeKind::BigInt &&
+            filter->children[1]->type.kind == TypeKind::BigInt) {
             const auto left = resolve_column(filter->children[0]);
             const auto right = resolve_column(filter->children[1]);
             if (left && right && left->first != right->first) {

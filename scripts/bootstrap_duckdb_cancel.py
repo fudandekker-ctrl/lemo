@@ -17,7 +17,8 @@ SOURCES = ['scripts/bootstrap_duckdb.py', 'scripts/bootstrap_duckdb_cancel.py',
            'scripts/bootstrap_provenance.py', 'patches/duckdb', 'patches/httpfs']
 
 BASE_PATCHES = {
-    'duckdb': ('0001-request-cancellation.patch', '0003-async-write-submission-order.patch'),
+    'duckdb': ('0001-request-cancellation.patch', '0003-async-write-submission-order.patch',
+               '0004-exact-string-partition-statistics.patch'),
     'httpfs': ('0001-request-cancellation.patch',),
 }
 

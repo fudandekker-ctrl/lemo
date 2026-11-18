@@ -42,7 +42,7 @@ Catalog 描述在旧信息之外增加 `kind` 和操作能力名称。内部提�
 
 表描述包含旧表描述、来源身份（原生 Iceberg table UUID，与目录 table ID 分开）、不可变定义版本（元信息 URI）、默认规格 ID、全部历史 PartitionSpec，以及每个字段的 source_id、field_id、name 和 canonical transform（如 `bucket[32]`）。Schema 和布局从同一元信息文件读取，不在目录数据库重复保存。表能力仅声明 table.describe / layout.describe；不据元信息描述推断可执行扫描或写入。当前 Catalog 能力列举既有目录操作，empty、unpartitioned-v2 等后缀表达约束；现有管理的其他拒绝条件仍生效。
 
-未知变换字符串可以保真描述，不由协议解释或转成计算哈希。公开描述支持 BIGINT、INTEGER、BOOLEAN、VARCHAR、DATE、DECIMAL（精度不超过 38），其他类型明确返回 Unsupported。受管固定读取接受无分区或单列 BIGINT identity 规格的 v2 Parquet 文件，拒绝 delete files。标准内表 PG 写入及持久恢复入口见[Iceberg 指南](../guides/tables/iceberg.md#pg-写入的持久交接与恢复)，不改变外部 provider 的只读边界。
+未知变换字符串可以保真描述，不由协议解释或转成计算哈希。公开描述支持 BIGINT、INTEGER、BOOLEAN、VARCHAR、DATE、DECIMAL（精度不超过 38），其他类型明确返回 Unsupported。受管固定读取接受无分区或单列 BIGINT / INTEGER / DATE / TEXT identity 规格的 v2 Parquet 文件，拒绝 delete files。标准内表 PG 写入及持久恢复入口见[Iceberg 指南](../guides/tables/iceberg.md#pg-写入的持久交接与恢复)，不改变外部 provider 的只读边界。
 
 CLI：
 

@@ -28,7 +28,8 @@ public:
         bool direct_buckets = false, PartitionWriteMode mode = PartitionWriteMode::Immediate,
         std::vector<size_t> hash_columns = {},
         std::optional<std::filesystem::path> container = {}, bool omit_empty = false,
-        std::shared_ptr<BlockSinkFactory> output_store = {}, bool shuffle_output = false);
+        std::shared_ptr<BlockSinkFactory> output_store = {}, bool shuffle_output = false,
+        std::optional<size_t> exact_string_statistics_column = {});
     ~ParquetOutputWriter();
     // Set once before any rows/files are written, including empty partitions.
     void set_file_metadata(const std::map<std::string, std::string> &metadata);
