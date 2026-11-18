@@ -118,23 +118,7 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
         });
         return parts;
     }); });
-    // This is a plan capability check, including when the rewrite is disabled.
-    for (const auto &entry : prepared.plan().nodes()) {
-        const auto &node = *entry.second;
-        if (node.kind() != physical::PhysicalNodeKind::GroupingSetsAggregate) continue;
-        const auto &input = prepared.plan().node(node.inputs().front().producer.node);
-        if (input.kind() != physical::PhysicalNodeKind::Exchange ||
-            static_cast<const physical::ExchangeNode &>(input).parameters().mode != physical::ExchangeMode::Gather)
-            continue;
-        const auto producer = input.inputs().front().producer;
-        const auto &columns = prepared.plan().output(producer).columns;
-        const bool aggregate_states = std::any_of(columns.begin(), columns.end(), [](const auto &column) {
-            return column.role == physical::ValueRole::AggregateState;
-        });
-        if (!aggregate_states && partitioned.output(producer).partitions.size() > 1)
-            throw physical::PhysicalCapabilityUnavailable(
-                "GROUPING SETS has no safe distributed plan: native fallback would gather input rows into one task");
-    }
+    build.session->validate_grouping_sets_execution(prepared, partitioned);
     if (source_repartitioned) {
         // Bound prospective dependency references before Stage expansion can materialize a
         // maps x buckets (or paired-source) product. Counting unfused reads is conservative.

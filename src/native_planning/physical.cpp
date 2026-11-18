@@ -3562,6 +3562,76 @@ void NativePlanningSession::validate_distributed_execution(const p::PreparedPhys
     }
 }
 
+void NativePlanningSession::validate_grouping_sets_execution(
+    const p::PreparedPhysicalPlan &prepared, const p::PartitionedPhysicalPlan &partitioned) const {
+    using K = d::LogicalOperatorType;
+    const auto &plan = prepared.plan();
+    const auto gathered_rows = [&](const p::PhysicalNode &input) -> std::optional<p::OutputRef> {
+        if (input.kind() != p::PhysicalNodeKind::Exchange ||
+            static_cast<const p::ExchangeNode &>(input).parameters().mode != p::ExchangeMode::Gather)
+            return {};
+        const auto producer = input.inputs().front().producer;
+        const auto &columns = plan.output(producer).columns;
+        if (partitioned.output(producer).partitions.size() <= 1 ||
+            std::any_of(columns.begin(), columns.end(), [](const auto &column) {
+                return column.role == p::ValueRole::AggregateState;
+            }))
+            return {};
+        return producer;
+    };
+    const auto row_local_source = [&](p::OutputRef output) {
+        const auto *node = &plan.node(output.node);
+        while (node->kind() == p::PhysicalNodeKind::PartitionLocal)
+            node = &plan.node(node->inputs().front().producer.node);
+        return node->kind() == p::PhysicalNodeKind::Source;
+    };
+    const auto closed_window_input = [&](const p::PhysicalNode &input) {
+        if (input.kind() != p::PhysicalNodeKind::SingleRegion || input.inputs().size() != 1)
+            return false;
+        const auto &region = static_cast<const p::SingleRegionNode &>(input).parameters();
+        const auto *op = state().get(region.computation).plan.root.get();
+        bool window = false;
+        // The outer LIMIT may require a complete native evaluation region. A
+        // reduction before its window is a different input domain.
+        while (op->children.size() == 1) {
+            switch (op->type) {
+            case K::LOGICAL_WINDOW:
+                window = true;
+                break;
+            case K::LOGICAL_PROJECTION:
+            case K::LOGICAL_FILTER:
+            case K::LOGICAL_ORDER_BY:
+                break;
+            case K::LOGICAL_LIMIT:
+            case K::LOGICAL_TOP_N:
+                if (window) return false;
+                break;
+            default:
+                return false;
+            }
+            op = op->children.front().get();
+        }
+        if (!window || op->type != K::LOGICAL_GET) return false;
+        const auto producer = gathered_rows(plan.node(input.inputs().front().producer.node));
+        if (!producer) return false;
+        const auto &rows = plan.node(producer->node);
+        if (rows.kind() != p::PhysicalNodeKind::UnionAll) return row_local_source(*producer);
+        return std::all_of(rows.inputs().begin(), rows.inputs().end(), [&](const auto &branch) {
+            return row_local_source(branch.producer);
+        });
+    };
+    // Capability validation also applies when the optional rewrite is off.
+    for (const auto &entry : plan.nodes()) {
+        const auto &node = *entry.second;
+        if (node.kind() != p::PhysicalNodeKind::GroupingSetsAggregate) continue;
+        const auto &input = plan.node(node.inputs().front().producer.node);
+        if (gathered_rows(input))
+            unavailable("GROUPING SETS has no safe distributed plan: native fallback would gather input rows into one task");
+        if (closed_window_input(input))
+            unavailable("GROUPING SETS has no safe distributed plan: upstream window would gather input rows into one task");
+    }
+}
+
 NativePhysicalBuild::NativePhysicalBuild(std::unique_ptr<NativePlanningSession> owner, p::DraftPhysicalPlan draft)
     : session(std::move(owner)), plan(std::move(draft)) {
     require(session && session->id() == plan.plan().session() && session->identity() == plan.plan().identity(),

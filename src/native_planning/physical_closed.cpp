@@ -975,6 +975,15 @@ p::OutputRef ClosedRegionBuilder::closed_subquery(d::LogicalOperator &op, p::Dra
     const auto compressed_group_input = [](const d::Expression &expression) -> std::optional<d::ColumnBinding> {
         if(expression.GetExpressionClass()!=d::ExpressionClass::BOUND_FUNCTION) return {};
         const auto &call=expression.Cast<d::BoundFunctionExpression>();
+        if (proven_integral_compression_cast(expression)) {
+            const auto &input = call.GetChildren().front()->Cast<d::BoundColumnRefExpression>();
+            // DuckDB marks both directions. Only the narrower CAST introduces
+            // the private integral key that must stay inside this region.
+            if (!input.Depth() &&
+                d::GetTypeIdSize(call.GetReturnType().InternalType()) < d::GetTypeIdSize(input.GetReturnType().InternalType()))
+                return input.Binding();
+            return {};
+        }
         if(d::CMUtils::GetExpressionType(call)!=d::CMExpressionType::COMPRESS ||
             call.GetChildren().empty() ||
             call.GetChildren()[0]->GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF ||

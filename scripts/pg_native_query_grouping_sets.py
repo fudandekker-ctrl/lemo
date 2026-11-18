@@ -1,10 +1,11 @@
 """Native PG grouping sets scenarios."""
+import shlex
 import struct
 import json
 import os
 from test_pg_custom_scan import packet
 
-def run_grouping_sets(*, assert_composition, client, explain_native, literal, native_advanced_check, query, root):
+def run_grouping_sets(*, assert_composition, client, db, execute_native, explain_native, literal, native_advanced_check, query, root):
     # Explicit night-audit mutation probe: exercise the real comparison helper
     # with deliberately different exact results and an equivalent unordered bag.
     if os.environ.get('CSPARK_AUDIT_ORACLE_MUTATIONS') == '1':
@@ -66,6 +67,39 @@ def run_grouping_sets(*, assert_composition, client, explain_native, literal, na
     explain_native(rule_off)
     grouping_wire.write_text(query('SELECT cspark_compile('+literal(multiple_inputs + oversized_sets)+')')[0][0])
     explain_native(rule_off, expected_error='GROUPING SETS has no safe distributed plan')
+    union_source = ('(SELECT user_id,amount FROM business.native_values UNION ALL '
+                    'SELECT user_id,amount FROM business.native_values) s')
+    def finite_window(source):
+        return ('SELECT count(n) FROM (SELECT ntile(CAST(COALESCE(abs(user_id),1) AS INTEGER)) '
+                'OVER (ORDER BY user_id NULLS LAST,amount NULLS LAST) AS n FROM ' + source +
+                ' LIMIT 11) w' + oversized_sets)
+
+    _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + finite_window(union_source))
+    assert any('upstream window would gather input rows' in error['M'] for error in errors), errors
+    query('EXPLAIN (FORMAT JSON) ' + finite_window('business.native_values'))
+    reduced_input = ('(SELECT count(*) AS user_id,count(amount) AS amount FROM ' +
+                     union_source + ') a')
+    query('EXPLAIN (FORMAT JSON) ' + finite_window(reduced_input))
+
+    for key in ('user_id', 'amount'):
+        keyed_sets = ','.join(['(' + key + ')', '()'] * 512 + ['(' + key + ')'])
+        projection = 'SELECT ' + key + ',count(*) FROM '
+        grouping = ' GROUP BY GROUPING SETS (' + keyed_sets + ')'
+        query('EXPLAIN (FORMAT JSON) ' + projection + 'business.native_values' + grouping)
+        _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + projection + union_source + grouping)
+        assert any('native fallback would gather input rows' in error['M'] for error in errors), errors
+
+    # Force the same native fallback for a small result so the original key
+    # type, subtotal NULL and duplicate occurrences can be checked at execution.
+    keyed_fallback = ('SELECT user_id,GROUPING(user_id) AS mask,count(*) FROM business.native_values '
+                      'GROUP BY GROUPING SETS ((user_id),(),(user_id))')
+    grouping_wire.write_text(query('SELECT cspark_compile('+literal(keyed_fallback)+')')[0][0])
+    native_fallback = rule_off + ['--native-optimizer-rule', 'grouping-sets=off']
+    output = execute_native(root / 'keyed-native-fallback', native_fallback)
+    result = next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
+    rows = db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()
+    assert [str(field[1]) for field in db.description] == ['BIGINT', 'INTEGER', 'BIGINT'], db.description
+    native_advanced_check(keyed_fallback, actual=[[None if value is None else str(value) for value in row] for row in rows])
     native_grouping_parameter='SELECT user_id,GROUPING(user_id) AS mask,count(*) FILTER (WHERE amount>$1 AND $2) AS n'+native_grouping_from+' GROUP BY ROLLUP(user_id)'
     for native_grouping_cache in ['force_generic_plan','force_custom_plan']:
         native_grouping_name='native_grouping_'+native_grouping_cache
