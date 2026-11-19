@@ -24,6 +24,12 @@ from bootstrap_iceberg import extract_source
 
 
 class Contracts(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        isolation = patch.dict('os.environ', {'CSPARK_DOWNLOADS_DIR': ''})
+        isolation.start()
+        self.addCleanup(isolation.stop)
+
     def test_remote_observation_deadline_opt_out_is_explicit_and_scoped(self):
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp) / 'remote.json'

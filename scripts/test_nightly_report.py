@@ -8,6 +8,12 @@ from nightly_report import preview, retain, validate_config, write
 
 
 class NightlyReport(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        isolation = patch.dict('os.environ', {'CSPARK_DOWNLOADS_DIR': ''})
+        isolation.start()
+        self.addCleanup(isolation.stop)
+
     def test_upload_budgets_large_local_archives_and_preserves_timeout_failures(self):
         from nightly_remote import Remote
         from unittest.mock import patch

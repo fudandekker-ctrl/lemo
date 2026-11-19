@@ -1,6 +1,7 @@
 """Repository-only preparation input contracts, including real artifact checks."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -12,6 +13,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class RepositoryDownloads(unittest.TestCase):
+    def setUp(self):
+        self.selected_directory = os.environ.get('CSPARK_DOWNLOADS_DIR', '')
+        isolation = patch.dict(os.environ, {'CSPARK_DOWNLOADS_DIR': ''})
+        isolation.start()
+        self.addCleanup(isolation.stop)
+
     def fixture(self, root, name='fixed.tar.gz', payload=b'fixed archive'):
         path = root / 'downloads/core' / name
         path.parent.mkdir(parents=True)
@@ -146,7 +153,8 @@ class RepositoryDownloads(unittest.TestCase):
                     downloads.manifest(project, required=False)
 
     def test_actual_repository_bundle_is_complete(self):
-        result = downloads.verify(ROOT)
+        with patch.dict(os.environ, {'CSPARK_DOWNLOADS_DIR': self.selected_directory}):
+            result = downloads.verify(ROOT)
         self.assertGreater(result['files'], 0)
         self.assertGreater(result['bytes'], 0)
 
