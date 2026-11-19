@@ -512,7 +512,8 @@ def main():
         client = TaggedClient(sockets / '.s.PGSQL.55442')
         client.socket.settimeout(30)
         if sql_only:
-            from metadata_partition_sql_cases import exercise_boolean_decimal, exercise_date, exercise_integer, exercise_text
+            from metadata_partition_sql_cases import (exercise_boolean_decimal, exercise_date, exercise_integer,
+                                                      exercise_temporal_binary_float, exercise_text, exercise_time_uuid_smallint)
             exercise_date(query, location)
             assert query("SELECT v FROM dates.events WHERE biz_date = DATE '1970-01-02'") == [['2']]
             print('PASS DATE identity partition append and read', flush=True)
@@ -524,6 +525,10 @@ def main():
             print('PASS TEXT identity partition append and read', flush=True)
             exercise_boolean_decimal(query, location)
             print('PASS BOOLEAN and DECIMAL identity partition append and read', flush=True)
+            exercise_temporal_binary_float(query, location)
+            print('PASS timestamp, binary and floating-point identity partition append and read', flush=True)
+            exercise_time_uuid_smallint(query, location, client)
+            print('PASS TIME, UUID and SMALLINT mapped to Iceberg int', flush=True)
         if master_scan and not tpcds_nightly:
             from metadata_master_scan_cases import exercise, join_partition_cases, load_daily, q55, q55_daily, run_daily
             if daily_source:
@@ -558,12 +563,15 @@ def main():
                     q55(root, benchmark_source, benchmark_dataset, client, query, reads_drained, location, faults)
             else:
                 exercise(root, endpoint, new_ddl_client, query, reads_drained, location, object_path, faults)
-                from metadata_partition_sql_cases import exercise_boolean_decimal, exercise_date, exercise_integer, exercise_text
+                from metadata_partition_sql_cases import (exercise_boolean_decimal, exercise_date, exercise_integer,
+                                                      exercise_temporal_binary_float, exercise_text, exercise_time_uuid_smallint)
                 from metadata_master_scan_cases import typed_partition_cases
                 exercise_date(query, location)
                 exercise_integer(query, location)
                 exercise_text(query, location)
                 exercise_boolean_decimal(query, location)
+                exercise_temporal_binary_float(query, location)
+                exercise_time_uuid_smallint(query, location, client)
                 typed_partition_cases(next(root.glob('coordinator-*.log')), query)
                 query('CREATE TABLE prune.keys (k BIGINT)')
                 query('INSERT INTO prune.keys SELECT user_id FROM business.input')
