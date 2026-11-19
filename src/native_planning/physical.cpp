@@ -3764,31 +3764,6 @@ void NativePlanningSession::validate_partitioned_execution(
             return;
         }
 
-        // Inspect the input to LIMIT or the materialized producer, where a filter
-        // can read unbounded raw JOIN rows even when its readers need few results.
-        bool sensitive_filter = false;
-        auto *op = root.children.front().get();
-        while (op->children.size() == 1 && (op->type == K::LOGICAL_FILTER || op->type == K::LOGICAL_PROJECTION)) {
-            if (op->type == K::LOGICAL_FILTER)
-                sensitive_filter |= native_query_detail::evaluation_sensitive(*op);
-            op = op->children.front().get();
-        }
-        if (!sensitive_filter || op->type != K::LOGICAL_GET || !op->children.empty()) return;
-        const auto sources = native_fragment_sources(*op);
-        if (sources.size() != 1) return;
-        const auto region_input = std::find_if(region.info.inputs.begin(), region.info.inputs.end(),
-            [&](const NativeRegionInput &input) { return input.proxy.port == sources.front().port; });
-        if (region_input == region.info.inputs.end()) return;
-        const auto input = std::find_if(node.inputs().begin(), node.inputs().end(),
-            [&](const p::InputPort &input) { return input.port == region_input->port; });
-        if (input == node.inputs().end()) return;
-        const auto gather = first_concentrating_gather(input->producer);
-        if (!gather) return;
-        auto producer = plan.node(gather->node).inputs().front().producer;
-        while (forwards_source_partitions(plan.node(producer.node).kind()))
-            producer = plan.node(producer.node).inputs().front().producer;
-        if (!is_partitioned_join(plan.node(producer.node).kind()) ||
-            !gathers_input_rows(*gather, true, JoinRows::Partitioned)) return;
         if (root.type == K::LOGICAL_MATERIALIZED_CTE) {
             // Reuse the same scoped proof on the frozen body. A complete reader
             // dominates finite readers; a finite filter elsewhere in the region
@@ -3799,7 +3774,36 @@ void NativePlanningSession::validate_partitioned_execution(
                 (producer_demand->second.kind == native_query_detail::DemandKind::Prefix &&
                  producer_demand->second.rows == 0)) return;
         }
-        unavailable("filter has no safe distributed plan: finite filter would gather input rows into one task");
+
+        const auto validate_branch = [&](const auto &self, d::LogicalOperator &op, bool sensitive_filter) -> void {
+            if (op.type == K::LOGICAL_UNION && op.Cast<d::LogicalSetOperation>().setop_all) {
+                for (auto &child : op.children) self(self, *child, sensitive_filter);
+                return;
+            }
+            if ((op.type == K::LOGICAL_FILTER || op.type == K::LOGICAL_PROJECTION) && op.children.size() == 1) {
+                sensitive_filter |= op.type == K::LOGICAL_FILTER && native_query_detail::evaluation_sensitive(op);
+                self(self, *op.children.front(), sensitive_filter);
+                return;
+            }
+            if (!sensitive_filter || op.type != K::LOGICAL_GET || !op.children.empty()) return;
+            const auto sources = native_fragment_sources(op);
+            if (sources.size() != 1) return;
+            const auto region_input = std::find_if(region.info.inputs.begin(), region.info.inputs.end(),
+                [&](const NativeRegionInput &input) { return input.proxy.port == sources.front().port; });
+            if (region_input == region.info.inputs.end()) return;
+            const auto input = std::find_if(node.inputs().begin(), node.inputs().end(),
+                [&](const p::InputPort &input) { return input.port == region_input->port; });
+            if (input == node.inputs().end()) return;
+            const auto gather = first_concentrating_gather(input->producer);
+            if (!gather) return;
+            auto producer = plan.node(gather->node).inputs().front().producer;
+            while (forwards_source_partitions(plan.node(producer.node).kind()))
+                producer = plan.node(producer.node).inputs().front().producer;
+            if (!is_partitioned_join(plan.node(producer.node).kind()) ||
+                !gathers_input_rows(*gather, true, JoinRows::Partitioned)) return;
+            unavailable("filter has no safe distributed plan: finite filter would gather input rows into one task");
+        };
+        validate_branch(validate_branch, *root.children.front(), false);
     };
 
     const auto validate_closed_global_aggregate = [&](const p::SingleRegionNode &node) {
