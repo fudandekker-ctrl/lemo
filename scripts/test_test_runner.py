@@ -74,14 +74,16 @@ class Contracts(unittest.TestCase):
             target = Path(temporary) / 'example-1.0.crate'
             with patch.object(writer.urllib.request, 'urlopen',
                               side_effect=[io.BytesIO(payload[:65535]), io.BytesIO(payload)]) as fetch, \
-                    patch.object(writer.time, 'sleep'):
+                    patch.object(writer.time, 'sleep'), \
+                    patch.object(writer, 'copy_archive', return_value=False):
                 writer.download(url, target, expected)
             self.assertEqual(fetch.call_count, 2)
             self.assertEqual(target.read_bytes(), payload)
             target.unlink()
             with patch.object(writer.urllib.request, 'urlopen',
                               side_effect=lambda *args, **kwargs: io.BytesIO(payload[:65535])) as fetch, \
-                    patch.object(writer.time, 'sleep'):
+                    patch.object(writer.time, 'sleep'), \
+                    patch.object(writer, 'copy_archive', return_value=False):
                 with self.assertRaisesRegex(OSError, 'checksum mismatch'):
                     writer.download(url, target, expected)
             self.assertEqual(fetch.call_count, 4)

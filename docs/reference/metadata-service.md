@@ -106,4 +106,4 @@ SQL CREATE 的 `create` 字段携带 PG namespace/owner 恢复身份与规范列
 
 ### 类型化 identity 覆盖范围
 
-`MetadataWrite.partition_values_overwrite` 与旧单值/集合覆盖、COW 和文件重写载荷互斥。外层 `schema_id=-1`，真实 Schema ID、源字段 ID 和值集合放在新载荷内，旧服务不能忽略新字段后执行全表覆盖。值采用 Iceberg binary single-value serialization，字段存在性区分 NULL 与空 bytes。TM 核对固定 identity 源、逻辑类型、规范编码、TIME 日内范围和 DECIMAL 精度，并验证每个非空 Parquet 的分区属于选定集合。范围随 operation 持久保存，值排序不影响重放身份。提交、冲突、无变化回执与恢复见[显式分区覆盖设计](../design/metadata.md#显式分区覆盖)。
+`MetadataWrite.partition_values_overwrite` 与旧单值/集合覆盖、COW 和文件重写载荷互斥。外层 `schema_id=-1`，真实 Schema ID、源字段 ID 和值集合放在新载荷内，旧服务不能忽略新字段后执行全表覆盖。值采用 Iceberg binary single-value serialization，字段存在性区分 NULL 与空 bytes。TM 核对固定 identity 源、逻辑类型、规范编码、TIME 日内范围和 DECIMAL 精度，并验证每个非空 Parquet 的分区属于选定集合。范围随 operation 持久保存，值排序不影响重放身份。提交、冲突、无变化回执与恢复见[显式分区覆盖设计](../design/managed-tables.md#显式分区覆盖)。
