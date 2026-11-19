@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <tuple>
 #include <unistd.h>
 #include "../../src/protocol/worker_wire.hpp"
 
@@ -53,6 +54,19 @@ int main() {
         check(bind_identity_partition_values(scope_query(uuid_type,{text_value("80000000-0000-0000-8000-000000000000",uuid_type)}),
             uuid_type,partition_runtime).front() == std::string("\x80\0\0\0\0\0\0\0\x80\0\0\0\0\0\0\0",16),
             "UUID network byte order");
+        for (const auto &sample : std::vector<std::tuple<TypeKind,std::string,std::string>>{
+            {TypeKind::Date,"1969-12-31",std::string(4,'\xff')},
+            {TypeKind::Time,"00:00:00.000001",std::string("\1\0\0\0\0\0\0\0",8)},
+            {TypeKind::Timestamp,"1969-12-31 23:59:59.999999",std::string(8,'\xff')},
+            {TypeKind::TimestampTz,"1970-01-01 02:00:00.000001+02",std::string("\1\0\0\0\0\0\0\0",8)},
+            {TypeKind::Blob,"\\x00\\xFF",std::string("\0\xff",2)},
+            {TypeKind::Varchar,"",std::string{}}}) {
+            const DataType type{std::get<0>(sample)};
+            const auto values = bind_identity_partition_values(scope_query(type,
+                {text_value(std::get<1>(sample),type),null_expression(type)}),type,partition_runtime);
+            check(values.front() == std::get<2>(sample) && !values.back(),
+                "logical temporal/binary/text partition encoding or NULL presence");
+        }
         for (const auto kind : {TypeKind::Float, TypeKind::Double}) {
             const DataType type{kind};
             const auto floating = [&](const std::string &value) {
