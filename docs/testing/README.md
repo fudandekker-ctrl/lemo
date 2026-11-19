@@ -71,7 +71,17 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 层级、工程保障与资源分类已接入注册和统一入口；覆盖补齐、耗时优化及混合入口内部拆分后续逐步处理。测试清理和新增须取得与改动对应的运行证据，分类完成不构成所有产品承诺已有完整覆盖的声明。
 
-## 当前回归基线与待恢复入口（2026-11-04）
+## 当前回归证据与待恢复入口
+
+### 规划职责与旧 EP 读取清理（2026-11-19）
+
+实现检查点为 `d8a7aa4e`。本轮验证沿 LP/PP、必要准备、RDD/EP 和受限 AQE 的实际交接选择，未执行全仓或多机验收。测试夹具修复只补齐心跳中的 Worker 重启身份字段，不改变生产注册、调度或恢复合同，也未放宽超时、数据量或断言。
+
+- 必要准备、EP 合同与模块边界见[聚焦报告](../../runs/test-runner/20261119T050103Z-55e0703a/report.json)；补充读取、映射、非等值 AQE、计划服务、共享 Shuffle、统计及任务定义见[补充报告](../../runs/test-runner/20261119T050535Z-797e5a43/report.json)。这些报告分别属于其实际制品，不能合并计作最终全仓通过。
+- 补充报告中的 `native_physical_reuse` 超时已在同强度复核中通过（34.6 秒），见[复核报告](../../runs/test-runner/20261119T062155Z-a5ff1af5/report.json)；超时波动原因仍未确定。`native_physical_skew` 的容量等待在清理前基线也复现，修正测试夹具身份字段丢失后，原场景及新增字段往返断言所在的 `transport_rpc` 均通过，见[修复报告](../../runs/test-runner/20261119T062503Z-4b7550f9/report.json)。
+- `native_join_choice_audit` 的前序 Join Hash 布局复用断言仍失败，见[策略审计报告](../../runs/test-runner/20261119T042130Z-38b12c59/report.json)；`native_analysis` 仍触发普通 Join 单任务闭合的能力拒绝，见[分析报告](../../runs/test-runner/20261119T043615Z-e488023d/report.json)。两项均已在各自变更前基线复现，未在本轮修复，不能据此宣称整体回归通过。下一步分别核对实际布局证明与测试预期、闭合求值域与单任务准入；不通过放宽断言或恢复旧规划路径消除失败。
+
+### 较早制品的回归记录（2026-11-04 起）
 
 `native_physical_reuse` 在 2026-11-09 的 macOS Debug / 同一 DuckDB 2.0.0 SDK 下，于 `ExchangeRecoveryWorker` 的 `replay stale failures` 路径达到 200 次推进上限，报 `shared recovery did not converge`。区域封套延迟生成候选、恢复原始 master 区域编译三文件的主线 `7a9d5304`、以及候选复验均在同处失败；尚未定位为夹具或产品根因，不认定为本批新增回归，也不记该恢复入口通过。报告分别为 `runs/test-runner/20261109T100243Z-03fc4b36/report.json`、`runs/test-runner/20261109T100409Z-20042e8e/report.json`、`runs/test-runner/20261109T100452Z-1da20101/report.json`。候选其余 11 项所选检查通过；新旧四种完整编码计划指纹一致，不能替代恢复验证。未增加推进上限、跳过故障或修改调度机制。
 
