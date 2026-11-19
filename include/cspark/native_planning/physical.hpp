@@ -18,6 +18,21 @@ struct PhysicalBuildOptions {
     bool state_aggregates = true; // Select proven Partial/Merge/Final; otherwise retain Complete.
     bool scalar_boundary_separation = true; // Compile-time candidate; native-region constraints must be satisfied.
     std::function<std::optional<NativeSourceLayout>(const std::string &, const TableDefinition &)> source_layout;
+    physical::EquiJoinSelector equi_join_selector;
+    physical::NonEquiJoinSelector non_equi_join_selector;
+};
+// Planning supplies choices; the bridge only consumes them and proves native
+// implementability. Diagnostic recording is separate from the selected shape.
+struct NativeJoinDecision {
+    physical::BroadcastSelection selection;
+    bool record_diagnostic = false;
+};
+struct NativeJoinConstruction {
+    std::function<NativeJoinDecision(const physical::NodeDescription &, const physical::JoinSpec &,
+        const physical::JoinInputEstimates &)> equi;
+    std::function<NativeJoinDecision(const physical::NodeDescription &, physical::JoinType,
+        const physical::JoinInputEstimates &)> non_equi;
+    bool prepare_full_join_keys = true;
 };
 enum class NativeBindingDirection { Input, Output };
 struct NativeValueBinding {
@@ -51,6 +66,7 @@ struct NativePhysicalSource {
     std::vector<uint32_t> output_to_source_column;
 };
 struct NativePhysicalBuild;
+class NativeLogicalBuild;
 
 // Single-owner compilation session. Native objects never enter the owned plan.
 // Metadata is frozen once construction finishes; native copies are serialized
@@ -69,20 +85,52 @@ public:
     const std::vector<NativePhysicalSource> &source_bindings() const;
     NativeLogicalPlan copy_region(physical::RegionRef) const;
     NativeLogicalPlan copy_logical_plan() const;
+    std::optional<physical::JoinOrderStatistics> join_order_statistics() const;
     // Check structural single-domain computations before Stage lowering.
     void validate_distributed_execution(const physical::PreparedPhysicalPlan &) const;
     void validate_partitioned_execution(const physical::PreparedPhysicalPlan &,
                                          const physical::PartitionedPhysicalPlan &) const;
 private:
     struct Impl;
-    explicit NativePlanningSession(const PhysicalBuildOptions &);
+    explicit NativePlanningSession(const PhysicalBuildOptions &, const NativeJoinConstruction &);
     Impl &state() const;
     std::unique_ptr<Impl> impl_;
     friend physical::EncodedPhysicalFragment encode_native_region(
         NativePlanningSession &, const physical::FragmentRequest &);
-    friend NativePhysicalBuild build_native_physical_query(
-        const NativeQuery &, const TableCatalog &, const PhysicalBuildOptions &);
+    friend class NativeLogicalBuild;
+    friend NativeLogicalBuild bind_native_logical_query(
+        const NativeQuery &, const TableCatalog &, const PhysicalBuildOptions &, const NativeJoinConstruction &);
+    friend NativePhysicalBuild build_native_physical_plan(NativeLogicalBuild);
 };
+// Owns the optimized tree together with the session that bound it. Physical
+// construction consumes this handle, including on failure. Inspection returns
+// an independent tree copy; the owned tree cannot be replaced by a caller.
+class NativeLogicalBuild {
+public:
+    ~NativeLogicalBuild();
+    NativeLogicalBuild(const NativeLogicalBuild &) = delete;
+    NativeLogicalBuild &operator=(const NativeLogicalBuild &) = delete;
+    NativeLogicalBuild(NativeLogicalBuild &&) noexcept;
+    NativeLogicalBuild &operator=(NativeLogicalBuild &&) noexcept;
+    physical::PlanIdentity identity() const;
+    physical::SessionId session_id() const;
+    NativeLogicalPlan copy_plan() const;
+    const PhysicalBuildOptions &options() const;
+private:
+    struct Impl;
+    explicit NativeLogicalBuild(std::unique_ptr<Impl>);
+    const Impl &state() const;
+    std::unique_ptr<Impl> impl_;
+    friend NativeLogicalBuild bind_native_logical_query(
+        const NativeQuery &, const TableCatalog &, const PhysicalBuildOptions &, const NativeJoinConstruction &);
+    friend NativePhysicalBuild build_native_physical_plan(NativeLogicalBuild);
+};
+
+// Low-level binding requires an explicit planning contract. The entry-owned
+// build_native_logical_query supplies the existing policy and compatibility defaults.
+NativeLogicalBuild bind_native_logical_query(
+    const NativeQuery &, const TableCatalog &, const PhysicalBuildOptions &, const NativeJoinConstruction &);
+NativePhysicalBuild build_native_physical_plan(NativeLogicalBuild);
 struct NativePhysicalBuild {
     // Session outlives every RegionRef until W05 finishes encoding fragments.
     std::unique_ptr<NativePlanningSession> session;
@@ -128,10 +176,5 @@ ExchangeReuseAnalysis analyze_native_exchange_reuse(const NativePlanningSession 
 // Recompute against the current frozen session and actual RDD contracts. Diagnostics are not authority.
 bool verify_native_exchange_reuse(const NativePlanningSession &, const physical::PreparedPhysicalPlan &,
     const physical::PartitionedPhysicalPlan &, const ExchangeReuseAnalysis &, const ExchangeReuseOptions & = {});
-
-// Builds the selected first-slice physical operators. Unsupported optimized
-// shapes fail explicitly; this never falls back to old Stage lowering.
-NativePhysicalBuild build_native_physical_query(
-    const NativeQuery &, const TableCatalog &, const PhysicalBuildOptions & = {});
 
 } // namespace cspark

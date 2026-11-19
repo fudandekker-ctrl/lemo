@@ -1,50 +1,14 @@
-# DuckDB 规划内核集成设计
+# DuckDB 规划内核集成参考
 
-本文定义前端描述如何接入固定 DuckDB Binder/Planner/Optimizer，以及逻辑计划如何交给分布式规划和 Worker 执行。设计以统一链路及其最终职责为准；实现范围见[能力矩阵](../development/capabilities.md)，物理节点和展开合同见[分布式物理计划](physical-plan.md)。
+本文维护固定 DuckDB 的接入位置、来源代理、字段/原生对象、片段 codec、实例及模块适配；规划决策权与阶段交接归[规划总览](../design/planning.md)，物理合同归[物理计划](../design/physical-plan.md)。保留既有固定源码对照及未核实边界，不据文档重组声明重新审计上游或运行通过。
 
-## 1. 决策与范围
+## PG 与 Binder 接入
 
-1. 不再以自建完整 LogicalPlan、Analyzer、表达式及单机优化器为默认路线。
-   首选直接复用固定 DuckDB 的 `SQLStatement` / `QueryNode`、Binder、Planner、
-   `LogicalOperator`、Expression 和选定 Optimizer 流程。
-2. cspark 负责固定全局来源、分布属性、网络成本、Exchange、分区、Stage/Task、
-   Attempt 输出、恢复和 AQE。Spark 是这些分布式机制的主要源码参照；不再要求
-   为复现 Catalyst 而重写 DuckDB 已提供的关系分析和优化。
-3. PG 从 analyze/rewrite 后、业务 `standard_planner` 前的 Query 接入；
-   协议、参数解码、权限、缓存、Describe、Portal 和系统查询仍由 PG 集成层承接。
-4. 查询交接使用 NativeQuery，来源与写入目标使用独立 SourceBinding；运行时采用 DuckDB 原生逻辑计划，加 cspark 的来源、字段及分布式边界描述。
-5. DuckDB 内部依赖限于规划桥接和局部执行模块；通用 transport、调度器及 PG core 不依赖其内部类。Catalog、事务、Attempt 和有效输出保持各自状态权威。
+<a id="3-pg-入口及多前端"></a>
+### PG 入口及多前端
 
-## 2. 总体链路与职责
-
-```text
-PG Query / 其他前端结构
-    → frontend adapter（语法/身份/方言映射）
-    → DuckDB SQLStatement / QueryNode
-    → DuckDB Planner::CreatePlan（绑定、规划及去关联）
-    → Planner::Optimize（按分布式策略选定的优化）
-    → 保留 ColumnBinding 的 DuckDB LogicalOperator 图
-    → cspark 分布式策略、属性满足和 Fragment/Exchange
-    → RDD / Stage / Task + DuckDB 原生逻辑片段
-    → Worker 重建固定来源与输入绑定
-    → DuckDB 局部优化、ColumnBindingResolver、PhysicalPlanGenerator
-    → 局部执行、候选输出 → 既有验收与 Attempt 选择
-```
-
-| 所有者 | 职责 | 不承担 |
-|---|---|---|
-| PG 集成层 | 协议/会话、原始权限和缓存依赖、参数、Describe、Portal | 业务表计算和全局优化 |
-| frontend adapter | 外部节点到 DuckDB 查询构造、身份和显式兼容映射 | 第二套 Analyzer、去关联、聚合分解和 Join 优化 |
-| DuckDB 规划桥接 | 规划上下文、来源元信息代理、绑定/定型/去关联、关系优化、原生 codec 封装 | 全局有效输出、调度与业务提交 |
-| cspark 分布式规划 | 分布与排序要求/保证、成本、Exchange、切片、状态合并资格、字段关联 | 重写通用函数绑定和局部算子执行 |
-| Worker/DuckDB | 固定端口绑定、本地物理规划、执行、资源和取消 | 修改全局来源或独立选择有效 Attempt |
-
-公共 Analyzer 在此方案中指 DuckDB Binder/Planner 及窄的兼容校验封装，
-不是新建的完整 cspark 分析器。兼容层登记 PG 例外，不复制普通类型推导公式。
-
-## 3. PG 入口及多前端
-
-### 3.1 主要接入点
+<a id="31-主要接入点"></a>
+### 主要接入点
 
 PG 17.4 的 `postgres.c` 中，`pg_analyze_and_rewrite_*` 先分析再调用
 `pg_rewrite_query`；`pg_plan_query` 随后调用 `planner()`。
@@ -54,7 +18,8 @@ PG 17.4 的 `postgres.c` 中，`pg_analyze_and_rewrite_*` 先分析再调用
 多 Query 改写等逐项核定准入，不因改入口自动开放。直接 Query 导出不能宣称恢复了
 PG analyze 已折叠或拒绝的原表达式。
 
-### 3.2 两个编译时机、一个语义实现
+<a id="32-两个编译时机一个语义实现"></a>
+### 两个编译时机、一个语义实现
 
 - **分析及 Describe：** 现有 post-parse-analyze 接口在 PG rewrite 前触发。
   继续用于保存原始 ACL/函数依赖及在缓存结果类型冻结前协调公共定型。
@@ -72,7 +37,8 @@ PG analyze 已折叠或拒绝的原表达式。
 `PlannedStmt` 的拷贝、缓存重建和外部载荷清理须覆盖；不能假定空 `planTree` 可直接满足
 全部 PG 调用方。所需最小 core 补丁先按调用者审计，禁止回退业务 PG Executor。
 
-### 3.3 adapter 输出与进程边界
+<a id="33-adapter-输出与进程边界"></a>
+### adapter 输出与进程边界
 
 语义目标是 **DuckDB 原生查询结构**，再由原生 Binder 完成分析。
 PG 的已绑定字段按作用域及位置转成唯一内部别名/引用，保留显式 CAST、
@@ -82,7 +48,7 @@ PG 的已绑定字段按作用域及位置转成唯一内部别名/引用，保�
 使用 DuckDB 的 adapter builder 归 master 的规划桥接模块；PG backend
 继续经窄 C 描述和 RPC 交接，不加载 DuckDB 计算运行时。C 描述是 PG 专用的传输适配，
 只覆盖准确翻译所需结构，不发展成另一套通用 AST/关系优化体系。
-wire 必须具备版本、深度/大小上限和作用域校验；字段由[frontend–master 协议](../reference/protocols/frontend-master.md)维护。
+wire 必须具备版本、深度/大小上限和作用域校验；字段由[frontend–master 协议](protocols/frontend-master.md)维护。
 其他前端各自构造同一 DuckDB 查询结构，不先翻译成 PG Query，也不重新解析生成的业务 SQL。
 
 DuckDB `QueryNode` 已有 Serialize/Deserialize，但 `SQLStatement` 不提供同样的通用
@@ -90,7 +56,8 @@ DuckDB `QueryNode` 已有 Serialize/Deserialize，但 `SQLStatement` 不提供�
 是否复用 QueryNode codec，取决于 builder 放置和 statement 种类，须用实际入口证明。
 旧 BoundPlan 不作为新入口的长期中转，避免先手写完整逻辑计划再绑定到 DuckDB。
 
-### 3.4 语义与权限
+<a id="34-语义与权限"></a>
+### 语义与权限
 
 PG 先做的名称解析和权限处理可保留；函数/运算符转换必须核对参数、返回值、NULL、
 排序规则和错误合同，不能仅按同名映射。PG 隐式 CAST 与用户显式 CAST 需可区分。
@@ -102,9 +69,11 @@ PG 过早拒绝、折叠或内联造成的缺口，需要前端更早的有限�
 
 源码依据为固定 PostgreSQL 17.4 的 `parse_expr.c::transformCaseExpr`、`parse_coerce.c::select_common_type` 和固定 DuckDB v2.0.0 的 `bind_case_expression.cpp::ExpressionBinder::BindExpression`；已读取 `test/sql/function/generic/case_condition.test`、`case_null_fill.test` 的分支/NULL 选择场景。cspark 只适配前端预定型的无约束 NULL，公共类型与分支 CAST 仍由原生 Binder 负责；未迁移 PG/DuckDB 类型算法，未运行上游测试。
 
-## 4. 规划接管的精确位置
+<a id="4-规划接管的精确位置"></a>
+### 规划接管的精确位置
 
-### 4.1 采用的入口
+<a id="41-采用的入口"></a>
+### 采用的入口
 
 源码中的 `ClientContext::CreatePreparedStatementInternal` 依次执行：
 
@@ -121,7 +90,8 @@ PG 过早拒绝、折叠或内联造成的缺口，需要前端更早的有限�
 `OptimizerExtension` 提供前/后置回调，是候选接管点，但回调不等于“停止自动生成本地
 物理计划”；且扩展调用受优化开关影响。不能把必需的分布式编译只挂到可跳过的回调上。
 
-### 4.2 不直接使用 ExtractPlan
+<a id="42-不直接使用-extractplan"></a>
+### 不直接使用 ExtractPlan
 
 `ClientContext::ExtractPlan(query)` 虽返回 LogicalOperator，却会先调用
 `ColumnBindingResolver`。后者把 `BoundColumnRefExpression(table,column)`
@@ -132,9 +102,10 @@ PG 过早拒绝、折叠或内联造成的缺口，需要前端更早的有限�
 其 Bind 分支主要转移现有计划、设置类型和 table index；规划器还跳过普通查询的
 去关联步骤。直接手造该图再期待 DuckDB 修复未绑定语义是不成立的。
 
-### 4.3 优化分阶段
+<a id="43-优化分阶段"></a>
+### 优化分阶段
 
-先运行 DuckDB 原生关系优化，再按[分布式物理计划设计](physical-plan.md)生成具体物理节点、
+先运行 DuckDB 原生关系优化，再按[分布式物理计划设计](../design/physical-plan.md)生成具体物理节点、
 Exchange 和输入输出合同，首期采用确定性规则，不增加复杂分布式成本搜索或 Join 重排。
 已有已启用策略保留；后续若有网络成本证据需要扩展搜索，应沿原生图演进，
 不转换回自有关系图另跑一套长期 RBO。不承诺单机关系优化结果的网络成本最优。
@@ -146,9 +117,19 @@ TopN、row-group pruning、late materialization、partitioned execution 和运�
 不要先禁用全部优化；存在具体不兼容时才保留子树、调整对应规则或补最小接口。
 `Planner::Optimize` 中关闭可选优化仍执行的必须聚合降低也须保留。
 
-## 5. 来源代理、字段身份和执行边界
+## 来源、字段与执行片段
 
-### 5.1 来源元信息代理
+### 固定来源的直接查询节点
+
+来源解析继续核对固定 Schema、快照和文件/对象/空输入互斥；物理到逻辑列布局继续检查维度、唯一映射、类型及 NULL 性。连接级来源注册表持有物理合同、行数估计和[可靠列范围](optimizer-statistics.md#固定来源到-duckdb-的列范围交接)，连接级编译元信息只持有逻辑投影映射。查询 builder 直接构造 `TableFunctionRef`，固定限定到 `system.main` 的既有私有来源函数；外包 `SelectNode/SubqueryRef`，无布局时保持 `SELECT *`，有布局时按逻辑列序生成带明确内部来源别名的投影。外层 occurrence 继续使用原 block/input 别名和列别名，不创建临时视图，不复用可变 parsed/bound 子树。注册或构造节点不提前调用 Binder，正式关系绑定和完整校验保留；失败不发布执行图，重复端口注册及未注册来源仍拒绝。分析与执行共用该实现，不增加分析专用类型规则。
+
+依据项目固定 DuckDB **v2.0.0** 源码包（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）：`TableFunctionRelation::InitializeColumns`、`ProjectionRelation`/`CreateViewRelation`/`ViewRelation` 构造及 `Relation::CreateView` 会预绑定或进入元数据 DDL；采用其 parsed 表函数、投影和子查询节点表示，沿原 Binder 完成类型/作用域解析。已读 `bind_table_function.cpp`、`bind_subqueryref.cpp`、`bind_basetableref.cpp` 的别名、VIEW_BINDER 隔离与相关引用检查，以及 `table_view_alias.test`、`test_view_alias.test`、`test_correlated_subquery_cte.test` 的正反例。新内部投影不包含用户表达式/CTE，函数与内部列显式限定；现有用户词法树和物化 CTE 边界不变，不把普通子查询宣称为通用视图替代。未执行上游测试。此步不改变实例创建/销毁、`CreateEmpty`、实例池、协议或跨请求缓存。
+
+<a id="5-来源代理字段身份和执行边界"></a>
+### 来源代理、字段身份和执行边界
+
+<a id="51-来源元信息代理"></a>
+### 来源元信息代理
 
 规划连接中注册 cspark 来源代理，通过已授权的 Schema、固定来源身份和可用统计完成绑定。
 不能创建空 DuckDB 表冒充业务数据：空表统计可能使优化器错误消除非空来源。
@@ -159,7 +140,8 @@ master 的扫描入口不执行数据计算，明确分离绑定期允许的元�
 Source bind data 只引用固定来源合同；Worker 的读取端口再映射到已选中 Manifest。
 所有需要反序列化的自定义函数均在相关规划/执行上下文中显式注册。
 
-### 5.2 字段与切分
+<a id="52-字段与切分"></a>
+### 字段与切分
 
 全局优化结束后读取原生 `GetColumnBindings`，建立该计划修订内的绑定与现有稳定 field ID
 映射；DuckDB 的 table/column index 不被视为跨查询、跨优化或持久 Catalog 身份。
@@ -174,54 +156,11 @@ scan binding 重写全部引用。记录逻辑、片段及执行端口的关联�
 Worker 只见合法本地 scan。只有外层图不能表达实际需求时，才评估 LogicalExtensionOperator；
 其存在不证明所有 DuckDB 规则都支持任意自定义节点。
 
-## 6. 分布式改变哪些计算
+<a id="7-原生片段传输"></a>
+### 原生片段传输
 
-| 形状 | 必须保持的合同 | 首选实现 |
-|---|---|---|
-| Scan/Filter/Project | 完整扫描域、字段与重复次数；分区内语义一致 | 原生子树，cspark 仅组织 Split 和端口 |
-| 等值 Join | 两侧完整覆盖、同键同桶、共同类型/Hash；广播侧不重复贡献 | 规划 Hash/Broadcast，Worker 运行原生 Join；局部 build 侧仍可由 DuckDB 选择 |
-| 外连接/Semi/Anti/Mark | 未匹配行、NULL 和存在性判断的完整域 | 分别证明分布策略，不能套用 InnerJoin 规则 |
-| Aggregate | partial 状态与最终值分开；DISTINCT/FILTER、空组/NULL及溢出一致 | 优先原生状态导出/合并/finalize；无资格时按完整组或 Gather 执行原生聚合 |
-| Sort/TopN/Limit | 全局顺序、NULL 顺序、OFFSET/WITH TIES；局部排序不是全局排序 | 全局 Gather 或已证明 Range/合并；局部 TopN 必须保留最终步骤 |
-| Window | 同一分区/peer/frame 具备完整输入与排序 | 按完整 PARTITION BY Exchange，无键则 Gather，再原生执行 |
-| DelimJoin/DelimGet、CTE、多消费者 | 捕获域、共享生产者、内部引用和求值次数一致 | 首先保留依赖闭合区域为完整片段；证明后再分布式拆分 |
-| 集合、DISTINCT | 完整行等价类、NULL、重复次数 | 按完整键/行分发或 Gather，保留原生计算 |
-
-保留 CTE 的共享求值合同不等于要求单任务。对完整固定输入的分组 COUNT 和 DECIMAL SUM，
-可用实际本地 Parquet footer 行数沿 UNION/Inner Join 建立保守行数上界，再以参数类型范围证明
-计数与 SUM 累加、合并和最终精度不会溢出；仍检查参数、分组及子树的可失败/易变表达式。
-通过证明的 producer 沿已有分布式聚合状态路径执行，各引用保持独立字段身份和同一选中输出；
-不能以估计行数、仅确定性或最终结果恰好未溢出来替代该证明。未知、远端不可读取的 footer、
-宽精度未证明 SUM、窗口等继续保留既有求值边界，不能直接放开全部聚合。
-
-输入完整域与数据物化分开处理：已声明 Worker 共同可读的固定 `file://` 来源可直接绑定到
-消费任务，保留全部路径、重复次数及范围，不先读写一份原表副本。临时数据是否合理取决于用途，
-并非“非 Shuffle 一律不落盘”：真正 Exchange、广播缓存、共享计算结果缓存、内存不足时的
-落盘及 spill 均可有独立价值；不可仅为了普通来源交接而重复转存已有可直接读取的数据。
-当前切片及尚未消除的其他闭合区域见[完整输入合同](../work-items/gather-input-contract.md)。
-
-完整片段/Gather 是同一分布式规划器可选择的正确实现，不是回退 PG 或旧 SQL 执行器。
-它不代表可以随意收集无限数据：仍须遵守资源预算、spill 和明确失败。
-递归、易变/副作用函数、未开放 DML 等不因原生引擎支持而自动开放。
-
-### 6.1 原生聚合状态优先
-
-固定 2.0.0 的状态能力不止进程内 `combine`：存在 AggregateStateSerialization、
-状态布局/导出回调以及 EXPORT_STATE、combine_aggr、finalize 的测试。
-优先复用这些机制，而不是为每种 AVG/方差自写分解公式，也不通过发送原始内存块实现跨机合并。
-
-计划 codec 中聚合函数的 Serialize/Deserialize 回调与**运行中聚合状态**序列化不同。
-状态路由必须验证原生函数身份、参数类型、bind data、状态类型、DISTINCT/FILTER/排序要求、
-可合并性与数据所有权。源码中的 BORROWED 状态必须在输入销毁前消费；跨异步生命周期
-需要 OWNED 或已有安全拷贝合同。
-
-现有公共类型/Parquet 链路没有因此自动支持 AGGREGATE_STATE、STRUCT/LIST 等布局。
-先验证原生状态的无损传输和跨实例重建；不支持时先采用完整组原生聚合，
-不要悄悄转成最终标量。浮点合并次序和现有错误合同单独验收，不能放宽结果比较掩盖差异。
-
-## 7. 原生片段传输
-
-### 7.1 原生 codec 加有限外壳
+<a id="71-原生-codec-加有限外壳"></a>
+### 原生 codec 加有限外壳
 
 原生逻辑子树优先用 DuckDB Serialize/Deserialize；cspark 外壳只增加：
 
@@ -242,41 +181,48 @@ bind input 明确拒绝，Deserialize 在缺少自定义 codec 时可能重新�
 现有上游 BWC 测试证明它测试了若干旧计划兼容场景，不保证 cspark 自定义函数、
 所有版本或不同进程/平台完整兼容。首期只承诺经验证的固定制品组合。
 
-### 7.2 查询描述与执行片段的边界
+<a id="72-查询描述与执行片段的边界"></a>
+### 查询描述与执行片段的边界
 
 NativeQuery 表达前端交接语义，SourceBinding 固定来源，原生片段表达 Task 内计算。三者各自校验身份和版本，不相互替代。生产只保留一个正常查询编译链路，不经第二套关系图重建 DuckDB 语义，也不以解析 SQL 作为失败后备。Worker-local factory 只持有局部上下文，不直接序列化对象或运行句柄。
 
-## 8. 生命周期、失败与 AQE
+## 规划实例与共享身份
 
-规划上下文按一次分析/编译拥有，参数未解析时仅提供固定签名，不宣称已生成可执行计划。
-绑定/优化/codec 失败不提交 Task；异常与取消释放连接、事务及中间计划，不改共享会话设置。
-Worker 仅在本次有效输入完整绑定和输出校验成功后发布候选；计划重建失败、状态类型不匹配、
-来源变化和执行错误均不能变成空结果或成功。
+### Master 共享规划实例
 
-保持现有 Task/Attempt/generation、Manifest、Shuffle 丢失重算和迟到事件围栏；
-不把 DuckDB 本地事务变成业务表提交权威。固定原生片段可以在新 Attempt 的新上下文中重建，
-但不能复用上次进程的绑定指针或未选中输出。
+master 组合入口创建服务生命周期的 `NativePlanningRuntime`，同时交给类型分析与正式规划。每次请求仍创建独立 Connection、事务、来源/投影注册状态、类型观察收集器和可变查询树；物理规划会话保留 runtime 所有权直到片段编码及其保留的自适应上下文释放。服务停止接纳并排空既有请求后才释放共享实例，不使用进程全局实例或实例池；独立编译 API 未注入 runtime 时保留自己的实例。
 
-AQE 首先仅修改未派发分区、Exchange 读取布局及可证明兼容的物理策略；若要重新运行
-原生关系优化，必须建立新修订的字段/来源映射并保留已选物化结果边界。
-统计只能来自当前有效输出；原生逻辑节点 ID 不授权结果复用。
-master 重启后的查询接续属于未实现目标；状态权威、持久化及接管机制须另行设计。
+实例保留完整 DuckDB 初始化及原有外部访问/扩展自动安装和加载限制，不采用 `CreateEmpty`。固定 DuckDB v2.0.0 `Optimizer::OptimizerDisabled` 从 `DBConfig` 读取实例级 disabled optimizers，`DisabledOptimizersSetting` 只实现全局设置；因此 master 继续使用启动时固定的优化器配置，请求先核对经既有 IN/GroupingSets 默认处理后的有效规则集，差异明确拒绝，绝不临时改共享配置再恢复。分布式规则仍由请求规划选项控制；不声称支持同一实例内不同的内核优化器配置。
 
-## 9. 模块与依赖边界
+类型观察函数仅共享固定回调定义，收集器由 Binder 的当前 ClientContext 查找；函数定义不持有请求对象。私有函数注册继续串行并核对已有定义，来源端口相同不意味着 Schema/统计相同，实际合同仍从当前连接读取。普通分析/绑定失败由 `RunFunctionInTransactionInternal` 回滚并销毁请求连接，其他请求不受连接中观察和来源状态影响；实例整体失效时后续请求明确失败，不自动创建替代实例。取消隔离沿原有请求/Connection 边界，不增加跨请求 Interrupt。
 
-规划桥接封装 DuckDB 内部 API、规划上下文、adapter builder、原生 codec 和兼容函数注册。master 规划组合层使用桥接，调度、Catalog 权威和 transport 依赖 owned 值合同。PG 扩展不链接 master/Worker，也不直接包含 DuckDB 规划头；公共协议不包含原生对象。具体源码和构建依赖见[模块参考](../reference/modules.md)。
+已读同一固定源码包的 `database.cpp`、`client_context.cpp`、`client_data.cpp`、`connection_manager.cpp`、`transaction_context.cpp`、`meta_transaction.cpp`，以及 `test_concurrent_schema_creation.test`、`drop_create_rollback.test`、`concurrent_catalog_usage.test` 的并发/回滚场景；采用实例共享、连接/事务及绑定状态独立的机制。未迁移上游服务管理器或更改 DuckDB 内核；未执行上游测试，运行验证以本轮最终制品报告为准。
 
-## 10. 设计验证要求
+### 复用实例的固定内置身份
 
-验证应覆盖绑定与字段身份、跨实例片段重建、来源和端口完整性、聚合状态、全局顺序、PG 参数/Describe/Portal/权限，以及失败与取消的生命周期。关闭可选优化仍须完成必要降低并生成合法计划。代表查询成功不能替代这些合同的正反例；实际测试选择按[测试规则](../testing/README.md)。
+Master 的 `NativePlanningRuntime` 与 Worker/执行器的 `DuckDBInstance` 在实例发布前初始化固定 DuckDB 2.0.0 的三参数 BIGINT `generate_series` 定义。首个受管所有者完成进程只读缓存的初始化，后续所有者复用该定义；缓存不持有数据库或 Connection。BIGINT `+` 在物理规划会话的 catalog 事务内取得定义。标量子查询基数守卫在检查表达式的连接及事务内取得 VARCHAR `error` 定义，并核对原生错误消息。
 
-## 11. 开源设计依据
+服务实例和配置的隔离保持：一个 Master 仍向规划/分析会话注入同一 Runtime，各请求独立 Connection；Worker 共享模式仍使用其共享执行实例。独立服务的配置和引擎失效不互相传播，显式隔离执行模式不被强行改成共享。没有服务所有者的旧独立编译 API 在首次核验时，通过统一的短生命周期 standalone Runtime 捕获同一只读快照并立即释放，后续复用定义；这是保留独立 API 合同的后备，不能宣称这些入口也只使用调用者的实例。生产 Master/Worker 已在实例发布前捕获，不经过此后备。
 
-### 11.1 依赖身份和阅读方式
+源码依据为固定 DuckDB 2.0.0 `range.cpp` 的内置函数注册、NULL/overflow 测试及既有标量函数身份核验合同。只调整固定定义的取得与所有权，不改变生成算法、聚合/窗口计算或恢复行为。捕获在实例启动时记录 `native.builtin_identity_capture`；须同时报告启动和查询边界，不能把初始化时机变化本身等同于节约相同工作。
+
+## 模块边界与源码依据
+
+<a id="9-模块与依赖边界"></a>
+### 模块与依赖边界
+
+规划桥接封装 DuckDB 内部 API、规划上下文、adapter builder、原生 codec 和兼容函数注册。master 规划组合层使用桥接，调度、Catalog 权威和 transport 依赖 owned 值合同。PG 扩展不链接 master/Worker，也不直接包含 DuckDB 规划头；公共协议不包含原生对象。具体源码和构建依赖见[模块参考](modules.md)。
+
+<a id="11-开源设计依据"></a>
+### 开源设计依据
+
+<a id="111-依赖身份和阅读方式"></a>
+### 依赖身份和阅读方式
 
 既有设计依据为 DuckDB 2.0.0、PostgreSQL 17.4 与 Spark 4.0.1（登记 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`）。DuckDB 源码归档 SHA-256 为 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`，固定来源由 `scripts/bootstrap_duckdb.py` 维护。以下保留原设计具名源码阅读的结论和未证明范围；文档整理没有重新审计上游或运行其测试。PostgreSQL 入口依据为 `postgres.c`、`analyze.c` 与 `plancache.c` 的调用链和缓存边界。
 
-### 11.2 DuckDB 源码及测试
+<a id="112-duckdb-源码及测试"></a>
+### DuckDB 源码及测试
 
 下列路径相对已校验归档 `duckdb-2.0.0/`；只读过具名函数/相关片段，不表示全面审计。
 
@@ -295,7 +241,8 @@ master 重启后的查询接续属于未实现目标；状态权威、持久化�
 | `test/optimizer/partial_aggregate_pushdown.test` | 原生预聚合下推与 combine_aggr 用例 | 原生单机优化等于跨机 partial/merge |
 | `test/sql/aggregate/aggregate_state_export/{count_export_state,avg_time_export_state,ordered_export_state_layout,combine_aggr_count_overflow}.test`、`test/api/test_aggregate_state_bind_data.cpp` | 状态签名、空值/时间、排序布局、溢出和 bind data 的具体边界 | cspark Shuffle/Parquet 状态往返、重试与资源界限 |
 
-### 11.3 cspark 与 Spark 对应
+<a id="113-cspark-与-spark-对应"></a>
+### cspark 与 Spark 对应
 
 Worker 的 [native_plan.cpp](../../src/executor/native_plan.cpp) 通过 `LogicalPlanStatement` 提交已绑定局部计划。[DuckDBPlan](../../include/cspark/executor/native_plan.hpp) 是局部 factory，不直接序列化。
 

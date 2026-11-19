@@ -10,7 +10,6 @@
 #include "cspark/transport/server.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/master/adaptive_plan_state.hpp"
-#include "cspark/cli/sql_execution.hpp"
 #include "cspark/plan/native_query.hpp"
 #include "cspark/plan/source_binding.hpp"
 #include "cspark/native_planning/query.hpp"

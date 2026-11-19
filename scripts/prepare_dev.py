@@ -19,7 +19,9 @@ def main(argv=None):
     parser.add_argument('--build-jobs', type=positive, default=default_jobs()[1])
     parser.add_argument('--duckdb-parquet-diagnostics', action='store_true')
     parser.add_argument('--build-type', choices=['Debug', 'Release', 'RelWithDebInfo'], default='Debug')
+    parser.add_argument('--compiler-cache', choices=['auto', 'off', 'ccache'], default='auto')
     parser.add_argument('--dependency-reuse', choices=['auto', 'off'], default='auto')
+    parser.add_argument('--duckdb-dependency-cache', type=Path)
     parser.add_argument('--dependency-cache', type=Path)
     parser.add_argument('--dependency-archive', type=Path)
     parser.add_argument('--with-hdfs-writer', action='store_true')
@@ -43,7 +45,7 @@ def main(argv=None):
     command = [sys.executable, str(root / 'scripts/run_tests.py'),
                '--tests', 'module_boundaries', '--prepare-target', 'cspark',
                '--prepare-target', 'cspark_pg', '--build-jobs', str(args.build_jobs),
-               '--build-type', args.build_type, '--dependency-reuse', args.dependency_reuse,
+               '--build-type', args.build_type, '--compiler-cache', args.compiler_cache, '--dependency-reuse', args.dependency_reuse,
                '--report-dir', str(report), '--jobs', str(args.jobs),
                '--prepare-timeout', str(args.prepare_timeout), '--debug-link-mode', args.debug_link_mode]
     if args.with_hdfs_writer:
@@ -52,7 +54,7 @@ def main(argv=None):
         command += ['--with-hdfspp']
     if args.duckdb_parquet_diagnostics:
         command += ['--duckdb-parquet-diagnostics']
-    for name in ('hdfs_writer_root', 'hdfs_writer_git_bundle', 'hdfspp_root', 'hdfspp_archive_cache', 'dependency_cache', 'dependency_archive', 'duckdb_root', 'pg_deps',
+    for name in ('hdfs_writer_root', 'hdfs_writer_git_bundle', 'hdfspp_root', 'hdfspp_archive_cache', 'dependency_cache', 'dependency_archive', 'duckdb_dependency_cache', 'duckdb_root', 'pg_deps',
                  'grpc_prefix', 'cache_from', 'pg_source_archive'):
         if getattr(args, name):
             value = getattr(args, name)

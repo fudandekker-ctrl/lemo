@@ -146,6 +146,27 @@ Schema iceberg_public_schema(const iceberg::Schema &schema) {
         case iceberg::TypeId::kDate:
             t.kind = TypeKind::Date;
             break;
+        case iceberg::TypeId::kFloat:
+            t.kind = TypeKind::Float;
+            break;
+        case iceberg::TypeId::kDouble:
+            t.kind = TypeKind::Double;
+            break;
+        case iceberg::TypeId::kBinary:
+            t.kind = TypeKind::Blob;
+            break;
+        case iceberg::TypeId::kTimestamp:
+            t.kind = TypeKind::Timestamp;
+            break;
+        case iceberg::TypeId::kTimestampTz:
+            t.kind = TypeKind::TimestampTz;
+            break;
+        case iceberg::TypeId::kTime:
+            t.kind = TypeKind::Time;
+            break;
+        case iceberg::TypeId::kUuid:
+            t.kind = TypeKind::Uuid;
+            break;
         case iceberg::TypeId::kDecimal: {
             const auto &decimal = static_cast<const iceberg::DecimalType &>(*f.type());
             t = {TypeKind::Decimal, static_cast<uint32_t>(decimal.precision()),

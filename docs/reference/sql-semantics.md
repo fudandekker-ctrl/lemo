@@ -13,6 +13,10 @@
 
 外连接仅在 NULL 扩宽侧改变可空性；Semi/Anti 只输出保留侧，重复行遵循袋语义。原生路径采用固定 DuckDB 2.0.0 的 Semi/Anti 图与对应完整输入域。
 
+外连接的 ON 决定匹配，WHERE 在补 NULL 后过滤；不能把保留侧 ON 条件当作普通过滤。Join 换边后按来源身份识别保留侧。按补 NULL 侧字段分组时，跨 Join 桶的未匹配行可能属于同一 NULL 组，不能直接套用 INNER 的等价键分布证明。
+
+既有外连接源码依据为固定 DuckDB 2.0.0 的 `physical_hash_join.cpp`（空 build 与 full outer 未匹配行输出）、`plan_joinref.cpp`（RIGHT 换边）、`pushdown_left_join.cpp`、`pushdown_outer_join.cpp` 和 `empty_result_pullup.cpp`；相关测试为 `test_left_join_filter_pushdown.test`、`hash_join_residual_predicates.test`、`test_full_outer_join.test`、`test_right_outer.test` 与 `right_join_complex_null.test`。PG 17.4 的 `parse_clause.c::markRelsAsNulledBy`、`parse_relation.c::markNullableIfNeeded`、`primnodes.h` 和 `join.sql` 提供绑定及可空性依据。采用原生匹配、重复次数和补 NULL 约束，不在 cspark 新建 Join 内核；当前分布与完整域资格见[物理计划](../design/physical-plan.md)。此处归位既有源码依据，未重新审计或运行上游测试。
+
 Mark/IN/NOT IN 保留右侧全局空/NULL 域与 SQL 三值逻辑；非等值外连接仍须完整匹配域。USING/NATURAL 沿 PG 合并列和列序，FULL 合并键保留 COALESCE。
 
 UNION ALL 保留分支袋与各层排序/LIMIT，自身不声明顺序。DISTINCT/UNION DISTINCT 使用分组等价类；INTERSECT/EXCEPT ALL 按完整行重复次数计算，NULL 属同一等价类。共同 DECIMAL 精度超过 38 时拒绝，不以有损转换掩盖。
@@ -101,14 +105,50 @@ PG 恒假 Result 可转换为有 Schema 的零行 Empty，沿零来源图、单�
 <a id="shuffle-distribution-completion"></a>
 ## 分布与结果顺序
 
-窗口、等值 Join、集合与分组集按完整等价域分发。组合键使用固定 DuckDB hash 的 DECIMAL(20,0) 私有值路由，原始键和完整谓词保留，Hash 碰撞不能代替语义比较。预算不足或证明不充分时回退完整域。
+分布用于将完整匹配域或等价组送到合法消费者，Hash 碰撞不能代替原始键及完整谓词比较。当前复合键资格、保守路径和算子输入域由[算子合同](../design/planning/operators.md)维护；Mark/IN/NOT IN 仍须保留右侧全局空集与 NULL 语义，不从普通等值 Join 的路由能力外推。
 
-末端 Sort 可后接 Project/Filter，使用共享前缀与 leading-key MIN/MAX 建立 RangeBucket，桶内按完整 SortOrder 排序、最终按桶号交付；NULL 去相应端点，同 leading key 不分裂。这是插值分桶，没有 Spark 采样/分位点/倾斜均衡保证。有限 Sort→Limit 可先 LocalTopK，再 Gather 候选做全局排序/截断。一般内部范围/顺序满足仍受限制。
+Range 排序按完整排序元组建立分区和桶内顺序，结果按桶序交付；完整 peer 不跨桶，首键相同不保证同桶。终端与中间排序、隐藏键、有限 TopN 和 OFFSET 的准入见[顺序与范围合同](../design/planning/operators.md#364-顺序窗口与范围辅助)。采样用于选择边界，不承诺负载均衡或性能收益；无排序证明时不以文件或任务完成顺序替代 SQL 顺序。
 
-单键分布沿用仅在键、桶数、原分区编号及中间变换都可证明一致时免去 Exchange；计算键、多键属性传播、外部 bucket 和自动广播选择不由此完成。当前实现与反例见[Shuffle 交付](../work-items/shuffle-distribution.md)和[属性沿用](../work-items/hash-distribution-satisfaction.md)。
+已有 Hash 分布沿用须证明字段身份、比较/Hash 域、完整路由元组、桶域及中间变换一致；不能用估计代替分布证明。精确资格与独立开关归[优化器参考](optimizer-framework.md#已有单键-hash-分区利用)，未知或关闭时仍执行必要交换和校验，不扩大为外部分桶或通用子计划等价复用。
 
 <a id="extensions"></a>
 <a id="udf-contract-next"></a>
 ## 尚未开放的扩展契约
 
 受控SQL表达式函数已具备[安全内联路径](sql-foundations.md#sql-expression-udf)，一般SQL函数、原生和Python UDF尚未开放。PG接受函数、IMMUTABLE标记或能够inline，不独立证明权限、缓存失效、参数求值次数、错误/NULL、版本和Worker分发契约成立。实际内联边界以该路径为准；原生扩展前提见[函数扩展契约](../design/types.md#函数扩展的前置契约目标尚未实现)。
+
+## 排序与切片的绑定依据
+
+PG 已解析的排序表达式不应在 master 中重新解释为列序号，参数 0/1/NULL 也保持值语义。无 ORDER 的 LIMIT/OFFSET 不承诺固定结果顺序；有序结果应按实际行序验证，不能在验收端重排。NULL LIMIT 表示无界、NULL OFFSET 为零，不能要求原生优化器必须消去无界切片或固定 Stage 数。
+
+既有依据为 PG 17.4 `parse_clause.c::transformLimitClause/addTargetToSortList`、`tlist.c::get_sortgroupclause_expr`、`nodeLimit.c::recompute_limits` 及 `limit.sql/prepare.sql`；DuckDB 2.0.0 `order_binder.cpp::TryGetProjectionReference/Bind`、`bind_select_node.cpp::BindLimitValue`、`topn_optimizer.cpp` 及 `test_limit.test/top_n_nulls.test/top_n_limit_zero.test`。当前局部候选、最终 offset 与 Range 分工归[有限 Limit、Offset 与中间排序](../design/planning/operators.md#有限-limitoffset-与中间排序)，测试职责归[测试规则](../testing/README.md)。保留这些绑定与结果语义依据，不保留早期 Gather 切片的实现限制；未重新运行上游测试。
+
+## 查询组合的身份与求值边界
+
+查询块保留本层列作用域、各层排序/切片和分支输出位置；集合分支按已确定的公共类型交给 Binder，不能靠名称或重新解析 SQL 猜测输出签名。物化 CTE 的多个引用保持同一生产者身份；普通派生表与非物化 CTE 由原生优化器决定内联、裁列和谓词移动，不能为便于分布式切分而提前求值未被消费的可失败表达式。共享执行须核对生产者及读取域，结果相等本身不能证明只执行一次；失败重试仍属于新 Attempt。
+
+既有源码依据为固定 DuckDB 2.0.0 `plan_setop.cpp::CastLogicalOperatorToTypes`、`plan_distinct.cpp`、`plan_cte.cpp`、`logical_materialized_cte.cpp` 和 `cte_inlining.cpp`，以及 `test_distinct.test`、`materialized_cte_modifiers.test`、`annotated_and_auto_materialized.test`、`test_union_order.test`、`test_union_type_cast.test`、`materialized_cte_mixed_fanout.test_slow`。PG 17.4 的 `parse_cte.c::transformWithClause/analyzeCTETargetList`、`subselect.c` 及 `union.sql/with.sql` 提供词法身份、公共类型与物化选择依据。采用原生绑定及身份语义；当前分布、复用和完整域回退归[物理计划](../design/physical-plan.md)，载荷与准入归[查询协议](protocols/frontend-master.md)，不保留早期全部 Gather 的实现限制。
+
+## 集合次数与分组集合的源码依据
+
+固定 DuckDB 2.0.0 `plan_set_operation.cpp` 以全列 NOT DISTINCT 比较实现 INTERSECT/EXCEPT；ALL 借内部行号保留重复次数，分别为 min(left_count,right_count) 和 max(left_count-right_count,0)，DISTINCT 则形成全列等价类。`logical_set_operation.cpp`、`serialize_logical_operator.cpp` 和 `bind_setop_node.cpp` 保留运算种类、ALL、输出绑定与分支类型；`test/sql/setops/test_setops.test` 提供嵌套、重复及 NULL 反例。Spark v4.0.1 `Optimizer.scala` 的 ReplaceIntersectWithSemiJoin/ReplaceExceptWithAntiJoin 和 RewriteIntersectAll/RewriteExceptAll 作为语义对照，cspark 复用 DuckDB 本地实现，不迁入 Spark 的复制行改写或 JVM。
+
+分组集合按组表达式位置描述，外层空列表表示普通 GROUP BY，含一个空集合表示显式全局组；重复集合及 GROUPING 参数顺序/重复必须保留。GROUPING 位图取决于该集合省略的键，不取决于数据是否为 NULL；最右参数为最低位。builder 构造原生 GROUPING_FUNCTION，再适配公开 INTEGER，不以同名普通函数替代 Binder 入口。
+
+对应既有 DuckDB 2.0.0 依据为 `group_by_node.hpp`、`transform_expression.cpp`、`base_select_binder.cpp::BindGroupingFunction`、`plan_aggregate.cpp`、`physical_hash_aggregate.cpp`、`radix_partitioned_hashtable.cpp`、`grouping_sets_optimizer.cpp`，及 `grouping.test/multiple_empty_grouping_sets.test`。PG 17.4 `expand_grouping_sets` 保留集合语义；Spark v4.0.1 `Analyzer.scala::ResolveGroupingAnalytics` 的 Expand/nullable/位图机制仅为语义对照，本项目不移植本地 Expand 内核。可选分布策略及关闭后的保守路径统一见[优化器策略](optimizer-framework.md#分布式-grouping-sets-与-in-表达式)。
+
+GroupingSets 展开后的 CTE/UNION/聚合可能产生原生 HUGEINT 中间值。DuckDB 2.0.0 `sum.cpp::GetSumAggregateNoOverflow` 允许整数 SUM 返回 HUGEINT；不能为跨边界方便而提前窄化。候选边界须核对可无损交接的内部布局与公开 Schema，保留最终 CAST 和合法完整区域回退，具体合同见[内部宽整数与已展开 GroupingSets](../design/planning/operators.md#内部宽整数与已展开-groupingsets)。以上归位既有源码依据，未重新审计或运行上游测试；历史小规模计时和测试轮次不作为当前制品证据。
+
+## 窗口帧、取值与绑定依据
+
+ROWS 按行，GROUPS 按 peer 组，RANGE CURRENT ROW 按完整 peer 边界，不能将默认 RANGE 改为 ROWS。PG Portal 对 ROWS/GROUPS offset 保留 NULL、负值预检，不能依赖 DuckDB 的 GROUPS NULL 行为。EXCLUDE 在原 frame 内扣除子帧；EXCLUDE TIES 不能让原空帧重新包含当前行。排名函数不依赖用户 frame；无排序或排序不唯一时不承诺具体行号归属，也不从窗口内部顺序推导最终 SQL 行序。
+
+既有固定 DuckDB 2.0.0 依据包括 `window_expression.hpp/.cpp`、`bind_window_expression.cpp`、`bound_window_expression.cpp::PartitionsAreEquivalent/KeysAreCompatible`、`logical_window.hpp`、`plan_window.cpp`，以及 `window_boundaries_state.cpp::FrameBegin/FrameEnd`、`window_aggregator.hpp::EvaluateSubFrames`、`window_aggregator.cpp::InitSubFrames`。对应测试为 `test_rank.test/test_dense_rank.test/test_window_rows.test`、`test_window_groups.test_slow`、`test_window_exclude.test_slow` 和 `test_empty_frames.test`。`dense_rank/rank_dense` 为实际绑定名及别名，不只按前端拼写识别能力。
+
+相对排名依据为 `window_rank_function.cpp::WindowPercentRankExecutor/WindowCumeDistExecutor`：单行 percent_rank=0，否则为(rank-1)/(n-1)，cume_dist 由完整分区与 peer 尾部决定。PG 17.4 `windowfuncs.c::window_percent_rank_support/window_cume_dist_support` 可将非聚合排名规范为 ROWS UP/CURRENT，不改变这些结果；不因此开放 DuckDB 参数内 ORDER BY 扩展。
+
+窗口取值、FILTER 和返回类型继续由原生 Binder/执行负责；PG 17.4 `parse_func.c`、DuckDB `window_value_function.cpp`、`window_rownumber_function.cpp`、`count.cpp::CountFun::GetFunctions` 及 `test_lead_lag/test_ntile/test_nthvalue/test_window_filter` 为既有依据。负 LAG offset 不是负 frame offset；NTILE/NTH 参数不能按无符号 frame offset 提前处理。零参数 bound window `count` 在原生绑定层规范为 count_star，不放宽前端参数规则；Worker 核验 FILTER 为 BOOLEAN。当前准入和输出映射见[查询协议](protocols/frontend-master.md)与[Task 协议](protocols/task.md)。
+
+有类型 RANGE 保留数值表达式与 calendar 值树，由原生 Binder 构造 ORDER 值加减 offset；不能提前用 DOUBLE 丢失 DECIMAL 精度，也不把 SQL exporter 的保守还原失败当作执行图无效。Worker 依实际字段身份、原生算术与初始化性质核验，保留零偏移、typed NULL 和折叠端点。typed NULL 按 peer 域，负值由原生实际消费报错；空输入/LIMIT 0 不强制初始化。无限 INTERVAL 无内核表示时明确拒绝，不能替换为最大有限值；PG 显式 calendar 函数权限和缓存依赖保持。
+
+相关既有依据为 DuckDB 2.0.0 `window_range_info`、`sql_export_window.cpp::ReconstructWindowFrame/RangeOffset`、BoundWindow codec 和 `test_window_range.test_slow/test_negative_range.test/window_null_range`，以及 PG 17.4 `nodeFuncs.c` 的 QTW_EXAMINE_SORTGROUP 遍历。字段及版本门禁由[有类型 RANGE 协议](protocols/frontend-master.md#原生有类型-range-偏移)维护。上述归位既有源码对照，不代表重新审计或运行上游测试；窗口 spill、生产恢复及容量须单独验证。

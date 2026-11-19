@@ -19,7 +19,7 @@
   "oracle_python": "/mnt/disk1/codex-tpcds-status-updates-20261029/python-deps",
   "oracle_module_sha256": "e7cda112749d860a36cb1524ff465cefecdb0acc5c4e2ff4510ecc1b6f6c061a",
   "images": {
-    "build": "sha256:87a60e298e6506a7bc70ee42500edfcb079b646aecde86265b19b696cb8a1ec7",
+    "build": "sha256:84f3984d215744f38f2303c4d41d82c0ed278544eddfa81380e21f113af8ecf5",
     "cspark": "sha256:b727f9ea03ce4fe9af7266a1855250aa53a0e37ecebc6d5b6680301eeab44487",
     "spark": "sha256:b7813c9eb1a8d2668ef563a5b28ad7ff8746e0ca3f28123abe4e502f8ca133f2"
   },
@@ -51,6 +51,7 @@
     "driver_memory": "6g"
   },
   "build_memory": "16g",
+  "compiler_cache": true,
   "deadline_seconds": 144000,
   "auth_file": "~/.config/cspark/nightly-auth.json",
   "spark_jars_sha256": "5a50ed8a9669cbcc93cca4b5d116efd379c8d9d51fa54e5198f83877d4da4f44",

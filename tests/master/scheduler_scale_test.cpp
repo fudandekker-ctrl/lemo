@@ -1,7 +1,7 @@
 #include "../scheduler_backend_fixture.hpp"
 #include "../schema_fixture.hpp"
 #include "../native_query_fixture.hpp"
-#include "cspark/cli/sql_execution.hpp"
+#include "cspark/cli/query_planning.hpp"
 #include "cspark/master/task_scheduler.hpp"
 #include "cspark/master/fifo_queue.hpp"
 #include "cspark/master/registry.hpp"

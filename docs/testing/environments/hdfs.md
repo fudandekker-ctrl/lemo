@@ -16,7 +16,7 @@ d99a36c499d445152bb097531b3746d2bb4130c801d50fffa93aff63a13b43db135d06d636f9aaf6
 
 ## 判断结果
 
-核对 report.json、实际访问日志、Worker 输入与独立结果比较；默认关闭的审计日志不能作为必然存在的断言。DataNode 停止后失败和重启后新查询成功，不等于同一查询自动恢复。保留首次环境/观测失败和修正后结果；上述单机历史场景不覆盖写入、Kerberos、HA 或物理多机；三节点结果存储的专项边界见[结果存储工作项](../../work-items/remote-query-results.md#真实三节点-hdfs-专项边界)。
+核对 report.json、实际访问日志、Worker 输入与独立结果比较；默认关闭的审计日志不能作为必然存在的断言。DataNode 停止后失败和重启后新查询成功，不等于同一查询自动恢复。保留首次环境/观测失败和修正后结果；上述单机历史场景不覆盖写入、Kerberos、HA 或物理多机；三节点结果存储的专项边界见[结果存储工作项](../../reference/result-storage.md)。
 
 ## 标准 Iceberg 内表的真实 HDFS 验收
 

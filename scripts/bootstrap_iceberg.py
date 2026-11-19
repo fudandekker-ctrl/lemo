@@ -51,7 +51,8 @@ def extract_source(archive, staging, prefix):
 
 
 DEPENDENCY_SOURCES = ['scripts/bootstrap_iceberg.py', 'scripts/bootstrap_provenance.py',
-                      'services/catalog/arrow-wheels.json', 'services/catalog/iceberg_gc_patch.py']
+                      'services/catalog/arrow-wheels.json', 'services/catalog/iceberg_gc_patch.py',
+                      'services/catalog/iceberg_partition_patch.py']
 DEPENDENCY_OUTPUTS = ['iceberg-cpp-source.tar.gz', 'avro-source.tar.gz',
                       'croaring-v4.7.1.tar.gz', 'apache-arrow-nanoarrow-0.9.0.tar.gz',
                       'utf8proc-2.10.0.tar.gz', 'nlohmann-json-3.11.3.tar.xz',
@@ -214,9 +215,11 @@ def main(argv=None):
                 shutil.rmtree(staging)
     if not args.no_prepare:
         import importlib.util
-        spec = importlib.util.spec_from_file_location('iceberg_gc_patch', ROOT / 'services/catalog/iceberg_gc_patch.py')
-        patch = importlib.util.module_from_spec(spec); spec.loader.exec_module(patch)
-        patch.apply(source)
+        for name in ('iceberg_gc_patch', 'iceberg_partition_patch'):
+            spec = importlib.util.spec_from_file_location(name, ROOT / 'services/catalog' / (name + '.py'))
+            patch = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(patch)
+            patch.apply(source)
         receipt_dir.mkdir(exist_ok=True)
         write_receipt(ROOT, receipt_dir, DEPENDENCY_SOURCES,
                       outputs)

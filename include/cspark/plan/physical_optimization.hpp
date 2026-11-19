@@ -6,6 +6,14 @@
 
 namespace cspark::physical {
 class PhysicalPlan;
+// Query-local native estimates, in postorder. Rows and projected column counts
+// describe the existing bounded Join-order heuristic; they are not byte sizes.
+struct JoinOrderOperation {
+    bool keyed = false;
+    long double left_rows = 0, right_rows = 0, output_rows = 0;
+    size_t left_columns = 0, right_columns = 0, output_columns = 0;
+};
+using JoinOrderStatistics = std::vector<JoinOrderOperation>;
 // Compiler evidence is deliberately separate from optional policy. A selected
 // candidate never authorizes a different source, expression or comparison.
 struct RuntimeFilterCandidate {

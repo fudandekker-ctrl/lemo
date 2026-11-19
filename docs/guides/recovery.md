@@ -6,7 +6,7 @@
 
 `resume-query`、`resume-table-handoff`、`resume-remote-handoff`、`recover-publication` 和 `commit-recovered-insert` 已撤下；旧目录、计划和诊断日志不能授权继续执行。没有旧恢复兼容模式。历史恢复工作项只记录当时实现，不代表当前支持能力。
 
-旧 Iceberg 日志命令 `resume-write`、`reclaim-local`、`reclaim-s3` 也已退役；不会自动读取、迁移或删除旧日志和数据。仅持久 Catalog 状态不能授权恢复旧 SQL；保留的 `reclaim-s3-request` 是明确放弃请求后的受控对象回收，适用边界见[文件发布参考](../reference/iceberg-writing.md#未生成操作日志时显式放弃)。
+旧 Iceberg 日志命令 `resume-write`、`reclaim-local`、`reclaim-s3` 也已退役；不会自动读取、迁移或删除旧日志和数据。仅持久 Catalog 状态不能授权恢复旧 SQL；保留的 `reclaim-s3-request` 是明确放弃请求后的受控对象回收，适用边界见[文件发布参考](../reference/file-publication.md#未生成操作日志时显式放弃)。
 
 表格式的原生提交、原子发布及持久数据契约另见对应表指南，不与查询进程恢复混为一体。当前状态和验证范围见[master 设计](../design/master.md)与[内存执行态记录](../work-items/query-state-memory-only-20261028.md)。
 

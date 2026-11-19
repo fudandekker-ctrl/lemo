@@ -49,6 +49,18 @@ def plan(root, options, site_dependencies=Path('/deps'), grpc_archives=Path('/gr
         else:
             errors.append(f'DuckDB: configured installation failed verification at {duckdb_root}')
             dependencies['DuckDB'] = 'unavailable'
+    elif options.get('duckdb_cache') and not options['diagnostics']:
+        from duckdb_package import identity, lookup, source_compatible
+        cached = lookup(root, options['duckdb_cache'])
+        arguments += ['--duckdb-dependency-cache', options['duckdb_cache']]
+        if cached:
+            dependencies['DuckDB'] = f'reuse shared package {cached}'
+        elif source_compatible(root, local_duckdb, identity(root)['toolchain']):
+            dependencies['DuckDB'] = f'publish verified workspace install {local_duckdb}'
+        elif source_compatible(root, site_dependencies / 'duckdb', identity(root)['toolchain']):
+            dependencies['DuckDB'] = f'publish verified site install {site_dependencies / "duckdb"}'
+        else:
+            dependencies['DuckDB'] = 'build from pinned archives'
     elif verify_duckdb(root, local_duckdb):
         dependencies['DuckDB'] = f'reuse {local_duckdb}'
     elif verify_duckdb(root, site_dependencies / 'duckdb'):

@@ -103,9 +103,9 @@ UT/IT/E2E 的目标责任及现有入口映射见[测试架构](README.md#测试
 
 DuckDB 先应用请求取消补丁，再应用 [异步写入顺序补丁](../../patches/duckdb/0003-async-write-submission-order.patch)。顺序补丁让受管写入按照取出顺序进入底层队列，避免顺序写入的 Shuffle 输出在同一批次内等待排在后面的数据。受管表 TEXT 分区的精确 Parquet 统计使用[按列统计补丁](../../patches/duckdb/0004-exact-string-partition-statistics.patch)。该内部选项复用 DuckDB 原有字符串统计和 Parquet footer，配置在未序列化的原生表写入回调。httpfs 仍应用原有请求取消补丁。
 
-内置远端准备沿用该入口，在自己的增量构建目录准备带补丁的 DuckDB；站点旧依赖目录只读用于 PG 与下载归档，不把其中旧官方 DuckDB 当作当前内核。构建容器允许访问固定源码下载地址，所有下载仍核对摘要；不会写入站点依赖目录。
+内置远端准备沿用该入口，按[共享依赖流程](#nightly-测试与显式归档)复用带补丁、工具链身份匹配的 DuckDB 安装，缺包时在自己的增量构建目录准备并发布；站点依赖目录保持只读，旧官方 DuckDB 不能作为当前内核。构建容器允许访问固定源码下载地址，所有下载仍核对摘要；不会写入站点依赖目录。
 
-补丁、准备脚本、库、头文件、源码归档和 `cancel-build.json` 纳入内容回执；旧官方二进制依赖不能作为取消适配的合格制品。可用 `--cache-from` 复制下载归档，但不会修改来源安装。后续复用核对字节与配方，不仅检查 `v2.0.0` 版本字符串。动态 Avro/Iceberg 仍使用固定签名扩展，兼容性以实际加载与扫描回归为准，不能外推到任意同版本扩展。
+补丁、准备脚本、库、头文件、源码归档和 `cancel-build.json` 纳入内容回执；后者记录完整工具链身份，工具链变化隔离可写 CMake 构建树，同工具链的补丁变化保留增量对象；旧官方二进制依赖不能作为取消适配的合格制品。可用 `--cache-from` 复制下载归档，但不会修改来源安装。后续复用核对字节与配方，不仅检查 `v2.0.0` 版本字符串。动态 Avro/Iceberg 仍使用固定签名扩展，兼容性以实际加载与扫描回归为准，不能外推到任意同版本扩展。
 
 `typed_execution` 的文件丢失注入显式使用 direct Shuffle 与磁盘输出（仅该测试的环境配置），保证删除真实非空分区后验证生产任务重算；不依赖Worker默认的内存输出布局，也不取消删除成功或重算断言。
 
@@ -405,7 +405,7 @@ nightly / 单轮 / trace / 准备均由 `nightly_resources.py` 动态申请远�
 
 ### 跨 Stage 多跳过滤对照
 
-选定 SQL trace 可使用 `--trace-runtime-filter on|off`，仅允许 `--tpcds-trace`。两组固定AQE off、保留生产Parquet和原有资源预算，配置写入本次 `nightly-config.json`，不污染标准nightly默认值。先 `--list`，核验匹配制品并 `--check-only` 后执行；新源码须先通过既有独立 `--nightly --prepare-only` 准备。比较同一制品的输出行数/字节、传播选择与实际扫描准备日志、SQL耗时及同文件oracle；未及时就绪的可选过滤不当作成功。该模式不是完整nightly，不自动归档。语义与等待边界见[多跳过滤](../design/distributed-execution.md#8-shuffle)。
+选定 SQL trace 可使用 `--trace-runtime-filter on|off`，仅允许 `--tpcds-trace`。两组固定AQE off、保留生产Parquet和原有资源预算，配置写入本次 `nightly-config.json`，不污染标准nightly默认值。先 `--list`，核验匹配制品并 `--check-only` 后执行；新源码须先通过既有独立 `--nightly --prepare-only` 准备。比较同一制品的输出行数/字节、传播选择与实际扫描准备日志、SQL耗时及同文件oracle；未及时就绪的可选过滤不当作成功。该模式不是完整nightly，不自动归档。语义与等待边界见[多跳过滤](../design/execution/shuffle.md#8-shuffle)。
 
 选定 SQL 的 Parquet 内部诊断可使用 `--duckdb-parquet-diagnostics`，制品准备、trace 预检及执行须保持一致；计时定义、固定源码补丁与嵌套关系见[性能计量](benchmarking.md#选配-parquet-内部计时制品)。普通库和诊断库独立保留，不替换共享依赖。两者均包含固定 DuckDB/httpfs 取消适配、异步写入顺序补丁及静态 httpfs。诊断库另叠加 Parquet 观测补丁，使用自己的已打补丁头文件和内容回执。
 
@@ -415,11 +415,16 @@ nightly / 单轮 / trace / 准备均由 `nightly_resources.py` 动态申请远�
 
 内置远端准备的站点可选 `grpc_prefix` 指向已有独立 gRPC 安装；准备容器只读挂载并交给 `prepare_dev.py --grpc-prefix` 做配方、工具链和实际文件校验，不匹配则拒绝，不能复用另一 checkout 的 build 目录。
 
-nightly 的显式准备在远端构建容器内先生成 `build-dependencies.json`，随后才启动 Scala 和 C++ 构建。DuckDB 优先复用显式 `duckdb_root`、当前构建工作区或站点 `dependencies/duckdb` 中核验通过的安装；gRPC 使用显式 `grpc_prefix` / `grpc_install`，否则核验工作区及站点 `dependencies/grpc`。启用 libhdfspp 时需要已验证的 gRPC 安装。匹配该 gRPC 的 SDK 可从 `hdfspp_root` 或当前工作区复用；需要构建 SDK 时，在工作区和只读 `hdfspp_archive_cache` 中核对固定 Hadoop、googletest 和 Boost 归档。没有安装可复用且固定归档缺失或摘要不符时，报告列出缺项并在编译前退出。显式指向的安装校验失败也会提前退出。正式构建仍由 `prepare_dev.py` 执行，`--check-only` 继续只检查执行环境和已登记制品。
-
 HDFS 选定 SQL trace 的 `object_source.environment` 未指定或留空 `CSPARK_HDFS_READ_BACKEND` 时默认使用 libhdfspp，需提供 `CSPARK_HDFS_RPC_ENDPOINT`；显式 `webhdfs` 保留兼容读取。远端准备对默认/显式原生 HDFS 来源或 HDFS 结果读取沿现有 `prepare_dev.py --with-hdfspp` 构建 SDK，普通本地/S3 来源不隐式增加该依赖。站点可选 `duckdb_root` / `hdfspp_root` 只读挂载，并交给既有来源回执核验；不复用其他 checkout 的 build。选定 trace 还可指定 `CSPARK_STORAGE_MODE` / `CSPARK_RESULT_ROOT` 固定结果介质；常规 nightly 默认不变。
 
-nightly 的显式准备在远端构建容器内先生成 `build-dependencies.json`，随后才启动 Scala 和 C++ 构建。DuckDB 优先复用显式 `duckdb_root`、当前构建工作区或站点 `dependencies/duckdb` 中核验通过的安装；gRPC 使用显式 `grpc_prefix` / `grpc_install`，否则核验工作区及站点 `dependencies/grpc`。启用 libhdfspp 时需要已验证的 gRPC 安装。匹配该 gRPC 的 SDK 可从 `hdfspp_root` 或当前工作区复用；需要构建 SDK 时，在工作区和只读 `hdfspp_archive_cache` 中核对固定 Hadoop、googletest 和 Boost 归档。没有安装可复用且固定归档缺失或摘要不符时，报告列出缺项并在编译前退出。显式指向的安装校验失败也会提前退出。正式构建仍由 `prepare_dev.py` 执行，`--check-only` 继续只检查执行环境和已登记制品。
+nightly 的显式准备在远端构建容器内先生成 `build-dependencies.json`，随后才启动 Scala 和 C++ 构建。DuckDB 显式 `duckdb_root` 保持严格只读校验；未指定且不是诊断构建时，使用远端 `remote_parent/cspark-duckdb-packages-v1` 共享不可变安装（容器内 `/duckdb-cache`，经 `--duckdb-dependency-cache` 传给准备入口）。身份包含固定补丁/准备脚本、平台、编译器实际内容与版本、SDK、构建环境和 CMake，不含 worktree 路径。命中时逐文件核对内容和权限；损坏包保留并拒绝复用。缺包时按身份加锁，优先从当前工作区或只读 `--cache-from` 的 `duckdb` 安装核验来源及完整工具链回执后制包（旧安装缺少工具链回执时不据当前环境补写身份），否则在当前工作区构建；复制后重新校验，封存只读权限并原子发布，失败不发布，同身份并发只发布一次。更换 worktree 可复用已发布包，不共享可写 build 或对象文件；补丁或工具链变化使用新身份，首次准备仍可能需要编译。诊断构建保持独立路径。准备报告的 `duckdb_package` 记录 key、路径、命中/发布状态及耗时。gRPC 使用显式 `grpc_prefix` / `grpc_install`，否则核验工作区及站点 `dependencies/grpc`。启用 libhdfspp 时需要已验证的 gRPC 安装。匹配该 gRPC 的 SDK 可从 `hdfspp_root` 或当前工作区复用；需要构建 SDK 时，在工作区和只读 `hdfspp_archive_cache` 中核对固定 Hadoop、googletest 和 Boost 归档。没有安装可复用且固定归档缺失或摘要不符时，报告列出缺项并在编译前退出。显式指向的安装校验失败也会提前退出。正式构建仍由 `prepare_dev.py` 执行，`--check-only` 继续只检查执行环境和已登记制品。
+
+默认站点启用 `compiler_cache: true`，构建镜像包含固定 ccache 4.10.2；自定义站点未指定或设为 `false` 时保留原行为。镜像配方为 `scripts/nightly/Dockerfile.ccache`：基于原固定工具链镜像，仅添加[官方二进制归档](https://github.com/ccache/ccache/releases/tag/v4.10.2)，安装脚本逐项核对归档及可执行文件 SHA-256，不升级编译器或系统包。制作镜像属于显式工具链准备：将官方 `ccache-4.10.2-linux-x86_64.tar.xz`、配方及同目录 `install_ccache.py` 放入独立 Docker build context，以 `docker build --network none -f <context>/Dockerfile.ccache <context>` 制作，核验编译器实际内容不变后在站点登记不可变 image ID；普通 nightly 不制作镜像或安装软件。
+
+启用时，准备容器挂载 `remote_parent/cspark-ccache-v1/<build-image-id>` 到 `/compiler-cache` 并设置 `CCACHE_DIR`，与 worktree 无关。各 worktree 的源码及构建在容器内仍统一为 `/work/source`，保持默认路径、编译器、参数和头文件校验，不设置 sloppiness、base_dir 或关闭 hash_dir，不改全局容量、不清缓存。`prepare_dev.py --compiler-cache ccache` 要求工具存在，主工程通过既有 launcher 使用；固定 DuckDB 上游 CMake 自动发现 PATH 中的 ccache。不同构建镜像使用独立缓存，首次准备仍可能冷编译；ccache 不缓存链接，也不保证任意改动均能命中。
+
+每次准备设置独立的 `/work/ccache-stats.log`；正常或构建失败后尽力收集原始日志及 `compiler-cache.json`，后者使用 ccache `--print-log-stats --format=json`，只统计本次准备，不重置或相减共享全局计数。统计采集失败单独记录，不覆盖原编译错误。路径校验与统计语义核对 ccache 4.10.2 的 `src/ccache/ccache.cpp`（工作目录哈希、`log_result_to_stats_log`）、`test/suites/basedir.bash` 与 `stats_log.bash`，沿用上游缓存键与并发存储，不实现第二套对象缓存；未运行上游全套测试。`python3 scripts/run_tests.py --tests compiler_cache_remote --list` 后以相同选择执行，使用资源登记、独立临时容器和微小编译夹具验证跨 worktree/容器命中、对象一致及头文件/编译参数变化失效，不运行引擎或 SQL，不证明 nightly 总耗时收益。此检查只显式选择时访问远端。
+
 
 性能独占站点若依赖长期存储服务，可用 `service_containers` 将精确容器名映射为 `{"id": "完整64位DockerID", "role": "hdfs"}`；另仅允许 `idle-tool` 角色，其容器命令及进程列表必须都是单个 `sleep infinity`。存储角色只接受 NameNode/DataNode/JournalNode 命令。已有停止容器可逐 ID 声明 `inactive`，仅当状态为 exited、非 Running 且 PID 为 0 时成立；若重新启动则拒绝，保留原容器和现场，不删除他人的历史实例。资源申请与每次容器创建前重新核验 ID/运行状态/角色，身份变化、工具中出现工作进程或 Docker 无法确认时拒绝例外，不按名称前缀豁免、不停止容器、不忽略已有资源租约。例外记录进入资源报告；CPU/内存仍需为常驻服务留余量。此配置不能阻止不遵循资源协议的进程在最后一次核验后启动；共享 HDFS 的其他存储负载也仍可能影响测量。
 

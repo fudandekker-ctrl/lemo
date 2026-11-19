@@ -62,11 +62,24 @@ def site_config(path=None):
             raise ValueError('service exemption requires exact container identity and role')
     if len(set(site['ports'].values())) != len(site['ports']) or any(type(p)!=int or not 1024<p<65536 for p in site['ports'].values()):
         raise ValueError('ports must be distinct unprivileged ports')
+    if type(site.get('compiler_cache', False)) is not bool:
+        raise ValueError('compiler_cache must be a boolean')
     resources = site['resources']
     for cpus in [resources['control_cpus'],resources['spark_worker_cpus'],*resources['worker_cpus']]:
         if not cpu_list(cpus):
             raise ValueError('CPU lists required')
     return site
+
+
+def compiler_cache_settings(site):
+    if not site.get('compiler_cache', False):
+        return None
+    # All worktrees use /work/source inside containers. Keep ccache's normal
+    # path/compiler/header checks, sharing only its own managed result store.
+    root = site['remote_parent'] + '/cspark-ccache-v1/' + site['images']['build'].split(':')[1]
+    return {'root': root, 'mount': (root, '/compiler-cache', False),
+            'environment': {'CCACHE_DIR': '/compiler-cache',
+                            'CCACHE_STATSLOG': '/work/ccache-stats.log'}}
 
 
 class Remote:
@@ -418,6 +431,24 @@ class Deployment:
                 raise RuntimeError(str(error) + '\nDiagnostic collection failed: ' + str(collection_error)) from error
         log.write_text(result)
 
+    def collect_compiler_cache(self, build):
+        settings = compiler_cache_settings(self.site)
+        if settings is None:
+            return
+        report = {'root': settings['root'], 'image': self.site['images']['build'],
+                  'scope': 'this preparation; per-run CCACHE_STATSLOG',
+                  'version': getattr(self, 'compiler_cache_version', None)}
+        try:
+            report['statistics'] = json.loads(self.docker(
+                'exec', build, 'ccache', '--print-log-stats', '--format=json'))
+            self.remote.download(self.base + '/ccache-stats.log', self.directory / 'ccache-stats.log')
+        except Exception as error:
+            report['collection_error'] = str(error)
+        try:
+            write(self.directory / 'compiler-cache.json', report)
+        except OSError as error:
+            print('Could not save compiler cache diagnostics: ' + str(error), flush=True)
+
     def prepare(self,root,config,build_jobs,facts):
         base=self.base
         self.remote.run(['mkdir',base])  # refuse collisions, including stale directories
@@ -454,15 +485,22 @@ class Deployment:
         ]).splitlines())
         # Check all configured inputs in the container even if a host bind source
         # is absent. Docker would otherwise stop at the first missing mount.
-        mounts = [(base,'/work',False), (base,'/snapshot',True),
+        duckdb_cache = self.site['remote_parent'] + '/cspark-duckdb-packages-v1'
+        self.remote.run(['mkdir', '-p', duckdb_cache])
+        mounts = [(duckdb_cache, '/duckdb-cache', False), (base,'/work',False), (base,'/snapshot',True),
                   (workspace+'/source','/work/source',False), (workspace,'/build-cache',False),
                   (self.site['pg_archive'],'/pg-source.tar.bz2',True), (self.site['spark'],'/spark',True)]
+        cache_settings = compiler_cache_settings(self.site)
+        if cache_settings:
+            self.remote.run(['mkdir', '-p', cache_settings['root']])
+            mounts.append(cache_settings['mount'])
         mounts += [mount for mount in configured if mount[0] in available]
         if self.site.get('hdfs_writer_git_bundle'):
             mounts.append((self.site['hdfs_writer_git_bundle'], '/hdfs-native.bundle', True))
         r=self.site['resources']
         build=self.launch('build',self.site['images']['build'],['sleep','infinity'],r['control_cpus'],
-                          self.site['build_memory'],mounts+java_mounts(self.site),network='host')
+                          self.site['build_memory'],mounts+java_mounts(self.site),
+                          env=cache_settings['environment'] if cache_settings else None, network='host')
         self.docker('exec',build,'python3','-c',sync_script,'/snapshot','/build-cache',timeout=300)
         self.docker('exec','-w','/work/source',build,'sh','-c',
                     'git init -q && git fetch -q /work/source.bundle HEAD && git reset --mixed -q FETCH_HEAD',timeout=300)
@@ -484,6 +522,7 @@ class Deployment:
             'with_hdfspp': bool(self.site.get('hdfspp_root') or self.site.get('hdfs_dataset')
                                 or backend == 'libhdfspp' or (not backend and hdfs_read)),
             'diagnostics': bool(config.get('duckdb_parquet_diagnostics')),
+            'duckdb_cache': '/duckdb-cache',
         }
         if getattr(self, 'progress', None):
             self.progress.update('检查构建依赖及固定归档；尚未启动编译')
@@ -502,6 +541,11 @@ class Deployment:
         if getattr(self, 'progress', None):
             self.progress.update('依赖已核验，开始显式构建与打包；不执行 SQL')
         command += dependency_plan['arguments']
+        if cache_settings:
+            command += ['--compiler-cache', 'ccache']
+            self.compiler_cache_version = self.docker('exec', build, 'ccache', '--version').strip()
+            self.docker('exec', build, 'python3', '-c',
+                        'from pathlib import Path; Path("/work/ccache-stats.log").touch(exist_ok=False)')
         if environment.get('CSPARK_HDFS_RESULT_WRITE') == 'native':
             command += ['--with-hdfs-writer']
         if self.site.get('hdfs_writer_git_bundle'):
@@ -511,7 +555,10 @@ class Deployment:
                                     '-usejavacp','-d','/work/classes','/work/source/scripts/nightly/FullRunner.scala',timeout=300)
         (self.directory/'spark-compile.log').write_text(compiler_output)
         self.docker('exec',build,'/java/bin/jar','cf','/work/full-runner.jar','-C','/work/classes','.')
-        self.build_step(build, [*command, '--phase'], 'all')
+        try:
+            self.build_step(build, [*command, '--phase'], 'all')
+        finally:
+            self.collect_compiler_cache(build)
 
         # Compare remote snapshot identity with the sending checkout before packaging.
         receipt=json.loads(self.docker('exec',build,'cat','/work/source/build/test-runner/test-runner.json'))

@@ -1,3 +1,5 @@
+#include "cspark/common/floating_point.hpp"
+#include <duckdb/common/types/timestamp.hpp>
 #include "task_computation.hpp"
 #include "cspark/common/query_trace.h"
 #include "cspark/common/async_log.hpp"
@@ -43,8 +45,8 @@ namespace {
 // The terminal output port has a variable file set. Its file ordinal is not an
 // Iceberg partition value. Partition values come from the validated Parquet.
 class IdentityTableWriter {
-    using BatchKey = std::variant<std::monostate, int64_t, duckdb::hugeint_t, std::string_view>;
-    using Key = std::variant<std::monostate, int64_t, duckdb::hugeint_t, std::string>;
+    using BatchKey = std::variant<std::monostate, int64_t, uint64_t, duckdb::hugeint_t, std::string_view>;
+    using Key = std::variant<std::monostate, int64_t, uint64_t, duckdb::hugeint_t, std::string>;
     struct Active {
         uint32_t index;
         std::unique_ptr<ParquetOutputWriter> writer;
@@ -94,7 +96,25 @@ public:
                     default:
                         throw std::invalid_argument("invalid DECIMAL partition vector");
                     }
-                } else if (partition_type_ == TypeKind::Varchar) {
+                } else if (partition_type_ == TypeKind::Time) {
+                    const auto time = duckdb::UnifiedVectorFormat::GetData<duckdb::dtime_t>(vector)[index].value;
+                    if (time < 0 || time >= 86400000000LL)
+                        throw std::invalid_argument("Iceberg TIME requires a value within [00:00,24:00)");
+                    key = time;
+                } else if (partition_type_ == TypeKind::Uuid) {
+                    key = duckdb::UnifiedVectorFormat::GetData<duckdb::hugeint_t>(vector)[index];
+                } else if (partition_type_ == TypeKind::Float) {
+                    key = uint64_t(iceberg_float_bits(duckdb::UnifiedVectorFormat::GetData<float>(vector)[index]));
+                } else if (partition_type_ == TypeKind::Double) {
+                    key = iceberg_float_bits(duckdb::UnifiedVectorFormat::GetData<double>(vector)[index]);
+                } else if (partition_type_ == TypeKind::Timestamp || partition_type_ == TypeKind::TimestampTz) {
+                    const auto micros = partition_type_ == TypeKind::Timestamp
+                        ? duckdb::UnifiedVectorFormat::GetData<duckdb::timestamp_t>(vector)[index].value
+                        : duckdb::UnifiedVectorFormat::GetData<duckdb::timestamp_tz_t>(vector)[index].value;
+                    if (!duckdb::timestamp_t(micros).IsFinite())
+                        throw std::invalid_argument("Iceberg timestamp partition requires a finite timestamp");
+                    key = micros;
+                } else if (partition_type_ == TypeKind::Varchar || partition_type_ == TypeKind::Blob) {
                     const auto &text = duckdb::UnifiedVectorFormat::GetData<duckdb::string_t>(vector)[index];
                     key = std::string_view(text.GetData(), text.GetSize());
                 } else {
@@ -136,7 +156,9 @@ private:
         if(next_==10000)throw std::invalid_argument("partitioned table Task exceeds its file limit");
         if(active_.size()==16)close(active_.begin());
         const auto index=next_++;
-        const auto exact_column = partition_type_ == TypeKind::Varchar ? std::optional<size_t>(column_) : std::nullopt;
+        const bool exact_statistics = partition_type_ == TypeKind::Varchar || partition_type_ == TypeKind::Blob ||
+            partition_type_ == TypeKind::Float || partition_type_ == TypeKind::Double;
+        const auto exact_column = exact_statistics ? std::optional<size_t>(column_) : std::nullopt;
         auto writer=std::make_unique<ParquetOutputWriter>(executor_,table_.schema,
             std::vector<fs::path>{temporary_/output_file_name(table_.port,index)},std::nullopt,true,false,
             PartitionWriteMode::Immediate,std::vector<size_t>{},std::nullopt,false,nullptr,false,exact_column);

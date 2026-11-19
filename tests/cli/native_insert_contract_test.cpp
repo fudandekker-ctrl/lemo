@@ -1,5 +1,5 @@
 #include "cspark/master/planning.hpp"
-#include "cspark/cli/sql_execution.hpp"
+#include "cspark/cli/query_planning.hpp"
 #include "cspark/native_planning/query.hpp"
 #include <filesystem>
 #include <functional>
@@ -47,7 +47,7 @@ int main() {
         auto registered = direct;
         registered.stages.back().table_output->upload_registry = "127.0.0.1:7001";
         const auto registered_wire = encode_plan(registered, "registered-insert");
-        check(registered_wire.rfind("CSPARK_EXECUTION_PLAN 22\n", 0) == 0,
+        check(registered_wire.rfind("CSPARK_EXECUTION_PLAN 25\n", 0) == 0,
               "single-file registered output lost saved-plan version");
         auto restored = decode_plan(registered_wire, "registered-insert");
         const auto &restored_stage = restored.stages.back();

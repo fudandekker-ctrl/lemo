@@ -261,11 +261,18 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
                         require(port.kind == PartitionReadKind::Narrow && port.inputs.size() == 1,
                             "execution region crosses a materialized dependency");
                         const auto &parent = *records.at(first->stage_id);
-                        const auto found = std::find_if(parent.partitions.begin(), parent.partitions.end(),
-                            [&](const auto &value) { return value.id == first->task_id; });
-                        require(found != parent.partitions.end(), "execution region parent task missing");
-                        logical_partition = found->partition_id.value_or(found->id);
-                        binding.node = self(self, parent.id, *found);
+                        const auto task_id = first->task_id;
+                        const ComputationPartition *parent_partition;
+                        if (task_id < parent.partitions.size() && parent.partitions[task_id].id == task_id) {
+                            parent_partition = &parent.partitions[task_id];
+                        } else {
+                            const auto found = std::find_if(parent.partitions.begin(), parent.partitions.end(),
+                                [&](const auto &value) { return value.id == task_id; });
+                            require(found != parent.partitions.end(), "execution region parent task missing");
+                            parent_partition = &*found;
+                        }
+                        logical_partition = parent_partition->partition_id.value_or(parent_partition->id);
+                        binding.node = self(self, parent.id, *parent_partition);
                     } else {
                         binding.external = static_cast<uint32_t>(source_references.size() + 1);
                         const auto source = std::find_if(node.fragment->sources.begin(), node.fragment->sources.end(),

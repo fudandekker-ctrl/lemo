@@ -21,7 +21,7 @@ RECIPES = ['scripts/bootstrap_iceberg.py',
            'scripts/bootstrap_provenance.py', 'cmake/metadata-dependencies',
            'cmake/MetadataDependencies.cmake', 'cmake/MetadataToolchain.cmake',
            'services/catalog/arrow-package', 'services/catalog/arrow-wheels.json',
-           'services/catalog/iceberg_gc_patch.py']
+           'services/catalog/iceberg_gc_patch.py', 'services/catalog/iceberg_partition_patch.py']
 
 
 def identity(environment):
@@ -30,7 +30,7 @@ def identity(environment):
     base['compilers']['CXX'] = [compiler, build_cache.sha(compiler),
                               subprocess.check_output([compiler, '--version'], text=True)]
     return {'format': 1, 'toolchain': base, 'cxx_standard': 23,
-            'iceberg': [REVISION, SHA256, fingerprint(environment.root, ['services/catalog/iceberg_gc_patch.py'])], 'arrow': pinned_wheel(environment.root),
+            'iceberg': [REVISION, SHA256, fingerprint(environment.root, ['services/catalog/iceberg_gc_patch.py', 'services/catalog/iceberg_partition_patch.py'])], 'arrow': pinned_wheel(environment.root),
             'recipe_sha256': fingerprint(environment.root, RECIPES),
             'build_recipe_sha256': hashlib.sha256(inspect.getsource(make_kit).encode()).hexdigest()}
 

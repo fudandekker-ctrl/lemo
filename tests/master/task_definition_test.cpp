@@ -24,7 +24,7 @@
 #include "cspark/master/query_service.hpp"
 #include "cspark/worker/registration.hpp"
 #include "cspark/client/cluster.hpp"
-#include "cspark/cli/sql_execution.hpp"
+#include "cspark/cli/query_planning.hpp"
 #include "cspark/common/async_log.hpp"
 #include <sstream>
 #include "cspark/master/registry.hpp"

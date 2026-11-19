@@ -1,3 +1,4 @@
+#include "cspark/common/floating_point.hpp"
 #include "cspark/transport/server.hpp"
 #include "cspark/transport/grpc.hpp"
 #include "../../catalog/metadata_wire.hpp"
@@ -44,6 +45,7 @@
 #include <iceberg/util/macros.h>
 #include <iceberg/util/partition_value_util.h>
 #include <iceberg/util/task_group.h>
+#include <arrow/util/key_value_metadata.h>
 #include <arrow/util/thread_pool.h>
 #include <map>
 #include <parquet/file_reader.h>
@@ -210,6 +212,20 @@ std::shared_ptr<ice::PrimitiveType> ice_type(const DataType &t) {
         return ice::string();
     case TypeKind::Date:
         return ice::date();
+    case TypeKind::Float:
+        return ice::float32();
+    case TypeKind::Double:
+        return ice::float64();
+    case TypeKind::Blob:
+        return ice::binary();
+    case TypeKind::Timestamp:
+        return ice::timestamp();
+    case TypeKind::TimestampTz:
+        return ice::timestamp_tz();
+    case TypeKind::Time:
+        return ice::time();
+    case TypeKind::Uuid:
+        return ice::uuid();
     case TypeKind::Decimal:
         return ice::decimal(t.precision, t.scale);
     default:
@@ -489,7 +505,9 @@ std::optional<int64_t> file_partition_value(const ice::DataFile &file) {
 }
 bool identity_partition_type(TypeKind kind) {
     return kind == TypeKind::BigInt || kind == TypeKind::Integer || kind == TypeKind::Date ||
-        kind == TypeKind::Varchar || kind == TypeKind::Boolean || kind == TypeKind::Decimal;
+        kind == TypeKind::Varchar || kind == TypeKind::Boolean || kind == TypeKind::Decimal ||
+        kind == TypeKind::Timestamp || kind == TypeKind::TimestampTz || kind == TypeKind::Blob ||
+        kind == TypeKind::Float || kind == TypeKind::Double || kind == TypeKind::Time || kind == TypeKind::Uuid;
 }
 bool rewrite_partition_matches(const ice::DataFile &file, const ice::PartitionSpec &spec,
     const std::optional<int64_t> &partition) {
@@ -550,6 +568,22 @@ std::pair<ice::int128_t, ice::int128_t> decimal_bounds(const ::parquet::Statisti
     default:
         throw MetadataError(MetadataErrorCode::Validation, "invalid DECIMAL partition statistics type");
     }
+}
+template <class T>
+ice::Literal float_partition_value(const ::parquet::ColumnChunkMetaData &chunk) {
+    const auto &metadata = chunk.key_value_metadata();
+    const auto result = metadata ? metadata->Get("cspark.identity.float_bits")
+                                 : arrow::Result<std::string>(arrow::Status::Invalid("missing column metadata"));
+    require(result.ok(), "floating-point partition row group lacks exact identity statistics");
+    const auto &encoded = *result;
+    FloatBits<T> bits = 0;
+    const auto parsed = std::from_chars(encoded.data(), encoded.data() + encoded.size(), bits);
+    require(parsed.ec == std::errc{} && parsed.ptr == encoded.data() + encoded.size(),
+            "invalid floating-point partition statistics");
+    const auto value = float_from_bits<T>(bits);
+    require(iceberg_float_bits(value) == bits, "non-canonical floating-point partition statistics");
+    if constexpr (std::is_same_v<T, float>) return ice::Literal::Float(value);
+    else return ice::Literal::Double(value);
 }
 std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, const MetadataFile &f,
                                                 const Schema &schema, const ice::PartitionSpec &spec,
@@ -627,6 +661,33 @@ std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, const Meta
         case TypeKind::Varchar:
             type = col->physical_type() == ::parquet::Type::BYTE_ARRAY && logical && logical->is_string();
             break;
+        case TypeKind::Blob:
+            type = col->physical_type() == ::parquet::Type::BYTE_ARRAY && (!logical || logical->is_none());
+            break;
+        case TypeKind::Time:
+            if (col->physical_type() == ::parquet::Type::INT64 && logical && logical->is_time()) {
+                const auto &time = static_cast<const ::parquet::TimeLogicalType &>(*logical);
+                type = time.time_unit() == ::parquet::LogicalType::TimeUnit::MICROS && !time.is_adjusted_to_utc();
+            }
+            break;
+        case TypeKind::Uuid:
+            type = col->physical_type() == ::parquet::Type::FIXED_LEN_BYTE_ARRAY && col->type_length() == 16 &&
+                logical && logical->is_UUID();
+            break;
+        case TypeKind::Float:
+            type = col->physical_type() == ::parquet::Type::FLOAT && (!logical || logical->is_none());
+            break;
+        case TypeKind::Double:
+            type = col->physical_type() == ::parquet::Type::DOUBLE && (!logical || logical->is_none());
+            break;
+        case TypeKind::Timestamp:
+        case TypeKind::TimestampTz:
+            if (col->physical_type() == ::parquet::Type::INT64 && logical && logical->is_timestamp()) {
+                const auto &timestamp = static_cast<const ::parquet::TimestampLogicalType &>(*logical);
+                type = timestamp.time_unit() == ::parquet::LogicalType::TimeUnit::MICROS &&
+                    timestamp.is_adjusted_to_utc() == (field.type.kind == TypeKind::TimestampTz);
+            }
+            break;
         case TypeKind::Decimal:
             if (logical && logical->is_decimal()) {
                 const auto &decimal = static_cast<const ::parquet::DecimalLogicalType &>(*logical);
@@ -645,18 +706,30 @@ std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, const Meta
         int64_t nulls = 0, values = 0, size = 0;
         bool known = true;
         const bool date_partition = partition_id == field.id && field.type.kind == TypeKind::Date;
+        const bool uuid_partition = partition_id == field.id && field.type.kind == TypeKind::Uuid;
+        const bool time_column = field.type.kind == TypeKind::Time;
         const bool int32_partition = partition_id == field.id && field.type.kind == TypeKind::Integer;
-        const bool text_partition = partition_id == field.id && field.type.kind == TypeKind::Varchar;
-        std::optional<std::string> text_value;
+        const bool bytes_partition = partition_id == field.id &&
+            (field.type.kind == TypeKind::Varchar || field.type.kind == TypeKind::Blob || uuid_partition);
+        const bool timestamp_partition = partition_id == field.id &&
+            (field.type.kind == TypeKind::Timestamp || field.type.kind == TypeKind::TimestampTz);
+        const bool float_partition = partition_id == field.id &&
+            (field.type.kind == TypeKind::Float || field.type.kind == TypeKind::Double);
+        std::optional<std::string> bytes_value;
+        std::optional<ice::Literal> float_value;
         const bool boolean_partition = partition_id == field.id && field.type.kind == TypeKind::Boolean;
         const bool decimal_partition = partition_id == field.id && field.type.kind == TypeKind::Decimal;
         bool complete_bounds = field.type.kind == TypeKind::BigInt || date_partition || int32_partition ||
-            boolean_partition || decimal_partition;
+            boolean_partition || decimal_partition || timestamp_partition || time_column;
         const auto literal = [&](ice::int128_t value) {
             if (date_partition) return ice::Literal::Date(static_cast<int32_t>(value));
             if (int32_partition) return ice::Literal::Int(static_cast<int32_t>(value));
+            if (time_column) return ice::Literal::Time(static_cast<int64_t>(value));
             if (boolean_partition) return ice::Literal::Boolean(value != 0);
             if (decimal_partition) return ice::Literal::Decimal(value, field.type.precision, field.type.scale);
+            if (timestamp_partition) return field.type.kind == TypeKind::Timestamp
+                ? ice::Literal::Timestamp(static_cast<int64_t>(value))
+                : ice::Literal::TimestampTz(static_cast<int64_t>(value));
             return ice::Literal::Long(static_cast<int64_t>(value));
         };
         std::optional<ice::int128_t> lower, upper;
@@ -679,18 +752,34 @@ std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, const Meta
             if (row_group->num_rows() == 0 ||
                 (stats && stats->HasNullCount() && stats->null_count() == row_group->num_rows()))
                 continue;
-            if (text_partition) {
+            if (float_partition) {
+                auto value = field.type.kind == TypeKind::Float
+                    ? float_partition_value<float>(*chunk) : float_partition_value<double>(*chunk);
+                require(!float_value || *float_value == value, "partition file must contain one floating-point identity value");
+                float_value = std::move(value);
+                continue;
+            }
+            if (bytes_partition) {
                 require(stats && stats->HasMinMax() && stats->is_min_value_exact().value_or(false) &&
                         stats->is_max_value_exact().value_or(false),
-                        "TEXT partition file lacks exact Parquet bounds");
+                        "byte partition file lacks exact Parquet bounds");
+                if (uuid_partition) {
+                    const auto &bounds = static_cast<const ::parquet::FLBAStatistics &>(*stats);
+                    const std::string minimum(reinterpret_cast<const char *>(bounds.min().ptr), 16);
+                    const std::string maximum(reinterpret_cast<const char *>(bounds.max().ptr), 16);
+                    require(minimum == maximum && (!bytes_value || *bytes_value == minimum),
+                            "partition file must contain one UUID identity value");
+                    bytes_value = minimum;
+                    continue;
+                }
                 const auto &bounds = static_cast<const ::parquet::ByteArrayStatistics &>(*stats);
                 const auto bytes = [](const ::parquet::ByteArray &v) {
                     return v.len ? std::string_view(reinterpret_cast<const char *>(v.ptr), v.len) : std::string_view{};
                 };
                 const auto minimum = bytes(bounds.min());
-                require(minimum == bytes(bounds.max()) && (!text_value || *text_value == minimum),
-                        "partition file must contain one TEXT identity value");
-                if (!text_value) text_value.emplace(minimum);
+                require(minimum == bytes(bounds.max()) && (!bytes_value || *bytes_value == minimum),
+                        "partition file must contain one byte sequence");
+                if (!bytes_value) bytes_value.emplace(minimum);
                 continue;
             }
             if (!complete_bounds)
@@ -718,6 +807,8 @@ std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, const Meta
                 min_value = integer.min();
                 max_value = integer.max();
             }
+            if (time_column)
+                require(min_value >= 0 && max_value < 86400000000LL, "Iceberg TIME requires a value within [00:00,24:00)");
             if (min_value > max_value) {
                 complete_bounds = false;
                 continue;
@@ -727,18 +818,34 @@ std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, const Meta
         }
         require(field.nullable || (known && nulls == 0),
                 "required target contains NULL or lacks null evidence");
+        if (time_column && (nulls != md->num_rows() || !known))
+            require(complete_bounds && lower && upper, "TIME column lacks valid range statistics");
         if (partition_id && field.id == partition_id) {
             require(known, "partition file lacks NULL evidence");
             if (nulls == md->num_rows()) {
                 file->partition.AddValue(ice::Literal::Null(ice_type(field.type)));
-            } else if (text_partition) {
-                require(nulls == 0 && text_value.has_value(), "partition file must contain one TEXT identity value");
-                file->partition.AddValue(ice::Literal::String(std::move(*text_value)));
+            } else if (bytes_partition) {
+                require(nulls == 0 && bytes_value.has_value(), "partition file must contain one byte sequence");
+                if (uuid_partition) {
+                    const auto bytes = std::span<const uint8_t>(
+                        reinterpret_cast<const uint8_t *>(bytes_value->data()), bytes_value->size());
+                    file->partition.AddValue(ice::Literal::UUID(take(ice::Uuid::FromBytes(bytes))));
+                } else {
+                    file->partition.AddValue(field.type.kind == TypeKind::Blob
+                        ? ice::Literal::Binary(std::vector<uint8_t>(bytes_value->begin(), bytes_value->end()))
+                        : ice::Literal::String(std::move(*bytes_value)));
+                }
+            } else if (float_partition) {
+                require(nulls == 0 && float_value.has_value(), "partition file must contain one floating-point identity value");
+                file->nan_value_counts[field.id] = float_value->IsNaN() ? md->num_rows() : 0;
+                file->partition.AddValue(std::move(*float_value));
             } else {
                 require(nulls == 0 && complete_bounds && lower && upper && *lower == *upper,
                         "partition file must contain one identity value");
                 require(!date_partition || (*lower > -INT32_MAX && *upper < INT32_MAX),
                         "DATE partition requires a finite date");
+                require(!timestamp_partition || (*lower > -INT64_MAX && *upper < INT64_MAX),
+                        "Iceberg timestamp partition requires a finite timestamp");
                 file->partition.AddValue(literal(*lower));
             }
         }

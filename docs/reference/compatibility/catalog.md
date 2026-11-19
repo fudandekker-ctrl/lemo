@@ -1,10 +1,12 @@
-# Catalog 持久化核心
+# 旧格式 Catalog 持久化接口
 
-> 本文描述现有接口、协议或对应交付范围；目标服务与模块职责以[架构与模块边界](../design/README.md)为准，不据本文旧实现另定架构。
+<a id="catalog-持久化核心"></a>
+
+本页维护旧自有格式的 `CatalogStore` 接口及持久回执，不作为标准 Iceberg 内表的服务接口。正常目录与事务接口见[元信息服务](../metadata-service.md)，格式及恢复归[兼容事务设计](../../design/compatibility/internal-tables.md)。
 
 ## 当前接口
 
-`include/cspark/catalog/catalog.hpp` 与 `src/catalog/catalog.cpp` 提供独立服务的持久化后端 `CatalogStore`，现已接入独立 TCP 服务与 C++ 客户端，SQL CLI 已通过扫描适配器接入，参见 scan-planning.md。数据库路径必须为绝对路径，父目录由调用者创建；SQLite 数据库置于本地磁盘，持久表数据仍放第三方存储。
+`include/cspark/catalog/catalog.hpp` 与 `src/catalog/catalog.cpp` 提供独立服务的持久化后端 `CatalogStore`，现已接入独立 TCP 服务与 C++ 客户端，SQL CLI 已通过扫描适配器接入，参见[扫描适配](../scan-planning.md)。数据库路径必须为绝对路径，父目录由调用者创建；SQLite 数据库置于本地磁盘，持久表数据仍放第三方存储。
 
 - `commit(request)`：`expected_revision=0` 创建表；后续提交必须匹配当前表身份和修订号。返回新版本快照。
 - `load(name)`：在一个读事务内取得当前元信息 URI 和对应 Schema。
@@ -42,7 +44,7 @@ mkdir -p runs/catalog
 
 这是可信网络内部协议，不是 Iceberg REST Catalog，也未提供认证/TLS。当前服务接受元信息指针提交，仍要求未来 TableFormat 层验证对象与 Schema；尚不能发布为面向不可信客户端的通用写入接口。
 
-`catalog_service` 测试通过公开 CLI 启动独立进程，验证远程创建、幂等、冲突类型、固定旧版本、畸形消息拒绝，并在已完成提交后 SIGKILL/重启，检查提交记录与旧请求重放。该测试不覆盖事务中途崩溃或丢失提交响应。固定制品的网络与目录验证范围见[工作项索引](../work-items/README.md)。
+`catalog_service` 测试通过公开 CLI 启动独立进程，验证远程创建、幂等、冲突类型、固定旧版本、畸形消息拒绝，并在已完成提交后 SIGKILL/重启，检查提交记录与旧请求重放。该测试不覆盖事务中途崩溃或丢失提交响应。固定制品的网络与目录验证范围见[工作项索引](../../work-items/README.md)。
 
 ## Durable write intent
 
@@ -230,11 +232,11 @@ previous/next 必须保持 request ID、table ID、名称及完整 Schema，预�
 
 该接口只提供参数切换，是否允许刷新和新快照内容由格式事务层验证；现有外部适配不调用它。原 `begin_write` 仍拒绝改变 payload。gRPC ABORTED 映射为 `CatalogRevisionConflict`（继承 CatalogConflict），仅表示 begin/commit 的 head CAS 不匹配；其他冲突保留 conflict。未知/网络/存储错误不能触发自动追加刷新。
 
-事务重试及失败边界见[内部事务设计](../design/internal-transactions.md)；验证当前制品须按[测试规则](../testing/README.md)选择实际场景。
+事务重试及失败边界见[内部事务设计](../../design/compatibility/internal-tables.md)；验证当前制品须按[测试规则](../../testing/README.md)选择实际场景。
 
 ## 两层引用索引（T05）
 
-完整状态与兼容约束见[内部事务设计](../design/internal-transactions.md#catalog-两层引用索引t05)。新增不可变 `reference_groups` / `reference_group_members`，操作与快照使用 `write_reference_groups` / `snapshot_reference_groups` 关联；旧平铺表保留。Catalog 不解析 manifest，可信 transaction 负责对象内容及成员关系验证。
+完整状态与兼容约束见[内部事务设计](../../design/compatibility/internal-tables.md#catalog-两层引用索引t05)。新增不可变 `reference_groups` / `reference_group_members`，操作与快照使用 `write_reference_groups` / `snapshot_reference_groups` 关联；旧平铺表保留。Catalog 不解析 manifest，可信 transaction 负责对象内容及成员关系验证。
 
 C++ Store/Client 接口及类型化 `Catalog` 方法：
 
@@ -250,7 +252,7 @@ C++ Store/Client 接口及类型化 `Catalog` 方法：
 
 原有 seal 仍绑定平铺集合。新版分层 seal 对已封存旧平铺事务，只接受完整闭包相同的恢复请求，并保留原行。查询仅使用 `reference_index` / `snapshot_reference_index`，不展开 group 成员；历史 backfill 仍按完整闭包比较并受 10000 项/1 MiB 上限保护，不能改写已有分层索引。commit、rebase、文件预留与回收围栏在现有 SQLite 事务中纳入 group 关联，回收不依赖调用方传入完整文件清单。
 
-这是新版程序的旧数据/事务兼容，不提供旧二进制对新索引的理解；服务与客户端必须一起升级，不能在产生分层提交后直接降级旧 Catalog/回收器。分层引用和升级边界见[内部事务设计](../design/internal-transactions.md)；旧阶段记录不作为当前制品运行证据。
+这是新版程序的旧数据/事务兼容，不提供旧二进制对新索引的理解；服务与客户端必须一起升级，不能在产生分层提交后直接降级旧 Catalog/回收器。分层引用和升级边界见[内部事务设计](../../design/compatibility/internal-tables.md)；旧阶段记录不作为当前制品运行证据。
 
 
 旧平铺只读查询 `references` / `snapshot_references` 及其 `References` / `SnapshotReferences` RPC 已退役，`ReferencesResponse` 不再定义。调用原 `/cspark.wire.Catalog/References` 或 `/cspark.wire.Catalog/SnapshotReferences` 路径由 gRPC 返回 `UNIMPLEMENTED`，不执行 Catalog 查询或修改索引；不保留成功回退或自定义兼容 handler。测试 fixture 也不接受旧查询动词。此退役仅移除查询接口，不删除平铺数据库表、seal、历史回填、提交或 GC。

@@ -678,11 +678,8 @@ struct NetworkCoordinator::Impl {
                      return;
                 }
                 materialized = read_source; secondary = read_secondary;
-            } else if (sink.native_fragment && sink.physical_read) {
-                if (!adaptive_rules.coalesce || sink.tasks[0].input_ports.size() != 1) return;
-                materialized = outputs->materialization(sink.tasks[0].inputs[0].producer->stage_id);
             }
-            if (!materialized || ((sink.shuffle_reads.empty() && !sink.physical_read) && !secondary)) {return;}
+            if (!materialized || (sink.shuffle_reads.empty() && !secondary)) {return;}
 
             if(!adaptive_state) {
                 adaptive_state.emplace(active_plan);
@@ -737,7 +734,7 @@ struct NetworkCoordinator::Impl {
             check_cancelled();
             auto candidate_bases=task_bases;
             std::set<std::pair<uint32_t,uint32_t>> admitted_computations;
-            auto decision=adaptive_state->select_and_append(plan(),id,*materialized,secondary,adaptive_rules,&choice,
+            auto prepared=adaptive_state->prepare_revision(plan(),id,*materialized,secondary,adaptive_rules,&choice,
                 physical_plan.get(),[&](const AdaptivePlanRevision &candidate) {
                     check_cancelled();
                     for(const auto stage_id:candidate.revised_stages) {
@@ -768,32 +765,34 @@ struct NetworkCoordinator::Impl {
                     return true;
                 });
 
-            if(!decision) {
+            if(!prepared) {
                 log_decision(choice.outcome,tasks_before,0);
                 return;
             }
 
-            const auto validated = adaptive_state->validated_plan();
+            const auto rule = prepared->revision().rule;
+            const auto revised_stages = prepared->revision().revised_stages.size();
             // Retain the same immutable version used by admission. All owners
             // prepare/install on this serialized turn without copying the graph.
-            auto next_plan = decision->snapshot;
-            dag.replace_unstarted_tasks(next_plan, decision->revised_stages, [&] {
-                outputs->replace_unstarted_tasks(next_plan->plan(), decision->revised_stages,  &validated);
-
+            adaptive_state->commit_revision(std::move(*prepared), [&](const auto &installation) {
+                const auto &decision = installation.revision();
+                auto next_plan = decision.snapshot;
+                dag.replace_unstarted_tasks(next_plan, decision.revised_stages, [&] {
+                    outputs->replace_unstarted_tasks(next_plan->plan(), decision.revised_stages, &installation.proof());
+                });
+                active_plan.swap(next_plan);
+                task_bases.swap(candidate_bases); // In-flight Tasks retain their previous immutable bases.
             });
 
-            if (decision->rule == AdaptiveRule::NonEquiSplit) capture_log([&] {
+            if (rule == AdaptiveRule::NonEquiSplit) capture_log([&] {
                 LogRecord record("master", "coordinator", "INFO", "adaptive_non_equi_split");
                 record.context(query_context()).field("stage_id", id)
-                    .field("original_tasks", find_stage(id).tasks.size())
-                    .field("revised_tasks", std::find_if(next_plan->plan().stages.begin(),
-                        next_plan->plan().stages.end(), [&](const auto &s) { return s.id == id; })->tasks.size())
+                    .field("original_tasks", tasks_before)
+                    .field("revised_tasks", find_stage(id).tasks.size())
                     .field("target_pairs", adaptive_rules.non_equi_target_pairs);
                 diagnostics->events.append(log_message(std::move(record)));
             });
-            active_plan.swap(next_plan);
-            task_bases.swap(candidate_bases); // In-flight Tasks retain their previous immutable bases.
-            log_decision("installed",find_stage(id).tasks.size(),decision->revised_stages.size());
+            log_decision("installed",find_stage(id).tasks.size(),revised_stages);
 
             };
             size_t group_index = 0;
@@ -1259,13 +1258,16 @@ DeliveredQueryResult NetworkCoordinator::execute_result(const CompiledQuery &pla
 }
 DeliveredQueryResult NetworkCoordinator::execute_result(std::shared_ptr<const ExecutionPlanSnapshot> plan,
     std::shared_ptr<const AdaptivePhysicalPlan> adaptive, QueryResultDelivery delivery, ExecutionPreparationFactory preparation) {
-    check(bool(plan),"missing execution definition");
-    impl_->physical_plan=std::move(adaptive);
-    impl_->preparation_factory=std::move(preparation);
+    return execute_result(QueryExecutionDefinition{std::move(plan), std::move(adaptive), std::move(preparation)}, delivery);
+}
+DeliveredQueryResult NetworkCoordinator::execute_result(QueryExecutionDefinition definition, QueryResultDelivery delivery) {
+    check(bool(definition.plan), "missing execution definition");
+    impl_->physical_plan=std::move(definition.adaptive);
+    impl_->preparation_factory=std::move(definition.preparation);
     struct ReleasePreparation {ExecutionPreparationFactory &factory;~ReleasePreparation(){factory={};}} release_preparation{impl_->preparation_factory};
     struct ReleasePlanning { std::shared_ptr<const AdaptivePhysicalPlan> &context; ~ReleasePlanning(){context.reset();} } release{impl_->physical_plan};
     // Keep the argument owner alive while run borrows its plan reference.
-    return execute_result_impl(plan->plan(),delivery,plan);
+    return execute_result_impl(definition.plan->plan(), delivery, definition.plan);
 }
 fs::path NetworkCoordinator::execute(const CompiledQuery &plan) {
     return execute_result(plan,QueryResultDelivery::LocalFile).artifact;

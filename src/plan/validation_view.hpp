@@ -137,7 +137,6 @@ struct NodeView {
     Range<ExchangeView> exchanges;
     OptionalRef<TableOutput> table_output;
     OptionalRef<NativeTaskFragment> native_fragment;
-    OptionalRef<PhysicalCoalesceRead> physical_read;
     Range<const NativeTaskFragment &> native_variants;
     const std::vector<PhysicalShuffleReadGroup> &shuffle_reads;
     NodeView(const StageEvidence &stage,const NodeDefinition &node,const Aliases &map);
@@ -227,7 +226,6 @@ inline NodeView::NodeView(const StageEvidence &stage,const NodeDefinition &node,
      exchanges({this,nullptr,0},node.exchanges.size(),exchange),
      table_output((!node.region || node.root) && stage.original.table_output?&*stage.original.table_output:nullptr),
      native_fragment(node.computations.empty()?nullptr:&node.computations.front()->fragment()),
-     physical_read(!node.region && stage.original.physical_read?&*stage.original.physical_read:nullptr),
      native_variants({this,nullptr,0},node.computations.empty()?0:node.computations.size()-1,fragment),
      shuffle_reads(node.region?no_reads():stage.original.shuffle_reads) {}
 struct GraphView {

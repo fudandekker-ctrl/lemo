@@ -1463,19 +1463,21 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 auto execution_options = options; execution_options.shuffle_metadata_endpoint = server->endpoint();
                 return std::make_shared<NetworkCoordinator>(root/q->id,execution_options,std::move(hooks),task_scheduler,root/".query-logs",query_history); }();
 
-            execution->attach_lifecycle(compiled.lifecycle);
+            execution->attach_lifecycle(lifecycle_guard.lifecycle);
             if (writing) execution->attach_table_attempt_observer(writing->table_attempt);
             if (writing && writing->prepare) {
                 writing->prepare(execution->query_id());
                 write_prepared = true;
             }
             check_cancelled();
-            auto definition=[&] { StartupTrace timing("master","query.snapshot");
-                return make_plan_snapshot_from_validation(std::move(static_cast<ExecutionPlan &>(compiled)),execution->query_id(),compiled.validation); }();
-            const auto &plan=definition->plan();
+            auto definition = [&] {
+                StartupTrace timing("master", "query.snapshot");
+                return std::move(compiled).bind_execution(execution->query_id());
+            }();
+            const auto &plan = definition.plan->plan();
 
             auto description=[&] { StartupTrace timing("master","query.description_capture");
-                return std::make_shared<const PlanDescription>(definition); }();
+                return std::make_shared<const PlanDescription>(definition.plan); }();
 
             bool cancel_after_install=false;
             {
@@ -1486,8 +1488,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             if(cancel_after_install)execution->request_cancel();
             if(writing) {
                 table_execution_started = true;
-                auto selected=execution->execute_table(definition);
-                if(compiled.lifecycle)compiled.lifecycle->finish(true);
+                auto selected=execution->execute_table(definition.plan);
+                if(lifecycle_guard.lifecycle)lifecycle_guard.lifecycle->finish(true);
 
                 {
                     std::unique_lock<std::mutex> guard(mutex);
@@ -1517,10 +1519,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 result_schema=stage_output_schema(*stage,plan.result_port);validate_schema(result_schema);
             }
 
-            auto delivered = execution->execute_result(definition, compiled.adaptive, q->partitioned_result ?
-                QueryResultDelivery::RemotePartitions : QueryResultDelivery::LocalFile, compiled.preparation);
+            auto delivered = execution->execute_result(std::move(definition), q->partitioned_result ?
+                QueryResultDelivery::RemotePartitions : QueryResultDelivery::LocalFile);
 
-            if(compiled.lifecycle)compiled.lifecycle->finish(true);
+            if(lifecycle_guard.lifecycle)lifecycle_guard.lifecycle->finish(true);
             auto remote_files = std::move(delivered.remote_files);
             auto result = std::move(delivered.artifact);
             {std::lock_guard<std::mutex> guard(mutex);q->phase=QueryPhase::Result;}

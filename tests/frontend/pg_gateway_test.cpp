@@ -2,7 +2,7 @@
 #include <map>
 #include <sstream>
 #include "../schema_fixture.hpp"
-#include "cspark/cli/sql_execution.hpp"
+#include "cspark/cli/query_planning.hpp"
 #include "../rpc_fixture.hpp"
 #include "cspark/frontend/pg_bridge.h"
 #include "cspark/common/async_log.hpp"

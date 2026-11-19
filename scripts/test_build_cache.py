@@ -12,10 +12,265 @@ import native_package
 
 
 class Contracts(unittest.TestCase):
+    def test_pinned_ccache_installer_rejects_corrupt_archive_and_binary(self):
+        from nightly import install_ccache as installer
+        import io
+        import tarfile
+        from hashlib import sha256
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            archive = base / 'ccache.tar.xz'
+            with tarfile.open(archive, 'w:xz') as bundle:
+                for name, data in [('ccache', b'fixed executable'), ('LICENSE.adoc', b'license')]:
+                    member = tarfile.TarInfo('ccache-4.10.2-linux-x86_64/' + name)
+                    member.size = len(data)
+                    bundle.addfile(member, io.BytesIO(data))
+            with patch.object(installer, 'ARCHIVE_SHA256', sha256(archive.read_bytes()).hexdigest()), \
+                    patch.object(installer, 'BINARY_SHA256', sha256(b'fixed executable').hexdigest()):
+                installer.install(archive, base / 'valid')
+                self.assertEqual((base / 'valid/bin/ccache').read_bytes(), b'fixed executable')
+                with patch.object(installer, 'BINARY_SHA256', 'wrong'):
+                    with self.assertRaisesRegex(ValueError, 'executable checksum'):
+                        installer.install(archive, base / 'wrong-binary')
+                archive.write_bytes(b'corrupted')
+                with self.assertRaisesRegex(ValueError, 'archive checksum'):
+                    installer.install(archive, base / 'wrong-archive')
+                self.assertFalse((base / 'wrong-archive').exists())
+
+    def duckdb_fixture(self, base, name):
+        import bootstrap_duckdb as bootstrap
+        import bootstrap_duckdb_cancel as adapter
+        from bootstrap_provenance import write_receipt
+        from types import SimpleNamespace
+        root = base / name
+        root.mkdir()
+        for name in adapter.SOURCES:
+            path = root / name
+            if name.startswith('patches/'):
+                path /= 'fixture.patch'
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('fixed input')
+        source = root / '.deps/test-runner/duckdb-2.0.0'
+        library = bootstrap.ARTIFACTS[bootstrap.native_target()][2]
+        def build(*args):
+            for name in adapter.outputs(library):
+                path = source / name
+                if name == 'source/src/include':
+                    path /= 'duckdb.hpp'
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('fixed artifact')
+            (source / 'cancel-build.json').write_text(json.dumps({
+                'httpfs_commit': adapter.HTTPFS_COMMIT, 'httpfs_static': True,
+                'machine': adapter.platform.machine(), 'toolchain': {'compiler': 'fixed'}}))
+            write_receipt(root, source, adapter.SOURCES, adapter.outputs(library))
+        from unittest.mock import Mock
+        env = SimpleNamespace(root=root, duckdb=source,
+                              args=SimpleNamespace(build_jobs=2, cache_from=[]),
+                              bootstrap=Mock(side_effect=build))
+        return env, library
+
+    def test_shared_duckdb_cross_worktree_patch_and_corruption(self):
+        import duckdb_package as package
+        import bootstrap_duckdb_cancel as adapter
+        import shutil
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            first, library = self.duckdb_fixture(base, 'first')
+            second, _ = self.duckdb_fixture(base, 'second')
+            cache = base / 'cache'
+            with patch.object(adapter, 'toolchain_identity', return_value={'compiler': 'fixed'}), \
+                    patch('test_environment.verify_duckdb', side_effect=lambda root, p: adapter.verified(root, p, library)):
+                install = package.acquire(first, cache, True)
+                first.bootstrap.assert_called_once()
+                shutil.rmtree(first.root)
+                self.assertEqual(package.acquire(second, cache, False), install)
+                second.bootstrap.assert_not_called()
+                self.assertEqual(second.duckdb_package_info['status'], 'hit')
+                (second.root / 'patches/duckdb/fixture.patch').write_text('new patch')
+                self.assertIsNone(package.lookup(second.root, cache))
+                with self.assertRaisesRegex(package.PackageError, 'missing'):
+                    package.acquire(second, cache, False)
+                updated = package.acquire(second, cache, True)
+                self.assertNotEqual(updated, install)
+                artifact = updated / library
+                artifact.chmod(0o644)
+                artifact.write_text('corrupt')
+                with self.assertRaisesRegex(package.PackageError, 'modified'):
+                    package.acquire(second, cache, True)
+                self.assertEqual(artifact.read_text(), 'corrupt')
+                self.assertEqual(second.bootstrap.call_count, 1)
+
+    def test_duckdb_bootstrap_isolates_toolchain_but_keeps_patch_build_tree(self):
+        import bootstrap_duckdb_cancel as adapter
+        with tempfile.TemporaryDirectory() as temp:
+            env, library = self.duckdb_fixture(Path(temp), 'repo')
+            env.bootstrap()
+            (env.duckdb / 'cancel-build.json').unlink()
+            build_dirs = []
+            def extract(archive, destination, prefix):
+                destination.mkdir(parents=True, exist_ok=True)
+                if prefix.startswith('duckdb-'):
+                    for name in ('src/include/duckdb.h', 'src/include/duckdb.hpp',
+                                 'third_party/yyjson/include/yyjson.hpp'):
+                        path = destination / name
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_text('fixed header')
+            def command(args, **kwargs):
+                if args[:2] == ['cmake', '--build']:
+                    build = Path(args[2])
+                    build_dirs.append(build)
+                    (build / 'src').mkdir(parents=True, exist_ok=True)
+                    (build / 'src' / library).write_text('compiled')
+            with patch.object(adapter, 'toolchain_identity', return_value={'compiler': 'a'}) as toolchain, \
+                    patch.object(adapter, 'httpfs_archive', return_value=env.duckdb / 'httpfs-source.tar.gz'), \
+                    patch.object(adapter, 'extract', side_effect=extract), \
+                    patch.object(adapter, 'apply_base_patches'), \
+                    patch.object(adapter.subprocess, 'run', side_effect=command), \
+                    patch.object(adapter.subprocess, 'check_output', return_value='compiler version'):
+                adapter.prepare(env.root, env.duckdb, library, 2)
+                adapter.prepare(env.root, env.duckdb, library, 2)
+                self.assertEqual(len(build_dirs), 1)
+                (env.root / 'patches/duckdb/fixture.patch').write_text('updated patch')
+                adapter.prepare(env.root, env.duckdb, library, 2)
+                self.assertEqual(build_dirs[0], build_dirs[1])
+                toolchain.return_value = {'compiler': 'b'}
+                self.assertFalse(adapter.verified(env.root, env.duckdb, library))
+                adapter.prepare(env.root, env.duckdb, library, 2)
+                self.assertNotEqual(build_dirs[1], build_dirs[2])
+                self.assertTrue(all(path.is_dir() for path in build_dirs))
+                self.assertTrue(adapter.verified(env.root, env.duckdb, library))
+
+    def test_environment_consumes_shared_package_across_worktrees(self):
+        import duckdb_package as package
+        import bootstrap_duckdb_cancel as adapter
+        from test_environment import Environment
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            environments = []
+            for name in ('first', 'second'):
+                fixture, library = self.duckdb_fixture(base, name)
+                env = object.__new__(Environment)
+                env.__dict__.update(fixture.__dict__)
+                env.deps = env.root / '.deps'
+                env.base = env.deps / 'test-runner'
+                env.pg, env.grpc = env.base / 'pg', env.base / 'grpc'
+                env.diagnostic_source = None
+                env.cache_archives = Mock()
+                env.command = Mock()
+                env.args.__dict__.update(grpc_prefix='/grpc', grpc_build='cached',
+                    duckdb_dependency_cache=base / 'cache', duckdb_root=None,
+                    dependency_reuse='off', pg_deps=None, build_type='Release')
+                environments.append(env)
+            with patch.object(adapter, 'toolchain_identity', return_value={'compiler': 'fixed'}), \
+                    patch('test_environment.verify_duckdb', side_effect=lambda root, p: adapter.verified(root, p, library)), \
+                    patch('test_environment.verify_pg', return_value=True), \
+                    patch('test_environment.load_module', return_value=SimpleNamespace(verified=lambda _: True)), \
+                    patch('dependency_reuse.grpc_install', return_value=Path('/grpc')):
+                environments[0].ensure({'native'}, prepare=True)
+                environments[1].ensure({'native'}, prepare=False)
+                self.assertEqual(environments[0].duckdb, environments[1].duckdb)
+                self.assertEqual(environments[1].duckdb_package_info['status'], 'hit')
+                environments[1].bootstrap.assert_not_called()
+                environments[1].cache_archives.assert_not_called()
+                self.assertEqual(environments[1].command.call_args.args[0][-1],
+                                 environments[1].duckdb / library)
+
+    def test_shared_duckdb_import_and_publication_failure(self):
+        import duckdb_package as package
+        import bootstrap_duckdb_cancel as adapter
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            producer, library = self.duckdb_fixture(base, 'producer')
+            consumer, _ = self.duckdb_fixture(base, 'consumer')
+            producer.bootstrap()
+            producer.bootstrap.reset_mock()
+            site = base / 'site'
+            site.mkdir()
+            producer.duckdb.rename(site / 'duckdb')
+            consumer.args.cache_from = [site]
+            cache = base / 'cache'
+            with patch.object(adapter, 'toolchain_identity', return_value={'compiler': 'fixed'}), \
+                    patch('test_environment.verify_duckdb', side_effect=lambda root, p: adapter.verified(root, p, library)):
+                self.assertFalse(package.source_compatible(consumer.root, site / 'duckdb', {'compiler': 'other'}))
+                with patch.object(package, 'seal', side_effect=OSError('publish failed')):
+                    with self.assertRaisesRegex(OSError, 'publish failed'):
+                        package.acquire(consumer, cache, True)
+                self.assertIsNone(package.lookup(consumer.root, cache))
+                self.assertEqual(list(cache.glob('*-preparing-*')), [])
+                package.acquire(consumer, cache, True)
+                consumer.bootstrap.assert_not_called()
+
+    def test_shared_duckdb_rejects_symlinks_and_checkout_cache(self):
+        import duckdb_package as package
+        import bootstrap_duckdb_cancel as adapter
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            env, library = self.duckdb_fixture(base, 'repo')
+            with patch.object(adapter, 'toolchain_identity', return_value={'compiler': 'fixed'}), \
+                    patch('test_environment.verify_duckdb', side_effect=lambda root, p: adapter.verified(root, p, library)):
+                with self.assertRaisesRegex(package.PackageError, 'outside all worktrees'):
+                    package.acquire(env, env.root / 'cache', True)
+                install = package.acquire(env, base / 'cache', True)
+                artifact = install / library
+                outside = base / 'outside'
+                outside.write_bytes(artifact.read_bytes())
+                artifact.unlink()
+                artifact.symlink_to(outside)
+                with self.assertRaisesRegex(package.PackageError, 'modified'):
+                    package.lookup(env.root, base / 'cache')
+
+    def test_shared_duckdb_failed_build_not_published_and_retry(self):
+        import duckdb_package as package
+        import bootstrap_duckdb_cancel as adapter
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            env, library = self.duckdb_fixture(base, 'repo')
+            cache = base / 'cache'
+            build = env.bootstrap.side_effect
+            with patch.object(adapter, 'toolchain_identity', return_value={'compiler': 'fixed'}), \
+                    patch('test_environment.verify_duckdb', side_effect=lambda root, p: adapter.verified(root, p, library)):
+                env.bootstrap.side_effect = RuntimeError('compile failed')
+                with self.assertRaisesRegex(RuntimeError, 'compile failed'):
+                    package.acquire(env, cache, True)
+                self.assertIsNone(package.lookup(env.root, cache))
+                env.bootstrap.side_effect = build
+                result = package.acquire(env, cache, True)
+                self.assertTrue(package.verify(result, package.identity(env.root)))
+                self.assertEqual(list(cache.glob('*-preparing-*')), [])
+                with patch.object(adapter, 'toolchain_identity', return_value={'compiler': 'changed'}):
+                    self.assertIsNone(package.lookup(env.root, cache))
+
+    def test_shared_duckdb_concurrent_consumers_publish_once(self):
+        import duckdb_package as package
+        import bootstrap_duckdb_cancel as adapter
+        from concurrent.futures import ThreadPoolExecutor
+        import time
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            a, library = self.duckdb_fixture(base, 'a')
+            b, _ = self.duckdb_fixture(base, 'b')
+            cache = base / 'cache'
+            for env in (a, b):
+                build = env.bootstrap.side_effect
+                def slow_build(*args, build=build):
+                    time.sleep(0.05)
+                    build(*args)
+                env.bootstrap.side_effect = slow_build
+            with patch.object(adapter, 'toolchain_identity', return_value={'compiler': 'fixed'}), \
+                    patch('test_environment.verify_duckdb', side_effect=lambda root, p: adapter.verified(root, p, library)), \
+                    ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(lambda env: package.acquire(env, cache, True), (a, b)))
+                self.assertEqual(results[0], results[1])
+                self.assertEqual(a.bootstrap.call_count + b.bootstrap.call_count, 1)
+                self.assertTrue(package.verify(results[0], package.identity(a.root)))
+
     def test_cancellation_dependency_receipt_checks_patch_and_output_bytes(self):
         import bootstrap_duckdb_cancel as adapter
         from bootstrap_provenance import write_receipt
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(adapter, 'toolchain_identity', return_value={'compiler': 'fixed'}):
             root = Path(tmp) / 'repo'; root.mkdir()
             install = Path(tmp) / 'install'; install.mkdir()
             for name in adapter.SOURCES:
@@ -32,7 +287,8 @@ class Contracts(unittest.TestCase):
                 path.write_text('fixed artifact')
             (install / 'cancel-build.json').write_text(json.dumps({
                 'httpfs_commit': adapter.HTTPFS_COMMIT, 'httpfs_static': True,
-                'machine': adapter.platform.machine()}))
+                'machine': adapter.platform.machine(),
+                'toolchain': adapter.toolchain_identity(root)}))
             write_receipt(root, install, adapter.SOURCES, adapter.outputs('libduckdb.so'))
             self.assertTrue(adapter.verified(root, install, 'libduckdb.so'))
             (install / 'libduckdb.so').write_text('wrong artifact')
@@ -185,7 +441,8 @@ class Contracts(unittest.TestCase):
 
     def test_daily_preparation_previews_same_targets_and_propagates_failure(self):
         from types import SimpleNamespace
-        with patch.object(prepare_dev.sys, 'argv', ['prepare_dev.py', '--build-jobs', '2']), \
+        with patch.object(prepare_dev.sys, 'argv', ['prepare_dev.py', '--build-jobs', '2',
+                                                 '--duckdb-dependency-cache', '/shared']), \
                 patch.object(prepare_dev, 'default_jobs', return_value=(2, 2)), \
                 patch.object(prepare_dev.subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as run:
             self.assertEqual(prepare_dev.main(), 0)
@@ -197,6 +454,7 @@ class Contracts(unittest.TestCase):
                 normalized.append(command)
             self.assertTrue(all(command == normalized[0] for command in normalized))
             self.assertEqual([c[-1] for c in commands], ['--list', '--prepare-only'])
+            self.assertEqual(commands[1][commands[1].index('--duckdb-dependency-cache') + 1], '/shared')
             self.assertIn('cspark_pg', commands[1])
             self.assertIn('cspark', commands[1])
         with patch.object(prepare_dev.sys, 'argv', ['prepare_dev.py']), \

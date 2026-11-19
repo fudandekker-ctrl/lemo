@@ -1,5 +1,5 @@
 #pragma once
-#include "cspark/native_planning/physical.hpp"
+#include "cspark/cli/query_planning.hpp"
 #include <stdexcept>
 
 namespace cspark::test {
@@ -12,11 +12,13 @@ inline void verify_private_state_contracts(const NativeQuery &query, const Table
     };
     PhysicalBuildOptions conservative;
     conservative.optimizer.rules[NativeOptimizerRule::DistributedGroupingSets] = false;
+    // Inspect native state export independently of the optional physical split.
+    conservative.state_aggregates = false;
     auto built = build_native_physical_query(query,tables,conservative);
     bool states=false;
     for (const auto &entry : built.plan.plan().nodes()) {
         check(entry.second->kind()!=p::PhysicalNodeKind::PartialAggregate,
-            "logical state export was incorrectly selected as distributed Partial");
+            "disabled state splitting still selected distributed Partial");
         if(entry.second->kind()==p::PhysicalNodeKind::SingleRegion) {
             const auto &node=dynamic_cast<const p::SingleRegionNode &>(*entry.second);
             check(node.parameters().semantic_families!=std::vector<std::string>{"grouping_sets_state"},

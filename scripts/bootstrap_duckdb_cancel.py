@@ -10,17 +10,26 @@ import tarfile
 import urllib.request
 
 from bootstrap_provenance import write_receipt, verify_receipt
+import build_cache
 
 HTTPFS_COMMIT = '77392a72077a85897db2519fae11e2c0da972b8a'
 HTTPFS_SHA256 = '59ba72ff83edabde5a2d05d9731ac01623d13fe95d3e809c84428a711fb42a16'
 SOURCES = ['scripts/bootstrap_duckdb.py', 'scripts/bootstrap_duckdb_cancel.py',
-           'scripts/bootstrap_provenance.py', 'patches/duckdb', 'patches/httpfs']
+           'scripts/bootstrap_provenance.py', 'scripts/build_cache.py', 'patches/duckdb', 'patches/httpfs']
 
 BASE_PATCHES = {
     'duckdb': ('0001-request-cancellation.patch', '0003-async-write-submission-order.patch',
-               '0004-exact-string-partition-statistics.patch'),
+               '0004-exact-string-partition-statistics.patch',
+               '0005-exact-identity-partition-statistics.patch'),
     'httpfs': ('0001-request-cancellation.patch',),
 }
+
+
+def toolchain_identity(root):
+    identity = build_cache.identity(Path(root), 'Release')
+    # This package is independent of gRPC's source recipes.
+    identity.pop('sources')
+    return identity
 
 
 def apply_base_patches(root, source, component):
@@ -40,6 +49,7 @@ def verified(root, destination, library):
         receipt = json.loads((Path(destination) / 'cancel-build.json').read_text())
         return (receipt['httpfs_commit'] == HTTPFS_COMMIT and receipt['httpfs_static'] is True
                 and receipt['machine'] == platform.machine()
+                and receipt.get('toolchain') == toolchain_identity(root)
                 and verify_receipt(root, destination, SOURCES, outputs(library)))
     except (OSError, ValueError, KeyError):
         return False
@@ -91,12 +101,14 @@ def prepare(root, destination, library, jobs):
     root, destination = Path(root), Path(destination)
     if verified(root, destination, library):
         return
+    toolchain = toolchain_identity(root)
     archive = httpfs_archive(destination)
     from bootstrap_provenance import fingerprint
     recipe = fingerprint(root, SOURCES)[:16]
-    # Keep one owned build tree: source patch revisions invalidate only affected
-    # objects, while the installed receipt still keys every input/output byte.
-    work = destination / 'request-cancellation-build'
+    # Patch changes retain incremental objects only within the same toolchain.
+    # A fresh CMake tree is required when compiler/SDK/flags change.
+    toolchain_key = hashlib.sha256(json.dumps(toolchain, sort_keys=True).encode()).hexdigest()[:16]
+    work = destination / 'request-cancellation-build' / toolchain_key
     duckdb, httpfs = work / 'duckdb', work / 'httpfs'
     marker = work / 'patched'
     if not marker.exists() or marker.read_text() != recipe:
@@ -139,7 +151,8 @@ def prepare(root, destination, library, jobs):
         if openssl.is_dir():command += ['-DOPENSSL_ROOT_DIR=' + str(openssl)]
     subprocess.run(command, check=True)
     subprocess.run(['cmake', '--build', str(build), '--target', 'duckdb', '--parallel', str(jobs)], check=True)
-    if fingerprint(root, SOURCES)[:16] != recipe:
+    current_toolchain = toolchain_identity(root)
+    if current_toolchain != toolchain or fingerprint(root, SOURCES)[:16] != recipe:
         raise RuntimeError('DuckDB cancellation build inputs changed during compilation; rerun preparation')
     built = build / 'src' / library
     shutil.copy2(built, destination / library)
@@ -150,6 +163,7 @@ def prepare(root, destination, library, jobs):
     (headers / 'duckdb/third_party').mkdir(parents=True, exist_ok=True)
     shutil.copy2(duckdb / 'third_party/yyjson/include/yyjson.hpp', headers / 'duckdb/third_party/yyjson.hpp')
     (destination / 'cancel-build.json').write_text(json.dumps({
+        'toolchain': toolchain,
         'duckdb_version':'2.0.0','httpfs_commit':HTTPFS_COMMIT,'httpfs_static':True,
         'machine':platform.machine(),'command':command,'jobs':jobs,
         'compiler':subprocess.check_output([os.environ.get('CXX','c++'),'--version'],text=True).splitlines()[0]

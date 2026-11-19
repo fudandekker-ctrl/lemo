@@ -29,7 +29,7 @@ Schema；Query 指针和 PG OID 不进入 master。首批参数为整数、布�
 
 - PostgreSQL 17.4：`src/include/nodes/params.h` 和
   `src/backend/executor/execExprInterp.c::ExecEvalParamExtern`，核对 paramFetch、声明类型
-  一致性、NULL 与值分离。缓存/Describe/权限的前置源码依据见[首片记录](pg-native-query.md)。
+  一致性、NULL 与值分离。缓存/Describe/权限的源码依据见[前端参考](../reference/frontend.md#绑定缓存与权限的源码依据)。
   归档 SHA-256 `c4605b73fea11963406699f949b966e5d173a7ee0ccaef8938dec0ca8a995fe7`，
   补丁 SHA-256 `91a68f1e30f181c9ed79daed43070490e97a7814e06442fb98b35b10529a387b`，ABI 2。
 - DuckDB 2.0.0：`parser/expression/{case,function,cast}_expression.hpp`、Value cast 接口，

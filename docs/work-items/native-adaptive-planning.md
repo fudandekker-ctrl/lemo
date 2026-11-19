@@ -1,6 +1,6 @@
 # 物化输入上的原生物理修订
 
-当前合同由[物理读取设计](../design/physical-plan.md#物化输入上的物理-join-修订)、[master 内存状态](../design/master.md#adaptive-plan-evolution)和[Task v37](../reference/protocols/task.md#task-v37-分区配对读取资格)维护。旧 scope9/格式18/Task27继续退役，不恢复旧 Join inspector。
+当前合同由[物理读取设计](../design/planning/adaptive.md#物化输入上的物理-join-修订)、[master 内存状态](../design/master.md#adaptive-plan-evolution)和[Task v37](../reference/protocols/task.md#task-v37-分区配对读取资格)维护。旧 scope9/格式18/Task27继续退役，不恢复旧 Join inspector。
 
 ## 固定上游依据与保留差异
 

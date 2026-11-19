@@ -42,12 +42,22 @@ std::vector<Scenario> make_pipeline_aggregate_states_scenarios(TableCatalog &tab
         auto prepared=p::prepare_physical_plan(std::move(built.plan));
         size_t state_exchanges=0;
         for(const auto &entry:prepared.plan().nodes()) {
+            if (entry.second->kind() == p::PhysicalNodeKind::FinalAggregate) {
+                const auto requirements = entry.second->required_inputs();
+                check(requirements.size() == 1 && requirements.front().distribution.kind ==
+                    (grouped ? p::DistributionKind::Clustered : p::DistributionKind::Single),
+                    "Final aggregate declared the wrong input distribution");
+            }
             if(entry.second->kind()!=p::PhysicalNodeKind::Exchange) continue;
             const auto &columns=entry.second->outputs().front().columns;
-            state_exchanges += std::any_of(columns.begin(),columns.end(),
-                [](const auto &column){return column.role==p::ValueRole::AggregateState;});
+            if (std::none_of(columns.begin(), columns.end(),
+                [](const auto &column) { return column.role == p::ValueRole::AggregateState; })) continue;
+            ++state_exchanges;
+            const auto &exchange = dynamic_cast<const p::ExchangeNode &>(*entry.second).parameters();
+            check(exchange.mode == (grouped ? p::ExchangeMode::Hash : p::ExchangeMode::Gather),
+                "physical preparation chose the wrong aggregate state Exchange");
         }
-        check(state_exchanges==1,"ordinary aggregation must have exactly one state Shuffle");
+        check(state_exchanges==1,"ordinary aggregation must have exactly one state Exchange");
     }
     for (bool with_range : {false, true}) {
         auto fixed = tables;
@@ -284,8 +294,14 @@ std::vector<Scenario> make_pipeline_aggregate_states_scenarios(TableCatalog &tab
         }
         PhysicalBuildOptions off;off.state_aggregates=false;
         auto complete=build_native_physical_query(query,tables,off);
-        for(const auto &entry:complete.plan.plan().nodes())
-            check(entry.second->kind()!=physical::PhysicalNodeKind::PartialAggregate,"disabled aggregation still selected a map phase");
+        size_t complete_nodes = 0;
+        for (const auto &entry : complete.plan.plan().nodes()) {
+            const auto kind = entry.second->kind();
+            complete_nodes += kind == physical::PhysicalNodeKind::CompleteAggregate;
+            check(kind != physical::PhysicalNodeKind::PartialAggregate &&
+                kind != physical::PhysicalNodeKind::FinalAggregate, "disabled aggregation selected state phases");
+        }
+        if (grouped) check(complete_nodes == 1, "disabled grouped aggregation lost its CompleteAggregate");
     }
     {
         auto groups=aggregate_query(tables.at("l"),true);
@@ -298,7 +314,18 @@ std::vector<Scenario> make_pipeline_aggregate_states_scenarios(TableCatalog &tab
             check(spec.states.empty() && !spec.groups.empty(),"local grouping invented aggregate state");local=true;
         }
         check(local,"key-only grouping has no map deduplication");
+        PhysicalBuildOptions off;
+        off.state_aggregates = false;
+        const auto complete = build_native_physical_query(groups, tables, off);
+        size_t complete_count = 0;
+        for (const auto &entry : complete.plan.plan().nodes()) {
+            const auto kind = entry.second->kind();
+            check(kind != physical::PhysicalNodeKind::PartialAggregate, "disabled key-only grouping still deduplicates locally");
+            complete_count += kind == physical::PhysicalNodeKind::CompleteAggregate;
+        }
+        check(complete_count == 1, "disabled key-only grouping lost complete deduplication");
         scenarios.push_back({"map_group_only",groups,"SELECT k FROM "+left+" GROUP BY k"});
+        scenarios.push_back({"complete_group_only",groups,"SELECT k FROM "+left+" GROUP BY k",false,disabled});
     }
     NativePlanningOptions states; states.state_aggregates = true;
     scenarios.push_back({"state_grouped", aggregate_query(tables.at("l"),true),

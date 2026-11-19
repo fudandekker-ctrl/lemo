@@ -133,8 +133,53 @@ def typed_partition_cases(log, query):
         ("part_key IS NULL", 1, 1, True),
         (f"part_key IN ('{decimal_second}'::numeric(38,6), NULL)", 1, 1, True),
     ]
+    from metadata_partition_sql_cases import BINARY_KEYS, TIMESTAMP_KEYS, TIMESTAMPTZ_KEYS, binary_sql
+    timestamps = [
+        (f'part_key < {TIMESTAMP_KEYS[1]}', 2, 2, False),
+        (f'part_key = {TIMESTAMP_KEYS[1]}', 1, 1, True),
+        ('part_key IS NULL', 1, 1, True),
+    ]
+    instants = [
+        (f'part_key IN ({TIMESTAMPTZ_KEYS[1]}, NULL)', 1, 1, True),
+        (f'part_key = {TIMESTAMPTZ_KEYS[0]}', 2, 2, False),
+    ]
+    blobs = [
+        (f'part_key = {binary_sql(BINARY_KEYS[1])}', 1, 1, True),
+        ("part_key IN (''::bytea, NULL)", 1, 1, True),
+        ('part_key IS NULL', 1, 1, True),
+    ]
+    numeric = [
+        (table, [
+            (f"part_key = '0'::{sql_type}", 2, 2, False),
+            (f"part_key = 'NaN'::{sql_type}", 1, 1, False),
+            (f"part_key IN ('NaN'::{sql_type}, 'Infinity'::{sql_type})", 2, 2, False),
+            ('part_key IS NULL', 1, 1, False),
+        ]) for table, sql_type in [('reals', 'real'), ('doubles', 'double precision')]
+    ]
+    from metadata_partition_sql_cases import UUID_KEYS
+    times = [
+        ("part_key = TIME '00:00:00.000001'", 1, 1, True),
+        ("part_key < TIME '00:00:00.000001'", 2, 2, True),
+        ("part_key IN (TIME '23:59:59.999999', NULL)", 1, 1, True),
+        ('part_key IS NULL', 1, 1, True),
+        ('part_key IS NOT NULL', 4, 4, False),
+    ]
+    uuids = [
+        (f"part_key = '{UUID_KEYS[0]}'::uuid", 2, 2, True),
+        (f"part_key = '{UUID_KEYS[1]}'::uuid", 1, 1, True),
+        (f"part_key IN ('{UUID_KEYS[2].upper()}'::uuid, NULL)", 1, 1, True),
+        (f"part_key = '{UUID_KEYS[3]}'::uuid", 1, 1, True),
+        ('part_key IS NULL', 1, 1, True),
+    ]
+    shorts = [
+        ('part_key = 32767', 1, 1, True),
+        ('part_key < 0', 2, 2, False),
+        ('part_key IS NULL', 1, 1, True),
+    ]
     for table, cases in [('events', date_cases), ('integers', integer_cases), ('strings', text_cases),
-                         ('booleans', boolean_cases), ('decimals38', decimal_cases)]:
+                         ('booleans', boolean_cases), ('decimals38', decimal_cases),
+                         ('timestamps', timestamps), ('instants', instants), ('blobs', blobs),
+                         ('times', times), ('uuids', uuids), ('shortints', shorts), *numeric]:
         for predicate, count, selected, skips_manifest in cases:
             offset = log.stat().st_size
             assert query(f'SELECT count(*) FROM dates.{table} WHERE {predicate}') == [[str(count)]], predicate
