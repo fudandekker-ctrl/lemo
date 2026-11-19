@@ -10,7 +10,6 @@
     "conf": "/mnt/disk2/cspark-hdfs-three-node-20261106/hdfs/conf"
   },
   "dependencies": "/mnt/disk1/cspark-native-dependencies-20261103/3a494315f5b386d9a51f0e38",
-  "duckdb_root": "/mnt/disk1/cspark-nightly-dependencies-hdfs-20261118/duckdb",
   "grpc_install": "/mnt/disk1/cspark-nightly-dependencies-hdfs-20261118/grpc",
   "hdfspp_archive_cache": "/mnt/disk1/cspark-hdfspp-source-archives-20261110",
   "grpc_archives": "/mnt/disk1/codex-tpcds-framework-overhead-20261103/src/.deps/grpc-downloads",
