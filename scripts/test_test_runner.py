@@ -65,6 +65,29 @@ class Contracts(unittest.TestCase):
                     writer.range_download('https://example.test/archive',target)
             self.assertFalse(target.exists())
 
+    def test_hdfs_archive_short_body_retries_and_never_publishes_bad_bytes(self):
+        import bootstrap_hdfs_extension as writer
+        payload = b'a' * 81597
+        expected = hashlib.sha256(payload).hexdigest()
+        url = 'https://static.crates.io/crates/example/example-1.0.crate'
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary) / 'example-1.0.crate'
+            with patch.object(writer.urllib.request, 'urlopen',
+                              side_effect=[io.BytesIO(payload[:65535]), io.BytesIO(payload)]) as fetch, \
+                    patch.object(writer.time, 'sleep'):
+                writer.download(url, target, expected)
+            self.assertEqual(fetch.call_count, 2)
+            self.assertEqual(target.read_bytes(), payload)
+            target.unlink()
+            with patch.object(writer.urllib.request, 'urlopen',
+                              side_effect=lambda *args, **kwargs: io.BytesIO(payload[:65535])) as fetch, \
+                    patch.object(writer.time, 'sleep'):
+                with self.assertRaisesRegex(OSError, 'checksum mismatch'):
+                    writer.download(url, target, expected)
+            self.assertEqual(fetch.call_count, 4)
+            self.assertFalse(target.exists())
+            self.assertEqual(target.with_suffix('.download').read_bytes(), payload[:65535])
+
     def test_native_hdfs_create_patch_and_private_source_protection(self):
         import bootstrap_hdfs_extension as writer
         original=('Err(HdfsError::IOError(ref e)) if attempt == 0 => {\n'

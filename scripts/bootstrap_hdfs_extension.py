@@ -66,12 +66,15 @@ def download(url, path, sha):
                 ranged=url.startswith('https://static.rust-lang.org/dist/') and range_download(url,tmp)
                 if not ranged:
                     with urllib.request.urlopen(url,timeout=120) as src, tmp.open('wb') as out:shutil.copyfileobj(src,out)
+                # A short HTTP body may end without a transport exception.
+                # Retry it, while keeping the fixed digest as the publish gate.
+                if hashlib.sha256(tmp.read_bytes()).hexdigest()!=sha:
+                    raise OSError('archive checksum mismatch: '+path.name)
                 break
             except (urllib.error.URLError, OSError):
                 if attempt==3:raise
                 print('Retrying fixed archive',path.name,'attempt',attempt+2,flush=True)
                 time.sleep(attempt+1)
-        if hashlib.sha256(tmp.read_bytes()).hexdigest()!=sha:raise RuntimeError('archive checksum mismatch: '+path.name)
         tmp.replace(path)
         parts=tmp.with_name(tmp.name+'.parts')
         if parts.is_dir():shutil.rmtree(parts)
