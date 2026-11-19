@@ -109,6 +109,22 @@ std::vector<Scenario> make_pipeline_aggregate_demand_scenarios(TableCatalog &tab
             check(has_partitioned_reduce, "the proved aggregate did not produce a keyed reduce stage");
         };
         check_keyed_reduce(demand_join, fixed);
+        auto compressed = fixed;
+        auto &compressed_source = compressed.at("l");
+        compressed_source = discover_parquet_table(compressed_source.files);
+        collect_parquet_footer_statistics(compressed_source);
+        const auto compressed_plan = build_native_physical_query(demand_join, compressed).session->copy_logical_plan();
+        bool has_compression_cast = false;
+        const auto inspect_compression = [&](const auto &self, duckdb::LogicalOperator &node) -> void {
+            duckdb::LogicalOperatorVisitor::EnumerateExpressions(node, [&](auto *expression) {
+                has_compression_cast |= (*expression)->CanThrow() &&
+                    native_physical::proven_integral_compression_cast(**expression);
+            });
+            for (auto &child : node.children) self(self, *child);
+        };
+        inspect_compression(inspect_compression, *compressed_plan.root);
+        check(has_compression_cast, "bounded aggregate fixture must retain a statistics-proven compression cast");
+        check_keyed_reduce(demand_join, compressed);
         for (const auto kind : {TypeKind::SmallInt, TypeKind::Integer}) {
             const auto type = type_sql(DataType{kind});
             const auto path = root / ("demand-" + type + ".parquet");

@@ -257,6 +257,7 @@ def parser():
     result.add_argument('--render-cspark-once', type=Path, help='Render existing cspark single-round evidence with the nightly template; no SQL')
     result.add_argument('--spark-baseline', type=Path, help='Existing complete nightly evidence directory supplying reused Spark samples')
     result.add_argument('--tpcds-trace', type=int, nargs='+', metavar='Q', help='Trace selected SF10 queries once on cspark with oracle; no Spark or archive')
+    result.add_argument('--trace-skip-oracle', action='store_true', help='Collect selected SQL execution and trace without running the DuckDB oracle')
     result.add_argument('--trace-runtime-filter', choices=['on','off'], help='Trace-only runtime filter comparison; fixes AQE off in both groups')
     result.add_argument('--trace-shuffle-parquet', choices=['baseline','no-bloom','no-dictionary','no-statistics'], help='Trace-only partitioned Shuffle Parquet experiment; defaults remain unchanged')
     result.add_argument('--trace-shuffle-memory-bytes', type=int, help='Trace-only output block memory budget; 0 keeps the file baseline')
@@ -655,6 +656,8 @@ class Runner:
         self.report['features'] = sorted(features)
         if self.args.tpcds_trace:
             self.report['trace_queries'] = self.args.tpcds_trace
+            if self.args.trace_skip_oracle:
+                self.report['trace_skip_oracle'] = True
         if self.args.list:
             print(json.dumps(self.report, indent=2))
             return 0
@@ -665,7 +668,8 @@ class Runner:
                      build_jobs=self.args.build_jobs, prepared=self.args.nightly_prepared,
                      cspark_once=self.args.tpcds_cspark_once, spark_baseline=self.args.spark_baseline, trace_queries=self.args.tpcds_trace,
                      shuffle_memory_bytes=self.args.trace_shuffle_memory_bytes, shuffle_disk_bytes=self.args.trace_shuffle_disk_bytes, runtime_filter=self.args.trace_runtime_filter, exclusive=self.args.nightly_exclusive,
-                     parquet_diagnostics=self.args.duckdb_parquet_diagnostics, parquet_experiment=self.args.trace_shuffle_parquet)
+                     parquet_diagnostics=self.args.duckdb_parquet_diagnostics, parquet_experiment=self.args.trace_shuffle_parquet,
+                     trace_skip_oracle=self.args.trace_skip_oracle)
             return 0
         if 'console_ui' in selection['auxiliary']:
             self.report['console_ui_node']=console_ui_tool()
@@ -791,6 +795,8 @@ def main(argv=None):
             return 2
     if args.trace_runtime_filter and not args.tpcds_trace:
         print('Runtime filter comparison requires --tpcds-trace', file=sys.stderr); return 2
+    if args.trace_skip_oracle and not args.tpcds_trace:
+        print('--trace-skip-oracle requires --tpcds-trace', file=sys.stderr); return 2
     if args.trace_shuffle_parquet and (not args.tpcds_trace or not args.duckdb_parquet_diagnostics):
         print('Shuffle Parquet experiments require --tpcds-trace and --duckdb-parquet-diagnostics', file=sys.stderr); return 2
     if args.trace_shuffle_memory_bytes is not None or args.trace_shuffle_disk_bytes is not None:

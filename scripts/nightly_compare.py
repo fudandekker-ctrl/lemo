@@ -82,12 +82,13 @@ def assemble_cspark_once(directory, config, *, render_preview=True):
     """A reduced observation, deliberately separate from the nightly schema/history."""
     directory = Path(directory)
     read = lambda p: json.loads(p.read_text())
+    skipped = config.get('mode') == 'cspark-trace' and config.get('trace_skip_oracle')
     items = []
     for q in config.get('queries', range(1, 100)):
         prefix = 'q%d-r0' % q
         timing = read(directory/'results'/(prefix+'-timing.json'))
-        reference = read(directory/'oracle'/('q%d.json' % q))
-        check = {'status': 'not_compared', 'comparison_ok': False}
+        reference = {'status': 'skipped'} if skipped else read(directory/'oracle'/('q%d.json' % q))
+        check = {'status': 'not_compared', 'comparison_ok': None if skipped else False}
         if timing['status'] == 'succeeded' and reference['status'] == 'succeeded':
             try:
                 actual = read(directory/'results'/(prefix+'-actual.json'))
@@ -113,7 +114,7 @@ def assemble_cspark_once(directory, config, *, render_preview=True):
               'main_commit': config['main_commit'], 'source_sha256': config['source_sha256'],
               'scale': 10, 'engines': ['cspark'], 'rounds': [0], 'warmup': False,
               'succeeded': sum(x['cspark']['status'] == 'succeeded' for x in items),
-              'oracle_matched': sum(x['check']['comparison_ok'] for x in items),
+              'oracle_matched': None if skipped else sum(x['check']['comparison_ok'] for x in items),
               'queries': items}
     (directory/'cspark-single-round.json').write_text(json.dumps(report, ensure_ascii=False, indent=2)+'\n')
     if render_preview and config.get('mode') != 'cspark-trace':

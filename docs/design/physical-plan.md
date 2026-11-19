@@ -209,9 +209,17 @@ Task 53/54 的协议及原生树证明见[Task 协议](../reference/protocols/ta
 
 MARK 保留完整 build 的 NULL/空集状态，SINGLE 和 Scalar 保留多行错误，Delim 在每个任务内缓存本分区外层行并建立去重相关域。相同相关键跨分区时可重复计算，因此原生区域要求确定性；普通易变函数及仅在单个 DuckDB query/transaction 内稳定的函数不取得跨任务资格，已在规划端折叠为常量的值不受影响。唯一异常是固定 DuckDB 的标量基数 error guard：必须同时匹配当前 DuckDB 上下文系统目录中的内置 `error(VARCHAR)` 重载定义身份与固定原生错误常量，且 guard 原样保留，不把它当作可提前执行的普通表达式。该判断识别固定内核 guard，不匹配业务 SQL、表名或列名。 DuckDB v2.0.0 的 `BindBuiltinScalarFunction` 从系统目录选取重载，`BoundScalarFunction::GetDefinition` 保留绑定定义。规划与片段恢复均按各自的 DuckDB 上下文核对。
 
-非关联标量子查询可在 LP→PP 时缩小为原生基数检查域：仅识别固定 DuckDB 的 `CASE count_star()>1 THEN error ELSE first END` 完整结构（字段绑定、常量、原生 error 身份、FIRST/COUNT 签名均核对），检查体仍是既有 ClosedSubquery；它须处于原生 Join 的右侧 build 输入。普通祖先沿原有 Join/Aggregate 路径降低，输出须具备合法物化类型。子查询输入仍限纯来源及 Filter/Project；Limit、Union、CTE owner、关联/Delim/Mark/Single、用户 CASE、易变及只在 query/transaction 内稳定的函数不获得该资格。`closed-input-pushdown=off` 关闭该选择及原有安全输入前置。
+非关联标量子查询可在 LP→PP 时缩小为原生基数检查域：仅识别固定 DuckDB 的 `CASE count_star()>1 THEN error ELSE first END` 完整结构（字段绑定、常量、原生 error 身份、FIRST/COUNT 签名均核对），检查体仍是既有 ClosedSubquery；它须处于原生 Join 的右侧 build 输入。普通祖先沿原有 Join/Aggregate/Window 路径降低，输出须具备合法物化类型。子查询输入可包含纯来源、Filter/Project 及可独立物化的普通分组聚合，基数检查仍完整消费该聚合输出。原生统计已证明的整数压缩 CAST 沿用既有安全证明。标量守卫的输入排除 Limit、Union、CTE owner 及关联/Delim/Mark/Single。用户 CASE、易变及只在 query/transaction 内稳定的函数也不获得该资格。`closed-input-pushdown=off` 关闭该选择及原有安全输入前置。
 
 可失败表达式由其原生 Project/Filter/Join 拥有，不能当作整棵查询必须完整执行的理由，也不移动成提前计算的输入。确定完整消费的输出保持原算子；消费未知或可能被跳过时，从该算子到其确定完整消费者之间记录 `NativeEvaluationDependency`。该约束属于 PP 编译证据，clone、策略替换和 Exchange 准备均保留。现有 region 编译器必须证明路径处于同一窄依赖内联原生树；在原子多输出合并前检查，不能以最终 Task 编号相同代替。不能满足时抛出专用规划拒绝，入口仅关闭这项可选标量边界候选后重新规划；其他规划、编码和运行错误不触发此回退。可失败连接键不取得提前 Shuffle 路由资格。约束不进入 Task 或线上协议，不新增执行阶段种类；多 Join 内联区域仍遵循现有 AQE 模板准入，不拆开内部求值路径。
+
+在上述标量分离证明成立的普通 comparison Join 中，标量输入自行执行原生基数检查。无扫描来源的标量守卫保留原生 EmptyResult，使单任务检查能直接证明内部的分组聚合消费零行。非等值 Join 可使用既有的分区外侧和完整 build 输入。基数守卫的易变标签属于已分离的输入，Join 谓词自身仍通过无易变检查，编码与 Worker 以替换为物化输入后的树复核原有分区合同。
+
+标量分离的无异常证明识别固定 DuckDB v2.0.0 内核的 DOUBLE 乘法。它核对系统内置重载身份和实际绑定函数，且仍逐个检查两个操作数。固定内核的 `OperatorMultiplyFun::GetFunctions` 为 DOUBLE 选择普通 `MultiplyOperator`，`multiply.cpp` 直接执行浮点乘法，没有整数或 DECIMAL 的溢出异常。此证明只用于确定是否需要原生内联依赖，表达式及其原生结果不变。
+
+普通 `DISTINCT` 也可作为被完整读取的标量 build 输入。固定 DuckDB v2.0.0 的 `CreatePlan(LogicalDistinct)` 用 HashAggregate 消费完整候选，`PlanUncorrelatedSubquery` 再用 FIRST/COUNT 消费去重结果。cspark 在已证明的标量守卫内传递完整需求，通过已有分区 DISTINCT 物化全部不同值；去重前的可失败投影仍在原来的 Filter 之后执行。原生基数检查继续处理空集和多值。外层普通 DISTINCT 及 UNION ALL 可随现有物理节点独立规划。
+
+固定 DuckDB v2.0.0 的 `PlanReturnsExactlyOneRow` 为可证明恰好一行的标量输入直接引用该行。cspark 将该证明延伸到词法可见的非递归、非关联物化 CTE。生产者须满足无分组聚合的恰好一行证明，读取只经过保持字段绑定的单列投影。核对内置 FIRST/COUNT 重载及完整基数守卫后，直接引用同一个读取字段并保留原输出绑定和 NULL。过滤、排序或切片读者继续走原守卫路径。此选择受 `scalar-boundary-separation` 控制。
 
 本项实际核对 Spark **v4.0.1** `execution/subquery.scala::PlanSubqueries/ScalarSubquery.updateResult`（独立子查询及 0/1/多行检查）、`SubquerySuite` 的基数和 NULL 场景，以及 `HashJoin::innerJoin` 的匹配后条件求值和 `JoinSuite` 的附加条件场景；DuckDB **v2.0.0** 固定归档的 `planner/binder/query_node/plan_subquery.cpp::PlanUncorrelatedSubquery`（FIRST/COUNT/CASE 和右侧标量输入）、`execution/operator/join/physical_join.cpp::BuildJoinPipelines`、`parallel/meta_pipeline.cpp::CreateChildMetaPipeline`（build 完成依赖）及 `test/sql/subquery/scalar/test_scalar_subquery.test`；另核对 `physical_hash_join.cpp::GetOperatorState` 的比较侧表达式求值和 `test_throwing_filter_pushdown.test` 的已过滤坏值/有限读取反例。采用局部语义边界及原生 build 依赖，适配既有 C++ PP/Exchange；不照搬 Spark Driver 收集、两行截断或字面量替换，未运行上游套件。本地验证入口为 `native_physical_boundaries/joins/errors` 的标量边界资格和双 Worker 对照；性能以单查询实测为准。
 
@@ -273,6 +281,8 @@ Master 用固定 DuckDB 的 CAST 检验两个端点，成功后在 Hash 分区�
 **剩余范围。** 其他派生值、未准入的伴随聚合和复杂 Join 的求值域仍需单独证明。缺乏证明时，探测侧的可失败转换留在 Join 内求值。
 
 ### Stage 生成前的单任务检查
+
+固定 DuckDB v2.0.0 的 `FlattenDependentJoins::PushDownAggregate` 用无谓词的 LEFT JOIN 附加空输入上的聚合结果，例如相关 `COUNT(*)` 无匹配时的 0。其右侧为以 `EmptyResult` 为输入的无分组聚合，必须产生一行。满足该行数证明、无裁剪映射或运行时过滤、无易变或副作用时，cspark 在 LP→PP 归一化中复核输出绑定及类型，再由已有分区 CROSS JOIN 路径处理。左侧继续按分区消费，右侧单行完整复用。DuckDB 的 `PlanComparisonJoin` 同样将无条件的原生形状执行为 CrossProduct，`test_count_star_subquery.test` 覆盖零匹配及 NULL 的计数。普通外连接的空侧补 NULL 合同继续适用。
 
 SQL 编译在物理属性准备之后、分区与 Stage 生成之前检查具体节点及封闭区域的原生计算体。普通 `SingleJoin`、缺少 Hash 分区合同的 DISTINCT、DISTINCT ON、INTERSECT/EXCEPT 和有分区键的 Window 均报 `physical_capability_unavailable`。同一检查拒绝在单任务封闭域中处理非标量输入的普通 Join、GROUP BY、DISTINCT、INTERSECT/EXCEPT 或有分区键的 Window。完整原生域才能保留窄 CAST 的求值顺序时，若该域包含上述计算，查询在规划阶段被拒绝。已消去的表达式（例如 `LIMIT 0`）仍无需执行。
 
@@ -429,7 +439,7 @@ Spark v4.0.1 的 [planAggregateWithOneDistinct](https://github.com/apache/spark/
 
 Join 或物化 CTE 的消费者不能保证完整消费分组收尾时，不能把 Unknown/Prefix 需求提升为 Complete。对于已识别的有符号整数 SUM 收尾，LP→PP 可选择显式 `SingleRegion(ClosedEvaluation, aggregate_demand)`：要求区域根是完整消费的 Join 或物化 CTE，保留可失败收尾及控制其启动、停止的本地消费者，外部纯业务输入仍通过既有 PP 子图提供。内部宽值不成为传输列，CTE producer 和每个 read occurrence 不复制；普通完整消费的分组仍使用 Hash CompleteAggregate，共享域仍沿既有 Shared 路径。含易变、副作用、顺序或未闭合绑定的候选不准入，不以普通构造失败作为选择条件。
 
-固定输入能证明 SMALLINT、INTEGER 或 BIGINT SUM 的累加和最终 DECIMAL(38,0) 转换安全时，该转换不需要 aggregate-demand 闭合。DuckDB 2.0.0 的 SMALLINT SUM 和 AVG 使用有符号 64 位累加状态，其行数上界须满足 INT64_MAX / 32768。同组的普通 COUNT、受同一累加上界约束的有符号整数 AVG，以及保留可物化输入类型的 MIN/MAX 可参与安全证明。若 DuckDB 将 AVG 展开为 DOUBLE 除法，沿原生列绑定证明分子是该 SUM、分母是同一 FILTER 和参数的 COUNT 或同一 FILTER 的 COUNT(*)。SUM 非 NULL 即证明分母大于零。参数或 FILTER 可失败、易变、DISTINCT 或聚合内排序时保留原保护。上界依据当前固定来源的已知行数及已证明不增加行数或有界增行的算子推导，不以估算代替。其他可能失败的转换及无法证明的输入仍沿原合同。
+固定输入能证明 SMALLINT、INTEGER 或 BIGINT SUM 的累加和最终 DECIMAL(38,0) 转换安全时，该转换不需要 aggregate-demand 闭合。DuckDB 2.0.0 的 SMALLINT SUM 和 AVG 使用有符号 64 位累加状态，其行数上界须满足 INT64_MAX / 32768。同组的普通 COUNT、受同一累加上界约束的有符号整数 AVG，以及保留可物化输入类型的 MIN/MAX 可参与安全证明。若 DuckDB 将 AVG 展开为 DOUBLE 除法，沿原生列绑定证明分子是该 SUM、分母是同一 FILTER 和参数的 COUNT 或同一 FILTER 的 COUNT(*)。SUM 非 NULL 即证明分母大于零。参数或 FILTER 可失败、易变、DISTINCT 或聚合内排序时保留原保护。聚合输入的整数压缩 CAST 可使用固定 DuckDB `CMHelper::CreateDefaultStatsAwareCast` 附加的原生范围证明。上界依据当前固定来源的已知行数及已证明不增加行数或有界增行的算子推导，不以估算代替。其他可能失败的转换及无法证明的输入仍沿原合同。
 
 为使排序保持显式 PP，物化 CTE 的作用域可穿过直接列引用投影，以及确实会完整读取输入的 Order/正数、零 offset、无动态剪枝 TopN 外壳；保持原绑定和输出类型，不跨表达式投影、Filter、Join 或 Limit，不改变 producer/read、Join 顺序或表达式。显式聚合状态与私有 GroupingSets 状态不走此归一化。编码重新验证区域家族和冻结证明；Stage/RDD 复用既有 ClosedEvaluation 的完整 Single 输入合同。该有限适配不提供任意部分消费子图的自动闭合。
 
@@ -464,6 +474,10 @@ RDD 的 `concatenated_inputs` 区分普通分支重编号和已证明共享分�
 `native_planning/evaluation_demand.hpp` 在最终 LP 构造之后、PP 构造之前分析输出消费需求：None 仅为合并初值，Prefix 保存直接前缀上界，Unknown 不等于 Complete，Complete 表示该节点输出完整消费；同时保存有限消费来源及读者是否可能未启动。所有 CTE 引用按 cte_index 合并：多个直接前缀取较大值，Unknown 与前缀合并仍为 Unknown，确证完整读者保留 Complete。先分析 continuation（含嵌套 producer），再分析其 producer；不能按第一个读者截断共享输入。前缀只用于证明，不下推成生产行数限制。
 
 Project 传递输出需求；Filter 的有限输出不证明有限输入行数；Union 的部分消费不证明各分支必达；Join 等未证明的关系边标记 Unknown。完整消费的 Aggregate/Order/TopN/Window/Distinct 可要求完整输入；已确定启动的 Aggregate/Order/TopN 即使只需有限输出仍要求完整候选输入，但可能未启动的 Union/Join 分支不能据阻塞算子升级为 Complete。无有限来源的普通 Join Unknown 不自动触发 CTE 闭合。任何内层 Limit 都重新建立前缀需求，故完整 CTE 输出不意味着其内部每个表达式完整求值。以上是输出行域分析，不替代参数、列级或条件表达式的需求证明。区域的公开输出还必须显式投影固定槽顺序，避免内部 Cross Join 重排改变结果列位置。
+
+有限需求下，若 CROSS JOIN 确定会被读取，且两侧均由无分组聚合、投影、非相关物化 CTE 的输出或这些已证明分支的乘积构成，则两侧各恰好产一行。此时请求正数前缀等价于完整消费两侧，可以沿原分布式规划分别完成聚合，再组合结果。推导出的完整需求携带有限控制来源，保留分支内可跳过的 JOIN 输入和内层 LIMIT 的求值保护。共享生产者若另有一个独立的无限制完整读者，按该读者的完整需求规划。零需求、可能跳过或为空的分支，以及含易变表达式或副作用的子树仍保留原需求。行数证明来自算子语义。固定 DuckDB v2.0.0 的 `JoinBranches` 也通过 CROSS JOIN 合并无分组聚合，`distinct_aggregate_rewrite.test` 覆盖空输入上的聚合与去重。
+
+已确定完整消费的内等值 Hash Join 若两侧经无异常、无易变的投影或过滤读取同一个非相关物化 CTE，至少 build 侧会完整读取该 CTE，build 侧的选择不影响共享生产者的完整需求。分支本身仍按原需求分析，其中的表达式与匹配后的检查原样保留。固定 DuckDB v2.0.0 的 `PhysicalJoin::BuildJoinPipelines` 在探测前完成 build，`PhysicalCTE::ShouldUseBufferedConsumer` 区分完整读取和可提前结束的消费者。有限或可能未启动的 JOIN、含切片或可失败表达式的读者继续沿原需求规则。
 
 针对显式 Limit 或物化 CTE 控制范围内、非完整需求下的 CanThrow/IsVolatile 计算，构造前选择最近的控制祖先为必要求值域；CTE producer 的控制祖先包含 owner、producer 和全部本地读者。复用已有原生叶替换机制，提取固定 Source/外部 Shared 叶和经证明可提前完整执行的普通 Join。保留域内危险 Project。源数据仍需在闭合域内执行普通 Join 且没有安全拆法时，规划阶段拒绝；内部原始 Limit、Filter、共享读者仍由固定 DuckDB 执行。采用 `SingleRegion(ClosedEvaluation, evaluation_demand)`，不是构造失败后兜底，也不按 SQL 名称选路。不增加网络流式共享、Task 提前成功、取消转成功、恢复状态或自有优化规则；Stage 正常完成后发布这个有限结果域的完整输出。有限需求域保留 DuckDB 的内部窗口/聚合类型；只有闭合域边界需要传输，边界仅允许公共业务类型或已有无损 NativeValue codec，AggregateState 不作为业务结果输出。不移动原 Limit、Filter 或错误求值位置。
 

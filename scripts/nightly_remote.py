@@ -6,6 +6,7 @@ container or a remote directory. Preparation builds but does not submit SQL.
 from datetime import datetime, timezone
 import hashlib
 import inspect
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ import uuid
 import threading
 import html
 import copy
+from urllib.parse import urlsplit
 
 from nightly_resources import cpu_list, memory_bytes
 
@@ -35,10 +37,18 @@ def digest(path):
 
 def site_config(path=None):
     site = read(path or os.environ.get('CSPARK_NIGHTLY_SITE', DEFAULT_SITE))
-    for key in ('dataset','dependencies','grpc_archives','spark','java','oracle_python','remote_parent','pg_archive','java_tzdb', *[k for k in ('grpc_install','extensions','duckdb_root','hdfspp_root','hdfs_writer_git_bundle') if k in site]):
+    for key in ('dataset','dependencies','grpc_archives','spark','java','oracle_python','remote_parent','pg_archive','java_tzdb', *[k for k in ('grpc_install','extensions','duckdb_root','hdfspp_root','hdfspp_archive_cache','hdfs_writer_git_bundle') if k in site]):
         value = site[key]
         if not re.fullmatch(r'/[A-Za-z0-9_./-]+',value) or '..' in Path(value).parts:
             raise ValueError('unsafe site path: '+key)
+    if 'hdfs_dataset' in site:
+        dataset = site['hdfs_dataset']
+        if not re.fullmatch(r'hdfs://[a-z0-9.-]+/(?:[A-Za-z0-9_-]+/)+', dataset['prefix']):
+            raise ValueError('HDFS dataset requires a nameservice and an exact directory prefix')
+        for key in ('hadoop', 'conf'):
+            value = dataset[key]
+            if not re.fullmatch(r'/[A-Za-z0-9_./-]+', value) or '..' in Path(value).parts:
+                raise ValueError('unsafe HDFS dataset path: '+key)
     if not re.fullmatch(r'[A-Za-z0-9_.-]+',site['host']) or site['user'] != 'root':
         raise ValueError('invalid host/user')
     if any(not re.fullmatch(r'sha256:[0-9a-f]{64}',v) for v in site['images'].values()):
@@ -126,6 +136,38 @@ def resource_helper(site, source, request):
     return command
 
 
+def verify_hdfs_dataset(remote, site, checks):
+    dataset = site['hdfs_dataset']
+    authority = urlsplit(dataset['prefix']).netloc
+    hdfs = ['env', 'JAVA_HOME='+site['java'], 'HADOOP_CONF_DIR='+dataset['conf'],
+            dataset['hadoop']+'/bin/hdfs']
+    states = remote.run([*hdfs, 'haadmin', '-ns', authority, '-getAllServiceState'])
+    active = re.findall(r'^([A-Za-z0-9_.-]+):(\d+)\s+active\s*$', states, re.M)
+    if len(active) != 1:
+        raise ValueError('expected one active NameNode for '+authority)
+    host, port = active[0]
+    addresses = {row.split()[0] for row in remote.run(['getent', 'ahostsv4', host]).splitlines() if row.strip()}
+    if len(addresses) != 1 or not 1 <= int(port) <= 65535:
+        raise ValueError('expected one IPv4 RPC address for '+host)
+    endpoint = str(ipaddress.IPv4Address(addresses.pop()))+':'+port
+    prefix = 'hdfs://'+endpoint+urlsplit(dataset['prefix']).path
+    # Hash the exact files through the same NameNode that both workloads will use.
+    verify = '''
+set -o pipefail
+expected=${@: -2:1}
+file=${@: -1}
+actual=$("${@:1:$#-2}" "$file" | sha256sum) || exit 1
+if [[ ${actual%% *} != "$expected" ]]; then
+    echo "HDFS SHA-256 mismatch: $file" >&2
+    exit 1
+fi
+'''
+    remote.run(['xargs', '-r', '-n2', '-P4', 'bash', '-c', verify, 'verify-hdfs',
+                *hdfs, 'dfs', '-cat'],
+               input='\n'.join(sha+'  '+prefix+file for sha, file in checks)+'\n', timeout=600)
+    return endpoint
+
+
 def preflight(site):
     remote=Remote(site)
     if site.get('object_source'):
@@ -143,13 +185,13 @@ def preflight(site):
     for table in expected['tables']:
         if not re.fullmatch('[a-z_]+',table['name']):raise ValueError('invalid table name')
         for f in table['files']:
-            checks.append(f['sha256']+'  '+f['file'])
-    remote.run(['sh','-c','cd '+shlex.quote(site['dataset'])+' && sha256sum -c -'],input='\n'.join(checks)+'\n',timeout=300)
+            checks.append((f['sha256'], f['file']))
+    remote.run(['sh','-c','cd '+shlex.quote(site['dataset'])+' && sha256sum -c -'],
+               input='\n'.join(sha+'  '+file for sha, file in checks)+'\n',timeout=300)
+    hdfs_endpoint = verify_hdfs_dataset(remote, site, checks) if site.get('hdfs_dataset') else None
     sql_pins=read(ROOT/'scripts/tpcds/query-manifest.json')['query_sha256']
     remote.run(['sh','-c','cd '+shlex.quote(site['dataset'])+' && sha256sum -c -'],
                input='\n'.join(sha+'  queries/'+name for name,sha in sql_pins.items())+'\n',timeout=60)
-    pins=read(ROOT/'scripts/grpc-sources.json')
-    remote.run(['sh','-c','cd '+shlex.quote(site['grpc_archives'])+' && sha256sum -c -'],input='\n'.join(p['sha256']+'  '+p['archive'] for p in pins)+'\n',timeout=120)
     hashes=remote.run(['sha256sum',site['java']+'/bin/java',site['oracle_python']+'/_duckdb.abi3.so',site['pg_archive'],site['java_tzdb']]).splitlines()
     from bootstrap_pg import SHA256
     if [line.split()[0] for line in hashes] != [site['java_sha256'],site['oracle_module_sha256'],SHA256,site['java_tzdb_sha256']]:
@@ -168,13 +210,13 @@ def preflight(site):
     sockets=remote.run(['ss','-lnt'])
     for port in (site['ports'].values() if site.get('_allocation') else []):
         if re.search(r':'+str(port)+r'\s',sockets):raise ValueError('nightly port already occupied: '+str(port))
-    # These dependencies are mounted read-only; the remote runner proves provenance.
-    remote.run(['test','-f',site['dependencies']+'/duckdb/libduckdb.so'])
     facts={'host':site['host'],'time':datetime.now(timezone.utc).isoformat(),
            'hardware':remote.run(['lscpu']),'os_release':remote.run(['cat','/etc/os-release']),
            'memory':memory,'load':loads,
            'disk':remote.run(['df','-Pk',site['remote_parent']]),'spark_release':release,
            'spark_jars_sha256':jars,'dataset_sha256':site['dataset_manifest_sha256']}
+    if hdfs_endpoint:
+        facts['hdfs_rpc_endpoint'] = hdfs_endpoint
     print('Nightly remote preflight OK: data, images, fixed archives and allocated ports; no containers/SQL started',flush=True)
     return facts
 
@@ -265,6 +307,11 @@ def make_config(root,site,directory,run_id,source_sha,facts):
                            'AQE on; 16 partitions; 300s query/task budget; exact numeric and duplicate-sensitive comparison; ORDER BY ties accepted only when proven',
                            'DuckDB 2.0.0 same-file oracle; no numerical tolerance; failed attempts explicitly counted'],
               'cohorts':read(root/'scripts/nightly/cohorts.json')}
+    if site.get('hdfs_dataset'):
+        metadata['series'] = 'sf10-hdfs-single-host-dynamic-resources-v1'
+        metadata['environment']['hdfs_rpc_endpoint'] = facts['hdfs_rpc_endpoint']
+        metadata['dataset'].update(path=site['hdfs_dataset']['prefix'], oracle_path=site['dataset'])
+        metadata['procedure'][1] = 'cspark and Spark scan fixed HDFS files; local oracle copy and SQL hashes verified'
     return {'output':str(directory.relative_to(root)),'driver':'builtin-nightly',
             'main_commit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip(),
             'source_sha256':source_sha,'queries':list(range(1,100)),'rounds':[0,1,2,3],
@@ -392,44 +439,78 @@ class Deployment:
                                                    'mode':'incremental','source_sha256':config['source_sha256']})
         # Remove tracked files deleted in the source checkout: git reset recreates only index,
         # not worktree files; the archive is the sole filesystem snapshot.
+        dependency_mounts = [
+            (self.site.get(key), target, True) for key, target in (
+                ('dependencies', '/deps'), ('grpc_archives', '/grpc-cache'),
+                ('duckdb_root', '/duckdb-install'), ('hdfspp_root', '/hdfspp-install'),
+                ('hdfspp_archive_cache', '/hdfspp-archives'))
+        ]
+        dependency_mounts.append((self.site.get('grpc_prefix') or self.site.get('grpc_install'),
+                                  '/grpc-install', True))
+        configured = [mount for mount in dependency_mounts if mount[0]]
+        available = set(self.remote.run([
+            'sh', '-c', 'for path do if test -d "$path"; then printf "%s\\n" "$path"; fi; done',
+            'nightly-dependencies', *(path for path, _, _ in configured)
+        ]).splitlines())
+        # Check all configured inputs in the container even if a host bind source
+        # is absent. Docker would otherwise stop at the first missing mount.
+        mounts = [(base,'/work',False), (base,'/snapshot',True),
+                  (workspace+'/source','/work/source',False), (workspace,'/build-cache',False),
+                  (self.site['pg_archive'],'/pg-source.tar.bz2',True), (self.site['spark'],'/spark',True)]
+        mounts += [mount for mount in configured if mount[0] in available]
+        if self.site.get('hdfs_writer_git_bundle'):
+            mounts.append((self.site['hdfs_writer_git_bundle'], '/hdfs-native.bundle', True))
         r=self.site['resources']
-        build=self.launch('build',self.site['images']['build'],['sleep','infinity'],r['control_cpus'],self.site['build_memory'],
-                          [(base,'/work',False),(base,'/snapshot',True),(workspace+'/source','/work/source',False),(workspace,'/build-cache',False),(self.site['dependencies'],'/deps',True),(self.site['grpc_archives'],'/grpc-cache',True),(self.site['pg_archive'],'/pg-source.tar.bz2',True),(self.site['spark'],'/spark',True)]+java_mounts(self.site)+
-                          ([((self.site.get('grpc_prefix') or self.site['grpc_install']),'/grpc-install',True)] if (self.site.get('grpc_prefix') or self.site.get('grpc_install')) else [])+
-                          [(self.site[key],target,True) for key,target in [('duckdb_root','/duckdb-install'),('hdfspp_root','/hdfspp-install'),('hdfs_writer_git_bundle','/hdfs-native.bundle')] if self.site.get(key)],network='host')
+        build=self.launch('build',self.site['images']['build'],['sleep','infinity'],r['control_cpus'],
+                          self.site['build_memory'],mounts+java_mounts(self.site),network='host')
         self.docker('exec',build,'python3','-c',sync_script,'/snapshot','/build-cache',timeout=300)
         self.docker('exec','-w','/work/source',build,'sh','-c',
                     'git init -q && git fetch -q /work/source.bundle HEAD && git reset --mixed -q FETCH_HEAD',timeout=300)
-        compiler_output=self.docker('exec',build,'/java/bin/java','-cp','/spark/jars/*','scala.tools.nsc.Main',
-                                    '-usejavacp','-d','/work/classes','/work/source/scripts/nightly/FullRunner.scala',timeout=300)
-        (self.directory/'spark-compile.log').write_text(compiler_output)
-        self.docker('exec',build,'/java/bin/jar','cf','/work/full-runner.jar','-C','/work/classes','.')
-        # Environment and project build details belong to the supported preparation entry.
         command=['python3','scripts/prepare_dev.py',
                  '--pg-source-archive','/pg-source.tar.bz2','--dependency-reuse','off',
                  '--cache-from','/grpc-cache','--cache-from','/deps',
                  '--build-type','Release',
                  '--jobs','1','--build-jobs',str(build_jobs),'--prepare-timeout','14400']
-        if self.site.get('object_source',{}).get('environment',{}).get('CSPARK_HDFS_RESULT_WRITE') == 'native':
+        source = self.site.get('object_source', {})
+        environment = source.get('environment', {})
+        backend = environment.get('CSPARK_HDFS_READ_BACKEND', '')
+        hdfs_read = any(uri.startswith('hdfs://') for uri in
+                        (source.get('prefix', ''), environment.get('CSPARK_RESULT_ROOT', '')))
+        options = {
+            'duckdb': '/duckdb-install' if self.site.get('duckdb_root') else None,
+            'grpc': '/grpc-install' if self.site.get('grpc_prefix') or self.site.get('grpc_install') else None,
+            'hdfspp': '/hdfspp-install' if self.site.get('hdfspp_root') else None,
+            'archives': '/hdfspp-archives' if self.site.get('hdfspp_archive_cache') else None,
+            'with_hdfspp': bool(self.site.get('hdfspp_root') or self.site.get('hdfs_dataset')
+                                or backend == 'libhdfspp' or (not backend and hdfs_read)),
+            'diagnostics': bool(config.get('duckdb_parquet_diagnostics')),
+        }
+        if getattr(self, 'progress', None):
+            self.progress.update('检查构建依赖及固定归档；尚未启动编译')
+        dependency_plan = json.loads(self.docker(
+            'exec', '-w', '/work/source', build, 'python3', '-B',
+            'scripts/nightly_build_dependencies.py', json.dumps(options), timeout=300))
+        dependency_plan['mounts'] = {target: {'host_path': path, 'mounted': path in available}
+                                     for path, target, _ in configured}
+        write(self.directory/'build-dependencies.json', dependency_plan)
+        for name, status in dependency_plan['dependencies'].items():
+            print(f'Nightly build dependency {name}: {status}', flush=True)
+        if dependency_plan['errors']:
+            raise ValueError('Nightly build dependencies failed preflight:\n'
+                             + '\n'.join(dependency_plan['errors'])
+                             + '\nReport: ' + str(self.directory/'build-dependencies.json'))
+        if getattr(self, 'progress', None):
+            self.progress.update('依赖已核验，开始显式构建与打包；不执行 SQL')
+        command += dependency_plan['arguments']
+        if environment.get('CSPARK_HDFS_RESULT_WRITE') == 'native':
             command += ['--with-hdfs-writer']
-        if config.get('duckdb_parquet_diagnostics'):
-            command += ['--duckdb-parquet-diagnostics']
-        if self.site.get('grpc_prefix') or self.site.get('grpc_install'):
-            command += ['--grpc-prefix','/grpc-install']
-        if self.site.get('duckdb_root'):
-            command += ['--duckdb-root','/duckdb-install']
         if self.site.get('hdfs_writer_git_bundle'):
             command += ['--hdfs-writer-git-bundle','/hdfs-native.bundle']
-        if self.site.get('hdfspp_root'):
-            command += ['--with-hdfspp','--hdfspp-root','/hdfspp-install']
-        else:
-            source = self.site.get('object_source', {})
-            environment = source.get('environment', {})
-            backend = environment.get('CSPARK_HDFS_READ_BACKEND', '')
-            hdfs_read = any(uri.startswith('hdfs://') for uri in
-                            (source.get('prefix', ''), environment.get('CSPARK_RESULT_ROOT', '')))
-            if backend == 'libhdfspp' or (not backend and hdfs_read):
-                command += ['--with-hdfspp']
+
+        compiler_output=self.docker('exec',build,'/java/bin/java','-cp','/spark/jars/*','scala.tools.nsc.Main',
+                                    '-usejavacp','-d','/work/classes','/work/source/scripts/nightly/FullRunner.scala',timeout=300)
+        (self.directory/'spark-compile.log').write_text(compiler_output)
+        self.docker('exec',build,'/java/bin/jar','cf','/work/full-runner.jar','-C','/work/classes','.')
         self.build_step(build, [*command, '--phase'], 'all')
 
         # Compare remote snapshot identity with the sending checkout before packaging.
@@ -468,7 +549,8 @@ class Deployment:
         if source:
             options['--object-table'] = [f'{table["name"]}={source["prefix"]}{file["file"]}'
                                          for table in tables for file in table['files']]
-            options['--extensions'] = '/extensions'
+            if site.get('extensions'):
+                options['--extensions'] = '/extensions'
         else:
             shared_tables = {table['name']: ['/work/dataset/' + file['file'] for file in table['files']]
                              for table in tables}
@@ -485,7 +567,8 @@ class Deployment:
                                  options={'--heartbeat-ms': 1000},
                                  environment={**native_env, 'CSPARK_WORKER_RESOURCE_MODE': 'shared'})
             instances.append((name, 'worker', worker_config, resources['worker_cpus'][index],
-                              resources['worker_memory'], [mounts[0], mounts[-1]] if source else mounts))
+                              resources['worker_memory'],
+                              [mount for mount in mounts if mount[1] != '/work/dataset'] if source else mounts))
         for name, role, settings, _, _, _ in instances:
             relative = Path('instances') / name
             local = self.directory / relative / 'conf' / (role + '.conf')
@@ -521,6 +604,13 @@ class Deployment:
             env.update(source.get('environment',{}))
             if not s.get('extensions'):raise ValueError('object source requires a verified extensions directory')
             mounts.append((s['extensions'],'/extensions',True))
+        elif s.get('hdfs_dataset'):
+            prefix = s['hdfs_dataset']['prefix']
+            source = {'prefix': prefix}
+            env.update(CSPARK_HDFS_READ_BACKEND='libhdfspp',
+                       CSPARK_HDFS_AUTHORITY=urlsplit(prefix).netloc,
+                       CSPARK_HDFS_RPC_ENDPOINT=config['nightly']['environment']['hdfs_rpc_endpoint'])
+        if source:
             env['CSPARK_EXTENSION_DIRECTORY']='/extensions'
         if config.get('mode') == 'cspark-trace':
             env['CSPARK_QUERY_TRACE'] = '1'
@@ -556,9 +646,9 @@ class Deployment:
                 self.wait(engine+'-round'+str(round_id)+'.done',33000,workload)
         # Oracle runs only after both timed workloads. Free their resource reservations.
         for name in workload:self.docker('stop','--time','30',name)
-        oracle=self.launch('oracle',s['images']['cspark'],['python3','/work/source/scripts/nightly/oracle.py'],r['spark_worker_cpus'],'48g',mounts+[(s['oracle_python'],'/oracle-python',True)],{'PYTHONPATH':'/oracle-python'})
-        # An exited-successful oracle is allowed once its done marker exists.
-        self.wait('oracle.done',33000,[oracle])
+        if not config.get('trace_skip_oracle'):
+            oracle=self.launch('oracle',s['images']['cspark'],['python3','/work/source/scripts/nightly/oracle.py'],r['spark_worker_cpus'],'48g',mounts+[(s['oracle_python'],'/oracle-python',True)],{'PYTHONPATH':'/oracle-python'})
+            self.wait('oracle.done',33000,[oracle])
         data=self.remote.run(['tar','-czf','-','--exclude=results/frontend','--exclude=results/socket','--exclude=results/password','--exclude=oracle/temp','-C',b,'results','spark-results','oracle','logs'],binary=True,timeout=600)
         bundle=self.directory/'evidence.tar.gz';bundle.write_bytes(data)
         with tarfile.open(bundle) as archive:
@@ -711,8 +801,10 @@ def prepared_input(root, path=None):
     return directory, state
 
 
-def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_path=None,prepared=None,cspark_once=False,spark_baseline=None,trace_queries=None,shuffle_memory_bytes=None,shuffle_disk_bytes=None,runtime_filter=None,exclusive=False,parquet_diagnostics=False,parquet_experiment=None):
+def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_path=None,prepared=None,cspark_once=False,spark_baseline=None,trace_queries=None,shuffle_memory_bytes=None,shuffle_disk_bytes=None,runtime_filter=None,exclusive=False,parquet_diagnostics=False,parquet_experiment=None,trace_skip_oracle=False):
     root=Path(root).resolve()
+    if trace_skip_oracle and not trace_queries:
+        raise ValueError('--trace-skip-oracle requires --tpcds-trace')
     if parquet_experiment is not None and (not trace_queries or not parquet_diagnostics or parquet_experiment not in ('baseline','no-bloom','no-dictionary','no-statistics')):
         raise ValueError('Parquet experiments require diagnostic trace artifacts')
     if runtime_filter is not None and (not trace_queries or runtime_filter not in ('on','off')):
@@ -723,12 +815,22 @@ def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_p
     if cspark_once and not spark_baseline:
         raise ValueError('cspark 单轮报告需要 --spark-baseline 指向已有完整 nightly 的 Spark 结果；不会重跑 Spark')
     site=site_config(site_path)
+    if trace_queries and site.get('object_source'):
+        site.pop('hdfs_dataset', None)
     try:
         selected = None if prepare_only else prepared_input(root, prepared)
         if selected:
             prepared_config=read(selected[0]/'nightly-config.json')
             if bool(prepared_config.get('duckdb_parquet_diagnostics')) != parquet_diagnostics:
                 raise ValueError('Prepared DuckDB diagnostic mode differs; prepare/select a matching artifact')
+            if site.get('hdfs_dataset'):
+                release = read(selected[0]/'release-manifest.json')['files']
+                if 'third_party/hdfspp/sdk-receipt.json' not in release:
+                    raise ValueError('HDFS 数据源需要含 libhdfspp 的制品；请先运行 --nightly --prepare-only')
+            if not (trace_queries or cspark_once):
+                helper = 'scripts/nightly/FullRunner.scala'
+                if digest(root/helper) != read(selected[0]/'source-manifest.json').get(helper):
+                    raise ValueError('Spark 驱动已变化，请先运行 --nightly --prepare-only')
         # Execution traces queue first: another valid lock owner may still be
         # using the fixed ports. Read-only checks never acquire a host lock.
         facts=preflight(site) if check_only else None
@@ -765,13 +867,17 @@ def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_p
                 config.update(mode='cspark-single-round', engines=['cspark'], rounds=[0], spark_baseline=str(Path(spark_baseline).resolve()))
             if trace_queries:
                 config.update(mode='cspark-trace', engines=['cspark'], rounds=[0], queries=trace_queries, trace=True)
+                config['nightly']['environment']['topology'] = 'single host, two cspark Workers'
                 config['shuffle_output_budgets']=budgets
-            if runtime_filter is not None:
-                config['runtime_filter']=runtime_filter
-                config['nightly']['procedure']=[
+                if runtime_filter is not None:
+                    config['runtime_filter'] = runtime_filter
+                if trace_skip_oracle:
+                    config['trace_skip_oracle'] = True
+                config['nightly']['procedure'] = [
                     'selected SF10 SQL trace once on cspark; no Spark workload or nightly archive',
-                    'same read-only data and SQL pins; prepared Release artifact; startup and oracle excluded from SQL timing',
-                    'AQE off; runtime-filter='+runtime_filter+'; original Shuffle encoding and resource budgets',
+                    'fixed read-only data and SQL pins; prepared Release artifact; startup excluded from SQL timing',
+                    'AQE on' if runtime_filter is None else 'AQE off; runtime-filter='+runtime_filter,
+                    'DuckDB oracle skipped; result comparison not verified' if trace_skip_oracle else
                     'DuckDB 2.0.0 same-file oracle; exact numeric and duplicate-sensitive comparison']
             write(directory/'nightly-config.json',config)
             if prepare_only:
@@ -796,24 +902,27 @@ def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_p
                 remote.run(['tar','-xzf',deployment.base+'/source.tar.gz','-C',deployment.base+'/source'])
                 remote.run(['cp','-a',base+'/release/.',deployment.base+'/release/'],timeout=300)
                 remote.run(['cp',base+'/full-runner.jar',deployment.base+'/full-runner.jar'])
-                for helper in ('FullRunner.scala',):
-                    if digest(root/'scripts/nightly'/helper) != read(old/'source-manifest.json').get('scripts/nightly/'+helper):
-                        raise ValueError('Spark 驱动已变化，请明确准备新制品')
                 # Verify the compiled Spark driver itself before using it.
                 jar_hash=remote.run(['sha256sum',base+'/full-runner.jar']).split()[0]
                 if jar_hash != read(old/'prepared-artifacts.json')['spark_jar_sha256']:raise ValueError('Spark driver checksum differs')
                 remote.run(['chmod','777',deployment.base,*[deployment.base+'/'+n for n in ('results','results/telemetry','logs','worker')]])
-                write(directory/'run.json',{'run_id':run_id,'master_endpoint':site['host']+':'+str(site['ports']['master']),'manifest':read(root/'scripts/nightly/dataset.json'),'oracle_module_sha256':site['oracle_module_sha256'],
-                    'rounds':config['rounds'], 'queries': config['queries'], 'trace': bool(trace_queries)})
+                run = {'run_id':run_id,'master_endpoint':site['host']+':'+str(site['ports']['master']),'manifest':read(root/'scripts/nightly/dataset.json'),'oracle_module_sha256':site['oracle_module_sha256'],
+                       'rounds':config['rounds'], 'queries':config['queries'], 'trace': bool(trace_queries)}
+                if site.get('hdfs_dataset'):
+                    run['spark_parquet_prefix'] = 'hdfs://'+facts['hdfs_rpc_endpoint']+urlsplit(site['hdfs_dataset']['prefix']).path
+                write(directory/'run.json',run)
                 remote.upload(directory/'run.json',deployment.base+'/run.json')
-                progress.update('执行选定 SQL trace，随后 oracle；非 nightly' if trace_queries else '执行 cspark 99 SQL 单轮，随后 oracle；非完整 nightly' if cspark_once else '执行双引擎 99 SQL / R0–R3，随后 oracle 和报告')
+                progress.update('执行选定 SQL trace，跳过 oracle' if trace_skip_oracle else
+                                '执行选定 SQL trace，随后 oracle；非 nightly' if trace_queries else '执行 cspark 99 SQL 单轮，随后 oracle；非完整 nightly' if cspark_once else '执行双引擎 99 SQL / R0–R3，随后 oracle 和报告')
                 deployment.execute(config)
                 progress.stop.set()
                 progress.thread.join()
                 if cspark_once or trace_queries:
                     report=read(directory/'cspark-single-round.json')
-                    progress.update('完成：cspark 成功 %d/%d，oracle 相同 %d/%d；非完整 nightly，未归档' %
-                        (report['succeeded'], len(config['queries']), report['oracle_matched'], len(config['queries'])),terminal=True)
+                    verified = ('oracle 未运行' if trace_skip_oracle else
+                                'oracle 相同 %d/%d' % (report['oracle_matched'], len(config['queries'])))
+                    progress.update('完成：cspark 成功 %d/%d，%s；非完整 nightly，未归档' %
+                                    (report['succeeded'], len(config['queries']), verified), terminal=True)
                 else:
                     report=read(directory/'nightly.json')
                     count=sum(q['cspark']['success'] for q in report['queries'])

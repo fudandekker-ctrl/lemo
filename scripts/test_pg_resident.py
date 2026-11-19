@@ -2278,6 +2278,55 @@ print(json.dumps(result))
             print('PASS native streaming integer series and ProjectSet phases',flush=True);return
         if args.case=='native-subqueries':
             query('SET cspark.partitions=5')
+            # The fixture has NULL amounts at IDs 0, 7 and 14. ID 7 satisfies
+            # both disjuncts but must count only once. ID 15 has no match.
+            correlated_count = """
+                SELECT o.user_id, (SELECT count(*) FROM business.orders i
+                    WHERE (i.amount IS NOT DISTINCT FROM o.amount AND i.user_id < 8)
+                       OR (i.amount IS NOT DISTINCT FROM o.amount AND i.user_id BETWEEN 7 AND 14))
+                FROM business.orders o WHERE o.user_id IN (0, 1, 2, 15)
+                ORDER BY o.user_id
+            """
+            assert query(correlated_count) == [['0','3'],['1','1'],['2','1'],['15','0']]
+            ranked_grouped_scalar = """
+                SELECT o.user_id, rank() OVER (ORDER BY avg(o.amount::double precision))
+                FROM business.orders o WHERE o.user_id BETWEEN 1 AND 3
+                GROUP BY o.user_id
+                HAVING avg(o.amount::double precision) > 0.9 *
+                    (SELECT avg(i.amount::double precision) FROM business.orders i
+                     WHERE i.user_id {predicate} GROUP BY i.user_id)
+                ORDER BY o.user_id
+            """
+            assert query(ranked_grouped_scalar.format(predicate='= 1')) == [['1','1'],['2','2'],['3','3']]
+            assert query(ranked_grouped_scalar.format(predicate='< 0')) == []
+            _, errors, _, _ = client.query(ranked_grouped_scalar.format(predicate='BETWEEN 1 AND 2'))
+            assert errors and 'more than one row' in errors[0]['M'].lower(), errors
+            distinct_scalar = """
+                SELECT o.user_id FROM business.orders o WHERE o.user_id BETWEEN 1 AND 3
+                AND o.user_id >= (SELECT DISTINCT {value} FROM business.orders i WHERE {predicate})
+                ORDER BY o.user_id
+            """
+            assert query(distinct_scalar.format(value='i.user_id + 1', predicate='i.user_id = 1')) == [['2'],['3']]
+            assert query(distinct_scalar.format(value='i.user_id % 2 + 1', predicate='i.user_id IN (1, 3)')) == [['2'],['3']]
+            assert query(distinct_scalar.format(value='i.user_id + 1', predicate='i.user_id < 0')) == []
+            _, errors, _, _ = client.query(distinct_scalar.format(value='i.user_id + 1', predicate='i.user_id BETWEEN 1 AND 2'))
+            assert errors and 'more than one row' in errors[0]['M'].lower(), errors
+            _, errors, _, _ = client.query(distinct_scalar.format(
+                value='i.user_id + 9223372036854775807::bigint', predicate='i.user_id = 1'))
+            assert errors and 'overflow in addition' in errors[0]['M'].lower(), errors
+            assert query(distinct_scalar.format(
+                value='i.user_id + 9223372036854775805::bigint', predicate='i.user_id = 1')) == []
+            shared_scalar = """
+                WITH threshold AS MATERIALIZED (
+                    SELECT max(user_id) AS cutoff FROM business.orders WHERE {predicate}
+                )
+                SELECT o.user_id FROM business.orders o
+                WHERE o.user_id >= (SELECT cutoff FROM threshold)
+                  AND o.user_id <= (SELECT cutoff FROM threshold)
+                ORDER BY o.user_id
+            """
+            assert query(shared_scalar.format(predicate='user_id BETWEEN 1 AND 3')) == [['3']]
+            assert query(shared_scalar.format(predicate='user_id < 0')) == []
             evidence=[]
             def subquery_check(sql,reference=None):
                 rows,errors,description,_=client.query(sql);assert not errors,(sql,errors)
