@@ -64,6 +64,7 @@ Review changes against these owners and the authorized scope; report implementat
 ## Protecting work and artifacts
 
 - Protect uncommitted work, active processes, deployed data and dependencies/builds still in use. Assess generated artifacts by ownership and current use, rather than treating every `.deps/`, `build/` or `runs/` directory as either disposable or permanent. For test evidence and worktree retirement, follow the [artifact retention scope](docs/testing/README.md#测试产物的保留边界).
+- 任务收尾时清理本任务生成的历史中间产物。同一 worktree、同一用途的大体积临时副本默认只留最新仍需使用的一份，成功测试的临时数据库和复制模块按夹具规则及时清理。已修复问题的旧输入、输出、spill、诊断制品及临时源码副本按保留边界回收，保留必要证据。清理前核对活动任务、运行锁、进程和引用，收尾报告实际回收量及保留原因。
 - Keep dependency versions and checksums explicit. Follow the relevant deployment guide when upgrading; retain the installation and recovery material needed for the actual rollback window, rather than every historical copy.
 - Do not commit credentials or generated query data. Do not push unless authorized.
 
