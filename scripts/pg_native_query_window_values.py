@@ -111,11 +111,55 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
                 f'(SELECT 1 AS reader,user_id,amount FROM x LIMIT {limit})')
 
     finite_shared = shared_filter(filter_query.format(hash_input, filter_predicate))
+    def nested_filter(predicate, source=None):
+        body = source or f'SELECT a.user_id,{joined_amount} AS amount FROM {hash_input}'
+        branch = f'SELECT user_id,amount FROM y WHERE {predicate}'
+        return shared_filter(f'WITH y AS MATERIALIZED ({body}) {branch} UNION ALL {branch}')
+
+    nested_finite = nested_filter('CAST(100.0 / (amount - 7) AS INTEGER) > 0')
+    _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + nested_finite)
+    assert any('finite filter would gather input rows into one task' in error['M']
+               for error in errors), (nested_finite, errors)
+    union_body = (filter_query.format(hash_input, filter_predicate) + ' UNION ALL ' +
+                  filter_query.format(hash_input, filter_predicate))
+    finite_union = shared_filter(union_body)
+    _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + finite_union)
+    assert any('finite filter would gather input rows into one task' in error['M']
+               for error in errors), (finite_union, errors)
+    extra_join = f' UNION ALL SELECT 2 AS reader,a.user_id,b.amount FROM {hash_input}'
+    finite_multi = finite_shared + extra_join
+    _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + finite_multi)
+    assert any('finite filter would gather input rows into one task' in error['M']
+               for error in errors), (finite_multi, errors)
     _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + finite_shared)
     assert any('finite filter would gather input rows into one task' in error['M']
                for error in errors), (finite_shared, errors)
     # A complete reader keeps the producer's complete demand.
     distributed_explain(finite_shared.replace(' LIMIT 1', '', 1))
+    distributed_explain(finite_multi.replace(' LIMIT 1', '', 1))
+    distributed_explain(finite_union.replace(' LIMIT 1', '', 1))
+    reduced_body = (f'SELECT user_id,amount FROM (SELECT COUNT(a.amount) AS user_id,'
+                    f'COUNT(b.amount) AS amount FROM {hash_input}) r '
+                    'WHERE CAST(100.0 / (user_id + amount - 7) AS INTEGER) > 0')
+    # The extra raw JOIN port belongs to the continuation, not this reduced filter input.
+    reduced_multi = shared_filter(reduced_body) + extra_join
+    distributed_explain(reduced_multi)
+    native_advanced_check(reduced_multi)
+    reduced_union = shared_filter(reduced_body + ' UNION ALL ' + reduced_body)
+    distributed_explain(reduced_union)
+    native_advanced_check(reduced_union)
+    nested_reduced = nested_filter(
+        'CAST(100.0 / (amount + 1) AS INTEGER) > 0',
+        f'SELECT COUNT(a.amount) AS user_id,COUNT(b.amount) AS amount FROM {hash_input}')
+    distributed_explain(nested_reduced)
+    native_advanced_check(nested_reduced)
+    # Either UNION ALL branch may carry the raw input.
+    raw_body = filter_query.format(hash_input, filter_predicate)
+    for body in (raw_body + ' UNION ALL ' + reduced_body,
+                 reduced_body + ' UNION ALL ' + raw_body):
+        _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + shared_filter(body))
+        assert any('finite filter would gather input rows into one task' in error['M']
+                   for error in errors), (body, errors)
 
     for source in (hash_input, left_join.format(probe=union_probe, op='='),
                    left_join.format(probe=union_probe, op='<')):
@@ -253,6 +297,28 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
     (root / 'finite-filter-shared-single-hash-plan.txt').write_text(plan)
     native_advanced_check(shared_single)
     assert sorted(row[0] for row in query(shared_single)) == ['0', '1']
+    multi_single = shared_single + extra_join
+    (root / 'finite-filter-multi-single-plan.txt').write_text(distributed_explain(multi_single))
+    native_advanced_check(multi_single)
+    single_body = filter_query.format(
+        hash_input, f'CAST(100.0 / ({joined_amount} - 7) AS INTEGER) = -14')
+    union_single = shared_filter(single_body + ' UNION ALL ' + single_body)
+    (root / 'finite-filter-producer-union-single-plan.txt').write_text(distributed_explain(union_single))
+    native_advanced_check(union_single)
+    nested_single = nested_filter('CAST(100.0 / (amount - 7) AS INTEGER) = -14')
+    (root / 'finite-filter-nested-single-plan.txt').write_text(distributed_explain(nested_single))
+    native_advanced_check(nested_single)
+    nested_overflow = nested_filter('CAST(2147483648::BIGINT + ABS(amount) AS INTEGER) > 0')
+    distributed_explain(nested_overflow)
+    try:
+        db.execute(nested_overflow.replace('business.native_values', parquet)).fetchall()
+    except duckdb.ConversionException as error:
+        assert 'out of range' in str(error) and 'INT32' in str(error), error
+    else:
+        raise AssertionError('DuckDB accepted an overflowing nested CTE filter cast')
+    rows, errors, _, _ = client.query(nested_overflow)
+    assert not rows and any('out of range' in error['M'] and 'INT32' in error['M']
+                            for error in errors), (rows, errors)
 
     shared_overflow = shared_filter(overflowing_filter)
     oracle = shared_overflow.replace('business.native_values', parquet)
@@ -264,6 +330,28 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
     else:
         raise AssertionError('DuckDB accepted an overflowing shared filter cast')
     rows, errors, _, _ = client.query(shared_overflow)
+    assert not rows and any('out of range' in error['M'] and 'INT32' in error['M']
+                            for error in errors), (rows, errors)
+    multi_overflow = shared_overflow + extra_join
+    distributed_explain(multi_overflow)
+    try:
+        db.execute(multi_overflow.replace('business.native_values', parquet)).fetchall()
+    except duckdb.ConversionException as error:
+        assert 'out of range' in str(error) and 'INT32' in str(error), error
+    else:
+        raise AssertionError('DuckDB accepted an overflowing multi-input filter cast')
+    rows, errors, _, _ = client.query(multi_overflow)
+    assert not rows and any('out of range' in error['M'] and 'INT32' in error['M']
+                            for error in errors), (rows, errors)
+    union_overflow = shared_filter(overflowing_filter + ' UNION ALL ' + overflowing_filter)
+    distributed_explain(union_overflow)
+    try:
+        db.execute(union_overflow.replace('business.native_values', parquet)).fetchall()
+    except duckdb.ConversionException as error:
+        assert 'out of range' in str(error) and 'INT32' in str(error), error
+    else:
+        raise AssertionError('DuckDB accepted an overflowing UNION filter cast')
+    rows, errors, _, _ = client.query(union_overflow)
     assert not rows and any('out of range' in error['M'] and 'INT32' in error['M']
                             for error in errors), (rows, errors)
 
