@@ -1178,7 +1178,8 @@ struct NativePlanningSession::Impl {
             const bool cross = type==d::LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
             const bool allowed = cross || join_type==p::JoinType::Inner || join_type==p::JoinType::Left ||
                 join_type==p::JoinType::Right || join_type==p::JoinType::LeftSemi || join_type==p::JoinType::LeftAnti;
-            if (!allowed || op.HasSideEffects() || op.HasVolatileExpressions())
+            const bool separated_scalar_cross = cross && separable_scalar_ancestors.count(&op);
+            if (!allowed || op.HasSideEffects() || (op.HasVolatileExpressions() && !separated_scalar_cross))
                 unavailable("JOIN has no safe distributed plan: unsupported or volatile join domain");
             node = build_nested_loop_join(std::move(description), join_type, ref, draft.plan());
         }
@@ -3577,30 +3578,60 @@ void NativePlanningSession::validate_distributed_execution(const p::PreparedPhys
     };
     // Closed native bodies can contain a whole relational operator even though
     // the outer node only describes a scalar or evaluation boundary.
-    const auto scalar_input = [](const auto &self, const d::LogicalOperator &op) -> bool {
-        switch (op.type) {
-        case K::LOGICAL_DUMMY_SCAN:
-        case K::LOGICAL_EMPTY_RESULT:
-            return true;
-        case K::LOGICAL_AGGREGATE_AND_GROUP_BY: {
-            const auto &aggregate = op.Cast<d::LogicalAggregate>();
-            return aggregate.groups.empty() && aggregate.grouping_sets.size() <= 1;
-        }
-        case K::LOGICAL_LIMIT: {
-            const auto &limit = op.Cast<d::LogicalLimit>();
-            if (limit.limit_val.Type() == d::LimitNodeType::CONSTANT_VALUE &&
-                limit.limit_val.GetConstantValue() <= 1) return true;
-            break;
-        }
-        default:
-            break;
-        }
-        return (op.type == K::LOGICAL_PROJECTION || op.type == K::LOGICAL_FILTER || op.type == K::LOGICAL_LIMIT) &&
-            op.children.size() == 1 && self(self, *op.children.front());
+    const auto physical_scalar = [&](const auto &self, p::OutputRef output) -> bool {
+        const auto &producer = prepared.plan().node(output.node);
+        if (producer.kind() == p::PhysicalNodeKind::FinalAggregate)
+            return static_cast<const p::FinalAggregateNode &>(producer).parameters().groups.empty();
+        if (producer.kind() == p::PhysicalNodeKind::CompleteAggregate)
+            return static_cast<const p::CompleteAggregateNode &>(producer).parameters().groups.empty();
+        if (producer.kind() == p::PhysicalNodeKind::PartitionLocal)
+            return self(self, producer.inputs().front().producer);
+        if (producer.kind() == p::PhysicalNodeKind::Exchange &&
+            static_cast<const p::ExchangeNode &>(producer).parameters().mode == p::ExchangeMode::Gather)
+            return self(self, producer.inputs().front().producer);
+        return false;
     };
     const auto check_closed = [&](const p::PhysicalNode &node, p::RegionRef region) {
-        const auto &root = *state().get(region).plan.root;
-        const auto walk = [&](const auto &self, const d::LogicalOperator &op) -> void {
+        const auto &record = state().get(region);
+        auto &root = *record.plan.root;
+        const auto scalar_input = [&](const auto &self, d::LogicalOperator &op) -> bool {
+            switch (op.type) {
+            case K::LOGICAL_DUMMY_SCAN:
+            case K::LOGICAL_EMPTY_RESULT:
+                return true;
+            case K::LOGICAL_AGGREGATE_AND_GROUP_BY: {
+                const auto &aggregate = op.Cast<d::LogicalAggregate>();
+                return aggregate.groups.empty() && aggregate.grouping_sets.size() <= 1;
+            }
+            case K::LOGICAL_COMPARISON_JOIN: {
+                const auto &join = op.Cast<d::LogicalComparisonJoin>();
+                return join.join_type == d::JoinType::MARK && op.children.size() == 2 &&
+                    self(self, *op.children.front());
+            }
+            case K::LOGICAL_GET: {
+                const auto sources = native_fragment_sources(op);
+                if (sources.size() != 1 || !op.children.empty()) return false;
+                const auto input = std::find_if(record.info.inputs.begin(), record.info.inputs.end(),
+                    [&](const NativeRegionInput &value) { return value.proxy.port == sources.front().port; });
+                if (input == record.info.inputs.end()) return false;
+                const auto prepared_input = std::find_if(node.inputs().begin(), node.inputs().end(),
+                    [&](const p::InputPort &value) { return value.port == input->port; });
+                return prepared_input != node.inputs().end() &&
+                    physical_scalar(physical_scalar, prepared_input->producer);
+            }
+            case K::LOGICAL_LIMIT: {
+                const auto &limit = op.Cast<d::LogicalLimit>();
+                if (limit.limit_val.Type() == d::LimitNodeType::CONSTANT_VALUE &&
+                    limit.limit_val.GetConstantValue() <= 1) return true;
+                break;
+            }
+            default:
+                break;
+            }
+            return (op.type == K::LOGICAL_PROJECTION || op.type == K::LOGICAL_FILTER || op.type == K::LOGICAL_LIMIT) &&
+                op.children.size() == 1 && self(self, *op.children.front());
+        };
+        const auto walk = [&](const auto &self, d::LogicalOperator &op) -> void {
             const auto join_type = op.type == K::LOGICAL_COMPARISON_JOIN ? op.Cast<d::LogicalComparisonJoin>().join_type :
                 op.type == K::LOGICAL_ANY_JOIN ? op.Cast<d::LogicalAnyJoin>().join_type : d::JoinType::INVALID;
             const bool ordinary_join = op.type == K::LOGICAL_CROSS_PRODUCT || (join_type != d::JoinType::INVALID &&
