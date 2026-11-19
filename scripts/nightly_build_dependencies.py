@@ -11,6 +11,7 @@ import bootstrap_hdfspp as hdfspp
 import build_cache
 from dependency_reuse import grpc_install
 from test_environment import verify_duckdb
+from repository_downloads import archive as repository_archive, manifest as downloads_manifest, DownloadError
 
 # Names consumed by bootstrap_hdfspp.py's read-only archive cache.
 HDFSPP_ARCHIVES = {
@@ -26,6 +27,14 @@ def plan(root, options, site_dependencies=Path('/deps'), grpc_archives=Path('/gr
     dependencies, errors, arguments = {}, [], []
 
     def archive(name, digest, paths):
+        if downloads_manifest(root, required=False) is not None:
+            try:
+                path = repository_archive(root, name, digest)
+                dependencies[name] = f'verified repository archive {path}'
+            except DownloadError as error:
+                dependencies[name] = 'unavailable'
+                errors.append(str(error))
+            return
         path = None
         try:
             path = next((p for p in paths if p.exists()), None)

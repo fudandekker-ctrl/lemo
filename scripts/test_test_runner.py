@@ -666,6 +666,7 @@ class Contracts(unittest.TestCase):
                 # Exercise the cold-cache download gate, not just the digest helper.
                 missing = root / 'test-runner/rejected'; cached.write_bytes(b'corrupt')
                 with patch.object(sys, 'argv', ['bootstrap_grpc.py', '--destination', str(missing), '--jobs', '1']), \
+                        patch.object(grpc_bootstrap, 'copy_archive', return_value=False), \
                         patch.object(grpc_bootstrap.urllib.request, 'urlopen', return_value=io.BytesIO(b'tampered')):
                     with self.assertRaisesRegex(RuntimeError, 'Source checksum mismatch'):
                         grpc_bootstrap.main()

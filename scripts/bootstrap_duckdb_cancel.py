@@ -11,6 +11,7 @@ import urllib.request
 
 from bootstrap_provenance import write_receipt, verify_receipt
 import build_cache
+from repository_downloads import copy_archive
 
 HTTPFS_COMMIT = '77392a72077a85897db2519fae11e2c0da972b8a'
 HTTPFS_SHA256 = '59ba72ff83edabde5a2d05d9731ac01623d13fe95d3e809c84428a711fb42a16'
@@ -86,6 +87,8 @@ def extract(archive, destination, prefix):
 def httpfs_archive(destination):
     destination = Path(destination)
     archive = destination / 'httpfs-source.tar.gz'
+    if not archive.exists() or hashlib.sha256(archive.read_bytes()).hexdigest() != HTTPFS_SHA256:
+        copy_archive(Path(__file__).resolve().parents[1], archive.name, HTTPFS_SHA256, archive)
     if not archive.exists() or hashlib.sha256(archive.read_bytes()).hexdigest() != HTTPFS_SHA256:
         temporary = archive.with_suffix('.download')
         with urllib.request.urlopen('https://codeload.github.com/duckdb/duckdb-httpfs/tar.gz/' + HTTPFS_COMMIT, timeout=90) as response:
