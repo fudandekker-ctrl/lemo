@@ -529,8 +529,7 @@ LoweringResult lower_physical_stages(const PreparedPhysicalPlan &prepared,
     if (options.adaptive_coalesce) {
         StartupTrace timing("master","stages.shuffle_analysis");
         for (auto &stage : result.execution.stages) {
-        stage.physical_read.reset();
-        stage.shuffle_reads = analyze_physical_shuffle_reads(result.execution, stage).groups;
+            stage.shuffle_reads = analyze_physical_shuffle_reads(result.execution, stage).groups;
         }
     }
     if (options.describe_exchange_reuse) result.execution.strategy_reason += *options.describe_exchange_reuse ?

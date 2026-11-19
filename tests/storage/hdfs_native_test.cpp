@@ -8,7 +8,7 @@
 #include "cspark/storage/hdfs_files.hpp"
 #include "cspark/table/scan.hpp"
 #include "cspark/table/table.hpp"
-#include "cspark/cli/sql_execution.hpp"
+#include "cspark/cli/query_planning.hpp"
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/client.hpp"

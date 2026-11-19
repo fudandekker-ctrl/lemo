@@ -678,11 +678,8 @@ struct NetworkCoordinator::Impl {
                      return;
                 }
                 materialized = read_source; secondary = read_secondary;
-            } else if (sink.native_fragment && sink.physical_read) {
-                if (!adaptive_rules.coalesce || sink.tasks[0].input_ports.size() != 1) return;
-                materialized = outputs->materialization(sink.tasks[0].inputs[0].producer->stage_id);
             }
-            if (!materialized || ((sink.shuffle_reads.empty() && !sink.physical_read) && !secondary)) {return;}
+            if (!materialized || (sink.shuffle_reads.empty() && !secondary)) {return;}
 
             if(!adaptive_state) {
                 adaptive_state.emplace(active_plan);

@@ -53,10 +53,6 @@ struct AdaptivePlanRevision {
 };
 // Pure planning from a complete selected materialization. Does not publish a
 // new runtime plan or authorize reuse; the caller must fence installation in the live query.
-std::optional<AdaptiveResultPlan> coalesce_stage_partitions(const ExecutionPlan &plan, uint32_t stage,
-    const Materialization &producer, uint64_t target_bytes = 64ULL * 1024 * 1024,
-    const ValidatedAdaptivePlan *validated = nullptr, uint32_t parallelism = 1,
-    uint64_t minimum_bytes = 1024 * 1024);
 // General Shuffle read groups. Independent groups are revised from their own
 // selected source; compatible two-input groups use both complete snapshots.
 std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &, uint32_t stage,

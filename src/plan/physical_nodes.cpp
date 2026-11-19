@@ -370,9 +370,15 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
         // Hash codec and bucket counts are independently checked layout contracts.
         return true;
     };
-    if (broadcast_conversion) {
-        const auto &a = dynamic_cast<const HashPartitionedJoinNode &>(frozen).parameters();
+    if (broadcast_conversion || frozen.kind() == PhysicalNodeKind::BroadcastJoin) {
+        const auto &a = broadcast_conversion ?
+            dynamic_cast<const HashPartitionedJoinNode &>(frozen).parameters() :
+            dynamic_cast<const BroadcastJoinNode &>(frozen).parameters().join;
         const auto &broadcast = dynamic_cast<const BroadcastJoinNode &>(selected).parameters();
+        if (!broadcast_conversion) {
+            const auto &before = dynamic_cast<const BroadcastJoinNode &>(frozen).parameters();
+            if (before.build_port != broadcast.build_port || before.probe_port != broadcast.probe_port) return false;
+        }
         const auto &b = broadcast.join;
         if (!same_join(a,b) || a.buckets != b.buckets || !same_hash_contract(a.hash,b.hash) ||
             frozen.id() != selected.id() || frozen.inputs().size() != selected.inputs().size() ||
@@ -380,7 +386,8 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
         for (size_t i=0;i<frozen.inputs().size();++i) {
             const auto &before=frozen.inputs()[i], &after=selected.inputs()[i];
             if (before.port!=after.port || before.kind!=after.kind || before.columns.size()!=after.columns.size() ||
-                before.bindings.size()!=after.bindings.size() || before.domain!=ConsumptionDomain::CoPartitioned ||
+                before.bindings.size()!=after.bindings.size() ||
+                before.domain!=(broadcast_conversion ? ConsumptionDomain::CoPartitioned : after.domain) ||
                 after.domain!=(after.port==broadcast.build_port ? ConsumptionDomain::ReplicatedBuild : ConsumptionDomain::PerPartition)) return false;
             for(size_t j=0;j<before.columns.size();++j)
                 if(!same_column(before.columns[j],after.columns[j]))return false;
@@ -400,11 +407,6 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
     if (frozen.kind() == PhysicalNodeKind::HashPartitionedJoin)
         return same_join(dynamic_cast<const HashPartitionedJoinNode &>(frozen).parameters(),
             dynamic_cast<const HashPartitionedJoinNode &>(selected).parameters());
-    if (frozen.kind() == PhysicalNodeKind::BroadcastJoin) {
-        const auto &a = dynamic_cast<const BroadcastJoinNode &>(frozen).parameters();
-        const auto &b = dynamic_cast<const BroadcastJoinNode &>(selected).parameters();
-        return a.build_port == b.build_port && a.probe_port == b.probe_port && same_join(a.join,b.join);
-    }
     if (frozen.kind() == PhysicalNodeKind::PartitionedNestedLoopJoin) {
         const auto &a = dynamic_cast<const PartitionedNestedLoopJoinNode &>(frozen).parameters();
         const auto &b = dynamic_cast<const PartitionedNestedLoopJoinNode &>(selected).parameters();

@@ -10,7 +10,7 @@
 #include <duckdb/main/client_context.hpp>
 #include <future>
 #include "cspark/native_planning/query.hpp"
-#include "cspark/cli/sql_execution.hpp"
+#include "cspark/cli/query_planning.hpp"
 #include "cspark/native_planning/task.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb.hpp>

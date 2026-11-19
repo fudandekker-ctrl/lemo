@@ -46,6 +46,45 @@ bool has_download_staging(const fs::path &directory) {
         if(entry.path().filename().string().rfind(".cspark-download-",0)==0)return true;
     return false;
 }
+void membership_inventory_identity(const fs::path &root) {
+    WorkerInventory expected;
+    expected.worker_id="identity-worker";expected.duckdb_version="v2.0.0";
+    expected.slots=expected.resource_config.slots;
+    expected.threads=expected.resource_config.threads;
+    expected.memory_bytes=expected.resource_config.memory_bytes;
+    expected.resource_revision=1;expected.snapshot_sequence=1;
+    expected.registration_protocol=1;expected.installed_registration="registration";
+    expected.registration_ready=true;
+    NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
+    ClusterFixture fixture(server,[&](const std::string &request) {
+        cluster_protocol::Reader in(request);
+        check(in.word()=="heartbeat_report","unexpected identity fixture command");
+        (void)in.text(80);(void)in.text(80);(void)in.text(80);
+        const auto actual=test_fixture::decode_fixture_worker_inventory(in.text(1024*1024));in.end();
+        check(actual.root_lock_identity==expected.root_lock_identity &&
+            actual.previous_incarnation==expected.previous_incarnation &&
+            actual.boot_sequence_id==expected.boot_sequence_id && actual.boot_generation==expected.boot_generation,
+            "heartbeat fixture changed Worker restart identity");
+        check(actual.installed_registration==expected.installed_registration && actual.registration_ready,
+            "heartbeat fixture changed registration readiness");
+        return std::string("accepted");
+    });
+    server.start();
+    ClusterClient client(server.endpoint(),1000);
+    for (unsigned boot=0;boot<3;++boot) {
+        if (boot) {
+            expected.root_lock_identity=std::string(64,'a');
+            expected.boot_sequence_id=std::string(32,'b');expected.boot_generation=boot;
+            if (boot==2)expected.previous_incarnation=std::string(32,'c');
+        }
+        wire::HeartbeatReportRequest request;
+        request.set_worker_id(expected.worker_id);request.set_incarnation(std::string(32,'d'));
+        request.set_registration(expected.installed_registration);
+        *request.mutable_inventory()=protobuf::to_wire(expected);
+        check(client.call<wire::Ack>(request,&wire::Cluster::Stub::HeartbeatReport).state()=="accepted",
+            "identity heartbeat was not accepted");
+    }
+}
 void work_pool_startup_contracts() {
     for (const size_t fail_at : {size_t(0),size_t(1),size_t(3)}) {
         std::atomic<size_t> entered{0},exited{0};size_t launched=0;bool failed=false;
@@ -637,6 +676,7 @@ int main(int argc,char **argv) {
             channel_cache_lookup_cost();server.stop();server.join();fs::remove_all(root);return 0;
         }
         check(argc==1,"unknown transport test arguments");
+        membership_inventory_identity(root/"membership-identity");
         work_pool_startup_contracts();
         download_cancellation_contracts(root);
         download_timeout_contracts(root);

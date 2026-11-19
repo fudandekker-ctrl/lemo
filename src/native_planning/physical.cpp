@@ -246,7 +246,6 @@ struct NativePlanningSession::Impl {
     std::unique_ptr<native_physical::ClosedRegionBuilder> closed_regions_;
     std::unique_ptr<native_physical::SharedRegionBuilder> shared_regions_;
     uint32_t buckets = 2;
-    JoinStrategy join_strategy = JoinStrategy::Shuffle;
     bool range_sort = false;
     bool distributed_topn = true;
     bool state_aggregates = true;
@@ -265,19 +264,17 @@ struct NativePlanningSession::Impl {
     std::vector<std::pair<const d::LogicalOperator *,const d::LogicalOperator *>> native_inline_dependencies;
     std::map<const d::LogicalOperator *,p::OutputRef> built_outputs;
     bool scalar_boundary_separation = true;
-    p::EquiJoinSelector equi_join_selector;
-    p::NonEquiJoinSelector non_equi_join_selector;
+    NativeJoinConstruction join_construction;
     std::map<p::NodeId, p::BroadcastSelection> join_choices;
 
     std::optional<NativeLogicalPlan> build_logical_plan(const NativeQuery &, const TableCatalog &,
                                                        const PhysicalBuildOptions &);
-    p::DraftPhysicalPlan build_physical_plan(NativeLogicalPlan, const NativeQueryBlock &);
+    p::DraftPhysicalPlan build_physical_plan(NativeLogicalPlan, const Schema &, std::optional<NativeQueryBlock>);
 
-    explicit Impl(const PhysicalBuildOptions &options) : buckets(options.buckets), join_strategy(options.join_strategy), range_sort(options.range_sort), state_aggregates(options.state_aggregates), global_windows(options.global_windows) {
+    explicit Impl(const PhysicalBuildOptions &options, const NativeJoinConstruction &joins) : buckets(options.buckets), range_sort(options.range_sort), state_aggregates(options.state_aggregates), global_windows(options.global_windows) {
         scalar_boundary_separation = options.scalar_boundary_separation;
         window_group_limit_selector = options.window_group_limit_selector;
-        equi_join_selector = options.equi_join_selector;
-        non_equi_join_selector = options.non_equi_join_selector;
+        join_construction = joins;
         require(buckets > 0 && buckets <= 4096, "invalid physical build bucket count");
         const auto closed_input = options.optimizer.rules.find(NativeOptimizerRule::ClosedInputPushdown);
         closed_input_pushdown = closed_input == options.optimizer.rules.end() || closed_input->second;
@@ -643,12 +640,10 @@ struct NativePlanningSession::Impl {
     }
     p::PhysicalNodePtr build_nested_loop_join(p::NodeDescription description, p::JoinType type,
         p::RegionRef predicate, const p::PhysicalPlan &plan) {
-        std::optional<uint32_t> build = description.inputs.at(type == p::JoinType::Right ? 0 : 1).port;
-        if (non_equi_join_selector && (type == p::JoinType::Inner || type == p::JoinType::Cross)) {
-            auto choice = non_equi_join_selector(description, type, join_input_estimates(description, plan));
-            build = choice.build_port;
-            join_choices.emplace(description.id, std::move(choice));
-        }
+        require(bool(join_construction.non_equi), "non-equi Join requires a planning selector");
+        auto choice = join_construction.non_equi(description, type, join_input_estimates(description, plan));
+        const auto build = choice.selection.build_port;
+        if (choice.record_diagnostic) join_choices.emplace(description.id, std::move(choice.selection));
         return p::make_partitioned_nested_loop_join(std::move(description), type, predicate, build);
     }
     p::OutputRef relational(d::LogicalOperator &op, const std::vector<p::OutputRef> &parents,
@@ -746,14 +741,10 @@ struct NativePlanningSession::Impl {
                     unavailable("FULL JOIN has no safe distributed plan: unsupported comparison domain");
                 unavailable("JOIN has no safe distributed plan: unsupported comparison domain");
             } else {
-                std::optional<uint32_t> build_port;
-                if (equi_join_selector) {
-                    auto choice = equi_join_selector(description, spec, join_input_estimates(description, draft.plan()));
-                    build_port = choice.build_port;
-                    join_choices.emplace(description.id, std::move(choice));
-                } else if (join_strategy == JoinStrategy::BroadcastRight) {
-                    build_port = description.inputs[1].port;
-                }
+                require(bool(join_construction.equi), "equi Join requires a planning selector");
+                auto choice = join_construction.equi(description, spec, join_input_estimates(description, draft.plan()));
+                const auto build_port = choice.selection.build_port;
+                if (choice.record_diagnostic) join_choices.emplace(description.id, std::move(choice.selection));
                 if (build_port) {
                     node = p::make_broadcast_join(std::move(description), std::move(spec), *build_port);
                 } else {
@@ -1656,7 +1647,7 @@ struct NativePlanningSession::Impl {
             const auto visible=op->GetColumnBindings(); const auto visible_types=op->types;
             std::vector<std::vector<d::unique_ptr<d::Expression> *>> join_keys(2);
             bool proven_full_key = join.join_type == d::JoinType::OUTER &&
-                join_strategy != JoinStrategy::BroadcastRight;
+                join_construction.prepare_full_join_keys;
             const auto local_key=[&](const d::Expression &expression,d::LogicalOperator &child,
                                     bool eager_native_build_key) {
                 if (expression.IsVolatile() || expression.HasSubquery() ||
@@ -3496,8 +3487,8 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
     }
 };
 
-NativePlanningSession::NativePlanningSession(const PhysicalBuildOptions &options)
-    : impl_(std::make_unique<Impl>(options)) {}
+NativePlanningSession::NativePlanningSession(const PhysicalBuildOptions &options, const NativeJoinConstruction &joins)
+    : impl_(std::make_unique<Impl>(options, joins)) {}
 NativePlanningSession::~NativePlanningSession() = default;
 NativePlanningSession::NativePlanningSession(NativePlanningSession &&) noexcept = default;
 NativePlanningSession &NativePlanningSession::operator=(NativePlanningSession &&) noexcept = default;
@@ -3509,6 +3500,32 @@ physical::PlanIdentity NativePlanningSession::identity() const { return state().
 physical::SessionId NativePlanningSession::id() const { return state().session; }
 const NativeRegionInfo &NativePlanningSession::region(p::RegionRef ref) const { return state().get(ref).info; }
 const std::vector<NativePhysicalSource> &NativePlanningSession::source_bindings() const { return state().source_bindings; }
+
+struct NativeLogicalBuild::Impl {
+    // The logical tree must be destroyed before its binding session.
+    std::unique_ptr<NativePlanningSession> session;
+    NativeLogicalPlan plan;
+    Schema public_schema;
+    std::optional<NativeQueryBlock> grouping;
+    PhysicalBuildOptions options;
+};
+NativeLogicalBuild::NativeLogicalBuild(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+NativeLogicalBuild::~NativeLogicalBuild() = default;
+NativeLogicalBuild::NativeLogicalBuild(NativeLogicalBuild &&) noexcept = default;
+NativeLogicalBuild &NativeLogicalBuild::operator=(NativeLogicalBuild &&) noexcept = default;
+const NativeLogicalBuild::Impl &NativeLogicalBuild::state() const {
+    require(impl_ && impl_->session && impl_->plan.root, "native logical build has been consumed");
+    return *impl_;
+}
+p::PlanIdentity NativeLogicalBuild::identity() const { return state().session->identity(); }
+p::SessionId NativeLogicalBuild::session_id() const { return state().session->id(); }
+const PhysicalBuildOptions &NativeLogicalBuild::options() const { return state().options; }
+NativeLogicalPlan NativeLogicalBuild::copy_plan() const {
+    const auto &logical = state();
+    auto &session = logical.session->state();
+    std::lock_guard<std::mutex> guard(session.copy_mutex);
+    return session.copy(logical.plan);
+}
 
 NativeLogicalPlan NativePlanningSession::copy_region(p::RegionRef ref) const {
     auto &session = state();
@@ -3894,113 +3911,15 @@ p::EncodedPhysicalFragment encode_native_region(NativePlanningSession &owner, co
     return state.encode(request);
 }
 namespace {
-void join_conjuncts(const Expression &expression, std::vector<Expression> &terms) {
-    if (!expression) return;
-    if (expression->kind == ExpressionKind::And) {
-        for (const auto &child : expression->children) join_conjuncts(child, terms);
-    } else {
-        terms.push_back(expression);
-    }
-}
-
-Expression join_conjunction(std::vector<Expression> terms) {
-    if (terms.empty()) return {};
-    if (terms.size() == 1) return std::move(terms.front());
-    return std::make_shared<const BoundExpression>(BoundExpression{
-        ExpressionKind::And, {TypeKind::Boolean}, true, 0, 0, {}, {}, 0, std::move(terms)});
-}
-
-struct JoinEdge {
-    Expression predicate;
-    uint32_t left;
-    uint32_t right;
-    bool equality;
-};
-
-std::optional<JoinEdge> local_join_edge(const Expression &term, size_t inputs) {
-    if (term->kind != ExpressionKind::Compare || term->children.size() != 2) return {};
-    const auto &left = *term->children[0];
-    const auto &right = *term->children[1];
-    if (left.kind != ExpressionKind::Column || right.kind != ExpressionKind::Column ||
-        !left.relation_id || left.relation_id > inputs || !right.relation_id ||
-        right.relation_id > inputs || left.relation_id == right.relation_id ||
-        left.type != right.type) return {};
-    return JoinEdge{term, left.relation_id, right.relation_id, term->name == "="};
-}
-
-// One bounded candidate using only explicit Inner Join edges. Source IDs and
-// lexical bindings stay stable. Keep other WHERE terms on their original owner.
-bool prefer_equality_edges(NativeQueryBlock &block) {
-    const auto count = block.inputs.size();
-    if (block.kind != NativeQueryKind::Select || count < 3 || count > 32 ||
-        !block.join_root || block.joins.size() != 2 * count - 1 || !block.subqueries.empty()) return false;
-    std::vector<JoinEdge> edges;
-    for (const auto &join : block.joins) {
-        if (join.source) continue;
-        if (join.kind != NativeJoinKind::Inner) return false;
-        std::vector<Expression> terms;
-        join_conjuncts(join.condition, terms);
-        for (const auto &term : terms) {
-            if (term->kind == ExpressionKind::BooleanLiteral && term->integer == 1) continue;
-            const auto edge = local_join_edge(term, count);
-            if (!edge) return false;
-            edges.push_back(*edge);
-        }
-    }
-    std::vector<Expression> filters, remaining;
-    join_conjuncts(block.filter, filters);
-    for (const auto &filter : filters) {
-        if (const auto edge = local_join_edge(filter, count)) edges.push_back(*edge);
-        else remaining.push_back(filter);
-    }
-    if (remaining.size() > 10000 || edges.size() > 10000) return false;
-    if (std::none_of(edges.begin(), edges.end(), [](const auto &edge) { return !edge.equality; })) return false;
-
-    std::vector<bool> selected(count + 1);
-    selected[1] = true;
-    std::vector<NativeJoinNode> joins{{1, 0, 0, NativeJoinKind::Inner, {}}};
-    uint32_t root = 1;
-    for (size_t joined = 1; joined < count; ++joined) {
-        uint32_t next = 0;
-        for (const auto &edge : edges) {
-            if (!edge.equality || selected[edge.left] == selected[edge.right]) continue;
-            const auto candidate = selected[edge.left] ? edge.right : edge.left;
-            if (!next || candidate < next) next = candidate;
-        }
-        if (!next) return false;
-        std::vector<Expression> predicates;
-        for (const auto &edge : edges) {
-            if ((edge.left == next && selected[edge.right]) ||
-                (edge.right == next && selected[edge.left])) predicates.push_back(edge.predicate);
-        }
-        selected[next] = true;
-        joins.push_back({next, 0, 0, NativeJoinKind::Inner, {}});
-        joins.push_back({0, root, static_cast<uint32_t>(joins.size()), NativeJoinKind::Inner,
-                         join_conjunction(std::move(predicates))});
-        root = static_cast<uint32_t>(joins.size());
-    }
-    block.joins = std::move(joins);
-    block.join_root = root;
-    block.filter = join_conjunction(std::move(remaining));
-    return true;
-}
-
-struct JoinOrderCost {
-    long double pairs = 0;
-    long double shuffle_values = 0;
-    size_t keyed = 0;
-    size_t unkeyed = 0;
-};
-
-// Compare two DuckDB-produced trees in the same units. The volume proxy is
-// estimated rows times projected columns, not an encoded byte measurement.
-std::optional<long double> join_order_cost(d::LogicalOperator &op, d::ClientContext &context,
-        uint32_t buckets, JoinStrategy strategy, JoinOrderCost &cost) {
+// Retain the existing native eligibility and cardinality facts. Policy and
+// numerical cost accumulation belong to the independent optimizer.
+std::optional<long double> collect_join_order_statistics(d::LogicalOperator &op, d::ClientContext &context,
+        p::JoinOrderStatistics &statistics) {
     using K = d::LogicalOperatorType;
     if (op.HasSideEffects() || op.HasVolatileExpressions()) return {};
     std::vector<long double> inputs;
     for (auto &child : op.children) {
-        const auto rows = join_order_cost(*child, context, buckets, strategy, cost);
+        const auto rows = collect_join_order_statistics(*child, context, statistics);
         if (!rows) return {};
         inputs.push_back(*rows);
     }
@@ -4028,22 +3947,21 @@ std::optional<long double> join_order_cost(d::LogicalOperator &op, d::ClientCont
         const auto &conditions = op.Cast<d::LogicalComparisonJoin>().conditions;
         return std::any_of(conditions.begin(), conditions.end(), hash_key);
     }();
-    const auto left = inputs[0] * op.children[0]->types.size();
-    const auto right = inputs[1] * op.children[1]->types.size();
-    if (keyed) {
-        ++cost.keyed;
-        cost.pairs += inputs[0] + inputs[1];
-        cost.shuffle_values += strategy == JoinStrategy::BroadcastRight ? right * buckets : left + right;
-    } else {
-        ++cost.unkeyed;
-        cost.pairs += inputs[0] * inputs[1];
-        cost.shuffle_values += right * buckets;
-    }
     const auto rows = static_cast<long double>(op.EstimateCardinality(context));
-    cost.shuffle_values += rows * op.types.size();
+    statistics.push_back({keyed, inputs[0], inputs[1], rows,
+        op.children[0]->types.size(), op.children[1]->types.size(), op.types.size()});
     return rows;
 }
 } // namespace
+
+std::optional<p::JoinOrderStatistics> NativePlanningSession::join_order_statistics() const {
+    auto &session = state();
+    std::lock_guard<std::mutex> guard(session.copy_mutex);
+    require(bool(session.logical.root), "missing native logical plan");
+    p::JoinOrderStatistics statistics;
+    if (!collect_join_order_statistics(*session.logical.root, *session.connection->context, statistics)) return {};
+    return statistics;
+}
 
 // For a single inner comparison join, track which side owns fallible
 // keys. Reordering this join can turn lazy probe evaluation into eager
@@ -4182,7 +4100,7 @@ std::optional<NativeLogicalPlan> NativePlanningSession::Impl::build_logical_plan
 }
 
 p::DraftPhysicalPlan NativePlanningSession::Impl::build_physical_plan(
-        NativeLogicalPlan optimized_plan, const NativeQueryBlock &root_block) {
+        NativeLogicalPlan optimized_plan, const Schema &public_schema, std::optional<NativeQueryBlock> grouping_spec) {
     logical = std::move(optimized_plan);
     bool native_grouping_sets=false;
     std::function<void(d::LogicalOperator &)> grouping=[&](d::LogicalOperator &op) {
@@ -4192,76 +4110,41 @@ p::DraftPhysicalPlan NativePlanningSession::Impl::build_physical_plan(
     };
     grouping(*logical.root);
     // A rewritten cascade is already an ordinary CTE/aggregate/Union graph.
-    if (!root_block.grouping_sets.empty() && native_grouping_sets) closed_grouping = root_block;
+    if (grouping_spec && native_grouping_sets) closed_grouping = std::move(grouping_spec);
     StartupTrace timing("master","native.physical_graph");
-    return finish(&root_block.output_schema);
+    return finish(&public_schema);
 }
 
-NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const TableCatalog &fixed,
-                                               const PhysicalBuildOptions &options) {
+NativeLogicalBuild bind_native_logical_query(const NativeQuery &query, const TableCatalog &fixed,
+    const PhysicalBuildOptions &options, const NativeJoinConstruction &joins) {
     if (query.native_analysis_only) unavailable("analysis template cannot execute");
     validate_native_query(query);
     if (query.native_query_version < 9)
         unavailable("owned scoped native Query is required; no historical adapter");
-    auto session = std::unique_ptr<NativePlanningSession>(new NativePlanningSession(options));
-    auto &state = session->state();
-    auto logical_plan = state.build_logical_plan(query, fixed, options);
+    auto result = std::make_unique<NativeLogicalBuild::Impl>();
+    result->session.reset(new NativePlanningSession(options, joins));
+    auto logical_plan = result->session->state().build_logical_plan(query, fixed, options);
     if (!logical_plan) {
         auto retained = options;
         retained.runtime.reset();
         retained.optimizer.rules[NativeOptimizerRule::JoinOrder] = false;
         retained.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide] = false;
-        return build_native_physical_query(query, fixed, retained);
+        return bind_native_logical_query(query, fixed, retained, joins);
     }
+    result->plan = std::move(*logical_plan);
     const auto &root_block = query.native_blocks.at(query.native_root - 1);
-    auto plan = state.build_physical_plan(std::move(*logical_plan), root_block);
-    const auto join_order = options.optimizer.rules.find(NativeOptimizerRule::JoinOrder);
-    if (options.buckets > 1 && (join_order == options.optimizer.rules.end() || join_order->second)) {
-        JoinOrderCost baseline;
-        if (join_order_cost(*state.logical.root, *state.connection->context, options.buckets,
-                options.join_strategy, baseline) && baseline.unkeyed && baseline.keyed) {
-            // The second candidate uses the original SQL association with all
-            // other DuckDB passes enabled. Its isolated runtime avoids changing
-            // the optimizer options of concurrent queries.
-            auto alternative_options = options;
-            alternative_options.runtime.reset();
-            alternative_options.optimizer.rules[NativeOptimizerRule::JoinOrder] = false;
-            std::optional<NativePhysicalBuild> best;
-            auto best_cost = baseline.pairs + baseline.shuffle_values;
-            bool equality_selected = false;
-            const auto consider = [&](const NativeQuery &candidate, const char *phase, bool equality) {
-                try {
-                    StartupTrace timing("master", phase);
-                    auto alternative = build_native_physical_query(candidate, fixed, alternative_options);
-                    auto &alternate_state = alternative.session->state();
-                    JoinOrderCost alternate;
-                    if (join_order_cost(*alternate_state.logical.root, *alternate_state.connection->context,
-                            options.buckets, options.join_strategy, alternate) &&
-                        alternate.pairs + alternate.shuffle_values < best_cost) {
-                        best_cost = alternate.pairs + alternate.shuffle_values;
-                        equality_selected = equality;
-                        best.emplace(std::move(alternative));
-                    }
-                } catch (const p::PhysicalCapabilityUnavailable &) {
-                    // The existing executable plan remains the fallback.
-                }
-            };
-            auto equality_query = query;
-            bool reordered = false;
-            for (auto &block : equality_query.native_blocks)
-                reordered |= prefer_equality_edges(block);
-            consider(query, "native.join_order_alternative", false);
-            if (reordered) consider(equality_query, "native.join_order_equality_alternative", true);
-            if (best) {
-                StartupTrace selected("master", "native.join_order_alternative_selected");
-                if (equality_selected) {
-                    StartupTrace selected_equality("master", "native.join_order_equality_selected");
-                }
-                return std::move(*best);
-            }
-        }
-    }
-    return {std::move(session), std::move(plan)};
+    result->public_schema = root_block.output_schema;
+    if (!root_block.grouping_sets.empty()) result->grouping = root_block;
+    result->options = options;
+    return NativeLogicalBuild(std::move(result));
+}
+
+NativePhysicalBuild build_native_physical_plan(NativeLogicalBuild logical) {
+    auto input = std::move(logical.impl_);
+    require(input && input->session && input->plan.root, "native logical build has been consumed");
+    auto draft = input->session->state().build_physical_plan(std::move(input->plan), input->public_schema,
+        std::move(input->grouping));
+    return {std::move(input->session), std::move(draft)};
 }
 
 } // namespace cspark

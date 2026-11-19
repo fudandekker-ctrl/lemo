@@ -9,7 +9,7 @@
 | 交接 | 源码入口 |
 |---|---|
 | PG 绑定与执行 | [plan_adapter.c](../../src/frontend/pg/plan_adapter.c) 适配绑定后的计划，[runtime.c](../../src/frontend/pg/runtime.c) 管理执行句柄，[pg_gateway.cpp](../../src/frontend/pg_gateway.cpp) 的 `Session::refresh/execute` 刷新固定读取上下文并提交查询 |
-| 来源解析与物理规划 | [cluster.cpp](../../src/cli/cluster.cpp) 组装来源解析、授权、规划和表提交回调，[sql_execution.cpp](../../src/cli/sql_execution.cpp) 的 `compile_native_query` 串起原生规划和 Stage 展开，[physical_rdd.cpp](../../src/master/planning/physical_rdd.cpp) 的 `lower_physical_partitions` 落实物理分区。实例归属见[共享规划实例](../design/physical-plan.md#master-共享规划实例) |
+| 来源解析与物理规划 | [cluster.cpp](../../src/cli/cluster.cpp) 组装来源解析、授权、规划和表提交回调，[sql_execution.cpp](../../src/cli/sql_execution.cpp) 固定来源，[query_planning.cpp](../../src/cli/query_planning.cpp) 的 `compile_native_query` 组织 LP→PP→物理准备→RDD/Stage 和编译附件，[physical_rdd.cpp](../../src/master/planning/physical_rdd.cpp) 的 `lower_physical_partitions` 落实物理分区。实例归属见[共享规划实例](../design/physical-plan.md#master-共享规划实例) |
 | 计划校验与比较 | [typed_execution.cpp](../../src/plan/typed_execution.cpp) 维护不可变校验记录和依赖失效传播，[plan_codec.cpp](../../src/plan/plan_codec.cpp) 构造快照。[plan/comparison.hpp](../../include/cspark/plan/comparison.hpp) 比较执行定义，[master/plan_comparison.hpp](../../include/cspark/master/plan_comparison.hpp) 补充 AQE 版本身份 |
 | 查询接纳与终态 | [query_service.cpp](../../src/master/query/query_service.cpp) 管理提交、执行、取消和释放 |
 | 调度、资源与 AQE | [dag_scheduler.cpp](../../src/master/query/dag_scheduler.cpp) 推进 Stage，[task_scheduler.cpp](../../src/master/scheduling/task_scheduler.cpp) 推进跨查询调度，[task_set_manager.cpp](../../src/master/scheduling/task_set_manager.cpp) 验收并选择 Attempt，[registry.cpp](../../src/master/cluster/registry.cpp) 管理资源预留，[coordinator.cpp](../../src/master/query/coordinator.cpp) 核验并安装 AQE 修订 |
@@ -67,7 +67,7 @@ Shuffle 批量获取仍由 `worker/shuffle_io.cpp` 的原 Executor 准入与计�
 统计事实与估算实现的现有模块归属：`common/statistics.hpp` 和 `src/common/statistics.cpp` 归 `cspark_common`，不依赖引擎/存储/计划；`src/table/parquet.cpp` 归 `cspark_table`，拥有格式解码；`src/plan/physical_estimates.cpp` 归 `cspark_plan`，拥有现有估算公式，与计划容器分开。没有新增库或模块依赖边。详细契约见[统计边界](optimizer-statistics.md#格式统计与估算的扩展边界)。
 
 2026-10-29 新增独立的 `native_planning/` / `cspark_duckdb_planning`，
-普通 NativeQuery 编译组合由 `cli/sql_execution.hpp/.cpp` 的 compile_native_query 提供，属于 cspark_entry；调用桥接 build、独立 PP optimizer 的初始广播选择/转换、master prepare/RDD/Stage，再以回调编码片段。native bridge 只持有原生对象和编码，不调用角色服务。来源绑定只返回 NativeTaskSource。
+普通 NativeQuery 编译组合由 `cli/query_planning.hpp/.cpp` 的 `compile_native_query` 提供，属于 cspark_entry；统一拥有策略注入、必要物理准备、RDD/Stage 展开、AQE/可选执行准备附件装配及既有编译回退。完整编译与分层构造的调用方直接包含 `cli/query_planning.hpp`；`cli/sql_execution.hpp/.cpp` 只提供来源解析和入口选项适配，不再转导编译或 master 规划接口。组合层向原生桥接注入独立优化库的 Join 选择回调。`cli/query_planning.hpp/.cpp` 的 `build_native_physical_query` 显式调用 `build_native_logical_query` 取得拥有会话和优化后树的 `NativeLogicalBuild`，再由 `build_native_physical_plan` 消费为 Draft PP，并拥有有限候选的编译及选中对象。底层 LP 便利入口也由组合层适配 `NativeJoinConstruction`，原生 `bind_native_logical_query` 只接收已接线的选择回调及键准备要求，不解释 JoinStrategy 或默认 build 侧。桥接提供 `join_order_statistics()` 的资格与估计事实，`optimizer/join_order.cpp` 拥有原等值边候选、代价公式和严格优胜比较。随后进入 master prepare/RDD/Stage，以回调编码片段。native bridge 只持有原生对象和编码，不调用角色服务。来源绑定只返回 NativeTaskSource。
 
 AQE 编译上下文按三方职责交接：`native_planning/adaptive.cpp` 识别原生 Join/RowLocal 区域资格、映射外部输入键，并返回持有查询局部 session/区域封装的重编码能力；`plan/physical_lowering.hpp::AdaptiveFragmentTemplate` 是不含 DuckDB 对象的编译期回调合同，不编码进 Task。`master/planning/adaptive_compilation.cpp` 按 Stage、lowering trace 和计算身份匹配唯一 Hash Join 请求，核对原样重编码后才登记模板；CLI 只注入桥接与广播策略回调并组合流水线，不解码或重组原生区域。可选规则关闭、候选不合格和重编码不一致仍保留原计划，运行时物化选择与安装围栏不变。
 
@@ -77,7 +77,7 @@ AQE 编译上下文按三方职责交接：`native_planning/adaptive.cpp` 识别
 
 分支/兼容输入 coalesce 由 `physical_stages.cpp` 的执行区域结果统一声明读取域、`dataset.cpp` 形成连续桶修订，Coordinator 按独立开关核验安装，边界见[物理读取修订](../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)；扫描分区使用固定范围 provider。独立任务仅保留原生片段/ExecutionPlan 编解码和执行合同。详见[物理计划当前边界](../design/physical-plan.md)。
 
-现行 coalesce 的分区/源身份、选中 Attempt、generation 和 live 安装围栏保持原合同。 单输入 coalesce 同样只处理已声明 physical_read 的原生图；分区字节核对和连续边界构造继续在当前物理读取路径完成。
+现行 coalesce 的分区/源身份、选中 Attempt、generation 和 live 安装围栏保持原合同。 单输入与多输入 coalesce 统一处理已声明 shuffle_reads 的原生图；分区字节核对和连续边界构造继续在当前物理读取路径完成。
 它依赖 `cspark_plan` 及值协议、基础辅助库，
 不依赖角色服务、`cspark_storage` 或 `cspark_executor`。
 `native_planning/range.cpp` 持有无状态的原生列批次范围路由适配，供 Worker 的

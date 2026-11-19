@@ -1,6 +1,6 @@
 #include "../registered_cluster_fixture.hpp"
 #include "../native_query_fixture.hpp"
-#include "cspark/cli/sql_execution.hpp"
+#include "cspark/cli/query_planning.hpp"
 #include "cspark/native_planning/optimizer.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/worker/server.hpp"

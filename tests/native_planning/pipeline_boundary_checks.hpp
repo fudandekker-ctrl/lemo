@@ -17,6 +17,8 @@ void verify_pipeline_boundaries(const TableCatalog &tables) {
     grouped_union_proof_contract(tables);
     test::verify_native_source_statistics(tables);
     test::verify_exchange_reuse_contracts(tables);
+    verify_logical_physical_handoff(tables);
+    verify_join_order_statistics(tables);
     verify_statistics_handoff(tables);
     verify_broadcast_selection(tables);
     verify_shared_read_identities(tables);

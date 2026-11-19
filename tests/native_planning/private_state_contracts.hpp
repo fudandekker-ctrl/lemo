@@ -1,5 +1,5 @@
 #pragma once
-#include "cspark/native_planning/physical.hpp"
+#include "cspark/cli/query_planning.hpp"
 #include <stdexcept>
 
 namespace cspark::test {

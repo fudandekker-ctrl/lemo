@@ -97,7 +97,7 @@ bool rebind_consumers(const ExecutionPlan &original,AdaptiveResultPlan &r,
                     child.tasks.push_back(std::move(task));
                     for(const auto &previous:old)next[previous.id].push_back(parent.id);
                 }
-                child.shuffle_reads.clear();child.physical_read.reset();pending.emplace(child.id,std::move(next));
+                child.shuffle_reads.clear();pending.emplace(child.id,std::move(next));
             } else for(auto &task:child.tasks) {
                 auto old=task.inputs;std::vector<PlanInput> inputs;
                 for(auto &port:task.input_ports) {
@@ -125,7 +125,7 @@ bool rebind_consumers(const ExecutionPlan &original,AdaptiveResultPlan &r,
                     }
                 }task.inputs=std::move(inputs);
             }
-            if(!narrow){child.shuffle_reads.clear();child.physical_read.reset();child.shuffle_reads=analyze_physical_shuffle_reads(r.plan,child).groups;}
+            if(!narrow){child.shuffle_reads.clear();child.shuffle_reads=analyze_physical_shuffle_reads(r.plan,child).groups;}
             if(std::find(r.revised_stages.begin(),r.revised_stages.end(),child.id)==r.revised_stages.end())r.revised_stages.push_back(child.id);
         }
     }return true;
@@ -292,7 +292,6 @@ std::optional<AdaptiveResultPlan> split_cartesian_stage(const ExecutionPlan &pla
     auto &updated = stage(result.plan,sink.id);
     updated.tasks.clear();
     updated.shuffle_reads.clear();
-    updated.physical_read.reset();
     std::map<uint32_t,std::vector<uint32_t>> mapping;
     for (size_t i = 0; i < pairs.size(); ++i) {
         const auto &pair = pairs[i];
@@ -384,7 +383,6 @@ std::optional<AdaptiveResultPlan> replan_materialized_join(const AdaptivePhysica
         secondary.source_binding()};
     auto &updated = stage(result.plan, sink.id);
     updated.shuffle_reads.clear();
-    updated.physical_read.reset();
     std::map<uint32_t, std::vector<uint32_t>> mapping;
     trace.join_input_bytes = std::array<uint64_t, 2>{*inputs[0].estimate.bytes, *inputs[1].estimate.bytes};
     trace.join_input_stages = {inputs[0].domain.stage, inputs[1].domain.stage};

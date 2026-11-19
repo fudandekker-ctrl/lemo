@@ -9,6 +9,7 @@
 #include "cspark/worker/server.hpp"
 #include "cspark/master/query_service.hpp"
 #include "cspark/cli/sql_execution.hpp"
+#include "cspark/cli/query_planning.hpp"
 #include "cspark/plan/native_query.hpp"
 #include "cspark/native_planning/query.hpp"
 #include "cspark/native_planning/optimizer.hpp"

@@ -1,3 +1,4 @@
+#include "cspark/cli/query_planning.hpp"
 #include "../native_query_fixture.hpp"
 #include "cspark/native_planning/physical.hpp"
 #include "cspark/master/planning.hpp"

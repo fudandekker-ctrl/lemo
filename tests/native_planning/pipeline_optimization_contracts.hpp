@@ -882,7 +882,7 @@ void verify_union_pipeline_execution(const TableCatalog &tables, const fs::path 
         }
         const std::string id = "union-pipeline";
         const auto wire = encode_plan(plan,id);
-        if (enabled) check(wire.rfind("CSPARK_EXECUTION_PLAN 18\n",0)==0,"Union missing versioned Task computations");
+        if (enabled) check(wire.rfind("CSPARK_EXECUTION_PLAN 25\n",0)==0,"Union missing versioned Task computations");
         plan = decode_plan(wire,id);
         if (enabled) {
             auto sparse = plan; sparse.stages.back().tasks.front().partition_id = UINT32_MAX;
@@ -1347,14 +1347,14 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
         [](const auto &stage) { return !stage.shuffle_reads.empty(); });
     check(sink != plan.stages.end(), "physical grouped aggregate has no adaptive read contract");
     const auto wire = encode_plan(plan, "coalesce-contract");
-    check(wire.rfind("CSPARK_EXECUTION_PLAN 23\n",0) == 0, "physical read needs the shared Shuffle wire version");
+    check(wire.rfind("CSPARK_EXECUTION_PLAN 25\n",0) == 0, "Shuffle read requires the current plan wire version");
     check(same_adaptive_plan(plan,decode_plan(wire,"coalesce-contract")), "physical read codec round trip");
     NativePlanningOptions disabled_options; disabled_options.adaptive_coalesce = false;
     const auto disabled_plan = compile_native_query(query, tables, 8, disabled_options);
     check(std::none_of(disabled_plan.stages.begin(), disabled_plan.stages.end(),
         [](const auto &stage) { return !stage.shuffle_reads.empty(); }),
         "disabled compilation emitted AQE read contracts");
-    check(encode_plan(disabled_plan,"coalesce-contract").rfind("CSPARK_EXECUTION_PLAN 23\n",0) == 0,
+    check(encode_plan(disabled_plan,"coalesce-contract").rfind("CSPARK_EXECUTION_PLAN 25\n",0) == 0,
         "AQE-off compilation lost the mandatory shared dependency encoding");
     // Compare lowering with exactly the same selected physical graph/session.
     // Off must differ only by the absent optional AQE descriptors.
@@ -1368,7 +1368,7 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
     auto reference = physical::lower_physical_stages(prepared,partitioned,factory).execution;
     const auto off = physical::lower_physical_stages(prepared,partitioned,factory,
         physical::PhysicalStageLoweringOptions{false}).execution;
-    for (auto &stage : reference.stages) { stage.physical_read.reset(); stage.shuffle_reads.clear(); }
+    for (auto &stage : reference.stages) { stage.shuffle_reads.clear(); }
     check(encode_plan(reference,"coalesce-contract") == encode_plan(off,"coalesce-contract"),
         "disabled lowering changed computation, tasks, Exchange or input/output contracts");
     auto malformed = plan;
@@ -1398,7 +1398,7 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
     const auto &view = *materialization.complete(parent_id);
     auto stale = view; stale.generation = 0;
     rejected = false;
-    try { (void)coalesce_stage_partitions(plan,sink->id,stale); }
+    try { (void)coalesce_shuffle_reads(plan,sink->id,stale); }
     catch (const std::exception &) { rejected = true; }
     check(rejected,"physical coalesce accepted unversioned materialization");
     auto incomplete = view;
@@ -1406,10 +1406,10 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
     partial->outputs.pop_back();
     incomplete.blocks.producers.back() = std::move(partial);
     rejected = false;
-    try { (void)coalesce_stage_partitions(plan,sink->id,incomplete); }
+    try { (void)coalesce_shuffle_reads(plan,sink->id,incomplete); }
     catch (const std::exception &) { rejected = true; }
     check(rejected,"physical coalesce accepted incomplete selected blocks");
-    const auto decision = coalesce_stage_partitions(plan,sink->id,view);
+    const auto decision = coalesce_shuffle_reads(plan,sink->id,view);
     check(decision && decision->task_groups.size()==1,"native physical coalesce produced no reduction");
     AdaptiveDecisionDiagnostic choice;
     AdaptiveOptimizationOptions rules;
@@ -1919,8 +1919,8 @@ void verify_non_equi_adaptive_split(TableCatalog tables, const fs::path &root,
         const bool cartesian = policy == physical::JoinSelectionPolicy::Shuffle;
         check(join.parameters().cartesian == cartesian, "non-equi Join selected the wrong Draft PP implementation");
         const auto *frozen = &join;
-        auto checked = physical::optimize_non_equi_joins(std::move(built.plan), {});
-        check(&checked.plan().node(id) == frozen, "post-pass replaced an already selected non-equi Join");
+        physical::log_physical_join_choices(built.plan.plan(), {});
+        check(&built.plan.plan().node(id) == frozen, "diagnostics replaced an already selected non-equi Join");
     }
     NativePlanningOptions compile;
     compile.auto_broadcast = false;
@@ -1967,7 +1967,6 @@ void verify_non_equi_adaptive_split(TableCatalog tables, const fs::path &root,
     }
     join.tasks = {std::move(combined)};
     join.shuffle_reads.clear();
-    join.physical_read.reset();
     validate_plan(plan);
     const std::string query_id = "non-equi-adaptive";
     const auto digest = fingerprint_bytes(encode_plan(plan,query_id)).sha256;

@@ -1018,7 +1018,9 @@ Range 证据包含边界生产身份、键方向/NULL 规则及桶顺序；仅�
 
 基础构造采用确定性规则，独立优化模块可选择已支持的实现；没有多候选全局成本搜索时仍须产生完整 PhysicalPlan。优化选择不改变后续必要准备和校验关口。
 
-`compile_native_query()` 先完成 Join 实现选择，再将所选 `DraftPhysicalPlan` 和 Hash 复用选择交给统一的 `prepare_physical_plan()`。原生会话复核 Prepared PP 的分布式执行约束后，`partition_physical_plan()` 具体化来源切片和 RDD 依赖，核对原生执行约束及来源重分区后的依赖预算，交付 `PartitionedPhysicalPlan`。`compile_execution_plan()` 接收这一对 Prepared PP 与分区图，按实际布局选择 Exchange 复用，再生成 EP。普通编译和编译期回退使用同一次序。
+`cli/query_planning.cpp` 的 `compile_native_query()` 统一组织查询编译阶段和既有编译期回退。它先完成 Join 实现选择，再将所选 `DraftPhysicalPlan` 和 Hash 复用选择交给统一的 `prepare_physical_plan()`。原生会话复核 Prepared PP 的分布式执行约束后，`partition_physical_plan()` 具体化来源切片和 RDD 依赖，核对原生执行约束及来源重分区后的依赖预算，交付 `PartitionedPhysicalPlan`。`compile_execution_plan()` 接收这一对 Prepared PP 与分区图，按实际布局选择 Exchange 复用，再生成 EP。普通编译和编译期回退使用同一次序。
+
+阶段编排依据为 Spark v4.0.1 `QueryExecution.lazySparkPlan/createSparkPlan`、`lazyExecutedPlan/prepareForExecution/preparations` 与 `lazyToRdd`：所选物理计划先经过必要准备，再交执行展开；实际读取 `PlannerSuite` 的原始 `sparkPlan`、准备后 `executedPlan` 和关闭广播后的 `PartitioningCollection` 断言。本项目保留显式 owned 产物、同步编译、文件 Shuffle、AQE 附件及既有两类有界回退，不复制 Spark lazy 缓存、SQLExecutionRDD 或 JVM 执行。能力/容量之外的错误继续传播；运行时派发、安装和恢复由原状态所有者负责。上游测试仅阅读，未运行。
 
 | 顺序 | 处理及产物 | 边界 |
 |---|---|---|
@@ -1065,11 +1067,19 @@ Range 证据包含边界生产身份、键方向/NULL 规则及桶顺序；仅�
 
 ### 独立的分布式 PP 优化器
 
-原生规划会话先绑定固定来源并生成已优化的 `NativeLogicalPlan`，再将其移动交给同一会话内的物理构造。可失败 Join 键的换边检查在 LP 交接前完成，必要时沿保守配置重新绑定。物理构造消费该 LP，完成分布式 lowering 所需的规范化、字段绑定和原生区域冻结，交付 `DraftPhysicalPlan`。阶段划分对应 Spark v4.0.1 [`QueryExecution.optimizedPlan` 与 `sparkPlan`](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/QueryExecution.scala#L180)，本项目由查询内会话持有 DuckDB 对象，并延续到片段编码。
+`build_native_logical_query` 绑定固定来源并生成已优化的 `NativeLogicalPlan`，以 move-only `NativeLogicalBuild` 同时持有原生树、所属会话、公开结果 Schema、必要的分组集描述和实际生效的构造配置。可失败 Join 键的换边检查在 LP 交接前完成，必要时沿保守配置重新绑定。`build_native_physical_plan` 一次性消费该对象，完成分布式 lowering 所需的规范化、字段绑定和原生区域冻结，交付携带同一会话的 `NativePhysicalBuild` 及其中的 `DraftPhysicalPlan`。移动或消费后的 LP 对象拒绝访问，构造失败也不保留可重用的部分 LP。检查 LP 通过 `copy_plan()` 返回独立副本，原始树只能由物理构造消费。阶段划分对应 Spark v4.0.1 [`QueryExecution.optimizedPlan` 与 `sparkPlan`](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/QueryExecution.scala#L180)，本项目由查询内会话持有 DuckDB 对象，并延续到片段编码。 Spark 通过 clone 隔离各阶段，本项目通过唯一所有权转移隔离 LP 与 PP 的可变树，检查副本复用固定 DuckDB v2.0.0 `LogicalOperator::Copy`。实际读取 `QueryExecutionSuite` 的 SPARK-28346 阶段隔离与异常传播场景、`SparkPlanner` 的策略及占位子计划接口，以及 DuckDB `test_plan_serialization.cpp` 的优化后 Copy 和后续规划断言。未运行上游测试。
+
+`cli/query_planning.hpp/.cpp` 的 `build_native_logical_query` 先将请求选项适配为 `NativeJoinConstruction`，再交原生 `bind_native_logical_query`。该合同含等值/非等值选择回调、是否记录原有选择诊断及 Full Join 键准备要求。桥接只传递实际端口、Join 语义和估计事实，按回调结果构造节点并复核能力；缺少相应回调的 Join 构造报合同错误，不在桥接解释 `JoinStrategy` 或另选默认 build 侧。Full Join 的可失败表达式、完整消费与键证明仍归原生层，准备开关不代替安全证明。
+
+完整查询入口继续注入现有 `select_equi_join/select_non_equi_join`。底层便利 API 未传选择器时，组合层保留等值 Join 的保守 Hash（显式 BroadcastRight 除外）、非等值 Inner/Cross 的完整右侧 build，以及 Right 非等值 Join 的完整左侧 build；Outer/Semi/Anti 不调用可选 Inner/Cross 选择器。自定义回调优先级、调用次数及原诊断记录范围保持。该收口对照 Spark v4.0.1 `SparkStrategies.JoinSelection` 的选择/节点构造分工，以及 `JoinSuite` 的 Join 选型和 BNLJ build 侧断言；保留本项目既有默认值、能力拒绝、文件 Shuffle 与 DuckDB 局部计算，不迁移新的选择策略、运行时回退或恢复机制；上游测试仅阅读。
+
+`cli/query_planning.hpp/.cpp` 的 `build_native_physical_query` 归编译组合层，显式调用 LP、PP 两阶段，并用 LP 返回的有效配置构造原关联和等值边优先的有限候选。原生会话通过 `join_order_statistics()` 提供逐 Join 的输入/输出估计行数、投影列数和已证明的 Hash 键资格，无法证明的形态返回不可用。`optimizer/join_order.cpp` 根据这些值计算既有行对与传输列量代价，构造 owned Query 候选并比较严格优胜；同价保留已有方案。组合层持有各候选的 PP 与会话，按比较结果转移所有权。仅能力不适用保留原候选，合同和系统错误继续传播。
+
+现有代价启发式保持原公式及 JoinOrder 开关，传输列量用估计行数乘投影列数，不描述实际编码字节或内存。源码对照另实际读取 Spark v4.0.1 `QueryPlanner.plan/prunePlans` 的候选组合、`CostBasedJoinReorder` 的独立准入与代价比较，以及 `JoinReorderSuite` 的输出顺序、非属性投影拒绝和 SPARK-33935 严格比较场景。采用候选编译、事实与策略各自归属的边界；本项目继续使用原有有限候选及求和代价，完整动态规划搜索和上游代价模型仍是扩展目标。未运行上游测试。
 
 优化器是 master 内可替换的编译期模块，通过 owned 物理计划及窄的证明接口接入正常规划链。它负责分布式实现选择，不拥有调度、Worker、Attempt、有效输出或恢复状态；不接管 DuckDB 的关系优化和任务内算法。独立指构建与依赖边界，不要求动态加载或复制一套类型/关系系统。
 
-按三个阶段接入。原生构造期间同步选择已证明的窗口候选、等值 Join 与非等值 Inner/Cross Join 的实现。左右子计划就绪后，Join 策略读取绑定后的输入与规模估计，桥接按选择构造实际节点并冻结原生区域。非等值保留侧连接按连接语义固定完整复制侧。DraftPhysicalPlan 上选择 Hash 利用记录。必要准备及分区具体化完成后，选择已有 Exchange 的代表引用。Stage/Task 消费已选实现和布局。
+按三个阶段接入。原生构造期间同步选择已证明的窗口候选、等值 Join 与非等值 Inner/Cross Join 的实现。左右子计划就绪后，Join 策略读取绑定后的输入与规模估计，桥接按选择构造实际节点并冻结原生区域。非等值保留侧连接按连接语义固定完整复制侧。构造完成后的 `log_physical_join_choices` 只读选择记录并输出诊断，必要准备直接消费已选节点。DraftPhysicalPlan 上选择 Hash 利用记录。必要准备及分区具体化完成后，选择已有 Exchange 的代表引用。Stage/Task 消费已选实现和布局。
 
 | 输入/输出 | 合同 |
 |---|---|
@@ -1128,11 +1138,19 @@ Window 候选服务和选择器通过 plan 值合同交接；候选编号只在�
 公共 master 接口只使用 owned 值。以下为签名合同草案，辅助容器、错误载体和命名空间可按仓库约定实现，输入输出所有权及层间方向不得改变：
 
 ```cpp
-// native_planning：不调用 master，不生成 ExecutionPlan。
-NativePhysicalBuild build_native_physical_query(
-    const NativeQuery &, const TableCatalog &, const PhysicalBuildOptions &);
+// native_planning：消费已接线的选择合同，拥有原生树及会话。
+NativeLogicalBuild bind_native_logical_query(
+    const NativeQuery &, const TableCatalog &, const PhysicalBuildOptions &,
+    const NativeJoinConstruction &);
+NativePhysicalBuild build_native_physical_plan(NativeLogicalBuild);
 EncodedPhysicalFragment encode_native_region(
     NativePlanningSession &, const FragmentRequest &);
+
+// cli/query_planning：适配请求策略，组合 LP、PP 和优化库的候选选择。
+NativeLogicalBuild build_native_logical_query(
+    const NativeQuery &, const TableCatalog &, const PhysicalBuildOptions &);
+NativePhysicalBuild build_native_physical_query(
+    const NativeQuery &, const TableCatalog &, const PhysicalBuildOptions &);
 
 // master/planning：使用 DuckDB 类型值，不持有原生算子/连接。
 PreparedPhysicalPlan prepare_physical_plan(
@@ -1144,7 +1162,7 @@ LoweringResult lower_physical_stages(
     const NativeFragmentFactory &);
 ```
 
-`NativePhysicalBuild` 包含 Draft 图及独占 session；`NativeFragmentFactory` 是接收 owned FragmentRequest、返回拥有片段及端口映射的 EncodedPhysicalFragment 的回调。入口组合层在 `src/cli/sql_execution.cpp` 组织 build（含窗口选择回调）→物理选择/Hash记录→prepare→partition→复用选择→stage，回调借用当前 session 且不保存到运行层。物理链输入为 NativeQuery。
+`NativePhysicalBuild` 包含 Draft 图及独占 session；`NativeFragmentFactory` 是接收 owned FragmentRequest、返回拥有片段及端口映射的 EncodedPhysicalFragment 的回调。入口组合层统一通过 `src/cli/query_planning.cpp` 组织 LP→PP→候选比较→只读选择诊断/Hash记录→prepare→partition→复用选择→stage，以及 AQE/可选执行准备附件和既有编译回退；`src/cli/sql_execution.cpp` 保留来源解析与入口选项适配，回调借用当前 session 且不保存到运行层。物理链输入为 NativeQuery。
 
 `SourceSplitProvider` 接收 SourceId 与固定范围，返回有确定分区 ID 的源分组；不能刷新 latest 或更改行袋。固定范围由来源 provider 提供。 默认 NativeQuery 编译以已有 Parquet row group 元信息选择单文件内连续范围，并按已知存储大小与打开成本将完整小文件装入同一Task；独立关闭、预算与无元信息回退、完整覆盖和不可变来源合同见[扫描规划](../reference/scan-planning.md)。固定 `SourceRange.row_groups/file_bytes` 只描述页脚/文件事实，不能自行要求 Worker 读取；实际读取范围由经校验的 SourceSlice 冻结。`PartitionedPhysicalPlan` 包含 PhysicalRDDGraph 和 `OutputRef→RDD 输出/分区` 映射；引用匹配相同 PlanId/Revision/Session。它是 RDD 模块的派生值类型，不另建关系规划权威。
 
@@ -1235,15 +1253,15 @@ Spark v4.0.1 的 [AdaptiveSparkPlanExec.reOptimize](https://github.com/apache/sp
 
 ### 单输入 Shuffle coalesce 的物理读取修订
 
-初始 PreparedPhysicalPlan 的计算、Schema、Hash 算法及输出桶数保持固定。当前新编译在窄链和 Union 组合结束后，统一从实际片段和输入图推导 `PhysicalShuffleReadGroup`；每组记录参与端口/Exchange/read_group、Task 身份、原桶数和连续边界。旧 v14 `physical_read` 只保留编码与独立合同兼容，普通 SQL 使用 v16 分支读取组。完整设计见[可组合合同](#可组合的计算身份与-shuffle-读取修订)。
+初始 PreparedPhysicalPlan 的计算、Schema、Hash 算法及输出桶数保持固定。当前新编译在窄链和 Union 组合结束后，统一从实际片段和输入图推导 `PhysicalShuffleReadGroup`；每组记录参与端口/Exchange/read_group、Task 身份、原桶数和连续边界。执行计划 v25 已删除旧 `physical_read` 字段、校验和 AQE 适配；所有原生 coalesce 只消费 `PhysicalShuffleReadGroup`。旧保存图不转换、不执行，需重新编译。完整设计见[可组合合同](#可组合的计算身份与-shuffle-读取修订)。
 
 兼容组的所有 Shuffle 输入必须有相同桶归属；完整广播 build 不参与桶合并。相同计算变体、独立 Union 分支分别分组，完整覆盖各自原桶域；有后继输出 Exchange 不再作为拒绝理由。当前实际准入 RowLocal、HashAggregate/PartialAggregate、HashDistinct/HashWindow、已证明的 PartialWindow 局部排名候选、无输出 lineage 的普通 HashJoin，以及 BroadcastJoin/MapPipeline；PartialWindow 仅保留候选并由最终 Window/Filter 重算，边界见[窗口候选合同](../work-items/native-window.md#windowgrouplimit-的候选裁剪合同)；仍需实际端口、完整桶和计算合同成立。Top-N/Range、输出 lineage、非 Shuffle 分区输入、表输出和无法证明的消费域保守跳过。当前兼容组使用至多两个 Shuffle 生产者快照，符合现有可合并一元/二元计算前沿；不等于任意多输入/混合 skew 重规划。
 
 Coordinator 在全部依赖就绪且消费者未启动时，按独立组的完整物化逐次修订；多输入兼容组汇总双方实际字节，共用桶区间。每轮候选经既有 AdaptivePlanState 重算，核对选中 Attempt、generation、原计划摘要和当前图，再安装未启动域。输出 Exchange 的桶布局不变，下游对合并生产者的引用去重；无 Exchange 的 Narrow 链仍须证明不会复制整个合并结果。计划快照比较覆盖 Task 变体、父分区身份、全部变体计算和读取组，不能以遗漏字段的比较授权安装。
 
-大小策略适配 Spark v4.0.1 的 `CoalesceShufflePartitions.collectCoalesceGroups/updateShuffleReads`、`ShufflePartitionsUtil.coalescePartitions`（无 skew）和 `AQEShuffleReadExec.partitionSpecs`：按实际字节连续装箱，小分区优先与较小邻居合并。沿用项目 64MiB 目标和 min(1MiB,target) 最小分区；尚不迁移 Spark defaultParallelism 分配策略。Parquet 空块含文件头，仍完整覆盖，不复制 Spark 对零字节块的省略。读取组编码/校验见[ExecutionPlan v16](../reference/protocols/execution-plan.md#编码格式与兼容)。
+大小策略适配 Spark v4.0.1 的 `CoalesceShufflePartitions.collectCoalesceGroups/updateShuffleReads`、`ShufflePartitionsUtil.coalescePartitions`（无 skew）和 `AQEShuffleReadExec.partitionSpecs`：按实际字节连续装箱，小分区优先与较小邻居合并。沿用项目 64MiB 目标和 min(1MiB,target) 最小分区；尚不迁移 Spark defaultParallelism 分配策略。Parquet 空块含文件头，仍完整覆盖，不复制 Spark 对零字节块的省略。读取组编码/校验见[ExecutionPlan v25](../reference/protocols/execution-plan.md#编码格式与兼容)。
 
-实际阅读 ReuseExchangeAndSubquerySuite 的重复 Join/CTE 引用、AdaptiveQueryExecSuite 的合并读取与 SPARK-42101 Union 独立合并断言；上游测试未运行。EXPLAIN 的 `shuffle_read_group`/`shuffle_read_skipped` 说明初始合同/拒绝原因；AQE advisory 的 coalesce candidate reason 区分选中、没有缩减/缺少协同来源、输入预算及未证明的消费域。诊断不授权共享或替代当前物化证明。安装仍是既有串行流程，不新增原子回滚、master 重启接续或完整 Spark AQE 保证。
+实际阅读 ReuseExchangeAndSubquerySuite 的重复 Join/CTE 引用、AdaptiveQueryExecSuite 的合并读取与 SPARK-42101 Union 独立合并断言，以及 Spark v4.0.1 CoalesceShufflePartitionsSuite 的聚合/Join 合并与最小并行度断言；上游测试未运行。EXPLAIN 的 `shuffle_read_group`/`shuffle_read_skipped` 说明初始合同/拒绝原因；AQE advisory 的 coalesce candidate reason 区分选中、没有缩减/缺少协同来源、输入预算及未证明的消费域。诊断不授权共享或替代当前物化证明。安装仍是既有串行流程，不新增原子回滚、master 重启接续或完整 Spark AQE 保证。
 
 ## 8. 执行、失败与生命周期
 

@@ -137,78 +137,16 @@ BroadcastSelection select_non_equi_join(const NodeDescription &node, JoinType ty
     return {build_port, input.bytes, build_port ? "automatic-size" : "no-eligible-size"};
 }
 
-namespace {
-DraftPhysicalPlan optimize_joins(DraftPhysicalPlan draft, const PhysicalOptimizerOptions &options,
-                                bool select_equi_joins) {
-    draft.plan().validate();
-    const auto estimates = draft.plan().estimates();
-    auto selections = select_equi_joins ? std::map<NodeId, BroadcastSelection>{} : draft.plan().broadcast_candidates();
-    std::vector<PhysicalNodePtr> replacements;
-    for (const auto &entry : draft.plan().nodes()) {
-        const auto &node = *entry.second;
-        if (node.kind()==PhysicalNodeKind::PartitionedNestedLoopJoin) {
-            auto spec=dynamic_cast<const PartitionedNestedLoopJoinNode &>(node).parameters();
-            if(spec.type!=JoinType::Inner && spec.type!=JoinType::Cross) continue;
-            const auto inputs = input_estimates(node, estimates);
-            const auto selected = selections.find(entry.first);
-            if (selected != selections.end()) {
-                log_join_choice(node.description(), inputs, selected->second, options,
-                    selected->second.build_port ? "broadcast_nested_loop" : "partition_pairs", true);
-                continue;
-            }
-            const auto choice = select_non_equi_join(node.description(), spec.type, inputs, options);
-            log_join_choice(node.description(), inputs, choice, options,
-                choice.build_port ? "broadcast_nested_loop" : "partition_pairs", true);
-            replacements.push_back(make_partitioned_nested_loop_join(node.description(), spec.type, spec.predicate,
-                choice.build_port));
-            continue;
-        }
-        if (node.kind() != PhysicalNodeKind::HashPartitionedJoin &&
-            node.kind() != PhysicalNodeKind::BroadcastJoin) continue;
-        const auto inputs = input_estimates(node, estimates);
-        if (!select_equi_joins) {
-            const auto choice = selections.find(entry.first);
-            if (choice != selections.end())
-                log_join_choice(node.description(), inputs, choice->second, options,
-                    choice->second.build_port ? "broadcast_hash" : "partitioned_hash");
-            continue;
-        }
-        if (node.kind() == PhysicalNodeKind::BroadcastJoin) {
-            const auto &broadcast = dynamic_cast<const BroadcastJoinNode &>(node).parameters();
-            require(options.join_policy != JoinSelectionPolicy::Shuffle,
-                "explicit Shuffle conflicts with selected Broadcast Join");
-            const auto input = equi_join_input(node.description(), broadcast.join, inputs);
-            BroadcastSelection selection{broadcast.build_port, input.bytes, "selected-broadcast"};
-            log_join_choice(node.description(), inputs, selection, options, "broadcast_hash");
-            selections.emplace(entry.first, std::move(selection));
-        } else {
-            require(options.join_policy != JoinSelectionPolicy::BroadcastRight,
-                "explicit BroadcastRight conflicts with selected Hash Join");
-            const auto &spec = dynamic_cast<const HashPartitionedJoinNode &>(node).parameters();
-            auto selection = select_equi_join(node.description(), spec, inputs, options);
-            log_join_choice(node.description(), inputs, selection, options,
-                selection.build_port ? "broadcast_hash" : "partitioned_hash");
-            if (selection.build_port)
-                replacements.push_back(make_broadcast_join(node.description(), spec, *selection.build_port));
-            selections.emplace(entry.first, std::move(selection));
-        }
+void log_physical_join_choices(const PhysicalPlan &plan, const PhysicalOptimizerOptions &options) {
+    for (const auto &entry : plan.broadcast_candidates()) {
+        const auto &node = plan.node(entry.first);
+        const auto inputs = input_estimates(node, plan.estimates());
+        const bool non_equi = node.kind() == PhysicalNodeKind::PartitionedNestedLoopJoin;
+        const char *strategy = non_equi ?
+            (entry.second.build_port ? "broadcast_nested_loop" : "partition_pairs") :
+            (entry.second.build_port ? "broadcast_hash" : "partitioned_hash");
+        log_join_choice(node.description(), inputs, entry.second, options, strategy, non_equi);
     }
-    if (!replacements.empty()) {
-        draft.replace_nodes(std::move(replacements));
-        // Only the distribution implementation changed; relation identities,
-        // predicates and output bags are unchanged. Restore their size facts.
-        for (const auto &entry : estimates) draft.set_estimate(entry.first, entry.second);
-    }
-    for (auto &entry : selections) draft.set_broadcast_candidate(entry.first, std::move(entry.second));
-    return draft;
-}
-} // namespace
-
-DraftPhysicalPlan optimize_physical_plan(DraftPhysicalPlan draft, const PhysicalOptimizerOptions &options) {
-    return optimize_joins(std::move(draft), options, true);
-}
-DraftPhysicalPlan optimize_non_equi_joins(DraftPhysicalPlan draft, const PhysicalOptimizerOptions &options) {
-    return optimize_joins(std::move(draft), options, false);
 }
 
 } // namespace cspark::physical
