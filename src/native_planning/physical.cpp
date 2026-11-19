@@ -3754,8 +3754,7 @@ void NativePlanningSession::validate_partitioned_execution(
     const auto validate_closed_finite_filter = [&](const p::SingleRegionNode &node) {
         const auto &spec = node.parameters();
         if (spec.reason != p::SingleRegionReason::ClosedEvaluation ||
-            spec.semantic_families != std::vector<std::string>{"evaluation_demand"} ||
-            node.inputs().size() != 1) return;
+            spec.semantic_families != std::vector<std::string>{"evaluation_demand"}) return;
         const auto &region = state().get(spec.computation);
         auto &root = *region.plan.root;
         if (root.type == K::LOGICAL_LIMIT && root.children.size() == 1) {
@@ -3775,13 +3774,15 @@ void NativePlanningSession::validate_partitioned_execution(
             op = op->children.front().get();
         }
         if (!sensitive_filter || op->type != K::LOGICAL_GET || !op->children.empty()) return;
-        const auto &input = node.inputs().front();
         const auto sources = native_fragment_sources(*op);
-        if (sources.size() != 1 || std::none_of(region.info.inputs.begin(), region.info.inputs.end(),
-            [&](const NativeRegionInput &region_input) {
-                return region_input.port == input.port && region_input.proxy.port == sources.front().port;
-            })) return;
-        const auto gather = first_concentrating_gather(input.producer);
+        if (sources.size() != 1) return;
+        const auto region_input = std::find_if(region.info.inputs.begin(), region.info.inputs.end(),
+            [&](const NativeRegionInput &input) { return input.proxy.port == sources.front().port; });
+        if (region_input == region.info.inputs.end()) return;
+        const auto input = std::find_if(node.inputs().begin(), node.inputs().end(),
+            [&](const p::InputPort &input) { return input.port == region_input->port; });
+        if (input == node.inputs().end()) return;
+        const auto gather = first_concentrating_gather(input->producer);
         if (!gather) return;
         auto producer = plan.node(gather->node).inputs().front().producer;
         while (forwards_source_partitions(plan.node(producer.node).kind()))
