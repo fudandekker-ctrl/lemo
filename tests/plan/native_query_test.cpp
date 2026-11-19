@@ -5,6 +5,8 @@
 #include "cspark/common/integer_series.hpp"
 #include <functional>
 #include <iostream>
+#include <iomanip>
+#include <sstream>
 using namespace cspark;
 namespace {
 void checked(bool ok,int line){if(!ok)throw std::runtime_error("native query contract assertion at line "+std::to_string(line));}
@@ -45,6 +47,49 @@ int main(){
         }
 
         {
+            const Schema schema{{1,"k",{TypeKind::BigInt},false},{2,"v",{TypeKind::BigInt},true}};
+            const SourceBinding target{"written",schema,SourceSnapshot{"written-id",1,"/tmp/written-metadata",1}};
+            StatementPlan insert{rewrite_files_query(target),target};
+            auto overwrite=insert;overwrite.overwrite_partitions={1,2};
+            auto rewrite=insert;rewrite.rewrite_files={"/tmp/a.parquet","/tmp/b.parquet"};
+            auto partition_rewrite=rewrite;partition_rewrite.rewrite_partition=4;
+            const auto key=test::query_column(insert.query,1,"k");
+            const auto match=comparison_expression("=",key,integer_expression(7));
+            BoundExpression truth{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false};truth.integer=1;
+            const auto yes=std::make_shared<const BoundExpression>(truth);
+            auto deleted=insert;deleted.cow_delete=StatementPlan::DeleteEquality{1,7};
+            deleted.query.native_blocks[0].filter=scalar_expression("distinct_from",{match,yes});
+            auto updated=insert;updated.cow_delete=deleted.cow_delete;updated.cow_update=true;
+            BoundExpression assignment{ExpressionKind::Case,{TypeKind::BigInt},true};
+            assignment.children={match,integer_expression(9),test::query_column(insert.query,1,"v")};
+            auto &block=updated.query.native_blocks[0];
+            block.projections[1].expression=std::make_shared<const BoundExpression>(assignment);
+            block.projections.push_back({"match",match});block.output_schema.push_back({3,"match",{TypeKind::Boolean},false});
+            for (const auto &statement : {insert,overwrite,deleted,updated,rewrite,partition_rewrite}) {
+                validate_statement(statement);
+                const auto wire=encode_statement(statement);
+                check(encode_statement(decode_statement(wire))==wire);
+                rejects([&]{decode_statement(wire+" trailing");});
+            }
+            const auto unchecked_insert=[](const NativeQuery &query,const SourceBinding &binding) {
+                std::ostringstream out;
+                out<<"CSPARK_STATEMENT 2 INSERT "<<std::quoted(encode_native_query(query))<<' '<<std::quoted(encode_source_binding(binding));
+                return out.str();
+            };
+            auto wrong_type=target;wrong_type.source_schema[1].type={TypeKind::Boolean};
+            rejects([&]{decode_statement(unchecked_insert(insert.query,wrong_type));});
+            auto wrong_width=target;wrong_width.source_schema.pop_back();
+            rejects([&]{decode_statement(unchecked_insert(insert.query,wrong_width));});
+            auto unfixed=target;unfixed.snapshot.reset();
+            rejects([&]{decode_statement(unchecked_insert(insert.query,unfixed));});
+            auto invalid=insert;invalid.query.native_root=0;rejects([&]{validate_statement(invalid);});
+            auto duplicate=encode_statement(overwrite);const auto tail=duplicate.rfind(" 2 1 2");check(tail!=std::string::npos);duplicate.replace(tail,6," 2 1 1");
+            rejects([&]{decode_statement(duplicate);});
+            auto wrong_command=encode_statement(deleted);wrong_command.replace(0,std::string("CSPARK_STATEMENT 4 DELETE").size(),"CSPARK_STATEMENT 4 UPDATE");
+            rejects([&]{decode_statement(wrong_command);});
+        }
+
+        {
             const Schema fields{{1,"k",{},true}};
             const TableCatalog tables{{"left",TableDefinition({},fields)},{"right",TableDefinition({},fields)}};
             auto extended=test::join_query_fixture(tables,"left","right");
@@ -52,10 +97,27 @@ int main(){
             test::query_outputs(extended,{{"k",left}});
             check(statement_query_schema(extended)==extended.native_blocks.at(extended.native_root-1).output_schema);
             auto invalid_root=extended;invalid_root.native_root=0;rejects([&]{statement_query_schema(invalid_root);});
+            rejects([&]{validate_native_query(invalid_root);});
+            rejects([&]{encode_native_query(invalid_root);});
             invalid_root=extended;invalid_root.native_root=99;rejects([&]{statement_query_schema(invalid_root);});
             const auto wire=encode_native_query(extended);
             check(encode_native_query(decode_native_query(wire))==wire);
             rejects([&]{decode_native_query(wire+" trailing");});
+            // Pin the wire contract independently of the encoder/decoder pair.
+            for (const auto versions : {std::pair{9u, 1u}, std::pair{19u, 11u},
+                                       std::pair{20u, 12u}, std::pair{21u, 13u}}) {
+                auto query = extended;
+                query.native_query_version = versions.first;
+                const auto composition = encode_native_composition(query);
+                check(composition.rfind("CSPARK_NATIVE_COMPOSITION " + std::to_string(versions.second) + "\n", 0) == 0);
+                check(decode_native_composition(composition).native_query_version == versions.first);
+            }
+            for (const auto version : {0u, 16u}) {
+                auto malformed = encode_native_composition(extended);
+                const std::string prefix = "CSPARK_NATIVE_COMPOSITION ";
+                malformed.replace(prefix.size(), malformed.find('\n') - prefix.size(), std::to_string(version));
+                rejects([&] { decode_native_composition(malformed); });
+            }
             auto unsupported=extended;unsupported.native_query_version=24;
             rejects([&]{encode_native_query(unsupported);});
             rejects([&]{decode_native_query("CSPARK_NATIVE_QUERY 24 \"retired\"");});
@@ -262,6 +324,10 @@ int main(){
                     auto c=bind_column(1,"v",input.schema,"v");BoundExpression observer{ExpressionKind::Scalar,c->type,true};observer.name="__cspark_native_analysis_expression";observer.integer=1;observer.children={c};auto observed=std::make_shared<const BoundExpression>(observer);b.projections={{"v",observed}};b.aggregation=true;b.groups={observed};q.native_blocks={b};
                     const auto wire=encode_native_analysis(request);check(encode_native_analysis(decode_native_analysis(wire))==wire && wire.find("CSPARK_NATIVE_COMPOSITION 10")!=std::string::npos);
                     rejects([&]{encode_native_query(q);});rejects([&]{validate_statement({q,{}});});rejects([&]{decode_native_query(wire);});rejects([&]{decode_statement(wire);});rejects([&]{decode_native_analysis(wire+" trailing");});
+                    auto invalid_structure = request;
+                    invalid_structure.query.native_root = 0;
+                    rejects([&] { validate_native_analysis(invalid_structure); });
+                    rejects([&] { encode_native_analysis(invalid_structure); });
                     auto bad=request;observer.integer=2;bad.query.native_blocks[0].groups={std::make_shared<const BoundExpression>(observer)};rejects([&]{encode_native_analysis(bad);});
                     bad=request;observer.integer=1;observer.children={decimal_expression("2.00")};observer.type=observer.children[0]->type;bad.query.native_blocks[0].groups={std::make_shared<const BoundExpression>(observer)};rejects([&]{encode_native_analysis(bad);});
                     bad=request;bad.query.native_analysis_only=false;rejects([&]{encode_native_query(bad.query);});

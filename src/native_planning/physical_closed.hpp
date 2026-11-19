@@ -8,6 +8,7 @@ namespace p = physical;
 using ClosedLeafProofs = std::map<const d::LogicalOperator *, p::Columns>;
 struct ScalarBoundarySelection {
     std::set<const d::LogicalOperator *> ordinary;
+    std::set<const d::LogicalOperator *> complete_input_guards;
     std::vector<std::pair<const d::LogicalOperator *, const d::LogicalOperator *>> inline_dependencies;
 };
 enum class ClosedRegionKind { Subquery, GroupingSets, GroupingInput, PrivateGroupingState, Evaluation, Compression, GlobalAggregateFinalize, GroupedAggregateFinalize, AggregateDemand, IndependentOrdered, PrivateAggregate };
@@ -31,6 +32,7 @@ class ClosedRegionBuilder {
 public:
     explicit ClosedRegionBuilder(ClosedBuildContext context) : ctx_(std::move(context)) {}
     bool owns_subquery_expression(d::LogicalOperator &op);
+    bool simplify_single_row_scalar_reads(d::LogicalOperator &root);
     ScalarBoundarySelection separable_scalar_ancestors(duckdb::LogicalOperator &root);
     bool closed_input(d::LogicalOperator &root, bool full_input, bool private_intermediates = false,
                       bool preserve_scalar_guards = false, bool retain_evaluation = false);
@@ -46,11 +48,13 @@ public:
     p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
                                  const std::vector<uint32_t> &path,
                                  const NativeQueryBlock *grouping = nullptr,
-                                 ClosedRegionKind kind = ClosedRegionKind::Subquery);
+                                 ClosedRegionKind kind = ClosedRegionKind::Subquery,
+                                 bool complete_scalar_input = false);
     p::OutputRef build_closed_grouping(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
                                         const std::vector<uint32_t> &path, const NativeQueryBlock &block);
     bool private_grouping_state_family(d::LogicalOperator &root);
 private:
+    bool scalar_cardinality_guard(d::LogicalOperator &node);
     static bool has_order(d::LogicalOperator &op);
     bool closed_grouping_nonnull(const Expression &expression, const NativeQueryBlock &block);
     bool closed_output_nonnull(d::LogicalOperator &op, size_t ordinal, const ClosedLeafProofs &leaves);

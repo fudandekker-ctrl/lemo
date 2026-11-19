@@ -101,9 +101,9 @@ Members 的 occupied 是最近已接纳 inventory 中的活动 Attempt 与 maste
 
 ## Worker 输入下载准入
 
-Shuffle 的数据与失败行为见[功能契约](../../design/distributed-execution.md#shuffle-functional-contract)，选中块绑定、存储、传输及代码风险见[Shuffle 架构](../../design/distributed-execution.md#shuffle-architecture)；本节维护具体输入准入配置。
+Shuffle 的数据与失败行为见[功能契约](../../design/execution/shuffle.md#shuffle-functional-contract)，选中块绑定、存储、传输及代码风险见[Shuffle 架构](../../design/execution/shuffle.md#shuffle-architecture)；本节维护具体输入准入配置。
 
-广播先按 `(query,id,version)` 统一共享，再选择 payload 内存/磁盘驻留。内存使用 `CSPARK_SHUFFLE_MEMORY_BYTES` 的 Worker 全局预算，磁盘默认 256 MiB，由 `CSPARK_BROADCAST_CACHE_BYTES` 调整，0 关闭广播磁盘驻留；内存开关独立。完整对象校验后发布，消费租约保护共享副本；内存、磁盘或身份不足时可驱逐空闲条目，并在锁外删除后重做完整准入；已驻留对象及其退役标记按一个身份计数。驱逐后仍不能满足预算、4096 个身份或 64 个在途加载的上限时回退原校验私有下载，不等待缓存容量。成功共享的字节不重复计入 Task 私有暂存。`unpersist` 保留对象有效性，`destroy` 围栏精确版本，两者均排空读者并在删除成功后归还预算；生命周期和身份合同见[通用 Broadcast](../../design/distributed-execution.md#通用-broadcast-对象共享与生命周期)。
+广播先按 `(query,id,version)` 统一共享，再选择 payload 内存/磁盘驻留。内存使用 `CSPARK_SHUFFLE_MEMORY_BYTES` 的 Worker 全局预算，磁盘默认 256 MiB，由 `CSPARK_BROADCAST_CACHE_BYTES` 调整，0 关闭广播磁盘驻留；内存开关独立。完整对象校验后发布，消费租约保护共享副本；内存、磁盘或身份不足时可驱逐空闲条目，并在锁外删除后重做完整准入；已驻留对象及其退役标记按一个身份计数。驱逐后仍不能满足预算、4096 个身份或 64 个在途加载的上限时回退原校验私有下载，不等待缓存容量。成功共享的字节不重复计入 Task 私有暂存。`unpersist` 保留对象有效性，`destroy` 围栏精确版本，两者均排空读者并在删除成功后归还预算；生命周期和身份合同见[通用 Broadcast](../../design/execution/shuffle.md#通用-broadcast-对象共享与生命周期)。
 
 业务来源只用 Worker 可读 URI，不占用广播 payload 缓存或 Shuffle 下载暂存。旧来源 RPC 分类值1、文本 `source` 及专用范围源缓存已退役；值1在 protobuf 保留，不能重新分配。现行 Worker 的 source_fetch_ns/source_bytes 为历史观测槽，保持0，不表示 Worker 的直接存储读取耗时或字节。
 
@@ -168,7 +168,7 @@ Worker output_metadata 的摘要读取现在在成功且未关闭的条目上取
 
 `CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES` 默认536870912（每Worker 512MiB），开启内存优先的受管输出块；显式设为0恢复原文件输出，范围0..INT64_MAX。`CSPARK_SHUFFLE_OUTPUT_DISK_BYTES` 默认8589934592（8GiB），允许0，独立限制该store的spill；内存开关关闭时不使用此磁盘预算。二者在WorkerNode启动时读取，不由运行时DuckDB资源更新修改。输入缓冲的 `CSPARK_SHUFFLE_MEMORY_BYTES`、私有下载暂存、Broadcast缓存及DuckDB执行/spill均保持原独立预算，不能把其中任一额度解释成进程RSS或整机磁盘上限；部署需为它们的并存留出空间。
 
-完整内存块可以发布，无需等待备份；压力触发后台迁移，尚未封存的输出在内存不足时可同步转入磁盘。磁盘预算0只适合工作集确实容纳于内存的配置；额度不足明确失败，不承诺永不背压或自动丢弃其他有效块。失败与后台删除重试、读者持有及结果/表边界见[块存储合同](../../design/distributed-execution.md#shuffle-block-storage)。内存输出、同机借用和输入内存三个开关可独立关闭；远端仍按原字节协议及摘要验收，不要求相同存储介质。
+完整内存块可以发布，无需等待备份；压力触发后台迁移，尚未封存的输出在内存不足时可同步转入磁盘。磁盘预算0只适合工作集确实容纳于内存的配置；额度不足明确失败，不承诺永不背压或自动丢弃其他有效块。失败与后台删除重试、读者持有及结果/表边界见[块存储合同](../../design/execution/shuffle.md#shuffle-block-storage)。内存输出、同机借用和输入内存三个开关可独立关闭；远端仍按原字节协议及摘要验收，不要求相同存储介质。
 
 ### HDFS 结果归档能力
 

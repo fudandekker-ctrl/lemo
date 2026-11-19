@@ -448,6 +448,9 @@ def main():
         if pruning_suite:
             coordinator_args += ['--iceberg-partition-pruning', experiment['mode']]
         master_scan_contract = master_scan and not tpcds_nightly and not benchmark_source
+        if sql_only or master_scan_contract:
+            run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'dates', 'date-partition-namespace'])
+            coordinator_args += ['--managed-namespace', 'dates=local.dates']
         if master_scan_contract:
             # Isolate static pruning from broadcast file pruning in the on/off comparison.
             coordinator_args += ['--join-strategy', 'shuffle']
@@ -508,6 +511,24 @@ def main():
                  '--schema', 'business', '--relation', name, '--source', bound_source])
         client = TaggedClient(sockets / '.s.PGSQL.55442')
         client.socket.settimeout(30)
+        if sql_only:
+            from metadata_partition_sql_cases import (exercise_boolean_decimal, exercise_date, exercise_integer,
+                                                      exercise_temporal_binary_float, exercise_text, exercise_time_uuid_smallint)
+            exercise_date(query, location)
+            assert query("SELECT v FROM dates.events WHERE biz_date = DATE '1970-01-02'") == [['2']]
+            print('PASS DATE identity partition append and read', flush=True)
+            exercise_integer(query, location)
+            assert query('SELECT v FROM dates.integers WHERE part_key = 2147483647') == [['2']]
+            print('PASS INTEGER identity partition append and read', flush=True)
+            exercise_text(query, location)
+            assert query("SELECT v FROM dates.strings WHERE part_key = ''") == [['1']]
+            print('PASS TEXT identity partition append and read', flush=True)
+            exercise_boolean_decimal(query, location)
+            print('PASS BOOLEAN and DECIMAL identity partition append and read', flush=True)
+            exercise_temporal_binary_float(query, location)
+            print('PASS timestamp, binary and floating-point identity partition append and read', flush=True)
+            exercise_time_uuid_smallint(query, location, client)
+            print('PASS TIME, UUID and SMALLINT mapped to Iceberg int', flush=True)
         if master_scan and not tpcds_nightly:
             from metadata_master_scan_cases import exercise, join_partition_cases, load_daily, q55, q55_daily, run_daily
             if daily_source:
@@ -542,6 +563,16 @@ def main():
                     q55(root, benchmark_source, benchmark_dataset, client, query, reads_drained, location, faults)
             else:
                 exercise(root, endpoint, new_ddl_client, query, reads_drained, location, object_path, faults)
+                from metadata_partition_sql_cases import (exercise_boolean_decimal, exercise_date, exercise_integer,
+                                                      exercise_temporal_binary_float, exercise_text, exercise_time_uuid_smallint)
+                from metadata_master_scan_cases import typed_partition_cases
+                exercise_date(query, location)
+                exercise_integer(query, location)
+                exercise_text(query, location)
+                exercise_boolean_decimal(query, location)
+                exercise_temporal_binary_float(query, location)
+                exercise_time_uuid_smallint(query, location, client)
+                typed_partition_cases(next(root.glob('coordinator-*.log')), query)
                 query('CREATE TABLE prune.keys (k BIGINT)')
                 query('INSERT INTO prune.keys SELECT user_id FROM business.input')
                 events_metadata = location('events')

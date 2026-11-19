@@ -1,6 +1,8 @@
-# 文件发布与 Iceberg 历史引用 API 参考
+# 文件发布、完整性与回收接口
 
-旧 S3/Iceberg 计算、提交原型和日志恢复链已退出。新的内部表业务写入由[内部表入口](../guides/tables/internal.md)提交；独立 iceberg-cpp 服务及其原生事务见[Iceberg 指南](../guides/tables/iceberg.md)。手写 Iceberg 编码、Parquet 导入和 append 元信息构建 API 已删除；本页维护仍在使用的共享文件发布、历史引用遍历和请求级回收合同。
+<a id="文件发布与-iceberg-历史引用-api-参考"></a>
+
+本文维护仍在使用的共享文件发布、指纹核验、引用遍历和请求级回收合同。标准内表操作见[内部表指南](../guides/tables/internal.md)，原生事务与回收权威见[受管内表设计](../design/managed-tables.md)。接口复用不代表旧事务恢复路径适用于标准 Iceberg；退役接口的明确拒绝规则保留在下节。
 
 ## 旧 Iceberg 恢复接口退役
 
@@ -19,7 +21,7 @@
 
 ## 文件发布确认
 
-共享接口由 `transaction/file_publication.hpp/.cpp` 维护。`publish_reserved_s3_file` 发布已预留的新对象并登记精确字节数/SHA-256；`reconcile_reserved_s3_file` 仅核对原发布 intent/receipt 与远端对象，不重新 PUT 或提交表。取消和未知发布保留源文件、预留及凭据。Catalog 的状态、归属、引用封存和永久孤儿围栏见[Catalog 契约](catalog.md)，不由底层文件发布接口独立授权回收。
+共享接口由 `transaction/file_publication.hpp/.cpp` 维护。`publish_reserved_s3_file` 发布已预留的新对象并登记精确字节数/SHA-256；`reconcile_reserved_s3_file` 仅核对原发布 intent/receipt 与远端对象，不重新 PUT 或提交表。取消和未知发布保留源文件、预留及凭据。Catalog 的状态、归属、引用封存和永久孤儿围栏见[Catalog 契约](compatibility/catalog.md)，不由底层文件发布接口独立授权回收。
 
 ## 流式内容身份校验
 
@@ -34,6 +36,8 @@
 旧 Catalog 历史版本仍可通过 `catalog-backfill-references` 按原合同回填；完整闭包校验、seal、提交和回收围栏继续由 Catalog 维护。旧恢复入口退出不改变已提交快照或对象的引用保护。
 
 ## 选中 Attempt 的文件交接
+
+本节及下节的本地暂存、prepare/seal/commit 描述适用于旧格式兼容交接，不作为标准 Iceberg 的表数据路径。标准内表由 Worker 直写存储、Master 仅交接选中描述，具体边界见[受管写入合同](../design/managed-tables.md#内部事务与-catalog)。
 
 `NetworkCoordinator::execute_table(plan)` 沿公共输出用途校验，只接受计划声明的表输出，复用现有 Attempt 选择、摘要核验和依赖丢失修复；不因写表另建调度权威或强制 SQL Gather。当前仅使用 TableOutput 声明表用途，详见[执行计划](protocols/execution-plan.md)。
 

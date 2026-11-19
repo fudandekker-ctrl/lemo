@@ -1,6 +1,6 @@
 # 旧自有格式内部表 transaction
 
-本页规定旧 `CSPARK_INTERNAL_TABLE` 格式的兼容读取、提交、恢复与回收，不再作为新内部表的格式发展方向。新内部表采用标准 Iceberg v2，由独立元信息服务管理，职责见[元信息设计](metadata.md#内部事务表与外部表访问)，接口及恢复见[Iceberg 指南](../guides/tables/iceberg.md)。旧库、快照和操作记录不自动迁移，两条路径不双写表头。操作入口见[使用说明](../guides/tables/internal.md)，测试选择及验证要求见[测试规则](../testing/README.md)。
+本页规定旧 `CSPARK_INTERNAL_TABLE` 格式的兼容读取、提交、恢复与回收，不再作为新内部表的格式发展方向。新内部表采用标准 Iceberg v2，由独立元信息服务管理，职责见[元信息设计](../managed-tables.md#内部事务表与外部表访问)，接口及恢复见[Iceberg 指南](../../guides/tables/internal.md)。旧库、快照和操作记录不自动迁移，两条路径不双写表头。操作入口见[使用说明](../../guides/tables/compatibility/internal-tables.md)，测试选择及验证要求见[测试规则](../../testing/README.md)。
 
 ## 存储与事务模型
 
@@ -24,7 +24,7 @@ prepare 通过确定性编码计算新 manifest 指纹，将描述写入不可�
 
 读规划逐 manifest 检查指纹、表身份、摘要与真实清单的一致性，并拒绝跨 manifest 的重复数据路径、缺失对象及溢出；失败不能降级为空表。引用收集仅在注册新 manifest 或一次性导入旧 manifest 时展开文件，完整关系通过分层索引保留；根集合按原规则去重。历史快照继续永久保留；显式 reclaim 仅删除本操作拥有且获确认、已围栏的 manifest/metadata/数据，复用的旧 manifest 归原操作并受历史引用保护。
 
-manifest 分层减少快照及候选日志中的数据描述复制；引用索引复用 Catalog 的 manifest 成员关系。prepare/rebase 在 v2 基准上只读快照索引；正常 seal/commit 的索引工作量为根/manifest 数量加新成员规模，不再把历史文件复制进每个快照。读规划仍展开全文件，一次性旧索引导入、旧展开式查询以及回收查询另计；没有运行性能测量，不宣称整个 SQL 或提交只与新增文件数相关。未增加 manifest 合并、分区统计裁剪、缓存、独立清单服务、快照 GC 或分布式存储。接口与使用范围见[内部表说明](../guides/tables/internal.md)；功能验证与性能测量须分别给出制品、范围和实际报告。
+manifest 分层减少快照及候选日志中的数据描述复制；引用索引复用 Catalog 的 manifest 成员关系。prepare/rebase 在 v2 基准上只读快照索引；正常 seal/commit 的索引工作量为根/manifest 数量加新成员规模，不再把历史文件复制进每个快照。读规划仍展开全文件，一次性旧索引导入、旧展开式查询以及回收查询另计；没有运行性能测量，不宣称整个 SQL 或提交只与新增文件数相关。未增加 manifest 合并、分区统计裁剪、缓存、独立清单服务、快照 GC 或分布式存储。接口与使用范围见[内部表说明](../../guides/tables/compatibility/internal-tables.md)；功能验证与性能测量须分别给出制品、范围和实际报告。
 
 <a id="catalog-两层引用索引t05"></a>
 ## Catalog 两层引用索引
@@ -39,7 +39,7 @@ commit 在原 SQLite 原子提交点校验根和 group，复制根及 group 关�
 
 文件预留和 orphan 围栏都增加 group 成员可达性检查：由 Prepared/Committed 操作或历史快照关联的 group，其成员也受保护；group 对象自身作为直接根受保护。没有被关联的组记录本身不构成保留根；放弃后仅原有确认、所有权与围栏条件满足的文件可回收。跨角色的确认、取消与恢复入口不变。
 
-Catalog 引用存储采用增量建表，不重写既有平铺记录；此存储边界不等于内部快照 v1。已封存的 v2 平铺事务若展开闭包完全一致，允许新版按原 seal 恢复，但不会静默迁移其记录。新事务可以引用一次性导入的旧 manifest 成员集合。查询仅通过 `reference_index` / `snapshot_reference_index` 返回有界根和 group 描述，不展开；旧平铺只读查询已退役，拒绝契约见[Catalog 接口](../reference/catalog.md#两层引用索引t05)。历史 backfill 对已有分层索引仍以 `expanded_snapshot` 比较完整去重闭包，超过 10000 项或 1 MiB 明确失败，不能截断或更改表示。
+Catalog 引用存储采用增量建表，不重写既有平铺记录；此存储边界不等于内部快照 v1。已封存的 v2 平铺事务若展开闭包完全一致，允许新版按原 seal 恢复，但不会静默迁移其记录。新事务可以引用一次性导入的旧 manifest 成员集合。查询仅通过 `reference_index` / `snapshot_reference_index` 返回有界根和 group 描述，不展开；旧平铺只读查询已退役，拒绝契约见[Catalog 接口](../../reference/compatibility/catalog.md#两层引用索引t05)。历史 backfill 对已有分层索引仍以 `expanded_snapshot` 比较完整去重闭包，超过 10000 项或 1 MiB 明确失败，不能截断或更改表示。
 
 兼容指新版程序读取旧数据库和恢复旧操作，不意味着旧二进制理解新 group 的回收保护。Catalog 服务与客户端需一起升级；引入分层提交后不能直接降级运行旧 Catalog 服务/回收器。未实现自动回填整个库、过期、后台清理或 HA。
 
@@ -77,7 +77,7 @@ overwrite 和 create 继续严格 OCC。append 只对 Catalog 明确返回的 he
 
 读取持有、写操作所有权和历史引用是不同保护。计算已交接为持久文件后，事务恢复可以不依赖原 Worker；这不授权复活已失败的查询或重新执行其输入。回收只依据现有 Aborted、所有权、引用和围栏合同，不依据 Query 目录是否存在。
 
-后续 Schema 演进、跨表原子性或快照过期都需要重审身份/冲突/回收契约；本表不扩大当前单表写入范围。现有提交调用链见[查询执行源码导航](../reference/modules.md#查询执行源码导航)，原生表格式事务不沿用该自有状态机。
+后续 Schema 演进、跨表原子性或快照过期都需要重审身份/冲突/回收契约；本表不扩大当前单表写入范围。现有提交调用链见[查询执行源码导航](../../reference/modules.md#查询执行源码导航)，原生表格式事务不沿用该自有状态机。
 
 ## 请求、文件与恢复
 
@@ -97,12 +97,12 @@ warehouse 的 `operations/OPERATION/` 保存不可变 operation.txt、snapshot.t
 
 ## 当前边界
 
-当前事务边界为本地、单表、单次写入、append/全表 overwrite；PG 接入见[内部表指南](../guides/tables/internal.md)；不包括跨表或多语句事务、全局一致快照、分区演进、Schema DDL、行级更新/删除、S3/HDFS 写入、HA 或物理多机。CLI 使用现有编译与分布式计算入口，不从 SQL 字符串中另建事务语义。扩展入口、数据格式和隔离级别须分别验收。
+当前事务边界为本地、单表、单次写入、append/全表 overwrite；PG 接入见[内部表指南](../../guides/tables/compatibility/internal-tables.md)；不包括跨表或多语句事务、全局一致快照、分区演进、Schema DDL、行级更新/删除、S3/HDFS 写入、HA 或物理多机。CLI 使用现有编译与分布式计算入口，不从 SQL 字符串中另建事务语义。扩展入口、数据格式和隔离级别须分别验收。
 
 
 ## 写入交接问题与后续边界
 
-以下由原路线图问题归位，在 `e3b032d8` 静态复核了 [Coordinator](../../src/master/query/coordinator.cpp) 的 `prepare_result_files/download_result_file/finish_table`、[INSERT 组合](../../src/cli/cluster.cpp) 的 prepare→seal，以及[内部事务](../../src/transaction/internal.cpp) 的 `prepare/seal_locked`。未运行崩溃、清理交互或第三方存储实验；不据此宣布故障已发生或新能力已实现。
+以下由原路线图问题归位，在 `e3b032d8` 静态复核了 [Coordinator](../../../src/master/query/coordinator.cpp) 的 `prepare_result_files/download_result_file/finish_table`、[INSERT 组合](../../../src/cli/cluster.cpp) 的 prepare→seal，以及[内部事务](../../../src/transaction/internal.cpp) 的 `prepare/seal_locked`。未运行崩溃、清理交互或第三方存储实验；不据此宣布故障已发生或新能力已实现。
 
 <a id="write-storage-handoff"></a>
 ### 存储直写与元信息交接

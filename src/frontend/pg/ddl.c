@@ -520,10 +520,17 @@ static CsparkPgField create_column(ColumnDef *column,uint32 id) {
     }
     typenameTypeIdAndMod(NULL,column->typeName,&type,&typmod);
     if(type==INT8OID)field.type=0;
-    else if(type==INT4OID)field.type=5;
+    else if(type==INT4OID || type==INT2OID)field.type=5;
     else if(type==BOOLOID)field.type=2;
     else if(type==TEXTOID)field.type=3;
     else if(type==DATEOID)field.type=4;
+    else if(type==FLOAT4OID)field.type=8;
+    else if(type==FLOAT8OID)field.type=6;
+    else if(type==BYTEAOID)field.type=10;
+    else if(type==TIMESTAMPOID)field.type=11;
+    else if(type==TIMESTAMPTZOID)field.type=13;
+    else if(type==TIMEOID)field.type=12;
+    else if(type==UUIDOID)field.type=9;
     else if(type==NUMERICOID && typmod>=VARHDRSZ) {
         field.type=1;
         field.precision=((typmod-VARHDRSZ)>>16)&65535;
@@ -573,10 +580,10 @@ static bool create_utility(PlannedStmt *stmt,ProcessUtilityContext context,Query
            strcmp(option->defname,"cspark_partition_by"))
             cspark_pg_unsupported("unsupported managed CREATE option");
         const char *key=defGetString(option);
-        for(uint32 j=0;j<count;++j)if(!strcmp(fields[j].name,key) && fields[j].type==0)
+        for(uint32 j=0;j<count;++j)if(!strcmp(fields[j].name,key))
             partition_source=fields[j].id;
         if(!partition_source)
-            cspark_pg_unsupported("cspark_partition_by must name a BIGINT column");
+            cspark_pg_unsupported("cspark_partition_by must name a declared column");
     }
     CsparkPgError error;
     char operation[96],mapping[96];
@@ -647,11 +654,18 @@ bool cspark_pg_schema_utility(PlannedStmt *stmt,const char *text,bool readonly,P
     if(command->missing_ok || column->is_not_null || column->raw_default || column->cooked_default || column->identity || column->generated || column->collClause || column->fdwoptions || column->compression || column->storage)cspark_pg_unsupported("DDL supports optional columns without defaults or modifiers");
     foreach(cell,column->constraints){Constraint *constraint=lfirst(cell);if(constraint->contype!=CONSTR_NULL)cspark_pg_unsupported("DDL column constraints unsupported");}
     typenameTypeIdAndMod(NULL,column->typeName,&type,&typmod);
-    if(type==INT8OID)kind=0;else if(type==INT4OID)kind=5;else if(type==BOOLOID)kind=2;else if(type==TEXTOID)kind=3;else if(type==DATEOID)kind=4;
+    if(type==INT8OID)kind=0;else if(type==INT4OID || type==INT2OID)kind=5;else if(type==BOOLOID)kind=2;else if(type==TEXTOID)kind=3;else if(type==DATEOID)kind=4;
+    else if(type==FLOAT4OID)kind=8;else if(type==FLOAT8OID)kind=6;else if(type==BYTEAOID)kind=10;
+    else if(type==TIMESTAMPOID)kind=11;else if(type==TIMESTAMPTZOID)kind=13;
+    else if(type==TIMEOID)kind=12;else if(type==UUIDOID)kind=9;
     else if(type==NUMERICOID && typmod>=VARHDRSZ){kind=1;precision=((typmod-VARHDRSZ)>>16)&65535;scale=(typmod-VARHDRSZ)&2047;if(!precision || precision>38 || scale>precision)cspark_pg_unsupported("unsupported DDL decimal typmod");}
     else cspark_pg_unsupported("unsupported DDL scalar type");
     if(kind!=1 && typmod!=-1)cspark_pg_unsupported("DDL type modifiers unsupported");
     alter=copyObject(alter);alter->objtype=OBJECT_FOREIGN_TABLE;alter->relation->inh=false;relid=AlterTableLookupRelation(alter,AccessExclusiveLock);
+    if(type==INT2OID) {
+        ColumnDef *mapped=castNode(ColumnDef,linitial_node(AlterTableCmd,alter->cmds)->def);
+        mapped->typeName=makeTypeNameFromOid(INT4OID,-1);
+    }
     mapping=pstrdup(mapping_id(relid));source=pstrdup(cspark_pg_mapped_source(relid));table_id=pstrdup(cspark_pg_mapped_table_id(relid));
     if(!*table_id)cspark_pg_unsupported("DDL target requires stable managed table identity");
     if(!cspark_pg_new_identity(operation,sizeof(operation),&error))cspark_pg_abi_error(&error);

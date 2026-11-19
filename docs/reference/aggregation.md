@@ -35,7 +35,7 @@ SUM 的声明精度和底层累加器范围在局部及合并处验收；局部�
 `state_aggregates` 默认开启，按原生状态类型、combine 及导入/导出回调和受支持存储布局证明选择
 DuckDB `EXPORT_STATE`、`combine_aggr`、`finalize`；不依赖函数名白名单。FILTER 保留在局部调用，
 DISTINCT 先建立完整去重域。AVG 合并原生 count/sum 状态，不平均分区均值；缺少可合并状态、
-有序聚合或不支持的存储布局仍按原完整组合同规划。无分组键的完整聚合须通过 [Stage 生成前的单任务检查](../design/physical-plan.md#stage-生成前的单任务检查)。只有分组键的普通 GROUP BY 使用局部分组后完整组归并，
+有序聚合或不支持的存储布局仍按原完整组合同规划。无分组键的完整聚合须通过 [Stage 生成前的单任务检查](../design/planning/compilation.md#stage-生成前的单任务检查)。只有分组键的普通 GROUP BY 使用局部分组后完整组归并，
 不虚构状态。Final 在一个原生管道中合并并最终化，无独立 Merge 物化边界。
 
 局部状态在计算中保持原生列批次，仅在 Shuffle 存储边界适配列布局；Task 切分不增加通用编解码层。可无损写入 Parquet 的已准入标量状态（含原生 VARCHAR/BLOB）直接使用底层列类型（例如 COUNT 的 BIGINT），通过 Vector 引用恢复状态类型，不逐行创建单值 Vector、BinarySerializer 或字符串信封。文件 footer 的 `cspark.native_io.v1` 保存固定构建和完整原生类型，输入适配器在投影前逐文件校验函数/参数/类型身份；普通 BIGINT 或其他函数的同宽状态不能冒充 COUNT 状态。NULL 沿原列 validity 传递。 Partial导出状态列保守允许NULL；不能因存储类型是BLOB就推导非空，原生BLOB MIN/MAX的空/全NULL状态本身可以是NULL。最终业务COUNT等结果的非空证明独立于私有状态列。
@@ -50,7 +50,7 @@ UHUGEINT 在 Task I/O 也使用 UUID 固定列载体，但 UINT128 与 UUID 的 
 
 ### 默认选择与后续性能策略
 
-默认开启基于语义和状态能力的部分聚合选择；资格不满足时继续原完整聚合，而非拒绝查询。该资格判断不是性能自动退避。显式关闭 `--state-aggregates` 后仍保留完整输入域、Hash/Gather 准备及正常图校验。求值域闭合、类型和状态签名等正确性要求不随开关取消，候选构造后的真实绑定或校验错误仍向上传播，不捕获后换算法。
+默认按语义和状态能力选择部分聚合。资格不满足时，完整聚合后备须通过[单任务准入检查](../design/planning/compilation.md#stage-生成前的单任务检查)。显式关闭 `--state-aggregates` 后仍保留完整输入域、Hash/Gather 准备及正常图校验。求值域闭合、类型和状态签名等正确性要求不随开关取消，候选构造后的真实绑定或校验错误仍向上传播，不捕获后换算法。
 
 当前不以分组基数、输入行数、压缩率、状态宽度或成本模型抑制合法部分聚合。高基数分组可能几乎不减少行数，即使 Shuffle 字节减少，状态编码/解码、局部 Hash 和合并仍可能产生更大成本，默认开启不承诺每条 SQL 都加速。后续设计运行时低压缩率退避、内存压力下的策略切换，以及基于基数、状态宽度和传输成本的 CBO；需明确采样、切换时机及已经输出状态的合并合同，当前均未实现，也不修改 DuckDB 既有内存治理或 spill。
 
@@ -98,7 +98,7 @@ FILTER 保留组域，只将满足谓词的行计入聚合；参数表达式的�
 
 STRUCT 的源码依据为固定 DuckDB v2.0.0 的 `struct_vector.hpp/cpp`、`StructColumnWriter::Prepare/Write/FinalizeSchema`、`StructColumnReader::Read`、`vector_hash.cpp::StructLoopHash`，以及 `writer/write_struct.test` 和 `writer/parquet_empty_struct.test`。采用原生子列读写与父层 definition levels，不修改引擎内核。`StructLoopHash` 递归读取子列，因此 I/O 输出规范父 NULL 下的后代有效位；NULL STRUCT 与字段全部 NULL 的 STRUCT 可以 Hash 碰撞，但仍须保留不同的原生值。内部 Schema 增加受限递归描述，公共 Schema 继续拒绝该类型；见 [Task41](protocols/task.md#task41-internal-struct)。上述为源码依据，未执行上游测试；项目验证范围见原生状态路径及实际 runner 报告。
 
-VARCHAR/BLOB 状态准入复用原生列引用及字符串堆生命周期；BLOB 仅表示状态本身的原生二进制值，不提供通用 BLOB/LIST 状态信封。字符串MIN/MAX状态和顺序敏感窗口的源码依据及回退边界见[无界帧排除与有序状态](../work-items/native-global-window.md#无界聚合帧的排除与有序状态)。
+VARCHAR/BLOB 状态准入复用原生列引用及字符串堆生命周期；BLOB 仅表示状态本身的原生二进制值，不提供通用 BLOB/LIST 状态信封。字符串MIN/MAX状态和顺序敏感窗口的源码依据及回退边界见[无界帧排除与有序状态](../design/planning/windows.md#无界聚合帧的排除与有序状态)。
 
 ### 已有入口的标量状态布局核查
 
@@ -109,3 +109,11 @@ BLOB MIN/MAX 的导出状态保持 BLOB 列类型，现与 VARCHAR 一样经过�
 逐项比对当前公开 `native_aggregate_contract`、`decode_duckdb_type` 与状态存储准入：整型、无符号整型、浮点、DECIMAL、BOOLEAN、DATE/TIME/TIMESTAMP/TIMESTAMPTZ、UUID、VARCHAR/BLOB 的标量列均已有对应分支；HUGEINT/UHUGEINT 与受支持 STRUCT 继续沿既有专用列路径。原比对遗漏了PhysicalColumn的AggregateState角色校验：其白名单缺少VARCHAR，导致MIN/MAX字符串状态在实际分阶段规划时拒绝，已补齐该分支；原生状态别名仍须先降为普通列存储，状态角色不能作Hash或排序键。此准入不证明所有函数/类型绑定都提供可合并状态。INTERVAL、BIT、额外时间精度、LIST/MAP/ARRAY 不是当前公开标量入口，不在本次扩展；残留 DISTINCT、参数内排序缓冲及缺少回调的调用继续完整聚合。
 
 `native_state_codec`夹具覆盖 BLOB MIN/MAX 的内嵌 NUL、非 UTF-8、非内联长值、NULL/全 NULL/空输入、生产者销毁后跨实例恢复和 BLOB/VARCHAR 身份混用拒绝；实际Partial/Shuffle/Final还由聚合状态流水线覆盖VARCHAR长值、多文件/重复输入、NULL组、空/全NULL、开关回退及PG聚合入口；执行结果以对应runner报告为准，不据夹具存在宣称已验证全部函数，也没有生产性能结论。
+
+## 聚合描述与兼容映射依据
+
+聚合描述独立保存函数、参数、DISTINCT 和 FILTER，builder 构造原生 FunctionExpression，不以函数名后缀编码语义。Binder 决定类型与嵌套合法性；最终 CAST 保留在原表达式位置，不按 PG nominal NUMERIC 提前窄化中间值。完整域、状态与 partial 资格取决于实际优化图和原生能力：DISTINCT 先完整去重后产生的 plain 聚合仍可合格，不能仅因原 SQL 含 DISTINCT 禁止所有 partial；也不能按函数名猜可合并状态。
+
+既有 DuckDB 2.0.0 依据为 `function_expression.hpp`、`bind_aggregate_expression.cpp`、`bound_aggregate_expression.cpp` 的参数/BOOLEAN filter/DISTINCT/状态编码，以及 `multi_stage_aggregate_rewriter.cpp::CreateDistinctBranch/CreateFinalAggregate` 的共享输入、完整去重和后继普通聚合改写。相关测试为 `test_covar.test/test_stddev.test/test_corr`、aggregate state export 测试及 `distinct_aggregate_rewrite.test`。PG 17.4 `primnodes.h/parse_agg.c` 保留 Aggref 原 OID、参数与权限依赖；Binder 与 DuckDB 负责本地计算，不复制 PG 聚合内核。统计的 NULL、NaN、有限值容差及分母须分别验证，不由源码或状态函数存在推导运行验收。
+
+多参数 COUNT 的兼容构造须附每个参数 IS NOT NULL 条件，并与原 FILTER 组合；DISTINCT 使用原生具名 STRUCT 元组比较。STRUCT 外层非 NULL 不能证明所有参数非 NULL，FILTER 也不能下推为丢失整组的 WHERE。REGR_COUNT 使用 BIGINT COUNT 兼容映射：PG 17.4 公开 int8，而固定 DuckDB 2.0.0 `regr_count.cpp` 使用 uint64 状态却返回 UINTEGER，超 UINT32 的原生 finalize 会报错，事后 CAST 不能扩大该计数域。依据包括 `count.cpp`、`combine_aggr_count_overflow.test`、`struct_pack.cpp`、`distinct_aggregate_data.cpp` 和 PG `pg_proc.dat/FUNC_MAX_ARGS`。当前参数上限及版本准入归[查询协议](protocols/frontend-master.md#原生-count-参数向量与-bigint-兼容)，不据小数据测试宣称四十亿行容量已验证；内部 STRUCT 的交接继续遵守现行内部类型合同。以上归位既有源码依据，未重新运行上游测试。

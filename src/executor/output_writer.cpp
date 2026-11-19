@@ -57,7 +57,8 @@ struct ParquetOutputWriter::Impl {
     std::unique_ptr<PartitionRowSplitter> splitter;
 
     Impl(DuckDBExecutor &executor, Schema fields, std::vector<std::filesystem::path> paths,
-         std::optional<size_t> key, std::shared_ptr<DuckDBInstance> instance, bool field_ids, bool direct, PartitionWriteMode mode, std::vector<size_t> keys, std::optional<std::filesystem::path> backing, bool sparse,std::shared_ptr<BlockSinkFactory> output_store,bool shuffle_output)
+         std::optional<size_t> key, std::shared_ptr<DuckDBInstance> instance, bool field_ids, bool direct, PartitionWriteMode mode, std::vector<size_t> keys, std::optional<std::filesystem::path> backing, bool sparse,std::shared_ptr<BlockSinkFactory> output_store,bool shuffle_output,
+         std::optional<size_t> exact_partition_statistics_column)
         : owner(executor), schema(decode_duckdb_schema(fields)), files(std::move(paths)), hash_columns(std::move(keys)),
           sink(std::move(instance)), connection(*reinterpret_cast<d::Connection *>(sink.connection_)),
           thread(*connection.context), context(*connection.context, thread, nullptr), function("parquet"), direct_buckets(direct),omit_empty(sparse) {
@@ -97,6 +98,15 @@ struct ParquetOutputWriter::Impl {
         auto &info = copy_info;
         info.is_from = false;
         info.format = "parquet";
+        if (exact_partition_statistics_column) {
+            if (!field_ids || keyed || shuffle_output || *exact_partition_statistics_column >= schema.size())
+                throw std::invalid_argument("exact partition statistics require a managed table column");
+            const auto type = schema[*exact_partition_statistics_column].type.id();
+            if (type != d::LogicalTypeId::VARCHAR && type != d::LogicalTypeId::BLOB &&
+                type != d::LogicalTypeId::FLOAT && type != d::LogicalTypeId::DOUBLE)
+                throw std::invalid_argument("exact partition statistics require a byte or floating-point column");
+            info.options["cspark_exact_string_statistics_column"] = {d::Value::UBIGINT(*exact_partition_statistics_column)};
+        }
         if(shuffle_output) {
             const auto value=std::getenv("CSPARK_SHUFFLE_PARQUET_EXPERIMENT");
             if(value)experiment=value;
@@ -330,8 +340,9 @@ struct ParquetOutputWriter::Impl {
     }
 };
 ParquetOutputWriter::ParquetOutputWriter(DuckDBExecutor &executor, Schema schema,
-    std::vector<std::filesystem::path> files, std::optional<size_t> hash_column, bool field_ids, bool direct_buckets, PartitionWriteMode mode, std::vector<size_t> hash_columns, std::optional<std::filesystem::path> container, bool omit_empty,std::shared_ptr<BlockSinkFactory> output_store,bool shuffle_output)
-    : impl_(std::make_unique<Impl>(executor, std::move(schema), std::move(files), hash_column, executor.instance_, field_ids, direct_buckets, mode, std::move(hash_columns),std::move(container),omit_empty,std::move(output_store),shuffle_output)) {}
+    std::vector<std::filesystem::path> files, std::optional<size_t> hash_column, bool field_ids, bool direct_buckets, PartitionWriteMode mode, std::vector<size_t> hash_columns, std::optional<std::filesystem::path> container, bool omit_empty,std::shared_ptr<BlockSinkFactory> output_store,bool shuffle_output,
+    std::optional<size_t> exact_partition_statistics_column)
+    : impl_(std::make_unique<Impl>(executor, std::move(schema), std::move(files), hash_column, executor.instance_, field_ids, direct_buckets, mode, std::move(hash_columns),std::move(container),omit_empty,std::move(output_store),shuffle_output,exact_partition_statistics_column)) {}
 ParquetOutputWriter::~ParquetOutputWriter() = default;
 void ParquetOutputWriter::set_file_metadata(const std::map<std::string, std::string> &metadata) { impl_->set_file_metadata(metadata); }
 void ParquetOutputWriter::append(duckdb_data_chunk chunk) { impl_->append(chunk); }

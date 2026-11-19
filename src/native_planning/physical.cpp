@@ -261,6 +261,7 @@ struct NativePlanningSession::Impl {
     native_query_detail::EvaluationDemands evaluation;
     std::set<p::NodeId> finite_global_windows;
     std::set<const d::LogicalOperator *> separable_scalar_ancestors;
+    std::set<const d::LogicalOperator *> complete_scalar_guards;
     std::vector<std::pair<const d::LogicalOperator *,const d::LogicalOperator *>> native_inline_dependencies;
     std::map<const d::LogicalOperator *,p::OutputRef> built_outputs;
     bool scalar_boundary_separation = true;
@@ -733,7 +734,11 @@ struct NativePlanningSession::Impl {
             const bool partitioned_non_equi = spec.keys.empty() && !join.conditions.empty() &&
                 std::all_of(join.conditions.begin(),join.conditions.end(),[](const auto &condition){return condition.IsComparison();}) &&
                 (join.join_type==d::JoinType::INNER || join.join_type==d::JoinType::LEFT || join.join_type==d::JoinType::RIGHT ||
-                 join.join_type==d::JoinType::SEMI || join.join_type==d::JoinType::ANTI) && !op.HasSideEffects() && !op.HasVolatileExpressions();
+                 join.join_type==d::JoinType::SEMI || join.join_type==d::JoinType::ANTI) && !op.HasSideEffects() &&
+                // A proven scalar boundary retains its cardinality guard in a
+                // separate input. The Join's own predicate was checked by the
+                // selector and the fragment will recheck the cut computation.
+                (!op.HasVolatileExpressions() || separable_scalar_ancestors.count(&op));
             if (partitioned_non_equi) {
                 node = build_nested_loop_join(std::move(description), spec.type, ref, draft.plan());
             } else if (spec.keys.empty()) {
@@ -1997,6 +2002,26 @@ struct NativePlanningSession::Impl {
         for (auto &child : op->children) normalize(child,keys_materialized);
         if(op->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
             auto &join=op->Cast<d::LogicalComparisonJoin>();
+            const auto &right_input = *join.children[1];
+            // DuckDB's correlated aggregate fallback carries its empty-input
+            // value in a predicate-free LEFT join. The RHS always emits one row.
+            if (join.join_type == d::JoinType::LEFT && join.conditions.empty() &&
+                join.left_projection_map.empty() && join.right_projection_map.empty() && !join.filter_pushdown &&
+                right_input.type == d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
+                right_input.children.size() == 1 &&
+                right_input.children.front()->type == d::LogicalOperatorType::LOGICAL_EMPTY_RESULT &&
+                native_query_detail::one_row_aggregate_product(right_input) &&
+                !join.HasSideEffects() && !join.HasVolatileExpressions()) {
+                const auto bindings = join.GetColumnBindings();
+                const auto types = join.types;
+                auto cross = d::make_uniq<d::LogicalCrossProduct>(
+                    std::move(join.children[0]), std::move(join.children[1]));
+                cross->ResolveOperatorTypes();
+                require(cross->GetColumnBindings() == bindings && cross->types == types,
+                    "scalar aggregate cross product changed output bindings/types");
+                op = std::move(cross);
+                return;
+            }
             const bool right=join.join_type==d::JoinType::RIGHT_SEMI || join.join_type==d::JoinType::RIGHT_ANTI;
             const bool non_equi=!join.conditions.empty() && std::all_of(join.conditions.begin(),join.conditions.end(),[](const auto &condition){
                 return condition.IsComparison() && condition.GetComparisonType()!=d::ExpressionType::COMPARE_EQUAL &&
@@ -2120,7 +2145,8 @@ struct NativePlanningSession::Impl {
                              const std::vector<uint32_t> &path,
                              const NativeQueryBlock *grouping = nullptr,
                              native_physical::ClosedRegionKind kind = native_physical::ClosedRegionKind::Subquery) {
-        return closed_builder().closed_subquery(op, draft, path, grouping, kind);
+        return closed_builder().closed_subquery(op, draft, path, grouping, kind,
+            kind == native_physical::ClosedRegionKind::Subquery && complete_scalar_guards.count(&op));
     }
     p::OutputRef build_closed_grouping(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
                                     const std::vector<uint32_t> &path, const NativeQueryBlock &block) {
@@ -3393,6 +3419,12 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             logical.root->ResolveOperatorTypes();
             d::Planner::VerifyPlan(*connection->context,logical.root);
         });
+        if (scalar_boundary_separation && closed_builder().simplify_single_row_scalar_reads(*logical.root)) {
+            connection->context->RunFunctionInTransaction([&] {
+                logical.root->ResolveOperatorTypes();
+                d::Planner::VerifyPlan(*connection->context, logical.root);
+            });
+        }
         if (closed_grouping) {
             connection->context->RunFunctionInTransaction([&] {
                 if (native_query_detail::normalize_grouping_cte_scopes(logical.root)) {
@@ -3430,6 +3462,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         if (scalar_boundary_separation) {
             auto selection = closed_builder().separable_scalar_ancestors(*logical.root);
             separable_scalar_ancestors = std::move(selection.ordinary);
+            complete_scalar_guards = std::move(selection.complete_input_guards);
             native_inline_dependencies = std::move(selection.inline_dependencies);
         }
         p::DraftPhysicalPlan result(identity, session);
@@ -3645,13 +3678,20 @@ void NativePlanningSession::validate_partitioned_execution(
     const auto is_state = [](const auto &column) { return column.role == p::ValueRole::AggregateState; };
     // A capped lower bound in the selected partition domain. An aligned
     // Union can overlay branches, while concatenated Union allocates disjoint
-    // partition IDs. Non-source branches contribute no evidence.
+    // partition IDs. Window and aggregate fallbacks can also recognize
+    // unaggregated Join output domains.
+    enum class JoinRows { None, Hash, Partitioned };
+    const auto is_partitioned_join = [](P kind) {
+        return kind == P::HashPartitionedJoin || kind == P::BroadcastJoin ||
+            kind == P::PartitionedNestedLoopJoin;
+    };
     const auto forwards_source_partitions = [](P kind) {
         return kind == P::PartitionLocal || kind == P::SharedRead || kind == P::SharedBoundary;
     };
-    std::map<p::OutputRef, size_t> source_partition_bounds;
-    const auto source_partitions = [&](const auto &self, p::OutputRef ref) -> size_t {
-        const auto cached = source_partition_bounds.find(ref);
+    std::map<std::pair<p::OutputRef, JoinRows>, size_t> source_partition_bounds;
+    const auto source_partitions = [&](const auto &self, p::OutputRef ref, JoinRows join_rows) -> size_t {
+        const auto key = std::make_pair(ref, join_rows);
+        const auto cached = source_partition_bounds.find(key);
         if (cached != source_partition_bounds.end()) return cached->second;
         const auto &node = plan.node(ref.node);
         size_t count = 0;
@@ -3662,19 +3702,23 @@ void NativePlanningSession::validate_partitioned_execution(
             const bool known_empty = estimate != plan.estimates().end() && estimate->second.rows == 0;
             if (!plan.sources().at(source).empty && !known_empty)
                 count = partitioned.output(ref).partitions.size();
+        } else if ((join_rows == JoinRows::Hash && node.kind() == P::HashPartitionedJoin) ||
+                   (join_rows == JoinRows::Partitioned && is_partitioned_join(node.kind()))) {
+            count = partitioned.output(ref).partitions.size();
         } else if (forwards_source_partitions(node.kind())) {
-            count = self(self, node.inputs().front().producer);
+            count = self(self, node.inputs().front().producer, join_rows);
         } else if (node.kind() == P::UnionAll) {
             const bool concatenated = partitioned.output(ref).concatenated_inputs;
             for (const auto &branch : node.inputs()) {
-                const auto child = self(self, branch.producer);
+                const auto child = self(self, branch.producer, join_rows);
                 count = concatenated ? count + child : std::max(count, child);
                 if (count >= 2) break;
             }
         }
-        return source_partition_bounds.emplace(ref, std::min<size_t>(2, count)).first->second;
+        return source_partition_bounds.emplace(key, std::min<size_t>(2, count)).first->second;
     };
     const auto concentrates_source_rows = [&](const p::PhysicalNode &consumer,
+                                              JoinRows join_rows,
                                               const std::set<uint32_t> *window_ports = nullptr) {
         std::set<p::OutputRef> producers;
         size_t partitions = 0;
@@ -3700,7 +3744,7 @@ void NativePlanningSession::validate_partitioned_execution(
                 }
             }
             if (std::none_of(columns.begin(), columns.end(), is_state) && producers.insert(producer).second)
-                partitions += source_partitions(source_partitions, producer);
+                partitions += source_partitions(source_partitions, producer, join_rows);
             if (partitions > 1) return true;
         }
         return false;
@@ -3774,7 +3818,7 @@ void NativePlanningSession::validate_partitioned_execution(
                     std::all_of(op->expressions.begin(), op->expressions.end(), [](const auto &expression) {
                         return expression->template Cast<d::BoundWindowExpression>().Partitions().empty();
                     }) && collect_ports(collect_ports, *op->children.front(), std::move(scope)) &&
-                    concentrates_source_rows(node, &ports);
+                    concentrates_source_rows(node, JoinRows::Partitioned, &ports);
             case K::LOGICAL_PROJECTION:
             case K::LOGICAL_FILTER:
             case K::LOGICAL_ORDER_BY:
@@ -3809,43 +3853,119 @@ void NativePlanningSession::validate_partitioned_execution(
         }
         return {};
     };
-    const auto gathers_input_rows = [&](p::OutputRef gather, bool require_source_proof) {
+    const auto gathers_input_rows = [&](p::OutputRef gather, bool require_source_proof, JoinRows join_rows = JoinRows::None) {
         const auto producer = plan.node(gather.node).inputs().front().producer;
         const auto &columns = plan.output(producer).columns;
-        return (!require_source_proof || source_partitions(source_partitions, producer) > 1) &&
+        return (!require_source_proof || source_partitions(source_partitions, producer, join_rows) > 1) &&
             std::none_of(columns.begin(), columns.end(), is_state);
     };
 
-    const auto closed_global_source_input = [&](const p::SingleRegionNode &node) -> std::optional<p::OutputRef> {
+    const auto validate_closed_finite_filter = [&](const p::SingleRegionNode &node) {
+        const auto &spec = node.parameters();
+        if (spec.reason != p::SingleRegionReason::ClosedEvaluation ||
+            spec.semantic_families != std::vector<std::string>{"evaluation_demand"}) return;
+        const auto &region = state().get(spec.computation);
+        auto &root = *region.plan.root;
+        if (root.type == K::LOGICAL_LIMIT && root.children.size() == 1) {
+            const auto &limit = root.Cast<d::LogicalLimit>().limit_val;
+            if (limit.Type() != d::LimitNodeType::CONSTANT_VALUE || limit.GetConstantValue() == 0) return;
+        } else if (root.type != K::LOGICAL_MATERIALIZED_CTE || root.children.size() != 2) {
+            return;
+        }
+
+        if (root.type == K::LOGICAL_MATERIALIZED_CTE) {
+            // Reuse the same scoped proof on the frozen body. A complete reader
+            // dominates finite readers; a finite filter elsewhere in the region
+            // does not imply that this producer is finitely consumed.
+            const auto demands = native_query_detail::evaluation_demands(root);
+            const auto producer_demand = demands.shared.find(root.Cast<d::LogicalMaterializedCTE>().table_index.index);
+            if (producer_demand == demands.shared.end() || !native_query_detail::finite_demand(producer_demand->second) ||
+                (producer_demand->second.kind == native_query_detail::DemandKind::Prefix &&
+                 producer_demand->second.rows == 0)) return;
+        }
+
+        const auto validate_branch = [&](const auto &self, d::LogicalOperator &op, bool sensitive_filter) -> void {
+            if (op.type == K::LOGICAL_UNION && op.Cast<d::LogicalSetOperation>().setop_all) {
+                for (auto &child : op.children) self(self, *child, sensitive_filter);
+                return;
+            }
+            if ((op.type == K::LOGICAL_FILTER || op.type == K::LOGICAL_PROJECTION) && op.children.size() == 1) {
+                sensitive_filter |= op.type == K::LOGICAL_FILTER && native_query_detail::evaluation_sensitive(op);
+                self(self, *op.children.front(), sensitive_filter);
+                return;
+            }
+            if (!sensitive_filter || op.type != K::LOGICAL_GET || !op.children.empty()) return;
+            const auto sources = native_fragment_sources(op);
+            if (sources.size() != 1) return;
+            const auto region_input = std::find_if(region.info.inputs.begin(), region.info.inputs.end(),
+                [&](const NativeRegionInput &input) { return input.proxy.port == sources.front().port; });
+            if (region_input == region.info.inputs.end()) return;
+            const auto input = std::find_if(node.inputs().begin(), node.inputs().end(),
+                [&](const p::InputPort &input) { return input.port == region_input->port; });
+            if (input == node.inputs().end()) return;
+            const auto gather = first_concentrating_gather(input->producer);
+            if (!gather) return;
+            auto producer = plan.node(gather->node).inputs().front().producer;
+            while (forwards_source_partitions(plan.node(producer.node).kind()))
+                producer = plan.node(producer.node).inputs().front().producer;
+            if (!is_partitioned_join(plan.node(producer.node).kind()) ||
+                !gathers_input_rows(*gather, true, JoinRows::Partitioned)) return;
+            unavailable("filter has no safe distributed plan: finite filter would gather input rows into one task");
+        };
+        validate_branch(validate_branch, *root.children.front(), false);
+    };
+
+    const auto validate_closed_global_aggregate = [&](const p::SingleRegionNode &node) {
         const auto &spec = node.parameters();
         if (spec.reason != p::SingleRegionReason::ClosedNativeRegion ||
-            spec.semantic_families != std::vector<std::string>{"global_aggregate_finalize"}) return {};
+            spec.semantic_families != std::vector<std::string>{"global_aggregate_finalize"}) return;
         const auto &region = state().get(spec.computation);
 
-        // Prove that the ungrouped aggregate consumes an external source
-        // through row-local operations. A region's final row count and its
-        // other inputs do not prove what this aggregate reads.
-        auto *op = region.plan.root.get();
-        while (op->children.size() == 1 && (op->type == K::LOGICAL_PROJECTION || op->type == K::LOGICAL_LIMIT))
-            op = op->children.front().get();
-        if (op->type != K::LOGICAL_AGGREGATE_AND_GROUP_BY || op->children.size() != 1 ||
-            !op->Cast<d::LogicalAggregate>().groups.empty()) return {};
-        op = op->children.front().get();
-        while (op->children.size() == 1 && (op->type == K::LOGICAL_PROJECTION || op->type == K::LOGICAL_FILTER))
-            op = op->children.front().get();
-        if (op->type != K::LOGICAL_GET || !op->children.empty()) return {};
-        const auto sources = native_fragment_sources(*op);
-        if (sources.size() != 1) return {};
-        const auto region_input = std::find_if(region.info.inputs.begin(), region.info.inputs.end(),
-            [&](const NativeRegionInput &input) { return input.proxy.port == sources.front().port; });
-        if (region_input == region.info.inputs.end()) return {};
+        // Check the prepared producer of each proxy reached through an
+        // ungrouped aggregate. Preparation may have inserted a Gather.
+        const auto validate_proxy = [&](d::LogicalOperator &op) {
+            const auto sources = native_fragment_sources(op);
+            if (sources.size() != 1) return;
+            const auto region_input = std::find_if(region.info.inputs.begin(), region.info.inputs.end(),
+                [&](const NativeRegionInput &input) { return input.proxy.port == sources.front().port; });
+            if (region_input == region.info.inputs.end()) return;
+            const auto prepared_input = std::find_if(node.inputs().begin(), node.inputs().end(),
+                [&](const p::InputPort &input) { return input.port == region_input->port; });
+            if (prepared_input == node.inputs().end()) return;
+            const auto gather = first_concentrating_gather(prepared_input->producer);
+            if (gather && gathers_input_rows(*gather, true, JoinRows::Partitioned))
+                unavailable("aggregate has no safe distributed plan: closed global aggregate would gather input rows into one task");
+        };
 
-        // Preparation can insert a Gather. Follow the Prepared producer for
-        // this port, rather than the original producer stored in the region.
-        const auto prepared_input = std::find_if(node.inputs().begin(), node.inputs().end(),
-            [&](const p::InputPort &input) { return input.port == region_input->port; });
-        if (prepared_input == node.inputs().end()) return {};
-        return prepared_input->producer;
+        // Scalar CROSS JOIN branches can read the same bound CTE producer.
+        // Keep each branch's scope and remember whether its path crossed an
+        // aggregate, even when an outer aggregate already consumes reduced rows.
+        std::set<const d::LogicalOperator *> visited[2];
+        const auto walk = [&](const auto &self, d::LogicalOperator &op, CteScope scope, bool found_aggregate) -> void {
+            if (!visited[found_aggregate].insert(&op).second) return;
+            if (op.type == K::LOGICAL_MATERIALIZED_CTE || op.type == K::LOGICAL_CTE_REF) {
+                if (auto *input = cte_input(op, scope)) self(self, *input, std::move(scope), found_aggregate);
+                return;
+            }
+            if (op.type == K::LOGICAL_CROSS_PRODUCT && op.children.size() == 2) {
+                for (const auto &child : op.children) self(self, *child, scope, found_aggregate);
+                return;
+            }
+            if (op.type == K::LOGICAL_GET && op.children.empty()) {
+                if (found_aggregate) validate_proxy(op);
+                return;
+            }
+            if (op.children.size() != 1) return;
+            if (op.type == K::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+                if (!op.Cast<d::LogicalAggregate>().groups.empty()) return;
+                found_aggregate = true;
+            } else if (op.type != K::LOGICAL_PROJECTION &&
+                       (found_aggregate ? op.type != K::LOGICAL_FILTER : op.type != K::LOGICAL_LIMIT)) {
+                return;
+            }
+            self(self, *op.children.front(), std::move(scope), found_aggregate);
+        };
+        walk(walk, *region.plan.root, {}, false);
     };
 
     // Keep GroupingSets diagnostics ahead of those on upstream operators.
@@ -3869,10 +3989,11 @@ void NativePlanningSession::validate_partitioned_execution(
     // concentrate source rows instead of using a proven decomposition.
     for (const auto &entry : plan.nodes()) {
         const auto &node = *entry.second;
-        if ((state().finite_global_windows.count(node.id()) && concentrates_source_rows(node)) ||
+        if ((state().finite_global_windows.count(node.id()) && concentrates_source_rows(node, JoinRows::None)) ||
             closed_window_concentrates(node, true))
             unavailable("global window has no safe distributed plan: finite consumption would gather input rows into one task");
         const char *gather_error = nullptr;
+        auto join_rows = JoinRows::None;
         if (node.kind() == P::Sort &&
             static_cast<const p::SortNode &>(node).parameters().scope == p::OrderScope::Global) {
             gather_error = "ORDER BY has no safe distributed plan: global sort would gather input rows into one task";
@@ -3882,20 +4003,20 @@ void NativePlanningSession::validate_partitioned_execution(
         } else if (node.kind() == P::Window &&
             static_cast<const p::WindowNode &>(node).parameters().partition_keys.empty()) {
             gather_error = "global window has no safe distributed plan: complete window would gather input rows into one task";
+            join_rows = JoinRows::Partitioned;
         } else if (node.kind() == P::CompleteAggregate &&
             static_cast<const p::CompleteAggregateNode &>(node).parameters().groups.empty()) {
             gather_error = "aggregate has no safe distributed plan: complete global aggregate would gather input rows into one task";
+            join_rows = JoinRows::Hash;
         }
         if (gather_error) {
             const auto gather = first_concentrating_gather(node.inputs().front().producer);
-            if (gather && gathers_input_rows(*gather, true)) unavailable(gather_error);
+            if (gather && gathers_input_rows(*gather, true, join_rows)) unavailable(gather_error);
         }
-        if (!state().state_aggregates && node.kind() == P::SingleRegion) {
-            if (const auto input = closed_global_source_input(static_cast<const p::SingleRegionNode &>(node))) {
-                const auto gather = first_concentrating_gather(*input);
-                if (gather && gathers_input_rows(*gather, true))
-                    unavailable("aggregate has no safe distributed plan: closed global aggregate would gather input rows into one task");
-            }
+        if (node.kind() == P::SingleRegion) {
+            const auto &region = static_cast<const p::SingleRegionNode &>(node);
+            validate_closed_global_aggregate(region);
+            validate_closed_finite_filter(region);
         }
     }
 }

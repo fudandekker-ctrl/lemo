@@ -5,9 +5,78 @@
 #include <thread>
 
 namespace cspark::test::worker_contracts {
+namespace {
+void text_partition_footer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::path &directory) {
+    using namespace cspark;
+    const Schema schema{{1, "key", {TypeKind::Varchar}, true}, {2, "ordinary", {TypeKind::Varchar}, true}};
+    const auto footer = [&](const std::string &name, const std::string &first, const std::string &second,
+                            std::optional<size_t> exact = {}) {
+        const auto file = directory / ("text-partition-" + name + ".parquet");
+        ParquetOutputWriter writer(executor, schema, {file}, {}, true, false, PartitionWriteMode::Immediate,
+            {}, {}, false, {}, false, exact);
+        executor.query("SELECT v, v FROM (VALUES (" + first + "), (" + second + ")) t(v)",
+            [&](duckdb_data_chunk chunk) { writer.append(chunk); return true; });
+        require(writer.finish().at(0).rows == 2, "TEXT footer fixture lost rows");
+        return "parquet_metadata(" + sql_string(file.string()) + ")";
+    };
+    const auto verify = [&](const std::string &metadata, const std::string &condition, const char *message,
+                            const char *column = "key") {
+        require(executor.query("SELECT 1 FROM " + metadata +
+            " WHERE path_in_schema = " + sql_string(column) +
+            " AND row_group_num_rows = 2 AND num_values = 2 AND " + condition).rows == 1, message);
+    };
+
+    const std::string near_limit = "repeat('p',255)||'a'";
+    const std::string long_key = "repeat('p',1024)||'a'";
+    const auto short_uniform = footer("short", near_limit, near_limit);
+    verify(short_uniform, "stats_null_count = 0 AND min_is_exact AND max_is_exact "
+        "AND stats_min_value = stats_max_value AND length(stats_min_value) = 256",
+        "256-byte uniform TEXT key did not have exact bounds");
+
+    const auto long_uniform = footer("long-uniform", long_key, long_key);
+    const auto shared_prefix = footer("long-shared-prefix", long_key, "repeat('p',1024)||'b'");
+    const std::string truncated = "stats_null_count = 0 AND NOT min_is_exact AND NOT max_is_exact "
+        "AND length(stats_min_value) = 256 AND stats_min_value <> stats_max_value";
+    verify(long_uniform, truncated, "long uniform TEXT key did not reproduce truncated bounds");
+    verify(shared_prefix, truncated, "long distinct TEXT keys did not reproduce truncated bounds");
+    const std::string bounds = "SELECT stats_min_value, stats_max_value, min_is_exact, max_is_exact, stats_null_count FROM ";
+    require(executor.query(bounds + long_uniform + " EXCEPT ALL " + bounds + shared_prefix).rows == 0,
+        "long uniform and shared-prefix TEXT files did not reproduce identical footer evidence");
+
+    verify(footer("empty", "''", "''"),
+        "stats_null_count = 0 AND min_is_exact AND max_is_exact AND stats_min_value = '' AND stats_max_value = ''",
+        "empty string did not retain exact empty bounds");
+    verify(footer("null", "NULL::VARCHAR", "NULL::VARCHAR"),
+        "stats_null_count = 2 AND stats_min_value IS NULL AND stats_max_value IS NULL",
+        "all-NULL TEXT file did not retain its NULL count");
+    verify(footer("empty-and-null", "''", "NULL::VARCHAR"),
+        "stats_null_count = 1 AND stats_min_value = '' AND stats_max_value = ''",
+        "mixed empty string and NULL did not retain the distinguishing NULL count");
+
+    const auto exact_long = footer("exact-long", long_key, long_key, 0);
+    verify(exact_long, "stats_null_count = 0 AND min_is_exact AND max_is_exact "
+        "AND stats_min_value = " + long_key + " AND stats_max_value = " + long_key,
+        "exact TEXT partition bounds lost the long key");
+    verify(exact_long, truncated, "exact option changed statistics on another column", "ordinary");
+    verify(footer("exact-shared-prefix", long_key, "repeat('p',1024)||'b'", 0),
+        "stats_null_count = 0 AND min_is_exact AND max_is_exact "
+        "AND stats_min_value = " + long_key + " AND stats_max_value = repeat('p',1024)||'b'",
+        "exact TEXT bounds failed to distinguish long keys with a common prefix");
+    verify(footer("exact-empty", "''", "''", 0),
+        "stats_null_count = 0 AND min_is_exact AND max_is_exact AND stats_min_value = '' AND stats_max_value = ''",
+        "exact TEXT option lost empty bounds");
+    verify(footer("exact-null", "NULL::VARCHAR", "NULL::VARCHAR", 0),
+        "stats_null_count = 2 AND stats_min_value IS NULL AND stats_max_value IS NULL",
+        "exact TEXT option lost the all-NULL count");
+    std::cout << "TEXT partition footer: exact long and empty keys, common prefixes distinguished, "
+                 "all-NULL count retained, ordinary column still truncated\n";
+}
+}
+
 void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::path &directory,
     cspark::PartitionWriteMode mode) {
     using namespace cspark;
+    if (mode == PartitionWriteMode::Immediate) text_partition_footer_contract(executor, directory);
     const Schema schema{{1,"k",{},true}, {2,"s",{TypeKind::Varchar},true},
         {3,"d",{TypeKind::Date},true}, {4,"n",{TypeKind::Decimal,38,2},true},
         {5,"b",{TypeKind::Boolean},true}, {6,"i",{TypeKind::Integer},true},{7,"small",{TypeKind::SmallInt},true},{8,"f",{TypeKind::Float},true},{9,"uuid",{TypeKind::Uuid},true},{10,"blob",{TypeKind::Blob},true},{11,"ts",{TypeKind::Timestamp},true},{12,"tm",{TypeKind::Time},true},{13,"tz",{TypeKind::TimestampTz},true},{14,"i8",{TypeKind::TinyInt},true},{15,"u8",{TypeKind::UTinyInt},true},{16,"u16",{TypeKind::USmallInt},true},{17,"u32",{TypeKind::UInteger},true},{18,"u64",{TypeKind::UBigInt},true},{19,"dbl",{TypeKind::Double},true}};

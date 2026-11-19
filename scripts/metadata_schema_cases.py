@@ -10,6 +10,7 @@ import sqlite3
 import struct
 import subprocess
 import sys
+from threading import Event
 import time
 from pyiceberg.table import StaticTable
 from test_pg_custom_scan import packet
@@ -221,7 +222,13 @@ def exercise(binary, metadata, endpoint, store, root, schema, env, service, star
     # Restart the full PG instance with the remote commit durable and its
     # local catalog transaction still uncommitted.
     ddl = new_client()
-    faults['ddl_after'] = lambda: restart_frontend('stop')
+    frontend_stopped = Event()
+
+    def stop_before_restart():
+        restart_frontend('stop')
+        frontend_stopped.set()
+
+    faults['ddl_after'] = stop_before_restart
     original = head()
     try:
         _, errors, _, _ = ddl.query('ALTER TABLE business.schema_orders ADD COLUMN restart_column bigint')
@@ -233,6 +240,7 @@ def exercise(binary, metadata, endpoint, store, root, schema, env, service, star
     finally:
         ddl.socket.close()
     assert faults['ddl_after'] is None and head() != original
+    assert frontend_stopped.wait(10), 'frontend did not finish stopping before restart'
     client = restart_frontend('start')
     def drained_ddl():
         deadline = time.monotonic() + 10

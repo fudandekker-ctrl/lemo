@@ -1,0 +1,114 @@
+--- a/extension/parquet/parquet_extension.cpp
++++ b/extension/parquet/parquet_extension.cpp
+@@ -303,8 +303,13 @@
+ 			// deprecated, ignore setting
+ 		} else if (option_name == "cspark_exact_string_statistics_column") {
+ 			const auto column = option_values[0].GetValue<idx_t>();
+-			if (column >= sql_types.size() || sql_types[column].id() != LogicalTypeId::VARCHAR) {
+-				throw BinderException("Exact Parquet string statistics require a top-level VARCHAR column");
++			if (column >= sql_types.size()) {
++				throw BinderException("Exact Parquet partition statistics require a top-level column");
++			}
++			const auto type = sql_types[column].id();
++			if (type != LogicalTypeId::VARCHAR && type != LogicalTypeId::BLOB && type != LogicalTypeId::FLOAT &&
++			    type != LogicalTypeId::DOUBLE) {
++				throw BinderException("Exact Parquet partition statistics require a byte or floating-point column");
+ 			}
+ 			bind_data->cspark_exact_string_statistics_column = names[column].GetIdentifierName();
+ 		} else if (option_name == "dictionary_size_limit") {
+--- a/extension/parquet/include/writer/parquet_write_operators.hpp
++++ b/extension/parquet/include/writer/parquet_write_operators.hpp
+@@ -95,6 +95,9 @@
+ 	template <class SRC, class TGT>
+ 	static void HandleStats(ColumnWriterStatistics *stats, TGT target_value) {
+ 		auto &numeric_stats = stats->Cast<FloatingPointStatisticsState<SRC, TGT, BaseParquetOperator>>();
++		if (numeric_stats.track_identity) {
++			numeric_stats.TrackIdentity(target_value);
++		}
+ 		if (Value::IsNan(target_value)) {
+ 			numeric_stats.nan_count++;
+ 			return;
+--- a/extension/parquet/include/writer/parquet_write_stats.hpp
++++ b/extension/parquet/include/writer/parquet_write_stats.hpp
+@@ -10,6 +10,7 @@
+ 
+ #include "column_writer.hpp"
+ #include "parquet_geometry.hpp"
++#include <cstring>
+ 
+ namespace duckdb {
+ 
+@@ -25,6 +26,10 @@
+ 	virtual bool CanHaveNaN();
+ 	virtual bool HasNaN();
+ 	virtual idx_t GetNaNCount();
++	// Empty unless every non-null value has the same canonical Iceberg float bits.
++	virtual string ExactFloatIdentity() {
++		return {};
++	}
+ 	virtual bool MinIsExact();
+ 	virtual bool MaxIsExact();
+ 
+@@ -77,6 +82,30 @@
+ class FloatingPointStatisticsState : public NumericStatisticsState<SRC, T, OP> {
+ public:
+ 	idx_t nan_count = 0;
++	bool track_identity = false;
++
++	void TrackIdentity(T value) {
++		using Bits = typename std::conditional<sizeof(T) == 4, uint32_t, uint64_t>::type;
++		Bits bits;
++		std::memcpy(&bits, &value, sizeof(bits));
++		const auto canonical_nan = static_cast<Bits>(sizeof(T) == 4 ? 0x7fc00000ULL : 0x7ff8000000000000ULL);
++		const auto key = Value::IsNan(value) ? canonical_nan : bits;
++		if (!identity_seen) {
++			identity_bits = key;
++			identity_seen = true;
++		} else if (identity_bits != key) {
++			uniform_identity = false;
++		}
++	}
++
++	string ExactFloatIdentity() override {
++		return identity_seen && uniform_identity ? std::to_string(identity_bits) : string();
++	}
++
++private:
++	uint64_t identity_bits = 0;
++	bool identity_seen = false;
++	bool uniform_identity = true;
+ 
+ public:
+ 	bool CanHaveNaN() override {
+--- a/extension/parquet/include/writer/templated_column_writer.hpp
++++ b/extension/parquet/include/writer/templated_column_writer.hpp
+@@ -266,6 +266,10 @@
+ 		auto stats = OP::template InitializeStats<SRC, TGT>();
+-		if constexpr (std::is_same<OP, ParquetStringOperator>::value) {
++		if constexpr (std::is_same<OP, ParquetStringOperator>::value ||
++		              std::is_same<OP, ParquetBlobOperator>::value) {
+ 			stats->template Cast<StringStatisticsState>().exact_bounds = writer.ExactStringStatistics(schema_path);
++		} else if constexpr (std::is_same<OP, FloatingPointOperator>::value) {
++			stats->template Cast<FloatingPointStatisticsState<SRC, TGT, BaseParquetOperator>>().track_identity =
++			    writer.ExactStringStatistics(schema_path);
+ 		}
+ 		return stats;
+ 	}
+--- a/extension/parquet/writer/primitive_column_writer.cpp
++++ b/extension/parquet/writer/primitive_column_writer.cpp
+@@ -385,6 +385,15 @@
+ 		column_chunk.meta_data.statistics.__isset.nan_count = true;
+ 	}
+ 
++	const auto exact_identity = state.stats_state->ExactFloatIdentity();
++	if (!exact_identity.empty()) {
++		duckdb_parquet::KeyValue evidence;
++		evidence.key = "cspark.identity.float_bits";
++		evidence.__set_value(exact_identity);
++		column_chunk.meta_data.key_value_metadata.push_back(std::move(evidence));
++		column_chunk.meta_data.__isset.key_value_metadata = true;
++	}
++
+ 	// if we have NaN values - don't write the min/max here
+ 	if (!state.stats_state->HasNaN()) {
+ 		// set min/max/min_value/max_value

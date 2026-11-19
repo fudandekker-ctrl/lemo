@@ -8,6 +8,80 @@ from nightly_report import preview, retain, validate_config, write
 
 
 class NightlyReport(unittest.TestCase):
+    def test_compiler_cache_mount_is_shared_without_worktree_paths(self):
+        from nightly_remote import compiler_cache_settings
+        site = {'remote_parent': '/remote', 'images': {'build': 'sha256:abc'}, 'compiler_cache': True}
+        settings = compiler_cache_settings(site)
+        self.assertEqual(settings['root'], '/remote/cspark-ccache-v1/abc')
+        self.assertEqual(settings['mount'], (settings['root'], '/compiler-cache', False))
+        self.assertEqual(settings['environment'], {'CCACHE_DIR': '/compiler-cache',
+                                                   'CCACHE_STATSLOG': '/work/ccache-stats.log'})
+        self.assertIsNone(compiler_cache_settings(dict(site, compiler_cache=False)))
+        site.pop('compiler_cache')
+        self.assertIsNone(compiler_cache_settings(site))
+
+    def test_compiler_cache_statistics_are_per_run_and_collection_failure_is_retained(self):
+        from nightly_remote import Deployment
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as temp:
+            deployment = object.__new__(Deployment)
+            deployment.site = {'remote_parent': '/remote', 'images': {'build': 'sha256:abc'},
+                               'compiler_cache': True}
+            deployment.directory = Path(temp)
+            deployment.base = '/remote/run'
+            deployment.remote = Mock()
+            deployment.docker = Mock(return_value=json.dumps({'direct_cache_hit': 3, 'cache_miss': 1}))
+            deployment.collect_compiler_cache('build')
+            report = json.loads((Path(temp) / 'compiler-cache.json').read_text())
+            self.assertEqual(report['statistics']['direct_cache_hit'], 3)
+            self.assertIn('--print-log-stats', deployment.docker.call_args.args)
+            self.assertNotIn('--zero-stats', deployment.docker.call_args.args)
+            deployment.docker.side_effect = RuntimeError('fixture compile exited')
+            deployment.collect_compiler_cache('build')
+            report = json.loads((Path(temp) / 'compiler-cache.json').read_text())
+            self.assertIn('fixture compile exited', report['collection_error'])
+
+    def test_build_dependencies_shared_duckdb_hit_needs_no_archives(self):
+        from unittest.mock import patch
+        from nightly_build_dependencies import plan
+        options = dict(duckdb=None, grpc=None, hdfspp=None, archives=None,
+                       with_hdfspp=False, diagnostics=False, duckdb_cache='/shared')
+        with patch('duckdb_package.lookup', return_value=Path('/shared/key')), \
+                patch('nightly_build_dependencies.verify_duckdb', side_effect=AssertionError('no legacy lookup')), \
+                patch('nightly_build_dependencies.grpc_install', return_value=Path('/grpc')):
+            result = plan(Path('/fixture'), options)
+        self.assertEqual(result['errors'], [])
+        self.assertIn('--duckdb-dependency-cache', result['arguments'])
+        self.assertEqual(result['dependencies']['DuckDB'], 'reuse shared package /shared/key')
+
+    def test_shared_duckdb_missing_package_reports_archives_without_building(self):
+        from unittest.mock import patch
+        from nightly_build_dependencies import plan
+        options = dict(duckdb=None, grpc=None, hdfspp=None, archives=None,
+                       with_hdfspp=False, diagnostics=False, duckdb_cache='/shared')
+        with tempfile.TemporaryDirectory() as temp, \
+                patch('duckdb_package.lookup', return_value=None), \
+                patch('duckdb_package.identity', return_value={'toolchain': {}}), \
+                patch('duckdb_package.source_compatible', return_value=False), \
+                patch('nightly_build_dependencies.grpc_install', return_value=Path('/grpc')):
+            result = plan(Path(temp), options, Path(temp) / 'site')
+        self.assertEqual(result['dependencies']['DuckDB'], 'build from pinned archives')
+        self.assertEqual(len(result['errors']), 3)
+        self.assertIn('--duckdb-dependency-cache', result['arguments'])
+    def test_trace_without_oracle_reports_unverified_results(self):
+        from nightly_compare import assemble_cspark_once
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            (directory/'results').mkdir()
+            write(directory/'results/q22-r0-timing.json', {'status': 'succeeded'})
+            config = {'mode': 'cspark-trace', 'trace_skip_oracle': True, 'queries': [22],
+                      'main_commit': 'fixture', 'source_sha256': 'fixture'}
+            report = assemble_cspark_once(directory, config)
+            self.assertEqual(report['succeeded'], 1)
+            self.assertIsNone(report['oracle_matched'])
+            self.assertEqual(report['queries'][0]['oracle_status'], 'skipped')
+            self.assertIsNone(report['queries'][0]['check']['comparison_ok'])
+
     def test_build_dependencies_reuse_verified_site_install_and_sdk(self):
         from unittest.mock import patch
         from nightly_build_dependencies import plan
@@ -79,7 +153,7 @@ class NightlyReport(unittest.TestCase):
                 'resources': {'control_cpus': '1'}, 'build_memory': '1g',
                 'dependencies': '/deps', 'grpc_archives': '/archives',
                 'pg_archive': '/pg.tar', 'spark': '/spark', 'java': '/java', 'java_tzdb': '/tzdb',
-                'hdfspp_archive_cache': '/hdfspp-cache', 'object_source': {'prefix': 'hdfs://fixture/data/'},
+                'hdfspp_archive_cache': '/hdfspp-cache', 'hdfs_dataset': {'prefix': 'hdfs://fixture/data/'},
             }
             deployment.remote = Mock()
             deployment.remote.run.return_value = '/deps\n/hdfspp-cache\n'
@@ -442,6 +516,7 @@ class NightlyReport(unittest.TestCase):
         from nightly_remote import site_config, ROOT
         config=site_config()
         self.assertEqual(config['host'],'172.18.128.194')
+        self.assertTrue(config['hdfs_dataset']['prefix'].startswith('hdfs://cspark-hdfs3/'))
         self.assertNotIn('password',config)
         pin=json.loads((ROOT/'scripts/tpcds/query-manifest.json').read_text())['query_sha256']
         self.assertEqual(len(pin),99)
@@ -488,8 +563,9 @@ class NightlyReport(unittest.TestCase):
         from unittest.mock import Mock
         from nightly_remote import Deployment
         from start_role import launch_spec
-        for object_source in (None, {'prefix': 'hdfs://fixture/tpcds/'}):
-            with self.subTest(object_source=object_source), tempfile.TemporaryDirectory() as temp:
+        for object_source, has_extensions in ((None, False), ({'prefix': 'hdfs://fixture/tpcds/'}, True),
+                                              ({'prefix': 'hdfs://fixture/tpcds/'}, False)):
+            with self.subTest(object_source=object_source, extensions=has_extensions), tempfile.TemporaryDirectory() as temp:
                 deployment = object.__new__(Deployment)
                 deployment.directory = Path(temp)
                 deployment.base = '/remote/run'
@@ -508,9 +584,10 @@ class NightlyReport(unittest.TestCase):
                 events.attach_mock(deployment.remote.upload, 'upload')
                 events.attach_mock(deployment.launch, 'launch')
                 mounts = [('/remote/run', '/work', False), ('/data', '/work/dataset', True)]
-                if object_source:
+                if has_extensions:
+                    deployment.site['extensions'] = '/extensions-cache'
                     mounts += [('/extensions-cache', '/extensions', True)]
-                config = {'runtime_filter': 'on'} if object_source else {}
+                config = {'runtime_filter': 'on'} if has_extensions else {}
                 env = {'HOME': '/home/bench', 'CSPARK_PG_RPC_TIMEOUT_MS': '360000'}
                 names = deployment.start_compute(config, mounts, env, object_source)
                 self.assertEqual(names, ['control', 'worker0', 'worker1'])
@@ -526,7 +603,8 @@ class NightlyReport(unittest.TestCase):
                                                '--instance-dir', f'/work/instances/{name}'])
                     self.assertEqual((image, cpus, memory, runtime_env, uid),
                                      ('compute', str(index), '2g' if not index else '4g', {'HOME': '/home/bench'}, 1001))
-                    self.assertEqual(role_mounts, [mounts[0], mounts[-1]] if index and object_source else mounts)
+                    expected_mounts = [mount for mount in mounts if mount[1] != '/work/dataset']
+                    self.assertEqual(role_mounts, expected_mounts if index and object_source else mounts)
                     args, native_env = launch_spec(role, json.loads(local.read_text()), Path('/work/release'))
                     self.assertEqual(native_env['CSPARK_PG_RPC_TIMEOUT_MS'], '360000')
                     self.assertIn(f'192.0.2.10:{33190 + index}', args)
@@ -537,16 +615,39 @@ class NightlyReport(unittest.TestCase):
                         self.assertEqual(native_env['CSPARK_WORKER_THREADS'], '5')
                         self.assertEqual(native_env['CSPARK_WORKER_MEMORY_BYTES'], '123456789')
                     else:
-                        self.assertEqual(args[args.index('--aqe')+1], 'off' if object_source else 'on')
+                        self.assertEqual(args[args.index('--aqe')+1], 'off' if has_extensions else 'on')
                         self.assertEqual(args[args.index('--task-timeout-ms')+1], '300000')
                         self.assertEqual(args[args.index('--admission-timeout-ms')+1], '300000')
                         prefix = object_source['prefix'] if object_source else '/work/dataset/'
                         table_option = '--object-table' if object_source else '--shared-table'
                         self.assertEqual([args[i+1] for i, arg in enumerate(args) if arg == table_option],
                                          [f'orders={prefix}orders/a.parquet', f'orders={prefix}orders/b.parquet'])
-                        if object_source:
+                        if has_extensions:
                             self.assertIn('runtime-filter=on', args)
                             self.assertEqual(args[args.index('--extensions')+1], '/extensions')
+                        else:
+                            self.assertNotIn('--extensions', args)
+
+    def test_nightly_hdfs_preflight_pins_the_active_endpoint_and_files(self):
+        from unittest.mock import Mock
+        from nightly_remote import verify_hdfs_dataset
+        remote = Mock()
+        remote.run.side_effect = ['nn1:48400 standby\nnn2:48400 active\n',
+                                  '192.0.2.2 STREAM nn2\n192.0.2.2 DGRAM\n', '']
+        site = {'java': '/java', 'hdfs_dataset': {'prefix': 'hdfs://fixture/bench/sf10/',
+                                                 'hadoop': '/hadoop', 'conf': '/conf'}}
+        checksum = 'a' * 64
+        endpoint = verify_hdfs_dataset(remote, site, [(checksum, 'orders/part.parquet')])
+        self.assertEqual(endpoint, '192.0.2.2:48400')
+        self.assertEqual(remote.run.call_args.kwargs['input'],
+                         checksum + '  hdfs://192.0.2.2:48400/bench/sf10/orders/part.parquet\n')
+        self.assertTrue(remote.run.call_args.args[0][-3:] == ['/hadoop/bin/hdfs', 'dfs', '-cat'])
+
+        remote.reset_mock()
+        remote.run.side_effect = ['nn1:48400 standby\nnn2:48400 standby\n']
+        with self.assertRaisesRegex(ValueError, 'expected one active NameNode'):
+            verify_hdfs_dataset(remote, site, [(checksum, 'orders/part.parquet')])
+        remote.run.assert_called_once()
 
     def test_nightly_pg_client_keeps_its_process_environment(self):
         from unittest.mock import Mock
@@ -566,6 +667,22 @@ class NightlyReport(unittest.TestCase):
             'exec python3 /work/source/scripts/nightly/cspark_client.py > /work/logs/cspark.log 2>&1',
         )
         deployment.wait.assert_called_once_with('cspark.ready', 180, ['control', 'worker0', 'worker1'])
+
+    def test_object_trace_passes_the_mounted_extension_directory(self):
+        from unittest.mock import Mock
+        from nightly_remote import Deployment
+        deployment = object.__new__(Deployment)
+        source = {'prefix': 's3://fixture/tpcds/'}
+        deployment.site = {'resources': {}, 'dataset': '/data', 'object_source': source,
+                           'extensions': '/pinned-extensions'}
+        deployment.base = '/remote/run'
+        deployment.start_compute = Mock(side_effect=RuntimeError('stop before launch'))
+        with self.assertRaisesRegex(RuntimeError, 'stop before launch'):
+            deployment.execute({'mode': 'cspark-trace'})
+        _, mounts, env, actual_source = deployment.start_compute.call_args.args
+        self.assertEqual(actual_source, source)
+        self.assertIn(('/pinned-extensions', '/extensions', True), mounts)
+        self.assertEqual(env['CSPARK_EXTENSION_DIRECTORY'], '/extensions')
 
     def test_nightly_preflight_requires_the_packaged_role_launcher(self):
         from nightly_remote import digest, prepared_input

@@ -42,7 +42,7 @@ inline void verify_full_join_binding_overlap() {
             d::vector<d::unique_ptr<d::Expression>> fields;fields.push_back(column(binding));
             join->children.push_back(d::make_uniq<d::LogicalProjection>(d::TableIndex(10),std::move(fields)));
         }
-        native_physical::remap_join_bindings_once(*join,mappings);
+        native_physical::remap_expression_bindings_once(*join,mappings);
         std::vector<d::ColumnBinding> actual;
         d::LogicalOperatorVisitor::EnumerateExpressions(*join,[&](const d::unique_ptr<d::Expression> *expression) {
             d::ExpressionIterator::VisitExpressionClass(**expression,d::ExpressionClass::BOUND_COLUMN_REF,

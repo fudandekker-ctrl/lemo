@@ -91,6 +91,105 @@ def trace_events(path, offset=0):
         return [json.loads(line) for line in log if line.startswith('{') and line.endswith('\n')]
 
 
+def typed_partition_cases(log, query):
+    date_cases = [
+        ("biz_date = DATE '1969-12-31'", 2, 2, False),
+        ("biz_date >= DATE '1970-01-01'", 1, 1, True),
+        ("biz_date IN (DATE '1970-01-02', DATE '1970-01-03')", 1, 1, True),
+        ("biz_date IS NULL", 1, 1, True),
+        ("biz_date = DATE '1969-12-31' OR v = 2", 3, 4, False),
+    ]
+    integer_cases = [
+        ('part_key = 2147483647', 1, 1, True),
+        ('part_key < 0', 2, 2, False),
+        ('part_key IN (2147483647, NULL)', 1, 1, True),
+        ('part_key IS NULL', 1, 1, True),
+        ('part_key = 2147483648::bigint', 0, 4, False),
+    ]
+    from metadata_partition_sql_cases import TEXT_KEYS
+    first, second = TEXT_KEYS
+    text_cases = [
+        (f"part_key = '{first}'", 2, 2, False),
+        (f"part_key = '{second}'", 1, 1, True),
+        ("part_key = ''", 1, 1, True),
+        (f"part_key IN ('', '{second}', NULL)", 2, 2, True),
+        ("part_key IS NULL", 1, 1, True),
+        (f"part_key = '{first}' AND part_key = '{second}'", 0, 0, True),
+        (f"part_key = '{first}' OR part_key IS NULL", 3, 3, False),
+        (f"part_key = '{first}' OR v = 2", 3, 5, False),
+        (f"part_key < '{second}'", 3, 5, False),
+    ]
+    from metadata_partition_sql_cases import DECIMAL_KEYS
+    decimal_first, decimal_second = DECIMAL_KEYS
+    boolean_cases = [
+        ('part_key = true', 1, 1, True),
+        ('part_key = false', 2, 2, False),
+        ('part_key IS NULL', 1, 1, True),
+    ]
+    decimal_cases = [
+        (f"part_key = '{decimal_first}'::numeric(38,6)", 2, 2, False),
+        (f"part_key = '{decimal_second}'::numeric(38,6)", 1, 1, True),
+        ("part_key < 0::numeric(38,6)", 2, 2, False),
+        ("part_key IS NULL", 1, 1, True),
+        (f"part_key IN ('{decimal_second}'::numeric(38,6), NULL)", 1, 1, True),
+    ]
+    from metadata_partition_sql_cases import BINARY_KEYS, TIMESTAMP_KEYS, TIMESTAMPTZ_KEYS, binary_sql
+    timestamps = [
+        (f'part_key < {TIMESTAMP_KEYS[1]}', 2, 2, False),
+        (f'part_key = {TIMESTAMP_KEYS[1]}', 1, 1, True),
+        ('part_key IS NULL', 1, 1, True),
+    ]
+    instants = [
+        (f'part_key IN ({TIMESTAMPTZ_KEYS[1]}, NULL)', 1, 1, True),
+        (f'part_key = {TIMESTAMPTZ_KEYS[0]}', 2, 2, False),
+    ]
+    blobs = [
+        (f'part_key = {binary_sql(BINARY_KEYS[1])}', 1, 1, True),
+        ("part_key IN (''::bytea, NULL)", 1, 1, True),
+        ('part_key IS NULL', 1, 1, True),
+    ]
+    numeric = [
+        (table, [
+            (f"part_key = '0'::{sql_type}", 2, 2, False),
+            (f"part_key = 'NaN'::{sql_type}", 1, 1, False),
+            (f"part_key IN ('NaN'::{sql_type}, 'Infinity'::{sql_type})", 2, 2, False),
+            ('part_key IS NULL', 1, 1, False),
+        ]) for table, sql_type in [('reals', 'real'), ('doubles', 'double precision')]
+    ]
+    from metadata_partition_sql_cases import UUID_KEYS
+    times = [
+        ("part_key = TIME '00:00:00.000001'", 1, 1, True),
+        ("part_key < TIME '00:00:00.000001'", 2, 2, True),
+        ("part_key IN (TIME '23:59:59.999999', NULL)", 1, 1, True),
+        ('part_key IS NULL', 1, 1, True),
+        ('part_key IS NOT NULL', 4, 4, False),
+    ]
+    uuids = [
+        (f"part_key = '{UUID_KEYS[0]}'::uuid", 2, 2, True),
+        (f"part_key = '{UUID_KEYS[1]}'::uuid", 1, 1, True),
+        (f"part_key IN ('{UUID_KEYS[2].upper()}'::uuid, NULL)", 1, 1, True),
+        (f"part_key = '{UUID_KEYS[3]}'::uuid", 1, 1, True),
+        ('part_key IS NULL', 1, 1, True),
+    ]
+    shorts = [
+        ('part_key = 32767', 1, 1, True),
+        ('part_key < 0', 2, 2, False),
+        ('part_key IS NULL', 1, 1, True),
+    ]
+    for table, cases in [('events', date_cases), ('integers', integer_cases), ('strings', text_cases),
+                         ('booleans', boolean_cases), ('decimals38', decimal_cases),
+                         ('timestamps', timestamps), ('instants', instants), ('blobs', blobs),
+                         ('times', times), ('uuids', uuids), ('shortints', shorts), *numeric]:
+        for predicate, count, selected, skips_manifest in cases:
+            offset = log.stat().st_size
+            assert query(f'SELECT count(*) FROM dates.{table} WHERE {predicate}') == [[str(count)]], predicate
+            events = [event for event in trace_events(log, offset)
+                      if event.get('event') == 'iceberg_partition_pruning' and event['source'] == f'managed:dates:{table}']
+            assert events and all(event['files_selected'] == selected for event in events), (predicate, events)
+            if skips_manifest:
+                assert all(event['manifests_read'] < event['manifest_count'] for event in events), (predicate, events)
+
+
 def partition_cases(root, query):
     query('CREATE SCHEMA prune')
     query("""CREATE TABLE prune.events (part_key BIGINT, v BIGINT) WITH (cspark_partition_by = 'part_key')""")

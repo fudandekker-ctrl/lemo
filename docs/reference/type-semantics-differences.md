@@ -100,6 +100,10 @@ AVG 应基于完整的 SUM 与非 NULL COUNT 状态合并，再执行最终除�
 例如普通除法宽化后可由 DuckDB 执行 round(DOUBLE, INTEGER)，不能据 PG 没有该重载拒绝原先合法的表达式。
 这不开放 PG 初次解析已拒绝的语法或任意未登记签名。
 
+单参 `round_even` 的 builder 追加 INTEGER 0：固定 DuckDB 2.0.0 `RoundEvenFun::GetFunctions` 注册二参签名，`SetUnaryArgProperties` 是性质注记，不能当作单参重载依据。整数除法采用原生整数除法，非整数由 Binder 定型；公开类型与显式 CAST 边界保持既有合同。
+
+既有源码依据还包括 PG 17.4 `int8.c::int8div`、`gram.y/pg_proc.dat` 的 text/int4 SUBSTRING，以及 DuckDB 2.0.0 `OperatorIntegerDivideFun`、原生 IN/Comparison 表达式与 `test_in.test/test_substring.test/concat.cpp`。保留实际名字、签名和参数映射，不扩大 bytea/regex/bit SUBSTRING 或任意函数准入；未重新审计或运行上游测试。
+
 ## 精度、统计与成对去重
 
 DECIMAL AVG 使用 DuckDB 原生 Average，保留 DECIMAL 参数；非 DECIMAL 路径沿既有 SUM/COUNT 展开。Q28 暴露 `sum_unscaled/(count*scale)` 与先转 DOUBLE 再除 COUNT 的末位差异，不能放宽精确比较掩盖。PG NUMERIC、Spark DECIMAL AVG 与 cspark DOUBLE 结果也不能视为同一种精度。

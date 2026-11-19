@@ -29,6 +29,22 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
         rows = db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()
         native_advanced_check(body, actual=[[str(value) for value in row] for row in rows])
 
+    join_count = ('SELECT count(*) AS n FROM business.native_values a '
+                  'JOIN business.native_values b ON a.user_id=b.user_id')
+    count_bound.write_text(query('SELECT cspark_compile(' + literal(join_count) + ')')[0][0])
+    join_options = ['--native-query', count_bound, '--join-strategy', 'shuffle', '--aqe', 'off']
+    explain_native(join_options + ['--partitions', '2'] + no_state,
+                   expected_error='complete global aggregate would gather input rows into one task')
+    for name, policy in [('join-count-states', ['--partitions', '2']),
+                         ('join-count-single', ['--partitions', '1'] + no_state)]:
+        options = join_options + policy
+        (root / (name + '-plan.txt')).write_text(explain_native(options))
+        output = execute_native(root / name, options)
+        result = next(shlex.split(line.split('=', 1)[1])[0] for line in output.splitlines()
+                      if line.startswith('result='))
+        rows = db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()
+        native_advanced_check(join_count, actual=[[str(value) for value in row] for row in rows])
+
     # A true single source can retain a wide SUM and its final CAST in
     # the native region. OFFSET may suppress that CAST on the same row.
     wide_input = ('SELECT sum(CASE WHEN amount IS NOT NULL THEN 9223372036854775807::BIGINT END) AS total'
@@ -54,6 +70,74 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
                 assert 'to type INT64' in message, error
             else:
                 raise AssertionError('consumed final CAST did not report overflow')
+
+    def count_grouping_sets(source, occurrences, filter_value='v'):
+        sets = ', '.join(['()'] * occurrences)
+        return ('SELECT CAST(SUM(n) AS BIGINT) FROM ('
+                f'SELECT COUNT(*) FILTER (WHERE {filter_value} % 2 = 0) AS n'
+                f'{source} GROUP BY GROUPING SETS ({sets})) AS counts')
+
+    multi_source = two_partition_values('amount')
+    single_source = ' FROM (SELECT amount AS v FROM business.native_values) AS values_by_partition'
+    body = count_grouping_sets(multi_source, 1025)
+    count_bound.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+    for policy in ([], no_state):
+        explain_native(count_options + policy,
+                       expected_error='closed global aggregate would gather input rows into one task')
+    # The residual 1025-set control exercises Single admission. The wide
+    # SUM checks above cover execution of a single-partition closed aggregate.
+    body = count_grouping_sets(single_source, 1025)
+    count_bound.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+    (root / 'closed-grouping-single-plan.txt').write_text(explain_native(count_options))
+
+    # FULL JOIN keeps the default Auto policy on Hash Join, even for this
+    # small fixture. Each scan itself has one partition.
+    join_source = (' FROM business.native_values a FULL OUTER JOIN business.native_values b'
+                   ' ON a.user_id=b.user_id')
+    join_value = 'COALESCE(a.amount, b.amount)'
+    body = count_grouping_sets(join_source, 1025, join_value)
+    count_bound.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+    explain_native(count_options,
+                   expected_error='closed global aggregate would gather input rows into one task')
+    (root / 'closed-grouping-join-single-plan.txt').write_text(
+        explain_native(['--native-query', count_bound, '--partitions', '1']))
+
+    # The default Auto policy broadcasts the small right input. The left
+    # UNION ALL supplies two Probe partitions even with a single input file.
+    probe_scan = 'SELECT user_id, amount FROM business.native_values'
+    multi_probe = f' FROM ({probe_scan} UNION ALL {probe_scan}) a'
+    single_probe = ' FROM business.native_values a'
+    broadcast_build = ' LEFT JOIN business.native_values b ON a.user_id=b.user_id'
+    broadcast_source = multi_probe + broadcast_build
+    body = count_grouping_sets(broadcast_source, 1025, join_value)
+    count_bound.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+    explain_native(count_options,
+                   expected_error='closed global aggregate would gather input rows into one task')
+    body = count_grouping_sets(single_probe + broadcast_build, 1025, join_value)
+    count_bound.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+    (root / 'closed-grouping-broadcast-single-plan.txt').write_text(explain_native(count_options))
+
+    non_equi_build = ' LEFT JOIN business.native_values b ON a.user_id < b.user_id'
+    non_equi_source = multi_probe + non_equi_build
+    body = count_grouping_sets(non_equi_source, 1025, join_value)
+    count_bound.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+    explain_native(count_options,
+                   expected_error='closed global aggregate would gather input rows into one task')
+    body = count_grouping_sets(single_probe + non_equi_build, 1025, join_value)
+    count_bound.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+    (root / 'closed-grouping-non-equi-single-plan.txt').write_text(explain_native(count_options))
+
+    for name, body in [('expanded-grouping-states', count_grouping_sets(multi_source, 2)),
+                       ('expanded-grouping-join-states', count_grouping_sets(join_source, 2, join_value)),
+                       ('expanded-grouping-broadcast-states', count_grouping_sets(broadcast_source, 2, join_value)),
+                       ('expanded-grouping-non-equi-states', count_grouping_sets(non_equi_source, 2, join_value))]:
+        count_bound.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+        (root / (name + '-plan.txt')).write_text(explain_native(count_options))
+        output = execute_native(root / name, count_options)
+        result = next(shlex.split(line.split('=', 1)[1])[0] for line in output.splitlines()
+                      if line.startswith('result='))
+        rows = db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()
+        native_advanced_check(body, actual=[[str(value) for value in row] for row in rows])
 
     mixed = 'SELECT count(*) AS n, count(DISTINCT v) AS d, CAST(sum(v) AS BIGINT) AS s'
     mixed_body = mixed + two_partition_values('amount')

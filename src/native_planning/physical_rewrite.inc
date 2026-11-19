@@ -139,9 +139,10 @@ p::OutputRef append_rewrite_values(p::OutputRef data,const d::vector<d::ColumnBi
     connection->context->RunFunctionInTransaction([&] {
         const auto bindings=body.root->GetColumnBindings();
         auto projection=d::make_uniq<d::LogicalProjection>(rewrite_table_index(*body.root),std::move(expressions));
-        d::ColumnBindingReplacer replace;
-        for(size_t i=0;i<original.size();++i)replace.replacement_bindings.emplace_back(original[i],bindings[i]);
-        replace.VisitOperatorBindings(*projection);
+        require(original.size() <= bindings.size(), "rewritten expression input omits original slots");
+        d::column_binding_map_t<d::ColumnBinding> replacements;
+        for(size_t i=0;i<original.size();++i)replacements.emplace(original[i],bindings[i]);
+        remap_expression_bindings_once(*projection,replacements);
         d::vector<d::unique_ptr<d::Expression>> fields;
         for(size_t i=0;i<bindings.size();++i)fields.push_back(d::make_uniq<d::BoundColumnRefExpression>(body.root->types[i],bindings[i]));
         for(auto &expression:projection->expressions)fields.push_back(std::move(expression));
@@ -200,7 +201,7 @@ p::OutputRef partitioned_full_join(d::LogicalOperator &op,const std::vector<p::O
                 for(size_t i=0;i<before.size();++i)replacements.emplace(before[i],after[i]);
                 join->children[side]=std::move(cross->children[side]);
             }
-            remap_join_bindings_once(*join,replacements);
+            remap_expression_bindings_once(*join,replacements);
             auto &logical=op.type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN?
                 static_cast<d::LogicalJoin &>(join->Cast<d::LogicalComparisonJoin>()):
                 static_cast<d::LogicalJoin &>(join->Cast<d::LogicalAnyJoin>());

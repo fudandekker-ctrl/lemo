@@ -99,4 +99,4 @@ Project 保持点估计并按输出列重新计算大小；Inner Join 之后的 
 
 [query.cpp](../../src/native_planning/query.cpp) 的 register_source 将固定来源 rows_known=true 的总行数交给当前连接的规划统计状态。[fragment.cpp](../../src/native_planning/fragment.cpp) 的 source_cardinality 返回只有 estimated cardinality 的 NodeStatistics；缺失或 rows_known=false 保持未知，已知零与未知区分。
 
-同连接相同端口的已知估计冲突拒绝；Schema 重注册不清除估计，不同连接隔离。该状态不增加 Source/Task wire 字段，不读取业务数据，不升级为 max/分布证明，也不成为快照权威。原生规划器由这些实际输入选择计划，内部状态与 GroupingSets 的承接合同见[物理计划](../design/physical-plan.md#内部宽整数与已展开-groupingsets)。
+同连接相同端口的已知估计冲突拒绝；Schema 重注册不清除估计，不同连接隔离。该状态不增加 Source/Task wire 字段，不读取业务数据，不升级为 max/分布证明，也不成为快照权威。原生规划器由这些实际输入选择计划，内部状态与 GroupingSets 的承接合同见[物理计划](../design/planning/operators.md#内部宽整数与已展开-groupingsets)。

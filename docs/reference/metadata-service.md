@@ -1,6 +1,6 @@
 # 元信息服务：统一描述与内部 Iceberg 提供者
 
-本页描述第一段实现；目标能力见[设计第 6 节](../design/metadata.md#6-元信息服务)。首段实现及兼容规则保留；本地外部 Iceberg/Hudi 元信息连接器见[外部目录](../guides/tables/external-catalog.md)。不增加外部分区数据读写、索引或事务算法。
+本文维护元信息服务的当前描述、固定读取、目录管理及受管表接口；对象职责见[元信息设计](../design/metadata.md)，事务与维护合同见[受管内表设计](../design/managed-tables.md)。外部 Iceberg/Hudi 元信息连接器见[外部目录](../guides/tables/external-catalog.md)，不能由接口存在推导外部分区数据读写、索引或通用事务能力。
 
 ## 单表只读事务协议
 
@@ -14,13 +14,13 @@ Master 可通过 `--managed-iceberg-scan master --extensions <扩展目录>` 为
 
 ## 类型化服务接口
 
-内部网络使用 `Metadata` gRPC 服务。目录管理、描述、固定读取和事务均有独立方法与结构化消息，不再区分 CSPARK_METADATA 1/2 或保留通用文本入口。`DescribeCatalog` / `DescribeTable` 返回完整描述；C++ 的基础描述 helper 只提取相应基础信息，扩展描述 helper 保留布局和能力。`DescribeTableVersion` 按明确元信息 URI 返回已登记表版本的完整描述，拒绝空 URI 和其他表的版本；不追随当前表头，不建立 pin 或扫描 manifest。`DescribeLayout` 按明确元信息 URI 读取布局。CLI 的 metadata-rpc 只解析本地命令，再调用这些类型化方法。文件式 metadata-resume/metadata-abort/metadata-reclaim 已退役，不读取或删除历史作业记录；服务端事务和持久化编码不随之退出，恢复边界见[Iceberg 指南](../guides/tables/iceberg.md#持久化原子提交与恢复)。
+内部网络使用 `Metadata` gRPC 服务。目录管理、描述、固定读取和事务均有独立方法与结构化消息，不再区分 CSPARK_METADATA 1/2 或保留通用文本入口。`DescribeCatalog` / `DescribeTable` 返回完整描述；C++ 的基础描述 helper 只提取相应基础信息，扩展描述 helper 保留布局和能力。`DescribeTableVersion` 按明确元信息 URI 返回已登记表版本的完整描述，拒绝空 URI 和其他表的版本；不追随当前表头，不建立 pin 或扫描 manifest。`DescribeLayout` 按明确元信息 URI 读取布局。CLI 的 metadata-rpc 只解析本地命令，再调用这些类型化方法。文件式 metadata-resume/metadata-abort/metadata-reclaim 已退役，不读取或删除历史作业记录；服务端事务和持久化编码不随之退出，恢复边界见[Iceberg 指南](../guides/tables/internal.md#持久化原子提交与恢复)。
 
 按版本类型推导要求客户端与元信息服务配套更新；描述接口不开始只读事务。
 
 名称、集合数量、Schema 和布局仍校验。描述不读取 manifests 或数据文件，不建立读取 pin。领域错误通过 gRPC 状态传递，客户端保留原 MetadataErrorCode；PermissionDenied 仍不代表已经实现认证。
 
-`RecordWriteAttempt` 供 Master 的内表写入入口调用。派发登记携带原写请求、规范 URI 和 Worker 注册身份。只有调度器明确收到上一 Worker 未接纳时才可按原身份改派。关闭确认必须匹配登记，并记录大小与摘要。Seal 在同一事务中固定胜者并登记已关闭的落选文件，迟到关闭确认按持久裁决处理。分区表以整个 Attempt 的规范命名空间登记，完整关闭清单在单个事务中确认。Seal 校验文件组与确认清单一致。见[写入交接与恢复](../guides/tables/iceberg.md#pg-写入的持久交接与恢复)。
+`RecordWriteAttempt` 供 Master 的内表写入入口调用。派发登记携带原写请求、规范 URI 和 Worker 注册身份。只有调度器明确收到上一 Worker 未接纳时才可按原身份改派。关闭确认必须匹配登记，并记录大小与摘要。Seal 在同一事务中固定胜者并登记已关闭的落选文件，迟到关闭确认按持久裁决处理。分区表以整个 Attempt 的规范命名空间登记，完整关闭清单在单个事务中确认。Seal 校验文件组与确认清单一致。见[写入交接与恢复](../guides/tables/internal.md#pg-写入的持久交接与恢复)。
 
 受管 HDFS 上传通过 `RegisterAttemptUploads` 登记已派发 Attempt 的根 URI、Worker 注册身份和逐文件字节指纹。分区上传可登记多个连续编号的文件，未分区原生上传只能登记与根 URI 相同的单个文件。分布式部署时，Master 配置的元信息 RPC 地址需要对 Worker 可达。原生 CREATE 成功后，Worker 先调用 `BindAttemptUploadInode` 再发送数据。单文件关闭回执在同一事务中核对 inode 绑定和原登记指纹，并将候选交给既有胜负处理。未知关闭的落选候选进入持久核验流程。
 
@@ -28,13 +28,13 @@ Master 可通过 `--managed-iceberg-scan master --extensions <扩展目录>` 为
 
 `PreviewExpiration(MetadataExpirationRequest)` 返回当前 metadata URI 和拟过期 snapshot ID，不建立 pin、不提交。`ExpireSnapshots` 接收表、operation、expected_metadata、older_than_ms、retain_last、retain_metadata；服务持久登记后返回，不等待清理。`MaintenanceStatus` 按表及原 operation 查询 state/metadata/error。请求身份和基准不可更换，快照选择及 CAS 使用固定原生 Iceberg；客户端与服务生成协议需配套更新。
 
-维护状态和恢复、旧版本准入与提交回执边界统一见[元信息设计](../design/metadata.md#内表快照过期与文件-gc)，命令见[Iceberg 指南](../guides/tables/iceberg.md#内表快照过期与持久-gc)。这些接口只针对受管内部表，不授予外部连接器删除权。
+维护状态和恢复、旧版本准入与提交回执边界统一见[元信息设计](../design/managed-tables.md#内表快照过期与文件-gc)，命令见[Iceberg 指南](../guides/tables/internal.md#内表快照过期与持久-gc)。这些接口只针对受管内部表，不授予外部连接器删除权。
 
 ## 内表删除接口
 
 DropTable 接收表、operation、expected_table_id、expected_metadata 和显式 retain/purge；返回 operation、旧 table_id、metadata、mode、state、error。DropTableStatus 只按原 operation 查询，不经当前同名表。原生非 purge 删表、名称解除、删除锚点与管理回执在同一 SQLite 事务提交；文件清理独立恢复。接口仅对受管内表开放。
 
-BeginReadTransaction 请求新增 expected_table_id；生产执行从固定来源传递，管理 helper 未显式提供时先查询当前描述。新服务拒绝缺少预期身份的原始获取请求，客户端与服务需配套升级。读取私有身份按 transaction ID 保存，旧获取重放/结束不依赖活动表头；原日志缺少身份且无法唯一回填时保守阻止删除。详细恢复合同见[内表删除](../design/metadata.md#内表删除与同名重建)，命令见[内表指南](../guides/tables/iceberg.md#内表删除与文件保留)。
+BeginReadTransaction 请求新增 expected_table_id；生产执行从固定来源传递，管理 helper 未显式提供时先查询当前描述。新服务拒绝缺少预期身份的原始获取请求，客户端与服务需配套升级。读取私有身份按 transaction ID 保存，旧获取重放/结束不依赖活动表头；原日志缺少身份且无法唯一回填时保守阻止删除。详细恢复合同见[内表删除](../design/managed-tables.md#内表删除与同名重建)，命令见[内表指南](../guides/tables/internal.md#内表删除与文件保留)。
 
 ## 描述与能力
 
@@ -42,7 +42,7 @@ Catalog 描述在旧信息之外增加 `kind` 和操作能力名称。内部提�
 
 表描述包含旧表描述、来源身份（原生 Iceberg table UUID，与目录 table ID 分开）、不可变定义版本（元信息 URI）、默认规格 ID、全部历史 PartitionSpec，以及每个字段的 source_id、field_id、name 和 canonical transform（如 `bucket[32]`）。Schema 和布局从同一元信息文件读取，不在目录数据库重复保存。表能力仅声明 table.describe / layout.describe；不据元信息描述推断可执行扫描或写入。当前 Catalog 能力列举既有目录操作，empty、unpartitioned-v2 等后缀表达约束；现有管理的其他拒绝条件仍生效。
 
-未知变换字符串可以保真描述，不由协议解释或转成计算哈希。公开描述支持 BIGINT、INTEGER、BOOLEAN、VARCHAR、DATE、DECIMAL（精度不超过 38），其他类型明确返回 Unsupported。受管固定读取接受无分区或单列 BIGINT identity 规格的 v2 Parquet 文件，拒绝 delete files。标准内表 PG 写入及持久恢复入口见[Iceberg 指南](../guides/tables/iceberg.md#pg-写入的持久交接与恢复)，不改变外部 provider 的只读边界。
+未知变换字符串可以保真描述，不由协议解释或转成计算哈希。公开描述支持 BIGINT、INTEGER、BOOLEAN、VARCHAR、DATE、DECIMAL（精度不超过 38）、TIMESTAMP、TIMESTAMPTZ、BLOB、FLOAT、DOUBLE、TIME、UUID，其他类型明确返回 Unsupported。受管固定读取接受无分区或这些类型的单列 identity 规格的 v2 Parquet 文件，拒绝 delete files。标准内表 PG 写入及持久恢复入口见[Iceberg 指南](../guides/tables/internal.md#pg-写入的持久交接与恢复)，不改变外部 provider 的只读边界。
 
 CLI：
 
@@ -84,7 +84,7 @@ COW UPDATE 使用同一文件替换协议，另带 `cow_update` 和每个选中�
 
 ## 内表 Schema 更新接口
 
-`AddNullableColumn(MetadataAddColumnRequest) → MetadataRead`、`SchemaChangeStatus(...) → Ack`、`AbortSchemaChange(...) → Ack` 共享不可变请求：table、operation、expected_table_id、expected_metadata、expected_schema_id、column_name、column_type。受管 Catalog 声明 `table.schema.add-nullable.unpartitioned-v2`。列固定 optional，原生分配 ID，无默认值。相同 operation 参数变化返回 Conflict；成功重放返回原结果，状态/放弃不创建新操作。范围及 CLI 见[新增列指南](../guides/tables/iceberg.md#新增顶层可空列)，恢复及保护根见[设计](../design/metadata.md#内表新增可空列)。
+`AddNullableColumn(MetadataAddColumnRequest) → MetadataRead`、`SchemaChangeStatus(...) → Ack`、`AbortSchemaChange(...) → Ack` 共享不可变请求：table、operation、expected_table_id、expected_metadata、expected_schema_id、column_name、column_type。受管 Catalog 声明 `table.schema.add-nullable.unpartitioned-v2`。列固定 optional，原生分配 ID，无默认值。相同 operation 参数变化返回 Conflict；成功重放返回原结果，状态/放弃不创建新操作。范围及 CLI 见[新增列指南](../guides/tables/internal.md#新增顶层可空列)，恢复及保护根见[设计](../design/managed-tables.md#内表新增可空列)。
 
 ## SQL Schema 控制与客户端投影
 
@@ -92,7 +92,7 @@ Metadata/Cluster `SchemaControl` 使用同一有界 protobuf 请求，action 仅
 同一控制协议的 `drop_table` 请求使用 `drop` 回执。prepare 保存固定表 ID、表头、来源及映射身份，commit 复用既有 DropTable 发布，recover 原子判定已提交或终止，ack 只结束 PG 同步工作。普通管理接口不能提交已由 SQL 保留的 operation。DROP 回复及恢复不读取旧表文件，与 ADD COLUMN 共用未确认请求预算。
 
 
-`ice_schema_clients` 与已有 intent 原子登记，只保存不可变请求和派生恢复信封、应用确认。recover 不重执行未提交 SQL：未发布操作串行 abort，已发布操作返回原结果。list 仅返回该 origin 未确认记录，ack 仅允许原生终态；确认投影流程不改变业务提交结果。PG 映射 UUID 和本地回执由 PG 控制目录持久保存，实际行为及边界见[SQL 设计](../design/metadata.md#sql-新增可空列与-pg-映射恢复)。
+`ice_schema_clients` 与已有 intent 原子登记，只保存不可变请求和派生恢复信封、应用确认。recover 不重执行未提交 SQL：未发布操作串行 abort，已发布操作返回原结果。list 仅返回该 origin 未确认记录，ack 仅允许原生终态；确认投影流程不改变业务提交结果。PG 映射 UUID 和本地回执由 PG 控制目录持久保存，实际行为及边界见[SQL 设计](../design/managed-tables.md#sql-新增可空列与-pg-映射恢复)。
 
 SQL CREATE 的 `create` 字段携带 PG namespace/owner 恢复身份与规范列定义。prepare 持久登记原生建表 intent，commit 复用同一目录发布与回执，recover 串行确认并终止未发布操作或返回原建表结果。配置的目标 namespace 必须已存在。
 

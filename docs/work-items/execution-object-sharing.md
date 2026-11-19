@@ -31,7 +31,7 @@ Q40/Q15/Q67单轮trace定位到master的Stage编码后收尾与同步描述：Q6
 
 读取 `EnsureRequirements.ensureDistributionAndOrdering` 及 `EnsureRequirementsSuite` 的 PartitioningCollection、多输入键重排反例，`DAGSchedulerSuite` 的 trivial shuffle with fetch failure：选中输入缺失后补算上游缺失分区，再完成剩余结果，不能由编译器自行另选输出。当前重构只改变编译记录/接口，恢复与取消仍归现有运行模块；未重新审计完整 AQE、广播、推测执行及取消机制，不声称已迁移这些实现。
 
-固定 DuckDB v2.0.0 归档 SHA256 为 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`。实际读取 `physical_plan/plan_get.cpp::PhysicalPlanGenerator::CreatePlan`、`operator/set/physical_cte.cpp` 的 consumer 身份/独立读取与注销，以及 `projection_pullup_projection_map.test`、`annotated_and_auto_materialized.test` 的绑定、重复槽及 CTE 场景。节点内原生计算、CTE 状态、列绑定与可变树复制隔离保留；cspark 只选择跨 Task 的计算边界和分区绑定，不复制 DuckDB pipeline、共享交换或 spill 算法。另核对同一归档 `bound_window_expression.cpp::PartitionsAreEquivalent/GetSharedOrders` 及 `materialized_cte_sibling_column_pruning.test`；共享读取与窗口候选的提取保留原生键比较、词法绑定与 occurrence 规则。未执行上游测试。内部结构和接口的唯一合同见[物理计划设计](../design/physical-plan.md#执行编译的内部边界)。
+固定 DuckDB v2.0.0 归档 SHA256 为 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`。实际读取 `physical_plan/plan_get.cpp::PhysicalPlanGenerator::CreatePlan`、`operator/set/physical_cte.cpp` 的 consumer 身份/独立读取与注销，以及 `projection_pullup_projection_map.test`、`annotated_and_auto_materialized.test` 的绑定、重复槽及 CTE 场景。节点内原生计算、CTE 状态、列绑定与可变树复制隔离保留；cspark 只选择跨 Task 的计算边界和分区绑定，不复制 DuckDB pipeline、共享交换或 spill 算法。另核对同一归档 `bound_window_expression.cpp::PartitionsAreEquivalent/GetSharedOrders` 及 `materialized_cte_sibling_column_pruning.test`；共享读取与窗口候选的提取保留原生键比较、词法绑定与 occurrence 规则。未执行上游测试。内部结构和接口的唯一合同见[物理计划设计](../design/planning/compilation.md#执行编译的内部边界)。
 
 ## 验证要求
 
@@ -114,7 +114,7 @@ Q66 框架开销修正：后续多输出校验在逐 Task 路径重新解码 Reg
 
 本批范围仅为 `typed_execution.cpp` 的私有校验表示：原路径将展开图复制到持久证据，再对两份图分别重绑输出引用；现改为临时展开图保存 Stage 范围，输出引用只重绑一次，完整校验成功后将新产物移入持久证据。原计划快照、逐 Task 合同、完整域检查、Shuffle 声明校验、上游修订失效、共享旧证据与外部原始值入口均保留。类型语义迁移及区域叶编译不属于本批，父问题仍有剩余范围。
 
-采用固定 DuckDB v2.0.0 `ClientContext::CreatePreparedStatementInternal` 的拥有者移交方式（规划完成后 move 逻辑树），以及 `LogicalOperator::Copy` 与 `test_plan_serialization.cpp` 所体现的独立可变树约束；不改变 DuckDB 内核复制、绑定或执行机制，未运行上游测试。此前完整区域校验规则仍由 [PhysicalPlan 合同](../design/physical-plan.md#窄依赖与-mapreduce-执行区域)维护。
+采用固定 DuckDB v2.0.0 `ClientContext::CreatePreparedStatementInternal` 的拥有者移交方式（规划完成后 move 逻辑树），以及 `LogicalOperator::Copy` 与 `test_plan_serialization.cpp` 所体现的独立可变树约束；不改变 DuckDB 内核复制、绑定或执行机制，未运行上游测试。此前完整区域校验规则仍由 [PhysicalPlan 合同](../design/planning/compilation.md#窄依赖与-mapreduce-执行区域)维护。
 
 新增检查沿真实多输出区域与快照入口，核对未改变生产者复用、非零输出端口、公共展开不修改调用者、非法端口拒绝、失败不发布部分证据及旧证据继续有效。独立 agent 在固定完整源码快照和独立上下文审查，未发现可操作问题；不等于全仓正确。
 

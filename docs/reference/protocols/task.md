@@ -87,7 +87,7 @@ Task 80 携带 COW UPDATE 的匹配行数合同。Task 81 为未分区 HDFS 内�
 
 `RemoteTask.broadcasts`（protobuf 字段 9）携带完整 BroadcastObject：逻辑 id、不可变 version、消费 port、Schema 和有序块引用（input、生产 TaskIdentity/incarnation、输出 port/partition）。对象内容、大小和摘要的版本证明独立于 RemoteFile 位置；更换生产 Attempt 必须更换 version，重路由输入索引或更换同内容地址不改变 version。对象覆盖必须与整个消费端口的非空输入及 Schema 一致，空域仍携带 Schema，重复出现不得省略。所有缓存资格都须被对象覆盖；仍保留 Remote7/8 历史解码及低层独立块测试适配；当前 master 派发完整对象，当前 Worker 拒绝缺少对象的逐块广播接纳，以免绕过对象退役。
 
-文本 Remote9 在 Remote8 空 `native_write` 槽后增加 `broadcast_objects`，纳入同 Attempt 规范内容；本地 snapshot、文本和 protobuf 均保留对象。注册 Worker 当前要求 Remote9；独立客户端对对象请求检查 Remote9 能力，旧端不能静默忽略对象合同。无广播对象的文本仍可用其既有最低版本。对象身份与驻留/退役的职责由[通用 Broadcast](../../design/distributed-execution.md#通用-broadcast-对象共享与生命周期)维护。
+文本 Remote9 在 Remote8 空 `native_write` 槽后增加 `broadcast_objects`，纳入同 Attempt 规范内容；本地 snapshot、文本和 protobuf 均保留对象。注册 Worker 当前要求 Remote9；独立客户端对对象请求检查 Remote9 能力，旧端不能静默忽略对象合同。无广播对象的文本仍可用其既有最低版本。对象身份与驻留/退役的职责由[通用 Broadcast](../../design/execution/shuffle.md#通用-broadcast-对象共享与生命周期)维护。
 
 ## 身份与发布
 
@@ -97,7 +97,7 @@ Worker 接纳后的行为与本地成功条件见[执行功能契约](../../desi
 
 `query/stage/task/attempt` 标识执行，Worker incarnation 和注册关系区分进程实例。相同 Attempt 和规范描述重发幂等；不同描述不能复用身份。只有关闭完整文件并生成成功清单后才报告成功，调度器验收并选择一个完整 Attempt；失败/迟到输出不参与结果。
 
-`RemoteTask.log_context`（protobuf 字段 8，类型 AttemptLogContext）仅携带可选的 request_id、stage_round、master_session。它不进入 TaskSpec 或 Remote8 规范文本，不增加 Task/Remote 版本，不作为重复接纳内容、Stage 状态、恢复或校验依据；非法诊断文本丢弃，缺失上下文不拒绝合法计算。同 Attempt 首次接纳后诊断值固定，重放只补足原执行确认，不能覆盖已有日志上下文。旧 Remote8 文本工具往返会丢弃这些诊断值，不据此声称新的 Stage 执行协议或混合版本滚动兼容。身份含义及日志传递见[运行日志身份作用域](../../design/master.md#身份作用域与显式传递)。
+`RemoteTask.log_context`（protobuf 字段 8，类型 AttemptLogContext）仅携带可选的 request_id、stage_round、master_session。它不进入 TaskSpec 或 Remote8 规范文本，不增加 Task/Remote 版本，不作为重复接纳内容、Stage 状态、恢复或校验依据；非法诊断文本丢弃，缺失上下文不拒绝合法计算。同 Attempt 首次接纳后诊断值固定，重放只补足原执行确认，不能覆盖已有日志上下文。旧 Remote8 文本工具往返会丢弃这些诊断值，不据此声称新的 Stage 执行协议或混合版本滚动兼容。身份含义及日志传递见[运行日志身份作用域](../runtime-observability.md#身份作用域与显式传递)。
 
 数据端口、目标 Schema、分区编号、文件大小及摘要按相应格式校验。输出清单不授权表提交；表适配收到选中候选并确认原生提交后，才能报告写入成功。
 
@@ -135,7 +135,7 @@ Count 为单来源 RowLocal，Prefix 为单来源 Single，Apply 为唯一数据
 
 Worker 对真实原生树检查固定 COUNT(*)、任务身份回调、SUM 的参数/帧、跳过量算术公式、metadata 的本 Task 等值选择和原生无界 Limit。Apply 必须只返回原数据字段，有序消费必须显式按全部计算类型排序，不能比较 BLOB 运输信封。任务编号来自现有 TaskIdentity 的 task_id，经连接局部上下文提供；缺少上下文时报错，不默认为零。未携带新能力的原生树不得使用该内部函数。
 
-执行计划必须证明计数和截断读取相同已物化分区、计数及广播完整无重复、有序前缀与 Range 桶顺序一致。Offset 阶段不能嵌入格式26的 region，不能更换原生计算变体；数据与计数输入不接受部分文件范围。机制职责与保守边界见[物理设计](../../design/physical-plan.md#offset-only-的分区计数前缀)。
+执行计划必须证明计数和截断读取相同已物化分区、计数及广播完整无重复、有序前缀与 Range 桶顺序一致。Offset 阶段不能嵌入格式26的 region，不能更换原生计算变体；数据与计数输入不接受部分文件范围。机制职责与保守边界见[物理设计](../../design/planning/operators.md#offset-only-的分区计数前缀)。
 
 ## Task 外壳兼容
 
@@ -254,7 +254,7 @@ Stage 仍核对相同桶数、键类型和完整生产者覆盖，不凭载荷�
 
 当前[Task codec](../../../src/protocol/task.cpp)按字段顺序解析，不能忽略未知字段。类型化 Task 在前缀、执行身份和 operation 后编码表输出信息（若有）、output_directory、原生 native_fragment、input_ports、output_ports 和 inputs。输入为本地 input/path/bytes、object/URI 或 empty；object URI 可为 S3/HDFS 或显式共享本地 file:///（[部署契约](../scan-planning.md#显式共享本地文件)），共享本地不携带网络源；原生版本保留 range 标志以及 table_output 0/1、可选 `table_port`/table_schema 的字段顺序。
 
-Result 前缀和相同执行身份后是 operation、可选 table_output 标志、`status succeeded` 与 outputs。v1 每项为 partition/path/rows/bytes；v2/v3 在 partition 前增加 port，v3 要求 LocalPlan 操作且 table_output=1。v4 的每项输出另带 URI 和 SHA-256。表写入的 v4 回执在 status 前保存 table_output=1。未携带该标志的 v4 回执按普通输出解码，随后仍须通过 Task 输出意图和布局校验。原生片段输出的 SHA-256 随最终 Parquet 字节写出计算，成功关闭后通过 Worker 本地回执交给发布；摘要覆盖 footer，写失败/取消不发布。每文件采用 DuckDB 的 CONCURRENT_SEQUENTIAL 队列，按逻辑偏移顺序更新摘要，保留实际定位写入的并发；全部写入关闭成功后才采用回执。容器的每个独立 Parquet 段在 Writer 关闭时产生回执，发布核对回执、段长及容器最终大小，不再复制已完成 payload；旧原生写入和 S3 新任务发布回调已删除，历史发布副本只保留回执协调与释放。普通输出元数据RPC读取绑定成功Attempt的摘要并检查逻辑块大小（文件或受管句柄），不重新扫描内容；分段元数据仍按对应区间实际核对。磁盘下载在接收并写入临时文件时增量校验选中摘要，避免完成后再完整读一遍本地副本；损坏回退和结果保留的内容校验保持。开启受管输出时，清单path仍是稳定逻辑位置，不保证存在桶文件；Worker本地receipt携带不可变字节句柄并核验size/摘要，原子artifact发布后才报告成功。具体驻留和封存语义见[Shuffle块存储](../../design/distributed-execution.md#shuffle-block-storage)，不增加Task/Result线协议字段。普通成功清单本身不包含 SHA-256；摘要由输出元数据/选中回执和发布契约绑定，不能仅凭清单字节大小认定内容相同。清单需要结合 Task 完整布局验收，不能从 Result 解码成功推断已选中或已提交。
+Result 前缀和相同执行身份后是 operation、可选 table_output 标志、`status succeeded` 与 outputs。v1 每项为 partition/path/rows/bytes；v2/v3 在 partition 前增加 port，v3 要求 LocalPlan 操作且 table_output=1。v4 的每项输出另带 URI 和 SHA-256。表写入的 v4 回执在 status 前保存 table_output=1。未携带该标志的 v4 回执按普通输出解码，随后仍须通过 Task 输出意图和布局校验。原生片段输出的 SHA-256 随最终 Parquet 字节写出计算，成功关闭后通过 Worker 本地回执交给发布；摘要覆盖 footer，写失败/取消不发布。每文件采用 DuckDB 的 CONCURRENT_SEQUENTIAL 队列，按逻辑偏移顺序更新摘要，保留实际定位写入的并发；全部写入关闭成功后才采用回执。容器的每个独立 Parquet 段在 Writer 关闭时产生回执，发布核对回执、段长及容器最终大小，不再复制已完成 payload；旧原生写入和 S3 新任务发布回调已删除，历史发布副本只保留回执协调与释放。普通输出元数据RPC读取绑定成功Attempt的摘要并检查逻辑块大小（文件或受管句柄），不重新扫描内容；分段元数据仍按对应区间实际核对。磁盘下载在接收并写入临时文件时增量校验选中摘要，避免完成后再完整读一遍本地副本；损坏回退和结果保留的内容校验保持。开启受管输出时，清单path仍是稳定逻辑位置，不保证存在桶文件；Worker本地receipt携带不可变字节句柄并核验size/摘要，原子artifact发布后才报告成功。具体驻留和封存语义见[Shuffle块存储](../../design/execution/shuffle.md#shuffle-block-storage)，不增加Task/Result线协议字段。普通成功清单本身不包含 SHA-256；摘要由输出元数据/选中回执和发布契约绑定，不能仅凭清单字节大小认定内容相同。清单需要结合 Task 完整布局验收，不能从 Result 解码成功推断已选中或已提交。
 
 写出摘要依据 Spark 4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `DiskBlockObjectWriter::initialize/commitAndGet`、`BypassMergeSortShuffleWriter::write` 及 `BypassMergeSortShuffleWriterSuite` 的 checksum 文件对照测试：随最终字节更新、关闭/提交成功才采用，部分写失败不发布。保留本项目 SHA256、Attempt/布局绑定及下游摘要失败回退，不采用 Spark 默认 ADLER32，也不将其诊断用途等同于本项目全部输入校验。DuckDB 依据固定 2.0.0 源码的 `ParquetWriter::Finalize`、`AsyncFileWriter::Close` 和 `ManagedAsyncWriteStreamQueue`：等待全部写出（含 footer）成功，以现有 CONCURRENT_SEQUENTIAL 模式保持摘要接纳顺序和后端写并发，等待时响应取消/失败；文件系统按实例注册一次，路径登记按 Writer 释放。上游测试仅阅读，未执行；未迁移 Spark spill/加密或 push-based Shuffle 机制。
 
@@ -303,7 +303,7 @@ HashJoin 或聚合分区证明。保留显式状态 codec 位供完整域中的�
 
 格式 6 要求 Task v12；Worker 广告最大能力 14，Registry 保留 5..13 准入，Remote 仍为 7。
 派发时按片段要求核对能力，旧 Worker 11 不会收到组合任务；旧格式 1..5 与 Task 6..11 编码不变。
-来源固定、有效 Attempt 选择、输出发布和恢复权威均不改变。见[查询组合记录](../../work-items/native-query-composition.md)。
+来源固定、有效 Attempt 选择、输出发布和恢复权威均不改变。见[查询组合语义](../sql-semantics.md#查询组合的身份与求值边界)。
 
 
 ### Task v13 分布式 DISTINCT
@@ -337,7 +337,7 @@ Worker 从真实 LogicalWindow、窗口分区表达式及来源绑定重新核�
 
 格式 8 要求 Task14，旧 Worker13 在派发前拒绝；Remote 仍为7，旧窗口之外的编码和 scope 不变。
 局部排序/窗口缓冲/聚合计算仍归固定 DuckDB，不增加调度、Attempt 或恢复权威。
-见[窗口实施记录](../../work-items/native-window.md)。
+见[窗口语义](../sql-semantics.md#窗口帧取值与绑定依据)。
 
 
 ### Task v15 原生窗口帧与分数排名
@@ -348,7 +348,7 @@ Worker 从真实 LogicalWindow、窗口分区表达式及来源绑定重新核�
 无排序默认完整 RANGE 仍可使用旧能力；旧排名在无 EXCLUDE 时帧独立，也保留旧能力。不能仅凭前端版本决定 Worker 最低版本。
 格式 9 仍只允许 Single 或 HashWindow，状态/组合及 Top-N 限制沿格式 8。
 Task14 Worker 在派发前拒绝该片段，Task15 不改变 Remote7 或 Attempt/输出恢复权威。
-帧边界、排除和函数由固定 DuckDB 执行，完整分区需求保持，见[实施记录](../../work-items/native-window-frames.md)。
+帧边界、排除和函数由固定 DuckDB 执行，完整分区需求保持，见[窗口帧语义](../sql-semantics.md#窗口帧取值与绑定依据)。
 
 
 ### Task v16 完整域任意条件 Join
@@ -385,7 +385,7 @@ SET与COMPOSITION必须为1，其余位从实际图推导，WINDOW_FRAMES依赖W
 
 最低Task版本同时覆盖计算图与对象输入，故集合图含URI仍为Task18，不能降为Task17。
 Remote仍7；输出、Attempt与恢复权威不变。原生逻辑集合的ALL次数与NULL等价由固定DuckDB执行。
-见[集合记录](../../work-items/native-set-operations.md)。
+见[集合语义依据](../sql-semantics.md#集合次数与分组集合的源码依据)。
 
 
 ### Task v19 窗口取值与 FILTER
@@ -399,7 +399,7 @@ VALUES与WINDOW必须为1，其他位反映实际图；实际LAG/LEAD、FIRST/LA
 
 旧Worker18在Submit前拒绝。Task19同时保留对象输入、帧、组合等已有能力，不降为Task17。
 Worker恢复重验真实图标志和分区域；Remote7及Attempt/输出选择、取消和重算权威保持。
-详见[原生窗口](../../work-items/native-window.md#窗口取值与-filter)。
+详见[窗口取值语义](../sql-semantics.md#窗口帧取值与绑定依据)。
 
 
 ### Task v20 有类型 RANGE 偏移
@@ -414,7 +414,7 @@ Worker重验单个ORDER键、实际字段身份/原生加减、offset类型与�
 可用SQL origin/cast作为旁证，不将缺失的SQL导出信息判为无效执行图。
 零偏移和typed NULL优化仍按固定内核合同保留。旧Worker19在派发前拒绝，
 对象URI与其他图能力同时保留，Remote7和Attempt/选中输出权威保持。
-详见[有类型RANGE](../../work-items/native-window-frames.md#有类型range偏移)。
+详见[有类型RANGE](../sql-semantics.md#窗口帧取值与绑定依据)。
 
 ### Task v21 原生 VALUES 图
 
@@ -537,7 +537,7 @@ build为Broadcast，每个消费者读取完整已选生产块集合。来源Sch
 
 旧倾斜 Join 的 Task v27、图格式18和 scope9 已退役，接收端拒绝 Task v27、图格式18及 scope9，不提供旧 skew 计划执行兼容。scope9 的 protobuf 编号及名称保留为 reserved；后续 RangeRoute(10)、RangeSort(11)、PartitionedNestedLoopJoin(12) 等编号不重排。执行计划读取种类 5..8 同样废弃且不得复用。
 
-普通 BroadcastJoin(8)、Task v26 / 图格式17及现行广播读取、缓存不受影响。当前 AQE 的物理候选使用新合同，见[物理读取修订](../../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)。
+普通 BroadcastJoin(8)、Task v26 / 图格式17及现行广播读取、缓存不受影响。当前 AQE 的物理候选使用新合同，见[物理读取修订](../../design/planning/adaptive.md#单输入-shuffle-coalesce-的物理读取修订)。
 
 ### Task v29 分区非等值 Inner Join
 
@@ -557,7 +557,7 @@ Task 最低能力为 29，格式 20 不能降为 Task 28 或伪装其他 scope�
 
 格式22以 scope13（MapPipeline）声明一个逐分区 probe 和多个完整广播 build；`native_map` / `native_build` 保存角色，Protobuf 的 partitioning 字段4、5传递相同值。角色必须互斥、无重复且完整覆盖全部来源。Worker 恢复实际原生树后逐层验证普通等值广播 Join 的合法 build 侧、唯一 probe 来源及每个 build 叶子；允许末端已拆分的 partial aggregate，不把完整聚合放宽成逐分区求值。聚合状态仍由既有 state_codec 及实际原生树一致性检查约束。Task31 是最低派发能力；旧 Worker 不接收这类计算。
 
-ExecutionPlan15 在 Stage 内保存去重的原生计算变体，每个 Task 选择一个变体，所有变体输出 Schema 相同。Union 拼接 Task 编号与父逻辑分区身份分别保存；Hash 来源证明按父分区身份核对，不能以拼接后的 Task 编号推断原桶。各分支的 read_group 分别进行完整覆盖和唯一桶归属验证，不能混合不同父数据域。变体只在派发前解析为既有 TaskSpec，不增加 Worker 运行时执行分支或第二套 Attempt 权威。历史编码仍按各自格式读取；当前运行验证范围见[执行区域](../../design/physical-plan.md#窄依赖与-mapreduce-执行区域)。
+ExecutionPlan15 在 Stage 内保存去重的原生计算变体，每个 Task 选择一个变体，所有变体输出 Schema 相同。Union 拼接 Task 编号与父逻辑分区身份分别保存；Hash 来源证明按父分区身份核对，不能以拼接后的 Task 编号推断原桶。各分支的 read_group 分别进行完整覆盖和唯一桶归属验证，不能混合不同父数据域。变体只在派发前解析为既有 TaskSpec，不增加 Worker 运行时执行分支或第二套 Attempt 权威。历史编码仍按各自格式读取；当前运行验证范围见[执行区域](../../design/planning/compilation.md#窄依赖与-mapreduce-执行区域)。
 
 ## 格式23：多输入 UNION ALL 与 Task32
 
@@ -698,13 +698,13 @@ Remote10 的 BroadcastObject 增加 `empty_blocks`（protobuf 字段6）：仅�
 
 Task58/59 保留 Task57 引入的 `sparse_shuffle` 与 `computation_task_protocol` 外层字段；最低版本取实际计算能力和空块能力的最大值，不能用 Task57 包装更高计算后向旧 Worker 广告。旧 Task57 与计算6–56 的保存格式保持原样。Stage 图另证 Count/Apply 同一物化、摘要完整覆盖及 Range 排序来源，禁止排名阶段融合、变体、部分文件范围读取与表输出。
 
-排名窗口与整分区聚合窗口的分解、保留路径、上游依据见[全局窗口合同](../../work-items/native-global-window.md)。
+排名窗口与整分区聚合窗口的分解、保留路径、上游依据见[全局窗口合同](../../design/planning/windows.md)。
 
 ## Task60：原生聚合状态窗口
 
 格式49 显式准入内部 `combine_aggr(AGGREGATE_STATE)` Window，状态列仍沿现有 native I/O 边界传输。只允许唯一原生输入的 Single 或完整 HashWindow 域，禁止与 Join、生成器、子查询、排名、TopN、Range 路由等能力混合。Worker 按精确状态类型重新绑定原生 combine_aggr，核对直接参数、回调与 bind data；实际树必须含该能力，旧格式不能借用它。一般 Window 的公开函数准入及完整分区域证明不变。
 
-Task60 同样保留 sparse_shuffle/computation_task_protocol 包装；包含格式49 叶子的不可变 region 取子计算最高版本60，不能降级为旧 Task。该能力要求 Worker Task60；现行 inventory 与 Registry 上限为80，Remote 协议仍为10。分布式扫描及验证范围见[全局窗口工作项](../../work-items/native-global-window.md)。
+Task60 同样保留 sparse_shuffle/computation_task_protocol 包装；包含格式49 叶子的不可变 region 取子计算最高版本60，不能降级为旧 Task。该能力要求 Worker Task60；现行 inventory 与 Registry 上限为80，Remote 协议仍为10。分布式扫描及验证范围见[全局窗口合同](../../design/planning/windows.md)。
 
 
 ## Task63：采样 Range 边界
@@ -713,7 +713,7 @@ Task60 同样保留 sparse_shuffle/computation_task_protocol 包装；包含格�
 
 格式52叶子的原生计算载荷上限为2 MiB，文本十六进制按同一格式门禁解码，原生文本信封上限5 MiB；其他格式维持1 MiB载荷/3 MiB信封，整个Task仍受16 MiB上限约束，region保留自身既有预算。文本与Protobuf均拒绝超限或借旧格式携带大载荷。4096桶固定边界配方约1.25 MiB，此预算用于计算描述，不是样本数据额度。
 
-格式52不与Join/Window/子查询等通用能力混用；固定内部原生配方中的聚合、UNNEST、窗口由独立的完整树证明覆盖，不授予任意UNNEST执行能力。该计算最低要求 Worker Task63；能力低于63的 Worker 及把新计算降为Task62或旧格式33的包装均拒绝。文本以格式52明确算法，Protobuf另携带sampled字段并核对一致；稀疏Shuffle/执行region保留最高计算能力门禁。Remote10、Attempt、选中输出、取消和恢复权威不变。格式19/33/45继续按原极值/排序合同解释，不把旧载荷当作采样边界。机制和上游差异见[Range设计](../../design/physical-plan.md#364-顺序窗口与范围辅助)。
+格式52不与Join/Window/子查询等通用能力混用；固定内部原生配方中的聚合、UNNEST、窗口由独立的完整树证明覆盖，不授予任意UNNEST执行能力。该计算最低要求 Worker Task63；能力低于63的 Worker 及把新计算降为Task62或旧格式33的包装均拒绝。文本以格式52明确算法，Protobuf另携带sampled字段并核对一致；稀疏Shuffle/执行region保留最高计算能力门禁。Remote10、Attempt、选中输出、取消和恢复权威不变。格式19/33/45继续按原极值/排序合同解释，不把旧载荷当作采样边界。机制和上游差异见[Range设计](../../design/planning/operators.md#364-顺序窗口与范围辅助)。
 
 
 ## Task64：INNER/CROSS 分区配对
@@ -780,7 +780,7 @@ Worker重新推导路由键、直接输出来源和类型；缺映射、右侧�
 
 保存格式为 `CSPARK_TASK 75`、`result_port N`、`ordinary_task`，随后直接嵌入一份普通 Task，禁止递归包装；包含 Task76 计算时整体最低能力仍为76，不能以结果包装降级。不可变计算基底仍按原方式共享，身份、绑定、原生计算最低能力及16 MiB总预算继续校验；该意图要求 Worker Task75，Remote10不变。网络继续使用结构化 protobuf，不发送此文本信封。
 
-结果端口只表达用途，不携带存储 URI、凭据或选中 Attempt；Worker 依部署配置选择候选存储，Master 仍是唯一选择权威。HDFS 候选与独立结果租约交接见 [结果工作项](../../work-items/remote-query-results.md)。
+结果端口只表达用途，不携带存储 URI、凭据或选中 Attempt；Worker 依部署配置选择候选存储，Master 仍是唯一选择权威。HDFS 候选与独立结果租约交接见 [结果存储参考](../result-storage.md)。
 
 ## Task76：Inner/Cross 左侧完整复制
 
@@ -794,7 +794,7 @@ Worker 解码实际 LP 后重证 Inner/Cross 类型、两侧来源与精确端�
 
 `TableOutput.destination` 固定表的操作专属 data 目录，protobuf 字段3；普通结果不得携带该字段。Worker 使用 Stage/Task/Attempt 文件名独占写入并关闭后，`OutputFile.uri/sha256`（字段6/7）报告精确 URI 和完整文件摘要，其他输出字段继续报告行数/大小/端口。Master 验收 URI 必须精确匹配任务目标，拒绝其他 Attempt、未知摘要、混合意图和不完整输出，不下载表 payload。普通表输出 destination 为空只用于旧自有格式。
 
-保存 Task76 包装 `table_destination` 与一份最高 Task76 的普通表任务。以首字段区分 `table_destination` 包装与 `query` 开头的 Task76 计算任务，禁止嵌套、无表意图或空目标；Task75 结果包装与表输出互斥。Result v4 保存候选 URI/摘要，v2/v3 保留旧含义。ExecutionPlan v19 将目标纳入保存及快照身份；普通无目标计划保持 v18，不能用 v18 编码携带新目标。派发要求 Worker 至少 Task76，Remote10不变；部署仍要求同版本统一构建。表事务的状态与回收由 [Iceberg 写入合同](../../guides/tables/iceberg.md)拥有。
+保存 Task76 包装 `table_destination` 与一份最高 Task76 的普通表任务。以首字段区分 `table_destination` 包装与 `query` 开头的 Task76 计算任务，禁止嵌套、无表意图或空目标；Task75 结果包装与表输出互斥。Result v4 保存候选 URI/摘要，v2/v3 保留旧含义。ExecutionPlan v19 将目标纳入保存及快照身份；普通无目标计划保持 v18，不能用 v18 编码携带新目标。派发要求 Worker 至少 Task76，Remote10不变；部署仍要求同版本统一构建。表事务的状态与回收由 [Iceberg 写入合同](../../guides/tables/internal.md)拥有。
 
 ## Task77：固定 Iceberg Parquet 读取 Schema
 

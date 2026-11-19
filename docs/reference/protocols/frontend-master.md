@@ -41,7 +41,7 @@ PG C ABI 只通过块内输入传递有作用域语义的 alias，已删除无�
 
 frontend 每次 Bind 刷新固定读取上下文并导出当前 Portal 参数。master 授权并复核来源 Schema/快照，将查询块构造为 DuckDB QueryNode，再交 Binder/Optimizer 和自动 Stage 切分。来源权限、结果 Schema、取消、游标及 Attempt 权威不变。排序表达式已由 PG 解析，整数常量不重新解释为输出列序号。
 
-缓存签名核对块拓扑、Join kind、分组、排序方向/NULL 顺序、切片形状和结果 Schema；不比较当前参数数值，允许 NULL 参数模板重绑定。参数类型与规范值仍沿现有 PG 映射，见[公共类型参数记录](../../work-items/native-types-parameters.md)。
+缓存签名核对块拓扑、Join kind、分组、排序方向/NULL 顺序、切片形状和结果 Schema；不比较当前参数数值，允许 NULL 参数模板重绑定。参数类型与规范值仍沿现有 PG 映射，见[类型与参数参考](../frontend.md#类型字面值与-portal-参数)。
 
 外连接的 ON/WHERE 和 NULL 扩展继续交固定 DuckDB 2.0.0 Binder/Optimizer 处理。收敛入口时核对了固定源码归档中的 `src/optimizer/pushdown/pushdown_left_join.cpp`、`src/optimizer/empty_result_pullup.cpp` 与 `test/sql/join/left_outer/test_left_join_filter_pushdown.test`：不可满足的 LEFT 条件可将右侧替换为 NULL dummy，不能据此丢失保留侧输入。master 继续使用既有完整来源单 Task 兜底，外连接声明改从当前查询块读取；不重写 DuckDB 关系优化规则，也不改变 Attempt 或恢复权威。本轮仅完成源码核对和测试迁移，未编译或运行本项目及上游测试。上游实现见 [DuckDB 2.0.0 LEFT pushdown](https://github.com/duckdb/duckdb/blob/v2.0.0/src/optimizer/pushdown/pushdown_left_join.cpp)。
 
@@ -63,7 +63,7 @@ PG 内部缓存 `_4` 按 marker、wire、全部来源 binding、原 Query 保存
 
 该信封不开放递归 CTE、lateral/相关子查询、DISTINCT ON、INTERSECT/EXCEPT、窗口或新聚合形式。
 Worker 的组合图执行能力另由 Task v12 核验，见[任务协议](task.md#task-v12-完整域查询组合)及
-[实施记录](../../work-items/native-query-composition.md)。
+[查询组合语义](../sql-semantics.md#查询组合的身份与求值边界)。
 
 ### 原生窗口值信封
 
@@ -86,7 +86,7 @@ Worker 新能力另按真实图的格式9/Task15 核验，见[任务协议](task
 
 缓存保留窗口函数/规格/返回签名/边界种类，偏移当前值按 Portal 绑定，Describe 模板用零偏移保留形状。
 边界 NULL/负值在前端导出当前值时检查（22004/22013），位于 DuckDB 优化前；
-不承诺复现 PG planner 完全消去窗口后竞争错误的时机。范围见[窗口实施记录](../../work-items/native-window.md)。
+不承诺复现 PG planner 完全消去窗口后竞争错误的时机。范围见[窗口语义](../sql-semantics.md#窗口帧取值与绑定依据)。
 
 ### 原生 INTERSECT / EXCEPT 值信封
 
@@ -110,7 +110,7 @@ Native Query v13 / `CSPARK_NATIVE_COMPOSITION 5` 在每块windows之后、projec
 
 名字/元数由窄合同检查，DuckDB FunctionExpression/filter/distinct及Binder决定实际函数和类型。
 Worker既有BoundAggregate codec已保存这些字段，不新增Task能力；partial资格仍按真实绑定图检查。
-范围与差异见[聚合记录](../../work-items/native-aggregate-expressions.md)。
+范围与差异见[聚合参考](../aggregation.md#聚合描述与兼容映射依据)。
 
 ### 原生分组集合与 GROUPING
 
@@ -126,7 +126,7 @@ master构造DuckDB GROUPING_FUNCTION OperatorExpression，由Binder匹配组表�
 再CAST INTEGER；右侧参数最低位，不根据数据NULL猜位图。
 v14仅在分组集合或GROUPING存在时使用，可不含聚合描述，也可与既有集合/窗口/描述组合。
 Worker原生LogicalAggregate codec已有grouping_sets/grouping_functions，不新增Task版本。
-分布资格按实际优化图验证，非完整普通组或多集合保留完整域，见[分组集合记录](../../work-items/native-grouping-sets.md)。
+分布资格按实际优化图验证，可选策略与关闭后的保守路径见[优化器策略](../optimizer-framework.md#分布式-grouping-sets-与-in-表达式)。
 
 ### 原生窗口取值与 FILTER
 
@@ -150,7 +150,7 @@ master构造原生BIGINT COUNT、IS NOT NULL过滤及必要的具名struct_pack�
 
 不新增Task格式：实际图仍由已有COUNT/FILTER/原生scalar codec执行，窗口FILTER需要Task19；
 普通聚合按实际图沿既有最低能力。窗口DISTINCT仍未开放。
-实现与验证范围见[聚合记录](../../work-items/native-aggregate-expressions.md#count参数向量与regr_count)。
+实现与验证范围见[聚合兼容映射](../aggregation.md#聚合描述与兼容映射依据)。
 
 ### 原生有类型 RANGE 偏移
 
@@ -168,7 +168,7 @@ calendar窄复用既有有限months/days/micros、NULL、加减、取负、乘�
 由原生INTERVAL常量/算术计算，不增加公共INTERVAL行类型。PG无限INTERVAL明确拒绝。
 签名比较边界模式/类型/运算树，不比较当前字面值；Portal重新复制当前值。
 原calendar运算函数权限/缓存依赖保持，不下发PG in_range算法，不新增其内部函数权限模型。
-详见[有类型RANGE](../../work-items/native-window-frames.md#有类型range偏移)。
+详见[有类型RANGE](../sql-semantics.md#窗口帧取值与绑定依据)。
 
 ### 原生关系语法与 DISTINCT ON
 
