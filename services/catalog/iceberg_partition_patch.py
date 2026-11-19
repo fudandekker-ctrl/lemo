@@ -2,6 +2,21 @@
 
 
 def apply(source):
+    # Match the pinned LiteralToScalar UUID conversion for partition rows too.
+    partition = source / 'src/iceberg/row/partition_values.cc'
+    text = partition.read_text()
+    anchor = '    case TypeId::kDecimal:\n'
+    addition = """    case TypeId::kUuid: {
+      const auto& bytes = std::get<Uuid>(literal.value()).bytes();
+      return Scalar{
+          std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size())};
+    }
+"""
+    if addition not in text:
+        if text.count(anchor) != 1:
+            raise RuntimeError('pinned UUID partition scalar anchor changed')
+        partition.write_text(text.replace(anchor, addition + anchor))
+
     adapter = source / 'src/iceberg/manifest/manifest_adapter.cc'
     text = adapter.read_text()
     for bound in ('lower_bound', 'upper_bound'):

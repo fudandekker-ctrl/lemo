@@ -258,6 +258,7 @@ typedef struct PlanContext {
     const char *bindings[128];
 } PlanContext;
 static void *native_composition_value(Query *query,PlanContext *context,List *seeds);
+static void native_prepare_query_types(ParseState *pstate,Query *query);
 static CsparkPgExpr *native_window_value(WindowFunc *window,PlanContext *context);
 static CsparkPgExpr *native_aggregate_value(Aggref *aggregate,PlanContext *context);
 static bool supported_join(JoinType type) {
@@ -873,6 +874,10 @@ static char *overwrite_partition_values(Query *q) {
         }
         if (!IsA(value, Const)) cspark_pg_unsupported("overwrite scope requires literal values");
     }
+    /* VALUES can lose the common NUMERIC typmod when one row is NULL.
+     * Use the normal Binder preparation on an owned scope before export. */
+    values = copyObject(values);
+    native_prepare_query_types(NULL, values);
     PlanContext context;
     memset(&context, 0, sizeof(context));
     context.validating = true;
@@ -1090,7 +1095,6 @@ static bool native_integer_sum(Node *node,void *unused){
     if(IsA(node,Query))return query_tree_walker((Query *)node,native_integer_sum,NULL,QTW_EXAMINE_SORTGROUP);
     return expression_tree_walker(node,native_integer_sum,unused);
 }
-static void native_prepare_query_types(ParseState *pstate,Query *query);
 void cspark_pg_prepare_native_query(ParseState *pstate,Query *query) {
     if(!query->externalFunctionChecksSet){List *functions=NIL;function_checks((Node *)query,&functions);
         if(list_length(functions)>10000)cspark_pg_unsupported("function permission identity limit");
