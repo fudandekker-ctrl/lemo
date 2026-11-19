@@ -26,10 +26,10 @@ def plan(root, options, site_dependencies=Path('/deps'), grpc_archives=Path('/gr
     local_duckdb = base / f'duckdb-{duckdb.VERSION}'
     dependencies, errors, arguments = {}, [], []
 
-    def archive(name, digest, paths):
+    def archive(name, digest, paths, repository_name=None):
         if downloads_manifest(root, required=False) is not None:
             try:
-                path = repository_archive(root, name, digest)
+                path = repository_archive(root, repository_name or name, digest)
                 dependencies[name] = f'verified repository archive {path}'
             except DownloadError as error:
                 dependencies[name] = 'unavailable'
@@ -152,7 +152,7 @@ def plan(root, options, site_dependencies=Path('/deps'), grpc_archives=Path('/gr
                 paths = [sdk / name]
                 if cache:
                     paths.append(cache / HDFSPP_ARCHIVES[name])
-                archive('Boost' if name == 'boost.tar.bz2' else name, digest, paths)
+                archive('Boost' if name == 'boost.tar.bz2' else name, digest, paths, repository_name=name)
     return {'dependencies': dependencies, 'errors': errors, 'arguments': arguments}
 
 

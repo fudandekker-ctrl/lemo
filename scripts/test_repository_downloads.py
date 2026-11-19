@@ -127,6 +127,17 @@ class RepositoryDownloads(unittest.TestCase):
         self.assertGreater(result['files'], 0)
         self.assertGreater(result['bytes'], 0)
 
+    def test_nightly_cold_hdfspp_plan_reads_repository_archive_names(self):
+        from nightly_build_dependencies import plan
+        options = dict(duckdb='/duckdb', grpc='/grpc', hdfspp=None, archives=None,
+                       with_hdfspp=True, diagnostics=False)
+        with patch('nightly_build_dependencies.verify_duckdb', return_value=True), \
+                patch('nightly_build_dependencies.grpc_install', return_value=Path('/grpc')), \
+                patch('nightly_build_dependencies.hdfspp.verified', return_value=False):
+            result = plan(ROOT, options)
+        self.assertEqual(result['errors'], [])
+        self.assertIn('verified repository archive', result['dependencies']['Boost'])
+
     def test_hdfs_lockfile_crates_and_git_bundle_are_complete(self):
         import re
         import subprocess
