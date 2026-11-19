@@ -8,6 +8,32 @@ from nightly_report import preview, retain, validate_config, write
 
 
 class NightlyReport(unittest.TestCase):
+    def test_upload_budgets_large_local_archives_and_preserves_timeout_failures(self):
+        from nightly_remote import Remote
+        from unittest.mock import patch
+        import subprocess
+        remote = object.__new__(Remote)
+        remote.prefix, remote.options, remote.target, remote.environment = [], [], 'fixture', {}
+        with tempfile.TemporaryDirectory() as temp:
+            archive = Path(temp) / 'source.tar.gz'
+            for size in (1, 1200 * 1024 * 1024):
+                with archive.open('wb') as stream:
+                    stream.truncate(size)
+                with patch('nightly_remote.subprocess.run') as run:
+                    remote.upload(archive, '/remote/source.tar.gz')
+                kwargs = run.call_args.kwargs
+                self.assertTrue(kwargs['check'])
+                self.assertTrue(kwargs['stdin'].closed)
+                if size == 1:
+                    self.assertEqual(kwargs['timeout'], 300)
+                else:
+                    self.assertGreaterEqual(kwargs['timeout'], 1200)
+            with patch('nightly_remote.subprocess.run',
+                       side_effect=subprocess.TimeoutExpired('fixture', 1260)) as run:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    remote.upload(archive, '/remote/source.tar.gz')
+            self.assertTrue(run.call_args.kwargs['stdin'].closed)
+
     def test_compiler_cache_mount_is_shared_without_worktree_paths(self):
         from nightly_remote import compiler_cache_settings
         site = {'remote_parent': '/remote', 'images': {'build': 'sha256:abc'}, 'compiler_cache': True}

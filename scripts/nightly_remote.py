@@ -122,7 +122,11 @@ class Remote:
     def upload(self,source,target):
         with Path(source).open('rb') as stream:
             command=[*self.prefix,'ssh',*self.options,self.target,shlex.join(['sh','-c','cat > '+shlex.quote(target)])]
-            subprocess.run(command,stdin=stream,capture_output=True,env=self.environment,timeout=300,check=True)
+            # Bundled preparation inputs can exceed 1 GiB. Budget at least
+            # one second per MiB plus setup, retaining the small-file limit.
+            size = os.fstat(stream.fileno()).st_size
+            timeout = max(300, 60 + (size + 1024 * 1024 - 1) // (1024 * 1024))
+            subprocess.run(command,stdin=stream,capture_output=True,env=self.environment,timeout=timeout,check=True)
 
     def download(self,source,target):
         Path(target).write_bytes(self.run(['cat',source],binary=True,timeout=300))

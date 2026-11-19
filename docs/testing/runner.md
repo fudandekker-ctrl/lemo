@@ -41,7 +41,7 @@ metadata 单独选择只准备自己的依赖，不准备 DuckDB/PG，也不配�
 
 Python 准备使用 CPython 3.12（默认优先选择已安装的 `python3.12`，可显式 `--venv-python`），从 `downloads/python/` 以 `--no-index --require-hashes` 和固定 requirements 安装，禁止索引查询及版本检查。当前材料覆盖 macOS ARM64、Linux x86_64；其他平台或 Python ABI 需先将对应版本及摘要的材料加入清单。原生 HDFS writer 从固定 Git bundle 导入原始 commit 后，Cargo 在离线模式下消费完整锁定 vendor 源码，不访问 crates.io 或 GitHub。
 
-`python3 scripts/run_tests.py --tests repository_downloads --list` 后执行同一选择，可核验全量归档和缺失/损坏/LFS 指针拒绝行为；`--tests repository_downloads_python` 经 runner 在自己的隔离 Python 环境验证本地 wheel 安装。不运行引擎或 SQL。远端 nightly 源码快照携带 `downloads/` 的实际材料，容器里的相同脚本读取仓库路径，无需另配外部归档缓存。更新依赖时同时修改原 pin、归档及清单，不将安装目录、对象文件、凭据或测试数据加入此目录。
+`python3 scripts/run_tests.py --tests repository_downloads --list` 后执行同一选择，可核验全量归档和缺失/损坏/LFS 指针拒绝行为；`--tests repository_downloads_python` 经 runner 在自己的隔离 Python 环境验证本地 wheel 安装。不运行引擎或 SQL。远端 nightly 源码快照携带 `downloads/` 的实际材料，容器里的相同脚本读取仓库路径，无需另配外部归档缓存。快照仍逐次传输这些材料，因此传输成本需与环境准备、编译分开计时；上传时限按文件大小预留至少每 MiB 一秒及 60 秒启动余量，下限保留 300 秒，超时仍失败并保留报告。更新依赖时同时修改原 pin、归档及清单，不将安装目录、对象文件、凭据或测试数据加入此目录。
 
 ## 选择范围与模式
 
