@@ -41,6 +41,7 @@ AUXILIARY = {
     'deployment': ('tooling', 'test_deploy_cluster.py'),
     'runner': ('tooling', 'test_test_runner.py'),
     'build_cache': ('tooling', 'test_build_cache.py'),
+    'compiler_cache_remote': ('tooling', 'test_compiler_cache_remote.py'),
     'nightly_report': ('tooling', 'test_nightly_report.py'),
     'fixture_cleanup': ('tooling', 'test_fixture_cleanup_contracts.py'),
     'documentation': ('tooling', 'test_documentation.py'),
@@ -92,7 +93,7 @@ def select_tests(commands, tiers, suite, names, metadata_names=None):
     for optional in ('hdfs_native', 'hdfs_result_contract', 'iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_partition_overwrite_real', 'pg_hdfs_iceberg_rewrite_files_real', 'pg_hdfs_iceberg_rewrite_partition_files_real', 'pg_hdfs_iceberg_auto_rewrite_real', 'pg_hdfs_iceberg_auto_rewrite_unsealed_real', 'pg_hdfs_iceberg_auto_rewrite_before_handoff_real', 'pg_hdfs_iceberg_auto_rewrite_before_begin_real', 'pg_hdfs_iceberg_auto_rewrite_worker_proof_real', 'pg_hdfs_iceberg_native_crash_real', 'pg_hdfs_iceberg_native_unpartitioned_crash_real', 'pg_hdfs_iceberg_sql_ddl_real'):
         if not names or optional not in names:
             main.discard(optional)
-    for remote in ('membership_remote', 'membership_process_remote', 'scheduler_process_remote', 'scheduler_remote', 'tpcds_remote', 'duckdb_initialization', 's3_cancel_remote', 'hdfs_results_remote', 'hdfs_results_performance', 'hdfspp_contract', 'hdfs_writer_contract'):
+    for remote in ('compiler_cache_remote', 'membership_remote', 'membership_process_remote', 'scheduler_process_remote', 'scheduler_remote', 'tpcds_remote', 'duckdb_initialization', 's3_cancel_remote', 'hdfs_results_remote', 'hdfs_results_performance', 'hdfspp_contract', 'hdfs_writer_contract'):
         if remote not in names:
             auxiliary.discard(remote)
     metadata = {name for name in metadata_names if suite == 'all' or TIERS.get(suite) == tiers.get(name)}
@@ -287,6 +288,7 @@ def parser():
     result.add_argument('--compiler-cache', choices=['auto', 'off', 'ccache'], default='auto', help='Use installed ccache without unsafe cache options')
     result.add_argument('--grpc-build', choices=['cached', 'embedded'], default='cached', help='Reuse verified checkout-owned dependency install across build directories')
     result.add_argument('--dependency-reuse', choices=['auto', 'off'], default='auto', help='Use independent native package cache; off keeps checkout-local preparation')
+    result.add_argument('--duckdb-dependency-cache', type=Path, help='Shared immutable DuckDB install cache')
     result.add_argument('--dependency-cache', type=Path, help='Independent native package cache (default ~/.cache/cspark/native-v1)')
     result.add_argument('--dependency-archive', type=Path, help='Import a matching relocatable dependency archive on a cache miss')
     result.add_argument('--metadata-dependency-cache', type=Path, help='Independent C++23 dependency cache')
@@ -714,6 +716,8 @@ class Runner:
                     self.report['dependencies'] = environment.identity(features)
                     if hasattr(environment, 'metadata_package_info'):
                         self.report['metadata_package'] = environment.metadata_package_info
+                    if hasattr(environment, 'duckdb_package_info'):
+                        self.report['duckdb_package'] = environment.duckdb_package_info
                     if hasattr(environment, 'package_info'):
                         self.report['native_package'] = environment.package_info
                 self.report['timings']['environment_seconds'] = round(time.monotonic() - phase_started, 3)

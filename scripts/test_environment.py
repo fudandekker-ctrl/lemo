@@ -270,9 +270,12 @@ class Environment:
             explicit_grpc = getattr(self.args, 'grpc_prefix', None)
             if explicit_grpc and self.args.grpc_build != 'cached':
                 raise EnvironmentError('--grpc-prefix requires --grpc-build cached')
+            duckdb_cache = getattr(self.args, 'duckdb_dependency_cache', None)
+            if duckdb_cache and (self.args.duckdb_root or self.diagnostic_source):
+                raise EnvironmentError('Shared DuckDB cache cannot replace an explicit or diagnostic install')
             package_mode = (getattr(self.args, 'dependency_reuse', 'off') == 'auto'
                             and self.args.grpc_build == 'cached'
-                            and not (self.args.duckdb_root or self.args.pg_deps or explicit_grpc or self.diagnostic_source))
+                            and not (self.args.duckdb_root or self.args.pg_deps or explicit_grpc or self.diagnostic_source or duckdb_cache))
             if package_mode:
                 from native_package import acquire
                 kit = acquire(self, prepare)
@@ -284,6 +287,10 @@ class Environment:
                 self.grpc_prefix = str(prefix) if prefix else ''
                 if self.grpc_prefix:
                     print('Reusing verified read-only gRPC: ' + str(self.grpc_prefix), flush=True)
+            if duckdb_cache:
+                from duckdb_package import acquire
+                self.duckdb = acquire(self, duckdb_cache, prepare)
+                native_verified.add('duckdb_root')
             grpc_pin = load_module(self.root, 'bootstrap_grpc')
             if not self.grpc_prefix:
                 require(lambda: grpc_pin.verified(self.grpc), 'gRPC source archive/provenance checksums mismatch',

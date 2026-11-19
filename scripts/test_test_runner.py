@@ -157,7 +157,17 @@ class Contracts(unittest.TestCase):
             deployment.directory = Path(tmp)
             deployment.remote = SimpleNamespace(run=lambda *a, **k: '', upload=lambda *a, **k: None)
             deployment.launch = lambda *a, **k: 'fixture-build'
-            deployment.docker = lambda *a, **k: ''
+            dependency_options = []
+            def docker(*args, **kwargs):
+                if 'scripts/nightly_build_dependencies.py' in args:
+                    options = json.loads(args[-1])
+                    dependency_options.append(options)
+                    arguments = ['--duckdb-dependency-cache', options['duckdb_cache']]
+                    if options['with_hdfspp']:
+                        arguments += ['--with-hdfspp']
+                    return json.dumps({'arguments': arguments, 'dependencies': {}, 'errors': []})
+                return ''
+            deployment.docker = docker
             commands = []
             def capture(build, command, phase):
                 commands.append(command)
@@ -166,6 +176,9 @@ class Contracts(unittest.TestCase):
             with self.assertRaises(Captured):
                 deployment.prepare(runner.ROOT, {'source_sha256': 'fixture'}, 2, {})
             self.assertNotIn('--with-hdfspp', commands[0])
+            self.assertIsNone(dependency_options[0]['duckdb'])
+            self.assertEqual(dependency_options[0]['duckdb_cache'], '/duckdb-cache')
+            self.assertEqual(commands[0][commands[0].index('--duckdb-dependency-cache') + 1], '/duckdb-cache')
             for source, expected in [
                 ({'prefix': 'hdfs://cluster/data/'}, True),
                 ({'prefix': 'hdfs://cluster/data/', 'environment': {'CSPARK_HDFS_READ_BACKEND': ''}}, True),
@@ -180,6 +193,7 @@ class Contracts(unittest.TestCase):
                         deployment.prepare(runner.ROOT, {'source_sha256': 'fixture'}, 2, {})
                     self.assertEqual('--with-hdfspp' in commands[-1], expected)
             command = commands[0]
+            self.assertEqual(command[command.index('--compiler-cache') + 1], 'ccache')
             self.assertNotIn('--pg-deps', command)
             self.assertEqual(command[command.index('--pg-source-archive') + 1], '/pg-source.tar.bz2')
             self.assertEqual(command[command.index('--dependency-reuse') + 1], 'off')
@@ -207,7 +221,8 @@ class Contracts(unittest.TestCase):
                 ARTIFACTS={'test': (environment.digest(release), 0, 'libduckdb')})
             header = root / 'source/src/include/duckdb/third_party/yyjson.hpp'
             import bootstrap_duckdb_cancel as adapter
-            with patch.object(environment, 'load_module', return_value=pin):
+            with patch.object(environment, 'load_module', return_value=pin), \
+                    patch.object(adapter, 'toolchain_identity', return_value={'compiler': 'fixed'}):
                 # Official headers/library alone are no longer a valid production SDK.
                 self.assertFalse(environment.verify_duckdb(root, root))
                 for name in adapter.SOURCES:
@@ -220,7 +235,7 @@ class Contracts(unittest.TestCase):
                 (root / 'httpfs-source.tar.gz').write_bytes(b'fixed httpfs archive')
                 (root / 'cancel-build.json').write_text(json.dumps({
                     'httpfs_commit': adapter.HTTPFS_COMMIT, 'httpfs_static': True,
-                    'machine': adapter.platform.machine()}))
+                    'machine': adapter.platform.machine(), 'toolchain': {'compiler': 'fixed'}}))
                 write_receipt(root, root, adapter.SOURCES, adapter.outputs('libduckdb'))
                 self.assertTrue(environment.verify_duckdb(root, root))
                 header.unlink()
@@ -281,6 +296,7 @@ class Contracts(unittest.TestCase):
                 env.identity.return_value = {}
                 del env.package_info
                 del env.metadata_package_info
+                del env.duckdb_package_info
                 selection = {'main': ['module_boundaries'], 'metadata': [], 'auxiliary': []}
                 with patch.object(instance, 'selection', return_value=({}, selection)), \
                      patch.object(runner, 'features_for', return_value={'native'}), \
@@ -718,7 +734,7 @@ class Contracts(unittest.TestCase):
                         <= runner.features_for(scan, commands))
         self.assertNotIn('metadata_hdfs', runner.features_for(real_hdfs, commands))
         self.assertEqual(selected['metadata'], ['iceberg_store', 'metadata_runtime'])
-        self.assertEqual(set(selected['auxiliary']), set(runner.AUXILIARY)-{'membership_remote', 'membership_process_remote', 'scheduler_process_remote', 'scheduler_remote', 'tpcds_remote', 's3_cancel_remote', 'duckdb_initialization', 'hdfspp_contract', 'hdfs_results_remote', 'hdfs_results_performance', 'hdfs_writer_contract'})
+        self.assertEqual(set(selected['auxiliary']), set(runner.AUXILIARY)-{'compiler_cache_remote', 'membership_remote', 'membership_process_remote', 'scheduler_process_remote', 'scheduler_remote', 'tpcds_remote', 's3_cancel_remote', 'duckdb_initialization', 'hdfspp_contract', 'hdfs_results_remote', 'hdfs_results_performance', 'hdfs_writer_contract'})
         self.assertNotIn('hdfs_native', selected['main'])
         native = runner.select_tests(commands, tiers, 'all', ['hdfs_native'])
         self.assertEqual(native['main'], ['hdfs_native'])

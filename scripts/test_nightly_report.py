@@ -8,6 +8,67 @@ from nightly_report import preview, retain, validate_config, write
 
 
 class NightlyReport(unittest.TestCase):
+    def test_compiler_cache_mount_is_shared_without_worktree_paths(self):
+        from nightly_remote import compiler_cache_settings
+        site = {'remote_parent': '/remote', 'images': {'build': 'sha256:abc'}, 'compiler_cache': True}
+        settings = compiler_cache_settings(site)
+        self.assertEqual(settings['root'], '/remote/cspark-ccache-v1/abc')
+        self.assertEqual(settings['mount'], (settings['root'], '/compiler-cache', False))
+        self.assertEqual(settings['environment'], {'CCACHE_DIR': '/compiler-cache',
+                                                   'CCACHE_STATSLOG': '/work/ccache-stats.log'})
+        self.assertIsNone(compiler_cache_settings(dict(site, compiler_cache=False)))
+        site.pop('compiler_cache')
+        self.assertIsNone(compiler_cache_settings(site))
+
+    def test_compiler_cache_statistics_are_per_run_and_collection_failure_is_retained(self):
+        from nightly_remote import Deployment
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as temp:
+            deployment = object.__new__(Deployment)
+            deployment.site = {'remote_parent': '/remote', 'images': {'build': 'sha256:abc'},
+                               'compiler_cache': True}
+            deployment.directory = Path(temp)
+            deployment.base = '/remote/run'
+            deployment.remote = Mock()
+            deployment.docker = Mock(return_value=json.dumps({'direct_cache_hit': 3, 'cache_miss': 1}))
+            deployment.collect_compiler_cache('build')
+            report = json.loads((Path(temp) / 'compiler-cache.json').read_text())
+            self.assertEqual(report['statistics']['direct_cache_hit'], 3)
+            self.assertIn('--print-log-stats', deployment.docker.call_args.args)
+            self.assertNotIn('--zero-stats', deployment.docker.call_args.args)
+            deployment.docker.side_effect = RuntimeError('fixture compile exited')
+            deployment.collect_compiler_cache('build')
+            report = json.loads((Path(temp) / 'compiler-cache.json').read_text())
+            self.assertIn('fixture compile exited', report['collection_error'])
+
+    def test_build_dependencies_shared_duckdb_hit_needs_no_archives(self):
+        from unittest.mock import patch
+        from nightly_build_dependencies import plan
+        options = dict(duckdb=None, grpc=None, hdfspp=None, archives=None,
+                       with_hdfspp=False, diagnostics=False, duckdb_cache='/shared')
+        with patch('duckdb_package.lookup', return_value=Path('/shared/key')), \
+                patch('nightly_build_dependencies.verify_duckdb', side_effect=AssertionError('no legacy lookup')), \
+                patch('nightly_build_dependencies.grpc_install', return_value=Path('/grpc')):
+            result = plan(Path('/fixture'), options)
+        self.assertEqual(result['errors'], [])
+        self.assertIn('--duckdb-dependency-cache', result['arguments'])
+        self.assertEqual(result['dependencies']['DuckDB'], 'reuse shared package /shared/key')
+
+    def test_shared_duckdb_missing_package_reports_archives_without_building(self):
+        from unittest.mock import patch
+        from nightly_build_dependencies import plan
+        options = dict(duckdb=None, grpc=None, hdfspp=None, archives=None,
+                       with_hdfspp=False, diagnostics=False, duckdb_cache='/shared')
+        with tempfile.TemporaryDirectory() as temp, \
+                patch('duckdb_package.lookup', return_value=None), \
+                patch('duckdb_package.identity', return_value={'toolchain': {}}), \
+                patch('duckdb_package.source_compatible', return_value=False), \
+                patch('nightly_build_dependencies.grpc_install', return_value=Path('/grpc')):
+            result = plan(Path(temp), options, Path(temp) / 'site')
+        self.assertEqual(result['dependencies']['DuckDB'], 'build from pinned archives')
+        self.assertEqual(len(result['errors']), 3)
+        self.assertIn('--duckdb-dependency-cache', result['arguments'])
+
     def test_build_dependencies_reuse_verified_site_install_and_sdk(self):
         from unittest.mock import patch
         from nightly_build_dependencies import plan
