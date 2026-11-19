@@ -130,7 +130,7 @@ Query21/Composition13 的 cell-native VALUES 定型仍由同一桥接 builder �
 见[聚合记录](../work-items/pg-native-aggregate-gather.md)、
 [分组 Hash 记录](../work-items/pg-native-grouped-hash.md)及
 [分段聚合记录](../work-items/pg-native-partial-aggregate.md)。
-PG 首片范围和证据见[接入记录](../work-items/pg-native-query.md)。
+PG 首片范围和证据见[接入记录](frontend.md)。
 
 | 模块 | 构建库 | 边界 |
 |---|---|---|
@@ -240,7 +240,7 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 
 DAGScheduler 的单一 Stage 记录按固定计划验证依赖与任务子集，分配并校验执行轮次及运行状态。轮次只在当前查询内分配，master 退出后查询失败并重新提交。调度器历史关联 `stage_round`；Task/Attempt 线协议仍沿用现有身份和单调 Attempt 编号，没有新增 AQE 计划版本或 Worker 端 Stage 执行协议；RemoteTask 的可选 log_context 仅把已有 round 和请求/session 作为诊断旁路交给 Worker，不进入规范文本或运行裁决。
 
-共享调度诊断见 `cluster-diagnostics`、服务目录 `scheduling.log` 和查询目录 `events.log`；运行事件共用 `common/log_record.hpp` 的 JSON Lines 编码及 `common/log_context.hpp` 的纯值身份；`protocol/log_context.hpp` 只从已有 TaskIdentity 构造诊断值，范围及兼容读取见 [运行事件日志格式](../design/master.md#运行事件日志格式)；终态查询可显式 `cluster-release`。旧 Join AQE inspector、广播/skew 辅助修订器及其专属测试保持移除；当前物理规则由保留的物理规格及原生编码形成候选，coalesce 沿已有读取组实现。受限AQE范围见本页规划接口及能力入口；公平池、推测执行、自动扩缩容与master HA未实现。
+共享调度诊断见 `cluster-diagnostics`、服务目录 `scheduling.log` 和查询目录 `events.log`；运行事件共用 `common/log_record.hpp` 的 JSON Lines 编码及 `common/log_context.hpp` 的纯值身份；`protocol/log_context.hpp` 只从已有 TaskIdentity 构造诊断值，范围及兼容读取见 [运行事件日志格式](runtime-observability.md)；终态查询可显式 `cluster-release`。旧 Join AQE inspector、广播/skew 辅助修订器及其专属测试保持移除；当前物理规则由保留的物理规格及原生编码形成候选，coalesce 沿已有读取组实现。受限AQE范围见本页规划接口及能力入口；公平池、推测执行、自动扩缩容与master HA未实现。
 
 ## 当前保留的实现形态
 
@@ -324,7 +324,7 @@ table 层的显式 Parquet 列统计采集复用现有 DuckDB 依赖，不取得
 
 `master/compiled_query.hpp` 保存非 wire 的查询编译附件；`master/planning/physical_adaptive.cpp` 使用冻结物理节点、既有编码/组合回调和当前物化生成候选，不保存输出选择。
 
-`master/adaptive_options.hpp` 仅维护规则提交策略，NetworkOptions 携带它；`master/planning/dataset.cpp::select_adaptive_plan` 组合原有纯 AQE 候选。Coordinator 继续拥有触发和持久激活交接，不在配置层、统计层或 Worker 新建计划/输出权威。当前 Join 策略由原生规划器选择，来源统计层不决策。见[优化器边界](../design/data-description.md#optimizer-rbo-cbo-aqe)。
+`master/adaptive_options.hpp` 仅维护规则提交策略，NetworkOptions 携带它；`master/planning/dataset.cpp::select_adaptive_plan` 组合原有纯 AQE 候选。Coordinator 继续拥有触发和持久激活交接，不在配置层、统计层或 Worker 新建计划/输出权威。当前 Join 策略由原生规划器选择，来源统计层不决策。见[优化器边界](../design/planning.md)。
 
 当前 NativeQuery 的 Join 策略入口见 `master/planning.hpp` 与 `native_planning/query.hpp`。
 
@@ -335,23 +335,23 @@ table 层的显式 Parquet 列统计采集复用现有 DuckDB 依赖，不取得
 `cspark_cluster_client` 拥有无角色实现依赖的类型化查询/成员客户端；`plan/query_wire` / `protocol/local_plan_wire` / `protocol/worker_wire` / `transport/value_wire` 在原 owned 值与生成消息间转换。统一 gRPC channel 缓存和按端点/类别准入 `src/transport/rpc_pool.cpp`、RPC 拦截与上下文 `src/transport/rpc_trace.cpp` 与 transport client/server 在主C++17和独立metadata C++23各自编译，不能跨工具链链接同一对象；独立 metadata 的第三方库由 C++23 独立依赖包导入，不链接主工程的 C++17 包；准备/构建阶段及校验归属见[统一入口](../testing/runner.md)。独立metadata foundations同步补齐该源码，模块边界清单按两个工具链拥有者核对。
 
 原生窗口帧扩展沿 frontend 的 v11 owned 值、plan codec、native_planning 原生 WindowExpression
-与完整分区域证明接入，格式9/Task15 由实际图推导；无新增库依赖，见[帧扩展](../work-items/native-window-frames.md)。
+与完整分区域证明接入，格式9/Task15 由实际图推导；无新增库依赖，见[帧扩展](sql-foundations.md)。
 
 `plan/native_scalar.hpp` 为原生owned值的公开scalar名字/元数门禁，依赖common已有合同；
 不含DuckDB类。native_planning按族构造原生表达式，私有语义占位符仍由拥有阶段控制，
-见[标量接入](../work-items/native-scalars.md)。
+见[标量接入](sql-semantics.md)。
 
 原生集合扩展的v12查询块仍由plan/frontend拥有，native_planning将其构造为固定DuckDB
 SetOperationNode并保留INTERSECT/EXCEPT闭合区域，完整Gather复用现有source producer。
-format11/Task18与实际图set_operations能力归protocol，不新增角色依赖，见[集合记录](../work-items/native-set-operations.md)。
+format11/Task18与实际图set_operations能力归protocol，不新增角色依赖，见[集合记录](../design/planning/operators.md)。
 
 `plan/native_aggregate.hpp`为聚合描述的公开名字/元数合同，无DuckDB依赖。
 v13描述与作用域引用归plan/frontend，native_planning仅构造固定FunctionExpression；
-既有Worker BoundAggregate codec/分布与partial证明保持，见[聚合记录](../work-items/native-aggregate-expressions.md)。
+既有Worker BoundAggregate codec/分布与partial证明保持，见[聚合记录](aggregation.md)。
 
 原生v14 grouping_sets值与GROUPING引用继续归plan/frontend，native_planning构造原生GroupByNode
 及GROUPING_FUNCTION操作符，不重写本地Expand内核。现有LogicalAggregate codec和普通组资格门禁复用，
-见[分组集合记录](../work-items/native-grouping-sets.md)。
+见[分组集合记录](optimizer-framework.md#分布式-grouping-sets-与-in-表达式)。
 
 ### 查询载体与测试边界
 
@@ -381,7 +381,7 @@ Worker 的 `src/worker/shuffle_inputs.{hpp,cpp}` 拥有进程内只读输入路�
 
 `common/async_log.hpp` 与 `src/common/async_log.cpp` 属于 `cspark_common`，只依赖标准 C++ 和已有 Threads；拥有有界诊断队列、文件句柄及输出线程，不读取调度或 Worker 状态。
 
-QueryService 的 `.query-logs` 仅由诊断队列持有至归档/回收完成，与 Query 数据、结果配额和执行状态分离；硬链接读取入口、回收拒收和故障语义见[日志设计](../design/master.md#运行事件日志格式)。物化的共享只读快照仅延长观察寿命，OutputTracker 的选中/失效权威不变。
+QueryService 的 `.query-logs` 仅由诊断队列持有至归档/回收完成，与 Query 数据、结果配额和执行状态分离；硬链接读取入口、回收拒收和故障语义见[日志设计](runtime-observability.md)。物化的共享只读快照仅延长观察寿命，OutputTracker 的选中/失效权威不变。
 
 内部 Task 嵌套存储描述仍归 common/schema，DuckDB 类型适配归 duckdb/types，Task/Broadcast 文本与 Protobuf 编码各沿原协议模块维护；没有引入新的模块依赖。`validate_schema` 保持公共标量边界，`validate_storage_schema` 只用于内部中间产物。STRUCT 的递归向量适配及父 NULL 路由规范化归 native_planning/state，Parquet 嵌套读写和本地计算归固定 DuckDB。详见 [Task41](protocols/task.md#task41-internal-struct)。
 
