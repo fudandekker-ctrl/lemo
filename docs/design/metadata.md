@@ -209,6 +209,8 @@ TIMESTAMP 和 TIMESTAMPTZ 共用有符号微秒统计，分别校验 Parquet 的
 
 TIME 使用日内有符号微秒值，Parquet 需要 INT64、TIME(MICROS) 且 UTC 标注为 false。Worker 拒绝越出一天范围的分区值，TM 还对普通 TIME 列核对 footer 的有效范围；24:00:00 不在 Iceberg TIME 值域内。UUID 使用 DuckDB 原生 128 位值分组，TM 校验 Parquet UUID 标注、固定 16 字节长度及各 row group 的精确上下界一致性，使用原生 Literal::UUID 写 manifest。SQL SMALLINT 声明在 PG 建表及新增列入口规范化为 Iceberg int，PG 映射回 INTEGER；没有在 Catalog 另存 16 位逻辑类型。固定 C++ reader 的 UUID fixed-size-binary 分区解码和 UUID 比较由 `services/catalog/iceberg_partition_patch.py` 在依赖准备阶段补齐。UUID 上下界顺序与 Iceberg Java 1.10.0 Comparators 的 UUID.compareTo 一致，先比较有符号高 64 位再比较有符号低 64 位；Master 使用相同顺序解释摘要，等值条目匹配保留全部 128 位。实现依据固定 iceberg-cpp 的 parquet_schema_util.cc、manifest_adapter.cc、Literal::Time/UUID 和 transform_test.cc 的 identity 测试，以及 DuckDB v2.0.0 的 ParquetUUIDOperator、UUIDStatisticsState 与 test_uuid_cast.test。
 
+固定 C++ 上游的 manifest adapter 原先把存在的零字节上下界写成 NULL，空 TEXT/BLOB 分区因此可能被原生等值过滤错误排除。依赖适配保留 optional 的存在性，按标准 bytes 编码写出空边界；对旧 manifest 已缺失的字符串/二进制边界，原生等值和 IN 评估保守保留候选，再由条目分区值确认归属。依据同一固定版本的 ManifestAdapter、ManifestEvaluator 和 Conversions 的单值编码；Metadata 契约与 PG 类型化覆盖用例覆盖空边界和旧摘要兼容。
+
 持久校验清单按固定规格读写。分区裁剪范围见[扫描规划](../reference/scan-planning.md#受管-iceberg-分区裁剪)。分区演进仍未开放。自动 manifest 合并处理无分区表。
 
 <a id="显式单分区覆盖"></a>

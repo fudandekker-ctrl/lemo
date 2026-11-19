@@ -27,6 +27,11 @@ extern char **environ;
 #include <iceberg/partition_spec.h>
 #include <iceberg/table_metadata.h>
 #include <iceberg/transform.h>
+#include <iceberg/expression/manifest_evaluator.h>
+#include <iceberg/expression/expressions.h>
+#include <iceberg/manifest/manifest_list.h>
+#include <iceberg/schema.h>
+#include <iceberg/schema_field.h>
 using namespace cspark;
 namespace fs = std::filesystem;
 namespace {
@@ -816,6 +821,32 @@ void partition_overwrite_contract(const fs::path &root) {
         server.stop(); server.join();
     }
 }
+void legacy_empty_partition_bounds_contract() {
+    namespace ice = iceberg;
+    for (const bool binary : {false,true}) {
+        std::shared_ptr<ice::PrimitiveType> type;
+        if (binary) type = ice::binary();
+        else type = ice::string();
+        ice::Schema schema({ice::SchemaField::MakeOptional(1,"key",type)},0);
+        auto made = ice::PartitionSpec::Make(0,{ice::PartitionField(1,1000,"key",ice::Transform::Identity())});
+        check(made.has_value(), "legacy bound fixture partition spec");
+        std::shared_ptr<ice::PartitionSpec> spec = std::move(*made);
+        ice::ManifestFile manifest;
+        manifest.partition_spec_id = 0;
+        ice::PartitionFieldSummary summary;
+        summary.contains_null = false;
+        manifest.partitions.push_back(summary);
+        const auto empty = binary ? ice::Literal::Binary({}) : ice::Literal::String("");
+        const auto other = binary ? ice::Literal::Binary({1}) : ice::Literal::String("a");
+        for (const auto &filter : std::vector<std::shared_ptr<ice::Expression>>{
+            ice::Expressions::Equal("key",empty),ice::Expressions::In("key",{empty,other})}) {
+            auto evaluator = ice::ManifestEvaluator::MakeRowFilter(filter,spec,schema);
+            check(evaluator.has_value(), "legacy bound fixture evaluator");
+            const auto result = (*evaluator)->Evaluate(manifest);
+            check(result.has_value() && *result, "legacy empty partition bound was treated as all NULL");
+        }
+    }
+}
 int main(int argc, char **argv) {
     auto root = fs::temp_directory_path() / ("cspark-metadata-runtime-" + std::to_string(getpid()));
     try {
@@ -829,6 +860,7 @@ int main(int argc, char **argv) {
         sql_drop_contract(root / "sql-drop-contract");
         sql_create_contract(root / "sql-create-contract");
         partition_overwrite_contract(root / "partition-overwrite");
+        legacy_empty_partition_bounds_contract();
         catalog_reload_rpc_contract(root / "cache-rpc");
         const auto error_log=root/"cli-error.json";
         posix_spawn_file_actions_t actions;posix_spawn_file_actions_init(&actions);

@@ -1,7 +1,37 @@
-"""Compatibility fixes for UUID identity partitions in pinned iceberg-cpp."""
+"""Compatibility fixes for identity partitions in pinned iceberg-cpp."""
 
 
 def apply(source):
+    adapter = source / 'src/iceberg/manifest/manifest_adapter.cc'
+    text = adapter.read_text()
+    for bound in ('lower_bound', 'upper_bound'):
+        old = f'summary.{bound}.has_value() && !summary.{bound}->empty()'
+        new = f'summary.{bound}.has_value()'
+        if old in text:
+            if text.count(old) != 1:
+                raise RuntimeError('pinned manifest empty-bound anchor changed')
+            text = text.replace(old, new)
+        elif new not in text:
+            raise RuntimeError('pinned manifest bound presence check missing')
+    adapter.write_text(text)
+
+    # Older manifests may already have lost an empty string/binary bound.
+    # Missing bounds must remain conservative for these variable-width types.
+    evaluator = source / 'src/iceberg/expression/manifest_evaluator.cc'
+    text = evaluator.read_text()
+    old = 'return kRowCannotMatch;  // values are all null'
+    new = ('return ref->type()->type_id() == TypeId::kString ||\n'
+           '             ref->type()->type_id() == TypeId::kBinary;  // Missing variable-width bound is unknown.')
+    # Only literal predicates use `ref`; range predicates bind expr directly.
+    eq = text.index('  Result<bool> Eq(')
+    tail = text[eq:]
+    if old + ' and literal cannot contain null' in tail:
+        tail = tail.replace(old + ' and literal cannot contain null', new, 1)
+    old_in = 'return kRowCannotMatch;\n    }\n    if (literal_set.size()'
+    if old_in in tail:
+        tail = tail.replace(old_in, new + '\n    }\n    if (literal_set.size()', 1)
+    evaluator.write_text(text[:eq] + tail)
+
     reader = source / 'src/iceberg/manifest/manifest_reader.cc'
     text = reader.read_text()
     anchor = '    case ArrowType::NANOARROW_TYPE_BINARY: {\n'

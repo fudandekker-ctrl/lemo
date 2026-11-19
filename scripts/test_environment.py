@@ -208,7 +208,9 @@ class Environment:
                    (self.duckdb, cache / 'duckdb', ('*.tar.gz',)),
                    (self.pg, cache, ('postgresql-*.tar.bz2',)),
                    (self.pg, cache / 'pg', ('postgresql-*.tar.bz2',)),
-                   (self.deps, cache, ('avro-source.tar.gz', 'iceberg-cpp-source.tar.gz', 'pyarrow-25*.whl')),
+                   (self.deps, cache, ('avro-source.tar.gz', 'iceberg-cpp-source.tar.gz', 'pyarrow-25*.whl',
+                                       'croaring-v4.7.1.tar.gz', 'apache-arrow-nanoarrow-0.9.0.tar.gz',
+                                       'utf8proc-2.10.0.tar.gz', 'nlohmann-json-3.11.3.tar.xz')),
                    (self.extensions, cache / 'duckdb_extensions', ('*.gz',))]
         for destination, origin, patterns in targets:
             if ((destination == self.duckdb and self.args.duckdb_root)

@@ -45,6 +45,7 @@ cspark_label_tests(e2e
   pg_iceberg_tpcds_nightly_partition
   pg_hdfs_iceberg_partition_overwrite_real
   pg_hdfs_iceberg_partition_overwrite_types_real
+  pg_iceberg_partition_overwrite_types
   pg_hdfs_iceberg_rewrite_files_real
   pg_hdfs_iceberg_rewrite_partition_files_real
   pg_hdfs_iceberg_auto_rewrite_real
@@ -128,6 +129,7 @@ cspark_label_tests(worker
 cspark_label_tests(frontend
   pg_hdfs_iceberg_partition_overwrite_real
   pg_hdfs_iceberg_partition_overwrite_types_real
+  pg_iceberg_partition_overwrite_types
   pg_hdfs_iceberg_rewrite_files_real
   pg_hdfs_iceberg_rewrite_partition_files_real
   pg_hdfs_iceberg_auto_rewrite_real
@@ -167,6 +169,7 @@ cspark_label_tests(table
   pg_iceberg_tpcds_partition
   pg_hdfs_iceberg_partition_overwrite_real
   pg_hdfs_iceberg_partition_overwrite_types_real
+  pg_iceberg_partition_overwrite_types
   pg_hdfs_iceberg_rewrite_files_real
   pg_hdfs_iceberg_rewrite_partition_files_real
   pg_hdfs_iceberg_auto_rewrite_real

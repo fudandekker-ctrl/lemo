@@ -47,7 +47,8 @@ def main():
     pruning_suite = os.environ.get('CSPARK_ICEBERG_PRUNING_SF10_SOURCE') if tpcds_nightly else None
     if tpcds_partition:
         os.environ['CSPARK_PG_RPC_TIMEOUT_MS'] = '300000' if tpcds_nightly else '180000'
-    typed_overwrite_case = '--pg-partition-overwrite-types' in sys.argv
+    local_typed_overwrite = '--local-partition-overwrite-types' in sys.argv
+    typed_overwrite_case = '--pg-partition-overwrite-types' in sys.argv or local_typed_overwrite
     overwrite_case = '--pg-partition-overwrite' in sys.argv
     native_unpartitioned_crash = '--native-unpartitioned-upload-crash' in sys.argv
     native_crash = '--native-upload-crash' in sys.argv or native_unpartitioned_crash
@@ -59,7 +60,7 @@ def main():
     auto_rewrite_case = '--auto-rewrite-case' in sys.argv or auto_rewrite_unsealed or auto_begin_recovery or worker_restart_proof
     partition_rewrite = '--rewrite-partition-files' in sys.argv
     rewrite_case = '--rewrite-files' in sys.argv or partition_rewrite
-    small_case = native_crash or overwrite_case or typed_overwrite_case or rewrite_case or auto_rewrite_case
+    small_case = native_crash or overwrite_case or (typed_overwrite_case and not local_typed_overwrite) or rewrite_case or auto_rewrite_case
     if small_case:
         os.environ['CSPARK_PG_RPC_TIMEOUT_MS'] = '5000'
     real_hdfs = '--real-hdfs' in sys.argv or small_case
@@ -70,7 +71,7 @@ def main():
         sys.argv.remove('--webhdfs-read')
     if master_scan and real_hdfs:
         os.environ.setdefault('CSPARK_PG_RPC_TIMEOUT_MS', '5000')
-    binary, deps, module, metadata = map(lambda p: Path(p).resolve(), [a for a in sys.argv[1:] if a not in ('--hdfs', '--real-hdfs', '--sql-ddl-only', '--native-upload-crash', '--native-unpartitioned-upload-crash', '--pg-partition-overwrite', '--pg-partition-overwrite-types', '--rewrite-files', '--rewrite-partition-files', '--auto-rewrite-case', '--auto-rewrite-unsealed', '--auto-rewrite-before-handoff', '--auto-rewrite-before-begin', '--auto-rewrite-worker-proof', '--tpcds-partition', '--tpcds-nightly-partition')])
+    binary, deps, module, metadata = map(lambda p: Path(p).resolve(), [a for a in sys.argv[1:] if a not in ('--hdfs', '--real-hdfs', '--sql-ddl-only', '--native-upload-crash', '--native-unpartitioned-upload-crash', '--pg-partition-overwrite', '--pg-partition-overwrite-types', '--local-partition-overwrite-types', '--rewrite-files', '--rewrite-partition-files', '--auto-rewrite-case', '--auto-rewrite-unsealed', '--auto-rewrite-before-handoff', '--auto-rewrite-before-begin', '--auto-rewrite-worker-proof', '--tpcds-partition', '--tpcds-nightly-partition')])
     root = Path(tempfile.mkdtemp(prefix='pg-iceberg-', dir=ROOT / 'runs'))
     sockets = Path(tempfile.mkdtemp(prefix='cspark-ice-', dir='/tmp'))
     frontend, store = root / 'frontend', root / 'store'
