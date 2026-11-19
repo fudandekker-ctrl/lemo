@@ -15,6 +15,12 @@ ROOT = Path(__file__).resolve().parents[1]
 class RepositoryDownloads(unittest.TestCase):
     def setUp(self):
         self.selected_directory = os.environ.get('CSPARK_DOWNLOADS_DIR', '')
+        if self._testMethodName in (
+                'test_actual_repository_bundle_is_complete',
+                'test_nightly_cold_hdfspp_plan_reads_repository_archive_names',
+                'test_hdfs_lockfile_crates_and_git_bundle_are_complete',
+                'test_manifest_covers_bootstrap_pins_for_bundled_platforms'):
+            return
         isolation = patch.dict(os.environ, {'CSPARK_DOWNLOADS_DIR': ''})
         isolation.start()
         self.addCleanup(isolation.stop)
