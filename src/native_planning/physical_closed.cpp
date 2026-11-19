@@ -241,9 +241,13 @@ ScalarBoundarySelection ClosedRegionBuilder::separable_scalar_ancestors(d::Logic
         using Callback = void (*)(d::DataChunk &, d::ExpressionState &, d::Vector &);
         const auto actual = function.GetFunctionCallback();
         const auto expected = double_multiply->GetFunctionCallback();
+        if (actual.target_type() != expected.target_type() || call.BindInfo()) return false;
         const auto actual_callback = actual.target<Callback>();
         const auto expected_callback = expected.target<Callback>();
-        return actual_callback && expected_callback && *actual_callback == *expected_callback;
+        // Match the existing count-finalizer check for hidden DuckDB RTTI on
+        // Apple Silicon. The pinned DOUBLE overload retains its catalog callback.
+        return actual_callback && expected_callback ? *actual_callback == *expected_callback :
+            !actual_callback && !expected_callback;
     };
     const auto pure = [&](d::LogicalOperator &node, bool retains_complete_evaluation = false) {
         bool result = true;
@@ -341,6 +345,7 @@ ScalarBoundarySelection ClosedRegionBuilder::separable_scalar_ancestors(d::Logic
         bool join = false;
         switch (node.type) {
         case K::LOGICAL_GET: case K::LOGICAL_EMPTY_RESULT:
+        case K::LOGICAL_EXPRESSION_GET:
         case K::LOGICAL_PROJECTION: case K::LOGICAL_FILTER:
         case K::LOGICAL_AGGREGATE_AND_GROUP_BY: case K::LOGICAL_ORDER_BY: case K::LOGICAL_WINDOW:
             break;

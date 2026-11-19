@@ -211,6 +211,8 @@ Task 53/54 的协议及原生树证明见[Task 协议](../reference/protocols/ta
 
 MARK 保留完整 build 的 NULL/空集状态，SINGLE 和 Scalar 保留多行错误，Delim 在每个任务内缓存本分区外层行并建立去重相关域。相同相关键跨分区时可重复计算，因此原生区域要求确定性；普通易变函数及仅在单个 DuckDB query/transaction 内稳定的函数不取得跨任务资格，已在规划端折叠为常量的值不受影响。唯一异常是固定 DuckDB 的标量基数 error guard：必须同时匹配当前 DuckDB 上下文系统目录中的内置 `error(VARCHAR)` 重载定义身份与固定原生错误常量，且 guard 原样保留，不把它当作可提前执行的普通表达式。该判断识别固定内核 guard，不匹配业务 SQL、表名或列名。 DuckDB v2.0.0 的 `BindBuiltinScalarFunction` 从系统目录选取重载，`BoundScalarFunction::GetDefinition` 保留绑定定义。规划与片段恢复均按各自的 DuckDB 上下文核对。
 
+闭合区域的标量输入校验可沿 MARK 的左侧证明至多一行。固定 DuckDB v2.0.0 的 `PhysicalJoin::ConstructMarkJoinResult` 保留左输入行数，仅追加三值标记。区域代理叶须按 proxy 身份和实际输入端口追踪已准备生产者，仅无分组 FinalAggregate／CompleteAggregate，以及其后的逐行 Project／Filter 和 Gather 取得这项界限。PartialAggregate、分组聚合、未知生产者及普通扫描不据此取得标量资格。这样聚合结果上的 ANY／ALL 可以在原生闭合区域组合；基表聚合仍沿既有分布式状态归并，原生 MARK 的重复、NULL 和空集语义保持。
+
 非关联标量子查询可在 LP→PP 时缩小为原生基数检查域：仅识别固定 DuckDB 的 `CASE count_star()>1 THEN error ELSE first END` 完整结构（字段绑定、常量、原生 error 身份、FIRST/COUNT 签名均核对），检查体仍是既有 ClosedSubquery；它须处于原生 Join 的右侧 build 输入。普通祖先沿原有 Join/Aggregate/Window 路径降低，输出须具备合法物化类型。子查询输入可包含纯来源、Filter/Project 及可独立物化的普通分组聚合，基数检查仍完整消费该聚合输出。原生统计已证明的整数压缩 CAST 沿用既有安全证明。标量守卫的输入排除 Limit、Union、CTE owner 及关联/Delim/Mark/Single。用户 CASE、易变及只在 query/transaction 内稳定的函数也不获得该资格。`closed-input-pushdown=off` 关闭该选择及原有安全输入前置。
 
 可失败表达式由其原生 Project/Filter/Join 拥有，不能当作整棵查询必须完整执行的理由，也不移动成提前计算的输入。确定完整消费的输出保持原算子；消费未知或可能被跳过时，从该算子到其确定完整消费者之间记录 `NativeEvaluationDependency`。该约束属于 PP 编译证据，clone、策略替换和 Exchange 准备均保留。现有 region 编译器必须证明路径处于同一窄依赖内联原生树；在原子多输出合并前检查，不能以最终 Task 编号相同代替。不能满足时抛出专用规划拒绝，入口仅关闭这项可选标量边界候选后重新规划；其他规划、编码和运行错误不触发此回退。可失败连接键不取得提前 Shuffle 路由资格。约束不进入 Task 或线上协议，不新增执行阶段种类；多 Join 内联区域仍遵循现有 AQE 模板准入，不拆开内部求值路径。
@@ -218,6 +220,10 @@ MARK 保留完整 build 的 NULL/空集状态，SINGLE 和 Scalar 保留多行�
 在上述标量分离证明成立的普通 comparison Join 中，标量输入自行执行原生基数检查。无扫描来源的标量守卫保留原生 EmptyResult，使单任务检查能直接证明内部的分组聚合消费零行。非等值 Join 可使用既有的分区外侧和完整 build 输入。基数守卫的易变标签属于已分离的输入，Join 谓词自身仍通过无易变检查，编码与 Worker 以替换为物化输入后的树复核原有分区合同。
 
 标量分离的无异常证明识别固定 DuckDB v2.0.0 内核的 DOUBLE 乘法。它核对系统内置重载身份和实际绑定函数，且仍逐个检查两个操作数。固定内核的 `OperatorMultiplyFun::GetFunctions` 为 DOUBLE 选择普通 `MultiplyOperator`，`multiply.cpp` 直接执行浮点乘法，没有整数或 DECIMAL 的溢出异常。此证明只用于确定是否需要原生内联依赖，表达式及其原生结果不变。
+
+DOUBLE 乘法回调身份检查沿用 COUNT finalizer 的隐藏 RTTI 兼容路径：核对同一系统重载、完整绑定函数、无 bind data 和相同回调类型；能提取执行指针时还须逐指针相等，Apple Silicon 上双方均不能提取时使用固定内核保留 catalog 回调的依据。单侧提取失败或类型不同仍拒绝。DuckDB 的绑定函数等值比较不包含执行回调，因此不能单独替代该检查。
+
+`VALUES` 的表达式列表可作为已证明标量域的普通消费者。固定 DuckDB 的 `Binder::Bind(ExpressionListRef)` 先为全部表达式规划子查询，再将表达式列表接到该种子上；cspark 保留该依赖及每个原生基数守卫。仅经标量分离证明的 CROSS JOIN 可排除其已分离子守卫的易变标签；任意易变表达式、用户 CASE 及未取得证明的 JOIN 仍沿原检查。表达式列表继续通过既有 Values 物理节点执行。
 
 普通 `DISTINCT` 也可作为被完整读取的标量 build 输入。固定 DuckDB v2.0.0 的 `CreatePlan(LogicalDistinct)` 用 HashAggregate 消费完整候选，`PlanUncorrelatedSubquery` 再用 FIRST/COUNT 消费去重结果。cspark 在已证明的标量守卫内传递完整需求，通过已有分区 DISTINCT 物化全部不同值；去重前的可失败投影仍在原来的 Filter 之后执行。原生基数检查继续处理空集和多值。外层普通 DISTINCT 及 UNION ALL 可随现有物理节点独立规划。
 
