@@ -37,7 +37,8 @@ def digest(path):
 
 def site_config(path=None):
     site = read(path or os.environ.get('CSPARK_NIGHTLY_SITE', DEFAULT_SITE))
-    for key in ('dataset','dependencies','grpc_archives','spark','java','oracle_python','remote_parent','pg_archive','java_tzdb', *[k for k in ('grpc_install','extensions','duckdb_root','hdfspp_root','hdfspp_archive_cache','hdfs_writer_git_bundle') if k in site]):
+    site.setdefault('downloads_dir', site['remote_parent'] + '/cspark-downloads')
+    for key in ('dataset','dependencies','grpc_archives','spark','java','oracle_python','remote_parent','pg_archive','java_tzdb', *[k for k in ('grpc_install','extensions','duckdb_root','hdfspp_root','hdfspp_archive_cache','hdfs_writer_git_bundle','downloads_dir') if k in site]):
         value = site[key]
         if not re.fullmatch(r'/[A-Za-z0-9_./-]+',value) or '..' in Path(value).parts:
             raise ValueError('unsafe site path: '+key)
@@ -291,6 +292,9 @@ def snapshot(root,directory):
             # when a file below one of these roots was committed to Git.
             if Path(name).parts[0] in ('.deps', 'build', 'runs', '.git'):
                 continue
+            if Path(name).parts[0] == 'downloads' and name not in (
+                    'downloads/manifest.json', 'downloads/README.md', 'downloads/python/requirements-cp312.txt'):
+                continue
             path=root/name
             if not path.is_file():continue
             if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
@@ -455,6 +459,8 @@ class Deployment:
 
     def prepare(self,root,config,build_jobs,facts):
         base=self.base
+        self.remote.run(['sha256sum', '-c', '-'], input=
+                        digest(root / 'downloads/manifest.json') + '  ' + self.site['downloads_dir'] + '/manifest.json\n')
         self.remote.run(['mkdir',base])  # refuse collisions, including stale directories
         self.remote.run(['mkdir',base+'/source',base+'/release',base+'/logs',base+'/results',base+'/spark-results',base+'/oracle',base+'/classes',base+'/events',base+'/conf',base+'/worker',base+'/results/telemetry',base+'/spark-local',base+'/spark-work'])
         for file in ('source.tar.gz','source.bundle','source-manifest.json'):
@@ -491,7 +497,7 @@ class Deployment:
         # is absent. Docker would otherwise stop at the first missing mount.
         duckdb_cache = self.site['remote_parent'] + '/cspark-duckdb-packages-v1'
         self.remote.run(['mkdir', '-p', duckdb_cache])
-        mounts = [(duckdb_cache, '/duckdb-cache', False), (base,'/work',False), (base,'/snapshot',True),
+        mounts = [(self.site['downloads_dir'], '/downloads', True), (duckdb_cache, '/duckdb-cache', False), (base,'/work',False), (base,'/snapshot',True),
                   (workspace+'/source','/work/source',False), (workspace,'/build-cache',False),
                   (self.site['pg_archive'],'/pg-source.tar.bz2',True), (self.site['spark'],'/spark',True)]
         cache_settings = compiler_cache_settings(self.site)
@@ -504,11 +510,13 @@ class Deployment:
         r=self.site['resources']
         build=self.launch('build',self.site['images']['build'],['sleep','infinity'],r['control_cpus'],
                           self.site['build_memory'],mounts+java_mounts(self.site),
-                          env=cache_settings['environment'] if cache_settings else None, network='host')
+                          env={**(cache_settings['environment'] if cache_settings else {}),
+                               'CSPARK_DOWNLOADS_DIR': '/downloads'}, network='host')
         self.docker('exec',build,'python3','-c',sync_script,'/snapshot','/build-cache',timeout=300)
         self.docker('exec','-w','/work/source',build,'sh','-c',
                     'git init -q && git fetch -q /work/source.bundle HEAD && git reset --mixed -q FETCH_HEAD',timeout=300)
         command=['python3','scripts/prepare_dev.py',
+                 '--downloads-dir','/downloads',
                  '--pg-source-archive','/pg-source.tar.bz2','--dependency-reuse','off',
                  '--cache-from','/grpc-cache','--cache-from','/deps',
                  '--build-type','Release',
@@ -852,7 +860,7 @@ def prepared_input(root, path=None):
     return directory, state
 
 
-def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_path=None,prepared=None,cspark_once=False,spark_baseline=None,trace_queries=None,shuffle_memory_bytes=None,shuffle_disk_bytes=None,runtime_filter=None,exclusive=False,parquet_diagnostics=False,parquet_experiment=None,trace_skip_oracle=False):
+def workflow(root=ROOT,*,downloads_dir=None,check_only=False,prepare_only=False,build_jobs=4,site_path=None,prepared=None,cspark_once=False,spark_baseline=None,trace_queries=None,shuffle_memory_bytes=None,shuffle_disk_bytes=None,runtime_filter=None,exclusive=False,parquet_diagnostics=False,parquet_experiment=None,trace_skip_oracle=False):
     root=Path(root).resolve()
     if trace_skip_oracle and not trace_queries:
         raise ValueError('--trace-skip-oracle requires --tpcds-trace')
@@ -866,6 +874,11 @@ def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_p
     if cspark_once and not spark_baseline:
         raise ValueError('cspark 单轮报告需要 --spark-baseline 指向已有完整 nightly 的 Spark 结果；不会重跑 Spark')
     site=site_config(site_path)
+    if downloads_dir is not None:
+        value = str(downloads_dir)
+        if not re.fullmatch(r'/[A-Za-z0-9_./-]+', value) or '..' in Path(value).parts:
+            raise ValueError('downloads-dir must be an absolute remote host path')
+        site['downloads_dir'] = value
     if trace_queries and site.get('object_source'):
         site.pop('hdfs_dataset', None)
     try:

@@ -288,6 +288,7 @@ def parser():
                         help='Additional runtime artifact for prepare-only (no extra test dependencies)')
     result.add_argument('--build-dir', type=Path, default=Path('build/test-runner'))
     result.add_argument('--debug-link-mode', choices=['standard', 'fast'], default='fast', help='Apple Debug identical-function folding policy; full debug info is retained')
+    result.add_argument('--downloads-dir', type=Path, help='Fixed materials directory; nightly uses a remote host path')
     result.add_argument('--compiler-cache', choices=['auto', 'off', 'ccache'], default='auto', help='Use installed ccache without unsafe cache options')
     result.add_argument('--grpc-build', choices=['cached', 'embedded'], default='cached', help='Reuse verified checkout-owned dependency install across build directories')
     result.add_argument('--dependency-reuse', choices=['auto', 'off'], default='auto', help='Use independent native package cache; off keeps checkout-local preparation')
@@ -345,6 +346,9 @@ class Runner:
         self.report = {'version': 1, 'root': str(self.root), 'suite': args.suite,
                        'jobs': args.jobs, 'build_jobs': args.build_jobs,
                        'status': 'preparing', 'commands': [], 'results': []}
+        if not (args.nightly or args.tpcds_cspark_once or args.tpcds_trace):
+            from repository_downloads import directory
+            self.report['downloads_dir'] = str(directory(self.root))
 
     def save_report(self):
         if self.output:
@@ -668,7 +672,7 @@ class Runner:
         if self.args.tpcds_trace or self.args.tpcds_cspark_once or (self.args.nightly and not os.environ.get('CSPARK_TPCDS_REMOTE_CONFIG')):
             from nightly_remote import workflow
             # The built-in path owns its isolated remote build and evidence.
-            workflow(self.root, check_only=self.args.check_only, prepare_only=self.args.prepare_only,
+            workflow(self.root, downloads_dir=self.args.downloads_dir, check_only=self.args.check_only, prepare_only=self.args.prepare_only,
                      build_jobs=self.args.build_jobs, prepared=self.args.nightly_prepared,
                      cspark_once=self.args.tpcds_cspark_once, spark_baseline=self.args.spark_baseline, trace_queries=self.args.tpcds_trace,
                      shuffle_memory_bytes=self.args.trace_shuffle_memory_bytes, shuffle_disk_bytes=self.args.trace_shuffle_disk_bytes, runtime_filter=self.args.trace_runtime_filter, exclusive=self.args.nightly_exclusive,
@@ -766,8 +770,7 @@ class Runner:
             lock.close()
 
 
-def main(argv=None):
-    args = parser().parse_args(argv)
+def _main(args):
     if args.render_cspark_once:
         if not args.spark_baseline or args.nightly or args.tpcds_cspark_once or args.tpcds_trace or args.retain_nightly or args.tests or args.list or args.check_only or args.prepare_only or args.environment_only or args.build_only or args.execute_only:
             print('report rendering requires --spark-baseline and cannot execute tests or builds', file=sys.stderr)
@@ -843,6 +846,22 @@ def main(argv=None):
     except KeyboardInterrupt:
         print('Interrupted; only this runner\'s process group was stopped', file=sys.stderr)
         return 130
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    previous = os.environ.get('CSPARK_DOWNLOADS_DIR')
+    local_override = args.downloads_dir and not (args.nightly or args.tpcds_cspark_once or args.tpcds_trace)
+    if local_override:
+        os.environ['CSPARK_DOWNLOADS_DIR'] = str(args.downloads_dir.expanduser().resolve())
+    try:
+        return _main(args)
+    finally:
+        if local_override:
+            if previous is None:
+                os.environ.pop('CSPARK_DOWNLOADS_DIR', None)
+            else:
+                os.environ['CSPARK_DOWNLOADS_DIR'] = previous
 
 
 if __name__ == '__main__':

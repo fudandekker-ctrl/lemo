@@ -127,6 +127,19 @@ class Contracts(unittest.TestCase):
             self.assertEqual((second/'duckdb/a.tar.gz').read_bytes(),b'different')
 
 
+    def test_downloads_override_reaches_runner_and_restores_environment(self):
+        import os
+        with patch.dict(os.environ, {'CSPARK_DOWNLOADS_DIR': '/previous'}):
+            def selected(args):
+                self.assertEqual(os.environ['CSPARK_DOWNLOADS_DIR'], '/materials')
+                return 0
+            with patch.object(runner, '_main', side_effect=selected):
+                self.assertEqual(runner.main(['--downloads-dir', '/materials', '--list']), 0)
+            self.assertEqual(os.environ['CSPARK_DOWNLOADS_DIR'], '/previous')
+            with patch.object(runner, '_main', side_effect=lambda args: self.assertEqual(
+                    os.environ['CSPARK_DOWNLOADS_DIR'], '/previous')):
+                runner.main(['--nightly', '--downloads-dir', '/remote/materials', '--list'])
+
     def test_prepare_entry_forwards_both_archive_caches(self):
         import prepare_dev
         calls = []
@@ -136,9 +149,10 @@ class Contracts(unittest.TestCase):
         with patch.object(prepare_dev, 'default_jobs', return_value=(1,1)), \
                 patch.object(prepare_dev.subprocess, 'run', side_effect=capture), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(prepare_dev.main(['--phase','environment','--cache-from','/cache/first',
-                                              '--cache-from','/cache/second', '--hdfs-writer-git-bundle','/cache/native.bundle']), 0)
+                                              '--cache-from','/cache/second', '--downloads-dir','/materials', '--hdfs-writer-git-bundle','/cache/native.bundle']), 0)
         self.assertEqual(len(calls), 2)
         for command in calls:
+            self.assertEqual(command[command.index('--downloads-dir')+1], '/materials')
             self.assertIn('--hdfs-writer-git-bundle', command)
             self.assertEqual(command[command.index('--hdfs-writer-git-bundle')+1], '/cache/native.bundle')
             self.assertEqual([command[i+1] for i,v in enumerate(command) if v=='--cache-from'],

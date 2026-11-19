@@ -1,6 +1,7 @@
 """Read immutable, checksum-pinned preparation inputs from this Git checkout."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import uuid
@@ -18,10 +19,15 @@ def sha256(path):
     return result.hexdigest()
 
 
+def directory(root):
+    configured = os.environ.get('CSPARK_DOWNLOADS_DIR')
+    return Path(configured).expanduser().resolve() if configured else Path(root).resolve() / 'downloads'
+
+
 def manifest(root, required=True):
-    path = Path(root) / 'downloads/manifest.json'
+    path = directory(root) / 'manifest.json'
     if not path.is_file():
-        if required:
+        if required or os.environ.get('CSPARK_DOWNLOADS_DIR'):
             raise DownloadError('Repository downloads manifest missing: ' + str(path))
         return None
     value = json.loads(path.read_text())
@@ -41,8 +47,13 @@ def archive(root, name, expected=None):
     item = matches[0]
     if expected is not None and item['sha256'] != expected:
         raise DownloadError('Repository download pin differs from bootstrap: ' + name)
-    path = root / item['path']
-    if (not path.resolve().is_relative_to(root / 'downloads') or path.is_symlink()
+    base = directory(root)
+    try:
+        relative = Path(item['path']).relative_to('downloads')
+    except ValueError as error:
+        raise DownloadError('Invalid repository download path: ' + item['path']) from error
+    path = base / relative
+    if (not path.resolve().is_relative_to(base) or path.is_symlink()
             or not path.is_file()):
         raise DownloadError('Repository download unavailable: ' + name + '; run git lfs pull')
     with path.open('rb') as stream:
@@ -58,7 +69,7 @@ def copy_archive(root, name, expected, destination):
     if source is None:
         raise DownloadError('Repository downloads are required')
     destination = Path(destination)
-    if destination.resolve().is_relative_to(Path(root).resolve() / 'downloads'):
+    if destination.resolve().is_relative_to(directory(root)):
         raise DownloadError('Repository downloads are read-only preparation inputs')
     if destination.exists():
         if not destination.is_file() or sha256(destination) != expected:
@@ -83,9 +94,9 @@ def python_arguments(root):
     for item in data['files']:
         if item['path'].startswith('downloads/python/') and item['path'].endswith('.whl'):
             archive(root, item['name'], item['sha256'])
-    directory = Path(root) / 'downloads/python'
-    return ['--disable-pip-version-check', '--no-index', '--find-links', str(directory), '--require-hashes',
-            '--requirement', str(directory / 'requirements-cp312.txt')]
+    wheel_directory = directory(root) / 'python'
+    return ['--disable-pip-version-check', '--no-index', '--find-links', str(wheel_directory), '--require-hashes',
+            '--requirement', str(wheel_directory / 'requirements-cp312.txt')]
 
 
 def verify(root):

@@ -16,6 +16,7 @@ from test_environment import default_jobs
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--downloads-dir', type=Path, help='Read fixed materials here; default: project downloads/')
     parser.add_argument('--build-jobs', type=positive, default=default_jobs()[1])
     parser.add_argument('--duckdb-parquet-diagnostics', action='store_true')
     parser.add_argument('--build-type', choices=['Debug', 'Release', 'RelWithDebInfo'], default='Debug')
@@ -54,12 +55,12 @@ def main(argv=None):
         command += ['--with-hdfspp']
     if args.duckdb_parquet_diagnostics:
         command += ['--duckdb-parquet-diagnostics']
-    for name in ('hdfs_writer_root', 'hdfs_writer_git_bundle', 'hdfspp_root', 'hdfspp_archive_cache', 'dependency_cache', 'dependency_archive', 'duckdb_dependency_cache', 'duckdb_root', 'pg_deps',
+    for name in ('downloads_dir', 'hdfs_writer_root', 'hdfs_writer_git_bundle', 'hdfspp_root', 'hdfspp_archive_cache', 'dependency_cache', 'dependency_archive', 'duckdb_dependency_cache', 'duckdb_root', 'pg_deps',
                  'grpc_prefix', 'cache_from', 'pg_source_archive'):
         if getattr(args, name):
             value = getattr(args, name)
             for item in value if isinstance(value, list) else [value]:
-                command += ['--' + name.replace('_', '-'), str(item)]
+                command += ['--' + name.replace('_', '-'), str(item.expanduser().resolve() if name == 'downloads_dir' else item)]
     if args.dependencies_only:
         if args.phase == 'build':
             parser.error('--dependencies-only cannot be combined with --phase build')

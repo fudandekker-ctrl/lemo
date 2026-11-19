@@ -35,13 +35,13 @@ metadata 单独选择只准备自己的依赖，不准备 DuckDB/PG，也不配�
 <a id="repository-downloads"></a>
 ## 仓库内固定下载材料
 
-默认准备直接读取仓库 `downloads/`，不再临时访问外部下载源。`downloads/manifest.json` 记录每个材料的来源、固定 SHA-256、大小和路径；归档放在 `downloads/` 的分类子目录，Git LFS 管理大文件，清单、Python 锁文件及说明保持普通 Git 文本。首次 clone/worktree checkout 需安装 Git LFS 并执行 `git lfs pull`；工具发行包也保存在 `downloads/tools/`（普通 Git 文件），以便缺少 Git LFS 的机器引导安装。不能将 LFS 指针当作归档使用。
+默认准备直接读取当前项目的 `downloads/`，不再临时访问外部下载源。`prepare_dev.py` 和 `run_tests.py` 均接受 `--downloads-dir /absolute/materials`，指定后所有 bootstrap、Python wheels 和 HDFS Git bundle 统一读取该目录；脚本通过继承的 `CSPARK_DOWNLOADS_DIR` 传递路径。未传参数时保持项目默认目录，内部环境变量可用于嵌套调用。指定目录不可用时直接失败，不回退默认目录或外网。材料目录只读，解包、安装与编译输出仍归当前 checkout 的 `.deps/`、`build/`。`downloads/manifest.json` 记录每个材料的来源、固定 SHA-256、大小和路径；归档放在 `downloads/` 的分类子目录，Git LFS 管理大文件，清单、Python 锁文件及说明保持普通 Git 文本。首次 clone/worktree checkout 需安装 Git LFS 并执行 `git lfs pull`；工具发行包也保存在 `downloads/tools/`（普通 Git 文件），以便缺少 Git LFS 的机器引导安装。不能将 LFS 指针当作归档使用。
 
 `prepare_dev.py`、runner 环境准备及对应 bootstrap 自动从该目录取得 DuckDB/httpfs、gRPC、PostgreSQL、Iceberg/Arrow、libhdfspp、Rust 工具链/crates 和 HDFS Git bundle，沿用各 bootstrap 原有固定摘要及安装回执校验。下载目录是只读输入，材料复制/解包/构建仍在当前 checkout 的 `.deps/`，保留其他 worktree 隔离。缺项、损坏、配方 pin 与清单不一致均立即报错，不回退外网。已有合格安装或编译制品仍优先复用；不为迁移材料目录强制清缓存或重复构建。
 
 Python 准备使用 CPython 3.12（默认优先选择已安装的 `python3.12`，可显式 `--venv-python`），从 `downloads/python/` 以 `--no-index --require-hashes` 和固定 requirements 安装，禁止索引查询及版本检查。当前材料覆盖 macOS ARM64、Linux x86_64；其他平台或 Python ABI 需先将对应版本及摘要的材料加入清单。原生 HDFS writer 从固定 Git bundle 导入原始 commit 后，Cargo 在离线模式下消费完整锁定 vendor 源码，不访问 crates.io 或 GitHub。
 
-`python3 scripts/run_tests.py --tests repository_downloads --list` 后执行同一选择，可核验全量归档和缺失/损坏/LFS 指针拒绝行为；`--tests repository_downloads_python` 经 runner 在自己的隔离 Python 环境验证本地 wheel 安装。不运行引擎或 SQL。远端 nightly 源码快照携带 `downloads/` 的实际材料，容器里的相同脚本读取仓库路径，无需另配外部归档缓存。快照仍逐次传输这些材料，因此传输成本需与环境准备、编译分开计时；上传时限按文件大小预留至少每 MiB 一秒及 60 秒启动余量，下限保留 300 秒，超时仍失败并保留报告。更新依赖时同时修改原 pin、归档及清单，不将安装目录、对象文件、凭据或测试数据加入此目录。
+`python3 scripts/run_tests.py --tests repository_downloads --list` 后执行同一选择，可核验全量归档和缺失/损坏/LFS 指针拒绝行为；`--tests repository_downloads_python` 经 runner 在自己的隔离 Python 环境验证本地 wheel 安装。不运行引擎或 SQL。远端 nightly 只使用宿主机的一份固定材料目录：站点 `downloads_dir` 默认 `remote_parent/cspark-downloads`，也可用 `--nightly --downloads-dir /remote/materials` 覆盖（此时参数是远端宿主路径，不是本机路径）。首次由操作端将已展开 LFS 的 `downloads/` 内容放齐到该目录，材料更新时补齐归档并更新清单；nightly 不自动重传材料。源码快照只保留下载清单、Python requirements 和说明，排除归档/wheels/crates；准备前先核对远端清单与当前项目一致，再以只读 `/downloads` 挂载，容器内经同一个 `--downloads-dir /downloads` 读取。缺目录或清单不匹配直接停止，已有材料继续逐个验证固定摘要。大文件上传时限仍保留按大小计算及 300 秒下限，但不再以延长时限替代材料复用。更新依赖时同时修改原 pin、归档及清单，不将安装目录、对象文件、凭据或测试数据加入此目录。
 
 ## 选择范围与模式
 

@@ -175,12 +175,14 @@ class NightlyReport(unittest.TestCase):
             deployment.directory = Path(temp)
             deployment.base = '/remote/run'
             deployment.site = {
-                'remote_parent': '/remote', 'images': {'build': 'sha256:build'},
+                'remote_parent': '/remote', 'downloads_dir': '/materials', 'images': {'build': 'sha256:build'},
                 'resources': {'control_cpus': '1'}, 'build_memory': '1g',
                 'dependencies': '/deps', 'grpc_archives': '/archives',
                 'pg_archive': '/pg.tar', 'spark': '/spark', 'java': '/java', 'java_tzdb': '/tzdb',
                 'hdfspp_archive_cache': '/hdfspp-cache', 'hdfs_dataset': {'prefix': 'hdfs://fixture/data/'},
             }
+            (Path(temp) / 'downloads').mkdir()
+            (Path(temp) / 'downloads/manifest.json').write_text('{}')
             deployment.remote = Mock()
             deployment.remote.run.return_value = '/deps\n/hdfspp-cache\n'
             deployment.launch = Mock(return_value='build')
@@ -193,6 +195,9 @@ class NightlyReport(unittest.TestCase):
             report = json.loads((Path(temp)/'build-dependencies.json').read_text())
             self.assertEqual(report['errors'], dependency_plan['errors'])
             self.assertFalse(report['mounts']['/grpc-cache']['mounted'])
+            launch = deployment.launch.call_args
+            self.assertIn(('/materials', '/downloads', True), launch.args[5])
+            self.assertEqual(launch.kwargs['env']['CSPARK_DOWNLOADS_DIR'], '/downloads')
             self.assertEqual(deployment.docker.call_count, 3)
             self.assertIn('scripts/nightly_build_dependencies.py', deployment.docker.call_args.args)
             self.assertIn(('/hdfspp-cache', '/hdfspp-archives', True), deployment.launch.call_args.args[5])
@@ -487,6 +492,9 @@ class NightlyReport(unittest.TestCase):
             subprocess.run(['git','-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
                             'commit','-qm','Fixture'],cwd=root,check=True)
             evidence=Path(temp)/'snapshot';evidence.mkdir()
+            (root / 'downloads').mkdir()
+            (root / 'downloads/large.tar.gz').write_bytes(b'archive must stay on remote host')
+            subprocess.run(['git', 'add', 'downloads'], cwd=root, check=True)
             snapshot(root,evidence)
             self.assertEqual(set(json.loads((evidence/'source-manifest.json').read_text())),{'src/a.cpp'})
             with tarfile.open(evidence/'source.tar.gz') as archive:

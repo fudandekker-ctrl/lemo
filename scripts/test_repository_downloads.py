@@ -122,6 +122,29 @@ class RepositoryDownloads(unittest.TestCase):
             for option in ['--disable-pip-version-check', '--no-index', '--find-links', '--require-hashes']:
                 self.assertIn(option, args)
 
+    def test_custom_materials_directory_is_used_by_bootstrap_and_python(self):
+        import bootstrap_hdfs_extension as writer
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            project = base / 'project'
+            project.mkdir()
+            source, digest = self.fixture(base / 'materials')
+            external = base / 'materials/downloads'
+            with patch.dict('os.environ', {'CSPARK_DOWNLOADS_DIR': str(external)}):
+                with patch.object(writer, '__file__', str(project / 'scripts/bootstrap_hdfs_extension.py')), \
+                        patch.object(writer.urllib.request, 'urlopen', side_effect=AssertionError('network forbidden')):
+                    writer.download('https://example.invalid', project / '.deps/fixed.tar.gz', digest)
+                self.assertEqual((project / '.deps/fixed.tar.gz').read_bytes(), source.read_bytes())
+                self.assertIn(str(external.resolve() / 'python'), downloads.python_arguments(project))
+                with self.assertRaisesRegex(downloads.DownloadError, 'read-only'):
+                    downloads.copy_archive(project, source.name, digest, external / 'new.tar.gz')
+                source.write_bytes(b'bad')
+                with self.assertRaises(downloads.DownloadError):
+                    downloads.archive(project, source.name, digest)
+            with patch.dict('os.environ', {'CSPARK_DOWNLOADS_DIR': str(base / 'missing')}):
+                with self.assertRaisesRegex(downloads.DownloadError, 'manifest missing'):
+                    downloads.manifest(project, required=False)
+
     def test_actual_repository_bundle_is_complete(self):
         result = downloads.verify(ROOT)
         self.assertGreater(result['files'], 0)
