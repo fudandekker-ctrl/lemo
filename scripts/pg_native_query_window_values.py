@@ -105,6 +105,18 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
     joined_amount = 'COALESCE(a.amount,0) + COALESCE(b.amount,0)'
     filter_query = 'SELECT a.user_id,b.amount FROM {} WHERE {}'
     filter_predicate = f'CAST(100.0 / ({joined_amount} - 7) AS INTEGER) > 0'
+    def shared_filter(body, limit=1):
+        return (f'WITH x AS MATERIALIZED ({body}) '
+                f'(SELECT 0 AS reader,user_id,amount FROM x LIMIT {limit}) UNION ALL '
+                f'(SELECT 1 AS reader,user_id,amount FROM x LIMIT {limit})')
+
+    finite_shared = shared_filter(filter_query.format(hash_input, filter_predicate))
+    _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + finite_shared)
+    assert any('finite filter would gather input rows into one task' in error['M']
+               for error in errors), (finite_shared, errors)
+    # A complete reader keeps the producer's complete demand.
+    distributed_explain(finite_shared.replace(' LIMIT 1', '', 1))
+
     for source in (hash_input, left_join.format(probe=union_probe, op='='),
                    left_join.format(probe=union_probe, op='<')):
         finite = filter_query.format(source, filter_predicate) + ' LIMIT 1'
@@ -231,6 +243,27 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
     else:
         raise AssertionError('DuckDB accepted an overflowing filter cast')
     rows, errors, _, _ = client.query(overflowing_filter + ' LIMIT 1')
+    assert not rows and any('out of range' in error['M'] and 'INT32' in error['M']
+                            for error in errors), (rows, errors)
+
+    # Select a single matching row so both readers' LIMIT results are deterministic.
+    shared_single = shared_filter(filter_query.format(
+        hash_input, f'CAST(100.0 / ({joined_amount} - 7) AS INTEGER) = -14'))
+    plan = distributed_explain(shared_single)
+    (root / 'finite-filter-shared-single-hash-plan.txt').write_text(plan)
+    native_advanced_check(shared_single)
+    assert sorted(row[0] for row in query(shared_single)) == ['0', '1']
+
+    shared_overflow = shared_filter(overflowing_filter)
+    oracle = shared_overflow.replace('business.native_values', parquet)
+    distributed_explain(shared_overflow)
+    try:
+        db.execute(oracle).fetchall()
+    except duckdb.ConversionException as error:
+        assert 'out of range' in str(error) and 'INT32' in str(error), error
+    else:
+        raise AssertionError('DuckDB accepted an overflowing shared filter cast')
+    rows, errors, _, _ = client.query(shared_overflow)
     assert not rows and any('out of range' in error['M'] and 'INT32' in error['M']
                             for error in errors), (rows, errors)
 

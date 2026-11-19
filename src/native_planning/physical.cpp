@@ -3756,13 +3756,17 @@ void NativePlanningSession::validate_partitioned_execution(
         if (spec.reason != p::SingleRegionReason::ClosedEvaluation ||
             spec.semantic_families != std::vector<std::string>{"evaluation_demand"} ||
             node.inputs().size() != 1) return;
-        const auto &root = *state().get(spec.computation).plan.root;
-        if (root.type != K::LOGICAL_LIMIT || root.children.size() != 1) return;
-        const auto &limit = root.Cast<d::LogicalLimit>().limit_val;
-        if (limit.Type() != d::LimitNodeType::CONSTANT_VALUE || limit.GetConstantValue() == 0) return;
+        const auto &region = state().get(spec.computation);
+        auto &root = *region.plan.root;
+        if (root.type == K::LOGICAL_LIMIT && root.children.size() == 1) {
+            const auto &limit = root.Cast<d::LogicalLimit>().limit_val;
+            if (limit.Type() != d::LimitNodeType::CONSTANT_VALUE || limit.GetConstantValue() == 0) return;
+        } else if (root.type != K::LOGICAL_MATERIALIZED_CTE || root.children.size() != 2) {
+            return;
+        }
 
-        // A filter below LIMIT can need an unbounded number of input rows.
-        // Keep its original evaluation position and inspect only the raw JOIN input.
+        // Inspect the input to LIMIT or the materialized producer, where a filter
+        // can read unbounded raw JOIN rows even when its readers need few results.
         bool sensitive_filter = false;
         auto *op = root.children.front().get();
         while (op->children.size() == 1 && (op->type == K::LOGICAL_FILTER || op->type == K::LOGICAL_PROJECTION)) {
@@ -3771,14 +3775,30 @@ void NativePlanningSession::validate_partitioned_execution(
             op = op->children.front().get();
         }
         if (!sensitive_filter || op->type != K::LOGICAL_GET || !op->children.empty()) return;
-        const auto gather = first_concentrating_gather(node.inputs().front().producer);
+        const auto &input = node.inputs().front();
+        const auto sources = native_fragment_sources(*op);
+        if (sources.size() != 1 || std::none_of(region.info.inputs.begin(), region.info.inputs.end(),
+            [&](const NativeRegionInput &region_input) {
+                return region_input.port == input.port && region_input.proxy.port == sources.front().port;
+            })) return;
+        const auto gather = first_concentrating_gather(input.producer);
         if (!gather) return;
         auto producer = plan.node(gather->node).inputs().front().producer;
         while (forwards_source_partitions(plan.node(producer.node).kind()))
             producer = plan.node(producer.node).inputs().front().producer;
-        if (is_partitioned_join(plan.node(producer.node).kind()) &&
-            gathers_input_rows(*gather, true, JoinRows::Partitioned))
-            unavailable("filter has no safe distributed plan: finite filter would gather input rows into one task");
+        if (!is_partitioned_join(plan.node(producer.node).kind()) ||
+            !gathers_input_rows(*gather, true, JoinRows::Partitioned)) return;
+        if (root.type == K::LOGICAL_MATERIALIZED_CTE) {
+            // Reuse the same scoped proof on the frozen body. A complete reader
+            // dominates finite readers; a finite filter elsewhere in the region
+            // does not imply that this producer is finitely consumed.
+            const auto demands = native_query_detail::evaluation_demands(root);
+            const auto producer_demand = demands.shared.find(root.Cast<d::LogicalMaterializedCTE>().table_index.index);
+            if (producer_demand == demands.shared.end() || !native_query_detail::finite_demand(producer_demand->second) ||
+                (producer_demand->second.kind == native_query_detail::DemandKind::Prefix &&
+                 producer_demand->second.rows == 0)) return;
+        }
+        unavailable("filter has no safe distributed plan: finite filter would gather input rows into one task");
     };
 
     const auto validate_closed_global_aggregate = [&](const p::SingleRegionNode &node) {
