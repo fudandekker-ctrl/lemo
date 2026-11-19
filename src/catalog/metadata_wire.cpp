@@ -231,7 +231,20 @@ wire::MetadataWrite to_wire(const MetadataWrite &value) {
         }
         for (const auto &file : value.rewrite_files) result.add_rewrite_files(file);
     }
-    if (value.overwrite_partitions) {
+    if (value.overwrite_values) {
+        if (value.overwrite_partition || value.overwrite_partitions || value.cow_delete ||
+            value.rewrite_partition || !value.rewrite_files.empty() || !value.overwrite)
+            throw MetadataError(MetadataErrorCode::Validation, "invalid typed overwrite envelope");
+        auto scope = *value.overwrite_values;
+        normalize_overwrite_values(scope);
+        auto *partition = result.mutable_partition_values_overwrite();
+        partition->set_schema_id(value.schema_id);
+        partition->set_source_id(scope.source_id);
+        for (const auto &key : scope.values) {
+            auto *item = partition->add_values();
+            if (key) item->set_value(*key);
+        }
+    } else if (value.overwrite_partitions) {
         if (value.overwrite_partition)
             throw MetadataError(MetadataErrorCode::Validation, "partition overwrite envelopes are mutually exclusive");
         auto values = *value.overwrite_partitions;
@@ -260,6 +273,21 @@ MetadataWrite from_wire(const wire::MetadataWrite &value) {
         throw MetadataError(MetadataErrorCode::Validation, "UPDATE requires an equality predicate");
     result.overwrite=value.overwrite();
     result.schema_id=value.schema_id();
+    if (value.has_partition_values_overwrite()) {
+        if (value.schema_id() != -1 || !value.overwrite() || value.has_partition_overwrite() ||
+            value.has_partition_set_overwrite() || value.has_cow_delete() ||
+            value.has_rewrite_partition() || !value.rewrite_files().empty())
+            throw MetadataError(MetadataErrorCode::Validation, "invalid typed overwrite envelope");
+        const auto &partition = value.partition_values_overwrite();
+        if (static_cast<size_t>(partition.values_size()) > metadata_overwrite_partition_limit)
+            throw MetadataError(MetadataErrorCode::Validation, "too many partition overwrite values");
+        auto &scope = result.overwrite_values.emplace();
+        scope.source_id = partition.source_id();
+        for (const auto &key : partition.values())
+            scope.values.push_back(key.has_value() ? std::optional<std::string>(key.value()) : std::nullopt);
+        normalize_overwrite_values(scope);
+        result.schema_id = partition.schema_id();
+    }
     if (value.has_rewrite_partition() || !value.rewrite_files().empty()) {
         if (value.schema_id() != -1 || value.overwrite() || value.has_cow_delete() || value.pg_receipt() ||
             value.has_partition_overwrite() || value.has_partition_set_overwrite() ||

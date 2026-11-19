@@ -519,6 +519,19 @@ bool rewrite_partition_matches(const ice::DataFile &file, const ice::PartitionSp
 }
 void validate_overwrite_file(const MetadataWrite &write, const ice::DataFile &file) {
     if (!file.record_count || !write.is_partition_overwrite()) return;
+    if (write.overwrite_values) {
+        const auto values = file.partition.values();
+        require(values.size() == 1, "overwrite file has no identity partition");
+        std::optional<std::string> key;
+        if (!values.front().IsNull()) {
+            const auto bytes = take(values.front().Serialize());
+            key.emplace(bytes.begin(), bytes.end());
+        }
+        const auto &selected = write.overwrite_values->values;
+        require(std::find(selected.begin(), selected.end(), key) != selected.end(),
+            "selected file is outside the overwrite partition scope");
+        return;
+    }
     const auto key = file_partition_value(file);
     const bool selected = key && (write.overwrite_partitions
         ? std::binary_search(write.overwrite_partitions->begin(), write.overwrite_partitions->end(), *key)
@@ -542,6 +555,40 @@ bool bigint_partition(uint32_t source, const Schema &schema) {
     return std::any_of(schema.begin(), schema.end(), [&](const auto &field) {
         return field.id == source && field.type.kind == TypeKind::BigInt;
     });
+}
+std::vector<ice::Literal> typed_overwrite_literals(const MetadataWrite &write) {
+    auto scope = *write.overwrite_values;
+    normalize_overwrite_values(scope);
+    const auto field = std::find_if(write.schema.begin(), write.schema.end(),
+        [&](const auto &column) { return column.id == scope.source_id; });
+    require(field != write.schema.end() && identity_partition_type(field->type.kind),
+        "typed overwrite source is not a supported identity field");
+    auto type = ice_type(field->type);
+    std::vector<ice::Literal> result;
+    for (const auto &bytes : scope.values) {
+        if (!bytes) { result.push_back(ice::Literal::Null(type)); continue; }
+        auto value = take(ice::Literal::Deserialize(
+            std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(bytes->data()), bytes->size()), type));
+        if (field->type.kind == TypeKind::Time) {
+            const auto micros = std::get<int64_t>(value.value());
+            require(micros >= 0 && micros < 86400000000LL, "overwrite TIME outside a day");
+        }
+        if (field->type.kind == TypeKind::Decimal) {
+            ice::int128_t limit = 1;
+            for (uint32_t i = 0; i < field->type.precision; ++i) limit *= 10;
+            const auto unscaled = std::get<ice::Decimal>(value.value()).value();
+            require(unscaled > -limit && unscaled < limit, "overwrite DECIMAL exceeds its precision");
+        }
+        if (field->type.kind == TypeKind::Float)
+            value = ice::Literal::Float(float_from_bits<float>(iceberg_float_bits(std::get<float>(value.value()))));
+        if (field->type.kind == TypeKind::Double)
+            value = ice::Literal::Double(float_from_bits<double>(iceberg_float_bits(std::get<double>(value.value()))));
+        const auto canonical = take(value.Serialize());
+        require(std::string(canonical.begin(), canonical.end()) == *bytes,
+            "overwrite partition value is not a canonical Iceberg literal");
+        result.push_back(std::move(value));
+    }
+    return result;
 }
 std::pair<ice::int128_t, ice::int128_t> decimal_bounds(const ::parquet::Statistics &stats,
                                                     const ::parquet::ColumnDescriptor &column) {
@@ -1231,7 +1278,11 @@ struct Service::Impl : wire::Metadata::CallbackService {
                     "COW DELETE requires a base snapshot with the current schema");
             }
         }
-        if (w.is_partition_overwrite()) require(w.overwrite && bigint_identity, "partition overwrite requires BIGINT identity and overwrite intent");
+        if (w.overwrite_values) {
+            require(w.overwrite && source && source == w.overwrite_values->source_id,
+                "typed overwrite source differs from the identity partition");
+            (void)typed_overwrite_literals(w);
+        } else if (w.is_partition_overwrite()) require(w.overwrite && bigint_identity, "partition overwrite requires BIGINT identity and overwrite intent");
         else require(!source || !w.overwrite,"partitioned writes require append");
         return {base->metadata()->location,std::move(spec),std::move(base),std::move(current)};
     }
@@ -1398,7 +1449,19 @@ struct Service::Impl : wire::Metadata::CallbackService {
             const auto source = partition_source(*spec, w.schema);
             const auto field = std::find_if(w.schema.begin(), w.schema.end(),
                 [source](const auto &column) { return column.id == source; });
-            if (w.overwrite_partitions) {
+            if (w.overwrite_values) {
+                std::vector<ice::Literal> keys;
+                bool has_null = false, has_nan = false;
+                for (auto &value : typed_overwrite_literals(w)) {
+                    if (value.IsNull()) has_null = true;
+                    else if (value.IsNaN()) has_nan = true;
+                    else keys.push_back(std::move(value));
+                }
+                if (keys.empty()) filter = ice::Expressions::AlwaysFalse();
+                else filter = ice::Expressions::In(field->name, std::move(keys));
+                if (has_null) filter = ice::Expressions::Or(filter, ice::Expressions::IsNull(field->name));
+                if (has_nan) filter = ice::Expressions::Or(filter, ice::Expressions::IsNaN(field->name));
+            } else if (w.overwrite_partitions) {
                 std::vector<ice::Literal> keys;
                 keys.reserve(w.overwrite_partitions->size());
                 for (const auto value : *w.overwrite_partitions) keys.push_back(ice::Literal::Long(value));

@@ -38,6 +38,8 @@ d99a36c499d445152bb097531b3746d2bb4130c801d50fffa93aff63a13b43db135d06d636f9aaf6
 
 显式入口 `pg_hdfs_iceberg_partition_overwrite_real` 使用一个 Master 和一个 Worker 验证 PG 显式分区覆盖。它在 TM 提交前暂停覆盖以交错追加，验证同分区冲突、异分区保留、提交回复丢失后的原 operation 重放，以及零行清空和空操作回执。
 
+显式入口 `pg_hdfs_iceberg_partition_overwrite_types_real` 使用相同夹具，覆盖各受管 identity 类型的单值/集合覆盖、NULL、空字符串、空 BLOB、范围外输出拒绝、零行清空和无变化回执，以及类型化回执跨 TM 重启。TEXT、UUID、浮点边界交错追加验证同分区冲突与异分区保留；浮点还覆盖正负零、NaN 与无穷。
+
 显式用例 `pg_hdfs_iceberg_native_unpartitioned_crash_real` 由 Master 启用 Task 81。在绑定单文件 inode 后终止生产 Worker，核对败选 inode 回收、胜出文件读回，以及 COW UPDATE 的匹配行数。该用例还检查 Worker 未向 HTTP 代理发送 PUT。
 
 ## 独立双 NameNode 与三节点验证

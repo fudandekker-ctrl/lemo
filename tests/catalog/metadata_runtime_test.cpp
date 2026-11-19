@@ -531,7 +531,7 @@ void sql_create_contract(const fs::path &root) {
 void partition_overwrite_contract(const fs::path &root) {
     fs::create_directories(root);
     const MetadataTable table{"local", "default", "partition_overwrite"};
-    MetadataWrite clear, empty, sealed_retry, clear_set;
+    MetadataWrite clear, empty, sealed_retry, clear_set, typed_clear;
     MetadataRead cleared, unchanged;
     const auto scoped_operation = "pg-receipt-" + std::string(64, 'a');
     std::string legacy_selection;
@@ -757,6 +757,62 @@ void partition_overwrite_contract(const fs::path &root) {
         const auto after_set_clear = c.begin_read_transaction(table,"after-set-clear",0,head.table_id);
         check(after_set_clear.files.empty(), "set clear retained a target partition");
         c.commit_read_transaction(table,"after-set-clear");
+        auto typed_append = clear_set;
+        typed_append.operation = typed_append.query = "typed-append";
+        typed_append.base_metadata = set_head.metadata;
+        typed_append.overwrite = false;
+        typed_append.overwrite_partitions.reset();
+        c.begin(typed_append); seal(c,typed_append,7);
+        const auto typed_base = c.commit(typed_append);
+        typed_clear = typed_append;
+        typed_clear.operation = typed_clear.query = "typed-clear-after-restart";
+        typed_clear.base_metadata = typed_base.metadata;
+        typed_clear.overwrite = true;
+        typed_clear.overwrite_values = MetadataPartitionValues{1,{std::string("\7\0\0\0\0\0\0\0",8),std::nullopt}};
+        std::ostringstream typed_payload;
+        metadata_write(typed_payload,typed_clear);
+        check(typed_payload.str().find('\0') == std::string::npos, "binary partition literal escaped the journal encoding");
+        std::istringstream typed_journal(typed_payload.str());
+        auto decoded = metadata_write(typed_journal);
+        check(decoded.overwrite_values && !decoded.overwrite_values->values.front() &&
+            decoded.overwrite_values->values.back() == typed_clear.overwrite_values->values.front(),
+            "typed journal lost value/NULL presence or normalized order");
+        auto typed_wire = protobuf::to_wire(typed_clear);
+        check(typed_wire.schema_id() == -1 && typed_wire.has_partition_values_overwrite() &&
+            !typed_wire.partition_values_overwrite().values(0).has_value() &&
+            protobuf::from_wire(typed_wire).overwrite_values->values == decoded.overwrite_values->values,
+            "typed RPC lost logical source or the old-service rejection fence");
+        auto invalid = typed_clear;
+        invalid.overwrite_values->values.push_back(std::nullopt);
+        rejects(MetadataErrorCode::Validation,[&] {c.begin(invalid);});
+        invalid = typed_clear;
+        invalid.overwrite_values->source_id = 2;
+        rejects(MetadataErrorCode::Validation,[&] {c.begin(invalid);});
+        invalid = typed_clear;
+        invalid.overwrite_values->values = {std::string("\7\0\0\0",4)};
+        rejects(MetadataErrorCode::Validation,[&] {c.begin(invalid);});
+        typed_wire.mutable_partition_overwrite()->set_value(7);
+        rejects(MetadataErrorCode::Validation,[&] {protobuf::from_wire(typed_wire);});
+        c.begin(typed_clear); seal(c,typed_clear,{});
+        server.stop(); server.join();
+    }
+    {
+        metadata::Service service(root);
+        NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
+        service.install_rpc(server); server.start();
+        MetadataClient c(server.endpoint());
+        check(c.status(typed_clear) == "ready", "typed overwrite scope was lost on restart");
+        const auto committed = c.commit(typed_clear);
+        auto reordered = typed_clear;
+        std::reverse(reordered.overwrite_values->values.begin(), reordered.overwrite_values->values.end());
+        check(c.commit(reordered).metadata == committed.metadata, "typed scope order changed the operation identity");
+        const auto read = c.begin_read_transaction(table,"typed-cleared",0,committed.table_id);
+        check(read.files.empty(), "typed overwrite retained a selected partition");
+        c.commit_read_transaction(table,"typed-cleared");
+        reordered.operation = reordered.query = "typed-clear-noop";
+        reordered.base_metadata = committed.metadata;
+        c.begin(reordered); seal(c,reordered,{});
+        check(c.commit(reordered).metadata == committed.metadata, "typed empty overwrite republished a no-op");
         server.stop(); server.join();
     }
 }

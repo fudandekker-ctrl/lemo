@@ -47,6 +47,7 @@ def main():
     pruning_suite = os.environ.get('CSPARK_ICEBERG_PRUNING_SF10_SOURCE') if tpcds_nightly else None
     if tpcds_partition:
         os.environ['CSPARK_PG_RPC_TIMEOUT_MS'] = '300000' if tpcds_nightly else '180000'
+    typed_overwrite_case = '--pg-partition-overwrite-types' in sys.argv
     overwrite_case = '--pg-partition-overwrite' in sys.argv
     native_unpartitioned_crash = '--native-unpartitioned-upload-crash' in sys.argv
     native_crash = '--native-upload-crash' in sys.argv or native_unpartitioned_crash
@@ -58,7 +59,7 @@ def main():
     auto_rewrite_case = '--auto-rewrite-case' in sys.argv or auto_rewrite_unsealed or auto_begin_recovery or worker_restart_proof
     partition_rewrite = '--rewrite-partition-files' in sys.argv
     rewrite_case = '--rewrite-files' in sys.argv or partition_rewrite
-    small_case = native_crash or overwrite_case or rewrite_case or auto_rewrite_case
+    small_case = native_crash or overwrite_case or typed_overwrite_case or rewrite_case or auto_rewrite_case
     if small_case:
         os.environ['CSPARK_PG_RPC_TIMEOUT_MS'] = '5000'
     real_hdfs = '--real-hdfs' in sys.argv or small_case
@@ -69,7 +70,7 @@ def main():
         sys.argv.remove('--webhdfs-read')
     if master_scan and real_hdfs:
         os.environ.setdefault('CSPARK_PG_RPC_TIMEOUT_MS', '5000')
-    binary, deps, module, metadata = map(lambda p: Path(p).resolve(), [a for a in sys.argv[1:] if a not in ('--hdfs', '--real-hdfs', '--sql-ddl-only', '--native-upload-crash', '--native-unpartitioned-upload-crash', '--pg-partition-overwrite', '--rewrite-files', '--rewrite-partition-files', '--auto-rewrite-case', '--auto-rewrite-unsealed', '--auto-rewrite-before-handoff', '--auto-rewrite-before-begin', '--auto-rewrite-worker-proof', '--tpcds-partition', '--tpcds-nightly-partition')])
+    binary, deps, module, metadata = map(lambda p: Path(p).resolve(), [a for a in sys.argv[1:] if a not in ('--hdfs', '--real-hdfs', '--sql-ddl-only', '--native-upload-crash', '--native-unpartitioned-upload-crash', '--pg-partition-overwrite', '--pg-partition-overwrite-types', '--rewrite-files', '--rewrite-partition-files', '--auto-rewrite-case', '--auto-rewrite-unsealed', '--auto-rewrite-before-handoff', '--auto-rewrite-before-begin', '--auto-rewrite-worker-proof', '--tpcds-partition', '--tpcds-nightly-partition')])
     root = Path(tempfile.mkdtemp(prefix='pg-iceberg-', dir=ROOT / 'runs'))
     sockets = Path(tempfile.mkdtemp(prefix='cspark-ice-', dir='/tmp'))
     frontend, store = root / 'frontend', root / 'store'
@@ -261,7 +262,7 @@ def main():
         def handle(request, context, connection):
             nonlocal overwrite_commit, rewrite_receipt, auto_commit, held_begin, worker_proof_write
             if (overwrite_gate and request.service == 'Metadata' and request.method == 'CommitWrite'
-                    and (request.message.HasField('partition_set_overwrite') or request.message.HasField('cow_delete'))):
+                    and (request.message.HasField('partition_set_overwrite') or request.message.HasField('partition_values_overwrite') or request.message.HasField('cow_delete'))):
                 entered, release = overwrite_gate
                 entered.set()
                 assert release.wait(20), 'overwrite commit gate timed out'
@@ -271,7 +272,7 @@ def main():
                 entered.set()
                 assert release.wait(30), 'rewrite commit gate timed out'
             if (overwrite_case and request.service == 'Metadata' and request.method == 'CommitWrite'
-                    and request.message.HasField('partition_set_overwrite')):
+                    and (request.message.HasField('partition_set_overwrite') or request.message.HasField('partition_values_overwrite'))):
                 overwrite_commit = request.message
 
             if (auto_rewrite_case and not auto_rewrite_unsealed and not auto_begin_recovery and not worker_restart_proof and request.service == 'Metadata' and request.method == 'CommitWrite'
@@ -448,7 +449,7 @@ def main():
         if pruning_suite:
             coordinator_args += ['--iceberg-partition-pruning', experiment['mode']]
         master_scan_contract = master_scan and not tpcds_nightly and not benchmark_source
-        if sql_only or master_scan_contract:
+        if sql_only or master_scan_contract or typed_overwrite_case:
             run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'dates', 'date-partition-namespace'])
             coordinator_args += ['--managed-namespace', 'dates=local.dates']
         if master_scan_contract:
@@ -1198,6 +1199,36 @@ def main():
                               sealed_rewrite_resumed_by_id=True)
             (root / 'result.json').write_text(json.dumps(result, indent=2))
             return
+        if typed_overwrite_case:
+            from metadata_partition_overwrite_cases import exercise_types
+            def restart_typed_metadata():
+                nonlocal service
+                service.kill()
+                service.wait(timeout=10)
+                service, restarted = start([metadata, endpoint, store], 'metadata', child_env)
+                assert restarted == endpoint
+                grpc.channel_ready_future(proxy.connection).result(timeout=10)
+            def typed_concurrent(overwrite_sql, append_sql, expected_error):
+                nonlocal overwrite_gate
+                entered, release = Event(), Event()
+                overwrite_gate = (entered, release)
+                other = new_ddl_client()
+                try:
+                    with ThreadPoolExecutor(max_workers=1) as executor:
+                        future = executor.submit(client.query, overwrite_sql)
+                        try:
+                            assert entered.wait(20), 'typed overwrite never reached TM commit'
+                            assert not other.query(append_sql)[1]
+                        finally:
+                            overwrite_gate = None
+                            release.set()
+                        _, errors, _, _ = future.result(timeout=30)
+                    assert [error['C'] for error in errors] == ([expected_error] if expected_error else []), errors
+                finally:
+                    other.close()
+            evidence = exercise_types(query, failed, location, typed_concurrent, restart_typed_metadata)
+            (root / 'result.json').write_text(json.dumps(dict(status='passed', typed_overwrite=evidence), indent=2) + '\n')
+            return
         if overwrite_case:
             insert = 'INSERT INTO business.native_crash SELECT user_id,amount FROM business.input WHERE '
             def overwrite(keys, predicate):
@@ -1247,7 +1278,8 @@ def main():
             query(overwrite('(1),(-9223372036854775808)', 'false'))
             assert location('native_crash') == cleared and client.tags == ['INSERT 0 0']
             failed(overwrite('(1)', 'user_id=2'), '22023')
-            failed(overwrite('(NULL)', 'false'), '0A000')
+            query(overwrite('(NULL)', 'false'))
+            assert location('native_crash') == cleared
             failed('WITH cspark_overwrite_partitions AS '
                    '(SELECT v FROM (VALUES (1)) AS scope(v) WHERE false) ' + insert + 'false', '0A000')
             query('BEGIN')

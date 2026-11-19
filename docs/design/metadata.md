@@ -197,7 +197,7 @@ TM 在 SQLite 进入 Ready 前，将精确选中集合写入服务根目录的 `
 
 #### 内表单列 identity 分区
 
-受管 Iceberg v2 内表可在 SQL 创建时使用 `WITH (cspark_partition_by = '列名')` 指定一个 BIGINT、INTEGER、DATE、TEXT、BOOLEAN、DECIMAL、TIMESTAMP、TIMESTAMPTZ、BYTEA、REAL、DOUBLE PRECISION、TIME 或 UUID 源字段。PG 建表意图保存字段 ID，TM 使用原生 PartitionSpec 持久化标准分区规格。固定版本决定写入规格，发布前校验当前规格与原基准一致。这些类型都接受追加。显式分区覆盖和数据文件合并适用于现有 BIGINT 分区。
+受管 Iceberg v2 内表可在 SQL 创建时使用 `WITH (cspark_partition_by = '列名')` 指定一个 BIGINT、INTEGER、DATE、TEXT、BOOLEAN、DECIMAL、TIMESTAMP、TIMESTAMPTZ、BYTEA、REAL、DOUBLE PRECISION、TIME 或 UUID 源字段。PG 建表意图保存字段 ID，TM 使用原生 PartitionSpec 持久化标准分区规格。固定版本决定写入规格，发布前校验当前规格与原基准一致。这些类型都接受追加。显式分区覆盖支持当前受管 identity 类型及 NULL；数据文件合并适用于现有 BIGINT 分区。
 
 终端 Task 从已有 Schema 按源字段 ID 取类型，按类型化原列值或 NULL 分组，使用有界活跃 Parquet writer 和独立文件序号。Worker 直写不可变 HDFS 候选，Master 在派发前登记 Attempt 命名空间。TM 原子接收完整关闭清单，Seal 要求选中同一 Attempt 的完整文件组。已确认关闭的落选文件逐一回收，未知关闭的对象继续保留。
 
@@ -214,13 +214,13 @@ TIME 使用日内有符号微秒值，Parquet 需要 INT64、TIME(MICROS) 且 UT
 <a id="显式单分区覆盖"></a>
 #### 显式分区覆盖
 
-`MetadataWrite` 设置 `overwrite=true`，并在 `overwrite_partition` 和 `overwrite_partitions` 中选择一个。集合接受 1 到 10000 个互异的非 NULL BIGINT 值，允许零和负数，按值排序后持久保存。覆盖范围与表身份、原基准和选中文件集合一起绑定到 operation。集合顺序改变可重放，成员变更和切换载荷类型会被拒绝。Seal 仍要求完整关闭的 Attempt。TM 通过 footer 验证每个非空文件只属于指定分区；零行候选提供关闭证据，终态时进入现有回收队列。
+`MetadataWrite` 设置 `overwrite=true`，类型化范围使用 `overwrite_values`，由源字段 ID 和 1 到 10000 个互异的值组成，支持当前受管 identity 类型及 NULL。非 NULL 值采用 Iceberg binary single-value serialization，逻辑类型由固定 Schema 和源字段 ID 绑定；NULL 以独立缺失标记表达，空字符串和空 BLOB 仍为存在的零字节值。原有 `overwrite_partition` / `overwrite_partitions` 保留非 NULL BIGINT 合同，与新载荷互斥。类型化值按规范编码排序后持久保存，总有效字节最多 512 KiB，日志使用十六进制以保留二进制和内嵌 NUL。覆盖范围与表身份、原基准和选中文件集合一起绑定到 operation。集合顺序改变可重放，成员变更和切换载荷类型会被拒绝。Seal 仍要求完整关闭的 Attempt。TM 通过 footer 验证每个非空文件只属于指定分区；零行候选提供关闭证据，终态时进入现有回收队列。
 
 TM 用同一个分区谓词限定 Iceberg `OverwriteFiles` 的删除和冲突范围，历史从原基准快照开始。任一目标分区在此后发生新增或删除，或历史不足以校验时，拒绝整个覆盖。其他分区追加保留。新数据和旧文件移除随同一快照发布，已固定的读者继续读取原快照。
 
 即使某个目标分区没有输出，已有数据也随这次覆盖移除。所有目标分区已无文件、输出零行且冲突校验通过时，TM 在同一个 SQLite 事务中核对已验证的表头并持久保存 `committed` 回执、原返回值和回收意图。该操作不更新表头，不增加 snapshot 或 Catalog revision。成功重放返回原回执指向的版本，即使表头已前进。PG 的显式集合覆盖沿用这套提交语义，语法见[Iceberg 指南](../guides/tables/iceberg.md)。
 
-依据固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 `OverwriteFiles::Validate`、`MergingSnapshotUpdate` 的历史检查及 `overwrite_files_test` 的分区内外冲突和零新增文件用例。单值使用相等谓词，集合使用原生 `Expressions::In`，由 `Projections` 对 identity 分区做严格和包容投影。原生 SnapshotUpdate 会为已配置的更新创建快照，因此 TM 单独确认无文件变更的请求，沿用原生历史检查及同一 SQLite 表头条件。分区覆盖的 RPC 使用独立载荷并保留原 Schema ID。外层 Schema ID 为拒绝值，旧服务无法将其当作合法的旧写入请求。
+依据固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 `OverwriteFiles::Validate`、`MergingSnapshotUpdate` 的历史检查及 `overwrite_files_test` 的分区内外冲突和零新增文件用例。普通值使用原生相等或 `Expressions::In`，NULL 和 NaN 分别使用 `IsNull` 和 `IsNaN`，以 OR 合并为同一个范围，由 `Projections` 对 identity 分区做严格和包容投影。浮点 identity 保留正负零的不同编码并规范化 NaN。PG 声明只接收字面量及内置转换，Master 在共享 DuckDB 规划实例中绑定和精确转换，随后仅交接分区元数据值，不新增 Stage，也不传递表数据。编码依据同一固定上游的 `Literal::Serialize/Deserialize`、`Conversions::ToBytes/FromBytes`；`StructLikeAccessor::GetLiteral` 按绑定逻辑类型还原 manifest 的物理值。原生 SnapshotUpdate 会为已配置的更新创建快照，因此 TM 单独确认无文件变更的请求，沿用原生历史检查及同一 SQLite 表头条件。分区覆盖的 RPC 使用独立载荷并保留原 Schema ID。外层 Schema ID 为拒绝值，旧服务无法将其当作合法的旧写入请求。
 
 
 <a id="managed-iceberg-v1-followups"></a>

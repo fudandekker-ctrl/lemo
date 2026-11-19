@@ -53,6 +53,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         bool cow_update=false;
         std::vector<std::string> rewrite_files;
         std::optional<int64_t> rewrite_partition;
+        std::optional<NativeQuery> overwrite_scope;
         std::vector<std::string> names;
         ResultLimits limits;
         uint64_t sequence=0;
@@ -125,6 +126,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         bool cow_update=false, maintenance=false;
         std::vector<std::string> rewrite_files;
         std::optional<int64_t> rewrite_partition;
+        std::optional<NativeQuery> overwrite_scope;
         std::optional<cspark::WriteResult> write_result;
         std::string sqlstate="XX000";
         bool partitioned_result=false;
@@ -787,7 +789,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 require(protobuf::to_wire(*plan).ByteSizeLong()<=512*1024,"query plan too large");
                 // Preserve owned-value validation and size limits without retaining replay payloads.
                 if(writing){require(call.target.has_value(),"missing INSERT target");target=call.target;
-                    (void)encode_statement(StatementPlan{*plan,target,call.overwrite_partitions,call.cow_delete,call.cow_update,call.rewrite_files,call.rewrite_partition});}
+                    (void)encode_statement(StatementPlan{*plan,target,call.overwrite_partitions,call.cow_delete,call.cow_update,call.rewrite_files,call.rewrite_partition,call.overwrite_scope});}
                 else (void)encode_native_query(*plan);
             }
             std::lock_guard<std::mutex> guard(mutex); require(!stopping,"Coordinator stopping");
@@ -798,6 +800,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             q->partitioned_result=partitioned;q->plan=std::move(*plan);q->insert_target=std::move(target);
             q->overwrite_partitions=call.overwrite_partitions;q->cow_delete=call.cow_delete;q->cow_update=call.cow_update;q->rewrite_files=call.rewrite_files;
             q->rewrite_partition=call.rewrite_partition;
+            q->overwrite_scope=call.overwrite_scope;
             q->maintenance=call.maintenance;
             q->principal=std::move(principal);q->operation=call.operation;q->pg_receipt=call.pg_receipt;
             renew(*q);q->ticket=scheduling_queue.admit(id);queue.push_back(q);
@@ -1025,9 +1028,15 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
             require((request->submission_version()==1 && request->overwrite_partitions().empty()) ||
                     (request->submission_version()==2 && !request->overwrite_partitions().empty()) ||
-                    request->submission_version()==3 || request->submission_version()==4 || request->submission_version()==5 || request->submission_version()==6 || request->submission_version()==7,
+                    request->submission_version()==3 || request->submission_version()==4 || request->submission_version()==5 || request->submission_version()==6 || request->submission_version()==7 || request->submission_version()==8,
                     "unsupported write submission version");
             Request call;
+            const bool typed_overwrite = request->submission_version() == 8;
+            require(typed_overwrite == request->has_overwrite_scope(), "invalid typed overwrite envelope");
+            if (typed_overwrite) {
+                require(request->overwrite_partitions().empty(), "typed overwrite cannot combine legacy keys");
+                call.overwrite_scope = protobuf::from_wire(request->overwrite_scope());
+            }
             call.cow_update = request->submission_version() == 5;
             const bool partition_rewrite = request->submission_version()==7;
             require(partition_rewrite == request->has_rewrite_partition(), "invalid rewrite partition envelope");
@@ -1036,7 +1045,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 request->rewrite_files_size() <= 32, "invalid rewrite envelope");
             call.rewrite_files.assign(request->rewrite_files().begin(),request->rewrite_files().end());
             const bool deleting = request->submission_version() == 4 || call.cow_update;
-            require(deleting == request->has_cow_delete() && (deleting || !request->pg_receipt()), "invalid DELETE envelope");
+            require(deleting == request->has_cow_delete() && (deleting || typed_overwrite || !request->pg_receipt()), "invalid DELETE envelope");
             if (deleting) call.cow_delete = StatementPlan::DeleteEquality{request->cow_delete().field_id(),request->cow_delete().value()};
             call.pg_receipt = request->submission_version() == 3 || request->pg_receipt();
             call.overwrite_partitions.assign(request->overwrite_partitions().begin(),request->overwrite_partitions().end());
@@ -1442,7 +1451,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             check_cancelled();
             auto compiled=[&] {
                 StartupTrace timing("master","query.compile");
-                if(q->insert_target){writing=write_resolver({q->plan,q->insert_target,q->overwrite_partitions,q->cow_delete,q->cow_update,q->rewrite_files,q->rewrite_partition},q->partitions,q->principal,q->operation,q->pg_receipt,check_cancelled);require(bool(writing->publish),"missing write publication callback");}
+                if(q->insert_target){writing=write_resolver({q->plan,q->insert_target,q->overwrite_partitions,q->cow_delete,q->cow_update,q->rewrite_files,q->rewrite_partition,q->overwrite_scope},q->partitions,q->principal,q->operation,q->pg_receipt,check_cancelled);require(bool(writing->publish),"missing write publication callback");}
                 return writing?CompiledQuery(std::move(writing->plan)):plan_resolver(q->plan,q->partitions,q->principal,check_cancelled);
             }();
             struct LifecycleGuard {
@@ -1501,7 +1510,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 auto result=writing->publish(selected,execution->query_id());
                 require(result.operation==q->operation && result.table_id==q->insert_target->snapshot->table_id &&
                         (result.revision>q->insert_target->snapshot->catalog_revision ||
-                         ((!q->overwrite_partitions.empty() || q->cow_delete) && result.rows==0 &&
+                         ((!q->overwrite_partitions.empty() || q->overwrite_scope || q->cow_delete) && result.rows==0 &&
                           result.revision==q->insert_target->snapshot->catalog_revision &&
                           result.metadata==q->insert_target->snapshot->metadata_uri)),"write confirmation mismatch");
                 encode_write_result(result);
