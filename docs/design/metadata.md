@@ -197,7 +197,7 @@ TM 在 SQLite 进入 Ready 前，将精确选中集合写入服务根目录的 `
 
 #### 内表单列 identity 分区
 
-受管 Iceberg v2 内表可在 SQL 创建时使用 `WITH (cspark_partition_by = '列名')` 指定一个 BIGINT、INTEGER、DATE、TEXT、BOOLEAN、DECIMAL、TIMESTAMP、TIMESTAMPTZ、BYTEA、REAL、DOUBLE PRECISION、TIME 或 UUID 源字段。PG 建表意图保存字段 ID，TM 使用原生 PartitionSpec 持久化标准分区规格。固定版本决定写入规格，发布前校验当前规格与原基准一致。这些类型都接受追加。显式分区覆盖支持当前受管 identity 类型及 NULL；数据文件合并适用于现有 BIGINT 分区。
+受管 Iceberg v2 内表可在 SQL 创建时使用 `WITH (cspark_partition_by = '列名')` 指定一个 BIGINT、INTEGER、DATE、TEXT、BOOLEAN、DECIMAL、TIMESTAMP、TIMESTAMPTZ、BYTEA、REAL、DOUBLE PRECISION、TIME 或 UUID 源字段。PG 建表意图保存字段 ID，TM 使用原生 PartitionSpec 持久化标准分区规格。固定版本决定写入规格，发布前校验当前规格与原基准一致。这些类型都接受追加。显式分区覆盖支持当前受管 identity 类型及 NULL；数据文件合并支持同一 identity 分区的固定文件集合。
 
 终端 Task 从已有 Schema 按源字段 ID 取类型，按类型化原列值或 NULL 分组，使用有界活跃 Parquet writer 和独立文件序号。Worker 直写不可变 HDFS 候选，Master 在派发前登记 Attempt 命名空间。TM 原子接收完整关闭清单，Seal 要求选中同一 Attempt 的完整文件组。已确认关闭的落选文件逐一回收，未知关闭的对象继续保留。
 
@@ -234,7 +234,7 @@ TM 用同一个分区谓词限定 Iceberg `OverwriteFiles` 的删除和冲突范
 
 #### 内表手动数据文件合并
 
-Master 从受管 Iceberg v2 表的固定读取版本中选择调用方指定的 Parquet 文件。支持无分区表和单列 BIGINT identity 分区表，后者以显式数字值选择非 NULL 分区，省略数字时仅接受 NULL 分区文件。TM 从基准 manifest 验证输入都属于该分区，并根据 Parquet footer 校验输出仍属于同一分区。一次操作仅处理 2 到 32 个不同的当前快照文件、输入合计不超过 64 MiB。一个 Worker 任务沿普通 Parquet 读取和表写入路径逐行复制，产出一个新文件；TM 在 Begin 验证输入范围，在提交时从固定快照取原生文件描述并核对新旧记录总数。
+Master 从受管 Iceberg v2 表的固定读取版本中选择调用方指定的 Parquet 文件。支持无分区表和当前受管单列 identity 类型，包括 NULL 分区。范围由固定基准 manifest 中的选定文件集合决定，TM 验证输入全部同分区，并根据 Parquet footer 校验输出仍属于该分区。可选 BIGINT 数字参数仍是附加范围约束，省略时从固定输入推导真实分区。分区比较使用标准 Iceberg 单值编码，区分空值、NULL、浮点正负零并保留全部 UUID 位；时间逻辑类型由同一固定 Schema/Spec 绑定。一次操作仅处理 2 到 32 个不同的当前快照文件、输入合计不超过 64 MiB。一个 Worker 任务沿普通 Parquet 读取和表写入路径逐行复制，产出一个新文件；TM 在 Begin 验证输入范围，在提交时从固定快照取原生文件描述并核对新旧记录总数。
 
 固定 iceberg-cpp 的 `RewriteFiles` 使用 `ValidateFromSnapshot` 检查新增的行级删除，通过必需删除文件检查拒绝已被替换的输入，并发布 `replace` 快照。选中范围之外的并发追加保留。旧文件继续随保留快照和读事务可读，物理回收由快照过期与 GC 管理。发布仍经过现有所有权、CAS 和原子回执流程，已封存写入按原日志或原请求恢复。
 

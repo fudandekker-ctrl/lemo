@@ -116,16 +116,16 @@ TM 从固定基准快照按等值条件筛出可能命中的 Parquet 文件。Wo
 cspark cluster-rewrite-files MASTER PRINCIPAL SOURCE OPERATION [--partition BIGINT] FILE FILE [FILE ...]
 ```
 
-`SOURCE` 是 Master 注册的受管表名。单列 BIGINT identity 分区表用 `--partition BIGINT` 选择非 NULL 分区，省略选项时仅接受 NULL 分区的文件。无分区表直接提供文件路径。传入当前快照中 2 到 32 个不同 Parquet 文件的原始路径，合计最多 64 MiB。命令以一个 Worker 任务写出一个新文件，返回提交的 metadata URI 与写入行数。输入被并发替换时返回 `40001`。若提交结果未知，使用原操作的 `<master-root>/metadata-writes/<operation>` 执行 `metadata-resume-job`。每个新操作使用独立操作 ID。
+`SOURCE` 是 Master 注册的受管表名。当前受管 identity 类型均可提供同一分区内的文件，包括 NULL 分区。TM 从固定基准中的文件归属推导分区，拒绝跨分区输入，并校验新文件仍属于原分区。BIGINT 可继续用 `--partition BIGINT` 附加数字范围约束。传入当前快照中 2 到 32 个不同 Parquet 文件的原始路径，合计最多 64 MiB。命令以一个 Worker 任务写出一个新文件，返回提交的 metadata URI 与写入行数。输入被并发替换时返回 `40001`。若提交结果未知，使用原操作的 `<master-root>/metadata-writes/<operation>` 执行 `metadata-resume-job`。每个新操作使用独立操作 ID。
 
 分区表可先预览，再执行固定文件组：
 
 ```sh
-cspark metadata-preview-rewrite METADATA CATALOG.NAMESPACE.TABLE BIGINT > rewrite.preview
+cspark metadata-preview-rewrite METADATA CATALOG.NAMESPACE.TABLE --automatic > rewrite.preview
 cspark cluster-rewrite-files MASTER PRINCIPAL SOURCE OPERATION --preview rewrite.preview
 ```
 
-预览从当前固定快照按文件大小、路径升序选择一个文件组，仅计入有数据且不带 delete files 的 Parquet 文件。单文件最多 32 MiB，整组 2 到 32 个文件、最多 64 MiB；凑不齐两个文件时返回空组。输出包含基准 metadata URI、快照绑定以及文件路径、大小和行数。预览不建立读取事务；执行用原绑定建立读取事务并提交原文件集。已过期的基准需重新预览，任何已被替换的输入文件会使操作冲突；期间追加的文件继续保留。
+`--automatic` 对所有受管 identity 类型沿用自动选择策略，最少两个文件、目标 64 MiB，范围仍固定到返回的文件集合；BIGINT 也可用数字替代该选项，沿用显式分区预览。数字预览从当前固定快照按文件大小、路径升序选择一个文件组，仅计入有数据且不带 delete files 的 Parquet 文件。单文件最多 32 MiB，整组 2 到 32 个文件、最多 64 MiB；凑不齐两个文件时返回空组。输出包含基准 metadata URI、快照绑定以及文件路径、大小和行数。预览不建立读取事务；执行用原绑定建立读取事务并提交原文件集。已过期的基准需重新预览，任何已被替换的输入文件会使操作冲突；期间追加的文件继续保留。
 
 数据文件合并可以直接按表和操作 ID 查状态或恢复：
 

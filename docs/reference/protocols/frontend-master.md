@@ -529,4 +529,4 @@ TinyInt（14）、UTinyInt（15）、USmallInt（16）、UInteger（17）、UBig
 
 `SubmitWritePlan` v8 使用独立的 `overwrite_scope` NativeQuery 表达一个未使用的单列 VALUES 声明，只允许字面量及转换，不读取来源或执行普通查询阶段。旧版本不得携带该字段。保存 Statement 同样使用 v8，保留 v2–v7 读取。PG 在自动提交、READ COMMITTED 和原 DELETE 权限检查下提交；Master 用现有 DuckDB Binder 验证、精确转换为分区列类型，然后交给元信息服务的类型化覆盖载荷。零行无变化回执允许返回原 revision。
 
-手动文件合并通过 `SubmitWritePlan` v6 发送无分区表的固定目标绑定与文件路径集合；v7 用于单个 BIGINT identity 分区，并携带显式分区值。Master 验证查询为该绑定的逐列复制，将扫描限制在读事务已固定的文件集合内。
+手动文件合并通过 `SubmitWritePlan` v6 发送无分区表或同一受管 identity 分区的固定目标绑定与文件路径集合；v7 用于单个 BIGINT identity 分区，并携带显式分区值。Master 验证查询为该绑定的逐列复制，将扫描限制在读事务已固定的文件集合内。

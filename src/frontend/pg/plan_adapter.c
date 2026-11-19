@@ -860,7 +860,12 @@ static char *overwrite_partition_values(Query *q) {
             if (IsA(value, RelabelType)) value = (Node *)((RelabelType *)value)->arg;
             else {
                 FuncExpr *cast = (FuncExpr *)value;
-                if (cast->funcformat == COERCE_EXPLICIT_CALL || list_length(cast->args) != 1 ||
+                bool numeric_typmod = cast->funcid == F_NUMERIC_NUMERIC_INT4 &&
+                    list_length(cast->args) == 2 && IsA(lsecond(cast->args), Const) &&
+                    ((Const *)lsecond(cast->args))->consttype == INT4OID &&
+                    !((Const *)lsecond(cast->args))->constisnull;
+                if (cast->funcformat == COERCE_EXPLICIT_CALL ||
+                    (list_length(cast->args) != 1 && !numeric_typmod) ||
                     get_func_namespace(cast->funcid) != PG_CATALOG_NAMESPACE)
                     cspark_pg_unsupported("overwrite scope requires literals and built-in casts");
                 value = linitial(cast->args);

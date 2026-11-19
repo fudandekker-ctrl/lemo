@@ -1,8 +1,12 @@
 """Typed identity overwrite through PG, Worker Parquet and the native Iceberg TM."""
 import json
+import struct
+from collections import Counter
+
+from pyiceberg.table import StaticTable
 
 
-def exercise_types(query, failed, location, concurrent, restart):
+def identity_cases():
     prefix = '共同前缀' * 150
     cases = [
         ('bigints', 'bigint', '1::bigint', '2::bigint'),
@@ -25,14 +29,19 @@ def exercise_types(query, failed, location, concurrent, restart):
         ('floats', 'real', "'-0'::real", "'0'::real"),
         ('doubles', 'double precision', "'-0'::double precision", "'0'::double precision"),
     ]
+    return cases
+
+
+def exercise_types(query, failed, location, concurrent, restart):
+    cases = identity_cases()
     query('CREATE SCHEMA dates')
     receipts = {}
     evidence = {}
     for index, (name, kind, first, second) in enumerate(cases):
         target = 'dates.' + name
         query(f"CREATE TABLE {target} (part_key {kind}, v BIGINT) WITH (cspark_partition_by = 'part_key')")
-        query(f'INSERT INTO {target} SELECT CASE WHEN user_id=1 THEN {first} '
-              f'WHEN user_id=2 THEN {second} END, COALESCE(user_id,3::bigint) FROM business.input')
+        query(f'INSERT INTO {target} SELECT (CASE WHEN user_id=1 THEN {first} '
+              f'WHEN user_id=2 THEN {second} END)::{kind}, COALESCE(user_id,3::bigint) FROM business.input')
         assert query(f'SELECT v FROM {target} ORDER BY v') == [['1'], ['2'], ['3']], name
 
         def append(value, payload):
@@ -82,4 +91,51 @@ def exercise_types(query, failed, location, concurrent, restart):
     for name, item in evidence.items():
         assert location(name, 'dates') == item['metadata']
         item['receipt_survived_restart'] = True
+    return evidence
+
+
+def exercise_rewrites(query, location, rewrite):
+    query('CREATE SCHEMA dates')
+    evidence = {}
+    for index, (name, kind, first, second) in enumerate(identity_cases()):
+        table_name = 'rewrite_' + name
+        target = 'dates.' + table_name
+        query(f"CREATE TABLE {target} (part_key {kind}, v BIGINT) WITH (cspark_partition_by = 'part_key')")
+        insert = (f'INSERT INTO {target} SELECT (CASE WHEN user_id=1 THEN {first} '
+                  f'WHEN user_id=2 THEN {second} END)::{kind}, COALESCE(user_id,3::bigint) FROM business.input')
+        query(insert)
+        query(insert)
+        before = location(table_name, 'dates')
+        native = StaticTable.from_metadata(before)
+        groups = {}
+        for task in native.scan().plan_files():
+            value = task.file.partition[0]
+            token = struct.pack('!f' if kind == 'real' else '!d', value) if isinstance(value,float) else value
+            groups.setdefault(token, []).append(task.file.file_path)
+        assert len(groups) == 3 and all(len(files) == 2 for files in groups.values()), (name, groups)
+        selected = next(files for key, files in groups.items() if key is not None)
+        outside = {path for files in groups.values() for path in files} - set(selected)
+        expected = Counter(map(tuple, query(f'SELECT v FROM {target}')))
+        rewrite(table_name, index, selected, None)
+        assert location(table_name, 'dates') != before
+        files = {task.file.file_path for task in StaticTable.from_metadata(location(table_name, 'dates')).scan().plan_files()}
+        assert len(files) == 5 and outside <= files and not set(selected) & files, (name, files)
+        assert Counter(map(tuple, query(f'SELECT v FROM {target}'))) == expected
+        assert native.scan().to_arrow().num_rows == 6, 'rewrite invalidated the old snapshot'
+        # Use current live files from two distinct partition groups.
+        live_groups = {}
+        for task in StaticTable.from_metadata(location(table_name, 'dates')).scan().plan_files():
+            value = task.file.partition[0]
+            token = struct.pack('!f' if kind == 'real' else '!d', value) if isinstance(value,float) else value
+            live_groups.setdefault(token, []).append(task.file.file_path)
+        crossed = [group[0] for group in list(live_groups.values())[:2]]
+        unchanged = location(table_name, 'dates')
+        rewrite(table_name,index,crossed,'cross-partition')
+        assert location(table_name, 'dates') == unchanged, 'cross-partition rewrite changed the head'
+        # Automatic preview must now select another same-partition group for every type.
+        rewrite(table_name,index,[], 'preview')
+        assert len(list(StaticTable.from_metadata(location(table_name, 'dates')).scan().plan_files())) == 4
+        assert Counter(map(tuple, query(f'SELECT v FROM {target}'))) == expected
+        evidence[name] = dict(row_count=6, old_snapshot_readable=True, outside_files_preserved=True,
+                              cross_partition_rejected=True, automatic_preview=True)
     return evidence

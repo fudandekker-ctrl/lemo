@@ -38,6 +38,8 @@ d99a36c499d445152bb097531b3746d2bb4130c801d50fffa93aff63a13b43db135d06d636f9aaf6
 
 显式入口 `pg_hdfs_iceberg_partition_overwrite_real` 使用一个 Master 和一个 Worker 验证 PG 显式分区覆盖。它在 TM 提交前暂停覆盖以交错追加，验证同分区冲突、异分区保留、提交回复丢失后的原 operation 重放，以及零行清空和空操作回执。
 
+本地入口 `pg_iceberg_rewrite_partition_types` 验证各受管 identity 类型的固定同分区文件合并、范围外文件保留、跨分区拒绝、旧快照可读和通用自动预览，使用同一 Worker 写出与 TM 提交链路。
+
 本地入口 `pg_iceberg_partition_overwrite_types` 复用同一组类型化覆盖断言，使用本地 warehouse 验证 PG、Worker Parquet 和 TM 的语义交接，适用于已有普通依赖的开发迭代。真实 HDFS 专项另外验证原生读写 SDK 和远端存储交接。
 
 显式入口 `pg_hdfs_iceberg_partition_overwrite_types_real` 使用相同夹具，覆盖各受管 identity 类型的单值/集合覆盖、NULL、空字符串、空 BLOB、范围外输出拒绝、零行清空和无变化回执，以及类型化回执跨 TM 重启。TEXT、UUID、浮点边界交错追加验证同分区冲突与异分区保留；浮点还覆盖正负零、NaN 与无穷。

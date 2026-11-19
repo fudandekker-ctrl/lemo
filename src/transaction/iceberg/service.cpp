@@ -515,7 +515,17 @@ bool rewrite_partition_matches(const ice::DataFile &file, const ice::PartitionSp
     const auto values = file.partition.values();
     if (spec.fields().empty()) return !partition && values.empty();
     if (partition) return file_partition_value(file) == partition;
-    return values.size() == 1 && values.front().IsNull();
+    return values.size() == 1;
+}
+bool same_rewrite_partition(const ice::PartitionValues &left, const ice::PartitionValues &right) {
+    const auto lhs = left.values(), rhs = right.values();
+    if (lhs.size() != rhs.size()) return false;
+    for (size_t i = 0; i < lhs.size(); ++i) {
+        if (lhs[i].IsNull() || rhs[i].IsNull()) {
+            if (lhs[i].IsNull() != rhs[i].IsNull()) return false;
+        } else if (take(lhs[i].Serialize()) != take(rhs[i].Serialize())) return false;
+    }
+    return true;
 }
 void validate_overwrite_file(const MetadataWrite &write, const ice::DataFile &file) {
     if (!file.record_count || !write.is_partition_overwrite()) return;
@@ -1267,7 +1277,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         const auto source = partition_source(*spec,w.schema);
         const bool bigint_identity = source && bigint_partition(source, w.schema);
         if (!w.rewrite_files.empty())
-            require((bigint_identity || (!source && !w.rewrite_partition)) && base->metadata()->current_snapshot_id > 0,
+            require((!w.rewrite_partition || bigint_identity) && base->metadata()->current_snapshot_id > 0,
                 "file rewrite requires a current snapshot and a partition value matching the table layout");
         if (w.cow_delete) {
             require(!source && !w.overwrite && !w.is_partition_overwrite(), "COW DELETE requires an unpartitioned table");
@@ -1313,6 +1323,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 "rewrite requires data-only Parquet");
             require(rewrite_partition_matches(*file,*spec,w.rewrite_partition),
                 "rewrite input is outside the selected partition");
+            require(inputs.empty() || same_rewrite_partition(inputs.front()->partition,file->partition),
+                "rewrite inputs cross identity partitions");
             require(file->file_size_in_bytes > 0 && file->file_size_in_bytes <= max_bytes - total_bytes,
                 "rewrite input exceeds 64 MiB");
             total_bytes += file->file_size_in_bytes;
@@ -1321,6 +1333,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         if (checking_current && !paths.empty())
             throw MetadataError(MetadataErrorCode::Conflict, "rewrite input is no longer live: " + *paths.begin());
         require(paths.empty(), "rewrite input is not live in the fixed snapshot");
+        require(!inputs.empty(), "rewrite requires fixed input files");
         return inputs;
     }
     MetadataRead commit(const MetadataWrite &w, std::shared_ptr<SqliteStore> s, const CommitContext &ctx,
@@ -1437,6 +1450,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
             require(data.size() == 1 && data.front()->record_count == rows, "rewrite must preserve the input row count");
             require(rewrite_partition_matches(*data.front(),*spec,w.rewrite_partition),
                 "rewrite output is outside the selected partition");
+            require(same_rewrite_partition(data.front()->partition,replaced.front()->partition),
+                "rewrite output differs from the fixed input partition");
         }
         take(s->mark_committing(ctx));
         MetadataPhase native_phase("commit.native_and_describe",w.operation);
@@ -1798,6 +1813,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
             const auto target = validate_target(w, s, storage);
             const auto &table_location = target.location;
             const auto &spec = target.spec;
+            std::shared_ptr<ice::DataFile> rewrite_input;
+            if (!w.rewrite_files.empty()) rewrite_input = rewrite_inputs(w,target.base).front();
             std::map<std::pair<uint32_t,uint32_t>,std::vector<const MetadataFile *>> tasks;
             for(const auto &file:files)tasks[{file.stage,file.task}].push_back(&file);
             for(const auto &[task,group]:tasks) {
@@ -1832,7 +1849,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
                     auto file=cached?cached->files.at(i):validate_parquet(candidate,files[i],w.schema,*spec,storage,&identity);
                     validate_overwrite_file(w, *file);
                     if (!w.rewrite_files.empty())
-                        require(rewrite_partition_matches(*file,*spec,w.rewrite_partition),
+                        require(rewrite_partition_matches(*file,*spec,w.rewrite_partition) &&
+                            same_rewrite_partition(file->partition,rewrite_input->partition),
                             "rewrite output is outside the selected partition");
                     file->file_path=candidate;
                     verified.files.push_back(std::move(file));
@@ -2733,12 +2751,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
             auto base = describe(t,*head,"",s,table);
             const auto spec = take(table->spec());
             const auto source = partition_source(*spec,base.schema);
-            if (source && !bigint_partition(source, base.schema)) {
-                if (!target || request->has_partition())
-                    throw MetadataError(MetadataErrorCode::Unsupported, "file rewrite requires BIGINT identity or an unpartitioned table");
-                *response->mutable_base() = protobuf::to_wire(base);
-                return;
-            }
+            if (request->has_partition() && !bigint_partition(source,base.schema))
+                throw MetadataError(MetadataErrorCode::Unsupported, "numeric rewrite selector requires BIGINT identity");
             require(!request->has_partition() || source, "explicit rewrite partition requires a partitioned table");
             *response->mutable_base() = protobuf::to_wire(base);
             if (request->has_partition()) response->set_partition(request->partition());
@@ -2838,7 +2852,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 for (const auto &[free, bin] : remaining)
                     consider(key,bins[bin],limit - free);
             }
-            if (partition && source) {
+            if (partition && source && bigint_partition(source,base.schema)) {
                 // The existing managed writer carries the selected identity value.
                 const auto values = partition->values();
                 const auto *value = values.size() == 1 ? std::get_if<int64_t>(&values.front().value()) : nullptr;
