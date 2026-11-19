@@ -54,6 +54,40 @@ def run_grouping_sets(*, assert_composition, client, db, execute_native, explain
         native_grouping_wire=query('SELECT cspark_compile('+literal(native_grouping_body)+')')[0][0]
         assert_composition(native_grouping_wire)
     oversized_sets = ' GROUP BY GROUPING SETS (' + ','.join(['()'] * 1025) + ')'
+
+    def shared_scalar_aggregates(source, sets):
+        # The independent scalar sublink keeps the CTE at its lexical owner
+        # under the outer projection in the native PG plan.
+        return ('SELECT q.s + 1 AS s, q.t FROM (WITH p AS MATERIALIZED (' + source + ') '
+                'SELECT l.s, r.t FROM (SELECT CAST(SUM(v) AS BIGINT) AS s FROM p) l '
+                'CROSS JOIN (SELECT CAST(SUM(n) AS BIGINT) AS t FROM '
+                '(SELECT COUNT(*) FILTER (WHERE v % 2 = 0) AS n FROM p' + sets +
+                ') counts) r) q UNION ALL SELECT (SELECT 1)::BIGINT, 2::BIGINT')
+
+    scalar_source = 'SELECT amount AS v FROM business.native_values'
+    scalar_union = scalar_source + ' UNION ALL ' + scalar_source
+    partitions = query('SHOW cspark.partitions')[0][0]
+    query('RESET cspark.partitions')
+    # The residual sets keep one arm from splitting into local states. A
+    # single source partition still meets the complete input requirement.
+    body = shared_scalar_aggregates(scalar_union, oversized_sets)
+    _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + body)
+    assert any('closed global aggregate would gather input rows into one task'
+               in error['M'] for error in errors), errors
+    single_body = shared_scalar_aggregates(scalar_source, oversized_sets)
+    single_explain = query('EXPLAIN (FORMAT JSON) ' + single_body)[0][0]
+    (root / 'single-shared-scalar-explain.json').write_text(single_explain)
+    # With splittable aggregates, both producers feed local state and the
+    # finalizers can gather that state before joining the scalar results.
+    state_body = shared_scalar_aggregates(scalar_union, '')
+    state_explain = query('EXPLAIN (FORMAT JSON) ' + state_body)[0][0]
+    state_rows = query(state_body)
+    native_advanced_check(state_body, actual=state_rows)
+    (root / 'state-shared-scalar-explain.json').write_text(state_explain)
+    print('PASS shared CTE scalar aggregates: raw Gather rejection, single input, DuckDB state result '
+          + json.dumps(state_rows), flush=True)
+    query('SET cspark.partitions=' + partitions)
+
     single_input = 'SELECT count(*) FROM business.native_values'
     native_advanced_check(single_input + oversized_sets)
     multiple_inputs = ('SELECT count(*) FROM (SELECT * FROM business.native_values '

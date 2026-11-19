@@ -146,7 +146,7 @@ FULL 改写重绑输入时，原计划与新代理属于两个列编号域，允
 
 | 路径 | 当前边界 | 通用补齐方向 |
 |---|---|---|
-| ClosedSubquery Scalar/Mark/Single/Delim | 有唯一外层物化输入、其余完整 build 的证明时，沿外层分区域执行；原生相关域及 NULL/多行错误保留 | 下游聚合、窗口、DISTINCT 与集合操作在闭合子查询输出外独立选择分布；闭合域内部的全局操作、源无输入 seed、易变或未证明的读取仍完整域；不提供任意跨 Task Apply |
+| ClosedSubquery Scalar/Mark/Single/Delim | 有唯一外层物化输入、其余完整 build 的证明时，沿外层分区域执行；原生相关域及 NULL/多行错误保留 | 下游已有分布式构造支持的 ComparisonJoin、聚合、窗口、DISTINCT 与集合操作在闭合子查询输出外独立选择分布；MARK/SINGLE 及 Join 自身拥有子查询表达式时仍由封闭域负责，闭合域内部的全局操作、源无输入 seed、易变或未证明的读取仍完整域；不提供任意跨 Task Apply |
 | Limit/Offset 与中间 Sort | 常量有限 Limit 使用逐分区 N+offset 候选再全局截断；中间 Sort 可使用已有 Range 路由，Project/Filter 保留分区及局部顺序 | OFFSET-only 使用同一物化输入的计数前缀和分区截断；有序输入必须证明完整 Range 域。未证明顺序的形状保持完整消费。可失败/易变表达式仍受有限求值域保护 |
 | Generator / Values 的种子域 | 固定三 BIGINT streaming generate_series 按已物化种子分区展开；单行常量范围按元素序号切片。Values 的独立字面量种子只执行一次 | 规范物化 seed 可按元素位置切片，连续 ordinality 通过同源位置恢复；未证明布局保留完整域。动态/相关参数沿既有前端准入 |
 | GroupingSets 残余闭合状态图 | 默认展开共享输入与独立分组分支。关闭规则或超出展开预算时可进入原生完整输入路径，集中多个分区原始行的已识别后备会[在规划时报错](../reference/optimizer-framework.md#分布式-grouping-sets-与-in-表达式) | 保留集合 occurrence、GROUPING 掩码与合成 NULL，逐分支建立完整组或 Partial/Merge 状态证明；不能把多集合直接按第一组键分桶 |
@@ -190,6 +190,8 @@ LAG/LEAD 可将全局编号偏移后通过分布式等值 Left Join 查找目标
 新增格式39/Task49 与带无损 codec 的格式40/Task50，只承接明确选择的局部有序程序或局部 Limit。Worker 从实际树复核唯一固定来源、单子链、Project/Filter/Sort 与最多一次常量局部 Limit（offset=0），拒绝聚合、Join、Window、子查询及其他全局算子；旧格式的 Single 域校验保持。源、输出、计算类型与 codec 身份仍独立核对，编译器冻结 Spec 保护界限与字段。没有新增 DuckDB 内核算子、调度权威或恢复状态；失败仍沿已有 Task Attempt 重试及选中输出路径处理。
 
 实际阅读 Spark **v4.0.1** `sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala` 的 CollectLimitExec、LocalLimitExec、GlobalLimitExec，`SortExec.scala` 的 OrderedDistribution 和 outputPartitioning，及 `SortSuite.scala` 的排序后 Limit、全 NULL、多键与十进制用例。DuckDB **v2.0.0**（固定包 SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）实际阅读 `src/optimizer/limit_pushdown.cpp`、`src/execution/operator/helper/physical_limit.cpp`、`test/optimizer/limit_pushdown.test`：采用局部候选/最终 offset 分工、原生局部截断、offset 前 volatile 的保守位置及现有分布准备。cspark 的现行采样边界见下文 Range 合同，不迁入 Spark 的 RDD/JVM；Spark SQL 的 OFFSET-only 仍采用 AllTuples；cspark 的计数前缀适配见下节。未运行上游套件，未审计其完整 spill/恢复；本项目验证以交付的具名场景为准。
+
+普通 `Limit` 与 `TopN` 的常量 `LIMIT + OFFSET` 上限为 `INT64_MAX`。组合超出上限时物理规划返回能力错误，Stage 不会生成。
 
 ### OFFSET-only 的分区计数前缀
 
@@ -288,19 +290,21 @@ SQL 编译在物理属性准备之后、分区与 Stage 生成之前检查具体
 
 空输入、全局归约收尾、结果收集以及范围边界、排名和 OFFSET 的控制状态可以使用单任务。Gather 也用于已有广播合同。Hash 路由合同只需生成一个物理桶时仍可执行，因此校验不读取 Task 数及计划文本。
 
-分区推导后，SQL 编译检查原生 GroupingSets 后备节点的直接 Gather 输入、受支持的单输入上游链中的原始行 Gather，以及直接上游闭合窗口前对多分区源数据的 Gather。该检查独立于可选展开规则，具体边界见[分布式 GroupingSets](../reference/optimizer-framework.md#分布式-grouping-sets-与-in-表达式)。 同一分区校验入口还检查有限消费的全局窗口后备。原生规划会话提供消费域及闭合体的语义证据，Prepared PP 和 RDD 提供 Gather 以及实际生产分区证据。两类证据共同确定是否在 Stage 生成前拒绝，见[有限消费窗口的物理校验](../work-items/native-global-window.md#有限消费窗口的物理校验)。
+分区推导后，SQL 编译检查原生 GroupingSets 后备节点的直接 Gather 输入、受支持的单输入上游链中的原始行 Gather，以及直接上游闭合窗口前对多分区源数据的 Gather。该检查独立于可选展开规则，具体边界见[分布式 GroupingSets](../reference/optimizer-framework.md#分布式-grouping-sets-与-in-表达式)。 同一分区校验入口还检查有限消费的全局窗口后备。原生规划会话提供消费域及闭合体的语义证据。闭合窗口沿绑定的 CTE 找到实际读取的端口，再由 Prepared PP 和 RDD 核对 Gather、共享 CTE 的生产者和实际分区。两类证据共同确定是否在 Stage 生成前拒绝，见[有限消费窗口的物理校验](../work-items/native-global-window.md#有限消费窗口的物理校验)。
 
-完整全局 Sort 复用同一分区校验入口。对于扫描、局部计算和 UNION ALL 组成的原始行输入，若在已识别的单输入链中发现 Gather 正把多个实际生产分区集中到一个完整排序域，Stage 生成前报能力错误。目标桶数为 1 本身不证明源是单分区。实际单生产分区仍可排序，Range 的样本 Gather 继续服务于边界计算。
+普通全局算子和闭合窗口共用源分区证明。物化 CTE 的 `SharedRead` 和 `SharedBoundary` 沿原生产分区转发，校验可穿过它们追溯 Gather 和源输入。局部候选、聚合及其他改变输入行域的算子不提供原始行证明。
+
+完整全局 Sort 复用同一分区校验入口。对于扫描、局部计算、共享 CTE 和 UNION ALL 组成的原始行输入，若在已识别的单输入链中发现 Gather 正把多个实际生产分区集中到一个完整排序域，Stage 生成前报能力错误。目标桶数为 1 本身不证明源是单分区。实际单生产分区仍可排序，Range 的样本 Gather 继续服务于边界计算。
 
 全局 `TopN(GlobalFinal)` 也复用此来源和实际分区证明。只在已识别的 Gather 会集中多分区源记录时拒绝，局部 `N+offset` 候选仍在各分区生产并在全局阶段汇总。本地排序、最终 offset 和载荷求值位置沿既有合同执行。固定 Spark v4.0.1 的 [TakeOrderedAndProjectExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala) 与 Doris 3.0.3-rc01 的 [LogicalTopNToPhysicalTopN](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/nereids/rules/implementation/LogicalTopNToPhysicalTopN.java) 区分分区内候选和全局选择，Doris 也提供直接 Gather 候选。此处的拒绝是 cspark 的后备准入策略。
 
-普通无分区键的 `Window` 复用同一分区校验。分布式分解未被选择时，已证明的多生产分区原始行 Gather 在 Stage 前报能力错误。真实单生产分区可执行完整窗口，Range 路径的采样和控制状态按原合同汇总。有限消费窗口原有的专用检查及诊断继续适用。
+普通无分区键的 `Window` 复用同一分区校验。分布式分解未被选择时，已证明的多生产分区原始行 Gather 在 Stage 前报能力错误。来源证明包括 Hash Join、Broadcast Join 和 `PartitionedNestedLoopJoin` 的逐行输出，按 RDD 推导的实际生产分区判断。真实单生产分区可执行完整窗口，Range 路径的采样和控制状态按原合同汇总。有限消费窗口原有的专用检查及诊断继续适用。
 
-无分组键的 `CompleteAggregate` 复用同一分区校验。沿已识别的单输入链证明 Gather 将多个实际生产分区的源记录送入完整聚合时，Stage 生成前报能力错误。关闭 `state_aggregates` 仍停止显式状态拆分，命中此门禁的查询返回能力错误。真实单生产分区、空输入及 `FinalAggregate` 的部分状态汇总按原合同执行。此校验使用现有物理节点、分区及载荷证明。
+无分组键的 `CompleteAggregate` 复用同一分区校验。沿已识别的输入链证明 Gather 将多个实际生产分区的源记录或 Hash Join 的逐行输出送入完整聚合时，Stage 生成前报能力错误。Hash Join 的分区数取自 RDD 推导结果。关闭 `state_aggregates` 仍停止显式状态拆分，命中此门禁的查询返回能力错误。真实单生产分区、空输入及 `FinalAggregate` 的部分状态汇总按原合同执行。此校验使用现有物理节点、分区及载荷证明。
 
 固定 Spark v4.0.1 的 [AggUtils.planAggregateWithoutDistinct](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/AggUtils.scala#L126) 和 Doris 3.0.3-rc01 的 [AggregateStrategies.twoPhaseAggregateWithoutDistinct](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/nereids/rules/implementation/AggregateStrategies.java#L1250) 分别以局部聚合缓冲区供最终聚合消费。cspark 保留现有 DuckDB 状态生成和合并，此处新增的是完整输入后备的准入检查。另核对 Spark [DataFrameAggregateSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/DataFrameAggregateSuite.scala#L870) 的空输入 COUNT 断言，未运行上游测试。
 
-关闭状态拆分时，`global_aggregate_finalize` 的单路原生闭合后备也执行此校验。原生会话从实际无分组聚合的输入沿投影和过滤找到扫描代理，再通过已冻结的区域输入映射定位 Prepared PP 上同一端口。只有该端口已证明经 Gather 读取多生产分区的源记录时才拒绝。共享 CTE 等复杂聚合输入需要另外的来源证明。校验读取原生树和物理分区，保留 LIMIT/OFFSET 与最终 CAST 的原有位置。
+无论状态拆分开关如何，`global_aggregate_finalize` 的闭合后备都执行此校验。原生会话沿区域实际消费的无分组聚合链、绑定 CTE 与投影／过滤追踪输入代理。标量 CROSS JOIN 的两支分别解析各自的 CTE 作用域，可追溯到同一共享生产者。通过冻结的映射定位 Prepared PP 上实际读取的端口。链可以包含未展开的空分组集合；检查的是内层聚合实际读取的记录。已证明该端口经 Gather 读取多个实际生产分区的源记录或受支持的 JOIN 逐行输出时，Stage 生成前拒绝。此处按 RDD 推导读取 Hash Join、Broadcast Join 和 `PartitionedNestedLoopJoin` 的输出分区。Broadcast Join 继承 Probe 侧的分区，`PartitionedNestedLoopJoin` 的分区来自流式侧或两侧分区配对。通过独立计划完成的局部归约、状态合并与真实单生产分区仍按各自合同处理。
 
 仍需核查的完整输入路径包括其他上游已变成 Single 的 GroupingSets 后备、超出原始行来源证明的普通全局 Window 及其他闭合窗口、超出上述来源证明的全局 Sort，以及其他全局聚合闭合区域和超出上述来源证明的输入。它们可能消费原始记录，不能仅凭其输出形状归为全局收尾。封闭域的标量豁免当前只依赖显式标量算子和常量 Limit，不沿 CTE 或物理输入代理追踪基数。
 
@@ -482,6 +486,8 @@ Project 传递输出需求；Filter 的有限输出不证明有限输入行数�
 针对显式 Limit 或物化 CTE 控制范围内、非完整需求下的 CanThrow/IsVolatile 计算，构造前选择最近的控制祖先为必要求值域；CTE producer 的控制祖先包含 owner、producer 和全部本地读者。复用已有原生叶替换机制，提取固定 Source/外部 Shared 叶和经证明可提前完整执行的普通 Join。保留域内危险 Project。源数据仍需在闭合域内执行普通 Join 且没有安全拆法时，规划阶段拒绝；内部原始 Limit、Filter、共享读者仍由固定 DuckDB 执行。采用 `SingleRegion(ClosedEvaluation, evaluation_demand)`，不是构造失败后兜底，也不按 SQL 名称选路。不增加网络流式共享、Task 提前成功、取消转成功、恢复状态或自有优化规则；Stage 正常完成后发布这个有限结果域的完整输出。有限需求域保留 DuckDB 的内部窗口/聚合类型；只有闭合域边界需要传输，边界仅允许公共业务类型或已有无损 NativeValue codec，AggregateState 不作为业务结果输出。不移动原 Limit、Filter 或错误求值位置。
 
 准入要求为已支持的常量/UNSET Limit 或 CTE 根、可传输的边界及域内原生类型证明、非副作用、无内部排序需求且作用域闭合；百分比、动态与 scan-pruned offset 不借此区域放开。未知/相关/递归节点、未闭合依赖、排序或私有类型缺少证明时明确拒绝。GroupingSets/private-state/subquery 专用区域仍使用已有物理合同。`SharedSpec.complete_production` 仍是跨 Stage 完整发布承诺，不能直接改为 false 代表流式早停。ClosedEvaluation family、理由、完整外部输入、单次独立 seed 及冻结计算规格分别校验；任意 family 不可作为单机后备。
+
+若正数 LIMIT 的输入或物化 CTE 的生产子树是含可失败或易变条件的投影／过滤链，并通过闭合区域的唯一输入端口 Gather Hash Join、Broadcast Join 或 `PartitionedNestedLoopJoin` 的多分区逐行结果，Stage 生成前报能力错误。CTE 仅在闭合体内的读者能证明有限消费时适用，按绑定身份合并需求，完整读者优先于有限读者。分区数取自 RDD 推导的实际 JOIN 输出。真实单生产分区继续由 DuckDB 执行原有 Filter、CTE 和 LIMIT，保留原生的批次求值和转换错误。
 
 适用范围仅为上述显式消费控制边界；没有 Limit/CTE 控制祖先的 Unknown（例如普通 Join 两侧的条件可达性）、列级和窗口参数需求、精确 volatile 次数、固定 Source 的存储/解码晚错误仍未统一解决。不得据新增合同宣称全部求值边界已完整。
 
@@ -1178,7 +1184,7 @@ Exchange 复用是独立可选规则，其证明见[复用合同](../reference/o
 | 固定 Scan、分区内 Filter/Project | Source→PartitionLocal，保留模板表达式及值映射 | 来源或表达式桥接缺失明确拒绝，不生成业务 SQL 回退 |
 | 普通 Inner 比较 Join | 按优化树条件顺序选择首个直接、同类型域、受支持的等值键，完整条件含 residual 保留；两侧 HashExchange(N)→HashPartitionedJoin | 无合法键或非 Inner 作为未恢复能力；不自动 Broadcast、不丢 residual、不隐式改为 Gather Join |
 | 普通 complete GROUP BY | 选择首个具备 Hash 合同的直接分组值，HashExchange(N)→CompleteAggregate；其余分组键保留在模板 | 分组形状/类型未接通则拒绝，不临时猜测 partial 状态 |
-| 全局无分组聚合 | 合格时 Partial→Gather 状态→Final；合法单生产分区可用 CompleteAggregate，空输入由 DuckDB 执行 | 已证明的多分区源记录 Gather 后完整聚合、缺失的公共类型或模板均拒绝 |
+| 全局无分组聚合 | 合格时 Partial→Gather 状态→Final；合法单生产分区可用 CompleteAggregate，空输入由 DuckDB 执行 | 完整后备遵循 [Stage 生成前的单任务检查](#stage-生成前的单任务检查)，缺失公共类型或模板时拒绝 |
 | 普通结果 ORDER BY / LIMIT / OFFSET | 完整 ORDER BY 优先使用 Range 后分区内排序。有限排序/切片可使用局部候选及全局收尾 | 已证明的多分区原始行 Gather 后完整排序、未覆盖的求值边界均拒绝；OFFSET 由完整消费或分区前缀合同处理 |
 | 无源/typed empty | 允许显式零输入 SingleRegion，固定唯一 Task 和公开 Schema | 工厂未支持该形状则拒绝，不冒充文件 Scan |
 | 未支持图形 | 不生成占位方案 | 返回统一能力错误 |

@@ -17,6 +17,7 @@
 #include "staging_cleanup.hpp"
 #include "shuffle_inputs.hpp"
 #include "task_runtime.hpp"
+#include "table_write.hpp"
 #include "scan_preparation.hpp"
 #include "artifact_lifecycle.hpp"
 #include "task_result_metadata.hpp"
@@ -644,6 +645,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 request.spec.computation_base=std::move(base);
             }
             validate_task_spec(request.spec);
+            worker_detail::use_native_table_writer(request.spec);
             require(request.broadcast_inputs.empty() || !request.broadcasts.empty(),
                 "current Worker requires complete Broadcast object descriptors");
             require(!request.spec.output_ports.empty() && request.spec.output_ports.size()<=128, "task output port limit");
@@ -819,7 +821,8 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 request->metadata_id().find_first_not_of("0123456789abcdef")==std::string::npos),"invalid metadata identity");
             require(!request->has_metadata() || !request->metadata_id().empty(),"metadata without identity");
             if(request->has_metadata())require(protobuf::broadcast_metadata_id(request->metadata())==request->metadata_id(),"metadata fingerprint differs");
-            worker_detail::TaskDefinitionCache::Key key{registration,request->owner(),identity.query_id,request->definition_id(),identity.stage_id};
+            DefinitionCache::Key key{registration, request->owner(), identity.query_id,
+                request->definition_id(), identity.stage_id};
             auto lease=definitions.find(key);
             std::unique_ptr<DefinitionCache::Loading> loading;
             std::shared_ptr<const TaskComputationBase> computation;
@@ -1149,7 +1152,13 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     borrowed=backing?std::make_shared<worker_detail::ShuffleInputBlock>(*backing):std::make_shared<worker_detail::ShuffleInputBlock>();
                     if(!backing){borrowed->bytes=block.file.bytes;borrowed->local.file=lease.path;borrowed->local.bytes=block.file.bytes;}
                     borrowed->memory_lease=lease.hold;broadcast_leases.push_back(lease);
-                } else if(local_shuffle_reads)borrowed=borrow_local_shuffle_input(transport,request,check_cancel);
+                } else if (local_shuffle_reads) {
+                    try {
+                        borrowed = borrow_local_shuffle_input(transport, request, check_cancel);
+                    } catch (const ShuffleFetchFailure &error) {
+                        throw SharedFetchFailure(read.input, block.identity, error.what());
+                    }
+                }
                 if(borrowed) {
                     borrowed->check_cancelled=check_input;
                     borrowed->read_failed=[weak_inputs,route=SharedRoute{read.input,block.identity}](const std::string &message) {
@@ -1395,7 +1404,8 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         }
         summary.last_phase = "candidate_publication";
         auto result=read_result_manifest(spec.output_directory/"manifest.txt");
-        validate_result_layout(spec,result);
+        auto blocks = materialize_shuffle_outputs(spec, result, check_cancel, output_mode,
+            written_hashes, written_blocks);
         summary.output_known = true;
         summary.output_entries = result.outputs.size();
         for (const auto &file : result.outputs) {
@@ -1405,10 +1415,6 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             }
             summary.output_rows += file.rows;
             summary.output_bytes += file.bytes;
-        }
-        std::vector<MaterializedShuffleBlock> blocks;
-        {
-            blocks = materialize_shuffle_outputs(spec,result,check_cancel,output_mode,nullptr,written_hashes,*entry->log_context,written_blocks);
         }
         {
             std::lock_guard<std::mutex> lock(mutex);

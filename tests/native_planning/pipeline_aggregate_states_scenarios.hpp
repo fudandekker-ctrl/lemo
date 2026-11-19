@@ -12,6 +12,16 @@ std::vector<Scenario> make_pipeline_aggregate_states_scenarios(TableCatalog &tab
             count += entry.second->kind()==physical::PhysicalNodeKind::PartialAggregate;
         return count;
     };
+    const auto verify_raw_global_rejected = [&](const NativeQuery &query, const NativePlanningOptions &options) {
+        bool rejected = false;
+        try {
+            (void)compile_native_query(query, tables, 3, options);
+        } catch (const physical::PhysicalCapabilityUnavailable &error) {
+            rejected = std::string(error.what()).find("complete global aggregate would gather input rows into one task")
+                != std::string::npos;
+        }
+        check(rejected, "disabled state aggregation accepted a multi-partition raw global Gather");
+    };
     auto plain=aggregate_query(tables.at("l"),true);
     check(phase_count(plain,true)>0 && phase_count(plain,false)==0,
         "partial aggregation switch did not preserve the conservative plan");
@@ -95,6 +105,10 @@ std::vector<Scenario> make_pipeline_aggregate_states_scenarios(TableCatalog &tab
         const auto source=name=="state_text_null"?"read_parquet(["+sql_string(text_null.string())+","+sql_string(text_null.string())+"])":text_source;
         for(bool enabled:{false,true}) {
             NativePlanningOptions options;options.state_aggregates=enabled;
+            if (!enabled && !grouped && name != "state_text_empty") {
+                verify_raw_global_rejected(query, options);
+                continue;
+            }
             scenarios.push_back({name+"-"+std::to_string(grouped)+"-"+std::to_string(enabled),query,
                 "SELECT "+std::string(grouped?"k,":"")+"min(v),max(v),count(*) FROM "+source+
                     (name=="state_text_empty"?" WHERE false":"")+(grouped?" GROUP BY k":""),false,options});
@@ -127,6 +141,10 @@ std::vector<Scenario> make_pipeline_aggregate_states_scenarios(TableCatalog &tab
         const auto source="read_parquet(["+sql_string(blob_file.string())+","+sql_string(blob_file.string())+"])";
         for(bool enabled:{false,true}) {
             NativePlanningOptions options;options.state_aggregates=enabled;
+            if (!enabled && !grouped && !empty) {
+                verify_raw_global_rejected(query, options);
+                continue;
+            }
             scenarios.push_back({name+"-"+std::to_string(grouped)+"-"+std::to_string(enabled),query,
                 "SELECT "+std::string(grouped?"k,":"")+"min(v),max(v),count(*) FROM "+source+
                     (empty?" WHERE false":"")+(grouped?" GROUP BY k":""),false,options});
@@ -187,11 +205,14 @@ std::vector<Scenario> make_pipeline_aggregate_states_scenarios(TableCatalog &tab
     {
         PhysicalBuildOptions cascade;
         cascade.optimizer.rules[NativeOptimizerRule::DistributedGroupingSets]=false;
+        // Inspect native export without splitting the ordinary aggregates
+        // produced by DuckDB's GroupingSets rewrite.
+        cascade.state_aggregates = false;
         auto built=build_native_physical_query(rollup_boundary,tables,cascade);
         bool state=false;
         for(const auto &entry:built.plan.plan().nodes()) {
             check(entry.second->kind()!=physical::PhysicalNodeKind::PartialAggregate,
-                "logical GroupingSets export was mistaken for distributed Partial");
+                "disabled state splitting still selected distributed Partial");
             for(const auto &output:entry.second->outputs())for(const auto &column:output.columns)
                 state |= column.role==physical::ValueRole::AggregateState;
         }
@@ -242,8 +263,8 @@ std::vector<Scenario> make_pipeline_aggregate_states_scenarios(TableCatalog &tab
         "SELECT r.a,r.b,r.c,r.d,sum(l.v) FROM read_parquet(["+sql_string(partial_fact.string())+","+
         sql_string(partial_fact_b.string())+","+sql_string(partial_empty.string())+"]) l JOIN read_parquet("+sql_string(partial_dim.string())+") r ON l.k=r.k GROUP BY r.a,r.b,r.c,r.d"});
 
-    // Default selection must put the reduction before the required Exchange;
-    // disabling it must retain a legal complete-aggregate plan.
+    // Default selection reduces before Exchange. Disabling state splitting
+    // leaves Complete nodes for the later distribution and admission checks.
     for(bool grouped:{false,true}) {
         auto query=aggregate_query(tables.at("l"),grouped);
         auto selected=build_native_physical_query(query,tables);

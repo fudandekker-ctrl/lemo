@@ -48,7 +48,8 @@ def main():
     if tpcds_partition:
         os.environ['CSPARK_PG_RPC_TIMEOUT_MS'] = '300000' if tpcds_nightly else '180000'
     overwrite_case = '--pg-partition-overwrite' in sys.argv
-    native_crash = '--native-upload-crash' in sys.argv
+    native_unpartitioned_crash = '--native-unpartitioned-upload-crash' in sys.argv
+    native_crash = '--native-upload-crash' in sys.argv or native_unpartitioned_crash
     worker_restart_proof = '--auto-rewrite-worker-proof' in sys.argv
     auto_rewrite_unsealed = '--auto-rewrite-unsealed' in sys.argv
     auto_before_handoff = '--auto-rewrite-before-handoff' in sys.argv
@@ -68,7 +69,7 @@ def main():
         sys.argv.remove('--webhdfs-read')
     if master_scan and real_hdfs:
         os.environ.setdefault('CSPARK_PG_RPC_TIMEOUT_MS', '5000')
-    binary, deps, module, metadata = map(lambda p: Path(p).resolve(), [a for a in sys.argv[1:] if a not in ('--hdfs', '--real-hdfs', '--sql-ddl-only', '--native-upload-crash', '--pg-partition-overwrite', '--rewrite-files', '--rewrite-partition-files', '--auto-rewrite-case', '--auto-rewrite-unsealed', '--auto-rewrite-before-handoff', '--auto-rewrite-before-begin', '--auto-rewrite-worker-proof', '--tpcds-partition', '--tpcds-nightly-partition')])
+    binary, deps, module, metadata = map(lambda p: Path(p).resolve(), [a for a in sys.argv[1:] if a not in ('--hdfs', '--real-hdfs', '--sql-ddl-only', '--native-upload-crash', '--native-unpartitioned-upload-crash', '--pg-partition-overwrite', '--rewrite-files', '--rewrite-partition-files', '--auto-rewrite-case', '--auto-rewrite-unsealed', '--auto-rewrite-before-handoff', '--auto-rewrite-before-begin', '--auto-rewrite-worker-proof', '--tpcds-partition', '--tpcds-nightly-partition')])
     root = Path(tempfile.mkdtemp(prefix='pg-iceberg-', dir=ROOT / 'runs'))
     sockets = Path(tempfile.mkdtemp(prefix='cspark-ice-', dir='/tmp'))
     frontend, store = root / 'frontend', root / 'store'
@@ -233,7 +234,10 @@ def main():
         bag = Counter([(1, Decimal('12345678901234567890123456789012.123456')),
                        (2, None), (None, Decimal('-0.000001'))])
 
-        if small_case and (not rewrite_case or partition_rewrite):
+        if native_unpartitioned_crash:
+            run([binary, 'metadata-create', endpoint, 'local.default.native_crash', 'create-native-crash', schema])
+            child_env['CSPARK_HDFS_TABLE_WRITE'] = 'native'
+        elif small_case and (not rewrite_case or partition_rewrite):
             from test_iceberg_partition_overwrite_hdfs import create_partitioned_table
             with channel(endpoint) as peer:
                 create_partitioned_table(peer, dict(catalog='local', ns='default', name='native_crash'),
@@ -444,6 +448,9 @@ def main():
         if pruning_suite:
             coordinator_args += ['--iceberg-partition-pruning', experiment['mode']]
         master_scan_contract = master_scan and not tpcds_nightly and not benchmark_source
+        if sql_only or master_scan_contract:
+            run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'dates', 'date-partition-namespace'])
+            coordinator_args += ['--managed-namespace', 'dates=local.dates']
         if master_scan_contract:
             # Isolate static pruning from broadcast file pruning in the on/off comparison.
             coordinator_args += ['--join-strategy', 'shuffle']
@@ -504,6 +511,19 @@ def main():
                  '--schema', 'business', '--relation', name, '--source', bound_source])
         client = TaggedClient(sockets / '.s.PGSQL.55442')
         client.socket.settimeout(30)
+        if sql_only:
+            from metadata_partition_sql_cases import exercise_boolean_decimal, exercise_date, exercise_integer, exercise_text
+            exercise_date(query, location)
+            assert query("SELECT v FROM dates.events WHERE biz_date = DATE '1970-01-02'") == [['2']]
+            print('PASS DATE identity partition append and read', flush=True)
+            exercise_integer(query, location)
+            assert query('SELECT v FROM dates.integers WHERE part_key = 2147483647') == [['2']]
+            print('PASS INTEGER identity partition append and read', flush=True)
+            exercise_text(query, location)
+            assert query("SELECT v FROM dates.strings WHERE part_key = ''") == [['1']]
+            print('PASS TEXT identity partition append and read', flush=True)
+            exercise_boolean_decimal(query, location)
+            print('PASS BOOLEAN and DECIMAL identity partition append and read', flush=True)
         if master_scan and not tpcds_nightly:
             from metadata_master_scan_cases import exercise, join_partition_cases, load_daily, q55, q55_daily, run_daily
             if daily_source:
@@ -538,6 +558,13 @@ def main():
                     q55(root, benchmark_source, benchmark_dataset, client, query, reads_drained, location, faults)
             else:
                 exercise(root, endpoint, new_ddl_client, query, reads_drained, location, object_path, faults)
+                from metadata_partition_sql_cases import exercise_boolean_decimal, exercise_date, exercise_integer, exercise_text
+                from metadata_master_scan_cases import typed_partition_cases
+                exercise_date(query, location)
+                exercise_integer(query, location)
+                exercise_text(query, location)
+                exercise_boolean_decimal(query, location)
+                typed_partition_cases(next(root.glob('coordinator-*.log')), query)
                 query('CREATE TABLE prune.keys (k BIGINT)')
                 query('INSERT INTO prune.keys SELECT user_id FROM business.input')
                 events_metadata = location('events')
@@ -1488,6 +1515,14 @@ def main():
                 assert time.monotonic() < deadline, 'old inode was not reclaimed'
                 time.sleep(.15)
             assert status(alias) == 404 and status(path) == 404
+            if native_unpartitioned_crash:
+                assert dead.path == dead.root and '-file-' not in path.rsplit('/', 1)[-1]
+                assert database("SELECT done FROM ice_partition_uploads WHERE path=?", (files[0],)) == [(1,)]
+                query('UPDATE business.native_crash SET amount = 0.00 WHERE user_id = 1')
+                assert client.tags == ['UPDATE 1'], client.tags
+                assert query('SELECT count(*) FROM business.native_crash WHERE user_id=1 AND amount=0') == [['1']]
+                assert not any(method == 'PUT' and request.get('user.name') == ['worker-reader']
+                               for method, _, request in fixture.requests), 'Worker fell back to WebHDFS'
             (root / 'result.json').write_text(json.dumps(
                 dict(status='passed', discarded_attempt=dead.root, old_inode=dead.file_id,
                      winner=files[0], snapshot=active.current_snapshot().snapshot_id,

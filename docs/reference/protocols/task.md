@@ -60,7 +60,7 @@ Worker接纳后的canonical可用私有分段凭据共享公共字节；wire与�
 
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
-| Task | v75 | Query/Stage/Task/Attempt 身份、输入、原生片段、输出端口和布局 |
+| Task | v81 | Query/Stage/Task/Attempt 身份、输入、原生片段、输出端口和布局 |
 | Remote | v10 | 输入定位、来源分类、全部 Exchange 摘要和独立缓存资格；历史发布目标只供恢复解码 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
@@ -68,7 +68,9 @@ Task 78 在既有 Task 外层携带受管表的 BIGINT identity 源字段 ID，�
 
 Task 79 在 HDFS 分区写入时携带上传登记服务地址。Worker 在首个 CREATE 前登记已封存的完整候选清单。
 
-当前 Worker 广告 Task 79 / Remote 10；托管集群的外层准入仍按现有 inventory 检查，派发按原生片段实际最低 Task 能力检查。
+Task 80 携带 COW UPDATE 的匹配行数合同。Task 81 为未分区 HDFS 内表的原生写入携带上传登记服务地址，可包装普通表输出或 Task 80。候选仍用原单文件 Attempt 路径。Worker 在 CREATE 前登记文件摘要，收到 inode 后先向 TM 绑定再发送数据。
+
+开发阶段 Master 和 Worker 使用同版本。所有 Worker 广告当前 Task 协议版本。原生 HDFS writer 是构建能力，Worker 在接纳要求原生表写入的任务时直接检查。gRPC 提交沿用 `TableOutput.upload_registry`，Task 81 文本用于任务快照和 Attempt 精确重放比较。
 原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
 同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../src/master/cluster/registry.cpp)。
 编码器按原生片段实际字段选用兼容版本；

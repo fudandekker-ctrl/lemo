@@ -1,4 +1,5 @@
 #include "cspark/runtime_filter/program.hpp"
+#include "cspark/plan/broadcast_coverage.hpp"
 #include <iostream>
 
 using namespace cspark;
@@ -33,6 +34,30 @@ int main() {
         check(plugin->scan_inputs(2,oversized).empty(),"optional metadata overflow did not fall back");
         auto second=factory();
         check(second->scan_inputs(3,read).empty(),"plugin state leaked to unrelated query/stage");
+        runtime_filter::Binding partition{1,0,0,2,9,1,PartitionFileSelector{1,[](const auto &) {
+            return std::set<std::string>{};
+        }}};
+        partition.exchange=7;
+        const auto partition_plugin=runtime_filter::make_preparation({partition})();
+        ready=true;
+        const auto partition_inputs=partition_plugin->partition_inputs(2,read);
+        check(partition_inputs.size()==1 && partition_inputs[0].exchange==7 && partition_inputs[0].domain,
+            "partition selector lost its business broadcast identity");
+        ready=false;
+        const auto invalidated_partition=partition_plugin->partition_inputs(2,read);
+        check(invalidated_partition.size()==1 && !invalidated_partition[0].domain,
+            "invalidated broadcast retained a partition key domain");
+
+        PlanStage build;build.id=1;build.tasks.resize(2);build.tasks[0].id=0;build.tasks[1].id=1;
+        PlanTask target;target.inputs={{"",ProducerPartition{1,0,0,0}}, {"",ProducerPartition{1,1,0,0}}};
+        target.input_ports={{9,{0,1},PartitionReadKind::Broadcast,7}};
+        check(consumes_complete_broadcast(target,build,0,7),"complete business broadcast was rejected");
+        check(!consumes_complete_broadcast(target,build,0,8),"different exchange reused file pruning");
+        target.input_ports[0].inputs.pop_back();
+        check(!consumes_complete_broadcast(target,build,0,7),"partial build domain reused file pruning");
+        target.input_ports[0].inputs.push_back(1);
+        target.inputs[1].producer->stage_id=3;
+        check(!consumes_complete_broadcast(target,build,0,7),"different producer reused file pruning");
         std::cout<<"PASS runtime filter optional preparation contracts\n";
         return 0;
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}

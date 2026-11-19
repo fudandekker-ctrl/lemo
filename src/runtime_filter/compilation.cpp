@@ -1,4 +1,5 @@
 #include "cspark/runtime_filter/program.hpp"
+#include "cspark/plan/broadcast_coverage.hpp"
 #include "cspark/common/log_record.hpp"
 #include "cspark/common/rpc_trace.hpp"
 #include <algorithm>
@@ -72,6 +73,7 @@ ExecutionPreparationFactory compile_preparation(const physical::PhysicalPlan &pl
         if(!consistent)continue;
         const auto target_column = source->output_to_source_column[candidate.source_column];
         Binding binding{build->second.stage,build->second.port,candidate.build_column,*target_stage,*target_port,target_column,{}};
+        binding.exchange=build->second.exchange;
         if (*join_stages.begin() == *target_stage) {
             const auto &fixed = plan.sources().at(source->source);
             const auto selector = fixed.snapshot ? selectors.find({fixed.snapshot->table_id,fixed.snapshot->metadata_uri}) : selectors.end();
@@ -81,24 +83,7 @@ ExecutionPreparationFactory compile_preparation(const physical::PhysicalPlan &pl
             // Require this exact build port to be the ordinary broadcast input
             // of every task whose file selection could change.
             const bool consumes_build = matching_field && std::all_of(stage->tasks.begin(),stage->tasks.end(),[&](const auto &task) {
-                return std::any_of(task.input_ports.begin(),task.input_ports.end(),[&](const auto &port) {
-                    if (port.kind != PartitionReadKind::Broadcast || port.exchange != build->second.exchange)
-                        return false;
-                    std::set<uint32_t> producers;
-                    for (const auto index : port.inputs) {
-                        const auto &input = task.inputs.at(index);
-                        if (!input.producer || input.producer->stage_id != binding.producer_stage ||
-                            input.producer->port != binding.producer_port || input.producer->partition != 0)
-                            return false;
-                        if (input.shuffle) {
-                            const auto &read = *input.shuffle;
-                            return port.inputs.size() == 1 && read.map_begin == 0 &&
-                                read.map_end == build_stage->tasks.size() && read.bucket_end == 1;
-                        }
-                        producers.insert(input.producer->task_id);
-                    }
-                    return producers.size() == build_stage->tasks.size();
-                });
+                return consumes_complete_broadcast(task,*build_stage,binding.producer_port,binding.exchange);
             });
             if (!consumes_build) {
                 if (candidate.partition_only || matching_field) capture_log([&] {
@@ -122,7 +107,8 @@ ExecutionPreparationFactory compile_preparation(const physical::PhysicalPlan &pl
             if(cspark_query_trace_enabled())record.field("trace_parent",current_rpc_trace_parent());
             record.field("producer_stage",build->second.stage).field("producer_port",build->second.port)
                 .field("key_column",candidate.build_column).field("target_stage",*target_stage)
-                .field("target_port",*target_port).field("target_column",source->output_to_source_column[candidate.source_column]);
+                .field("target_port",*target_port).field("target_column",source->output_to_source_column[candidate.source_column])
+                .field("join_stage",*join_stages.begin()).field("partition_files",bool(bindings.back().partition_files));
             emit_log(std::clog,std::move(record));
         });
     }

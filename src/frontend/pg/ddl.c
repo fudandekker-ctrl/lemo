@@ -573,10 +573,10 @@ static bool create_utility(PlannedStmt *stmt,ProcessUtilityContext context,Query
            strcmp(option->defname,"cspark_partition_by"))
             cspark_pg_unsupported("unsupported managed CREATE option");
         const char *key=defGetString(option);
-        for(uint32 j=0;j<count;++j)if(!strcmp(fields[j].name,key) && fields[j].type==0)
+        for(uint32 j=0;j<count;++j)if(!strcmp(fields[j].name,key))
             partition_source=fields[j].id;
         if(!partition_source)
-            cspark_pg_unsupported("cspark_partition_by must name a BIGINT column");
+            cspark_pg_unsupported("cspark_partition_by must name a declared column");
     }
     CsparkPgError error;
     char operation[96],mapping[96];

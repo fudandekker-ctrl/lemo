@@ -89,6 +89,7 @@ class SqliteStore final : public iceberg::sql::CatalogStore {
 
     iceberg::Status close_partition_attempt(const CommitContext &,std::string_view root,std::string_view worker,
                                              const std::vector<Object> &);
+    iceberg::Status close_single_file_attempt(const CommitContext &, const Object &, std::string_view worker);
     iceberg::Status validate_partition_attempt(const CommitContext &,std::string_view root,size_t files);
     struct UploadCandidate {
         std::string ns, table;

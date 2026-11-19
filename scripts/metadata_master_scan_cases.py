@@ -91,6 +91,60 @@ def trace_events(path, offset=0):
         return [json.loads(line) for line in log if line.startswith('{') and line.endswith('\n')]
 
 
+def typed_partition_cases(log, query):
+    date_cases = [
+        ("biz_date = DATE '1969-12-31'", 2, 2, False),
+        ("biz_date >= DATE '1970-01-01'", 1, 1, True),
+        ("biz_date IN (DATE '1970-01-02', DATE '1970-01-03')", 1, 1, True),
+        ("biz_date IS NULL", 1, 1, True),
+        ("biz_date = DATE '1969-12-31' OR v = 2", 3, 4, False),
+    ]
+    integer_cases = [
+        ('part_key = 2147483647', 1, 1, True),
+        ('part_key < 0', 2, 2, False),
+        ('part_key IN (2147483647, NULL)', 1, 1, True),
+        ('part_key IS NULL', 1, 1, True),
+        ('part_key = 2147483648::bigint', 0, 4, False),
+    ]
+    from metadata_partition_sql_cases import TEXT_KEYS
+    first, second = TEXT_KEYS
+    text_cases = [
+        (f"part_key = '{first}'", 2, 2, False),
+        (f"part_key = '{second}'", 1, 1, True),
+        ("part_key = ''", 1, 1, True),
+        (f"part_key IN ('', '{second}', NULL)", 2, 2, True),
+        ("part_key IS NULL", 1, 1, True),
+        (f"part_key = '{first}' AND part_key = '{second}'", 0, 0, True),
+        (f"part_key = '{first}' OR part_key IS NULL", 3, 3, False),
+        (f"part_key = '{first}' OR v = 2", 3, 5, False),
+        (f"part_key < '{second}'", 3, 5, False),
+    ]
+    from metadata_partition_sql_cases import DECIMAL_KEYS
+    decimal_first, decimal_second = DECIMAL_KEYS
+    boolean_cases = [
+        ('part_key = true', 1, 1, True),
+        ('part_key = false', 2, 2, False),
+        ('part_key IS NULL', 1, 1, True),
+    ]
+    decimal_cases = [
+        (f"part_key = '{decimal_first}'::numeric(38,6)", 2, 2, False),
+        (f"part_key = '{decimal_second}'::numeric(38,6)", 1, 1, True),
+        ("part_key < 0::numeric(38,6)", 2, 2, False),
+        ("part_key IS NULL", 1, 1, True),
+        (f"part_key IN ('{decimal_second}'::numeric(38,6), NULL)", 1, 1, True),
+    ]
+    for table, cases in [('events', date_cases), ('integers', integer_cases), ('strings', text_cases),
+                         ('booleans', boolean_cases), ('decimals38', decimal_cases)]:
+        for predicate, count, selected, skips_manifest in cases:
+            offset = log.stat().st_size
+            assert query(f'SELECT count(*) FROM dates.{table} WHERE {predicate}') == [[str(count)]], predicate
+            events = [event for event in trace_events(log, offset)
+                      if event.get('event') == 'iceberg_partition_pruning' and event['source'] == f'managed:dates:{table}']
+            assert events and all(event['files_selected'] == selected for event in events), (predicate, events)
+            if skips_manifest:
+                assert all(event['manifests_read'] < event['manifest_count'] for event in events), (predicate, events)
+
+
 def partition_cases(root, query):
     query('CREATE SCHEMA prune')
     query("""CREATE TABLE prune.events (part_key BIGINT, v BIGINT) WITH (cspark_partition_by = 'part_key')""")
@@ -362,10 +416,27 @@ class DailyQuery:
     require_pruning: bool = True
     pruning_dispatches: int = 1
     date_column: str = "sold_date_sk"
+    date_columns: dict[str, str] | None = None
     rows_per_day: int = 500
 
 
 DAILY_QUERIES = {
+    'q12': DailyQuery(
+        'q12', {'web_sales': 'ws'}, ('date_dim', 'item'),
+        "d.d_date BETWEEN DATE '1999-02-01' AND DATE '1999-04-15'",
+        "d.d_date BETWEEN DATE '1999-02-22' AND DATE '1999-03-24'",
+        (2, 3, 0, 1, 6)),
+    'q77': DailyQuery(
+        'q77', {'store_sales': 'ss', 'store_returns': 'sr',
+                'catalog_sales': 'cs', 'catalog_returns': 'cr',
+                'web_sales': 'ws', 'web_returns': 'wr'},
+        ('date_dim', 'store', 'web_page'),
+        "d.d_date BETWEEN DATE '2000-08-01' AND DATE '2000-10-15'",
+        "d.d_date BETWEEN DATE '2000-08-23' AND DATE '2000-09-22'",
+        (0, 1, 3),
+        date_columns={'store_returns': 'returned_date_sk',
+                      'catalog_returns': 'returned_date_sk',
+                      'web_returns': 'returned_date_sk'}),
     'q56': DailyQuery(
         'q56', {'store_sales': 'ss', 'catalog_sales': 'cs', 'web_sales': 'ws'},
         ('date_dim', 'item', 'customer_address'),
@@ -381,7 +452,7 @@ DAILY_QUERIES = {
         ('date_dim', 'item'),
         "d.d_date BETWEEN DATE '1999-12-20' AND DATE '2000-01-23'",
         "d.d_week_seq = (SELECT d_week_seq FROM date_dim WHERE d_date = DATE '2000-01-03')",
-        (0, 1), keep_matching_rows=True, require_pruning=False),
+        (0, 1), keep_matching_rows=True),
     'q59': DailyQuery(
         'q59', {'store_sales': 'ss'}, ('date_dim', 'store'),
         'd.d_month_seq IN (1211, 1212, 1213, 1224, 1225, 1236)',
@@ -415,6 +486,10 @@ def daily_inputs(repo, dataset, case):
     return sql.decode(), digest, tables
 
 
+def daily_date_key(case, table, prefix):
+    return f'{prefix}_{(case.date_columns or {}).get(table, case.date_column)}'
+
+
 def prepare_daily(repo, root, dataset, case):
     import duckdb
 
@@ -424,9 +499,10 @@ def prepare_daily(repo, root, dataset, case):
         for name in case.dimensions:
             db.read_parquet(str(dataset / name / '*.parquet')).create_view(name)
         for table, prefix in case.facts.items():
-            order_key = 'ss_ticket_number' if prefix == 'ss' else f'{prefix}_order_number'
+            order_key = next(field['name'] for field in schemas[table]
+                             if field['name'] in (f'{prefix}_ticket_number', f'{prefix}_order_number'))
             fields = ', '.join('s."' + field['name'] + '"' for field in schemas[table])
-            date_key = f'{prefix}_{case.date_column}'
+            date_key = daily_date_key(case, table, prefix)
             db.read_parquet(str(dataset / table / '*.parquet')).create_view('raw_' + table)
             keep_matching = f'({case.matching_dates}) OR ' if case.keep_matching_rows else ''
             sample = db.sql(f"""
@@ -458,7 +534,7 @@ def load_daily(repo, root, case, query, reads_drained, location):
     query('CREATE SCHEMA bench')
     snapshots = {}
     for name, prefix in case.facts.items():
-        date_key = f'{prefix}_{case.date_column}'
+        date_key = daily_date_key(case, name, prefix)
         columns = ', '.join(f"{field['name']} {field['type']}" for field in schemas[name])
         query(f"CREATE TABLE bench.{name} ({columns}) WITH (cspark_partition_by = '{date_key}')")
         query(f'INSERT INTO bench.{name} SELECT * FROM business.{case.name}_{name}')
@@ -544,4 +620,24 @@ def run_daily(root, previous, dataset, case, client, query, reads_drained, locat
     path.write_text(json.dumps(report, indent=2) + '\n')
     assert report['comparison']['comparison_ok'] and report.get('on_off_equal', True), report['comparison']
     assert valid_scans, report['tables']
+    if case.name == 'q58':
+        scalar = "SELECT d_week_seq\n             FROM date_dim\n             WHERE d_date = '2000-01-03'"
+        assert sql.count(scalar) == 3
+        empty_sql = sql.replace("'2000-01-03'", "'2500-01-03'")
+        empty_rows, empty_errors, _, _ = client.query(empty_sql)
+        reads_drained()
+        assert not empty_rows and not empty_errors, ('empty scalar domain', empty_rows, empty_errors)
+        null_sql = sql.replace(scalar, 'SELECT CAST(NULL AS BIGINT)')
+        null_rows, null_errors, _, _ = client.query(null_sql)
+        reads_drained()
+        assert not null_rows and not null_errors, ('NULL scalar domain', null_rows, null_errors)
+        multi_sql = sql.replace("d_date = '2000-01-03'",
+                                "d_date IN ('2000-01-03', '2000-01-04')")
+        multi_rows, multi_errors, _, _ = client.query(multi_sql)
+        reads_drained()
+        assert not multi_rows and any('More than one row' in str(error) for error in multi_errors), (
+            'multi-row scalar domain', multi_rows, multi_errors)
+        report['boundary_checks'] = {'empty_domain_rows': len(empty_rows), 'null_domain_rows': len(null_rows),
+                                     'scalar_multirow_error': True}
+        path.write_text(json.dumps(report, indent=2) + '\n')
     print(f'{case.name.upper()} {mode}: {len(rows)} result rows, {seconds:.3f}s, report={path}', flush=True)

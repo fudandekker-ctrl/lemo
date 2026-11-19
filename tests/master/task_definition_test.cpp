@@ -5,6 +5,7 @@
 #include "cspark/common/fingerprint.hpp"
 #include "../native_task_fragment_fixture.hpp"
 #include "../native_resource_fixture.hpp"
+#include "../registered_cluster_fixture.hpp"
 #include "../../src/worker/task_definition_cache.hpp"
 #include "../../src/worker/archive_retry.hpp"
 #include "cspark/transport/grpc.hpp"
@@ -30,6 +31,7 @@
 #include "cspark/master/fifo_queue.hpp"
 #include "cspark/master/task_scheduler.hpp"
 #include "cspark/master/coordinator.hpp"
+#include "cspark/plan/shared_shuffle.hpp"
 #include "cspark/common/fingerprint.hpp"
 #include "../../src/master/query/broadcast_description.hpp"
 #include "cspark/executor/executor.hpp"
@@ -527,12 +529,48 @@ void registered_recovery(const fs::path &root,bool broadcast=false) {
         return assigned;
     };
     auto scheduler=std::make_shared<TaskSchedulerImpl>();NetworkOptions options;options.rpc_timeout_ms=1000;
-    NetworkCoordinator query(root/"query",options,hooks,scheduler);const auto output=query.execute(plan);
+    test::MetadataCoordinator query(root/"query",options,hooks,scheduler);const auto output=query.execute(plan);
     check(removed,"definition recovery did not inject a selected block loss");
     bool recovered=false;for(const auto &attempt:query.attempts())if(attempt.identity.attempt_id>0)recovered=true;
     check(recovered,"definition reuse bypassed FetchFailed/DAG recovery");
     DuckDBExecutor verifier((root/"verify").string());
     verifier.query("SELECT CASE WHEN count(*)=1 AND min(value)=42 THEN 1 ELSE error('definition recovery mismatch') END FROM read_parquet("+sql_string(output.string())+")");
+}
+ExecutionPlan legacy_broadcast_plan(const NativeQuery &query, uint32_t partitions) {
+    NativePlanningOptions planning;
+    planning.join_strategy = JoinStrategy::BroadcastRight;
+    auto plan = compile_native_query(query, {}, partitions, planning);
+    const PlanShuffleDomains domains(plan);
+    for (auto &stage : plan.stages) for (auto &task : stage.tasks) {
+        std::vector<std::vector<uint32_t>> indices(task.inputs.size());
+        std::vector<PlanInput> inputs;
+        for (size_t i = 0; i < task.inputs.size(); ++i) {
+            const auto &input = task.inputs[i];
+            const auto append = [&](PlanInput value) {
+                indices[i].push_back(static_cast<uint32_t>(inputs.size()));
+                inputs.push_back(std::move(value));
+            };
+            if (!input.shuffle) {
+                append(input);
+                continue;
+            }
+            domains.for_each_block(input, [&](const ProducerPartition &producer) {
+                auto value = input;
+                value.producer = producer;
+                value.shuffle.reset();
+                append(std::move(value));
+            });
+        }
+        for (auto &port : task.input_ports) {
+            std::vector<uint32_t> remapped;
+            for (auto index : port.inputs)
+                remapped.insert(remapped.end(), indices.at(index).begin(), indices.at(index).end());
+            port.inputs = std::move(remapped);
+        }
+        task.inputs = std::move(inputs);
+    }
+    validate_plan(plan);
+    return plan;
 }
 void registered_query(const fs::path &root,bool enabled,bool capacity=true,bool metadata=true) {
     Environment tracing("CSPARK_QUERY_TRACE","1");Environment budget("CSPARK_TASK_DEFINITION_CACHE_BYTES",capacity?"67108864":"0");
@@ -542,7 +580,9 @@ void registered_query(const fs::path &root,bool enabled,bool capacity=true,bool 
     {
         NetworkOptions options;options.task_definition_reuse=enabled;options.broadcast_metadata_reuse=metadata;
         ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",options,5000,
-            [](const NativeQuery &query,uint32_t partitions,const std::string &,const PlanningCheck &){NativePlanningOptions planning;planning.join_strategy=JoinStrategy::BroadcastRight;return compile_native_query(query,{},partitions,planning);});
+            [](const NativeQuery &query,uint32_t partitions,const std::string &,const PlanningCheck &){
+                return legacy_broadcast_plan(query, partitions);
+            });
         WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker.start();WorkerRegistration registration(service.endpoint(),worker,50);
         ClusterClient client(service.endpoint(),3000);const auto id=client.submit_plan(4,"definition-reader",broadcast_query_value(),false);
         const auto until=std::chrono::steady_clock::now()+10s;

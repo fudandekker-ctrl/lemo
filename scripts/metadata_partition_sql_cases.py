@@ -1,6 +1,7 @@
-"""SQL, Worker and TM acceptance for a managed BIGINT identity partition."""
+"""SQL, Worker and TM acceptance for managed identity partitions."""
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
 from decimal import Decimal
 import json
 import shlex
@@ -13,6 +14,100 @@ from urllib.error import HTTPError
 import pyarrow.parquet as pq
 
 from pyiceberg.table import StaticTable
+
+
+def check_identity_files(location, table, column, field_type, partition_value):
+    native = StaticTable.from_metadata(location(table, 'dates'))
+    spec, = native.spec().fields
+    assert spec.source_id == native.schema().find_field(column).field_id
+    assert str(spec.transform) == 'identity'
+    assert str(native.spec().partition_type(native.schema()).fields[0].field_type) == field_type
+    observed = Counter()
+    for task in native.scan().plan_files():
+        file = task.file
+        with native.io.new_input(file.file_path).open() as stream:
+            rows = pq.ParquetFile(stream).read(columns=[column])[column].to_pylist()
+        assert len(rows) == file.record_count
+        key = file.partition[0]
+        assert set(rows) == {None if key is None else partition_value(key)}
+        observed[key] += len(rows)
+    return observed
+
+
+def exercise_date(query, location):
+    query('CREATE SCHEMA dates')
+    query("CREATE TABLE dates.events (biz_date DATE, v BIGINT) WITH (cspark_partition_by = 'biz_date')")
+    query("INSERT INTO dates.events SELECT DATE '1969-12-31', user_id FROM business.input WHERE user_id = 1")
+    query("INSERT INTO dates.events SELECT CASE WHEN user_id = 1 THEN DATE '1969-12-31' "
+          "WHEN user_id = 2 THEN DATE '1970-01-02' END, user_id FROM business.input")
+    observed = check_identity_files(location, 'events', 'biz_date', 'date',
+                                    lambda days: date(1970, 1, 1) + timedelta(days=days))
+    assert observed == Counter({-1: 2, 1: 1, None: 1}), observed
+    assert Counter(map(tuple, query('SELECT biz_date, v FROM dates.events'))) == Counter({
+        ('1969-12-31', '1'): 2, ('1970-01-02', '2'): 1, (None, None): 1,
+    })
+
+
+def exercise_integer(query, location):
+    query("CREATE TABLE dates.integers (part_key INTEGER, v BIGINT) WITH (cspark_partition_by = 'part_key')")
+    query("INSERT INTO dates.integers SELECT '-2147483648'::integer, user_id FROM business.input WHERE user_id = 1")
+    query("INSERT INTO dates.integers SELECT CASE WHEN user_id = 1 THEN '-2147483648'::integer "
+          "WHEN user_id = 2 THEN 2147483647 END, user_id FROM business.input")
+    observed = check_identity_files(location, 'integers', 'part_key', 'int', int)
+    assert observed == Counter({-2147483648: 2, 2147483647: 1, None: 1}), observed
+    assert Counter(map(tuple, query('SELECT part_key, v FROM dates.integers'))) == Counter({
+        ('-2147483648', '1'): 2, ('2147483647', '2'): 1, (None, None): 1,
+    })
+
+TEXT_PREFIX = '共同前缀' * 100
+TEXT_KEYS = (TEXT_PREFIX + 'a', TEXT_PREFIX + 'b')
+
+
+def exercise_text(query, location):
+    first, second = TEXT_KEYS
+    query("CREATE TABLE dates.strings (part_key TEXT, v BIGINT) WITH (cspark_partition_by = 'part_key')")
+    query(f"INSERT INTO dates.strings SELECT '{first}'::text, user_id FROM business.input WHERE user_id = 1")
+    query(f"INSERT INTO dates.strings SELECT CASE WHEN user_id = 1 THEN '{first}'::text "
+          f"WHEN user_id = 2 THEN '{second}'::text END, user_id FROM business.input")
+    query("INSERT INTO dates.strings SELECT ''::text, user_id FROM business.input WHERE user_id = 1")
+    observed = check_identity_files(location, 'strings', 'part_key', 'string', str)
+    assert observed == Counter({first: 2, second: 1, '': 1, None: 1}), observed
+    assert Counter(map(tuple, query('SELECT part_key, v FROM dates.strings'))) == Counter({
+        (first, '1'): 2, (second, '2'): 1, ('', '1'): 1, (None, None): 1,
+    })
+
+
+DECIMAL_KEYS = ('-90000000000000000000000000000000.000001', '90000000000000000000000000000000.000001')
+
+
+def exercise_boolean_decimal(query, location):
+    query("CREATE TABLE dates.booleans (part_key BOOLEAN, v BIGINT) WITH (cspark_partition_by = 'part_key')")
+    query("INSERT INTO dates.booleans SELECT false, user_id FROM business.input WHERE user_id = 1")
+    query("INSERT INTO dates.booleans SELECT CASE WHEN user_id = 1 THEN false WHEN user_id = 2 THEN true END, "
+          "user_id FROM business.input")
+    assert check_identity_files(location, 'booleans', 'part_key', 'boolean', bool) == Counter({
+        False: 2, True: 1, None: 1,
+    })
+    assert Counter(map(tuple, query('SELECT part_key, v FROM dates.booleans'))) == Counter({
+        ('f', '1'): 2, ('t', '2'): 1, (None, None): 1,
+    })
+
+    cases = [(9, 4, '-99999.9999', '99999.9999'),
+             (18, 4, '-99999999999999.9999', '99999999999999.9999'),
+             (38, 6, *DECIMAL_KEYS)]
+    for width, scale, first, second in cases:
+        table = f'decimals{width}'
+        sql_type = f'numeric({width},{scale})'
+        query(f"CREATE TABLE dates.{table} (part_key {sql_type}, v BIGINT) WITH (cspark_partition_by = 'part_key')")
+        query(f"INSERT INTO dates.{table} SELECT '{first}'::{sql_type}, user_id FROM business.input WHERE user_id = 1")
+        query(f"INSERT INTO dates.{table} SELECT (CASE WHEN user_id = 1 THEN '{first}'::{sql_type} "
+              f"WHEN user_id = 2 THEN '{second}'::{sql_type} END)::{sql_type}, user_id FROM business.input")
+        assert check_identity_files(location, table, 'part_key', f'decimal({width}, {scale})', Decimal) == Counter({
+            Decimal(first): 2, Decimal(second): 1, None: 1,
+        })
+        assert Counter(map(tuple, query(f'SELECT part_key, v FROM dates.{table}'))) == Counter({
+            (first, '1'): 2, (second, '2'): 1, (None, None): 1,
+        })
 
 
 def exercise(binary, endpoint, store, root, fixture, run, query, client, new_client,

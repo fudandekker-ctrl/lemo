@@ -17,7 +17,7 @@ Catalog/TM 是独立 C++23 进程 `cspark-metadata`。现有 frontend、master�
 
 标量边界为 BIGINT、INTEGER、BOOLEAN、VARCHAR、DATE、DECIMAL（精度不超过 38）；其他标量、嵌套类型、MERGE、一般条件覆盖、除新增顶层可空列之外的 Schema 演进、跨表/多语句业务事务不开放。PG 支持受限自动提交 INSERT SELECT、显式分区覆盖及下文限定范围内的 COW DELETE 和 COW UPDATE。全表覆盖通过元信息事务 API。旧自有格式的其他类型能力不因本路径开放而改变。
 
-受管 SQL 建表可用 `WITH (cspark_partition_by = '列名')` 声明一个 BIGINT identity 分区。分区写入开放追加，分区规格固定在创建时。分区表的文件交接、裁剪及限制见[单列 identity 分区设计](../../design/metadata.md#内表单列-identity-分区)。
+受管 SQL 建表可用 `WITH (cspark_partition_by = '列名')` 按一个 BIGINT、INTEGER、DATE、TEXT、BOOLEAN 或 DECIMAL 列的原值分区。这些类型都支持追加，分区规格固定在创建时。Master 规划模式支持这些类型的静态裁剪，TEXT 支持等值、常量 IN 和 IS NULL。分区表的文件交接、裁剪及限制见[单列 identity 分区设计](../../design/metadata.md#内表单列-identity-分区)。
 
 ## 构建与固定依赖
 
@@ -185,6 +185,8 @@ Catalog SQLite、操作回执和读取保护仍在本地 ROOT，标准 metadata 
 TM 的 HDFS 身份须能在 warehouse 前缀直接创建并读回 `.cspark-gc-namespace-*` 标记。首次封存带 inode 的文件时建立标记。保留本地 ROOT 的 `hdfs-gc-namespace` 及原 HDFS 标记，并将服务恢复到原 HDFS 命名空间。标记缺失或不匹配时，带绑定的 Seal、Commit 或回收会暂停，避免把另一命名空间的 inode 当成本地对象。
 
 Worker 配置同一 HDFS namespace 和所需写入身份，直接 CREATE 表的候选数据文件，也直接读取计划中的规范 `hdfs://` 文件。Master 无需数据路径可见性；TM 仅读取状态和 footer 并发布格式元信息。TM 的 `warehouse-cache` 只暂存原生库所需的 metadata/Avro，不为提交暂存完整 Parquet；缓存路径不会写入标准元信息。
+
+启用未分区内表的原生 HDFS 写入时，在 Master 设置 `CSPARK_HDFS_TABLE_WRITE=native`。Master 与 Worker 使用同版本，参与派发的 Worker 统一使用编入原生 HDFS writer 的构建，并设置同一 warehouse 的 `CSPARK_HDFS_RPC_ENDPOINT`。分区表沿用 Worker 侧的 `CSPARK_HDFS_TABLE_WRITE=native` 设置。
 
 Worker CREATE 不覆盖且不自动重发；成功关闭后才上报候选描述。响应未知的 Attempt 不提供可选描述，后续 Attempt 使用另一条路径，未知对象不会被认领或自动删除。TM 的封存事务按精确 URI 标记胜者与落选者，并将已关闭的落选对象登记到持久回收队列。封存后迟到的关闭确认也可入队。明确放弃的操作仍可用 reclaim；已提交操作不得放弃。WebHDFS 状态解析目前限制整数在 2^53−1 内，超出明确拒绝。
 
@@ -401,4 +403,4 @@ SQL 出错且提示 08007 时保留消息中的 operation，先查状态/等待�
 
 先用 `metadata-namespace ENDPOINT create local sales OPERATION` 建立受管 namespace，在 PG 中创建对应 schema，并在 Master 配置 `--managed-namespace business=local.sales`。随后以已授权的 PG 管理员执行 `CREATE TABLE business.orders (id bigint NOT NULL, amount numeric(38,6))`。无需为每张表追加 `--internal-table` 或运行 PG bind。未限定表名由 PG 的 search_path 确定目标 schema。受管名称使用简单的小写 ASCII 字母、数字及下划线。
 
-首版为单表、自动提交、可写 READ COMMITTED 和无分区 Iceberg v2，支持 bigint、integer、boolean、text、date、numeric(p,s) 以及列可空性。CTAS、IF NOT EXISTS、分区、默认值和其他约束不在首版范围内。远端建表结果未知时保留 08007 消息中的 operation，可用 `pg_catalog.cspark_ddl_status()` 查看恢复诊断。处理冲突后可由后台继续恢复原操作。详见[建表与来源发现设计](../../design/metadata.md#内表-sql-create-table-与受管来源发现)。
+受管 SQL 建表使用单表、自动提交、可写 READ COMMITTED 和 Iceberg v2，支持 bigint、integer、boolean、text、date、numeric(p,s) 以及列可空性。分区建表的类型和语法见[单列 identity 分区设计](../../design/metadata.md#内表单列-identity-分区)。CTAS、IF NOT EXISTS、默认值和其他约束尚未开放。远端建表结果未知时保留 08007 消息中的 operation，可用 `pg_catalog.cspark_ddl_status()` 查看恢复诊断。处理冲突后可由后台继续恢复原操作。详见[建表与来源发现设计](../../design/metadata.md#内表-sql-create-table-与受管来源发现)。

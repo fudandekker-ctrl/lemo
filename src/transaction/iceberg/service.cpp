@@ -198,7 +198,7 @@ ice::TableIdentifier table_identifier(const MetadataTable &t) {
     identifier(t.name);
     return {{{t.ns}}, t.name};
 }
-std::shared_ptr<ice::Type> ice_type(const DataType &t) {
+std::shared_ptr<ice::PrimitiveType> ice_type(const DataType &t) {
     switch (t.kind) {
     case TypeKind::BigInt:
         return ice::int64();
@@ -487,6 +487,10 @@ std::optional<int64_t> file_partition_value(const ice::DataFile &file) {
     const auto *key = values.size() == 1 ? std::get_if<int64_t>(&values.front().value()) : nullptr;
     return key ? std::optional<int64_t>(*key) : std::nullopt;
 }
+bool identity_partition_type(TypeKind kind) {
+    return kind == TypeKind::BigInt || kind == TypeKind::Integer || kind == TypeKind::Date ||
+        kind == TypeKind::Varchar || kind == TypeKind::Boolean || kind == TypeKind::Decimal;
+}
 bool rewrite_partition_matches(const ice::DataFile &file, const ice::PartitionSpec &spec,
     const std::optional<int64_t> &partition) {
     if (file.partition_spec_id != spec.spec_id()) return false;
@@ -512,9 +516,40 @@ uint32_t partition_source(const ice::PartitionSpec &spec, const Schema &schema) 
     const auto source = std::find_if(schema.begin(),schema.end(),[&](const auto &field) {
         return field.id == static_cast<uint32_t>(source_id);
     });
-    require(source_id > 0 && source != schema.end() && source->type.kind == TypeKind::BigInt,
-            "managed identity partition source must be BIGINT");
+    require(source_id > 0 && source != schema.end() && identity_partition_type(source->type.kind),
+            "unsupported managed identity partition source type");
     return source->id;
+}
+bool bigint_partition(uint32_t source, const Schema &schema) {
+    return std::any_of(schema.begin(), schema.end(), [&](const auto &field) {
+        return field.id == source && field.type.kind == TypeKind::BigInt;
+    });
+}
+std::pair<ice::int128_t, ice::int128_t> decimal_bounds(const ::parquet::Statistics &stats,
+                                                    const ::parquet::ColumnDescriptor &column) {
+    switch (column.physical_type()) {
+    case ::parquet::Type::INT32: {
+        const auto &values = static_cast<const ::parquet::Int32Statistics &>(stats);
+        return {values.min(), values.max()};
+    }
+    case ::parquet::Type::INT64: {
+        const auto &values = static_cast<const ::parquet::Int64Statistics &>(stats);
+        return {values.min(), values.max()};
+    }
+    case ::parquet::Type::FIXED_LEN_BYTE_ARRAY: {
+        const auto &values = static_cast<const ::parquet::FLBAStatistics &>(stats);
+        return {take(ice::Decimal::FromBigEndian(values.min().ptr, column.type_length())).value(),
+                take(ice::Decimal::FromBigEndian(values.max().ptr, column.type_length())).value()};
+    }
+    case ::parquet::Type::BYTE_ARRAY: {
+        const auto &values = static_cast<const ::parquet::ByteArrayStatistics &>(stats);
+        require(values.min().len <= 16 && values.max().len <= 16, "invalid DECIMAL partition bounds length");
+        return {take(ice::Decimal::FromBigEndian(values.min().ptr, values.min().len)).value(),
+                take(ice::Decimal::FromBigEndian(values.max().ptr, values.max().len)).value()};
+    }
+    default:
+        throw MetadataError(MetadataErrorCode::Validation, "invalid DECIMAL partition statistics type");
+    }
 }
 std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, const MetadataFile &f,
                                                 const Schema &schema, const ice::PartitionSpec &spec,
@@ -566,8 +601,6 @@ std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, const Meta
         require(node->field_id() == static_cast<int>(field.id) && node->name() == field.name &&
                     col->max_repetition_level() == 0,
                 "Parquet field ID/name mismatch");
-        auto expected = ice_type(field.type);
-        (void)expected;
         bool type = false;
         auto logical = node->logical_type();
         const auto plain_int = [&](int width) {
@@ -611,8 +644,22 @@ std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, const Meta
         require(type, "Parquet physical/logical type mismatch");
         int64_t nulls = 0, values = 0, size = 0;
         bool known = true;
-        bool complete_bounds = field.type.kind == TypeKind::BigInt;
-        std::optional<int64_t> lower, upper;
+        const bool date_partition = partition_id == field.id && field.type.kind == TypeKind::Date;
+        const bool int32_partition = partition_id == field.id && field.type.kind == TypeKind::Integer;
+        const bool text_partition = partition_id == field.id && field.type.kind == TypeKind::Varchar;
+        std::optional<std::string> text_value;
+        const bool boolean_partition = partition_id == field.id && field.type.kind == TypeKind::Boolean;
+        const bool decimal_partition = partition_id == field.id && field.type.kind == TypeKind::Decimal;
+        bool complete_bounds = field.type.kind == TypeKind::BigInt || date_partition || int32_partition ||
+            boolean_partition || decimal_partition;
+        const auto literal = [&](ice::int128_t value) {
+            if (date_partition) return ice::Literal::Date(static_cast<int32_t>(value));
+            if (int32_partition) return ice::Literal::Int(static_cast<int32_t>(value));
+            if (boolean_partition) return ice::Literal::Boolean(value != 0);
+            if (decimal_partition) return ice::Literal::Decimal(value, field.type.precision, field.type.scale);
+            return ice::Literal::Long(static_cast<int64_t>(value));
+        };
+        std::optional<ice::int128_t> lower, upper;
         for (int g = 0; g < md->num_row_groups(); ++g) {
             auto row_group = md->RowGroup(g);
             auto chunk = row_group->ColumnChunk(i);
@@ -629,32 +676,70 @@ std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, const Meta
                 else
                     nulls += stats->null_count();
             }
-            if (!complete_bounds || row_group->num_rows() == 0)
+            if (row_group->num_rows() == 0 ||
+                (stats && stats->HasNullCount() && stats->null_count() == row_group->num_rows()))
                 continue;
-            if (stats && stats->HasNullCount() && stats->null_count() == row_group->num_rows())
+            if (text_partition) {
+                require(stats && stats->HasMinMax() && stats->is_min_value_exact().value_or(false) &&
+                        stats->is_max_value_exact().value_or(false),
+                        "TEXT partition file lacks exact Parquet bounds");
+                const auto &bounds = static_cast<const ::parquet::ByteArrayStatistics &>(*stats);
+                const auto bytes = [](const ::parquet::ByteArray &v) {
+                    return v.len ? std::string_view(reinterpret_cast<const char *>(v.ptr), v.len) : std::string_view{};
+                };
+                const auto minimum = bytes(bounds.min());
+                require(minimum == bytes(bounds.max()) && (!text_value || *text_value == minimum),
+                        "partition file must contain one TEXT identity value");
+                if (!text_value) text_value.emplace(minimum);
+                continue;
+            }
+            if (!complete_bounds)
                 continue;
             if (!stats || !stats->HasMinMax()) {
                 complete_bounds = false;
                 continue;
             }
-            const auto &integer = static_cast<const ::parquet::Int64Statistics &>(*stats);
-            if (integer.min() > integer.max()) {
+            ice::int128_t min_value, max_value;
+            if (decimal_partition) {
+                std::tie(min_value, max_value) = decimal_bounds(*stats, *col);
+                require(ice::Decimal(min_value).FitsInPrecision(field.type.precision) &&
+                        ice::Decimal(max_value).FitsInPrecision(field.type.precision),
+                        "DECIMAL partition bounds exceed declared precision");
+            } else if (boolean_partition) {
+                const auto &boolean = static_cast<const ::parquet::BoolStatistics &>(*stats);
+                min_value = boolean.min();
+                max_value = boolean.max();
+            } else if (date_partition || int32_partition) {
+                const auto &integer = static_cast<const ::parquet::Int32Statistics &>(*stats);
+                min_value = integer.min();
+                max_value = integer.max();
+            } else {
+                const auto &integer = static_cast<const ::parquet::Int64Statistics &>(*stats);
+                min_value = integer.min();
+                max_value = integer.max();
+            }
+            if (min_value > max_value) {
                 complete_bounds = false;
                 continue;
             }
-            lower = lower ? std::min(*lower, integer.min()) : integer.min();
-            upper = upper ? std::max(*upper, integer.max()) : integer.max();
+            lower = lower ? std::min(*lower, min_value) : min_value;
+            upper = upper ? std::max(*upper, max_value) : max_value;
         }
         require(field.nullable || (known && nulls == 0),
                 "required target contains NULL or lacks null evidence");
         if (partition_id && field.id == partition_id) {
             require(known, "partition file lacks NULL evidence");
             if (nulls == md->num_rows()) {
-                file->partition.AddValue(ice::Literal::Null(ice::int64()));
+                file->partition.AddValue(ice::Literal::Null(ice_type(field.type)));
+            } else if (text_partition) {
+                require(nulls == 0 && text_value.has_value(), "partition file must contain one TEXT identity value");
+                file->partition.AddValue(ice::Literal::String(std::move(*text_value)));
             } else {
                 require(nulls == 0 && complete_bounds && lower && upper && *lower == *upper,
-                        "partition file must contain one BIGINT identity value");
-                file->partition.AddValue(ice::Literal::Long(*lower));
+                        "partition file must contain one identity value");
+                require(!date_partition || (*lower > -INT32_MAX && *upper < INT32_MAX),
+                        "DATE partition requires a finite date");
+                file->partition.AddValue(literal(*lower));
             }
         }
         file->value_counts[field.id] = values;
@@ -662,8 +747,8 @@ std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, const Meta
         if (known)
             file->null_value_counts[field.id] = nulls;
         if (complete_bounds && lower && upper) {
-            file->lower_bounds[field.id] = take(ice::Literal::Long(*lower).Serialize());
-            file->upper_bounds[field.id] = take(ice::Literal::Long(*upper).Serialize());
+            file->lower_bounds[field.id] = take(literal(*lower).Serialize());
+            file->upper_bounds[field.id] = take(literal(*upper).Serialize());
         }
     }
     return file;
@@ -1026,8 +1111,9 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 *spec == *current_spec,
                 "target partition specification changed");
         const auto source = partition_source(*spec,w.schema);
+        const bool bigint_identity = source && bigint_partition(source, w.schema);
         if (!w.rewrite_files.empty())
-            require((source || !w.rewrite_partition) && base->metadata()->current_snapshot_id > 0,
+            require((bigint_identity || (!source && !w.rewrite_partition)) && base->metadata()->current_snapshot_id > 0,
                 "file rewrite requires a current snapshot and a partition value matching the table layout");
         if (w.cow_delete) {
             require(!source && !w.overwrite && !w.is_partition_overwrite(), "COW DELETE requires an unpartitioned table");
@@ -1038,7 +1124,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                     "COW DELETE requires a base snapshot with the current schema");
             }
         }
-        if (w.is_partition_overwrite()) require(w.overwrite && source, "partition overwrite requires BIGINT identity and overwrite intent");
+        if (w.is_partition_overwrite()) require(w.overwrite && bigint_identity, "partition overwrite requires BIGINT identity and overwrite intent");
         else require(!source || !w.overwrite,"partitioned writes require append");
         return {base->metadata()->location,std::move(spec),std::move(base),std::move(current)};
     }
@@ -1505,6 +1591,11 @@ struct Service::Impl : wire::Metadata::CallbackService {
             else
                 require(file.bytes == 0 && file.rows == 0 && file.sha256.empty(),
                         "dispatch registration cannot confirm a file");
+            if (call.attempt_closed && warehouse->remote()) {
+                take(s->close_single_file_attempt(ctx, {file.path, static_cast<int64_t>(file.bytes), file.sha256},
+                                                  call.worker));
+                return response;
+            }
             take(s->record_attempt(ctx,file.path,call.worker,
                                   call.attempt_closed ? static_cast<int64_t>(file.bytes) : -1,file.sha256,call.previous_worker));
             return response;
@@ -1991,8 +2082,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
         auto field = std::find_if(schema.begin(),schema.end(),[&](const auto &column) {
             return column.id == source;
         });
-        require(field != schema.end() && field->type.kind == TypeKind::BigInt,
-                "identity partition source must be a BIGINT field");
+        require(field != schema.end() && identity_partition_type(field->type.kind),
+                "unsupported identity partition source type");
         return take(ice::PartitionSpec::Make(*ice_schema(schema),ice::PartitionSpec::kInitialSpecId,
             {ice::PartitionField(static_cast<int32_t>(source),ice::PartitionSpec::kLegacyPartitionDataIdStart,
                                  field->name,ice::Transform::Identity())},false));
@@ -2472,6 +2563,12 @@ struct Service::Impl : wire::Metadata::CallbackService {
             auto base = describe(t,*head,"",s,table);
             const auto spec = take(table->spec());
             const auto source = partition_source(*spec,base.schema);
+            if (source && !bigint_partition(source, base.schema)) {
+                if (!target || request->has_partition())
+                    throw MetadataError(MetadataErrorCode::Unsupported, "file rewrite requires BIGINT identity or an unpartitioned table");
+                *response->mutable_base() = protobuf::to_wire(base);
+                return;
+            }
             require(!request->has_partition() || source, "explicit rewrite partition requires a partitioned table");
             *response->mutable_base() = protobuf::to_wire(base);
             if (request->has_partition()) response->set_partition(request->partition());
@@ -2802,7 +2899,9 @@ struct Service::Impl : wire::Metadata::CallbackService {
                     request->file_id()>16384 && request->file_id()<=9007199254740991ULL,
                     "invalid managed upload inode binding");
             const auto &root=request->root();
-            require(warehouse->remote() && root.ends_with("-file-0.parquet"),"invalid partition Attempt root");
+            require(warehouse->remote() && root.ends_with(".parquet") &&
+                    (root.ends_with("-file-0.parquet") || request->path() == root),
+                    "invalid upload Attempt root or file");
             warehouse->check(root);
             warehouse->check(request->path());
             const auto inode=std::to_string(request->file_id());
@@ -2817,7 +2916,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                                                            inode)))return;
                 break;
             }
-            throw MetadataError(MetadataErrorCode::NotFound,"partition upload has no registered intent");
+            throw MetadataError(MetadataErrorCode::NotFound,"upload has no registered intent");
         });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *RegisterAttemptUploads(grpc::CallbackServerContext *context,
@@ -2828,18 +2927,22 @@ struct Service::Impl : wire::Metadata::CallbackService {
                     request->worker().size()<=1024 && request->worker().find('\0')==std::string::npos,
                     "invalid managed upload inventory");
             const auto &root_uri=request->root();
-            require(warehouse->remote() && root_uri.ends_with("-file-0.parquet"),"invalid partition Attempt root");
+            const bool partitioned = root_uri.ends_with("-file-0.parquet");
+            require(warehouse->remote() && root_uri.ends_with(".parquet") &&
+                    (partitioned || request->files_size() == 1), "invalid upload Attempt root or inventory");
             warehouse->check(root_uri);
-            const auto prefix=root_uri.substr(0,root_uri.size()-std::string_view("0.parquet").size());
+            const auto prefix = partitioned ?
+                root_uri.substr(0, root_uri.size() - std::string_view("0.parquet").size()) : std::string{};
             const auto &first=request->files(0);
             std::vector<SqliteStore::Object> files;
             for(int index=0;index<request->files_size();++index) {
                 const auto &file=request->files(index);
-                require(file.path()==prefix+std::to_string(index)+".parquet" &&
+                const auto expected_path = partitioned ? prefix + std::to_string(index) + ".parquet" : root_uri;
+                require(file.path() == expected_path &&
                         file.query()==first.query() && file.stage()==first.stage() && file.task()==first.task() &&
                         file.attempt()==first.attempt() && file.bytes()>0 && file.bytes()<=INT64_MAX &&
                         file.sha256().size()==64 && file.sha256().find_first_not_of("0123456789abcdef")==std::string::npos,
-                        "invalid registered partition file");
+                        "invalid registered upload file");
                 files.push_back({file.path(),static_cast<int64_t>(file.bytes()),file.sha256()});
             }
             std::shared_lock guard(catalog_changes);
@@ -2850,7 +2953,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 if(take(owner.reserve_partition_uploads(root_uri,request->worker(),files)))return;
                 break;
             }
-            throw MetadataError(MetadataErrorCode::NotFound,"partition Attempt has no dispatch registration");
+            throw MetadataError(MetadataErrorCode::NotFound,"upload Attempt has no dispatch registration");
         });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *RecordWriteAttempt(grpc::CallbackServerContext *context,

@@ -58,9 +58,10 @@ p::OutputRef append_window_frame_guard(p::OutputRef data,const d::vector<d::Colu
         guard.GetChildrenMutable().clear();guard.FilterMutable().reset();guard.ArgOrdersMutable().clear();
         guard.IgnoreNullsMutable()=false;guard.DistinctMutable()=false;
         guard.WindowExcludeMutable()=d::WindowExcludeMode::NO_OTHER;
-        d::ColumnBindingReplacer replace;
-        for(size_t i=0;i<original.size();++i)replace.replacement_bindings.emplace_back(original[i],bindings[i]);
-        window->expressions.push_back(std::move(copy));replace.VisitOperatorBindings(*window);
+        d::column_binding_map_t<d::ColumnBinding> replacements;
+        for(size_t i=0;i<original.size();++i)replacements.emplace(original[i],bindings[i]);
+        window->expressions.push_back(std::move(copy));
+        remap_expression_bindings_once(*window,replacements);
         window->expressions[0]->Cast<d::BoundWindowExpression>().PartitionsMutable().push_back(
             d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,bindings[row]));
         window->children.push_back(std::move(body.root));window->ResolveOperatorTypes();body.root=std::move(window);
@@ -436,10 +437,10 @@ std::optional<p::OutputRef> build_global_bounded_window(d::LogicalOperator &op,
         auto binder=d::Binder::CreateBinder(*connection->context);
         auto window=d::make_uniq<d::LogicalWindow>(rewrite_table_index(*body.root));
         const auto bindings=body.root->GetColumnBindings(),original=op.children[0]->GetColumnBindings();
-        d::ColumnBindingReplacer replace;
-        for(size_t i=0;i<m;++i)replace.replacement_bindings.emplace_back(original[i],bindings[i]);
+        d::column_binding_map_t<d::ColumnBinding> replacements;
+        for(size_t i=0;i<m;++i)replacements.emplace(original[i],bindings[i]);
         for(const auto &expression:op.expressions)window->expressions.push_back(expression->Copy());
-        replace.VisitOperatorBindings(*window);
+        remap_expression_bindings_once(*window,replacements);
         for(auto &expression:window->expressions) {
             auto &w=expression->Cast<d::BoundWindowExpression>();
             w.PartitionsMutable().push_back(d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,bindings[m+1]));
@@ -596,9 +597,9 @@ std::optional<p::OutputRef> build_global_cumulative_window(d::LogicalOperator &o
             const auto index=rewrite_table_index(*body.root);
             auto node=d::make_uniq<d::LogicalAggregate>(index,d::TableIndex(index.index+1),d::vector<d::unique_ptr<d::Expression>>{});
             for(const auto &call:eligibility.expressions)node->expressions.push_back(call->Copy());
-            d::ColumnBindingReplacer replace;
-            for(size_t i=0;i<m;++i)replace.replacement_bindings.emplace_back(original[i],bindings[i]);
-            replace.VisitOperatorBindings(*node);
+            d::column_binding_map_t<d::ColumnBinding> replacements;
+            for(size_t i=0;i<m;++i)replacements.emplace(original[i],bindings[i]);
+            remap_expression_bindings_once(*node,replacements);
             if(coordinates)node->groups.push_back(d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,bindings[m]));
             node->groups.push_back(d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,bindings[m+1]));
             node->children.push_back(std::move(body.root));node->ResolveOperatorTypes();body.root=std::move(node);

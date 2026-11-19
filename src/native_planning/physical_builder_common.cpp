@@ -1,4 +1,5 @@
 #include "physical_builder.hpp"
+#include "cspark/native_planning/fragment.hpp"
 #include "cspark/native_planning/state.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
@@ -25,16 +26,41 @@ namespace p = physical;
 void require(bool condition, const std::string &message) {
     if (!condition) throw p::InvalidPhysicalPlan(message);
 }
+void bind_region_inputs(NativeRegionInfo &info, const p::NodeDescription &description,
+        d::LogicalOperator &root) {
+    for (const auto &input : info.inputs) {
+        d::LogicalOperator *proxy = nullptr;
+        std::function<void(d::LogicalOperator &)> find_proxy = [&](d::LogicalOperator &op) {
+            if (op.type == d::LogicalOperatorType::LOGICAL_GET) {
+                const auto sources = native_fragment_sources(op);
+                if (sources.size() == 1 && sources.front().port == input.proxy.port) {
+                    require(!proxy, "Range proxy occurs more than once");
+                    proxy = &op;
+                }
+            }
+            for (auto &child : op.children) find_proxy(*child);
+        };
+        find_proxy(root);
+        require(proxy, "Range region has no declared input proxy");
+
+        const auto bindings = proxy->GetColumnBindings();
+        const auto &columns = description.inputs.at(input.port).columns;
+        require(bindings.size() == columns.size(), "Range input proxy width differs");
+        for (size_t i = 0; i < columns.size(); ++i) {
+            const auto ordinal = static_cast<uint32_t>(i);
+            info.bindings.push_back({info.ref, {input.producer, ordinal, columns[i].value},
+                bindings[i], NativeBindingDirection::Input, input.port, ordinal});
+        }
+    }
+}
 [[noreturn]] void unavailable(const std::string &message) {
     throw p::PhysicalCapabilityUnavailable("native physical session: " + message);
 }
-void remap_join_bindings_once(d::LogicalOperator &op,
+void remap_expression_bindings_once(d::LogicalOperator &op,
         const d::column_binding_map_t<d::ColumnBinding> &bindings) {
-    require(op.type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
-        op.type==d::LogicalOperatorType::LOGICAL_ANY_JOIN,"input remapping requires an ordinary Join");
     struct Replacer final : d::LogicalOperatorVisitor {
         explicit Replacer(const d::column_binding_map_t<d::ColumnBinding> &bindings) : bindings_(bindings) {}
-        void apply(d::LogicalOperator &join) { VisitOperatorExpressions(join); }
+        void apply(d::LogicalOperator &op) { VisitOperatorExpressions(op); }
     private:
         d::unique_ptr<d::Expression> VisitReplace(d::BoundColumnRefExpression &expression,
                 d::unique_ptr<d::Expression> *) override {

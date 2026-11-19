@@ -221,7 +221,7 @@ Task 内的原生区域沿 DuckDB 图连接，不在局部算子之间增加文�
 
 `worker_shuffle_contract` 补充真实文件系统删除错误、并发CloseQuery及活动transport读者跨查询关闭完成下载；`worker_node` 保留元信息读者、独立结果持有和暂存所有权的组件反例。上述受控同机验证补齐原跨层故障交错证据缺口；不承诺任意文件系统/网络下的固定清理时延，也不代替下项资源链的整体活性证明。固定上游读锁/删除约束及差异见[源码依据](#worker-内部职责与依赖边界)，上游套件未运行。
 
-各预算的获取/等待及退出边界见下节；已核对源码与证据范围见[模块参考](../reference/modules.md#模块生命周期补充核对)。
+各预算的获取/等待及退出边界见下节；相关源码见[查询执行源码导航](../reference/modules.md#查询执行源码导航)。
 
 原生执行器保留错误原文和失败阶段，通过 `QueryResult`/`QueryResultStream::GetErrorType` 或 `ErrorData` 取得内核类型；普通 C++ 适配错误及内核未知类型保持未设置，主动取消仍抛 `Cancelled`。类型数值映射对照固定 DuckDB v2.0.0 的 `common/exception.hpp`、`duckdb.h` 和 `main/capi/v1/helper-c.cpp::ErrorTypeToC`；采用其既有映射，不链接私有 C API helper。异常解码、流式错误和连接释放依据 `common/error_data.cpp`、`main/query_result_stream.cpp`，并阅读 `test/api/test_pending_query.cpp` 的绑定/流式执行错误及连接复用断言；未运行上游测试。本项目 [native_plan_test](../../tests/executor/native_plan_test.cpp) 覆盖 Prepare/Pending/Fetch 类型、原文、无类型适配异常、取消优先及出错后连接复用；Worker、TaskStatus RPC 与 master 的 Attempt 历史和终止事件使用下面的同一失败对象；日志不再单独保存 DuckDB 字段。
 

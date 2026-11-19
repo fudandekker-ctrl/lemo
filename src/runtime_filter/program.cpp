@@ -54,7 +54,7 @@ public:
                 domain->key_column = binding.key_column;
                 domain->target_port = binding.target_port;
             } else domain.reset();
-            result.push_back({binding.producer_stage,std::move(domain),*binding.partition_files});
+            result.push_back({binding.producer_stage,std::move(domain),*binding.partition_files,binding.exchange});
         }
         return result;
     }

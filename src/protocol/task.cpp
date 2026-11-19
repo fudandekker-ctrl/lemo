@@ -973,8 +973,9 @@ static uint32_t ordinary_task_protocol(const TaskSpec &spec) {
     throw std::invalid_argument("native task fragment required");
 }
 uint32_t required_task_protocol(const TaskSpec &spec) {
+    if (spec.table_output && !spec.table_output->upload_registry.empty())
+        return spec.table_output->identity_partition_source ? 79 : 81;
     if (spec.table_output && spec.table_output->count_matched_rows) return 80;
-    if(spec.table_output && !spec.table_output->upload_registry.empty())return 79;
     if(spec.table_output && spec.table_output->identity_partition_source)return 78;
     if(std::any_of(spec.inputs.begin(),spec.inputs.end(),[](const auto &input){return !input.parquet_read_schema.empty();}))return 77;
     if(spec.table_output && !spec.table_output->destination.empty())return 76;
@@ -995,6 +996,14 @@ void result_task_prefix(std::ostream &out,uint32_t port) {
 std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation,
     const std::function<void(std::ostringstream &,const std::string &)> &computation = {}) {
     check_spec(spec);
+    if(spec.table_output && !spec.table_output->upload_registry.empty()) {
+        auto ordinary=spec;ordinary.table_output->upload_registry.clear();
+        std::ostringstream wrapped;
+        wrapped << "CSPARK_TASK " << required_task_protocol(spec) << "\nupload_registry "
+                << std::quoted(spec.table_output->upload_registry) << "\nordinary_task\n"
+                << encode_task_spec_impl(ordinary, include_computation, computation);
+        return wrapped.str();
+    }
     if (spec.table_output && spec.table_output->count_matched_rows) {
         auto ordinary = spec;
         ordinary.table_output->count_matched_rows = false;
@@ -1008,13 +1017,6 @@ std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation
             [&](const auto &field) { return field.name == marker.name; })) marker.name += "_";
         ordinary.table_output->schema.push_back(std::move(marker));
         return "CSPARK_TASK 80\nordinary_task\n" + encode_task_spec_impl(ordinary,include_computation,computation);
-    }
-    if(spec.table_output && !spec.table_output->upload_registry.empty()) {
-        auto ordinary=spec;ordinary.table_output->upload_registry.clear();
-        std::ostringstream wrapped;
-        wrapped<<"CSPARK_TASK 79\nupload_registry "<<std::quoted(spec.table_output->upload_registry)<<"\nordinary_task\n"
-               <<encode_task_spec_impl(ordinary,include_computation,computation);
-        return wrapped.str();
     }
     if(spec.table_output && spec.table_output->identity_partition_source) {
         auto ordinary=spec;
@@ -1098,20 +1100,30 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
     field(in, "CSPARK_TASK"); const auto wire_version = number(in, current_task_protocol);
     if (wire_version==80) {
         field(in,"ordinary_task"); in >> std::ws;
-        auto spec=decode_task_spec_impl(std::string(std::istreambuf_iterator<char>(in),{}),std::move(base));
+        const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
+        std::istringstream header(ordinary);
+        field(header, "CSPARK_TASK");
+        (void)number(header, 77);
+        auto spec=decode_task_spec_impl(ordinary,std::move(base));
         require(spec.table_output && !spec.table_output->schema.empty(), "missing UPDATE output contract");
         spec.table_output->schema.pop_back();
         spec.table_output->count_matched_rows=true;
         check_spec(spec);
         return spec;
     }
-    if(wire_version==79) {
+    if (wire_version == 79 || wire_version == 81) {
         field(in,"upload_registry");auto registry=quoted(in);
         field(in,"ordinary_task");in>>std::ws;
         const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
-        std::istringstream header(ordinary);field(header,"CSPARK_TASK");require(number(header,78)==78,"upload registry requires partitioned Task");
+        std::istringstream header(ordinary);
+        field(header, "CSPARK_TASK");
+        const auto nested = number(header, 80);
+        require(wire_version == 79 ? nested == 78 : (nested == 76 || nested == 77 || nested == 80),
+                "upload registry wrapped an incompatible Task");
         auto result=decode_task_spec_impl(ordinary,std::move(base));
-        require(result.table_output && !registry.empty(),"missing upload registry");
+        require(result.table_output && result.table_output->upload_registry.empty() && !registry.empty() &&
+                bool(result.table_output->identity_partition_source) == (wire_version == 79),
+                "invalid upload registry Task layout");
         result.table_output->upload_registry=std::move(registry);
         check_spec(result);return result;
     }
@@ -1300,6 +1312,15 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
 
 } // namespace
 TaskTextParts task_text_parts(const TaskSpec &spec) {
+    if(spec.table_output && !spec.table_output->upload_registry.empty()) {
+        check_spec(spec);
+        auto ordinary=spec;ordinary.table_output->upload_registry.clear();
+        auto parts=task_text_parts(ordinary);
+        std::ostringstream prefix;
+        prefix << "CSPARK_TASK " << required_task_protocol(spec) << "\nupload_registry "
+               << std::quoted(spec.table_output->upload_registry) << "\nordinary_task\n" << parts.prefix;
+        parts.prefix=prefix.str();return parts;
+    }
     if (spec.table_output && spec.table_output->count_matched_rows) {
         auto ordinary = spec;
         ordinary.table_output->count_matched_rows = false;
@@ -1313,14 +1334,6 @@ TaskTextParts task_text_parts(const TaskSpec &spec) {
         auto parts = task_text_parts(ordinary);
         parts.prefix = "CSPARK_TASK 80\nordinary_task\n" + parts.prefix;
         return parts;
-    }
-    if(spec.table_output && !spec.table_output->upload_registry.empty()) {
-        check_spec(spec);
-        auto ordinary=spec;ordinary.table_output->upload_registry.clear();
-        auto parts=task_text_parts(ordinary);
-        std::ostringstream prefix;
-        prefix<<"CSPARK_TASK 79\nupload_registry "<<std::quoted(spec.table_output->upload_registry)<<"\nordinary_task\n"<<parts.prefix;
-        parts.prefix=prefix.str();return parts;
     }
     if(spec.table_output && spec.table_output->identity_partition_source) {
         check_spec(spec);

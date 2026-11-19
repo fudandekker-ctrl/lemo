@@ -107,7 +107,9 @@ template<class Writer> static void write_plan(Writer &out, const ExecutionPlan &
             return std::any_of(task.inputs.begin(),task.inputs.end(),[](const auto &input) { return bool(input.shuffle); });
         });
     });
-    out << "CSPARK_EXECUTION_PLAN " << (counted?24:shared?23:registered?22:partitioned?21:mapped?20:direct?19:18) << "\nquery " << wire_quoted(query_id)
+    const auto version = counted ? 24 : shared ? 23 : registered ? 22 : partitioned ? 21 :
+        mapped ? 20 : direct ? 19 : 18;
+    out << "CSPARK_EXECUTION_PLAN " << version << "\nquery " << wire_quoted(query_id)
         << "\npartitions " << plan.partition_count << ' ' << name(plan.partition_rule, rules)
         << "\nresult " << plan.result_stage
         << "\nstrategy " << wire_quoted(plan.strategy_reason) << "\nsnapshots " << plan.snapshots.size() << '\n';
@@ -138,7 +140,14 @@ template<class Writer> static void write_plan(Writer &out, const ExecutionPlan &
             }
         }
         out << "table_output " << bool(s.table_output) << '\n';
-        if (s.table_output) { out << "table_port " << s.table_output->port << '\n'; schema(out,s.table_output->schema); if(shared || direct || mapped)out << "table_destination " << wire_quoted(s.table_output->destination) << '\n'; if(shared || partitioned)out<<"partition_source "<<s.table_output->identity_partition_source<<'\n'; if(shared || registered)out<<"upload_registry "<<wire_quoted(s.table_output->upload_registry)<<'\n'; if(counted)out<<"count_matched_rows "<<s.table_output->count_matched_rows<<'\n'; }
+        if (s.table_output) {
+            out << "table_port " << s.table_output->port << '\n';
+            schema(out, s.table_output->schema);
+            if (version >= 19) out << "table_destination " << wire_quoted(s.table_output->destination) << '\n';
+            if (version >= 21) out << "partition_source " << s.table_output->identity_partition_source << '\n';
+            if (version >= 22) out << "upload_registry " << wire_quoted(s.table_output->upload_registry) << '\n';
+            if (version >= 24) out << "count_matched_rows " << s.table_output->count_matched_rows << '\n';
+        }
         {
             out << "native_plan "; write_checked_fragment(out, *s.native_fragment,definition?definition->task_base(s.id,0)->computation().get():nullptr); out << '\n';
             {
@@ -172,12 +181,12 @@ template<class Writer> static void write_plan(Writer &out, const ExecutionPlan &
                 else throw std::invalid_argument("input requires a Worker-readable storage URI");
                 out << " range " << i.range.has_value();
                 if (i.range) out << ' ' << i.range->begin << ' ' << i.range->end;
-                if (shared) {
+                if (version >= 23) {
                     out << " shared_shuffle " << bool(i.shuffle);
                     if (i.shuffle) out << ' ' << i.shuffle->map_begin << ' ' << i.shuffle->map_end << ' ' << i.shuffle->bucket_end;
                 }
                 out << '\n';
-                if(mapped || shared)schema(out,i.parquet_read_schema);
+                if (version >= 20) schema(out, i.parquet_read_schema);
             }
             {
                 out << "input_ports " << t.input_ports.size() << '\n';

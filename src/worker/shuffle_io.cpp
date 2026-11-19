@@ -32,13 +32,14 @@ MaterializedShuffleMode parse_materialized_shuffle_mode(const std::string &value
 }
 std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec &spec,
     const ResultManifest &manifest, const CancellationContext &check_cancelled,
-    MaterializedShuffleMode mode, ShuffleMaterializationMetrics *metrics, const std::vector<std::string> &written_hashes, const LogContext &log_context,
+    MaterializedShuffleMode mode,
+    const std::vector<std::string> &written_hashes,
     const std::vector<MaterializedShuffleBlock> &written_blocks) {
-    if (metrics) *metrics = {};
+    // Preserve publication error precedence for a malformed manifest.
+    validate_result_layout(spec, manifest);
     check_cancelled();
     if (mode != MaterializedShuffleMode::Direct && mode != MaterializedShuffleMode::Consolidated)
         throw std::invalid_argument("invalid Shuffle storage mode");
-    validate_result_layout(spec, manifest);
     if(!written_blocks.empty()) {
         if(written_blocks.size()!=manifest.outputs.size() || written_hashes.size()!=written_blocks.size())
             throw std::runtime_error("incomplete direct Shuffle receipts");

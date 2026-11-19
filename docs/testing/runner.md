@@ -101,7 +101,7 @@ UT/IT/E2E 的目标责任及现有入口映射见[测试架构](README.md#测试
 
 原生依赖使用 DuckDB v2.0.0 源归档（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`），以及 httpfs `77392a72077a85897db2519fae11e2c0da972b8a` 归档（SHA256 `59ba72ff83edabde5a2d05d9731ac01623d13fe95d3e809c84428a711fb42a16`）。准备入口应用 `patches/duckdb`、`patches/httpfs`，构建带静态 httpfs 的 DuckDB。首次准备需要 C++ 编译器、Ninja、OpenSSL 开发文件和较长编译时间；`--build-jobs` 控制并发，仍使用 Release 构建该内核依赖。
 
-DuckDB 先应用请求取消补丁，再应用 [异步写入顺序补丁](../../patches/duckdb/0003-async-write-submission-order.patch)。顺序补丁让受管写入按照取出顺序进入底层队列，避免顺序写入的 Shuffle 输出在同一批次内等待排在后面的数据。httpfs 仍应用原有请求取消补丁。
+DuckDB 先应用请求取消补丁，再应用 [异步写入顺序补丁](../../patches/duckdb/0003-async-write-submission-order.patch)。顺序补丁让受管写入按照取出顺序进入底层队列，避免顺序写入的 Shuffle 输出在同一批次内等待排在后面的数据。受管表 TEXT 分区的精确 Parquet 统计使用[按列统计补丁](../../patches/duckdb/0004-exact-string-partition-statistics.patch)。该内部选项复用 DuckDB 原有字符串统计和 Parquet footer，配置在未序列化的原生表写入回调。httpfs 仍应用原有请求取消补丁。
 
 内置远端准备沿用该入口，在自己的增量构建目录准备带补丁的 DuckDB；站点旧依赖目录只读用于 PG 与下载归档，不把其中旧官方 DuckDB 当作当前内核。构建容器允许访问固定源码下载地址，所有下载仍核对摘要；不会写入站点依赖目录。
 
@@ -138,7 +138,7 @@ resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `-
 | 入口 | case / 源码 | 唯一场景责任 |
 |---|---|---|
 | `pg_native_query` | `native-query` / `pg_native_query_core.py` | 基础查询、编译/Explain/Analyze/CLI 一致性、单源扫描/聚合、缓存与关系/函数 ACL |
-| `pg_native_query_ordering` | `native-query-ordering` / `pg_native_query_ordering.py` | 排序/Top-N/LIMIT/OFFSET、NULL/空域、聚合/Join 排序消费者、CLI Explain、参数与负值错误 |
+| `pg_native_query_ordering` | `native-query-ordering` / `pg_native_query_ordering.py` | 排序/Top-N/LIMIT/OFFSET、NULL/空域、聚合/Join 排序消费者、CLI Explain、参数与负值错误。共享 CTE 对照原始行后备拒绝、局部候选、Range、真实单分区及归约输入 |
 | `pg_native_query_protocol` | `native-query-protocol` / `pg_native_query_protocol.py` | 原生查询 Portal 分批/回滚、真实 Join 已派发后取消、错误码和后续会话可用性 |
 | `pg_native_query_scalars` | `native-query-scalars` / `pg_native_query_scalars.py` | 公共标量计算、NULL/三值逻辑、整数除法、表达式参数重绑定及溢出后恢复 |
 | `pg_native_query_parameters` | `native-query-parameters` / `pg_native_query_parameters.py` | 混合标量表达式的 generic/custom 参数、非法输入、文本/二进制/NULL 绑定、Describe/Portal |
@@ -149,7 +149,7 @@ resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `-
 | `pg_native_query_scopes` | `native-query-scopes` / `pg_native_query_scopes.py` | 派生作用域、DISTINCT/UNION 行袋与局部排序、共享 CTE、投影裁剪、需求错误和缓存撤权 |
 | `pg_native_query_set_operations` | `native-query-set-operations` / `pg_native_query_set_operations.py` | INTERSECT/EXCEPT DISTINCT/ALL、完整元组/重复次数、NULL/空域、嵌套消费者、排序与参数重绑定 |
 | `pg_native_query_windows` | `native-query-windows` / `pg_native_query_windows.py` | 排名/聚合窗、ROWS/GROUPS/帧排除、动态边界、过滤/排序消费者、参数/关系 ACL |
-| `pg_native_query_window_values` | `native-query-window-values` / `pg_native_query_window_values.py` | LAG/LEAD/FIRST/LAST/NTH/NTILE、FILTER/统计窗口、默认/动态控制、消费者、参数、Describe/Portal/函数 ACL。动态 NTILE 对照多分区原始行后备拒绝、Range 和真实单分区结果 |
+| `pg_native_query_window_values` | `native-query-window-values` / `pg_native_query_window_values.py` | LAG/LEAD/FIRST/LAST/NTH/NTILE、FILTER/统计窗口、默认/动态控制、消费者、参数、Describe/Portal/函数 ACL。动态 NTILE 对照多分区原始行后备拒绝、Range、真实单分区和已归约 CTE 输入，并核验窗口位于物化 CTE 内和读取外部共享 CTE 的两条路径 |
 | `pg_native_query_range` | `native-query-range` / `pg_native_query_range.py` | 数值与日历 RANGE、无约束 NUMERIC cast、负 offset/空需求、精度/interval 参数重绑定、Describe/Portal/ACL |
 | `pg_native_query_aggregates` | `native-query-aggregates` / `pg_native_query_aggregates.py` | DISTINCT/FILTER/统计聚合描述、NULL/空输入、消费者、参数和原函数 ACL |
 | `pg_native_query_grouping_sets` | `native-query-grouping-sets` / `pg_native_query_grouping_sets.py` | GROUPING SETS/ROLLUP/CUBE、重复集合/NULL provenance、GROUPING 类型、参数/Portal/ACL |
@@ -418,6 +418,8 @@ nightly / 单轮 / trace / 准备均由 `nightly_resources.py` 动态申请远�
 nightly 的显式准备在远端构建容器内先生成 `build-dependencies.json`，随后才启动 Scala 和 C++ 构建。DuckDB 优先复用显式 `duckdb_root`、当前构建工作区或站点 `dependencies/duckdb` 中核验通过的安装；gRPC 使用显式 `grpc_prefix` / `grpc_install`，否则核验工作区及站点 `dependencies/grpc`。启用 libhdfspp 时需要已验证的 gRPC 安装。匹配该 gRPC 的 SDK 可从 `hdfspp_root` 或当前工作区复用；需要构建 SDK 时，在工作区和只读 `hdfspp_archive_cache` 中核对固定 Hadoop、googletest 和 Boost 归档。没有安装可复用且固定归档缺失或摘要不符时，报告列出缺项并在编译前退出。显式指向的安装校验失败也会提前退出。正式构建仍由 `prepare_dev.py` 执行，`--check-only` 继续只检查执行环境和已登记制品。
 
 HDFS 选定 SQL trace 的 `object_source.environment` 未指定或留空 `CSPARK_HDFS_READ_BACKEND` 时默认使用 libhdfspp，需提供 `CSPARK_HDFS_RPC_ENDPOINT`；显式 `webhdfs` 保留兼容读取。远端准备对默认/显式原生 HDFS 来源或 HDFS 结果读取沿现有 `prepare_dev.py --with-hdfspp` 构建 SDK，普通本地/S3 来源不隐式增加该依赖。站点可选 `duckdb_root` / `hdfspp_root` 只读挂载，并交给既有来源回执核验；不复用其他 checkout 的 build。选定 trace 还可指定 `CSPARK_STORAGE_MODE` / `CSPARK_RESULT_ROOT` 固定结果介质；常规 nightly 默认不变。
+
+nightly 的显式准备在远端构建容器内先生成 `build-dependencies.json`，随后才启动 Scala 和 C++ 构建。DuckDB 优先复用显式 `duckdb_root`、当前构建工作区或站点 `dependencies/duckdb` 中核验通过的安装；gRPC 使用显式 `grpc_prefix` / `grpc_install`，否则核验工作区及站点 `dependencies/grpc`。启用 libhdfspp 时需要已验证的 gRPC 安装。匹配该 gRPC 的 SDK 可从 `hdfspp_root` 或当前工作区复用；需要构建 SDK 时，在工作区和只读 `hdfspp_archive_cache` 中核对固定 Hadoop、googletest 和 Boost 归档。没有安装可复用且固定归档缺失或摘要不符时，报告列出缺项并在编译前退出。显式指向的安装校验失败也会提前退出。正式构建仍由 `prepare_dev.py` 执行，`--check-only` 继续只检查执行环境和已登记制品。
 
 性能独占站点若依赖长期存储服务，可用 `service_containers` 将精确容器名映射为 `{"id": "完整64位DockerID", "role": "hdfs"}`；另仅允许 `idle-tool` 角色，其容器命令及进程列表必须都是单个 `sleep infinity`。存储角色只接受 NameNode/DataNode/JournalNode 命令。已有停止容器可逐 ID 声明 `inactive`，仅当状态为 exited、非 Running 且 PID 为 0 时成立；若重新启动则拒绝，保留原容器和现场，不删除他人的历史实例。资源申请与每次容器创建前重新核验 ID/运行状态/角色，身份变化、工具中出现工作进程或 Docker 无法确认时拒绝例外，不按名称前缀豁免、不停止容器、不忽略已有资源租约。例外记录进入资源报告；CPU/内存仍需为常驻服务留余量。此配置不能阻止不遵循资源协议的进程在最后一次核验后启动；共享 HDFS 的其他存储负载也仍可能影响测量。
 

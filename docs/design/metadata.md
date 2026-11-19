@@ -197,13 +197,13 @@ TM 在 SQLite 进入 Ready 前，将精确选中集合写入服务根目录的 `
 
 #### 内表单列 identity 分区
 
-受管 Iceberg v2 内表可在 SQL 创建时使用 `WITH (cspark_partition_by = '列名')` 指定一个 BIGINT 源字段。PG 建表意图保存字段 ID，TM 使用原生 PartitionSpec 持久化标准分区规格。固定版本决定写入规格，发布前校验当前规格与原基准一致。分区表接受追加。元信息事务 API 另支持覆盖一组明确给出的非 NULL BIGINT 分区值。
+受管 Iceberg v2 内表可在 SQL 创建时使用 `WITH (cspark_partition_by = '列名')` 指定一个 BIGINT、INTEGER、DATE、TEXT、BOOLEAN 或 DECIMAL 源字段。PG 建表意图保存字段 ID，TM 使用原生 PartitionSpec 持久化标准分区规格。固定版本决定写入规格，发布前校验当前规格与原基准一致。这些类型都接受追加。显式分区覆盖和数据文件合并适用于现有 BIGINT 分区。
 
-终端 Task 按实际 BIGINT 值和 NULL 分组，使用有界活跃 Parquet writer 和独立文件序号。Worker 直写不可变 HDFS 候选，Master 在派发前登记 Attempt 命名空间。TM 原子接收完整关闭清单，Seal 要求选中同一 Attempt 的完整文件组。已确认关闭的落选文件逐一回收，未知关闭的对象继续保留。
+终端 Task 从已有 Schema 按源字段 ID 取类型，按类型化原列值或 NULL 分组，使用有界活跃 Parquet writer 和独立文件序号。Worker 直写不可变 HDFS 候选，Master 在派发前登记 Attempt 命名空间。TM 原子接收完整关闭清单，Seal 要求选中同一 Attempt 的完整文件组。已确认关闭的落选文件逐一回收，未知关闭的对象继续保留。
 
 HDFS 分区 Task 在首个 CREATE 前，通过 TM 持久登记本地已封存文件的精确 URI、字节数和 SHA-256。登记核对派发时绑定的 Worker 身份。正常关闭清单完整确认后，文件移交既有回执和落选回收流程。关闭响应未知时，只有已裁决落选或已放弃的上传进入后台核验。核验按精确 URI 使用 Hadoop 3.4.2 `GET_BLOCK_LOCATIONS` 的 `isUnderConstruction` 和 `GETFILESTATUS` 的 fileId、长度，校验完整 SHA-256 后持久保存已关闭文件身份，再执行非递归删除。删除响应丢失时，已验证身份的精确 URI 不存在可确认完成。仍在写入、字节不符或未经验证就查无文件的对象保留证据继续等待。恢复核验只用于回收，胜者仍需完整关闭清单。
 
-Seal 使用 Parquet footer 的列 ID、计数和上下界证明每个非空文件只含一个分区值，交给原生 DataFile 和 Avro manifest 保存。持久校验清单按固定规格读写；已有无分区操作仍沿原布局恢复。读取使用原生 inclusive 分区投影、manifest 摘要和文件条目裁剪，Worker 执行原谓词。分区演进仍未开放。自动 manifest 合并处理无分区表。
+Seal 使用 Parquet footer 的列 ID、计数和上下界证明每个非空文件只含一个分区值。INTEGER 和 DATE 共用 Parquet INT32 统计读取，各自使用标准 Iceberg int 和 date 分区值。DATE 要求 Parquet 的 DATE 逻辑标注，Worker 按 DuckDB 的纪元日数分组并拒绝无穷日期，TM 生成带类型的 Iceberg 日期值，包括类型化 NULL。固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 `Literal::Date`、Avro 日期读写和 identity 谓词投影提供值与元信息语义。TEXT 分区的 Worker 仅为源字段启用固定 DuckDB Parquet writer 的精确上下界。TM 对每个非空 row group 要求带精确标记的上下界相等，并核对全文件一致性和 NULL 计数。空串按长度为零的字节串处理，全 NULL 文件使用独立的类型化 NULL。统计缺失、截断或存在混合值时拒绝 Seal。BOOLEAN 使用布尔上下界。DECIMAL 校验 Parquet 精度、标度及解码后的精确无标度整数，使用 Iceberg 原生 decimal 字面量和 manifest 编码。持久校验清单按固定规格读写。分区裁剪范围见[扫描规划](../reference/scan-planning.md#受管-iceberg-分区裁剪)。分区演进仍未开放。自动 manifest 合并处理无分区表。
 
 <a id="显式单分区覆盖"></a>
 #### 显式分区覆盖
@@ -220,7 +220,7 @@ TM 用同一个分区谓词限定 Iceberg `OverwriteFiles` 的删除和冲突范
 <a id="managed-iceberg-v1-followups"></a>
 #### 受管内表 V1 后续验证与能力边界
 
-- **HDFS 中断上传留下的不完整文件。** 受管分区表 Worker 显式设置 `CSPARK_HDFS_TABLE_WRITE=native` 时，原生 CREATE 返回 inode，Worker 在发送文件数据前由 TM 持久登记。TM 仅处理已裁决落选或已放弃的上传，确认原路径仍指向该 inode 且该 inode 已关闭后，按 inode 路径执行非递归删除。重试以该 inode 是否仍存在判定删除是否完成。原路径已替换而旧 inode 仍存在时保留记录。未绑定 inode 的上传继续沿用完整文件核验。TM 默认等待 HDFS 关闭文件。配置 `CSPARK_METADATA_HDFS_LEASE_CLIENT` 为 Hadoop `hdfs` 可执行文件的绝对路径，并设置同一 warehouse 的 `CSPARK_HDFS_RPC_ENDPOINT` 后，后台可对已裁决落选或放弃且仍未关闭的绑定 inode 发起一次 `recoverLease`。TM 全局至少间隔 5 秒启动一次恢复尝试，同一 inode 至少间隔 60 秒。每次先用 warehouse 配置的后端创建临时探针，并要求 Hadoop 客户端通过 RPC 看到同一探针，才允许调用恢复。每次客户端调用最多等待 10 秒，使用该 Hadoop 客户端配置的身份和权限。调用结果不授权删除，后台继续核对 HDFS 关闭状态和原路径身份。原路径已替换时仍可恢复旧 inode，但保留旧 inode 和待回收记录。[真实 HDFS 专项](../testing/environments/hdfs.md#标准-iceberg-内表的真实-hdfs-验收)使用原生 writer 和 Metadata API 验证了未关闭 inode 跨重启保留、删除回复丢失后的重启确认，以及同路径替换保护。
+- **HDFS 中断上传留下的不完整文件。** 受管分区表由 Worker 的 `CSPARK_HDFS_TABLE_WRITE=native` 选择原生写入。未分区表由 Master 的同一配置选择 Task 81。两条路径共用上传登记与回收，未分区路径的登记和关闭清单均为单文件。原生 CREATE 返回 inode，Worker 在发送文件数据前由 TM 持久绑定。TM 仅处理已裁决落选或已放弃的上传，确认原路径仍指向该 inode 且该 inode 已关闭后，按 inode 路径执行非递归删除。重试以该 inode 是否仍存在判定删除是否完成。原路径已替换而旧 inode 仍存在时保留记录。未绑定 inode 的上传继续沿用完整文件核验。TM 默认等待 HDFS 关闭文件。配置 `CSPARK_METADATA_HDFS_LEASE_CLIENT` 为 Hadoop `hdfs` 可执行文件的绝对路径，并设置同一 warehouse 的 `CSPARK_HDFS_RPC_ENDPOINT` 后，后台可对已裁决落选或放弃且仍未关闭的绑定 inode 发起一次 `recoverLease`。TM 全局至少间隔 5 秒启动一次恢复尝试，同一 inode 至少间隔 60 秒。每次先用 warehouse 配置的后端创建临时探针，并要求 Hadoop 客户端通过 RPC 看到同一探针，才允许调用恢复。每次客户端调用最多等待 10 秒，使用该 Hadoop 客户端配置的身份和权限。调用结果不授权删除，后台继续核对 HDFS 关闭状态和原路径身份。原路径已替换时仍可恢复旧 inode，但保留旧 inode 和待回收记录。[真实 HDFS 专项](../testing/environments/hdfs.md#标准-iceberg-内表的真实-hdfs-验收)使用原生 writer 和 Metadata API 验证了未关闭 inode 跨重启保留、删除回复丢失后的重启确认，以及同路径替换保护。
 - **长期运行验证（待补）。** 在多 Worker 持续追加、并发读取和后台维护同时运行时，量化回收积压、manifest 数量、扫描规划耗时和重启恢复时间。固定负载、采样窗口及故障边界后再作生产容量判断。
 - **后续能力（待设计）。** 分区演进、多列和其他分区变换、扩展行级变更及分区表 manifest 合并按各自边界推进。先以标准 Iceberg 格式、历史快照兼容与并发恢复作为验收条件。
 
@@ -304,7 +304,7 @@ PG 将原映射删除和应用回执一起持久提交，使用 PostgreSQL 17.4 
 | 外部事务表：Iceberg、Hudi 等 | 外部表的 Catalog、快照/timeline 与原生事务系统 | 适配固定读取和原生读写；遵守原生冲突、重试、副作用和恢复机制 |
 | 外部非事务表 | 来源声明的文件及发布规则 | 固定本次输入、执行读写、说明稳定性和发布条件，不提供表事务保证 |
 
-内部表当前开放本地或 HDFS warehouse、Iceberg v2 和 Parquet，可创建无分区表或单列 BIGINT identity 分区表。无分区表新增顶层可空列通过元信息 API 和受限 SQL 入口开放，其他 Schema 演进、分区演进及 delete files 仍不开放；快照过期通过上述显式维护入口接入。Schema/规格/快照以标准元信息文件为权威，Catalog 不保存可独立修改的第二份定义。目录 revision、metadata location、schema ID 与 snapshot ID 分开表达。旧自有格式仍按[兼容合同](internal-transactions.md)工作，不将其 revision 等同规则带入 Iceberg。
+内部表当前开放本地或 HDFS warehouse、Iceberg v2 和 Parquet，可创建无分区表或单列 BIGINT / INTEGER / DATE / TEXT / BOOLEAN / DECIMAL identity 分区表。无分区表新增顶层可空列通过元信息 API 和受限 SQL 入口开放，其他 Schema 演进、分区演进及 delete files 仍不开放；快照过期通过上述显式维护入口接入。Schema/规格/快照以标准元信息文件为权威，Catalog 不保存可独立修改的第二份定义。目录 revision、metadata location、schema ID 与 snapshot ID 分开表达。旧自有格式仍按[兼容合同](internal-transactions.md)工作，不将其 revision 等同规则带入 Iceberg。
 
 ### 与前端、计算的交接
 

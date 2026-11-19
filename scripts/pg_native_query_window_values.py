@@ -1,10 +1,11 @@
 """Native PG window values scenarios, independent of other scenario sessions."""
 import shlex
 import struct
+import duckdb
 from test_pg_custom_scan import packet
 
 def run_window_values(*, assert_composition, client, db, distributed_explain, execute_native,
-                      explain_native, literal, native_advanced_check, native_files, query, root):
+                      explain_native, literal, native_advanced_check, native_files, query, root, window_source_file):
     single_source = 'SELECT user_id,amount,0 AS branch FROM business.native_values'
     two_sources = single_source + ' UNION ALL SELECT user_id,amount,1 AS branch FROM business.native_values'
     constant_branch = ' UNION ALL SELECT 42::BIGINT,0::BIGINT,2'
@@ -61,6 +62,215 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
         oracle = body.replace('business.native_values', 'read_parquet(' + literal(native_files['native_values']) + ')')
         expected = db.execute(oracle).fetchall()
         assert sorted(actual, key=repr) == sorted(expected, key=repr), (label, actual, expected)
+
+    cte_window = ('SELECT user_id,amount,ntile(CAST(COALESCE(abs(user_id),1)+1 AS INTEGER)) '
+                  'OVER (ORDER BY user_id,amount) AS n FROM ')
+    split_rows = 'SELECT id::BIGINT AS user_id,amount FROM business.window_cte_split'
+    single_rows = split_rows.replace('window_cte_split', 'items')
+    counts = 'SELECT count(*) AS user_id,count(amount) AS amount FROM business.window_cte_split'
+    from_cte = 'WITH r AS MATERIALIZED ({}) '
+    window_cte = 'w AS MATERIALIZED (' + cte_window
+    closed_split = 'WITH ' + window_cte + '(' + split_rows + ') s) SELECT * FROM w'
+    shared_split = from_cte.format(split_rows) + cte_window + 'r'
+    closed_single = 'WITH ' + window_cte + '(' + single_rows + ') s) SELECT * FROM w'
+    shared_reduced = from_cte.format(counts).rstrip() + ', ' + window_cte + 'r) SELECT * FROM w'
+    shared_twice = (from_cte.format(single_rows).rstrip() + ', ' + window_cte +
+                    '(SELECT * FROM r UNION ALL SELECT * FROM r) s) SELECT * FROM w')
+    cte_options = options + ['2']
+    for body in (closed_split, shared_split):
+        wire.write_text(query('SELECT cspark_compile(' + literal(body + ' LIMIT 1') + ')')[0][0])
+        explain_native(cte_options, expected_error='finite consumption would gather input rows into one task')
+    for label, body in [('closed-window-cte-single', closed_single), ('closed-window-cte-reduced', shared_reduced),
+                        ('closed-window-cte-shared-twice', shared_twice)]:
+        wire.write_text(query('SELECT cspark_compile(' + literal(body + ' LIMIT 1') + ')')[0][0])
+        plan = explain_native(cte_options)
+        (root / (label + '-plan.txt')).write_text(plan)
+        output = execute_native(root / label, cte_options)
+        result = next(shlex.split(line.split('=', 1)[1])[0] for line in output.splitlines()
+                      if line.startswith('result='))
+        actual = db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()
+        source = 'read_parquet(' + literal(window_source_file) + ')'
+        oracle = body.replace('business.window_cte_split', source).replace('business.items', source)
+        expected = db.execute(oracle).fetchall()
+        assert len(actual) == 1 and actual[0] in expected, (label, actual, expected)
+
+    partitions = query('SHOW cspark.partitions')[0][0]
+    query('RESET cspark.partitions')
+    scan = 'SELECT user_id,amount FROM business.native_values'
+    union_probe = f'({scan} UNION ALL {scan})'
+    single_probe = 'business.native_values'
+    hash_input = 'business.native_values a FULL JOIN business.native_values b ON a.user_id = b.user_id'
+    left_join = '{probe} a LEFT JOIN business.native_values b ON a.user_id {op} b.user_id'
+
+    joined_amount = 'COALESCE(a.amount,0) + COALESCE(b.amount,0)'
+    filter_query = 'SELECT a.user_id,b.amount FROM {} WHERE {}'
+    filter_predicate = f'CAST(100.0 / ({joined_amount} - 7) AS INTEGER) > 0'
+    def shared_filter(body, limit=1):
+        return (f'WITH x AS MATERIALIZED ({body}) '
+                f'(SELECT 0 AS reader,user_id,amount FROM x LIMIT {limit}) UNION ALL '
+                f'(SELECT 1 AS reader,user_id,amount FROM x LIMIT {limit})')
+
+    finite_shared = shared_filter(filter_query.format(hash_input, filter_predicate))
+    _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + finite_shared)
+    assert any('finite filter would gather input rows into one task' in error['M']
+               for error in errors), (finite_shared, errors)
+    # A complete reader keeps the producer's complete demand.
+    distributed_explain(finite_shared.replace(' LIMIT 1', '', 1))
+
+    for source in (hash_input, left_join.format(probe=union_probe, op='='),
+                   left_join.format(probe=union_probe, op='<')):
+        finite = filter_query.format(source, filter_predicate) + ' LIMIT 1'
+        _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + finite)
+        assert any('finite filter would gather input rows into one task' in error['M']
+                   for error in errors), (finite, errors)
+
+    def join_window(source, offset):
+        return (f'SELECT a.user_id, LAG(a.amount, {offset}, -1) '
+                'OVER (ORDER BY a.user_id, b.user_id, a.amount, b.amount) AS prev FROM ' + source)
+
+    # A potentially failing cast in the offset retains the complete window.
+    # FULL JOIN uses Hash; the LEFT JOINs stream the actual Probe partitions.
+    fallible_offset = 'CAST(100.0 / (b.amount - 7) AS INTEGER)'
+    for source in (hash_input, left_join.format(probe=union_probe, op='='),
+                   left_join.format(probe=union_probe, op='<')):
+        body = join_window(source, fallible_offset)
+        _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + body)
+        assert any('complete window would gather input rows into one task' in error['M']
+                   for error in errors), (body, errors)
+        _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + body + ' LIMIT 1')
+        assert any('finite consumption would gather input rows into one task' in error['M']
+                   for error in errors), (body, errors)
+
+    for op in ('=', '<'):
+        body = join_window(left_join.format(probe=single_probe, op=op), fallible_offset)
+        distributed_explain(body)
+        native_advanced_check(body)
+        finite = body + ' LIMIT 1'
+        distributed_explain(finite)
+        actual = query(finite)
+        oracle = body.replace('business.native_values', 'read_parquet(' + literal(native_files['native_values']) + ')')
+        expected = [[None if value is None else str(value) for value in row] for row in db.execute(oracle).fetchall()]
+        assert len(actual) == 1 and actual[0] in expected, (finite, actual, expected)
+
+    # Ranking uses a distributed Range plan over the same JOIN.
+    decomposed = ('SELECT a.user_id, ROW_NUMBER() '
+                  'OVER (ORDER BY a.user_id, b.user_id, a.amount, b.amount) FROM ' + hash_input)
+    plan = distributed_explain(decomposed)
+    assert any(' kind 3 ' in line for line in plan.splitlines() if line.startswith('exchange ')), plan
+    (root / 'global-window-full-join-range-plan.txt').write_text(plan)
+    native_advanced_check(decomposed)
+    native_advanced_check('SELECT a.user_id, COUNT(*) OVER () FROM ' + hash_input)
+
+    # Rebinding the navigation arguments must keep the two JOIN sides
+    # distinct, including the NULL-extended rows. Offset zero reads this row.
+    order_keys = 'a.user_id, b.user_id, a.amount, b.amount'
+    order = f'OVER (ORDER BY {order_keys})'
+    fields = 'a.user_id,b.user_id,a.amount,b.amount'
+    native_advanced_check(join_window(hash_input, '1'))
+    navigation = (f'SELECT {fields}, LAG(a.amount, 0, -1) {order}, '
+                  f'LAG(a.amount, 1, -1) {order}, LEAD(a.amount, 1, -1) {order} '
+                  'FROM ' + hash_input)
+    navigation_plan = distributed_explain(navigation)
+    assert any(' kind 3 ' in line for line in navigation_plan.splitlines()
+               if line.startswith('exchange ')), navigation_plan
+    (root / 'global-navigation-full-join-range-plan.txt').write_text(navigation_plan)
+    native_advanced_check(navigation)
+
+    # A one-row frame exposes a wrong-side binding on both NULL-extended rows.
+    bounded_order = f'OVER (ORDER BY {order_keys} ROWS BETWEEN CURRENT ROW AND CURRENT ROW)'
+    bounded = (f'SELECT {fields}, COUNT(a.amount) {bounded_order}, '
+               f'COUNT(b.amount) {bounded_order} FROM ' + hash_input)
+    bounded_plan = distributed_explain(bounded)
+    assert any(' kind 3 ' in line for line in bounded_plan.splitlines()
+               if line.startswith('exchange ')), bounded_plan
+    (root / 'global-bounded-full-join-plan.txt').write_text(bounded_plan)
+    native_advanced_check(bounded)
+
+    cumulative_order = f'OVER (ORDER BY {order_keys} ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)'
+    cumulative = (f'SELECT {fields}, COUNT(a.amount) {cumulative_order}, '
+                  f'COUNT(b.amount) {cumulative_order} FROM ' + hash_input)
+    cumulative_plan = distributed_explain(cumulative)
+    assert 'required_task_protocol 60' in cumulative_plan, cumulative_plan
+    (root / 'global-cumulative-full-join-plan.txt').write_text(cumulative_plan)
+    native_advanced_check(cumulative)
+
+    edge_join = hash_input.replace('business.native_values b', 'business.native_window_range_edge b')
+
+    def range_frame(sort_key):
+        return (f'SELECT {fields}, COUNT(*) OVER (ORDER BY {sort_key} '
+                'RANGE BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) FROM ' + edge_join)
+
+    safe_range = range_frame('a.amount')
+    overflow_range = range_frame('b.amount')
+    for label, body in [('safe', safe_range), ('overflow', overflow_range)]:
+        plan = distributed_explain(body)
+        assert 'required_task_protocol 60' in plan, plan
+        (root / f'global-range-frame-{label}-plan.txt').write_text(plan)
+
+    overflow_message = 'Overflow in subtraction of INT64 (-9223372036854775808 - 1)'
+    oracle = overflow_range
+    for table in ('native_values', 'native_window_range_edge'):
+        oracle = oracle.replace('business.' + table, 'read_parquet(' + literal(native_files[table]) + ')')
+    try:
+        db.execute(oracle).fetchall()
+    except duckdb.OutOfRangeException as error:
+        assert overflow_message in str(error), error
+    else:
+        raise AssertionError('DuckDB accepted an overflowing RANGE boundary')
+    rows, errors, _, _ = client.query(overflow_range)
+    assert not rows and any(overflow_message in error['M'] for error in errors), (rows, errors)
+    native_advanced_check(safe_range)
+
+    query('SET cspark.partitions=1')
+    fallible_filter = filter_query.format(hash_input, filter_predicate)
+    (root / 'finite-filter-single-hash-plan.txt').write_text(distributed_explain(fallible_filter + ' LIMIT 1'))
+    actual = query(fallible_filter + ' LIMIT 1')
+    parquet = 'read_parquet(' + literal(native_files['native_values']) + ')'
+    oracle = fallible_filter.replace('business.native_values', parquet)
+    expected = [[None if value is None else str(value) for value in row] for row in db.execute(oracle).fetchall()]
+    # Without an outer ORDER BY, LIMIT can return any surviving row.
+    assert len(actual) == 1 and actual[0] in expected, (fallible_filter, actual, expected)
+
+    overflowing_filter = filter_query.format(
+        hash_input, f'CAST(2147483648::BIGINT + ABS({joined_amount}) AS INTEGER) > 0')
+    oracle = overflowing_filter.replace('business.native_values', parquet)
+    assert query(overflowing_filter + ' LIMIT 0') == db.execute(oracle + ' LIMIT 0').fetchall() == []
+    distributed_explain(overflowing_filter + ' LIMIT 1')
+    try:
+        db.execute(oracle + ' LIMIT 1').fetchall()
+    except duckdb.ConversionException as error:
+        assert 'out of range' in str(error) and 'INT32' in str(error), error
+    else:
+        raise AssertionError('DuckDB accepted an overflowing filter cast')
+    rows, errors, _, _ = client.query(overflowing_filter + ' LIMIT 1')
+    assert not rows and any('out of range' in error['M'] and 'INT32' in error['M']
+                            for error in errors), (rows, errors)
+
+    # Select a single matching row so both readers' LIMIT results are deterministic.
+    shared_single = shared_filter(filter_query.format(
+        hash_input, f'CAST(100.0 / ({joined_amount} - 7) AS INTEGER) = -14'))
+    plan = distributed_explain(shared_single)
+    (root / 'finite-filter-shared-single-hash-plan.txt').write_text(plan)
+    native_advanced_check(shared_single)
+    assert sorted(row[0] for row in query(shared_single)) == ['0', '1']
+
+    shared_overflow = shared_filter(overflowing_filter)
+    oracle = shared_overflow.replace('business.native_values', parquet)
+    distributed_explain(shared_overflow)
+    try:
+        db.execute(oracle).fetchall()
+    except duckdb.ConversionException as error:
+        assert 'out of range' in str(error) and 'INT32' in str(error), error
+    else:
+        raise AssertionError('DuckDB accepted an overflowing shared filter cast')
+    rows, errors, _, _ = client.query(shared_overflow)
+    assert not rows and any('out of range' in error['M'] and 'INT32' in error['M']
+                            for error in errors), (rows, errors)
+
+    single_hash = join_window(hash_input, fallible_offset)
+    (root / 'global-window-single-hash-plan.txt').write_text(distributed_explain(single_hash))
+    native_advanced_check(single_hash)
+    query('SET cspark.partitions=' + partitions)
 
     query('CREATE ROLE native_window_reader; GRANT USAGE ON SCHEMA business TO native_window_reader')
     # Native window values follow pinned DuckDB evaluation, including

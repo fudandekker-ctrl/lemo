@@ -11,13 +11,13 @@
 
 GlobalRank 独立物理规格冻结阶段、数据宽度、函数/NTILE 常量、完整排序键及计算类型。格式47/48 对应 Task58/59，空块外层能力取与计算能力的最大值，不能降级到 Task57；Worker 重建固定阶段模板并核对实际原生树、来源、表达式、回调、帧和类型。执行计划还校验摘要完整覆盖、分区身份、同一物化来源与 Range 顺序。阶段间禁止流水线融合，不准计算变体、表输出或部分文件范围读取。
 
-有界 ROWS/GROUPS、CURRENT ROW 到 CURRENT ROW 的 RANGE 聚合/取值窗口、固定整数偏移 LAG/LEAD 新增逻辑分片重叠输入路径：全局唯一行位置与 NTILE 分片建立一次，按分片汇总最小/最大位置，只把帧所需的邻接行复制到对应逻辑分片。原生 Window 按 owner 完整 Hash 分区执行，完成后才剔除边界副本。ROWS 支持 NO OTHERS/CURRENT ROW 排除，peer 空间支持 GROUP/TIES；动态或非法偏移、未证明的 RANGE 帧、求值不稳定/可能抛错的参数仍保留原路径。唯一 tie-break 使用原生 create_sort_key，不用于传输编码。
+有界 ROWS/GROUPS、CURRENT ROW 到 CURRENT ROW 的 RANGE 聚合/取值窗口、固定整数偏移 LAG/LEAD 新增逻辑分片重叠输入路径：全局唯一行位置与 NTILE 分片建立一次，按分片汇总最小/最大位置，只把帧所需的邻接行复制到对应逻辑分片。原生 Window 按 owner 完整 Hash 分区执行，完成后才剔除边界副本。复制原生 Window 表达式时，按输入槽一次映射原始列引用，保留连接两侧的列身份。ROWS 支持 NO OTHERS/CURRENT ROW 排除，peer 空间支持 GROUP/TIES；动态或非法偏移、未证明的 RANGE 帧、求值不稳定/可能抛错的参数仍保留原路径。唯一 tie-break 使用原生 create_sort_key，不用于传输编码。
 
-LAG/LEAD 在无额外参数排序、无 NULL 跳过且参数纯净时，按 DuckDB `LeadLagIndex` 的行号/偏移/目标查找算法拆为分布式等值 Left Join。原始值/偏移/默认值先对同一物化源求值；Hugeint 目标位置运算避免中间整数溢出，仅在真实行域内转为 BIGINT。NULL 偏移直接输出 NULL，缺失目标使用默认值，目标值自身为 NULL 不误用默认值。固定及动态偏移使用同一机制；带未证明帧属性或可失败求值的情况保留原路径/有限帧路径，不新增 DuckDB 算子或函数。
+LAG/LEAD 在无额外参数排序、无 NULL 跳过且参数纯净时，按 DuckDB `LeadLagIndex` 的行号/偏移/目标查找算法拆为分布式等值 Left Join。原始值/偏移/默认值先对同一物化源求值。跨 Binder 复制参数时，每个原始列引用按输入槽映射一次，保留外连接两侧各自的列身份。Hugeint 目标位置运算避免中间整数溢出，仅在真实行域内转为 BIGINT。NULL 偏移直接输出 NULL，缺失目标使用默认值，目标值自身为 NULL 不误用默认值。固定及动态偏移使用同一机制；带未证明帧属性或可失败求值的情况保留原路径/有限帧路径，不新增 DuckDB 算子或函数。
 
 FIRST_VALUE、LAST_VALUE、NTH_VALUE 的 `UNBOUNDED PRECEDING … UNBOUNDED FOLLOWING` 整帧复用上述同源编号与等值 Left Join 查找。目标位置分别为1、总行数和当前行的 N；不复制完整帧。NULL/非正/超出行域的 N 返回 NULL，目标行值为 NULL 时仍返回 NULL。保持与普通导航相同的纯净参数、排序键、无 IGNORE NULLS/参数内排序/排除规则门禁；其他帧仍由原有 Window 或已有有界路径处理。该补充已由本机双 Worker 的原生窗口场景核验，含动态/NULL/非正/极值位置和关闭全局窗口优化的回退；报告入口见[能力矩阵](../development/capabilities.md#物理计划的既有验证证据)。
 
-具备原生状态导出/合并能力的累计/后缀聚合（UNBOUNDED PRECEDING 到 CURRENT ROW 或反向后缀）采用原生状态扫描：按唯一行位置或完整 peer 组导出原生聚合状态，owner 内以原生 combine_aggr Window 扫描，owner 摘要通过原生有序 combine_aggr 按坐标合并，只保留每分片一份状态，摘要前缀/后缀广播后由原生 combine/finalize 收尾，再按唯一位置/peer 身份与原数据分布式连接。ROWS 不混淆并列行位置；RANGE/GROUPS 不拆 peer。格式49、Task60 单独准入原生状态 Window，Worker 重新绑定 combine_aggr 并核对状态类型、直接输入、回调与 bind data；仍限 Single 或完整 HashWindow 域，旧格式不接纳状态 Window。
+具备原生状态导出/合并能力的累计/后缀聚合（UNBOUNDED PRECEDING 到 CURRENT ROW 或反向后缀）采用原生状态扫描：按原输入槽一次映射聚合参数与 FILTER 的列引用，再按唯一行位置或完整 peer 组导出原生聚合状态，owner 内以原生 combine_aggr Window 扫描，owner 摘要通过原生有序 combine_aggr 按坐标合并，只保留每分片一份状态，摘要前缀/后缀广播后由原生 combine/finalize 收尾，再按唯一位置/peer 身份与原数据分布式连接。ROWS 不混淆并列行位置；RANGE/GROUPS 不拆 peer。格式49、Task60 单独准入原生状态 Window，Worker 重新绑定 combine_aggr 并核对状态类型、直接输入、回调与 bind data；仍限 Single 或完整 HashWindow 域，旧格式不接纳状态 Window。
 
 未证明边界求值域的 RANGE、状态能力不足的顺序敏感整分区聚合、不可合并整分区聚合、未证明的 NTILE 参数求值、键或其他求值形态保留原路径。DISTINCT 窗口聚合及 IGNORE NULLS 尚非当前 PG 前端支持面，不能归类为已有 SQL 的单机分布式缺口。特别是没有把普通全局 Window 的 Single 要求改成 RowLocal。未声称支持全局任意帧窗口，值域重叠、坐标定位与动态边界的精确范围见下节。
 
@@ -61,7 +61,7 @@ IGNORE NULLS 已对照 DuckDB **v2.0.0** `window_value_function.cpp` 的有效�
 
 ## 无界偏移与混合调用
 
-常量、动态 ROWS/GROUPS 和带值偏移 RANGE 共用目标坐标描述。动态偏移仅在 Complete、无有限来源且不可跳过的输出域内展开；ROW/GROUP 偏移须纯净，RANGE 边界须一致且非易变。原生 singleton COUNT Window 保留原边界表达式和 RANGE 诊断元数据，验证 ROWS 的 NULL/负值、GROUPS 的 NULL 当前 peer/负值和 RANGE 的非法边界；其 0/1 结果参与目标表达式，不另造错误函数。动态 GROUPS 的 NULL 在校验后映射为零偏移。有限消费者和未证明表达式保留原求值域。
+常量、动态 ROWS/GROUPS 和带值偏移 RANGE 共用目标坐标描述。动态偏移仅在 Complete、无有限来源且不可跳过的输出域内展开；ROW/GROUP 偏移须纯净，RANGE 边界须一致且非易变。原生 singleton COUNT Window 按输入槽一次映射原始列引用，保留原边界表达式和 RANGE 诊断元数据，验证 ROWS 的 NULL/负值、GROUPS 的 NULL 当前 peer/负值和 RANGE 的非法边界；其 0/1 结果参与目标表达式，不另造错误函数。动态 GROUPS 的 NULL 在校验后映射为零偏移。有限消费者和未证明表达式保留原求值域。
 
 累计/后缀聚合复用既有原生状态扫描，按动态目标坐标回接；FIRST/LAST/NTH_VALUE 复用既有子区间长度与位置查找。未命中的累计帧仍使用原生空聚合结果，取值窗口仍按 native NULL/非正/越界 N 语义处理。
 
@@ -99,7 +99,11 @@ Spark **v4.0.1** 官方源文件：
 
 ## 有限消费窗口的物理校验
 
-普通无分区键窗口仍声明完整输入域。有限消费者下，能证明合法的 Range、前缀或状态分解继续由原有构造器选择。原生规划会话用已有的求值需求识别保留的普通 Window，并从单输入或多输入 ClosedEvaluation 的原生体识别 LIMIT 下的全局窗口。分区确定后，仅在已识别的完整执行路径会把多个物理生产分区的原始行送入同一个 Task 时拒绝。来源证明沿 Scan、行局部 Projection/Filter 和 UNION ALL，连续窗口保留输入行域。混合 UNION ALL 按 RDD 的拼接或对齐方式核对源分区下界，常量分支和已局部归约的输入不增加原始行分区证据。Stage 编译继续接收已选并校验的物理计划，Worker 的 DuckDB 原生窗口、求值和内存职责沿用既有接口。
+普通无分区键窗口仍声明完整输入域。有限消费者下，能证明合法的 Range、前缀或状态分解继续由原有构造器选择。原生规划会话用已有的求值需求识别保留的普通 Window，并从单输入或多输入 ClosedEvaluation 的原生体识别 LIMIT 下的全局窗口。分区确定后，仅在已识别的完整执行路径会把多个物理生产分区的原始行送入同一个 Task 时拒绝。来源证明沿 Scan、行局部 Projection/Filter 和 UNION ALL，连续窗口保留输入行域。混合 UNION ALL 按 RDD 的拼接或对齐方式核对源分区下界，常量分支和已局部归约的输入不增加原始行分区证据。
+
+对于闭合区域内的 `MATERIALIZED CTE`，从有限消费者沿绑定的 `LogicalCTERef` 进入其可见的生产者。窗口子树中实际使用的输入代理映射到 Prepared PP 的对应端口。原始行证明可穿过只转发原分区的 `SharedRead` 和 `SharedBoundary`，同一物化生产者被多次读取时只计算一次分区来源，遇到聚合等归约算子停止。DuckDB v2.0.0 的 `bind_cte_node.cpp` 和 `test_materialized_cte.test` 提供绑定身份、作用域和有限消费对照。
+
+闭合窗口沿实际读取的输入端口识别 Hash Join、Broadcast Join 和 `PartitionedNestedLoopJoin` 的逐行输出。校验读取 RDD 推导的实际输出分区，Broadcast Join 取 Probe 侧分区。真实单分区仍可执行完整窗口，聚合状态及已归约输入沿用各自的处理合同。Stage 编译继续接收已选并校验的物理计划，Worker 的 DuckDB 原生窗口、求值和内存职责沿用既有接口。
 
 Spark v4.0.1 的 [WindowExecBase](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExecBase.scala#L32) 与 Doris 3.0.3-rc01 的 [LogicalWindowToPhysicalWindow](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/nereids/rules/implementation/LogicalWindowToPhysicalWindow.java#L138) 分别以 AllTuples 或 Gather 声明无分区键窗口的完整输入。Spark 的 [InferWindowGroupLimit](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/InferWindowGroupLimit.scala#L48) 排除依赖总行数的窗口，SPARK-45543 测试覆盖同一节点包含完整帧函数的反例。Doris 的 [LogicalWindow](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/nereids/trees/plans/logical/LogicalWindow.java#L185) 限定 PartitionTopN 的函数与帧，[回归用例](https://github.com/apache/doris/blob/3.0.3-rc01/regression-test/suites/query_p0/sql_functions/window_functions/test_partition_topn.groovy#L59) 验证按分区的 row_number 条件。cspark 采用输入分布合同及单独的优化准入。对于无法使用既有分布式路径的有限消费形状，cspark 在已证明会集中多分区原始行时返回规划错误，上游普通窗口会执行完整域计划。cspark 也对普通无分区键的 Window 后备执行 [Stage 前校验](../design/physical-plan.md#stage-生成前的单任务检查)，沿已识别的单输入链证明实际多生产分区的 Gather 集中原始行时拒绝。一个目标桶仍可能接收多个生产分区。
 

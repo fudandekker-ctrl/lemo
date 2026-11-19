@@ -1,49 +1,27 @@
 # 当前源码与构建模块
 
-本页维护源码与构建模块的职责入口，不定义新的服务能力或演进路线。主体归属核对始于 2026-10-24 的 `2cbc192`，主链路与生命周期表保留其 2026-10-30 `f710057aa22a` 静态阅读基线；后续模块条目随对应实现更新。2026-11-04 在 `2a58026a` 上补核构建入口、独立 metadata 依赖和内部类型交接，未重新审计整页全部函数或执行引擎回归。目标职责以[标准架构](../design/README.md)为准，目录、构建库和进程不要求一一对应。
+本页定位源码职责和构建依赖。角色及交接契约见[标准架构](../design/README.md)，目录、构建库和进程可以有不同的边界。
 
 模块 include 检查同时覆盖 `.cpp/.c/.hpp/.h/.inc`，识别双引号和 `<cspark/...>` 项目头文件；外部系统头文件不按项目目录推断所有者；frontend 与 Shuffle 无引擎依赖闭包也沿私有相对 include 继续核对。CLI 原生区域解码/重组另有归属约束。该检查与 CMake 传递依赖限制共同约束代码归属，不证明运行时正确性。
 
-## 跨模块主链路核对
+## 查询执行源码导航
 
-核对日期：2026-10-30；源码基线 `f710057aa22a`。下表为正常 PG 计划入口及相关取消、结果与内部写入交接的静态阅读入口，不更新本页其余历史条目的核对基线，不表示这些路径已重新运行验收。总体契约见[架构设计](../design/README.md#跨模块交接契约)。
-
-| 交接 | 实际源码入口与观察 |
+| 交接 | 源码入口 |
 |---|---|
-| frontend 执行准备 | [pg_gateway.cpp](../../src/frontend/pg_gateway.cpp) 的 `Session::refresh/execute` 先请求 read_context、匹配 Schema/固定快照，再单次提交并取得 master 查询 ID；PG 描述和运行句柄边界见[frontend 参考](frontend.md) |
-| 来源与提交组合 | [cluster.cpp](../../src/cli/cluster.cpp) 的 `resolve/authorize/lower` 及 QueryService 构造回调解析来源、编译计划、注入内部表 `publish`；[query_service.hpp](../../include/cspark/master/query_service.hpp) 定义三类解析回调和 PreparedClusterWrite |
-| 关系到任务 | [sql_execution.cpp](../../src/cli/sql_execution.cpp) 组合 NativeQuery→原生 LogicalPlan→分布式 PhysicalPlan→RDD→Stage/Task；原生模板由 native_planning 编码，master 拥有合同准备和展开 |
-| 请求与终态 | [query_service.cpp](../../src/master/query/query_service.cpp) 的提交分支核对规范请求，`cancel_execution/execute_query/release` 区分取消裁决、publication、执行结果、消费与清理；查询 ID 由 master 分配，释放后移除登记 |
-| DAG 与资源 | [dag_scheduler.hpp](../../include/cspark/master/dag_scheduler.hpp) 的串行事件入口和 [task_scheduler.hpp](../../include/cspark/master/task_scheduler.hpp) 的查询上下文/全局宿主分离；[registry.cpp](../../src/master/cluster/registry.cpp) 的 `reserve/accept/finish_query` 核对当前成员并保留未知关闭的预留 |
-| Worker 输出 | [task_runtime.cpp](../../src/worker/task_runtime.cpp) 按 canonical 请求去重及管理状态；[server.cpp](../../src/worker/server.cpp) 执行后在原状态锁内原子登记全部 artifact，再调用运行时标记 succeeded；[task_execution.cpp](../../src/worker/task_execution.cpp) 验收完整布局并发布候选目录 |
-| 输出与 AQE | [output_tracker.cpp](../../src/master/query/output_tracker.cpp) 登记唯一有效选择，[shuffle_manager.cpp](../../src/master/query/shuffle_manager.cpp) 解析布局和块；[coordinator.cpp](../../src/master/query/coordinator.cpp) 串行核验 AQE 并分步安装，清理先 detach、再关闭 Worker/文件服务与释放输出 |
-| 结果交付 | [query_service.cpp](../../src/master/query/query_service.cpp) 从 Coordinator 的 `DeliveredQueryResult` 接收已发布产物路径和远端引用；[result_store.cpp](../../src/worker/result_store.cpp) 属于 `cspark_worker`，拥有结果租约、文件/容量与游标登记，通过 `ResultSource` 持有普通任务产物；网络入口负责协议转换。执行实例通过注入工厂打开读者；[cursor.cpp](../../src/result/cursor.cpp) 的 `fetch_batch_shared/close` 管理最近批次重放、粘性消费错误和读者退出。完整职责及尚未拆出的边界见 [Worker 设计](../design/worker.md#worker-内部职责与依赖边界) |
-| 内部提交 | [internal.cpp](../../src/transaction/internal.cpp) 的 `seal/commit/status` 按持久 operation 查证，仅明确版本冲突触发 append rebase；[catalog.cpp](../../src/catalog/catalog.cpp) 维护条件提交和持久回执，master 通过注入回调取得确认 |
+| PG 绑定与执行 | [plan_adapter.c](../../src/frontend/pg/plan_adapter.c) 适配绑定后的计划，[runtime.c](../../src/frontend/pg/runtime.c) 管理执行句柄，[pg_gateway.cpp](../../src/frontend/pg_gateway.cpp) 的 `Session::refresh/execute` 刷新固定读取上下文并提交查询 |
+| 来源解析与物理规划 | [cluster.cpp](../../src/cli/cluster.cpp) 组装来源解析、授权、规划和表提交回调，[sql_execution.cpp](../../src/cli/sql_execution.cpp) 的 `compile_native_query` 串起原生规划和 Stage 展开，[physical_rdd.cpp](../../src/master/planning/physical_rdd.cpp) 的 `lower_physical_partitions` 落实物理分区。实例归属见[共享规划实例](../design/physical-plan.md#master-共享规划实例) |
+| 计划校验与比较 | [typed_execution.cpp](../../src/plan/typed_execution.cpp) 维护不可变校验记录和依赖失效传播，[plan_codec.cpp](../../src/plan/plan_codec.cpp) 构造快照。[plan/comparison.hpp](../../include/cspark/plan/comparison.hpp) 比较执行定义，[master/plan_comparison.hpp](../../include/cspark/master/plan_comparison.hpp) 补充 AQE 版本身份 |
+| 查询接纳与终态 | [query_service.cpp](../../src/master/query/query_service.cpp) 管理提交、执行、取消和释放 |
+| 调度、资源与 AQE | [dag_scheduler.cpp](../../src/master/query/dag_scheduler.cpp) 推进 Stage，[task_scheduler.cpp](../../src/master/scheduling/task_scheduler.cpp) 推进跨查询调度，[task_set_manager.cpp](../../src/master/scheduling/task_set_manager.cpp) 验收并选择 Attempt，[registry.cpp](../../src/master/cluster/registry.cpp) 管理资源预留，[coordinator.cpp](../../src/master/query/coordinator.cpp) 核验并安装 AQE 修订 |
+| Worker 任务与资源退出 | [task_runtime.cpp](../../src/worker/task_runtime.cpp) 管理接纳与 Attempt 状态，[worker.cpp](../../src/worker/worker.cpp) 打开任务连接，[task_execution.cpp](../../src/worker/task_execution.cpp) 验收本地输出，[server.cpp](../../src/worker/server.cpp) 发布 artifact，[staging_cleanup.hpp](../../src/worker/staging_cleanup.hpp) 处理文件删除与额度归还 |
+| Shuffle 交接 | [output_tracker.cpp](../../src/master/query/output_tracker.cpp) 登记有效输出，[shuffle_manager.cpp](../../src/master/query/shuffle_manager.cpp) 解析布局，[shuffle_io.cpp](../../src/worker/shuffle_io.cpp) 管理读取及暂存许可 |
+| 类型与原生批次 | [schema.cpp](../../src/common/schema.cpp) 校验公共 Schema，[native_plan.cpp](../../src/executor/native_plan.cpp) 提交原生片段，[result_stream.cpp](../../src/executor/result_stream.cpp) 适配结果读取，[output_writer.cpp](../../src/executor/output_writer.cpp) 适配批次写出 |
+| 结果消费 | [result_store.cpp](../../src/worker/result_store.cpp) 管理结果文件及租约，[cursor.cpp](../../src/result/cursor.cpp) 的 `fetch_batch_shared/close` 管理批次重放和读者退出 |
+| 自有内部表提交 | [internal.cpp](../../src/transaction/internal.cpp) 的 `seal/commit/status` 处理持久操作，[catalog.cpp](../../src/catalog/catalog.cpp) 维护条件提交与回执 |
 
-已阅读 [result_cursor_test.cpp](../../tests/master/result_cursor_test.cpp) 的重放、失败保持及关闭断言，以及 [consumption_test.cpp](../../tests/master/consumption_test.cpp) 的取消/发布/消费过期竞态场景；仅说明对应断言存在，未执行测试。未逐项审计全部算子、存储适配、Catalog SQL 事务实现、上游失败路径或平台行为，不将接口注释中的历史恢复描述作为当前运行证明。
+<a id="跨模块主链路核对"></a>
 
-## 模块生命周期补充核对
-
-核对日期：2026-10-30；源码基线 `f710057aa22a`。仅补充下列关口与所读函数，不扩大前述核对范围，不表示运行验收。对应有效契约在各设计页维护。
-
-| 模块 | 已读取的源码接点 | 设计需要保留的区分 |
-|---|---|---|
-| 规划 | [sql_execution.cpp](../../src/cli/sql_execution.cpp) 的 compile_native_query；[physical_rdd.cpp](../../src/master/planning/physical_rdd.cpp) 的 lower_physical_partitions | 必须降低与可选规则；初步属性与实际分区域；编译字段链接与运行时选择 |
-| 调度与 AQE | [task_set_manager.cpp](../../src/master/scheduling/task_set_manager.cpp) 的结果验收/选择分支；[task_scheduler.cpp](../../src/master/scheduling/task_scheduler.cpp) 的 poll/detach/drain_work；[dag_scheduler.cpp](../../src/master/query/dag_scheduler.cpp) 的 handle_events；Coordinator 的候选快照和分步安装 | 异步就绪与状态生效；当前 TaskSet/轮次围栏；候选形成与多对象安装完成 |
-| Worker | [server.cpp](../../src/worker/server.cpp) 的输入缓存、staging_lease、InputCleanup 和执行连接交接；[worker.cpp](../../src/worker/worker.cpp) 的 open_task/configure；[task_execution.cpp](../../src/worker/task_execution.cpp) 的校验和候选目录发布 | 已接纳与正在计算；任务连接与实例；候选目录与服务发布；删除成功与预算归还 |
-| Shuffle | [shuffle_io.cpp](../../src/worker/shuffle_io.cpp) 的 reserve_staging/reserve_read_for/fetch/fetch_many | 输入暂存与网络许可；缓存副本与生产输出；读取错误的输入索引与 DAG 修复 |
-| frontend | [runtime.c](../../src/frontend/pg/runtime.c) 的 start/run/close_state；[pg_gateway.cpp](../../src/frontend/pg_gateway.cpp) 的 guard/HelperSignalMask/launch_rpc/Session 清理；[plan_adapter.c](../../src/frontend/pg/plan_adapter.c) 的原函数 ACL 和内联依赖 | 缓存描述与运行句柄；辅助线程通知与 RPC 结果；执行/消费/提交未知的错误出口 |
-| 类型与编码 | [schema.cpp](../../src/common/schema.cpp) 的 validate_schema/widened_integer_type；[native_plan.cpp](../../src/executor/native_plan.cpp) 的原生提交/批次校验；[result_stream.cpp](../../src/executor/result_stream.cpp) 的 Schema/单元格读取；[output_writer.cpp](../../src/executor/output_writer.cpp) 的批次写出适配 | 公共类型与原生布局；借用批次与拥有对象；原生计算错误与非空/输出合同；结果消费与业务执行 |
-
-资源顺序另核对了 ShuffleReadBudget 的联合许可、BroadcastInputCache 的 loading/回退与 release_query、Worker 输入清理，以及 QueryService 的消费游标释放；文件删除与额度归还见 [staging_cleanup.hpp](../../src/worker/staging_cleanup.hpp)。[Registry](../../src/master/cluster/registry.cpp) 的 expire_locked/register_worker 撤销旧成员域账本，与向原进程确认终止分开；[AsyncWorkPool](../../include/cspark/master/async_work.hpp) 队满返回未接纳，不在控制线程等待排队空间。
-
-已阅读 [worker/execution_contract_test.cpp](../../tests/worker/execution_contract_test.cpp) 的同 owner 等待不占全局许可、备用 owner 许可归还、暂存超限/取消及删除失败后的额度保留与重试断言。仅为局部静态证据，未执行，未证明跨层无环或大负载活性；资源预算不是新的上游机制迁移。
-
-补充阅读了 [control_test.cpp](../../tests/master/control_test.cpp) 的异步完成通知与 offers 断言、[native_plan_test.cpp](../../tests/executor/native_plan_test.cpp) 的原生绑定构造，以及 [worker/execution_contract_test.cpp](../../tests/worker/execution_contract_test.cpp) 的多文件 Schema 拒绝/行袋断言。只据所读场景说明测试意图，未执行，未审计整份故障矩阵。既有设计中的固定 Spark/DuckDB/PG 源码对照保留；本次不声称重新核对全部上游或新增机制迁移。
-
-执行定义的逐字段比较由 `plan/comparison.hpp` 维护，master 的 `plan_comparison.hpp` 仅补充 AQE 版本身份。`plan/typed_execution.cpp` 拥有通用的不可变校验记录和上游依赖失效传播，`plan_codec.cpp` 的快照工厂接纳可选基版本；它们不依赖 AQE 规则或输出选择状态。
-
-master 服务的 DuckDB 规划实例由入口组合层持有并注入 native_planning，分析与规划请求独立创建 Connection；不让 master 控制模块直接依赖 DuckDB。所有权、配置及失败边界见[共享规划实例](../design/physical-plan.md#master-共享规划实例)。
+2026-10-30 的主链路和生命周期静态核查以源码 `f710057aa22a` 为基线。原记录可用 `git show bb3b2600:docs/reference/modules.md` 查看，证据范围为源码与测试断言阅读。
 
 ## 可选执行准备模块
 
@@ -74,9 +52,7 @@ Shuffle 批量获取仍由 `worker/shuffle_io.cpp` 的原 Executor 准入与计�
 
 `protocol/task_replay.hpp` 仅描述原canonical元数据字节的分段所有权和精确比较，task.cpp/remote_task.cpp沿同一字段writer输出旧文本或分段凭据；不是计算行值serde。Worker沿私有缓存模板拥有注册/Query内的可选共享字节，TaskRuntime仍拥有接纳回执。见 [精确重放凭据](../design/worker.md#worker-精确重放凭据共享)。
 
-`worker/task_definition_cache.hpp` 的私有模板同时管理计算定义和 Broadcast 元信息，二者分开计费；protocol 拥有元信息提取、完整恢复和指纹，Coordinator 只提供普通 Broadcast 资格提示，最终合法性仍由完整合同判定。没有增加模块依赖。
-
-`worker/task_definition_cache.hpp` 是 Worker 私有的有界不可变定义缓存，不拥有 Attempt、输出或 DuckDB 可变计划；protocol 的定义专用绑定 codec 只能附接受检 base，完整 codec 仍拒绝缺失计算。worker client 的 `TaskDefinitionState` 是 Backend 私有的查询派发辅助索引，只协调已计费的首发等待与提示。TaskSet/Backend 在原取消和接纳期限内退出等待，Registry 与 TaskRuntime 的接纳/未知账本不变，无新模块/线程。
+[Worker 私有缓存模板](../../src/worker/task_definition_cache.hpp) 持有受检的不可变计算定义和 Broadcast 元信息，两类缓存分别计费。protocol 负责指纹及完整请求恢复，[Worker 客户端](../../src/worker/client.cpp) 的 `TaskDefinitionState` 为 Backend 协调首发等待和驻留提示。缓存与接纳边界见 [Worker 缓存设计](../design/worker.md#worker-definition-cache)和 [Task 协议](protocols/task.md#worker-公共计算定义复用)。
 
 `worker/task_result_metadata.hpp` 是 Worker 私有的有界成功信封构造，复用 protocol 转换和 transport 消息上限；ArtifactLifecycle 保留元数据读者及文件校验。TaskSetManager 的新读取仍在原结果池/额度中执行，Coordinator 做原输出校验，原选择/注册/取消围栏不变，无新模块或线程。
 
@@ -280,7 +256,7 @@ DAGScheduler 的单一 Stage 记录按固定计划验证依赖与任务子集，
 
 `src/frontend/pg/resident.c` 管理 PG hook、FDW 映射、权限及能力门禁；`pg/plan_adapter.c` 在执行准备入口导出计划，`pg/runtime.c` 管理独立 Portal 引擎、结果及失败清理；本地 PG 对象/回调与 C++ 会话分开，缓存计划只含执行标记和可复制表结构描述，运行句柄归 Portal。`pg_adapter.cpp` 将类型化描述转为共享自有计划，`pg_gateway.cpp` 在线程内执行短 RPC 与消费续租，不调用 PG API。`pg_bridge.h` 是异常安全 C ABI。PG 模块以独立 CMake target 构建，边界检查包含 C 源与头。
 
-master 的 `result_cursor.cpp` 持有最近批次重放与单个待发行；executor 的 `result_stream.cpp` 只适配 master 自有结果文件。共享协议描述数据，不持有这些角色状态。取批/关闭不持有 Query 全局锁；PG 错误/事务/子事务与上下文回调清理本地句柄，master 租约回收失联消费者。当前能力与真实验证见[常驻 frontend](../guides/deployment/frontend.md)。
+PG Portal 经 gateway 取批和关闭消费。PG 错误、事务和子事务回调及上下文回调负责清理本地句柄。批次重放归 `cspark_result`，Worker 的 `ResultStore` 管理结果文件与租约。源码归属见[共用结果读取适配](#共用结果读取适配)，当前能力与验证见[常驻 frontend](../guides/deployment/frontend.md)。
 
 Registry 的 `offers` 提供已扣除上报/预留并集占用的资源快照，`resource_domain` 仅作为一轮共享快照的身份，不被解引用。TaskScheduler 共享并递减 offers；Registry 的 `reserve` 再原子核对当前代次、状态和真实容量，不使用前序 Task 证明或 `can_reserve` 探测。`occupied_count` 由 inventory、预留、释放和 Query 关闭增量维护，不在每次容量检查重建集合。TaskSetManager 通过独立 `completed` 回执确认终止，及时清除旧活动占用；普通 `release` 保留未知终止语义。inventory 快照序号及短期终止屏蔽防止迟到活动复活，见[集群合同](protocols/cluster.md#task-status-updates)。成员替换与未知终止规则保持原契约。
 
@@ -318,7 +294,7 @@ Task 的输入由 WorkerServer 准备文件或固定 URI，`TaskInputBinding` �
 
 ## S03 查询级输出跟踪
 
-`master/output_tracker.hpp` / `master/query/output_tracker.cpp` 属于 master/query。OutputTracker 持有每个逻辑任务唯一有效的选中结果、Worker 启动/注册身份、Worker 物理块位置、字节和内容摘要、变更 epoch；MaterializationState 成为其内部完整阶段统计派生视图。Coordinator 不再另外维护 completed 与 stage_outputs；只保留调度围栏回调到 DAG 事件之间的短期待收集队列。输入绑定、精确失效、最终输出及统计读取统一使用 Tracker。Tracker 不探测存储、不选 Attempt、不决定依赖补算；调度、DAG 和验证过的持久检查点继续承担原职责。表发布类型供既有接口复用，不因此取得表提交权。见 [S03 记录](../work-items/S03-output-tracker.md)。
+[OutputTracker](../../src/master/query/output_tracker.cpp) 在内存中维护每个逻辑任务当前有效的选中输出，并提供块位置、摘要和派生统计。[StageOutputTracker](../../src/master/query/stage_outputs.cpp) 将调度器选中的 Attempt 登记到 Tracker，供后续任务绑定输入。选中、失效与补算的职责见 [Master 状态归属](../design/master.md#master-内部状态归属)。
 
 ## 批次行分区工具
 
@@ -326,19 +302,12 @@ Task 的输入由 WorkerServer 准备文件或固定 URI，`TaskInputBinding` �
 
 ## S04 Shuffle 文件实现交接
 
-`master/shuffle_manager.hpp` / `master/query/shuffle_manager.cpp` 持有查询级 Exchange 布局登记和 Active/Retiring/Released 状态；BlockResolver 通过 OutputTracker 解析生产任务、端口和桶，也提供生产者/桶集合的完整块范围接口。布局登记不复制有效输出权威，不改调度选择或 DAG 恢复。Coordinator 在关闭文件服务并等待在途读取退出后释放登记和运行输出元数据；远程 Worker 仍遵循原 close_query 确认及未知占用规则。
-
-`worker/shuffle_io.hpp` / `worker/shuffle_io.cpp` 承接现有文件 Reader 与原生任务输出 Writer。Reader 使用通用 RpcClient 下载并报告带输入索引的 FetchFailure；历史 Remote 描述可保留回退字段，正常中间输出不创建 master 镜像；URI 与空输入仍走原绑定。`shuffle_io` 不再包含编码 Writer；`worker/duckdb_shuffle_writer` 持有单端口布局与候选文件，复用 executor 的 ParquetOutputWriter；Task 仍负责所有端口完整验收和目录发布，WorkerServer 仍负责远程对象发布。接口未冻结第三方插件 ABI，也没有引入独立 Shuffle 服务。见 [S04 实现记录](../work-items/S04-shuffle-handoff.md)；对应切片的未验证范围保留在该交付记录中。
-
-`worker/shuffle_io` 的 `materialize_shuffle_outputs` 在 Task 本地验收后、远程对象发布前，默认保留直接写出的桶文件；Worker 启动时显式选择 Consolidated 才将多桶 Hash/Range 端口的完整 Parquet payload 顺序合并为每端口一个容器。Worker Entry 持有按 manifest 下标排列的文件/offset/bytes 索引，Master 的选中块身份与 wire 不变；通用 transport 只提供不可变文件区间的 artifact 登记，不解释 Shuffle。Worker 摘要与结果保留读取同一索引，结果租约固定容器 inode 并按整个容器保守计费；查询关闭沿原发送/元数据读者排空后回收。详细布局、流式预留及限制见[Shuffle 设计](../design/distributed-execution.md#shuffle-materialization)。
-
-后续 Reader 的批次并发和 Worker 级读取/暂存许可属于同一 worker/shuffle_io；WorkerServer 组织输入索引、计量及任务退出后的私有输入清理；普通 Shuffle 与广播由 worker/shuffle_io 统一核对并借用本地 artifact，广播缓存仍拥有完整对象介质和退役生命周期。通用 RpcClient 只增加分块取消回调，不依赖 Worker 状态。当前并发交接及未验证边界见[主链路推进](../work-items/distributed-batch-execution.md)。
+- [ShuffleManager 与 BlockResolver](../../src/master/query/shuffle_manager.cpp) 管理查询级 Exchange 布局，并通过 OutputTracker 解析选中的逻辑块。布局、读取和发布的职责见 [Shuffle 架构](../design/distributed-execution.md#shuffle-架构与端到端交接)。
+- [Worker Writer](../../src/worker/duckdb_shuffle_writer.cpp) 与 [Parquet Writer](../../src/executor/output_writer.cpp) 写出候选块。Direct 保留桶文件，Consolidated 在写出多桶 Hash/Range 输出时将各桶字节流追加到端口容器。[shuffle_io.cpp](../../src/worker/shuffle_io.cpp) 负责读取，并在发布前校验 Writer 提供的块回执。段索引与发布顺序见 [Shuffle 物化设计](../design/distributed-execution.md#shuffle-materialization)。
 
 ### Worker 失联与输出失效
 
-NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Registry valid 围栏识别注册过期/替换，direct endpoint 通过独立周期健康探测识别实例更换或连续不可达。TaskSchedulerQuery 在全局宿主推进时按 endpoint/incarnation/registration 去重失效通知，在推进任务集前撤销未完成 TaskSet 中该节点已选中的非持久分区，继续保留未知终止的资源占用语义。DAGScheduler 将通知交给 Coordinator，后者批量撤销 Tracker 和待交接的完整 Attempt、写持久失效记录；DAG 从未完成结果向上寻找缺失依赖，完成下游不因上游文件丢失而失效。新选中输出统一保留 Worker 位置及摘要；历史远端表副本仅按原回执执行协调或释放。该切片仅编译/静态检查，未运行测试，见[实现记录](../work-items/worker-output-loss.md)。
-
-DAGScheduler 统一持有父依赖、合法任务集合、轮次和运行状态。StageOutputTracker 是 OutputTracker/ShuffleManager 的窄交接外观，`register_selected` 只登记当前内存选中输出；不提供 checkpoint 恢复入口，也不再保存 available/completed 等第二份有效结果账本；pending 只覆盖围栏回调至 DAG 事件之间。Worker 摘要、进程信息及资源管理分别使用类型化 Worker.OutputMetadata、Transport.ProcessInfo 和 Worker.Resources/ConfigureResources，不再分配通用命令号。DAG 的父依赖和合法任务子集检查在分配新轮次时执行；已经验收的下游输出不会因为上游后续失联而被否定。
+[Coordinator](../../src/master/query/coordinator.cpp) 查询失联 Worker 上的选中输出，将对应生产者身份交给 [DAGScheduler](../../src/master/query/dag_scheduler.cpp)。DAG 基于内存中的有效输出裁决失效与补算。共享生产者的下游回滚规则见 [Master 状态归属](../design/master.md#master-内部状态归属)。
 
 ## Dataset/RDD 与原生规划
 

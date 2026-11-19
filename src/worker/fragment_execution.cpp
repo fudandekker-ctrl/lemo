@@ -19,6 +19,7 @@
 #include <optional>
 #include <mutex>
 #include <duckdb/common/types/data_chunk.hpp>
+#include <duckdb/common/types/date.hpp>
 #include "cspark/storage/immutable_file.hpp"
 #include <duckdb/planner/logical_operator.hpp>
 #include <duckdb/planner/operator/logical_extension_operator.hpp>
@@ -33,6 +34,8 @@
 #include <cstdlib>
 #include <fstream>
 #include <string_view>
+#include <type_traits>
+#include <variant>
 
 namespace cspark::worker_detail {
 namespace fs = std::filesystem;
@@ -40,7 +43,8 @@ namespace {
 // The terminal output port has a variable file set. Its file ordinal is not an
 // Iceberg partition value. Partition values come from the validated Parquet.
 class IdentityTableWriter {
-    using Key = std::optional<int64_t>;
+    using BatchKey = std::variant<std::monostate, int64_t, duckdb::hugeint_t, std::string_view>;
+    using Key = std::variant<std::monostate, int64_t, duckdb::hugeint_t, std::string>;
     struct Active {
         uint32_t index;
         std::unique_ptr<ParquetOutputWriter> writer;
@@ -54,6 +58,7 @@ public:
         });
         if(field==table_.schema.end())throw std::invalid_argument("identity partition source missing");
         column_=static_cast<size_t>(field-table_.schema.begin());
+        partition_type_ = field->type.kind;
     }
     void set_metadata(std::map<std::string,std::string> metadata) {
         std::lock_guard guard(mutex_);
@@ -63,16 +68,51 @@ public:
         std::lock_guard guard(mutex_);
         duckdb::UnifiedVectorFormat vector;
         chunk.data[column_].ToUnifiedFormat(chunk.size(),vector);
-        const auto *values=duckdb::UnifiedVectorFormat::GetData<int64_t>(vector);
-        std::map<Key,std::vector<duckdb::sel_t>> groups;
+        std::map<BatchKey,std::vector<duckdb::sel_t>> groups;
         for(duckdb::idx_t row=0;row<chunk.size();++row) {
             const auto index=vector.sel->get_index(row);
-            const Key key=vector.validity.RowIsValid(index)?Key(values[index]):std::nullopt;
+            BatchKey key;
+            if (vector.validity.RowIsValid(index)) {
+                if (partition_type_ == TypeKind::Date) {
+                    const auto date = duckdb::UnifiedVectorFormat::GetData<duckdb::date_t>(vector)[index];
+                    if (!date.IsFinite()) throw std::invalid_argument("DATE partition requires a finite date");
+                    key = int64_t(date.days);
+                } else if (partition_type_ == TypeKind::Integer) {
+                    key = int64_t(duckdb::UnifiedVectorFormat::GetData<int32_t>(vector)[index]);
+                } else if (partition_type_ == TypeKind::Boolean) {
+                    key = int64_t(duckdb::UnifiedVectorFormat::GetData<bool>(vector)[index]);
+                } else if (partition_type_ == TypeKind::Decimal) {
+                    switch (chunk.data[column_].GetType().InternalType()) {
+                    case duckdb::PhysicalType::INT16:
+                        key = int64_t(duckdb::UnifiedVectorFormat::GetData<int16_t>(vector)[index]); break;
+                    case duckdb::PhysicalType::INT32:
+                        key = int64_t(duckdb::UnifiedVectorFormat::GetData<int32_t>(vector)[index]); break;
+                    case duckdb::PhysicalType::INT64:
+                        key = duckdb::UnifiedVectorFormat::GetData<int64_t>(vector)[index]; break;
+                    case duckdb::PhysicalType::INT128:
+                        key = duckdb::UnifiedVectorFormat::GetData<duckdb::hugeint_t>(vector)[index]; break;
+                    default:
+                        throw std::invalid_argument("invalid DECIMAL partition vector");
+                    }
+                } else if (partition_type_ == TypeKind::Varchar) {
+                    const auto &text = duckdb::UnifiedVectorFormat::GetData<duckdb::string_t>(vector)[index];
+                    key = std::string_view(text.GetData(), text.GetSize());
+                } else {
+                    key = duckdb::UnifiedVectorFormat::GetData<int64_t>(vector)[index];
+                }
+            }
             groups[key].push_back(static_cast<duckdb::sel_t>(row));
         }
         for(auto &[key,rows]:groups) {
             executor_.check_stopped();
-            auto &writer=for_key(key);
+            // The batch retains its string bytes until its groups have been written.
+            // Only the active writer map keeps an owned key across batches.
+            auto &writer=for_key(std::visit([](const auto &value) -> Key {
+                if constexpr (std::is_same_v<std::decay_t<decltype(value)>, std::string_view>)
+                    return std::string(value);
+                else
+                    return value;
+            }, key));
             duckdb::SelectionVector selection(rows.data(),rows.size());
             duckdb::DataChunk selected;
             selected.InitializeEmpty(chunk.GetTypes());
@@ -81,7 +121,7 @@ public:
         }
     }
     std::vector<OutputFile> finish(std::vector<std::string> *hashes) {
-        if(!next_) (void)for_key(std::nullopt);
+        if(!next_) (void)for_key(Key{});
         while(!active_.empty()) close(active_.begin());
         std::sort(outputs_.begin(),outputs_.end(),[](const auto &left,const auto &right) {
             return left.partition<right.partition;
@@ -96,8 +136,10 @@ private:
         if(next_==10000)throw std::invalid_argument("partitioned table Task exceeds its file limit");
         if(active_.size()==16)close(active_.begin());
         const auto index=next_++;
+        const auto exact_column = partition_type_ == TypeKind::Varchar ? std::optional<size_t>(column_) : std::nullopt;
         auto writer=std::make_unique<ParquetOutputWriter>(executor_,table_.schema,
-            std::vector<fs::path>{temporary_/output_file_name(table_.port,index)},std::nullopt,true);
+            std::vector<fs::path>{temporary_/output_file_name(table_.port,index)},std::nullopt,true,false,
+            PartitionWriteMode::Immediate,std::vector<size_t>{},std::nullopt,false,nullptr,false,exact_column);
         if(!metadata_.empty())writer->set_file_metadata(metadata_);
         return *active_.emplace(key,Active{index,std::move(writer)}).first->second.writer;
     }
@@ -112,6 +154,7 @@ private:
     const TableOutput &table_;
     fs::path temporary_,committed_;
     size_t column_=0;
+    TypeKind partition_type_ = TypeKind::BigInt;
     uint32_t next_=0;
     std::mutex mutex_;
     std::map<Key,Active> active_;

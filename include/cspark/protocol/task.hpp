@@ -12,7 +12,7 @@
 
 namespace cspark {
 
-inline constexpr uint32_t current_task_protocol = 80;
+inline constexpr uint32_t current_task_protocol = 81;
 
 struct TaskIdentity {
     std::string query_id;

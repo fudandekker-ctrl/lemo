@@ -189,6 +189,11 @@ def main():
             db.execute("COPY (SELECT 1::BIGINT user_id,i::BIGINT amount FROM range(10000) t(i)) TO "+literal(native_files['native_hot'])+" (FORMAT PARQUET)")
             db.execute("COPY (SELECT id::BIGINT AS id,g::BIGINT AS g,n::DECIMAL(12,3) AS n,n::FLOAT AS r,d::DATE AS d,t::TIME AS t,ts::TIMESTAMP AS ts,tz::TIMESTAMPTZ AS tz FROM (VALUES (1,1,'0.125','2024-01-31','23:30:00','2024-01-31 23:30:00','2024-01-31 23:30:00+00'),(2,1,'1.500','2024-02-29','00:30:00','2024-02-29 00:30:00','2024-02-29 00:30:00+00'),(3,1,'1.500','2024-02-29','00:30:00','2024-02-29 00:30:00','2024-02-29 00:30:00+00'),(4,2,'3.125','2024-03-01','12:00:00','2024-03-01 12:00:00','2024-03-01 12:00:00+00'),(5,2,NULL,NULL,NULL,NULL,NULL),(6,NULL,'4.000','2024-03-31','23:59:59','2024-03-31 23:59:59','2024-03-31 23:59:59+00')) v(id,g,n,d,t,ts,tz)) TO "+literal(native_files['native_range_values'])+" (FORMAT PARQUET)")
         typed=root/'typed.parquet';db.execute("COPY (SELECT i::INTEGER AS id, (i*10)::BIGINT AS amount,CASE WHEN i%5=0 THEN NULL ELSE '你好' END::VARCHAR AS label,CASE WHEN i%7=0 THEN NULL ELSE i%2=0 END::BOOLEAN AS active, DATE '2026-10-23' AS day FROM range(23) t(i)) TO "+literal(typed)+" (FORMAT PARQUET)")
+        if args.case == 'native-query-window-values':
+            range_edge = root / 'native_window_range_edge.parquet'
+            db.execute("COPY (SELECT * FROM (VALUES (1::BIGINT,'-9223372036854775808'::BIGINT),"
+                       "(2,120),(NULL,130)) t(user_id,amount)) TO " + literal(range_edge) + " (FORMAT PARQUET)")
+            native_files['native_window_range_edge'] = range_edge
         money=root/'money.parquet'
         db.execute('CREATE TABLE money(id BIGINT,price DECIMAL(18,2),wide DECIMAL(38,0),fraction DECIMAL(38,38))')
         maximum='9'*38;small='0.'+'0'*37+'1'
@@ -385,6 +390,12 @@ def main():
             master_args[master_args.index('items='+str(typed))]='items='+str(parts[0])
             for part in parts[1:]:master_args.extend(['--shared-table','items='+str(part)])
 
+        if args.case in ('native-query-ordering', 'native-query-window-values'):
+            for partition in range(2):
+                part = root / f'window-cte-{partition}.parquet'
+                db.execute('COPY (SELECT * FROM read_parquet(' + literal(typed) + ') WHERE id%2=' +
+                           str(partition) + ') TO ' + literal(part) + ' (FORMAT PARQUET)')
+                master_args.extend(['--shared-table', 'window_cte_split=' + str(part)])
         master_args.extend(['--shared-table','floating='+str(floating_file),'--shared-table','small_numbers='+str(small_file),'--shared-table','real_numbers='+str(real_file),'--shared-table','date_values='+str(dates_file),'--shared-table','date_infinite='+str(date_inf_file)])
         for name,path in statistics_tables:master_args.extend(['--shared-table',name+'='+str(path)])
         for name,path in optimizer_tables:master_args.extend(['--shared-table',name+'='+str(path)])
@@ -498,6 +509,8 @@ def main():
             return output
         run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','orders','--source','orders'])
         bind_test_source(sockets/'.s.PGSQL.55439', 'items', 'items')
+        if args.case in ('native-query-ordering', 'native-query-window-values'):
+            bind_test_source(sockets/'.s.PGSQL.55439', 'window_cte_split', 'window_cte_split')
         bind_test_source(sockets/'.s.PGSQL.55439', 'money', 'money')
         for name in extra_tables+['money_overflow','floating','small_numbers','real_numbers','date_values','date_infinite']+list(using_files):
             bind_test_source(sockets/'.s.PGSQL.55439', name, name)
@@ -2536,7 +2549,7 @@ print(json.dumps(result))
                 run_core(assert_composition=assert_composition, client=client, db=db, distributed_explain=distributed_explain, expected=expected, explain_native=explain_native, failed=failed, file=file, literal=literal, native_expected=native_expected, native_files=native_files, numeric_bag=numeric_bag, query=query, root=root, sql=sql)
             elif args.case=='native-query-ordering':
                 from pg_native_query_ordering import run_ordering
-                run_ordering(assert_composition=assert_composition, db=db, distributed_explain=distributed_explain, execute_native=execute_native, explain_native=explain_native, failed=failed, file=file, literal=literal, native_ordered_expected=native_ordered_expected, query=query, root=root, sql=sql)
+                run_ordering(assert_composition=assert_composition, db=db, distributed_explain=distributed_explain, execute_native=execute_native, explain_native=explain_native, failed=failed, file=file, literal=literal, native_ordered_expected=native_ordered_expected, query=query, root=root, sql=sql, cte_source_file=typed)
             elif args.case=='native-query-protocol':
                 from pg_native_query_protocol import run_protocol
                 run_protocol(client=client, distributed_explain=distributed_explain, expected=expected, query=query, root=root, sql=sql)
@@ -2572,7 +2585,7 @@ print(json.dumps(result))
                 run_window_values(assert_composition=assert_composition, client=client, db=db,
                                   distributed_explain=distributed_explain, execute_native=execute_native,
                                   explain_native=explain_native, literal=literal, native_advanced_check=native_advanced_check,
-                                  native_files=native_files, query=query, root=root)
+                                  native_files=native_files, query=query, root=root, window_source_file=typed)
             elif args.case=='native-query-range':
                 from pg_native_query_range import run_range
                 run_range(assert_composition=assert_composition, client=client, literal=literal, native_advanced_check=native_advanced_check, native_expected=native_expected, native_files=native_files, native_oracle=native_oracle, query=query, root=root)

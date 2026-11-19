@@ -1276,6 +1276,27 @@ Status SqliteStore::progress_partition_upload(std::string_view path,std::string_
         } catch(const SqlError &e) {return error(e);}
     });
 }
+Status SqliteStore::close_single_file_attempt(const CommitContext &ctx, const Object &file,
+                                             std::string_view worker) {
+    return RunInTransaction([&]() -> Status {
+        try {
+            Statement planned(db_, "SELECT u.bytes,u.sha256,coalesce(i.inode,'') FROM ice_partition_uploads u "
+                "LEFT JOIN ice_partition_upload_inodes i ON i.catalog=u.catalog AND i.path=u.path "
+                "WHERE u.catalog=? AND u.root=? AND u.path=?");
+            planned.bind(1, catalog_); planned.bind(2, file.path); planned.bind(3, file.path);
+            const bool registered = planned.next();
+            if (registered && (planned.integer(0) != file.bytes || planned.text(1) != file.sha256 ||
+                               planned.text(2).empty()))
+                return ValidationFailed("closed file differs from the registered native upload");
+            ICEBERG_RETURN_UNEXPECTED(record_attempt(ctx, file.path, worker, file.bytes, file.sha256));
+            if (registered) {
+                Statement transferred(db_, "UPDATE ice_partition_uploads SET done=1 WHERE catalog=? AND path=?");
+                transferred.bind(1, catalog_); transferred.bind(2, file.path); transferred.next();
+            }
+            return {};
+        } catch (const SqlError &e) { return error(e); }
+    });
+}
 Status SqliteStore::close_partition_attempt(const CommitContext &ctx,std::string_view root,std::string_view worker,
     const std::vector<Object> &files) {
     return RunInTransaction([&]() -> Status {

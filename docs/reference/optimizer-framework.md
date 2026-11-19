@@ -144,7 +144,9 @@ ALL和DISTINCT的Set节点按左完整元组、右完整对应元组建立同一
 
 分组集直接消费带窗口的单输入闭合区域时，若区域先从扫描、过滤、投影或这些来源的 UNION ALL Gather 多个分区的行再执行窗口，同样在 Stage 生成前拒绝。窗口后保留的 LIMIT 不改变窗口读取完整输入的要求。已在窗口前进行归约的输入、聚合状态汇总和实际单生产分区按各自的分布合同判断。
 
-如果原生分组集后备的输入已经是 Single，校验沿已知的单输入物理链检查局部投影/过滤、Sort、Top-N 和 Limit，找到第一个接收多个真实生产分区的 Gather 后核查其输入。已在 Single 上执行的局部候选及只读取一个分区的 Gather 可以继续向上追溯。只有通过扫描、局部计算和 UNION ALL 证明该 Gather 集中多分区业务原始行时才拒绝。局部 Top-N/Limit 候选、聚合状态和实际单生产分区保留各自的合同。其他算子或多路输入在证明范围之外。分区证据来自 Prepared PP/RDD，检查在 Stage 生成前进行。
+分布式展开在 DuckDB 的初始优化之后创建普通聚合分支。新分支含 DISTINCT 聚合时，沿 DuckDB 的 DISTINCT 重写配置调用同一个 `MultiStageAggregateRewriter`，再交给物理规划。固定 DuckDB v2.0.0 的 `optimizer.cpp` 将该重写排在分组集展开之后，`multi_stage_aggregate_rewriter.cpp::CreateDistinctBranch` 将 FILTER 谓词保留在去重键中，使没有合格输入的分组仍能进入最终聚合。对应上游断言见 `test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test`。cspark 将同一重写限定在新生成的分支内，集合出现次数、合成 NULL、HAVING 及物理分布校验沿原路径处理。
+
+如果原生分组集后备的输入已经是 Single，校验沿已知的单输入物理链检查局部投影/过滤、共享 CTE 的转发节点、Sort、Top-N 和 Limit，找到第一个接收多个真实生产分区的 Gather 后核查其输入。已在 Single 上执行的局部候选及只读取一个分区的 Gather 可以继续向上追溯。只有通过扫描、局部计算、共享 CTE 的转发节点和 UNION ALL 证明该 Gather 集中多分区业务原始行时才拒绝。局部 Top-N/Limit 候选、聚合状态和实际单生产分区保留各自的合同。其他算子或多路输入在证明范围之外。分区证据来自 Prepared PP/RDD，检查在 Stage 生成前进行。
 
 此处参考 Spark v4.0.1 的 [TakeOrderedAndProjectExec.doExecute](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala) 和 Doris 3.0.3-rc01 的 [LogicalTopNToPhysicalTopN.twoPhaseSort](https://github.com/apache/doris/blob/3.0.3-rc01/fe/fe-core/src/main/java/org/apache/doris/nereids/rules/implementation/LogicalTopNToPhysicalTopN.java)。前者先按分区保留有界候选，后者显式区分 `LOCAL_SORT → MERGE_SORT` 和完整输入的 `GATHER_SORT`。cspark 复用既有候选合同，仅对原生分组集后备检查完整输入收集。核对了 Spark 的 `TakeOrderedAndProjectSuite`，未运行上游测试。
 

@@ -33,14 +33,15 @@
  	return std::move(global_state);
  }
  
-@@ -772,6 +777,7 @@
+@@ -772,7 +777,8 @@
  static void ParquetCopySerialize(Serializer &serializer, const FunctionData &bind_data_p,
                                   const CopyFunction &function) {
  	auto &bind_data = bind_data_p.Cast<ParquetWriteBindData>();
 +	if(!bind_data.cspark_write_statistics)throw NotImplementedException("diagnostic statistics option is not a serialized COPY contract");
+ 	if (!bind_data.cspark_exact_string_statistics_column.empty()) {
+ 		throw NotImplementedException("Exact Parquet string statistics are only supported by the native table writer");
+ 	}
  	serializer.WriteProperty(100, "sql_types", bind_data.sql_types);
- 	serializer.WriteProperty(101, "column_names", bind_data.column_names);
- 	serializer.WriteProperty(102, "codec", bind_data.codec);
 --- a/extension/parquet/parquet_reader.cpp
 +++ b/extension/parquet/parquet_reader.cpp
 @@ -1488,6 +1488,7 @@
@@ -198,15 +199,17 @@
  
  		if (COPY_DIRECTLY_FROM_VECTOR) {
  			continue;
-@@ -263,7 +263,7 @@
+@@ -263,7 +263,10 @@
  	}
  
  	unique_ptr<ColumnWriterStatistics> InitializeStatsState() override {
--		return OP::template InitializeStats<SRC, TGT>();
-+		return writer.cspark_write_statistics ? OP::template InitializeStats<SRC, TGT>() : nullptr;
- 	}
- 
- 	bool HasDictionary(PrimitiveColumnWriterState &state_p) override {
++		if (!writer.cspark_write_statistics) {
++			return nullptr;
++		}
+ 		auto stats = OP::template InitializeStats<SRC, TGT>();
+ 		if constexpr (std::is_same<OP, ParquetStringOperator>::value) {
+ 			stats->template Cast<StringStatisticsState>().exact_bounds = writer.ExactStringStatistics(schema_path);
+ 		}
 @@ -302,7 +302,7 @@
  		state.dictionary.IterateValues([&](const SRC &src_value, const TGT &tgt_value) {
  			if (!STATS_PER_OCCURRENCE) {
