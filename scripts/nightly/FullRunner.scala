@@ -4,6 +4,7 @@ import java.nio.file.{Files, Paths, StandardCopyOption}
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.{Executors, TimeUnit}
 import java.util.concurrent.atomic.AtomicBoolean
+import scala.collection.JavaConverters._
 
 object FullRunner {
   def write(path: String, data: String): Unit = {
@@ -16,6 +17,7 @@ object FullRunner {
     val out = root + "/spark-results"
     val mapper = new ObjectMapper()
     val config = mapper.readTree(Files.readAllBytes(Paths.get(root, "run.json")))
+    val parquetPrefix = config.path("spark_parquet_prefix").asText("")
     val spark = SparkSession.builder.appName("cspark-nightly-" + config.get("run_id").asText()).getOrCreate()
     spark.sparkContext.setLogLevel("WARN")
     val timer = Executors.newSingleThreadScheduledExecutor()
@@ -30,7 +32,11 @@ object FullRunner {
           val kind = field.get("type").asText() match { case "VARCHAR" => "STRING"; case other => other }
           ddl += ("`" + field.get("name").asText() + "` " + kind)
         }
-        spark.read.schema(ddl.mkString(", ")).parquet(root + "/dataset/" + table.get("name").asText()).createOrReplaceTempView(table.get("name").asText())
+        val name = table.get("name").asText()
+        val paths = if (parquetPrefix.isEmpty) Seq(root + "/dataset/" + name) else {
+          table.get("files").elements().asScala.map(file => parquetPrefix + file.get("file").asText()).toVector
+        }
+        spark.read.schema(ddl.mkString(", ")).parquet(paths: _*).createOrReplaceTempView(name)
       }
       val readyDeadline = System.currentTimeMillis() + 120000
       while (spark.sparkContext.getExecutorMemoryStatus.size < 3 && System.currentTimeMillis() < readyDeadline) Thread.sleep(200)

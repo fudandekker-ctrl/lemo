@@ -105,6 +105,110 @@ bool ClosedRegionBuilder::owns_subquery_expression(d::LogicalOperator &op) {
     return found;
 }
 
+bool ClosedRegionBuilder::scalar_cardinality_guard(d::LogicalOperator &node) {
+    using K = d::LogicalOperatorType;
+    if (node.type != K::LOGICAL_PROJECTION || node.expressions.size() != 1 || node.children.size() != 1 ||
+        node.expressions[0]->GetExpressionClass() != d::ExpressionClass::BOUND_CASE ||
+        node.children[0]->type != K::LOGICAL_AGGREGATE_AND_GROUP_BY) return false;
+    auto &aggregate = node.children[0]->Cast<d::LogicalAggregate>();
+    const auto &choice = node.expressions[0]->Cast<d::BoundCaseExpression>();
+    if (!aggregate.groups.empty() || !aggregate.grouping_functions.empty() || aggregate.grouping_sets.size() > 1 ||
+        aggregate.expressions.size() != 2 ||
+        choice.CaseChecks().size() != 1 || aggregate.children.size() != 1 ||
+        !owns_subquery_expression(node) || !native_subquery_repeatable(*ctx_.connection.context, node)) return false;
+    for (size_t i = 0; i < 2; ++i) {
+        if (aggregate.expressions[i]->GetExpressionClass() != d::ExpressionClass::BOUND_AGGREGATE) return false;
+        const auto &call = aggregate.expressions[i]->Cast<d::BoundAggregateExpression>();
+        if (call.Function().GetName().GetIdentifierName() != (i ? "count_star" : "first") ||
+            call.GetChildren().size() != (i ? 0 : 1) ||
+            call.IsDistinct() || call.GetFilter() || call.GetOrderBys()) return false;
+    }
+    const auto references = [&](const d::Expression &expression, size_t index) {
+        if (expression.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return false;
+        const auto &column = expression.Cast<d::BoundColumnRefExpression>();
+        return column.Depth() == 0 && column.Binding() == aggregate.GetColumnBindings().at(index);
+    };
+    const auto &when = *choice.CaseChecks()[0].when_expr;
+    const auto &then = *choice.CaseChecks()[0].then_expr;
+    if (!d::BoundComparisonExpression::IsComparison(when) ||
+        when.GetExpressionType() != d::ExpressionType::COMPARE_GREATERTHAN ||
+        then.GetExpressionClass() != d::ExpressionClass::BOUND_FUNCTION ||
+        !references(choice.Else(), 0)) return false;
+    if (then.Cast<d::BoundFunctionExpression>().Function().GetStability() == d::FunctionStability::CONSISTENT)
+        return false;
+    const auto &comparison = when.Cast<d::BoundFunctionExpression>();
+    const auto &one = d::BoundComparisonExpression::Right(comparison);
+    if (!references(d::BoundComparisonExpression::Left(comparison), 1) ||
+        one.GetExpressionClass() != d::ExpressionClass::BOUND_CONSTANT ||
+        one.Cast<d::BoundConstantExpression>().GetValue() != d::Value::BIGINT(1)) return false;
+    return true;
+}
+
+bool ClosedRegionBuilder::simplify_single_row_scalar_reads(d::LogicalOperator &root) {
+    using K = d::LogicalOperatorType;
+    std::set<uint64_t> single_row_ctes;
+    const auto direct_field = [](d::LogicalOperator &input, const d::Expression &value) {
+        if (value.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return false;
+        const auto &ref = value.Cast<d::BoundColumnRefExpression>();
+        const auto fields = input.GetColumnBindings();
+        return ref.Depth() == 0 && fields.size() == 1 && ref.Binding() == fields.front() &&
+            input.types.size() == 1 && value.GetReturnType().EqualsIncludingCollation(input.types.front());
+    };
+    bool changed = false;
+    const auto visit = [&](const auto &self, d::LogicalOperator &node) -> void {
+        if (node.type == K::LOGICAL_MATERIALIZED_CTE && node.children.size() == 2) {
+            auto &cte = node.Cast<d::LogicalMaterializedCTE>();
+            self(self, *node.children[0]);
+            const bool single = cte.correlated_columns.empty() && !cte.filter_dependency &&
+                native_query_detail::one_row_aggregate_product(*node.children[0]);
+            const bool registered = single && single_row_ctes.insert(cte.table_index.index).second;
+            self(self, *node.children[1]);
+            if (registered) single_row_ctes.erase(cte.table_index.index);
+            return;
+        }
+        for (auto &child : node.children) self(self, *child);
+        if (single_row_ctes.empty() || !scalar_cardinality_guard(node)) return;
+        auto &aggregate = node.children[0]->Cast<d::LogicalAggregate>();
+        auto &first = aggregate.expressions[0]->Cast<d::BoundAggregateExpression>();
+        auto &input = *aggregate.children.front();
+        const auto &value = *first.GetChildren().front();
+        const auto &type = value.GetReturnType();
+        if (type.id() == d::LogicalTypeId::SQLNULL || !direct_field(input, value) ||
+            !type.EqualsIncludingCollation(node.expressions.front()->GetReturnType())) return;
+        auto *read = &input;
+        while (read->type == K::LOGICAL_PROJECTION && read->children.size() == 1 &&
+               read->expressions.size() == 1 && direct_field(*read->children.front(), *read->expressions.front()))
+            read = read->children.front().get();
+        if (read->type != K::LOGICAL_CTE_REF) return;
+        const auto &ref = read->Cast<d::LogicalCTERef>();
+        if (ref.is_recurring || ref.correlated_columns || !single_row_ctes.count(ref.cte_index.index)) return;
+
+        // Only the pinned FIRST/COUNT overloads implement DuckDB's scalar guard.
+        bool builtin = false;
+        ctx_.connection.context->RunFunctionInTransaction([&] {
+            auto &context = *ctx_.connection.context;
+            auto &first_entry = d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(context, "system", "main", "first");
+            auto &count_entry = d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(context, "system", "main", "count_star");
+            auto &count = aggregate.expressions[1]->Cast<d::BoundAggregateExpression>();
+            builtin = first.Function().GetDefinition() ==
+                first_entry.functions.GetFunctionByArguments(context, {type}) &&
+                count.Function().GetDefinition() == count_entry.functions.GetFunctionByArguments(context, {});
+        });
+        if (!builtin) return;
+
+        // The reader returns the producer's sole row, including when the
+        // aggregate value is NULL. Preserve its original reader and output binding.
+        auto replacement = value.Copy();
+        replacement->SetAlias(node.expressions.front()->GetAlias());
+        node.expressions.front() = std::move(replacement);
+        auto reader = std::move(aggregate.children.front());
+        node.children.front() = std::move(reader);
+        changed = true;
+    };
+    visit(visit, root);
+    return changed;
+}
+
 // A positive proof for the pinned uncorrelated scalar lowering, not a general
 // exemption for trees containing FIRST/error. The original native guard remains
 // one complete computation; only its ordinary ancestors may become PP nodes.
@@ -115,11 +219,39 @@ ScalarBoundarySelection ClosedRegionBuilder::separable_scalar_ancestors(d::Logic
     std::vector<const d::LogicalOperator *> parents;
     bool safe = ctx_.closed_input_pushdown && ctx_.evaluation.closures.empty() && native_subquery_repeatable(*ctx_.connection.context, root);
     size_t scalars = 0;
+    d::shared_ptr<const d::ScalarFunction> double_multiply;
+    const auto proven_double_multiply = [&](const d::Expression &expression) {
+        if (expression.GetExpressionClass() != d::ExpressionClass::BOUND_FUNCTION ||
+            expression.GetReturnType() != d::LogicalType::DOUBLE) return false;
+        const auto &call = expression.Cast<d::BoundFunctionExpression>();
+        const auto &function = call.Function();
+        if (function.GetName() != d::Identifier("*") || call.GetChildren().size() != 2 ||
+            call.GetChildren()[0]->GetReturnType() != d::LogicalType::DOUBLE ||
+            call.GetChildren()[1]->GetReturnType() != d::LogicalType::DOUBLE) return false;
+        if (!double_multiply) ctx_.connection.context->RunFunctionInTransaction([&] {
+            auto &entry = d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(
+                *ctx_.connection.context, "system", "main", "*");
+            double_multiply = entry.functions.GetFunctionByArguments(
+                *ctx_.connection.context, {d::LogicalType::DOUBLE, d::LogicalType::DOUBLE});
+        });
+        // The pinned DOUBLE callback is plain floating-point multiplication.
+        // The generic error flag is conservative; operands still need their own proof.
+        if (function.GetDefinition() != double_multiply ||
+            function != d::BoundScalarFunction(double_multiply)) return false;
+        using Callback = void (*)(d::DataChunk &, d::ExpressionState &, d::Vector &);
+        const auto actual = function.GetFunctionCallback();
+        const auto expected = double_multiply->GetFunctionCallback();
+        const auto actual_callback = actual.target<Callback>();
+        const auto expected_callback = expected.target<Callback>();
+        return actual_callback && expected_callback && *actual_callback == *expected_callback;
+    };
     const auto pure = [&](d::LogicalOperator &node, bool retains_complete_evaluation = false) {
         bool result = true;
         d::LogicalOperatorVisitor::EnumerateExpressions(node, [&](d::unique_ptr<d::Expression> *expression) {
             d::ExpressionIterator::EnumerateExpression(*expression, [&](d::Expression &value) {
-                result &= (!value.CanThrow() || retains_complete_evaluation) && !value.IsVolatile() &&
+                result &= (!value.CanThrow() || retains_complete_evaluation ||
+                           proven_integral_compression_cast(value) || proven_double_multiply(value)) &&
+                    !value.IsVolatile() &&
                     value.GetExpressionClass() != d::ExpressionClass::BOUND_CASE &&
                     value.GetExpressionClass() != d::ExpressionClass::BOUND_SUBQUERY;
                 if (value.GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF)
@@ -128,59 +260,43 @@ ScalarBoundarySelection ClosedRegionBuilder::separable_scalar_ancestors(d::Logic
         });
         return result;
     };
-    const auto scalar = [&](d::LogicalOperator &node) {
-        if (node.type != K::LOGICAL_PROJECTION || node.expressions.size() != 1 || node.children.size() != 1 ||
-            node.expressions[0]->GetExpressionClass() != d::ExpressionClass::BOUND_CASE ||
-            node.children[0]->type != K::LOGICAL_AGGREGATE_AND_GROUP_BY) return false;
+    const auto scalar = [&](d::LogicalOperator &node, bool &complete_input) {
+        if (!scalar_cardinality_guard(node) || !closed_input(node, true, true, true)) return false;
         auto &aggregate = node.children[0]->Cast<d::LogicalAggregate>();
-        const auto &choice = node.expressions[0]->Cast<d::BoundCaseExpression>();
-        if (!aggregate.groups.empty() || !aggregate.grouping_functions.empty() || aggregate.grouping_sets.size() > 1 ||
-            aggregate.expressions.size() != 2 ||
-            choice.CaseChecks().size() != 1 || aggregate.children.size() != 1 ||
-            !owns_subquery_expression(node) || !native_subquery_repeatable(*ctx_.connection.context, node) ||
-            !closed_input(node, true, true, true)) return false;
-        for (size_t i = 0; i < 2; ++i) {
-            if (aggregate.expressions[i]->GetExpressionClass() != d::ExpressionClass::BOUND_AGGREGATE) return false;
-            const auto &call = aggregate.expressions[i]->Cast<d::BoundAggregateExpression>();
-            if (call.Function().GetName().GetIdentifierName() != (i ? "count_star" : "first") ||
-                call.GetChildren().size() != (i ? 0 : 1) ||
-                call.IsDistinct() || call.GetFilter() || call.GetOrderBys()) return false;
-        }
-        const auto references = [&](const d::Expression &expression, size_t index) {
-            if (expression.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return false;
-            const auto &column = expression.Cast<d::BoundColumnRefExpression>();
-            return column.Depth() == 0 && column.Binding() == aggregate.GetColumnBindings().at(index);
-        };
-        const auto &when = *choice.CaseChecks()[0].when_expr;
-        const auto &then = *choice.CaseChecks()[0].then_expr;
-        if (!d::BoundComparisonExpression::IsComparison(when) ||
-            when.GetExpressionType() != d::ExpressionType::COMPARE_GREATERTHAN ||
-            then.GetExpressionClass() != d::ExpressionClass::BOUND_FUNCTION ||
-            !references(choice.Else(), 0)) return false;
-        if (then.Cast<d::BoundFunctionExpression>().Function().GetStability() == d::FunctionStability::CONSISTENT)
-            return false;
-        const auto &comparison = when.Cast<d::BoundFunctionExpression>();
-        const auto &one = d::BoundComparisonExpression::Right(comparison);
-        if (!references(d::BoundComparisonExpression::Left(comparison), 1) ||
-            one.GetExpressionClass() != d::ExpressionClass::BOUND_CONSTANT ||
-            one.Cast<d::BoundConstantExpression>().GetValue() != d::Value::BIGINT(1)) return false;
         // Guard recognition above checks the pinned callback/message. Its input
         // may not hide another guard, a finite/conditional domain or effects.
-        std::function<bool(d::LogicalOperator &)> input_safe = [&](d::LogicalOperator &input) {
+        std::function<bool(d::LogicalOperator &, bool)> input_safe = [&](d::LogicalOperator &input, bool after_distinct) {
             if (input.type != K::LOGICAL_GET && input.type != K::LOGICAL_FILTER &&
-                input.type != K::LOGICAL_PROJECTION && input.type != K::LOGICAL_EMPTY_RESULT) return false;
-            if (owns_subquery_expression(input) || !pure(input) || input.HasSideEffects()) return false;
-            for (auto &child : input.children) if (!input_safe(*child)) return false;
+                input.type != K::LOGICAL_PROJECTION && input.type != K::LOGICAL_EMPTY_RESULT &&
+                input.type != K::LOGICAL_AGGREGATE_AND_GROUP_BY && input.type != K::LOGICAL_DISTINCT) return false;
+            if (input.type == K::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+                const auto &group = input.Cast<d::LogicalAggregate>();
+                if (group.groups.empty() || !group.grouping_functions.empty() || group.grouping_sets.size() > 1 ||
+                    (!group.grouping_sets.empty() && group.grouping_sets.front().size() != group.groups.size()) ||
+                    !closed_input(input, false)) return false;
+            }
+            if (input.type == K::LOGICAL_DISTINCT) {
+                const auto &distinct = input.Cast<d::LogicalDistinct>();
+                if (after_distinct || distinct.distinct_type != d::DistinctType::DISTINCT ||
+                    distinct.order_by || !closed_input(input, true)) return false;
+                after_distinct = true;
+                complete_input = true;
+            }
+            if (owns_subquery_expression(input) ||
+                !pure(input, after_distinct && input.type == K::LOGICAL_PROJECTION) || input.HasSideEffects()) return false;
+            for (auto &child : input.children) if (!input_safe(*child, after_distinct)) return false;
             return true;
         };
-        return input_safe(*aggregate.children[0]);
+        return input_safe(*aggregate.children[0], false);
     };
     std::function<void(d::LogicalOperator &, bool)> visit = [&](d::LogicalOperator &node, bool scalar_build) {
         if (!safe) return;
-        if (scalar(node)) {
+        bool complete_input = false;
+        if (scalar(node, complete_input)) {
             // A scalar on the native build side is an eager dependency. Do not
             // extract a possibly skipped probe expression or a correlated input.
             safe &= scalar_build;
+            if (complete_input) selection.complete_input_guards.insert(&node);
             ++scalars;
             return;
         }
@@ -226,7 +342,18 @@ ScalarBoundarySelection ClosedRegionBuilder::separable_scalar_ancestors(d::Logic
         switch (node.type) {
         case K::LOGICAL_GET: case K::LOGICAL_EMPTY_RESULT:
         case K::LOGICAL_PROJECTION: case K::LOGICAL_FILTER:
-        case K::LOGICAL_AGGREGATE_AND_GROUP_BY: case K::LOGICAL_ORDER_BY:
+        case K::LOGICAL_AGGREGATE_AND_GROUP_BY: case K::LOGICAL_ORDER_BY: case K::LOGICAL_WINDOW:
+            break;
+        case K::LOGICAL_DISTINCT: {
+            const auto &distinct = node.Cast<d::LogicalDistinct>();
+            if (distinct.distinct_type != d::DistinctType::DISTINCT || distinct.order_by) {
+                safe = false;
+                return;
+            }
+            break;
+        }
+        case K::LOGICAL_UNION:
+            if (!node.Cast<d::LogicalSetOperation>().setop_all) { safe = false; return; }
             break;
         case K::LOGICAL_TOP_N:
             if (!node.Cast<d::LogicalTopN>().limit) { safe = false; return; }
@@ -401,7 +528,10 @@ bool ClosedRegionBuilder::closed_input(d::LogicalOperator &root, bool full_input
                 }
             });
         });
-        for(auto &child:node.children) inspect(*child,demand && consumes_all_rows(node.type));
+        const bool plain_distinct = node.type == K::LOGICAL_DISTINCT &&
+            node.Cast<d::LogicalDistinct>().distinct_type == d::DistinctType::DISTINCT &&
+            !node.Cast<d::LogicalDistinct>().order_by;
+        for(auto &child:node.children) inspect(*child,demand && (consumes_all_rows(node.type) || plain_distinct));
     };
     inspect(root,full_input);
     for(const auto &binding:referenced) if(!produced.count(binding)) {safe=false;}
@@ -708,7 +838,13 @@ bool ClosedRegionBuilder::sensitive_finalize_projection(d::LogicalOperator &op) 
     std::optional<uint64_t> rows;
     if (aggregate->type == K::LOGICAL_AGGREGATE_AND_GROUP_BY && aggregate->children.size() == 1) {
         const auto pure_input = [&](auto &self, d::LogicalOperator &input) -> bool {
-            if (native_query_detail::evaluation_sensitive(input)) return false;
+            bool sensitive = false;
+            d::LogicalOperatorVisitor::EnumerateExpressions(input, [&](d::unique_ptr<d::Expression> *expression) {
+                const auto &value = **expression;
+                sensitive |= value.IsVolatile() ||
+                    (value.CanThrow() && !proven_integral_compression_cast(value));
+            });
+            if (sensitive) return false;
             return std::all_of(input.children.begin(), input.children.end(),
                                [&](const auto &child) { return self(self, *child); });
         };
@@ -904,7 +1040,7 @@ bool ClosedRegionBuilder::aggregate_demand_closure(d::LogicalOperator &op) {
 p::OutputRef ClosedRegionBuilder::closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
                              const std::vector<uint32_t> &path,
                              const NativeQueryBlock *grouping,
-                             ClosedRegionKind kind) {
+                             ClosedRegionKind kind, bool complete_scalar_input) {
     require(kind >= ClosedRegionKind::Subquery && kind <= ClosedRegionKind::PrivateAggregate, "unknown closed region kind");
     const bool grouping_private_state = kind == ClosedRegionKind::PrivateGroupingState;
     const bool grouping_private_input = kind == ClosedRegionKind::GroupingInput;
@@ -915,6 +1051,12 @@ p::OutputRef ClosedRegionBuilder::closed_subquery(d::LogicalOperator &op, p::Dra
     const bool aggregate_demand_domain = kind == ClosedRegionKind::AggregateDemand;
     const bool independent_ordered_domain = kind == ClosedRegionKind::IndependentOrdered;
     const bool private_aggregate_domain = kind == ClosedRegionKind::PrivateAggregate;
+    const bool scalar_guard_over_empty = kind == ClosedRegionKind::Subquery &&
+        op.type == d::LogicalOperatorType::LOGICAL_PROJECTION && owns_subquery_expression(op) &&
+        native_fragment_sources(op).empty();
+    require(!complete_scalar_input || (kind == ClosedRegionKind::Subquery &&
+        op.type == d::LogicalOperatorType::LOGICAL_PROJECTION && owns_subquery_expression(op)),
+        "unproven complete scalar input");
     require(bool(grouping) == (kind == ClosedRegionKind::GroupingSets), "closed grouping mode/block mismatch");
     require(!private_aggregate_domain || private_aggregate_family(op), "unproven private aggregate domain");
     require(!independent_ordered_domain || (path.empty() && independent_ordered(op)),
@@ -1118,7 +1260,9 @@ p::OutputRef ClosedRegionBuilder::closed_subquery(d::LogicalOperator &op, p::Dra
             // losing the independent probe domain when that scan disappears.
             // A self-contained ordered root owns its native empty leaves too.
             // Extracting one would invent an external input for a SourceFree region.
-            const bool external_empty = !independent_ordered_domain &&
+            // For a source-free scalar guard, retaining the typed empty leaf
+            // also retains the proof that a grouped input consumes no rows.
+            const bool external_empty = !independent_ordered_domain && !scalar_guard_over_empty &&
                 node.type == d::LogicalOperatorType::LOGICAL_EMPTY_RESULT;
             const bool external_shared = node.type == d::LogicalOperatorType::LOGICAL_CTE_REF &&
                 ctx_.has_shared(node.Cast<d::LogicalCTERef>().cte_index.index);
@@ -1150,7 +1294,7 @@ p::OutputRef ClosedRegionBuilder::closed_subquery(d::LogicalOperator &op, p::Dra
                                                node.type == d::LogicalOperatorType::LOGICAL_PROJECTION));
             const bool subtree=selected_grouped_input ||
                 (!grouped_finalize_domain && (!evaluation_domain || safe_evaluation_input) &&
-                 eligible && closed_input(node,grouping && full_demand));
+                 eligible && closed_input(node,(grouping || complete_scalar_input) && full_demand));
             // Select this finite domain before building it, rather than catching a
             // failed ordinary build. Its complete output is the one GroupingSets
             // input; private intermediate values remain inside native execution.
@@ -1204,7 +1348,7 @@ p::OutputRef ClosedRegionBuilder::closed_subquery(d::LogicalOperator &op, p::Dra
             probe_node=candidate;
         }
     }
-    collect(op, {},false,{},false);
+    collect(op, {},false,{},complete_scalar_input);
     std::optional<uint32_t> stream_port;
     if(probe_node && leaves.size()>=2)for(size_t side=0;side<leaves.size();++side)
         if(leaves[side].node==probe_node)stream_port=side;

@@ -4,6 +4,11 @@
   "remote_parent": "/mnt/disk1",
   "dataset": "/mnt/disk1/codex-tpcds99-sf10-20261028/dataset",
   "dataset_manifest_sha256": "4aa323d574f8d53125b494d6ba7ee29cd07dea3dd2013b4e0aaab03bd346f156",
+  "hdfs_dataset": {
+    "prefix": "hdfs://cspark-hdfs3/benchmarks/tpcds/sf10-20261028-4aa323d5/",
+    "hadoop": "/mnt/disk2/cspark-hdfs-three-node-20261106/backends/hadoop-3.4.2",
+    "conf": "/mnt/disk2/cspark-hdfs-three-node-20261106/hdfs/conf"
+  },
   "dependencies": "/mnt/disk1/cspark-native-dependencies-20261103/3a494315f5b386d9a51f0e38",
   "grpc_install": "/mnt/disk1/cspark-nightly-dependencies-hdfs-20261118/grpc",
   "hdfspp_archive_cache": "/mnt/disk1/cspark-hdfspp-source-archives-20261110",

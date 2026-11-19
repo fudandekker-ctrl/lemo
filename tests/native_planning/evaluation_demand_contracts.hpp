@@ -16,6 +16,11 @@ inline void verify_evaluation_demand_contracts() {
     check(n::merge_demand({K::Unknown, 0}, {K::Prefix, 2}).kind == K::Unknown, "unknown demand became a row limit");
     check(n::merge_demand({K::Prefix, 2}, {K::Complete, 0}).kind == K::Complete, "finite reader truncated complete reader");
     check(n::merge_demand({K::Complete, 0}, {K::Prefix, 2}).kind == K::Complete, "shared demand depends on read order");
+    check(n::merge_demand({K::Complete, 0, true}, {K::Prefix, 2}).finite_origin &&
+        n::merge_demand({K::Complete, 0, true}, {K::Complete, 0, true}).finite_origin &&
+        !n::merge_demand({K::Complete, 0}, {K::Complete, 0, true}).finite_origin &&
+        !n::merge_demand({K::Complete, 0, true}, {K::Complete, 0}).finite_origin,
+        "shared demand did not preserve its independently complete readers");
     d::DuckDB database(nullptr); d::Connection connection(database);
     NativeFragmentSource source{1, "demand-contract", {"i"}, {d::LogicalType::BIGINT}};
     register_native_fragment_source(connection, source);
@@ -49,6 +54,17 @@ inline void verify_evaluation_demand_contracts() {
     auto mixed = inspect(producer + "SELECT v FROM (SELECT v FROM s LIMIT 1) a UNION ALL SELECT SUM(v) FROM s");
     check(mixed.shared.size() == 1 && mixed.shared.begin()->second.kind == K::Complete,
         "mixed shared readers lost complete input");
+    const std::string self_join = "SELECT l.v,r.v FROM s l JOIN (SELECT * FROM s WHERE i>0) r ON l.i=r.i";
+    auto complete_build = inspect(producer + self_join, false);
+    check(complete_build.shared.size() == 1 && complete_build.shared.begin()->second.kind == K::Complete,
+        "reached hash self-join lost its complete shared input");
+    auto partial_build = inspect(producer + self_join + " LIMIT 0", false);
+    check(partial_build.shared.size() == 1 && partial_build.shared.begin()->second.kind != K::Complete,
+        "unreached self-join forced complete shared input");
+    auto sliced_build = inspect(producer +
+        "SELECT l.v,r.v FROM s l JOIN (SELECT * FROM s LIMIT 1) r ON l.i=r.i", false);
+    check(sliced_build.shared.size() == 1 && sliced_build.shared.begin()->second.kind != K::Complete,
+        "a sliced reader incorrectly proved complete shared input");
     auto filtered = inspect(producer + "SELECT v FROM s WHERE i%2=0 LIMIT 2");
     check(filtered.shared.size() == 1 && filtered.shared.begin()->second.kind == K::Unknown &&
         !filtered.closures.empty(), "Filter incorrectly propagated a finite input row count");
@@ -75,6 +91,34 @@ inline void verify_evaluation_demand_contracts() {
     auto blocking = inspect(producer + "SELECT SUM(v) FROM s LIMIT 1", false);
     check(blocking.shared.size()==1 && blocking.shared.begin()->second.kind==K::Complete,
         "guaranteed blocking reader lost its complete input requirement");
+    const std::string scalar_product =
+        "SELECT * FROM (SELECT AVG(v), COUNT(v), COUNT(DISTINCT v) FROM s) a "
+        "CROSS JOIN (SELECT COUNT(*) FROM s) b CROSS JOIN (SELECT MAX(v) FROM s) c";
+    auto scalar_limit = inspect("SELECT * FROM (" + producer +
+        "SELECT AVG(v), COUNT(v), COUNT(DISTINCT v) FROM s) a CROSS JOIN (" + producer +
+        "SELECT COUNT(*) FROM s) b LIMIT 100", false);
+    check(scalar_limit.shared.size() == 2 && std::all_of(scalar_limit.shared.begin(), scalar_limit.shared.end(),
+        [](const auto &branch) { return branch.second.kind == K::Complete; }) &&
+        scalar_limit.closures.empty(), "reached single-row aggregate product lost complete branch demand");
+    auto scalar_zero = inspect(producer + scalar_product + " LIMIT 0", false);
+    check(scalar_zero.shared.size() == 1 && scalar_zero.shared.begin()->second.kind != K::Complete,
+        "zero limit forced evaluation of an aggregate product");
+    auto possibly_empty_product = inspect(producer +
+        "SELECT * FROM (SELECT SUM(v) FROM s) a CROSS JOIN "
+        "(SELECT COUNT(*) FROM s HAVING COUNT(*)=0) b LIMIT 1", false);
+    check(possibly_empty_product.shared.size() == 1 &&
+        possibly_empty_product.shared.begin()->second.kind != K::Complete,
+        "possibly empty aggregate branch forced complete sibling demand");
+    const std::string guarded_probe_input =
+        "SELECT SUM(p.v) AS total FROM (SELECT i, "
+        "CAST(CASE WHEN i>5000000 THEN 'bad' ELSE '1' END AS BIGINT) AS v "
+        "FROM range(10000000) t(i)) p JOIN range(10000000) b(i) ON p.i=b.i WHERE b.i<0";
+    const std::string product_tail = "CROSS JOIN (SELECT COUNT(*) FROM range(10000000)) c LIMIT 1";
+    auto guarded_probe = inspect("SELECT * FROM (" + guarded_probe_input + ") a " + product_tail, false);
+    check(!guarded_probe.closures.empty(), "aggregate product lost finite control of a skippable JOIN probe");
+    auto sliced_probe = inspect("WITH x AS MATERIALIZED (" + guarded_probe_input +
+        " LIMIT 1) SELECT * FROM (SELECT SUM(total) FROM x) a " + product_tail, false);
+    check(!sliced_probe.closures.empty(), "aggregate product lost finite control below a shared inner limit");
     auto sorted = inspect(producer + "SELECT v FROM s ORDER BY v LIMIT 1", false);
     check(sorted.shared.size()==1 && sorted.shared.begin()->second.kind==K::Complete,
         "finite sorted output was mistaken for a finite candidate input");

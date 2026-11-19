@@ -295,6 +295,8 @@ gRPC 保留上游 CMake 导入目标的相对前缀，pkg-config 元数据改为
 
 Nightly 是手动触发的固定 TPC-DS SF10 完整观测，不是定时任务，也不代替默认功能回归。内置 `scripts/nightly_remote.py` 驱动负责独立目录、当前 checkout 源码快照、独立的制品准备、部署、两引擎采样、oracle、报告及清理；不复用其他活动 checkout 的构建。默认站点由 `scripts/nightly/site.json` 维护，使用 .194 单机双 Worker / 双 Executor，不自动占用 .192、.193。
 
+默认站点的 `hdfs_dataset` 指向 `cspark-hdfs3` 上固定的 SF10 Parquet 目录。预检从 nameservice 找出唯一 Active NameNode，用其 RPC 地址逐文件校验 HDFS SHA-256。cspark 通过 libhdfspp、Spark 通过 Hadoop 客户端从同一 RPC 端点读取清单中的精确 Parquet 文件。该地址在一次运行内固定，切换后下一次预检会重新解析。DuckDB oracle 使用 SHA-256 相同的只读本地副本，SQL 文件也由站点本地目录提供并按仓库清单校验。HDFS 读取制品需要 libhdfspp，准备阶段使用站点登记的只读 gRPC 安装并核验来源及文件摘要。报告记录逻辑数据目录及运行端点，并将 HDFS 耗时纳入独立于本地文件的趋势系列。
+
 内置驱动按本次分配的地址、端口和资源生成 `instances/control/conf/master.conf` 及 `instances/worker0/conf/worker.conf`、`instances/worker1/conf/worker.conf`，将文件保存在运行目录并复制到远端。三个进程使用发布包中的 `start_role.py` 启动，R0–R3 复用该次运行的实例。PG 仍通过 `pg_frontend.py` 生成原生配置。本次运行需要包含当前角色启动脚本的已登记制品，旧包在预检时提示重新准备。
 
 nightly 默认共享验证；每次动态申请 CPU、内存和端口，不限制固定槽位数。增加 `--nightly-exclusive` 显式申请性能独占，适用于 nightly、cspark 单轮与 trace；准备阶段需要独占时同样显式传入。增量构建目录按构建镜像和本地 checkout 身份隔离，同一身份的并发准备互斥，固定依赖只读共享。
@@ -322,13 +324,13 @@ python3 scripts/run_tests.py --tpcds-cspark-once --check-only --spark-baseline /
 python3 scripts/run_tests.py --tpcds-cspark-once --spark-baseline /absolute/previous-nightly-directory
 ```
 
-它消费已登记且构建输入匹配的 nightly 制品，不隐式构建；保留同一 SF10 数据、99 SQL、资源限制、动态资源预留、独立目录、所有权校验与清理。只启动 cspark 控制面和双 Worker，各 SQL 执行一次（无独立预热），随后同文件 DuckDB oracle；不启动 Spark。预检仍核对完整站点固定依赖。
+它消费已登记且构建输入匹配的 nightly 制品，不隐式构建；保留同一 SF10 数据源、99 SQL、资源限制、动态资源预留、独立目录、所有权校验与清理。只启动 cspark 控制面和双 Worker，各 SQL 执行一次（无独立预热），随后执行使用同字节 Parquet 的 DuckDB oracle；不启动 Spark。默认 HDFS 站点使用同一 HDFS 数据集的完整 Spark 基线，本地文件基线需配合使用本地文件的站点。预检仍核对完整站点固定依赖。
 
 原始本轮结果保存在 `cspark-single-round.json`；`nightly.html` 与 `cspark-single-round.html` 共用正常 nightly 的 `render` 模板，保留 65/91/99 汇总、折叠功能明细和逐条 Spark 性能表。Spark 使用指定基线的 R1–R3 原始记录，校验数据、资源、SQL 清单、环境后复制所需证据并记录逐文件摘要；重新对比本轮 cspark、复用 Spark 与同文件 oracle，不从旧报告布尔值推断新结论。`cspark-single-round-report.json` 保存带来源的汇总，注明本次 cspark 单轮无独立预热、Spark 原轮次/时间/版本及冷热差异，性能比值仅作复用基线参考；不补造轮次，不归入完整 nightly 归档/趋势。未比较、oracle 失败与产品执行失败分别保留。此入口不能与 nightly、制品准备/构建或外部驱动混用；正常完整 nightly 的双引擎四轮合同保持不变。 已有单轮结果只重新生成报告时，使用 `python3 scripts/run_tests.py --render-cspark-once runs/nightly/<单轮目录> --spark-baseline /absolute/previous-nightly-directory`，不运行 SQL。
 
 ### 选定 SQL 的 RPC trace 诊断
 
-`python3 scripts/run_tests.py --tpcds-trace 72 67 64 --list` 预览选择，随后用同一参数加 `--check-only` 预检，通过后执行不带上述标志的同一命令。查询 ID 须为 1–99 且不重复，按给定顺序各执行一次，无独立预热；只运行选定 SQL 及其同文件 DuckDB oracle，不启动 Spark、不要求 Spark 历史基线、不归档 nightly。此模式不能与完整 nightly、99 条单轮、准备/构建或外部驱动混用；消费当前构建输入匹配的已登记制品，支持 `--nightly-prepared`，缺失时走既有独立准备流程。
+`python3 scripts/run_tests.py --tpcds-trace 72 67 64 --list` 预览选择，随后用同一参数加 `--check-only` 预检，通过后执行不带上述标志的同一命令。查询 ID 须为 1–99 且不重复，按给定顺序各执行一次，无独立预热。默认运行选定 SQL 及同文件 DuckDB oracle；执行故障诊断可加 `--trace-skip-oracle`，结果比较标记为未验证，预检仍核验站点固定依赖。该模式只启动 cspark 查询引擎，不要求 Spark 历史基线，不归档 nightly。此模式不能与完整 nightly、99 条单轮、准备/构建或外部驱动混用；消费当前构建输入匹配的已登记制品，支持 `--nightly-prepared`，缺失时走既有独立准备流程。
 
 保持 nightly 的固定数据、资源、锁、所有权和清理边界，在 control/PG 及双 Worker 启用现有 `CSPARK_QUERY_TRACE=1`。每条保留实际 Query ID、计时、结果、PG Describe 与另行执行的 EXPLAIN；EXPLAIN 不在 SQL 计时内，表示解释时的计划，不证明执行期间的 AQE 最终选择。`trace-summary.json` 和 `nightly.html` 在容器日志收集清理后生成；trace 模式收集 Docker 既有轮转上限内的完整日志而非普通诊断的末尾 1000 行，逐条展示派发 Attempt 与成功通知的关联覆盖。记录 RPC span、通知关联及同 master 进程时钟下的 Task 提交到完成通知区间。报告不使用标准 nightly 的固定集合汇总；区间包含排队、计算与通知，跨 Task/Stage 可重叠，不能相加当作墙钟或 Worker 纯计算时间。无关联或日志缺失显式保留，不把 trace 存在当作完整覆盖；采样有开销，单次诊断不能证明稳定性能收益。边界解释见[性能计量](benchmarking.md#rpc-边界追踪)。
 
@@ -374,7 +376,7 @@ trace介质实验可额外指定 `--trace-shuffle-memory-bytes N --trace-shuffle
 
 专项站点可为选定 SQL 的 `--tpcds-trace` 配置 `object_source`：`prefix` 为精确 S3/HDFS URI 前缀，`environment` 仅接受已有 S3 endpoint/style/SSL/region 或 HDFS endpoint/authority/user 配置，不能保存密钥。站点的 `extensions` 指向独立固定扩展目录；预检逐项核对 Linux amd64 归档摘要及解压内容。此观察入口目前只表达匿名 S3 与 simple HDFS，不宣称凭据认证验收。
 
-观察仍使用固定 SF10 文件清单、PG 和独立 oracle；Worker 不挂载本地 dataset，仅挂载自己的运行目录与只读扩展。原始数据只读挂载给客户端/对照进程。该选项只改变扫描来源，不执行上传、建桶或格式化 HDFS；后端须先在专属数据盘和独立端口准备。报告是选定 SQL 的互操作证据，不是完整 nightly 或性能对比。
+trace 优先使用专项站点的 `object_source`，其次使用站点的 `hdfs_dataset`，两者均省略时使用站点本地文件。使用远端数据时，Worker 不挂载本地数据。后端和固定数据须事先准备。
 
 站点可用 `ssh_namespace` 隔离 SSH 复用连接，`grpc_install` 将独立 gRPC 安装只读挂载给准备进程并传给现有 `--grpc-prefix` 核验。两者均不改变默认站点；安装仍须匹配构建类型、工具链、来源及全部文件摘要。
 
@@ -412,6 +414,8 @@ nightly / 单轮 / trace / 准备均由 `nightly_resources.py` 动态申请远�
 默认站点已配置固定运行镜像提供资源 helper 的 Python，无需宿主机安装 Python 3 或临时站点配置。其他宿主机没有 Python 3 时，站点可显式设置 `resource_helper_image` 为已有固定镜像的 SHA256。资源 helper 只借用其解释器，保留 host PID/network、原 remote_parent registry/flock 及宿主 Docker 接口，端口观察读取同一网络命名空间的 `/proc/net/tcp`/`tcp6`。这不改变分配策略、所有权或失败保留规则；运行仍通过统一入口，不手工接管其他运行。
 
 内置远端准备的站点可选 `grpc_prefix` 指向已有独立 gRPC 安装；准备容器只读挂载并交给 `prepare_dev.py --grpc-prefix` 做配方、工具链和实际文件校验，不匹配则拒绝，不能复用另一 checkout 的 build 目录。
+
+nightly 的显式准备在远端构建容器内先生成 `build-dependencies.json`，随后才启动 Scala 和 C++ 构建。DuckDB 优先复用显式 `duckdb_root`、当前构建工作区或站点 `dependencies/duckdb` 中核验通过的安装；gRPC 使用显式 `grpc_prefix` / `grpc_install`，否则核验工作区及站点 `dependencies/grpc`。启用 libhdfspp 时需要已验证的 gRPC 安装。匹配该 gRPC 的 SDK 可从 `hdfspp_root` 或当前工作区复用；需要构建 SDK 时，在工作区和只读 `hdfspp_archive_cache` 中核对固定 Hadoop、googletest 和 Boost 归档。没有安装可复用且固定归档缺失或摘要不符时，报告列出缺项并在编译前退出。显式指向的安装校验失败也会提前退出。正式构建仍由 `prepare_dev.py` 执行，`--check-only` 继续只检查执行环境和已登记制品。
 
 HDFS 选定 SQL trace 的 `object_source.environment` 未指定或留空 `CSPARK_HDFS_READ_BACKEND` 时默认使用 libhdfspp，需提供 `CSPARK_HDFS_RPC_ENDPOINT`；显式 `webhdfs` 保留兼容读取。远端准备对默认/显式原生 HDFS 来源或 HDFS 结果读取沿现有 `prepare_dev.py --with-hdfspp` 构建 SDK，普通本地/S3 来源不隐式增加该依赖。站点可选 `duckdb_root` / `hdfspp_root` 只读挂载，并交给既有来源回执核验；不复用其他 checkout 的 build。选定 trace 还可指定 `CSPARK_STORAGE_MODE` / `CSPARK_RESULT_ROOT` 固定结果介质；常规 nightly 默认不变。
 

@@ -262,6 +262,7 @@ struct NativePlanningSession::Impl {
     native_query_detail::EvaluationDemands evaluation;
     std::set<p::NodeId> finite_global_windows;
     std::set<const d::LogicalOperator *> separable_scalar_ancestors;
+    std::set<const d::LogicalOperator *> complete_scalar_guards;
     std::vector<std::pair<const d::LogicalOperator *,const d::LogicalOperator *>> native_inline_dependencies;
     std::map<const d::LogicalOperator *,p::OutputRef> built_outputs;
     bool scalar_boundary_separation = true;
@@ -710,7 +711,11 @@ struct NativePlanningSession::Impl {
             const bool partitioned_non_equi = spec.keys.empty() && !join.conditions.empty() &&
                 std::all_of(join.conditions.begin(),join.conditions.end(),[](const auto &condition){return condition.IsComparison();}) &&
                 (join.join_type==d::JoinType::INNER || join.join_type==d::JoinType::LEFT || join.join_type==d::JoinType::RIGHT ||
-                 join.join_type==d::JoinType::SEMI || join.join_type==d::JoinType::ANTI) && !op.HasSideEffects() && !op.HasVolatileExpressions();
+                 join.join_type==d::JoinType::SEMI || join.join_type==d::JoinType::ANTI) && !op.HasSideEffects() &&
+                // A proven scalar boundary retains its cardinality guard in a
+                // separate input. The Join's own predicate was checked by the
+                // selector and the fragment will recheck the cut computation.
+                (!op.HasVolatileExpressions() || separable_scalar_ancestors.count(&op));
             if (partitioned_non_equi) {
                 p::PartitionedNestedLoopJoinSpec nested;
                 nested.predicate = ref; nested.type = spec.type;
@@ -1983,6 +1988,26 @@ struct NativePlanningSession::Impl {
         for (auto &child : op->children) normalize(child,keys_materialized);
         if(op->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
             auto &join=op->Cast<d::LogicalComparisonJoin>();
+            const auto &right_input = *join.children[1];
+            // DuckDB's correlated aggregate fallback carries its empty-input
+            // value in a predicate-free LEFT join. The RHS always emits one row.
+            if (join.join_type == d::JoinType::LEFT && join.conditions.empty() &&
+                join.left_projection_map.empty() && join.right_projection_map.empty() && !join.filter_pushdown &&
+                right_input.type == d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
+                right_input.children.size() == 1 &&
+                right_input.children.front()->type == d::LogicalOperatorType::LOGICAL_EMPTY_RESULT &&
+                native_query_detail::one_row_aggregate_product(right_input) &&
+                !join.HasSideEffects() && !join.HasVolatileExpressions()) {
+                const auto bindings = join.GetColumnBindings();
+                const auto types = join.types;
+                auto cross = d::make_uniq<d::LogicalCrossProduct>(
+                    std::move(join.children[0]), std::move(join.children[1]));
+                cross->ResolveOperatorTypes();
+                require(cross->GetColumnBindings() == bindings && cross->types == types,
+                    "scalar aggregate cross product changed output bindings/types");
+                op = std::move(cross);
+                return;
+            }
             const bool right=join.join_type==d::JoinType::RIGHT_SEMI || join.join_type==d::JoinType::RIGHT_ANTI;
             const bool non_equi=!join.conditions.empty() && std::all_of(join.conditions.begin(),join.conditions.end(),[](const auto &condition){
                 return condition.IsComparison() && condition.GetComparisonType()!=d::ExpressionType::COMPARE_EQUAL &&
@@ -2106,7 +2131,8 @@ struct NativePlanningSession::Impl {
                              const std::vector<uint32_t> &path,
                              const NativeQueryBlock *grouping = nullptr,
                              native_physical::ClosedRegionKind kind = native_physical::ClosedRegionKind::Subquery) {
-        return closed_builder().closed_subquery(op, draft, path, grouping, kind);
+        return closed_builder().closed_subquery(op, draft, path, grouping, kind,
+            kind == native_physical::ClosedRegionKind::Subquery && complete_scalar_guards.count(&op));
     }
     p::OutputRef build_closed_grouping(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
                                     const std::vector<uint32_t> &path, const NativeQueryBlock &block) {
@@ -3347,6 +3373,12 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             logical.root->ResolveOperatorTypes();
             d::Planner::VerifyPlan(*connection->context,logical.root);
         });
+        if (scalar_boundary_separation && closed_builder().simplify_single_row_scalar_reads(*logical.root)) {
+            connection->context->RunFunctionInTransaction([&] {
+                logical.root->ResolveOperatorTypes();
+                d::Planner::VerifyPlan(*connection->context, logical.root);
+            });
+        }
         if (closed_grouping) {
             connection->context->RunFunctionInTransaction([&] {
                 if (native_query_detail::normalize_grouping_cte_scopes(logical.root)) {
@@ -3384,6 +3416,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         if (scalar_boundary_separation) {
             auto selection = closed_builder().separable_scalar_ancestors(*logical.root);
             separable_scalar_ancestors = std::move(selection.ordinary);
+            complete_scalar_guards = std::move(selection.complete_input_guards);
             native_inline_dependencies = std::move(selection.inline_dependencies);
         }
         p::DraftPhysicalPlan result(identity, session);

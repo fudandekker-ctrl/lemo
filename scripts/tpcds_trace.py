@@ -124,7 +124,9 @@ def render_trace(directory):
                (report['span_count'], report['task_link_records'], report['unobserved_status_spans'])]
     for q in queries:
         content.append('<h2>Q%d — %.3f s</h2><p>Execution: %s; oracle equal: %s; linked/dispatched tasks: %d/%d; coverage complete: %s</p>' %
-                       (q['query'], q['seconds'], esc(q['execution_status']), q['oracle_check']['comparison_ok'], q['linked_tasks'], q['dispatched_attempts'], q['task_link_coverage_complete']))
+                       (q['query'], q['seconds'], esc(q['execution_status']),
+                        'not verified' if q['oracle_check']['comparison_ok'] is None else q['oracle_check']['comparison_ok'],
+                        q['linked_tasks'], q['dispatched_attempts'], q['task_link_coverage_complete']))
         content.append('<table><tr><th>Stage</th><th>Tasks</th><th>Envelope ms</th><th>Max task ms</th></tr>')
         for s in sorted(q['stages'], key=lambda s: s['wall_envelope_ms'], reverse=True):
             content.append('<tr><td>%d</td><td>%d</td><td>%.2f</td><td>%.2f</td></tr>' %

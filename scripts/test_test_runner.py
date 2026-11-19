@@ -175,10 +175,11 @@ class Contracts(unittest.TestCase):
             deployment.build_step = capture
             with self.assertRaises(Captured):
                 deployment.prepare(runner.ROOT, {'source_sha256': 'fixture'}, 2, {})
-            self.assertNotIn('--with-hdfspp', commands[0])
+            self.assertIn('--with-hdfspp', commands[0])
             self.assertIsNone(dependency_options[0]['duckdb'])
             self.assertEqual(dependency_options[0]['duckdb_cache'], '/duckdb-cache')
             self.assertEqual(commands[0][commands[0].index('--duckdb-dependency-cache') + 1], '/duckdb-cache')
+            deployment.site.pop('hdfs_dataset', None)  # Exercise explicit source selection below.
             for source, expected in [
                 ({'prefix': 'hdfs://cluster/data/'}, True),
                 ({'prefix': 'hdfs://cluster/data/', 'environment': {'CSPARK_HDFS_READ_BACKEND': ''}}, True),
