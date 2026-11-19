@@ -1,13 +1,15 @@
 """SQL, Worker and TM acceptance for managed identity partitions."""
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import json
+import math
 import shlex
 import urllib.request
 import sqlite3
 import time
+from uuid import UUID
 from urllib.parse import urlsplit
 from urllib.error import HTTPError
 
@@ -16,7 +18,7 @@ import pyarrow.parquet as pq
 from pyiceberg.table import StaticTable
 
 
-def check_identity_files(location, table, column, field_type, partition_value):
+def check_identity_files(location, table, column, field_type, partition_value, normalize=lambda value: value):
     native = StaticTable.from_metadata(location(table, 'dates'))
     spec, = native.spec().fields
     assert spec.source_id == native.schema().find_field(column).field_id
@@ -29,8 +31,9 @@ def check_identity_files(location, table, column, field_type, partition_value):
             rows = pq.ParquetFile(stream).read(columns=[column])[column].to_pylist()
         assert len(rows) == file.record_count
         key = file.partition[0]
-        assert set(rows) == {None if key is None else partition_value(key)}
-        observed[key] += len(rows)
+        expected = None if key is None else normalize(partition_value(key))
+        assert {None if row is None else normalize(row) for row in rows} == {expected}, (table, key, rows)
+        observed[None if key is None else normalize(key)] += len(rows)
     return observed
 
 
@@ -108,6 +111,132 @@ def exercise_boolean_decimal(query, location):
         assert Counter(map(tuple, query(f'SELECT part_key, v FROM dates.{table}'))) == Counter({
             (first, '1'): 2, (second, '2'): 1, (None, None): 1,
         })
+
+
+TIMESTAMP_KEYS = ("TIMESTAMP '1969-12-31 23:59:59.999999'", "TIMESTAMP '1970-01-01 00:00:00.000001'")
+TIMESTAMPTZ_KEYS = ("TIMESTAMPTZ '1970-01-01 01:59:59.999999+02'",
+                    "TIMESTAMPTZ '1970-01-01 00:00:00.000001+00'")
+BINARY_KEYS = (b'\x00\xff' * 170 + b'a', b'\x00\xff' * 170 + b'b')
+
+
+def binary_sql(value):
+    return f"'\\x{value.hex()}'::bytea"
+
+
+def exercise_temporal_binary_float(query, location):
+    for table, sql_type, keys, alternate, iceberg_type, epoch in (
+        ('timestamps', 'timestamp', TIMESTAMP_KEYS, TIMESTAMP_KEYS[0], 'timestamp', datetime(1970, 1, 1)),
+        ('instants', 'timestamptz', TIMESTAMPTZ_KEYS, "TIMESTAMPTZ '1969-12-31 23:59:59.999999+00'",
+         'timestamptz', datetime(1970, 1, 1, tzinfo=timezone.utc)),
+    ):
+        first, second = keys
+        query(f"CREATE TABLE dates.{table} (part_key {sql_type}, v BIGINT) WITH (cspark_partition_by = 'part_key')")
+        query(f"INSERT INTO dates.{table} SELECT {first}, user_id FROM business.input WHERE user_id = 1")
+        query(f"INSERT INTO dates.{table} SELECT CASE WHEN user_id = 1 THEN {alternate} "
+              f"WHEN user_id = 2 THEN {second} END, user_id FROM business.input")
+        observed = check_identity_files(location, table, 'part_key', iceberg_type,
+                                        lambda us: epoch + timedelta(microseconds=us))
+        assert observed == Counter({-1: 2, 1: 1, None: 1}), observed
+        assert Counter(map(tuple, query(f'SELECT v FROM dates.{table} WHERE part_key = {first}'))) == Counter({('1',): 2})
+        assert query(f'SELECT v FROM dates.{table} WHERE part_key = {second}') == [['2']]
+
+    first, second = map(binary_sql, BINARY_KEYS)
+    query("CREATE TABLE dates.blobs (part_key BYTEA, v BIGINT) WITH (cspark_partition_by = 'part_key')")
+    query(f"INSERT INTO dates.blobs SELECT {first}, user_id FROM business.input WHERE user_id = 1")
+    query(f"INSERT INTO dates.blobs SELECT CASE WHEN user_id = 1 THEN {first} "
+          f"WHEN user_id = 2 THEN {second} END, user_id FROM business.input")
+    query("INSERT INTO dates.blobs SELECT ''::bytea, user_id FROM business.input WHERE user_id = 1")
+    observed = check_identity_files(location, 'blobs', 'part_key', 'binary', bytes)
+    assert observed == Counter({BINARY_KEYS[0]: 2, BINARY_KEYS[1]: 1, b'': 1, None: 1}), observed
+    assert query(f'SELECT v FROM dates.blobs WHERE part_key = {second}') == [['2']]
+    assert query("SELECT v FROM dates.blobs WHERE part_key = ''::bytea") == [['1']]
+
+    def float_key(value):
+        if math.isnan(value):
+            return 'nan'
+        if value == 0:
+            return '-0' if math.copysign(1, value) < 0 else '+0'
+        return value
+
+    for table, sql_type, iceberg_type in [('reals', 'real', 'float'), ('doubles', 'double precision', 'double')]:
+        query(f"CREATE TABLE dates.{table} (part_key {sql_type}, v BIGINT) WITH (cspark_partition_by = 'part_key')")
+        query(f"INSERT INTO dates.{table} SELECT CASE WHEN user_id = 1 THEN '-0'::{sql_type} "
+              f"WHEN user_id = 2 THEN '0'::{sql_type} END, user_id FROM business.input")
+        query(f"INSERT INTO dates.{table} SELECT CASE WHEN user_id = 1 THEN 'NaN'::{sql_type} "
+              f"WHEN user_id = 2 THEN '2.25'::{sql_type} END, user_id FROM business.input WHERE user_id IS NOT NULL")
+        query(f"INSERT INTO dates.{table} SELECT CASE WHEN user_id = 1 THEN 'Infinity'::{sql_type} "
+              f"ELSE '-Infinity'::{sql_type} END, user_id FROM business.input WHERE user_id IS NOT NULL")
+        observed = check_identity_files(location, table, 'part_key', iceberg_type, float, float_key)
+        assert observed == Counter({'-0': 1, '+0': 1, 'nan': 1, 2.25: 1, math.inf: 1, -math.inf: 1, None: 1}), observed
+        assert query(f"SELECT count(*) FROM dates.{table} WHERE part_key = '0'::{sql_type}") == [['2']]
+        assert query(f"SELECT count(*) FROM dates.{table} WHERE part_key = 'NaN'::{sql_type}") == [['1']]
+
+
+UUID_KEYS = ('00000000-0000-0000-0000-000000000000', '80000000-0000-0000-0000-000000000001',
+             'ffffffff-ffff-ffff-ffff-ffffffffffff', '00000000-0000-0000-8000-000000000000')
+
+
+def uuid_text(value):
+    return str(UUID(bytes=value)) if isinstance(value, bytes) else str(value)
+
+
+def exercise_time_uuid_smallint(query, location, client):
+    query("CREATE TABLE dates.times (part_key TIME, v BIGINT) WITH (cspark_partition_by = 'part_key')")
+    query("INSERT INTO dates.times SELECT TIME '00:00:00', user_id FROM business.input WHERE user_id = 1")
+    query("INSERT INTO dates.times SELECT CASE WHEN user_id = 1 THEN TIME '00:00:00' "
+          "WHEN user_id = 2 THEN TIME '00:00:00.000001' END, user_id FROM business.input")
+    query("INSERT INTO dates.times SELECT TIME '23:59:59.999999', user_id FROM business.input WHERE user_id = 1")
+    epoch = datetime(1970, 1, 1)
+    observed = check_identity_files(location, 'times', 'part_key', 'time',
+                                    lambda us: (epoch + timedelta(microseconds=us)).time())
+    assert observed == Counter({0: 2, 1: 1, 86399999999: 1, None: 1}), observed
+    assert query("SELECT v FROM dates.times WHERE part_key = TIME '00:00:00.000001'") == [['2']]
+    assert query("SELECT part_key FROM dates.times WHERE part_key > TIME '23:59:59'") == [['23:59:59.999999']]
+
+    first, second, last, low_sign = UUID_KEYS
+    query("CREATE TABLE dates.uuids (part_key UUID, v BIGINT) WITH (cspark_partition_by = 'part_key')")
+    query(f"INSERT INTO dates.uuids SELECT '{first}'::uuid, user_id FROM business.input WHERE user_id = 1")
+    query(f"INSERT INTO dates.uuids SELECT CASE WHEN user_id = 1 THEN '{first}'::uuid "
+          f"WHEN user_id = 2 THEN '{second}'::uuid END, user_id FROM business.input")
+    query(f"INSERT INTO dates.uuids SELECT '{last.upper()}'::uuid, user_id FROM business.input WHERE user_id = 1")
+    query(f"INSERT INTO dates.uuids SELECT '{low_sign}'::uuid, user_id FROM business.input WHERE user_id = 1")
+    observed = check_identity_files(location, 'uuids', 'part_key', 'uuid',
+                                    lambda value: UUID(uuid_text(value)), uuid_text)
+    assert observed == Counter({first: 2, second: 1, last: 1, low_sign: 1, None: 1}), observed
+    assert query(f"SELECT v FROM dates.uuids WHERE part_key = '{second}'::uuid") == [['2']]
+    assert query(f"SELECT part_key FROM dates.uuids WHERE part_key = '{last}'::uuid") == [[last]]
+
+    query("CREATE TABLE dates.shortints (part_key SMALLINT, v BIGINT) WITH (cspark_partition_by = 'part_key')")
+    assert query("SELECT format_type(atttypid,atttypmod) FROM pg_attribute "
+                 "WHERE attrelid='dates.shortints'::regclass AND attname='part_key'") == [['integer']]
+    query("INSERT INTO dates.shortints SELECT '-32768'::smallint::integer, user_id FROM business.input WHERE user_id = 1")
+    query("INSERT INTO dates.shortints SELECT (CASE WHEN user_id = 1 THEN '-32768'::smallint "
+          "WHEN user_id = 2 THEN '32767'::smallint END)::integer, user_id FROM business.input")
+    observed = check_identity_files(location, 'shortints', 'part_key', 'int', int)
+    assert observed == Counter({-32768: 2, 32767: 1, None: 1}), observed
+    assert query('SELECT v FROM dates.shortints WHERE part_key = 32767') == [['2']]
+
+    # The same schema mappings also work for ordinary, unpartitioned columns.
+    query("CREATE TABLE dates.scalars (clock TIME, identifier UUID, value SMALLINT)")
+    query(f"INSERT INTO dates.scalars SELECT TIME '12:34:56.000001', '{second}'::uuid, "
+          "'32767'::smallint::integer FROM business.input WHERE user_id = 1")
+    assert query('SELECT clock,identifier,value FROM dates.scalars') == [['12:34:56.000001', second, '32767']]
+    query('ALTER TABLE dates.scalars ADD COLUMN small_value SMALLINT')
+    query('ALTER TABLE dates.scalars ADD COLUMN optional_clock TIME')
+    query('ALTER TABLE dates.scalars ADD COLUMN optional_uuid UUID')
+    assert query('SELECT small_value,optional_clock,optional_uuid FROM dates.scalars') == [[None, None, None]]
+    for table, statement in [
+        ('times', "INSERT INTO dates.times SELECT TIME '24:00:00', user_id FROM business.input WHERE user_id = 1"),
+        ('scalars', f"INSERT INTO dates.scalars SELECT TIME '24:00:00', "
+                    f"'{second}'::uuid, 1, NULL::integer, NULL::time, NULL::uuid "
+                    "FROM business.input WHERE user_id = 1"),
+    ]:
+        before = location(table, 'dates')
+        _, errors, _, _ = client.query(statement)
+        assert errors and 'Iceberg TIME' in errors[0]['M'], (statement, errors)
+        assert location(table, 'dates') == before, 'invalid TIME changed the Iceberg table head'
+    assert query('SELECT count(*) FROM dates.times') == [['5']]
+    assert query('SELECT count(*) FROM dates.scalars') == [['1']]
 
 
 def exercise(binary, endpoint, store, root, fixture, run, query, client, new_client,

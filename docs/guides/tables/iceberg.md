@@ -15,9 +15,11 @@ Catalog/TM 是独立 C++23 进程 `cspark-metadata`。现有 frontend、master�
 - 受管 FileIO 为上游生成的 manifest/metadata 预留所有权、同步文件及目录并保存发布回执。上游 FileIO 直接删除关闭。服务对已确认放弃且内容回执吻合的自有对象执行后台回收。
 - 固定读取通过 iceberg-cpp `UseSnapshot/PlanFiles` 规划；frontend 编译 Schema 与 master/Worker 输入匹配。无快照空表与已有空快照分别处理；直接 Parquet 路径遇到 delete files 明确拒绝。
 
-标量边界为 BIGINT、INTEGER、BOOLEAN、VARCHAR、DATE、DECIMAL（精度不超过 38）；其他标量、嵌套类型、MERGE、一般条件覆盖、除新增顶层可空列之外的 Schema 演进、跨表/多语句业务事务不开放。PG 支持受限自动提交 INSERT SELECT、显式分区覆盖及下文限定范围内的 COW DELETE 和 COW UPDATE。全表覆盖通过元信息事务 API。旧自有格式的其他类型能力不因本路径开放而改变。
+标量边界为 BIGINT、INTEGER、BOOLEAN、TEXT、DATE、DECIMAL（精度不超过 38）、TIMESTAMP、TIMESTAMPTZ、BYTEA、REAL、DOUBLE PRECISION、TIME、UUID；其他标量、嵌套类型、MERGE、一般条件覆盖、除新增顶层可空列之外的 Schema 演进、跨表/多语句业务事务不开放。PG 支持受限自动提交 INSERT SELECT、显式分区覆盖及下文限定范围内的 COW DELETE 和 COW UPDATE。全表覆盖通过元信息事务 API。旧自有格式的其他类型能力不因本路径开放而改变。
 
-受管 SQL 建表可用 `WITH (cspark_partition_by = '列名')` 按一个 BIGINT、INTEGER、DATE、TEXT、BOOLEAN 或 DECIMAL 列的原值分区。这些类型都支持追加，分区规格固定在创建时。Master 规划模式支持这些类型的静态裁剪，TEXT 支持等值、常量 IN 和 IS NULL。分区表的文件交接、裁剪及限制见[单列 identity 分区设计](../../design/metadata.md#内表单列-identity-分区)。
+SQL 的 SMALLINT 声明按 Iceberg int 规范化，建表或新增列后 PG 映射显示为 INTEGER，并使用 32 位整数范围。INSERT SELECT 沿用输出类型与目标精确一致的约束，SMALLINT 输入使用显式 `::integer` 转换后写入规范化的列。TIME 采用微秒精度，值域为零点至 24 点之前，拒绝 24:00:00。UUID 保留标准 16 字节值。
+
+受管 SQL 建表可用 `WITH (cspark_partition_by = '列名')` 按上述任意一个列的原值分区。这些类型都支持追加，分区规格固定在创建时。Master 规划模式支持这些类型的静态裁剪，具体谓词见[扫描规划](../../reference/scan-planning.md#受管-iceberg-分区裁剪)。分区表的文件交接、裁剪及限制见[单列 identity 分区设计](../../design/metadata.md#内表单列-identity-分区)。
 
 ## 构建与固定依赖
 
