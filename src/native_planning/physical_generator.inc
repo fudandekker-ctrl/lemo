@@ -95,8 +95,11 @@ void split_constant_generators(d::unique_ptr<d::LogicalOperator> &op, d::Binder 
 }
 
 bool building_generator_slices=false;
-std::optional<p::OutputRef> build_seeded_generator_slices(d::LogicalOperator &op,
-        p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
+struct GeneratorSliceSelection {
+    uint32_t parts;
+    bool global_ordinal;
+};
+std::optional<GeneratorSliceSelection> select_seeded_generator_slices(d::LogicalOperator &op) const {
     if(building_generator_slices || !global_windows || buckets<=1 || op.children.size()!=1)return {};
     auto &get=op.Cast<d::LogicalGet>();
     // A descendant Generator must not qualify a different table function at
@@ -116,14 +119,20 @@ std::optional<p::OutputRef> build_seeded_generator_slices(d::LogicalOperator &op
     for(size_t i=0;i<get.GetColumnIds().size();++i)
         if(get.GetColumnIds()[i].GetPrimaryIndex()!=i)return {};
     for(size_t i=0;i<get.projected_input.size();++i)if(get.projected_input[i]!=i+3)return {};
+    return GeneratorSliceSelection{std::min<uint32_t>(buckets,8),
+        get.ordinality_idx.IsValid() && get.projected_input.empty()};
+}
+
+p::OutputRef build_seeded_generator_slices(d::LogicalOperator &op, GeneratorSliceSelection selection,
+        p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
+    const auto [parts, global_ordinal] = selection;
+    auto &get=op.Cast<d::LogicalGet>();
     struct Guard {bool &value;explicit Guard(bool &v):value(v){value=true;}~Guard(){value=false;}} guard(building_generator_slices);
     auto child_path=path;child_path.push_back(0);
     const auto data=build(*op.children[0],draft,std::move(child_path));
-    const bool global_ordinal=get.ordinality_idx.IsValid() && get.projected_input.empty();
     const auto width=op.children[0]->types.size();
     auto seeds=data;
     if(global_ordinal)seeds=rewrite_row_numbers(data,semantic_order[data],false,draft,path);
-    const uint32_t parts=std::min<uint32_t>(buckets,8);
     std::vector<p::OutputRef> branches;
     for(uint32_t part=0;part<parts;++part) {
         auto source=range_input(0,seeds,draft);

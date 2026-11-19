@@ -318,8 +318,8 @@ int main() {
             test::RegisteredCoordinator coordinator(job,{isolated.endpoint()});
             fs::create_directories(job/"execution.plan");
             fs::create_directories(job/"plan.txt");
-            const auto definition=make_plan_snapshot(native_plan,coordinator.query_id());
-            equivalent(db,coordinator.execute_result(definition,{},QueryResultDelivery::LocalFile).artifact,a,b,r);
+            auto definition = CompiledQuery(native_plan).bind_execution(coordinator.query_id());
+            equivalent(db,coordinator.execute_result(std::move(definition),QueryResultDelivery::LocalFile).artifact,a,b,r);
             require(fs::is_directory(job/"execution.plan") && fs::is_directory(job/"plan.txt"),
                 "execution depended on local diagnostic plan paths");
         }
@@ -327,7 +327,9 @@ int main() {
             std::shared_ptr<const ExecutionPlanValidation> compiler_proof;
             PlanValidationReuse compiler_reuse;
             (void)validate_plan_reusing(native_plan,nullptr,compiler_proof,compiler_reuse);
-            const auto adopted=make_plan_snapshot_from_validation(native_plan,"compiled-proof",compiler_proof);
+            CompiledQuery compiled(native_plan);
+            compiled.validation = compiler_proof;
+            const auto adopted = std::move(compiled).bind_execution("compiled-proof").plan;
             require(adopted->validation_reuse().checked_stages==0,
                 "first snapshot repeated compiler validation");
             const auto adopted_again=make_plan_snapshot_from_validation(native_plan,"compiled-proof",compiler_proof);
@@ -404,7 +406,8 @@ int main() {
         {
             test::RegisteredCoordinator coordinator(root/"wrong-definition",{server.endpoint()});
             bool refused=false;
-            try { (void)coordinator.execute_result(make_plan_snapshot(native_plan,"foreign-query"),{},QueryResultDelivery::LocalFile); }
+            try { (void)coordinator.execute_result(CompiledQuery(native_plan).bind_execution("foreign-query"),
+                QueryResultDelivery::LocalFile); }
             catch (const std::exception &) { refused=true; }
             require(refused && coordinator.attempts().empty(),"foreign immutable definition reached dispatch");
         }

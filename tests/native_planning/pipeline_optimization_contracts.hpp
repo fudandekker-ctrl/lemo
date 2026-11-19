@@ -1529,53 +1529,69 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
         check(rejected,"owned snapshot accepted malformed graph");
     }
     rules.coalesce=true;
-    auto declined=runtime.select_and_append(plan,sink->id,view,nullptr,rules,&choice,nullptr,
+    auto declined=runtime.prepare_revision(plan,sink->id,view,nullptr,rules,&choice,nullptr,
         [](const AdaptivePlanRevision &){return false;});
     check(!declined && runtime.validated_plan().matches(plan,"coalesce-contract"),"declined candidate advanced adaptive state");
     auto changed_source=view;
     rejected=false;
-    try {(void)runtime.select_and_append(plan,sink->id,changed_source,nullptr,rules,&choice,nullptr,
+    try {(void)runtime.prepare_revision(plan,sink->id,changed_source,nullptr,rules,&choice,nullptr,
         [&](const AdaptivePlanRevision &){++changed_source.generation;return true;});}
     catch(const std::exception &){rejected=true;}
     check(rejected && runtime.validated_plan().matches(plan,"coalesce-contract"),"changed materialization advanced adaptive state");
     std::shared_ptr<const ExecutionPlanSnapshot> admitted_snapshot;
     const auto retained_initial = runtime.validated_plan();
-    auto generated=runtime.select_and_append(plan,sink->id,view,nullptr,rules,&choice,nullptr,
+    auto prepared_revision=runtime.prepare_revision(plan,sink->id,view,nullptr,rules,&choice,nullptr,
         [&](AdaptivePlanRevision copy){
             admitted_snapshot = copy.snapshot;
             static_assert(std::is_const_v<std::remove_reference_t<decltype(copy.plan())>>);
             copy.snapshot.reset(); copy.revised_stages.clear(); return true;
         });
-    check(generated && same_adaptive_plan(generated->plan(),decision->plan),"single-pass revision changed canonical candidate");
+    check(prepared_revision && same_adaptive_plan(prepared_revision->revision().plan(),decision->plan),"single-pass revision changed canonical candidate");
+    const auto generated = &prepared_revision->revision();
     check(generated->snapshot && generated->snapshot->query()=="coalesce-contract" &&
         same_adaptive_plan(decode_plan(generated->snapshot->wire(),"coalesce-contract"),generated->plan()),
         "runtime candidate lost independently decodable admission snapshot");
-    const auto runtime_proof=runtime.validated_plan();
-    check(runtime_proof.snapshot() == admitted_snapshot && generated->snapshot == admitted_snapshot &&
+    check(runtime.validated_plan().snapshot() == retained_initial.snapshot() &&
+        prepared_revision->proof().snapshot() == admitted_snapshot && generated->snapshot == admitted_snapshot &&
         retained_initial.matches(plan,"coalesce-contract") && !retained_initial.matches(generated->plan(),"coalesce-contract"),
         "adaptive owner copied the graph or changed a retained old version");
     check(generated->snapshot->validation_reuse().reused_stages > 0 &&
         generated->snapshot->validation_reuse().checked_stages > 0,
         "changed runtime candidate did not validate changes and reuse upstream proofs");
     compare_validation(generated->plan());
-    check(runtime_proof.matches(generated->plan(),"coalesce-contract") &&
-        !runtime_proof.matches(generated->plan(),"another-query"),"adaptive proof lost query/plan identity");
+    check(prepared_revision->proof().matches(generated->plan(),"coalesce-contract") &&
+        !prepared_revision->proof().matches(generated->plan(),"another-query"),"adaptive proof lost query/plan identity");
     OutputTracker runtime_outputs(plan,"coalesce-contract",fingerprint_bytes(wire).sha256);
     auto modified=generated->plan();modified.stages.front().native_fragment->build_id+="-changed";
+    const auto installed_revision = *generated;
+    auto rejected_install = runtime.prepare_revision(plan,sink->id,view,nullptr,rules,&choice,nullptr,{});
+    check(bool(rejected_install), "install failure fixture has no candidate");
     rejected=false;
-    try {runtime_outputs.replace_unstarted_tasks(modified,generated->revised_stages,&runtime_proof);}
+    try {
+        runtime.commit_revision(std::move(*rejected_install), [&](const auto &installation) {
+            runtime_outputs.replace_unstarted_tasks(modified, installation.revision().revised_stages, &installation.proof());
+        });
+    }
     catch(const std::exception &){rejected=true;}
-    check(rejected,"validated revision allowed changed native build identity");
-    runtime_outputs.replace_unstarted_tasks(generated->plan(),generated->revised_stages,&runtime_proof);
-    const auto &shared_stage = generated->plan().stages.front();
+    check(rejected && runtime.validated_plan().snapshot() == retained_initial.snapshot(),
+        "failed pre-installation check advanced adaptive state");
+    runtime.commit_revision(std::move(*prepared_revision), [&](const auto &installation) {
+        check(runtime.validated_plan().snapshot() == retained_initial.snapshot(),
+            "adaptive state advanced before installation");
+        check(installation.revision().snapshot == admitted_snapshot, "installation changed the admitted snapshot");
+        runtime_outputs.replace_unstarted_tasks(installation.revision().plan(),
+            installation.revision().revised_stages, &installation.proof());
+    });
+    check(runtime.validated_plan().snapshot() == admitted_snapshot, "installed snapshot differs from admitted snapshot");
+    const auto &shared_stage = installed_revision.plan().stages.front();
     check(&runtime_outputs.stage_definition(shared_stage.id) == &shared_stage,
         "output owner copied the admitted immutable graph");
     rejected=false;
-    try {runtime_outputs.replace_unstarted_tasks(plan,generated->revised_stages,&retained_initial);}
+    try {runtime_outputs.replace_unstarted_tasks(plan,installed_revision.revised_stages,&retained_initial);}
     catch(const std::exception &){rejected=true;}
     check(rejected,"retained old proof rolled back the installed plan");
     rejected=false;
-    try {(void)runtime.select_and_append(modified,sink->id,view,nullptr,rules,&choice,nullptr,{});}
+    try {(void)runtime.prepare_revision(modified,sink->id,view,nullptr,rules,&choice,nullptr,{});}
     catch(const std::exception &){rejected=true;}
     check(rejected,"single-pass revision accepted changed current state");
     const auto validated = runtime.validated_plan();
@@ -1822,19 +1838,25 @@ void verify_adaptive_output_port_domains(const TableCatalog &tables) {
             for(size_t side=0;side<2;++side) {
                 const auto &producer=source(side);std::vector<ResultManifest> selected;
                 for(const auto &task:producer.tasks) {
-                    ResultManifest manifest{{job,producer.id,task.id,0},{}};
+                    ResultManifest manifest{{job,producer.id,task.id,static_cast<uint32_t>(side + 1)},{}};
                     for(const auto &port:task.output_ports)for(uint32_t bucket=0;bucket<port.buckets;++bucket) {
                         const auto bytes=port.port!=ports[side]?unrelated_bytes:(!broadcast && side==0 && bucket==3?20ULL*1024*1024:10);
                         manifest.outputs.push_back({bucket,"/tmp/aqe-port-"+std::to_string(producer.id)+"-"+std::to_string(task.id)+"-"+std::to_string(port.port)+"-"+std::to_string(bucket),10,bytes,port.port});
                     }
                     inputs[side].blocks.producers.push_back(std::make_shared<const ResultManifest>(manifest));selected.push_back(std::move(manifest));
                 }
-                inputs[side].generation=1;inputs[side].statistics=summarize_stage(program,job,digest,producer.id,selected);
+                inputs[side].generation=side+1;inputs[side].statistics=summarize_stage(program,job,digest,producer.id,selected);
             }
             AdaptiveOptimizationOptions options;options.coalesce=false;options.broadcast=broadcast;options.skew=!broadcast;
             AdaptiveDecisionDiagnostic trace;
             const auto decision=replan_physical_stage(*program.adaptive,program,id,inputs[1],inputs[0],options,nullptr,&trace);
             check(decision && decision->rule==(broadcast?AdaptiveRule::Broadcast:AdaptiveRule::Skew),"unrelated output bytes changed selected Exchange adaptation");
+            check(decision->producer_stage == parents[1] && decision->producer_generation == inputs[1].generation &&
+                decision->selected == inputs[1].statistics.selected && decision->secondary_source &&
+                decision->secondary_source->stage == parents[0] &&
+                decision->secondary_source->generation == inputs[0].generation &&
+                decision->secondary_source->selected == inputs[0].statistics.selected,
+                "adaptive Join source evidence lost the caller's materialization order");
             check(trace.join_input_bytes && std::string(broadcast?trace.broadcast_reason:trace.skew_reason)=="candidate",
                 "AQE diagnostic lost candidate outcome");
             check(trace.join_input_stages[0]!=trace.join_input_stages[1],
@@ -1851,7 +1873,27 @@ void verify_adaptive_output_port_domains(const TableCatalog &tables) {
             const auto &revised=*std::find_if(decision->plan.stages.begin(),decision->plan.stages.end(),[&](const auto &s){return s.id==id;});
             for(const auto &task:revised.tasks)for(const auto &port:task.input_ports) {
                 const auto side=port.port==consumer.tasks.front().input_ports.front().port?0:1;
-                for(auto index:port.inputs)check(task.inputs[index].producer->port==ports[side],"AQE Join read an unrelated output port");
+                for(auto index:port.inputs) {
+                    const auto &producer = task.inputs[index].producer;
+                    check(producer && producer->stage_id == parents[side] && producer->port == ports[side],
+                        "AQE Join read an unrelated output");
+                }
+            }
+            if (broadcast && unrelated_bytes == 10 && covered == 1) {
+                AdaptivePlanState state(program, job);
+                bool reached_admission = false, rejected = false;
+                try {
+                    (void)state.prepare_revision(program, id, inputs[1], &inputs[0], options, nullptr,
+                        program.adaptive.get(), [&](const AdaptivePlanRevision &) {
+                            reached_admission = true;
+                            ++inputs[0].generation;
+                            return true;
+                        });
+                } catch (const std::runtime_error &error) {
+                    rejected = std::string(error.what()).find("adaptive input changed during admission") != std::string::npos;
+                }
+                check(reached_admission && rejected && state.validated_plan().matches(program, job),
+                    "changed secondary materialization advanced adaptive Join state");
             }
         }
     }
@@ -1862,6 +1904,24 @@ void verify_non_equi_adaptive_split(TableCatalog tables, const fs::path &root,
     auto query = test::join_query_fixture(tables, "l", "r");
     query.native_blocks[0].joins.back().condition = comparison_expression("<>",
         test::query_column(query,1,"k"), test::query_column(query,2,"k"));
+    for (auto policy : {physical::JoinSelectionPolicy::Shuffle, physical::JoinSelectionPolicy::BroadcastRight}) {
+        PhysicalBuildOptions build_options;
+        build_options.non_equi_join_selector = [policy](const auto &node, auto type, const auto &inputs) {
+            physical::PhysicalOptimizerOptions options;
+            options.join_policy = policy;
+            return physical::select_non_equi_join(node, type, inputs, options);
+        };
+        auto built = build_native_physical_query(query, tables, build_options);
+        const auto &draft = built.plan.plan();
+        check(draft.broadcast_candidates().size() == 1, "non-equi Join was not selected during PP construction");
+        const auto id = draft.broadcast_candidates().begin()->first;
+        const auto &join = dynamic_cast<const physical::PartitionedNestedLoopJoinNode &>(draft.node(id));
+        const bool cartesian = policy == physical::JoinSelectionPolicy::Shuffle;
+        check(join.parameters().cartesian == cartesian, "non-equi Join selected the wrong Draft PP implementation");
+        const auto *frozen = &join;
+        auto checked = physical::optimize_non_equi_joins(std::move(built.plan), {});
+        check(&checked.plan().node(id) == frozen, "post-pass replaced an already selected non-equi Join");
+    }
     NativePlanningOptions compile;
     compile.auto_broadcast = false;
     const auto program = compile_native_query(query, tables, 3, compile);
@@ -2032,16 +2092,15 @@ void verify_partition_pair_proofs(TableCatalog tables) {
         check(downgrade_rejected,"region accepted downgraded partition pair capability");
         check(encode_plan(decode_plan(encode_plan(decision->plan,"partition-pair-proof"),"partition-pair-proof"),"partition-pair-proof")==encode_plan(decision->plan,"partition-pair-proof"),"pair plan codec mismatch");
         AdaptivePlanState runtime_state(program,"partition-pair-proof");
-        auto generated=runtime_state.select_and_append(program,id,inputs[0],&inputs[1],rules,nullptr,
+        auto prepared=runtime_state.prepare_revision(program,id,inputs[0],&inputs[1],rules,nullptr,
             program.adaptive.get(),[](const AdaptivePlanRevision &){return true;});
-        check(generated && same_adaptive_plan(generated->plan(),decision->plan),"runtime physical candidate differs from full proof");
+        check(prepared && same_adaptive_plan(prepared->revision().plan(),decision->plan),"runtime physical candidate differs from full proof");
 
         auto forged=*decision;auto &changed=*std::find_if(forged.plan.stages.begin(),forged.plan.stages.end(),[&](const auto &s){return s.id==id;});
         changed.native_fragment->payload.push_back('x');bool rejected=false;
         try {
             OutputTracker target(program,"partition-pair-proof",digest);
-            const auto proof=runtime_state.validated_plan();
-            target.replace_unstarted_tasks(forged.plan,forged.revised_stages,&proof);
+            target.replace_unstarted_tasks(forged.plan,forged.revised_stages,&prepared->proof());
         } catch(const std::exception &){rejected=true;}
         check(rejected,"physical proof allowed arbitrary computation changes");
         auto corrupt=decision->plan;auto &broken=*std::find_if(corrupt.stages.begin(),corrupt.stages.end(),[&](const auto &s){return s.id==id;});

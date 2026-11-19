@@ -18,6 +18,8 @@ struct PhysicalBuildOptions {
     bool state_aggregates = true; // Select proven Partial/Merge/Final; otherwise retain Complete.
     bool scalar_boundary_separation = true; // Compile-time candidate; native-region constraints must be satisfied.
     std::function<std::optional<NativeSourceLayout>(const std::string &, const TableDefinition &)> source_layout;
+    physical::EquiJoinSelector equi_join_selector;
+    physical::NonEquiJoinSelector non_equi_join_selector;
 };
 enum class NativeBindingDirection { Input, Output };
 struct NativeValueBinding {

@@ -234,16 +234,19 @@ struct ComputationContext : VisitContext {
             for(auto partition:rdd.partitions) {
                 ComputationPartition task;task.id=partition;
                 for(const auto &port:ports) {
-                    const auto branch=std::find_if(node.inputs().begin(),node.inputs().end(),
-                        [&](const auto &value){return value.port==port.physical_port;});
-                    require(branch!=node.inputs().end(),"partition-local Union branch missing");
-                    const auto &parent=result.outputs.at(branch->producer);
-                    if(parent.partitions.count(partition))input(task,port.native_port,parent,partition);
-                    else {
+                    const auto reads = partitioned.reads(ref, port.physical_port, partition);
+                    if (reads.empty()) {
                         PlanInputPort empty;empty.port=port.native_port;empty.kind=PartitionReadKind::Source;
                         empty.inputs.push_back(task.inputs.size());PlanInput value;value.empty=true;
                         task.inputs.push_back(std::move(value));task.input_ports.push_back(std::move(empty));
+                        continue;
                     }
+                    require(reads.size() == 1 && !reads.front().bucket,
+                        "partition-local Union input does not name one complete branch partition");
+                    const auto branch = std::find_if(node.inputs().begin(), node.inputs().end(),
+                        [&](const auto &value) { return value.port == port.physical_port; });
+                    require(branch != node.inputs().end(), "partition-local Union branch missing");
+                    input(task, port.native_port, result.outputs.at(branch->producer), reads.front().partition);
                 }
                 task.output_ports={{0,OutputLayout::Single,1,0,0}};
                 output.partitions[partition]={{stage.id,task.id,0,0}};

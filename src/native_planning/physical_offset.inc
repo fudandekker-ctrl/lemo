@@ -72,17 +72,9 @@ p::OutputRef build_distributed_offset(d::LogicalOperator &op,p::DraftPhysicalPla
         freeze_computation(*node);draft.add_node(std::move(node));return ref;
     };
     const auto count=add_phase(p::OffsetPhase::Count,{data},metadata_columns(),{});
-    auto gather=range_description({count},draft.plan().output(count).columns,draft,false);
-    const p::OutputRef gathered{gather.id,0};
-    p::ExchangeSpec gather_spec;gather_spec.mode=p::ExchangeMode::Gather;gather_spec.buckets=1;
-    draft.add_node(std::make_unique<p::ExchangeNode>(std::move(gather),gather_spec));
-    const auto prefix=add_phase(p::OffsetPhase::Prefix,{gathered},metadata_columns(),{});
-    auto broadcast=range_description({prefix},draft.plan().output(prefix).columns,draft,false);
-    const p::OutputRef replicated{broadcast.id,0};
-    p::ExchangeSpec broadcast_spec;broadcast_spec.mode=p::ExchangeMode::Broadcast;broadcast_spec.buckets=1;
-    draft.add_node(std::make_unique<p::ExchangeNode>(std::move(broadcast),broadcast_spec));
+    const auto prefix=add_phase(p::OffsetPhase::Prefix,{count},metadata_columns(),{});
     const auto order=semantic_order[data];
-    const auto result=add_phase(p::OffsetPhase::Apply,{data,replicated},columns,order);
+    const auto result=add_phase(p::OffsetPhase::Apply,{data,prefix},columns,order);
     semantic_order[result]=remap_order(order,result,columns);
     return result;
 }

@@ -107,6 +107,10 @@ void owned_plan_selection_contract() {
     auto off = p::optimize_physical_plan(base.clone(),options);
     check(off.plan().node(p::NodeId(3)).kind() == p::PhysicalNodeKind::HashPartitionedJoin,
         "disabled optimization replaced Hash Join");
+    auto remaining = p::optimize_non_equi_joins(std::move(off), {});
+    check(remaining.plan().node(p::NodeId(3)).kind() == p::PhysicalNodeKind::HashPartitionedJoin &&
+        remaining.plan().broadcast_candidates().at(p::NodeId(3)).reason == "automatic-disabled",
+        "non-equi pass reconsidered a selected equi Join");
     auto on = p::optimize_physical_plan(base.clone());
     const auto &join = dynamic_cast<const p::BroadcastJoinNode &>(on.plan().node(p::NodeId(3)));
     check(join.parameters().build_port == 1 && join.parameters().probe_port == 0,

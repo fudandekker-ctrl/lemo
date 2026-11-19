@@ -265,10 +265,19 @@ struct NativePlanningSession::Impl {
     std::vector<std::pair<const d::LogicalOperator *,const d::LogicalOperator *>> native_inline_dependencies;
     std::map<const d::LogicalOperator *,p::OutputRef> built_outputs;
     bool scalar_boundary_separation = true;
+    p::EquiJoinSelector equi_join_selector;
+    p::NonEquiJoinSelector non_equi_join_selector;
+    std::map<p::NodeId, p::BroadcastSelection> join_choices;
+
+    std::optional<NativeLogicalPlan> build_logical_plan(const NativeQuery &, const TableCatalog &,
+                                                       const PhysicalBuildOptions &);
+    p::DraftPhysicalPlan build_physical_plan(NativeLogicalPlan, const NativeQueryBlock &);
 
     explicit Impl(const PhysicalBuildOptions &options) : buckets(options.buckets), join_strategy(options.join_strategy), range_sort(options.range_sort), state_aggregates(options.state_aggregates), global_windows(options.global_windows) {
         scalar_boundary_separation = options.scalar_boundary_separation;
         window_group_limit_selector = options.window_group_limit_selector;
+        equi_join_selector = options.equi_join_selector;
+        non_equi_join_selector = options.non_equi_join_selector;
         require(buckets > 0 && buckets <= 4096, "invalid physical build bucket count");
         const auto closed_input = options.optimizer.rules.find(NativeOptimizerRule::ClosedInputPushdown);
         closed_input_pushdown = closed_input == options.optimizer.rules.end() || closed_input->second;
@@ -461,6 +470,7 @@ struct NativePlanningSession::Impl {
             node.kind() != p::PhysicalNodeKind::PartitionLocal && node.kind() != p::PhysicalNodeKind::HashPartitionedJoin &&
             node.kind() != p::PhysicalNodeKind::BroadcastJoin && node.kind() != p::PhysicalNodeKind::PartitionedNestedLoopJoin && node.kind() != p::PhysicalNodeKind::SingleJoin &&
             node.kind() != p::PhysicalNodeKind::CompleteAggregate && node.kind() != p::PhysicalNodeKind::Values &&
+            node.kind() != p::PhysicalNodeKind::Empty &&
             node.kind() != p::PhysicalNodeKind::Generator && node.kind() != p::PhysicalNodeKind::SingleRegion &&
             node.kind() != p::PhysicalNodeKind::PartialAggregate && node.kind() != p::PhysicalNodeKind::MergeAggregate &&
             node.kind() != p::PhysicalNodeKind::FinalAggregate && node.kind() != p::PhysicalNodeKind::ClosedSubquery &&
@@ -623,6 +633,24 @@ struct NativePlanningSession::Impl {
         }
         return keys;
     }
+    p::JoinInputEstimates join_input_estimates(const p::NodeDescription &node, const p::PhysicalPlan &plan) const {
+        p::JoinInputEstimates estimates{};
+        for (size_t side = 0; side < estimates.size(); ++side) {
+            const auto found = plan.estimates().find(node.inputs.at(side).producer);
+            if (found != plan.estimates().end()) estimates[side] = &found->second;
+        }
+        return estimates;
+    }
+    p::PhysicalNodePtr build_nested_loop_join(p::NodeDescription description, p::JoinType type,
+        p::RegionRef predicate, const p::PhysicalPlan &plan) {
+        std::optional<uint32_t> build = description.inputs.at(type == p::JoinType::Right ? 0 : 1).port;
+        if (non_equi_join_selector && (type == p::JoinType::Inner || type == p::JoinType::Cross)) {
+            auto choice = non_equi_join_selector(description, type, join_input_estimates(description, plan));
+            build = choice.build_port;
+            join_choices.emplace(description.id, std::move(choice));
+        }
+        return p::make_partitioned_nested_loop_join(std::move(description), type, predicate, build);
+    }
     p::OutputRef relational(d::LogicalOperator &op, const std::vector<p::OutputRef> &parents,
                             p::DraftPhysicalPlan &draft, const std::vector<uint32_t> &path) {
         const auto type = op.type;
@@ -712,26 +740,26 @@ struct NativePlanningSession::Impl {
                 (join.join_type==d::JoinType::INNER || join.join_type==d::JoinType::LEFT || join.join_type==d::JoinType::RIGHT ||
                  join.join_type==d::JoinType::SEMI || join.join_type==d::JoinType::ANTI) && !op.HasSideEffects() && !op.HasVolatileExpressions();
             if (partitioned_non_equi) {
-                p::PartitionedNestedLoopJoinSpec nested;
-                nested.predicate = ref; nested.type = spec.type;
-                const size_t stream = join.join_type==d::JoinType::RIGHT ? 1 : 0;
-                nested.stream_port = description.inputs[stream].port; nested.replicated_port = description.inputs[1-stream].port;
-                description.inputs[stream].domain = p::ConsumptionDomain::PerPartition;
-                description.inputs[1-stream].domain = p::ConsumptionDomain::ReplicatedBuild;
-                node = std::make_unique<p::PartitionedNestedLoopJoinNode>(description,std::move(nested));
+                node = build_nested_loop_join(std::move(description), spec.type, ref, draft.plan());
             } else if (spec.keys.empty()) {
                 if (spec.type == p::JoinType::Full)
                     unavailable("FULL JOIN has no safe distributed plan: unsupported comparison domain");
                 unavailable("JOIN has no safe distributed plan: unsupported comparison domain");
-            } else if (join_strategy == JoinStrategy::BroadcastRight) {
-                p::BroadcastJoinSpec broadcast; broadcast.join = std::move(spec);
-                broadcast.build_port = description.inputs[1].port; broadcast.probe_port = description.inputs[0].port;
-                description.inputs[1].domain = p::ConsumptionDomain::ReplicatedBuild;
-                description.inputs[0].domain = p::ConsumptionDomain::PerPartition;
-                node = std::make_unique<p::BroadcastJoinNode>(description, std::move(broadcast));
             } else {
-                for (auto &input : description.inputs) input.domain = p::ConsumptionDomain::CoPartitioned;
-                node = std::make_unique<p::HashPartitionedJoinNode>(description, std::move(spec));
+                std::optional<uint32_t> build_port;
+                if (equi_join_selector) {
+                    auto choice = equi_join_selector(description, spec, join_input_estimates(description, draft.plan()));
+                    build_port = choice.build_port;
+                    join_choices.emplace(description.id, std::move(choice));
+                } else if (join_strategy == JoinStrategy::BroadcastRight) {
+                    build_port = description.inputs[1].port;
+                }
+                if (build_port) {
+                    node = p::make_broadcast_join(std::move(description), std::move(spec), *build_port);
+                } else {
+                    for (auto &input : description.inputs) input.domain = p::ConsumptionDomain::CoPartitioned;
+                    node = std::make_unique<p::HashPartitionedJoinNode>(description, std::move(spec));
+                }
             }
         } else if (type == d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
             aggregate_spec.computation = ref;
@@ -796,8 +824,8 @@ struct NativePlanningSession::Impl {
             description.inputs.front().domain = p::ConsumptionDomain::Complete;
             node = std::make_unique<p::LimitNode>(description, std::move(spec));
         } else unavailable("unconnected relational constructor");
-        semantic_order[result] = remap_order(std::move(order), result, description.outputs.front().columns);
-        cut_region(op, description, path);
+        semantic_order[result] = remap_order(std::move(order), result, node->outputs().front().columns);
+        cut_region(op, node->description(), path);
         if (node->kind() == p::PhysicalNodeKind::CompleteAggregate)
             regions.at(ref.region).info.state_signatures =
                 dynamic_cast<const p::CompleteAggregateNode &>(*node).parameters().states;
@@ -808,7 +836,7 @@ struct NativePlanningSession::Impl {
         }
         freeze_computation(*node);
         if (node->kind() == p::PhysicalNodeKind::GroupingSetsAggregate)
-            regions.at(description.regions.front().region).info.grouping_sets =
+            regions.at(node->description().regions.front().region).info.grouping_sets =
                 dynamic_cast<const p::GroupingSetsAggregateNode &>(*node).parameters();
         draft.add_node(std::move(node));
         if (type == d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
@@ -1156,14 +1184,9 @@ struct NativePlanningSession::Impl {
                 join_type==p::JoinType::Right || join_type==p::JoinType::LeftSemi || join_type==p::JoinType::LeftAnti;
             if (!allowed || op.HasSideEffects() || op.HasVolatileExpressions())
                 unavailable("JOIN has no safe distributed plan: unsupported or volatile join domain");
-            p::PartitionedNestedLoopJoinSpec nested; nested.type=join_type; nested.predicate=ref;
-            const size_t stream=join_type==p::JoinType::Right ? 1 : 0;
-            nested.stream_port=description.inputs[stream].port;nested.replicated_port=description.inputs[1-stream].port;
-            description.inputs[stream].domain=p::ConsumptionDomain::PerPartition;
-            description.inputs[1-stream].domain=p::ConsumptionDomain::ReplicatedBuild;
-            node=std::make_unique<p::PartitionedNestedLoopJoinNode>(description,nested);
+            node = build_nested_loop_join(std::move(description), join_type, ref, draft.plan());
         }
-        cut_region(op, description, path); freeze_computation(*node);
+        cut_region(op, node->description(), path); freeze_computation(*node);
         draft.add_node(std::move(node)); return result;
     }
     static bool same_window_spec(const d::BoundWindowExpression &left, const d::BoundWindowExpression &right) {
@@ -2229,10 +2252,13 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         draft.set_estimate(output, p::with_physical_cardinality({}, groups,
             draft.plan().output(output).columns, "duckdb-2.0.0/group-key-range"));
     }
+    native_physical::AggregateBuildContext aggregate_build_context() {
+        return {*connection, buckets, region_build_services(),
+            [this](p::OutputRef parent, const p::DraftPhysicalPlan &draft) { return state_input(parent, draft); }};
+    }
     std::optional<p::OutputRef> build_state_aggregate(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
                                                     const std::vector<uint32_t> &path, std::optional<p::OutputRef> existing_data = {}, bool preserve_state = false) {
-        native_physical::AggregateBuildContext context{*connection, buckets, region_build_services(),
-            [this](p::OutputRef parent, const p::DraftPhysicalPlan &draft) { return state_input(parent, draft); }};
+        auto context = aggregate_build_context();
         return native_physical::build_state_aggregate(context, op, draft, path, existing_data, preserve_state);
     }
     p::OutputRef local_set_candidates(d::LogicalOperator &child, p::OutputRef parent,
@@ -2253,9 +2279,9 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             groups->children.push_back(child.Copy(*connection->context));
             groups->ResolveOperatorTypes();
         });
-        native_physical::AggregateBuildContext context{*connection, buckets, region_build_services(),
-            [this](p::OutputRef input, const p::DraftPhysicalPlan &plan) { return state_input(input, plan); }};
-        return native_physical::build_local_group_candidates(context, *groups, parent, draft, path).value_or(parent);
+        if (!native_physical::local_groups_eligible(*groups)) return parent;
+        auto context = aggregate_build_context();
+        return native_physical::build_local_group_candidates(context, *groups, parent, draft, path);
     }
     static void validate_slice_bound(uint64_t limit, uint64_t offset) {
         constexpr auto max_bound = uint64_t(INT64_MAX);
@@ -2398,19 +2424,43 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
                 owns_subquery_expression(op)))
             return closed_subquery(op, draft, path);
         if (global_windows && op.type == d::LogicalOperatorType::LOGICAL_WINDOW) {
-            if (auto result = build_global_aggregate_window(op,draft,path)) return *result;
-            if (auto result = build_global_rank_window(op,draft,path)) return *result;
-            if (auto result = build_global_dynamic_ntile(op,draft,path)) return *result;
-            if (auto result = build_global_navigation_window(op,draft,path)) return *result;
-            if (auto result = build_global_bounded_window(op,draft,path)) return *result;
-            if (auto result = build_global_state_frame_window(op,draft,path)) return *result;
-            if (auto result = build_global_framed_value_window(op,draft,path)) return *result;
-            if (auto result = build_global_cumulative_window(op,draft,path)) return *result;
+            if (auto aggregate = select_global_aggregate_window(op))
+                return build_global_aggregate_window(op, *aggregate, draft, path);
+            if (const auto rank = select_global_rank_window(op))
+                return build_global_rank_window(op, *rank, draft, path);
+            if (const auto *ntile = select_global_dynamic_ntile(op))
+                return build_global_dynamic_ntile(op, *ntile, draft, path);
+            if (const auto *navigation = select_global_navigation_window(op))
+                return build_global_navigation_window(op, *navigation, draft, path);
+            if (const auto bounded = select_global_bounded_window(op))
+                return build_global_bounded_window(op, *bounded, draft, path);
+            if (const auto state_frame = select_global_state_frame_window(op))
+                return build_global_state_frame_window(op, *state_frame, draft, path);
+            if (const auto framed_value = select_global_framed_value_window(op))
+                return build_global_framed_value_window(op, *framed_value, draft, path);
+            if (const auto cumulative = select_global_cumulative_window(op))
+                return build_global_cumulative_window(op, *cumulative, draft, path);
         }
         if (state_aggregates && op.type == d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-            auto phased = build_state_aggregate(op, draft, path);
-            if (phased) {
-                record_group_size(op.Cast<d::LogicalAggregate>(), draft, *phased);
+            auto &aggregate = op.Cast<d::LogicalAggregate>();
+            if (aggregate.expressions.empty()) {
+                if (native_physical::local_groups_eligible(aggregate)) {
+                    auto context = aggregate_build_context();
+                    const auto result = native_physical::build_local_group_phases(context, aggregate, draft, path);
+                    record_group_size(aggregate, draft, result);
+                    return result;
+                }
+            } else if (std::none_of(aggregate.expressions.begin(), aggregate.expressions.end(),
+                    [](const auto &expression) { return expression->GetReturnType().IsAggregateState(); })) {
+                // An ineligible state path falls through to the ordinary relational constructor.
+                if (native_physical::state_aggregate_eligible(aggregate)) {
+                    auto context = aggregate_build_context();
+                    const auto result = native_physical::build_aggregate_state_phases(context, aggregate, draft, path);
+                    record_group_size(aggregate, draft, result);
+                    return result;
+                }
+            } else if (const auto phased = build_state_aggregate(op, draft, path)) {
+                record_group_size(aggregate, draft, *phased);
                 return *phased;
             }
         }
@@ -2433,7 +2483,10 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             }
         }
         const bool generator = op.type == d::LogicalOperatorType::LOGICAL_GET && native_generator_graph(op);
-        if(generator)if(auto result=build_seeded_generator_slices(op,draft,path))return *result;
+        if (generator) {
+            if (const auto selection = select_seeded_generator_slices(op))
+                return build_seeded_generator_slices(op, *selection, draft, path);
+        }
         if (op.type == d::LogicalOperatorType::LOGICAL_GET && !generator) return source(op, draft, path);
         if (op.type == d::LogicalOperatorType::LOGICAL_DUMMY_SCAN || op.type == d::LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
             require(op.children.empty(), "source-free leaf has children");
@@ -2448,13 +2501,15 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             auto description = describe(op, {}, std::move(columns), draft);
             const p::OutputRef result{description.id, 0};
             cut_region(op, description, path);
-            if (op.type == d::LogicalOperatorType::LOGICAL_EMPTY_RESULT)
-                draft.add_node(std::make_unique<p::EmptyNode>(description, p::EmptySpec{}));
-            else {
+            p::PhysicalNodePtr node;
+            if (op.type == d::LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
+                node = std::make_unique<p::EmptyNode>(description, p::EmptySpec{});
+            } else {
                 p::SingleRegionSpec spec; spec.computation = description.regions.front();
-                auto seed = std::make_unique<p::SingleRegionNode>(description, std::move(spec));
-                freeze_computation(*seed); draft.add_node(std::move(seed));
+                node = std::make_unique<p::SingleRegionNode>(description, std::move(spec));
             }
+            freeze_computation(*node);
+            draft.add_node(std::move(node));
             return result;
         }
         const bool local_op = op.type == d::LogicalOperatorType::LOGICAL_FILTER ||
@@ -3432,6 +3487,10 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             }
         }
         result.set_result(std::move(contract));
+        // Estimates are still populated during construction and invalidate older diagnostics.
+        for (auto &entry : join_choices)
+            result.set_broadcast_candidate(entry.first, std::move(entry.second));
+        join_choices.clear();
         result.plan().validate();
         return result;
     }
@@ -4072,21 +4131,15 @@ static void push_right_semi_below_inner(d::unique_ptr<d::LogicalOperator> &root)
         "semi pushdown changed output bindings or types");
 }
 
-NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const TableCatalog &fixed,
-                                               const PhysicalBuildOptions &options) {
-    if (query.native_analysis_only) unavailable("analysis template cannot execute");
-    validate_native_query(query);
-    if (query.native_query_version < 9)
-        unavailable("owned scoped native Query is required; no historical adapter");
-    auto session = std::unique_ptr<NativePlanningSession>(new NativePlanningSession(options));
-    auto &state = session->state();
+std::optional<NativeLogicalPlan> NativePlanningSession::Impl::build_logical_plan(
+        const NativeQuery &query, const TableCatalog &fixed, const PhysicalBuildOptions &options) {
     const auto sources = [&] { StartupTrace timing("master","native.bind_sources");
-        return native_query_detail::bind_sources(*state.connection, query, fixed, binding_options(options)); }();
-    for (const auto &source : sources) state.import_source(source, fixed.at(source.identity));
+        return native_query_detail::bind_sources(*connection, query, fixed, binding_options(options)); }();
+    for (const auto &source : sources) import_source(source, fixed.at(source.identity));
 
     auto statement = d::make_uniq<d::SelectStatement>();
     statement->node = [&] { StartupTrace timing("master","native.build_ast");
-        return native_query_detail::build_query(*state.connection, query); }();
+        return native_query_detail::build_query(*connection, query); }();
 
     // Preserve finite payload evaluation before optional optimizer passes can
     // insert compressed-key projection layers between Order and its payload.
@@ -4098,49 +4151,70 @@ NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const 
         return !table.empty_source && (!table.statistics || !table.statistics->rows_known);
     });
     std::optional<std::pair<bool,bool>> original_keys;
-    state.logical = [&] { StartupTrace timing("master","native.logical_plan");
-        return plan_native_query(*state.connection, std::move(statement),
+    auto optimized_plan = [&] { StartupTrace timing("master","native.logical_plan");
+        return plan_native_query(*connection, std::move(statement),
         [&](d::unique_ptr<d::LogicalOperator> &root, d::Binder &binder) {
             if (can_reorder && uncertain_rows) original_keys = single_inner_fallible_keys(*root);
-            state.defer_topn_payload(root, binder);
+            defer_topn_payload(root, binder);
         }); }();
-    push_right_semi_below_inner(state.logical.root);
+    push_right_semi_below_inner(optimized_plan.root);
     if (original_keys && original_keys->first && !original_keys->second) {
-        const auto optimized = single_inner_fallible_keys(*state.logical.root);
-        if (optimized && optimized->second && !optimized->first) {
-            auto retained = options;
-            retained.runtime.reset();
-            retained.optimizer.rules[NativeOptimizerRule::JoinOrder] = false;
-            retained.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide] = false;
-            return build_native_physical_query(query, fixed, retained);
-        }
+        const auto optimized = single_inner_fallible_keys(*optimized_plan.root);
+        // Rebind in an isolated session before physical lowering if a fallible
+        // key moved from the probe side to the eagerly evaluated build side.
+        if (optimized && optimized->second && !optimized->first) return std::nullopt;
     }
-    if (state.independent_grouping_sets) {
+    if (independent_grouping_sets) {
         StartupTrace timing("master","native.grouping_rewrite");
-        state.connection->context->RunFunctionInTransaction([&] {
-            auto binder = d::Binder::CreateBinder(*state.connection->context);
-            d::LogicalPlanStatement rebound(std::move(state.logical.root));
+        connection->context->RunFunctionInTransaction([&] {
+            auto binder = d::Binder::CreateBinder(*connection->context);
+            d::LogicalPlanStatement rebound(std::move(optimized_plan.root));
             auto bound = binder->Bind(static_cast<d::SQLStatement &>(rebound));
-            state.logical.root = std::move(bound.plan);
-            d::Optimizer optimizer(*binder, *state.connection->context);
+            optimized_plan.root = std::move(bound.plan);
+            d::Optimizer optimizer(*binder, *connection->context);
             independent_grouping::IndependentGroupingSets rewrite(optimizer);
-            rewrite.VisitOperator(state.logical.root);
-            state.logical.root->ResolveOperatorTypes();
-            d::Planner::VerifyPlan(*state.connection->context, state.logical.root);
+            rewrite.VisitOperator(optimized_plan.root);
+            optimized_plan.root->ResolveOperatorTypes();
+            d::Planner::VerifyPlan(*connection->context, optimized_plan.root);
         });
     }
-    const auto &root_block = query.native_blocks.at(query.native_root - 1);
+    return optimized_plan;
+}
+
+p::DraftPhysicalPlan NativePlanningSession::Impl::build_physical_plan(
+        NativeLogicalPlan optimized_plan, const NativeQueryBlock &root_block) {
+    logical = std::move(optimized_plan);
     bool native_grouping_sets=false;
     std::function<void(d::LogicalOperator &)> grouping=[&](d::LogicalOperator &op) {
         if(op.type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY)
             native_grouping_sets |= op.Cast<d::LogicalAggregate>().grouping_sets.size()>1;
         for(auto &child:op.children)grouping(*child);
     };
-    grouping(*state.logical.root);
+    grouping(*logical.root);
     // A rewritten cascade is already an ordinary CTE/aggregate/Union graph.
-    if (!root_block.grouping_sets.empty() && native_grouping_sets) state.closed_grouping = root_block;
-    auto plan = [&] { StartupTrace timing("master","native.physical_graph");
-        return state.finish(&root_block.output_schema); }();
+    if (!root_block.grouping_sets.empty() && native_grouping_sets) closed_grouping = root_block;
+    StartupTrace timing("master","native.physical_graph");
+    return finish(&root_block.output_schema);
+}
+
+NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const TableCatalog &fixed,
+                                               const PhysicalBuildOptions &options) {
+    if (query.native_analysis_only) unavailable("analysis template cannot execute");
+    validate_native_query(query);
+    if (query.native_query_version < 9)
+        unavailable("owned scoped native Query is required; no historical adapter");
+    auto session = std::unique_ptr<NativePlanningSession>(new NativePlanningSession(options));
+    auto &state = session->state();
+    auto logical_plan = state.build_logical_plan(query, fixed, options);
+    if (!logical_plan) {
+        auto retained = options;
+        retained.runtime.reset();
+        retained.optimizer.rules[NativeOptimizerRule::JoinOrder] = false;
+        retained.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide] = false;
+        return build_native_physical_query(query, fixed, retained);
+    }
+    const auto &root_block = query.native_blocks.at(query.native_root - 1);
+    auto plan = state.build_physical_plan(std::move(*logical_plan), root_block);
     const auto join_order = options.optimizer.rules.find(NativeOptimizerRule::JoinOrder);
     if (options.buckets > 1 && (join_order == options.optimizer.rules.end() || join_order->second)) {
         JoinOrderCost baseline;

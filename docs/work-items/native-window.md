@@ -153,7 +153,7 @@ bound_plan、cluster_registry、task_protocol、module_boundaries、documentatio
 
 ## WindowGroupLimit 的候选裁剪合同
 
-LP→PP 编译先检查窗口输出上的合取排名上界，按字段绑定穿过纯列投影定位原生 Window。
+LP→PP 使用 `select_window_limits` 从已优化的原生 LP 收集候选。桥接层检查窗口输出上的合取排名上界，按字段绑定穿过纯列投影定位原生 Window。独立优化库选择候选，桥接层核对返回的窗口身份、函数位置和上界均来自本次候选，并拒绝重复选择。只有通过核验的选择才进入 PP 节点构造。
 对固定内核的 rank / dense_rank（含 rank_dense 别名）/ row_number，要求非空排序、相同分组/顺序、
 UNBOUNDED PRECEDING 到 CURRENT ROW 的帧且无 EXCLUDE；DuckDB 的 CURRENT ROW RANGE 对这些
 不依赖帧的排名函数同样允许。当前同一 Window 中仅接纳这些排名函数；含 percent_rank/cume_dist、
@@ -165,8 +165,7 @@ UNBOUNDED PRECEDING 到 CURRENT ROW 的帧且无 EXCLUDE；DuckDB 的 CURRENT RO
 冻结计算区域。Partial 保留输入列/ValueId/重复 occurrence，不输出局部排名、不声称完整排名或排序保证。
 每个既有输入分区由 DuckDB 计算局部排名、按上界保留全部合法并列候选，再丢掉临时排名列。
 最终仍使用现有完整域 Window 重新排名及原 Filter；不把局部排名当最终结果。
-该实现减少原 Gather/排序的输入，Final 暂不扩展为通用 HashWindow 或新增 JVM 迭代器；
-原生 Window 的完整域合同保持不变。Partial 可以位于既有执行区域内；AQE 仅在同一原生变体、同一分支 occurrence 的完整连续 Hash 桶读取域内合并任务。扩大局部候选输入后仍按原上界保留候选，最终 Window/Filter 在原输出 Exchange 后重新计算，不能把局部排名当最终结果。全局 Single、排序/lineage 边界及未证明形态仍拒绝合并；AQE 不改来源切片、已物化生产桶、原生计算或输出布局。关闭 AQE、coalesce 或编译读取组声明保留合法原计划。
+原生 Window 继续按已选策略要求完整组，具备 Hash 资格时由公共准备满足聚集要求，适用 Single 合同时满足完整单分区。当前没有独立的 Final WindowGroupLimit 节点。Partial 可以位于既有执行区域内；AQE 仅在同一原生变体、同一分支 occurrence 的完整连续 Hash 桶读取域内合并任务。扩大局部候选输入后仍按原上界保留候选，最终 Window/Filter 在原输出 Exchange 后重新计算，不能把局部排名当最终结果。全局 Single、排序/lineage 边界及未证明形态仍拒绝合并；AQE 不改来源切片、已物化生产桶、原生计算或输出布局。关闭 AQE、coalesce 或编译读取组声明保留合法原计划。
 
 `--native-optimizer-rule window-group-limit=off` 只关闭候选选择，仍形成合法的保守计划；
 独立于窄链、Exchange 复用与其他优化开关。私有状态/宽整数输入当前不参与该选择，不据 BLOB 猜测排序域。

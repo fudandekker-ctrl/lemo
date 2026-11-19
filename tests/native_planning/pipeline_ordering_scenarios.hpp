@@ -1,6 +1,27 @@
 #pragma once
 // Scenario construction and its coupled physical proofs share one behavior owner.
 void verify_offset_domains(const NativeQuery &query,const TableCatalog &tables) {
+    namespace p = physical;
+    auto built = build_native_physical_query(query, tables);
+    const auto phase_input = [](const p::PhysicalPlan &plan, p::OffsetPhase role, size_t input) -> const p::PhysicalNode & {
+        for (const auto &entry : plan.nodes()) {
+            const auto *offset = dynamic_cast<const p::OffsetNode *>(entry.second.get());
+            if (offset && offset->parameters().role == role)
+                return plan.node(offset->inputs().at(input).producer.node);
+        }
+        throw std::runtime_error("missing Offset phase");
+    };
+    const auto &count = phase_input(built.plan.plan(), p::OffsetPhase::Prefix, 0);
+    const auto &prefix = phase_input(built.plan.plan(), p::OffsetPhase::Apply, 1);
+    check(dynamic_cast<const p::OffsetNode &>(count).parameters().role == p::OffsetPhase::Count &&
+        dynamic_cast<const p::OffsetNode &>(prefix).parameters().role == p::OffsetPhase::Prefix,
+        "Offset inserted metadata exchanges in Draft PP");
+    const auto prepared = p::prepare_physical_plan(std::move(built.plan));
+    const auto &gather = phase_input(prepared.plan(), p::OffsetPhase::Prefix, 0);
+    const auto &broadcast = phase_input(prepared.plan(), p::OffsetPhase::Apply, 1);
+    check(dynamic_cast<const p::ExchangeNode &>(gather).parameters().mode == p::ExchangeMode::Gather &&
+        dynamic_cast<const p::ExchangeNode &>(broadcast).parameters().mode == p::ExchangeMode::Broadcast,
+        "Offset preparation did not enforce the metadata read domains");
     const auto plan=compile_native_query(query,tables,3);
     check(std::count_if(plan.stages.begin(),plan.stages.end(),[](const auto &stage){return stage.native_fragment && stage.native_fragment->offset;})==3,
         "OFFSET-only did not select three explicit prefix phases");
@@ -43,6 +64,31 @@ std::vector<Scenario> make_pipeline_ordering_scenarios(TableCatalog &tables, con
     NativePlanningOptions ranged; ranged.range_sort = true;
     auto range_query = scan;
     range_query.native_blocks[0].order = {{test::query_column(range_query,1,"v"),false,true}};
+    {
+        namespace p = physical;
+        auto built = build_native_physical_query(range_query, tables);
+        const auto route_input = [](const p::PhysicalPlan &plan) -> const p::PhysicalNode & {
+            for (const auto &entry : plan.nodes())
+                if (entry.second->kind() == p::PhysicalNodeKind::RangeRoute)
+                    return plan.node(entry.second->inputs().at(1).producer.node);
+            throw std::runtime_error("missing RangeRoute");
+        };
+        const auto &draft_final = dynamic_cast<const p::RangeBoundsNode &>(route_input(built.plan.plan()));
+        const auto &draft_partial = dynamic_cast<const p::RangeBoundsNode &>(
+            built.plan.plan().node(draft_final.inputs().front().producer.node));
+        check(draft_final.parameters().phase == p::BoundsPhase::Final &&
+            draft_partial.parameters().phase == p::BoundsPhase::Partial,
+            "Range Draft PP did not connect its bounds phases directly");
+        const auto prepared = p::prepare_physical_plan(std::move(built.plan));
+        const auto &broadcast = dynamic_cast<const p::ExchangeNode &>(route_input(prepared.plan()));
+        const auto &final = dynamic_cast<const p::RangeBoundsNode &>(
+            prepared.plan().node(broadcast.inputs().front().producer.node));
+        const auto &gather = dynamic_cast<const p::ExchangeNode &>(
+            prepared.plan().node(final.inputs().front().producer.node));
+        check(broadcast.parameters().mode == p::ExchangeMode::Broadcast &&
+            gather.parameters().mode == p::ExchangeMode::Gather,
+            "Range preparation did not enforce the bounds metadata exchanges");
+    }
     scenarios.push_back({"range_sort", range_query, "SELECT * FROM " + left + " ORDER BY v NULLS FIRST", true, ranged});
     auto hidden=sort;
     test::query_outputs(hidden,{{"k",test::query_column(hidden,1,"k")}});

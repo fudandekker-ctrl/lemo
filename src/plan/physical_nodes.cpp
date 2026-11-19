@@ -439,6 +439,8 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
         }
         return true;
     }
+    if (frozen.kind() == PhysicalNodeKind::Empty)
+        return frozen.description().regions == selected.description().regions;
     if (frozen.kind() == PhysicalNodeKind::Values) {
         const auto &a = dynamic_cast<const ValuesNode &>(frozen).parameters();
         const auto &b = dynamic_cast<const ValuesNode &>(selected).parameters();
@@ -914,4 +916,42 @@ void validate_parameters(const SingleRegionSpec &spec, const NodeDescription &no
     }
 }
 } // namespace detail
+
+bool broadcast_join_codec_supported(const NodeDescription &node) {
+    const auto supported = [](const auto &port) {
+        return std::none_of(port.columns.begin(), port.columns.end(), [](const PhysicalColumn &column) {
+            return column.role == ValueRole::AggregateState || column.role == ValueRole::NativeValue;
+        });
+    };
+    return std::all_of(node.inputs.begin(), node.inputs.end(), supported) &&
+        std::all_of(node.outputs.begin(), node.outputs.end(), supported);
+}
+
+std::unique_ptr<BroadcastJoinNode> make_broadcast_join(
+    NodeDescription node, JoinSpec join, uint32_t build_port) {
+    require(node.inputs.size() == 2, "Broadcast Join requires two inputs");
+    const bool build_left = node.inputs[0].port == build_port;
+    require(build_left || node.inputs[1].port == build_port, "selected broadcast build port is not a Join input");
+    auto &build = node.inputs[build_left ? 0 : 1];
+    auto &probe = node.inputs[build_left ? 1 : 0];
+    build.domain = ConsumptionDomain::ReplicatedBuild;
+    probe.domain = ConsumptionDomain::PerPartition;
+    BroadcastJoinSpec spec{std::move(join), build_port, probe.port};
+    return std::make_unique<BroadcastJoinNode>(std::move(node), std::move(spec));
+}
+
+std::unique_ptr<PartitionedNestedLoopJoinNode> make_partitioned_nested_loop_join(
+    NodeDescription node, JoinType type, RegionRef predicate, std::optional<uint32_t> build_port) {
+    require(node.inputs.size() == 2, "partitioned nested-loop Join requires two inputs");
+    const auto left = node.inputs[0].port, right = node.inputs[1].port;
+    const auto build = build_port.value_or(right);
+    require(build == left || build == right, "selected nested-loop build port is not a Join input");
+    const auto stream = build == left ? right : left;
+    for (auto &input : node.inputs) {
+        input.domain = build_port && input.port == build ?
+            ConsumptionDomain::ReplicatedBuild : ConsumptionDomain::PerPartition;
+    }
+    return std::make_unique<PartitionedNestedLoopJoinNode>(std::move(node),
+        PartitionedNestedLoopJoinSpec{type, predicate, stream, build, !build_port});
+}
 } // namespace cspark::physical

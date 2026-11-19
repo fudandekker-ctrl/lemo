@@ -225,7 +225,11 @@ std::vector<Scenario> make_pipeline_joins_scenarios(TableCatalog &tables, const 
     std::cout << "PASS non-equi independent broadcast row and byte limits" << std::endl;
     verify_cartesian_partitions(non_equi,tables);
     {
-        auto many=tables;many.at("l").files.resize(257,many.at("l").files.front());many.at("r").files.resize(257,many.at("r").files.front());
+        constexpr size_t left_parts = 512;
+        const size_t right_parts = max_execution_partitions / left_parts + 1;
+        auto many = tables;
+        many.at("l").files.resize(left_parts, many.at("l").files.front());
+        many.at("r").files.resize(right_parts, many.at("r").files.front());
         auto candidate=build_native_physical_query(non_equi,many);
         p::PhysicalOptimizerOptions options;options.auto_broadcast=false;
         candidate.plan=p::optimize_physical_plan(std::move(candidate.plan),options);
@@ -234,8 +238,11 @@ std::vector<Scenario> make_pipeline_joins_scenarios(TableCatalog &tables, const 
         try {(void)p::lower_physical_partitions(prepared);}
         catch(const PlanCapacityExceeded &error) {
             const std::string message=error.what();
-            rejected=message.find("pair count 66049 exceeds 65536")!=std::string::npos &&
-                message.find("left_partitions=257 right_partitions=257 pairs=66049")!=std::string::npos;
+            const auto pairs = std::to_string(left_parts * right_parts);
+            rejected = message.find("pair count " + pairs + " exceeds " +
+                std::to_string(max_execution_partitions)) != std::string::npos &&
+                message.find("left_partitions=" + std::to_string(left_parts) +
+                    " right_partitions=" + std::to_string(right_parts) + " pairs=" + pairs) != std::string::npos;
         }
         check(rejected,"Cartesian exceeded existing Task budget");
     }
@@ -264,6 +271,24 @@ std::vector<Scenario> make_pipeline_joins_scenarios(TableCatalog &tables, const 
         if(kind!=NativeJoinKind::Full) {
             auto prepared=p::prepare_physical_plan(std::move(physical.plan));
             auto partitioned=p::lower_physical_partitions(prepared);
+            for (const auto &entry : prepared.plan().nodes()) {
+                const auto *join = dynamic_cast<const p::PartitionedNestedLoopJoinNode *>(entry.second.get());
+                if (!join) continue;
+                const p::OutputRef output{join->id(), join->outputs().front().port};
+                const auto &rdd = partitioned.output(output);
+                for (const auto &input : rdd.inputs) {
+                    const bool replica = input.port == join->parameters().replicated_port;
+                    check(input.replicated_input == replica, "Outer Join RDD swapped the preserved and replicated roles");
+                    if (!replica)
+                        check(rdd.partitions == partitioned.output(input.producer).partitions,
+                            "Outer Join RDD changed the preserved side's partition domain");
+                    for (const auto partition : rdd.partitions) {
+                        const auto reads = partitioned.reads(output, input.port, partition);
+                        check(reads.size() == 1 && reads.front().partition == (replica ? 0 : partition) && !reads.front().bucket,
+                            "Outer Join RDD did not use the prepared input role");
+                    }
+                }
+            }
             auto lowered=p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
                 return encode_native_region(*physical.session,request);
             });
@@ -282,7 +307,22 @@ std::vector<Scenario> make_pipeline_joins_scenarios(TableCatalog &tables, const 
         any.native_blocks[0].joins.back().condition=boolean_expression(ExpressionKind::Or,{
             comparison_expression("<",test::query_column(any,1,"k"),test::query_column(any,2,"k")),
             comparison_expression("=",arithmetic_expression(ExpressionKind::Add,test::query_column(any,1,"v"),test::query_column(any,2,"v")),integer_expression(110))});
-        scenarios.push_back({"partitioned_any_"+label,any,"SELECT l.k,l.v,r.v FROM "+left+" l "+label+" JOIN "+right+" r ON l.k<r.k OR l.v+r.v=110"});
+        if (kind == NativeJoinKind::Full) {
+            bool rejected = false;
+            try { (void)build_native_physical_query(any, tables); }
+            catch (const p::PhysicalCapabilityUnavailable &error) {
+                if (std::string(error.what()).find("condition cannot be partitioned safely") == std::string::npos) throw;
+                rejected = true;
+            }
+            check(rejected, "FULL AnyJoin admitted a predicate with fallible addition");
+            any.native_blocks[0].joins.back().condition = boolean_expression(ExpressionKind::Or, {
+                comparison_expression("<", test::query_column(any,1,"k"), test::query_column(any,2,"k")),
+                comparison_expression("=", test::query_column(any,1,"v"), test::query_column(any,2,"v"))});
+            scenarios.push_back({"partitioned_any_FULL", any,
+                "SELECT l.k,l.v,r.v FROM " + left + " l FULL JOIN " + right + " r ON l.k<r.k OR l.v=r.v"});
+        } else {
+            scenarios.push_back({"partitioned_any_"+label,any,"SELECT l.k,l.v,r.v FROM "+left+" l "+label+" JOIN "+right+" r ON l.k<r.k OR l.v+r.v=110"});
+        }
     }
     for(const auto kind:{NativeJoinKind::Left,NativeJoinKind::Right,NativeJoinKind::Full}) {
         for(unsigned empty_mask=1;empty_mask<4;++empty_mask) {

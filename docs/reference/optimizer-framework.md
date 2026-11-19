@@ -105,7 +105,7 @@ ALL和DISTINCT的Set节点按左完整元组、右完整对应元组建立同一
 
 ## 初始自动广播的选择合同
 
-`select_broadcast_join` 迁移 Spark **v4.0.1** `JoinSelectionHelper.getBroadcastBuildSide`、`canBroadcastBySize`、`getBuildSide/getSmallerSide` 的大小及合法侧选择；`optimize_physical_plan` 从真实物理输入 `OutputRef` 获取[规模估计](optimizer-statistics.md#原生物理计划的统计交接)，按 Join NodeId 记录 `broadcast_candidates()`。选择成功时将 HashPartitionedJoin 转换为实际 BroadcastJoin，保留 NodeId、Dataset/ValueId、逻辑左右输入和完整谓词；选择记录仅作诊断，实际节点 Spec 是实现权威。未命中保持 Hash，必要准备按所选 build/probe 插入 BroadcastExchange，并保留 probe 的完整分区域。
+`select_broadcast_join` 沿用 Spark **v4.0.1** `JoinSelectionHelper` 的大小及合法侧选择。生产 NativeQuery 路径在构造等值 Join 时同步调用 `select_equi_join`，按绑定后的物理输入 `OutputRef` 取得[规模估计](optimizer-statistics.md#原生物理计划的统计交接)。桥接直接构造所选 HashPartitionedJoin 或 BroadcastJoin，保留 NodeId、Dataset/ValueId、逻辑左右输入和完整谓词。组图后按 Join NodeId 记录 `broadcast_candidates()` 供诊断，实际节点 Spec 是实现权威。普通非等值 Inner/Cross 同样在节点构造时调用 `select_non_equi_join`，选择完整复制或双侧分区配对。后置 `optimize_non_equi_joins` 对已选节点只记录诊断。底层 `optimize_physical_plan` 仍可对给定 Draft 选择 Join 实现。必要准备按所选 build/probe 插入 BroadcastExchange，并保留 probe 的完整分区域。
 
 - 默认开启，默认阈值为 10MiB，大小等于阈值允许；负阈值关闭自动候选。只读取可选的估计 bytes，不要求 rows，不以 stored_bytes、行数上界或默认零替代未知规模。
 - 自动选择还须满足现有 native 编码能力：输入/输出带 AggregateState 或 NativeValue 私有信封时保留 Hash（unsupported-native-codec），不因估计变得可用而绕过广播编码器的拒绝边界。显式广播仍沿原有严格校验拒绝不支持的载荷。
@@ -145,6 +145,10 @@ ALL和DISTINCT的Set节点按左完整元组、右完整对应元组建立同一
 分组集直接消费带窗口的单输入闭合区域时，若区域先从扫描、过滤、投影或这些来源的 UNION ALL Gather 多个分区的行再执行窗口，同样在 Stage 生成前拒绝。窗口后保留的 LIMIT 不改变窗口读取完整输入的要求。已在窗口前进行归约的输入、聚合状态汇总和实际单生产分区按各自的分布合同判断。
 
 分布式展开在 DuckDB 的初始优化之后创建普通聚合分支。新分支含 DISTINCT 聚合时，沿 DuckDB 的 DISTINCT 重写配置调用同一个 `MultiStageAggregateRewriter`，再交给物理规划。固定 DuckDB v2.0.0 的 `optimizer.cpp` 将该重写排在分组集展开之后，`multi_stage_aggregate_rewriter.cpp::CreateDistinctBranch` 将 FILTER 谓词保留在去重键中，使没有合格输入的分组仍能进入最终聚合。对应上游断言见 `test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test`。cspark 将同一重写限定在新生成的分支内，集合出现次数、合成 NULL、HAVING 及物理分布校验沿原路径处理。
+
+`build_logical_plan` 在交出 `NativeLogicalPlan` 前完成上述展开。`build_physical_plan` 将展开后的共享读、普通聚合和 UNION ALL 交给各自的 PP 构造器，聚合分支沿普通规划合同选择 Partial/Final 或 Complete。仍为原生分组集的节点在 Draft PP 以 `GroupingSetsSpec` 冻结集合、绑定键和合成 NULL 输出，声明单个完整输入。`prepare_physical_plan` 按此输入要求补齐 Gather，`lower_physical_partitions` 生成实际分区读取，`validate_partitioned_execution` 用 Prepared PP 和 RDD 检查完整输入后备的收集边界。通过后，Stage 展开按已选读取映射生成 EP，片段编码复核冻结的区域绑定。
+
+Spark **v4.0.1** 的 Analyzer 先生成 Expand 和普通 Aggregate。SparkStrategies 将 Expand 映射为 ExpandExec，后者在子 RDD 的各分区求值并声明未知输出分布。AggUtils 选择 Partial 和 Final，EnsureRequirements 满足 Final 的分布要求。cspark 对应保留 LP 展开、PP 选择聚合实现和物理准备三个边界，展开实现沿用共享输入和独立普通聚合分支。核对了上游空集合、计算键、GROUPING 和重复集合场景，未运行上游测试。[Analyzer](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/Analyzer.scala) · [SparkStrategies](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkStrategies.scala) · [ExpandExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/ExpandExec.scala) · [AggUtils](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/AggUtils.scala) · [EnsureRequirements](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala) · [grouping_set.sql](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/resources/sql-tests/inputs/grouping_set.sql)
 
 如果原生分组集后备的输入已经是 Single，校验沿已知的单输入物理链检查局部投影/过滤、共享 CTE 的转发节点、Sort、Top-N 和 Limit，找到第一个接收多个真实生产分区的 Gather 后核查其输入。已在 Single 上执行的局部候选及只读取一个分区的 Gather 可以继续向上追溯。只有通过扫描、局部计算、共享 CTE 的转发节点和 UNION ALL 证明该 Gather 集中多分区业务原始行时才拒绝。局部 Top-N/Limit 候选、聚合状态和实际单生产分区保留各自的合同。其他算子或多路输入在证明范围之外。分区证据来自 Prepared PP/RDD，检查在 Stage 生成前进行。
 

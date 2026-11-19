@@ -22,9 +22,14 @@ struct BroadcastSelectionInput {
 // Spark v4.0.1 JoinSelectionHelper; preserves explicit policy and unknown sizes.
 BroadcastSelection select_broadcast_join(const BroadcastSelectionInput &,
                                          const PhysicalOptimizerOptions & = {});
+BroadcastSelection select_equi_join(const NodeDescription &, const JoinSpec &,
+                                    const JoinInputEstimates &, const PhysicalOptimizerOptions &);
+BroadcastSelection select_non_equi_join(const NodeDescription &, JoinType,
+    const JoinInputEstimates &, const PhysicalOptimizerOptions &);
 
 // Output remains a draft: mandatory preparation and validation are independent.
 DraftPhysicalPlan optimize_physical_plan(DraftPhysicalPlan, const PhysicalOptimizerOptions & = {});
+DraftPhysicalPlan optimize_non_equi_joins(DraftPhysicalPlan, const PhysicalOptimizerOptions &);
 
 // Decisions only: preparation re-derives and checks every retained fact.
 HashPartitioningReusePlan select_hash_partitioning_reuse(const PhysicalPlan &, bool enabled = true);

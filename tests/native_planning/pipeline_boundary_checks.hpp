@@ -41,15 +41,12 @@ void verify_pipeline_boundaries(const TableCatalog &tables) {
     reject_public_result_tampering(tables);
     reject_state_codec_tampering(aggregate_query(tables.at("l"),true),tables);
     reject_grouping_sets_tampering(aggregate_query(tables.at("l"),true),tables);
-    // Keep the unconnected wide-integer intermediate visible as a gap;
-    // do not silently normalize it into a narrower public decimal.
-    bool hugeint_rejected = false;
-    try {
-        compile_native_query(aggregate_query(tables.at("l"),true,true), tables, 3);
-    } catch (const std::invalid_argument &error) {
-        if (std::string(error.what()).find("unsupported encoded DuckDB type: HUGEINT") != 0) throw;
-        hugeint_rejected = true;
-    }
-    check(hugeint_rejected, "SUM(BIGINT) intermediate capability changed; review this explicit gap");
-    std::cout << "GAP SUM(BIGINT): unsupported encoded DuckDB type: HUGEINT" << std::endl;
+    const auto integer_sum = compile_native_query(aggregate_query(tables.at("l"), true, true), tables, 3);
+    const auto result = std::find_if(integer_sum.stages.begin(), integer_sum.stages.end(),
+        [&](const auto &stage) { return stage.id == integer_sum.result_stage; });
+    check(result != integer_sum.stages.end(), "SUM(BIGINT) has no result Stage");
+    const auto schema = stage_output_schema(*result, integer_sum.result_port);
+    check(schema.size() == 2 && schema.back().type == DataType{TypeKind::Decimal, 38, 0},
+        "SUM(BIGINT) changed its public DECIMAL(38,0) result");
+    verify_task_boundary_codecs(integer_sum);
 }
