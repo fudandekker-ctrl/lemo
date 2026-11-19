@@ -55,7 +55,7 @@ struct Comparison {
         return a.id == b.id &&
             sequence(a.tasks, b.tasks) &&
             sequence(a.exchanges, b.exchanges) && optional(a.table_output, b.table_output) &&
-            a.physical_read == b.physical_read && a.shuffle_reads == b.shuffle_reads &&
+            a.shuffle_reads == b.shuffle_reads &&
             sequence(a.native_variants,b.native_variants) && optional(a.native_fragment,b.native_fragment);
     }
     static bool same_header(const ExecutionPlan &a, const ExecutionPlan &b) {

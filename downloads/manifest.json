@@ -1,0 +1,3011 @@
+{
+  "format": 1,
+  "platforms": [
+    "Darwin-arm64",
+    "Linux-x86_64"
+  ],
+  "files": [
+    {
+      "name": "abseil-cpp-source.tar.gz",
+      "path": "downloads/grpc/abseil-cpp-source.tar.gz",
+      "url": "https://codeload.github.com/abseil/abseil-cpp/tar.gz/76bb24329e8bf5f39704eb10d21b9a80befa7c81",
+      "sha256": "ed8f7d9f39139c449e79fd19765e23c96fdb774172d32d191323d3e3ea06e5ff",
+      "size": 2220566
+    },
+    {
+      "name": "aes-0.9.1.crate",
+      "path": "downloads/crates/aes-0.9.1.crate",
+      "url": "https://static.crates.io/crates/aes/aes-0.9.1.crate",
+      "sha256": "f1fc76eaeac4c9164506c466d4ffdd8ec9d0c5bf57ee97177c4d8eceb3a0e138",
+      "size": 134952
+    },
+    {
+      "name": "aho-corasick-1.1.4.crate",
+      "path": "downloads/crates/aho-corasick-1.1.4.crate",
+      "url": "https://static.crates.io/crates/aho-corasick/aho-corasick-1.1.4.crate",
+      "sha256": "ddd31a130427c27518df266943a5308ed92d4b226cc639f5a8f1002816174301",
+      "size": 184015
+    },
+    {
+      "name": "android_system_properties-0.1.5.crate",
+      "path": "downloads/crates/android_system_properties-0.1.5.crate",
+      "url": "https://static.crates.io/crates/android_system_properties/android_system_properties-0.1.5.crate",
+      "sha256": "819e7219dbd41043ac279b19830f2efc897156490d7fd6ea916720117ee66311",
+      "size": 5243
+    },
+    {
+      "name": "annotated_types-0.8.0-py3-none-any.whl",
+      "path": "downloads/python/annotated_types-0.8.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/99/91/8acff4f5e50511b911bbccb72b8628a49c68ce14148cd9f6431094859a90/annotated_types-0.8.0-py3-none-any.whl",
+      "sha256": "f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0",
+      "size": 13427,
+      "package": "annotated-types",
+      "version": "0.8.0"
+    },
+    {
+      "name": "anstream-1.0.0.crate",
+      "path": "downloads/crates/anstream-1.0.0.crate",
+      "url": "https://static.crates.io/crates/anstream/anstream-1.0.0.crate",
+      "sha256": "824a212faf96e9acacdbd09febd34438f8f711fb84e09a8916013cd7815ca28d",
+      "size": 28916
+    },
+    {
+      "name": "anstyle-1.0.14.crate",
+      "path": "downloads/crates/anstyle-1.0.14.crate",
+      "url": "https://static.crates.io/crates/anstyle/anstyle-1.0.14.crate",
+      "sha256": "940b3a0ca603d1eade50a4846a2afffd5ef57a9feac2c0e2ec2e14f9ead76000",
+      "size": 17787
+    },
+    {
+      "name": "anstyle-parse-1.0.0.crate",
+      "path": "downloads/crates/anstyle-parse-1.0.0.crate",
+      "url": "https://static.crates.io/crates/anstyle-parse/anstyle-parse-1.0.0.crate",
+      "sha256": "52ce7f38b242319f7cabaa6813055467063ecdc9d355bbb4ce0c68908cd8130e",
+      "size": 22042
+    },
+    {
+      "name": "anstyle-query-1.1.5.crate",
+      "path": "downloads/crates/anstyle-query-1.1.5.crate",
+      "url": "https://static.crates.io/crates/anstyle-query/anstyle-query-1.1.5.crate",
+      "sha256": "40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc",
+      "size": 10264
+    },
+    {
+      "name": "anstyle-wincon-3.0.11.crate",
+      "path": "downloads/crates/anstyle-wincon-3.0.11.crate",
+      "url": "https://static.crates.io/crates/anstyle-wincon/anstyle-wincon-3.0.11.crate",
+      "sha256": "291e6a250ff86cd4a820112fb8898808a366d8f9f58ce16d1f538353ad55747d",
+      "size": 12638
+    },
+    {
+      "name": "antlr4_python3_runtime-4.13.2-py3-none-any.whl",
+      "path": "downloads/python/antlr4_python3_runtime-4.13.2-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/89/03/a851e84fcbb85214dc637b6378121ef9a0dd61b4c65264675d8a5c9b1ae7/antlr4_python3_runtime-4.13.2-py3-none-any.whl",
+      "sha256": "fe3835eb8d33daece0e799090eda89719dbccee7aa39ef94eed3818cafa5a7e8",
+      "size": 144462,
+      "package": "antlr4-python3-runtime",
+      "version": "4.13.2"
+    },
+    {
+      "name": "anyhow-1.0.102.crate",
+      "path": "downloads/crates/anyhow-1.0.102.crate",
+      "url": "https://static.crates.io/crates/anyhow/anyhow-1.0.102.crate",
+      "sha256": "7f202df86484c868dbad7eaa557ef785d5c66295e41b460ef922eca0723b842c",
+      "size": 48658
+    },
+    {
+      "name": "apache-arrow-nanoarrow-0.9.0.tar.gz",
+      "path": "downloads/metadata/apache-arrow-nanoarrow-0.9.0.tar.gz",
+      "url": "https://archive.apache.org/dist/arrow/apache-arrow-nanoarrow-0.9.0/apache-arrow-nanoarrow-0.9.0.tar.gz",
+      "sha256": "801200a0e95e869d5c4bdeb5b535dba58551482bb782b7dc8bd599c8b6e8cacf",
+      "size": 1518183
+    },
+    {
+      "name": "atomic-waker-1.1.2.crate",
+      "path": "downloads/crates/atomic-waker-1.1.2.crate",
+      "url": "https://static.crates.io/crates/atomic-waker/atomic-waker-1.1.2.crate",
+      "sha256": "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0",
+      "size": 12422
+    },
+    {
+      "name": "attrs-26.1.0-py3-none-any.whl",
+      "path": "downloads/python/attrs-26.1.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/64/b4/17d4b0b2a2dc85a6df63d1157e028ed19f90d4cd97c36717afef2bc2f395/attrs-26.1.0-py3-none-any.whl",
+      "sha256": "c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309",
+      "size": 67548,
+      "package": "attrs",
+      "version": "26.1.0"
+    },
+    {
+      "name": "autocfg-1.5.1.crate",
+      "path": "downloads/crates/autocfg-1.5.1.crate",
+      "url": "https://static.crates.io/crates/autocfg/autocfg-1.5.1.crate",
+      "sha256": "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53",
+      "size": 18911
+    },
+    {
+      "name": "avro-source.tar.gz",
+      "path": "downloads/metadata/avro-source.tar.gz",
+      "url": "https://codeload.github.com/apache/avro/tar.gz/3a207fa6e87c535b95eafca4cf5a6ef524d77df2",
+      "sha256": "058f3ba014be8cc4823b5e3e96a9309628a3f27548181bcea2a2f137ae67ddcd",
+      "size": 4196859
+    },
+    {
+      "name": "aws-lc-rs-1.17.0.crate",
+      "path": "downloads/crates/aws-lc-rs-1.17.0.crate",
+      "url": "https://static.crates.io/crates/aws-lc-rs/aws-lc-rs-1.17.0.crate",
+      "sha256": "5ec2f1fc3ec205783a5da9a7e6c1509cc69dedf09a1949e412c1e18469326d00",
+      "size": 239113
+    },
+    {
+      "name": "aws-lc-sys-0.41.0.crate",
+      "path": "downloads/crates/aws-lc-sys-0.41.0.crate",
+      "url": "https://static.crates.io/crates/aws-lc-sys/aws-lc-sys-0.41.0.crate",
+      "sha256": "1a2f9779ce85b93ab6170dd940ad0169b5766ff848247aff13bb788b832fe3f4",
+      "size": 9517046
+    },
+    {
+      "name": "aws_xray_sdk-2.16.0-py2.py3-none-any.whl",
+      "path": "downloads/python/aws_xray_sdk-2.16.0-py2.py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/4c/36/62d2509b223d86aab5cc67a653b56633e5b8c37bd5343a4b26cbff2a3be6/aws_xray_sdk-2.16.0-py2.py3-none-any.whl",
+      "sha256": "d2ae9400654369cbce65f6402276b211afd8fd0931e208e6199a20dc1e01a5da",
+      "size": 105229,
+      "package": "aws-xray-sdk",
+      "version": "2.16.0"
+    },
+    {
+      "name": "base64-0.22.1.crate",
+      "path": "downloads/crates/base64-0.22.1.crate",
+      "url": "https://static.crates.io/crates/base64/base64-0.22.1.crate",
+      "sha256": "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6",
+      "size": 81597
+    },
+    {
+      "name": "bitflags-2.13.0.crate",
+      "path": "downloads/crates/bitflags-2.13.0.crate",
+      "url": "https://static.crates.io/crates/bitflags/bitflags-2.13.0.crate",
+      "sha256": "b4388bee8683e3d04af747c73422af53102d2bd24d9eadb6cbc100baef4b43f8",
+      "size": 51280
+    },
+    {
+      "name": "blinker-1.9.0-py3-none-any.whl",
+      "path": "downloads/python/blinker-1.9.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/10/cb/f2ad4230dc2eb1a74edf38f1a38b9b52277f75bef262d8908e60d957e13c/blinker-1.9.0-py3-none-any.whl",
+      "sha256": "ba0efaa9080b619ff2f3459d1d500c57bddea4a6b424b60a91141db6fd2f08bc",
+      "size": 8458,
+      "package": "blinker",
+      "version": "1.9.0"
+    },
+    {
+      "name": "block-buffer-0.12.1.crate",
+      "path": "downloads/crates/block-buffer-0.12.1.crate",
+      "url": "https://static.crates.io/crates/block-buffer/block-buffer-0.12.1.crate",
+      "sha256": "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa",
+      "size": 15902
+    },
+    {
+      "name": "block-padding-0.4.2.crate",
+      "path": "downloads/crates/block-padding-0.4.2.crate",
+      "url": "https://static.crates.io/crates/block-padding/block-padding-0.4.2.crate",
+      "sha256": "710f1dd022ef4e93f8a438b4ba958de7f64308434fa6a87104481645cc30068b",
+      "size": 9764
+    },
+    {
+      "name": "boost.tar.bz2",
+      "path": "downloads/hdfspp/boost.tar.bz2",
+      "url": "https://archives.boost.io/release/1.84.0/source/boost_1_84_0.tar.bz2",
+      "sha256": "cc4b893acf645c9d4b698e9a0f08ca8846aa5d6c68275c14c3e7949c24109454",
+      "size": 123110547
+    },
+    {
+      "name": "boringssl-github-source.tar.gz",
+      "path": "downloads/grpc/boringssl-github-source.tar.gz",
+      "url": "https://codeload.github.com/google/boringssl/tar.gz/c63fadbde60a2224c22189d14c4001bbd2a3a629",
+      "sha256": "b717df72df0023933a729bac00fa422a222949cfa84eb8500f3a9af34441fb6e",
+      "size": 45971629
+    },
+    {
+      "name": "boto3-1.44.6-py3-none-any.whl",
+      "path": "downloads/python/boto3-1.44.6-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/49/59/4aece84bc2d600f70e5b8a8bc409d028b60e38586d2dd5c0eac00cdf10e5/boto3-1.44.6-py3-none-any.whl",
+      "sha256": "7d5f43c824bdfcf203fd7c115cfb7bd4283f63caac01c731d8a667f8da096d52",
+      "size": 140158,
+      "package": "boto3",
+      "version": "1.44.6"
+    },
+    {
+      "name": "botocore-1.44.6-py3-none-any.whl",
+      "path": "downloads/python/botocore-1.44.6-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/3a/6a/fee453894524071664742111b265604b33eb2aaac7efc5cfc4602e3826fa/botocore-1.44.6-py3-none-any.whl",
+      "sha256": "757c7f33d006e8a3c873e1fed71611baaaa2ee4d72e6f830ec0423d02ec5de2d",
+      "size": 16582320,
+      "package": "botocore",
+      "version": "1.44.6"
+    },
+    {
+      "name": "bumpalo-3.20.3.crate",
+      "path": "downloads/crates/bumpalo-3.20.3.crate",
+      "url": "https://static.crates.io/crates/bumpalo/bumpalo-3.20.3.crate",
+      "sha256": "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649",
+      "size": 98671
+    },
+    {
+      "name": "bytes-1.12.0.crate",
+      "path": "downloads/crates/bytes-1.12.0.crate",
+      "url": "https://static.crates.io/crates/bytes/bytes-1.12.0.crate",
+      "sha256": "8ae3f5d315924270530207e2a68396c3cc547f6dca3fbdca317cfb1a51edb593",
+      "size": 75441
+    },
+    {
+      "name": "cachetools-6.2.6-py3-none-any.whl",
+      "path": "downloads/python/cachetools-6.2.6-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/90/45/f458fa2c388e79dd9d8b9b0c99f1d31b568f27388f2fdba7bb66bbc0c6ed/cachetools-6.2.6-py3-none-any.whl",
+      "sha256": "8c9717235b3c651603fff0076db52d6acbfd1b338b8ed50256092f7ce9c85bda",
+      "size": 11668,
+      "package": "cachetools",
+      "version": "6.2.6"
+    },
+    {
+      "name": "cares-cares-source.tar.gz",
+      "path": "downloads/grpc/cares-cares-source.tar.gz",
+      "url": "https://codeload.github.com/c-ares/c-ares/tar.gz/d3a507e920e7af18a5efb7f9f1d8044ed4750013",
+      "sha256": "cd1968cd09d384a5c553c82bf53ba458e47e9bfcdc253a3627f1b36ea6f814e2",
+      "size": 586644
+    },
+    {
+      "name": "cargo-1.88.0-aarch64-apple-darwin.tar.xz",
+      "path": "downloads/rust/cargo-1.88.0-aarch64-apple-darwin.tar.xz",
+      "url": "https://static.rust-lang.org/dist/cargo-1.88.0-aarch64-apple-darwin.tar.xz",
+      "sha256": "71c08c8fab9b7a9cd13b6119886d50ce48efa8261d08e1fd328ed3ee1c84e2e0",
+      "size": 7892628
+    },
+    {
+      "name": "cargo-1.88.0-x86_64-unknown-linux-gnu.tar.xz",
+      "path": "downloads/rust/cargo-1.88.0-x86_64-unknown-linux-gnu.tar.xz",
+      "url": "https://static.rust-lang.org/dist/cargo-1.88.0-x86_64-unknown-linux-gnu.tar.xz",
+      "sha256": "856962610ee821648cee32e3d6abac667af7bb7ea6ec6f3d184cc31e66044f6b",
+      "size": 9955712
+    },
+    {
+      "name": "cbc-0.2.1.crate",
+      "path": "downloads/crates/cbc-0.2.1.crate",
+      "url": "https://static.crates.io/crates/cbc/cbc-0.2.1.crate",
+      "sha256": "ce2dc9ee5f88d11e0beb842c88b33c8a5cf0d1329c4b19494af42b07dbfe8896",
+      "size": 25642
+    },
+    {
+      "name": "cbindgen-0.29.4.crate",
+      "path": "downloads/crates/cbindgen-0.29.4.crate",
+      "url": "https://static.crates.io/crates/cbindgen/cbindgen-0.29.4.crate",
+      "sha256": "2ecb53484c9c167ba674026b656d8a27d7657a58e6066aa902bfb1a4aa00ae20",
+      "size": 238017
+    },
+    {
+      "name": "cc-1.2.65.crate",
+      "path": "downloads/crates/cc-1.2.65.crate",
+      "url": "https://static.crates.io/crates/cc/cc-1.2.65.crate",
+      "sha256": "e228eec9be7c17ccb640b59b36a5cd805ea2a564a4c5e162c2f659fea30d3b96",
+      "size": 95435
+    },
+    {
+      "name": "ccache-4.10.2-linux-x86_64.tar.xz",
+      "path": "downloads/ccache/ccache-4.10.2-linux-x86_64.tar.xz",
+      "url": "https://github.com/ccache/ccache/releases/download/v4.10.2/ccache-4.10.2-linux-x86_64.tar.xz",
+      "sha256": "80cab87bd510eca796467aee8e663c398239e0df1c4800a0b5dff11dca0b4f18",
+      "size": 1125036
+    },
+    {
+      "name": "certifi-2026.10.23-py3-none-any.whl",
+      "path": "downloads/python/certifi-2026.10.23-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/32/d1/a3652fe2c19134d0d15922177821d863cbd7e842d53a21bbe7e8e3a1b5ac/certifi-2026.10.23-py3-none-any.whl",
+      "sha256": "e9b54de76e530bb6cf0ccd036787103acb58fd42ba930ea8bf948ddbaa2f61d1",
+      "size": 135082,
+      "package": "certifi",
+      "version": "2026.10.23"
+    },
+    {
+      "name": "cffi-2.1.1-cp312-cp312-macosx_11_0_arm64.whl",
+      "path": "downloads/python/cffi-2.1.1-cp312-cp312-macosx_11_0_arm64.whl",
+      "url": "https://files.pythonhosted.org/packages/54/7d/16e5a096677b5e313ca80cd5e5170efa3ea44624a82bb111925522da64b1/cffi-2.1.1-cp312-cp312-macosx_11_0_arm64.whl",
+      "sha256": "f81b3b8f3d4e343550fa4baa0e479bba9f2d29ce9c2e9b51d1ce1718d7442fcf",
+      "size": 184719,
+      "package": "cffi",
+      "version": "2.1.1"
+    },
+    {
+      "name": "cffi-2.1.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "path": "downloads/python/cffi-2.1.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/b1/db/dceb9dd5b231e1da801793f8acc9f3c52a7e1afe40bb1aae37e02b0faad5/cffi-2.1.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "sha256": "c1453022f490d2459a11819d83ad1d586e9ff65a12ac3e705ffebd46d3685dcf",
+      "size": 221822,
+      "package": "cffi",
+      "version": "2.1.1"
+    },
+    {
+      "name": "cfg-if-1.0.4.crate",
+      "path": "downloads/crates/cfg-if-1.0.4.crate",
+      "url": "https://static.crates.io/crates/cfg-if/cfg-if-1.0.4.crate",
+      "sha256": "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801",
+      "size": 9360
+    },
+    {
+      "name": "cfg_aliases-0.2.1.crate",
+      "path": "downloads/crates/cfg_aliases-0.2.1.crate",
+      "url": "https://static.crates.io/crates/cfg_aliases/cfg_aliases-0.2.1.crate",
+      "sha256": "613afe47fcd5fac7ccf1db93babcb082c5994d996f20b8b159f2ad1658eb5724",
+      "size": 6355
+    },
+    {
+      "name": "cfn_lint-1.60.1-py3-none-any.whl",
+      "path": "downloads/python/cfn_lint-1.60.1-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/70/4f/4fb7a278916ce8383efe9c2a5dcc72042cdec0a2b4b3e603a070dd044fe1/cfn_lint-1.60.1-py3-none-any.whl",
+      "sha256": "3c2b9390fc8f8328c8f5655caa254578b499028e725c198fdc3ba95bdf0aa004",
+      "size": 5789445,
+      "package": "cfn-lint",
+      "version": "1.60.1"
+    },
+    {
+      "name": "chacha20-0.10.0.crate",
+      "path": "downloads/crates/chacha20-0.10.0.crate",
+      "url": "https://static.crates.io/crates/chacha20/chacha20-0.10.0.crate",
+      "sha256": "6f8d983286843e49675a4b7a2d174efe136dc93a18d69130dd18198a6c167601",
+      "size": 38763
+    },
+    {
+      "name": "charset_normalizer-3.5.2-cp312-cp312-macosx_10_13_universal2.whl",
+      "path": "downloads/python/charset_normalizer-3.5.2-cp312-cp312-macosx_10_13_universal2.whl",
+      "url": "https://files.pythonhosted.org/packages/e7/c8/693809898870237d82785a03f3b2b58fe4c9f14669f84a7d4e623c92a59e/charset_normalizer-3.5.2-cp312-cp312-macosx_10_13_universal2.whl",
+      "sha256": "ed2a239c0ea213acc1908150a3037257083c7c083128f1a4cec2ec4b97dca491",
+      "size": 367780,
+      "package": "charset-normalizer",
+      "version": "3.5.2"
+    },
+    {
+      "name": "charset_normalizer-3.5.2-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "path": "downloads/python/charset_normalizer-3.5.2-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/7f/c5/38806a25ab5e65fc178f39affeda20858efafede2fce1ffc2556cfc9fe73/charset_normalizer-3.5.2-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "sha256": "3d31298449090ab8d47b7b1b2a555ff73cac7ed438a08b7ac160980c7ebed649",
+      "size": 257601,
+      "package": "charset-normalizer",
+      "version": "3.5.2"
+    },
+    {
+      "name": "chrono-0.4.45.crate",
+      "path": "downloads/crates/chrono-0.4.45.crate",
+      "url": "https://static.crates.io/crates/chrono/chrono-0.4.45.crate",
+      "sha256": "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327",
+      "size": 240866
+    },
+    {
+      "name": "cipher-0.5.2.crate",
+      "path": "downloads/crates/cipher-0.5.2.crate",
+      "url": "https://static.crates.io/crates/cipher/cipher-0.5.2.crate",
+      "sha256": "e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c",
+      "size": 28177
+    },
+    {
+      "name": "clap-4.6.1.crate",
+      "path": "downloads/crates/clap-4.6.1.crate",
+      "url": "https://static.crates.io/crates/clap/clap-4.6.1.crate",
+      "sha256": "1ddb117e43bbf7dacf0a4190fef4d345b9bad68dfc649cb349e7d17d28428e51",
+      "size": 61836
+    },
+    {
+      "name": "clap_builder-4.6.0.crate",
+      "path": "downloads/crates/clap_builder-4.6.0.crate",
+      "url": "https://static.crates.io/crates/clap_builder/clap_builder-4.6.0.crate",
+      "sha256": "714a53001bf66416adb0e2ef5ac857140e7dc3a0c48fb28b2f10762fc4b5069f",
+      "size": 171122
+    },
+    {
+      "name": "clap_lex-1.1.0.crate",
+      "path": "downloads/crates/clap_lex-1.1.0.crate",
+      "url": "https://static.crates.io/crates/clap_lex/clap_lex-1.1.0.crate",
+      "sha256": "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9",
+      "size": 13470
+    },
+    {
+      "name": "click-8.5.1-py3-none-any.whl",
+      "path": "downloads/python/click-8.5.1-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/31/7d/164b7ffc8624fe9efb4221bf9af485d5c1e41b9ae118045d2b6dc5457d8b/click-8.5.1-py3-none-any.whl",
+      "sha256": "8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37",
+      "size": 126163,
+      "package": "click",
+      "version": "8.5.1"
+    },
+    {
+      "name": "cmake-0.1.58.crate",
+      "path": "downloads/crates/cmake-0.1.58.crate",
+      "url": "https://static.crates.io/crates/cmake/cmake-0.1.58.crate",
+      "sha256": "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678",
+      "size": 20474
+    },
+    {
+      "name": "cmov-0.5.4.crate",
+      "path": "downloads/crates/cmov-0.5.4.crate",
+      "url": "https://static.crates.io/crates/cmov/cmov-0.5.4.crate",
+      "sha256": "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a",
+      "size": 27367
+    },
+    {
+      "name": "colorchoice-1.0.5.crate",
+      "path": "downloads/crates/colorchoice-1.0.5.crate",
+      "url": "https://static.crates.io/crates/colorchoice/colorchoice-1.0.5.crate",
+      "sha256": "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570",
+      "size": 8187
+    },
+    {
+      "name": "combine-4.6.7.crate",
+      "path": "downloads/crates/combine-4.6.7.crate",
+      "url": "https://static.crates.io/crates/combine/combine-4.6.7.crate",
+      "sha256": "ba5a308b75df32fe02788e748662718f03fde005016435c444eea572398219fd",
+      "size": 134808
+    },
+    {
+      "name": "const-oid-0.10.2.crate",
+      "path": "downloads/crates/const-oid-0.10.2.crate",
+      "url": "https://static.crates.io/crates/const-oid/const-oid-0.10.2.crate",
+      "sha256": "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c",
+      "size": 61449
+    },
+    {
+      "name": "core-foundation-0.10.1.crate",
+      "path": "downloads/crates/core-foundation-0.10.1.crate",
+      "url": "https://static.crates.io/crates/core-foundation/core-foundation-0.10.1.crate",
+      "sha256": "b2a6cd9ae233e7f62ba4e9353e81a88df7fc8a5987b8d445b4d90c879bd156f6",
+      "size": 28886
+    },
+    {
+      "name": "core-foundation-sys-0.8.7.crate",
+      "path": "downloads/crates/core-foundation-sys-0.8.7.crate",
+      "url": "https://static.crates.io/crates/core-foundation-sys/core-foundation-sys-0.8.7.crate",
+      "sha256": "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b",
+      "size": 37712
+    },
+    {
+      "name": "cpubits-0.1.1.crate",
+      "path": "downloads/crates/cpubits-0.1.1.crate",
+      "url": "https://static.crates.io/crates/cpubits/cpubits-0.1.1.crate",
+      "sha256": "15b85f9c39137c3a891689859392b1bd49812121d0d61c9caf00d46ed5ce06ae",
+      "size": 10261
+    },
+    {
+      "name": "cpufeatures-0.3.0.crate",
+      "path": "downloads/crates/cpufeatures-0.3.0.crate",
+      "url": "https://static.crates.io/crates/cpufeatures/cpufeatures-0.3.0.crate",
+      "sha256": "8b2a41393f66f16b0823bb79094d54ac5fbd34ab292ddafb9a0456ac9f87d201",
+      "size": 14156
+    },
+    {
+      "name": "crc-3.4.0.crate",
+      "path": "downloads/crates/crc-3.4.0.crate",
+      "url": "https://static.crates.io/crates/crc/crc-3.4.0.crate",
+      "sha256": "5eb8a2a1cd12ab0d987a5d5e825195d372001a4094a0376319d5a0ad71c1ba0d",
+      "size": 13941
+    },
+    {
+      "name": "crc-catalog-2.5.0.crate",
+      "path": "downloads/crates/crc-catalog-2.5.0.crate",
+      "url": "https://static.crates.io/crates/crc-catalog/crc-catalog-2.5.0.crate",
+      "sha256": "217698eaf96b4a3f0bc4f3662aaa55bdf913cd54d7204591faa790070c6d0853",
+      "size": 18057
+    },
+    {
+      "name": "croaring-v4.7.1.tar.gz",
+      "path": "downloads/metadata/croaring-v4.7.1.tar.gz",
+      "url": "https://github.com/RoaringBitmap/CRoaring/archive/refs/tags/v4.7.1.tar.gz",
+      "sha256": "56657dab885c3dd1d3ff3b4a795a5ae05cb0a70c0f53d0093b0c281af30aa8ac",
+      "size": 100793174
+    },
+    {
+      "name": "crypto-common-0.2.2.crate",
+      "path": "downloads/crates/crypto-common-0.2.2.crate",
+      "url": "https://static.crates.io/crates/crypto-common/crypto-common-0.2.2.crate",
+      "sha256": "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453",
+      "size": 15449
+    },
+    {
+      "name": "cryptography-50.0.2-cp311-abi3-macosx_11_0_arm64.whl",
+      "path": "downloads/python/cryptography-50.0.2-cp311-abi3-macosx_11_0_arm64.whl",
+      "url": "https://files.pythonhosted.org/packages/e5/56/d194340cc4a57535e82e1bee9e89667ac4b7c13b5d3f59686deae3094dd5/cryptography-50.0.2-cp311-abi3-macosx_11_0_arm64.whl",
+      "sha256": "fa8f5efb344d6908a1ce62f4a24e2e5780f825d6f53f5f50ec5ffacac72936cb",
+      "size": 3914904,
+      "package": "cryptography",
+      "version": "50.0.2"
+    },
+    {
+      "name": "cryptography-50.0.2-cp311-abi3-manylinux_2_34_x86_64.whl",
+      "path": "downloads/python/cryptography-50.0.2-cp311-abi3-manylinux_2_34_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/d3/69/2c833a049475e0a3444e94c7d0aca0aa51d166374a449b09e92ac98138de/cryptography-50.0.2-cp311-abi3-manylinux_2_34_x86_64.whl",
+      "sha256": "9dab55f57c74c3cad24c323bacbbd04be4705ba6eb0d92e920b1fc4837ed5079",
+      "size": 4752576,
+      "package": "cryptography",
+      "version": "50.0.2"
+    },
+    {
+      "name": "ctr-0.10.1.crate",
+      "path": "downloads/crates/ctr-0.10.1.crate",
+      "url": "https://static.crates.io/crates/ctr/ctr-0.10.1.crate",
+      "sha256": "baaca1c4b237092596f64d571e9db6ce4109c4ef9742e27590f1709594461f21",
+      "size": 20379
+    },
+    {
+      "name": "ctutils-0.4.2.crate",
+      "path": "downloads/crates/ctutils-0.4.2.crate",
+      "url": "https://static.crates.io/crates/ctutils/ctutils-0.4.2.crate",
+      "sha256": "7d5515a3834141de9eafb9717ad39eea8247b5674e6066c404e8c4b365d2a29e",
+      "size": 32739
+    },
+    {
+      "name": "des-0.9.0.crate",
+      "path": "downloads/crates/des-0.9.0.crate",
+      "url": "https://static.crates.io/crates/des/des-0.9.0.crate",
+      "sha256": "916a94e407b54f9034d71dd748234cd1e516ced6284009906ae246f177eafe5a",
+      "size": 40194
+    },
+    {
+      "name": "digest-0.11.3.crate",
+      "path": "downloads/crates/digest-0.11.3.crate",
+      "url": "https://static.crates.io/crates/digest/digest-0.11.3.crate",
+      "sha256": "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2",
+      "size": 28955
+    },
+    {
+      "name": "displaydoc-0.2.6.crate",
+      "path": "downloads/crates/displaydoc-0.2.6.crate",
+      "url": "https://static.crates.io/crates/displaydoc/displaydoc-0.2.6.crate",
+      "sha256": "1ac70aa55017e108007fbaf5aa0f54b021c98f92ff8af59d42eda9da96e3dd4f",
+      "size": 21191
+    },
+    {
+      "name": "dns-lookup-3.0.1.crate",
+      "path": "downloads/crates/dns-lookup-3.0.1.crate",
+      "url": "https://static.crates.io/crates/dns-lookup/dns-lookup-3.0.1.crate",
+      "sha256": "6e39034cee21a2f5bbb66ba0e3689819c4bb5d00382a282006e802a7ffa6c41d",
+      "size": 15555
+    },
+    {
+      "name": "docker-7.2.0-py3-none-any.whl",
+      "path": "downloads/python/docker-7.2.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/75/23/529140fe1aab80fc6992f93a706deec709140a6397439139a054e1515c45/docker-7.2.0-py3-none-any.whl",
+      "sha256": "a3f45fdeb9165e2d25d9a1d02ddf3bc70fb572cf5ebbf9b58558c22caf29b71f",
+      "size": 148775,
+      "package": "docker",
+      "version": "7.2.0"
+    },
+    {
+      "name": "duckdb-2.0.0-cp312-abi3-macosx_11_0_arm64.whl",
+      "path": "downloads/python/duckdb-2.0.0-cp312-abi3-macosx_11_0_arm64.whl",
+      "url": "https://files.pythonhosted.org/packages/8f/a3/4d23938223626980cdcf18fd6b0dbf040823b5cf15beabbf4ab7ee276631/duckdb-2.0.0-cp312-abi3-macosx_11_0_arm64.whl",
+      "sha256": "b5d758b53751c930e09d371230241005ea5203c8edc65a1e1fafca83fcc906ef",
+      "size": 17597612,
+      "package": "duckdb",
+      "version": "2.0.0"
+    },
+    {
+      "name": "duckdb-2.0.0-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "path": "downloads/python/duckdb-2.0.0-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/cc/33/01ad2535ee897db2bad70cbc800655167c53afd0b955eed84f0759c2f417/duckdb-2.0.0-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "sha256": "ab51ec57d329d6f3df37c0287b55d71c3fc07bb54b61d1afed09104f953b1431",
+      "size": 24371005,
+      "package": "duckdb",
+      "version": "2.0.0"
+    },
+    {
+      "name": "duckdb-shared-libs-linux-amd64.tar.gz",
+      "path": "downloads/duckdb/duckdb-shared-libs-linux-amd64.tar.gz",
+      "url": "https://github.com/duckdb/duckdb/releases/download/v2.0.0/duckdb-shared-libs-linux-amd64.tar.gz",
+      "sha256": "993ad89e7dfca66cd6da994c2cad090c2fc160ddf9f550498a098ab4bb13cfb1",
+      "size": 27841656
+    },
+    {
+      "name": "duckdb-shared-libs-osx-universal.tar.gz",
+      "path": "downloads/duckdb/duckdb-shared-libs-osx-universal.tar.gz",
+      "url": "https://github.com/duckdb/duckdb/releases/download/v2.0.0/duckdb-shared-libs-osx-universal.tar.gz",
+      "sha256": "14cd63180614cfd961f7959146ecd9087527ff20b67311efdc3fa1c29c18204d",
+      "size": 40361654
+    },
+    {
+      "name": "dunce-1.0.5.crate",
+      "path": "downloads/crates/dunce-1.0.5.crate",
+      "url": "https://static.crates.io/crates/dunce/dunce-1.0.5.crate",
+      "sha256": "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813",
+      "size": 8244
+    },
+    {
+      "name": "either-1.16.0.crate",
+      "path": "downloads/crates/either-1.16.0.crate",
+      "url": "https://static.crates.io/crates/either/either-1.16.0.crate",
+      "sha256": "91622ff5e7162018101f2fea40d6ebf4a78bbe5a49736a2020649edf9693679e",
+      "size": 21248
+    },
+    {
+      "name": "equivalent-1.0.2.crate",
+      "path": "downloads/crates/equivalent-1.0.2.crate",
+      "url": "https://static.crates.io/crates/equivalent/equivalent-1.0.2.crate",
+      "sha256": "877a4ace8713b0bcf2a4e7eec82529c029f1d0619886d18145fea96c3ffe5c0f",
+      "size": 7419
+    },
+    {
+      "name": "errno-0.3.14.crate",
+      "path": "downloads/crates/errno-0.3.14.crate",
+      "url": "https://static.crates.io/crates/errno/errno-0.3.14.crate",
+      "sha256": "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb",
+      "size": 12002
+    },
+    {
+      "name": "extensions/linux_amd64/avro.gz",
+      "path": "downloads/extensions/linux_amd64/avro.gz",
+      "url": "https://extensions.duckdb.org/v2.0.0/linux_amd64/avro.duckdb_extension.gz",
+      "sha256": "35447cb42ade2f723f53416ee336dc9ee30ba3584f290e01165398c80f56fd92",
+      "size": 8625644
+    },
+    {
+      "name": "extensions/linux_amd64/httpfs.gz",
+      "path": "downloads/extensions/linux_amd64/httpfs.gz",
+      "url": "https://extensions.duckdb.org/v2.0.0/linux_amd64/httpfs.duckdb_extension.gz",
+      "sha256": "ee6c7d7e60a5da1b6f6bf6156b4298b55ddce0496a5bfe628bd6ab6d47eb8e3e",
+      "size": 8657469
+    },
+    {
+      "name": "extensions/linux_amd64/iceberg.gz",
+      "path": "downloads/extensions/linux_amd64/iceberg.gz",
+      "url": "https://extensions.duckdb.org/v2.0.0/linux_amd64/iceberg.duckdb_extension.gz",
+      "sha256": "ddc8e8f4af60e6e3accffa1b38043c328c810db91215d6299f29cc933655bf1a",
+      "size": 17879202
+    },
+    {
+      "name": "extensions/osx_arm64/avro.gz",
+      "path": "downloads/extensions/osx_arm64/avro.gz",
+      "url": "https://extensions.duckdb.org/v2.0.0/osx_arm64/avro.duckdb_extension.gz",
+      "sha256": "680ddca413fb5d17169907581a3ca47920fc67d413e9ee54ab3eb6380d3bd1b6",
+      "size": 6405923
+    },
+    {
+      "name": "extensions/osx_arm64/httpfs.gz",
+      "path": "downloads/extensions/osx_arm64/httpfs.gz",
+      "url": "https://extensions.duckdb.org/v2.0.0/osx_arm64/httpfs.duckdb_extension.gz",
+      "sha256": "6aea2d728cb7eedb978ca264ce190e31284271e9ea4f68b2424bf20806b46638",
+      "size": 6695265
+    },
+    {
+      "name": "extensions/osx_arm64/iceberg.gz",
+      "path": "downloads/extensions/osx_arm64/iceberg.gz",
+      "url": "https://extensions.duckdb.org/v2.0.0/osx_arm64/iceberg.duckdb_extension.gz",
+      "sha256": "11db9cb14ca5391eb59838055a3c5c5a5d83c827f7b15a255ac5f6d3187bc414",
+      "size": 12971348
+    },
+    {
+      "name": "fastrand-2.4.1.crate",
+      "path": "downloads/crates/fastrand-2.4.1.crate",
+      "url": "https://static.crates.io/crates/fastrand/fastrand-2.4.1.crate",
+      "sha256": "9f1f227452a390804cdb637b74a86990f2a7d7ba4b7d5693aac9b4dd6defd8d6",
+      "size": 20773
+    },
+    {
+      "name": "find-msvc-tools-0.1.9.crate",
+      "path": "downloads/crates/find-msvc-tools-0.1.9.crate",
+      "url": "https://static.crates.io/crates/find-msvc-tools/find-msvc-tools-0.1.9.crate",
+      "sha256": "5baebc0774151f905a1a2cc41989300b1e6fbb29aff0ceffa1064fdd3088d582",
+      "size": 31493
+    },
+    {
+      "name": "flask-3.1.3-py3-none-any.whl",
+      "path": "downloads/python/flask-3.1.3-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/7f/9c/34f6962f9b9e9c71f6e5ed806e0d0ff03c9d1b0b2340088a0cf4bce09b18/flask-3.1.3-py3-none-any.whl",
+      "sha256": "f4bcbefc124291925f1a26446da31a5178f9483862233b23c0c96a20701f670c",
+      "size": 103424,
+      "package": "flask",
+      "version": "3.1.3"
+    },
+    {
+      "name": "flask_cors-6.0.5-py3-none-any.whl",
+      "path": "downloads/python/flask_cors-6.0.5-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/49/55/5bb1a2d918e9f02f131e47a59032bae70e48050e986e941511fd737a935c/flask_cors-6.0.5-py3-none-any.whl",
+      "sha256": "68fcf75693e961f3af26683b23c4b9a8fb6b64de17d20d0c37b95e8de7ab2ed8",
+      "size": 16692,
+      "package": "flask-cors",
+      "version": "6.0.5"
+    },
+    {
+      "name": "form_urlencoded-1.2.2.crate",
+      "path": "downloads/crates/form_urlencoded-1.2.2.crate",
+      "url": "https://static.crates.io/crates/form_urlencoded/form_urlencoded-1.2.2.crate",
+      "sha256": "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf",
+      "size": 9347
+    },
+    {
+      "name": "fs_extra-1.3.0.crate",
+      "path": "downloads/crates/fs_extra-1.3.0.crate",
+      "url": "https://static.crates.io/crates/fs_extra/fs_extra-1.3.0.crate",
+      "sha256": "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c",
+      "size": 31298
+    },
+    {
+      "name": "fsspec-2026.9.0-py3-none-any.whl",
+      "path": "downloads/python/fsspec-2026.9.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/6c/c0/a98505f18594f1bce828bb159cec0fcf9860562f1a2c85913409fc8f3d9e/fsspec-2026.9.0-py3-none-any.whl",
+      "sha256": "8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f",
+      "size": 221738,
+      "package": "fsspec",
+      "version": "2026.9.0"
+    },
+    {
+      "name": "futures-0.3.32.crate",
+      "path": "downloads/crates/futures-0.3.32.crate",
+      "url": "https://static.crates.io/crates/futures/futures-0.3.32.crate",
+      "sha256": "8b147ee9d1f6d097cef9ce628cd2ee62288d963e16fb287bd9286455b241382d",
+      "size": 61234
+    },
+    {
+      "name": "futures-channel-0.3.32.crate",
+      "path": "downloads/crates/futures-channel-0.3.32.crate",
+      "url": "https://static.crates.io/crates/futures-channel/futures-channel-0.3.32.crate",
+      "sha256": "07bbe89c50d7a535e539b8c17bc0b49bdb77747034daa8087407d655f3f7cc1d",
+      "size": 33213
+    },
+    {
+      "name": "futures-core-0.3.32.crate",
+      "path": "downloads/crates/futures-core-0.3.32.crate",
+      "url": "https://static.crates.io/crates/futures-core/futures-core-0.3.32.crate",
+      "sha256": "7e3450815272ef58cec6d564423f6e755e25379b217b0bc688e295ba24df6b1d",
+      "size": 14684
+    },
+    {
+      "name": "futures-executor-0.3.32.crate",
+      "path": "downloads/crates/futures-executor-0.3.32.crate",
+      "url": "https://static.crates.io/crates/futures-executor/futures-executor-0.3.32.crate",
+      "sha256": "baf29c38818342a3b26b5b923639e7b1f4a61fc5e76102d4b1981c6dc7a7579d",
+      "size": 18581
+    },
+    {
+      "name": "futures-io-0.3.32.crate",
+      "path": "downloads/crates/futures-io-0.3.32.crate",
+      "url": "https://static.crates.io/crates/futures-io/futures-io-0.3.32.crate",
+      "sha256": "cecba35d7ad927e23624b22ad55235f2239cfa44fd10428eecbeba6d6a717718",
+      "size": 9191
+    },
+    {
+      "name": "futures-macro-0.3.32.crate",
+      "path": "downloads/crates/futures-macro-0.3.32.crate",
+      "url": "https://static.crates.io/crates/futures-macro/futures-macro-0.3.32.crate",
+      "sha256": "e835b70203e41293343137df5c0664546da5745f82ec9b84d40be8336958447b",
+      "size": 11929
+    },
+    {
+      "name": "futures-sink-0.3.32.crate",
+      "path": "downloads/crates/futures-sink-0.3.32.crate",
+      "url": "https://static.crates.io/crates/futures-sink/futures-sink-0.3.32.crate",
+      "sha256": "c39754e157331b013978ec91992bde1ac089843443c49cbc7f46150b0fad0893",
+      "size": 8106
+    },
+    {
+      "name": "futures-task-0.3.32.crate",
+      "path": "downloads/crates/futures-task-0.3.32.crate",
+      "url": "https://static.crates.io/crates/futures-task/futures-task-0.3.32.crate",
+      "sha256": "037711b3d59c33004d3856fbdc83b99d4ff37a24768fa1be9ce3538a1cde4393",
+      "size": 11377
+    },
+    {
+      "name": "futures-util-0.3.32.crate",
+      "path": "downloads/crates/futures-util-0.3.32.crate",
+      "url": "https://static.crates.io/crates/futures-util/futures-util-0.3.32.crate",
+      "sha256": "389ca41296e6190b48053de0321d02a77f32f8a5d2461dd38762c0593805c6d6",
+      "size": 168797
+    },
+    {
+      "name": "g2gen-1.2.2.crate",
+      "path": "downloads/crates/g2gen-1.2.2.crate",
+      "url": "https://static.crates.io/crates/g2gen/g2gen-1.2.2.crate",
+      "sha256": "c5a7e0eb46f83a20260b850117d204366674e85d3a908d90865c78df9a6b1dfc",
+      "size": 12168
+    },
+    {
+      "name": "g2p-1.2.2.crate",
+      "path": "downloads/crates/g2p-1.2.2.crate",
+      "url": "https://static.crates.io/crates/g2p/g2p-1.2.2.crate",
+      "sha256": "539e2644c030d3bf4cd208cb842d2ce2f80e82e6e8472390bcef83ceba0d80ad",
+      "size": 18897
+    },
+    {
+      "name": "g2poly-1.2.2.crate",
+      "path": "downloads/crates/g2poly-1.2.2.crate",
+      "url": "https://static.crates.io/crates/g2poly/g2poly-1.2.2.crate",
+      "sha256": "312d2295c7302019c395cfb90dacd00a82a2eabd700429bba9c7a3f38dbbe11b",
+      "size": 10168
+    },
+    {
+      "name": "getrandom-0.2.17.crate",
+      "path": "downloads/crates/getrandom-0.2.17.crate",
+      "url": "https://static.crates.io/crates/getrandom/getrandom-0.2.17.crate",
+      "sha256": "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0",
+      "size": 40780
+    },
+    {
+      "name": "getrandom-0.3.4.crate",
+      "path": "downloads/crates/getrandom-0.3.4.crate",
+      "url": "https://static.crates.io/crates/getrandom/getrandom-0.3.4.crate",
+      "sha256": "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd",
+      "size": 50932
+    },
+    {
+      "name": "getrandom-0.4.3.crate",
+      "path": "downloads/crates/getrandom-0.4.3.crate",
+      "url": "https://static.crates.io/crates/getrandom/getrandom-0.4.3.crate",
+      "sha256": "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099",
+      "size": 52437
+    },
+    {
+      "name": "git-lfs-darwin-arm64-v3.6.1.zip",
+      "path": "downloads/tools/git-lfs-darwin-arm64-v3.6.1.zip",
+      "url": "https://github.com/git-lfs/git-lfs/releases/download/v3.6.1/git-lfs-darwin-arm64-v3.6.1.zip",
+      "sha256": "83b4ea3b0c72ba19e3bc46e47e92476f4505cc96693333b9fa0a314dddacc4ba",
+      "size": 5120559
+    },
+    {
+      "name": "git-lfs-linux-amd64-v3.6.1.tar.gz",
+      "path": "downloads/tools/git-lfs-linux-amd64-v3.6.1.tar.gz",
+      "url": "https://github.com/git-lfs/git-lfs/releases/download/v3.6.1/git-lfs-linux-amd64-v3.6.1.tar.gz",
+      "sha256": "2138d2e405a12f1a088272e06790b76699b79cb90d0317b77aafaf35de908d76",
+      "size": 5258253
+    },
+    {
+      "name": "googletest.zip",
+      "path": "downloads/hdfspp/googletest.zip",
+      "url": "https://codeload.github.com/google/googletest/zip/703bd9caab50b139428cea1aaff9974ebee5742e",
+      "sha256": "2db427be8b258ad401177c411c2a7c2f6bc78548a04f1a23576cc62616d9cd38",
+      "size": 1161715
+    },
+    {
+      "name": "graphql_core-3.3.2-py3-none-any.whl",
+      "path": "downloads/python/graphql_core-3.3.2-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/9b/c0/dec5c3a96d9e47c7aaaa6a062e065e6c738d67d11a9cda15705592f45409/graphql_core-3.3.2-py3-none-any.whl",
+      "sha256": "d83f49ee18d2db89fb575dab6ffefa8aa1bf5f60dff8a6781db6f63420041348",
+      "size": 366135,
+      "package": "graphql-core",
+      "version": "3.3.2"
+    },
+    {
+      "name": "grpc-source.tar.gz",
+      "path": "downloads/grpc/grpc-source.tar.gz",
+      "url": "https://codeload.github.com/grpc/grpc/tar.gz/f5ffb68d8a2fd603dff16287e90a4ac571e1fec6",
+      "sha256": "b523141f0d7df443cc4811e851db06178c4837bb4605bd2632ee4db34dd8a4e5",
+      "size": 15393870
+    },
+    {
+      "name": "grpcio-1.76.0-cp312-cp312-macosx_11_0_universal2.whl",
+      "path": "downloads/python/grpcio-1.76.0-cp312-cp312-macosx_11_0_universal2.whl",
+      "url": "https://files.pythonhosted.org/packages/d9/75/11d0e66b3cdf998c996489581bdad8900db79ebd83513e45c19548f1cba4/grpcio-1.76.0-cp312-cp312-macosx_11_0_universal2.whl",
+      "sha256": "04bbe1bfe3a68bbfd4e52402ab7d4eb59d72d02647ae2042204326cf4bbad280",
+      "size": 11825627,
+      "package": "grpcio",
+      "version": "1.76.0"
+    },
+    {
+      "name": "grpcio-1.76.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "path": "downloads/python/grpcio-1.76.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/f5/86/f6ec2164f743d9609691115ae8ece098c76b894ebe4f7c94a655c6b03e98/grpcio-1.76.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "sha256": "980a846182ce88c4f2f7e2c22c56aefd515daeb36149d1c897f83cf57999e0b6",
+      "size": 6573963,
+      "package": "grpcio",
+      "version": "1.76.0"
+    },
+    {
+      "name": "hadoop.tar.gz",
+      "path": "downloads/hdfspp/hadoop.tar.gz",
+      "url": "https://codeload.github.com/apache/hadoop/tar.gz/refs/tags/rel/release-3.4.2",
+      "sha256": "7877b9879c9a4e279da6cb52dc9641863a72273a11174e1b82ada78c792f31d8",
+      "size": 38527889
+    },
+    {
+      "name": "hashbrown-0.17.1.crate",
+      "path": "downloads/crates/hashbrown-0.17.1.crate",
+      "url": "https://static.crates.io/crates/hashbrown/hashbrown-0.17.1.crate",
+      "sha256": "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a",
+      "size": 155512
+    },
+    {
+      "name": "hdfs-extension.tar.gz",
+      "path": "downloads/hdfs-writer/hdfs-extension.tar.gz",
+      "url": "https://codeload.github.com/casperhart/duckdb-hdfs/tar.gz/3fb20ef426a65b78c620ba79a8c23da6d8d45bc2",
+      "sha256": "3984c124338c09e50378c593f753ecbaf145e85f9042507e5f0301173ed3f88e",
+      "size": 71091
+    },
+    {
+      "name": "hdfs-native-8f0f6588.bundle",
+      "path": "downloads/hdfs-writer/hdfs-native-8f0f6588.bundle",
+      "sha256": "a80a0d063aaeab96786ef4585ba047e5b49c77ab766cf49bd44d30214c84cc94",
+      "size": 1318786,
+      "url": "https://github.com/Kimahriman/hdfs-native",
+      "git_commit": "8f0f6588e54b97a37ff3a2d87a6027bb8f0aec72"
+    },
+    {
+      "name": "heck-0.5.0.crate",
+      "path": "downloads/crates/heck-0.5.0.crate",
+      "url": "https://static.crates.io/crates/heck/heck-0.5.0.crate",
+      "sha256": "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea",
+      "size": 11517
+    },
+    {
+      "name": "hex-0.4.3.crate",
+      "path": "downloads/crates/hex-0.4.3.crate",
+      "url": "https://static.crates.io/crates/hex/hex-0.4.3.crate",
+      "sha256": "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70",
+      "size": 13299
+    },
+    {
+      "name": "hmac-0.13.0.crate",
+      "path": "downloads/crates/hmac-0.13.0.crate",
+      "url": "https://static.crates.io/crates/hmac/hmac-0.13.0.crate",
+      "sha256": "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f",
+      "size": 45167
+    },
+    {
+      "name": "http-1.4.2.crate",
+      "path": "downloads/crates/http-1.4.2.crate",
+      "url": "https://static.crates.io/crates/http/http-1.4.2.crate",
+      "sha256": "6970f50e31d6fc17d3fa27329444bfa74e196cf62e95052a3f6fee181dba6425",
+      "size": 110471
+    },
+    {
+      "name": "http-body-1.0.1.crate",
+      "path": "downloads/crates/http-body-1.0.1.crate",
+      "url": "https://static.crates.io/crates/http-body/http-body-1.0.1.crate",
+      "sha256": "1efedce1fb8e6913f23e0c92de8e62cd5b772a67e7b3946df930a62566c93184",
+      "size": 6125
+    },
+    {
+      "name": "http-body-util-0.1.3.crate",
+      "path": "downloads/crates/http-body-util-0.1.3.crate",
+      "url": "https://static.crates.io/crates/http-body-util/http-body-util-0.1.3.crate",
+      "sha256": "b021d93e26becf5dc7e1b75b1bed1fd93124b374ceb73f43d4d4eafec896a64a",
+      "size": 16975
+    },
+    {
+      "name": "httparse-1.10.1.crate",
+      "path": "downloads/crates/httparse-1.10.1.crate",
+      "url": "https://static.crates.io/crates/httparse/httparse-1.10.1.crate",
+      "sha256": "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87",
+      "size": 45190
+    },
+    {
+      "name": "httpfs-source.tar.gz",
+      "path": "downloads/duckdb/httpfs-source.tar.gz",
+      "url": "https://codeload.github.com/duckdb/duckdb-httpfs/tar.gz/77392a72077a85897db2519fae11e2c0da972b8a",
+      "sha256": "59ba72ff83edabde5a2d05d9731ac01623d13fe95d3e809c84428a711fb42a16",
+      "size": 299157
+    },
+    {
+      "name": "hybrid-array-0.4.12.crate",
+      "path": "downloads/crates/hybrid-array-0.4.12.crate",
+      "url": "https://static.crates.io/crates/hybrid-array/hybrid-array-0.4.12.crate",
+      "sha256": "9155a582abd142abc056962c29e3ce5ff2ad5469f4246b537ed42c5deba857da",
+      "size": 36407
+    },
+    {
+      "name": "hyper-1.10.1.crate",
+      "path": "downloads/crates/hyper-1.10.1.crate",
+      "url": "https://static.crates.io/crates/hyper/hyper-1.10.1.crate",
+      "sha256": "55281c53a1894c864990125767da440a4e630446785086f52523b20033b74498",
+      "size": 165884
+    },
+    {
+      "name": "hyper-rustls-0.27.9.crate",
+      "path": "downloads/crates/hyper-rustls-0.27.9.crate",
+      "url": "https://static.crates.io/crates/hyper-rustls/hyper-rustls-0.27.9.crate",
+      "sha256": "33ca68d021ef39cf6463ab54c1d0f5daf03377b70561305bb89a8f83aab66e0f",
+      "size": 22935
+    },
+    {
+      "name": "hyper-util-0.1.20.crate",
+      "path": "downloads/crates/hyper-util-0.1.20.crate",
+      "url": "https://static.crates.io/crates/hyper-util/hyper-util-0.1.20.crate",
+      "sha256": "96547c2556ec9d12fb1578c4eaf448b04993e7fb79cbaad930a656880a6bdfa0",
+      "size": 112807
+    },
+    {
+      "name": "iana-time-zone-0.1.65.crate",
+      "path": "downloads/crates/iana-time-zone-0.1.65.crate",
+      "url": "https://static.crates.io/crates/iana-time-zone/iana-time-zone-0.1.65.crate",
+      "sha256": "e31bc9ad994ba00e440a8aa5c9ef0ec67d5cb5e5cb0cc7f8b744a35b389cc470",
+      "size": 34079
+    },
+    {
+      "name": "iana-time-zone-haiku-0.1.2.crate",
+      "path": "downloads/crates/iana-time-zone-haiku-0.1.2.crate",
+      "url": "https://static.crates.io/crates/iana-time-zone-haiku/iana-time-zone-haiku-0.1.2.crate",
+      "sha256": "f31827a206f56af32e590ba56d5d2d085f558508192593743f16b2306495269f",
+      "size": 7185
+    },
+    {
+      "name": "iceberg-cpp-source.tar.gz",
+      "path": "downloads/metadata/iceberg-cpp-source.tar.gz",
+      "url": "https://codeload.github.com/apache/iceberg-cpp/tar.gz/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9",
+      "sha256": "cc571f795cadcd28d047956cb6468a344b9b8bdcbd4ca5b39c0a5a9fdda63d68",
+      "size": 1856480
+    },
+    {
+      "name": "icu_collections-2.2.0.crate",
+      "path": "downloads/crates/icu_collections-2.2.0.crate",
+      "url": "https://static.crates.io/crates/icu_collections/icu_collections-2.2.0.crate",
+      "sha256": "2984d1cd16c883d7935b9e07e44071dca8d917fd52ecc02c04d5fa0b5a3f191c",
+      "size": 88011
+    },
+    {
+      "name": "icu_locale_core-2.2.0.crate",
+      "path": "downloads/crates/icu_locale_core-2.2.0.crate",
+      "url": "https://static.crates.io/crates/icu_locale_core/icu_locale_core-2.2.0.crate",
+      "sha256": "92219b62b3e2b4d88ac5119f8904c10f8f61bf7e95b640d25ba3075e6cac2c29",
+      "size": 78639
+    },
+    {
+      "name": "icu_normalizer-2.2.0.crate",
+      "path": "downloads/crates/icu_normalizer-2.2.0.crate",
+      "url": "https://static.crates.io/crates/icu_normalizer/icu_normalizer-2.2.0.crate",
+      "sha256": "c56e5ee99d6e3d33bd91c5d85458b6005a22140021cc324cea84dd0e72cff3b4",
+      "size": 78154
+    },
+    {
+      "name": "icu_normalizer_data-2.2.0.crate",
+      "path": "downloads/crates/icu_normalizer_data-2.2.0.crate",
+      "url": "https://static.crates.io/crates/icu_normalizer_data/icu_normalizer_data-2.2.0.crate",
+      "sha256": "da3be0ae77ea334f4da67c12f149704f19f81d1adf7c51cf482943e84a2bad38",
+      "size": 67134
+    },
+    {
+      "name": "icu_properties-2.2.0.crate",
+      "path": "downloads/crates/icu_properties-2.2.0.crate",
+      "url": "https://static.crates.io/crates/icu_properties/icu_properties-2.2.0.crate",
+      "sha256": "bee3b67d0ea5c2cca5003417989af8996f8604e34fb9ddf96208a033901e70de",
+      "size": 63950
+    },
+    {
+      "name": "icu_properties_data-2.2.0.crate",
+      "path": "downloads/crates/icu_properties_data-2.2.0.crate",
+      "url": "https://static.crates.io/crates/icu_properties_data/icu_properties_data-2.2.0.crate",
+      "sha256": "8e2bbb201e0c04f7b4b3e14382af113e17ba4f63e2c9d2ee626b720cbce54a14",
+      "size": 168901
+    },
+    {
+      "name": "icu_provider-2.2.0.crate",
+      "path": "downloads/crates/icu_provider-2.2.0.crate",
+      "url": "https://static.crates.io/crates/icu_provider/icu_provider-2.2.0.crate",
+      "sha256": "139c4cf31c8b5f33d7e199446eff9c1e02decfc2f0eec2c8d71f65befa45b421",
+      "size": 51620
+    },
+    {
+      "name": "idna-1.1.0.crate",
+      "path": "downloads/crates/idna-1.1.0.crate",
+      "url": "https://static.crates.io/crates/idna/idna-1.1.0.crate",
+      "sha256": "3b0875f23caa03898994f6ddc501886a45c7d3d62d04d2d90788d47be1b1e4de",
+      "size": 148747
+    },
+    {
+      "name": "idna-3.20-py3-none-any.whl",
+      "path": "downloads/python/idna-3.20-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/58/a2/bb081bab032533a855d44de1d56f8e8426114ff1ba5d1f07a438a0a654f8/idna-3.20-py3-none-any.whl",
+      "sha256": "ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c",
+      "size": 69583,
+      "package": "idna",
+      "version": "3.20"
+    },
+    {
+      "name": "idna_adapter-1.2.2.crate",
+      "path": "downloads/crates/idna_adapter-1.2.2.crate",
+      "url": "https://static.crates.io/crates/idna_adapter/idna_adapter-1.2.2.crate",
+      "sha256": "cb68373c0d6620ef8105e855e7745e18b0d00d3bdb07fb532e434244cdb9a714",
+      "size": 10444
+    },
+    {
+      "name": "indexmap-2.14.0.crate",
+      "path": "downloads/crates/indexmap-2.14.0.crate",
+      "url": "https://static.crates.io/crates/indexmap/indexmap-2.14.0.crate",
+      "sha256": "d466e9454f08e4a911e14806c24e16fba1b4c121d1ea474396f396069cf949d9",
+      "size": 104085
+    },
+    {
+      "name": "inout-0.2.2.crate",
+      "path": "downloads/crates/inout-0.2.2.crate",
+      "url": "https://static.crates.io/crates/inout/inout-0.2.2.crate",
+      "sha256": "4250ce6452e92010fdf7268ccc5d14faa80bb12fc741938534c58f16804e03c7",
+      "size": 12547
+    },
+    {
+      "name": "ipnet-2.12.0.crate",
+      "path": "downloads/crates/ipnet-2.12.0.crate",
+      "url": "https://static.crates.io/crates/ipnet/ipnet-2.12.0.crate",
+      "sha256": "d98f6fed1fde3f8c21bc40a1abb88dd75e67924f9cffc3ef95607bad8017f8e2",
+      "size": 31000
+    },
+    {
+      "name": "is_terminal_polyfill-1.70.2.crate",
+      "path": "downloads/crates/is_terminal_polyfill-1.70.2.crate",
+      "url": "https://static.crates.io/crates/is_terminal_polyfill/is_terminal_polyfill-1.70.2.crate",
+      "sha256": "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695",
+      "size": 7548
+    },
+    {
+      "name": "itertools-0.14.0.crate",
+      "path": "downloads/crates/itertools-0.14.0.crate",
+      "url": "https://static.crates.io/crates/itertools/itertools-0.14.0.crate",
+      "sha256": "2b192c782037fadd9cfa75548310488aabdbf3d2da73885b31bd0abd03351285",
+      "size": 152715
+    },
+    {
+      "name": "itoa-1.0.18.crate",
+      "path": "downloads/crates/itoa-1.0.18.crate",
+      "url": "https://static.crates.io/crates/itoa/itoa-1.0.18.crate",
+      "sha256": "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682",
+      "size": 15935
+    },
+    {
+      "name": "itsdangerous-2.2.0-py3-none-any.whl",
+      "path": "downloads/python/itsdangerous-2.2.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/04/96/92447566d16df59b2a776c0fb82dbc4d9e07cd95062562af01e408583fc4/itsdangerous-2.2.0-py3-none-any.whl",
+      "sha256": "c6242fc49e35958c8b15141343aa660db5fc54d4f13a1db01a3f5891b98700ef",
+      "size": 16234,
+      "package": "itsdangerous",
+      "version": "2.2.0"
+    },
+    {
+      "name": "jinja2-3.1.6-py3-none-any.whl",
+      "path": "downloads/python/jinja2-3.1.6-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/62/a1/3d680cbfd5f4b8f15abc1d571870c5fc3e594bb582bc3b64ea099db13e56/jinja2-3.1.6-py3-none-any.whl",
+      "sha256": "85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67",
+      "size": 134899,
+      "package": "jinja2",
+      "version": "3.1.6"
+    },
+    {
+      "name": "jmespath-1.1.0-py3-none-any.whl",
+      "path": "downloads/python/jmespath-1.1.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/14/2f/967ba146e6d58cf6a652da73885f52fc68001525b4197effc174321d70b4/jmespath-1.1.0-py3-none-any.whl",
+      "sha256": "a5663118de4908c91729bea0acadca56526eb2698e83de10cd116ae0f4e97c64",
+      "size": 20419,
+      "package": "jmespath",
+      "version": "1.1.0"
+    },
+    {
+      "name": "jni-0.22.4.crate",
+      "path": "downloads/crates/jni-0.22.4.crate",
+      "url": "https://static.crates.io/crates/jni/jni-0.22.4.crate",
+      "sha256": "5efd9a482cf3a427f00d6b35f14332adc7902ce91efb778580e180ff90fa3498",
+      "size": 199347
+    },
+    {
+      "name": "jni-macros-0.22.4.crate",
+      "path": "downloads/crates/jni-macros-0.22.4.crate",
+      "url": "https://static.crates.io/crates/jni-macros/jni-macros-0.22.4.crate",
+      "sha256": "a00109accc170f0bdb141fed3e393c565b6f5e072365c3bd58f5b062591560a3",
+      "size": 63557
+    },
+    {
+      "name": "jni-sys-0.4.1.crate",
+      "path": "downloads/crates/jni-sys-0.4.1.crate",
+      "url": "https://static.crates.io/crates/jni-sys/jni-sys-0.4.1.crate",
+      "sha256": "c6377a88cb3910bee9b0fa88d4f42e1d2da8e79915598f65fb0c7ee14c878af2",
+      "size": 13249
+    },
+    {
+      "name": "jni-sys-macros-0.4.1.crate",
+      "path": "downloads/crates/jni-sys-macros-0.4.1.crate",
+      "url": "https://static.crates.io/crates/jni-sys-macros/jni-sys-macros-0.4.1.crate",
+      "sha256": "38c0b942f458fe50cdac086d2f946512305e5631e720728f2a61aabcd47a6264",
+      "size": 3301
+    },
+    {
+      "name": "jobserver-0.1.34.crate",
+      "path": "downloads/crates/jobserver-0.1.34.crate",
+      "url": "https://static.crates.io/crates/jobserver/jobserver-0.1.34.crate",
+      "sha256": "9afb3de4395d6b3e67a780b6de64b51c978ecf11cb9a462c66be7d4ca9039d33",
+      "size": 29013
+    },
+    {
+      "name": "joserfc-1.8.0-py3-none-any.whl",
+      "path": "downloads/python/joserfc-1.8.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/5e/7e/7ffaae13415e8f51c8e8d5d1845f2de7a27ebf2717e97a38d7e7446d6030/joserfc-1.8.0-py3-none-any.whl",
+      "sha256": "176b836ac7ed9a46a88629e24076314b475f33a75d0bad7f26146e572eed7c79",
+      "size": 73147,
+      "package": "joserfc",
+      "version": "1.8.0"
+    },
+    {
+      "name": "js-sys-0.3.102.crate",
+      "path": "downloads/crates/js-sys-0.3.102.crate",
+      "url": "https://static.crates.io/crates/js-sys/js-sys-0.3.102.crate",
+      "sha256": "03d04c30968dffe80775bd4d7fb676131cd04a1fb46d2686dbffbaec2d9dfd31",
+      "size": 108354
+    },
+    {
+      "name": "jsonpatch-1.47-py3-none-any.whl",
+      "path": "downloads/python/jsonpatch-1.47-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/5d/e9/a09b859f5fbd7a192ed40f9098fb746607ab46eaacc1eecaea713e4df0de/jsonpatch-1.47-py3-none-any.whl",
+      "sha256": "c9ba6de59c481bf2be05041514ecb0d97f994aa645c4e00831805dbe2281811a",
+      "size": 25270,
+      "package": "jsonpatch",
+      "version": "1.47"
+    },
+    {
+      "name": "jsonpath_ng-1.16.0-py3-none-any.whl",
+      "path": "downloads/python/jsonpath_ng-1.16.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/59/a7/189b9c567504a84670cac5375bac7a1a1e2e2de260caae4298bbfc9b3168/jsonpath_ng-1.16.0-py3-none-any.whl",
+      "sha256": "c5e28ddd70ebcaeba9af3c2b880933fbfeb108b5e68c9edb84e1b57803091218",
+      "size": 86201,
+      "package": "jsonpath-ng",
+      "version": "1.16.0"
+    },
+    {
+      "name": "jsonpointer-3.12-py3-none-any.whl",
+      "path": "downloads/python/jsonpointer-3.12-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/72/07/3c953fceee478798f6bdf7b39e0da0793f437e8b5f9e9e1360fba32fb25c/jsonpointer-3.12-py3-none-any.whl",
+      "sha256": "89f391335ee2719ae72149e1bf30a4d4c7c5d92f15a3f53faa8d20cc7c6c7f19",
+      "size": 10562,
+      "package": "jsonpointer",
+      "version": "3.12"
+    },
+    {
+      "name": "jsonschema-4.26.0-py3-none-any.whl",
+      "path": "downloads/python/jsonschema-4.26.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/69/90/f63fb5873511e014207a475e2bb4e8b2e570d655b00ac19a9a0ca0a385ee/jsonschema-4.26.0-py3-none-any.whl",
+      "sha256": "d489f15263b8d200f8387e64b4c3a75f06629559fb73deb8fdfb525f2dab50ce",
+      "size": 90630,
+      "package": "jsonschema",
+      "version": "4.26.0"
+    },
+    {
+      "name": "jsonschema_path-0.5.0-py3-none-any.whl",
+      "path": "downloads/python/jsonschema_path-0.5.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/04/2c/9e69d73c4297508be9e3b64a970ea3971b3eb8db64ffc5802d40bd25981f/jsonschema_path-0.5.0-py3-none-any.whl",
+      "sha256": "2790a070bc7abb08ea3dbe4d340ece4efadf639223001f020c7503229ba068e2",
+      "size": 24077,
+      "package": "jsonschema-path",
+      "version": "0.5.0"
+    },
+    {
+      "name": "jsonschema_specifications-2025.9.1-py3-none-any.whl",
+      "path": "downloads/python/jsonschema_specifications-2025.9.1-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/41/45/1a4ed80516f02155c51f51e8cedb3c1902296743db0bbc66608a0db2814f/jsonschema_specifications-2025.9.1-py3-none-any.whl",
+      "sha256": "98802fee3a11ee76ecaca44429fda8a41bff98b00a0f2838151b113f210cc6fe",
+      "size": 18437,
+      "package": "jsonschema-specifications",
+      "version": "2025.9.1"
+    },
+    {
+      "name": "lazy_object_proxy-1.13.0-cp312-cp312-macosx_11_0_arm64.whl",
+      "path": "downloads/python/lazy_object_proxy-1.13.0-cp312-cp312-macosx_11_0_arm64.whl",
+      "url": "https://files.pythonhosted.org/packages/5d/a5/98c03827458988def73622e075486fe1ebbb85ae53ac3f21479fbfd9988c/lazy_object_proxy-1.13.0-cp312-cp312-macosx_11_0_arm64.whl",
+      "sha256": "087eba19ea5ce02ea9eb1749d8fdcfb229eeeaf13abaebecf00d579d306d1fd9",
+      "size": 26808,
+      "package": "lazy-object-proxy",
+      "version": "1.13.0"
+    },
+    {
+      "name": "lazy_object_proxy-1.13.0-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+      "path": "downloads/python/lazy_object_proxy-1.13.0-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/c3/88/30aa37866ff9122c7b00341396781d30e27ae9d863c2698d1f42bb25a8ab/lazy_object_proxy-1.13.0-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+      "sha256": "3df6b7db013fbbd00001a43af6b188b545442b4d125b5fddda79366108e02286",
+      "size": 71403,
+      "package": "lazy-object-proxy",
+      "version": "1.13.0"
+    },
+    {
+      "name": "libc-0.2.186.crate",
+      "path": "downloads/crates/libc-0.2.186.crate",
+      "url": "https://static.crates.io/crates/libc/libc-0.2.186.crate",
+      "sha256": "68ab91017fe16c622486840e4c83c9a37afeff978bd239b5293d61ece587de66",
+      "size": 821883
+    },
+    {
+      "name": "libloading-0.9.0.crate",
+      "path": "downloads/crates/libloading-0.9.0.crate",
+      "url": "https://static.crates.io/crates/libloading/libloading-0.9.0.crate",
+      "sha256": "754ca22de805bb5744484a5b151a9e1a8e837d5dc232c2d7d8c2e3492edc8b60",
+      "size": 33816
+    },
+    {
+      "name": "libredox-0.1.17.crate",
+      "path": "downloads/crates/libredox-0.1.17.crate",
+      "url": "https://static.crates.io/crates/libredox/libredox-0.1.17.crate",
+      "sha256": "f02ab6bace2054fb888a3c16f990117b579d14a3088e472d63c6011fa185c9d3",
+      "size": 9644
+    },
+    {
+      "name": "linux-raw-sys-0.12.1.crate",
+      "path": "downloads/crates/linux-raw-sys-0.12.1.crate",
+      "url": "https://static.crates.io/crates/linux-raw-sys/linux-raw-sys-0.12.1.crate",
+      "sha256": "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53",
+      "size": 3006116
+    },
+    {
+      "name": "litemap-0.8.2.crate",
+      "path": "downloads/crates/litemap-0.8.2.crate",
+      "url": "https://static.crates.io/crates/litemap/litemap-0.8.2.crate",
+      "sha256": "92daf443525c4cce67b150400bc2316076100ce0b3686209eb8cf3c31612e6f0",
+      "size": 34572
+    },
+    {
+      "name": "log-0.4.33.crate",
+      "path": "downloads/crates/log-0.4.33.crate",
+      "url": "https://static.crates.io/crates/log/log-0.4.33.crate",
+      "sha256": "0ceec5bc11778974d1bcb055b18002eba7f4b3518b6a0081b3af5f21666da9ad",
+      "size": 52997
+    },
+    {
+      "name": "lru-slab-0.1.2.crate",
+      "path": "downloads/crates/lru-slab-0.1.2.crate",
+      "url": "https://static.crates.io/crates/lru-slab/lru-slab-0.1.2.crate",
+      "sha256": "112b39cec0b298b6c1999fee3e31427f74f676e4cb9879ed1a121b43661a4154",
+      "size": 9090
+    },
+    {
+      "name": "markdown_it_py-4.3.0-py3-none-any.whl",
+      "path": "downloads/python/markdown_it_py-4.3.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/c9/31/5f0ac2f1a1c67423c995c731a11cd4ad05d081a2be969d74f868bdb9cc70/markdown_it_py-4.3.0-py3-none-any.whl",
+      "sha256": "7aa1511a46c39138de78d9eba92ce47e63124d8003fc98b3a351909e04239efa",
+      "size": 96951,
+      "package": "markdown-it-py",
+      "version": "4.3.0"
+    },
+    {
+      "name": "markupsafe-3.0.4-cp312-cp312-macosx_11_0_arm64.whl",
+      "path": "downloads/python/markupsafe-3.0.4-cp312-cp312-macosx_11_0_arm64.whl",
+      "url": "https://files.pythonhosted.org/packages/a2/f0/d6613774d86fbf6d145751d43c59875e47a6f9f17daee0aef173bd36d90e/markupsafe-3.0.4-cp312-cp312-macosx_11_0_arm64.whl",
+      "sha256": "0930db9bdc62d22944e10b066448bb65dc9abe9112880c7cab8da54db4284d5f",
+      "size": 12050,
+      "package": "markupsafe",
+      "version": "3.0.4"
+    },
+    {
+      "name": "markupsafe-3.0.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "path": "downloads/python/markupsafe-3.0.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/4f/a7/aeedb5140afa41fc74c225e9184ab96723a6e873b6ee1c9fede7283456d8/markupsafe-3.0.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "sha256": "8e124f974786f831d6043728e38296969d3579db8896fe004682f5758e613581",
+      "size": 22985,
+      "package": "markupsafe",
+      "version": "3.0.4"
+    },
+    {
+      "name": "md-5-0.11.0.crate",
+      "path": "downloads/crates/md-5-0.11.0.crate",
+      "url": "https://static.crates.io/crates/md-5/md-5-0.11.0.crate",
+      "sha256": "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98",
+      "size": 17404
+    },
+    {
+      "name": "mdurl-0.1.2-py3-none-any.whl",
+      "path": "downloads/python/mdurl-0.1.2-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/b3/38/89ba8ad64ae25be8de66a6d463314cf1eb366222074cfda9ee839c56a4b4/mdurl-0.1.2-py3-none-any.whl",
+      "sha256": "84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8",
+      "size": 9979,
+      "package": "mdurl",
+      "version": "0.1.2"
+    },
+    {
+      "name": "memchr-2.8.2.crate",
+      "path": "downloads/crates/memchr-2.8.2.crate",
+      "url": "https://static.crates.io/crates/memchr/memchr-2.8.2.crate",
+      "sha256": "88904434abc2901f197fe8cc55f0445e7ded921dba5911dad2e2b39b48e663c4",
+      "size": 99069
+    },
+    {
+      "name": "mio-1.2.1.crate",
+      "path": "downloads/crates/mio-1.2.1.crate",
+      "url": "https://static.crates.io/crates/mio/mio-1.2.1.crate",
+      "sha256": "02bd0af71c67b473010cbbc60715ee815645a4dc942899111f494b4b737d6fda",
+      "size": 106774
+    },
+    {
+      "name": "mmh3-5.3.1-cp312-cp312-macosx_11_0_arm64.whl",
+      "path": "downloads/python/mmh3-5.3.1-cp312-cp312-macosx_11_0_arm64.whl",
+      "url": "https://files.pythonhosted.org/packages/c2/85/31af9d6b280f04164eb493c0b2e716f8a8d681b0d2e0b6e5a5bbfd3fccc5/mmh3-5.3.1-cp312-cp312-macosx_11_0_arm64.whl",
+      "sha256": "bd928feed4a6f28ea8d2b48c1a41eb5a35fb62cfd1e0f06c3335378cc59b6c4d",
+      "size": 39563,
+      "package": "mmh3",
+      "version": "5.3.1"
+    },
+    {
+      "name": "mmh3-5.3.1-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+      "path": "downloads/python/mmh3-5.3.1-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/d5/20/f2f5877cb22ee3c26c52f4be8737c7cb94e23e6a5e47bf05654b189ed0af/mmh3-5.3.1-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+      "sha256": "3b037280edc7a609a987fa7661a1132a3f6d721f46b299ed5f9f641b35ab415a",
+      "size": 103108,
+      "package": "mmh3",
+      "version": "5.3.1"
+    },
+    {
+      "name": "moto-5.2.4-py3-none-any.whl",
+      "path": "downloads/python/moto-5.2.4-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/6d/00/5729790afc2ee0ac52567c2388452918dfabb383d3afbf613f9136ee5ee2/moto-5.2.4-py3-none-any.whl",
+      "sha256": "b75cf0a0063315bab6a4c3606f475ee118f3c329c8d5477a2447e699bdf13155",
+      "size": 7195856,
+      "package": "moto",
+      "version": "5.2.4"
+    },
+    {
+      "name": "mpmath-1.3.0-py3-none-any.whl",
+      "path": "downloads/python/mpmath-1.3.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/43/e3/7d92a15f894aa0c9c4b49b8ee9ac9850d6e63b03c9c32c0367a13ae62209/mpmath-1.3.0-py3-none-any.whl",
+      "sha256": "a0b2b9fe80bbcd81a6647ff13108738cfb482d481d826cc0e02f5b35e5c88d2c",
+      "size": 536198,
+      "package": "mpmath",
+      "version": "1.3.0"
+    },
+    {
+      "name": "networkx-3.7-py3-none-any.whl",
+      "path": "downloads/python/networkx-3.7-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/7e/cd/fe58041e9011f307c490e3e17dd48cc516448f7c698a3f2d9d9d65d7e6a8/networkx-3.7-py3-none-any.whl",
+      "sha256": "e3fd2c13a7814cee3746340d8d7f8598a67f16a58bf47fb7f8793fab6efca1b0",
+      "size": 2142205,
+      "package": "networkx",
+      "version": "3.7"
+    },
+    {
+      "name": "nlohmann-json-3.11.3.tar.xz",
+      "path": "downloads/metadata/nlohmann-json-3.11.3.tar.xz",
+      "url": "https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz",
+      "sha256": "d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d",
+      "size": 110988
+    },
+    {
+      "name": "num-traits-0.2.19.crate",
+      "path": "downloads/crates/num-traits-0.2.19.crate",
+      "url": "https://static.crates.io/crates/num-traits/num-traits-0.2.19.crate",
+      "sha256": "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841",
+      "size": 51631
+    },
+    {
+      "name": "objc2-core-foundation-0.3.2.crate",
+      "path": "downloads/crates/objc2-core-foundation-0.3.2.crate",
+      "url": "https://static.crates.io/crates/objc2-core-foundation/objc2-core-foundation-0.3.2.crate",
+      "sha256": "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536",
+      "size": 180804
+    },
+    {
+      "name": "objc2-system-configuration-0.3.2.crate",
+      "path": "downloads/crates/objc2-system-configuration-0.3.2.crate",
+      "url": "https://static.crates.io/crates/objc2-system-configuration/objc2-system-configuration-0.3.2.crate",
+      "sha256": "7216bd11cbda54ccabcab84d523dc93b858ec75ecfb3a7d89513fa22464da396",
+      "size": 47515
+    },
+    {
+      "name": "once_cell-1.21.4.crate",
+      "path": "downloads/crates/once_cell-1.21.4.crate",
+      "url": "https://static.crates.io/crates/once_cell/once_cell-1.21.4.crate",
+      "sha256": "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50",
+      "size": 35010
+    },
+    {
+      "name": "once_cell_polyfill-1.70.2.crate",
+      "path": "downloads/crates/once_cell_polyfill-1.70.2.crate",
+      "url": "https://static.crates.io/crates/once_cell_polyfill/once_cell_polyfill-1.70.2.crate",
+      "sha256": "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe",
+      "size": 7448
+    },
+    {
+      "name": "openapi_schema_validator-0.9.0-py3-none-any.whl",
+      "path": "downloads/python/openapi_schema_validator-0.9.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/90/c0/5467967d95378b2cfce312e09cbd0c9ab64354a0922379b734f793edd04f/openapi_schema_validator-0.9.0-py3-none-any.whl",
+      "sha256": "faa3bbe7c3aa8ca2087ad83f709dc3b7d920283153a570c03e24ea182558aa25",
+      "size": 19980,
+      "package": "openapi-schema-validator",
+      "version": "0.9.0"
+    },
+    {
+      "name": "openapi_spec_validator-0.9.0-py3-none-any.whl",
+      "path": "downloads/python/openapi_spec_validator-0.9.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/95/d8/321ff889330acca2e3097f3d4f80a40bcc41b6d34d302978ab32c449520b/openapi_spec_validator-0.9.0-py3-none-any.whl",
+      "sha256": "222fecffc7714f6d0a6ad62c0e4b66cc2b7dbfafb7b93acfc6c308abbdb51af8",
+      "size": 50328,
+      "package": "openapi-spec-validator",
+      "version": "0.9.0"
+    },
+    {
+      "name": "openssl-probe-0.2.1.crate",
+      "path": "downloads/crates/openssl-probe-0.2.1.crate",
+      "url": "https://static.crates.io/crates/openssl-probe/openssl-probe-0.2.1.crate",
+      "sha256": "7c87def4c32ab89d880effc9e097653c8da5d6ef28e6b539d313baaacfbafcbe",
+      "size": 9155
+    },
+    {
+      "name": "pathable-0.6.0-py3-none-any.whl",
+      "path": "downloads/python/pathable-0.6.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/a2/e8/6d75ffd9784bce2e93d1ae4415649427e39a53bb172d4672b2b59c6f0a7b/pathable-0.6.0-py3-none-any.whl",
+      "sha256": "82c4ca6c98c502ad12e0d4e9779b6210afee93c38990988c8c5d1b49bdcdf566",
+      "size": 18983,
+      "package": "pathable",
+      "version": "0.6.0"
+    },
+    {
+      "name": "percent-encoding-2.3.2.crate",
+      "path": "downloads/crates/percent-encoding-2.3.2.crate",
+      "url": "https://static.crates.io/crates/percent-encoding/percent-encoding-2.3.2.crate",
+      "sha256": "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220",
+      "size": 11583
+    },
+    {
+      "name": "pin-project-lite-0.2.17.crate",
+      "path": "downloads/crates/pin-project-lite-0.2.17.crate",
+      "url": "https://static.crates.io/crates/pin-project-lite/pin-project-lite-0.2.17.crate",
+      "sha256": "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd",
+      "size": 31034
+    },
+    {
+      "name": "postgresql-17.4.tar.bz2",
+      "path": "downloads/postgresql/postgresql-17.4.tar.bz2",
+      "url": "https://ftp.postgresql.org/pub/source/v17.4/postgresql-17.4.tar.bz2",
+      "sha256": "c4605b73fea11963406699f949b966e5d173a7ee0ccaef8938dec0ca8a995fe7",
+      "size": 21519810
+    },
+    {
+      "name": "potential_utf-0.1.5.crate",
+      "path": "downloads/crates/potential_utf-0.1.5.crate",
+      "url": "https://static.crates.io/crates/potential_utf/potential_utf-0.1.5.crate",
+      "sha256": "0103b1cef7ec0cf76490e969665504990193874ea05c85ff9bab8b911d0a0564",
+      "size": 10189
+    },
+    {
+      "name": "ppv-lite86-0.2.21.crate",
+      "path": "downloads/crates/ppv-lite86-0.2.21.crate",
+      "url": "https://static.crates.io/crates/ppv-lite86/ppv-lite86-0.2.21.crate",
+      "sha256": "85eae3c4ed2f50dcfe72643da4befc30deadb458a9b590d720cde2f2b1e97da9",
+      "size": 22522
+    },
+    {
+      "name": "proc-macro2-1.0.106.crate",
+      "path": "downloads/crates/proc-macro2-1.0.106.crate",
+      "url": "https://static.crates.io/crates/proc-macro2/proc-macro2-1.0.106.crate",
+      "sha256": "8fd00f0bb2e90d81d1044c2b32617f68fcb9fa3bb7640c23e9c748e53fb30934",
+      "size": 59765
+    },
+    {
+      "name": "prost-0.14.4.crate",
+      "path": "downloads/crates/prost-0.14.4.crate",
+      "url": "https://static.crates.io/crates/prost/prost-0.14.4.crate",
+      "sha256": "528ac67416ff8646872a3c02cad9cc4ee5dc9f9540c9b10771855c95cb2e5ae1",
+      "size": 35717
+    },
+    {
+      "name": "prost-derive-0.14.4.crate",
+      "path": "downloads/crates/prost-derive-0.14.4.crate",
+      "url": "https://static.crates.io/crates/prost-derive/prost-derive-0.14.4.crate",
+      "sha256": "b570b25f7617e43d59005d0990ccb79e950a423952cea19671b7a876da390adf",
+      "size": 21537
+    },
+    {
+      "name": "prost-types-0.14.4.crate",
+      "path": "downloads/crates/prost-types-0.14.4.crate",
+      "url": "https://static.crates.io/crates/prost-types/prost-types-0.14.4.crate",
+      "sha256": "f94967dc7688f3054c7fac87473ffae4cc4c3904800e2d9f5b857246d8963b0a",
+      "size": 51454
+    },
+    {
+      "name": "protobuf-6.33.0-cp39-abi3-macosx_10_9_universal2.whl",
+      "path": "downloads/python/protobuf-6.33.0-cp39-abi3-macosx_10_9_universal2.whl",
+      "url": "https://files.pythonhosted.org/packages/e1/a9/b6eee662a6951b9c3640e8e452ab3e09f117d99fc10baa32d1581a0d4099/protobuf-6.33.0-cp39-abi3-macosx_10_9_universal2.whl",
+      "sha256": "905b07a65f1a4b72412314082c7dbfae91a9e8b68a0cc1577515f8df58ecf455",
+      "size": 427521,
+      "package": "protobuf",
+      "version": "6.33.0"
+    },
+    {
+      "name": "protobuf-6.33.0-cp39-abi3-manylinux2014_x86_64.whl",
+      "path": "downloads/python/protobuf-6.33.0-cp39-abi3-manylinux2014_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/21/51/0b1cbad62074439b867b4e04cc09b93f6699d78fd191bed2bbb44562e077/protobuf-6.33.0-cp39-abi3-manylinux2014_x86_64.whl",
+      "sha256": "35be49fd3f4fefa4e6e2aacc35e8b837d6703c37a2168a55ac21e9b1bc7559ef",
+      "size": 323172,
+      "package": "protobuf",
+      "version": "6.33.0"
+    },
+    {
+      "name": "protobuf-source.tar.gz",
+      "path": "downloads/grpc/protobuf-source.tar.gz",
+      "url": "https://codeload.github.com/protocolbuffers/protobuf/tar.gz/74211c0dfc2777318ab53c2cd2c317a2ef9012de",
+      "sha256": "d0e3a75876a81e1536028bb9cf9181382b198da4cc6fa6aef86879ef629ac807",
+      "size": 9608452
+    },
+    {
+      "name": "py_partiql_parser-0.6.3-py2.py3-none-any.whl",
+      "path": "downloads/python/py_partiql_parser-0.6.3-py2.py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/c9/33/a7cbfccc39056a5cf8126b7aab4c8bafbedd4f0ca68ae40ecb627a2d2cd3/py_partiql_parser-0.6.3-py2.py3-none-any.whl",
+      "sha256": "deb0769c3346179d2f590dcbde556f708cdb929059fb654bad75f4cf6e07f582",
+      "size": 23752,
+      "package": "py-partiql-parser",
+      "version": "0.6.3"
+    },
+    {
+      "name": "pyarrow-25.0.0-cp312-cp312-macosx_12_0_arm64.whl",
+      "path": "downloads/metadata/pyarrow-25.0.0-cp312-cp312-macosx_12_0_arm64.whl",
+      "url": "https://files.pythonhosted.org/packages/73/44/fdd3a4377807b7dcabe2d4b5aa99dbbc98e2e5df3f1ca4e7f0aec492d987/pyarrow-25.0.0-cp312-cp312-macosx_12_0_arm64.whl",
+      "sha256": "149730a3d1f0fb59d663a0b8aa210adfd9c17c27cd94a0d143e60daea8320d4e",
+      "size": 35850884
+    },
+    {
+      "name": "pyarrow-25.0.0-cp312-cp312-manylinux_2_28_x86_64.whl",
+      "path": "downloads/metadata/pyarrow-25.0.0-cp312-cp312-manylinux_2_28_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/55/0e/cd705c042bc4fe7022478db577fcab4abdcfabb9bc37ab7a75556b3fcb2b/pyarrow-25.0.0-cp312-cp312-manylinux_2_28_x86_64.whl",
+      "sha256": "5d1dbf24e151042f2fa3c129563f65d66674128868496fb008c4272b16bdf778",
+      "size": 50088993
+    },
+    {
+      "name": "pyarrow-26.0.0-cp312-cp312-macosx_12_0_arm64.whl",
+      "path": "downloads/python/pyarrow-26.0.0-cp312-cp312-macosx_12_0_arm64.whl",
+      "url": "https://files.pythonhosted.org/packages/b3/60/6793778f2617cce469383dac0ba08c4f2401cf342df0c7b9ca53939d9b46/pyarrow-26.0.0-cp312-cp312-macosx_12_0_arm64.whl",
+      "sha256": "90ddaf7c625307ad52f31a9b25c34fe5e4897c7529ee3481135822b2b6842ff1",
+      "size": 36333953,
+      "package": "pyarrow",
+      "version": "26.0.0"
+    },
+    {
+      "name": "pyarrow-26.0.0-cp312-cp312-manylinux_2_28_x86_64.whl",
+      "path": "downloads/python/pyarrow-26.0.0-cp312-cp312-manylinux_2_28_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/88/e4/9cd356d906e71bd79b0c3fc5c9a54e01a0020dcf14c152ccfbcb503c7298/pyarrow-26.0.0-cp312-cp312-manylinux_2_28_x86_64.whl",
+      "sha256": "6a628922ba20705fa964ca73e4ef959c2fb2f14b9bbec5589a6a1e68e6257c85",
+      "size": 53931932,
+      "package": "pyarrow",
+      "version": "26.0.0"
+    },
+    {
+      "name": "pycparser-3.12-py3-none-any.whl",
+      "path": "downloads/python/pycparser-3.12-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/b6/ae/315bbeee126a769cbde43cf4908acb4b40408d8bf8bbf334dd7368d8dadf/pycparser-3.12-py3-none-any.whl",
+      "sha256": "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e",
+      "size": 62600,
+      "package": "pycparser",
+      "version": "3.12"
+    },
+    {
+      "name": "pydantic-2.14.3-py3-none-any.whl",
+      "path": "downloads/python/pydantic-2.14.3-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/72/b8/b864503789ef5c58597d2a7b4adbee62c26440ab1e682581fc6838df8947/pydantic-2.14.3-py3-none-any.whl",
+      "sha256": "3f7b347782ab7e4cf4c798496ae3a82787d9f21ec12676a9c564355eeef8daa8",
+      "size": 494071,
+      "package": "pydantic",
+      "version": "2.14.3"
+    },
+    {
+      "name": "pydantic_core-2.50.4-cp312-cp312-macosx_11_0_arm64.whl",
+      "path": "downloads/python/pydantic_core-2.50.4-cp312-cp312-macosx_11_0_arm64.whl",
+      "url": "https://files.pythonhosted.org/packages/c1/39/6618e541658d5a687a8d4962fc304350073a8f322bc4c62e8ed4c2d514d6/pydantic_core-2.50.4-cp312-cp312-macosx_11_0_arm64.whl",
+      "sha256": "1e20cbde2b6deb33a51d08cd168454dd9044ec7d4474056f4d98d63f51578783",
+      "size": 2108048,
+      "package": "pydantic-core",
+      "version": "2.50.4"
+    },
+    {
+      "name": "pydantic_core-2.50.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "path": "downloads/python/pydantic_core-2.50.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/91/23/e0c6e3cd09a0ac809953fea698c816b9f03bf0b35b6820c9553e4f5d85a8/pydantic_core-2.50.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "sha256": "c81d98e27d9d9261909dcccab1ba5d6ea1c98b0bb9470e368604614fd1d36ddd",
+      "size": 2261727,
+      "package": "pydantic-core",
+      "version": "2.50.4"
+    },
+    {
+      "name": "pydantic_settings-2.16.3-py3-none-any.whl",
+      "path": "downloads/python/pydantic_settings-2.16.3-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/4c/26/3e68379ca313b6aa58e11fbd8b28d5c6f1b9f4428d70222ba021a76797ec/pydantic_settings-2.16.3-py3-none-any.whl",
+      "sha256": "d1db16a2d34006323a1b42c0640898da58adfbad7ec30baaa9e2b18aafc08999",
+      "size": 82679,
+      "package": "pydantic-settings",
+      "version": "2.16.3"
+    },
+    {
+      "name": "pygments-2.21.0-py3-none-any.whl",
+      "path": "downloads/python/pygments-2.21.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/71/46/17f022dd3e953bf20a04a028a21ec746d942f8d2af30fa0f124fa0e6a684/pygments-2.21.0-py3-none-any.whl",
+      "sha256": "2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9",
+      "size": 1250147,
+      "package": "pygments",
+      "version": "2.21.0"
+    },
+    {
+      "name": "pyiceberg-0.10.0-cp312-cp312-macosx_11_0_arm64.whl",
+      "path": "downloads/python/pyiceberg-0.10.0-cp312-cp312-macosx_11_0_arm64.whl",
+      "url": "https://files.pythonhosted.org/packages/8e/50/960f7239eedd4b1bab2a611f5e100fffc138549c1213760a57cd24a5bac1/pyiceberg-0.10.0-cp312-cp312-macosx_11_0_arm64.whl",
+      "sha256": "3e12cf585318f0f48d31a77b4149e0e5b4c41e03a24aa8612e060f20ff41eb10",
+      "size": 623424,
+      "package": "pyiceberg",
+      "version": "0.10.0"
+    },
+    {
+      "name": "pyiceberg-0.10.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "path": "downloads/python/pyiceberg-0.10.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/f5/2b/756a74c80db6edd82c8d3f23c3ae13e7d6620300b87ef792c2a4d3935b30/pyiceberg-0.10.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "sha256": "6979dd741cee263c1235595f71888c73365f2725697411027c4bd81046db3294",
+      "size": 1377048,
+      "package": "pyiceberg",
+      "version": "0.10.0"
+    },
+    {
+      "name": "pyiceberg_core-0.6.0-cp39-abi3-macosx_10_12_x86_64.macosx_11_0_arm64.macosx_10_12_universal2.whl",
+      "path": "downloads/python/pyiceberg_core-0.6.0-cp39-abi3-macosx_10_12_x86_64.macosx_11_0_arm64.macosx_10_12_universal2.whl",
+      "url": "https://files.pythonhosted.org/packages/f6/8b/7ff908f6f18bc3d6351d9f4334d6a299eb7f1975b0bacb061d73b3292c1c/pyiceberg_core-0.6.0-cp39-abi3-macosx_10_12_x86_64.macosx_11_0_arm64.macosx_10_12_universal2.whl",
+      "sha256": "2f228a54a2a69912378be18f98ea866bb4a08d265c875856f99cd81f2f7299ba",
+      "size": 55132736,
+      "package": "pyiceberg-core",
+      "version": "0.6.0"
+    },
+    {
+      "name": "pyiceberg_core-0.6.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "path": "downloads/python/pyiceberg_core-0.6.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/37/cd/94095aa2282ebe716e0a12130760b51076b1c921285574b1f88e5f63e234/pyiceberg_core-0.6.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "sha256": "5cf869d225d57254a54bc3778841cffea4193319bc0a849767a15e05e75c9b36",
+      "size": 30566511,
+      "package": "pyiceberg-core",
+      "version": "0.6.0"
+    },
+    {
+      "name": "pyparsing-3.3.3-py3-none-any.whl",
+      "path": "downloads/python/pyparsing-3.3.3-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/38/bb/d215ee7c73b61497b28a5503f9f53523f294fcc936762b7caf90e0c1c2b5/pyparsing-3.3.3-py3-none-any.whl",
+      "sha256": "ece8c00a69cf01b45d0b1dedabb469c90d8caf996d4fda40f147627a122849a4",
+      "size": 126420,
+      "package": "pyparsing",
+      "version": "3.3.3"
+    },
+    {
+      "name": "pyroaring-1.2.0-cp312-cp312-macosx_11_0_arm64.whl",
+      "path": "downloads/python/pyroaring-1.2.0-cp312-cp312-macosx_11_0_arm64.whl",
+      "url": "https://files.pythonhosted.org/packages/9a/11/9f7be620f14440aa3511c1db04cd8d9b7e029089d701c45732ac6279169a/pyroaring-1.2.0-cp312-cp312-macosx_11_0_arm64.whl",
+      "sha256": "6347e92860c6f0c4519571994a85adc22ea17d077c5fc08ac8c0a0571d58faa1",
+      "size": 368540,
+      "package": "pyroaring",
+      "version": "1.2.0"
+    },
+    {
+      "name": "pyroaring-1.2.0-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl",
+      "path": "downloads/python/pyroaring-1.2.0-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/4d/9e/77c726268fa8e4db34643c5aff82953fc662e3e766f4bf5f7c322010f6e3/pyroaring-1.2.0-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl",
+      "sha256": "07f25b7da57bbb0d5795fe83a1c12b146a43a5eb6a904c40e010b5e5c7254977",
+      "size": 2424792,
+      "package": "pyroaring",
+      "version": "1.2.0"
+    },
+    {
+      "name": "python_dateutil-2.9.0.post0-py2.py3-none-any.whl",
+      "path": "downloads/python/python_dateutil-2.9.0.post0-py2.py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/ec/57/56b9bcc3c9c6a792fcbaf139543cee77261f3651ca9da0c93f5c1221264b/python_dateutil-2.9.0.post0-py2.py3-none-any.whl",
+      "sha256": "a8b2bc7bffae282281c8140a97d3aa9c14da0b136dfe83f850eea9a5f7470427",
+      "size": 229892,
+      "package": "python-dateutil",
+      "version": "2.9.0.post0"
+    },
+    {
+      "name": "python_dotenv-1.2.4-py3-none-any.whl",
+      "path": "downloads/python/python_dotenv-1.2.4-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/60/d1/38f3a3405989a89ac18390803e70c6ad7c7760da4f9b83cbeca0c44a0c72/python_dotenv-1.2.4-py3-none-any.whl",
+      "sha256": "42269a8a5b3fd54ffa6f3d84b18abed50064717576b4ecf03dc4a55d8aa04fdc",
+      "size": 23266,
+      "package": "python-dotenv",
+      "version": "1.2.4"
+    },
+    {
+      "name": "pyyaml-6.0.3-cp312-cp312-macosx_11_0_arm64.whl",
+      "path": "downloads/python/pyyaml-6.0.3-cp312-cp312-macosx_11_0_arm64.whl",
+      "url": "https://files.pythonhosted.org/packages/89/a0/6cf41a19a1f2f3feab0e9c0b74134aa2ce6849093d5517a0c550fe37a648/pyyaml-6.0.3-cp312-cp312-macosx_11_0_arm64.whl",
+      "sha256": "fc09d0aa354569bc501d4e787133afc08552722d3ab34836a80547331bb5d4a0",
+      "size": 173973,
+      "package": "pyyaml",
+      "version": "6.0.3"
+    },
+    {
+      "name": "pyyaml-6.0.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "path": "downloads/python/pyyaml-6.0.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/8b/9d/b3589d3877982d4f2329302ef98a8026e7f4443c765c46cfecc8858c6b4b/pyyaml-6.0.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "sha256": "ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc",
+      "size": 807870,
+      "package": "pyyaml",
+      "version": "6.0.3"
+    },
+    {
+      "name": "quinn-0.11.11.crate",
+      "path": "downloads/crates/quinn-0.11.11.crate",
+      "url": "https://static.crates.io/crates/quinn/quinn-0.11.11.crate",
+      "sha256": "0c1a41e437b6bbd489372cd4971de128e85c855f56c57f283d20ff016cf7c0a8",
+      "size": 85390
+    },
+    {
+      "name": "quinn-proto-0.11.15.crate",
+      "path": "downloads/crates/quinn-proto-0.11.15.crate",
+      "url": "https://static.crates.io/crates/quinn-proto/quinn-proto-0.11.15.crate",
+      "sha256": "4fcb935c5bec503c2f0e306bdd3e58bb9029dcb14fa8d9ac76e3a5256ac0763e",
+      "size": 245016
+    },
+    {
+      "name": "quinn-udp-0.5.14.crate",
+      "path": "downloads/crates/quinn-udp-0.5.14.crate",
+      "url": "https://static.crates.io/crates/quinn-udp/quinn-udp-0.5.14.crate",
+      "sha256": "addec6a0dcad8a8d96a771f815f0eaf55f9d1805756410b39f5fa81332574cbd",
+      "size": 33436
+    },
+    {
+      "name": "quote-1.0.45.crate",
+      "path": "downloads/crates/quote-1.0.45.crate",
+      "url": "https://static.crates.io/crates/quote/quote-1.0.45.crate",
+      "sha256": "41f2619966050689382d2b44f664f4bc593e129785a36d6ee376ddf37259b924",
+      "size": 31564
+    },
+    {
+      "name": "r-efi-5.3.0.crate",
+      "path": "downloads/crates/r-efi-5.3.0.crate",
+      "url": "https://static.crates.io/crates/r-efi/r-efi-5.3.0.crate",
+      "sha256": "69cdb34c158ceb288df11e18b4bd39de994f6657d83847bdffdbd7f346754b0f",
+      "size": 64532
+    },
+    {
+      "name": "r-efi-6.0.0.crate",
+      "path": "downloads/crates/r-efi-6.0.0.crate",
+      "url": "https://static.crates.io/crates/r-efi/r-efi-6.0.0.crate",
+      "sha256": "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf",
+      "size": 65303
+    },
+    {
+      "name": "rand-0.10.1.crate",
+      "path": "downloads/crates/rand-0.10.1.crate",
+      "url": "https://static.crates.io/crates/rand/rand-0.10.1.crate",
+      "sha256": "d2e8e8bcc7961af1fdac401278c6a831614941f6164ee3bf4ce61b7edb162207",
+      "size": 105801
+    },
+    {
+      "name": "rand-0.9.4.crate",
+      "path": "downloads/crates/rand-0.9.4.crate",
+      "url": "https://static.crates.io/crates/rand/rand-0.9.4.crate",
+      "sha256": "44c5af06bb1b7d3216d91932aed5265164bf384dc89cd6ba05cf59a35f5f76ea",
+      "size": 99786
+    },
+    {
+      "name": "rand_chacha-0.9.0.crate",
+      "path": "downloads/crates/rand_chacha-0.9.0.crate",
+      "url": "https://static.crates.io/crates/rand_chacha/rand_chacha-0.9.0.crate",
+      "sha256": "d3022b5f1df60f26e1ffddd6c66e8aa15de382ae63b3a0c1bfc0e4d3e3f325cb",
+      "size": 18258
+    },
+    {
+      "name": "rand_core-0.10.1.crate",
+      "path": "downloads/crates/rand_core-0.10.1.crate",
+      "url": "https://static.crates.io/crates/rand_core/rand_core-0.10.1.crate",
+      "sha256": "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69",
+      "size": 22833
+    },
+    {
+      "name": "rand_core-0.9.5.crate",
+      "path": "downloads/crates/rand_core-0.9.5.crate",
+      "url": "https://static.crates.io/crates/rand_core/rand_core-0.9.5.crate",
+      "sha256": "76afc826de14238e6e8c374ddcc1fa19e374fd8dd986b0d2af0d02377261d83c",
+      "size": 24129
+    },
+    {
+      "name": "re2-source.tar.gz",
+      "path": "downloads/grpc/re2-source.tar.gz",
+      "url": "https://codeload.github.com/google/re2/tar.gz/0c5616df9c0aaa44c9440d87422012423d91c7d1",
+      "sha256": "05a1960729d1053f170ba1ac52bd442cd47cdfbb95348f935fa1921439a9b80c",
+      "size": 381181
+    },
+    {
+      "name": "referencing-0.37.0-py3-none-any.whl",
+      "path": "downloads/python/referencing-0.37.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/2c/58/ca301544e1fa93ed4f80d724bf5b194f6e4b945841c5bfd555878eea9fcb/referencing-0.37.0-py3-none-any.whl",
+      "sha256": "381329a9f99628c9069361716891d34ad94af76e461dcb0335825aecc7692231",
+      "size": 26766,
+      "package": "referencing",
+      "version": "0.37.0"
+    },
+    {
+      "name": "regex-1.12.4.crate",
+      "path": "downloads/crates/regex-1.12.4.crate",
+      "url": "https://static.crates.io/crates/regex/regex-1.12.4.crate",
+      "sha256": "f1292b7759ae1cb9ec195452d1390a074f0cd8541ab7a5a8c31cd6db45d4a6ba",
+      "size": 153468
+    },
+    {
+      "name": "regex-2026.11.19-cp312-cp312-macosx_11_0_arm64.whl",
+      "path": "downloads/python/regex-2026.11.19-cp312-cp312-macosx_11_0_arm64.whl",
+      "url": "https://files.pythonhosted.org/packages/51/d2/45aedbbf94e0cee3d64ff2a170dc89cfe52edaecab4f88645c996bfff589/regex-2026.11.19-cp312-cp312-macosx_11_0_arm64.whl",
+      "sha256": "7ecca76778a2889d59a978ddb78864ea55b70238ed60245bccada4f01578cbbd",
+      "size": 295031,
+      "package": "regex",
+      "version": "2026.11.19"
+    },
+    {
+      "name": "regex-2026.11.19-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "path": "downloads/python/regex-2026.11.19-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/5b/58/5557577840d70b06274882c880085eb83209e2009d89f8fe5c35b3c57acd/regex-2026.11.19-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "sha256": "8a966a5afe94ed9fb06deeecd9e3e51c3a5ab7d920e13f8128338e3fcdfed2b0",
+      "size": 809234,
+      "package": "regex",
+      "version": "2026.11.19"
+    },
+    {
+      "name": "regex-automata-0.4.14.crate",
+      "path": "downloads/crates/regex-automata-0.4.14.crate",
+      "url": "https://static.crates.io/crates/regex-automata/regex-automata-0.4.14.crate",
+      "sha256": "6e1dd4122fc1595e8162618945476892eefca7b88c52820e74af6262213cae8f",
+      "size": 618012
+    },
+    {
+      "name": "regex-syntax-0.8.11.crate",
+      "path": "downloads/crates/regex-syntax-0.8.11.crate",
+      "url": "https://static.crates.io/crates/regex-syntax/regex-syntax-0.8.11.crate",
+      "sha256": "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4",
+      "size": 359055
+    },
+    {
+      "name": "requests-2.34.2-py3-none-any.whl",
+      "path": "downloads/python/requests-2.34.2-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/a0/f4/c67b0b3f1b9245e8d266f0f112c500d50e5b4e83cb6f3b71b6528104182a/requests-2.34.2-py3-none-any.whl",
+      "sha256": "2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0",
+      "size": 73075,
+      "package": "requests",
+      "version": "2.34.2"
+    },
+    {
+      "name": "reqwest-0.13.4.crate",
+      "path": "downloads/crates/reqwest-0.13.4.crate",
+      "url": "https://static.crates.io/crates/reqwest/reqwest-0.13.4.crate",
+      "sha256": "219c5811de6525e5416c7d5d53bb656d3afdbc6c5af816e0802bcfa42dbdc1c3",
+      "size": 162754
+    },
+    {
+      "name": "responses-0.26.3-py3-none-any.whl",
+      "path": "downloads/python/responses-0.26.3-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/6d/86/ca7958de70cb0752350575e98229368a3a2f746a2942034b3364e17312bb/responses-0.26.3-py3-none-any.whl",
+      "sha256": "74474f799334ac4f37d93b6437ecc3bb1bb5c77a8d31780a338643be2dce0af8",
+      "size": 36289,
+      "package": "responses",
+      "version": "0.26.3"
+    },
+    {
+      "name": "rfc3339_validator-0.1.4-py2.py3-none-any.whl",
+      "path": "downloads/python/rfc3339_validator-0.1.4-py2.py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/7b/44/4e421b96b67b2daff264473f7465db72fbdf36a07e05494f50300cc7b0c6/rfc3339_validator-0.1.4-py2.py3-none-any.whl",
+      "sha256": "24f6ec1eda14ef823da9e36ec7113124b39c04d50a4d3d3a3c2859577e7791fa",
+      "size": 3490,
+      "package": "rfc3339-validator",
+      "version": "0.1.4"
+    },
+    {
+      "name": "rich-14.3.4-py3-none-any.whl",
+      "path": "downloads/python/rich-14.3.4-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/b3/76/6d163cfac87b632216f71879e6b2cf17163f773ff59c00b5ff4900a80fa3/rich-14.3.4-py3-none-any.whl",
+      "sha256": "07e7adb4690f68864777b1450859253bed81a99a31ac321ac1817b2313558952",
+      "size": 310480,
+      "package": "rich",
+      "version": "14.3.4"
+    },
+    {
+      "name": "ring-0.17.14.crate",
+      "path": "downloads/crates/ring-0.17.14.crate",
+      "url": "https://static.crates.io/crates/ring/ring-0.17.14.crate",
+      "sha256": "a4689e6c2294d81e88dc6261c768b63bc4fcdb852be6d1352498b114f61383b7",
+      "size": 1502610
+    },
+    {
+      "name": "roxmltree-0.21.1.crate",
+      "path": "downloads/crates/roxmltree-0.21.1.crate",
+      "url": "https://static.crates.io/crates/roxmltree/roxmltree-0.21.1.crate",
+      "sha256": "f1964b10c76125c36f8afe190065a4bf9a87bf324842c05701330bba9f1cacbb",
+      "size": 56837
+    },
+    {
+      "name": "rpds_py-2026.9.1-cp312-cp312-macosx_11_0_arm64.whl",
+      "path": "downloads/python/rpds_py-2026.9.1-cp312-cp312-macosx_11_0_arm64.whl",
+      "url": "https://files.pythonhosted.org/packages/90/81/ac6a0d064982251856ce009c9e1dd51a34110b3c055aa7d1aad18b4899a3/rpds_py-2026.9.1-cp312-cp312-macosx_11_0_arm64.whl",
+      "sha256": "e21c1429e205828ea886a2293a4a2c8e01f4c25d9893ca330e97a6cf73f52e7b",
+      "size": 341380,
+      "package": "rpds-py",
+      "version": "2026.9.1"
+    },
+    {
+      "name": "rpds_py-2026.9.1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "path": "downloads/python/rpds_py-2026.9.1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/1d/6d/b26eb1e75395925b3a142ed351cbed2ec8212f5c9d937aee3df32c701baa/rpds_py-2026.9.1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "sha256": "addeda51556dac7c1a2f14cda62db8b621cd12afba3091d03a96c72932387eab",
+      "size": 371261,
+      "package": "rpds-py",
+      "version": "2026.9.1"
+    },
+    {
+      "name": "rust-std-1.88.0-aarch64-apple-darwin.tar.xz",
+      "path": "downloads/rust/rust-std-1.88.0-aarch64-apple-darwin.tar.xz",
+      "url": "https://static.rust-lang.org/dist/rust-std-1.88.0-aarch64-apple-darwin.tar.xz",
+      "sha256": "532be07511af557cb67f33bfc77044a787363ab281b963752542bc837ce90e96",
+      "size": 26240408
+    },
+    {
+      "name": "rust-std-1.88.0-x86_64-unknown-linux-gnu.tar.xz",
+      "path": "downloads/rust/rust-std-1.88.0-x86_64-unknown-linux-gnu.tar.xz",
+      "url": "https://static.rust-lang.org/dist/rust-std-1.88.0-x86_64-unknown-linux-gnu.tar.xz",
+      "sha256": "36d7eacf46bd5199cb433e49a9ed9c9b380d82f8a0ebc05e89b43b51c070c955",
+      "size": 30914344
+    },
+    {
+      "name": "rustc-1.88.0-aarch64-apple-darwin.tar.xz",
+      "path": "downloads/rust/rustc-1.88.0-aarch64-apple-darwin.tar.xz",
+      "url": "https://static.rust-lang.org/dist/rustc-1.88.0-aarch64-apple-darwin.tar.xz",
+      "sha256": "249f4cacd3fac1f718af19373c73e9d3b9a595965972d8b1f3947c578110f520",
+      "size": 63368208
+    },
+    {
+      "name": "rustc-1.88.0-x86_64-unknown-linux-gnu.tar.xz",
+      "path": "downloads/rust/rustc-1.88.0-x86_64-unknown-linux-gnu.tar.xz",
+      "url": "https://static.rust-lang.org/dist/rustc-1.88.0-x86_64-unknown-linux-gnu.tar.xz",
+      "sha256": "b049fd57fce274d10013e2cf0e05f215f68f6580865abc52178f66ae9bf43fd8",
+      "size": 80014172
+    },
+    {
+      "name": "rustc-hash-2.1.2.crate",
+      "path": "downloads/crates/rustc-hash-2.1.2.crate",
+      "url": "https://static.crates.io/crates/rustc-hash/rustc-hash-2.1.2.crate",
+      "sha256": "94300abf3f1ae2e2b8ffb7b58043de3d399c73fa6f4b73826402a5c457614dbe",
+      "size": 14754
+    },
+    {
+      "name": "rustc_version-0.4.1.crate",
+      "path": "downloads/crates/rustc_version-0.4.1.crate",
+      "url": "https://static.crates.io/crates/rustc_version/rustc_version-0.4.1.crate",
+      "sha256": "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92",
+      "size": 12245
+    },
+    {
+      "name": "rustix-1.1.4.crate",
+      "path": "downloads/crates/rustix-1.1.4.crate",
+      "url": "https://static.crates.io/crates/rustix/rustix-1.1.4.crate",
+      "sha256": "b6fe4565b9518b83ef4f91bb47ce29620ca828bd32cb7e408f0062e9930ba190",
+      "size": 425241
+    },
+    {
+      "name": "rustls-0.23.41.crate",
+      "path": "downloads/crates/rustls-0.23.41.crate",
+      "url": "https://static.crates.io/crates/rustls/rustls-0.23.41.crate",
+      "sha256": "6b92b125634d9b795e7beca796cc790df15a7fb38323bf3196fda83292d06b1f",
+      "size": 374360
+    },
+    {
+      "name": "rustls-native-certs-0.8.4.crate",
+      "path": "downloads/crates/rustls-native-certs-0.8.4.crate",
+      "url": "https://static.crates.io/crates/rustls-native-certs/rustls-native-certs-0.8.4.crate",
+      "sha256": "dab5152771c58876a2146916e53e35057e1a4dfa2b9df0f0305b07f611fdea4d",
+      "size": 22129
+    },
+    {
+      "name": "rustls-pki-types-1.14.1.crate",
+      "path": "downloads/crates/rustls-pki-types-1.14.1.crate",
+      "url": "https://static.crates.io/crates/rustls-pki-types/rustls-pki-types-1.14.1.crate",
+      "sha256": "30a7197ae7eb376e574fe940d068c30fe0462554a3ddbe4eca7838e049c937a9",
+      "size": 35567
+    },
+    {
+      "name": "rustls-platform-verifier-0.7.0.crate",
+      "path": "downloads/crates/rustls-platform-verifier-0.7.0.crate",
+      "url": "https://static.crates.io/crates/rustls-platform-verifier/rustls-platform-verifier-0.7.0.crate",
+      "sha256": "26d1e2536ce4f35f4846aa13bff16bd0ff40157cdb14cc056c7b14ba41233ba0",
+      "size": 58733
+    },
+    {
+      "name": "rustls-platform-verifier-android-0.1.1.crate",
+      "path": "downloads/crates/rustls-platform-verifier-android-0.1.1.crate",
+      "url": "https://static.crates.io/crates/rustls-platform-verifier-android/rustls-platform-verifier-android-0.1.1.crate",
+      "sha256": "f87165f0995f63a9fbeea62b64d10b4d9d8e78ec6d7d51fb2125fda7bb36788f",
+      "size": 13919
+    },
+    {
+      "name": "rustls-webpki-0.103.13.crate",
+      "path": "downloads/crates/rustls-webpki-0.103.13.crate",
+      "url": "https://static.crates.io/crates/rustls-webpki/rustls-webpki-0.103.13.crate",
+      "sha256": "61c429a8649f110dddef65e2a5ad240f747e85f7758a6bccc7e5777bd33f756e",
+      "size": 87513
+    },
+    {
+      "name": "rustversion-1.0.22.crate",
+      "path": "downloads/crates/rustversion-1.0.22.crate",
+      "url": "https://static.crates.io/crates/rustversion/rustversion-1.0.22.crate",
+      "sha256": "b39cdef0fa800fc44525c84ccb54a029961a8215f9619753635a9c0d2538d46d",
+      "size": 21096
+    },
+    {
+      "name": "s3transfer-0.19.3-py3-none-any.whl",
+      "path": "downloads/python/s3transfer-0.19.3-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/e2/a4/88f9e10498759121060b8050a1554753dfc04df39bbbcc7aad9ecc8d9440/s3transfer-0.19.3-py3-none-any.whl",
+      "sha256": "24eb7535804306355e31c952a90022bf5b2f9d760f9a11062c7493a217c08553",
+      "size": 90252,
+      "package": "s3transfer",
+      "version": "0.19.3"
+    },
+    {
+      "name": "same-file-1.0.6.crate",
+      "path": "downloads/crates/same-file-1.0.6.crate",
+      "url": "https://static.crates.io/crates/same-file/same-file-1.0.6.crate",
+      "sha256": "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502",
+      "size": 10183
+    },
+    {
+      "name": "schannel-0.1.29.crate",
+      "path": "downloads/crates/schannel-0.1.29.crate",
+      "url": "https://static.crates.io/crates/schannel/schannel-0.1.29.crate",
+      "sha256": "91c1b7e4904c873ef0710c1f407dde2e6287de2bebc1bbbf7d430bb7cbffd939",
+      "size": 34352
+    },
+    {
+      "name": "security-framework-3.7.0.crate",
+      "path": "downloads/crates/security-framework-3.7.0.crate",
+      "url": "https://static.crates.io/crates/security-framework/security-framework-3.7.0.crate",
+      "sha256": "b7f4bc775c73d9a02cde8bf7b2ec4c9d12743edf609006c7facc23998404cd1d",
+      "size": 89115
+    },
+    {
+      "name": "security-framework-sys-2.17.0.crate",
+      "path": "downloads/crates/security-framework-sys-2.17.0.crate",
+      "url": "https://static.crates.io/crates/security-framework-sys/security-framework-sys-2.17.0.crate",
+      "sha256": "6ce2691df843ecc5d231c0b14ece2acc3efb62c0a398c7e1d875f3983ce020e3",
+      "size": 21078
+    },
+    {
+      "name": "semver-1.0.28.crate",
+      "path": "downloads/crates/semver-1.0.28.crate",
+      "url": "https://static.crates.io/crates/semver/semver-1.0.28.crate",
+      "sha256": "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd",
+      "size": 33064
+    },
+    {
+      "name": "serde-1.0.228.crate",
+      "path": "downloads/crates/serde-1.0.228.crate",
+      "url": "https://static.crates.io/crates/serde/serde-1.0.228.crate",
+      "sha256": "9a8e94ea7f378bd32cbbd37198a4a91436180c5bb472411e48b5ec2e2124ae9e",
+      "size": 83652
+    },
+    {
+      "name": "serde_core-1.0.228.crate",
+      "path": "downloads/crates/serde_core-1.0.228.crate",
+      "url": "https://static.crates.io/crates/serde_core/serde_core-1.0.228.crate",
+      "sha256": "41d385c7d4ca58e59fc732af25c3983b67ac852c1a25000afe1175de458b67ad",
+      "size": 63111
+    },
+    {
+      "name": "serde_derive-1.0.228.crate",
+      "path": "downloads/crates/serde_derive-1.0.228.crate",
+      "url": "https://static.crates.io/crates/serde_derive/serde_derive-1.0.228.crate",
+      "sha256": "d540f220d3187173da220f885ab66608367b6574e925011a9353e4badda91d79",
+      "size": 59605
+    },
+    {
+      "name": "serde_json-1.0.150.crate",
+      "path": "downloads/crates/serde_json-1.0.150.crate",
+      "url": "https://static.crates.io/crates/serde_json/serde_json-1.0.150.crate",
+      "sha256": "e8014e44b4736ed0538adeecded0fce2a272f22dc9578a7eb6b2d9993c74cfb9",
+      "size": 155574
+    },
+    {
+      "name": "serde_spanned-1.1.1.crate",
+      "path": "downloads/crates/serde_spanned-1.1.1.crate",
+      "url": "https://static.crates.io/crates/serde_spanned/serde_spanned-1.1.1.crate",
+      "sha256": "6662b5879511e06e8999a8a235d848113e942c9124f211511b16466ee2995f26",
+      "size": 11025
+    },
+    {
+      "name": "shlex-2.0.1.crate",
+      "path": "downloads/crates/shlex-2.0.1.crate",
+      "url": "https://static.crates.io/crates/shlex/shlex-2.0.1.crate",
+      "sha256": "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba",
+      "size": 19332
+    },
+    {
+      "name": "simd_cesu8-1.1.1.crate",
+      "path": "downloads/crates/simd_cesu8-1.1.1.crate",
+      "url": "https://static.crates.io/crates/simd_cesu8/simd_cesu8-1.1.1.crate",
+      "sha256": "94f90157bb87cddf702797c5dadfa0be7d266cdf49e22da2fcaa32eff75b2c33",
+      "size": 319542
+    },
+    {
+      "name": "simdutf8-0.1.5.crate",
+      "path": "downloads/crates/simdutf8-0.1.5.crate",
+      "url": "https://static.crates.io/crates/simdutf8/simdutf8-0.1.5.crate",
+      "sha256": "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e",
+      "size": 28488
+    },
+    {
+      "name": "six-1.17.0-py2.py3-none-any.whl",
+      "path": "downloads/python/six-1.17.0-py2.py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/b7/ce/149a00dd41f10bc29e5921b496af8b574d8413afcd5e30dfa0ed46c2cc5e/six-1.17.0-py2.py3-none-any.whl",
+      "sha256": "4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274",
+      "size": 11050,
+      "package": "six",
+      "version": "1.17.0"
+    },
+    {
+      "name": "slab-0.4.12.crate",
+      "path": "downloads/crates/slab-0.4.12.crate",
+      "url": "https://static.crates.io/crates/slab/slab-0.4.12.crate",
+      "sha256": "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5",
+      "size": 19080
+    },
+    {
+      "name": "smallvec-1.15.2.crate",
+      "path": "downloads/crates/smallvec-1.15.2.crate",
+      "url": "https://static.crates.io/crates/smallvec/smallvec-1.15.2.crate",
+      "sha256": "8ed6a63f02c8539c91a8685a86f4099661ba3da017932f6ebbea6de3f0fa7c90",
+      "size": 34899
+    },
+    {
+      "name": "socket2-0.6.4.crate",
+      "path": "downloads/crates/socket2-0.6.4.crate",
+      "url": "https://static.crates.io/crates/socket2/socket2-0.6.4.crate",
+      "sha256": "52d1cfed4120b4d927bf7c0f86d2087a4a7d6027c906d9f9d525a80573b9be51",
+      "size": 59888
+    },
+    {
+      "name": "sortedcontainers-2.4.0-py2.py3-none-any.whl",
+      "path": "downloads/python/sortedcontainers-2.4.0-py2.py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/32/46/9cb0e58b2deb7f82b84065f37f3bffeb12413f947f9388e4cac22c4621ce/sortedcontainers-2.4.0-py2.py3-none-any.whl",
+      "sha256": "a163dcaede0f1c021485e957a39245190e74249897e2ae4b2aa38595db237ee0",
+      "size": 29575,
+      "package": "sortedcontainers",
+      "version": "2.4.0"
+    },
+    {
+      "name": "sqlalchemy-2.1.9-cp312-cp312-macosx_11_0_arm64.whl",
+      "path": "downloads/python/sqlalchemy-2.1.9-cp312-cp312-macosx_11_0_arm64.whl",
+      "url": "https://files.pythonhosted.org/packages/09/9f/b737dd4d32244ceb00d9e37faba481a6c3901a74e62db9d50c146cf809a0/sqlalchemy-2.1.9-cp312-cp312-macosx_11_0_arm64.whl",
+      "sha256": "b142698c27f862694f0d37c17d7e90064f3bbc7606185ce30e58bf347c356fb8",
+      "size": 2484722,
+      "package": "sqlalchemy",
+      "version": "2.1.9"
+    },
+    {
+      "name": "sqlalchemy-2.1.9-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "path": "downloads/python/sqlalchemy-2.1.9-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/6d/87/83ee27f8d47ad9b4aacc2cde7bdcd80115f6aba5d1b3c51b7bce9ff099c3/sqlalchemy-2.1.9-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "sha256": "fcff5267a11d865efaff9ffc37ba3c8eab775bb4f4880a957c13dd7e63df5469",
+      "size": 4747542,
+      "package": "sqlalchemy",
+      "version": "2.1.9"
+    },
+    {
+      "name": "stable_deref_trait-1.2.1.crate",
+      "path": "downloads/crates/stable_deref_trait-1.2.1.crate",
+      "url": "https://static.crates.io/crates/stable_deref_trait/stable_deref_trait-1.2.1.crate",
+      "sha256": "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596",
+      "size": 8186
+    },
+    {
+      "name": "strictyaml-1.7.3-py3-none-any.whl",
+      "path": "downloads/python/strictyaml-1.7.3-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/96/7c/a81ef5ef10978dd073a854e0fa93b5d8021d0594b639cc8f6453c3c78a1d/strictyaml-1.7.3-py3-none-any.whl",
+      "sha256": "fb5c8a4edb43bebb765959e420f9b3978d7f1af88c80606c03fb420888f5d1c7",
+      "size": 123917,
+      "package": "strictyaml",
+      "version": "1.7.3"
+    },
+    {
+      "name": "strsim-0.11.1.crate",
+      "path": "downloads/crates/strsim-0.11.1.crate",
+      "url": "https://static.crates.io/crates/strsim/strsim-0.11.1.crate",
+      "sha256": "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f",
+      "size": 14266
+    },
+    {
+      "name": "subtle-2.6.1.crate",
+      "path": "downloads/crates/subtle-2.6.1.crate",
+      "url": "https://static.crates.io/crates/subtle/subtle-2.6.1.crate",
+      "sha256": "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292",
+      "size": 14562
+    },
+    {
+      "name": "sympy-1.14.0-py3-none-any.whl",
+      "path": "downloads/python/sympy-1.14.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/a2/09/77d55d46fd61b4a135c444fc97158ef34a095e5681d0a6c10b75bf356191/sympy-1.14.0-py3-none-any.whl",
+      "sha256": "e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5",
+      "size": 6299353,
+      "package": "sympy",
+      "version": "1.14.0"
+    },
+    {
+      "name": "syn-2.0.118.crate",
+      "path": "downloads/crates/syn-2.0.118.crate",
+      "url": "https://static.crates.io/crates/syn/syn-2.0.118.crate",
+      "sha256": "1b9ae57f904213ebb649ce6895b8a66c66f0203b9319718f69a5612a065b1422",
+      "size": 305533
+    },
+    {
+      "name": "sync_wrapper-1.0.2.crate",
+      "path": "downloads/crates/sync_wrapper-1.0.2.crate",
+      "url": "https://static.crates.io/crates/sync_wrapper/sync_wrapper-1.0.2.crate",
+      "sha256": "0bf256ce5efdfa370213c1dabab5935a12e49f2c58d15e9eac2870d3b4f27263",
+      "size": 6958
+    },
+    {
+      "name": "synstructure-0.13.2.crate",
+      "path": "downloads/crates/synstructure-0.13.2.crate",
+      "url": "https://static.crates.io/crates/synstructure/synstructure-0.13.2.crate",
+      "sha256": "728a70f3dbaf5bab7f0c4b1ac8d7ae5ea60a4b5549c8a5914361c99147a709d2",
+      "size": 18950
+    },
+    {
+      "name": "tempfile-3.27.0.crate",
+      "path": "downloads/crates/tempfile-3.27.0.crate",
+      "url": "https://static.crates.io/crates/tempfile/tempfile-3.27.0.crate",
+      "sha256": "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd",
+      "size": 44780
+    },
+    {
+      "name": "tenacity-9.2.1-py3-none-any.whl",
+      "path": "downloads/python/tenacity-9.2.1-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/d6/26/1ff2b0721ac66a3ec5b1402b333110b352ab0a8724052ac279a7b82d40c4/tenacity-9.2.1-py3-none-any.whl",
+      "sha256": "9e56f17539296baab7beabb08b92f6ee3d7be92d8be72d763360677c2ad6580e",
+      "size": 32310,
+      "package": "tenacity",
+      "version": "9.2.1"
+    },
+    {
+      "name": "thiserror-2.0.18.crate",
+      "path": "downloads/crates/thiserror-2.0.18.crate",
+      "url": "https://static.crates.io/crates/thiserror/thiserror-2.0.18.crate",
+      "sha256": "4288b5bcbc7920c07a1149a35cf9590a2aa808e0bc1eafaade0b80947865fbc4",
+      "size": 28875
+    },
+    {
+      "name": "thiserror-impl-2.0.18.crate",
+      "path": "downloads/crates/thiserror-impl-2.0.18.crate",
+      "url": "https://static.crates.io/crates/thiserror-impl/thiserror-impl-2.0.18.crate",
+      "sha256": "ebc4ee7f67670e9b64d05fa4253e753e016c6c95ff35b89b7941d6b856dec1d5",
+      "size": 21413
+    },
+    {
+      "name": "tinystr-0.8.3.crate",
+      "path": "downloads/crates/tinystr-0.8.3.crate",
+      "url": "https://static.crates.io/crates/tinystr/tinystr-0.8.3.crate",
+      "sha256": "c8323304221c2a851516f22236c5722a72eaa19749016521d6dff0824447d96d",
+      "size": 24710
+    },
+    {
+      "name": "tinyvec-1.11.0.crate",
+      "path": "downloads/crates/tinyvec-1.11.0.crate",
+      "url": "https://static.crates.io/crates/tinyvec/tinyvec-1.11.0.crate",
+      "sha256": "3e61e67053d25a4e82c844e8424039d9745781b3fc4f32b8d55ed50f5f667ef3",
+      "size": 53096
+    },
+    {
+      "name": "tinyvec_macros-0.1.1.crate",
+      "path": "downloads/crates/tinyvec_macros-0.1.1.crate",
+      "url": "https://static.crates.io/crates/tinyvec_macros/tinyvec_macros-0.1.1.crate",
+      "sha256": "1f3ccbac311fea05f86f61904b462b55fb3df8837a366dfc601a0161d0532f20",
+      "size": 5865
+    },
+    {
+      "name": "tokio-1.52.3.crate",
+      "path": "downloads/crates/tokio-1.52.3.crate",
+      "url": "https://static.crates.io/crates/tokio/tokio-1.52.3.crate",
+      "sha256": "8fc7f01b389ac15039e4dc9531aa973a135d7a4135281b12d7c1bc79fd57fffe",
+      "size": 901393
+    },
+    {
+      "name": "tokio-macros-2.7.0.crate",
+      "path": "downloads/crates/tokio-macros-2.7.0.crate",
+      "url": "https://static.crates.io/crates/tokio-macros/tokio-macros-2.7.0.crate",
+      "sha256": "385a6cb71ab9ab790c5fe8d67f1645e6c450a7ce006a33de03daa956cf70a496",
+      "size": 15859
+    },
+    {
+      "name": "tokio-rustls-0.26.4.crate",
+      "path": "downloads/crates/tokio-rustls-0.26.4.crate",
+      "url": "https://static.crates.io/crates/tokio-rustls/tokio-rustls-0.26.4.crate",
+      "sha256": "1729aa945f29d91ba541258c8df89027d5792d85a8841fb65e8bf0f4ede4ef61",
+      "size": 35430
+    },
+    {
+      "name": "toml-0.9.12+spec-1.1.0.crate",
+      "path": "downloads/crates/toml-0.9.12+spec-1.1.0.crate",
+      "url": "https://static.crates.io/crates/toml/toml-0.9.12+spec-1.1.0.crate",
+      "sha256": "cf92845e79fc2e2def6a5d828f0801e29a2f8acc037becc5ab08595c7d5e9863",
+      "size": 56485
+    },
+    {
+      "name": "toml_datetime-0.7.5+spec-1.1.0.crate",
+      "path": "downloads/crates/toml_datetime-0.7.5+spec-1.1.0.crate",
+      "url": "https://static.crates.io/crates/toml_datetime/toml_datetime-0.7.5+spec-1.1.0.crate",
+      "sha256": "92e1cfed4a3038bc5a127e35a2d360f145e1f4b971b551a2ba5fd7aedf7e1347",
+      "size": 17975
+    },
+    {
+      "name": "toml_parser-1.1.2+spec-1.1.0.crate",
+      "path": "downloads/crates/toml_parser-1.1.2+spec-1.1.0.crate",
+      "url": "https://static.crates.io/crates/toml_parser/toml_parser-1.1.2+spec-1.1.0.crate",
+      "sha256": "a2abe9b86193656635d2411dc43050282ca48aa31c2451210f4202550afb7526",
+      "size": 35485
+    },
+    {
+      "name": "toml_writer-1.1.1+spec-1.1.0.crate",
+      "path": "downloads/crates/toml_writer-1.1.1+spec-1.1.0.crate",
+      "url": "https://static.crates.io/crates/toml_writer/toml_writer-1.1.1+spec-1.1.0.crate",
+      "sha256": "756daf9b1013ebe47a8776667b466417e2d4c5679d441c26230efd9ef78692db",
+      "size": 18841
+    },
+    {
+      "name": "tower-0.5.3.crate",
+      "path": "downloads/crates/tower-0.5.3.crate",
+      "url": "https://static.crates.io/crates/tower/tower-0.5.3.crate",
+      "sha256": "ebe5ef63511595f1344e2d5cfa636d973292adc0eec1f0ad45fae9f0851ab1d4",
+      "size": 110488
+    },
+    {
+      "name": "tower-http-0.6.11.crate",
+      "path": "downloads/crates/tower-http-0.6.11.crate",
+      "url": "https://static.crates.io/crates/tower-http/tower-http-0.6.11.crate",
+      "sha256": "4cfcf7e2740e6fc6d4d688b4ef00650406bb94adf4731e43c096c3a19fe40840",
+      "size": 156773
+    },
+    {
+      "name": "tower-layer-0.3.3.crate",
+      "path": "downloads/crates/tower-layer-0.3.3.crate",
+      "url": "https://static.crates.io/crates/tower-layer/tower-layer-0.3.3.crate",
+      "sha256": "121c2a6cda46980bb0fcd1647ffaf6cd3fc79a013de288782836f6df9c48780e",
+      "size": 6180
+    },
+    {
+      "name": "tower-service-0.3.3.crate",
+      "path": "downloads/crates/tower-service-0.3.3.crate",
+      "url": "https://static.crates.io/crates/tower-service/tower-service-0.3.3.crate",
+      "sha256": "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3",
+      "size": 6950
+    },
+    {
+      "name": "tracing-0.1.44.crate",
+      "path": "downloads/crates/tracing-0.1.44.crate",
+      "url": "https://static.crates.io/crates/tracing/tracing-0.1.44.crate",
+      "sha256": "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100",
+      "size": 463135
+    },
+    {
+      "name": "tracing-core-0.1.36.crate",
+      "path": "downloads/crates/tracing-core-0.1.36.crate",
+      "url": "https://static.crates.io/crates/tracing-core/tracing-core-0.1.36.crate",
+      "sha256": "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a",
+      "size": 63967
+    },
+    {
+      "name": "try-lock-0.2.5.crate",
+      "path": "downloads/crates/try-lock-0.2.5.crate",
+      "url": "https://static.crates.io/crates/try-lock/try-lock-0.2.5.crate",
+      "sha256": "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b",
+      "size": 4314
+    },
+    {
+      "name": "typenum-1.20.1.crate",
+      "path": "downloads/crates/typenum-1.20.1.crate",
+      "url": "https://static.crates.io/crates/typenum/typenum-1.20.1.crate",
+      "sha256": "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20",
+      "size": 105479
+    },
+    {
+      "name": "typing_extensions-4.16.0-py3-none-any.whl",
+      "path": "downloads/python/typing_extensions-4.16.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl",
+      "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
+      "size": 45571,
+      "package": "typing-extensions",
+      "version": "4.16.0"
+    },
+    {
+      "name": "typing_inspection-0.4.5-py3-none-any.whl",
+      "path": "downloads/python/typing_inspection-0.4.5-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/de/0c/ea2544850a7c135e15033a5c7a8e7211136184b7ae63e2239d557c2b3019/typing_inspection-0.4.5-py3-none-any.whl",
+      "sha256": "bc210535442b39e1bf2805e0c7a17dfd6a4ace760c84c7f7d16245d23a6b1c39",
+      "size": 14874,
+      "package": "typing-inspection",
+      "version": "0.4.5"
+    },
+    {
+      "name": "unicode-ident-1.0.24.crate",
+      "path": "downloads/crates/unicode-ident-1.0.24.crate",
+      "url": "https://static.crates.io/crates/unicode-ident/unicode-ident-1.0.24.crate",
+      "sha256": "e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75",
+      "size": 49298
+    },
+    {
+      "name": "untrusted-0.9.0.crate",
+      "path": "downloads/crates/untrusted-0.9.0.crate",
+      "url": "https://static.crates.io/crates/untrusted/untrusted-0.9.0.crate",
+      "sha256": "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1",
+      "size": 14447
+    },
+    {
+      "name": "url-2.5.8.crate",
+      "path": "downloads/crates/url-2.5.8.crate",
+      "url": "https://static.crates.io/crates/url/url-2.5.8.crate",
+      "sha256": "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed",
+      "size": 86512
+    },
+    {
+      "name": "urllib3-2.8.0-py3-none-any.whl",
+      "path": "downloads/python/urllib3-2.8.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/92/9d/c4e665119135114480843e7ab388fa94d8480650450e6f8e26b70d323a4c/urllib3-2.8.0-py3-none-any.whl",
+      "sha256": "0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3",
+      "size": 135717,
+      "package": "urllib3",
+      "version": "2.8.0"
+    },
+    {
+      "name": "utf8_iter-1.0.4.crate",
+      "path": "downloads/crates/utf8_iter-1.0.4.crate",
+      "url": "https://static.crates.io/crates/utf8_iter/utf8_iter-1.0.4.crate",
+      "sha256": "b6c140620e7ffbb22c2dee59cafe6084a59b5ffc27a8859a5f0d494b5d52b6be",
+      "size": 10437
+    },
+    {
+      "name": "utf8parse-0.2.2.crate",
+      "path": "downloads/crates/utf8parse-0.2.2.crate",
+      "url": "https://static.crates.io/crates/utf8parse/utf8parse-0.2.2.crate",
+      "sha256": "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821",
+      "size": 13499
+    },
+    {
+      "name": "utf8proc-2.10.0.tar.gz",
+      "path": "downloads/metadata/utf8proc-2.10.0.tar.gz",
+      "url": "https://github.com/JuliaStrings/utf8proc/releases/download/v2.10.0/utf8proc-2.10.0.tar.gz",
+      "sha256": "276a37dc4d1dd24d7896826a579f4439d1e5fe33603add786bb083cab802e23e",
+      "size": 195848
+    },
+    {
+      "name": "uuid-1.23.3.crate",
+      "path": "downloads/crates/uuid-1.23.3.crate",
+      "url": "https://static.crates.io/crates/uuid/uuid-1.23.3.crate",
+      "sha256": "144d6b123cef80b301b8f72a9e2ca4370ddec21950d0a103dd22c437006d2db7",
+      "size": 63570
+    },
+    {
+      "name": "v2.0.0-source.tar.gz",
+      "path": "downloads/duckdb/v2.0.0-source.tar.gz",
+      "url": "https://codeload.github.com/duckdb/duckdb/tar.gz/refs/tags/v2.0.0",
+      "sha256": "7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00",
+      "size": 106477075
+    },
+    {
+      "name": "walkdir-2.5.0.crate",
+      "path": "downloads/crates/walkdir-2.5.0.crate",
+      "url": "https://static.crates.io/crates/walkdir/walkdir-2.5.0.crate",
+      "sha256": "29790946404f91d9c5d06f9874efddea1dc06c5efe94541a7d6863108e3a5e4b",
+      "size": 23951
+    },
+    {
+      "name": "want-0.3.1.crate",
+      "path": "downloads/crates/want-0.3.1.crate",
+      "url": "https://static.crates.io/crates/want/want-0.3.1.crate",
+      "sha256": "bfa7760aed19e106de2c7c0b581b509f2f25d3dacaf737cb82ac61bc6d760b0e",
+      "size": 6398
+    },
+    {
+      "name": "wasi-0.11.1+wasi-snapshot-preview1.crate",
+      "path": "downloads/crates/wasi-0.11.1+wasi-snapshot-preview1.crate",
+      "url": "https://static.crates.io/crates/wasi/wasi-0.11.1+wasi-snapshot-preview1.crate",
+      "sha256": "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b",
+      "size": 28477
+    },
+    {
+      "name": "wasi-0.14.7+wasi-0.2.4.crate",
+      "path": "downloads/crates/wasi-0.14.7+wasi-0.2.4.crate",
+      "url": "https://static.crates.io/crates/wasi/wasi-0.14.7+wasi-0.2.4.crate",
+      "sha256": "883478de20367e224c0090af9cf5f9fa85bed63a95c1abf3afc5c083ebc06e8c",
+      "size": 18219
+    },
+    {
+      "name": "wasip2-1.0.4+wasi-0.2.12.crate",
+      "path": "downloads/crates/wasip2-1.0.4+wasi-0.2.12.crate",
+      "url": "https://static.crates.io/crates/wasip2/wasip2-1.0.4+wasi-0.2.12.crate",
+      "sha256": "b67efb37e106e55ce722a510d6b5f9c17f083e5fc79afc2badeb12cc313d9487",
+      "size": 135311
+    },
+    {
+      "name": "wasite-1.0.2.crate",
+      "path": "downloads/crates/wasite-1.0.2.crate",
+      "url": "https://static.crates.io/crates/wasite/wasite-1.0.2.crate",
+      "sha256": "66fe902b4a6b8028a753d5424909b764ccf79b7a209eac9bf97e59cda9f71a42",
+      "size": 3965
+    },
+    {
+      "name": "wasm-bindgen-0.2.125.crate",
+      "path": "downloads/crates/wasm-bindgen-0.2.125.crate",
+      "url": "https://static.crates.io/crates/wasm-bindgen/wasm-bindgen-0.2.125.crate",
+      "sha256": "8ddb3f79143bced6de84270411622a2699cee572fc0875aeaf1e7867cf9fca1a",
+      "size": 67452
+    },
+    {
+      "name": "wasm-bindgen-futures-0.4.75.crate",
+      "path": "downloads/crates/wasm-bindgen-futures-0.4.75.crate",
+      "url": "https://static.crates.io/crates/wasm-bindgen-futures/wasm-bindgen-futures-0.4.75.crate",
+      "sha256": "503b14d284f2c8dac03b819967e155ea753f573586193b2b2c95990cb5d69280",
+      "size": 8257
+    },
+    {
+      "name": "wasm-bindgen-macro-0.2.125.crate",
+      "path": "downloads/crates/wasm-bindgen-macro-0.2.125.crate",
+      "url": "https://static.crates.io/crates/wasm-bindgen-macro/wasm-bindgen-macro-0.2.125.crate",
+      "sha256": "4e21a184b13fb19e157296e2c46056aec9092264fab83e4ba59e68c61b323c3d",
+      "size": 9302
+    },
+    {
+      "name": "wasm-bindgen-macro-support-0.2.125.crate",
+      "path": "downloads/crates/wasm-bindgen-macro-support-0.2.125.crate",
+      "url": "https://static.crates.io/crates/wasm-bindgen-macro-support/wasm-bindgen-macro-support-0.2.125.crate",
+      "sha256": "fecefd9c35bd935a20fc3fc344b5f29138961e4f47fb03297d88f2587afb5ebd",
+      "size": 82680
+    },
+    {
+      "name": "wasm-bindgen-shared-0.2.125.crate",
+      "path": "downloads/crates/wasm-bindgen-shared-0.2.125.crate",
+      "url": "https://static.crates.io/crates/wasm-bindgen-shared/wasm-bindgen-shared-0.2.125.crate",
+      "sha256": "23939e44bb9a5d7576fa2b563dc2e136628f1224e88a8deed09e04858b77871f",
+      "size": 11288
+    },
+    {
+      "name": "web-sys-0.3.102.crate",
+      "path": "downloads/crates/web-sys-0.3.102.crate",
+      "url": "https://static.crates.io/crates/web-sys/web-sys-0.3.102.crate",
+      "sha256": "a6430a72df5eb332242960fe84b3002a241163998241eb596d4f739b9757061d",
+      "size": 675544
+    },
+    {
+      "name": "web-time-1.1.0.crate",
+      "path": "downloads/crates/web-time-1.1.0.crate",
+      "url": "https://static.crates.io/crates/web-time/web-time-1.1.0.crate",
+      "sha256": "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb",
+      "size": 18026
+    },
+    {
+      "name": "webpki-root-certs-1.0.8.crate",
+      "path": "downloads/crates/webpki-root-certs-1.0.8.crate",
+      "url": "https://static.crates.io/crates/webpki-root-certs/webpki-root-certs-1.0.8.crate",
+      "sha256": "0d46a5a140e6f7afeccd8eae97eff335163939eac8b929834875168b29b3d267",
+      "size": 145816
+    },
+    {
+      "name": "werkzeug-3.1.9-py3-none-any.whl",
+      "path": "downloads/python/werkzeug-3.1.9-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/a1/38/df03f564f43cec2684823f3cccae1a652ee7face1cbaa76fb223096e64d7/werkzeug-3.1.9-py3-none-any.whl",
+      "sha256": "6392e50c78460ba618e5b21f08a71f59c99ce99cdc6cf6e3dd7e6ccca8754fab",
+      "size": 228700,
+      "package": "werkzeug",
+      "version": "3.1.9"
+    },
+    {
+      "name": "whoami-2.1.2.crate",
+      "path": "downloads/crates/whoami-2.1.2.crate",
+      "url": "https://static.crates.io/crates/whoami/whoami-2.1.2.crate",
+      "sha256": "998767ef88740d1f5b0682a9c53c24431453923962269c2db68ee43788c5a40d",
+      "size": 28570
+    },
+    {
+      "name": "winapi-util-0.1.11.crate",
+      "path": "downloads/crates/winapi-util-0.1.11.crate",
+      "url": "https://static.crates.io/crates/winapi-util/winapi-util-0.1.11.crate",
+      "sha256": "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22",
+      "size": 13368
+    },
+    {
+      "name": "windows-core-0.62.2.crate",
+      "path": "downloads/crates/windows-core-0.62.2.crate",
+      "url": "https://static.crates.io/crates/windows-core/windows-core-0.62.2.crate",
+      "sha256": "b8e83a14d34d0623b51dce9581199302a221863196a1dde71a7663a4c2be9deb",
+      "size": 36932
+    },
+    {
+      "name": "windows-implement-0.60.2.crate",
+      "path": "downloads/crates/windows-implement-0.60.2.crate",
+      "url": "https://static.crates.io/crates/windows-implement/windows-implement-0.60.2.crate",
+      "sha256": "053e2e040ab57b9dc951b72c264860db7eb3b0200ba345b4e4c3b14f67855ddf",
+      "size": 15325
+    },
+    {
+      "name": "windows-interface-0.59.3.crate",
+      "path": "downloads/crates/windows-interface-0.59.3.crate",
+      "url": "https://static.crates.io/crates/windows-interface/windows-interface-0.59.3.crate",
+      "sha256": "3f316c4a2570ba26bbec722032c4099d8c8bc095efccdc15688708623367e358",
+      "size": 11809
+    },
+    {
+      "name": "windows-link-0.2.1.crate",
+      "path": "downloads/crates/windows-link-0.2.1.crate",
+      "url": "https://static.crates.io/crates/windows-link/windows-link-0.2.1.crate",
+      "sha256": "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5",
+      "size": 6133
+    },
+    {
+      "name": "windows-result-0.4.1.crate",
+      "path": "downloads/crates/windows-result-0.4.1.crate",
+      "url": "https://static.crates.io/crates/windows-result/windows-result-0.4.1.crate",
+      "sha256": "7781fa89eaf60850ac3d2da7af8e5242a5ea78d1a11c49bf2910bb5a73853eb5",
+      "size": 13381
+    },
+    {
+      "name": "windows-strings-0.5.1.crate",
+      "path": "downloads/crates/windows-strings-0.5.1.crate",
+      "url": "https://static.crates.io/crates/windows-strings/windows-strings-0.5.1.crate",
+      "sha256": "7837d08f69c77cf6b07689544538e017c1bfcf57e34b4c0ff58e6c2cd3b37091",
+      "size": 13966
+    },
+    {
+      "name": "windows-sys-0.52.0.crate",
+      "path": "downloads/crates/windows-sys-0.52.0.crate",
+      "url": "https://static.crates.io/crates/windows-sys/windows-sys-0.52.0.crate",
+      "sha256": "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d",
+      "size": 2576877
+    },
+    {
+      "name": "windows-sys-0.60.2.crate",
+      "path": "downloads/crates/windows-sys-0.60.2.crate",
+      "url": "https://static.crates.io/crates/windows-sys/windows-sys-0.60.2.crate",
+      "sha256": "f2f500e4d28234f72040990ec9d39e3a6b950f9f22d3dba18416c35882612bcb",
+      "size": 2518479
+    },
+    {
+      "name": "windows-sys-0.61.2.crate",
+      "path": "downloads/crates/windows-sys-0.61.2.crate",
+      "url": "https://static.crates.io/crates/windows-sys/windows-sys-0.61.2.crate",
+      "sha256": "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc",
+      "size": 2517186
+    },
+    {
+      "name": "windows-targets-0.52.6.crate",
+      "path": "downloads/crates/windows-targets-0.52.6.crate",
+      "url": "https://static.crates.io/crates/windows-targets/windows-targets-0.52.6.crate",
+      "sha256": "9b724f72796e036ab90c1021d4780d4d3d648aca59e491e6b98e725b84e99973",
+      "size": 6403
+    },
+    {
+      "name": "windows-targets-0.53.5.crate",
+      "path": "downloads/crates/windows-targets-0.53.5.crate",
+      "url": "https://static.crates.io/crates/windows-targets/windows-targets-0.53.5.crate",
+      "sha256": "4945f9f551b88e0d65f3db0bc25c33b8acea4d9e41163edf90dcd0b19f9069f3",
+      "size": 7126
+    },
+    {
+      "name": "windows_aarch64_gnullvm-0.52.6.crate",
+      "path": "downloads/crates/windows_aarch64_gnullvm-0.52.6.crate",
+      "url": "https://static.crates.io/crates/windows_aarch64_gnullvm/windows_aarch64_gnullvm-0.52.6.crate",
+      "sha256": "32a4622180e7a0ec044bb555404c800bc9fd9ec262ec147edd5989ccd0c02cd3",
+      "size": 435718
+    },
+    {
+      "name": "windows_aarch64_gnullvm-0.53.1.crate",
+      "path": "downloads/crates/windows_aarch64_gnullvm-0.53.1.crate",
+      "url": "https://static.crates.io/crates/windows_aarch64_gnullvm/windows_aarch64_gnullvm-0.53.1.crate",
+      "sha256": "a9d8416fa8b42f5c947f8482c43e7d89e73a173cead56d044f6a56104a6d1b53",
+      "size": 787748
+    },
+    {
+      "name": "windows_aarch64_msvc-0.52.6.crate",
+      "path": "downloads/crates/windows_aarch64_msvc-0.52.6.crate",
+      "url": "https://static.crates.io/crates/windows_aarch64_msvc/windows_aarch64_msvc-0.52.6.crate",
+      "sha256": "09ec2a7bb152e2252b53fa7803150007879548bc709c039df7627cabbd05d469",
+      "size": 832615
+    },
+    {
+      "name": "windows_aarch64_msvc-0.53.1.crate",
+      "path": "downloads/crates/windows_aarch64_msvc-0.53.1.crate",
+      "url": "https://static.crates.io/crates/windows_aarch64_msvc/windows_aarch64_msvc-0.53.1.crate",
+      "sha256": "b9d782e804c2f632e395708e99a94275910eb9100b2114651e04744e9b125006",
+      "size": 838009
+    },
+    {
+      "name": "windows_i686_gnu-0.52.6.crate",
+      "path": "downloads/crates/windows_i686_gnu-0.52.6.crate",
+      "url": "https://static.crates.io/crates/windows_i686_gnu/windows_i686_gnu-0.52.6.crate",
+      "sha256": "8e9b5ad5ab802e97eb8e295ac6720e509ee4c243f69d781394014ebfe8bbfa0b",
+      "size": 880402
+    },
+    {
+      "name": "windows_i686_gnu-0.53.1.crate",
+      "path": "downloads/crates/windows_i686_gnu-0.53.1.crate",
+      "url": "https://static.crates.io/crates/windows_i686_gnu/windows_i686_gnu-0.53.1.crate",
+      "sha256": "960e6da069d81e09becb0ca57a65220ddff016ff2d6af6a223cf372a506593a3",
+      "size": 939775
+    },
+    {
+      "name": "windows_i686_gnullvm-0.52.6.crate",
+      "path": "downloads/crates/windows_i686_gnullvm-0.52.6.crate",
+      "url": "https://static.crates.io/crates/windows_i686_gnullvm/windows_i686_gnullvm-0.52.6.crate",
+      "sha256": "0eee52d38c090b3caa76c563b86c3a4bd71ef1a819287c19d586d7334ae8ed66",
+      "size": 475940
+    },
+    {
+      "name": "windows_i686_gnullvm-0.53.1.crate",
+      "path": "downloads/crates/windows_i686_gnullvm-0.53.1.crate",
+      "url": "https://static.crates.io/crates/windows_i686_gnullvm/windows_i686_gnullvm-0.53.1.crate",
+      "sha256": "fa7359d10048f68ab8b09fa71c3daccfb0e9b559aed648a8f95469c27057180c",
+      "size": 857396
+    },
+    {
+      "name": "windows_i686_msvc-0.52.6.crate",
+      "path": "downloads/crates/windows_i686_msvc-0.52.6.crate",
+      "url": "https://static.crates.io/crates/windows_i686_msvc/windows_i686_msvc-0.52.6.crate",
+      "sha256": "240948bc05c5e7c6dabba28bf89d89ffce3e303022809e73deaefe4f6ec56c66",
+      "size": 901163
+    },
+    {
+      "name": "windows_i686_msvc-0.53.1.crate",
+      "path": "downloads/crates/windows_i686_msvc-0.53.1.crate",
+      "url": "https://static.crates.io/crates/windows_i686_msvc/windows_i686_msvc-0.53.1.crate",
+      "sha256": "1e7ac75179f18232fe9c285163565a57ef8d3c89254a30685b57d83a38d326c2",
+      "size": 907688
+    },
+    {
+      "name": "windows_x86_64_gnu-0.52.6.crate",
+      "path": "downloads/crates/windows_x86_64_gnu-0.52.6.crate",
+      "url": "https://static.crates.io/crates/windows_x86_64_gnu/windows_x86_64_gnu-0.52.6.crate",
+      "sha256": "147a5c80aabfbf0c7d901cb5895d1de30ef2907eb21fbbab29ca94c5b08b1a78",
+      "size": 836363
+    },
+    {
+      "name": "windows_x86_64_gnu-0.53.1.crate",
+      "path": "downloads/crates/windows_x86_64_gnu-0.53.1.crate",
+      "url": "https://static.crates.io/crates/windows_x86_64_gnu/windows_x86_64_gnu-0.53.1.crate",
+      "sha256": "9c3842cdd74a865a8066ab39c8a7a473c0778a3f29370b5fd6b4b9aa7df4a499",
+      "size": 903712
+    },
+    {
+      "name": "windows_x86_64_gnullvm-0.52.6.crate",
+      "path": "downloads/crates/windows_x86_64_gnullvm-0.52.6.crate",
+      "url": "https://static.crates.io/crates/windows_x86_64_gnullvm/windows_x86_64_gnullvm-0.52.6.crate",
+      "sha256": "24d5b23dc417412679681396f2b49f3de8c1473deb516bd34410872eff51ed0d",
+      "size": 435707
+    },
+    {
+      "name": "windows_x86_64_gnullvm-0.53.1.crate",
+      "path": "downloads/crates/windows_x86_64_gnullvm-0.53.1.crate",
+      "url": "https://static.crates.io/crates/windows_x86_64_gnullvm/windows_x86_64_gnullvm-0.53.1.crate",
+      "sha256": "0ffa179e2d07eee8ad8f57493436566c7cc30ac536a3379fdf008f47f6bb7ae1",
+      "size": 787739
+    },
+    {
+      "name": "windows_x86_64_msvc-0.52.6.crate",
+      "path": "downloads/crates/windows_x86_64_msvc-0.52.6.crate",
+      "url": "https://static.crates.io/crates/windows_x86_64_msvc/windows_x86_64_msvc-0.52.6.crate",
+      "sha256": "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec",
+      "size": 832564
+    },
+    {
+      "name": "windows_x86_64_msvc-0.53.1.crate",
+      "path": "downloads/crates/windows_x86_64_msvc-0.53.1.crate",
+      "url": "https://static.crates.io/crates/windows_x86_64_msvc/windows_x86_64_msvc-0.53.1.crate",
+      "sha256": "d6bbff5f0aada427a1e5a6da5f1f98158182f26556f345ac9e04d36d0ebed650",
+      "size": 837950
+    },
+    {
+      "name": "winnow-0.7.15.crate",
+      "path": "downloads/crates/winnow-0.7.15.crate",
+      "url": "https://static.crates.io/crates/winnow/winnow-0.7.15.crate",
+      "sha256": "df79d97927682d2fd8adb29682d1140b343be4ac0f08fd68b7765d9c059d3945",
+      "size": 187092
+    },
+    {
+      "name": "winnow-1.0.3.crate",
+      "path": "downloads/crates/winnow-1.0.3.crate",
+      "url": "https://static.crates.io/crates/winnow/winnow-1.0.3.crate",
+      "sha256": "0592e1c9d151f854e6fd382574c3a0855250e1d9b2f99d9281c6e6391af352f1",
+      "size": 187990
+    },
+    {
+      "name": "wit-bindgen-0.57.1.crate",
+      "path": "downloads/crates/wit-bindgen-0.57.1.crate",
+      "url": "https://static.crates.io/crates/wit-bindgen/wit-bindgen-0.57.1.crate",
+      "sha256": "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e",
+      "size": 71227
+    },
+    {
+      "name": "wrapt-2.5.2-cp312-cp312-macosx_11_0_arm64.whl",
+      "path": "downloads/python/wrapt-2.5.2-cp312-cp312-macosx_11_0_arm64.whl",
+      "url": "https://files.pythonhosted.org/packages/d5/ca/a61d994df49fa422abd859e525e04b95ef2888e3818a0f451aa7d4d3527f/wrapt-2.5.2-cp312-cp312-macosx_11_0_arm64.whl",
+      "sha256": "e57d79e3338b3cecee1dd80d6ef8f945f8ea7b92f0d8d5591f840ffa0afc14dc",
+      "size": 106264,
+      "package": "wrapt",
+      "version": "2.5.2"
+    },
+    {
+      "name": "wrapt-2.5.2-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+      "path": "downloads/python/wrapt-2.5.2-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/dd/26/a6caa9a84ef5db4a273787949cea7ab51f6001d2548768af4c8e3c49debd/wrapt-2.5.2-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+      "sha256": "092472b7b1494deef40dac5e9f6295013a9d51b112b5fbc4350f64dc2574e46a",
+      "size": 250614,
+      "package": "wrapt",
+      "version": "2.5.2"
+    },
+    {
+      "name": "writeable-0.6.3.crate",
+      "path": "downloads/crates/writeable-0.6.3.crate",
+      "url": "https://static.crates.io/crates/writeable/writeable-0.6.3.crate",
+      "sha256": "1ffae5123b2d3fc086436f8834ae3ab053a283cfac8fe0a0b8eaae044768a4c4",
+      "size": 26685
+    },
+    {
+      "name": "xmltodict-1.0.4-py3-none-any.whl",
+      "path": "downloads/python/xmltodict-1.0.4-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/38/34/98a2f52245f4d47be93b580dae5f9861ef58977d73a79eb47c58f1ad1f3a/xmltodict-1.0.4-py3-none-any.whl",
+      "sha256": "a4a00d300b0e1c59fc2bfccb53d7b2e88c32f200df138a0dd2229f842497026a",
+      "size": 13580,
+      "package": "xmltodict",
+      "version": "1.0.4"
+    },
+    {
+      "name": "yoke-0.8.3.crate",
+      "path": "downloads/crates/yoke-0.8.3.crate",
+      "url": "https://static.crates.io/crates/yoke/yoke-0.8.3.crate",
+      "sha256": "709fe23a0424b6a435d82152b1bd3fdfb0833487d5fa90d05d42762a9891fef5",
+      "size": 33132
+    },
+    {
+      "name": "yoke-derive-0.8.2.crate",
+      "path": "downloads/crates/yoke-derive-0.8.2.crate",
+      "url": "https://static.crates.io/crates/yoke-derive/yoke-derive-0.8.2.crate",
+      "sha256": "de844c262c8848816172cef550288e7dc6c7b7814b4ee56b3e1553f275f1858e",
+      "size": 15077
+    },
+    {
+      "name": "zerocopy-0.8.52.crate",
+      "path": "downloads/crates/zerocopy-0.8.52.crate",
+      "url": "https://static.crates.io/crates/zerocopy/zerocopy-0.8.52.crate",
+      "sha256": "ce1022995ff5ff5d841ad7d994facc23098cd40152f2c1d11cd607c6f530653f",
+      "size": 284102
+    },
+    {
+      "name": "zerocopy-derive-0.8.52.crate",
+      "path": "downloads/crates/zerocopy-derive-0.8.52.crate",
+      "url": "https://static.crates.io/crates/zerocopy-derive/zerocopy-derive-0.8.52.crate",
+      "sha256": "1ae7f38b72ec2a254e2b87ef277cf2cd4fb97cbebf944faa6f33354da0867930",
+      "size": 98218
+    },
+    {
+      "name": "zerofrom-0.1.8.crate",
+      "path": "downloads/crates/zerofrom-0.1.8.crate",
+      "url": "https://static.crates.io/crates/zerofrom/zerofrom-0.1.8.crate",
+      "sha256": "0ec05a11813ea801ff6d75110ad09cd0824ddba17dfe17128ea0d5f68e6c5272",
+      "size": 6156
+    },
+    {
+      "name": "zerofrom-derive-0.1.7.crate",
+      "path": "downloads/crates/zerofrom-derive-0.1.7.crate",
+      "url": "https://static.crates.io/crates/zerofrom-derive/zerofrom-derive-0.1.7.crate",
+      "sha256": "11532158c46691caf0f2593ea8358fed6bbf68a0315e80aae9bd41fbade684a1",
+      "size": 8853
+    },
+    {
+      "name": "zeroize-1.9.0.crate",
+      "path": "downloads/crates/zeroize-1.9.0.crate",
+      "url": "https://static.crates.io/crates/zeroize/zeroize-1.9.0.crate",
+      "sha256": "e13c156562582aa81c60cb29407084cdb54c4164760106ab78e6c5b0858cf64e",
+      "size": 24480
+    },
+    {
+      "name": "zerotrie-0.2.4.crate",
+      "path": "downloads/crates/zerotrie-0.2.4.crate",
+      "url": "https://static.crates.io/crates/zerotrie/zerotrie-0.2.4.crate",
+      "sha256": "0f9152d31db0792fa83f70fb2f83148effb5c1f5b8c7686c3459e361d9bc20bf",
+      "size": 83690
+    },
+    {
+      "name": "zerovec-0.11.6.crate",
+      "path": "downloads/crates/zerovec-0.11.6.crate",
+      "url": "https://static.crates.io/crates/zerovec/zerovec-0.11.6.crate",
+      "sha256": "90f911cbc359ab6af17377d242225f4d75119aec87ea711a880987b18cd7b239",
+      "size": 128583
+    },
+    {
+      "name": "zerovec-derive-0.11.3.crate",
+      "path": "downloads/crates/zerovec-derive-0.11.3.crate",
+      "url": "https://static.crates.io/crates/zerovec-derive/zerovec-derive-0.11.3.crate",
+      "sha256": "625dc425cab0dca6dc3c3319506e6593dcb08a9f387ea3b284dbd52a92c40555",
+      "size": 22115
+    },
+    {
+      "name": "zlib-source.tar.gz",
+      "path": "downloads/grpc/zlib-source.tar.gz",
+      "url": "https://codeload.github.com/madler/zlib/tar.gz/f1f503da85d52e56aae11557b4d79a42bcaa2b86",
+      "sha256": "da8937719bb6e9600a671f320934c0db3b8020c9c30fecda60b5a5ebdc9a1ea0",
+      "size": 1572262
+    },
+    {
+      "name": "zmij-1.0.21.crate",
+      "path": "downloads/crates/zmij-1.0.21.crate",
+      "url": "https://static.crates.io/crates/zmij/zmij-1.0.21.crate",
+      "sha256": "b8848ee67ecc8aedbaf3e4122217aff892639231befc6a1b58d29fff4c2cabaa",
+      "size": 26665
+    }
+  ]
+}

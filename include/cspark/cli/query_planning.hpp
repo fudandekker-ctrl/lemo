@@ -1,0 +1,19 @@
+#pragma once
+
+#include "cspark/native_planning/physical.hpp"
+#include "cspark/master/compiled_query.hpp"
+
+namespace cspark {
+// Resolve Join policy once for both the split LP/PP API and complete compilation.
+NativeLogicalBuild build_native_logical_query(
+    const NativeQuery &, const TableCatalog &, const PhysicalBuildOptions & = {});
+
+// Entry-owned composition of logical planning, physical construction and the
+// existing bounded Join-order candidates. Returns the selected unprepared PP.
+NativePhysicalBuild build_native_physical_query(
+    const NativeQuery &, const TableCatalog &, const PhysicalBuildOptions & = {});
+// Query compilation owns phase order and bounded compile-time retries. The
+// returned EP carries validation, AQE and optional execution-preparation attachments.
+CompiledQuery compile_native_query(const NativeQuery &, const TableCatalog &, uint32_t buckets,
+    const NativePlanningOptions & = {});
+} // namespace cspark

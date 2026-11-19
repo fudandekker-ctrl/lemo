@@ -292,7 +292,7 @@ int main(){
             const auto plan=decode_native_query(cspark_pg_plan_wire(scalar.get()));check(plan.native_query_version==20 && plan.native_blocks[0].parent==2 && plan.native_blocks[1].subqueries.size()==1,"native lexical scalar ABI/codec");
             TableDefinition scoped_target;scoped_target.schema=statement_query_schema(plan);scoped_target.snapshot=target_table.snapshot;
             const auto scoped_binding=encode_source_binding(source_binding("native_orders",scoped_target));
-            Handle scoped_insert(cspark_pg_insert_plan(cspark_pg_plan_wire(scalar.get()),scoped_binding.c_str(),&error),cspark_pg_plan_free);check(bool(scoped_insert),error.message);
+            Handle scoped_insert(cspark_pg_insert_plan(cspark_pg_plan_wire(scalar.get()),scoped_binding.c_str(),nullptr,&error),cspark_pg_plan_free);check(bool(scoped_insert),error.message);
             const auto scoped_statement=decode_statement(cspark_pg_plan_wire(scoped_insert.get()));check(scoped_statement.query.native_root==2 && scoped_statement.query.native_blocks.size()==2 && statement_query_schema(scoped_statement.query)==scoped_target.schema,"scoped native INSERT lost root schema");
             subquery.kind=1;reference.type=2;blocks[1].schema=&boolean;Handle exists(cspark_pg_adapt_native_query(&query,&error),cspark_pg_plan_free);check(bool(exists),error.message);
             CsparkPgExpr rhs_column{CSPARK_PG_SCALAR,0,0,1,0,"__cspark_native_subquery_column",nullptr};const CsparkPgExpr *predicate_args[]={&one,&rhs_column};CsparkPgExpr predicate{CSPARK_PG_COMPARE,2,0,0,2,"=",predicate_args};
@@ -314,14 +314,14 @@ int main(){
         {
             TableDefinition native_target=target_table;native_target.schema=statement_query_schema(native_value);
             const auto target_wire=encode_source_binding(source_binding("native_orders",native_target));
-            Handle inserted_native(cspark_pg_insert_plan(native_wire.c_str(),target_wire.c_str(),&error),cspark_pg_plan_free);
+            Handle inserted_native(cspark_pg_insert_plan(native_wire.c_str(),target_wire.c_str(),nullptr,&error),cspark_pg_plan_free);
             check(bool(inserted_native) && cspark_pg_field_count(inserted_native.get())==0,"native INSERT exposed result rows");
             const std::string wire=cspark_pg_plan_wire(inserted_native.get());const auto inserted_statement=decode_statement(wire);
             check(inserted_statement.insert_target && encode_native_query(inserted_statement.query)==native_wire && encode_statement(inserted_statement)==wire,"native INSERT statement changed source/target envelope");
             Handle decoded(cspark_pg_decode_plan(wire.c_str(),&error),cspark_pg_plan_free);check(bool(decoded) && !cspark_pg_field_count(decoded.get()),"native INSERT decode exposed source schema");
-            Handle unversioned(cspark_pg_insert_plan(native_wire.c_str(),seed.c_str(),&error),cspark_pg_plan_free);check(!unversioned,"native INSERT accepted nonfixed target");
+            Handle unversioned(cspark_pg_insert_plan(native_wire.c_str(),seed.c_str(),nullptr,&error),cspark_pg_plan_free);check(!unversioned,"native INSERT accepted nonfixed target");
             native_target.schema[0].type={TypeKind::BigInt};const auto incompatible=encode_source_binding(source_binding("native_orders",native_target));
-            Handle mismatch(cspark_pg_insert_plan(native_wire.c_str(),incompatible.c_str(),&error),cspark_pg_plan_free);check(!mismatch,"native INSERT accepted mismatched target type");
+            Handle mismatch(cspark_pg_insert_plan(native_wire.c_str(),incompatible.c_str(),nullptr,&error),cspark_pg_plan_free);check(!mismatch,"native INSERT accepted mismatched target type");
         }
         {
             CsparkPgExpr start{CSPARK_PG_INTEGER,5,0,0,0,"1",nullptr},end{CSPARK_PG_INTEGER,5,0,0,0,"3",nullptr},step{CSPARK_PG_INTEGER,5,0,0,0,"1",nullptr};

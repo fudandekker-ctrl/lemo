@@ -5,6 +5,7 @@
 #include "cspark/worker/client.hpp"
 #include "cspark/master/query_service.hpp"
 #include "cspark/cli/sql_execution.hpp"
+#include "cspark/cli/query_planning.hpp"
 #include "cspark/master/planning.hpp"
 #include "../native_query_fixture.hpp"
 #include "cspark/master/adaptive_plan_state.hpp"

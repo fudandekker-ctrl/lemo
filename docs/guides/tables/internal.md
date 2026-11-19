@@ -1,122 +1,414 @@
-# 内部表
+# 内部表：标准 Iceberg v2
 
-新内部表使用标准 Iceberg v2，由独立 `cspark-metadata` 进程管理；数据文件当前为本地无分区 Parquet。创建、PG 读写、操作恢复及限制见[Iceberg 内表指南](iceberg.md)。外部 Iceberg/Hudi 通过连接器挂接，仍由来源系统拥有权威。
+<a id="iceberg-内表独立-catalog--tm-与-pg-读写"></a>
 
-下文仅维护旧 `CSPARK_INTERNAL_TABLE` 格式的兼容操作。已有表不自动转换；新旧路径不能对同一表双写。显式迁移需要独立方案与验证，不通过重命名文件或直接替换表头迁移。
+目标架构以[标准设计](../../design/README.md)为准。本页维护标准 Iceberg 内表的接入、恢复及限制；第三方 Iceberg/Hudi 的只读连接器见[外部目录](external-catalog.md)。管理归属与格式分开：内表由 cspark 管理生命周期，外表保留第三方权威。
 
-## 通过常驻 master 使用
+旧 `CSPARK_INTERNAL_TABLE` 的操作仅见[兼容指南](compatibility/internal-tables.md)，不使用本页操作直接迁移旧库或替换其表头。
 
-内部表仍由 cspark 的 Catalog/事务实现管理；不要将内部快照交给 Iceberg Reader。建表和操作状态是管理接口，业务 SQL 必须经 PG frontend 提交到常驻 master。
+## 实现范围
+
+Catalog/TM 是独立 C++23 进程 `cspark-metadata`。现有 frontend、master、Worker 保持 C++17，通过版本化 RPC 连接；运行链路不启动 Python 或 JVM，也不在两套 C++ 标准库之间传递对象或异常。
+
+当前闭环为**本地或 HDFS warehouse、受管 Iceberg v2、单语句单目标表**：
+
+- Doris 风格 Catalog → Namespace → Table/Column 组织；Catalog 的稳定 ID 与名称双索引、启动重建、重复检查、注册/改名/卸载与配置版本。必要管理流程按固定 Doris CatalogMgr 适配，持久化改用 SQLite；不移植 Env、Java FE 日志、Tablet/Replica 或 Doris 存储事务。
+- 直接调用 iceberg-cpp SqlCatalog、TableMetadata、固定 metadata/snapshot 扫描、FastAppend、多个有效 Task 文件的 MergeAppend、全表 Overwrite 和单表 Transaction。重试/requirements/updates/manifest/snapshot 算法由上游库执行。
+- master 用既有调度器执行类型化 SELECT，再接 WriteTable 终端。Worker 生成带目标字段 ID 的 Parquet；master 选择完整 Attempt，TM 验收并封存其精确描述，不从目录重新挑选文件。
+- TM 校验 query/stage/task/attempt、Worker 的 SHA-256 描述、大小、真实 footer 行数、字段 ID/名称、物理及逻辑类型、NULL 证据；按真实 footer 填充已知指标，缺失的可选上下界不伪造。
+- 受管 FileIO 为上游生成的 manifest/metadata 预留所有权、同步文件及目录并保存发布回执。上游 FileIO 直接删除关闭。服务对已确认放弃且内容回执吻合的自有对象执行后台回收。
+- 固定读取通过 iceberg-cpp `UseSnapshot/PlanFiles` 规划；frontend 编译 Schema 与 master/Worker 输入匹配。无快照空表与已有空快照分别处理；直接 Parquet 路径遇到 delete files 明确拒绝。
+
+标量边界为 BIGINT、INTEGER、BOOLEAN、TEXT、DATE、DECIMAL（精度不超过 38）、TIMESTAMP、TIMESTAMPTZ、BYTEA、REAL、DOUBLE PRECISION、TIME、UUID；其他标量、嵌套类型、MERGE、一般条件覆盖、除新增顶层可空列之外的 Schema 演进、跨表/多语句业务事务不开放。PG 支持受限自动提交 INSERT SELECT、显式分区覆盖及下文限定范围内的 COW DELETE 和 COW UPDATE。全表覆盖通过元信息事务 API。旧自有格式的其他类型能力不因本路径开放而改变。
+
+SQL 的 SMALLINT 声明按 Iceberg int 规范化，建表或新增列后 PG 映射显示为 INTEGER，并使用 32 位整数范围。INSERT SELECT 沿用输出类型与目标精确一致的约束，SMALLINT 输入使用显式 `::integer` 转换后写入规范化的列。TIME 采用微秒精度，值域为零点至 24 点之前，拒绝 24:00:00。UUID 保留标准 16 字节值。
+
+受管 SQL 建表可用 `WITH (cspark_partition_by = '列名')` 按上述任意一个列的原值分区。这些类型都支持追加，分区规格固定在创建时。Master 规划模式支持这些类型的静态裁剪，具体谓词见[扫描规划](../../reference/scan-planning.md#受管-iceberg-分区裁剪)。分区表的文件交接、裁剪及限制见[单列 identity 分区设计](../../design/managed-tables.md#内表单列-identity-分区)。
+
+## 构建与固定依赖
 
 ```sh
-./build/test-runner/cspark catalog-serve 127.0.0.1:9100 /absolute/catalog.sqlite /absolute/catalog-session
-./build/test-runner/cspark internal-create 127.0.0.1:9100 /absolute/warehouse orders create-orders /absolute/schema.txt
-./build/test-runner/cspark coordinator-serve 127.0.0.1:19090 /absolute/master-session \
-  --catalog 127.0.0.1:9100 --internal-table orders=orders \
-  --internal-warehouse /absolute/warehouse --frontend-role business_user
-./build/test-runner/cspark join-worker 127.0.0.1:19090 127.0.0.1:9200 /absolute/worker-session
+python3 scripts/run_tests.py --tests iceberg_store metadata_runtime --list
+python3 scripts/run_tests.py --tests iceberg_store metadata_runtime --environment-only --prepare-timeout 2400 --metadata-compiler /opt/homebrew/opt/llvm/bin/clang++
+python3 scripts/run_tests.py --tests iceberg_store metadata_runtime --build-only --metadata-compiler /opt/homebrew/opt/llvm/bin/clang++
+python3 scripts/prepare_dev.py
 ```
 
-Schema 文件沿用元信息字段编码；例如两个可空 BIGINT：
+- iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9`；源码 SHA-256 `cc571f795cadcd28d047956cb6468a344b9b8bdcbd4ca5b39c0a5a9fdda63d68`。
+- Avro `3a207fa6e87c535b95eafca4cf5a6ef524d77df2`；源码 SHA-256 `058f3ba014be8cc4823b5e3e96a9309628a3f27548181bcea2a2f137ae67ddcd`。
+- Arrow/Parquet 25.0.0：使用官方 PyArrow wheel 中的 C++ 头和共享库；各平台下载地址、SHA-256 固定在 `services/catalog/arrow-wheels.json`。不加载 wheel 的 Python 扩展。
+- Doris 参考固定为 `96abadcc8fd3887847b45ee3858e5e8e62907af8`（3.0.8-rc02）；最小管理流程及归属见 `src/catalog/iceberg/catalog_manager.*`。
+- 上游公共 API 使用 `ICEBERG_CXX20_COMPAT=ON`，库本身仍按 C++23 构建；不是 C++17 支持。SQLite/zlib/Snappy/zstd 为目标环境库，解析版本须随验证记录保存。
+- macOS 必须配套 LLVM libc++、libc++abi **和 libunwind**，避免系统 `_Unwind_Resume` 与新异常运行库混用；独立构建已显式选择同套运行库并包含错误路径探针。基础公共模块在此构建中重新编译，不直接链接主构建的 C++17 静态库。
+- 许可证、NOTICE 和来源见 [第三方记录](../../../services/catalog/THIRD_PARTY.md)。不升级 DuckDB 或 PG。
+
+首次没有匹配依赖包时需要编译第三方库；示例将单条准备命令期限设为 2400 秒，不改变测试期限。有匹配包时按完整内容校验复用，耗时取决于机器和存储。主构建不会隐式下载或编译 C++23 依赖。metadata 服务由上述 runner 选择独立准备和构建；主工程制品由 prepare_dev 准备，组合测试由 runner 登记，不依赖手工配置顺序。只有 macOS ARM64 是本次实际验证平台；Linux wheel/工具链配置不是已完成 Linux 运行验证。
+
+## 启动和使用
+
+```sh
+.deps/test-runner/metadata-build/cspark-metadata 127.0.0.1:0 /absolute/store
+```
+
+标准输出返回 `metadata=HOST:PORT`。同一 root 只有一个进程持有服务锁，同一表的提交、放弃和回收在进程内串行裁决。不是 HA 或多主写服务。
+
+建表 Schema 文件使用版本化内部协议的字段表示；例如两个可空 BIGINT 字段：
 
 ```text
-2
-11 "user_id" 0 0 0 1
-29 "amount" 0 0 0 1
+2 1 "user_id" 0 0 0 1 2 "amount" 0 0 0 1
 ```
-
-按[frontend 部署](../deployment/frontend.md)绑定来源 orders，再通过 PG 执行 SELECT 或受支持的 INSERT SELECT。输入 NativeQuery 与固定 SourceBinding 目标分开；Catalog/事务仍裁决实际提交，PG 本地事务不取得表头权威。读取在一次执行内固定 Schema/快照，Schema 不匹配需重新准备，不静默改绑 latest。
-
-旧 internal-sql 的 --write/--revision/--input 参数不属于当前 SQL 接口；不能由旧 CLI 覆盖写示例推断 PG 已提供相同语法。新表空快照为 revision 1；当前不声明 Schema 演进支持。
-
-## 确认、恢复与放弃
 
 ```sh
-./build/test-runner/cspark internal-status 127.0.0.1:9100 /absolute/warehouse append-001
-./build/test-runner/cspark internal-resume 127.0.0.1:9100 /absolute/warehouse append-001
-./build/test-runner/cspark internal-abort 127.0.0.1:9100 /absolute/warehouse failed-001
-./build/test-runner/cspark internal-reclaim 127.0.0.1:9100 /absolute/warehouse failed-001
+./build/test-runner/cspark metadata-create HOST:PORT local.default.orders create-orders /absolute/schema.txt
 ```
 
-resume 使用 warehouse 中原操作日志，不重跑 SQL；数据交接完成后可以不保留计算 job。传输错误只表示结果未知，必须原身份确认；不要再次运行原 SQL 创建另一笔写入。日志尚未形成时不属于事务恢复范围。status 按不可变日志核对已有状态，不登记新的 begin，返回 absent/prepared/committed/aborted。absent 仅表示权威端尚未登记该操作，不能用于推断新身份可重复写入；可按原日志 resume 或通过完整请求 abort 建立永久围栏。
+Catalog 服务仍提供原生元信息和提交 API；业务 SQL 必须通过常驻 master。TM 不执行 SQL。
 
-abort 不能撤销已提交操作。reclaim 只删除已放弃操作拥有、已确认且可围栏的文件，日志与未确认对象保留。所有已提交历史快照和数据保留，不做自动 GC。内部存储仅支持本地无分区 Parquet，不包括跨表、多语句事务或远程内部存储。
-
-使用混有旧未索引历史版本的 Catalog 时，既有保守回收围栏可能拒绝 reclaim；不绕过它删除对象。内部存储的 DECIMAL/DATE 精度及空值能力不扩展 SQL 前端的表达式支持范围。
-
-## 常驻 PG 的内部表读写
-
-Catalog 使用 C++17 `catalog-serve`；coordinator 将内部表、外部来源分别解析，master 不链接 transaction 实现。示例中 input 是已存在的普通 Parquet 输入，orders 是用 internal-create 建立的内部表：
+正常编译使用 `CSPARK_FRONTEND_DSN` 连接已部署 PG。常驻 PG 的业务表可通过 master 的新接入选项绑定：
 
 ```sh
-./build/test-runner/cspark coordinator-serve 127.0.0.1:9300 /absolute/master --catalog 127.0.0.1:9100 --internal-warehouse /absolute/warehouse --internal-table orders=orders --shared-table input=/absolute/input.parquet --frontend-role YOUR_PG_ROLE
-./build/test-runner/cspark join-worker 127.0.0.1:9300 127.0.0.1:9200 /absolute/worker
+./build/test-runner/cspark coordinator-serve 127.0.0.1:0 /absolute/master \
+  --metadata HOST:PORT --internal-table orders=local.default.orders \
+  --frontend-role ROLE
+# 按既有 pg_frontend.py init/start/bind 流程绑定 business.orders。
 ```
 
-在常驻 frontend 初始化并启动后，用既有 provisioning 命令分别映射两个来源（--source 是 coordinator 注册名）：
+frontend 取得固定 Schema/head，提交时 master 按同一 Catalog revision 解析，不能静默改为 latest。PG 映射的 Schema 改变仍需要管理员同步并重新 PREPARE。
 
-```sh
-python3 scripts/pg_frontend.py bind /absolute/frontend --schema business --relation orders --source orders
-python3 scripts/pg_frontend.py bind /absolute/frontend --schema business --relation input --source input
-```
+`--metadata` 选择独立 Iceberg 服务；`--internal-table` 明确允许作为受管写入目标，服务还会复核内部 Catalog、managed 归属与原生表定义。只读注册继续使用 `--catalog-table`。`--catalog --internal-table --internal-warehouse` 保留旧自有格式，不能把旧快照交给新服务。
 
-然后通过正常 PG 连接执行，不设置 CSPARK_PRIVATE_PG_DEBUG：
+绑定已有输入后可执行：
 
 ```sql
-SELECT user_id, amount FROM business.orders;
 INSERT INTO business.orders SELECT user_id, amount FROM business.input;
-PREPARE load_filtered(bigint) AS
-    INSERT INTO business.orders SELECT user_id, amount FROM business.input WHERE user_id > $1;
-EXECUTE load_filtered(100);
 SHOW cspark.last_write_operation;
 ```
 
-PG INSERT 目前只支持按目标列顺序提供所有列的 SELECT 输入，类型必须精确匹配；已有单表或双来源单键 inner Join、过滤及支持的聚合可作为输入，也可以读取目标自身的固定快照。非事务文件与受支持的外部来源可以作为输入，但目标必须是注册的内部表。数据格式仍只支持本地无分区 Parquet。
+仅支持 writable autocommit、READ COMMITTED、目标顺序的完整列集合与精确类型。BEGIN 内写入、INSERT VALUES、RETURNING、ON CONFLICT 仍拒绝，已支持的业务 DDL 见本页相应章节。Describe 和普通 EXPLAIN 不产生写入，EXPLAIN ANALYZE INSERT 拒绝；同一 Portal 重复 Execute 只确认原提交，重新 EXECUTE PREPARE 是新操作。目标版本同时核对 table ID、metadata location、Catalog revision、Schema 和 Iceberg snapshot ID；snapshot ID 不等于目录 revision。
 
-写入必须是 writable autocommit、READ COMMITTED；BEGIN、BEGIN READ ONLY 及同一 Simple Query 多语句批次内的写入明确拒绝。INSERT VALUES、RETURNING、ON CONFLICT、部分列/重排/隐式类型转换、目标 trigger/rule/check constraint、UPDATE/DELETE、SQL overwrite/DDL、跨表/多语句事务未实现。CLI 的内部 overwrite 保留。SQL 前端原有类型及表达式边界仍生效。
+### PG 写入的持久交接与恢复
 
-Parse/Bind/Describe 和普通 EXPLAIN 不提交写入，EXPLAIN ANALYZE INSERT 拒绝。同一 Portal 的重复 Execute 只确认原结果；重新 EXECUTE 一条 PREPARE 则是新的逻辑写入。只有原子提交回执确认后返回 `INSERT 0 N`，N 是实际写入行数，包含零行写入。PG 显式复核目标 INSERT 与输入 SELECT 权限，目标无需额外 SELECT 权限；master 校验可信 frontend 角色和内部目标注册。
+入口在派发任何任务前，以同一 operation/query 在 TM 开始写入，并在 master ROOT 的 `metadata-writes/OPERATION/metadata-write.txt` 保存不可变请求。首次 Begin 在目标校验通过后才登记写入。Schema 或分区规格校验拒绝时，TM 不会为该请求留下待处理写入。Worker 使用 DuckDB 生成带字段 ID 的 Parquet，关闭本地文件后独占 CREATE 到表的 `data/OPERATION/stage-S-task-T-attempt-A.parquet`；只在成功答复后报告 URI、行数、大小和 SHA-256。Worker 本地暂存不跨角色传输，Query 清理不删除 HDFS 表文件。每次重试使用新的 Attempt 路径，未知 CREATE 不重发、不采用原路径。
 
-## 写入中断和结果确认
+Master 在终端写 Task 派发前向 TM 持久登记其规范 URI 和 Worker 注册身份。明确收到 Worker 未接纳的 Busy 后，可以用原注册身份为条件更新派发目标。收到并校验 Worker 的成功结果后，Master 将关闭证据及大小和摘要交给 TM，随后才允许该 Attempt 参与选择。Master 只选择完整 Attempt 集合，在 `metadata-selected.txt` 同步保存描述，再调用 Seal/Commit；交接目录没有 Parquet 副本，也不从 Worker 下载 payload。TM 校验规范目标路径、操作/Query 身份、大小与 Parquet footer 的 Schema/字段 ID/行数/统计，以原生 Iceberg 事务提交 manifest、manifest list 和快照。HDFS footer 按 Arrow 25.0.0 `SerializedFile` 的长度/魔数边界读取，再由原生 `FileMetaData::Make` 解码，不下载整份数据；完整文件摘要来自可信集群 Worker，不宣称服务重新计算了该摘要。本地 warehouse 的 Worker 必须可访问同一文件系统路径；跨主机使用 HDFS。
 
-`SHOW cspark.last_write_operation` 返回当前 backend 最近一次发起的内部写入 ID；它在 PG 语句报错后保留。提交/结果响应丢失按同一身份重试，不能再次运行 SQL 并假设是同一笔操作。
+一次 Seal 最多包含 10,000 个文件。选中清单按实际持久化编码计最多 1 MiB，完整 protobuf 请求最多 8 MiB。Master 在发送前检查，TM 在读取 footer 或登记选中对象前拒绝超限。Worker 可能已写完候选文件。超限时可按原 operation 放弃，缩小单次写入范围后重新提交。服务端恢复所需的 `sealed-writes` 随服务根目录和 Catalog 数据库一起保留，详见[写入封存与回执](../../design/managed-tables.md#写入封存与回执)。
 
-写入中断、断线或未能确认结果时保守报告 SQLSTATE 08007（结果未知），错误包含可用的操作 ID；并发版本冲突为 40001。取消在 master 进入 publication 之前可以阻止提交；进入该阶段后，取消/租约/正常停机不声称回滚，先完成原操作确认。后台 PG backend SIGKILL 也不能撤销已生效的内部提交。
+任务尚未运行或没有保存选中集合时，恢复命令明确拒绝，不重算 SQL。Seal/Commit 失败后的原集合可沿同身份恢复；已提交回执优先于数据再校验。已登记但未收到关闭证据的文件保守保留，广泛 orphan 扫描仍未开放；不能根据 Query 超时删除或把普通 SELECT 结果租约当成表文件所有权。
 
-用原操作 ID 连接实际 Catalog（而非 master）和同一 warehouse，先执行 internal-status；未登记自动放弃的 Prepared 才按原合同 internal-resume。存在 abandon.txt 时由后台收尾，确认 Aborted 后原身份永久不能续作，不与后台竞争恢复；已提交回执与当前表头是否继续前进无关。若计算尚未交接，可能还没有 operation.txt；日志/状态缺失不能单独证明没有在途请求，应先确认 master 查询已终止并围栏，再决定是否重新计算。backend 死亡会丢失该 backend 的 GUC，可从保留的 master 观测/事务日志和 Catalog 回执核对身份。不支持跨连接自动恢复或 master HA。
+提交成功回复丢失时按原请求确认持久回执；再次失败返回 08007 并携带 operation 与恢复目录。明确版本冲突返回 40001。Begin 已确认、且 publication 前失败或取消时，Master 仅在本地执行退出且每个已派发 Worker 的原进程代都确认关闭后，按原 operation 自动放弃。放弃回复未知时有界重试一次。退出或放弃未确认时保留恢复记录，当前 Master 退出后仍可手动处理。进入 publication 后按原身份确认结果。管理员使用以下入口恢复、放弃或回收：
 
-PG core 补丁允许非 RETURNING INSERT 经过外部 Portal 分派，仍禁止业务 Executor/CustomScan。依赖准备及升级统一使用 `python3 scripts/prepare_dev.py`；PG 路径从构建回执读取，部署使用新的 frontend 目录并保留旧安装，见[升级隔离](../deployment/frontend.md#升级与部署隔离)。不要直接运行 bootstrap 或手工指定旧 libpq 路径。
+```sh
+./build/test-runner/cspark metadata-resume-job HOST:PORT /absolute/master/metadata-writes/OPERATION
+./build/test-runner/cspark metadata-abort-job HOST:PORT /absolute/master/metadata-writes/OPERATION
+./build/test-runner/cspark metadata-reclaim-job HOST:PORT /absolute/master/metadata-writes/OPERATION
+```
 
-<a id="并发-appendt03"></a>
-## 并发 append 与版本冲突
+恢复使用原表/请求与同一权威服务；不会重新计算、改变文件集合或迁移到其他 Catalog。已提交身份不能放弃；失败、Unknown、未确认文件及历史版本不因 Query 释放被自动删除。不提供 Master 重启后的自动写入收尾、查询接续或服务 HA。
 
-append 在明确的版本冲突后自动刷新最新表头，复用同一 operation 和已经选定的 Parquet 文件，再提交新候选；不重算查询。两个从相同版本开始的追加可以依次提交。查询输入仍是原固定快照，包括读取自身再追加的语句。
+### PG 单表 COW DELETE
 
-overwrite 保持严格基准检查。overwrite 先提交时，后来的 append 可以在 overwrite 的结果上追加；append 先提交时，旧基准 overwrite 返回冲突。Schema/表身份变更、数据或引用校验错误均不自动重试。
+`DELETE FROM business.orders WHERE user_id = 42` 在可写 READ COMMITTED 自动提交中支持单张无分区受管 Iceberg v2 表。谓词为一个 BIGINT 列与整数常量的等值比较。PG 检查目标 DELETE 权限及谓词列 SELECT 权限。该入口要求基准快照使用当前 Schema，并拒绝 delete files。
 
-每次 seal/commit 最多 8 次刷新，commit 退避 10–320ms；单 operation 累计最多 64 轮。耗尽返回冲突（PG 为 40001）。生产 INSERT 使用提交前封存入口：原请求日志已匹配并持久化后的 prepare/seal 失败会登记持久放弃请求，事务后台确认 Aborted 后异步回收，失败保留请求并周期重试、重启接续；该操作可能已永久不能 resume，先按原 operation 查证状态。进入 commit 后的网络/存储错误仍保持结果未知，不自动放弃、换身份或删除；必须查证原回执，不能重新运行 SQL 代替原操作确认。手工 prepare/seal/commit 接口保持原有显式恢复或放弃方式，后台不扫描放弃未标记的 Prepared。详细边界见[失败收尾](../../design/internal-transactions.md#write-preseal-ownership)。
+TM 从固定基准快照按等值条件筛出可能命中的 Parquet 文件。Worker 在该文件集合内保留谓词结果为 false 或 NULL 的行。TM 使用原生 OverwriteFiles 在一次快照提交中移除候选旧文件并加入保留行文件。基准后可能命中的新增或删除文件引起冲突，可证明无关的追加保留。零匹配提交持久回执，但不推进表头。已固定的旧读者仍能读原数据。
 
-操作目录增加不可变 retry-N.txt 与 snapshot-retry-N.txt。日志保留，只有确认 Aborted 且满足原回收围栏的已确认 metadata/数据才能回收。测试选择见[测试规则](../../testing/README.md)，当前制品是否通过须读取该次报告，不沿用历史通过数。
+首次使用需要带 DELETE Portal 支持的 PG 构建。可在写入前设置客户端操作 ID，按下一节查询结果。回执及命令标签的行数是实际删除数。
 
-<a id="manifest-快照t04"></a>
-## 快照与 Manifest
+### 手动合并 Parquet 小文件
 
-新操作写入 v2 快照：快照内嵌 manifest 索引，文件描述放入不可变 manifest-N.txt，每片最多 512 个新增 Parquet 文件。append 和追加重试复用旧 manifest；overwrite 只引用新清单。读取时核对 manifest 指纹、表身份、统计摘要和文件唯一性，缺失或损坏明确报错。
+```sh
+cspark cluster-rewrite-files MASTER PRINCIPAL SOURCE OPERATION [--partition BIGINT] FILE FILE [FILE ...]
+```
 
-快照保存完整 manifest 索引，不重复保存全量文件描述。每个 manifest 的成员清单登记为 Catalog 不可变引用组，快照只保存直接根和组关联。正常 append/rebase 复用旧组，仅为新增文件登记新成员；旧 manifest 首次接入分层索引时需要一次完整校验。
+`SOURCE` 是 Master 注册的受管表名。当前受管 identity 类型均可提供同一分区内的文件，包括 NULL 分区。TM 从固定基准中的文件归属推导分区，拒绝跨分区输入，并校验新文件仍属于原分区。BIGINT 可继续用 `--partition BIGINT` 附加数字范围约束。传入当前快照中 2 到 32 个不同 Parquet 文件的原始路径，合计最多 64 MiB。命令以一个 Worker 任务写出一个新文件，返回提交的 metadata URI 与写入行数。输入被并发替换时返回 `40001`。若提交结果未知，使用原操作的 `<master-root>/metadata-writes/<operation>` 执行 `metadata-resume-job`。每个新操作使用独立操作 ID。
 
-<a id="catalog-分层引用复用t05"></a>
-## 引用索引与规模限制
+分区表可先预览，再执行固定文件组：
 
-`reference_index` / `snapshot_reference_index` 返回直接根与 group 描述，不展开成员；旧平铺只读查询接口已退役。历史回填仍保留完整闭包比较及 10000 项/1 MiB 上限。分层快照不受旧平铺索引的全表 10000 数据引用上限约束，但直接根集合、单组成员、每操作所有权、8 MiB RPC 及格式本身仍各有上限；精确接口和限制见[Catalog 引用索引](../../reference/catalog.md#两层引用索引t05)。这些结构限制不构成容量或性能验收结论。
+```sh
+cspark metadata-preview-rewrite METADATA CATALOG.NAMESPACE.TABLE --automatic > rewrite.preview
+cspark cluster-rewrite-files MASTER PRINCIPAL SOURCE OPERATION --preview rewrite.preview
+```
 
-Prepared/Committed 或历史快照引用的共享 group 与其数据成员均受回收保护。回收依赖完整 Catalog 引用与原操作所有权，共享 manifest 不归新操作回收。历史快照永久保留，不做自动 GC；manifest 合并、分区裁剪、缓存及远程内部存储不在当前支持范围。
+`--automatic` 对所有受管 identity 类型沿用自动选择策略，最少两个文件、目标 64 MiB，范围仍固定到返回的文件集合；BIGINT 也可用数字替代该选项，沿用显式分区预览。数字预览从当前固定快照按文件大小、路径升序选择一个文件组，仅计入有数据且不带 delete files 的 Parquet 文件。单文件最多 32 MiB，整组 2 到 32 个文件、最多 64 MiB；凑不齐两个文件时返回空组。输出包含基准 metadata URI、快照绑定以及文件路径、大小和行数。预览不建立读取事务；执行用原绑定建立读取事务并提交原文件集。已过期的基准需重新预览，任何已被替换的输入文件会使操作冲突；期间追加的文件继续保留。
 
-## 格式准入与恢复边界
+数据文件合并可以直接按表和操作 ID 查状态或恢复：
 
-- 仅支持 v2 内部快照与普通 manifest 引用。旧 v1 快照、`legacy-v1` 引用及包含 v1 候选的操作/重试日志明确拒绝，不自动迁移或删除已有文件；旧数据或旧操作不能继续读取、追加或恢复。
-- `CSPARK_INTERNAL_MANIFEST 1` 和 `CSPARK_INTERNAL_WRITE 1` 仍是现行格式。格式号中的“1”不等于已退役的内部快照 v1，v2 候选仍按原身份确认及恢复。
-- Catalog 平铺引用存储及已封存的平铺事务保留，这与内部快照 v1 是不同边界。恢复不静默改写旧 seal；分层 seal 对已封存平铺事务只接受完整闭包相同的恢复请求，旧 backfill 不能覆盖已有分层索引。
-- Catalog 新增数据库表以增量方式创建，不要求迁移已有数据文件。旧二进制不能读取 v2 快照或理解新分层索引，服务、客户端及回收器须同步升级；产生新格式提交后，不能直接降级到旧 Catalog/回收器。
+```sh
+cspark metadata-rewrite-status METADATA CATALOG.NAMESPACE.TABLE OPERATION
+cspark metadata-resume-rewrite METADATA CATALOG.NAMESPACE.TABLE OPERATION
+```
 
-事务结果未知、放弃及回收仍遵守[确认与恢复](#确认恢复与放弃)和[写入中断](#写入中断和结果确认)的原身份核对规则。格式准入与事务恢复不提供 master 重启后的查询接续，也不允许通过重跑 SQL 代替事务恢复。
+已登记操作返回 `preparing`、`ready`、`committing`、`committed`、`conflict` 或 `aborted`。未登记返回 `unknown`。恢复对已封存输出继续提交，对已提交操作返回原回执，对尚未封存的操作返回原状态。确认的冲突保留原因。重复提交复用操作 ID 会被拒绝，可用原 ID 查询。
+
+受管 Iceberg 自动合并默认开启，轮询 `--internal-table` 注册的表和 `--managed-namespace` 映射中的表。默认选取 Master 授权角色中字典序最前的角色（无显式角色时为 `postgres`）。`--auto-rewrite SOURCE,PRINCIPAL` 可指定只处理一张表并选择授权身份。`--auto-rewrite-enabled off` 停止创建新合并。Master 定期请求 TM 从当前快照按文件大小选择一组候选；分区归属从 manifest 自动推导，包括 NULL 分区。策略适用于现有受管写入路径支持的表布局。未达到 `--auto-rewrite-min-files`（默认 4）时，只有达到目标大小的 75% 才触发。候选文件不得超过目标大小的 75%，组输入不得超过 `--auto-rewrite-target-bytes`（默认及上限 64 MiB），组至少有两个文件。旧配置格式仍可恢复已有部署。
+
+`--auto-rewrite-resource-percent` 默认为 10。Registry 对登记的后台 Attempt 按可调度 Worker 总槽位向下取整，在派发时检查全局额度，前台任务优先派发。容量缩小时已有 Attempt 完成后释放额度。`--auto-rewrite-interval-ms` 默认 10000 毫秒。`--auto-rewrite-bytes-per-second` 默认 8 MiB/s，按每次计划读取的压缩字节数推迟下一轮派发。此值描述计划读取的节奏；实际 HDFS 瞬时速率由任务与存储共同决定。
+
+一个 Master 工作目录最多跟踪一组。Master 在提交前持久化 `auto-rewrite.pending`，重启后继续按原操作 ID 查询和恢复。已登记但尚未封存的操作等待原 Worker 退出证明。TM 确认放弃后按新快照重新预览。Master 重启后，尚未登记且无交接日志时重新预览。交接日志已落盘时先由 TM 裁决，迟到的 BeginWrite 被拒绝。无法确认退出时保留原待办。关闭新合并后，仍按原表映射和操作 ID 收尾已有待办。
+
+### PG 单表 COW UPDATE
+
+`UPDATE business.orders SET amount = 0.00 WHERE user_id = 42` 沿用 COW DELETE 的单表、无分区、受管 Iceberg v2、可写 READ COMMITTED 自动提交和 BIGINT 等值范围。只允许给一个非谓词列赋类型匹配的常量。PG 检查目标列 UPDATE 和谓词列 SELECT 权限。
+
+Worker 对候选文件逐行更新，保留未命中行和原总行数。内部 BOOLEAN 匹配标记在 Parquet 写入前移除，计数只取选中 Attempt，随封存文件记录持久化。TM 在提交时核对输入输出总行数相等，在原子提交中保存实际命中行数。赋相同的值仍计入命中行。没有匹配时保存 `UPDATE 0` 回执，表头保持原版本。写入需要支持 UPDATE 的 PG、Master、TM 和 Task80 Worker。
+
+### PG 断连后查询写入回执
+
+客户端为每次受管 Iceberg INSERT、显式分区覆盖、COW DELETE 或 COW UPDATE 生成并保存一个全新的 128 位随机操作 ID，编码为 32 个小写十六进制字符。在同一连接上分别发送 SET 和写入语句，使用独立的自动提交请求。写入完成或收到错误后，执行 `RESET cspark.write_operation`，或者为下一条写入设置新的 ID。
+
+```sql
+SET cspark.write_operation = 'f61207ecdff040c8a243d570152d91ee';
+INSERT INTO business.orders SELECT user_id, amount FROM business.input;
+RESET cspark.write_operation;
+```
+
+断连后，使用原 PostgreSQL 实例、数据库与有效角色重新连接，查询原 ID。
+
+```sql
+SELECT pg_catalog.cspark_write_receipt('f61207ecdff040c8a243d570152d91ee')::jsonb;
+```
+
+返回的 `state` 为 `committed` 时，`receipt` 包含原操作 ID、表身份、提交的 metadata 位置、写入行数和 catalog revision。行数与 revision 在 JSON 中使用十进制字符串。零行空操作返回原 revision。状态 `preparing`、`ready` 和 `committing` 表示 TM 已登记操作且尚无提交结论，`aborted` 表示 TM 已确认放弃。`unknown` 表示当前身份下查不到登记，原请求仍可能尚未到达 TM，不能据此重发 SQL。查询不会变更事务状态，且不会下载文件或读取当前表头。
+
+显式 ID 与 PG 实例系统标识、数据库 OID、有效角色 OID 一起派生为 TM 操作身份。其他获准访问 Master 的有效角色使用同一个客户端 ID 时查询到 `unknown`。未获准的角色会收到授权错误。已登记 ID 不能用于新写入。该入口需要支持此协议的 PG frontend、Master 和 TM；升级已有 frontend 后由 `pg_frontend.py start` 注册函数。普通写入仍可省略 SET，沿用 backend 自生成的操作 ID 和管理员恢复入口。
+
+### HDFS 内表 warehouse
+
+对全新、独占的服务 ROOT 配置：
+
+```sh
+export CSPARK_METADATA_WAREHOUSE=hdfs://warehouse/cspark-tables
+export CSPARK_HDFS_RPC_ENDPOINT=192.0.2.10:8020
+export CSPARK_HDFS_AUTHORITY=warehouse
+export CSPARK_HDFS_USER=writer
+.deps/test-runner/metadata-build/cspark-metadata 127.0.0.1:9100 /absolute/metadata-state
+```
+
+HDFS warehouse 与 Master、Worker 的扫描使用同一个 `CSPARK_HDFS_READ_BACKEND`。默认 `libhdfspp` 路径用 Hadoop 3.4.2 C++ SDK 查询状态、读取、确认关闭与非递归删除，用固定原生 writer 进行独占创建并等待关闭。通过 `python3 scripts/run_tests.py --tests metadata_runtime --with-hdfspp --with-hdfs-writer --prepare-only` 准备带原生 warehouse 的 TM，runner 单独为 TM 的工具链和 Protobuf 准备 SDK。显式选择 `webhdfs` 时用 `CSPARK_HDFS_ENDPOINT` 指定 HTTP endpoint。两种方式使用同一个逻辑 warehouse URI。
+
+Catalog SQLite、操作回执和读取保护仍在本地 ROOT，标准 metadata JSON、Avro manifest/list 及 Parquet 在 HDFS。warehouse URI 写入不可变 `warehouse.txt`；重启可省略该变量并沿用原位置，显式指定不同位置会拒绝启动。旧服务 ROOT 不接受通过新增配置静默迁移；HDFS 前缀必须由该服务独占，不能由多个 Catalog 实例或其他写入者共享。一个服务只映射一个 authority；当前支持 Simple user。
+
+TM 的 HDFS 身份须能在 warehouse 前缀直接创建并读回 `.cspark-gc-namespace-*` 标记。首次封存带 inode 的文件时建立标记。保留本地 ROOT 的 `hdfs-gc-namespace` 及原 HDFS 标记，并将服务恢复到原 HDFS 命名空间。标记缺失或不匹配时，带绑定的 Seal、Commit 或回收会暂停，避免把另一命名空间的 inode 当成本地对象。
+
+Worker 配置同一 HDFS namespace 和所需写入身份，直接 CREATE 表的候选数据文件，也直接读取计划中的规范 `hdfs://` 文件。Master 无需数据路径可见性；TM 仅读取状态和 footer 并发布格式元信息。TM 的 `warehouse-cache` 只暂存原生库所需的 metadata/Avro，不为提交暂存完整 Parquet；缓存路径不会写入标准元信息。
+
+启用未分区内表的原生 HDFS 写入时，在 Master 设置 `CSPARK_HDFS_TABLE_WRITE=native`。Master 与 Worker 使用同版本，参与派发的 Worker 统一使用编入原生 HDFS writer 的构建，并设置同一 warehouse 的 `CSPARK_HDFS_RPC_ENDPOINT`。分区表沿用 Worker 侧的 `CSPARK_HDFS_TABLE_WRITE=native` 设置。
+
+Worker CREATE 不覆盖且不自动重发；成功关闭后才上报候选描述。响应未知的 Attempt 不提供可选描述，后续 Attempt 使用另一条路径，未知对象不会被认领或自动删除。TM 的封存事务按精确 URI 标记胜者与落选者，并将已关闭的落选对象登记到持久回收队列。封存后迟到的关闭确认也可入队。明确放弃的操作仍可用 reclaim；已提交操作不得放弃。WebHDFS 状态解析目前限制整数在 2^53−1 内，超出明确拒绝。
+
+机制依据为固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 FileIO/InputFile/OutputFile 和关闭错误传播，以及 Iceberg 1.10.0 `HadoopOutputFile.create` 的不覆盖语义与 `TestHadoopFileIO` 的存在性/删除合同；原生路径通过 Hadoop SDK 读取文件状态、块位置和关闭状态，并通过现有原生 writer 执行独占 CREATE。WebHDFS 兼容路径沿用 Hadoop 3.4.2 CREATE 的两阶段重定向和非递归删除。未引入生产 JVM、libhdfs 或另一套 Parquet/Avro 编码器；未运行上游测试。
+
+元数据发布采用原生 FileIO 的完成边界：本地生成并同步 metadata JSON/Avro 后，记录源文件大小和 SHA，远端使用 `CREATE(overwrite=false)`，确认关闭后仍由原生事务和 Catalog CAS 发布表头。WebHDFS 收到 201 表示关闭成功。原生 writer 以成功的 close 响应确认。成功关闭后无需整份回读计算 SHA。原子不覆盖由 HDFS CREATE 保证，预先 GETFILESTATUS 无法消除创建竞争。远端独立读取时的身份/内容校验、Seal 对数据文件的校验和 reclaim 前的完整摘要比对仍保留；本地 SHA 是所发送内容的所有权证据，不宣称为逐次远端回读结果。存储成功关闭后的内容完整性依赖受管 HDFS 的原生写入/校验合同；不适用于会在返回成功后改写对象的非合同后端。
+
+依据为 Iceberg 1.10.0 [HadoopOutputFile.create](https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/core/src/main/java/org/apache/iceberg/hadoop/HadoopOutputFile.java)、[HadoopStreams.HadoopPositionOutputStream.close](https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/core/src/main/java/org/apache/iceberg/hadoop/HadoopStreams.java) 与 `TestHadoopStreams.closeShouldThrowIOExceptionWhenInterrupted`（S3 中断关闭专用，非 HDFS 运行证据）、`TestHadoopFileIO.testFileExists`，以及 Hadoop 3.4.2 [WebHdfsHandler.onCreate](https://github.com/apache/hadoop/blob/rel/release-3.4.2/hadoop-hdfs-project/hadoop-hdfs/src/main/java/org/apache/hadoop/hdfs/server/datanode/web/webhdfs/WebHdfsHandler.java) 和 [HdfsWriter.channelRead0/releaseDfsResourcesAndThrow](https://github.com/apache/hadoop/blob/rel/release-3.4.2/hadoop-hdfs-project/hadoop-hdfs/src/main/java/org/apache/hadoop/hdfs/server/datanode/web/webhdfs/HdfsWriter.java)：输出流与 DFSClient 关闭成功后才发送 201；关闭异常传播失败。cspark 以现有 WebHDFS 字节适配这一语义，不引入 JVM 或改变 Catalog 权威。响应失败/丢失不会借助文件存在性认领结果、不自动重发同一 CREATE、不确认所有权、不发布表头；恢复仍使用原操作身份，由原生库产生新候选，旧未知对象保守保留。未运行上游测试集。
+
+
+## Catalog 首期管理（C03）
+
+Catalog 和 TM 仍在同一个 `cspark-metadata` 进程，使用同一 SQLite 数据库；管理回执单独存于 `ice_management`，不改写 TM 操作状态。目录管理旧消息保持兼容；读取获取新增预期表身份字段，需要客户端与服务配套升级。新增管理命令也需要配套新服务。
+
+```sh
+./build/test-runner/cspark metadata-catalog HOST:PORT list
+./build/test-runner/cspark metadata-catalog HOST:PORT create analytics create-analytics
+./build/test-runner/cspark metadata-catalog HOST:PORT describe analytics
+./build/test-runner/cspark metadata-namespace HOST:PORT create analytics sales create-sales owner=finance
+./build/test-runner/cspark metadata-namespace HOST:PORT replace analytics sales set-properties owner=data 'comment=monthly facts'
+./build/test-runner/cspark metadata-namespace HOST:PORT list analytics
+./build/test-runner/cspark metadata-namespace HOST:PORT describe analytics sales
+./build/test-runner/cspark metadata-create HOST:PORT analytics.sales.orders create-orders /absolute/schema.txt
+./build/test-runner/cspark metadata-tables HOST:PORT analytics sales
+./build/test-runner/cspark metadata-describe HOST:PORT analytics.sales.orders
+./build/test-runner/cspark metadata-exists HOST:PORT analytics.sales.orders
+./build/test-runner/cspark metadata-namespace HOST:PORT create analytics empty create-empty
+./build/test-runner/cspark metadata-namespace HOST:PORT drop analytics empty drop-empty
+./build/test-runner/cspark metadata-catalog HOST:PORT create scratch create-scratch
+./build/test-runner/cspark metadata-catalog HOST:PORT rename scratch renamed rename-scratch
+./build/test-runner/cspark metadata-catalog HOST:PORT drop renamed drop-scratch
+```
+
+`replace` **整体替换** Namespace 用户属性，不是增量合并；不传属性即清空。内部 `exists` 和影响存储位置的 `location` 不允许设置。Catalog 描述包含稳定 ID、名称、固定类型 `sqlite-iceberg`、warehouse、配置版本和 managed 标志；不支持配置任意外部连接器。配置版本在 Catalog 改名时递增。最后一个 Catalog 不允许卸载，避免服务重启隐式重建默认目录。Catalog 有 Namespace、表或事务证据时拒绝改名/卸载；Namespace 有表或读写证据时拒绝删除，无级联操作。
+
+所有新增管理变更需要显式 operation ID，其在该服务 root 内全局唯一，与 TM 的按 Catalog 作用域操作 ID 分离。成功变更与规范化请求在同一 SQLite 事务持久化；成功回执永久保留。同身份同参数返回 `ok`，不会重新应用已完成变更；同身份不同参数返回 Conflict。即使对象后来已被改名或卸载，重放也只确认原成功。提交结果未知时按原请求重放；失败请求不产生成功回执。旧 `metadata-rpc catalog-create/catalog-rename/catalog-drop` 命令已不再提供；管理使用携带 operation ID 的类型化 API 或上述 `metadata-catalog` CLI。`metadata-rpc` 仍是读取事务和表写入操作的本地解析入口，不是通用文本网络协议。
+
+名称大小写敏感，每段 1—128 个 ASCII 字母、数字、下划线或连字符。客户端 `resolve_metadata_table` 和表 CLI 支持 `TABLE`、`NAMESPACE.TABLE`、`CATALOG.NAMESPACE.TABLE`；默认 `local/default`，C++ 调用者可显式指定默认值。不支持 SQL 引号、带点名称或多级 Namespace。服务端接收结构化完整名称；PG 仍按自己的规则处理 SQL 标识符。旧建表自动创建缺失 Namespace 的行为保留。
+
+CLI 输出为带引号的内部字段表示：Catalog 为 `id name type warehouse configuration_version managed`；Namespace 为 `catalog name properties`；表描述为 `catalog namespace name table_id format ownership metadata location revision snapshot schema_id schema`。属性采用 `count key value...`；Schema 采用既有版本化字段编码。C++ 应使用 `MetadataCatalog`、`MetadataNamespace`、`MetadataTableInfo`，不解析 CLI 文本。
+
+`describe_table` 不固定读取、不新增 pin、不规划 manifest 或访问数据文件；返回当前表头对应的 Schema、revision、snapshot 等观察信息，执行仍须通过 TM 只读事务取得固定快照。列举不存在的 Catalog/Namespace、描述不存在的对象返回 NotFound；合法 Catalog 中表不存在（含 Namespace 不存在）时 `table_exists` 返回 false。新管理重名/非空/身份冲突返回 Conflict，格式错误返回 Validation，存储失败返回 IO，管理 COMMIT 或提交后缓存刷新结果不确定返回 Unknown。表描述的 ownership 区分自有表与外部表；外部 Iceberg/Hudi Catalog 已支持元信息发现和描述，但不声明分区数据扫描或业务写入能力，具体连接器与限制见[外部目录指南](external-catalog.md)。
+
+## 持久化、原子提交与恢复
+
+数据库以 `ice_*` 表为唯一新权威；不再向旧 `tables/snapshots/write_intents` 双写。服务检测到旧权威表会在任何执行/回收之前拒绝启动并保留证据，需显式迁移到新目录。旧 Catalog 存储及现行内部表引用保护继续保留；旧 Iceberg 的 `resume-write`、`reclaim-local`、`reclaim-s3` 已退役，不会自动切换为新 TM，日志和数据按[退役合同](../../reference/file-publication.md#旧-iceberg-恢复接口退役)保留供人工核对。文件式 `metadata-resume`、`metadata-abort`、`metadata-reclaim` 也已退役；服务端事务和类型化 API 保留。
+
+`BeginWrite` 固定 operation/query、稳定 table_id、基准 metadata、Schema 和操作语义。请求采用规范化完整内容匹配；同 operation 不同内容拒绝。`SealSelectedFiles` 固定精确文件集合和 Attempt 身份，Worker 已关闭文件且 TM 验收其精确描述后才进入 ready。master/CLI 保存原始请求和选中集合为同步的不可变恢复记录。
+
+元信息事务 API 可为当前支持的受管 identity 类型指定明确的覆盖值及 NULL。类型化范围设置 `overwrite_values.source_id` 和 Iceberg 单值编码的 `values`，RPC 为 `partition_values_overwrite`，缺失 value 表示 NULL，存在的空 bytes 表示空字符串或空 BLOB。调用方设置 `overwrite=true`，旧 BIGINT 接口使用 `overwrite_partition` 指定单值，或使用 `overwrite_partitions` 指定互异值集合，仍通过 Begin、完整 Attempt Seal、Commit 和原身份重放执行。类型化 RPC 的字段分别为 `partition_overwrite.value` 和 `partition_set_overwrite.values`。实际 Schema ID 放在所选载荷内，外层 `schema_id` 设为 `-1`。目标分区没有输出时清空其已有数据。全部目标已无文件且输出零行时返回已验证版本的持久回执，snapshot 和 revision 保持原值。支持范围与冲突条件见[显式分区覆盖设计](../../design/managed-tables.md#显式分区覆盖)。
+
+PG 显式分区覆盖使用一条可写 READ COMMITTED 自动提交语句，目标为单个受管 identity 分区表。保留名称 `cspark_overwrite_partitions` 的 CTE 声明目标集合，SELECT 沿用普通 INSERT 的列映射与权限检查，覆盖另要求目标表的 DELETE 权限。
+
+```sql
+WITH cspark_overwrite_partitions AS (VALUES (1), (-2))
+INSERT INTO business.orders
+SELECT user_id, amount FROM business.input WHERE user_id = 1;
+```
+
+集合接受 1 到 10000 个互异的字面量及 NULL，支持普通列已开放的 identity 类型。日期、时间、UUID、BLOB 等使用对应的显式类型声明；必要的数值转换必须精确。不同类型遵守同一覆盖流程，浮点值按 Iceberg identity 区分正负零，NaN 指定其独立分区。此例替换分区 1，并清空没有输出的分区 -2。输出落在集合外会拒绝提交。全部目标已空且输出零行时返回原表版本的持久回执，命令标签为 `INSERT 0 0`。同分区冲突返回 `40001`，回执未知时沿原 operation 恢复。
+
+例如日期范围可写成 `WITH cspark_overwrite_partitions AS (VALUES (DATE '2026-11-19'), (NULL))`，配合同一 INSERT SELECT 一起替换当天及 NULL 分区。
+
+状态为 preparing → ready → committing → committed；preparing/ready 可转 aborted。SqlCatalog 调用自定义 CatalogStore 时，在一个 SQLite `BEGIN IMMEDIATE` 事务内核对身份、预期 head 和写入围栏，CAS 表头，写入不可变结果并转 committed。失败一起回滚；旧提交的回执不依赖当前 head，后续提交不掩盖较早结果。
+
+SQLite COMMIT 错误保守报告 Unknown，网络失去响应也不能解释为失败。恢复必须先查结果。在**服务独占 root、同表操作串行、先前执行已经退出**的边界下，SQLite 原子日志没有回执即可确认该候选未发布，允许复用封存文件由上游库重新提交；不是对外部远程 SQL 连接器作相同保证。候选对象各自预留、同步并确认，旧候选保守保留。
+
+文件式 `metadata-resume`、`metadata-abort`、`metadata-reclaim` 无论参数是否完整，均在解析服务地址、读取作业文件或发送 RPC 前明确拒绝。当前受管 SQL 写入由 Master 生成作业记录，使用 `metadata-resume-job`、`metadata-abort-job`、`metadata-reclaim-job` 按原 operation 恢复。旧恢复目录仍按原事务身份核对。
+
+服务端 `WriteStatus`、`CommitWrite`、`AbortWrite`、`ReclaimWrite`、`BeginWrite` 和 `SealSelectedFiles` 及对应类型化 C++ API 保留，`metadata-rpc` 仍可解析本地事务命令并调用这些方法。提交结果未知时，调用方须使用原始请求和 operation ID 先查询状态，再按原请求处理；不得重新计算或生成新身份盲目追加。服务端已有回执可确认原结果，ready 状态使用已持久封存的数据；preparing 且无完整选中集合时不能直接提交。服务提交成功后即使描述或回包失败，结果仍以持久化回执为准。
+
+append 允许在基准读快照之后追加，由上游处理其提交冲突。全表 overwrite 在目标校验和 SQLite 发布事务内都要求原请求的基准 head 未变，并显式配置上游冲突校验。同表提交、状态确认、放弃与过期发布按表串行。不同表的读写执行使用独立 HDFS 会话，目录注册变更仍需独占目录锁，SQLite 发布仍共享写事务，RPC 执行线程仍有容量限制。已提交写入不能再放弃或回收。
+
+内部 RPC 使用受信任集群内的类型化 `Metadata` gRPC 服务，不使用 `CSPARK_METADATA` 文本信封。客户端将明确的服务错误映射为 Validation/Conflict/NotFound/IO/Unsupported/PermissionDenied 等领域分类，传输未知结果仍按原操作身份核对；准确映射见[传输契约](../../reference/protocols/transport.md)。它不是 Iceberg REST Catalog 协议或公网鉴权入口。
+
+## 读取保护与回收
+
+调用方使用 `begin_read_transaction(table, transaction_id, revision, expected_table_id)` 开始单表只读事务，返回的 MetadataRead 只含 transaction ID、固定版本、Schema 和文件。调用方在获取前保存预期表身份；相同活跃事务、相同原身份和来源重放返回原版本，即使名称已删除或被新表复用；指定不同版本、不同表或重用终态身份均拒绝。事务与内部保护在同一 SQLite 事务中登记，pin ID 由 TM 私有生成，不通过客户端或协议暴露。
+
+`commit_read_transaction` 和 `abort_read_transaction` 结束事务，TM 原子记录终态并解除该事务的内部保护；同终态重放幂等，未知身份、表不匹配和冲突终态拒绝。结束一个事务不会解除其他事务对同一版本的保护。事务调用方必须先结束其读取，网络回复不确定时沿原 transaction ID 重放，不能另建身份认定前次失败。
+
+管理命令使用 `metadata-rpc ENDPOINT 'begin-read "CATALOG" "NAMESPACE" "TABLE" "TRANSACTION_ID" REVISION "EXPECTED_TABLE_ID"'`，结束时使用 `commit-read` 或 `abort-read`，参数仍为同一表和 transaction ID，不带 revision。描述接口不开始事务。
+
+resident 执行适配在 master root 的 `metadata-reads` 中先持久保存读取身份，再向 TM 获取固定来源。派发前登记实际 query ID 与 Worker endpoint/incarnation；本地执行和全部 Worker 确认退出后自动结束事务。收尾失败进入持久 pending，Master 重启沿原身份恢复；draining、成员消失、Worker 身份变化或超时均不能解除保护。日志损坏或元信息 endpoint 变化时拒绝恢复。停服留下的 pending 可在下次启动继续处理。
+
+获取失败使用 `CancelReadAcquisition`：未知身份也持久写入 aborted 围栏，阻止迟到 Begin；已有 committed 终态不能取消。管理命令为 `metadata-rpc ENDPOINT 'cancel-read "CATALOG" "NAMESPACE" "TABLE" "TRANSACTION_ID"'`，仅可在确定读取已退出后使用。原 `abort-read` 对未知身份仍拒绝。
+
+单表查询的直接 BIGINT 列等值常量可以携带稳定字段 ID 进入固定快照的 Iceberg 文件规划。Worker 仍执行原 SQL 谓词。写入验收从已读取的 Parquet footer 提取完整 BIGINT 上下界，使用 Iceberg 原生编码保存到 manifest。任意非空 row group 缺少有效上下界时，该列省略文件边界。旧文件继续按可用统计规划。
+
+没有日志交接证据的旧 `resident-tx-*` 活跃保护继续保留，不自动迁移或解除。单表读取不提供多表一致快照，不向计算计划或 Worker 传递 transaction ID/pin；通用执行组件只传递生命周期事实。客户端、生成协议和服务需配套更新。
+
+resident 的绑定、准备和执行前描述刷新只读取元信息，不开始事务或扫描数据清单。内部表的快照过期与已提交文件清理通过下述持久维护入口执行；广泛 orphan 扫描仍关闭。客户端崩溃或无法确认退出的读取继续保留保护。
+
+显式 reclaim 仅删除 aborted 操作拥有、且大小/SHA-256 匹配的已确认对象；未确认的预留、Unknown、committed 操作和仍有读取引用的对象不能回收。所有权记录保留作为永久身份围栏，重复回收幂等。不能通过注册目录对象获得任意第三方文件的删除权限。Catalog 改名与卸载仅开放给没有 Namespace、表和事务证据的空目录；新管理回执永久保留。非空改名仍拒绝；内表删除使用下述独立维护接口。
+
+### 终态本地资源回收
+
+SQLite 的写入回执或持久 aborted 状态是私有材料回收的前提。提交确认、回执重放及放弃会尝试删除 `validated-writes` 下归属该操作的 sidecar、UUID Avro 和临时 Avro，随后回收 `sealed-writes` 中的封存日志。清理失败记录 `validation_cleanup_pending`，原提交结果和待清理记录可继续重放。重启继续清理未完成的终态操作，成功后 SQLite 保留集合摘要和行数。未终结操作保留恢复材料，清理仅使用精确身份和持久终态，详见[写入封存与回执](../../design/managed-tables.md#写入封存与回执)。
+
+显式读取事务结束时，在同一 SQLite 事务中删除其 pin 行并保存 committed/aborted 终态；失败则两者一起回滚。终态事务身份保留，重复结束幂等，冲突结束及同 ID 重新开始仍拒绝。服务启动仅收缩旧格式中已经 released 且存在终态事务的 pin 行，不释放活跃读取。执行入口按上述作用域自动结束；历史版本保留、快照过期和文件 GC 由下述维护入口管理；广泛 orphan 扫描仍未开放。
+
+机制核对固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 `Transaction::Commit/FinalizeUpdates`、`ExpireSnapshots::Finalize`、`FileCleanupStrategy::DeleteFiles` 与 `expire_snapshots_test.cc` 的 `ApplyDoesNotDeleteBeforeCommit`、`CommitStateUnknownPreservesExpiredFiles`、`DeleteWithRetriesTransientFailures`：原生快照过期先提交元数据，随后对不可达文件做可重试清理，清理失败不撤销提交；保护的引用不应过期。私有材料继续按持久终态清理；内表快照过期和数据删除通过下述持久维护入口适配原生机制。读取 pin 的事务归属继续沿用本项目既有单表读取合同及其 PostgreSQL 快照引用依据；没有新增超时释放或第二份表头权威。未运行上游测试。
+
+已明确放弃的数据写入在记录 aborted 时持久登记有大小和摘要的对象。维护线程用精确 URI、摘要和同表协调执行非递归回收，记录每项结果并在重启后继续。对象已不存在时完成，摘要变化则保留待处理。已封存的落选 Attempt 也使用这条队列。缺少派发登记或关闭证据的对象继续保留。显式 `metadata-reclaim-job` 可立即尝试同一批对象。
+
+## 内表快照过期与持久 GC
+
+先预览，再以返回的 metadata URI 提交。时间为绝对 Unix 毫秒；最后两个参数分别为保留快照数和保留 metadata 版本数（后者至少 2，含新当前版本）：
+
+```sh
+./build/test-runner/cspark metadata-rpc HOST:PORT 'preview-expiration "local" "default" "orders" 1794300000000 2'
+./build/test-runner/cspark metadata-rpc HOST:PORT 'expire "local" "default" "orders" "maintenance-1" "返回的 metadata URI" 1794300000000 2 2'
+./build/test-runner/cspark metadata-rpc HOST:PORT 'maintenance-status "local" "default" "orders" "maintenance-1"'
+```
+
+expire 仅持久登记并返回状态，不在 RPC 中等待远端删除。状态输出为 quoted state/metadata/error；queued 尚未发布，published 已过期但清理可能受读写保护，done 清单全部完成，failed 是已确认未发布的参数/并发冲突。暂时错误保留原操作自动重试；重复请求必须保持原参数。预览基准改变应重新预览并使用新 operation，不能改写原请求。
+
+过期版本拒绝新读取及新写入基准；已活跃事务继续沿原身份。历史 JSON 删除不影响原提交回执重放。后台使用独立 HDFS 连接及私有维护缓存核对所有权和保护引用。带 HDFS 身份绑定的文件通过 inode 别名非递归删除，DELETE 回复丢失时按同一 NameNode 的旧 inode 状态对账。其余文件继续核对大小和 SHA，并按原 URI 非递归删除。未知读取、损坏保护记录、身份变化或存储故障都不能绕过保护。服务重启自动恢复 pending，未选中/创建未知对象及广泛 orphan 不在此清理范围。外部目录拒绝该维护入口。
+
+源码分工和固定原生实现差异见[维护合同](../../design/managed-tables.md#内表快照过期与文件-gc)。
+
+## 内表删除与文件保留
+
+使用 describe 返回的稳定 table ID 与 metadata URI，显式选择 retain 或 purge：
+
+```sh
+./build/test-runner/cspark metadata-describe HOST:PORT local.default.orders
+./build/test-runner/cspark metadata-drop HOST:PORT local.default.orders drop-orders TABLE_ID METADATA_URI purge
+./build/test-runner/cspark metadata-drop-status HOST:PORT drop-orders
+```
+
+成功返回的是目录登记已删除，状态 waiting_readers/deleting/done 分别表示等待读者、持久清理中、清单已完成；error 保留待处理原因。retain 直接返回 retained，保留剩余表文件。重复请求必须使用原 operation 和全部原参数，不能重新 describe 同名新表来重放旧删除。缺表的新删除请求返回不存在；原成功删除的重放仍确认旧结果。没有裸表名删除、IF EXISTS、强制释放保护或自动升级 retain 为 purge 的入口。
+
+存在未结束写入或未完成维护时返回冲突，先按原身份确认提交/恢复/放弃，不靠等待超时解决。旧读取继续沿原 transaction ID 执行和结束，purge 等全部读者确认退出后才删除。显式获取重放应提供原 table ID：本地 metadata-rpc 的 begin-read 在 revision 后可追加 quoted expected_table_id；省略时客户端先取得当前描述，只适用于新发起的管理读取。原身份无法确定的旧读取继续保留并阻止删除。
+
+同名重建使用新的 create operation，新表获得独立身份、UUID 和 .tables/TABLE_ID 目录；旧表不迁移。旧删除、旧提交回执与旧读取不能作用于新表。PG 内表映射增加 table_id 选项；同名重建后旧映射/预编译计划明确拒绝。管理员可重新生成映射，或在核对新身份和 Schema 后显式 ALTER FOREIGN TABLE 的 table_id 选项，再重新准备语句。`DROP FOREIGN TABLE` 用于移除本地映射。
+
+目录删除提交后即使回复丢失或进程硬退出，也按 drop-status/原请求确认；后台重启按原清单接续。清理失败不撤销删除，未知对象不自动回收。标准文件、所有权边界及上游差异见[删除合同](../../design/managed-tables.md#内表删除与同名重建)。
+
+## 验证入口与范围
+
+统一入口按实际影响选择：
+
+```sh
+python3 scripts/run_tests.py --list --tests iceberg_store metadata_runtime
+python3 scripts/run_tests.py --tests iceberg_store metadata_runtime
+```
+
+`iceberg_store` 负责 SqlCatalog 提交与本地事务原子性，包括读取事务的重启固定、终态重放、独立保护及失败回滚；`metadata_runtime` 负责客户端/服务的事务协议、描述无事务副作用和畸形请求拒绝。常驻 PG、Worker 和独立元信息来源的真实交接由相关 resident 专项负责；局部入口不替代端到端或物理多机验证。
+
+`pg_iceberg` 通过真实 PG、master、两个注册 Worker 和独立服务写入标准 Iceberg，以 PyIceberg StaticTable 从明确 metadata location 校验完整行袋、DECIMAL(38,6)、NULL、零行写入、历史版本、Portal 重放、提交成功回复丢失后的确认，以及 Begin/Seal 请求失败且 Query 释放后的原身份恢复。标准文件互通不等于共享 Catalog 协议：自定义 Metadata gRPC 不是 Iceberg REST Catalog；不能直接以 HadoopCatalog 打开其 SQL Catalog 目录并并发提交。当前制品运行结果以 runner 实际报告为准。
+
+`pg_hdfs_iceberg` 在同一正式 PG/TM/Worker 链路上使用模拟 WebHDFS 字节服务，以独立 PyIceberg 解码原样标准文件，并检查 Worker 的 HDFS 读取身份、上传未知对象不覆盖/不删除、服务重启及 warehouse 配置围栏。oracle 仅将 HDFS URI 映射到夹具背后的原始字节，不改写 metadata 或 manifest；这不是实际 Hadoop 集群、物理多机、Kerberos 或 HA 验收。
+
+真实 Hadoop 的显式专项为 `pg_hdfs_iceberg_real`，独立部署、自有资源清理、实际 HDFS 字节 oracle 和 DataNode 故障边界见[真实验收方法](../../testing/environments/hdfs.md#标准-iceberg-内表的真实-hdfs-验收)。默认回归不会启动该远端专项。
+
+
+## 执行端写入的上游依据
+
+核对 Apache Iceberg 1.10.0 的 `SparkWrite.UnpartitionedDataWriter.commit`、`TaskCommit`、`BaseBatchWrite/commitOperation`，以及 `BaseTaskWriter.complete/abort`、`OutputFileFactory`、`TestOutputFileFactory` 和 `TestSparkDataWrite`（含提交结果未知时保留文件）。采用任务关闭后返回 DataFile 描述、协调端汇总并提交快照、操作与任务身份隔离文件名及未知提交不清理的语义。cspark 适配为 C++17 DuckDB writer、Task76 候选描述和独立 C++23 TM；不引入 Spark/JVM 运行时。TM 使用原固定 iceberg-cpp 提交实现，按 Arrow 25.0.0 `file_reader.cc` 的 footer 边界及原生 Parquet API 验收可信 Worker 描述。尚未移植分区 writer、通用 orphan 扫描或上游完整测试集；本仓测试单独证明已支持边界。
+
+
+提交确认只返回已提交版本的表身份、metadata URI、revision、snapshot 和 Schema，不执行 `PlanFiles`，也不返回全表文件清单；同 operation 的回执重放遵守相同边界。固定读取的完整文件规划在 `BeginReadTransaction` 执行。零行分区覆盖在提交前使用限定分区的文件规划，确认是否需要发布清空快照。目标校验的 base 与 head 相同则复用同一份不可变元信息，不重复加载；head 改变时仍加载当前版本并执行 Schema/overwrite 检查，最终发布继续由原生事务和 Catalog CAS 决定。固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 `Transaction::Commit/CommitOnce`、`SqlCatalog`、`SnapshotUpdate::Apply` 和 FastAppend/MergeAppend 源码及测试作为依据：原生提交更新并返回 Table，不通过 `DataTableScan::PlanFiles` 构造确认。此处沿用原生机制，修正 cspark 回执适配的多余读取；没有修改上游快照算法或降低完整性校验。
+
+
+排查元信息 IO 时，可在服务进程设置 `CSPARK_METADATA_IO_TRACE=1`，输出 `metadata_phase` 结构化记录，包含操作身份、阶段、对象 URI（适用时）和 `duration_ns`。`commit`、`commit.native_and_describe` 与其子阶段存在嵌套，不能相加当作提交总耗时；`commit.files`、`commit.snapshot_update` 和 `commit.transaction` 分别定位文件验收、原生快照更新与事务发布。诊断写入失败不替换事务结果或跳过清理。测试的 HTTP/RPC 观察记录使用同一进程的 monotonic 时钟关联请求，用于定位往返数量与等待，不作为集群吞吐结论。
+
+Seal 成功前，TM 将完整校验得到的原生 DataFile（含字段统计）写入本地 `validated-writes` 的 Iceberg Avro 描述，并原子保存操作请求、精确选中集合和 HDFS 文件身份的绑定。Commit（包括 Ready 后重启恢复）校验绑定、描述文件摘要和每个候选的大小/mtime/fileId，再交给原生事务；不重复读取同一批数据 footer。该目录是可重建的私有校验材料，不是表 manifest、表头或另一份事务权威；SQLite 的原有 Ready/Committing/回执/CAS 顺序保持不变。缺失绑定记录走完整校验重建，损坏材料或文件身份变化则拒绝提交；已封存写入进入 committed/aborted 后清理这份私有材料，失败保留并重试（见下节）。此复用依赖受管数据文件关闭后不可变的合同，不支持外部绕过服务原地覆盖候选文件。
+
+首次远端校验最多使用两个独立的 HDFS 读取会话，采用同版本 iceberg-cpp `TaskGroup` 的等待全部工作及错误汇总语义，适配 Arrow 线程池。任务仅生成分槽校验结果，服务控制线程负责预留、确认和状态迁移，全部校验成功才封存。这项校验优化只涉及单次请求内部，不改动超时。单个原生事务的 FileIO 复用已经验证的不可变 metadata/Avro 及刚发布且存储关闭成功的输出；新事务仍重新获取并验证输入。成功提交直接使用上游返回的 Table 构造确认，恢复回执仍按固定 metadata URI 加载。
+
+三个优化分别可用 `CSPARK_METADATA_VALIDATION_REUSE=0`、`CSPARK_METADATA_IO_REUSE=0`、`CSPARK_METADATA_PARALLEL_VALIDATION=0` 关闭；关闭后保留完整校验、原生提交和恢复路径。原生依据还包括上述固定版本的 `ManifestWriter/ManifestReader` 与 `TestManifestReaderWithEmptyInheritableMetadata`、`TaskGroup` 与 `ParallelSubmitsAll/ParallelAggregatesErrors/ParallelSubmitErrors`。私有描述采用显式 snapshot 0，仅取回 DataFile，不作为实际表快照发布；没有运行上游测试集。
+
+## 新增顶层可空列
+
+仅通过管理 API/CLI 追加一个现有标量类型的 optional 列。先 describe 取得稳定 table ID、metadata URI 和 schema ID；准备一列 Schema 文件（下例 VARCHAR，文件中的占位 ID 不用于分配实际字段 ID）：
+
+```text
+1 1 "note" 3 0 0 1
+```
+
+```sh
+./build/test-runner/cspark metadata-add-column HOST:PORT local.default.orders OPERATION TABLE_ID METADATA_URI SCHEMA_ID /absolute/column.txt
+./build/test-runner/cspark metadata-schema-status HOST:PORT local.default.orders OPERATION TABLE_ID METADATA_URI SCHEMA_ID /absolute/column.txt
+./build/test-runner/cspark metadata-schema-abort HOST:PORT local.default.orders OPERATION TABLE_ID METADATA_URI SCHEMA_ID /absolute/column.txt
+```
+
+保留完整原请求；未知结果使用同一 `metadata-add-column` 重放或查状态，不换 operation。旧基准冲突需要明确放弃旧操作后重新观察、发起新操作；已提交不能撤销。结果编码为固定 MetadataRead，状态入口返回原操作状态。历史读取保持原 Schema，新读取对老文件的新增列返回 NULL，写入仍必须提供完整新 Schema。
+
+上述元信息 API 在 PG 外执行时，本地 FOREIGN TABLE 映射需管理员增加相同列并重新 PREPARE；这是本地映射维护，不会向远端执行 SQL ALTER TABLE。旧映射的新执行拒绝，已经执行的 Portal 继续固定读取。身份、恢复、并发与 GC 合同见[元信息设计](../../design/managed-tables.md#内表新增可空列)。
+
+## SQL 新增可空列
+
+```sql
+ALTER TABLE business.orders ADD COLUMN note text;
+SELECT pg_catalog.cspark_ddl_status();  -- 管理员：本地回执和恢复诊断
+SELECT pg_catalog.cspark_recover_ddl(); -- 管理员：主动处理待同步操作
+```
+
+SQL 入口会更新 Iceberg Schema 并同步目标 PG 映射。只支持 bigint、integer、boolean、text、date、numeric(p,s)（精度最多38），一个 nullable 列，无默认值/其他修饰。要求表所有者权限、writable autocommit 和 READ COMMITTED；继承父子映射、显式事务、pipeline、IF NOT EXISTS 及多子命令拒绝。正常路径保留 PG 原生锁和缓存失效，SELECT * 的预备语句可能因结果类型变化而需要重新准备。
+
+初始化部署会创建私有 `cspark_control` 目录、持久 frontend origin 与映射 UUID，并注册一个 PG 后台恢复进程；部署脚本当前配置数据库为 postgres，角色为初始化管理员。现有映射可由管理员执行 `pg_catalog.cspark_ddl_initialize()` 补齐 UUID。模块在部署的 `modules/` 中，后台进程默认通过相对 PG data 目录的 `../modules/cspark_pg.so` 加载；可配置 `cspark.ddl_library`，库名须小于 PG 的96字节上限。升级已有部署须先停止实例、更新并核验部署模块及配置，再注册这些管理函数并执行初始化；不会自动替换运行中的模块。
+
+SQL 出错且提示 08007 时保留消息中的 operation，先查状态/等待后台恢复，不换身份盲目重试 SQL。远端已提交而 PG 未提交时补齐映射；PG 已提交而确认丢失时消费原本地回执；原映射已删除时记录 mapping_removed，旧操作不会应用于同名新映射。`cspark.last_ddl_operation` 提供会话最近的操作身份，持久恢复以服务原记录为准。
+
+显式 ALTER FOREIGN TABLE 仍用于管理员维护本地投影，例如通过元信息 API 更新后的映射修复；它不提交远端 Schema。其他独立 PG 实例或别名仍需同步映射，陈旧定义会拒绝执行。协议与恢复不变量见[SQL 设计](../../design/managed-tables.md#sql-新增可空列与-pg-映射恢复)。
+
+
+### SQL 删除受管内表
+
+使用 `DROP TABLE business.orders RESTRICT`，在可写 READ COMMITTED 自动提交会话中删除一张已登记的受管内表。可省略 RESTRICT。首版不接 IF EXISTS、CASCADE、多表、继承或分区映射及启用 DDL event trigger 的环境。SQL 成功表示表名和本地映射已删除。文件由 GC 在旧读取退出后回收，使用 `metadata-drop-status` 按 operation 查询进度。
+
+遇到 08007 时保留原 operation，使用 `pg_catalog.cspark_ddl_status()` 查看本地恢复诊断。远端已提交后，恢复按原映射身份补做 RESTRICT 删除。新依赖挡住恢复时需先处理依赖。用新建表操作和新映射 UUID 登记同名替代。详情见[元信息设计](../../design/managed-tables.md#内表-sql-drop-table)。
+
+### SQL 创建受管内表
+
+先用 `metadata-namespace ENDPOINT create local sales OPERATION` 建立受管 namespace，在 PG 中创建对应 schema，并在 Master 配置 `--managed-namespace business=local.sales`。随后以已授权的 PG 管理员执行 `CREATE TABLE business.orders (id bigint NOT NULL, amount numeric(38,6))`。无需为每张表追加 `--internal-table` 或运行 PG bind。未限定表名由 PG 的 search_path 确定目标 schema。受管名称使用简单的小写 ASCII 字母、数字及下划线。
+
+受管 SQL 建表使用单表、自动提交、可写 READ COMMITTED 和 Iceberg v2，支持 bigint、integer、boolean、text、date、numeric(p,s) 以及列可空性。分区建表的类型和语法见[单列 identity 分区设计](../../design/managed-tables.md#内表单列-identity-分区)。CTAS、IF NOT EXISTS、默认值和其他约束尚未开放。远端建表结果未知时保留 08007 消息中的 operation，可用 `pg_catalog.cspark_ddl_status()` 查看恢复诊断。处理冲突后可由后台继续恢复原操作。详见[建表与来源发现设计](../../design/managed-tables.md#内表-sql-create-table-与受管来源发现)。

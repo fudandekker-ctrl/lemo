@@ -728,6 +728,10 @@ void set_tuple_contract() {
     const auto rebound=renamed_node.derive_output_properties(children).at(0).partitioning;
     check(rebound.keys.size()==2 && rebound.keys[0].value==p::ValueId(101) && rebound.keys[1].value==p::ValueId(102),
         "Set mapped output by obsolete input ValueId instead of corresponding position");
+    auto incompatible_buckets = children;
+    incompatible_buckets.at(1).partitioning.partitions = 4;
+    rejects([&] { (void)p::derive_prepared_output_properties(node, incompatible_buckets); },
+        "Set preparation accepted the right tuple in a different bucket domain");
     children.at(1).partitioning.keys.resize(1);children.at(1).partitioning.hash->key_types.resize(1);children.at(1).partitioning.hash->comparisons.resize(1);
     rejects([&]{(void)node.derive_output_properties(children);},"Set accepted a right-side tuple prefix");
     spec.keys.back().ordinal=0;rejects([&]{p::SetOperationNode bad(description,spec);},"Set accepted mismatched tuple positions");
@@ -932,8 +936,14 @@ void join_retained_hash_contract() {
         children[build]={}; children[build].partitioning.kind=p::PartitioningKind::Replicated;
         children[build].partitioning.partitions=1;
         p::BroadcastJoinNode node(desc,broadcast);
-        check(node.derive_output_properties(children).at(0).partitioning.keys[0].value==output[0].value,
+        check(p::derive_prepared_output_properties(node, children).at(0).partitioning.keys[0].value==output[0].value,
             "Broadcast Join lost probe Hash");
+        children[probe] = {};
+        check(p::derive_prepared_output_properties(node, children).at(0).partitioning.kind == p::PartitioningKind::Unknown,
+            "Broadcast Join invented partitioning from a probe without a layout guarantee");
+        children[build] = build == 0 ? lp : rp;
+        rejects([&] { (void)p::derive_prepared_output_properties(node, children); },
+            "prepared Broadcast Join accepted the original Hash layout as replicated");
     }
 }
 void ordered_local_contract() {
@@ -1034,6 +1044,23 @@ void closed_seed_contract() {
     spec.independent_evaluation=false;p::ClosedSubqueryNode valid_external(node,spec);
     spec.reject_multiple_rows=false;
     rejects([&]{p::ClosedSubqueryNode rejected(node,spec);},"closed seed dropped scalar cardinality guard");
+
+    spec.reject_multiple_rows = true;
+    spec.stream_port = 3;
+    auto probe = input;
+    probe.port = *spec.stream_port;
+    probe.producer = {p::NodeId(3), 0};
+    probe.domain = p::ConsumptionDomain::PerPartition;
+    input.domain = p::ConsumptionDomain::ReplicatedBuild;
+    node.inputs = {input, probe};
+    const p::ClosedSubqueryNode partitioned(node, spec);
+    const auto requirements = partitioned.required_inputs();
+    check(requirements.size() == 2 && requirements[0].port == input.port &&
+        requirements[0].distribution.kind == p::DistributionKind::Broadcast &&
+        requirements[1].port == probe.port && requirements[1].distribution.kind == p::DistributionKind::Any,
+        "partitioned subquery lost the prepared build/probe requirements");
+    std::swap(node.inputs[0].domain, node.inputs[1].domain);
+    rejects([&]{p::ClosedSubqueryNode rejected(node,spec);},"closed subquery accepted swapped input roles");
 }
 void statistics_contract() {
     auto one = columns(1, true), two = one;

@@ -38,7 +38,7 @@
 
 该 IcebergTableFormat 路径允许平坦 BIGINT/string/boolean/decimal 字段、Parquet 数据文件与已有快照。受管 Master 扫描的裁剪条件见下节。跳过 DELETED manifest entries，拒绝 delete manifests/files；无文件的空快照使用显式空源任务执行；新建表尚无 snapshot 时使用 snapshot_id=0 标记，Catalog 修订号仍为正数。逐文件核对物理列名、顺序、类型与 Iceberg field ID；缺失列、重命名、类型提升和列映射尚未实现。不会把带 delete files 的表当作普通 Parquet 表扫描。
 
-这些限制属于读取适配范围，不能宣称完整 Iceberg 兼容。append/overwrite 写入与提交前对象验证已由独立写入路径实现，见 [写入说明](iceberg-writing.md)；Schema 演进和过期快照回收尚未实现。依据：[Iceberg 规范](https://iceberg.apache.org/spec/)、[DuckDB Iceberg 函数](https://duckdb.org/docs/current/core_extensions/iceberg/iceberg_functions)。运行行为以本项目固定扩展实测为准。
+这些限制属于读取适配范围，不能宣称完整 Iceberg 兼容。append/overwrite 写入与提交前对象验证已由独立写入路径实现，见 [写入说明](file-publication.md)；Schema 演进和过期快照回收尚未实现。依据：[Iceberg 规范](https://iceberg.apache.org/spec/)、[DuckDB Iceberg 函数](https://duckdb.org/docs/current/core_extensions/iceberg/iceberg_functions)。运行行为以本项目固定扩展实测为准。
 
 ### 受管 Iceberg 分区裁剪
 
@@ -81,7 +81,7 @@ TableDefinition.empty_source 明确区分已知为空与缺失表注册。逻辑
 
 本地与 S3 集成测试均检查两个空状态，在1和4分区下对照扫描、全局COUNT/SUM、分组及Join。新建空表计划在Catalog更新为非空表后仍保持为空；明确缺失输入不能被当作空源。
 
-读取依赖还包括显式固定的 Avro 扩展 `93da8a1`，由同一 bootstrap 脚本安装；不再依赖用户缓存中的隐式 Avro。写入方案与独立编码验证见 [Iceberg 写入](iceberg-writing.md)。
+读取依赖还包括显式固定的 Avro 扩展 `93da8a1`，由同一 bootstrap 脚本安装；不再依赖用户缓存中的隐式 Avro。写入方案与独立编码验证见 [Iceberg 写入](file-publication.md)。
 
 <a id="显式来源列统计"></a>
 ## 来源元信息统计
@@ -97,7 +97,7 @@ TableDefinition.empty_source 明确区分已知为空与缺失表注册。逻辑
 
 生产 `cluster.cpp::fixed_sources` 在权限检查后调用 `resolve_native_sources`。同一次调用中，同名来源已经取得的 Schema 与可选快照均与当前 occurrence 声明精确相等时，复用该固定定义，不再次调用 resolver。快照比较包含存在性、table_id、catalog_revision、metadata_uri 和 snapshot_id；不跨请求缓存，也不把不同注册名视为同一来源。
 
-复用只减少来源准备：各别名的 relation ID、输入与 Join 仍保留，`bind_sources` 对每个 occurrence 分别注册原生来源并核对 Schema/snapshot。签名不匹配时保持原解析路径和原绑定拒绝，不按表名覆盖首份固定定义或放宽过期签名校验。每个 occurrence 之前、实际解析之后及整体返回前继续检查取消；已在途同步调用仍按原超时完成。本机制不解决[读取事务自动结束](../design/metadata.md#自动释放的目标与尚未闭合处)。
+复用只减少来源准备：各别名的 relation ID、输入与 Join 仍保留，`bind_sources` 对每个 occurrence 分别注册原生来源并核对 Schema/snapshot。签名不匹配时保持原解析路径和原绑定拒绝，不按表名覆盖首份固定定义或放宽过期签名校验。每个 occurrence 之前、实际解析之后及整体返回前继续检查取消；已在途同步调用仍按原超时完成。本机制不解决[读取事务自动结束](../design/managed-tables.md#自动释放的目标与尚未闭合处)。
 
 实际核对 Spark **4.0.1** [`RelationResolution.resolveRelation`](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/RelationResolution.scala) 的单次分析 relationCache、表名与时间版本键以及 `MultiInstanceRelation.newInstance`，并读取 `Analyzer.scala::AnalysisContext` 和 `DataSourceV2SQLSuite` 的 SPARK-41154 时间版本缓存反例。采用单请求准备复用、版本区分及关系引用身份独立的边界；差异是本项目继续使用按注册名保存的一份固定来源和原有冲突拒绝，不增加 Spark 跨版本关系能力或 JVM 缓存。失败与取消仍沿原规划调用链，未运行上游套件。
 
@@ -115,7 +115,7 @@ master 仍读取本地页脚固定 Schema、统计和行组，把文件及元信
 
 ## 固定读取上下文的生命周期核对
 
-以下核对当前 PG、既有扫描和独立 Iceberg 服务的调用链；有效职责见[元信息设计](../design/metadata.md#固定读取与执行交接)，服务使用边界见[读取保护与回收](../guides/tables/iceberg.md#读取保护与回收)。静态调用链和已有测试断言不证明自动事务回收。
+以下核对当前 PG、既有扫描和独立 Iceberg 服务的调用链；有效职责见[元信息设计](../design/metadata.md#固定读取与执行交接)，服务使用边界见[读取保护与回收](../guides/tables/internal.md#读取保护与回收)。静态调用链和已有测试断言不证明自动事务回收。
 
 | 边界 | 已读取源码与结论 |
 |---|---|
@@ -125,17 +125,17 @@ master 仍读取本地页脚固定 Schema、统计和行组，把文件及元信
 | 普通/内部来源 | [scan.cpp](../../src/table/scan.cpp) 的 `ScanPlanner::plan` 仅 load+plan；[internal.cpp](../../src/table/internal.cpp) 从固定 CatalogSnapshot 校验并展开文件。内部历史引用保护与外部不可变约定不能混称读租约 |
 | 独立 Iceberg pin | [service.cpp](../../src/transaction/iceberg/service.cpp) 先 begin_read_transaction，再取得固定描述。默认调用 PlanFiles，Master 规划按[只读事务协议](metadata-service.md#单表只读事务协议)自行枚举固定 manifest。[sqlite_store.cpp](../../src/catalog/iceberg/sqlite_store.cpp) 以 Catalog/transaction ID 持久记录事务与私有 pin 映射，提交/回滚原子更新终态与保护，is_pinned 只认可未释放记录，没有到期字段或自动回收 |
 | 管理入口 | [metadata_execution.cpp](../../src/cli/metadata_execution.cpp) 提供 begin-read/commit-read/abort-read 事务管理调用；另提供 cancel-read 获取取消围栏；自动收尾由入口读取作用域承担 |
-| resident 退出 | [metadata_read_scope.cpp](../../src/cli/metadata_read_scope.cpp) 在获取前持久登记事务身份，以通用生命周期附件跟随编译与执行；本地退出且 Registry 确认所有精确 Worker 关闭后才结束 TM 事务。恢复不以 Registry 空或成员丢失作为退出证据；详细合同与验证边界统一见[可恢复读取作用域](../design/metadata.md#可恢复读取作用域) |
+| resident 退出 | [metadata_read_scope.cpp](../../src/cli/metadata_read_scope.cpp) 在获取前持久登记事务身份，以通用生命周期附件跟随编译与执行；本地退出且 Registry 确认所有精确 Worker 关闭后才结束 TM 事务。恢复不以 Registry 空或成员丢失作为退出证据；详细合同与验证边界统一见[可恢复读取作用域](../design/managed-tables.md#可恢复读取作用域) |
 
 服务在事务登记后仍可能因 describe/PlanFiles 失败或回复丢失而无法返回。作用域保留每次已申请身份，规划失败使用持久取消围栏阻止迟到 Begin；结束回复丢失按原身份重放。未登记作用域的旧活跃事务保持保护。未审计 Hudi cleaner 或任意远程 Catalog 保留机制，不据此宣称通用来源自动回收。
 
 ### 描述与读取保护的机制依据
 
-当前职责见[元信息设计](../design/metadata.md#自动释放的目标与尚未闭合处)。本次读取本机主 checkout 中固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 `src/iceberg/table_metadata.cc::TableMetadataUtil::Read` 及 `src/iceberg/test/metadata_io_test.cc::ReadWriteMetadata`：读取指定 JSON 并解析 Schema/快照描述，不枚举其中 manifest。沿用现有 `InternalIcebergProvider::load`，通过 DescribeTable / DescribeTableVersion 分别描述当前与已绑定的历史版本；历史版本须属于目标表。没有新增 TM 状态、租约或回收机制，未运行上游测试。
+当前职责见[元信息设计](../design/managed-tables.md#自动释放的目标与尚未闭合处)。本次读取本机主 checkout 中固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 `src/iceberg/table_metadata.cc::TableMetadataUtil::Read` 及 `src/iceberg/test/metadata_io_test.cc::ReadWriteMetadata`：读取指定 JSON 并解析 Schema/快照描述，不枚举其中 manifest。沿用现有 `InternalIcebergProvider::load`，通过 DescribeTable / DescribeTableVersion 分别描述当前与已绑定的历史版本；历史版本须属于目标表。没有新增 TM 状态、租约或回收机制，未运行上游测试。
 
 同时读取固定 DuckDB 2.0.0 源码包的 `src/planner/binder/tableref/bind_table_function.cpp` 与 `test/api/capi/v1/capi_table_functions.cpp`：Binder 通过 table function 的 bind 回调取得列名/类型，计算回调独立。继续使用现有 Schema 代理，只对已验证的 analysis-only 模板放开执行文件集合要求；真实执行仍严格要求固定来源，未用假路径或伪造空源代替描述。
 
-`SqliteStore` 继续是事务与私有保护的权威；入口持久作用域只保存交接责任。QueryService 使用通用附件，SourceSnapshot 和 Worker 不携带事务/pin 身份。不增加事务超时释放；内部表版本失效及快照文件 GC 见[持久维护合同](../design/metadata.md#内表快照过期与文件-gc)，不扩展到外部来源。
+`SqliteStore` 继续是事务与私有保护的权威；入口持久作用域只保存交接责任。QueryService 使用通用附件，SourceSnapshot 和 Worker 不携带事务/pin 身份。不增加事务超时释放；内部表版本失效及快照文件 GC 见[持久维护合同](../design/managed-tables.md#内表快照过期与文件-gc)，不扩展到外部来源。
 
 
 ## 精确远端 Parquet 文件注册
@@ -163,3 +163,25 @@ master 仍读取本地页脚固定 Schema、统计和行组，把文件及元信
 以下集群测量对应统计补齐、职责拆分前的制品，不作为本次拆分后制品的重测结果。独立 Linux Release 候选源码指纹 `5b4489365266a77d0af0c7ee26fc82a3363e19647848dfaebbcd691a36e7cd44` 在 193 主机以固定 SF10、相同资源、原生 HDFS 后端执行 Q3/Q18/Q75 的修改前/后及本地/HDFS 四组，每组预热一次、正式三次，共 48 次完整结果比较通过；53 个 HDFS 文件摘要逐一匹配本地固定清单。去掉来源 URI 差异后三条候选 HDFS 计划与原本地计划相同；本地前后计划相同。SQL 计时包含 PG 提交到完整消费，来源注册启动单独记录，结果统一写本轮专属 HDFS 前缀；未清共享缓存。
 
 该短程观察的 HDFS 耗时中位数，Q3 为 0.808→0.900 秒、Q18 为 1.837→1.726 秒、Q75 为 2.438→2.540 秒；Q18 实际请求字节中位数约减少 19%，Q75 任务从 80 增至 82。统计事实对齐不保证优化器选出的计划更快，也不消除读取缓冲、动态过滤和共享存储负载波动。193 计算资源独占不等于 HDFS 三节点存储独占，三次正式样本不能外推普遍稳定收益；逐轮 trace、归因边界及先前夹具导出失败记录见 `runs/remote-parquet-statistics-20261110/performance-3/analysis.html`。
+
+## 固定来源与范围交接
+
+### 表与存储访问
+
+| 模块 | 职责 | 使用边界 |
+|---|---|---|
+| TableFormat / 表适配 | 固定读取、扫描、Writer 约束、发布和结果确认；内部表交自有 transaction，外部按来源接入 | 按职责服务 frontend、master 和 Worker，外部来源不强制经内部 TX |
+| Scan / Split | 将固定文件集合组织成合法读取范围 | master 生成源任务，Worker 执行分配范围 |
+| FileIO | 持久存储访问、规范化对象身份及后端能力 | 按需服务表格式、计算及事务模块 |
+
+frontend 获取编译所需 Schema、固定来源引用和规划属性，不要求编译前枚举全部文件。master 按已固定读取视图获取文件与 Split，不改读 latest。Split 策略可配置，文件、范围及格式边界分别表达，不将文件数绑定到 Worker 数；格式适配负责避免遗漏与重复。
+
+完整文件可以组成一个逻辑扫描分区；组织任务时计入存储字节及每文件打开开销，大小未知的来源不能按零字节合并。文件大小只服务规划，不替代固定快照或对象版本的权威。大文件范围须由格式适配证明可独立读取，不能通过多任务重复全文件扫描模拟。Exchange 的桶数独立于扫描任务数。
+
+同一查询的多个合法范围可在同一 Worker 上复用完整源文件副本，保持每个范围自己的读取任务和行袋。副本按固定来源身份、字节及查询隔离，有界准入、并发下载归并、消费持有和查询回收；不足时回退私有读取。该副本沿用查询期源文件不可变约定，不成为来源版本权威，也不替代选中 Shuffle 输出的摘要证明；首次下载仍可为完整文件。
+
+扫描任务只携带 Worker 可访问的固定存储 URI、Schema 和范围。master 不发布业务输入文件或提供下载回退；Worker 缺失来源、无权限或读取失败均明确失败，不能跳过文件或改读另一份来源。共享本地部署须保证所有候选 Worker 在相同绝对路径访问同一不可变数据，S3/HDFS 保留原存储身份。
+
+来源适配提供按规范文件/对象身份关联的逐文件统计，来自固定读取视图；远端对象规划不要求 master 使用本地文件系统探测。编译计划不夹带执行时文件清单或统计作为来源权威，master 在已固定读取视图中取得这些规划属性。
+
+格式范围必须保留在查询内存中的执行图与派发任务中，运行期间的依赖修复核对范围而不重新取得 latest 或静默退回整文件。Parquet 可按连续行组对应的文件行号区间交接；Worker 在源读取关系上施加范围过滤并移除辅助列。辅助列名字冲突、不可分格式或规划元数据预算不足时保留完整文件任务。范围裁剪和底层网络传输粒度分别说明，不能以计算范围声称已经实现字节范围传输。

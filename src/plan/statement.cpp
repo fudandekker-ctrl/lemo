@@ -76,8 +76,8 @@ std::vector<Expression> overwrite_scope_literals(const NativeQuery &query) {
     }
     return result;
 }
-void validate_statement(const StatementPlan &s) {
-    const auto output = statement_query_schema(s.query);
+namespace {
+void validate_statement_body(const StatementPlan &s, const Schema &output) {
     if (s.overwrite_scope) {
         require(s.insert_target && s.overwrite_partitions.empty() && !s.cow_delete &&
             s.rewrite_files.empty(), "typed overwrite cannot combine write modes");
@@ -172,6 +172,10 @@ void validate_statement(const StatementPlan &s) {
     for (size_t i = 0; i < target.source_schema.size(); ++i)
         require(output[i].type == target.source_schema[i].type, "INSERT output type mismatch");
 }
+} // namespace
+void validate_statement(const StatementPlan &s) {
+    validate_statement_body(s, statement_query_schema(s.query));
+}
 std::string encode_statement(const StatementPlan &s) {
     validate_statement(s);
     if (!s.insert_target) return encode_native_query(s.query); // Preserve the SELECT wire contract.
@@ -218,6 +222,9 @@ StatementPlan decode_statement(const std::string &wire) {
         auto &predicate = s.cow_delete.emplace();
         require(bool(in >> predicate.field_id >> predicate.value), "invalid DELETE equality");
     }
-    wire_text::finish(in); validate_statement(s); return s;
+    wire_text::finish(in);
+    // The query decoder has already validated the root and output schema.
+    validate_statement_body(s, s.query.native_blocks.at(s.query.native_root - 1).output_schema);
+    return s;
 }
 } // namespace cspark

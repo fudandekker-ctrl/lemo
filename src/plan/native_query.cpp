@@ -8,15 +8,18 @@
 namespace cspark {
 namespace {
 void require(bool ok, const char *message) { if (!ok) throw std::invalid_argument(message); }
-}
-void validate_native_query(const NativeQuery &query) {
+void validate_execution_purpose(const NativeQuery &query) {
     require(!query.native_analysis_only, "executable native query required");
     require(query.native_query_version >= 9 && query.native_query_version <= 23,
             "native query version");
+}
+}
+void validate_native_query(const NativeQuery &query) {
+    validate_execution_purpose(query);
     validate_native_composition(query);
 }
 std::string encode_native_query(const NativeQuery &query) {
-    validate_native_query(query);
+    validate_execution_purpose(query);
     std::ostringstream out;
     out << "CSPARK_NATIVE_QUERY " << query.native_query_version << ' '
         << std::quoted(encode_native_composition(query));
@@ -35,7 +38,7 @@ NativeQuery decode_native_query(const std::string &wire) {
     wire_text::finish(in);
     auto result = decode_native_composition(payload);
     require(result.native_query_version == number, "native query envelope/version mismatch");
-    validate_native_query(result);
+    validate_execution_purpose(result);
     return result;
 }
 NativeQuery read_native_query(const std::filesystem::path &path) {

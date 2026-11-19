@@ -32,6 +32,17 @@ metadata 单独选择只准备自己的依赖，不准备 DuckDB/PG，也不配�
 
 `--debug-link-mode standard|fast` 控制 Apple Debug 链接时是否跳过相同函数合并，默认 fast；`standard` 独立关闭该优化。fast 保留完整调试信息，可能增加二进制大小；Release 不受影响，其他平台保留原链接行为。该选项通过开发入口与 runner 一致传递，不改变依赖包的 ABI 或复用主工程的 C++17 库。
 
+<a id="repository-downloads"></a>
+## 仓库内固定下载材料
+
+默认准备直接读取仓库 `downloads/`，不再临时访问外部下载源。`downloads/manifest.json` 记录每个材料的来源、固定 SHA-256、大小和路径；归档放在 `downloads/` 的分类子目录，Git LFS 管理大文件，清单、Python 锁文件及说明保持普通 Git 文本。首次 clone/worktree checkout 需安装 Git LFS 并执行 `git lfs pull`；工具发行包也保存在 `downloads/tools/`（普通 Git 文件），以便缺少 Git LFS 的机器引导安装。不能将 LFS 指针当作归档使用。
+
+`prepare_dev.py`、runner 环境准备及对应 bootstrap 自动从该目录取得 DuckDB/httpfs、gRPC、PostgreSQL、Iceberg/Arrow、libhdfspp、Rust 工具链/crates 和 HDFS Git bundle，沿用各 bootstrap 原有固定摘要及安装回执校验。下载目录是只读输入，材料复制/解包/构建仍在当前 checkout 的 `.deps/`，保留其他 worktree 隔离。缺项、损坏、配方 pin 与清单不一致均立即报错，不回退外网。已有合格安装或编译制品仍优先复用；不为迁移材料目录强制清缓存或重复构建。
+
+Python 准备使用 CPython 3.12（默认优先选择已安装的 `python3.12`，可显式 `--venv-python`），从 `downloads/python/` 以 `--no-index --require-hashes` 和固定 requirements 安装，禁止索引查询及版本检查。当前材料覆盖 macOS ARM64、Linux x86_64；其他平台或 Python ABI 需先将对应版本及摘要的材料加入清单。原生 HDFS writer 从固定 Git bundle 导入原始 commit 后，Cargo 在离线模式下消费完整锁定 vendor 源码，不访问 crates.io 或 GitHub。
+
+`python3 scripts/run_tests.py --tests repository_downloads --list` 后执行同一选择，可核验全量归档和缺失/损坏/LFS 指针拒绝行为；`--tests repository_downloads_python` 经 runner 在自己的隔离 Python 环境验证本地 wheel 安装。不运行引擎或 SQL。远端 nightly 源码快照携带 `downloads/` 的实际材料，容器里的相同脚本读取仓库路径，无需另配外部归档缓存。更新依赖时同时修改原 pin、归档及清单，不将安装目录、对象文件、凭据或测试数据加入此目录。
+
 ## 选择范围与模式
 
 `master_dispatch_timing` 是本地派发分段 mock：100/1000 个逻辑 Worker、真实调度与元数据编码、单个异步回复线程，不执行 SQL 或网络 RPC。默认输出阶段分位数；设置 `CSPARK_DISPATCH_TIMING_OUTPUT` 为可写 CSV 路径可保留逐 Task 数据。还记录提交到最后预留/编码发送/模拟回执/控制线程running的时间、整批结果完成时间及同区间进程CPU时间和任务步数；另按running→成功状态→读取回调→确认回调→selected拆分结果推进等待（mock回调本身返回常量，不执行SQL/结果I/O）；CPU包含mock、计时回复线程和结果路径，不是Master独占CPU。channel缓存另以相同128项临时容量、三轮交替顺序比较无持有/有效对端持有的循环重建；不建立端点连接，也不将独立缓存微测量计入派发延迟或当作真实集群吞吐、网络延迟证据。
@@ -90,7 +101,7 @@ python3 scripts/run_tests.py --suite tooling --tests documentation
 | `--dependency-archive PATH` | 缓存缺失时导入匹配本机平台/工具链/配方的 `.tar.gz` 依赖包，逐文件核验后发布，不编译依赖 |
 | `--native-package-only` | runner 的仅依赖准备模式，须配合 native 选择和 `--prepare-only`；日常使用 `prepare_dev.py --dependencies-only` |
 | `--grpc-prefix PATH` | 显式只读 gRPC 安装，核对完整构建身份和实际文件摘要；须使用 cached 模式，不匹配即拒绝 |
-| `--venv-python PATH` | 用于新建隔离测试环境的 Python ≥3.11；与只读 --test-python 互斥。默认探测当前解释器与 PATH 中可用的 3.12/3.11/3.13 |
+| `--venv-python PATH` | 用于新建隔离测试环境的 CPython 3.12；与只读 --test-python 互斥。默认优先探测 PATH 中的 python3.12 |
 | `--java-home / --metadata-compiler` | 指定 JDK 17、独立元信息 C++23 编译器 |
 
 UT/IT/E2E 的目标责任及现有入口映射见[测试架构](README.md#测试架构)。各层互斥，旧 `system` suite 已撤销；原名入口用 `--tests` 选择，不能将旧 system 集合视为新 E2E 集合。任一显式名称不属于所选层次即失败，即使同时有其他名称匹配，也不静默执行部分选择。
@@ -208,11 +219,11 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 
 新建安装、构建和报告使用本 checkout 的 `.deps/test-runner/`、`build/test-runner/` 和 `runs/test-runner/`（固定 Iceberg bootstrap 的不可变下载/源码仍在本 checkout `.deps/`）；校验通过的现有原生安装可以只读复用。拒绝将写入路径通过 symlink 指向其他 checkout。同一 checkout 的 runner 用非阻塞锁排他，重复启动立即报错。中断只终止自己创建的子进程组，不使用全局 kill 或清理其他终端的进程。
 
-这里的隔离指安装、源码、构建和报告目录；测试仍使用各自拥有的系统临时目录。pip/Maven 可以按原配置使用下载缓存，不修改其他虚拟环境、已安装依赖或构建制品。
+这里的隔离指安装、源码、构建和报告目录；测试仍使用各自拥有的系统临时目录。Python 安装使用仓库固定 wheels；不修改其他虚拟环境、已安装依赖或构建制品。Maven 专项仍沿其已有配置，本次分区/HDFS 材料不包含额外 JVM 专项依赖。
 
 DuckDB C++ 的归档、实际库/头文件与运行版本均核对；PG 核对 17.4、归档来源摘要和当前 Portal 补丁摘要。gRPC 1.76.0 及其固定 gitlink 依赖按 `scripts/grpc-sources.json` 的官方归档 SHA-256 和实际源码回执校验；BoringSSL当前使用官方GitHub镜像同一提交的固定归档SHA，未启用可选的`tree_sha256`替代校验；获取来源和等价树核验见[gRPC来源说明](../work-items/grpc-transport.md#固定提交的归档校验)。两种工具链内分别构建。Python 固定 DuckDB 2.0.0 / PyIceberg 0.10.0 / PyArrow 26.0.0 / Moto 5.2.4 / grpcio 1.76.0 / Protobuf 6.33.0，扩展核对固定压缩归档与解压内容，并实际加载。Hudi 与 metadata oracle 使用源码摘要命名的独立安装，记录源码和构建输出摘要，旧 oracle 缺少匹配证据时重新准备到独立目录。元信息构建也与 `.deps/metadata-build` 分离。
 
-入口本身可由 Python 3.9+ 执行；固定 DuckDB/PyArrow 测试包要求用于 venv 的解释器 ≥3.11，缺少兼容解释器时在安装前报错。`--cache-from` 可只读复制固定 gRPC 源码归档，也可复用旧 metadata 构建缓存中的 CRoaring/Nanoarrow/utf8proc/nlohmann-json 下载包，经 bootstrap 固定摘要校验后使用本地 URL，不复用原构建和对象文件。
+入口本身可由 Python 3.9+ 执行；仓库固定 DuckDB/PyArrow wheels 要求用于新建 venv 的解释器为 CPython 3.12，缺少兼容解释器时在安装前报错。`--cache-from` 可只读复制固定 gRPC 源码归档，也可复用旧 metadata 构建缓存中的 CRoaring/Nanoarrow/utf8proc/nlohmann-json 下载包，经 bootstrap 固定摘要校验后使用本地 URL，不复用原构建和对象文件。
 
 环境准备调用现有 bootstrap，不覆盖旧安装。测试子进程移除 HTTP 代理和旧私有 PG debug 标志；依赖下载仍使用调用者的下载环境。选中完整 all 时逐项对照 CMake 源码声明与配置后注册，不能靠固定测试总数判断完整性。真实远程 S3/HDFS 的专用凭据/服务验收不由本机模拟测试自动覆盖。
 
@@ -405,7 +416,7 @@ nightly / 单轮 / trace / 准备均由 `nightly_resources.py` 动态申请远�
 
 ### 跨 Stage 多跳过滤对照
 
-选定 SQL trace 可使用 `--trace-runtime-filter on|off`，仅允许 `--tpcds-trace`。两组固定AQE off、保留生产Parquet和原有资源预算，配置写入本次 `nightly-config.json`，不污染标准nightly默认值。先 `--list`，核验匹配制品并 `--check-only` 后执行；新源码须先通过既有独立 `--nightly --prepare-only` 准备。比较同一制品的输出行数/字节、传播选择与实际扫描准备日志、SQL耗时及同文件oracle；未及时就绪的可选过滤不当作成功。该模式不是完整nightly，不自动归档。语义与等待边界见[多跳过滤](../design/distributed-execution.md#8-shuffle)。
+选定 SQL trace 可使用 `--trace-runtime-filter on|off`，仅允许 `--tpcds-trace`。两组固定AQE off、保留生产Parquet和原有资源预算，配置写入本次 `nightly-config.json`，不污染标准nightly默认值。先 `--list`，核验匹配制品并 `--check-only` 后执行；新源码须先通过既有独立 `--nightly --prepare-only` 准备。比较同一制品的输出行数/字节、传播选择与实际扫描准备日志、SQL耗时及同文件oracle；未及时就绪的可选过滤不当作成功。该模式不是完整nightly，不自动归档。语义与等待边界见[多跳过滤](../design/execution/shuffle.md#8-shuffle)。
 
 选定 SQL 的 Parquet 内部诊断可使用 `--duckdb-parquet-diagnostics`，制品准备、trace 预检及执行须保持一致；计时定义、固定源码补丁与嵌套关系见[性能计量](benchmarking.md#选配-parquet-内部计时制品)。普通库和诊断库独立保留，不替换共享依赖。两者均包含固定 DuckDB/httpfs 取消适配、异步写入顺序补丁及静态 httpfs。诊断库另叠加 Parquet 观测补丁，使用自己的已打补丁头文件和内容回执。
 

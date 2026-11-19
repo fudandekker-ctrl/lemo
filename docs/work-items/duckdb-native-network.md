@@ -3,7 +3,7 @@
 2026-10-29。基线为已提交的首片 `9bdde71`，分支
 `codex/duckdb-distributed-planning-20261029`。用户要求先提交首片，再继续推进。
 本片实现原生片段跨两个真实 Worker 进程的任务交接，保持既有 Task/Attempt、
-文件传输、资源、取消和 Manifest 发布路径。目标见[规划复用方案](../design/duckdb-distributed-planning.md)。
+文件传输、资源、取消和 Manifest 发布路径。目标见[规划复用方案](../design/planning.md)。
 
 ## 实现与职责
 

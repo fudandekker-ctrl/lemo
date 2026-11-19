@@ -20,9 +20,9 @@
 ### 理解系统与正确性边界
 
 1. [总体架构](design/README.md)：理解目标、角色和状态权威，再沿[一次查询的端到端阅读路径](design/README.md#一次查询的端到端阅读路径)串起准备、固定读取、规划、调度、执行、结果与释放。
-2. [数据描述与规划分层](design/data-description.md)：理解来源、字段身份、Dataset/RDD 与物理属性。
-3. 按关注点读[前端](design/frontend.md)、[master](design/master.md)、[Worker](design/worker.md)或[元信息](design/metadata.md)；执行依赖和物化读[分布式执行](design/distributed-execution.md)。
-4. 涉及值语义时读[类型设计](design/types.md)和[SQL 语义参考](reference/sql-semantics.md)；涉及业务提交时读[内部事务](design/internal-transactions.md)。
+2. [查询规划总览](design/planning.md)：理解阶段与决策权，再按[数据模型](design/data-description.md)和[物理计划](design/physical-plan.md)深入。
+3. 按关注点读[前端](design/frontend.md)、[master](design/master.md)、[Worker](design/worker.md)或[元信息](design/metadata.md)；跨角色交接读[执行总览](design/distributed-execution.md)，中间数据机制读[Shuffle 专题](design/execution/shuffle.md)。
+4. 涉及值语义时读[类型设计](design/types.md)和[SQL 语义参考](reference/sql-semantics.md)；涉及业务提交时读[受管内表事务](design/managed-tables.md)。
 
 设计说明系统最终应有的架构、有效契约与目标，作为后续功能的设计依据；判断是否已经实现，再查能力矩阵及对应实现参考，不从设计图推断交付完成。
 
@@ -30,11 +30,11 @@
 
 | 问题 | 功能行为与架构机制 |
 |---|---|
-| 逻辑计划怎样变成分布式物理计划和任务 | [分布式物理计划设计](design/physical-plan.md)，计划分层、物理合同与展开边界 |
+| 逻辑计划怎样变成分布式物理计划和任务 | [规划总览](design/planning.md) → [物理模型](design/physical-plan.md) → [算子合同](design/planning/operators.md)、[编译展开](design/planning/compilation.md)或[自适应修订](design/planning/adaptive.md) |
 | 万级 Worker 如何组群与维持成员关系 | [集群功能契约](design/master.md#集群资源与派发契约)、[组群架构与问题](design/master.md#large-cluster-architecture) |
 | 一个 Task 如何分配给 Worker | [Task 分配契约与架构](design/master.md#task-placement) |
 | Worker 接到 Task 后如何执行 | [执行功能契约](design/worker.md#task-execution-contract)、[单机 engine 架构与问题](design/worker.md#task-execution-architecture) |
-| 中间数据如何写出、读取和回收 | [Shuffle 功能契约](design/distributed-execution.md#shuffle-functional-contract)、[Shuffle 架构与问题](design/distributed-execution.md#shuffle-architecture) |
+| 中间数据如何写出、读取和回收 | [Shuffle 功能契约](design/execution/shuffle.md#shuffle-functional-contract)、[Shuffle 架构与问题](design/execution/shuffle.md#shuffle-architecture) |
 
 功能契约说明行为与失败条件，架构说明组件、状态权威及实现机制；协议维护字段和参数，指南维护操作。代码核对发现的问题写入对应设计的问题节，按[问题归属与生命周期](#问题归属与生命周期)区分确认缺陷、静态风险、未实现目标和证据缺口；测试覆盖与当前运行通过结果分别说明。
 
@@ -50,7 +50,7 @@
 ### 核对能力与限制
 
 1. 用[能力矩阵](development/capabilities.md)确认类型、签名、查询形状和明确限制。
-2. 用[开发进展](development/README.md)了解当前实现及已知缺口，再按对应设计、接口和源码核对。
+2. 用[研发入口](development/README.md)定位活动问题，再按对应设计、接口和源码核对。
 3. 验证当前制品时按[测试规则](testing/README.md)选择实际场景与环境，源码阅读、实验结果和运行验收分别判断。
 
 当前文档不依赖历史试验的报告、通过数、计时或日志目录。少量仍有解释价值的上游对照、决策理由和故障反例可按需查[工作项](work-items/README.md)；它们不形成长期实验台账，也不替代当前合同。
@@ -73,22 +73,28 @@
 | `work-items/` | 需要独立说明的源码对照、设计取舍、问题分析 | 每次实验、测试和合并的强制流水账 |
 | `history/` | 仍能解释现行约束的少量历史资料 | 为保存过程而复制的整页快照或实验档案 |
 
-优化器现有策略、Spark 4.0.1 对照与后续依赖见[迁移顺序](development/roadmap.md)。
+优化器现有策略、Spark 4.0.1 对照与后续依赖见[后续依赖](development/roadmap.md)。
 
 ## 接口与语义参考
+
+- [运行日志与诊断事件](reference/runtime-observability.md)、[查询结果存储](reference/result-storage.md)。
+
+- [规划内核集成](reference/planning-kernel.md)、[优化规则与选择接口](reference/optimizer-framework.md)、[统计事实与估算](reference/optimizer-statistics.md)、[固定来源与扫描规划](reference/scan-planning.md)。
 
 - [NativeQuery / SourceBinding](reference/protocols/bound-plan.md)、[执行计划](reference/protocols/execution-plan.md)、[Task/原生片段/Result](reference/protocols/task.md)。
 - [gRPC内部通信与生命周期](reference/protocols/transport.md)、[frontend–master](reference/protocols/frontend-master.md)、[集群成员/资源/结果保留](reference/protocols/cluster.md)。
 - [SQL 与分布语义](reference/sql-semantics.md)、[SQL 基础转换详细契约](reference/sql-foundations.md)、[聚合状态](reference/aggregation.md)、[语义兼容差异](reference/type-semantics-differences.md)。
 - [S3 发布与回收 API](reference/s3.md)。
-- [Catalog](reference/catalog.md)、[统一元信息描述](reference/metadata-service.md)、[扫描规划](reference/scan-planning.md)、[文件发布与 Iceberg 历史引用 API](reference/iceberg-writing.md)。
+- [元信息服务与固定读取接口](reference/metadata-service.md)、[扫描规划](reference/scan-planning.md)、[文件发布与完整性](reference/file-publication.md)。
+
+旧自有格式只在[兼容事务设计](design/compatibility/internal-tables.md)、[兼容 Catalog 接口](reference/compatibility/catalog.md)及[兼容操作指南](guides/tables/compatibility/internal-tables.md)维护，不作为正常建表和写入入口。
 
 ## 部署和操作指南
 
 - 服务：[frontend](guides/deployment/frontend.md)、[集群](guides/deployment/cluster.md)、[Worker](guides/deployment/worker.md)、[控制台](guides/deployment/console.md)。
 - [优化开关手册](guides/deployment/cluster.md#优化开关使用手册)：编译规则、默认值、配置与回退。
 - 查询与恢复：[SQL](guides/sql.md)、[查询失败与重新提交](guides/recovery.md)。
-- 表：[内部表](guides/tables/internal.md)、[外部目录](guides/tables/external-catalog.md)、[Iceberg](guides/tables/iceberg.md)、[Hudi/普通文件表](guides/tables/open-tables.md)。
+- 表：[内部表](guides/tables/internal.md)、[外部目录](guides/tables/external-catalog.md)、[Hudi/普通文件表](guides/tables/open-tables.md)。
 - 存储：[S3](guides/storage/s3.md)、[HDFS](guides/storage/hdfs.md)。
 - 显式历史 fixture：[Catalog 固定来源调试工具](guides/tables/catalog-query.md)，不作为正常查询入口。
 - 验证环境：[Linux](testing/environments/linux.md)、[真实 HDFS](testing/environments/hdfs.md)、[真实 S3](testing/environments/s3.md)。
@@ -136,36 +142,33 @@
 
 复核先按根因匹配旧项，再更新证据；基线过旧标为待复核，不凭年龄或一个提交关闭。取得对应最终行为和必要验证证据后，更新合同、能力及测试，移除活动问题、失效导航和重复计划。误报须有排除依据；无需执行证据的纯静态命题按其证明闭合。解决后仅保留仍解释有效约束的最小理由/反例，不维护持续增长的已关闭问题库，旧内容由 Git 追溯。
 
-文档静态检查通过统一入口运行，不准备数据库或构建引擎：
+### 正文组织与证据
+
+设计按最终架构描述职责、交接、不变量和必要理由；未实现部分标明目标、边界与待解问题，不预造机制。实现范围归能力矩阵和接口参考，运行结论须注明实际制品、环境和范围；源码阅读、静态检查与运行验收分别表述，不用设计目标或生成清单代替验证。
+
+当前文档只维护最新状态，不保留按 v11/v12 等历史版本或功能接入顺序追加的叙述；仍有效的协议版本、兼容与拒绝规则归协议文档。状态页直接描述能力和限制，不记录临时授权、中间进度或“本轮新增”。旧内容由 Git 追溯，不另存快照。必要的上游版本、决策理由、反例与具名证据基线用于解释现行合同，不作为开发流水账。
+
+| 变化 | 更新位置 |
+|---|---|
+| 代理工作规则与执行方法 | AGENTS.md 维护入口，详细方法归项目 skills 或对应 owner |
+| 职责、正确性约束或设计取舍 | 对应详细设计；跨模块变化同步总体设计 |
+| 接口、编码、兼容行为 | 对应参考/协议文档 |
+| 命令、配置、部署或故障处理 | 对应指南 |
+| SQL 准入或支持边界 | 能力矩阵；使用入口引用该矩阵 |
+| 当前实现、能力缺口或后续依赖 | 开发进展/能力矩阵/路线图，遵守上述问题生命周期 |
+| 实验与故障经验 | 长期不变量归设计，可复现处理归指南；只保留解释有效约束的结论、条件和必要反例 |
+
+当前设计、参考和指南应独立指导对应工作；有效格式、恢复前提和设计条件不能只藏在历史链接中。易变接口注明核对基线和方式；稳定设计不机械刷新日期，也不因编辑文档暗示已重新核验源码或运行结果。
+
+### 修改与检查
+
+移动文件时同步入站链接、出站相对路径、锚点及仓库内路径引用。文档整理不改变运行现场；产物保留遵守[测试产物边界](testing/README.md#测试产物的保留边界)，不为文档链接延长全部附件寿命或补造现场。已清理的证据不得继续描述为可访问或已重新核验。
+
+仅文档变更按[测试规则](testing/README.md)做内容、链接与差异审阅，不准备数据库或构建引擎：
 
 ```sh
 python3 scripts/run_tests.py --suite tooling --tests documentation --list
 python3 scripts/run_tests.py --suite tooling --tests documentation
 ```
 
-检查器对 README、AGENTS 和 docs 中的本地文件/锚点错误返回失败；对改动的现行文档给出不可达页面、过程措辞和长段落重复的审阅提示。提示不自动判错，也不新增例外清单；合理的运行轮次或必要重复由审阅判断。它不访问外网，不判断两个不同表述是否语义重复，也不能证明文档与源码一致。
-
-
-当前状态页直接描述已实现能力、限制和证据入口，不使用“本轮”“当前分支新增”“随后”等相对实施叙述，不记录临时授权或开发中的中间验收状态。完成后按实际结果更新状态摘要；不为每次实验、失败、复验或合并强制创建长期文档。
-
-同一结论只维护一处，其他文档链接它。总体职责以设计为准，实际支持以能力/接口参考为准，验证结论必须注明实际制品、环境和范围；发现冲突先核对源码和证据，不用设计目标覆盖实现事实。
-
-| 变化 | 更新位置 |
-|---|---|
-| 工作方式或必须每次遵守的规则 | AGENTS.md，详细方法链接对应文档 |
-| 职责、正确性约束或设计取舍 | 对应详细设计；跨模块变化同步总体设计 |
-| 接口、编码、兼容行为 | 对应参考/协议文档 |
-| 命令、配置、部署或故障处理 | 对应指南 |
-| SQL 准入或支持边界 | 能力矩阵；使用入口引用该矩阵 |
-| 当前实现、能力缺口或后续依赖 | 开发进展/能力矩阵/路线图；任务中的临时进度不进入长期文档 |
-| 实验得出可长期使用的结论 | 提取结论、适用条件和必要理由写入对应设计、参考或指南；过程无独立价值则删除 |
-
-设计以最终架构组织正文，不按实施或迁移阶段叙述。已确定部分写明职责、交接、不变量和必要理由；理解不足的未实现部分只写目标、原则、边界和待解问题，具体机制留待实施前讨论，不为章节完整预造细节。迁移步骤、临时授权、工作包、过渡结构和已被最终设计覆盖的中间结论从现行设计删除，不默认转存历史。实现及验证状态归能力矩阵、开发状态和证据，设计只在必要位置标注“目标/未实现”并链接；参考中的缺口须标注具体接口与范围。旧协议只在兼容部分保留，不按每次功能追加“本轮增量”。历史快照中的原措辞按基线解释，不用旧任务授权驱动新工作。
-
-当前设计、参考和指南应能独立指导对应工作；仍在使用的格式、恢复前提和有效设计条件放在当前责任文档。历史链接只在能解释有效反例或决策时保留，不承载当前契约唯一说明，不要求保存全部实验附件。导航可从多条路径引用同一正文，不为不同读者复制文件。
-
-易变的接口说明在核对时注明日期、源码/制品基线及核对方式；源码阅读、静态检查与运行验收分别标明。稳定设计不为凑日期反复更新。生成清单只说明可从源码导出的事实，不能自动产生“已验证通过”的声明。
-
-踩坑经验按用途归位：长期不变量写设计，可复现故障处理写指南，已修缺陷只在必要时保留最小反例与原因；被现行结论覆盖的计划、试验和重复集成记录可以删除，不自动转存历史。不要另建持续增长的避坑大全。
-
-移动文件时更新入站链接、出站相对路径、锚点及仓库内路径引用。文档整理不顺带修改运行现场；产物是否需要保留按[测试产物的保留边界](testing/README.md#测试产物的保留边界)判断，不因历史链接而延长全部附件的寿命，也不为凑齐链接复制或补造实验附件。已清理的现场不能继续描述为可访问或已重新核验。不伪造验证结果。仅文档变更按[测试规则](testing/README.md)做内容、链接和差异检查。
+检查器对 README、AGENTS 和 docs 中的本地文件/锚点错误返回失败；对改动的现行文档给出不可达页面、过程措辞和长段落重复的审阅提示。提示由内容审阅判断，不自动判错或新增例外清单。检查器不访问外网，也不能证明语义无重复或文档与源码一致。

@@ -9,7 +9,7 @@
 #include "../native_query_fixture.hpp"
 #include "../native_resource_fixture.hpp"
 #include "../registered_cluster_fixture.hpp"
-#include "cspark/cli/sql_execution.hpp"
+#include "cspark/cli/query_planning.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/registration.hpp"
 #include "cspark/master/query_service.hpp"

@@ -1,7 +1,7 @@
 #include "../remote_result_storage_fixture.hpp"
 #include "../expression_builders.hpp"
 #include "../native_query_fixture.hpp"
-#include "cspark/cli/sql_execution.hpp"
+#include "cspark/cli/query_planning.hpp"
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/storage/hdfs.hpp"
 #include "cspark/storage/storage.hpp"

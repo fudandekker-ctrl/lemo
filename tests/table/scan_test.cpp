@@ -12,7 +12,7 @@
 #include <duckdb/main/http/http_transport_manager.hpp>
 #include "cspark/storage/storage.hpp"
 #include "cspark/native_planning/query.hpp"
-#include "cspark/cli/sql_execution.hpp"
+#include "cspark/cli/query_planning.hpp"
 #include "../native_query_fixture.hpp"
 #include "cspark/table/scan.hpp"
 #include "cspark/table/table.hpp"

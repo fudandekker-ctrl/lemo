@@ -1,3 +1,4 @@
+#include "cspark/cli/query_planning.hpp"
 #include "cspark/plan/capacity.hpp"
 #include "cspark/native_planning/range.hpp"
 #include "cspark/common/async_log.hpp"
@@ -38,7 +39,6 @@
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
-#include "cspark/cli/sql_execution.hpp"
 #include "cspark/native_planning/physical.hpp"
 #include "cspark/native_planning/runtime.hpp"
 #include "cspark/native_planning/task.hpp"
@@ -805,25 +805,207 @@ void verify_fragment_local_ports(const TableCatalog &tables) {
     check(repeated,"fragment port fixture did not encode a materialized input");
 }
 
+PhysicalBuildOptions join_selection_options(const physical::PhysicalOptimizerOptions &policy) {
+    PhysicalBuildOptions options;
+    options.equi_join_selector = [policy](const auto &node, const auto &join, const auto &inputs) {
+        return physical::select_equi_join(node, join, inputs, policy);
+    };
+    options.non_equi_join_selector = [policy](const auto &node, auto type, const auto &inputs) {
+        return physical::select_non_equi_join(node, type, inputs, policy);
+    };
+    return options;
+}
+
+void verify_native_join_policy_boundary(const TableCatalog &tables) {
+    namespace p = physical;
+    for (auto strategy : {JoinStrategy::Shuffle,JoinStrategy::Auto,JoinStrategy::BroadcastRight}) {
+        for (bool equi : {true,false}) {
+            auto query = test::join_query_fixture(tables,"l","r");
+            if (!equi) query.native_blocks.front().joins.back().condition = comparison_expression("<>",
+                test::query_column(query,1,"k"),test::query_column(query,2,"k"));
+            PhysicalBuildOptions options; options.join_strategy = strategy;
+            options.optimizer.rules[NativeOptimizerRule::JoinOrder] = false;
+            options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide] = false;
+            auto built = build_native_physical_query(query,tables,options);
+            size_t joins = 0;
+            for (const auto &entry : built.plan.plan().nodes()) {
+                const auto &node = *entry.second;
+                if (equi && node.kind() == p::PhysicalNodeKind::BroadcastJoin) {
+                    ++joins;
+                    const auto &spec = dynamic_cast<const p::BroadcastJoinNode &>(node).parameters();
+                    check(strategy == JoinStrategy::BroadcastRight && spec.build_port == node.inputs()[1].port,
+                        "default equi planning changed the explicit right build");
+                } else if (equi && node.kind() == p::PhysicalNodeKind::HashPartitionedJoin) {
+                    ++joins; check(strategy != JoinStrategy::BroadcastRight,"default equi planning lost explicit broadcast");
+                } else if (!equi && node.kind() == p::PhysicalNodeKind::PartitionedNestedLoopJoin) {
+                    ++joins;
+                    const auto &spec = dynamic_cast<const p::PartitionedNestedLoopJoinNode &>(node).parameters();
+                    check(!spec.cartesian && spec.replicated_port == node.inputs()[1].port,
+                        "default non-equi planning changed the legacy complete right build");
+                }
+            }
+            check(joins == 1 && built.plan.plan().broadcast_candidates().empty(),
+                "default planning changed Join shape or introduced selection diagnostics");
+            auto raw = bind_native_logical_query(query,tables,options,{});
+            bool rejected = false;
+            try { (void)build_native_physical_plan(std::move(raw)); }
+            catch (const p::InvalidPhysicalPlan &) { rejected = true; }
+            check(rejected,"native bridge silently selected a Join without planner choices");
+        }
+    }
+    for (auto type : {NativeJoinKind::Left,NativeJoinKind::Right}) {
+        auto query = test::join_query_fixture(tables,"l","r",type);
+        query.native_blocks.front().joins.back().condition = comparison_expression("<>",
+            test::query_column(query,1,"k"),test::query_column(query,2,"k"));
+        PhysicalBuildOptions options;
+        options.optimizer.rules[NativeOptimizerRule::JoinOrder] = false;
+        options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide] = false;
+        size_t selections = 0;
+        options.non_equi_join_selector = [&](const auto &,auto,const auto &) -> p::BroadcastSelection {
+            ++selections; throw std::runtime_error("outer Join reached optional Inner/Cross selector");
+        };
+        auto built = build_native_physical_query(query,tables,options);
+        size_t joins = 0;
+        for (const auto &entry : built.plan.plan().nodes()) {
+            const auto &node = *entry.second;
+            if (node.kind() != p::PhysicalNodeKind::PartitionedNestedLoopJoin) continue;
+            ++joins;
+            const auto &spec = dynamic_cast<const p::PartitionedNestedLoopJoinNode &>(node).parameters();
+            check(!spec.cartesian && spec.replicated_port == node.inputs()[spec.type == p::JoinType::Right ? 0 : 1].port,
+                "outer non-equi planning changed the preserved-side domain");
+        }
+        check(joins == 1 && selections == 0 && built.plan.plan().broadcast_candidates().empty(),
+            "outer Join changed optional selector invocation or diagnostic behavior");
+    }
+    auto query = test::join_query_fixture(tables,"l","r");
+    PhysicalBuildOptions options; options.join_strategy = JoinStrategy::BroadcastRight;
+    options.optimizer.rules[NativeOptimizerRule::JoinOrder] = false;
+    options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide] = false;
+    size_t selections = 0;
+    options.equi_join_selector = [&](const auto &,const auto &,const auto &) -> p::BroadcastSelection {
+        ++selections; return {{},{},"fixture-selected-hash"};
+    };
+    auto built = build_native_physical_query(query,tables,options);
+    check(selections == 1 && built.plan.plan().broadcast_candidates().size() == 1,
+        "planner callback lost precedence or changed selection count");
+    const auto id = built.plan.plan().broadcast_candidates().begin()->first;
+    check(built.plan.plan().node(id).kind() == p::PhysicalNodeKind::HashPartitionedJoin,
+        "native bridge overrode the planner-selected Hash Join");
+}
+
+void verify_logical_physical_handoff(const TableCatalog &tables) {
+    verify_native_join_policy_boundary(tables);
+    namespace p = physical;
+    size_t selections = 0;
+    auto options = join_selection_options({});
+    options.buckets = 3;
+    options.equi_join_selector = [&](const auto &node, const auto &join, const auto &inputs) {
+        ++selections;
+        return p::select_equi_join(node, join, inputs, {});
+    };
+    auto logical = [&] {
+        auto query = test::join_query_fixture(tables, "l", "r");
+        return build_native_logical_query(query, tables, options);
+    }();
+    check(selections == 0, "logical planning selected a distributed Join implementation");
+    const auto identity = logical.identity();
+    const auto session = logical.session_id();
+    check(logical.options().buckets == 3, "logical handoff lost effective build options");
+    {
+        auto first = logical.copy_plan();
+        auto second = logical.copy_plan();
+        check(first.root && second.root && first.root.get() != second.root.get() &&
+            first.types == second.types && first.names == second.names,
+            "logical inspection shares mutable state or changes its result");
+        first.root.reset();
+        first.names.clear();
+        auto third = logical.copy_plan();
+        check(third.root && third.names == second.names, "logical inspection mutated the owned plan");
+    }
+    auto moved = build_native_logical_query(test::scan_query_fixture("l", tables.at("l")), tables);
+    check(moved.session_id() != session, "independent logical builds share a session identity");
+    moved = std::move(logical);
+    bool consumed = false;
+    try { (void)logical.copy_plan(); }
+    catch (const p::InvalidPhysicalPlan &) { consumed = true; }
+    check(consumed, "moved logical handle remained available");
+    auto physical = build_native_physical_plan(std::move(moved));
+    check(selections == 1 && physical.session->identity() == identity && physical.session->id() == session &&
+        physical.plan.plan().identity() == identity && physical.plan.plan().session() == session,
+        "physical construction lost the logical owner or reselected the Join");
+    consumed = false;
+    try { (void)build_native_physical_plan(std::move(moved)); }
+    catch (const p::InvalidPhysicalPlan &) { consumed = true; }
+    check(consumed, "logical handle was consumed twice");
+    for (const auto &node : physical.plan.plan().nodes())
+        check(node.second->kind() != p::PhysicalNodeKind::Exchange,
+            "logical-to-physical construction performed mandatory preparation");
+    auto prepared = p::prepare_physical_plan(std::move(physical.plan));
+    auto partitioned = p::lower_physical_partitions(prepared);
+    const auto lowered = p::lower_physical_stages(prepared, partitioned, [&](const auto &request) {
+        return encode_native_region(*physical.session, request);
+    });
+    validate_plan(lowered.execution);
+    check(selections == 1, "preparation or lowering reselected a Join");
+
+    auto failing_options = options;
+    failing_options.equi_join_selector = [](const auto &, const auto &, const auto &) -> p::BroadcastSelection {
+        throw std::runtime_error("logical handoff fixture selection failure");
+    };
+    auto failing = build_native_logical_query(test::join_query_fixture(tables, "l", "r"), tables, failing_options);
+    bool failed = false;
+    try { (void)build_native_physical_plan(std::move(failing)); }
+    catch (const std::runtime_error &error) {
+        failed = std::string(error.what()) == "logical handoff fixture selection failure";
+    }
+    check(failed, "physical construction hid a selection failure");
+    consumed = false;
+    try { (void)failing.session_id(); }
+    catch (const p::InvalidPhysicalPlan &) { consumed = true; }
+    check(consumed, "failed physical construction retained a partially consumed logical handle");
+    check(physical.session->copy_logical_plan().root != nullptr,
+        "failed construction damaged another query's session");
+}
+
+void verify_join_order_statistics(const TableCatalog &tables) {
+    namespace p = physical;
+    auto query = test::join_query_fixture(tables, "l", "r");
+    const auto keyed = build_native_physical_query(query, tables);
+    const auto keyed_statistics = keyed.session->join_order_statistics();
+    check(keyed_statistics && keyed_statistics->size() == 1 && keyed_statistics->front().keyed,
+        "native Join-order evidence lost the admitted Hash key");
+    query.native_blocks.front().joins.back().condition = comparison_expression("<",
+        test::query_column(query,1,"k"), test::query_column(query,2,"k"));
+    const auto unkeyed = build_native_physical_query(query, tables);
+    const auto unkeyed_statistics = unkeyed.session->join_order_statistics();
+    check(unkeyed_statistics && unkeyed_statistics->size() == 1 && !unkeyed_statistics->front().keyed,
+        "native Join-order evidence granted an inequality a Hash key");
+    query.native_blocks.front().joins.back().kind = NativeJoinKind::Left;
+    const auto outer = build_native_physical_query(query, tables);
+    check(!outer.session->join_order_statistics(), "native Join-order evidence admitted an outer Join");
+    const auto scan = build_native_physical_query(test::scan_query_fixture("l", tables.at("l")), tables);
+    const auto empty = scan.session->join_order_statistics();
+    check(empty && empty->empty(), "Join-free native plan acquired a Join cost");
+}
+
 void verify_cartesian_partitions(const NativeQuery &query,const TableCatalog &tables) {
     namespace p=physical;
     PhysicalBuildOptions build_options;build_options.buckets=3;
     for(bool small:{false,true}) {
+        build_options.non_equi_join_selector = [small](const auto &node, auto type, const auto &) {
+            p::PhysicalEstimate right;
+            right.rows = small ? 1 : 100000000;
+            right.bytes = small ? 100000000 : 1;
+            return p::select_non_equi_join(node, type, {{nullptr, &right}}, {});
+        };
         auto candidate=build_native_physical_query(query,tables,build_options);
-        for(const auto &entry:candidate.plan.plan().nodes()) if(entry.second->kind()==p::PhysicalNodeKind::PartitionedNestedLoopJoin) {
-            candidate.plan.set_estimate(entry.second->inputs()[0].producer, {});
-            p::PhysicalEstimate estimate;
-            estimate.rows = small ? 1 : 100000000;
-            estimate.bytes = small ? 100000000 : 1;
-            candidate.plan.set_estimate(entry.second->inputs()[1].producer, estimate);
-        }
-        candidate.plan=p::optimize_physical_plan(std::move(candidate.plan));
         for(const auto &entry:candidate.plan.plan().nodes()) if(entry.second->kind()==p::PhysicalNodeKind::PartitionedNestedLoopJoin)
             check(dynamic_cast<const p::PartitionedNestedLoopJoinNode &>(*entry.second).parameters().cartesian!=small,"non-equi size selection ignored threshold");
     }
-    auto build=build_native_physical_query(query,tables,build_options);
     p::PhysicalOptimizerOptions options;options.auto_broadcast=false;
-    build.plan=p::optimize_physical_plan(std::move(build.plan),options);
+    build_options = join_selection_options(options);
+    build_options.buckets = 3;
+    auto build=build_native_physical_query(query,tables,build_options);
     p::NodeId join_id;
     for(const auto &entry:build.plan.plan().nodes()) if(entry.second->kind()==p::PhysicalNodeKind::PartitionedNestedLoopJoin) {
         check(dynamic_cast<const p::PartitionedNestedLoopJoinNode &>(*entry.second).parameters().cartesian,"Cartesian not selected");join_id=entry.first;
@@ -848,6 +1030,13 @@ void verify_cartesian_partitions(const NativeQuery &query,const TableCatalog &ta
         check(partitioned.reads(output,join.inputs()[0].port,i).front().partition==left.at(i/right.size()),"Cartesian left mapping");
         check(partitioned.reads(output,join.inputs()[1].port,i).front().partition==right.at(i%right.size()),"Cartesian right mapping");
     }
+    bool unknown_partition_rejected = false;
+    try {
+        (void)partitioned.reads(output, join.inputs()[0].port, static_cast<uint32_t>(left.size() * right.size()));
+    } catch (const p::InvalidPhysicalPlan &error) {
+        unknown_partition_rejected = std::string(error.what()).find("unknown child partition") != std::string::npos;
+    }
+    check(unknown_partition_rejected, "Cartesian read accepted a partition outside the selected domain");
     const auto lowered=p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request){return encode_native_region(*build.session,request);});
     validate_plan(lowered.execution);
     const auto plan=expand_native_execution_regions_for_validation(lowered.execution);
@@ -1476,12 +1665,13 @@ void verify_shared_read_identities(const TableCatalog &tables) {
     query.native_blocks = {producer,consumer}; query.native_root = 2;
     auto build = build_native_physical_query(query,tables);
     std::set<p::ValueId> seen;
-    size_t reads = 0, boundaries = 0;
+    std::vector<const p::SharedReadNode *> reads;
+    size_t boundaries = 0;
     for (const auto &entry : build.plan.plan().nodes()) {
         if (entry.second->kind() == p::PhysicalNodeKind::SharedBoundary) ++boundaries;
         if (entry.second->kind() != p::PhysicalNodeKind::SharedRead) continue;
-        ++reads;
-        const auto &node = *entry.second;
+        const auto &node = static_cast<const p::SharedReadNode &>(*entry.second);
+        reads.push_back(&node);
         std::map<p::ValueId,p::ValueId> identities;
         std::set<p::ValueId> occurrence;
         for (size_t i=0;i<node.outputs()[0].columns.size();++i) {
@@ -1495,7 +1685,20 @@ void verify_shared_read_identities(const TableCatalog &tables) {
         }
         seen.insert(occurrence.begin(),occurrence.end());
     }
-    check(reads == 2 && boundaries == 1,"shared identity fixture lost one producer or two reads");
+    check(reads.size() == 2 && boundaries == 1,"shared identity fixture lost one producer or two reads");
+    {
+        auto forged = build.plan.clone();
+        std::vector<p::PhysicalNodePtr> replacements;
+        replacements.push_back(std::make_unique<p::SharedReadNode>(reads.back()->description(), reads.front()->parameters()));
+        bool rejected = false;
+        try {
+            forged.replace_nodes(std::move(replacements));
+            forged.plan().validate();
+        } catch (const p::InvalidPhysicalPlan &error) {
+            rejected = std::string(error.what()).find("duplicate shared read occurrence") != std::string::npos;
+        }
+        check(rejected, "physical plan accepted two reads with the same shared occurrence");
+    }
     // A shared boundary may be rebound through a real, schema-preserving Exchange.
     const auto boundary = std::find_if(build.plan.plan().nodes().begin(),build.plan.plan().nodes().end(),
         [](const auto &entry) { return entry.second->kind() == p::PhysicalNodeKind::SharedBoundary; });
@@ -1510,6 +1713,19 @@ void verify_shared_read_identities(const TableCatalog &tables) {
     build.plan.replace_nodes(std::move(replacement));
     auto prepared = p::prepare_physical_plan(std::move(build.plan));
     auto partitions = p::lower_physical_partitions(prepared);
+    const p::OutputRef shared_output{description.id, description.outputs.front().port};
+    for (const auto &entry : prepared.plan().nodes()) {
+        if (entry.second->kind() != p::PhysicalNodeKind::SharedRead) continue;
+        const auto &node = *entry.second;
+        const p::OutputRef output{node.id(), node.outputs().front().port};
+        const auto &rdd = partitions.output(output);
+        check(rdd.partitions == std::vector<uint32_t>{0} && rdd.inputs.size() == 1 &&
+            rdd.inputs.front().kind == DependencyKind::Narrow && rdd.inputs.front().parent == partitions.output(shared_output).id,
+            "SharedRead changed the selected producer or partition domain");
+        const auto input = partitions.reads(output, node.inputs().front().port, 0);
+        check(input.size() == 1 && input.front().partition == 0 && !input.front().bucket,
+            "SharedRead did not consume the complete shared producer partition");
+    }
     p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
         if (request.kind == p::PhysicalNodeKind::SharedBoundary || request.kind == p::PhysicalNodeKind::SharedRead) {
             const auto reject = [&](p::FragmentRequest forged) {
@@ -1817,16 +2033,18 @@ void verify_range_computation_contracts(const TableCatalog &tables) {
     reject_changed_computation<p::RangeRouteNode>(query,tables,p::PhysicalNodeKind::RangeRoute,
         [](auto &spec) { spec.order[0].nulls_first = !spec.order[0].nulls_first; },"Range Route NULL order",false,options);
     auto build = build_native_physical_query(query,tables,options);
-    for(const auto &entry:build.plan.plan().nodes()) if(entry.second->kind()==p::PhysicalNodeKind::RangeBounds &&
+    auto prepared = p::prepare_physical_plan(std::move(build.plan));
+    const auto &plan = prepared.plan();
+    for(const auto &entry:plan.nodes()) if(entry.second->kind()==p::PhysicalNodeKind::RangeBounds &&
         dynamic_cast<const p::RangeBoundsNode &>(*entry.second).parameters().phase==p::BoundsPhase::Final) {
-        const auto &gather=build.plan.plan().node(entry.second->inputs().front().producer.node);
+        const auto &gather=plan.node(entry.second->inputs().front().producer.node);
         check(gather.kind()==p::PhysicalNodeKind::Exchange &&
             dynamic_cast<const p::ExchangeNode &>(gather).parameters().mode==p::ExchangeMode::Gather &&
-            build.plan.plan().node(gather.inputs().front().producer.node).kind()==p::PhysicalNodeKind::RangeBounds &&
-            dynamic_cast<const p::RangeBoundsNode &>(build.plan.plan().node(gather.inputs().front().producer.node)).parameters().phase==p::BoundsPhase::Partial,
+            plan.node(gather.inputs().front().producer.node).kind()==p::PhysicalNodeKind::RangeBounds &&
+            dynamic_cast<const p::RangeBoundsNode &>(plan.node(gather.inputs().front().producer.node)).parameters().phase==p::BoundsPhase::Partial,
             "Range boundary construction gathers original rows instead of local samples");
     }
-    auto prepared = p::prepare_physical_plan(std::move(build.plan)); auto partitions = p::lower_physical_partitions(prepared);
+    auto partitions = p::lower_physical_partitions(prepared);
     auto lowered=p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
         if (request.kind == p::PhysicalNodeKind::RangeSummary || request.kind == p::PhysicalNodeKind::RangeBounds || request.kind == p::PhysicalNodeKind::RangeRoute) {
             const auto reject = [&](p::FragmentRequest forged) {
@@ -1989,6 +2207,39 @@ void verify_local_computation_contracts(const TableCatalog &tables) {
         [](auto &spec) { spec.steps.push_back(spec.steps[0]); },"local step count");
     reject_changed_computation<p::PartitionLocalNode>(query,tables,p::PhysicalNodeKind::PartitionLocal,
         [](auto &spec) { ++spec.steps[0].computation.region.value; },"local computation region",true);
+    {
+        auto build = build_native_physical_query(query, tables);
+        const auto prepared = p::prepare_physical_plan(std::move(build.plan));
+        const auto &files = tables.at("l").files;
+        check(files.size() == 2 && files.front() != files.back(), "source handoff needs two distinct files");
+        const auto partitions = p::lower_physical_partitions(prepared, [](const auto &source) {
+            auto splits = p::fixed_source_partitions(source);
+            std::swap(splits.at(0).slices, splits.at(1).slices);
+            return splits;
+        });
+        const auto lowered = p::lower_physical_stages(prepared, partitions, [&](const auto &request) {
+            return encode_native_region(*build.session, request);
+        });
+        check(lowered.execution.stages.size() == 1 && lowered.execution.stages.front().tasks.size() == files.size(),
+            "Source/Filter/Project did not retain the selected narrow partition domain");
+        for (const auto &task : lowered.execution.stages.front().tasks) {
+            const auto partition = task.partition_id.value_or(task.id);
+            const auto &file = files.at(files.size() - 1 - partition);
+            check(task.inputs.size() == 1 && task.inputs.front().uri == "file://" + fs::absolute(file).lexically_normal().string(),
+                "EP did not bind the file selected by the Source RDD");
+        }
+        bool rejected = false;
+        try {
+            (void)p::lower_physical_partitions(prepared, [](const auto &source) {
+                auto splits = p::fixed_source_partitions(source);
+                splits.at(1).slices = splits.at(0).slices;
+                return splits;
+            });
+        } catch (const p::InvalidPhysicalPlan &error) {
+            rejected = std::string(error.what()).find("occurrence must be read whole exactly once") != std::string::npos;
+        }
+        check(rejected, "RDD accepted a duplicated source occurrence and a missing occurrence");
+    }
     query.native_blocks[0].order = {{test::query_column(query,1,"v"),false,false}};
     PhysicalBuildOptions conservative;conservative.range_sort=false;
     auto build = build_native_physical_query(query,tables,conservative);
@@ -2608,11 +2859,13 @@ void verify_statistics_handoff(TableCatalog tables) {
     tables.at("r").statistics.reset();
     auto query = test::join_query_fixture(tables, "l", "r");
     for (bool enabled : {false, true}) {
-        PhysicalBuildOptions options; options.join_strategy = JoinStrategy::Auto;
+        auto options = join_selection_options({enabled});
+        options.join_strategy = JoinStrategy::Auto;
         auto build = build_native_physical_query(query, tables, options);
         size_t known = 0, missing = 0, joins = 0;
         for (const auto &entry : build.plan.plan().nodes()) {
-            if (entry.second->kind() == p::PhysicalNodeKind::HashPartitionedJoin) {
+            if (entry.second->kind() == p::PhysicalNodeKind::HashPartitionedJoin ||
+                entry.second->kind() == p::PhysicalNodeKind::BroadcastJoin) {
                 ++joins;
                 const auto &estimate = build.plan.plan().estimates().at({entry.first,0});
                 check(!estimate.rows && !estimate.row_upper && !estimate.stored_bytes &&
@@ -2633,8 +2886,7 @@ void verify_statistics_handoff(TableCatalog tables) {
             }
         }
         check(known == 1 && missing == 1 && joins == 1, "statistics changed Join construction");
-        auto optimized = p::optimize_physical_plan(std::move(build.plan), {enabled});
-        auto prepared = p::prepare_physical_plan(std::move(optimized));
+        auto prepared = p::prepare_physical_plan(std::move(build.plan));
         check(prepared.plan().estimates().size() >= 2, "preparation lost source estimates");
     }
     // A multi-Join relation is a planning output, not another fixed table.
@@ -2653,10 +2905,11 @@ void verify_statistics_handoff(TableCatalog tables) {
     block.join_root = static_cast<uint32_t>(block.joins.size());
     test::query_outputs(chained,{{"k",test::query_column(chained,1,"k")},
         {"rv",test::query_column(chained,2,"v")},{"tv",test::query_column(chained,3,"v")}});
-    auto derived = build_native_physical_query(chained,known_tables);
+    auto derived = build_native_physical_query(chained,known_tables,join_selection_options({}));
     size_t inner_models = 0;
     for (const auto &entry : derived.plan.plan().nodes()) {
-        if (entry.second->kind()!=p::PhysicalNodeKind::HashPartitionedJoin) continue;
+        if (entry.second->kind()!=p::PhysicalNodeKind::HashPartitionedJoin &&
+            entry.second->kind()!=p::PhysicalNodeKind::BroadcastJoin) continue;
         const auto &estimate = derived.plan.plan().estimates().at({entry.first,0});
         check(estimate.estimated_rows && estimate.bytes && !estimate.rows && !estimate.row_upper &&
             !estimate.stored_bytes && estimate.cardinality_origin=="duckdb-2.0.0/optimized-inner-join" &&
@@ -2665,7 +2918,7 @@ void verify_statistics_handoff(TableCatalog tables) {
         ++inner_models;
     }
     check(inner_models==2,"statistics fixture lost the continuous Inner Join chain");
-    auto selected = p::optimize_physical_plan(std::move(derived.plan));
+    auto selected = std::move(derived.plan);
     bool derived_consumer = false;
     for (const auto &entry : selected.plan().broadcast_candidates()) {
         const auto &node = selected.plan().node(entry.first);
@@ -2725,16 +2978,14 @@ void verify_broadcast_selection(TableCatalog tables) {
     for (auto policy : {p::JoinSelectionPolicy::Auto,p::JoinSelectionPolicy::Shuffle,
                         p::JoinSelectionPolicy::BroadcastRight}) {
         for (bool enabled : {true,false}) {
-            PhysicalBuildOptions options;
+            p::PhysicalOptimizerOptions selection;
+            selection.auto_broadcast = enabled; selection.join_policy = policy;
+            auto options = join_selection_options(selection);
             options.join_strategy = policy == p::JoinSelectionPolicy::BroadcastRight ?
                 JoinStrategy::BroadcastRight : JoinStrategy::Shuffle;
             auto build = build_native_physical_query(query, tables, options);
-            p::PhysicalOptimizerOptions selection;
-            selection.auto_broadcast = enabled; selection.join_policy = policy;
-            const auto node_count = build.plan.plan().nodes().size();
-            auto optimized = p::optimize_physical_plan(std::move(build.plan), selection);
-            check(optimized.plan().nodes().size() == node_count &&
-                optimized.plan().broadcast_candidates().size() == 1, "selection changed graph or lost candidate");
+            auto optimized = std::move(build.plan);
+            check(optimized.plan().broadcast_candidates().size() == 1, "construction lost selection diagnostics");
             const auto entry = *optimized.plan().broadcast_candidates().begin();
             const auto &node = optimized.plan().node(entry.first);
             const auto &candidate = entry.second;
@@ -2803,8 +3054,8 @@ void verify_broadcast_selection(TableCatalog tables) {
         }
     }
     tables.at("l").statistics.reset();
-    auto unknown = build_native_physical_query(query, tables);
-    auto optimized = p::optimize_physical_plan(std::move(unknown.plan));
+    auto unknown = build_native_physical_query(query, tables, join_selection_options({}));
+    auto optimized = std::move(unknown.plan);
     for (const auto &entry : optimized.plan().broadcast_candidates())
         check(!entry.second.build_port && entry.second.reason == "no-eligible-size",
             "unknown statistics did not retain Hash");
@@ -2969,6 +3220,35 @@ void empty_output_nonnull_contracts() {
         empty=true;for(const auto &column:entry.second->outputs()[0].columns)check(!column.nullable,"Empty lost zero-row non-NULL proof");
     }
     check(empty,"empty proof fixture did not contain a proven Empty node");
+    namespace p = physical;
+    const auto prepared = p::prepare_physical_plan(std::move(build.plan));
+    const auto partitioned = p::lower_physical_partitions(prepared);
+    bool checked_snapshot = false;
+    (void)p::lower_physical_stages(prepared, partitioned, [&](const p::FragmentRequest &request) {
+        if (request.kind == p::PhysicalNodeKind::Empty) {
+            const p::OutputRef output{request.node.id, request.node.outputs.front().port};
+            check(request.inputs.empty() && partitioned.output(output).partitions == std::vector<uint32_t>{0},
+                "Empty lost its source-free partition");
+            const auto reject = [&](const p::FragmentRequest &forged) {
+                bool rejected = false;
+                try { (void)encode_native_region(*build.session, forged); }
+                catch (const p::InvalidPhysicalPlan &error) {
+                    rejected = std::string(error.what()).find("physical computation differs from frozen native region") != std::string::npos;
+                }
+                check(rejected, "Empty accepted a missing or changed snapshot");
+            };
+            auto forged = request;
+            forged.selected_node.reset();
+            reject(forged);
+            auto description = request.node;
+            ++description.regions.front().region.value;
+            forged.selected_node = std::make_shared<const p::EmptyNode>(std::move(description), p::EmptySpec{});
+            reject(forged);
+            checked_snapshot = true;
+        }
+        return encode_native_region(*build.session, request);
+    });
+    check(checked_snapshot, "Empty did not reach the fragment encoder");
     for(unsigned mode=0;mode<2;++mode) {
         auto invalid=query;auto &root=invalid.native_blocks[0];
         if(mode==0)root.filter.reset();
@@ -3200,7 +3480,7 @@ int main(int argc,char **argv) {
     if (pipeline_group != "execution" && pipeline_group != "boundaries" && pipeline_group != "count-nullability" && pipeline_group != "codec" &&
         pipeline_group != "expression-join-keys" && pipeline_group != "cartesian-capacity" && pipeline_group != "mapping" && pipeline_group != "errors" && pipeline_group != "joins" &&
         pipeline_group != "global-windows" && pipeline_group != "global-window-positions" && pipeline_group != "global-window-halos" && pipeline_group != "global-window-dynamic-tails" && pipeline_group != "global-window-range-tails" && pipeline_group != "global-window-state-exclude" && pipeline_group != "global-window-ordered-states" && pipeline_group != "ordering" && pipeline_group != "aggregates" && pipeline_group != "aggregate-states" &&
-        pipeline_group != "aggregate-finalize" && pipeline_group != "aggregate-demand") {
+        pipeline_group != "aggregate-finalize" && pipeline_group != "aggregate-demand" && pipeline_group != "partitioned-window") {
         std::cerr << "unknown physical pipeline group\n"; return 1;
     }
     fs::path root;
@@ -3254,9 +3534,13 @@ int main(int argc,char **argv) {
             test::query_outputs(query,{{"k",test::query_column(query,1,"k")}});
             tables.at("l").files.resize(256,tables.at("l").files.front());
             tables.at("r").files.resize(512,tables.at("r").files.front());
-            auto build=build_native_physical_query(query,tables);
-            physical::PhysicalOptimizerOptions options;options.auto_broadcast=false;
-            build.plan=physical::optimize_physical_plan(std::move(build.plan),options);
+            physical::PhysicalOptimizerOptions options;
+            options.auto_broadcast = false;
+            PhysicalBuildOptions build_options;
+            build_options.non_equi_join_selector = [options](const auto &node, auto type, const auto &estimates) {
+                return physical::select_non_equi_join(node, type, estimates, options);
+            };
+            auto build = build_native_physical_query(query, tables, build_options);
             auto prepared=physical::prepare_physical_plan(std::move(build.plan));
             auto partitioned=physical::lower_physical_partitions(prepared);
             auto lowered=physical::lower_physical_stages(prepared,partitioned,
@@ -3290,8 +3574,7 @@ int main(int argc,char **argv) {
                 capacity_detail.find("top_stages=[{stage=" + std::to_string(stage.id) + ",prior_entries=0") != std::string::npos,
                 "graph capacity failure omitted entry category or Stage totals");
             tables.at("r").files.push_back(tables.at("r").files.front());
-            auto excessive=build_native_physical_query(query,tables);
-            excessive.plan=physical::optimize_physical_plan(std::move(excessive.plan),options);
+            auto excessive=build_native_physical_query(query,tables,build_options);
             auto excessive_prepared=physical::prepare_physical_plan(std::move(excessive.plan));
             bool rejected=false;
             try{(void)physical::lower_physical_partitions(excessive_prepared);}
@@ -3372,14 +3655,16 @@ int main(int argc,char **argv) {
             }
             fs::remove_all(root); return 0;
         }
-        if (pipeline_group == "mapping" || pipeline_group == "errors") {
+        if (pipeline_group == "mapping" || pipeline_group == "errors" || pipeline_group == "partitioned-window") {
             {
                 WorkerServer first({"127.0.0.1",0},"127.0.0.1",root/"worker-a");
                 WorkerServer second({"127.0.0.1",0},"127.0.0.1",root/"worker-b");
                 first.start(); second.start();
                 if (pipeline_group == "mapping")
                     verify_pipeline_mapping(tables,root,first,second,db,left,right);
-                else verify_pipeline_errors(tables,root,first,second,db,left,right);
+                else if (pipeline_group == "errors")
+                    verify_pipeline_errors(tables,root,first,second,db,left,right);
+                else verify_composite_window_execution(root,first,second,db);
             }
             fs::remove_all(root); return 0;
         }

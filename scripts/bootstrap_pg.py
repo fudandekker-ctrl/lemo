@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import tarfile
 import urllib.request
+from repository_downloads import copy_archive
 
 VERSION = '17.4'
 SHA256 = 'c4605b73fea11963406699f949b966e5d173a7ee0ccaef8938dec0ca8a995fe7'
@@ -23,6 +24,8 @@ def prepare(deps, jobs=None):
         raise ValueError('jobs must be positive')
     deps.mkdir(parents=True, exist_ok=True)
     archive = deps / f'postgresql-{VERSION}.tar.bz2'
+    if not archive.exists():
+        copy_archive(Path(__file__).resolve().parents[1], archive.name, SHA256, archive)
     if not archive.exists():
         previous = Path(__file__).resolve().parents[1] / '.deps/pg' / archive.name
         if previous.exists():

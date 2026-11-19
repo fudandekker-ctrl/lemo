@@ -6,6 +6,9 @@
 namespace cspark {
 namespace {
 void require(bool value,const char *message){if(!value)throw std::invalid_argument(std::string("native analysis: ")+message);}
+void validate_analysis_purpose(const NativeAnalysisRequest &request) {
+    require(request.query.native_analysis_only && (request.query.native_query_version >= 18 && request.query.native_query_version <= 23),"expected analysis-only v18 through v23 template");
+}
 void text(const std::string &value,size_t limit,bool empty=false){
     require((empty || !value.empty()) && value.size()<=limit && value.find('\0')==std::string::npos,"invalid text");
     for(unsigned char c:value)require(c>=32 && c!=127,"control character in text");
@@ -31,15 +34,15 @@ struct Reader {
 };
 }
 void validate_native_analysis(const NativeAnalysisRequest &request){
-    require(request.query.native_analysis_only && (request.query.native_query_version==18 || request.query.native_query_version==19 || request.query.native_query_version==20 || request.query.native_query_version==21 || request.query.native_query_version==22 || request.query.native_query_version==23),"expected analysis-only v18 through v23 template");
+    validate_analysis_purpose(request);
     validate_native_composition(request.query);
 }
 std::string encode_native_analysis(const NativeAnalysisRequest &request){
-    validate_native_analysis(request);std::ostringstream out;out<<"CSPARK_NATIVE_ANALYSIS 1 "<<std::quoted(encode_native_composition(request.query));auto result=out.str();require(result.size()<=512*1024,"request wire limit");return result;
+    validate_analysis_purpose(request);std::ostringstream out;out<<"CSPARK_NATIVE_ANALYSIS 1 "<<std::quoted(encode_native_composition(request.query));auto result=out.str();require(result.size()<=512*1024,"request wire limit");return result;
 }
 NativeAnalysisRequest decode_native_analysis(const std::string &wire){
     Reader reader(wire);reader.tag("CSPARK_NATIVE_ANALYSIS");require(reader.number(1)==1,"unsupported request version");auto payload=reader.quoted(512*1024);wire_text::finish(reader.in);
-    NativeAnalysisRequest request{decode_native_composition(payload,true)};validate_native_analysis(request);return request;
+    NativeAnalysisRequest request{decode_native_composition(payload,true)};validate_analysis_purpose(request);return request;
 }
 void validate_native_analysis_result(const NativeAnalysisResult &result){
     require(!result.fields.empty() && result.fields.size()<=10000 && result.expressions.size()<=100000,"result dimensions");

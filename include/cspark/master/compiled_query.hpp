@@ -9,6 +9,13 @@ namespace cspark {
 // Synchronous planning boundary check. Resolvers must not retain it after return.
 using PlanningCheck = std::function<void()>;
 struct AdaptivePhysicalPlan;
+// Query-bound execution input. The plan snapshot and its compilation
+// attachments travel together when the service hands off to the coordinator.
+struct QueryExecutionDefinition {
+    std::shared_ptr<const ExecutionPlanSnapshot> plan;
+    std::shared_ptr<const AdaptivePhysicalPlan> adaptive;
+    ExecutionPreparationFactory preparation;
+};
 // Opaque resource lifecycle attachment: no table/transaction identity enters plans.
 class ExecutionLifecycle {
 public:
@@ -27,5 +34,11 @@ struct CompiledQuery : ExecutionPlan {
     ExecutionPreparationFactory preparation;
     std::shared_ptr<ExecutionLifecycle> lifecycle;
     CompiledQuery(ExecutionPlan plan) : ExecutionPlan(std::move(plan)) {}
+
+    QueryExecutionDefinition bind_execution(const std::string &query) && {
+        auto snapshot = make_plan_snapshot_from_validation(std::move(static_cast<ExecutionPlan &>(*this)),
+            query, validation);
+        return {std::move(snapshot), std::move(adaptive), std::move(preparation)};
+    }
 };
 } // namespace cspark

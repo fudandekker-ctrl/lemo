@@ -1,7 +1,7 @@
 #include "../remote_result_fixture.hpp"
 #include "../schema_fixture.hpp"
 #include "../rpc_fixture.hpp"
-#include "cspark/cli/sql_execution.hpp"
+#include "cspark/cli/query_planning.hpp"
 #include "cspark/master/query_service.hpp"
 #include "cspark/native_planning/query.hpp"
 #include "../native_query_fixture.hpp"

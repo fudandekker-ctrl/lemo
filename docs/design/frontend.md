@@ -120,7 +120,7 @@ adapter 保留绑定身份、作用域、表达式、聚合/FILTER、窗口、�
 
 ### 3.2 自有计划到物理执行与 AQE
 
-NativeQuery 是前端交接描述，不是第二套逻辑优化图。master 将其绑定为 DuckDB LogicalPlan，再构建显式 PhysicalPlan，准备分布与排序合同，具体化 RDD 并展开 Stage/Task。字段、来源及逻辑区域的关联必须跨层保留，frontend 不决定分区、Worker 或有效输出。细节统一见[规划内核集成](duckdb-distributed-planning.md)、[数据分层](data-description.md)和[物理计划](physical-plan.md)。
+NativeQuery 是前端交接描述，不是第二套逻辑优化图。master 将其绑定为 DuckDB LogicalPlan，再构建显式 PhysicalPlan，准备分布与排序合同，具体化 RDD 并展开 Stage/Task。字段、来源及逻辑区域的关联必须跨层保留，frontend 不决定分区、Worker 或有效输出。细节统一见[规划内核集成](planning.md)、[数据分层](data-description.md)和[物理计划](physical-plan.md)。
 
 AQE 在 master 使用当前有效物化结果修订未执行部分，保持固定来源、字段、完整计算域与选中输出权威。Worker 的局部优化不改变全局分布；frontend 不重提 SQL 实现自适应。更广重规划属于待明确目标，须先闭合物化关联、激活及失败边界，见[master 设计](master.md#adaptive-plan-evolution)。
 
@@ -176,7 +176,7 @@ Session关闭先设置停止围栏，再取消所属的观察/Fetch RPC并唤醒
 
 内部 INSERT 只允许 writable autocommit、READ COMMITTED；显式事务及多语句 Simple Query 批次拒绝，不把 PG COMMIT/ROLLBACK 绑定为内部表事务。普通 EXPLAIN 无副作用；EXPLAIN ANALYZE INSERT 拒绝。业务 Executor 和 CustomScan 计数继续为零。
 
-取消与发布在 master 的查询锁下裁决，进入 publication 之前可取消；进入之后 RPC 在锁外进行，取消、消费租约和正常停止不能把已提交结果改成 cancelled。写入中断或提交确认未知保守报告 08007 并保留操作 ID；版本冲突返回 40001。backend 最近操作身份可通过只读 cspark.last_write_operation 查询，在语句错误后保留；断连前已设置客户端操作 ID 的受管 Iceberg 写入可跨连接只读查询 TM 持久回执，查询身份由 PG 实例、数据库和有效角色限定。既有自动分配身份由管理员依据持久日志核对。未知不能据此换身份重写或删除文件。操作见[PG 断连后查询写入回执](../guides/tables/iceberg.md#pg-断连后查询写入回执)。
+取消与发布在 master 的查询锁下裁决，进入 publication 之前可取消；进入之后 RPC 在锁外进行，取消、消费租约和正常停止不能把已提交结果改成 cancelled。写入中断或提交确认未知保守报告 08007 并保留操作 ID；版本冲突返回 40001。backend 最近操作身份可通过只读 cspark.last_write_operation 查询，在语句错误后保留；断连前已设置客户端操作 ID 的受管 Iceberg 写入可跨连接只读查询 TM 持久回执，查询身份由 PG 实例、数据库和有效角色限定。既有自动分配身份由管理员依据持久日志核对。未知不能据此换身份重写或删除文件。操作见[PG 断连后查询写入回执](../guides/tables/internal.md#pg-断连后查询写入回执)。
 
 ## 待评估的架构事项
 
@@ -203,8 +203,8 @@ Session关闭先设置停止围栏，再取消所属的观察/Fetch RPC并唤醒
 
 当前实现分层见[前端参考](../reference/frontend.md)，部署和升级见[前端指南](../guides/deployment/frontend.md)，支持范围只在[能力矩阵](../development/capabilities.md)维护。协议见[frontend–master](../reference/protocols/frontend-master.md)，历史接入与验收见[工作项](../work-items/README.md)。
 
-受管 Iceberg 新增可空列后，旧映射与旧 PREPARE 的新执行按完整 Schema 拒绝；管理员同步本地映射并重新准备。已有 Portal 固定原 metadata revision/Schema，继续由读取作用域保护。元信息 API 路径不实现跨独立 PG 实例的主动失效广播；SQL 新增列同步目标映射并采用原生 PG 缓存失效；具体合同见[元信息设计](metadata.md#内表新增可空列)。
+受管 Iceberg 新增可空列后，旧映射与旧 PREPARE 的新执行按完整 Schema 拒绝；管理员同步本地映射并重新准备。已有 Portal 固定原 metadata revision/Schema，继续由读取作用域保护。元信息 API 路径不实现跨独立 PG 实例的主动失效广播；SQL 新增列同步目标映射并采用原生 PG 缓存失效；具体合同见[元信息设计](managed-tables.md#内表新增可空列)。
 
-SQL 新增可空列沿 Utility→owned DDL 控制请求→Master 来源授权→独立元信息服务提交，PG 原生目录事务和应用回执同步提交。一个 PG 后台恢复进程处理原 operation，不执行数据计算；固定内部控制 SQL 与用户 SQL 的权限/规划作用域分离。锁、事务限制、同名映射身份及恢复状态由[元信息设计](metadata.md#sql-新增可空列与-pg-映射恢复)拥有。配置数据库以外的 PG 数据库需独立部署恢复配置。
+SQL 新增可空列沿 Utility→owned DDL 控制请求→Master 来源授权→独立元信息服务提交，PG 原生目录事务和应用回执同步提交。一个 PG 后台恢复进程处理原 operation，不执行数据计算；固定内部控制 SQL 与用户 SQL 的权限/规划作用域分离。锁、事务限制、同名映射身份及恢复状态由[元信息设计](managed-tables.md#sql-新增可空列与-pg-映射恢复)拥有。配置数据库以外的 PG 数据库需独立部署恢复配置。
 
-受管内表 DROP TABLE 复用相同控制链和 PG 恢复进程。PG 原生 RESTRICT 及映射删除先在未提交的目录事务内执行。远端提交后，本地持久提交删除和回执，原生关系失效通知使缓存计划重新验证。详见[内表 SQL DROP TABLE](metadata.md#内表-sql-drop-table)。
+受管内表 DROP TABLE 复用相同控制链和 PG 恢复进程。PG 原生 RESTRICT 及映射删除先在未提交的目录事务内执行。远端提交后，本地持久提交删除和回执，原生关系失效通知使缓存计划重新验证。详见[内表 SQL DROP TABLE](managed-tables.md#内表-sql-drop-table)。

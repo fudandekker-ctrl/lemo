@@ -124,7 +124,8 @@ endif()
 
 # Optional distributed choices depend only on owned plan contracts.
 cspark_module(cspark_physical_optimizer src/optimizer/broadcast.cpp src/optimizer/exchange_reuse.cpp
-  src/optimizer/hash_partitioning.cpp src/optimizer/window_group_limit.cpp src/optimizer/runtime_filter.cpp)
+  src/optimizer/hash_partitioning.cpp src/optimizer/window_group_limit.cpp src/optimizer/runtime_filter.cpp
+  src/optimizer/join_order.cpp)
 target_link_libraries(cspark_physical_optimizer PUBLIC cspark_plan)
 
 cspark_module(cspark_result src/result/cursor.cpp)
@@ -164,7 +165,8 @@ cspark_module(cspark_transaction src/transaction/internal.cpp src/transaction/fi
 target_link_libraries(cspark_transaction PUBLIC cspark_table)
 
 # Current cross-role convenience entry points, not role-owned services.
-cspark_module(cspark_entry src/cli/internal_execution.cpp src/cli/sql_execution.cpp src/cli/metadata_execution.cpp src/cli/metadata_read_scope.cpp src/cli/open_table_execution.cpp)
+cspark_module(cspark_entry src/cli/internal_execution.cpp src/cli/sql_execution.cpp src/cli/query_planning.cpp
+  src/cli/metadata_execution.cpp src/cli/metadata_read_scope.cpp src/cli/open_table_execution.cpp)
 target_link_libraries(cspark_entry PRIVATE cspark_runtime_filter)
 target_compile_definitions(cspark_entry PRIVATE CSPARK_HUDI_BRIDGE="${CSPARK_HUDI_BRIDGE}")
 # Public CLI headers expose planning values/native compilation, never role services.
@@ -833,6 +835,8 @@ if(BUILD_TESTING)
   add_test(NAME native_physical_mapping COMMAND native_physical_pipeline_test --pipeline-group mapping)
   add_test(NAME native_physical_errors COMMAND native_physical_pipeline_test --pipeline-group errors)
   set_tests_properties(native_physical_mapping native_physical_errors PROPERTIES TIMEOUT 60)
+  add_test(NAME native_partitioned_window COMMAND native_physical_pipeline_test --pipeline-group partitioned-window)
+  set_tests_properties(native_partitioned_window PROPERTIES TIMEOUT 60)
   add_test(NAME native_physical_joins COMMAND native_physical_pipeline_test --pipeline-group joins)
   add_test(NAME native_expression_join_keys COMMAND native_physical_pipeline_test --pipeline-group expression-join-keys)
   set_tests_properties(native_expression_join_keys PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)

@@ -41,6 +41,8 @@ AUXILIARY = {
     'deployment': ('tooling', 'test_deploy_cluster.py'),
     'runner': ('tooling', 'test_test_runner.py'),
     'build_cache': ('tooling', 'test_build_cache.py'),
+    'repository_downloads': ('tooling', 'test_repository_downloads.py'),
+    'repository_downloads_python': ('tooling', 'test_repository_downloads_python.py'),
     'compiler_cache_remote': ('tooling', 'test_compiler_cache_remote.py'),
     'nightly_report': ('tooling', 'test_nightly_report.py'),
     'fixture_cleanup': ('tooling', 'test_fixture_cleanup_contracts.py'),
@@ -135,7 +137,7 @@ def features_for(selection, commands, prepare_targets=()):
         features.update({'native', 'hdfspp'})
     if selection['metadata']:
         features.add('metadata')
-    if {'resident_binding', 'membership_remote', 'scheduler_remote'} & set(selection['auxiliary']):
+    if {'resident_binding', 'membership_remote', 'scheduler_remote', 'repository_downloads_python'} & set(selection['auxiliary']):
         features.add('python')
     if features & {'extensions', 'fixture'}:
         features.add('python')
@@ -624,7 +626,7 @@ class Runner:
         if 'hdfspp_contract' in selection['auxiliary']:
             env['CSPARK_HDFSPP_ROOT'] = str(environment.hdfspp)
         for name in selection['auxiliary']:
-            python = environment.python if name in ('resident_binding', 'membership_remote', 'scheduler_remote') else sys.executable
+            python = environment.python if name in ('resident_binding', 'membership_remote', 'scheduler_remote', 'repository_downloads_python') else sys.executable
             result = self.command([python, '-m', 'unittest', 'discover', '-s', 'scripts',
                                    '-p', AUXILIARY[name][1]], env=env, allow_failure=True, timeout=auxiliary_timeout(name, env, self.args.prepare_timeout))
             output = Path(self.report['commands'][-1]['log']).read_text()

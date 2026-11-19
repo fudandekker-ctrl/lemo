@@ -4,7 +4,7 @@
 
 ## 职责与规划
 
-PG 负责解析、前端绑定、权限和 Portal；adapter 输出 owned 作用域、字段身份、参数及方言映射。master 内固定 DuckDB Binder/Planner/Optimizer 产生原生逻辑计划，cspark 完成分布式物理规划、分区及 Stage/Task 展开；Worker 绑定固定输入并执行原生片段。详细合同见[规划内核集成](../design/duckdb-distributed-planning.md)。
+PG 负责解析、前端绑定、权限和 Portal；adapter 输出 owned 作用域、字段身份、参数及方言映射。master 内固定 DuckDB Binder/Planner/Optimizer 产生原生逻辑计划，cspark 完成分布式物理规划、分区及 Stage/Task 展开；Worker 绑定固定输入并执行原生片段。详细合同见[规划内核集成](../design/planning.md)。
 
 <a id="aggregate-input-evaluation"></a>
 ## 分组、聚合与 FILTER

@@ -10,6 +10,7 @@ import posixpath
 import shutil
 import tarfile
 import urllib.request
+from repository_downloads import copy_archive
 import uuid
 
 VERSION = '1.76.0'
@@ -125,6 +126,9 @@ def main():
             if archive_verified(candidate, pin):
                 candidate.replace(archive)
                 return archive
+        copy_archive(ROOT, pin['archive'], pin['sha256'], archive)
+        if archive.is_file() and archive_verified(archive, pin):
+            return archive
         temporary = archive.with_name(archive.name + '.download-' + uuid.uuid4().hex[:8])
         url = pin.get('url') or 'https://codeload.github.com/' + pin['repository'] + '/tar.gz/' + pin['commit']
         for attempt in range(3):

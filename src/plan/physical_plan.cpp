@@ -31,6 +31,9 @@ const PhysicalOutput &PhysicalPlan::output(OutputRef ref) const {
     throw InvalidPhysicalPlan("missing producer output port");
 }
 void PhysicalPlan::validate() const {
+    validate(false);
+}
+void PhysicalPlan::validate(bool prepared) const {
     const auto &root = result();
     const auto &root_output = output(root.root);
     require(root.bindings.size() == root.columns.size(), "incomplete root output mapping");
@@ -106,17 +109,23 @@ void PhysicalPlan::validate() const {
             require(shared_occurrences.emplace(spec.shared, spec.occurrence).second, "duplicate shared read occurrence");
         }
     }
+    const auto metadata_producer = [&](OutputRef ref, ExchangeMode mode, const char *message) {
+        const auto *exchange = dynamic_cast<const ExchangeNode *>(&node(ref.node));
+        if (!prepared && !exchange) return ref;
+        require(exchange && exchange->parameters().mode == mode && exchange->inputs().size() == 1, message);
+        return exchange->inputs().front().producer;
+    };
     for (const auto &entry : nodes_) {
         const auto &current = *entry.second;
         if(current.kind()==PhysicalNodeKind::GlobalRank && dynamic_cast<const GlobalRankNode &>(current).parameters().role==GlobalRankPhase::Apply) {
             const auto &apply=dynamic_cast<const GlobalRankNode &>(current).parameters();
-            const auto exchange_parent=[&](OutputRef ref,ExchangeMode mode) {
-                const auto *e=dynamic_cast<const ExchangeNode *>(&node(ref.node));
-                require(e && e->parameters().mode==mode && e->inputs().size()==1,"GlobalRank metadata exchange provenance");return e->inputs()[0].producer;
-            };
-            const auto *prefix=dynamic_cast<const GlobalRankNode *>(&node(exchange_parent(current.inputs()[1].producer,ExchangeMode::Broadcast).node));
+            const auto prefix_ref = metadata_producer(current.inputs()[1].producer, ExchangeMode::Broadcast,
+                "GlobalRank metadata exchange provenance");
+            const auto *prefix = dynamic_cast<const GlobalRankNode *>(&node(prefix_ref.node));
             require(prefix && prefix->parameters().role==GlobalRankPhase::Prefix && prefix->parameters().data_columns==apply.data_columns && prefix->parameters().functions==apply.functions,"GlobalRank Prefix computation differs");
-            const auto *count=dynamic_cast<const GlobalRankNode *>(&node(exchange_parent(prefix->inputs()[0].producer,ExchangeMode::Gather).node));
+            const auto count_ref = metadata_producer(prefix->inputs()[0].producer, ExchangeMode::Gather,
+                "GlobalRank metadata exchange provenance");
+            const auto *count = dynamic_cast<const GlobalRankNode *>(&node(count_ref.node));
             require(count && count->parameters().role==GlobalRankPhase::Count && count->parameters().data_columns==apply.data_columns && count->parameters().functions==apply.functions && count->inputs()[0].producer==current.inputs()[0].producer,"GlobalRank Count and Apply must share a Local materialization");
             const auto *local=dynamic_cast<const GlobalRankNode *>(&node(current.inputs()[0].producer.node));
             require(local && local->parameters().role==GlobalRankPhase::Local && local->parameters().data_columns==apply.data_columns && local->parameters().functions==apply.functions,"GlobalRank matching Local phase missing");
@@ -124,17 +133,13 @@ void PhysicalPlan::validate() const {
         if (current.kind() == PhysicalNodeKind::Offset &&
             dynamic_cast<const OffsetNode &>(current).parameters().role == OffsetPhase::Apply) {
             const auto &apply = dynamic_cast<const OffsetNode &>(current);
-            const auto exchange_parent = [&](OutputRef ref, ExchangeMode mode) -> OutputRef {
-                const auto *exchange = dynamic_cast<const ExchangeNode *>(&node(ref.node));
-                require(exchange && exchange->parameters().mode == mode && exchange->inputs().size() == 1,
-                    "Offset metadata exchange provenance differs");
-                return exchange->inputs()[0].producer;
-            };
-            const auto prefix_ref = exchange_parent(current.inputs()[1].producer,ExchangeMode::Broadcast);
+            const auto prefix_ref = metadata_producer(current.inputs()[1].producer, ExchangeMode::Broadcast,
+                "Offset metadata exchange provenance differs");
             const auto *prefix = dynamic_cast<const OffsetNode *>(&node(prefix_ref.node));
             require(prefix && prefix->parameters().role == OffsetPhase::Prefix &&
                 prefix->parameters().offset == apply.parameters().offset, "Offset prefix phase/constant differs");
-            const auto count_ref = exchange_parent(prefix->inputs()[0].producer,ExchangeMode::Gather);
+            const auto count_ref = metadata_producer(prefix->inputs()[0].producer, ExchangeMode::Gather,
+                "Offset metadata exchange provenance differs");
             const auto *count = dynamic_cast<const OffsetNode *>(&node(count_ref.node));
             require(count && count->parameters().role == OffsetPhase::Count &&
                 count->parameters().offset == apply.parameters().offset &&
@@ -187,6 +192,7 @@ void PhysicalPlan::validate() const {
             const auto bounds = bounds_producers.find(route->parameters().bounds);
             require(bounds != bounds_producers.end(), "RangeRoute has no bounds producer");
             auto metadata = current.inputs()[1].producer;
+            if (prepared) require(metadata.node != bounds->second, "RangeRoute requires replicated bounds metadata");
             std::set<NodeId> seen;
             while (metadata.node != bounds->second) {
                 require(seen.insert(metadata.node).second, "cycle in bounds metadata path");
@@ -263,7 +269,14 @@ void DraftPhysicalPlan::set_estimate(OutputRef output, PhysicalEstimate estimate
 void DraftPhysicalPlan::set_broadcast_candidate(NodeId id, BroadcastSelection selection) {
     const auto &node = plan_.node(id);
     require(node.kind() == PhysicalNodeKind::HashPartitionedJoin ||
-        node.kind() == PhysicalNodeKind::BroadcastJoin, "broadcast selection requires an equi Join");
+        node.kind() == PhysicalNodeKind::BroadcastJoin ||
+        node.kind() == PhysicalNodeKind::PartitionedNestedLoopJoin, "broadcast selection requires a supported Join");
+    if (const auto *join = dynamic_cast<const PartitionedNestedLoopJoinNode *>(&node)) {
+        const auto &spec = join->parameters();
+        require((spec.type == JoinType::Inner || spec.type == JoinType::Cross) &&
+            (selection.build_port ? !spec.cartesian && spec.replicated_port == *selection.build_port : spec.cartesian),
+            "non-equi selection differs from its physical Join");
+    }
     if (selection.build_port)
         require(std::any_of(node.inputs().begin(), node.inputs().end(),
             [&](const InputPort &input) { return input.port == *selection.build_port; }),
