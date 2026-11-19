@@ -101,7 +101,7 @@ python3 scripts/run_tests.py --suite tooling --tests documentation
 | `--dependency-archive PATH` | 缓存缺失时导入匹配本机平台/工具链/配方的 `.tar.gz` 依赖包，逐文件核验后发布，不编译依赖 |
 | `--native-package-only` | runner 的仅依赖准备模式，须配合 native 选择和 `--prepare-only`；日常使用 `prepare_dev.py --dependencies-only` |
 | `--grpc-prefix PATH` | 显式只读 gRPC 安装，核对完整构建身份和实际文件摘要；须使用 cached 模式，不匹配即拒绝 |
-| `--venv-python PATH` | 用于新建隔离测试环境的 Python ≥3.11；与只读 --test-python 互斥。默认探测当前解释器与 PATH 中可用的 3.12/3.11/3.13 |
+| `--venv-python PATH` | 用于新建隔离测试环境的 CPython 3.12；与只读 --test-python 互斥。默认优先探测 PATH 中的 python3.12 |
 | `--java-home / --metadata-compiler` | 指定 JDK 17、独立元信息 C++23 编译器 |
 
 UT/IT/E2E 的目标责任及现有入口映射见[测试架构](README.md#测试架构)。各层互斥，旧 `system` suite 已撤销；原名入口用 `--tests` 选择，不能将旧 system 集合视为新 E2E 集合。任一显式名称不属于所选层次即失败，即使同时有其他名称匹配，也不静默执行部分选择。

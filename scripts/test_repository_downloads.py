@@ -127,6 +127,33 @@ class RepositoryDownloads(unittest.TestCase):
         self.assertGreater(result['files'], 0)
         self.assertGreater(result['bytes'], 0)
 
+    def test_hdfs_lockfile_crates_and_git_bundle_are_complete(self):
+        import re
+        import subprocess
+        import tarfile
+        records = {item['name']: item for item in downloads.manifest(ROOT)['files']}
+        with tarfile.open(downloads.archive(ROOT, 'hdfs-extension.tar.gz')) as bundle:
+            locks = [m for m in bundle if m.name.endswith('/hdfs-bridge/Cargo.lock')]
+            self.assertEqual(len(locks), 1)
+            lock = bundle.extractfile(locks[0]).read().decode()
+        for block in lock.split('[[package]]')[1:]:
+            if 'source = "registry+' not in block:
+                continue
+            fields = {key: re.search(r'^' + key + r' = "([^"\n]+)"', block, re.M).group(1)
+                      for key in ('name', 'version', 'checksum')}
+            name = fields['name'] + '-' + fields['version'] + '.crate'
+            self.assertEqual(records[name]['sha256'], fields['checksum'])
+        bundle = downloads.archive(ROOT, 'hdfs-native-8f0f6588.bundle')
+        with tempfile.TemporaryDirectory() as temp:
+            subprocess.run(['git', 'init', '--bare', '-q', temp], check=True)
+            subprocess.run(['git', '-C', temp, 'bundle', 'verify', str(bundle)], check=True,
+                           capture_output=True)
+            subprocess.run(['git', '-C', temp, 'fetch', str(bundle),
+                            'refs/heads/cspark-pinned:refs/heads/cspark-pinned'], check=True,
+                           capture_output=True)
+            actual = subprocess.check_output(['git', '-C', temp, 'rev-parse', 'cspark-pinned'], text=True).strip()
+            self.assertEqual(actual, '8f0f6588e54b97a37ff3a2d87a6027bb8f0aec72')
+
     def test_manifest_covers_bootstrap_pins_for_bundled_platforms(self):
         import bootstrap_duckdb as duckdb
         import bootstrap_duckdb_cancel as cancel
