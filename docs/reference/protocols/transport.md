@@ -68,7 +68,7 @@ PG、Catalog、CLI、直接节点探测及 Registry 清理仍保留同步接口�
 
 控制队列满或服务停止时返回 RESOURCE_EXHAUSTED；已取消且尚未派发的请求不执行 handler。已经执行的 handler 不因客户端 deadline 自动回滚。关闭服务取消 RPC，等待 callback/工作作业结束，再销毁服务资源。
 
-一个 artifact 可由同一不可变文件中的多个物理段组成；段索引按逻辑偏移排序且共享只读，Download 仍只允许按 key 读取完整逻辑文件，客户端协议不变。同进程借用同时持有段索引和 reader 租约，逻辑随机读可跨段；布局边界见[物化输出](../../design/distributed-execution.md#物化输出逻辑块与物理容器)。
+一个 artifact 可由同一不可变文件中的多个物理段组成；段索引按逻辑偏移排序且共享只读，Download 仍只允许按 key 读取完整逻辑文件，客户端协议不变。同进程借用同时持有段索引和 reader 租约，逻辑随机读可跨段；布局边界见[物化输出](../../design/execution/shuffle.md#物化输出逻辑块与物理容器)。
 
 `ArtifactPublication`也可持有不可变`ManagedBuffer`：文件与buffer二选一，buffer要求空路径、offset=0、无物理段索引、登记长度等于逻辑size。一个批次可以混合文件与buffer，全部校验成功才可见。本地借用返回持有相同内容的共享句柄，远端仍通过Download读取最多64KiB的字节chunk，线协议不增加介质或格式字段。buffer实现负责有界读取及驻留迁移，transport保留在途快照；文件戳与ctime复验只适用于实际文件。该接口不对内存内容承诺持久化，也不选择有效Attempt或负责重算。
 
@@ -78,7 +78,7 @@ PG、Catalog、CLI、直接节点探测及 Registry 清理仍保留同步接口�
 
 服务端复用原文件工作池、artifact reader、ManagedBuffer/物理段适配，按逻辑块计入原 36 项传输保护，逐块结束并释放读者；不能按“一批一个”放宽额度。取消、队满及停服沿原取消/排空合同，客户端返回或抛错前排空 RPC。文件计数及字节统计仍按逻辑 artifact 记账。旧节点明确返回 UNIMPLEMENTED 且未发数据时退回单块接口；普通网络失败不触发同地址隐式重试，不为批量请求额外探测 Inventory。
 
-Shuffle 合批准入、逐块额度及主备/DAG 边界由[Shuffle 读取合同](../../design/distributed-execution.md#有界-shuffle-批量获取)维护。原 Download 保持现有语义；这不是新格式或流式 Exchange。
+Shuffle 合批准入、逐块额度及主备/DAG 边界由[Shuffle 读取合同](../../design/execution/shuffle.md#有界-shuffle-批量获取)维护。原 Download 保持现有语义；这不是新格式或流式 Exchange。
 
 artifact 删除仍分撤销与排空：撤销后拒绝新读，在途流持有 reader，文件关闭并结束流后释放；最后一个已撤销 reader 在传输锁外通知业务所有者重试清理。不能提前删除 payload 或归还上层额度。
 
@@ -88,13 +88,13 @@ artifact 删除仍分撤销与排空：撤销后拒绝新读，在途流持有 r
 
 当前使用内部明文 gRPC，没有新增 TLS、对端认证或自动服务发现。incarnation/registration 是业务围栏，不是密码学身份。TLS 部署策略不在此次传输替换范围内。
 
-`Transport.ProcessInfoResponse.logging_status` 是可选兼容的 JSON 诊断字符串，提供当前进程日志队列的接纳、拒收、写入失败及待写计数，具体语义见[运行事件日志格式](../../design/master.md#运行事件日志格式)。不参与进程身份或恢复判定。
+`Transport.ProcessInfoResponse.logging_status` 是可选兼容的 JSON 诊断字符串，提供当前进程日志队列的接纳、拒收、写入失败及待写计数，具体语义见[运行事件日志格式](../runtime-observability.md#运行事件日志格式)。不参与进程身份或恢复判定。
 
 ## 广播对象生命周期
 
-Worker `BroadcastLifecycle` 请求携带 incarnation、query_id、id、version 和 destroy 标志。false 表示驱逐本地副本且保留获取资格，true 表示围栏该精确版本后回收；回复 `closed`/`draining`；draining 也可能表示未取得清理 claim，不能当作围栏已安装或删除完成。该 claim 与查询/注册清理串行，避免查询关闭后的退役标记复活。读者/加载排空及删除失败重试归 Worker 缓存；调用方负责停止新版本绑定。RPC 不改变 OutputTracker 或组织重算，当前无跨 Worker 广播副本服务，详见[通用 Broadcast](../../design/distributed-execution.md#通用-broadcast-对象共享与生命周期)。
+Worker `BroadcastLifecycle` 请求携带 incarnation、query_id、id、version 和 destroy 标志。false 表示驱逐本地副本且保留获取资格，true 表示围栏该精确版本后回收；回复 `closed`/`draining`；draining 也可能表示未取得清理 claim，不能当作围栏已安装或删除完成。该 claim 与查询/注册清理串行，避免查询关闭后的退役标记复活。读者/加载排空及删除失败重试归 Worker 缓存；调用方负责停止新版本绑定。RPC 不改变 OutputTracker 或组织重算，当前无跨 Worker 广播副本服务，详见[通用 Broadcast](../../design/execution/shuffle.md#通用-broadcast-对象共享与生命周期)。
 
-服务端允许在固定上限内合并磁盘读取，再拆成原来的至多 64 KiB 消息；这不增加远端字节范围请求或改变 ArtifactChunk 合同。取消排空、reader 持有和消息错误校验沿原协议；资源边界见[执行边界开销](../../design/distributed-execution.md#执行边界开销收敛)。
+服务端允许在固定上限内合并磁盘读取，再拆成原来的至多 64 KiB 消息；这不增加远端字节范围请求或改变 ArtifactChunk 合同。取消排空、reader 持有和消息错误校验沿原协议；资源边界见[执行边界开销](../../design/execution/shuffle.md#执行边界开销收敛)。
 
 ### Download 的本地取消订阅
 
@@ -104,14 +104,18 @@ Worker `BroadcastLifecycle` 请求携带 incarnation、query_id、id、version �
 
 观察/结果消费的unary RPC可携带进程内CancellationContext，登记单ClientContext的TryCancel；调用结束或完成回调前撤销并排空订阅，再交付结果/异常。取消分类先于网络错误翻译。默认无token调用保留原语义，生命周期清理不继承消费的停止token；不关闭共享channel、不改变线协议、准入额度或deadline。异步调用仍由原gRPC回调执行完成，不新增每请求线程。
 
-Artifact 下载流额度不足返回 RESOURCE_EXHAUSTED，服务停止返回 UNAVAILABLE；消费者的有限重试、等待归还额度与失败边界见[下载繁忙与背压](../../design/distributed-execution.md#shuffle-download-busy)。普通 RPC 的 WorkerBusy 分类不改变。
+Artifact 下载流额度不足返回 RESOURCE_EXHAUSTED，服务停止返回 UNAVAILABLE；消费者的有限重试、等待归还额度与失败边界见[下载繁忙与背压](../../design/execution/shuffle.md#shuffle-download-busy)。普通 RPC 的 WorkerBusy 分类不改变。
 
 ## Remote12 与 ShuffleMetadata
 
 共享读取编码 `CSPARK_REMOTE 12`：兼容 Remote11 原布局，在 scan_keys 后增加 `shuffle_reads`。每项为逻辑 input、tracker endpoint、不可变 snapshot token、生产 stage/port/exchange、map_begin/map_end、bucket_begin/bucket_end、broadcast标志。逻辑输入是无文件地址的类型化占位，不携带 map 块清单；broadcast仅选择既有接收缓存，不改变读取域。无共享读取保持旧版本选择。Worker inventory 的 remote_protocol=12 是必要能力；已知旧 Worker 不接收新请求，未知能力先探测，不静默把共享占位当空输入执行。
 
-`Cluster.ShuffleMetadata` 请求包含 query、完整 read、offset、count（1..128）；回复包含相同 snapshot/offset、精确 total、连续块页。块包含选中 producer Attempt/incarnation、port/bucket/snapshot、位置/字节、SHA-256、empty证明。Master只服务原 immutable lease；Worker验证游标、数量、查询/Stage/端口/桶身份及哈希格式，非空块走原下载和内容校验。缓存、AQE和生命周期见[共享依赖](../../design/distributed-execution.md#shared-shuffle-dependencies)。
+`Cluster.ShuffleMetadata` 请求包含 query、完整 read、offset、count（1..128）；回复包含相同 snapshot/offset、精确 total、连续块页。块包含选中 producer Attempt/incarnation、port/bucket/snapshot、位置/字节、SHA-256、empty证明。Master只服务原 immutable lease；Worker验证游标、数量、查询/Stage/端口/桶身份及哈希格式，非空块走原下载和内容校验。缓存、AQE和生命周期见[共享依赖](../../design/execution/shuffle.md#shared-shuffle-dependencies)。
 
 Fetch类型的 `TaskFailure.shuffle` 可携带上述精确块身份，必须与逻辑 input及原snapshot/范围匹配；其他失败类型不得携带。DAG仍拥有选中输出失效与Stage重算，metadata RPC不改变选中Attempt。此扩展只传元数据，不是新行格式或本地计算协议。
 
 下载的 UNAVAILABLE、DEADLINE_EXCEEDED 及本流 watchdog 触发的 CANCELLED 在本进程保留为可重试 I/O 类型；NOT_FOUND、DATA_LOSS、摘要/长度错误及调用方取消不因此获得传输重试资格。最后一次成功 OnWriteDone 后直接结束流，不再将纯结束操作放入文件 I/O 队列；仍要求客户端取得成功 Finish 并通过长度及选中摘要校验。
+
+## 通用 RPC 连接生命周期
+
+内部通信采用 gRPC，按控制、生命周期和数据访问分域复用 channel。连接建立、多路复用、流控与故障重连由框架负责；同步/异步调用、deadline 和关闭按本页相应合同执行。传输不自动重放业务请求，超时仍表示结果未知，由原状态所有者核对。角色身份和业务围栏不依赖连接是否复用，暂存预算、摘要、reader 排空、候选输出选择和结果租约仍由各自所有者管理。

@@ -21,7 +21,7 @@ DuckDB **v2.0.0**，固定源码归档 SHA256 `7e89053255046bfb26afbd7f524a2fb84
 
 Spark 的 RDD 示例会运行计数 job 后重新取得父 RDD 迭代器；cspark 要求两阶段引用同一份已物化输出，以保留易变表达式、失败边界及选中 Attempt 的语义。中间 Project/Filter 或重复保留值需要重新建立可证明的 Range 输出时，复用已有物化数据进行范围排序，不能重建上游计算。RangeSort 的输入键和输出键分别记录，并从真实原生投影复核字段身份。计数自身也是原生 DAG 计算，不把优化器估算或过期统计当作精确行数。Count 为每个空分区保留一行元数据，Prefix 收齐所有计数，Apply 保留与 Count 一致的分区身份。
 
-前缀累计使用 HUGEINT，避免多个 BIGINT 计数相加溢出；局部 skip 被限制在原 signed-BIGINT offset 范围内。仅共享既有物化数据和元数据，不引入新的恢复或选中输出状态。有效合同由[物理设计](../design/physical-plan.md#offset-only-的分区计数前缀)与[Task 协议](../reference/protocols/task.md#分布式-offset-only)维护。
+前缀累计使用 HUGEINT，避免多个 BIGINT 计数相加溢出；局部 skip 被限制在原 signed-BIGINT offset 范围内。仅共享既有物化数据和元数据，不引入新的恢复或选中输出状态。有效合同由[物理设计](../design/planning/operators.md#offset-only-的分区计数前缀)与[Task 协议](../reference/protocols/task.md#分布式-offset-only)维护。
 
 未运行上游测试套件，未审计完整上游 spill/故障恢复，不以源码对照代替本项目运行验收。
 

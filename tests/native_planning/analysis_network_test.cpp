@@ -112,7 +112,7 @@ void run(const fs::path &root) {
             require(names == std::vector<std::string>{"orders"}, "source context identity changed");
             return std::vector<SourceBinding>{source_binding("orders", table)};
         }, {},
-        [&](const StatementPlan &, uint32_t, const std::string &, const std::string &, const PlanningCheck &) -> PreparedClusterWrite {
+        [&](const StatementPlan &, uint32_t, const std::string &, const std::string &, bool, const PlanningCheck &) -> PreparedClusterWrite {
             ++written; throw std::runtime_error("Describe reached write resolver");
         },
         [&](const NativeAnalysisRequest &input, const std::string &principal) {

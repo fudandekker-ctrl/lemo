@@ -23,7 +23,7 @@
 | 执行 SQL、查看计划和结果 | [SQL 使用](sql.md) |
 | 定位慢查询、调整并行度和优化规则 | [性能诊断与调优](performance.md) |
 | 创建内部表、写入和确认提交 | [内部表](tables/internal.md) |
-| 接入外部目录及表格式 | [外部目录](tables/external-catalog.md)、[Iceberg](tables/iceberg.md)、[普通文件与 Hudi](tables/open-tables.md) |
+| 接入外部目录及表格式 | [外部目录](tables/external-catalog.md)、[普通文件与 Hudi](tables/open-tables.md) |
 | 配置远端存储 | [S3](storage/s3.md)、[HDFS](storage/hdfs.md) |
 | 查询失败、重新提交与提交未知 | [查询失败指南](recovery.md) |
 | 使用管理界面 | [控制台](deployment/console.md) |

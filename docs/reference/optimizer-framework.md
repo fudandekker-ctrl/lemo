@@ -1,10 +1,10 @@
 # 优化器框架与当前入口
 
-正常查询使用 PG-owned NativeQuery → 固定 DuckDB Binder/Planner/Optimizer → cspark 分布式 PhysicalPlan → RDD → Stage/Task。源码入口为 [query.cpp](../../src/native_planning/query.cpp)、[optimizer.cpp](../../src/native_planning/optimizer.cpp) 和 [编译组合](../../src/cli/sql_execution.cpp)。职责与配置见[规划复用设计](../design/duckdb-distributed-planning.md)及[集群配置](../guides/deployment/cluster.md)。
+正常查询使用 PG-owned NativeQuery → 固定 DuckDB Binder/Planner/Optimizer → cspark 分布式 PhysicalPlan → RDD → Stage/Task。源码入口为 [query.cpp](../../src/native_planning/query.cpp)、[optimizer.cpp](../../src/native_planning/optimizer.cpp) 和 [编译组合](../../src/cli/sql_execution.cpp)。职责与配置见[规划复用设计](../design/planning.md)及[集群配置](../guides/deployment/cluster.md)。
 
 旧 BoundPlan 关系优化器、手写语义降低、成本估计/反馈模型以及专属测试库已删除。本页原有实现清单和验收结论属于已退役实现，不能作为 NativeQuery 的能力证明。当时的固定上游阅读范围见[原生接入源码依据](../work-items/native-planning-completion.md)；当前支持范围见[能力矩阵](../development/capabilities.md)，运行验收须读取实际报告。
 
-必要物理属性准备与 RDD 展开由 master 负责；独立物理优化入口选择并安装初始广播 Join，已有 Exchange 复用在必要准备后由独立优化库选择代表引用，分别见[数据描述设计](../design/data-description.md)与[master 设计](../design/master.md)。实际输出统计由 StageStatistics 的 `port_partitions` 按 `(port, partition)` 唯一存储；port 0 不再另存一份。统计文本仍对 port 0 输出 `partition` 行、其他端口输出 `port ... partition` 行。普通 SQL 的分支/兼容输入 coalesce 已沿显式[物理读取修订](../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)接入；旧 Join AQE 辅助路线及未接入生产的 inspector 已删除，运行时广播/skew 通过新的[有界物理前沿](../design/physical-plan.md#物化输入上的物理-join-修订)接入；现行 Shuffle coalesce 的选中输出、generation 与摘要核验继续保留。旧 optimizer-feedback 模型已删除，服务、恢复与证据脚本不再读取或复制其文件；当前计划通过内存观测接口或 EXPLAIN 查看，AQE 行为由所选输出统计、实际 Task 域及结果核对，不依赖内部阶段 trace 或服务端计划文件，不提供预计与实际逻辑节点的自动关联。
+必要物理属性准备与 RDD 展开由 master 负责；独立物理优化入口选择并安装初始广播 Join，已有 Exchange 复用在必要准备后由独立优化库选择代表引用，分别见[数据描述设计](../design/data-description.md)与[master 设计](../design/master.md)。实际输出统计由 StageStatistics 的 `port_partitions` 按 `(port, partition)` 唯一存储；port 0 不再另存一份。统计文本仍对 port 0 输出 `partition` 行、其他端口输出 `port ... partition` 行。普通 SQL 的分支/兼容输入 coalesce 已沿显式[物理读取修订](../design/planning/adaptive.md#单输入-shuffle-coalesce-的物理读取修订)接入；旧 Join AQE 辅助路线及未接入生产的 inspector 已删除，运行时广播/skew 通过新的[有界物理前沿](../design/planning/adaptive.md#物化输入上的物理-join-修订)接入；现行 Shuffle coalesce 的选中输出、generation 与摘要核验继续保留。旧 optimizer-feedback 模型已删除，服务、恢复与证据脚本不再读取或复制其文件；当前计划通过内存观测接口或 EXPLAIN 查看，AQE 行为由所选输出统计、实际 Task 域及结果核对，不依赖内部阶段 trace 或服务端计划文件，不提供预计与实际逻辑节点的自动关联。
 ## 独立 PP 优化模块
 
 `cspark_physical_optimizer` 的公开入口为 `optimizer/physical.hpp`，只链接 `cspark_plan`。`src/optimizer/broadcast.cpp` 拥有 `select_broadcast_join` 和 `optimize_physical_plan`；`src/optimizer/exchange_reuse.cpp` 拥有 `select_physical_exchange_reuse`；`hash_partitioning.cpp` 和 `window_group_limit.cpp` 分别拥有 Hash 利用与局部排名选择。保留 `cspark::physical` 名字空间、原选择顺序、大小阈值、开关、诊断及拒绝行为，不增加总开关或动态插件 ABI。
@@ -101,7 +101,43 @@ ALL和DISTINCT的Set节点按左完整元组、右完整对应元组建立同一
 
 `PhysicalBuildOptions::window_group_limit_selector` 由生产组合层按原 `NativeOptimizerRule::WindowGroupLimit` 开关注入；未注入时底层 build 保留完整 Window，不自行执行规则。`validate_window_group_limit_selection` 在 plan 中核对每个返回项来自当前候选、每窗口至多一次，拒绝虚构窗口/函数/上界；桥接验证后才构造并冻结局部候选区域。最终 Window/Filter、Task/Worker 的真实树验证和传输版本均不变。
 
-`native_window_group_limit` 保留原多 Worker 结果/开关/不支持形状反例，并验证无选择器的保守图、真实选择器交接及篡改选择拒绝。完整语义资格见[窗口合同](../work-items/native-window.md#windowgrouplimit-的候选裁剪合同)。
+`native_window_group_limit` 保留原多 Worker 结果/开关/不支持形状反例，并验证无选择器的保守图、真实选择器交接及篡改选择拒绝。完整语义资格见下节。
+
+### WindowGroupLimit 的候选裁剪合同
+
+LP→PP 编译先检查窗口输出上的合取排名上界，按字段绑定穿过纯列投影定位原生 Window。
+对固定内核的 rank / dense_rank（含 rank_dense 别名）/ row_number，要求非空排序、相同分组/顺序、
+UNBOUNDED PRECEDING 到 CURRENT ROW 的帧且无 EXCLUDE；DuckDB 的 CURRENT ROW RANGE 对这些
+不依赖帧的排名函数同样允许。当前同一 Window 中仅接纳这些排名函数；含 percent_rank/cume_dist、
+聚合、导航或其他依赖完整/未来输入的函数时不裁剪。额外过滤须确定、无副作用且不报错。
+识别正整数常量的 `<=`、`<`、`=` 及反向等价比较；严格上界减一，候选阈值为 1..1000。
+非正界、超阈值、OR、下界、动态参数或无法证明的投影/窗口维持既有路径。
+
+编译结果显式新增 O30 `WindowGroupLimitNode`，保存分组键、排序/NULL 方向、排名函数、上界与
+冻结计算区域。Partial 保留输入列/ValueId/重复 occurrence，不输出局部排名、不声称完整排名或排序保证。
+每个既有输入分区由 DuckDB 计算局部排名、按上界保留全部合法并列候选，再丢掉临时排名列。
+最终仍使用现有完整域 Window 重新排名及原 Filter；不把局部排名当最终结果。
+该实现减少原 Gather/排序的输入，Final 暂不扩展为通用 HashWindow 或新增 JVM 迭代器；
+原生 Window 的完整域合同保持不变。Partial 可以位于既有执行区域内；AQE 仅在同一原生变体、同一分支 occurrence 的完整连续 Hash 桶读取域内合并任务。扩大局部候选输入后仍按原上界保留候选，最终 Window/Filter 在原输出 Exchange 后重新计算，不能把局部排名当最终结果。全局 Single、排序/lineage 边界及未证明形态仍拒绝合并；AQE 不改来源切片、已物化生产桶、原生计算或输出布局。关闭 AQE、coalesce 或编译读取组声明保留合法原计划。
+
+`--native-optimizer-rule window-group-limit=off` 只关闭候选选择，仍形成合法的保守计划；
+独立于窄链、Exchange 复用与其他优化开关。私有状态/宽整数输入当前不参与该选择，不据 BLOB 猜测排序域。
+
+固定源码实际检查：Spark **v4.0.1** 的 `InferWindowGroupLimit.scala`（上界抽取、保留原过滤、函数/
+帧准入）、`WindowGroupLimitExec.scala`（Partial/Final 分布要求、RankLimitIterator 与并列边界）
+及 `InferWindowGroupLimitSuite.scala` 的常量比较、多个排名、关闭开关、非法函数和 SPARK-46941
+分区大小依赖反例。采用其安全候选与最终重算机制；本项目拒绝所有非排名混合函数、保留
+现有 Single Final，不迁移成本/已知 maxRows 启发式及 row_number 特殊 TopN 选择。
+AQE 接入另核对 Spark **v4.0.1** `CoalesceShufflePartitions.collectCoalesceGroups` 的独立分支与大小预算、`ShufflePartitionsUtil` 的连续区间，及 `AdaptiveQueryExecSuite` 的 SPARK-34980 / SPARK-42101；`WindowGroupLimitExec.requiredChildDistribution` 的 Partial 不要求完整分区，Final 保留 AllTuples/ClusteredDistribution，`InferWindowGroupLimitSuite` 保留最终 Window/Filter 及不支持函数反例。cspark 复用既有读取组预算和有效物化/generation 校验，不迁移 Spark JVM、stageCache 或恢复机制；未运行上游测试。来源切片与初始生产桶数量是独立边界，不以本次读取合并声称已优化。
+
+DuckDB **v2.0.0** 的固定依赖归档提供原生 Window 输出绑定、排名语义与逻辑树重绑；
+不增加手写排名执行器或替代 DuckDB 的排序/spill。
+
+原生格式25、Task35 用 scope16 `PartialWindow` 显式区分候选域。编码前、Worker 恢复后均从实际树
+重证：单固定来源、纯投影、单个有效排名上界、同规格纯排名窗口、完整保留原输入槽；不只信任 scope。
+旧 Worker 能力门禁拒绝新任务。输出仍走已有 Manifest/Attempt 选择、取消、失败及重试路径，
+不新增恢复状态或结果权威。上游测试仅作源码依据，项目验证入口为 `native_window_group_limit`，
+相关协议/物理合同与既有原生管线另按影响选择；运行证据由统一 runner 报告维护。
 
 ## 初始自动广播的选择合同
 
@@ -118,7 +154,7 @@ ALL和DISTINCT的Set节点按左完整元组、右完整对应元组建立同一
 
 配置：master `--auto-broadcast on|off`，`--auto-broadcast-threshold-bytes N`；API 对应 `NativePlanningOptions` 和 `PhysicalOptimizerOptions`。未知或非法开关值拒绝，阈值接受有符号整数（负值关闭自动选择）。关闭初始自动广播不关闭显式策略或 AQE 广播。
 
-非等值 Inner/Cross 的自动左右广播选边用行数乘估算输入行宽比较字节阈值，并独立比较 `--non-equi-broadcast-max-rows`，两项均通过才是候选，保留等字节选右，不伪造 Hash 键；显式策略、未知回退及完整行为合同见[物理 Join 选型](../design/physical-plan.md#分区非等值-inner-join)，新方向的门禁见[Task76](protocols/task.md#task76innercross-左侧完整复制)。其他 Join 的合法侧不随此扩展。
+非等值 Inner/Cross 的自动左右广播选边用行数乘估算输入行宽比较字节阈值，并独立比较 `--non-equi-broadcast-max-rows`，两项均通过才是候选，保留等字节选右，不伪造 Hash 键；显式策略、未知回退及完整行为合同见[物理 Join 选型](../design/planning/operators.md#分区非等值-inner-join)，新方向的门禁见[Task76](protocols/task.md#task76innercross-左侧完整复制)。其他 Join 的合法侧不随此扩展。
 
 实际读取 Spark v4.0.1 的 [JoinSelectionHelper](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/joins.scala)、[SparkStrategies.JoinSelection](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkStrategies.scala)、[SQLConf](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala) 及 [JoinSelectionHelperSuite](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/test/scala/org/apache/spark/sql/catalyst/optimizer/JoinSelectionHelperSuite.scala) 的单侧、双侧、无提示和禁止候选场景。采用大小/合法性及显式优先机制；本项目明确保留 optional 未知与合法 Hash 回退，不迁移 Spark 其他 Join 算法回退、通用 SQL Hint 解析、AQE 运行时阈值或广播对象物化。左右物理转换另实际读取 Spark v4.0.1 的 [BroadcastHashJoinExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/BroadcastHashJoinExec.scala)、[HashJoin](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/HashJoin.scala)、[EnsureRequirements](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala) 的 build/stream 与原输出顺序分离、合法侧和单侧广播分布，以及 `JoinHintSuite` 的 BuildLeft/BuildRight 和非法 outer 侧反例。未运行上游测试；不新增运行期失败改选 Hash、广播内存保证或恢复机制。
 
@@ -171,7 +207,7 @@ AQE 候选接纳与后续派发共用每个 Stage/variant 的不可变 `StageTas
 
 ### 分布式 TopN 候选
 
-`distributed-topn` 默认开启，选择分区内 N+offset 候选与最终完整 TopN；关闭只省略该候选，保留必要准备及全局 TopN 的物理准入，已证明的多分区源记录集中在 Stage 前拒绝。它独立于 DuckDB 的 `top-n` 关系改写，后者关闭后不再假定实际树含 TopN；也不扩充窗口排名或 WITH TIES 的资格。字段、数量、作用域及版本合同见[物理设计](../design/physical-plan.md#topn-的局部候选与最终选择)。
+`distributed-topn` 默认开启，选择分区内 N+offset 候选与最终完整 TopN；关闭只省略该候选，保留必要准备及全局 TopN 的物理准入，已证明的多分区源记录集中在 Stage 前拒绝。它独立于 DuckDB 的 `top-n` 关系改写，后者关闭后不再假定实际树含 TopN；也不扩充窗口排名或 WITH TIES 的资格。字段、数量、作用域及版本合同见[物理设计](../design/planning/operators.md#topn-的局部候选与最终选择)。
 
 ### 复合 Hash 沿用的上游依据与边界
 
@@ -196,3 +232,70 @@ AQE 候选接纳与后续派发共用每个 Stage/variant 的不可变 `StageTas
 格式63/Task74仅接纳普通HashDistinct或HashSet，Worker从实际LogicalDistinct/LogicalSetOperation及投影重证来源；Set只允许左值来源，不能用右侧同类型列冒充。下游已有HashJoin/普通分组聚合消费者可在完整匹配时省交换，源Shuffle/Narrow仍独立追溯；Distinct/Set自身尚未加入省输入Exchange的消费者选择。复用关闭保留保守交换，桶组、无法证明的键序/别名仍不沿用。
 
 沿用已读固定Spark4.0.1提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的ReplaceDistinctWithAggregate/ReplaceIntersectWithSemiJoin/ReplaceExceptWithAntiJoin、BaseAggregateExec与ShuffledJoin保留侧，以及对应ReplaceOperatorSuite/DataFrameSetOperationsSuite。已读固定DuckDB2.0.0 LogicalDistinct保留child bindings、LogicalSetOperation生成新位置bindings、plan_distinct.cpp及plan_set_operation.cpp，采用原值来源和完整组/次数约束；保留DuckDB局部实现，不迁移Spark集合改写。上游测试未执行，无新阶段、I/O编码或恢复权威。
+
+## Runtime Filter 的选择与扫描辅助
+
+本节描述独立可选优化的基础接口与首期实现边界，不代表远端 SF10 性能验收。Runtime Filter 默认开启，通过 `--native-optimizer-rule runtime-filter=off` 可显式关闭；关闭时不安装准备工厂、不增加等待或辅助输入。Q58 的半连接下推是业务逻辑计划的独立等价改写，不随 Runtime Filter 开关变化。AQE 更换活动计划后，行过滤辅助输入仍停用；受管文件裁剪仅在重新核对目标计算、来源文件集合、生产端输出 Schema 和原业务 Broadcast exchange 的完整消费关系后复用当前计划的已选输出，否则保守扫描。
+
+跨角色准备、期限与物化视图合同见[执行准备](../design/distributed-execution.md#可选扫描准备与-runtime-filter)；本节维护具体选择及消费边界。
+
+### 独立模块的支持范围
+
+纯选择规则在 `optimizer/runtime_filter.cpp`；原生表达式证明在 `native_planning/filter_proof.cpp`；Stage 映射、环检查与有限等待策略在独立 `runtime_filter` 模块；入口层仅组合。master 不包含 Runtime Filter 规则或键集合，生命周期仍由原有输出与查询所有者维护。扩展通过每次读取当前完整域响应失效，不缓存已失效的选中事实。
+
+首期只接纳 Inner 普通等值业务 Join、同类型有符号整数直接键和已选小型广播 build。单跳基础路径及多跳扩展均要求来源证明；仅经过已证明安全的逐行 Filter/Project、Inner Join、Exchange，外连接只允许沿保留侧追踪直接字段。对重复值槽、共享输出、多消费域、未知/超预算规模、派生键或键类型转换、函数计算、聚合、外连接补NULL侧、Anti、LIMIT、窗口与不明确映射保守跳过。build 接受可证明重复读取语义稳定的固定来源及简单 Filter/Project；受管文件裁剪还可使用已选且完整的 RightSemi 输出作为过滤后的业务键域，仍须核对实际业务 Join 的 Broadcast 消费和固定快照字段。生产 Stage 依赖目标扫描 Stage 时不接纳，禁止增加循环等待。
+
+跨 Stage 多跳传播复用已存在的小广播输出：规划器沿普通 Inner 等值键建立字段来源关系，以具有业务谓词的小维表为起点，允许已被键域限制的小维表从另一整数列继续发布键域。独立起点须估算不超过1MiB；每个中间来源须是已经选中的、估算解码大小不超过8MiB的单来源 Filter/Project 广播输出，实际完整域传输仍受原有1MiB存储字节上限约束；不复制业务 Join 子树、不增加业务 Stage 或公共协议。目标来源及字段路径要求单消费者；键的只读来源追踪与提前裁剪目标分开证明，来自另一生产分支的可能抛错表达式不因此被删除或重排；无法提前裁剪的生产路径必须已位于现有Exchange物化边界后，防止过滤后的空对端跳过其求值；目标裁剪路径仍保留异常求值屏障。只允许穿过安全 Filter/Project、Inner Join，或外连接的保留侧，不穿过外连接的补 NULL 侧、聚合、窗口、LIMIT 或共享求值屏障。表达式证明沿DuckDB的不会抛错、非易变且一致的求值合同接受安全残余表达式；这不把计算后的派生键当作来源直通列。
+
+选择器的工作队列只扩展从有效过滤来源可达的路径，不把未过滤小表独立当作新起点。编译器同时核对业务依赖和已接纳的辅助依赖，拒绝环、同 Stage、自依赖和多义映射。完整输出的选择/租约仍由原有运行时拥有；没有新增派发或恢复权威。中间过滤未就绪或被省略时，其完整业务输出仍是安全的键域超集，不得误当空集。
+
+收益准入先采用保守的有效过滤来源策略：小型 build 还必须在自己的安全来源链上具有原生 owner 可识别的业务过滤谓词。owner 通过只读回调提供事实，独立 optimizer 规则决定准入；probe 的过滤不能当作 build 的过滤。首期按原始 owned Query 的直接来源实例及当前作用域输入序号，识别 WHERE 中列与常量（包括仅包裹常量的 `CAST`）的比较以及保守的 AND/OR 组合；此处只证明常量侧不引用来源列，不预先求值或吞掉转换错误。不以优化后谓词的存在代替来源证明，Join 推导的值域条件和 `IS NOT NULL`、常量条件不算独立起点；可选动态过滤仅作为从已准入起点继续传播的路径依据。同一输入来源端口重复出现、子查询结果再过滤或无法识别时保守跳过，不能把一个别名的过滤借给另一个别名；无回调也跳过。`runtime_filter_admission` 记录 `skipped_no_reduction` 和后续候选数量。该策略不构造缺失的 NDV，不把存在谓词等同于已测净收益；未筛选但实际键域很窄的 build 也会保守跳过。列统计交集、完整成本模型、运行时暂停及原生过滤对象跨 Task 接入不在此范围。关闭开关仍完全不调用准入回调，不改变固定执行图。
+
+编译附件保留业务 Join，只额外声明 build 输出到原始 Scan 的完整键域限制。单跳有限等待100ms；多跳按已接纳辅助链深度给予100ms/跳、最多1000ms的固定等待期限，重复轮询不续期，超时后照常提交；就绪的过滤输入由当前选中输出绑定到请求。Worker 能力不足时客户端去掉可选扫描准备，仍提交原业务 Task。
+
+普通扫描 SEMI 的候选映射还要求已证明的业务 Join 与目标 Source 不在同一个 Stage；同 Stage 的受管文件裁剪有下述单独条件。Join 身份来自物理候选、执行区域来自 lowering trace；同一 Stage 已能由 DuckDB 沿原有业务 Join 提供本地过滤，不重复添加扫描 SEMI。缺失或多义的 Join 映射保守跳过；此规则只决定可选附件，不修改 Stage/Task 图或业务 Join。`runtime_filter_selection` 记录候选、安装、同区域及多义跳过数量，Worker 的 `optional_scan_input_ready` 记录实际辅助输入准备；采集容器日志必须保留 stdout 和 stderr。
+
+直接日期条件的常量侧即使被识别为有效来源，同 Stage 的文件裁剪仍要求目标受管快照的分区字段匹配，并证明每个目标 Task 都消费这一完整广播；条件不满足时保守跳过。跨查询块的 UNION/CTE 来源也不由该直接来源证明追踪。来源准入、附件安装和实际减少扫描文件是三个独立的验收事实。
+
+<a id="runtime-filter-subquery-partition-pruning"></a>
+### 子查询约束的日期广播裁剪
+
+Q58 的三个销售分支用嵌套标量子查询和 `IN` 求目标周。基线 `5073c84d` 在物理规划阶段把普通 Join 封入无流输入的 `ClosedSubquery`；修复后，已有分布式构造支持的 ComparisonJoin 在封闭子查询子节点输出处分界。原样执行随后暴露另一层缺口：三个业务广播来自完整 `date_dim`，不是目标周的 `date_sk` 键域；仅放宽[来源谓词识别](../../src/native_planning/filter_proof.cpp)会得到错误的裁剪依据。
+
+当前[原生逻辑改写](../../src/native_planning/physical.cpp)仅在 RightSemi 的普通等值键直接属于下层纯 Inner Join 的一个输入、输出列编号和类型保持一致时，把半连接移到该输入上；生产侧标量子查询仍由原计划求值。过滤后的日期维表输出成为事实表业务 Join 的实际 Broadcast build，[选择器](../../src/optimizer/runtime_filter.cpp)将已选完整 RightSemi 输出视为候选键域。受管文件裁剪沿现有可选准备读取选中输出；AQE 修订后逐项重核目标计算、来源文件、生产 Schema 和原业务 Broadcast exchange 的完整覆盖，失配或版本失效则扫描原文件。编译与修订重核共用[完整广播消费判定](../../include/cspark/plan/broadcast_coverage.hpp)，不能把来自相同 Stage 的另一条广播误认作业务 Join 的键域。固定 Spark 4.0.1 `PartitionPruning.scala`/`PlanDynamicPruningFilters.scala` 提供“过滤侧完整域、可复用广播或独立子查询、无收益则放弃”的依据；本项目只复用业务侧真实过滤输出，不复制子查询或增加业务 Stage。DuckDB 2.0.0 `filter_pushdown.cpp`/`pushdown_semi_anti_join.cpp` 的过滤下推发生在 Join 重排前，尚不处理重排后出现的 RightSemi；本项目补此窄范围重排。上游源码已静态阅读，未运行上游测试。
+
+验收以原样 Q58、同一快照和资源对照开关核对三表实际打开文件及有序结果；空域、NULL、标量子查询错误和广播版本失效属于本机制的失败边界，未经相应验证前不能外推为完整覆盖。
+
+<a id="runtime-filter-shared-aggregate-partition-pruning"></a>
+### 共享周聚合的日期分区裁剪
+
+**未实现目标，已接受待实施。** Q59 的两个分支分别用月份条件筛选周，随后消费同一个 `wss` 聚合。当前 [Runtime Filter 选择器](../../src/optimizer/runtime_filter.cpp) 在聚合和共享求值路径停止追踪，原样 Q59 记录 `candidates=0`、`installed=0`。本地开关对照均打开 151 个分区、181 个文件，100 行与 DuckDB 同序一致。复现用统一 runner 的 `pg_iceberg_master_scan`，设置 `CSPARK_MASTER_SCAN_DAILY_QUERY=q59`。
+
+Spark 4.0.1 本地对照使用同一批 75,500 行销售数据，按 `ss_sold_date_sk` 重写为 151 个 Parquet 日期分区，并显式保留该键的 BIGINT 类型。原样 Q59 在 DPP 关闭、DPP 开启及 DPP+AQE 开启时均返回相同的 100 行；前两组销售 Scan 均读取 151/151 个分区和文件，AQE 最终计划中的两个销售 Scan 也只有 `IS NOT NULL` 分区条件，没有动态裁剪表达式。Spark 将共享聚合展开为两个销售分支，常规 DPP 未从下游月份条件推导出完整日期键域。因此本目标是超出该对照中 Spark 常规 DPP 的跨聚合约束推导，不能当作既有 DPP 规则的遗漏来修。该对照重写了物理文件布局，不用于比较 Spark 与 cspark 的文件数或耗时。
+
+后续证明共享聚合所有消费者所需分组的并集，将周键映射成完整日期键域，再评估能否复用已有固定快照的 Split 裁剪。跨月周须保留参加该周聚合的完整日期，任一消费者缺少安全约束时保留原扫描。验收覆盖原样 Q59、两个分支的不同月份条件、跨月周及存在未受约束消费者的反例。
+
+<a id="runtime-filter-partition-pruning-validation"></a>
+### 受管分区裁剪的性能与恢复验证
+
+**证据缺口，待专项验证。** 2026-11-16 本地 SF10 先关后开各执行原样 99 条 SQL 一轮，共用构建、双 Worker 配置及三张销售表的销售日期快照。两轮各成功 99 条，按该次要求记录了返回行数，省略 DuckDB 结果比对。开启时 41 条触发裁剪，其中 40 条实际少打开 Parquet 文件。累计 SQL 耗时为关闭 571.7 秒、开启 548.1 秒。未触发裁剪的 58 条累计从 339.2 秒变为 344.7 秒。本轮报告位于 `runs/pg-iceberg-vcph_nx3/pruning-sf10-comparison.html`，单轮先后顺序和本地缓存波动仍需控制。
+
+验证优先核对首次 manifest 保留分区值及派发取键成本，使用固定快照交替运行开关，分别比较全量与触发裁剪的查询。真实 HDFS 仍需补同配置测量和广播失效故障注入，核对旧 Attempt 输出撤销、新版本重筛及无法取键时的保守扫描与查询正确性。本次销售日期布局的 Q62 使用发货日期过滤，发货日期分区已有独立小样本对照。
+
+### 原生消费及成本
+
+首期传输复用完整的小型广播输出，而不是自定义 Bloom 二进制或 master 构造的 IN 数组。扫描 Worker 以这些已核验文件绑定 DuckDB 原生 SEMI 键域限制，保留探测行的重复数、普通等值的 NULL 语义和完整空域语义，再在最终 Worker 逻辑计划上调用固定 DuckDB `JoinFilterPushdownOptimizer` 连接原生 Join/Scan。所有匹配、哈希构造、扫描过滤及 spill 由 DuckDB 执行；不添加逐行回调或 Task I/O 编解码层，不重新解析业务 SQL。该额外 SEMI 是原生键域消费适配，不替代后面的业务 Join。
+
+完整小输入可能在多个 Worker 上重复准备，并增加下载、绑定、原生哈希构造和扫描等待；缓存命中不等于这些成本消失。`optional_scan_input_ready` 记录准备耗时与目标位置，跳过记录说明原因。收益须比较扫描/Exchange 输出与端到端成本，不能由过滤器生成或绑定成功推断 Parquet 裁剪成功。首期不承诺 Bloom、分区 build 合并、运行中推送或迟到更新，也不移植 Doris 的全部执行恢复机制。
+
+已取得的辅助输入绑定具体生产 Attempt、incarnation、端口/分区、Schema 和摘要，租约覆盖扫描执行。后续生产位置丢失不改变已验证不可变内容；未取得的可选输入可以省略。正在计算时发生的本地读取错误不伪装成已过滤成功；业务输入恢复仍只由原有数据依赖驱动。
+
+### 上游依据与验证边界
+
+多跳选择对照 Spark v3.5.2 的 `InjectRuntimeFilter.scala`（等值键、选择性来源和成本准入）与 `InferFiltersFromConstraintsSuite.scala` 的多表 Inner、Full Outer 反例；消费对照固定 DuckDB v2.0.0 的 `join_filter_pushdown_optimizer.cpp`、`pushdown_inner_join.cpp` 和 `join_filter_pushdown.test`、`join_filter_build_side.test`。采用安全键关系和原生SEMI消费；保留区别是复用已有小广播输出逐跳传播，不复制Spark子查询、不跨进程传递DuckDB动态过滤对象。未执行上游测试。
+
+实际核对 Doris `3.0.8-rc01` 提交 `09b0cc49a60ffdd444df3e40e5f3dc180299b561` 的 `RuntimeFilterGenerator`、`RuntimeFilterPushDownVisitor`、`IRuntimeFilter::publish`、`RuntimeFilterMgr` 与 `RuntimeFilterConsumer`：采用规划证明过滤关系、只使用完整生产域、过滤可选和有界等待的语义。不同之处是本项目不从引擎内部抽取哈希状态、不设置独立过滤合并服务，首期复用现成的小广播文件且只在启动前绑定。
+
+收益准入另核对同提交的 `RuntimeFilterPruner::visitPhysicalHashJoin/visitPhysicalFilter/isEffectiveRuntimeFilter`，采用有效业务过滤来源准入及无依据时保守裁剪的策略。Doris 的列统计 NDV 交集分支和有效过滤器传播未移植；本项目使用更窄的原生谓词识别，并排除仅由 Join 产生的非空守卫，不承诺与 Doris 选择相同候选。未运行 Doris 上游测试。
+
+实际阅读固定 DuckDB v2.0.0（源码归档 SHA-256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `join_filter_pushdown_optimizer.cpp`、`physical_hash_join.cpp` 和对应头文件，以及 `test/optimizer/pushdown/join_filter_pushdown.test`、`test/sql/join/external/external_join_runtime_filter.test`。复用原生动态过滤的类型/Join 限制，保留 build spill 与错误估算不能丢失匹配行的约束；未运行上游测试，也未证明完整 Doris 机制迁移。仓库聚焦测试入口为 `runtime_filter_contract`、`physical_optimizer`、`task_protocol`、`master_control`、`master_control_recovery` 和 `native_runtime_filter`；实际报告才是运行证据。

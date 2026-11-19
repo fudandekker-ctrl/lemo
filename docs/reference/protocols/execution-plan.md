@@ -123,7 +123,7 @@ Stage/端口；组内读取块不重复，跨 Task 合起来覆盖该生产端�
 
 PlanInput 携带 Worker 可读URI、选中生产分区、显式空源或共享Exchange域，不含master本地文件成员。来源记录保留 `uri`/`producer`/`empty` 及可选range，执行计划 v23 另有 `shared_shuffle`，旧计划的 `file` 来源在解码时明确拒绝。普通本地路径由来源 lowering 固定为 file:/// 绝对路径，传给 Worker 直接打开；不存在 master 补传回退。固定版本、范围、重复来源的袋重数和 Shuffle 选中输出合同保持。
 
-全图校验的累计元数据预算为 4000000；共享输入按实际范围记录计数，逻辑输出块仍按原始 map×bucket 布局计数；不改变单 Task 或普通 gRPC 消息上限。共享机制与验证边界见[Shuffle 依赖](../../design/distributed-execution.md#shared-shuffle-dependencies)。
+全图校验的累计元数据预算为 4000000；共享输入按实际范围记录计数，逻辑输出块仍按原始 map×bucket 布局计数；不改变单 Task 或普通 gRPC 消息上限。共享机制与验证边界见[Shuffle 依赖](../../design/execution/shuffle.md#shared-shuffle-dependencies)。
 
 Cartesian 分区对按左右分区位置的商/余数映射，单 RDD 域和单 Stage Task 数最多 131072；全 RDD 分区元数据最多 4000000。该边界允许 256×512 个实际任务，保留完整分区对覆盖校验、普通 Exchange 桶数和单 Task 字段上限，不改变并发资源准入。乘积在分配前以 64 位计算并检查。固定依据为 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `CartesianRDD.getPartitions/getDependencies` 与 `RDDSuite` 的 Cartesian/溢出测试；本项目保留更小的有界容量，未采用 Spark 的 Int.MaxValue 数组上限。
 
@@ -133,7 +133,7 @@ Cartesian 分区对按左右分区位置的商/余数映射，单 RDD 域和单 
 
 共享读取使用 v23 引入的格式。v24 保留相同的共享读取字段，并增加表写入匹配行统计标志。每个输入在原 source range 后增加 `shared_shuffle <0|1>`，存在时紧跟 `map_begin map_end bucket_end`，随后保留 Parquet 字段映射。原 `producer` 指向生产 Stage/输出端口、map_begin 对应的稳定 Task ID和 bucket_begin；map/bucket 均为半开区间。map 域由生产 Stage 的 Task ID 排序得到，同 Exchange 读者共享，不在每个输入重存 map 列表。
 
-共享输入只用于整块 Exchange，必须无 URI/empty/source range，端口 Exchange 身份、Schema、map anchor、区间、覆盖和布局均校验。不能混用平铺块与共享域来绕过同一依赖的完整性证明。coalesce/skew/broadcast 的范围证明见[共享 Shuffle 依赖](../../design/distributed-execution.md#shared-shuffle-dependencies)。容量沿用单项10000、每 Stage Task131072、累计4000000及64 MiB；范围标量受同一现有域上限约束，逻辑输出块预算不变。
+共享输入只用于整块 Exchange，必须无 URI/empty/source range，端口 Exchange 身份、Schema、map anchor、区间、覆盖和布局均校验。不能混用平铺块与共享域来绕过同一依赖的完整性证明。coalesce/skew/broadcast 的范围证明见[共享 Shuffle 依赖](../../design/execution/shuffle.md#shared-shuffle-dependencies)。容量沿用单项10000、每 Stage Task131072、累计4000000及64 MiB；范围标量受同一现有域上限约束，逻辑输出块预算不变。
 
 ## EXPLAIN 展示边界
 
@@ -146,7 +146,7 @@ Stage/Exchange摘要优先；随后展示Task样例，全局最多16个、每Sta
 
 上游固定为Spark4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实际读取`TreeNode.treeString`/`generateTreeString`、`StringUtils.PlanStringConcat`与字段截断helper，以及`TreeNodeSuite`的plan长度/零预算、`StringUtilsSuite`的长度计数/字段省略测试。采用字段和总长度预算、预留省略提示、诊断文本截断不改变执行树的机制；cspark按Stage/Exchange/共享读取域汇总，并以UTF-8传输字节及ASCII转义预算适配现有C ABI，不复制JVM对象或配置默认值。未运行上游测试。
 
-2026-11-10 的 [SF1000 Q2 只规划验收](../../design/physical-plan.md#sf1000-q2-task-input-validation) 中，PG 成功返回 11646 字节的完整 EXPLAIN 展示文本，摘要保留 9 个 Stage、2308 个 Task 和 3073 条共享读取记录，调度日志为 0 字节。同期聚焦验证覆盖描述预算、PG ABI、查询上下文和直接消费者，并单独检查了控制台在整 Stage 省略时的展示。该次验收的范围限于规划与展示。
+2026-11-10 的 [SF1000 Q2 只规划验收](../../design/planning/operators.md#sf1000-q2-task-input-validation) 中，PG 成功返回 11646 字节的完整 EXPLAIN 展示文本，摘要保留 9 个 Stage、2308 个 Task 和 3073 条共享读取记录，调度日志为 0 字节。同期聚焦验证覆盖描述预算、PG ABI、查询上下文和直接消费者，并单独检查了控制台在整 Stage 省略时的展示。该次验收的范围限于规划与展示。
 
 
 Plan24 在表输出中保存 `count_matched_rows`。终端计算多出一列 BOOLEAN，Worker 去掉该列后写出目标 Schema，并在关闭回执记录实际命中行数。普通计划继续用既有格式。
