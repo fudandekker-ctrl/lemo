@@ -12,6 +12,32 @@ void verify_nested_loop_side_selection(const TableCatalog &tables, const NativeQ
         PhysicalBuildOptions build_options;
         build_options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide]=false;
         build_options.optimizer.rules[NativeOptimizerRule::JoinOrder]=false;
+        p::PhysicalOptimizerOptions options;
+        build_options.non_equi_join_selector = [&](const auto &node, auto type, const auto &) {
+            p::PhysicalEstimate one_row;
+            one_row.rows = 1;
+            const auto left_width = p::estimate_row_bytes(one_row, node.inputs[0].columns);
+            const auto right_width = p::estimate_row_bytes(one_row, node.inputs[1].columns);
+            check(left_width && right_width, "side selection fixture requires supported input widths");
+            p::PhysicalEstimate left, right;
+            left.bytes = policy % 2 ? 1000000 : 1;
+            right.bytes = policy % 2 ? 1 : 1000000;
+            left.stored_bytes = left.bytes;
+            right.stored_bytes = right.bytes;
+            if (choice.left) left.rows = *choice.left * *right_width;
+            if (choice.right) right.estimated_rows = *choice.right * *left_width;
+            options.auto_broadcast_threshold_bytes = 10 * *left_width * *right_width;
+            if(policy==1)options.auto_broadcast=false;
+            if(policy==2)options.join_policy=p::JoinSelectionPolicy::Shuffle;
+            if(policy==3) {options.auto_broadcast=false;options.join_policy=p::JoinSelectionPolicy::BroadcastRight;}
+            if(policy==4)options.auto_broadcast_threshold_bytes=-1;
+            options.non_equi_broadcast_max_rows = 1000 * std::max(*left_width, *right_width);
+            if(policy==5) {
+                options.auto_broadcast_threshold_bytes = 1000 * *left_width * *right_width;
+                options.non_equi_broadcast_max_rows = 0;
+            }
+            return p::select_non_equi_join(node, type, {{&left, &right}}, options);
+        };
         auto build=build_native_physical_query(query,tables,build_options);
         const p::PartitionedNestedLoopJoinNode *join=nullptr;
         for(const auto &entry:build.plan.plan().nodes())
@@ -19,34 +45,7 @@ void verify_nested_loop_side_selection(const TableCatalog &tables, const NativeQ
                 join=&dynamic_cast<const p::PartitionedNestedLoopJoinNode &>(*entry.second);
         check(join,"side selection fixture lost nested-loop Join");
         const auto original=join->description();const auto spec=join->parameters();const auto id=join->id();
-        p::PhysicalEstimate one_row;
-        one_row.rows = 1;
-        const auto left_width = p::estimate_row_bytes(one_row, original.inputs[0].columns);
-        const auto right_width = p::estimate_row_bytes(one_row, original.inputs[1].columns);
-        check(left_width && right_width, "side selection fixture requires supported input widths");
-        for (size_t side = 0; side < 2; ++side) {
-            p::PhysicalEstimate estimate;
-            // Swap storage sizes independently of the modeled input size.
-            estimate.bytes = (side + policy) % 2 ? 1 : 1000000;
-            estimate.stored_bytes = estimate.bytes;
-            if (side && choice.right) estimate.estimated_rows = *choice.right * *left_width;
-            if (!side && choice.left) estimate.rows = *choice.left * *right_width;
-            build.plan.set_estimate(join->inputs()[side].producer,estimate);
-        }
-        p::PhysicalOptimizerOptions options;
-        options.auto_broadcast_threshold_bytes = 10 * *left_width * *right_width;
-        if(policy==1)options.auto_broadcast=false;
-        if(policy==2)options.join_policy=p::JoinSelectionPolicy::Shuffle;
-        if(policy==3) {options.auto_broadcast=false;options.join_policy=p::JoinSelectionPolicy::BroadcastRight;}
-        if(policy==4)options.auto_broadcast_threshold_bytes=-1;
-        // All known fixtures fit this row limit in the byte-limit test.
-        options.non_equi_broadcast_max_rows = 1000 * std::max(*left_width, *right_width);
-        if(policy==5) {
-            // Every nonempty known side fits the byte limit but exceeds the row limit.
-            options.auto_broadcast_threshold_bytes = 1000 * *left_width * *right_width;
-            options.non_equi_broadcast_max_rows = 0;
-        }
-        auto optimized=p::optimize_physical_plan(std::move(build.plan),options);
+        auto optimized = std::move(build.plan);
         const auto &selected=dynamic_cast<const p::PartitionedNestedLoopJoinNode &>(optimized.plan().node(id));
         const int expected=policy==3?1:policy==0?choice.side:-1;
         check(selected.parameters().cartesian==(expected<0),"nested-loop side eligibility differs from size contract");
@@ -230,10 +229,9 @@ std::vector<Scenario> make_pipeline_joins_scenarios(TableCatalog &tables, const 
         auto many = tables;
         many.at("l").files.resize(side, many.at("l").files.front());
         many.at("r").files.resize(side, many.at("r").files.front());
-        auto candidate = build_native_physical_query(non_equi, many);
         p::PhysicalOptimizerOptions options;
         options.auto_broadcast = false;
-        candidate.plan = p::optimize_physical_plan(std::move(candidate.plan), options);
+        auto candidate = build_native_physical_query(non_equi, many, join_selection_options(options));
         auto prepared = p::prepare_physical_plan(std::move(candidate.plan));
         const auto pairs = side * side;
         const bool over_budget = pairs > max_execution_partitions;
@@ -289,6 +287,24 @@ std::vector<Scenario> make_pipeline_joins_scenarios(TableCatalog &tables, const 
         if(kind!=NativeJoinKind::Full) {
             auto prepared=p::prepare_physical_plan(std::move(physical.plan));
             auto partitioned=p::lower_physical_partitions(prepared);
+            for (const auto &entry : prepared.plan().nodes()) {
+                const auto *join = dynamic_cast<const p::PartitionedNestedLoopJoinNode *>(entry.second.get());
+                if (!join) continue;
+                const p::OutputRef output{join->id(), join->outputs().front().port};
+                const auto &rdd = partitioned.output(output);
+                for (const auto &input : rdd.inputs) {
+                    const bool replica = input.port == join->parameters().replicated_port;
+                    check(input.replicated_input == replica, "Outer Join RDD swapped the preserved and replicated roles");
+                    if (!replica)
+                        check(rdd.partitions == partitioned.output(input.producer).partitions,
+                            "Outer Join RDD changed the preserved side's partition domain");
+                    for (const auto partition : rdd.partitions) {
+                        const auto reads = partitioned.reads(output, input.port, partition);
+                        check(reads.size() == 1 && reads.front().partition == (replica ? 0 : partition) && !reads.front().bucket,
+                            "Outer Join RDD did not use the prepared input role");
+                    }
+                }
+            }
             auto lowered=p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
                 return encode_native_region(*physical.session,request);
             });

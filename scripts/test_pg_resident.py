@@ -69,12 +69,14 @@ FOCUSED_WITHOUT_TPCDS = frozenset({
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['distributed-global-windows','distributed-generators','distributed-order','distributed-limit','distributed-topn', 'distributed-aggregates', 'distributed-subqueries', 'distributed-set-ops', 'partitioned-window', 'native-query-ordering', 'native-query-protocol', 'native-query-window-values', 'native-query-join-keys', 'native-query-join-trees', 'native-query-set-operations', 'native-query-range', 'native-query-parameters', 'native-query-types', 'native-query-scalars', 'native-query-joins', 'native-query-scopes', 'native-query-windows', 'native-query-aggregates', 'native-query-grouping-sets', 'native-query-counts', 'native-query-aggregate-execution', 'resident-windows', 'resident-relations', 'resident-values', 'resident-aqe', 'resident-lifecycle', 'tpcds-local', 'tpcds-cardinality-audit', 'physical-boundary-contracts', 'physical-computation-contracts', 'physical-closed-inputs', 'physical-cte-inputs', 'physical-chain-audit', 'physical-evaluation-demand', 'physical-shared-prefix-rows', 'physical-row-domains', 'physical-expression-keys', 'physical-input-reads', 'physical-order-demand', 'physical-result-contract', 'physical-multi-window', 'physical-hidden-order', 'physical-runtime-boundaries', 'physical-combinations', 'physical-operators-first-batch', 'physical-pipeline', 'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-generators', 'native-query', 'native-values', 'native-relations', 'native-subqueries', 'conditional-decimal-avg', 'network-frontend-boundaries', 'domain-adoption', 'optimizer-audit', 'statistics-contract', 'optimizer-next', 'optimizer', 'physical-properties', 'nested-distinct-hash', 'nested-slice-distinct', 'derived-slice-demand', 'cte-slice-demand', 'slice-combination-audit', 'parameter-acl', 'parameter-prefix', 'parameter-slice', 'constant-slice', 'parameter-slice-audit', 'global-aggregate-slice', 'correlated-slice', 'correlated-top-one', 'postgroup-quantified', 'grouped-distinct', 'mixed-distinct', 'distinct-quantified', 'distinct-scalar', 'distinct-scalar-audit', 'mixed-numeric-quantified', 'grouped-quantified', 'aggregate-quantified', 'simple-case-nested', 'conditional-nested-cardinality', 'grouped-nested-cardinality', 'implicit-partition-prefix', 'partition-window-prefix', 'filtered-window-aggregate', 'filtered-window-prefix', 'window-consumer-audit', 'typed-scalar', 'nested-scalar', 'correlated-quantified', 'closeout-audit', 'window-prefix', 'grouping-series', 'expression-exists', 'boolean-exists', 'compound-exists', 'comparison-exists', 'window-initialization', 'calendar-expression', 'aggregate-demand', 'extension-assessment', 'lazy-offset', 'window-values', 'window-frames', 'quantified-subquery', 'fractional-ranking', 'lag-lead', 'distinct-on', 'rank-frames', 'join-using', 'integer-types', 'temporal', 'timestamp', 'blob', 'uuid', 'shuffle', 'regression-means', 'regr-count', 'text-repeat', 'cte-inline', 'correlation', 'covariance', 'local-distinct', 'multi-group-partial', 'count-partial', 'window-multi-count', 'multi-count', 'duplicate-labels','trace-contract', 'count-arity-contract', 'computed-join', 'concat-ws', 'extrema', 'null-if', 'text-padding', 'boolean-tests', 'null-safe-equality', 'builtin-permissions', 'builtin-permission-probe', 'date-extract', 'top-k', 'statistical-aggregates', 'sql-udf-contract', 'boolean-aggregate', 'float32', 'smallint', 'numeric-functions', 'rows-frame', 'mixed-window', 'aggregate-filter', 'aggregate-distinct', 'text-functions', 'decimal-comparison', 'mark-subquery', 'scalar-subquery', 'grouping-sets', 'outer-joins', 'set-operations', 'window-aggregate', 'rank-window', 'cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['distributed-global-windows','distributed-generators','distributed-order','distributed-limit','distributed-topn', 'distributed-aggregates', 'distributed-subqueries', 'distributed-set-ops', 'partitioned-window', 'native-query-ordering', 'native-query-protocol', 'native-query-window-values', 'native-query-join-keys', 'native-query-join-trees', 'native-query-set-operations', 'native-query-range', 'native-query-parameters', 'native-query-types', 'native-query-scalars', 'native-query-joins', 'native-query-scopes', 'native-query-windows', 'native-query-aggregates', 'native-query-grouping-sets', 'native-query-counts', 'native-query-aggregate-execution', 'resident-windows', 'resident-relations', 'resident-values', 'resident-aqe', 'resident-lifecycle', 'tpcds-local', 'tpcds-cardinality-audit', 'physical-boundary-contracts', 'physical-computation-contracts', 'physical-closed-inputs', 'physical-cte-inputs', 'physical-chain-audit', 'physical-evaluation-demand', 'physical-shared-prefix-rows', 'physical-row-domains', 'physical-expression-keys', 'physical-input-reads', 'physical-order-demand', 'physical-result-contract', 'physical-multi-window', 'physical-hidden-order', 'physical-runtime-boundaries', 'physical-combinations', 'physical-operators-first-batch', 'physical-pipeline', 'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-generators', 'native-query', 'native-values', 'native-relations', 'native-subqueries', 'conditional-decimal-avg', 'network-frontend-boundaries', 'domain-adoption', 'optimizer-audit', 'statistics-contract', 'optimizer-next', 'optimizer', 'physical-properties', 'nested-distinct-hash', 'nested-slice-distinct', 'derived-slice-demand', 'cte-slice-demand', 'slice-combination-audit', 'parameter-acl', 'parameter-prefix', 'parameter-slice', 'constant-slice', 'parameter-slice-audit', 'global-aggregate-slice', 'correlated-slice', 'correlated-top-one', 'postgroup-quantified', 'grouped-distinct', 'mixed-distinct', 'distinct-quantified', 'distinct-scalar', 'distinct-scalar-audit', 'mixed-numeric-quantified', 'grouped-quantified', 'aggregate-quantified', 'aggregate-operand-quantified', 'simple-case-nested', 'conditional-nested-cardinality', 'grouped-nested-cardinality', 'implicit-partition-prefix', 'partition-window-prefix', 'filtered-window-aggregate', 'filtered-window-prefix', 'window-consumer-audit', 'typed-scalar', 'nested-scalar', 'correlated-quantified', 'closeout-audit', 'window-prefix', 'grouping-series', 'expression-exists', 'boolean-exists', 'compound-exists', 'comparison-exists', 'window-initialization', 'calendar-expression', 'aggregate-demand', 'extension-assessment', 'lazy-offset', 'window-values', 'window-frames', 'quantified-subquery', 'fractional-ranking', 'lag-lead', 'distinct-on', 'rank-frames', 'join-using', 'integer-types', 'temporal', 'timestamp', 'blob', 'uuid', 'shuffle', 'regression-means', 'regr-count', 'text-repeat', 'cte-inline', 'correlation', 'covariance', 'local-distinct', 'multi-group-partial', 'count-partial', 'window-multi-count', 'multi-count', 'duplicate-labels','trace-contract', 'count-arity-contract', 'computed-join', 'concat-ws', 'extrema', 'null-if', 'text-padding', 'boolean-tests', 'null-safe-equality', 'builtin-permissions', 'builtin-permission-probe', 'date-extract', 'top-k', 'statistical-aggregates', 'sql-udf-contract', 'boolean-aggregate', 'float32', 'smallint', 'numeric-functions', 'rows-frame', 'mixed-window', 'aggregate-filter', 'aggregate-distinct', 'text-functions', 'decimal-comparison', 'mark-subquery', 'scalar-subquery', 'grouping-sets', 'outer-joins', 'set-operations', 'window-aggregate', 'rank-window', 'cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     parser.add_argument('--timing',action='store_true',default=os.environ.get('LEMO_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     args=parser.parse_args();assert os.environ.get('LEMO_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     # These scenarios assert advisory records; request them explicitly.
-    if args.case in (None, 'resident-aqe', 'trace-contract', 'optimizer-next'):
+    if args.case in (None, 'resident-aqe', 'optimizer-next'):
         os.environ['LEMO_QUERY_TRACE_ENABLED']='1'
+    if args.case == 'trace-contract':
+        os.environ.pop('LEMO_QUERY_TRACE_ENABLED',None)
     if args.case == 'tpcds-cardinality-audit':
         dataset = Path(os.environ['LEMO_TPCDS_DATASET']).resolve()
         root = Path(tempfile.mkdtemp(prefix='tpcds-cardinality-', dir=ROOT/'runs'))
@@ -456,6 +458,11 @@ def main():
         assert query('SHOW lemo.query_partitions')==initial
         _,obsolete,_,_=client.query('SET lemo.partitions=4')
         assert obsolete and obsolete[0]['C']=='42602',obsolete
+        _,obsolete,_,_=client.query('SET cspark.partitions=4')
+        assert obsolete and obsolete[0]['C']=='42602',obsolete
+        if args.case=='trace-contract' or os.environ.get('LEMO_QUERY_TRACE_ENABLED')=='1':
+            query('SET trace = on')
+        trace_session_queries={'on':[],'off':[]}
         policy_masters={}
         def native_request(options):
             assert len(options)%2==0,options
@@ -2312,6 +2319,55 @@ print(json.dumps(result))
             print('PASS native streaming integer series and ProjectSet phases',flush=True);return
         if args.case=='native-subqueries':
             query('SET lemo.query_partitions=5')
+            # The fixture has NULL amounts at IDs 0, 7 and 14. ID 7 satisfies
+            # both disjuncts but must count only once. ID 15 has no match.
+            correlated_count = """
+                SELECT o.user_id, (SELECT count(*) FROM business.orders i
+                    WHERE (i.amount IS NOT DISTINCT FROM o.amount AND i.user_id < 8)
+                       OR (i.amount IS NOT DISTINCT FROM o.amount AND i.user_id BETWEEN 7 AND 14))
+                FROM business.orders o WHERE o.user_id IN (0, 1, 2, 15)
+                ORDER BY o.user_id
+            """
+            assert query(correlated_count) == [['0','3'],['1','1'],['2','1'],['15','0']]
+            ranked_grouped_scalar = """
+                SELECT o.user_id, rank() OVER (ORDER BY avg(o.amount::double precision))
+                FROM business.orders o WHERE o.user_id BETWEEN 1 AND 3
+                GROUP BY o.user_id
+                HAVING avg(o.amount::double precision) > 0.9 *
+                    (SELECT avg(i.amount::double precision) FROM business.orders i
+                     WHERE i.user_id {predicate} GROUP BY i.user_id)
+                ORDER BY o.user_id
+            """
+            assert query(ranked_grouped_scalar.format(predicate='= 1')) == [['1','1'],['2','2'],['3','3']]
+            assert query(ranked_grouped_scalar.format(predicate='< 0')) == []
+            _, errors, _, _ = client.query(ranked_grouped_scalar.format(predicate='BETWEEN 1 AND 2'))
+            assert errors and 'more than one row' in errors[0]['M'].lower(), errors
+            distinct_scalar = """
+                SELECT o.user_id FROM business.orders o WHERE o.user_id BETWEEN 1 AND 3
+                AND o.user_id >= (SELECT DISTINCT {value} FROM business.orders i WHERE {predicate})
+                ORDER BY o.user_id
+            """
+            assert query(distinct_scalar.format(value='i.user_id + 1', predicate='i.user_id = 1')) == [['2'],['3']]
+            assert query(distinct_scalar.format(value='i.user_id % 2 + 1', predicate='i.user_id IN (1, 3)')) == [['2'],['3']]
+            assert query(distinct_scalar.format(value='i.user_id + 1', predicate='i.user_id < 0')) == []
+            _, errors, _, _ = client.query(distinct_scalar.format(value='i.user_id + 1', predicate='i.user_id BETWEEN 1 AND 2'))
+            assert errors and 'more than one row' in errors[0]['M'].lower(), errors
+            _, errors, _, _ = client.query(distinct_scalar.format(
+                value='i.user_id + 9223372036854775807::bigint', predicate='i.user_id = 1'))
+            assert errors and 'overflow in addition' in errors[0]['M'].lower(), errors
+            assert query(distinct_scalar.format(
+                value='i.user_id + 9223372036854775805::bigint', predicate='i.user_id = 1')) == []
+            shared_scalar = """
+                WITH threshold AS MATERIALIZED (
+                    SELECT max(user_id) AS cutoff FROM business.orders WHERE {predicate}
+                )
+                SELECT o.user_id FROM business.orders o
+                WHERE o.user_id >= (SELECT cutoff FROM threshold)
+                  AND o.user_id <= (SELECT cutoff FROM threshold)
+                ORDER BY o.user_id
+            """
+            assert query(shared_scalar.format(predicate='user_id BETWEEN 1 AND 3')) == [['3']]
+            assert query(shared_scalar.format(predicate='user_id < 0')) == []
             evidence=[]
             def subquery_check(sql,reference=None):
                 rows,errors,description,_=client.query(sql);assert not errors,(sql,errors)
@@ -3255,7 +3311,7 @@ print(json.dumps(result))
             (root/'conditional-decimal-avg-acceptance.json').write_text(json.dumps(average_evidence,indent=2)+'\n')
             print('PASS conditional bounded DECIMAL AVG and retained error boundaries',flush=True)
             return
-        if args.case in ('domain-adoption', 'nested-distinct-hash', 'nested-slice-distinct', 'derived-slice-demand', 'cte-slice-demand', 'slice-combination-audit', 'parameter-acl', 'parameter-prefix', 'parameter-slice', 'constant-slice', 'parameter-slice-audit', 'global-aggregate-slice', 'correlated-slice', 'correlated-top-one', 'postgroup-quantified', 'grouped-distinct', 'mixed-distinct', 'distinct-quantified', 'distinct-scalar', 'distinct-scalar-audit', 'mixed-numeric-quantified', 'grouped-quantified', 'aggregate-quantified', 'simple-case-nested', 'conditional-nested-cardinality', 'grouped-nested-cardinality', 'implicit-partition-prefix', 'partition-window-prefix', 'filtered-window-aggregate', 'filtered-window-prefix', 'window-consumer-audit', 'typed-scalar', 'nested-scalar', 'correlated-quantified', 'closeout-audit', 'window-prefix', 'grouping-series', 'expression-exists', 'boolean-exists', 'compound-exists', 'comparison-exists', 'window-initialization', 'calendar-expression', 'aggregate-demand'):
+        if args.case in ('domain-adoption', 'nested-distinct-hash', 'nested-slice-distinct', 'derived-slice-demand', 'cte-slice-demand', 'slice-combination-audit', 'parameter-acl', 'parameter-prefix', 'parameter-slice', 'constant-slice', 'parameter-slice-audit', 'global-aggregate-slice', 'correlated-slice', 'correlated-top-one', 'postgroup-quantified', 'grouped-distinct', 'mixed-distinct', 'distinct-quantified', 'distinct-scalar', 'distinct-scalar-audit', 'mixed-numeric-quantified', 'grouped-quantified', 'aggregate-quantified', 'aggregate-operand-quantified', 'simple-case-nested', 'conditional-nested-cardinality', 'grouped-nested-cardinality', 'implicit-partition-prefix', 'partition-window-prefix', 'filtered-window-aggregate', 'filtered-window-prefix', 'window-consumer-audit', 'typed-scalar', 'nested-scalar', 'correlated-quantified', 'closeout-audit', 'window-prefix', 'grouping-series', 'expression-exists', 'boolean-exists', 'compound-exists', 'comparison-exists', 'window-initialization', 'calendar-expression', 'aggregate-demand'):
             evidence=[];error_evidence=[]
             timing_phase('oracle_start')
             oracle_data=root/'aggregate-oracle';run([install/'bin/initdb','-D',oracle_data,'-A','trust','--no-locale','--encoding=UTF8'])
@@ -3773,7 +3829,25 @@ print(json.dumps(result))
                 rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
                 (root/'grouped-quantified-acceptance.json').write_text(json.dumps({'queries':evidence,'non_equality_gate':non_equality,'rounding_cast_gate':sql},indent=2)+'\n')
                 print('PASS grouped quantified '+str(len(evidence))+' PG results and two unsupported boundaries',flush=True);return
-            if args.case=='aggregate-quantified':
+            if args.case in ('aggregate-quantified', 'aggregate-operand-quantified'):
+                # MARK preserves the one-row global aggregate probe. Compare
+                # NULL, duplicates, empty candidates and empty aggregate input
+                # against the independent PostgreSQL oracle.
+                for predicate in ('id < 4', 'id < 0'):
+                    for candidates in (
+                        'SELECT n FROM (VALUES (4::bigint),(NULL::bigint),(4::bigint)) v(n)',
+                        'SELECT n FROM (VALUES (5::bigint),(NULL::bigint)) v(n)',
+                        'SELECT n FROM (VALUES (5::bigint)) v(n)',
+                        'SELECT n FROM (VALUES (NULL::bigint)) v(n)',
+                        'SELECT n FROM (VALUES (4::bigint)) v(n) WHERE false',
+                    ):
+                        check('SELECT count(*) = ANY(' + candidates + '),count(*) < ALL(' + candidates +
+                              ') FROM business.items WHERE ' + predicate)
+                if args.case=='aggregate-operand-quantified':
+                    (root/'aggregate-operand-quantified-acceptance.json').write_text(
+                        json.dumps({'queries':evidence},indent=2)+'\n')
+                    print('PASS aggregate operands with quantified subqueries',flush=True)
+                    return
                 for operation in ['=ANY','<>ANY','<ANY','>=ALL','=ALL','<>ALL']:
                     check('SELECT a.id,a.id '+operation+'(SELECT MAX(b.id) FROM business.items b WHERE b.active=a.active) FROM business.items a ORDER BY a.id')
                 for aggregate in ['COUNT(*)','MIN(b.id)','MAX(b.id)']:
@@ -6400,6 +6474,34 @@ print(json.dumps(result))
                 assert not rows and errors and errors[0]['C']=='42702',(sql,rows,errors)
             (root/'duplicate-labels-acceptance.json').write_text(json.dumps({'queries':evidence,'statement_portal_describe_equal':True,'cursor':True,'fallible_zero_delivery':True,'storage_names_unique':True},ensure_ascii=False,indent=2)+'\n')
             if args.case=='trace-contract':
+                second=Client(sockets/'.s.PGSQL.55439');clients.append(second)
+                def session_query(session,sql):
+                    rows,errors,_,_=session.query(sql)
+                    assert not errors,(sql,errors)
+                    return rows
+                def traced_sample(session,label):
+                    assert session_query(session,'SELECT id FROM business.items ORDER BY id LIMIT 1')==[['0']]
+                    identity=session_query(session,"SHOW lemo.session_last_query_id")[0][0]
+                    trace_session_queries[label].append(identity)
+                assert session_query(second,'SHOW trace')==[['off']]
+                query('SET trace=on')
+                import concurrent.futures
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                    jobs=[pool.submit(traced_sample,client,'on'),pool.submit(traced_sample,second,'off')]
+                    for job in jobs:job.result()
+                query('SET trace=off')
+                traced_sample(client,'off')
+                query('BEGIN READ ONLY');query('SET LOCAL trace=on')
+                assert query('SHOW trace')==[['on']]
+                traced_sample(client,'on')
+                query('ROLLBACK')
+                assert query('SHOW trace')==[['off']]
+                traced_sample(client,'off')
+                query('BEGIN READ ONLY');query('SET LOCAL trace=on');query('COMMIT')
+                assert query('SHOW trace')==[['off']]
+                query('SET trace=on');query('RESET trace')
+                assert query('SHOW trace')==[['off']]
+                query('SET trace=on')
                 client.socket.settimeout(30)
                 rows,errors,_,_=client.query('SELECT FROM')
                 assert not rows and errors and errors[0]['C']=='42601',(rows,errors)
@@ -6421,6 +6523,7 @@ print(json.dumps(result))
                 assert not rows and errors and errors[0]['C']=='57014',(rows,errors)
                 query('SET statement_timeout=0')
                 assert query('SELECT id FROM business.items ORDER BY id LIMIT 1')==[['0']]
+                query('SET trace=off');traced_sample(client,'off')
                 disconnected=Client(sockets/'.s.PGSQL.55439');clients.append(disconnected)
                 disconnected.socket.sendall(packet(b'Q',b'SELECT COUNT(*) FROM business.items\0'))
                 disconnected.socket.close()
@@ -7078,13 +7181,23 @@ print(json.dumps(result))
                     for line in path.read_text(errors='replace').splitlines():
                         try:record=json.loads(line)
                         except ValueError:continue
-                        if isinstance(record,dict) and record.get('event') in ('rpc_span','rpc_task_link'):records.append(record)
+                        if isinstance(record,dict) and 'event' in record:records.append(record)
                 spans=[r for r in records if r['event']=='rpc_span']
                 clients={r['span_id']:r for r in spans if r['side']=='CLIENT'}
                 paired=[r for r in spans if r['side']=='SERVER' and r['parent_span_id'] in clients]
                 assert paired and all(r['trace_id']==clients[r['parent_span_id']]['trace_id'] for r in paired),'RPC client/server trace mismatch'
                 links=[r for r in records if r['event']=='rpc_task_link' and r['state']=='succeeded']
                 assert links,'completed Worker notifications have no submission links'
+                linked={r['query_id'] for r in links}
+                # Public QueryService request IDs and Coordinator computation IDs
+                # are distinct contracts; use the owner's authoritative mapping.
+                wanted=set(trace_session_queries['on']+trace_session_queries['off'])
+                computations={r['request_id']:r['query_id'] for r in records
+                    if r.get('event')=='query_state' and r.get('request_id') in wanted and r.get('query_id')}
+                assert wanted<=computations.keys(),('missing request/computation identity mapping',wanted,computations)
+                assert {computations[q] for q in trace_session_queries['on']}<=linked,('session trace did not reach Worker',trace_session_queries,computations,linked)
+                assert not {computations[q] for q in trace_session_queries['off']}&linked,('untraced session emitted task trace',trace_session_queries,computations,linked)
+                print('PASS session trace on/off, RESET/SET LOCAL, concurrent sessions and post-cancel isolation',flush=True)
                 assert any(r['method'].endswith('/TaskStatusUpdates') for r in spans),'status notification RPC missing'
                 assert not any(root.rglob('*.intervals')) and not any(root.rglob('gateway-timings.json')),'retired trace files generated'
                 print('PASS RPC trace boundaries paired=%s task_links=%s' % (len(paired),len(links)),flush=True)

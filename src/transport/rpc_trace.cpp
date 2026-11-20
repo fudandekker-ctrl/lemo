@@ -54,8 +54,11 @@ std::string current_rpc_trace_parent() noexcept {
     if(!lemo_query_trace_enabled())return {};
     try{return active_parent;}catch(...){return {};}
 }
-RpcTraceContext::RpcTraceContext(std::string parent) noexcept : previous_(std::move(active_parent)) { active_parent=std::move(parent); }
-RpcTraceContext::~RpcTraceContext() noexcept { active_parent=std::move(previous_); }
+RpcTraceContext::RpcTraceContext(std::string parent) noexcept
+    : previous_(std::move(active_parent)), previous_decision_(lemo_query_trace_exchange(valid_rpc_trace_parent(parent) ? 1 : 0)) {
+    active_parent = valid_rpc_trace_parent(parent) ? std::move(parent) : std::string{};
+}
+RpcTraceContext::~RpcTraceContext() noexcept { active_parent=std::move(previous_); lemo_query_trace_exchange(previous_decision_); }
 RpcTaskTraceLinks::RpcTaskTraceLinks(std::vector<RpcTaskTraceLink> links) noexcept : previous_(std::move(active_links)) { active_links=std::move(links); }
 RpcTaskTraceLinks::~RpcTaskTraceLinks() noexcept { active_links=std::move(previous_); }
 void rpc_task_trace_link(const std::string &submission,const std::string &query,
@@ -140,6 +143,7 @@ public:
                 const auto *metadata=methods->GetRecvInitialMetadata();
                 auto it=metadata->find("traceparent");
                 if (it!=metadata->end() && it->second.size()==55) span_.parent=std::string(it->second.data(),it->second.size());
+                RpcTraceContext incoming(span_.parent);
                 span_.identity=new_rpc_trace_parent(span_.parent);
                 std::lock_guard<std::mutex> lock(contexts_mutex);contexts[context_]=span_.identity;
             }
@@ -155,7 +159,6 @@ private:
 };
 class ServerFactory final : public grpc::experimental::ServerInterceptorFactoryInterface {
     grpc::experimental::Interceptor *CreateServerInterceptor(grpc::experimental::ServerRpcInfo *info) override {
-        if (!lemo_query_trace_enabled()) return nullptr;
         try { return new ServerTrace(info); } catch (...) { return nullptr; }
     }
 };
@@ -172,7 +175,6 @@ void install_rpc_trace(grpc::ServerBuilder &builder) {
     builder.experimental().SetInterceptorCreators(std::move(factories));
 }
 std::string server_rpc_trace_parent(const grpc::ServerContextBase *context) noexcept {
-    if (!lemo_query_trace_enabled()) return {};
     try { std::lock_guard<std::mutex> lock(contexts_mutex);const auto it=contexts.find(context);return it==contexts.end()?std::string{}:it->second; } catch (...) { return {}; }
 }
 }

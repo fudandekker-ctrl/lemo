@@ -1,54 +1,16 @@
 #include "catalog_manager.hpp"
-#include <sqlite3.h>
+#include "sqlite_registry.hpp"
 #include <stdexcept>
 namespace lemo::metadata {
 namespace {
-struct DB {
-    sqlite3 *db = nullptr;
-    explicit DB(const std::filesystem::path &p) {
-        if (sqlite3_open(p.c_str(), &db) != SQLITE_OK) {
-            sqlite3_close(db);
-            throw CatalogStorageError("open catalog registry");
-        }
-        try {
-            sqlite3_busy_timeout(db, 5000);
-            exec("PRAGMA synchronous=FULL");
-        } catch (...) {
-            sqlite3_close(db);
-            throw;
-        }
-    }
-    ~DB() { sqlite3_close(db); }
-    void exec(const char *s) {
-        if (sqlite3_exec(db, s, nullptr, nullptr, nullptr) != SQLITE_OK)
-            throw CatalogStorageError(sqlite3_errmsg(db));
-    }
+struct RegistryErrors {
+    static constexpr const char *open_message = "open catalog registry";
+    static constexpr const char *bind_message = nullptr;
+    static constexpr bool c_string_binding = false, null_as_empty = true;
+    [[noreturn]] static void fail(const char *message) { throw CatalogStorageError(message); }
 };
-struct Row {
-    DB &db;
-    sqlite3_stmt *s = nullptr;
-    Row(DB &d, const char *sql) : db(d) {
-        if (sqlite3_prepare_v2(d.db, sql, -1, &s, nullptr) != SQLITE_OK)
-            throw CatalogStorageError(sqlite3_errmsg(d.db));
-    }
-    ~Row() { sqlite3_finalize(s); }
-    void bind(int n, const std::string &v) {
-        if (sqlite3_bind_text(s, n, v.c_str(), v.size(), SQLITE_TRANSIENT) != SQLITE_OK)
-            throw CatalogStorageError(sqlite3_errmsg(db.db));
-    }
-    bool next() {
-        int n = sqlite3_step(s);
-        if (n == SQLITE_ROW)
-            return true;
-        if (n != SQLITE_DONE)
-            throw CatalogStorageError(sqlite3_errmsg(db.db));
-        return false;
-    }
-    std::string text(int i) {
-        const auto *value = sqlite3_column_text(s, i);
-        return value ? reinterpret_cast<const char *>(value) : "";
-    }
-};
+using DB = RegistryDatabase<RegistryErrors>;
+using Row = DB::Row;
 void valid(const std::string &s) {
     if (s.empty() || s.size() > 128 ||
         s.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != s.npos)

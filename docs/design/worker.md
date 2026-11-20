@@ -50,7 +50,7 @@ Worker 包含节点内执行管理与单机 engine 适配两层：前者负责 T
 
 选定 MapPipeline 中的 Join 用连接内 `LogicalMapJoin` 适配器保持既定关联与物理 Join；扩展输出使用扫描当前图后分配的独立列绑定域，并把上层消费者一并重绑。DuckDB 对未知扩展只传播子节点统计，不会自动执行普通 Outer Join 的 NULL 扩展统计修正；不能让父表达式直接继承子表的非空证明。独立输出域使该处统计保守未知，原输出槽序、Join 条件、投影映射及物理执行保留；不关闭整个统计优化，也不改变跨 Task 的 Schema/身份或输出选择。
 
-本适配实际对照固定 DuckDB v2.0.0 的 `statistics_propagator.cpp` 默认扩展分支、`statistics/operator/propagate_join.cpp` 的左右 NULL 扩展处理、`statistics/expression/propagate_operator.cpp` 的 COALESCE 裁剪，以及 `bind_logical_plan.cpp` 的表编号隔离原则和 `column_binding_resolver.cpp` 的扩展绑定回调；核对 `test/optimizer/statistics/statistics_coalesce.test`、`test/optimizer/pushdown/pushdown_filter_on_coalesced_equal_outer_join_keys.test`。保留普通 Join 的 NULL 语义，通过 lemo 扩展的独立输出域隔离不能成立的统计，不向固定依赖添加新的优化器接口。源码归档摘要同[物理计划固定依赖](physical-plan.md#内部宽整数与已展开-groupingsets)；未执行上游套件，项目验证范围见[当前工作项](../work-items/native-planning-completion.md#pg-native-query-split-open)。
+本适配实际对照固定 DuckDB v2.0.0 的 `statistics_propagator.cpp` 默认扩展分支、`statistics/operator/propagate_join.cpp` 的左右 NULL 扩展处理、`statistics/expression/propagate_operator.cpp` 的 COALESCE 裁剪，以及 `bind_logical_plan.cpp` 的表编号隔离原则和 `column_binding_resolver.cpp` 的扩展绑定回调；核对 `test/optimizer/statistics/statistics_coalesce.test`、`test/optimizer/pushdown/pushdown_filter_on_coalesced_equal_outer_join_keys.test`。保留普通 Join 的 NULL 语义，通过 lemo 扩展的独立输出域隔离不能成立的统计，不向固定依赖添加新的优化器接口。源码归档摘要同[物理计划固定依赖](planning/operators.md#内部宽整数与已展开-groupingsets)；未执行上游套件，项目验证范围见[当前工作项](../work-items/native-planning-completion.md#pg-native-query-split-open)。
 
 任务内表达式、聚合和标量子查询交给固定 DuckDB 在同一原生计划中优化执行，不因表达式可能失败而逐节点写临时 Parquet。DuckDB 决定未消费计算的裁剪及原生计算错误；lemo 不强制求值已经裁剪的子树。输出批次检查列数、类型及非空约束，不重复逐值检查 DECIMAL 精度或将其转换为字符串。
 
@@ -153,9 +153,9 @@ TaskRuntime 拥有请求去重、排队和状态转换，WorkerServer 驱动执�
 
 HDFS 结果直写使用明确的最终结果端口，候选与交付结果的所有者仍在 Worker。DuckDB Writer/Task 回调必须先退出；已经复制到原生字节客户端的在途操作可由独立候选记录持有并后台排空，不保留 DuckDB 连接或借用批次指针，不提前归还候选字节额度。取消只作用于本文件，不能停止共享客户端运行时；未知 CREATE 的责任不能因客户端退出而消失。具体配置和剩余验证边界见 [HDFS 指南](../guides/storage/hdfs.md#select-临时结果直接写出)。
 
-远端小块可在原准入之后使用有界批量流，逐块完成、计费和校验；同来源/调用者公平性及取消、主备切换、DAG 恢复不变，见[批量获取合同](distributed-execution.md#有界-shuffle-批量获取)。
+远端小块可在原准入之后使用有界批量流，逐块完成、计费和校验；同来源/调用者公平性及取消、主备切换、DAG 恢复不变，见[批量获取合同](execution/shuffle.md#有界-shuffle-批量获取)。
 
-Worker 在开启计算连接前建立输入绑定、读者持有和预算预留，不要求所有远端块此时均已下载。远端内存输入可并发预取，普通远端磁盘输入使用有界窗口预取或按需下载；每个块完整下载并通过摘要校验后才可读，Task 发布输出前仍须确认所有选中输入验证完成。原生绑定的 footer/类型预检可能等待多个块，因此不保证任意计划都能让下载与计算重叠。这不允许读取未选中生产 Attempt 的活跃通道；具体读取、排空及失败恢复规则见[Shuffle/执行契约](distributed-execution.md#shuffle-partition-boundaries)。
+Worker 在开启计算连接前建立输入绑定、读者持有和预算预留，不要求所有远端块此时均已下载。远端内存输入可并发预取，普通远端磁盘输入使用有界窗口预取或按需下载；每个块完整下载并通过摘要校验后才可读，Task 发布输出前仍须确认所有选中输入验证完成。原生绑定的 footer/类型预检可能等待多个块，因此不保证任意计划都能让下载与计算重叠。这不允许读取未选中生产 Attempt 的活跃通道；具体读取、排空及失败恢复规则见[Shuffle/执行契约](execution/shuffle.md#shuffle-partition-boundaries)。
 
 成功元信息的 FetchTaskResult 与旧 OutputMetadata 共用 MetadataRead 及原文件/ManagedBuffer 校验，最后重验回执、取消和退役状态。新方法只交付元信息，不将 Worker 成功回执变成 master 选中输出；完整合同见[成功交接](master.md#task-成功元信息一次性交接)。
 
@@ -207,7 +207,7 @@ Task 内的原生区域沿 DuckDB 图连接，不在局部算子之间增加文�
 
 | 问题或限制 | 源码事实与影响 | 后续所需证据 |
 |---|---|---|
-| <a id="writer-output-budget"></a>Writer 与外围资源的统一额度仍有剩余范围 | [fragment_execution](../../src/worker/fragment_execution.cpp) 按输出端口创建 Writer，[ParquetOutputWriter](../../src/executor/output_writer.cpp) 持有各桶原生状态和缓冲。已编码的受管输出页使用 Worker 独立存储额度；Writer 的原生编码缓冲仍计入 DuckDB 实例预算，磁盘额度及后台迁移保持，见[Shuffle块存储](distributed-execution.md#shuffle-block-storage)；旧文件输出、URI I/O及各类外围缓冲仍没有统一额度；这不等于所有原生缓冲都逃离 DuckDB 内存管理，也不证明已发生 OOM | 输出页的独立计费及进程准入见下节；输入/URI I/O、编码临时对象与 allocator 开销仍非完整原生计费，不能据此承诺进程硬隔离 |
+| <a id="writer-output-budget"></a>Writer 与外围资源的统一额度仍有剩余范围 | [fragment_execution](../../src/worker/fragment_execution.cpp) 按输出端口创建 Writer，[ParquetOutputWriter](../../src/executor/output_writer.cpp) 持有各桶原生状态和缓冲。已编码的受管输出页使用 Worker 独立存储额度；Writer 的原生编码缓冲仍计入 DuckDB 实例预算，磁盘额度及后台迁移保持，见[Shuffle块存储](execution/shuffle.md#shuffle-block-storage)；旧文件输出、URI I/O及各类外围缓冲仍没有统一额度；这不等于所有原生缓冲都逃离 DuckDB 内存管理，也不证明已发生 OOM | 输出页的独立计费及进程准入见下节；输入/URI I/O、编码临时对象与 allocator 开销仍非完整原生计费，不能据此承诺进程硬隔离 |
 | 取消与资源链活性未整体证明 | 输入等待、桥接请求、计算、Writer、传输 reader 和清理各有退出条件；共享实例没有每Task固定资源份额或严格公平性 | 结合下节等待关系验证取消、慢文件系统、spill/OOM 和并发任务进展，不能仅凭局部取消检查承诺固定退出时延 |
 
 <a id="publication-cleanup-evidence"></a>
@@ -294,7 +294,7 @@ Worker在网络请求完成公开解码校验后，为本次owned请求建立现
 |---|---|---|
 | master 准备/派发额度 | 当前 Query/TaskSet 身份 | 检查本查询管线额度后才尝试 Registry 预留；后台池满不阻塞控制线程，已取得的预留仍保留到重试排入或退出核对 |
 | Registry 槽位与 Worker 接纳 | 指定 Attempt/注册关系及 master 本地管线额度 | Worker 仍可因容量/配置拒绝；提交未知不能归还为“未执行”，同身份核对；成员代次失效的账本边界另见下文 |
-| 广播 payload 共享 | 已接纳 Attempt 的固定完整广播描述；先于通用私有输入分配 | 按对象/版本归并加载，内存共用 Shuffle 输入预算、磁盘使用广播预算；独立需求取消、租约排空、空闲驱逐与对象退役见[通用 Broadcast](distributed-execution.md#通用-broadcast-对象共享与生命周期)；准入不足回退固定私有输入 |
+| 广播 payload 共享 | 已接纳 Attempt 的固定完整广播描述；先于通用私有输入分配 | 按对象/版本归并加载，内存共用 Shuffle 输入预算、磁盘使用广播预算；独立需求取消、租约排空、空闲驱逐与对象退役见[通用 Broadcast](execution/shuffle.md#通用-broadcast-对象共享与生命周期)；准入不足回退固定私有输入 |
 | Shuffle 输入内存 | 已接纳的 Worker Attempt | Worker 全局预留整个远端块；接收中和驻留缓冲都计账，额度不足直接转磁盘；实际缓冲销毁后归还。与 DuckDB 计算内存分别核算 |
 | 私有输入暂存 | 已取得的缓存副本及 Worker Attempt 接纳 | 一次预留未被本地借用、内存或广播缓存满足部分的有界磁盘窗口；单块超上限明确失败，输入总量可超过窗口，总容量暂缺可取消地等待，不逐文件追加申请形成同预算的部分持有链 |
 | 全局/每 owner 网络许可 | 对应缓存字节或私有暂存预算 | 两项并发条件在同一预算锁下满足后一起登记；等待某 owner 不先占全局许可。主地址失败释放后按备用 owner 重取 |
@@ -495,10 +495,54 @@ Worker 错误日志在根目录 `logs/worker.log`，保留当前和一个约8MiB
 
 `TaskRuntime` 为每个 Attempt 持有进程内取消源；显式取消、预先取消、查询关闭、旧注册退役与停服沿既有状态入口置位并通知。输入准备携带该 token，局部 loader 停止源与其组合。通知回调只允许唤醒独立事件状态或调用单个 RPC 的 TryCancel，不得取得 Worker/cache/budget 角色锁、执行 I/O、join 或重入取消源；因此状态锁内取消不会反向进入输入锁。角色状态与额度仍由各自原锁唯一裁决，外部取消检查在这些锁外运行。订阅析构会撤销并排空已进入的回调，再销毁其捕获对象。
 
-完成、取消、额度归还、共享广播需求和在途读取排空的完整边界见 [Worker Shuffle 事件等待](distributed-execution.md#worker-shuffle-的事件等待与取消)。心跳、探活、GC、租约及删除失败重试的后台维护频率不属于本次修改。
+完成、取消、额度归还、共享广播需求和在途读取排空的完整边界见 [Worker Shuffle 事件等待](execution/shuffle.md#worker-shuffle-的事件等待与取消)。心跳、探活、GC、租约及删除失败重试的后台维护频率不属于本次修改。
 
 ### HDFS 成功结果的持久保留
 
 master 固定成功结果的期限，`ArchiveResult` 只接受当前 incarnation 和既有已确认结果 key，不接受调用方任意 URI。Worker 将字节数、摘要、期限和稳定身份写入稳定根 `retained-results/`，不从普通 Attempt 恢复计算。原 reaper 执行到期删除与失败重试；保留期限和短期读者租约分别约束新读者与已有读者，只有物理删除及记录删除都成功才归还容量。元信息磁盘 I/O 不持有 Worker 状态锁。重复归档不延长保留期，也不重置活跃读者的短租约；已归档原生候选重启后继续占用原候选额度，持久结果回执在物理删除后移除才释放相应责任。
 
 `hdfs-candidates/` 的意图先于 CREATE，拥有确认先于提供可发布 Buffer；已知候选重启后清理，已归档候选将责任交给持久结果记录。未知 CREATE 保留隔离记录并围栏新的 HDFS 结果写入，不以空额度计数声称未知数据已删除。普通 Shuffle 和 Task 仍使用原临时会话清理；稳定记录不属于旧 session 清理范围。恢复前提与保留时长由[部署指南](../guides/deployment/cluster.md#local--cluster-存储模式)维护。
+
+<a id="shuffle-prefetch-thread-creation"></a>
+## 输入准备与执行适配
+
+### Task 输入读取的共享执行器与剩余线程成本
+
+每个 Worker 的 `ShuffleReadBudget` 懒初始化一个共享有界读取执行器，线程数等于既有全局读取上限（生产默认4），一个输入组同时最多运行4项。`fetch_many` 的文件/内存请求与带预算的单文件 `fetch`（包括磁盘窗口）共用此入口，不再按请求组新建下载线程。全局及每 owner 的读取许可仍由原预算拥有，在同一锁下联合、非阻塞地取得；额度不满足的请求留在待办集合，读取线程选择其他已入队且可执行的 owner。没有可执行请求时线程空闲等待额度归还、新请求或取消通知，不进入阻塞式 reserve_read。所有回调在预算锁外执行。
+
+执行器仍至多接纳256项（排队与运行之和），预算构造可显式设置容量C。每批已接纳上限为 `min(4,max(1,C/2))`，每owner为 `min(原owner读取上限,max(1,C/2))`；整除取下界，C=1时份额均为1。批次及全局份额包含正在读取、校验及完成回调的作业；owner份额在读取校验结束且归还读取许可后、交付完成回调前释放，避免回调启动另一批同owner读取时被已完成的owner份额阻挡。不增加全局或owner读取许可。owner的实际读取许可已满时，暂不接纳它的新请求；读许可仍在真正开始读取时由原预算原子取得，不因排队而提前占有。
+
+每个调用者一次构造原输入的索引链和主/备owner组，尚未接纳的请求只保留在调用者索引中，不复制文件/内存字节；索引成本随调用者原输入数量和不同owner数量增长，不计入已接纳作业数，不能将256项当成RSS硬上限。活跃调用者以借用的侵入式环登记；每次从当前批次接纳至多一项，再把轮次交给下一批，批内也轮转owner组。同owner保持各组索引的先后，额度不足的owner不挡住同批或其他批的可执行owner；队满时仅调用者等待并检查取消。等待者登记数受实际调用者生命周期约束，没有另一份逐请求全局无界队列；这提供有限竞争下的轮转机会，不承诺持续任意负载的等待时间上界或Query级严格公平。
+
+主地址失败先归还原全局/owner读取许可及该作业的接纳份额，再把同一输入的索引放入批内备用owner组，按普通轮次和份额重新接纳；尚未接纳的重试不执行IO、不持有原slot或部分读取额度。主备不会并行读取同一输入，重试仍须计入原全局容量后才能开始；首个失败分类、输入身份、摘要和主备选择不变。单文件fetch的成功许可仍交还调用方，覆盖既有验证持有期；批量读取在完整字节及摘要校验后归还许可再交付完成回调。
+
+已接纳作业存储在首次启动读取线程前按容量预分配，所有主/备owner组在登记批次前建立，重排链接不分配节点。owner接纳计数的分配异常在作业入队前记录为同批失败；读取许可、trace、IO、校验和完成回调异常也进入原失败/排空出口，不逃出读取线程。取消或首个失败围栏同组新接纳，删除已排队作业及其份额，等待已运行的读取、校验与回调退出，再撤销批次登记；返回前不遗留引用调用方请求或回调的作业。无接纳作业但仍有本地待办的批次也参与取消及停服通知。原内存/磁盘窗口、广播缓存和暂存清理所有者保持：先排空读取，再删除文件，删除确认后才归还暂存额度。
+
+`worker_input_budget` 的受控回环夹具检查慢owner仍受限时其他owner完成、先登记批次获得后续轮次、批次/owner份额与全局容量、满队列和未接纳等待者取消、容量1下主备重新接纳；正常并发和清理由既有Worker交接测试覆盖。这些断言不是生产队满频率、吞吐收益或多机公平性的测量。
+固定源码依据：Spark **v4.0.1**（提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 [ShuffleBlockFetcherIterator](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/ShuffleBlockFetcherIterator.scala) 的 fetchUpToMaxBytes/sendRequest/cleanup、[TransportClientFactory](https://github.com/apache/spark/blob/v4.0.1/common/network-common/src/main/java/org/apache/spark/network/client/TransportClientFactory.java) 的共享 EventLoopGroup，以及 [ShuffleBlockFetcherIteratorSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/storage/ShuffleBlockFetcherIteratorSuite.scala) 的全局字节/每地址块数限制、远端失败与提前结束释放断言。采用额度不足延后、其他地址继续推进、共享执行资源及取消后清理的约束；Spark的队列归Task迭代器所有且初始请求随机化，不提供本项目Worker全局有界接纳器的严格公平保证，批次/owner份额与确定性轮转是本项目的兼容适配；lemo 保留同步 C++ gRPC、原预算/选中输入与暂存所有者，不迁入 Netty/JVM、无界结果队列或第二份输出权威。上游测试未运行。
+
+`worker_input_budget` 观察慢 owner 绕行、共享线程复用、有界队满取消与原有按块就绪；`worker_shuffle_contract` 承接主备、摘要、部分传输取消和广播缓存消费者；`native_fragment_network` 观察真实 Worker 交接。测试通过范围以 runner 报告为准，源码结构不证明端到端提速。 既有2/4/8输入的文件/内存回调屏障继续核对完整内容、输入身份和最多四个执行上下文，线程亲和性改为共享读取线程、调用者只等待；广播对象获取的调用者参与不受影响。显式 `worker_multi_fetch_cost` 入口仍保留相同5字节块、每样本16组、预热和五个样本；当前计量包含复用线程后的真实回环RPC、校验及测试清理，不与旧临时子线程样本直接拼接为收益结论。
+
+剩余问题分类：静态风险（性能/资源），实际收益尚未测量。预取、广播对象准备和磁盘窗口仍有原有 loader，逐下载无进展 watchdog 仍创建自己的线程；这些不计入共享读取执行器的线程上限。共享超时管理与短 Task/多输入性能测量是独立后续范围，当前不声明 Worker 总线程数已有硬上限。
+
+单块 `ShuffleReader::fetch` 同样必须显式提供 `ShuffleReadBudget`，经预算所有者的有界执行器读取；测试与格式实验不再提供无预算同步旁路。成功读取的实际 owner 许可随返回租约持有，失败主副本切换、取消、摘要校验和失败输入身份沿同一条路径处理。
+
+广播对象分组的 `BroadcastInputCache::acquire_many` 由 Worker 输入准备线程同步调用；R≥2时同样由调用者参与一个获取通道，创建 `min(4,R)-1` 条子线程，总获取并发仍为 `min(4,R)`。空组与单对象路径不变，对象内部loader、共享缓存身份、租约、读取额度及回退语义保持；组取消、resolver失败或部分线程创建失败后仍join已启动通道再返回。该局部适配保留既有等待方参与与排空原则，Spark有界请求和清理约束不变，获取通道不新增线程池，其内部远端读取共享上文执行器。`worker_shuffle_contract` 的2/4/8对象屏障断言覆盖调用线程参与、最多四个获取通道、本地租约及释放；双对象取消和resolver异常断言覆盖错误传播及返回前排空。这里只减少每组一条获取子线程，需远端读取的对象loader仍独立存在；未注入操作系统线程创建失败，也未测量吞吐或RSS收益。
+
+### Task 私有执行准备复用
+
+Worker 一次取得经工厂校验的不可变区域描述，输出叶与恢复共用该描述；连接内绑定、共享 CTE 一次求值及错误语义不变，不复用跨连接的已绑定计划。普通 Shuffle 输入在同一 Task 内按 owner/key、字节数、fallback/key 与 SHA256 合并物理副本；逻辑输入、读取范围和重复行袋保留，别名使用独立路由与失败回调。重试不跨 Attempt 复用，取消及额度归还仍等待原预取/磁盘窗口排空。广播对象保持既有独立生命周期。
+
+批次路由仅维护本批活跃桶的计数及稳定 selection，保持桶号顺序与桶内行序，Writer 仅访问活跃桶。依据固定 DuckDB v2.0.0 `PartitionedColumnData::BuildPartitionSel` 的活跃分区计数/selection 与 `partitioned_group_by.test`，保留 plain C++ 行号与既有 Parquet 批次机制；块持有参考 Spark v4.0.1 `ShuffleBlockFetcherIterator.releaseCurrentResultBuffer/cleanup` 及其 Suite 的关闭释放与失败断言，不迁移 Spark 记录解码或新增缓存权威。未运行上游测试，未据静态减少操作量断言吞吐收益。
+
+### 多文件输入准备与元信息复用
+
+Worker 保留一个原生多文件扫描的集合绑定；对每个完整文件，使用固定 DuckDB MultiFile reader 的物理根列描述逐列核对数量、顺序、名字和精确类型，不以投影、隐式转换或按名合并放宽校验。带行范围的输入保留原生逐文件绑定及范围过滤。对照 DuckDB v2.0.0 `MultiFileBindData.initial_reader`、`MultiFileReader::CreateReader`、`ParquetMultiFileInfo::CreateReader` 和 `test/parquet/parquet_bound_schema_validation.test`；只适配既有默认 Parquet 读取选项，不改原生文件调度、解码或 spill，未运行上游测试。
+
+`NativeFilePreparation` 仅存在于一次 Task 恢复期间，缓存成功核验的物理 Schema、footer 类型元信息与不可变 decoder，不缓存绑定计划、扫描状态或错误。缓存键来自 Worker 已验证物理块的共享身份，普通逻辑别名复制该身份；无此证明的路径保持逐文件校验。每个逻辑输入重新核对自身完整声明并拥有独立路由/取消/失败回调；每个扫描仍复制原生 FunctionData。重试创建新的缓存，不跨 Attempt 或查询复用，不改变输入多重性。缓存仅由串行绑定阶段访问，不接管 DuckDB 内存或数据批次。
+
+边界类型元信息仍由固定DuckDB的`parquet_kv_metadata`读取。单个逻辑输入的路径互异时，把尚未由已验证物理身份缓存覆盖的文件列表交给一次原生查询，按返回的`file_name`逐项匹配；缺失文件元信息、重复目标key、NULL值及未知文件均拒绝，不依赖返回顺序。路径重复时保持逐项查询，以免把独立物理身份的验证按字符串路径合并；同一已验证物理身份的别名仍按原缓存复用。完整输入列表及扫描次数不变，元信息查询不构成业务数据物化，也不新增跨Task缓存。
+
+对照固定DuckDB **2.0.0**源码`parquet_extension.cpp`中元信息函数注册、`MultiFileReader::CreateFunctionSet`的文件列表重载，以及`parquet_metadata.cpp`的KEY_VALUE_META_DATA输出与多文件迭代；核对`test/sql/copy/parquet/kv_metadata.test`、`kv_metadata_null.test`的缺失/NULL及BLOB元信息边界，未运行上游测试。只采用原生批量查询，保留本项目逐文件类型、取消、失败及不可变身份合同。
+
+验证入口 `native_state_codec` 覆盖同一物理文件的逻辑别名、聚合状态、HUGEINT、UHUGEINT、STRUCT、独立身份分别验证及坏数据拒绝；历史基线报告为 `runs/test-runner/20261104T053922Z-24b7ff4a/report.json`。适配层调用次数不等同底层磁盘 I/O，短样本不能证明吞吐收益。

@@ -1,0 +1,99 @@
+# 运行日志与诊断参考
+
+本文维护日志编码、输出接口、身份作用域、事件目录及诊断丢失边界。执行状态与裁决归[Master](../design/master.md)、[Worker](../design/worker.md)及对应机制 owner；日志不负责恢复，不改变计算或有效输出。操作入口见[集群诊断](../guides/deployment/cluster.md)，计量口径见[性能计量](../testing/benchmarking.md)。
+
+## 运行事件日志格式
+
+运行事件使用 UTF-8 JSON Lines，每个事件占一个物理行。公共字段为 `log_version`（当前 1）、`timestamp_ms`（Unix 毫秒）、`level`（大写）、`role`、`component`、`event`、`message`；事件属性使用 snake_case，整数不编码成字符串。字符串中的换行、制表符、NUL、引号和反斜杠必须转义，不能打断记录。未知时间不填，不能用零值冒充实测。跨主机时间依赖时钟同步，耗时仍由原单调时钟采集。
+
+项目显式输出的运行事件统一使用 `common/log_record.hpp` 的值记录，由 `common/async_log.hpp` 的后台线程编码和写出。文件与进程输出使用两个独立队列，各最多 8192 条，估算保留字节预算分别为 128 MiB、64 MiB，包含正在写出的记录。执行线程只捕获拥有所有权的诊断值并短暂加锁入队，不等待磁盘、终端或队列空间；Task 名称和 materialization 统计编码延迟执行，物化统计引用既有不可变快照，块元信息继续借用共享的选中 ResultManifest。后台按批次或空闲刷新，文件句柄由后台持有，按最近使用保留最多 128 个，淘汰时刷新关闭。scheduling/Worker 应用日志沿 main 的约 8 MiB 阈值轮转并保留一个 .1 文件，由后台执行，不在调度锁内检查或轮转。预算估算并非进程 RSS 的硬上限。
+
+队列满时拒收并累计 `rejected`，捕获异常累计 `capture_failures`，写入/刷新异常累计 `write_failures`（操作次数，并非丢失记录条数）；这些诊断不改变计算成功、失败或恢复裁决。master 的 `cluster-diagnostics` 和所有角色的 `Transport.ProcessInfo.logging_status` 返回计数及待写压力，不新增周期性事件。正常接纳情况下按下述生命周期边界记录事件；去重不跨请求、执行轮次、Attempt 或注册代。无限慢的输出下无法同时保证有界内存、不阻塞和不丢日志，不能把异步接纳解释为持久落盘。
+
+QueryService 的事件/Task 计时观察及失败归档读取有界内存尾部，可包含尚未落盘的已接纳事件；统计和 AQE 等冷快照仍使用原文件接口。显式排空只用于工具检查、测试和进程退出，不在执行锁或任务完成路径等待。进程退出可等待慢输出，崩溃会丢失排队数据。进程日志仍串行整行写出，切换 stdout/stderr/clog 时刷新上一流，启动握手保留原同步协议输出。
+
+QueryService 在接纳请求前保留 session 下的 `.query-logs` 命名空间。每个执行在其中拥有独立的诊断暂存目录，Query 目录的 `events.log` 是同一文件的硬链接；建立失败计入 capture_failures 并退回直接文件输出。暂存只保存运行事件，不保存数据或恢复状态。Query 数据目录回收后，日志接收器封闭新接纳，队列在此前接纳的记录之后关闭并删除暂存；不等待日志队列，不延迟计算或数据配额归还。失败归档保留有界错误与事件尾部，不再保存内部计时或 AQE trace。角色关闭在工作线程和 RPC 停止后排空已接纳诊断，再释放根目录锁。旧会话沿既有启动回收策略处理，不恢复执行。
+
+按 `request_id` 可在 Master 根目录 `logs/query-history.log` 和上一轮转文件 `query-history.log.1` 中查找已释放查询的关键事件。当前文件达到 32 MiB 后在下一次写入时轮转，仅保留上一份。历史包括查询状态、游标打开和关闭、结果读取失败、释放、Stage 状态及 Master 观测到的 Attempt 终态和失效。每次打开游标后，尾批首次通过游标关闭检查、可交付时记录 `result_eof`。客户端是否收到仍由客户端侧确认。持久结果的消费分离记录 `result_consumer_detached`，最终回收另记 `query_released`。查询暂存和失败归档继续沿原生命周期。
+
+`stage_state` 在离开 running 时带本轮任务数及单调时钟耗时。已收到对应 TaskSet 终态时再记本轮选中任务数、失败 Attempt 数（含失联、读取失败及候选无效）、重新派发的新 Attempt 数及本轮选中输出的行数和字节数。重新绑定明确未被接纳的同一 Attempt 不计作重试，补算轮次各自计数。取消或围栏先于 TaskSet 终态时，事件保留已经确认的阶段和耗时。Worker 在原 `logs/worker.log` 记录本地 Attempt 终态、最后进入的执行边界、已开始执行的耗时和输入绑定数，成功时附加 manifest 输出条目、行数和字节数。输出条目包含空 Shuffle 块。HDFS 请求和实读字节仍在同一 Attempt 的 `hdfs_request_summary`。
+
+此处对照 Spark v4.0.1 的 `DAGScheduler.postTaskEnd/markStageAsFinished`、`Executor.TaskRunner`、`EventLoggingListener.onTaskEnd/onStageCompleted` 和 `EventLoggingListenerSuite` 的历史日志解析断言。采用按实际结束边界记录身份和可用计量的做法，使用既有 C++ 异步日志与本地轮转。未移植 Spark History Server、执行器计量协议或同步 flush，未运行上游测试。
+
+文件写入/刷新失败后，后台关闭故障句柄并清除流错误状态；后续新记录会重新打开同一路径，不在后台循环重放失败记录。恢复后的首次写入补一个行分隔符，将可能写了一部分的旧记录与新记录隔开；该标记随接收器保存，不因句柄缓存淘汰丢失。写入失败期间的记录仍可能丢失或残缺，计数表示失败操作而非确切丢失条数。
+
+物化 generation 完成后以共享只读对象持有已构造的统计和块元信息；日志仅捕获该快照的共享引用，在后台编码，不再在调度锁内复制统计容器。预算在物化构建的原遍历中累计，包含被引用的统计和块元信息。OutputTracker 仍独占当前选中、ready 和 invalidation 裁决；失效/补算/销毁不会破坏排队日志的读取寿命，但旧快照不能证明当前输出仍有效，也不持有数据文件或 Worker 租约。
+
+异步队列参考已检查的 Spark **v4.0.1** [AsyncEventQueue.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/AsyncEventQueue.scala) 和 [SparkListenerSuite.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/SparkListenerSuite.scala)：采用有界非等待接纳、拒收计数及显式排空；适配为已有 C++ 线程依赖和双输出队列，不引入 JVM，也不采用监听器错误停止计算的策略。未运行上游测试。RPC 追踪复用现有有界异步日志出口，范围见[性能计量](../testing/benchmarking.md#rpc-边界追踪)。
+
+| 输出位置/所有者 | 事件与内容 |
+|---|---|
+| `events.log` / Coordinator | `attempt_state`；请求/session、Query、Task/Attempt、Stage round、固定 Worker 身份、状态与耗时 |
+| 根目录 `logs/scheduling.log` / TaskScheduler 接口 | `dispatch`；sequence、ticket、request_id、query_id、Task/Attempt、Worker、wait_ns |
+| `materializations.log` / StageOutputTracker | `materializations_opened/closed`、`materialization_ready/invalidated`；Query、Stage、generation 及原统计；`statistics` 是保留原统计编码的转义字符串，外层每条事件仍为一行 JSON |
+| `cleanup.log` / Coordinator | 远端结果保留/清理未确认、Worker close/资源清理、本地文件清理；保留原状态、路径、Worker 和错误 |
+| 根目录 `logs/worker.log` / WorkerServer | `attempt_diagnostic`；attempt_key、phase、原错误；失败对象投影为 failure_category 及原输入身份；有引擎诊断时附带 engine、engine_version、engine_phase 和可选 engine_error_code，取消不携带失败对象；写文件失败的 `diagnostic_write_failed` 输出到进程日志 |
+| master 进程日志 | AQE、计时、统计及失败快照导出错误，查询清理未确认；在实际持有时同时记录 master_session/request_id/query_id/cursor_id |
+| Worker 进程日志 | 候选输出发布、HDFS 请求汇总及低层文件清理失败；保留原 Task、路径、计数与错误 |
+| transport 进程日志 | 由统一 `LEMO_QUERY_TRACE_ENABLED=1` 启用的 `artifact_stream_phase`；endpoint、incarnation、key、phase、steady_ms |
+| transaction / CLI / metadata 进程日志 | 提交计时导出失败、命令失败与服务入口失败；退出码和提交权威保持 |
+
+TaskStatus 的结构化失败对象保留在 RemoteAttempt 历史和 TaskSet 失败事件中，Coordinator 的 `attempt_state` 日志从同一对象投影类别、输入身份和引擎诊断；原消息仍作为展示文本，不能成为第二份分类依据。TaskStatusUpdates 只通知状态，完整结果/失败仍在终态后取得；通知不新增选择或重试权威。
+
+### 身份作用域与显式传递
+
+| 字段 | 含义与作用域 |
+|---|---|
+| master_session | QueryService 已有启动 session 的标识，由创建命名空间处取得，不从目录反解析；跨重启的同名请求必须分别分组 |
+| request_id | 当前 QueryService 分配的公开查询句柄；客户端不能指定或重放创建它；不等于 Coordinator 的内部 query_id、结果游标或业务 operation |
+| query_id | Coordinator 分配并写入 TaskIdentity 的内部执行身份；与 request_id 一起出现在执行和派发事件中 |
+| stage_id / stage_round | Stage 定义和 DAGScheduler 当前执行轮次；round 不是 AQE revision、Shuffle generation 或 Task attempt_id |
+| task_id / attempt_id | Stage 内物理 Task 和该 Task 的实际 Attempt；零是合法编号，不能用来表示未知 |
+| worker / worker_id | 派发时的 endpoint 与 Registry/Worker 的稳定节点标识；endpoint 或稳定 ID 均不能替代进程实例和注册关系 |
+| incarnation / registration | Attempt 实际所属的 Worker 进程与接纳注册代，派发时固定；失联、重启和重新注册后的旧事件继续保留旧值 |
+| cursor_id / operation_id | 仅在所有者持有时记录的消费游标/事务操作身份，不能冒充 request_id 或计算重试身份 |
+
+`common/log_context.hpp` 是无角色依赖的值上下文，`protocol/log_context.hpp` 从已有 TaskIdentity 构造其执行部分；未知字符串和轮次省略，已知的零号 Stage/Task/Attempt 正常记录。上下文跟随 Query/Attempt/共享资源的实际所有者，不使用线程局部变量，不从 task_name、artifact key、路径或错误文本猜测身份。
+
+QueryService 把已有 session 交给 FIFO 诊断，并通过 SchedulingHooks 向 Coordinator 和 TaskSet 传递请求作用域。TaskSet 从当前 StageExecutionIdentity 取得 round，历史 Attempt 同时固定派发时的 Worker incarnation/registration/worker_id；迟到、取消和旧轮输出失效事件不再读取“当前 Worker”的身份。Coordinator 的运行、物化和清理日志保留请求/执行关联；物化完成使用完成事件的 round，失效输出没有可靠轮次时不填，不能把 generation 当成 round。
+
+RemoteTask 的可选诊断旁路 `log_context` 经 protobuf 传递 master_session、request_id 和 stage_round；不进入 TaskSpec、Remote8 规范文本、Worker 重放指纹、能力判断、资源预留或结果选择。缺失或非法的诊断文本不拒绝原本合法的计算。Worker 首次接纳的 AttemptReceipt 按实际 TaskIdentity、当前自身稳定身份和已核验的请求 registration 构造不可变上下文；未托管到集群的 Worker 不把任意传入的 registration 文本宣称为有效注册代；同 Attempt 的重复请求不能改写它。WorkerNode、输出发布、输入/输出清理显式接收该值；RunningAttempt 释放后，AttemptReceipt 和独立 RetainedResult 仍保留所需纯值上下文，AttemptArtifacts 不保留执行对象。共享广播缓存只保留 Query/Worker 作用域，清除不唯一的消费 Stage/Task/Attempt 字段。
+
+artifact 发布者可附加共享的不可变纯值上下文，已有运行日志可使用，不解析 key 或据此授权访问。通用文件和不存在/已撤销的对象没有可靠发布者上下文时只记文件服务身份；server_incarnation 单独表示文件服务实例。结果保留、续租和释放仍使用原租约和输出权威，上下文不保留查询运行对象、不续租。
+
+规划失败或在创建 Coordinator 前取消时还没有 query_id，QueryService 的 query_state 事件只关联 master_session/request_id；不能编造执行身份。QueryService 在执行对象释放后保留已分配的 query_id 供清理和失败诊断引用。failure.txt 保留旧 query 字段的 request_id 含义，另以 execution_query 和 master_session 记录执行/启动作用域；这些诊断不授权重启接管。Console 按 master_session/query_id/Task/round 区分记录；旧文本身份按原字段读取，Query-local 的旧计时文本在多 Query/多 session 下有歧义时不混合。
+
+对照 Spark v4.0.1 `scheduler/Task.scala` 的 Stage/StageAttempt 与 TaskAttempt 区分、`executor/Executor.scala::TaskRunner/setMDCForTask/cleanMDCForTask` 的任务作用域设置和清理，以及 `ExecutorSuite.scala` 的 TaskKilled/反序列化失败退出场景。采用 Attempt 自有上下文与作用域隔离；本项目以显式 C++ 值跨异步调用和清理传递，不引入 MDC/TLS、JVM TaskContext 或 Spark 执行机制。ExecutorSuite 未包含 MDC 专项断言，未运行上游测试，也未迁移其取消/恢复实现。
+
+Console 和离线分析工具接受当前 JSON 事件，并保留对历史 Attempt 文本事件的读取；当前生产者只写新格式。观察接口仍按原有字节上限取诊断尾部，首条被截断或末条不完整的事件由 Console 忽略。SIGKILL 或崩溃可丢失未刷新的数据或留下末尾残片，不把行级同步解释为持久日志。
+
+以下输出有独立用途，不改写为运行事件：CLI 查询/管理命令结果和帮助；`coordinator=`、`worker=`、`catalog=`、`metadata=` 及 Console ready JSON 等启动握手；Hudi bridge 的 `ready/committed/status` 交接协议；计划、统计快照及事务持久记录；测试、部署和 bootstrap 工具的输出。PG、DuckDB、gRPC、Hudi/JVM、Python 运行时等依赖自身产生的错误、崩溃报告或原始日志（包括捕获到 `bridge.log` 的内容）保留原格式，不把它们当作 Lemo 事件重新解析或宣称已迁移其日志系统。
+
+运行事件的请求/执行/Attempt 身份沿上述边界贯通；当前没有额外级别过滤。覆盖与去重边界见下节。
+
+诊断回收的排队/消费分离与退出排空核对 Spark v4.0.1 AsyncEventQueue.scala / SparkListenerSuite.scala；只复用顺序交接，不在 Query 释放时全局 waitUntilEmpty。统计边界另核对 [MapOutputStatistics.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/MapOutputStatistics.scala) 和 [ShuffleMapStage.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/ShuffleMapStage.scala)：采用独立统计对象的读取寿命，C++ 以 shared_ptr<const Materialization> 适配，不把旧统计变成有效性权威。文件故障处理核对 glog **v0.7.1** [logging.cc](https://github.com/google/glog/blob/v0.7.1/src/logging.cc) 的 LogFileObject::Write / FlushUnlocked / CreateLogfile 与 [logging_unittest.cc](https://github.com/google/glog/blob/v0.7.1/src/logging_unittest.cc) 的文件/刷新用例；保留错误可观察、后续输出可以重试的原则，适配为标准文件流关闭重开及记录边界恢复，不采用其全局 stop_writing 时间窗或额外库。未运行上游测试，未宣称移植其完整磁盘故障、轮转或恢复机制。
+
+### 生命周期覆盖与去重
+
+同一事实由实际状态所有者记录，不在 RPC 重放、状态读取、心跳、资源轮询或每行/每批数据路径重复记录。不同层的事实不能按错误文本合并：Worker 的本地候选发布不等于 master 选中；Attempt 失败不等于 Stage/Query 失败；计算成功不等于结果消费/释放成功。
+
+| 状态所有者 / 规范输出 | 必须保留的边界 | 去重及例外 |
+|---|---|---|
+| QueryService / master 进程日志 | `query_state`：queued、running 的 planning/execution/publication 阶段及 succeeded/failed/cancelled 终态；`query_cancel_requested`、`query_expired`、`query_released` | 同一 Query 相同 state/phase 不重发；每次提交由服务端分配新句柄，取消/释放重放不重复；规划前取消和规划失败没有 query_id；Query 终态不因消费失败改写 |
+| DAGScheduler / master 进程日志 | `stage_state`：running、completed/failed/cancelled、补算前 waiting；stage_id 与实际 stage_round | 在已接受的状态转换后记录，重复/迟到完成不重发；每个新 round 单独记录；从未提交的 Stage 也可因 Query 失败/取消直接终止，此时没有 round |
+| Coordinator / Query `events.log` | `attempt_state`：pending、waiting_capacity、running、selected、failed/fetch_failed/lost/cancelled/abandoned、invalidated 及验收错误 | 相同 Attempt/round 连续相同 state/message 不重发；去掉原进程 stdout 镜像，Console 仍经观察接口读取；新 Attempt、补算和不同错误仍保留 |
+| FIFO / 根目录 `logs/scheduling.log` | `dispatch`：一次实际派发选择及其等待时间 | 与 Attempt pending 不同：前者是调度决定与容量等待证据；不新增轮询事件 |
+| StageOutputTracker / `materializations.log` | 打开/关闭、每个实际新 generation 的 ready、实际选中输出失效 | 幂等 complete 不重发 ready；重复 invalidate 返回 false 不输出；补算 generation 不合并 |
+| Registry / master 进程日志 | `member_registered/lost/drained/resumed/state`，包含 endpoint、worker_id、incarnation、registration | 相同注册重放、相同 drain/resume 和稳定心跳不重发；slots/就绪状态变化记录 member_state；新注册代独立记录 |
+| QueryService / master 进程日志 | `result_cursor_opened/closed`、`result_fetch_failed`、`result_lease_renewal_failed/recovered`、`remote_result_release_unconfirmed` | 游标重开/重复 close 不重复；连续相同 sequence/sqlstate/message 的消费错误不重发，错误变化保留；续租每个 owner 只记错误变化及恢复；结果释放替代隐式游标销毁的结束边界 |
+| Worker / 根目录 `logs/worker.log` 与既有进程事件 | 本地候选发布、HDFS 汇总、Attempt 失败/取消、清理失败和恢复 | error_reported 保留一次终止错误；cleanup_reported 保留首次文件清理失败及恢复；维护循环按 phase/实际 scope 抑制连续相同异常，异常变化及不再抛异常时的 *_recovered 独立记录，后者只说明该轮调用正常返回，不证明全部文件已回收；master 失联/重试日志不能替代 Worker 的本地事实 |
+| Coordinator / `cleanup.log`；QueryService / master 进程日志 | Worker close、资源/本地清理、未确认释放、查询清理失败及 query_released | 不存在的本地临时路径不记 removed；Query 清理连续相同错误不重发，不同错误保留；失败后最终释放标记 cleanup_recovered；远端未确认不能记为清理成功 |
+
+上表覆盖正常、失败、取消、重试、输出失效、成员更替及消费/清理边界；不把每次成功 RPC 或每批数据操作列作事件。PG 计时协议、AQE 诊断制品、transaction/表格式持久记录及第三方日志仍沿各自合同；这里不新增 SQL/数据内容日志，不把事件表解释为事务审计或恢复日志。异步队列拒收、写入错误和崩溃仍有上节说明的诊断丢失边界，不能承诺故障条件下绝对不丢。
+
+实现核对 Spark **v4.0.1** [DAGScheduler.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala) 的 submitMissingTasks、markStageAsFinished、failJobAndIndependentStages 与 [DAGSchedulerSuite.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala) 的 EventInfoRecordingListener、Stage abort JobEnd、重复/失效任务完成场景；采用状态所有者输出启动/终止与独立重试轮次的边界。也核对 [TaskSetManager.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSetManager.scala) 的 recentExceptions：本项目按完整身份与连续状态/错误去重，不采用其跨 Task 的异常文本合并和时间窗，以免隐藏独立失败。不引入 listener bus/JVM，不修改现有计算状态、选中资格、取消或恢复语义；未运行上游测试。
+
+结构化编码参考 Spark v4.0.1 的 [Logging.scala](https://github.com/apache/spark/blob/v4.0.1/common/utils/src/main/scala/org/apache/spark/internal/Logging.scala) 的 MessageWithContext/MDC，以及 [StructuredLoggingSuite.scala](https://github.com/apache/spark/blob/v4.0.1/common/utils/src/test/scala/org/apache/spark/util/StructuredLoggingSuite.scala) 的转义、上下文及级别断言。采用消息与属性分离和单行可解析记录；使用本项目 C++17 值编码，不移植 Log4j、线程 MDC 或 JVM 依赖。仅核对这些编码与测试片段，未迁移其级别配置、输出器、异步或故障恢复机制；日志不是执行或恢复权威。
+
+
+整条记录交接给输出端的依据另核对 gRPC 1.76.0 固定的 Abseil commit `76bb24329e8bf5f39704eb10d21b9a80befa7c81`：`absl/log/internal/globals.cc::WriteToStderr` 使用带换行的完整消息执行一次 fwrite；`log_sink_set.cc::StderrLogSink/LogToSinks` 区分记录与 sink，`log_sink_test.cc` 包含 FlushSinks 和 Send 中重入场景。本项目先组装整行，再用进程内互斥保护不同标准流的交接；保留 ostream 与原刷新要求，不链接 Abseil logging，不提供自定义 sink 注册、回调重入、级别过滤或其完整 sink 生命周期。未运行 Abseil 测试，未迁移其 fatal、平台输出或恢复机制。

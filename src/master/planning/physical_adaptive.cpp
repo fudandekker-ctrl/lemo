@@ -24,6 +24,43 @@ void check_materialization(const ExecutionPlan &plan, const Materialization &mat
     require(encode_stage_statistics(stats) == encode_stage_statistics(materialization.statistics),
         "adaptive blocks/statistics disagree");
 }
+
+physical::OutputProperties adaptive_broadcast_read_properties(
+    const PlanShuffleDomains &domains, const PlanShuffleDomains::Domain &expected,
+    const std::vector<PlanTask> &tasks, uint32_t native_port, bool build) {
+    const auto kind = build ? PartitionReadKind::Broadcast : PartitionReadKind::MapRange;
+    const auto map_count = expected.maps->size();
+    require(!tasks.empty() && (build || tasks.size() == map_count), "adaptive Join read task count");
+    std::vector<bool> seen(build ? 0 : map_count);
+    for (const auto &task : tasks) {
+        const auto port = std::find_if(task.input_ports.begin(), task.input_ports.end(),
+            [&](const auto &input) { return input.port == native_port; });
+        require(port != task.input_ports.end() && port->kind == kind &&
+            port->exchange == expected.exchange && !port->read_group && port->inputs.size() == 1,
+            "adaptive Join read port contract");
+        const auto &input = task.inputs.at(port->inputs.front());
+        const auto &actual = domains.check(input);
+        require(actual.stage == expected.stage && actual.port == expected.port &&
+            input.producer->partition == 0 && input.shuffle->bucket_end == expected.buckets,
+            "adaptive Join read differs from the selected Exchange domain");
+        const auto &read = *input.shuffle;
+        if (build) {
+            require(read.map_begin == 0 && read.map_end == map_count,
+                "adaptive broadcast build does not read every map");
+        } else {
+            require(read.map_end == read.map_begin + 1 && !seen[read.map_begin],
+                "adaptive broadcast probe does not read one distinct map per task");
+            seen[read.map_begin] = true;
+        }
+    }
+    physical::OutputProperties properties;
+    if (build) {
+        properties.partitioning.kind = physical::PartitioningKind::Replicated;
+        properties.partitioning.partitions = 1;
+    }
+    return properties;
+}
+
 // All output layouts remain unchanged. Wide consumers get the new map domain;
 // no narrow consumer is silently allowed to inherit an obsolete partition proof.
 bool rebind_consumers(const ExecutionPlan &original,AdaptiveResultPlan &r,
@@ -60,7 +97,7 @@ bool rebind_consumers(const ExecutionPlan &original,AdaptiveResultPlan &r,
                     child.tasks.push_back(std::move(task));
                     for(const auto &previous:old)next[previous.id].push_back(parent.id);
                 }
-                child.shuffle_reads.clear();child.physical_read.reset();pending.emplace(child.id,std::move(next));
+                child.shuffle_reads.clear();pending.emplace(child.id,std::move(next));
             } else for(auto &task:child.tasks) {
                 auto old=task.inputs;std::vector<PlanInput> inputs;
                 for(auto &port:task.input_ports) {
@@ -88,7 +125,7 @@ bool rebind_consumers(const ExecutionPlan &original,AdaptiveResultPlan &r,
                     }
                 }task.inputs=std::move(inputs);
             }
-            if(!narrow){child.shuffle_reads.clear();child.physical_read.reset();child.shuffle_reads=analyze_physical_shuffle_reads(r.plan,child).groups;}
+            if(!narrow){child.shuffle_reads.clear();child.shuffle_reads=analyze_physical_shuffle_reads(r.plan,child).groups;}
             if(std::find(r.revised_stages.begin(),r.revised_stages.end(),child.id)==r.revised_stages.end())r.revised_stages.push_back(child.id);
         }
     }return true;
@@ -255,7 +292,6 @@ std::optional<AdaptiveResultPlan> split_cartesian_stage(const ExecutionPlan &pla
     auto &updated = stage(result.plan,sink.id);
     updated.tasks.clear();
     updated.shuffle_reads.clear();
-    updated.physical_read.reset();
     std::map<uint32_t,std::vector<uint32_t>> mapping;
     for (size_t i = 0; i < pairs.size(); ++i) {
         const auto &pair = pairs[i];
@@ -284,102 +320,102 @@ std::optional<AdaptiveResultPlan> split_cartesian_stage(const ExecutionPlan &pla
     return result;
 }
 
+// One consumer input over a checked Stage materialization. The selected
+// manifests and Attempt identities remain owned by the materialization.
+struct MaterializedJoinInput {
+    uint32_t native_port;
+    const PlanShuffleDomains::Domain &domain;
+    const Materialization &source;
+    physical::PhysicalEstimate estimate;
+
+    auto bucket_statistics() const {
+        const auto &stats = source.statistics.port_partitions;
+        auto first = stats.lower_bound({domain.port, 0});
+        auto last = stats.upper_bound({domain.port, UINT32_MAX});
+        return std::make_pair(first, last);
+    }
+    AdaptiveSourceBinding source_binding() const {
+        return {domain.stage, source.generation, source.statistics.selected};
+    }
+};
+
+std::optional<MaterializedJoinInput> bind_materialized_join_input(
+    uint32_t native_port, const PlanTask &task, const PlanShuffleDomains &domains,
+    const Materialization &first, const Materialization &second) {
+    const auto port = std::find_if(task.input_ports.begin(), task.input_ports.end(),
+        [&](const auto &candidate) { return candidate.port == native_port; });
+    if (port == task.input_ports.end() || port->kind != PartitionReadKind::Shuffle || port->inputs.empty()) return {};
+    const auto &input = task.inputs.at(port->inputs.front());
+    if (!input.producer) return {};
+    const auto stage = input.producer->stage_id;
+    const auto *source = stage == first.statistics.stage_id ? &first :
+        stage == second.statistics.stage_id ? &second : nullptr;
+    if (!source) return {};
+    const auto &domain = domains.domain(*input.producer);
+    require(port->exchange == domain.exchange, "adaptive Join input names a different Exchange");
+    MaterializedJoinInput binding{native_port, domain, *source, {}};
+    uint64_t bytes = 0;
+    const auto [begin, end] = binding.bucket_statistics();
+    for (auto bucket = begin; bucket != end; ++bucket)
+        bytes = add(bytes, bucket->second.stored_bytes);
+    binding.estimate.bytes = bytes;
+    return binding;
 }
-std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPlan &context,
-    const ExecutionPlan &plan,uint32_t id,const Materialization &left,const Materialization &right,
-    const AdaptiveOptimizationOptions &options, const ValidatedAdaptivePlan *validated, AdaptiveDecisionDiagnostic *diagnostic) {
-    require(options.target_bytes>0 && options.skew_factor>0 && options.broadcast_bytes<=uint64_t(INT64_MAX),"invalid adaptive physical policy");
-    if (validated) require(validated->matches(plan,left.statistics.query_id),"physical AQE input differs from validated snapshot");
-    AdaptiveDecisionDiagnostic local;
-    auto &trace=diagnostic?*diagnostic:local;
-    trace.broadcast_reason=options.broadcast?"ineligible-region":"disabled";
-    trace.skew_reason=options.skew?"ineligible-region":"disabled";
-    const auto region=context.regions.find(id);
-    if(region==context.regions.end())return {};
-    const auto &sink=stage(plan,id);
-    if(sink.table_output || sink.tasks.empty() || !sink.native_variants.empty() || !sink.native_fragment ||
-       !same_native_task_fragment(*sink.native_fragment,region->second.original))return {};
-    if (region->second.cartesian_ports) {
-        if (!options.non_equi_split) return {};
-        return split_cartesian_stage(plan, sink, *region->second.cartesian_ports, left, right, options, validated);
-    }
-    if ((!options.broadcast && !options.skew) || !region->second.request) return {};
-    const auto &request=*region->second.request;
-    const auto *join=dynamic_cast<const physical::HashPartitionedJoinNode *>(request.selected_node.get());
-    if(!join || join->parameters().keys.size()!=1 || sink.tasks.front().input_ports.size()!=2)return {};
-    if(left.statistics.query_id!=right.statistics.query_id || left.statistics.plan_sha256!=right.statistics.plan_sha256)return {};
-    check_materialization(plan, left, validated);
-    check_materialization(plan, right, validated);
-    std::map<Block, uint64_t> sizes;
-    for (const auto *source : {&left, &right})
-        for (const auto &block : source->blocks)
-            require(sizes.emplace(identity({block.producer.stage_id, block.producer.task_id,
-                block.output.partition, block.output.port}), block.output.bytes).second, "adaptive sources overlap");
-    const Materialization *sources[2]{};uint32_t ports[2]{},parents[2]{},output_ports[2]{},exchanges[2]{};
-    const auto &keys=region->second.keys;if(keys.size()!=2)return {};
-    for(size_t side=0;side<2;++side) {
-        ports[side]=keys[side].port;
-        const auto port=std::find_if(sink.tasks.front().input_ports.begin(),sink.tasks.front().input_ports.end(),[&](const auto &p){return p.port==ports[side];});
-        if(port==sink.tasks.front().input_ports.end() || port->kind!=PartitionReadKind::Shuffle || port->inputs.empty())return {};
-        const auto &input=sink.tasks.front().inputs.at(port->inputs.front());if(!input.producer)return {};
-        parents[side]=input.producer->stage_id;output_ports[side]=input.producer->port;exchanges[side]=port->exchange;
-        sources[side]=parents[side]==left.statistics.stage_id?&left:parents[side]==right.statistics.stage_id?&right:nullptr;
-        if(!sources[side])return {};
-    }
-    if(parents[0]==parents[1])return {}; // Shared occurrences need separate domain proofs.
-    const PlanShuffleDomains domains(plan);
-    const auto compact_block = [&](const ProducerPartition &ref) {
-        const auto &domain=domains.domain(ref);
+
+std::optional<AdaptiveResultPlan> replan_materialized_join(const AdaptivePhysicalPlan &context,
+    const ExecutionPlan &plan, const PlanStage &sink, const physical::HashPartitionedJoinNode &join,
+    const AdaptivePhysicalRegion &region, const PlanShuffleDomains &domains,
+    const std::array<MaterializedJoinInput, 2> &inputs, size_t primary_side,
+    const AdaptiveOptimizationOptions &options, const ValidatedAdaptivePlan *validated,
+    AdaptiveDecisionDiagnostic &trace) {
+    const auto &request = *region.request;
+    const auto compact_block = [](const ProducerPartition &ref, const PlanShuffleDomains::Domain &domain) {
         const auto map=std::lower_bound(domain.maps->begin(),domain.maps->end(),ref.task_id);
         require(map!=domain.maps->end() && *map==ref.task_id,"adaptive block outside shared map domain");
         const auto ordinal=static_cast<uint32_t>(map-domain.maps->begin());
         PlanInput input;input.producer=ref;input.shuffle=SharedShuffleRead{ordinal,ordinal+1,ref.partition+1};return input;
     };
-    AdaptiveResultPlan result{plan,left.statistics.stage_id,left.generation,left.statistics.query_id,
-        left.statistics.plan_sha256,left.statistics.selected,{},options.target_bytes,id,{id},
-        AdaptiveSourceBinding{right.statistics.stage_id,right.generation,right.statistics.selected}};
-    auto &updated=stage(result.plan,id);updated.shuffle_reads.clear();updated.physical_read.reset();
-    std::map<uint32_t,std::vector<uint32_t>> mapping;
-    // Materialization is Stage-wide; an AQE Join input is one Exchange output.
-    // Other output ports can belong to different computations in the same Task.
-    uint64_t bytes[2]{};
-    for(size_t side=0;side<2;++side)for(const auto &b:sources[side]->blocks)if(b.output.port==output_ports[side]) {
-        bytes[side]=add(bytes[side],b.output.bytes);
-    }
-    trace.join_input_bytes=std::array<uint64_t,2>{bytes[0],bytes[1]};
-    trace.join_input_stages={parents[0],parents[1]};
-    trace.join_output_ports={output_ports[0],output_ports[1]};
-    const auto public_columns=[](const physical::Columns &columns) {
-        return std::none_of(columns.begin(),columns.end(),[](const auto &column){return column.role==physical::ValueRole::AggregateState || column.role==physical::ValueRole::NativeValue;});
-    };
-    bool broadcast_codec=true;
-    for(const auto &port:join->inputs())broadcast_codec &= public_columns(port.columns);
-    for(const auto &port:join->outputs())broadcast_codec &= public_columns(port.columns);
+    const auto &primary = inputs[primary_side];
+    const auto &secondary = inputs[1 - primary_side];
+    const auto &statistics = primary.source.statistics;
+    AdaptiveResultPlan result{plan, primary.domain.stage, primary.source.generation, statistics.query_id,
+        statistics.plan_sha256, statistics.selected, {}, options.target_bytes, sink.id, {sink.id},
+        secondary.source_binding()};
+    auto &updated = stage(result.plan, sink.id);
+    updated.shuffle_reads.clear();
+    std::map<uint32_t, std::vector<uint32_t>> mapping;
+    trace.join_input_bytes = std::array<uint64_t, 2>{*inputs[0].estimate.bytes, *inputs[1].estimate.bytes};
+    trace.join_input_stages = {inputs[0].domain.stage, inputs[1].domain.stage};
+    trace.join_output_ports = {inputs[0].domain.port, inputs[1].domain.port};
+    const bool broadcast_codec = physical::broadcast_join_codec_supported(join.description());
     if(options.broadcast)trace.broadcast_reason=!broadcast_codec?"unsupported-native-codec":
-        !context.select_broadcast?"no-policy":"no-eligible-build-side";
-    if(options.broadcast && broadcast_codec && context.select_broadcast) {
-        const std::array<uint32_t,2> input_ports{{join->inputs()[0].port,join->inputs()[1].port}};
-        const auto selected=context.select_broadcast(join->parameters().type,input_ports,{bytes[0],bytes[1]},options.broadcast_bytes);
+        !context.select_equi_join?"no-policy":"no-eligible-build-side";
+    if(options.broadcast && broadcast_codec && context.select_equi_join) {
+        const auto selected = context.select_equi_join(join.description(), join.parameters(),
+            {&inputs[0].estimate, &inputs[1].estimate}, options.broadcast_bytes);
         if(selected) {
-            const size_t build=*selected==input_ports[0]?0:1,probe=1-build;
-            const auto &probe_domain=domains.domain(ProducerPartition{parents[probe],0,0,output_ports[probe]});
-            const auto &build_domain=domains.domain(ProducerPartition{parents[build],0,0,output_ports[build]});
+            const auto build_port = *selected;
+            const size_t build = build_port == join.inputs()[0].port ? 0 : 1, probe = 1 - build;
+            require(build_port == join.inputs()[build].port, "selected broadcast build port is not a Join input");
+            const auto &probe_domain = inputs[probe].domain;
+            const auto &build_domain = inputs[build].domain;
+            const auto build_bytes = *inputs[build].estimate.bytes;
             const auto &maps=*probe_domain.maps;
             trace.build_port=*selected;
             trace.probe_tasks=maps.size();
-            if(!maps.empty() && bytes[build]<=UINT64_MAX/maps.size())
-                trace.broadcast_replication_bytes=bytes[build]*maps.size();
+            if(!maps.empty() && build_bytes<=UINT64_MAX/maps.size())
+                trace.broadcast_replication_bytes=build_bytes*maps.size();
             trace.broadcast_reason=maps.empty()?"empty-probe":
                 maps.size()>=sink.tasks.size()?"no-task-reduction":"replication-budget";
             // Avoid replacing a partitioned Hash Join with strictly more
             // replicated input and no reduction in consumer work units.
-            if(!maps.empty() && maps.size()<sink.tasks.size() && bytes[build]<=options.replication_bytes/maps.size()) {
+            if(!maps.empty() && maps.size()<sink.tasks.size() && build_bytes<=options.replication_bytes/maps.size()) {
                 trace.broadcast_reason="output-schema-changed";
                 auto replacement=request;replacement.kind=physical::PhysicalNodeKind::BroadcastJoin;
-                auto description=join->description();physical::BroadcastJoinSpec spec{join->parameters(),input_ports[build],input_ports[probe]};
-                for(auto &port:description.inputs)port.domain=port.port==spec.build_port?physical::ConsumptionDomain::ReplicatedBuild:physical::ConsumptionDomain::PerPartition;
-                replacement.selected_node=std::make_shared<physical::BroadcastJoinNode>(description,spec);replacement.node=description;
-                replacement.broadcast=physical::PhysicalBroadcastPorts{spec.build_port,spec.probe_port};
+                auto broadcast = physical::make_broadcast_join(join.description(), join.parameters(), build_port);
+                replacement.broadcast = physical::PhysicalBroadcastPorts{build_port, broadcast->parameters().probe_port};
+                replacement.node = broadcast->description();
+                replacement.selected_node = std::move(broadcast);
                 const auto encoded=context.encode(replacement);
                 if(encoded.fragment.output_schema!=sink.native_fragment->output_schema)return {};
                 trace.broadcast_reason="input-reference-limit";
@@ -389,14 +425,17 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
                     if(count>10000 || count>100000-input_count)return {};input_count+=count;
                     PlanTask task;task.id=next++;task.output_ports=sink.tasks.front().output_ports;
                     for(size_t side=0;side<2;++side) {
-                        PlanInputPort port{ports[side],{},side==build?PartitionReadKind::Broadcast:PartitionReadKind::MapRange,exchanges[side]};
+                        const auto &binding = inputs[side];
+                        PlanInputPort port{binding.native_port, {},
+                            side == build ? PartitionReadKind::Broadcast : PartitionReadKind::MapRange,
+                            binding.domain.exchange};
                         PlanInput input;
                         if(side==probe) {
                             const auto ordinal=static_cast<uint32_t>(&map-maps.data());
-                            input.producer=ProducerPartition{parents[side],map,0,output_ports[side]};
+                            input.producer=ProducerPartition{binding.domain.stage,map,0,binding.domain.port};
                             input.shuffle=SharedShuffleRead{ordinal,ordinal+1,probe_domain.buckets};
                         } else {
-                            input.producer=ProducerPartition{parents[side],build_domain.maps->front(),0,output_ports[side]};
+                            input.producer=ProducerPartition{binding.domain.stage,build_domain.maps->front(),0,binding.domain.port};
                             input.shuffle=SharedShuffleRead{0,static_cast<uint32_t>(build_domain.maps->size()),build_domain.buckets};
                         }
                         append_shared_plan_input(task,port,std::move(input));
@@ -408,16 +447,14 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
                 for(const auto &old:sink.tasks)for(const auto &task:updated.tasks)mapping[old.id].push_back(task.id);
                 physical::ChildProperties children;
                 for(const auto &port:replacement.selected_node->inputs()) {
-                    auto property=context.prepared->properties().at(port.producer);
-                    property.ordering.keys.clear();property.proven_alternatives.clear();
-                    property.partitioning={};
-                    if(port.port==spec.build_port){property.partitioning.kind=physical::PartitioningKind::Replicated;property.partitioning.partitions=1;}
-                    children.emplace(port.port,std::move(property));
+                    const auto binding = std::find_if(encoded.ports.begin(), encoded.ports.end(),
+                        [&](const auto &binding) { return binding.physical_port == port.port; });
+                    require(binding != encoded.ports.end(), "adaptive Join has no encoded input binding");
+                    const bool is_build = port.port == build_port;
+                    children.emplace(port.port, adaptive_broadcast_read_properties(domains,
+                        is_build ? build_domain : probe_domain, updated.tasks, binding->native_port, is_build));
                 }
-                for(const auto &required:replacement.selected_node->required_inputs())require(
-                    physical::distribution_satisfies(children.at(required.port),required.distribution) &&
-                    physical::ordering_satisfies(children.at(required.port).ordering,required.ordering),"runtime Broadcast input requirement changed");
-                (void)replacement.selected_node->derive_output_properties(children);
+                (void)physical::derive_prepared_output_properties(*replacement.selected_node, children);
                 result.rule=AdaptiveRule::Broadcast;
                 trace.broadcast_reason="consumer-rebind-rejected";
                 if(!rebind_consumers(plan,result,mapping))return {};
@@ -429,13 +466,20 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
         }
     }
     if(options.skew)trace.skew_reason="ineligible-join";
-    if(!options.skew || join->parameters().type!=physical::JoinType::Inner || !region->second.ordinary_join)return {};
+    if(!options.skew || join.parameters().type!=physical::JoinType::Inner || !region.ordinary_join)return {};
     trace.skew_reason="missing-bucket-statistics";
     // Spark uses max(median*factor, threshold), with complete map-block ranges.
+    std::map<Block, uint64_t> sizes;
     std::map<uint32_t,uint64_t> bucket_sizes[2];uint64_t thresholds[2]{};
     for(size_t side=0;side<2;++side) {
-        for (const auto &entry : sources[side]->statistics.port_partitions)
-            if (entry.first.first == output_ports[side]) bucket_sizes[side][entry.first.second] = entry.second.stored_bytes;
+        const auto &binding = inputs[side];
+        for (const auto &block : binding.source.blocks)
+            if (block.output.port == binding.domain.port)
+                require(sizes.emplace(identity({binding.domain.stage, block.producer.task_id,
+                    block.output.partition, binding.domain.port}), block.output.bytes).second, "adaptive sources overlap");
+        const auto [begin, end] = binding.bucket_statistics();
+        for (auto bucket = begin; bucket != end; ++bucket)
+            bucket_sizes[side].emplace(bucket->first.second, bucket->second.stored_bytes);
         std::vector<uint64_t> all;for(const auto &v:bucket_sizes[side])all.push_back(v.second);
         if(all.empty())return {};std::sort(all.begin(),all.end());
         const auto middle=all.size()/2;const auto median=all.size()%2?all[middle]:all[middle-1]+(all[middle]-all[middle-1])/2;
@@ -448,20 +492,22 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
         trace.skew_reason="incompatible-shuffle-input";
         std::vector<std::vector<PlanInput>> groups[2];std::optional<uint32_t> bucket;
         for(size_t side=0;side<2;++side) {
-            const auto port=std::find_if(old.input_ports.begin(),old.input_ports.end(),[&](const auto &p){return p.port==ports[side];});
+            const auto &binding = inputs[side];
+            const auto port=std::find_if(old.input_ports.begin(),old.input_ports.end(),[&](const auto &p){return p.port==binding.native_port;});
             if(port==old.input_ports.end() || port->kind!=PartitionReadKind::Shuffle || port->inputs.empty())return {};
             uint64_t current=0;PlanTask group;PlanInputPort group_port;
             const auto append = [&](const ProducerPartition &ref) {
+                require(ref.stage_id == binding.domain.stage && ref.port == binding.domain.port,
+                    "adaptive skew read differs from the selected Exchange");
                 const auto found = sizes.find(identity(ref));
                 if (found == sizes.end())
-                    require(ref.stage_id == sources[side]->statistics.stage_id &&
-                        sources[side]->blocks.is_empty(ref.task_id, ref.port, ref.partition), "missing adaptive block");
+                    require(binding.source.blocks.is_empty(ref.task_id, ref.port, ref.partition), "missing adaptive block");
                 const auto size = found == sizes.end() ? 0 : found->second;
                 const bool hot=bucket_sizes[side].at(ref.partition)>thresholds[side];
                 if(hot && !group.inputs.empty() && size>options.target_bytes-std::min(current,options.target_bytes)) {
                     groups[side].push_back(std::move(group.inputs));group.inputs.clear();group_port.inputs.clear();current=0;
                 }
-                append_shared_plan_input(group,group_port,compact_block(ref));current=add(current,size);
+                append_shared_plan_input(group,group_port,compact_block(ref, binding.domain));current=add(current,size);
             };
             for(auto index:port->inputs) {
                 const auto &in=old.inputs.at(index);if(!in.producer)return {};
@@ -487,7 +533,7 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
             if(count>10000 || count>100000-input_count)return {};input_count+=count;
             PlanTask task;task.id=next++;task.output_ports=old.output_ports;
             for(size_t side=0;side<2;++side) {
-                PlanInputPort port{ports[side],{},PartitionReadKind::PartitionPairs,exchanges[side]};
+                PlanInputPort port{inputs[side].native_port, {}, PartitionReadKind::PartitionPairs, inputs[side].domain.exchange};
                 for(const auto &in:side?b:a)append_shared_plan_input(task,port,in);task.input_ports.push_back(std::move(port));
             }
             mapping[old.id].push_back(task.id);updated.tasks.push_back(std::move(task));
@@ -505,5 +551,44 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
     if(!candidate_fits(result,validated))return {};
     trace.skew_reason="candidate";
     return result;
+}
+
+} // namespace
+
+std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPlan &context,
+    const ExecutionPlan &plan,uint32_t id,const Materialization &left,const Materialization &right,
+    const AdaptiveOptimizationOptions &options, const ValidatedAdaptivePlan *validated, AdaptiveDecisionDiagnostic *diagnostic) {
+    require(options.target_bytes>0 && options.skew_factor>0 && options.broadcast_bytes<=uint64_t(INT64_MAX),"invalid adaptive physical policy");
+    if (validated) require(validated->matches(plan,left.statistics.query_id),"physical AQE input differs from validated snapshot");
+    AdaptiveDecisionDiagnostic local;
+    auto &trace=diagnostic?*diagnostic:local;
+    trace.broadcast_reason=options.broadcast?"ineligible-region":"disabled";
+    trace.skew_reason=options.skew?"ineligible-region":"disabled";
+    const auto region=context.regions.find(id);
+    if(region==context.regions.end())return {};
+    const auto &sink=stage(plan,id);
+    if(sink.table_output || sink.tasks.empty() || !sink.native_variants.empty() || !sink.native_fragment ||
+       !same_native_task_fragment(*sink.native_fragment,region->second.original))return {};
+    if (region->second.cartesian_ports) {
+        if (!options.non_equi_split) return {};
+        return split_cartesian_stage(plan, sink, *region->second.cartesian_ports, left, right, options, validated);
+    }
+    if ((!options.broadcast && !options.skew) || !region->second.request) return {};
+    const auto &request=*region->second.request;
+    const auto *join=dynamic_cast<const physical::HashPartitionedJoinNode *>(request.selected_node.get());
+    if(!join || join->parameters().keys.size()!=1 || sink.tasks.front().input_ports.size()!=2)return {};
+    if(left.statistics.query_id!=right.statistics.query_id || left.statistics.plan_sha256!=right.statistics.plan_sha256)return {};
+    check_materialization(plan, left, validated);
+    check_materialization(plan, right, validated);
+    const auto &keys = region->second.keys;
+    if (keys.size() != 2 || left.statistics.stage_id == right.statistics.stage_id) return {};
+    const PlanShuffleDomains domains(plan);
+    const auto first = bind_materialized_join_input(keys[0].port, sink.tasks.front(), domains, left, right);
+    const auto second = bind_materialized_join_input(keys[1].port, sink.tasks.front(), domains, left, right);
+    if (!first || !second || first->domain.stage == second->domain.stage) return {};
+    const std::array<MaterializedJoinInput, 2> inputs{*first, *second};
+    const size_t primary_side = first->domain.stage == left.statistics.stage_id ? 0 : 1;
+    return replan_materialized_join(context, plan, sink, *join, region->second, domains,
+        inputs, primary_side, options, validated, trace);
 }
 } // namespace lemo

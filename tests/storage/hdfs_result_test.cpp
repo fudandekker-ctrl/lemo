@@ -11,7 +11,7 @@
 #include "../native_query_fixture.hpp"
 #include "../native_resource_fixture.hpp"
 #include "../registered_cluster_fixture.hpp"
-#include "lemo/cli/sql_execution.hpp"
+#include "lemo/cli/query_planning.hpp"
 #include "lemo/worker/server.hpp"
 #include "lemo/worker/registration.hpp"
 #include "lemo/master/query_service.hpp"
@@ -58,7 +58,7 @@ extern "C" int fsync(int fd) {
         if(named && commit_sync_directory==path) {
             for(const auto &entry:fs::directory_iterator(commit_sync_directory)) {
                 if(entry.path().extension()!=".pb")continue;
-                cspark::wire::StoredQueryResult record;
+                lemo::wire::StoredQueryResult record;
                 if(record.ParseFromString(lemo::durable_metadata::read(entry.path())) && record.committed() && fail_commit_sync.exchange(false)) {
                     commit_sync_failed=true;errno=EIO;return -1;
                 }
@@ -145,7 +145,7 @@ lemo::QueryStatus retained_status(const lemo::Endpoint &endpoint,const std::stri
 }
 void retained_query_restart(const fs::path &root) {
     using namespace lemo;
-    setenv("LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS","5000",1);
+    setenv("CSPARK_QUERY_RESULT_ARCHIVE_RETENTION_MS","5000",1);
     auto worker=std::make_unique<WorkerServer>(Endpoint{"127.0.0.1",0},"127.0.0.1",root/"worker");worker->start();
     const auto query=test::resource_query_fixture(4,true);
     auto master_start=[&] {
@@ -256,7 +256,7 @@ void retained_query_restart(const fs::path &root) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     check(!fs::exists(root/"worker/retained-results"/(key+".pb")),"deleted payload retained a durable quota owner");
-    registration.reset();master.reset();worker.reset();unsetenv("LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS");
+    registration.reset();master.reset();worker.reset();unsetenv("CSPARK_QUERY_RESULT_ARCHIVE_RETENTION_MS");
 }
 void candidate_recovery_quota(const fs::path &root) {
     using namespace lemo;
@@ -378,7 +378,7 @@ public:
 };
 }
 void process_restart_retention(const fs::path &root) {
-    using namespace lemo;setenv("LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS","5000",1);
+    using namespace lemo;setenv("CSPARK_QUERY_RESULT_ARCHIVE_RETENTION_MS","5000",1);
     auto master=std::make_unique<OwnedResultProcess>("--retention-master",root/"master",Endpoint{"127.0.0.1",0});
     const auto address=master->endpoint;
     auto worker=std::make_unique<OwnedResultProcess>("--retention-worker",root/"worker",address);
@@ -419,7 +419,7 @@ void process_restart_retention(const fs::path &root) {
         check(std::chrono::steady_clock::now()<cleaned,"process restart did not resume expired result cleanup");
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    worker.reset();master.reset();unsetenv("LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS");
+    worker.reset();master.reset();unsetenv("CSPARK_QUERY_RESULT_ARCHIVE_RETENTION_MS");
 }
 int main(int argc,char **argv) {
     try {

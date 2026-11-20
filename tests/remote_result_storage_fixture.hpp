@@ -2,7 +2,7 @@
 #pragma once
 #include "native_query_fixture.hpp"
 #include "registered_cluster_fixture.hpp"
-#include "lemo/cli/sql_execution.hpp"
+#include "lemo/cli/query_planning.hpp"
 #include "lemo/worker/server.hpp"
 #include "lemo/worker/client.hpp"
 #include "lemo/executor/executor.hpp"

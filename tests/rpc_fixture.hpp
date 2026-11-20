@@ -249,14 +249,14 @@ class ClusterFixture : public wire::Cluster::CallbackService {
             <<' '<<test_rpc::quote(v.hash_semantics)<<' '<<v.slots<<' '<<v.threads<<' '<<v.memory_bytes<<' '<<v.active_attempts.size();
         for(const auto &key:v.active_attempts)out<<' '<<test_rpc::quote(key);
         out<<' '<<v.resource_revision<<' '<<v.resource_ready<<' '<<test_rpc::quote(encode_worker_resources(v.resource_config))<<' '<<v.result_lease_protocol<<' '<<v.task_status_protocol<<' '<<v.snapshot_sequence
-            <<" registration_v1 "<<v.registration_protocol<<' '<<test_rpc::quote(v.installed_registration)<<' '<<v.registration_ready<<' '<<v.retiring_attempts;
-        out<<" scan_preparation_v1 "<<v.scan_preparation_protocol
-            <<" task_result_v1 "<<v.task_result_protocol
-            <<" task_definition_v1 "<<v.task_definition_protocol
-            <<" broadcast_metadata_v1 "<<v.broadcast_metadata_protocol
-            <<" result_archive_v1 "<<v.result_archive_protocol
-            <<" restart_v1 "<<test_rpc::quote(v.root_lock_identity)<<' '<<test_rpc::quote(v.previous_incarnation)
+            <<" registration_v2 "<<v.registration_protocol<<' '<<test_rpc::quote(v.installed_registration)<<' '<<v.registration_ready<<' '<<v.retiring_attempts
+            <<' '<<test_rpc::quote(v.root_lock_identity)<<' '<<test_rpc::quote(v.previous_incarnation)
             <<' '<<test_rpc::quote(v.boot_sequence_id)<<' '<<v.boot_generation;
+        if(v.scan_preparation_protocol || v.task_result_protocol || v.task_definition_protocol || v.broadcast_metadata_protocol || v.result_archive_protocol)out<<" scan_preparation_v1 "<<v.scan_preparation_protocol;
+        if(v.task_result_protocol || v.task_definition_protocol || v.broadcast_metadata_protocol || v.result_archive_protocol)out<<" task_result_v1 "<<v.task_result_protocol;
+        if(v.task_definition_protocol || v.broadcast_metadata_protocol || v.result_archive_protocol)out<<" task_definition_v1 "<<v.task_definition_protocol;
+        if(v.broadcast_metadata_protocol || v.result_archive_protocol)out<<" broadcast_metadata_v1 "<<v.broadcast_metadata_protocol;
+        if(v.result_archive_protocol)out<<" result_archive_v1 "<<v.result_archive_protocol;
         return out.str();
     }
 public:

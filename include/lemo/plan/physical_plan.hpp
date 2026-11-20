@@ -3,6 +3,7 @@
 #include "lemo/plan/physical_nodes.hpp"
 #include "lemo/plan/physical_optimization.hpp"
 #include <array>
+#include <functional>
 
 namespace lemo::physical {
 
@@ -12,10 +13,16 @@ struct PhysicalPreparationOptions {
 };
 
 struct BroadcastSelection {
-    std::optional<uint32_t> build_port; // Absent means keep Hash.
+    std::optional<uint32_t> build_port; // Absent means use the non-broadcast implementation.
     std::array<std::optional<uint64_t>, 2> input_bytes;
     std::string reason;
 };
+using JoinInputEstimates = std::array<const PhysicalEstimate *, 2>;
+// Borrows the two input estimates for the duration of the choice.
+using EquiJoinSelector = std::function<BroadcastSelection(
+    const NodeDescription &, const JoinSpec &, const JoinInputEstimates &)>;
+using NonEquiJoinSelector = std::function<BroadcastSelection(
+    const NodeDescription &, JoinType, const JoinInputEstimates &)>;
 class DraftPhysicalPlan;
 class PreparedPhysicalPlan;
 class PhysicalPlan {
@@ -41,6 +48,7 @@ public:
 private:
     friend class DraftPhysicalPlan;
     friend PreparedPhysicalPlan prepare_physical_plan(DraftPhysicalPlan, const PhysicalPreparationOptions &);
+    void validate(bool prepared) const;
     PhysicalPlan(PlanIdentity identity, SessionId session);
     PlanIdentity identity_;
     SessionId session_;

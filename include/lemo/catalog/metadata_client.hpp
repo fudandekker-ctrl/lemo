@@ -94,6 +94,12 @@ struct MetadataFile {
     std::string sha256;
     std::optional<uint64_t> matched_rows;
 };
+// Iceberg binary single-value encoding; absence denotes the NULL partition.
+// The fixed write Schema and source_id provide the logical type.
+struct MetadataPartitionValues {
+    uint32_t source_id = 0;
+    std::vector<std::optional<std::string>> values;
+};
 struct MetadataWrite {
     MetadataTable table;
     std::string operation, query, table_id, base_metadata;
@@ -107,10 +113,12 @@ struct MetadataWrite {
     bool cow_update = false;
     std::vector<std::string> rewrite_files = {};
     std::optional<int64_t> rewrite_partition = {};
-    bool is_partition_overwrite() const { return overwrite_partition || overwrite_partitions; }
+    std::optional<MetadataPartitionValues> overwrite_values = {};
+    bool is_partition_overwrite() const { return overwrite_partition || overwrite_partitions || overwrite_values; }
 };
 inline constexpr size_t metadata_overwrite_partition_limit = 10000;
 void normalize_overwrite_partitions(std::vector<int64_t> &);
+void normalize_overwrite_values(MetadataPartitionValues &);
 void metadata_schema(std::ostream &, const Schema &);
 Schema metadata_schema(std::istream &);
 void metadata_table(std::ostream &, const MetadataTable &);

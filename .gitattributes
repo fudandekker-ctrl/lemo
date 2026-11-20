@@ -4,3 +4,11 @@ services/catalog/licenses/* -whitespace
 # Unified patch context prefixes precede upstream tabs and blank lines.
 patches/postgresql/*.patch whitespace=-space-before-tab,-blank-at-eol
 patches/hdfs-extension/*.patch whitespace=-space-before-tab,-blank-at-eol
+
+# Immutable preparation inputs. Text manifests/locks remain ordinary Git files.
+downloads/** filter=lfs diff=lfs merge=lfs -text
+downloads/*.json -filter -diff -merge text
+downloads/*.md -filter -diff -merge text
+downloads/python/*.txt -filter -diff -merge text
+# Bootstrap Git LFS itself without requiring an LFS download first.
+downloads/tools/* -filter -diff -merge -text

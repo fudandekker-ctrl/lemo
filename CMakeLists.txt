@@ -124,7 +124,8 @@ endif()
 
 # Optional distributed choices depend only on owned plan contracts.
 lemo_module(lemo_physical_optimizer src/optimizer/broadcast.cpp src/optimizer/exchange_reuse.cpp
-  src/optimizer/hash_partitioning.cpp src/optimizer/window_group_limit.cpp src/optimizer/runtime_filter.cpp)
+  src/optimizer/hash_partitioning.cpp src/optimizer/window_group_limit.cpp src/optimizer/runtime_filter.cpp
+  src/optimizer/join_order.cpp)
 target_link_libraries(lemo_physical_optimizer PUBLIC lemo_plan)
 
 lemo_module(lemo_result src/result/cursor.cpp)
@@ -164,7 +165,8 @@ lemo_module(lemo_transaction src/transaction/internal.cpp src/transaction/file_p
 target_link_libraries(lemo_transaction PUBLIC lemo_table)
 
 # Current cross-role convenience entry points, not role-owned services.
-lemo_module(lemo_entry src/cli/internal_execution.cpp src/cli/sql_execution.cpp src/cli/metadata_execution.cpp src/cli/metadata_read_scope.cpp src/cli/open_table_execution.cpp)
+lemo_module(lemo_entry src/cli/internal_execution.cpp src/cli/sql_execution.cpp src/cli/query_planning.cpp
+  src/cli/metadata_execution.cpp src/cli/metadata_read_scope.cpp src/cli/open_table_execution.cpp)
 target_link_libraries(lemo_entry PRIVATE lemo_runtime_filter)
 target_compile_definitions(lemo_entry PRIVATE LEMO_HUDI_BRIDGE="${LEMO_HUDI_BRIDGE}")
 # Public CLI headers expose planning values/native compilation, never role services.
@@ -475,6 +477,12 @@ if(BUILD_TESTING)
     set_tests_properties(pg_hdfs_iceberg_real PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
     add_test(NAME pg_hdfs_iceberg_partition_overwrite_real COMMAND "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" --pg-partition-overwrite)
     set_tests_properties(pg_hdfs_iceberg_partition_overwrite_real PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
+    add_test(NAME pg_iceberg_rewrite_partition_types COMMAND "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" --local-partition-rewrite-types)
+    set_tests_properties(pg_iceberg_rewrite_partition_types PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
+    add_test(NAME pg_iceberg_partition_overwrite_types COMMAND "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" --local-partition-overwrite-types)
+    set_tests_properties(pg_iceberg_partition_overwrite_types PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
+    add_test(NAME pg_hdfs_iceberg_partition_overwrite_types_real COMMAND "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" --pg-partition-overwrite-types)
+    set_tests_properties(pg_hdfs_iceberg_partition_overwrite_types_real PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
     add_test(NAME pg_hdfs_iceberg_rewrite_files_real COMMAND "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" --rewrite-files)
     set_tests_properties(pg_hdfs_iceberg_rewrite_files_real PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
     add_test(NAME pg_hdfs_iceberg_rewrite_partition_files_real COMMAND "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" --rewrite-partition-files)
@@ -836,6 +844,8 @@ if(BUILD_TESTING)
   add_test(NAME native_physical_mapping COMMAND native_physical_pipeline_test --pipeline-group mapping)
   add_test(NAME native_physical_errors COMMAND native_physical_pipeline_test --pipeline-group errors)
   set_tests_properties(native_physical_mapping native_physical_errors PROPERTIES TIMEOUT 60)
+  add_test(NAME native_partitioned_window COMMAND native_physical_pipeline_test --pipeline-group partitioned-window)
+  set_tests_properties(native_partitioned_window PROPERTIES TIMEOUT 60)
   add_test(NAME native_physical_joins COMMAND native_physical_pipeline_test --pipeline-group joins)
   add_test(NAME native_expression_join_keys COMMAND native_physical_pipeline_test --pipeline-group expression-join-keys)
   set_tests_properties(native_expression_join_keys PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)

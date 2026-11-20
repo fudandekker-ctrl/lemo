@@ -1,5 +1,5 @@
 #pragma once
-#include "lemo/native_planning/physical.hpp"
+#include "lemo/cli/query_planning.hpp"
 #include <stdexcept>
 
 namespace lemo::test {
@@ -19,7 +19,7 @@ inline void verify_private_state_contracts(const NativeQuery &query, const Table
     bool states=false;
     for (const auto &entry : built.plan.plan().nodes()) {
         check(entry.second->kind()!=p::PhysicalNodeKind::PartialAggregate,
-            "logical state export was incorrectly selected as distributed Partial");
+            "disabled state splitting still selected distributed Partial");
         if(entry.second->kind()==p::PhysicalNodeKind::SingleRegion) {
             const auto &node=dynamic_cast<const p::SingleRegionNode &>(*entry.second);
             check(node.parameters().semantic_families!=std::vector<std::string>{"grouping_sets_state"},

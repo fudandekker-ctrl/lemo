@@ -253,7 +253,7 @@ void channel_cache_mock() {
 }
 void dispatch_timing_contract() {
     std::ofstream csv;
-    if (const auto *path = lemo::get_environment("LEMO_DISPATCH_TIMING_OUTPUT")) {
+    if (const auto *path = lemo::get_environment("CSPARK_DISPATCH_TIMING_OUTPUT")) {
         csv.open(path); check(bool(csv), "cannot open dispatch timing evidence");
         csv << "workers,mode,round,task,ready_to_reserve,reserve_to_binding,binding,snapshot,encode,async_reply,reply_to_running,reserve_to_running,running_to_status,status_to_read,read_to_confirm,confirm_to_selected,bytes\n";
     }

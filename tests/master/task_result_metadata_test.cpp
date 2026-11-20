@@ -5,7 +5,7 @@
 #include "lemo/worker/registration.hpp"
 #include "lemo/master/query_service.hpp"
 #include "lemo/client/cluster.hpp"
-#include "lemo/cli/sql_execution.hpp"
+#include "lemo/cli/query_planning.hpp"
 #include "lemo/common/async_log.hpp"
 #include <sstream>
 #include "../native_task_fragment_fixture.hpp"
@@ -126,7 +126,7 @@ void registered_path(const fs::path &root,bool enabled) {
             explicit Capture(std::streambuf *buffer):previous(std::clog.rdbuf(buffer)){}
             ~Capture(){drain_logging();std::clog.rdbuf(previous);}
         } capture(trace.rdbuf());
-        Environment tracing("LEMO_QUERY_TRACE_ENABLED","1");
+        Environment tracing("CSPARK_QUERY_TRACE_ENABLED","1");
         {
             NetworkOptions options;options.task_result_metadata=enabled;
             ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",options,5000,

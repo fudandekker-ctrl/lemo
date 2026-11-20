@@ -94,6 +94,108 @@ ExecutionPlan native_fixture(const std::vector<fs::path> &left, const fs::path &
     require(validate_plan(plan)==std::vector<uint32_t>({0,1,2,3}),"native fixture changed Stage order");
     return plan;
 }
+// Exercise read-group coalescing and snapshot ownership for both computations
+// and both explicit/shared reads; retired serialized plans must be rejected.
+void shuffle_read_contract(const fs::path &root) {
+    for (bool row_local : {false,true}) for (bool shared : {false,true}) {
+        auto plan = native_fixture({root/"read-left.parquet"},root/"read-right.parquet");
+        auto &sink = plan.stages.back();
+        if (row_local) {
+            const Schema schema{{101,"k",{},true},{102,"v",{},true}};
+            const TableDefinition source({root/"read-left.parquet"},schema);
+            auto query = test::scan_query_fixture("read_source",source);
+            query.native_blocks.front().output_schema = schema;
+            sink.native_fragment = test::fixed_task_fragment(query,{{"read_source",source}});
+            for (auto &task : sink.tasks) task.input_ports.front().port = sink.native_fragment->sources.front().port;
+        }
+        if (shared) for (auto &task : sink.tasks) {
+            task.inputs.resize(1);
+            task.inputs.front().shuffle = SharedShuffleRead{0,3,task.id+1};
+            task.input_ports.front().inputs = {0};
+        }
+        sink.shuffle_reads = analyze_physical_shuffle_reads(plan,sink).groups;
+        const std::string query = "read-coalesce";
+        const auto wire = encode_plan(plan,query);
+        require(encode_plan(decode_plan(wire,query),query) == wire,"Shuffle read wire roundtrip changed");
+        const auto materialization = [&](const ExecutionPlan &input) {
+            Materialization source; source.generation = 1;
+            std::vector<ResultManifest> manifests;
+            for (const auto &task : input.stages[2].tasks) {
+                ResultManifest manifest{{query,2,task.id,0},{}};
+                for (uint32_t bucket = 0; bucket < 5; ++bucket)
+                    manifest.outputs.push_back({bucket,"/tmp/read-block-"+std::to_string(task.id)+"-"+std::to_string(bucket),1,10,0});
+                source.blocks.producers.push_back(std::make_shared<const ResultManifest>(manifest));
+                manifests.push_back(std::move(manifest));
+            }
+            source.statistics = summarize_stage(input,query,fingerprint_bytes(encode_plan(input,query)).sha256,2,manifests);
+            return source;
+        };
+        const auto source = materialization(plan);
+        AdaptivePlanState state(plan,query);
+        const auto proof = state.validated_plan();
+        const auto candidate = coalesce_shuffle_reads(plan,3,source,nullptr,64ULL*1024*1024,nullptr,&proof);
+        require(candidate && candidate->snapshot && candidate->task_groups == std::vector<std::vector<uint32_t>>{{0,1,2,3,4}},
+            "Shuffle read did not coalesce with original snapshot proof");
+        auto revised = candidate->snapshot->plan();
+        const auto &read = revised.stages.back().shuffle_reads.front();
+        require(read.revision == 1 && read.boundaries == std::vector<uint32_t>({0,5}),
+            "read-group revision did not preserve immutable bucket boundaries");
+        require(encode_plan(plan,query) == wire,"candidate mutated its input plan");
+        require(encode_plan(decode_plan(encode_plan(revised,query),query),query) == encode_plan(revised,query),
+            "revised read-group wire roundtrip changed");
+        const auto standalone = coalesce_shuffle_reads(plan,3,source);
+        require(standalone && standalone->task_groups == candidate->task_groups &&
+            same_adaptive_plan(standalone->plan,revised),"standalone and snapshot candidate task bindings differ");
+        require(wire.rfind("CSPARK_EXECUTION_PLAN 25\n",0) == 0 && wire.find("physical_read") == std::string::npos,
+            "retired read descriptor or plan version emitted");
+        for (uint32_t version = 18; version <= 24; ++version) {
+            auto retired = wire;
+            retired.replace(0,std::string("CSPARK_EXECUTION_PLAN 25").size(),
+                "CSPARK_EXECUTION_PLAN " + std::to_string(version));
+            bool rejected = false;
+            try { (void)decode_plan(retired,query); }
+            catch (const std::exception &error) {
+                rejected = std::string(error.what()).find("recompile saved plan") != std::string::npos;
+            }
+            require(rejected,"obsolete saved plan did not require recompilation");
+        }
+        auto retired_field = wire;
+        const auto stage_header = retired_field.find("stage 3\n");
+        require(stage_header != std::string::npos,"missing read fixture Stage");
+        retired_field.insert(stage_header+std::string("stage 3\n").size(),"physical_read 1 1 1 0 5 6 0 1 2 3 4 5\n");
+        bool refused = false;
+        try { (void)decode_plan(retired_field,query); } catch (const std::exception &) { refused = true; }
+        require(refused,"current wire accepted a retired read descriptor");
+        AdaptiveOptimizationOptions options; options.coalesce = false;
+        require(!select_adaptive_plan(plan,3,source,nullptr,options),"disabled coalesce selected candidate");
+        const auto revised_source = materialization(candidate->snapshot->plan());
+        require(!coalesce_shuffle_reads(candidate->snapshot->plan(),3,revised_source),"Shuffle read revised twice");
+        auto stale = source; stale.generation = 0;
+        bool rejected = false;
+        try { (void)coalesce_shuffle_reads(plan,3,stale); } catch (const std::exception &) { rejected = true; }
+        require(rejected,"Shuffle read accepted unversioned materialization");
+        auto incomplete = source;
+        auto partial = std::make_shared<ResultManifest>(*incomplete.blocks.producers.back());
+        partial->outputs.pop_back(); incomplete.blocks.producers.back() = std::move(partial);
+        rejected = false;
+        try { (void)coalesce_shuffle_reads(plan,3,incomplete); } catch (const std::exception &) { rejected = true; }
+        require(rejected,"Shuffle read accepted incomplete selected materialization");
+        if (shared) {
+            auto partial_maps = plan;
+            for (auto &task : partial_maps.stages.back().tasks) {
+                task.inputs.front().shuffle->map_end = 1;
+                auto remainder = task.inputs.front(); remainder.producer->task_id = 1;
+                remainder.shuffle->map_begin = 1; remainder.shuffle->map_end = 3;
+                task.inputs.push_back(remainder); task.input_ports.front().inputs.push_back(1);
+            }
+            validate_plan(partial_maps);
+            const auto partial_candidate = coalesce_shuffle_reads(partial_maps,3,materialization(partial_maps));
+            require(partial_candidate && partial_candidate->task_groups == candidate->task_groups,
+                "complete shared map spans lost read-group coalescing");
+        }
+    }
+}
+
 void equivalent(DuckDBExecutor &db,const fs::path &result,const fs::path &a,const fs::path &b,const fs::path &right,bool duplicate_right=false) {
     const auto right_input=duplicate_right?"["+sql_string(right.string())+","+sql_string(right.string())+"]":sql_string(right.string());
     const auto reference="SELECT l.k, SUM(l.v)::DECIMAL(38,0) total FROM read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+"]) l JOIN read_parquet("+right_input+") r ON l.k=r.k GROUP BY l.k";
@@ -204,6 +306,7 @@ int main() {
     const auto root=fs::temp_directory_path()/("lemo-typed-execution-"+std::to_string(getpid()));
     try {
         fs::create_directories(root);
+        shuffle_read_contract(root);
         // A 1536-map / 256-reducer boundary has 393216 dependency references.
         // Its legal Shuffle coverage must survive snapshot and wire admission.
         {
@@ -258,12 +361,12 @@ int main() {
                 require(rejected, "unsupported Stage fragment did not reach the expected validation boundary");
             }
             const auto encoded = encode_plan(plan,"retired-read");
-            require(encoded.rfind("CSPARK_EXECUTION_PLAN 18\n",0)==0 &&
+            require(encoded.rfind("CSPARK_EXECUTION_PLAN 25\n",0)==0 &&
                 encoded.find("local_plan")==std::string::npos && encoded.find("task_plan")==std::string::npos &&
                 encoded.find("SELECT * FROM input")==std::string::npos &&
                 encoded.find("explicit_read_sets")==std::string::npos,"retired plan placeholders emitted");
-            for(unsigned version=13;version<=17;++version) {
-                auto old=encoded;old.replace(0,std::string("CSPARK_EXECUTION_PLAN 18").size(),
+            for(unsigned version=13;version<=24;++version) {
+                auto old=encoded;old.replace(0,std::string("CSPARK_EXECUTION_PLAN 25").size(),
                     "CSPARK_EXECUTION_PLAN "+std::to_string(version));
                 bool rejected=false;
                 try {(void)decode_plan(old,"retired-read");}catch(const std::exception &){rejected=true;}
@@ -318,8 +421,8 @@ int main() {
             test::RegisteredCoordinator coordinator(job,{isolated.endpoint()});
             fs::create_directories(job/"execution.plan");
             fs::create_directories(job/"plan.txt");
-            const auto definition=make_plan_snapshot(native_plan,coordinator.query_id());
-            equivalent(db,coordinator.execute_result(definition,{},QueryResultDelivery::LocalFile).artifact,a,b,r);
+            auto definition = CompiledQuery(native_plan).bind_execution(coordinator.query_id());
+            equivalent(db,coordinator.execute_result(std::move(definition),QueryResultDelivery::LocalFile).artifact,a,b,r);
             require(fs::is_directory(job/"execution.plan") && fs::is_directory(job/"plan.txt"),
                 "execution depended on local diagnostic plan paths");
         }
@@ -327,7 +430,9 @@ int main() {
             std::shared_ptr<const ExecutionPlanValidation> compiler_proof;
             PlanValidationReuse compiler_reuse;
             (void)validate_plan_reusing(native_plan,nullptr,compiler_proof,compiler_reuse);
-            const auto adopted=make_plan_snapshot_from_validation(native_plan,"compiled-proof",compiler_proof);
+            CompiledQuery compiled(native_plan);
+            compiled.validation = compiler_proof;
+            const auto adopted = std::move(compiled).bind_execution("compiled-proof").plan;
             require(adopted->validation_reuse().checked_stages==0,
                 "first snapshot repeated compiler validation");
             const auto adopted_again=make_plan_snapshot_from_validation(native_plan,"compiled-proof",compiler_proof);
@@ -404,7 +509,8 @@ int main() {
         {
             test::RegisteredCoordinator coordinator(root/"wrong-definition",{server.endpoint()});
             bool refused=false;
-            try { (void)coordinator.execute_result(make_plan_snapshot(native_plan,"foreign-query"),{},QueryResultDelivery::LocalFile); }
+            try { (void)coordinator.execute_result(CompiledQuery(native_plan).bind_execution("foreign-query"),
+                QueryResultDelivery::LocalFile); }
             catch (const std::exception &) { refused=true; }
             require(refused && coordinator.attempts().empty(),"foreign immutable definition reached dispatch");
         }

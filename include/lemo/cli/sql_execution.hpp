@@ -1,7 +1,6 @@
 #pragma once
-#include "lemo/master/planning.hpp"
-#include "lemo/master/compiled_query.hpp"
 #include "lemo/native_planning/query.hpp"
+#include "lemo/master/compiled_query.hpp"
 
 namespace lemo {
 // Per-request fixed source acquisition; reuse only matching name/schema/snapshot.
@@ -9,9 +8,6 @@ namespace lemo {
 TableCatalog resolve_native_sources(const NativeQuery &,
     const std::function<TableDefinition(const std::string &, const std::optional<SourceSnapshot> &)> &,
     const PlanningCheck & = {});
-// Entry-owned injection of master policy; no role state or runtime authority.
-CompiledQuery compile_native_query(const NativeQuery &, const TableCatalog &, uint32_t buckets,
-    const NativePlanningOptions & = {});
 NativePlanningOptions native_entry_options(JoinStrategy strategy = JoinStrategy::Auto,
                                           NativeOptimizerOptions optimizer = {});
 } // namespace lemo

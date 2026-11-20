@@ -38,7 +38,7 @@ static std::shared_ptr<ExecutionPlanValidation> build_validation_evidence(
             for(const auto &base:proof->task_bases)node.computations.push_back(base.second->computation());
             proof->nodes.push_back(std::move(node));
         } else {
-            require(stage.native_variants.size()<=128 && !stage.physical_read,"invalid region variants/read revision");
+            require(stage.native_variants.size()<=128,"invalid region variants");
             for(const auto &variant:stage.native_variants)require(is_native_region(variant) && variant.output_schema==stage.native_fragment->output_schema,"region variant changes output or computation format");
             std::map<uint32_t,NodeDefinition> nodes;
             for(size_t task_index=0;task_index<stage.tasks.size();++task_index) {
@@ -110,12 +110,11 @@ static void populate_validation_view(validation_detail::GraphView &graph,
 static bool same_validation_node(const validation_detail::NodeView &a,const validation_detail::NodeView &b) {
     using plan_comparison_detail::Comparison;
     if(a.id!=b.id || bool(a.native_fragment)!=bool(b.native_fragment) ||
-        bool(a.table_output)!=bool(b.table_output) || bool(a.physical_read)!=bool(b.physical_read) ||
+        bool(a.table_output)!=bool(b.table_output) ||
         a.tasks.size()!=b.tasks.size() || a.exchanges.size()!=b.exchanges.size() ||
         a.native_variants.size()!=b.native_variants.size() || a.shuffle_reads!=b.shuffle_reads)return false;
     if(a.native_fragment && !same_native_task_fragment(*a.native_fragment,*b.native_fragment))return false;
     if(a.table_output && !Comparison::same(*a.table_output,*b.table_output))return false;
-    if(a.physical_read && !(*a.physical_read==*b.physical_read))return false;
     for(size_t i=0;i<a.native_variants.size();++i)if(!same_native_task_fragment(a.native_variants[i],b.native_variants[i]))return false;
     for(size_t i=0;i<a.exchanges.size();++i) {const auto x=a.exchanges[i],y=b.exchanges[i];
         if(x.id!=y.id || x.port!=y.port || x.kind!=y.kind || x.buckets!=y.buckets || x.key_fields!=y.key_fields)return false;

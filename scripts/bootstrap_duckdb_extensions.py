@@ -7,6 +7,7 @@ import pathlib
 import platform
 import subprocess
 import tempfile
+from repository_downloads import copy_archive
 
 ROOT = pathlib.Path(__file__).resolve().parents[1] / '.deps' / 'duckdb_extensions'
 PLATFORM_PINS = {'osx_arm64': {'avro': '680ddca413fb5d17169907581a3ca47920fc67d413e9ee54ab3eb6380d3bd1b6',
@@ -46,6 +47,8 @@ def main():
     root.mkdir(parents=True, exist_ok=True)
     for name, digest in PLATFORM_PINS[target].items():
         archive = root / (name + '.gz')
+        if not archive.exists() or hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
+            copy_archive(pathlib.Path(__file__).resolve().parents[1], 'extensions/'+target+'/'+name+'.gz', digest, archive)
         if not archive.exists() or hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
             with tempfile.TemporaryDirectory(dir=root) as temp:
                 downloaded = pathlib.Path(temp) / 'extension.gz'

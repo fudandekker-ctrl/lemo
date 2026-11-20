@@ -134,7 +134,10 @@ struct WorkerRegistration::Impl {
                     if (!updates.empty()) {
                         if (std::chrono::steady_clock::now()>=retry_status) {
                             status_registration=registration;status_batch=std::move(updates);
-                            RpcTraceContext trace_context(status_batch.front().trace_parent);
+                            const auto traced = std::find_if(status_batch.begin(),status_batch.end(),[](const auto &update) {
+                                return valid_rpc_trace_parent(update.trace_parent);
+                            });
+                            RpcTraceContext trace_context(traced==status_batch.end() ? std::string{} : traced->trace_parent);
                             std::vector<RpcTaskTraceLink> links;
                             if (lemo_query_trace_enabled()) for (const auto &update:status_batch)
                                 links.push_back({update.trace_parent,update.identity.query_id,update.identity.stage_id,update.identity.task_id,update.identity.attempt_id,update.state});

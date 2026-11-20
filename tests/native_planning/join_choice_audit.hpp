@@ -58,7 +58,10 @@ void audit_join_choices(DuckDBExecutor &db, const fs::path &root,
     options.optimizer.rules[NativeOptimizerRule::JoinOrder] = false;
     options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide] = false;
     const auto build_options = [&](JoinStrategy strategy) {
-        PhysicalBuildOptions result; result.buckets = 3; result.join_strategy = strategy;
+        p::PhysicalOptimizerOptions policy;
+        if (strategy == JoinStrategy::Shuffle) policy.join_policy = p::JoinSelectionPolicy::Shuffle;
+        auto result = join_selection_options(policy);
+        result.buckets = 3; result.join_strategy = strategy;
         result.optimizer = options.optimizer; return result;
     };
     std::ofstream estimates(evidence / "estimates.tsv");
@@ -81,9 +84,7 @@ void audit_join_choices(DuckDBExecutor &db, const fs::path &root,
                 << optional(v.rows) << '\t' << optional(v.row_upper) << '\t' << optional(v.bytes)
                 << '\t' << optional(v.stored_bytes) << '\t' << (v.origin.empty() ? "missing-output-estimate" : v.origin) << '\n';
         }
-        p::PhysicalOptimizerOptions policy;
-        if (strategy == JoinStrategy::Shuffle) policy.join_policy = p::JoinSelectionPolicy::Shuffle;
-        auto selected = p::optimize_physical_plan(std::move(built.plan),policy);
+        auto selected = std::move(built.plan);
         Inspection result;
         for (const auto &entry : selected.plan().broadcast_candidates()) {
             result.broadcasts += entry.second.build_port.has_value();

@@ -14,7 +14,6 @@
 #include "lemo/transport/client.hpp"
 #include "lemo/master/adaptive_plan_state.hpp"
 #include "lemo/native_planning/query.hpp"
-#include "lemo/cli/sql_execution.hpp"
 #include "../native_query_fixture.hpp"
 #include "../native_task_fragment_fixture.hpp"
 #include "lemo/storage/immutable_file.hpp"

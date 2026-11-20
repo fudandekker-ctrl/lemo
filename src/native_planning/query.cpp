@@ -1,4 +1,8 @@
 #include "lemo/native_planning/query.hpp"
+#include "lemo/native_planning/runtime.hpp"
+#include "lemo/plan/statement.hpp"
+#include "lemo/common/floating_point.hpp"
+#include <duckdb/common/types/uuid.hpp>
 #include "query_internal.hpp"
 #include "lemo/plan/native_scalar.hpp"
 #include "lemo/plan/native_aggregate.hpp"
@@ -870,6 +874,90 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
     }
     return root;
 }
+}
+std::vector<std::optional<std::string>> bind_identity_partition_values(
+    const NativeQuery &scope, const DataType &type, NativePlanningRuntime &runtime) {
+    const auto literals = overwrite_scope_literals(scope);
+    const auto target = decode_duckdb_type(type);
+    d::Connection connection(runtime.database());
+    std::vector<std::optional<std::string>> result;
+    connection.context->RunFunctionInTransaction([&] {
+        auto node = d::make_uniq<d::SelectNode>();
+        node->from_table = d::make_uniq<d::EmptyTableRef>();
+        for (const auto &literal : literals)
+            node->select_list.push_back(expression(literal, false, nullptr, nullptr, true));
+        auto statement = d::make_uniq<d::SelectStatement>();
+        statement->node = std::move(node);
+        d::Planner planner(*connection.context);
+        planner.CreatePlan(std::move(statement));
+        require(planner.plan && planner.plan->type == d::LogicalOperatorType::LOGICAL_PROJECTION &&
+            planner.plan->expressions.size() == literals.size(), "partition literal binding");
+        for (const auto &bound : planner.plan->expressions) {
+            auto original = d::ExpressionExecutor::EvaluateScalar(*connection.context, *bound);
+            if (original.IsNull()) { result.push_back(std::nullopt); continue; }
+            require(original.type() == target || (original.type().IsNumeric() && target.IsNumeric()),
+                "partition literal type differs from the identity column; use an explicit cast");
+            const auto value = original.DefaultCastAs(target);
+            require(d::Value::NotDistinctFrom(value.DefaultCastAs(original.type()), original),
+                "partition literal cannot be converted exactly to the identity column");
+            std::string bytes;
+            const auto little = [&](uint64_t bits, size_t width) {
+                for (size_t i = 0; i < width; ++i) bytes += static_cast<char>(bits >> (8 * i));
+            };
+            switch (type.kind) {
+            case TypeKind::Boolean: little(value.GetValue<bool>(), 1); break;
+            case TypeKind::Integer: little(static_cast<uint32_t>(value.GetValue<int32_t>()), 4); break;
+            case TypeKind::BigInt: little(static_cast<uint64_t>(value.GetValue<int64_t>()), 8); break;
+            case TypeKind::Date: {
+                const auto date = value.GetValue<d::date_t>();
+                require(date.IsFinite(), "infinite partition DATE");
+                little(static_cast<uint32_t>(date.days), 4); break;
+            }
+            case TypeKind::Time: {
+                const auto micros = value.GetValue<d::dtime_t>().value;
+                require(micros >= 0 && micros < 86400000000LL, "partition TIME outside a day");
+                little(static_cast<uint64_t>(micros), 8); break;
+            }
+            case TypeKind::Timestamp:
+            case TypeKind::TimestampTz: {
+                const auto timestamp = value.GetValue<d::timestamp_t>();
+                require(timestamp.IsFinite(), "infinite partition TIMESTAMP");
+                little(static_cast<uint64_t>(timestamp.value), 8); break;
+            }
+            case TypeKind::Float: little(iceberg_float_bits(value.GetValue<float>()), 4); break;
+            case TypeKind::Double: little(iceberg_float_bits(value.GetValue<double>()), 8); break;
+            case TypeKind::Varchar:
+            case TypeKind::Blob: bytes = d::StringValue::Get(value); break;
+            case TypeKind::Uuid: {
+                bytes.resize(16);
+                d::UUID::ToBlob(value.GetValueUnsafe<d::hugeint_t>(), reinterpret_cast<d::data_ptr_t>(bytes.data()));
+                break;
+            }
+            case TypeKind::Decimal: {
+                __int128 unscaled;
+                switch (value.type().InternalType()) {
+                case d::PhysicalType::INT16: unscaled = value.GetValueUnsafe<int16_t>(); break;
+                case d::PhysicalType::INT32: unscaled = value.GetValueUnsafe<int32_t>(); break;
+                case d::PhysicalType::INT64: unscaled = value.GetValueUnsafe<int64_t>(); break;
+                default: {
+                    const auto wide = value.GetValueUnsafe<d::hugeint_t>();
+                    unscaled = static_cast<__int128>(wide.upper) * (__int128{1} << 64) + wide.lower;
+                }
+                }
+                const auto bits = static_cast<unsigned __int128>(unscaled);
+                for (size_t i = 16; i > 0; --i) bytes += static_cast<char>(bits >> (8 * (i - 1)));
+                while (bytes.size() > 1 &&
+                    ((static_cast<unsigned char>(bytes[0]) == 0 && !(static_cast<unsigned char>(bytes[1]) & 128)) ||
+                     (static_cast<unsigned char>(bytes[0]) == 255 && (static_cast<unsigned char>(bytes[1]) & 128))))
+                    bytes.erase(bytes.begin());
+                break;
+            }
+            default: throw std::invalid_argument("unsupported identity partition literal type");
+            }
+            result.emplace_back(std::move(bytes));
+        }
+    });
+    return result;
 }
 namespace native_query_detail {
 namespace {

@@ -45,7 +45,6 @@ bool state_aggregate_eligible(const d::LogicalAggregate &aggregate) {
     }
     return true;
 }
-namespace {
 bool local_groups_eligible(const d::LogicalAggregate &aggregate) {
     if (!aggregate.expressions.empty() || aggregate.groups.empty() || !aggregate.grouping_functions.empty() ||
         aggregate.grouping_sets.size() > 1) return false;
@@ -59,7 +58,6 @@ bool local_groups_eligible(const d::LogicalAggregate &aggregate) {
         if (!native_join_hash_type(group->GetReturnType(), true)) return false;
     return true;
 }
-} // namespace
 
 // A closure family can contain both aggregate state and key-only deduplication
 // phases. Use the distributed path when each aggregate has a supported phase.
@@ -162,9 +160,8 @@ public:
         });
         return result;
     }
-std::optional<p::OutputRef> build_local_groups(d::LogicalAggregate &aggregate, p::DraftPhysicalPlan &draft,
+p::OutputRef build_local_groups(d::LogicalAggregate &aggregate, p::DraftPhysicalPlan &draft,
         const std::vector<uint32_t> &path, std::optional<p::OutputRef> existing_data = {}, bool partial_only = false) {
-    if (!local_groups_eligible(aggregate)) return {};
     // The final node compares the original full key tuple. The map node
     // merely removes duplicates within each original input partition.
     auto child_path=path;child_path.push_back(0);
@@ -213,21 +210,17 @@ std::optional<p::OutputRef> build_local_groups(d::LogicalAggregate &aggregate, p
     final->ResolveOperatorTypes();
     return ctx_.services.relational(*final,{partial_ref},draft,path);
 }
-    std::optional<p::OutputRef> run(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
-                                                   const std::vector<uint32_t> &path, std::optional<p::OutputRef> existing_data, bool preserve_state) {
-        if (op.type != d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) return {};
-        auto &aggregate = op.Cast<d::LogicalAggregate>();
-        if (aggregate.expressions.empty()) return build_local_groups(aggregate,draft,path,existing_data);
-        if (!state_aggregate_eligible(aggregate)) return {};
+    p::OutputRef build_state_phases(d::LogicalAggregate &aggregate, p::DraftPhysicalPlan &draft,
+        const std::vector<uint32_t> &path, std::optional<p::OutputRef> existing_data, bool preserve_state) {
         const bool exported_input = std::any_of(aggregate.expressions.begin(), aggregate.expressions.end(), [](const auto &expression) {
             return expression->GetReturnType().IsAggregateState();
         });
         StartupTrace timing("master", exported_input ? "native.aggregate_split_exported_state" : "native.aggregate_split");
-        require(op.children.size() == 1, "state aggregate input arity");
-        const auto final_types = op.types; // No implicit HUGEINT-to-DECIMAL narrowing.
+        require(aggregate.children.size() == 1, "state aggregate input arity");
+        const auto final_types = aggregate.types; // No implicit HUGEINT-to-DECIMAL narrowing.
         const size_t groups = aggregate.groups.size();
         auto child_path = path; child_path.push_back(0);
-        const auto parent = existing_data ? *existing_data : ctx_.services.build(*op.children.front(), draft, std::move(child_path));
+        const auto parent = existing_data ? *existing_data : ctx_.services.build(*aggregate.children.front(), draft, std::move(child_path));
 
         auto partial_input = ctx_.input(parent, draft);
         auto proxy_query = ctx_.connection.TableFunction(native_source_function(partial_input.proxy.port))->GetQueryNode();
@@ -235,7 +228,7 @@ std::optional<p::OutputRef> build_local_groups(d::LogicalAggregate &aggregate, p
         d::vector<d::LogicalType> state_types;
         ctx_.connection.context->RunFunctionInTransaction([&] {
             auto binder = d::Binder::CreateBinder(*ctx_.connection.context);
-            d::LogicalPlanStatement statement(op.Copy(*ctx_.connection.context));
+            d::LogicalPlanStatement statement(aggregate.Copy(*ctx_.connection.context));
             auto bound = binder->Bind(static_cast<d::SQLStatement &>(statement));
             auto local = std::move(bound.plan); local->ResolveOperatorTypes();
             const auto before = local->children.front()->GetColumnBindings();
@@ -269,7 +262,7 @@ std::optional<p::OutputRef> build_local_groups(d::LogicalAggregate &aggregate, p
         p::Columns state_columns;
         p::AggregateSpec partial_spec; partial_spec.buckets = ctx_.buckets;
         for (size_t i = 0; i < groups; ++i) {
-            auto key = ctx_.services.value_ref(*aggregate.groups[i], *op.children.front(), parent, draft);
+            auto key = ctx_.services.value_ref(*aggregate.groups[i], *aggregate.children.front(), parent, draft);
             partial_spec.groups.push_back(key);
             state_columns.push_back(draft.plan().output(parent).columns[key.ordinal]);
         }
@@ -295,7 +288,7 @@ std::optional<p::OutputRef> build_local_groups(d::LogicalAggregate &aggregate, p
         // native MergeAggregate state for a subsequent associative scan.
         auto final_input = ctx_.input(partial_ref,draft);
         std::vector<bool> retain_state;
-        auto expected_types = op.types;
+        auto expected_types = aggregate.types;
         for (size_t i = 0; i < state_types.size(); ++i) {
             retain_state.push_back(preserve_state || final_types[groups + i].IsAggregateState());
             if (preserve_state) expected_types[groups + i] = state_types[i];
@@ -314,7 +307,7 @@ std::optional<p::OutputRef> build_local_groups(d::LogicalAggregate &aggregate, p
                 .Function().GetName().GetIdentifierName();
             final_columns.push_back({ctx_.services.value_id(),"__aggregate_" + std::to_string(i-groups),
                 native_boundary_storage_type(final_types[i]),
-                name != "count" && name != "count_star", boundary_role(final_types[i]), comparison(op.types[i])});
+                name != "count" && name != "count_star", boundary_role(final_types[i]), comparison(aggregate.types[i])});
         }
         auto final_description = state_description(partial_ref,std::move(final_columns),
             groups ? p::ConsumptionDomain::CoPartitioned : p::ConsumptionDomain::Complete,draft);
@@ -329,7 +322,7 @@ std::optional<p::OutputRef> build_local_groups(d::LogicalAggregate &aggregate, p
             }
             final_spec.hash = std::move(contract);
         }
-        const auto result_bindings=preserve_state?final.root->GetColumnBindings():op.GetColumnBindings();
+        const auto result_bindings=preserve_state?final.root->GetColumnBindings():aggregate.GetColumnBindings();
         if (merges_state) {
             final_spec.states.clear();
             for (size_t i = 0; i < retain_state.size(); ++i) {
@@ -352,13 +345,29 @@ std::optional<p::OutputRef> build_local_groups(d::LogicalAggregate &aggregate, p
     }
 };
 }
-std::optional<p::OutputRef> build_local_group_candidates(AggregateBuildContext &ctx,
+p::OutputRef build_local_group_candidates(AggregateBuildContext &ctx,
         d::LogicalAggregate &aggregate, p::OutputRef parent, p::DraftPhysicalPlan &draft,
         const std::vector<uint32_t> &path) {
     return AggregateBuilder(ctx).build_local_groups(aggregate, draft, path, parent, true);
 }
+p::OutputRef build_local_group_phases(AggregateBuildContext &ctx, d::LogicalAggregate &aggregate,
+        p::DraftPhysicalPlan &draft, const std::vector<uint32_t> &path) {
+    return AggregateBuilder(ctx).build_local_groups(aggregate, draft, path);
+}
 std::optional<p::OutputRef> build_state_aggregate(AggregateBuildContext &ctx, d::LogicalOperator &op,
         p::DraftPhysicalPlan &draft, const std::vector<uint32_t> &path, std::optional<p::OutputRef> existing_data, bool preserve_state) {
-    return AggregateBuilder(ctx).run(op, draft, path, existing_data, preserve_state);
+    if (op.type != d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) return {};
+    auto &aggregate = op.Cast<d::LogicalAggregate>();
+    AggregateBuilder builder(ctx);
+    if (aggregate.expressions.empty()) {
+        if (!local_groups_eligible(aggregate)) return {};
+        return builder.build_local_groups(aggregate, draft, path, existing_data);
+    }
+    if (!state_aggregate_eligible(aggregate)) return {};
+    return builder.build_state_phases(aggregate, draft, path, existing_data, preserve_state);
+}
+p::OutputRef build_aggregate_state_phases(AggregateBuildContext &ctx, d::LogicalAggregate &aggregate,
+        p::DraftPhysicalPlan &draft, const std::vector<uint32_t> &path, std::optional<p::OutputRef> existing_data) {
+    return AggregateBuilder(ctx).build_state_phases(aggregate, draft, path, existing_data, false);
 }
 }

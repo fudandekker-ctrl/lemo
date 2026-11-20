@@ -52,6 +52,10 @@ AUXILIARY = {
     'deployment': ('tooling', 'test_deploy_cluster.py'),
     'runner': ('tooling', 'test_test_runner.py'),
     'build_cache': ('tooling', 'test_build_cache.py'),
+    'trace_context': ('tooling', 'test_trace_context.py'),
+    'repository_downloads': ('tooling', 'test_repository_downloads.py'),
+    'repository_downloads_python': ('tooling', 'test_repository_downloads_python.py'),
+    'compiler_cache_remote': ('tooling', 'test_compiler_cache_remote.py'),
     'nightly_report': ('tooling', 'test_nightly_report.py'),
     'fixture_cleanup': ('tooling', 'test_fixture_cleanup_contracts.py'),
     'documentation': ('tooling', 'test_documentation.py'),
@@ -100,10 +104,10 @@ def select_tests(commands, tiers, suite, names, metadata_names=None):
         if optional not in names:
             main.discard(optional)
     auxiliary = {name for name, (tier, _) in AUXILIARY.items() if suite == 'all' or suite == tier}
-    for optional in ('hdfs_native', 'hdfs_result_contract', 'iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_partition_overwrite_real', 'pg_hdfs_iceberg_rewrite_files_real', 'pg_hdfs_iceberg_rewrite_partition_files_real', 'pg_hdfs_iceberg_auto_rewrite_real', 'pg_hdfs_iceberg_auto_rewrite_unsealed_real', 'pg_hdfs_iceberg_auto_rewrite_before_handoff_real', 'pg_hdfs_iceberg_auto_rewrite_before_begin_real', 'pg_hdfs_iceberg_auto_rewrite_worker_proof_real', 'pg_hdfs_iceberg_native_crash_real', 'pg_hdfs_iceberg_native_unpartitioned_crash_real', 'pg_hdfs_iceberg_sql_ddl_real'):
+    for optional in ('hdfs_native', 'hdfs_result_contract', 'iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_partition_overwrite_real', 'pg_hdfs_iceberg_partition_overwrite_types_real', 'pg_iceberg_partition_overwrite_types', 'pg_iceberg_rewrite_partition_types', 'pg_hdfs_iceberg_rewrite_files_real', 'pg_hdfs_iceberg_rewrite_partition_files_real', 'pg_hdfs_iceberg_auto_rewrite_real', 'pg_hdfs_iceberg_auto_rewrite_unsealed_real', 'pg_hdfs_iceberg_auto_rewrite_before_handoff_real', 'pg_hdfs_iceberg_auto_rewrite_before_begin_real', 'pg_hdfs_iceberg_auto_rewrite_worker_proof_real', 'pg_hdfs_iceberg_native_crash_real', 'pg_hdfs_iceberg_native_unpartitioned_crash_real', 'pg_hdfs_iceberg_sql_ddl_real'):
         if not names or optional not in names:
             main.discard(optional)
-    for remote in ('membership_remote', 'membership_process_remote', 'scheduler_process_remote', 'scheduler_remote', 'tpcds_remote', 'duckdb_initialization', 's3_cancel_remote', 'hdfs_results_remote', 'hdfs_results_performance', 'hdfspp_contract', 'hdfs_writer_contract'):
+    for remote in ('compiler_cache_remote', 'membership_remote', 'membership_process_remote', 'scheduler_process_remote', 'scheduler_remote', 'tpcds_remote', 'duckdb_initialization', 's3_cancel_remote', 'hdfs_results_remote', 'hdfs_results_performance', 'hdfspp_contract', 'hdfs_writer_contract'):
         if remote not in names:
             auxiliary.discard(remote)
     metadata = {name for name in metadata_names if suite == 'all' or TIERS.get(suite) == tiers.get(name)}
@@ -145,7 +149,7 @@ def features_for(selection, commands, prepare_targets=()):
         features.update({'native', 'hdfspp'})
     if selection['metadata']:
         features.add('metadata')
-    if {'resident_binding', 'membership_remote', 'scheduler_remote'} & set(selection['auxiliary']):
+    if {'resident_binding', 'membership_remote', 'scheduler_remote', 'repository_downloads_python'} & set(selection['auxiliary']):
         features.add('python')
     if features & {'extensions', 'fixture'}:
         features.add('python')
@@ -269,6 +273,7 @@ def parser():
     result.add_argument('--render-lemo-once', '--render-cspark-once', dest='render_cspark_once', type=Path, help='Render existing lemo single-round evidence with the nightly template; no SQL')
     result.add_argument('--spark-baseline', type=Path, help='Existing complete nightly evidence directory supplying reused Spark samples')
     result.add_argument('--tpcds-trace', type=int, nargs='+', metavar='Q', help='Trace selected SF10 queries once on lemo with oracle; no Spark or archive')
+    result.add_argument('--trace-skip-oracle', action='store_true', help='Collect selected SQL execution and trace without running the DuckDB oracle')
     result.add_argument('--trace-runtime-filter', choices=['on','off'], help='Trace-only runtime filter comparison; fixes AQE off in both groups')
     result.add_argument('--trace-shuffle-parquet', choices=['baseline','no-bloom','no-dictionary','no-statistics'], help='Trace-only partitioned Shuffle Parquet experiment; defaults remain unchanged')
     result.add_argument('--trace-shuffle-memory-bytes', type=int, help='Trace-only output block memory budget; 0 keeps the file baseline')
@@ -277,6 +282,7 @@ def parser():
     result.add_argument('--nightly', action='store_true', help='Fixed SF10 Q01-Q99 preview via tpcds_remote; never archives')
     result.add_argument('--nightly-exclusive', action='store_true', help='Request exclusive remote resources for performance measurement; default shared')
     result.add_argument('--nightly-prepared', type=Path, help='Use an explicitly prepared nightly directory without compilation')
+    result.add_argument('--nightly-check-tests', nargs='+', metavar='TEST', help='Explicit registered native checks in the owned nightly preparation workspace')
     result.add_argument('--duckdb-parquet-diagnostics', action='store_true', help='Prepare/use isolated timing-only DuckDB source build')
     result.add_argument('--retain-nightly', type=Path, help='Explicitly archive a reviewed nightly preview directory; does not execute tests')
     result.add_argument('--suite', choices=['ut', 'it', 'e2e', 'tooling', 'all'], default='all')
@@ -296,9 +302,11 @@ def parser():
                         help='Additional runtime artifact for prepare-only (no extra test dependencies)')
     result.add_argument('--build-dir', type=Path, default=Path('build/test-runner'))
     result.add_argument('--debug-link-mode', choices=['standard', 'fast'], default='fast', help='Apple Debug identical-function folding policy; full debug info is retained')
+    result.add_argument('--downloads-dir', type=Path, help='Fixed materials directory; nightly uses a remote host path')
     result.add_argument('--compiler-cache', choices=['auto', 'off', 'ccache'], default='auto', help='Use installed ccache without unsafe cache options')
     result.add_argument('--grpc-build', choices=['cached', 'embedded'], default='cached', help='Reuse verified checkout-owned dependency install across build directories')
     result.add_argument('--dependency-reuse', choices=['auto', 'off'], default='auto', help='Use independent native package cache; off keeps checkout-local preparation')
+    result.add_argument('--duckdb-dependency-cache', type=Path, help='Shared immutable DuckDB install cache')
     result.add_argument('--dependency-cache', type=Path, help='Independent native package cache (default ~/.cache/cspark/native-v1)')
     result.add_argument('--dependency-archive', type=Path, help='Import a matching relocatable dependency archive on a cache miss')
     result.add_argument('--metadata-dependency-cache', type=Path, help='Independent C++23 dependency cache')
@@ -352,6 +360,9 @@ class Runner:
         self.report = {'version': 1, 'root': str(self.root), 'suite': args.suite,
                        'jobs': args.jobs, 'build_jobs': args.build_jobs,
                        'status': 'preparing', 'commands': [], 'results': []}
+        if not (args.nightly or args.tpcds_cspark_once or args.tpcds_trace):
+            from repository_downloads import directory
+            self.report['downloads_dir'] = str(directory(self.root))
 
     def save_report(self):
         if self.output:
@@ -633,7 +644,7 @@ class Runner:
         if 'hdfspp_contract' in selection['auxiliary']:
             env['LEMO_HDFSPP_ROOT'] = str(environment.hdfspp)
         for name in selection['auxiliary']:
-            python = environment.python if name in ('resident_binding', 'membership_remote', 'scheduler_remote') else sys.executable
+            python = environment.python if name in ('resident_binding', 'membership_remote', 'scheduler_remote', 'repository_downloads_python') else sys.executable
             result = self.command([python, '-m', 'unittest', 'discover', '-s', 'scripts',
                                    '-p', AUXILIARY[name][1]], env=env, allow_failure=True, timeout=auxiliary_timeout(name, env, self.args.prepare_timeout))
             output = Path(self.report['commands'][-1]['log']).read_text()
@@ -667,17 +678,20 @@ class Runner:
         self.report['features'] = sorted(features)
         if self.args.tpcds_trace:
             self.report['trace_queries'] = self.args.tpcds_trace
+            if self.args.trace_skip_oracle:
+                self.report['trace_skip_oracle'] = True
         if self.args.list:
             print(json.dumps(self.report, indent=2))
             return 0
         if self.args.tpcds_trace or self.args.tpcds_cspark_once or (self.args.nightly and not os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
             from nightly_remote import workflow
             # The built-in path owns its isolated remote build and evidence.
-            workflow(self.root, check_only=self.args.check_only, prepare_only=self.args.prepare_only,
+            workflow(self.root, downloads_dir=self.args.downloads_dir, check_only=self.args.check_only, prepare_only=self.args.prepare_only,
                      build_jobs=self.args.build_jobs, prepared=self.args.nightly_prepared,
                      cspark_once=self.args.tpcds_cspark_once, spark_baseline=self.args.spark_baseline, trace_queries=self.args.tpcds_trace,
                      shuffle_memory_bytes=self.args.trace_shuffle_memory_bytes, shuffle_disk_bytes=self.args.trace_shuffle_disk_bytes, runtime_filter=self.args.trace_runtime_filter, exclusive=self.args.nightly_exclusive,
-                     parquet_diagnostics=self.args.duckdb_parquet_diagnostics, parquet_experiment=self.args.trace_shuffle_parquet)
+                     parquet_diagnostics=self.args.duckdb_parquet_diagnostics, parquet_experiment=self.args.trace_shuffle_parquet,
+                     trace_skip_oracle=self.args.trace_skip_oracle, native_checks=self.args.nightly_check_tests)
             return 0
         if 'console_ui' in selection['auxiliary']:
             self.report['console_ui_node']=console_ui_tool()
@@ -733,6 +747,8 @@ class Runner:
                     self.report['dependencies'] = environment.identity(features)
                     if hasattr(environment, 'metadata_package_info'):
                         self.report['metadata_package'] = environment.metadata_package_info
+                    if hasattr(environment, 'duckdb_package_info'):
+                        self.report['duckdb_package'] = environment.duckdb_package_info
                     if hasattr(environment, 'package_info'):
                         self.report['native_package'] = environment.package_info
                 self.report['timings']['environment_seconds'] = round(time.monotonic() - phase_started, 3)
@@ -775,8 +791,7 @@ class Runner:
             lock.close()
 
 
-def main(argv=None):
-    args = parser().parse_args(argv)
+def _main(args):
     if args.render_cspark_once:
         if not args.spark_baseline or args.nightly or args.tpcds_cspark_once or args.tpcds_trace or args.retain_nightly or args.tests or args.list or args.check_only or args.prepare_only or args.environment_only or args.build_only or args.execute_only:
             print('report rendering requires --spark-baseline and cannot execute tests or builds', file=sys.stderr)
@@ -810,6 +825,8 @@ def main(argv=None):
             return 2
     if args.trace_runtime_filter and not args.tpcds_trace:
         print('Runtime filter comparison requires --tpcds-trace', file=sys.stderr); return 2
+    if args.trace_skip_oracle and not args.tpcds_trace:
+        print('--trace-skip-oracle requires --tpcds-trace', file=sys.stderr); return 2
     if args.trace_shuffle_parquet and (not args.tpcds_trace or not args.duckdb_parquet_diagnostics):
         print('Shuffle Parquet experiments require --tpcds-trace and --duckdb-parquet-diagnostics', file=sys.stderr); return 2
     if args.trace_shuffle_memory_bytes is not None or args.trace_shuffle_disk_bytes is not None:
@@ -826,6 +843,9 @@ def main(argv=None):
             return 2
     if args.tpcds_cspark_once and (args.nightly or args.prepare_only or args.environment_only or args.build_only or args.execute_only or os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
         print('lemo single-round mode consumes prepared artifacts and cannot be combined with nightly, build or an external driver', file=sys.stderr)
+        return 2
+    if args.nightly_check_tests and (not args.nightly or not (args.prepare_only or args.list) or args.check_only):
+        print('--nightly-check-tests requires --nightly --prepare-only (or --list)', file=sys.stderr)
         return 2
     if args.nightly or args.tpcds_cspark_once or args.tpcds_trace:
         if args.tests or args.case or args.rerun_failed or args.suite not in ('all', 'e2e'):
@@ -850,6 +870,24 @@ def main(argv=None):
     except KeyboardInterrupt:
         print('Interrupted; only this runner\'s process group was stopped', file=sys.stderr)
         return 130
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    previous = {name: os.environ.get(name) for name in ('LEMO_DOWNLOADS_DIR', 'CSPARK_DOWNLOADS_DIR')}
+    local_override = args.downloads_dir and not (args.nightly or args.tpcds_cspark_once or args.tpcds_trace)
+    if local_override:
+        for name in previous:
+            os.environ[name] = str(args.downloads_dir.expanduser().resolve())
+    try:
+        return _main(args)
+    finally:
+        if local_override:
+            for name, value in previous.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
 
 
 if __name__ == '__main__':

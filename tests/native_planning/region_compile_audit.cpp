@@ -1,3 +1,4 @@
+#include "lemo/cli/query_planning.hpp"
 #include "../native_query_fixture.hpp"
 #include "lemo/native_planning/physical.hpp"
 #include "lemo/master/planning.hpp"

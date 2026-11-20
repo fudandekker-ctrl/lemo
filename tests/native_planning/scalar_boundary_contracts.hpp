@@ -54,6 +54,17 @@ inline void verify_scalar_boundary_contracts() {
     const auto scalar = "(SELECT v FROM " + right + " WHERE k=1)";
     const auto ordinary = "SELECT k,sum(v::DOUBLE) FROM " + left + " WHERE k=" + scalar + " GROUP BY k";
     if (!inspect(ordinary, true)) throw std::runtime_error("native scalar guard lost its positive proof");
+    const auto grouped_scalar = "(SELECT AVG(v) FROM " + right + " WHERE k=1 GROUP BY k)";
+    const auto ranked = "SELECT k, RANK() OVER (ORDER BY AVG(v)) FROM " + left +
+        " GROUP BY k HAVING AVG(v) > " + grouped_scalar;
+    if (!inspect(ranked, true)) throw std::runtime_error("ranked grouped scalar guard lost its positive proof");
+    const auto scaled_ranked = "SELECT k, RANK() OVER (ORDER BY AVG(v)) FROM " + left +
+        " GROUP BY k HAVING AVG(v) > 0.9 * " + grouped_scalar;
+    if (!inspect(scaled_ranked, true))
+        throw std::runtime_error("scaled grouped scalar guard lost its positive proof");
+    const auto values = "VALUES ((SELECT max(v) FROM " + left + ")), (" + scalar + "), (NULL::BIGINT)";
+    if (!inspect(values, true))
+        throw std::runtime_error("VALUES scalar inputs lost their separate evaluation domains");
     if (inspect(ordinary, false)) throw std::runtime_error("scalar separation ignored opt-out");
     if (inspect(ordinary, true, GuardChange::CountThreshold))
         throw std::runtime_error("scalar separation accepted a changed count threshold");

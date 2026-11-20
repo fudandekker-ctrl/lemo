@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tarfile
 import urllib.request
+from repository_downloads import copy_archive
 
 from bootstrap_provenance import fingerprint, verify_receipt, write_receipt
 
@@ -132,6 +133,8 @@ def main(argv=None):
             if recorded.get('output_sha256') != fingerprint(receipt_dir, outputs):
                 raise RuntimeError('Metadata dependencies modified; preserving existing inputs')
     archive = deps / "iceberg-cpp-source.tar.gz"
+    if not archive.exists() and not args.no_prepare:
+        copy_archive(ROOT, archive.name, SHA256, archive)
     if not archive.exists():
         if args.no_prepare:
             raise RuntimeError("Metadata source archive missing")
@@ -149,6 +152,8 @@ def main(argv=None):
         raise RuntimeError("iceberg-cpp source checksum mismatch")
     def download(name, url, checksum):
         destination = deps / name
+        if not destination.exists() and not args.no_prepare:
+            copy_archive(ROOT, name, checksum, destination)
         if not destination.exists():
             if args.no_prepare:
                 raise RuntimeError("Metadata dependency missing: " + name)

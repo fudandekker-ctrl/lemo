@@ -358,7 +358,7 @@ struct ResultProgressProbe {
     static void run() {
         definition_wait_deadline();combined_handoff();limits();serial_and_timer();cleanup_boundaries();shared_pool_full();cross_taskset_retirement();
         std::ofstream csv;
-        if(const auto *path=lemo::get_environment("LEMO_RESULT_PROGRESS_OUTPUT")) {
+        if(const auto *path=lemo::get_environment("CSPARK_RESULT_PROGRESS_OUTPUT")) {
             csv.open(path);check(bool(csv),"cannot open result progress evidence");
             csv<<"workers,tasks,phase,round,wall_ms,steps,turns,read_wait_p50,read_callback_p50,confirm_wait_p50,confirm_callback_p50\n";
         }

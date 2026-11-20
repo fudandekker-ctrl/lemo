@@ -3,13 +3,11 @@
 
 namespace lemo {
 std::shared_ptr<const AdaptivePhysicalPlan> prepare_adaptive_physical_plan(
-    std::shared_ptr<const physical::PreparedPhysicalPlan> prepared,
     const physical::LoweringResult &lowered,
     const std::map<physical::NodeId, physical::FragmentRequest> &requests,
     AdaptiveCompilationCallbacks callbacks) {
     auto context = std::make_shared<AdaptivePhysicalPlan>();
-    context->prepared = std::move(prepared);
-    context->select_broadcast = std::move(callbacks.select_broadcast);
+    context->select_equi_join = std::move(callbacks.select_equi_join);
     std::map<physical::NodeId, physical::NativeFragmentFactory> encoders;
     for (const auto &stage : lowered.execution.stages) {
         if (!stage.native_fragment || !stage.native_variants.empty()) continue;

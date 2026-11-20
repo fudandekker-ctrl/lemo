@@ -204,7 +204,7 @@ static std::string describe_plan_impl(const ExecutionPlan &plan,const std::vecto
             text.line("shuffle_read_group ",read.id," revision ",read.revision," buckets ",read.buckets," tasks ",read.tasks.size()," boundaries ",read.boundaries.size());
         }
         if(stage.shuffle_reads.size()>64)text.line("shuffle_read_groups_omitted ",stage.shuffle_reads.size()-64);
-        if(stage.native_fragment && stage.shuffle_reads.empty() && !stage.physical_read) {
+        if(stage.native_fragment && stage.shuffle_reads.empty()) {
             const auto analysis=definition?definition->shuffle_read_analysis(stage.id):analyze_physical_shuffle_reads(plan,stage);
             std::set<std::string> reasons;
             for(const auto &entry:analysis.skipped)if(reasons.size()<8)reasons.insert(entry.second);

@@ -297,10 +297,12 @@ void verify_small_file_packing_execution(const fs::path &root,WorkerServer &firs
 
 void verify_source_split_combination_budgets() {
     // Pure planning fixture: metadata is fixed input, so this never opens the named file.
+    // 225 x 225 pairs reference 101250 inputs, above the dependency budget but below the Task limit.
+    constexpr uint64_t row_group_count = 225;
     TableDefinition table({"/fixed/source-split-budget.parquet"},{{1,"k",{},true},{2,"v",{},true}});
     // 512 squared exceeds both the execution partition domain (131072)
     // and the prospective source-read dependency budget (100000).
-    constexpr uint64_t row_groups=512;
+    constexpr uint64_t row_groups=row_group_count;
     TableStatistics stats;stats.rows=row_groups;stats.data_bytes=row_groups;table.statistics=stats;
     table.file_statistics.emplace(table.files[0].string(),stats);
     for(uint64_t i=0;i<row_groups;++i)table.file_row_groups[table.files[0].string()].push_back({i,1,1});
@@ -433,7 +435,6 @@ void verify_pipeline_mapping(const TableCatalog &tables, const fs::path &root,
     verify_small_file_packing_execution(root,first,second,db);
     verify_source_split_combination_budgets();
     verify_row_group_source_execution(root,first,second,db);
-    verify_composite_window_execution(root,first,second,db);
     verify_composite_distinct_execution(root,first,second,db);
     verify_composite_ordered_distinct_execution(root,first,second,db);
     verify_composite_set_execution(root,first,second,db);

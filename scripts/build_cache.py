@@ -29,6 +29,36 @@ def launcher(mode):
     return str(Path(executable).resolve()) if executable else ''
 
 
+# Audited against b115a500: these preparation implementations generated the
+# exact initial JSON recipe below. Unknown old recipes are never normalized.
+LEGACY_GRPC_RECIPE_SHA256 = '0adbed84e4fe3c401d5e9219eeea36f2580fe7a57b36eba53ffb95533985906d'
+LEGACY_GRPC_SCRIPTS = {
+    ('adce363f132003b34d449203cad251a9a27d5e66435cf26028f69dd679095a70',
+     '347ca523534ddf6df6e8438ffae27a4b651f12915ecf07247568d53b13b9ec6c'),
+    ('15784d6a9f25fd8a587c27081074eb50b9f90f4faa34c73af51b163c64d8cdaf',
+     '347ca523534ddf6df6e8438ffae27a4b651f12915ecf07247568d53b13b9ec6c'),
+}
+
+
+def matching_identity(recorded, expected):
+    if recorded == expected:
+        return True
+    try:
+        sources = dict(recorded['sources'])
+        if set(sources) != {'scripts/grpc-sources.json', 'scripts/bootstrap_grpc.py',
+                            'scripts/build_cache.py', 'cmake/GrpcSource.cmake'}:
+            return False
+        scripts = (sources.pop('scripts/bootstrap_grpc.py'), sources.pop('scripts/build_cache.py'))
+        if scripts not in LEGACY_GRPC_SCRIPTS:
+            return False
+        if expected['sources']['scripts/grpc-build-recipe.json'] != LEGACY_GRPC_RECIPE_SHA256:
+            return False
+        sources['scripts/grpc-build-recipe.json'] = LEGACY_GRPC_RECIPE_SHA256
+        return dict(recorded, sources=sources) == expected
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def identity(root, build_type):
     compilers = {}
     for name, fallback in [('CC', 'cc'), ('CXX', 'c++')]:
@@ -47,13 +77,13 @@ def identity(root, build_type):
             'machine': platform.machine(), 'compilers': compilers, 'environment': environment,
             'sdk': sdk, 'cmake': subprocess.check_output(['cmake', '--version'], text=True),
             'sources': {p: sha(root / p) for p in ('scripts/grpc-sources.json',
-                'scripts/bootstrap_grpc.py', 'scripts/build_cache.py', 'cmake/GrpcSource.cmake')}}
+                'scripts/grpc-build-recipe.json', 'cmake/GrpcSource.cmake')}}
 
 
 def verified(prefix, expected):
     try:
         receipt = json.loads((prefix / 'cspark-build-receipt.json').read_text())
-        if receipt['identity'] != expected or not receipt['files']:
+        if not matching_identity(receipt['identity'], expected) or not receipt['files']:
             return False
         for relative, digest in receipt['files'].items():
             path = prefix / relative
@@ -81,20 +111,19 @@ def grpc_package(root, source, build_type, jobs, cache_launcher, command, prepar
         raise BuildCacheError('gRPC install failed integrity checks: ' + str(prefix))
     project = directory / 'project'
     project.mkdir(parents=True, exist_ok=True)
-    wrapper = ('cmake_minimum_required(VERSION 3.20)\nproject(cspark_grpc LANGUAGES C CXX)\n'
-               'set(CMAKE_CXX_STANDARD 17)\nset(CMAKE_POSITION_INDEPENDENT_CODE ON)\n'
-               'set(CSPARK_GRPC_INSTALL ON)\ninclude("' + str(root / 'cmake/GrpcSource.cmake') + '")\n')
+    recipe = json.loads((root / 'scripts/grpc-build-recipe.json').read_text())
+    if recipe['format'] != 1:
+        raise BuildCacheError('Unsupported gRPC build recipe')
+    values = {'root': str(root), 'project': str(project), 'build': str(directory / 'build'),
+              'prefix': str(prefix), 'source': str(source), 'build_type': build_type,
+              'cc': expected['compilers']['CC'][0], 'cxx': expected['compilers']['CXX'][0],
+              'launcher': cache_launcher, 'jobs': str(jobs)}
     path = project / 'CMakeLists.txt'
+    wrapper = recipe['project'].format_map(values)
     if not path.exists() or path.read_text() != wrapper:
         path.write_text(wrapper)
-    command(['cmake', '-S', project, '-B', directory / 'build', '-G', 'Ninja',
-             '-DCMAKE_BUILD_TYPE=' + build_type, '-DCMAKE_INSTALL_PREFIX=' + str(prefix),
-             '-DCSPARK_GRPC_SOURCE=' + str(source),
-             '-DCMAKE_C_COMPILER=' + expected['compilers']['CC'][0],
-             '-DCMAKE_CXX_COMPILER=' + expected['compilers']['CXX'][0],
-             '-DCMAKE_C_COMPILER_LAUNCHER=' + cache_launcher,
-             '-DCMAKE_CXX_COMPILER_LAUNCHER=' + cache_launcher])
-    command(['cmake', '--build', directory / 'build', '-j', str(jobs), '--target', 'install'])
+    command([arg.format_map(values) for arg in recipe['configure']])
+    command([arg.format_map(values) for arg in recipe['build']])
     files = {str(p.relative_to(prefix)): sha(p) for p in sorted(prefix.rglob('*')) if p.is_file()}
     if not files:
         raise BuildCacheError('gRPC install produced no artifacts')

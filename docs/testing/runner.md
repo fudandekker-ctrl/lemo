@@ -2,7 +2,7 @@
 
 仓库测试准备、预检与执行必须通过 `python3 scripts/run_tests.py`。调用已有 bootstrap、CMake、CTest 和 Python 辅助检查的逻辑只在该入口内部维护；新增依赖或测试类别先扩展入口，不能由调用者临时拼装环境。部署用途仍可按部署指南操作。不得通过借用其他活动 checkout 的依赖或构建、关闭缓存或更换构建类型作为准备捷径；特殊依赖/工具链工作须先说明默认流程不能满足任务的原因。
 
-HDFS 原生结果写出为可选依赖，通过 `--with-hdfs-writer` 接入日常准备或测试；只读外部安装使用 `--hdfs-writer-root` 并核对来源回执。固定来源、锁定的 Rust 依赖及工作区内工具链由 `bootstrap_hdfs_extension.py` 准备，不使用系统包管理器。`hdfs_result_contract` 自动选择此依赖，模拟 native 调用并使用真实 DuckDB writer 验证候选生命周期；真实 HDFS 原生协议仍需独立实例验收。
+HDFS 原生结果写出为可选依赖，通过 `--with-hdfs-writer` 接入日常准备或测试；只读外部安装使用 `--hdfs-writer-root` 并核对来源回执。固定来源、锁定的 Rust 依赖及工作区内工具链由 `bootstrap_hdfs_extension.py` 准备，不使用系统包管理器。归档的连接错误、短传输和固定 SHA256 不匹配均使用同一有界重试；摘要通过后才发布缓存，持续失败保留 `.download` 现场。`hdfs_result_contract` 自动选择此依赖，模拟 native 调用并使用真实 DuckDB writer 验证候选生命周期；真实 HDFS 原生协议仍需独立实例验收。
 
 日常 C++ + PG 开发准备只需从仓库根目录执行：
 
@@ -32,6 +32,17 @@ metadata 单独选择只准备自己的依赖，不准备 DuckDB/PG，也不配�
 
 `--debug-link-mode standard|fast` 控制 Apple Debug 链接时是否跳过相同函数合并，默认 fast；`standard` 独立关闭该优化。fast 保留完整调试信息，可能增加二进制大小；Release 不受影响，其他平台保留原链接行为。该选项通过开发入口与 runner 一致传递，不改变依赖包的 ABI 或复用主工程的 C++17 库。
 
+<a id="repository-downloads"></a>
+## 仓库内固定下载材料
+
+默认准备直接读取当前项目的 `downloads/`，不再临时访问外部下载源。`prepare_dev.py` 和 `run_tests.py` 均接受 `--downloads-dir /absolute/materials`，指定后所有 bootstrap、Python wheels 和 HDFS Git bundle 统一读取该目录；脚本通过继承的 `LEMO_DOWNLOADS_DIR` 传递路径。未传参数时保持项目默认目录，内部环境变量可用于嵌套调用。指定目录不可用时直接失败，不回退默认目录或外网。材料目录只读，解包、安装与编译输出仍归当前 checkout 的 `.deps/`、`build/`。`downloads/manifest.json` 记录每个材料的来源、固定 SHA-256、大小和路径；归档放在 `downloads/` 的分类子目录，Git LFS 管理大文件，清单、Python 锁文件及说明保持普通 Git 文本。首次 clone/worktree checkout 需安装 Git LFS 并执行 `git lfs pull`；工具发行包也保存在 `downloads/tools/`（普通 Git 文件），以便缺少 Git LFS 的机器引导安装。不能将 LFS 指针当作归档使用。
+
+`prepare_dev.py`、runner 环境准备及对应 bootstrap 自动从该目录取得 DuckDB/httpfs、gRPC、PostgreSQL、Iceberg/Arrow、libhdfspp、Rust 工具链/crates 和 HDFS Git bundle，沿用各 bootstrap 原有固定摘要及安装回执校验。下载目录是只读输入，材料复制/解包/构建仍在当前 checkout 的 `.deps/`，保留其他 worktree 隔离。缺项、损坏、配方 pin 与清单不一致均立即报错，不回退外网。已有合格安装或编译制品仍优先复用；不为迁移材料目录强制清缓存或重复构建。
+
+Python 准备使用 CPython 3.12（默认优先选择已安装的 `python3.12`，可显式 `--venv-python`），从 `downloads/python/` 以 `--no-index --require-hashes` 和固定 requirements 安装，禁止索引查询及版本检查。当前材料覆盖 macOS ARM64、Linux x86_64；其他平台或 Python ABI 需先将对应版本及摘要的材料加入清单。原生 HDFS writer 从固定 Git bundle 导入原始 commit 后，Cargo 在离线模式下消费完整锁定 vendor 源码，不访问 crates.io 或 GitHub。
+
+`python3 scripts/run_tests.py --tests repository_downloads --list` 后执行同一选择，可核验全量归档和缺失/损坏/LFS 指针拒绝行为；`--tests repository_downloads_python` 经 runner 在自己的隔离 Python 环境验证本地 wheel 安装。不运行引擎或 SQL。远端 nightly 只使用宿主机的一份固定材料目录：站点 `downloads_dir` 默认 `remote_parent/lemo-downloads`，也可用 `--nightly --downloads-dir /remote/materials` 覆盖（此时参数是远端宿主路径，不是本机路径）。首次由操作端将已展开 LFS 的 `downloads/` 内容放齐到该目录，材料更新时补齐归档并更新清单；nightly 不自动重传材料。源码快照只保留下载清单、Python requirements 和说明，排除归档/wheels/crates；准备前先核对远端清单与当前项目一致，再以只读 `/downloads` 挂载，容器内经同一个 `--downloads-dir /downloads` 读取。缺目录或清单不匹配直接停止，已有材料继续逐个验证固定摘要。大文件上传时限仍保留按大小计算及 300 秒下限，但不再以延长时限替代材料复用。更新依赖时同时修改原 pin、归档及清单，不将安装目录、对象文件、凭据或测试数据加入此目录。
+
 ## 选择范围与模式
 
 ### 增量验证使用现有入口
@@ -50,6 +61,7 @@ python3 scripts/run_tests.py --tests pg_resident --case trace-contract
 当前没有通用的远端 `--tests ... --case ...` 容器执行入口；上述本地命令不自动转为远端执行。需要这一模式时在原 runner/远端模块中补齐，复用现有 workspace、用户与权限、挂载、资源锁和清理；不得临时拼接 SSH/Docker 脚本。选定 TPC-DS SQL 的远端 trace 使用本文现有专项入口。
 
 PG resident 测试执行（含 `--execute-only`）与 `--check-only` 在依赖准备前拒绝 root；`--list`、仅环境、仅构建与 `--prepare-only` 不要求普通用户。frontend 初始化也在调用外部程序和创建目录前核对有效 UID、目标父目录可写性和已有 socket 目录的归属/可写性。`--user` 指数据库角色，不能切换操作系统用户；容器执行方须事先选好普通用户及可写目录。既有构建和依赖制品校验仍由 runner 完成，不自动降权或递归修改目录所有者。
+
 
 `master_dispatch_timing` 是本地派发分段 mock：100/1000 个逻辑 Worker、真实调度与元数据编码、单个异步回复线程，不执行 SQL 或网络 RPC。默认输出阶段分位数；设置 `LEMO_DISPATCH_TIMING_OUTPUT` 为可写 CSV 路径可保留逐 Task 数据。还记录提交到最后预留/编码发送/模拟回执/控制线程running的时间、整批结果完成时间及同区间进程CPU时间和任务步数；另按running→成功状态→读取回调→确认回调→selected拆分结果推进等待（mock回调本身返回常量，不执行SQL/结果I/O）；CPU包含mock、计时回复线程和结果路径，不是Master独占CPU。channel缓存另以相同128项临时容量、三轮交替顺序比较无持有/有效对端持有的循环重建；不建立端点连接，也不将独立缓存微测量计入派发延迟或当作真实集群吞吐、网络延迟证据。
 
@@ -107,7 +119,7 @@ python3 scripts/run_tests.py --suite tooling --tests documentation
 | `--dependency-archive PATH` | 缓存缺失时导入匹配本机平台/工具链/配方的 `.tar.gz` 依赖包，逐文件核验后发布，不编译依赖 |
 | `--native-package-only` | runner 的仅依赖准备模式，须配合 native 选择和 `--prepare-only`；日常使用 `prepare_dev.py --dependencies-only` |
 | `--grpc-prefix PATH` | 显式只读 gRPC 安装，核对完整构建身份和实际文件摘要；须使用 cached 模式，不匹配即拒绝 |
-| `--venv-python PATH` | 用于新建隔离测试环境的 Python ≥3.11；与只读 --test-python 互斥。默认探测当前解释器与 PATH 中可用的 3.12/3.11/3.13 |
+| `--venv-python PATH` | 用于新建隔离测试环境的 CPython 3.12；与只读 --test-python 互斥。默认优先探测 PATH 中的 python3.12 |
 | `--java-home / --metadata-compiler` | 指定 JDK 17、独立元信息 C++23 编译器 |
 
 UT/IT/E2E 的目标责任及现有入口映射见[测试架构](README.md#测试架构)。各层互斥，旧 `system` suite 已撤销；原名入口用 `--tests` 选择，不能将旧 system 集合视为新 E2E 集合。任一显式名称不属于所选层次即失败，即使同时有其他名称匹配，也不静默执行部分选择。
@@ -120,9 +132,9 @@ UT/IT/E2E 的目标责任及现有入口映射见[测试架构](README.md#测试
 
 DuckDB 先应用请求取消补丁，再应用 [异步写入顺序补丁](../../patches/duckdb/0003-async-write-submission-order.patch)。顺序补丁让受管写入按照取出顺序进入底层队列，避免顺序写入的 Shuffle 输出在同一批次内等待排在后面的数据。受管表 TEXT 分区的精确 Parquet 统计使用[按列统计补丁](../../patches/duckdb/0004-exact-string-partition-statistics.patch)。该内部选项复用 DuckDB 原有字符串统计和 Parquet footer，配置在未序列化的原生表写入回调。httpfs 仍应用原有请求取消补丁。
 
-内置远端准备沿用该入口，在自己的增量构建目录准备带补丁的 DuckDB；站点旧依赖目录只读用于 PG 与下载归档，不把其中旧官方 DuckDB 当作当前内核。构建容器允许访问固定源码下载地址，所有下载仍核对摘要；不会写入站点依赖目录。
+内置远端准备沿用该入口，按[共享依赖流程](#nightly-测试与显式归档)复用带补丁、工具链身份匹配的 DuckDB 安装，缺包时在自己的增量构建目录准备并发布；站点依赖目录保持只读，旧官方 DuckDB 不能作为当前内核。构建容器允许访问固定源码下载地址，所有下载仍核对摘要；不会写入站点依赖目录。
 
-补丁、准备脚本、库、头文件、源码归档和 `cancel-build.json` 纳入内容回执；旧官方二进制依赖不能作为取消适配的合格制品。可用 `--cache-from` 复制下载归档，但不会修改来源安装。后续复用核对字节与配方，不仅检查 `v2.0.0` 版本字符串。动态 Avro/Iceberg 仍使用固定签名扩展，兼容性以实际加载与扫描回归为准，不能外推到任意同版本扩展。
+补丁、准备脚本、库、头文件、源码归档和 `cancel-build.json` 纳入内容回执；后者记录完整工具链身份，工具链变化隔离可写 CMake 构建树，同工具链的补丁变化保留增量对象；旧官方二进制依赖不能作为取消适配的合格制品。可用 `--cache-from` 复制下载归档，但不会修改来源安装。后续复用核对字节与配方，不仅检查 `v2.0.0` 版本字符串。动态 Avro/Iceberg 仍使用固定签名扩展，兼容性以实际加载与扫描回归为准，不能外推到任意同版本扩展。
 
 `typed_execution` 的文件丢失注入显式使用 direct Shuffle 与磁盘输出（仅该测试的环境配置），保证删除真实非空分区后验证生产任务重算；不依赖Worker默认的内存输出布局，也不取消删除成功或重算断言。
 
@@ -230,11 +242,11 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 
 新建安装、构建和报告使用本 checkout 的 `.deps/test-runner/`、`build/test-runner/` 和 `runs/test-runner/`（固定 Iceberg bootstrap 的不可变下载/源码仍在本 checkout `.deps/`）；校验通过的现有原生安装可以只读复用。拒绝将写入路径通过 symlink 指向其他 checkout。同一 checkout 的 runner 用非阻塞锁排他，重复启动立即报错。中断只终止自己创建的子进程组，不使用全局 kill 或清理其他终端的进程。
 
-这里的隔离指安装、源码、构建和报告目录；测试仍使用各自拥有的系统临时目录。pip/Maven 可以按原配置使用下载缓存，不修改其他虚拟环境、已安装依赖或构建制品。
+这里的隔离指安装、源码、构建和报告目录；测试仍使用各自拥有的系统临时目录。Python 安装使用仓库固定 wheels；不修改其他虚拟环境、已安装依赖或构建制品。Maven 专项仍沿其已有配置，本次分区/HDFS 材料不包含额外 JVM 专项依赖。
 
 DuckDB C++ 的归档、实际库/头文件与运行版本均核对；PG 核对 17.4、归档来源摘要和当前 Portal 补丁摘要。gRPC 1.76.0 及其固定 gitlink 依赖按 `scripts/grpc-sources.json` 的官方归档 SHA-256 和实际源码回执校验；BoringSSL当前使用官方GitHub镜像同一提交的固定归档SHA，未启用可选的`tree_sha256`替代校验；获取来源和等价树核验见[gRPC来源说明](../work-items/grpc-transport.md#固定提交的归档校验)。两种工具链内分别构建。Python 固定 DuckDB 2.0.0 / PyIceberg 0.10.0 / PyArrow 26.0.0 / Moto 5.2.4 / grpcio 1.76.0 / Protobuf 6.33.0，扩展核对固定压缩归档与解压内容，并实际加载。Hudi 与 metadata oracle 使用源码摘要命名的独立安装，记录源码和构建输出摘要，旧 oracle 缺少匹配证据时重新准备到独立目录。元信息构建也与 `.deps/metadata-build` 分离。
 
-入口本身可由 Python 3.9+ 执行；固定 DuckDB/PyArrow 测试包要求用于 venv 的解释器 ≥3.11，缺少兼容解释器时在安装前报错。`--cache-from` 可只读复制固定 gRPC 源码归档，也可复用旧 metadata 构建缓存中的 CRoaring/Nanoarrow/utf8proc/nlohmann-json 下载包，经 bootstrap 固定摘要校验后使用本地 URL，不复用原构建和对象文件。
+入口本身可由 Python 3.9+ 执行；仓库固定 DuckDB/PyArrow wheels 要求用于新建 venv 的解释器为 CPython 3.12，缺少兼容解释器时在安装前报错。`--cache-from` 可只读复制固定 gRPC 源码归档，也可复用旧 metadata 构建缓存中的 CRoaring/Nanoarrow/utf8proc/nlohmann-json 下载包，经 bootstrap 固定摘要校验后使用本地 URL，不复用原构建和对象文件。
 
 环境准备调用现有 bootstrap，不覆盖旧安装。测试子进程移除 HTTP 代理和旧私有 PG debug 标志；依赖下载仍使用调用者的下载环境。选中完整 all 时逐项对照 CMake 源码声明与配置后注册，不能靠固定测试总数判断完整性。真实远程 S3/HDFS 的专用凭据/服务验收不由本机模拟测试自动覆盖。
 
@@ -295,7 +307,7 @@ LEMO_SCHEDULER_REMOTE_CONFIG=/ops/taskset-remote.json \
 
 runner 显式打印编译缓存启用、主动关闭或 PATH 中缺少 ccache，并将原因记录到 `build_cache.compiler_cache_status`；依赖包命中不代表编译缓存命中。首次制包在依赖下载/编译前统一检查平台重定位工具（Linux 的 patchelf；macOS 的 otool、install_name_tool、codesign）；需要构建 PG 时同时检查 make、patch、bison、flex，一次列出缺项。已有包命中和归档导入不要求制包工具。版本和编译器兼容性仍由既有工具链身份及上游 configure 校验，前置工具清单不证明网络、磁盘或整套构建一定成功。
 
-默认 `--grpc-build cached` 将固定 gRPC 及其子依赖独立安装到当前工作区 `.deps/test-runner/grpc-builds/<identity>/install`。身份包含固定来源清单、准备脚本/构建配方、编译器路径/内容/版本、CMake、系统/架构、SDK、构建类型及相关环境参数。主工程使用同一编译器，并以导入目标链接已验证安装；切换测试集合或当前工作区的 `--build-dir` 不再重复编译这套依赖。每次复用核对安装回执及文件实际 SHA-256；损坏安装拒绝复用，不以存在目录当作成功。首次准备仍需完成一次依赖构建。成功安装并校验后删除这份依赖的专用构建暂存目录，只保留可复用安装和 ccache，避免同时长期保存对象文件和安装副本；失败准备不清理其诊断现场。
+默认 `--grpc-build cached` 将固定 gRPC 及其子依赖独立安装到当前工作区 `.deps/test-runner/grpc-builds/<identity>/install`。身份包含固定来源清单、`cmake/GrpcSource.cmake`、实际执行的 `scripts/grpc-build-recipe.json`，以及编译器路径/内容/版本、CMake、系统/架构、SDK、构建类型及相关环境参数；下载目录、下载/校验/缓存 helper 的整个脚本不再作为 gRPC 编译输入。构建入口直接消费该 JSON 中的项目模板和 configure/build 参数，改实际配方必然改变身份。主工程使用同一编译器，并以导入目标链接已验证安装；切换测试集合或当前工作区的 `--build-dir` 不再重复编译这套依赖。每次复用核对安装回执及文件实际 SHA-256；损坏安装拒绝复用，不以存在目录当作成功。旧 gRPC 回执仅对 `build_cache.py` 中登记且核对过的固定脚本摘要组合进行只读等价判断：当前 JSON 必须仍为初始等价配方，源码清单、CMake 配置、工具链和其他身份字段全部相同，并继续校验每个产物摘要；不改写旧回执，未知旧配方或新配方变化不兼容。兼容依据是 `b115a500` 的原始 CMake 项目模板和调用参数，与固定 gRPC 1.76.0（`f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`）的 CMake install 配置；未更改上游源码、安装开关或编译标准。该兼容仅用于 gRPC 单库回执，不放宽整个 native/metadata 组合包或 DuckDB 的独立身份校验。首次准备仍需完成一次依赖构建。成功安装并校验后删除这份依赖的专用构建暂存目录，只保留可复用安装和 ccache，避免同时长期保存对象文件和安装副本；失败准备不清理其诊断现场。
 
 默认 `--dependency-reuse auto` 使用独立用户缓存中的 `<identity>/` 安装包及 `<identity>.tar.gz` 归档，附归档 SHA-256。身份包含 gRPC 固定来源/编译器/系统/SDK/构建参数、PG/DuckDB 准备配方和 Portal 补丁摘要、包格式与制包配方摘要。命中时逐文件检查实际 SHA-256 和权限，不以时间戳代替字节校验；不解压归档、不访问生产方安装或 build。修改过的包拒绝使用并保留现场，不原地修复。
 
@@ -315,7 +327,11 @@ gRPC 保留上游 CMake 导入目标的相对前缀，pkg-config 元数据改为
 
 ## Nightly 测试与显式归档
 
+需要在相同远端增量 workspace 验证原生改动时，可显式使用 `--nightly --prepare-only --nightly-check-tests TEST...`（预览时用 `--list` 替换 `--prepare-only`）。准备后通过同一容器内的正式 `run_tests.py` 运行所选注册测试，保留 `native-checks/report.json` 和命令日志；失败不登记制品。该选项明确执行测试，普通 `--prepare-only` 仍不执行测试或 SQL。只适用于不要求非 root PG frontend 的原生测试；不接管其他 workspace。
+
 Nightly 是手动触发的固定 TPC-DS SF10 完整观测，不是定时任务，也不代替默认功能回归。内置 `scripts/nightly_remote.py` 驱动负责独立目录、当前 checkout 源码快照、独立的制品准备、部署、两引擎采样、oracle、报告及清理；不复用其他活动 checkout 的构建。默认站点由 `scripts/nightly/site.json` 维护，使用 .194 单机双 Worker / 双 Executor，不自动占用 .192、.193。
+
+默认站点的 `hdfs_dataset` 指向 `lemo-hdfs3` 上固定的 SF10 Parquet 目录。预检从 nameservice 找出唯一 Active NameNode，用其 RPC 地址逐文件校验 HDFS SHA-256。lemo 通过 libhdfspp、Spark 通过 Hadoop 客户端从同一 RPC 端点读取清单中的精确 Parquet 文件。该地址在一次运行内固定，切换后下一次预检会重新解析。DuckDB oracle 使用 SHA-256 相同的只读本地副本，SQL 文件也由站点本地目录提供并按仓库清单校验。HDFS 读取制品需要 libhdfspp，准备阶段使用站点登记的只读 gRPC 安装并核验来源及文件摘要。报告记录逻辑数据目录及运行端点，并将 HDFS 耗时纳入独立于本地文件的趋势系列。
 
 内置驱动按本次分配的地址、端口和资源生成 `instances/control/conf/master.conf` 及 `instances/worker0/conf/worker.conf`、`instances/worker1/conf/worker.conf`，将文件保存在运行目录并复制到远端。三个进程使用发布包中的 `start_role.py` 启动，R0–R3 复用该次运行的实例。PG 仍通过 `pg_frontend.py` 生成原生配置。本次运行需要包含当前角色启动脚本的已登记制品，旧包在预检时提示重新准备。
 
@@ -344,15 +360,20 @@ python3 scripts/run_tests.py --tpcds-lemo-once --check-only --spark-baseline /ab
 python3 scripts/run_tests.py --tpcds-lemo-once --spark-baseline /absolute/previous-nightly-directory
 ```
 
-它消费已登记且构建输入匹配的 nightly 制品，不隐式构建；保留同一 SF10 数据、99 SQL、资源限制、动态资源预留、独立目录、所有权校验与清理。只启动 lemo 控制面和双 Worker，各 SQL 执行一次（无独立预热），随后同文件 DuckDB oracle；不启动 Spark。预检仍核对完整站点固定依赖。
+它消费已登记且构建输入匹配的 nightly 制品，不隐式构建；保留同一 SF10 数据源、99 SQL、资源限制、动态资源预留、独立目录、所有权校验与清理。只启动 lemo 控制面和双 Worker，各 SQL 执行一次（无独立预热），随后执行使用同字节 Parquet 的 DuckDB oracle；不启动 Spark。默认 HDFS 站点使用同一 HDFS 数据集的完整 Spark 基线，本地文件基线需配合使用本地文件的站点。预检仍核对完整站点固定依赖。
 
 原始本轮结果保存在 `lemo-single-round.json`；`nightly.html` 与 `lemo-single-round.html` 共用正常 nightly 的 `render` 模板，保留 65/91/99 汇总、折叠功能明细和逐条 Spark 性能表。Spark 使用指定基线的 R1–R3 原始记录，校验数据、资源、SQL 清单、环境后复制所需证据并记录逐文件摘要；重新对比本轮 lemo、复用 Spark 与同文件 oracle，不从旧报告布尔值推断新结论。`lemo-single-round-report.json` 保存带来源的汇总，注明本次 lemo 单轮无独立预热、Spark 原轮次/时间/版本及冷热差异，性能比值仅作复用基线参考；不补造轮次，不归入完整 nightly 归档/趋势。未比较、oracle 失败与产品执行失败分别保留。此入口不能与 nightly、制品准备/构建或外部驱动混用；正常完整 nightly 的双引擎四轮合同保持不变。 已有单轮结果只重新生成报告时，使用 `python3 scripts/run_tests.py --render-lemo-once runs/nightly/<单轮目录> --spark-baseline /absolute/previous-nightly-directory`，不运行 SQL。
 
 ### 选定 SQL 的 RPC trace 诊断
 
-`python3 scripts/run_tests.py --tpcds-trace 72 67 64 --list` 预览选择，随后用同一参数加 `--check-only` 预检，通过后执行不带上述标志的同一命令。查询 ID 须为 1–99 且不重复，按给定顺序各执行一次，无独立预热；只运行选定 SQL 及其同文件 DuckDB oracle，不启动 Spark、不要求 Spark 历史基线、不归档 nightly。此模式不能与完整 nightly、99 条单轮、准备/构建或外部驱动混用；消费当前构建输入匹配的已登记制品，支持 `--nightly-prepared`，缺失时走既有独立准备流程。
+trace 的同文件 DuckDB oracle 为每条 SQL 保留 `oracle/qN-profile.json` 原生 JSON profile，并在 `oracle/qN.json` 记录本进程 `/proc/self/io` 差值。profile 仅覆盖该 SQL，在后续 AST 检查前关闭；采样耗时包含 profile 开销。扫描行数、逻辑读取字节与内核 `read_bytes` 物理读取分开解释，不以缓存命中推断存储性能。
 
-保持 nightly 的固定数据、资源、锁、所有权和清理边界，在 control/PG 及双 Worker 启用现有 `LEMO_QUERY_TRACE_ENABLED=1`。每条保留实际 Query ID、计时、结果、PG Describe 与另行执行的 EXPLAIN；EXPLAIN 不在 SQL 计时内，表示解释时的计划，不证明执行期间的 AQE 最终选择。`trace-summary.json` 和 `nightly.html` 在容器日志收集清理后生成；trace 模式收集 Docker 既有轮转上限内的完整日志而非普通诊断的末尾 1000 行，逐条展示派发 Attempt 与成功通知的关联覆盖。记录 RPC span、通知关联及同 master 进程时钟下的 Task 提交到完成通知区间。报告不使用标准 nightly 的固定集合汇总；区间包含排队、计算与通知，跨 Task/Stage 可重叠，不能相加当作墙钟或 Worker 纯计算时间。无关联或日志缺失显式保留，不把 trace 存在当作完整覆盖；采样有开销，单次诊断不能证明稳定性能收益。边界解释见[性能计量](benchmarking.md#rpc-边界追踪)。
+
+选定 SQL trace 在执行期间以 0.5 秒间隔只读采集执行主机与 HDFS `dfsadmin -report` 发现的 DataNode 主机 `/proc` CPU、磁盘、网卡及 lemo/DataNode 进程计数，保留 `resources-<host>.jsonl` 和 `resource-sampling.json`。仅使用站点已有 SSH 授权；无权限或采样失败单独记录，不冒充资源证据。主机指标包含其他负载，累计读取时间与物理磁盘吞吐分开解释。采样不启动或管理工作负载。
+
+`python3 scripts/run_tests.py --tpcds-trace 72 67 64 --list` 预览选择，随后用同一参数加 `--check-only` 预检，通过后执行不带上述标志的同一命令。查询 ID 须为 1–99 且不重复，按给定顺序各执行一次，无独立预热。默认运行选定 SQL 及同文件 DuckDB oracle；执行故障诊断可加 `--trace-skip-oracle`，结果比较标记为未验证，预检仍核验站点固定依赖。该模式只启动 lemo 查询引擎，不要求 Spark 历史基线，不归档 nightly。此模式不能与完整 nightly、99 条单轮、准备/构建或外部驱动混用；消费当前构建输入匹配的已登记制品，支持 `--nightly-prepared`，缺失时走既有独立准备流程。
+
+保持 nightly 的固定数据、资源、锁、所有权和清理边界，由 PG 客户端在 session 中执行 `SET trace = on`；Master 和双 Worker 从请求 metadata 接纳采样决定，不要求进程级开关或重启。每条保留实际 Query ID、计时、结果、PG Describe 与另行执行的 EXPLAIN；EXPLAIN 不在 SQL 计时内，表示解释时的计划，不证明执行期间的 AQE 最终选择。`trace-summary.json` 和 `nightly.html` 在容器日志收集清理后生成；trace 模式收集 Docker 既有轮转上限内的完整日志而非普通诊断的末尾 1000 行，逐条展示派发 Attempt 与成功通知的关联覆盖。记录 RPC span、通知关联及同 master 进程时钟下的 Task 提交到完成通知区间。报告不使用标准 nightly 的固定集合汇总；区间包含排队、计算与通知，跨 Task/Stage 可重叠，不能相加当作墙钟或 Worker 纯计算时间。无关联或日志缺失显式保留，不把 trace 存在当作完整覆盖；采样有开销，单次诊断不能证明稳定性能收益。边界解释见[性能计量](benchmarking.md#rpc-边界追踪)。
 
 ### Nightly 报告固定格式与计数口径
 
@@ -396,7 +417,7 @@ trace介质实验可额外指定 `--trace-shuffle-memory-bytes N --trace-shuffle
 
 专项站点可为选定 SQL 的 `--tpcds-trace` 配置 `object_source`：`prefix` 为精确 S3/HDFS URI 前缀，`environment` 仅接受已有 S3 endpoint/style/SSL/region 或 HDFS endpoint/authority/user 配置，不能保存密钥。站点的 `extensions` 指向独立固定扩展目录；预检逐项核对 Linux amd64 归档摘要及解压内容。此观察入口目前只表达匿名 S3 与 simple HDFS，不宣称凭据认证验收。
 
-观察仍使用固定 SF10 文件清单、PG 和独立 oracle；Worker 不挂载本地 dataset，仅挂载自己的运行目录与只读扩展。原始数据只读挂载给客户端/对照进程。该选项只改变扫描来源，不执行上传、建桶或格式化 HDFS；后端须先在专属数据盘和独立端口准备。报告是选定 SQL 的互操作证据，不是完整 nightly 或性能对比。
+trace 优先使用专项站点的 `object_source`，其次使用站点的 `hdfs_dataset`，两者均省略时使用站点本地文件。使用远端数据时，Worker 不挂载本地数据。后端和固定数据须事先准备。
 
 站点可用 `ssh_namespace` 隔离 SSH 复用连接，`grpc_install` 将独立 gRPC 安装只读挂载给准备进程并传给现有 `--grpc-prefix` 核验。两者均不改变默认站点；安装仍须匹配构建类型、工具链、来源及全部文件摘要。
 
@@ -425,7 +446,7 @@ nightly / 单轮 / trace / 准备均由 `nightly_resources.py` 动态申请远�
 
 ### 跨 Stage 多跳过滤对照
 
-选定 SQL trace 可使用 `--trace-runtime-filter on|off`，仅允许 `--tpcds-trace`。两组固定AQE off、保留生产Parquet和原有资源预算，配置写入本次 `nightly-config.json`，不污染标准nightly默认值。先 `--list`，核验匹配制品并 `--check-only` 后执行；新源码须先通过既有独立 `--nightly --prepare-only` 准备。比较同一制品的输出行数/字节、传播选择与实际扫描准备日志、SQL耗时及同文件oracle；未及时就绪的可选过滤不当作成功。该模式不是完整nightly，不自动归档。语义与等待边界见[多跳过滤](../design/distributed-execution.md#8-shuffle)。
+选定 SQL trace 可使用 `--trace-runtime-filter on|off`，仅允许 `--tpcds-trace`。两组固定AQE off、保留生产Parquet和原有资源预算，配置写入本次 `nightly-config.json`，不污染标准nightly默认值。先 `--list`，核验匹配制品并 `--check-only` 后执行；新源码须先通过既有独立 `--nightly --prepare-only` 准备。比较同一制品的输出行数/字节、传播选择与实际扫描准备日志、SQL耗时及同文件oracle；未及时就绪的可选过滤不当作成功。该模式不是完整nightly，不自动归档。语义与等待边界见[多跳过滤](../design/execution/shuffle.md#8-shuffle)。
 
 选定 SQL 的 Parquet 内部诊断可使用 `--duckdb-parquet-diagnostics`，制品准备、trace 预检及执行须保持一致；计时定义、固定源码补丁与嵌套关系见[性能计量](benchmarking.md#选配-parquet-内部计时制品)。普通库和诊断库独立保留，不替换共享依赖。两者均包含固定 DuckDB/httpfs 取消适配、异步写入顺序补丁及静态 httpfs。诊断库另叠加 Parquet 观测补丁，使用自己的已打补丁头文件和内容回执。
 
@@ -437,7 +458,14 @@ nightly / 单轮 / trace / 准备均由 `nightly_resources.py` 动态申请远�
 
 HDFS 选定 SQL trace 的 `object_source.environment` 未指定或留空 `LEMO_STORAGE_HDFS_READ_BACKEND` 时默认使用 libhdfspp，需提供 `LEMO_STORAGE_HDFS_RPC_ENDPOINT`；显式 `webhdfs` 保留兼容读取。远端准备对默认/显式原生 HDFS 来源或 HDFS 结果读取沿现有 `prepare_dev.py --with-hdfspp` 构建 SDK，普通本地/S3 来源不隐式增加该依赖。站点可选 `duckdb_root` / `hdfspp_root` 只读挂载，并交给既有来源回执核验；不复用其他 checkout 的 build。选定 trace 还可指定 `LEMO_STORAGE_RESULT_MODE` / `LEMO_STORAGE_RESULT_ROOT_URI` 固定结果介质；常规 nightly 默认不变。
 
-nightly 的显式准备在远端构建容器内先生成 `build-dependencies.json`，随后才启动 Scala 和 C++ 构建。DuckDB 优先复用显式 `duckdb_root`、当前构建工作区或站点 `dependencies/duckdb` 中核验通过的安装；gRPC 使用显式 `grpc_prefix` / `grpc_install`，否则核验工作区及站点 `dependencies/grpc`。启用 libhdfspp 时需要已验证的 gRPC 安装。匹配该 gRPC 的 SDK 可从 `hdfspp_root` 或当前工作区复用；需要构建 SDK 时，在工作区和只读 `hdfspp_archive_cache` 中核对固定 Hadoop、googletest 和 Boost 归档。没有安装可复用且固定归档缺失或摘要不符时，报告列出缺项并在编译前退出。显式指向的安装校验失败也会提前退出。正式构建仍由 `prepare_dev.py` 执行，`--check-only` 继续只检查执行环境和已登记制品。
+nightly 的显式准备在远端构建容器内先生成 `build-dependencies.json`，随后才启动 Scala 和 C++ 构建。DuckDB 显式 `duckdb_root` 保持严格只读校验；未指定且不是诊断构建时，使用远端 `remote_parent/lemo-duckdb-packages-v1` 共享不可变安装（容器内 `/duckdb-cache`，经 `--duckdb-dependency-cache` 传给准备入口）。身份包含固定补丁/准备脚本、平台、编译器实际内容与版本、SDK、构建环境和 CMake，不含 worktree 路径。命中时逐文件核对内容和权限；损坏包保留并拒绝复用。缺包时按身份加锁，优先从当前工作区或只读 `--cache-from` 的 `duckdb` 安装核验来源及完整工具链回执后制包（旧安装缺少工具链回执时不据当前环境补写身份），否则在当前工作区构建；复制后重新校验，封存只读权限并原子发布，失败不发布，同身份并发只发布一次。更换 worktree 可复用已发布包，不共享可写 build 或对象文件；补丁或工具链变化使用新身份，首次准备仍可能需要编译。诊断构建保持独立路径。准备报告的 `duckdb_package` 记录 key、路径、命中/发布状态及耗时。gRPC 使用显式 `grpc_prefix` / `grpc_install`，否则核验工作区及站点 `dependencies/grpc`。启用 libhdfspp 时需要已验证的 gRPC 安装。匹配该 gRPC 的 SDK 可从 `hdfspp_root` 或当前工作区复用；需要构建 SDK 时，在工作区和只读 `hdfspp_archive_cache` 中核对固定 Hadoop、googletest 和 Boost 归档。没有安装可复用且固定归档缺失或摘要不符时，报告列出缺项并在编译前退出。显式指向的安装校验失败也会提前退出。正式构建仍由 `prepare_dev.py` 执行，`--check-only` 继续只检查执行环境和已登记制品。
+
+默认站点启用 `compiler_cache: true`，构建镜像包含固定 ccache 4.10.2；自定义站点未指定或设为 `false` 时保留原行为。镜像配方为 `scripts/nightly/Dockerfile.ccache`：基于原固定工具链镜像，仅添加[官方二进制归档](https://github.com/ccache/ccache/releases/tag/v4.10.2)，安装脚本逐项核对归档及可执行文件 SHA-256，不升级编译器或系统包。制作镜像属于显式工具链准备：将官方 `ccache-4.10.2-linux-x86_64.tar.xz`、配方及同目录 `install_ccache.py` 放入独立 Docker build context，以 `docker build --network none -f <context>/Dockerfile.ccache <context>` 制作，核验编译器实际内容不变后在站点登记不可变 image ID；普通 nightly 不制作镜像或安装软件。
+
+启用时，准备容器挂载 `remote_parent/lemo-ccache-v1/<build-image-id>` 到 `/compiler-cache` 并设置 `CCACHE_DIR`，与 worktree 无关。各 worktree 的源码及构建在容器内仍统一为 `/work/source`，保持默认路径、编译器、参数和头文件校验，不设置 sloppiness、base_dir 或关闭 hash_dir，不改全局容量、不清缓存。`prepare_dev.py --compiler-cache ccache` 要求工具存在，主工程通过既有 launcher 使用；固定 DuckDB 上游 CMake 自动发现 PATH 中的 ccache。不同构建镜像使用独立缓存，首次准备仍可能冷编译；ccache 不缓存链接，也不保证任意改动均能命中。
+
+每次准备设置独立的 `/work/ccache-stats.log`；正常或构建失败后尽力收集原始日志及 `compiler-cache.json`，后者使用 ccache `--print-log-stats --format=json`，只统计本次准备，不重置或相减共享全局计数。统计采集失败单独记录，不覆盖原编译错误。路径校验与统计语义核对 ccache 4.10.2 的 `src/ccache/ccache.cpp`（工作目录哈希、`log_result_to_stats_log`）、`test/suites/basedir.bash` 与 `stats_log.bash`，沿用上游缓存键与并发存储，不实现第二套对象缓存；未运行上游全套测试。`python3 scripts/run_tests.py --tests compiler_cache_remote --list` 后以相同选择执行，使用资源登记、独立临时容器和微小编译夹具验证跨 worktree/容器命中、对象一致及头文件/编译参数变化失效，不运行引擎或 SQL，不证明 nightly 总耗时收益。此检查只显式选择时访问远端。
+
 
 性能独占站点若依赖长期存储服务，可用 `service_containers` 将精确容器名映射为 `{"id": "完整64位DockerID", "role": "hdfs"}`；另仅允许 `idle-tool` 角色，其容器命令及进程列表必须都是单个 `sleep infinity`。存储角色只接受 NameNode/DataNode/JournalNode 命令。已有停止容器可逐 ID 声明 `inactive`，仅当状态为 exited、非 Running 且 PID 为 0 时成立；若重新启动则拒绝，保留原容器和现场，不删除他人的历史实例。资源申请与每次容器创建前重新核验 ID/运行状态/角色，身份变化、工具中出现工作进程或 Docker 无法确认时拒绝例外，不按名称前缀豁免、不停止容器、不忽略已有资源租约。例外记录进入资源报告；CPU/内存仍需为常驻服务留余量。此配置不能阻止不遵循资源协议的进程在最后一次核验后启动；共享 HDFS 的其他存储负载也仍可能影响测量。
 

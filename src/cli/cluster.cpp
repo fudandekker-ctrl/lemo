@@ -11,6 +11,7 @@
 #include "lemo/worker/server.hpp"
 #include "lemo/master/query_service.hpp"
 #include "lemo/cli/sql_execution.hpp"
+#include "lemo/cli/query_planning.hpp"
 #include "lemo/plan/native_query.hpp"
 #include "lemo/native_planning/query.hpp"
 #include "lemo/native_planning/optimizer.hpp"
@@ -1103,19 +1104,19 @@ bool run_cluster_cli(int argc,char **argv) {
                 for(const auto &name:names)bindings.push_back(lemo::source_binding(name,resolve(name,{},SourceAccess::Describe)));
                 return bindings;
             },std::move(source_catalogs),
-            [lower,lower_with_scope,authorize,internal_tables,catalog_tables,catalog_endpoint,internal_warehouse,transaction_cleanup,iceberg_metadata,metadata_writes,internal_target]
+            [lower,lower_with_scope,planning_runtime,authorize,internal_tables,catalog_tables,catalog_endpoint,internal_warehouse,transaction_cleanup,iceberg_metadata,metadata_writes,internal_target]
             (const lemo::StatementPlan &statement,uint32_t partitions,const std::string &principal,const std::string &operation,bool pg_receipt,const lemo::PlanningCheck &check_cancelled) {
                 check_cancelled();authorize(principal);lemo::validate_statement(statement);
                 const auto &target=*statement.insert_target;
                 if (!iceberg_metadata && (pg_receipt || statement.cow_delete || !statement.rewrite_files.empty()))
                     throw lemo::ClusterQueryError("0A000", "client write operation requires managed Iceberg");
-                if(!iceberg_metadata && !statement.overwrite_partitions.empty())
+                if(!iceberg_metadata && (!statement.overwrite_partitions.empty() || statement.overwrite_scope))
                     throw lemo::ClusterQueryError("0A000","partition overwrite requires a managed Iceberg table");
                 if(!iceberg_metadata && !internal_tables.count(target.source_name))throw lemo::ClusterQueryError("0A000","INSERT target is not a registered internal table");
                 if (iceberg_metadata) {
                     lemo::MetadataClient client(*catalog_endpoint);
                     if (pg_receipt) {
-                        cspark::wire::WriteReceiptResponse receipt;
+                        lemo::wire::WriteReceiptResponse receipt;
                         require(receipt.ParseFromString(client.lookup_write_receipt(operation)),
                             "invalid metadata write receipt response");
                         if (receipt.state() != "unknown")
@@ -1146,6 +1147,16 @@ bool run_cluster_cli(int argc,char **argv) {
                             return field.id == partition_source && field.type.kind == lemo::TypeKind::BigInt;
                         })))
                         throw lemo::ClusterQueryError("0A000","partition overwrite requires a BIGINT identity partition");
+                    std::optional<lemo::MetadataPartitionValues> overwrite_values;
+                    if (statement.overwrite_scope) {
+                        const auto field = std::find_if(base.schema.begin(), base.schema.end(),
+                            [&](const auto &column) { return column.id == partition_source; });
+                        if (!partition_source || field == base.schema.end())
+                            throw lemo::ClusterQueryError("0A000", "partition overwrite requires an identity partition");
+                        overwrite_values = lemo::MetadataPartitionValues{partition_source,
+                            lemo::bind_identity_partition_values(*statement.overwrite_scope, field->type, *planning_runtime)};
+                        lemo::normalize_overwrite_values(*overwrite_values);
+                    }
                     std::optional<lemo::MetadataIntegerEquality> delete_equality;
                     if (statement.cow_delete) {
                         if (partition_source) throw lemo::ClusterQueryError("0A000", "COW DELETE requires an unpartitioned table");
@@ -1160,9 +1171,10 @@ bool run_cluster_cli(int argc,char **argv) {
                     }
                     if (statement.rewrite_partition && !partition_source)
                         throw lemo::ClusterQueryError("0A000", "file rewrite partition value must match the table layout");
-                    const auto make_write = [table, base, operation, keys=statement.overwrite_partitions,pg_receipt,delete_equality,
+                    const auto make_write = [table, base, operation, keys=statement.overwrite_partitions,overwrite_values,pg_receipt,delete_equality,
                         update=statement.cow_update,rewrite_files=statement.rewrite_files,rewrite_partition=statement.rewrite_partition](const std::string &query) {
-                        lemo::MetadataWrite write{table,operation,query,base.table_id,base.metadata,!keys.empty(),base.schema_id,base.schema};
+                        lemo::MetadataWrite write{table,operation,query,base.table_id,base.metadata,!keys.empty() || overwrite_values.has_value(),base.schema_id,base.schema};
+                        write.overwrite_values = overwrite_values;
                         write.pg_receipt = pg_receipt;
                         write.cow_delete = delete_equality;
                         write.cow_update = update;
@@ -1309,7 +1321,7 @@ bool run_cluster_cli(int argc,char **argv) {
             },[planning_runtime,fixed_sources](const lemo::NativeAnalysisRequest &request,const std::string &principal) {
                 return lemo::analyze_native_query(request,fixed_sources(request.query,principal,SourceAccess::Describe),planning_runtime);
             },[authorize,internal_target,managed_target,catalog_endpoint,iceberg_metadata](const std::string &bytes) {
-                cspark::wire::SchemaControlRequest request;require(request.ParseFromString(bytes),"invalid DDL request");authorize(request.principal());
+                lemo::wire::SchemaControlRequest request;require(request.ParseFromString(bytes),"invalid DDL request");authorize(request.principal());
                 if(!iceberg_metadata || !catalog_endpoint)throw lemo::ClusterQueryError("0A000","DDL requires Iceberg metadata service");
                 const bool drop_recovery=request.drop_table() && (request.action()=="recover" || request.action()=="ack");
                 if(request.action()!="list" && !drop_recovery) {
@@ -1320,7 +1332,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 }
                 try {
                     auto bytes=lemo::MetadataClient(*catalog_endpoint).schema_control(request.SerializeAsString());
-                    cspark::wire::SchemaControlResponse response;require(response.ParseFromString(bytes),"invalid metadata DDL response");
+                    lemo::wire::SchemaControlResponse response;require(response.ParseFromString(bytes),"invalid metadata DDL response");
                     for(const auto &item:response.items()) {
                         if(request.action()=="list" || (item.has_drop() && drop_recovery))continue;
                         auto table=internal_target(item.source());const auto &fixed=item.base().table();
@@ -1392,7 +1404,7 @@ bool run_cluster_cli(int argc,char **argv) {
         require(argc==3,"cluster-diagnostics COORDINATOR"); std::cout<<lemo::ClusterClient(coordinator,3000).diagnostics()<<'\n';
     } else if (command=="cluster-members") {
         require(argc==3,"cluster-members COORDINATOR");
-        auto value=lemo::ClusterClient(coordinator,3000).call<cspark::wire::MembersResponse>(cspark::wire::Empty{},&cspark::wire::Cluster::Stub::Members);
+        auto value=lemo::ClusterClient(coordinator,3000).call<lemo::wire::MembersResponse>(lemo::wire::Empty{},&lemo::wire::Cluster::Stub::Members);
         std::cout<<"CSPARK_MEMBERS 1 "<<value.members_size();
         for(const auto &m:value.members())std::cout<<'\n'<<qtext(m.worker_id())<<' '<<qtext(m.incarnation())<<' '<<qtext(m.registration())<<' '
             <<qtext(m.endpoint().host()+":"+std::to_string(m.endpoint().port()))<<' '<<m.state()<<' '<<m.slots()<<' '<<m.threads()<<' '<<m.memory_bytes()<<' '<<m.reserved()<<' '<<m.occupied();
@@ -1401,8 +1413,8 @@ bool run_cluster_cli(int argc,char **argv) {
         require(argc==4,"expected endpoint and ID");
         lemo::ClusterClient client(coordinator,3000);
         if(command=="cluster-drain" || command=="cluster-resume") {
-            cspark::wire::DrainWorkerRequest request;request.set_worker_id(argv[3]);request.set_enabled(command=="cluster-drain");
-            std::cout<<client.call<cspark::wire::Ack>(request,&cspark::wire::Cluster::Stub::DrainWorker).state()<<'\n';
+            lemo::wire::DrainWorkerRequest request;request.set_worker_id(argv[3]);request.set_enabled(command=="cluster-drain");
+            std::cout<<client.call<lemo::wire::Ack>(request,&lemo::wire::Cluster::Stub::DrainWorker).state()<<'\n';
         } else if(command=="cluster-release"){client.release_query(argv[3]);std::cout<<"released\n";}
         else std::cout<<(client.cancel_query(argv[3])?"accepted":"terminal")<<'\n';
     } else if (command=="cluster-status") {

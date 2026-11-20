@@ -187,6 +187,7 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
     result.target_bytes = target_bytes; result.consumer_stage = stage_id; result.revised_stages = {stage_id};
     if (secondary) result.secondary_source = AdaptiveSourceBinding{secondary->statistics.stage_id,secondary->generation,secondary->statistics.selected};
     auto &updated = *std::find_if(result.plan.stages.begin(),result.plan.stages.end(),[&](const auto &s){return s.id == stage_id;});
+    auto &reads = updated.shuffle_reads;
     std::map<uint32_t,const PlanTask *> originals;
     for (const auto &task : sink->tasks) originals.emplace(task.id,&task);
     std::map<uint32_t,std::vector<uint32_t>> merges;
@@ -195,8 +196,8 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
     struct ReadSizes { size_t index; std::vector<uint64_t> bytes; };
     std::vector<ReadSizes> groups;
     std::vector<uint64_t> group_bytes;
-    for (size_t index = 0; index < updated.shuffle_reads.size(); ++index) {
-        const auto &read = updated.shuffle_reads[index];
+    for (size_t index = 0; index < reads.size(); ++index) {
+        const auto &read = reads[index];
         if (read.revision || read.tasks.size() < 2) continue;
         bool applicable = true, uses_primary = false;
         std::vector<uint64_t> bytes;
@@ -226,7 +227,7 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
     }
     const auto targets = coalesce_shuffle_targets(group_bytes,target_bytes,minimum_bytes,parallelism);
     for (size_t index = 0; index < groups.size(); ++index) {
-        auto &read = updated.shuffle_reads[groups[index].index];
+        auto &read = reads[groups[index].index];
         const auto splits = coalesce_shuffle_boundaries(groups[index].bytes,targets[index],minimum_bytes);
         if (splits.size() == read.tasks.size()+1) continue;
         const auto old_tasks = read.tasks, old_boundaries = read.boundaries;
@@ -308,120 +309,6 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
     return result;
 }
 
-std::optional<AdaptiveResultPlan> coalesce_stage_partitions(const ExecutionPlan &plan, uint32_t stage_id,
-    const Materialization &producer, uint64_t target_bytes, const ValidatedAdaptivePlan *validated, uint32_t parallelism, uint64_t minimum_bytes) {
-    const auto general = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id == stage_id;});
-    if (general != plan.stages.end() && !general->shuffle_reads.empty()) return coalesce_shuffle_reads(plan,stage_id,producer,nullptr,target_bytes,nullptr,validated,parallelism,minimum_bytes);
-    if(validated)require(validated->matches(plan,producer.statistics.query_id),"adaptive input differs from validated state");
-    else validate_plan(plan);
-    for (const auto &stage : plan.stages) if (stage.table_output) return {};
-    // Producers and unrelated branches remain unchanged. Only stages whose
-    // task domains are merged must use the proven common fragment.
-    require(target_bytes > 0, "zero adaptive target size");
-    require(producer.generation > 0, "unversioned materialization");
-    const auto sink = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == stage_id; });
-    require(sink != plan.stages.end(), "unknown adaptive consumer stage");
-    if (sink->tasks.size() < 2 || !sink->exchanges.empty()) return {};
-    if (!sink->physical_read || sink->physical_read->revision) return {};
-    const auto &first = sink->tasks.front();
-    if (first.input_ports.size() != 1 || (first.input_ports[0].kind != PartitionReadKind::Shuffle && first.input_ports[0].kind != PartitionReadKind::Narrow) ||
-        first.output_ports.size() != 1 || first.output_ports[0].layout != OutputLayout::Single ||
-        first.output_ports[0].buckets != 1 || first.output_ports[0].partition != 0) return {};
-    const auto parent = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) {
-        return s.id == producer.statistics.stage_id;
-    });
-    require(parent != plan.stages.end(), "foreign adaptive materialization");
-    const auto exchange = std::find_if(parent->exchanges.begin(), parent->exchanges.end(), [&](const auto &e) {
-        return e.id == first.input_ports[0].exchange && e.kind == ExchangeKind::Hash;
-    });
-    const bool shuffled = first.input_ports[0].kind == PartitionReadKind::Shuffle;
-    if (shuffled && exchange == parent->exchanges.end()) return {};
-    if (first.inputs.empty() || !first.inputs[0].producer) return {};
-    const auto source_port = shuffled ? exchange->port : first.inputs[0].producer->port;
-    using Block = std::tuple<uint32_t, uint32_t, uint32_t>;
-    std::map<Block, uint64_t> sizes;
-    for (const auto &block : producer.blocks) {
-        require(sizes.emplace(Block{block.producer.task_id, block.output.port, block.output.partition}, block.output.bytes).second,
-            "duplicate adaptive block");
-    }
-    const auto checked = summarize_materialized_stage(plan, producer, validated);
-    require(checked.selected == producer.statistics.selected &&
-        encode_stage_statistics(checked) == encode_stage_statistics(producer.statistics), "adaptive statistics differ from complete blocks");
-    AdaptiveResultPlan result{plan, parent->id, producer.generation, checked.query_id, checked.plan_sha256, checked.selected, {}};
-    result.target_bytes = target_bytes;
-    result.consumer_stage = stage_id;
-    result.revised_stages.push_back(stage_id);
-    auto &tasks = std::find_if(result.plan.stages.begin(), result.plan.stages.end(), [&](const auto &s) { return s.id == sink->id; })->tasks;
-    std::set<uint32_t> physical_splits;
-    {
-        std::vector<uint64_t> partition_bytes;
-        for (const auto &original : sink->tasks) {
-            uint64_t size = 0;
-            for (const auto &input : original.inputs) {
-                if (!input.producer || input.producer->stage_id != parent->id || input.producer->port != source_port) return {};
-                const auto &ref = *input.producer;
-                if (input.shuffle) {
-                    require(!input.shuffle->map_begin && input.shuffle->map_end == parent->tasks.size(),"partial shared map domain cannot be coalesced as a full bucket");
-                    for (auto bucket=ref.partition;bucket<input.shuffle->bucket_end;++bucket) {
-                        const auto bytes=producer.statistics.port_partitions.at({ref.port,bucket}).stored_bytes;
-                        require(bytes<=UINT64_MAX-size,"adaptive byte count overflow");size+=bytes;
-                    }
-                } else {
-                    const auto found = sizes.find(Block{ref.task_id, ref.port, ref.partition});
-                    if (found == sizes.end()) {
-                        require(producer.blocks.is_empty(ref.task_id, ref.port, ref.partition), "missing adaptive input");
-                    } else {
-                        require(found->second <= UINT64_MAX - size, "oversized adaptive input");
-                        size += found->second;
-                    }
-                }
-            }
-            partition_bytes.push_back(size);
-        }
-        uint64_t total = 0;
-        for (auto size : partition_bytes) {
-            require(size <= UINT64_MAX - total, "coalesce group statistics overflow");
-            total += size;
-        }
-        const auto target = coalesce_shuffle_targets({total},target_bytes,minimum_bytes,parallelism).front();
-        const auto boundaries = coalesce_shuffle_boundaries(partition_bytes, target, minimum_bytes);
-        physical_splits.insert(boundaries.begin(), boundaries.end());
-        // Select the physical read revision before expanding its Task domain.
-        auto &read = *std::find_if(result.plan.stages.begin(), result.plan.stages.end(),
-            [&](const auto &s) { return s.id == sink->id; })->physical_read;
-        ++read.revision; read.boundaries = boundaries;
-    }
-    tasks.clear();
-    PlanTask task;
-    std::vector<uint32_t> group;
-    const auto flush = [&] {
-        if (group.empty()) return;
-        tasks.push_back(std::move(task)); result.task_groups.push_back(std::move(group));
-        group.clear();
-    };
-    for (const auto &original : sink->tasks) {
-        if (original.input_ports.size() != 1 || original.input_ports[0].kind != first.input_ports[0].kind ||
-            original.input_ports[0].exchange != first.input_ports[0].exchange || original.input_ports[0].port != first.input_ports[0].port ||
-            original.output_ports.size() != 1 || original.output_ports[0].layout != OutputLayout::Single ||
-            original.output_ports[0].buckets != 1 || original.output_ports[0].partition != 0 ||
-            original.output_ports[0].port != first.output_ports[0].port) return {};
-        if (task.inputs.size() + original.inputs.size() > 10000 && !physical_splits.count(original.id)) return {};
-        if (!group.empty() && physical_splits.count(original.id)) flush();
-        if (group.empty()) {
-            task = original; task.inputs.clear(); task.input_ports[0].inputs.clear();
-        }
-        for (const auto &input : original.inputs) {
-            append_shared_plan_input(task,task.input_ports[0],input);
-        }
-        group.push_back(original.id);
-    }
-    flush();
-    if (tasks.size() == sink->tasks.size()) return {};
-    if (!remap_consumer_chain(plan, result)) return {};
-    if (validated) result.snapshot = make_plan_snapshot(std::move(result.plan),result.query_id,validated->snapshot());
-    else validate_plan(result.plan);
-    return result;
-}
 std::optional<AdaptiveResultPlan> select_adaptive_plan(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &left, const Materialization *right, AdaptiveOptimizationOptions options,
     AdaptiveDecisionDiagnostic *diagnostic, const ValidatedAdaptivePlan *validated) {
@@ -429,10 +316,8 @@ std::optional<AdaptiveResultPlan> select_adaptive_plan(const ExecutionPlan &plan
     trace.stage = stage; trace.paired = right; trace.coalesce_reason.clear();
     trace.coalesce = options.coalesce ? AdaptiveCandidateResult::NotReached : AdaptiveCandidateResult::Disabled;
     if (!options.coalesce) return {};
-    const auto consumer = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == stage; });
-    auto decision = consumer != plan.stages.end() && !consumer->shuffle_reads.empty() ?
-        coalesce_shuffle_reads(plan, stage, left, right, options.target_bytes, &trace.coalesce_reason,validated,options.coalesce_parallelism,options.coalesce_min_bytes) :
-        right ? std::nullopt : coalesce_stage_partitions(plan, stage, left,options.target_bytes,validated,options.coalesce_parallelism,options.coalesce_min_bytes);
+    auto decision = coalesce_shuffle_reads(plan, stage, left, right, options.target_bytes,
+        &trace.coalesce_reason,validated,options.coalesce_parallelism,options.coalesce_min_bytes);
     trace.coalesce = decision ? AdaptiveCandidateResult::Selected : AdaptiveCandidateResult::NoCandidate;
     if(trace.coalesce_reason.empty())
         trace.coalesce_reason=decision?"candidate":"no-compatible-reduction";

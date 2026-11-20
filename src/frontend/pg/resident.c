@@ -1,6 +1,7 @@
 /* PG 17.4 backend integration. PG memory/errors stay in the PG C layer;
  * C++ descriptors, transports and threads are behind the exception-safe ABI. */
 #include "internal.h"
+#include "lemo/common/query_trace.h"
 #include <time.h>
 #include <parser/parse_expr.h>
 PG_MODULE_MAGIC;
@@ -17,6 +18,11 @@ static ProcessUtility_hook_type old_utility;
 char *lemo_master_endpoint=NULL;
 char *lemo_write_operation=NULL;
 static char *last_write_operation=NULL,*last_query_id=NULL;
+static bool session_trace=false;
+static void assign_session_trace(bool enabled,void *extra) {
+    (void)extra;
+    lemo_query_trace_exchange(enabled ? 1 : 0);
+}
 int lemo_partition_count=2,lemo_batch_rows=256,lemo_batch_bytes=262144;
 void lemo_pg_unsupported(const char *message) {ereport(ERROR,(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),errmsg("lemo: %s",message)));}
 void lemo_pg_abi_error(const LemoPgError *e) {
@@ -258,6 +264,17 @@ static PlannedStmt *plan_business(Query *query,const char *text,int options,Para
 }
 void _PG_init(void){
     /* Reject obsolete placeholders before they can silently fall back to defaults. */
+    if (GetConfigOptionByName("cspark.master_endpoint",NULL,true)) ereport(ERROR,(errmsg("parameter cspark.master_endpoint was renamed to lemo.frontend_pg_master_endpoint; update PostgreSQL configuration")));
+    if (GetConfigOptionByName("cspark.partitions",NULL,true)) ereport(ERROR,(errmsg("parameter cspark.partitions was renamed to lemo.query_partitions; update PostgreSQL configuration")));
+    if (GetConfigOptionByName("cspark.batch_rows",NULL,true)) ereport(ERROR,(errmsg("parameter cspark.batch_rows was renamed to lemo.query_result_batch_rows; update PostgreSQL configuration")));
+    if (GetConfigOptionByName("cspark.batch_bytes",NULL,true)) ereport(ERROR,(errmsg("parameter cspark.batch_bytes was renamed to lemo.query_result_batch_bytes; update PostgreSQL configuration")));
+    if (GetConfigOptionByName("cspark.write_operation",NULL,true)) ereport(ERROR,(errmsg("parameter cspark.write_operation was renamed to lemo.query_write_operation_id; update PostgreSQL configuration")));
+    if (GetConfigOptionByName("cspark.last_query_id",NULL,true)) ereport(ERROR,(errmsg("parameter cspark.last_query_id was renamed to lemo.session_last_query_id; update PostgreSQL configuration")));
+    if (GetConfigOptionByName("cspark.last_write_operation",NULL,true)) ereport(ERROR,(errmsg("parameter cspark.last_write_operation was renamed to lemo.session_last_write_operation; update PostgreSQL configuration")));
+    if (GetConfigOptionByName("cspark.last_ddl_operation",NULL,true)) ereport(ERROR,(errmsg("parameter cspark.last_ddl_operation was renamed to lemo.session_last_ddl_operation; update PostgreSQL configuration")));
+    if (GetConfigOptionByName("cspark.ddl_database",NULL,true)) ereport(ERROR,(errmsg("parameter cspark.ddl_database was renamed to lemo.frontend_pg_ddl_database; update PostgreSQL configuration")));
+    if (GetConfigOptionByName("cspark.ddl_role",NULL,true)) ereport(ERROR,(errmsg("parameter cspark.ddl_role was renamed to lemo.frontend_pg_ddl_role; update PostgreSQL configuration")));
+    if (GetConfigOptionByName("cspark.ddl_library",NULL,true)) ereport(ERROR,(errmsg("parameter cspark.ddl_library was renamed to lemo.frontend_pg_ddl_library_path; update PostgreSQL configuration")));
     if (GetConfigOptionByName("lemo.master_endpoint",NULL,true)) ereport(ERROR,(errmsg("parameter lemo.master_endpoint was renamed to lemo.frontend_pg_master_endpoint; update PostgreSQL configuration")));
     if (GetConfigOptionByName("lemo.partitions",NULL,true)) ereport(ERROR,(errmsg("parameter lemo.partitions was renamed to lemo.query_partitions; update PostgreSQL configuration")));
     if (GetConfigOptionByName("lemo.batch_rows",NULL,true)) ereport(ERROR,(errmsg("parameter lemo.batch_rows was renamed to lemo.query_result_batch_rows; update PostgreSQL configuration")));
@@ -270,6 +287,8 @@ void _PG_init(void){
     if (GetConfigOptionByName("lemo.ddl_role",NULL,true)) ereport(ERROR,(errmsg("parameter lemo.ddl_role was renamed to lemo.frontend_pg_ddl_role; update PostgreSQL configuration")));
     if (GetConfigOptionByName("lemo.ddl_library",NULL,true)) ereport(ERROR,(errmsg("parameter lemo.ddl_library was renamed to lemo.frontend_pg_ddl_library_path; update PostgreSQL configuration")));
 
+    DefineCustomBoolVariable("trace","Trace subsequent queries in this session",NULL,
+        &session_trace,false,PGC_USERSET,0,NULL,assign_session_trace,NULL);
     DefineCustomStringVariable("lemo.session_last_query_id","Last confirmed master query identity",NULL,&last_query_id,"",PGC_INTERNAL,0,NULL,NULL,NULL);
     external_preserve_explicit_casts=true;
     DefineCustomStringVariable("lemo.frontend_pg_master_endpoint","Trusted master endpoint",NULL,&lemo_master_endpoint,"",PGC_SUSET,0,NULL,NULL,NULL);
@@ -283,6 +302,7 @@ void _PG_init(void){
     lemo_pg_register_ddl();
     old_analyze=post_parse_analyze_hook;post_parse_analyze_hook=analyze;old_planner=planner_hook;planner_hook=plan_business;old_utility=ProcessUtility_hook;ProcessUtility_hook=utility;
     MarkGUCPrefixReserved("lemo");
+    MarkGUCPrefixReserved("cspark");
 }
 
 /* Signature-only compatibility aggregate. Business data must never enter PG's

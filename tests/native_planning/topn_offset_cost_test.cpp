@@ -1,6 +1,6 @@
 #include "../registered_cluster_fixture.hpp"
 #include "../native_query_fixture.hpp"
-#include "lemo/cli/sql_execution.hpp"
+#include "lemo/cli/query_planning.hpp"
 #include "lemo/native_planning/optimizer.hpp"
 #include "lemo/executor/executor.hpp"
 #include "lemo/worker/server.hpp"

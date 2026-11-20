@@ -2,7 +2,7 @@
 
 日期：2026-10-23。历史基线 `d1e5b8a`。固定源码对照和验证仅适用于该历史切片；当前职责与实现边界见[master 设计](../design/master.md)及[Shuffle 设计](../design/distributed-execution.md)。
 
-> 以下接口行为与验证状态限定于上述历史首片制品。当前功能、架构、摘要核对、输入管线、物化容器及镜像边界以[正式 Shuffle 设计](../design/distributed-execution.md#shuffle-architecture)为准；本文的“先下载全部输入”“无新增网络校验”和镜像描述不能作为现行实现说明。
+> 以下接口行为与验证状态限定于上述历史首片制品。当前功能、架构、摘要核对、输入管线、物化容器及镜像边界以[正式 Shuffle 设计](../design/execution/shuffle.md#shuffle-architecture)为准；本文的“先下载全部输入”“无新增网络校验”和镜像描述不能作为现行实现说明。
 
 ## 已实现的接口与接入
 

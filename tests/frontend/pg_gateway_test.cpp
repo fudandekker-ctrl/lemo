@@ -2,7 +2,7 @@
 #include <map>
 #include <sstream>
 #include "../schema_fixture.hpp"
-#include "lemo/cli/sql_execution.hpp"
+#include "lemo/cli/query_planning.hpp"
 #include "../rpc_fixture.hpp"
 #include "lemo/frontend/pg_bridge.h"
 #include "lemo/common/async_log.hpp"
@@ -48,7 +48,7 @@ int main(int argc,char **argv){
     } capture(trace.rdbuf());
     try {
         fs::create_directories(root);
-        setenv("LEMO_QUERY_TRACE_ENABLED","1",1);
+        setenv("CSPARK_QUERY_TRACE_ENABLED","1",1);
         DuckDBExecutor db((root/"fixture").string());const auto file=root/"source.parquet";
         db.query("COPY (SELECT i::BIGINT AS user_id, CASE WHEN i%7=0 THEN NULL ELSE i END::BIGINT AS amount FROM range(1000) t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
         const auto plan=test::scan_query_fixture("orders",TableDefinition({file},raw_schema()));const auto wire=encode_native_query(plan);
@@ -203,5 +203,5 @@ int main(int argc,char **argv){
     }
     for(const auto &entry:fs::recursive_directory_iterator(root))
         check(entry.path().filename()!="execution-traces" && entry.path().filename()!="gateway-timings.json", "retired trace files reappeared");
-    unsetenv("LEMO_QUERY_TRACE_ENABLED");fs::remove_all(root);return 0;
+    unsetenv("CSPARK_QUERY_TRACE_ENABLED");fs::remove_all(root);return 0;
 }

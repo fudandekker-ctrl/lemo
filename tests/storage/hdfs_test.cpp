@@ -1,7 +1,7 @@
 #include "../remote_result_storage_fixture.hpp"
 #include "../expression_builders.hpp"
 #include "../native_query_fixture.hpp"
-#include "lemo/cli/sql_execution.hpp"
+#include "lemo/cli/query_planning.hpp"
 #include "lemo/worker/task_execution.hpp"
 #include "lemo/storage/hdfs.hpp"
 #include "lemo/storage/storage.hpp"

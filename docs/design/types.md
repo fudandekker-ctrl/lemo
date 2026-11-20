@@ -48,7 +48,7 @@ NativeQuery 和 Catalog 值是接入/交接描述，不作为另一套 DuckDB LP
 
 查询和任务解码负责结构、版本、类型参数、字段引用及声明一致性；固定 DuckDB Binder 检查具体函数与参数的计算签名，片段重建再次核对固定输入及输出类型。非法声明必须在候选发布前拒绝，不通过隐式结果 CAST 掩盖不匹配。元数据分析上下文不得读取业务行或自动加载外部扩展；绑定上下文不跨其所有者生命周期保存。
 
-显式兼容合同继续保留：整数 SUM 的公开 DECIMAL(38,0) 检查型 CAST、SIGN/整数 FLOOR/CEIL/TRUNC 的已登记公开结果域、文本长度/日期提取的 INTEGER 结果及私有守卫的 NULL/身份合同。它们是已登记的边界适配，不是另一套通用类型提升。原生整数 SUM 仍使用 HUGEINT，仅在最终受检公开边界转换。不含本层排序、DISTINCT 或分层求值的直接公开有符号整数 SUM（普通及窗口）在 Describe 和执行共用的原生查询绑定入口建立该边界；内部表达式继续按原生类型求值。与 DISTINCT 混合产生的共享 CTE/单行聚合分支同样留在闭合区域，详见[聚合收尾](physical-plan.md#global-aggregate-finalize)。
+显式兼容合同继续保留：整数 SUM 的公开 DECIMAL(38,0) 检查型 CAST、SIGN/整数 FLOOR/CEIL/TRUNC 的已登记公开结果域、文本长度/日期提取的 INTEGER 结果及私有守卫的 NULL/身份合同。它们是已登记的边界适配，不是另一套通用类型提升。原生整数 SUM 仍使用 HUGEINT，仅在最终受检公开边界转换。不含本层排序、DISTINCT 或分层求值的直接公开有符号整数 SUM（普通及窗口）在 Describe 和执行共用的原生查询绑定入口建立该边界；内部表达式继续按原生类型求值。与 DISTINCT 混合产生的共享 CTE/单行聚合分支同样留在闭合区域，详见[聚合收尾](planning/operators.md#global-aggregate-finalize)。
 
 物理列仅描述固定DuckDB实现，不成为公共wire编码。原生源码完整枚举、向量形式与扩展入口见[源码梳理](../work-items/duckdb-type-compute-source-review.md)。
 
@@ -100,7 +100,7 @@ DuckDB通常按DataChunk/Vector执行，可使用flat/constant/dictionary及有�
 
 当前类型能力仍分散在公共校验、PG 映射、原生绑定及格式/结果适配中；尚无统一的逐类型/逐操作能力注册表。后续若收敛注册，须先明确谁维护来源、比较/Hash、状态编码与客户端能力，不改变既有语义或用一个“支持类型”布尔值替代整个链路。具体源码入口见[查询执行源码导航](../reference/modules.md#查询执行源码导航)。
 
-公共结果描述可以比内部计算证明保守：例如 PG 表达式结果 nullable=true，而 COUNT 在内部已证明非空。`ResultContract` 保留这种公开视图，终端编码仅允许 nullable=false→true，内部 ValueId/类型/比较域/非空证明及中间输入输出不变；禁止无证明的反向收窄。该适配不引入新 kind，也不通过放松 Gateway 描述相等性解决差异。实现与验收见[公共结果边界](physical-plan.md#公共结果边界可空性与名称对齐)。
+公共结果描述可以比内部计算证明保守：例如 PG 表达式结果 nullable=true，而 COUNT 在内部已证明非空。`ResultContract` 保留这种公开视图，终端编码仅允许 nullable=false→true，内部 ValueId/类型/比较域/非空证明及中间输入输出不变；禁止无证明的反向收窄。该适配不引入新 kind，也不通过放松 Gateway 描述相等性解决差异。实现与验收见[公共结果边界](planning/compilation.md#公共结果边界可空性与名称对齐)。
 
 <a id="4-为什么剩余类型暂不实现"></a>
 ## 4. 类型扩展的表示约束
@@ -109,7 +109,7 @@ DuckDB通常按DataChunk/Vector执行，可使用flat/constant/dictionary及有�
 
 | 类型 | 表示风险或设计缺口 | 接入前须明确 |
 |---|---|---|
-| HUGEINT / UHUGEINT | 默认 Parquet 往返变 DOUBLE；公共 Decimal 上限38位。HUGEINT/UHUGEINT 已有内部精确值信封及等值分组证明 | 公共表示、完整运算/排序键能力与 PG 结果/参数映射仍须单独补齐；内部信封见[物理计划](physical-plan.md#内部宽整数与已展开-groupingsets)，不能借 DOUBLE 或截到 Decimal38 |
+| HUGEINT / UHUGEINT | 默认 Parquet 往返变 DOUBLE；公共 Decimal 上限38位。HUGEINT/UHUGEINT 已有内部精确值信封及等值分组证明 | 公共表示、完整运算/排序键能力与 PG 结果/参数映射仍须单独补齐；内部信封见[物理计划](planning/operators.md#内部宽整数与已展开-groupingsets)，不能借 DOUBLE 或截到 Decimal38 |
 | BIGNUM / VARINT | Parquet变VARCHAR，公共类型没有变长大整数及其范围/资源合同 | 独立类型身份、精确编码、PG表示和算术/比较能力；不能仅保留十进制显示串 |
 | BIT | Parquet变VARCHAR，位串身份及长度合同丢失 | 无损存储元信息、PG varbit/长度映射和比较/Hash规则 |
 | INTERVAL | 1微秒经当前Parquet写读变成零 | 无损月/日/微秒三分量表示及PG映射；确认比较/Hash归一化和时间算术，不用固定秒数替代月份 |

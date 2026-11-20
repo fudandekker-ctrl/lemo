@@ -187,13 +187,7 @@ PreparedPhysicalPlan prepare_physical_plan(DraftPhysicalPlan draft, const Physic
         for (const auto &input : node->inputs()) {
             children.emplace(input.port, properties.at(input.producer)); parents.push_back(input.producer);
         }
-        const auto requirements = node->required_inputs();
-        require(requirements.size() == node->inputs().size(), "incomplete physical input contract");
-        for (const auto &r : requirements) {
-            require(distribution_satisfies(children.at(r.port), r.distribution) &&
-                ordering_satisfies(children.at(r.port).ordering, r.ordering), "unsatisfied prepared input contract");
-        }
-        for (auto &output : node->derive_output_properties(children)) {
+        for (auto &output : derive_prepared_output_properties(*node, children)) {
             OutputRef ref{node->id(), output.first};
             bool eligible = node->kind() == PhysicalNodeKind::Exchange;
             if (eligible) {
@@ -319,7 +313,7 @@ PreparedPhysicalPlan prepare_physical_plan(DraftPhysicalPlan draft, const Physic
         if (done.count(entry.first.node)) result.set_estimate(entry.first, entry.second);
     for (const auto &entry : original.broadcast_candidates())
         if (done.count(entry.first)) result.set_broadcast_candidate(entry.first, entry.second);
-    result.plan().validate();
+    result.plan().validate(true);
     PreparedPhysicalPlan prepared(std::move(result.plan_));
     prepared.properties_ = std::move(properties); prepared.evidence_ = std::move(evidence);
     return prepared;

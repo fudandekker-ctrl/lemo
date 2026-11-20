@@ -1,5 +1,15 @@
 # 原生固定对象来源
 
+## SF10 Q22 的原生 HDFS 读取失败
+
+L2 专项分析，已复现。2026-11-18 HDFS nightly 的 Q22 在 R0–R3 均于 Stage 1 的 Worker fetch 返回原生 HDFS 错误，失败 Attempt 约 30.7–30.9 秒，涉及两个 Worker。故障证据见 `runs/nightly/20261118t083747z-7ec1e2b3/`。
+
+新增固定操作名和 SDK 数字状态码诊断后，三次独立 HDFS trace 和一次同制品的本地文件 trace 均返回相同的 100 行，均跳过 oracle。证据见 `runs/nightly/20261118t130437z-6bc98c5f/`、`runs/nightly/20261118t130749z-ba86b957/`、`runs/nightly/20261118t130940z-124ac370/` 和 `runs/nightly/20261118t130629z-47c345b8/`。
+
+保持同一套 cspark 实例按顺序执行 Q1–Q22，两次均复现 Q22 的 `position read` 状态码 104（Linux `ECONNRESET`），约 31 秒返回。首轮 Q22 开始后不到一秒，.194 DataNode 的 `DataXceiverServer` 报 `unable to create new native thread` 并进入固定 30 秒的接收暂停。同期 NameNode 采样的 RPC 队列长度始终为 0。第二轮故障窗口内实测 DataNode 容器的 PID 峰值 510（上限 512），内存记账接近 2 GiB（含页缓存）。证据在 `runs/nightly/20261118t131502z-64332dff/` 的 `datanode-194-q22.log`、`namenode-rpc-samples.json` 和 `runs/nightly/20261118t132039z-60f70c21/` 的 `datanode-capacity-samples.json`。
+
+按用户要求在线将 .194 DataNode 运行中的 cgroup PID 上限调整为 5120，DataNode 进程未重启，Docker 启动配置仍为 512。使用同一诊断制品、原顺序执行一轮 HDFS Q1–Q99，跳过 Spark 和 oracle。cspark 成功 92/99，原正式轮报 HDFS 错误的 12 条全部成功，剩余 7 条在规划阶段拒绝。Q22 返回同本地文件对照逐字节一致的 100 行。DataNode PID 采样峰值 617，RSS 采样峰值约 282 MiB，查询时间窗内未记录线程创建失败，仍有 `Version Mismatch` 日志。证据见 `runs/nightly/20261118t133406z-9f5e8823/`。已验证当前测试站点在线调整后的单轮执行，持久化配置和客户端连接开销仍开放。
+
 基线27979b4。NativeSourceFiles尾追加object_uris，保持已有files初始化和原生图载荷不变。
 query.cpp沿已有固定snapshot/schema比较接收互斥files或object_uris；split.cpp两处实际来源leaf
 保留object_uri为PlanInput，其他Join/聚合/窗口/CTE生产者递归复用同一leaf，不重新列目录或解析latest。

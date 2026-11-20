@@ -76,17 +76,6 @@ struct PlanTask {
     uint32_t native_variant = 0; // Zero selects the Stage template.
     std::optional<uint32_t> partition_id; // Parent-RDD domain, distinct from a Union Task ID.
 };
-// Physical Shuffle-read arrangement selected by lowering, then revised by AQE.
-// Boundaries address original immutable Hash buckets, never a new hash modulus.
-struct PhysicalCoalesceRead {
-    uint64_t plan = 0, node = 0, revision = 0;
-    uint32_t buckets = 0;
-    std::vector<uint32_t> boundaries;
-    bool operator==(const PhysicalCoalesceRead &other) const {
-        return plan == other.plan && node == other.node && revision == other.revision &&
-            buckets == other.buckets && boundaries == other.boundaries;
-    }
-};
 struct PhysicalShuffleReadInput {
     uint32_t port = 0, exchange = 0;
     std::optional<uint32_t> read_group;
@@ -111,7 +100,6 @@ struct PlanStage {
     std::vector<PlanExchange> exchanges = {};
     std::optional<TableOutput> table_output = {};
     std::optional<NativeTaskFragment> native_fragment = {};
-    std::optional<PhysicalCoalesceRead> physical_read = {};
     std::vector<NativeTaskFragment> native_variants;
     std::vector<PhysicalShuffleReadGroup> shuffle_reads;
     // In-memory evidence only; mutable value inputs must still match exactly. Never encoded.
@@ -186,6 +174,8 @@ std::vector<uint32_t> validate_plan(const ExecutionPlan &plan);
 // Diagnostic text only. Byte budgets never change plan validation or wire data.
 inline constexpr size_t max_plan_description_bytes = 480 * 1024;
 std::string describe_plan(const ExecutionPlan &plan, size_t max_bytes = max_plan_description_bytes);
+// Current plan interchange only; obsolete saved plans must be recompiled.
+inline constexpr uint32_t execution_plan_wire_version = 25;
 // Versioned plan interchange, bound to the query. Decoding validates the whole graph.
 std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id);
 // Optionally retain the independent result of the same mandatory round-trip

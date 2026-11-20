@@ -11,6 +11,7 @@ import bootstrap_hdfspp as hdfspp
 import build_cache
 from dependency_reuse import grpc_install
 from test_environment import verify_duckdb
+from repository_downloads import archive as repository_archive, manifest as downloads_manifest, DownloadError
 
 # Names consumed by bootstrap_hdfspp.py's read-only archive cache.
 HDFSPP_ARCHIVES = {
@@ -25,7 +26,15 @@ def plan(root, options, site_dependencies=Path('/deps'), grpc_archives=Path('/gr
     local_duckdb = base / f'duckdb-{duckdb.VERSION}'
     dependencies, errors, arguments = {}, [], []
 
-    def archive(name, digest, paths):
+    def archive(name, digest, paths, repository_name=None):
+        if downloads_manifest(root, required=False) is not None:
+            try:
+                path = repository_archive(root, repository_name or name, digest)
+                dependencies[name] = f'verified repository archive {path}'
+            except DownloadError as error:
+                dependencies[name] = 'unavailable'
+                errors.append(str(error))
+            return
         path = None
         try:
             path = next((p for p in paths if p.exists()), None)
@@ -49,6 +58,18 @@ def plan(root, options, site_dependencies=Path('/deps'), grpc_archives=Path('/gr
         else:
             errors.append(f'DuckDB: configured installation failed verification at {duckdb_root}')
             dependencies['DuckDB'] = 'unavailable'
+    elif options.get('duckdb_cache') and not options['diagnostics']:
+        from duckdb_package import identity, lookup, source_compatible
+        cached = lookup(root, options['duckdb_cache'])
+        arguments += ['--duckdb-dependency-cache', options['duckdb_cache']]
+        if cached:
+            dependencies['DuckDB'] = f'reuse shared package {cached}'
+        elif source_compatible(root, local_duckdb, identity(root)['toolchain']):
+            dependencies['DuckDB'] = f'publish verified workspace install {local_duckdb}'
+        elif source_compatible(root, site_dependencies / 'duckdb', identity(root)['toolchain']):
+            dependencies['DuckDB'] = f'publish verified site install {site_dependencies / "duckdb"}'
+        else:
+            dependencies['DuckDB'] = 'build from pinned archives'
     elif verify_duckdb(root, local_duckdb):
         dependencies['DuckDB'] = f'reuse {local_duckdb}'
     elif verify_duckdb(root, site_dependencies / 'duckdb'):
@@ -131,7 +152,7 @@ def plan(root, options, site_dependencies=Path('/deps'), grpc_archives=Path('/gr
                 paths = [sdk / name]
                 if cache:
                     paths.append(cache / HDFSPP_ARCHIVES[name])
-                archive('Boost' if name == 'boost.tar.bz2' else name, digest, paths)
+                archive('Boost' if name == 'boost.tar.bz2' else name, digest, paths, repository_name=name)
     return {'dependencies': dependencies, 'errors': errors, 'arguments': arguments}
 
 

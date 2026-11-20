@@ -71,7 +71,19 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 层级、工程保障与资源分类已接入注册和统一入口；覆盖补齐、耗时优化及混合入口内部拆分后续逐步处理。测试清理和新增须取得与改动对应的运行证据，分类完成不构成所有产品承诺已有完整覆盖的声明。
 
-## 当前回归基线与待恢复入口（2026-11-04）
+## 当前回归证据与待恢复入口
+
+### 规划职责与旧 EP 读取清理（2026-11-19）
+
+实现检查点为 `d8a7aa4e`。本轮验证沿 LP/PP、必要准备、RDD/EP 和受限 AQE 的实际交接选择，未执行全仓或多机验收。测试夹具修复只补齐心跳中的 Worker 重启身份字段，不改变生产注册、调度或恢复合同，也未放宽超时、数据量或断言。
+
+- 历史验证范围包括必要准备、EP 合同与模块边界，以及补充读取、映射、非等值 AQE、计划服务、共享 Shuffle、统计及任务定义。各次验证分别属于其实际制品，不能合并计作最终全仓通过。
+- 补充报告中的 `native_physical_reuse` 超时已在同强度复核中通过（34.6 秒）；超时波动原因仍未确定。`native_physical_skew` 的容量等待在清理前基线也复现，修正测试夹具身份字段丢失后，原场景及新增字段往返断言所在的 `transport_rpc` 均通过。
+- `native_join_choice_audit` 的前序 Join Hash 布局复用断言仍失败；`native_analysis` 仍触发普通 Join 单任务闭合的能力拒绝。两项均已在各自变更前基线复现，未在本轮修复，不能据此宣称整体回归通过。下一步分别核对实际布局证明与测试预期、闭合求值域与单任务准入；不通过放宽断言或恢复旧规划路径消除失败。
+
+与远端 `main` 的 `e3246a68` 集成后，EP、Join、排序、聚合、边界、基础 AQE 及模块边界共 7 项通过；全局窗口及有序状态窗口 2 项通过。`native_physical_skew` 此时在规划阶段因 `complete global aggregate would gather input rows into one task` 被拒绝；远端 `e3246a68` 的独立源码快照原样运行也复现同一拒绝。主线新增的聚合完整域校验保持，不把较早制品的 skew 通过外推到合并结果；该入口仍待核对聚合阶段与测试形态，未通过削弱准入消除失败。
+
+### 较早制品的回归记录（2026-11-04 起）
 
 `native_physical_reuse` 在 2026-11-09 的 macOS Debug / 同一 DuckDB 2.0.0 SDK 下，于 `ExchangeRecoveryWorker` 的 `replay stale failures` 路径达到 200 次推进上限，报 `shared recovery did not converge`。区域封套延迟生成候选、恢复原始 master 区域编译三文件的主线 `7a9d5304`、以及候选复验均在同处失败；尚未定位为夹具或产品根因，不认定为本批新增回归，也不记该恢复入口通过。报告分别为 `runs/test-runner/20261109T100243Z-03fc4b36/report.json`、`runs/test-runner/20261109T100409Z-20042e8e/report.json`、`runs/test-runner/20261109T100452Z-1da20101/report.json`。候选其余 11 项所选检查通过；新旧四种完整编码计划指纹一致，不能替代恢复验证。未增加推进上限、跳过故障或修改调度机制。
 
@@ -345,6 +357,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | `native_physical_aggregate_demand` | IT：Limit/Offset 对最终 CAST 的需求、Join/共享 CTE 的完整或有限消费者 | `--pipeline-group aggregate-demand`，原闭合/共享物理证明、排序与未需求错误断言 |
 | `native_physical_boundaries` | IT：owned Query→固定内核→PP/片段的独立类型/非空/行域、端口/作用域/需求、统计/广播选择和篡改拒绝 | `--pipeline-group boundaries`，不启动 Worker；重建原 input-read Join 前提，原能力拒绝仍保留。DISTINCT 分别验证复合 Hash 键/类型/比较描述宽度不一致的类型层拒绝，以及三者宽度一致但去重键集合改变的冻结编码层拒绝；不得以提前触发宽度检查代替冻结计算检查。Set 验证两侧完整元组的请求键数与缺键拒绝，按当前复合路由合同判错 |
 | `native_state_codec` | IT：聚合状态与内部 HUGEINT/UHUGEINT/受控 STRUCT 的 pack/unpack、跨实例值及拒绝边界 | `--pipeline-group codec`，真实 DuckDB 实例；不声称网络或分布式聚合执行 |
+| `native_partitioned_window` | IT：复合分区键、NULL 与重复键、窗口帧及桶域拒绝 | `--pipeline-group partitioned-window`，复用原双 Worker 窗口夹具，独立于来源映射场景执行 |
 | `native_physical_mapping` | IT：异构 Union、结果/输入列置换/子集、Top-N 映射、必需列遗漏拒绝、Hash/Gather/Broadcast probe 读取 | `--pipeline-group mapping`，独立双 Worker；原物理修改、oracle 行袋/顺序与拒绝断言保留 |
 | `native_physical_errors` | IT：聚合最终 CAST/正需求错误、Join 谓词 CAST 错误、Worker 拒绝伪造非等值载荷 | `--pipeline-group errors`，独立双 Worker；同时核对原 oracle 错误及产品反馈，不以规划拒绝替代执行错误 |
 | `native_physical_reuse` / `native_physical_adaptive` / `native_physical_optimizations` | IT：分别拥有 Exchange/Hash 复用，coalesce/广播，窄管线/Union/计算键及组合 | 各自独立双 Worker fixture，原优化断言按组迁入，保持 60 秒超时；`native_window_group_limit` 独立 |

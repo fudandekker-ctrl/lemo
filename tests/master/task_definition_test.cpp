@@ -26,7 +26,7 @@
 #include "lemo/master/query_service.hpp"
 #include "lemo/worker/registration.hpp"
 #include "lemo/client/cluster.hpp"
-#include "lemo/cli/sql_execution.hpp"
+#include "lemo/cli/query_planning.hpp"
 #include "lemo/common/async_log.hpp"
 #include <sstream>
 #include "lemo/master/registry.hpp"
@@ -575,7 +575,7 @@ ExecutionPlan legacy_broadcast_plan(const NativeQuery &query, uint32_t partition
     return plan;
 }
 void registered_query(const fs::path &root,bool enabled,bool capacity=true,bool metadata=true) {
-    Environment tracing("LEMO_QUERY_TRACE_ENABLED","1");Environment budget("LEMO_WORKER_DEFINITION_CACHE_BYTES",capacity?"67108864":"0");
+    Environment tracing("CSPARK_QUERY_TRACE_ENABLED","1");Environment budget("LEMO_WORKER_DEFINITION_CACHE_BYTES",capacity?"67108864":"0");
     std::ostringstream trace;drain_logging();
     struct Capture {std::streambuf *old;explicit Capture(std::streambuf *value):old(std::clog.rdbuf(value)){}~Capture(){drain_logging();std::clog.rdbuf(old);}} capture(trace.rdbuf());
     uint64_t executions=0;

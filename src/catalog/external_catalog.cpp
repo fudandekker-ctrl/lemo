@@ -4,7 +4,7 @@
 #include <iceberg/table_metadata.h>
 #include <iceberg/partition_spec.h>
 #include <iceberg/transform.h>
-#include <sqlite3.h>
+#include "sqlite_registry.hpp"
 #include <algorithm>
 #include <fstream>
 #include <iomanip>
@@ -22,38 +22,14 @@ namespace lemo::metadata {
 namespace fs = std::filesystem;
 namespace {
 [[noreturn]] void fail(MetadataErrorCode code, const std::string &message) { throw MetadataError(code, message); }
-struct DB {
-    sqlite3 *db = nullptr;
-    explicit DB(const fs::path &path) {
-        if (sqlite3_open(path.c_str(), &db) != SQLITE_OK) {
-            if (db) sqlite3_close(db);
-            fail(MetadataErrorCode::IO, "open external catalog registry");
-        }
-        sqlite3_busy_timeout(db, 5000);
-        try { exec("PRAGMA synchronous=FULL"); } catch (...) { sqlite3_close(db); throw; }
-    }
-    ~DB() { sqlite3_close(db); }
-    void exec(const char *sql) {
-        if (sqlite3_exec(db, sql, nullptr, nullptr, nullptr) != SQLITE_OK)
-            fail(MetadataErrorCode::IO, sqlite3_errmsg(db));
-    }
+struct RegistryErrors {
+    static constexpr const char *open_message = "open external catalog registry";
+    static constexpr const char *bind_message = "registry bind";
+    static constexpr bool c_string_binding = true, null_as_empty = false;
+    [[noreturn]] static void fail(const char *message) { throw MetadataError(MetadataErrorCode::IO, message); }
 };
-struct Row {
-    DB &db; sqlite3_stmt *s = nullptr;
-    Row(DB &d, const char *sql) : db(d) {
-        if (sqlite3_prepare_v2(db.db, sql, -1, &s, nullptr) != SQLITE_OK) fail(MetadataErrorCode::IO, sqlite3_errmsg(db.db));
-    }
-    ~Row() { sqlite3_finalize(s); }
-    void bind(int n, const std::string &value) {
-        if (sqlite3_bind_text(s, n, value.c_str(), -1, SQLITE_TRANSIENT) != SQLITE_OK) fail(MetadataErrorCode::IO, "registry bind");
-    }
-    bool next() {
-        int code = sqlite3_step(s);
-        if (code != SQLITE_ROW && code != SQLITE_DONE) fail(MetadataErrorCode::IO, sqlite3_errmsg(db.db));
-        return code == SQLITE_ROW;
-    }
-    std::string text(int n) { return reinterpret_cast<const char *>(sqlite3_column_text(s, n)); }
-};
+using DB = RegistryDatabase<RegistryErrors>;
+using Row = DB::Row;
 bool identifier(const std::string &value) {
     return !value.empty() && value.size() <= 128 && value.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == value.npos;
 }

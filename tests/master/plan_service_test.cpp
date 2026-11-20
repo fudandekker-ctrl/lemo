@@ -6,6 +6,7 @@
 #include "lemo/worker/client.hpp"
 #include "lemo/master/query_service.hpp"
 #include "lemo/cli/sql_execution.hpp"
+#include "lemo/cli/query_planning.hpp"
 #include "lemo/master/planning.hpp"
 #include "../native_query_fixture.hpp"
 #include "lemo/master/adaptive_plan_state.hpp"
@@ -426,9 +427,9 @@ int main() {
     struct TraceCapture {
         std::ostringstream text;
         std::streambuf *previous=std::cerr.rdbuf(text.rdbuf());
-        TraceCapture() { setenv("LEMO_QUERY_TRACE_ENABLED","1",1); }
+        TraceCapture() { setenv("CSPARK_QUERY_TRACE_ENABLED","1",1); }
         void finish() { if(previous) {drain_logging();std::cerr.rdbuf(previous);previous=nullptr;} }
-        ~TraceCapture() { finish();unsetenv("LEMO_QUERY_TRACE_ENABLED"); }
+        ~TraceCapture() { finish();unsetenv("CSPARK_QUERY_TRACE_ENABLED"); }
     } trace;
     const auto root=fs::temp_directory_path()/("lemo-plan-service-"+std::to_string(getpid()));
     try {
@@ -502,10 +503,10 @@ int main() {
         rejects([&]{decode_read_context(encode_read_context(context)+" trailing");});
         // A client from the old submission protocol must fail before admission.
         ClusterClient typed(service.endpoint(),1000);
-        cspark::wire::SubmitPlanRequest obsolete;
+        lemo::wire::SubmitPlanRequest obsolete;
         obsolete.set_partitions(3);obsolete.set_principal("reader");
         *obsolete.mutable_plan()=protobuf::to_wire(plan);
-        rejects([&]{typed.call<cspark::wire::QuerySubmission>(obsolete,&cspark::wire::Cluster::Stub::SubmitPlan);});
+        rejects([&]{typed.call<lemo::wire::QuerySubmission>(obsolete,&lemo::wire::Cluster::Stub::SubmitPlan);});
         for(unsigned i=0;i<32;++i)rejects([&]{typed.cancel_query("unknown-"+std::to_string(i));});
         check(resolutions==0,"invalid control requests admitted a query");
         const auto request="submit_plan 1 \"query\" 3 \"reader\" "+quote(wire);

@@ -15,6 +15,26 @@ std::string text(std::istream &in) {
     require(bool(in >> std::quoted(value)) && value.size() <= 1048576 && value.find('\0') == value.npos);
     return value;
 }
+std::string partition_hex(const std::string &bytes) {
+    static constexpr char digits[] = "0123456789abcdef";
+    std::string result;
+    for (const unsigned char byte : bytes) {
+        result += digits[byte >> 4]; result += digits[byte & 15];
+    }
+    return result;
+}
+std::string partition_bytes(const std::string &hex) {
+    require(hex.size() % 2 == 0);
+    std::string result;
+    const auto digit = [](char c) {
+        const auto index = std::string("0123456789abcdef").find(c);
+        require(index != std::string::npos);
+        return index;
+    };
+    for (size_t i = 0; i < hex.size(); i += 2)
+        result += static_cast<char>((digit(hex[i]) << 4) | digit(hex[i + 1]));
+    return result;
+}
 } // namespace
 MetadataTable resolve_metadata_table(const std::string &name, const std::string &catalog,
                                      const std::string &ns) {
@@ -119,7 +139,23 @@ void normalize_overwrite_partitions(std::vector<int64_t> &values) {
     if (std::adjacent_find(values.begin(), values.end()) != values.end())
         throw MetadataError(MetadataErrorCode::Validation, "partition overwrite values must be distinct");
 }
+void normalize_overwrite_values(MetadataPartitionValues &scope) {
+    if (!scope.source_id || scope.values.empty() || scope.values.size() > metadata_overwrite_partition_limit)
+        throw MetadataError(MetadataErrorCode::Validation, "typed overwrite requires a source and 1 to 10000 values");
+    size_t bytes = 0;
+    for (const auto &value : scope.values) {
+        if (value && value->size() > 512 * 1024 - bytes)
+            throw MetadataError(MetadataErrorCode::Validation, "partition overwrite values exceed the metadata limit");
+        if (value) bytes += value->size();
+    }
+    std::sort(scope.values.begin(), scope.values.end());
+    if (std::adjacent_find(scope.values.begin(), scope.values.end()) != scope.values.end())
+        throw MetadataError(MetadataErrorCode::Validation, "partition overwrite values must be distinct");
+}
 void metadata_write(std::ostream &out, const MetadataWrite &w) {
+    if (w.overwrite_values && (w.overwrite_partition || w.overwrite_partitions || w.cow_delete ||
+        w.rewrite_partition || !w.rewrite_files.empty() || !w.overwrite))
+        throw MetadataError(MetadataErrorCode::Validation, "typed overwrite envelopes are mutually exclusive");
     if (!w.rewrite_files.empty()) {
         if (w.rewrite_partition) out << "rewrite_partition " << *w.rewrite_partition << ' ';
         else out << "rewrite_files ";
@@ -128,7 +164,15 @@ void metadata_write(std::ostream &out, const MetadataWrite &w) {
     }
     if (w.pg_receipt) out << "pg_receipt ";
     if (w.cow_delete) out << (w.cow_update ? "cow_update " : "cow_delete ") << w.cow_delete->field_id << ' ' << w.cow_delete->value << ' ';
-    if (w.overwrite_partitions) {
+    if (w.overwrite_values) {
+        auto scope = *w.overwrite_values;
+        normalize_overwrite_values(scope);
+        out << "partition_values_overwrite " << scope.source_id << ' ' << scope.values.size() << ' ';
+        for (const auto &value : scope.values) {
+            out << value.has_value() << ' ';
+            if (value) out << std::quoted(partition_hex(*value)) << ' ';
+        }
+    } else if (w.overwrite_partitions) {
         if (w.overwrite_partition)
             throw MetadataError(MetadataErrorCode::Validation, "partition overwrite envelopes are mutually exclusive");
         auto values = *w.overwrite_partitions;
@@ -174,7 +218,17 @@ MetadataWrite metadata_write(std::istream &in) {
     }
     if (tag.empty() && in.peek() == 'p') require(bool(in >> tag));
     if (!tag.empty()) {
-        if (tag == "partition_set_overwrite") {
+        if (tag == "partition_values_overwrite") {
+            auto &scope = w.overwrite_values.emplace();
+            size_t count;
+            require(bool(in >> scope.source_id >> count) && count > 0 && count <= metadata_overwrite_partition_limit);
+            for (size_t i = 0; i < count; ++i) {
+                unsigned present;
+                require(bool(in >> present) && present <= 1);
+                scope.values.push_back(present ? std::optional<std::string>(partition_bytes(text(in))) : std::nullopt);
+            }
+            normalize_overwrite_values(scope);
+        } else if (tag == "partition_set_overwrite") {
             size_t count;
             require(bool(in >> count) && count > 0 && count <= metadata_overwrite_partition_limit);
             auto &values = w.overwrite_partitions.emplace(count);

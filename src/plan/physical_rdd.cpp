@@ -16,9 +16,9 @@ std::vector<uint32_t> bucket_domain(uint32_t count) {
     std::vector<uint32_t> result(count); std::iota(result.begin(), result.end(), 0); return result;
 }
 bool contains(const std::vector<uint32_t> &domain, uint32_t partition) {
-    // Generated domains use the partition ordinal as identity. Sparse or
-    // reordered source domains retain the exact membership check below.
-    if(partition<domain.size() && domain[partition]==partition)return true;
+    // Dense output domains can confirm membership directly. Source and narrow
+    // domains may carry arbitrary IDs in their original order.
+    if (partition < domain.size() && domain[partition] == partition) return true;
     return std::find(domain.begin(), domain.end(), partition) != domain.end();
 }
 OutputRef evaluated_input(const PhysicalPlan &plan, OutputRef output) {
@@ -414,14 +414,12 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
             const bool replicated = (node.kind()==PhysicalNodeKind::GlobalRank && dynamic_cast<const GlobalRankNode &>(node).parameters().role==GlobalRankPhase::Apply && dependency.port==node.inputs()[1].port) || (node.kind() == PhysicalNodeKind::Offset &&
                 dynamic_cast<const OffsetNode &>(node).parameters().role == OffsetPhase::Apply && dependency.port == node.inputs()[1].port) || (node.kind() == PhysicalNodeKind::BroadcastJoin &&
                 dependency.port == dynamic_cast<const BroadcastJoinNode &>(node).parameters().build_port) ||
-                (node.kind() == PhysicalNodeKind::PartitionedNestedLoopJoin && !rdd.cartesian_inputs &&
-                dependency.port == dynamic_cast<const PartitionedNestedLoopJoinNode &>(node).parameters().replicated_port) ||
+                (node.kind() == PhysicalNodeKind::PartitionedNestedLoopJoin &&
+                input->domain == ConsumptionDomain::ReplicatedBuild) ||
                 (node.kind() == PhysicalNodeKind::RangeRoute && dependency.port == node.inputs()[1].port) ||
-                (node.kind()==PhysicalNodeKind::ClosedSubquery &&
-                dynamic_cast<const ClosedSubqueryNode &>(node).parameters().stream_port &&
-                dependency.port!=*dynamic_cast<const ClosedSubqueryNode &>(node).parameters().stream_port);
+                (node.kind() == PhysicalNodeKind::ClosedSubquery && input->domain == ConsumptionDomain::ReplicatedBuild);
             require(dependency.replicated_input == replicated,
-                "replicated read marker differs from Broadcast Join build input");
+                "replicated read marker differs from the prepared input role");
             require(parent.output == dependency.producer && graph.outputs.at(input->producer) == dependency.parent,
                 "parent RDD differs from physical input");
             properties.emplace(dependency.port, prepared.properties().at(input->producer));

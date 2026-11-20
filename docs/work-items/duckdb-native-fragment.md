@@ -3,7 +3,7 @@
 2026-10-29。基线 `47224538306dc4bdac89be23572d465426a0a515`，分支
 `codex/duckdb-distributed-planning-20261029`。用户授权先实现原生规划、输入替换、
 序列化及独立实例重建的闭环。本片没有切换生产查询入口、修改 BoundPlan/wire、
-接入网络 Worker 或加入新的分布式算子。目标见[总体方案](../design/duckdb-distributed-planning.md)。
+接入网络 Worker 或加入新的分布式算子。目标见[总体方案](../design/planning.md)。
 
 ## 实际实现
 
@@ -38,7 +38,7 @@ NativeFragment 为内部同制品实验值：版本、结果签名及有限大�
 ## 上游实现依据与差异
 
 实际读取固定 DuckDB **2.0.0** 本地源码归档，来源 SHA-256 及前期审计见
-[证据](../design/duckdb-distributed-planning.md#111-依赖身份和阅读方式)。
+[证据](../reference/planning-kernel.md#111-依赖身份和阅读方式)。
 本片在编辑前再次核对了以下源码及上游测试片段，没有执行上游测试：
 
 | 上游路径 / 机制 | 采用点及适配 |

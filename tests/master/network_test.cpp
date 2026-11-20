@@ -77,10 +77,10 @@ void verify_statistics(const fs::path &job, const lemo::test::RegisteredCoordina
     check(!fs::exists(job/"tasks") && !fs::exists(job/"result-coalescing.plan"),"query persisted restart state");
 }
 void drop_submit_reply(const lemo::Endpoint &endpoint, const std::string &session, const lemo::RemoteTask &task) {
-    struct LostReply : cspark::wire::Worker::Service {
-        std::unique_ptr<cspark::wire::Worker::Stub> upstream;
-        grpc::Status SubmitTask(grpc::ServerContext *, const cspark::wire::SubmitTaskRequest *request,
-                                cspark::wire::Ack *response) override {
+    struct LostReply : lemo::wire::Worker::Service {
+        std::unique_ptr<lemo::wire::Worker::Stub> upstream;
+        grpc::Status SubmitTask(grpc::ServerContext *, const lemo::wire::SubmitTaskRequest *request,
+                                lemo::wire::Ack *response) override {
             grpc::ClientContext context;
             context.set_deadline(std::chrono::system_clock::now()+std::chrono::seconds(3));
             const auto status=upstream->SubmitTask(&context,*request,response);
@@ -88,15 +88,15 @@ void drop_submit_reply(const lemo::Endpoint &endpoint, const std::string &sessio
             return {grpc::StatusCode::UNAVAILABLE,"injected lost submit reply"};
         }
     } proxy;
-    proxy.upstream=cspark::wire::Worker::NewStub(grpc::CreateChannel(endpoint.str(),grpc::InsecureChannelCredentials()));
+    proxy.upstream=lemo::wire::Worker::NewStub(grpc::CreateChannel(endpoint.str(),grpc::InsecureChannelCredentials()));
     grpc::ServerBuilder builder;int port=0;
     builder.AddListeningPort("127.0.0.1:0",grpc::InsecureServerCredentials(),&port);
     builder.RegisterService(&proxy);auto server=builder.BuildAndStart();
     check(server && port>0,"cannot start lost reply proxy");
-    auto stub=cspark::wire::Worker::NewStub(grpc::CreateChannel("127.0.0.1:"+std::to_string(port),grpc::InsecureChannelCredentials()));
+    auto stub=lemo::wire::Worker::NewStub(grpc::CreateChannel("127.0.0.1:"+std::to_string(port),grpc::InsecureChannelCredentials()));
     grpc::ClientContext context;context.set_deadline(std::chrono::system_clock::now()+std::chrono::seconds(3));
-    cspark::wire::SubmitTaskRequest request;request.set_incarnation(session);*request.mutable_task()=lemo::protobuf::to_wire(task);
-    cspark::wire::Ack response;
+    lemo::wire::SubmitTaskRequest request;request.set_incarnation(session);*request.mutable_task()=lemo::protobuf::to_wire(task);
+    lemo::wire::Ack response;
     check(stub->SubmitTask(&context,request,&response).error_code()==grpc::StatusCode::UNAVAILABLE,"lost submit reply was delivered");
     server->Shutdown();server->Wait();
 }
@@ -389,10 +389,10 @@ void run_rpc_reuse(const fs::path &root) {
     std::vector<std::shared_ptr<grpc::Channel>> channels;
     for(int i=0;i<8;++i) {
         channels.push_back(grpc::CreateChannel(server.endpoint().str(),grpc::InsecureChannelCredentials()));
-        auto stub=cspark::wire::Transport::NewStub(channels.back());
+        auto stub=lemo::wire::Transport::NewStub(channels.back());
         grpc::ClientContext context;context.set_deadline(std::chrono::system_clock::now()+std::chrono::seconds(1));
-        cspark::wire::HealthResponse response;
-        check(stub->Health(&context,cspark::wire::Empty{},&response).ok(),"idle channel setup failed");
+        lemo::wire::HealthResponse response;
+        check(stub->Health(&context,lemo::wire::Empty{},&response).ok(),"idle channel setup failed");
     }
     check(client.health()==server.incarnation(),"idle channels blocked RPC workers");
     std::cout << "PASS gRPC lifecycle, idle channels, errors, no replay and file transfer\n";

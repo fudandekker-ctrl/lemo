@@ -476,7 +476,7 @@ static ExpandedRegionPlan expand_regions(const ExecutionPlan &plan,
             retain(stage.id, begin, proof);
             continue;
         }
-        require(stage.native_variants.size() <= 128 && !stage.physical_read, "invalid region variants/read revision");
+        require(stage.native_variants.size() <= 128, "invalid region variants");
         for (const auto &variant : stage.native_variants)
             require(is_native_region(variant) && variant.output_schema == stage.native_fragment->output_schema,
                 "region variant changes output or computation format");
@@ -742,34 +742,6 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
             if (stage.native_fragment->partitioning.scope == NativePartitionScope::Single)
                 require(stage.tasks.size() == 1, "native global operator requires one complete Task");
         }
-        if (stage.physical_read) {
-            const auto &read = *stage.physical_read;
-            require(read.plan && read.node && read.revision <= 1 && read.buckets > 1 && read.buckets <= 4096 &&
-                read.boundaries.size() == stage.tasks.size() + 1 && read.boundaries.front() == 0 &&
-                read.boundaries.back() == read.buckets && stage.native_fragment && stage.exchanges.empty(),
-                "invalid physical Shuffle-read revision");
-            const auto &fragment = *stage.native_fragment;
-            require(fragment.sources.size() == 1 &&
-                (fragment.partitioning.scope == NativePartitionScope::RowLocal || fragment.partitioning.scope == NativePartitionScope::HashAggregate),
-                "unsupported physical coalesce computation");
-            for (size_t i = 0; i < stage.tasks.size(); ++i) {
-                const auto &task = stage.tasks[i];
-                require(read.boundaries[i] < read.boundaries[i + 1] && task.id == read.boundaries[i] &&
-                    (read.revision || read.boundaries[i + 1] == read.boundaries[i] + 1) &&
-                    task.input_ports.size() == 1 && task.input_ports[0].kind == PartitionReadKind::Shuffle &&
-                    !task.input_ports[0].read_group && task.output_ports.size() == 1 && task.output_ports[0].layout == OutputLayout::Single,
-                    "physical Shuffle-read domain differs from Task");
-                std::set<uint32_t> buckets;
-                for (const auto &input : task.inputs) {
-                    require(input.producer && input.producer->partition >= read.boundaries[i] &&
-                        input.producer->partition < read.boundaries[i + 1], "physical read outside selected bucket interval");
-                    const auto end = input.shuffle ? input.shuffle->bucket_end : input.producer->partition+1;
-                    require(end <= read.boundaries[i+1],"shared physical read outside bucket interval");
-                    for (auto bucket = input.producer->partition; bucket < end; ++bucket) buckets.insert(bucket);
-                }
-                require(buckets.size() == read.boundaries[i + 1] - read.boundaries[i], "incomplete physical bucket interval");
-            }
-        }
         for (const auto &exchange : stage.exchanges) {
             stage_output_schema(stage, exchange.port);
             require(partitioned_exchange(exchange.kind) || exchange.kind == ExchangeKind::Broadcast || exchange.kind == ExchangeKind::Gather, "unknown exchange kind");
@@ -777,8 +749,8 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
             require(exchange.buckets > 0 && exchange.buckets <= 10000, "invalid exchange layout");
             require(partitioned_exchange(exchange.kind) || (!exchange.single_key() && exchange.key_fields.empty() && exchange.buckets == 1), "non-hash exchange layout");
         }
-        require(stage.native_variants.size() <= 128 && (stage.native_variants.empty() || !stage.physical_read),
-            "variant Stage cannot use a single AQE read revision");
+        require(stage.native_variants.size() <= 128,
+            "native variant limit");
         uint32_t checked_variant=0;
         for (const auto &variant : stage.native_variants) {
             (void)checked_stage_computation(stage,++checked_variant);
@@ -978,7 +950,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                     continue;
                 }
                 if (contract.scope == NativePartitionScope::GroupedUnionLocal) {
-                    require(stage.native_variants.empty() && stage.exchanges.empty() && !stage.physical_read && stage.shuffle_reads.empty() &&
+                    require(stage.native_variants.empty() && stage.exchanges.empty() && stage.shuffle_reads.empty() &&
                         !task.native_variant && !task.partition_id && task.input_ports.size()==plan_native_fragment(stage,task).sources.size() &&
                         task.output_ports.size()==1 && task.output_ports[0].layout==OutputLayout::Single && task.output_ports[0].buckets==1 &&
                         task.output_ports[0].partition==0,
@@ -1533,7 +1505,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
     };
     visit(plan.result_stage,0); require(order.size() == stages.size(), "unreachable stage");
     for (const auto &stage : plan.stages) if (!reused.count(stage.id) && !stage.shuffle_reads.empty()) {
-        require(!stage.physical_read && stage.native_fragment.has_value(),"ambiguous physical Shuffle reads");
+        require(stage.native_fragment.has_value(),"ambiguous physical Shuffle reads");
         const auto actual = plan_analysis_detail::analyze(plan,stage);
         require(actual.groups == stage.shuffle_reads,"Shuffle read groups differ from frozen computation/input domains");
     }
@@ -1543,7 +1515,6 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
     require(!plan.stages.empty() && plan.stages.size()<=10000,"invalid stage count");
     auto checked=build_validation_evidence(plan,nullptr);
     for(const auto &stage:plan.stages)if(stage.native_fragment && is_native_region(*stage.native_fragment) && !stage.shuffle_reads.empty()) {
-        require(!stage.physical_read,"ambiguous region Shuffle reads");
         require(checked->stages.at(stage.id)->shuffle_analysis.groups==stage.shuffle_reads,
             "region Shuffle read groups differ from computation/input domains");
     }
@@ -1590,7 +1561,6 @@ std::vector<uint32_t> validate_plan_reusing(const ExecutionPlan &plan,
         bool can_reuse=previous && previous->stages.count(stage.id) && checked->stages.at(stage.id)==previous->stages.at(stage.id);
         for(const auto &node:checked->stages.at(stage.id)->nodes)can_reuse&=reused.count(node.id)!=0;
         if(!can_reuse) {
-            require(!stage.physical_read,"ambiguous Shuffle reads");
             require(checked->stages.at(stage.id)->shuffle_analysis.groups==stage.shuffle_reads,
                 "Shuffle read groups differ from computation/input domains");
         }

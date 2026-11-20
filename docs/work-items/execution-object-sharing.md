@@ -31,7 +31,7 @@ Q40/Q15/Q67单轮trace定位到master的Stage编码后收尾与同步描述：Q6
 
 读取 `EnsureRequirements.ensureDistributionAndOrdering` 及 `EnsureRequirementsSuite` 的 PartitioningCollection、多输入键重排反例，`DAGSchedulerSuite` 的 trivial shuffle with fetch failure：选中输入缺失后补算上游缺失分区，再完成剩余结果，不能由编译器自行另选输出。当前重构只改变编译记录/接口，恢复与取消仍归现有运行模块；未重新审计完整 AQE、广播、推测执行及取消机制，不声称已迁移这些实现。
 
-固定 DuckDB v2.0.0 归档 SHA256 为 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`。实际读取 `physical_plan/plan_get.cpp::PhysicalPlanGenerator::CreatePlan`、`operator/set/physical_cte.cpp` 的 consumer 身份/独立读取与注销，以及 `projection_pullup_projection_map.test`、`annotated_and_auto_materialized.test` 的绑定、重复槽及 CTE 场景。节点内原生计算、CTE 状态、列绑定与可变树复制隔离保留；cspark 只选择跨 Task 的计算边界和分区绑定，不复制 DuckDB pipeline、共享交换或 spill 算法。另核对同一归档 `bound_window_expression.cpp::PartitionsAreEquivalent/GetSharedOrders` 及 `materialized_cte_sibling_column_pruning.test`；共享读取与窗口候选的提取保留原生键比较、词法绑定与 occurrence 规则。未执行上游测试。内部结构和接口的唯一合同见[物理计划设计](../design/physical-plan.md#执行编译的内部边界)。
+固定 DuckDB v2.0.0 归档 SHA256 为 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`。实际读取 `physical_plan/plan_get.cpp::PhysicalPlanGenerator::CreatePlan`、`operator/set/physical_cte.cpp` 的 consumer 身份/独立读取与注销，以及 `projection_pullup_projection_map.test`、`annotated_and_auto_materialized.test` 的绑定、重复槽及 CTE 场景。节点内原生计算、CTE 状态、列绑定与可变树复制隔离保留；cspark 只选择跨 Task 的计算边界和分区绑定，不复制 DuckDB pipeline、共享交换或 spill 算法。另核对同一归档 `bound_window_expression.cpp::PartitionsAreEquivalent/GetSharedOrders` 及 `materialized_cte_sibling_column_pruning.test`；共享读取与窗口候选的提取保留原生键比较、词法绑定与 occurrence 规则。未执行上游测试。内部结构和接口的唯一合同见[物理计划设计](../design/planning/compilation.md#执行编译的内部边界)。
 
 ## 验证要求
 
@@ -93,7 +93,7 @@ Q66 框架开销修正：后续多输出校验在逐 Task 路径重新解码 Reg
 1. 同一受检叶计算输入、相同 native factory 下，新旧最终片段、来源映射、输出、variant 与完整执行计划等价；叶 factory 调用数不增加，被多输出组装替代的中间封套不再生成。工厂调用数只是工作量证明，不代表速度收益。
 2. 覆盖单节点、普通窄链、多输出共享 stem、重复读者、同分区与跨 Task fanout、相同内容不同所有者、不同 variant、禁止跨 Exchange/求值域/Rank/Offset/Range 的反例；共享计算不能被复制求值，未需求错误和 NULL/空输入语义保持。
 3. 非法端口、read-group、来源 Schema、共享引用、循环及大小超限仍在编译或原外部接收边界拒绝；不得删减最终验证或放宽既有断言。
-4. 先经 runner `--list` 选择直接相关合同与执行场景；现有 `native_physical_boundaries` 的已知 ordinality 失败沿 [验证基线](../testing/README.md#当前回归基线与待恢复入口2026-11-04) 单列，不冒充通过或以跳过代替覆盖。代码及文档就绪后独立 review、一次范围匹配回归；性能对照另按明确授权开展。
+4. 先经 runner `--list` 选择直接相关合同与执行场景；现有 `native_physical_boundaries` 的已知 ordinality 失败沿 [验证基线](../testing/README.md#当前回归证据与待恢复入口) 单列，不冒充通过或以跳过代替覆盖。代码及文档就绪后独立 review、一次范围匹配回归；性能对照另按明确授权开展。
 
 `physical_compilation.hpp` 的私有 `RegionDefinition` 保存受检叶引用和图；`physical_regions.cpp` 在多输出组装完成后统一调用原 `make_native_region_base`。融合仅使用原封套暴露的合同摘要；变体内容等价仍比较来源、Schema、全部叶片段和图。已有区域工厂产物保留其节点和子计算证据。`region_compile_audit` 核对最终节点仍引用工厂证据、片段完整等价及最终计划指纹。
 
@@ -104,7 +104,7 @@ Q66 框架开销修正：后续多输出校验在逐 Task 路径重新解码 Reg
 
 本批仅收口中间区域封套生成，未关闭整个 SQL 固定开销问题。独立 agent 在完整源码副本与独立上下文审查；最终生产/测试内容与受审 SHA 一致，未发现可操作问题，不等于整仓正确。
 
-- `runs/test-runner/20261109T100243Z-03fc4b36/report.json` 的 12 项所选检查中 11 项通过。`native_physical_reuse` 在恢复夹具的 200 次推进上限失败，原始主线区域编译三文件对照 `20261109T100409Z-20042e8e` 和候选复验 `20261109T100452Z-1da20101` 同处失败；未改夹具或生产恢复机制。该缺口及原 ordinality 限制沿[回归基线](../testing/README.md#当前回归基线与待恢复入口2026-11-04)保留，不记通过。
+- `runs/test-runner/20261109T100243Z-03fc4b36/report.json` 的 12 项所选检查中 11 项通过。`native_physical_reuse` 在恢复夹具的 200 次推进上限失败，原始主线区域编译三文件对照 `20261109T100409Z-20042e8e` 和候选复验 `20261109T100452Z-1da20101` 同处失败；未改夹具或生产恢复机制。该缺口及原 ordinality 限制沿[回归基线](../testing/README.md#当前回归证据与待恢复入口)保留，不记通过。
 - 工厂证据引用、完整片段与最终变体核对、已有 Region 非规范空白封套原值保留通过；单例工厂只调用一次。扫描、宽投影、Join、共享菱形四种场景新旧完整编码计划指纹一致，记录在 `runs/q4-envelope-comparison/local-plan-equivalence.json`。这些静态来源场景不执行数据文件，实际运行另由下项覆盖。
 - 远端 SF10 本地磁盘 Q4：前后各一次预热、各五次正式轮，交替顺序；12 次执行、同文件 DuckDB oracle、实际完整结果、公开描述、EXPLAIN 均一致，均为 17 Stage / 155 Attempt，trace 完整且本轮服务清理成功。运行制品仅 `bin/cspark` 不同；实际 CPU、内存、端口及数据合同相同。目录 `runs/q4-envelope-comparison` 保存原始报告入口、制品清单、逐轮指标和汇总。EXPLAIN 不是 AQE 最终 wire 逐字节证明，未将其扩为全99验收或归档 nightly。
 - 正式轮中位数：区域编译 **145.99 → 134.41 ms**（下降 11.58 ms / 7.93%）；查询编译 **305.88 → 295.89 ms**；客户端到首次派发 **466.46 → 457.18 ms**。区域阶段的下降在各正式轮重复观察到。SQL 总耗时 **4.147 → 4.186 s**，未观察到整体收益；共享环境不支持据此断言稳定收益或退化。阶段嵌套不相加，剩余叶编码、前端类型描述、校验和 Worker 准备仍需分别取证。
@@ -114,7 +114,7 @@ Q66 框架开销修正：后续多输出校验在逐 Task 路径重新解码 Reg
 
 本批范围仅为 `typed_execution.cpp` 的私有校验表示：原路径将展开图复制到持久证据，再对两份图分别重绑输出引用；现改为临时展开图保存 Stage 范围，输出引用只重绑一次，完整校验成功后将新产物移入持久证据。原计划快照、逐 Task 合同、完整域检查、Shuffle 声明校验、上游修订失效、共享旧证据与外部原始值入口均保留。类型语义迁移及区域叶编译不属于本批，父问题仍有剩余范围。
 
-采用固定 DuckDB v2.0.0 `ClientContext::CreatePreparedStatementInternal` 的拥有者移交方式（规划完成后 move 逻辑树），以及 `LogicalOperator::Copy` 与 `test_plan_serialization.cpp` 所体现的独立可变树约束；不改变 DuckDB 内核复制、绑定或执行机制，未运行上游测试。此前完整区域校验规则仍由 [PhysicalPlan 合同](../design/physical-plan.md#窄依赖与-mapreduce-执行区域)维护。
+采用固定 DuckDB v2.0.0 `ClientContext::CreatePreparedStatementInternal` 的拥有者移交方式（规划完成后 move 逻辑树），以及 `LogicalOperator::Copy` 与 `test_plan_serialization.cpp` 所体现的独立可变树约束；不改变 DuckDB 内核复制、绑定或执行机制，未运行上游测试。此前完整区域校验规则仍由 [PhysicalPlan 合同](../design/planning/compilation.md#窄依赖与-mapreduce-执行区域)维护。
 
 新增检查沿真实多输出区域与快照入口，核对未改变生产者复用、非零输出端口、公共展开不修改调用者、非法端口拒绝、失败不发布部分证据及旧证据继续有效。独立 agent 在固定完整源码快照和独立上下文审查，未发现可操作问题；不等于全仓正确。
 

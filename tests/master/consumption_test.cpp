@@ -3,7 +3,7 @@
 #include "../remote_result_fixture.hpp"
 #include "../schema_fixture.hpp"
 #include "../rpc_fixture.hpp"
-#include "lemo/cli/sql_execution.hpp"
+#include "lemo/cli/query_planning.hpp"
 #include "lemo/master/query_service.hpp"
 #include "lemo/native_planning/query.hpp"
 #include "../native_query_fixture.hpp"
@@ -415,14 +415,14 @@ void maintenance_isolation(const fs::path &root,const fs::path &file,const std::
     struct TraceEnvironment {
         std::optional<std::string> enabled,directory;
         ~TraceEnvironment() {
-            if(enabled)::setenv("LEMO_QUERY_TRACE_ENABLED",enabled->c_str(),1);else ::unsetenv("LEMO_QUERY_TRACE_ENABLED");
-            if(directory)::setenv("LEMO_QUERY_TRACE_DIR",directory->c_str(),1);else ::unsetenv("LEMO_QUERY_TRACE_DIR");
+            if(enabled)::setenv("CSPARK_QUERY_TRACE_ENABLED",enabled->c_str(),1);else ::unsetenv("CSPARK_QUERY_TRACE_ENABLED");
+            if(directory)::setenv("CSPARK_QUERY_TRACE_DIR",directory->c_str(),1);else ::unsetenv("CSPARK_QUERY_TRACE_DIR");
         }
     } trace;
-    if(const auto value=lemo::get_environment("LEMO_QUERY_TRACE_ENABLED"))trace.enabled=value;
-    if(const auto value=lemo::get_environment("LEMO_QUERY_TRACE_DIR"))trace.directory=value;
-    check(::setenv("LEMO_QUERY_TRACE_ENABLED","1",1)==0 &&
-        ::setenv("LEMO_QUERY_TRACE_DIR",(root/"traces").c_str(),1)==0,"cannot enable fixture diagnostics");
+    if(const auto value=lemo::get_environment("CSPARK_QUERY_TRACE_ENABLED"))trace.enabled=value;
+    if(const auto value=lemo::get_environment("CSPARK_QUERY_TRACE_DIR"))trace.directory=value;
+    check(::setenv("CSPARK_QUERY_TRACE_ENABLED","1",1)==0 &&
+        ::setenv("CSPARK_QUERY_TRACE_DIR",(root/"traces").c_str(),1)==0,"cannot enable fixture diagnostics");
     QueryConsumptionOptions consumption{500,10};consumption.result_renew_ms=20;
     ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{},10000,
         [&](const NativeQuery &query,uint32_t,const std::string &principal,const lemo::PlanningCheck &) {

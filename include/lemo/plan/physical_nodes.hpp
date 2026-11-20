@@ -94,6 +94,8 @@ protected:
 // Pure contracts over owned values; no strategy selection or runtime access.
 InputRequirements physical_input_requirements(const PhysicalNode &);
 PhysicalOutputProperties derive_physical_output_properties(const PhysicalNode &, const ChildProperties &);
+// Validate the actual input properties before deriving the prepared outputs.
+PhysicalOutputProperties derive_prepared_output_properties(const PhysicalNode &, const ChildProperties &);
 bool same_hash_contract(const HashContract &, const HashContract &);
 // Frozen region computation equality, normalized through declared input bindings.
 // Producer identities and source positions may change; semantic values may not.
@@ -164,5 +166,11 @@ private:
     };
 #include "physical_node_list.inc"
 #undef CSPARK_PHYSICAL_NODE
+
+bool broadcast_join_codec_supported(const NodeDescription &);
+std::unique_ptr<BroadcastJoinNode> make_broadcast_join(
+    NodeDescription, JoinSpec, uint32_t build_port);
+std::unique_ptr<PartitionedNestedLoopJoinNode> make_partitioned_nested_loop_join(
+    NodeDescription, JoinType, RegionRef, std::optional<uint32_t> build_port);
 
 } // namespace lemo::physical

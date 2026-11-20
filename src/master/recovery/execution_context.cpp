@@ -52,10 +52,10 @@ AdaptivePlanState::AdaptivePlanState(std::shared_ptr<const ExecutionPlanSnapshot
     require(bool(current_state_), "missing original plan snapshot");
     original_sha256_ = current_state_->sha256();
 }
-std::optional<AdaptivePlanRevision> AdaptivePlanState::select_and_append(const ExecutionPlan &current,
+std::optional<AdaptivePlanState::PreparedRevision> AdaptivePlanState::prepare_revision(const ExecutionPlan &current,
     uint32_t stage, const Materialization &source, const Materialization *secondary,
     const AdaptiveOptimizationOptions &options, AdaptiveDecisionDiagnostic *diagnostic,
-    const AdaptivePhysicalPlan *physical, const std::function<bool(AdaptivePlanRevision)> &admit) {
+    const AdaptivePhysicalPlan *physical, const std::function<bool(AdaptivePlanRevision)> &admit) const {
     if(diagnostic)*diagnostic={};
     if(revisions_>=64) {
         if(diagnostic)diagnostic->outcome="revision-count-limit";
@@ -88,12 +88,26 @@ std::optional<AdaptivePlanRevision> AdaptivePlanState::select_and_append(const E
         if(diagnostic)diagnostic->outcome="revision-byte-limit";
         return {};
     }
-    computations_.clear();
+    std::vector<uint32_t> computations;
     if(decision->rule==AdaptiveRule::Broadcast || decision->rule==AdaptiveRule::Skew)
-        computations_.push_back(decision->consumer_stage);
-    previous_state_=current_state_;current_state_=decision->snapshot;bytes_+=payload_size;++revisions_;
+        computations.push_back(decision->consumer_stage);
     if(diagnostic)diagnostic->outcome="admitted";
-    return candidate;
+    return PreparedRevision(this, std::move(candidate),
+        ValidatedAdaptivePlan(decision->snapshot, current_state_, computations), payload_size, revision);
+}
+
+void AdaptivePlanState::commit_revision(PreparedRevision prepared,
+    const std::function<void(const PreparedRevision &)> &install) {
+    require(prepared.owner_ == this && prepared.base_revision_ == revisions_ &&
+        prepared.proof_.base_ == current_state_ && prepared.proof_.snapshot_,
+        "prepared revision no longer follows installed plan");
+    require(bool(install), "missing revision installation");
+    install(prepared);
+    previous_state_ = std::move(current_state_);
+    current_state_ = std::move(prepared.proof_.snapshot_);
+    computations_.swap(prepared.proof_.computations_);
+    bytes_ += prepared.bytes_;
+    ++revisions_;
 }
 
 } // namespace lemo

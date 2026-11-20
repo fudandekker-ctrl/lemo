@@ -103,8 +103,9 @@ struct RpcCompletion {
 };
 std::future<void> launch_rpc(std::string endpoint,std::function<std::string(ClusterClient &)> request,
     std::shared_ptr<std::promise<std::string>> promise,std::shared_ptr<RpcCompletion> completion){
-    const auto timeout=rpc_timeout();HelperSignalMask mask;
-    return std::async(std::launch::async,[endpoint=std::move(endpoint),request=std::move(request),timeout,promise,completion]{
+    const auto timeout=rpc_timeout();const auto trace=new_rpc_trace_parent(current_rpc_trace_parent());HelperSignalMask mask;
+    return std::async(std::launch::async,[endpoint=std::move(endpoint),request=std::move(request),timeout,promise,completion,trace]{
+        RpcTraceContext trace_context(trace);
         try {ClusterClient client(Endpoint::parse(endpoint),timeout);promise->set_value(request(client));}
         catch(...) {promise->set_exception(std::current_exception());}
         // Publish value/exception first: readiness notification cannot race
@@ -149,6 +150,7 @@ struct Session {
     bool pg_receipt=false;
     bool ready=false,want=true,opened=false;int failed=0;LemoPgError failure{};
     RpcCompletion completion;
+    std::string trace_parent=new_rpc_trace_parent(current_rpc_trace_parent());
     std::thread thread;uint64_t sequence=0,affected=0;
 
     Session(std::string endpoint,std::string wire,std::string role,uint32_t count,ResultLimits bounds,std::string write_operation={})
@@ -161,7 +163,7 @@ struct Session {
         }
         if(!statement.insert_target)schema=statement_query_schema(plan);
         if(active_sessions.load()>=32)throw GatewayError("54000","too many active business Portals");
-        HelperSignalMask mask;thread=std::thread([this]{run();});++active_sessions;
+        HelperSignalMask mask;thread=std::thread([this]{RpcTraceContext trace_context(trace_parent);run();});++active_sessions;
     }
     ~Session(){{std::lock_guard<std::mutex> lock(mutex);stopping=true;}cancellation.cancel();wake.notify_all();if(thread.joinable())thread.join();--active_sessions;}
     template<class Action> auto call(Action action) -> decltype(action()) {
@@ -280,7 +282,7 @@ struct Session {
             auto result=call([&]{return client.write_result(id);});
             require(result.operation==operation && result.table_id==statement.insert_target->snapshot->table_id &&
                     (result.revision>statement.insert_target->snapshot->catalog_revision ||
-                     ((!statement.overwrite_partitions.empty() || statement.cow_delete) && result.rows==0 &&
+                     ((!statement.overwrite_partitions.empty() || statement.overwrite_scope || statement.cow_delete) && result.rows==0 &&
                       result.revision==statement.insert_target->snapshot->catalog_revision &&
                       result.metadata==statement.insert_target->snapshot->metadata_uri)),"INSERT confirmation mismatch");
             std::lock_guard<std::mutex> lock(mutex);affected=result.rows;batch.end=true;ready=true;completion.notify();return;
@@ -336,11 +338,11 @@ void *lemo_pg_ddl_start(const char *endpoint,const char *principal,const char *s
     const char *origin,const char *mapping,const char *operation,const char *table_id,
     const char *column,uint32_t type,uint32_t precision,uint32_t scale,int drop_table,uint32_t namespace_identity,uint32_t owner_identity,const LemoPgField *columns,uint32_t count,uint32_t partition_source,LemoPgError *error) {
     return lemo::guard(error,[&]()->void *{
-        cspark::wire::SchemaControlRequest request;
+        lemo::wire::SchemaControlRequest request;
         lemo::require(endpoint && principal && source && action && origin && mapping && operation && table_id && column,"invalid DDL arguments");
         for(const auto *value:{principal,source,action,origin,mapping,operation,table_id,column})lemo::require(std::strlen(value)<=16384,"DDL argument too large");
         request.set_principal(principal);request.set_source(source);request.set_action(action);request.set_origin(origin);request.set_mapping(mapping);request.set_operation(operation);request.set_table_id(table_id);request.set_column_name(column);request.set_drop_table(drop_table!=0);
-        request.mutable_column_type()->set_kind(static_cast<cspark::wire::TypeKindValue>(type));
+        request.mutable_column_type()->set_kind(static_cast<lemo::wire::TypeKindValue>(type));
         request.mutable_column_type()->set_precision(precision);request.mutable_column_type()->set_scale(scale);
         if(namespace_identity) {
             lemo::require(count<=1000 && (!count || columns),"invalid CREATE columns");
@@ -353,14 +355,14 @@ void *lemo_pg_ddl_start(const char *endpoint,const char *principal,const char *s
                 field->set_id(column.id);
                 field->set_name(column.name);
                 field->set_nullable(column.nullable!=0);
-                field->mutable_type()->set_kind(static_cast<cspark::wire::TypeKindValue>(column.type));
+                field->mutable_type()->set_kind(static_cast<lemo::wire::TypeKindValue>(column.type));
                 field->mutable_type()->set_precision(column.precision);
                 field->mutable_type()->set_scale(column.scale);
             }
         }
         return new lemo::RpcHandle(endpoint,[request=std::move(request)](lemo::ClusterClient &client){
-            cspark::wire::SchemaControlResponse result;
-            try {result=client.call<cspark::wire::SchemaControlResponse>(request,&cspark::wire::Cluster::Stub::SchemaControl);}
+            lemo::wire::SchemaControlResponse result;
+            try {result=client.call<lemo::wire::SchemaControlResponse>(request,&lemo::wire::Cluster::Stub::SchemaControl);}
             catch(const lemo::RpcStatusError &e){if(e.status.error_code()==grpc::StatusCode::UNIMPLEMENTED)throw lemo::GatewayError("0A000","SQL Schema control unavailable");throw;}
             if(result.has_error())throw lemo::GatewayError(result.error().sqlstate(),result.error().message());
             lemo::require(result.ByteSizeLong()<=1024*1024 && result.items_size()<=1000,"DDL response too large");return result.SerializeAsString();
@@ -368,37 +370,37 @@ void *lemo_pg_ddl_start(const char *endpoint,const char *principal,const char *s
     });
 }
 void *lemo_pg_ddl_reply(void *rpc,LemoPgError *error) {
-    return lemo::guard(error,[&]()->void *{auto reply=std::make_unique<cspark::wire::SchemaControlResponse>();lemo::require(rpc && reply->ParseFromString(static_cast<lemo::RpcHandle *>(rpc)->response),"invalid DDL reply");return reply.release();});
+    return lemo::guard(error,[&]()->void *{auto reply=std::make_unique<lemo::wire::SchemaControlResponse>();lemo::require(rpc && reply->ParseFromString(static_cast<lemo::RpcHandle *>(rpc)->response),"invalid DDL reply");return reply.release();});
 }
-uint32_t lemo_pg_ddl_count(const void *reply) {return reply?static_cast<const cspark::wire::SchemaControlResponse *>(reply)->items_size():0;}
+uint32_t lemo_pg_ddl_count(const void *reply) {return reply?static_cast<const lemo::wire::SchemaControlResponse *>(reply)->items_size():0;}
 const char *lemo_pg_ddl_text(const void *reply,uint32_t index,uint32_t field) {
     if(!reply || index>=lemo_pg_ddl_count(reply))return "";
-    const auto &item=static_cast<const cspark::wire::SchemaControlResponse *>(reply)->items(index);
+    const auto &item=static_cast<const lemo::wire::SchemaControlResponse *>(reply)->items(index);
     if(field==5)return item.create_owner().c_str();
     if(field==4)return item.has_drop()?item.drop().table_id().c_str():item.create_namespace_identity()?item.base().table_id().c_str():"";
     return field==0?item.operation().c_str():field==1?item.mapping().c_str():field==2?item.source().c_str():item.state().c_str();
 }
 uint32_t lemo_pg_ddl_create_namespace(const void *reply,uint32_t index) {
     if(!reply || index>=lemo_pg_ddl_count(reply))return 0;
-    return static_cast<const cspark::wire::SchemaControlResponse *>(reply)->items(index).create_namespace_identity();
+    return static_cast<const lemo::wire::SchemaControlResponse *>(reply)->items(index).create_namespace_identity();
 }
 uint32_t lemo_pg_ddl_create_owner(const void *reply,uint32_t index) {
     if(!reply || index>=lemo_pg_ddl_count(reply))return 0;
-    return static_cast<const cspark::wire::SchemaControlResponse *>(reply)->items(index).create_owner_identity();
+    return static_cast<const lemo::wire::SchemaControlResponse *>(reply)->items(index).create_owner_identity();
 }
 int lemo_pg_ddl_create_superseded(const void *reply,uint32_t index) {
     return reply && index<lemo_pg_ddl_count(reply) &&
-        static_cast<const cspark::wire::SchemaControlResponse *>(reply)->items(index).create_superseded();
+        static_cast<const lemo::wire::SchemaControlResponse *>(reply)->items(index).create_superseded();
 }
 void *lemo_pg_ddl_binding(const void *reply,uint32_t index,int result,LemoPgError *error) {
     return lemo::guard(error,[&]()->void *{
-        lemo::require(reply && index<lemo_pg_ddl_count(reply),"missing DDL binding");const auto &item=static_cast<const cspark::wire::SchemaControlResponse *>(reply)->items(index);const auto &read=result?item.result():item.base();
-        cspark::wire::SourceBinding binding;binding.set_source_name(item.source());for(const auto &field:read.schema())*binding.add_source_schema()=field;
+        lemo::require(reply && index<lemo_pg_ddl_count(reply),"missing DDL binding");const auto &item=static_cast<const lemo::wire::SchemaControlResponse *>(reply)->items(index);const auto &read=result?item.result():item.base();
+        lemo::wire::SourceBinding binding;binding.set_source_name(item.source());for(const auto &field:read.schema())*binding.add_source_schema()=field;
         auto *snapshot=binding.mutable_snapshot();snapshot->set_table_id(read.table_id());snapshot->set_catalog_revision(read.revision());snapshot->set_metadata_uri(read.metadata());snapshot->set_snapshot_id(read.snapshot());
         auto owned=std::make_unique<lemo::PlanHandle>();owned->binding=lemo::protobuf::from_wire(binding);owned->schema=owned->binding->source_schema;return owned.release();
     });
 }
-void lemo_pg_ddl_free(void *reply) {delete static_cast<cspark::wire::SchemaControlResponse *>(reply);}
+void lemo_pg_ddl_free(void *reply) {delete static_cast<lemo::wire::SchemaControlResponse *>(reply);}
 void *lemo_pg_read_context_start(const char *endpoint,const char *principal,
                                    const char *const *sources,uint32_t count,LemoPgError *error) {
     return lemo::guard(error,[&]()->void *{
@@ -507,11 +509,11 @@ void *lemo_pg_write_receipt_start(const char *endpoint, const char *principal,
     const char *scope, const char *operation, LemoPgError *error) {
     return lemo::guard(error,[&]()->void * {
         lemo::require(endpoint && *endpoint && principal, "missing write receipt input");
-        cspark::wire::WriteReceiptRequest request;
+        lemo::wire::WriteReceiptRequest request;
         request.set_operation(lemo::scoped_write_operation(scope, operation));
         request.set_principal(principal);
         return new lemo::RpcHandle(endpoint,[request=std::move(request), operation=std::string(operation)](lemo::ClusterClient &client) {
-            auto result = client.call<cspark::wire::WriteReceiptResponse>(request, &cspark::wire::Cluster::Stub::LookupWriteReceipt);
+            auto result = client.call<lemo::wire::WriteReceiptResponse>(request, &lemo::wire::Cluster::Stub::LookupWriteReceipt);
             if (result.has_error())
                 throw lemo::GatewayError(result.error().sqlstate(), result.error().message());
             lemo::require(result.state() == "committed" ? result.has_receipt() &&

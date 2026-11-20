@@ -47,6 +47,45 @@ bool has_download_staging(const fs::path &directory) {
         if(entry.path().filename().string().rfind(".lemo-download-",0)==0)return true;
     return false;
 }
+void membership_inventory_identity(const fs::path &root) {
+    WorkerInventory expected;
+    expected.worker_id="identity-worker";expected.duckdb_version="v2.0.0";
+    expected.slots=expected.resource_config.slots;
+    expected.threads=expected.resource_config.threads;
+    expected.memory_bytes=expected.resource_config.memory_bytes;
+    expected.resource_revision=1;expected.snapshot_sequence=1;
+    expected.registration_protocol=1;expected.installed_registration="registration";
+    expected.registration_ready=true;
+    NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
+    ClusterFixture fixture(server,[&](const std::string &request) {
+        cluster_protocol::Reader in(request);
+        check(in.word()=="heartbeat_report","unexpected identity fixture command");
+        (void)in.text(80);(void)in.text(80);(void)in.text(80);
+        const auto actual=test_fixture::decode_fixture_worker_inventory(in.text(1024*1024));in.end();
+        check(actual.root_lock_identity==expected.root_lock_identity &&
+            actual.previous_incarnation==expected.previous_incarnation &&
+            actual.boot_sequence_id==expected.boot_sequence_id && actual.boot_generation==expected.boot_generation,
+            "heartbeat fixture changed Worker restart identity");
+        check(actual.installed_registration==expected.installed_registration && actual.registration_ready,
+            "heartbeat fixture changed registration readiness");
+        return std::string("accepted");
+    });
+    server.start();
+    ClusterClient client(server.endpoint(),1000);
+    for (unsigned boot=0;boot<3;++boot) {
+        if (boot) {
+            expected.root_lock_identity=std::string(64,'a');
+            expected.boot_sequence_id=std::string(32,'b');expected.boot_generation=boot;
+            if (boot==2)expected.previous_incarnation=std::string(32,'c');
+        }
+        wire::HeartbeatReportRequest request;
+        request.set_worker_id(expected.worker_id);request.set_incarnation(std::string(32,'d'));
+        request.set_registration(expected.installed_registration);
+        *request.mutable_inventory()=protobuf::to_wire(expected);
+        check(client.call<wire::Ack>(request,&wire::Cluster::Stub::HeartbeatReport).state()=="accepted",
+            "identity heartbeat was not accepted");
+    }
+}
 void work_pool_startup_contracts() {
     for (const size_t fail_at : {size_t(0),size_t(1),size_t(3)}) {
         std::atomic<size_t> entered{0},exited{0};size_t launched=0;bool failed=false;
@@ -638,6 +677,7 @@ int main(int argc,char **argv) {
             channel_cache_lookup_cost();server.stop();server.join();fs::remove_all(root);return 0;
         }
         check(argc==1,"unknown transport test arguments");
+        membership_inventory_identity(root/"membership-identity");
         work_pool_startup_contracts();
         download_cancellation_contracts(root);
         download_timeout_contracts(root);
@@ -647,7 +687,7 @@ int main(int argc,char **argv) {
             explicit TraceCapture(std::streambuf *buffer) : previous(std::clog.rdbuf(buffer)) {}
             ~TraceCapture() { std::clog.rdbuf(previous); }
         } capture(trace.rdbuf());
-        setenv("LEMO_QUERY_TRACE_ENABLED", "1", 1);
+        setenv("CSPARK_QUERY_TRACE_ENABLED", "1", 1);
         std::atomic<unsigned> mutations{0}, held{0}, busy{0};
         std::mutex gate_mutex; std::condition_variable gate; bool release = false;
         auto server = std::make_unique<NetworkServer>(Endpoint{"127.0.0.1", 0}, "127.0.0.1", root / "server");
@@ -664,16 +704,53 @@ int main(int argc,char **argv) {
         server->start();
         const auto endpoint = server->endpoint();
         {
-            unsetenv("LEMO_QUERY_TRACE_ENABLED");
+            unsetenv("CSPARK_QUERY_TRACE_ENABLED");
             check(new_rpc_trace_parent().empty(),"disabled trace allocated an identity");
             const auto before=trace.str().size();
             check(RpcClient(endpoint,3000).health()==server->incarnation(),"disabled tracing changed RPC");
             drain_logging();check(trace.str().size()==before,"disabled RPC emitted trace");
-            setenv("LEMO_QUERY_TRACE_ENABLED","1",1);
+            setenv("CSPARK_QUERY_TRACE_ENABLED","1",1);
             const auto parent=new_rpc_trace_parent();
             check(valid_rpc_trace_parent(parent) && !valid_rpc_trace_parent("malformed"),"traceparent validation");
             RpcTraceContext scope(parent);
             check(RpcClient(endpoint,3000).health()==server->incarnation(),"traced health failed");
+        }
+        {
+            const auto parent=new_rpc_trace_parent();
+            // A request remains sampled when the receiving process default is off.
+            unsetenv("CSPARK_QUERY_TRACE_ENABLED");
+            check(!lemo_query_trace_enabled(),"trace default unexpectedly enabled");
+            {
+                RpcTraceContext on(parent);
+                check(lemo_query_trace_enabled(),"request sampling ignored with process trace off");
+                check(RpcClient(endpoint,3000).health()==server->incarnation(),"request-scoped trace RPC failed");
+                {
+                    RpcTraceContext off(std::string{});
+                    check(!lemo_query_trace_enabled() && current_rpc_trace_parent().empty(),"nested off scope leaked parent");
+                }
+                check(current_rpc_trace_parent()==parent,"nested trace decision not restored");
+            }
+            check(!lemo_query_trace_enabled(),"trace scope leaked after completion");
+            std::vector<std::future<void>> scoped;
+            for (unsigned i=0;i<8;++i) scoped.push_back(std::async(std::launch::async,[&,i] {
+                {
+                    RpcTraceContext scope(i%2 ? parent : std::string{});
+                    for(unsigned j=0;j<8;++j) {
+                        check(bool(lemo_query_trace_enabled())==bool(i%2),"concurrent sampling decisions crossed");
+                        check(RpcClient(endpoint,3000).health()==server->incarnation(),"concurrent traced/untraced RPC failed");
+                    }
+                }
+                check(!lemo_query_trace_enabled(),"helper retained completed trace context");
+            }));
+            for(auto &work:scoped)work.get();
+            setenv("CSPARK_QUERY_TRACE_ENABLED","1",1);
+            {
+                RpcTraceContext off(std::string{});
+                drain_logging();
+                const auto before=trace.str().size();
+                check(RpcClient(endpoint,3000).health()==server->incarnation(),"explicit off RPC failed");
+                drain_logging();check(trace.str().size()==before,"process default overrode explicit off request");
+            }
         }
         {
             const auto first=new_rpc_trace_parent(),second=new_rpc_trace_parent();

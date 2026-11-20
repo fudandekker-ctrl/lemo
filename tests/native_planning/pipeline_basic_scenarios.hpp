@@ -65,13 +65,31 @@ std::vector<Scenario> make_pipeline_basic_scenarios(const TableCatalog &tables, 
     ordered_distinct.native_blocks[0].order={{test::query_column(ordered_distinct,1,"k"),false,false},
         {test::query_column(ordered_distinct,1,"v"),true,false}};
     auto distributed=build_native_physical_query(ordered_distinct,tables);
-    bool grouped=false;
-    for(const auto &item:distributed.plan.plan().nodes()) if(item.second->kind()==lemo::physical::PhysicalNodeKind::OrderedDistinct) {
-        const auto &spec=dynamic_cast<const lemo::physical::OrderedDistinctNode &>(*item.second).parameters();
-        check(bool(spec.hash) && spec.buckets>1,"DISTINCT ON retained complete input domain");grouped=true;
+    namespace p = physical;
+    const auto prepared = p::prepare_physical_plan(std::move(distributed.plan));
+    const auto partitioned = p::lower_physical_partitions(prepared);
+    bool grouped = false;
+    for (const auto &item : prepared.plan().nodes()) {
+        const auto *node = dynamic_cast<const p::OrderedDistinctNode *>(item.second.get());
+        if (!node) continue;
+        const auto &spec = node->parameters();
+        const auto &input = node->inputs().front();
+        const auto *exchange = dynamic_cast<const p::ExchangeNode *>(&prepared.plan().node(input.producer.node));
+        check(spec.hash && spec.buckets > 1 && exchange && exchange->parameters().mode == p::ExchangeMode::Hash,
+            "DISTINCT ON lacks a prepared Hash Exchange for complete groups");
+        const p::OutputRef output{node->id(), node->outputs().front().port};
+        check(spec.selection_order.size() == 2 && node->required_inputs().front().ordering.empty() &&
+            prepared.properties().at(output).ordering.keys.empty(),
+            "DISTINCT ON selection order leaked into its physical ordering contract");
+        for (const auto bucket : partitioned.output(output).partitions) {
+            const auto reads = partitioned.reads(output, input.port, bucket);
+            check(reads.size() == 1 && reads.front().partition == bucket && !reads.front().bucket,
+                "DISTINCT ON must consume the complete prepared reducer partition");
+        }
+        grouped = true;
     }
     check(grouped,"DISTINCT ON selection node missing");
     scenarios.push_back({"partitioned_distinct_on",ordered_distinct,
-        "SELECT DISTINCT ON (k) * FROM "+left+" ORDER BY k,v DESC"});
+        "SELECT DISTINCT ON (k) * FROM "+left+" ORDER BY k,v DESC", true});
     return scenarios;
 }

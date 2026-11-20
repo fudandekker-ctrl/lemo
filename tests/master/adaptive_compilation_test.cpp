@@ -46,7 +46,7 @@ void adaptive_compilation_contract() {
         return std::optional<p::AdaptiveFragmentTemplate>(std::move(capability));
     };
     auto compile = [&] {
-        return prepare_adaptive_physical_plan({}, lowered, requests, callbacks);
+        return prepare_adaptive_physical_plan(lowered, requests, callbacks);
     };
     const auto accepted = compile();
     check(accepted->regions.size() == 1 && encodes == 1,

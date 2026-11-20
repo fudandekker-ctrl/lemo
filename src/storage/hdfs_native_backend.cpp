@@ -68,10 +68,11 @@ class NativeBackend final : public HdfsNativeBackend {
         }
     };
     void check() const { if (stopped_) throw Cancelled(); }
-    void accept(const hdfs::Status &status) const {
+    void accept(const char *name, const hdfs::Status &status) const {
         check();
         if (scope_ == HdfsNativeScope::Warehouse && status.pathNotFound()) throw HdfsObjectNotFound();
-        if (!status.ok()) throw std::runtime_error("native HDFS operation failed (details redacted)");
+        if (!status.ok()) throw std::runtime_error(std::string("native HDFS operation failed: ") +
+                                                   name + " (status " + std::to_string(status.code()) + ')');
     }
     std::string path(const std::string &uri) const {
         validate_hdfs_uri(uri);
@@ -79,7 +80,7 @@ class NativeBackend final : public HdfsNativeBackend {
         if (uri.substr(7, slash - 7) != authority_) throw std::invalid_argument("native HDFS authority mismatch");
         return uri.substr(slash);
     }
-    template<class Dispatch> void operation(Dispatch dispatch) {
+    template<class Dispatch> void operation(const char *name, Dispatch dispatch) {
         auto result = std::make_shared<std::promise<hdfs::Status>>();
         auto future = result->get_future();
         {
@@ -88,7 +89,7 @@ class NativeBackend final : public HdfsNativeBackend {
             dispatch([result](const hdfs::Status &status) { result->set_value(status); });
         }
         // Cancellation drains callbacks before the buffer/state can be released.
-        accept(future.get());
+        accept(name, future.get());
     }
     void connect() {
         std::lock_guard<std::mutex> lock(connection_);
@@ -108,7 +109,7 @@ class NativeBackend final : public HdfsNativeBackend {
                 filesystem_ = std::move(filesystem);
             }
         }
-        operation([&](auto complete) {
+        operation("connect", [&](auto complete) {
             filesystem_->Connect(host_, port_, [complete](const hdfs::Status &status, hdfs::FileSystem *) { complete(status); });
         });
         connected_ = true;
@@ -121,7 +122,7 @@ class NativeBackend final : public HdfsNativeBackend {
         }
         hdfs::FileHandle *raw = nullptr;
         try {
-            operation([&](auto complete) {
+            operation("open", [&](auto complete) {
                 filesystem_->Open(path(uri), [&, complete](const hdfs::Status &status, hdfs::FileHandle *handle) {
                     raw = handle; complete(status);
                 });
@@ -172,7 +173,7 @@ public:
         return measured(false, [&] {
             connect();
             hdfs::StatInfo info;
-            operation([&](auto complete) {
+            operation("get file info", [&](auto complete) {
                 filesystem_->GetFileInfo(path(uri), [&, complete](const hdfs::Status &status, const hdfs::StatInfo &value) {
                     info = value; complete(status);
                 });
@@ -195,7 +196,7 @@ public:
             while (total < length) {
                 size_t count = 0;
                 Interval timing{range_read_ns_};
-                operation([&](auto complete) {
+                operation("position read", [&](auto complete) {
                     file->handle->PositionRead(data+total, length-total, offset+total,
                         [&, complete](const hdfs::Status &status, size_t value) { count=value; complete(status); });
                 });
@@ -208,7 +209,7 @@ public:
     bool closed(const std::string &uri) override {
         connect();
         std::shared_ptr<hdfs::FileBlockLocation> blocks;
-        operation([&](auto complete) {
+        operation("get block locations", [&](auto complete) {
             filesystem_->GetBlockLocations(path(uri), 0, 1,
                 [&, complete](const hdfs::Status &status, std::shared_ptr<hdfs::FileBlockLocation> value) {
                     blocks = std::move(value);
@@ -221,7 +222,7 @@ public:
     void remove(const std::string &uri) override {
         connect();
         try {
-            operation([&](auto complete) { filesystem_->Delete(path(uri), false, complete); });
+            operation("delete", [&](auto complete) { filesystem_->Delete(path(uri), false, complete); });
         } catch (const HdfsObjectNotFound &) {
             // The SDK maps a false DELETE response to path-not-found.
             // Confirm absence independently before accepting it.

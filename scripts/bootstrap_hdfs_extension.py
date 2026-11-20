@@ -14,6 +14,7 @@ import time
 import urllib.error
 import urllib.request
 from bootstrap_provenance import fingerprint
+from repository_downloads import copy_archive, archive as repository_archive, manifest as downloads_manifest
 
 REF = '3fb20ef426a65b78c620ba79a8c23da6d8d45bc2'
 ARCHIVE_SHA = '3984c124338c09e50378c593f753ecbaf145e85f9042507e5f0301173ed3f88e'
@@ -60,18 +61,23 @@ def range_download(url, temporary, workers=4):
 
 def download(url, path, sha):
     if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != sha:
+        if copy_archive(Path(__file__).resolve().parents[1], path.name, sha, path):
+            return
         tmp=path.with_suffix('.download')
         for attempt in range(4):
             try:
                 ranged=url.startswith('https://static.rust-lang.org/dist/') and range_download(url,tmp)
                 if not ranged:
                     with urllib.request.urlopen(url,timeout=120) as src, tmp.open('wb') as out:shutil.copyfileobj(src,out)
+                # A short HTTP body may end without a transport exception.
+                # Retry it, while keeping the fixed digest as the publish gate.
+                if hashlib.sha256(tmp.read_bytes()).hexdigest()!=sha:
+                    raise OSError('archive checksum mismatch: '+path.name)
                 break
             except (urllib.error.URLError, OSError):
                 if attempt==3:raise
                 print('Retrying fixed archive',path.name,'attempt',attempt+2,flush=True)
                 time.sleep(attempt+1)
-        if hashlib.sha256(tmp.read_bytes()).hexdigest()!=sha:raise RuntimeError('archive checksum mismatch: '+path.name)
         tmp.replace(path)
         parts=tmp.with_name(tmp.name+'.parts')
         if parts.is_dir():shutil.rmtree(parts)
@@ -193,6 +199,10 @@ def main():
     client=source/'src/client.rs';client.write_text(client.read_text().replace('.new_multi_thread()', '.new_multi_thread()').replace('Builder::new_multi_thread()\n', 'Builder::new_multi_thread()\n        .worker_threads(2)\n')+'\ninclude!("cspark_writer.rs");\n')
     vendor_registry(source,d,args.jobs)
     env=dict(os.environ,PATH=str(tool/'bin')+os.pathsep+os.environ.get('PATH',''),CARGO_NET_GIT_FETCH_WITH_CLI='true',CARGO_HTTP_MULTIPLEXING='false',CARGO_HTTP_TIMEOUT='60',CARGO_REGISTRIES_CRATES_IO_PROTOCOL='sparse',CARGO_HOME=str(d/'cargo-home'),CARGO_TARGET_DIR=str(d/'target'))
+    if downloads_manifest(root) is not None:
+        env['CARGO_NET_OFFLINE'] = 'true'
+        if not args.git_bundle:
+            args.git_bundle = repository_archive(root, 'hdfs-native-8f0f6588.bundle')
     if args.git_bundle:
         bundle=args.git_bundle.resolve()
         cache=d/'cargo-home/git/db/hdfs-native-d7b24d967ff62632'

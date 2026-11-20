@@ -1,4 +1,4 @@
-#include "lemo/cli/sql_execution.hpp"
+#include "lemo/cli/query_planning.hpp"
 #include "../../src/native_planning/query_internal.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/view_catalog_entry.hpp>

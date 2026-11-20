@@ -6,7 +6,7 @@ int main(int argc, char **argv) {
     namespace fs = std::filesystem;
     const auto directory=fs::temp_directory_path()/("lemo-worker-contract-"+std::to_string(getpid()));
     try {
-        setenv("LEMO_QUERY_TRACE_ENABLED", "1", 1);
+        setenv("CSPARK_QUERY_TRACE_ENABLED", "1", 1);
         std::string selected="native";
         if(argc==3 && std::string(argv[1])=="--case") selected=argv[2];
         else if(argc==2 && std::string(argv[1])=="--buffered-writer-only") selected="buffered";

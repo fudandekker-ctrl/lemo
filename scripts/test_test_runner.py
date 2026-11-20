@@ -24,6 +24,12 @@ from bootstrap_iceberg import extract_source
 
 
 class Contracts(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        isolation = patch.dict('os.environ', {'LEMO_DOWNLOADS_DIR': '', 'CSPARK_DOWNLOADS_DIR': ''})
+        isolation.start()
+        self.addCleanup(isolation.stop)
+
     def test_pg_resident_root_fails_before_environment_preparation(self):
         for mode in ('--execute-only', '--check-only', ''):
             args = runner.parser().parse_args(['--tests', 'pg_resident'] + ([mode] if mode else []))
@@ -117,6 +123,31 @@ class Contracts(unittest.TestCase):
                     writer.range_download('https://example.test/archive',target)
             self.assertFalse(target.exists())
 
+    def test_hdfs_archive_short_body_retries_and_never_publishes_bad_bytes(self):
+        import bootstrap_hdfs_extension as writer
+        payload = b'a' * 81597
+        expected = hashlib.sha256(payload).hexdigest()
+        url = 'https://static.crates.io/crates/example/example-1.0.crate'
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary) / 'example-1.0.crate'
+            with patch.object(writer.urllib.request, 'urlopen',
+                              side_effect=[io.BytesIO(payload[:65535]), io.BytesIO(payload)]) as fetch, \
+                    patch.object(writer.time, 'sleep'), \
+                    patch.object(writer, 'copy_archive', return_value=False):
+                writer.download(url, target, expected)
+            self.assertEqual(fetch.call_count, 2)
+            self.assertEqual(target.read_bytes(), payload)
+            target.unlink()
+            with patch.object(writer.urllib.request, 'urlopen',
+                              side_effect=lambda *args, **kwargs: io.BytesIO(payload[:65535])) as fetch, \
+                    patch.object(writer.time, 'sleep'), \
+                    patch.object(writer, 'copy_archive', return_value=False):
+                with self.assertRaisesRegex(OSError, 'checksum mismatch'):
+                    writer.download(url, target, expected)
+            self.assertEqual(fetch.call_count, 4)
+            self.assertFalse(target.exists())
+            self.assertEqual(target.with_suffix('.download').read_bytes(), payload[:65535])
+
     def test_native_hdfs_create_patch_and_private_source_protection(self):
         import bootstrap_hdfs_extension as writer
         original=('Err(HdfsError::IOError(ref e)) if attempt == 0 => {\n'
@@ -179,6 +210,19 @@ class Contracts(unittest.TestCase):
             self.assertEqual((second/'duckdb/a.tar.gz').read_bytes(),b'different')
 
 
+    def test_downloads_override_reaches_runner_and_restores_environment(self):
+        import os
+        with patch.dict(os.environ, {'LEMO_DOWNLOADS_DIR': '/previous'}):
+            def selected(args):
+                self.assertEqual(os.environ['LEMO_DOWNLOADS_DIR'], '/materials')
+                return 0
+            with patch.object(runner, '_main', side_effect=selected):
+                self.assertEqual(runner.main(['--downloads-dir', '/materials', '--list']), 0)
+            self.assertEqual(os.environ['LEMO_DOWNLOADS_DIR'], '/previous')
+            with patch.object(runner, '_main', side_effect=lambda args: self.assertEqual(
+                    os.environ['LEMO_DOWNLOADS_DIR'], '/previous')):
+                runner.main(['--nightly', '--downloads-dir', '/remote/materials', '--list'])
+
     def test_prepare_entry_forwards_both_archive_caches(self):
         import prepare_dev
         calls = []
@@ -188,9 +232,10 @@ class Contracts(unittest.TestCase):
         with patch.object(prepare_dev, 'default_jobs', return_value=(1,1)), \
                 patch.object(prepare_dev.subprocess, 'run', side_effect=capture), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(prepare_dev.main(['--phase','environment','--cache-from','/cache/first',
-                                              '--cache-from','/cache/second', '--hdfs-writer-git-bundle','/cache/native.bundle']), 0)
+                                              '--cache-from','/cache/second', '--downloads-dir','/materials', '--hdfs-writer-git-bundle','/cache/native.bundle']), 0)
         self.assertEqual(len(calls), 2)
         for command in calls:
+            self.assertEqual(command[command.index('--downloads-dir')+1], '/materials')
             self.assertIn('--hdfs-writer-git-bundle', command)
             self.assertEqual(command[command.index('--hdfs-writer-git-bundle')+1], '/cache/native.bundle')
             self.assertEqual([command[i+1] for i,v in enumerate(command) if v=='--cache-from'],
@@ -209,11 +254,15 @@ class Contracts(unittest.TestCase):
             deployment.directory = Path(tmp)
             deployment.remote = SimpleNamespace(run=lambda *a, **k: '', upload=lambda *a, **k: None)
             deployment.launch = lambda *a, **k: 'fixture-build'
-            def docker(*arguments, **kwargs):
-                if 'scripts/nightly_build_dependencies.py' in arguments:
-                    options = json.loads(arguments[-1])
-                    return json.dumps({'arguments': ['--with-hdfspp'] if options['with_hdfspp'] else [],
-                                       'dependencies': {}, 'errors': []})
+            dependency_options = []
+            def docker(*args, **kwargs):
+                if 'scripts/nightly_build_dependencies.py' in args:
+                    options = json.loads(args[-1])
+                    dependency_options.append(options)
+                    arguments = ['--duckdb-dependency-cache', options['duckdb_cache']]
+                    if options['with_hdfspp']:
+                        arguments += ['--with-hdfspp']
+                    return json.dumps({'arguments': arguments, 'dependencies': {}, 'errors': []})
                 return ''
             deployment.docker = docker
             commands = []
@@ -223,7 +272,11 @@ class Contracts(unittest.TestCase):
             deployment.build_step = capture
             with self.assertRaises(Captured):
                 deployment.prepare(runner.ROOT, {'source_sha256': 'fixture'}, 2, {})
-            self.assertNotIn('--with-hdfspp', commands[0])
+            self.assertIn('--with-hdfspp', commands[0])
+            self.assertIsNone(dependency_options[0]['duckdb'])
+            self.assertEqual(dependency_options[0]['duckdb_cache'], '/duckdb-cache')
+            self.assertEqual(commands[0][commands[0].index('--duckdb-dependency-cache') + 1], '/duckdb-cache')
+            deployment.site.pop('hdfs_dataset', None)  # Exercise explicit source selection below.
             for source, expected in [
                 ({'prefix': 'hdfs://cluster/data/'}, True),
                 ({'prefix': 'hdfs://cluster/data/', 'environment': {'CSPARK_HDFS_READ_BACKEND': ''}}, True),
@@ -238,6 +291,7 @@ class Contracts(unittest.TestCase):
                         deployment.prepare(runner.ROOT, {'source_sha256': 'fixture'}, 2, {})
                     self.assertEqual('--with-hdfspp' in commands[-1], expected)
             command = commands[0]
+            self.assertEqual(command[command.index('--compiler-cache') + 1], 'ccache')
             self.assertNotIn('--pg-deps', command)
             self.assertEqual(command[command.index('--pg-source-archive') + 1], '/pg-source.tar.bz2')
             self.assertEqual(command[command.index('--dependency-reuse') + 1], 'off')
@@ -265,7 +319,8 @@ class Contracts(unittest.TestCase):
                 ARTIFACTS={'test': (environment.digest(release), 0, 'libduckdb')})
             header = root / 'source/src/include/duckdb/third_party/yyjson.hpp'
             import bootstrap_duckdb_cancel as adapter
-            with patch.object(environment, 'load_module', return_value=pin):
+            with patch.object(environment, 'load_module', return_value=pin), \
+                    patch.object(adapter, 'toolchain_identity', return_value={'compiler': 'fixed'}):
                 # Official headers/library alone are no longer a valid production SDK.
                 self.assertFalse(environment.verify_duckdb(root, root))
                 for name in adapter.SOURCES:
@@ -278,7 +333,7 @@ class Contracts(unittest.TestCase):
                 (root / 'httpfs-source.tar.gz').write_bytes(b'fixed httpfs archive')
                 (root / 'cancel-build.json').write_text(json.dumps({
                     'httpfs_commit': adapter.HTTPFS_COMMIT, 'httpfs_static': True,
-                    'machine': adapter.platform.machine()}))
+                    'machine': adapter.platform.machine(), 'toolchain': {'compiler': 'fixed'}}))
                 write_receipt(root, root, adapter.SOURCES, adapter.outputs('libduckdb'))
                 self.assertTrue(environment.verify_duckdb(root, root))
                 header.unlink()
@@ -339,6 +394,7 @@ class Contracts(unittest.TestCase):
                 env.identity.return_value = {}
                 del env.package_info
                 del env.metadata_package_info
+                del env.duckdb_package_info
                 selection = {'main': ['module_boundaries'], 'metadata': [], 'auxiliary': []}
                 with patch.object(instance, 'selection', return_value=({}, selection)), \
                      patch.object(runner, 'features_for', return_value={'native'}), \
@@ -707,6 +763,7 @@ class Contracts(unittest.TestCase):
                 # Exercise the cold-cache download gate, not just the digest helper.
                 missing = root / 'test-runner/rejected'; cached.write_bytes(b'corrupt')
                 with patch.object(sys, 'argv', ['bootstrap_grpc.py', '--destination', str(missing), '--jobs', '1']), \
+                        patch.object(grpc_bootstrap, 'copy_archive', return_value=False), \
                         patch.object(grpc_bootstrap.urllib.request, 'urlopen', return_value=io.BytesIO(b'tampered')):
                     with self.assertRaisesRegex(RuntimeError, 'Source checksum mismatch'):
                         grpc_bootstrap.main()
@@ -761,7 +818,7 @@ class Contracts(unittest.TestCase):
     def test_source_selection_is_complete(self):
         commands, tiers = runner.source_tests(runner.ROOT)
         selected = runner.select_tests(commands, tiers, 'all', [])
-        self.assertEqual(set(selected['main']), set(commands)-{'hdfs_native', 'hdfs_result_contract', 'iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_partition_overwrite_real', 'pg_hdfs_iceberg_rewrite_files_real', 'pg_hdfs_iceberg_rewrite_partition_files_real', 'pg_hdfs_iceberg_auto_rewrite_real', 'pg_hdfs_iceberg_auto_rewrite_unsealed_real', 'pg_hdfs_iceberg_auto_rewrite_before_handoff_real', 'pg_hdfs_iceberg_auto_rewrite_before_begin_real', 'pg_hdfs_iceberg_auto_rewrite_worker_proof_real', 'pg_hdfs_iceberg_native_crash_real', 'pg_hdfs_iceberg_native_unpartitioned_crash_real', 'pg_hdfs_iceberg_sql_ddl_real', 'pg_hdfs_iceberg_master_scan_real', 'pg_iceberg_tpcds_partition', 'pg_iceberg_tpcds_nightly_partition'})
+        self.assertEqual(set(selected['main']), set(commands)-{'hdfs_native', 'hdfs_result_contract', 'iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_partition_overwrite_real', 'pg_hdfs_iceberg_partition_overwrite_types_real', 'pg_iceberg_partition_overwrite_types', 'pg_iceberg_rewrite_partition_types', 'pg_hdfs_iceberg_rewrite_files_real', 'pg_hdfs_iceberg_rewrite_partition_files_real', 'pg_hdfs_iceberg_auto_rewrite_real', 'pg_hdfs_iceberg_auto_rewrite_unsealed_real', 'pg_hdfs_iceberg_auto_rewrite_before_handoff_real', 'pg_hdfs_iceberg_auto_rewrite_before_begin_real', 'pg_hdfs_iceberg_auto_rewrite_worker_proof_real', 'pg_hdfs_iceberg_native_crash_real', 'pg_hdfs_iceberg_native_unpartitioned_crash_real', 'pg_hdfs_iceberg_sql_ddl_real', 'pg_hdfs_iceberg_master_scan_real', 'pg_iceberg_tpcds_partition', 'pg_iceberg_tpcds_nightly_partition'})
         real_hdfs = runner.select_tests(commands, tiers, 'all', ['pg_hdfs_iceberg_real'])
         self.assertEqual(real_hdfs['main'], ['pg_hdfs_iceberg_real'])
         sql_hdfs = runner.select_tests(commands, tiers, 'all', ['pg_hdfs_iceberg_sql_ddl_real'])
@@ -776,7 +833,7 @@ class Contracts(unittest.TestCase):
                         <= runner.features_for(scan, commands))
         self.assertNotIn('metadata_hdfs', runner.features_for(real_hdfs, commands))
         self.assertEqual(selected['metadata'], ['iceberg_store', 'metadata_runtime'])
-        self.assertEqual(set(selected['auxiliary']), set(runner.AUXILIARY)-{'membership_remote', 'membership_process_remote', 'scheduler_process_remote', 'scheduler_remote', 'tpcds_remote', 's3_cancel_remote', 'duckdb_initialization', 'hdfspp_contract', 'hdfs_results_remote', 'hdfs_results_performance', 'hdfs_writer_contract'})
+        self.assertEqual(set(selected['auxiliary']), set(runner.AUXILIARY)-{'compiler_cache_remote', 'membership_remote', 'membership_process_remote', 'scheduler_process_remote', 'scheduler_remote', 'tpcds_remote', 's3_cancel_remote', 'duckdb_initialization', 'hdfspp_contract', 'hdfs_results_remote', 'hdfs_results_performance', 'hdfs_writer_contract'})
         self.assertNotIn('hdfs_native', selected['main'])
         native = runner.select_tests(commands, tiers, 'all', ['hdfs_native'])
         self.assertEqual(native['main'], ['hdfs_native'])

@@ -170,7 +170,7 @@ public:
         if(!spec.stream_port) {complete(node,c);return;}
         for(const auto &input:node.inputs()) {
             auto r=any(input.port);
-            if(input.port!=*spec.stream_port)r.distribution.kind=DistributionKind::Broadcast;
+            if (input.domain == ConsumptionDomain::ReplicatedBuild) r.distribution.kind = DistributionKind::Broadcast;
             c.requirements.push_back(r);
             if(c.children)require(distribution_satisfies(c.children->at(input.port),r.distribution),"closed subquery build is not complete and replicated");
         }
@@ -598,6 +598,17 @@ PhysicalOutputProperties derive_physical_output_properties(const PhysicalNode &n
     context.children = &children;
     node.accept(visitor, context);
     return {{node.outputs().front().port, std::move(context.output)}};
+}
+
+PhysicalOutputProperties derive_prepared_output_properties(const PhysicalNode &node, const ChildProperties &children) {
+    const auto requirements = node.required_inputs();
+    require(requirements.size() == node.inputs().size(), "incomplete physical input contract");
+    for (const auto &requirement : requirements) {
+        const auto found = children.find(requirement.port);
+        require(found != children.end() && distribution_satisfies(found->second, requirement.distribution) &&
+            ordering_satisfies(found->second.ordering, requirement.ordering), "unsatisfied prepared input contract");
+    }
+    return node.derive_output_properties(children);
 }
 
 } // namespace lemo::physical

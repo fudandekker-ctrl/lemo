@@ -13,6 +13,23 @@ std::vector<Scenario> make_pipeline_global_windows_scenarios(const TableCatalog 
         auto total=n;total.integer=2;total.type={TypeKind::Decimal,38,0};
         BoundExpression total_cast{ExpressionKind::Cast,total.type,true};total_cast.children={std::make_shared<const BoundExpression>(total)};
         test::query_outputs(q,{{"k",test::query_column(q,1,"k")},{"n",std::make_shared<const BoundExpression>(n)},{"total",std::make_shared<const BoundExpression>(total_cast)}});
+        if (source == "l") {
+            namespace p = physical;
+            const auto built = build_native_physical_query(q, tables);
+            const auto &plan = built.plan.plan();
+            const auto found = std::find_if(plan.nodes().begin(), plan.nodes().end(), [](const auto &entry) {
+                const auto *join = dynamic_cast<const p::PartitionedNestedLoopJoinNode *>(entry.second.get());
+                return join && join->parameters().type == p::JoinType::Cross;
+            });
+            check(found != plan.nodes().end(), "whole-frame aggregate Window lost the scalar pairing");
+            const auto &join = *found->second;
+            const auto &final = plan.node(join.inputs()[1].producer.node);
+            check(final.kind() == p::PhysicalNodeKind::FinalAggregate, "whole-frame Window scalar lost its Final phase");
+            const auto &partial = plan.node(final.inputs().front().producer.node);
+            check(partial.kind() == p::PhysicalNodeKind::PartialAggregate &&
+                partial.inputs().front().producer == join.inputs()[0].producer,
+                "whole-frame Window phases do not share the same evaluated data input");
+        }
         scenarios.push_back({"global_aggregate_"+source,q,"SELECT k,count(*) OVER (),sum(v) OVER () FROM "+input+(source=="empty"?" WHERE false":"")});
     }
     for(const auto &source:{std::string("l"),std::string("empty"),std::string("allnull")})for(bool ordered:{false,true}) {
@@ -31,6 +48,29 @@ std::vector<Scenario> make_pipeline_global_windows_scenarios(const TableCatalog 
         }
         test::query_outputs(q,outputs);
         const auto input=source=="allnull"?"(VALUES (1::BIGINT,NULL::BIGINT),(2::BIGINT,NULL::BIGINT)) t(k,v)":left;
+        if (source == "l" && !ordered) {
+            namespace p = physical;
+            auto built = build_native_physical_query(q, tables);
+            const auto phase_input = [](const p::PhysicalPlan &plan, p::GlobalRankPhase role, size_t input) -> const p::PhysicalNode & {
+                for (const auto &entry : plan.nodes()) {
+                    const auto *rank = dynamic_cast<const p::GlobalRankNode *>(entry.second.get());
+                    if (rank && rank->parameters().role == role)
+                        return plan.node(rank->inputs().at(input).producer.node);
+                }
+                throw std::runtime_error("missing GlobalRank phase");
+            };
+            const auto &count = phase_input(built.plan.plan(), p::GlobalRankPhase::Prefix, 0);
+            const auto &prefix = phase_input(built.plan.plan(), p::GlobalRankPhase::Apply, 1);
+            check(dynamic_cast<const p::GlobalRankNode &>(count).parameters().role == p::GlobalRankPhase::Count &&
+                dynamic_cast<const p::GlobalRankNode &>(prefix).parameters().role == p::GlobalRankPhase::Prefix,
+                "GlobalRank inserted metadata exchanges in Draft PP");
+            const auto prepared = p::prepare_physical_plan(std::move(built.plan));
+            const auto &gather = phase_input(prepared.plan(), p::GlobalRankPhase::Prefix, 0);
+            const auto &broadcast = phase_input(prepared.plan(), p::GlobalRankPhase::Apply, 1);
+            check(dynamic_cast<const p::ExchangeNode &>(gather).parameters().mode == p::ExchangeMode::Gather &&
+                dynamic_cast<const p::ExchangeNode &>(broadcast).parameters().mode == p::ExchangeMode::Broadcast,
+                "GlobalRank preparation did not enforce the metadata read domains");
+        }
         scenarios.push_back({std::string("global_rank_")+source+(ordered?"_ordered":"_unordered"),q,sql+" FROM "+input+(source=="empty"?" WHERE false":"")});
     }
     for(const auto &source:{std::string("l"),std::string("empty"),std::string("allnull")}) {

@@ -8,7 +8,7 @@ struct WindowCoordinateOffset {
     const d::Expression *expression=nullptr;
     bool preceding=false,range=false;
 };
-std::optional<WindowCoordinateOffset> window_coordinate_offset(d::WindowBoundary boundary,
+static std::optional<WindowCoordinateOffset> window_coordinate_offset(d::WindowBoundary boundary,
         const d::Expression *expression) {
     using B = d::WindowBoundary;
     if (boundary == B::CURRENT_ROW_ROWS) return WindowCoordinateOffset{false,0};
@@ -118,8 +118,7 @@ p::OutputRef window_coordinate_requests(p::OutputRef data,const d::vector<d::Col
         " LEFT JOIN "+rewrite_scan(right,"r")+" ON "+rewrite_field(left,row,"l")+"="+rewrite_field(right,0,"r"),{left,right},draft,path);
 }
 
-std::optional<p::OutputRef> build_global_aggregate_window(d::LogicalOperator &op,
-        p::DraftPhysicalPlan &draft, const std::vector<uint32_t> &path) {
+d::unique_ptr<d::LogicalAggregate> select_global_aggregate_window(const d::LogicalOperator &op) {
     if (!state_aggregates || op.type != d::LogicalOperatorType::LOGICAL_WINDOW ||
         op.children.size() != 1 || op.expressions.empty()) return {};
     for (const auto &expression : op.expressions) {
@@ -162,13 +161,18 @@ std::optional<p::OutputRef> build_global_aggregate_window(d::LogicalOperator &op
     for (size_t i = 0; i < aggregate->types.size(); ++i)
         require(aggregate->types[i].EqualsIncludingCollation(op.types[width+i]),
             "global aggregate Window changed its native result type");
+    return aggregate;
+}
+
+p::OutputRef build_global_aggregate_window(d::LogicalOperator &op, d::LogicalAggregate &aggregate,
+        p::DraftPhysicalPlan &draft, const std::vector<uint32_t> &path) {
     auto child_path = path; child_path.push_back(0);
     const auto data = build(*op.children[0],draft,std::move(child_path));
-    const auto scalar = build_state_aggregate(*aggregate,draft,path,data);
-    require(bool(scalar),"eligible global aggregate Window lost its state phases");
+    auto context = aggregate_build_context();
+    const auto scalar = native_physical::build_aggregate_state_phases(context, aggregate, draft, path, data);
     // Both branches reference this one evaluated producer, including volatile
     // input projections. Pure proxies prevent reinterpreting it as new work.
-    const auto left = range_input(0,data,draft), right = range_input(1,*scalar,draft);
+    const auto left = range_input(0,data,draft), right = range_input(1,scalar,draft);
     auto left_query = connection->TableFunction(native_source_function(left.proxy.port))->GetQueryNode();
     auto right_query = connection->TableFunction(native_source_function(right.proxy.port))->GetQueryNode();
     d::unique_ptr<d::LogicalOperator> cross;
@@ -181,7 +185,7 @@ std::optional<p::OutputRef> build_global_aggregate_window(d::LogicalOperator &op
         cross = d::LogicalCrossProduct::Create(std::move(a.plan),std::move(b.plan));
         cross->ResolveOperatorTypes(); projection_index = binder->GenerateTableIndex();
     });
-    const auto joined = extended(*cross,{data,*scalar},draft,path);
+    const auto joined = extended(*cross,{data,scalar},draft,path);
     d::unique_ptr<d::LogicalOperator> projection;
     connection->context->RunFunctionInTransaction([&] {
         const auto bindings = cross->GetColumnBindings();
@@ -196,8 +200,12 @@ std::optional<p::OutputRef> build_global_aggregate_window(d::LogicalOperator &op
     return result;
 }
 
-std::optional<p::OutputRef> build_global_rank_window(d::LogicalOperator &op,
-        p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
+struct GlobalRankSelection {
+    const d::BoundWindowExpression *window;
+    std::vector<NativeRankFunction> functions;
+};
+
+std::optional<GlobalRankSelection> select_global_rank_window(const d::LogicalOperator &op) const {
     if(op.children.size()!=1 || op.expressions.empty() || op.children[0]->types.empty() ||
         op.children[0]->types.size()>9996 || op.types.size()>10000)return {};
     std::vector<NativeRankFunction> functions;
@@ -238,15 +246,21 @@ std::optional<p::OutputRef> build_global_rank_window(d::LogicalOperator &op,
         (key.type!=d::OrderType::ASCENDING && key.type!=d::OrderType::DESCENDING) ||
         (key.null_order!=d::OrderByNullType::NULLS_FIRST && key.null_order!=d::OrderByNullType::NULLS_LAST))return {};
     if(!first->OrderBy().empty() && (!range_sort || !native_range_type(first->OrderBy()[0].expression->GetReturnType())))return {};
+    return GlobalRankSelection{first, std::move(functions)};
+}
+
+p::OutputRef build_global_rank_window(d::LogicalOperator &op, const GlobalRankSelection &selection,
+        p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
+    const auto &window = *selection.window;
     auto child_path=path;child_path.push_back(0);auto data=build(*op.children[0],draft,std::move(child_path));
     // The specialized global path must consume the same proven local candidates
     // as an ordinary Window, before exchanging and assigning global ranks.
     const auto candidate=window_limits.find(&op);
     if(candidate!=window_limits.end())data=window_candidates(op,data,draft,path,candidate->second);
-    if(!first->OrderBy().empty()) {
+    if(!window.OrderBy().empty()) {
         d::unique_ptr<d::LogicalOperator> ordered;
         connection->context->RunFunctionInTransaction([&]{
-            d::vector<d::BoundOrderByNode> keys;for(const auto &key:first->OrderBy())keys.push_back(key.Copy());
+            d::vector<d::BoundOrderByNode> keys;for(const auto &key:window.OrderBy())keys.push_back(key.Copy());
             ordered=d::make_uniq<d::LogicalOrder>(std::move(keys));ordered->children.push_back(op.children[0]->Copy(*connection->context));ordered->ResolveOperatorTypes();
         });
         const auto ranged=build_range_sort(*ordered,draft,path,data);
@@ -255,7 +269,7 @@ std::optional<p::OutputRef> build_global_rank_window(d::LogicalOperator &op,
     const auto source_columns=draft.plan().output(data).columns;
     const auto m=static_cast<uint32_t>(source_columns.size());
     p::SortKeys order;
-    for(const auto &key:first->OrderBy())order.push_back({value_ref(*key.expression,*op.children[0],data,draft),
+    for(const auto &key:window.OrderBy())order.push_back({value_ref(*key.expression,*op.children[0],data,draft),
         key.type==d::OrderType::DESCENDING,key.null_order==d::OrderByNullType::NULLS_FIRST,comparison(key.expression->GetReturnType())});
     const auto hidden=[&](p::Columns cols,size_t count,const char *prefix){
         for(size_t i=0;i<count;++i)cols.push_back({allocate_id<p::ValueId>(next_value),std::string(prefix)+std::to_string(i),d::LogicalType::BIGINT,false,p::ValueRole::Business,comparison(d::LogicalType::BIGINT)});
@@ -271,7 +285,7 @@ std::optional<p::OutputRef> build_global_rank_window(d::LogicalOperator &op,
         if(role!=p::GlobalRankPhase::Prefix)spec.order=remap_order(order,parents[0],draft.plan().output(parents[0]).columns);
         NativeRankContract contract;contract.role=static_cast<NativeRankRole>(role);contract.data_columns=m;
         if(role!=p::GlobalRankPhase::Prefix)for(const auto &key:spec.order){contract.keys.push_back({key.value.ordinal,key.descending,key.nulls_first});contract.key_types.push_back(key.comparison.domain);}
-        for(const auto &f:functions){spec.functions.push_back({unsigned(f.kind),f.tiles});contract.functions.push_back(f);}
+        for(const auto &f:selection.functions){spec.functions.push_back({unsigned(f.kind),f.tiles});contract.functions.push_back(f);}
         std::vector<NativeRegionInput> inputs;std::vector<NativeFragmentSource> sources;
         for(size_t i=0;i<parents.size();++i){inputs.push_back(range_input(uint32_t(i),parents[i],draft));sources.push_back(inputs.back().proxy);}
         contract.data_port=sources[0].port;if(role==p::GlobalRankPhase::Apply)contract.metadata_port=sources[1].port;
@@ -281,22 +295,22 @@ std::optional<p::OutputRef> build_global_rank_window(d::LogicalOperator &op,
     };
     const auto local=phase(p::GlobalRankPhase::Local,{data},hidden(source_columns,4,"__rank_local_"));
     const auto count=phase(p::GlobalRankPhase::Count,{local},hidden({},3,"__rank_count_"));
-    const auto exchange=[&](p::OutputRef parent,p::ExchangeMode mode){
-        auto desc=range_description({parent},draft.plan().output(parent).columns,draft,false);const p::OutputRef ref{desc.id,0};
-        p::ExchangeSpec s;s.mode=mode;s.buckets=1;draft.add_node(std::make_unique<p::ExchangeNode>(std::move(desc),s));return ref;
-    };
-    const auto prefix=phase(p::GlobalRankPhase::Prefix,{exchange(count,p::ExchangeMode::Gather)},hidden({},4,"__rank_prefix_"));
+    const auto prefix=phase(p::GlobalRankPhase::Prefix,{count},hidden({},4,"__rank_prefix_"));
     auto output=source_columns;
     for(size_t i=m;i<op.types.size();++i)output.push_back({allocate_id<p::ValueId>(next_value),"__rank_result_"+std::to_string(i),op.types[i],false,p::ValueRole::Business,comparison(op.types[i])});
-    const auto result=phase(p::GlobalRankPhase::Apply,{local,exchange(prefix,p::ExchangeMode::Broadcast)},std::move(output));
+    const auto result=phase(p::GlobalRankPhase::Apply,{local,prefix},std::move(output));
     semantic_order[result]={};return result;
 }
 
-// Bounded frames use overlapping, complete logical owner partitions. Row/peer
-// extents or native typed RANGE envelopes determine the halo. The native Window
-// owns frame evaluation; only original owner rows are selected afterwards.
-std::optional<p::OutputRef> build_global_bounded_window(d::LogicalOperator &op,
-        p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
+// Bounded frames use overlapping, complete logical owner partitions.
+struct BoundedWindowSelection {
+    const d::BoundWindowExpression *window;
+    uint64_t preceding, following;
+    bool peer_space, range_space, dynamic;
+    std::vector<const d::Expression *> before_offsets, after_offsets;
+};
+
+std::optional<BoundedWindowSelection> select_global_bounded_window(const d::LogicalOperator &op) const {
     if(buckets<=1 || !range_sort || op.children.size()!=1 || op.expressions.empty() ||
         op.children[0]->types.empty() || op.types.size()>9980)return {};
     uint64_t preceding=0,following=0;
@@ -365,7 +379,6 @@ std::optional<p::OutputRef> build_global_bounded_window(d::LogicalOperator &op,
     // Navigation ignores the SQL frame; a value-domain halo cannot prove its
     // row-distance requirements. Mixed groups retain their complete domain.
     if(range_space && (first->OrderBy().size()!=1 || navigation_call))return {};
-    p::SortKeys order;
     // Expressions have already been materialized by Window key preparation.
     for(const auto &key:first->OrderBy())if(!native_range_type(key.expression->GetReturnType()) ||
         key.expression->GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF ||
@@ -374,37 +387,46 @@ std::optional<p::OutputRef> build_global_bounded_window(d::LogicalOperator &op,
         (key.null_order!=d::OrderByNullType::NULLS_FIRST && key.null_order!=d::OrderByNullType::NULLS_LAST))return {};
     if(!peer_space && first->WindowExclude()!=d::WindowExcludeMode::NO_OTHER &&
         first->WindowExclude()!=d::WindowExcludeMode::CURRENT_ROW)return {};
+    return BoundedWindowSelection{first, preceding, following, peer_space, range_space, dynamic,
+        std::move(before_offsets), std::move(after_offsets)};
+}
+
+// Evaluate each complete overlapping frame, then filter to the owner rows.
+p::OutputRef build_global_bounded_window(d::LogicalOperator &op, const BoundedWindowSelection &selection,
+        p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
+    const auto &window = *selection.window;
     auto child_path=path;child_path.push_back(0);
     auto data=build(*op.children[0],draft,std::move(child_path));
-    for(const auto &key:first->OrderBy())order.push_back({value_ref(*key.expression,*op.children[0],data,draft),
+    p::SortKeys order;
+    for(const auto &key:window.OrderBy())order.push_back({value_ref(*key.expression,*op.children[0],data,draft),
         key.type==d::OrderType::DESCENDING,key.null_order==d::OrderByNullType::NULLS_FIRST,comparison(key.expression->GetReturnType())});
     const auto m=op.children[0]->types.size();
-    auto numbered=peer_space?rewrite_peer_numbers(data,order,draft,path):rewrite_row_numbers(data,order,true,draft,path);
+    auto numbered=selection.peer_space?rewrite_peer_numbers(data,order,draft,path):rewrite_row_numbers(data,order,true,draft,path);
     // Boundary expressions are native bound expressions (RANGE already includes
     // the typed ORDER +/- offset). Materialize once for the owner envelope.
     d::vector<d::unique_ptr<d::Expression>> offsets;
-    if(range_space) {
-        offsets.push_back(first->StartExpr()?first->StartExpr()->Copy():first->OrderBy()[0].expression->Copy());
-        offsets.push_back(first->EndExpr()?first->EndExpr()->Copy():first->OrderBy()[0].expression->Copy());
+    if(selection.range_space) {
+        offsets.push_back(window.StartExpr()?window.StartExpr()->Copy():window.OrderBy()[0].expression->Copy());
+        offsets.push_back(window.EndExpr()?window.EndExpr()->Copy():window.OrderBy()[0].expression->Copy());
     } else {
-        for(const auto *e:before_offsets)offsets.push_back(e->Copy());
-        for(const auto *e:after_offsets)offsets.push_back(e->Copy());
+        for(const auto *e:selection.before_offsets)offsets.push_back(e->Copy());
+        for(const auto *e:selection.after_offsets)offsets.push_back(e->Copy());
     }
     if(!offsets.empty())numbered=append_rewrite_values(numbered,op.children[0]->GetColumnBindings(),std::move(offsets),draft,path);
     auto source=range_input(0,numbered,draft);
     const auto row=rewrite_field(source,m,"d"),owner=rewrite_field(source,m+1,"d");
     std::string envelope;
-    if(range_space) {
+    if(selection.range_space) {
         const auto key=rewrite_field(source,order[0].value.ordinal,"d");
         const auto begin=rewrite_field(source,m+2,"d"),end=rewrite_field(source,m+3,"d");
         envelope=",min(least("+key+","+begin+","+end+")) AS range_lo,max(greatest("+key+","+begin+","+end+
             ")) AS range_hi,count(*) FILTER (WHERE "+key+" IS NULL)>0 AS null_peer";
-    } else if(dynamic) {
+    } else if(selection.dynamic) {
         const auto extent=[&](bool before) {
-            std::string result=std::to_string(before?preceding:following)+"::HUGEINT";
-            const auto &list=before?before_offsets:after_offsets;
+            std::string result=std::to_string(before?selection.preceding:selection.following)+"::HUGEINT";
+            const auto &list=before?selection.before_offsets:selection.after_offsets;
             for(size_t i=0;i<list.size();++i)result="greatest("+result+",CAST("+
-                rewrite_field(source,m+2+(before?0:before_offsets.size())+i,"d")+" AS HUGEINT))";
+                rewrite_field(source,m+2+(before?0:selection.before_offsets.size())+i,"d")+" AS HUGEINT))";
             return "max("+result+")";
         };
         envelope=","+extent(true)+" AS preceding,"+extent(false)+" AS following";
@@ -417,15 +439,15 @@ std::optional<p::OutputRef> build_global_bounded_window(d::LogicalOperator &op,
     for(size_t i=0;i<m;++i){if(i)select+=',';select+=rewrite_field(source,i,"d")+" AS c"+std::to_string(i);}
     select+=","+row+" AS rid,"+rewrite_field(bounds,0,"b")+" AS owner,"+lo+" AS lo,"+hi+" AS hi";
     std::string overlap;
-    if(range_space) {
+    if(selection.range_space) {
         const auto key=rewrite_field(source,order[0].value.ordinal,"d");
         overlap="("+key+" BETWEEN "+rewrite_field(bounds,3,"b")+" AND "+rewrite_field(bounds,4,"b")+
             " OR ("+key+" IS NULL AND "+rewrite_field(bounds,5,"b")+"))";
     } else {
         overlap="CAST("+row+" AS HUGEINT) BETWEEN CAST("+lo+" AS HUGEINT)-"+
-            (dynamic?rewrite_field(bounds,3,"b"):std::to_string(preceding)+"::HUGEINT")+
+            (selection.dynamic?rewrite_field(bounds,3,"b"):std::to_string(selection.preceding)+"::HUGEINT")+
             " AND CAST("+hi+" AS HUGEINT)+"+
-            (dynamic?rewrite_field(bounds,4,"b"):std::to_string(following)+"::HUGEINT");
+            (selection.dynamic?rewrite_field(bounds,4,"b"):std::to_string(selection.following)+"::HUGEINT");
     }
     // Always retain the owner's original rows, including invalid/NULL offsets:
     // their native Window owns validation and empty/peer-frame semantics.
@@ -444,7 +466,7 @@ std::optional<p::OutputRef> build_global_bounded_window(d::LogicalOperator &op,
         for(auto &expression:window->expressions) {
             auto &w=expression->Cast<d::BoundWindowExpression>();
             w.PartitionsMutable().push_back(d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,bindings[m+1]));
-            if(!peer_space) {
+            if(!selection.peer_space) {
                 w.OrderByMutable().clear();
                 w.OrderByMutable().emplace_back(d::OrderType::ASCENDING,d::OrderByNullType::NULLS_LAST,
                     d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,bindings[m]));
@@ -537,13 +559,17 @@ p::OutputRef window_state_scan(p::OutputRef leaves,size_t n,bool suffix,bool fin
         " WHERE "+rewrite_field(a,1,"a")+"="+rewrite_field(b,0,"b"),{a,b},draft,path);
 }
 
-// Associative prefix/suffix scan: per-coordinate states, owner-local native
-// scans, and a scan of O(partitions) owner states. Only the latter is Single.
-std::optional<p::OutputRef> build_global_cumulative_window(d::LogicalOperator &op,
-        p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
+struct CumulativeWindowSelection {
+    const d::BoundWindowExpression *window;
+    bool suffix;
+    WindowCoordinateOffset endpoint;
+    d::unique_ptr<d::LogicalAggregate> aggregate;
+};
+
+std::optional<CumulativeWindowSelection> select_global_cumulative_window(const d::LogicalOperator &op) {
     if(!state_aggregates || buckets<=1 || !range_sort || op.children.size()!=1 || op.expressions.empty() ||
         op.children[0]->types.empty() || op.types.size()>9900)return {};
-    const d::BoundWindowExpression *first=nullptr;bool suffix=false,peers=false;int64_t displacement=0;
+    const d::BoundWindowExpression *first=nullptr;bool suffix=false;
     using B=d::WindowBoundary;
     WindowCoordinateOffset endpoint{false,0};
     const auto safe=[&](const d::Expression &e){return proven_window_parameter(e);};
@@ -558,10 +584,10 @@ std::optional<p::OutputRef> build_global_cumulative_window(d::LogicalOperator &o
         if(first && !same_window_spec(*first,w))return {};first=&w;
         if(w.WindowStart()==B::UNBOUNDED_PRECEDING) {
             const auto boundary=window_coordinate_offset(w.WindowEnd(),w.EndExpr().get());
-            if(!boundary)return {};endpoint=*boundary;peers=boundary->peers;displacement=boundary->delta;
+            if(!boundary)return {};endpoint=*boundary;
         } else if(w.WindowEnd()==B::UNBOUNDED_FOLLOWING) {
             const auto boundary=window_coordinate_offset(w.WindowStart(),w.StartExpr().get());
-            if(!boundary)return {};endpoint=*boundary;suffix=true;peers=boundary->peers;displacement=boundary->delta;
+            if(!boundary)return {};endpoint=*boundary;suffix=true;
         } else return {};
         for(const auto &arg:w.GetChildren())if(!safe(*arg))return {};
         if(w.Filter() && !safe(*w.Filter()))return {};
@@ -576,16 +602,25 @@ std::optional<p::OutputRef> build_global_cumulative_window(d::LogicalOperator &o
             demand->second.finite_origin || demand->second.may_skip)return {};
         if(endpoint.range && first->OrderBy().size()!=1)return {};
     }
-    d::LogicalAggregate eligibility(d::TableIndex(0),d::TableIndex(1),std::move(calls));
-    if(!state_aggregate_eligible(eligibility))return {};
+    auto aggregate = d::make_uniq<d::LogicalAggregate>(d::TableIndex(0),d::TableIndex(1),std::move(calls));
+    if(!state_aggregate_eligible(*aggregate))return {};
     for(const auto &key:first->OrderBy())if(!native_range_type(key.expression->GetReturnType()) ||
         key.expression->GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF ||
         key.expression->Cast<d::BoundColumnRefExpression>().Depth() ||
         (key.type!=d::OrderType::ASCENDING && key.type!=d::OrderType::DESCENDING) ||
         (key.null_order!=d::OrderByNullType::NULLS_FIRST && key.null_order!=d::OrderByNullType::NULLS_LAST))return {};
+    return CumulativeWindowSelection{first, suffix, endpoint, std::move(aggregate)};
+}
+
+// Scan per-coordinate states within each owner and scan the owner summaries globally.
+p::OutputRef build_global_cumulative_window(d::LogicalOperator &op, const CumulativeWindowSelection &selection,
+        p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
+    const auto &endpoint = selection.endpoint;
+    const auto suffix = selection.suffix;
+    const auto peers = endpoint.peers;
     auto child_path=path;child_path.push_back(0);const auto data=build(*op.children[0],draft,std::move(child_path));
     p::SortKeys order;
-    for(const auto &key:first->OrderBy())order.push_back({value_ref(*key.expression,*op.children[0],data,draft),
+    for(const auto &key:selection.window->OrderBy())order.push_back({value_ref(*key.expression,*op.children[0],data,draft),
         key.type==d::OrderType::DESCENDING,key.null_order==d::OrderByNullType::NULLS_FIRST,comparison(key.expression->GetReturnType())});
     const auto m=op.children[0]->types.size(),n=op.expressions.size();
     const auto numbered=peers?rewrite_peer_numbers(data,order,draft,path):rewrite_row_numbers(data,order,true,draft,path);
@@ -596,7 +631,7 @@ std::optional<p::OutputRef> build_global_cumulative_window(d::LogicalOperator &o
             const auto bindings=body.root->GetColumnBindings(),original=op.children[0]->GetColumnBindings();
             const auto index=rewrite_table_index(*body.root);
             auto node=d::make_uniq<d::LogicalAggregate>(index,d::TableIndex(index.index+1),d::vector<d::unique_ptr<d::Expression>>{});
-            for(const auto &call:eligibility.expressions)node->expressions.push_back(call->Copy());
+            for(const auto &call:selection.aggregate->expressions)node->expressions.push_back(call->Copy());
             d::column_binding_map_t<d::ColumnBinding> replacements;
             for(size_t i=0;i<m;++i)replacements.emplace(original[i],bindings[i]);
             remap_expression_bindings_once(*node,replacements);
@@ -610,20 +645,20 @@ std::optional<p::OutputRef> build_global_cumulative_window(d::LogicalOperator &o
     const auto leaves=aggregate(true);
     const auto values=window_state_scan(leaves,n,suffix,true,draft,path);
     std::string sql;
-    if (displacement || endpoint.expression) {
+    if (endpoint.delta || endpoint.expression) {
         auto requests=numbered;size_t target_column=0;
         if(endpoint.expression) {
             const auto row=peers?m+2:m;
             if(peers)requests=rewrite_row_numbers(requests,order,false,draft,path);
             target_column=draft.plan().output(requests).columns.size();
-            requests=window_coordinate_requests(requests,op.children[0]->GetColumnBindings(),*first,endpoint,suffix,row,m,draft,path);
+            requests=window_coordinate_requests(requests,op.children[0]->GetColumnBindings(),*selection.window,endpoint,suffix,row,m,draft,path);
         }
         auto positions=range_input(0,requests,draft);
         const auto extent=build_rewrite_query("SELECT max("+rewrite_field(positions,m,"d")+
             ") AS last FROM "+rewrite_scan(positions,"d"),{positions},draft,path);
         auto last=range_input(1,extent,draft);
         auto shifted=endpoint.expression?"CAST("+rewrite_field(positions,target_column,"d")+" AS HUGEINT)":
-            window_shifted_coordinate(rewrite_field(positions,m,"d"),displacement);
+            window_shifted_coordinate(rewrite_field(positions,m,"d"),endpoint.delta);
         if(endpoint.range)shifted="coalesce("+shifted+","+(suffix?"CAST("+rewrite_field(last,0,"s")+" AS HUGEINT)+1":"0::HUGEINT")+")";
         const auto target=std::string(suffix?"greatest(":"least(")+shifted+","+
             (suffix?"1::HUGEINT":"CAST("+rewrite_field(last,0,"s")+" AS HUGEINT)")+")";
@@ -634,7 +669,7 @@ std::optional<p::OutputRef> build_global_cumulative_window(d::LogicalOperator &o
             rewrite_scan(positions,"d")+" CROSS JOIN "+rewrite_scan(last,"s"),{positions,last},draft,path);
         // Empty frames must use the native aggregate's empty-input result:
         // COUNT is zero while SUM/MIN/etc. may be NULL. Never infer it by name.
-        const auto empty_values=window_empty_aggregate_values(op,eligibility,data,draft,path);
+        const auto empty_values=window_empty_aggregate_values(op,*selection.aggregate,data,draft,path);
         auto original=range_input(0,requested,draft),results=range_input(1,values,draft),zero=range_input(2,empty_values,draft);
         sql="SELECT ";
         for(size_t i=0;i<m;++i){if(i)sql+=',';sql+=rewrite_field(original,i,"d");}
@@ -653,8 +688,7 @@ std::optional<p::OutputRef> build_global_cumulative_window(d::LogicalOperator &o
     semantic_order[output]={};return output;
 }
 
-std::optional<p::OutputRef> build_global_dynamic_ntile(d::LogicalOperator &op,
-        p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
+const d::BoundWindowExpression *select_global_dynamic_ntile(const d::LogicalOperator &op) const {
     if(!range_sort || buckets<=1 || op.children.size()!=1 || op.expressions.empty() ||
         op.children[0]->types.empty() || op.types.size()>9900)return {};
     const auto demand=evaluation.outputs.find(&op);
@@ -681,14 +715,19 @@ std::optional<p::OutputRef> build_global_dynamic_ntile(d::LogicalOperator &op,
         if(arg.IsVolatile() || !arg.IsConsistent())return {};
         if(first && !same_window_spec(*first,w))return {};first=&w;
     }
-    p::SortKeys order;
     for(const auto &key:first->OrderBy())if(!native_range_type(key.expression->GetReturnType()) ||
         key.expression->GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF ||
         key.expression->Cast<d::BoundColumnRefExpression>().Depth() ||
         (key.type!=d::OrderType::ASCENDING && key.type!=d::OrderType::DESCENDING) ||
         (key.null_order!=d::OrderByNullType::NULLS_FIRST && key.null_order!=d::OrderByNullType::NULLS_LAST))return {};
+    return first;
+}
+
+p::OutputRef build_global_dynamic_ntile(d::LogicalOperator &op, const d::BoundWindowExpression &selected,
+        p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
     auto child_path=path;child_path.push_back(0);const auto data=build(*op.children[0],draft,std::move(child_path));
-    for(const auto &key:first->OrderBy())order.push_back({value_ref(*key.expression,*op.children[0],data,draft),
+    p::SortKeys order;
+    for(const auto &key:selected.OrderBy())order.push_back({value_ref(*key.expression,*op.children[0],data,draft),
         key.type==d::OrderType::DESCENDING,key.null_order==d::OrderByNullType::NULLS_FIRST,comparison(key.expression->GetReturnType())});
     const auto m=op.children[0]->types.size();auto numbered=rewrite_row_numbers(data,order,false,draft,path);
     auto input=range_input(0,numbered,draft);
@@ -809,10 +848,14 @@ p::OutputRef window_frame_rows(d::LogicalOperator &op,p::OutputRef data,const p:
 }
 
 // EXCLUDE is an ordered concatenation of subframes, never state subtraction.
-// Unbounded pieces use owner scans; only the remaining bounded piece uses a
-// native Window over state columns (without replicating original payloads).
-std::optional<p::OutputRef> build_global_state_frame_window(d::LogicalOperator &op,
-        p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
+struct StateFrameWindowSelection {
+    const d::BoundWindowExpression *window;
+    std::optional<WindowCoordinateOffset> start, end;
+    bool peers, empty_left, empty_right;
+    d::unique_ptr<d::LogicalAggregate> aggregate;
+};
+
+std::optional<StateFrameWindowSelection> select_global_state_frame_window(d::LogicalOperator &op) {
     if(!state_aggregates || !range_sort || buckets<=1 || op.children.size()!=1 || op.expressions.empty() ||
         op.children[0]->types.empty() || op.types.size()>9900 || !complete_window_output(op))return {};
     using B=d::WindowBoundary;using X=d::WindowExcludeMode;
@@ -848,19 +891,43 @@ std::optional<p::OutputRef> build_global_state_frame_window(d::LogicalOperator &
     const auto exclude=first->WindowExclude();
     if(exclude==X::NO_OTHER && !(unbounded_start && unbounded_end && ordered))return {};
     if(((start && start->range) || (end && end->range)) && first->OrderBy().size()!=1)return {};
-    d::LogicalAggregate eligibility(d::TableIndex(0),d::TableIndex(1),std::move(calls));
-    if(!state_aggregate_eligible(eligibility))return {};
+    auto aggregate = d::make_uniq<d::LogicalAggregate>(d::TableIndex(0),d::TableIndex(1),std::move(calls));
+    if(!state_aggregate_eligible(*aggregate))return {};
     for(const auto &key:first->OrderBy())if(!native_range_type(key.expression->GetReturnType()) ||
         key.expression->GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF ||
         key.expression->Cast<d::BoundColumnRefExpression>().Depth() ||
         (key.type!=d::OrderType::ASCENDING && key.type!=d::OrderType::DESCENDING) ||
         (key.null_order!=d::OrderByNullType::NULLS_FIRST && key.null_order!=d::OrderByNullType::NULLS_LAST))return {};
+    // The frame direction can prove a residual piece empty before building it.
+    const auto prefix_before_peer=[](B bound) {
+        return bound==B::CURRENT_ROW_ROWS || bound==B::CURRENT_ROW_GROUPS || bound==B::CURRENT_ROW_RANGE ||
+            bound==B::EXPR_PRECEDING_ROWS || bound==B::EXPR_PRECEDING_GROUPS || bound==B::EXPR_PRECEDING_RANGE;
+    };
+    const auto suffix_after_peer=[](B bound) {
+        return bound==B::CURRENT_ROW_ROWS || bound==B::CURRENT_ROW_GROUPS || bound==B::CURRENT_ROW_RANGE ||
+            bound==B::EXPR_FOLLOWING_ROWS || bound==B::EXPR_FOLLOWING_GROUPS || bound==B::EXPR_FOLLOWING_RANGE;
+    };
+    const bool peer_exclusion=exclude==X::GROUP || exclude==X::TIES;
+    const bool empty_left=!unbounded_start && (peer_exclusion?suffix_after_peer(first->WindowStart()):
+        first->WindowStart()==B::CURRENT_ROW_ROWS || first->WindowStart()==B::EXPR_FOLLOWING_ROWS);
+    const bool empty_right=!unbounded_end && (peer_exclusion?prefix_before_peer(first->WindowEnd()):
+        first->WindowEnd()==B::CURRENT_ROW_ROWS || first->WindowEnd()==B::EXPR_PRECEDING_ROWS);
+    return StateFrameWindowSelection{first, start, end, peers, empty_left, empty_right, std::move(aggregate)};
+}
+
+// Unbounded pieces use owner scans; bounded pieces use a native Window over state columns.
+p::OutputRef build_global_state_frame_window(d::LogicalOperator &op, const StateFrameWindowSelection &selection,
+        p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
+    using X=d::WindowExcludeMode;
+    const auto &window = *selection.window;
+    const auto exclude = window.WindowExclude();
+    const bool unbounded_start = !selection.start, unbounded_end = !selection.end;
     auto child_path=path;child_path.push_back(0);const auto data=build(*op.children[0],draft,std::move(child_path));
     p::SortKeys order;
-    for(const auto &key:first->OrderBy())order.push_back({value_ref(*key.expression,*op.children[0],data,draft),
+    for(const auto &key:window.OrderBy())order.push_back({value_ref(*key.expression,*op.children[0],data,draft),
         key.type==d::OrderType::DESCENDING,key.null_order==d::OrderByNullType::NULLS_FIRST,comparison(key.expression->GetReturnType())});
     const auto m=op.children[0]->types.size(),n=op.expressions.size();
-    const auto framed=window_frame_rows(op,data,order,*first,start,end,peers,draft,path);
+    const auto framed=window_frame_rows(op,data,order,window,selection.start,selection.end,selection.peers,draft,path);
     auto frame=range_input(0,framed,draft);
     const auto extent=build_rewrite_query("SELECT max("+rewrite_field(frame,m,"f")+") AS n FROM "+
         rewrite_scan(frame,"f"),{frame},draft,path);
@@ -874,7 +941,7 @@ std::optional<p::OutputRef> build_global_state_frame_window(d::LogicalOperator &
         const auto bindings=body.root->GetColumnBindings(),before=op.children[0]->GetColumnBindings();
         const auto index=rewrite_table_index(*body.root);
         auto aggregate=d::make_uniq<d::LogicalAggregate>(index,d::TableIndex(index.index+1),d::vector<d::unique_ptr<d::Expression>>{});
-        for(const auto &call:eligibility.expressions)aggregate->expressions.push_back(call->Copy());
+        for(const auto &call:selection.aggregate->expressions)aggregate->expressions.push_back(call->Copy());
         d::ColumnBindingReplacer replace;
         for(size_t i=0;i<m;++i)replace.replacement_bindings.emplace_back(before[i],bindings[i]);
         replace.VisitOperatorBindings(*aggregate);
@@ -909,28 +976,12 @@ std::optional<p::OutputRef> build_global_state_frame_window(d::LogicalOperator &
             " AND "+rewrite_field(values,2,"v")+(right?" FOLLOWING":" PRECEDING")+") AS state_"+std::to_string(i);
         return build_rewrite_query(sql+" FROM "+rewrite_scan(values,"v"),{values},draft,path);
     };
-    // CURRENT/PRECEDING prefix frames cannot reach beyond the current peer;
-    // CURRENT/FOLLOWING suffix frames cannot reach before it. Avoid constructing
-    // an empty residual Window (and its halo) when the shape proves this.
-    const auto prefix_before_peer=[](B bound) {
-        return bound==B::CURRENT_ROW_ROWS || bound==B::CURRENT_ROW_GROUPS || bound==B::CURRENT_ROW_RANGE ||
-            bound==B::EXPR_PRECEDING_ROWS || bound==B::EXPR_PRECEDING_GROUPS || bound==B::EXPR_PRECEDING_RANGE;
-    };
-    const auto suffix_after_peer=[](B bound) {
-        return bound==B::CURRENT_ROW_ROWS || bound==B::CURRENT_ROW_GROUPS || bound==B::CURRENT_ROW_RANGE ||
-            bound==B::EXPR_FOLLOWING_ROWS || bound==B::EXPR_FOLLOWING_GROUPS || bound==B::EXPR_FOLLOWING_RANGE;
-    };
-    const bool peer_exclusion=exclude==X::GROUP || exclude==X::TIES;
-    const bool empty_left=!unbounded_start && (peer_exclusion?suffix_after_peer(first->WindowStart()):
-        first->WindowStart()==B::CURRENT_ROW_ROWS || first->WindowStart()==B::EXPR_FOLLOWING_ROWS);
-    const bool empty_right=!unbounded_end && (peer_exclusion?prefix_before_peer(first->WindowEnd()):
-        first->WindowEnd()==B::CURRENT_ROW_ROWS || first->WindowEnd()==B::EXPR_PRECEDING_ROWS);
     std::optional<p::OutputRef> left,right;
     if(unbounded_start)left=window_state_scan(leaves,n,false,false,draft,path);
-    else if(!empty_left)left=bounded_piece(false);
+    else if(!selection.empty_left)left=bounded_piece(false);
     if(exclude!=X::NO_OTHER) {
         if(unbounded_end)right=window_state_scan(leaves,n,true,false,draft,path);
-        else if(!empty_right)right=bounded_piece(true);
+        else if(!selection.empty_right)right=bounded_piece(true);
     }
     const auto requests=build_rewrite_query("SELECT d.*,CASE WHEN ("+left_end+")>="+lo+" THEN CAST(("+
         left_end+") AS BIGINT) ELSE NULL::BIGINT END AS left_key,CASE WHEN ("+right_begin+")<="+hi+
@@ -959,7 +1010,7 @@ std::optional<p::OutputRef> build_global_state_frame_window(d::LogicalOperator &
     if(r)sql+=" LEFT JOIN "+rewrite_scan(*r,"r")+" ON "+rewrite_field(request,unbounded_end?m+7:m,"d")+"="+rewrite_field(*r,0,"r");
     if(middle)sql+=" LEFT JOIN "+rewrite_scan(*middle,"c")+" ON "+rewrite_field(request,m,"d")+"="+rewrite_field(*middle,0,"c");
     const auto combined=build_rewrite_query(sql,inputs,draft,path);
-    const auto empty=window_empty_aggregate_values(op,eligibility,data,draft,path);
+    const auto empty=window_empty_aggregate_values(op,*selection.aggregate,data,draft,path);
     auto value=range_input(0,combined,draft),zero=range_input(1,empty,draft);sql="SELECT ";
     for(size_t i=0;i<m;++i){if(i)sql+=',';sql+=rewrite_field(value,i,"v");}
     for(size_t i=0;i<n;++i) {
@@ -975,8 +1026,13 @@ std::optional<p::OutputRef> build_global_state_frame_window(d::LogicalOperator &
 // Value frames are ordered subintervals. Reuse distributed row/peer coordinates
 // and equality lookups; only O(groups) boundary metadata is grouped, never an
 // unbounded copy of the payload for each owner.
-std::optional<p::OutputRef> build_global_framed_value_window(d::LogicalOperator &op,
-        p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
+struct FramedValueWindowSelection {
+    const d::BoundWindowExpression *window;
+    std::optional<WindowCoordinateOffset> start, end;
+    bool peers;
+};
+
+std::optional<FramedValueWindowSelection> select_global_framed_value_window(const d::LogicalOperator &op) const {
     if(!range_sort || buckets<=1 || op.children.size()!=1 || op.expressions.empty() ||
         op.children[0]->types.empty() || op.types.size()>9900)return {};
     using B=d::WindowBoundary;using E=d::ExpressionType;
@@ -1011,17 +1067,24 @@ std::optional<p::OutputRef> build_global_framed_value_window(d::LogicalOperator 
         if(((start && start->range) || (end && end->range)) && first->OrderBy().size()!=1)return {};
     }
     if(!start && !end && first->WindowExclude()==d::WindowExcludeMode::NO_OTHER)return {};
-    p::SortKeys order;
     for(const auto &key:first->OrderBy())if(!native_range_type(key.expression->GetReturnType()) ||
         key.expression->GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF ||
         key.expression->Cast<d::BoundColumnRefExpression>().Depth() ||
         (key.type!=d::OrderType::ASCENDING && key.type!=d::OrderType::DESCENDING) ||
         (key.null_order!=d::OrderByNullType::NULLS_FIRST && key.null_order!=d::OrderByNullType::NULLS_LAST))return {};
+    return FramedValueWindowSelection{first, start, end, peers};
+}
+
+p::OutputRef build_global_framed_value_window(d::LogicalOperator &op, const FramedValueWindowSelection &selection,
+        p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
+    using E=d::ExpressionType;
+    const auto &window = *selection.window;
     auto child_path=path;child_path.push_back(0);const auto data=build(*op.children[0],draft,std::move(child_path));
-    for(const auto &key:first->OrderBy())order.push_back({value_ref(*key.expression,*op.children[0],data,draft),
+    p::SortKeys order;
+    for(const auto &key:window.OrderBy())order.push_back({value_ref(*key.expression,*op.children[0],data,draft),
         key.type==d::OrderType::DESCENDING,key.null_order==d::OrderByNullType::NULLS_FIRST,comparison(key.expression->GetReturnType())});
     const auto m=op.children[0]->types.size();
-    auto framed=window_frame_rows(op,data,order,*first,start,end,peers,draft,path);
+    auto framed=window_frame_rows(op,data,order,window,selection.start,selection.end,selection.peers,draft,path);
     std::string sql;
     for(const auto &expression:op.expressions) {
         const auto &w=expression->Cast<d::BoundWindowExpression>();const auto kind=w.WindowFunction()->window_enum;
@@ -1070,11 +1133,7 @@ std::optional<p::OutputRef> build_global_framed_value_window(d::LogicalOperator 
     semantic_order[output]={};return output;
 }
 
-// DuckDB's LeadLagIndex algorithm: number the row, shift its position, then
-// look up the value at that position. A distributed equality join implements
-// the lookup without gathering an arbitrary-sized navigation halo.
-std::optional<p::OutputRef> build_global_navigation_window(d::LogicalOperator &op,
-        p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
+const d::BoundWindowExpression *select_global_navigation_window(const d::LogicalOperator &op) const {
     if(!range_sort || buckets<=1 || op.children.size()!=1 || op.expressions.empty() || op.types.size()>9900 ||
         op.children[0]->types.empty())return {};
     const d::BoundWindowExpression *first=nullptr;
@@ -1111,9 +1170,16 @@ std::optional<p::OutputRef> build_global_navigation_window(d::LogicalOperator &o
         key.expression->Cast<d::BoundColumnRefExpression>().Depth() ||
         (key.type!=d::OrderType::ASCENDING && key.type!=d::OrderType::DESCENDING) ||
         (key.null_order!=d::OrderByNullType::NULLS_FIRST && key.null_order!=d::OrderByNullType::NULLS_LAST))return {};
+    return first;
+}
+
+// DuckDB's LeadLagIndex algorithm: number the row, shift its position, then
+// look up the value at that position through a distributed equality join.
+p::OutputRef build_global_navigation_window(d::LogicalOperator &op, const d::BoundWindowExpression &selected,
+        p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
     auto child_path=path;child_path.push_back(0);const auto data=build(*op.children[0],draft,std::move(child_path));
     p::SortKeys order;
-    for(const auto &key:first->OrderBy())order.push_back({value_ref(*key.expression,*op.children[0],data,draft),
+    for(const auto &key:selected.OrderBy())order.push_back({value_ref(*key.expression,*op.children[0],data,draft),
         key.type==d::OrderType::DESCENDING,key.null_order==d::OrderByNullType::NULLS_FIRST,comparison(key.expression->GetReturnType())});
     const auto m=op.children[0]->types.size();auto numbered=rewrite_row_numbers(data,order,false,draft,path);
     auto input=range_input(0,numbered,draft);

@@ -1,6 +1,6 @@
 include(${CMAKE_CURRENT_LIST_DIR}/Grpc.cmake)
 # Shared source ownership for full and frontend-only builds (root source directory).
-lemo_module(lemo_common src/common/statistics.cpp src/common/async_log.cpp src/common/schema.cpp src/common/expression.cpp src/common/partition_rows.cpp src/common/integer_series.cpp)
+lemo_module(lemo_common src/common/query_trace.cpp src/common/statistics.cpp src/common/async_log.cpp src/common/schema.cpp src/common/expression.cpp src/common/partition_rows.cpp src/common/integer_series.cpp)
 target_link_libraries(lemo_common PUBLIC Threads::Threads)
 # Stable file hashing is shared by transport and storage, including frontend-only builds.
 lemo_module(lemo_fingerprint src/storage/fingerprint.cpp)

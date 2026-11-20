@@ -8,7 +8,7 @@
 #include "lemo/storage/hdfs_files.hpp"
 #include "lemo/table/scan.hpp"
 #include "lemo/table/table.hpp"
-#include "lemo/cli/sql_execution.hpp"
+#include "lemo/cli/query_planning.hpp"
 #include "lemo/worker/task_execution.hpp"
 #include "lemo/worker/server.hpp"
 #include "lemo/worker/client.hpp"

@@ -1,5 +1,6 @@
 #include "lemo/common/wire_namespace.hpp"
 #include "lemo/cli/sql_execution.hpp"
+#include "lemo/cli/query_planning.hpp"
 #include "lemo/frontend/pg_bridge.h"
 #include "lemo/master/query_service.hpp"
 #include "lemo/native_planning/analysis.hpp"
@@ -178,16 +179,16 @@ void run(const fs::path &root) {
     rejects([&] { (void)compile_native_query(request.query, fixed, 5); }, "execution compiler accepted analysis object");
     // Bypass client-side owned validation to prove typed server plan slots
     // reject analysis magic before creating any Query or admission ticket.
-    cspark::wire::SubmitPlanRequest confused;confused.set_submission_version(1);
+    lemo::wire::SubmitPlanRequest confused;confused.set_submission_version(1);
     confused.set_partitions(1);confused.set_principal("reader");
     confused.mutable_plan()->set_native_plan(wire);
-    rejected_rpc([&] {client.call<cspark::wire::QuerySubmission>(confused,&cspark::wire::Cluster::Stub::SubmitPlan);});
+    rejected_rpc([&] {client.call<lemo::wire::QuerySubmission>(confused,&lemo::wire::Cluster::Stub::SubmitPlan);});
 
-    rejected_rpc([&] {client.call<cspark::wire::QuerySubmission>(confused,&cspark::wire::Cluster::Stub::SubmitCursorPlan);});
-    cspark::wire::SubmitWritePlanRequest confused_write;confused_write.set_submission_version(1);confused_write.set_operation_id("analysis-write");
+    rejected_rpc([&] {client.call<lemo::wire::QuerySubmission>(confused,&lemo::wire::Cluster::Stub::SubmitCursorPlan);});
+    lemo::wire::SubmitWritePlanRequest confused_write;confused_write.set_submission_version(1);confused_write.set_operation_id("analysis-write");
     confused_write.set_partitions(1);confused_write.set_principal("reader");
     confused_write.mutable_query()->set_native_plan(wire);
-    rejected_rpc([&] {client.call<cspark::wire::QuerySubmission>(confused_write,&cspark::wire::Cluster::Stub::SubmitWritePlan);});
+    rejected_rpc([&] {client.call<lemo::wire::QuerySubmission>(confused_write,&lemo::wire::Cluster::Stub::SubmitWritePlan);});
     sqlstate([&] {client.explain_plan("reader",1,wire);},"0A000","Explain accepted analysis carrier");
     rejects([&] { (void)decode_native_analysis_result(response + " trailing"); }, "Describe result accepted trailing fields");
     rejects([&] { (void)decode_native_analysis_result("CSPARK_NATIVE_ANALYSIS_RESULT 999"); }, "Describe result accepted unknown version");

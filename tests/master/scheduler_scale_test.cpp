@@ -2,7 +2,7 @@
 #include "../scheduler_backend_fixture.hpp"
 #include "../schema_fixture.hpp"
 #include "../native_query_fixture.hpp"
-#include "lemo/cli/sql_execution.hpp"
+#include "lemo/cli/query_planning.hpp"
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/master/fifo_queue.hpp"
 #include "lemo/master/registry.hpp"

@@ -8,6 +8,7 @@ import platform
 import urllib.request
 import tarfile
 import shutil
+from repository_downloads import copy_archive
 
 VERSION = "2.0.0"
 YYJSON_HEADER = f"duckdb-{VERSION}/third_party/yyjson/include/yyjson.hpp"
@@ -84,6 +85,8 @@ def main():
         return archive.exists() and hashlib.sha256(archive.read_bytes()).hexdigest() == sha256
 
     if not verified():
+        copy_archive(pathlib.Path(__file__).resolve().parents[1], archive.name, sha256, archive)
+    if not verified():
         print(f"Downloading official DuckDB v{VERSION} (checksum pinned)", flush=True)
         with urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=30) as response:
             direct = response.url
@@ -130,6 +133,8 @@ def main():
             (root / name).write_bytes(source.extractfile(matches[0]).read())
     if args.cpp:
         source_archive = root / f"v{VERSION}-source.tar.gz"
+        if not source_archive.exists() or hashlib.sha256(source_archive.read_bytes()).hexdigest() != SOURCE_SHA256:
+            copy_archive(pathlib.Path(__file__).resolve().parents[1], source_archive.name, SOURCE_SHA256, source_archive)
         if not source_archive.exists() or hashlib.sha256(source_archive.read_bytes()).hexdigest() != SOURCE_SHA256:
             partial = source_archive.with_suffix(".download")
             with urllib.request.urlopen(f"https://codeload.github.com/duckdb/duckdb/tar.gz/refs/tags/v{VERSION}", timeout=90) as response:

@@ -82,7 +82,7 @@ HDFS 成功结果使用 `LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS` 配置保留时
 ./build/test-runner/lemo cluster-cancel 127.0.0.1:19090 REQUEST_ID
 ```
 
-跨机器使用互相可达的真实地址和 `--advertise-host HOST`，并保证查询文件服务可达；回环地址不能跨机器使用。地址接口存在不代表物理多机已验证。
+跨机器使用互相可达的真实地址和 `--master-advertise-host HOST`，并保证查询文件服务可达；回环地址不能跨机器使用。地址接口存在不代表物理多机已验证。
 
 业务 SQL 经 PG 提交；显式已编译输入只接受 NativeQuery 和 principal。
 
@@ -129,17 +129,17 @@ cluster-result 仅在查询成功后取回结果，并核对大小/SHA-256；acc
 
 优化参数配置在 `master`，作用于后续新编译的查询；Worker 不接受 SQL 编译参数。修改配置需要正常重启 master，并先处理在途查询。客户端通过 PostgreSQL 或 master 提交查询，计划说明通过 PostgreSQL `EXPLAIN` 获取。
 
-- `--query-state-aggregates-enabled on|off`：默认 `on`，为具有合法状态回调及类型的聚合选择 Partial／Merge／Final；不支持拆分的聚合保留原完整分组路径。显式 `off` 关闭可选拆分，必要分布准备及[完整全局聚合准入](../../design/physical-plan.md#stage-生成前的单任务检查)仍执行。不按压缩率或成本选择，性能自动退避与 CBO 尚未实现。独立于窄链组合，不按查询编号选择。见[聚合阶段](../../design/physical-plan.md)。
-- 连续计算区域由 Stage 生成必经流程确定，不提供逐算子落盘开关。广播策略、已有分区利用与 Exchange 复用仍分别控制，见[执行区域](../../design/physical-plan.md#窄依赖与-mapreduce-执行区域)。
+- `--query-state-aggregates-enabled on|off`：默认 `on`，为具有合法状态回调及类型的聚合选择 Partial／Merge／Final；不支持拆分的聚合保留原完整分组路径。显式 `off` 关闭可选拆分，必要分布准备及[完整全局聚合准入](../../design/planning/compilation.md#stage-生成前的单任务检查)仍执行。不按压缩率或成本选择，性能自动退避与 CBO 尚未实现。独立于窄链组合，不按查询编号选择。见[聚合阶段](../../design/physical-plan.md)。
+- 连续计算区域由 Stage 生成必经流程确定，不提供逐算子落盘开关。广播策略、已有分区利用与 Exchange 复用仍分别控制，见[执行区域](../../design/planning/compilation.md#窄依赖与-mapreduce-执行区域)。
 - `--query-exchange-reuse-enabled on|off`：默认 `on`，独立控制当前查询内已有 Hash/Broadcast Exchange 的等价复用。证明完整时共享代表输出并裁剪重复独占生产分支；关闭恢复独立执行，不关闭必要准备或校验。见[候选证明边界](../../reference/optimizer-framework.md#exchange-复用候选证明)。
 - `--query-hash-partition-reuse-enabled on|off`：默认 `on`，当已有 Hash 分区满足消费者的完整键与桶域要求时，省略冗余 Shuffle。关闭恢复保守准备，必要 Exchange 和正确性校验继续生效；独立于自动广播。见[分区利用合同](../../reference/optimizer-framework.md#已有单键-hash-分区利用)。
 - `--query-auto-broadcast-enabled on|off`：初始自动广播候选选择，默认 `on`；`--query-broadcast-threshold-bytes N` 默认 `10485760`（10MiB），负值关闭自动候选。Auto 命中合法小侧时生成实际广播 Join，Hash Join 无合格统计则保留 Hash。纯非等值 Inner/Cross 用输入行数乘估算行宽判断广播资格，同时要求输入行数不超过 `--query-non-equi-broadcast-max-rows N`（默认 10000，接受非负整数，0 只允许已知零行）。两侧均不合格时按分区配对。显式 `shuffle` / `broadcast-right` 优先，初始自动开关不影响 AQE。见[选择合同](../../reference/optimizer-framework.md#初始自动广播的选择合同)。
 - `--query-optimizer-rule runtime-filter=on|off` 独立控制小广播键域到原始扫描的可选过滤，默认 `on`；关闭不安装准备附件或增加等待，业务 Stage/Task 图保持不变。首期只有同类型有符号整数 Inner 等值键，单跳有限等待100ms、多跳按链深最多1000ms，小输入实际传输上限1MiB；不支持或准备不可用则走原路径。具体准入、资源成本和验证边界见[可选扫描准备](../../design/distributed-execution.md#可选扫描准备与-runtime-filter)。
-- `--query-optimizer-rule NAME=on|off` 控制原生规划使用的 DuckDB 优化规则及 lemo 分布式候选规则；未知名称或非法值拒绝。`distributed-topn=off` 关闭局部 TopN 候选，后备计划仍须满足[全局 TopN 准入](../../design/physical-plan.md#topn-的局部候选与最终选择)。该开关独立于内核 `top-n` 改写。`window-group-limit=off` 关闭安全排名上界的局部候选裁剪，保留原完整域 Window；准入和边界见[窗口合同](../../work-items/native-window.md#windowgrouplimit-的候选裁剪合同)。`closed-input-pushdown=off` 关闭有限求值域内安全过滤/投影的输入前置，保留原保守闭合域。`distributed-grouping-sets=off` 保留原生级联分组路径；`in-clause=on` 恢复节点内 IN→MARK 改写。两者默认采用分布式适配，合同见[优化器参考](../../reference/optimizer-framework.md#分布式-grouping-sets-与-in-表达式)。规则范围见[原生规划设计](../../design/duckdb-distributed-planning.md)。
+- `--query-optimizer-rule NAME=on|off` 控制原生规划使用的 DuckDB 优化规则及 lemo 分布式候选规则；未知名称或非法值拒绝。`distributed-topn=off` 关闭局部 TopN 候选，后备计划仍须满足[全局 TopN 准入](../../design/planning/operators.md#topn-的局部候选与最终选择)。该开关独立于内核 `top-n` 改写。`window-group-limit=off` 关闭安全排名上界的局部候选裁剪，保留原完整域 Window；准入和边界见[窗口合同](../../reference/optimizer-framework.md#windowgrouplimit-的候选裁剪合同)。`closed-input-pushdown=off` 关闭有限求值域内安全过滤/投影的输入前置，保留原保守闭合域。`distributed-grouping-sets=off` 保留原生级联分组路径；`in-clause=on` 恢复节点内 IN→MARK 改写。两者默认采用分布式适配，合同见[优化器参考](../../reference/optimizer-framework.md#分布式-grouping-sets-与-in-表达式)。规则范围见[原生规划设计](../../design/planning.md)。
 - `--query-join-strategy auto|shuffle|broadcast-right` 指定原生 Join 策略；具体适用条件见[Join 策略工作项](../../work-items/native-join-strategies.md)。
 - <a id="aqe-rule-documentation-drift"></a>`--query-aqe-enabled on|off` 控制运行时 AQE，默认开启；`--query-aqe-rule coalesce=off`、`--query-aqe-rule broadcast=off`、`--query-aqe-rule skew=off` 分别关闭合并、动态广播、热点拆分，三者默认开启。规则只接受 `coalesce`、`broadcast`、`skew`、`non-equi-split`，值只接受 `on|off`；`avoid-sparse-broadcast` 等其他名称拒绝。
 - `--query-aqe-rule non-equi-split=on|off` 控制纯非等值配对的运行时拆分，默认开启。可用 `--query-aqe-rule non-equi-split=off` 单独关闭。`--query-aqe-non-equi-target-pairs N` 设置正整数候选行对目标，默认 100000000，仅在规则开启时使用。此值尚未做生产校准。
-- 普通 SQL 主链路接通兼容读取组 coalesce，以及有冻结物理/原生证明的 Join 动态广播和热点拆分；显式 Shuffle 仅禁止动态广播。总开关关闭保持合法初始任务域，单条规则关闭仍允许其他规则独立选择。边界见[物理读取修订](../../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)。
+- 普通 SQL 主链路接通兼容读取组 coalesce，以及有冻结物理/原生证明的 Join 动态广播和热点拆分；显式 Shuffle 仅禁止动态广播。总开关关闭保持合法初始任务域，单条规则关闭仍允许其他规则独立选择。边界见[物理读取修订](../../design/planning/adaptive.md#单输入-shuffle-coalesce-的物理读取修订)。
 
 
 

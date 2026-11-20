@@ -11,7 +11,6 @@
 #include "lemo/transport/server.hpp"
 #include "lemo/worker/client.hpp"
 #include "lemo/master/adaptive_plan_state.hpp"
-#include "lemo/cli/sql_execution.hpp"
 #include "lemo/plan/native_query.hpp"
 #include "lemo/plan/source_binding.hpp"
 #include "lemo/native_planning/query.hpp"
@@ -182,7 +181,7 @@ int main(int argc, char **argv) {
                       << "  lemo frontend pg init|start|bootstrap|stop|status|bind [OPTIONS]\n"
                       << "  lemo cluster-submit MASTER --native-query FILE --principal ROLE\n"
                       << "  lemo metadata-rewrite-status|metadata-resume-rewrite ENDPOINT TABLE OPERATION\n"
-                      << "  lemo metadata-preview-rewrite ENDPOINT TABLE BIGINT\n"
+                      << "  lemo metadata-preview-rewrite ENDPOINT TABLE BIGINT|--automatic\n"
                       << "  lemo cluster-rewrite-files MASTER PRINCIPAL SOURCE OPERATION --preview FILE | [--partition BIGINT] FILE FILE [FILE ...]\n";
             return 2;
         }

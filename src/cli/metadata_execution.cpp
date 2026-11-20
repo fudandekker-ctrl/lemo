@@ -276,7 +276,12 @@ bool run_metadata_cli(int argc, char **argv) {
         return true;
     }
     if (command == "metadata-preview-rewrite") {
-        require(argc == 5, "metadata-preview-rewrite ENDPOINT TABLE BIGINT");
+        require(argc == 5, "metadata-preview-rewrite ENDPOINT TABLE BIGINT|--automatic");
+        if (std::string(argv[4]) == "--automatic") {
+            metadata_rewrite_preview(std::cout,client.preview_rewrite(parse_table(argv[3]),
+                std::nullopt,300000,2,metadata_rewrite_byte_limit));
+            return true;
+        }
         const std::string value = argv[4];
         int64_t partition = 0;
         const auto parsed = std::from_chars(value.data(), value.data() + value.size(), partition);

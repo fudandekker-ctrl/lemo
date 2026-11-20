@@ -80,7 +80,7 @@
 
 - CLI：对应子命令已保留旧名作为弃用别名；标量重复（包括新旧同用）拒绝，重复型来源、角色和逐规则选项仍按原集合规则处理。
 - 环境：规范后缀和旧后缀均支持 LEMO_/CSPARK_；布尔归一后冲突时拒绝，其余值保持原字符串比较。不能依赖环境遍历顺序选值；旧 presence 的 0/空字符串仍表示开启，规范 false 表示关闭。
-- PG：仅注册规范名称，每个参数保留单一 PostgreSQL GUC 事务栈，支持 SHOW、SET、SET LOCAL、RESET、事务/子事务回滚和 Portal 快照。旧名称不作为别名；加载时发现旧配置则报错并给出新名，加载后 SET 旧名被保留前缀校验拒绝。旧部署须先停 frontend，将 postgresql.conf、postgresql.auto.conf、ALTER ROLE/DATABASE 设置及客户端 SET 中的旧名按表替换，再重启；不要只更新模块而保留旧 PG 配置。
+- PG：仅注册规范名称，每个参数保留单一 PostgreSQL GUC 事务栈，支持 SHOW、SET、SET LOCAL、RESET、事务/子事务回滚和 Portal 快照。旧名称（包括更早的 cspark.* 同名设置）不作为别名；加载时发现旧配置则报错并给出新名，加载后 SET 旧名被保留前缀校验拒绝。旧部署须先停 frontend，将 postgresql.conf、postgresql.auto.conf、ALTER ROLE/DATABASE 设置及客户端 SET 中的旧名按表替换，再重启；不要只更新模块而保留旧 PG 配置。
 - 实例 JSON：部署器生成规范字段，启动器接受新旧字段并拒绝同项重复；角色校验和在线资源恢复保持原行为。*.startup.json 仍输出已有内部字段形状供诊断读取，resources.state 不改写。
 - 调整 Console 秒制选项时，目标毫秒值分别等价于 3600000/30000；旧入口继续按秒解释，不能把 3600 直接当毫秒。
 - 参数值中的逻辑 Catalog 名、表名、操作 ID、既有数据目录、FDW、RPC/文件格式标记不随参数名称迁移；PostgreSQL/AWS/Hadoop 等外部标准变量保持原名。
@@ -312,6 +312,8 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 | `lemo.ddl_database` | `frontend_pg_ddl_database` | postgres；PGC_POSTMASTER | 受管映射数据库 |
 | `lemo.ddl_role` | `frontend_pg_ddl_role` | 空；PGC_POSTMASTER | DDL 恢复角色 |
 | `lemo.ddl_library` | `frontend_pg_ddl_library_path` | ../modules/lemo_pg.so；PGC_POSTMASTER | DDL 后台模块路径 |
+
+会话诊断还保留独立的历史入口 `trace`（布尔、默认 off、PGC_USERSET），通过 `SET trace = on/off` 控制后续查询的 trace；SET LOCAL、RESET 和事务回滚由同一个原生 GUC 栈处理。会话决定经 RPC 上下文传递，并在作用域退出时恢复线程原值；无作用域决定时才读取进程级 `LEMO_QUERY_TRACE_ENABLED` 及其兼容名。它不修改查询结果和调度权威。相关行为见[运行日志与诊断事件](runtime-observability.md)。
 
 ## frontend 管理
 

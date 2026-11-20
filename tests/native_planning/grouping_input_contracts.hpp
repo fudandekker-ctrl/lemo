@@ -1,7 +1,7 @@
 #include "../expression_builders.hpp"
 #pragma once
 #include "../native_query_fixture.hpp"
-#include "lemo/native_planning/physical.hpp"
+#include "lemo/cli/query_planning.hpp"
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>

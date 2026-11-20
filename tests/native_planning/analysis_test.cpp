@@ -12,7 +12,7 @@
 #include <chrono>
 #include <cstdlib>
 #include "lemo/native_planning/query.hpp"
-#include "lemo/cli/sql_execution.hpp"
+#include "lemo/cli/query_planning.hpp"
 #include "lemo/native_planning/task.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb.hpp>

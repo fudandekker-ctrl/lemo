@@ -52,12 +52,20 @@ inline WorkerInventory decode_fixture_worker_inventory(const std::string &wire) 
     in >> std::ws;
     if (in.peek()!=std::char_traits<char>::eof()) {
         std::string tag, protocol, ready, retiring;
-        require(bool(in>>tag>>protocol) && tag=="registration_v1","invalid fixture registration extension");
+        require(bool(in>>tag>>protocol) && (tag=="registration_v1" || tag=="registration_v2"),"invalid fixture registration extension");
         result.registration_protocol=static_cast<uint32_t>(integer(protocol,1));
         result.installed_registration=quoted(in);
         require(bool(in>>ready>>retiring),"missing fixture registration readiness");
         result.registration_ready=integer(ready,1);
         result.retiring_attempts=static_cast<uint32_t>(integer(retiring,4096));
+        if (tag=="registration_v2") {
+            result.root_lock_identity=quoted(in);
+            result.previous_incarnation=quoted(in);
+            result.boot_sequence_id=quoted(in);
+            std::string generation;
+            require(bool(in>>generation),"missing fixture boot generation");
+            result.boot_generation=integer(generation,UINT64_MAX);
+        }
     }
     in >> std::ws;
     if(in.peek()!=std::char_traits<char>::eof()) {

@@ -40,11 +40,9 @@ struct LowerContext : VisitContext {
             if (node.kind() == PhysicalNodeKind::BroadcastJoin)
                 dependency.replicated_input = input.port == dynamic_cast<const BroadcastJoinNode &>(node).parameters().build_port;
             if (node.kind() == PhysicalNodeKind::PartitionedNestedLoopJoin)
-                dependency.replicated_input = !rdd.cartesian_inputs && input.port == dynamic_cast<const PartitionedNestedLoopJoinNode &>(node).parameters().replicated_port;
-            if(node.kind()==PhysicalNodeKind::ClosedSubquery) {
-                const auto &spec=dynamic_cast<const ClosedSubqueryNode &>(node).parameters();
-                dependency.replicated_input=spec.stream_port && input.port!=*spec.stream_port;
-            }
+                dependency.replicated_input = input.domain == ConsumptionDomain::ReplicatedBuild;
+            if (node.kind() == PhysicalNodeKind::ClosedSubquery)
+                dependency.replicated_input = input.domain == ConsumptionDomain::ReplicatedBuild;
             if(node.kind()==PhysicalNodeKind::GlobalRank && dynamic_cast<const GlobalRankNode &>(node).parameters().role==GlobalRankPhase::Apply)
                 dependency.replicated_input=input.port==node.inputs()[1].port;
             if (node.kind() == PhysicalNodeKind::Offset && dynamic_cast<const OffsetNode &>(node).parameters().role == OffsetPhase::Apply)
@@ -143,7 +141,7 @@ public:
         if(spec.stream_port) {
             const PhysicalRDD *stream=nullptr;
             for(size_t side=0;side<node.inputs().size();++side) {
-                if(node.inputs()[side].port==*spec.stream_port)stream=&c.parent(node,side);
+                if (node.inputs()[side].domain == ConsumptionDomain::PerPartition) stream = &c.parent(node, side);
                 else require(c.parent(node,side).partitions==std::vector<uint32_t>{0},"closed subquery replica domain is incomplete");
             }
             require(stream,"closed subquery outer domain missing");c.add(node,stream->partitions);return;
@@ -231,7 +229,8 @@ public:
             std::vector<uint32_t> domain(count);std::iota(domain.begin(),domain.end(),0);
             c.add(node,std::move(domain));return;
         }
-        const size_t stream=node.inputs()[0].port==spec.stream_port?0:1, replica=1-stream;
+        const size_t stream = node.inputs().front().domain == ConsumptionDomain::PerPartition ? 0 : 1;
+        const size_t replica = 1 - stream;
         require(c.parent(node,replica).partitions==std::vector<uint32_t>{0},"non-equi replica domain is incomplete");
         c.add(node,c.parent(node,stream).partitions);
     }

@@ -39,7 +39,7 @@ def grpc_install(root, roots, build_type, explicit=None):
     def verify(prefix):
         try:
             receipt = json.loads((prefix / 'cspark-build-receipt.json').read_text())
-            return receipt.get('identity') == expected and build_cache.verified(prefix, expected)
+            return build_cache.matching_identity(receipt.get('identity'), expected) and build_cache.verified(prefix, expected)
         except (OSError, ValueError):
             return False
     return find_install(roots, ['.deps/test-runner/grpc-builds/*/install'], verify)

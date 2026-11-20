@@ -12,20 +12,25 @@ psql / libpq → 常驻 PG 17.4
   → master 有界结果批次 → pg/runtime.c → PG Datum / 原生协议
 ```
 
-正常新业务查询使用 `lemo_pg_adapt_native_query`，类型分析使用 `lemo_pg_adapt_native_analysis`；`LemoPgQuery` 是这些入口共用的 owned 描述。旧 `lemo_pg_adapt` 转换入口及旧图转换 fixture 已移除；测试使用现有 Query block 描述与 NativeQuery 主链路。`pg_adapter.cpp` 管理 NativeQuery 句柄、独立 SourceBinding 元数据和 INSERT 包装；生产解码不接纳历史 BoundPlan。Statement v2 将 native 输入和元数据目标分开编码。
+业务查询使用 `lemo_pg_adapt_native_query`，类型分析使用 `lemo_pg_adapt_native_analysis`；`LemoPgQuery` 是这些入口共用的 owned 描述。`pg_adapter.cpp` 管理 NativeQuery 句柄、独立 SourceBinding 元数据和 INSERT 包装；Statement 将 native 输入和元数据目标分开编码，格式与准入规则见[frontend–master 协议](protocols/frontend-master.md)。
 
 缓存描述仅含可复制自有计划；运行句柄在每次执行独立建立。PG 错误只在 C++ 调用返回后触发，PG API 不在后台助手线程调用。取消/事务及子事务回调主动清理，master 消费租约兜底 backend 死亡。源码和构建归属见[模块表](modules.md)，协议见[frontend–master](protocols/frontend-master.md)。
 
-`PlanContext` 只保存实际的词法作用域、参数、分析与校验状态，以及 RANGE、VALUES、生成器和聚合/窗口归属。固定为真的 `native_query` / `native_composition` 标记及旧模式分支已删除；外层列仍按祖先作用域解析，子查询和生成器仍校验身份，不再使用 NULL 占位或无作用域列映射回退。分析模板与执行计划的隔离保持不变。
-
+`PlanContext` 只保存实际的词法作用域、参数、分析与校验状态，以及 RANGE、VALUES、生成器和聚合/窗口归属。外层列按祖先作用域解析，子查询和生成器校验身份。分析模板与执行计划的隔离保持不变。
 
 ## 编译与部署边界
 
 生产扩展采用 PG Portal core 补丁，在分派层接管业务查询，绕过 PG Executor/CustomScan。PG 17.4 的原生权限、会话和客户端协议保留，后端结果通过 Portal 返回。
 
-生产模块链接 `lemo_frontend_runtime`，不链接 DuckDB、后端角色实现或 libpq。旧 C++ libpq 编译客户端及 `lemo_frontend` 目标已删除。
+生产模块链接 `lemo_frontend_runtime`，不链接 DuckDB、后端角色实现或 libpq。业务 SQL 经常驻 PG 提交，Worker 执行 master 分派的任务；模块目标与源码归属见[模块参考](modules.md)。
 
-历史私有 PG 编译器及 Python 适配器已删除；业务 SQL 统一经常驻 PG 提交，Worker 仅执行 master 分派的任务。模块目标与源码归属见[模块参考](modules.md)。
+## 绑定、缓存与权限的源码依据
+
+`PlannedStmt` 承载 PG 缓存、Describe、Portal、权限及依赖元信息，业务计算由 master 规划。执行时刷新固定读取上下文并复查映射和权限；当前 SQL 范围由能力矩阵维护，不能从早期接入切片推导限制。
+
+既有源码对照采用 PostgreSQL 17.4：`pquery.c` 的 externalExecution 分派与 Executor 围栏、`plancache.c` 的角色/RLS/search_path 和依赖失效、`extract_query_dependencies` 的查询依赖提取，以及 `analyze.c::transformSelectStmt` 与 `primnodes.h` 的 FROM/rtable/Join 身份。对应上游测试为 `plancache.sql`、`privileges.sql` 和 `prepare.sql`。采用 PG 的绑定、权限、缓存及 Portal 机制；原生 AST 由 adapter/builder 交接，不迁移 PG 业务物理计划。
+
+固定依赖身份、DuckDB QueryNode/Binder 和分布式规划依据统一见[规划内核集成设计](planning-kernel.md#111-依赖身份和阅读方式)。上述为保留的源码对照依据；文档整理未重新审计或运行上游测试，当前项目验证结论只来自对应制品的 runner 报告。
 
 ## 已确认的查询身份
 
@@ -50,3 +55,9 @@ PG resident 的类型分析传递由 adapter 构造并验证的 owned analysis �
 每个作用域的聚合描述容量采用本作用域 `Aggref` 出现次数（排除子查询/CTE及非本层聚合）作为不同导出聚合数量的上界，最多预留 10000 槽。重复聚合仍由原有相等判断去重，不因出现次数超过上限提前拒绝；不同聚合的 10000 上限保持。`hasAggs=false` 的作用域不分配聚合数组，保留容量核验及作用域切换恢复。上游依据为 PostgreSQL 17.4 `parse_agg.c` 的所属层级/hasAggs、`prepagg.c` 的聚合识别与共享，以及 `aggregates.sql`；这里只调整本项目 ABI 描述空间，不替代 PG 语义或 DuckDB 聚合实现。
 
 trace 模式的 `startup_cost` 记录重复解码、聚合空间预留的墙钟、进程 CPU 与显式申请字节；空探针用于观察计时本身的开销。CPU 为同一 PG backend 进程的累计 user+system 差值，不是排他线程采样。申请字节不等于峰值内存、RSS或底层分配次数；小于计时分辨率的差异不作收益结论。
+
+## 类型字面值与 Portal 参数
+
+参数按既有 PG OID/typmod 映射读取当前 Portal 私有 Const；缓存描述使用类型化 NULL，当前值不写回缓存 Query。日期、UUID、BYTEA 和时间值通过规范化载体及显式目标 CAST 交原生 Binder，不把显示文本当作目标类型。固定 NUMERIC precision/scale 与输出签名保持稳定；无约束 NUMERIC 的准入见[类型差异](type-semantics-differences.md)，不因参数接入而放开无限精度或新类型。
+
+Simple/Extended、Describe、generic/custom 缓存及 NULL/text/binary 绑定须共享声明类型。TIMESTAMPTZ 规范到 UTC 时间点，会话时区仅影响显示；真实二进制参数测试应使用 PG 编码，不能转成文本绕测。既有依据为 PG 17.4 `execExprInterp.c`（paramFetch/ptype）、`numeric.c`（typmod/定标）、`timestamp.c::timestamp2tm` 及 `date_send/time_send/timestamp_send/numeric_send/uuid_send`；DuckDB 2.0.0 `Value::DefaultCastAs`、`bind_constant_expression.cpp`、`string_cast.cpp` 和 `test_blob_cast.test` 提供原生 CAST/NULL/逐字节值依据。此处归位既有源码对照，未重新审计或运行上游测试。

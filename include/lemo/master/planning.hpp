@@ -53,10 +53,6 @@ struct AdaptivePlanRevision {
 };
 // Pure planning from a complete selected materialization. Does not publish a
 // new runtime plan or authorize reuse; the caller must fence installation in the live query.
-std::optional<AdaptiveResultPlan> coalesce_stage_partitions(const ExecutionPlan &plan, uint32_t stage,
-    const Materialization &producer, uint64_t target_bytes = 64ULL * 1024 * 1024,
-    const ValidatedAdaptivePlan *validated = nullptr, uint32_t parallelism = 1,
-    uint64_t minimum_bytes = 1024 * 1024);
 // General Shuffle read groups. Independent groups are revised from their own
 // selected source; compatible two-input groups use both complete snapshots.
 std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &, uint32_t stage,
@@ -79,11 +75,10 @@ struct AdaptivePhysicalRegion {
     std::optional<std::array<uint32_t,2>> cartesian_ports = {};
 };
 struct AdaptivePhysicalPlan {
-    std::shared_ptr<const physical::PreparedPhysicalPlan> prepared;
     std::map<uint32_t, AdaptivePhysicalRegion> regions;
     physical::NativeFragmentFactory encode;
-    std::function<std::optional<uint32_t>(physical::JoinType,
-        const std::array<uint32_t,2> &,const std::array<std::optional<uint64_t>,2> &,uint64_t)> select_broadcast;
+    std::function<std::optional<uint32_t>(const physical::NodeDescription &,
+        const physical::JoinSpec &, const physical::JoinInputEstimates &, uint64_t)> select_equi_join;
 };
 std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPlan &,
     const ExecutionPlan &, uint32_t, const Materialization &, const Materialization &,

@@ -13,7 +13,7 @@
 #include <duckdb/main/http/http_transport_manager.hpp>
 #include "lemo/storage/storage.hpp"
 #include "lemo/native_planning/query.hpp"
-#include "lemo/cli/sql_execution.hpp"
+#include "lemo/cli/query_planning.hpp"
 #include "../native_query_fixture.hpp"
 #include "lemo/table/scan.hpp"
 #include "lemo/table/table.hpp"

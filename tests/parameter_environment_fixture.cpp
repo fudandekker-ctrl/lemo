@@ -5,6 +5,7 @@
 #include <vector>
 
 int main() {
+    lemo_query_trace_exchange(-1);
     // Exercise every registered spelling independently, then cross-name conflicts.
     for (const auto &entry : lemo_environment_names) {
         std::vector<std::string> names;

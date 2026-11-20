@@ -1243,9 +1243,9 @@ int main() {
         static_assert(static_cast<int>(NativePartitionScope::HashSet) == 17);
         static_assert(static_cast<int>(NativePartitionScope::RangePartialBounds) == 18);
         static_assert(static_cast<int>(NativePartitionScope::PartialGroups) == 19);
-        static_assert(cspark::wire::NATIVE_PARTITION_HASH_SET == 17);
-        static_assert(cspark::wire::NATIVE_PARTITION_RANGE_ROUTE == 10);
-        require(!cspark::wire::NativePartitionScopeValue_IsValid(9),"retired protobuf scope is still declared");
+        static_assert(lemo::wire::NATIVE_PARTITION_HASH_SET == 17);
+        static_assert(lemo::wire::NATIVE_PARTITION_RANGE_ROUTE == 10);
+        require(!lemo::wire::NativePartitionScopeValue_IsValid(9),"retired protobuf scope is still declared");
         auto retired_fragment = *task.native_fragment;
         retired_fragment.format_version = 18;
         rejects([&]{validate_native_task_fragment(retired_fragment);});
@@ -1264,7 +1264,7 @@ int main() {
         rejects([&]{protobuf::from_wire(retired_scope);});
         retired_scope = protobuf::to_wire(task);
         retired_scope.mutable_native_fragment()->mutable_partitioning()->set_scope(
-            static_cast<cspark::wire::NativePartitionScopeValue>(9));
+            static_cast<lemo::wire::NativePartitionScopeValue>(9));
         rejects([&]{protobuf::from_wire(retired_scope);});
         retired_fragment = *task.native_fragment;
         retired_fragment.partitioning.scope = static_cast<NativePartitionScope>(9);

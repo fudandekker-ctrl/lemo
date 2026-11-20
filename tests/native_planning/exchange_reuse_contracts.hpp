@@ -1,8 +1,7 @@
 #include "lemo/optimizer/physical.hpp"
 #include "../expression_builders.hpp"
 #pragma once
-#include "lemo/native_planning/physical.hpp"
-#include "lemo/cli/sql_execution.hpp"
+#include "lemo/cli/query_planning.hpp"
 #include <stdexcept>
 
 namespace lemo::test {

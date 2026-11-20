@@ -1,0 +1,141 @@
+"""Typed identity overwrite through PG, Worker Parquet and the native Iceberg TM."""
+import json
+import struct
+from collections import Counter
+
+from pyiceberg.table import StaticTable
+
+
+def identity_cases():
+    prefix = '共同前缀' * 150
+    cases = [
+        ('bigints', 'bigint', '1::bigint', '2::bigint'),
+        ('integers', 'integer', "'-2147483648'::integer", '2147483647::integer'),
+        ('dates', 'date', "DATE '1969-12-31'", "DATE '1970-01-02'"),
+        ('strings', 'text', f"'{prefix}a'::text", f"'{prefix}b'::text"),
+        ('empty_strings', 'text', "''::text", "'nonempty'::text"),
+        ('booleans', 'boolean', 'false', 'true'),
+        ('decimals', 'numeric(38,6)', "'-90000000000000000000000000000000.000001'::numeric(38,6)",
+         "'90000000000000000000000000000000.000001'::numeric(38,6)"),
+        ('timestamps', 'timestamp', "TIMESTAMP '1969-12-31 23:59:59.999999'",
+         "TIMESTAMP '1970-01-01 00:00:00.000001'"),
+        ('instants', 'timestamptz', "TIMESTAMPTZ '1970-01-01 01:59:59.999999+02'",
+         "TIMESTAMPTZ '1970-01-01 00:00:00.000001+00'"),
+        ('times', 'time', "TIME '00:00:00'", "TIME '23:59:59.999999'"),
+        ('uuids', 'uuid', "'80000000-0000-0000-0000-000000000001'::uuid",
+         "'00000000-0000-0000-8000-000000000000'::uuid"),
+        ('blobs', 'bytea', "'\\x0000ff'::bytea", "'\\x0000fe'::bytea"),
+        ('empty_blobs', 'bytea', "'\\x'::bytea", "'\\x00'::bytea"),
+        ('floats', 'real', "'-0'::real", "'0'::real"),
+        ('doubles', 'double precision', "'-0'::double precision", "'0'::double precision"),
+    ]
+    return cases
+
+
+def exercise_types(query, failed, location, concurrent, restart):
+    cases = identity_cases()
+    query('CREATE SCHEMA dates')
+    receipts = {}
+    evidence = {}
+    for index, (name, kind, first, second) in enumerate(cases):
+        target = 'dates.' + name
+        query(f"CREATE TABLE {target} (part_key {kind}, v BIGINT) WITH (cspark_partition_by = 'part_key')")
+        query(f'INSERT INTO {target} SELECT (CASE WHEN user_id=1 THEN {first} '
+              f'WHEN user_id=2 THEN {second} END)::{kind}, COALESCE(user_id,3::bigint) FROM business.input')
+        assert query(f'SELECT v FROM {target} ORDER BY v') == [['1'], ['2'], ['3']], name
+
+        def append(value, payload):
+            return f'INSERT INTO {target} SELECT {value}, {payload}::bigint FROM business.input WHERE user_id=1'
+
+        def overwrite(values, value=first, payload=11, predicate='user_id=1'):
+            return (f'WITH cspark_overwrite_partitions AS (VALUES {values}) INSERT INTO {target} '
+                    f'SELECT {value}, {payload}::bigint FROM business.input WHERE {predicate}')
+
+        survivors = 1
+        if name in ('strings', 'uuids', 'floats'):
+            concurrent(overwrite(f'({first}),(NULL)'), append(first, 1), '40001')
+            concurrent(overwrite(f'({first}),(NULL)'), append(second, 2), None)
+            survivors = 2
+        operation = f'000000000000000000000000{index:08x}'
+        query(f"SET lemo.query_write_operation_id = '{operation}'")
+        query(overwrite(f'({first}),(NULL)'))
+        query('RESET lemo.query_write_operation_id')
+        assert query(f'SELECT v FROM {target} ORDER BY v') == [['2']] * survivors + [['11']], name
+        receipts[operation] = json.loads(query(f"SELECT pg_catalog.cspark_write_receipt('{operation}')")[0][0])
+        assert receipts[operation]['state'] == 'committed' and receipts[operation]['receipt']['rows'] == '1'
+        before = location(name, 'dates')
+        failed(overwrite(f'({first})', second, 22), '22023')
+        assert location(name, 'dates') == before, name
+        query(overwrite(f'({first})', predicate='false'))
+        assert query(f'SELECT v FROM {target} ORDER BY v') == [['2']] * survivors, name
+        cleared = location(name, 'dates')
+        query(overwrite(f'({first})', predicate='false'))
+        assert location(name, 'dates') == cleared, 'empty typed overwrite republished a snapshot'
+        query(overwrite(f'({second}),(NULL)', predicate='false'))
+        assert query(f'SELECT COUNT(*) FROM {target}') == [['0']], name
+        if name in ('floats', 'doubles'):
+            nan, infinity = f"'NaN'::{kind}", f"'Infinity'::{kind}"
+            query(append(nan, 31))
+            query(append(infinity, 32))
+            concurrent(overwrite(f'({nan})', nan, 33), append(nan, 31), '40001')
+            query(overwrite(f'({nan})', nan, 33))
+            assert query(f'SELECT v FROM {target} ORDER BY v') == [['32'], ['33']], name
+            query(overwrite(f'({nan}),({infinity})', predicate='false'))
+            assert query(f'SELECT COUNT(*) FROM {target}') == [['0']], name
+        evidence[name] = dict(metadata=location(name, 'dates'), null_scope=True,
+                              single_and_set_overwrite=True, empty_clear=True, empty_noop=True,
+                              outside_scope_rejected=True)
+    restart()
+    for operation, receipt in receipts.items():
+        assert json.loads(query(f"SELECT pg_catalog.cspark_write_receipt('{operation}')")[0][0]) == receipt
+    for name, item in evidence.items():
+        assert location(name, 'dates') == item['metadata']
+        item['receipt_survived_restart'] = True
+    return evidence
+
+
+def exercise_rewrites(query, location, rewrite):
+    query('CREATE SCHEMA dates')
+    evidence = {}
+    for index, (name, kind, first, second) in enumerate(identity_cases()):
+        table_name = 'rewrite_' + name
+        target = 'dates.' + table_name
+        query(f"CREATE TABLE {target} (part_key {kind}, v BIGINT) WITH (cspark_partition_by = 'part_key')")
+        insert = (f'INSERT INTO {target} SELECT (CASE WHEN user_id=1 THEN {first} '
+                  f'WHEN user_id=2 THEN {second} END)::{kind}, COALESCE(user_id,3::bigint) FROM business.input')
+        query(insert)
+        query(insert)
+        before = location(table_name, 'dates')
+        native = StaticTable.from_metadata(before)
+        groups = {}
+        for task in native.scan().plan_files():
+            value = task.file.partition[0]
+            token = struct.pack('!f' if kind == 'real' else '!d', value) if isinstance(value,float) else value
+            groups.setdefault(token, []).append(task.file.file_path)
+        assert len(groups) == 3 and all(len(files) == 2 for files in groups.values()), (name, groups)
+        selected = next(files for key, files in groups.items() if key is not None)
+        outside = {path for files in groups.values() for path in files} - set(selected)
+        expected = Counter(map(tuple, query(f'SELECT v FROM {target}')))
+        rewrite(table_name, index, selected, None)
+        assert location(table_name, 'dates') != before
+        files = {task.file.file_path for task in StaticTable.from_metadata(location(table_name, 'dates')).scan().plan_files()}
+        assert len(files) == 5 and outside <= files and not set(selected) & files, (name, files)
+        assert Counter(map(tuple, query(f'SELECT v FROM {target}'))) == expected
+        assert native.scan().to_arrow().num_rows == 6, 'rewrite invalidated the old snapshot'
+        # Use current live files from two distinct partition groups.
+        live_groups = {}
+        for task in StaticTable.from_metadata(location(table_name, 'dates')).scan().plan_files():
+            value = task.file.partition[0]
+            token = struct.pack('!f' if kind == 'real' else '!d', value) if isinstance(value,float) else value
+            live_groups.setdefault(token, []).append(task.file.file_path)
+        crossed = [group[0] for group in list(live_groups.values())[:2]]
+        unchanged = location(table_name, 'dates')
+        rewrite(table_name,index,crossed,'cross-partition')
+        assert location(table_name, 'dates') == unchanged, 'cross-partition rewrite changed the head'
+        # Automatic preview must now select another same-partition group for every type.
+        rewrite(table_name,index,[], 'preview')
+        assert len(list(StaticTable.from_metadata(location(table_name, 'dates')).scan().plan_files())) == 4
+        assert Counter(map(tuple, query(f'SELECT v FROM {target}'))) == expected
+        evidence[name] = dict(row_count=6, old_snapshot_readable=True, outside_files_preserved=True,
+                              cross_partition_rejected=True, automatic_preview=True)
+    return evidence

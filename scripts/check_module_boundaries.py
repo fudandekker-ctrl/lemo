@@ -170,7 +170,7 @@ def main():
     for source in sorted(sources | set(references)):
         occurrences = references.count(source)
         isolated_foundations = {
-            "src/common/schema.cpp", "src/common/async_log.cpp", "src/catalog/metadata_client.cpp",
+            "src/common/query_trace.cpp", "src/common/schema.cpp", "src/common/async_log.cpp", "src/catalog/metadata_client.cpp",
             "src/catalog/metadata_rpc_client.cpp", "src/catalog/metadata_wire.cpp", "src/transport/value_wire.cpp",
             "src/storage/fingerprint.cpp", "src/storage/immutable_file.cpp", "src/storage/hdfs.cpp",
             "src/storage/hdfs_native_backend.cpp", "src/storage/hdfs_writer.cpp",

@@ -1,6 +1,6 @@
 # HDFS 接入与配置
 
-本文维护当前读取配置、身份和资源约束。标准 Iceberg 内表的 HDFS warehouse 配置、提交和恢复见[内表指南](../tables/iceberg.md#hdfs-内表-warehouse)。真实单机验证方法见[测试指南](../../testing/environments/hdfs.md)，固定环境结果见[历史证据](../../history/real-hdfs-validation.md)。认证、HA 和物理多机能力不由现有读取或上传接口推导支持。
+本文维护当前读取配置、身份和资源约束。标准 Iceberg 内表的 HDFS warehouse 配置、提交和恢复见[内表指南](../tables/internal.md#hdfs-内表-warehouse)。真实单机验证方法见[测试指南](../../testing/environments/hdfs.md)，固定环境结果见[历史证据](../../history/real-hdfs-validation.md)。认证、HA 和物理多机能力不由现有读取或上传接口推导支持。
 
 普通 SELECT 可通过[local/cluster 存储模式](../deployment/cluster.md#local--cluster-存储模式)将临时查询结果写入独占 HDFS 前缀，使用不覆盖的候选写入和非递归 DELETE；这是结果租约能力，不代表 HDFS 业务表 INSERT/CTAS 或事务提交已经支持。
 
@@ -18,7 +18,7 @@ Worker 候选所有者在派发 CREATE 前登记责任，`overwrite=false`；已
 
 原生字节适配由 storage 拥有；候选发布、租约交接、取消和清理策略由 Worker 拥有。桥接使用有界的共享 I/O 运行时及每文件独立命令流，取消一个文件不停止共享运行时。原生候选 CREATE 意图、已确认候选及成功结果写入稳定根元信息；保留根重启后恢复结果和清理责任。未知 CREATE 不猜测所有权，持久隔离并保守预留候选预算，仍需运维核对。WebHDFS 兼容上传也在写入前持久化意图，不能在归档前重启时遗忘文件。完整保留期限、恢复前提及不支持范围见[存储模式指南](../deployment/cluster.md#local--cluster-存储模式)。
 
-原生 SELECT 写出已通过范围回归及独立 Linux HDFS 实例验证，具体制品、取消/清理边界及未覆盖范围见[工作项](../../work-items/remote-query-results.md#hdfs-select-结果直写切片)。旧 WebHDFS 上传证据不替代该路径的验证。
+原生 SELECT 写出已通过范围回归及独立 Linux HDFS 实例验证，具体制品、取消/清理边界及未覆盖范围见[工作项](../../reference/result-storage.md)。旧 WebHDFS 上传证据不替代该路径的验证。
 
 ## 原生 WebHDFS 读取基础层
 

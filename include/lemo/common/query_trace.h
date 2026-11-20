@@ -1,10 +1,11 @@
 #pragma once
-#include "lemo/common/environment_lookup.h"
-#include <string.h>
-
-/* Process-wide switch for RPC boundary observation. Default is disabled. */
-static inline int lemo_query_trace_enabled(void) {
-    const LemoEnvironmentValue setting = lemo_environment_lookup("LEMO_QUERY_TRACE_ENABLED");
-    const char *value = setting.error ? NULL : setting.value;
-    return value && strcmp(value, "1") == 0;
+#ifdef __cplusplus
+extern "C" {
+#endif
+/* Scoped decisions override the legacy process default. -1 restores that
+ * default; 0/1 are explicit off/on. Returns the previous thread decision. */
+int lemo_query_trace_exchange(int enabled);
+int lemo_query_trace_enabled(void);
+#ifdef __cplusplus
 }
+#endif

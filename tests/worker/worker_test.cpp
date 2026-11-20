@@ -1,7 +1,7 @@
 #include "../schema_fixture.hpp"
 #include "../expression_builders.hpp"
 #include "../native_query_fixture.hpp"
-#include "lemo/cli/sql_execution.hpp"
+#include "lemo/cli/query_planning.hpp"
 #include <limits>
 #include "lemo/worker/worker.hpp"
 #include "lemo/executor/native_plan.hpp"

@@ -1,6 +1,6 @@
 #include "lemo/common/wire_namespace.hpp"
 #include "lemo/executor/executor.hpp"
-#include "lemo/cli/sql_execution.hpp"
+#include "lemo/cli/query_planning.hpp"
 #include "lemo/storage/immutable_file.hpp"
 #include "../schema_fixture.hpp"
 #include "../native_task_plan_fixture.hpp"
@@ -46,7 +46,7 @@ ExecutionPlan shape_plan(uint32_t maps,uint32_t buckets) {
 void shape_contracts() {
     for(const auto dimensions:{std::pair<uint32_t,uint32_t>{1280,256},{4096,256},{10001,1}}) {
         const auto plan=shape_plan(dimensions.first,dimensions.second);validate_plan(plan);
-        const auto wire=encode_plan(plan,"shared-shape");check(wire.rfind("CSPARK_EXECUTION_PLAN 23\n",0)==0,"shared plan lost codec capability");
+        const auto wire=encode_plan(plan,"shared-shape");check(wire.rfind("CSPARK_EXECUTION_PLAN 25\n",0)==0,"shared plan lost codec capability");
         check(encode_plan(decode_plan(wire,"shared-shape"),"shared-shape")==wire,"shared plan codec changed domain");
         size_t records=0;for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)records+=task.inputs.size();
         check(records==uint64_t(dimensions.first)+dimensions.second,"plan contains a Cartesian dependency expansion");
