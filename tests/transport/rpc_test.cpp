@@ -724,7 +724,7 @@ int main(int argc,char **argv) {
                 check(cspark_query_trace_enabled(),"request sampling ignored with process trace off");
                 check(RpcClient(endpoint,3000).health()==server->incarnation(),"request-scoped trace RPC failed");
                 {
-                    RpcTraceContext off({});
+                    RpcTraceContext off(std::string{});
                     check(!cspark_query_trace_enabled() && current_rpc_trace_parent().empty(),"nested off scope leaked parent");
                 }
                 check(current_rpc_trace_parent()==parent,"nested trace decision not restored");
@@ -744,7 +744,7 @@ int main(int argc,char **argv) {
             for(auto &work:scoped)work.get();
             setenv("CSPARK_QUERY_TRACE","1",1);
             {
-                RpcTraceContext off({});
+                RpcTraceContext off(std::string{});
                 drain_logging();
                 const auto before=trace.str().size();
                 check(RpcClient(endpoint,3000).health()==server->incarnation(),"explicit off RPC failed");
