@@ -960,7 +960,12 @@ def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_p
                 remote.upload(directory/'run.json',deployment.base+'/run.json')
                 progress.update('执行选定 SQL trace，跳过 oracle' if trace_skip_oracle else
                                 '执行选定 SQL trace，随后 oracle；非 nightly' if trace_queries else '执行 cspark 99 SQL 单轮，随后 oracle；非完整 nightly' if cspark_once else '执行双引擎 99 SQL / R0–R3，随后 oracle 和报告')
-                deployment.execute(config)
+                if trace_queries:
+                    from nightly.resource_sampling import ResourceSampling
+                    with ResourceSampling(site, directory):
+                        deployment.execute(config)
+                else:
+                    deployment.execute(config)
                 progress.stop.set()
                 progress.thread.join()
                 if cspark_once or trace_queries:
