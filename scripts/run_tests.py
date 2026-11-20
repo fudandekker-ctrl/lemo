@@ -41,6 +41,7 @@ AUXILIARY = {
     'deployment': ('tooling', 'test_deploy_cluster.py'),
     'runner': ('tooling', 'test_test_runner.py'),
     'build_cache': ('tooling', 'test_build_cache.py'),
+    'trace_context': ('tooling', 'test_trace_context.py'),
     'repository_downloads': ('tooling', 'test_repository_downloads.py'),
     'repository_downloads_python': ('tooling', 'test_repository_downloads_python.py'),
     'compiler_cache_remote': ('tooling', 'test_compiler_cache_remote.py'),
