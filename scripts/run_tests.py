@@ -270,6 +270,7 @@ def parser():
     result.add_argument('--nightly', action='store_true', help='Fixed SF10 Q01-Q99 preview via tpcds_remote; never archives')
     result.add_argument('--nightly-exclusive', action='store_true', help='Request exclusive remote resources for performance measurement; default shared')
     result.add_argument('--nightly-prepared', type=Path, help='Use an explicitly prepared nightly directory without compilation')
+    result.add_argument('--nightly-check-tests', nargs='+', metavar='TEST', help='Explicit registered native checks in the owned nightly preparation workspace')
     result.add_argument('--duckdb-parquet-diagnostics', action='store_true', help='Prepare/use isolated timing-only DuckDB source build')
     result.add_argument('--retain-nightly', type=Path, help='Explicitly archive a reviewed nightly preview directory; does not execute tests')
     result.add_argument('--suite', choices=['ut', 'it', 'e2e', 'tooling', 'all'], default='all')
@@ -678,7 +679,7 @@ class Runner:
                      cspark_once=self.args.tpcds_cspark_once, spark_baseline=self.args.spark_baseline, trace_queries=self.args.tpcds_trace,
                      shuffle_memory_bytes=self.args.trace_shuffle_memory_bytes, shuffle_disk_bytes=self.args.trace_shuffle_disk_bytes, runtime_filter=self.args.trace_runtime_filter, exclusive=self.args.nightly_exclusive,
                      parquet_diagnostics=self.args.duckdb_parquet_diagnostics, parquet_experiment=self.args.trace_shuffle_parquet,
-                     trace_skip_oracle=self.args.trace_skip_oracle)
+                     trace_skip_oracle=self.args.trace_skip_oracle, native_checks=self.args.nightly_check_tests)
             return 0
         if 'console_ui' in selection['auxiliary']:
             self.report['console_ui_node']=console_ui_tool()
@@ -823,6 +824,9 @@ def _main(args):
             return 2
     if args.tpcds_cspark_once and (args.nightly or args.prepare_only or args.environment_only or args.build_only or args.execute_only or os.environ.get('CSPARK_TPCDS_REMOTE_CONFIG')):
         print('cspark single-round mode consumes prepared artifacts and cannot be combined with nightly, build or an external driver', file=sys.stderr)
+        return 2
+    if args.nightly_check_tests and (not args.nightly or not (args.prepare_only or args.list) or args.check_only):
+        print('--nightly-check-tests requires --nightly --prepare-only (or --list)', file=sys.stderr)
         return 2
     if args.nightly or args.tpcds_cspark_once or args.tpcds_trace:
         if args.tests or args.case or args.rerun_failed or args.suite not in ('all', 'e2e'):

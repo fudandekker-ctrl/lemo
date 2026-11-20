@@ -48,6 +48,7 @@ void bind_native_scan_keys(d::Connection &connection, d::Binder &binder,
     root->ResolveOperatorTypes();
 }
 void prepare_native_scan_filters(d::Connection &connection, d::LogicalOperator &root) {
+    if (d::Optimizer::OptimizerDisabled(*connection.context, d::OptimizerType::JOIN_FILTER_PUSHDOWN)) return;
     connection.context->RunFunctionInTransaction([&] {
         auto binder=d::Binder::CreateBinder(*connection.context);
         d::Optimizer optimizer(*binder,*connection.context);

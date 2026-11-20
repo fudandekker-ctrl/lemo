@@ -244,6 +244,8 @@ AQE 候选接纳与后续派发共用每个 Stage/variant 的不可变 `StageTas
 
 跨角色准备、期限与物化视图合同见[执行准备](../design/distributed-execution.md#可选扫描准备与-runtime-filter)；本节维护具体选择及消费边界。
 
+Worker 在恢复真实输入后、将已选比较 Join 包装为 `LogicalMapJoin` 之前，调用固定 DuckDB 2.0.0 的 `JoinFilterPushdownOptimizer` 为原生扫描生成动态过滤；独立 Map 与组合执行区域沿同一边界处理。只运行此原生规则，不重新进行 Join 顺序或 build/probe 选择，不新增分布式依赖、辅助输入或协议。原生规则决定 Join 类型、比较条件和扫描端的适用性，关闭 `join_filter_pushdown` 或整个本地优化器时跳过。广播 Join 顺序冻结不能替代扫描过滤准备；缺少可用过滤时仍执行原业务 Join。依据为固定上游 `join_filter_pushdown_optimizer.cpp`、`optimizer.cpp` 及 `test/optimizer/pushdown/join_filter_pushdown.test`，未运行上游测试；本项目覆盖开关、重复/NULL/空 build 和 outer/semi/anti 行袋及真实执行区域读取量。
+
 ### 独立模块的支持范围
 
 纯选择规则在 `optimizer/runtime_filter.cpp`；原生表达式证明在 `native_planning/filter_proof.cpp`；Stage 映射、环检查与有限等待策略在独立 `runtime_filter` 模块；入口层仅组合。master 不包含 Runtime Filter 规则或键集合，生命周期仍由原有输出与查询所有者维护。扩展通过每次读取当前完整域响应失效，不缓存已失效的选中事实。

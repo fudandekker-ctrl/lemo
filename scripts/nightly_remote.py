@@ -569,6 +569,27 @@ class Deployment:
         self.docker('exec',build,'/java/bin/jar','cf','/work/full-runner.jar','-C','/work/classes','.')
         try:
             self.build_step(build, [*command, '--phase'], 'all')
+            if config.get('native_checks'):
+                check_command = [*command]
+                check_command[1] = 'scripts/run_tests.py'
+                check_command[check_command.index('--jobs')+1] = str(len(cpu_list(r['control_cpus'])))
+                relative = 'runs/test-runner/nightly-checks-' + self.run_id
+                check_command += ['--tests', *config['native_checks'], '--report-dir', relative]
+                evidence = self.directory / 'native-checks'
+                evidence.mkdir()
+                try:
+                    preview = self.docker('exec', '-w', '/work/source', build, *check_command, '--list', timeout=60)
+                    (evidence/'selection.json').write_text(preview)
+                    result = self.docker('exec', '-w', '/work/source', build, *check_command, timeout=30000)
+                    (evidence/'runner.log').write_text(result)
+                finally:
+                    for name in self.docker('exec', build, 'ls', '/work/source/'+relative).splitlines():
+                        if name in ('report.json', 'report.html') or re.fullmatch(r'command-[0-9]+\.log', name):
+                            self.remote.download(workspace+'/source/'+relative+'/'+name, evidence/name)
+                # The test runner owns its narrower target receipt. Revalidate
+                # the publishable targets through the same supported entry.
+                self.build_step(build, [*command, '--phase'], 'build')
+
         finally:
             self.collect_compiler_cache(build)
 
@@ -859,7 +880,7 @@ def prepared_input(root, path=None):
     return directory, state
 
 
-def workflow(root=ROOT,*,downloads_dir=None,check_only=False,prepare_only=False,build_jobs=4,site_path=None,prepared=None,cspark_once=False,spark_baseline=None,trace_queries=None,shuffle_memory_bytes=None,shuffle_disk_bytes=None,runtime_filter=None,exclusive=False,parquet_diagnostics=False,parquet_experiment=None,trace_skip_oracle=False):
+def workflow(root=ROOT,*,downloads_dir=None,check_only=False,prepare_only=False,build_jobs=4,site_path=None,prepared=None,cspark_once=False,spark_baseline=None,trace_queries=None,shuffle_memory_bytes=None,shuffle_disk_bytes=None,runtime_filter=None,exclusive=False,parquet_diagnostics=False,parquet_experiment=None,trace_skip_oracle=False,native_checks=None):
     root=Path(root).resolve()
     if trace_skip_oracle and not trace_queries:
         raise ValueError('--trace-skip-oracle requires --tpcds-trace')
@@ -923,6 +944,7 @@ def workflow(root=ROOT,*,downloads_dir=None,check_only=False,prepare_only=False,
             source_sha=snapshot(root,directory)
             config=make_config(root,site,directory,run_id,source_sha,facts)
             config['duckdb_parquet_diagnostics']=parquet_diagnostics
+            if native_checks: config['native_checks'] = list(native_checks)
             if parquet_experiment is not None:config['parquet_experiment']=parquet_experiment
             config['nightly']['resources']['allocation']=site['_allocation']
             validate_config(config)
@@ -977,7 +999,12 @@ def workflow(root=ROOT,*,downloads_dir=None,check_only=False,prepare_only=False,
                 remote.upload(directory/'run.json',deployment.base+'/run.json')
                 progress.update('执行选定 SQL trace，跳过 oracle' if trace_skip_oracle else
                                 '执行选定 SQL trace，随后 oracle；非 nightly' if trace_queries else '执行 cspark 99 SQL 单轮，随后 oracle；非完整 nightly' if cspark_once else '执行双引擎 99 SQL / R0–R3，随后 oracle 和报告')
-                deployment.execute(config)
+                if trace_queries:
+                    from nightly.resource_sampling import ResourceSampling
+                    with ResourceSampling(site, directory):
+                        deployment.execute(config)
+                else:
+                    deployment.execute(config)
                 progress.stop.set()
                 progress.thread.join()
                 if cspark_once or trace_queries:

@@ -304,6 +304,8 @@ gRPC 保留上游 CMake 导入目标的相对前缀，pkg-config 元数据改为
 
 ## Nightly 测试与显式归档
 
+需要在相同远端增量 workspace 验证原生改动时，可显式使用 `--nightly --prepare-only --nightly-check-tests TEST...`（预览时用 `--list` 替换 `--prepare-only`）。准备后通过同一容器内的正式 `run_tests.py` 运行所选注册测试，保留 `native-checks/report.json` 和命令日志；失败不登记制品。该选项明确执行测试，普通 `--prepare-only` 仍不执行测试或 SQL。只适用于不要求非 root PG frontend 的原生测试；不接管其他 workspace。
+
 Nightly 是手动触发的固定 TPC-DS SF10 完整观测，不是定时任务，也不代替默认功能回归。内置 `scripts/nightly_remote.py` 驱动负责独立目录、当前 checkout 源码快照、独立的制品准备、部署、两引擎采样、oracle、报告及清理；不复用其他活动 checkout 的构建。默认站点由 `scripts/nightly/site.json` 维护，使用 .194 单机双 Worker / 双 Executor，不自动占用 .192、.193。
 
 默认站点的 `hdfs_dataset` 指向 `cspark-hdfs3` 上固定的 SF10 Parquet 目录。预检从 nameservice 找出唯一 Active NameNode，用其 RPC 地址逐文件校验 HDFS SHA-256。cspark 通过 libhdfspp、Spark 通过 Hadoop 客户端从同一 RPC 端点读取清单中的精确 Parquet 文件。该地址在一次运行内固定，切换后下一次预检会重新解析。DuckDB oracle 使用 SHA-256 相同的只读本地副本，SQL 文件也由站点本地目录提供并按仓库清单校验。HDFS 读取制品需要 libhdfspp，准备阶段使用站点登记的只读 gRPC 安装并核验来源及文件摘要。报告记录逻辑数据目录及运行端点，并将 HDFS 耗时纳入独立于本地文件的趋势系列。
@@ -340,6 +342,10 @@ python3 scripts/run_tests.py --tpcds-cspark-once --spark-baseline /absolute/prev
 原始本轮结果保存在 `cspark-single-round.json`；`nightly.html` 与 `cspark-single-round.html` 共用正常 nightly 的 `render` 模板，保留 65/91/99 汇总、折叠功能明细和逐条 Spark 性能表。Spark 使用指定基线的 R1–R3 原始记录，校验数据、资源、SQL 清单、环境后复制所需证据并记录逐文件摘要；重新对比本轮 cspark、复用 Spark 与同文件 oracle，不从旧报告布尔值推断新结论。`cspark-single-round-report.json` 保存带来源的汇总，注明本次 cspark 单轮无独立预热、Spark 原轮次/时间/版本及冷热差异，性能比值仅作复用基线参考；不补造轮次，不归入完整 nightly 归档/趋势。未比较、oracle 失败与产品执行失败分别保留。此入口不能与 nightly、制品准备/构建或外部驱动混用；正常完整 nightly 的双引擎四轮合同保持不变。 已有单轮结果只重新生成报告时，使用 `python3 scripts/run_tests.py --render-cspark-once runs/nightly/<单轮目录> --spark-baseline /absolute/previous-nightly-directory`，不运行 SQL。
 
 ### 选定 SQL 的 RPC trace 诊断
+
+trace 的同文件 DuckDB oracle 为每条 SQL 保留 `oracle/qN-profile.json` 原生 JSON profile，并在 `oracle/qN.json` 记录本进程 `/proc/self/io` 差值。profile 仅覆盖该 SQL，在后续 AST 检查前关闭；采样耗时包含 profile 开销。扫描行数、逻辑读取字节与内核 `read_bytes` 物理读取分开解释，不以缓存命中推断存储性能。
+
+选定 SQL trace 在执行期间以 0.5 秒间隔只读采集执行主机与 HDFS `dfsadmin -report` 发现的 DataNode 主机 `/proc` CPU、磁盘、网卡及 cspark/DataNode 进程计数，保留 `resources-<host>.jsonl` 和 `resource-sampling.json`。仅使用站点已有 SSH 授权；无权限或采样失败单独记录，不冒充资源证据。主机指标包含其他负载，累计读取时间与物理磁盘吞吐分开解释。采样不启动或管理工作负载。
 
 `python3 scripts/run_tests.py --tpcds-trace 72 67 64 --list` 预览选择，随后用同一参数加 `--check-only` 预检，通过后执行不带上述标志的同一命令。查询 ID 须为 1–99 且不重复，按给定顺序各执行一次，无独立预热。默认运行选定 SQL 及同文件 DuckDB oracle；执行故障诊断可加 `--trace-skip-oracle`，结果比较标记为未验证，预检仍核验站点固定依赖。该模式只启动 cspark 查询引擎，不要求 Spark 历史基线，不归档 nightly。此模式不能与完整 nightly、99 条单轮、准备/构建或外部驱动混用；消费当前构建输入匹配的已登记制品，支持 `--nightly-prepared`，缺失时走既有独立准备流程。
 

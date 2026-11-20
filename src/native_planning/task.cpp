@@ -548,6 +548,9 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
         if (item.second > 1024) throw std::invalid_argument("native execution region depth limit");
         for (const auto &child : item.first->children) pending.emplace_back(child.get(),item.second + 1);
     }
+    // Keep the selected associations while letting native filters reach the
+    // real bound scans before comparison Joins become extension operators.
+    if (!metadata) prepare_native_scan_filters(connection, *root);
     lower_map_joins(root); return root;
 }
 } // namespace
@@ -1029,7 +1032,10 @@ d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &connection,
     auto root = restore_native_fragment(connection, native_fragment(connection,fragment), bindings, shared_references);
     // Region composition still needs copyable native logical operators. Lower
     // selected Joins once, after all CTE owners and consumers are assembled.
-    if (!shared_references && fragment.format_version==22) lower_map_joins(root);
+    if (!shared_references && fragment.format_version==22) {
+        if (!metadata) prepare_native_scan_filters(connection, *root);
+        lower_map_joins(root);
+    }
     return root;
 }
 } // namespace

@@ -1380,6 +1380,53 @@ void map_join_execution_contracts() {
         std::sort(actual.begin(),actual.end()); std::sort(expected.begin(),expected.end());
         require(actual == expected,"Map changed outer/semi/anti, residual, NULL or duplicate semantics");
     }
+    // The selected Map must retain native dynamic filters when real Parquet
+    // inputs replace planning proxies. Independent SQL supplies the row bag;
+    // DuckDB 2.0's JoinFilterPushdown Join/type rules supply eligibility.
+    const auto probe_path = (directory/"filter-probe.parquet").string();
+    const auto build_path = (directory/"filter-build.parquet").string();
+    execute(receiver,"COPY (SELECT i::BIGINT k,(i%7)::BIGINT v,'P'::VARCHAR city FROM range(512) t(i)) TO "+
+        sql_string(probe_path)+" (FORMAT PARQUET, ROW_GROUP_SIZE 2048)");
+    for (bool empty : {false,true}) {
+        execute(receiver,"COPY (SELECT k::BIGINT k,v::BIGINT v,city::VARCHAR city FROM "
+            "(VALUES (256,1,'B'),(256,2,'B'),(259,3,'B'),(NULL,4,'B')) t(k,v,city)"+
+            std::string(empty?" WHERE false":"")+") TO "+sql_string(build_path)+" (FORMAT PARQUET)");
+        const std::vector<NativeFileInput> scan_inputs{{1,{probe_path},false,{}},{2,{build_path},false,{}}};
+        for (const std::string kind : {"INNER","LEFT","SEMI","ANTI"}) for (bool null_safe : {false,true}) {
+            const auto sql = [&](const std::string &a,const std::string &b) {
+                return "SELECT a.k,a.v FROM "+a+" a "+kind+" JOIN "+b+" b ON a.k"+
+                    (null_safe?" IS NOT DISTINCT FROM ":"=")+"b.k";
+            };
+            auto graph=plan_native_query(owner,parse(owner,sql("cspark_fragment_input_1()","cspark_fragment_input_2()")));
+            const auto native=serialize_native_map_fragment(owner,graph,1,{2});
+            auto schema=native_intermediate_schema(graph.types);
+            for(size_t i=0;i<schema.size();++i)schema[i].name=native.names[i];
+            const auto fragment=native_task_fragment(native,{sources[0],sources[1]},std::move(schema));
+            auto expected_result=receiver.Query(sql("read_parquet("+sql_string(probe_path)+")",
+                "read_parquet("+sql_string(build_path)+")"));
+            auto expected=collect(*expected_result);std::sort(expected.begin(),expected.end());
+            for(unsigned mode=0;mode<3;++mode) {
+                execute(receiver,mode==1?"SET disabled_optimizers='join_filter_pushdown'":"SET disabled_optimizers=''");
+                if(mode==2)execute(receiver,"PRAGMA disable_optimizer");
+                auto root=restore_native_task(receiver,fragment,scan_inputs);
+                bool dynamic_scan=false;
+                const auto inspect=[&](const auto &self,d::LogicalOperator &op)->void {
+                    if(op.type==d::LogicalOperatorType::LOGICAL_GET && op.Cast<d::LogicalGet>().dynamic_filters)
+                        dynamic_scan=true;
+                    for(auto &child:op.children)self(self,*child);
+                };
+                inspect(inspect,*root);
+                const bool eligible=mode==0 && !null_safe && (kind=="INNER" || kind=="SEMI");
+                require(dynamic_scan==eligible,"selected Map runtime filter eligibility/off contract differs");
+                auto actual_result=receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
+                auto actual=collect(*actual_result);std::sort(actual.begin(),actual.end());
+                require(actual==expected,"selected Map filtering changed duplicate/NULL/empty/outer row bag");
+                if(mode==2)execute(receiver,"PRAGMA enable_optimizer");
+            }
+        }
+        std::filesystem::remove(build_path);
+    }
+    execute(receiver,"SET disabled_optimizers=''");
     require(!d::DBConfig::GetConfig(*receiver.context).IsOptimizerDisabled(d::OptimizerType::JOIN_ORDER) &&
             !d::DBConfig::GetConfig(*receiver.context).IsOptimizerDisabled(d::OptimizerType::BUILD_SIDE_PROBE_SIDE),
             "Map execution changed shared optimizer settings");
