@@ -672,7 +672,6 @@ class Deployment:
         if source:
             env['CSPARK_EXTENSION_DIRECTORY']='/extensions'
         if config.get('mode') == 'cspark-trace':
-            env['CSPARK_QUERY_TRACE'] = '1'
             env['CSPARK_SHUFFLE_PARQUET_EXPERIMENT'] = config.get('parquet_experiment','baseline')
             for key, value in config.get('shuffle_output_budgets', {}).items():
                 env['CSPARK_SHUFFLE_OUTPUT_' + key.upper() + '_BYTES'] = str(value)

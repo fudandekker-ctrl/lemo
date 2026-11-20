@@ -1,6 +1,7 @@
 /* PG 17.4 backend integration. PG memory/errors stay in the PG C layer;
  * C++ descriptors, transports and threads are behind the exception-safe ABI. */
 #include "internal.h"
+#include "cspark/common/query_trace.h"
 #include <time.h>
 #include <parser/parse_expr.h>
 PG_MODULE_MAGIC;
@@ -17,6 +18,11 @@ static ProcessUtility_hook_type old_utility;
 char *cspark_master_endpoint=NULL;
 char *cspark_write_operation=NULL;
 static char *last_write_operation=NULL,*last_query_id=NULL;
+static bool session_trace=false;
+static void assign_session_trace(bool enabled,void *extra) {
+    (void)extra;
+    cspark_query_trace_exchange(enabled ? 1 : 0);
+}
 int cspark_partition_count=2,cspark_batch_rows=256,cspark_batch_bytes=262144;
 void cspark_pg_unsupported(const char *message) {ereport(ERROR,(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),errmsg("cspark: %s",message)));}
 void cspark_pg_abi_error(const CsparkPgError *e) {
@@ -257,6 +263,8 @@ static PlannedStmt *plan_business(Query *query,const char *text,int options,Para
     return cspark_pg_plan_business(query,text,options,params,old_planner);
 }
 void _PG_init(void){
+    DefineCustomBoolVariable("trace","Trace subsequent queries in this session",NULL,
+        &session_trace,false,PGC_USERSET,0,NULL,assign_session_trace,NULL);
     DefineCustomStringVariable("cspark.last_query_id","Last confirmed master query identity",NULL,&last_query_id,"",PGC_INTERNAL,0,NULL,NULL,NULL);
     external_preserve_explicit_casts=true;
     DefineCustomStringVariable("cspark.master_endpoint","Trusted master endpoint",NULL,&cspark_master_endpoint,"",PGC_SUSET,0,NULL,NULL,NULL);
