@@ -140,7 +140,7 @@ DuckDB 先应用请求取消补丁，再应用 [异步写入顺序补丁](../../
 
 ## resident 专项的夹具与公共检查
 
-`pg_aggregate_demand` 对有限消费、可失败参数的分区窗口显式核对 Stage 前能力拒绝，依据[单任务准入](../design/physical-plan.md#stage-生成前的单任务检查)；同组无分区窗口、过滤、LIMIT/OFFSET、零需求及帧内错误继续对照原生结果，不能把本地 oracle 的执行资格等同于分布式准入。
+`pg_aggregate_demand` 对有限消费、可失败参数的分区窗口显式核对 Stage 前能力拒绝，依据[单任务准入](../design/planning/compilation.md#stage-生成前的单任务检查)；同组无分区窗口、过滤、LIMIT/OFFSET、零需求及帧内错误继续对照原生结果，不能把本地 oracle 的执行资格等同于分布式准入。
 
 AQE 崩溃夹具的 Exchange 闸门同时识别普通任务及定义缓存任务提交。共享 Shuffle 输入通过只读 `Cluster.ShuffleMetadata` 解析固定快照，核对两侧各三个实际块、端口覆盖和生产者身份后阻止消费任务提交；不关闭生产缓存、不转发消费任务、不把诊断计划作为恢复权威。
 

@@ -19,7 +19,7 @@ void require(bool ok, const std::string &message) {
 }
 void bridge(std::vector<std::string> args) {
     const auto configured = lemo::get_environment("LEMO_STORAGE_HUDI_BRIDGE_PATH");
-    std::string executable = configured ? configured : LEMO_STORAGE_HUDI_BRIDGE_PATH;
+    std::string executable = configured ? configured : LEMO_HUDI_BRIDGE;
     require(fs::is_regular_file(executable), "provision Hudi first: scripts/bootstrap_hudi.py --java-home JDK17");
     args.insert(args.begin(), executable);
     std::vector<char *> argv;
