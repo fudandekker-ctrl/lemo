@@ -41,6 +41,7 @@ AUXILIARY = {
     'deployment': ('tooling', 'test_deploy_cluster.py'),
     'runner': ('tooling', 'test_test_runner.py'),
     'build_cache': ('tooling', 'test_build_cache.py'),
+    'trace_context': ('tooling', 'test_trace_context.py'),
     'repository_downloads': ('tooling', 'test_repository_downloads.py'),
     'repository_downloads_python': ('tooling', 'test_repository_downloads_python.py'),
     'compiler_cache_remote': ('tooling', 'test_compiler_cache_remote.py'),
@@ -677,6 +678,13 @@ class Runner:
             return 0
         if 'console_ui' in selection['auxiliary']:
             self.report['console_ui_node']=console_ui_tool()
+        if (any(name == 'pg_resident' or name.startswith('pg_resident_') for name in selection['main'])
+                and not (self.args.environment_only or self.args.prepare_only or self.args.build_only)):
+            from pg_frontend import require_unprivileged_user
+            try:
+                require_unprivileged_user()
+            except ValueError as error:
+                raise EnvironmentError(str(error)) from error
         environment = Environment(self.root, self.args, self.command)
         needs_engine = bool(selection['main'] or selection['metadata'])
         if self.args.check_only:

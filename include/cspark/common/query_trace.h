@@ -1,9 +1,11 @@
 #pragma once
-#include <stdlib.h>
-#include <string.h>
-
-/* Process-wide switch for RPC boundary observation. Default is disabled. */
-static inline int cspark_query_trace_enabled(void) {
-    const char *value = getenv("CSPARK_QUERY_TRACE");
-    return value && strcmp(value, "1") == 0;
+#ifdef __cplusplus
+extern "C" {
+#endif
+/* Scoped decisions override the legacy process default. -1 restores that
+ * default; 0/1 are explicit off/on. Returns the previous thread decision. */
+int cspark_query_trace_exchange(int enabled);
+int cspark_query_trace_enabled(void);
+#ifdef __cplusplus
 }
+#endif

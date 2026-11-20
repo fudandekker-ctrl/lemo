@@ -45,6 +45,24 @@ Python 准备使用 CPython 3.12（默认优先选择已安装的 `python3.12`�
 
 ## 选择范围与模式
 
+### 增量验证使用现有入口
+
+本地聚焦验证先预览，再由同一 runner 复用当前 checkout 的依赖和构建目录：
+
+```sh
+python3 scripts/run_tests.py --tests pg_resident --case trace-contract --list
+python3 scripts/run_tests.py --tests pg_resident --case trace-contract
+```
+
+只有依赖、源码及构建回执已匹配时才使用 `--execute-only`；源码改变后使用正常组合模式增量构建，不能跳过回执校验。构建参数保持与已有制品一致。
+
+内置远端 nightly 准备已有固定 workspace，按构建镜像与当前 checkout 身份选择，通过 `sync_build_source` 更新变化文件并保留依赖、build 与 Ninja 状态。每次创建运行证据目录不等于重新创建编译目录；源码快照上传仍与远端增量同步是两个不同步骤。正式远端准备继续使用 `python3 scripts/run_tests.py --nightly --prepare-only`，它仍包含 nightly 所需的预检与发布打包，不能承诺只有 diff 传输。
+
+当前没有通用的远端 `--tests ... --case ...` 容器执行入口；上述本地命令不自动转为远端执行。需要这一模式时在原 runner/远端模块中补齐，复用现有 workspace、用户与权限、挂载、资源锁和清理；不得临时拼接 SSH/Docker 脚本。选定 TPC-DS SQL 的远端 trace 使用本文现有专项入口。
+
+PG resident 测试执行（含 `--execute-only`）与 `--check-only` 在依赖准备前拒绝 root；`--list`、仅环境、仅构建与 `--prepare-only` 不要求普通用户。frontend 初始化也在调用外部程序和创建目录前核对有效 UID、目标父目录可写性和已有 socket 目录的归属/可写性。`--user` 指数据库角色，不能切换操作系统用户；容器执行方须事先选好普通用户及可写目录。既有构建和依赖制品校验仍由 runner 完成，不自动降权或递归修改目录所有者。
+
+
 `master_dispatch_timing` 是本地派发分段 mock：100/1000 个逻辑 Worker、真实调度与元数据编码、单个异步回复线程，不执行 SQL 或网络 RPC。默认输出阶段分位数；设置 `CSPARK_DISPATCH_TIMING_OUTPUT` 为可写 CSV 路径可保留逐 Task 数据。还记录提交到最后预留/编码发送/模拟回执/控制线程running的时间、整批结果完成时间及同区间进程CPU时间和任务步数；另按running→成功状态→读取回调→确认回调→selected拆分结果推进等待（mock回调本身返回常量，不执行SQL/结果I/O）；CPU包含mock、计时回复线程和结果路径，不是Master独占CPU。channel缓存另以相同128项临时容量、三轮交替顺序比较无持有/有效对端持有的循环重建；不建立端点连接，也不将独立缓存微测量计入派发延迟或当作真实集群吞吐、网络延迟证据。
 
 `master_batch_finalization` 是无网络、无调度/Worker线程的白盒验证：合法准备额度内，直接调用生产接纳函数，对照100/1000候选、1/16/64/256步预算和不同成功数；核对实际访问计费、拒绝项的均衡等待、未访问项的原有期限和pending资格。未访问项预置较早的重试期限，防止整批收尾被相同状态掩盖。真实资源接纳入口验证64/256项ready在1/256预算下零进展不自唤醒，释放真实发送额度后可以重新接纳，成功且耗尽预算时仍自唤醒，普通推进已耗尽预算时仍保留唤醒。另覆盖Attempt耗尽失败、前一TaskSet拒绝后剩余预算可供后一TaskSet使用、普通状态推进提前退出仍完整恢复已dequeue事件的期限；原收尾函数整批/单项五轮交替微测量只说明孤立helper成本。准备项持有现行额度；发送阻塞使用每Worker四项真实发送额度及旧协议不兼容候选，不执行真实RPC。`CSPARK_BATCH_PROBE_OUTPUT` 可指定已存在目录，保存 admission.csv / finalization.csv；finalized列由生产访问前缀推导，未在热路径加计数器，未访问项期限断言独立防止多余收尾。该验证不代表端到端或远端收益。
@@ -341,9 +359,11 @@ python3 scripts/run_tests.py --tpcds-cspark-once --spark-baseline /absolute/prev
 
 ### 选定 SQL 的 RPC trace 诊断
 
+选定 SQL trace 在执行期间以 0.5 秒间隔只读采集执行主机与 HDFS `dfsadmin -report` 发现的 DataNode 主机 `/proc` CPU、磁盘、网卡及 cspark/DataNode 进程计数，保留 `resources-<host>.jsonl` 和 `resource-sampling.json`。仅使用站点已有 SSH 授权；无权限或采样失败单独记录，不冒充资源证据。主机指标包含其他负载，累计读取时间与物理磁盘吞吐分开解释。采样不启动或管理工作负载。
+
 `python3 scripts/run_tests.py --tpcds-trace 72 67 64 --list` 预览选择，随后用同一参数加 `--check-only` 预检，通过后执行不带上述标志的同一命令。查询 ID 须为 1–99 且不重复，按给定顺序各执行一次，无独立预热。默认运行选定 SQL 及同文件 DuckDB oracle；执行故障诊断可加 `--trace-skip-oracle`，结果比较标记为未验证，预检仍核验站点固定依赖。该模式只启动 cspark 查询引擎，不要求 Spark 历史基线，不归档 nightly。此模式不能与完整 nightly、99 条单轮、准备/构建或外部驱动混用；消费当前构建输入匹配的已登记制品，支持 `--nightly-prepared`，缺失时走既有独立准备流程。
 
-保持 nightly 的固定数据、资源、锁、所有权和清理边界，在 control/PG 及双 Worker 启用现有 `CSPARK_QUERY_TRACE=1`。每条保留实际 Query ID、计时、结果、PG Describe 与另行执行的 EXPLAIN；EXPLAIN 不在 SQL 计时内，表示解释时的计划，不证明执行期间的 AQE 最终选择。`trace-summary.json` 和 `nightly.html` 在容器日志收集清理后生成；trace 模式收集 Docker 既有轮转上限内的完整日志而非普通诊断的末尾 1000 行，逐条展示派发 Attempt 与成功通知的关联覆盖。记录 RPC span、通知关联及同 master 进程时钟下的 Task 提交到完成通知区间。报告不使用标准 nightly 的固定集合汇总；区间包含排队、计算与通知，跨 Task/Stage 可重叠，不能相加当作墙钟或 Worker 纯计算时间。无关联或日志缺失显式保留，不把 trace 存在当作完整覆盖；采样有开销，单次诊断不能证明稳定性能收益。边界解释见[性能计量](benchmarking.md#rpc-边界追踪)。
+保持 nightly 的固定数据、资源、锁、所有权和清理边界，由 PG 客户端在 session 中执行 `SET trace = on`；Master 和双 Worker 从请求 metadata 接纳采样决定，不要求进程级开关或重启。每条保留实际 Query ID、计时、结果、PG Describe 与另行执行的 EXPLAIN；EXPLAIN 不在 SQL 计时内，表示解释时的计划，不证明执行期间的 AQE 最终选择。`trace-summary.json` 和 `nightly.html` 在容器日志收集清理后生成；trace 模式收集 Docker 既有轮转上限内的完整日志而非普通诊断的末尾 1000 行，逐条展示派发 Attempt 与成功通知的关联覆盖。记录 RPC span、通知关联及同 master 进程时钟下的 Task 提交到完成通知区间。报告不使用标准 nightly 的固定集合汇总；区间包含排队、计算与通知，跨 Task/Stage 可重叠，不能相加当作墙钟或 Worker 纯计算时间。无关联或日志缺失显式保留，不把 trace 存在当作完整覆盖；采样有开销，单次诊断不能证明稳定性能收益。边界解释见[性能计量](benchmarking.md#rpc-边界追踪)。
 
 ### Nightly 报告固定格式与计数口径
 

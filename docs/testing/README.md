@@ -77,11 +77,11 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 实现检查点为 `d8a7aa4e`。本轮验证沿 LP/PP、必要准备、RDD/EP 和受限 AQE 的实际交接选择，未执行全仓或多机验收。测试夹具修复只补齐心跳中的 Worker 重启身份字段，不改变生产注册、调度或恢复合同，也未放宽超时、数据量或断言。
 
-- 必要准备、EP 合同与模块边界见[聚焦报告](../../runs/test-runner/20261119T050103Z-55e0703a/report.json)；补充读取、映射、非等值 AQE、计划服务、共享 Shuffle、统计及任务定义见[补充报告](../../runs/test-runner/20261119T050535Z-797e5a43/report.json)。这些报告分别属于其实际制品，不能合并计作最终全仓通过。
-- 补充报告中的 `native_physical_reuse` 超时已在同强度复核中通过（34.6 秒），见[复核报告](../../runs/test-runner/20261119T062155Z-a5ff1af5/report.json)；超时波动原因仍未确定。`native_physical_skew` 的容量等待在清理前基线也复现，修正测试夹具身份字段丢失后，原场景及新增字段往返断言所在的 `transport_rpc` 均通过，见[修复报告](../../runs/test-runner/20261119T062503Z-4b7550f9/report.json)。
-- `native_join_choice_audit` 的前序 Join Hash 布局复用断言仍失败，见[策略审计报告](../../runs/test-runner/20261119T042130Z-38b12c59/report.json)；`native_analysis` 仍触发普通 Join 单任务闭合的能力拒绝，见[分析报告](../../runs/test-runner/20261119T043615Z-e488023d/report.json)。两项均已在各自变更前基线复现，未在本轮修复，不能据此宣称整体回归通过。下一步分别核对实际布局证明与测试预期、闭合求值域与单任务准入；不通过放宽断言或恢复旧规划路径消除失败。
+- 历史验证范围包括必要准备、EP 合同与模块边界，以及补充读取、映射、非等值 AQE、计划服务、共享 Shuffle、统计及任务定义。各次验证分别属于其实际制品，不能合并计作最终全仓通过。
+- 补充报告中的 `native_physical_reuse` 超时已在同强度复核中通过（34.6 秒）；超时波动原因仍未确定。`native_physical_skew` 的容量等待在清理前基线也复现，修正测试夹具身份字段丢失后，原场景及新增字段往返断言所在的 `transport_rpc` 均通过。
+- `native_join_choice_audit` 的前序 Join Hash 布局复用断言仍失败；`native_analysis` 仍触发普通 Join 单任务闭合的能力拒绝。两项均已在各自变更前基线复现，未在本轮修复，不能据此宣称整体回归通过。下一步分别核对实际布局证明与测试预期、闭合求值域与单任务准入；不通过放宽断言或恢复旧规划路径消除失败。
 
-与远端 `main` 的 `e3246a68` 集成后，EP、Join、排序、聚合、边界、基础 AQE 及模块边界共 7 项通过，见[合并验证](../../runs/test-runner/20261119T065116Z-cd84dc5a/report.json)；全局窗口及有序状态窗口 2 项通过，见[窗口验证](../../runs/test-runner/20261119T065420Z-9b0bf1c2/report.json)。`native_physical_skew` 此时在规划阶段因 `complete global aggregate would gather input rows into one task` 被拒绝；远端 `e3246a68` 的独立源码快照原样运行也复现同一拒绝。主线新增的聚合完整域校验保持，不把较早制品的 skew 通过外推到合并结果；该入口仍待核对聚合阶段与测试形态，未通过削弱准入消除失败。
+与远端 `main` 的 `e3246a68` 集成后，EP、Join、排序、聚合、边界、基础 AQE 及模块边界共 7 项通过；全局窗口及有序状态窗口 2 项通过。`native_physical_skew` 此时在规划阶段因 `complete global aggregate would gather input rows into one task` 被拒绝；远端 `e3246a68` 的独立源码快照原样运行也复现同一拒绝。主线新增的聚合完整域校验保持，不把较早制品的 skew 通过外推到合并结果；该入口仍待核对聚合阶段与测试形态，未通过削弱准入消除失败。
 
 ### 较早制品的回归记录（2026-11-04 起）
 

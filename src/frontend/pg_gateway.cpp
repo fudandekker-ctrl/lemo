@@ -101,8 +101,9 @@ struct RpcCompletion {
 };
 std::future<void> launch_rpc(std::string endpoint,std::function<std::string(ClusterClient &)> request,
     std::shared_ptr<std::promise<std::string>> promise,std::shared_ptr<RpcCompletion> completion){
-    const auto timeout=rpc_timeout();HelperSignalMask mask;
-    return std::async(std::launch::async,[endpoint=std::move(endpoint),request=std::move(request),timeout,promise,completion]{
+    const auto timeout=rpc_timeout();const auto trace=new_rpc_trace_parent(current_rpc_trace_parent());HelperSignalMask mask;
+    return std::async(std::launch::async,[endpoint=std::move(endpoint),request=std::move(request),timeout,promise,completion,trace]{
+        RpcTraceContext trace_context(trace);
         try {ClusterClient client(Endpoint::parse(endpoint),timeout);promise->set_value(request(client));}
         catch(...) {promise->set_exception(std::current_exception());}
         // Publish value/exception first: readiness notification cannot race
@@ -147,6 +148,7 @@ struct Session {
     bool pg_receipt=false;
     bool ready=false,want=true,opened=false;int failed=0;CsparkPgError failure{};
     RpcCompletion completion;
+    std::string trace_parent=new_rpc_trace_parent(current_rpc_trace_parent());
     std::thread thread;uint64_t sequence=0,affected=0;
 
     Session(std::string endpoint,std::string wire,std::string role,uint32_t count,ResultLimits bounds,std::string write_operation={})
@@ -159,7 +161,7 @@ struct Session {
         }
         if(!statement.insert_target)schema=statement_query_schema(plan);
         if(active_sessions.load()>=32)throw GatewayError("54000","too many active business Portals");
-        HelperSignalMask mask;thread=std::thread([this]{run();});++active_sessions;
+        HelperSignalMask mask;thread=std::thread([this]{RpcTraceContext trace_context(trace_parent);run();});++active_sessions;
     }
     ~Session(){{std::lock_guard<std::mutex> lock(mutex);stopping=true;}cancellation.cancel();wake.notify_all();if(thread.joinable())thread.join();--active_sessions;}
     template<class Action> auto call(Action action) -> decltype(action()) {

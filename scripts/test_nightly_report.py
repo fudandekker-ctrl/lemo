@@ -661,7 +661,7 @@ class NightlyReport(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'stop at PG readiness'):
             deployment.execute({'mode': 'cspark-trace', 'shuffle_output_budgets': {'memory': 0}})
         deployment.docker.assert_called_once_with(
-            'exec', '-d', '-e', 'CSPARK_PG_RPC_TIMEOUT_MS=360000', '-e', 'CSPARK_QUERY_TRACE=1',
+            'exec', '-d', '-e', 'CSPARK_PG_RPC_TIMEOUT_MS=360000',
             '-e', 'CSPARK_SHUFFLE_PARQUET_EXPERIMENT=baseline', '-e', 'CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES=0',
             'control', 'sh', '-c',
             'exec python3 /work/source/scripts/nightly/cspark_client.py > /work/logs/cspark.log 2>&1',

@@ -24,6 +24,58 @@ from bootstrap_iceberg import extract_source
 
 
 class Contracts(unittest.TestCase):
+    def test_pg_resident_root_fails_before_environment_preparation(self):
+        for mode in ('--execute-only', '--check-only', ''):
+            args = runner.parser().parse_args(['--tests', 'pg_resident'] + ([mode] if mode else []))
+            run = runner.Runner(Path(__file__).resolve().parents[1], args)
+            with patch('pg_frontend.os.geteuid', return_value=0), patch.object(runner, 'Environment') as prepare:
+                with self.assertRaisesRegex(environment.EnvironmentError, 'non-root OS user'):
+                    run.run()
+                prepare.assert_not_called()
+
+    def test_pg_resident_build_and_preview_allow_root(self):
+        args = runner.parser().parse_args(['--tests', 'pg_resident', '--list'])
+        with patch('pg_frontend.os.geteuid', return_value=0), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(runner.Runner(Path(__file__).resolve().parents[1], args).run(), 0)
+        for mode in ('--environment-only', '--build-only', '--prepare-only', '--execute-only'):
+            args = runner.parser().parse_args(['--tests', 'pg_resident', mode])
+            uid = 1000 if mode == '--execute-only' else 0
+            with patch('pg_frontend.os.geteuid', return_value=uid), \
+                    patch.object(runner, 'Environment', side_effect=RuntimeError('reached environment')):
+                with self.assertRaisesRegex(RuntimeError, 'reached environment'):
+                    runner.Runner(Path(__file__).resolve().parents[1], args).run()
+
+    def test_frontend_init_rejects_root_before_commands_and_writes(self):
+        import pg_frontend
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / 'frontend'
+            argv = ['pg_frontend.py', 'init', str(root), '--master', 'localhost:1', '--password-file', '/absent']
+            with patch.object(sys, 'argv', argv), patch.object(pg_frontend.os, 'geteuid', return_value=0), \
+                    patch.object(pg_frontend, 'command') as command:
+                with self.assertRaisesRegex(ValueError, 'non-root OS user'):
+                    pg_frontend.main()
+                command.assert_not_called()
+            self.assertFalse(root.exists())
+
+    def test_frontend_init_directory_preflight(self):
+        import pg_frontend
+        with tempfile.TemporaryDirectory() as temporary:
+            parent = Path(temporary)
+            root, socket = parent / 'frontend', parent / 'socket'
+            with patch.object(pg_frontend.os, 'geteuid', return_value=1000), \
+                    patch.object(pg_frontend.os, 'access', return_value=True):
+                pg_frontend.preflight_init(root, socket)
+                self.assertFalse(root.exists())
+                socket.mkdir()
+                with patch.object(pg_frontend.os, 'geteuid', return_value=socket.stat().st_uid + 1000):
+                    with self.assertRaisesRegex(ValueError, 'owned by the current OS user'):
+                        pg_frontend.preflight_init(root, socket)
+            socket.rmdir()
+            with patch.object(pg_frontend.os, 'geteuid', return_value=1000), \
+                    patch.object(pg_frontend.os, 'access', return_value=False):
+                with self.assertRaisesRegex(ValueError, 'parent directory must exist and be writable'):
+                    pg_frontend.preflight_init(root, socket)
+
     def test_remote_observation_deadline_opt_out_is_explicit_and_scoped(self):
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp) / 'remote.json'

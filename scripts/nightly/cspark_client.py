@@ -63,6 +63,8 @@ def main():
                 raise RuntimeError(str(errors))
             return rows
         query("SET statement_timeout='300s'; SET timezone='UTC'; SET cspark.partitions=16; CREATE SCHEMA business; SET search_path TO business,pg_catalog,public")
+        if CONFIG.get('trace'):
+            query('SET trace = on')
         for table in CONFIG['manifest']['tables']:
             name = table['name']
             # Manifest names are validated identifiers by the controller.

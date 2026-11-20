@@ -18,6 +18,7 @@ public:
     RpcTraceContext &operator=(const RpcTraceContext &) = delete;
 private:
     std::string previous_;
+    int previous_decision_;
 };
 struct RpcTaskTraceLink {
     std::string submission, query;

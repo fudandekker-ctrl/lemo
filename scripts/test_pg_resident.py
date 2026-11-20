@@ -73,8 +73,10 @@ def main():
     parser.add_argument('--timing',action='store_true',default=os.environ.get('CSPARK_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     # These scenarios assert advisory records; request them explicitly.
-    if args.case in (None, 'resident-aqe', 'trace-contract', 'optimizer-next'):
+    if args.case in (None, 'resident-aqe', 'optimizer-next'):
         os.environ['CSPARK_QUERY_TRACE']='1'
+    if args.case == 'trace-contract':
+        os.environ.pop('CSPARK_QUERY_TRACE',None)
     if args.case == 'tpcds-cardinality-audit':
         dataset = Path(os.environ['CSPARK_TPCDS_DATASET']).resolve()
         root = Path(tempfile.mkdtemp(prefix='tpcds-cardinality-', dir=ROOT/'runs'))
@@ -444,6 +446,9 @@ def main():
             if definition is not None:
                 name,types,body=definition;oracle_prepared[name]=(types,body)
             return rows
+        if args.case=='trace-contract' or os.environ.get('CSPARK_QUERY_TRACE')=='1':
+            query('SET trace = on')
+        trace_session_queries={'on':[],'off':[]}
         policy_masters={}
         def native_request(options):
             assert len(options)%2==0,options
@@ -6438,6 +6443,34 @@ print(json.dumps(result))
                 assert not rows and errors and errors[0]['C']=='42702',(sql,rows,errors)
             (root/'duplicate-labels-acceptance.json').write_text(json.dumps({'queries':evidence,'statement_portal_describe_equal':True,'cursor':True,'fallible_zero_delivery':True,'storage_names_unique':True},ensure_ascii=False,indent=2)+'\n')
             if args.case=='trace-contract':
+                second=Client(sockets/'.s.PGSQL.55439');clients.append(second)
+                def session_query(session,sql):
+                    rows,errors,_,_=session.query(sql)
+                    assert not errors,(sql,errors)
+                    return rows
+                def traced_sample(session,label):
+                    assert session_query(session,'SELECT id FROM business.items ORDER BY id LIMIT 1')==[['0']]
+                    identity=session_query(session,"SHOW cspark.last_query_id")[0][0]
+                    trace_session_queries[label].append(identity)
+                assert session_query(second,'SHOW trace')==[['off']]
+                query('SET trace=on')
+                import concurrent.futures
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                    jobs=[pool.submit(traced_sample,client,'on'),pool.submit(traced_sample,second,'off')]
+                    for job in jobs:job.result()
+                query('SET trace=off')
+                traced_sample(client,'off')
+                query('BEGIN READ ONLY');query('SET LOCAL trace=on')
+                assert query('SHOW trace')==[['on']]
+                traced_sample(client,'on')
+                query('ROLLBACK')
+                assert query('SHOW trace')==[['off']]
+                traced_sample(client,'off')
+                query('BEGIN READ ONLY');query('SET LOCAL trace=on');query('COMMIT')
+                assert query('SHOW trace')==[['off']]
+                query('SET trace=on');query('RESET trace')
+                assert query('SHOW trace')==[['off']]
+                query('SET trace=on')
                 client.socket.settimeout(30)
                 rows,errors,_,_=client.query('SELECT FROM')
                 assert not rows and errors and errors[0]['C']=='42601',(rows,errors)
@@ -6459,6 +6492,7 @@ print(json.dumps(result))
                 assert not rows and errors and errors[0]['C']=='57014',(rows,errors)
                 query('SET statement_timeout=0')
                 assert query('SELECT id FROM business.items ORDER BY id LIMIT 1')==[['0']]
+                query('SET trace=off');traced_sample(client,'off')
                 disconnected=Client(sockets/'.s.PGSQL.55439');clients.append(disconnected)
                 disconnected.socket.sendall(packet(b'Q',b'SELECT COUNT(*) FROM business.items\0'))
                 disconnected.socket.close()
@@ -7106,13 +7140,23 @@ print(json.dumps(result))
                     for line in path.read_text(errors='replace').splitlines():
                         try:record=json.loads(line)
                         except ValueError:continue
-                        if isinstance(record,dict) and record.get('event') in ('rpc_span','rpc_task_link'):records.append(record)
+                        if isinstance(record,dict) and 'event' in record:records.append(record)
                 spans=[r for r in records if r['event']=='rpc_span']
                 clients={r['span_id']:r for r in spans if r['side']=='CLIENT'}
                 paired=[r for r in spans if r['side']=='SERVER' and r['parent_span_id'] in clients]
                 assert paired and all(r['trace_id']==clients[r['parent_span_id']]['trace_id'] for r in paired),'RPC client/server trace mismatch'
                 links=[r for r in records if r['event']=='rpc_task_link' and r['state']=='succeeded']
                 assert links,'completed Worker notifications have no submission links'
+                linked={r['query_id'] for r in links}
+                # Public QueryService request IDs and Coordinator computation IDs
+                # are distinct contracts; use the owner's authoritative mapping.
+                wanted=set(trace_session_queries['on']+trace_session_queries['off'])
+                computations={r['request_id']:r['query_id'] for r in records
+                    if r.get('event')=='query_state' and r.get('request_id') in wanted and r.get('query_id')}
+                assert wanted<=computations.keys(),('missing request/computation identity mapping',wanted,computations)
+                assert {computations[q] for q in trace_session_queries['on']}<=linked,('session trace did not reach Worker',trace_session_queries,computations,linked)
+                assert not {computations[q] for q in trace_session_queries['off']}&linked,('untraced session emitted task trace',trace_session_queries,computations,linked)
+                print('PASS session trace on/off, RESET/SET LOCAL, concurrent sessions and post-cancel isolation',flush=True)
                 assert any(r['method'].endswith('/TaskStatusUpdates') for r in spans),'status notification RPC missing'
                 assert not any(root.rglob('*.intervals')) and not any(root.rglob('gateway-timings.json')),'retired trace files generated'
                 print('PASS RPC trace boundaries paired=%s task_links=%s' % (len(paired),len(links)),flush=True)

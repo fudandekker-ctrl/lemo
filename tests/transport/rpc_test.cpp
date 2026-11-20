@@ -715,6 +715,43 @@ int main(int argc,char **argv) {
             check(RpcClient(endpoint,3000).health()==server->incarnation(),"traced health failed");
         }
         {
+            const auto parent=new_rpc_trace_parent();
+            // A request remains sampled when the receiving process default is off.
+            unsetenv("CSPARK_QUERY_TRACE");
+            check(!cspark_query_trace_enabled(),"trace default unexpectedly enabled");
+            {
+                RpcTraceContext on(parent);
+                check(cspark_query_trace_enabled(),"request sampling ignored with process trace off");
+                check(RpcClient(endpoint,3000).health()==server->incarnation(),"request-scoped trace RPC failed");
+                {
+                    RpcTraceContext off(std::string{});
+                    check(!cspark_query_trace_enabled() && current_rpc_trace_parent().empty(),"nested off scope leaked parent");
+                }
+                check(current_rpc_trace_parent()==parent,"nested trace decision not restored");
+            }
+            check(!cspark_query_trace_enabled(),"trace scope leaked after completion");
+            std::vector<std::future<void>> scoped;
+            for (unsigned i=0;i<8;++i) scoped.push_back(std::async(std::launch::async,[&,i] {
+                {
+                    RpcTraceContext scope(i%2 ? parent : std::string{});
+                    for(unsigned j=0;j<8;++j) {
+                        check(bool(cspark_query_trace_enabled())==bool(i%2),"concurrent sampling decisions crossed");
+                        check(RpcClient(endpoint,3000).health()==server->incarnation(),"concurrent traced/untraced RPC failed");
+                    }
+                }
+                check(!cspark_query_trace_enabled(),"helper retained completed trace context");
+            }));
+            for(auto &work:scoped)work.get();
+            setenv("CSPARK_QUERY_TRACE","1",1);
+            {
+                RpcTraceContext off(std::string{});
+                drain_logging();
+                const auto before=trace.str().size();
+                check(RpcClient(endpoint,3000).health()==server->incarnation(),"explicit off RPC failed");
+                drain_logging();check(trace.str().size()==before,"process default overrode explicit off request");
+            }
+        }
+        {
             const auto first=new_rpc_trace_parent(),second=new_rpc_trace_parent();
             RpcTraceContext context(first);
             RpcTaskTraceLinks links({{first,"batch-query-a",1,2,0,"succeeded"},{second,"batch-query-b",3,4,1,"failed"}});
