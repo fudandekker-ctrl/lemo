@@ -677,6 +677,13 @@ class Runner:
             return 0
         if 'console_ui' in selection['auxiliary']:
             self.report['console_ui_node']=console_ui_tool()
+        if (any(name == 'pg_resident' or name.startswith('pg_resident_') for name in selection['main'])
+                and not (self.args.environment_only or self.args.prepare_only or self.args.build_only)):
+            from pg_frontend import require_unprivileged_user
+            try:
+                require_unprivileged_user()
+            except ValueError as error:
+                raise EnvironmentError(str(error)) from error
         environment = Environment(self.root, self.args, self.command)
         needs_engine = bool(selection['main'] or selection['metadata'])
         if self.args.check_only:

@@ -45,6 +45,24 @@ Python 准备使用 CPython 3.12（默认优先选择已安装的 `python3.12`�
 
 ## 选择范围与模式
 
+### 增量验证使用现有入口
+
+本地聚焦验证先预览，再由同一 runner 复用当前 checkout 的依赖和构建目录：
+
+```sh
+python3 scripts/run_tests.py --tests pg_resident --case trace-contract --list
+python3 scripts/run_tests.py --tests pg_resident --case trace-contract
+```
+
+只有依赖、源码及构建回执已匹配时才使用 `--execute-only`；源码改变后使用正常组合模式增量构建，不能跳过回执校验。构建参数保持与已有制品一致。
+
+内置远端 nightly 准备已有固定 workspace，按构建镜像与当前 checkout 身份选择，通过 `sync_build_source` 更新变化文件并保留依赖、build 与 Ninja 状态。每次创建运行证据目录不等于重新创建编译目录；源码快照上传仍与远端增量同步是两个不同步骤。正式远端准备继续使用 `python3 scripts/run_tests.py --nightly --prepare-only`，它仍包含 nightly 所需的预检与发布打包，不能承诺只有 diff 传输。
+
+当前没有通用的远端 `--tests ... --case ...` 容器执行入口；上述本地命令不自动转为远端执行。需要这一模式时在原 runner/远端模块中补齐，复用现有 workspace、用户与权限、挂载、资源锁和清理；不得临时拼接 SSH/Docker 脚本。选定 TPC-DS SQL 的远端 trace 使用本文现有专项入口。
+
+PG resident 测试执行（含 `--execute-only`）与 `--check-only` 在依赖准备前拒绝 root；`--list`、仅环境、仅构建与 `--prepare-only` 不要求普通用户。frontend 初始化也在调用外部程序和创建目录前核对有效 UID、目标父目录可写性和已有 socket 目录的归属/可写性。`--user` 指数据库角色，不能切换操作系统用户；容器执行方须事先选好普通用户及可写目录。既有构建和依赖制品校验仍由 runner 完成，不自动降权或递归修改目录所有者。
+
+
 `master_dispatch_timing` 是本地派发分段 mock：100/1000 个逻辑 Worker、真实调度与元数据编码、单个异步回复线程，不执行 SQL 或网络 RPC。默认输出阶段分位数；设置 `CSPARK_DISPATCH_TIMING_OUTPUT` 为可写 CSV 路径可保留逐 Task 数据。还记录提交到最后预留/编码发送/模拟回执/控制线程running的时间、整批结果完成时间及同区间进程CPU时间和任务步数；另按running→成功状态→读取回调→确认回调→selected拆分结果推进等待（mock回调本身返回常量，不执行SQL/结果I/O）；CPU包含mock、计时回复线程和结果路径，不是Master独占CPU。channel缓存另以相同128项临时容量、三轮交替顺序比较无持有/有效对端持有的循环重建；不建立端点连接，也不将独立缓存微测量计入派发延迟或当作真实集群吞吐、网络延迟证据。
 
 `master_batch_finalization` 是无网络、无调度/Worker线程的白盒验证：合法准备额度内，直接调用生产接纳函数，对照100/1000候选、1/16/64/256步预算和不同成功数；核对实际访问计费、拒绝项的均衡等待、未访问项的原有期限和pending资格。未访问项预置较早的重试期限，防止整批收尾被相同状态掩盖。真实资源接纳入口验证64/256项ready在1/256预算下零进展不自唤醒，释放真实发送额度后可以重新接纳，成功且耗尽预算时仍自唤醒，普通推进已耗尽预算时仍保留唤醒。另覆盖Attempt耗尽失败、前一TaskSet拒绝后剩余预算可供后一TaskSet使用、普通状态推进提前退出仍完整恢复已dequeue事件的期限；原收尾函数整批/单项五轮交替微测量只说明孤立helper成本。准备项持有现行额度；发送阻塞使用每Worker四项真实发送额度及旧协议不兼容候选，不执行真实RPC。`CSPARK_BATCH_PROBE_OUTPUT` 可指定已存在目录，保存 admission.csv / finalization.csv；finalized列由生产访问前缀推导，未在热路径加计数器，未访问项期限断言独立防止多余收尾。该验证不代表端到端或远端收益。

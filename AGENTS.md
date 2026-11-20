@@ -70,6 +70,8 @@ Review changes against these owners and the authorized scope; report implementat
 
 ## Verification and delivery
 
+- 远端准备与测试沿用正式入口已有的 workspace、源码同步和容器生命周期管理。先核实已有复用能力；缺少模式时按授权扩展原入口，不为提速另写临时 SSH/Docker 编排。执行前说明使用的入口、复用依据和运行阶段。
+
 - For handoff, integration or authorized Git publication, read the project [cspark-delivery skill](skills/cspark-delivery/SKILL.md); report final-artifact evidence and each operation status without adding automatic delivery regressions.
 
 - For dependency assessment or development preparation/builds, read the project [cspark-environment skill](skills/cspark-environment/SKILL.md); it does not replace test selection or the nightly workflow.
