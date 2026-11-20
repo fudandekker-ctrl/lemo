@@ -3,15 +3,15 @@
 #include <array>
 #include <fstream>
 #include <vector>
-#include "cspark/executor/executor.hpp"
-#include "cspark/storage/storage.hpp"
-#include "cspark/storage/hdfs_files.hpp"
-#include "cspark/table/scan.hpp"
-#include "cspark/table/table.hpp"
-#include "cspark/cli/sql_execution.hpp"
-#include "cspark/worker/task_execution.hpp"
-#include "cspark/worker/server.hpp"
-#include "cspark/worker/client.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/storage/storage.hpp"
+#include "lemo/storage/hdfs_files.hpp"
+#include "lemo/table/scan.hpp"
+#include "lemo/table/table.hpp"
+#include "lemo/cli/sql_execution.hpp"
+#include "lemo/worker/task_execution.hpp"
+#include "lemo/worker/server.hpp"
+#include "lemo/worker/client.hpp"
 #include "../native_query_fixture.hpp"
 #include "../schema_fixture.hpp"
 #include <chrono>
@@ -23,20 +23,20 @@
 int main(int argc, char **argv) {
     try {
         if (argc != 4) throw std::runtime_error("expected endpoint operation marker");
-        setenv("CSPARK_HDFS_RPC_ENDPOINT", argv[1], 1);
-        setenv("CSPARK_HDFS_AUTHORITY", "contract", 1);
+        setenv("LEMO_STORAGE_HDFS_RPC_ENDPOINT", argv[1], 1);
+        setenv("LEMO_STORAGE_HDFS_AUTHORITY", "contract", 1);
         if (std::string(argv[2]) == "session") {
             const auto root = std::filesystem::path(argv[3]).parent_path();
-            auto session = std::make_unique<cspark::HdfsReadSession>();
+            auto session = std::make_unique<lemo::HdfsReadSession>();
             const auto metadata = session->read_metadata("hdfs://contract/file");
             if (metadata.size() != 8192) throw std::runtime_error("native metadata length differs");
             for (size_t i = 0; i < metadata.size(); ++i)
                 if (static_cast<unsigned char>(metadata[i]) != i % 251) throw std::runtime_error("native metadata differs");
             const auto location = session->location("hdfs://contract/file", 8192);
-            cspark::DuckDBExecutor first((root/"first").string()), second((root/"second").string());
+            lemo::DuckDBExecutor first((root/"first").string()), second((root/"second").string());
             session->configure(first); session->configure(first); session->configure(second);
-            auto &fs1 = first.register_file_system("cspark-hdfs-scan", nullptr);
-            auto &fs2 = second.register_file_system("cspark-hdfs-scan", nullptr);
+            auto &fs1 = first.register_file_system("lemo-hdfs-scan", nullptr);
+            auto &fs2 = second.register_file_system("lemo-hdfs-scan", nullptr);
             auto held = fs1.OpenFile(location, duckdb::FileFlags::FILE_FLAGS_READ);
             auto another = fs2.OpenFile(location, duckdb::FileFlags::FILE_FLAGS_READ);
             std::array<char, 1024> a{}, b{};
@@ -45,7 +45,7 @@ int main(int argc, char **argv) {
             for (size_t i=0;i<a.size();++i)
                 if (static_cast<unsigned char>(a[i])!=(i+500)%251 || static_cast<unsigned char>(b[i])!=(i+1000)%251)
                     throw std::runtime_error("multi-instance native bytes differ");
-            cspark::HdfsFileIO fileio("http://unused.invalid:1", "contract", "reader");
+            lemo::HdfsFileIO fileio("http://unused.invalid:1", "contract", "reader");
             if (fileio.read_metadata("hdfs://contract/file") != metadata)
                 throw std::runtime_error("native FileIO metadata differs");
             const auto fileio_location=fileio.scan_location("hdfs://contract/file");
@@ -54,9 +54,9 @@ int main(int argc, char **argv) {
             fs2.Read(*fileio_handle,b.data(),b.size(),1000);
             fileio.request_stop();
             bool fileio_stopped=false;
-            try { fs2.Read(*fileio_handle,b.data(),1,0); } catch (const cspark::Cancelled &) { fileio_stopped=true; }
+            try { fs2.Read(*fileio_handle,b.data(),1,0); } catch (const lemo::Cancelled &) { fileio_stopped=true; }
             if(!fileio_stopped)throw std::runtime_error("native FileIO held reader survived cancellation");
-            const auto expected=cspark::fingerprint_bytes(metadata);
+            const auto expected=lemo::fingerprint_bytes(metadata);
             if (session->fingerprint("hdfs://contract/file",8192,[]{}).sha256!=expected.sha256)
                 throw std::runtime_error("native result receipt differs");
             bool rejected=false;
@@ -64,7 +64,7 @@ int main(int argc, char **argv) {
             if (!rejected) throw std::runtime_error("wrong result length accepted");
             session.reset();
             rejected=false;
-            try { fs1.Read(*held,a.data(),1,0); } catch (const cspark::Cancelled &) { rejected=true; }
+            try { fs1.Read(*held,a.data(),1,0); } catch (const lemo::Cancelled &) { rejected=true; }
             if (!rejected) throw std::runtime_error("held native reader survived session close");
             rejected=false;
             try { fs2.OpenFile(location,duckdb::FileFlags::FILE_FLAGS_READ); } catch (const std::runtime_error &) { rejected=true; }
@@ -73,22 +73,22 @@ int main(int argc, char **argv) {
         }
         if (std::string(argv[2]).rfind("worker-",0)==0) {
             const auto root=std::filesystem::path(argv[3]).parent_path();
-            setenv("CSPARK_WORKER_RESOURCE_MODE","shared",1);
-            setenv("CSPARK_WORKER_SLOTS","2",1);
-            setenv("CSPARK_WORKER_THREADS","2",1);
-            setenv("CSPARK_WORKER_MEMORY_BYTES","536870912",1);
-            cspark::WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker.start();
-            cspark::NetworkClient client(worker.endpoint(),3000);
+            setenv("LEMO_WORKER_RESOURCE_MODE","shared",1);
+            setenv("LEMO_WORKER_SLOTS","2",1);
+            setenv("LEMO_WORKER_ENGINE_THREADS","2",1);
+            setenv("LEMO_WORKER_ENGINE_MEMORY_BYTES","536870912",1);
+            lemo::WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker.start();
+            lemo::NetworkClient client(worker.endpoint(),3000);
             const auto incarnation=worker.incarnation();
-            cspark::TableDefinition source({},cspark::raw_schema());source.object_uris={"hdfs://contract/stall"};
-            const auto query=cspark::test::scan_query_fixture("native_input",source);
-            const auto plan=cspark::compile_native_query(query,{{"native_input",source}},1);
+            lemo::TableDefinition source({},lemo::raw_schema());source.object_uris={"hdfs://contract/stall"};
+            const auto query=lemo::test::scan_query_fixture("native_input",source);
+            const auto plan=lemo::compile_native_query(query,{{"native_input",source}},1);
             if(plan.stages.size()!=1 || plan.stages.front().tasks.size()!=1)throw std::runtime_error("expected one native scan Task");
-            cspark::RemoteTask task;
-            task.spec=cspark::plan_task_spec(plan,plan.stages.front(),plan.stages.front().tasks.front(),
+            lemo::RemoteTask task;
+            task.spec=lemo::plan_task_spec(plan,plan.stages.front(),plan.stages.front().tasks.front(),
                 {"native-cancel",0,0,0},root/"output");task.files.resize(1);
             client.submit(incarnation,task);
-            struct CancelOnExit { cspark::NetworkClient &client; std::string incarnation; cspark::TaskIdentity identity;
+            struct CancelOnExit { lemo::NetworkClient &client; std::string incarnation; lemo::TaskIdentity identity;
                 ~CancelOnExit() { try { client.cancel(incarnation,identity); } catch (...) {} }
             } stop{client,incarnation,task.spec.identity};
             auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
@@ -97,19 +97,19 @@ int main(int argc, char **argv) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
             const auto local_file=root/"local.parquet";
-            cspark::DuckDBExecutor writer((root/"writer").string());
-            writer.query("COPY (SELECT 1::BIGINT AS user_id,2::BIGINT AS amount) TO "+cspark::sql_string(local_file.string())+" (FORMAT PARQUET)");
-            auto local=cspark::discover_shared_parquet_table({local_file});
-            auto local_query=cspark::test::scan_query_fixture("local_input",local);
-            const auto local_plan=cspark::compile_native_query(local_query,{{"local_input",local}},1);
-            cspark::RemoteTask survivor;
-            survivor.spec=cspark::plan_task_spec(local_plan,local_plan.stages.front(),local_plan.stages.front().tasks.front(),
+            lemo::DuckDBExecutor writer((root/"writer").string());
+            writer.query("COPY (SELECT 1::BIGINT AS user_id,2::BIGINT AS amount) TO "+lemo::sql_string(local_file.string())+" (FORMAT PARQUET)");
+            auto local=lemo::discover_shared_parquet_table({local_file});
+            auto local_query=lemo::test::scan_query_fixture("local_input",local);
+            const auto local_plan=lemo::compile_native_query(local_query,{{"local_input",local}},1);
+            lemo::RemoteTask survivor;
+            survivor.spec=lemo::plan_task_spec(local_plan,local_plan.stages.front(),local_plan.stages.front().tasks.front(),
                 {"native-survivor",0,0,0},root/"survivor-output");survivor.files.resize(1);
             client.submit(incarnation,survivor);
             if(!client.cancel(incarnation,task.spec.identity) || !client.cancel(incarnation,task.spec.identity))
                 throw std::runtime_error("Worker cancel was not idempotent");
             deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
-            const auto folder=root/"worker"/("session-"+incarnation)/"tasks"/cspark::remote_task_key(task.spec.identity);
+            const auto folder=root/"worker"/("session-"+incarnation)/"tasks"/lemo::remote_task_key(task.spec.identity);
             while(client.status(incarnation,task.spec.identity).state!="cancelled" || client.capacity(incarnation).running || std::filesystem::exists(folder)) {
                 if(std::chrono::steady_clock::now()>=deadline)throw std::runtime_error("Worker retained native Task/slot/directory");
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -136,14 +136,14 @@ int main(int argc, char **argv) {
         }
         if (std::string(argv[2])=="held-read") {
             const auto root=std::filesystem::path(argv[3]).parent_path();
-            cspark::DuckDBExecutor executor((root/"held").string());
-            auto files=std::make_unique<cspark::StorageScanSession>(executor,std::vector<std::string>{"hdfs://contract/stall"});
+            lemo::DuckDBExecutor executor((root/"held").string());
+            auto files=std::make_unique<lemo::StorageScanSession>(executor,std::vector<std::string>{"hdfs://contract/stall"});
             const auto path=files->location("hdfs://contract/stall");
             auto pending=std::async(std::launch::async,[&] {
-                try { executor.query("SELECT * FROM read_parquet("+cspark::sql_string(path)+")");return false; }
+                try { executor.query("SELECT * FROM read_parquet("+lemo::sql_string(path)+")");return false; }
                 catch (const std::exception &) { return true; }
             });
-            struct StopOnExit { std::unique_ptr<cspark::StorageScanSession> &files; ~StopOnExit() { files.reset(); } } stop{files};
+            struct StopOnExit { std::unique_ptr<lemo::StorageScanSession> &files; ~StopOnExit() { files.reset(); } } stop{files};
             const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
             while(!std::filesystem::exists(argv[3])) {
                 if(std::chrono::steady_clock::now()>=deadline)throw std::runtime_error("held native reader never reached DataNode");
@@ -153,14 +153,14 @@ int main(int argc, char **argv) {
             if(pending.wait_for(std::chrono::seconds(3))!=std::future_status::ready || !pending.get())
                 throw std::runtime_error("held native reader did not drain after session destruction");
             bool rejected=false;
-            try { executor.query("SELECT * FROM read_parquet("+cspark::sql_string(path)+")"); }
+            try { executor.query("SELECT * FROM read_parquet("+lemo::sql_string(path)+")"); }
             catch (const std::exception &) { rejected=true; }
             if(!rejected)throw std::runtime_error("expired native capability remained valid");
             return 0;
         }
         if (std::string(argv[2])=="success") {
             for (unsigned iteration=0;iteration<16;++iteration) {
-                auto backend=cspark::configured_hdfs_backend();
+                auto backend=lemo::configured_hdfs_backend();
                 const std::string uri="hdfs://contract/healthy";
                 const auto status=backend->stat(uri);
                 if(status.bytes!=8192 || status.modified!=1234567890123ULL || status.file_id!="77")throw std::runtime_error("native identity mismatch");
@@ -183,18 +183,18 @@ int main(int argc, char **argv) {
             const bool held=mode=="held-parallel" || mode=="changed-read", success=mode=="parallel";
             const bool cancel=!success && mode!="short-read" && mode!="changed-read";
             const auto root=std::filesystem::path(argv[3]).parent_path();
-            auto backend=cspark::configured_hdfs_backend();
-            std::unique_ptr<cspark::DuckDBExecutor> executor;
-            std::unique_ptr<cspark::StorageScanSession> files;
+            auto backend=lemo::configured_hdfs_backend();
+            std::unique_ptr<lemo::DuckDBExecutor> executor;
+            std::unique_ptr<lemo::StorageScanSession> files;
             duckdb::FileSystem *filesystem=nullptr;
             std::vector<duckdb::unique_ptr<duckdb::FileHandle>> handles;
             std::string path;
             const std::string uri="hdfs://contract/healthy";
             if(held) {
-                executor=std::make_unique<cspark::DuckDBExecutor>((root/"spill").string());
-                files=std::make_unique<cspark::StorageScanSession>(*executor,std::vector<std::string>{uri});
+                executor=std::make_unique<lemo::DuckDBExecutor>((root/"spill").string());
+                files=std::make_unique<lemo::StorageScanSession>(*executor,std::vector<std::string>{uri});
                 path=files->location(uri);
-                filesystem=&executor->register_file_system("cspark-hdfs-scan",nullptr);
+                filesystem=&executor->register_file_system("lemo-hdfs-scan",nullptr);
                 for(unsigned i=0;i<8;++i)handles.push_back(filesystem->OpenFile(path,duckdb::FileFlags::FILE_FLAGS_READ));
             }
             unsigned char prime=255;
@@ -206,8 +206,8 @@ int main(int argc, char **argv) {
             for(auto &buffer:buffers)buffer.fill(0xa5);
             std::vector<std::future<bool>> pending;
             struct StopReads {
-                cspark::HdfsReadBackend &backend;
-                std::unique_ptr<cspark::StorageScanSession> &files;
+                lemo::HdfsReadBackend &backend;
+                std::unique_ptr<lemo::StorageScanSession> &files;
                 ~StopReads() {backend.request_stop();files.reset();}
             } stop{*backend,files};
             for(size_t i=0;i<count;++i)pending.push_back(std::async(std::launch::async,[&,i] {
@@ -215,7 +215,7 @@ int main(int argc, char **argv) {
                     if(held)filesystem->Read(*handles[i],buffers[i].data()+2,1024,997+i*700);
                     else backend->read_range(uri,997+i*700,buffers[i].data()+2,1024);
                     return true;
-                } catch(const cspark::Cancelled &) {
+                } catch(const lemo::Cancelled &) {
                     if(success || mode=="short-read")throw;
                     return false;
                 } catch(const std::runtime_error &error) {
@@ -232,7 +232,7 @@ int main(int argc, char **argv) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 }
             }
-            auto other=cspark::configured_hdfs_backend();
+            auto other=lemo::configured_hdfs_backend();
             if(cancel) {
                 if(held)files.reset();
                 else {backend->request_stop();backend->request_stop();}
@@ -260,7 +260,7 @@ int main(int argc, char **argv) {
                 try {
                     if(held)filesystem->Read(*handles.front(),buffers.front().data()+2,16,0);
                     else backend->read_range(uri,0,buffers.front().data()+2,16);
-                } catch(const cspark::Cancelled &) {rejected=true;}
+                } catch(const lemo::Cancelled &) {rejected=true;}
                 if(!rejected)throw std::runtime_error("cancelled native reader accepted work");
                 if(held) {
                     rejected=false;
@@ -279,7 +279,7 @@ int main(int argc, char **argv) {
             }
             return 0;
         }
-        auto backend = cspark::configured_hdfs_backend();
+        auto backend = lemo::configured_hdfs_backend();
         const std::string uri = "hdfs://contract/stall";
         const std::string operation = argv[2];
         auto pending = std::async(std::launch::async, [&] {
@@ -287,14 +287,14 @@ int main(int argc, char **argv) {
                 if (operation == "stat") backend->stat(uri);
                 else { std::array<char,16> data{}; backend->read_range(uri, 0, data.data(), data.size()); }
                 return false;
-            } catch (const cspark::Cancelled &) { return true; }
+            } catch (const lemo::Cancelled &) { return true; }
         });
-        struct StopOnExit { cspark::HdfsReadBackend &backend; ~StopOnExit() { backend.request_stop(); } } stop{*backend};
+        struct StopOnExit { lemo::HdfsReadBackend &backend; ~StopOnExit() { backend.request_stop(); } } stop{*backend};
         const auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(3);
         while (!std::filesystem::exists(argv[3]) && std::chrono::steady_clock::now()<deadline)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         if (!std::filesystem::exists(argv[3])) throw std::runtime_error("fixture never reached fault boundary");
-        auto other = cspark::configured_hdfs_backend();
+        auto other = lemo::configured_hdfs_backend();
         auto info = other->stat("hdfs://contract/healthy");
         if (info.bytes != 8192 || info.modified != 1234567890123ULL || info.file_id != "77")
             throw std::runtime_error("native status lost identity precision");
@@ -303,7 +303,7 @@ int main(int argc, char **argv) {
             throw std::runtime_error("native request did not cancel");
         if (!(other->stat("hdfs://contract/healthy") == info)) throw std::runtime_error("cancel crossed Task boundary");
         bool cancelled = false;
-        try { backend->stat(uri); } catch (const cspark::Cancelled &) { cancelled=true; }
+        try { backend->stat(uri); } catch (const lemo::Cancelled &) { cancelled=true; }
         if (!cancelled) throw std::runtime_error("stopped backend accepted new operation");
         return 0;
     } catch (const std::exception &error) { std::cerr<<error.what()<<'\n'; return 1; }

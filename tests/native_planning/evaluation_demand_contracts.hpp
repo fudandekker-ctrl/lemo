@@ -1,12 +1,12 @@
 #pragma once
 #include "../../src/native_planning/evaluation_demand.hpp"
-#include "cspark/native_planning/fragment.hpp"
+#include "lemo/native_planning/fragment.hpp"
 #include <duckdb/parser/parser.hpp>
 #include <duckdb/planner/planner.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <stdexcept>
 
-namespace cspark::test {
+namespace lemo::test {
 inline void verify_evaluation_demand_contracts() {
     namespace n = native_query_detail;
     namespace d = duckdb;
@@ -79,4 +79,4 @@ inline void verify_evaluation_demand_contracts() {
     check(sorted.shared.size()==1 && sorted.shared.begin()->second.kind==K::Complete,
         "finite sorted output was mistaken for a finite candidate input");
 }
-} // namespace cspark::test
+} // namespace lemo::test

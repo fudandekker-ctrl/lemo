@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--binary', type=Path, default=ROOT / 'build/cspark')
-    parser.add_argument('--service', type=Path, default=ROOT / '.deps/metadata-build-final/cspark-metadata')
+    parser.add_argument('--binary', type=Path, default=ROOT / 'build/lemo')
+    parser.add_argument('--service', type=Path, default=ROOT / '.deps/metadata-build-final/lemo-metadata')
     parser.add_argument('--iceberg-publisher', type=Path, default=ROOT / '.deps/metadata-oracle/run')
     parser.add_argument('--hudi', type=Path, default=ROOT / '.deps/hudi/run')
     args = parser.parse_args()

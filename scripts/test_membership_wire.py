@@ -15,7 +15,7 @@ from membership_wire_load import Load, quote
 
 class MembershipWire(unittest.IsolatedAsyncioTestCase):
     async def test_registration_reports_and_reconnect(self):
-        with tempfile.TemporaryDirectory(prefix='cspark-membership-wire-') as directory:
+        with tempfile.TemporaryDirectory(prefix='lemo-membership-wire-') as directory:
             root = Path(directory)
             with (root / 'master.log').open('wb') as log:
                 master = await asyncio.create_subprocess_exec(

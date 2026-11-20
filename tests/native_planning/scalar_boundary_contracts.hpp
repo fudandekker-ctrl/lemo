@@ -8,7 +8,7 @@
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 
-namespace cspark::test {
+namespace lemo::test {
 inline void verify_scalar_boundary_contracts() {
     namespace d = duckdb;
     d::DuckDB database(nullptr); d::Connection connection(database);
@@ -80,4 +80,4 @@ inline void verify_scalar_boundary_contracts() {
         "SELECT k FROM " + left + " WHERE k=" + scalar + " UNION ALL SELECT k FROM " + left + " LIMIT 1"
     }) if (inspect(sql,true)) throw std::runtime_error("unsafe scalar boundary was admitted: " + sql);
 }
-} // namespace cspark::test
+} // namespace lemo::test

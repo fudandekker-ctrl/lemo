@@ -1,8 +1,9 @@
-#include "cspark/client/cluster.hpp"
+#include "lemo/common/wire_namespace.hpp"
+#include "lemo/client/cluster.hpp"
 #include "../protocol/result_wire.hpp"
 #include "../plan/query_wire.hpp"
-#include "cspark/common/wire_text.hpp"
-namespace cspark {
+#include "lemo/common/wire_text.hpp"
+namespace lemo {
 namespace {
 wire::QueryId query_id(const std::string &id) {wire::QueryId request;request.set_request_id(id);return request;}
 void accepted(const wire::Ack &ack,const char *expected) {wire_text::require(ack.state()==expected,"invalid cluster acknowledgement");}

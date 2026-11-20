@@ -1,5 +1,5 @@
 #pragma once
-#include "cspark/table/parquet.hpp"
+#include "lemo/table/parquet.hpp"
 // Native HashJoin builds RHS keys eagerly; an empty RHS can suppress LHS keys.
 // Independent oracle disables optional rewrites to retain that native pipeline domain.
 void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
@@ -137,12 +137,12 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
         }
         const auto sql = "SELECT l.k FROM read_parquet(" + sql_string(date_file.string()) +
             ") l JOIN read_parquet(" + sql_string(build_file.string()) + ") r ON l.k=r.k" + (filtered ? " WHERE l.k IS NOT NULL" : "");
-        bool oracle_error = false, cspark_error = false;
+        bool oracle_error = false, lemo_error = false;
         try { check(rows(db,sql).empty(),"unexpected DuckDB DATE match"); }
         catch (const std::exception &error) { oracle_error = std::string(error.what()).find("can't be cast") != std::string::npos; if (!oracle_error) throw; }
-        try { check(execute(q,tables,{}).empty(),"unexpected cspark DATE match"); }
-        catch (const std::exception &error) { cspark_error = std::string(error.what()).find("can't be cast") != std::string::npos; if (!cspark_error) throw; }
-        check(oracle_error == !empty_build && cspark_error == oracle_error,
+        try { check(execute(q,tables,{}).empty(),"unexpected lemo DATE match"); }
+        catch (const std::exception &error) { lemo_error = std::string(error.what()).find("can't be cast") != std::string::npos; if (!lemo_error) throw; }
+        check(oracle_error == !empty_build && lemo_error == oracle_error,
               "DATE probe cast changed DuckDB empty-build error behavior");
     }
     struct CastKeyCase {
@@ -285,7 +285,7 @@ void verify_expression_build_keys(const fs::path &root, WorkerServer &first,
                 check(expected->size() == (empty_build ? 0 : 2),
                       scenario.name + ": unexpected DuckDB match count");
             }
-            check(actual == expected, scenario.name + ": cspark and DuckDB differ on the Join result or conversion error");
+            check(actual == expected, scenario.name + ": lemo and DuckDB differ on the Join result or conversion error");
         }
     }
     const auto extrema_file = root / "date-extrema.parquet";

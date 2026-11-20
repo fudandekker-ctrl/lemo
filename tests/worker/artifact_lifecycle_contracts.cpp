@@ -1,12 +1,12 @@
 #include "../../src/worker/artifact_lifecycle.hpp"
 #include "../../src/worker/task_runtime.hpp"
 #include "../../src/worker/result_store.hpp"
-#include "cspark/storage/immutable_file.hpp"
+#include "lemo/storage/immutable_file.hpp"
 #include <atomic>
 #include <fstream>
 #include <future>
 
-namespace cspark::test {
+namespace lemo::test {
 namespace fs=std::filesystem;
 namespace {
 void check(bool value,const char *message) {if(!value)throw std::runtime_error(message);}
@@ -169,4 +169,4 @@ void artifact_lifecycle_contracts(const fs::path &root) {
             "successful retry did not return quota and permit receipt reclamation");
     }
 }
-} // namespace cspark::test
+} // namespace lemo::test

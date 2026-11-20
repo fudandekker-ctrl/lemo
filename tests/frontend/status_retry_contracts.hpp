@@ -1,3 +1,4 @@
+#include "lemo/common/wire_namespace.hpp"
 // Real gRPC faults, confined to the test endpoint. No master failure hooks.
 class StatusRetryService final : public wire::Cluster::Service {
 public:
@@ -63,12 +64,12 @@ void verify_status_retry(const NativeQuery &query,const fs::path &file) {
     for(const auto mode:{StatusRetryService::Mode::Recover,StatusRetryService::Mode::RemoteFailure,
                          StatusRetryService::Mode::Cancel,StatusRetryService::Mode::Unavailable,StatusRetryService::Mode::SubmitUnknown}) {
         StatusRetryService fixture(source_binding("orders",TableDefinition({file},raw_schema())),statement_query_schema(query),mode);
-        CsparkPgError error{};const auto endpoint=fixture.endpoint().str();
-        Session session(cspark_pg_session_start(endpoint.c_str(),wire.c_str(),"reader",2,3,256,&error),cspark_pg_session_free);
+        LemoPgError error{};const auto endpoint=fixture.endpoint().str();
+        Session session(lemo_pg_session_start(endpoint.c_str(),wire.c_str(),"reader",2,3,256,&error),lemo_pg_session_free);
         check(bool(session),error.message);
         if(mode==StatusRetryService::Mode::SubmitUnknown) {
             const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
-            int state=0;while(!(state=cspark_pg_session_poll(session.get(),&error))) {
+            int state=0;while(!(state=lemo_pg_session_poll(session.get(),&error))) {
                 check(std::chrono::steady_clock::now()<deadline,"unknown submission deadline");
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
             }
@@ -84,11 +85,11 @@ void verify_status_retry(const NativeQuery &query,const fs::path &file) {
             check(fixture.cancels==1,"cancelled Portal did not fence its original query");
         } else {
             const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);
-            int state=0;while(!(state=cspark_pg_session_poll(session.get(),&error))) {
+            int state=0;while(!(state=lemo_pg_session_poll(session.get(),&error))) {
                 check(std::chrono::steady_clock::now()<deadline,"status communication budget was unbounded");std::this_thread::sleep_for(std::chrono::milliseconds(2));
             }
             if(mode==StatusRetryService::Mode::Recover) {
-                check(state==1 && cspark_pg_session_end(session.get()),"status timeouts/busy prevented recovery");
+                check(state==1 && lemo_pg_session_end(session.get()),"status timeouts/busy prevented recovery");
                 check(fixture.cancels==0,"recovered status cancelled execution");
             } else if(mode==StatusRetryService::Mode::RemoteFailure) {
                 check(state==-1 && !strcmp(error.sqlstate,"22012"),"retry masked authoritative query failure");

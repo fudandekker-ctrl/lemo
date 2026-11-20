@@ -1,6 +1,6 @@
-#include "cspark/cli/metadata_execution.hpp"
-#include "cspark/catalog/metadata_client.hpp"
-#include "cspark/storage/immutable_file.hpp"
+#include "lemo/cli/metadata_execution.hpp"
+#include "lemo/catalog/metadata_client.hpp"
+#include "lemo/storage/immutable_file.hpp"
 #include "../common/durable_metadata.hpp"
 #include <fcntl.h>
 #include <sys/file.h>
@@ -12,7 +12,7 @@
 #include <sstream>
 #include <iostream>
 #include <filesystem>
-namespace cspark {
+namespace lemo {
 namespace fs = std::filesystem;
 namespace {
 void require(bool ok, const std::string &s) {
@@ -316,4 +316,4 @@ bool run_metadata_cli(int argc, char **argv) {
     }
     throw std::invalid_argument("unknown administrative command; submit SQL through the master");
 }
-} // namespace cspark
+} // namespace lemo

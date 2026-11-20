@@ -1,3 +1,4 @@
+#include "lemo/common/environment.hpp"
 #include "control_fixture.hpp"
 #include <algorithm>
 #include <condition_variable>
@@ -5,7 +6,7 @@
 #include <iostream>
 #include <thread>
 
-namespace cspark::test {
+namespace lemo::test {
 // Test-only synchronous owner. Production TaskSet transitions, event inboxes,
 // deadlines and four result-pool threads are used without network/SQL/dispatch.
 struct ResultProgressProbe {
@@ -357,7 +358,7 @@ struct ResultProgressProbe {
     static void run() {
         definition_wait_deadline();combined_handoff();limits();serial_and_timer();cleanup_boundaries();shared_pool_full();cross_taskset_retirement();
         std::ofstream csv;
-        if(const auto *path=std::getenv("CSPARK_RESULT_PROGRESS_OUTPUT")) {
+        if(const auto *path=lemo::get_environment("LEMO_RESULT_PROGRESS_OUTPUT")) {
             csv.open(path);check(bool(csv),"cannot open result progress evidence");
             csv<<"workers,tasks,phase,round,wall_ms,steps,turns,read_wait_p50,read_callback_p50,confirm_wait_p50,confirm_callback_p50\n";
         }
@@ -366,4 +367,4 @@ struct ResultProgressProbe {
     }
 };
 }
-void result_progress_probe() { cspark::test::ResultProgressProbe::run(); }
+void result_progress_probe() { lemo::test::ResultProgressProbe::run(); }

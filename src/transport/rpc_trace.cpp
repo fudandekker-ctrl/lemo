@@ -1,5 +1,5 @@
-#include "cspark/transport/rpc_trace.hpp"
-#include "cspark/common/async_log.hpp"
+#include "lemo/transport/rpc_trace.hpp"
+#include "lemo/common/async_log.hpp"
 #include <grpcpp/create_channel.h>
 #include <grpcpp/support/client_interceptor.h>
 #include <grpcpp/support/server_interceptor.h>
@@ -10,7 +10,7 @@
 #include <random>
 #include <unistd.h>
 
-namespace cspark {
+namespace lemo {
 namespace {
 thread_local std::string active_parent;
 thread_local std::vector<RpcTaskTraceLink> active_links;
@@ -47,11 +47,11 @@ bool valid_rpc_trace_parent(const std::string &value) noexcept {
     return value.find_first_not_of('0',3)<35 && value.find_first_not_of('0',36)<52;
 }
 std::string new_rpc_trace_parent(const std::string &parent) {
-    if (!cspark_query_trace_enabled()) return {};
+    if (!lemo_query_trace_enabled()) return {};
     return "00-" + (valid_rpc_trace_parent(parent) ? parent.substr(3,32) : identifier()+identifier()) + "-" + identifier() + "-01";
 }
 std::string current_rpc_trace_parent() noexcept {
-    if(!cspark_query_trace_enabled())return {};
+    if(!lemo_query_trace_enabled())return {};
     try{return active_parent;}catch(...){return {};}
 }
 RpcTraceContext::RpcTraceContext(std::string parent) noexcept : previous_(std::move(active_parent)) { active_parent=std::move(parent); }
@@ -60,7 +60,7 @@ RpcTaskTraceLinks::RpcTaskTraceLinks(std::vector<RpcTaskTraceLink> links) noexce
 RpcTaskTraceLinks::~RpcTaskTraceLinks() noexcept { active_links=std::move(previous_); }
 void rpc_task_trace_link(const std::string &submission,const std::string &query,
     unsigned stage,unsigned task,unsigned attempt,const std::string &state) noexcept {
-    if (!cspark_query_trace_enabled()) return;
+    if (!lemo_query_trace_enabled()) return;
     try {
         const auto current=current_rpc_trace_parent();
         if (!valid_rpc_trace_parent(submission) || !valid_rpc_trace_parent(current)) return;
@@ -120,7 +120,7 @@ private:
 };
 class ClientFactory final : public grpc::experimental::ClientInterceptorFactoryInterface {
     grpc::experimental::Interceptor *CreateClientInterceptor(grpc::experimental::ClientRpcInfo *info) override {
-        if (!cspark_query_trace_enabled()) return nullptr;
+        if (!lemo_query_trace_enabled()) return nullptr;
         try { return new ClientTrace(info); } catch (...) { return nullptr; }
     }
 };
@@ -155,7 +155,7 @@ private:
 };
 class ServerFactory final : public grpc::experimental::ServerInterceptorFactoryInterface {
     grpc::experimental::Interceptor *CreateServerInterceptor(grpc::experimental::ServerRpcInfo *info) override {
-        if (!cspark_query_trace_enabled()) return nullptr;
+        if (!lemo_query_trace_enabled()) return nullptr;
         try { return new ServerTrace(info); } catch (...) { return nullptr; }
     }
 };
@@ -172,7 +172,7 @@ void install_rpc_trace(grpc::ServerBuilder &builder) {
     builder.experimental().SetInterceptorCreators(std::move(factories));
 }
 std::string server_rpc_trace_parent(const grpc::ServerContextBase *context) noexcept {
-    if (!cspark_query_trace_enabled()) return {};
+    if (!lemo_query_trace_enabled()) return {};
     try { std::lock_guard<std::mutex> lock(contexts_mutex);const auto it=contexts.find(context);return it==contexts.end()?std::string{}:it->second; } catch (...) { return {}; }
 }
 }

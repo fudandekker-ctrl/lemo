@@ -9,7 +9,7 @@
 #include <openssl/evp.h>
 #endif
 
-namespace cspark { namespace detail {
+namespace lemo { namespace detail {
 struct Sha256 {
     static void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
 #ifdef __APPLE__

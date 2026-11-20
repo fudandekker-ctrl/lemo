@@ -1,23 +1,24 @@
-#include "cspark/common/startup_trace.hpp"
-#include "cspark/storage/uri.hpp"
-#include "cspark/common/log_record.hpp"
-#include "cspark/protocol/log_context.hpp"
-#include "cspark/master/dag_scheduler.hpp"
-#include "cspark/master/planning.hpp"
-#include "cspark/master/coordinator.hpp"
-#include "cspark/master/shuffle_metadata.hpp"
-#include "cspark/master/task_scheduler.hpp"
-#include "cspark/master/dispatch_fence.hpp"
+#include "lemo/common/environment.hpp"
+#include "lemo/common/startup_trace.hpp"
+#include "lemo/storage/uri.hpp"
+#include "lemo/common/log_record.hpp"
+#include "lemo/protocol/log_context.hpp"
+#include "lemo/master/dag_scheduler.hpp"
+#include "lemo/master/planning.hpp"
+#include "lemo/master/coordinator.hpp"
+#include "lemo/master/shuffle_metadata.hpp"
+#include "lemo/master/task_scheduler.hpp"
+#include "lemo/master/dispatch_fence.hpp"
 #include "result_retention.hpp"
 #include "broadcast_description.hpp"
-#include "cspark/worker/client.hpp"
-#include "cspark/master/stage_statistics.hpp"
-#include "cspark/master/materialization.hpp"
-#include "cspark/master/adaptive_plan_state.hpp"
-#include "cspark/plan/broadcast_coverage.hpp"
-#include "cspark/executor/executor.hpp"
-#include "cspark/storage/immutable_file.hpp"
-#include "cspark/storage/uri.hpp"
+#include "lemo/worker/client.hpp"
+#include "lemo/master/stage_statistics.hpp"
+#include "lemo/master/materialization.hpp"
+#include "lemo/master/adaptive_plan_state.hpp"
+#include "lemo/plan/broadcast_coverage.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/storage/immutable_file.hpp"
+#include "lemo/storage/uri.hpp"
 #include <charconv>
 #include <type_traits>
 #include <cstdlib>
@@ -36,7 +37,7 @@
 #include <sstream>
 #include <thread>
 
-namespace cspark {
+namespace lemo {
 namespace fs = std::filesystem;
 namespace {
 std::string query_token() {
@@ -690,7 +691,7 @@ struct NetworkCoordinator::Impl {
             AdaptiveDecisionDiagnostic choice;
             const auto tasks_before = sink.tasks.size();
             const auto log_decision = [&](const char *outcome, size_t tasks_after, size_t revised_stages) noexcept {
-                if(!cspark_query_trace_enabled())return;
+                if(!lemo_query_trace_enabled())return;
                 capture_log([&] {
                     auto context=query_context();context.stage_id=id;
                     LogRecord record("master","aqe","DEBUG","adaptive_decision");
@@ -1151,7 +1152,7 @@ struct NetworkCoordinator::Impl {
             remote_result_published=true;terminal=true;
         }
         // Explicit diagnostics cannot decide publication or prevent handoff.
-        const auto *result_sink=std::getenv("CSPARK_AQE_TELEMETRY_DIR");
+        const auto *result_sink=lemo::get_environment("LEMO_MASTER_RESULT_DIAGNOSTICS_DIRECTORY");
         if(const auto sink=result_sink;sink && *sink) {
             try {
                 const auto directory=fs::path(sink)/job.filename();fs::create_directories(directory);
@@ -1308,4 +1309,4 @@ ShuffleMetadataPage NetworkCoordinator::shuffle_metadata(const ShuffleMetadataRe
 }
 const std::string &NetworkCoordinator::query_id() const { return impl_->query; }
 const std::vector<RemoteAttempt> &NetworkCoordinator::attempts() const { return impl_->task_scheduler->attempts(); }
-} // namespace cspark
+} // namespace lemo

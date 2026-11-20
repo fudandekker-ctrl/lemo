@@ -1,6 +1,6 @@
-#include "cspark/optimizer/physical.hpp"
+#include "lemo/optimizer/physical.hpp"
 
-namespace cspark::physical {
+namespace lemo::physical {
 HashPartitioningReusePlan select_hash_partitioning_reuse(const PhysicalPlan &plan, bool enabled) {
     plan.validate();
     HashPartitioningReusePlan result{plan.identity(), plan.session(), {}, {}};
@@ -23,4 +23,4 @@ HashPartitioningReusePlan select_hash_partitioning_reuse(const PhysicalPlan &pla
     }
     return result;
 }
-} // namespace cspark::physical
+} // namespace lemo::physical

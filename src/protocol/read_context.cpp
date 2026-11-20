@@ -1,7 +1,7 @@
-#include "cspark/protocol/read_context.hpp"
-#include "cspark/common/wire_text.hpp"
+#include "lemo/protocol/read_context.hpp"
+#include "lemo/common/wire_text.hpp"
 #include <sstream>
-namespace cspark {
+namespace lemo {
 std::string encode_read_context(const std::vector<std::string> &bindings) {
     wire_text::require(!bindings.empty() && bindings.size()<=129,"read context sources");std::ostringstream out;
     out<<"CSPARK_READ_CONTEXT 1 "<<bindings.size();for(const auto &binding:bindings){
@@ -17,4 +17,4 @@ std::vector<std::string> decode_read_context(const std::string &wire) {
     for(uint64_t i=0;i<n;++i){auto binding=wire_text::quoted(in);wire_text::require(binding.size()<=512*1024,"read context binding");result.push_back(std::move(binding));}
     wire_text::finish(in);return result;
 }
-} // namespace cspark
+} // namespace lemo

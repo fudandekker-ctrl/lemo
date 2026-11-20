@@ -1,17 +1,17 @@
 #include "../registered_cluster_fixture.hpp"
 #include "../native_task_fragment_fixture.hpp"
-#include "cspark/master/coordinator.hpp"
-#include "cspark/common/cancellation.hpp"
-#include "cspark/master/planning.hpp"
-#include "cspark/master/adaptive_plan_state.hpp"
-#include "cspark/master/stage_statistics.hpp"
+#include "lemo/master/coordinator.hpp"
+#include "lemo/common/cancellation.hpp"
+#include "lemo/master/planning.hpp"
+#include "lemo/master/adaptive_plan_state.hpp"
+#include "lemo/master/stage_statistics.hpp"
 #include <fstream>
 #include <sstream>
-#include "cspark/master/materialization.hpp"
-#include "cspark/master/plan_comparison.hpp"
-#include "cspark/worker/server.hpp"
-#include "cspark/worker/task_input.hpp"
-#include "cspark/executor/executor.hpp"
+#include "lemo/master/materialization.hpp"
+#include "lemo/master/plan_comparison.hpp"
+#include "lemo/worker/server.hpp"
+#include "lemo/worker/task_input.hpp"
+#include "lemo/executor/executor.hpp"
 #include <algorithm>
 #include <array>
 #include <filesystem>
@@ -21,7 +21,7 @@
 #include <unistd.h>
 
 namespace {
-using namespace cspark;
+using namespace lemo;
 namespace fs = std::filesystem;
 void require(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
 Expression column(uint32_t input, const ColumnField &field) {
@@ -178,7 +178,7 @@ void diamond_execution(DuckDBExecutor &db,const fs::path &root,WorkerServer &ser
         const auto job=root/(loss?"diamond-loss":"diamond");
         std::string query;
         {
-            cspark::test::RegisteredCoordinator coordinator(job,{server.endpoint()},{},hooks);query=coordinator.query_id();
+            lemo::test::RegisteredCoordinator coordinator(job,{server.endpoint()},{},hooks);query=coordinator.query_id();
             const auto result=coordinator.execute(diamond);
             const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+"])";
             const auto expected="SELECT * FROM "+source+" WHERE k>=1 UNION ALL SELECT * FROM "+source+" WHERE k<=2";
@@ -201,7 +201,7 @@ void diamond_execution(DuckDBExecutor &db,const fs::path &root,WorkerServer &ser
 
 }
 int main() {
-    const auto root=fs::temp_directory_path()/("cspark-typed-execution-"+std::to_string(getpid()));
+    const auto root=fs::temp_directory_path()/("lemo-typed-execution-"+std::to_string(getpid()));
     try {
         fs::create_directories(root);
         // A 1536-map / 256-reducer boundary has 393216 dependency references.
@@ -415,7 +415,7 @@ int main() {
             require(result != writing.stages.end(), "table fixture result missing");
             plan_table_output(writing, stage_output_schema(*result, writing.result_port));
             const auto job = root / "table-memory-handoff";
-            cspark::test::RegisteredCoordinator coordinator(job, {server.endpoint()});
+            lemo::test::RegisteredCoordinator coordinator(job, {server.endpoint()});
             const auto selected = coordinator.execute_table(make_plan_snapshot(std::move(writing),coordinator.query_id()));
             require(!selected.empty(), "memory table handoff lost outputs");
             for (const auto &manifest : selected) {
@@ -432,7 +432,7 @@ int main() {
             require(!coordinator.request_cancel(), "cancel reversed completed table handoff");
             require(coordinator.request_cancel(true), "precommit cancellation no longer accepted");
             const auto cancelled_job = root / "table-cancelled-handoff";
-            cspark::test::RegisteredCoordinator cancelled(cancelled_job, {server.endpoint()});
+            lemo::test::RegisteredCoordinator cancelled(cancelled_job, {server.endpoint()});
             require(cancelled.request_cancel(), "table precancel rejected");
             bool rejected = false;
             try { (void)cancelled.execute_table(writing); } catch (const Cancelled &) { rejected = true; }
@@ -460,7 +460,7 @@ int main() {
             };
             std::string query;
             {
-                cspark::test::RegisteredCoordinator coordinator(job,{server.endpoint()},{},hooks); query=coordinator.query_id();
+                lemo::test::RegisteredCoordinator coordinator(job,{server.endpoint()},{},hooks); query=coordinator.query_id();
                 equivalent(db,coordinator.execute(native_plan),a,b,r);
                 if(loss) {
                     bool repaired=false;

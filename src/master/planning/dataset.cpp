@@ -1,5 +1,5 @@
-#include "cspark/master/planning.hpp"
-#include "cspark/plan/shared_shuffle.hpp"
+#include "lemo/master/planning.hpp"
+#include "lemo/plan/shared_shuffle.hpp"
 
 #include <map>
 #include <algorithm>
@@ -9,7 +9,7 @@
 #include <tuple>
 #include <functional>
 
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool condition, const char *message) {
     if (!condition) throw std::runtime_error(std::string("dataset graph: ") + message);
@@ -93,7 +93,7 @@ std::vector<uint64_t> coalesce_shuffle_targets(const std::vector<uint64_t> &grou
 
 // Spark 4.0.1 ShufflePartitionsUtil.coalescePartitions (without skew).
 // Keep empty physical Parquet blocks in the adjacent interval: their headers
-// and complete selected-output coverage are part of cspark's read contract.
+// and complete selected-output coverage are part of lemo's read contract.
 std::vector<uint32_t> coalesce_shuffle_boundaries(const std::vector<uint64_t> &sizes,
     uint64_t target_bytes, uint64_t minimum_bytes) {
     require(target_bytes > 0 && minimum_bytes <= target_bytes, "invalid coalesce size policy");
@@ -438,4 +438,4 @@ std::optional<AdaptiveResultPlan> select_adaptive_plan(const ExecutionPlan &plan
         trace.coalesce_reason=decision?"candidate":"no-compatible-reduction";
     return decision;
 }
-} // namespace cspark
+} // namespace lemo

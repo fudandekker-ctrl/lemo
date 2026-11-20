@@ -1,4 +1,5 @@
-#include "cspark/plan/physical_lowering.hpp"
+#include "lemo/plan/physical_lowering.hpp"
+#include "lemo/plan/capacity.hpp"
 #include <duckdb/common/optional_idx.hpp>
 #include <functional>
 #include <iostream>
@@ -7,8 +8,8 @@
 void adaptive_compilation_contract();
 
 namespace {
-using namespace cspark;
-namespace p = cspark::physical;
+using namespace lemo;
+namespace p = lemo::physical;
 void check(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
 }
@@ -239,11 +240,13 @@ p::DraftPhysicalPlan narrow_plan() {
     return draft;
 }
 void rdd_partition_capacity_diagnostic() {
+    constexpr size_t rejected_ranges = 10000; // Remain within the default source partition limit.
+    constexpr uint64_t node_count = max_rdd_partition_entries / rejected_ranges + 1;
     const auto plan_with_partitions = [](size_t ranges) {
         const p::SessionId session(2);
         p::DraftPhysicalPlan draft({p::PlanId(2),0},session);
         source(draft,1,false,ranges);
-        for (uint64_t id = 2; id <= 101; ++id) {
+        for (uint64_t id = 2; id <= node_count; ++id) {
             const p::RegionRef region{session,p::RegionId(id)};
             p::NodeDescription node{p::NodeId(id),{edge(draft,0,id-1)},
                 {{0,p::DatasetId(id),columns(1,false)}},{region},{}};
@@ -251,20 +254,26 @@ void rdd_partition_capacity_diagnostic() {
             spec.steps = {{p::LocalStepKind::Project,region}};
             draft.add_node(std::make_unique<p::PartitionLocalNode>(std::move(node),std::move(spec)));
         }
-        result(draft,{p::NodeId(101),0});
+        result(draft,{p::NodeId(node_count),0});
         return p::prepare_physical_plan(std::move(draft));
     };
 
-    (void)p::lower_physical_partitions(plan_with_partitions(9900));
+    const auto accepted_ranges = max_rdd_partition_entries / node_count;
+    (void)p::lower_physical_partitions(plan_with_partitions(accepted_ranges));
     try {
-        (void)p::lower_physical_partitions(plan_with_partitions(10000));
+        (void)p::lower_physical_partitions(plan_with_partitions(rejected_ranges));
     } catch (const PlanCapacityExceeded &error) {
         const std::string message = error.what();
-        check(message.find("limit_entries=1000000 cumulative_before=1000000 cumulative_after=1010000") != std::string::npos,
+        check(message.find("limit_entries=" + std::to_string(max_rdd_partition_entries) +
+            " cumulative_before=" + std::to_string((node_count - 1) * rejected_ranges) +
+            " cumulative_after=" + std::to_string(node_count * rejected_ranges)) != std::string::npos,
             "RDD capacity error omitted the threshold or cumulative counts");
-        check(message.find("crossing=[rdd=101 node=101 port=0 kind=PartitionLocal entries=10000]") != std::string::npos,
+        check(message.find("crossing=[rdd=" + std::to_string(node_count) + " node=" + std::to_string(node_count) +
+            " port=0 kind=PartitionLocal entries=" +
+            std::to_string(rejected_ranges) + "]") != std::string::npos,
             "RDD capacity error omitted the crossing node");
-        check(message.find("top_prior_contributors=[rdd=1 node=1 port=0 kind=Source entries=10000") != std::string::npos,
+        check(message.find("top_prior_contributors=[rdd=1 node=1 port=0 kind=Source entries=" +
+            std::to_string(rejected_ranges)) != std::string::npos,
             "RDD capacity error omitted a leading contributor");
         return;
     }

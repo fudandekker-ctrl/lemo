@@ -1,10 +1,10 @@
-# PG、cspark 与 DuckDB 的类型和数值语义差异
+# PG、lemo 与 DuckDB 的类型和数值语义差异
 
 日期：2026-10-26。本文集中记录已观察到的差异、采用方向和待讨论事项；不宣称条目已修复。总体服务职责仍以 [标准设计](../design/README.md) 为准，本文不建立另一套执行架构。
 
 目标基准已确认：固定DuckDB 2.0.0执行器及已采用的类型和局部计算语义，公共契约稳定表达这些语义，PG准确接入，C++ master保留Spark方向的分布式规划和执行控制。权威职责见[标准设计](../design/README.md#type-computation-contract)，本页维护现有差异、迁移评估与未决问题，不另定义总体架构。下列历史实现不因目标确认自动改变；原始SQL、来源类型和既有比较标准保持，兼容变更逐项评审。
 
-这些计算规则用于 cspark 接管的业务查询；经准入的本地 PG 会话/目录查询继续采用原生 PG 语义，业务零来源Empty不因此回退本地执行。
+这些计算规则用于 lemo 接管的业务查询；经准入的本地 PG 会话/目录查询继续采用原生 PG 语义，业务零来源Empty不因此回退本地执行。
 
 <a id="semantic-baseline-migration"></a>
 升级差异与适配见[2.0.0 源码审计](../work-items/duckdb-2-upgrade-audit.md)。下列 1.4.3 源码审计和历史行为仍按原版本解释，不因依赖升级自动成为新版缺陷结论。
@@ -13,7 +13,7 @@
 
 原数值/文本差异审计基线为`2b6053b`，不据此冻结当前类型数量。类型接入现已推进至`3ca934e`，19种类型的映射、兼容边界及暂缓决策见[类型详细设计](../design/types.md)；数值/文本条目未因此宣称完成迁移。`scripts/bootstrap_duckdb.py`固定2.0.0及平台制品校验值，`scripts/bootstrap_pg.py`固定17.4；Spark机制对照版本仍为4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。本页原差异审计以源码/设计核对为主；后续类型切片已有各自原生往返及相关引擎验证，证据见能力矩阵，不能将原审计表述当作这些切片从未验证。以下未落实的“迁移评估”仍是候选动作，不是新的运行行为。
 
-当前源码坐标：`include/cspark/common/{schema,expression}.hpp`、`src/common/expression.cpp`、`src/frontend/pg/plan_adapter.c`、`src/worker/fragment_execution.cpp`、`src/catalog/{catalog.cpp,iceberg/provider.cpp}`、`src/executor/output_writer.cpp`及`src/master/cluster/registry.cpp`。本地固定DuckDB头文件`src/include/duckdb/common/types.hpp`提供参数化/嵌套类型构造，`function/udf_function.hpp`与`function/aggregate_function.hpp`提供原生函数/进程内聚合回调；这些接口只证明原生扩展入口存在，不证明公共编码、跨Task状态或PG接入已实现。
+当前源码坐标：`include/lemo/common/{schema,expression}.hpp`、`src/common/expression.cpp`、`src/frontend/pg/plan_adapter.c`、`src/worker/fragment_execution.cpp`、`src/catalog/{catalog.cpp,iceberg/provider.cpp}`、`src/executor/output_writer.cpp`及`src/master/cluster/registry.cpp`。本地固定DuckDB头文件`src/include/duckdb/common/types.hpp`提供参数化/嵌套类型构造，`function/udf_function.hpp`与`function/aggregate_function.hpp`提供原生函数/进程内聚合回调；这些接口只证明原生扩展入口存在，不证明公共编码、跨Task状态或PG接入已实现。
 
 | 领域 | 当前实现/已登记差异 | 迁移评估及需决定事项 |
 |---|---|---|
@@ -27,17 +27,17 @@
 | 聚合与浮点 | 部分SUM/COUNT可合并；统计函数多采用完整组；不同AVG路径及合并次序存在边界 | 逐函数固定状态/合并/空输入和误差条件；是否要求浮点逐位可重复待决定，原精确验收不自动改为容差 |
 | 方言/UDF | PG入口/函数白名单；安全用户SQL函数仍在inline前被拒绝；无通用原生注册或UDAF状态协议 | 内置→安全SQL UDF→静态原生标量→UDAF，按[路线图](../development/roadmap.md#type-semantics-stages)推进；定义权威、替换/撤权、实现摘要和重放先闭环 |
 
-每个未来切片需给出固定DuckDB源码入口或oracle、当前cspark复现、采用规则/保留例外、影响入口、适配位置、版本迁移及验收用例。支持范围统一见[能力矩阵](../development/capabilities.md)。兼容迁移不能静默改变旧保存计划或既有验收标准。
+每个未来切片需给出固定DuckDB源码入口或oracle、当前lemo复现、采用规则/保留例外、影响入口、适配位置、版本迁移及验收用例。支持范围统一见[能力矩阵](../development/capabilities.md)。兼容迁移不能静默改变旧保存计划或既有验收标准。
 
 ## 1. 结果类型与数值行为
 
-| 范围 | PG 17.4 | DuckDB 1.4.3 | 当前 cspark / 采用方向 |
+| 范围 | PG 17.4 | DuckDB 1.4.3 | 当前 lemo / 采用方向 |
 |---|---|---|---|
 | AVG(BIGINT/DECIMAL) | NUMERIC | DOUBLE | 默认由原生 Binder 定型为 DOUBLE，使用原生 AVG；已退役历史路径曾采用 SUM/COUNT 降低 |
 | DECIMAL 除法 | NUMERIC，结果小数位由运行数值/规则决定 | DOUBLE | 已接入 DOUBLE 全链路 |
 | 整数 `/` | 整数截断，例如 1/2=0，-3/2=-1 | DOUBLE，例如 1/2=0.5 | 已在 PG 优化前归一化为 DOUBLE 运算，使用公共结果类型 |
 | 除以零 | 报错 | 浮点除法可返回 Infinity；0/0 为 NaN | 非恒定表达式已验证 Infinity；公共 DOUBLE 及协议保留非有限值。PG 常量折叠仍可能先报错，见下述限制 |
-| SUM(INTEGER) | BIGINT | HUGEINT | 既有 cspark 公共边界保留 DECIMAL(38,0)：原生分析及计算仍为 HUGEINT，仅当最终公开 target 包含整数 SUM 且 Analyzer 实际 kernel 类型为 HUGEINT 时，才加显式 checked CAST，超 38 位报错；其他 HUGEINT 不映为公共类型 |
+| SUM(INTEGER) | BIGINT | HUGEINT | 既有 lemo 公共边界保留 DECIMAL(38,0)：原生分析及计算仍为 HUGEINT，仅当最终公开 target 包含整数 SUM 且 Analyzer 实际 kernel 类型为 HUGEINT 时，才加显式 checked CAST，超 38 位报错；其他 HUGEINT 不映为公共类型 |
 | SUM(BIGINT/DECIMAL) | NUMERIC | 整数通常 HUGEINT，DECIMAL 为 DECIMAL(38,s) | 整数 SUM 按上述公开 checked CAST 承接；DECIMAL SUM 保持 DuckDB DECIMAL(38,s)。存在溢出上限，不宣称支持 PG 无约束 NUMERIC |
 | DECIMAL 加减乘 | NUMERIC 表示不固定精度的中间结果 | 按输入类型推导有界 DECIMAL；存在 18/38 位边界 | 默认及兼容描述构造器均调用固定 DuckDB Binder 定型；旧声明与内核不符时在 Worker 绑定拒绝 |
 | CASE / CAST | 按 PG 类型提升、隐式转换规则绑定 | 有自身公共类型与舍入/错误规则 | CASE/COALESCE、CAST 和共同结果类型由原生 Binder 决定；来源 Schema 不变，PG I/O CAST 与公共域仍按能力矩阵准入 |
@@ -54,7 +54,7 @@
 
 PG 缓存的 Query targetList 决定 Statement Describe，公共 Schema 映射决定 Portal Describe 和返回。两者必须在缓存描述冻结前用同一 converter 推导收敛；缺少独立 Describe 回调不等于需要更换框架。
 
-现在分析 hook 在 PG 冻结缓存描述前导出纯 C 表达式，调用与公共图适配相同的 C++ 类型推导；通过合法 PG coercion 节点映射 OID 和 NUMERIC typmod，同时更新 sort/group 元数据。需要改变参数类型的运算符/聚合/转换在 PG 内重新解析，保持函数签名有效；移除原来只改顶层 SUM Aggref OID 的特判。converter 的输出签名随既有 externalBindings 缓存，并在公共图的最终投影中恢复。这样 PG 把常量折叠成更窄的数值后，也不能改变原已声明的结果精度；Portal 从该公共 Schema 映射相同类型及 typmod。内部缓存描述更新为 CSPARK_ORDER 2（排序要求及 RESULT 签名），不改变 PG core 结构。
+现在分析 hook 在 PG 冻结缓存描述前导出纯 C 表达式，调用与公共图适配相同的 C++ 类型推导；通过合法 PG coercion 节点映射 OID 和 NUMERIC typmod，同时更新 sort/group 元数据。需要改变参数类型的运算符/聚合/转换在 PG 内重新解析，保持函数签名有效；移除原来只改顶层 SUM Aggref OID 的特判。converter 的输出签名随既有 externalBindings 缓存，并在公共图的最终投影中恢复。这样 PG 把常量折叠成更窄的数值后，也不能改变原已声明的结果精度；Portal 从该公共 Schema 映射相同类型及 typmod。内部缓存描述更新为 LEMO_ORDER 2（排序要求及 RESULT 签名），不改变 PG core 结构。
 
 未修改 PG core 补丁或 Portal ABI，未改变 master/worker 的状态所有权、调度、发布和恢复框架。类型推导只读取固定来源 Schema，不提交计算。原始 SQL 文件和来源类型不改写；converter 的表达式归一化是内部计划适配。
 
@@ -102,11 +102,11 @@ AVG 应基于完整的 SUM 与非 NULL COUNT 状态合并，再执行最终除�
 
 ## 精度、统计与成对去重
 
-DECIMAL AVG 使用 DuckDB 原生 Average，保留 DECIMAL 参数；非 DECIMAL 路径沿既有 SUM/COUNT 展开。Q28 暴露 `sum_unscaled/(count*scale)` 与先转 DOUBLE 再除 COUNT 的末位差异，不能放宽精确比较掩盖。PG NUMERIC、Spark DECIMAL AVG 与 cspark DOUBLE 结果也不能视为同一种精度。
+DECIMAL AVG 使用 DuckDB 原生 Average，保留 DECIMAL 参数；非 DECIMAL 路径沿既有 SUM/COUNT 展开。Q28 暴露 `sum_unscaled/(count*scale)` 与先转 DOUBLE 再除 COUNT 的末位差异，不能放宽精确比较掩盖。PG NUMERIC、Spark DECIMAL AVG 与 lemo DOUBLE 结果也不能视为同一种精度。
 
 STDDEV 等统计采用固定 DuckDB 2.0.0 的 DOUBLE 状态与错误规则；STDDEV_SAMP 的 NaN/Infinity 混合有限值输入返回 NaN（1.4.3 的相同场景曾报 out-of-range）。统计值保持完整组计算，尚无一般中心矩跨 Task 合并协议；浮点累加次序不承诺任意数据逐位一致。
 
-CORR 采用固定 DuckDB 2.0.0：没有有效输入对时返回 NULL，单个有效输入对和零方差返回 NaN；非有限输入的结果或错误也遵循该内核，不再将 NaN 规范化为 PG 的 NULL。REGR_COUNT 保留 PG DOUBLE 输入，空组/帧与关联未匹配为 0；固定 DuckDB 的关联标量未匹配曾返回 NULL。对应专项采用独立 COUNT(CASE...) 核对，不能把参考引擎差异直接当作 cspark 错误。该反例来自 DuckDB 1.4.3 的相关标量场景，不据此断言 2.0.0 仍有相同问题；独立计数只核对两参数均非 NULL 的行，不能放宽结果比较。
+CORR 采用固定 DuckDB 2.0.0：没有有效输入对时返回 NULL，单个有效输入对和零方差返回 NaN；非有限输入的结果或错误也遵循该内核，不再将 NaN 规范化为 PG 的 NULL。REGR_COUNT 保留 PG DOUBLE 输入，空组/帧与关联未匹配为 0；固定 DuckDB 的关联标量未匹配曾返回 NULL。对应专项采用独立 COUNT(CASE...) 核对，不能把参考引擎差异直接当作 lemo 错误。该反例来自 DuckDB 1.4.3 的相关标量场景，不据此断言 2.0.0 仍有相同问题；独立计数只核对两参数均非 NULL 的行，不能放宽结果比较。
 
 REGR_AVGX/AVGY DISTINCT 按 PG 原双参数对去重；Spark ReplaceExpressions 后的单 guarded Average 可能具有不同域。例如 (y,x)=(1,1),(2,1),(3,3)，整对域 AVGX=5/3，AVG(DISTINCT x)=2。保留这一区别，不能宣称全部 Spark DISTINCT 等价。
 

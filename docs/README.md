@@ -77,6 +77,7 @@
 
 ## 接口与语义参考
 
+- [配置与参数参考](reference/configuration.md)：常用索引、当前入口、作用域/单位、生效与优先关系、旧名到目标名的迁移对照。
 - [NativeQuery / SourceBinding](reference/protocols/bound-plan.md)、[执行计划](reference/protocols/execution-plan.md)、[Task/原生片段/Result](reference/protocols/task.md)。
 - [gRPC内部通信与生命周期](reference/protocols/transport.md)、[frontend–master](reference/protocols/frontend-master.md)、[集群成员/资源/结果保留](reference/protocols/cluster.md)。
 - [SQL 与分布语义](reference/sql-semantics.md)、[SQL 基础转换详细契约](reference/sql-foundations.md)、[聚合状态](reference/aggregation.md)、[语义兼容差异](reference/type-semantics-differences.md)。

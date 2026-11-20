@@ -3,7 +3,7 @@
 #pragma once
 #include "native_task_fragment_fixture.hpp"
 
-namespace cspark::test {
+namespace lemo::test {
 // Fixed grouped SUM data for scheduling and Shuffle contracts. Keep the
 // DECIMAL boundary explicit; binding and partition proofs are production APIs.
 inline NativeQuery grouped_sum_query_fixture(const std::string &name, const TableDefinition &source,
@@ -125,4 +125,4 @@ inline ExecutionPlan native_join_tasks(const std::vector<std::filesystem::path> 
     }
     plan.stages.push_back(std::move(join)); plan.result_stage = 2; validate_plan(plan); return plan;
 }
-} // namespace cspark::test
+} // namespace lemo::test

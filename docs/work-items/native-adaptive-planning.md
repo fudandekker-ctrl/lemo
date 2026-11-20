@@ -12,4 +12,4 @@ Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实际阅读 `Ad
 
 ## 验证边界
 
-`native_physical_adaptive` 观察冻结物理前沿、连续执行区域、动态广播及规则/总开关，合并原有 coalesce 和初始广播场景；还覆盖单侧/双侧配对、编解码、旧 Worker 能力门禁、失效证明、篡改计算与重复配对拒绝，以及实际 Outer payload 不能伪造 Inner 资格。区域内配对叶节点仍要求Task37，降级信封拒绝；超出计划编解码容量的候选保守回退原计划，其他合同错误继续报错。`native_physical_skew` 使用真实超过64MiB的热点 Shuffle，比较规则开关下的重复键、NULL和下游 BLOB max/计数结果；不等同于双侧大数据、多机、容量或性能验证。测试代码存在不表示任意制品已经运行通过。
+`native_physical_adaptive` 观察冻结物理前沿、连续执行区域、动态广播及规则/总开关，合并原有 coalesce 和初始广播场景；还覆盖单侧/双侧配对、编解码、旧 Worker 能力门禁、失效证明、篡改计算与重复配对拒绝，以及实际 Outer payload 不能伪造 Inner 资格。区域内配对叶节点仍要求Task37，降级信封拒绝；超出计划编解码容量的候选保守回退原计划，其他合同错误继续报错。`native_physical_skew` 使用真实超过64MiB的热点 Shuffle，保留 8 桶和规则开关下实际 8 / 超过 8 个 Join Task 的断言，先将 Join 正式结果物化，再通过独立的正常状态聚合查询计算 BLOB max/计数并对照原始输入 oracle。两次执行边界不冒称同一 DAG 的下游 Gather；不等同于双侧大数据、多机、容量或性能验证。测试代码存在不表示任意制品已经运行通过。

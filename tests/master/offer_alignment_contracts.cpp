@@ -1,5 +1,5 @@
 #include "control_fixture.hpp"
-#include "cspark/master/task_scheduler.hpp"
+#include "lemo/master/task_scheduler.hpp"
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -7,7 +7,7 @@
 #include <mutex>
 #include <set>
 #include <thread>
-using namespace cspark;
+using namespace lemo;
 namespace {
 void measure_alignment(unsigned workers, unsigned queries) {
     std::mutex mutex;

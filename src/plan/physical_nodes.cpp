@@ -1,10 +1,10 @@
-#include "cspark/plan/physical_nodes.hpp"
-#include "cspark/duckdb/types.hpp"
+#include "lemo/plan/physical_nodes.hpp"
+#include "lemo/duckdb/types.hpp"
 #include <algorithm>
 #include <limits>
 #include <set>
 
-namespace cspark::physical {
+namespace lemo::physical {
 namespace {
 void require(bool condition, const std::string &message) {
     if (!condition) throw InvalidPhysicalPlan(message);
@@ -148,7 +148,7 @@ const std::vector<NodeDescriptor> &physical_node_catalog() {
     static const std::vector<NodeDescriptor> catalog = {
 #define CSPARK_PHYSICAL_NODE(id, name, spec, shape, low, high) \
         {PhysicalNodeKind::name, #name, low, high},
-#include "cspark/plan/physical_node_list.inc"
+#include "lemo/plan/physical_node_list.inc"
 #undef CSPARK_PHYSICAL_NODE
     };
     return catalog;
@@ -914,4 +914,4 @@ void validate_parameters(const SingleRegionSpec &spec, const NodeDescription &no
     }
 }
 } // namespace detail
-} // namespace cspark::physical
+} // namespace lemo::physical

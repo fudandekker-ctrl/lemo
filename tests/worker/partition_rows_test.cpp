@@ -1,11 +1,11 @@
-#include "cspark/common/partition_rows.hpp"
+#include "lemo/common/partition_rows.hpp"
 #include <algorithm>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
 #include <vector>
 
-using namespace cspark;
+using namespace lemo;
 namespace {
 void require(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action) {

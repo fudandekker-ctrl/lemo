@@ -1,7 +1,7 @@
 #pragma once
-#include "cspark/master/output_tracker.hpp"
+#include "lemo/master/output_tracker.hpp"
 
-namespace cspark::test {
+namespace lemo::test {
 inline SelectedTaskOutput selected_output(const ResultManifest &manifest) {
     SelectedTaskOutput value{manifest, {}, {{"127.0.0.1",9001},"worker-a","registration-a",2}, {}};
     for (const auto &file : manifest.outputs) {
@@ -14,4 +14,4 @@ inline SelectedTaskOutput selected_output(const ResultManifest &manifest) {
 inline void register_outputs(OutputTracker &tracker, const std::vector<ResultManifest> &manifests) {
     for (const auto &manifest : manifests) tracker.register_selected(selected_output(manifest));
 }
-} // namespace cspark::test
+} // namespace lemo::test

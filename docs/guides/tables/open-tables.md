@@ -11,7 +11,7 @@
 
 Hudi 原型使用原生 `HoodieJavaWriteClient`，没有启动 Spark 来执行业务写入。独立 Spark 3.5.7 + Hudi 1.0.2 仅作为互操作测试 oracle。源版本调研基线为 `release-1.0.2` / `2abfbc14032ccf4aeb1dea34ed3a05cb1f9f00b3`；运行依赖使用 Maven 发布制品。
 
-支持 flat BIGINT、INTEGER、BOOLEAN、VARCHAR、DATE 与可空标量；键不能为空，字段名限 ASCII 标识符。没有 DECIMAL、嵌套类型、Schema 演进、分区、bootstrap 外部文件、MOR、cspark upsert/delete/overwrite、远端存储、HA 或并发写者支持。bulk insert 遵循原生语义，不提供全表唯一键约束。
+支持 flat BIGINT、INTEGER、BOOLEAN、VARCHAR、DATE 与可空标量；键不能为空，字段名限 ASCII 标识符。没有 DECIMAL、嵌套类型、Schema 演进、分区、bootstrap 外部文件、MOR、lemo upsert/delete/overwrite、远端存储、HA 或并发写者支持。bulk insert 遵循原生语义，不提供全表唯一键约束。
 
 所有原生写者必须关闭自动 clean/archive、异步维护和 clustering，且与适配写入串行运行；不得并发 restore 或替换表目录。适配器的本地锁只能约束本适配进程，不约束原生 Spark。原型不提供原生读取 pin；保留配置是运行前提。
 
@@ -25,7 +25,7 @@ python3 scripts/run_tests.py --tests external_catalog hudi_oracle_session --envi
 python3 scripts/run_tests.py --tests external_catalog hudi_oracle_session --build-only --java-home /path/to/jdk17
 ```
 
-Maven 地址在 `services/hudi/settings.xml`，版本在两个 `pom.xml`，核心 Hudi JAR 摘要由 `artifacts.json` 校验；传递依赖尚未完整锁定。runner 使用按源码摘要命名的 checkout 内独立安装，路径由构建回执记录；不再假定 `.deps/hudi/`。运行时启动已编译 Java 类，两套 classpath 独立，不运行 Maven 或 provisioning Python。已有部署可用 `CSPARK_HUDI_BRIDGE=/absolute/launcher` 指定匹配版本的适配入口。
+Maven 地址在 `services/hudi/settings.xml`，版本在两个 `pom.xml`，核心 Hudi JAR 摘要由 `artifacts.json` 校验；传递依赖尚未完整锁定。runner 使用按源码摘要命名的 checkout 内独立安装，路径由构建回执记录；不再假定 `.deps/hudi/`。运行时启动已编译 Java 类，两套 classpath 独立，不运行 Maven 或 provisioning Python。已有部署可用 `LEMO_STORAGE_HUDI_BRIDGE_PATH=/absolute/launcher` 指定匹配版本的适配入口。
 
 oracle 仅供互操作测试；`hudi_oracle_session` 自检只用受控进程替身核对会话所有权和超时，不启动 JVM，也不证明 Hudi 数据互操作。旧 `file_tables` / `hudi_cow` / `hudi_distributed` SQL 编排入口已退出，不能通过重新配置旧测试名恢复产品能力。保留的场景与测试选择见本页末尾及[统一入口](../../testing/runner.md)。
 
@@ -49,8 +49,8 @@ Hudi 建表使用 Avro 用户 Schema，例如：
 建表和读取记录使用保留的管理入口：
 
 ```sh
-./build/test-runner/cspark hudi-create /absolute/orders /absolute/schema.avsc user_id
-./build/test-runner/cspark hudi-read /absolute/orders /absolute/read-receipt
+./build/test-runner/lemo hudi-create /absolute/orders /absolute/schema.avsc user_id
+./build/test-runner/lemo hudi-read /absolute/orders /absolute/read-receipt
 ```
 
 `hudi-read` 生成固定读取记录，不执行 SQL。Hudi 管理 API 的操作 ID 不可在另一操作目录复用；表内登记永久绑定操作目录。历史 SQL 写入入口已经退出，不能将管理 API 理解为常驻 SQL 写入已接通。
@@ -61,7 +61,7 @@ Hudi 建表使用 Avro 用户 Schema，例如：
 
 保留的读取适配 API 直接交付原生 COW Parquet。适配进程只取得原生文件清单、footer 物理 Schema 和内容指纹。原生编译在注册固定来源时以物理 Schema 建立代理，再用结构化列投影恢复用户字段顺序、名称和类型；PG 与 SQL 始终使用用户 Schema。布局只在编译时注入，序列化片段保留物理输入及普通投影，Worker 继续逐文件严格核对完整物理列名和类型。历史非原生保存计划沿用编译后的类型化输入投影。`_hoodie_*` 不进入 SQL 可见 Schema；不改变任务协议、Worker 算子或 receipt/提交权威。
 
-读取记录路径由 `hudi-read TABLE RECEIPT` 的调用方指定，对应 `.wire` 使用 `CSPARK_HUDI_READ 2`，不生成 `.data/` 用户列副本。已有记录由适配 API 校验后复用；旧 SQL 命令的 `--read-receipt` 参数不作为当前调用方式。重试应沿固定清单，不重新解析 latest。文件 SHA-256 仍会读取原文件字节，不表示零拷贝、无预读或正式 SQL 接入已经完成。
+读取记录路径由 `hudi-read TABLE RECEIPT` 的调用方指定，对应 `.wire` 使用 `LEMO_HUDI_READ 2`，不生成 `.data/` 用户列副本。已有记录由适配 API 校验后复用；旧 SQL 命令的 `--read-receipt` 参数不作为当前调用方式。重试应沿固定清单，不重新解析 latest。文件 SHA-256 仍会读取原文件字节，不表示零拷贝、无预读或正式 SQL 接入已经完成。
 
 所有文件的物理 Schema 须一致；用户列按名称和准确类型映射，只接受已知 Hudi 元字段。旧 v1 投影读取记录已退役：已有记录缺失 `read.mode=direct` 或采用其他模式时，在 Schema 解析、原文件及投影副本读取前明确拒绝，不再输出 v1 `.wire`。不会自动转换、重新生成、覆盖或删除旧记录、已有 `.wire` 和投影文件。v2 继续核对配置、原文件摘要和物理 Schema，变化或缺失时拒绝。读取记录由使用者管理，当前不自动回收。
 
@@ -72,9 +72,9 @@ Hudi 建表使用 Avro 用户 Schema，例如：
 原生 Writer 完成后先持久保存 `ready`，在同一存活客户端上接收 `commit` 控制命令，再显式提交。适配进程由匹配版本的 Hudi bridge launcher 启动，等待标准输入的一行 `commit`；原生 API 调用方负责该交接，不能据此推导已退役的 SQL 写入命令仍可用。提交成功要求重新读取原生 completed commit metadata，匹配 operation ID 和请求摘要。
 
 ```sh
-./build/test-runner/cspark hudi-status /absolute/orders /absolute/original-job/hudi-operation
-./build/test-runner/cspark hudi-resume /absolute/orders /absolute/original-job/hudi-operation
-./build/test-runner/cspark hudi-abort /absolute/orders /absolute/original-job/hudi-operation
+./build/test-runner/lemo hudi-status /absolute/orders /absolute/original-job/hudi-operation
+./build/test-runner/lemo hudi-resume /absolute/orders /absolute/original-job/hudi-operation
+./build/test-runner/lemo hudi-abort /absolute/orders /absolute/original-job/hudi-operation
 ```
 
 恢复先检查 active/archived timeline 的精确原生提交及附加身份。已提交则确认原结果；不会因为当前 head 已前进而再插入。无确定结果保留 `unresolved/Unknown`，不能凭本地状态或超时宣布失败。原生 completed rollback metadata 确认某次尝试已回滚时，status 可返回 `rolledback=INSTANT`，它不表示整个逻辑操作已放弃。

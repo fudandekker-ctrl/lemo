@@ -1,11 +1,11 @@
-#include "cspark/native_planning/filter_proof.hpp"
+#include "lemo/native_planning/filter_proof.hpp"
 #include <duckdb/planner/expression_iterator.hpp>
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/planner/expression/bound_comparison_expression.hpp>
 #include <algorithm>
-#include "cspark/common/log_record.hpp"
+#include "lemo/common/log_record.hpp"
 
-namespace cspark {
+namespace lemo {
 namespace d=duckdb;
 bool native_scan_filter_has_predicate(NativePlanningSession &session,const physical::PhysicalNode &node,
     const NativeQuery &query) {
@@ -102,4 +102,4 @@ bool native_scan_filter_path_proven(NativePlanningSession &session,const physica
     }
     return true;
 }
-} // namespace cspark
+} // namespace lemo

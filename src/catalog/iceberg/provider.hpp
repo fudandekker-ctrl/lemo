@@ -1,11 +1,11 @@
 #pragma once
-#include "cspark/catalog/provider.hpp"
+#include "lemo/catalog/provider.hpp"
 #include "../catalog_manager.hpp"
 #include "sqlite_store.hpp"
 #include <functional>
 #include <iceberg/file_io.h>
 #include <iceberg/schema.h>
-namespace cspark::metadata {
+namespace lemo::metadata {
 // The IO factory injects existing immutable-file access. Neither
 // the public provider nor dispatcher depends on the transaction service.
 class InternalIcebergProvider final : public CatalogProvider {
@@ -32,4 +32,4 @@ class InternalIcebergProvider final : public CatalogProvider {
     MetadataCatalog info(const CatalogObject &) const;
 };
 Schema iceberg_public_schema(const iceberg::Schema &);
-} // namespace cspark::metadata
+} // namespace lemo::metadata

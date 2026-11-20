@@ -1,8 +1,8 @@
 #pragma once
-#include "cspark/native_planning/physical.hpp"
+#include "lemo/native_planning/physical.hpp"
 #include <stdexcept>
 
-namespace cspark::test {
+namespace lemo::test {
 // Caller supplies an owned nested ROLLUP query. This checks the LP-selected
 // boundary and its immutable computation, independently of SQL EXPLAIN labels.
 inline void verify_private_state_contracts(const NativeQuery &query, const TableCatalog &tables) {
@@ -12,6 +12,9 @@ inline void verify_private_state_contracts(const NativeQuery &query, const Table
     };
     PhysicalBuildOptions conservative;
     conservative.optimizer.rules[NativeOptimizerRule::DistributedGroupingSets] = false;
+    // This fixture exercises the Complete/private-state boundary. Disabling
+    // grouping-set decomposition alone still permits ordinary state phases.
+    conservative.state_aggregates = false;
     auto built = build_native_physical_query(query,tables,conservative);
     bool states=false;
     for (const auto &entry : built.plan.plan().nodes()) {
@@ -56,4 +59,4 @@ inline void verify_private_state_contracts(const NativeQuery &query, const Table
     });
     validate_plan(lowered.execution);
 }
-} // namespace cspark::test
+} // namespace lemo::test

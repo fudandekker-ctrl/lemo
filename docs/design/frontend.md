@@ -57,7 +57,7 @@ Explain 明确标注 Worker 能力尚未检查；版本门槛仍在实际派发�
 接口及大小限制见[frontend–master 协议](../reference/protocols/frontend-master.md#只规划解释-v1)，
 实现与选定验证见[诊断记录](../work-items/native-planning-diagnostics.md)。
 
-真实 PostgreSQL 17.4 服务及 backend 进程保留连接、认证、协议、会话、解析、绑定、改写及已采用的前端规范化。关系优化由 master 内固定 DuckDB 内核承担，分布式物理规划和 AQE 由 cspark 的 C++ 主体承担；本设计不接入 JVM Catalyst/Spark Driver/Executor 或 JNI 计算路径。业务查询编译后在 Portal 执行分派层接管，由 adapter 转公共计划交 cspark master/worker。PG 的本地执行、数据存储及事务不承担业务数据职责。PG 元信息/会话事务仍正常服务编译与协议。
+真实 PostgreSQL 17.4 服务及 backend 进程保留连接、认证、协议、会话、解析、绑定、改写及已采用的前端规范化。关系优化由 master 内固定 DuckDB 内核承担，分布式物理规划和 AQE 由 lemo 的 C++ 主体承担；本设计不接入 JVM Catalyst/Spark Driver/Executor 或 JNI 计算路径。业务查询编译后在 Portal 执行分派层接管，由 adapter 转公共计划交 lemo master/worker。PG 的本地执行、数据存储及事务不承担业务数据职责。PG 元信息/会话事务仍正常服务编译与协议。
 
 PG core 适配须保持协议、缓存与 Portal 生命周期；跨模块接口变化遵守现有职责和契约，不由前端引入全局规划或执行权威。
 
@@ -77,7 +77,7 @@ SELECT 的 Portal 准备直接读取本次 adapter 已生成 owned handle 的固
 
 绑定描述与本次执行版本分开：`get_bindings` 在无缓存种子时通过 `read_context` 取得来源，缓存种子路径复核 PG 映射；首次实际执行由网关刷新来源及写入目标，保持原 Schema 与稳定表身份，master 再校验固定身份。具有固定来源身份的 PG 映射保存 table_id；同名重建须显式刷新映射并重新准备，不能仅凭 Schema 相同自动接管新表。Describe/PortalStart 不提交计算，但不能据此声称所有元信息访问都无 pin 副作用。
 
-PG 的 `Context`/owned plan 和 Portal 运行 Session 只拥有本地对象或远端 Query/游标身份。`cspark_pg_context_free` 不结束 TM 事务；Session 清理的 cancel/close_result/release 也不携带来源事务身份。Query 消费租约只兜底查询与结果清理，不能用来证明来源 pin 已退出。来源保护、当前 resident 保守保留及未来释放职责统一见[读取生命周期](metadata.md#描述版本与读取持有)。
+PG 的 `Context`/owned plan 和 Portal 运行 Session 只拥有本地对象或远端 Query/游标身份。`lemo_pg_context_free` 不结束 TM 事务；Session 清理的 cancel/close_result/release 也不携带来源事务身份。Query 消费租约只兜底查询与结果清理，不能用来证明来源 pin 已退出。来源保护、当前 resident 保守保留及未来释放职责统一见[读取生命周期](metadata.md#描述版本与读取持有)。
 
 绑定失败、断线或 backend 被杀不能作为来源持有已释放的证据；提交结果未知仍按原 Query 身份核对，不通过换请求刷新版本来继续同一次执行。PG 本地事务结束不承担内部/外部来源的文件回收职责。
 
@@ -150,13 +150,13 @@ Portal 持有独立引擎状态而非 QueryDesc/EState。结果通过公共类�
 
 SQL 完成复用 Master 的 WaitQuery：终态变化立即回复，到达等待期限返回当前状态以继续观察/续租。CLI cluster-sql 同样使用 WaitQuery，成功后只获取一次 artifact 描述，不再每100ms查询状态。通信失败的50→100→200→250ms退避、连续10秒失败预算及独立RPC deadline保留，等待到期不等于SQL失败。
 
-Session 保留一个辅助线程，使用完成通知和下一次续租的绝对期限等待，不再每100ms检查进展。一次只允许一个在途 FetchBatch，等待长Fetch时仍可按原1秒周期续消费租约；当前批次未消费时不发下一批。cspark_pg_session_next 在锁内归还批次、登记需求并通知。公共 FetchBatch 只接受 batch/error，旧25ms Pending重试分支删除；内部延期回复标记仍由QueryService拥有。序号、最近批次重放、Fetch限额和Worker读取并发不变。
+Session 保留一个辅助线程，使用完成通知和下一次续租的绝对期限等待，不再每100ms检查进展。一次只允许一个在途 FetchBatch，等待长Fetch时仍可按原1秒周期续消费租约；当前批次未消费时不发下一批。lemo_pg_session_next 在锁内归还批次、登记需求并通知。公共 FetchBatch 只接受 batch/error，旧25ms Pending重试分支删除；内部延期回复标记仍由QueryService拥有。序号、最近批次重放、Fetch限额和Worker读取并发不变。
 
 Query ID分配、批次就绪及失败先发布状态再写完成管道。尚无批次时，poll在状态锁内取走通知，backend随后核对Query ID；有批次/失败时保持可读，直到消费者确认，通知先于等待不会丢失。PG只等待有效FD、自己的latch及postmaster死亡，不再用20ms超时发现进展；Describe/Explain等现有完成FD调用者共用该等待。缺失FD是错误，不以旧定时轮询兜底。辅助线程不调用PG API，PG中断和statement timeout继续由backend处理。
 
 Session关闭先设置停止围栏，再取消所属的观察/Fetch RPC并唤醒辅助线程；Fetch回调退出后才销毁其捕获状态。结果游标显式close先发本地取消通知，中断所属Master→Worker ReadResult，等待fetch退出再关闭Worker读者。取消一个前端Fetch观察者或其deadline不取消共享读取，不提前释放服务器延期名额；保持同序号重试合同。关闭后的迟到结果不发布，不把成功SQL重跑，也不将内部INSERT的结果未知解释为回滚；清理RPC使用独立生命周期通道及原有超时/重试。
 
-机制核对：Spark v4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 JobWaiter、SparkContext.submitJob、RDD.toLocalIterator，以及JobCancellationSuite的job group隔离与部分缓存拒绝；采用完成Promise、按需求推进和异步取消，保留cspark有界批次而非整分区收集。PostgreSQL 17.4的latch.h、latch.c、pqcomm.c规定先清通知再查状态、FD/latch阻塞及可中断输出；test_shm_mq的worker与SQL场景提供消息/停止交接参照。gRPC v1.76.0（`f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`）的server_callback.h生命周期、ClientContext.TryCancel与ClientCallbackEnd2endTest.CancelRpcBeforeStart支持单RPC取消及完成回调后回收。未运行上游测试；本地测试结果以交付报告解释，不声称已证明集群性能提升。
+机制核对：Spark v4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 JobWaiter、SparkContext.submitJob、RDD.toLocalIterator，以及JobCancellationSuite的job group隔离与部分缓存拒绝；采用完成Promise、按需求推进和异步取消，保留lemo有界批次而非整分区收集。PostgreSQL 17.4的latch.h、latch.c、pqcomm.c规定先清通知再查状态、FD/latch阻塞及可中断输出；test_shm_mq的worker与SQL场景提供消息/停止交接参照。gRPC v1.76.0（`f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`）的server_callback.h生命周期、ClientContext.TryCancel与ClientCallbackEnd2endTest.CancelRpcBeforeStart支持单RPC取消及完成回调后回收。未运行上游测试；本地测试结果以交付报告解释，不声称已证明集群性能提升。
 
 ## 5. 旁路与范围
 
@@ -176,7 +176,7 @@ Session关闭先设置停止围栏，再取消所属的观察/Fetch RPC并唤醒
 
 内部 INSERT 只允许 writable autocommit、READ COMMITTED；显式事务及多语句 Simple Query 批次拒绝，不把 PG COMMIT/ROLLBACK 绑定为内部表事务。普通 EXPLAIN 无副作用；EXPLAIN ANALYZE INSERT 拒绝。业务 Executor 和 CustomScan 计数继续为零。
 
-取消与发布在 master 的查询锁下裁决，进入 publication 之前可取消；进入之后 RPC 在锁外进行，取消、消费租约和正常停止不能把已提交结果改成 cancelled。写入中断或提交确认未知保守报告 08007 并保留操作 ID；版本冲突返回 40001。backend 最近操作身份可通过只读 cspark.last_write_operation 查询，在语句错误后保留；断连前已设置客户端操作 ID 的受管 Iceberg 写入可跨连接只读查询 TM 持久回执，查询身份由 PG 实例、数据库和有效角色限定。既有自动分配身份由管理员依据持久日志核对。未知不能据此换身份重写或删除文件。操作见[PG 断连后查询写入回执](../guides/tables/iceberg.md#pg-断连后查询写入回执)。
+取消与发布在 master 的查询锁下裁决，进入 publication 之前可取消；进入之后 RPC 在锁外进行，取消、消费租约和正常停止不能把已提交结果改成 cancelled。写入中断或提交确认未知保守报告 08007 并保留操作 ID；版本冲突返回 40001。backend 最近操作身份可通过只读 lemo.session_last_write_operation 查询，在语句错误后保留；断连前已设置客户端操作 ID 的受管 Iceberg 写入可跨连接只读查询 TM 持久回执，查询身份由 PG 实例、数据库和有效角色限定。既有自动分配身份由管理员依据持久日志核对。未知不能据此换身份重写或删除文件。操作见[PG 断连后查询写入回执](../guides/tables/iceberg.md#pg-断连后查询写入回执)。
 
 ## 待评估的架构事项
 

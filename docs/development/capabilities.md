@@ -67,7 +67,7 @@ PG/RemotePartitions 成功结果已接入默认 8 小时保留、Master/Worker �
 
 ### 公共类型
 
-公共 `TypeKind` 为 19 种，来自 [schema.hpp](../../include/cspark/common/schema.hpp)：
+公共 `TypeKind` 为 19 种，来自 [schema.hpp](../../include/lemo/common/schema.hpp)：
 
 | 类型组 | 当前表示与边界 |
 |---|---|
@@ -92,7 +92,7 @@ PG/RemotePartitions 成功结果已接入默认 8 小时保留、Master/Worker �
 | 取值与分桶窗口 | lag/lead、first_value/last_value/nth_value、ntile | 参数元数、返回类型与 FILTER 门禁明确；当前执行由原生 Window 负责 |
 | 聚合窗口 | 已准入聚合与 FILTER、ROWS/RANGE/GROUPS、offset/exclusion 描述 | 仍须通过实际原生 frame/codec/中间类型门禁；窗口 DISTINCT、未证明的复杂需求域不由名称入口开放；不能由历史 PG 日历 RANGE 探针推断当前原生完全等价 |
 
-直接门禁：[scalar_contract](../../src/common/expression.cpp)、[native_scalar_contract](../../include/cspark/plan/native_scalar.hpp)、[aggregate/window contract](../../include/cspark/plan/native_aggregate.hpp)、[PG owned 表达式](../../src/frontend/pg/plan_adapter.c)、[原生表达式及查询 builder](../../src/native_planning/query.cpp)。这些入口未列出的一般函数和扩展明确拒绝；详细语义参考若仍描述历史机制，应以当前调用链核对后解释。
+直接门禁：[scalar_contract](../../src/common/expression.cpp)、[native_scalar_contract](../../include/lemo/plan/native_scalar.hpp)、[aggregate/window contract](../../include/lemo/plan/native_aggregate.hpp)、[PG owned 表达式](../../src/frontend/pg/plan_adapter.c)、[原生表达式及查询 builder](../../src/native_planning/query.cpp)。这些入口未列出的一般函数和扩展明确拒绝；详细语义参考若仍描述历史机制，应以当前调用链核对后解释。
 
 <a id="remaining-types"></a>
 ## 剩余类型与组合边界
@@ -103,7 +103,7 @@ HUGEINT/UHUGEINT 仅作为内部值角色，BIGNUM、BIT、INTERVAL、TIME_TZ、
 
 ### 原生 INSERT SELECT 接入
 
-正常业务提交使用包含 NativeQuery 与可选目标的 StatementPlan；目标字段、NOT NULL、固定目标版本及选中 Attempt 集合经内部事务提交确认后返回写入成功。PG 的受限自动提交 INSERT SELECT 不提供 overwrite、多语句或跨表事务；CLI 和元信息/表格式的其他入口不据此获得相同能力。源码见 [StatementPlan](../../include/cspark/plan/statement.hpp)、[PG 入口](../../src/frontend/pg/plan_adapter.c)和[服务组合](../../src/cli/cluster.cpp)，操作边界见[内部表指南](../guides/tables/internal.md)。
+正常业务提交使用包含 NativeQuery 与可选目标的 StatementPlan；目标字段、NOT NULL、固定目标版本及选中 Attempt 集合经内部事务提交确认后返回写入成功。PG 的受限自动提交 INSERT SELECT 不提供 overwrite、多语句或跨表事务；CLI 和元信息/表格式的其他入口不据此获得相同能力。源码见 [StatementPlan](../../include/lemo/plan/statement.hpp)、[PG 入口](../../src/frontend/pg/plan_adapter.c)和[服务组合](../../src/cli/cluster.cpp)，操作边界见[内部表指南](../guides/tables/internal.md)。
 
 标准 Iceberg 内表提供 API/CLI 的 retain/purge 删除、读取保护、同名重建身份隔离及持久清理恢复。受管内表支持单表自动提交的 SQL CREATE TABLE 与 DROP TABLE RESTRICT。配置受管 namespace 后可按需发现新表，两类操作均有持久 PG 映射恢复。标准 Iceberg 内表通过独立元信息服务接入上述 PG INSERT，复用原生 metadata/manifest/事务、受管文件验收和原子回执。Worker 直接写数据到 HDFS（本地 warehouse 需共享同一路径），Master 仅交接选中描述，TM 只读 footer 并提交快照；当前使用本地或 HDFS warehouse、Iceberg v2 和 Parquet，列类型包括 BIGINT/INTEGER/BOOLEAN/VARCHAR/DATE/DECIMAL，分区范围见[单列 identity 分区设计](../design/metadata.md#内表单列-identity-分区)；固定目录 revision 与原生 snapshot ID 分开校验。外部 Iceberg/Hudi 连接器仍只提供已声明的发现/描述，不因内部写入接入获得执行权限。持久交接、显式恢复及未实现边界见[Iceberg 指南](../guides/tables/iceberg.md)。
 

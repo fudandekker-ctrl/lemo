@@ -1,11 +1,11 @@
 #pragma once
 #include "warehouse.hpp"
-#include "cspark/catalog/metadata_client.hpp"
+#include "lemo/catalog/metadata_client.hpp"
 #include <iceberg/manifest/manifest_entry.h>
 #include <iceberg/schema.h>
 #include <iceberg/partition_spec.h>
 #include <optional>
-namespace cspark::metadata {
+namespace lemo::metadata {
 struct ValidatedFileSet {
     std::vector<std::shared_ptr<iceberg::DataFile>> files;
     std::vector<std::string> identities;

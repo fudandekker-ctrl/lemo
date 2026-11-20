@@ -1,10 +1,15 @@
-# cspark 总体架构
+# Lemo 总体架构
+
+产品展示名为 **Lemo**，命令、源码命名空间和构建目标使用 `lemo`，环境变量前缀使用 `LEMO_`。
+对外角色统一为 `frontend`、`master`、`worker`、`metadata`；前端类型按协议区分，
+例如 PostgreSQL Frontend（`frontend pg`）。当前仅实现 PG 前端；协议接入不表示完整数据库语义兼容。
+兼容标识及入口迁移见[部署指南](../guides/deployment/cluster.md#名称与兼容入口)。
 
 本文定义系统目标、角色职责和跨模块不变量。详细设计细化这些契约；[源码归属](../reference/modules.md)、[当前能力](../development/capabilities.md)和[源码对照](../work-items/README.md)分别描述实现与机制依据。设计目标不代表已经实现。
 
 ## 目标与语义边界
 
-cspark 面向批处理 OLAP SQL。PG 完成协议接入、会话、解析、前端绑定、权限和必要改写；adapter 输出 owned 作用域、身份、参数与方言映射；C++ master 复用固定 DuckDB Binder/Planner/Optimizer，承担分布式物理规划、调度、恢复和 AQE；Worker 内 DuckDB 完成任务局部优化与执行。
+lemo 面向批处理 OLAP SQL。PG 完成协议接入、会话、解析、前端绑定、权限和必要改写；adapter 输出 owned 作用域、身份、参数与方言映射；C++ master 复用固定 DuckDB Binder/Planner/Optimizer，承担分布式物理规划、调度、恢复和 AQE；Worker 内 DuckDB 完成任务局部优化与执行。
 
 <a id="cpp-spark-target"></a>
 ### 分布式计算设计依据
@@ -14,7 +19,7 @@ cspark 面向批处理 OLAP SQL。PG 完成协议接入、会话、解析、前�
 <a id="single-engine-execution-boundary"></a>
 ### 单机 engine 执行边界与性能原则
 
-cspark 不介入 DuckDB 单机内部计算：只提供固定输入和业务所需的原生算子 pipeline，消费其输出并交给下一段。聚合状态合并、finalize、局部内存管理和 spill 由 DuckDB 原生机制承担，不在内核中另造缓冲区、拦截执行或接管资源治理。
+lemo 不介入 DuckDB 单机内部计算：只提供固定输入和业务所需的原生算子 pipeline，消费其输出并交给下一段。聚合状态合并、finalize、局部内存管理和 spill 由 DuckDB 原生机制承担，不在内核中另造缓冲区、拦截执行或接管资源治理。
 
 Task 切分本身不是序列化或物化边界。本地计算之间交接原生列批次；计算过程中的中间传输与物化由 Shuffle 拥有，不另设通用 Task I/O 编解码层。禁止在边界适配器中逐行/逐值创建单值 Vector、调用通用 BinarySerializer/Deserializer 或套 BLOB 信封；把这些操作移出计算图也不符合本原则。Shuffle 直接消费原生批次，在批次边界计算分区路由，不向 DuckDB 注入自定义逐行路由函数，采用列式或批次存储编码。可选聚合状态布局不受支持时保留合法的完整聚合计划，不以逐行 serde 静默替代。最终结果交付及业务表写入分别遵循其输出合同，不因此增加计算中间物化。
 
@@ -39,7 +44,7 @@ Task 切分本身不是序列化或物化边界。本地计算之间交接原生
 | master 调度与协调 | 共享资源、依赖推进、Attempt 选择、恢复、Query 与结果生命周期 | 保持每项状态的唯一所有者，详见 master 设计 |
 | Worker / DuckDB | 任务输入、局部优化执行、取消及候选输出发布，业务表数据直接写表存储 | 不修改全局输入域、Exchange、字段身份或输出契约 |
 | Catalog | 目录对象身份、受控表入口和元信息发布；Schema 的权威按表类型区分 | PG 目录是受控映射，不能成为业务元信息第二权威 |
-| 内部 transaction | 新内表复用 Iceberg 原生元信息/事务；cspark 管理选中输出、提交确认、恢复与回收 | 独立元信息进程；业务提交不由 PG 本地事务决定，旧自有格式仅兼容保留 |
+| 内部 transaction | 新内表复用 Iceberg 原生元信息/事务；lemo 管理选中输出、提交确认、恢复与回收 | 独立元信息进程；业务提交不由 PG 本地事务决定，旧自有格式仅兼容保留 |
 | 外部表适配 | 固定原生读取、提交交接及结果确认 | Iceberg/Hudi 等保留各自原生权威 |
 | Shuffle | Exchange 布局、块解析、数据访问和释放；有效位置与统计引用 OutputTracker | 使用调度选中输出，不另选 Attempt |
 | 入口组合层 | 注入来源解析、身份授权和表提交回调，组装角色与适配器 | 不另建关系规划、任务调度或表头权威 |
@@ -71,13 +76,13 @@ flowchart LR
 <a id="plan-evolution"></a>
 ## 计划分层与执行主链路
 
-新业务查询默认复用 DuckDB 规划内核，cspark 负责分布式计算。
+新业务查询默认复用 DuckDB 规划内核，lemo 负责分布式计算。
 PG Query 接入、adapter、规划内核与原生片段的契约见[规划内核集成设计](duckdb-distributed-planning.md)。实现范围和验证边界由[能力矩阵](../development/capabilities.md)维护。
 
 ```text
 PG analyze/rewrite Query → owned 作用域/身份/参数和方言映射
   → DuckDB Binder / Planner / Optimizer → 原生 LogicalOperator
-  → cspark 分布要求 / Exchange / Stage / Task / 原生片段
+  → lemo 分布要求 / Exchange / Stage / Task / 原生片段
   → Worker 固定输入绑定 → DuckDB 局部优化和物理执行
 ```
 
@@ -91,7 +96,7 @@ SQL 的排序、LIMIT、NULL、重复行、字段身份及已登记兼容边界�
 Worker 必须向常驻 master 注册并续租；查询仅由 master 接纳和调度，不提供 CLI 自带
 Coordinator 直派 Worker 或按静态端点建立第二套成员表的入口。
 
-目标分层为 `DuckDB LogicalPlan → cspark 分布式 PhysicalPlan → RDD/Stage/Task → Worker 执行`。
+目标分层为 `DuckDB LogicalPlan → lemo 分布式 PhysicalPlan → RDD/Stage/Task → Worker 执行`。
 物理策略、Exchange 和输入输出合同集中到显式 PhysicalPlan，Stage/Task 只具体化和展开已选方案；
 Worker 由 DuckDB 生成本地 PhysicalPlan。分布式可选物理决策由 master 内独立优化模块承担，必要准备、校验与任务展开不依赖该模块；见[优化器边界](physical-plan.md#独立的分布式-pp-优化器)。物理节点、属性准备、优化与展开合同见[分布式物理计划设计](physical-plan.md)。
 
@@ -117,7 +122,7 @@ LIMIT 10;
 |---|---|---|
 | 1. PG 分析与准备 | PG 解析并绑定两个来源、检查关系和函数权限、完成必要改写；adapter 保留 Join 条件、过滤、分组、排序/切片及字段作用域。公共分析协调结果类型，缓存保存描述和参数位置，PlannedStmt 不承担业务计算 | [前端入口与定型](frontend.md#原生-query-入口)、[规划内核集成](duckdb-distributed-planning.md#3-pg-入口及多前端) |
 | 2. Portal 与固定读取 | Bind 建立 Portal 私有参数；首次实际执行复核权限、刷新并固定两表的来源身份/版本和文件范围，核对准备时的 Schema，再交给 master。Describe 不派发 Task；两表分别固定不构成跨表一致快照，版本引用也不等于文件保留持有 | [来源描述生命周期](frontend.md#来源描述与执行读取的生命周期)、[固定读取](metadata.md#固定读取与执行交接) |
-| 3. master 关系与物理规划 | builder 将 NativeQuery 构造成 DuckDB 查询结构，固定 Binder/Planner/Optimizer 产生逻辑计划；cspark 选择 Join/聚合/顺序的分布式实现，准备输入要求与输出保证。本例连接键与分组键不同，不能仅因 Join 已分桶就省略按 region 聚集；聚合状态必须与最终金额区分 | [数据分层](data-description.md#各层的数据视角)、[物理属性与满足](physical-plan.md#4-物理属性与输入输出合同) |
+| 3. master 关系与物理规划 | builder 将 NativeQuery 构造成 DuckDB 查询结构，固定 Binder/Planner/Optimizer 产生逻辑计划；lemo 选择 Join/聚合/顺序的分布式实现，准备输入要求与输出保证。本例连接键与分组键不同，不能仅因 Join 已分桶就省略按 region 聚集；聚合状态必须与最终金额区分 | [数据分层](data-description.md#各层的数据视角)、[物理属性与满足](physical-plan.md#4-物理属性与输入输出合同) |
 | 4. RDD 与 Stage/Task 展开 | 将已选方案落实为源分区、父分区读取和 Exchange 桶覆盖；沿可证明的窄依赖组合片段并展开固定 Task。全局排序/TopN 必须消费满足其要求的完整输入，不能把每个订单分区的前十行直接拼成最终结果。此时尚不绑定实际 Worker 或 Attempt | [构建与-lowering-顺序](physical-plan.md#5-构建校验与-lowering-顺序)、[依赖与 Stage](distributed-execution.md#dependencyexchange-与-stage采用-spark-机制) |
 | 5. master 接纳与调度 | QueryService 管请求和查询生命周期；DAGScheduler 找就绪 Stage，TaskScheduler 组织跨查询资源竞争，Registry 原子预留，Backend 派发带完整身份的 Attempt。依赖未就绪不派发，接收确认不等于任务完成 | [规划与调度交接](master.md#规划调度与协调的交接)、[Task 分配](master.md#task-placement) |
 | 6. Worker 执行与下游推进 | Worker 核验请求、取得固定输入并绑定原生片段，DuckDB 做局部物理规划和计算，Writer 按指定布局完整发布候选。master 验收并选择完整 Attempt，OutputTracker 登记后，下游才能消费相应 Shuffle/结果。Worker 不能自行切换全局 Join 策略或另选上游输出 | [Worker 执行](worker.md#task-execution-contract)、[Shuffle 交接](distributed-execution.md#shuffle-architecture) |
@@ -166,7 +171,7 @@ master 分配的查询 ID、表写 operation 和结果游标分别承担执行�
 
 公共计划拥有稳定表/字段身份、Schema、类型、NULL 性、固定来源和必要的求值边界，不跨服务传递 PG OID、指针或 DuckDB 对象布局。固定 DuckDB 是类型与任务内计算的默认语义基准；已采用的 PG 行为和兼容例外须显式登记，不能静默切换结果。
 
-Join、分组、排序和 Shuffle 必须保持同一值域与等价类；Hash 碰撞不能代替实际语义比较。聚合状态与最终标量分开，均值、方差等不能直接相加。cspark 关系改写保留显式兼容求值边界；任务内普通求值、裁剪和计算错误由固定 DuckDB 负责，不为可失败表达式强加中间物化。详见[类型设计](types.md)、[语义参考](../reference/sql-semantics.md)及[差异清单](../reference/type-semantics-differences.md)。
+Join、分组、排序和 Shuffle 必须保持同一值域与等价类；Hash 碰撞不能代替实际语义比较。聚合状态与最终标量分开，均值、方差等不能直接相加。lemo 关系改写保留显式兼容求值边界；任务内普通求值、裁剪和计算错误由固定 DuckDB 负责，不为可失败表达式强加中间物化。详见[类型设计](types.md)、[语义参考](../reference/sql-semantics.md)及[差异清单](../reference/type-semantics-differences.md)。
 
 ## 固定读取、输出与恢复
 

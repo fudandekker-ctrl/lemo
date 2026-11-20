@@ -1,7 +1,7 @@
-#include "cspark/plan/capacity.hpp"
-#include "cspark/common/startup_trace.hpp"
-#include "cspark/plan/plan.hpp"
-#include "cspark/storage/immutable_file.hpp"
+#include "lemo/plan/capacity.hpp"
+#include "lemo/common/startup_trace.hpp"
+#include "lemo/plan/plan.hpp"
+#include "lemo/storage/immutable_file.hpp"
 #include <charconv>
 #include <algorithm>
 #include <iomanip>
@@ -9,7 +9,7 @@
 #include <sstream>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 namespace {
 constexpr size_t max_bytes = 64 * 1024 * 1024;
 constexpr uint64_t max_entries = 10000;
@@ -451,4 +451,4 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
     validate_plan(plan);
     return plan;
 }
-} // namespace cspark
+} // namespace lemo

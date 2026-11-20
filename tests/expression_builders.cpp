@@ -1,5 +1,5 @@
 #include "expression_builders.hpp"
-#include "cspark/duckdb/types.hpp"
+#include "lemo/duckdb/types.hpp"
 #include <duckdb.hpp>
 #include <duckdb/function/function_binder.hpp>
 #include <duckdb/main/client_context.hpp>
@@ -11,7 +11,7 @@
 #include <algorithm>
 #include <optional>
 
-namespace cspark {
+namespace lemo {
 namespace {
 namespace d = duckdb;
 void require(bool ok, const char *message) {
@@ -203,4 +203,4 @@ Expression boolean_expression(ExpressionKind kind, const std::vector<Expression>
     }
     return std::make_shared<const BoundExpression>(BoundExpression{kind, {TypeKind::Boolean}, nullable, 0, 0, {}, {}, 0, children});
 }
-} // namespace cspark
+} // namespace lemo

@@ -1,14 +1,14 @@
-#include "cspark/executor/result_stream.hpp"
+#include "lemo/executor/result_stream.hpp"
 #include <filesystem>
 #include <functional>
 #include <iostream>
 #include <unistd.h>
-using namespace cspark;
+using namespace lemo;
 namespace fs=std::filesystem;
 void check(bool ok) {if(!ok)throw std::runtime_error("result stream assertion");}
 void rejects(const std::function<void()> &action) {try{action();}catch(const std::exception &){return;}throw std::runtime_error("invalid result stream accepted");}
 int main() {
-    const auto root=fs::temp_directory_path()/("cspark-result-stream-"+std::to_string(getpid()));
+    const auto root=fs::temp_directory_path()/("lemo-result-stream-"+std::to_string(getpid()));
     try {
         fs::create_directories(root);auto instance=std::make_shared<DuckDBInstance>((root/"spill").string(),ExecutorResources{});DuckDBExecutor db(instance);
         const auto file=root/"rows.parquet";

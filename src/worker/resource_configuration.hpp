@@ -1,5 +1,5 @@
 #pragma once
-#include "cspark/protocol/worker_resources.hpp"
+#include "lemo/protocol/worker_resources.hpp"
 #include <atomic>
 #include <condition_variable>
 #include <filesystem>
@@ -7,7 +7,7 @@
 #include <mutex>
 #include <thread>
 
-namespace cspark::worker_detail {
+namespace lemo::worker_detail {
 // Configuration transaction owner. Borrows Worker state synchronization; callbacks
 // never expose Attempt containers or transfer engine/Task ownership.
 class ResourceConfiguration {
@@ -49,4 +49,4 @@ private:
     std::thread resource_thread_;
     std::string master_observed_request_;
 };
-} // namespace cspark::worker_detail
+} // namespace lemo::worker_detail

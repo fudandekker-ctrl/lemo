@@ -1,11 +1,12 @@
+#include "lemo/common/environment.hpp"
 #include "../../src/worker/memory_admission.hpp"
 #include "../../src/worker/task_runtime.hpp"
-#include "cspark/executor/executor.hpp"
-#include "cspark/worker/block_store.hpp"
-#include "cspark/worker/shuffle_io.hpp"
-#include "cspark/worker/worker.hpp"
-#include "cspark/worker/server.hpp"
-#include "cspark/worker/client.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/worker/block_store.hpp"
+#include "lemo/worker/shuffle_io.hpp"
+#include "lemo/worker/worker.hpp"
+#include "lemo/worker/server.hpp"
+#include "lemo/worker/client.hpp"
 #include "../native_query_fixture.hpp"
 #include "../native_task_fragment_fixture.hpp"
 #include <sys/mman.h>
@@ -14,7 +15,7 @@
 #include <iostream>
 #include <thread>
 
-using namespace cspark;
+using namespace lemo;
 namespace fs=std::filesystem;
 namespace {
 constexpr uint64_t mib=1024*1024;
@@ -57,7 +58,7 @@ void admission() {
 struct Environment {
     std::vector<std::pair<std::string,std::optional<std::string>>> saved;
     void set(const std::string &key,const std::string &value) {
-        const auto old=std::getenv(key.c_str());saved.push_back({key,old?std::optional<std::string>(old):std::nullopt});
+        const auto old=lemo::get_environment(key.c_str());saved.push_back({key,old?std::optional<std::string>(old):std::nullopt});
         setenv(key.c_str(),value.c_str(),1);
     }
     ~Environment(){for(auto it=saved.rbegin();it!=saved.rend();++it)if(it->second)setenv(it->first.c_str(),it->second->c_str(),1);else unsetenv(it->first.c_str());}
@@ -82,26 +83,26 @@ void cgroups(const fs::path &root) {
     write(v2/"leaf/cgroup.procs","0");
     require(MemoryAdmission::cgroup_limit(groups,mounts)==0,"unrelated subtree mount applied to current process");
     write(groups,"0::/../escape\n");require(MemoryAdmission::cgroup_limit(groups,mounts)==0,"membership escaped mounted subtree");
-    Environment environment;environment.set("CSPARK_WORKER_PROCESS_MEMORY_BYTES","1024");
+    Environment environment;environment.set("LEMO_WORKER_PROCESS_MEMORY_BYTES","1024");
     require(MemoryAdmission::environment_limit()<=1024,"explicit process limit was raised");
-    environment.set("CSPARK_WORKER_PROCESS_MEMORY_BYTES","0");bool invalid=false;
+    environment.set("LEMO_WORKER_PROCESS_MEMORY_BYTES","0");bool invalid=false;
     try {MemoryAdmission::environment_limit();}catch(const std::invalid_argument &){invalid=true;}
     require(invalid,"zero process limit silently disabled protection");
 }
 void network_pressure(const fs::path &root) {
     const auto resident=worker_detail::MemoryAdmission::rss();require(bool(resident),"RSS unavailable for pressure fixture");
     Environment environment;
-    environment.set("CSPARK_WORKER_MEMORY_BYTES",std::to_string(32*mib));
-    environment.set("CSPARK_WORKER_THREADS","2");
-    environment.set("CSPARK_WORKER_PROCESS_MEMORY_BYTES",std::to_string(*resident+128*mib));
+    environment.set("LEMO_WORKER_ENGINE_MEMORY_BYTES",std::to_string(32*mib));
+    environment.set("LEMO_WORKER_ENGINE_THREADS","2");
+    environment.set("LEMO_WORKER_PROCESS_MEMORY_BYTES",std::to_string(*resident+128*mib));
     fs::create_directories(root);
     WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker");server.start();
     DuckDBExecutor db((root/"oracle").string());const auto file=root/"input.parquet";
     db.query("COPY (SELECT 42::BIGINT id) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
     const Schema fields{{1,"id",{},false}};const TableDefinition source({file},fields);
-    const auto query=cspark::test::scan_query_fixture("input",source);
+    const auto query=lemo::test::scan_query_fixture("input",source);
     RemoteTask task;task.spec.identity={"pressure",0,0,0};
-    task.spec.native_fragment=cspark::test::fixed_task_fragment(query,{{"input",source}});
+    task.spec.native_fragment=lemo::test::fixed_task_fragment(query,{{"input",source}});
     task.spec.output_directory="/remote/output";task.spec.inputs={{{},0,"file://"+file.string()}};
     task.spec.input_ports={{task.spec.native_fragment->sources.at(0).port,{0}}};
     task.spec.output_ports={{0,OutputLayout::Single,1,0,0}};task.files={{}};
@@ -141,17 +142,17 @@ void network_pressure(const fs::path &root) {
 void worker_output_accounting(const fs::path &root) {
     fs::create_directories(root);
     Environment environment;
-    environment.set("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES",std::to_string(16*mib));
+    environment.set("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES",std::to_string(16*mib));
     WorkerNode node(root/"worker",ExecutorResources{2,64*mib,128*mib});
     auto executor=node.open_task();
     const auto input=root/"input.parquet";
     executor->query("COPY (SELECT i::BIGINT id FROM range(128) t(i)) TO "+
                     sql_string(input.string())+" (FORMAT PARQUET)");
     const TableDefinition source({input},Schema{{1,"id",{},false}});
-    const auto query=cspark::test::scan_query_fixture("input",source);
+    const auto query=lemo::test::scan_query_fixture("input",source);
     TaskSpec task;
     task.identity={"output-accounting",0,0,0};
-    task.native_fragment=cspark::test::fixed_task_fragment(query,{{"input",source}});
+    task.native_fragment=lemo::test::fixed_task_fragment(query,{{"input",source}});
     task.output_directory=root/"output";
     task.inputs={{input,fs::file_size(input)}};
     task.input_ports={{task.native_fragment->sources.at(0).port,{0}}};
@@ -222,7 +223,7 @@ void independent_output_budget(const fs::path &root) {
 }
 }
 int main() {
-    const auto root=fs::temp_directory_path()/("cspark-memory-budget-"+std::to_string(getpid()));
+    const auto root=fs::temp_directory_path()/("lemo-memory-budget-"+std::to_string(getpid()));
     try {fs::create_directories(root);admission();cgroups(root/"cgroups");network_pressure(root/"network");independent_output_budget(root);worker_output_accounting(root/"worker-output");
         std::cout<<"PASS independent DuckDB/output quotas, two tasks, spill fallback, retained bytes and admission-only pressure\n";
     } catch(const std::exception &e){std::cerr<<e.what()<<" root="<<root<<'\n';return 1;}

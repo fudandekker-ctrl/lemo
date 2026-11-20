@@ -1,13 +1,13 @@
 # Exactly one boundary layer, plus owner and optional scenario labels.
 # Costs live in TestResources.cmake and never follow layer changes.
-function(cspark_label_tests label)
+function(lemo_label_tests label)
   foreach(name IN LISTS ARGN)
     if(TEST ${name})
       set_property(TEST ${name} APPEND PROPERTY LABELS ${label})
     endif()
   endforeach()
 endfunction()
-cspark_label_tests(ut
+lemo_label_tests(ut
   statistics_contract
   scheduler_offers
   runtime_filter_contract
@@ -18,7 +18,7 @@ cspark_label_tests(ut
   partition_rows pg_adapter result_batch result_stream stage_statistics
   task_protocol log_record transport_channel_cache
 )
-cspark_label_tests(it
+lemo_label_tests(it
   iceberg_upload_inode_hdfs_real
   iceberg_partition_overwrite_hdfs_real
   topn_offset_cost
@@ -41,7 +41,7 @@ cspark_label_tests(it
   typed_execution worker_execution worker_node worker_resources worker_memory_budget
   shared_shuffle
 )
-cspark_label_tests(e2e
+lemo_label_tests(e2e
   pg_iceberg_tpcds_nightly_partition
   pg_hdfs_iceberg_partition_overwrite_real
   pg_hdfs_iceberg_rewrite_files_real
@@ -79,10 +79,11 @@ cspark_label_tests(e2e
   pg_resident_uuid pg_sql_udf pg_window_frames pg_window_initialization pg_window_prefix
   pg_window_values
 )
-cspark_label_tests(engineering
+lemo_label_tests(engineering
+  lemo_identity
   module_boundaries
 )
-cspark_label_tests(master
+lemo_label_tests(master
   scheduler_offers
   pg_native_query_scalars pg_native_query_joins pg_native_query_scopes pg_native_query_windows pg_native_query_aggregates
   pg_native_query_grouping_sets pg_native_query_counts pg_native_query_aggregate_execution
@@ -102,7 +103,7 @@ cspark_label_tests(master
   pg_window_frames pg_window_initialization pg_window_prefix pg_window_values plan_service
   result_cursor scheduler_retry scheduler_scale stage_statistics
 )
-cspark_label_tests(worker
+lemo_label_tests(worker
   shuffle_io_measurement shuffle_format_experiment block_store_descriptors
   pg_native_query_scalars pg_native_query_joins pg_native_query_scopes pg_native_query_windows pg_native_query_aggregates
   pg_native_query_grouping_sets pg_native_query_counts pg_native_query_aggregate_execution
@@ -124,7 +125,7 @@ cspark_label_tests(worker
   pg_window_values scheduler_retry shuffle_materialization task_protocol typed_execution
   worker_execution worker_node worker_resources worker_memory_budget
 )
-cspark_label_tests(frontend
+lemo_label_tests(frontend
   pg_hdfs_iceberg_partition_overwrite_real
   pg_hdfs_iceberg_rewrite_files_real
   pg_hdfs_iceberg_rewrite_partition_files_real
@@ -158,7 +159,7 @@ cspark_label_tests(frontend
   pg_resident_integer_types pg_resident_temporal pg_resident_timestamp pg_resident_uuid pg_sql_udf
   pg_window_frames pg_window_initialization pg_window_prefix pg_window_values
 )
-cspark_label_tests(table
+lemo_label_tests(table
   pg_iceberg_master_scan
   pg_hdfs_iceberg_master_scan_real
   pg_iceberg_tpcds_nightly_partition
@@ -185,13 +186,13 @@ cspark_label_tests(table
   iceberg_store internal_transaction metadata_runtime native_insert_contract pg_internal
   pg_native_insert pg_resident_catalog
 )
-cspark_label_tests(storage
+lemo_label_tests(storage
   iceberg_upload_inode_hdfs_real
   iceberg_partition_overwrite_hdfs_real
   hdfs_scan hdfs_native hdfs_result_contract hdfs_transport iceberg_scan iceberg_store immutable_file
   metadata_runtime s3_scan s3_write
 )
-cspark_label_tests(plan
+lemo_label_tests(plan
   statistics_contract
   topn_offset_cost
   runtime_filter_contract native_runtime_filter
@@ -216,7 +217,7 @@ cspark_label_tests(plan
   pg_window_frames pg_window_initialization pg_window_prefix pg_window_values task_protocol
   typed_execution shared_shuffle
 )
-cspark_label_tests(protocol
+lemo_label_tests(protocol
   log_record
   pg_native_query_scalars pg_native_query_joins pg_native_query_scopes pg_native_query_windows pg_native_query_aggregates
   pg_native_query_grouping_sets pg_native_query_counts pg_native_query_aggregate_execution
@@ -235,27 +236,28 @@ cspark_label_tests(protocol
   result_batch result_stream task_protocol transport_artifact_churn transport_artifact_cross_process
   transport_channel_cache transport_channel_lookup transport_channel_reuse transport_endpoint_reuse transport_rpc transport_lifecycle_burst
 )
-cspark_label_tests(console
+lemo_label_tests(console
   console_diagnostics console_resident
 )
-cspark_label_tests(tooling
+lemo_label_tests(tooling
+  lemo_identity
   module_boundaries
 )
-cspark_label_tests(recovery
+lemo_label_tests(recovery
   network_cluster network_concurrent_recovery network_managed_recovery scheduler_retry
 )
-cspark_label_tests(capacity
+lemo_label_tests(capacity
   cluster_membership_gc cluster_membership_scale scheduler_scale
 )
-cspark_label_tests(interop
+lemo_label_tests(interop
   external_catalog hdfs_scan iceberg_scan iceberg_store metadata_runtime
   s3_scan s3_write
 )
 include("${CMAKE_CURRENT_LIST_DIR}/TestResources.cmake")
 get_property(registered_tests DIRECTORY PROPERTY TESTS)
-set(CSPARK_TEST_PARALLEL_JOBS 8 CACHE STRING "Test runner resource slots; independent of build jobs")
-if(NOT CSPARK_TEST_PARALLEL_JOBS MATCHES "^[1-9][0-9]*$")
-  message(FATAL_ERROR "CSPARK_TEST_PARALLEL_JOBS must be positive")
+set(LEMO_TEST_PARALLEL_JOBS 8 CACHE STRING "Test runner resource slots; independent of build jobs")
+if(NOT LEMO_TEST_PARALLEL_JOBS MATCHES "^[1-9][0-9]*$")
+  message(FATAL_ERROR "LEMO_TEST_PARALLEL_JOBS must be positive")
 endif()
 foreach(name IN LISTS registered_tests)
   get_property(labels TEST ${name} PROPERTY LABELS)
@@ -275,8 +277,8 @@ foreach(name IN LISTS registered_tests)
   if(NOT layer_count EQUAL 1 OR area_count EQUAL 0 OR NOT cost_count EQUAL 1)
     message(FATAL_ERROR "Test ${name} needs exactly one layer, an owner and one resource class")
   endif()
-  if(slots GREATER CSPARK_TEST_PARALLEL_JOBS)
-    set(slots ${CSPARK_TEST_PARALLEL_JOBS})
+  if(slots GREATER LEMO_TEST_PARALLEL_JOBS)
+    set(slots ${LEMO_TEST_PARALLEL_JOBS})
   endif()
   set_property(TEST ${name} PROPERTY PROCESSORS ${slots})
 endforeach()

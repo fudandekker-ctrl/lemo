@@ -1,5 +1,5 @@
-#include "cspark/native_planning/scan_preparation.hpp"
-#include "cspark/duckdb/types.hpp"
+#include "lemo/native_planning/scan_preparation.hpp"
+#include "lemo/duckdb/types.hpp"
 #include <duckdb/main/relation/table_function_relation.hpp>
 #include <duckdb/planner/binder.hpp>
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
@@ -9,7 +9,7 @@
 #include <duckdb/optimizer/optimizer.hpp>
 #include <duckdb/optimizer/join_filter_pushdown_optimizer.hpp>
 
-namespace cspark {
+namespace lemo {
 namespace d = duckdb;
 void bind_native_scan_keys(d::Connection &connection, d::Binder &binder,
     d::unique_ptr<d::LogicalOperator> &root, const NativeFragmentSource &source,
@@ -55,4 +55,4 @@ void prepare_native_scan_filters(d::Connection &connection, d::LogicalOperator &
         filters.VisitOperator(root);
     });
 }
-} // namespace cspark
+} // namespace lemo

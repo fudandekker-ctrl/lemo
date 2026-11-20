@@ -1,10 +1,10 @@
-#include "cspark/protocol/worker_resources.hpp"
+#include "lemo/protocol/worker_resources.hpp"
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
 #include <climits>
 
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool value, const char *message) { if (!value) throw std::invalid_argument(message); }
 uint64_t number(std::istream &in, uint64_t maximum) {
@@ -65,4 +65,4 @@ WorkerResourceStatus decode_worker_resource_status(const std::string &wire) {
     s.state=text(in); require(s.state=="applied" || s.state=="applying" || s.state=="draining" || s.state=="failed" || s.state=="unavailable", "invalid resource state");
     s.request_id=text(in); s.error=text(in); s.effective=decode_worker_resources(text(in)); s.target=decode_worker_resources(text(in)); s.confirmed_revision=number(in,s.revision); end(in); return s;
 }
-} // namespace cspark
+} // namespace lemo

@@ -1,14 +1,14 @@
-#include "cspark/native_planning/query.hpp"
+#include "lemo/native_planning/query.hpp"
 #include "query_internal.hpp"
-#include "cspark/plan/native_scalar.hpp"
-#include "cspark/plan/native_aggregate.hpp"
-#include "cspark/plan/native_range.hpp"
-#include "cspark/plan/native_subquery.hpp"
-#include "cspark/native_planning/task.hpp"
-#include "cspark/duckdb/types.hpp"
-#include "cspark/native_planning/optimizer.hpp"
-#include "cspark/common/integer_series.hpp"
-#include "cspark/common/startup_trace.hpp"
+#include "lemo/plan/native_scalar.hpp"
+#include "lemo/plan/native_aggregate.hpp"
+#include "lemo/plan/native_range.hpp"
+#include "lemo/plan/native_subquery.hpp"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/duckdb/types.hpp"
+#include "lemo/native_planning/optimizer.hpp"
+#include "lemo/common/integer_series.hpp"
+#include "lemo/common/startup_trace.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
 #include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
@@ -57,7 +57,7 @@
 #include <iomanip>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 namespace {
 namespace d=duckdb;
 void require(bool ok,const char *message) {if(!ok)throw std::invalid_argument(message);}
@@ -96,9 +96,16 @@ void count_compat_arguments(d::vector<d::unique_ptr<d::ParsedExpression>> &argum
         else filter=std::move(present);
     }
     if(distinct) {
-        d::vector<d::FunctionArgument> fields;
-        for(size_t i=0;i<arguments.size();++i)fields.emplace_back(d::Identifier("__cspark_count_"+std::to_string(i+1)),std::move(arguments[i]));
-        arguments.clear();arguments.push_back(d::make_uniq<d::FunctionExpression>(d::Identifier("struct_pack"),std::move(fields)));
+        // A native comparison key preserves tuple equality (including NaN and
+        // signed zero) without introducing a private STRUCT boundary. The
+        // existing NULL filter still defines COUNT's all-arguments-present rule.
+        d::vector<d::unique_ptr<d::ParsedExpression>> keys;
+        for (auto &argument : arguments) {
+            keys.push_back(std::move(argument));
+            keys.push_back(d::ConstantExpression::FromValue(d::Value("ASC NULLS FIRST")));
+        }
+        arguments.clear();
+        arguments.push_back(d::make_uniq<d::FunctionExpression>(d::Identifier("create_sort_key"), std::move(keys)));
     } else arguments.clear();
 }
 struct NativeExpressionScope {
@@ -1006,4 +1013,4 @@ std::vector<NativeTaskSource> bind_sources(d::Connection &connection,const Nativ
 NativeQueryPlanningError::NativeQueryPlanningError(std::string phase_value, std::string code_value, const std::string &reason_value)
     : std::invalid_argument("native planning [" + phase_value + "/" + code_value + "]: " + reason_value),
       phase(std::move(phase_value)), code(std::move(code_value)), reason(reason_value) {}
-} // namespace cspark
+} // namespace lemo

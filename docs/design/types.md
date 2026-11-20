@@ -12,7 +12,7 @@ PG已经完成的常量折叠、历史数值/文本规则及无符号整数的PG
 
 逻辑类型决定值域、精度、合法CAST、函数重载、比较/排序/Hash、聚合状态和客户端描述，不只影响存储。物理表示决定向量载荷、读取/写出和执行模板；同一物理表示可以承载不同逻辑语义。例如VARCHAR/BLOB共享物理VARCHAR，BIGINT/TIME/TIMESTAMP共享INT64，都不能因此互换比较、单位或协议含义。
 
-后端计算计划统一使用固定 DuckDB 的 `LogicalType`：原生 LP、分布式 PhysicalPlan 的列/Hash/Generator/聚合状态签名，以及 Worker 构图后的树 Schema、输出 Writer 和结果流均保存原生类型值。`LogicalType` 的复制不携带 Connection、Binder 或运行状态；字段 ID、nullable、比较域及分布合同继续由 cspark 拥有。
+后端计算计划统一使用固定 DuckDB 的 `LogicalType`：原生 LP、分布式 PhysicalPlan 的列/Hash/Generator/聚合状态签名，以及 Worker 构图后的树 Schema、输出 Writer 和结果流均保存原生类型值。`LogicalType` 的复制不携带 Connection、Binder 或运行状态；字段 ID、nullable、比较域及分布合同继续由 lemo 拥有。
 
 公共`DataType`仅作为 PG 接入描述、协议与持久 Schema 的稳定表示，使用自有kind及必要参数，不序列化DuckDB枚举、对象、指针或内存布局。当前仅有`kind/precision/scale`，非Decimal参数必须为0；`ColumnField`另存字段ID、名称及nullable，表达式也携带结果类型/nullable。nullable表示是否可能缺失，真实值是否NULL由独立有效位/协议标记表达。嵌套类型未来还需要递归子类型和各层NULL合同，当前结构不足以表达。
 
@@ -96,7 +96,7 @@ DuckDB通常按DataChunk/Vector执行，可使用flat/constant/dictionary及有�
 | Parquet 与结果读取 | 文件 Schema 与公共类型匹配，按规范单元格编码，区分 NULL/空/EOF | 显示为文本不表示业务类型变为 VARCHAR；文件可读不证明完整 SQL 操作集可用 |
 | 客户端返回 | PG Datum 输入、文本/二进制编码及当前准入范围检查 | 客户端转换失败仍是消费错误，不能跳过该行或据此重新执行 |
 
-类型不兼容在拥有信息的最早边界明确拒绝；跨任务聚合状态、Hash 键及版本要求仍由各自合同检查。DuckDB 原生错误与 cspark 显式兼容守卫分开，错误不能伪装成 NULL、零行或 EOF。批次句柄只在提供者声明的借用范围内有效，不能跨 RPC 或异步回调保存其指针。
+类型不兼容在拥有信息的最早边界明确拒绝；跨任务聚合状态、Hash 键及版本要求仍由各自合同检查。DuckDB 原生错误与 lemo 显式兼容守卫分开，错误不能伪装成 NULL、零行或 EOF。批次句柄只在提供者声明的借用范围内有效，不能跨 RPC 或异步回调保存其指针。
 
 当前类型能力仍分散在公共校验、PG 映射、原生绑定及格式/结果适配中；尚无统一的逐类型/逐操作能力注册表。后续若收敛注册，须先明确谁维护来源、比较/Hash、状态编码与客户端能力，不改变既有语义或用一个“支持类型”布尔值替代整个链路。具体源码入口见[查询执行源码导航](../reference/modules.md#查询执行源码导航)。
 

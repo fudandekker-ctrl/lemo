@@ -1,13 +1,13 @@
 #include "../schema_fixture.hpp"
 #include "legacy_receipt_fixture.hpp"
-#include "cspark/catalog/catalog.hpp"
+#include "lemo/catalog/catalog.hpp"
 #include <atomic>
 #include <functional>
 #include <iostream>
 #include <thread>
 #include <sys/wait.h>
 #include <unistd.h>
-using namespace cspark;
+using namespace lemo;
 namespace fs = std::filesystem;
 void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
 void conflict(const std::function<void()> &action) {
@@ -59,7 +59,7 @@ void publication_receipt_contract(const fs::path &path) {
     conflict([&]{reopened.record_published_file("wrong-owner", old[0]);});
 }
 int main() {
-    const auto root = fs::temp_directory_path() / ("cspark-catalog-" + std::to_string(getpid()));
+    const auto root = fs::temp_directory_path() / ("lemo-catalog-" + std::to_string(getpid()));
     try {
         fs::create_directories(root);
         publication_receipt_contract(root / "receipt-migration.sqlite");

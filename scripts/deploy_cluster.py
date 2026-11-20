@@ -20,7 +20,7 @@ import time
 
 DEFAULT_CONSOLE_PORT = 18765
 DEFAULT_CATALOG_PORT = 19092
-METADATA_BINARY = 'bin/cspark-metadata'
+METADATA_BINARY = 'bin/lemo-metadata'
 CONSOLE_FILES = (
     'tools/console/server.py', 'tools/console/resident.py', 'tools/console/diagnostics.py',
     'tools/console/retention.py', 'tools/console/web/index.html', 'tools/console/web/app.js',
@@ -99,7 +99,7 @@ def load_config(path):
         check(match and 1 <= int(match[1]) <= 65535, 'invalid catalog endpoint')
     check(re.fullmatch(r'[0-9,-]+', config['control_cpus']), 'invalid control CPU set')
     check(type(config['control_memory_bytes']) is int and config['control_memory_bytes'] > 0, 'invalid control budget')
-    check(config['tables'], 'at least one registered source is required by coordinator-serve')
+    check(config['tables'], 'at least one registered source is required by master')
     for name, files in config['tables'].items():
         check(re.fullmatch(r'[a-z_][a-z0-9_]*', name) and files, 'invalid table')
         for item in files:
@@ -194,17 +194,17 @@ def pack(args):
         check(writer_verified(source, Path(writer_sdk)), 'native HDFS writer provenance mismatch')
         check(receipt['dependencies'].get('hdfs_writer_receipt') == digest(Path(writer_sdk) / 'receipt.json'),
               'native HDFS writer changed after build')
-    for path in (build / 'cspark', build / 'cspark_pg.so'):
+    for path in (build / 'lemo', build / 'lemo_pg.so'):
         check(receipt['artifacts_sha256'].get(str(path)) == digest(path), 'artifact not covered by build receipt: ' + str(path))
     metadata = None
     if not args.without_metadata:
         metadata_dir = receipt.get('dependencies', {}).get('metadata')
         check(metadata_dir, 'metadata build receipt missing; run deploy_cluster.py prepare')
-        metadata = (Path(metadata_dir) / 'cspark-metadata').resolve()
+        metadata = (Path(metadata_dir) / 'lemo-metadata').resolve()
         check(metadata.is_file() and receipt['artifacts_sha256'].get(str(metadata)) == digest(metadata),
-              'cspark-metadata not covered by build receipt')
+              'lemo-metadata not covered by build receipt')
     check(not args.output.exists(), 'refusing to overwrite output')
-    with tempfile.TemporaryDirectory(prefix='cspark-package-') as temporary:
+    with tempfile.TemporaryDirectory(prefix='lemo-package-') as temporary:
         root = Path(temporary)
         (root / 'bin').mkdir(); (root / 'lib').mkdir(); (root / 'scripts').mkdir(); (root / 'patches/postgresql').mkdir(parents=True)
         if sdk:
@@ -222,8 +222,8 @@ def pack(args):
                     if license_file.is_file() and license_file.name.upper().startswith(('LICENSE','COPYING','NOTICE')):
                         target=evidence/'licenses'/package.name/license_file.name
                         target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(license_file,target)
-        shutil.copy2(build / 'cspark', root / 'bin/cspark')
-        shutil.copy2(build / 'cspark_pg.so', root / 'lib/cspark_pg.so')
+        shutil.copy2(build / 'lemo', root / 'bin/lemo')
+        shutil.copy2(build / 'lemo_pg.so', root / 'lib/lemo_pg.so')
         if metadata:
             shutil.copy2(metadata, root / METADATA_BINARY)
             libs = copy_libraries([metadata], root / 'metadata/lib', None)
@@ -233,7 +233,7 @@ def pack(args):
             shutil.copy2(source / 'services/catalog/THIRD_PARTY.md', root / 'third_party/metadata/THIRD_PARTY.md')
         shutil.copytree(pg / 'install', root / 'pg/install', symlinks=False)
         shutil.copy2(pg / 'portal-build.json', root / 'pg/portal-build.json')
-        for script in ('pg_frontend.py', 'start_role.py'):
+        for script in ('pg_frontend.py', 'start_role.py', 'parameter_names.py', 'parameter_names.json'):
             shutil.copy2(source / 'scripts' / script, root / 'scripts' / script)
         for name in CONSOLE_FILES:
             destination = root / name
@@ -246,7 +246,7 @@ def pack(args):
         shutil.copy2(Path(__file__), root / 'deploy_cluster.py')
         # ldd traverses dependencies, including libpq and its SSL/compression dependencies.
         env = dict(os.environ, LD_LIBRARY_PATH=str(duckdb) + ':' + str(pg / 'install/lib'))
-        candidates = [build / 'cspark', build / 'cspark_pg.so'] + list((pg / 'install').rglob('*'))
+        candidates = [build / 'lemo', build / 'lemo_pg.so'] + list((pg / 'install').rglob('*'))
         copy_libraries(candidates, root / 'lib', env)
         manifest = {'version': 1, 'machine': platform.machine(), 'build_receipt': receipt,
                     'source_commit': output(['git', '-C', source, 'rev-parse', 'HEAD']),
@@ -263,7 +263,7 @@ def pack(args):
 def prepare(args):
     check(platform.system() == 'Linux', 'prepare must run in the Linux build environment')
     runner = args.source.resolve() / 'scripts/run_tests.py'
-    base = [sys.executable, str(runner), '--tests', 'module_boundaries', 'metadata_runtime', '--prepare-target', 'cspark', '--prepare-target', 'cspark_pg',
+    base = [sys.executable, str(runner), '--tests', 'module_boundaries', 'metadata_runtime', '--prepare-target', 'lemo', '--prepare-target', 'lemo_pg',
             '--build-dir', str(args.build), '--build-type', 'Release', '--build-jobs', str(args.build_jobs),
             '--jobs', '1', '--pg-deps', str(args.pg_deps.resolve()), '--duckdb-root', str(args.duckdb_root.resolve())]
     for option in ('grpc_prefix', 'metadata_dependency_cache', 'metadata_compiler'):
@@ -282,7 +282,7 @@ def ssh(node, argv, **kwargs):
 
 
 def container_name(config, role):
-    return 'cspark-' + config['name'] + '-' + role
+    return 'lemo-' + config['name'] + '-' + role
 
 
 def docker(config, role, *args):
@@ -292,7 +292,7 @@ def docker(config, role, *args):
 
 def owned_container(config, role, release_path):
     details = json.loads(output(['docker', 'inspect', container_name(config, role)]))[0]
-    check(details['Config'].get('Labels', {}).get('cspark.deployment') == identity(config), 'container ownership label differs')
+    check(details['Config'].get('Labels', {}).get('lemo.deployment') == identity(config), 'container ownership label differs')
     check(any(m.get('Destination') == '/release' and m.get('Source') == str(release_path) for m in details['Mounts']), 'container release differs')
     return details
 
@@ -360,7 +360,7 @@ def print_console_access(node, port):
 
 
 def list_catalogs(config, endpoint, role, wait=False):
-    argv = docker(config, role, '/release/bin/cspark', 'metadata-catalog', endpoint, 'list')
+    argv = docker(config, role, '/release/bin/lemo', 'metadata-catalog', endpoint, 'list')
     deadline = time.monotonic() + 20
     while True:
         try:
@@ -376,7 +376,31 @@ def list_catalogs(config, endpoint, role, wait=False):
 INSTANCE_ROLES = {'control': 'master', 'catalog': 'metadata', 'worker': 'worker', 'console': 'console'}
 
 
+def parameter_field_names():
+    # Remote python -c receives this small public schema with its source.
+    # A packaged deployment driver lives one directory above scripts/.
+    if '_PARAMETER_FIELDS' in globals():
+        return _PARAMETER_FIELDS
+    directory = Path(__file__).resolve().parent
+    schema = directory / 'parameter_names.json'
+    if not schema.is_file():
+        schema = directory / 'scripts/parameter_names.json'
+    return json.loads(schema.read_text())['fields']
+
+
 def role_configuration(config, node, role, metadata_endpoint):
+    fields = parameter_field_names()[role]
+    old = _legacy_role_configuration(config, node, role, metadata_endpoint)
+    result = {}
+    for key, value in old.items():
+        name = fields.get(key, key)
+        if name in ('console_result_retention_ms', 'console_cleanup_interval_ms'):
+            value *= 1000
+        result[name] = value
+    return result
+
+
+def _legacy_role_configuration(config, node, role, metadata_endpoint):
     master = f'{config["control"]}:{config["master_port"]}'
     if role == 'master':
         return dict(listen=master, advertise_host=node['host'], state_directory='/state/master',
@@ -410,7 +434,7 @@ def initialize_frontend(config, node, release_path, state):
     command(['docker', 'run', '--rm', '--network', 'none',
              *runtime_mounts(release_path, state, config['uid']), node['image'],
              'python3', '/release/scripts/pg_frontend.py', 'init', '/state/frontend',
-             '--deps', '/release/pg', '--module', '/release/lib/cspark_pg.so',
+             '--deps', '/release/pg', '--module', '/release/lib/lemo_pg.so',
              '--master', f'{config["control"]}:{config["master_port"]}', '--port', str(config['pg_port']),
              '--socket-dir', '/state/socket', '--listen', config['control'], '--user', config['pg_user'],
              '--password-file', '/state/pg-password', '--auth-local', 'peer', *access])
@@ -457,7 +481,7 @@ def node_action(config, node, action, release, progress=None):
     managed_catalog = control and catalog_port(config) is not None and bundled_metadata
     metadata_endpoint = catalog_endpoint(config, bundled_metadata)
     if control and action in ('runtime', 'initialize', 'start') and catalog_port(config) is not None:
-        check(bundled_metadata, 'managed Catalog requires a bundle with cspark-metadata; prepare and pack again')
+        check(bundled_metadata, 'managed Catalog requires a bundle with lemo-metadata; prepare and pack again')
     if action in ('status', 'verify', 'progress') and 'tools/console/server.py' not in manifest['files']:
         console_port = None
     if action == 'progress':
@@ -481,7 +505,7 @@ assert platform.machine()==sys.argv[3], 'image architecture differs'
 import json
 for name in json.loads(sys.argv[4]):
  with Path(name).open('rb') as f: assert f.read(4)==b'PAR1', 'unreadable or invalid Parquet: '+name
-paths=[Path('/release/bin/cspark'),Path('/release/lib/cspark_pg.so')]+list(Path('/release/pg/install').rglob('*'))
+paths=[Path('/release/bin/lemo'),Path('/release/lib/lemo_pg.so')]+list(Path('/release/pg/install').rglob('*'))
 for p in paths:
  if not p.is_file(): continue
  with p.open('rb') as f: elf=f.read(4)==bytes([127,69,76,70])
@@ -498,7 +522,7 @@ subprocess.run(['/release/pg/install/bin/initdb','--version'],check=True)
         if managed_catalog:
             code += """
 import os
-metadata=subprocess.run(['ldd','/release/bin/cspark-metadata'],capture_output=True,text=True,check=True,
+metadata=subprocess.run(['ldd','/release/bin/lemo-metadata'],capture_output=True,text=True,check=True,
     env=dict(os.environ,LD_LIBRARY_PATH='/release/metadata/lib'))
 assert 'not found' not in metadata.stdout+metadata.stderr, metadata.stdout+metadata.stderr
 """
@@ -547,7 +571,7 @@ except Exception as error:
         for role in roles:
             instance_role = INSTANCE_ROLES[role]
             runtime = ['docker', 'run', '-d', '--name', container_name(config, role),
-                       '--label', 'cspark.deployment=' + identity(config), '--network', 'host',
+                       '--label', 'lemo.deployment=' + identity(config), '--network', 'host',
                        '--cpuset-cpus', node['cpus'] if role == 'worker' else config['control_cpus'],
                        '--memory', str(node['container_memory_bytes'] if role == 'worker' else config['control_memory_bytes']),
                        *runtime_mounts(release_path, state, config['uid']),
@@ -589,11 +613,11 @@ except Exception as error:
             for table in config['tables']:
                 exists = pg_sql(config, "SELECT to_regclass('business." + table + "') IS NOT NULL")
                 if exists == 'f':
-                    pg_sql(config, pg_sql(config, "SELECT pg_catalog.cspark_source_ddl('business','" + table + "','" + table + "')"))
+                    pg_sql(config, pg_sql(config, "SELECT pg_catalog.lemo_source_ddl('business','" + table + "','" + table + "')"))
         return
     check(action == 'verify', 'unknown node action')
     if not control:
-        command(docker(config, 'worker', '/release/bin/cspark', 'worker-stats', node['host'] + ':' + str(config['worker_port']))); return
+        command(docker(config, 'worker', '/release/bin/lemo', 'worker-stats', node['host'] + ':' + str(config['worker_port']))); return
     if metadata_endpoint:
         if console_port is not None:
             write_console_status(config, release, manifest, 'verify', node['host'], check_name='catalog')
@@ -601,12 +625,12 @@ except Exception as error:
         print('Catalog RPC verified at ' + metadata_endpoint + '\n' + catalogs)
     if console_port is not None:
         write_console_status(config, release, manifest, 'verify', node['host'], check_name='membership')
-    raw = output(docker(config, 'control', '/release/bin/cspark', 'cluster-members', config['control'] + ':' + str(config['master_port'])))
+    raw = output(docker(config, 'control', '/release/bin/lemo', 'cluster-members', config['control'] + ':' + str(config['master_port'])))
     rows = [shlex.split(line) for line in raw.splitlines()[1:]]
     deadline = time.monotonic() + 90
     while not (len(rows) == len(config['nodes']) and all(row[4] == 'alive' for row in rows)) and time.monotonic() < deadline:
         time.sleep(1)
-        raw = output(docker(config, 'control', '/release/bin/cspark', 'cluster-members', config['control'] + ':' + str(config['master_port'])))
+        raw = output(docker(config, 'control', '/release/bin/lemo', 'cluster-members', config['control'] + ':' + str(config['master_port'])))
         rows = [shlex.split(line) for line in raw.splitlines()[1:]]
     check(len(rows) == len(config['nodes']) and all(row[4] == 'alive' for row in rows), 'workers not all alive: ' + raw)
     if console_port is not None:
@@ -672,7 +696,7 @@ with tempfile.TemporaryDirectory(prefix='.incoming-',dir=releases) as tmp:
 
 def remote(config, node, action, release, progress=None):
     # Use stdin source rather than writing helper files into a remote test directory.
-    script = Path(__file__).read_text()
+    script = '_PARAMETER_FIELDS = ' + repr(parameter_field_names()) + '\n' + Path(__file__).read_text()
     args = ['python3', '-c', script, '_node', '--config-json', json.dumps(config), '--host', node['host'], '--action', action, '--release', release]
     if progress is not None:
         args += ['--progress-json', json.dumps(progress)]

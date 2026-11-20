@@ -12,10 +12,22 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools/console'))
 from diagnostics import attempts,parse_plan,plan_summary
 from resident import Catalog,process_info
-from server import Console
+from server import Console, options
 
 
 class DiagnosticContracts(unittest.TestCase):
+    def test_canonical_cli_units_and_deprecated_alias_conflict(self):
+        current=options(['--console-master-endpoint','localhost:1234',
+                         '--console-result-retention-ms','1250','--console-cleanup-interval-ms','500'])
+        self.assertEqual((current.result_retention_seconds,current.cleanup_interval_seconds),(1.25,0.5))
+        old=options(['--master','localhost:1234','--result-retention-seconds','1.25'])
+        self.assertEqual(old.result_retention_seconds,current.result_retention_seconds)
+        with self.assertRaises(SystemExit):
+            options(['--master','localhost:1234','--console-master-endpoint','localhost:1234'])
+        with self.assertRaises(SystemExit):
+            options(['--master','localhost:1234','--result-retention-seconds','1',
+                     '--console-result-retention-ms','1000'])
+
     def query_console(self, directory):
         console=Console.__new__(Console)
         console.root=Path(directory);console.closed=threading.Event();console.lock=threading.RLock()

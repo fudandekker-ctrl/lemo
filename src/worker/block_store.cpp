@@ -1,8 +1,8 @@
-#include "cspark/worker/block_store.hpp"
-#include "cspark/common/query_trace.h"
-#include "cspark/common/fingerprint.hpp"
-#include "cspark/common/async_log.hpp"
-#include "cspark/common/log_record.hpp"
+#include "lemo/worker/block_store.hpp"
+#include "lemo/common/query_trace.h"
+#include "lemo/common/fingerprint.hpp"
+#include "lemo/common/async_log.hpp"
+#include "lemo/common/log_record.hpp"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -22,12 +22,12 @@
 #include <unistd.h>
 #include <sys/stat.h>
 
-namespace cspark {
+namespace lemo {
 namespace fs=std::filesystem;
 namespace {
 constexpr uint64_t page_bytes=65536;
 struct StoreTrace {
-    const bool enabled=cspark_query_trace_enabled();
+    const bool enabled=lemo_query_trace_enabled();
     uint64_t copy_ns=0, copy_bytes=0, page_ns=0, owner_wait_ns=0,
         disk_budget_ns=0, disk_write_ns=0, disk_write_bytes=0, disk_open_ns=0;
     uint64_t now() const {
@@ -389,4 +389,4 @@ uint64_t ShuffleBlockStore::memory_used() const{return impl_->memory->size();}
 uint64_t ShuffleBlockStore::disk_used() const{return impl_->disk->size();}
 void ShuffleBlockStore::request_spill(){std::lock_guard<std::mutex> lock(impl_->mutex);impl_->requested=true;impl_->changed.notify_all();}
 void ShuffleBlockStore::wait_idle(){std::unique_lock<std::mutex> lock(impl_->mutex);impl_->changed.wait(lock,[&]{return !impl_->requested && !impl_->working;});}
-} // namespace cspark
+} // namespace lemo

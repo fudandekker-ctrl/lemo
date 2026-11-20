@@ -1,11 +1,11 @@
-#include "cspark/common/startup_trace.hpp"
-#include "cspark/master/dag_scheduler.hpp"
-#include "cspark/common/cancellation.hpp"
+#include "lemo/common/startup_trace.hpp"
+#include "lemo/master/dag_scheduler.hpp"
+#include "lemo/common/cancellation.hpp"
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 DAGScheduler::DAGScheduler(const ExecutionPlan &plan, StageOutputTracker &outputs)
     : plan_(&plan), outputs_(outputs), order_(validate_plan(plan)) { initialize_stages(); }
 DAGScheduler::DAGScheduler(std::shared_ptr<const ExecutionPlanSnapshot> plan, StageOutputTracker &outputs, AsyncLogFile history)
@@ -345,4 +345,4 @@ void DAGScheduler::run(TaskSchedulerQuery &scheduler, const Callbacks &callbacks
         throw;
     }
 }
-} // namespace cspark
+} // namespace lemo

@@ -5,7 +5,7 @@ def apply(source):
     header = source / 'src/iceberg/update/expire_snapshots.h'
     implementation = source / 'src/iceberg/update/expire_snapshots.cc'
     declaration = """
-// cspark: deterministic, replayable full-reachability planning. Never deletes.
+// lemo: deterministic, replayable full-reachability planning. Never deletes.
 ICEBERG_EXPORT Result<std::vector<std::string>> PlanExpiredSnapshotFiles(
     std::shared_ptr<FileIO> io, const TableMetadata& before, const TableMetadata& after);
 """

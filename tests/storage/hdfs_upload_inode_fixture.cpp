@@ -1,11 +1,11 @@
-#include "cspark/storage/hdfs_writer.hpp"
+#include "lemo/storage/hdfs_writer.hpp"
 #include <iostream>
 #include <stdexcept>
 
 int main(int argc, char **argv) {
     try {
         if (argc != 3) throw std::invalid_argument("expected HDFS endpoint and candidate path");
-        cspark::NativeHdfsWriter writer(argv[1], "", "partition-fixture", argv[2]);
+        lemo::NativeHdfsWriter writer(argv[1], "", "partition-fixture", argv[2]);
         writer.ready();
         const auto inode = writer.file_id();
         if (!inode) throw std::runtime_error("native CREATE did not return an inode");

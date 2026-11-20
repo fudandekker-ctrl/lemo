@@ -1,18 +1,19 @@
+#include "lemo/common/wire_namespace.hpp"
 #include "control_fixture.hpp"
 #include "../scheduler_backend_fixture.hpp"
 #include "../schema_fixture.hpp"
 #include "../native_task_plan_fixture.hpp"
 #include "../rpc_fixture.hpp"
-#include "cspark/master/fifo_queue.hpp"
-#include "cspark/master/registry.hpp"
-#include "cspark/master/dag_scheduler.hpp"
-#include "cspark/common/cancellation.hpp"
-#include "cspark/master/scheduling.hpp"
-#include "cspark/master/planning.hpp"
-#include "cspark/master/dispatch_fence.hpp"
-#include "cspark/master/coordinator.hpp"
-#include "cspark/transport/server.hpp"
-#include "cspark/worker/client.hpp"
+#include "lemo/master/fifo_queue.hpp"
+#include "lemo/master/registry.hpp"
+#include "lemo/master/dag_scheduler.hpp"
+#include "lemo/common/cancellation.hpp"
+#include "lemo/master/scheduling.hpp"
+#include "lemo/master/planning.hpp"
+#include "lemo/master/dispatch_fence.hpp"
+#include "lemo/master/coordinator.hpp"
+#include "lemo/transport/server.hpp"
+#include "lemo/worker/client.hpp"
 #include <filesystem>
 #include <atomic>
 #include <future>
@@ -25,10 +26,10 @@
 #include <thread>
 #include <unistd.h>
 
-using namespace cspark;
+using namespace lemo;
 namespace fs = std::filesystem;
-using cspark::test::control::AsyncGate;
-using cspark::test::control::AsyncBackend;
+using lemo::test::control::AsyncGate;
+using lemo::test::control::AsyncBackend;
 void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
 #include "offer_batch_contracts.hpp"
 void async_completion_notification() {
@@ -157,7 +158,7 @@ void fifo() {
 // A deterministic backend: the slow independent branch cannot complete until
 // the fast branch's child has launched. A serial Stage loop or wave barrier
 // fails instead of passing due to favorable timing.
-class GatedBackend final : public cspark::test::SchedulerBackendFixture {
+class GatedBackend final : public lemo::test::SchedulerBackendFixture {
 public:
     std::mutex mutex;
     std::vector<SchedulingNode> nodes{{{"127.0.0.1", 1}, "instance", true, 2}};
@@ -246,7 +247,7 @@ void backend_close(const fs::path &root) {
         return PreparedTaskResult{ [] {}};
     };
     hooks.event = [](const auto &) {};
-    TaskSchedulerImpl scheduler_owner; auto scheduler_context = scheduler_owner.create_query("closing-query",{},resources,cspark::test::with_dispatch(hooks),std::move(backend)); auto &scheduler = *scheduler_context;
+    TaskSchedulerImpl scheduler_owner; auto scheduler_context = scheduler_owner.create_query("closing-query",{},resources,lemo::test::with_dispatch(hooks),std::move(backend)); auto &scheduler = *scheduler_context;
     scheduler.initialize();
     check(scheduler.cleanup_workers().empty(), "discovery alone created query cleanup targets");
     cancelled = true;
@@ -301,7 +302,7 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
         PlanStage stage; stage.id = id;
         PlanTask task;task.id=0;
         const auto count=std::max<size_t>(1,parents.size());
-        stage.native_fragment=cspark::test::native_dependency_fragment(count);
+        stage.native_fragment=lemo::test::native_dependency_fragment(count);
         for(uint32_t i=0;i<count;++i) {
             const auto source=std::find_if(stage.native_fragment->sources.begin(),stage.native_fragment->sources.end(),
                 [&](const auto &input){return input.identity=="dependency_"+std::to_string(i);});
@@ -362,7 +363,7 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
         return node;
     };
     auto owner = std::make_shared<TaskSchedulerImpl>();
-    auto context = owner->create_query("dag",{},placement,cspark::test::with_dispatch(callbacks),std::move(backend));
+    auto context = owner->create_query("dag",{},placement,lemo::test::with_dispatch(callbacks),std::move(backend));
     auto &scheduler=*context;
     scheduler.initialize();
     auto request = [&](uint32_t id) {
@@ -447,7 +448,7 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
         while (!dag.finished()) {
             check(++turns < 200, "external DAG event driver failed to progress");
             dag.submit_ready(scheduler, hooks);
-            const auto events = cspark::test::observe_scheduler(scheduler);
+            const auto events = lemo::test::observe_scheduler(scheduler);
             const auto losses = scheduler.take_worker_losses();
             dag.handle_events(scheduler, hooks, events, losses);
         }
@@ -509,10 +510,10 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     check(!dag.output_lost(old_result, scheduler, hooks, "late old result loss"), "stale loss invalidated replacement");
     check(outputs.missing(40).empty(), "final repair lost output");
     const auto empty = scheduler.submit_tasks({99, 1}, {});
-    auto events = cspark::test::observe_scheduler(scheduler);
-    for (unsigned i=0; events.empty() && i<100; ++i) events=cspark::test::observe_scheduler(scheduler);
+    auto events = lemo::test::observe_scheduler(scheduler);
+    for (unsigned i=0; events.empty() && i<100; ++i) events=lemo::test::observe_scheduler(scheduler);
     check(events.size() == 1 && events[0].task_set == empty && events[0].results.empty(), "restored-only Stage did not finish");
-    check(cspark::test::observe_scheduler(scheduler).empty(), "completion delivered twice");
+    check(lemo::test::observe_scheduler(scheduler).empty(), "completion delivered twice");
     rejects([&] { scheduler.submit_tasks({30, 1}, {request(30)}); });
     if (repair_failure) check(gate->producer_recomputed, "producer was not repaired beside the running sibling");
     scheduler.detach();
@@ -523,7 +524,7 @@ RemoteTask simulated_task(const std::string &query, uint32_t stage, uint32_t tas
 
     static const auto fragment = [] {
         const TableDefinition source({"/fixture/input.parquet"}, raw_schema());
-        return cspark::test::fixed_task_fragment(cspark::test::scan_query_fixture("simulated_input", source),
+        return lemo::test::fixed_task_fragment(lemo::test::scan_query_fixture("simulated_input", source),
             {{"simulated_input", source}});
     }();
     result.spec.native_fragment = fragment;
@@ -555,7 +556,7 @@ private:
 };
 // The cancelled old-round peer deliberately reports success late. That result
 // must never reach output validation/selection, even after the new round starts.
-class RetiringBackend final : public cspark::test::SchedulerBackendFixture {
+class RetiringBackend final : public lemo::test::SchedulerBackendFixture {
 public:
     std::mutex mutex;
     std::vector<SchedulingNode> nodes{{{"127.0.0.1",1},"instance",true,2}, {{"127.0.0.1",2},"other",true,1}};
@@ -604,11 +605,11 @@ void retired_rounds(const fs::path &root, bool executor_loss = false, bool unbou
     hooks.event = [](const auto &) {};
     auto owner=std::make_shared<TaskSchedulerImpl>();
     NetworkOptions limits; if (unbounded) { limits.task_timeout_ms=0; limits.admission_timeout_ms=0; }
-    auto context=owner->create_query("retire",limits,{},cspark::test::with_dispatch(hooks),std::move(backend));
+    auto context=owner->create_query("retire",limits,{},lemo::test::with_dispatch(hooks),std::move(backend));
     auto &scheduler=*context;
     const auto event=[&] {
         std::vector<TaskSetEvent> events;
-        for(unsigned i=0;i<200 && events.empty();++i)events=cspark::test::observe_scheduler(scheduler);
+        for(unsigned i=0;i<200 && events.empty();++i)events=lemo::test::observe_scheduler(scheduler);
         return events;
     };
     scheduler.initialize();
@@ -621,7 +622,7 @@ void retired_rounds(const fs::path &root, bool executor_loss = false, bool unbou
         scheduler.submit_tasks({1,2},{task(0),task(1)});
     } else check(failed.empty(), "Executor loss aborted the Stage instead of retrying its task");
     std::vector<TaskSetEvent> finished;
-    for (unsigned i=0;i<200 && finished.empty();++i) finished=cspark::test::observe_scheduler(scheduler);
+    for (unsigned i=0;i<200 && finished.empty();++i) finished=lemo::test::observe_scheduler(scheduler);
     check(finished.size()==1 && finished[0].kind==TaskSetEventKind::Completed &&
         finished[0].execution.round==(executor_loss?1u:2u), "replacement Stage completion lost");
     check(accepted.size()==(executor_loss?1u:2u), "late retired output reached selection");
@@ -634,13 +635,13 @@ void retired_rounds(const fs::path &root, bool executor_loss = false, bool unbou
             "healthy replacement round consumed the Task failure budget");
         check(accepted.back().attempt_id==round-1,"Attempt identity was reused across rounds");
     }
-    check(cspark::test::observe_scheduler(scheduler).empty(), "old Stage emitted another completion");
+    check(lemo::test::observe_scheduler(scheduler).empty(), "old Stage emitted another completion");
     {std::lock_guard<std::mutex> lock(remote->mutex);remote->malformed = true;}
     scheduler.submit_tasks({3,1},{simulated_task("retire",3,1)});
     const auto invalid = event();
     check(invalid.size()==1 && invalid[0].kind==TaskSetEventKind::Failed &&
         invalid[0].reason.kind==TaskFailureKind::InvalidResult, "malformed result was retried as infrastructure loss");
-    check(cspark::test::observe_scheduler(scheduler).empty(), "invalid result caused another Attempt");
+    check(lemo::test::observe_scheduler(scheduler).empty(), "invalid result caused another Attempt");
     // Cancellation is checked before admission and before the actual RPC.
     cancelled=true;
     rejects([&] { scheduler.submit_tasks({2,1},{simulated_task("retire",2,0)}); });
@@ -649,7 +650,7 @@ void retired_rounds(const fs::path &root, bool executor_loss = false, bool unbou
 }
 // Successful output selection resets failure budget, not the monotonic identity.
 void successful_round_resets_failures(const fs::path &) {
-    struct RecoveringBackend final : cspark::test::SchedulerBackendFixture {
+    struct RecoveringBackend final : lemo::test::SchedulerBackendFixture {
         std::vector<SchedulingNode> nodes;
         RecoveringBackend() {
             for(uint16_t port=1;port<=4;++port)nodes.push_back({{"127.0.0.1",port},"instance",true,1});
@@ -667,10 +668,11 @@ void successful_round_resets_failures(const fs::path &) {
     };
     NetworkSchedulingCallbacks hooks;
     hooks.check_cancelled=[]{};hooks.submit_fenced=[](const auto &f){f();};hooks.event=[](const auto &){};
+    hooks.prepare_task=[](RemoteTask task){return make_remote_task_snapshot(std::move(task));};
     hooks.read_result=[](const auto &,const auto &,const auto &){return std::vector<std::string>{std::string(64,'a')};};
     hooks.confirm_result=[](const auto &,const auto &,const auto &,const auto &){return PreparedTaskResult{[]{}};};
     TaskSchedulerImpl owner;
-    auto context=owner.create_query("reset-failures",{},{},cspark::test::with_dispatch(hooks),std::make_unique<RecoveringBackend>());
+    auto context=owner.create_query("reset-failures",{},{},lemo::test::with_dispatch(hooks),std::make_unique<RecoveringBackend>());
     context->initialize();
     for(uint64_t round=1;round<=3;++round) {
         context->submit_tasks({1,round},{simulated_task("reset-failures",1,0)});
@@ -690,7 +692,7 @@ void successful_round_resets_failures(const fs::path &) {
 }
 // Two selected partitions are still inside an unfinished TaskSet when their
 // producing session disappears. They must not leak into the completion event.
-class SelectedLossBackend final : public cspark::test::SchedulerBackendFixture {
+class SelectedLossBackend final : public lemo::test::SchedulerBackendFixture {
 public:
     std::vector<SchedulingNode> nodes{{{"127.0.0.1",1},"old",true,3}, {{"127.0.0.1",1},"new",true,3}};
     unsigned selected = 0;
@@ -738,7 +740,7 @@ void selected_worker_loss(const fs::path &root) {
         if (!candidates[node].available || candidates[node].occupied >= candidates[node].worker.slots) return {};
         return node;
     };
-    TaskSchedulerImpl scheduler_owner; auto scheduler_context = scheduler_owner.create_query("batch",{},placement,cspark::test::with_dispatch(callbacks),std::move(backend)); auto &scheduler = *scheduler_context;
+    TaskSchedulerImpl scheduler_owner; auto scheduler_context = scheduler_owner.create_query("batch",{},placement,lemo::test::with_dispatch(callbacks),std::move(backend)); auto &scheduler = *scheduler_context;
     scheduler.initialize();
     std::vector<RemoteTask> identities;
     for (uint32_t task = 0; task < 3; ++task) {
@@ -753,7 +755,7 @@ void selected_worker_loss(const fs::path &root) {
     unsigned losses = 0;
     std::vector<TaskSetEvent> done;
     for (unsigned i = 0; i < 12 && done.empty(); ++i) {
-        done = cspark::test::observe_scheduler(scheduler);
+        done = lemo::test::observe_scheduler(scheduler);
         for (const auto &worker : scheduler.take_worker_losses()) {
             check(worker.incarnation == "old", "loss crossed session identity at same address");
             ++losses;
@@ -766,7 +768,7 @@ void selected_worker_loss(const fs::path &root) {
         done[0].results.size() == 3, "batch Worker loss did not converge");
     for (const auto &result : done[0].results)
         check(result.identity.attempt_id == (result.identity.task_id < 2 ? 1u : 0u), "lost output retained or healthy sibling rerun");
-    check(cspark::test::observe_scheduler(scheduler).empty() && scheduler.take_worker_losses().empty(), "duplicate Worker loss event");
+    check(lemo::test::observe_scheduler(scheduler).empty() && scheduler.take_worker_losses().empty(), "duplicate Worker loss event");
 }
 void membership_loss_classification() {
     SchedulingWorker old{{"127.0.0.1",1},"old","r1",2};
@@ -829,7 +831,7 @@ void membership_reclamation() {
         check(worker.registration=="r100","in-flight preparation changed Worker generation");
     };
     TaskSchedulerImpl owner;
-    auto query=owner.create_query("reclaim-generations",{},resources,cspark::test::with_dispatch(callbacks));
+    auto query=owner.create_query("reclaim-generations",{},resources,lemo::test::with_dispatch(callbacks));
     query->initialize();
     for (unsigned i=1;i<=100;++i) {
         const auto old="r"+std::to_string(i-1);
@@ -837,7 +839,7 @@ void membership_reclamation() {
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
         bool lost=false;
         while(true) {
-            cspark::test::observe_scheduler(*query);
+            lemo::test::observe_scheduler(*query);
             for(const auto &worker:query->take_worker_losses()) {
                 check(!lost && worker.registration==old,"loss handoff duplicated or changed identity");lost=true;
             }
@@ -851,19 +853,19 @@ void membership_reclamation() {
     query->submit_tasks({1,1},{simulated_task("reclaim-generations",1,0)});
     const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
     while(!preparing) {
-        cspark::test::observe_scheduler(*query);check(std::chrono::steady_clock::now()<deadline,"preparation did not start");
+        lemo::test::observe_scheduler(*query);check(std::chrono::steady_clock::now()<deadline,"preparation did not start");
     }
     {auto lock=query->lock_state();present=false;}
     bool lost=false;
     while(!lost) {
-        cspark::test::observe_scheduler(*query);lost=!query->take_worker_losses().empty();
+        lemo::test::observe_scheduler(*query);lost=!query->take_worker_losses().empty();
         check(std::chrono::steady_clock::now()<deadline,"preparing Worker loss not delivered");
     }
     {auto lock=query->lock_state();check(query->workers().size()==1 && query->workers()[0].outputs_lost,
         "in-flight preparation did not pin retired node");}
     release.set_value();
     while(true) {
-        cspark::test::observe_scheduler(*query);query->take_worker_losses();
+        lemo::test::observe_scheduler(*query);query->take_worker_losses();
         {auto lock=query->lock_state();if(query->workers().empty())break;}
         check(std::chrono::steady_clock::now()<deadline,"completed old preparation retained node");
     }
@@ -924,13 +926,13 @@ void retirement_admission_contract(unsigned scenario) {
     if(scenario==0)callbacks.validate_worker=[&](const auto &task,const auto &) {
         if(task.spec.identity.task_id==1)gate.wait();
     };
-    auto query=owner.create_query("retirement-admission",{},hooks,cspark::test::with_dispatch(callbacks),std::move(backend));
+    auto query=owner.create_query("retirement-admission",{},hooks,lemo::test::with_dispatch(callbacks),std::move(backend));
     struct Release {AsyncGate &gate;~Release(){gate.open();}} release{gate};
     query->initialize();query->submit_tasks({1,1},{simulated_task("retirement-admission",1,0),simulated_task("retirement-admission",1,1)});
     const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
     while(!gate.entered){check(std::chrono::steady_clock::now()<deadline,"admission fixture did not enter");std::this_thread::yield();}
     bool failed=false;
-    while(!failed){for(const auto &event:cspark::test::observe_scheduler(*query))failed|=event.kind==TaskSetEventKind::FetchFailed;
+    while(!failed){for(const auto &event:lemo::test::observe_scheduler(*query))failed|=event.kind==TaskSetEventKind::FetchFailed;
         check(std::chrono::steady_clock::now()<deadline,"fixture did not retire Stage after input loss");std::this_thread::sleep_for(std::chrono::milliseconds(1));}
     while(released<1){check(std::chrono::steady_clock::now()<deadline,"failed sibling did not release its reservation");std::this_thread::sleep_for(std::chrono::milliseconds(1));}
     check(reserved==2 && released==1 && remote->cancels==0 && !abandoned,
@@ -956,7 +958,7 @@ void capability_snapshot_query(const fs::path &root) {
     callbacks.read_result = [](const auto &, const auto &, const auto &) { return std::vector<std::string>{}; };
     callbacks.confirm_result = [](const auto &, const auto &, const auto &, const auto &) { return PreparedTaskResult{ {}}; };
     callbacks.event = [](const auto &) {};
-    TaskSchedulerImpl query_owner; auto query_context = query_owner.create_query("capability-snapshot",{}, {},cspark::test::with_dispatch(callbacks),std::move(backend)); auto &query = *query_context;
+    TaskSchedulerImpl query_owner; auto query_context = query_owner.create_query("capability-snapshot",{}, {},lemo::test::with_dispatch(callbacks),std::move(backend)); auto &query = *query_context;
     query.initialize();
     auto lock = query.lock_state();
     TaskSpec native; native.native_fragment = NativeTaskFragment{};
@@ -1014,7 +1016,7 @@ void callback_scheduler(const fs::path &root) {
     for (unsigned i = 0; i < 12; ++i) {
         const auto id = "callback-" + std::to_string(i);
         auto backend = std::make_unique<CallbackBackend>(); backends.push_back(backend.get());
-        auto query = owner.create_query(id, {}, {},cspark::test::with_dispatch(callbacks), std::move(backend));
+        auto query = owner.create_query(id, {}, {},lemo::test::with_dispatch(callbacks), std::move(backend));
         query->initialize(); query->submit_tasks({1, 1}, {simulated_task(id, 1, 0)});
         queries.push_back(std::move(query));
     }
@@ -1033,7 +1035,7 @@ void callback_scheduler(const fs::path &root) {
         for (size_t i = 0; i < queries.size(); ++i) { auto lock = queries[i]->lock_state(); backends[i]->release(); }
         released = true;
         while (selected != queries.size()) {
-            for (auto &query : queries) cspark::test::observe_scheduler(*query);
+            for (auto &query : queries) lemo::test::observe_scheduler(*query);
             check(std::chrono::steady_clock::now() < deadline, "async scheduler completion did not converge");
         }
     } catch (...) {
@@ -1144,7 +1146,7 @@ void dispatch_retry(const fs::path &root, bool cancel) {
     hooks.release = [&](const auto &, const auto &) { ++released; };
     auto backend = std::make_unique<RetrySubmitBackend>();
     auto *remote = backend.get(); if (cancel) remote->first = &gate;
-    auto query = owner.create_query("dispatch-retry", {},hooks,cspark::test::with_dispatch(callbacks), std::move(backend));
+    auto query = owner.create_query("dispatch-retry", {},hooks,lemo::test::with_dispatch(callbacks), std::move(backend));
     std::future<void> cancellation;
     struct Release { AsyncGate &gate; ~Release() { gate.open(); } } release{gate};
     query->initialize(); query->submit_tasks({1, 1}, {simulated_task("dispatch-retry", 1, 0)});
@@ -1167,7 +1169,7 @@ void dispatch_retry(const fs::path &root, bool cancel) {
         check(!reply_ready(cancellation), "cancel ignored admitted retry call");
         gate.open(); cancellation.get();
         bool observed = false;
-        wait([&] { try { cspark::test::observe_scheduler(*query); } catch (const Cancelled &) { observed = true; } return observed; });
+        wait([&] { try { lemo::test::observe_scheduler(*query); } catch (const Cancelled &) { observed = true; } return observed; });
         query->detach();
         check(remote->calls == 1 && !selected && released == 0,
             "cancel resubmitted or selected an ambiguous attempt, or freed unknown occupancy");
@@ -1367,7 +1369,7 @@ void coordinator_dispatch(const fs::path &root) {
         inputs.push_back(root / ("source-" + std::to_string(i)));
         std::ofstream(inputs.back()) << "fixture input is never executed";
     }
-    const auto plan = cspark::test::native_shuffle_tasks(inputs, 2);
+    const auto plan = lemo::test::native_shuffle_tasks(inputs, 2);
     auto execution = std::async(std::launch::async, [&] {
         try { coordinator.execute(plan); return false; } catch (const Cancelled &) { return true; }
     });
@@ -1402,7 +1404,7 @@ void coordinator_dispatch(const fs::path &root) {
     callbacks.confirm_result = [&](const auto &, const auto &, const auto &, const auto &) {
         return PreparedTaskResult{ [&] { selected = true; }};
     };
-    auto peer = owner->create_query("dispatch-peer", {}, {},cspark::test::with_dispatch(callbacks), std::make_unique<AsyncBackend>());
+    auto peer = owner->create_query("dispatch-peer", {}, {},lemo::test::with_dispatch(callbacks), std::make_unique<AsyncBackend>());
     peer->initialize(); peer->submit_tasks({1, 1}, {simulated_task("dispatch-peer", 1, 0)});
     wait([&] { return selected.load(); }); peer->detach();
     std::cerr<<"dispatch observed sends="<<sends<<" maximum="<<maximum<<" releases="<<releases<<" entered_releases="<<entered_releases<<'\n';
@@ -1447,7 +1449,7 @@ void coordinator_parallel_preparation(const fs::path &root, unsigned scenario) {
                 gate.wait();
                 WorkerResourceConfig config; config.slots=8; config.threads=8; config.memory_bytes=64000000;
                 std::ostringstream out;
-                out << "CSPARK_WORKER_INVENTORY 3 \"prepare-worker\" \"v2.0.0\" "
+                out << "LEMO_WORKER_INVENTORY 3 \"prepare-worker\" \"v2.0.0\" "
                     << WorkerInventory{}.task_protocol << " 9 \"duckdb_hash_2_0_0\" 8 8 64000000 0 1 1 "
                     << std::quoted(encode_worker_resources(config)) << ' ' << (unsupported ? 0 : 2);
                 return {0,out.str()};
@@ -1500,7 +1502,7 @@ void coordinator_parallel_preparation(const fs::path &root, unsigned scenario) {
         inputs.push_back(root/("input-"+std::to_string(i)));
         std::ofstream(inputs.back()) << "fixture input is never executed";
     }
-    const auto plan = cspark::test::native_shuffle_tasks(inputs,2);
+    const auto plan = lemo::test::native_shuffle_tasks(inputs,2);
     auto execution = std::async(std::launch::async,[&] {
         try { coordinator.execute_result(plan, QueryResultDelivery::RemotePartitions); return 0; }
         catch (const Cancelled &) { return 1; }
@@ -1573,12 +1575,12 @@ void callback_concurrency(const fs::path &root) {
         --confirming;
         return PreparedTaskResult{ [&] { ++selected; }};
     };
-    auto incomplete = cspark::test::with_dispatch(callbacks); incomplete.confirm_result = {};
+    auto incomplete = lemo::test::with_dispatch(callbacks); incomplete.confirm_result = {};
     rejects([&] { owner.create_query("missing-confirm-result", {}, {}, incomplete, std::make_unique<AsyncBackend>()); });
-    incomplete = cspark::test::with_dispatch(callbacks); incomplete.read_result = {};
+    incomplete = lemo::test::with_dispatch(callbacks); incomplete.read_result = {};
     rejects([&] { owner.create_query("missing-read-result", {}, {}, incomplete, std::make_unique<AsyncBackend>()); });
     auto backend = std::make_unique<AsyncBackend>(); backend->nodes[0].slots = 8;
-    auto query = owner.create_query("parallel-callbacks", {}, {},cspark::test::with_dispatch(callbacks), std::move(backend));
+    auto query = owner.create_query("parallel-callbacks", {}, {},lemo::test::with_dispatch(callbacks), std::move(backend));
     struct Release { AsyncGate &a, &b, &c; ~Release() { a.open(); b.open(); c.open(); } } release{prepare_gate, read_gate, confirm_gate};
     query->initialize();
     std::vector<RemoteTask> tasks;
@@ -1607,7 +1609,7 @@ void callback_concurrency(const fs::path &root) {
         hooks.confirm_result = [done](const auto &, const auto &, const auto &, const auto &) {
             return PreparedTaskResult{ [done] { done->store(true); }};
         };
-        auto other = owner.create_query(name, {}, {},cspark::test::with_dispatch(hooks), std::make_unique<AsyncBackend>());
+        auto other = owner.create_query(name, {}, {},lemo::test::with_dispatch(hooks), std::make_unique<AsyncBackend>());
         other->initialize(); other->submit_tasks({1, 1}, {simulated_task(name, 1, 0)});
         wait([&] { return done->load(); });
         other->detach();
@@ -1621,7 +1623,7 @@ void callback_concurrency(const fs::path &root) {
     wait([&] { return confirm_calls == 1 && read_calls >= 4; }); peer("confirm-peer");
     check(confirm_calls == 1 && selected == 0, "confirmation fence did not retain stateful handoff");
     confirm_gate.open(); wait([&] { return selected == 8; });
-    std::vector<TaskSetEvent> events; wait([&] { events = cspark::test::observe_scheduler(*query); return !events.empty(); });
+    std::vector<TaskSetEvent> events; wait([&] { events = lemo::test::observe_scheduler(*query); return !events.empty(); });
     check(events.size() == 1 && events[0].results.size() == 8 && *materialized == 8 && prepare_peak == 2 && read_peak == 2 && confirm_peak == 1,
         "bounded callback pipeline lost results or concurrency");
     query->detach();
@@ -1644,7 +1646,7 @@ void cancel_result_read(const fs::path &root) {
         ++confirms; return PreparedTaskResult{ [&] { ++selected; }};
     };
     SchedulingHooks hooks; hooks.release = [&](const auto &, const auto &) { ++releases; };
-    auto query = owner.create_query("cancel-read", {},hooks,cspark::test::with_dispatch(callbacks), std::make_unique<AsyncBackend>());
+    auto query = owner.create_query("cancel-read", {},hooks,lemo::test::with_dispatch(callbacks), std::make_unique<AsyncBackend>());
     struct Release { AsyncGate &gate; ~Release() { gate.open(); } } release{gate};
     query->initialize();
     query->submit_tasks({1, 1}, {simulated_task("cancel-read", 1, 0), simulated_task("cancel-read", 1, 1)});
@@ -1657,7 +1659,7 @@ void cancel_result_read(const fs::path &root) {
     bool accepted = false;
     while (!accepted) {
         check(std::chrono::steady_clock::now() < deadline, "cancellation was blocked by independent read");
-        try { cspark::test::observe_scheduler(*query); } catch (const Cancelled &) { accepted = true; }
+        try { lemo::test::observe_scheduler(*query); } catch (const Cancelled &) { accepted = true; }
     }
     query->abandon(true); gate.open(); query->detach();
     check(confirms == 0 && selected == 0 && releases == 0, "cancelled read confirmed, selected or freed unknown output");
@@ -1675,13 +1677,13 @@ void failed_result_read(const fs::path &root) {
     callbacks.confirm_result = [&](const auto &, const auto &, const auto &, const auto &) {
         ++confirms; return PreparedTaskResult{};
     };
-    auto query = owner.create_query("failed-read", {}, {},cspark::test::with_dispatch(callbacks), std::make_unique<AsyncBackend>());
+    auto query = owner.create_query("failed-read", {}, {},lemo::test::with_dispatch(callbacks), std::make_unique<AsyncBackend>());
     query->initialize(); query->submit_tasks({1, 1}, {simulated_task("failed-read", 1, 0)});
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     std::vector<TaskSetEvent> events;
     while (events.empty()) {
         check(std::chrono::steady_clock::now() < deadline, "failed read did not return to TaskSet owner");
-        events = cspark::test::observe_scheduler(*query);
+        events = lemo::test::observe_scheduler(*query);
     }
     check(events.size() == 1 && events[0].kind == TaskSetEventKind::Failed && events[0].reason.kind == TaskFailureKind::InvalidResult &&
         confirms == 0, "read failure reached confirmation or changed classification");
@@ -1747,7 +1749,7 @@ void scheduling_cycle(const fs::path &root) {
     callbacks.confirm_result = [&](const auto &, const auto &, const auto &, const auto &) {
         return PreparedTaskResult{ [&] { ++selected; }};
     };
-    TaskSchedulerImpl query_owner; auto query_context = query_owner.create_query("cycle", {},hooks,cspark::test::with_dispatch(callbacks), std::move(backend)); auto &query = *query_context;
+    TaskSchedulerImpl query_owner; auto query_context = query_owner.create_query("cycle", {},hooks,lemo::test::with_dispatch(callbacks), std::move(backend)); auto &query = *query_context;
     query.initialize();
     std::vector<RemoteTask> tasks;
     for (uint32_t i = 0; i < task_count; ++i) tasks.push_back(simulated_task("cycle", 1, i));
@@ -1755,7 +1757,7 @@ void scheduling_cycle(const fs::path &root) {
     query.submit_tasks({1, 1}, std::move(tasks));
     std::vector<TaskSetEvent> events;
     while (events.empty()) {
-        events = cspark::test::observe_scheduler(query);
+        events = lemo::test::observe_scheduler(query);
         if (std::chrono::steady_clock::now() - begin >= std::chrono::seconds(3)) {
             auto lock=query.lock_state();
             const auto stats=query.work_stats();
@@ -1786,7 +1788,7 @@ void completed_readiness(const fs::path &root) {
     };
     auto backend = std::make_unique<AsyncBackend>(); auto *remote = backend.get();
     remote->nodes[0].slots = 0;
-    TaskSchedulerImpl query_owner; auto query_context = query_owner.create_query("completed-ready", {},hooks,cspark::test::with_dispatch(callbacks), std::move(backend)); auto &query = *query_context;
+    TaskSchedulerImpl query_owner; auto query_context = query_owner.create_query("completed-ready", {},hooks,lemo::test::with_dispatch(callbacks), std::move(backend)); auto &query = *query_context;
     query.initialize(); query.submit_tasks({1, 1}, {simulated_task("completed-ready", 1, 0)});
     const auto ready_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     while (pending != 1) {
@@ -1795,7 +1797,7 @@ void completed_readiness(const fs::path &root) {
     }
     { auto lock = query.lock_state(); remote->nodes[0].slots = 1; }
     std::vector<TaskSetEvent> events;
-    for (unsigned turn = 0; turn < 5 && events.empty(); ++turn) events = cspark::test::observe_scheduler(query);
+    for (unsigned turn = 0; turn < 5 && events.empty(); ++turn) events = lemo::test::observe_scheduler(query);
     check(events.size() == 1 && events[0].kind == TaskSetEventKind::Completed && pending == 0,
         "completed TaskSet retained pending summary");
     struct LostBackend final : AsyncBackend {
@@ -1804,11 +1806,11 @@ void completed_readiness(const fs::path &root) {
         }
     };
     NetworkOptions options;options.max_attempts=1;
-    auto lost=query_owner.create_query("failure-exhaustion",options,{},cspark::test::with_dispatch(callbacks),std::make_unique<LostBackend>());
+    auto lost=query_owner.create_query("failure-exhaustion",options,{},lemo::test::with_dispatch(callbacks),std::make_unique<LostBackend>());
     lost->initialize();lost->submit_tasks({1,1},{simulated_task("failure-exhaustion",1,0)});
     events.clear();const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
     while(events.empty()) {
-        events=cspark::test::observe_scheduler(*lost);
+        events=lemo::test::observe_scheduler(*lost);
         check(std::chrono::steady_clock::now()<deadline,"infrastructure failure did not exhaust its Attempt budget");
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
@@ -1831,7 +1833,7 @@ void detached_readiness(const fs::path &root) {
     callbacks.confirm_result = [](const auto &, const auto &, const auto &, const auto &) { return PreparedTaskResult{ {}}; };
     callbacks.event = [](const auto &) {};
     auto backend = std::make_unique<AsyncBackend>(); backend->nodes[0].slots = 0;
-    auto query = owner.create_query("detach-ready", {},hooks,cspark::test::with_dispatch(callbacks), std::move(backend));
+    auto query = owner.create_query("detach-ready", {},hooks,lemo::test::with_dispatch(callbacks), std::move(backend));
     // Prepare without capacity, then detach an actual ready FIFO entry.
     query->initialize();
     query->submit_tasks({1, 1}, {simulated_task("detach-ready", 1, 0)});
@@ -1872,13 +1874,13 @@ void query_lock_progress() {
         callbacks.event=[](const auto &){};
         callbacks.read_result=[](const auto &,const auto &,const auto &){return std::vector<std::string>{std::string(64,'a')};};
         callbacks.confirm_result=[](const auto &,const auto &,const auto &,const auto &){return PreparedTaskResult{[]{}};};
-        return owner.create_query(id,{},fifo.scheduling(fifo.admit(id),resources),cspark::test::with_dispatch(callbacks),
+        return owner.create_query(id,{},fifo.scheduling(fifo.admit(id),resources),lemo::test::with_dispatch(callbacks),
             std::make_unique<CountingBackend>(worker,sends));
     };
     const auto complete=[](const std::shared_ptr<TaskSchedulerQuery> &query) {
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
         for(;;) {
-            for(const auto &event:cspark::test::observe_scheduler(*query)) {
+            for(const auto &event:lemo::test::observe_scheduler(*query)) {
                 check(event.kind==TaskSetEventKind::Completed,"query lock fixture failed");return;
             }
             check(std::chrono::steady_clock::now()<deadline,"query did not progress across state lock contention");
@@ -1945,7 +1947,7 @@ void taskset_offers(const fs::path &root) {
             return PreparedTaskResult{[] {}};
         };
         callbacks.event = [](const auto &) {};
-        return owner.create_query(id,{},fifo.scheduling(ticket,ledger),cspark::test::with_dispatch(callbacks),std::move(backend));
+        return owner.create_query(id,{},fifo.scheduling(ticket,ledger),lemo::test::with_dispatch(callbacks),std::move(backend));
     };
     auto younger = create("younger",second);
     auto younger_lock = younger->lock_state(); younger->initialize();
@@ -1965,7 +1967,7 @@ void taskset_offers(const fs::path &root) {
     };
     ready("older", 4);
     admit = true;
-    cspark::test::observe_scheduler(*older);
+    lemo::test::observe_scheduler(*older);
 
     for (;;) {
         { std::lock_guard<std::mutex> lock(mutex); if (dispatched.size() == 3) break; }
@@ -1991,8 +1993,8 @@ void taskset_offers(const fs::path &root) {
     }
     size_t completions=0;
     while (completions<3) {
-        for (const auto &event : cspark::test::observe_scheduler(*older)) { check(event.kind==TaskSetEventKind::Completed,"older TaskSet failed"); ++completions; }
-        for (const auto &event : cspark::test::observe_scheduler(*younger)) { check(event.kind==TaskSetEventKind::Completed,"younger TaskSet failed"); ++completions; }
+        for (const auto &event : lemo::test::observe_scheduler(*older)) { check(event.kind==TaskSetEventKind::Completed,"older TaskSet failed"); ++completions; }
+        for (const auto &event : lemo::test::observe_scheduler(*younger)) { check(event.kind==TaskSetEventKind::Completed,"younger TaskSet failed"); ++completions; }
         check(std::chrono::steady_clock::now()<deadline,"remaining TaskSets did not consume released resources");
     }
     older->detach(); younger->detach();
@@ -2019,12 +2021,12 @@ void pending_offer_bound(const fs::path &root) {
     callbacks.confirm_result = [](const auto &, const auto &, const auto &, const auto &) { return PreparedTaskResult{ {}}; };
     callbacks.event = [](const auto &) {};
     DispatchPipelineLimits limits; limits.preparation_threads = 1;
-    TaskSchedulerImpl query_owner(limits); auto query_context = query_owner.create_query("pending",{},hooks,cspark::test::with_dispatch(callbacks),std::make_unique<AsyncBackend>()); auto &query = *query_context;
+    TaskSchedulerImpl query_owner(limits); auto query_context = query_owner.create_query("pending",{},hooks,lemo::test::with_dispatch(callbacks),std::make_unique<AsyncBackend>()); auto &query = *query_context;
     query.initialize();
     std::vector<RemoteTask> tasks;
     for (uint32_t i=0;i<2000;++i) tasks.push_back(simulated_task("pending",4,i));
     query.submit_tasks({4,1},std::move(tasks));
-    for (size_t i=0;i<3;++i) check(cspark::test::observe_scheduler(query).empty(),"unadmitted TaskSet emitted completion");
+    for (size_t i=0;i<3;++i) check(lemo::test::observe_scheduler(query).empty(),"unadmitted TaskSet emitted completion");
     {auto lock=query.lock_state();check(decisions>0 && query.attempts().empty(),"capacity rejection created Attempts or did not run");}
     query.detach();
 }
@@ -2071,7 +2073,7 @@ void global_progress(const fs::path &root, int mode, bool cancel_first=false) {
         };
         callbacks.event=[&](const auto &){std::lock_guard<std::mutex> lock(events_mutex);event_threads.insert(std::this_thread::get_id());};
         const auto ticket=fifo.admit(id);
-        auto query=scheduler.create_query(id,{},fifo.scheduling(ticket,ledger),cspark::test::with_dispatch(callbacks),std::move(backend));
+        auto query=scheduler.create_query(id,{},fifo.scheduling(ticket,ledger),lemo::test::with_dispatch(callbacks),std::move(backend));
         query->initialize();
         query->submit_tasks({1,1},{simulated_task(id,1,0)});
         return query;
@@ -2091,7 +2093,7 @@ void global_progress(const fs::path &root, int mode, bool cancel_first=false) {
     auto third=create("third",selected_c,nullptr,nullptr,nullptr,nullptr,false);
     wait([&]{return selected_c.load();}); // No caller has polled any context.
     check(!selected_a.load() && !selected_b.load(),"test gate did not retain both earlier queries");
-    auto completion=cspark::test::observe_scheduler(*third);
+    auto completion=lemo::test::observe_scheduler(*third);
     check(completion.size()==1 && completion[0].kind==TaskSetEventKind::Completed &&
         completion[0].results[0].identity.query_id=="third", "query mailboxes crossed identities");
     {
@@ -2101,11 +2103,11 @@ void global_progress(const fs::path &root, int mode, bool cancel_first=false) {
     a.open();b.open();
     wait([&]{return selected_b.load() && (cancel_first || selected_a.load());});
     if(cancel_first) {
-        bool seen=false;try{cspark::test::observe_scheduler(*first);}catch(const Cancelled &){seen=true;}
+        bool seen=false;try{lemo::test::observe_scheduler(*first);}catch(const Cancelled &){seen=true;}
         check(seen && !selected_a.load(),"cancelled query selected a delayed result");
         first->abandon(true);
-    } else check(cspark::test::observe_scheduler(*first).size()==1,"first query lost completion");
-    check(cspark::test::observe_scheduler(*second).size()==1,"second query lost completion");
+    } else check(lemo::test::observe_scheduler(*first).size()==1,"first query lost completion");
+    check(lemo::test::observe_scheduler(*second).size()==1,"second query lost completion");
     first->detach();second->detach();third->detach();
     // A cancelled blocked submit has unknown remote termination; only explicit
     // close acknowledgement can release its reservation.
@@ -2150,14 +2152,14 @@ void delayed_stage_validation(const fs::path &root, bool delay_read = false) {
             return PreparedTaskResult{ [&, id = task.spec.identity] { selected.push_back(id); }};
         };
     }
-    auto query=scheduler.create_query("delayed",{}, {},cspark::test::with_dispatch(callbacks),std::make_unique<DelayedValidationBackend>(gate));
+    auto query=scheduler.create_query("delayed",{}, {},lemo::test::with_dispatch(callbacks),std::make_unique<DelayedValidationBackend>(gate));
     struct Release { AsyncGate &gate; ~Release(){gate.open();} } release{gate};
     query->initialize();
     auto tasks=[] {return std::vector<RemoteTask>{simulated_task("delayed",1,0),simulated_task("delayed",1,1)};};
     query->submit_tasks({1,1},tasks());
     const auto next=[&] {
         std::vector<TaskSetEvent> events;
-        for(unsigned i=0;i<300 && events.empty();++i)events=cspark::test::observe_scheduler(*query);
+        for(unsigned i=0;i<300 && events.empty();++i)events=lemo::test::observe_scheduler(*query);
         check(events.size()==1,"delayed validation event missing");return events.front();
     };
     const auto failed=next();
@@ -2202,7 +2204,7 @@ void sparse_task_events(const fs::path &root) {
         return PreparedTaskResult{ [&] { ++selected; }};
     };
     NetworkOptions options; options.task_timeout_ms = 0; options.admission_timeout_ms = 0;
-    auto query = owner.create_query("sparse-events", options, {},cspark::test::with_dispatch(callbacks), std::move(backend));
+    auto query = owner.create_query("sparse-events", options, {},lemo::test::with_dispatch(callbacks), std::move(backend));
     query->initialize();
     std::vector<RemoteTask> tasks;
     for (uint32_t i = 0; i < count; ++i) tasks.push_back(simulated_task("sparse-events", 1, i));
@@ -2234,7 +2236,7 @@ void sparse_task_events(const fs::path &root) {
     for (uint32_t i = 0; i < count; ++i) flood.push_back({i + 2, {"sparse-events", 1, i, 0}, "succeeded"});
     owner.status_updates(worker, flood);
     wait([&] { return selected == count; });
-    wait([&] { return !cspark::test::observe_scheduler(*query).empty(); });
+    wait([&] { return !lemo::test::observe_scheduler(*query).empty(); });
     check(remote->reads == count && remote->submits == count, "completion flood duplicated or lost an Attempt");
     check(query->work_stats().maximum_turn_steps <= 256, "query exceeded per-turn work budget");
     std::cout << "Sparse events " << count << " running tasks/50ms: " << idle_checks << " cancellation checks, " << idle_steps << " task steps\n";
@@ -2264,7 +2266,7 @@ void event_deadlines(const fs::path &root, bool admission, bool disabled = false
     options.admission_timeout_ms = admission ? 40 : 1000; options.task_timeout_ms = 40;
     if (disabled) { options.task_timeout_ms = 0; options.admission_timeout_ms = 0; options.rpc_timeout_ms = 1; }
     const auto name = admission ? "admission-deadline" : "notice-deadline";
-    auto query = owner.create_query(name, options, ledger,cspark::test::with_dispatch(callbacks), std::move(backend));
+    auto query = owner.create_query(name, options, ledger,lemo::test::with_dispatch(callbacks), std::move(backend));
     query->initialize(); query->submit_tasks({1, 1}, {simulated_task(name, 1, 91)});
     if (disabled) {
         const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
@@ -2293,7 +2295,7 @@ void event_deadlines(const fs::path &root, bool admission, bool disabled = false
     while (!expired) {
         check(std::chrono::steady_clock::now() < deadline, "deadline queue lost wakeup");
         try {
-            const auto events = cspark::test::observe_scheduler(*query);
+            const auto events = lemo::test::observe_scheduler(*query);
             if (!events.empty()) {
                 check(!admission && events.size() == 1 && events[0].kind == TaskSetEventKind::Failed &&
                     events[0].reason.kind == TaskFailureKind::ExecutorLost, "missing notice changed timeout classification");
@@ -2326,11 +2328,11 @@ void indexed_status_queries(const fs::path &root) {
     for (const auto &name : {"indexed-a", "indexed-b"}) {
         auto backend = std::make_unique<PushedStatusBackend>();
         backends.push_back(backend.get());
-        queries.push_back(owner.create_query(name, {}, {},cspark::test::with_dispatch(callbacks), std::move(backend)));
+        queries.push_back(owner.create_query(name, {}, {},lemo::test::with_dispatch(callbacks), std::move(backend)));
         queries.back()->initialize();
         queries.back()->submit_tasks({1, 1}, {simulated_task(name, 1, 777)});
     }
-    rejects([&] { owner.create_query("indexed-a", {}, {},cspark::test::with_dispatch(callbacks), std::make_unique<PushedStatusBackend>()); });
+    rejects([&] { owner.create_query("indexed-a", {}, {},lemo::test::with_dispatch(callbacks), std::make_unique<PushedStatusBackend>()); });
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     while (backends[0]->submits != 1 || backends[1]->submits != 1) {
         check(std::chrono::steady_clock::now() < deadline, "indexed queries did not dispatch");
@@ -2339,11 +2341,11 @@ void indexed_status_queries(const fs::path &root) {
     const auto worker = backends[0]->nodes[0].descriptor();
     owner.status_updates(worker, {{1, {"indexed-b", 1, 777, 0}, "succeeded"},
         {2, {"absent-query", 1, 777, 0}, "succeeded"}, {3, {"indexed-a", 1, 777, 0}, "running"}});
-    while (cspark::test::observe_scheduler(*queries[1]).empty())
+    while (lemo::test::observe_scheduler(*queries[1]).empty())
         check(std::chrono::steady_clock::now() < deadline, "indexed completion routed to wrong query");
-    check(backends[1]->reads == 1 && backends[0]->reads == 0 && cspark::test::observe_scheduler(*queries[0]).empty(), "mixed batch crossed query identities");
+    check(backends[1]->reads == 1 && backends[0]->reads == 0 && lemo::test::observe_scheduler(*queries[0]).empty(), "mixed batch crossed query identities");
     owner.status_updates(worker, {{4, {"indexed-a", 1, 777, 0}, "succeeded"}});
-    while (cspark::test::observe_scheduler(*queries[0]).empty())
+    while (lemo::test::observe_scheduler(*queries[0]).empty())
         check(std::chrono::steady_clock::now() < deadline, "indexed first query lost its completion");
     for (auto &query : queries) query->detach();
 }
@@ -2379,7 +2381,7 @@ void pushed_task_status(const fs::path &root) {
     callbacks.confirm_result = [&](const auto &,const auto &,const auto &, const auto &) {return PreparedTaskResult{[&]{++selected;}};};
     SchedulingHooks ledger;ledger.release=[&](const auto &,const auto &){++released;};
     NetworkOptions options;options.task_timeout_ms=3000;
-    auto query=owner.create_query("push-status",options,ledger,cspark::test::with_dispatch(callbacks),std::move(backend));query->initialize();
+    auto query=owner.create_query("push-status",options,ledger,lemo::test::with_dispatch(callbacks),std::move(backend));query->initialize();
     const char *phase="initial dispatch";
     const auto wait=[&](const auto &predicate) {
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
@@ -2389,7 +2391,7 @@ void pushed_task_status(const fs::path &root) {
         }
     };
     const auto event=[&] {
-        std::vector<TaskSetEvent> events;wait([&]{events=cspark::test::observe_scheduler(*query);return !events.empty();});check(events.size()==1,"duplicate pushed completion");return events[0];
+        std::vector<TaskSetEvent> events;wait([&]{events=lemo::test::observe_scheduler(*query);return !events.empty();});check(events.size()==1,"duplicate pushed completion");return events[0];
     };
     const auto task=[](uint32_t stage,uint32_t id){return simulated_task("push-status",stage,17 + id * 100);};
     SchedulingWorker worker;
@@ -2414,7 +2416,7 @@ void pushed_task_status(const fs::path &root) {
     }
     phase="terminal completion";check(event().kind==TaskSetEventKind::Completed && remote->reads==2 && selected==2 && released==2,"terminal notification did not fetch/select exactly once");
     owner.status_updates(worker,{{6,task(1,0).spec.identity,"succeeded"}});
-    check(cspark::test::observe_scheduler(*query).empty() && remote->reads==2,"late finished notification recreated a TaskSet");
+    check(lemo::test::observe_scheduler(*query).empty() && remote->reads==2,"late finished notification recreated a TaskSet");
 
     phase="failure dispatch";query->submit_tasks({2,1},{task(2,0),task(2,1)});wait([&]{return remote->submits==4;});
     {std::lock_guard<std::mutex> lock(remote->reply_mutex);remote->replies[remote_task_key(task(2,0).spec.identity)]={"fetch_failed",1,TaskFailure{TaskFailureCategory::Fetch,"fixture missing input",0,{}},{},{}};}
@@ -2425,14 +2427,14 @@ void pushed_task_status(const fs::path &root) {
     std::this_thread::sleep_for(std::chrono::milliseconds(30));
     check(released==3 && remote->reads==3 && remote->cancels==1,"retirement polled or released before terminal confirmation");
     owner.status_updates(worker,{{9,task(2,1).spec.identity,"succeeded"}});
-    phase="retirement confirmation";wait([&]{return released==4;});check(selected==2 && cspark::test::observe_scheduler(*query).empty(),"retired late success reached selection");
+    phase="retirement confirmation";wait([&]{return released==4;});check(selected==2 && lemo::test::observe_scheduler(*query).empty(),"retired late success reached selection");
 
     phase="loss dispatch";query->submit_tasks({3,1},{task(3,0)});wait([&]{return remote->submits==5;});
     SchedulingWorker replacement;
     {auto lock=query->lock_state();remote->nodes[0].alive=false;remote->nodes[0].outputs_lost=true;
         auto next=remote->nodes[0];next.alive=true;next.outputs_lost=false;next.incarnation="replacement";next.registration="new-generation";
         remote->nodes.push_back(next);replacement=next.descriptor();}
-    phase="loss retry";wait([&]{cspark::test::observe_scheduler(*query);query->take_worker_losses();return remote->submits==6;});
+    phase="loss retry";wait([&]{lemo::test::observe_scheduler(*query);query->take_worker_losses();return remote->submits==6;});
     auto retry=task(3,0).spec.identity;retry.attempt_id=1;
     owner.status_updates(worker,{{10,task(3,0).spec.identity,"succeeded"},{11,retry,"succeeded"}});
     check(remote->reads==3 && released==4,"expired sender freed unknown work or completed replacement Attempt");
@@ -2461,7 +2463,7 @@ void pushed_task_status(const fs::path &root) {
     {std::lock_guard<std::mutex> lock(remote->reply_mutex);remote->replies[remote_task_key(task(6,0).spec.identity)]={"running",1,{},{},{}};}
     owner.status_updates(replacement,{{4,task(6,0).spec.identity,"succeeded"}});
     bool contradicted=false;
-    try {wait([&]{cspark::test::observe_scheduler(*query);return false;});}
+    try {wait([&]{lemo::test::observe_scheduler(*query);return false;});}
     catch(const std::exception &error){contradicted=std::string(error.what()).find("terminal status notice/result mismatch")!=std::string::npos;}
     check(contradicted && remote->reads==7 && remote->submits==9 && released==7,"contradictory notice was replayed or freed unknown work");
     bool backpressured=false;size_t posted=0;
@@ -2486,7 +2488,7 @@ void detached_status_progress() {
     callbacks.confirm_result=[&](const auto &,const auto &,const auto &,const auto &){return PreparedTaskResult{[&]{++selected;}};};
     SchedulingHooks hooks;
     hooks.task_set_pending=[&](auto,auto,size_t pending){if(armed && !pending)detaching=true;};
-    auto first=owner.create_query("detached-status",{},hooks,cspark::test::with_dispatch(callbacks),std::move(backend));first->initialize();
+    auto first=owner.create_query("detached-status",{},hooks,lemo::test::with_dispatch(callbacks),std::move(backend));first->initialize();
     struct Release {AsyncGate &gate;~Release(){gate.open();}} release{gate};
     first->submit_tasks({1,1},{simulated_task("detached-status",1,0)});
     const auto wait=[&](const auto &ready){const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
@@ -2498,7 +2500,7 @@ void detached_status_progress() {
     for(unsigned i=0;i<3000 && !(announced=detaching.load());++i)std::this_thread::sleep_for(std::chrono::milliseconds(1));
     auto other_backend=std::make_unique<PushedStatusBackend>();auto *other=other_backend.get();
     const auto worker=other->nodes[0].descriptor();
-    auto second=owner.create_query("live-status",{}, {},cspark::test::with_dispatch(callbacks),std::move(other_backend));second->initialize();
+    auto second=owner.create_query("live-status",{}, {},lemo::test::with_dispatch(callbacks),std::move(other_backend));second->initialize();
     second->submit_tasks({1,1},{simulated_task("live-status",1,0)});
     const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
     while(!other->submits && std::chrono::steady_clock::now()<until)std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -2508,7 +2510,7 @@ void detached_status_progress() {
     bool completed=false,unlocked=false;
     auto state_probe=std::async(std::launch::async,[&]{auto lock=first->lock_state();});
     unlocked=state_probe.wait_for(std::chrono::seconds(1))==std::future_status::ready;
-    if(acknowledged)for(unsigned i=0;i<100 && !completed;++i)completed=!cspark::test::observe_scheduler(*second).empty();
+    if(acknowledged)for(unsigned i=0;i<100 && !completed;++i)completed=!lemo::test::observe_scheduler(*second).empty();
     const bool waiting=closing.wait_for(std::chrono::milliseconds(0))==std::future_status::timeout;
     gate.open();notices.get();state_probe.get();closing.get();
     check(announced && acknowledged && unlocked && completed && waiting && selected==1,
@@ -2570,7 +2572,7 @@ void busy_admission_rpc(const fs::path &root) {
     query->initialize();query->submit_tasks({1,1},{task});
     bool completed=false;const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
     while(!completed && std::chrono::steady_clock::now()<until)
-        for(const auto &event:cspark::test::observe_scheduler(*query)){check(event.kind==TaskSetEventKind::Completed,"Busy RPC query failed");completed=true;}
+        for(const auto &event:lemo::test::observe_scheduler(*query)){check(event.kind==TaskSetEventKind::Completed,"Busy RPC query failed");completed=true;}
     check(completed && rejected==1 && accepted==1 && released==2,"Busy RPC did not release and reselect exactly once");
     query->detach();check(ledger.empty(),"Busy RPC reservation leaked");
 }
@@ -2584,7 +2586,7 @@ int main(int argc,char **argv) {
     if (group != "events" && group != "scheduling" && group != "callbacks" && group != "status" && group != "recovery" && group != "pushed-status" && group != "pipeline" && group != "busy" && group != "result-cost" && group != "offer-alignment" && group != "dispatch-timing" && group != "batch-finalization" && group != "result-progress") {
         std::cerr << "unknown control-plane group\n"; return 1;
     }
-    const auto root = fs::temp_directory_path() / ("cspark-control-" + std::to_string(getpid()));
+    const auto root = fs::temp_directory_path() / ("lemo-control-" + std::to_string(getpid()));
     try {
         fs::create_directories(root);
         run_control_group(root,group);

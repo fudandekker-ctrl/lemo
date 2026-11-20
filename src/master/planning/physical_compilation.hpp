@@ -1,8 +1,8 @@
 #pragma once
 
-#include "cspark/plan/physical_lowering.hpp"
+#include "lemo/plan/physical_lowering.hpp"
 
-namespace cspark::physical::compilation {
+namespace lemo::physical::compilation {
 // Compiler partition bindings, not dispatchable Tasks. Ports are physical until
 // the native compiler returns and verifies its explicit port assignment.
 struct ComputationPartition {
@@ -102,4 +102,4 @@ EncodedPhysicalFragment compile_fragment(const FragmentRequest &, const NativeFr
 ExecutionRegionPlan plan_execution_regions(PhysicalComputationPlan, const PreparedPhysicalPlan &);
 CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan, const NativeFragmentFactory &);
 LoweringResult expand_execution_tasks(CompiledExecutionPlan);
-} // namespace cspark::physical::compilation
+} // namespace lemo::physical::compilation

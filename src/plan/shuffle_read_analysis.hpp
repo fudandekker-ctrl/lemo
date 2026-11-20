@@ -1,11 +1,11 @@
 #pragma once
-#include "cspark/plan/plan.hpp"
+#include "lemo/plan/plan.hpp"
 #include <algorithm>
 #include <map>
 #include <set>
 #include <sstream>
 #include <type_traits>
-namespace cspark::plan_analysis_detail {
+namespace lemo::plan_analysis_detail {
 template<class Plan,class Stage>
 PhysicalShuffleReadAnalysis analyze(const Plan &plan,const Stage &stage) {
     PhysicalShuffleReadAnalysis result;

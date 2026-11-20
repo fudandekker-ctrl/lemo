@@ -1,9 +1,9 @@
-#include "cspark/optimizer/physical.hpp"
-#include "cspark/optimizer/runtime_filter.hpp"
+#include "lemo/optimizer/physical.hpp"
+#include "lemo/optimizer/runtime_filter.hpp"
 #include <functional>
 #include <iostream>
 
-namespace p = cspark::physical;
+namespace p = lemo::physical;
 void check(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
 }

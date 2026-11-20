@@ -328,8 +328,8 @@ function instanceConfiguration(instance) {
       ['监听地址',settings.listen_addresses===''?'未启用 TCP':settings.listen_addresses],['服务端口',settings.port],
       ['Unix socket 目录',settings.unix_socket_directories],['部署用户',pg.user],['下游 Master',pg.master],
       ['最大连接数',settings.max_connections],['共享缓冲区',settings.shared_buffers],['语句超时',settings.statement_timeout],
-      ['TLS',settings.ssl],['密码加密方式',settings.password_encryption],['默认计算分区数',settings['cspark.partitions']],
-      ['结果批次行数',settings['cspark.batch_rows']],['结果批次字节数',settings['cspark.batch_bytes']],
+      ['TLS',settings.ssl],['密码加密方式',settings.password_encryption],['默认计算分区数',settings['lemo.query_partitions']],
+      ['结果批次行数',settings['lemo.query_result_batch_rows']],['结果批次字节数',settings['lemo.query_result_batch_bytes']],
       ['已绑定的 SQL 表',list(pg.mappings?.map(m=>m.schema+'.'+m.relation))]];
   }
   const deployed=instance.role==='worker' ? config.workers?.[instance.endpoint] || {} : config[instance.role];

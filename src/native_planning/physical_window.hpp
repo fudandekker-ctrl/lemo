@@ -1,7 +1,7 @@
 #pragma once
 #include "physical_builder.hpp"
 
-namespace cspark::native_physical {
+namespace lemo::native_physical {
 struct WindowLimitCandidate { uint32_t function; uint64_t limit; };
 using WindowLimitSelections = std::map<const duckdb::LogicalOperator *, WindowLimitCandidate>;
 using WindowSpecComparison = bool (*)(const duckdb::BoundWindowExpression &, const duckdb::BoundWindowExpression &);

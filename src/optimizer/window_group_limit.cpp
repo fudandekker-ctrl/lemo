@@ -1,6 +1,6 @@
-#include "cspark/optimizer/physical.hpp"
+#include "lemo/optimizer/physical.hpp"
 
-namespace cspark::physical {
+namespace lemo::physical {
 std::vector<WindowGroupLimitCandidate> select_window_group_limits(
     const std::vector<WindowGroupLimitCandidate> &candidates, bool enabled) {
     if (!enabled) return {};
@@ -18,4 +18,4 @@ std::vector<WindowGroupLimitCandidate> select_window_group_limits(
     for (const auto &entry : choices) result.push_back(entry.second);
     return result;
 }
-} // namespace cspark::physical
+} // namespace lemo::physical

@@ -1,7 +1,7 @@
-#include "cspark/protocol/write_result.hpp"
-#include "cspark/common/wire_text.hpp"
+#include "lemo/protocol/write_result.hpp"
+#include "lemo/common/wire_text.hpp"
 #include <sstream>
-namespace cspark {
+namespace lemo {
 namespace {
 void validate(const WriteResult &r) {
     wire_text::require(wire_text::valid_key(r.operation) && r.operation.size() <= 80 &&
@@ -16,4 +16,4 @@ std::string encode_write_result(const WriteResult &r) {
         << std::quoted(r.metadata) << ' ' << r.rows << ' ' << r.revision;
     return out.str();
 }
-} // namespace cspark
+} // namespace lemo

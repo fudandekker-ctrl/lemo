@@ -1,10 +1,10 @@
 #pragma once
-#include "cspark/plan/plan.hpp"
-#include "cspark/protocol/detail/task_binding_validation.hpp"
+#include "lemo/plan/plan.hpp"
+#include "lemo/protocol/detail/task_binding_validation.hpp"
 #include <set>
 #include <stdexcept>
 
-namespace cspark::test {
+namespace lemo::test {
 // Test-only legacy projection: retain the former TaskSpec conversion as a
 // differential input adapter, without keeping it on the production path.
 inline void verify_binding_projection(const PlanStage &stage,const PlanTask &task) {

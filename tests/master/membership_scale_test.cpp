@@ -1,7 +1,7 @@
-#include "cspark/master/registry.hpp"
-#include "cspark/master/scheduler_backend.hpp"
-#include "cspark/protocol/remote_task.hpp"
-#include "cspark/transport/server.hpp"
+#include "lemo/master/registry.hpp"
+#include "lemo/master/scheduler_backend.hpp"
+#include "lemo/protocol/remote_task.hpp"
+#include "lemo/transport/server.hpp"
 #include "../worker_commands_fixture.hpp"
 #include <atomic>
 #include <chrono>
@@ -14,7 +14,7 @@
 #include <condition_variable>
 #include <unistd.h>
 
-using namespace cspark;
+using namespace lemo;
 namespace fs=std::filesystem;
 namespace {
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
@@ -93,7 +93,7 @@ void history_gc() {
 
 }
 int main(int argc,char **argv) {
-    const auto root=fs::temp_directory_path()/("cspark-membership-scale-"+std::to_string(getpid()));
+    const auto root=fs::temp_directory_path()/("lemo-membership-scale-"+std::to_string(getpid()));
     try {
         if (argc==2 && std::string(argv[1])=="--gc") {history_gc();return 0;}
         registration_storms();

@@ -1,10 +1,10 @@
-#include "cspark/master/scheduling.hpp"
+#include "lemo/master/scheduling.hpp"
 #include <chrono>
 #include <iostream>
 #include <map>
 #include <stdexcept>
 
-using namespace cspark;
+using namespace lemo;
 namespace {
 void check(bool ok,const char *message) {if(!ok)throw std::runtime_error(message);}
 SchedulingWorker worker(size_t index,uint32_t slots) {

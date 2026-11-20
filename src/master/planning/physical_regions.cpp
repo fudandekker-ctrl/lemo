@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <tuple>
 
-namespace cspark::physical::compilation {
+namespace lemo::physical::compilation {
 namespace {
 void require(bool value, const std::string &message) {
     if (!value) throw InvalidPhysicalPlan("Execution regions: " + message);
@@ -97,7 +97,14 @@ ExecutionRegionPlan plan_execution_regions(PhysicalComputationPlan result,
             for (const auto &task : parent.partitions) narrow &= covered.count(task.id) != 0;
         }
         std::set<uint32_t> targets;
-        for (const auto &entry : assignments) narrow &= targets.insert(entry.second).second;
+        for (const auto &entry : assignments) {
+            narrow &= targets.insert(entry.second).second;
+            // Range Sort owns bucket-indexed tasks. A concatenating consumer
+            // can renumber its branch; keep the materialized boundary when
+            // that would erase the bucket identity from the region envelope.
+            if (parent.request.range && parent.request.range->role == NativeRangeRole::Sort)
+                narrow &= entry.first == entry.second;
+        }
         if (narrow) { successor.emplace(id,sink); task_owners.emplace(id,std::move(assignments)); }
         else {
             auto &owners = task_owners[id];
@@ -261,7 +268,10 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
                         require(port.kind == PartitionReadKind::Narrow && port.inputs.size() == 1,
                             "execution region crosses a materialized dependency");
                         const auto &parent = *records.at(first->stage_id);
-                        const auto found = std::find_if(parent.partitions.begin(), parent.partitions.end(),
+                        auto found = parent.partitions.end();
+                        if(first->task_id<parent.partitions.size() && parent.partitions[first->task_id].id==first->task_id)
+                            found=parent.partitions.begin()+first->task_id;
+                        else found=std::find_if(parent.partitions.begin(), parent.partitions.end(),
                             [&](const auto &value) { return value.id == first->task_id; });
                         require(found != parent.partitions.end(), "execution region parent task missing");
                         logical_partition = found->partition_id.value_or(found->id);
@@ -435,4 +445,4 @@ LoweringResult expand_execution_tasks(CompiledExecutionPlan compiled) {
     return result;
 }
 
-} // namespace cspark::physical::compilation
+} // namespace lemo::physical::compilation

@@ -1,7 +1,7 @@
-#include "cspark/storage/hdfs_files.hpp"
+#include "lemo/storage/hdfs_files.hpp"
 #include "sha256.hpp"
 #include "hdfs_read_backend.hpp"
-#include "cspark/executor/executor.hpp"
+#include "lemo/executor/executor.hpp"
 #include <duckdb/common/file_system.hpp>
 #include <algorithm>
 #include <atomic>
@@ -10,9 +10,9 @@
 #include <random>
 #include <sstream>
 
-namespace cspark {
+namespace lemo {
 namespace {
-constexpr const char *prefix = "hdfs://cspark-scan-";
+constexpr const char *prefix = "hdfs://lemo-scan-";
 struct Entry { std::string uri; hdfs_detail::Status status; };
 struct State {
     explicit State(std::unique_ptr<HdfsReadBackend> source) : reader(std::move(source)) {}
@@ -55,7 +55,7 @@ struct Handle : duckdb::FileHandle {
 class HdfsFileSystem final : public duckdb::FileSystem {
 public:
     std::shared_ptr<Routes> registry = std::make_shared<Routes>();
-    std::string GetName() const override { return "cspark-hdfs-scan"; }
+    std::string GetName() const override { return "lemo-hdfs-scan"; }
     bool CanHandleFile(const duckdb::string &path) override { return path.rfind(prefix, 0) == 0; }
     bool CanSeek() override { return true; }
     bool OnDiskFile(duckdb::FileHandle &) override { return false; }
@@ -150,7 +150,7 @@ HdfsReadStats HdfsReadSession::stats() const { return impl_->state->reader->stat
 void HdfsReadSession::configure(DuckDBExecutor &executor) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->state->check();
-    auto &filesystem = executor.register_file_system("cspark-hdfs-scan", std::make_unique<HdfsFileSystem>());
+    auto &filesystem = executor.register_file_system("lemo-hdfs-scan", std::make_unique<HdfsFileSystem>());
     auto registry = static_cast<HdfsFileSystem &>(filesystem).registry;
     if (std::find(impl_->registries.begin(), impl_->registries.end(), registry) != impl_->registries.end()) return;
     std::lock_guard<std::mutex> route_lock(registry->mutex);

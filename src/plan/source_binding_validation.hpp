@@ -1,8 +1,8 @@
 #pragma once
-#include "cspark/plan/logical.hpp"
+#include "lemo/plan/logical.hpp"
 #include <stdexcept>
 
-namespace cspark::bound_validation_detail {
+namespace lemo::bound_validation_detail {
 // The fixed source descriptor contract shared by SourceBinding and NativeQuery.
 // Checking it does not require manufacturing an identity Scan/Project tree.
 inline void validate_source_descriptor(const std::string &name, const Schema &schema,

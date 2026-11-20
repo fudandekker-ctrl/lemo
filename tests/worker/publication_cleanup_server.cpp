@@ -1,5 +1,5 @@
 #include "publication_cleanup_faults.hpp"
-namespace cspark::worker_detail::publication_test {
+namespace lemo::worker_detail::publication_test {
 ResultManifest read_manifest(const std::filesystem::path &path) {
     auto result=read_result_manifest(path);
     if(faults) {

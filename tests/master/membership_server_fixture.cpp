@@ -1,4 +1,4 @@
-#include "cspark/master/query_service.hpp"
+#include "lemo/master/query_service.hpp"
 #include <atomic>
 #include <csignal>
 #include <iostream>
@@ -8,9 +8,9 @@ int main(int argc,char **argv) {
     if(argc!=3)return 2;
     try {
         std::signal(SIGINT,stop);std::signal(SIGTERM,stop);
-        const cspark::Endpoint endpoint{argv[1],0};
-        cspark::ClusterQueryService server(endpoint,endpoint.host,argv[2],{},60000,
-            [](const cspark::NativeQuery &,uint32_t,const std::string &,const cspark::PlanningCheck &)->cspark::ExecutionPlan {throw std::invalid_argument("membership fixture does not accept queries");});
+        const lemo::Endpoint endpoint{argv[1],0};
+        lemo::ClusterQueryService server(endpoint,endpoint.host,argv[2],{},60000,
+            [](const lemo::NativeQuery &,uint32_t,const std::string &,const lemo::PlanningCheck &)->lemo::ExecutionPlan {throw std::invalid_argument("membership fixture does not accept queries");});
         std::cout<<"endpoint="<<server.endpoint().str()<<std::endl;
         while(!stopping)std::this_thread::sleep_for(std::chrono::milliseconds(100));
         return 0;

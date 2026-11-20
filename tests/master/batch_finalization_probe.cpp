@@ -1,10 +1,11 @@
+#include "lemo/common/environment.hpp"
 #include "control_fixture.hpp"
 #include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <numeric>
 
-namespace cspark::test {
+namespace lemo::test {
 // A white-box fixture only: no control thread, worker thread, RPC or SQL.
 // All transitions under observation call the actual TaskSetManager functions.
 struct BatchFinalizationProbe {
@@ -235,10 +236,12 @@ struct BatchFinalizationProbe {
     }
     static void admission_failure() {
         Fixture fixture(100,0,Clock::now());auto &query=*fixture.query;auto &manager=*fixture.manager;
-        query.next_attempt_[{1,0}]=query.options_.max_attempts;
+        manager.tasks_[0].tries=query.options_.max_attempts;
         std::vector<uint32_t> occupied(100,0);SchedulingOfferBatch offers(query.resource_candidates(occupied));
-        size_t budget=256;manager.advance(query,occupied,offers,budget);
-        check(manager.failure_ && manager.zombie_ && budget==255 && query.work_stats_.task_steps==1 &&
+        size_t budget=256;bool rejected=false;
+        try{manager.advance(query,occupied,offers,budget);}
+        catch(const std::runtime_error &error){rejected=std::string(error.what())=="network coordinator: attempt limit reached";}
+        check(rejected && budget==255 && query.work_stats_.task_steps==1 &&
             !fixture.grants && query.history_.empty(),"failed admission charged or launched its unvisited tail");
         std::cout<<"PASS BATCH_FAILURE: terminal Attempt limit stops admission after one charged visit\n";
     }
@@ -269,7 +272,7 @@ struct BatchFinalizationProbe {
     }
     static void run() {
         std::ofstream admissions, timings;
-        if(const auto *root=std::getenv("CSPARK_BATCH_PROBE_OUTPUT")) {
+        if(const auto *root=lemo::get_environment("LEMO_BATCH_PROBE_OUTPUT")) {
             admissions.open(std::string(root)+"/admission.csv");timings.open(std::string(root)+"/finalization.csv");
             check(bool(admissions)&&bool(timings),"cannot open batch probe evidence");
             admissions<<"workers,batch,grants,visited,finalized,untouched_finalized,budget_charged,reserve_callbacks,advance_us\n";
@@ -291,4 +294,4 @@ struct BatchFinalizationProbe {
     }
 };
 }
-void batch_finalization_probe() { cspark::test::BatchFinalizationProbe::run(); }
+void batch_finalization_probe() { lemo::test::BatchFinalizationProbe::run(); }

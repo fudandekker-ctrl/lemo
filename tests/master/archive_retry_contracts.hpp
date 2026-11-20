@@ -1,3 +1,4 @@
+#include "lemo/common/wire_namespace.hpp"
 struct ArchivePeer final:wire::Worker::Service {
     Endpoint endpoint;std::unique_ptr<grpc::Server> server;
     std::atomic<unsigned> calls{0};unsigned busy=0;bool network_failure=false;

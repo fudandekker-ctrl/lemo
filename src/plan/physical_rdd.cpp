@@ -1,12 +1,12 @@
-#include "cspark/plan/capacity.hpp"
-#include "cspark/plan/rdd.hpp"
+#include "lemo/plan/capacity.hpp"
+#include "lemo/plan/rdd.hpp"
 #include <algorithm>
 #include <limits>
 #include <map>
 #include <numeric>
 #include <set>
 
-namespace cspark::physical {
+namespace lemo::physical {
 namespace {
 void require(bool condition, const std::string &message) {
     if (!condition) throw InvalidPhysicalPlan("physical RDD: " + message);
@@ -16,6 +16,9 @@ std::vector<uint32_t> bucket_domain(uint32_t count) {
     std::vector<uint32_t> result(count); std::iota(result.begin(), result.end(), 0); return result;
 }
 bool contains(const std::vector<uint32_t> &domain, uint32_t partition) {
+    // Generated domains use the partition ordinal as identity. Sparse or
+    // reordered source domains retain the exact membership check below.
+    if(partition<domain.size() && domain[partition]==partition)return true;
     return std::find(domain.begin(), domain.end(), partition) != domain.end();
 }
 OutputRef evaluated_input(const PhysicalPlan &plan, OutputRef output) {
@@ -517,4 +520,4 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
         } else require(result.partitions.size() == 1, "ordered result requires the prepared Single domain");
     }
 }
-} // namespace cspark::physical
+} // namespace lemo::physical

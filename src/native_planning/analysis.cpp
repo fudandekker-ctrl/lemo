@@ -1,12 +1,12 @@
-#include "cspark/common/startup_trace.hpp"
-#include "cspark/native_planning/analysis.hpp"
-#include "cspark/native_planning/runtime.hpp"
-#include "cspark/duckdb/builtin_identity.hpp"
+#include "lemo/common/startup_trace.hpp"
+#include "lemo/native_planning/analysis.hpp"
+#include "lemo/native_planning/runtime.hpp"
+#include "lemo/duckdb/builtin_identity.hpp"
 #include <duckdb/main/client_context_state.hpp>
 #include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
 #include <mutex>
-#include "cspark/native_planning/task.hpp"
-#include "cspark/duckdb/types.hpp"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/duckdb/types.hpp"
 #include "query_internal.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/function/scalar_function.hpp>
@@ -23,7 +23,7 @@
 #include <set>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 namespace {
 namespace d=duckdb;
 void require(bool value,const std::string &message) {if(!value)throw std::invalid_argument(message);}

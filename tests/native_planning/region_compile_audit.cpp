@@ -1,8 +1,8 @@
 #include "../native_query_fixture.hpp"
-#include "cspark/native_planning/physical.hpp"
-#include "cspark/master/planning.hpp"
+#include "lemo/native_planning/physical.hpp"
+#include "lemo/master/planning.hpp"
 #include "../../src/master/planning/physical_compilation.hpp"
-#include "cspark/storage/immutable_file.hpp"
+#include "lemo/storage/immutable_file.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -45,9 +45,9 @@ void operator delete(void *p,std::size_t,std::align_val_t) noexcept {std::free(p
 void operator delete[](void *p,std::size_t,std::align_val_t) noexcept {std::free(p);}
 
 namespace {
-using namespace cspark;
+using namespace lemo;
 namespace fs=std::filesystem;
-namespace p=cspark::physical;
+namespace p=lemo::physical;
 using Clock=std::chrono::steady_clock;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 double cpu_ms(){rusage u{};check(!getrusage(RUSAGE_SELF,&u),"getrusage");return

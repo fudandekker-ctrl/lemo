@@ -1,9 +1,9 @@
-#include "cspark/master/scheduling.hpp"
+#include "lemo/master/scheduling.hpp"
 #include <set>
 #include <algorithm>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 SchedulingOfferBatch::SchedulingOfferBatch(std::vector<SchedulingCandidate> candidates)
     : candidates_(std::move(candidates)) {
     for (size_t i = 0; i < candidates_.size(); ++i)
@@ -24,7 +24,7 @@ std::optional<size_t> SchedulingOfferBatch::reserve(size_t start, const TaskIden
     if (empty()) return std::nullopt;
     start %= candidates_.size();
     // Like Spark's resourceOffers, reuse the resource view across Tasks and
-    // stop on successful placement. Keep cspark's normalized-load policy:
+    // stop on successful placement. Keep lemo's normalized-load policy:
     // rotate by original index within each equal-load group, then try heavier
     // groups only when the existing balance/readiness policy permits it.
     for (auto group = available_.begin(); group != available_.end();) {
@@ -82,4 +82,4 @@ void validate_task_set(const std::vector<TaskIdentity> &tasks) {
             throw std::invalid_argument("task set mixes queries/stages or repeats a task");
     }
 }
-} // namespace cspark
+} // namespace lemo

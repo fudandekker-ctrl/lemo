@@ -1,9 +1,9 @@
 #pragma once
-#include "cspark/protocol/task.hpp"
+#include "lemo/protocol/task.hpp"
 #include <set>
 #include <stdexcept>
 
-namespace cspark::test {
+namespace lemo::test {
 inline void check_selection(bool condition, const char *reason) {
     if (!condition) throw std::invalid_argument(reason);
 }
@@ -28,4 +28,4 @@ inline std::vector<TaskInput> selected_partition(const std::vector<ResultManifes
     }
     return inputs;
 }
-} // namespace cspark::test
+} // namespace lemo::test

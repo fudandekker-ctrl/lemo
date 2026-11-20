@@ -1,11 +1,11 @@
-#include "cspark/executor/result_stream.hpp"
+#include "lemo/executor/result_stream.hpp"
 #include <duckdb.hpp>
 #include <duckdb/main/http/http_transport_manager.hpp>
 #include <duckdb/main/query_result_stream.hpp>
 #include <duckdb/common/types/value.hpp>
 #include <duckdb/common/types/timestamp.hpp>
 
-namespace cspark {
+namespace lemo {
 struct ParquetResultStream::Impl {
     std::shared_ptr<DuckDBInstance> instance;
     duckdb_connection connection=nullptr;
@@ -101,4 +101,4 @@ std::optional<ResultRow> ParquetResultStream::next() {
 void ParquetResultStream::request_stop() {
     impl_->stopped->store(true);duckdb_interrupt(impl_->connection);
 }
-} // namespace cspark
+} // namespace lemo

@@ -1,13 +1,14 @@
+#include "lemo/common/wire_namespace.hpp"
 #include <google/protobuf/unknown_field_set.h>
 #include "worker_wire.hpp"
-#include "cspark/common/fingerprint.hpp"
+#include "lemo/common/fingerprint.hpp"
 #include <stdexcept>
-#include "cspark/common/wire_text.hpp"
+#include "lemo/common/wire_text.hpp"
 #include <set>
 #include <algorithm>
 #include <array>
 #include <mutex>
-namespace cspark {
+namespace lemo {
 struct SharedBroadcastDescription::Impl {
     std::string query;
     uint32_t stage = 0;
@@ -121,8 +122,8 @@ void apply_shared_broadcast_description(RemoteTask &task,const std::shared_ptr<c
     task.input_sha256.insert(value.digests.begin(),value.digests.end());task.broadcast_inputs.insert(value.cache_digests.begin(),value.cache_digests.end());
     task.broadcasts=value.objects;task.broadcast_metadata_eligible=true;task.broadcast_description=description;
 }
-} // namespace cspark
-namespace cspark::protobuf {
+} // namespace lemo
+namespace lemo::protobuf {
 struct CheckedTaskDefinition::Impl {
     std::shared_ptr<const TaskComputationBase> computation;
     std::string encoded,query,registration;
@@ -986,4 +987,4 @@ TaskStatusUpdate from_wire(const wire::TaskStatusUpdate &value) {
     return decoded;
 }
 
-} // namespace cspark::protobuf
+} // namespace lemo::protobuf

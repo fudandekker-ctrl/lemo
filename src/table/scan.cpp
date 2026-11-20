@@ -1,9 +1,9 @@
-#include "cspark/table/scan.hpp"
-#include "cspark/common/floating_point.hpp"
-#include "cspark/storage/storage.hpp"
-#include "cspark/table/table.hpp"
-#include "cspark/executor/executor.hpp"
-#include "cspark/common/startup_trace.hpp"
+#include "lemo/table/scan.hpp"
+#include "lemo/common/floating_point.hpp"
+#include "lemo/storage/storage.hpp"
+#include "lemo/table/table.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/common/startup_trace.hpp"
 #include <algorithm>
 #include <charconv>
 #include <fstream>
@@ -11,7 +11,7 @@
 #include <string_view>
 #include <unistd.h>
 
-namespace cspark {
+namespace lemo {
 namespace fs = std::filesystem;
 namespace {
 void require(bool ok, const char *message) { if (!ok) throw std::runtime_error(std::string("scan planner: ") + message); }
@@ -109,7 +109,7 @@ DataType iceberg_type(std::string type) {
 struct Temporary {
     fs::path path;
     Temporary() {
-        auto name = (fs::temp_directory_path() / "cspark-iceberg-XXXXXX").string();
+        auto name = (fs::temp_directory_path() / "lemo-iceberg-XXXXXX").string();
         require(mkdtemp(name.data()) != nullptr, "temporary directory failed"); path = name;
     }
     ~Temporary() { std::error_code error; fs::remove_all(path, error); }
@@ -493,4 +493,4 @@ ScanPlanner::ScanPlanner(CatalogClient &catalog, const TableFormat &format, cons
 PlannedScan ScanPlanner::plan(const std::string &table, std::optional<int64_t> revision) const {
     return format_.plan(catalog_.load(table, revision), io_);
 }
-} // namespace cspark
+} // namespace lemo

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The supported entry point for cspark test preparation, selection and execution."""
+"""The supported entry point for lemo test preparation, selection and execution."""
 import sys
 sys.dont_write_bytecode = True
 
@@ -22,6 +22,17 @@ import xml.etree.ElementTree as ET
 from bootstrap_provenance import fingerprint
 from test_environment import Environment, EnvironmentError, default_jobs, digest, local_path
 
+def normalize_environment():
+    for key, value in list(os.environ.items()):
+        if key.startswith(('LEMO_', 'CSPARK_')):
+            suffix = key[5:] if key.startswith('LEMO_') else key[7:]
+            for alias in ('LEMO_' + suffix, 'CSPARK_' + suffix):
+                if alias in os.environ and os.environ[alias] != value:
+                    raise ValueError('conflicting environment settings: ' + key + ' and ' + alias)
+                os.environ[alias] = value
+
+
+normalize_environment()
 ROOT = Path(__file__).resolve().parents[1]
 TIERS = {'ut': 'ut', 'it': 'it', 'e2e': 'e2e', 'tooling': 'engineering'}
 SCRIPT_ONLY_MAIN = {'module_boundaries', 'console_diagnostics'}
@@ -59,7 +70,7 @@ def source_tests(root):
     labels = (root / 'cmake/TestLabels.cmake').read_text()
     tiers = {}
     for tier in TIERS.values():
-        match = re.search(r'cspark_label_tests\(' + tier + r'\s+(.*?)\)', labels, re.S)
+        match = re.search(r'lemo_label_tests\(' + tier + r'\s+(.*?)\)', labels, re.S)
         if not match:
             raise EnvironmentError('Missing CMake tier declaration: ' + tier)
         for name in re.sub(r'#[^\n]*', '', match[1]).split():
@@ -116,10 +127,10 @@ def features_for(selection, commands, prepare_targets=()):
     features = {'native'} if set(selection['main']) - SCRIPT_ONLY_MAIN or prepare_targets else set()
     for name in selection['main']:
         body = commands[name]
-        for marker, feature in [('CSPARK_S3_TEST_PYTHON', 'python'),
-                                ('CSPARK_DUCKDB_EXTENSIONS', 'extensions'),
-                                ('CSPARK_HUDI', 'hudi'), ('CSPARK_METADATA_ORACLE', 'oracle'),
-                                ('CSPARK_METADATA_BINARY', 'metadata'), ('CSPARK_ICEBERG_FIXTURE', 'fixture')]:
+        for marker, feature in [('LEMO_S3_TEST_PYTHON', 'python'),
+                                ('LEMO_DUCKDB_EXTENSIONS', 'extensions'),
+                                ('LEMO_HUDI', 'hudi'), ('LEMO_METADATA_ORACLE', 'oracle'),
+                                ('LEMO_METADATA_BINARY', 'metadata'), ('LEMO_ICEBERG_FIXTURE', 'fixture')]:
             if marker in body:
                 features.add(feature)
         if name.startswith('pg_hdfs_iceberg_') and name.endswith('_real') and '--webhdfs-read' not in body:
@@ -210,9 +221,10 @@ def test_environment(base, extensions):
     for key in list(env):
         if key.lower() in ('http_proxy', 'https_proxy', 'all_proxy'):
             env.pop(key)
+    env.pop('LEMO_PRIVATE_PG_DEBUG', None)
     env.pop('CSPARK_PRIVATE_PG_DEBUG', None)
     env['NO_PROXY'] = env['no_proxy'] = 'localhost,127.0.0.1,::1'
-    env['CSPARK_EXTENSION_DIRECTORY'] = str(extensions)
+    env['LEMO_EXTENSION_DIRECTORY'] = str(extensions)
     return env
 
 
@@ -235,7 +247,7 @@ def junit_results(path, namespace, expected):
 
 def auxiliary_timeout(name, env, default):
     """Only an explicit remote-observation config may opt out of its process deadline."""
-    path = env.get('CSPARK_TPCDS_REMOTE_CONFIG') if name == 'tpcds_remote' else None
+    path = env.get('LEMO_TPCDS_REMOTE_CONFIG') if name == 'tpcds_remote' else None
     if not path:
         return default
     value = json.loads(Path(path).read_text()).get('observation_timeout_seconds', default)
@@ -254,14 +266,14 @@ def positive(value):
 def parser():
     jobs, build_jobs = default_jobs()
     result = argparse.ArgumentParser(description=__doc__)
-    result.add_argument('--render-cspark-once', type=Path, help='Render existing cspark single-round evidence with the nightly template; no SQL')
+    result.add_argument('--render-lemo-once', '--render-cspark-once', dest='render_cspark_once', type=Path, help='Render existing lemo single-round evidence with the nightly template; no SQL')
     result.add_argument('--spark-baseline', type=Path, help='Existing complete nightly evidence directory supplying reused Spark samples')
-    result.add_argument('--tpcds-trace', type=int, nargs='+', metavar='Q', help='Trace selected SF10 queries once on cspark with oracle; no Spark or archive')
+    result.add_argument('--tpcds-trace', type=int, nargs='+', metavar='Q', help='Trace selected SF10 queries once on lemo with oracle; no Spark or archive')
     result.add_argument('--trace-runtime-filter', choices=['on','off'], help='Trace-only runtime filter comparison; fixes AQE off in both groups')
     result.add_argument('--trace-shuffle-parquet', choices=['baseline','no-bloom','no-dictionary','no-statistics'], help='Trace-only partitioned Shuffle Parquet experiment; defaults remain unchanged')
     result.add_argument('--trace-shuffle-memory-bytes', type=int, help='Trace-only output block memory budget; 0 keeps the file baseline')
     result.add_argument('--trace-shuffle-disk-bytes', type=int, help='Trace-only output block spill budget')
-    result.add_argument('--tpcds-cspark-once', action='store_true', help='SF10 Q01-Q99 once on cspark with oracle; no Spark, no nightly archive')
+    result.add_argument('--tpcds-lemo-once', '--tpcds-cspark-once', dest='tpcds_cspark_once', action='store_true', help='SF10 Q01-Q99 once on lemo with oracle; no Spark, no nightly archive')
     result.add_argument('--nightly', action='store_true', help='Fixed SF10 Q01-Q99 preview via tpcds_remote; never archives')
     result.add_argument('--nightly-exclusive', action='store_true', help='Request exclusive remote resources for performance measurement; default shared')
     result.add_argument('--nightly-prepared', type=Path, help='Use an explicitly prepared nightly directory without compilation')
@@ -280,7 +292,7 @@ def parser():
     modes.add_argument('--build-only', action='store_true', help='Build selected targets using verified existing dependencies')
     modes.add_argument('--execute-only', action='store_true', help='Execute tests using verified existing dependencies and build')
     result.add_argument('--pg-source-archive', type=Path, help='Read-only PostgreSQL source archive for offline preparation')
-    result.add_argument('--prepare-target', action='append', choices=['cspark', 'cspark_pg', 'cluster_membership_server_fixture', 'cluster_service_fixture', 'output_benchmark'], default=[],
+    result.add_argument('--prepare-target', action='append', type=lambda value: {'cspark': 'lemo', 'cspark_pg': 'lemo_pg'}.get(value, value), choices=['lemo', 'lemo_pg', 'cspark', 'cspark_pg', 'cluster_membership_server_fixture', 'cluster_service_fixture', 'output_benchmark'], default=[],
                         help='Additional runtime artifact for prepare-only (no extra test dependencies)')
     result.add_argument('--build-dir', type=Path, default=Path('build/test-runner'))
     result.add_argument('--debug-link-mode', choices=['standard', 'fast'], default='fast', help='Apple Debug identical-function folding policy; full debug info is retained')
@@ -351,7 +363,7 @@ class Runner:
     def command(self, args, env=None, capture=False, allow_failure=False, timeout=None):
         args = list(map(str, args))
         env = dict(os.environ if env is None else env, PYTHONDONTWRITEBYTECODE='1',
-                   CSPARK_FAST_DEBUG_LINK='ON' if self.args.debug_link_mode == 'fast' else 'OFF')
+                   LEMO_FAST_DEBUG_LINK='ON' if self.args.debug_link_mode == 'fast' else 'OFF')
         log = self.output / ('command-%03d.log' % (len(self.report['commands']) + 1)) if self.output else None
         started = time.monotonic()
         record = {'argv': args, 'log': str(log) if log else None}
@@ -470,8 +482,8 @@ class Runner:
                                   '-DCMAKE_CXX_COMPILER=' + toolchain['CXX'][0]]
         cache_arguments = ['-DCMAKE_C_COMPILER_LAUNCHER=' + cache_launcher,
                            '-DCMAKE_CXX_COMPILER_LAUNCHER=' + cache_launcher,
-                           '-DCSPARK_GRPC_PREFIX=' + dependency_prefix,
-                           '-DCSPARK_FAST_DEBUG_LINK=' + ('ON' if self.args.debug_link_mode == 'fast' else 'OFF'),
+                           '-DLEMO_GRPC_PREFIX=' + dependency_prefix,
+                           '-DLEMO_FAST_DEBUG_LINK=' + ('ON' if self.args.debug_link_mode == 'fast' else 'OFF'),
                            *compiler_arguments]
         self.report['build_cache'] = {'compiler_launcher': cache_launcher, 'grpc_prefix': dependency_prefix}
         cache_status = ('enabled' if cache_launcher else
@@ -489,10 +501,10 @@ class Runner:
             (self.build / 'test-runner.json').write_text(json.dumps({'root': str(self.root), 'status': 'configuring'}))
             if selection['main'] or self.args.prepare_target:
                 configure = ['cmake', '-S', self.root, '-B', self.build, '-G', 'Ninja',
-                              '-DCSPARK_MANAGED_BUILD=ON',
-                              '-DBUILD_TESTING=ON', '-DCSPARK_FRONTEND_ONLY=OFF',
-                              '-DCSPARK_SCRIPT_TESTS_ONLY=' + ('ON' if script_tests_only else 'OFF'),
-                              '-DCSPARK_TEST_PARALLEL_JOBS=' + str(self.args.jobs),
+                              '-DLEMO_MANAGED_BUILD=ON',
+                              '-DBUILD_TESTING=ON', '-DLEMO_FRONTEND_ONLY=OFF',
+                              '-DLEMO_SCRIPT_TESTS_ONLY=' + ('ON' if script_tests_only else 'OFF'),
+                              '-DLEMO_TEST_PARALLEL_JOBS=' + str(self.args.jobs),
                               '-DCMAKE_BUILD_TYPE=' + self.args.build_type, *cache_arguments, *environment.cmake_arguments(features)]
                 import project_build
                 requested_configuration = project_build.signature(self.root, configure)
@@ -548,12 +560,12 @@ class Runner:
                      if Path(arg).is_file() and any(Path(arg).resolve().is_relative_to(directory.resolve())
                                                    for directory in (self.build, environment.metadata))}
         for target in self.args.prepare_target:
-            path = self.build / ('cspark_pg.so' if target == 'cspark_pg' else target)
+            path = self.build / ('lemo_pg.so' if target == 'lemo_pg' else target)
             if not path.is_file():
                 raise EnvironmentError('Prepared runtime artifact missing: ' + str(path))
             artifacts[str(path.resolve())] = digest(path)
         if 'metadata' in features:
-            binary = environment.metadata / 'cspark-metadata'
+            binary = environment.metadata / 'lemo-metadata'
             if not binary.is_file():
                 raise EnvironmentError('Prepared metadata binary missing; run the build phase')
             artifacts[str(binary.resolve())] = digest(binary)
@@ -594,9 +606,9 @@ class Runner:
 
     def execute(self, environment, selection):
         env = test_environment(os.environ, environment.extensions)
-        env['CSPARK_GRPC_PYTHON'] = str(self.build / 'generated')
+        env['LEMO_RPC_PYTHON_MODULE_DIRECTORY'] = env['CSPARK_GRPC_PYTHON'] = str(self.build / 'generated')
         if 'hudi' in self.report['features']:
-            env['CSPARK_HUDI_BRIDGE'] = str(environment.hudi / 'run')
+            env['LEMO_STORAGE_HUDI_BRIDGE_PATH'] = env['CSPARK_HUDI_BRIDGE'] = str(environment.hudi / 'run')
         for namespace, build in [('main', self.build), ('metadata', environment.metadata)]:
             names = selection[namespace]
             if not names:
@@ -617,9 +629,9 @@ class Runner:
                          env=env, allow_failure=True)
             self.report['results'].extend(junit_results(xml, namespace, names))
         if 'hdfs_writer_contract' in selection['auxiliary']:
-            env['CSPARK_HDFS_WRITER_ROOT'] = str(environment.hdfs_writer)
+            env['LEMO_HDFS_WRITER_ROOT'] = str(environment.hdfs_writer)
         if 'hdfspp_contract' in selection['auxiliary']:
-            env['CSPARK_HDFSPP_ROOT'] = str(environment.hdfspp)
+            env['LEMO_HDFSPP_ROOT'] = str(environment.hdfspp)
         for name in selection['auxiliary']:
             python = environment.python if name in ('resident_binding', 'membership_remote', 'scheduler_remote') else sys.executable
             result = self.command([python, '-m', 'unittest', 'discover', '-s', 'scripts',
@@ -658,7 +670,7 @@ class Runner:
         if self.args.list:
             print(json.dumps(self.report, indent=2))
             return 0
-        if self.args.tpcds_trace or self.args.tpcds_cspark_once or (self.args.nightly and not os.environ.get('CSPARK_TPCDS_REMOTE_CONFIG')):
+        if self.args.tpcds_trace or self.args.tpcds_cspark_once or (self.args.nightly and not os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
             from nightly_remote import workflow
             # The built-in path owns its isolated remote build and evidence.
             workflow(self.root, check_only=self.args.check_only, prepare_only=self.args.prepare_only,
@@ -669,6 +681,13 @@ class Runner:
             return 0
         if 'console_ui' in selection['auxiliary']:
             self.report['console_ui_node']=console_ui_tool()
+        if (any(name == 'pg_resident' or name.startswith('pg_resident_') for name in selection['main'])
+                and not (self.args.environment_only or self.args.prepare_only or self.args.build_only)):
+            from pg_frontend import require_unprivileged_user
+            try:
+                require_unprivileged_user()
+            except ValueError as error:
+                raise EnvironmentError(str(error)) from error
         environment = Environment(self.root, self.args, self.command)
         needs_engine = bool(selection['main'] or selection['metadata'])
         if self.args.check_only:
@@ -769,13 +788,13 @@ def main(argv=None):
                 raise ValueError('report evidence must belong to this checkout runs/')
             report = preview_cspark_once(target, args.spark_baseline)
             print('Report: ' + str(target / 'nightly.html'))
-            print('cspark execution %d/99; oracle %d/99; Spark reused, no SQL executed' % (
+            print('lemo execution %d/99; oracle %d/99; Spark reused, no SQL executed' % (
                 sum(q['cspark']['success'] for q in report['queries']), sum(q['oracle_checks'] is True for q in report['queries'])))
             return 0
         except (OSError, ValueError, KeyError) as error:
             print('Report rendering error: ' + str(error), file=sys.stderr)
             return 2
-    if args.nightly_exclusive and (not (args.nightly or args.tpcds_cspark_once or args.tpcds_trace) or os.environ.get('CSPARK_TPCDS_REMOTE_CONFIG')):
+    if args.nightly_exclusive and (not (args.nightly or args.tpcds_cspark_once or args.tpcds_trace) or os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
         print('--nightly-exclusive requires the built-in nightly/single-round/trace workflow', file=sys.stderr)
         return 2
     if args.retain_nightly:
@@ -802,26 +821,26 @@ def main(argv=None):
         if (len(set(args.tpcds_trace)) != len(args.tpcds_trace) or any(q < 1 or q > 99 for q in args.tpcds_trace)
                 or args.nightly or args.tpcds_cspark_once or args.spark_baseline or args.prepare_only
                 or args.environment_only or args.build_only or args.execute_only
-                or os.environ.get('CSPARK_TPCDS_REMOTE_CONFIG')):
+                or os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
             print('trace requires unique query IDs 1..99 and prepared artifacts; cannot combine with nightly, single-round, Spark baseline, builds or external driver', file=sys.stderr)
             return 2
-    if args.tpcds_cspark_once and (args.nightly or args.prepare_only or args.environment_only or args.build_only or args.execute_only or os.environ.get('CSPARK_TPCDS_REMOTE_CONFIG')):
-        print('cspark single-round mode consumes prepared artifacts and cannot be combined with nightly, build or an external driver', file=sys.stderr)
+    if args.tpcds_cspark_once and (args.nightly or args.prepare_only or args.environment_only or args.build_only or args.execute_only or os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
+        print('lemo single-round mode consumes prepared artifacts and cannot be combined with nightly, build or an external driver', file=sys.stderr)
         return 2
     if args.nightly or args.tpcds_cspark_once or args.tpcds_trace:
         if args.tests or args.case or args.rerun_failed or args.suite not in ('all', 'e2e'):
             print('nightly owns the full test selection', file=sys.stderr)
             return 2
         args.tests = ['tpcds_remote']
-        if not args.list and os.environ.get('CSPARK_TPCDS_REMOTE_CONFIG'):
+        if not args.list and os.environ.get('LEMO_TPCDS_REMOTE_CONFIG'):
             from nightly_report import read, validate_config
             try:
-                validate_config(read(os.environ['CSPARK_TPCDS_REMOTE_CONFIG']))
+                validate_config(read(os.environ['LEMO_TPCDS_REMOTE_CONFIG']))
             except (OSError, ValueError, KeyError) as error:
                 print('Nightly configuration error: ' + str(error), file=sys.stderr)
                 return 2
         if args.nightly:
-            os.environ['CSPARK_NIGHTLY_PREVIEW'] = '1'
+            os.environ['LEMO_NIGHTLY_PREVIEW'] = os.environ['CSPARK_NIGHTLY_PREVIEW'] = '1'
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     try:
         return Runner(ROOT, args).run()

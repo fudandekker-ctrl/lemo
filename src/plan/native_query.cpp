@@ -1,11 +1,11 @@
-#include "cspark/plan/native_query.hpp"
-#include "cspark/common/wire_text.hpp"
+#include "lemo/plan/native_query.hpp"
+#include "lemo/common/wire_text.hpp"
 #include <fstream>
 #include <iterator>
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool ok, const char *message) { if (!ok) throw std::invalid_argument(message); }
 }
@@ -45,4 +45,4 @@ NativeQuery read_native_query(const std::filesystem::path &path) {
     std::string wire{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
     return decode_native_query(wire);
 }
-} // namespace cspark
+} // namespace lemo

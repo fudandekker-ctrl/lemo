@@ -1,11 +1,11 @@
-#include "cspark/common/log_record.hpp"
+#include "lemo/common/log_record.hpp"
 #pragma once
 #include <filesystem>
 #include <memory>
 #include <mutex>
 #include <iostream>
 
-namespace cspark::worker_detail {
+namespace lemo::worker_detail {
 // Claim cleanup without waiting under the Worker state lock. Keep the claim
 // through I/O, but restore state locking before publishing deletion/quotas.
 class CleanupClaim {
@@ -42,4 +42,4 @@ inline bool remove_staged_files(const std::filesystem::path &path, std::shared_p
     lease.reset();
     return true;
 }
-} // namespace cspark::worker_detail
+} // namespace lemo::worker_detail

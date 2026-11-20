@@ -1,15 +1,16 @@
-#include "cspark/plan/plan.hpp"
-#include "cspark/native_planning/task.hpp"
-#include "cspark/native_planning/state.hpp"
-#include "cspark/executor/executor.hpp"
-#include "cspark/executor/native_plan.hpp"
-#include "cspark/worker/task_execution.hpp"
-#include "cspark/worker/block_store.hpp"
-#include "cspark/worker/shuffle_io.hpp"
-#include "cspark/protocol/log_context.hpp"
-#include "cspark/storage/immutable_file.hpp"
-#include "cspark/transport/client.hpp"
-#include "cspark/transport/server.hpp"
+#include "lemo/common/environment.hpp"
+#include "lemo/plan/plan.hpp"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/native_planning/state.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/executor/native_plan.hpp"
+#include "lemo/worker/task_execution.hpp"
+#include "lemo/worker/block_store.hpp"
+#include "lemo/worker/shuffle_io.hpp"
+#include "lemo/protocol/log_context.hpp"
+#include "lemo/storage/immutable_file.hpp"
+#include "lemo/transport/client.hpp"
+#include "lemo/transport/server.hpp"
 #include "../native_task_plan_fixture.hpp"
 #include "../../src/worker/shuffle_inputs.hpp"
 #include <duckdb.hpp>
@@ -29,11 +30,11 @@
 #include <unistd.h>
 
 namespace {
-using namespace cspark;
+using namespace lemo;
 namespace fs=std::filesystem;
 std::string read(const fs::path &p) {std::ifstream f(p);if(!f)throw std::runtime_error("missing probe input: "+p.string());return {std::istreambuf_iterator<char>(f),{}};}
 uint64_t rss() {std::ifstream f("/proc/self/statm");uint64_t total=0,resident=0;f>>total>>resident;return resident*static_cast<uint64_t>(sysconf(_SC_PAGESIZE));}
-std::string env(const char *key,const std::string &fallback={}) {auto v=std::getenv(key);return v?v:fallback;}
+std::string env(const char *key,const std::string &fallback={}) {auto v=lemo::get_environment(key);return v?v:fallback;}
 
 void probe_native_shuffle(const fs::path &out) {
     if (!fs::create_directory(out)) throw std::runtime_error("native Shuffle probe requires a fresh directory");
@@ -85,14 +86,14 @@ void probe_native_shuffle(const fs::path &out) {
 
 void probe_worker_native_shuffle(const fs::path &out) {
     if (!fs::create_directory(out)) throw std::runtime_error("native Shuffle probe requires a fresh directory");
-    setenv("CSPARK_NATIVE_SHUFFLE_STORAGE", "1", 1);
-    setenv("CSPARK_SHUFFLE_OUTPUT_DISK_BYTES", "9223372036854775807", 1);
+    setenv("LEMO_WORKER_SHUFFLE_NATIVE_STORAGE_ENABLED", "1", 1);
+    setenv("LEMO_WORKER_SHUFFLE_OUTPUT_DISK_BYTES", "9223372036854775807", 1);
     const ExecutorResources limits{2, 4831838208ULL, 12884901888ULL};
     auto instance = std::make_shared<DuckDBInstance>((out / "writer-spill").string(), limits);
     DuckDBExecutor writer(instance);
     DuckDBExecutor reader((out / "reader-spill").string(), limits);
     const auto input = out / "source.parquet";
-    const auto row_count = env("CSPARK_DIAGNOSTIC_NATIVE_ROWS", "1048576");
+    const auto row_count = env("LEMO_DIAGNOSTIC_NATIVE_ROWS", "1048576");
     const auto expected_rows = std::stoull(row_count);
     const auto source_sql = "SELECT i::BIGINT AS k, CASE WHEN i % 19 = 0 THEN NULL "
         "ELSE repeat(md5(i::VARCHAR), 16) END AS payload FROM range(" + std::to_string(expected_rows) + ") t(i)";
@@ -252,7 +253,7 @@ void probe_native_shuffle_buckets(const fs::path &out) {
 }
 }
 int main() {
-    if (const auto output = env("CSPARK_DIAGNOSTIC_WORKER_NATIVE_SHUFFLE"); !output.empty()) {
+    if (const auto output = env("LEMO_DIAGNOSTIC_WORKER_NATIVE_SHUFFLE"); !output.empty()) {
         try {
             probe_worker_native_shuffle(output);
             return 0;
@@ -261,7 +262,7 @@ int main() {
             return 1;
         }
     }
-    if (const auto buckets = env("CSPARK_DIAGNOSTIC_NATIVE_BUCKETS"); !buckets.empty()) {
+    if (const auto buckets = env("LEMO_DIAGNOSTIC_NATIVE_BUCKETS"); !buckets.empty()) {
         try {
             probe_native_shuffle_buckets(buckets);
             return 0;
@@ -270,7 +271,7 @@ int main() {
             return 1;
         }
     }
-    if (const auto native_shuffle = env("CSPARK_DIAGNOSTIC_NATIVE_SHUFFLE"); !native_shuffle.empty()) {
+    if (const auto native_shuffle = env("LEMO_DIAGNOSTIC_NATIVE_SHUFFLE"); !native_shuffle.empty()) {
         try {
             probe_native_shuffle(native_shuffle);
             return 0;
@@ -279,24 +280,24 @@ int main() {
             return 1;
         }
     }
-    const auto path=env("CSPARK_DIAGNOSTIC_PLAN");
+    const auto path=env("LEMO_DIAGNOSTIC_PLAN");
     if(path.empty()){std::cout<<"external diagnostic plan not supplied\n";return 77;}
-    const fs::path out=env("CSPARK_DIAGNOSTIC_OUTPUT","/tmp/cspark-allocation-probe");fs::create_directories(out);
-    const auto mode=env("CSPARK_DIAGNOSTIC_MODE","dump");
-    if(env("CSPARK_DIAGNOSTIC_PROFILE")=="1" && env("CSPARK_DIAGNOSTIC_PROFILE_ACTIVE").empty()) {
+    const fs::path out=env("LEMO_DIAGNOSTIC_OUTPUT","/tmp/lemo-allocation-probe");fs::create_directories(out);
+    const auto mode=env("LEMO_DIAGNOSTIC_MODE","dump");
+    if(env("LEMO_DIAGNOSTIC_PROFILE")=="1" && env("LEMO_DIAGNOSTIC_PROFILE_ACTIVE").empty()) {
         const auto executable=fs::read_symlink("/proc/self/exe").string();
         const auto profile=(out/(mode+"-heaptrack")).string();
-        setenv("CSPARK_DIAGNOSTIC_PROFILE_ACTIVE","1",1);
+        setenv("LEMO_DIAGNOSTIC_PROFILE_ACTIVE","1",1);
         execlp("heaptrack","heaptrack","-r","-o",profile.c_str(),executable.c_str(),nullptr);
         std::cerr<<"cannot start allocation profiler\n";return 1;
     }
     try {
         const auto plan=decode_plan(read(path),"diag");
-        const auto sid=static_cast<uint32_t>(std::stoul(env("CSPARK_DIAGNOSTIC_STAGE","39")));
+        const auto sid=static_cast<uint32_t>(std::stoul(env("LEMO_DIAGNOSTIC_STAGE","39")));
         const auto found=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id==sid;});
         if(found==plan.stages.end() || found->tasks.empty())throw std::runtime_error("diagnostic Stage missing");
         const auto &stage=*found;const auto fragment=plan_native_fragment(stage,stage.tasks.front());
-        ExecutorResources limits{2,std::stoull(env("CSPARK_DIAGNOSTIC_MEMORY_BYTES","4831838208")),12884901888ULL};
+        ExecutorResources limits{2,std::stoull(env("LEMO_DIAGNOSTIC_MEMORY_BYTES","4831838208")),12884901888ULL};
         auto instance=std::make_shared<DuckDBInstance>((out/(mode+"-spill")).string(),limits);
         DuckDBExecutor executor(instance);
         if(mode=="dump") {
@@ -322,7 +323,7 @@ int main() {
             inputs.push_back({source.port,{file.string()},false,{}});const auto index=static_cast<uint32_t>(task.inputs.size());task.inputs.push_back({file,fs::file_size(file)});task.input_ports.push_back({source.port,{index}});
         }
         for(const auto &exchange:stage.exchanges)task.output_ports.push_back({exchange.port,exchange.kind==ExchangeKind::Hash?OutputLayout::Hash:OutputLayout::Single,exchange.buckets,0,exchange.key_fields.empty()?0:exchange.key_fields.front(),exchange.key_fields});
-        const auto buckets=env("CSPARK_DIAGNOSTIC_BUCKETS");
+        const auto buckets=env("LEMO_DIAGNOSTIC_BUCKETS");
         if(!buckets.empty())for(auto &port:task.output_ports)port.buckets=static_cast<uint32_t>(std::stoul(buckets));
         task.sparse_shuffle=true;
         std::atomic<bool> done{false};std::string phase="start";std::mutex phase_mutex;std::exception_ptr sample_error;
@@ -343,8 +344,8 @@ int main() {
                 const NativeTaskOutputFactory sinks=[&](uint32_t,const auto &){return NativeTaskOutputSink{[&](duckdb::DataChunk &chunk){rows+=chunk.size();++batches;}};};
                 executor.query(DuckDBPlan{[&](duckdb::Connection &c){auto root=restore_native_task(c,fragment,inputs,sinks);set_phase("submit_execute");return root;}},[&](duckdb_data_chunk raw){if(!native_sinks){rows+=duckdb_data_chunk_get_size(raw);++batches;}return true;});
             } else if(mode=="native-state") {
-                setenv("CSPARK_NATIVE_SHUFFLE_STORAGE", "1", 1);
-                setenv("CSPARK_SHUFFLE_OUTPUT_DISK_BYTES", "9223372036854775807", 1);
+                setenv("LEMO_WORKER_SHUFFLE_NATIVE_STORAGE_ENABLED", "1", 1);
+                setenv("LEMO_WORKER_SHUFFLE_OUTPUT_DISK_BYTES", "9223372036854775807", 1);
                 set_phase("native_shuffle_write");
                 execute_task(task, &executor, PartitionWriteMode::Immediate);
                 const auto manifest = read_result_manifest(task.output_directory / "manifest.txt");
@@ -366,8 +367,8 @@ int main() {
                 executor.query("ATTACH " + sql_string(sample_block->string()) + " AS bucket (READ_ONLY)");
                 auto parquet_task = task;
                 parquet_task.output_directory = out / "state-parquet-reference";
-                unsetenv("CSPARK_NATIVE_SHUFFLE_STORAGE");
-                unsetenv("CSPARK_NATIVE_SHUFFLE_COPY");
+                unsetenv("LEMO_WORKER_SHUFFLE_NATIVE_STORAGE_ENABLED");
+                unsetenv("LEMO_WORKER_SHUFFLE_NATIVE_COPY_ENABLED");
                 execute_task(parquet_task, &executor, PartitionWriteMode::Immediate);
                 const auto parquet = read_result_manifest(parquet_task.output_directory / "manifest.txt");
                 const auto parquet_file = std::find_if(parquet.outputs.begin(), parquet.outputs.end(),
@@ -399,7 +400,7 @@ int main() {
                 });
                 executor.query("DETACH bucket");
                 if (merged != 2) throw std::runtime_error("native consumer did not merge both count states");
-                if (rows != std::stoull(env("CSPARK_DIAGNOSTIC_EXPECT_ROWS")))
+                if (rows != std::stoull(env("LEMO_DIAGNOSTIC_EXPECT_ROWS")))
                     throw std::runtime_error("native state row count differs from input cross product");
             } else if(mode=="encode") {
                 set_phase("production_execute_and_encode");std::vector<std::string> hashes;std::vector<MaterializedShuffleBlock> blocks;

@@ -1,7 +1,8 @@
+#include "lemo/common/wire_namespace.hpp"
 #include "service.hpp"
 #include "../../src/catalog/catalog_manager.hpp"
-#include "cspark/transport/server.hpp"
-#include "cspark/transport/grpc.hpp"
+#include "lemo/transport/server.hpp"
+#include "lemo/transport/grpc.hpp"
 #include "../../src/catalog/metadata_wire.hpp"
 #include <filesystem>
 #include <transport.grpc.pb.h>
@@ -19,7 +20,7 @@
 #include <sys/wait.h>
 #include <fcntl.h>
 extern char **environ;
-#include "cspark/storage/immutable_file.hpp"
+#include "lemo/storage/immutable_file.hpp"
 #include <arrow/api.h>
 #include <arrow/io/file.h>
 #include <parquet/arrow/writer.h>
@@ -27,7 +28,7 @@ extern char **environ;
 #include <iceberg/partition_spec.h>
 #include <iceberg/table_metadata.h>
 #include <iceberg/transform.h>
-using namespace cspark;
+using namespace lemo;
 namespace fs = std::filesystem;
 namespace {
 void check(bool ok, const char *message) {
@@ -175,7 +176,7 @@ void check_contract(MetadataClient &client, const MetadataTable &t, const Schema
 }
 
 }
-// CatalogTests drop modes plus cspark's durable distributed-reader boundary.
+// CatalogTests drop modes plus lemo's durable distributed-reader boundary.
 void drop_contract(const fs::path &root) {
     fs::create_directories(root);MetadataTable t{"local","default","replaceable"};
     Schema schema{{1,"x",{TypeKind::BigInt},true}};MetadataRead original,replacement;
@@ -761,7 +762,7 @@ void partition_overwrite_contract(const fs::path &root) {
     }
 }
 int main(int argc, char **argv) {
-    auto root = fs::temp_directory_path() / ("cspark-metadata-runtime-" + std::to_string(getpid()));
+    auto root = fs::temp_directory_path() / ("lemo-metadata-runtime-" + std::to_string(getpid()));
     try {
         check(argc==2,"metadata service executable required");
         fs::create_directories(root);

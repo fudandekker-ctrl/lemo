@@ -1,10 +1,10 @@
 #pragma once
-#include "cspark/catalog/catalog.hpp"
+#include "lemo/catalog/catalog.hpp"
 #include <sqlite3.h>
 #include <memory>
 #include <stdexcept>
 
-namespace cspark::test {
+namespace lemo::test {
 // Seed historical storage directly; never weaken the current publication API.
 inline void seed_size_only_receipt(const std::filesystem::path &path, const PublishedFile &file,
     bool without_digest_column = false) {

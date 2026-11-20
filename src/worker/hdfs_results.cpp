@@ -1,9 +1,11 @@
-#include "cspark/worker/hdfs_results.hpp"
-#include "cspark/storage/hdfs_writer.hpp"
-#include "cspark/storage/hdfs.hpp"
-#include "cspark/storage/uri.hpp"
-#include "cspark/common/fingerprint.hpp"
-#include "cspark/common/cancellation.hpp"
+#include "lemo/common/environment.hpp"
+#include "lemo/common/wire_namespace.hpp"
+#include "lemo/worker/hdfs_results.hpp"
+#include "lemo/storage/hdfs_writer.hpp"
+#include "lemo/storage/hdfs.hpp"
+#include "lemo/storage/uri.hpp"
+#include "lemo/common/fingerprint.hpp"
+#include "lemo/common/cancellation.hpp"
 #include <atomic>
 #include <cstdlib>
 #include <mutex>
@@ -14,9 +16,9 @@
 #include <set>
 #include <algorithm>
 
-namespace cspark {
+namespace lemo {
 namespace {
-std::string environment(const char *name) {const auto value=std::getenv(name);return value?value:"";}
+std::string environment(const char *name) {const auto value=lemo::get_environment(name);return value?value:"";}
 }
 class HdfsResultEntry {
 public:
@@ -56,7 +58,7 @@ struct HdfsResultStore::Impl {
     std::map<std::string,std::shared_ptr<HdfsResultEntry>> entries;
     WebHdfsReader cleanup;
     Impl(std::string r,std::string s,uint64_t l):root(std::move(r)),session(std::move(s)),limit(l),
-        cleanup(environment("CSPARK_HDFS_ENDPOINT"),environment("CSPARK_HDFS_AUTHORITY"),environment("CSPARK_HDFS_USER")) {}
+        cleanup(environment("LEMO_STORAGE_HDFS_WEB_ENDPOINT"),environment("LEMO_STORAGE_HDFS_AUTHORITY"),environment("LEMO_STORAGE_HDFS_USER")) {}
     void persist(const std::shared_ptr<HdfsResultEntry> &entry,uint32_t ownership) {
         if(journal.empty())return;
         wire::HdfsCandidateRecord record;record.set_version(1);record.set_uri(entry->uri);
@@ -134,7 +136,7 @@ HdfsResultStore::HdfsResultStore(std::string root,std::string session,uint64_t l
     impl_->journal=std::move(journal);
     validate_hdfs_uri(impl_->root+"/candidate.parquet");
     const auto slash=impl_->root.find('/',7);
-    if(impl_->root.substr(7,slash-7)!=environment("CSPARK_HDFS_AUTHORITY"))
+    if(impl_->root.substr(7,slash-7)!=environment("LEMO_STORAGE_HDFS_AUTHORITY"))
         throw std::invalid_argument("HDFS result root differs from configured namespace");
     impl_->recover();
 }
@@ -158,10 +160,10 @@ std::shared_ptr<BlockSinkFactory> HdfsResultStore::scoped(std::string query,std:
             entry->uri=owner->root+"/query-"+fingerprint_bytes(query).sha256+"/"+owner->session+"/candidate-"+task+"-"+name;
             validate_hdfs_uri(entry->uri);
             const auto slash=entry->uri.find('/',7);
-            const auto rpc=environment("CSPARK_HDFS_RPC_ENDPOINT");
+            const auto rpc=environment("LEMO_STORAGE_HDFS_RPC_ENDPOINT");
             const auto url=rpc.empty()?entry->uri.substr(0,slash):"hdfs://"+rpc;
             const auto path=entry->uri.substr(slash);
-            const auto config=environment("HADOOP_CONF_DIR"),user=environment("CSPARK_HDFS_USER");
+            const auto config=environment("HADOOP_CONF_DIR"),user=environment("LEMO_STORAGE_HDFS_USER");
             {
                 std::lock_guard<std::mutex> lock(owner->mutex);
                 if(owner->stopping)throw Cancelled();

@@ -1,8 +1,9 @@
+#include "lemo/common/wire_namespace.hpp"
 #pragma once
-#include "cspark/catalog/catalog_service.hpp"
-#include "cspark/transport/grpc.hpp"
+#include "lemo/catalog/catalog_service.hpp"
+#include "lemo/transport/grpc.hpp"
 #include <transport.grpc.pb.h>
-namespace cspark {
+namespace lemo {
 // Test-only loss injection at typed operation boundaries.
 class CatalogFaultProxy : public wire::Catalog::CallbackService {
     NetworkServer &server_;

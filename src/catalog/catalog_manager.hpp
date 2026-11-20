@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 #include <stdexcept>
-namespace cspark::metadata {
+namespace lemo::metadata {
 // Adapted management model: Apache Doris CatalogMgr at 96abadcc8fd3887847b45ee3858e5e8e62907af8.
 // Durable ID index is authoritative; the name index is rebuilt on load. No FE/Env dependency.
 class CatalogStorageError : public std::runtime_error {
@@ -49,4 +49,4 @@ class CatalogManager {
     void require_cache() const;
     void reload();
 };
-} // namespace cspark::metadata
+} // namespace lemo::metadata

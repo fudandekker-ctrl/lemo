@@ -1,7 +1,7 @@
 #pragma once
-#include "cspark/storage/hdfs.hpp"
+#include "lemo/storage/hdfs.hpp"
 
-namespace cspark {
+namespace lemo {
 namespace hdfs_detail {
 struct Status {
     uint64_t bytes = 0, modified = 0;

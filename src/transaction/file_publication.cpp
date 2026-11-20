@@ -1,6 +1,6 @@
-#include "cspark/transaction/file_publication.hpp"
-#include "cspark/storage/s3_write.hpp"
-#include "cspark/storage/storage.hpp"
+#include "lemo/transaction/file_publication.hpp"
+#include "lemo/storage/s3_write.hpp"
+#include "lemo/storage/storage.hpp"
 #include <algorithm>
 #include <limits>
 #include <fstream>
@@ -8,7 +8,7 @@
 #include <sstream>
 #include <random>
 
-namespace cspark {
+namespace lemo {
 namespace {
 std::string receipt_text(const std::string &request, const std::string &uri, const FileFingerprint &file) {
     std::ostringstream out;
@@ -134,4 +134,4 @@ LocalReclaimResult reclaim_s3_request(CatalogClient &catalog, const std::string 
     }
     return result;
 }
-} // namespace cspark
+} // namespace lemo

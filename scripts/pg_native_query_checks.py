@@ -134,13 +134,13 @@ def make_checks(*, query, db, file, native_files, root, explain_native, literal)
         return lines
 
     def native_stats():
-        return {key:int(value) for key,value in (item.split('=') for item in query('SELECT cspark_execution_stats()')[0][0].split())}
+        return {key:int(value) for key,value in (item.split('=') for item in query('SELECT lemo_execution_stats()')[0][0].split())}
 
     def distributed_explain(body,analyze=False,join_strategy=None):
         if join_strategy is not None:
             assert not analyze and join_strategy=='shuffle'
             bound=root/'native-explicit-strategy.bound'
-            bound.write_text(query('SELECT cspark_compile('+literal(body)+')')[0][0])
+            bound.write_text(query('SELECT lemo_compile('+literal(body)+')')[0][0])
             command=['--native-query',bound,'--shared-table','orders='+str(file),'--partitions','5','--join-strategy',join_strategy]
             for name,path in native_files.items():command.extend(['--shared-table',name+'='+str(path)])
             physical=explain_native(command)

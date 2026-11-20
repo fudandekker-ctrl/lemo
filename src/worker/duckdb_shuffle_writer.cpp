@@ -1,12 +1,12 @@
-#include "cspark/worker/duckdb_shuffle_writer.hpp"
-#include "cspark/native_planning/state.hpp"
-#include "cspark/native_planning/range.hpp"
-#include "cspark/worker/shuffle_io.hpp"
+#include "lemo/worker/duckdb_shuffle_writer.hpp"
+#include "lemo/native_planning/state.hpp"
+#include "lemo/native_planning/range.hpp"
+#include "lemo/worker/shuffle_io.hpp"
 #include <duckdb/common/vector/flat_vector.hpp>
 #include <algorithm>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 struct DuckDBShuffleWriter::RangeBatch {
     duckdb::DataChunk routed;
     NativeBoundaryEncoder encoder;
@@ -86,4 +86,4 @@ std::vector<OutputFile> DuckDBShuffleWriter::finish(std::vector<std::string> *ha
     return result;
 }
 void DuckDBShuffleWriter::request_stop() { writer_->request_stop(); }
-} // namespace cspark
+} // namespace lemo

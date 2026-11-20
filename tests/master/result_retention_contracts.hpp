@@ -1,3 +1,4 @@
+#include "lemo/common/wire_namespace.hpp"
 #include "../../src/master/query/result_retention.hpp"
 
 namespace {

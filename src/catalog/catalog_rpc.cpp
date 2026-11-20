@@ -1,8 +1,9 @@
-#include "cspark/catalog/catalog_service.hpp"
-#include "cspark/transport/grpc.hpp"
+#include "lemo/common/wire_namespace.hpp"
+#include "lemo/catalog/catalog_service.hpp"
+#include "lemo/transport/grpc.hpp"
 #include "../transport/value_wire.hpp"
 #include <transport.grpc.pb.h>
-namespace cspark {
+namespace lemo {
 namespace {
 wire::CatalogCommit convert(const CatalogCommit &v);
 CatalogCommit convert(const wire::CatalogCommit &v);
@@ -242,4 +243,4 @@ void CatalogClient::seal_references(const std::string &id,const std::vector<std:
     wire::CatalogFileList q;q.set_request_id(id);for(const auto &uri:uris)q.add_uris(uri);
     auto r=exchange<wire::Empty>(endpoint_,timeout_ms_,q,&wire::Catalog::Stub::SealReferences);
 }
-} // namespace cspark
+} // namespace lemo

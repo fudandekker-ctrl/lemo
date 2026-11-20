@@ -66,8 +66,8 @@ std::vector<Scenario> make_pipeline_basic_scenarios(const TableCatalog &tables, 
         {test::query_column(ordered_distinct,1,"v"),true,false}};
     auto distributed=build_native_physical_query(ordered_distinct,tables);
     bool grouped=false;
-    for(const auto &item:distributed.plan.plan().nodes()) if(item.second->kind()==cspark::physical::PhysicalNodeKind::OrderedDistinct) {
-        const auto &spec=dynamic_cast<const cspark::physical::OrderedDistinctNode &>(*item.second).parameters();
+    for(const auto &item:distributed.plan.plan().nodes()) if(item.second->kind()==lemo::physical::PhysicalNodeKind::OrderedDistinct) {
+        const auto &spec=dynamic_cast<const lemo::physical::OrderedDistinctNode &>(*item.second).parameters();
         check(bool(spec.hash) && spec.buckets>1,"DISTINCT ON retained complete input domain");grouped=true;
     }
     check(grouped,"DISTINCT ON selection node missing");

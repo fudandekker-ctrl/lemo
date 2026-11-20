@@ -1,8 +1,8 @@
-#include "cspark/table/scan.hpp"
-#include "cspark/storage/hdfs_files.hpp"
+#include "lemo/table/scan.hpp"
+#include "lemo/storage/hdfs_files.hpp"
 #include <atomic>
 
-namespace cspark {
+namespace lemo {
 struct HdfsFileIO::Impl {
     std::string authority;
     HdfsReadSession files;
@@ -38,4 +38,4 @@ void HdfsFileIO::request_stop() {
     impl_->stopped = true;
     impl_->files.request_stop();
 }
-} // namespace cspark
+} // namespace lemo

@@ -3,7 +3,7 @@
 #include <duckdb/planner/operator/logical_cteref.hpp>
 #include <limits>
 
-namespace cspark::native_physical {
+namespace lemo::native_physical {
 namespace d = duckdb;
 namespace p = physical;
 p::NodeDescription SharedRegionBuilder::shared_description(p::OutputRef producer, p::Columns columns,

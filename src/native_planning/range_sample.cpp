@@ -1,4 +1,4 @@
-#include "cspark/native_planning/range.hpp"
+#include "lemo/native_planning/range.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/parser/parser.hpp>
 #include <duckdb/planner/binder.hpp>
@@ -7,7 +7,7 @@
 #include <duckdb/common/vector/unified_vector_format.hpp>
 #include <algorithm>
 
-namespace cspark {
+namespace lemo {
 namespace d = duckdb;
 namespace {
 std::string quote(const std::string &name) {
@@ -109,4 +109,4 @@ void route_native_sampled_range_batch(d::DataChunk &input,size_t width,uint32_t 
         output[row]=std::lower_bound(selected.begin(),selected.end(),key_data[k])-selected.begin();
     }
 }
-} // namespace cspark
+} // namespace lemo

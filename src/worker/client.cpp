@@ -1,16 +1,17 @@
-#include "cspark/common/rpc_trace.hpp"
+#include "lemo/common/wire_namespace.hpp"
+#include "lemo/common/rpc_trace.hpp"
 #include <algorithm>
-#include "cspark/worker/client.hpp"
-#include "cspark/common/cancellation.hpp"
+#include "lemo/worker/client.hpp"
+#include "lemo/common/cancellation.hpp"
 #include "../transport/grpc_detail.hpp"
 #include "../protocol/worker_wire.hpp"
 #include "../protocol/result_wire.hpp"
 #include "archive_retry.hpp"
-#include "cspark/common/fingerprint.hpp"
+#include "lemo/common/fingerprint.hpp"
 #include <mutex>
 #include <map>
 
-namespace cspark {
+namespace lemo {
 using namespace transport_detail;
 // Per-query Backend-owned advisory indexes. Closures retain this owner only
 // until admitted calls drain; it never owns Registry/Task state or worker slots.
@@ -651,4 +652,4 @@ std::future<RemoteStatus> NetworkClient::retire_async(const std::string &incarna
     } catch (...) { reply->finish({}, std::current_exception()); }
     return result;
 }
-} // namespace cspark
+} // namespace lemo

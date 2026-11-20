@@ -1,18 +1,20 @@
-#include "cspark/common/floating_point.hpp"
-#include "cspark/transport/server.hpp"
-#include "cspark/transport/grpc.hpp"
+#include "lemo/common/environment.hpp"
+#include "lemo/common/wire_namespace.hpp"
+#include "lemo/common/floating_point.hpp"
+#include "lemo/transport/server.hpp"
+#include "lemo/transport/grpc.hpp"
 #include "../../catalog/metadata_wire.hpp"
 #include <transport.grpc.pb.h>
 #include "service.hpp"
 #include "warehouse.hpp"
 #include "validated_files.hpp"
-#include "cspark/common/log_record.hpp"
+#include "lemo/common/log_record.hpp"
 #include "../../catalog/iceberg/sqlite_store.hpp"
 #include "../../catalog/catalog_manager.hpp"
 #include "../../catalog/iceberg/provider.hpp"
 #include "../../catalog/external_catalog.hpp"
 #include "../../common/durable_metadata.hpp"
-#include "cspark/storage/immutable_file.hpp"
+#include "lemo/storage/immutable_file.hpp"
 #include <iceberg/arrow/arrow_io_internal.h>
 #include <iceberg/avro/avro_register.h>
 #include <iceberg/catalog/sql/sql_catalog.h>
@@ -66,7 +68,7 @@
 #include <atomic>
 #include <charconv>
 
-namespace cspark::metadata {
+namespace lemo::metadata {
 namespace fs = std::filesystem;
 namespace ice = iceberg;
 namespace {
@@ -245,7 +247,7 @@ public:
     MetadataPhase(const char *phase,const std::string &operation = {}, const std::string &object_uri = {})
         : phase_(phase),operation_(operation),object_uri_(object_uri),started_(std::chrono::steady_clock::now()) {}
     ~MetadataPhase() {
-        if(!std::getenv("CSPARK_METADATA_IO_TRACE"))return;
+        if(!lemo::get_environment("LEMO_METADATA_IO_TRACE_ENABLED"))return;
         try {
             LogRecord record("metadata","iceberg","INFO","metadata_phase");
             record.field("phase",phase_).field("operation_id",operation_).field("object_uri",object_uri_).field("duration_ns",static_cast<uint64_t>(
@@ -257,7 +259,7 @@ private:
     const char *phase_;std::string operation_,object_uri_;std::chrono::steady_clock::time_point started_;
 };
 int manifest_rewrite_threshold() {
-    const auto *setting = std::getenv("CSPARK_METADATA_MANIFEST_REWRITE_MIN_COUNT");
+    const auto *setting = lemo::get_environment("LEMO_METADATA_MANIFEST_REWRITE_MIN_COUNT");
     if (!setting) return 100;
     std::string_view value(setting);
     int count = 0;
@@ -394,7 +396,7 @@ class OwnedIO final : public ice::FileIO {
             checked(name);
             MetadataPhase phase("input_file",ctx_?ctx_->operation_id:std::string{},name);
             std::lock_guard lock(inputs_mutex_);
-            const auto reuse=std::getenv("CSPARK_METADATA_IO_REUSE");
+            const auto reuse=lemo::get_environment("LEMO_METADATA_IO_REUSE_ENABLED");
             const bool enabled=!reuse || std::string_view(reuse)!="0";
             auto found=inputs_.find(name);
             const auto path=enabled && found!=inputs_.end()?found->second:warehouse_->read(name);
@@ -880,7 +882,7 @@ ValidatedFileSet validate_remote_files(const std::vector<MetadataFile> &files,
     const Schema &schema,const ice::PartitionSpec &spec,const std::shared_ptr<Warehouse> &warehouse) {
     ValidatedFileSet result;
     result.files.resize(files.size());result.identities.resize(files.size());
-    const auto flag=std::getenv("CSPARK_METADATA_PARALLEL_VALIDATION");
+    const auto flag=lemo::get_environment("LEMO_METADATA_PARALLEL_VALIDATION_ENABLED");
     const bool parallel=files.size()>1 && (!flag || std::string_view(flag)!="0");
     std::unique_ptr<ValidationExecutor> executor;
     ice::TaskGroup group;
@@ -1015,7 +1017,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             [this](std::shared_ptr<SqliteStore> source) {
                 return std::make_shared<OwnedIO>(root, warehouse->independent_reader(), std::move(source));
             }, warehouse->location());
-        router = std::make_unique<CatalogRouter>(*provider, root, CSPARK_HUDI_BRIDGE);
+        router = std::make_unique<CatalogRouter>(*provider, root, LEMO_HUDI_BRIDGE);
         maintenance_thread=std::thread([this] {maintenance_loop();});
     }
     ~Impl() {
@@ -3162,4 +3164,4 @@ void Service::install_rpc(NetworkServer &server) {
     if(impl_->rpc_server)throw std::invalid_argument("metadata RPC already installed");
     impl_->rpc_server=&server;server.add_service(impl_.get());
 }
-} // namespace cspark::metadata
+} // namespace lemo::metadata

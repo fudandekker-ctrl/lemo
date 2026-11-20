@@ -14,7 +14,7 @@ from test_pg_custom_scan import Client
 P = Path('/work')
 CONFIG = json.loads((P / 'run.json').read_text())
 OUT = P / 'results'
-BINARY = P / 'release/bin/cspark'
+BINARY = P / 'release/bin/lemo'
 MASTER = CONFIG['master_endpoint']
 
 
@@ -49,7 +49,7 @@ def main():
     password.chmod(0o600)
     script = P / 'release/scripts/pg_frontend.py'
     command(['python3', script, 'init', front, '--master', MASTER, '--deps', P / 'release/pg',
-             '--module', P / 'release/lib/cspark_pg.so', '--socket-dir', sock,
+             '--module', P / 'release/lib/lemo_pg.so', '--socket-dir', sock,
              '--port', '56058', '--listen', '', '--password-file', password, '--auth-local', 'trust'])
     started = False
     try:
@@ -62,11 +62,11 @@ def main():
             if errors:
                 raise RuntimeError(str(errors))
             return rows
-        query("SET statement_timeout='300s'; SET timezone='UTC'; SET cspark.partitions=16; CREATE SCHEMA business; SET search_path TO business,pg_catalog,public")
+        query("SET statement_timeout='300s'; SET timezone='UTC'; SET lemo.query_partitions=16; CREATE SCHEMA business; SET search_path TO business,pg_catalog,public")
         for table in CONFIG['manifest']['tables']:
             name = table['name']
             # Manifest names are validated identifiers by the controller.
-            ddl = query("SELECT pg_catalog.cspark_source_ddl('business','" + name + "','" + name + "')")[0][0]
+            ddl = query("SELECT pg_catalog.lemo_source_ddl('business','" + name + "','" + name + "')")[0][0]
             query(ddl)
         idle()
         (P / 'cspark.ready').write_text('ready')
@@ -84,7 +84,7 @@ def main():
                 prefix = OUT / ('q%d-r%d' % (q, round_id))
                 write(Path(str(prefix) + '-timing.json'), {'query': q, 'round': round_id, 'status': status,
                       'seconds': elapsed, 'begin_epoch': before, 'rows': len(rows), 'errors': errors,
-                      'query_id': query('SHOW cspark.last_query_id')[0][0] if CONFIG.get('trace') else None})
+                      'query_id': query('SHOW lemo.session_last_query_id')[0][0] if CONFIG.get('trace') else None})
                 write(Path(str(prefix) + '-actual.json'), rows)
                 if description:
                     Path(str(prefix) + '-description.hex').write_text(description.hex())

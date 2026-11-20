@@ -1,29 +1,30 @@
+#include "lemo/common/wire_namespace.hpp"
 #pragma once
 #include "worker_inventory_fixture.hpp"
 // Test-local command notation. Only generated typed messages cross the network.
-#include "cspark/client/cluster.hpp"
-#include "cspark/plan/native_query.hpp"
+#include "lemo/client/cluster.hpp"
+#include "lemo/plan/native_query.hpp"
 #include "worker_commands_fixture.hpp"
-#include "cspark/master/registry.hpp"
-#include "cspark/transport/server.hpp"
+#include "lemo/master/registry.hpp"
+#include "lemo/transport/server.hpp"
 #include "../src/protocol/cluster_detail.hpp"
 #include "../src/protocol/worker_wire.hpp"
 #include "../src/plan/query_wire.hpp"
 #include "../src/protocol/result_wire.hpp"
-#include "cspark/protocol/read_context.hpp"
-#include "cspark/common/wire_text.hpp"
+#include "lemo/protocol/read_context.hpp"
+#include "lemo/common/wire_text.hpp"
 #include <thread>
 #include <algorithm>
 #include <mutex>
 #include <map>
-namespace cspark {
-inline std::string cluster_request(const std::string &body) { return "CSPARK_CLUSTER 1 " + body; }
+namespace lemo {
+inline std::string cluster_request(const std::string &body) { return "LEMO_CLUSTER 1 " + body; }
 namespace cluster_protocol {
 struct Reader {
     std::istringstream in;
     explicit Reader(const std::string &wire) : in(wire) {
         require(wire.size() <= 1024 * 1024, "request too large");
-        require(word()=="CSPARK_CLUSTER" && word()=="1", "unsupported protocol version");
+        require(word()=="LEMO_CLUSTER" && word()=="1", "unsupported protocol version");
     }
     std::string word() { std::string s; require(bool(in>>s), "truncated protocol"); return s; }
     std::string text(size_t maximum=65536) {
@@ -100,17 +101,17 @@ public:
         return text;
     }
     std::string service(const std::string &text) {
-        if(text.rfind("CSPARK_CLUSTER ",0)!=0)return test_rpc::echo(*this,text);
+        if(text.rfind("LEMO_CLUSTER ",0)!=0)return test_rpc::echo(*this,text);
         cluster_protocol::Reader in(text);const auto command=in.word();ClusterClient client(endpoint_,timeout_ms_);std::ostringstream out;
         if(command=="diagnostics"){in.end();return label_text(client.diagnostics());}
         if(command=="observe") {
-            in.end();auto value=client.observe();out<<"CSPARK_OBSERVATIONS 2 "<<value.observed_at_ms()<<' '<<value.queries_size();
+            in.end();auto value=client.observe();out<<"LEMO_OBSERVATIONS 2 "<<value.observed_at_ms()<<' '<<value.queries_size();
             for(const auto &q:value.queries())out<<'\n'<<test_rpc::quote(q.id())<<' '<<test_rpc::quote(q.state())<<' '<<test_rpc::quote(q.phase())<<' '
                 <<q.created_ms()<<' '<<q.started_ms()<<' '<<q.finished_ms()<<' '<<test_rpc::quote(q.detail())<<' '<<test_rpc::quote(q.execution_plan())<<' '
                 <<test_rpc::quote(q.events())<<' '<<test_rpc::quote(std::string{})<<' '<<test_rpc::quote(q.stage_statistics())<<' '<<test_rpc::quote(std::string{});return label_text(out.str());
         }
         if(command=="sources") {
-            in.end();auto value=client.sources();out<<"CSPARK_SOURCES 1 "<<value.sources_size();
+            in.end();auto value=client.sources();out<<"LEMO_SOURCES 1 "<<value.sources_size();
             for(const auto &v:value.sources())out<<'\n'<<test_rpc::quote(v.source())<<' '<<test_rpc::quote(v.endpoint())<<' '<<test_rpc::quote(v.table());return out.str();
         }
         if(command=="register" || command=="register_with_lease") {
@@ -195,7 +196,7 @@ public:
     }
     grpc::ServerUnaryReactor *OutputMetadata(grpc::CallbackServerContext *c,const wire::OutputMetadataRequest *q,wire::OutputMetadataResponse *r) override {
         return dispatch(c,[=]{std::istringstream in(call(worker_rpc::output_metadata_command,q->incarnation(),encode_result_manifest(protobuf::from_wire(q->result()))));std::string magic;unsigned version,count;
-            wire_text::require(bool(in>>magic>>version>>count) && magic=="CSPARK_OUTPUT_HASHES" && version==1 && count<=10000,"fixture output metadata");
+            wire_text::require(bool(in>>magic>>version>>count) && magic=="LEMO_OUTPUT_HASHES" && version==1 && count<=10000,"fixture output metadata");
             while(count--)r->add_sha256(wire_text::quoted(in));wire_text::finish(in);});
     }
     grpc::ServerUnaryReactor *RetainResult(grpc::CallbackServerContext *c,const wire::RetainResultRequest *q,wire::Ack *r) override {
@@ -244,16 +245,18 @@ class ClusterFixture : public wire::Cluster::CallbackService {
     std::function<std::string(const wire::TaskStatusUpdatesRequest &)> status_handler_;
     static std::string inventory(const wire::WorkerInventory &value) {
         auto v=protobuf::from_wire(value);std::ostringstream out;
-        out<<"CSPARK_WORKER_INVENTORY 5 "<<test_rpc::quote(v.worker_id)<<' '<<test_rpc::quote(v.duckdb_version)<<' '<<v.task_protocol<<' '<<v.remote_protocol
+        out<<"LEMO_WORKER_INVENTORY 5 "<<test_rpc::quote(v.worker_id)<<' '<<test_rpc::quote(v.duckdb_version)<<' '<<v.task_protocol<<' '<<v.remote_protocol
             <<' '<<test_rpc::quote(v.hash_semantics)<<' '<<v.slots<<' '<<v.threads<<' '<<v.memory_bytes<<' '<<v.active_attempts.size();
         for(const auto &key:v.active_attempts)out<<' '<<test_rpc::quote(key);
         out<<' '<<v.resource_revision<<' '<<v.resource_ready<<' '<<test_rpc::quote(encode_worker_resources(v.resource_config))<<' '<<v.result_lease_protocol<<' '<<v.task_status_protocol<<' '<<v.snapshot_sequence
             <<" registration_v1 "<<v.registration_protocol<<' '<<test_rpc::quote(v.installed_registration)<<' '<<v.registration_ready<<' '<<v.retiring_attempts;
-        if(v.scan_preparation_protocol || v.task_result_protocol || v.task_definition_protocol || v.broadcast_metadata_protocol || v.result_archive_protocol)out<<" scan_preparation_v1 "<<v.scan_preparation_protocol;
-        if(v.task_result_protocol || v.task_definition_protocol || v.broadcast_metadata_protocol || v.result_archive_protocol)out<<" task_result_v1 "<<v.task_result_protocol;
-        if(v.task_definition_protocol || v.broadcast_metadata_protocol || v.result_archive_protocol)out<<" task_definition_v1 "<<v.task_definition_protocol;
-        if(v.broadcast_metadata_protocol || v.result_archive_protocol)out<<" broadcast_metadata_v1 "<<v.broadcast_metadata_protocol;
-        if(v.result_archive_protocol)out<<" result_archive_v1 "<<v.result_archive_protocol;
+        out<<" scan_preparation_v1 "<<v.scan_preparation_protocol
+            <<" task_result_v1 "<<v.task_result_protocol
+            <<" task_definition_v1 "<<v.task_definition_protocol
+            <<" broadcast_metadata_v1 "<<v.broadcast_metadata_protocol
+            <<" result_archive_v1 "<<v.result_archive_protocol
+            <<" restart_v1 "<<test_rpc::quote(v.root_lock_identity)<<' '<<test_rpc::quote(v.previous_incarnation)
+            <<' '<<test_rpc::quote(v.boot_sequence_id)<<' '<<v.boot_generation;
         return out.str();
     }
 public:
@@ -274,4 +277,4 @@ public:
             r->set_state(status_handler_(*q));},RpcDispatch::Lifecycle);
     }
 };
-} // namespace cspark
+} // namespace lemo

@@ -1,4 +1,4 @@
-# cspark 使用手册
+# lemo 使用手册
 
 本手册面向部署、查询和日常运维。首次使用按下面的顺序阅读；接口细节保留在各专题，支持范围以[能力矩阵](../development/capabilities.md)为准。
 
@@ -17,6 +17,7 @@
 
 | 任务 | 操作章节 |
 |---|---|
+| 查参数、默认值、作用域和命名迁移 | [配置与参数参考](../reference/configuration.md) |
 | 部署、成员、排空与服务管理 | [常驻集群](deployment/cluster.md) |
 | PG 认证、权限、参数和升级 | [frontend](deployment/frontend.md) |
 | Worker 线程、内存、槽位和 spill | [Worker 资源](deployment/worker.md) |

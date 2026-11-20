@@ -13,7 +13,7 @@ from test_pg_resident import bind_test_source
 class BindingTest(unittest.TestCase):
     def test_import_without_generated_rpc_messages(self):
         with tempfile.TemporaryDirectory() as directory:
-            env = dict(os.environ, CSPARK_GRPC_PYTHON=str(Path(directory) / 'unbuilt/generated'),
+            env = dict(os.environ, LEMO_RPC_PYTHON_MODULE_DIRECTORY=str(Path(directory) / 'unbuilt/generated'),
                        PYTHONPATH=str(Path(__file__).resolve().parent))
             result = subprocess.run([sys.executable, '-c',
                 "import sys; import test_pg_resident; assert 'transport_pb2' not in sys.modules"],
@@ -42,12 +42,12 @@ class BindingTest(unittest.TestCase):
         return patch('test_pg_resident.Client',Client),clients
 
     def test_fresh_connections_and_quoted_identity(self):
-        context,clients=self.invoke([([['CREATE FOREIGN TABLE "odd"."a" () SERVER cspark']],[]),([],[])])
+        context,clients=self.invoke([([['CREATE FOREIGN TABLE "odd"."a" () SERVER lemo']],[]),([],[])])
         with context:
             bind_test_source('/unused','a',"source's",schema='odd"schema')
         self.assertEqual(len(clients),2)
         self.assertIn("'odd\"schema','a','source''s'",clients[0].sql[0])
-        self.assertEqual(clients[1].sql[0],'BEGIN; CREATE SCHEMA IF NOT EXISTS "odd""schema"; CREATE FOREIGN TABLE "odd"."a" () SERVER cspark; COMMIT')
+        self.assertEqual(clients[1].sql[0],'BEGIN; CREATE SCHEMA IF NOT EXISTS "odd""schema"; CREATE FOREIGN TABLE "odd"."a" () SERVER lemo; COMMIT')
         self.assertTrue(all(c.socket.closed and c.socket.timeout==30 for c in clients))
 
     def test_source_error_does_not_execute_ddl(self):
@@ -58,7 +58,7 @@ class BindingTest(unittest.TestCase):
         self.assertTrue(clients[0].socket.closed)
 
     def test_ddl_error_closes_transaction_connection(self):
-        context,clients=self.invoke([([['CREATE FOREIGN TABLE business.items () SERVER cspark']],[]),([],[{'C':'42P07'}])])
+        context,clients=self.invoke([([['CREATE FOREIGN TABLE business.items () SERVER lemo']],[]),([],[{'C':'42P07'}])])
         with context,self.assertRaises(AssertionError):
             bind_test_source('/unused','items','items')
         self.assertTrue(all(c.socket.closed for c in clients))

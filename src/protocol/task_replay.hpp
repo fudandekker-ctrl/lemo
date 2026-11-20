@@ -1,5 +1,5 @@
 #pragma once
-#include "cspark/protocol/remote_task.hpp"
+#include "lemo/protocol/remote_task.hpp"
 #include <algorithm>
 #include <cstring>
 #include <functional>
@@ -9,7 +9,7 @@
 #include <string_view>
 #include <vector>
 
-namespace cspark {
+namespace lemo {
 // Metadata-only representation of the existing canonical text, never a wire
 // format or a data-value codec. Every piece owns immutable bytes.
 class TaskReplayProof {
@@ -71,4 +71,4 @@ using TaskReplayComputation=std::function<TaskReplayProof::Bytes(const RemoteTas
     const std::function<TaskReplayProof::Bytes()> &)>;
 TaskReplayProof make_task_replay(const RemoteTask &,const TaskReplayShare &,const TaskReplayBody &prepared = {},
     const TaskReplayComputation &computation = {});
-} // namespace cspark
+} // namespace lemo

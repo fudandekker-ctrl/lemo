@@ -1,4 +1,4 @@
-#include "cspark/plan/plan.hpp"
+#include "lemo/plan/plan.hpp"
 #include "shuffle_read_analysis.hpp"
 
 #include <algorithm>
@@ -9,7 +9,7 @@
 #include <map>
 #include <tuple>
 
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool value, const std::string &message) {
     if (!value) throw std::runtime_error("execution plan: " + message);
@@ -235,4 +235,4 @@ std::string describe_plan(const ExecutionPlan &plan,size_t max_bytes) {
 std::string describe_plan(const ExecutionPlanSnapshot &plan,size_t max_bytes) {
     return describe_plan_impl(plan.plan(),plan.topological_order(),&plan,max_bytes);
 }
-} // namespace cspark
+} // namespace lemo

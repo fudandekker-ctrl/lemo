@@ -1,9 +1,9 @@
 #include "../registered_cluster_fixture.hpp"
 #include "../native_query_fixture.hpp"
-#include "cspark/cli/sql_execution.hpp"
-#include "cspark/native_planning/optimizer.hpp"
-#include "cspark/executor/executor.hpp"
-#include "cspark/worker/server.hpp"
+#include "lemo/cli/sql_execution.hpp"
+#include "lemo/native_planning/optimizer.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/worker/server.hpp"
 #include <duckdb/common/types/data_chunk.hpp>
 #include <algorithm>
 #include <chrono>
@@ -15,7 +15,7 @@
 #include <set>
 #include <sstream>
 #include <unistd.h>
-using namespace cspark;
+using namespace lemo;
 namespace fs=std::filesystem;
 namespace {
 void check(bool ok,const char *message){if(!ok)throw std::runtime_error(message);}
@@ -125,7 +125,7 @@ void run(DuckDBExecutor &db,const fs::path &root,WorkerServer &first,WorkerServe
 int main() {
     fs::path root;
     try {
-        auto pattern=(fs::temp_directory_path()/"cspark-topn-offset-XXXXXX").string();const auto path=::mkdtemp(pattern.data());
+        auto pattern=(fs::temp_directory_path()/"lemo-topn-offset-XXXXXX").string();const auto path=::mkdtemp(pattern.data());
         check(path!=nullptr,"cannot create TopN measurement root");root=path;
         {
             DuckDBExecutor db((root/"oracle").string());

@@ -1,13 +1,23 @@
-#include "cspark/transport/client.hpp"
+#include "lemo/common/wire_namespace.hpp"
+#include "lemo/transport/client.hpp"
 #include "grpc_detail.hpp"
 #include "download_timeout.hpp"
 #include <algorithm>
 #include <iomanip>
 #include <system_error>
 
-namespace cspark {
+namespace lemo {
 namespace fs = std::filesystem;
 using namespace transport_detail;
+namespace {
+void check_artifact_status(const grpc::Status &status,bool idle_expired=false) {
+    if(status.error_code()==grpc::StatusCode::UNAVAILABLE ||
+        status.error_code()==grpc::StatusCode::DEADLINE_EXCEEDED ||
+        (status.error_code()==grpc::StatusCode::CANCELLED && idle_expired))
+        throw RetryableNetworkError(status.error_message());
+    check_status(status);
+}
+}
 RpcClient::RpcClient(Endpoint endpoint, int timeout_ms) : endpoint_(std::move(endpoint)), timeout_ms_(timeout_ms) {
     require(timeout_ms > 0, "timeout must be positive");
 }
@@ -68,11 +78,7 @@ void RpcClient::read_artifact(const std::string &key, uint64_t bytes,
                 <<" peer="<<std::quoted(context.peer())<<" debug="<<std::quoted(debug)<<']';
             // Reuse the same status classifier; callbacks and local file errors
             // continue through the original catch/cleanup without translation.
-            if (status.error_code()==grpc::StatusCode::UNAVAILABLE ||
-                status.error_code()==grpc::StatusCode::DEADLINE_EXCEEDED ||
-                (status.error_code()==grpc::StatusCode::CANCELLED && progress.expired()))
-                throw RetryableNetworkError(detail.str());
-            check_status(grpc::Status(status.error_code(),detail.str(),status.error_details()));
+            check_artifact_status(grpc::Status(status.error_code(),detail.str(),status.error_details()),progress.expired());
         }
         require(remaining == 0, "artifact size mismatch");
         if (check_cancelled) check_cancelled();
@@ -110,7 +116,7 @@ void RpcClient::read_artifacts(const std::vector<ArtifactReadRequest> &requests,
                     "invalid artifact batch end");
                 std::exception_ptr error;
                 if(chunk.status_code()) {
-                    try {check_status(grpc::Status(static_cast<grpc::StatusCode>(chunk.status_code()),chunk.error()));}
+                    try {check_artifact_status(grpc::Status(static_cast<grpc::StatusCode>(chunk.status_code()),chunk.error()));}
                     catch(...) {error=std::current_exception();}
                 } else require(remaining[slot]==0 && chunk.error().empty(),"artifact batch size mismatch");
                 const auto done=slot++;completed(done,error);
@@ -119,6 +125,7 @@ void RpcClient::read_artifacts(const std::vector<ArtifactReadRequest> &requests,
                     chunk.data().size()<=65536 && chunk.data().size()<=remaining[slot],"invalid artifact batch chunk");
                 consume(slot,chunk.data().data(),chunk.data().size());remaining[slot]-=chunk.data().size();
             }
+            progress.resume();
         }
         const auto status=reader->Finish();drained=true;progress.rethrow_error();cancelled();
         // Older peers reject the new method before emitting any frame. Reuse
@@ -132,7 +139,7 @@ void RpcClient::read_artifacts(const std::vector<ArtifactReadRequest> &requests,
             }
             return;
         }
-        if(!status.ok() && slot<requests.size())check_status(status);
+        if(!status.ok() && slot<requests.size())check_artifact_status(status,progress.expired());
         require(slot==requests.size(),"artifact batch missing completion");
     } catch(...) {
         context.TryCancel();if(!drained)reader->Finish();throw;
@@ -144,7 +151,7 @@ void RpcClient::download(const std::string &key,uint64_t bytes,const fs::path &d
     const std::function<void(const char *,size_t)> &observe) {
     if(check_cancelled)check_cancelled();
     require(!fs::exists(fs::symlink_status(destination)),"download destination exists");
-    const fs::path temporary=destination.parent_path()/(".cspark-download-"+token());
+    const fs::path temporary=destination.parent_path()/(".lemo-download-"+token());
     Socket out(::open(temporary.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600));
     const auto file_error=[&](const char *operation) {
         return fs::filesystem_error(operation,temporary,std::error_code(errno,std::generic_category()));
@@ -172,4 +179,4 @@ void RpcClient::download(const std::string &key,uint64_t bytes,const fs::path &d
     fs::remove(temporary);
 }
 
-} // namespace cspark
+} // namespace lemo

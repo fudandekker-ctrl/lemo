@@ -1,6 +1,7 @@
+#include "lemo/common/environment.hpp"
 #include "validated_files.hpp"
 #include "../../common/durable_metadata.hpp"
-#include "cspark/storage/immutable_file.hpp"
+#include "lemo/storage/immutable_file.hpp"
 #include <iceberg/arrow/arrow_io_internal.h>
 #include <iceberg/inheritable_metadata.h>
 #include <iceberg/manifest/manifest_reader.h>
@@ -11,7 +12,7 @@
 #include <fstream>
 #include <iomanip>
 #include <sstream>
-namespace cspark::metadata {
+namespace lemo::metadata {
 namespace fs = std::filesystem;
 namespace ice = iceberg;
 namespace {
@@ -27,7 +28,7 @@ void take(ice::Status result) {
 }
 }
 bool ValidatedFiles::enabled() const {
-    const auto flag=std::getenv("CSPARK_METADATA_VALIDATION_REUSE");
+    const auto flag=lemo::get_environment("LEMO_METADATA_VALIDATION_REUSE_ENABLED");
     return warehouse_->remote() && (!flag || std::string_view(flag)!="0");
 }
 std::string ValidatedFiles::key(const MetadataWrite &write,const std::vector<MetadataFile> &files) const {

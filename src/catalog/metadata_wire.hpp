@@ -1,8 +1,9 @@
+#include "lemo/common/wire_namespace.hpp"
 #pragma once
-#include "cspark/catalog/metadata_client.hpp"
+#include "lemo/catalog/metadata_client.hpp"
 #include "../transport/value_wire.hpp"
 #include <transport.pb.h>
-namespace cspark::protobuf {
+namespace lemo::protobuf {
 wire::MetadataTable to_wire(const MetadataTable &value);
 MetadataTable from_wire(const wire::MetadataTable &value);
 wire::MetadataCatalog to_wire(const MetadataCatalog &value);

@@ -1,9 +1,9 @@
 ---
 name: cspark-audit
-description: Use when auditing cspark architecture, design, implementation, documentation or product workflows, periodically checking drift, or reassessing existing issues beyond a recent diff.
+description: Use when auditing lemo architecture, design, implementation, documentation or product workflows, periodically checking drift, or reassessing existing issues beyond a recent diff.
 ---
 
-# cspark 周期代码与设计巡检
+# lemo 周期代码与设计巡检
 
 巡检当前快照，复核旧问题并识别设计偏差。先读 [AGENTS.md](../../AGENTS.md)、[设计](../../docs/design/README.md)、[模块归属](../../docs/reference/modules.md)及[问题归属与生命周期](../../docs/README.md#问题归属与生命周期)。[已知问题入口](../../docs/development/README.md#已知问题入口)是导航，不是完整库存。
 

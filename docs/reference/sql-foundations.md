@@ -4,7 +4,7 @@
 
 ## 职责与规划
 
-PG 负责解析、前端绑定、权限和 Portal；adapter 输出 owned 作用域、字段身份、参数及方言映射。master 内固定 DuckDB Binder/Planner/Optimizer 产生原生逻辑计划，cspark 完成分布式物理规划、分区及 Stage/Task 展开；Worker 绑定固定输入并执行原生片段。详细合同见[规划内核集成](../design/duckdb-distributed-planning.md)。
+PG 负责解析、前端绑定、权限和 Portal；adapter 输出 owned 作用域、字段身份、参数及方言映射。master 内固定 DuckDB Binder/Planner/Optimizer 产生原生逻辑计划，lemo 完成分布式物理规划、分区及 Stage/Task 展开；Worker 绑定固定输入并执行原生片段。详细合同见[规划内核集成](../design/duckdb-distributed-planning.md)。
 
 <a id="aggregate-input-evaluation"></a>
 ## 分组、聚合与 FILTER
@@ -36,6 +36,6 @@ PG 负责解析、前端绑定、权限和 Portal；adapter 输出 owned 作用�
 
 PG在Portal准备时检查原始函数身份。固定 PostgreSQL **17.4** 的 [`postgres.c::exec_bind_message`](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/tcop/postgres.c) 在Bind结束前调用 `PortalStart`，[`pquery.c::PortalStart`](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/tcop/pquery.c) 调用 `ExecutorStart`，表达式初始化中的 [`execExpr.c::ExecInitFunc`](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/executor/execExpr.c) 检查函数EXECUTE权限。[`privileges.sql`](https://github.com/postgres/postgres/blob/REL_17_4/src/test/regress/sql/privileges.sql) 的函数授权/撤权与非owner拒绝用例提供权限基础；上游回归未运行。不能将已启动Portal的后续Execute等同于重新Bind，也不能据缺少每次取数时的同名函数检查就判定越权。
 
-cspark的Portal engine沿同一准备边界进入 `runtime.c::start` 和 `plan_adapter.c::cspark_pg_adapt_owned_plan`，核对所保留的原始函数ACL；实际业务提交仍在Execute。已成功Bind的只读Portal，在另一连接提交函数撤权后，首次Execute可以继续，符合所对照的PG执行边界；新的事务中重新Bind须按当前ACL拒绝。关系权限在执行前的现有 `ExecCheckPermissions` 保持，不从函数时机推导关系权限、角色切换或所有函数族的通用兼容性。
+lemo的Portal engine沿同一准备边界进入 `runtime.c::start` 和 `plan_adapter.c::lemo_pg_adapt_owned_plan`，核对所保留的原始函数ACL；实际业务提交仍在Execute。已成功Bind的只读Portal，在另一连接提交函数撤权后，首次Execute可以继续，符合所对照的PG执行边界；新的事务中重新Bind须按当前ACL拒绝。关系权限在执行前的现有 `ExecCheckPermissions` 保持，不从函数时机推导关系权限、角色切换或所有函数族的通用兼容性。
 
 `pg_native_query_core.py::check_bind_function_revocation` 用独立读者/管理连接，在Bind及Describe确认之后、首次Execute之前提交REVOKE；对照PG本地系统表查询和真实business查询。两路均使用参数，并检查 `pg_prepared_statements` 的generic/custom计数，分别核验两个强制缓存模式。测试断言Bind不提交业务、原Portal返回完整预期结果、新事务中Bind以42501拒绝，以及拒绝不产生新的master查询ID；finally释放Portal并恢复fixture的函数ACL。此证据闭合原Bind/首次Execute窗口的疑点，不增加执行期函数鉴权机制，也不声称已覆盖全部PG权限、函数/聚合/转换组合或角色切换。

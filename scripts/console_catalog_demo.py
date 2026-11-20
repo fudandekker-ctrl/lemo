@@ -60,10 +60,10 @@ class Fixture:
 
     def commit(self, revision):
         schema = '1\n1 "stock" 5 0 0 1\n'
-        payload = ('CSPARK_CATALOG 1 commit\n'+quote('demo-'+str(revision))+' '+quote(str(self.internal.metadata.table_uuid))+
+        payload = ('LEMO_CATALOG 1 commit\n'+quote('demo-'+str(revision))+' '+quote(str(self.internal.metadata.table_uuid))+
                    ' "sales.inventory" '+str(revision)+' '+quote(self.internal.metadata_location)+'\n'+schema)
         response = rpc(self.endpoint,6,payload)
-        if not response.startswith('CSPARK_CATALOG 1 ok'):
+        if not response.startswith('LEMO_CATALOG 1 ok'):
             raise RuntimeError(response)
 
     def advance(self):

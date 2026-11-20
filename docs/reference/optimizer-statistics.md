@@ -14,7 +14,7 @@
 
 ## 来源信息
 
-`TableStatistics` 描述整个固定来源袋，`ColumnStatistics` 按字段 ID 和类型绑定。定义与证据资格见[通用统计契约](../../include/cspark/common/statistics.hpp)，袋合并及简单事实推导见[statistics.cpp](../../src/common/statistics.cpp)，Parquet 解码见[parquet.cpp](../../src/table/parquet.cpp)。值存在、值合法与规划器实际使用是三件不同的事。
+`TableStatistics` 描述整个固定来源袋，`ColumnStatistics` 按字段 ID 和类型绑定。定义与证据资格见[通用统计契约](../../include/lemo/common/statistics.hpp)，袋合并及简单事实推导见[statistics.cpp](../../src/common/statistics.cpp)，Parquet 解码见[parquet.cpp](../../src/table/parquet.cpp)。值存在、值合法与规划器实际使用是三件不同的事。
 
 | 指标 | 含义与获取 | 缺失或限制 |
 |---|---|---|

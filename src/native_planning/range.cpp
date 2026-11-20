@@ -1,4 +1,4 @@
-#include "cspark/native_planning/range.hpp"
+#include "lemo/native_planning/range.hpp"
 #include <duckdb/common/vector/flat_vector.hpp>
 #include <duckdb/common/types/timestamp.hpp>
 #include <duckdb/common/types/time.hpp>
@@ -8,7 +8,7 @@
 #include <cmath>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 namespace {
 namespace d=duckdb;
 struct BatchView {
@@ -144,4 +144,4 @@ void route_native_range_batch(d::DataChunk &input,size_t column,size_t bounds,ui
     }
 #undef CSPARK_RANGE_NUMBER
 }
-} // namespace cspark
+} // namespace lemo

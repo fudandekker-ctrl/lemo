@@ -1,9 +1,9 @@
-#include "cspark/worker/shuffle_io.hpp"
-#include "cspark/common/cancellation.hpp"
+#include "lemo/worker/shuffle_io.hpp"
+#include "lemo/common/cancellation.hpp"
 #include "../../src/worker/staging_cleanup.hpp"
 #include "../../src/worker/shuffle_input_filesystem.hpp"
-#include "cspark/storage/immutable_file.hpp"
-#include "cspark/transport/client.hpp"
+#include "lemo/storage/immutable_file.hpp"
+#include "lemo/transport/client.hpp"
 #include <cstring>
 #include <fstream>
 #include "../../src/worker/cancellation_marks.hpp"
@@ -20,7 +20,7 @@ namespace {
 void require(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 }
 void cancellation_event_contracts() {
-    using namespace cspark;using namespace std::chrono_literals;
+    using namespace lemo;using namespace std::chrono_literals;
     CancellationEvent event;std::mutex mutex;
     const auto before=event.version();event.notify_all();
     {std::unique_lock<std::mutex> lock(mutex);event.wait(lock,before);require(lock.owns_lock(),"event wait lost its owner lock");}
@@ -62,8 +62,8 @@ void multi_fetch_contracts(const std::filesystem::path &,bool,bool);
 void shuffle_busy_contracts(const std::filesystem::path &,bool);
 #include "input_admission_contracts.hpp"
 int main(int argc,char **argv) {
-    using namespace cspark;
-    const auto directory=std::filesystem::temp_directory_path()/("cspark-input-budget-"+std::to_string(getpid()));
+    using namespace lemo;
+    const auto directory=std::filesystem::temp_directory_path()/("lemo-input-budget-"+std::to_string(getpid()));
     try {
         std::filesystem::create_directories(directory);
         if(argc==2 && std::string(argv[1])=="--multi-fetch-cost-only") {

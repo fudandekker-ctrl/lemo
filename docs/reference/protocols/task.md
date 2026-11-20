@@ -2,7 +2,7 @@
 
 Worker 只执行 NativeTaskFragment。protobuf 操作码固定为 9，文本固定写入 `operation local_plan`，所有解码边界继续拒绝其他操作。protobuf TaskSpec 字段 5（local_plan）与旧字段 8 reserved 并在接收边界明确拒绝，即使同时携带原生片段也不忽略旧字段。
 
-Worker 接纳 1–128 个独立布局的输出端口，每个端口可包含多个 Hash/Range 桶；全部端口共同提交、选择和重试一个 Attempt。公共定义见[TaskSpec / ResultManifest](../../../include/cspark/protocol/task.hpp)和[NativeTaskFragment](../../../include/cspark/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。
+Worker 接纳 1–128 个独立布局的输出端口，每个端口可包含多个 Hash/Range 桶；全部端口共同提交、选择和重试一个 Attempt。公共定义见[TaskSpec / ResultManifest](../../../include/lemo/protocol/task.hpp)和[NativeTaskFragment](../../../include/lemo/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。
 
 Task 编解码支持原生 v6～v76（不含 v27）：table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
 
@@ -36,7 +36,7 @@ Master 按精确 Worker 注册代与定义合并首发，等待者仍持有原�
 
 Master 的请求工厂在创建时固定持有一代不可变选中输出快照。普通 Broadcast 按计算变体、完整端口路由、绝对输入索引和生产者坐标精确分组；同组首次串行物化完成描述构造、校验、公共 protobuf 编码和 `metadata_id` 计算，后续 Task 复制受检原生字段并只编码动态绑定。并行准备只读该描述，不增加加载等待、线程或 RPC。公共描述的复用不省略动态请求校验；客户端使用前精确核对身份、Schema、输入、位置、摘要和生产者证明，内容不一致明确拒绝，不能凭指针或摘要放行。完整 native 请求仍保留，完整 codec、旧节点和大信封回退不变。
 
-辅助描述额度独立于原派发额度：`CSPARK_MASTER_BROADCAST_DESCRIPTION_BYTES` 默认64MiB、`CSPARK_MASTER_BROADCAST_DESCRIPTION_QUERY_BYTES` 默认32MiB，零值关闭；进程最多1024组、Query最多256组。首次构造前非阻塞预留，使用选中字段与Schema的保守估算×128+64KiB及分组键计费，并核对构造后的保守字节数；计费是保留元数据的逻辑上界，不是进程RSS。分组与首次构造另限4096个输入/端口/索引/类型工作项；超限、额度不足、竞争接纳失败或带范围的绑定保留原逐Task路径。不得持额度等待更多空间。描述和在途请求保留额度凭据，最后持有者退出才归还；每个Task仍按完整逻辑请求计费，原发送许可和公平策略不变。
+辅助描述额度独立于原派发额度：`LEMO_MASTER_BROADCAST_DESCRIPTION_BYTES` 默认64MiB、`LEMO_MASTER_BROADCAST_DESCRIPTION_PER_QUERY_BYTES` 默认32MiB，零值关闭；进程最多1024组、Query最多256组。首次构造前非阻塞预留，使用选中字段与Schema的保守估算×128+64KiB及分组键计费，并核对构造后的保守字节数；计费是保留元数据的逻辑上界，不是进程RSS。分组与首次构造另限4096个输入/端口/索引/类型工作项；超限、额度不足、竞争接纳失败或带范围的绑定保留原逐Task路径。不得持额度等待更多空间。描述和在途请求保留额度凭据，最后持有者退出才归还；每个Task仍按完整逻辑请求计费，原发送许可和公平策略不变。
 
 Stage退休、取消或DAG重算不更新旧描述。工厂退出后不再发布新请求，在途准备按原轮次围栏丢弃或排空；Query取消在物化循环及发布前后协作检查。新执行轮次/AQE计划创建新工厂和新快照，即便Stage ID相同也不跨代复用；旧快照存活只保证读取生命周期，不证明当前有效。已有主备位置读取不改变描述，位置内容变化通过原失效/重新选择路径形成新描述及`metadata_id`，不新增位置权威。
 
@@ -50,7 +50,7 @@ Stage/Query 取消复用原未发送等待者退出及在途排空；单个等�
 
 Query 关闭及注册替换先安装原围栏再清理索引，加载代号阻止迟到发布；重启不继承缓存。DAG 仍从 OutputTracker 的选中快照构造请求，新生产 Attempt 形成新描述；陈旧失败和共享生产者重算继续由原 DAG/TaskSet 围栏判断。不得混合旧元信息与新选中输出。
 
-固定上游为 Spark v4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：已读 `MapOutputTrackerWorker.getStatuses/updateEpoch` 的按键首次获取、Executor 缓存及恢复失效，`TorrentBroadcast.readBroadcastBlock` 的同对象加载锁与完整发布；已读 `MapOutputTrackerSuite` 的注销、远端广播获取和销毁描述拒绝，以及 `BroadcastSuite` 的多线程、单实例和 unpersist/destroy 测试。采用共享不可变元信息、精确版本及完整发布约束；保留 cspark 首次 Task 顺带交付、选中 Attempt 身份和注册围栏，不引入拉取服务、全局 epoch、Torrent/P2P 或新执行阶段。未执行上游测试。Master公共描述复用另采用 `ShuffleStatus.serializedMapStatus` 的一次序列化缓存与 `invalidateSerializedMapOutputStatusCache` 的失效约束；适配为请求工厂内不可变快照，不迁入全局epoch或可变位置服务。Worker命中路径复用已恢复的原生公共描述，采用 `MapOutputTrackerWorker.getStatuses` 的缓存反序列化结果机制；保留非阻塞控制线程，未搬入其阻塞加载锁。Task公共字段复制、完整请求校验、动态canonical编码和最终请求编码仍存在，未测端到端收益。
+固定上游为 Spark v4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：已读 `MapOutputTrackerWorker.getStatuses/updateEpoch` 的按键首次获取、Executor 缓存及恢复失效，`TorrentBroadcast.readBroadcastBlock` 的同对象加载锁与完整发布；已读 `MapOutputTrackerSuite` 的注销、远端广播获取和销毁描述拒绝，以及 `BroadcastSuite` 的多线程、单实例和 unpersist/destroy 测试。采用共享不可变元信息、精确版本及完整发布约束；保留 lemo 首次 Task 顺带交付、选中 Attempt 身份和注册围栏，不引入拉取服务、全局 epoch、Torrent/P2P 或新执行阶段。未执行上游测试。Master公共描述复用另采用 `ShuffleStatus.serializedMapStatus` 的一次序列化缓存与 `invalidateSerializedMapOutputStatusCache` 的失效约束；适配为请求工厂内不可变快照，不迁入全局epoch或可变位置服务。Worker命中路径复用已恢复的原生公共描述，采用 `MapOutputTrackerWorker.getStatuses` 的缓存反序列化结果机制；保留非阻塞控制线程，未搬入其阻塞加载锁。Task公共字段复制、完整请求校验、动态canonical编码和最终请求编码仍存在，未测端到端收益。
 
 
 
@@ -153,14 +153,14 @@ Worker 对真实原生树检查固定 COUNT(*)、任务身份回调、SUM 的参
 
 ### Task v6 原生片段
 
-值定义为 [NativeTaskFragment](../../../include/cspark/protocol/native_fragment.hpp)，
+值定义为 [NativeTaskFragment](../../../include/lemo/protocol/native_fragment.hpp)，
 不包含 DuckDB C++ 类型。前缀及身份后依次保存 `operation local_plan`、`table_output 0`、
 `output_directory`、`native_fragment FORMAT ENGINE BUILD HEX_PAYLOAD`、`native_sources N`，
 逐来源 `native_source PORT IDENTITY` / `native_schema`，然后 `native_output`、
 已有 input_ports/output_ports/inputs。每个输入仍显式编码 `range 0`。
 原生二进制逐字节转成小写 hex 后再引用，不以 NUL 结尾、不使用 SQL。
 
-格式 1 使用引擎 v2.0.0，build identity 固定源归档 SHA-256 和 cspark 原生接口版本；
+格式 1 使用引擎 v2.0.0，build identity 固定源归档 SHA-256 和 lemo 原生接口版本；
 不匹配在解码/执行前拒绝。原生 payload 最多 1 MiB（hex 2 MiB），来源最多 128，
 port 限于 1..128，identity 非空、无 NUL、最多 4096 字节；Schema 沿公共合同校验。
 接收后还须由原生 codec 检查实际函数、来源标签、输入类型/列序及结果签名。
@@ -223,13 +223,13 @@ HashAggregate 或全局 Single 完整域。Worker 从真实图的 EXPORT_STATE �
 
 STATE_EXPORT 描述原生函数结果类型，不独立授权分布式 Partial。已选 CompleteAggregate 的导出聚合仍声明 HashAggregate（无组为 Single），两端由真实聚合组键/输入来源证明完整域；显式 Partial/Final 才允许局部状态，Final 原生片段内合并并计算最终值。
 
-`cspark-native-13` 的 opaque payload 一次声明原生输入/输出类型及固定 DuckDB 逻辑图，两者必须一致。公开 Schema 对可无损存入 Parquet 的固定标量聚合状态使用底层列类型，顶层 HUGEINT/UHUGEINT（包括该底层类型的状态）使用内部 UUID 固定 16 字节载体，对可映射 STRUCT 递归使用原生嵌套列，对其他不支持的私有状态及 STRUCT 布局明确拒绝，不提供逐值 BLOB 回退；Task 输入源按批次读取固定 Parquet、恢复原生 Vector，Worker 在结果消费回调中适配输出。计算图不注册或插入自定义 pack/unpack 标量函数。私有列输入直接委托固定 DuckDB Parquet 的 global/local/scan 回调，在调用者的原生 pipeline 中读取、按批恢复 Vector；不再打开第二个数据 QueryResultStream 或共享串行取批次游标。固定文件先按完整 Schema 校验身份，再允许投影；仅未编码类型允许普通 filter pushdown，HUGEINT/状态的 UUID 存储排序不能冒充业务排序。范围读取由原生 file_row_number 比较与 Union 表达。保留 metadata-only footer 查询，不迁移全部 Parquet 统计或复杂过滤回调。
+`lemo-native-13` 的 opaque payload 一次声明原生输入/输出类型及固定 DuckDB 逻辑图，两者必须一致。公开 Schema 对可无损存入 Parquet 的固定标量聚合状态使用底层列类型，顶层 HUGEINT/UHUGEINT（包括该底层类型的状态）使用内部 UUID 固定 16 字节载体，对可映射 STRUCT 递归使用原生嵌套列，对其他不支持的私有状态及 STRUCT 布局明确拒绝，不提供逐值 BLOB 回退；Task 输入源按批次读取固定 Parquet、恢复原生 Vector，Worker 在结果消费回调中适配输出。计算图不注册或插入自定义 pack/unpack 标量函数。私有列输入直接委托固定 DuckDB Parquet 的 global/local/scan 回调，在调用者的原生 pipeline 中读取、按批恢复 Vector；不再打开第二个数据 QueryResultStream 或共享串行取批次游标。固定文件先按完整 Schema 校验身份，再允许投影；仅未编码类型允许普通 filter pushdown，HUGEINT/状态的 UUID 存储排序不能冒充业务排序。范围读取由原生 file_row_number 比较与 Union 表达。保留 metadata-only footer 查询，不迁移全部 Parquet 统计或复杂过滤回调。
 
 HUGEINT 的 UUID 只作为内部存储载体，不生成 UUID 业务表达式；计算图继续使用 HUGEINT。普通 UUID 文件必须经过完整原生类型校验，不能仅凭相同物理列类型冒充该载体。NULL 沿列 validity 传递；其 Hash 合同使用实际 UUID 存储类型保证同值同桶，不宣称与旧 BLOB Hash 相同，不提供排序证明。
 
 UHUGEINT 的 UINT128 与 UUID 的 INT128 对象类型不同，因此只在 Task I/O 局部引用上展平后整批复制固定宽度对象表示和 validity，不进行数值 cast 或逐值序列化。完整真实类型仍由 footer 校验，HUGEINT、UHUGEINT、业务 UUID 不能互相冒充。
 
-固定标量状态及 HUGEINT 的列缓冲区直接通过 `Vector::Reinterpret` 引用；NULL validity 与选择向量保留，不进行逐状态 BinarySerializer 编码。所有含私有类型的输出文件在现有 Parquet footer 的 `cspark.native_io.v1` 中写入版本、固定构建和完整原生列类型（上限 8 MiB）。读取端在列裁剪前校验每个文件的完整身份与物理 Schema，再按投影恢复原生状态；缺失、重复、NULL、错配、损坏或尾随元数据拒绝。空输出分区同样携带元数据，显式空输入没有文件或数据批次。固定构建已更新为 `cspark-native-13`，旧 Worker、native-3/native-4 文件不能混用，不新增 Task 字段、独立元数据文件或输出选择权威。
+固定标量状态及 HUGEINT 的列缓冲区直接通过 `Vector::Reinterpret` 引用；NULL validity 与选择向量保留，不进行逐状态 BinarySerializer 编码。所有含私有类型的输出文件在现有 Parquet footer 的 `cspark.native_io.v1` 中写入版本、固定构建和完整原生列类型（上限 8 MiB）。读取端在列裁剪前校验每个文件的完整身份与物理 Schema，再按投影恢复原生状态；缺失、重复、NULL、错配、损坏或尾随元数据拒绝。空输出分区同样携带元数据，显式空输入没有文件或数据批次。固定构建已更新为 `lemo-native-13`，旧 Worker、native-3/native-4 文件不能混用，不新增 Task 字段、独立元数据文件或输出选择权威。
 
 私有状态只允许无损原生列布局，不允许逐值单值 Vector、BinarySerializer/Deserializer 或 BLOB 信封。文件级完整类型/构建元数据保留，但不在每个值中重复携带。可选部分聚合在建立状态阶段前检查布局能力，不支持时继续原完整组聚合；显式要求不支持的私有列跨 Shuffle 时明确拒绝。
 
@@ -410,7 +410,9 @@ RANGE、WINDOW、WINDOW_FRAMES必须为1，其他位反映实际图。实际EXPR
 EXPR_FOLLOWING_RANGE需要新能力；消去的新窗口按实际剩余图选择旧能力。
 分区域沿Single完整输入或干净HashWindow，集合/ANY仍只允许完整Single；不携带Top-N候选元数据。
 
-Worker重验单个ORDER键、实际字段身份/原生加减、offset类型与初始化期属性；
+Worker重验单个ORDER键及端点结构；实际窗口的原生边界回调消费帧起止时，
+再重验实际字段身份/原生加减、offset类型与初始化期属性。未提供回调时保守执行完整校验。
+不消费帧的窗口保留原生表达式及其求值，不以帧类型限制拒绝计划；
 可用SQL origin/cast作为旁证，不将缺失的SQL导出信息判为无效执行图。
 零偏移和typed NULL优化仍按固定内核合同保留。旧Worker19在派发前拒绝，
 对象URI与其他图能力同时保留，Remote7和Attempt/选中输出权威保持。
@@ -528,7 +530,7 @@ build为Broadcast，每个消费者读取完整已选生产块集合。来源Sch
 
 ### 原生 Range 的计算输出与 Shuffle 存储
 
-固定构建 `cspark-native-13` 保留图格式19和既有 Range 角色/端口/桶域字段，明确区分两种输出：Route 的 DuckDB 图仅投影原始数据列及来自完整 Broadcast 的低/高边界两列；Shuffle Writer 消费该原生批次，以数据键和固定方向/NULL 合同批量生成 BIGINT 桶号。写出的 Schema 为原始数据列加末尾桶列，不写低/高边界列。`bucket_column` 表示 Writer 的输出槽位，不再指向 DuckDB 桶表达式。
+固定构建 `lemo-native-13` 保留图格式19和既有 Range 角色/端口/桶域字段，明确区分两种输出：Route 的 DuckDB 图仅投影原始数据列及来自完整 Broadcast 的低/高边界两列；Shuffle Writer 消费该原生批次，以数据键和固定方向/NULL 合同批量生成 BIGINT 桶号。写出的 Schema 为原始数据列加末尾桶列，不写低/高边界列。`bucket_column` 表示 Writer 的输出槽位，不再指向 DuckDB 桶表达式。
 
 编译/恢复分别严格核对原生数据与边界列的来源绑定、类型、列序以及存储 Schema，禁止旧私有路由标量函数。Route 原生输出宽度为存储宽度加1，差异只能来自已声明的两列边界→一列桶号适配；不放宽其他片段的输出一致性。新固定 build 拒绝旧片段/文件混用。旧格式 Bounds 仍为原生全局 MIN/MAX，Sort 仍在完整单桶域内由 DuckDB 排序；Shuffle/Attempt 发布及恢复合同不变。
 
@@ -599,7 +601,7 @@ Task35 输出 port 沿用 Task34 的有序复合键尾部编码，即使本任�
 
 ## 格式26：完整执行区域
 
-格式26 的 payload 是有界拓扑计算图，每项保存既有原生片段及输入端口到先前计算或区域外部端口的唯一绑定。payload v2 为计算节点增加 `shared` 位（固定 build `cspark-native-13`）；仅 shared 节点允许被多个后续端口引用，恢复为一次原生 CTE 生产；V3 按显式输出和引用关系核对共享。V1/V2 已退役，读取入口拒绝。图不允许嵌套区域、前向/循环引用、未声明共享的重复引用、内部重复求值、游离节点、重复或缺失外部输入以及 Schema 不一致；区域输出由 V3 的 `(port,node)` 映射声明。外层 Single 是无键的图信封，不表示全局单任务，完整输入域由内层计算合同与任务映射共同验证。
+格式26 的 payload 是有界拓扑计算图，每项保存既有原生片段及输入端口到先前计算或区域外部端口的唯一绑定。payload v2 为计算节点增加 `shared` 位（固定 build `lemo-native-13`）；仅 shared 节点允许被多个后续端口引用，恢复为一次原生 CTE 生产；V3 按显式输出和引用关系核对共享。V1/V2 已退役，读取入口拒绝。图不允许嵌套区域、前向/循环引用、未声明共享的重复引用、内部重复求值、游离节点、重复或缺失外部输入以及 Schema 不一致；区域输出由 V3 的 `(port,node)` 映射声明。外层 Single 是无键的图信封，不表示全局单任务，完整输入域由内层计算合同与任务映射共同验证。
 
 master 通过编译期展开复用逐节点完整输入、Hash/广播域和块覆盖验证；Worker 恢复并检查每个原生载荷，再将内部边重绑为同一次本地执行的原生树。内部边不产生文件、Attempt 或独立恢复状态。范围/排序及聚合私有值合同不因包装成区域而放宽。格式26 的计算协议从 Task36 起，取内部叶节点能力的最大值；格式27配对叶节点独立要求Task37，格式28 codec/lineage叶节点独立要求Task38，Region 包装保留内部实际最高能力，消息编码与解码均核对内部实际最高能力，并保留输出布局尾部编码及实际图能力校验。
 
@@ -631,7 +633,7 @@ Worker 从实际固定原生树重新提取全部合格键，并与声明序列�
 
 典型触发路径是多个DISTINCT聚合分支合并：原生SUM的HUGEINT中间值需要codec，旁边的原分组键仍可保留直接字段身份。支持该组合不要求关闭Hash复用或将整个查询变成Single；关闭可选复用仍由必要准备补齐Exchange。
 
-源码依据为固定DuckDB 2.0.0（归档SHA-256由`scripts/bootstrap_duckdb.py`维护）的`src/optimizer/multi_stage_aggregate_rewriter.cpp`及`test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test`：保留各DISTINCT输入域、分组键的NULL安全分支连接以及原生中间类型。值封装沿用cspark既有`native_planning/state.cpp`的绑定和类型/构建校验，不复制DuckDB聚合实现。分布要求采用Spark 4.0.1 [`EnsureRequirements`](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala)及其[测试](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/exchange/EnsureRequirementsSuite.scala)的原则：满足要求才省略Exchange，否则保守准备；cspark保留C++ master和自身跨Task协议。上游源码与测试为阅读依据，不表示运行了上游测试。
+源码依据为固定DuckDB 2.0.0（归档SHA-256由`scripts/bootstrap_duckdb.py`维护）的`src/optimizer/multi_stage_aggregate_rewriter.cpp`及`test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test`：保留各DISTINCT输入域、分组键的NULL安全分支连接以及原生中间类型。值封装沿用lemo既有`native_planning/state.cpp`的绑定和类型/构建校验，不复制DuckDB聚合实现。分布要求采用Spark 4.0.1 [`EnsureRequirements`](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala)及其[测试](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/exchange/EnsureRequirementsSuite.scala)的原则：满足要求才省略Exchange，否则保守准备；lemo保留C++ master和自身跨Task协议。上游源码与测试为阅读依据，不表示运行了上游测试。
 
 ## 格式29：分区窗口与内部值 codec（Task39）
 
@@ -653,7 +655,7 @@ Worker 恢复重新证明实际窗口分区键至来源字段的直接映射，�
 
 内部 `DataType::InternalStruct` 的序号为 19，标量 `TypeKind::Last` 仍为 UBigInt，公共 SQL/PG 编码器和 `validate_schema` 不开放它；Task I/O 使用 `encode_duckdb_storage_type` 与 `validate_storage_schema`。每个内部 STRUCT 保存有序字段名及递归子类型，不改变顶层列数。树深度最多 32、节点最多 10000，不接纳空 STRUCT、重复字段名、非法参数或非标量叶子。实际无损映射和完整原生身份由 native_planning 另行证明。
 
-文本 Schema 在内部 STRUCT 的 kind/precision/scale 后增加子字段数量及递归的 quoted-name/kind/precision/scale；标量文本保持原样。Protobuf DataType 增加 child_names(4) 和 children(5)，两者必须等长。完整树参与类型相等、Broadcast 版本摘要与 Exchange 复用签名，不能仅比较顶层 kind。标量协议仍沿用原能力；包含嵌套存储的片段及区域至少要求 Task41，Worker40 在派发前不具备资格。固定 native 构建升级为 `cspark-native-13`，拒绝旧文件与旧执行片段。Remote9 外层保持，嵌入 Task41 提供门禁。
+文本 Schema 在内部 STRUCT 的 kind/precision/scale 后增加子字段数量及递归的 quoted-name/kind/precision/scale；标量文本保持原样。Protobuf DataType 增加 child_names(4) 和 children(5)，两者必须等长。完整树参与类型相等、Broadcast 版本摘要与 Exchange 复用签名，不能仅比较顶层 kind。标量协议仍沿用原能力；包含嵌套存储的片段及区域至少要求 Task41，Worker40 在派发前不具备资格。固定 native 构建升级为 `lemo-native-13`，拒绝旧文件与旧执行片段。Remote9 外层保持，嵌入 Task41 提供门禁。
 
 每层 STRUCT 的父 NULL 独立保留，DuckDB 原生 Parquet definition levels 负责写读；I/O 适配不注入表达式或接管聚合。路由前把父 NULL 下的后代有效位规范为 NULL；容器独立，必要叶子复制通过原生向量操作完成，避免修改借用缓冲区。旧 BLOB 分桶证明不适用于新嵌套列，完整比较域仍绑定真实原生类型与固定构建。空 STRUCT、不支持叶子或超限类型树整体回退；不能把实际 STRUCT 文件伪装为 BLOB Schema。
 
@@ -689,7 +691,7 @@ Local、零 offset、非空完整排序键、单来源 RowLocal 和 state_codec 
 
 Remote10 的 BroadcastObject 增加 `empty_blocks`（protobuf 字段6）：仅保存显式空块的原输入路由、生产 Attempt、Worker incarnation 和输出坐标，不触发下载。空块生产者参与稳定逻辑 id 的坐标证明，并纳入版本，生产者重试必须得到新版本。Remote9 无空块证明的对象保持旧版本指纹及历史解码；当前注册要求 Remote10，独立客户端也拒绝向旧 Worker 提交含空块证明的对象。
 
-采用固定 Spark v4.0.1 `MapOutputTracker.convertMapStatuses` 对零长块的过滤、`IndexShuffleBlockResolverSuite` 含零长分区的提交测试，以及 `ShuffleBlockFetcherIteratorSuite` 对非空请求收到零长缓冲的失败断言。cspark 额外保留完整 Schema 和空内容摘要，不迁入 Spark 记录序列化；未运行上游测试。
+采用固定 Spark v4.0.1 `MapOutputTracker.convertMapStatuses` 对零长块的过滤、`IndexShuffleBlockResolverSuite` 含零长分区的提交测试，以及 `ShuffleBlockFetcherIteratorSuite` 对非空请求收到零长缓冲的失败断言。lemo 额外保留完整 Schema 和空内容摘要，不迁入 Spark 记录序列化；未运行上游测试。
 
 
 ## Task58/59：经过证明的全局排名阶段
@@ -810,9 +812,9 @@ Worker 解码实际 LP 后重证 Inner/Cross 类型、两侧来源与精确端�
 禁止 Parquet parts 和行组范围。接收端以只读方式打开 `main.payload`，
 按原生片段的完整列类型绑定扫描，包括 DuckDB 聚合状态。Parquet 仍使用已有边界编码。现有块定位、摘要验证、下载及选中 Attempt 不变。
 默认写出 Parquet。启用 DuckDB 原生格式需要在 Master 和 Worker 同时设置
-`CSPARK_NATIVE_SHUFFLE_STORAGE=1`，并使用同一集成制品的 Remote14 Worker。此前集群实验制品也声明 Remote14，
+`LEMO_WORKER_SHUFFLE_NATIVE_STORAGE_ENABLED=1`，并使用同一集成制品的 Remote14 Worker。此前集群实验制品也声明 Remote14，
 其结果字段编号与集成版不同，切换时须统一更新 Master 和 Worker。恢复默认配置时移除
-`CSPARK_NATIVE_SHUFFLE_STORAGE` 和分区 COPY 实验开关 `CSPARK_NATIVE_SHUFFLE_COPY`。
+`LEMO_WORKER_SHUFFLE_NATIVE_STORAGE_ENABLED` 和分区 COPY 实验开关 `LEMO_WORKER_SHUFFLE_NATIVE_COPY_ENABLED`。
 
 
 ## Task80 表更新命中计数

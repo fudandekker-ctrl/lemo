@@ -31,7 +31,7 @@ def run_windows(*, assert_composition, client, distributed_explain, file, litera
     for body,partitioned in window_cases:
         actual=query(body);expected_window=native_expected(body)
         assert numeric_bag(actual)==numeric_bag(expected_window.elements()),(body,actual,expected_window)
-        wire=query('SELECT cspark_compile('+literal(body)+')')[0][0]
+        wire=query('SELECT lemo_compile('+literal(body)+')')[0][0]
         assert_composition(wire)
         distributed_explain(body)
     frame_cases=[
@@ -51,7 +51,7 @@ def run_windows(*, assert_composition, client, distributed_explain, file, litera
     for body in frame_cases:
         actual=query(body);expected_frame=native_expected(body)
         assert numeric_bag(actual)==numeric_bag(expected_frame.elements()),(body,actual,expected_frame)
-        wire=query('SELECT cspark_compile('+literal(body)+')')[0][0]
+        wire=query('SELECT lemo_compile('+literal(body)+')')[0][0]
         distributed_explain(body)
         assert_composition(wire)
     def native_frame_boundaries(statement,body):

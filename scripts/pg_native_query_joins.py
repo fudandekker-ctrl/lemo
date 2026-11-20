@@ -30,7 +30,7 @@ def run_joins(*, assert_composition, distributed_explain, failed, literal, nativ
     for body in left_cases:
         actual=query(body);expected_left=native_expected(body)
         assert numeric_bag(actual)==numeric_bag(expected_left.elements()),(body,actual,expected_left)
-    left_wire=query('SELECT cspark_compile('+literal(left_cases[0])+')')[0][0]
+    left_wire=query('SELECT lemo_compile('+literal(left_cases[0])+')')[0][0]
     assert_composition(left_wire)
     distributed_explain(left_cases[0])
     distributed_explain(left_cases[5])
@@ -64,7 +64,7 @@ def run_joins(*, assert_composition, distributed_explain, failed, literal, nativ
         for body in outer_cases:
             actual=query(body);expected_outer=native_expected(body)
             assert numeric_bag(actual)==numeric_bag(expected_outer.elements()),(body,actual,expected_outer)
-        outer_wire=query('SELECT cspark_compile('+literal(outer_cases[0])+')')[0][0]
+        outer_wire=query('SELECT lemo_compile('+literal(outer_cases[0])+')')[0][0]
         assert_composition(outer_wire)
         distributed_explain(outer_cases[0])
         distributed_explain(outer_cases[6])
@@ -82,10 +82,10 @@ def run_joins(*, assert_composition, distributed_explain, failed, literal, nativ
         assert query('EXECUTE '+prepared_name+'(TRUE)')
         assert 'planning_path native' in distributed_explain('EXECUTE '+prepared_name+'(FALSE)')
         query('SET plan_cache_mode=auto')
-    query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.orders TO cspark_reader')
-    query('RESET ROLE; REVOKE SELECT ON business.orders FROM cspark_reader; SET ROLE cspark_reader')
+    query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.orders TO lemo_reader')
+    query('RESET ROLE; REVOKE SELECT ON business.orders FROM lemo_reader; SET ROLE lemo_reader')
     failed('EXECUTE native_left(TRUE)','42501')
     failed('EXPLAIN EXECUTE native_left(TRUE)','42501')
     failed('EXECUTE native_right(TRUE)','42501')
     failed('EXPLAIN EXECUTE native_full(TRUE)','42501')
-    query('RESET ROLE; GRANT SELECT ON business.orders TO cspark_reader')
+    query('RESET ROLE; GRANT SELECT ON business.orders TO lemo_reader')

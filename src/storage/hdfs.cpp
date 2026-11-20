@@ -1,8 +1,8 @@
-#include "cspark/storage/hdfs.hpp"
+#include "lemo/storage/hdfs.hpp"
 #include <mutex>
 #include <thread>
 #include <chrono>
-#include "cspark/common/cancellation.hpp"
+#include "lemo/common/cancellation.hpp"
 #include <curl/curl.h>
 #include <charconv>
 #include <limits>
@@ -13,7 +13,7 @@
 #include <cctype>
 #include "sha256.hpp"
 
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool ok, const char *message) { if (!ok) throw std::invalid_argument(std::string("WebHDFS: ") + message); }
 void authority(const std::string &value) {
@@ -283,4 +283,4 @@ FileFingerprint WebHdfsReader::fingerprint_result(const std::string &uri,uint64_
     }
     check();return {bytes,detail::finish_hex(digest)};
 }
-} // namespace cspark
+} // namespace lemo

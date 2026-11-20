@@ -1,10 +1,10 @@
-#include "cspark/common/startup_trace.hpp"
+#include "lemo/common/startup_trace.hpp"
 #include "physical_compilation.hpp"
 #include <algorithm>
 #include <set>
 #include <tuple>
 
-namespace cspark::physical {
+namespace lemo::physical {
 using namespace compilation;
 namespace {
 void require(bool value, const std::string &message) {
@@ -538,4 +538,4 @@ LoweringResult lower_physical_stages(const PreparedPhysicalPlan &prepared,
         (void)validate_plan_reusing(result.execution, nullptr, result.validation, validation_reuse); }
     return result;
 }
-} // namespace cspark::physical
+} // namespace lemo::physical

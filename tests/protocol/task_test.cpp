@@ -1,13 +1,14 @@
-#include "cspark/protocol/execution_capacity.hpp"
-#include "cspark/common/wire_size.hpp"
+#include "lemo/common/wire_namespace.hpp"
+#include "lemo/protocol/execution_capacity.hpp"
+#include "lemo/common/wire_size.hpp"
 #include "../saved_artifact_fixture.hpp"
 #include "../native_resource_fixture.hpp"
 #include "../../src/protocol/worker_wire.hpp"
 #include "../../src/protocol/task_replay.hpp"
-#include "cspark/worker/task_execution.hpp"
-#include "cspark/worker/client.hpp"
-#include "cspark/transport/server.hpp"
-#include "cspark/master/scheduler_backend.hpp"
+#include "lemo/worker/task_execution.hpp"
+#include "lemo/worker/client.hpp"
+#include "lemo/transport/server.hpp"
+#include "lemo/master/scheduler_backend.hpp"
 #include "transport.grpc.pb.h"
 #include <atomic>
 #include <filesystem>
@@ -16,8 +17,8 @@
 #include <type_traits>
 #include <unistd.h>
 
-using namespace cspark;
-using cspark::test::read_task_spec;
+using namespace lemo;
+using lemo::test::read_task_spec;
 namespace fs = std::filesystem;
 namespace {
 void require(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -475,7 +476,7 @@ void scan_key_roundtrip(TaskSpec task) {
     rejects([&]{decode_scan_key_domains(encode_scan_key_domains(request.scan_keys)+"junk");});
 }
 int main() {
-    const auto root = fs::temp_directory_path() / ("cspark-native-task-" + std::to_string(getpid()));
+    const auto root = fs::temp_directory_path() / ("lemo-native-task-" + std::to_string(getpid()));
     struct Cleanup { fs::path path; ~Cleanup() { std::error_code error; fs::remove_all(path,error); } } cleanup{root};
     try {
         failure_roundtrip();

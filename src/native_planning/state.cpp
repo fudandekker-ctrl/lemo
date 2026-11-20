@@ -1,5 +1,5 @@
-#include "cspark/native_planning/state.hpp"
-#include "cspark/duckdb/types.hpp"
+#include "lemo/native_planning/state.hpp"
+#include "lemo/duckdb/types.hpp"
 #include <duckdb/common/serializer/binary_serializer.hpp>
 #include <duckdb/common/extension_type_info.hpp>
 #include <map>
@@ -18,7 +18,7 @@
 #include <duckdb/common/uhugeint.hpp>
 #include <duckdb/common/constants.hpp>
 
-namespace cspark {
+namespace lemo {
 namespace {
 namespace d=duckdb;
 constexpr size_t max_metadata_bytes=8*1024*1024;

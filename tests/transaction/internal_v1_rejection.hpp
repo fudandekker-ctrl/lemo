@@ -14,7 +14,7 @@ void retired_v1_contracts(CatalogClient &client, InternalTransaction &tx, const 
         out << "1\n\"parquet\" " << std::quoted(data.string()) << " 2 " << hash.bytes << ' ' << std::quoted(hash.sha256) << '\n';
         return out.str();
     };
-    const auto rejected = [&](auto action, const char *reason = "unsupported cspark internal snapshot version") {
+    const auto rejected = [&](auto action, const char *reason = "unsupported lemo internal snapshot version") {
         bool refused = false;
         try { action(); }
         catch (const std::invalid_argument &error) { refused = std::string(error.what()).find(reason) != std::string::npos; }
@@ -43,9 +43,9 @@ void retired_v1_contracts(CatalogClient &client, InternalTransaction &tx, const 
     const auto bridge_path = root / "retired-bridge.txt";
     { std::ofstream out(bridge_path); out << bridge_text; }
     auto bridge_ref = old; bridge_ref.revision = 2; bridge_ref.metadata_uri = bridge_path.string();
-    rejected([&] { decode_internal_snapshot(bridge_text); }, "unsupported cspark internal manifest reference kind");
-    rejected([&] { InternalTableFormat{}.plan(bridge_ref, LocalFileIO{}); }, "unsupported cspark internal manifest reference kind");
-    rejected([&] { internal_snapshot_manifests(bridge_ref, LocalFileIO{}); }, "unsupported cspark internal manifest reference kind");
+    rejected([&] { decode_internal_snapshot(bridge_text); }, "unsupported lemo internal manifest reference kind");
+    rejected([&] { InternalTableFormat{}.plan(bridge_ref, LocalFileIO{}); }, "unsupported lemo internal manifest reference kind");
+    rejected([&] { internal_snapshot_manifests(bridge_ref, LocalFileIO{}); }, "unsupported lemo internal manifest reference kind");
     check(LocalFileIO{}.read_metadata(bridge_path.string()) == bridge_text, "rejection rewrote a legacy bridge");
 
     // Seed an already registered historical record without asking current

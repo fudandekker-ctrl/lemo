@@ -1,8 +1,9 @@
+#include "lemo/common/wire_namespace.hpp"
 #include "../../src/protocol/result_wire.hpp"
 #include <functional>
 #include <google/protobuf/unknown_field_set.h>
 #include <iostream>
-using namespace cspark;
+using namespace lemo;
 void check(bool ok) {if(!ok)throw std::runtime_error("result batch assertion");}
 void rejects(const std::function<void()> &action) {try{action();}catch(const std::exception &){return;}throw std::runtime_error("invalid result batch accepted");}
 void rejects_batch(const wire::ResultBatch &batch,const ResultLimits &limits) {

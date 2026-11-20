@@ -17,7 +17,7 @@
 收尾核对本次提交的三个实现/测试文件 SHA256 与既有记录完全一致，因此不为提交重复回归：
 
 - `src/worker/shuffle_io.cpp`：`1ea0cc51b0f7e0249ae06be83754741eac2c0858a7e6b8d05c759a19c0ffff9d`
-- `include/cspark/worker/shuffle_io.hpp`：`c48f37017697d8901524d1b222a1af06ed3524234a2c5c7e279253dde5d4ea70`
+- `include/lemo/worker/shuffle_io.hpp`：`c48f37017697d8901524d1b222a1af06ed3524234a2c5c7e279253dde5d4ea70`
 - `tests/worker/local_plan_test.cpp`：`4e8a7eb7c39b695dec19283c9b109f704b568ade29c074641cb6c6f1fa35f24e`
 
 未验证生产多机、HA、自动复制、整个失效重算生命周期。该修复依赖 Reader/选中摘要契约，与旧 BoundPlan/关系优化器无直接依赖，适合新 DuckDB 规划链路复用。

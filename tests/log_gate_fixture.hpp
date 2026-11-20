@@ -1,9 +1,9 @@
 #pragma once
-#include "cspark/common/async_log.hpp"
+#include "lemo/common/async_log.hpp"
 #include <future>
 #include <stdexcept>
 
-namespace cspark::test {
+namespace lemo::test {
 // A blocked file writer, with an owned callback and unconditional failure unwind.
 class FileLogGate {
 public:
@@ -21,4 +21,4 @@ private:
     std::promise<void> release_;
     bool opened_=false;
 };
-} // namespace cspark::test
+} // namespace lemo::test

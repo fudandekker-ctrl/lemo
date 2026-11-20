@@ -2,7 +2,7 @@
 #include "physical_builder.hpp"
 #include "evaluation_demand.hpp"
 
-namespace cspark::native_physical {
+namespace lemo::native_physical {
 namespace d = duckdb;
 namespace p = physical;
 using ClosedLeafProofs = std::map<const d::LogicalOperator *, p::Columns>;

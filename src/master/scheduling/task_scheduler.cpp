@@ -1,4 +1,4 @@
-#include "cspark/master/task_scheduler.hpp"
+#include "lemo/master/task_scheduler.hpp"
 #include <algorithm>
 #include <chrono>
 #include <stdexcept>
@@ -7,7 +7,7 @@
 #include <iomanip>
 #include <sstream>
 
-namespace cspark {
+namespace lemo {
 // Per-resource-domain, per-host-round derived lookup. Candidate identities never
 // change within a round; occupied counts remain mutable and Registry still reserves.
 struct SharedResourceOffers {
@@ -765,4 +765,4 @@ void TaskSchedulerImpl::run() {
         }
     }
 }
-} // namespace cspark
+} // namespace lemo

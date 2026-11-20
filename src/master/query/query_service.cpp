@@ -1,28 +1,30 @@
-#include "cspark/common/startup_trace.hpp"
-#include "cspark/common/rpc_trace.hpp"
-#include "cspark/transport/rpc_trace.hpp"
-#include "cspark/common/log_record.hpp"
-#include "cspark/transport/server.hpp"
+#include "lemo/common/environment.hpp"
+#include "lemo/common/wire_namespace.hpp"
+#include "lemo/common/startup_trace.hpp"
+#include "lemo/common/rpc_trace.hpp"
+#include "lemo/transport/rpc_trace.hpp"
+#include "lemo/common/log_record.hpp"
+#include "lemo/transport/server.hpp"
 #include "../../protocol/worker_wire.hpp"
 #include "../../plan/query_wire.hpp"
 #include "../../protocol/result_wire.hpp"
 #include "../../transport/grpc_detail.hpp"
-#include "cspark/plan/native_analysis.hpp"
-#include "cspark/master/query_service.hpp"
-#include "cspark/result/cursor.hpp"
+#include "lemo/plan/native_analysis.hpp"
+#include "lemo/master/query_service.hpp"
+#include "lemo/result/cursor.hpp"
 #include "../../common/runtime_sessions.hpp"
 #include "../../common/durable_metadata.hpp"
-#include "cspark/storage/uri.hpp"
+#include "lemo/storage/uri.hpp"
 #include "../../common/runtime_log.hpp"
-#include "cspark/protocol/query_status.hpp"
-#include "cspark/common/cancellation.hpp"
-#include "cspark/protocol/read_context.hpp"
-#include "cspark/common/wire_text.hpp"
-#include "cspark/master/fifo_queue.hpp"
-#include "cspark/master/task_scheduler.hpp"
-#include "cspark/master/async_work.hpp"
-#include "cspark/storage/immutable_file.hpp"
-#include "cspark/worker/client.hpp"
+#include "lemo/protocol/query_status.hpp"
+#include "lemo/common/cancellation.hpp"
+#include "lemo/protocol/read_context.hpp"
+#include "lemo/common/wire_text.hpp"
+#include "lemo/master/fifo_queue.hpp"
+#include "lemo/master/task_scheduler.hpp"
+#include "lemo/master/async_work.hpp"
+#include "lemo/storage/immutable_file.hpp"
+#include "lemo/worker/client.hpp"
 #include "../../protocol/cluster_detail.hpp"
 #include <condition_variable>
 #include <mutex>
@@ -38,7 +40,7 @@
 #include <sys/file.h>
 #include <unistd.h>
 
-namespace cspark {
+namespace lemo {
 using namespace cluster_protocol;
 namespace fs = std::filesystem;
 struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
@@ -125,7 +127,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         bool cow_update=false, maintenance=false;
         std::vector<std::string> rewrite_files;
         std::optional<int64_t> rewrite_partition;
-        std::optional<cspark::WriteResult> write_result;
+        std::optional<lemo::WriteResult> write_result;
         std::string sqlstate="XX000";
         bool partitioned_result=false;
         uint64_t archive_expiry=0;
@@ -247,10 +249,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         if (::flock(lock_fd,LOCK_EX|LOCK_NB)!=0) { ::close(lock_fd); lock_fd=-1; throw std::runtime_error("Coordinator root already in use"); }
         try {
             service_root=root;log_root=root/"logs";
-            if(const auto value=std::getenv("CSPARK_RESULT_RETENTION_MS")) {
+            if(const auto value=lemo::get_environment("LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS")) {
                 size_t used=0;result_retention_ms=std::stoull(value,&used);
                 require(used==std::string(value).size() && result_retention_ms>=100 && result_retention_ms<=7ULL*24*3600000,
-                    "CSPARK_RESULT_RETENTION_MS must be 100..604800000");
+                    "LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS must be 100..604800000");
             }
             reap_runtime_sessions(service_root,{});
             try {fs::create_directories(log_root);}catch(...) {}
@@ -1145,7 +1147,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         return q.state=="succeeded" || q.state=="failed" || q.state=="cancelled";
     }
     static wire::QueryStatus status_value(const Query &q) {
-        return protobuf::to_wire(cspark::QueryStatus{q.id,q.state,q.phase_name(),
+        return protobuf::to_wire(lemo::QueryStatus{q.id,q.state,q.phase_name(),
             q.state=="cancelled"?"57014":q.state=="failed"?q.sqlstate:"",q.detail});
     }
     void complete_query_waits() {
@@ -1620,4 +1622,4 @@ std::string ClusterQueryService::submit_maintenance_rewrite(const std::string &o
 void ClusterQueryService::watch_query_drain(const SchedulingWorker &worker,const std::string &query,std::function<void()> closed) {
     impl_->registry.watch_query_drain(worker,query,std::move(closed));
 }
-} // namespace cspark
+} // namespace lemo

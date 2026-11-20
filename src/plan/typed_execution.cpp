@@ -1,10 +1,10 @@
-#include "cspark/plan/capacity.hpp"
-#include "cspark/plan/plan.hpp"
-#include "cspark/plan/comparison.hpp"
+#include "lemo/plan/capacity.hpp"
+#include "lemo/plan/plan.hpp"
+#include "lemo/plan/comparison.hpp"
 #include "validation_view.hpp"
-#include "cspark/protocol/detail/task_binding_validation.hpp"
+#include "lemo/protocol/detail/task_binding_validation.hpp"
 #include "shuffle_read_analysis.hpp"
-#include "cspark/plan/shared_shuffle.hpp"
+#include "lemo/plan/shared_shuffle.hpp"
 #include <algorithm>
 #include <array>
 #include <sstream>
@@ -14,7 +14,7 @@
 #include <tuple>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 // Successful proofs retain owned immutable values; revisions share these
 // records, with no mutable cache and no reference chain to earlier versions.
 class ExecutionPlanValidation {
@@ -1613,4 +1613,4 @@ const PhysicalShuffleReadAnalysis &ExecutionPlanSnapshot::shuffle_read_analysis(
 std::shared_ptr<const StageTaskBase> ExecutionPlanSnapshot::task_base(uint32_t stage, uint32_t variant) const {
     return validation_->stages.at(stage)->task_bases.at(variant);
 }
-} // namespace cspark
+} // namespace lemo

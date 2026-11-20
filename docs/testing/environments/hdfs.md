@@ -22,7 +22,7 @@ d99a36c499d445152bb097531b3746d2bb4130c801d50fffa93aff63a13b43db135d06d636f9aaf6
 
 真实 HDFS 的 Master Scan、分区覆盖和文件重写等专项默认用 `libhdfspp` 读数据。Runner 为所选入口准备固定 SDK 和原生写入 bridge，夹具把本轮私有 NameNode 的 RPC 端点传给 Master、Worker 和 TM。TM 的 warehouse 读取、发布和回收均走原生路径。Master Scan 同时检查 TM 没有发出 WebHDFS 请求。
 
-显式入口 `pg_hdfs_iceberg_real` 不加入默认回归。通过 `CSPARK_HDFS_ICEBERG_REAL_CONFIG` 指向本次 `runs/` 下的配置，先 `python3 scripts/run_tests.py --tests pg_hdfs_iceberg_real --list`，再由统一入口准备/执行。配置须声明 `private_instance=true`、已登记站点配置 `site`、固定 runtime image digest、只读 Hadoop 3.4.2 安装 `hadoop`、实际 `hadoop_common_sha256` 和需要保持不变的 `guard_containers`；认证由既有 Remote 处理，不把凭据写入配置或日志。
+显式入口 `pg_hdfs_iceberg_real` 不加入默认回归。通过 `LEMO_HDFS_ICEBERG_REAL_CONFIG` 指向本次 `runs/` 下的配置，先 `python3 scripts/run_tests.py --tests pg_hdfs_iceberg_real --list`，再由统一入口准备/执行。配置须声明 `private_instance=true`、已登记站点配置 `site`、固定 runtime image digest、只读 Hadoop 3.4.2 安装 `hadoop`、实际 `hadoop_common_sha256` 和需要保持不变的 `guard_containers`；认证由既有 Remote 处理，不把凭据写入配置或日志。
 
 `pg_hdfs_iceberg_real` 和 `pg_hdfs_iceberg_sql_ddl_real` 显式使用 WebHDFS 扫描。前者按 HTTP 请求核对 Worker 直读、写入身份和故障边界，后者用 HTTP OPEN 请求核对分区裁剪前后实际访问的 manifest 和 Parquet 文件。模拟 HDFS 的协议测试同样由夹具显式选择 WebHDFS。
 
@@ -34,7 +34,7 @@ d99a36c499d445152bb097531b3746d2bb4130c801d50fffa93aff63a13b43db135d06d636f9aaf6
 
 显式入口 `iceberg_upload_inode_hdfs_real` 复用同一私有 HDFS 配置。它启动 TM 和链接固定原生 writer 的测试进程，通过 Metadata API 在发送数据前登记 CREATE inode，再用 SIGKILL 中断写入。断言覆盖未关闭 inode 跨 TM 重启保留、Hadoop 恢复租约后按 inode 删除、DELETE 成功回复丢失后的重启确认，以及原路径更换 inode 后保留替换文件。运行前用 `--tests iceberg_upload_inode_hdfs_real --list` 核对选择。夹具显式调用 Hadoop 租约恢复，验证范围是原生 writer、HDFS 与 TM 的回收交接。
 
-同一入口可通过 `CSPARK_HDFS_LEASE_EXPERIMENT=1` 比较自然恢复和主动恢复。单独设置 `CSPARK_TEST_TM_ACTIVE_LEASE=1` 使用默认 HDFS 租约期限，由 TM 后台调用 Hadoop 客户端，夹具只负责把调用转发给私有容器。该模式验证自动回收和旧 inode 恢复期间同路径的新文件仍可写入、关闭和读取。
+同一入口可通过 `LEMO_HDFS_LEASE_EXPERIMENT=1` 比较自然恢复和主动恢复。单独设置 `LEMO_TEST_TM_ACTIVE_LEASE=1` 使用默认 HDFS 租约期限，由 TM 后台调用 Hadoop 客户端，夹具只负责把调用转发给私有容器。该模式验证自动回收和旧 inode 恢复期间同路径的新文件仍可写入、关闭和读取。
 
 显式入口 `pg_hdfs_iceberg_partition_overwrite_real` 使用一个 Master 和一个 Worker 验证 PG 显式分区覆盖。它在 TM 提交前暂停覆盖以交错追加，验证同分区冲突、异分区保留、提交回复丢失后的原 operation 重放，以及零行清空和空操作回执。
 
@@ -44,7 +44,7 @@ d99a36c499d445152bb097531b3746d2bb4130c801d50fffa93aff63a13b43db135d06d636f9aaf6
 
 小规模主备环境可按 [Hadoop 3.4.2 QJM HA 指南](https://hadoop.apache.org/docs/r3.4.2/hadoop-project-dist/hadoop-hdfs/HDFSHighAvailabilityWithQJM.html) 配置两个 NameNode、三个 JournalNode 和三个 DataNode。名称目录、Journal、DataNode、日志和客户端临时目录均使用独立的非根分区；启动前核对目录所有者、端口与资源限额。格式化仅限全新独占目录，按官方流程初始化 shared edits、启动首个 Active 后 bootstrapStandby；不得把初始化所需的强制激活用于运行中的故障切换。正常切换使用 `haadmin -failover` 并验证仅一个 Active。
 
-未部署 ZooKeeper/ZKFC 时只测试手动健康主备切换，不声明自动故障转移或 fencing 验证。Hadoop Java 客户端的 logical nameservice 不等于 cspark 已实现连接器 HA；当前 WebHDFS 配置固定 HTTP 端点，切换 Active 后须显式重配并重新启动独立计算实例。断节点只停止自有 DataNode，核对 NameNode 已观测到存活数下降，再运行查询，最后恢复并确认全部节点回归。
+未部署 ZooKeeper/ZKFC 时只测试手动健康主备切换，不声明自动故障转移或 fencing 验证。Hadoop Java 客户端的 logical nameservice 不等于 lemo 已实现连接器 HA；当前 WebHDFS 配置固定 HTTP 端点，切换 Active 后须显式重配并重新启动独立计算实例。断节点只停止自有 DataNode，核对 NameNode 已观测到存活数下降，再运行查询，最后恢复并确认全部节点回归。
 
 故障代理的 arm/entered/release 标记必须每轮隔离；清理时放行的旧标记不可让下一轮 CREATE 停顿悄然失效。验证取消时同时观察代理仍未放行、PG 取消错误、Worker 槽位、其他查询和晚到创建的回收，不能仅凭客户端错误判断通过。已有同制品、同文件校验的准备及正常查询证据可明确复用，不重复上传或把局部补测描述成全量重跑。
 
@@ -52,4 +52,4 @@ d99a36c499d445152bb097531b3746d2bb4130c801d50fffa93aff63a13b43db135d06d636f9aaf6
 
 该路径的写入依赖、Task75 最终结果端口和兼容回退由 [HDFS 指南](../../guides/storage/hdfs.md#select-临时结果直接写出)维护。`hdfs_result_contract` 使用真实 DuckDB Writer/Worker 与模拟字节客户端，验证无本地 Parquet 副本、候选持有、取消隔离、删除失败额度及 Master 结果租约交接。`hdfs_writer_contract` 使用实际补丁中的 Pipeline 方法与 Tokio 子任务 guard 验证排空，两者均可显式选择并先 `--list`；不等于真实 HDFS 原生写入验收。
 
-真实验收通过显式 `hdfs_results_remote` 入口及 `CSPARK_HDFS_RESULTS_REMOTE_CONFIG` 指定本轮 `runs/` 下的私有驱动和配置。独立 HDFS、计算及故障代理使用非根分区、全新独占目录/端口和容器身份；准备制品仍走统一 runner，驱动只操作登记为本轮所有者的实例。至少记录 SELECT/空/NULL/中文结果、无本地结果副本、本地 Shuffle、不覆盖、持续停顿期间取消归还槽位且同 Worker 的其他 Task 成功、读者持有、删除失败候选责任、晚到清理与具名原有服务身份。额度值须由合同测试或直接计数器证明。区分 Worker 运行槽位与 Master 保留到 Query 排空的预约；双槽并发隔离用例保留一个可调度槽位，不为测试改变闭合协议。真实制品指纹、配置及实际报告必须一致，未完成时不能复用旧 WebHDFS 上传结果替代。
+真实验收通过显式 `hdfs_results_remote` 入口及 `LEMO_HDFS_RESULTS_REMOTE_CONFIG` 指定本轮 `runs/` 下的私有驱动和配置。独立 HDFS、计算及故障代理使用非根分区、全新独占目录/端口和容器身份；准备制品仍走统一 runner，驱动只操作登记为本轮所有者的实例。至少记录 SELECT/空/NULL/中文结果、无本地结果副本、本地 Shuffle、不覆盖、持续停顿期间取消归还槽位且同 Worker 的其他 Task 成功、读者持有、删除失败候选责任、晚到清理与具名原有服务身份。额度值须由合同测试或直接计数器证明。区分 Worker 运行槽位与 Master 保留到 Query 排空的预约；双槽并发隔离用例保留一个可调度槽位，不为测试改变闭合协议。真实制品指纹、配置及实际报告必须一致，未完成时不能复用旧 WebHDFS 上传结果替代。

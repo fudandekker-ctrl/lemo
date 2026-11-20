@@ -39,7 +39,7 @@ def read_line(process, log):
 
 
 def exercise(binary, writer_binary, root, fixture, stack, evidence, lease_experiment=False):
-    active_tm = os.environ.get('CSPARK_TEST_TM_ACTIVE_LEASE') == '1'
+    active_tm = os.environ.get('LEMO_TEST_TM_ACTIVE_LEASE') == '1'
     if active_tm:
         # Run the official Hadoop client inside the owned NameNode container.
         # The TM still owns invocation, URI selection, retries and timeout.
@@ -58,13 +58,13 @@ if sys.argv[1] == 'dfs' and Path({str(root / 'hold-probe')!r}).exists():
     import time
     time.sleep(8)
     sys.exit(1)
-result = Remote(site_config({json.loads(Path(os.environ['CSPARK_HDFS_ICEBERG_REAL_CONFIG']).read_text())['site']!r})).run(
+result = Remote(site_config({json.loads(Path(os.environ['LEMO_HDFS_ICEBERG_REAL_CONFIG']).read_text())['site']!r})).run(
     ['docker', 'exec', '-e', 'HADOOP_USER_NAME=partition-fixture', {fixture.nn!r},
      '/hadoop/bin/hdfs', *sys.argv[1:]], timeout=9, check=sys.argv[1] == 'dfs')
 """)
         client.chmod(0o700)
-        os.environ['CSPARK_METADATA_HDFS_LEASE_CLIENT'] = str(client)
-        os.environ['CSPARK_HDFS_RPC_ENDPOINT'] = f'{fixture.host}:{fixture.ports[0]}'
+        os.environ['LEMO_METADATA_HDFS_LEASE_CLIENT_PATH'] = str(client)
+        os.environ['LEMO_STORAGE_HDFS_RPC_ENDPOINT'] = f'{fixture.host}:{fixture.ports[0]}'
     tm, endpoint = start(binary, root, fixture, stack)
     peer = stack.enter_context(channel(endpoint))
     table = dict(catalog='local', ns='default', name='upload_inode')
@@ -245,7 +245,7 @@ result = Remote(site_config({json.loads(Path(os.environ['CSPARK_HDFS_ICEBERG_REA
             stop(tm)
             assert record.is_file() and status(probe) is not None
             hold.unlink()
-            os.environ.pop('CSPARK_METADATA_HDFS_LEASE_CLIENT')
+            os.environ.pop('LEMO_METADATA_HDFS_LEASE_CLIENT_PATH')
             # Settle the interrupted upload independently, keeping the genuine
             # crash record aside until the queue has no eligible open inode.
             saved = root / 'saved-lease-probe'
@@ -326,9 +326,9 @@ result = Remote(site_config({json.loads(Path(os.environ['CSPARK_HDFS_ICEBERG_REA
 
 def main():
     binary, writer_binary = (Path(arg).resolve() for arg in sys.argv[1:])
-    active_tm = os.environ.get('CSPARK_TEST_TM_ACTIVE_LEASE') == '1'
-    lease_experiment = active_tm or os.environ.get('CSPARK_HDFS_LEASE_EXPERIMENT') == '1'
-    os.environ['CSPARK_GRPC_PYTHON'] = str(binary.parent / 'generated')
+    active_tm = os.environ.get('LEMO_TEST_TM_ACTIVE_LEASE') == '1'
+    lease_experiment = active_tm or os.environ.get('LEMO_HDFS_LEASE_EXPERIMENT') == '1'
+    os.environ['LEMO_RPC_PYTHON_MODULE_DIRECTORY'] = str(binary.parent / 'generated')
     runs = Path(__file__).resolve().parents[1] / 'runs'
     root = Path(tempfile.mkdtemp(prefix='iceberg-upload-inode-hdfs-', dir=runs))
     print(f'artifacts={root}', flush=True)

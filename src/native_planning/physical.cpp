@@ -1,9 +1,9 @@
-#include "cspark/common/startup_trace.hpp"
-#include "cspark/native_planning/physical.hpp"
-#include "cspark/native_planning/optimizer.hpp"
-#include "cspark/native_planning/runtime.hpp"
-#include "cspark/native_planning/task.hpp"
-#include "cspark/native_planning/distribution.hpp"
+#include "lemo/common/startup_trace.hpp"
+#include "lemo/native_planning/physical.hpp"
+#include "lemo/native_planning/optimizer.hpp"
+#include "lemo/native_planning/runtime.hpp"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/native_planning/distribution.hpp"
 #include "query_internal.hpp"
 #include "row_domains.hpp"
 #include "cte_scopes.hpp"
@@ -15,14 +15,14 @@
 #include "physical_window.hpp"
 #include <duckdb/storage/statistics/numeric_stats.hpp>
 #include <duckdb/planner/operator/logical_filter.hpp>
-#include "cspark/native_planning/range.hpp"
-#include "cspark/native_planning/offset.hpp"
-#include "cspark/native_planning/rank.hpp"
+#include "lemo/native_planning/range.hpp"
+#include "lemo/native_planning/offset.hpp"
+#include "lemo/native_planning/rank.hpp"
 #include <duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/function/scalar/compressed_materialization_utils.hpp>
 #include <duckdb/planner/operator/logical_cross_product.hpp>
-#include <cspark/native_planning/state.hpp>
+#include <lemo/native_planning/state.hpp>
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
 #include <duckdb/function/function_binder.hpp>
@@ -80,9 +80,31 @@
 #include <mutex>
 #include <set>
 
-namespace cspark {
+namespace lemo {
 namespace {
 namespace d = duckdb;
+bool native_scalar_input(const d::LogicalOperator &op) {
+    using K = d::LogicalOperatorType;
+    switch (op.type) {
+    case K::LOGICAL_DUMMY_SCAN:
+    case K::LOGICAL_EMPTY_RESULT:
+        return true;
+    case K::LOGICAL_AGGREGATE_AND_GROUP_BY: {
+        const auto &aggregate = op.Cast<d::LogicalAggregate>();
+        return aggregate.groups.empty() && aggregate.grouping_sets.size() <= 1;
+    }
+    case K::LOGICAL_LIMIT: {
+        const auto &limit = op.Cast<d::LogicalLimit>();
+        if (limit.limit_val.Type() == d::LimitNodeType::CONSTANT_VALUE &&
+            limit.limit_val.GetConstantValue() <= 1) return true;
+        break;
+    }
+    default:
+        break;
+    }
+    return (op.type == K::LOGICAL_PROJECTION || op.type == K::LOGICAL_FILTER || op.type == K::LOGICAL_LIMIT) &&
+        op.children.size() == 1 && native_scalar_input(*op.children.front());
+}
 namespace p = physical;
 #include "independent_grouping.inc"
 using namespace native_physical;
@@ -264,6 +286,7 @@ struct NativePlanningSession::Impl {
     std::set<const d::LogicalOperator *> separable_scalar_ancestors;
     std::vector<std::pair<const d::LogicalOperator *,const d::LogicalOperator *>> native_inline_dependencies;
     std::map<const d::LogicalOperator *,p::OutputRef> built_outputs;
+    std::set<p::OutputRef> scalar_outputs;
     bool scalar_boundary_separation = true;
 
     explicit Impl(const PhysicalBuildOptions &options) : buckets(options.buckets), join_strategy(options.join_strategy), range_sort(options.range_sort), state_aggregates(options.state_aggregates), global_windows(options.global_windows) {
@@ -1154,7 +1177,10 @@ struct NativePlanningSession::Impl {
             const bool cross = type==d::LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
             const bool allowed = cross || join_type==p::JoinType::Inner || join_type==p::JoinType::Left ||
                 join_type==p::JoinType::Right || join_type==p::JoinType::LeftSemi || join_type==p::JoinType::LeftAnti;
-            if (!allowed || op.HasSideEffects() || op.HasVolatileExpressions())
+            const bool stable = (!op.HasSideEffects() && !op.HasVolatileExpressions()) ||
+                (separable_scalar_ancestors.count(&op) && native_subquery_graph(op) &&
+                 native_subquery_repeatable(*connection->context, op));
+            if (!allowed || !stable)
                 unavailable("JOIN has no safe distributed plan: unsupported or volatile join domain");
             p::PartitionedNestedLoopJoinSpec nested; nested.type=join_type; nested.predicate=ref;
             const size_t stream=join_type==p::JoinType::Right ? 1 : 0;
@@ -1442,6 +1468,92 @@ struct NativePlanningSession::Impl {
         outer->ResolveOperatorTypes();
         op = std::move(outer);
     }
+    bool proven_integral_join_key(const d::Expression &expression, d::LogicalOperator &input) const {
+        const auto column_stats = [&](const auto &self, d::ColumnBinding binding,
+                                      d::LogicalOperator &node) -> d::unique_ptr<d::BaseStatistics> {
+            using K = d::LogicalOperatorType;
+            if (node.children.size() == 1 && (node.type == K::LOGICAL_FILTER || node.type == K::LOGICAL_PROJECTION)) {
+                if (node.HasSideEffects() || native_query_detail::evaluation_sensitive(node)) return nullptr;
+                if (node.type == K::LOGICAL_PROJECTION) {
+                    const auto bindings = node.GetColumnBindings();
+                    const auto found = std::find(bindings.begin(), bindings.end(), binding);
+                    if (found == bindings.end()) return nullptr;
+                    const auto &value = *node.expressions.at(found - bindings.begin());
+                    if (value.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return nullptr;
+                    const auto &column = value.Cast<d::BoundColumnRefExpression>();
+                    if (column.Depth()) return nullptr;
+                    binding = column.Binding();
+                }
+                return self(self, binding, *node.children.front());
+            }
+            if (node.type != K::LOGICAL_GET || !node.children.empty()) return nullptr;
+            auto &get = node.Cast<d::LogicalGet>();
+            const auto sources = native_fragment_sources(node);
+            if (sources.size() != 1 || !fixed_sources.count(sources[0].port) ||
+                !get.function.statistics || get.dynamic_filters || get.table_filters.HasFilters()) return nullptr;
+            const auto bindings = get.GetColumnBindings();
+            if (std::find(bindings.begin(), bindings.end(), binding) == bindings.end()) return nullptr;
+            const auto &column = get.GetColumnIndex(binding);
+            if (!column.HasPrimaryIndex() || column.IsVirtualColumn() || column.HasChildren()) return nullptr;
+            return get.function.statistics(*connection->context, get.bind_data.get(), column.GetPrimaryIndex());
+        };
+        const auto prove = [&](const auto &self, d::unique_ptr<d::Expression> &value) -> d::unique_ptr<d::BaseStatistics> {
+            if (!value->GetReturnType().IsIntegral() || value->GetReturnType().HasAlias() ||
+                value->IsVolatile() || value->HasSubquery()) return nullptr;
+            if (value->GetExpressionClass() == d::ExpressionClass::BOUND_CONSTANT)
+                return d::BaseStatistics::FromConstant(value->Cast<d::BoundConstantExpression>().GetValue()).ToUnique();
+            if (value->GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF) {
+                const auto &column = value->Cast<d::BoundColumnRefExpression>();
+                return column.Depth() ? nullptr : column_stats(column_stats, column.Binding(), input);
+            }
+            if (value->GetExpressionClass() != d::ExpressionClass::BOUND_FUNCTION) return nullptr;
+            auto &call = value->Cast<d::BoundFunctionExpression>();
+            if (d::BoundCastExpression::IsCast(*value)) {
+                if (!d::BoundCastExpression::HasValidBindData(call) || call.GetChildren().size() != 1 ||
+                    !call.GetChildren()[0]->GetReturnType().IsIntegral() ||
+                    call.GetChildren()[0]->GetReturnType().HasAlias()) return nullptr;
+                auto bounds = self(self, call.GetChildrenMutable()[0]);
+                if (!bounds || !d::NumericStats::HasMinMax(*bounds)) return nullptr;
+                d::CastFunctionSet casts; d::GetCastFunctionInput cast_input;
+                if (!d::BoundCastExpression::GetBoundCast(call).Equals(casts.GetCastFunction(
+                        call.GetChildren()[0]->GetReturnType(), value->GetReturnType(), cast_input))) return nullptr;
+                const auto lower = d::NumericStats::Min(*bounds).TryCastAs(*connection->context, value->GetReturnType());
+                const auto upper = d::NumericStats::Max(*bounds).TryCastAs(*connection->context, value->GetReturnType());
+                if (!lower || !upper) return nullptr;
+                auto result = d::NumericStats::CreateUnknown(value->GetReturnType());
+                d::NumericStats::SetMin(result, *lower); d::NumericStats::SetMax(result, *upper);
+                return result.ToUnique();
+            }
+            const auto &function = call.Function();
+            const auto name = function.GetName().GetIdentifierName();
+            if ((name != "+" && name != "-" && name != "*") || call.GetChildren().size() != 2 ||
+                function.GetCatalogName() != d::Identifier("system") ||
+                function.GetSchemaName() != d::Identifier("main") || !function.HasStatisticsCallback()) return nullptr;
+            d::vector<d::LogicalType> types;
+            d::vector<d::BaseStatistics> stats;
+            for (auto &child : call.GetChildrenMutable()) {
+                if (child->GetReturnType() != value->GetReturnType()) return nullptr;
+                auto bounded = self(self, child);
+                if (!bounded || !d::NumericStats::HasMinMax(*bounded)) return nullptr;
+                types.push_back(child->GetReturnType()); stats.push_back(bounded->Copy());
+            }
+            auto &entry = d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection->context,
+                d::QualifiedName("system", "main", function.GetName()));
+            const auto builtin = entry.functions.GetFunctionByArguments(*connection->context, types);
+            if (function.GetDefinition() != builtin || function.HasInitStateCallback() || call.BindInfo() ||
+                function.GetStatisticsCallback() != builtin->GetStatisticsCallback()) return nullptr;
+            d::FunctionStatisticsInput statistics(call, call.BindInfo().get(), stats, &value);
+            auto result = function.GetStatisticsCallback()(*connection->context, statistics);
+            // This exact pinned callback returns NULL bounds on possible
+            // overflow. Full result bounds are the safety proof; its private
+            // execution specialization is not a portable cross-DSO RTTI key.
+            // Keep the original checked Worker expression unchanged.
+            if (!result || !d::NumericStats::HasMinMax(*result)) return nullptr;
+            return result;
+        };
+        auto copy = expression.Copy();
+        return bool(prove(prove, copy));
+    }
     bool proven_join_key_cast(const d::Expression &expression, d::LogicalOperator &input) const {
         using K = d::LogicalOperatorType;
         if (!d::BoundCastExpression::IsCast(expression)) return false;
@@ -1450,6 +1562,20 @@ struct NativePlanningSession::Impl {
         const auto &operand = d::BoundCastExpression::Child(cast);
         const auto &source_type = operand.GetReturnType();
         const auto &target_type = expression.GetReturnType();
+        // DuckDB conservatively marks every cast to DECIMAL as fallible.
+        // Its invertibility proof is sufficient for numeric widening only;
+        // verify the bound default implementation and preserve the operand's
+        // demand before allowing this key to be materialized independently.
+        if (!source_type.HasAlias() && !target_type.HasAlias() &&
+            target_type.id() == d::LogicalTypeId::DECIMAL &&
+            (source_type.IsIntegral() || source_type.id() == d::LogicalTypeId::DECIMAL) &&
+            !operand.CanThrow() && !operand.IsVolatile() && !operand.HasSubquery() &&
+            d::BoundCastExpression::CastIsInvertible(source_type, target_type)) {
+            d::CastFunctionSet casts;
+            d::GetCastFunctionInput cast_input;
+            if (d::BoundCastExpression::GetBoundCast(cast).Equals(
+                    casts.GetCastFunction(source_type, target_type, cast_input))) return true;
+        }
         const bool decimal = source_type.id() == d::LogicalTypeId::DECIMAL &&
             target_type.id() == d::LogicalTypeId::DECIMAL;
         const bool date = source_type == d::LogicalType::DATE && target_type == d::LogicalType::TIMESTAMP;
@@ -1623,6 +1749,33 @@ struct NativePlanningSession::Impl {
         const auto orders=[&](d::vector<d::BoundOrderByNode> &items) {
             for (auto &item : items) keys.push_back(&item.expression);
         };
+        if (!windows_only && op->type == d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+            op->Cast<d::LogicalComparisonJoin>().conditions.empty()) {
+            const auto type = op->Cast<d::LogicalComparisonJoin>().join_type;
+            if (type == d::JoinType::INNER || type == d::JoinType::LEFT ||
+                type == d::JoinType::RIGHT || type == d::JoinType::OUTER) {
+                // The pinned native physical planner executes a zero-condition
+                // comparison Join as CrossProduct. Preserve its visible maps
+                // explicitly while exposing that same relational domain to PP.
+                const auto visible = op->GetColumnBindings();
+                const auto types = op->types;
+                auto cross = d::make_uniq<d::LogicalCrossProduct>(std::move(op->children[0]), std::move(op->children[1]));
+                cross->ResolveOperatorTypes();
+                d::vector<d::unique_ptr<d::Expression>> fields;
+                for (size_t i = 0; i < visible.size(); ++i)
+                    fields.push_back(d::make_uniq<d::BoundColumnRefExpression>(types[i], visible[i]));
+                auto restore = d::make_uniq<d::LogicalProjection>(binder.GenerateTableIndex(), std::move(fields));
+                restore->children.push_back(std::move(cross)); restore->ResolveOperatorTypes();
+                op = std::move(restore);
+                const auto after = op->GetColumnBindings();
+                require(before.size() == after.size(), "zero-condition Join changed visible width");
+                d::BindingReplacementGraph replacements;
+                for (size_t i = 0; i < before.size(); ++i)
+                    if (std::find(before.begin(), before.begin() + i, before[i]) == before.begin() + i)
+                        replacements.Add(before[i], after[i]);
+                return replacements;
+            }
+        }
         const auto kind=op->type;
         if (!windows_only && kind == d::LogicalOperatorType::LOGICAL_ANY_JOIN &&
             op->Cast<d::LogicalAnyJoin>().join_type == d::JoinType::OUTER &&
@@ -1640,7 +1793,7 @@ struct NativePlanningSession::Impl {
                     (expression.CanThrow() && (!expression.IsConsistent() ||
                      (!eager_native_build_key &&
                       ((join.join_type != d::JoinType::INNER && !proven_full_key) ||
-                       !proven_join_key_cast(expression, child)))))) return false;
+                       !(proven_join_key_cast(expression, child) || proven_integral_join_key(expression, child))))))) return false;
                 const auto bindings=child.GetColumnBindings();
                 bool local=true,referenced=false;
                 d::ExpressionIterator::VisitExpressionClass(expression,d::ExpressionClass::BOUND_COLUMN_REF,[&](const d::Expression &value) {
@@ -2165,6 +2318,40 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
 #include "physical_rewrite.inc"
 #include "physical_offset.inc"
 #include "physical_generator.inc"
+    bool proven_window_parameter(const d::Expression &expression) const {
+        if (expression.IsVolatile() || !expression.IsConsistent()) return false;
+        if (!expression.CanThrow()) return true;
+        if (expression.GetExpressionClass() != d::ExpressionClass::BOUND_FUNCTION) return false;
+        const auto &call = expression.Cast<d::BoundFunctionExpression>();
+        const auto &function = call.Function();
+        if (function.HasBindLambdaCallback()) return false;
+        for (const auto &child : call.GetChildren()) if (!proven_window_parameter(*child)) return false;
+        if (function.GetErrorMode() == d::FunctionErrors::CANNOT_ERROR) return true;
+        // The pinned integral modulo wrapper can fail only for zero or
+        // signed-minimum / -1. A fixed divisor excluding both is total;
+        // retain the original native call and every finite-demand guard.
+        const auto name = function.GetName().GetIdentifierName();
+        if ((name != "%" && name != "mod") ||
+            function.GetCatalogName() != d::Identifier("system") ||
+            function.GetSchemaName() != d::Identifier("main") || call.GetChildren().size() != 2 || call.BindInfo()) return false;
+        const auto &left = *call.GetChildren()[0], &right = *call.GetChildren()[1];
+        const auto type = left.GetReturnType();
+        if (type != right.GetReturnType() || type.HasAlias() ||
+            (type != d::LogicalType::TINYINT && type != d::LogicalType::SMALLINT &&
+             type != d::LogicalType::INTEGER && type != d::LogicalType::BIGINT) ||
+            right.GetExpressionClass() != d::ExpressionClass::BOUND_CONSTANT) return false;
+        const auto &divisor = right.Cast<d::BoundConstantExpression>().GetValue();
+        if (divisor.IsNull()) return false;
+        const auto number = divisor.GetValue<int64_t>();
+        if (!number || number == -1) return false;
+        bool builtin = false;
+        connection->context->RunFunctionInTransaction([&] {
+            auto &entry = d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection->context,
+                d::QualifiedName("system", "main", function.GetName()));
+            builtin = function.GetDefinition() == entry.functions.GetFunctionByArguments(*connection->context, {type, type});
+        });
+        return builtin;
+    }
 #include "physical_global_window.inc"
     native_physical::RegionBuildServices region_build_services() {
         return {
@@ -2327,6 +2514,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
     p::OutputRef build(d::LogicalOperator &op, p::DraftPhysicalPlan &draft, std::vector<uint32_t> path = {}) {
         const auto output = build_node(op,draft,std::move(path));
         built_outputs[&op] = output;
+        if (native_scalar_input(op)) scalar_outputs.insert(output);
         return output;
     }
     p::OutputRef build_node(d::LogicalOperator &op, p::DraftPhysicalPlan &draft, std::vector<uint32_t> path) {
@@ -2336,6 +2524,14 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             if(sources.size()==1){const auto found=rewrite_inputs.find(sources[0].port);
                 if(found!=rewrite_inputs.end())return rewritten_source(op,found->second,draft);}
         }
+        // A self-contained subquery root owns its local CTE producers and
+        // consumers. Do not materialize their dummy/VALUES seeds as external
+        // shared inputs before selecting the independent evaluation domain.
+        if (path.empty() && native_subquery_graph(op) && native_fragment_sources(op).empty() &&
+            closed_input(op, true, true, true))
+            return closed_subquery(op, draft, path);
+        if (path.empty() && independent_ordered(op))
+            return closed_subquery(op, draft, path, nullptr, native_physical::ClosedRegionKind::IndependentOrdered);
         if (range_sort && op.type == d::LogicalOperatorType::LOGICAL_ORDER_BY) {
             auto ranged = build_range_sort(op, draft, path);
             if (ranged) return *ranged;
@@ -2364,14 +2560,6 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
                 unavailable("evaluation demand cannot be closed at this materialization boundary");
             return closed_subquery(op, draft, path, nullptr, native_physical::ClosedRegionKind::Evaluation);
         }
-        // A self-contained subquery root owns its local CTE producers and
-        // consumers. Do not materialize their dummy/VALUES seeds as external
-        // shared inputs before selecting the independent evaluation domain.
-        if (path.empty() && native_subquery_graph(op) && native_fragment_sources(op).empty() &&
-            closed_input(op, true, true, true))
-            return closed_subquery(op, draft, path);
-        if (path.empty() && independent_ordered(op))
-            return closed_subquery(op, draft, path, nullptr, native_physical::ClosedRegionKind::IndependentOrdered);
         if (auto shared = build_shared(op, draft, path)) return *shared;
         // A downstream relational consumer does not own the child's Delim/
         // MARK/SINGLE evaluation domain. Cut the closed child at its output,
@@ -2387,6 +2575,8 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         };
         const bool subquery_consumer=!op.children.empty() &&
             (ordinary_comparison_join() ||
+             (op.type==d::LogicalOperatorType::LOGICAL_CROSS_PRODUCT &&
+              !op.HasSideEffects() && !op.HasVolatileExpressions()) ||
              op.type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
              op.type==d::LogicalOperatorType::LOGICAL_WINDOW || op.type==d::LogicalOperatorType::LOGICAL_DISTINCT ||
              op.type==d::LogicalOperatorType::LOGICAL_UNION || op.type==d::LogicalOperatorType::LOGICAL_INTERSECT ||
@@ -3468,37 +3658,107 @@ void NativePlanningSession::validate_distributed_execution(const p::PreparedPhys
     };
     // Closed native bodies can contain a whole relational operator even though
     // the outer node only describes a scalar or evaluation boundary.
-    const auto scalar_input = [](const auto &self, const d::LogicalOperator &op) -> bool {
-        switch (op.type) {
-        case K::LOGICAL_DUMMY_SCAN:
-        case K::LOGICAL_EMPTY_RESULT:
-            return true;
-        case K::LOGICAL_AGGREGATE_AND_GROUP_BY: {
-            const auto &aggregate = op.Cast<d::LogicalAggregate>();
-            return aggregate.groups.empty() && aggregate.grouping_sets.size() <= 1;
-        }
-        case K::LOGICAL_LIMIT: {
-            const auto &limit = op.Cast<d::LogicalLimit>();
-            if (limit.limit_val.Type() == d::LimitNodeType::CONSTANT_VALUE &&
-                limit.limit_val.GetConstantValue() <= 1) return true;
-            break;
-        }
-        default:
-            break;
-        }
-        return (op.type == K::LOGICAL_PROJECTION || op.type == K::LOGICAL_FILTER || op.type == K::LOGICAL_LIMIT) &&
-            op.children.size() == 1 && self(self, *op.children.front());
-    };
     const auto check_closed = [&](const p::PhysicalNode &node, p::RegionRef region) {
-        const auto &root = *state().get(region).plan.root;
-        const auto walk = [&](const auto &self, const d::LogicalOperator &op) -> void {
+        const auto &body = state().get(region);
+        auto &root = *body.plan.root;
+        // A proven source-free closure owns one independent native evaluation,
+        // including its local VALUES/CTE and scalar guards. It gathers no
+        // distributed input. External source/proxy regions still need every
+        // ordinary distribution proof below.
+        if (body.info.independent_evaluation && body.info.inputs.empty() &&
+            node.inputs().empty() && native_fragment_sources(root).empty()) return;
+        // A cut Empty leaf is represented by a source proxy inside the native
+        // body. Retain its proven zero-row domain across that boundary; source
+        // estimates or an unknown/file input never establish this fact.
+        const auto empty_output = [&](const auto &self, p::OutputRef ref) -> bool {
+            const auto &producer = prepared.plan().node(ref.node);
+            if (producer.kind() == p::PhysicalNodeKind::Empty) return true;
+            if (producer.kind() == p::PhysicalNodeKind::PartitionLocal ||
+                producer.kind() == p::PhysicalNodeKind::SharedRead ||
+                producer.kind() == p::PhysicalNodeKind::SharedBoundary ||
+                producer.kind() == p::PhysicalNodeKind::Exchange)
+                return producer.inputs().size() == 1 && self(self, producer.inputs().front().producer);
+            if (producer.kind() == p::PhysicalNodeKind::UnionAll)
+                return !producer.inputs().empty() && std::all_of(producer.inputs().begin(), producer.inputs().end(),
+                    [&](const auto &input) { return self(self, input.producer); });
+            return false;
+        };
+        // A closed body whose only external values are proven scalar/empty
+        // outputs is another local control domain. Internal VALUES/CTE rows do
+        // not turn those reduced inputs back into distributed business rows.
+        const auto sources = native_fragment_sources(root);
+        const bool reduced_inputs = !body.info.inputs.empty() &&
+            std::all_of(body.info.inputs.begin(), body.info.inputs.end(), [&](const auto &input) {
+                return state().scalar_outputs.count(input.producer) || empty_output(empty_output, input.producer);
+            }) && std::all_of(sources.begin(), sources.end(), [&](const auto &source) {
+                return std::any_of(body.info.inputs.begin(), body.info.inputs.end(), [&](const auto &input) {
+                    return input.proxy.port == source.port && input.proxy.identity == source.identity &&
+                        input.proxy.types == source.types && input.proxy.names == source.names;
+                });
+            });
+        if (reduced_inputs) return;
+        std::map<uint64_t, d::LogicalOperator *> empty_cte_inputs;
+        const auto collect_ctes = [&](const auto &self, d::LogicalOperator &op) -> void {
+            if (op.type == K::LOGICAL_MATERIALIZED_CTE && op.children.size() == 2)
+                empty_cte_inputs.emplace(op.Cast<d::LogicalMaterializedCTE>().table_index.index, op.children[0].get());
+            for (auto &child : op.children) self(self, *child);
+        };
+        collect_ctes(collect_ctes, root);
+        const auto empty_input = [&](const auto &self, d::LogicalOperator &op) -> bool {
+            if(op.type==K::LOGICAL_EMPTY_RESULT)return true;
+            if(op.type==K::LOGICAL_GET && op.children.empty()) {
+                const auto sources=native_fragment_sources(op);
+                if(sources.size()!=1)return false;
+                const auto input=std::find_if(body.info.inputs.begin(),body.info.inputs.end(),[&](const auto &value){
+                    return value.proxy.port==sources[0].port;
+                });
+                if(input==body.info.inputs.end())return false;
+                return empty_output(empty_output, input->producer);
+            }
+            if (op.type == K::LOGICAL_CTE_REF) {
+                const auto producer = empty_cte_inputs.find(op.Cast<d::LogicalCTERef>().cte_index.index);
+                return producer != empty_cte_inputs.end() && self(self, *producer->second);
+            }
+            if (op.type == K::LOGICAL_MATERIALIZED_CTE)
+                return op.children.size() == 2 && self(self, *op.children[1]);
+            switch(op.type) {
+            case K::LOGICAL_PROJECTION: case K::LOGICAL_FILTER: case K::LOGICAL_ORDER_BY:
+            case K::LOGICAL_TOP_N: case K::LOGICAL_LIMIT: case K::LOGICAL_DISTINCT: case K::LOGICAL_WINDOW:
+                return op.children.size()==1 && self(self,*op.children.front());
+            case K::LOGICAL_AGGREGATE_AND_GROUP_BY: {
+                const auto &aggregate=op.Cast<d::LogicalAggregate>();
+                if(aggregate.groups.empty() || std::any_of(aggregate.grouping_sets.begin(),aggregate.grouping_sets.end(),
+                        [](const auto &set){return set.empty();}))return false;
+                return op.children.size()==1 && self(self,*op.children.front());
+            }
+            case K::LOGICAL_UNION: case K::LOGICAL_INTERSECT: case K::LOGICAL_EXCEPT:
+            case K::LOGICAL_COMPARISON_JOIN: case K::LOGICAL_ANY_JOIN: case K::LOGICAL_CROSS_PRODUCT:
+                return !op.children.empty() && std::all_of(op.children.begin(),op.children.end(),
+                    [&](const auto &child){return self(self,*child);});
+            default:return false;
+            }
+        };
+        const auto scalar_input = [&](const auto &self, d::LogicalOperator &op) -> bool {
+            if (native_scalar_input(op)) return true;
+            if (op.type == K::LOGICAL_GET && op.children.empty()) {
+                const auto sources = native_fragment_sources(op);
+                if (sources.size() != 1) return false;
+                const auto input = std::find_if(body.info.inputs.begin(), body.info.inputs.end(), [&](const auto &value) {
+                    return value.proxy.port == sources[0].port;
+                });
+                return input != body.info.inputs.end() && state().scalar_outputs.count(input->producer);
+            }
+            return (op.type == K::LOGICAL_PROJECTION || op.type == K::LOGICAL_FILTER || op.type == K::LOGICAL_LIMIT) &&
+                op.children.size() == 1 && self(self, *op.children.front());
+        };
+        const auto walk = [&](const auto &self, d::LogicalOperator &op) -> void {
             const auto join_type = op.type == K::LOGICAL_COMPARISON_JOIN ? op.Cast<d::LogicalComparisonJoin>().join_type :
                 op.type == K::LOGICAL_ANY_JOIN ? op.Cast<d::LogicalAnyJoin>().join_type : d::JoinType::INVALID;
             const bool ordinary_join = op.type == K::LOGICAL_CROSS_PRODUCT || (join_type != d::JoinType::INVALID &&
                 join_type != d::JoinType::MARK && join_type != d::JoinType::SINGLE);
             const auto has_non_scalar_input = [&] {
                 return std::any_of(op.children.begin(), op.children.end(), [&](const auto &child) {
-                    return !scalar_input(scalar_input, *child);
+                    return !scalar_input(scalar_input, *child) && !empty_input(empty_input,*child);
                 });
             };
             if (ordinary_join && has_non_scalar_input())
@@ -4217,4 +4477,4 @@ NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const 
     return {std::move(session), std::move(plan)};
 }
 
-} // namespace cspark
+} // namespace lemo

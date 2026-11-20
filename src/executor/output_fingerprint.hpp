@@ -1,7 +1,7 @@
 #pragma once
-#include "cspark/storage/immutable_file.hpp"
-#include "cspark/common/query_trace.h"
-#include "cspark/common/block_sink.hpp"
+#include "lemo/storage/immutable_file.hpp"
+#include "lemo/common/query_trace.h"
+#include "lemo/common/block_sink.hpp"
 #include <duckdb/common/file_system.hpp>
 #include <atomic>
 #include <map>
@@ -10,9 +10,9 @@
 #include <condition_variable>
 #include <chrono>
 
-namespace cspark::executor_detail {
+namespace lemo::executor_detail {
 struct OutputWriteTrace {
-    bool enabled = cspark_query_trace_enabled();
+    bool enabled = lemo_query_trace_enabled();
     std::atomic<uint64_t> write_ns{0}, write_calls{0}, write_bytes{0}, ordered_wait_ns{0},
         fingerprint_ns{0}, close_ns{0}, sync_ns{0}, sync_calls{0}, store_append_ns{0}, store_seal_ns{0};
     uint64_t now() const {

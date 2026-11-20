@@ -1,17 +1,19 @@
+#include "lemo/common/environment.hpp"
+#include "lemo/common/wire_namespace.hpp"
 // Read the platform declaration before DuckDB's internal __restrict macro.
 #include <spawn.h>
 #include "../../src/protocol/worker_wire.hpp"
 #include "transport.grpc.pb.h"
 #include <grpcpp/grpcpp.h>
-#include "cspark/native_planning/task.hpp"
-#include "cspark/executor/executor.hpp"
-#include "cspark/executor/native_plan.hpp"
-#include "cspark/worker/server.hpp"
-#include "cspark/worker/client.hpp"
-#include "cspark/worker/task_execution.hpp"
-#include "cspark/transport/server.hpp"
-#include "cspark/storage/immutable_file.hpp"
-#include "cspark/storage/hdfs_writer.hpp"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/executor/native_plan.hpp"
+#include "lemo/worker/server.hpp"
+#include "lemo/worker/client.hpp"
+#include "lemo/worker/task_execution.hpp"
+#include "lemo/transport/server.hpp"
+#include "lemo/storage/immutable_file.hpp"
+#include "lemo/storage/hdfs_writer.hpp"
 #include "../rpc_fixture.hpp"
 #include <duckdb/parser/parser.hpp>
 #include <duckdb/common/types/data_chunk.hpp>
@@ -30,7 +32,7 @@
 extern char **environ;
 namespace {
 namespace fs=std::filesystem;
-using namespace cspark;
+using namespace lemo;
 using namespace std::chrono_literals;
 void require(bool condition,const std::string &message) {if(!condition)throw std::runtime_error(message);}
 std::string diagnostic_line(const fs::path &root,const TaskIdentity &identity) {
@@ -205,7 +207,7 @@ void run(const fs::path &executable,const fs::path &root) {
         NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-worker");
         WorkerFixture old_rpc(old,[&](uint8_t command,const std::string &) {
             require(command==worker_rpc::inventory_command,"native task sent to an old Worker");
-            return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" "+std::to_string(old_protocol)+" 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
+            return RpcResponse{0,"LEMO_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" "+std::to_string(old_protocol)+" 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
         });old.start();require(NetworkClient(old.endpoint()).inventory(old.incarnation()).remote_protocol==8,"old capability fixture must use typed Remote8");
         bool rejected=false;
         try {validate_task_spec(produce.spec);NetworkClient(old.endpoint()).submit(old.incarnation(),produce);}
@@ -332,11 +334,11 @@ void run(const fs::path &executable,const fs::path &root) {
         auto another=produce;another.spec.identity.stage_id=72;
         left.submit(first.incarnation,another);const auto another_result=success(first,another);
         const auto another_hashes=left.output_hashes(first.incarnation,another_result);
-        const auto configured=std::getenv("CSPARK_SHUFFLE_STAGING_BYTES");
+        const auto configured=lemo::get_environment("LEMO_WORKER_SHUFFLE_INPUT_STAGING_BYTES");
         const auto saved=configured?std::optional<std::string>{configured}:std::nullopt;
-        setenv("CSPARK_SHUFFLE_STAGING_BYTES",std::to_string(file.bytes+another_result.outputs[0].bytes).c_str(),1);
+        setenv("LEMO_WORKER_SHUFFLE_INPUT_STAGING_BYTES",std::to_string(file.bytes+another_result.outputs[0].bytes).c_str(),1);
         Worker resident_worker(executable,root/"resident-input",0);NetworkClient resident(resident_worker.endpoint,1000);
-        if(saved)setenv("CSPARK_SHUFFLE_STAGING_BYTES",saved->c_str(),1);else unsetenv("CSPARK_SHUFFLE_STAGING_BYTES");
+        if(saved)setenv("LEMO_WORKER_SHUFFLE_INPUT_STAGING_BYTES",saved->c_str(),1);else unsetenv("LEMO_WORKER_SHUFFLE_INPUT_STAGING_BYTES");
         auto selected=consume;selected.spec.identity.stage_id=73;
         selected.spec.inputs={consume.spec.inputs[0],{another_result.outputs[0].path,another_result.outputs[0].bytes},consume.spec.inputs[0]};
         selected.files={consume.files[0],{first.endpoint,key(another_result),another_result.outputs[0].bytes,{},{},InputOrigin::ExchangeOutput},consume.files[0]};
@@ -360,11 +362,11 @@ void run(const fs::path &executable,const fs::path &root) {
         }
     }
     {
-        const auto configured=std::getenv("CSPARK_SHUFFLE_STAGING_BYTES");
+        const auto configured=lemo::get_environment("LEMO_WORKER_SHUFFLE_INPUT_STAGING_BYTES");
         const auto saved=configured?std::optional<std::string>{configured}:std::nullopt;
-        setenv("CSPARK_SHUFFLE_STAGING_BYTES",std::to_string(file.bytes).c_str(),1);
+        setenv("LEMO_WORKER_SHUFFLE_INPUT_STAGING_BYTES",std::to_string(file.bytes).c_str(),1);
         Worker disk_worker(executable,root/"disk-input",0);NetworkClient disk(disk_worker.endpoint,1000);
-        if(saved)setenv("CSPARK_SHUFFLE_STAGING_BYTES",saved->c_str(),1);else unsetenv("CSPARK_SHUFFLE_STAGING_BYTES");
+        if(saved)setenv("LEMO_WORKER_SHUFFLE_INPUT_STAGING_BYTES",saved->c_str(),1);else unsetenv("LEMO_WORKER_SHUFFLE_INPUT_STAGING_BYTES");
         auto disk_consume=consume;disk_consume.spec.identity.stage_id=28;
         disk.submit(disk_worker.incarnation,disk_consume);auto disk_result=success(disk_worker,disk_consume);
         const auto path=root/"disk-result.parquet";disk.download(key(disk_result),disk_result.outputs[0].bytes,path);
@@ -598,14 +600,14 @@ void run(const fs::path &executable,const fs::path &root) {
 int main(int argc,char **argv) {
     if(argc==4 && std::string(argv[1])=="--worker-buffered") {
         try {
-            require(setenv("CSPARK_SHUFFLE_BUFFERING","partitioned",1)==0,"cannot configure native Worker buffered Shuffle");
-            require(setenv("CSPARK_SHUFFLE_MEMORY_BYTES",argv[3],1)==0,"cannot configure Shuffle input memory");
+            require(setenv("LEMO_WORKER_SHUFFLE_BUFFERING_MODE","partitioned",1)==0,"cannot configure native Worker buffered Shuffle");
+            require(setenv("LEMO_WORKER_SHUFFLE_INPUT_MEMORY_BYTES",argv[3],1)==0,"cannot configure Shuffle input memory");
             fs::path root=argv[2];WorkerServer server({"127.0.0.1",0},"127.0.0.1",root);server.start();
             {std::ofstream ready(root/"ready");ready<<server.endpoint().str()<<' '<<server.incarnation()<<'\n';}
             server.wait();return 0;
         } catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
     }
-    const auto root=fs::temp_directory_path()/("cspark-native-network-"+std::to_string(getpid()));
+    const auto root=fs::temp_directory_path()/("lemo-native-network-"+std::to_string(getpid()));
     try {
         require(fs::create_directory(root),"fresh native network directory required");
         require(argc==1,"unknown native Worker contract arguments");

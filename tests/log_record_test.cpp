@@ -1,6 +1,6 @@
 #include "log_gate_fixture.hpp"
-#include "cspark/common/async_log.hpp"
-#include "cspark/common/log_record.hpp"
+#include "lemo/common/async_log.hpp"
+#include "lemo/common/log_record.hpp"
 #include <iostream>
 #include <locale>
 #include <stdexcept>
@@ -68,7 +68,7 @@ int main() {
         std::promise<void> entered,release;
         auto barrier=release.get_future().share();
         std::atomic<unsigned> completed{0};
-        cspark::AsyncLogQueue queue({2,20});
+        lemo::AsyncLogQueue queue({2,20});
         check(queue.submit(10,[&]{entered.set_value();barrier.wait();++completed;}));
         entered.get_future().wait();
         const bool second_admitted=queue.submit(10,[&]{++completed;});
@@ -80,18 +80,18 @@ int main() {
         check(queue.submit(1,[]{throw std::runtime_error("sink failed");}));queue.drain();
         check(queue.status().write_failures==1);
         std::atomic<bool> shutdown_drained{false};
-        {cspark::AsyncLogQueue closing({1,10});check(closing.submit(1,[&]{shutdown_drained=true;}));}
+        {lemo::AsyncLogQueue closing({1,10});check(closing.submit(1,[&]{shutdown_drained=true;}));}
         check(shutdown_drained);
         std::thread::id encoder;
-        cspark::LogRecord lazy("worker","test","INFO","deferred");
+        lemo::LogRecord lazy("worker","test","INFO","deferred");
         lazy.deferred_field("task",[&]{encoder=std::this_thread::get_id();return "owned";},8);
-        auto message=cspark::log_message(std::move(lazy));
+        auto message=lemo::log_message(std::move(lazy));
         check(queue.submit(message->bytes()>20?1:message->bytes(),[message]{(void)message->text();}));queue.drain();
         check(encoder!=std::this_thread::get_id() && message->text().find("owned")!=std::string::npos);
         // Process output can stall without delaying file diagnostics or their
         // live tail. Release the gate before asserting to keep failure cleanup safe.
         const auto folder=std::filesystem::temp_directory_path()/
-            ("cspark-async-log-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+            ("lemo-async-log-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
         std::filesystem::create_directory(folder);
         // Exercise a real open-file write/flush error, then restore the same
         // process limit and require a later record to survive in the same sink.
@@ -100,18 +100,18 @@ int main() {
         const auto original_signal=std::signal(SIGXFSZ,SIG_IGN);
         auto limited=original_limit;limited.rlim_cur=1;
         check(setrlimit(RLIMIT_FSIZE,&limited)==0);
-        cspark::AsyncLogFile recovering(folder/"recovering.log");
-        recovering.append_text(std::string(16384,'x'));cspark::drain_logging();
-        const auto failures=cspark::logging_status_json();
+        lemo::AsyncLogFile recovering(folder/"recovering.log");
+        recovering.append_text(std::string(16384,'x'));lemo::drain_logging();
+        const auto failures=lemo::logging_status_json();
         const int restored=setrlimit(RLIMIT_FSIZE,&original_limit);
         std::signal(SIGXFSZ,original_signal);check(restored==0);
-        std::vector<cspark::AsyncLogFile> churn;
+        std::vector<lemo::AsyncLogFile> churn;
         for(unsigned i=0;i<130;++i) {
             churn.emplace_back(folder/("recover-churn-"+std::to_string(i)+".log"));
             churn.back().append_text("healthy");
         }
-        cspark::drain_logging();churn.clear();
-        recovering.append_text("recovered");cspark::drain_logging();
+        lemo::drain_logging();churn.clear();
+        recovering.append_text("recovered");lemo::drain_logging();
         {std::ifstream input(folder/"recovering.log");std::string row;bool found=false;
             while(std::getline(input,row))if(row=="recovered")found=true;
             check(found && failures.substr(0,failures.find("\"process\"")).find("\"write_failures\":0")==std::string::npos);}
@@ -121,14 +121,14 @@ int main() {
         std::filesystem::create_directory(spool);std::filesystem::create_directory(payload);
         {std::ofstream initial(spool/"events.log");}
         std::filesystem::create_hard_link(spool/"events.log",payload/"events.log");
-        cspark::AsyncLogFile archived(spool/"events.log");
+        lemo::AsyncLogFile archived(spool/"events.log");
         {
-            cspark::test::FileLogGate gate(folder/"gate.log");
+            lemo::test::FileLogGate gate(folder/"gate.log");
             check(archived.append_text("one") && archived.append_text("two"));
-            check(cspark::retire_log_files({archived},spool,archive));
+            check(lemo::retire_log_files({archived},spool,archive));
             std::filesystem::remove_all(payload);
             check(std::filesystem::exists(spool) && !std::filesystem::exists(archive));
-            gate.open();cspark::drain_logging();
+            gate.open();lemo::drain_logging();
         }
         {std::ifstream input(archive/"events.log");std::string one,two,extra;
             std::getline(input,one);std::getline(input,two);
@@ -138,46 +138,46 @@ int main() {
         const auto failed_spool=folder/"failed-spool",bad_archive=folder/"bad-archive";
         std::filesystem::create_directory(failed_spool);
         {std::ofstream blocker(bad_archive);blocker<<"not a directory";}
-        cspark::AsyncLogFile failed_archive(failed_spool/"events.log");failed_archive.append_text("kept until archive");
-        cspark::drain_logging();
+        lemo::AsyncLogFile failed_archive(failed_spool/"events.log");failed_archive.append_text("kept until archive");
+        lemo::drain_logging();
         const auto file_failures=[] {
-            const auto value=cspark::logging_status_json();const std::string key="\"write_failures\":";
+            const auto value=lemo::logging_status_json();const std::string key="\"write_failures\":";
             return std::stoull(value.substr(value.find(key)+key.size()));
         };
         const auto failed_before=file_failures();
-        check(cspark::retire_log_files({failed_archive},failed_spool,bad_archive));cspark::drain_logging();
+        check(lemo::retire_log_files({failed_archive},failed_spool,bad_archive));lemo::drain_logging();
         check(file_failures()>failed_before && !std::filesystem::exists(failed_spool) && std::filesystem::is_regular_file(bad_archive));
         // Use the production admission bound without reducing its capacity.
         const auto rejected_spool=folder/"rejected-spool";
         std::filesystem::create_directory(rejected_spool);
-        cspark::AsyncLogFile rejected_file(rejected_spool/"events.log"),pressure(folder/"pressure.log");
+        lemo::AsyncLogFile rejected_file(rejected_spool/"events.log"),pressure(folder/"pressure.log");
         {
-            cspark::test::FileLogGate gate(folder/"pressure-gate.log");
+            lemo::test::FileLogGate gate(folder/"pressure-gate.log");
             for(unsigned i=0;i<8191;++i)check(pressure.append_text("pressure"));
-            check(!cspark::retire_log_files({rejected_file},rejected_spool));
+            check(!lemo::retire_log_files({rejected_file},rejected_spool));
             check(!std::filesystem::exists(rejected_spool));
-            gate.open();cspark::drain_logging();
+            gate.open();lemo::drain_logging();
         }
         // Application logs keep main's rotation boundary on the writer thread.
-        cspark::AsyncLogFile rotated(folder/"rotated.log",0,{},16);
-        rotated.append_text(std::string(20,'a'));rotated.append_text(std::string(20,'b'));cspark::drain_logging();
+        lemo::AsyncLogFile rotated(folder/"rotated.log",0,{},16);
+        rotated.append_text(std::string(20,'a'));rotated.append_text(std::string(20,'b'));lemo::drain_logging();
         {std::ifstream older(folder/"rotated.log.1"),current(folder/"rotated.log");std::string a,b;
             std::getline(older,a);std::getline(current,b);check(a==std::string(20,'a') && b==std::string(20,'b'));}
         // Optional trace and release archive may target the same destination.
         // Close both buffered streams before copying the canonical log over it.
         const auto mirrored_spool=folder/"mirrored-spool",mirror=folder/"mirror";
         std::filesystem::create_directory(mirrored_spool);std::filesystem::create_directory(mirror);
-        cspark::AsyncLogFile canonical(mirrored_spool/"events.log"),exported(mirror/"events.log");
-        {cspark::test::FileLogGate gate(folder/"mirror-gate.log");
+        lemo::AsyncLogFile canonical(mirrored_spool/"events.log"),exported(mirror/"events.log");
+        {lemo::test::FileLogGate gate(folder/"mirror-gate.log");
             canonical.append_text("once");exported.append_text("once");
-            check(cspark::retire_log_files({canonical,exported},mirrored_spool,mirror));
-            gate.open();cspark::drain_logging();}
+            check(lemo::retire_log_files({canonical,exported},mirrored_spool,mirror));
+            gate.open();lemo::drain_logging();}
         {std::ifstream input(mirror/"events.log");std::string first,extra;
             std::getline(input,first);check(first=="once" && !std::getline(input,extra));}
         BlockedSink blocked_sink;std::ostream blocked_output(&blocked_sink);
-        cspark::emit_log(blocked_output,cspark::LogRecord("worker","test","INFO","blocked"));
+        lemo::emit_log(blocked_output,lemo::LogRecord("worker","test","INFO","blocked"));
         blocked_sink.entered.get_future().wait();
-        cspark::AsyncLogFile file(folder/"events.log",32);
+        lemo::AsyncLogFile file(folder/"events.log",32);
         file.append_text(std::string(80,'x'));
         const auto live=file.tail(32);
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
@@ -187,20 +187,20 @@ int main() {
             if(std::getline(input,row) && row==std::string(80,'x')){written=true;break;}
             std::this_thread::yield();
         }
-        blocked_sink.release.set_value();cspark::drain_logging();
+        blocked_sink.release.set_value();lemo::drain_logging();
         check(written && live==std::string(31,'x')+'\n');
-        std::vector<cspark::AsyncLogFile> files;
+        std::vector<lemo::AsyncLogFile> files;
         for(unsigned i=0;i<130;++i) {
             files.emplace_back(folder/(std::to_string(i)+".log"));files.back().append_text("first");
         }
-        cspark::drain_logging();files.front().append_text("reopened");cspark::drain_logging();
+        lemo::drain_logging();files.front().append_text("reopened");lemo::drain_logging();
         std::ifstream reopened(folder/"0.log");std::string first_line,next_line;
         std::getline(reopened,first_line);std::getline(reopened,next_line);
         check(first_line=="first" && next_line=="reopened");
-        files.clear();file={};cspark::drain_logging();std::filesystem::remove_all(folder);
+        files.clear();file={};lemo::drain_logging();std::filesystem::remove_all(folder);
         const auto previous = std::locale();
         std::locale::global(std::locale(previous, new Grouped));
-        cspark::LogRecord record("worker", "test", "ERROR", "attempt_diagnostic");
+        lemo::LogRecord record("worker", "test", "ERROR", "attempt_diagnostic");
         record.field("message", std::string("line\n\r\t\"\\\0", 10) + "中文")
             .field("duration_ns", UINT64_MAX).field("query_id", "query");
         const auto text = record.str();
@@ -213,22 +213,22 @@ int main() {
         check(text.find("中文") != std::string::npos);
         check(text.find('\n') == std::string::npos && text.find('\0') == std::string::npos);
         check(text.back() == '}' && record.str() == text);
-        cspark::LogContext context;context.request_id="request";context.query_id="query";
+        lemo::LogContext context;context.request_id="request";context.query_id="query";
         context.stage_id=0;context.task_id=0;context.attempt_id=0;
-        const auto identified=cspark::LogRecord("master","test","INFO","attempt").context(context).str();
+        const auto identified=lemo::LogRecord("master","test","INFO","attempt").context(context).str();
         check(identified.find("\"stage_id\":0")!=std::string::npos &&
             identified.find("\"task_id\":0")!=std::string::npos && identified.find("\"attempt_id\":0")!=std::string::npos);
         check(identified.find("stage_round")==std::string::npos && identified.find("registration")==std::string::npos);
         context.stage_round=7;context.registration="registration-old";
-        const auto scoped=cspark::LogRecord("worker","test","INFO","attempt").context(context).str();
+        const auto scoped=lemo::LogRecord("worker","test","INFO","attempt").context(context).str();
         check(scoped.find("\"stage_round\":7")!=std::string::npos && scoped.find("registration-old")!=std::string::npos);
-        check(cspark::LogRecord("worker","test","INFO","unrelated").str().find("request_id")==std::string::npos);
+        check(lemo::LogRecord("worker","test","INFO","unrelated").str().find("request_id")==std::string::npos);
         std::ostringstream process;
         {
             CaptureStderr capture(process.rdbuf());
-            cspark::log_stderr("master", "coordinator", "WARN", "cleanup_failed", "error\n中文",
+            lemo::log_stderr("master", "coordinator", "WARN", "cleanup_failed", "error\n中文",
                 {{"query_id", "query\"id"}});
-            cspark::drain_logging();
+            lemo::drain_logging();
         }
         check(process.str().find("\"event\":\"cleanup_failed\"") != std::string::npos);
         check(process.str().find("error\\u000a中文") != std::string::npos);
@@ -236,16 +236,16 @@ int main() {
             BrokenSink broken;
             CaptureStderr capture(&broken);
             std::cerr.exceptions(std::ios::badbit | std::ios::failbit);
-            cspark::log_stderr("worker", "cleanup", "WARN", "cleanup_failed", "original failure");
-            cspark::drain_logging();
+            lemo::log_stderr("worker", "cleanup", "WARN", "cleanup_failed", "original failure");
+            lemo::drain_logging();
         }
         std::string redirected;
         {
             BufferedSink stdout_buffer(redirected), stderr_buffer(redirected);
             CaptureStream stdout_capture(std::cout,&stdout_buffer), stderr_capture(std::clog,&stderr_buffer);
-            cspark::write_log_line(std::cout,std::string(150,'a'));
-            cspark::write_log_line(std::clog,std::string(170,'b'));
-            cspark::write_log_line(std::cout,std::string(190,'c'),true);
+            lemo::write_log_line(std::cout,std::string(150,'a'));
+            lemo::write_log_line(std::clog,std::string(170,'b'));
+            lemo::write_log_line(std::cout,std::string(190,'c'),true);
             std::clog.flush();
         }
         check(redirected==std::string(150,'a')+'\n'+std::string(170,'b')+'\n'+std::string(190,'c')+'\n');
@@ -254,8 +254,8 @@ int main() {
         std::vector<std::thread> writers;
         for (unsigned thread = 0; thread < 8; ++thread) writers.emplace_back([&, thread] {
             for (unsigned row = 0; row < 32; ++row)
-                cspark::write_log_line(thread % 2 ? first : second,
-                    cspark::LogRecord("worker", "test", "INFO", "concurrent")
+                lemo::write_log_line(thread % 2 ? first : second,
+                    lemo::LogRecord("worker", "test", "INFO", "concurrent")
                         .field("message", std::string(2048, 'x')).field("thread", thread).field("row", row).str());
         });
         for (auto &writer : writers) writer.join();

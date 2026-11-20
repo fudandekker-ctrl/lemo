@@ -1,16 +1,18 @@
+#include "lemo/common/environment.hpp"
+#include "lemo/common/wire_namespace.hpp"
 #include "../schema_fixture.hpp"
 #include "../worker_inventory_fixture.hpp"
 #include "../native_resource_fixture.hpp"
 #include "../rpc_fixture.hpp"
-#include "cspark/worker/server.hpp"
-#include "cspark/transport/server.hpp"
-#include "cspark/transport/grpc.hpp"
-#include "cspark/worker/client.hpp"
-#include "cspark/worker/registration.hpp"
-#include "cspark/master/registry.hpp"
-#include "cspark/master/fifo_queue.hpp"
-#include "cspark/master/scheduler_backend.hpp"
-#include "cspark/executor/executor.hpp"
+#include "lemo/worker/server.hpp"
+#include "lemo/transport/server.hpp"
+#include "lemo/transport/grpc.hpp"
+#include "lemo/worker/client.hpp"
+#include "lemo/worker/registration.hpp"
+#include "lemo/master/registry.hpp"
+#include "lemo/master/fifo_queue.hpp"
+#include "lemo/master/scheduler_backend.hpp"
+#include "lemo/executor/executor.hpp"
 #include "../worker_commands_fixture.hpp"
 #include "../../src/worker/resource_publication.hpp"
 #include <fstream>
@@ -26,7 +28,7 @@
 #include <unistd.h>
 
 namespace fs=std::filesystem;
-using namespace cspark;
+using namespace lemo;
 void check(bool ok,const char *message) { if (!ok) throw std::runtime_error(message); }
 template<class F> void rejects(F action) { try { action(); } catch (const std::exception &) { return; } throw std::runtime_error("invalid action accepted"); }
 void read_drain_observers(const fs::path &root) {
@@ -260,13 +262,13 @@ void inventory_capabilities(const fs::path &root) {
     rejects([&] { registry.heartbeat(worker.worker_id,incarnation,registration); });
 }
 void reported_membership(const fs::path &root) {
-    const auto previous_failure_limit=std::getenv("CSPARK_WORKER_HEARTBEAT_MAX_FAILURES");
+    const auto previous_failure_limit=lemo::get_environment("LEMO_WORKER_HEARTBEAT_MAX_FAILURES");
     const std::optional<std::string> previous_limit=previous_failure_limit ? std::optional<std::string>{previous_failure_limit} : std::nullopt;
     struct RestoreLimit {
         std::optional<std::string> previous;
-        ~RestoreLimit() {if(previous)setenv("CSPARK_WORKER_HEARTBEAT_MAX_FAILURES",previous->c_str(),1);else unsetenv("CSPARK_WORKER_HEARTBEAT_MAX_FAILURES");}
+        ~RestoreLimit() {if(previous)setenv("LEMO_WORKER_HEARTBEAT_MAX_FAILURES",previous->c_str(),1);else unsetenv("LEMO_WORKER_HEARTBEAT_MAX_FAILURES");}
     } restore_limit{previous_limit};
-    setenv("CSPARK_WORKER_HEARTBEAT_MAX_FAILURES","2",1);
+    setenv("LEMO_WORKER_HEARTBEAT_MAX_FAILURES","2",1);
 
     WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker.start();
     ClusterRegistry registry(500,1000);
@@ -323,7 +325,7 @@ void cleanup_isolation(const fs::path &root) {
     std::atomic<bool> entered{false},release{false};
     std::atomic<unsigned> inventories{0},closed{0};
     NetworkServer fixture({"127.0.0.1",0},"127.0.0.1",root);
-    const std::string wire="CSPARK_WORKER_INVENTORY 1 \"cleanup-worker\" \"v2.0.0\" 5 10 \"duckdb_hash_2_0_0\" 2 4 64000000 0";
+    const std::string wire="LEMO_WORKER_INVENTORY 1 \"cleanup-worker\" \"v2.0.0\" 5 10 \"duckdb_hash_2_0_0\" 2 4 64000000 0";
     WorkerFixture rpc_fixture(fixture,[&](uint8_t command,const std::string &) {
         if (command==worker_rpc::inventory_command) { ++inventories;return RpcResponse{0,wire}; }
         check(command==worker_rpc::close_query_command,"unexpected cleanup fixture command");entered=true;
@@ -443,7 +445,7 @@ void resource_persistence_failure(const fs::path &root) {
         check(command==worker_rpc::inventory_command,"unexpected persistence fixture request");
         std::lock_guard<std::mutex> lock(view_mutex);
         std::ostringstream wire;
-        wire << "CSPARK_WORKER_INVENTORY 4 \"resource-persist\" \"v2.0.0\" 5 10 \"duckdb_hash_2_0_0\" "
+        wire << "LEMO_WORKER_INVENTORY 4 \"resource-persist\" \"v2.0.0\" 5 10 \"duckdb_hash_2_0_0\" "
             << current.effective.slots << ' ' << current.effective.threads << ' ' << current.effective.memory_bytes
             << " 0 " << current.revision << ' ' << (current.state=="applied" || current.state=="failed") << ' '
             << std::quoted(encode_worker_resources(current.effective)) << " 1 1";
@@ -505,7 +507,7 @@ void concurrent_registration(const fs::path &root) {
         std::promise<void> entered,release;auto reading=entered.get_future();auto resume=release.get_future().share();
         std::atomic<bool> pause_old{false};
         std::ostringstream inventory;
-        inventory << "CSPARK_WORKER_INVENTORY 4 \"registration-race\" \"v2.0.0\" 5 10 \"duckdb_hash_2_0_0\" 2 4 512000000 0 1 1 "
+        inventory << "LEMO_WORKER_INVENTORY 4 \"registration-race\" \"v2.0.0\" 5 10 \"duckdb_hash_2_0_0\" 2 4 512000000 0 1 1 "
             << std::quoted(encode_worker_resources(WorkerResourceConfig{})) << " 1 1";
         NetworkServer fixture({"127.0.0.1",0},"127.0.0.1",root/(existing?"existing":"initial"));
         WorkerFixture rpc_fixture(fixture,[&](uint8_t command,const std::string &payload) {
@@ -755,7 +757,7 @@ void registration_cleanup(const fs::path &root) {
     check(hooks.discover().empty(),"stale ready or resume bypassed preparation");
 }
 int main(int argc,char **argv) {
-    const auto root=fs::temp_directory_path()/("cspark-registry-"+std::to_string(getpid()));
+    const auto root=fs::temp_directory_path()/("lemo-registry-"+std::to_string(getpid()));
     try {
         if (argc == 2 && std::string(argv[1]) == "--maintenance-capacity") {
             maintenance_capacity();
@@ -785,7 +787,7 @@ int main(int argc,char **argv) {
             check(lease==registry.register_worker(stable,old_incarnation,worker.endpoint()),"registration retry changed generation");
             const auto inventory=NetworkClient(worker.endpoint()).inventory(old_incarnation);
             check(inventory.scan_preparation_protocol==1,"Worker lost optional scan preparation capability");
-            check(inventory.snapshot_sequence>0 && inventory.slots==2 && inventory.task_protocol==79 && inventory.remote_protocol==14 && inventory.threads>0 && inventory.memory_bytes>0,"invalid resources");
+            check(inventory.snapshot_sequence>0 && inventory.slots==2 && inventory.task_protocol==current_task_protocol && inventory.remote_protocol==14 && inventory.threads>0 && inventory.memory_bytes>0,"invalid resources");
             rejects([&] { registry.register_worker("false-id",old_incarnation,worker.endpoint()); });
             auto hooks=registry.scheduling(); const auto node=hooks.discover().at(0);
             check(node.task_protocol == inventory.task_protocol, "registry discovery lost Task capability");
@@ -891,7 +893,7 @@ int main(int argc,char **argv) {
             check(hooks.reserve(current,b) && !hooks.reserve(current,c),"foreign active capacity ignored");
             NetworkClient(worker.endpoint()).close_query(old_incarnation,"stale");
             std::string response;
-            rejects([&] { handle_membership_request(registry,"CSPARK_CLUSTER 2 members",response); });
+            rejects([&] { handle_membership_request(registry,"LEMO_CLUSTER 2 members",response); });
             rejects([&] { handle_membership_request(registry,cluster_request("members trailing"),response); });
         }
         {

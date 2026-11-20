@@ -13,10 +13,10 @@
 ## 先判断时间花在哪里
 
 ```sh
-./build/test-runner/cspark cluster-members 127.0.0.1:19090
-./build/test-runner/cspark cluster-diagnostics 127.0.0.1:19090
-./build/test-runner/cspark worker-resources 127.0.0.1:19091
-./build/test-runner/cspark worker-stats 127.0.0.1:19091
+./build/test-runner/lemo cluster-members 127.0.0.1:19090
+./build/test-runner/lemo cluster-diagnostics 127.0.0.1:19090
+./build/test-runner/lemo worker-resources 127.0.0.1:19091
+./build/test-runner/lemo worker-stats 127.0.0.1:19091
 ```
 
 知道查询 ID 时可追加 `cluster-status ENDPOINT REQUEST_ID`。这些命令是诊断快照，不是同一时刻的全局原子视图。日志位置、等待原因和查询目录文件见[执行诊断](deployment/cluster.md#fifo-与执行诊断)。
@@ -41,8 +41,8 @@ Worker 槽位决定可同时接纳的 Attempt，线程和内存是实例预算�
 查询分区数在 PG 会话中可设置：
 
 ```sql
-SHOW cspark.partitions;
-SET cspark.partitions = 4;
+SHOW lemo.query_partitions;
+SET lemo.query_partitions = 4;
 ```
 
 这里的 4 只是对照值，不是推荐容量。分区数不等于 Worker 数、槽位数或每个 Stage 的任务数；扫描还受文件打包影响，运行时 AQE 也可能改变后续执行。每次调整后检查实际执行图和任务规模。

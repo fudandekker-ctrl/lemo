@@ -1,7 +1,9 @@
-#include "cspark/worker/shuffle_io.hpp"
-#include "cspark/transport/server.hpp"
-#include "cspark/storage/immutable_file.hpp"
-#include "cspark/common/cancellation.hpp"
+#include "lemo/common/environment.hpp"
+#include "lemo/common/wire_namespace.hpp"
+#include "lemo/worker/shuffle_io.hpp"
+#include "lemo/transport/server.hpp"
+#include "lemo/storage/immutable_file.hpp"
+#include "lemo/common/cancellation.hpp"
 #include "../../src/worker/shuffle_inputs.hpp"
 #include <algorithm>
 #include <atomic>
@@ -17,7 +19,7 @@
 #include <transport.grpc.pb.h>
 #include <grpcpp/grpcpp.h>
 namespace fs=std::filesystem;
-using namespace cspark;
+using namespace lemo;
 namespace {
 void check(bool ok,const char *text){if(!ok)throw std::runtime_error(text);}
 }
@@ -27,9 +29,9 @@ void multi_fetch_contracts(const fs::path &root,bool shared_readers_required,boo
     // a batch stream calls consecutive block notifications on the same lane.
     struct SingleArtifactMode {
         bool present;std::string previous;
-        SingleArtifactMode():present(std::getenv("CSPARK_SHUFFLE_BATCH_FETCH")!=nullptr),
-            previous(present?std::getenv("CSPARK_SHUFFLE_BATCH_FETCH"):"") {setenv("CSPARK_SHUFFLE_BATCH_FETCH","0",1);}
-        ~SingleArtifactMode(){if(present)setenv("CSPARK_SHUFFLE_BATCH_FETCH",previous.c_str(),1);else unsetenv("CSPARK_SHUFFLE_BATCH_FETCH");}
+        SingleArtifactMode():present(lemo::get_environment("LEMO_WORKER_SHUFFLE_BATCH_FETCH_ENABLED")!=nullptr),
+            previous(present?lemo::get_environment("LEMO_WORKER_SHUFFLE_BATCH_FETCH_ENABLED"):"") {setenv("LEMO_WORKER_SHUFFLE_BATCH_FETCH_ENABLED","0",1);}
+        ~SingleArtifactMode(){if(present)setenv("LEMO_WORKER_SHUFFLE_BATCH_FETCH_ENABLED",previous.c_str(),1);else unsetenv("LEMO_WORKER_SHUFFLE_BATCH_FETCH_ENABLED");}
     } single_artifact_mode;
     fs::create_directories(root);
     const auto source=root/"source";{std::ofstream out(source);out<<"ready";}
@@ -174,13 +176,17 @@ void shuffle_busy_contracts(const fs::path &root,bool transient_io) {
         check(budget.execution_stats().running==0,"busy retry retained a reader lane");
     }
     {
-        ShuffleReadBudget budget(100,1,1);std::atomic<bool> cancel{false};std::atomic<unsigned> callbacks{0};
+        ShuffleReadBudget budget(100,1,1);CancellationSource cancel;std::atomic<unsigned> callbacks{0};
         ShuffleReadRequest request{21,{busy,"always",5},root/"cancel",digest};
         auto work=std::async(std::launch::async,[&] {
-            try {ShuffleReader{}.fetch_many({request},budget,[&]{if(cancel)throw Cancelled();},[&](uint32_t,bool){++callbacks;});}
+            try {ShuffleReader{}.fetch_many({request},budget,CancellationContext{}.with(cancel.token()),[&](uint32_t,bool){++callbacks;});}
             catch(const Cancelled &){return true;}return false;
         });
-        wait([&]{return service.count("always")==1;});cancel=true;
+        // Observe the retry wait, rather than racing cancellation against the
+        // first in-flight RPC and its completion callback.
+        wait([&]{return service.count("always")==1 && budget.execution_stats().running==0;});
+        check(work.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready,"busy fixture did not enter retry wait");
+        cancel.cancel();
         check(work.wait_for(std::chrono::seconds(1))==std::future_status::ready && work.get(),"busy backoff ignored cancellation");
         check(callbacks==0 && budget.execution_stats().running==0 && !fs::exists(request.destination),"cancelled busy read retained work");
     }
@@ -195,7 +201,7 @@ void shuffle_busy_contracts(const fs::path &root,bool transient_io) {
     }
     {
         ShuffleReadBudget budget(100,1,1);
-        auto lease=ShuffleReader{}.fetch(51,{busy,"once-single",5},root/"single",[]{},&budget,digest);
+        auto lease=ShuffleReader{}.fetch(51,{busy,"once-single",5},root/"single",[]{},budget,digest);
         check(bool(lease) && budget.execution_stats().busy_retries==(transient_io?0u:1u) && service.count("once-single")==2,
             "single window read did not preserve its successful read lease after busy retry");
         lease.reset();

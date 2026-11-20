@@ -1,11 +1,11 @@
 #pragma once
 #include "validation_view_contracts.hpp"
 #include <duckdb/planner/operator/logical_limit.hpp>
-#include "cspark/worker/task_execution.hpp"
+#include "lemo/worker/task_execution.hpp"
 // Exercise the Task region adapter, including nested owners and native demand.
 inline void verify_shared_region_execution(const std::filesystem::path &directory) {
     namespace d = duckdb;
-    namespace codec = cspark::test::state_codec_contracts;
+    namespace codec = lemo::test::state_codec_contracts;
     d::DuckDB database(nullptr); d::Connection compiler(database);
     const Schema schema{{1,"k",{},false},{2,"v",{TypeKind::Double},true}};
     const auto file = directory/"shared-region.parquet";
@@ -27,6 +27,49 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
     };
     const auto producer = fragment("SELECT k,random() v FROM cspark_fragment_input_1()",{{1,"shared-region",schema}});
     const auto identity = fragment("SELECT k,v FROM cspark_fragment_input_1()",{{1,"shared-region",schema}});
+    {
+        auto empty_plan=plan_native_query(compiler,codec::parse(compiler,
+            "SELECT DISTINCT k,v FROM cspark_fragment_input_1() WHERE false"));
+        auto empty=native_task_fragment(serialize_native_fragment(compiler,empty_plan),{},schema);
+        auto empty_region=make_native_region_base({{{1,empty,{}},{2,identity,{{1,1,0,{}}}}},{{0,2}}},{})->fragment();
+        d::Connection task(database);size_t count=0;
+        auto root=restore_native_task(task,empty_region,{},[&](uint32_t,const d::vector<d::LogicalType> &) {
+            return NativeTaskOutputSink{[&](d::DataChunk &chunk){count+=chunk.size();}};
+        });
+        auto result=task.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));codec::collect(*result);
+        check(count==0,"empty region manufactured output rows");
+    }
+    for (bool reversed : {false,true}) {
+        const Schema selected_schema=reversed ? Schema{{1,"a",{TypeKind::Double},true},{2,"b",{},false},{3,"c",{TypeKind::Double},true}} :
+            Schema{{1,"a",{},false},{2,"b",{TypeKind::Double},true},{3,"c",{},false}};
+        auto selected=plan_native_query(compiler,codec::parse(compiler,
+            std::string("SELECT ")+(reversed?"v AS a,k AS b,v AS c":"k AS a,v AS b,k AS c")+" FROM cspark_fragment_input_1()"));
+        auto selected_fragment=native_task_fragment(serialize_native_fragment(compiler,selected),
+            {{1,"shared-region",schema}},selected_schema);
+        auto selected_region=make_native_region_base({{{1,identity,{{1,0,1,{}}},true},
+            {2,selected_fragment,{{1,1,0,{}}}}},{{0,2},{1,1}}},{{1,"shared-region",schema}})->fragment();
+        d::Connection task(database);std::vector<codec::Rows> outputs(2);
+        auto root=restore_native_task(task,selected_region,{{1,{file.string()},false,{}}},
+            [&](uint32_t port,const d::vector<d::LogicalType> &) {
+                check(port<2,"selected region changed its output port");
+                return NativeTaskOutputSink{[&,port](d::DataChunk &chunk) {
+                    check(chunk.ColumnCount()==(port==0?3u:2u),"Shuffle sink lost its selected payload width");
+                    for(size_t r=0;r<chunk.size();++r) {
+                        std::vector<std::string> row;
+                        for(size_t c=0;c<chunk.ColumnCount();++c)row.push_back(chunk.GetValue(c,r).ToString());
+                        outputs[port].push_back(std::move(row));
+                    }
+                }};
+            });
+        auto result=task.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));codec::collect(*result);
+        for(uint32_t port=0;port<2;++port) {
+            auto expected_result=compiler.Query(std::string("SELECT ")+
+                (port==1?"k,v":reversed?"v,k,v":"k,v,k")+" FROM read_parquet("+sql_string(file.string())+")");
+            auto expected=codec::collect(*expected_result);
+            std::sort(expected.begin(),expected.end());std::sort(outputs[port].begin(),outputs[port].end());
+            check(outputs[port]==expected,"Shuffle sink changed selected payload values or multiplicity");
+        }
+    }
     const auto combine = [&](const std::string &suffix) {
         return fragment("SELECT * FROM (SELECT k,v FROM cspark_fragment_input_1() UNION ALL "
             "SELECT k,v FROM cspark_fragment_input_2()) u" + suffix,

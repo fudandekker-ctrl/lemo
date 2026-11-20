@@ -1,13 +1,14 @@
+#include "lemo/common/environment.hpp"
 #pragma once
-#include "cspark/master/output_tracker.hpp"
-#include "cspark/protocol/remote_task.hpp"
+#include "lemo/master/output_tracker.hpp"
+#include "lemo/protocol/remote_task.hpp"
 #include <atomic>
 #include <charconv>
 #include <cstdlib>
 #include <algorithm>
 #include <set>
 
-namespace cspark::master_detail {
+namespace lemo::master_detail {
 // Auxiliary retained metadata only: dispatch still charges every full logical
 // request. Admission never waits under the query scheduling lock.
 class BroadcastDescriptionBudget {
@@ -32,7 +33,7 @@ class BroadcastDescriptionBudget {
         return false;
     }
     static uint64_t limit(const char *name,uint64_t fallback) {
-        const auto *text=std::getenv(name); if (!text) return fallback;
+        const auto *text=lemo::get_environment(name); if (!text) return fallback;
         uint64_t value=0;const auto end=text+std::char_traits<char>::length(text);
         const auto parsed=std::from_chars(text,end,value);
         if(parsed.ec!=std::errc{} || parsed.ptr!=end || value>(1ULL<<34))
@@ -42,8 +43,8 @@ class BroadcastDescriptionBudget {
 public:
     BroadcastDescriptionBudget() {
         static const auto process=std::make_shared<Counter>();total_=process;
-        total_limit_=limit("CSPARK_MASTER_BROADCAST_DESCRIPTION_BYTES",64ULL<<20);
-        query_limit_=limit("CSPARK_MASTER_BROADCAST_DESCRIPTION_QUERY_BYTES",32ULL<<20);
+        total_limit_=limit("LEMO_MASTER_BROADCAST_DESCRIPTION_BYTES",64ULL<<20);
+        query_limit_=limit("LEMO_MASTER_BROADCAST_DESCRIPTION_PER_QUERY_BYTES",32ULL<<20);
     }
     std::shared_ptr<void> acquire(uint64_t bytes) {
         if(!bytes || !take(total_->groups,1,1024)) return {};
@@ -162,4 +163,4 @@ public:
         // Oversize is a sticky bypass for this group; the full request survives.
     }
 };
-} // namespace cspark::master_detail
+} // namespace lemo::master_detail

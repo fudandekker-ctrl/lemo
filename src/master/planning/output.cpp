@@ -1,9 +1,9 @@
-#include "cspark/master/planning.hpp"
+#include "lemo/master/planning.hpp"
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool condition, const char *message) {
     if (!condition) throw std::invalid_argument(std::string("table output planning: ") + message);
@@ -39,4 +39,4 @@ void plan_table_output(ExecutionPlan &plan, const Schema &target, bool count_mat
     }
     validate_output_action(candidate,true); plan = std::move(candidate);
 }
-} // namespace cspark
+} // namespace lemo

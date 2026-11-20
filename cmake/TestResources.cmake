@@ -1,6 +1,7 @@
 # Preserve per-entry resource costs independently of boundary layers.
-if(COMMAND cspark_label_tests)
-cspark_label_tests(resource_1
+if(COMMAND lemo_label_tests)
+lemo_label_tests(resource_1
+  lemo_identity
   statistics_contract
   native_region_compile_audit
   scheduler_offers
@@ -19,7 +20,7 @@ cspark_label_tests(resource_1
   result_stream stage_statistics task_protocol transport_artifact_churn transport_artifact_cross_process
   transport_endpoint_reuse transport_rpc transport_lifecycle_burst worker_execution worker_node
 )
-cspark_label_tests(resource_2
+lemo_label_tests(resource_2
   pg_iceberg_master_scan
   pg_hdfs_iceberg_master_scan_real
   pg_iceberg_tpcds_partition
@@ -70,7 +71,7 @@ cspark_label_tests(resource_2
   pg_window_prefix pg_window_values s3_write scheduler_retry scheduler_scale
   shuffle_materialization typed_execution shared_shuffle worker_resources
 )
-cspark_label_tests(resource_4
+lemo_label_tests(resource_4
   pg_iceberg_tpcds_nightly_partition
   topn_offset_cost
   external_catalog hdfs_scan iceberg_scan network_cluster s3_scan
@@ -80,6 +81,6 @@ endif()
 # the resource lock below without classifying their private registrations.
 foreach(name IN ITEMS external_catalog)
   if(TEST ${name})
-    set_property(TEST ${name} APPEND PROPERTY RESOURCE_LOCK cspark_hudi_oracle)
+    set_property(TEST ${name} APPEND PROPERTY RESOURCE_LOCK lemo_hudi_oracle)
   endif()
 endforeach()

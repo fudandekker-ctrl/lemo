@@ -1,11 +1,11 @@
-#include "cspark/plan/source_binding.hpp"
-#include "cspark/common/wire_text.hpp"
+#include "lemo/plan/source_binding.hpp"
+#include "lemo/common/wire_text.hpp"
 #include "source_binding_validation.hpp"
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 void validate_source_binding(const SourceBinding &binding) {
     bound_validation_detail::validate_source_descriptor(binding.source_name, binding.source_schema, binding.snapshot);
 }
@@ -66,4 +66,4 @@ SourceBinding decode_source_binding(const std::string &wire) {
     validate_source_binding(result);
     return result;
 }
-} // namespace cspark
+} // namespace lemo

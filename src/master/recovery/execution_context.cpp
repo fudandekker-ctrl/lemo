@@ -1,9 +1,9 @@
-#include "cspark/master/adaptive_plan_state.hpp"
-#include "cspark/master/planning.hpp"
+#include "lemo/master/adaptive_plan_state.hpp"
+#include "lemo/master/planning.hpp"
 #include <iomanip>
 #include <sstream>
 
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool value, const char *message) {
     if (!value) throw std::runtime_error(std::string("adaptive state: ") + message);
@@ -96,4 +96,4 @@ std::optional<AdaptivePlanRevision> AdaptivePlanState::select_and_append(const E
     return candidate;
 }
 
-} // namespace cspark
+} // namespace lemo

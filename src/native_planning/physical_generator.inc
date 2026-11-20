@@ -102,6 +102,16 @@ std::optional<p::OutputRef> build_seeded_generator_slices(d::LogicalOperator &op
     // A descendant Generator must not qualify a different table function at
     // this root. The existing non-NULL proof verifies the exact builtin Get.
     if(!native_generator_output_nonnull(op,0))return {};
+    // Splitting each series across branches changes a sorted seed stream into
+    // branch-major order. Keep the native per-seed streaming path whenever a
+    // row-preserving seed chain carries an explicit Order/TopN; this also
+    // retains finite-demand behavior instead of sorting expanded rows again.
+    const auto ordered_seed=[](const auto &self,const d::LogicalOperator &node)->bool {
+        if(node.type==d::LogicalOperatorType::LOGICAL_ORDER_BY || node.type==d::LogicalOperatorType::LOGICAL_TOP_N)return true;
+        return (node.type==d::LogicalOperatorType::LOGICAL_PROJECTION || node.type==d::LogicalOperatorType::LOGICAL_FILTER ||
+            node.type==d::LogicalOperatorType::LOGICAL_LIMIT) && node.children.size()==1 && self(self,*node.children[0]);
+    };
+    if(ordered_seed(ordered_seed,*get.children[0]))return {};
     // Static constant intervals were already split before physical selection.
     // Do not multiply those branches again (or recompute their ordinality).
     const auto *seed=get.children[0].get();

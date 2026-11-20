@@ -1,5 +1,5 @@
-#include "cspark/catalog/catalog.hpp"
-#include "cspark/storage/uri.hpp"
+#include "lemo/catalog/catalog.hpp"
+#include "lemo/storage/uri.hpp"
 #include <sqlite3.h>
 #include <limits>
 #include <memory>
@@ -7,7 +7,7 @@
 #include <sstream>
 #include <set>
 
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool ok, const char *message) {
     if (!ok) throw std::runtime_error(std::string("catalog: ") + message);
@@ -743,4 +743,4 @@ std::optional<CatalogSnapshot> CatalogStore::committed(const std::string &reques
     if (record.next()) result = snapshot(db, record.text(0), record.number(1));
     transaction.commit(); return result;
 }
-} // namespace cspark
+} // namespace lemo

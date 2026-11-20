@@ -1,12 +1,12 @@
-#include "cspark/master/planning.hpp"
-#include "cspark/plan/shared_shuffle.hpp"
+#include "lemo/master/planning.hpp"
+#include "lemo/plan/shared_shuffle.hpp"
 #include <algorithm>
 #include <cmath>
-#include "cspark/plan/capacity.hpp"
+#include "lemo/plan/capacity.hpp"
 #include <stdexcept>
 #include <tuple>
 
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool ok,const char *message) { if(!ok)throw std::invalid_argument(message); }
 using Block=std::tuple<uint32_t,uint32_t,uint32_t,uint32_t>;
@@ -506,4 +506,4 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
     trace.skew_reason="candidate";
     return result;
 }
-} // namespace cspark
+} // namespace lemo

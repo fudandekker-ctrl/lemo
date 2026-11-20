@@ -45,7 +45,7 @@ void computation_replay_cases() {
     catch(const std::runtime_error &){threw=true;}
     check(threw && cold->replay_computation(cold_task,[] {return std::make_shared<const std::string>("retry");}),
         "computation loader failure retained claim");
-    Environment total("CSPARK_TASK_DEFINITION_CACHE_BYTES","1048576"),per_query("CSPARK_TASK_DEFINITION_QUERY_BYTES","1048576");
+    Environment total("LEMO_WORKER_DEFINITION_CACHE_BYTES","1048576"),per_query("LEMO_WORKER_DEFINITION_CACHE_PER_QUERY_BYTES","1048576");
     using Cache=worker_detail::TaskMetadataCache<protobuf::CheckedTaskDefinition>;Cache cache;
     Cache::Key key{task.registration,"owner",task.spec.identity.query_id,"definition",task.spec.identity.stage_id};
     auto loading=cache.begin(key,1048576);check(bool(loading),"definition quota fixture refused");

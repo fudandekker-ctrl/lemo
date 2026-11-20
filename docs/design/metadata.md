@@ -5,7 +5,7 @@
 <a id="6-元信息服务"></a>
 ## 元信息服务
 
-本页 Catalog 的“内部/外部”描述管理归属。新内部表由 cspark 管理，采用标准 Iceberg v2；外部表可以是第三方 Iceberg、Hudi 等，保留来源权威。元信息服务独立成进程，内部按目录管理、来源 provider 和格式事务适配分层。旧自有 Parquet 快照格式仅沿[兼容事务路径](internal-transactions.md)保留，不自动迁移。
+本页 Catalog 的“内部/外部”描述管理归属。新内部表由 lemo 管理，采用标准 Iceberg v2；外部表可以是第三方 Iceberg、Hudi 等，保留来源权威。元信息服务独立成进程，内部按目录管理、来源 provider 和格式事务适配分层。旧自有 Parquet 快照格式仅沿[兼容事务路径](internal-transactions.md)保留，不自动迁移。
 
 元信息是独立服务角色，对外采用参考 Doris 的 Catalog → Database → Table/Column 描述与管理能力。服务契约与内部保存、加载方式分离：Doris 用于目录管理和对象接口；内部 Iceberg 表的详细定义以原生元信息文件为权威，外部表代理来源系统。客户端不依赖服务内部采用 SQLite、元信息文件还是远端接口。分区、分桶描述映射 Iceberg 的 PartitionSpec / PartitionField / Transform。本文不展开数据索引或 transaction；表格式原生事务及现有 TX 封装边界仍见[内部事务表与外部表访问](#内部事务表与外部表访问)。
 
@@ -30,7 +30,7 @@ CatalogManager
 | InternalCatalog | 内置内部目录，管理 Database 集合 | 本地权威；目标采用一个内置内部目录 |
 | ExternalCatalog | 外部连接器类型、配置、远端访问和缓存生命周期 | 本地持久化挂接配置；远端库表定义仍以来源为准 |
 | Database / ExternalDatabase | 表名称的组织范围及属性 | 内部保存权威定义，外部按需发现与映射 |
-| InternalTable | 稳定表 ID、名称、格式和元信息入口；对外提供完整表描述 | cspark 管理表生命周期与目录入口；Iceberg Schema、字段 ID、分区规格、快照及表属性以原生元信息文件为权威，对象仅加载映射 |
+| InternalTable | 稳定表 ID、名称、格式和元信息入口；对外提供完整表描述 | lemo 管理表生命周期与目录入口；Iceberg Schema、字段 ID、分区规格、快照及表属性以原生元信息文件为权威，对象仅加载映射 |
 | ExternalTable | 本地与远端名称、来源身份、表描述及格式信息 | 本地代理和可失效缓存，不独立修改远端表定义 |
 | Column | 稳定字段 ID、名称、类型、可空性等 | 从表定义权威来源加载；Iceberg 表不在目录数据库另存可独立修改的列定义，字段引用不依赖名称或序号 |
 
@@ -111,7 +111,7 @@ Iceberg bucket 的哈希语义属于变换契约；Hive 分桶、Doris hash dist
 | 外部 DDL（后续能力） | 按连接器能力接受或拒绝 → 转发远端操作 → 确认结果并失效缓存；本节不定义事务过程 |
 | 卸载与恢复 | 卸载外部目录释放本地连接和代理，不删除远端表；恢复时加载持久化权威对象与挂接配置，重建查找结构，外部缓存按需恢复 |
 
-沿用 Doris 的对象管理与并发保护职责，持久化适配 cspark 当前环境，不要求移植 Doris FE 的 Env、EditLog 库或 HA 部署。管理变更的成功答复必须对应持久化证据；失败或未知结果不能发布为成功定义。外部连接失败与对象不存在分别报告，不因 nullable 查找而混淆。
+沿用 Doris 的对象管理与并发保护职责，持久化适配 lemo 当前环境，不要求移植 Doris FE 的 Env、EditLog 库或 HA 部署。管理变更的成功答复必须对应持久化证据；失败或未知结果不能发布为成功定义。外部连接失败与对象不存在分别报告，不因 nullable 查找而混淆。
 
 统一表描述供 PG 绑定与优化使用，包含管理归属、稳定身份、Schema、表格式、定位、版本引用和分区规格；PG 目录仅为映射。缓存描述不等于一次执行的固定读取上下文，执行前仍须由表适配取得与 Schema 匹配的固定来源。
 
@@ -167,7 +167,7 @@ Hudi、远程 Catalog 和只读外部目录的保护与 cleaner 约束按其原�
 
 验证分层：`iceberg_store` / `metadata_runtime` 覆盖取消围栏、迟到 Begin、终态重放及保护隔离；`cluster_registry` 覆盖 draining、身份不匹配和无成员记录时不确认；resident 专项覆盖正常查询收尾、获取/结束响应丢失，以及保留真实 query/Worker 身份、模拟关闭确认尚未落盘的 Master 重启恢复。该重启场景不等于所有指令级崩溃窗口均已实测；运行证据以 runner 报告为准。
 
-职责依据为 PostgreSQL 17.4 的 [snapmgr.c](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/utils/time/snapmgr.c) 中 GetTransactionSnapshot、ResOwnerReleaseSnapshot 和 AtEOXact_Snapshot：事务内部登记快照引用，在合法退出边界解除引用，终态清理失败不撤销业务结果；同时检查其 [transactions.sql](https://github.com/postgres/postgres/blob/REL_17_4/src/test/regress/sql/transactions.sql) 的事务终结边界。这里只采用职责与退出顺序，分布式参与者日志和关闭确认是 cspark 的适配，没有移植 PG 的进程模型、MVCC 或跨表隔离。标准文件与提交继续使用固定 iceberg-cpp 实现；未运行上游测试。
+职责依据为 PostgreSQL 17.4 的 [snapmgr.c](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/utils/time/snapmgr.c) 中 GetTransactionSnapshot、ResOwnerReleaseSnapshot 和 AtEOXact_Snapshot：事务内部登记快照引用，在合法退出边界解除引用，终态清理失败不撤销业务结果；同时检查其 [transactions.sql](https://github.com/postgres/postgres/blob/REL_17_4/src/test/regress/sql/transactions.sql) 的事务终结边界。这里只采用职责与退出顺序，分布式参与者日志和关闭确认是 lemo 的适配，没有移植 PG 的进程模型、MVCC 或跨表隔离。标准文件与提交继续使用固定 iceberg-cpp 实现；未运行上游测试。
 
 #### 内表快照过期与文件 GC
 
@@ -175,7 +175,7 @@ Hudi、远程 Catalog 和只读外部目录的保护与 cleaner 约束按其原�
 
 维护状态为 queued/published/done/failed，error 保存暂时失败原因。queued 尚不允许删除；published 表示快照集合已发布，但文件可能仍受保护或待重试。后台持久任务先封存按候选 metadata URI 隔离的完整 GC 清单，再在同一 SQLite CAS 事务中发布唯一表头、提交回执、所选清单代次、历史版本失效记录。提交结果未知只查原身份，不能开始物理删除。failed 仅用于已确认未发布的参数/并发冲突；published 的清理失败不能回退业务提交。
 
-固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 ExpireSnapshots::Apply、ReachableFileCleanup 和 Transaction::Commit/FinalizeUpdates 是语义依据。依赖配方中的 `services/catalog/iceberg_gc_patch.py` 仅导出无删除副作用的 PlanExpiredSnapshotFiles 接缝：复用原生完整可达性清理算法收集候选，仅在无删除规划模式严格传播实际扫描错误，避免将 best-effort 跳过的输入封存为完整清单。服务使用原生 CleanupLevel::kNone 发布过期，实际删除由持久队列执行；不开放普通 FileIO 的自动删除。与原生 best-effort finalize 的差异是持久候选、逐对象恢复及 cspark 额外读取/写入保护，不改标准 metadata/Avro/Parquet 格式。
+固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 ExpireSnapshots::Apply、ReachableFileCleanup 和 Transaction::Commit/FinalizeUpdates 是语义依据。依赖配方中的 `services/catalog/iceberg_gc_patch.py` 仅导出无删除副作用的 PlanExpiredSnapshotFiles 接缝：复用原生完整可达性清理算法收集候选，仅在无删除规划模式严格传播实际扫描错误，避免将 best-effort 跳过的输入封存为完整清单。服务使用原生 CleanupLevel::kNone 发布过期，实际删除由持久队列执行；不开放普通 FileIO 的自动删除。与原生 best-effort finalize 的差异是持久候选、逐对象恢复及 lemo 额外读取/写入保护，不改标准 metadata/Avro/Parquet 格式。
 
 历史版本身份和提交顺序永久保留，不删除 ice_commits 行以压缩 revision。新读取和新写入基准的准入在登记事务内检查版本失效；已经登记的活跃读取按原 ID 重放，已有写入保留原基准恢复资格。GC 保护当前表头的全部保留快照、活跃读取实际固定快照、未终结写入的基准引用；无法解析保护证据则停止该表清理，不能以 TTL 或成员失联解除。历史 JSON 的保留数量与快照数据保留分开；旧 JSON 即使尚在 metadata-log，也不据其列出的旧 snapshot 自动恢复读取资格。
 
@@ -226,7 +226,7 @@ TM 用同一个分区谓词限定 Iceberg `OverwriteFiles` 的删除和冲突范
 <a id="managed-iceberg-v1-followups"></a>
 #### 受管内表 V1 后续验证与能力边界
 
-- **HDFS 中断上传留下的不完整文件。** 受管分区表由 Worker 的 `CSPARK_HDFS_TABLE_WRITE=native` 选择原生写入。未分区表由 Master 的同一配置选择 Task 81。两条路径共用上传登记与回收，未分区路径的登记和关闭清单均为单文件。原生 CREATE 返回 inode，Worker 在发送文件数据前由 TM 持久绑定。TM 仅处理已裁决落选或已放弃的上传，确认原路径仍指向该 inode 且该 inode 已关闭后，按 inode 路径执行非递归删除。重试以该 inode 是否仍存在判定删除是否完成。原路径已替换而旧 inode 仍存在时保留记录。未绑定 inode 的上传继续沿用完整文件核验。TM 默认等待 HDFS 关闭文件。配置 `CSPARK_METADATA_HDFS_LEASE_CLIENT` 为 Hadoop `hdfs` 可执行文件的绝对路径，并设置同一 warehouse 的 `CSPARK_HDFS_RPC_ENDPOINT` 后，后台可对已裁决落选或放弃且仍未关闭的绑定 inode 发起一次 `recoverLease`。TM 全局至少间隔 5 秒启动一次恢复尝试，同一 inode 至少间隔 60 秒。每次先用 warehouse 配置的后端创建临时探针，并要求 Hadoop 客户端通过 RPC 看到同一探针，才允许调用恢复。每次客户端调用最多等待 10 秒，使用该 Hadoop 客户端配置的身份和权限。调用结果不授权删除，后台继续核对 HDFS 关闭状态和原路径身份。原路径已替换时仍可恢复旧 inode，但保留旧 inode 和待回收记录。[真实 HDFS 专项](../testing/environments/hdfs.md#标准-iceberg-内表的真实-hdfs-验收)使用原生 writer 和 Metadata API 验证了未关闭 inode 跨重启保留、删除回复丢失后的重启确认，以及同路径替换保护。
+- **HDFS 中断上传留下的不完整文件。** 受管分区表由 Worker 的 `LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND=native` 选择原生写入。未分区表由 Master 的同一配置选择 Task 81。两条路径共用上传登记与回收，未分区路径的登记和关闭清单均为单文件。原生 CREATE 返回 inode，Worker 在发送文件数据前由 TM 持久绑定。TM 仅处理已裁决落选或已放弃的上传，确认原路径仍指向该 inode 且该 inode 已关闭后，按 inode 路径执行非递归删除。重试以该 inode 是否仍存在判定删除是否完成。原路径已替换而旧 inode 仍存在时保留记录。未绑定 inode 的上传继续沿用完整文件核验。TM 默认等待 HDFS 关闭文件。配置 `LEMO_METADATA_HDFS_LEASE_CLIENT_PATH` 为 Hadoop `hdfs` 可执行文件的绝对路径，并设置同一 warehouse 的 `LEMO_STORAGE_HDFS_RPC_ENDPOINT` 后，后台可对已裁决落选或放弃且仍未关闭的绑定 inode 发起一次 `recoverLease`。TM 全局至少间隔 5 秒启动一次恢复尝试，同一 inode 至少间隔 60 秒。每次先用 warehouse 配置的后端创建临时探针，并要求 Hadoop 客户端通过 RPC 看到同一探针，才允许调用恢复。每次客户端调用最多等待 10 秒，使用该 Hadoop 客户端配置的身份和权限。调用结果不授权删除，后台继续核对 HDFS 关闭状态和原路径身份。原路径已替换时仍可恢复旧 inode，但保留旧 inode 和待回收记录。[真实 HDFS 专项](../testing/environments/hdfs.md#标准-iceberg-内表的真实-hdfs-验收)使用原生 writer 和 Metadata API 验证了未关闭 inode 跨重启保留、删除回复丢失后的重启确认，以及同路径替换保护。
 - **长期运行验证（待补）。** 在多 Worker 持续追加、并发读取和后台维护同时运行时，量化回收积压、manifest 数量、扫描规划耗时和重启恢复时间。固定负载、采样窗口及故障边界后再作生产容量判断。
 - **后续能力（待设计）。** 分区演进、多列和其他分区变换、扩展行级变更及分区表 manifest 合并按各自边界推进。先以标准 Iceberg 格式、历史快照兼容与并发恢复作为验收条件。
 
@@ -244,7 +244,7 @@ Master 从受管 Iceberg v2 表的固定读取版本中选择调用方指定的 
 
 #### 内表 manifest 自动合并
 
-元信息进程对受管、单一无分区规格、仅含数据 manifest 的 Iceberg v2 内表执行后台合并。发布表头时在同一 SQLite 事务更新每张表最新待检查的 metadata URI。后台独立读取 manifest list，以标准 `commit.manifest.target-size-bytes`（默认 8 MiB）的一半识别小 manifest。达到 `CSPARK_METADATA_MANIFEST_REWRITE_MIN_COUNT`（默认 100，0 停止新任务触发）时按大小选择一批，最多 128 个输入且总输入字节数受目标大小约束；原生 writer 按目标大小滚动。升级时一次性登记已有表头。读取失败的检查持久移至队尾，表头更新合并到原有检查项。检查优先复用经发布回执摘要验证的本地元数据和 manifest list 副本，缺少副本时从 warehouse 读取。关闭触发后已入队任务仍可恢复。
+元信息进程对受管、单一无分区规格、仅含数据 manifest 的 Iceberg v2 内表执行后台合并。发布表头时在同一 SQLite 事务更新每张表最新待检查的 metadata URI。后台独立读取 manifest list，以标准 `commit.manifest.target-size-bytes`（默认 8 MiB）的一半识别小 manifest。达到 `LEMO_METADATA_MANIFEST_REWRITE_MIN_COUNT`（默认 100，0 停止新任务触发）时按大小选择一批，最多 128 个输入且总输入字节数受目标大小约束；原生 writer 按目标大小滚动。升级时一次性登记已有表头。读取失败的检查持久移至队尾，表头更新合并到原有检查项。检查优先复用经发布回执摘要验证的本地元数据和 manifest list 副本，缺少副本时从 warehouse 读取。关闭触发后已入队任务仍可恢复。
 
 消费检查标记、登记操作和持久任务在同一 SQLite 事务完成。任务固定原表 ID 和 metadata URI，只发布一次，前台写入可以在后台准备 HDFS 文件期间提交。原表头已变时 CAS 拒绝候选，后台用新表头的持久检查标记重新评估。发布前重启按原任务重新构建，旧代次已确认对象交给所有权回收队列；发布成功时表头、回执和任务 done 同一事务生效，重启不再发布。文件关闭身份未知的候选继续按现有保守回收规则保留。
 
@@ -272,7 +272,7 @@ PG 将原映射删除和应用回执一起持久提交，使用 PostgreSQL 17.4 
 
 同一 PG 中活动 Portal 的关系锁可阻塞 DROP。其他已经取得读取保护的执行继续使用原快照，GC 按旧表 ID 等待。PG 映射删除后，缓存计划由原生 relcache 通知失效。PG 重新解析的语句可按原生规则绑定显式登记的新表，旧执行身份仍受原表 ID 约束。
 
-依据为固定 iceberg-cpp 62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9 的 SqlCatalog::DropTable 与 sql_catalog_test.cc 删除合同，以及 Iceberg Java 1.10.0 JdbcCatalog.dropTable、CatalogUtil.dropTableData、CatalogTests.testDropTableWithPurge/testDropTableWithoutPurge 与 TestJdbcCatalog.testDropTableWithoutMetadataFile。采用原生目录删除和文件枚举语义；分布式读者保护与持久清理恢复是 cspark 的适配。未调用当前 C++ purge=true 的有限元信息删除，也未引入 Java 生产运行时；未运行上游测试。
+依据为固定 iceberg-cpp 62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9 的 SqlCatalog::DropTable 与 sql_catalog_test.cc 删除合同，以及 Iceberg Java 1.10.0 JdbcCatalog.dropTable、CatalogUtil.dropTableData、CatalogTests.testDropTableWithPurge/testDropTableWithoutPurge 与 TestJdbcCatalog.testDropTableWithoutMetadataFile。采用原生目录删除和文件枚举语义；分布式读者保护与持久清理恢复是 lemo 的适配。未调用当前 C++ purge=true 的有限元信息删除，也未引入 Java 生产运行时；未运行上游测试。
 
 调用链见[固定读取生命周期参考](../reference/scan-planning.md#固定读取上下文的生命周期核对)，管理接口见[读取事务](../guides/tables/iceberg.md#读取保护与回收)。
 
@@ -302,9 +302,9 @@ PG 将原映射删除和应用回执一起持久提交，使用 PostgreSQL 17.4 
 <a id="7-内部事务表与外部表访问"></a>
 ## 内部事务表与外部表访问
 
-新内部表直接采用标准 Iceberg 元信息与事务实现。独立 C++23 元信息服务复用固定 iceberg-cpp 的 Schema/PartitionSpec、快照、manifest、requirements/updates、append/overwrite 及冲突重试；cspark 负责受管目录、选中输出验收、文件所有权、操作回执和恢复。C++17 frontend/master/Worker 只通过类型化 RPC 交接，不链接原生库对象。外部表通过来源 provider 接入，挂接不取得远端提交或数据生命周期所有权。
+新内部表直接采用标准 Iceberg 元信息与事务实现。独立 C++23 元信息服务复用固定 iceberg-cpp 的 Schema/PartitionSpec、快照、manifest、requirements/updates、append/overwrite 及冲突重试；lemo 负责受管目录、选中输出验收、文件所有权、操作回执和恢复。C++17 frontend/master/Worker 只通过类型化 RPC 交接，不链接原生库对象。外部表通过来源 provider 接入，挂接不取得远端提交或数据生命周期所有权。
 
-| 表类型 | 事务及元信息权威 | cspark 责任 |
+| 表类型 | 事务及元信息权威 | lemo 责任 |
 |---|---|---|
 | 内部事务表 | 受管 Catalog 与原生 Iceberg 元信息/事务 | 管理稳定身份、固定读取、选中写入集合、原子入口发布与操作回执、恢复和拥有文件的回收 |
 | 外部事务表：Iceberg、Hudi 等 | 外部表的 Catalog、快照/timeline 与原生事务系统 | 适配固定读取和原生读写；遵守原生冲突、重试、副作用和恢复机制 |
@@ -336,7 +336,7 @@ Hudi 适配使用原生 Writer、索引、timeline、marker/finalize 与恢复�
 
 内部单表固定读取、单表原子发布、跨表原子提交和跨表一致快照是不同保证。当前没有跨表原子提交、多语句业务事务或全局读时点；PG BEGIN/COMMIT 不自动映射为内部或外部表联合事务。
 
-扩展内表执行能力时遵守 Iceberg 的格式和原生提交合同，为新增布局或数据编码提供读取和 Writer 校验。扩展外部表时遵守来源原生协议，不把受管内表事务强加于外部表。外部读取引用不赋予 cspark 文件删除权。权限和所有权检查贯穿准备、写入、确认与回收。
+扩展内表执行能力时遵守 Iceberg 的格式和原生提交合同，为新增布局或数据编码提供读取和 Writer 校验。扩展外部表时遵守来源原生协议，不把受管内表事务强加于外部表。外部读取引用不赋予 lemo 文件删除权。权限和所有权检查贯穿准备、写入、确认与回收。
 
 ### 内表新增可空列
 
@@ -350,7 +350,7 @@ Hudi 适配使用原生 Writer、索引、timeline、marker/finalize 与恢复�
 
 前端完整 Schema 和稳定身份执行前复核；旧 PG 映射或 PREPARE 在新执行时拒绝。通过元信息 API 在 PG 外改变定义时，管理员同步本地 FOREIGN TABLE 后重新准备。SQL 新增列的自动同步与 PG 原生失效见下节；不提供跨独立 PG 实例的主动同步。已开始的 Portal 持有固定读作用域继续读取旧定义；未开始执行的旧计划必须重新校验。
 
-实际查阅原生 `update_schema_test::AddOptionalColumn`、`table_requirements_test` AddSchema/SetCurrentSchema、`transaction_test` 非重试冲突测试、Parquet 可选缺列/required 缺列投影测试；DuckDB 2.0.0 `MultiFileReader` schema map、`FieldIdMapper` 与 `test_parquet_schema.test`。采用原生分配/非重基/CAS、字段 ID 投影；分布式读取 pin、PG 映射与持久回执是 cspark 适配，不移入上游执行引擎。未运行上游测试，不包含重命名、删除/类型变化、默认值、嵌套或分区演进。
+实际查阅原生 `update_schema_test::AddOptionalColumn`、`table_requirements_test` AddSchema/SetCurrentSchema、`transaction_test` 非重试冲突测试、Parquet 可选缺列/required 缺列投影测试；DuckDB 2.0.0 `MultiFileReader` schema map、`FieldIdMapper` 与 `test_parquet_schema.test`。采用原生分配/非重基/CAS、字段 ID 投影；分布式读取 pin、PG 映射与持久回执是 lemo 适配，不移入上游执行引擎。未运行上游测试，不包含重命名、删除/类型变化、默认值、嵌套或分区演进。
 
 ### SQL 新增可空列与 PG 映射恢复
 
@@ -364,7 +364,7 @@ PG 每个配置数据库有持久 origin，每个映射有独立 `mapping_id` UU
 
 一个受 PG 管理的后台进程枚举本 origin 的待同步操作。原映射存在时先获取同一 AccessExclusiveLock；活跃 DDL/Portal 的锁不能被超时或租约绕开。未发布操作由服务串行确认并 abort，晚到的原提交受同一终态围栏；已发布而本地未提交时，仅在稳定表 ID、映射 UUID、原 Schema 前缀与一个 optional 新字段完全吻合时补齐本地映射及回执；本地回执已存在则只确认，不再次 ALTER。
 
-旧 UUID 已不存在时，不跟随同名对象，记录 `mapping_removed` 本地终态与诊断，下一事务确认工作流结束；远端原始提交结果保持不变。映射仍存在但身份/定义发生不兼容变化时保留错误，不能猜测修复。后台按操作使用原生子事务隔离失败，错误写入本地控制目录；管理员可查询 `pg_catalog.cspark_ddl_status()` 或调用 `pg_catalog.cspark_recover_ddl()`。服务不可达只重试观察，不根据经过时间判断是否提交。PG 控制目录仅保存投影身份、回执及错误，固定内部 SPI 操作检查控制目录的所有者/关系种类、使用固定 pg_catalog search_path，并在退出时恢复原权限/GUC/规划作用域，不开放本地业务执行。
+旧 UUID 已不存在时，不跟随同名对象，记录 `mapping_removed` 本地终态与诊断，下一事务确认工作流结束；远端原始提交结果保持不变。映射仍存在但身份/定义发生不兼容变化时保留错误，不能猜测修复。后台按操作使用原生子事务隔离失败，错误写入本地控制目录；管理员可查询 `pg_catalog.lemo_ddl_status()` 或调用 `pg_catalog.lemo_recover_ddl()`。服务不可达只重试观察，不根据经过时间判断是否提交。PG 控制目录仅保存投影身份、回执及错误，固定内部 SPI 操作检查控制目录的所有者/关系种类、使用固定 pg_catalog search_path，并在退出时恢复原权限/GUC/规划作用域，不开放本地业务执行。
 
 同一 PG 数据库通过原生 sinval 使依赖该关系的缓存计划失效。显式列计划可重分析；固定结果描述的 SELECT * 在结果类型变化时按 PG 规则拒绝。跨独立 PG 实例和其他别名映射的主动同步未开放，完整固定 Schema 校验继续拒绝陈旧定义。现有读取作用域及旧 Schema 写入冲突规则不变。
 

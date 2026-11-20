@@ -155,6 +155,13 @@ Nightly 完整观测默认只预览；明确要求保留后才进入测试文档
 
 验证证据通常指实际命令、源码/制品与依赖摘要、配置、结果报告及定位问题所需的日志；不等于每次运行的完整目录。成功测试的临时数据库、复制的模块、Worker 中间输出及可重新生成的输入不作长期证据保留。失败或中断时，仅为尚未解决的问题暂留必要现场；问题关闭后可以回收，不因曾经失败而永久保存。
 
+任务收尾时处理本任务产生的中间产物，按以下规则控制副本数量：
+
+- 同一 worktree、同一用途的大体积临时副本默认只保留最新仍需使用的一份。按实际制品身份、用途和验证状态选择，目录修改时间只作定位线索。成功测试沿用下述夹具清理规则，临时数据库和复制模块可以全部退出。
+- 已修复问题的旧复现输入、查询输出、spill、临时数据库、诊断可执行文件、重复源码包和临时审查副本，在核对使用情况后回收。保留结论所需的报告、命令、配置、制品摘要、补丁及必要日志，原始失败和后续复验分别保留可追溯证据。
+- 未解决问题、仍需对照的基线、活动实验或用户明确要求保留的输入，按其实际用途保留，并说明原因和退出条件。性能结论依赖的原始样本和已明确归档的 nightly 继续遵守各自保留合同。
+- 删除前核对关联聊天和任务状态、运行锁、进程、打开文件、引用及未提交工作。共享目录清理时持有对应的已有互斥锁。保留副本替代被删副本时核对内容和身份，并在清理记录中指出保留位置。记录删除范围、回收量及保留原因。
+
 清理已合入的 worktree 时，先核对未提交改动、活跃进程、在用安装与尚未解决的问题，再按需要保留上述轻量证据。保留方式按实际需要选择；将整个 `runs/`、`build/` 或 `.deps/` 搬回主工作区或压缩归档，不是默认交付步骤。仍在使用的部署、共享依赖、用户数据和明确要求保留的复现输入不属于临时测试现场。
 
 清理由创建现场的夹具负责，而不是 runner 扫描或备份整个目录。`pg_resident`（含共用该脚本的具名专项）、`pg_internal`、`pg_resident_catalog` 和 `console_resident` 在测试成功且进程清理完成后，通过 `test_fixture_cleanup.cleanup_frontend` 删除本次私有 frontend 的 `data/`、`modules/`，并在 `retained-config/` 保存 PG 配置、在 `fixture-cleanup.json` 标记实际移除项。存在 `postmaster.pid`、路径越界或目录为符号链接时拒绝删除；清理异常使入口失败，不能报告完整成功。正文失败、中断以及控制台 `--preview` 不删除现场。此行为不适用于普通部署或尚未接入的其他夹具，也不清理用户输入、Catalog/Worker 数据或安装目录；失败现场按实际诊断需要后续回收。聚焦边界检查入口为 `fixture_cleanup`。
@@ -275,12 +282,12 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 
 比较保持完整行袋和重复次数，NaN规范化后只与NaN匹配，NULL只与NULL匹配，无穷及有符号零保持浮点语义。先按精确列及浮点NULL/NaN位置分组；浮点容差不具传递性，因此不能依赖NaN排序、逐行排序配对、贪心匹配或先抵消相同行。只有完整袋精确相等时直接通过，否则在各组用增广路径检查一一匹配；实现为迭代搜索，避免递归深度限制。该比较器用于小规模参考fixture，不承诺大结果性能，也不提供ORDER BY顺序证明；有序结果仍由各自有序比较入口负责。
 
-`native_query_oracle` 工程检查覆盖大整数单位变异、高精度DECIMAL末位差异、不同精确值被替换为重复行、NaN行袋换序、NULL/无穷、混合精确/浮点列、行宽/数量及非贪心匹配反例。真实 `pg_native_query_grouping_sets` 保留显式 `CSPARK_AUDIT_ORACLE_MUTATIONS=1` 探针，以固定DuckDB SQL产生参考并只注入actual；此模式验证比较器拒绝错误及接纳等价行袋，不将注入错误归因于引擎。共享helper的GroupingSets、窗口值、RANGE、聚合和COUNT消费者分别由具名PG专项验证，不能凭单一绿测外推全部SQL。
+`native_query_oracle` 工程检查覆盖大整数单位变异、高精度DECIMAL末位差异、不同精确值被替换为重复行、NaN行袋换序、NULL/无穷、混合精确/浮点列、行宽/数量及非贪心匹配反例。真实 `pg_native_query_grouping_sets` 保留显式 `LEMO_AUDIT_ORACLE_MUTATIONS=1` 探针，以固定DuckDB SQL产生参考并只注入actual；此模式验证比较器拒绝错误及接纳等价行袋，不将注入错误归因于引擎。共享helper的GroupingSets、窗口值、RANGE、聚合和COUNT消费者分别由具名PG专项验证，不能凭单一绿测外推全部SQL。
 
 <a id="legacy-recovery-storage-premise"></a>
 ### 恢复故障注入的存储前提
 
-`network_concurrent_recovery` 的注册命令显式设置 `CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES=0`，删除选中生产者的旧文件输出；`network_managed_recovery` 显式设置1，按选中摘要删除唯一spill。两者都在子进程启动前固定后端，不依赖未设置时的产品默认值或调用环境。夹具仅接受这两个明确配置，在创建Worker前拒绝其他/缺省配置，避免在错误介质上执行看似有效的故障注入。
+`network_concurrent_recovery` 的注册命令显式设置 `LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES=0`，删除选中生产者的旧文件输出；`network_managed_recovery` 显式设置1，按选中摘要删除唯一spill。两者都在子进程启动前固定后端，不依赖未设置时的产品默认值或调用环境。夹具仅接受这两个明确配置，在创建Worker前拒绝其他/缺省配置，避免在错误介质上执行看似有效的故障注入。
 
 两场景保留真实Worker的生产者重算、下游重试期间无关sibling仍运行、原Attempt预算和最终完整结果断言。预算1只使本场景输出确定驻留磁盘，不代表默认512MiB受管输出的驻留/迁移故障已被穷尽；产品默认值保持。此修复是测试故障前提与注册同步，不改变Shuffle恢复或输出权威。
 
@@ -356,8 +363,8 @@ PG 优化场景不再断言已无生产输出者的旧 `auto MapJoin build=... s
 显式计时不改变注册、断言或隔离，默认关闭：
 
 ```sh
-CSPARK_RESIDENT_TIMING=1 python3 scripts/run_tests.py --tests pg_sql_udf pg_window_initialization --list
-CSPARK_RESIDENT_TIMING=1 python3 scripts/run_tests.py --tests pg_sql_udf pg_window_initialization
+LEMO_RESIDENT_TIMING=1 python3 scripts/run_tests.py --tests pg_sql_udf pg_window_initialization --list
+LEMO_RESIDENT_TIMING=1 python3 scripts/run_tests.py --tests pg_sql_udf pg_window_initialization
 ```
 
 每个入口在自身输出目录写 `timing.json`；正常返回及可捕获异常在清理后记录，SIGKILL/强制超时不保证生成。data_preparation、服务启动、frontend 初始化/启动、source_binding、oracle_start、scenario_execution 与 cleanup 分开计时；同阶段多次进入累计，正文包含准备、SQL 和校验，不是纯引擎时间。
@@ -373,12 +380,12 @@ resident fixture 的来源绑定复用只改变准备组织，仍保持原始 DD
 
 PG adapter、原生算子/分析及来源布局测试使用 NativeQuery/SourceBinding。原生格式往返和拒绝合同归 `native_query_contract`；Parquet footer 统计归扫描测试；消费和固定快照场景调用生产原生编译器。计划说明与策略验证使用 master ExplainPlan、cluster-sql 和注册 Worker。SQL 解析由 PG 测试覆盖。
 
-Worker 测试链接生产 `cspark_worker`。worker_server_fixture 提供资源与故障宿主，执行同一生产 Worker；资源脚本通过 `protocol_wire_fixture resource-task` 取得固定 constant/long/oom 场景。协议拒绝用例核对无效载荷，CloseQuery/Ack 核对队列、期限与取消，AttemptTimings 核对计时。
+Worker 测试链接生产 `lemo_worker`。worker_server_fixture 提供资源与故障宿主，执行同一生产 Worker；资源脚本通过 `protocol_wire_fixture resource-task` 取得固定 constant/long/oom 场景。协议拒绝用例核对无效载荷，CloseQuery/Ack 核对队列、期限与取消，AttemptTimings 核对计时。
 
 cluster_service 与跨主机调度场景提交有效 NativeQuery，通过测试 principal 选择故障形状；query_status/cluster-status 使用生产协议续租。活查询输出失效修复与 master 退出后查询失败分别验证。控制台预置数据由 metadata_seed_fixture 准备；传输/provider 单元测试不替代真实 HDFS/S3 服务验收。
 
-原始 TPC-DS 本机观测入口 `pg_resident --case tpcds-local` 可用 `CSPARK_TPCDS_AQE=on|off` 显式选择 AQE，默认仍为 off；结果须检查 observation/report.json 的逐查询执行与比较，runner passed 本身不表示全部 SQL 正确。
+原始 TPC-DS 本机观测入口 `pg_resident --case tpcds-local` 可用 `LEMO_TPCDS_AQE=on|off` 显式选择 AQE，默认仍为 off；结果须检查 observation/report.json 的逐查询执行与比较，runner passed 本身不表示全部 SQL 正确。
 
 ## 固定测试基线
 
-首轮 SF10 单轮 cspark 与历史 Spark 的混合来源基线见[项目 README](../../README.md#第一轮测试基线)。它单独保留，不作为标准 nightly 完整轮次记录；原始被测版本及每个引擎的来源不得随最新 main 更新而改写。
+首轮 SF10 单轮 lemo 与历史 Spark 的混合来源基线见[项目 README](../../README.md#第一轮测试基线)。它单独保留，不作为标准 nightly 完整轮次记录；原始被测版本及每个引擎的来源不得随最新 main 更新而改写。

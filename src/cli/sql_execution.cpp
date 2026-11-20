@@ -1,14 +1,14 @@
-#include "cspark/common/startup_trace.hpp"
-#include "cspark/optimizer/physical.hpp"
-#include "cspark/cli/sql_execution.hpp"
-#include "cspark/native_planning/physical.hpp"
+#include "lemo/common/startup_trace.hpp"
+#include "lemo/optimizer/physical.hpp"
+#include "lemo/cli/sql_execution.hpp"
+#include "lemo/native_planning/physical.hpp"
 #include <stdexcept>
-#include "cspark/master/adaptive_compilation.hpp"
-#include "cspark/runtime_filter/program.hpp"
-#include "cspark/native_planning/filter_proof.hpp"
-#include "cspark/optimizer/runtime_filter.hpp"
+#include "lemo/master/adaptive_compilation.hpp"
+#include "lemo/runtime_filter/program.hpp"
+#include "lemo/native_planning/filter_proof.hpp"
+#include "lemo/optimizer/runtime_filter.hpp"
 
-namespace cspark {
+namespace lemo {
 namespace {
 template<class F> auto startup_phase(const char *phase,F action) {
     StartupTrace timing("master",phase);return action();
@@ -145,7 +145,7 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
         record.field("enabled",uint64_t(reuse.enabled)).field("candidates",uint64_t(reuse.candidates.size()))
             .field("selected",uint64_t(selected.references().size())).field("skipped",uint64_t(reuse.skipped.size()));
     });
-    if(cspark_query_trace_enabled()) {
+    if(lemo_query_trace_enabled()) {
         for(const auto &entry:selected.references())
             log_planning_decision("optimizer","exchange_reuse_selected",[&](LogRecord &record) {
                 const auto &[output,representative]=entry;
@@ -250,4 +250,4 @@ CompiledQuery compile_native_query(const NativeQuery &query, const TableCatalog 
         return compile(whole);
     }
 }
-} // namespace cspark
+} // namespace lemo

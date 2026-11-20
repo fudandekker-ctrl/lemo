@@ -1,10 +1,10 @@
-#include "cspark/catalog/metadata_client.hpp"
+#include "lemo/catalog/metadata_client.hpp"
 #include <algorithm>
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
 #include <set>
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool value) {
     if (!value)
@@ -287,10 +287,10 @@ MetadataRewritePreview metadata_rewrite_preview(std::istream &in) {
     }
     return preview;
 }
-} // namespace cspark
+} // namespace lemo
 
 
-namespace cspark {
+namespace lemo {
 namespace {
 void capabilities(std::ostream &out, const MetadataCapabilities &values) {
     require(values.size() <= 64);
@@ -374,4 +374,4 @@ MetadataTableDescription metadata_table_description(std::istream &in) {
     value.layout = layout(in); value.capabilities = capabilities(in);
     return value;
 }
-} // namespace cspark
+} // namespace lemo

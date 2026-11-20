@@ -1,4 +1,5 @@
-#include "cspark/cli/open_table_execution.hpp"
+#include "lemo/common/environment.hpp"
+#include "lemo/cli/open_table_execution.hpp"
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -10,15 +11,15 @@
 #include <vector>
 
 extern char **environ;
-namespace cspark {
+namespace lemo {
 namespace {
 namespace fs = std::filesystem;
 void require(bool ok, const std::string &message) {
     if (!ok) throw std::invalid_argument(message);
 }
 void bridge(std::vector<std::string> args) {
-    const auto configured = std::getenv("CSPARK_HUDI_BRIDGE");
-    std::string executable = configured ? configured : CSPARK_HUDI_BRIDGE;
+    const auto configured = lemo::get_environment("LEMO_STORAGE_HUDI_BRIDGE_PATH");
+    std::string executable = configured ? configured : LEMO_HUDI_BRIDGE;
     require(fs::is_regular_file(executable), "provision Hudi first: scripts/bootstrap_hudi.py --java-home JDK17");
     args.insert(args.begin(), executable);
     std::vector<char *> argv;
@@ -26,7 +27,7 @@ void bridge(std::vector<std::string> args) {
     argv.push_back(nullptr);
     // A regular input file avoids pipe/SIGPIPE and keeps commit on the live
     // native client. Queries never start Maven, Python, or a shell command.
-    const auto input = fs::temp_directory_path() / "cspark-hudi-control-XXXXXX";
+    const auto input = fs::temp_directory_path() / "lemo-hudi-control-XXXXXX";
     auto name = input.string(); int fd = mkstemp(name.data());
     require(fd >= 0, "cannot create native client control");
     fs::remove(name);
@@ -59,4 +60,4 @@ bool run_open_table_admin(int argc, char **argv) {
     require(argc == 4, command + " TABLE RECEIPT_OR_OPERATION_DIRECTORY");
     bridge({command.substr(5), std::filesystem::absolute(argv[2]).string(), std::filesystem::absolute(argv[3]).string()}); return true;
 }
-} // namespace cspark
+} // namespace lemo

@@ -14,11 +14,20 @@ def _messages():
     generated = root / 'build/generated'
     if not generated.is_dir():
         generated = root / 'build/test-runner/generated'
-    sys.path.insert(0, os.environ.get('CSPARK_GRPC_PYTHON', str(generated)))
+    sys.path.insert(0, environment_module_directory(generated))
     return importlib.import_module('transport_pb2')
 
 OPTIONS = (('grpc.enable_retries', 0), ('grpc.max_receive_message_length', 8 * 1024 * 1024 + 1024),
            ('grpc.max_send_message_length', 8 * 1024 * 1024 + 1024))
+
+
+def environment_module_directory(default):
+    from parameter_names import canonical_environment
+    values = {value for key, value in os.environ.items()
+              if canonical_environment(key) == 'LEMO_RPC_PYTHON_MODULE_DIRECTORY'}
+    if len(values) > 1:
+        raise ValueError('conflicting environment settings: RPC Python module directory')
+    return next(iter(values), str(default))
 
 
 def channel(endpoint):

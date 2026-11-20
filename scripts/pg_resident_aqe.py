@@ -59,7 +59,7 @@ def run_aqe(*, binary, client, db, endpoint, peer_endpoint, root, worker_endpoin
         assert Counter(map(tuple,aqe_first+aqe_rest))==Counter(map(tuple,aqe_expected))
         client.socket.sendall(packet(b'C',b'Saqe_stmt\0')+packet(b'S'));client.read_until(b'Z')
         deadline=time.monotonic()+6
-        while 'CSPARK_QUERIES 1 0' not in rpc(endpoint,6,'CSPARK_CLUSTER 1 diagnostics'):
+        while 'CSPARK_QUERIES 1 0' not in rpc(endpoint,6,'LEMO_CLUSTER 1 diagnostics'):
             assert time.monotonic()<deadline;time.sleep(.02)
         # This entry validates live Portal ownership and advisory AQE
         # observation. Disk attempt selection/replay is retired; live

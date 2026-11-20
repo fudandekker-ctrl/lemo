@@ -1,3 +1,4 @@
+#include "lemo/common/environment.hpp"
 #pragma once
 #include <algorithm>
 #include <charconv>
@@ -16,7 +17,7 @@
 #include <mach/mach.h>
 #endif
 
-namespace cspark::worker_detail {
+namespace lemo::worker_detail {
 // Borrowed Worker state lock protects the hysteresis state. This is admission
 // only: it never interrupts a running Attempt or changes published resources.
 class MemoryAdmission {
@@ -24,7 +25,7 @@ public:
     explicit MemoryAdmission(uint64_t limit) : limit_(limit) {}
     static uint64_t environment_limit() {
         uint64_t limit=0;
-        if(const auto raw=std::getenv("CSPARK_WORKER_PROCESS_MEMORY_BYTES")) {
+        if(const auto raw=lemo::get_environment("LEMO_WORKER_PROCESS_MEMORY_BYTES")) {
             const std::string text(raw);uint64_t value=0;
             const auto parsed=std::from_chars(text.data(),text.data()+text.size(),value);
             if(text.empty() || parsed.ec!=std::errc{} || parsed.ptr!=text.data()+text.size() ||
@@ -142,4 +143,4 @@ private:
     uint64_t limit_;
     bool paused_=false;
 };
-} // namespace cspark::worker_detail
+} // namespace lemo::worker_detail

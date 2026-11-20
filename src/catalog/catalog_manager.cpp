@@ -1,7 +1,7 @@
 #include "catalog_manager.hpp"
 #include <sqlite3.h>
 #include <stdexcept>
-namespace cspark::metadata {
+namespace lemo::metadata {
 namespace {
 struct DB {
     sqlite3 *db = nullptr;
@@ -262,4 +262,4 @@ bool CatalogManager::manage(const std::string &operation, const std::string &pay
     catch (...) { throw ManagementUnknown("management committed; reload failed; replay original operation"); }
     return true;
 }
-} // namespace cspark::metadata
+} // namespace lemo::metadata

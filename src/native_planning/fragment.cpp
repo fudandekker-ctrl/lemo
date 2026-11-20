@@ -1,25 +1,26 @@
 #include "builtin_identity.hpp"
-#include "cspark/common/startup_trace.hpp"
+#include "lemo/common/startup_trace.hpp"
 #include <duckdb/storage/statistics/numeric_stats.hpp>
 #include <duckdb/storage/statistics/base_statistics.hpp>
 #include <duckdb/planner/operator/logical_cteref.hpp>
 #include <duckdb/planner/operator/logical_column_data_get.hpp>
 #include <duckdb/planner/logical_operator_deep_copy.hpp>
+#include <limits>
 #include <duckdb/planner/operator/logical_delim_get.hpp>
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
 #include <duckdb/planner/operator/logical_expression_get.hpp>
-#include "cspark/native_planning/fragment.hpp"
-#include "cspark/native_planning/offset.hpp"
-#include "cspark/native_planning/rank.hpp"
+#include "lemo/native_planning/fragment.hpp"
+#include "lemo/native_planning/offset.hpp"
+#include "lemo/native_planning/rank.hpp"
 #include <duckdb/planner/operator/logical_filter.hpp>
 #include "window_limit.hpp"
-#include "cspark/native_planning/distribution.hpp"
-#include "cspark/native_planning/state.hpp"
-#include "cspark/native_planning/range.hpp"
+#include "lemo/native_planning/distribution.hpp"
+#include "lemo/native_planning/state.hpp"
+#include "lemo/native_planning/range.hpp"
 #include <duckdb/planner/operator/logical_order.hpp>
 #include <duckdb/planner/operator/logical_limit.hpp>
-#include "cspark/plan/native_aggregate.hpp"
+#include "lemo/plan/native_aggregate.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
 #include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
@@ -64,7 +65,7 @@
 #include <stdexcept>
 #include <functional>
 
-namespace cspark {
+namespace lemo {
 namespace {
 namespace d = duckdb;
 constexpr size_t max_payload = 8 * 1024 * 1024;
@@ -447,9 +448,20 @@ void validate_fragment(d::LogicalOperator &op, size_t depth = 0, std::vector<d::
             };
             const auto start_unit=unit(window.WindowStart()),end_unit=unit(window.WindowEnd());
             require(!start_unit || !end_unit || start_unit==end_unit,"native window frame unit mismatch");
+            bool consumes_frame = true;
+            if (window.WindowFunction() && window.WindowFunction()->HasBoundsCallback()) {
+                d::WindowBoundsSet bounds;
+                window.WindowFunction()->GetBounds(bounds, window);
+                consumes_frame = bounds.count(d::FRAME_BEGIN) || bounds.count(d::FRAME_END);
+            }
             const auto offset=[&](B boundary,const d::unique_ptr<d::Expression> &value,bool start) {
                 if(boundary==B::EXPR_PRECEDING_RANGE || boundary==B::EXPR_FOLLOWING_RANGE) {
-                    validate_range_boundary(window,start);return;
+                    require(window.OrderBy().size()==1 && value,"native RANGE boundary order/endpoint");
+                    // Match the native executor's bounds demand. An unused frame
+                    // can retain differently typed arithmetic after optimization;
+                    // only consumers of frame bounds need the RANGE proof.
+                    if (consumes_frame) validate_range_boundary(window,start);
+                    return;
                 }
                 const bool bounded=boundary==B::EXPR_PRECEDING_ROWS || boundary==B::EXPR_FOLLOWING_ROWS ||
                     boundary==B::EXPR_PRECEDING_GROUPS || boundary==B::EXPR_FOLLOWING_GROUPS;
@@ -686,8 +698,47 @@ NativeFragmentLayout native_fragment_layout(d::Connection &connection,const std:
 
 NativeLogicalPlan copy_native_logical_plan(d::Binder &binder, NativeLogicalPlan &source) {
     NativeLogicalPlan result;
+    // An unused aggregate index can legally overlap an imported child's active
+    // index. The pinned deep copier maps all three aggregate indices, including
+    // unused ones, and would overwrite that child's replacement. Give only
+    // conflicting unused slots fresh identities in a private copy first.
+    std::set<d::TableIndex> active;
+    d::idx_t next_index=0;
+    const auto remember=[&](d::TableIndex index) {
+        if(!index.IsValid())return;
+        require(index.index<std::numeric_limits<d::idx_t>::max()-1,"native copy table index exhausted");
+        next_index=std::max(next_index,index.index+1);
+    };
+    const auto collect=[&](const auto &self,d::LogicalOperator &op)->void {
+        for(const auto index:op.GetTableIndex())remember(index);
+        for(const auto &binding:op.GetColumnBindings()) {remember(binding.table_index);active.insert(binding.table_index);}
+        for(auto &child:op.children)self(self,*child);
+    };collect(collect,*source.root);
+    const auto unused=[&](d::LogicalOperator &op,const auto &visit) {
+        if(op.type!=d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY)return;
+        auto &aggregate=op.Cast<d::LogicalAggregate>();
+        if(aggregate.groups.empty())visit(aggregate.group_index);
+        if(aggregate.expressions.empty())visit(aggregate.aggregate_index);
+        if(aggregate.grouping_functions.empty())visit(aggregate.groupings_index);
+    };
+    bool conflict=false;
+    const auto detect=[&](const auto &self,d::LogicalOperator &op)->void {
+        unused(op,[&](d::TableIndex &index){conflict|=index.IsValid() && active.count(index);});
+        for(auto &child:op.children)self(self,*child);
+    };detect(detect,*source.root);
+    d::unique_ptr<d::LogicalOperator> normalized;
+    if(conflict) {
+        normalized=source.root->Copy(binder.context);
+        const auto normalize=[&](const auto &self,d::LogicalOperator &op)->void {
+            unused(op,[&](d::TableIndex &index){if(index.IsValid() && active.count(index)) {
+                require(next_index<std::numeric_limits<d::idx_t>::max(),"native copy table index exhausted");
+                index=d::TableIndex(next_index++);
+            }});
+            for(auto &child:op.children)self(self,*child);
+        };normalize(normalize,*normalized);
+    }
     d::LogicalOperatorDeepCopy copy(binder, nullptr);
-    result.root = copy.DeepCopy(source.root);
+    result.root = copy.DeepCopy(conflict?normalized:source.root);
     result.names = source.names; result.types = source.types;
     if (source.shared_references.empty()) return result;
     // DeepCopy remaps relation indexes and may restore projection maps with
@@ -2203,4 +2254,4 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
     });
     return root;
 }
-} // namespace cspark
+} // namespace lemo

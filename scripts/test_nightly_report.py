@@ -528,14 +528,14 @@ class NightlyReport(unittest.TestCase):
                                      ('compute', str(index), '2g' if not index else '4g', {'HOME': '/home/bench'}, 1001))
                     self.assertEqual(role_mounts, [mounts[0], mounts[-1]] if index and object_source else mounts)
                     args, native_env = launch_spec(role, json.loads(local.read_text()), Path('/work/release'))
-                    self.assertEqual(native_env['CSPARK_PG_RPC_TIMEOUT_MS'], '360000')
+                    self.assertEqual(native_env['LEMO_FRONTEND_PG_RPC_TIMEOUT_MS'], '360000')
                     self.assertIn(f'192.0.2.10:{33190 + index}', args)
                     if index:
                         self.assertEqual(args[-2:], ['--heartbeat-ms', '1000'])
                         self.assertIn(f'/work/worker/state{index - 1}', args)
-                        self.assertEqual(native_env['CSPARK_WORKER_SLOTS'], '3')
-                        self.assertEqual(native_env['CSPARK_WORKER_THREADS'], '5')
-                        self.assertEqual(native_env['CSPARK_WORKER_MEMORY_BYTES'], '123456789')
+                        self.assertEqual(native_env['LEMO_WORKER_SLOTS'], '3')
+                        self.assertEqual(native_env['LEMO_WORKER_ENGINE_THREADS'], '5')
+                        self.assertEqual(native_env['LEMO_WORKER_ENGINE_MEMORY_BYTES'], '123456789')
                     else:
                         self.assertEqual(args[args.index('--aqe')+1], 'off' if object_source else 'on')
                         self.assertEqual(args[args.index('--task-timeout-ms')+1], '300000')

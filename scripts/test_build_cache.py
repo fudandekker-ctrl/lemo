@@ -197,8 +197,8 @@ class Contracts(unittest.TestCase):
                 normalized.append(command)
             self.assertTrue(all(command == normalized[0] for command in normalized))
             self.assertEqual([c[-1] for c in commands], ['--list', '--prepare-only'])
-            self.assertIn('cspark_pg', commands[1])
-            self.assertIn('cspark', commands[1])
+            self.assertIn('lemo_pg', commands[1])
+            self.assertIn('lemo', commands[1])
         with patch.object(prepare_dev.sys, 'argv', ['prepare_dev.py']), \
                 patch.object(prepare_dev, 'default_jobs', return_value=(2, 2)), \
                 patch.object(prepare_dev.subprocess, 'run', return_value=SimpleNamespace(returncode=2)) as run:

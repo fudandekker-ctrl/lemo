@@ -24,10 +24,62 @@ from bootstrap_iceberg import extract_source
 
 
 class Contracts(unittest.TestCase):
+    def test_pg_resident_root_fails_before_environment_preparation(self):
+        for mode in ('--execute-only', '--check-only', ''):
+            args = runner.parser().parse_args(['--tests', 'pg_resident'] + ([mode] if mode else []))
+            run = runner.Runner(Path(__file__).resolve().parents[1], args)
+            with patch('pg_frontend.os.geteuid', return_value=0), patch.object(runner, 'Environment') as prepare:
+                with self.assertRaisesRegex(environment.EnvironmentError, 'non-root OS user'):
+                    run.run()
+                prepare.assert_not_called()
+
+    def test_pg_resident_build_and_preview_allow_root(self):
+        args = runner.parser().parse_args(['--tests', 'pg_resident', '--list'])
+        with patch('pg_frontend.os.geteuid', return_value=0), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(runner.Runner(Path(__file__).resolve().parents[1], args).run(), 0)
+        for mode in ('--environment-only', '--build-only', '--prepare-only', '--execute-only'):
+            args = runner.parser().parse_args(['--tests', 'pg_resident', mode])
+            uid = 1000 if mode == '--execute-only' else 0
+            with patch('pg_frontend.os.geteuid', return_value=uid), \
+                    patch.object(runner, 'Environment', side_effect=RuntimeError('reached environment')):
+                with self.assertRaisesRegex(RuntimeError, 'reached environment'):
+                    runner.Runner(Path(__file__).resolve().parents[1], args).run()
+
+    def test_frontend_init_rejects_root_before_commands_and_writes(self):
+        import pg_frontend
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / 'frontend'
+            argv = ['pg_frontend.py', 'init', str(root), '--master', 'localhost:1', '--password-file', '/absent']
+            with patch.object(sys, 'argv', argv), patch.object(pg_frontend.os, 'geteuid', return_value=0), \
+                    patch.object(pg_frontend, 'command') as command:
+                with self.assertRaisesRegex(ValueError, 'non-root OS user'):
+                    pg_frontend.main()
+                command.assert_not_called()
+            self.assertFalse(root.exists())
+
+    def test_frontend_init_directory_preflight(self):
+        import pg_frontend
+        with tempfile.TemporaryDirectory() as temporary:
+            parent = Path(temporary)
+            root, socket = parent / 'frontend', parent / 'socket'
+            with patch.object(pg_frontend.os, 'geteuid', return_value=1000), \
+                    patch.object(pg_frontend.os, 'access', return_value=True):
+                pg_frontend.preflight_init(root, socket)
+                self.assertFalse(root.exists())
+                socket.mkdir()
+                with patch.object(pg_frontend.os, 'geteuid', return_value=socket.stat().st_uid + 1000):
+                    with self.assertRaisesRegex(ValueError, 'owned by the current OS user'):
+                        pg_frontend.preflight_init(root, socket)
+            socket.rmdir()
+            with patch.object(pg_frontend.os, 'geteuid', return_value=1000), \
+                    patch.object(pg_frontend.os, 'access', return_value=False):
+                with self.assertRaisesRegex(ValueError, 'parent directory must exist and be writable'):
+                    pg_frontend.preflight_init(root, socket)
+
     def test_remote_observation_deadline_opt_out_is_explicit_and_scoped(self):
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp) / 'remote.json'
-            env = {'CSPARK_TPCDS_REMOTE_CONFIG': str(config)}
+            env = {'LEMO_TPCDS_REMOTE_CONFIG': str(config)}
             for value, expected in [(0, None), (1800, 1800)]:
                 config.write_text(json.dumps({'observation_timeout_seconds': value}))
                 self.assertEqual(runner.auxiliary_timeout('tpcds_remote', env, 900), expected)
@@ -157,7 +209,13 @@ class Contracts(unittest.TestCase):
             deployment.directory = Path(tmp)
             deployment.remote = SimpleNamespace(run=lambda *a, **k: '', upload=lambda *a, **k: None)
             deployment.launch = lambda *a, **k: 'fixture-build'
-            deployment.docker = lambda *a, **k: ''
+            def docker(*arguments, **kwargs):
+                if 'scripts/nightly_build_dependencies.py' in arguments:
+                    options = json.loads(arguments[-1])
+                    return json.dumps({'arguments': ['--with-hdfspp'] if options['with_hdfspp'] else [],
+                                       'dependencies': {}, 'errors': []})
+                return ''
+            deployment.docker = docker
             commands = []
             def capture(build, command, phase):
                 commands.append(command)
@@ -416,7 +474,7 @@ class Contracts(unittest.TestCase):
                 build = root / config
                 result = subprocess.run(['cmake', '-S', str(root), '-B', str(build), '-G', 'Ninja',
                                          '-DCMAKE_BUILD_TYPE=' + config], text=True, capture_output=True,
-                                        env=dict(os.environ, CSPARK_FAST_DEBUG_LINK='ON'))
+                                        env=dict(os.environ, LEMO_FAST_DEBUG_LINK='ON'))
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 options = (build / ('options-' + config + '.txt')).read_text()
                 self.assertEqual('-no_deduplicate' in options, platform.system() == 'Darwin' and config == 'Debug')
@@ -453,7 +511,7 @@ class Contracts(unittest.TestCase):
         cmake = (runner.ROOT / 'CMakeLists.txt').read_text()
         guards = '\n'.join(re.search(
             r'function\(' + name + r' target\).*?endfunction\(\)', cmake, re.S).group(0)
-            for name in ('cspark_forbid_dependencies', 'cspark_forbid_public_dependencies'))
+            for name in ('lemo_forbid_dependencies', 'lemo_forbid_public_dependencies'))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             (root / 'implementation').mkdir()
@@ -479,7 +537,7 @@ class Contracts(unittest.TestCase):
                       'target_include_directories(facade PUBLIC api)\n'
                       'target_link_libraries(facade PRIVATE implementation)\n'
                       'add_executable(consumer consumer.cpp)\ntarget_link_libraries(consumer PRIVATE facade)\n'
-                      'cspark_forbid_public_dependencies(facade implementation)\n')
+                      'lemo_forbid_public_dependencies(facade implementation)\n')
             cmake_file = root / 'CMakeLists.txt'
             cmake_file.write_text(source)
             configured = subprocess.run(['cmake', '-S', str(root), '-B', str(root / 'build')], capture_output=True, text=True)
@@ -488,7 +546,7 @@ class Contracts(unittest.TestCase):
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
             self.assertEqual(subprocess.run([str(root / 'build/consumer')]).returncode, 0)
             cases = [
-                (source + 'cspark_forbid_dependencies(facade implementation)\n', 'must not depend on implementation'),
+                (source + 'lemo_forbid_dependencies(facade implementation)\n', 'must not depend on implementation'),
                 (source.replace('PRIVATE implementation', 'PUBLIC implementation'), 'must not publicly expose implementation'),
                 (source.replace('target_link_libraries(facade PRIVATE implementation)',
                                 'add_library(bridge INTERFACE)\ntarget_link_libraries(bridge INTERFACE implementation)\n'
@@ -514,23 +572,23 @@ class Contracts(unittest.TestCase):
                 target = root / cmake.relative_to(runner.ROOT)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(cmake, target)
-            for suffix, include in [('.inc', '"cspark/worker/server.hpp"'),
-                                    ('.hpp', '<cspark/worker/server.hpp>'),
-                                    ('.inc', '<cspark/worker/server.hpp>')]:
+            for suffix, include in [('.inc', '"lemo/worker/server.hpp"'),
+                                    ('.hpp', '<lemo/worker/server.hpp>'),
+                                    ('.inc', '<lemo/worker/server.hpp>')]:
                 source = root / ('src/common/forbidden' + suffix)
                 source.write_text('#include ' + include + '\n')
                 errors = io.StringIO()
                 with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
                     self.assertEqual(boundaries.main(), 1)
-                self.assertIn('common must not include cspark/worker/server.hpp', errors.getvalue())
+                self.assertIn('common must not include lemo/worker/server.hpp', errors.getvalue())
                 source.unlink()
             source = root / 'src/common/allowed.inc'
-            source.write_text('#include <vector>\n#include <cspark/common/schema.hpp>\n')
+            source.write_text('#include <vector>\n#include <lemo/common/schema.hpp>\n')
             with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(boundaries.main(), 0)
             # Engine-free frontend closure must follow private relative .inc
-            # edges too, not only public cspark/... header names.
-            query = root / 'include/cspark/plan/native_query.hpp'
+            # edges too, not only public lemo/... header names.
+            query = root / 'include/lemo/plan/native_query.hpp'
             query.write_text(query.read_text() + '\n#include "closure.inc"\n')
             query.with_name('closure.inc').write_text('#include <duckdb.hpp>\n')
             errors = io.StringIO()
@@ -541,13 +599,13 @@ class Contracts(unittest.TestCase):
     def test_root_configuration_requires_managed_entry(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            guard = (runner.ROOT / 'CMakeLists.txt').read_text().split('project(cspark', 1)[0]
+            guard = (runner.ROOT / 'CMakeLists.txt').read_text().split('project(lemo', 1)[0]
             (root / 'CMakeLists.txt').write_text(guard + 'project(guard_fixture NONE)\n')
             command = ['cmake', '-S', str(root), '-B', str(root / 'build')]
             denied = subprocess.run(command, capture_output=True, text=True)
             self.assertNotEqual(denied.returncode, 0)
             self.assertIn('prepare_dev.py', denied.stderr)
-            allowed = subprocess.run(command + ['-DCSPARK_MANAGED_BUILD=ON'], capture_output=True, text=True)
+            allowed = subprocess.run(command + ['-DLEMO_MANAGED_BUILD=ON'], capture_output=True, text=True)
             self.assertEqual(allowed.returncode, 0, allowed.stderr)
 
     def test_grpc_tree_pin_ignores_packaging_but_rejects_source_changes(self):
@@ -805,7 +863,7 @@ class Contracts(unittest.TestCase):
         with self.assertRaisesRegex(environment.EnvironmentError, 'outside suite'):
             runner.select_tests(commands, tiers, 'tooling', ['console_diagnostics'])
 
-        args = runner.parser().parse_args(['--tests', 'module_boundaries', '--prepare-target', 'cspark', '--list'])
+        args = runner.parser().parse_args(['--tests', 'module_boundaries', '--prepare-target', 'lemo', '--list'])
         with contextlib.redirect_stdout(io.StringIO()):
             runtime = runner.Runner(runner.ROOT, args)
             self.assertEqual(runtime.run(), 0)
@@ -907,11 +965,11 @@ class Contracts(unittest.TestCase):
 
     def test_test_proxy_cleanup_does_not_change_download_environment(self):
         original = {'HTTP_PROXY': 'http://example.invalid', 'all_proxy': 'x',
-                    'CSPARK_PRIVATE_PG_DEBUG': '1', 'KEEP': 'yes'}
+                    'LEMO_PRIVATE_PG_DEBUG': '1', 'KEEP': 'yes'}
         actual = runner.test_environment(original, Path('/extensions'))
         self.assertNotIn('HTTP_PROXY', actual)
         self.assertNotIn('all_proxy', actual)
-        self.assertNotIn('CSPARK_PRIVATE_PG_DEBUG', actual)
+        self.assertNotIn('LEMO_PRIVATE_PG_DEBUG', actual)
         self.assertEqual(actual['KEEP'], 'yes')
         self.assertIn('HTTP_PROXY', original)
 
@@ -988,7 +1046,7 @@ class Contracts(unittest.TestCase):
 @unittest.skipUnless(shutil.which('cmake') and shutil.which('ctest') and shutil.which('ninja'), 'CMake/CTest/Ninja required')
 class RealDriver(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix='cspark-runner-contract-')
+        self.temp = tempfile.TemporaryDirectory(prefix='lemo-runner-contract-')
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         (self.root / 'cmake').mkdir(); (self.root / 'scripts').mkdir()
@@ -999,21 +1057,21 @@ class RealDriver(unittest.TestCase):
             'cmake_minimum_required(VERSION 3.20)\nproject(runner_fixture NONE)\nenable_testing()\n'
             + ''.join('add_test(NAME %s COMMAND "%s" "%s" "%s" %s)\n' % (n, sys.executable, fixture, self.marker, n) for n in ('ok', 'bad'))
             + 'include(cmake/TestLabels.cmake)\n')
-        (self.root / 'cmake/TestLabels.cmake').write_text('''function(cspark_label_tests label)
+        (self.root / 'cmake/TestLabels.cmake').write_text('''function(lemo_label_tests label)
 foreach(name IN LISTS ARGN)
 if(TEST ${name})
 set_property(TEST ${name} APPEND PROPERTY LABELS ${label})
 endif()
 endforeach()
 endfunction()
-cspark_label_tests(ut ok bad)
-cspark_label_tests(it
+lemo_label_tests(ut ok bad)
+lemo_label_tests(it
 )
-cspark_label_tests(e2e
+lemo_label_tests(e2e
 )
-cspark_label_tests(engineering
+lemo_label_tests(engineering
 )
-cspark_label_tests(tooling ok bad)
+lemo_label_tests(tooling ok bad)
 ''')
         # A real CTest process is used, while dependency downloads/builds are
         # replaced by an explicit empty environment owned by this fixture.
@@ -1048,13 +1106,13 @@ cspark_label_tests(tooling ok bad)
         (service / 'fixture.cpp').write_text('int main() { return 0; }')
         (service / 'CMakeLists.txt').write_text(
             'cmake_minimum_required(VERSION 3.20)\nproject(metadata_fixture LANGUAGES CXX)\n'
-            'add_executable(cspark-metadata fixture.cpp)\n'
+            'add_executable(lemo-metadata fixture.cpp)\n'
             'add_executable(metadata_test fixture.cpp)\nenable_testing()\n'
-            'add_test(NAME metadata_runtime COMMAND metadata_test $<TARGET_FILE:cspark-metadata>)\n'
+            'add_test(NAME metadata_runtime COMMAND metadata_test $<TARGET_FILE:lemo-metadata>)\n'
             'set_tests_properties(metadata_runtime PROPERTIES LABELS "it;storage" PROCESSORS 1)\n')
         labels = self.root / 'cmake/TestLabels.cmake'
-        labels.write_text(labels.read_text().replace('cspark_label_tests(it\n)',
-                                                    'cspark_label_tests(it metadata_runtime\n)'))
+        labels.write_text(labels.read_text().replace('lemo_label_tests(it\n)',
+                                                    'lemo_label_tests(it metadata_runtime\n)'))
         dependency = self.root / 'environment-ready'
         calls = []
         class MetadataEnvironment:
@@ -1097,7 +1155,7 @@ cspark_label_tests(tooling ok bad)
             self.assertEqual(calls[count:], [('environment', False)])
             self.assertFalse(any(c['argv'][0] == 'cmake' for c in executed.report['commands']))
             self.assertEqual(executed.report['results'][0]['status'], 'passed')
-            binary = self.root / 'metadata/cspark-metadata'
+            binary = self.root / 'metadata/lemo-metadata'
             original = binary.read_bytes()
             binary.write_bytes(original + b'changed')
             with self.assertRaisesRegex(runner.EnvironmentError, 'binary changed'):
@@ -1126,14 +1184,14 @@ cspark_label_tests(tooling ok bad)
                 if len(configured) == 1:
                     cache = instance.build / 'CMakeCache.txt'
                     cache.write_text('\n'.join(
-                        line.split('=', 1)[0] + '=reset-marker' if line.startswith('CSPARK_GRPC_PREFIX:') else line
+                        line.split('=', 1)[0] + '=reset-marker' if line.startswith('LEMO_GRPC_PREFIX:') else line
                         for line in cache.read_text().splitlines()) + '\n')
             return result
         with patch.object(runner.Runner, 'command', reset_once):
             result, instance = self.invoke('--tests', 'ok', '--prepare-only')
         self.assertEqual(result, 0)
         self.assertEqual(len(configured), 2)
-        self.assertIn('CSPARK_GRPC_PREFIX:', (instance.build / 'CMakeCache.txt').read_text())
+        self.assertIn('LEMO_GRPC_PREFIX:', (instance.build / 'CMakeCache.txt').read_text())
 
     def test_jvm_resource_lock_serializes_only_its_group(self):
         names = ('external_catalog', 'jvm_peer_a', 'jvm_peer_b', 'background')
@@ -1188,7 +1246,7 @@ else:
             properties = {p['name']: p['value'] for p in test['properties']}
             self.assertFalse(properties.get('RUN_SERIAL', False))
             if test['name'] != 'background':
-                self.assertIn('cspark_hudi_oracle', properties['RESOURCE_LOCK'])
+                self.assertIn('lemo_hudi_oracle', properties['RESOURCE_LOCK'])
 
     def test_real_failure_report_and_only_failed_rerun(self):
         result, first = self.invoke('--tests', 'ok', 'bad')
@@ -1239,8 +1297,8 @@ else:
                    + 'add_test(NAME local COMMAND "${CMAKE_BINARY_DIR}/local")\n')
         cmake.write_text(cmake.read_text().replace('include(cmake/TestLabels.cmake)', snippet + 'include(cmake/TestLabels.cmake)'))
         labels = self.root / 'cmake/TestLabels.cmake'
-        labels.write_text(labels.read_text().replace('cspark_label_tests(ut ok bad)', 'cspark_label_tests(ut ok bad local)')
-                          .replace('cspark_label_tests(tooling ok bad)', 'cspark_label_tests(tooling ok bad local)'))
+        labels.write_text(labels.read_text().replace('lemo_label_tests(ut ok bad)', 'lemo_label_tests(ut ok bad local)')
+                          .replace('lemo_label_tests(tooling ok bad)', 'lemo_label_tests(tooling ok bad local)'))
         self.invoke('--prepare-only', '--tests', 'local')
         executable.write_text('#!%s\nprint(2)\n' % sys.executable)
         with self.assertRaisesRegex(environment.EnvironmentError, 'Prepared binary changed'):
@@ -1266,13 +1324,13 @@ else:
             'cmake_minimum_required(VERSION 3.20)\nproject(metadata_fixture NONE)\nenable_testing()\n'
             + 'file(WRITE "${CMAKE_BINARY_DIR}/iceberg_store" "#!%s\\nprint(1)\\n")\n' % sys.executable
             + 'file(CHMOD "${CMAKE_BINARY_DIR}/iceberg_store" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)\n'
-            + 'configure_file("${CMAKE_BINARY_DIR}/iceberg_store" "${CMAKE_BINARY_DIR}/cspark-metadata" COPYONLY)\n'
+            + 'configure_file("${CMAKE_BINARY_DIR}/iceberg_store" "${CMAKE_BINARY_DIR}/lemo-metadata" COPYONLY)\n'
             + 'add_test(NAME iceberg_store COMMAND "${CMAKE_BINARY_DIR}/iceberg_store")\n'
             + 'set_tests_properties(iceberg_store PROPERTIES LABELS "it;table")\n')
         subprocess.run(['cmake', '-S', str(source), '-B', str(self.root / 'metadata'), '-G', 'Ninja'],
                        check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         labels = self.root / 'cmake/TestLabels.cmake'
-        labels.write_text(labels.read_text().replace('cspark_label_tests(it\n)', 'cspark_label_tests(it iceberg_store)'))
+        labels.write_text(labels.read_text().replace('lemo_label_tests(it\n)', 'lemo_label_tests(it iceberg_store)'))
         self.invoke('--suite', 'it', '--prepare-only', '--tests', 'iceberg_store')
         result, _ = self.invoke('--suite', 'it', '--check-only', '--tests', 'iceberg_store')
         self.assertEqual(result, 0)
@@ -1286,8 +1344,8 @@ else:
                          (sys.executable, self.root / 'fixture.py', self.marker))
             stream.write('set_tests_properties(pg_resident PROPERTIES LABELS "e2e;frontend" TIMEOUT 3)\n')
         labels = self.root / 'cmake/TestLabels.cmake'
-        labels.write_text(labels.read_text().replace('cspark_label_tests(e2e\n)',
-                                                     'cspark_label_tests(e2e pg_resident)'))
+        labels.write_text(labels.read_text().replace('lemo_label_tests(e2e\n)',
+                                                     'lemo_label_tests(e2e pg_resident)'))
         (self.root / 'scripts/test_pg_resident.py').write_text("parser.add_argument('--case', choices=['tiny'])\n")
         result, instance = self.invoke('--suite', 'e2e', '--tests', 'pg_resident', '--case', 'tiny')
         self.assertEqual(result, 0)
@@ -1310,7 +1368,7 @@ emit('start');time.sleep(.3);emit('end')
         (root / 'CMakeLists.txt').write_text('cmake_minimum_required(VERSION 3.20)\nproject(slots NONE)\nenable_testing()\n'
             + ''.join('add_test(NAME %s COMMAND "%s" "%s" "%s" %s)\n' % (n, sys.executable, script, events, n) for n in names)
             + 'set_tests_properties(network_cluster PROPERTIES RUN_SERIAL TRUE)\ninclude(cmake/TestLabels.cmake)\n')
-        for command in [['cmake', '-S', root, '-B', root / 'build', '-G', 'Ninja', '-DCSPARK_TEST_PARALLEL_JOBS=4'],
+        for command in [['cmake', '-S', root, '-B', root / 'build', '-G', 'Ninja', '-DLEMO_TEST_PARALLEL_JOBS=4'],
                         ['ctest', '--test-dir', root / 'build', '-j', '4', '--output-on-failure']]:
             subprocess.run(list(map(str, command)), check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         intervals = {}

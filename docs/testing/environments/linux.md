@@ -13,7 +13,7 @@ sudo apt-get install build-essential cmake ninja-build python3 python3-venv \
 python3 scripts/prepare_dev.py
 ```
 
-版本、依赖包复用和离线导入见[统一入口](../runner.md#编译缓存与固定依赖复用)。主程序在 `build/test-runner/cspark`，PG 安装从构建回执读取。第三方包须匹配当前 Linux 架构、工具链及实际系统库；平台下载支持不代表该制品已完成平台验证。
+版本、依赖包复用和离线导入见[统一入口](../runner.md#编译缓存与固定依赖复用)。主程序在 `build/test-runner/lemo`，PG 安装从构建回执读取。第三方包须匹配当前 Linux 架构、工具链及实际系统库；平台下载支持不代表该制品已完成平台验证。
 
 ## 集成环境与执行
 

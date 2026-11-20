@@ -1,5 +1,5 @@
 #pragma once
-#include "cspark/common/cancellation.hpp"
+#include "lemo/common/cancellation.hpp"
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-namespace cspark::master_detail {
+namespace lemo::master_detail {
 // Ephemeral query-owned request window. Only run() changes admission/state;
 // completion/cancellation callbacks signal independent shared wait state.
 class ResultRetentionBatch {
@@ -122,4 +122,4 @@ private:
     size_t window_;Clock::duration renew_interval_;
     std::vector<Job> jobs_;std::vector<Owner> owners_;std::deque<size_t> ready_;
 };
-} // namespace cspark::master_detail
+} // namespace lemo::master_detail

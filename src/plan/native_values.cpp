@@ -1,18 +1,18 @@
-#include "cspark/plan/native_scalar.hpp"
-#include "cspark/plan/native_aggregate.hpp"
-#include "cspark/plan/native_range.hpp"
-#include "cspark/plan/native_subquery.hpp"
-#include "cspark/plan/native_analysis.hpp"
+#include "lemo/plan/native_scalar.hpp"
+#include "lemo/plan/native_aggregate.hpp"
+#include "lemo/plan/native_range.hpp"
+#include "lemo/plan/native_subquery.hpp"
+#include "lemo/plan/native_analysis.hpp"
 #include <map>
-#include "cspark/plan/native_query.hpp"
+#include "lemo/plan/native_query.hpp"
 #include "source_binding_validation.hpp"
-#include "cspark/common/wire_text.hpp"
+#include "lemo/common/wire_text.hpp"
 #include <set>
 #include <algorithm>
 #include <functional>
 #include <sstream>
 
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool ok,const char *message) {
     if(!ok)throw std::invalid_argument(std::string("native query values: ")+message);
@@ -415,4 +415,4 @@ NativeQuery decode_native_composition(const std::string &wire,bool analysis_only
     }r.tag("end");wire_text::finish(r.in);validate_native_composition(p);return p;
 }
 
-} // namespace cspark
+} // namespace lemo

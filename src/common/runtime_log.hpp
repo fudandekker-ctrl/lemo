@@ -4,7 +4,7 @@
 #include <fstream>
 #include <string>
 
-namespace cspark {
+namespace lemo {
 // Advisory application log: one active file and one rotated file, each bounded
 // at rotation to roughly 8 MiB. Callers serialize writers for the same path.
 inline bool append_runtime_log(const std::filesystem::path &path, const std::string &record) noexcept {

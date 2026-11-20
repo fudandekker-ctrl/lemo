@@ -1,10 +1,10 @@
-#include "cspark/common/log_record.hpp"
-#include "cspark/protocol/log_context.hpp"
-#include "cspark/master/stage_outputs.hpp"
+#include "lemo/common/log_record.hpp"
+#include "lemo/protocol/log_context.hpp"
+#include "lemo/master/stage_outputs.hpp"
 #include <algorithm>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool ok, const char *message) {
     if (!ok) throw std::runtime_error(message);
@@ -185,4 +185,4 @@ std::optional<StageOutputTracker::InputLoss> StageOutputTracker::input_lost(cons
     if (source.key != failed.files.at(index).key || source.owner.str() != failed.files.at(index).owner.str()) return {};
     return InputLoss{ref.stage_id, producer->local.identity};
 }
-} // namespace cspark
+} // namespace lemo

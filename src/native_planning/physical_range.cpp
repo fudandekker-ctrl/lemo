@@ -1,5 +1,5 @@
 #include "physical_builder.hpp"
-#include "cspark/native_planning/range.hpp"
+#include "lemo/native_planning/range.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/relation.hpp>
 #include <duckdb/planner/binder.hpp>
@@ -9,7 +9,7 @@
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <algorithm>
 
-namespace cspark::native_physical {
+namespace lemo::native_physical {
 namespace d = duckdb;
 namespace p = physical;
 

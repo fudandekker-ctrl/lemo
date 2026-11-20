@@ -1,14 +1,14 @@
 #include "task_replay.hpp"
-#include "cspark/protocol/execution_capacity.hpp"
-#include "cspark/protocol/remote_task.hpp"
-#include "cspark/storage/uri.hpp"
-#include "cspark/storage/immutable_file.hpp"
-#include "cspark/common/wire_text.hpp"
+#include "lemo/protocol/execution_capacity.hpp"
+#include "lemo/protocol/remote_task.hpp"
+#include "lemo/storage/uri.hpp"
+#include "lemo/storage/immutable_file.hpp"
+#include "lemo/common/wire_text.hpp"
 #include <algorithm>
 #include <sstream>
 #include <set>
 
-namespace cspark {
+namespace lemo {
 using namespace wire_text;
 void validate_task_result_metadata(const TaskResultMetadata &value,const TaskIdentity &identity) {
     if(value.use_legacy) {require(!value.result && value.sha256.empty() && !value.observation_sequence,"invalid legacy result fallback");return;}
@@ -501,4 +501,4 @@ void validate_remote_status(const RemoteStatus &status) {
     require(status.state!="succeeded" || bool(status.result),"successful status lacks result");
 }
 
-} // namespace cspark
+} // namespace lemo

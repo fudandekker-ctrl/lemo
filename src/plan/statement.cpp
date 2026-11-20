@@ -1,10 +1,10 @@
-#include "cspark/plan/statement.hpp"
-#include "cspark/common/wire_text.hpp"
+#include "lemo/plan/statement.hpp"
+#include "lemo/common/wire_text.hpp"
 #include <algorithm>
 #include <iomanip>
 #include <sstream>
 #include <set>
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool ok, const char *message) {
     if (!ok) throw std::invalid_argument(std::string("statement: ") + message);
@@ -173,4 +173,4 @@ StatementPlan decode_statement(const std::string &wire) {
     }
     wire_text::finish(in); validate_statement(s); return s;
 }
-} // namespace cspark
+} // namespace lemo

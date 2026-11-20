@@ -16,8 +16,8 @@ import time
 from collections import Counter
 
 import grpc
-from grpc_transport import ProxyServer, forward
-from rpc_fixture import call, convert, observe_queries
+from grpc_transport import ProxyServer, forward, channel, call as grpc_call, method_descriptor, message_class
+from rpc_fixture import call, observe_queries
 from plan_description import task_counts,producer_stages
 from test_pg_custom_scan import packet
 from test_worker_resources import quote, rpc
@@ -37,15 +37,17 @@ class ExchangeTaskGate:
 
     def handle(self, request, context, connection):
         message=request.message
-        if request.method=='SubmitTask' and any(file.origin==2 for file in message.task.files) and self.armed:
-            item=message.task.spec.identity
+        task = message.task if request.method == 'SubmitTask' else message.binding if request.method == 'SubmitDefinitionTask' else None
+        if task is not None and self.armed and (task.shuffle_reads or any(file.origin == 2 for file in task.files)):
+            item=task.spec.identity
             identity=(item.query_id,item.stage_id,item.task_id,item.attempt_id)
             key='q'+identity[0].encode().hex()+'-stage-%d-task-%d-attempt-%d' % identity[1:]
             status=call(connection,3,quote(message.incarnation)+'\n'+key)
             assert status.status==2 and status.body==b'unknown task attempt'
+            submission = _submission(message.incarnation, task)
             with self.lock:
                 if self.identity is None:self.identity=identity
-                self.requests.append(quote(message.incarnation)+'\n'+convert('encode-remote',message.task.SerializeToString()))
+                self.requests.append(submission)
             self.blocked.set()
             if not self.discard.wait(15):self.errors.append('test did not terminate the blocked coordinator')
             context.abort(grpc.StatusCode.UNAVAILABLE,'withheld old submission')
@@ -68,27 +70,57 @@ class ExchangeTaskGate:
             assert not self.errors, self.errors
 
 
-def _submission(body):
-    tokens = shlex.split(body); remote = tokens.index('CSPARK_REMOTE')
-    assert int(tokens[remote+1]) in (4, 5, 6, 7, 8)
-    spec = shlex.split(tokens[remote+2])
-    assert spec[0] == 'CSPARK_TASK' and spec[2:3] == ['query']
-    assert spec[4] == 'stage' and spec[6] == 'task' and spec[8] == 'attempt'
-    identity = (spec[3], int(spec[5]), int(spec[7]), int(spec[9]))
-    inputs = int(tokens[remote+3]); cursor = remote+4; files = []
-    for _ in range(inputs):
-        assert tokens[cursor:cursor+2] == ['file', 'exchange'], tokens[cursor:cursor+2]
-        files.append({'owner': tokens[cursor+2], 'key': tokens[cursor+3], 'bytes': int(tokens[cursor+4])})
-        cursor += 7
-    assert int(spec[spec.index('inputs')+1]) == inputs
-    port=spec.index('input_ports');assert int(spec[port+1])==2
-    cursor=port+2;covered=[]
-    for _ in range(2):
-        assert spec[cursor]=='port'
-        count=int(spec[cursor+2]);assert count==3
-        covered.extend(map(int,spec[cursor+3:cursor+3+count]));cursor+=3+count
-    assert sorted(covered)==list(range(inputs))
-    return tokens[0], identity, files
+def _submission(incarnation, task):
+    """Inspect the submitted binding without admitting it to the Worker.
+
+    Shared reads are immutable metadata references, not inline physical files.
+    Resolve through the same bounded public metadata RPC as the Worker; never
+    forward the consumer or read an advisory plan as execution authority.
+    """
+    item = task.spec.identity
+    identity = (item.query_id, item.stage_id, item.task_id, item.attempt_id)
+    files_by_input = {}
+    def file_record(file):
+        assert file.origin == 2
+        return {'owner': '%s:%d' % (file.owner.host, file.owner.port),
+                'key': file.key, 'bytes': file.bytes}
+    for index, file in enumerate(task.files):
+        if file.origin == 2:
+            files_by_input[index] = [file_record(file)]
+    for read in task.shuffle_reads:
+        assert read.input < len(task.spec.inputs) and read.input not in files_by_input
+        assert read.map_begin < read.map_end and read.bucket_begin < read.bucket_end
+        total = (read.map_end-read.map_begin)*(read.bucket_end-read.bucket_begin)
+        offset = 0; blocks = []
+        descriptor = method_descriptor('Cluster', 'ShuffleMetadata')
+        with channel('%s:%d' % (read.tracker.host, read.tracker.port)) as connection:
+            while offset < total:
+                request = message_class(descriptor.input_type)(query=item.query_id, read=read, offset=offset, count=128)
+                page = grpc_call(connection, 'Cluster', 'ShuffleMetadata', request)
+                assert page.snapshot == read.snapshot and page.offset == offset and page.total == total
+                assert page.blocks and len(page.blocks) <= min(128, total-offset)
+                for block in page.blocks:
+                    producer = block.identity.producer
+                    assert producer.query_id == item.query_id and producer.stage_id == read.stage
+                    assert block.identity.snapshot == read.snapshot and block.identity.port == read.port
+                    assert read.bucket_begin <= block.identity.bucket < read.bucket_end
+                    # This fixture has one selected producer Task per side.
+                    assert read.map_begin == 0 and read.map_end == 1 and producer.task_id == 0
+                    assert not block.empty, 'expected six nonempty coalesced blocks'
+                    blocks.append(file_record(block.file))
+                offset += len(page.blocks)
+        files_by_input[read.input] = blocks
+    assert len(task.spec.input_ports) == 2
+    covered = []; files = []
+    for port in task.spec.input_ports:
+        indices = list(port.inputs)
+        assert sum(len(files_by_input[index]) for index in indices) == 3
+        covered.extend(indices)
+        for index in indices:
+            files.extend(files_by_input[index])
+    assert sorted(covered) == list(range(len(task.spec.inputs)))
+    assert sorted(files_by_input) == sorted(covered)
+    return incarnation, identity, files
 
 
 def _unknown_consumer(actual, incarnation, identity):
@@ -127,12 +159,12 @@ def check_aqe_crash(binary, root, endpoint, master_process, client, db, run):
             time.sleep(.01)
         actual, incarnation = (directory / 'endpoint').read_text().split()
         inventory = shlex.split(rpc(actual, 16, quote(incarnation)))
-        assert inventory[0] == 'CSPARK_WORKER_INVENTORY'; worker_id = inventory[2]
+        assert inventory[0] == 'LEMO_WORKER_INVENTORY'; worker_id = inventory[2]
         with ExchangeTaskGate(actual) as gate:
             gate.armed = False
-            registration = shlex.split(rpc(endpoint, 6, 'CSPARK_CLUSTER 1 register ' +
+            registration = shlex.split(rpc(endpoint, 6, 'LEMO_CLUSTER 1 register ' +
                                ' '.join(map(quote, [worker_id, incarnation, gate.endpoint]))))[0]
-            assert registration and not client.query('SET cspark.partitions=3')[1]
+            assert registration and not client.query('SET lemo.query_partitions=3')[1]
             sql = 'SELECT amount,COUNT(*) AS n FROM business.orders WHERE user_id<23 GROUP BY amount'
             expected = [[None if value is None else str(value) for value in row]
                         for row in db.execute(sql.replace('business.orders', 'orders')).fetchall()]
@@ -183,16 +215,21 @@ def check_aqe_crash(binary, root, endpoint, master_process, client, db, run):
             rest, errors, _, kind = client.read_until(b's'); assert not errors and kind == b'C', (errors, kind)
             assert Counter(map(tuple, first+rest)) == Counter(map(tuple, expected))
             client.socket.sendall(packet(b'C', b'Scrash_diag_stmt\0') + packet(b'S')); client.read_until(b'Z')
-            assert rpc(endpoint, 6, 'CSPARK_CLUSTER 1 heartbeat ' + ' '.join(map(quote, [worker_id, incarnation, registration]))) == 'accepted'
+            assert rpc(endpoint, 6, 'LEMO_CLUSTER 1 heartbeat ' + ' '.join(map(quote, [worker_id, incarnation, registration]))) == 'accepted'
 
+            before_crash_queries = set(observe_queries(endpoint))
             gate.armed = True
             client.socket.sendall(packet(b'Q', sql.encode() + b'\0'))
             assert gate.blocked.wait(10), 'ordinary query did not reach the Exchange consumer gate'
             query, blocked_stage, task, attempt = gate.identity
             assert query != companion_query and blocked_stage == consumer and task == 0
-            live = observe_queries(endpoint)[query]
-            assert _task_counts(live.execution_plan) == original_tasks
-            jobs = [p for p in (root/'master').rglob(query) if p.is_dir()]
+            observations = observe_queries(endpoint)
+            crash_requests = set(observations)-before_crash_queries
+            assert len(crash_requests) == 1, crash_requests
+            crash_request = next(iter(crash_requests))
+            live = observations[crash_request]
+            assert task_counts(live.execution_plan) == original_tasks
+            jobs = [p for p in (root/'master').rglob(crash_request) if p.is_dir()]
             assert len(jobs) == 1, jobs
             job = jobs[0]
             assert not (job/'execution.plan').exists() and not (job/'plan.txt').exists()
@@ -201,16 +238,18 @@ def check_aqe_crash(binary, root, endpoint, master_process, client, db, run):
             assert submissions
             submitted = []
             for body in submissions:
-                session, identity, files = _submission(body)
+                session, identity, files = body
                 assert session == incarnation and identity[0] == query and identity[1] == consumer and identity[2] == 0
-                assert len(files)==sum(e['blocks'] for e in inputs)==6 and len({file['key'] for file in files})==6
+                assert len(files)==6 and len({file['key'] for file in files})==6
                 for producer in producers:
                     prefix='q'+query.encode().hex()+'-stage-'+str(producer)+'-'
                     assert sum(file['key'].startswith(prefix) for file in files)==3,files
                 assert all(file['owner']==gate.endpoint for file in files),files
                 _unknown_consumer(actual, incarnation, identity)
                 submitted.append({'identity': list(identity), 'exchange_blocks': files})
-            original_digest = hashlib.sha256(plans[0].read_bytes()).hexdigest()
+            crash_plan = evidence/'observed-crash-plan.txt'
+            crash_plan.write_text(live.execution_plan)
+            original_digest = hashlib.sha256(crash_plan.read_bytes()).hexdigest()
             # No submission was forwarded. SIGKILL tests the current explicit
             # unsupported boundary, not replay from diagnostic observations.
             master_process.kill(); master_process.wait(timeout=5)
@@ -219,9 +258,9 @@ def check_aqe_crash(binary, root, endpoint, master_process, client, db, run):
             rows, errors, _, _ = client.read_until(b'Z'); assert not rows and errors and errors[0]['C'] == '08006', (rows, errors)
             rejected = subprocess.run([str(binary), 'resume-query', str(job), query, gate.endpoint], text=True, capture_output=True, timeout=10)
             (root/'aqe-crash-resume-rejected.log').write_text(rejected.stdout+rejected.stderr)
-            assert rejected.returncode == 2 and 'coordinator-serve' in rejected.stderr, (rejected.returncode, rejected.stderr)
+            assert rejected.returncode == 2 and 'master' in rejected.stderr, (rejected.returncode, rejected.stderr)
             assert not (job/'result.parquet').exists() and not (job/'result-remote.txt').exists()
-            assert hashlib.sha256(plans[0].read_bytes()).hexdigest() == original_digest
+            assert hashlib.sha256(crash_plan.read_bytes()).hexdigest() == original_digest
             for name, digest in companion_hashes.items(): assert hashlib.sha256((evidence/name).read_bytes()).hexdigest() == digest
             for item in submitted: _unknown_consumer(actual, incarnation, tuple(item['identity']))
             _assert_no_authority(job)
@@ -232,7 +271,7 @@ def check_aqe_crash(binary, root, endpoint, master_process, client, db, run):
                 time.sleep(.01)
             assert not list((directory / ('session-' + incarnation) / 'tasks').glob('q' + query.encode().hex() + '-*'))
             (root/'main-path-aqe-crash.json').write_text(json.dumps({
-                'sql': sql, 'query': query, 'companion_query': companion_query, 'job': str(job),
+                'sql': sql, 'query': query, 'request_id': crash_request, 'companion_query': companion_query, 'job': str(job),
                 'consumer': consumer, 'producers': sorted(producers), 'blocked_attempt': [task, attempt],
                 'original_tasks': original_tasks, 'gated_single_consumer_blocks': submitted,
                 'worker_confirmed_unsubmitted_before_and_after_kill': True,

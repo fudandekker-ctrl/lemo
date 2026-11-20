@@ -1,8 +1,9 @@
-#include "cspark/executor/output_writer.hpp"
-#include "cspark/common/partition_rows.hpp"
+#include "lemo/common/environment.hpp"
+#include "lemo/executor/output_writer.hpp"
+#include "lemo/common/partition_rows.hpp"
 #include "output_fingerprint.hpp"
-#include "cspark/common/async_log.hpp"
-#include "cspark/common/log_record.hpp"
+#include "lemo/common/async_log.hpp"
+#include "lemo/common/log_record.hpp"
 #include <iostream>
 #include <type_traits>
 #include <deque>
@@ -17,7 +18,7 @@
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/parallel/thread_context.hpp>
 
-namespace cspark {
+namespace lemo {
 namespace d = duckdb;
 struct ParquetOutputWriter::Impl {
     DuckDBExecutor &owner;
@@ -108,7 +109,7 @@ struct ParquetOutputWriter::Impl {
             info.options["cspark_exact_string_statistics_column"] = {d::Value::UBIGINT(*exact_partition_statistics_column)};
         }
         if(shuffle_output) {
-            const auto value=std::getenv("CSPARK_SHUFFLE_PARQUET_EXPERIMENT");
+            const auto value=lemo::get_environment("LEMO_WORKER_SHUFFLE_PARQUET_EXPERIMENT");
             if(value)experiment=value;
             if(experiment!="baseline" && !clock.enabled)throw std::invalid_argument("Shuffle Parquet experiment requires query trace");
             if(experiment=="no-bloom")info.options["write_bloom_filter"]={d::Value::BOOLEAN(false)};
@@ -348,4 +349,4 @@ void ParquetOutputWriter::set_file_metadata(const std::map<std::string, std::str
 void ParquetOutputWriter::append(duckdb_data_chunk chunk) { impl_->append(chunk); }
 std::vector<WrittenPartition> ParquetOutputWriter::finish() { return impl_->finish(); }
 void ParquetOutputWriter::request_stop() { impl_->sink.request_stop(); }
-} // namespace cspark
+} // namespace lemo

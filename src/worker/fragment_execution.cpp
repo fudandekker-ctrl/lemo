@@ -1,28 +1,29 @@
-#include "cspark/common/floating_point.hpp"
+#include "lemo/common/environment.hpp"
+#include "lemo/common/floating_point.hpp"
 #include <duckdb/common/types/timestamp.hpp>
 #include "task_computation.hpp"
-#include "cspark/common/query_trace.h"
-#include "cspark/common/async_log.hpp"
-#include "cspark/common/log_record.hpp"
-#include "cspark/protocol/log_context.hpp"
+#include "lemo/common/query_trace.h"
+#include "lemo/common/async_log.hpp"
+#include "lemo/common/log_record.hpp"
+#include "lemo/protocol/log_context.hpp"
 #include <atomic>
 #include <chrono>
 #include <iostream>
-#include "cspark/native_planning/offset.hpp"
+#include "lemo/native_planning/offset.hpp"
 #include "shuffle_input_filesystem.hpp"
-#include "cspark/worker/shuffle_io.hpp"
-#include "cspark/executor/native_plan.hpp"
-#include "cspark/native_planning/task.hpp"
-#include "cspark/native_planning/scan_preparation.hpp"
-#include "cspark/native_planning/state.hpp"
-#include "cspark/worker/duckdb_shuffle_writer.hpp"
+#include "lemo/worker/shuffle_io.hpp"
+#include "lemo/executor/native_plan.hpp"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/native_planning/scan_preparation.hpp"
+#include "lemo/native_planning/state.hpp"
+#include "lemo/worker/duckdb_shuffle_writer.hpp"
 #include <algorithm>
 #include <memory>
 #include <optional>
 #include <mutex>
 #include <duckdb/common/types/data_chunk.hpp>
 #include <duckdb/common/types/date.hpp>
-#include "cspark/storage/immutable_file.hpp"
+#include "lemo/storage/immutable_file.hpp"
 #include <duckdb/planner/logical_operator.hpp>
 #include <duckdb/planner/operator/logical_extension_operator.hpp>
 #include <duckdb/planner/operator/logical_copy_to_file.hpp>
@@ -39,7 +40,7 @@
 #include <type_traits>
 #include <variant>
 
-namespace cspark::worker_detail {
+namespace lemo::worker_detail {
 namespace fs = std::filesystem;
 namespace {
 // The terminal output port has a variable file set. Its file ordinal is not an
@@ -269,7 +270,7 @@ d::idx_t highest_table_index(d::LogicalOperator &op) {
 }
 
 bool native_storage_enabled() {
-    const auto *value = std::getenv("CSPARK_NATIVE_SHUFFLE_STORAGE");
+    const auto *value = lemo::get_environment("LEMO_WORKER_SHUFFLE_NATIVE_STORAGE_ENABLED");
     return value && std::string_view(value) == "1";
 }
 
@@ -472,7 +473,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     const std::shared_ptr<StorageScanSession> &storage, const std::optional<TableOutput> &table_output,
     PartitionWriteMode mode, std::vector<std::string> *hashes,
     std::shared_ptr<ShuffleTaskInputs> runtime_inputs,bool consolidated,std::vector<MaterializedShuffleBlock> *blocks,std::shared_ptr<BlockSinkFactory> output_store,std::shared_ptr<BlockSinkFactory> result_store) {
-    const bool trace = cspark_query_trace_enabled();
+    const bool trace = lemo_query_trace_enabled();
     using Clock = std::chrono::steady_clock;
     const auto now = [&] { return trace ? Clock::now() : Clock::time_point{}; };
     const auto ns = [](auto end, auto begin) { return static_cast<uint64_t>(
@@ -487,14 +488,14 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     std::unique_ptr<IdentityTableWriter> partition_writer;
     if(table_output && table_output->identity_partition_source)
         partition_writer=std::make_unique<IdentityTableWriter>(executor,*table_output,temporary,committed);
-    const auto native_setting=std::getenv("CSPARK_NATIVE_SHUFFLE_COPY");
+    const auto native_setting=lemo::get_environment("LEMO_WORKER_SHUFFLE_NATIVE_COPY_ENABLED");
     const bool native_storage = native_storage_enabled() && single_result && spec.output_ports.size() == 1 &&
         !table_output && spec.sparse_shuffle && !consolidated && port.layout == OutputLayout::Hash && port.buckets > 1;
     const auto staging = "cspark_staging_" + fingerprint_bytes(temporary.string()).sha256.substr(0, 24);
     const auto staging_path = temporary / "staging.duckdb";
     std::optional<ShuffleDatabase> database;
     if (native_storage) {
-        const auto *disk_setting = std::getenv("CSPARK_SHUFFLE_OUTPUT_DISK_BYTES");
+        const auto *disk_setting = lemo::get_environment("LEMO_WORKER_SHUFFLE_OUTPUT_DISK_BYTES");
         if (!disk_setting || std::string_view(disk_setting) != "9223372036854775807")
             throw std::invalid_argument("native Shuffle staging requires the explicitly uncapped disk configuration");
         database.emplace(executor, staging_path, staging);
@@ -505,7 +506,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     const bool sinks = region && !native_copy && !native_storage;
     const auto copy_directory=temporary/"native-copy";
     if (native_copy) {
-        const auto disk_setting=std::getenv("CSPARK_SHUFFLE_OUTPUT_DISK_BYTES");
+        const auto disk_setting=lemo::get_environment("LEMO_WORKER_SHUFFLE_OUTPUT_DISK_BYTES");
         if (!disk_setting || std::string_view(disk_setting)!="9223372036854775807")
             throw std::invalid_argument("native Shuffle COPY staging requires the explicitly uncapped disk configuration");
         executor.query("LOAD parquet");
@@ -757,4 +758,4 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     });
     return result;
 }
-} // namespace cspark::worker_detail
+} // namespace lemo::worker_detail

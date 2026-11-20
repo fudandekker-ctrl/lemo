@@ -1,10 +1,10 @@
 #pragma once
-#include "cspark/worker/client.hpp"
+#include "lemo/worker/client.hpp"
 #include <list>
 #include <mutex>
 #include <sstream>
 
-namespace cspark::worker_detail {
+namespace lemo::worker_detail {
 // Derived, bounded Worker cache. A key includes the immutable selection token
 // and the complete requested slice; entries are never output-selection facts.
 class ShuffleMetadataCache {
@@ -62,4 +62,4 @@ private:
     std::list<std::string> order_;
     std::map<std::string,Entry> entries_;
 };
-} // namespace cspark::worker_detail
+} // namespace lemo::worker_detail

@@ -1,9 +1,10 @@
-#include "cspark/result/cursor.hpp"
+#include "lemo/common/wire_namespace.hpp"
+#include "lemo/result/cursor.hpp"
 #include "../protocol/result_wire.hpp"
-#include "cspark/common/wire_text.hpp"
-#include "cspark/transport/endpoint.hpp"
+#include "lemo/common/wire_text.hpp"
+#include "lemo/transport/endpoint.hpp"
 
-namespace cspark {
+namespace lemo {
 ResultCursor::ResultCursor(std::shared_ptr<DuckDBInstance> instance, std::string file, ResultDescriptor descriptor)
     : ResultCursor(std::move(instance), std::vector<std::string>{std::move(file)}, std::move(descriptor)) {}
 ResultCursor::ResultCursor(std::shared_ptr<DuckDBInstance> instance, std::vector<std::string> files, ResultDescriptor descriptor,
@@ -102,4 +103,4 @@ void ResultCursor::close() {
     if(!closed_ && close_)close_();
     closed_=true;
 }
-} // namespace cspark
+} // namespace lemo

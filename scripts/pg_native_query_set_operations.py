@@ -21,7 +21,7 @@ def run_set_operations(*, assert_composition, distributed_explain, literal, nati
         native_set_rows=query(native_set_sql)
         native_set_expected=native_expected(native_set_sql)
         assert numeric_bag(native_set_rows)==numeric_bag(native_set_expected.elements()),(native_set_sql,native_set_rows,native_set_expected)
-        native_set_wire=query('SELECT cspark_compile('+literal(native_set_sql)+')')[0][0]
+        native_set_wire=query('SELECT lemo_compile('+literal(native_set_sql)+')')[0][0]
         assert_composition(native_set_wire)
         distributed_explain(native_set_sql)
     native_set_ordered='SELECT user_id,amount FROM business.native_values EXCEPT ALL SELECT user_id,amount FROM business.orders WHERE user_id<4 ORDER BY user_id NULLS LAST,amount NULLS FIRST LIMIT 5 OFFSET 1'

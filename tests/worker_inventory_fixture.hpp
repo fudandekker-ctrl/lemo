@@ -1,16 +1,16 @@
 #pragma once
 // Text notation belongs only to fault fixtures; production uses generated messages.
-#include "cspark/protocol/remote_task.hpp"
-#include "cspark/common/wire_text.hpp"
+#include "lemo/protocol/remote_task.hpp"
+#include "lemo/common/wire_text.hpp"
 #include <set>
 #include <sstream>
-namespace cspark::test_fixture {
+namespace lemo::test_fixture {
 using namespace wire_text;
 inline WorkerInventory decode_fixture_worker_inventory(const std::string &wire) {
     require(wire.size()<=1024*1024,"inventory too large");
     std::istringstream in(wire);
     std::string magic, version, protocol, slots, threads, memory, count;
-    require(bool(in >> magic >> version) && magic == "CSPARK_WORKER_INVENTORY" && (version == "1" || version == "2" || version == "3" || version == "4" || version == "5"), "invalid inventory version");
+    require(bool(in >> magic >> version) && magic == "LEMO_WORKER_INVENTORY" && (version == "1" || version == "2" || version == "3" || version == "4" || version == "5"), "invalid inventory version");
     WorkerInventory result;
     result.worker_id = quoted(in); result.duckdb_version = quoted(in);
     require(bool(in >> protocol), "missing inventory protocol"); result.task_protocol = static_cast<uint32_t>(integer(protocol, UINT32_MAX));
@@ -89,7 +89,15 @@ inline WorkerInventory decode_fixture_worker_inventory(const std::string &wire) 
         require(bool(in>>tag>>capability) && tag=="result_archive_v1","invalid fixture result archive extension");
         result.result_archive_protocol=static_cast<uint32_t>(integer(capability,1));
     }
+    in >> std::ws;
+    if(in.peek()!=std::char_traits<char>::eof()) {
+        std::string tag,generation;
+        require(bool(in>>tag) && tag=="restart_v1","invalid fixture restart evidence extension");
+        result.root_lock_identity=quoted(in);result.previous_incarnation=quoted(in);result.boot_sequence_id=quoted(in);
+        require(bool(in>>generation),"missing fixture boot generation");
+        result.boot_generation=integer(generation,UINT64_MAX);
+    }
     finish(in); return result;
 }
 
-} // namespace cspark::test_fixture
+} // namespace lemo::test_fixture

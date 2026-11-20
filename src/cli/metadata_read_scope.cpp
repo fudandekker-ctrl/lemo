@@ -1,6 +1,6 @@
-#include "cspark/cli/metadata_read_scope.hpp"
-#include "cspark/common/log_record.hpp"
-#include "cspark/common/wire_text.hpp"
+#include "lemo/cli/metadata_read_scope.hpp"
+#include "lemo/common/log_record.hpp"
+#include "lemo/common/wire_text.hpp"
 #include "../common/durable_metadata.hpp"
 #include <condition_variable>
 #include <fstream>
@@ -14,7 +14,7 @@
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
-namespace cspark {
+namespace lemo {
 namespace fs=std::filesystem;
 namespace {
 void require(bool ok,const char *message) {if(!ok)throw std::runtime_error(message);}

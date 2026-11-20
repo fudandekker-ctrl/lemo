@@ -10,7 +10,7 @@ import threading
 import time
 
 ROOT=Path('/state')
-BIN='/work/build/test-runner/cspark'
+BIN='/work/build/test-runner/lemo'
 FIXTURE='/work/build/test-runner/cluster_service_fixture'
 
 
@@ -27,12 +27,12 @@ def percentile(values,q):
 
 
 def main():
-    rounds=int(os.environ.get('CSPARK_SCHEDULER_ROUNDS','3'))
-    if not 1 <= rounds <= 3: raise ValueError('CSPARK_SCHEDULER_ROUNDS must be 1..3')
+    rounds=int(os.environ.get('LEMO_SCHEDULER_ROUNDS','3'))
+    if not 1 <= rounds <= 3: raise ValueError('LEMO_SCHEDULER_ROUNDS must be 1..3')
     processes=[];logs=[];samples=[];stop=threading.Event();phase={'name':'startup'}
     result={'passed':False,'task_count':1024,'long_parquet_rows_per_task':10000000,'rounds':[],'measured_rounds_per_workload':rounds,
             'topology':'one Linux host, separate master/Worker CPU quotas, real production C++ Worker processes',
-            'master_cpu_quota':2,'worker_group_cpu_quota':16,'worker_memory_limit':os.environ.get('CSPARK_BENCH_WORKER_MEMORY'),'slots_per_worker':1}
+            'master_cpu_quota':2,'worker_group_cpu_quota':16,'worker_memory_limit':os.environ.get('LEMO_BENCH_WORKER_MEMORY'),'slots_per_worker':1}
     def save():
         (ROOT/'result.json').write_text(json.dumps(result,indent=2)+'\n')
     def cli(*args,timeout=30):
@@ -158,7 +158,7 @@ def main():
             phase['name']='join-'+str(count)
             for index in range(len(processes),count):
                 log=(ROOT/('worker-%04d.log'%index)).open('w');logs.append(log)
-                p=subprocess.Popen([BIN,'join-worker',endpoint,'127.0.0.1:0',str(ROOT/('worker-%04d'%index))],stdout=log,stderr=subprocess.STDOUT)
+                p=subprocess.Popen([BIN,'worker',endpoint,'127.0.0.1:0',str(ROOT/('worker-%04d'%index))],stdout=log,stderr=subprocess.STDOUT)
                 processes.append(p);time.sleep(.02)
             deadline=time.monotonic()+180
             while True:

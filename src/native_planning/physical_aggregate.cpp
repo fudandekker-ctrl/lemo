@@ -1,7 +1,7 @@
 #include "physical_builder.hpp"
-#include "cspark/common/startup_trace.hpp"
-#include "cspark/native_planning/distribution.hpp"
-#include "cspark/native_planning/state.hpp"
+#include "lemo/common/startup_trace.hpp"
+#include "lemo/native_planning/distribution.hpp"
+#include "lemo/native_planning/state.hpp"
 #include <duckdb/function/scalar/generic_common.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/relation.hpp>
@@ -16,7 +16,7 @@
 #include <duckdb/planner/operator/logical_get.hpp>
 #include <algorithm>
 
-namespace cspark::native_physical {
+namespace lemo::native_physical {
 namespace d = duckdb;
 namespace p = physical;
 bool state_aggregate_eligible(const d::LogicalAggregate &aggregate) {

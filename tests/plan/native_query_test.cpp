@@ -1,11 +1,11 @@
 #include "../expression_builders.hpp"
 #include "../native_query_fixture.hpp"
-#include "cspark/plan/native_analysis.hpp"
-#include "cspark/plan/statement.hpp"
-#include "cspark/common/integer_series.hpp"
+#include "lemo/plan/native_analysis.hpp"
+#include "lemo/plan/statement.hpp"
+#include "lemo/common/integer_series.hpp"
 #include <functional>
 #include <iostream>
-using namespace cspark;
+using namespace lemo;
 namespace {
 void checked(bool ok,int line){if(!ok)throw std::runtime_error("native query contract assertion at line "+std::to_string(line));}
 #define check(...) checked((__VA_ARGS__),__LINE__)

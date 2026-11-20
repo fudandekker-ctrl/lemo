@@ -1,20 +1,20 @@
 # 内部表
 
-新内部表使用标准 Iceberg v2，由独立 `cspark-metadata` 进程管理；数据文件当前为本地无分区 Parquet。创建、PG 读写、操作恢复及限制见[Iceberg 内表指南](iceberg.md)。外部 Iceberg/Hudi 通过连接器挂接，仍由来源系统拥有权威。
+新内部表使用标准 Iceberg v2，由独立 `lemo-metadata` 进程管理；数据文件当前为本地无分区 Parquet。创建、PG 读写、操作恢复及限制见[Iceberg 内表指南](iceberg.md)。外部 Iceberg/Hudi 通过连接器挂接，仍由来源系统拥有权威。
 
 下文仅维护旧 `CSPARK_INTERNAL_TABLE` 格式的兼容操作。已有表不自动转换；新旧路径不能对同一表双写。显式迁移需要独立方案与验证，不通过重命名文件或直接替换表头迁移。
 
 ## 通过常驻 master 使用
 
-内部表仍由 cspark 的 Catalog/事务实现管理；不要将内部快照交给 Iceberg Reader。建表和操作状态是管理接口，业务 SQL 必须经 PG frontend 提交到常驻 master。
+内部表仍由 lemo 的 Catalog/事务实现管理；不要将内部快照交给 Iceberg Reader。建表和操作状态是管理接口，业务 SQL 必须经 PG frontend 提交到常驻 master。
 
 ```sh
-./build/test-runner/cspark catalog-serve 127.0.0.1:9100 /absolute/catalog.sqlite /absolute/catalog-session
-./build/test-runner/cspark internal-create 127.0.0.1:9100 /absolute/warehouse orders create-orders /absolute/schema.txt
-./build/test-runner/cspark coordinator-serve 127.0.0.1:19090 /absolute/master-session \
+./build/test-runner/lemo catalog-serve 127.0.0.1:9100 /absolute/catalog.sqlite /absolute/catalog-session
+./build/test-runner/lemo internal-create 127.0.0.1:9100 /absolute/warehouse orders create-orders /absolute/schema.txt
+./build/test-runner/lemo master 127.0.0.1:19090 /absolute/master-session \
   --catalog 127.0.0.1:9100 --internal-table orders=orders \
   --internal-warehouse /absolute/warehouse --frontend-role business_user
-./build/test-runner/cspark join-worker 127.0.0.1:19090 127.0.0.1:9200 /absolute/worker-session
+./build/test-runner/lemo worker 127.0.0.1:19090 127.0.0.1:9200 /absolute/worker-session
 ```
 
 Schema 文件沿用元信息字段编码；例如两个可空 BIGINT：
@@ -32,10 +32,10 @@ Schema 文件沿用元信息字段编码；例如两个可空 BIGINT：
 ## 确认、恢复与放弃
 
 ```sh
-./build/test-runner/cspark internal-status 127.0.0.1:9100 /absolute/warehouse append-001
-./build/test-runner/cspark internal-resume 127.0.0.1:9100 /absolute/warehouse append-001
-./build/test-runner/cspark internal-abort 127.0.0.1:9100 /absolute/warehouse failed-001
-./build/test-runner/cspark internal-reclaim 127.0.0.1:9100 /absolute/warehouse failed-001
+./build/test-runner/lemo internal-status 127.0.0.1:9100 /absolute/warehouse append-001
+./build/test-runner/lemo internal-resume 127.0.0.1:9100 /absolute/warehouse append-001
+./build/test-runner/lemo internal-abort 127.0.0.1:9100 /absolute/warehouse failed-001
+./build/test-runner/lemo internal-reclaim 127.0.0.1:9100 /absolute/warehouse failed-001
 ```
 
 resume 使用 warehouse 中原操作日志，不重跑 SQL；数据交接完成后可以不保留计算 job。传输错误只表示结果未知，必须原身份确认；不要再次运行原 SQL 创建另一笔写入。日志尚未形成时不属于事务恢复范围。status 按不可变日志核对已有状态，不登记新的 begin，返回 absent/prepared/committed/aborted。absent 仅表示权威端尚未登记该操作，不能用于推断新身份可重复写入；可按原日志 resume 或通过完整请求 abort 建立永久围栏。
@@ -49,8 +49,8 @@ abort 不能撤销已提交操作。reclaim 只删除已放弃操作拥有、已
 Catalog 使用 C++17 `catalog-serve`；coordinator 将内部表、外部来源分别解析，master 不链接 transaction 实现。示例中 input 是已存在的普通 Parquet 输入，orders 是用 internal-create 建立的内部表：
 
 ```sh
-./build/test-runner/cspark coordinator-serve 127.0.0.1:9300 /absolute/master --catalog 127.0.0.1:9100 --internal-warehouse /absolute/warehouse --internal-table orders=orders --shared-table input=/absolute/input.parquet --frontend-role YOUR_PG_ROLE
-./build/test-runner/cspark join-worker 127.0.0.1:9300 127.0.0.1:9200 /absolute/worker
+./build/test-runner/lemo master 127.0.0.1:9300 /absolute/master --catalog 127.0.0.1:9100 --internal-warehouse /absolute/warehouse --internal-table orders=orders --shared-table input=/absolute/input.parquet --frontend-role YOUR_PG_ROLE
+./build/test-runner/lemo worker 127.0.0.1:9300 127.0.0.1:9200 /absolute/worker
 ```
 
 在常驻 frontend 初始化并启动后，用既有 provisioning 命令分别映射两个来源（--source 是 coordinator 注册名）：
@@ -60,7 +60,7 @@ python3 scripts/pg_frontend.py bind /absolute/frontend --schema business --relat
 python3 scripts/pg_frontend.py bind /absolute/frontend --schema business --relation input --source input
 ```
 
-然后通过正常 PG 连接执行，不设置 CSPARK_PRIVATE_PG_DEBUG：
+然后通过正常 PG 连接执行，不设置 LEMO_PRIVATE_PG_DEBUG：
 
 ```sql
 SELECT user_id, amount FROM business.orders;
@@ -68,7 +68,7 @@ INSERT INTO business.orders SELECT user_id, amount FROM business.input;
 PREPARE load_filtered(bigint) AS
     INSERT INTO business.orders SELECT user_id, amount FROM business.input WHERE user_id > $1;
 EXECUTE load_filtered(100);
-SHOW cspark.last_write_operation;
+SHOW lemo.session_last_write_operation;
 ```
 
 PG INSERT 目前只支持按目标列顺序提供所有列的 SELECT 输入，类型必须精确匹配；已有单表或双来源单键 inner Join、过滤及支持的聚合可作为输入，也可以读取目标自身的固定快照。非事务文件与受支持的外部来源可以作为输入，但目标必须是注册的内部表。数据格式仍只支持本地无分区 Parquet。
@@ -79,7 +79,7 @@ Parse/Bind/Describe 和普通 EXPLAIN 不提交写入，EXPLAIN ANALYZE INSERT �
 
 ## 写入中断和结果确认
 
-`SHOW cspark.last_write_operation` 返回当前 backend 最近一次发起的内部写入 ID；它在 PG 语句报错后保留。提交/结果响应丢失按同一身份重试，不能再次运行 SQL 并假设是同一笔操作。
+`SHOW lemo.session_last_write_operation` 返回当前 backend 最近一次发起的内部写入 ID；它在 PG 语句报错后保留。提交/结果响应丢失按同一身份重试，不能再次运行 SQL 并假设是同一笔操作。
 
 写入中断、断线或未能确认结果时保守报告 SQLSTATE 08007（结果未知），错误包含可用的操作 ID；并发版本冲突为 40001。取消在 master 进入 publication 之前可以阻止提交；进入该阶段后，取消/租约/正常停机不声称回滚，先完成原操作确认。后台 PG backend SIGKILL 也不能撤销已生效的内部提交。
 

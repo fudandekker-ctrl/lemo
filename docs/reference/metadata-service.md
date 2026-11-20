@@ -14,7 +14,7 @@ Master 可通过 `--managed-iceberg-scan master --extensions <扩展目录>` 为
 
 ## 类型化服务接口
 
-内部网络使用 `Metadata` gRPC 服务。目录管理、描述、固定读取和事务均有独立方法与结构化消息，不再区分 CSPARK_METADATA 1/2 或保留通用文本入口。`DescribeCatalog` / `DescribeTable` 返回完整描述；C++ 的基础描述 helper 只提取相应基础信息，扩展描述 helper 保留布局和能力。`DescribeTableVersion` 按明确元信息 URI 返回已登记表版本的完整描述，拒绝空 URI 和其他表的版本；不追随当前表头，不建立 pin 或扫描 manifest。`DescribeLayout` 按明确元信息 URI 读取布局。CLI 的 metadata-rpc 只解析本地命令，再调用这些类型化方法。文件式 metadata-resume/metadata-abort/metadata-reclaim 已退役，不读取或删除历史作业记录；服务端事务和持久化编码不随之退出，恢复边界见[Iceberg 指南](../guides/tables/iceberg.md#持久化原子提交与恢复)。
+内部网络使用 `Metadata` gRPC 服务。目录管理、描述、固定读取和事务均有独立方法与结构化消息，不再区分 LEMO_METADATA 1/2 或保留通用文本入口。`DescribeCatalog` / `DescribeTable` 返回完整描述；C++ 的基础描述 helper 只提取相应基础信息，扩展描述 helper 保留布局和能力。`DescribeTableVersion` 按明确元信息 URI 返回已登记表版本的完整描述，拒绝空 URI 和其他表的版本；不追随当前表头，不建立 pin 或扫描 manifest。`DescribeLayout` 按明确元信息 URI 读取布局。CLI 的 metadata-rpc 只解析本地命令，再调用这些类型化方法。文件式 metadata-resume/metadata-abort/metadata-reclaim 已退役，不读取或删除历史作业记录；服务端事务和持久化编码不随之退出，恢复边界见[Iceberg 指南](../guides/tables/iceberg.md#持久化原子提交与恢复)。
 
 按版本类型推导要求客户端与元信息服务配套更新；描述接口不开始只读事务。
 
@@ -47,8 +47,8 @@ Catalog 描述在旧信息之外增加 `kind` 和操作能力名称。内部提�
 CLI：
 
 ```sh
-./build/cspark metadata-catalog HOST:PORT describe-v2 local
-./build/cspark metadata-describe-v2 HOST:PORT local.default.orders
+./build/lemo metadata-catalog HOST:PORT describe-v2 local
+./build/lemo metadata-describe-v2 HOST:PORT local.default.orders
 ```
 
 输出为对应 v2 类型的编码；旧 describe 命令输出不变。

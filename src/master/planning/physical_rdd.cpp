@@ -1,10 +1,10 @@
-#include "cspark/plan/capacity.hpp"
-#include "cspark/plan/rdd.hpp"
+#include "lemo/plan/capacity.hpp"
+#include "lemo/plan/rdd.hpp"
 #include <limits>
 #include <numeric>
 #include <set>
 
-namespace cspark::physical {
+namespace lemo::physical {
 namespace {
 void require(bool condition, const std::string &message) {
     if (!condition) throw InvalidPhysicalPlan("RDD lowering: " + message);
@@ -280,4 +280,4 @@ PartitionedPhysicalPlan lower_physical_partitions(const PreparedPhysicalPlan &pr
     validate_physical_rdd_graph(prepared, context.graph);
     return PartitionedPhysicalPlan(std::move(context.graph));
 }
-} // namespace cspark::physical
+} // namespace lemo::physical

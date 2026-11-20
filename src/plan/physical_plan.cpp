@@ -1,8 +1,8 @@
-#include "cspark/plan/physical_plan.hpp"
+#include "lemo/plan/physical_plan.hpp"
 #include <algorithm>
 #include <set>
 
-namespace cspark::physical {
+namespace lemo::physical {
 namespace {
 void require(bool condition, const std::string &message) {
     if (!condition) throw InvalidPhysicalPlan(message);
@@ -306,4 +306,4 @@ void DraftPhysicalPlan::replace_nodes(std::vector<PhysicalNodePtr> replacements)
     plan_ = std::move(candidate.plan_);
 }
 
-} // namespace cspark::physical
+} // namespace lemo::physical

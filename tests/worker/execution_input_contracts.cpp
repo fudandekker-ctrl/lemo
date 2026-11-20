@@ -1,8 +1,8 @@
 #include "execution_fixture.hpp"
 
-namespace cspark::test::worker_contracts {
+namespace lemo::test::worker_contracts {
 void multi_file_input_contract(const std::filesystem::path &directory) {
-    using namespace cspark;
+    using namespace lemo;
     // Native source registrations are immutable for this connection. Keep this
     // contract group isolated while reusing its connection across failures.
     DuckDBExecutor executor((directory/"fan-in-spill").string());
@@ -93,7 +93,7 @@ void multi_file_input_contract(const std::filesystem::path &directory) {
 
 
 void native_input_contract(const std::filesystem::path &directory) {
-    using namespace cspark;
+    using namespace lemo;
     namespace fs = std::filesystem;
     const auto instance=std::make_shared<DuckDBInstance>((directory / "spill").string(),ExecutorResources{});
     DuckDBExecutor executor(instance);

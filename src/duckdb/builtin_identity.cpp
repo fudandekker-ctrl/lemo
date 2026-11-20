@@ -1,6 +1,6 @@
-#include "cspark/duckdb/builtin_identity.hpp"
-#include "cspark/common/query_trace.h"
-#include "cspark/common/log_record.hpp"
+#include "lemo/duckdb/builtin_identity.hpp"
+#include "lemo/common/query_trace.h"
+#include "lemo/common/log_record.hpp"
 #include <chrono>
 #include <iostream>
 #include <unistd.h>
@@ -11,7 +11,7 @@
 #include <mutex>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 namespace {
 struct Identities {
     std::once_flag once;
@@ -29,7 +29,7 @@ const Identities &checked_identities() {
 void initialize_builtin_identities(duckdb::Connection &connection) {
     auto &value=identities();
     std::call_once(value.once,[&] {
-        const bool trace=cspark_query_trace_enabled();
+        const bool trace=lemo_query_trace_enabled();
         const auto begin=std::chrono::steady_clock::now();
         const auto unix_begin=std::chrono::system_clock::now();
         if(std::string(duckdb::DuckDB::LibraryVersion())!="v2.0.0")

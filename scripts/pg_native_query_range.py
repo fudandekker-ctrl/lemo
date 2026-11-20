@@ -34,7 +34,7 @@ def run_range(*, assert_composition, client, literal, native_advanced_check, nat
         "SELECT user_id,count(*) OVER (ORDER BY amount RANGE BETWEEN NULL::BIGINT PRECEDING AND CURRENT ROW) AS n FROM business.native_empty"])
     for native_range_body in native_range_cases:
         native_advanced_check(native_range_body)
-        native_range_wire=query('SELECT cspark_compile('+literal(native_range_body)+')')[0][0]
+        native_range_wire=query('SELECT lemo_compile('+literal(native_range_body)+')')[0][0]
         assert_composition(native_range_wire)
         # Bound offset zero or optimized-away windows may downgrade.
     native_range_parameter='SELECT id,count(*) OVER (PARTITION BY g ORDER BY n RANGE BETWEEN $1::NUMERIC PRECEDING AND CURRENT ROW EXCLUDE TIES) AS n'+native_range_from

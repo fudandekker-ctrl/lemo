@@ -1,9 +1,9 @@
 ---
 name: cspark-delivery
-description: Use when preparing cspark handoff, integrating completed changes, assessing final-artifact evidence, or performing authorized commits, pull requests, merges and pushes. Delivery preparation does not itself authorize publication, deployment or cleanup.
+description: Use when preparing lemo handoff, integrating completed changes, assessing final-artifact evidence, or performing authorized commits, pull requests, merges and pushes. Delivery preparation does not itself authorize publication, deployment or cleanup.
 ---
 
-# cspark 集成与交付
+# lemo 集成与交付
 
 读取当前 checkout 的 [AGENTS.md](../../AGENTS.md)、[交付与合并证据规则](../../docs/testing/README.md#合并与证据复用)、[文档维护规则](../../docs/README.md#内容维护规则)。本 skill 核对最终交付边界，不新增固定 delivery 测试套餐、发布工具或另一份架构政策。
 

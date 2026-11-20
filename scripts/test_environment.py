@@ -428,16 +428,16 @@ class Environment:
         project_build.save(self.metadata, requested)
 
     def cmake_arguments(self, features):
-        return ['-DCSPARK_HDFS_WRITER_ROOT=' + (str(self.hdfs_writer) if 'hdfs_writer' in features else ''), '-DCSPARK_HDFSPP_ROOT=' + (str(self.hdfspp) if 'hdfspp' in features else ''), '-DCSPARK_GRPC_SOURCE=' + str(self.grpc), '-DDUCKDB_ROOT=' + str(self.duckdb), '-DCSPARK_PG_FRONTEND_DEPS=' + str(self.pg),
+        return ['-DLEMO_HDFS_WRITER_ROOT=' + (str(self.hdfs_writer) if 'hdfs_writer' in features else ''), '-DLEMO_HDFSPP_ROOT=' + (str(self.hdfspp) if 'hdfspp' in features else ''), '-DLEMO_GRPC_SOURCE=' + str(self.grpc), '-DDUCKDB_ROOT=' + str(self.duckdb), '-DLEMO_PG_FRONTEND_DEPS=' + str(self.pg),
                 '-UDUCKDB_INCLUDE_DIR', '-UDUCKDB_LIBRARY',
-                '-DCSPARK_DUCKDB_EXTENSIONS=' + str(self.extensions),
-                '-DCSPARK_HUDI_BRIDGE=' + str(self.hudi / 'run'),
-                '-DCSPARK_HUDI_TEST_ORACLE=' + str(self.hudi / 'oracle'),
-                '-DCSPARK_METADATA_ORACLE=' + str(self.oracle / 'run'),
-                '-DCSPARK_METADATA_BINARY=' + str(self.metadata / 'cspark-metadata'),
-                '-DCSPARK_S3_TEST_PYTHON=' + (str(self.python) if 'python' in features else ''),
-                '-DCSPARK_ICEBERG_FIXTURE=' + (str(self.fixture) if 'fixture' in features else ''),
-                '-DCSPARK_TEST_PARALLEL_JOBS=' + str(self.args.jobs)]
+                '-DLEMO_DUCKDB_EXTENSIONS=' + str(self.extensions),
+                '-DLEMO_HUDI_BRIDGE=' + str(self.hudi / 'run'),
+                '-DLEMO_HUDI_TEST_ORACLE=' + str(self.hudi / 'oracle'),
+                '-DLEMO_METADATA_ORACLE=' + str(self.oracle / 'run'),
+                '-DLEMO_METADATA_BINARY=' + str(self.metadata / 'lemo-metadata'),
+                '-DLEMO_S3_TEST_PYTHON=' + (str(self.python) if 'python' in features else ''),
+                '-DLEMO_ICEBERG_FIXTURE=' + (str(self.fixture) if 'fixture' in features else ''),
+                '-DLEMO_TEST_PARALLEL_JOBS=' + str(self.args.jobs)]
 
     def identity(self, features):
         paths = {'duckdb': str(self.duckdb), 'pg': str(self.pg), 'grpc': str(self.grpc),

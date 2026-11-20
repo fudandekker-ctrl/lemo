@@ -1,9 +1,9 @@
 ---
 name: cspark-review
-description: Use when reviewing cspark changes, commits, branch diffs, pull requests or explicitly scoped module/repository snapshots for actionable defects, contract violations and evidence gaps. Complements Codex built-in review; does not automatically fix code, run tests or publish review comments.
+description: Use when reviewing lemo changes, commits, branch diffs, pull requests or explicitly scoped module/repository snapshots for actionable defects, contract violations and evidence gaps. Complements Codex built-in review; does not automatically fix code, run tests or publish review comments.
 ---
 
-# cspark 代码审查
+# lemo 代码审查
 
 这是项目审查标准与独立审查方法，不替代内置 `/review`，也不证明内置入口已经加载本 skill。先读当前 checkout 的 [AGENTS.md](../../AGENTS.md)、[总体设计](../../docs/design/README.md)及审阅范围相关 owner；用[模块归属](../../docs/reference/modules.md)追踪实现。范围与证据优先于检查项数量。
 

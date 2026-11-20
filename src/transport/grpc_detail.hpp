@@ -1,10 +1,11 @@
+#include "lemo/common/wire_namespace.hpp"
 #pragma once
 #include "detail.hpp"
-#include "cspark/transport/grpc.hpp"
+#include "lemo/transport/grpc.hpp"
 #include <grpcpp/grpcpp.h>
 #include <transport.grpc.pb.h>
 
-namespace cspark::transport_detail {
+namespace lemo::transport_detail {
 // gRPC objects are created lazily in the process that makes the call. PG's
 // postmaster never initializes this runtime; backend helpers run after fork.
 std::shared_ptr<wire::Transport::Stub> stub_for(const Endpoint &endpoint, bool data = false);
@@ -20,4 +21,4 @@ inline void check_status(const grpc::Status &status, bool typed = false) {
 inline void deadline(grpc::ClientContext &context, int timeout_ms) {
     context.set_deadline(std::chrono::system_clock::now() + std::chrono::milliseconds(timeout_ms));
 }
-} // namespace cspark::transport_detail
+} // namespace lemo::transport_detail

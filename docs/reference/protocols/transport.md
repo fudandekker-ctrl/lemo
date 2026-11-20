@@ -10,7 +10,7 @@
 
 普通 gRPC 消息上限为 8 MiB 加 1 KiB；角色可有更小上限。队列/配额耗尽使用 RESOURCE_EXHAUSTED，传输不可达、deadline 和取消仍按结果未知处理。应用错误使用结构化状态：Catalog 的 ABORTED 表示确定版本冲突，ALREADY_EXISTS 表示其他冲突；元信息客户端把 INVALID_ARGUMENT、ALREADY_EXISTS、NOT_FOUND、DATA_LOSS、FAILED_PRECONDITION、UNIMPLEMENTED、PERMISSION_DENIED 分别映射到原领域错误。Worker 客户端把进程代不符及 Attempt 不存在保持为 NetworkError，供原调度核对处理。Query 执行及消费错误的 SQLSTATE 在类型化响应中表达，不从消息文本猜测。
 
-`Transport.Download` 接收 artifact key 与预期字节数，流式返回最多 64 KiB 的 chunk。只允许服务已登记且未撤销的对象；服务核对文件长度或服务端登记的完整区间边界，客户端核对 chunk 与总长度。容器的 offset/bytes 留在服务端，Download 不接受任意 offset；每个 key 仍表示一个完整逻辑 payload。摘要校验、候选输出选择、镜像回退和结果租约继续属于上层。客户端在目标目录独占创建本次私有 `.cspark-download-<token>` 文件，完整取得并确认 stream OK、关闭文件后，用同目录硬链接原子发布且不覆盖现有目标，再移除私有暂存名；不承诺掉电持久化。目标预检不代替发布时的原子冲突检查，悬空符号链接同样属于已存在的目标。竞争、取消及失败只清理本次暂存文件，不截断、删除或接管其他下载及遗留 `.download` 路径；本地文件错误不改写为远端网络错误。发布成功后的暂存删除失败仍可能留下完整目标，不能因错误就删除目标。
+`Transport.Download` 接收 artifact key 与预期字节数，流式返回最多 64 KiB 的 chunk。只允许服务已登记且未撤销的对象；服务核对文件长度或服务端登记的完整区间边界，客户端核对 chunk 与总长度。容器的 offset/bytes 留在服务端，Download 不接受任意 offset；每个 key 仍表示一个完整逻辑 payload。摘要校验、候选输出选择、镜像回退和结果租约继续属于上层。客户端在目标目录独占创建本次私有 `.lemo-download-<token>` 文件，完整取得并确认 stream OK、关闭文件后，用同目录硬链接原子发布且不覆盖现有目标，再移除私有暂存名；不承诺掉电持久化。目标预检不代替发布时的原子冲突检查，悬空符号链接同样属于已存在的目标。竞争、取消及失败只清理本次暂存文件，不截断、删除或接管其他下载及遗留 `.download` 路径；本地文件错误不改写为远端网络错误。发布成功后的暂存删除失败仍可能留下完整目标，不能因错误就删除目标。
 
 独占创建依据固定 DuckDB v2.0.0 `local_file_system.cpp::OpenFile` 的 `O_EXCL` 及 `test_file_system.cpp` 的 `exclusive create fails when the file exists`：冲突必须保留原内容。采用这一文件所有权约束，并沿用项目不可变发布的 no-replace 原则；transport 直接使用 POSIX 创建/写入和同目录硬链接，不链接 DuckDB 或 storage，不迁移引擎文件系统。`transport_rpc` 覆盖下载期间出现目标、两个下载竞争同一目标、遗留暂存文件/链接、悬空目标链接及成功/取消/失败后的私有暂存回收；未运行上游测试。
 
@@ -30,11 +30,11 @@ RPC 边界追踪统一通过 gRPC 拦截器和 metadata 接入；字段、开关
 
 进程内按 endpoint 和 control/lifecycle/data 分域复用 channel，每个对端每域至多一个缓存句柄，按需创建，不预先打开全部连接。`retain_rpc_peer` 返回拥有该对端的共享引用：只要仍有持有者，其各域的 channel 不参与临时 LRU 淘汰。Registry 在反向注册核验前取得临时引用，核验成功后随有效成员记录持有；失败或过期核验释放临时引用，成员失联、替换端点及 Registry 销毁释放原引用。相同端点的新代先取得引用再交接旧代，draining/updating/reconciling 的有效成员仍保留；该引用不授予成员身份、Task 派发或容量资格。当前自动接入的是 Registry 的有效 Worker，其他角色可按既有拥有期显式持有；未持有引用的 Shuffle、CLI 或其他临时访问仍受 LRU 预算，不声称所有角色都已按成员接入。
 
-最后一个对端持有者离开时，其已有 channel 转入有界临时 LRU；默认最多保留 128 个未持有的 channel，环境变量 `CSPARK_RPC_CHANNEL_CACHE_CAPACITY` 与 `configure_rpc_channel_cache` 配置这个预算，范围仍为 1..131072，非法值拒绝。它不再是整个集群 channel 的总容量：缓存项上界为至多三倍持有对端数，加临时预算，另有在途调用保有的已退出缓存引用；Registry 本身仍按原成员数上限治理，传输层不维护第二份成员表。域未使用不创建 channel；连接数、FD、channel 句柄数和 RPC 准入额度分别计量，保留更多健康对端可能保留更多底层连接，不据此宣称内存/FD 开销不变。
+最后一个对端持有者离开时，其已有 channel 转入有界临时 LRU；默认最多保留 128 个未持有的 channel，环境变量 `LEMO_RPC_CHANNEL_CACHE_CAPACITY` 与 `configure_rpc_channel_cache` 配置这个预算，范围仍为 1..131072，非法值拒绝。它不再是整个集群 channel 的总容量：缓存项上界为至多三倍持有对端数，加临时预算，另有在途调用保有的已退出缓存引用；Registry 本身仍按原成员数上限治理，传输层不维护第二份成员表。域未使用不创建 channel；连接数、FD、channel 句柄数和 RPC 准入额度分别计量，保留更多健康对端可能保留更多底层连接，不据此宣称内存/FD 开销不变。
 
 缓存元数据只在全局短锁下查找、移交引用与 O(1) LRU 更新/驱逐；channel 创建在各对端/域独立锁下进行，同一项并发创建返回同一缓存句柄，不同项不共用建连临界区。gRPC 对象的退出引用在缓存全局锁外销毁。在途调用持有自己的 channel/stub 引用，不会被 LRU 淘汰或成员引用释放中断；成员/incarnation/registration 围栏仍由原业务层核对。channel 的连接建立、多路复用、流控、空闲连接处理和故障重连交给固定 gRPC，不通过 channel 缓存自行重放请求或恢复任务。
 
-源码依据为 Spark v4.0.1 [TransportClientFactory.createClient/close](https://github.com/apache/spark/blob/v4.0.1/common/network-common/src/main/java/org/apache/spark/network/client/TransportClientFactory.java#L143)、[TransportChannelHandler](https://github.com/apache/spark/blob/v4.0.1/common/network-common/src/main/java/org/apache/spark/network/server/TransportChannelHandler.java#L139) 与 [TransportClientFactorySuite](https://github.com/apache/spark/blob/v4.0.1/common/network-common/src/test/java/org/apache/spark/network/client/TransportClientFactorySuite.java#L117) 的同对端串行/并发复用、不同对端、失活替换、factory 关闭及可选空闲关闭断言。采用按对端保留、有界每域池和分项创建锁；cspark 使用成员拥有引用加临时 LRU，保留一个 gRPC HTTP/2 channel/域，不复制 Netty、随机多连接池、Spark 的空闲超时策略或 fast-fail 重试窗口。gRPC 逻辑 channel 在连接失活后仍由框架重连，因此不照搬 Netty client.isActive 的句柄替换。未执行 Spark 上游测试。
+源码依据为 Spark v4.0.1 [TransportClientFactory.createClient/close](https://github.com/apache/spark/blob/v4.0.1/common/network-common/src/main/java/org/apache/spark/network/client/TransportClientFactory.java#L143)、[TransportChannelHandler](https://github.com/apache/spark/blob/v4.0.1/common/network-common/src/main/java/org/apache/spark/network/server/TransportChannelHandler.java#L139) 与 [TransportClientFactorySuite](https://github.com/apache/spark/blob/v4.0.1/common/network-common/src/test/java/org/apache/spark/network/client/TransportClientFactorySuite.java#L117) 的同对端串行/并发复用、不同对端、失活替换、factory 关闭及可选空闲关闭断言。采用按对端保留、有界每域池和分项创建锁；lemo 使用成员拥有引用加临时 LRU，保留一个 gRPC HTTP/2 channel/域，不复制 Netty、随机多连接池、Spark 的空闲超时策略或 fast-fail 重试窗口。gRPC 逻辑 channel 在连接失活后仍由框架重连，因此不照搬 Netty client.isActive 的句柄替换。未执行 Spark 上游测试。
 
 临时LRU的命中splice、最旧项淘汰和在途共享引用存活约束，另对照固定DuckDB **v2.0.0**（提交 `d54cbbe3df17e8e5ce68312f483b4155836112aa`）的 `common/lru_cache.hpp::SharedLruCache::Get/EvictIfNeeded` 与 `test/common/test_lru_cache.cpp` 的LRU ordering、批量淘汰断言；不链接其缓存实现，不据此扩张gRPC生命周期。当前缓存用 `unordered_map` 索引，查找/删除平均 O(1)、最坏 O(C)；哈希桶可能保留扩容后的规模，条目上限不代表字节预算。临时容量降低时立即清退超预算项；有效对端持有项不计入临时容量。上游测试未运行；本地传输检查覆盖分域、命中刷新、缩容及淘汰后在途引用仍可调用，不将结构成本变化直接外推为真实集群吞吐。`transport_channel_lookup` 保留原上游集成的独立命中计量：128/1024/4096 项、每样本 65536 次命中、一次预热及五个样本；只测包含键格式化、锁、索引和共享引用的局部调用，不发起 RPC，不设性能门槛。
 
@@ -61,7 +61,7 @@ PG、Catalog、CLI、直接节点探测及 Registry 清理仍保留同步接口�
 控制、生命周期、已启用的心跳和文件工作池共用内部 `transport_detail::WorkPool`。构造中部分线程创建失败时，先在锁内标记停止、唤醒等待线程，再在锁外 join 已创建的线程，最后保留原异常交给构造调用方；不能让仍可 join 的线程在异常展开时被直接析构。停服仍取消gRPC请求，`join` 同时等待已启用的心跳池退出；取消尚未执行的请求跳过handler，不进行续租。正常关闭仍排空已接纳作业，队列容量、文件终结清理优先级和角色状态权威不变。`transport_rpc` 通过内部 launcher 在第一个及后续线程创建点注入资源错误，检查原错误和线程退出；生产调用使用普通 `std::thread`，没有运行时故障开关。
 
 
-心跳隔离依据固定 Spark **v4.0.1**（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 `HeartbeatReceiver` / `CoarseGrainedSchedulerBackend.DriverEndpoint` 的 `IsolatedThreadSafeRpcEndpoint`，以及 `Dispatcher.registerRpcEndpoint` / `DedicatedMessageLoop` 的独立消息执行资源；`RpcEnvSuite` 的 `isolated endpoints` 检查阻塞endpoint不阻止另一endpoint回复，`HeartbeatReceiverSuite` 检查正常心跳、未注册/移除后的重新注册和到期。cspark 采用有界专用执行池，不引入JVM/Netty或无界消息队列；完整注册/inventory/资源版本校验、原子续租及ACK仍由Registry处理，不采用提前确认。`transport_lifecycle_burst` 使用受控handler检查状态积压下心跳推进、反向隔离、心跳自身队满、排队取消和停服排空；真实成员协议和Worker重试由 `membership_wire` / `cluster_registry` 覆盖，受控池测试不证明生产锁等待或万级容量。上游测试未运行。
+心跳隔离依据固定 Spark **v4.0.1**（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 `HeartbeatReceiver` / `CoarseGrainedSchedulerBackend.DriverEndpoint` 的 `IsolatedThreadSafeRpcEndpoint`，以及 `Dispatcher.registerRpcEndpoint` / `DedicatedMessageLoop` 的独立消息执行资源；`RpcEnvSuite` 的 `isolated endpoints` 检查阻塞endpoint不阻止另一endpoint回复，`HeartbeatReceiverSuite` 检查正常心跳、未注册/移除后的重新注册和到期。lemo 采用有界专用执行池，不引入JVM/Netty或无界消息队列；完整注册/inventory/资源版本校验、原子续租及ACK仍由Registry处理，不采用提前确认。`transport_lifecycle_burst` 使用受控handler检查状态积压下心跳推进、反向隔离、心跳自身队满、排队取消和停服排空；真实成员协议和Worker重试由 `membership_wire` / `cluster_registry` 覆盖，受控池测试不证明生产锁等待或万级容量。上游测试未运行。
 异常依据核对 LLVM libc++ `llvmorg-18.1.8` 的 `libcxx/src/thread.cpp::thread::~thread/join` 与 `thread.thread.destr/dtor.pass.cpp`：未 join/detach 的线程析构会 terminate，上游测试明确观察该行为。采用本项目 `AsyncWorkPool` 已有的停止、唤醒及 join 收尾模式，不引入新线程运行时，也不将该测试解释为 gRPC 内核或所有角色线程的启动失败覆盖；未运行上游套件。
 
 `publish_batch` 的整文件与 `publish_segments` 的整文件/区间/逻辑段映射混合批次先验证全部文件、逻辑覆盖、物理边界与 key，再在同一锁内检查冲突并登记，任一项失败不发布整个批次；该原子性不代表持久事务提交。远端长度不匹配返回 NetworkError，本地目标路径错误保持文件系统错误分类。
@@ -82,7 +82,7 @@ Shuffle 合批准入、逐块额度及主备/DAG 边界由[Shuffle 读取合同]
 
 artifact 删除仍分撤销与排空：撤销后拒绝新读，在途流持有 reader，文件关闭并结束流后释放；最后一个已撤销 reader 在传输锁外通知业务所有者重试清理。不能提前删除 payload 或归还上层额度。
 
-本地 artifact 携带已发布 SHA256 时，身份、大小或 mtime 变化拒绝读取；不论文件戳是否相同，每次文件借用均先取得原有 reader，再在传输锁外计算已发布逻辑区间的摘要（连续段或离散段），并核对扫描前后的文件身份戳。mtime/ctime即使包含纳秒字段也可能在同一时钟粒度内不变，不能作为跳过内容校验的依据。ctime单独变化（如结果保留硬链接的创建/删除）且内容相同仍可成功借用；摘要不符、核验中变化、失败或取消均释放本次 reader，不更新成功登记戳，不绕过撤销/排空。取消沿有界摘要读取循环检查；文件借用因此增加一次逻辑payload扫描，未声明性能收益。不可变buffer继续复用发布回执，没有登记或没有摘要的旧文件调用方仍承担原有完整校验责任。指纹实现由独立 `cspark_fingerprint` 基础库共用，不引入存储访问或 DuckDB 依赖。
+本地 artifact 携带已发布 SHA256 时，身份、大小或 mtime 变化拒绝读取；不论文件戳是否相同，每次文件借用均先取得原有 reader，再在传输锁外计算已发布逻辑区间的摘要（连续段或离散段），并核对扫描前后的文件身份戳。mtime/ctime即使包含纳秒字段也可能在同一时钟粒度内不变，不能作为跳过内容校验的依据。ctime单独变化（如结果保留硬链接的创建/删除）且内容相同仍可成功借用；摘要不符、核验中变化、失败或取消均释放本次 reader，不更新成功登记戳，不绕过撤销/排空。取消沿有界摘要读取循环检查；文件借用因此增加一次逻辑payload扫描，未声明性能收益。不可变buffer继续复用发布回执，没有登记或没有摘要的旧文件调用方仍承担原有完整校验责任。指纹实现由独立 `lemo_fingerprint` 基础库共用，不引入存储访问或 DuckDB 依赖。
 
 `connection_stats()` 返回请求次数、活跃控制 handler、活跃文件流；不再声称观测真实 TCP accept 数或 idle socket。`Transport.Stats` 以整数成员返回 files_sent/bytes_sent/executions。
 
@@ -100,7 +100,7 @@ Worker `BroadcastLifecycle` 请求携带 incarnation、query_id、id、version �
 
 `RpcClient` 的 Download 使用 `CancellationContext` 保留同步检查及进程内通知 token。创建 ClientContext 后先登记 TryCancel 回调再发起读取；取消已先发生时立即投递，阻塞 Read/Finish 由 gRPC 取消唤醒。订阅先撤销并排空，再销毁 ClientContext；取消后仍 Finish/退出读取，检查取消再翻译网络状态，避免把主动取消变成 FetchFailed 或备用副本重试。其他请求继续复用原 channel，线协议、idle/total timeout 和文件原子发布未变化。TryCancel 是尽力取消，不能替代读取退出/线程 join 或提前释放上层额度。
 
-核对 gRPC v1.76.0（`f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`）的 `ClientContext::TryCancel`、`sync_stream.h` 的 `ClientReader::Read/Finish` 及 `CancelRpcBeforeStart` 测试；采用单 RPC 取消和调用前取消语义，未运行上游测试。cspark 的真实流测试分别观察空闲流、收到部分数据后的取消、先取消再调用，以及同 channel 其他流继续完成；最终结果以本次测试报告为准。
+核对 gRPC v1.76.0（`f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`）的 `ClientContext::TryCancel`、`sync_stream.h` 的 `ClientReader::Read/Finish` 及 `CancelRpcBeforeStart` 测试；采用单 RPC 取消和调用前取消语义，未运行上游测试。lemo 的真实流测试分别观察空闲流、收到部分数据后的取消、先取消再调用，以及同 channel 其他流继续完成；最终结果以本次测试报告为准。
 
 观察/结果消费的unary RPC可携带进程内CancellationContext，登记单ClientContext的TryCancel；调用结束或完成回调前撤销并排空订阅，再交付结果/异常。取消分类先于网络错误翻译。默认无token调用保留原语义，生命周期清理不继承消费的停止token；不关闭共享channel、不改变线协议、准入额度或deadline。异步调用仍由原gRPC回调执行完成，不新增每请求线程。
 

@@ -16,7 +16,7 @@ RPC 追踪源码核对：2026-11-03。本文说明当前查询、Worker 和 AQE 
 
 ## DuckDB 初始化的独立计量
 
-`CSPARK_INIT_DUCKDB_ROOT=/已校验的固定依赖目录 python3 scripts/run_tests.py --tests duckdb_initialization` 只编译并运行独立 C++ 小程序，不构建 cspark、不启动集群；先用同一选择执行 `--list`。依赖只读且核对既有来源摘要。普通 `DuckDB(nullptr, &config)` 与 `DuckDB::CreateEmpty(&config)` 使用同一库和配置，分别测默认配置及关闭外部访问/扩展自动加载与安装的规划限制配置；保留其他默认选项。每种配置各测十对、逐对交换顺序，不另做预热，保留首样本与全部原始值。计时拆为配置、实例及 Connection 创建，查询可用性检查和销毁不计入；不按耗时设通过阈值。报告仅证明当前平台的局部初始化开销，不等同完整规划、异常路径或生产性能验收。该入口须按名称显式选择，不随默认回归执行。
+`LEMO_INIT_DUCKDB_ROOT=/已校验的固定依赖目录 python3 scripts/run_tests.py --tests duckdb_initialization` 只编译并运行独立 C++ 小程序，不构建 lemo、不启动集群；先用同一选择执行 `--list`。依赖只读且核对既有来源摘要。普通 `DuckDB(nullptr, &config)` 与 `DuckDB::CreateEmpty(&config)` 使用同一库和配置，分别测默认配置及关闭外部访问/扩展自动加载与安装的规划限制配置；保留其他默认选项。每种配置各测十对、逐对交换顺序，不另做预热，保留首样本与全部原始值。计时拆为配置、实例及 Connection 创建，查询可用性检查和销毁不计入；不按耗时设通过阈值。报告仅证明当前平台的局部初始化开销，不等同完整规划、异常路径或生产性能验收。该入口须按名称显式选择，不随默认回归执行。
 
 ## 跨机调度计量
 
@@ -40,13 +40,13 @@ Worker `/proc/PID/io` 差值是整个进程的调用字节/脏页写入计数，
 
 ## Worker 计数与输入传输
 
-`cspark worker-stats HOST:PORT` 提供当前 Worker incarnation、文件服务累计发送字节/文件数和执行次数。不再提供 Worker 内部阶段计时。计数差值要求窗口内没有其他查询干扰；重启、缓存和本地读取都影响解释，传输字节不能等同逻辑输入字节。
+`lemo worker-stats HOST:PORT` 提供当前 Worker incarnation、文件服务累计发送字节/文件数和执行次数。不再提供 Worker 内部阶段计时。计数差值要求窗口内没有其他查询干扰；重启、缓存和本地读取都影响解释，传输字节不能等同逻辑输入字节。
 
 <a id="aqe-activation-trace-and-metrics"></a>
 <a id="aqe-decision-record-timing"></a>
 ## RPC 边界追踪
 
-`CSPARK_QUERY_TRACE=1` 开启，默认关闭。各进程使用同名开关；关闭时不生成 span、不注入 metadata、不记录时间。AQE 策略开关与追踪独立。配置在服务运行期间保持固定，不将环境变量当成并发动态配置接口。
+`LEMO_QUERY_TRACE_ENABLED=1` 开启，默认关闭。各进程使用同名开关；关闭时不生成 span、不注入 metadata、不记录时间。AQE 策略开关与追踪独立。配置在服务运行期间保持固定，不将环境变量当成并发动态配置接口。
 
 统一 gRPC 拦截器为每次调用记录 CLIENT / SERVER span，包括方法、trace ID、span ID、parent span ID、进程实例身份、墙钟/单调时钟开始时间、单调时钟持续时间及 gRPC 终态。上下文使用 W3C `traceparent` 的 `00`、采集标志 `01` 子集，通过 metadata 传递；没有有效父上下文时新建 trace。它不读取 SQL 或业务正文，也不改变业务消息、deadline、重试或错误分类。
 
@@ -60,17 +60,17 @@ Worker `/proc/PID/io` 差值是整个进程的调用字节/脏页写入计数，
 
 ### 规划与 AQE 决策
 
-开启 `CSPARK_QUERY_TRACE=1` 后，Master 进程日志记录 Parquet footer 条目预算和文件覆盖、来源列范围是否可用、来源分区选择、Join 两侧估算与广播门限、Hash 分区复用、Exchange 复用及运行时过滤器候选。用 `query_state` 的 `trace_parent` 关联规划事件与 `request_id`，包括创建执行 Query 前的失败。容量拒绝的操作数、实际阈值和越线位置随原错误返回，关闭追踪时仍可用。
+开启 `LEMO_QUERY_TRACE_ENABLED=1` 后，Master 进程日志记录 Parquet footer 条目预算和文件覆盖、来源列范围是否可用、来源分区选择、Join 两侧估算与广播门限、Hash 分区复用、Exchange 复用及运行时过滤器候选。用 `query_state` 的 `trace_parent` 关联规划事件与 `request_id`，包括创建执行 Query 前的失败。容量拒绝的操作数、实际阈值和越线位置随原错误返回，关闭追踪时仍可用。
 
-`adaptive_decision` 记录实际进入 AQE 选择的消费者 Stage、物化来源及 generation、策略门限和结果。Join 候选使用所读 Exchange 端口的实际字节。广播、倾斜和合并各有决策原因；已生成的候选可以因 Worker 能力或修订预算被拒绝，只有安装完成才记 `installed`。候选比较参考 Spark v4.0.1 的 [JoinSelectionHelper](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/joins.scala)、[AdaptiveSparkPlanExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala) 和 [AdaptiveQueryExecSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala) 的广播选择与拒绝场景。cspark 使用现有本地决策证据和异步日志，未运行上游测试。
+`adaptive_decision` 记录实际进入 AQE 选择的消费者 Stage、物化来源及 generation、策略门限和结果。Join 候选使用所读 Exchange 端口的实际字节。广播、倾斜和合并各有决策原因；已生成的候选可以因 Worker 能力或修订预算被拒绝，只有安装完成才记 `installed`。候选比较参考 Spark v4.0.1 的 [JoinSelectionHelper](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/joins.scala)、[AdaptiveSparkPlanExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala) 和 [AdaptiveQueryExecSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala) 的广播选择与拒绝场景。lemo 使用现有本地决策证据和异步日志，未运行上游测试。
 
 ### Worker 片段与候选发布的附加诊断
 
-同一 `CSPARK_QUERY_TRACE=1` 下，成功完成的原生片段额外尽力输出 `fragment_execution_timing`：`setup_ns` 为 Writer/输入描述准备，`bind_ns` 为原生计划恢复与输入绑定，`query_ns` 包含绑定、DuckDB Submit/Fetch 以及输出回调，`append_ns` 为输出回调累计耗时（含必要原生边界编码和 Writer append），`finish_ns` 为 Writer finish，`fragment_ns` 覆盖上述片段区间。另记录 `append_calls`、`native_sinks`、输出行数与编码字节数。finish 包含尚未写完的分区批次、Parquet finalize、指纹回执与文件尺寸核验，不等同单一磁盘 flush。
+同一 `LEMO_QUERY_TRACE_ENABLED=1` 下，成功完成的原生片段额外尽力输出 `fragment_execution_timing`：`setup_ns` 为 Writer/输入描述准备，`bind_ns` 为原生计划恢复与输入绑定，`query_ns` 包含绑定、DuckDB Submit/Fetch 以及输出回调，`append_ns` 为输出回调累计耗时（含必要原生边界编码和 Writer append），`finish_ns` 为 Writer finish，`fragment_ns` 覆盖上述片段区间。另记录 `append_calls`、`native_sinks`、输出行数与编码字节数。finish 包含尚未写完的分区批次、Parquet finalize、指纹回执与文件尺寸核验，不等同单一磁盘 flush。
 
 `task_execution_timing` 的 `task_ns` 从 execute_task 进入到候选目录 rename 完成，`publication_ns` 只覆盖片段和连接退出后的布局校验、Manifest 写出与 rename；不包括 WorkerServer 后续 artifact 登记或 master 验收。关闭 trace 不读取这些诊断时钟；失败路径不补造成功计时。
 
-启动分项诊断也沿用 `CSPARK_QUERY_TRACE=1`：`startup_timing` 记录本进程单调时钟起点、持续时间、阶段名和成功/异常退出标记；C++记录另有wall-clock锚点和当前RPC父上下文。Master覆盖来源解析、原生绑定/优化、物理构造、分区与区域编译、快照、首次摘要及DAG初始化。PG C层只在成功返回后记录类型准备、作用域分析、分析请求及owned计划组装；该层早期记录没有统一query ID，按同一后端进程及串行查询窗口关联，不能凭窗口证明并发查询归属。nightly trace仅从frontend日志提取这些结构化记录到 `results/frontend-startup.json`，不保留frontend数据目录或其他PG日志。关闭开关不读取这些诊断时钟，不改变PG错误跳转、请求重试、校验和执行策略。嵌套阶段不能相加；父阶段残余包含未打点工作及子阶段日志开销，不自动归为某个组件。新增观测与收益对比分开制品，不能将观测运行当作无观测性能基线。
+启动分项诊断也沿用 `LEMO_QUERY_TRACE_ENABLED=1`：`startup_timing` 记录本进程单调时钟起点、持续时间、阶段名和成功/异常退出标记；C++记录另有wall-clock锚点和当前RPC父上下文。Master覆盖来源解析、原生绑定/优化、物理构造、分区与区域编译、快照、首次摘要及DAG初始化。PG C层只在成功返回后记录类型准备、作用域分析、分析请求及owned计划组装；该层早期记录没有统一query ID，按同一后端进程及串行查询窗口关联，不能凭窗口证明并发查询归属。nightly trace仅从frontend日志提取这些结构化记录到 `results/frontend-startup.json`，不保留frontend数据目录或其他PG日志。关闭开关不读取这些诊断时钟，不改变PG错误跳转、请求重试、校验和执行策略。嵌套阶段不能相加；父阶段残余包含未打点工作及子阶段日志开销，不自动归为某个组件。新增观测与收益对比分开制品，不能将观测运行当作无观测性能基线。
 
 这些是本地只读诊断日志，不是 Task 协议、状态权威或恢复材料。`bind_ns` 与 `append_ns` 嵌套在 `query_ns` 内；有 native sinks 时输出回调可能与其他 DuckDB 工作并行，累计耗时不能直接从墙钟中扣除。无 native sinks 的正常逐批消费路径可核对 query 扣除 bind/append 后的残余，但残余仍含 Submit/Fetch、扫描和本地算子等，不能称纯扫描或纯 CPU 时间。`setup_ns + query_ns + finish_ns` 与片段区间核对；跨 Task、跨 Stage 不相加为 SQL 墙钟。trace 包含计时与日志开销，必须保留原始逐 Attempt 记录并核对成功结果；算子级或 CPU 归因仍需适用的独立 profiler 证据。
 
@@ -110,17 +110,17 @@ python3 scripts/run_tests.py --tests shuffle_materialization --jobs 1 --build-jo
 
 `consolidation_copy_bytes` 是样本 JSON 的兼容字段，固定为零。Consolidated 在 Parquet 写出期间填充容器。分析 IO 时可查看样本中的 `ru_inblock/ru_oublock` 平台计数和各阶段耗时。`physical_output_files` 只统计生产端最终数据文件，排除 manifest、来源和消费者暂存文件。夹具及测量保留在输出打印的私有临时目录，失败样本同样保留；它们不是默认冷缓存样本，也不验证真实多机及容量。比较结果需连同固定源码/制品、主机负载、原始样本和注册报告一起解释；两轮样本只作诊断，不产生稳定百分比收益结论。
 
-三机部署验收可复用同一个 `shuffle_materialization` 注册入口，设置 `CSPARK_TEST_SHUFFLE_WORKERS=host1:port,host2:port,host3:port` 和三台 Worker 以相同绝对路径挂载的 `CSPARK_TEST_SHUFFLE_SHARED_ROOT`，仍通过 `run_tests.py --tests shuffle_materialization` 执行。参数只接受三个不同主机上的专用空闲 Worker；未设置时保留原本机对照。附加场景仅执行原生重复/NULL Join 和空输入 Join，与单机 DuckDB 做完整行袋比较，要求三机均参与、无重试、有 Exchange 字节且结束后无活跃 Attempt，并保留 `external-cluster/cluster-summary.json`。先分别启动 immediate、partitioned 的同资源 Worker 组，再按组运行；这是一轮部署正确性验收，不是吞吐或稳定性能排名。
+三机部署验收可复用同一个 `shuffle_materialization` 注册入口，设置 `LEMO_TEST_SHUFFLE_WORKERS=host1:port,host2:port,host3:port` 和三台 Worker 以相同绝对路径挂载的 `LEMO_TEST_SHUFFLE_SHARED_ROOT`，仍通过 `run_tests.py --tests shuffle_materialization` 执行。参数只接受三个不同主机上的专用空闲 Worker；未设置时保留原本机对照。附加场景仅执行原生重复/NULL Join 和空输入 Join，与单机 DuckDB 做完整行袋比较，要求三机均参与、无重试、有 Exchange 字节且结束后无活跃 Attempt，并保留 `external-cluster/cluster-summary.json`。先分别启动 immediate、partitioned 的同资源 Worker 组，再按组运行；这是一轮部署正确性验收，不是吞吐或稳定性能排名。
 
 ## 调度控制面规模 fixture
 
 `scheduler_scale`使用真实TaskSchedulerImpl、FIFO、ClusterRegistry和NetworkSchedulerBackend，轻量NetworkServer测试端只解码请求并返回合成结果。默认在本机执行64/512任务、1/8查询；不运行DuckDB、传输结果文件或验证SQL数据面。它验证选中数和清理后的预留均正确，并记录任务吞吐、从各Query提交到选中的p50/p95、进程CPU、进程累计峰值RSS及控制步骤数。延迟包含积压等待，吞吐不包含最终关闭清理；CPU同样截止全部选中，RSS峰值可能来自前一组，不可当作单组增量内存。
 
-统一入口先执行`python3 scripts/run_tests.py --list --tests scheduler_scale`，再按runner指南选择准备和运行参数。默认运行是自包含检查，不能当作跨机器成绩。跨机模式通过`CSPARK_SCHEDULER_SCALE_ENDPOINT`指定**本次独占测试端**，`CSPARK_SCHEDULER_SCALE_REPORT`指定新的JSONL结果路径；固定执行1024/10000任务、1/8查询、各3轮。不能指向生产Worker：测试端使用专有合成输出，没有真实SQL结果。
+统一入口先执行`python3 scripts/run_tests.py --list --tests scheduler_scale`，再按runner指南选择准备和运行参数。默认运行是自包含检查，不能当作跨机器成绩。跨机模式通过`LEMO_SCHEDULER_SCALE_ENDPOINT`指定**本次独占测试端**，`LEMO_SCHEDULER_SCALE_REPORT`指定新的JSONL结果路径；固定执行1024/10000任务、1/8查询、各3轮。不能指向生产Worker：测试端使用专有合成输出，没有真实SQL结果。
 
 专用端由已通过runner构建的`scheduler_scale_test --fixture-worker HOST:PORT NEW_DIRECTORY`启动，按隔离部署规则设置容器CPU/内存/PID限制，只读挂载匹配制品及依赖，使用独立目录和端口。停止只针对本次拥有的进程或容器，保留结果和环境记录。使用远端模式运行测试仍经`python3 scripts/run_tests.py --tests scheduler_scale`，不直接执行benchmark分支绕过runner。
 
-单独设置`CSPARK_SCHEDULER_SCALE_DIAGNOSTIC=1`时，只运行一组10000任务/8查询，用保持原裁决语义的hook包装计数placement调用和TaskSet placement墙钟时间；逐Task前序证明已移除，不再输出前序身份计数。该额外诊断组与普通3轮成绩分别报告，不混用带计量和未计量的时间。
+单独设置`LEMO_SCHEDULER_SCALE_DIAGNOSTIC=1`时，只运行一组10000任务/8查询，用保持原裁决语义的hook包装计数placement调用和TaskSet placement墙钟时间；逐Task前序证明已移除，不再输出前序身份计数。该额外诊断组与普通3轮成绩分别报告，不混用带计量和未计量的时间。
 
 此fixture使用兼容Worker的状态读取路径，不包含主动状态通知批处理、PG规划、DAG多Stage、结果文件验收或物理万节点。它能帮助识别任务积压、多Query的TaskSet资源供给、同步RPC及有界工作池的控制面成本；不能外推为业务SQL吞吐或集群容量。共享机器上的资源上限也不提供CPU独占，必须随结果记录背景负载。
 
@@ -138,7 +138,7 @@ python3 scripts/run_tests.py --tests shuffle_materialization --jobs 1 --build-jo
 
 ### 选配 Parquet 内部计时制品
 
-`--duckdb-parquet-diagnostics` 可用于 `prepare_dev.py`、runner 的本地准备/检查及内置 nightly 独立准备、选定 SQL trace。远端准备使用 `--nightly --prepare-only --duckdb-parquet-diagnostics`，随后以同一选项进行 `--tpcds-trace 72 --check-only` 和执行。该制品从固定 DuckDB 2.0.0 源归档应用[普通制品的基础补丁](runner.md#固定-duckdb--httpfs-取消适配)，再叠加 Parquet 观测和 Shuffle 写入选项补丁，独立保存原始归档、补丁/配方及实际库摘要；不改共享依赖，不与普通制品混用。内部日志仅在 `CSPARK_QUERY_TRACE=1` 开启，不改变压缩参数、行组阈值、回调或执行顺序。
+`--duckdb-parquet-diagnostics` 可用于 `prepare_dev.py`、runner 的本地准备/检查及内置 nightly 独立准备、选定 SQL trace。远端准备使用 `--nightly --prepare-only --duckdb-parquet-diagnostics`，随后以同一选项进行 `--tpcds-trace 72 --check-only` 和执行。该制品从固定 DuckDB 2.0.0 源归档应用[普通制品的基础补丁](runner.md#固定-duckdb--httpfs-取消适配)，再叠加 Parquet 观测和 Shuffle 写入选项补丁，独立保存原始归档、补丁/配方及实际库摘要；不改共享依赖，不与普通制品混用。内部日志仅在 `LEMO_QUERY_TRACE_ENABLED=1` 开启，不改变压缩参数、行组阈值、回调或执行顺序。
 
 每个完整 Parquet 文件的 `parquet_internal_timing` 以 `output_path` 关联 Task/Attempt/端口/桶：`buffer_ns` 为原生 ColumnDataCollection 追加（包含其分配/复制及可能的内部等待，不是纯 memcpy）；`prepare_ns` 为 PrepareRowGroup 的扫描、类型转换、统计、编码及压缩，`prepare_cpu_ns` 为同线程 CPU；`compress_ns` 为其内部 CompressPage（含压缩输出分配），已嵌套，不能重复相加。`flush_ns` 为 FlushRowGroup 的写出交接，`flush_lock_ns` 只计其显式锁获取，不代表所有队列/调度等待。CPU 与墙钟差额不直接等同锁等待。固定源码读取了 ParquetWriteSink/Combine/Finalize、PrepareRowGroup/FlushRowGroup/Flush、CompressPage；未运行 DuckDB 上游测试，不声称迁移新机制。
 

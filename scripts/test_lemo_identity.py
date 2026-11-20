@@ -1,0 +1,106 @@
+"""Exercise product entry points and legacy configuration through the real CLI."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+BINARY = Path(sys.argv.pop(1)).resolve()
+
+
+class Identity(unittest.TestCase):
+    def run_cli(self, *arguments, settings=None, binary=BINARY):
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith(('LEMO_', 'CSPARK_'))}
+        env.update(settings or {})
+        return subprocess.run([str(binary), *arguments], env=env, text=True,
+                              capture_output=True, timeout=10)
+
+    def test_role_names_and_legacy_commands(self):
+        help_result = self.run_cli()
+        self.assertEqual(help_result.returncode, 2)
+        self.assertIn('lemo master', help_result.stderr)
+        self.assertIn('lemo frontend pg', help_result.stderr)
+        for modern, legacy in [('master', 'coordinator-serve'), ('worker', 'join-worker')]:
+            current = self.run_cli(modern)
+            old = self.run_cli(legacy)
+            self.assertEqual(current.returncode, 1)
+            self.assertEqual(old.returncode, current.returncode)
+            self.assertIn('HOST:PORT ROOT', current.stderr)
+            self.assertIn('HOST:PORT ROOT', old.stderr)
+        legacy_binary = BINARY.parent / 'cspark'
+        self.assertTrue(legacy_binary.is_symlink())
+        self.assertEqual(self.run_cli(binary=legacy_binary).returncode, 2)
+
+    def test_frontend_protocol_dispatch(self):
+        result = self.run_cli('frontend', 'pg', '--help')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('bootstrap', result.stdout)
+        result = self.run_cli('frontend', 'mysql')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('only pg is implemented', result.stderr)
+
+    def test_frontend_script_in_relocated_distribution(self):
+        with tempfile.TemporaryDirectory(dir=BINARY.parent) as directory:
+            root = Path(directory)
+            (root / 'bin').mkdir()
+            (root / 'scripts').mkdir()
+            executable = root / 'bin/lemo'
+            os.link(BINARY, executable)
+            (root / 'scripts/pg_frontend.py').write_text("print('packaged frontend')\n")
+            result = self.run_cli('frontend', 'pg', '--help', binary=executable)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), 'packaged frontend')
+
+    def test_real_frontend_adapter_in_relocated_distribution(self):
+        import shutil
+        source=Path(__file__).resolve().parent
+        with tempfile.TemporaryDirectory(dir=BINARY.parent) as directory:
+            root=Path(directory);(root/'bin').mkdir();(root/'scripts').mkdir()
+            os.link(BINARY,root/'bin/lemo')
+            for name in ('pg_frontend.py','parameter_names.py','parameter_names.json'):
+                shutil.copy2(source/name,root/'scripts'/name)
+            result=self.run_cli('frontend','pg','init','--help',binary=root/'bin/lemo')
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertIn('--frontend-pg-master-endpoint',result.stdout)
+
+    def test_all_environment_spellings(self):
+        result = self.run_cli(binary=BINARY.parent/'parameter_environment_fixture')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_scoped_cli_spellings_and_duplicate_rejection(self):
+        for flag in ('--task-execution-timeout-ms', '--task-timeout-ms'):
+            result = self.run_cli('master', '127.0.0.1:0', 'unused', flag, '-1')
+            self.assertIn('timeout', result.stderr)
+            self.assertNotIn('unknown', result.stderr)
+        result = self.run_cli('master', '127.0.0.1:0', 'unused',
+                              '--task-execution-timeout-ms', '0', '--task-timeout-ms', '1')
+        self.assertIn('duplicate parameter', result.stderr)
+        result = self.run_cli('worker', '127.0.0.1:1', '127.0.0.1:0', 'unused',
+                              '--worker-heartbeat-interval-ms', '1')
+        self.assertIn('heartbeat', result.stderr)
+        self.assertNotIn('unknown', result.stderr)
+        result = self.run_cli('frontend', 'pg', 'init', 'unused',
+                              '--frontend-pg-port', '1', '--port', '2')
+        self.assertIn('duplicate', result.stderr)
+
+    def test_generated_spelling_table_is_current(self):
+        from parameter_names import header
+        root = Path(__file__).resolve().parents[1]
+        self.assertEqual((root/'include/lemo/common/parameter_names.h').read_text(), header())
+
+    def test_environment_compatibility_and_conflict(self):
+        arguments = ('master', '127.0.0.1:0', 'unused', '--shared-table', 't=unused')
+        for prefix in ('LEMO_', 'CSPARK_'):
+            result = self.run_cli(*arguments, settings={prefix + 'STORAGE_MODE': 'invalid'})
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('STORAGE_RESULT_MODE', result.stderr)
+        result = self.run_cli(*arguments, settings={
+            'LEMO_STORAGE_MODE': 'local', 'CSPARK_STORAGE_MODE': 'cluster'})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('conflicting environment settings', result.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()

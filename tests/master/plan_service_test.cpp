@@ -1,21 +1,22 @@
+#include "lemo/common/wire_namespace.hpp"
 #include "../log_gate_fixture.hpp"
 #include "../remote_result_fixture.hpp"
 #include "../schema_fixture.hpp"
 #include "../rpc_fixture.hpp"
-#include "cspark/worker/client.hpp"
-#include "cspark/master/query_service.hpp"
-#include "cspark/cli/sql_execution.hpp"
-#include "cspark/master/planning.hpp"
+#include "lemo/worker/client.hpp"
+#include "lemo/master/query_service.hpp"
+#include "lemo/cli/sql_execution.hpp"
+#include "lemo/master/planning.hpp"
 #include "../native_query_fixture.hpp"
-#include "cspark/master/adaptive_plan_state.hpp"
-#include "cspark/worker/server.hpp"
-#include "cspark/worker/registration.hpp"
-#include "cspark/executor/executor.hpp"
-#include "cspark/transport/client.hpp"
-#include "cspark/protocol/result_batch.hpp"
-#include "cspark/protocol/query_status.hpp"
-#include "cspark/protocol/read_context.hpp"
-#include "cspark/common/cancellation.hpp"
+#include "lemo/master/adaptive_plan_state.hpp"
+#include "lemo/worker/server.hpp"
+#include "lemo/worker/registration.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/transport/client.hpp"
+#include "lemo/protocol/result_batch.hpp"
+#include "lemo/protocol/query_status.hpp"
+#include "lemo/protocol/read_context.hpp"
+#include "lemo/common/cancellation.hpp"
 #include <atomic>
 #include <grpcpp/grpcpp.h>
 #include <chrono>
@@ -27,8 +28,8 @@
 #include <sstream>
 #include <thread>
 #include <unistd.h>
-using namespace cspark;
-using cspark::test::read_remote_result;
+using namespace lemo;
+using lemo::test::read_remote_result;
 namespace fs=std::filesystem;
 namespace {
 void check(bool ok,const char *message) { if (!ok) throw std::runtime_error(message); }
@@ -425,11 +426,11 @@ int main() {
     struct TraceCapture {
         std::ostringstream text;
         std::streambuf *previous=std::cerr.rdbuf(text.rdbuf());
-        TraceCapture() { setenv("CSPARK_QUERY_TRACE","1",1); }
+        TraceCapture() { setenv("LEMO_QUERY_TRACE_ENABLED","1",1); }
         void finish() { if(previous) {drain_logging();std::cerr.rdbuf(previous);previous=nullptr;} }
-        ~TraceCapture() { finish();unsetenv("CSPARK_QUERY_TRACE"); }
+        ~TraceCapture() { finish();unsetenv("LEMO_QUERY_TRACE_ENABLED"); }
     } trace;
-    const auto root=fs::temp_directory_path()/("cspark-plan-service-"+std::to_string(getpid()));
+    const auto root=fs::temp_directory_path()/("lemo-plan-service-"+std::to_string(getpid()));
     try {
         fs::create_directories(root);
         test::ScopedRemoteDiagnostics diagnostics(root/"remote-diagnostics");DuckDBExecutor db((root/"fixture").string());const auto source=root/"source.parquet";
@@ -470,7 +471,7 @@ int main() {
 
         const auto wire=encode_native_query(plan);std::atomic<unsigned> resolutions{0};
         ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{},5000,
-            [&](const NativeQuery &bound,uint32_t partitions,const std::string &principal,const cspark::PlanningCheck &) {
+            [&](const NativeQuery &bound,uint32_t partitions,const std::string &principal,const lemo::PlanningCheck &) {
                 ++resolutions;
                 if(principal=="unsupported")throw std::invalid_argument("fixture unsupported planning expression");
                 if(principal=="reject")throw std::runtime_error("fixture planning failure \"quoted\"\nsecond line");
@@ -749,7 +750,7 @@ int main() {
         fs::path expired_record;
         {
             ClusterQueryService expiring({"127.0.0.1",0},"127.0.0.1",root/"expiring-master",{},5000,
-                [](const NativeQuery &,uint32_t,const std::string &,const cspark::PlanningCheck &)->ExecutionPlan {throw std::runtime_error("expired failure fixture");},
+                [](const NativeQuery &,uint32_t,const std::string &,const lemo::PlanningCheck &)->ExecutionPlan {throw std::runtime_error("expired failure fixture");},
                 QueryConsumptionOptions{100,10});
             FixtureClient expiring_client(expiring.endpoint(),1000);
             expiring_client.service(cluster_request("submit_plan 1 \"expired-failure\" 3 \"reader\" "+quote(wire)));

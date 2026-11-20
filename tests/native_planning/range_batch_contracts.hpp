@@ -113,7 +113,7 @@ void verify_sampled_range_batch_contracts(DuckDBExecutor &executor) {
 
 void verify_sampled_range_phases() {
     namespace d=duckdb;
-    using namespace cspark::test::state_codec_contracts;
+    using namespace lemo::test::state_codec_contracts;
     d::DuckDB database(nullptr);d::Connection connection(database);
     NativeFragmentSource data{71,"sampled-range-fixed-input",{"k","payload"},{d::LogicalType::BIGINT,d::LogicalType::BIGINT}};
     register_native_fragment_source(connection,data);

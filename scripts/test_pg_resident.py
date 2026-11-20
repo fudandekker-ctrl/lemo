@@ -39,7 +39,7 @@ def bind_test_source(socket_path, relation, source, schema='business'):
             return rows
         finally:
             client.socket.close()
-    ddl=execute('SELECT pg_catalog.cspark_source_ddl('+','.join(literal(s) for s in [schema,relation,source])+')')
+    ddl=execute('SELECT pg_catalog.lemo_source_ddl('+','.join(literal(s) for s in [schema,relation,source])+')')
     assert len(ddl)==1 and len(ddl[0])==1 and ddl[0][0],ddl
     execute('BEGIN; CREATE SCHEMA IF NOT EXISTS '+identifier(schema)+'; '+ddl[0][0]+'; COMMIT')
 
@@ -70,13 +70,13 @@ FOCUSED_WITHOUT_TPCDS = frozenset({
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
     parser.add_argument('--case',choices=['distributed-global-windows','distributed-generators','distributed-order','distributed-limit','distributed-topn', 'distributed-aggregates', 'distributed-subqueries', 'distributed-set-ops', 'partitioned-window', 'native-query-ordering', 'native-query-protocol', 'native-query-window-values', 'native-query-join-keys', 'native-query-join-trees', 'native-query-set-operations', 'native-query-range', 'native-query-parameters', 'native-query-types', 'native-query-scalars', 'native-query-joins', 'native-query-scopes', 'native-query-windows', 'native-query-aggregates', 'native-query-grouping-sets', 'native-query-counts', 'native-query-aggregate-execution', 'resident-windows', 'resident-relations', 'resident-values', 'resident-aqe', 'resident-lifecycle', 'tpcds-local', 'tpcds-cardinality-audit', 'physical-boundary-contracts', 'physical-computation-contracts', 'physical-closed-inputs', 'physical-cte-inputs', 'physical-chain-audit', 'physical-evaluation-demand', 'physical-shared-prefix-rows', 'physical-row-domains', 'physical-expression-keys', 'physical-input-reads', 'physical-order-demand', 'physical-result-contract', 'physical-multi-window', 'physical-hidden-order', 'physical-runtime-boundaries', 'physical-combinations', 'physical-operators-first-batch', 'physical-pipeline', 'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-generators', 'native-query', 'native-values', 'native-relations', 'native-subqueries', 'conditional-decimal-avg', 'network-frontend-boundaries', 'domain-adoption', 'optimizer-audit', 'statistics-contract', 'optimizer-next', 'optimizer', 'physical-properties', 'nested-distinct-hash', 'nested-slice-distinct', 'derived-slice-demand', 'cte-slice-demand', 'slice-combination-audit', 'parameter-acl', 'parameter-prefix', 'parameter-slice', 'constant-slice', 'parameter-slice-audit', 'global-aggregate-slice', 'correlated-slice', 'correlated-top-one', 'postgroup-quantified', 'grouped-distinct', 'mixed-distinct', 'distinct-quantified', 'distinct-scalar', 'distinct-scalar-audit', 'mixed-numeric-quantified', 'grouped-quantified', 'aggregate-quantified', 'simple-case-nested', 'conditional-nested-cardinality', 'grouped-nested-cardinality', 'implicit-partition-prefix', 'partition-window-prefix', 'filtered-window-aggregate', 'filtered-window-prefix', 'window-consumer-audit', 'typed-scalar', 'nested-scalar', 'correlated-quantified', 'closeout-audit', 'window-prefix', 'grouping-series', 'expression-exists', 'boolean-exists', 'compound-exists', 'comparison-exists', 'window-initialization', 'calendar-expression', 'aggregate-demand', 'extension-assessment', 'lazy-offset', 'window-values', 'window-frames', 'quantified-subquery', 'fractional-ranking', 'lag-lead', 'distinct-on', 'rank-frames', 'join-using', 'integer-types', 'temporal', 'timestamp', 'blob', 'uuid', 'shuffle', 'regression-means', 'regr-count', 'text-repeat', 'cte-inline', 'correlation', 'covariance', 'local-distinct', 'multi-group-partial', 'count-partial', 'window-multi-count', 'multi-count', 'duplicate-labels','trace-contract', 'count-arity-contract', 'computed-join', 'concat-ws', 'extrema', 'null-if', 'text-padding', 'boolean-tests', 'null-safe-equality', 'builtin-permissions', 'builtin-permission-probe', 'date-extract', 'top-k', 'statistical-aggregates', 'sql-udf-contract', 'boolean-aggregate', 'float32', 'smallint', 'numeric-functions', 'rows-frame', 'mixed-window', 'aggregate-filter', 'aggregate-distinct', 'text-functions', 'decimal-comparison', 'mark-subquery', 'scalar-subquery', 'grouping-sets', 'outer-joins', 'set-operations', 'window-aggregate', 'rank-window', 'cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
-    parser.add_argument('--timing',action='store_true',default=os.environ.get('CSPARK_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
-    args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
+    parser.add_argument('--timing',action='store_true',default=os.environ.get('LEMO_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
+    args=parser.parse_args();assert os.environ.get('LEMO_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     # These scenarios assert advisory records; request them explicitly.
     if args.case in (None, 'resident-aqe', 'trace-contract', 'optimizer-next'):
-        os.environ['CSPARK_QUERY_TRACE']='1'
+        os.environ['LEMO_QUERY_TRACE_ENABLED']='1'
     if args.case == 'tpcds-cardinality-audit':
-        dataset = Path(os.environ['CSPARK_TPCDS_DATASET']).resolve()
+        dataset = Path(os.environ['LEMO_TPCDS_DATASET']).resolve()
         root = Path(tempfile.mkdtemp(prefix='tpcds-cardinality-', dir=ROOT/'runs'))
         records = []
         with duckdb.connect(str(dataset/'oracle.duckdb'), read_only=True) as oracle:
@@ -113,27 +113,27 @@ def main():
     if args.case == 'tpcds-local':
         root = Path(tempfile.mkdtemp(prefix='tpcds-local-', dir=ROOT/'runs'))
         print('artifacts='+str(root), flush=True)
-        tpcds_aqe = os.environ.get('CSPARK_TPCDS_AQE', 'off')
-        assert tpcds_aqe in ('on', 'off'), 'CSPARK_TPCDS_AQE must be on or off'
+        tpcds_aqe = os.environ.get('LEMO_TPCDS_AQE', 'off')
+        assert tpcds_aqe in ('on', 'off'), 'LEMO_TPCDS_AQE must be on or off'
         command = [sys.executable, str(ROOT/'scripts/tpcds_baseline.py'),
                         '--binary', str(binary), '--module', str(module), '--deps', str(args.deps.resolve()),
-                        '--dataset', os.environ.get('CSPARK_TPCDS_DATASET', str(root/'dataset')), '--output', str(root/'observation'),
+                        '--dataset', os.environ.get('LEMO_TPCDS_DATASET', str(root/'dataset')), '--output', str(root/'observation'),
                         '--scale', '0.01', '--aqe', tpcds_aqe]
-        if os.environ.get('CSPARK_TPCDS_QUERIES'):
-            command += ['--queries-dir', os.environ['CSPARK_TPCDS_QUERIES']]
-        for rule in filter(None, os.environ.get('CSPARK_TPCDS_NATIVE_OPTIMIZER_RULES', '').split(',')):
+        if os.environ.get('LEMO_TPCDS_QUERIES'):
+            command += ['--queries-dir', os.environ['LEMO_TPCDS_QUERIES']]
+        for rule in filter(None, os.environ.get('LEMO_TPCDS_NATIVE_OPTIMIZER_RULES', '').split(',')):
             command += ['--native-optimizer-rule', rule]
-        if os.environ.get('CSPARK_TPCDS_TELEMETRY') == '1':
+        if os.environ.get('LEMO_TPCDS_TELEMETRY') == '1':
             command += ['--telemetry']
-        diagnostic_timeout = os.environ.get('CSPARK_TPCDS_DIAGNOSTIC_TIMEOUT_SECONDS')
+        diagnostic_timeout = os.environ.get('LEMO_TPCDS_DIAGNOSTIC_TIMEOUT_SECONDS')
         if diagnostic_timeout is not None:
             diagnostic_timeout = int(diagnostic_timeout)
             assert 20 < diagnostic_timeout <= 3600, 'diagnostic timeout must be in 21..3600 seconds'
             command += ['--timeout', str(diagnostic_timeout), '--coordinator-timeout-ms', str(diagnostic_timeout * 1000)]
             print('DIAGNOSTIC extended timeout; does not satisfy the 20-second baseline', flush=True)
         selected = list(range(1,100))
-        if os.environ.get('CSPARK_TPCDS_QUERY_IDS'):
-            selected = [int(value) for value in os.environ['CSPARK_TPCDS_QUERY_IDS'].split(',')]
+        if os.environ.get('LEMO_TPCDS_QUERY_IDS'):
+            selected = [int(value) for value in os.environ['LEMO_TPCDS_QUERY_IDS'].split(',')]
             assert selected and len(set(selected)) == len(selected) and all(1 <= value <= 99 for value in selected)
             for number in selected:
                 command += ['--query', str(number)]
@@ -142,7 +142,7 @@ def main():
         assert report['status'] == 'completed' and [row['query'] for row in report['queries']] == selected, report['status']
         print('PASS TPC-DS observation complete: '+str(len(selected))+' queries (query failures are recorded, not passes)', flush=True)
         return
-    root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
+    root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='lemo-resident-'))
     print('artifacts='+str(root),flush=True)
     timing_enabled=args.timing;timing_case=args.case
     timing_started=time.perf_counter();timing_last=timing_started
@@ -171,7 +171,7 @@ def main():
         if p.returncode:raise RuntimeError(str(argv)+'\n'+p.stdout+p.stderr)
         return p.stdout
     def start(argv,label):
-        path=root/(label+'.log');log=path.open('w');logs.append(log);p=subprocess.Popen(list(map(str,argv)),stdout=log,stderr=log,env=dict(os.environ,CSPARK_WORKER_SLOTS='1'));children.append(p)
+        path=root/(label+'.log');log=path.open('w');logs.append(log);p=subprocess.Popen(list(map(str,argv)),stdout=log,stderr=log,env=dict(os.environ,LEMO_WORKER_SLOTS='1'));children.append(p)
         deadline=time.monotonic()+15
         while time.monotonic()<deadline:
             if p.poll() is not None:raise RuntimeError(path.read_text())
@@ -379,7 +379,7 @@ def main():
             path=root/'audit_values.parquet'
             db.execute("COPY (SELECT i::BIGINT id,CASE WHEN i<900 THEN 0 ELSE 1+i%10 END::BIGINT k,CASE WHEN i<900 THEN 0 ELSE 1+i%10 END::BIGINT g,CASE WHEN i%5=0 THEN NULL ELSE i END::BIGINT nullable,CASE WHEN i%2=0 THEN 'x' ELSE 'yy' END::VARCHAR AS label FROM range(1000) t(i)) TO "+literal(path)+" (FORMAT PARQUET)")
             optimizer_tables.append(('audit_values',path))
-        master_args=[binary,'coordinator-serve','127.0.0.1:0',root/'master','--shared-table','orders='+str(file),'--shared-table','items='+str(typed),'--shared-table','money='+str(money),'--shared-table','money_overflow='+str(money_overflow),'--frontend-role',getpass.getuser(),'--frontend-role','cspark_reader','--frontend-role','native_window_reader','--frontend-role','cspark_generator_reader','--consumer-lease-ms','2500']
+        master_args=[binary,'master','127.0.0.1:0',root/'master','--shared-table','orders='+str(file),'--shared-table','items='+str(typed),'--shared-table','money='+str(money),'--shared-table','money_overflow='+str(money_overflow),'--frontend-role',getpass.getuser(),'--frontend-role','lemo_reader','--frontend-role','native_window_reader','--frontend-role','lemo_generator_reader','--consumer-lease-ms','2500']
         if args.case in ('distributed-global-windows','distributed-aggregates','distributed-topn','distributed-generators','distributed-order','distributed-limit'):
             parts=[]
             for bucket in range(3):
@@ -426,13 +426,13 @@ def main():
         endpoint=start(master_args,'coordinator')
         master_process=children[-1]
         timing_phase('worker_start')
-        worker_endpoint=start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'worker'],'worker');worker_process=children[-1]
-        if args.case in NATIVE_QUERY_CASES or args.case in ('physical-boundary-contracts', 'physical-computation-contracts','physical-closed-inputs','physical-row-domains','physical-expression-keys','physical-input-reads','physical-order-demand','physical-result-contract','physical-multi-window','physical-hidden-order','physical-combinations','physical-operators-first-batch','physical-pipeline','native-query','native-values','native-relations','native-subqueries'):start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'native-worker'],'worker-native')
+        worker_endpoint=start([binary,'worker',endpoint,'127.0.0.1:0',root/'worker'],'worker');worker_process=children[-1]
+        if args.case in NATIVE_QUERY_CASES or args.case in ('physical-boundary-contracts', 'physical-computation-contracts','physical-closed-inputs','physical-row-domains','physical-expression-keys','physical-input-reads','physical-order-demand','physical-result-contract','physical-multi-window','physical-hidden-order','physical-combinations','physical-operators-first-batch','physical-pipeline','native-query','native-values','native-relations','native-subqueries'):start([binary,'worker',endpoint,'127.0.0.1:0',root/'native-worker'],'worker-native')
         timing_phase('frontend_init')
         password=root/'password';password.write_text('resident-test-password\n');password.chmod(0o600)
-        run([sys.executable,ROOT/'scripts/pg_frontend.py','init',frontend,'--deps',args.deps,'--module',module,'--master',endpoint,'--port','55439','--socket-dir',sockets,'--listen','','--password-file',password,'--auth-local','trust'])
+        run([binary,'frontend','pg','init',frontend,'--deps',args.deps,'--module',module,'--master',endpoint,'--port','55439','--socket-dir',sockets,'--listen','','--password-file',password,'--auth-local','trust'])
         timing_phase('frontend_start_bootstrap')
-        run([sys.executable,ROOT/'scripts/pg_frontend.py','start',frontend]);started=True
+        run([binary,'frontend','pg','start',frontend]);started=True
         timing_phase('source_binding')
         postmaster=(frontend/'data/postmaster.pid').read_text().splitlines()[0]
         client=Client(sockets/'.s.PGSQL.55439');clients.append(client)
@@ -444,6 +444,18 @@ def main():
             if definition is not None:
                 name,types,body=definition;oracle_prepared[name]=(types,body)
             return rows
+        # Canonical names use one native PG GUC stack, including subtransaction restoration.
+        initial=query('SHOW lemo.query_partitions')
+        query('BEGIN; SET LOCAL lemo.query_partitions=7; SAVEPOINT parameters; SET LOCAL lemo.query_partitions=9')
+        assert query('SHOW lemo.query_partitions')==[['9']]
+        query('ROLLBACK TO SAVEPOINT parameters')
+        assert query('SHOW lemo.query_partitions')==[['7']]
+        query('ROLLBACK')
+        assert query('SHOW lemo.query_partitions')==initial
+        query('SET lemo.query_partitions=6; RESET lemo.query_partitions')
+        assert query('SHOW lemo.query_partitions')==initial
+        _,obsolete,_,_=client.query('SET lemo.partitions=4')
+        assert obsolete and obsolete[0]['C']=='42602',obsolete
         policy_masters={}
         def native_request(options):
             assert len(options)%2==0,options
@@ -461,7 +473,7 @@ def main():
             assert saved is not None and 1<=partitions<=10000,options
             return saved,partitions,policy
         def policy_master(policy,execute=False):
-            key=tuple(policy)+(os.environ.get('CSPARK_QUERY_TRACE',''),)
+            key=tuple(policy)+(os.environ.get('LEMO_QUERY_TRACE_ENABLED',''),)
             if key not in policy_masters:
                 directory=root/('policy-master-'+str(len(policy_masters)))
                 # Source and authorization configuration is shared; every replay
@@ -475,10 +487,10 @@ def main():
                 policy_masters[key]=[address,directory,False]
             entry=policy_masters[key]
             if execute and not entry[2]:
-                start([binary,'join-worker',entry[0],'127.0.0.1:0',entry[1].with_name(entry[1].name+'-worker')],
+                start([binary,'worker',entry[0],'127.0.0.1:0',entry[1].with_name(entry[1].name+'-worker')],
                       'worker-policy-'+str(list(policy_masters).index(key)))
                 if args.case in ('computed-join','distributed-global-windows','partitioned-window','distributed-subqueries','distributed-set-ops','distributed-aggregates','distributed-topn','distributed-generators','distributed-order','distributed-limit'):
-                    start([binary,'join-worker',entry[0],'127.0.0.1:0',entry[1].with_name(entry[1].name+'-peer')],
+                    start([binary,'worker',entry[0],'127.0.0.1:0',entry[1].with_name(entry[1].name+'-peer')],
                           'worker-policy-peer-'+str(list(policy_masters).index(key)))
                 deadline=time.monotonic()+15
                 while True:
@@ -507,7 +519,7 @@ def main():
             for name in ('stage-statistics.txt',):
                 if (execution/name).is_file():shutil.copy2(execution/name,job/name)
             return output
-        run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','orders','--source','orders'])
+        run([binary,'frontend','pg','bind',frontend,'--schema','business','--relation','orders','--source','orders'])
         bind_test_source(sockets/'.s.PGSQL.55439', 'items', 'items')
         if args.case in ('native-query-ordering', 'native-query-window-values'):
             bind_test_source(sockets/'.s.PGSQL.55439', 'window_cte_split', 'window_cte_split')
@@ -934,7 +946,7 @@ print(json.dumps(result))
             ]
             records=[];executions=set();workers=set()
             for name,sql,parallel in scenarios:
-                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 options=['--native-query',saved,'--partitions','3','--aqe','off']
                 described=explain_native(options);(root/(name+'-plan.txt')).write_text(described)
                 if parallel:
@@ -958,7 +970,7 @@ print(json.dumps(result))
                 "'9223372036854775803'::bigint, '9223372036854775807'::bigint) AS t(v)"
             )
             saved = root / 'addition-overflow.bound'
-            saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(overflow_sql)+')')[0][0])
+            saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(overflow_sql)+')')[0][0])
             options = ['--native-query', saved, '--partitions', '3', '--aqe', 'off']
             explain_native(options)
             try:
@@ -1013,7 +1025,7 @@ print(json.dumps(result))
             ]
             records=[]; executions=set(); workers=set(); offset_executions=set(); offset_workers=set()
             for name,sql,ordered,candidate in scenarios:
-                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 options=['--native-query',saved,'--partitions','3','--aqe','off','--native-optimizer-rule','top-n=off']
                 described=explain_native(options);(root/(name+'-plan.txt')).write_text(described)
                 offset_stages=[stage for stage in explain_stage_sections(described) if any('format '+str(version)+' scope 13' in stage for version in (43,44))]
@@ -1077,7 +1089,7 @@ print(json.dumps(result))
             records=[]
             for name,sql,reference in scenarios:
                 record=native_oracle(sql,ordered=True,reference=reference)
-                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 options=['--native-query',saved,'--partitions','3','--aqe','off']
                 described=explain_native(options);(root/(name+'-plan.txt')).write_text(described)
                 if name!='empty':
@@ -1160,7 +1172,7 @@ print(json.dumps(result))
             ]:
                 _,errors,_,_=client.query(sql)
                 assert errors and 'Could not convert string' in errors[0]['M'],(name,errors)
-                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 for mode in ['on','off','sort','sort_off']:
                     options=['--native-query',saved,'--partitions','3','--native-optimizer-rule','distributed-topn='+('on' if mode in ('on','sort') else 'off')]
                     if mode in ('sort','sort_off'):options+=['--native-optimizer-rule','top-n=off']
@@ -1174,7 +1186,7 @@ print(json.dumps(result))
             records=[];executions=set();workers=set()
             for name,sql,reference in scenarios:
                 record=native_oracle(sql,ordered=True,reference=reference)
-                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 oracle=(reference or sql).replace('business.items','read_parquet('+literal(typed)+')')
                 for mode in (['on','off','sort','sort_off'] if name.startswith(('deferred_','hidden_wide_')) else ['on','off']):
                     options=['--native-query',saved,'--partitions','3','--aqe','off','--native-optimizer-rule','distributed-topn='+('on' if mode in ('on','sort') else 'off')]
@@ -1239,13 +1251,21 @@ print(json.dumps(result))
             records=[];map_executions=set();map_workers=set()
             for name,sql in scenarios:
                 record=native_oracle(sql,ordered=False,floating_tolerance=1e-10)
-                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 oracle=sql.replace('business.items','read_parquet('+literal(typed)+')')
                 for mode in ['on','off']:
                     options=['--native-query',saved,'--partitions','3','--aqe','off','--state-aggregates',mode]
-                    if name == 'global' and mode == 'off':
-                        explain_native(options,
-                                       expected_error='closed global aggregate would gather input rows into one task')
+                    # Empty grouping-set branches consume the same multi-partition
+                    # raw input as an ordinary global aggregate when state phases
+                    # are disabled. Keep the existing no-raw-Gather admission rule.
+                    rejected_off = {
+                        'global': 'closed global aggregate would gather input rows into one task',
+                        'rollup': 'complete global aggregate would gather input rows into one task',
+                        'cube': 'complete global aggregate would gather input rows into one task',
+                        'repeated_sets': 'complete global aggregate would gather input rows into one task',
+                    }
+                    if mode == 'off' and name in rejected_off:
+                        explain_native(options, expected_error=rejected_off[name])
                         continue
                     described=explain_native(options);(root/(name+'-'+mode+'-plan.txt')).write_text(described)
                     output=execute_native(root/(name+'-'+mode),options)
@@ -1317,7 +1337,7 @@ print(json.dumps(result))
             for name,sql in scenarios:
                 record=native_oracle(sql,ordered=False)
                 oracle=sql.replace('business.items','read_parquet('+literal(typed)+')')
-                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 options=['--native-query',saved,'--partitions','3','--aqe','off']
                 described=explain_native(options);(root/(name+'-plan.txt')).write_text(described)
                 stages=list(explain_task_counts(described).values())
@@ -1337,7 +1357,7 @@ print(json.dumps(result))
                 print('PASS distributed-subqueries '+name,flush=True)
             error_sql=('SELECT o.id,(SELECT i.amount FROM business.items i WHERE i.id%2=o.id%2) FROM '+outer)
             native_oracle(error_sql,error=('XX000','more than one row'))
-            saved=root/'cardinality-error.bound';saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(error_sql)+')')[0][0])
+            saved=root/'cardinality-error.bound';saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(error_sql)+')')[0][0])
             options=['--native-query',saved,'--partitions','3','--aqe','off']
             described=explain_native(options)
             result_stage=int(next(line.split()[1] for line in described.splitlines() if line.startswith('result_stage ')))
@@ -1374,7 +1394,7 @@ print(json.dumps(result))
                     expected_error=('XX000',expected)
                 if name=='scalar_unmatched_checked_join':
                     saved=root/'scalar-unmatched.bound'
-                    saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                    saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                     audit=[]
                     for mode in ('off','on'):
                         options=['--native-query',saved,'--partitions','3','--aqe','off',
@@ -1429,7 +1449,7 @@ print(json.dumps(result))
             for name,sql,distributed in scenarios:
                 record=native_oracle(sql,ordered=False)
                 oracle=sql.replace('business.items','read_parquet('+literal(typed)+')')
-                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 options=['--native-query',saved,'--partitions','3','--aqe','off']
                 described=explain_native(options);(root/(name+'-plan.txt')).write_text(described)
                 exchanges=[shlex.split(line) for line in described.splitlines() if line.startswith('exchange ')]
@@ -1541,7 +1561,7 @@ print(json.dumps(result))
                 print('RUN distributed-global-windows '+name,flush=True)
                 explanation=json.loads(query('EXPLAIN (FORMAT JSON) '+sql)[0][0])[0]
                 record=native_oracle(sql,ordered=False,integer_slots=(1,2) if name=="ntile" else (1,) if name.startswith("ntile_") else ())
-                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 options=['--native-query',saved,'--partitions','3','--aqe','off']
                 described=explain_native(options);(root/(name+'-plan.txt')).write_text(described)
                 if name.startswith(('state_','tail_','mixed_frame_','mixed_prefix_','halo_','value_','ntile_dynamic','ntile_null','ntile_mixed_rank')) or name in ('bounded_groups','bounded_groups_ties','bounded_range_peers','sliding','bounded_both','bounded_empty','bounded_exclude','navigation','navigation_dynamic','navigation_null','bounded_values','rank_peers','fractional','row_number','ntile','unordered','all_peers','consumer','mixed_aggregate_rank'):
@@ -1589,7 +1609,7 @@ print(json.dumps(result))
             for name,sql,distributed in scenarios:
                 record=native_oracle(sql,ordered=False)
                 expected=db.execute(sql.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()
-                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 options=['--native-query',saved,'--partitions','3','--aqe','off']
                 described=explain_native(options);(root/(name+'-plan.txt')).write_text(described)
                 exchanges=[shlex.split(line) for line in described.splitlines() if line.startswith('exchange ')]
@@ -1812,7 +1832,7 @@ print(json.dumps(result))
             client.socket.settimeout(30)
             incarnation=next(token.split('=',1)[1] for token in (root/'worker.log').read_text().split() if token.startswith('incarnation='))
             def capacity():return list(map(int,rpc(worker_endpoint,7,json.dumps(incarnation)).split()))
-            def diagnostics():return rpc(endpoint,6,'CSPARK_CLUSTER 1 diagnostics')
+            def diagnostics():return rpc(endpoint,6,'LEMO_CLUSTER 1 diagnostics')
             def drained():
                 deadline=time.monotonic()+10
                 while True:
@@ -1980,7 +2000,7 @@ print(json.dumps(result))
             print('PASS resident PG physical-pipeline',root)
             return
         if args.case=='native-default':
-            assert query("SELECT proname FROM pg_catalog.pg_proc WHERE pronamespace='pg_catalog'::regnamespace AND proname IN ('cspark_scalar_value','cspark_slice_bounds','cspark_deferred_error','cspark_sort_demand')")==[]
+            assert query("SELECT proname FROM pg_catalog.pg_proc WHERE pronamespace='pg_catalog'::regnamespace AND proname IN ('lemo_scalar_value','lemo_slice_bounds','lemo_deferred_error','lemo_sort_demand')")==[]
             assert query('SELECT 1')==[['1']]
             query('SET plan_cache_mode=force_generic_plan')
             query('PREPARE native_default_cached(bigint) AS SELECT count(*) FROM business.orders WHERE user_id>$1')
@@ -2059,7 +2079,7 @@ print(json.dumps(result))
                 query('DEALLOCATE fixed_numeric')
             query('SET plan_cache_mode=auto')
             saved=root/'native-sql-explain.bound'
-            saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal('SELECT id/2 AS quotient FROM business.items WHERE id=3')+')')[0][0])
+            saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal('SELECT id/2 AS quotient FROM business.items WHERE id=3')+')')[0][0])
             description=explain_native(['--native-query',saved,'--shared-table','items='+str(typed)])
             assert 'native_fragment' in description and 'planning_path legacy' not in description,description
             (root/'native-master-sql-explain.log').write_text(description)
@@ -2067,18 +2087,18 @@ print(json.dumps(result))
             print('PASS unified native Analyzer arithmetic/aggregate/public parameter provenance',root)
             return
         if args.case=='native-lifecycle':
-            query('SET cspark.batch_rows=4')
+            query('SET lemo.query_result_batch_rows=4')
             rows,errors,average_desc,_=client.query('SELECT AVG(amount) AS mean FROM business.orders')
             assert not errors and math.isclose(float(rows[0][0]),db.execute('SELECT AVG(amount) FROM read_parquet('+literal(file)+')').fetchone()[0],rel_tol=1e-12),(rows,errors)
             at=average_desc.index(b'\0',2)+1;assert struct.unpack_from('!I',average_desc,at+6)[0]==701,average_desc
             assert query('SELECT AVG(amount) FROM business.orders WHERE user_id<0')==[[None]]
 
-            def diagnostics():return rpc(endpoint,6,'CSPARK_CLUSTER 1 diagnostics')
+            def diagnostics():return rpc(endpoint,6,'LEMO_CLUSTER 1 diagnostics')
             def empty_registry(timeout=6):
                 deadline=time.monotonic()+timeout
                 while 'CSPARK_QUERIES 1 0' not in diagnostics():
                     assert time.monotonic()<deadline,diagnostics();time.sleep(.02)
-            def engine_stats():return {k:int(v) for k,v in (item.split('=') for item in query('SELECT pg_catalog.cspark_execution_stats()')[0][0].split())}
+            def engine_stats():return {k:int(v) for k,v in (item.split('=') for item in query('SELECT pg_catalog.lemo_execution_stats()')[0][0].split())}
             query('BEGIN');failed('SELECT COUNT(*) FROM business.orders','25006');query('ROLLBACK')
             query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');failed('SELECT COUNT(*) FROM business.orders','0A000');query('ROLLBACK')
             from test_pg_parameters import check_parameters
@@ -2142,13 +2162,13 @@ print(json.dumps(result))
             deadline=time.monotonic()+3
             while ' running ' not in diagnostics():assert time.monotonic()<deadline;time.sleep(.01)
             worker_process.kill();worker_process.wait(timeout=3)
-            start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'worker-replacement'],'worker');worker_process=children[-1]
+            start([binary,'worker',endpoint,'127.0.0.1:0',root/'worker-replacement'],'worker');worker_process=children[-1]
             rows,errors,_,_=client.read_until(b'Z');expected_mean=db.execute('SELECT AVG(amount) FROM read_parquet('+literal(file)+')').fetchone()[0]
             assert not errors and rows[0][0]=='1000' and math.isclose(float(rows[0][1]),expected_mean,rel_tol=1e-12),(rows,errors);empty_registry()
             # Disconnect and SIGKILL cover both proactive cleanup and lease fallback.
             def suspended():
                 c=Client(sockets/'.s.PGSQL.55439');clients.append(c)
-                assert not c.query('SET cspark.batch_rows=4')[1]
+                assert not c.query('SET lemo.query_result_batch_rows=4')[1]
                 parse=b'held\0SELECT id FROM business.items\0'+struct.pack('!H',0);bind=b'held_portal\0held\0'+struct.pack('!HHH',0,0,0)
                 c.socket.sendall(packet(b'P',parse)+packet(b'B',bind)+packet(b'E',b'held_portal\0'+struct.pack('!I',2))+packet(b'H'))
                 rows,errors,_,kind=c.read_until(b's');assert len(rows)==2 and not errors and kind==b's';assert 'CSPARK_QUERIES 1 1' in diagnostics();return c
@@ -2189,23 +2209,23 @@ print(json.dumps(result))
             for mode in ['force_generic_plan','force_custom_plan']:
                 query('SET plan_cache_mode='+mode)
                 query('PREPARE native_ties(bigint,bigint) AS SELECT k FROM '+peers+' ORDER BY k OFFSET $1 ROWS FETCH FIRST $2 ROWS WITH TIES')
-                for args,wanted in [('0,1',[['1'],['1'],['1']]),('1,1',[['1'],['1']]),('NULL,NULL',[['1'],['1'],['1'],['2'],['2'],[None]]),('0,0',[])]:
-                    ties_check('EXECUTE native_ties('+args+')',wanted)
-                for args,state in [('-1,-1','2201X'),('0,-1','2201W')]:
-                    rows,errors,_,_=client.query('EXECUTE native_ties('+args+')');assert not rows and errors and errors[0]['C']==state,(mode,args,rows,errors)
+                for call_arguments,wanted in [('0,1',[['1'],['1'],['1']]),('1,1',[['1'],['1']]),('NULL,NULL',[['1'],['1'],['1'],['2'],['2'],[None]]),('0,0',[])]:
+                    ties_check('EXECUTE native_ties('+call_arguments+')',wanted)
+                for call_arguments,state in [('-1,-1','2201X'),('0,-1','2201W')]:
+                    rows,errors,_,_=client.query('EXECUTE native_ties('+call_arguments+')');assert not rows and errors and errors[0]['C']==state,(mode,call_arguments,rows,errors)
                 query('DEALLOCATE native_ties')
             query('SET plan_cache_mode=auto')
             statement=b'native_ties_describe'
             client.socket.sendall(packet(b'P',statement+b'\0SELECT id FROM business.items ORDER BY amount FETCH FIRST $1 ROWS WITH TIES\0'+struct.pack('!H',1)+struct.pack('!I',20))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
             _,errors,description,_=client.read_until(b'Z');assert not errors and description,(errors,description)
-            query('CREATE ROLE cspark_reader; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT(id) ON business.items TO cspark_reader; SET ROLE cspark_reader')
+            query('CREATE ROLE lemo_reader; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT(id) ON business.items TO lemo_reader; SET ROLE lemo_reader')
             rows,errors,_,_=client.query('SELECT id FROM business.items ORDER BY amount FETCH FIRST 0 ROWS WITH TIES');assert not rows and errors and errors[0]['C']=='42501',(rows,errors)
-            query('RESET ROLE; DROP OWNED BY cspark_reader; DROP ROLE cspark_reader')
+            query('RESET ROLE; DROP OWNED BY lemo_reader; DROP ROLE lemo_reader')
             (root/'native-with-ties.json').write_text(json.dumps({'queries':evidence,'generic_custom':True,'describe':True,'hidden_order_acl':True},indent=2)+'\n')
             print('PASS native WITH TIES peers/offset/parameters/correlation/Describe/ACL',root)
             return
         if args.case=='native-generators':
-            query('SET cspark.partitions=5')
+            query('SET lemo.query_partitions=5')
             evidence=[]
             def generator_check(sql,reference=None,expected=None):
                 rows,errors,desc,_=client.query(sql);assert not errors,(sql,errors)
@@ -2251,6 +2271,7 @@ print(json.dumps(result))
             generator_check('SELECT generate_series(1,2) AS v,row_number() OVER(ORDER BY generate_series(1,2)) FROM business.orders WHERE user_id=0 ORDER BY v',expected=[(1,1),(2,2)])
             generator_check('SELECT DISTINCT generate_series(1,2) AS v FROM business.orders WHERE user_id<3 ORDER BY v',expected=[(1,),(2,)])
             generator_check('SELECT DISTINCT ON(user_id) user_id,generate_series(1,2) AS v FROM business.orders WHERE user_id<2 ORDER BY user_id',expected=[(0,1),(0,2),(1,1),(1,2)])
+            generator_check('SELECT user_id,generate_series(1,1000000000) AS v FROM business.orders WHERE user_id<2 ORDER BY user_id DESC LIMIT 1',expected=[(1,1)])
             generator_check('SELECT generate_series(1,1000000000) FROM business.orders WHERE user_id=0 LIMIT 1',expected=[(1,)])
             for mode in ['force_custom_plan','force_generic_plan']:
                 query('SET plan_cache_mode='+mode)
@@ -2272,12 +2293,12 @@ print(json.dumps(result))
             generator_check('SELECT count(*) FROM (SELECT generate_series(1,3,0) FROM business.orders WHERE user_id<0) s',expected=[(0,)])
             generator_check('SELECT DISTINCT ON(user_id) user_id,generate_series(1,2) AS v FROM business.orders WHERE user_id<2 ORDER BY user_id,v DESC',expected=[(0,2),(1,2)])
             generator_check('SELECT user_id,generate_series(1,3) AS v FROM business.orders WHERE user_id<2 ORDER BY user_id,v LIMIT 2 OFFSET 1',expected=[(0,2),(0,3)])
-            query('CREATE ROLE cspark_generator_reader; SET ROLE cspark_generator_reader; PREPARE native_series_acl AS SELECT * FROM generate_series(1,3)')
-            query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.generate_series(integer,integer) FROM PUBLIC; SET ROLE cspark_generator_reader')
+            query('CREATE ROLE lemo_generator_reader; SET ROLE lemo_generator_reader; PREPARE native_series_acl AS SELECT * FROM generate_series(1,3)')
+            query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.generate_series(integer,integer) FROM PUBLIC; SET ROLE lemo_generator_reader')
             failed('EXECUTE native_series_acl','42501');failed('SELECT * FROM generate_series(1,3) LIMIT 0','42501')
-            query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.generate_series(integer,integer) TO PUBLIC; SET ROLE cspark_generator_reader')
+            query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.generate_series(integer,integer) TO PUBLIC; SET ROLE lemo_generator_reader')
             generator_check('EXECUTE native_series_acl',expected=[(1,),(2,),(3,)])
-            query('DEALLOCATE native_series_acl; RESET ROLE; DROP ROLE cspark_generator_reader')
+            query('DEALLOCATE native_series_acl; RESET ROLE; DROP ROLE lemo_generator_reader')
             rows,errors,_,_=client.query('SELECT count(*) FROM (SELECT generate_series(1,3,0) FROM business.orders WHERE user_id=0) s')
             assert not rows and errors and 'interval cannot be 0' in errors[0]['M'],(rows,errors)
             for sql in ['SELECT * FROM generate_series(1,3,0)','SELECT generate_series(1,3,0) FROM business.orders WHERE user_id=0']:
@@ -2290,7 +2311,7 @@ print(json.dumps(result))
             (root/'native-generators-acceptance.json').write_text(json.dumps({'queries':evidence,'semantics':'native streaming integer series; retained single-SRF frontend scope'},indent=2)+'\n')
             print('PASS native streaming integer series and ProjectSet phases',flush=True);return
         if args.case=='native-subqueries':
-            query('SET cspark.partitions=5')
+            query('SET lemo.query_partitions=5')
             evidence=[]
             def subquery_check(sql,reference=None):
                 rows,errors,description,_=client.query(sql);assert not errors,(sql,errors)
@@ -2365,25 +2386,25 @@ print(json.dumps(result))
                 client.socket.sendall(packet(b'B',portal+b'\0'+statement+b'\0'+struct.pack('!HHH',0,0,0))+packet(b'D',b'P'+portal+b'\0')+packet(b'E',portal+b'\0'+struct.pack('!I',0))+packet(b'S'))
                 rows,errors,portal_desc,_=client.read_until(b'Z');assert not errors and portal_desc==statement_desc and len(rows)==3,(mode,errors,rows,portal_desc,statement_desc)
             query('SET plan_cache_mode=auto')
-            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT(user_id) ON business.orders TO cspark_reader; SET ROLE cspark_reader')
+            query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT(user_id) ON business.orders TO lemo_reader; SET ROLE lemo_reader')
             assert query('SELECT o.user_id,EXISTS(SELECT 1 FROM business.orders i WHERE i.user_id=o.user_id) FROM business.orders o WHERE o.user_id=1')==[['1','t']]
             _,errors,_,_=client.query('SELECT (SELECT max(i.amount) FROM business.orders i) FROM business.orders o WHERE o.user_id=1');assert errors and errors[0]['C']=='42501',errors
-            query('RESET ROLE; GRANT SELECT(amount) ON business.orders TO cspark_reader; SET ROLE cspark_reader; PREPARE nested_acl AS SELECT (SELECT max(i.amount) FROM business.orders i) FROM business.orders o WHERE o.user_id=1')
-            query('RESET ROLE; REVOKE SELECT(amount) ON business.orders FROM cspark_reader; SET ROLE cspark_reader')
+            query('RESET ROLE; GRANT SELECT(amount) ON business.orders TO lemo_reader; SET ROLE lemo_reader; PREPARE nested_acl AS SELECT (SELECT max(i.amount) FROM business.orders i) FROM business.orders o WHERE o.user_id=1')
+            query('RESET ROLE; REVOKE SELECT(amount) ON business.orders FROM lemo_reader; SET ROLE lemo_reader')
             _,errors,_,_=client.query('EXECUTE nested_acl');assert errors and errors[0]['C']=='42501',errors
-            query('RESET ROLE; DEALLOCATE nested_acl; DROP OWNED BY cspark_reader; DROP ROLE cspark_reader')
+            query('RESET ROLE; DEALLOCATE nested_acl; DROP OWNED BY lemo_reader; DROP ROLE lemo_reader')
             _,errors,_,_=client.query('SELECT (SELECT amount FROM business.orders WHERE user_id<2) FROM business.orders o WHERE user_id=1')
             assert errors and errors[0]['C']!='0A000' and 'more than one row' in errors[0]['M'].lower(),errors
             assert query('SELECT count(*) FROM business.orders')==[['1000']]
             physical=json.loads(query('EXPLAIN (FORMAT JSON) '+body)[0][0])[0]
             assert physical['Planning Path']=='native' and 'fallback disabled' in physical['Distributed Plan'],physical
-            stats={key:int(value) for key,value in (x.split('=') for x in query('SELECT cspark_execution_stats()')[0][0].split())}
+            stats={key:int(value) for key,value in (x.split('=') for x in query('SELECT lemo_execution_stats()')[0][0].split())}
             assert stats['executor_entries']==0 and stats['custom_scan_plans']==0,stats
             (root/'native-subqueries-acceptance.json').write_text(json.dumps({'queries':evidence,'outcomes':outcomes,'stats':stats},indent=2)+'\n')
             print('PASS native subqueries, lexical correlation, NULL/empty and cardinality',flush=True)
             return
         if args.case=='native-relations':
-            query('SET cspark.partitions=5')
+            query('SET lemo.query_partitions=5')
             evidence=[]
             def relation_check(sql):
                 rows,errors,description,_=client.query(sql);assert not errors,(sql,errors)
@@ -2419,25 +2440,25 @@ print(json.dumps(result))
                 client.socket.sendall(packet(b'B',portal+b'\0'+statement+b'\0'+struct.pack('!HHH',0,0,0))+packet(b'D',b'P'+portal+b'\0')+packet(b'E',portal+b'\0'+struct.pack('!I',0))+packet(b'S'))
                 rows,errors,portal_desc,_=client.read_until(b'Z');assert not errors and portal_desc==statement_desc and rows==[['1.250','20'],['2.500','30']],(mode,errors,rows,portal_desc,statement_desc)
             query('SET plan_cache_mode=auto')
-            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT(user_id) ON business.orders TO cspark_reader; SET ROLE cspark_reader')
+            query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT(user_id) ON business.orders TO lemo_reader; SET ROLE lemo_reader')
             assert query('SELECT user_id FROM business.orders l JOIN business.orders r USING(user_id) WHERE user_id=1')==[['1']]
             _,errors,_,_=client.query('SELECT amount FROM business.orders l NATURAL JOIN business.orders r WHERE user_id=1')
             assert errors and errors[0]['C']=='42501',errors
             query('PREPARE relation_acl AS SELECT user_id FROM business.orders l JOIN business.orders r USING(user_id) WHERE user_id=1')
-            query('RESET ROLE; REVOKE SELECT(user_id) ON business.orders FROM cspark_reader; SET ROLE cspark_reader')
+            query('RESET ROLE; REVOKE SELECT(user_id) ON business.orders FROM lemo_reader; SET ROLE lemo_reader')
             _,errors,_,_=client.query('EXECUTE relation_acl');assert errors and errors[0]['C']=='42501',errors
-            query('RESET ROLE; DEALLOCATE relation_acl; DROP OWNED BY cspark_reader; DROP ROLE cspark_reader')
+            query('RESET ROLE; DEALLOCATE relation_acl; DROP OWNED BY lemo_reader; DROP ROLE lemo_reader')
             _,errors,_,_=client.query('SELECT DISTINCT ON (user_id) user_id,amount FROM business.orders ORDER BY amount')
             assert errors and errors[0]['C']=='42P10',errors
             physical=json.loads(query('EXPLAIN (FORMAT JSON) '+body)[0][0])[0]
             assert physical['Planning Path']=='native' and 'fallback disabled' in physical['Distributed Plan'],physical
-            stats={key:int(value) for key,value in (x.split('=') for x in query('SELECT cspark_execution_stats()')[0][0].split())}
+            stats={key:int(value) for key,value in (x.split('=') for x in query('SELECT lemo_execution_stats()')[0][0].split())}
             assert stats['executor_entries']==0 and stats['custom_scan_plans']==0,stats
             (root/'native-relations-acceptance.json').write_text(json.dumps({'queries':evidence,'stats':stats},indent=2)+'\n')
             print('PASS native CROSS/USING/NATURAL/DISTINCT ON and Describe/cache',flush=True)
             return
         if args.case=='native-values':
-            query('SET cspark.partitions=5')
+            query('SET lemo.query_partitions=5')
             evidence=[]
             def native_values_check(sql,reference=None):
                 rows,errors,description,_=client.query(sql)
@@ -2485,13 +2506,13 @@ print(json.dumps(result))
             query('SET plan_cache_mode=auto')
             physical=json.loads(query('EXPLAIN (FORMAT JSON) SELECT n FROM (VALUES (1),(2)) v(n)')[0][0])[0]
             assert physical['Planning Path']=='native' and 'fallback disabled' in physical['Distributed Plan'],physical
-            stats={key:int(value) for key,value in (x.split('=') for x in query('SELECT cspark_execution_stats()')[0][0].split())}
+            stats={key:int(value) for key,value in (x.split('=') for x in query('SELECT lemo_execution_stats()')[0][0].split())}
             assert stats['executor_entries']==0 and stats['custom_scan_plans']==0,stats
             (root/'native-values-acceptance.json').write_text(json.dumps({'queries':evidence,'stats':stats},indent=2)+'\n')
             print('PASS native VALUES Binder types, Describe/cache and Worker execution',flush=True)
             return
         if args.case in NATIVE_QUERY_CASES:
-            query('SET cspark.partitions=5')
+            query('SET lemo.query_partitions=5')
             from pg_native_query_checks import make_checks
             assert_composition, native_stats, distributed_explain, native_expected, numeric_bag, native_ordered_expected, native_advanced_check, sql, expected = make_checks(
                 query=query, db=db, file=file, native_files=native_files, root=root, explain_native=explain_native, literal=literal)
@@ -2596,7 +2617,7 @@ print(json.dumps(result))
         if args.case in (None,'statistics-contract'):
             for name,path in statistics_tables:
                 sql='SELECT k FROM business.'+name+' WHERE k IS NULL'
-                bound=root/(name+'.bound');bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                bound=root/(name+'.bound');bound.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 command=['--native-query',bound,'--shared-table',name+'='+str(path)]
                 text=explain_native(command);(root/(name+'-explain.txt')).write_text(text)
                 assert 'native_fragment' in text and ' local_plan' not in text and str(path) in text,text
@@ -2611,13 +2632,13 @@ print(json.dumps(result))
                     assert all(footer.row_group(i).column(0).statistics is None for i in range(2)),footer
                 assert query(sql)==[[None]]
                 sql='SELECT k FROM business.'+name+' WHERE k>CAST(100 AS BIGINT)'
-                bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                bound.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 text=explain_native(command)
                 assert 'native_fragment' in text and ' local_plan' not in text,text
                 assert query(sql)==[]
             # Removed options are rejected even when set to off; no hidden compatibility entry remains.
             for mode in ('on','off'):
-                for arguments in ([binary,'coordinator-serve','127.0.0.1:0',root/('removed-coordinator-'+mode)],):
+                for arguments in ([binary,'master','127.0.0.1:0',root/('removed-coordinator-'+mode)],):
                     result=subprocess.run(list(map(str,arguments))+['--analyze-statistics',mode],
                                           capture_output=True,text=True,timeout=30)
                     assert result.returncode and 'unknown' in result.stderr,result
@@ -2627,7 +2648,7 @@ print(json.dumps(result))
             cases=[("SELECT m.id,i.amount FROM business.money m JOIN business.items i ON m.id=i.id",'build=0'),
                    ("SELECT m.id,i.amount FROM business.items i JOIN business.money m ON m.id=i.id",'build=1')]
             for index,(sql,build) in enumerate(cases):
-                saved=root/('cbo-'+str(index)+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                saved=root/('cbo-'+str(index)+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 command=['--native-query',saved,'--shared-table','items='+str(typed),'--shared-table','money='+str(money),'--partitions','3']
                 normal=explain_native(command);costed=explain_native(command+['--native-optimizer-rule','join-order=off','--native-optimizer-rule','build-side-probe-side=off'])
                 # Physical selection/proof belongs to native_physical_optimizations.
@@ -2640,38 +2661,38 @@ print(json.dumps(result))
             # Native selection uses fixed Parquet stored bytes even for variable-width payloads.
             missing_sql='SELECT m.id,i.label FROM business.money m JOIN business.items i ON m.id=i.id'
             missing_plan=root/'cbo-missing-width.bound'
-            missing_plan.write_text(query('SELECT pg_catalog.cspark_compile('+literal(missing_sql)+')')[0][0])
+            missing_plan.write_text(query('SELECT pg_catalog.lemo_compile('+literal(missing_sql)+')')[0][0])
             missing_command=list(command);missing_command[missing_command.index('--native-query')+1]=missing_plan
             missing=explain_native(missing_command)
             (root/'cbo-missing-width.txt').write_text(missing)
             assert 'native_fragment' in missing and ' local_plan' not in missing,missing
             assert Counter(map(tuple,query(missing_sql)))==Counter((str(i),'你好') for i in (1,2,3))
-            bad=subprocess.run(list(map(str,[binary,'coordinator-serve','127.0.0.1:0',root/'unknown-aqe','--aqe-rule','unknown=on'])),capture_output=True,text=True,timeout=30)
+            bad=subprocess.run(list(map(str,[binary,'master','127.0.0.1:0',root/'unknown-aqe','--aqe-rule','unknown=on'])),capture_output=True,text=True,timeout=30)
             assert bad.returncode and 'unknown AQE rule' in bad.stderr,bad
             assert query('SELECT id FROM (SELECT id FROM business.money ORDER BY id) s ORDER BY id')==[['1'],['2'],['3']]
             replay_sql='SELECT o.user_id,m.id FROM business.orders o JOIN business.money m ON o.user_id=m.id'
-            replay_plan=root/'aqe-rules.bound';replay_plan.write_text(query('SELECT pg_catalog.cspark_compile('+literal(replay_sql)+')')[0][0])
+            replay_plan=root/'aqe-rules.bound';replay_plan.write_text(query('SELECT pg_catalog.lemo_compile('+literal(replay_sql)+')')[0][0])
             for mode in ('off','master-off','coalesce'):
                 job=root/('aqe-'+mode)
                 arguments=['--native-query',replay_plan,'--shared-table','orders='+str(file),'--shared-table','money='+str(money),'--partitions','3','--join-strategy','shuffle','--aqe-rule','coalesce='+('on' if mode=='coalesce' else 'off')]
                 if mode=='master-off':arguments.extend(['--aqe','off','--aqe-rule','coalesce=on'])
-                previous_trace=os.environ.get('CSPARK_QUERY_TRACE')
-                os.environ['CSPARK_QUERY_TRACE']='1'
+                previous_trace=os.environ.get('LEMO_QUERY_TRACE_ENABLED')
+                os.environ['LEMO_QUERY_TRACE_ENABLED']='1'
                 try:output=execute_native(job,arguments)
                 finally:
-                    if previous_trace is None:os.environ.pop('CSPARK_QUERY_TRACE',None)
-                    else:os.environ['CSPARK_QUERY_TRACE']=previous_trace
+                    if previous_trace is None:os.environ.pop('LEMO_QUERY_TRACE_ENABLED',None)
+                    else:os.environ['LEMO_QUERY_TRACE_ENABLED']=previous_trace
                 (root/('aqe-'+mode+'.txt')).write_text(output)
                 result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
                 assert Counter(db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall())==Counter((i,i) for i in (1,2,3))
                 revision=job/'result-coalescing.plan'
                 assert not revision.exists(),(mode,output)
             observer_off=root/'aqe-observer-off';observer_arguments=list(arguments)
-            previous=os.environ.get('CSPARK_QUERY_TRACE');os.environ['CSPARK_QUERY_TRACE']='0'
+            previous=os.environ.get('LEMO_QUERY_TRACE_ENABLED');os.environ['LEMO_QUERY_TRACE_ENABLED']='0'
             try:output=execute_native(observer_off,observer_arguments)
             finally:
-                if previous is None:os.environ.pop('CSPARK_QUERY_TRACE',None)
-                else:os.environ['CSPARK_QUERY_TRACE']=previous
+                if previous is None:os.environ.pop('LEMO_QUERY_TRACE_ENABLED',None)
+                else:os.environ['LEMO_QUERY_TRACE_ENABLED']=previous
             assert not (observer_off/'aqe-diagnostics.json').exists() and not (observer_off/'result-coalescing.plan').exists(),output
             result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
             assert Counter(db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall())==Counter((i,i) for i in (1,2,3))
@@ -2682,7 +2703,7 @@ print(json.dumps(result))
         if args.case in (None,'optimizer-next'):
             query('SET join_collapse_limit=1');query('SET from_collapse_limit=1')
             sql='SELECT COUNT(*),SUM(a.v+b.v+c.v+d.v) FROM business.join_order_1 a JOIN business.join_order_3 c ON a.k=c.k JOIN business.join_order_4 d ON c.k=d.k JOIN business.join_order_2 b ON d.k=b.k'
-            bound=root/'join-order.bound';bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+            bound=root/'join-order.bound';bound.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
             command=['--native-query',bound,'--partitions','3']
             for name,path in optimizer_tables:command.extend(['--shared-table',name+'='+str(path)])
             described=explain_native(command+['--native-optimizer-rule','join-order=on'])
@@ -2743,7 +2764,7 @@ print(json.dumps(result))
                         assert b'native.join_order_alternative_selected' in trace, (plan, trace)
                 else:
                     bound = root / (name + '.bound')
-                    bound.write_text(query('SELECT pg_catalog.cspark_compile(' + literal(small_sql) + ')')[0][0])
+                    bound.write_text(query('SELECT pg_catalog.lemo_compile(' + literal(small_sql) + ')')[0][0])
                     conservative = explain_native(['--native-query', bound, '--state-aggregates', 'off'])
                     (root / (name + '-complete.txt')).write_text(conservative)
                     assert b'native.aggregate_split_exported_state' in trace, (plan, trace)
@@ -2801,7 +2822,7 @@ print(json.dumps(result))
             assert Counter(map(tuple,query('SELECT id,price,wide,fraction FROM business.money')))==Counter(map(tuple,expected_money))
         # The unchanged pinned Q96 must also work with actual matching rows,
         # duplicates and NULL join keys, on two independently owned Workers.
-        peer_endpoint=start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'worker-peer'],'worker-peer')
+        peer_endpoint=start([binary,'worker',endpoint,'127.0.0.1:0',root/'worker-peer'],'worker-peer')
         peer_process=children[-1]
         # Listening precedes the asynchronous registration handshake. Even a
         # short focused case must start with both Workers actually schedulable.
@@ -2813,19 +2834,19 @@ print(json.dumps(result))
             assert peer_process.poll() is None,(root/'worker-peer.log').read_text()
             assert time.monotonic()<peer_deadline,('peer Worker registration deadline',members)
             time.sleep(.03)
-        query('SET search_path=business,pg_catalog,public; SET cspark.partitions=3')
+        query('SET search_path=business,pg_catalog,public; SET lemo.query_partitions=3')
         if args.case is None:
             q96=q96_path.read_text()
             expected_q96=[[str(v) for v in row] for row in db.execute(q96).fetchall()]
             assert expected_q96==[['2']] and query(q96)==expected_q96
-            (root/'q96.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q96)+')')[0][0])
+            (root/'q96.bound').write_text(query('SELECT pg_catalog.lemo_compile('+literal(q96)+')')[0][0])
             q19_path=ROOT/'scripts/tpcds/queries/q19.sql'
             assert hashlib.sha256(q19_path.read_bytes()).hexdigest()==pin['query_sha256']['q19.sql']
             q19=q19_path.read_text()
             expected_q19=[[None if v is None else str(v) for v in row] for row in db.execute(q19).fetchall()]
             assert expected_q19==[['42','brand','43','maker','49.36']],expected_q19
             assert query(q19)==expected_q19
-            (root/'q19.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q19)+')')[0][0])
+            (root/'q19.bound').write_text(query('SELECT pg_catalog.lemo_compile('+literal(q19)+')')[0][0])
             (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
         if args.case=='integer-types':
@@ -2860,7 +2881,7 @@ print(json.dumps(result))
                     oracle=sql.replace(relation,name);width=len(db.execute(oracle).description)
                     expected=[list(row) for row in db.execute('SELECT '+','.join('CAST(c'+str(i)+' AS VARCHAR)' for i in range(width))+' FROM ('+oracle+') q('+','.join('c'+str(i) for i in range(width))+')').fetchall()]
                     if index == 4:
-                        (root/(typ+'-aggregate.bound')).write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                        (root/(typ+'-aggregate.bound')).write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                     actual=query(sql);assert actual==expected,(sql,actual,expected)
                     record={'sql':sql,'rows':len(actual)}
                     if index == 11:
@@ -2872,7 +2893,7 @@ print(json.dumps(result))
                             sign_types.append(struct.unpack_from('!I',description,offset+6)[0]);offset+=18
                         assert sign_types[-1]==21,sign_types
                     if index in (0,2,3):
-                        saved=root/(typ+'-plan-'+str(index)+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                        saved=root/(typ+'-plan-'+str(index)+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                         composition=shlex.split(saved.read_text())[2]
                         source_kind={'tinyint':14,'utinyint':15,'usmallint':16,'uinteger':17,'ubigint':18}[typ]
                         assert 'field 2 "value" '+str(source_kind)+' ' in composition,composition
@@ -2938,7 +2959,7 @@ print(json.dumps(result))
                     actual=query(sql);assert actual==expected,(sql,actual,expected)
                     record={'sql':sql,'rows':len(actual)}
                     if index in (0,2,3):
-                        saved=root/(typ+'-plan-'+str(index)+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                        saved=root/(typ+'-plan-'+str(index)+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                         physical=explain_native(['--native-query',saved,'--partitions','3','--join-strategy','shuffle','--shared-table',name+'='+str(temporal_files[name])])
                         saved.with_suffix('.txt').write_text(physical);record['plan']=str(saved.with_suffix('.txt'))
                         # Native Gather is valid for these tiny sources; full row/type/binary checks remain.
@@ -3008,7 +3029,7 @@ print(json.dumps(result))
                 expected=[[canonical(v) for v in row] for row in rows]
                 actual=query(sql);assert actual==expected,(sql,actual,expected)
                 if sql in queries[:4]:
-                    saved=root/('timestamp-plan-'+str(len(evidence))+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                    saved=root/('timestamp-plan-'+str(len(evidence))+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                     physical=explain_native(['--native-query',saved,'--partitions','3','--join-strategy','shuffle','--shared-table','timestamp_values='+str(timestamp_file)])
                     saved.with_suffix('.txt').write_text(physical)
                     # Native Gather is valid for these tiny sources; full row/type/binary checks remain.
@@ -3083,7 +3104,7 @@ print(json.dumps(result))
                 actual=query(sql);assert actual==expected,(sql,actual,expected)
                 record={'sql':sql,'rows':len(actual)}
                 if sql in (queries[0],queries[6],queries[9]):
-                    saved=root/('blob-plan-'+str(len(evidence))+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                    saved=root/('blob-plan-'+str(len(evidence))+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                     physical=explain_native(['--native-query',saved,'--partitions','3','--join-strategy','shuffle','--shared-table','blob_values='+str(blob_file)])
                     plan_file=saved.with_suffix('.txt');plan_file.write_text(physical);record['physical_plan']=str(plan_file)
                     # Native Gather is valid for these tiny sources; full row/type/binary checks remain.
@@ -3151,7 +3172,7 @@ print(json.dumps(result))
                 actual=query(sql);assert actual==expected,(sql,actual,expected)
                 record={'sql':sql,'rows':len(actual)}
                 if sql in (queries[0],queries[7],queries[10]):
-                    saved=root/('uuid-plan-'+str(len(evidence))+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                    saved=root/('uuid-plan-'+str(len(evidence))+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                     physical=explain_native(['--native-query',saved,'--partitions','3','--join-strategy','shuffle','--shared-table','uuid_values='+str(uuid_file)])
                     plan_file=saved.with_suffix('.txt');plan_file.write_text(physical);record['physical_plan']=str(plan_file)
                     # Native Gather is valid for these tiny sources; full row/type/binary checks remain.
@@ -3512,7 +3533,7 @@ print(json.dumps(result))
                         ('prefix',f'SELECT a.k,(SELECT b.v FROM {rhs} WHERE b.k=a.k ORDER BY b.s LIMIT $1 OFFSET $2) FROM {lhs} ORDER BY a.k DESC LIMIT 1','2,0'),
                     ]:
                         if args.case=='parameter-prefix' and name!='prefix':continue
-                        if name=='prefix':(root/('parameter-prefix-'+mode+'.bound')).write_text(query('SELECT pg_catalog.cspark_compile('+literal(body.replace('$1','2').replace('$2','0'))+')')[0][0])
+                        if name=='prefix':(root/('parameter-prefix-'+mode+'.bound')).write_text(query('SELECT pg_catalog.lemo_compile('+literal(body.replace('$1','2').replace('$2','0'))+')')[0][0])
                         sql=f'PREPARE slice_{name}(bigint,bigint) AS '+body;query(sql);oracle(sql);check(f'EXECUTE slice_{name}({arguments})');query('DEALLOCATE slice_'+name);oracle('DEALLOCATE slice_'+name)
                 query('SET plan_cache_mode=auto');oracle('SET plan_cache_mode=auto')
                 if args.case in ('parameter-acl','parameter-slice'):
@@ -3524,9 +3545,9 @@ print(json.dumps(result))
                     query('DEALLOCATE exact_slice');oracle('DEALLOCATE exact_slice')
                     body='SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.id=a.id ORDER BY b.amount LIMIT $1 OFFSET $2) FROM business.items a WHERE a.id<2 ORDER BY a.id'
                     oracle('PREPARE reader_slice(bigint,bigint) AS '+body.replace('business.items','items'))
-                    query('CREATE ROLE cspark_reader; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT(id,amount) ON business.items TO cspark_reader; SET ROLE cspark_reader; SET plan_cache_mode=force_generic_plan')
+                    query('CREATE ROLE lemo_reader; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT(id,amount) ON business.items TO lemo_reader; SET ROLE lemo_reader; SET plan_cache_mode=force_generic_plan')
                     query('PREPARE reader_slice(bigint,bigint) AS '+body);check('EXECUTE reader_slice(1,0)')
-                    query('RESET ROLE; REVOKE SELECT(amount) ON business.items FROM cspark_reader; SET ROLE cspark_reader')
+                    query('RESET ROLE; REVOKE SELECT(amount) ON business.items FROM lemo_reader; SET ROLE lemo_reader')
                     rows,errors,_,_=client.query('EXECUTE reader_slice(0,1)');assert errors and errors[0]['C']=='42501',(rows,errors)
                     errors_checked.append({'sql':'EXECUTE reader_slice(0,1)','cpp':'42501','kind':'cached source column revoke'})
                     query('RESET ROLE; SET plan_cache_mode=auto')
@@ -3577,8 +3598,8 @@ print(json.dumps(result))
                     rows,errors,_,_=client.query(sql);_,pg_errors,_,_=oracle_client.query(sql)
                     assert errors and errors[0]['C']=='XX000' and 'more than one row' in errors[0]['M'] and pg_errors and pg_errors[0]['C']=='21000',(sql,rows,errors,pg_errors)
                     failures.append({'sql':sql,'cpp':errors[0]['C'],'pg':pg_errors[0]['C']})
-                query('CREATE ROLE cspark_slice_reader; GRANT USAGE ON SCHEMA business TO cspark_slice_reader; GRANT SELECT(id,amount) ON business.items TO cspark_slice_reader')
-                query('CREATE FUNCTION business.slice_key(integer) RETURNS integer LANGUAGE SQL IMMUTABLE AS '+literal('SELECT $1')+'; REVOKE EXECUTE ON FUNCTION business.slice_key(integer) FROM PUBLIC; SET ROLE cspark_slice_reader')
+                query('CREATE ROLE lemo_slice_reader; GRANT USAGE ON SCHEMA business TO lemo_slice_reader; GRANT SELECT(id,amount) ON business.items TO lemo_slice_reader')
+                query('CREATE FUNCTION business.slice_key(integer) RETURNS integer LANGUAGE SQL IMMUTABLE AS '+literal('SELECT $1')+'; REVOKE EXECUTE ON FUNCTION business.slice_key(integer) FROM PUBLIC; SET ROLE lemo_slice_reader')
                 acl=[]
                 for sql in [
                     'SELECT a.k,(SELECT b.amount FROM business.items b WHERE b.id=a.k ORDER BY b.label LIMIT 0 OFFSET 1) FROM (VALUES (1),(2)) a(k)',
@@ -4003,7 +4024,7 @@ print(json.dumps(result))
                 'SELECT active,GROUPING(active),COUNT(*),generate_series(1,2) AS value FROM business.items WHERE id<3 GROUP BY ROLLUP(active) HAVING GROUPING(active)=1 OR COUNT(*)>1 ORDER BY GROUPING(active),active NULLS FIRST,value',
             ]
             if args.case=='grouping-series':
-                (root/'grouping-series.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(grouping_series_sql[0])+')')[0][0])
+                (root/'grouping-series.bound').write_text(query('SELECT pg_catalog.lemo_compile('+literal(grouping_series_sql[0])+')')[0][0])
                 for sql in grouping_series_sql:check(sql)
                 (root/'grouping-series-acceptance.json').write_text(json.dumps({'queries':evidence},indent=2)+'\n')
                 print('PASS grouping series seeds',flush=True);return
@@ -4087,7 +4108,7 @@ print(json.dumps(result))
                     'SELECT a.id,COALESCE(a.id,(SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id)) FROM business.items a ORDER BY a.id',
                     'SELECT COUNT((SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id)) FILTER(WHERE a.id<>2) FROM business.items a',
                 ]:
-                    if 'ORDER BY a.id LIMIT 1' in sql:(root/'sorted-scalar-demand.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                    if 'ORDER BY a.id LIMIT 1' in sql:(root/'sorted-scalar-demand.bound').write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                     check(sql)
                 for sql in [
                     'SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.id=a.id) FROM business.items a GROUP BY a.id ORDER BY a.id',
@@ -4227,7 +4248,7 @@ print(json.dumps(result))
                     'SELECT EXISTS(SELECT 1 FROM business.items b WHERE b.id+a.id<a.amount) FROM business.items a',
                 ]:
                     pending.append(native_baseline(sql,ordered=False))
-                query('CREATE ROLE cspark_reader; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT(id) ON business.items TO cspark_reader; SET ROLE cspark_reader')
+                query('CREATE ROLE lemo_reader; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT(id) ON business.items TO lemo_reader; SET ROLE lemo_reader')
                 sql='SELECT a.id,EXISTS(SELECT 1 FROM business.items b WHERE b.amount<a.id LIMIT 0) FROM business.items a'
                 rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='42501',(sql,rows,errors)
                 pending.append({'sql':sql,'reason':'retained inner relation column permission 42501'})
@@ -4455,11 +4476,17 @@ print(json.dumps(result))
             for suffix in ['LIMIT 1','LIMIT 1 OFFSET 1','ORDER BY id LIMIT 2','ORDER BY id LIMIT 0']:
                 check('SELECT id,SUM(MOD(100,id-2)) OVER(ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW) FROM business.items '+suffix)
             check('SELECT id,v FROM (SELECT id,SUM(MOD(100,id-2)) OVER(ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW) v FROM business.items) x WHERE id=0 LIMIT 1')
-            check('SELECT id,SUM(MOD(100,id-2)) OVER(PARTITION BY active ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW) FROM business.items LIMIT 1')
-            pending=[]
+            # A finite throwing partitioned Window cannot use a closed single
+            # task under the Stage-before-execution contract. Local DuckDB's
+            # error/result is not a proof of distributed eligibility.
+            unsupported_window='SELECT id,SUM(MOD(100,id-2)) OVER(PARTITION BY active ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW) FROM business.items LIMIT 1'
+            rows,errors,_,_=client.query(unsupported_window)
+            assert not rows and errors and errors[0]['C']=='XX000' and \
+                'physical_capability_unavailable' in errors[0]['M'] and \
+                'closed evaluation would execute a partitioned window in a single task' in errors[0]['M'],(rows,errors)
+            pending=[{'sql':unsupported_window,'reason':'finite throwing partitioned window rejected before Stage generation'}]
             for sql in [
                 'SELECT id,v FROM (SELECT id,SUM(MOD(100,id-2)) OVER(ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW) v FROM business.items) x WHERE id=0 LIMIT 1',
-                'SELECT id,SUM(MOD(100,id-2)) OVER(PARTITION BY active ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW) FROM business.items LIMIT 1',
             ]:
                 check(sql)
             query('PREPARE aggregate_argument_parameter(integer) AS SELECT id,SUM(MOD(id,$1-id)) OVER(ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) FROM business.items ORDER BY id')
@@ -4468,7 +4495,7 @@ print(json.dumps(result))
             shared_sql='WITH x AS MATERIALIZED (SELECT id,SUM(MOD(id,id)) FILTER(WHERE id>0) OVER w v,COUNT(*) FILTER(WHERE active) OVER w n,REGR_COUNT(NULL::double precision,MOD(id,0)) FILTER(WHERE id<0) OVER w r FROM business.items WINDOW w AS (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING)) SELECT a.id,a.v,b.v,a.n,b.n,a.r,b.r FROM x a JOIN x b ON a.id=b.id ORDER BY a.id'
             check(shared_sql)
             replay_sql=shared_sql.replace('MOD(id,id)','MOD(id,CASE WHEN id=0 THEN 1 ELSE id END)').replace('MOD(id,0)','MOD(id,1)')
-            expected=check(replay_sql);shared=query('SELECT pg_catalog.cspark_compile('+literal(replay_sql)+')')[0][0]
+            expected=check(replay_sql);shared=query('SELECT pg_catalog.lemo_compile('+literal(replay_sql)+')')[0][0]
             shared_bound=root/'shared-aggregate-demand.bound';shared_bound.write_text(shared);assert shared.startswith('CSPARK_NATIVE_QUERY ') and shlex.split(shared)[2].startswith('CSPARK_NATIVE_COMPOSITION ')
             run([install/'bin/pg_ctl','-D',oracle_data,'-m','fast','-w','stop']);oracle_process.wait(timeout=15)
             run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
@@ -4536,7 +4563,7 @@ print(json.dumps(result))
             for condition in ['false','id=22']:
                 sql='SELECT id,LAG(CAST(1 AS DOUBLE PRECISION)/(22-id),1,-9) OVER(ORDER BY id) FROM business.items WHERE '+condition+' ORDER BY id'
                 check_lazy(sql,[] if condition=='false' else [[22,-9]])
-            saved=query('SELECT pg_catalog.cspark_compile('+literal(mixed)+')')[0][0];assert saved.startswith('CSPARK_NATIVE_QUERY ') and shlex.split(saved)[2].startswith('CSPARK_NATIVE_COMPOSITION '),saved
+            saved=query('SELECT pg_catalog.lemo_compile('+literal(mixed)+')')[0][0];assert saved.startswith('CSPARK_NATIVE_QUERY ') and shlex.split(saved)[2].startswith('CSPARK_NATIVE_COMPOSITION '),saved
             (root/'lazy-offset.bound').write_text(saved)
             (root/'lazy-offset-acceptance.json').write_text(json.dumps({'checks':evidence,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS lazy LAG/LEAD '+str(len(evidence))+' independent value/offset/default/error checks',flush=True)
@@ -4618,9 +4645,9 @@ print(json.dumps(result))
             frame_lazy('SELECT id,FIRST_VALUE(MOD(id,0)) OVER w,LAST_VALUE(MOD(id,0)) OVER w,NTH_VALUE(MOD(id,0),1) OVER w FROM business.items WINDOW w AS (ORDER BY active NULLS FIRST GROUPS BETWEEN CURRENT ROW AND CURRENT ROW EXCLUDE GROUP) ORDER BY id',[[str(i),None,None,None] for i in range(23)])
             frame_lazy('SELECT NTH_VALUE(amount,MOD(id,0)) OVER(ORDER BY id) FROM business.items WHERE false',[])
             lazy_sql='SELECT id,FIRST_VALUE(CAST(100.0/id AS INTEGER)) OVER(ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM business.items ORDER BY id'
-            lazy_saved=query('SELECT pg_catalog.cspark_compile('+literal(lazy_sql)+')')[0][0];assert lazy_saved.startswith('CSPARK_NATIVE_QUERY ') and shlex.split(lazy_saved)[2].startswith('CSPARK_NATIVE_COMPOSITION '),lazy_saved
+            lazy_saved=query('SELECT pg_catalog.lemo_compile('+literal(lazy_sql)+')')[0][0];assert lazy_saved.startswith('CSPARK_NATIVE_QUERY ') and shlex.split(lazy_saved)[2].startswith('CSPARK_NATIVE_COMPOSITION '),lazy_saved
             (root/'lazy-frame-values.bound').write_text(lazy_saved)
-            saved=query('SELECT pg_catalog.cspark_compile('+literal(requests[2])+')')[0][0];assert saved.startswith('CSPARK_NATIVE_QUERY ') and shlex.split(saved)[2].startswith('CSPARK_NATIVE_COMPOSITION '),saved
+            saved=query('SELECT pg_catalog.lemo_compile('+literal(requests[2])+')')[0][0];assert saved.startswith('CSPARK_NATIVE_QUERY ') and shlex.split(saved)[2].startswith('CSPARK_NATIVE_COMPOSITION '),saved
             (root/'window-values.bound').write_text(saved)
             (root/'window-values-acceptance.json').write_text(json.dumps({'queries':evidence,'types':len(samples),'descriptions':descriptions,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS FIRST/LAST/NTH '+str(len(evidence))+' queries, 19 type identities, frames, NULLs, parameters, nested scopes and errors',flush=True)
@@ -4677,7 +4704,7 @@ print(json.dumps(result))
                 request='SELECT id,SUM(amount) OVER(ORDER BY id GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE GROUP) FROM business.items WHERE '+condition+' ORDER BY id'
                 wanted=db.execute(request.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()
                 assert [[int(row[0]),None if row[1] is None else Decimal(row[1])] for row in query(request)]==[list(row) for row in wanted];evidence.append(request)
-            saved=query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0];assert saved.startswith('CSPARK_NATIVE_QUERY ') and shlex.split(saved)[2].startswith('CSPARK_NATIVE_COMPOSITION '),saved
+            saved=query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0];assert saved.startswith('CSPARK_NATIVE_QUERY ') and shlex.split(saved)[2].startswith('CSPARK_NATIVE_COMPOSITION '),saved
             (root/'window-frames.bound').write_text(saved)
             (root/'window-frames-acceptance.json').write_text(json.dumps({'queries':evidence,'independent_group_formulas':64,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS GROUPS/EXCLUDE '+str(len(evidence))+' SQL cases, independent peers, parameters, errors, mixed windows',flush=True)
@@ -4704,7 +4731,7 @@ print(json.dumps(result))
                 wanted=db.execute(sql.replace('business.items','read_parquet('+literal(typed)+')').replace('business.money','money')).fetchall()
                 expected=[[None if v is None else 't' if v is True else 'f' if v is False else str(v) for v in row] for row in wanted]
                 actual=query(sql);assert actual==expected,(sql,actual,expected)
-                saved=query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0]
+                saved=query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0]
                 assert '__parameter_' not in saved and '__domain_' not in saved,(sql,saved)
                 routing_evidence.append({'sql':sql,'rows':len(actual),'no_generated_parameter_domain':True})
             # Real RHS references still take the existing correlated lowering.
@@ -4765,7 +4792,7 @@ print(json.dumps(result))
             wanted=db.execute(nested.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()
             assert [[int(r[0]),float(r[1]),float(r[2])] for r in query(nested)]==[list(r) for r in wanted],nested
             evidence.append(nested)
-            saved=query('SELECT pg_catalog.cspark_compile('+literal(mixed)+')')[0][0]
+            saved=query('SELECT pg_catalog.lemo_compile('+literal(mixed)+')')[0][0]
             assert saved.startswith('CSPARK_NATIVE_QUERY ') and shlex.split(saved)[2].startswith('CSPARK_NATIVE_COMPOSITION '),saved
             (root/'fractional-ranking.bound').write_text(saved)
             (root/'fractional-ranking-acceptance.json').write_text(json.dumps({'queries':evidence,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
@@ -4781,7 +4808,7 @@ print(json.dumps(result))
                     _,_,oid,_,typmod,_=struct.unpack('!IhIhiH',description[offset:offset+18]);offset+=18
                     fields.append((name,oid,typmod))
                 return fields
-            def lag_check(sql,oracle=None):
+            def lag_check(sql,oracle=None,ordered=True):
                 reference=oracle or sql
                 for name,path in sources.items():reference=reference.replace('business.'+name,'read_parquet('+literal(path)+')')
                 expected=db.execute(reference);columns=expected.description;wanted=expected.fetchall()
@@ -4798,8 +4825,10 @@ print(json.dumps(result))
                             result.append('NaN' if math.isnan(number) else str(number) if math.isinf(number) else struct.pack('!f',number) if str(kind)=='FLOAT' else number)
                         else:result.append(Decimal(str(value)))
                     return result
-                assert [normalize(row) for row in rows]==[normalize(row) for row in wanted],(sql,rows,wanted)
-                evidence.append({'sql':sql,'fields':fields,'rows':len(rows)})
+                actual=[tuple(normalize(row)) for row in rows]
+                reference_rows=[tuple(normalize(row)) for row in wanted]
+                assert (actual==reference_rows if ordered else Counter(actual)==Counter(reference_rows)),(sql,rows,wanted)
+                evidence.append({'sql':sql,'fields':fields,'rows':len(rows),'ordered':ordered})
                 return rows,fields
             types=[('items','id','id','-1'),('items','amount','id','-9'),('items','label','id',"'missing'"),
                    ('items','active','id','false'),('items','day','id',"DATE '2000-01-01'"),
@@ -4808,8 +4837,8 @@ print(json.dumps(result))
                    ('floating','value','value NULLS FIRST','CAST(0 AS DOUBLE PRECISION)')]
             for table,value,order,fallback in types:
                 for name in ('LAG','LEAD'):
-                    for args in [value,value+',0',value+',2,'+fallback]:
-                        lag_check('SELECT '+value+' AS v,'+name+'('+args+') OVER(ORDER BY '+order+') AS shifted FROM business.'+table+' ORDER BY '+order)
+                    for call_arguments in [value,value+',0',value+',2,'+fallback]:
+                        lag_check('SELECT '+value+' AS v,'+name+'('+call_arguments+') OVER(ORDER BY '+order+') AS shifted FROM business.'+table+' ORDER BY '+order)
             for name in lag_types:
                 table='business.lag_'+name
                 base=query('SELECT id,value FROM '+table+' ORDER BY id')
@@ -4826,7 +4855,7 @@ print(json.dumps(result))
                 lag_check('SELECT id,LAG(id) OVER w AS previous,LEAD(id) OVER w AS following FROM business.items WINDOW w AS (ORDER BY id '+frame+') ORDER BY id')
             for frame in ['ROWS BETWEEN (-1) PRECEDING AND CURRENT ROW','GROUPS BETWEEN NULL PRECEDING AND CURRENT ROW','RANGE BETWEEN NULL PRECEDING AND CURRENT ROW']:
                 lag_check('SELECT LAG(id) OVER(ORDER BY id '+frame+') AS lag FROM business.items',
-                          'SELECT LAG(id) OVER(ORDER BY id '+frame.replace('NULL PRECEDING','NULL::BIGINT PRECEDING')+') AS lag FROM business.items')
+                          'SELECT LAG(id) OVER(ORDER BY id '+frame.replace('NULL PRECEDING','NULL::BIGINT PRECEDING')+') AS lag FROM business.items',ordered=False)
             lag_check('SELECT id,LAG(amount) OVER w AS previous,SUM(amount) OVER w AS total,ROW_NUMBER() OVER w AS n FROM business.items WINDOW w AS (PARTITION BY active ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) ORDER BY id')
             lag_check('SELECT id,LAG(label,1,NULL) OVER(ORDER BY id) AS previous FROM business.items WHERE false ORDER BY id')
             lag_check('SELECT id,LAG(price,1,NULL) OVER(ORDER BY id) AS previous FROM business.money ORDER BY id')
@@ -4851,14 +4880,14 @@ print(json.dumps(result))
             query('DEALLOCATE lag_parameters')
             query('PREPARE lag_narrow_frame(bigint) AS SELECT LAG(id) OVER(ORDER BY id ROWS BETWEEN CAST($1 AS INTEGER) PRECEDING AND CURRENT ROW) FROM business.items')
             evidence.append(native_oracle('EXECUTE lag_narrow_frame(2147483648)',reference='SELECT LAG(id) OVER(ORDER BY id ROWS BETWEEN CAST(2147483648 AS INTEGER) PRECEDING AND CURRENT ROW) AS lag FROM read_parquet('+literal(typed)+')',error=('XX000','out of range')))
-            lag_check('EXECUTE lag_narrow_frame(1)','SELECT LAG(id) OVER(ORDER BY id ROWS BETWEEN CAST(1 AS INTEGER) PRECEDING AND CURRENT ROW) AS lag FROM business.items')
+            lag_check('EXECUTE lag_narrow_frame(1)','SELECT LAG(id) OVER(ORDER BY id ROWS BETWEEN CAST(1 AS INTEGER) PRECEDING AND CURRENT ROW) AS lag FROM business.items',ordered=False)
             query('DEALLOCATE lag_narrow_frame')
             for i,request in enumerate([
                 'SELECT LAG(id) OVER(ORDER BY id) AS previous FROM business.items',
                 'SELECT LEAD(label,1,\'missing\') OVER(ORDER BY id) AS following FROM business.items',
                 'SELECT LAG(price) OVER(ORDER BY id) AS previous FROM business.money',
             ]):
-                _,fields=lag_check(request);statement=('lag_schema'+str(i)).encode();portal=('lag_portal'+str(i)).encode()
+                _,fields=lag_check(request,ordered=False);statement=('lag_schema'+str(i)).encode();portal=('lag_portal'+str(i)).encode()
                 client.socket.sendall(packet(b'P',statement+b'\0'+request.encode()+b'\0'+struct.pack('!H',0))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
                 _,errors,desc,_=client.read_until(b'Z');assert not errors and lag_fields(desc)==fields,(request,errors)
                 client.socket.sendall(packet(b'B',portal+b'\0'+statement+b'\0'+struct.pack('!HHH',0,0,0))+packet(b'D',b'P'+portal+b'\0')+packet(b'S'))
@@ -4873,11 +4902,11 @@ print(json.dumps(result))
             sql='SELECT LAG(id) OVER w,SUM(id) OVER w FROM business.items WINDOW w AS (ORDER BY id RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)'
             wanted=[(None if i==0 else str(i-1),str(sum(range(max(0,i-1),i+1)))) for i in range(23)]
             assert Counter(map(tuple,query(sql)))==Counter(wanted),sql
-            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader; SET ROLE cspark_reader')
+            query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.items TO lemo_reader; SET ROLE lemo_reader')
             query('PREPARE lag_acl AS SELECT LAG(id) OVER(ORDER BY id) FROM business.items')
-            query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.lag(anyelement) FROM PUBLIC; SET ROLE cspark_reader')
-            failed('EXECUTE lag_acl','42501');query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.lag(anyelement) TO PUBLIC; DEALLOCATE lag_acl; DROP OWNED BY cspark_reader; DROP ROLE cspark_reader')
-            bound=query('SELECT pg_catalog.cspark_compile('+literal(peer_sql)+')')[0][0];(root/'lag-lead.bound').write_text(bound)
+            query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.lag(anyelement) FROM PUBLIC; SET ROLE lemo_reader')
+            failed('EXECUTE lag_acl','42501');query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.lag(anyelement) TO PUBLIC; DEALLOCATE lag_acl; DROP OWNED BY lemo_reader; DROP ROLE lemo_reader')
+            bound=query('SELECT pg_catalog.lemo_compile('+literal(peer_sql)+')')[0][0];(root/'lag-lead.bound').write_text(bound)
             assert bound.startswith('CSPARK_NATIVE_QUERY ') and shlex.split(bound)[2].startswith('CSPARK_NATIVE_COMPOSITION '),bound
             (root/'lag-lead-acceptance.json').write_text(json.dumps({'checks':evidence,'same_spec_peer_order':True,'describe_checks':schemas,'fallible_argument_errors':True,'function_acl_cached_revoke':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},ensure_ascii=False,indent=2)+'\n')
 
@@ -4950,15 +4979,15 @@ print(json.dumps(result))
                 distinct_check('EXECUTE distinct_parameter('+value+')','SELECT DISTINCT ON(k) k,r FROM using_right WHERE r>='+value+' ORDER BY k,r DESC')
             query('DEALLOCATE distinct_parameter')
             failed('SELECT DISTINCT ON(k) k,r FROM business.using_right ORDER BY r,k','42P10')
-            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT(k,r) ON business.using_right TO cspark_reader; SET ROLE cspark_reader')
+            query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT(k,r) ON business.using_right TO lemo_reader; SET ROLE lemo_reader')
             distinct_check('SELECT DISTINCT ON(k) k,r FROM business.using_right ORDER BY k,r DESC')
             failed('SELECT DISTINCT ON(k) k,r FROM business.using_right ORDER BY k,tag','42501')
             query('PREPARE distinct_acl AS SELECT DISTINCT ON(k) k,r FROM business.using_right ORDER BY k,r DESC')
-            query('RESET ROLE; REVOKE SELECT(r) ON business.using_right FROM cspark_reader; SET ROLE cspark_reader')
+            query('RESET ROLE; REVOKE SELECT(r) ON business.using_right FROM lemo_reader; SET ROLE lemo_reader')
             failed('EXECUTE distinct_acl','42501')
-            query('DEALLOCATE distinct_acl; RESET ROLE; DROP OWNED BY cspark_reader; DROP ROLE cspark_reader')
+            query('DEALLOCATE distinct_acl; RESET ROLE; DROP OWNED BY lemo_reader; DROP ROLE lemo_reader')
             for index in [0,2,13,15]:
-                (root/('distinct-on-'+str(index)+'.bound')).write_text(query('SELECT pg_catalog.cspark_compile('+literal(queries[index])+')')[0][0])
+                (root/('distinct-on-'+str(index)+'.bound')).write_text(query('SELECT pg_catalog.lemo_compile('+literal(queries[index])+')')[0][0])
             (root/'distinct-on-acceptance.json').write_text(json.dumps({'checks':evidence,'describe_checks':schemas,'column_acl_and_cached_revoke':True,'unordered_and_tied_row_membership_checked':True,'independent_winners_checked':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},ensure_ascii=False,indent=2)+'\n')
             print('PASS resident DISTINCT ON: '+str(len(evidence))+' ordered SQL comparisons, NULLs/duplicates, hidden keys, whole-row winners and nesting',flush=True)
             if args.case=='distinct-on':return
@@ -5104,14 +5133,14 @@ print(json.dumps(result))
             check_using('EXECUTE using_parameter(3)','SELECT k,l,r FROM using_left a FULL JOIN using_right b USING(k) WHERE k>=3')
             check_using('EXECUTE using_parameter(NULL)','SELECT k,l,r FROM using_left a FULL JOIN using_right b USING(k) WHERE k>=NULL')
             query('DEALLOCATE using_parameter')
-            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT(k) ON business.using_left,business.using_right TO cspark_reader')
-            query('SET ROLE cspark_reader')
+            query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT(k) ON business.using_left,business.using_right TO lemo_reader')
+            query('SET ROLE lemo_reader')
             check_using('SELECT k FROM business.using_left a FULL JOIN business.using_right b USING(k)')
             failed('SELECT k,l FROM business.using_left a FULL JOIN business.using_right b USING(k)','42501')
             query('PREPARE using_acl AS SELECT k FROM business.using_left a NATURAL JOIN (SELECT k FROM business.using_right) b')
-            query('RESET ROLE; REVOKE SELECT(k) ON business.using_right FROM cspark_reader; SET ROLE cspark_reader')
+            query('RESET ROLE; REVOKE SELECT(k) ON business.using_right FROM lemo_reader; SET ROLE lemo_reader')
             failed('EXECUTE using_acl','42501')
-            query('DEALLOCATE using_acl; RESET ROLE; DROP OWNED BY cspark_reader; DROP ROLE cspark_reader')
+            query('DEALLOCATE using_acl; RESET ROLE; DROP OWNED BY lemo_reader; DROP ROLE lemo_reader')
             (root/'join-using-acceptance.json').write_text(json.dumps({'checks':evidence,'describe_checks':schema_evidence,'column_acl_and_cached_revoke':True,'independent_full_join_bag':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},ensure_ascii=False,indent=2)+'\n')
             print('PASS resident JOIN USING/NATURAL: '+str(len(evidence))+' SQL comparisons, labels/types, NULLs, duplicates, aliases, nesting and parameters',flush=True)
             if args.case=='join-using':return
@@ -5168,7 +5197,7 @@ print(json.dumps(result))
                             assert (math.isnan(observed) and math.isnan(reference)) or observed==reference or math.isclose(observed,reference,rel_tol=1e-6,abs_tol=1e-12),(sql,value,reference)
                         elif isinstance(reference,(int,Decimal)):assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                         else:assert value==str(reference),(sql,value,reference)
-                saved=root/('shuffle-'+str(len(evidence))+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                saved=root/('shuffle-'+str(len(evidence))+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 command=['--native-query',saved,'--partitions','3']
                 for table,path in mapping.items():command.extend(['--shared-table',table+'='+str(path)])
                 physical=explain_native(command);plan_file=saved.with_suffix('.txt');plan_file.write_text(physical)
@@ -5182,7 +5211,7 @@ print(json.dumps(result))
             (root/'shuffle-acceptance.json').write_text(json.dumps({'cases':evidence,'partitions':3,'workers':[worker_endpoint,peer_endpoint],'sort_key_error_before_results':True},indent=2)+'\n')
             print('PASS typed Hash/Range Shuffle, keyed windows/outer/semi/anti/sets/grouping and ordered PG delivery',root);return
         if args.case in ('builtin-permissions','builtin-permission-probe'):
-            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
+            query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.items TO lemo_reader')
             checks=[('lower(text)','LOWER(label)'),('abs(integer)','ABS(id)'),('sum(integer)','SUM(id)'),('avg(integer)','AVG(id)'),
                     ('bool_and(boolean)','BOOL_AND(active)'),('var_pop(integer)','VAR_POP(id)'),('count()','COUNT(*)'),
                     ('row_number()','ROW_NUMBER() OVER(ORDER BY id)'),('int4pl(integer,integer)','id+1'),('int4div(integer,integer)','id/2'),
@@ -5191,14 +5220,14 @@ print(json.dumps(result))
             evidence=[]
             for index,(signature,expression) in enumerate(checks):
                 sql='SELECT '+expression+' AS v FROM business.items';name='acl_'+str(index)
-                query('SET ROLE cspark_reader');baseline=query(sql);query('PREPARE '+name+' AS '+sql)
+                query('SET ROLE lemo_reader');baseline=query(sql);query('PREPARE '+name+' AS '+sql)
                 assert Counter(map(tuple,query('EXECUTE '+name)))==Counter(map(tuple,baseline));query('RESET ROLE')
-                query('REVOKE EXECUTE ON FUNCTION pg_catalog.'+signature+' FROM PUBLIC');query('SET ROLE cspark_reader')
+                query('REVOKE EXECUTE ON FUNCTION pg_catalog.'+signature+' FROM PUBLIC');query('SET ROLE lemo_reader')
                 observed=[]
                 for request in (sql,'EXECUTE '+name):
                     rows,errors,_,_=client.query(request);observed.append({'cached':request.startswith('EXECUTE'),'rows':len(rows),'state':errors[0]['C'] if errors else None})
                     if args.case=='builtin-permissions':assert not rows and errors and errors[0]['C']=='42501',(signature,request,rows,errors)
-                query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.'+signature+' TO PUBLIC');query('SET ROLE cspark_reader')
+                query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.'+signature+' TO PUBLIC');query('SET ROLE lemo_reader')
                 assert Counter(map(tuple,query('EXECUTE '+name)))==Counter(map(tuple,baseline));query('DEALLOCATE '+name);query('RESET ROLE')
                 evidence.append({'function':signature,'denied':observed,'restored':True})
             proxy_checks=[]
@@ -5207,28 +5236,28 @@ print(json.dumps(result))
                     ('float8div(double precision,double precision)','id/2'),('float8(numeric)','AVG(id)'),
                     ('int4(numeric)','EXTRACT(year FROM day)'),('count()','AVG(id)')]):
                     sql='SELECT v FROM (SELECT '+expression+' AS v FROM business.items) nested';name='proxy_'+str(index)
-                    query('SET ROLE cspark_reader');baseline=query(sql);query('PREPARE '+name+' AS '+sql);query('RESET ROLE')
-                    query('REVOKE EXECUTE ON FUNCTION pg_catalog.'+signature+' FROM PUBLIC');query('SET ROLE cspark_reader')
+                    query('SET ROLE lemo_reader');baseline=query(sql);query('PREPARE '+name+' AS '+sql);query('RESET ROLE')
+                    query('REVOKE EXECUTE ON FUNCTION pg_catalog.'+signature+' FROM PUBLIC');query('SET ROLE lemo_reader')
                     assert Counter(map(tuple,query(sql)))==Counter(map(tuple,baseline))
                     assert Counter(map(tuple,query('EXECUTE '+name)))==Counter(map(tuple,baseline))
                     explicit=['CAST(id AS DOUBLE PRECISION)/2.0','CAST(AVG(id) AS DOUBLE PRECISION)','CAST(EXTRACT(year FROM day) AS INTEGER)','COUNT(*)'][index]
                     rows,errors,_,_=client.query('SELECT '+explicit+' AS v FROM business.items')
                     assert not rows and errors and errors[0]['C']=='42501',(signature,explicit,rows,errors)
                     query('RESET ROLE')
-                    query('GRANT EXECUTE ON FUNCTION pg_catalog.'+signature+' TO PUBLIC');query('SET ROLE cspark_reader');query('DEALLOCATE '+name);query('RESET ROLE')
+                    query('GRANT EXECUTE ON FUNCTION pg_catalog.'+signature+' TO PUBLIC');query('SET ROLE lemo_reader');query('DEALLOCATE '+name);query('RESET ROLE')
                     proxy_checks.append({'implementation_only_function':signature,'nested_query':sql,'allowed':True})
                 nested=["SELECT v FROM (SELECT LOWER(label) AS v FROM business.items) s",
                         "WITH s AS (SELECT LOWER(label) AS v FROM business.items) SELECT v FROM s",
                         "SELECT (SELECT LOWER(b.label) FROM business.items b WHERE b.id=1) AS v FROM business.items a WHERE a.id=1"]
-                query('REVOKE EXECUTE ON FUNCTION pg_catalog.lower(text) FROM PUBLIC');query('SET ROLE cspark_reader')
+                query('REVOKE EXECUTE ON FUNCTION pg_catalog.lower(text) FROM PUBLIC');query('SET ROLE lemo_reader')
                 for sql in nested:
                     rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='42501',(sql,rows,errors)
                 query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.lower(text) TO PUBLIC')
-                query('SET ROLE cspark_reader')
+                query('SET ROLE lemo_reader')
                 query('BEGIN READ ONLY; DECLARE acl_cursor NO SCROLL CURSOR FOR SELECT id/2 AS v FROM business.items ORDER BY id')
                 assert query('FETCH FORWARD 2 FROM acl_cursor')==[['0'],['0.5']]
                 query('CLOSE acl_cursor; COMMIT');query('RESET ROLE')
-                query('REVOKE EXECUTE ON FUNCTION pg_catalog.lower(text) FROM PUBLIC');query('SET ROLE cspark_reader')
+                query('REVOKE EXECUTE ON FUNCTION pg_catalog.lower(text) FROM PUBLIC');query('SET ROLE lemo_reader')
                 query('BEGIN READ ONLY')
                 rows,errors,_,_=client.query('DECLARE denied_cursor NO SCROLL CURSOR FOR SELECT LOWER(label) AS v FROM business.items')
                 assert not rows and errors and errors[0]['C']=='42501',(rows,errors)
@@ -5251,7 +5280,7 @@ print(json.dumps(result))
                 oracle=sql.replace('business.items',"read_parquet("+literal(typed)+")")
                 expected=[[None if v is None else str(v) for v in row] for row in db.execute(oracle).fetchall()];actual=query(sql)
                 assert actual==expected,(sql,actual,expected)
-                bound=root/('computed-'+str(len(evidence))+'.bound');bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                bound=root/('computed-'+str(len(evidence))+'.bound');bound.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 for strategy in ['auto','shuffle','broadcast-right'] if safe_key else ['auto']:
                     described=explain_native(['--native-query',bound,'--shared-table','items='+str(typed),'--partitions','3','--join-strategy',strategy])
                     exchanges=[shlex.split(line) for line in described.splitlines() if line.startswith('exchange ')]
@@ -5284,7 +5313,7 @@ print(json.dumps(result))
                 boundaries.append(sql)
             sql='SELECT a.id,b.id FROM '+source+' a JOIN '+source+' b ON LOWER(a.s) IS NOT DISTINCT FROM LOWER(b.s) ORDER BY a.id,b.id'
             expected=db.execute(sql.replace('business.items',"read_parquet("+literal(typed)+")")).fetchall()
-            saved=root/'computed-switches.bound';saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+            saved=root/'computed-switches.bound';saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
             for reuse in ['on','off']:
                 options=['--native-query',saved,'--partitions','3','--join-strategy','shuffle',
                          '--reuse-hash-partitioning',reuse,'--native-optimizer-rule','join-order=off',
@@ -5340,19 +5369,19 @@ print(json.dumps(result))
             failed("SELECT CONCAT_WS('|',VARIADIC ARRAY[label,'x']) FROM business.items",'0A000')
             assert query("SELECT pg_catalog.concat_ws('|') AS empty,pg_catalog.concat_ws(NULL::TEXT) AS missing")==[['',None]]
             assert json.loads((frontend/'frontend.json').read_text())['builtin_compatibility_revision']==2
-            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
-            query('SET ROLE cspark_reader');query("PREPARE concatws_acl AS SELECT CONCAT_WS('|',label,'x') FROM business.items WHERE id=1");query('RESET ROLE')
-            query('REVOKE EXECUTE ON FUNCTION pg_catalog.concat_ws(text,"any") FROM PUBLIC');query('SET ROLE cspark_reader')
+            query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.items TO lemo_reader')
+            query('SET ROLE lemo_reader');query("PREPARE concatws_acl AS SELECT CONCAT_WS('|',label,'x') FROM business.items WHERE id=1");query('RESET ROLE')
+            query('REVOKE EXECUTE ON FUNCTION pg_catalog.concat_ws(text,"any") FROM PUBLIC');query('SET ROLE lemo_reader')
             for denied in ["SELECT CONCAT_WS('|',label,'x') FROM business.items",'EXECUTE concatws_acl']:
                 rows,errors,_,_=client.query(denied);assert not rows and errors and errors[0]['C']=='42501',(denied,rows,errors)
-            query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.concat_ws(text,"any") TO PUBLIC');query('SET ROLE cspark_reader')
+            query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.concat_ws(text,"any") TO PUBLIC');query('SET ROLE lemo_reader')
             assert query('EXECUTE concatws_acl')==[['你好|x']];query('DEALLOCATE concatws_acl');query('RESET ROLE')
-            query('SET ROLE cspark_reader');query('PREPARE separator_acl AS SELECT CONCAT_WS(label) FROM business.items WHERE id=1');query('RESET ROLE')
-            query('REVOKE EXECUTE ON FUNCTION pg_catalog.concat_ws(text) FROM PUBLIC');query('SET ROLE cspark_reader')
+            query('SET ROLE lemo_reader');query('PREPARE separator_acl AS SELECT CONCAT_WS(label) FROM business.items WHERE id=1');query('RESET ROLE')
+            query('REVOKE EXECUTE ON FUNCTION pg_catalog.concat_ws(text) FROM PUBLIC');query('SET ROLE lemo_reader')
             for denied in ['SELECT CONCAT_WS(label) FROM business.items','EXECUTE separator_acl']:
                 rows,errors,_,_=client.query(denied);assert not rows and errors and errors[0]['C']=='42501',(denied,rows,errors)
             assert query("SELECT CONCAT_WS('|',label,'x') FROM business.items WHERE id=1")==[['你好|x']]
-            query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.concat_ws(text) TO PUBLIC');query('SET ROLE cspark_reader')
+            query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.concat_ws(text) TO PUBLIC');query('SET ROLE lemo_reader')
             assert query('EXECUTE separator_acl')==[['']];query('DEALLOCATE separator_acl');query('RESET ROLE')
             (root/'concat-ws-acceptance.json').write_text(json.dumps({'queries':concat_queries,'describe_oids':types,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'parameters_checked':True,'negative_substring_checked':True,'padding_error_checked':True,'function_acl_checked':True,'separator_only_overload_acl_checked':True,'builtin_compatibility_revision':2,'variadic_arrays_rejected':True,'integer_content_checked':True},ensure_ascii=False,indent=2)+'\n')
             print('PASS CONCAT_WS, Unicode/NULL/empty, combinations, parameters, errors and function ACL',flush=True)
@@ -5397,9 +5426,9 @@ print(json.dumps(result))
                 native_baseline('SELECT '+name+'(wide,fraction) FROM business.money ORDER BY id')
                 rows,errors,_,_=client.query('SELECT '+name+'(CAST(wide AS DECIMAL(38,10)),fraction) FROM business.money LIMIT 1')
                 assert not rows and errors and 'range' in errors[0]['M'].lower(),(rows,errors)
-            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
-            query('SET ROLE cspark_reader');query('PREPARE extrema_acl AS SELECT GREATEST(id,2) FROM business.items WHERE id=1');query('RESET ROLE')
-            query('REVOKE EXECUTE ON FUNCTION pg_catalog.int4gt(integer,integer) FROM PUBLIC');query('SET ROLE cspark_reader')
+            query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.items TO lemo_reader')
+            query('SET ROLE lemo_reader');query('PREPARE extrema_acl AS SELECT GREATEST(id,2) FROM business.items WHERE id=1');query('RESET ROLE')
+            query('REVOKE EXECUTE ON FUNCTION pg_catalog.int4gt(integer,integer) FROM PUBLIC');query('SET ROLE lemo_reader')
             assert query('EXECUTE extrema_acl')==[['2']]
             rows,errors,_,_=client.query('SELECT id>2 FROM business.items');assert not rows and errors and errors[0]['C']=='42501',(rows,errors)
             query('DEALLOCATE extrema_acl');query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.int4gt(integer,integer) TO PUBLIC')
@@ -5444,12 +5473,12 @@ print(json.dumps(result))
             native_baseline('SELECT NULLIF(CASE WHEN id>=0 THEN NULL::INTEGER ELSE id END,mod(1,id-id)) AS v FROM business.items LIMIT 1')
             for sql in ['SELECT NULLIF(mod(1,id-id),id) AS v FROM business.items']:
                 rows,errors,_,_=client.query(sql);assert not rows and errors and 'division by zero' in errors[0]['M'].lower(),(sql,rows,errors)
-            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
-            query('SET ROLE cspark_reader');query('PREPARE nullif_acl AS SELECT NULLIF(id,2) FROM business.items WHERE id=1');query('RESET ROLE')
-            query('REVOKE EXECUTE ON FUNCTION pg_catalog.int4eq(integer,integer) FROM PUBLIC');query('SET ROLE cspark_reader')
+            query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.items TO lemo_reader')
+            query('SET ROLE lemo_reader');query('PREPARE nullif_acl AS SELECT NULLIF(id,2) FROM business.items WHERE id=1');query('RESET ROLE')
+            query('REVOKE EXECUTE ON FUNCTION pg_catalog.int4eq(integer,integer) FROM PUBLIC');query('SET ROLE lemo_reader')
             for denied in ['SELECT NULLIF(id,2) FROM business.items','EXECUTE nullif_acl']:
                 rows,errors,_,_=client.query(denied);assert not rows and errors and errors[0]['C']=='42501',(denied,rows,errors)
-            query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.int4eq(integer,integer) TO PUBLIC');query('SET ROLE cspark_reader')
+            query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.int4eq(integer,integer) TO PUBLIC');query('SET ROLE lemo_reader')
             assert query('EXECUTE nullif_acl')==[['1']];query('DEALLOCATE nullif_acl');query('RESET ROLE')
             (root/'null-if-acceptance.json').write_text(json.dumps({'queries':nullif_queries,'describe_oids':types,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'parameters_checked':True,'both_operands_error_checked':True,'function_acl_checked':True},ensure_ascii=False,indent=2)+'\n')
             print('PASS NULLIF, mixed types, NULL/duplicates, combinations, parameters and function ACL',flush=True)
@@ -5484,12 +5513,12 @@ print(json.dumps(result))
             offset=desc.index(b'\0',2)+1;assert struct.unpack_from('!I',desc,offset+6)[0]==25
             for sql in ["SELECT REPEAT(label,1.5) FROM business.items","SELECT REPEAT(id,2) FROM business.items","SELECT REPEAT(label) FROM business.items"]:
                 rows,errors,_,_=client.query(sql);assert not rows and errors,(sql,rows,errors)
-            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
-            query('SET ROLE cspark_reader');query('PREPARE repeat_acl AS SELECT REPEAT(label,2) FROM business.items WHERE id=1');baseline=query('EXECUTE repeat_acl');query('RESET ROLE')
-            query('REVOKE EXECUTE ON FUNCTION pg_catalog.repeat(text,integer) FROM PUBLIC');query('SET ROLE cspark_reader')
+            query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.items TO lemo_reader')
+            query('SET ROLE lemo_reader');query('PREPARE repeat_acl AS SELECT REPEAT(label,2) FROM business.items WHERE id=1');baseline=query('EXECUTE repeat_acl');query('RESET ROLE')
+            query('REVOKE EXECUTE ON FUNCTION pg_catalog.repeat(text,integer) FROM PUBLIC');query('SET ROLE lemo_reader')
             for denied in ['SELECT REPEAT(label,2) FROM business.items','EXECUTE repeat_acl']:
                 rows,errors,_,_=client.query(denied);assert not rows and errors and errors[0]['C']=='42501',(denied,rows,errors)
-            query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.repeat(text,integer) TO PUBLIC');query('SET ROLE cspark_reader')
+            query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.repeat(text,integer) TO PUBLIC');query('SET ROLE lemo_reader')
             assert query('EXECUTE repeat_acl')==baseline;query('DEALLOCATE repeat_acl');query('RESET ROLE')
             (root/'text-repeat-acceptance.json').write_text(json.dumps({'queries':repeat_queries,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'parameters_checked':True,'describe_oid':25,'oversize_rejected':True,'error_zero_delivery':True,'function_acl_checked':True},ensure_ascii=False,indent=2)+'\n')
             print('PASS repeat Unicode/NULL/negative counts, combinations, parameters and function ACL',flush=True)
@@ -5531,14 +5560,14 @@ print(json.dumps(result))
                 assert not rows and errors and 'Insufficient padding in '+name.upper() in errors[0]['M'],(rows,errors)
                 rows,errors,_,_=client.query('SELECT '+name+"(COALESCE(label,''),1100000000,'😀') FROM business.items LIMIT 1")
                 assert not rows and errors and 'maximum supported string size' in errors[0]['M'],(rows,errors)
-            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
+            query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.items TO lemo_reader')
             for name in ['lpad','rpad']:
                 for signature,sql in [('text,integer',name+'(label,4)'),('text,integer,text',name+"(label,4,'x')")]:
-                    query('SET ROLE cspark_reader');query('PREPARE padding_acl AS SELECT '+sql+' FROM business.items WHERE id=1');baseline=query('EXECUTE padding_acl');query('RESET ROLE')
-                    query('REVOKE EXECUTE ON FUNCTION pg_catalog.'+name+'('+signature+') FROM PUBLIC');query('SET ROLE cspark_reader')
+                    query('SET ROLE lemo_reader');query('PREPARE padding_acl AS SELECT '+sql+' FROM business.items WHERE id=1');baseline=query('EXECUTE padding_acl');query('RESET ROLE')
+                    query('REVOKE EXECUTE ON FUNCTION pg_catalog.'+name+'('+signature+') FROM PUBLIC');query('SET ROLE lemo_reader')
                     for denied in ['SELECT '+sql+' FROM business.items','EXECUTE padding_acl']:
                         rows,errors,_,_=client.query(denied);assert not rows and errors and errors[0]['C']=='42501',(denied,rows,errors)
-                    query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.'+name+'('+signature+') TO PUBLIC');query('SET ROLE cspark_reader')
+                    query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.'+name+'('+signature+') TO PUBLIC');query('SET ROLE lemo_reader')
                     assert query('EXECUTE padding_acl')==baseline;query('DEALLOCATE padding_acl');query('RESET ROLE')
             (root/'text-padding-acceptance.json').write_text(json.dumps({'queries':padding_queries,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'parameters_checked':True,'describe_oids':types,'oversize_rejected':True,'empty_fill_extension_rejected':True,'error_zero_delivery':True,'four_function_acl_signatures_checked':True},ensure_ascii=False,indent=2)+'\n')
             print('PASS text padding, Unicode/NULL/empty fill, combinations, parameters and function ACL',flush=True)
@@ -5573,9 +5602,9 @@ print(json.dumps(result))
             for form in forms:
                 rows,errors,_,_=client.query('SELECT (mod(1,id-id)=0) '+form+' AS result FROM business.items')
                 assert errors and not rows and 'division by zero' in errors[0]['M'].lower(),(form,rows,errors)
-            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
-            query('SET ROLE cspark_reader');query('PREPARE truth_acl AS SELECT active IS TRUE AS t FROM business.items WHERE id=1');query('RESET ROLE')
-            query('REVOKE EXECUTE ON FUNCTION pg_catalog.booleq(boolean,boolean) FROM PUBLIC');query('SET ROLE cspark_reader')
+            query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.items TO lemo_reader')
+            query('SET ROLE lemo_reader');query('PREPARE truth_acl AS SELECT active IS TRUE AS t FROM business.items WHERE id=1');query('RESET ROLE')
+            query('REVOKE EXECUTE ON FUNCTION pg_catalog.booleq(boolean,boolean) FROM PUBLIC');query('SET ROLE lemo_reader')
             assert query('EXECUTE truth_acl')==[['f']]
             assert query('SELECT active IS FALSE AS f FROM business.items WHERE id=1')==[['t']]
             rows,errors,_,_=client.query('SELECT active=TRUE FROM business.items')
@@ -5614,7 +5643,7 @@ print(json.dumps(result))
             physical_checks=[]
             for comparison in ['IS NOT DISTINCT FROM','IS DISTINCT FROM']:
                 sql='SELECT a.id AS a,b.id AS b FROM business.items a JOIN business.items b ON a.active '+comparison+' b.active WHERE a.id<6 AND b.id<6 ORDER BY a.id,b.id'
-                bound=root/('null-safe-'+str(len(physical_checks))+'.bound');bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                bound=root/('null-safe-'+str(len(physical_checks))+'.bound');bound.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 for strategy in ['auto','shuffle','broadcast-right'] if comparison=='IS NOT DISTINCT FROM' else ['auto']:
                     described=explain_native(['--native-query',bound,'--shared-table','items='+str(typed),'--partitions','3','--join-strategy',strategy])
                     exchanges=[shlex.split(line) for line in described.splitlines() if line.startswith('exchange ')]
@@ -5625,7 +5654,7 @@ print(json.dumps(result))
                     physical_checks.append({'comparison':comparison,'strategy':strategy,'hash_exchanges':hashes,'broadcast_exchanges':broadcasts,'plan':str(path)})
             for table,field,file in typed_keys:
                 sql=typed_join(table,field)
-                bound=root/('null-safe-'+str(len(physical_checks))+'.bound');bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                bound=root/('null-safe-'+str(len(physical_checks))+'.bound');bound.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 described=explain_native(['--native-query',bound,'--shared-table',table+'='+str(file),'--partitions','3','--join-strategy','auto'])
                 exchanges=[shlex.split(line) for line in described.splitlines() if line.startswith('exchange ')]
                 hashes=sum(row[row.index('kind')+1]=='0' for row in exchanges);broadcasts=sum(row[row.index('kind')+1]=='1' for row in exchanges)
@@ -5640,12 +5669,12 @@ print(json.dumps(result))
             for failure in ['id+2147483647','mod(1,id-id)']:
                 rows,errors,_,_=client.query('SELECT id FROM business.items WHERE NULL::INTEGER IS DISTINCT FROM '+failure)
                 assert errors and not rows,(failure,rows,errors)
-            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
-            query('SET ROLE cspark_reader');query('PREPARE distinct_acl AS SELECT id IS DISTINCT FROM 2 AS d FROM business.items WHERE id=1');query('RESET ROLE')
-            query('REVOKE EXECUTE ON FUNCTION pg_catalog.int4eq(integer,integer) FROM PUBLIC');query('SET ROLE cspark_reader')
+            query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.items TO lemo_reader')
+            query('SET ROLE lemo_reader');query('PREPARE distinct_acl AS SELECT id IS DISTINCT FROM 2 AS d FROM business.items WHERE id=1');query('RESET ROLE')
+            query('REVOKE EXECUTE ON FUNCTION pg_catalog.int4eq(integer,integer) FROM PUBLIC');query('SET ROLE lemo_reader')
             for denied in ['SELECT id IS DISTINCT FROM 2 FROM business.items','EXECUTE distinct_acl']:
                 rows,errors,_,_=client.query(denied);assert not rows and errors and errors[0]['C']=='42501',(denied,rows,errors)
-            query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.int4eq(integer,integer) TO PUBLIC');query('SET ROLE cspark_reader')
+            query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.int4eq(integer,integer) TO PUBLIC');query('SET ROLE lemo_reader')
             assert query('EXECUTE distinct_acl')==[['t']];query('DEALLOCATE distinct_acl');query('RESET ROLE')
             (root/'null-safe-equality-acceptance.json').write_text(json.dumps({'queries':equality_queries,'physical_checks':physical_checks,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'null_parameter_checked':True,'error_zero_delivery':True,'function_acl_checked':True},indent=2)+'\n')
             print('PASS NULL-safe equality, NULL/duplicates, combinations, parameters and function ACL',flush=True)
@@ -5703,24 +5732,24 @@ print(json.dumps(result))
             query("PREPARE alias_argument(date) AS SELECT date_part('year',$1) FROM business.items WHERE id=1")
             assert query("EXECUTE alias_argument(DATE '2000-02-29')")==[['2000']]
             assert query('EXECUTE alias_argument(NULL)')==[[None]];query('DEALLOCATE alias_argument')
-            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.date_values TO cspark_reader')
-            query('SET ROLE cspark_reader')
+            query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.date_values TO lemo_reader')
+            query('SET ROLE lemo_reader')
             query('PREPARE date_acl AS SELECT EXTRACT(year FROM day) AS y FROM business.date_values WHERE id=4')
             query("PREPARE alias_acl AS SELECT date_part('year',day) FROM business.date_values WHERE id=4")
             assert query('EXECUTE date_acl')==[['2000']];query('RESET ROLE')
             query('REVOKE EXECUTE ON FUNCTION pg_catalog.extract(text,date) FROM PUBLIC')
-            query('SET ROLE cspark_reader')
+            query('SET ROLE lemo_reader')
             assert query('EXECUTE alias_acl')==[['2000']]
             for denied in ['SELECT EXTRACT(year FROM day) FROM business.date_values','EXECUTE date_acl']:
                 rows,errors,_,_=client.query(denied);assert not rows and errors and errors[0]['C']=='42501',(denied,rows,errors)
             query('RESET ROLE')
-            query('GRANT EXECUTE ON FUNCTION pg_catalog.extract(text,date) TO PUBLIC');query('SET ROLE cspark_reader')
+            query('GRANT EXECUTE ON FUNCTION pg_catalog.extract(text,date) TO PUBLIC');query('SET ROLE lemo_reader')
             assert query('EXECUTE date_acl')==[['2000']];query('RESET ROLE')
-            query('REVOKE EXECUTE ON FUNCTION pg_catalog.date_part(text,date) FROM PUBLIC');query('SET ROLE cspark_reader')
+            query('REVOKE EXECUTE ON FUNCTION pg_catalog.date_part(text,date) FROM PUBLIC');query('SET ROLE lemo_reader')
             for denied in ["SELECT date_part('year',day) FROM business.date_values",'EXECUTE alias_acl']:
                 rows,errors,_,_=client.query(denied);assert not rows and errors and errors[0]['C']=='42501',(denied,rows,errors)
             assert query('EXECUTE date_acl')==[['2000']];query('RESET ROLE')
-            query('GRANT EXECUTE ON FUNCTION pg_catalog.date_part(text,date) TO PUBLIC');query('SET ROLE cspark_reader')
+            query('GRANT EXECUTE ON FUNCTION pg_catalog.date_part(text,date) TO PUBLIC');query('SET ROLE lemo_reader')
             assert query('EXECUTE alias_acl')==[['2000']];query('DEALLOCATE alias_acl');query('DEALLOCATE date_acl');query('RESET ROLE')
             (root/'date-extract-acceptance.json').write_text(json.dumps({'queries':dates_queries,'fields':parts,'describe_oids':types,'date_part_oid':701,'date_part_acl_checked':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'infinite_zero_delivery':True,'dynamic_field_rejected':True},indent=2)+'\n')
             print('PASS DATE extraction, leap/ISO week boundaries, NULL/duplicates, combinations and finite/error/type guards',flush=True)
@@ -5832,7 +5861,7 @@ print(json.dumps(result))
                         if reference is None:assert value is None,(sql,value,reference)
                         elif isinstance(reference,bool):assert value==('t' if reference else 'f'),(sql,value,reference)
                         else:assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
-                path=root/('cte-inline-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0]);assert path.read_text().startswith('CSPARK_NATIVE_QUERY '),path
+                path=root/('cte-inline-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0]);assert path.read_text().startswith('CSPARK_NATIVE_QUERY '),path
                 explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--partitions','3']);evidence.append({'sql':sql,'rows':len(rows),'saved_plan_explain':True})
             query('PREPARE cte_inline_parameter(integer) AS WITH s AS (SELECT id FROM business.items WHERE id<$1) SELECT a.id,b.id FROM s a JOIN s b ON a.id=b.id ORDER BY a.id')
             assert query('EXECUTE cte_inline_parameter(NULL)')==[];assert query('EXECUTE cte_inline_parameter(3)')==[['0','0'],['1','1'],['2','2']];query('DEALLOCATE cte_inline_parameter')
@@ -5848,12 +5877,12 @@ print(json.dumps(result))
                 rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors);rejected.append({'sql':sql,'message':errors[0]['M']})
             assert query("SELECT last_value FROM pg_catalog.pg_sequences WHERE schemaname='public' AND sequencename='cte_inline_calls'")==[[None]]
             rows,errors,_,_=client.query('WITH s AS (SELECT id,MOD(1,id-id) AS bad FROM business.items) SELECT a.bad,b.bad FROM s a JOIN s b ON a.id=b.id');assert not rows and errors and 'division by zero' in errors[0]['M'].lower(),(rows,errors)
-            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
+            query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.items TO lemo_reader')
             sql='WITH s AS (SELECT id,ABS(amount) AS x FROM business.items) SELECT a.x,b.x FROM s a JOIN s b ON a.id=b.id ORDER BY a.id'
-            query('SET ROLE cspark_reader');baseline=query(sql);query('PREPARE cte_inline_acl AS '+sql);query('RESET ROLE');query('REVOKE EXECUTE ON FUNCTION pg_catalog.abs(bigint) FROM PUBLIC');query('SET ROLE cspark_reader')
+            query('SET ROLE lemo_reader');baseline=query(sql);query('PREPARE cte_inline_acl AS '+sql);query('RESET ROLE');query('REVOKE EXECUTE ON FUNCTION pg_catalog.abs(bigint) FROM PUBLIC');query('SET ROLE lemo_reader')
             for request in [sql,'EXECUTE cte_inline_acl']:
                 rows,errors,_,_=client.query(request);assert not rows and errors and errors[0]['C']=='42501',(request,rows,errors)
-            query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.abs(bigint) TO PUBLIC');query('SET ROLE cspark_reader');assert query('EXECUTE cte_inline_acl')==baseline;query('DEALLOCATE cte_inline_acl');query('RESET ROLE')
+            query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.abs(bigint) TO PUBLIC');query('SET ROLE lemo_reader');assert query('EXECUTE cte_inline_acl')==baseline;query('DEALLOCATE cte_inline_acl');query('RESET ROLE')
             (root/'cte-inline-acceptance.json').write_text(json.dumps({'queries':evidence,'rejected':rejected,'prepared_null':True,'volatile_sequence_untouched':True,'function_acl_cached':True,'error_zero_delivery':True,'comparison':'exact typed numeric values; no tolerance','workers':[worker_endpoint,peer_endpoint],'partitions':3,'implementation':'deterministic reference expansion; not shared materialization'},indent=2)+'\n')
             print('PASS deterministic multi-reference CTE inline, scope/NULL/duplicates/parameters/ACL/error guards',flush=True)
             return
@@ -5885,7 +5914,7 @@ print(json.dumps(result))
                         elif isinstance(reference,bool):assert value==('t' if reference else 'f'),(sql,value,reference)
                         elif isinstance(reference,float):assert math.isclose(float(value),reference,rel_tol=1e-12,abs_tol=1e-12),(sql,value,reference)
                         else:assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
-                path=root/('regression-means-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                path=root/('regression-means-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 physical=explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--partitions','3']);assert 'partial/merge' not in physical,(sql,physical)
                 saved=root/('regression-means-'+str(len(evidence))+'.txt');saved.write_text(physical);evidence.append({'sql':sql,'rows':len(actual),'physical_plan':str(saved)})
             for function,field in [('REGR_AVGX','x'),('REGR_AVGY','y')]:
@@ -5900,13 +5929,13 @@ print(json.dumps(result))
             native_baseline('SELECT REGR_AVGX(id,amount) FILTER(WHERE id<4) OVER() FROM business.items')
             for sql in ['SELECT REGR_AVGX(label,id) FROM business.items','SELECT REGR_AVGY(id) FROM business.items','SELECT REGR_AVGY(DISTINCT id,amount) OVER() FROM business.items']:
                 rows,errors,_,_=client.query(sql);assert not rows and errors,(sql,rows,errors)
-            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
+            query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.items TO lemo_reader')
             for function in ['regr_avgx','regr_avgy']:
-                query('SET ROLE cspark_reader');query('PREPARE regression_means_acl AS SELECT '+function+'(id,amount) FROM business.items');baseline=query('EXECUTE regression_means_acl');query('RESET ROLE')
-                query('REVOKE EXECUTE ON FUNCTION pg_catalog.'+function+'(double precision,double precision) FROM PUBLIC');query('SET ROLE cspark_reader')
+                query('SET ROLE lemo_reader');query('PREPARE regression_means_acl AS SELECT '+function+'(id,amount) FROM business.items');baseline=query('EXECUTE regression_means_acl');query('RESET ROLE')
+                query('REVOKE EXECUTE ON FUNCTION pg_catalog.'+function+'(double precision,double precision) FROM PUBLIC');query('SET ROLE lemo_reader')
                 for denied in ['SELECT '+function+'(id,amount) FROM business.items','EXECUTE regression_means_acl']:
                     rows,errors,_,_=client.query(denied);assert not rows and errors and errors[0]['C']=='42501',(denied,rows,errors)
-                query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.'+function+'(double precision,double precision) TO PUBLIC');query('SET ROLE cspark_reader');assert query('EXECUTE regression_means_acl')==baseline;query('DEALLOCATE regression_means_acl');query('RESET ROLE')
+                query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.'+function+'(double precision,double precision) TO PUBLIC');query('SET ROLE lemo_reader');assert query('EXECUTE regression_means_acl')==baseline;query('DEALLOCATE regression_means_acl');query('RESET ROLE')
             (root/'regression-means-acceptance.json').write_text(json.dumps({'queries':evidence,'distinct_pair_formula':True,'parameters_checked':True,'function_acl_checked':True,'describe_oid':701,'workers':[worker_endpoint,peer_endpoint],'partitions':3},ensure_ascii=False,indent=2)+'\n')
             print('PASS regression means pair NULL/DISTINCT/FILTER/window/empty/ACL',flush=True)
             return
@@ -5937,7 +5966,7 @@ print(json.dumps(result))
                 oracle=sql.replace('REGR_COUNT(b.id,b.amount)','COUNT(CASE WHEN b.id IS NOT NULL AND b.amount IS NOT NULL THEN 1 END)').replace('business.items',"read_parquet("+literal(typed)+")")
                 expected=[[None if v is None else ('t' if v else 'f') if isinstance(v,bool) else str(v) for v in row] for row in db.execute(oracle).fetchall()]
                 actual=query(sql);assert actual==expected,(sql,actual,expected)
-                path=root/('regr-count-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                path=root/('regr-count-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 physical=explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--partitions','3'])
                 if partial and 'WHERE false' not in sql:assert 'partial/merge' in physical,(sql,physical)
                 saved=root/('regr-count-'+str(len(evidence))+'.txt');saved.write_text(physical)
@@ -5956,12 +5985,12 @@ print(json.dumps(result))
             offset=desc.index(b'\0',2)+1;assert struct.unpack_from('!I',desc,offset+6)[0]==20
             for sql in ['SELECT REGR_COUNT(label,id) FROM business.items','SELECT REGR_COUNT(id) FROM business.items','SELECT REGR_COUNT(id,amount) FILTER(WHERE id<4) OVER() FROM business.items','SELECT REGR_COUNT(DISTINCT id,amount) OVER() FROM business.items']:
                 rows,errors,_,_=client.query(sql);assert not rows and errors,(sql,rows,errors)
-            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
-            query('SET ROLE cspark_reader');query('PREPARE regr_count_acl AS SELECT REGR_COUNT(id,amount) FROM business.items');baseline=query('EXECUTE regr_count_acl');query('RESET ROLE')
-            query('REVOKE EXECUTE ON FUNCTION pg_catalog.regr_count(double precision,double precision) FROM PUBLIC');query('SET ROLE cspark_reader')
+            query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.items TO lemo_reader')
+            query('SET ROLE lemo_reader');query('PREPARE regr_count_acl AS SELECT REGR_COUNT(id,amount) FROM business.items');baseline=query('EXECUTE regr_count_acl');query('RESET ROLE')
+            query('REVOKE EXECUTE ON FUNCTION pg_catalog.regr_count(double precision,double precision) FROM PUBLIC');query('SET ROLE lemo_reader')
             for denied in ['SELECT REGR_COUNT(id,amount) FROM business.items','EXECUTE regr_count_acl']:
                 rows,errors,_,_=client.query(denied);assert not rows and errors and errors[0]['C']=='42501',(denied,rows,errors)
-            query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.regr_count(double precision,double precision) TO PUBLIC');query('SET ROLE cspark_reader')
+            query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.regr_count(double precision,double precision) TO PUBLIC');query('SET ROLE lemo_reader')
             assert query('EXECUTE regr_count_acl')==baseline;query('DEALLOCATE regr_count_acl');query('RESET ROLE')
             (root/'regr-count-acceptance.json').write_text(json.dumps({'queries':evidence,'pair_null_formula_checked':True,'distinct_pair_domain_checked':True,'filter_errors_suppressed':True,'error_zero_delivery':True,'parameters_checked':True,'describe_oid':20,'function_acl_checked':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},ensure_ascii=False,indent=2)+'\n')
             print('PASS REGR_COUNT pair NULLs, DISTINCT/FILTER/partial merge, windows, correlated empty and ACL',flush=True)
@@ -5997,7 +6026,7 @@ print(json.dumps(result))
                         elif isinstance(reference,bool):assert value==('t' if reference else 'f'),(sql,value,reference)
                         elif isinstance(reference,float):assert value is not None and (math.isnan(float(value)) if math.isnan(reference) else math.isclose(float(value),reference,rel_tol=1e-9,abs_tol=1e-12)),(sql,value,reference)
                         else:assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
-                path=root/('correlation-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                path=root/('correlation-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 physical=explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--partitions','3']);assert 'partial/merge' not in physical,(sql,physical)
                 output=root/('correlation-'+str(len(evidence))+'.txt');output.write_text(physical);evidence.append({'sql':sql,'rows':len(rows),'complete_input':True,'physical_plan':str(output)})
             # Independent positive/negative affine data and native zero-variance behavior.
@@ -6016,12 +6045,12 @@ print(json.dumps(result))
             native_baseline('SELECT CORR(id,amount) FILTER(WHERE active) OVER() FROM business.items')
             for sql,state in [('SELECT CORR(id) FROM business.items','42883'),('SELECT CORR(id,amount,id) FROM business.items','42883'),('SELECT CORR(DISTINCT id,amount) OVER() FROM business.items','0A000')]:
                 rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']==state,(sql,rows,errors)
-            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
-            sql='SELECT CORR(id,amount) FROM business.items';query('SET ROLE cspark_reader');baseline=query(sql);query('PREPARE correlation_acl AS '+sql);query('RESET ROLE')
-            query('REVOKE EXECUTE ON FUNCTION pg_catalog.corr(double precision,double precision) FROM PUBLIC');query('SET ROLE cspark_reader')
+            query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.items TO lemo_reader')
+            sql='SELECT CORR(id,amount) FROM business.items';query('SET ROLE lemo_reader');baseline=query(sql);query('PREPARE correlation_acl AS '+sql);query('RESET ROLE')
+            query('REVOKE EXECUTE ON FUNCTION pg_catalog.corr(double precision,double precision) FROM PUBLIC');query('SET ROLE lemo_reader')
             for request in [sql,'EXECUTE correlation_acl']:
                 rows,errors,_,_=client.query(request);assert not rows and errors and errors[0]['C']=='42501',(request,rows,errors)
-            query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.corr(double precision,double precision) TO PUBLIC');query('SET ROLE cspark_reader')
+            query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.corr(double precision,double precision) TO PUBLIC');query('SET ROLE lemo_reader')
             assert query('EXECUTE correlation_acl')==baseline;query('DEALLOCATE correlation_acl');query('RESET ROLE')
             (root/'correlation-acceptance.json').write_text(json.dumps({'queries':evidence,'independent_affine':True,'single_pair':'NaN','zero_variance':'NaN','prepared_null':True,'describe_oid':oid,'distinct_filter_error_guard':True,'error_zero_delivery':True,'function_acl_cached':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'floating_comparison':{'rel_tol':1e-9,'abs_tol':1e-12},'nonfinite_policy':'fixed DuckDB results/errors; NaN preserved'},indent=2)+'\n')
             print('PASS pairwise CORR, NULL/zero variance, DISTINCT/FILTER, windows and cached ACL',flush=True)
@@ -6054,7 +6083,7 @@ print(json.dumps(result))
                         elif isinstance(reference,bool):assert value==('t' if reference else 'f'),(sql,value,reference)
                         elif isinstance(reference,float):assert math.isnan(float(value)) if math.isnan(reference) else math.isclose(float(value),reference,rel_tol=1e-9,abs_tol=1e-12),(sql,value,reference)
                         else:assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
-                path=root/('covariance-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                path=root/('covariance-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 physical=explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--partitions','3'])
                 assert 'partial/merge' not in physical,(sql,physical)
                 output=root/('covariance-'+str(len(evidence))+'.txt');output.write_text(physical)
@@ -6080,14 +6109,14 @@ print(json.dumps(result))
             for token in ['NaN','Infinity','-Infinity']:
                 nonfinite=query("SELECT COVAR_SAMP(id,CAST('"+token+"' AS DOUBLE PRECISION)),COVAR_POP(id,CAST('"+token+"' AS DOUBLE PRECISION)) FROM business.items")
                 assert len(nonfinite)==1 and all(math.isnan(float(v)) for v in nonfinite[0]),(token,nonfinite)
-            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
+            query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.items TO lemo_reader')
             for function in ['covar_samp','covar_pop']:
                 sql='SELECT '+function+'(id,amount) FROM business.items'
-                query('SET ROLE cspark_reader');baseline=query(sql);query('PREPARE covariance_acl AS '+sql);query('RESET ROLE')
-                query('REVOKE EXECUTE ON FUNCTION pg_catalog.'+function+'(double precision,double precision) FROM PUBLIC');query('SET ROLE cspark_reader')
+                query('SET ROLE lemo_reader');baseline=query(sql);query('PREPARE covariance_acl AS '+sql);query('RESET ROLE')
+                query('REVOKE EXECUTE ON FUNCTION pg_catalog.'+function+'(double precision,double precision) FROM PUBLIC');query('SET ROLE lemo_reader')
                 for request in [sql,'EXECUTE covariance_acl']:
                     rows,errors,_,_=client.query(request);assert not rows and errors and errors[0]['C']=='42501',(request,rows,errors)
-                query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.'+function+'(double precision,double precision) TO PUBLIC');query('SET ROLE cspark_reader')
+                query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.'+function+'(double precision,double precision) TO PUBLIC');query('SET ROLE lemo_reader')
                 assert query('EXECUTE covariance_acl')==baseline;query('DEALLOCATE covariance_acl');query('RESET ROLE')
             (root/'covariance-acceptance.json').write_text(json.dumps({'queries':evidence,'independent_formula':True,'function_acl_cached':True,'nonfinite_policy':'NaN for nonfinite multirow inputs; legacy Spark switch not migrated','single_pair':[None,0],'prepared_null':True,'describe_oids':oids,'distinct_filter_error_guard':True,'error_zero_delivery':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'floating_comparison':{'rel_tol':1e-9,'abs_tol':1e-12}},indent=2)+'\n')
             print('PASS sample/population covariance, pairwise NULL, DISTINCT/FILTER and native window combinations',flush=True)
@@ -6125,7 +6154,7 @@ print(json.dumps(result))
                             assert parsed==reference or (math.isnan(parsed) and math.isnan(reference)),(sql,value,reference)
                         elif isinstance(reference,(int,float,Decimal)):assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                         else:assert value==str(reference),(sql,value,reference)
-                path=root/('local-distinct-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                path=root/('local-distinct-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 physical=explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--partitions','3'])
                 if not sql.startswith('SELECT DISTINCT NULL::TEXT'):assert 'partial/merge' in physical,(sql,physical)
                 output=root/('local-distinct-'+str(len(evidence))+'.txt');output.write_text(physical);evidence.append({'sql':sql,'rows':len(rows),'partial_merge':'partial/merge' in physical,'physical_plan':str(output)})
@@ -6166,7 +6195,7 @@ print(json.dumps(result))
                             elif isinstance(reference,float):assert math.isclose(float(value),reference,rel_tol=1e-12,abs_tol=1e-12),(sql,value,reference)
                             elif isinstance(reference,(int,Decimal)):assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                             else:assert value==str(reference),(sql,value,reference)
-                    path=root/('multi-group-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                    path=root/('multi-group-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                     physical=explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--partitions','3']);assert ('partial/merge' in physical)==partial,(sql,partial,physical)
                     output=root/('multi-group-'+str(len(evidence))+'.txt');output.write_text(physical);evidence.append({'sql':sql,'partial_merge':partial,'rows':len(rows),'physical_plan':str(output)})
             for sql in [
@@ -6198,7 +6227,7 @@ print(json.dumps(result))
             for sql,oracle,partial in queries:
                 expected=[[None if v is None else 't' if v is True else 'f' if v is False else str(v) for v in row] for row in db.execute(oracle.replace('business.items',"read_parquet("+literal(typed)+")")).fetchall()]
                 rows=query(sql);assert rows==expected,(sql,rows,expected)
-                path=root/('count-partial-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                path=root/('count-partial-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 described=explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--partitions','3'])
                 assert ('partial/merge' in described)==partial,(sql,partial,described)
                 physical=root/('count-partial-'+str(len(evidence))+'.txt');physical.write_text(described)
@@ -6250,13 +6279,13 @@ print(json.dumps(result))
                 rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
             rows,errors,_,_=client.query('SELECT COUNT(id,MOD(1,id-id)) OVER() FROM business.items')
             assert not rows and errors,(rows,errors)
-            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
-            query('SET ROLE cspark_reader');baseline=query('SELECT COUNT(id,label) OVER() FROM business.items')
+            query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.items TO lemo_reader')
+            query('SET ROLE lemo_reader');baseline=query('SELECT COUNT(id,label) OVER() FROM business.items')
             query('PREPARE window_count_acl AS SELECT COUNT(id,label) OVER() FROM business.items');query('RESET ROLE')
-            signature='pg_catalog.count("any","any")';query('REVOKE EXECUTE ON FUNCTION '+signature+' FROM PUBLIC');query('SET ROLE cspark_reader')
+            signature='pg_catalog.count("any","any")';query('REVOKE EXECUTE ON FUNCTION '+signature+' FROM PUBLIC');query('SET ROLE lemo_reader')
             for sql in ['EXECUTE window_count_acl','SELECT COUNT(id,label) OVER() FROM business.items']:
                 rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='42501',(sql,rows,errors)
-            query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION '+signature+' TO PUBLIC');query('SET ROLE cspark_reader');assert query('EXECUTE window_count_acl')==baseline
+            query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION '+signature+' TO PUBLIC');query('SET ROLE lemo_reader');assert query('EXECUTE window_count_acl')==baseline
             query('RESET ROLE');query('DEALLOCATE window_count_acl')
             (root/'window-multi-count-acceptance.json').write_text(json.dumps({'queries':evidence,'prepared_null':True,'acl_revoke_cached':True,'error_zero_delivery':True,'window_distinct_filter_rejected':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS window multi-argument COUNT across full/cumulative/moving/empty frames, combinations and ACL',flush=True)
@@ -6274,7 +6303,7 @@ print(json.dumps(result))
                 sql='SELECT '+prefix+aggregate+' AS n,COUNT(*) AS total FROM business.items'+suffix
                 oracle=('SELECT '+prefix+native+' AS n,COUNT(*) AS total FROM read_parquet('+literal(typed)+')'+suffix)
                 expected=[[None if v is None else 't' if v is True else 'f' if v is False else str(v) for v in row] for row in db.execute(oracle).fetchall()]
-                if 'MOD(' in sql:(root/'multi-count-filter.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                if 'MOD(' in sql:(root/'multi-count-filter.bound').write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 rows,errors,desc,_=client.query(sql);assert not errors and rows==expected,(sql,rows,expected,errors)
                 evidence.append({'sql':sql,'rows':rows})
             for arguments in [['id','amount'],['amount','id'],['id','label','active'],['CAST(id AS SMALLINT)','CAST(amount AS REAL)','day'],['COALESCE(active,FALSE)','label'],['NULL::INTEGER','amount'],['id','NULL::TEXT'],['NULL::INTEGER','NULL::TEXT']]:
@@ -6305,15 +6334,15 @@ print(json.dumps(result))
             for _ in range(struct.unpack_from('!H',desc)[0]):
                 offset=desc.index(b'\0',offset)+1;oids.append(struct.unpack_from('!I',desc,offset+6)[0]);offset+=18
             assert oids==[20,20],oids
-            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
-            query('SET ROLE cspark_reader');baseline=query('SELECT COUNT(id,amount),COUNT(DISTINCT id,amount) FROM business.items')
+            query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.items TO lemo_reader')
+            query('SET ROLE lemo_reader');baseline=query('SELECT COUNT(id,amount),COUNT(DISTINCT id,amount) FROM business.items')
             query('PREPARE count_acl AS SELECT COUNT(id,amount),COUNT(DISTINCT id,amount) FROM business.items');query('RESET ROLE')
             signature='pg_catalog.count("any","any")'
-            query('REVOKE EXECUTE ON FUNCTION '+signature+' FROM PUBLIC');query('SET ROLE cspark_reader')
+            query('REVOKE EXECUTE ON FUNCTION '+signature+' FROM PUBLIC');query('SET ROLE lemo_reader')
             for sql in ['EXECUTE count_acl','SELECT COUNT(id,amount) FROM business.items']:
                 rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='42501',(sql,rows,errors)
             assert query('SELECT COUNT(id) FROM business.items');query('RESET ROLE')
-            query('GRANT EXECUTE ON FUNCTION '+signature+' TO PUBLIC');query('SET ROLE cspark_reader');assert query('EXECUTE count_acl')==baseline
+            query('GRANT EXECUTE ON FUNCTION '+signature+' TO PUBLIC');query('SET ROLE lemo_reader');assert query('EXECUTE count_acl')==baseline
             query('RESET ROLE');query('DEALLOCATE count_acl')
             for sql in ['SELECT COUNT(oid,proname) FROM pg_catalog.pg_proc']:
                 rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
@@ -6475,11 +6504,11 @@ print(json.dumps(result))
                     query('DEALLOCATE '+statement.decode())
                 query('SET plan_cache_mode=auto')
 
-            query('CREATE ROLE cspark_reader; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader; SET ROLE cspark_reader')
+            query('CREATE ROLE lemo_reader; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.items TO lemo_reader; SET ROLE lemo_reader')
             query('PREPARE udf_acl AS SELECT public.udf_nested(id) FROM business.items WHERE id=0');assert query('EXECUTE udf_acl')==[['7']]
-            query('RESET ROLE; REVOKE EXECUTE ON FUNCTION public.udf_strict(integer) FROM PUBLIC; SET ROLE cspark_reader')
+            query('RESET ROLE; REVOKE EXECUTE ON FUNCTION public.udf_strict(integer) FROM PUBLIC; SET ROLE lemo_reader')
             rows,errors,_,_=client.query('EXECUTE udf_acl');assert not rows and errors and errors[0]['C']=='42501',(rows,errors)
-            query('RESET ROLE; GRANT EXECUTE ON FUNCTION public.udf_strict(integer) TO PUBLIC; DEALLOCATE udf_acl; DROP OWNED BY cspark_reader; DROP ROLE cspark_reader')
+            query('RESET ROLE; GRANT EXECUTE ON FUNCTION public.udf_strict(integer) TO PUBLIC; DEALLOCATE udf_acl; DROP OWNED BY lemo_reader; DROP ROLE lemo_reader')
             rejected=['SELECT public.udf_volatile(amount) FROM business.items']
             for sql in rejected:
                 rows,errors,_,_=client.query(sql)
@@ -6520,7 +6549,7 @@ print(json.dumps(result))
                     ("WITH RECURSIVE t(v) AS (VALUES (0) UNION SELECT v FROM t) SELECT * FROM t",[(0,)]),
                 ]:
                     actual=db.execute(sql).fetchall();assert actual==wanted,(sql,actual,wanted)
-                    native_probes.append({'sql':sql,'rows':actual,'scope':'native DuckDB oracle only; no cspark support claim'})
+                    native_probes.append({'sql':sql,'rows':actual,'scope':'native DuckDB oracle only; no lemo support claim'})
                 try:db.execute('SELECT * FROM generate_series(1,3,0)').fetchall()
                 except duckdb.Error as error:native_probes.append({'sql':'SELECT * FROM generate_series(1,3,0)','error':str(error).splitlines()[0]})
                 else:raise AssertionError('native table generator accepted zero step')
@@ -6605,7 +6634,7 @@ print(json.dumps(result))
             if args.case=='aggregate-filter':
                 sql=distinct_queries[1]
                 saved=root/'codec-lineage-query.bound'
-                saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 expected=db.execute(sql.replace('business.items',"read_parquet("+literal(typed)+")")).fetchall()
                 for reuse in ['on','off']:
                     job=root/('codec-lineage-'+reuse)
@@ -7010,9 +7039,19 @@ print(json.dumps(result))
         if args.case is None:
             # The common query bag owns this aggregate fixture-usage check.
             # A focused AQE run may place only source tasks on one Worker.
-            assert all(c['completed_attempts']>0 and c['exchange_bytes']>0 for c in counters.values()),counters
+            # Transport.Stats exposes execution starts and file transfer bytes,
+            # not completed_attempts/exchange_bytes. Retain successful-attempt
+            # evidence separately from the owned Workers' production logs.
+            for ep,worker_root in [(worker_endpoint,root/'worker'),(peer_endpoint,root/'worker-peer')]:
+                events=[json.loads(line) for path in (worker_root/'logs').glob('worker.log*')
+                        for line in path.read_text().splitlines() if line.startswith('{')]
+                completed=sum(event.get('event')=='attempt_diagnostic' and event.get('state')=='succeeded' and
+                              event.get('worker')==ep and event.get('incarnation')==counters[ep]['incarnation']
+                              for event in events)
+                counters[ep]['observed_successful_attempts']=completed
+                assert completed>0 and counters[ep]['executions']>0 and counters[ep]['bytes_sent']>0,(ep,counters[ep])
             (root/'operator-acceptance.json').write_text(json.dumps({'q96_sha256':pin['query_sha256']['q96.sql'],'q96_nonempty_rows':expected_q96,'partitions':3,'workers':counters,'scenario_owner':'pg_resident'},indent=2)+'\n')
-        query('RESET search_path; RESET cspark.partitions')
+        query('RESET search_path; RESET lemo.query_partitions')
         member=next(shlex.split(line) for line in run([binary,'cluster-members',endpoint]).splitlines()[1:]
                     if shlex.split(line)[3]==peer_endpoint)
         run([binary,'cluster-drain',endpoint,member[0]])

@@ -1,3 +1,4 @@
+#include "lemo/common/wire_namespace.hpp"
 #include "worker_inventory_fixture.hpp"
 #include "native_resource_fixture.hpp"
 #include <sstream>
@@ -5,11 +6,11 @@
 // Test-only conversion between saved/local fixture formats and generated messages.
 #include "../src/protocol/worker_wire.hpp"
 #include "../src/plan/query_wire.hpp"
-#include "cspark/plan/statement.hpp"
+#include "lemo/plan/statement.hpp"
 #include <transport.pb.h>
 #include <iostream>
 #include <iterator>
-using namespace cspark;
+using namespace lemo;
 template<class Message,class Decode>void decode(const std::string &text,Decode fn){auto value=fn(text);auto result=protobuf::to_wire(value);if(!result.SerializeToOstream(&std::cout))throw std::runtime_error("cannot write fixture message");}
 template<class Message,class Encode>void encode(const std::string &data,Encode fn){Message message;if(!message.ParseFromString(data))throw std::runtime_error("invalid fixture protobuf");std::cout<<fn(protobuf::from_wire(message));}
 int main(int argc,char **argv) {

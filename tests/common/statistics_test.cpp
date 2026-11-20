@@ -1,4 +1,4 @@
-#include "cspark/common/statistics.hpp"
+#include "lemo/common/statistics.hpp"
 #include <stdexcept>
 
 namespace {
@@ -7,7 +7,7 @@ void check(bool value) {
 }
 }
 int main() {
-    using namespace cspark;
+    using namespace lemo;
     ColumnStatistics column;
     column.null_count = 1;
     column.minimum = 2;

@@ -41,15 +41,23 @@ void verify_pipeline_boundaries(const TableCatalog &tables) {
     reject_public_result_tampering(tables);
     reject_state_codec_tampering(aggregate_query(tables.at("l"),true),tables);
     reject_grouping_sets_tampering(aggregate_query(tables.at("l"),true),tables);
-    // Keep the unconnected wide-integer intermediate visible as a gap;
-    // do not silently normalize it into a narrower public decimal.
-    bool hugeint_rejected = false;
-    try {
-        compile_native_query(aggregate_query(tables.at("l"),true,true), tables, 3);
-    } catch (const std::invalid_argument &error) {
-        if (std::string(error.what()).find("unsupported encoded DuckDB type: HUGEINT") != 0) throw;
-        hugeint_rejected = true;
-    }
-    check(hugeint_rejected, "SUM(BIGINT) intermediate capability changed; review this explicit gap");
-    std::cout << "GAP SUM(BIGINT): unsupported encoded DuckDB type: HUGEINT" << std::endl;
+    // Internal wide integers retain their native type and fixed-width carrier;
+    // the query's explicit public result remains DECIMAL(38,0).
+    const auto wide_query=aggregate_query(tables.at("l"),true,true);
+    auto wide=build_native_physical_query(wide_query,tables);
+    bool native_integer=false;
+    for(const auto &entry:wide.plan.plan().nodes())for(const auto &output:entry.second->outputs())
+        for(const auto &column:output.columns)if(column.comparison.decoded_type &&
+                column.comparison.decoded_type->id()==duckdb::LogicalTypeId::HUGEINT) {
+            check(column.role==physical::ValueRole::NativeValue &&
+                column.type.id()==duckdb::LogicalTypeId::UUID,
+                "SUM(BIGINT) lost its private full-width carrier");
+            native_integer=true;
+        }
+    check(native_integer,"SUM(BIGINT) omitted its native wide intermediate");
+    const auto execution=compile_native_query(wide_query,tables,3);
+    verify_task_boundary_codecs(execution);
+    const auto result=std::find_if(execution.stages.begin(),execution.stages.end(),[&](const auto &stage){return stage.id==execution.result_stage;});
+    check(result!=execution.stages.end() && stage_output_schema(*result).back().type==DataType{TypeKind::Decimal,38,0},
+        "private wide integer changed the declared public type");
 }

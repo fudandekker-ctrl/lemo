@@ -1,10 +1,10 @@
 #pragma once
-#include "cspark/common/log_record.hpp"
+#include "lemo/common/log_record.hpp"
 #include <filesystem>
 #include <iostream>
 #include <string>
 
-namespace cspark {
+namespace lemo {
 // The role must hold its root's exclusive process lock. Only its generated
 // session namespace is disposable; configuration, table data and logs are not.
 inline void reap_runtime_sessions(const std::filesystem::path &root, const std::string &current) noexcept {

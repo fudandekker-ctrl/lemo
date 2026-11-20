@@ -1,6 +1,6 @@
 #include "control_fixture.hpp"
-#include "cspark/master/registry.hpp"
-#include "cspark/common/cancellation.hpp"
+#include "lemo/master/registry.hpp"
+#include "lemo/common/cancellation.hpp"
 #include <iostream>
 #include <map>
 #include <mutex>
@@ -8,9 +8,9 @@
 #include <sstream>
 #include <iomanip>
 
-using namespace cspark;
-using cspark::test::control::AsyncGate;
-using cspark::test::control::AsyncBackend;
+using namespace lemo;
+using lemo::test::control::AsyncGate;
+using lemo::test::control::AsyncBackend;
 namespace fs = std::filesystem;
 
 void dispatch_budget_contract() {
@@ -172,10 +172,10 @@ void dispatch_pipeline_contract(const fs::path &) {
     auto peer=owner.create_query("pipeline-peer",{},resources,callbacks(),std::make_unique<PipelineBackend>(replies));
     peer->initialize();auto task=simulated_task("pipeline-peer",1,0);peer->submit_tasks({1,1},{task});
     bool peer_done=false;
-    wait([&]{for(const auto &event:cspark::test::observe_scheduler(*peer)){check(event.kind==TaskSetEventKind::Completed,"peer failed");peer_done=true;}return peer_done;});
+    wait([&]{for(const auto &event:lemo::test::observe_scheduler(*peer)){check(event.kind==TaskSetEventKind::Completed,"peer failed");peer_done=true;}return peer_done;});
     peer->detach();check(replies->outstanding==32,"slow send consumed unrelated Query share");
     slow.open();replies->resume();bool done=false;
-    wait([&]{for(const auto &event:cspark::test::observe_scheduler(*main)) {check(event.kind==TaskSetEventKind::Completed && event.results.size()==256,"pipeline lost Tasks");done=true;}return done;});
+    wait([&]{for(const auto &event:lemo::test::observe_scheduler(*main)) {check(event.kind==TaskSetEventKind::Completed && event.results.size()==256,"pipeline lost Tasks");done=true;}return done;});
     main->detach();
     {std::lock_guard<std::mutex> lock(ledger);check(reservations.empty(),"pipeline leaked reservations");}
     check(replies->sends==257 && !replies->outstanding,"pipeline duplicated sends or leaked in-flight work");
@@ -211,7 +211,7 @@ void cancelled_pipeline_preparation() {
     const bool draining=detached.wait_for(std::chrono::milliseconds(20))!=std::future_status::ready;
     slow.open();detached.get();
     check(draining,"detach did not drain accepted producer");
-    check(!reserved && !replies->sends && cspark::test::observe_scheduler(*query).empty(),"cancelled preparation reserved, sent or selected work");
+    check(!reserved && !replies->sends && lemo::test::observe_scheduler(*query).empty(),"cancelled preparation reserved, sent or selected work");
     std::cout << "PASS pipeline cancellation: producer drained without reservation or late submission\n";
 }
 
@@ -290,7 +290,7 @@ void target_binding_reservation_contract() {
         bool main_done=scenario==2,peer_done=false,rejected=false;
         wait([&] {
             if(!main_done)try {
-                for(const auto &event:cspark::test::observe_scheduler(*main)) {
+                for(const auto &event:lemo::test::observe_scheduler(*main)) {
                     check(event.kind==TaskSetEventKind::Completed,"binding query failed unexpectedly");main_done=true;
                 }
             } catch(const std::exception &error) {
@@ -298,7 +298,7 @@ void target_binding_reservation_contract() {
                     "target validation lost its capability error");
                 rejected=true;main_done=true;close_main();
             }
-            if(!peer_done)for(const auto &event:cspark::test::observe_scheduler(*peer)) {
+            if(!peer_done)for(const auto &event:lemo::test::observe_scheduler(*peer)) {
                 check(event.kind==TaskSetEventKind::Completed,"peer failed after binding released capacity");peer_done=true;
             }
             return main_done && peer_done;

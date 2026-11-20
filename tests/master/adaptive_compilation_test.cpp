@@ -1,9 +1,9 @@
-#include "cspark/master/adaptive_compilation.hpp"
+#include "lemo/master/adaptive_compilation.hpp"
 #include <stdexcept>
 
 void adaptive_compilation_contract() {
-    using namespace cspark;
-    namespace p = cspark::physical;
+    using namespace lemo;
+    namespace p = lemo::physical;
     auto check = [](bool ok, const char *message) {
         if (!ok) throw std::runtime_error(message);
     };

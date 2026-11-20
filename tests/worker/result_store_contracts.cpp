@@ -1,13 +1,14 @@
+#include "lemo/common/wire_namespace.hpp"
 #include "../../src/worker/result_store.hpp"
 #include "../../src/common/durable_metadata.hpp"
-#include "cspark/storage/immutable_file.hpp"
+#include "lemo/storage/immutable_file.hpp"
 #include <fstream>
 #include <iostream>
 #include <future>
 #include <condition_variable>
 #include <thread>
 
-namespace cspark::test::worker_contracts {
+namespace lemo::test::worker_contracts {
 namespace {
 void check(bool ok,const char *message) {if(!ok)throw std::runtime_error(message);}
 template<class Action> void rejects(Action action) {
@@ -298,4 +299,4 @@ void result_store_contract(const std::filesystem::path &root) {
     {std::unique_lock<std::mutex> guard(state);cancelling.reap_locked(guard);}
     check(pins==0 && fs::is_empty(root/"remote"),"cancelled remote upload leaked source hold or staging");
 }
-} // namespace cspark::test::worker_contracts
+} // namespace lemo::test::worker_contracts

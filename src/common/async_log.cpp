@@ -1,4 +1,4 @@
-#include "cspark/common/async_log.hpp"
+#include "lemo/common/async_log.hpp"
 #include <condition_variable>
 #include <deque>
 #include <fstream>
@@ -9,7 +9,7 @@
 #include <algorithm>
 #include <exception>
 
-namespace cspark {
+namespace lemo {
 namespace {std::atomic<uint64_t> capture_failures{0};}
 void note_log_capture_failure() noexcept {++capture_failures;}
 struct AsyncLogQueue::Impl {
@@ -272,4 +272,4 @@ std::string logging_status_json() {
     return "{\"capture_failures\":"+std::to_string(capture_failures.load())+",\"files\":"+encode(files)+",\"process\":"+encode(process)+"}";
 }
 void drain_logging() {logging().files.drain();logging().process.drain();}
-} // namespace cspark
+} // namespace lemo

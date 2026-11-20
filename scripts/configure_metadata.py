@@ -17,8 +17,8 @@ def main():
     parser.add_argument('--hdfspp-root', default='')
     parser.add_argument('--hdfs-writer-root', default='')
     args = parser.parse_args()
-    os.environ['CSPARK_METADATA_HDFSPP_ROOT'] = args.hdfspp_root
-    os.environ['CSPARK_METADATA_HDFS_WRITER_ROOT'] = args.hdfs_writer_root
+    os.environ['LEMO_METADATA_HDFSPP_ROOT'] = args.hdfspp_root
+    os.environ['LEMO_METADATA_HDFS_WRITER_ROOT'] = args.hdfs_writer_root
     configure_metadata(args.build_dir, args.compiler, args.build_type, args.hudi_bridge,
                        args.compiler_launcher, args.dependency_prefix)
 

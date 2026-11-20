@@ -3,7 +3,7 @@
 #include "../transport/detail.hpp"
 #include <fstream>
 
-namespace cspark::worker_detail {
+namespace lemo::worker_detail {
 namespace fs=std::filesystem;
 using namespace transport_detail;
 ResourceConfiguration::ResourceConfiguration(fs::path root,std::mutex &state,std::condition_variable &changed,
@@ -134,4 +134,4 @@ WorkerResourceStatus ResourceConfiguration::update(uint64_t expected,const std::
         return resource_status_;
     }
 }
-} // namespace cspark::worker_detail
+} // namespace lemo::worker_detail

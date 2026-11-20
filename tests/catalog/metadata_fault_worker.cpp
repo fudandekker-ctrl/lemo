@@ -1,7 +1,7 @@
 #include "service.hpp"
 #include "sqlite_store.hpp"
 #include "../../src/catalog/catalog_manager.hpp"
-#include "cspark/transport/server.hpp"
+#include "lemo/transport/server.hpp"
 #include <iceberg/arrow/arrow_io_internal.h>
 #include <iceberg/catalog/sql/sql_catalog.h>
 #include <iceberg/table.h>
@@ -27,7 +27,7 @@ int main(int argc, char **argv) {
         const std::string mode = argv[2];
         const auto root = std::filesystem::absolute(argv[1]);
         bool injected = false;
-        cspark::metadata::Service service(root, [&](bool committed) {
+        lemo::metadata::Service service(root, [&](bool committed) {
             if (mode != "conflict") {
                 if (committed == (mode == "after"))
                     _exit(74);
@@ -39,14 +39,14 @@ int main(int argc, char **argv) {
             // A separate real SqlCatalog writer advances the head between the
             // main transaction's metadata generation and its CAS. Only test
             // workers can bypass the normal single-service entry point.
-            cspark::metadata::CatalogManager manager(root / "catalog.db");
+            lemo::metadata::CatalogManager manager(root / "catalog.db");
             auto scope = manager.get("local").id;
-            cspark::metadata::SqliteStore lookup(root / "catalog.db", scope);
+            lemo::metadata::SqliteStore lookup(root / "catalog.db", scope);
             take(lookup.Initialize());
             auto id = take(lookup.table_identity("default", "orders"));
-            cspark::metadata::CommitContext ctx{"concurrent-properties", "test-property-payload", id,
+            lemo::metadata::CommitContext ctx{"concurrent-properties", "test-property-payload", id,
                                                 "default", "orders"};
-            auto store = std::make_shared<cspark::metadata::SqliteStore>(root / "catalog.db", scope, ctx);
+            auto store = std::make_shared<lemo::metadata::SqliteStore>(root / "catalog.db", scope, ctx);
             take(store->Initialize());
             take(store->begin_write(ctx));
             take(store->seal_write(ctx, "properties"));
@@ -57,11 +57,11 @@ int main(int argc, char **argv) {
                 std::move(io), store));
             auto table = take(catalog->LoadTable({{{"default"}}, "orders"}));
             auto properties = take(table->NewUpdateProperties());
-            properties->Set("cspark.concurrent-test", "yes");
+            properties->Set("lemo.concurrent-test", "yes");
             take(properties->Commit());
             std::cerr << "injected real concurrent SqlCatalog property commit\n";
         });
-        cspark::NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root);
+        lemo::NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root);
         service.install_rpc(server);
         server.start();
         std::cout << "metadata=" << server.endpoint().str() << std::endl;

@@ -1,9 +1,10 @@
+#include "lemo/common/wire_namespace.hpp"
 #pragma once
-#include "cspark/master/coordinator.hpp"
-#include "cspark/master/task_scheduler.hpp"
-#include "cspark/master/registry.hpp"
-#include "cspark/worker/client.hpp"
-#include "cspark/transport/server.hpp"
+#include "lemo/master/coordinator.hpp"
+#include "lemo/master/task_scheduler.hpp"
+#include "lemo/master/registry.hpp"
+#include "lemo/worker/client.hpp"
+#include "lemo/transport/server.hpp"
 #include "../src/protocol/worker_wire.hpp"
 #include <transport.grpc.pb.h>
 #include <grpcpp/grpcpp.h>
@@ -14,7 +15,7 @@
 #include <memory>
 #include <map>
 
-namespace cspark::test {
+namespace lemo::test {
 // Test-only membership host for in-process and fault-injected Workers. Production
 // queries receive the resident master's Registry hooks, never an endpoint list.
 class RegisteredWorkers {
@@ -143,4 +144,4 @@ public:
           NetworkCoordinator(std::move(job), metadata_options(options), RegisteredClusterLease::scheduling(std::move(injected)), RegisteredClusterLease::scheduler()) {metadata_bind(this);}
     ~RegisteredCoordinator() {request_cancel();metadata_stop();}
 };
-} // namespace cspark::test
+} // namespace lemo::test

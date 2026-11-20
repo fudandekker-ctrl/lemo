@@ -1,8 +1,9 @@
-#include "cspark/plan/capacity.hpp"
-#include "cspark/native_planning/range.hpp"
-#include "cspark/common/async_log.hpp"
+#include "lemo/common/environment.hpp"
+#include "lemo/plan/capacity.hpp"
+#include "lemo/native_planning/range.hpp"
+#include "lemo/common/async_log.hpp"
 #include <regex>
-#include "cspark/optimizer/physical.hpp"
+#include "lemo/optimizer/physical.hpp"
 #include <sstream>
 #include "../selected_output_fixture.hpp"
 #include "../expression_builders.hpp"
@@ -22,7 +23,7 @@
 #include "state_codec_contracts.hpp"
 #include "../registered_cluster_fixture.hpp"
 #include "../rpc_fixture.hpp"
-#include "cspark/worker/registration.hpp"
+#include "lemo/worker/registration.hpp"
 #include "../../src/native_planning/row_domains.hpp"
 #include "../../src/native_planning/physical_builder.hpp"
 #include "../../src/native_planning/region_copy.hpp"
@@ -38,15 +39,15 @@
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
-#include "cspark/cli/sql_execution.hpp"
-#include "cspark/native_planning/physical.hpp"
-#include "cspark/native_planning/runtime.hpp"
-#include "cspark/native_planning/task.hpp"
-#include "cspark/executor/executor.hpp"
-#include "cspark/executor/output_writer.hpp"
-#include "cspark/executor/native_plan.hpp"
-#include "cspark/table/table.hpp"
-#include "cspark/worker/server.hpp"
+#include "lemo/cli/sql_execution.hpp"
+#include "lemo/native_planning/physical.hpp"
+#include "lemo/native_planning/runtime.hpp"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/executor/output_writer.hpp"
+#include "lemo/executor/native_plan.hpp"
+#include "lemo/table/table.hpp"
+#include "lemo/worker/server.hpp"
 #include <duckdb/common/types/data_chunk.hpp>
 #include <algorithm>
 #include <filesystem>
@@ -55,11 +56,11 @@
 #include <iomanip>
 #include <cstdlib>
 #include <iostream>
-#include "cspark/master/planning.hpp"
+#include "lemo/master/planning.hpp"
 #include "../../src/master/planning/physical_compilation.hpp"
-#include "cspark/master/plan_comparison.hpp"
-#include "cspark/master/adaptive_plan_state.hpp"
-#include "cspark/storage/immutable_file.hpp"
+#include "lemo/master/plan_comparison.hpp"
+#include "lemo/master/adaptive_plan_state.hpp"
+#include "lemo/storage/immutable_file.hpp"
 #include <map>
 #include <optional>
 #include <set>
@@ -67,7 +68,7 @@
 #include <unistd.h>
 
 namespace {
-using namespace cspark;
+using namespace lemo;
 namespace fs = std::filesystem;
 using Rows = std::vector<std::vector<std::optional<std::string>>>;
 void check(bool value, const std::string &message) {
@@ -380,7 +381,7 @@ void verify_default_execution_regions(const TableCatalog &tables) {
             "mixed shared Union retained non-Shuffle materialization");
     }
     {
-        namespace p=cspark::physical;
+        namespace p=lemo::physical;
         auto build=build_native_physical_query(mixed_shared_union_fixture(tables),tables);
         const auto found=std::find_if(build.plan.plan().nodes().begin(),build.plan.plan().nodes().end(),
             [](const auto &entry){return entry.second->kind()==p::PhysicalNodeKind::UnionAll;});
@@ -666,20 +667,20 @@ struct FileBackedShuffleFixture {
     bool active = false;
     explicit FileBackedShuffleFixture(bool enabled) {
         if (!enabled) return;
-        if (const auto value = std::getenv("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES")) memory = value;
-        if (const auto value = std::getenv("CSPARK_SHUFFLE_STORAGE")) storage = value;
+        if (const auto value = lemo::get_environment("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES")) memory = value;
+        if (const auto value = lemo::get_environment("LEMO_WORKER_SHUFFLE_STORAGE_MODE")) storage = value;
         active = true;
-        if (::setenv("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES", "0", 1) != 0 ||
-            ::setenv("CSPARK_SHUFFLE_STORAGE", "direct", 1) != 0) {
+        if (::setenv("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES", "0", 1) != 0 ||
+            ::setenv("LEMO_WORKER_SHUFFLE_STORAGE_MODE", "direct", 1) != 0) {
             restore(); throw std::runtime_error("cannot configure file-backed Shuffle fault fixture");
         }
     }
     void restore() {
         if (!active) return;
-        if (memory) ::setenv("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES", memory->c_str(), 1);
-        else ::unsetenv("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES");
-        if (storage) ::setenv("CSPARK_SHUFFLE_STORAGE", storage->c_str(), 1);
-        else ::unsetenv("CSPARK_SHUFFLE_STORAGE");
+        if (memory) ::setenv("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES", memory->c_str(), 1);
+        else ::unsetenv("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES");
+        if (storage) ::setenv("LEMO_WORKER_SHUFFLE_STORAGE_MODE", storage->c_str(), 1);
+        else ::unsetenv("LEMO_WORKER_SHUFFLE_STORAGE_MODE");
         active = false;
     }
     ~FileBackedShuffleFixture() { restore(); }
@@ -731,7 +732,7 @@ NativeQuery scalar_boundary_query(const TableCatalog &tables, const std::string 
     return query;
 }
 void verify_native_evaluation_dependencies(const TableCatalog &tables) {
-    namespace p = cspark::physical;
+    namespace p = lemo::physical;
     auto query = test::scan_query_fixture("l",tables.at("l"));
     test::query_outputs(query,{{"value",arithmetic_expression(ExpressionKind::Add,
         test::query_column(query,1,"v"),integer_expression(1))}});
@@ -768,7 +769,7 @@ void verify_native_evaluation_dependencies(const TableCatalog &tables) {
     check(rejected && !encoded,"unsafe evaluation boundary was not refused before native encoding/dispatch");
 }
 void verify_fragment_local_ports(const TableCatalog &tables) {
-    namespace p = cspark::physical;
+    namespace p = lemo::physical;
     auto query = test::scan_query_fixture("l", tables.at("l"));
     query.native_blocks[0].order = {{test::query_column(query,1,"k"),false,false}};
     auto build = build_native_physical_query(query,tables);
@@ -1364,7 +1365,7 @@ void verify_nested_grouping_states(const TableCatalog &tables) {
 }
 
 void reject_public_result_tampering(const TableCatalog &tables) {
-    namespace p = cspark::physical;
+    namespace p = lemo::physical;
     auto query = test::scan_query_fixture("l",tables.at("l"));
     query.native_blocks.front().aggregation = true;
     query.native_blocks.front().aggregates = {{"count_star",{TypeKind::BigInt},{}}};
@@ -1398,7 +1399,7 @@ void reject_public_result_tampering(const TableCatalog &tables) {
     check(checked_public && checked_narrowing,"public result encoding guards were not exercised");
 }
 void reject_state_codec_tampering(const NativeQuery &query, const TableCatalog &tables) {
-    namespace p = cspark::physical;
+    namespace p = lemo::physical;
     for (const auto kind : {p::PhysicalNodeKind::PartialAggregate,
                            p::PhysicalNodeKind::FinalAggregate}) {
         PhysicalBuildOptions options; options.state_aggregates = true;
@@ -1453,7 +1454,7 @@ void reject_state_codec_tampering(const NativeQuery &query, const TableCatalog &
     check(rejected, "Final template accepted a forged Merge phase");
 }
 void verify_shared_read_identities(const TableCatalog &tables) {
-    namespace p = cspark::physical;
+    namespace p = lemo::physical;
     auto query = test::scan_query_fixture("l", tables.at("l"));
     auto producer = query.native_blocks.front();
     producer.materialized = true;
@@ -1551,7 +1552,7 @@ void verify_closed_input_contracts(const TableCatalog &tables) {
     conservative.optimizer.rules[NativeOptimizerRule::DistributedGroupingSets] = false;
     conservative.optimizer.rules[NativeOptimizerRule::InClause] = true;
 
-    namespace p=cspark::physical;
+    namespace p=lemo::physical;
     for(bool computed:{false,true}) {
         auto query=test::join_query_fixture(tables,"l","r");auto &block=query.native_blocks[0];
         auto key=test::query_column(query,1,"k");
@@ -1700,7 +1701,7 @@ void reject_grouping_sets_tampering(NativeQuery query, const TableCatalog &table
     conservative.optimizer.rules[NativeOptimizerRule::DistributedGroupingSets] = false;
     conservative.optimizer.rules[NativeOptimizerRule::InClause] = true;
 
-    namespace p = cspark::physical;
+    namespace p = lemo::physical;
     query.native_blocks.front().grouping_sets = {{0},{}};
     auto build = build_native_physical_query(query,tables,conservative);
     const auto found = std::find_if(build.plan.plan().nodes().begin(),build.plan.plan().nodes().end(),
@@ -1747,7 +1748,7 @@ void reject_changed_computation(const NativeQuery &query, const TableCatalog &ta
                                 const std::string &label, bool structural_rejection = false,
                                 const PhysicalBuildOptions &options = {},
                                 const std::string &structural_error = "typed parameter region is not declared by node") {
-    namespace p = cspark::physical;
+    namespace p = lemo::physical;
     auto build = build_native_physical_query(query,tables,options);
     auto prepared = p::prepare_physical_plan(std::move(build.plan));
     auto partitioned = p::lower_physical_partitions(prepared);
@@ -1781,7 +1782,7 @@ void reject_changed_computation(const NativeQuery &query, const TableCatalog &ta
     check(rejected,label + ": fixture did not exercise selected operator");
 }
 void verify_limit_distribution_contracts(const TableCatalog &tables) {
-    namespace p = cspark::physical;
+    namespace p = lemo::physical;
     auto query=test::scan_query_fixture("l",tables.at("l"));
     auto &block=query.native_blocks.front(); block.has_slice=true; block.limit=4; block.offset=2;
     auto build=build_native_physical_query(query,tables);
@@ -1802,7 +1803,7 @@ void verify_limit_distribution_contracts(const TableCatalog &tables) {
     check(rejected,"local candidates escaped as the final result");
 }
 void verify_range_computation_contracts(const TableCatalog &tables) {
-    namespace p = cspark::physical;
+    namespace p = lemo::physical;
     auto query = test::scan_query_fixture("l",tables.at("l"));
     query.native_blocks[0].order = {{test::query_column(query,1,"v"),false,true}};
     PhysicalBuildOptions options; options.range_sort = true; options.buckets = 3;
@@ -1863,9 +1864,49 @@ void verify_range_computation_contracts(const TableCatalog &tables) {
     }
     check(checked_domain,"Range comparison domain graph proof was not exercised");
 
+    // A concatenating consumer must not rename bucket-indexed Range Sort
+    // tasks inside its region. Compile both ordered branches through the
+    // real fusion path, then retain strict task/bucket rejection checks.
+    auto branches = query;
+    branches.relational->relations.push_back({2,"r","s",TableDefinition({},tables.at("r").schema)});
+    auto other = branches.native_blocks.front(); other.inputs[0].source = 2;
+    other.order.front().descending = true;
+    NativeQueryBlock combined; combined.kind = NativeQueryKind::UnionAll;
+    combined.left = 1; combined.right = 2; combined.output_schema = other.output_schema;
+    branches.native_blocks.push_back(other); branches.native_blocks.push_back(combined); branches.native_root = 3;
+    const auto union_plan = compile_native_query(branches,tables,3);
+    auto expanded = expand_native_execution_regions_for_validation(union_plan);
+    validate_plan(expanded);
+    size_t sorts = 0;
+    for (const auto &stage : expanded.stages) {
+        if (!stage.native_fragment || !stage.native_fragment->range ||
+            stage.native_fragment->range->role != NativeRangeRole::Sort) continue;
+        ++sorts;
+        for (size_t bucket = 0; bucket < stage.tasks.size(); ++bucket)
+            check(stage.tasks[bucket].id == bucket,"Union renumbered a Range Sort bucket");
+    }
+    check(sorts == 2,"Union fixture did not preserve both Range Sort computations");
+    const auto retained = std::find_if(union_plan.stages.begin(),union_plan.stages.end(),[](const auto &stage) {
+        return stage.native_fragment && stage.native_fragment->range &&
+            stage.native_fragment->range->role == NativeRangeRole::Sort;
+    });
+    check(retained != union_plan.stages.end(),"renumbering Union erased the Range Sort boundary");
+    for (bool wrong_bucket : {false,true}) {
+        auto forged = union_plan;
+        auto &task = forged.stages.at(retained-union_plan.stages.begin()).tasks.front();
+        if (wrong_bucket) {
+            auto &input = task.inputs.at(task.input_ports.front().inputs.front());
+            check(bool(input.producer),"Range Sort fixture lost its Shuffle producer");
+            input.producer->partition = (input.producer->partition + 1) % 3;
+        } else task.id += 3;
+        bool rejected = false;
+        try { validate_plan(forged); } catch (const std::exception &) { rejected = true; }
+        check(rejected,"Range Sort accepted a renumbered Task or wrong input bucket");
+    }
+
 }
 void verify_remaining_computation_contracts(const TableCatalog &tables) {
-    namespace p = cspark::physical;
+    namespace p = lemo::physical;
     auto join = test::join_query_fixture(tables,"l","r");
     reject_changed_computation<p::HashPartitionedJoinNode>(join,tables,p::PhysicalNodeKind::HashPartitionedJoin,
         [](auto &spec) { spec.type = p::JoinType::Left; },"Hash Join type");
@@ -1977,7 +2018,7 @@ void verify_remaining_computation_contracts(const TableCatalog &tables) {
     }
 }
 void verify_local_computation_contracts(const TableCatalog &tables) {
-    namespace p = cspark::physical;
+    namespace p = lemo::physical;
     auto query = test::scan_query_fixture("l",tables.at("l"));
     query.native_blocks[0].filter = comparison_expression(">",test::query_column(query,1,"v"),integer_expression(5));
     test::query_outputs(query,{{"computed",arithmetic_expression(ExpressionKind::Add,
@@ -2029,7 +2070,7 @@ void verify_local_computation_contracts(const TableCatalog &tables) {
 }
 physical::LoweringResult broadcast_input_plan(const NativeQuery &query, const TableCatalog &tables,
                                                physical::ExchangeMode mode) {
-    namespace p = cspark::physical;
+    namespace p = lemo::physical;
     PhysicalBuildOptions options; options.join_strategy = JoinStrategy::BroadcastRight;
     auto build = build_native_physical_query(query,tables,options);
     const p::BroadcastJoinNode *join = nullptr;
@@ -2094,7 +2135,7 @@ physical::LoweringResult broadcast_input_plan(const NativeQuery &query, const Ta
     });
 }
 void verify_input_read_contracts(const NativeQuery &query, const TableCatalog &tables) {
-    namespace p = cspark::physical;
+    namespace p = lemo::physical;
     for (const auto mode : {p::ExchangeMode::Hash,p::ExchangeMode::Gather,p::ExchangeMode::Broadcast}) {
         auto lowered = broadcast_input_plan(query,tables,mode);
         lowered.execution = expand_native_execution_regions_for_validation(lowered.execution);
@@ -2202,7 +2243,7 @@ void verify_zero_column_row_domains() {
     if(result->HasError()) throw std::runtime_error(result->GetError());check(result->RowCount()==0,"typed empty produced a seed row");
 }
 void verify_seed_contracts(const TableCatalog &tables) {
-    namespace p=cspark::physical;
+    namespace p=lemo::physical;
     auto query=test::scan_query_fixture("l",tables.at("l"));
     query.relational->relations.clear();auto &block=query.native_blocks[0];
     block.inputs.clear();block.joins.clear();block.join_root=0;
@@ -2258,7 +2299,7 @@ void verify_seed_contracts(const TableCatalog &tables) {
     check(checked,"source-free scalar cardinality closure was not exercised");
 }
 void verify_expression_key_contracts(const TableCatalog &tables) {
-    namespace p=cspark::physical;
+    namespace p=lemo::physical;
     for (auto kind:{NativeJoinKind::Inner,NativeJoinKind::Left,NativeJoinKind::Full}) {
         auto joined=test::join_query_fixture(tables,"l","r",kind);
         const auto coalesce=[&](uint32_t relation) {
@@ -2403,7 +2444,7 @@ void verify_expression_key_contracts(const TableCatalog &tables) {
 
 }
 void verify_frozen_computation_contracts(const TableCatalog &tables) {
-    namespace p = cspark::physical;
+    namespace p = lemo::physical;
     auto sort = test::scan_query_fixture("l",tables.at("l"));
     sort.native_blocks[0].order = {{test::query_column(sort,1,"v"),false,false}};
     reject_changed_computation<p::SortNode>(sort,tables,p::PhysicalNodeKind::Sort,
@@ -2602,7 +2643,7 @@ void verify_frozen_computation_contracts(const TableCatalog &tables) {
 }
 } // namespace
 void verify_statistics_handoff(TableCatalog tables) {
-    namespace p = cspark::physical;
+    namespace p = lemo::physical;
     check(NativePlanningOptions{}.auto_broadcast, "automatic broadcast default is disabled");
     tables.at("l").statistics = TableStatistics{7, 240};
     tables.at("r").statistics.reset();
@@ -2717,7 +2758,7 @@ void verify_statistics_handoff(TableCatalog tables) {
             entry.second.bytes == 1, "known zero bytes required a row count or became missing");
 }
 void verify_broadcast_selection(TableCatalog tables) {
-    namespace p = cspark::physical;
+    namespace p = lemo::physical;
     tables.at("l").statistics = TableStatistics{0, 240};
     tables.at("l").statistics->rows_known = false; // Size-only selection must not require rows.
     tables.at("r").statistics.reset();
@@ -3192,7 +3233,7 @@ int main(int argc,char **argv) {
             std::string(argv[1])=="--pipeline-group" || std::string(argv[1])=="--join-choice-audit"))) {
         std::cerr<<"unknown physical pipeline scenario\n";return 1;
     }
-    if (const auto *audit = std::getenv("CSPARK_NATIVE_OPTIMIZER_AUDIT")) {
+    if (const auto *audit = lemo::get_environment("LEMO_NATIVE_OPTIMIZER_AUDIT")) {
         try { test::audit_native_optimizer_inputs(audit); return 0; }
         catch (const std::exception &error) { std::cerr<<error.what()<<std::endl; return 1; }
     }
@@ -3207,7 +3248,7 @@ int main(int argc,char **argv) {
     try {
         // Retained failure evidence can outlive a PID. Atomically claim a new
         // directory instead of adopting or deleting an older test's artifacts.
-        auto pattern = (fs::temp_directory_path() / "cspark-physical-pipeline-XXXXXX").string();
+        auto pattern = (fs::temp_directory_path() / "lemo-physical-pipeline-XXXXXX").string();
         const auto created = ::mkdtemp(pattern.data());
         check(created != nullptr, "cannot create isolated physical pipeline fixture");
         root = created;
@@ -3440,7 +3481,7 @@ int main(int argc,char **argv) {
                 const auto plan = compile_native_query(scenario.query, execution_tables, 3, scenario.options);
                 test::verify_validation_view(plan);
                 check(!plan.stages.empty(), scenario.name + ": no stages");
-                if (std::getenv("CSPARK_AUDIT_RANGE_TOPOLOGY") && scenario.name == "range_sort") {
+                if (lemo::get_environment("LEMO_AUDIT_RANGE_TOPOLOGY") && scenario.name == "range_sort") {
                     for (const auto &stage : plan.stages) {
                         std::set<uint32_t> parents;
                         for (const auto &task : stage.tasks) for (const auto &input : task.inputs)

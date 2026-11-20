@@ -18,7 +18,7 @@
 #include <thread>
 #include <signal.h>
 extern char **environ;
-namespace cspark::metadata {
+namespace lemo::metadata {
 namespace fs = std::filesystem;
 namespace {
 [[noreturn]] void fail(MetadataErrorCode code, const std::string &message) { throw MetadataError(code, message); }
@@ -297,4 +297,4 @@ MetadataTableDescription CatalogRouter::load(const Mount &m,const MetadataTable 
     }
     return result;
 }
-} // namespace cspark::metadata
+} // namespace lemo::metadata

@@ -1,19 +1,21 @@
-#include "cspark/storage/s3_result.hpp"
-#include "cspark/common/rpc_trace.hpp"
-#include "cspark/common/query_trace.h"
+#include "lemo/common/environment.hpp"
+#include "lemo/common/wire_namespace.hpp"
+#include "lemo/storage/s3_result.hpp"
+#include "lemo/common/rpc_trace.hpp"
+#include "lemo/common/query_trace.h"
 #include <fstream>
-#include "cspark/common/async_log.hpp"
-#include "cspark/common/log_record.hpp"
-#include "cspark/protocol/log_context.hpp"
-#include "cspark/worker/server.hpp"
-#include "cspark/worker/client.hpp"
+#include "lemo/common/async_log.hpp"
+#include "lemo/common/log_record.hpp"
+#include "lemo/protocol/log_context.hpp"
+#include "lemo/worker/server.hpp"
+#include "lemo/worker/client.hpp"
 #include "shuffle_metadata_cache.hpp"
-#include "cspark/worker/worker.hpp"
-#include "cspark/worker/shuffle_io.hpp"
-#include "cspark/storage/immutable_file.hpp"
-#include "cspark/storage/storage.hpp"
-#include "cspark/storage/s3_write.hpp"
-#include "cspark/storage/hdfs.hpp"
+#include "lemo/worker/worker.hpp"
+#include "lemo/worker/shuffle_io.hpp"
+#include "lemo/storage/immutable_file.hpp"
+#include "lemo/storage/storage.hpp"
+#include "lemo/storage/s3_write.hpp"
+#include "lemo/storage/hdfs.hpp"
 #include "staging_cleanup.hpp"
 #include "shuffle_inputs.hpp"
 #include "task_runtime.hpp"
@@ -32,30 +34,30 @@
 #include <sys/sysctl.h>
 #endif
 #include "../common/runtime_log.hpp"
-#include "cspark/result/cursor.hpp"
+#include "lemo/result/cursor.hpp"
 #include "../protocol/result_wire.hpp"
 #include "../transport/grpc_detail.hpp"
 #include "../protocol/worker_wire.hpp"
 
-namespace cspark {
+namespace lemo {
 namespace fs = std::filesystem;
 using namespace transport_detail;
 namespace {
 worker_detail::ResultStore::Storage result_storage(const std::string &session, std::function<std::shared_ptr<DuckDBExecutor>()> open_writer) {
     const auto root=query_result_storage_root();
     if(root.empty())return {};
-    const auto environment=[](const char *name) {const auto value=std::getenv(name);return std::string(value?value:"");};
+    const auto environment=[](const char *name) {const auto value=lemo::get_environment(name);return std::string(value?value:"");};
     const bool s3=root.rfind("s3://",0)==0;
     if(s3) {
         require(!environment("AWS_ACCESS_KEY_ID").empty() && !environment("AWS_SECRET_ACCESS_KEY").empty(),
             "cluster S3 results require an explicit credential pair");
-        require(environment("CSPARK_S3_CONDITIONAL_DELETE")!="false","cluster S3 results require conditional deletion");
+        require(environment("LEMO_STORAGE_S3_CONDITIONAL_DELETE_SUPPORTED")!="false","cluster S3 results require conditional deletion");
     }
-    if(s3 && !environment("CSPARK_S3_ENDPOINT").empty())
-        require(environment("CSPARK_S3_CONDITIONAL_DELETE")=="true","cluster results require qualified conditional S3 deletion");
+    if(s3 && !environment("LEMO_STORAGE_S3_ENDPOINT").empty())
+        require(environment("LEMO_STORAGE_S3_CONDITIONAL_DELETE_SUPPORTED")=="true","cluster results require qualified conditional S3 deletion");
     const auto hdfs=s3?std::shared_ptr<WebHdfsReader>{}:std::make_shared<WebHdfsReader>(
-        environment("CSPARK_HDFS_ENDPOINT"),environment("CSPARK_HDFS_AUTHORITY"),environment("CSPARK_HDFS_USER"));
-    if(hdfs)require(root.substr(7,root.find('/',7)-7)==environment("CSPARK_HDFS_AUTHORITY"),
+        environment("LEMO_STORAGE_HDFS_WEB_ENDPOINT"),environment("LEMO_STORAGE_HDFS_AUTHORITY"),environment("LEMO_STORAGE_HDFS_USER"));
+    if(hdfs)require(root.substr(7,root.find('/',7)-7)==environment("LEMO_STORAGE_HDFS_AUTHORITY"),
         "result root differs from configured HDFS namespace");
     return {
         [root,session](const std::string &key) {return root+"/"+session+"/"+key+".parquet";},
@@ -78,32 +80,32 @@ worker_detail::ResultStore::Storage result_storage(const std::string &session, s
         }};
 }
 uint64_t shuffle_staging_limit() {
-    const auto value = std::getenv("CSPARK_SHUFFLE_STAGING_BYTES");
+    const auto value = lemo::get_environment("LEMO_WORKER_SHUFFLE_INPUT_STAGING_BYTES");
     const auto limit = value ? integer(value, INT64_MAX) : 8ULL * 1024 * 1024 * 1024;
     require(limit > 0, "Shuffle staging budget must be positive");
     return limit;
 }
 MaterializedShuffleMode shuffle_storage_mode() {
-    const auto value = std::getenv("CSPARK_SHUFFLE_STORAGE");
+    const auto value = lemo::get_environment("LEMO_WORKER_SHUFFLE_STORAGE_MODE");
     return parse_materialized_shuffle_mode(value ? value : "direct");
 }
 PartitionWriteMode shuffle_write_mode() {
-    const auto value = std::getenv("CSPARK_SHUFFLE_BUFFERING");
+    const auto value = lemo::get_environment("LEMO_WORKER_SHUFFLE_BUFFERING_MODE");
     const std::string mode = value ? value : "immediate";
     if (mode == "immediate") return PartitionWriteMode::Immediate;
     if (mode == "partitioned") return PartitionWriteMode::Buffered;
     throw std::invalid_argument("Shuffle buffering must be immediate or partitioned");
 }
 bool local_shuffle_reads_enabled() {
-    const auto value=std::getenv("CSPARK_SHUFFLE_LOCAL_READ");
+    const auto value=lemo::get_environment("LEMO_WORKER_SHUFFLE_LOCAL_READ_ENABLED");
     return !value || integer(value,1)!=0;
 }
 uint64_t shuffle_memory_limit() {
-    const auto value=std::getenv("CSPARK_SHUFFLE_MEMORY_BYTES");
+    const auto value=lemo::get_environment("LEMO_WORKER_SHUFFLE_INPUT_MEMORY_BYTES");
     return value ? integer(value,INT64_MAX) : 256ULL*1024*1024;
 }
 uint64_t broadcast_cache_limit() {
-    const auto value = std::getenv("CSPARK_BROADCAST_CACHE_BYTES");
+    const auto value = lemo::get_environment("LEMO_WORKER_BROADCAST_CACHE_BYTES");
     return value ? integer(value, INT64_MAX) : 256ULL * 1024 * 1024;
 }
 Socket lock_worker_root(const fs::path &root) {
@@ -247,7 +249,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     std::map<std::string,PendingStatus> pending_status;
     using DefinitionCache=worker_detail::TaskMetadataCache<protobuf::CheckedTaskDefinition>;
     DefinitionCache definitions;
-    worker_detail::TaskMetadataCache<std::string> replay_fragments{"CSPARK_REPLAY_SHARED_BYTES","CSPARK_REPLAY_QUERY_BYTES"};
+    worker_detail::TaskMetadataCache<std::string> replay_fragments{"LEMO_WORKER_REPLAY_CACHE_BYTES","LEMO_WORKER_REPLAY_CACHE_PER_QUERY_BYTES"};
     uint64_t next_observation_sequence = 0;
     std::function<void()> task_status_callback;
     bool cluster_managed = false;
@@ -263,7 +265,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     ShuffleReadBudget read_budget{shuffle_staging_limit(), 4};
     const bool local_shuffle_reads=local_shuffle_reads_enabled();
     std::unique_ptr<BroadcastInputCache> broadcast_cache;
-    worker_detail::TaskMetadataCache<protobuf::CheckedBroadcastMetadata> broadcast_metadata{"CSPARK_BROADCAST_METADATA_CACHE_BYTES","CSPARK_BROADCAST_METADATA_QUERY_BYTES"};
+    worker_detail::TaskMetadataCache<protobuf::CheckedBroadcastMetadata> broadcast_metadata{"LEMO_WORKER_BROADCAST_METADATA_CACHE_BYTES","LEMO_WORKER_BROADCAST_METADATA_CACHE_PER_QUERY_BYTES"};
     worker_detail::ShuffleMetadataCache shuffle_metadata_cache;
     std::shared_ptr<worker_detail::ShuffleInputStore> shuffle_inputs;
     std::condition_variable task_ready;
@@ -894,7 +896,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             handle(Operation::Submit,call);
             response->set_definition_id(request->definition_id());response->set_resident(bool(definitions.find(key).base));
             response->set_metadata_id(request->metadata_id());response->set_metadata_resident(bool(broadcast_metadata.find(metadata_key).base));
-            if(!request->metadata_id().empty() && cspark_query_trace_enabled())capture_log([&] {
+            if(!request->metadata_id().empty() && lemo_query_trace_enabled())capture_log([&] {
                 LogRecord record("worker","admission","DEBUG","broadcast_metadata_submission");
                 record.context(attempt_context(*call.task)).field("metadata_id",request->metadata_id())
                     .field("inline",request->has_metadata()).field("resident",response->metadata_resident());
@@ -916,7 +918,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             const auto decoded=std::chrono::steady_clock::now();
             const auto value=handle(Operation::Submit,call);
             const auto handled=std::chrono::steady_clock::now();
-            if(cspark_query_trace_enabled())capture_log([&] {
+            if(lemo_query_trace_enabled())capture_log([&] {
                 const auto ns=[](auto end,auto begin) {return static_cast<uint64_t>(
                     std::chrono::duration_cast<std::chrono::nanoseconds>(end-begin).count());};
                 LogRecord record("worker","admission","DEBUG","submit_task_timing");
@@ -1437,7 +1439,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     node->reclaim_output_memory();
                     // Diagnostic accounting only: no reservations, SQL or admission changes.
                     const auto trace_now = std::chrono::steady_clock::now();
-                    if (cspark_query_trace_enabled() && trace_now >= memory_trace_due) {
+                    if (lemo_query_trace_enabled() && trace_now >= memory_trace_due) {
                         memory_trace_due = trace_now + std::chrono::seconds(5);
                         try {
                             const auto trace_path = session_root / "memory-accounting.jsonl";
@@ -1679,4 +1681,4 @@ void WorkerServer::confirm_resource_revision(uint64_t revision,const std::string
 void WorkerServer::publish(const std::string &key, const fs::path &file) { impl_->transport.publish(key, file); }
 void WorkerServer::start() { impl_->start(); }
 void WorkerServer::wait() { impl_->transport.wait(); }
-} // namespace cspark#include <iomanip>
+} // namespace lemo#include <iomanip>

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local Web bridge to independently deployed resident cspark services."""
+"""Local Web bridge to independently deployed resident lemo services."""
 import argparse
 import csv
 from contextlib import contextmanager
@@ -33,7 +33,7 @@ WHERE s.srvname='cspark' AND o.option_name='source'
 ORDER BY n.nspname,c.relname"""
 PG_SETTINGS_SQL="""SELECT name, current_setting(name) FROM pg_catalog.pg_settings
 WHERE name IN ('listen_addresses','unix_socket_directories','port','max_connections','shared_buffers',
-    'statement_timeout','ssl','password_encryption','cspark.partitions','cspark.batch_rows','cspark.batch_bytes',
+    'statement_timeout','ssl','password_encryption','lemo.query_partitions','lemo.query_result_batch_rows','lemo.query_result_batch_bytes',
     'config_file','hba_file')"""
 
 
@@ -77,11 +77,11 @@ class Console:
             self._load_frontend()
         connection=self.pg.connect(self.config)
         try:
-            # Verify that this PG actually loaded cspark; do not mistake an ordinary PG for frontend.
-            stats=connection.query('SELECT pg_catalog.cspark_execution_stats()')[0][0]
+            # Verify that this PG actually loaded lemo; do not mistake an ordinary PG for frontend.
+            stats=connection.query('SELECT pg_catalog.lemo_execution_stats()')[0][0]
             match=re.search(r'(?:^| )postmaster_pid=([1-9][0-9]*)(?: |$)',stats)
             pid=int(match.group(1)) if match else None
-            if connection.query('SHOW cspark.master_endpoint')!=[[self.master]]:
+            if connection.query('SHOW lemo.frontend_pg_master_endpoint')!=[[self.master]]:
                 raise ValueError('frontend master differs from configured master')
             settings=dict(connection.query(PG_SETTINGS_SQL))
             rules=connection.query("""SELECT type, array_to_string(database, ', '),
@@ -285,9 +285,9 @@ class Console:
                     self.cancels[job['id']]=cancel
                 connection.query('SET default_transaction_read_only=on')
                 connection.query('SET statement_timeout=120000')
-                connection.query('SET cspark.partitions='+str(job['partitions']))
+                connection.query('SET lemo.query_partitions='+str(job['partitions']))
                 # Compile-only is also a capability gate: one supported business SELECT, no task submission.
-                plan=connection.query('SELECT pg_catalog.cspark_compile($1)',(job['sql'],))[0][0]
+                plan=connection.query('SELECT pg_catalog.lemo_compile($1)',(job['sql'],))[0][0]
                 self._set(job,compile_plan=plan)
                 if job['mode']=='execute':
                     self._set(job,status='running')
@@ -312,7 +312,7 @@ class Console:
                     # PG exposes the confirmed master ID; never infer it from PID or time.
                     if job['mode']=='execute':
                         try:
-                            identity=connection.query("SELECT current_setting('cspark.last_query_id',true)")[0][0]
+                            identity=connection.query("SELECT current_setting('lemo.session_last_query_id',true)")[0][0]
                             if identity:
                                 with self.lock:job['execution_id']=identity
                         except Exception:pass
@@ -428,7 +428,7 @@ class Console:
         for thread in threads:thread.join(timeout=5)
         self.sampler.join(timeout=10)
 class Handler(BaseHTTPRequestHandler):
-    server_version = 'cspark-console/1'
+    server_version = 'lemo-console/1'
 
     def log_message(self, *_):
         pass
@@ -516,18 +516,29 @@ def positive_seconds(value):
     return seconds
 
 
+import sys
+sys.path.insert(0, str(ROOT/'scripts'))
+from parameter_names import normalize_arguments
+
+
 def options(argv=None):
-    parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--frontend-dir',type=Path,help='Resident frontend deployment')
-    parser.add_argument('--catalog',help='Existing metadata Catalog service HOST:PORT')
-    parser.add_argument('--master',help='Required without a ready frontend; must match the frontend when present')
-    parser.add_argument('--deployment-info',type=Path,help='Deployment status written by deploy_cluster.py')
-    parser.add_argument('--port',type=int,default=18765)
-    parser.add_argument('--ready-file',type=Path)
-    parser.add_argument('--workspace-root',type=Path,default=ROOT/'runs/console')
+    parser=argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('--console-frontend-directory', '--frontend-dir', dest='frontend_dir',type=Path,help='Resident frontend deployment')
+    parser.add_argument('--console-metadata-endpoint', '--catalog', dest='catalog',help='Existing metadata Catalog service HOST:PORT')
+    parser.add_argument('--console-master-endpoint', '--master', dest='master',help='Required without a ready frontend; must match the frontend when present')
+    parser.add_argument('--console-deployment-info-file', '--deployment-info', dest='deployment_info',type=Path,help='Deployment status written by deploy_cluster.py')
+    parser.add_argument('--console-port', '--port', dest='port',type=int,default=18765)
+    parser.add_argument('--console-ready-file', '--ready-file', dest='ready_file',type=Path)
+    parser.add_argument('--console-workspace-directory', '--workspace-root', dest='workspace_root',type=Path,default=ROOT/'runs/console')
     parser.add_argument('--result-retention-seconds',type=positive_seconds,default=3600)
     parser.add_argument('--cleanup-interval-seconds',type=positive_seconds,default=30)
-    opts=parser.parse_args(argv)
+    parser.add_argument('--console-result-retention-ms', dest='result_retention_seconds', type=lambda value: positive_seconds(value)/1000, default=argparse.SUPPRESS)
+    parser.add_argument('--console-cleanup-interval-ms', dest='cleanup_interval_seconds', type=lambda value: positive_seconds(value)/1000, default=argparse.SUPPRESS)
+    try:
+        inputs=normalize_arguments('console', sys.argv[1:] if argv is None else argv)
+    except ValueError as error:
+        parser.error(str(error))
+    opts=parser.parse_args(inputs)
     if not opts.master and (not opts.frontend_dir or opts.deployment_info):
         parser.error('--master is required without an existing frontend or with --deployment-info')
     return opts

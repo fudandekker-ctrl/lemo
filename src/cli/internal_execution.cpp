@@ -1,13 +1,13 @@
-#include "cspark/cli/internal_execution.hpp"
-#include "cspark/transaction/internal.hpp"
-#include "cspark/master/planning.hpp"
-#include "cspark/catalog/metadata_client.hpp"
+#include "lemo/cli/internal_execution.hpp"
+#include "lemo/transaction/internal.hpp"
+#include "lemo/master/planning.hpp"
+#include "lemo/catalog/metadata_client.hpp"
 #include <algorithm>
 #include <charconv>
 #include <fstream>
 #include <iostream>
 
-namespace cspark {
+namespace lemo {
 namespace fs = std::filesystem;
 namespace {
 void require(bool ok, const char *message) {
@@ -53,4 +53,4 @@ bool run_internal_cli(int argc, char **argv) {
     }
     throw std::invalid_argument("unknown administrative command; submit SQL through the master");
 }
-} // namespace cspark
+} // namespace lemo

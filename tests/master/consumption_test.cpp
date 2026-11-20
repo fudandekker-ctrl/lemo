@@ -1,22 +1,24 @@
+#include "lemo/common/environment.hpp"
+#include "lemo/common/wire_namespace.hpp"
 #include "../remote_result_fixture.hpp"
 #include "../schema_fixture.hpp"
 #include "../rpc_fixture.hpp"
-#include "cspark/cli/sql_execution.hpp"
-#include "cspark/master/query_service.hpp"
-#include "cspark/native_planning/query.hpp"
+#include "lemo/cli/sql_execution.hpp"
+#include "lemo/master/query_service.hpp"
+#include "lemo/native_planning/query.hpp"
 #include "../native_query_fixture.hpp"
-#include "cspark/master/adaptive_plan_state.hpp"
-#include "cspark/worker/server.hpp"
-#include "cspark/worker/worker.hpp"
+#include "lemo/master/adaptive_plan_state.hpp"
+#include "lemo/worker/server.hpp"
+#include "lemo/worker/worker.hpp"
 #include "../../src/worker/result_store.hpp"
-#include "cspark/worker/client.hpp"
-#include "cspark/worker/registration.hpp"
-#include "cspark/transport/client.hpp"
-#include "cspark/executor/executor.hpp"
-#include "cspark/protocol/query_status.hpp"
-#include "cspark/protocol/result_batch.hpp"
+#include "lemo/worker/client.hpp"
+#include "lemo/worker/registration.hpp"
+#include "lemo/transport/client.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/protocol/query_status.hpp"
+#include "lemo/protocol/result_batch.hpp"
 #include "../worker_commands_fixture.hpp"
-#include "cspark/storage/immutable_file.hpp"
+#include "lemo/storage/immutable_file.hpp"
 #include <grpcpp/grpcpp.h>
 #include <condition_variable>
 #include <algorithm>
@@ -34,8 +36,8 @@
 #include <sstream>
 #include <thread>
 #include <unistd.h>
-using namespace cspark;
-using cspark::test::read_remote_result;
+using namespace lemo;
+using lemo::test::read_remote_result;
 namespace fs=std::filesystem;
 void check(bool ok,const char *message){if(!ok)throw std::runtime_error(message);}
 std::string quote(const std::string &s){std::ostringstream out;out<<std::quoted(s);return out.str();}
@@ -45,7 +47,7 @@ class ConsumptionClient : public FixtureClient {
 public:
     using FixtureClient::FixtureClient;
     std::string service(const std::string &text) {
-        const bool observation = text.rfind("CSPARK_CLUSTER 1 query_status ",0)==0;
+        const bool observation = text.rfind("LEMO_CLUSTER 1 query_status ",0)==0;
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(timeout_ms_);
         for (;;) {
             try { return FixtureClient::service(text); }
@@ -191,11 +193,11 @@ private:
             std::to_string(WorkerInventory{}.remote_protocol);
         if(command==inventory_command && retention_fault_) {
             WorkerResourceConfig config;config.slots=1;config.threads=1;config.memory_bytes=64000000;
-            return {0,"CSPARK_WORKER_INVENTORY 3 \"terminal-worker\" "+quote(DuckDBExecutor::version())+
+            return {0,"LEMO_WORKER_INVENTORY 3 \"terminal-worker\" "+quote(DuckDBExecutor::version())+
                 computation_protocols+" \"duckdb_hash_2_0_0\" 1 1 64000000 0 1 1 "+quote(encode_worker_resources(config))+" 2"};
         }
         if(command==inventory_command)
-            return {0,"CSPARK_WORKER_INVENTORY 1 \"terminal-worker\" "+quote(DuckDBExecutor::version())+
+            return {0,"LEMO_WORKER_INVENTORY 1 \"terminal-worker\" "+quote(DuckDBExecutor::version())+
                 computation_protocols+" \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
         if(command==submit_command) {
             in>>std::ws;const auto request=decode_remote_task(std::string(std::istreambuf_iterator<char>(in),{}));
@@ -259,7 +261,7 @@ private:
             check(result_ && encode_result_manifest(*result_)==manifest,"terminal Worker output mismatch");
             const auto fingerprint=fingerprint_local_file(file_);
             check(fingerprint.bytes==result_->outputs.front().bytes,"terminal Worker output size changed");
-            return {0,"CSPARK_OUTPUT_HASHES 1 1 "+quote(fingerprint.sha256)};
+            return {0,"LEMO_OUTPUT_HASHES 1 1 "+quote(fingerprint.sha256)};
         }
         if(command==close_query_command) {
             if(race_!=TerminalRace::CancelFirst && race_!=TerminalRace::WorkerCancelled)gate();
@@ -286,7 +288,7 @@ private:
 };
 void retention_recovery(const fs::path &root,const fs::path &file,const std::string &wire,bool permanent=false) {
     ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{},10000,
-        [&](const NativeQuery &query,uint32_t,const std::string &,const cspark::PlanningCheck &) {
+        [&](const NativeQuery &query,uint32_t,const std::string &,const lemo::PlanningCheck &) {
             return compile_native_query(query,{{"orders",TableDefinition({file},raw_schema())}},1);
         },{5000,10});
     TerminalWorker worker(root/"worker",file,TerminalRace::PublishFirst,true,permanent);worker.release();
@@ -383,7 +385,7 @@ void retention_recovery(const fs::path &root,const fs::path &file,const std::str
 }
 void capability_rejection(const fs::path &root,const fs::path &file,const std::string &wire) {
     ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{},10000,
-        [&](const NativeQuery &query,uint32_t,const std::string &,const cspark::PlanningCheck &) {
+        [&](const NativeQuery &query,uint32_t,const std::string &,const lemo::PlanningCheck &) {
             return compile_native_query(query,{{"orders",TableDefinition({file},raw_schema())}},1);
         },{5000,10});
     TerminalWorker worker(root/"worker",file,TerminalRace::CancelFirst);worker.release();
@@ -413,17 +415,17 @@ void maintenance_isolation(const fs::path &root,const fs::path &file,const std::
     struct TraceEnvironment {
         std::optional<std::string> enabled,directory;
         ~TraceEnvironment() {
-            if(enabled)::setenv("CSPARK_QUERY_TRACE",enabled->c_str(),1);else ::unsetenv("CSPARK_QUERY_TRACE");
-            if(directory)::setenv("CSPARK_QUERY_TRACE_DIR",directory->c_str(),1);else ::unsetenv("CSPARK_QUERY_TRACE_DIR");
+            if(enabled)::setenv("LEMO_QUERY_TRACE_ENABLED",enabled->c_str(),1);else ::unsetenv("LEMO_QUERY_TRACE_ENABLED");
+            if(directory)::setenv("LEMO_QUERY_TRACE_DIR",directory->c_str(),1);else ::unsetenv("LEMO_QUERY_TRACE_DIR");
         }
     } trace;
-    if(const auto value=std::getenv("CSPARK_QUERY_TRACE"))trace.enabled=value;
-    if(const auto value=std::getenv("CSPARK_QUERY_TRACE_DIR"))trace.directory=value;
-    check(::setenv("CSPARK_QUERY_TRACE","1",1)==0 &&
-        ::setenv("CSPARK_QUERY_TRACE_DIR",(root/"traces").c_str(),1)==0,"cannot enable fixture diagnostics");
+    if(const auto value=lemo::get_environment("LEMO_QUERY_TRACE_ENABLED"))trace.enabled=value;
+    if(const auto value=lemo::get_environment("LEMO_QUERY_TRACE_DIR"))trace.directory=value;
+    check(::setenv("LEMO_QUERY_TRACE_ENABLED","1",1)==0 &&
+        ::setenv("LEMO_QUERY_TRACE_DIR",(root/"traces").c_str(),1)==0,"cannot enable fixture diagnostics");
     QueryConsumptionOptions consumption{500,10};consumption.result_renew_ms=20;
     ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{},10000,
-        [&](const NativeQuery &query,uint32_t,const std::string &principal,const cspark::PlanningCheck &) {
+        [&](const NativeQuery &query,uint32_t,const std::string &principal,const lemo::PlanningCheck &) {
             if(principal=="fail")throw std::runtime_error("fixture planning failure");
             return compile_native_query(query,{{"orders",TableDefinition({file},raw_schema())}},1);
         },consumption);
@@ -481,7 +483,7 @@ void terminal_races(const fs::path &root,const fs::path &file,const std::string 
         const auto directory=root/std::to_string(static_cast<int>(race));
         NetworkOptions options;options.rpc_timeout_ms=5000;
         ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",directory/"master",options,10000,
-            [&](const NativeQuery &query,uint32_t,const std::string &,const cspark::PlanningCheck &) {
+            [&](const NativeQuery &query,uint32_t,const std::string &,const lemo::PlanningCheck &) {
                 return compile_native_query(query,{{"orders",TableDefinition({file},raw_schema())}},1);
             },{500,10});
         TerminalWorker worker(directory/"worker",file,race);
@@ -552,7 +554,7 @@ void terminal_races(const fs::path &root,const fs::path &file,const std::string 
 }
 #include "result_retention_contracts.hpp"
 int main(int argc,char **argv){
-    auto root=fs::temp_directory_path()/("cspark-consumption-"+std::to_string(getpid()));
+    auto root=fs::temp_directory_path()/("lemo-consumption-"+std::to_string(getpid()));
     try {
         fs::create_directories(root);
         if(argc==2 && std::string(argv[1])=="--retention-events") {result_retention_contracts(root);fs::remove_all(root);return 0;}
@@ -566,7 +568,7 @@ int main(int argc,char **argv){
         terminal_races(root/"terminal-races",file,wire);
         maintenance_isolation(root/"maintenance-isolation",file,wire);
         ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{},5000,
-            [&](const NativeQuery &bound,uint32_t partitions,const std::string &principal,const cspark::PlanningCheck &){
+            [&](const NativeQuery &bound,uint32_t partitions,const std::string &principal,const lemo::PlanningCheck &){
                 ++resolved;if(principal=="fail")throw std::runtime_error("fixture planning failure");
                 if(principal=="gated")std::this_thread::sleep_for(std::chrono::milliseconds(1200));
                 return compile_native_query(bound,{{"orders",TableDefinition({file},raw_schema())}},partitions);
@@ -646,7 +648,7 @@ int main(int argc,char **argv){
         // close its stream, erase the result and fence the request ID.
         auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
         while(call("diagnostics").find("\"alive\"")!=std::string::npos){
-            check(call("observe").find("CSPARK_OBSERVATIONS 2")==0,"observation protocol");check(std::chrono::steady_clock::now()<deadline,"abandoned result retained");std::this_thread::sleep_for(std::chrono::milliseconds(20));}
+            check(call("observe").find("LEMO_OBSERVATIONS 2")==0,"observation protocol");check(std::chrono::steady_clock::now()<deadline,"abandoned result retained");std::this_thread::sleep_for(std::chrono::milliseconds(20));}
         rejected=false;try{call("release \"alive\"");}catch(const std::exception &){rejected=true;}
         check(rejected,"expired query ID remained live");
         const auto expired_id=client.query_id("alive");
@@ -696,7 +698,7 @@ int main(int argc,char **argv){
         const auto observed=call("observe");
         std::istringstream observation_header(observed);std::string magic;unsigned version=0,count=0;uint64_t sampled=0;
         observation_header>>magic>>version>>sampled>>count;check(version==2 && sampled>0 && count==16,"bounded observation count");
-        check(observed.rfind("CSPARK_OBSERVATIONS 2 ",0)==0 && observed.find("\"bounded-19\"")!=std::string::npos &&
+        check(observed.rfind("LEMO_OBSERVATIONS 2 ",0)==0 && observed.find("\"bounded-19\"")!=std::string::npos &&
             observed.find("\"bounded-0\"")==std::string::npos,"observation history must be bounded");
         std::cout<<"PASS unknown-ID rejection, consumer renewal, killed-consumer reclamation, queued/running expiry and healthy recovery\n";
     }catch(const std::exception &e){std::cerr<<e.what()<<" artifacts="<<root<<'\n';return 1;}

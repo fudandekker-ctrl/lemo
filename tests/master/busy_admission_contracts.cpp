@@ -1,5 +1,5 @@
 #include "control_fixture.hpp"
-#include "cspark/common/cancellation.hpp"
+#include "lemo/common/cancellation.hpp"
 #include <array>
 #include <iostream>
 #include <chrono>
@@ -8,8 +8,8 @@
 #include <thread>
 
 namespace {
-using namespace cspark;
-using namespace cspark::test::control;
+using namespace lemo;
+using namespace lemo::test::control;
 using namespace std::chrono_literals;
 struct BusyProbe {
     std::mutex mutex;
@@ -151,7 +151,7 @@ void run(const std::string &mode) {
             if(released) {cancelled=true;query->abandon(true);query->detach();break;}
         }
         try {
-            for(const auto &event:cspark::test::observe_scheduler(*query)) {
+            for(const auto &event:lemo::test::observe_scheduler(*query)) {
                 check(event.kind==TaskSetEventKind::Completed,"Busy consumed the execution retry budget");completed=true;
             }
         }catch(const std::exception &error) {
@@ -217,8 +217,8 @@ void ready_budget_pressure() {
     allow_peer=true;
     bool one=false,two=false;
     wait([&]{
-        for(const auto &event:cspark::test::observe_scheduler(*query)){check(event.kind==TaskSetEventKind::Completed,"pressure query failed");one=true;}
-        for(const auto &event:cspark::test::observe_scheduler(*other)){check(event.kind==TaskSetEventKind::Completed,"ready peer failed");two=true;}
+        for(const auto &event:lemo::test::observe_scheduler(*query)){check(event.kind==TaskSetEventKind::Completed,"pressure query failed");one=true;}
+        for(const auto &event:lemo::test::observe_scheduler(*other)){check(event.kind==TaskSetEventKind::Completed,"ready peer failed");two=true;}
         return one && two;
     });
     check(probe.selected==1 && peer.selected==1 && probe.second_calls==1,"ready budget release did not resume re-selection");

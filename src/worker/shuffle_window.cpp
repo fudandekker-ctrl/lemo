@@ -1,6 +1,6 @@
 #include "shuffle_inputs.hpp"
-#include "cspark/worker/shuffle_io.hpp"
-#include "cspark/common/rpc_trace.hpp"
+#include "lemo/worker/shuffle_io.hpp"
+#include "lemo/common/rpc_trace.hpp"
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -12,7 +12,7 @@
 #include <list>
 #include <sys/stat.h>
 
-namespace cspark::worker_detail {
+namespace lemo::worker_detail {
 namespace {
 bool same_cache_identity(const struct stat &left,const struct stat &right) {
 #ifdef __APPLE__
@@ -191,4 +191,4 @@ void ShuffleReadWindow::finish() {
 }
 uint64_t ShuffleReadWindow::descriptor_opens() const {std::lock_guard<std::mutex> lock(impl_->mutex);return impl_->opens;}
 uint64_t ShuffleReadWindow::resident_bytes() const {std::lock_guard<std::mutex> lock(impl_->mutex);return impl_->used;}
-} // namespace cspark::worker_detail
+} // namespace lemo::worker_detail

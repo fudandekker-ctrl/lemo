@@ -1,9 +1,9 @@
 ---
 name: cspark-performance
-description: Use when analyzing cspark performance evidence, identifying measured bottlenecks, planning controlled comparisons or evaluating optimization claims. Report-only requests do not authorize execution. Offline restrictions prohibit network access, not explicitly authorized local execution.
+description: Use when analyzing lemo performance evidence, identifying measured bottlenecks, planning controlled comparisons or evaluating optimization claims. Report-only requests do not authorize execution. Offline restrictions prohibit network access, not explicitly authorized local execution.
 ---
 
-# cspark 性能分析与优化验证
+# lemo 性能分析与优化验证
 
 读取当前 checkout 的 [AGENTS.md](../../AGENTS.md)、[测试规则](../../docs/testing/README.md)、[统一入口](../../docs/testing/runner.md)及受影响模块 owner。性能边界遵守[总体设计](../../docs/design/README.md#single-engine-execution-boundary)；静态适配成本与实际收益的区别可参考[原生 I/O 核对](../../docs/reference/aggregation.md#native-io-performance-audit)。本 skill 提供测量和归因方法，不维护第二套 benchmark、固定指标阈值或当前性能基线。
 
@@ -13,7 +13,7 @@ description: Use when analyzing cspark performance evidence, identifying measure
 
 先明确目标是延迟、吞吐、资源成本、容量还是稳定性，观察的是哪种负载、并发与完成条件。区分解释已有记录、设计实验和已授权运行；仅报告或只读分析请求不启动 profiler、benchmark、nightly、构建、清缓存、重启或配置修改。离线限制禁止联网；已明确授权的本地执行，在所需输入和工具均可离线满足时照常进行，不重复索要运行授权。缺少离线条件时报告缺项，不自行联网准备或扩大操作。沿用同范围授权；需要新增观测钩子或改变机制时先说明范围。
 
-核对实际制品/源码、依赖工具链、运行环境与配置；历史结果只提供方法和假设，不证明当前能力、容量或授权。其他项目的模拟结论不能当 cspark 生产证据，旧工作项命令也不能替代当前正式入口。
+核对实际制品/源码、依赖工具链、运行环境与配置；历史结果只提供方法和假设，不证明当前能力、容量或授权。其他项目的模拟结论不能当 lemo 生产证据，旧工作项命令也不能替代当前正式入口。
 
 说明测量起止点和包含项：环境准备、编译/链接、数据准备、规划、调度等待、Worker 执行、Shuffle、结果编码/消费、oracle/校验及清理。按实际观测粒度拆分，不要求每个实验全链路打点。阶段可能嵌套、并行或包含等待，不相加重叠时间，也不将墙钟残差自动归给解释器或某一组件；测试总耗时不是纯引擎耗时。
 

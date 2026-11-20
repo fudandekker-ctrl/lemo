@@ -36,7 +36,7 @@ def run_aggregate_execution(*, assert_composition, client, db, distributed_expla
     for body,strategy in [(aggregate_cases[1],'Hash Exchange / final state merge'),(aggregate_cases[0],'Gather / final state merge')]:
         distributed_explain(body,join_strategy='shuffle')
     distributed_explain(aggregate_cases[7])
-    aggregate_wire=query('SELECT cspark_compile('+literal(aggregate_cases[0])+')')[0][0]
+    aggregate_wire=query('SELECT lemo_compile('+literal(aggregate_cases[0])+')')[0][0]
     aggregate_shape=assert_composition(aggregate_wire)
     assert any(line.startswith('block ') and line.split()[5]=='1' for line in aggregate_shape) and any(line.startswith('aggregates ') and int(line.split()[1])>0 for line in aggregate_shape),aggregate_shape
     for extended_join_aggregate in ['SELECT count(DISTINCT l.amount)'+aggregate_from,

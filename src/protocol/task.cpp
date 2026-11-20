@@ -1,8 +1,8 @@
 #include "task_replay.hpp"
-#include "cspark/protocol/detail/task_binding_validation.hpp"
-#include "cspark/protocol/task.hpp"
-#include "cspark/storage/uri.hpp"
-#include "cspark/storage/immutable_file.hpp"
+#include "lemo/protocol/detail/task_binding_validation.hpp"
+#include "lemo/protocol/task.hpp"
+#include "lemo/storage/uri.hpp"
+#include "lemo/storage/immutable_file.hpp"
 
 #include <charconv>
 #include <algorithm>
@@ -15,7 +15,7 @@
 #include <stdexcept>
 #include <tuple>
 
-namespace cspark {
+namespace lemo {
 namespace fs = std::filesystem;
 namespace {
 constexpr uint64_t max_entries = 10000;
@@ -1561,4 +1561,4 @@ ResultManifest accept_result(const TaskSpec &spec) {
     return result;
 }
 
-} // namespace cspark
+} // namespace lemo

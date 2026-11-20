@@ -1,7 +1,7 @@
 #include <algorithm>
-#include "cspark/master/adaptive_compilation.hpp"
+#include "lemo/master/adaptive_compilation.hpp"
 
-namespace cspark {
+namespace lemo {
 std::shared_ptr<const AdaptivePhysicalPlan> prepare_adaptive_physical_plan(
     std::shared_ptr<const physical::PreparedPhysicalPlan> prepared,
     const physical::LoweringResult &lowered,
@@ -76,4 +76,4 @@ std::shared_ptr<const AdaptivePhysicalPlan> prepare_adaptive_physical_plan(
     }
     return context;
 }
-} // namespace cspark
+} // namespace lemo

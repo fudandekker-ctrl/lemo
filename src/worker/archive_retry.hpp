@@ -1,6 +1,6 @@
 #pragma once
-#include "cspark/common/cancellation.hpp"
-#include "cspark/transport/endpoint.hpp"
+#include "lemo/common/cancellation.hpp"
+#include "lemo/transport/endpoint.hpp"
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -10,7 +10,7 @@
 #include <mutex>
 #include <random>
 
-namespace cspark::worker_detail {
+namespace lemo::worker_detail {
 // Archive requests only. No server work queue or Task/Registry resource owner.
 class ArchiveRetryRegistry {
     using Clock=std::chrono::steady_clock;
@@ -119,4 +119,4 @@ public:
         return Lease(std::move(state));
     }
 };
-} // namespace cspark::worker_detail
+} // namespace lemo::worker_detail

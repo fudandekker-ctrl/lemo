@@ -1,10 +1,12 @@
-#include "cspark/worker/server.hpp"
-#include "cspark/worker/client.hpp"
-#include "cspark/worker/registration.hpp"
-#include "cspark/master/query_service.hpp"
-#include "cspark/client/cluster.hpp"
-#include "cspark/cli/sql_execution.hpp"
-#include "cspark/common/async_log.hpp"
+#include "lemo/common/environment.hpp"
+#include "lemo/common/wire_namespace.hpp"
+#include "lemo/worker/server.hpp"
+#include "lemo/worker/client.hpp"
+#include "lemo/worker/registration.hpp"
+#include "lemo/master/query_service.hpp"
+#include "lemo/client/cluster.hpp"
+#include "lemo/cli/sql_execution.hpp"
+#include "lemo/common/async_log.hpp"
 #include <sstream>
 #include "../native_task_fragment_fixture.hpp"
 #include "../native_resource_fixture.hpp"
@@ -16,7 +18,7 @@
 #include <future>
 #include <iostream>
 #include <thread>
-using namespace cspark;
+using namespace lemo;
 namespace fs=std::filesystem;
 using namespace std::chrono_literals;
 namespace {
@@ -27,8 +29,8 @@ template<class F> void await(F predicate) {
 }
 struct Environment {
     std::string name,previous;bool present;
-    Environment(std::string key,const char *value):name(std::move(key)),present(std::getenv(name.c_str())!=nullptr) {
-        if(present)previous=std::getenv(name.c_str());setenv(name.c_str(),value,1);
+    Environment(std::string key,const char *value):name(std::move(key)),present(lemo::get_environment(name.c_str())!=nullptr) {
+        if(present)previous=lemo::get_environment(name.c_str());setenv(name.c_str(),value,1);
     }
     ~Environment(){if(present)setenv(name.c_str(),previous.c_str(),1);else unsetenv(name.c_str());}
 };
@@ -88,7 +90,7 @@ void protocol_cases() {
     check(header.use_legacy() && !header.has_result() && header.ByteSizeLong()<32,"large metadata did not explicitly return bounded legacy fallback");
 }
 void real_worker(const fs::path &root) {
-    Environment disk("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES","0");
+    Environment disk("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES","0");
     WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root);worker.start();
     NetworkClient client(worker.endpoint(),3000);const auto incarnation=worker.incarnation();
     check(client.inventory(incarnation).task_result_protocol==1,"Worker did not declare metadata capability");
@@ -124,7 +126,7 @@ void registered_path(const fs::path &root,bool enabled) {
             explicit Capture(std::streambuf *buffer):previous(std::clog.rdbuf(buffer)){}
             ~Capture(){drain_logging();std::clog.rdbuf(previous);}
         } capture(trace.rdbuf());
-        Environment tracing("CSPARK_QUERY_TRACE","1");
+        Environment tracing("LEMO_QUERY_TRACE_ENABLED","1");
         {
             NetworkOptions options;options.task_result_metadata=enabled;
             ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",options,5000,
@@ -155,6 +157,6 @@ void registered_path(const fs::path &root,bool enabled) {
 }
 
 }
-int main(){const auto root=fs::temp_directory_path()/("cspark-task-metadata-"+std::to_string(getpid()));
+int main(){const auto root=fs::temp_directory_path()/("lemo-task-metadata-"+std::to_string(getpid()));
     try{fs::create_directories(root);protocol_cases();real_worker(root/"worker");registered_path(root/"registered-on",true);registered_path(root/"registered-off",false);fs::remove_all(root);std::cout<<"PASS Task success metadata\n";return 0;}
     catch(const std::exception &error){std::cerr<<error.what()<<'\n';fs::remove_all(root);return 1;}}

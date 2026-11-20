@@ -1,21 +1,22 @@
-#include "cspark/worker/task_execution.hpp"
-#include "cspark/protocol/remote_task.hpp"
-#include "cspark/worker/worker.hpp"
-#include "cspark/worker/block_store.hpp"
-#include "cspark/result/cursor.hpp"
-#include "cspark/storage/immutable_file.hpp"
-#include "cspark/storage/storage.hpp"
-#include "cspark/storage/s3_write.hpp"
-#include "cspark/storage/hdfs_files.hpp"
-#include "cspark/worker/hdfs_results.hpp"
-#include "cspark/storage/hdfs_writer.hpp"
+#include "lemo/common/environment.hpp"
+#include "lemo/worker/task_execution.hpp"
+#include "lemo/protocol/remote_task.hpp"
+#include "lemo/worker/worker.hpp"
+#include "lemo/worker/block_store.hpp"
+#include "lemo/result/cursor.hpp"
+#include "lemo/storage/immutable_file.hpp"
+#include "lemo/storage/storage.hpp"
+#include "lemo/storage/s3_write.hpp"
+#include "lemo/storage/hdfs_files.hpp"
+#include "lemo/worker/hdfs_results.hpp"
+#include "lemo/storage/hdfs_writer.hpp"
 #include <charconv>
 #include <cstdlib>
 
-namespace cspark {
+namespace lemo {
 namespace {
 uint64_t budget(const char *name, uint64_t fallback, uint64_t maximum, uint64_t minimum = 1) {
-    const auto raw = std::getenv(name);
+    const auto raw = lemo::get_environment(name);
     if (!raw) return fallback;
     const std::string value(raw);
     uint64_t parsed = 0;
@@ -70,12 +71,12 @@ std::shared_ptr<ResultCursor> WorkerNode::open_result(const std::string &file,co
 }
 WorkerResourceConfig WorkerNode::environment_configuration() {
     WorkerResourceConfig c;
-    if (const auto value = std::getenv("CSPARK_WORKER_RESOURCE_MODE")) c.mode = value;
-    c.slots = static_cast<uint32_t>(budget("CSPARK_WORKER_SLOTS", 2, 64));
-    c.threads = budget("CSPARK_WORKER_THREADS", 4, INT32_MAX);
-    c.memory_bytes = budget("CSPARK_WORKER_MEMORY_BYTES", 512000000, INT64_MAX);
-    if (std::getenv("CSPARK_WORKER_MAX_TEMP_BYTES")) c.max_temp_bytes = budget("CSPARK_WORKER_MAX_TEMP_BYTES", 0, INT64_MAX, 0);
-    c.process_partial = budget("CSPARK_WORKER_PROCESS_PARTIAL", 0, 1, 0);
+    if (const auto value = lemo::get_environment("LEMO_WORKER_RESOURCE_MODE")) c.mode = value;
+    c.slots = static_cast<uint32_t>(budget("LEMO_WORKER_SLOTS", 2, 64));
+    c.threads = budget("LEMO_WORKER_ENGINE_THREADS", 4, INT32_MAX);
+    c.memory_bytes = budget("LEMO_WORKER_ENGINE_MEMORY_BYTES", 512000000, INT64_MAX);
+    if (lemo::get_environment("LEMO_WORKER_ENGINE_MAX_TEMP_BYTES")) c.max_temp_bytes = budget("LEMO_WORKER_ENGINE_MAX_TEMP_BYTES", 0, INT64_MAX, 0);
+    c.process_partial = budget("LEMO_WORKER_ENGINE_PROCESS_PARTIAL_ENABLED", 0, 1, 0);
     validate_worker_resources(c); return c;
 }
 WorkerNode::WorkerNode(const std::filesystem::path &root, const ExecutorResources &r)
@@ -85,16 +86,16 @@ WorkerNode::WorkerNode(const std::filesystem::path &root, const WorkerResourceCo
     validate_worker_resources(c);
     instance_ = std::make_shared<DuckDBInstance>((root / "spill").string(), instance_resources(c));
     const auto result_root=query_result_storage_root();
-    const auto write_mode=std::getenv("CSPARK_HDFS_RESULT_WRITE");
+    const auto write_mode=lemo::get_environment("LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND");
     if(write_mode && std::string(write_mode)!="native" && std::string(write_mode)!="webhdfs")
-        throw std::invalid_argument("CSPARK_HDFS_RESULT_WRITE requires native or webhdfs");
+        throw std::invalid_argument("LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND requires native or webhdfs");
     if(result_root.rfind("hdfs://",0)==0 && (!write_mode || std::string(write_mode)=="native") &&
         (native_hdfs_writer_available() || write_mode))
         hdfs_results_=std::make_shared<HdfsResultStore>(result_root,root.filename().string(),8ULL*1024*1024*1024,
             (root.filename().string().rfind("session-",0)==0?root.parent_path():root)/"hdfs-candidates");
-    const auto output_memory=budget("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES",512ULL*1024*1024,INT64_MAX,0);
+    const auto output_memory=budget("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES",512ULL*1024*1024,INT64_MAX,0);
     if(output_memory)output_store_=std::make_shared<ShuffleBlockStore>(root/"shuffle-blocks",output_memory,
-        budget("CSPARK_SHUFFLE_OUTPUT_DISK_BYTES",8ULL*1024*1024*1024,INT64_MAX,0));
+        budget("LEMO_WORKER_SHUFFLE_OUTPUT_DISK_BYTES",8ULL*1024*1024*1024,INT64_MAX,0));
 }
 WorkerResourceConfig WorkerNode::configuration() const { std::lock_guard<std::mutex> lock(mutex_); return configuration_; }
 void WorkerNode::request_output_spill() { if(output_store_)output_store_->request_spill(); }
@@ -139,4 +140,4 @@ void WorkerNode::reap_remote_results() {if(hdfs_results_)hdfs_results_->reap();}
 bool WorkerNode::remote_results_drained(const std::string &query) const {return !hdfs_results_ || hdfs_results_->query_drained(query);}
 bool WorkerNode::remote_results_pending() const {return hdfs_results_ && hdfs_results_->pending_candidates(false)!=0;}
 void WorkerNode::stop_remote_results() {if(hdfs_results_)hdfs_results_->request_stop();}
-} // namespace cspark
+} // namespace lemo

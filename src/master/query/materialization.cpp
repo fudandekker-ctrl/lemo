@@ -1,9 +1,9 @@
-#include "cspark/master/materialization.hpp"
+#include "lemo/master/materialization.hpp"
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 bool EmptyShuffleBuckets::contains(uint32_t port, uint32_t bucket) const {
     const auto found = ports_.find(port);
     return found != ports_.end() && bucket < found->second.buckets &&
@@ -146,4 +146,4 @@ std::shared_ptr<const Materialization> MaterializationState::snapshot(uint32_t d
     const auto found=ready_.find(dataset);
     return found==ready_.end()?nullptr:found->second;
 }
-} // namespace cspark
+} // namespace lemo

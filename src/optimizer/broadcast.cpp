@@ -1,8 +1,8 @@
-#include "cspark/optimizer/physical.hpp"
-#include "cspark/common/startup_trace.hpp"
+#include "lemo/optimizer/physical.hpp"
+#include "lemo/common/startup_trace.hpp"
 #include <algorithm>
 
-namespace cspark::physical {
+namespace lemo::physical {
 namespace {
 void require(bool value, const std::string &message) {
     if (!value) throw InvalidPhysicalPlan(message);
@@ -102,7 +102,7 @@ DraftPhysicalPlan optimize_physical_plan(DraftPhysicalPlan draft, const Physical
                 options.auto_broadcast_threshold_bytes>=0)
                 build_port=smaller_broadcast_side(input,options,rows_eligible[0],rows_eligible[1]);
             spec.cartesian=!build_port;
-            if(cspark_query_trace_enabled())capture_log([&] {
+            if(lemo_query_trace_enabled())capture_log([&] {
                 BroadcastSelection choice;
                 choice.input_bytes=input.bytes;choice.build_port=build_port;
                 choice.reason=options.join_policy==JoinSelectionPolicy::BroadcastRight?"explicit-broadcast-right":
@@ -188,4 +188,4 @@ DraftPhysicalPlan optimize_physical_plan(DraftPhysicalPlan draft, const Physical
     return draft;
 }
 
-} // namespace cspark::physical
+} // namespace lemo::physical

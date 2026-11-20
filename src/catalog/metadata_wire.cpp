@@ -1,6 +1,7 @@
+#include "lemo/common/wire_namespace.hpp"
 #include "metadata_wire.hpp"
 #include <algorithm>
-namespace cspark::protobuf {
+namespace lemo::protobuf {
 wire::MetadataTable to_wire(const MetadataTable &value) {
     wire::MetadataTable result;
     result.set_catalog(value.catalog);

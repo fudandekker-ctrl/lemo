@@ -1,5 +1,5 @@
 #pragma once
-#include "cspark/common/fingerprint.hpp"
+#include "lemo/common/fingerprint.hpp"
 #include <filesystem>
 #include <chrono>
 #include <fstream>
@@ -8,7 +8,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-namespace cspark::durable_metadata {
+namespace lemo::durable_metadata {
 inline void sync_directory(const std::filesystem::path &path) {
     const int fd=::open(path.c_str(),O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
     if(fd<0)throw std::runtime_error("cannot open result metadata directory");
@@ -55,4 +55,4 @@ inline uint64_t now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
 }
-} // namespace cspark::durable_metadata
+} // namespace lemo::durable_metadata

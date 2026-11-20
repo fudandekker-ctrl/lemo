@@ -1,17 +1,19 @@
-#include "cspark/duckdb/builtin_identity.hpp"
+#include "lemo/duckdb/builtin_identity.hpp"
 #include "../expression_builders.hpp"
-#include "cspark/plan/native_query.hpp"
-#include "cspark/native_planning/analysis.hpp"
-#include "cspark/native_planning/runtime.hpp"
+#include "lemo/plan/native_query.hpp"
+#include "lemo/native_planning/analysis.hpp"
+#include "lemo/native_planning/runtime.hpp"
 #include <duckdb/main/connection_manager.hpp>
 #include <duckdb/main/valid_checker.hpp>
 #include <duckdb/main/config.hpp>
 #include <duckdb/common/enums/optimizer_type.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <future>
-#include "cspark/native_planning/query.hpp"
-#include "cspark/cli/sql_execution.hpp"
-#include "cspark/native_planning/task.hpp"
+#include <chrono>
+#include <cstdlib>
+#include "lemo/native_planning/query.hpp"
+#include "lemo/cli/sql_execution.hpp"
+#include "lemo/native_planning/task.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb.hpp>
 #include <cmath>
@@ -22,7 +24,7 @@
 
 namespace {
 namespace d = duckdb;
-using namespace cspark;
+using namespace lemo;
 void require(bool value,const std::string &reason) {if(!value)throw std::runtime_error(reason);}
 void fails(const std::function<void()> &action,const std::string &expected) {
     try {action();}catch(const std::exception &error){require(std::string(error.what()).find(expected)!=std::string::npos,error.what());return;}
@@ -118,6 +120,47 @@ void shared_runtime_contracts() {
     d::ValidChecker::Invalidate(*database.instance,"injected planning instance failure");
     fails([&]{(void)analyze_native_query(scalar(observe(1,integer_expression(7))),{},runtime);},"instance invalidated");
     NativePlanningRuntime unaffected;require(&unaffected.database()!=&database,"independent services shared an instance");
+}
+void count_tuple_key_contracts() {
+    d::DuckDB database(nullptr); d::Connection connection(database);
+    const auto compare = [&](const std::string &input, int64_t expected) {
+        const auto sql = input + " SELECT count(DISTINCT struct_pack(a:=a,b:=b)) FILTER (WHERE a IS NOT NULL AND b IS NOT NULL),"
+            "count(DISTINCT create_sort_key(a,'ASC NULLS FIRST',b,'ASC NULLS FIRST')) FILTER (WHERE a IS NOT NULL AND b IS NOT NULL) FROM t";
+        auto result = connection.Query(sql); require(!result->HasError(), result->GetError());
+        auto chunk = result->Fetch(); require(chunk && chunk->size() == 1, "tuple key oracle row count");
+        require(chunk->GetValue(0,0).GetValue<int64_t>() == expected &&
+            chunk->GetValue(1,0).GetValue<int64_t>() == expected, "native tuple key changed equality classes");
+    };
+    compare("WITH t(a,b) AS (VALUES (-0.0::DOUBLE,1::DOUBLE),(0.0::DOUBLE,1),('NaN'::DOUBLE,1),('NaN'::DOUBLE,1),"
+        "('Infinity'::DOUBLE,2),('-Infinity'::DOUBLE,2),(NULL::DOUBLE,1),(1,NULL::DOUBLE),(1,2),(1,3))", 6);
+    compare("WITH t(a,b) AS (VALUES (from_hex('00'),from_hex('01')),(from_hex(''),from_hex('0001')),"
+        "(from_hex('0001'),from_hex('')),(from_hex('01'),from_hex('00')),(from_hex('00'),from_hex('01')),(NULL::BLOB,from_hex('01')))", 4);
+    if (!std::getenv("LEMO_COUNT_KEY_COST_PROBE")) return;
+    require(!connection.Query("SET threads=1")->HasError(), "tuple key cost thread setting");
+    auto loaded = connection.Query("CREATE TABLE key_cost AS SELECT (i%1000)::DOUBLE a,(i%17)::DOUBLE b FROM range(100000) t(i)");
+    require(!loaded->HasError(), loaded->GetError());
+    const std::vector<std::string> queries{
+        "SELECT count(DISTINCT struct_pack(a:=a,b:=b)) FROM key_cost",
+        "SELECT count(DISTINCT create_sort_key(a,'ASC NULLS FIRST',b,'ASC NULLS FIRST')) FROM key_cost"};
+    const auto measure = [&](size_t key) {
+        const auto start = std::chrono::steady_clock::now();
+        auto result = connection.Query(queries[key]); require(!result->HasError(), result->GetError());
+        auto chunk = result->Fetch(); require(chunk && chunk->GetValue(0,0).GetValue<int64_t>() == 17000,
+            "tuple key cost comparison changed work/results");
+        return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+    };
+    (void)measure(0); (void)measure(1); // R0; data preparation is outside timing.
+    std::vector<double> elapsed[2];
+    for (size_t round = 0; round < 3; ++round)
+        for (size_t step = 0; step < 2; ++step) {
+            const auto key = (round + step) % 2; elapsed[key].push_back(measure(key));
+        }
+    std::cout << "COUNT_TUPLE_KEY_COST rows=100000 distinct=17000 threads=1 scope=native_query_parse_plan_execute_fetch";
+    for (size_t key = 0; key < 2; ++key) {
+        std::cout << (key ? " sort_key_ms=" : " struct_ms=");
+        for (size_t round = 0; round < elapsed[key].size(); ++round) std::cout << (round ? "," : "") << elapsed[key][round];
+    }
+    std::cout << std::endl;
 }
 void ties_contracts() {
     NativeQuery query;query.native_query_version=23;query.native_root=1;query.relational=LogicalPlan{};
@@ -477,4 +520,4 @@ void contracts() {
     fails([&]{(void)analyze_native_query(conflict,{});},"semantic mismatch");
 }
 }
-int main(int argc,char **argv) {try {if(argc==2 && std::string(argv[1])=="--shared-runtime"){shared_runtime_contracts();std::cout<<"PASS shared runtime identity, configuration, connection and failure isolation\n";return 0;}require(argc==1,"unknown analysis test arguments");contracts();ties_contracts();shared_runtime_contracts();std::cout<<"PASS native Binder analysis, observer identity and opaque types\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(int argc,char **argv) {try {if(argc==2 && std::string(argv[1])=="--shared-runtime"){shared_runtime_contracts();std::cout<<"PASS shared runtime identity, configuration, connection and failure isolation\n";return 0;}require(argc==1,"unknown analysis test arguments");count_tuple_key_contracts();contracts();ties_contracts();shared_runtime_contracts();std::cout<<"PASS native Binder analysis, observer identity and opaque types\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

@@ -1,7 +1,7 @@
-#include "cspark/common/integer_series.hpp"
+#include "lemo/common/integer_series.hpp"
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool ok, const char *message) {
     // Preserve diagnostics for saved-plan and native-query callers.
@@ -27,4 +27,4 @@ std::optional<uint64_t> integer_series_cardinality(const std::vector<Expression>
     require(last < uint64_t(INT64_MAX), "integer series exceeds native signed row-index contract");
     return last + 1;
 }
-} // namespace cspark
+} // namespace lemo

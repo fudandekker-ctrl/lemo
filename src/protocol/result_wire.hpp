@@ -1,10 +1,11 @@
+#include "lemo/common/wire_namespace.hpp"
 #pragma once
 #include "../transport/value_wire.hpp"
-#include "cspark/protocol/result_batch.hpp"
-#include "cspark/protocol/query_status.hpp"
-#include "cspark/protocol/write_result.hpp"
+#include "lemo/protocol/result_batch.hpp"
+#include "lemo/protocol/query_status.hpp"
+#include "lemo/protocol/write_result.hpp"
 #include <transport.pb.h>
-namespace cspark::protobuf {
+namespace lemo::protobuf {
 wire::ResultDescriptor to_wire(const ResultDescriptor &value);
 ResultDescriptor from_wire(const wire::ResultDescriptor &value);
 wire::ResultRow to_wire(const ResultRow &value);

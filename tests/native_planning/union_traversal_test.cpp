@@ -1,8 +1,8 @@
 #include "union_traversal_counter.hpp"
 #include "../native_query_fixture.hpp"
-#include "cspark/native_planning/physical.hpp"
-#include "cspark/plan/plan.hpp"
-#include "cspark/executor/executor.hpp"
+#include "lemo/native_planning/physical.hpp"
+#include "lemo/plan/plan.hpp"
+#include "lemo/executor/executor.hpp"
 #include <filesystem>
 #include <iostream>
 #include <deque>
@@ -10,7 +10,7 @@
 #include <unistd.h>
 
 namespace {
-using namespace cspark;
+using namespace lemo;
 namespace p=physical;
 namespace walk=test::union_walk;
 void check(bool value,const char *message) {if(!value)throw std::runtime_error(message);}
@@ -159,7 +159,7 @@ void production_shape(const TableDefinition &source,bool slices) {
 }
 }
 int main() {
-    const auto root=std::filesystem::temp_directory_path()/("cspark-union-traversal-"+std::to_string(getpid()));
+    const auto root=std::filesystem::temp_directory_path()/("lemo-union-traversal-"+std::to_string(getpid()));
     try {
         std::filesystem::create_directories(root);const auto input=root/"source.parquet";
         DuckDBExecutor executor((root/"spill").string());

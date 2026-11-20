@@ -1,9 +1,9 @@
 #pragma once
-#include "cspark/native_planning/fragment.hpp"
-#include "cspark/plan/native_query.hpp"
-#include "cspark/native_planning/query.hpp"
+#include "lemo/native_planning/fragment.hpp"
+#include "lemo/plan/native_query.hpp"
+#include "lemo/native_planning/query.hpp"
 #include <duckdb/parser/tableref.hpp>
-namespace cspark::native_query_detail {
+namespace lemo::native_query_detail {
 void register_public_sum_result(duckdb::Connection &);
 duckdb::unique_ptr<duckdb::QueryNode> build_query(duckdb::Connection &,const NativeQuery &);
 std::vector<NativeTaskSource> bind_sources(duckdb::Connection &,const NativeQuery &,const TableCatalog &,const NativePlanningOptions & = {});

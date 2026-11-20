@@ -10,7 +10,7 @@ ROOT=Path(__file__).resolve().parents[1]
 
 class RemoteHdfsResults(unittest.TestCase):
     def test_direct_results_and_lifecycle(self):
-        config=json.loads(Path(os.environ['CSPARK_HDFS_RESULTS_REMOTE_CONFIG']).read_text())
+        config=json.loads(Path(os.environ['LEMO_HDFS_RESULTS_REMOTE_CONFIG']).read_text())
         self.assertTrue(config['private_instance'])
         from run_tests import source_fingerprint
         self.assertEqual(config['source_sha256'],source_fingerprint(ROOT))

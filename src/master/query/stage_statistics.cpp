@@ -1,6 +1,6 @@
-#include "cspark/master/stage_statistics.hpp"
-#include "cspark/master/materialization.hpp"
-#include "cspark/master/plan_comparison.hpp"
+#include "lemo/master/stage_statistics.hpp"
+#include "lemo/master/materialization.hpp"
+#include "lemo/master/plan_comparison.hpp"
 #include <algorithm>
 #include <iomanip>
 #include <limits>
@@ -8,7 +8,7 @@
 #include <sstream>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool ok, const char *message) {
     if (!ok) throw std::invalid_argument(std::string("stage statistics: ") + message);
@@ -121,4 +121,4 @@ std::string encode_stage_statistics(const StageStatistics &statistics) {
     out << "end_stage\n";
     return out.str();
 }
-} // namespace cspark
+} // namespace lemo

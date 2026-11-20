@@ -2,12 +2,12 @@
 #include "attempt_artifacts.hpp"
 #include "../protocol/task_replay.hpp"
 #include "cancellation_marks.hpp"
-#include "cspark/executor/executor.hpp"
+#include "lemo/executor/executor.hpp"
 #include <deque>
 #include <functional>
 #include <set>
 
-namespace cspark::worker_detail {
+namespace lemo::worker_detail {
 struct RunningAttempt {
     RemoteTask request;
     std::shared_ptr<DuckDBExecutor> executor;
@@ -92,4 +92,4 @@ private:
     CancellationMarks closed_queries_,cancelled_attempts_;
     uint64_t total_executions_ = 0;
 };
-} // namespace cspark::worker_detail
+} // namespace lemo::worker_detail

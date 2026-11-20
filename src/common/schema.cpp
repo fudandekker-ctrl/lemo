@@ -1,4 +1,4 @@
-#include "cspark/common/schema.hpp"
+#include "lemo/common/schema.hpp"
 #include <set>
 #include <stdexcept>
 #include <tuple>
@@ -7,7 +7,7 @@
 #include <charconv>
 #include <algorithm>
 
-namespace cspark {
+namespace lemo {
 bool operator==(const DataType &a, const DataType &b) {
     return std::tie(a.kind, a.precision, a.scale, a.child_names, a.children) ==
         std::tie(b.kind, b.precision, b.scale, b.child_names, b.children);
@@ -163,4 +163,4 @@ std::string describe_schema(const Schema &schema) {
     }
     return result;
 }
-} // namespace cspark
+} // namespace lemo

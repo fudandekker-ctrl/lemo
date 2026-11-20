@@ -1,9 +1,9 @@
-#include "cspark/plan/native_analysis.hpp"
-#include "cspark/common/wire_text.hpp"
+#include "lemo/plan/native_analysis.hpp"
+#include "lemo/common/wire_text.hpp"
 #include <sstream>
 #include <iomanip>
 
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool value,const char *message){if(!value)throw std::invalid_argument(std::string("native analysis: ")+message);}
 void text(const std::string &value,size_t limit,bool empty=false){
@@ -56,4 +56,4 @@ NativeAnalysisResult decode_native_analysis_result(const std::string &wire){
     for(uint32_t i=0;i<count;++i){reader.tag("field");auto name=reader.quoted(16384);result.fields.push_back({std::move(name),reader.type()});}
     reader.tag("expressions");count=reader.number(100000);for(uint32_t i=0;i<count;++i){reader.tag("expression");result.expressions.push_back(reader.type());}reader.tag("end");wire_text::finish(reader.in);validate_native_analysis_result(result);return result;
 }
-} // namespace cspark
+} // namespace lemo

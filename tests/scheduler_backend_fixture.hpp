@@ -1,8 +1,8 @@
 #pragma once
-#include "cspark/master/task_scheduler.hpp"
-#include "cspark/worker/client.hpp"
+#include "lemo/master/task_scheduler.hpp"
+#include "lemo/worker/client.hpp"
 
-namespace cspark::test {
+namespace lemo::test {
 // Blocking fault gates belong to test Workers. Production has one async Backend contract.
 class SchedulerBackendFixture : public SchedulerBackend {
 public:
@@ -59,4 +59,4 @@ inline NetworkSchedulingCallbacks with_dispatch(NetworkSchedulingCallbacks callb
     };
     return callbacks;
 }
-} // namespace cspark::test
+} // namespace lemo::test

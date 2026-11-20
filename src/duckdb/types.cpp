@@ -1,7 +1,7 @@
-#include "cspark/duckdb/types.hpp"
+#include "lemo/duckdb/types.hpp"
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 duckdb::LogicalType decode_duckdb_type(const DataType &encoded) {
     // Check parameters before narrowing them to DuckDB's decimal width/scale.
     type_sql(encoded);
@@ -89,4 +89,4 @@ Schema encode_duckdb_schema(const DuckDBSchema &schema) {
     validate_schema(encoded);
     return encoded;
 }
-} // namespace cspark
+} // namespace lemo

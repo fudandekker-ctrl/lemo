@@ -1,14 +1,16 @@
-#include "cspark/master/scheduler_backend.hpp"
-#include "cspark/worker/client.hpp"
-#include "cspark/worker/server.hpp"
-#include "cspark/transport/server.hpp"
-#include "cspark/common/fingerprint.hpp"
+#include "lemo/common/environment.hpp"
+#include "lemo/common/wire_namespace.hpp"
+#include "lemo/master/scheduler_backend.hpp"
+#include "lemo/worker/client.hpp"
+#include "lemo/worker/server.hpp"
+#include "lemo/transport/server.hpp"
+#include "lemo/common/fingerprint.hpp"
 #include "../native_task_fragment_fixture.hpp"
 #include "../native_resource_fixture.hpp"
 #include "../registered_cluster_fixture.hpp"
 #include "../../src/worker/task_definition_cache.hpp"
 #include "../../src/worker/archive_retry.hpp"
-#include "cspark/transport/grpc.hpp"
+#include "lemo/transport/grpc.hpp"
 #include "../../src/protocol/worker_wire.hpp"
 #include "../../src/protocol/task_replay.hpp"
 #include "../../src/transport/detail.hpp"
@@ -21,21 +23,21 @@
 #include <iostream>
 #include <thread>
 #include <unistd.h>
-#include "cspark/master/query_service.hpp"
-#include "cspark/worker/registration.hpp"
-#include "cspark/client/cluster.hpp"
-#include "cspark/cli/sql_execution.hpp"
-#include "cspark/common/async_log.hpp"
+#include "lemo/master/query_service.hpp"
+#include "lemo/worker/registration.hpp"
+#include "lemo/client/cluster.hpp"
+#include "lemo/cli/sql_execution.hpp"
+#include "lemo/common/async_log.hpp"
 #include <sstream>
-#include "cspark/master/registry.hpp"
-#include "cspark/master/fifo_queue.hpp"
-#include "cspark/master/task_scheduler.hpp"
-#include "cspark/master/coordinator.hpp"
-#include "cspark/plan/shared_shuffle.hpp"
-#include "cspark/common/fingerprint.hpp"
+#include "lemo/master/registry.hpp"
+#include "lemo/master/fifo_queue.hpp"
+#include "lemo/master/task_scheduler.hpp"
+#include "lemo/master/coordinator.hpp"
+#include "lemo/plan/shared_shuffle.hpp"
+#include "lemo/common/fingerprint.hpp"
 #include "../../src/master/query/broadcast_description.hpp"
-#include "cspark/executor/executor.hpp"
-using namespace cspark;
+#include "lemo/executor/executor.hpp"
+using namespace lemo;
 using namespace std::chrono_literals;
 namespace fs=std::filesystem;
 namespace {
@@ -44,7 +46,7 @@ template<class F> void await(F test){const auto end=std::chrono::steady_clock::n
     while(!test()){check(std::chrono::steady_clock::now()<end,"definition fixture expired");std::this_thread::sleep_for(1ms);}}
 struct Environment {
     std::string name,old;bool existed;
-    Environment(std::string key,const char *value):name(std::move(key)),existed(std::getenv(name.c_str())!=nullptr){if(existed)old=std::getenv(name.c_str());setenv(name.c_str(),value,1);}
+    Environment(std::string key,const char *value):name(std::move(key)),existed(lemo::get_environment(name.c_str())!=nullptr){if(existed)old=lemo::get_environment(name.c_str());setenv(name.c_str(),value,1);}
     ~Environment(){if(existed)setenv(name.c_str(),old.c_str(),1);else unsetenv(name.c_str());}
 };
 RemoteTask task_value() {
@@ -172,8 +174,8 @@ void replay_cases() {
     check(replay_matches(escaped,raw,true) && !replay_matches(escaped,"other",true),"shared candidate trusted digest instead of actual escaped bytes");
     // The real private cache algorithm must retain byte charges after indexes
     // disappear, without retaining computation graphs or caller buffers.
-    Environment total("CSPARK_REPLAY_SHARED_BYTES","1024"),query("CSPARK_REPLAY_QUERY_BYTES","1024");
-    worker_detail::TaskMetadataCache<std::string> cache("CSPARK_REPLAY_SHARED_BYTES","CSPARK_REPLAY_QUERY_BYTES");
+    Environment total("LEMO_WORKER_REPLAY_CACHE_BYTES","1024"),query("LEMO_WORKER_REPLAY_CACHE_PER_QUERY_BYTES","1024");
+    worker_detail::TaskMetadataCache<std::string> cache("LEMO_WORKER_REPLAY_CACHE_BYTES","LEMO_WORKER_REPLAY_CACHE_PER_QUERY_BYTES");
     worker_detail::TaskMetadataCache<std::string>::Key key{"registration","canonical","query","digest",1};
     auto loading=cache.begin(key,1024);check(bool(loading),"replay cache rejected available quota");auto lease=loading->publish(owned(escaped));
     TaskReplayProof retained(std::vector<Bytes>{lease.base});lease={};loading.reset();cache.clear({},"query");
@@ -352,8 +354,8 @@ void client_cases() {
 }
 void cache_cases() {
     {
-        Environment total("CSPARK_BROADCAST_METADATA_CACHE_BYTES","1024");Environment query("CSPARK_BROADCAST_METADATA_QUERY_BYTES","1024");
-        worker_detail::TaskMetadataCache<wire::BroadcastInputMetadata> metadata("CSPARK_BROADCAST_METADATA_CACHE_BYTES","CSPARK_BROADCAST_METADATA_QUERY_BYTES");
+        Environment total("LEMO_WORKER_BROADCAST_METADATA_CACHE_BYTES","1024");Environment query("LEMO_WORKER_BROADCAST_METADATA_CACHE_PER_QUERY_BYTES","1024");
+        worker_detail::TaskMetadataCache<wire::BroadcastInputMetadata> metadata("LEMO_WORKER_BROADCAST_METADATA_CACHE_BYTES","LEMO_WORKER_BROADCAST_METADATA_CACHE_PER_QUERY_BYTES");
         worker_detail::TaskMetadataCache<wire::BroadcastInputMetadata>::Key key{"registration","owner","query","id",0};
         auto load=metadata.begin(key,1024);check(bool(load) && !metadata.begin(key,1024),"metadata admitted duplicate loader");
         auto lease=load->publish(std::make_shared<const wire::BroadcastInputMetadata>());load.reset();metadata.clear({},"query");
@@ -362,7 +364,7 @@ void cache_cases() {
         check(!load->publish(std::make_shared<const wire::BroadcastInputMetadata>()),"retired metadata loader republished");
     }
 
-    Environment total("CSPARK_TASK_DEFINITION_CACHE_BYTES","1024"),query("CSPARK_TASK_DEFINITION_QUERY_BYTES","1024");
+    Environment total("LEMO_WORKER_DEFINITION_CACHE_BYTES","1024"),query("LEMO_WORKER_DEFINITION_CACHE_PER_QUERY_BYTES","1024");
     worker_detail::TaskDefinitionCache cache;auto task=task_value();worker_detail::TaskDefinitionCache::Key key{"registration","owner","query","definition",0};
     auto load=cache.begin(key,1024);check(bool(load) && !cache.begin(key,1024),"cache admitted duplicate loaders");
     auto lease=load->publish(task.spec.computation_base);check(bool(lease),"cache failed publish");load.reset();check(bool(lease.base),"cache publication absent");
@@ -388,7 +390,7 @@ void metadata_worker_cases(const fs::path &root,bool capacity) {
     fs::create_directories(root);DuckDBExecutor db((root/"db").string());const auto file=root/"data.parquet";
     db.query("COPY (SELECT 42::BIGINT value) TO "+sql_string(file.string())+" (FORMAT PARQUET)");const auto proof=fingerprint_local_file(file);
     NetworkServer producer({"127.0.0.1",0},"127.0.0.1",root/"producer");producer.publish("selected",file);producer.start();
-    Environment limit("CSPARK_BROADCAST_METADATA_CACHE_BYTES",capacity?"67108864":"0");
+    Environment limit("LEMO_WORKER_BROADCAST_METADATA_CACHE_BYTES",capacity?"67108864":"0");
     Endpoint address;wire::DefinitionTaskRequest saved;
     {
         WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker.start();worker.set_cluster_registration("registration");address=worker.endpoint();
@@ -486,7 +488,7 @@ void worker_cases(const fs::path &root) {
     check(stub->SubmitDefinitionTask(&context,restart,&reply).ok() && reply.missing(),"same-address restart inherited definition cache");
 }
 void registered_recovery(const fs::path &root,bool broadcast=false) {
-    Environment files("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES","0");
+    Environment files("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES","0");
     WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker.start();worker.set_cluster_registration("");
     NetworkClient client(worker.endpoint(),1000);const auto incarnation=worker.incarnation();
     ClusterRegistry registry(3600000,1000);
@@ -573,7 +575,7 @@ ExecutionPlan legacy_broadcast_plan(const NativeQuery &query, uint32_t partition
     return plan;
 }
 void registered_query(const fs::path &root,bool enabled,bool capacity=true,bool metadata=true) {
-    Environment tracing("CSPARK_QUERY_TRACE","1");Environment budget("CSPARK_TASK_DEFINITION_CACHE_BYTES",capacity?"67108864":"0");
+    Environment tracing("LEMO_QUERY_TRACE_ENABLED","1");Environment budget("LEMO_WORKER_DEFINITION_CACHE_BYTES",capacity?"67108864":"0");
     std::ostringstream trace;drain_logging();
     struct Capture {std::streambuf *old;explicit Capture(std::streambuf *value):old(std::clog.rdbuf(value)){}~Capture(){drain_logging();std::clog.rdbuf(old);}} capture(trace.rdbuf());
     uint64_t executions=0;
@@ -605,6 +607,6 @@ void registered_query(const fs::path &root,bool enabled,bool capacity=true,bool 
     else check(reused>0 && reused+complete>=executions,"cache refusal prevented ordinary execution");
 }
 }
-int main(){const auto root=fs::temp_directory_path()/("cspark-definition-"+std::to_string(getpid()));
-    try{submission_move_cases();computation_replay_cases();archive_retry_cases();result_binding_cases();replay_cases();metadata_codec_cases();shared_metadata_cases();master_broadcast_description_cases();native_broadcast_metadata_cases();broadcast_replay_body_cases();metadata_client_cases();client_cases();cache_cases();metadata_worker_cases(root/"metadata-worker",true);metadata_worker_cases(root/"metadata-zero",false);worker_cases(root/"worker");{Environment off("CSPARK_REPLAY_SHARED_BYTES","0");worker_cases(root/"replay-off");metadata_worker_cases(root/"replay-off-broadcast",true);}registered_recovery(root/"recovery");registered_recovery(root/"broadcast-recovery",true);registered_query(root/"on",true);registered_query(root/"off",false);registered_query(root/"uncached",true,false);registered_query(root/"metadata-off",true,true,false);fs::remove_all(root);std::cout<<"PASS Task definition reuse\n";return 0;}
+int main(){const auto root=fs::temp_directory_path()/("lemo-definition-"+std::to_string(getpid()));
+    try{submission_move_cases();computation_replay_cases();archive_retry_cases();result_binding_cases();replay_cases();metadata_codec_cases();shared_metadata_cases();master_broadcast_description_cases();native_broadcast_metadata_cases();broadcast_replay_body_cases();metadata_client_cases();client_cases();cache_cases();metadata_worker_cases(root/"metadata-worker",true);metadata_worker_cases(root/"metadata-zero",false);worker_cases(root/"worker");{Environment off("LEMO_WORKER_REPLAY_CACHE_BYTES","0");worker_cases(root/"replay-off");metadata_worker_cases(root/"replay-off-broadcast",true);}registered_recovery(root/"recovery");registered_recovery(root/"broadcast-recovery",true);registered_query(root/"on",true);registered_query(root/"off",false);registered_query(root/"uncached",true,false);registered_query(root/"metadata-off",true,true,false);fs::remove_all(root);std::cout<<"PASS Task definition reuse\n";return 0;}
     catch(const std::exception &error){std::cerr<<error.what()<<'\n';fs::remove_all(root);return 1;}}

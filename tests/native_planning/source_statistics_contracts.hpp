@@ -10,7 +10,7 @@
 #include <duckdb/storage/statistics/numeric_stats.hpp>
 #include <duckdb/storage/statistics/base_statistics.hpp>
 
-namespace cspark::test {
+namespace lemo::test {
 inline std::optional<uint64_t> source_row_estimate(duckdb::Connection &connection, uint32_t port,
         bool copy = false) {
     namespace d=duckdb;
@@ -162,4 +162,4 @@ inline void verify_native_source_statistics(const TableCatalog &tables) {
         check(invalid,"empty source accepted contradictory row statistics");
     }
 }
-} // namespace cspark::test
+} // namespace lemo::test

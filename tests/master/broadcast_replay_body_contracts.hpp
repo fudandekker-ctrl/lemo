@@ -16,9 +16,9 @@ void broadcast_replay_body_cases() {
             return description->replay_body(value,index,empty_counts,build);
         };
     };
-    Environment total("CSPARK_REPLAY_SHARED_BYTES","1048576"),query_limit("CSPARK_REPLAY_QUERY_BYTES","1048576");
+    Environment total("LEMO_WORKER_REPLAY_CACHE_BYTES","1048576"),query_limit("LEMO_WORKER_REPLAY_CACHE_PER_QUERY_BYTES","1048576");
     using Cache=worker_detail::TaskMetadataCache<std::string>;
-    Cache pool("CSPARK_REPLAY_SHARED_BYTES","CSPARK_REPLAY_QUERY_BYTES");
+    Cache pool("LEMO_WORKER_REPLAY_CACHE_BYTES","LEMO_WORKER_REPLAY_CACHE_PER_QUERY_BYTES");
     std::atomic<unsigned> body_builds{0};
     const TaskReplayShare share=[&](const std::string &raw,bool quoted)->Bytes {
         if(!quoted)++body_builds;
@@ -89,8 +89,8 @@ void broadcast_replay_body_cases() {
     catch(const std::runtime_error &){threw=true;}
     check(threw && bool(failed->replay_body(task,0,false,[&] {return leader_bytes;})),"failed body loader stayed claimed");
     // Weak derived memo must not pin bytes or quota after index/receipt exit.
-    {Environment small_total("CSPARK_REPLAY_SHARED_BYTES","1024"),small_query("CSPARK_REPLAY_QUERY_BYTES","1024");
-        Cache lifetime("CSPARK_REPLAY_SHARED_BYTES","CSPARK_REPLAY_QUERY_BYTES");auto owner=describe(task);
+    {Environment small_total("LEMO_WORKER_REPLAY_CACHE_BYTES","1024"),small_query("LEMO_WORKER_REPLAY_CACHE_PER_QUERY_BYTES","1024");
+        Cache lifetime("LEMO_WORKER_REPLAY_CACHE_BYTES","LEMO_WORKER_REPLAY_CACHE_PER_QUERY_BYTES");auto owner=describe(task);
         Cache::Key key{task.registration,"canonical",task.spec.identity.query_id,"body",0};unsigned builds=0;
         const auto build=[&]()->Bytes {++builds;auto loading=lifetime.begin(key,1024);if(!loading)return {};
             return loading->publish(std::make_shared<const std::string>(encode_broadcast_replay_body(task.broadcasts[0],false))).base;};

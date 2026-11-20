@@ -60,7 +60,7 @@ UHUGEINT 在 Task I/O 也使用 UUID 固定列载体，但 UINT128 与 UUID 的 
 
 HUGEINT 的固定宽度路径实际读取了固定 DuckDB v2.0.0 的 `column_writer.cpp`（UUID 使用 `StandardColumnWriter<hugeint_t, ...>`）、`writer/parquet_write_operators.hpp::ParquetUUIDOperator`、`reader/uuid_column_reader.hpp::UUIDValueConversion` 和 `uuid.cpp::BaseUUID::ToBlob/FromBlob`：16 字节写读的字节序与最高位变换互逆，覆盖完整 128 位。还核对 `Vector::Reinterpret` 的同尺寸检查与 dictionary 处理，以及 `test/sql/copy/parquet/writer/parquet_write_uuid.test` 的 NULL、重复、最高位边界和全 1 值、`test/parquet/delta_encoding/delta_byte_array_uuid.test` 的固定长度列读取。采用现有列 I/O 和 Vector 引用，未修改 DuckDB 源码或聚合内核，未运行上游测试。可无损映射的均值/求和 STRUCT 状态现递归使用原生嵌套列。UHUGEINT 路径另核对 `hugeint.hpp`、`uhugeint.hpp` 的字段布局及 `vector.cpp::Flatten`、`flat_vector.cpp::StandardVectorBuffer::Flatten/FlattenSliceInternal`、`validity_mask.hpp::Copy`。采用公开向量展平与有效位复制；跨 UINT128/INT128 的整批对象表示复制是本项目 I/O 适配，上游未找到直接 UHUGEINT→UUID 的零拷贝示例。编译期约束平凡可复制、标准布局、16 字节和字段偏移，避免类型别名访问。
 
-UUID 载体只需要保证相同 HUGEINT/UHUGEINT 值（包括 NULL）共同定位：相同原生位模式得到相同 UUID 存储值并使用同一 UUID Hash；不承诺 Hash 数值等于旧 BLOB 或原生整数 Hash。物理 Hash 合同记录实际 UUID 存储类型，同时完整比较域仍绑定完整原生类型与固定构建；不与业务 UUID 交换身份，不新增排序保证。构建标识为 `cspark-native-13`，禁止混用其他构建的文件、布局和执行片段。
+UUID 载体只需要保证相同 HUGEINT/UHUGEINT 值（包括 NULL）共同定位：相同原生位模式得到相同 UUID 存储值并使用同一 UUID Hash；不承诺 Hash 数值等于旧 BLOB 或原生整数 Hash。物理 Hash 合同记录实际 UUID 存储类型，同时完整比较域仍绑定完整原生类型与固定构建；不与业务 UUID 交换身份，不新增排序保证。构建标识为 `lemo-native-13`，禁止混用其他构建的文件、布局和执行片段。
 
 <a id="native-io-performance-audit"></a>
 ## 原生 I/O 与计算适配的性能核对
@@ -77,8 +77,12 @@ UUID 载体只需要保证相同 HUGEINT/UHUGEINT 值（包括 NULL）共同定�
 | `range.cpp::route_native_range_batch` | Shuffle Writer 消费原生数据/边界列，以 UnifiedVectorFormat 按批读取选择向量和有效位；数值和 UUID 读类型缓冲区，文本/BLOB 借用字节，无逐值 Value/字符串转换 | 桶号由 Writer 产生，不注册 DuckDB 标量函数；仍需逐元素选择分区，非全路径零拷贝。范围与上游差异见 [RangeSort](../work-items/native-range-sort.md) |
 | 私有列 Parquet 输入 | 直接委托固定 Parquet global/local/scan，批次类型恢复仍在真实输入边界；无第二个数据查询及串行共享取批次游标 | 保留文件完整身份预检、安全类型过滤与范围谓词；未转发全部统计或复杂过滤回调 |
 | 共享分支与 Range 边界统计 | 同一 Task 原生 CTE 对多个 Shuffle 输出只生产一次；每分区 MIN/MAX 后只 Gather 两列摘要 | Range 全局统计屏障仍需保留原求值数据供路由重放，不承诺无缓冲 |
-| `query.cpp::count_compat_arguments` 的 `struct_pack` | DuckDB 原生 STRUCT 构造，用于多参数 DISTINCT 的联合去重及 NULL 语义；不是 BLOB 传输 codec | 不按名称当作 transport pack 删除；只有证明等价语义并有性能证据后才替换 |
+| `query.cpp::count_compat_arguments` 的原生比较键 | 多参数 DISTINCT 使用固定 DuckDB `create_sort_key` 联合去重；原有全部参数非 NULL 的 FILTER 保留。原 `struct_pack` 是语义构造，也作为独立 oracle，不是传输 codec | 比较键是计算值，沿既有标量列交接；不扩大私有 STRUCT/浮点协议，不宣称性能收益。本地成本和证据边界见下文 |
 | `fragment.cpp` 的计划载荷、`exchange_reuse.cpp` 的签名编码 | 编译/交接层序列化计划或表达式身份，不是逐数据行 pack/unpack | 与数据热路径区分；缓存和共享仍须保留绑定、来源和版本围栏 |
+
+多参数 COUNT/REGR_COUNT 的 DISTINCT 先构造原生 `create_sort_key(arg1, ASC NULLS FIRST, …)`，避免把含浮点字段的私有 STRUCT 送到当前明确不支持它的分布边界。固定类型上的键保留联合相等关系；已有非 NULL 参数 FILTER 仍决定 COUNT 是否接纳该元组，交换仍使用既有普通标量列，未添加通用行编码器。原生键有构造和分配成本，不把本次正确性修复称作去除数据转换或性能优化。
+
+实际读取 DuckDB 2.0.0 `create_sort_key.cpp::CreateSortKeyBind/CreateSortKeyInternal`、`radix.hpp::EncodeFloat/EncodeDouble` 的 NaN/正负零归一，以及 `create_sort_key.test`、`create_sort_key_blob_escapes.test`；未运行上游套件。`native_analysis` 独立比较原生 STRUCT 联合去重与比较键，覆盖 NaN、正负零、无穷、NULL 及 BLOB 字段分界；`pg_native_query_counts` 仍以原生 STRUCT oracle 验证生产多参数 DISTINCT。测试专用 `LEMO_COUNT_KEY_COST_PROBE=1` 在同一私有 DuckDB、单线程、10 万预置 DOUBLE 元组/1.7 万 distinct 上，分开 R0 与交替顺序 R1–R3，记录两种原生查询的 parse/plan/execute/fetch 墙钟；不包含准备、Shuffle、PG 或分布式执行，也不作为稳定收益或容量证明。本机该次 R1–R3 原始结果为 STRUCT 1.890/1.526/1.966 ms、比较键 2.223/2.127/2.283 ms，后者在该微型场景中更慢；见[该次聚焦报告](../../runs/lemo-sql-repair-focus2/report.json)及同目录 main-results.xml。数据不代表 PG 端到端或生产性能。
 
 当前生产源码没有注册 `cspark_native_state_pack_v1/unpack_v1` 或 `cspark_native_value_pack_v1/unpack_v1`；测试中的旧函数拒绝断言不代表生产仍存在这些函数。普通 Parquet 写出、Shuffle 文件打包与 PG 结果编码属于各自实际交接边界，不能仅因出现 encode/decode 就移除，也不能借此把编码塞回原生计算图。
 

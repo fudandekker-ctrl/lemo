@@ -2,7 +2,7 @@
 #include <fstream>
 #include <stdexcept>
 
-namespace cspark::test {
+namespace lemo::test {
 namespace fs=std::filesystem;
 namespace {
 void check(bool value,const char *message) {if(!value)throw std::runtime_error(message);}
@@ -121,4 +121,4 @@ void resource_configuration_contracts(const fs::path &root) {
             "restart changed pending configuration recovery");
     }
 }
-} // namespace cspark::test
+} // namespace lemo::test

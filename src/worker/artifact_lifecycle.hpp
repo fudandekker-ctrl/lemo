@@ -1,10 +1,10 @@
 #pragma once
 #include "attempt_artifacts.hpp"
 #include "staging_cleanup.hpp"
-#include "cspark/transport/server.hpp"
+#include "lemo/transport/server.hpp"
 #include <functional>
 
-namespace cspark::worker_detail {
+namespace lemo::worker_detail {
 // Owns ordinary output metadata readers, staging holds and deletion/retry state.
 // TaskRuntime owns admission and receipts; ResultStore owns delivered leases.
 // All *_locked operations borrow the existing Worker state lock.
@@ -65,4 +65,4 @@ private:
     Diagnostic diagnostic_;
     ReaderReleased reader_released_;
 };
-} // namespace cspark::worker_detail
+} // namespace lemo::worker_detail

@@ -1,12 +1,13 @@
+#include "lemo/common/environment.hpp"
 #include <cstdlib>
-#include "cspark/master/task_scheduler.hpp"
-#include "cspark/transport/client.hpp"
-#include "cspark/common/cancellation.hpp"
+#include "lemo/master/task_scheduler.hpp"
+#include "lemo/transport/client.hpp"
+#include "lemo/common/cancellation.hpp"
 #include <stdexcept>
 #include <algorithm>
 #include <limits>
 
-namespace cspark {
+namespace lemo {
 namespace {
 void check(bool condition, const std::string &message) {
     if (!condition) throw std::runtime_error("network coordinator: " + message);
@@ -542,6 +543,13 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
     };
     auto work = take_work(scheduler, offers, budget);
     size_t visited = 0;
+    struct RefundAdmissionBudget {
+        size_t &budget;
+        const size_t &visited;
+        size_t reserved;
+        bool admission;
+        ~RefundAdmissionBudget() {if(admission)budget+=reserved-visited;}
+    } refund{budget,visited,work.size(),scheduler.admitting_};
     for (auto i : work) {
         ++visited;
         ++scheduler.work_stats_.task_steps;
@@ -612,10 +620,10 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                 return !old || worker.endpoint.str()!=old->endpoint.str() || worker.incarnation!=old->incarnation ||
                     worker.registration!=old->registration;
             };
-            const auto native_copy_setting=std::getenv("CSPARK_NATIVE_SHUFFLE_COPY");
+            const auto native_copy_setting=lemo::get_environment("LEMO_WORKER_SHUFFLE_NATIVE_COPY_ENABLED");
             const bool multipart=(native_copy_setting && std::string(native_copy_setting)=="1") ||
                 std::any_of(request.files.begin(),request.files.end(),[](const auto &file) { return !file.parquet_parts.empty(); });
-            const auto *native_storage = std::getenv("CSPARK_NATIVE_SHUFFLE_STORAGE");
+            const auto *native_storage = lemo::get_environment("LEMO_WORKER_SHUFFLE_NATIVE_STORAGE_ENABLED");
             const auto protocol_ok=[&](uint32_t version) {
                 if ((native_storage && std::string_view(native_storage) == "1") ||
                     std::any_of(request.files.begin(), request.files.end(),
@@ -989,7 +997,6 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
         // Admission snapshots pending without dequeuing events. Only the visited
         // prefix (including a rejected offer) needs accounting and finalization.
         // Normal progression must still finish every dequeued event.
-        budget += work.size() - visited;
         work.resize(visited);
     }
     finish_work(work, scheduler);
@@ -997,4 +1004,4 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
         std::chrono::milliseconds((static_cast<int64_t>(options_.task_timeout_ms) + options_.admission_timeout_ms + options_.rpc_timeout_ms * 8) *
             options_.max_attempts * (requests.size() + 1)), "stage deadline exceeded");
 }
-} // namespace cspark
+} // namespace lemo

@@ -1,6 +1,6 @@
-#include "cspark/transaction/internal.hpp"
-#include "cspark/executor/executor.hpp"
-#include "cspark/transport/server.hpp"
+#include "lemo/transaction/internal.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/transport/server.hpp"
 #include <atomic>
 #include <chrono>
 #include <fstream>
@@ -11,7 +11,7 @@
 #include <map>
 #include <thread>
 #include <unistd.h>
-using namespace cspark;
+using namespace lemo;
 namespace fs = std::filesystem;
 namespace {
 void check(bool ok, const char *s) { if (!ok) throw std::runtime_error(s); }
@@ -179,7 +179,7 @@ void abandonment_cleanup(CatalogClient &client, const fs::path &warehouse, const
 #include "internal_v1_rejection.hpp"
 }
 int main() {
-    auto root = fs::temp_directory_path() / ("cspark-internal-" + std::to_string(getpid()));
+    auto root = fs::temp_directory_path() / ("lemo-internal-" + std::to_string(getpid()));
     try {
         fs::create_directories(root);
         root = fs::canonical(root);

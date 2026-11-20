@@ -26,10 +26,10 @@ class Worker:
         if existing: (self.root / 'endpoint').unlink(missing_ok=True)
         self.log = (root / 'worker.log').open('a' if existing else 'w')
         env = {key: value for key, value in os.environ.items()
-               if not key.startswith('CSPARK_WORKER_')}
-        env.update(CSPARK_WORKER_MEMORY_BYTES=memory, CSPARK_WORKER_THREADS=threads)
+               if not key.startswith('LEMO_WORKER_')}
+        env.update(LEMO_WORKER_ENGINE_MEMORY_BYTES=memory, LEMO_WORKER_ENGINE_THREADS=threads)
         if max_temp is not None:
-            env['CSPARK_WORKER_MAX_TEMP_BYTES'] = max_temp
+            env['LEMO_WORKER_ENGINE_MAX_TEMP_BYTES'] = max_temp
         self.process = subprocess.Popen([str(Path(executable).parent / 'worker_server_fixture'), 'serve', '127.0.0.1', '0', str(root)],
                                         stdout=self.log, stderr=self.log, env=env)
 
@@ -104,7 +104,7 @@ def main():
     parser.add_argument('executable', type=Path)
     args = parser.parse_args()
     executable = args.executable.resolve()
-    with tempfile.TemporaryDirectory(prefix='cspark-resources-') as directory:
+    with tempfile.TemporaryDirectory(prefix='lemo-resources-') as directory:
         root = Path(directory)
         for index, (memory, threads) in enumerate([
                 ('0', '4'), ('256MB', '4'), ('-1', '4'), ('+2', '4'), (' 2', '4'),
@@ -113,14 +113,14 @@ def main():
             worker = Worker(executable, root / ('invalid-' + str(index)), memory, threads)
             try:
                 assert worker.process.wait(timeout=10) != 0, 'invalid budget accepted'
-                assert 'CSPARK_WORKER_' in (worker.root / 'worker.log').read_text()
+                assert 'LEMO_WORKER_' in (worker.root / 'worker.log').read_text()
             finally:
                 worker.stop()
         for index, maximum in enumerate(['', '-1', '+1', '1MB', ' 2', '9223372036854775808']):
             worker = Worker(executable, root / ('invalid-temp-' + str(index)), '64000000', '1', maximum)
             try:
                 assert worker.process.wait(timeout=10) != 0, 'invalid spill budget accepted'
-                assert 'CSPARK_WORKER_MAX_TEMP_BYTES' in (worker.root / 'worker.log').read_text()
+                assert 'LEMO_WORKER_ENGINE_MAX_TEMP_BYTES' in (worker.root / 'worker.log').read_text()
             finally:
                 worker.stop()
         worker = Worker(executable, root / 'valid', '128000001', '5', '67108864')

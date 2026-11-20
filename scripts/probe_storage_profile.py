@@ -41,10 +41,10 @@ def main():
         host, port = server.get_host_and_port()
         client = boto3.client('s3', endpoint_url=f'http://{host}:{port}', region_name='us-east-1',
                               aws_access_key_id='probe', aws_secret_access_key='probe')
-        client.create_bucket(Bucket='cspark-profile')
-        client.upload_file(str(source), 'cspark-profile', 'input.parquet')
+        client.create_bucket(Bucket='lemo-profile')
+        client.upload_file(str(source), 'lemo-profile', 'input.parquet')
         results = []
-        for mode, uri in [('local', str(source)), ('s3', 's3://cspark-profile/input.parquet')]:
+        for mode, uri in [('local', str(source)), ('s3', 's3://lemo-profile/input.parquet')]:
             with duckdb.connect(config={'threads': '2', 'memory_limit': '256MB'}) as connection:
                 if mode == 's3':
                     connection.execute('LOAD ' + quote(extension))

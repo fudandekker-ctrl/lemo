@@ -21,15 +21,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class RemoteScheduler(unittest.TestCase):
     def test_three_host_scheduler(self):
-        self.assertIn('CSPARK_SCHEDULER_REMOTE_CONFIG', os.environ, 'explicit remote configuration required')
-        config = json.loads(Path(os.environ['CSPARK_SCHEDULER_REMOTE_CONFIG']).read_text())
+        self.assertIn('LEMO_SCHEDULER_REMOTE_CONFIG', os.environ, 'explicit remote configuration required')
+        config = json.loads(Path(os.environ['LEMO_SCHEDULER_REMOTE_CONFIG']).read_text())
         master, build = config['master'], config['build']
         workers = config['workers']
         hosts = sorted(set([master, build, *workers]))
         self.assertEqual(len(hosts), 3)
         remote = config['root']
-        self.assertRegex(remote, r'^/tmp/cspark-taskset-[a-z0-9-]+$')
-        self.assertRegex(config['name'], r'^cspark-taskset-[a-z0-9-]+$')
+        self.assertRegex(remote, r'^/tmp/lemo-taskset-[a-z0-9-]+$')
+        self.assertRegex(config['name'], r'^lemo-taskset-[a-z0-9-]+$')
         out = (ROOT / config['output']).resolve()
         self.assertTrue(out.is_relative_to((ROOT / 'runs').resolve()))
         out.mkdir(parents=True, exist_ok=False)
@@ -48,11 +48,11 @@ class RemoteScheduler(unittest.TestCase):
 
         def inspect(host, name):
             value = json.loads(docker(host, ['inspect', name]))[0]
-            self.assertEqual(value['Config']['Labels'].get('cspark.taskset-test'), config['name'])
+            self.assertEqual(value['Config']['Labels'].get('lemo.taskset-test'), config['name'])
             return value
 
         def start(host, name, image, args, cpus, memory, mounts, env=(), network='host'):
-            argv = ['run', '-d', '--name', name, '--label', 'cspark.taskset-test=' + config['name'],
+            argv = ['run', '-d', '--name', name, '--label', 'lemo.taskset-test=' + config['name'],
                     '--cpus', str(cpus), '--cpu-shares', '128', '--memory', memory, '--memory-swap', memory,
                     '--pids-limit', '128', '--network', network, '--read-only', '--tmpfs', '/tmp:rw,size=64m',
                     '--log-opt', 'max-size=10m', '--log-opt', 'max-file=1']
@@ -85,7 +85,7 @@ class RemoteScheduler(unittest.TestCase):
                 label=args[2];args=(*args[:2],*args[3:])
             elif args[0] in ('cluster-status','cluster-result','cluster-cancel','cluster-release'):
                 args=(*args[:2],query_ids.get(args[2],args[2]),*args[3:])
-            text=docker(master, ['exec', names['master'], '/release/cspark', *map(str, args)])
+            text=docker(master, ['exec', names['master'], '/release/lemo', *map(str, args)])
             if label is not None:query_ids[label]=text.split('query_id=',1)[1].splitlines()[0]
             for label,identity in sorted(query_ids.items(),key=lambda pair:len(pair[1]),reverse=True):text=text.replace(identity,label)
             return text
@@ -210,7 +210,7 @@ class RemoteScheduler(unittest.TestCase):
             if config.get('reuse'):
                 reuse = config['reuse']
                 release_root = reuse['root']
-                self.assertRegex(release_root, r'^/tmp/cspark-taskset-[a-z0-9-]+$')
+                self.assertRegex(release_root, r'^/tmp/lemo-taskset-[a-z0-9-]+$')
                 source = json.loads((ROOT/reuse['source_manifest']).read_text())
                 # Runtime, fixture and build sources must match the tested artifact.
                 for name, checksum in source.items():
@@ -253,14 +253,14 @@ class RemoteScheduler(unittest.TestCase):
                       [(remote+'/source','/work',False),(config['dependencies'],'/deps',True)], network='none')
                 native = ['python3','scripts/run_tests.py','--tests','master_control','cluster_registry','scheduler_retry','network_cluster',
                           '--duckdb-root','/deps/duckdb','--pg-deps','/deps/pg','--build-jobs','1','--jobs','1','--build-type','Release']
-                for label, extra in [('list',['--list']), ('prepare',['--prepare-only','--prepare-target','cspark','--prepare-target','cluster_service_fixture']), ('native',[])]:
+                for label, extra in [('list',['--list']), ('prepare',['--prepare-only','--prepare-target','lemo','--prepare-target','cluster_service_fixture']), ('native',[])]:
                     log('REMOTE ' + label + ': isolated build/test, 1 CPU / 2 GiB')
                     with (out / (label + '.log')).open('w') as stream:
                         ssh(config, build, ['docker','exec','-w','/work',names['build'],'nice','-n','15','ionice','-c','3',*native,*extra],
                             stdout=stream,stderr=subprocess.STDOUT,timeout=2400)
                 # Bundle the exact tested binary and its resolved non-glibc libraries.
                 libraries = {}
-                for binary, target in [('cspark','cspark'),('cluster_service_fixture','fixture')]:
+                for binary, target in [('lemo','lemo'),('cluster_service_fixture','fixture')]:
                     path = '/work/build/test-runner/' + binary
                     libs = docker(build, ['exec',names['build'],'ldd',path])
                     self.assertNotIn('not found', libs)
@@ -284,10 +284,10 @@ class RemoteScheduler(unittest.TestCase):
             docker(master,['exec',names['master'],'/release/fixture','--query-plan','/state/fixture.native'])
             for host in workers:
                 start(host,names[host],config['images'][host],
-                      ['nice','-n','19','/release/cspark','join-worker',address,host+':0','/state/worker','--heartbeat-ms','250'],
+                      ['nice','-n','19','/release/lemo','worker',address,host+':0','/state/worker','--heartbeat-ms','250'],
                       .25 if host.endswith('.192') else .5,'512m',mounts(host),
-                      env=['LD_LIBRARY_PATH=/release','CSPARK_WORKER_SLOTS=1','CSPARK_WORKER_THREADS=1',
-                           'CSPARK_WORKER_MEMORY_BYTES=64000000','CSPARK_WORKER_MAX_TEMP_BYTES=64000000'])
+                      env=['LD_LIBRARY_PATH=/release','LEMO_WORKER_SLOTS=1','LEMO_WORKER_ENGINE_THREADS=1',
+                           'LEMO_WORKER_ENGINE_MEMORY_BYTES=64000000','LEMO_WORKER_ENGINE_MAX_TEMP_BYTES=64000000'])
                 endpoint(host,names[host],'worker')
                 docker(host,['exec',names[host],'/release/fixture','--prepare-source','/state/data.parquet'])
             wait(lambda: len([member for member in members() if member['state']=='alive']) == 2)

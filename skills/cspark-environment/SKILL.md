@@ -1,9 +1,9 @@
 ---
 name: cspark-environment
-description: Use when assessing or preparing cspark development dependencies, building project artifacts, reusing verified dependency packages, or diagnosing preparation failures. Read-only assessment stays read-only; test selection and nightly workflows belong to cspark-testing.
+description: Use when assessing or preparing lemo development dependencies, building project artifacts, reusing verified dependency packages, or diagnosing preparation failures. Read-only assessment stays read-only; test selection and nightly workflows belong to cspark-testing.
 ---
 
-# cspark 环境准备
+# lemo 环境准备
 
 在当前 checkout 读取 [AGENTS.md](../../AGENTS.md) 与[统一入口](../../docs/testing/runner.md)，按需读取其中的[环境隔离](../../docs/testing/runner.md#环境与隔离)和[依赖复用](../../docs/testing/runner.md#编译缓存与固定依赖复用)。本 skill 负责准备范围与状态判断；版本、路径、工具链、具体参数和回执格式由 owner 与工具维护。
 
@@ -25,6 +25,8 @@ description: Use when assessing or preparing cspark development dependencies, bu
 先检查 checkout、Git 状态、请求目标、已有回执及活动构建所有权，保护未提交工作。区分主工程和独立 metadata 工具链；目录存在或远端挂载存在不代表来源匹配或制品就绪。
 
 使用统一入口的预览与来源校验，不手工拼 bootstrap/CMake/CTest/pip。`prepare_dev.py` 自带选择预览，不为同一次准备额外重复预览；直接使用 runner 时先 `--list`。模式和精确目标以当前 owner 为准。
+
+远端增量构建先核对 runner owner 中已有的 workspace 与源码同步机制。不能因完整流程耗时而另写临时 SSH/Docker 编排，重新处理用户、挂载、权限、资源锁或清理。入口缺少必要模式时，说明具体缺项并在授权范围内扩展原入口；未实现的模式不得用临时脚本冒充。执行前说明正式入口、复用目录的所有权依据及实际会运行的阶段，具体命令见 owner。
 
 优先消费校验通过的独立依赖包及增量构建；合法只读迁入或归档导入交给 runner，不能借用其他 checkout 的 build、对象文件或可写依赖，也不建立跨 checkout 符号链接。来源、工具链、配方、实际文件或权限不匹配时保留现场并报告，不原地修补已发布包、不绕过校验。需要恢复或更换包时按 owner 和任务范围确定方案，不能把“恢复”当作覆盖损坏现场的理由。
 

@@ -1,13 +1,13 @@
 #include "state_codec_contracts.hpp"
 #include "fragment_port_contracts.hpp"
-#include "cspark/native_planning/range.hpp"
-#include "cspark/native_planning/offset.hpp"
-#include "cspark/native_planning/fragment.hpp"
-#include "cspark/native_planning/query.hpp"
-#include "cspark/native_planning/optimizer.hpp"
-#include "cspark/native_planning/distribution.hpp"
-#include "cspark/native_planning/task.hpp"
-#include "cspark/native_planning/state.hpp"
+#include "lemo/native_planning/range.hpp"
+#include "lemo/native_planning/offset.hpp"
+#include "lemo/native_planning/fragment.hpp"
+#include "lemo/native_planning/query.hpp"
+#include "lemo/native_planning/optimizer.hpp"
+#include "lemo/native_planning/distribution.hpp"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/native_planning/state.hpp"
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
@@ -38,6 +38,7 @@
 #include <duckdb/planner/expression/bound_window_expression.hpp>
 #include <duckdb/planner/expression/window_range_info.hpp>
 #include <duckdb/planner/operator/logical_get.hpp>
+#include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <duckdb/planner/operator/logical_explain.hpp>
 #include <filesystem>
 #include <unistd.h>
@@ -50,9 +51,9 @@
 
 namespace {
 namespace d = duckdb;
-using cspark::NativeFragment;
-using cspark::NativeFragmentInput;
-using cspark::NativeFragmentSource;
+using lemo::NativeFragment;
+using lemo::NativeFragmentInput;
+using lemo::NativeFragmentSource;
 using Rows = std::vector<std::vector<std::string>>;
 std::string sql_string(const std::string &value) { return d::Value(value).ToSQLString(); }
 void require(bool ok, const std::string &message) { if (!ok) throw std::runtime_error(message); }
@@ -120,7 +121,7 @@ struct TestIdentity {
 };
 void register_test_function(d::Connection &connection) {
     connection.context->RunFunctionInTransaction([&] {
-        d::ScalarFunction function(d::Identifier("cspark_missing_on_receiver"), {d::LogicalType::BIGINT},
+        d::ScalarFunction function(d::Identifier("lemo_missing_on_receiver"), {d::LogicalType::BIGINT},
             d::LogicalType::BIGINT, d::ScalarFunction::UnaryFunction<int64_t, int64_t, TestIdentity>);
         d::CreateScalarFunctionInfo info(std::move(function));
         d::Catalog::GetSystemCatalog(*connection.context).CreateFunction(*connection.context, info);
@@ -130,17 +131,17 @@ NativeFragment compile(const std::string &sql, bool optimize = true, bool custom
     const NativeFragmentSource &source = source_a()) {
     // Every return destroys the planner, its connection and its entire database.
     d::DuckDB database(nullptr); d::Connection connection(database);
-    cspark::register_native_fragment_source(connection, source);
-    cspark::register_native_fragment_source(connection, source_b());
+    lemo::register_native_fragment_source(connection, source);
+    lemo::register_native_fragment_source(connection, source_b());
     if (!optimize) execute(connection, "PRAGMA disable_optimizer");
     if (custom_function) register_test_function(connection);
-    auto plan = cspark::plan_native_query(connection, parse(connection, sql));
+    auto plan = lemo::plan_native_query(connection, parse(connection, sql));
     BindingCounter counter; counter.VisitOperator(*plan.root);
     require(counter.positions == 0, "planner returned position-bound expressions");
     if (sql.find("WHERE false") == std::string::npos) require(counter.columns > 0, "missing native column bindings");
     if (optimize && sql.find("upper(y.label)") != std::string::npos)
         require(counter.scanned_columns < 5, "native optimizer did not prune source columns");
-    return cspark::serialize_native_fragment(connection, plan);
+    return lemo::serialize_native_fragment(connection, plan);
 }
 void setup(d::Connection &connection) {
     execute(connection, "CREATE TABLE a(k BIGINT, v BIGINT, unused VARCHAR)");
@@ -157,7 +158,7 @@ std::vector<NativeFragmentInput> bind_inputs(d::Connection &connection, bool wit
 }
 Rows run(d::Connection &connection, const NativeFragment &fragment,
     const std::vector<NativeFragmentInput> &inputs) {
-    auto root = cspark::restore_native_fragment(connection, fragment, inputs);
+    auto root = lemo::restore_native_fragment(connection, fragment, inputs);
     BindingCounter counter; counter.VisitOperator(*root);
     require(counter.positions == 0, "receiver bound positions before local execution");
     auto result = connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
@@ -171,44 +172,44 @@ void values_runtime_contracts() {
         "SELECT * FROM (VALUES (1::BIGINT,1.500::DECIMAL(12,3)),(NULL,0.125),(1,1.500)) v(k,n)",
         "SELECT * FROM (VALUES (1::BIGINT),(NULL)) v(k) WHERE false",
         "WITH v AS (SELECT * FROM (VALUES (1::BIGINT),(2),(NULL)) q(k)) SELECT k FROM (SELECT k FROM v) nested"}) {
-        auto plan=cspark::plan_native_query(owner,parse(owner,sql));
-        const auto fragment=cspark::serialize_native_fragment(owner,plan);
-        require(cspark::native_fragment_sources(*plan.root).empty(),"VALUES became a fixed source proxy");
+        auto plan=lemo::plan_native_query(owner,parse(owner,sql));
+        const auto fragment=lemo::serialize_native_fragment(owner,plan);
+        require(lemo::native_fragment_sources(*plan.root).empty(),"VALUES became a fixed source proxy");
         require(run(receiver,fragment,{})==collect(*owner.Query(sql)),"VALUES cross-instance bag or NULL/decimal mismatch");
         if(fragment.values) {
             feature=true;
-            auto schema=cspark::native_intermediate_schema(plan.types);
+            auto schema=lemo::native_intermediate_schema(plan.types);
             for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names.at(i);
-            const auto task=cspark::native_task_fragment(fragment,{},schema);
-            require(task.format_version==14 && cspark::native_task_protocol(task)==21,"actual VALUES graph lost Task21");
-            const auto checked=cspark::finalize_native_task_fragment(fragment,{},schema);
-            require(cspark::same_native_task_fragment(task,checked->fragment()) &&
-                checked->encoded_fragment()==cspark::encode_native_task_fragment(task) &&
+            const auto task=lemo::native_task_fragment(fragment,{},schema);
+            require(task.format_version==14 && lemo::native_task_protocol(task)==21,"actual VALUES graph lost Task21");
+            const auto checked=lemo::finalize_native_task_fragment(fragment,{},schema);
+            require(lemo::same_native_task_fragment(task,checked->fragment()) &&
+                checked->encoded_fragment()==lemo::encode_native_task_fragment(task) &&
                 checked->required_protocol()==21,"leaf finalization changed VALUES plan or protocol");
             auto bad_engine=fragment;bad_engine.engine_version="unsupported";
-            fails([&]{(void)cspark::finalize_native_task_fragment(bad_engine,{},schema);},"unsupported native fragment");
+            fails([&]{(void)lemo::finalize_native_task_fragment(bad_engine,{},schema);},"unsupported native fragment");
             auto bad_schema=schema;bad_schema.front().name="forged";
-            fails([&]{(void)cspark::finalize_native_task_fragment(fragment,{},bad_schema);},"output schema differs");
+            fails([&]{(void)lemo::finalize_native_task_fragment(fragment,{},bad_schema);},"output schema differs");
             auto empty_route=fragment;empty_route.values=false;
-            empty_route.range=cspark::NativeRangeContract{};empty_route.range->role=cspark::NativeRangeRole::Route;
+            empty_route.range=lemo::NativeRangeContract{};empty_route.range->role=lemo::NativeRangeRole::Route;
             empty_route.types.resize(1);empty_route.names.resize(1);
-            fails([&]{(void)cspark::native_task_fragment(empty_route,{},{});},"invalid schema width");
-            fails([&]{(void)cspark::finalize_native_task_fragment(empty_route,{},{});},"invalid schema width");
+            fails([&]{(void)lemo::native_task_fragment(empty_route,{},{});},"invalid schema width");
+            fails([&]{(void)lemo::finalize_native_task_fragment(empty_route,{},{});},"invalid schema width");
             auto wire=checked->encoded_fragment();const auto version=wire.find("v2.0.0");
             require(version!=std::string::npos,"finalized leaf lost engine identity");
             wire.replace(version,6,"v0.0.0");
-            fails([&]{(void)cspark::decode_native_task_fragment(wire);},"unsupported native fragment");
+            fails([&]{(void)lemo::decode_native_task_fragment(wire);},"unsupported native fragment");
 
-            const auto decoded=cspark::decode_native_task_fragment(cspark::encode_native_task_fragment(task));
+            const auto decoded=lemo::decode_native_task_fragment(lemo::encode_native_task_fragment(task));
             require(decoded.values && decoded.sources.empty(),"VALUES Task codec lost zero-source capability");
             auto old=fragment;old.values=false;
-            fails([&]{(void)cspark::restore_native_fragment(receiver,old,{});},"VALUES graph capability mismatch");
+            fails([&]{(void)lemo::restore_native_fragment(receiver,old,{});},"VALUES graph capability mismatch");
         }
     }
     for(const auto &predicate:{"IN","NOT IN"}) {
         const std::string sql="SELECT k,k "+std::string(predicate)+" (1,3,7,11,17,23,29,31,37,41,43,47,NULL,7) FROM (VALUES (1),(2),(7),(NULL)) v(k) ORDER BY k NULLS LAST";
-        auto plan=cspark::plan_native_query(owner,parse(owner,sql));
-        const auto fragment=cspark::serialize_native_fragment(owner,plan);
+        auto plan=lemo::plan_native_query(owner,parse(owner,sql));
+        const auto fragment=lemo::serialize_native_fragment(owner,plan);
         require(fragment.values,"optimized constant IN collection lost VALUES capability");
         require(run(receiver,fragment,{})==collect(*owner.Query(sql)),"optimized constant IN collection lost NULL/duplicate semantics across instances");
     }
@@ -219,8 +220,8 @@ void partitioned_subquery_stability_contracts() {
     // not necessarily across this query's independent Worker task contexts.
     for(const auto stability:{d::FunctionStability::CONSISTENT,d::FunctionStability::VOLATILE,d::FunctionStability::CONSISTENT_WITHIN_QUERY}) {
         d::DuckDB database(nullptr);d::Connection connection(database);
-        cspark::register_native_fragment_source(connection,source_a());
-        cspark::register_native_fragment_source(connection,source_b());
+        lemo::register_native_fragment_source(connection,source_a());
+        lemo::register_native_fragment_source(connection,source_b());
         execute(connection,"PRAGMA disable_optimizer");
         connection.context->RunFunctionInTransaction([&] {
             d::ScalarFunction function(d::Identifier("closed_region_identity"),{d::LogicalType::BIGINT},d::LogicalType::BIGINT,
@@ -228,9 +229,9 @@ void partitioned_subquery_stability_contracts() {
             function.SetStability(stability);d::CreateScalarFunctionInfo info(std::move(function));
             d::Catalog::GetSystemCatalog(*connection.context).CreateFunction(*connection.context,info);
         });
-        auto plan=cspark::plan_native_query(connection,parse(connection,
+        auto plan=lemo::plan_native_query(connection,parse(connection,
             "SELECT closed_region_identity(x.k),y.label FROM cspark_fragment_input_1() x CROSS JOIN cspark_fragment_input_2() y"));
-        require(bool(cspark::native_subquery_probe_path(*connection.context, *plan.root))==(stability==d::FunctionStability::CONSISTENT),
+        require(bool(lemo::native_subquery_probe_path(*connection.context, *plan.root))==(stability==d::FunctionStability::CONSISTENT),
             "closed region confused per-context stability with cross-task repeatability");
     }
 }
@@ -238,20 +239,20 @@ void partitioned_scalar_guard_roundtrip() {
     const auto fragment = [] {
         d::DuckDB database(nullptr);
         d::Connection sender(database);
-        cspark::register_native_fragment_source(sender, source_a());
-        cspark::register_native_fragment_source(sender, source_b());
+        lemo::register_native_fragment_source(sender, source_a());
+        lemo::register_native_fragment_source(sender, source_b());
         execute(sender, "PRAGMA disable_optimizer");
-        auto plan = cspark::plan_native_query(sender, parse(sender,
+        auto plan = lemo::plan_native_query(sender, parse(sender,
             "SELECT x.k, (SELECT y.k FROM cspark_fragment_input_2() y WHERE y.k=2) "
             "FROM cspark_fragment_input_1() x"));
-        return cspark::serialize_native_partitioned_subquery_fragment(sender, plan, 1, {2});
+        return lemo::serialize_native_partitioned_subquery_fragment(sender, plan, 1, {2});
     }();
 
     d::DuckDB database(nullptr);
     d::Connection receiver(database);
     setup(receiver);
-    cspark::register_native_fragment_source(receiver, source_a());
-    cspark::register_native_fragment_source(receiver, source_b());
+    lemo::register_native_fragment_source(receiver, source_a());
+    lemo::register_native_fragment_source(receiver, source_b());
     auto inputs = bind_inputs(receiver, true, "SELECT k,v,unused FROM a WHERE k=3");
     require(run(receiver, fragment, inputs) == Rows({{"3", "2"}}), "scalar guard roundtrip changed result");
     inputs[1].query = query(receiver, "SELECT 2::BIGINT AS k,label FROM b");
@@ -266,8 +267,8 @@ void roundtrip_contracts() {
         require(fragment.names == std::vector<std::string>({"renamed", "adjusted", "tag"}), "result aliases lost");
         d::DuckDB database(nullptr); d::Connection receiver(database);
         setup(receiver);
-        cspark::register_native_fragment_source(receiver, source_a());
-        cspark::register_native_fragment_source(receiver, source_b());
+        lemo::register_native_fragment_source(receiver, source_a());
+        lemo::register_native_fragment_source(receiver, source_b());
         const Rows expected{{"1", "11", "ONE"}, {"1", "11", "ONE"}, {"1", "11", "UNO"}, {"1", "11", "UNO"}};
         require(run(receiver, fragment, bind_inputs(receiver, true)) == expected, "native join/alias/bag roundtrip mismatch");
         require(run(receiver, fragment, bind_inputs(receiver, true)) == expected, "fresh rebuild was not repeatable");
@@ -278,7 +279,7 @@ void roundtrip_contracts() {
     auto repeated = compile("SELECT x.v FROM cspark_fragment_input_1() x JOIN cspark_fragment_input_1() y ON x.k=y.k WHERE x.k=1");
     auto upstream = compile("SELECT v FROM cspark_fragment_input_1() WHERE v>5 ORDER BY v");
     d::DuckDB database(nullptr); d::Connection receiver(database); setup(receiver);
-    cspark::register_native_fragment_source(receiver, source_a());
+    lemo::register_native_fragment_source(receiver, source_a());
     fails([&] { execute(receiver, "SELECT * FROM cspark_fragment_input_1()"); }, "must be replaced before execution");
     require(run(receiver, nulls, bind_inputs(receiver)) == Rows({{"Y"}, {"Z"}}), "NULL filter/function mismatch");
     require(run(receiver, repeated, bind_inputs(receiver)) == Rows({{"10"}, {"10"}, {"10"}, {"10"}}), "self join lost multiplicity");
@@ -292,14 +293,14 @@ void intermediate_batches_contract() {
         true, false, intermediate);
     d::DuckDB receiving_database(nullptr); d::Connection receiver(receiving_database);
     execute(receiver, "CREATE TABLE intermediate(k BIGINT,v BIGINT,unused VARCHAR)");
-    cspark::register_native_fragment_source(receiver, intermediate);
+    lemo::register_native_fragment_source(receiver, intermediate);
     size_t batches = 0, rows = 0;
     {
         d::DuckDB producing_database(nullptr); d::Connection producing(producing_database);
         execute(producing, "CREATE TABLE a AS SELECT i::BIGINT k,CASE WHEN i%11=0 THEN NULL ELSE i*3 END::BIGINT v,"
             "'row-'||i::VARCHAR AS unused FROM range(12000) t(i)");
-        cspark::register_native_fragment_source(producing, source_a());
-        auto root = cspark::restore_native_fragment(producing, producer, bind_inputs(producing));
+        lemo::register_native_fragment_source(producing, source_a());
+        auto root = lemo::restore_native_fragment(producing, producer, bind_inputs(producing));
         auto result = producing.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
         require(!result->HasError(), result->HasError() ? result->GetError() : "producer failed");
         d::Appender append(receiver, d::Identifier("intermediate"));
@@ -321,16 +322,16 @@ void intermediate_batches_contract() {
         expected.push_back({std::to_string(i), std::to_string(i*3+1), "ROW-"+std::to_string(i)});
     require(actual == expected, "intermediate batches lost NULLs, values or variable-length ownership");
 }
-void aggregate_state_contracts() { cspark::test::state_codec_contracts::aggregate_state_contracts(); }
+void aggregate_state_contracts() { lemo::test::state_codec_contracts::aggregate_state_contracts(); }
 void rejection_contracts() {
     auto fragment = compile("SELECT v+1 AS value FROM cspark_fragment_input_1() WHERE k=1");
     d::DuckDB database(nullptr); d::Connection receiver(database); setup(receiver);
-    cspark::register_native_fragment_source(receiver, source_a());
-    fails([&] { cspark::restore_native_fragment(receiver, fragment, {}); }, "missing native fragment input");
+    lemo::register_native_fragment_source(receiver, source_a());
+    fails([&] { lemo::restore_native_fragment(receiver, fragment, {}); }, "missing native fragment input");
     auto duplicate = bind_inputs(receiver); duplicate.push_back({source_a(), query(receiver, "SELECT * FROM a")});
-    fails([&] { cspark::restore_native_fragment(receiver, fragment, duplicate); }, "duplicate native fragment input");
+    fails([&] { lemo::restore_native_fragment(receiver, fragment, duplicate); }, "duplicate native fragment input");
     auto stale = bind_inputs(receiver); stale[0].source.identity = "orders@snapshot-12";
-    fails([&] { cspark::restore_native_fragment(receiver, fragment, stale); }, "source identity mismatch");
+    fails([&] { lemo::restore_native_fragment(receiver, fragment, stale); }, "source identity mismatch");
     fails([&] { run(receiver, fragment, bind_inputs(receiver, false, "SELECT k,v::VARCHAR AS v,unused FROM a")); },
         "input type mismatch");
     fails([&] { run(receiver, fragment, bind_inputs(receiver, false, "SELECT v,k,unused FROM a")); },
@@ -350,39 +351,39 @@ void rejection_contracts() {
         auto expected = source_a();
         if (schema) expected.types[1] = d::LogicalType::VARCHAR;
         else expected.identity = "orders@snapshot-12";
-        cspark::register_native_fragment_source(wrong, expected);
-        fails([&] { cspark::restore_native_fragment(wrong, fragment, {}); },
+        lemo::register_native_fragment_source(wrong, expected);
+        fails([&] { lemo::restore_native_fragment(wrong, fragment, {}); },
             schema ? "source schema mismatch" : "source identity mismatch");
     }
     d::DuckDB missing_database(nullptr); d::Connection missing(missing_database);
-    fails([&] { cspark::restore_native_fragment(missing, fragment, {}); }, "cspark_fragment_input_1");
-    auto function = compile("SELECT cspark_missing_on_receiver(v) FROM cspark_fragment_input_1()", true, true);
-    fails([&] { run(receiver, function, bind_inputs(receiver)); }, "cspark_missing_on_receiver");
+    fails([&] { lemo::restore_native_fragment(missing, fragment, {}); }, "cspark_fragment_input_1");
+    auto function = compile("SELECT lemo_missing_on_receiver(v) FROM cspark_fragment_input_1()", true, true);
+    fails([&] { run(receiver, function, bind_inputs(receiver)); }, "lemo_missing_on_receiver");
     auto failing = compile("SELECT CAST(unused AS BIGINT) FROM cspark_fragment_input_1()");
     fails([&] { run(receiver, failing, bind_inputs(receiver)); }, "Conversion Error");
     require(run(receiver, fragment, bind_inputs(receiver)) == Rows({{"11"}, {"11"}}), "failure poisoned receiver state");
     auto aggregate=compile("SELECT count(*) FROM cspark_fragment_input_1()");
-    require(aggregate.partitioning && aggregate.partitioning->scope==cspark::NativePartitionScope::Single,"aggregate scope not Single");
-    aggregate.partitioning->scope=cspark::NativePartitionScope::RowLocal;
+    require(aggregate.partitioning && aggregate.partitioning->scope==lemo::NativePartitionScope::Single,"aggregate scope not Single");
+    aggregate.partitioning->scope=lemo::NativePartitionScope::RowLocal;
     fails([&]{run(receiver,aggregate,bind_inputs(receiver));},"partition contract mismatch");
     execute(receiver, "SELECT 1");
-    fails([&] { cspark::plan_native_query(receiver, parse(receiver, "CREATE TABLE forbidden(i INT)")); }, "SELECT only");
-    fails([&] { cspark::plan_native_query(receiver, parse(receiver, "SELECT $1")); }, "unresolved parameters");
+    fails([&] { lemo::plan_native_query(receiver, parse(receiver, "CREATE TABLE forbidden(i INT)")); }, "SELECT only");
+    fails([&] { lemo::plan_native_query(receiver, parse(receiver, "SELECT $1")); }, "unresolved parameters");
 }
 
 void distribution_contracts() {
-    using K = cspark::NativeDistributionKind;
+    using K = lemo::NativeDistributionKind;
     d::DuckDB database(nullptr); d::Connection connection(database);
-    cspark::register_native_fragment_source(connection, source_a());
-    cspark::register_native_fragment_source(connection, source_b());
+    lemo::register_native_fragment_source(connection, source_a());
+    lemo::register_native_fragment_source(connection, source_b());
     execute(connection, "PRAGMA disable_optimizer");
     const std::string from = " FROM cspark_fragment_input_1() x ";
     const std::string right = " cspark_fragment_input_2() y ON ";
     for (const auto &join : {"JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN", "SEMI JOIN", "ANTI JOIN"}) {
         for (const auto &condition : {"x.k=y.k", "x.k IS NOT DISTINCT FROM y.k", "x.k=y.k AND x.v>y.k"}) {
-            auto plan = cspark::plan_native_query(connection, parse(connection, "SELECT x.v" + from + join + right + condition));
-            auto before = cspark::serialize_native_fragment(connection, plan).payload;
-            auto requirements = cspark::native_distribution_requirements(*plan.root, 7);
+            auto plan = lemo::plan_native_query(connection, parse(connection, "SELECT x.v" + from + join + right + condition));
+            auto before = lemo::serialize_native_fragment(connection, plan).payload;
+            auto requirements = lemo::native_distribution_requirements(*plan.root, 7);
             size_t joins = 0;
             for (const auto &entry : requirements) {
                 auto *op = plan.root.get();
@@ -402,12 +403,12 @@ void distribution_contracts() {
                 }
             }
             require(joins == 1, "fixture did not test a native Join");
-            require(before == cspark::serialize_native_fragment(connection, plan).payload, "analysis modified native graph");
+            require(before == lemo::serialize_native_fragment(connection, plan).payload, "analysis modified native graph");
         }
     }
     for (const auto &condition : {"x.k<y.k", "x.k+1=y.k", "x.unused=y.label", "x.k IS DISTINCT FROM y.k"}) {
-        auto plan = cspark::plan_native_query(connection, parse(connection, "SELECT x.v" + from + "JOIN" + right + condition));
-        for (const auto &entry : cspark::native_distribution_requirements(*plan.root, 3)) {
+        auto plan = lemo::plan_native_query(connection, parse(connection, "SELECT x.v" + from + "JOIN" + right + condition));
+        for (const auto &entry : lemo::native_distribution_requirements(*plan.root, 3)) {
             auto *op = plan.root.get();
             for (auto index : entry.path) op = op->children[index].get();
             if (op->type != d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) continue;
@@ -415,21 +416,21 @@ void distribution_contracts() {
                 require(child.kind == K::Single && !child.key_field, "unsafe partitioned Join requirement");
         }
     }
-    auto reordered = cspark::plan_native_query(connection, parse(connection,
+    auto reordered = lemo::plan_native_query(connection, parse(connection,
         "SELECT x.v FROM (SELECT v,k FROM cspark_fragment_input_1()) x JOIN "
         "cspark_fragment_input_2() y ON x.k=y.k"));
     bool remapped = false;
-    for (const auto &entry : cspark::native_distribution_requirements(*reordered.root, 3)) {
+    for (const auto &entry : lemo::native_distribution_requirements(*reordered.root, 3)) {
         if (entry.children.size() != 2 || entry.children[0].kind != K::Hash) continue;
         require(entry.children[0].key_field == 1 && entry.children[1].key_field == 0,
             "projection output position confused with original source position");
         remapped = true;
     }
     require(remapped, "reordered child Join not analyzed");
-    auto mark = cspark::plan_native_query(connection, parse(connection,
+    auto mark = lemo::plan_native_query(connection, parse(connection,
         "SELECT x.k IN (SELECT k FROM cspark_fragment_input_2())" + from));
     bool marked = false;
-    for (const auto &entry : cspark::native_distribution_requirements(*mark.root, 3)) {
+    for (const auto &entry : lemo::native_distribution_requirements(*mark.root, 3)) {
         auto *op = mark.root.get();
         for (auto index : entry.path) op = op->children[index].get();
         if (op->type != d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
@@ -443,27 +444,27 @@ void distribution_contracts() {
         "SELECT count(*) OVER (PARTITION BY wide) FROM (SELECT CAST(k AS HUGEINT) wide FROM cspark_fragment_input_1()) x",
         "SELECT DISTINCT CAST(k AS HUGEINT) FROM cspark_fragment_input_1()",
         "SELECT CAST(k AS HUGEINT) FROM cspark_fragment_input_1() EXCEPT ALL SELECT CAST(k AS HUGEINT) FROM cspark_fragment_input_2()"}) {
-        auto declined=cspark::plan_native_query(connection,parse(connection,sql));
-        for(const auto &entry:cspark::native_distribution_requirements(*declined.root,3))
+        auto declined=lemo::plan_native_query(connection,parse(connection,sql));
+        for(const auto &entry:lemo::native_distribution_requirements(*declined.root,3))
             for(const auto &child:entry.children)
                 require(child.kind!=K::Hash,"unsupported-only group keys acquired Hash routing");
     }
     execute(connection, "PRAGMA enable_optimizer");
-    auto plan = cspark::plan_native_query(connection, parse(connection,
+    auto plan = lemo::plan_native_query(connection, parse(connection,
         "SELECT x.v" + from + "JOIN" + right + "x.k=y.k ORDER BY x.v LIMIT 5"));
     size_t hash = 0, single = 0;
-    for (const auto &entry : cspark::native_distribution_requirements(*plan.root, 5))
+    for (const auto &entry : lemo::native_distribution_requirements(*plan.root, 5))
         for (const auto &child : entry.children) {
             if (child.kind == K::Hash) ++hash;
             if (child.kind == K::Single) ++single;
         }
     require(hash == 2 && single > 0, "optimized Join/global limit requirements missing");
-    fails([&] { cspark::native_distribution_requirements(*plan.root, 0); }, "bucket count");
-    fails([&] { cspark::native_distribution_requirements(*plan.root, 4097); }, "bucket count");
+    fails([&] { lemo::native_distribution_requirements(*plan.root, 0); }, "bucket count");
+    fails([&] { lemo::native_distribution_requirements(*plan.root, 4097); }, "bucket count");
 }
 
 void composite_join_contracts() {
-    using namespace cspark;
+    using namespace lemo;
     for(unsigned kind:{0u,1u,2u,3u}) for(bool null_safe:{false,true}) for(bool repeated:{false,true}) {
         d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
         execute(owner,"PRAGMA disable_optimizer");
@@ -536,7 +537,7 @@ void composite_join_contracts() {
 }
 
 void preserved_join_lineage_contracts() {
-    using namespace cspark;
+    using namespace lemo;
     struct Scenario { const char *sql; bool right,semi,full; };
     for (bool null_safe : {false,true}) for (const auto scenario : {
             Scenario{"JOIN",false,false,false}, Scenario{"LEFT JOIN",false,false,false},
@@ -602,7 +603,7 @@ void preserved_join_lineage_contracts() {
 }
 
 void join_key_capability_contracts() {
-    using namespace cspark;
+    using namespace lemo;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
     NativeTaskSource left{1,"broad-left",{{1,"k",{TypeKind::Double},true}}},right{2,"broad-right",left.schema};
     register_native_fragment_source(owner,native_source_definition(left));register_native_fragment_source(owner,native_source_definition(right));
@@ -636,7 +637,7 @@ void join_key_capability_contracts() {
     auto old_complete=fragment;old_complete.join_keys=false;old_complete.partitioning=NativePartitionContract{};require(execute_fragment(old_complete)==expected,"old complete-domain DOUBLE Join meaning changed");
 }
 void codec_topn_contracts() {
-    using namespace cspark;
+    using namespace lemo;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
     NativeTaskSource source{1,"codec-topn",{{7,"k",{TypeKind::BigInt},true},{9,"v",{TypeKind::BigInt},true}}};
     register_native_fragment_source(owner,native_source_definition(source));
@@ -666,7 +667,7 @@ void codec_topn_contracts() {
     fails([&]{(void)serialize_native_topn_fragment(owner,reordered,NativeTopNRole::Local);},"codec TopN changed payload identity");
 }
 void seeded_generator_contracts() {
-    using namespace cspark;
+    using namespace lemo;
     for (const bool codec : {false,true}) {
         d::DuckDB database(nullptr),remote(nullptr); d::Connection owner(database),receiver(remote);
         execute(owner,"PRAGMA disable_optimizer");
@@ -714,7 +715,7 @@ void seeded_generator_contracts() {
     }
 }
 void offset_contracts() {
-    using namespace cspark;
+    using namespace lemo;
     d::DuckDB database(nullptr),remote(nullptr); d::Connection owner(database),receiver(remote);
     NativeTaskSource data{1,"offset-data",{{1,"k",{TypeKind::BigInt},false},{2,"v",{TypeKind::BigInt},false}}};
     NativeTaskSource metadata{2,"offset-prefix",{{1,"pid",{TypeKind::BigInt},false},{2,"skip",{TypeKind::BigInt},false}}};
@@ -775,7 +776,7 @@ void offset_contracts() {
     }
 }
 void local_pipeline_contracts() {
-    using namespace cspark;
+    using namespace lemo;
     d::DuckDB database(nullptr),remote(nullptr); d::Connection owner(database),receiver(remote);
     execute(owner,"PRAGMA disable_optimizer");
     NativeTaskSource source{1,"local-slice",{{7,"k",{TypeKind::BigInt},true}}};
@@ -803,7 +804,7 @@ void local_pipeline_contracts() {
     }
 }
 void partial_group_contracts() {
-    using namespace cspark;
+    using namespace lemo;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
     NativeTaskSource source{1,"local-groups",{{7,"k",{TypeKind::BigInt},true},{9,"v",{TypeKind::BigInt},true}}};
     register_native_fragment_source(owner,native_source_definition(source));
@@ -830,7 +831,7 @@ void partial_group_contracts() {
     fails([&]{(void)restore_native_task_plan(receiver,forged);},"invalid local grouping graph");
 }
 void set_partition_contracts() {
-    using namespace cspark;
+    using namespace lemo;
     d::DuckDB database(nullptr), remote(nullptr);d::Connection owner(database),receiver(remote);
     const Schema fields{{7,"k",{TypeKind::BigInt},true},{9,"v",{TypeKind::BigInt},true}};
     NativeTaskSource left{1,"set-left",fields},right{2,"set-right",fields};
@@ -897,7 +898,7 @@ void set_partition_contracts() {
 
 }
 void composite_set_contracts() {
-    using namespace cspark;
+    using namespace lemo;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
     apply_native_optimizer_options(d::DBConfig::GetConfig(*owner.context),{});
     NativeTaskSource left{1,"tuple-set-left",{{7,"k",{},true},{9,"v",{TypeKind::Varchar},true}}};
@@ -937,7 +938,7 @@ void composite_set_contracts() {
 }
 
 void composite_distinct_contracts() {
-    using namespace cspark;
+    using namespace lemo;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
     apply_native_optimizer_options(d::DBConfig::GetConfig(*owner.context),{});
     NativeTaskSource source{1,"tuple-distinct",{{7,"k",{},true},{9,"v",{TypeKind::Varchar},true}}};
@@ -970,7 +971,7 @@ void composite_distinct_contracts() {
 }
 
 void dedup_lineage_contracts() {
-    using namespace cspark;
+    using namespace lemo;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
     NativeTaskSource left{1,"dedup-left",{{7,"k",{},true},{9,"v",{},true}}};auto right=left;right.port=2;right.identity="dedup-right";
     for(const auto &source:{left,right})register_native_fragment_source(owner,native_source_definition(source));
@@ -1028,7 +1029,7 @@ void dedup_lineage_contracts() {
 }
 
 void window_lineage_contracts() {
-    using namespace cspark;
+    using namespace lemo;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
     NativeTaskSource source{1,"window-lineage",{{7,"k",{},true},{9,"v",{},true}}};
     register_native_fragment_source(owner,native_source_definition(source));
@@ -1057,8 +1058,59 @@ void window_lineage_contracts() {
     fails([&]{attach_native_window_lineage(fragment,only_window);},"Window lineage");
 }
 
+void unused_aggregate_index_copy_contract() {
+    d::DuckDB database(nullptr);d::Connection connection(database);
+    auto plan=lemo::plan_native_query(connection,parse(connection,
+        "SELECT k FROM (VALUES (1),(2),(2)) t(k) GROUP BY k"));
+    bool exercised=false;
+    const auto visit=[&](const auto &self,d::LogicalOperator &op)->void {
+        if(op.type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+            auto &aggregate=op.Cast<d::LogicalAggregate>();
+            require(aggregate.expressions.empty() && !aggregate.groups.empty(),"copy fixture requires group-only aggregate");
+            aggregate.aggregate_index=aggregate.groups[0]->Cast<d::BoundColumnRefExpression>().Binding().table_index;
+            exercised=true;
+        }
+        for(auto &child:op.children)self(self,*child);
+    };visit(visit,*plan.root);require(exercised,"copy fixture omitted grouping");
+    lemo::NativeLogicalPlan copied;
+    connection.context->RunFunctionInTransaction([&]{auto binder=d::Binder::CreateBinder(*connection.context);
+        copied=lemo::copy_native_logical_plan(*binder,plan);});
+    copied.root->ResolveOperatorTypes();
+    auto result=connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(copied.root)));
+    auto actual=collect(*result);std::sort(actual.begin(),actual.end());
+    std::string observed;for(const auto &row:actual)for(const auto &value:row)observed+=" ["+value+"]";
+    require(actual==Rows{{"1"},{"2"}},"native copy changed grouped values:"+observed);
+}
+
+void window_frame_demand_contracts() {
+    using namespace lemo;
+    d::DuckDB database(nullptr); d::Connection owner(database);
+    NativeTaskSource source{1,"frame-demand",{{1,"k",{},true}}};
+    register_native_fragment_source(owner,native_source_definition(source));
+    for (const auto &function : {"lag", "lead", "sum"}) {
+        auto plan=plan_native_query(owner,parse(owner,"SELECT "+std::string(function)+
+            "(k) OVER (ORDER BY k RANGE BETWEEN 2 PRECEDING AND CURRENT ROW) FROM "+native_source_function(1)+"()"));
+        bool changed=false;
+        const auto narrow=[&](const auto &self,d::LogicalOperator &op)->void {
+            for (auto &expression:op.expressions) {
+                if(expression->GetExpressionClass()!=d::ExpressionClass::BOUND_WINDOW)continue;
+                auto &window=expression->Cast<d::BoundWindowExpression>();
+                window.StartExprMutable()=d::BoundCastExpression::AddCastToType(
+                    *owner.context,window.StartExpr()->Copy(),d::LogicalType::INTEGER);
+                changed=true;
+            }
+            for(auto &child:op.children)self(self,*child);
+        };
+        owner.context->RunFunctionInTransaction([&]{narrow(narrow,*plan.root);});
+        require(changed,"frame demand fixture lost its native Window");
+        if(std::string(function)=="sum")
+            fails([&]{(void)serialize_native_fragment(owner,plan);},"native RANGE endpoint type");
+        else (void)serialize_native_fragment(owner,plan);
+    }
+}
+
 void composite_window_contracts() {
-    using namespace cspark;
+    using namespace lemo;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
     apply_native_optimizer_options(d::DBConfig::GetConfig(*owner.context),{});
     NativeTaskSource source{1,"tuple-window",{{7,"k",{},true},{9,"v",{},true}}};
@@ -1106,7 +1158,7 @@ void composite_window_contracts() {
 }
 
 void codec_window_contracts() {
-    using namespace cspark;
+    using namespace lemo;
     d::DuckDB database(nullptr), remote(nullptr);
     d::Connection owner(database), receiver(remote);
     NativeTaskSource source{1,"codec-window",{{7,"k",{TypeKind::BigInt},true},{9,"v",{TypeKind::BigInt},true}}};
@@ -1140,7 +1192,7 @@ void codec_window_contracts() {
 
 }
 void composite_aggregate_lineage_contracts() {
-    using namespace cspark;
+    using namespace lemo;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
     NativeTaskSource source{1,"aggregate-tuple",{{7,"k",{},true},{9,"v",{},true}}};
     register_native_fragment_source(owner,native_source_definition(source));
@@ -1185,7 +1237,7 @@ void composite_aggregate_lineage_contracts() {
 }
 
 void aggregate_lineage_contracts() {
-    using namespace cspark;
+    using namespace lemo;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
     NativeTaskSource source{1,"aggregate-lineage",{{7,"k",{},true},{9,"v",{},true}}};
     register_native_fragment_source(owner,native_source_definition(source));
@@ -1223,7 +1275,7 @@ void aggregate_lineage_contracts() {
 }
 
 void codec_lineage_contracts() {
-    using namespace cspark;
+    using namespace lemo;
     d::DuckDB database(nullptr), remote(nullptr);
     d::Connection owner(database), receiver(remote);
     NativeTaskSource source{1,"codec-lineage",{{7,"k",{TypeKind::BigInt},true},
@@ -1281,8 +1333,8 @@ void codec_lineage_contracts() {
     },"state format mismatch");
 }
 void iceberg_field_id_contracts() {
-    using namespace cspark;
-    const auto directory=std::filesystem::temp_directory_path()/("cspark-schema-read-"+std::to_string(getpid()));
+    using namespace lemo;
+    const auto directory=std::filesystem::temp_directory_path()/("lemo-schema-read-"+std::to_string(getpid()));
     std::filesystem::create_directories(directory);
     d::DuckDB database(nullptr),worker(nullptr);d::Connection owner(database),receiver(worker);
     Schema schema{{7,"k",{TypeKind::BigInt},true},{12,"note",{TypeKind::Varchar},true}};
@@ -1312,9 +1364,9 @@ void iceberg_field_id_contracts() {
     std::filesystem::remove_all(directory);
 }
 void map_join_execution_contracts() {
-    using namespace cspark;
+    using namespace lemo;
     const auto directory = std::filesystem::temp_directory_path() /
-        ("cspark-map-join-" + std::to_string(getpid()));
+        ("lemo-map-join-" + std::to_string(getpid()));
     require(std::filesystem::create_directory(directory), "Map fixture already exists");
     d::DuckDB database(nullptr), worker(nullptr);
     d::Connection owner(database), receiver(worker);
@@ -1386,8 +1438,8 @@ void map_join_execution_contracts() {
     std::filesystem::remove_all(directory);
 }
 void optimizer_contract(){
-    cspark::NativeOptimizerOptions options;duckdb::DBConfig config;
-    cspark::apply_native_optimizer_options(config,options);
+    lemo::NativeOptimizerOptions options;duckdb::DBConfig config;
+    lemo::apply_native_optimizer_options(config,options);
     require(config.IsOptimizerDisabled(duckdb::OptimizerType::WINDOW_SELF_JOIN) &&
         config.IsOptimizerDisabled(duckdb::OptimizerType::TOP_N_WINDOW_ELIMINATION) &&
         !config.IsOptimizerDisabled(duckdb::OptimizerType::JOIN_ORDER),"empty native options changed fixed defaults/protection");
@@ -1397,25 +1449,25 @@ void optimizer_contract(){
         {"top-n",duckdb::OptimizerType::TOP_N},
         {"in-clause",duckdb::OptimizerType::IN_CLAUSE},{"grouping-sets",duckdb::OptimizerType::GROUPING_SETS}};
     for(const auto &[name,type]:rules){
-        cspark::set_native_optimizer_rule(options,name,false);cspark::apply_native_optimizer_options(config,options);
+        lemo::set_native_optimizer_rule(options,name,false);lemo::apply_native_optimizer_options(config,options);
         require(config.IsOptimizerDisabled(type),"native optimizer off did not reach fixed kernel: "+name);
-        cspark::set_native_optimizer_rule(options,name,true);cspark::apply_native_optimizer_options(config,options);
+        lemo::set_native_optimizer_rule(options,name,true);lemo::apply_native_optimizer_options(config,options);
         require(!config.IsOptimizerDisabled(type),"native optimizer on did not restore stage: "+name);
     }
     for(bool enabled:{false,true}) {
-        cspark::set_native_optimizer_rule(options,"closed-input-pushdown",enabled);
-        cspark::apply_native_optimizer_options(config,options);
-        require(options.rules.at(cspark::NativeOptimizerRule::ClosedInputPushdown)==enabled,
+        lemo::set_native_optimizer_rule(options,"closed-input-pushdown",enabled);
+        lemo::apply_native_optimizer_options(config,options);
+        require(options.rules.at(lemo::NativeOptimizerRule::ClosedInputPushdown)==enabled,
             "closed input control was not retained separately from kernel rules");
     }
-    bool rejected=false;try{cspark::set_native_optimizer_rule(options,"collapse-project",false);}catch(const std::invalid_argument &){rejected=true;}
+    bool rejected=false;try{lemo::set_native_optimizer_rule(options,"collapse-project",false);}catch(const std::invalid_argument &){rejected=true;}
     require(rejected,"legacy rule was falsely mapped to a native optimizer stage");
 }
 
 }
 int main() {
     try {
-        cspark::test::verify_fragment_port_contracts();
+        lemo::test::verify_fragment_port_contracts();
         partitioned_subquery_stability_contracts();
         partitioned_scalar_guard_roundtrip();
         values_runtime_contracts();
@@ -1430,6 +1482,8 @@ int main() {
         aggregate_lineage_contracts();
         composite_aggregate_lineage_contracts();
         codec_lineage_contracts();
+        window_frame_demand_contracts();
+        unused_aggregate_index_copy_contract();
         composite_window_contracts();
         window_lineage_contracts();
         dedup_lineage_contracts();

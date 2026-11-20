@@ -15,7 +15,7 @@
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <set>
 
-namespace cspark::detail {
+namespace lemo::detail {
 struct RowBindingLess {
     bool operator()(const duckdb::ColumnBinding &a,const duckdb::ColumnBinding &b) const {
         if (a.table_index.index!=b.table_index.index) return a.table_index.index<b.table_index.index;
@@ -81,4 +81,4 @@ inline void retain_row_domains(duckdb::unique_ptr<duckdb::LogicalOperator> &root
         }
     }
 }
-} // namespace cspark::detail
+} // namespace lemo::detail

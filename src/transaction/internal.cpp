@@ -1,9 +1,9 @@
-#include "cspark/transaction/internal.hpp"
-#include "cspark/table/table.hpp"
-#include "cspark/common/log_record.hpp"
+#include "lemo/transaction/internal.hpp"
+#include "lemo/table/table.hpp"
+#include "lemo/common/log_record.hpp"
 #include <condition_variable>
 #include <mutex>
-#include "cspark/executor/executor.hpp"
+#include "lemo/executor/executor.hpp"
 #include <algorithm>
 #include <charconv>
 #include <fstream>
@@ -18,7 +18,7 @@
 #include <sys/file.h>
 #include <unistd.h>
 
-namespace cspark {
+namespace lemo {
 namespace fs = std::filesystem;
 namespace {
 void require(bool ok, const char *why) {
@@ -519,4 +519,4 @@ void InternalTransactionCleanup::wake() {
     { std::lock_guard<std::mutex> lock(impl_->mutex); impl_->notified = true; }
     impl_->changed.notify_all();
 }
-} // namespace cspark
+} // namespace lemo

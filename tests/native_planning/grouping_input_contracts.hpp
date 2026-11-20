@@ -1,7 +1,7 @@
 #include "../expression_builders.hpp"
 #pragma once
 #include "../native_query_fixture.hpp"
-#include "cspark/native_planning/physical.hpp"
+#include "lemo/native_planning/physical.hpp"
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
@@ -11,7 +11,7 @@
 #include <functional>
 #include <stdexcept>
 
-namespace cspark::test {
+namespace lemo::test {
 inline void verify_grouping_input_contracts(const TableCatalog &tables) {
     namespace p = physical;
     const auto check = [](bool valid, const char *message) {
@@ -147,4 +147,4 @@ inline void verify_grouping_input_contracts(const TableCatalog &tables) {
         exercise(std::move(query),true);
     }
 }
-} // namespace cspark::test
+} // namespace lemo::test

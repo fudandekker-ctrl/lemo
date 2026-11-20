@@ -1,10 +1,10 @@
-#include "cspark/common/async_log.hpp"
-#include "cspark/worker/client.hpp"
-#include "cspark/master/registry.hpp"
+#include "lemo/common/async_log.hpp"
+#include "lemo/worker/client.hpp"
+#include "lemo/master/registry.hpp"
 #include "../../protocol/cluster_detail.hpp"
 #include <algorithm>
 
-namespace cspark {
+namespace lemo {
 using namespace cluster_protocol;
 namespace {
 void member_event(const ClusterMember &member,const char *event,const char *message="") noexcept {
@@ -530,4 +530,4 @@ std::string ClusterRegistry::describe() {
     }
     return out.str();
 }
-} // namespace cspark
+} // namespace lemo

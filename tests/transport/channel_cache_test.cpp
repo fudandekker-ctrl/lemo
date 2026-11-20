@@ -1,12 +1,12 @@
-#include "cspark/transport/client.hpp"
-#include "cspark/transport/grpc.hpp"
+#include "lemo/transport/client.hpp"
+#include "lemo/transport/grpc.hpp"
 #include <array>
 #include <future>
 #include <iostream>
 #include <thread>
 #include <vector>
 
-using namespace cspark;
+using namespace lemo;
 namespace {
 void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
 void churn() {

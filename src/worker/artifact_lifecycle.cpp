@@ -1,8 +1,8 @@
 #include "artifact_lifecycle.hpp"
-#include "cspark/common/wire_text.hpp"
-#include "cspark/common/fingerprint.hpp"
+#include "lemo/common/wire_text.hpp"
+#include "lemo/common/fingerprint.hpp"
 
-namespace cspark::worker_detail {
+namespace lemo::worker_detail {
 namespace fs=std::filesystem;
 using wire_text::require;
 ArtifactLifecycle::ArtifactLifecycle(fs::path tasks,std::mutex &state,NetworkServer &transport,
@@ -106,4 +106,4 @@ ArtifactLifecycle::InputCleanup ArtifactLifecycle::stage_inputs(const std::strin
     record->staging_lease_=std::move(lease);
     return InputCleanup(tasks_/key/"inputs",record,std::move(context));
 }
-} // namespace cspark::worker_detail
+} // namespace lemo::worker_detail

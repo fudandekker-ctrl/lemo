@@ -1,15 +1,16 @@
-#include "cspark/executor/executor.hpp"
-#include "cspark/cli/sql_execution.hpp"
-#include "cspark/storage/immutable_file.hpp"
+#include "lemo/common/wire_namespace.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/cli/sql_execution.hpp"
+#include "lemo/storage/immutable_file.hpp"
 #include "../schema_fixture.hpp"
 #include "../native_task_plan_fixture.hpp"
 #include "../registered_cluster_fixture.hpp"
-#include "cspark/master/shuffle_metadata.hpp"
-#include "cspark/master/planning.hpp"
-#include "cspark/master/stage_outputs.hpp"
-#include "cspark/plan/capacity.hpp"
-#include "cspark/worker/server.hpp"
-#include "cspark/worker/client.hpp"
+#include "lemo/master/shuffle_metadata.hpp"
+#include "lemo/master/planning.hpp"
+#include "lemo/master/stage_outputs.hpp"
+#include "lemo/plan/capacity.hpp"
+#include "lemo/worker/server.hpp"
+#include "lemo/worker/client.hpp"
 #include <transport.grpc.pb.h>
 #include <grpcpp/grpcpp.h>
 #include <atomic>
@@ -18,7 +19,7 @@
 #include <thread>
 #include <unistd.h>
 
-using namespace cspark;
+using namespace lemo;
 namespace fs=std::filesystem;
 namespace {
 void check(bool value,const char *message) {if(!value)throw std::runtime_error(message);}
@@ -341,7 +342,7 @@ void worker_contracts(const fs::path &root,DuckDBExecutor &db) {
 }
 }
 int main() {
-    char name[]="/tmp/cspark-shared-shuffle-XXXXXX";const auto *directory=mkdtemp(name);if(!directory)return 1;const fs::path root=directory;
+    char name[]="/tmp/lemo-shared-shuffle-XXXXXX";const auto *directory=mkdtemp(name);if(!directory)return 1;const fs::path root=directory;
     try {shape_contracts();description_contracts();recovery_contracts(root/"recovery");compact_empty_contracts(root/"compact");DuckDBExecutor db((root/"spill").string());worker_contracts(root,db);fs::remove_all(root);std::cout<<"PASS shared Shuffle shape, bounded Worker metadata, selected Attempt failure/retry, NULL/duplicate bag and AQE on/off\n";return 0;}
     catch(const std::exception &error){std::cerr<<error.what()<<"\nretained "<<root<<'\n';return 1;}
 }

@@ -1,8 +1,8 @@
-#include "cspark/plan/physical_optimization.hpp"
-#include "cspark/plan/physical_plan.hpp"
+#include "lemo/plan/physical_optimization.hpp"
+#include "lemo/plan/physical_plan.hpp"
 #include <algorithm>
 
-namespace cspark::physical {
+namespace lemo::physical {
 namespace {
 void require(bool value, const char *message) {
     if (!value) throw InvalidPhysicalPlan(message);
@@ -41,4 +41,4 @@ void validate_window_group_limit_selection(const std::vector<WindowGroupLimitCan
         }), "WindowGroupLimit selection lacks current native proof");
     }
 }
-} // namespace cspark::physical
+} // namespace lemo::physical

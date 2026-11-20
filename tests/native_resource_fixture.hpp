@@ -3,7 +3,7 @@
 #include "native_task_fragment_fixture.hpp"
 #include <stdexcept>
 
-namespace cspark::test {
+namespace lemo::test {
 // Fixed source-free workloads for resource/cancellation contracts. These are
 // query values only; binding and optimization remain production APIs.
 inline NativeQuery resource_query_fixture(int64_t rows = 0, bool grouped = false) {
@@ -59,4 +59,4 @@ inline NativeTaskFragment resource_fragment_fixture(int64_t rows = 0, bool group
     if (!fragment.sources.empty()) throw std::invalid_argument("resource fixture must be source-free");
     return fragment;
 }
-} // namespace cspark::test
+} // namespace lemo::test

@@ -1,6 +1,7 @@
+#include "lemo/common/wire_namespace.hpp"
 #include "result_wire.hpp"
-#include "cspark/common/wire_text.hpp"
-namespace cspark::protobuf {
+#include "lemo/common/wire_text.hpp"
+namespace lemo::protobuf {
 using wire_text::require;
 wire::ResultDescriptor to_wire(const ResultDescriptor &value) {
     value.limits.validate(); validate_schema(value.schema);

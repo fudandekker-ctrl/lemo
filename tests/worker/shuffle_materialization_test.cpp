@@ -1,16 +1,17 @@
+#include "lemo/common/environment.hpp"
 #include <spawn.h>
 #include "../registered_cluster_fixture.hpp"
 #include "../native_task_plan_fixture.hpp"
-#include "cspark/worker/shuffle_io.hpp"
-#include "cspark/master/coordinator.hpp"
+#include "lemo/worker/shuffle_io.hpp"
+#include "lemo/master/coordinator.hpp"
 #include <cstdlib>
-#include "cspark/executor/executor.hpp"
-#include "cspark/worker/task_execution.hpp"
-#include "cspark/worker/server.hpp"
-#include "cspark/worker/worker.hpp"
-#include "cspark/worker/client.hpp"
-#include "cspark/transport/server.hpp"
-#include "cspark/storage/immutable_file.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/worker/task_execution.hpp"
+#include "lemo/worker/server.hpp"
+#include "lemo/worker/worker.hpp"
+#include "lemo/worker/client.hpp"
+#include "lemo/transport/server.hpp"
+#include "lemo/storage/immutable_file.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cerrno>
@@ -25,7 +26,7 @@
 #include <unistd.h>
 
 extern char **environ;
-using namespace cspark;
+using namespace lemo;
 namespace fs = std::filesystem;
 namespace {
 using Clock = std::chrono::steady_clock;
@@ -150,12 +151,12 @@ void child(const std::string &executable, std::vector<std::string> args) {
 }
 // Optional deployment acceptance: all endpoints must be exclusive test Workers.
 void external_cluster_contract(const fs::path &diagnostics) {
-    const auto configured = std::getenv("CSPARK_TEST_SHUFFLE_WORKERS");
+    const auto configured = lemo::get_environment("LEMO_TEST_SHUFFLE_WORKERS");
     if (!configured) return;
-    const auto shared = std::getenv("CSPARK_TEST_SHUFFLE_SHARED_ROOT");
+    const auto shared = lemo::get_environment("LEMO_TEST_SHUFFLE_SHARED_ROOT");
     require(shared && fs::path(shared).is_absolute() && fs::is_directory(shared),
         "external Workers require an explicitly mounted shared storage root");
-    const auto root=fs::path(shared)/("cspark-shuffle-"+std::to_string(getpid()));
+    const auto root=fs::path(shared)/("lemo-shuffle-"+std::to_string(getpid()));
     fs::create_directories(diagnostics);
     {std::ofstream out(diagnostics/"storage-path.txt");out<<root.string()<<'\n';}
     std::vector<Endpoint> workers;
@@ -196,7 +197,7 @@ void external_cluster_contract(const fs::path &diagnostics) {
             for(const auto &port:task.output_ports)hash|=port.layout==OutputLayout::Hash;
         require(hash,"external fixture did not exercise typed Hash Shuffle");
         const auto started=Clock::now();
-        cspark::test::RegisteredCoordinator query(root/name,workers,options);
+        lemo::test::RegisteredCoordinator query(root/name,workers,options);
         const auto output=query.execute(plan); const auto elapsed=seconds(started);
         const auto expected="SELECT l.user_id,l.amount left_amount,r.amount right_amount FROM "+scan(inputs)+" l JOIN "+scan(right)+" r ON l.user_id=r.user_id";
         const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
@@ -236,11 +237,11 @@ void native_join_contract(const fs::path &root,bool consolidated=false) {
             "(VALUES (1,10),(1,20),(NULL,NULL),(2,-5)) t(k,v)) TO "+sql_string(path.string())+" (FORMAT PARQUET)");
         (file < 3 ? left : right).push_back(path);
     }
-    const auto configured=std::getenv("CSPARK_SHUFFLE_STORAGE");
+    const auto configured=lemo::get_environment("LEMO_WORKER_SHUFFLE_STORAGE_MODE");
     const auto saved=configured?std::optional<std::string>{configured}:std::nullopt;
-    setenv("CSPARK_SHUFFLE_STORAGE",consolidated?"consolidated":"direct",1);
+    setenv("LEMO_WORKER_SHUFFLE_STORAGE_MODE",consolidated?"consolidated":"direct",1);
     WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker");server.start();
-    if(saved)setenv("CSPARK_SHUFFLE_STORAGE",saved->c_str(),1);else unsetenv("CSPARK_SHUFFLE_STORAGE");
+    if(saved)setenv("LEMO_WORKER_SHUFFLE_STORAGE_MODE",saved->c_str(),1);else unsetenv("LEMO_WORKER_SHUFFLE_STORAGE_MODE");
     for (bool empty : {false, true}) {
         auto inputs = left;
         if (empty) {
@@ -279,11 +280,11 @@ void native_join_contract(const fs::path &root,bool consolidated=false) {
 }
 void worker_policy_contract(const fs::path &root, bool buffered, bool file_backed) {
     struct Environment {
-        const std::vector<const char *> names{"CSPARK_SHUFFLE_STORAGE", "CSPARK_SHUFFLE_BUFFERING", "CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES"};
+        const std::vector<const char *> names{"LEMO_WORKER_SHUFFLE_STORAGE_MODE", "LEMO_WORKER_SHUFFLE_BUFFERING_MODE", "LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES"};
         std::vector<std::optional<std::string>> saved;
         Environment() {
             for (const auto name : names) {
-                const auto value = std::getenv(name);
+                const auto value = lemo::get_environment(name);
                 saved.push_back(value ? std::optional<std::string>(value) : std::nullopt);
             }
         }
@@ -294,30 +295,30 @@ void worker_policy_contract(const fs::path &root, bool buffered, bool file_backe
             }
         }
     } environment;
-    if (file_backed) require(::setenv("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES","0",1)==0,"cannot configure file output fixture");
-    else require(::unsetenv("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES")==0,"cannot configure default managed output fixture");
+    if (file_backed) require(::setenv("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES","0",1)==0,"cannot configure file output fixture");
+    else require(::unsetenv("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES")==0,"cannot configure default managed output fixture");
     require(fs::create_directory(root), "policy fixture exists");
-    setenv("CSPARK_SHUFFLE_STORAGE","invalid",1);
+    setenv("LEMO_WORKER_SHUFFLE_STORAGE_MODE","invalid",1);
     bool rejected=false;
     try { WorkerServer invalid({"127.0.0.1",0},"127.0.0.1",root/"invalid-worker"); }
     catch(const std::invalid_argument &) {rejected=true;}
     require(rejected,"Worker accepted invalid storage policy");
-    unsetenv("CSPARK_SHUFFLE_STORAGE");
+    unsetenv("LEMO_WORKER_SHUFFLE_STORAGE_MODE");
     for (const auto &bad : {"", "auto", "Partitioned"}) {
-        setenv("CSPARK_SHUFFLE_BUFFERING",bad,1);
+        setenv("LEMO_WORKER_SHUFFLE_BUFFERING_MODE",bad,1);
         rejected=false;
         try { WorkerServer invalid({"127.0.0.1",0},"127.0.0.1",root/"invalid-buffering"); }
         catch(const std::invalid_argument &) {rejected=true;}
         require(rejected,"Worker accepted invalid buffering policy");
     }
-    if (buffered) setenv("CSPARK_SHUFFLE_BUFFERING","partitioned",1);
-    else unsetenv("CSPARK_SHUFFLE_BUFFERING");
+    if (buffered) setenv("LEMO_WORKER_SHUFFLE_BUFFERING_MODE","partitioned",1);
+    else unsetenv("LEMO_WORKER_SHUFFLE_BUFFERING_MODE");
     WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"default-worker");
-    setenv("CSPARK_SHUFFLE_BUFFERING",buffered ? "immediate" : "partitioned",1);
+    setenv("LEMO_WORKER_SHUFFLE_BUFFERING_MODE",buffered ? "immediate" : "partitioned",1);
     // The existing Worker retains both layout and media chosen at construction.
-    require(::setenv("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES",file_backed ? "536870912" : "0",1)==0,
+    require(::setenv("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES",file_backed ? "536870912" : "0",1)==0,
         "cannot change output fixture environment");
-    setenv("CSPARK_SHUFFLE_STORAGE","consolidated",1);
+    setenv("LEMO_WORKER_SHUFFLE_STORAGE_MODE","consolidated",1);
     server.start();
     DuckDBExecutor executor((root/"policy-spill").string());
     const auto input=root/"policy.parquet";
@@ -369,12 +370,12 @@ void worker_policy_contract(const fs::path &root, bool buffered, bool file_backe
     client.download(held,file.bytes,downloaded);
     require(fingerprint_local_file(downloaded).sha256==hashes[position],"direct result retention changed payload");
     require(client.release_result(server.incarnation(),held),"direct result retention cleanup");
-    unsetenv("CSPARK_SHUFFLE_STORAGE");
-    unsetenv("CSPARK_SHUFFLE_BUFFERING");
+    unsetenv("LEMO_WORKER_SHUFFLE_STORAGE_MODE");
+    unsetenv("LEMO_WORKER_SHUFFLE_BUFFERING_MODE");
 }
 }
 int main(int argc,char **argv) {
-    const auto root=fs::temp_directory_path()/("cspark-shuffle-comparison-"+std::to_string(getpid()));
+    const auto root=fs::temp_directory_path()/("lemo-shuffle-comparison-"+std::to_string(getpid()));
     try {
         if(argc==8 && std::string(argv[1])=="--sample") {
             sample(argv[2],argv[3],static_cast<uint32_t>(std::stoul(argv[4])),static_cast<uint32_t>(std::stoul(argv[5])),std::string(argv[6])=="skew",std::string(argv[7])=="partitioned");

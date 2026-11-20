@@ -1,5 +1,5 @@
-#include "cspark/executor/executor.hpp"
-#include "cspark/executor/native_plan.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/executor/native_plan.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/client_config.hpp>
@@ -21,7 +21,7 @@
 #include <stdexcept>
 #include <vector>
 
-namespace cspark {
+namespace lemo {
 namespace {
 std::optional<duckdb_error_type> native_error_type(duckdb::ExceptionType type) {
     // v2.0.0's ExceptionType and duckdb_error_type have identical numeric
@@ -244,9 +244,9 @@ QueryStats DuckDBExecutor::query(const DuckDBPlan &plan,
         fail(result.GetError(), DuckDBQueryPhase::Fetch, native_error_type(result.GetErrorType()));
     check(); return stats;
 }
-} // namespace cspark
+} // namespace lemo
 
-namespace cspark {
+namespace lemo {
 void validate_chunk(duckdb_data_chunk chunk, const Schema &schema) {
     validate_chunk(chunk, decode_duckdb_schema(schema));
 }
@@ -273,4 +273,4 @@ void validate_chunk(duckdb_data_chunk chunk, const DuckDBSchema &schema) {
         }
     }
 }
-} // namespace cspark
+} // namespace lemo

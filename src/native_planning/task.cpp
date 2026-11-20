@@ -10,11 +10,11 @@
 #include <duckdb/planner/operator/logical_cteref.hpp>
 #include <duckdb/planner/operator/logical_materialized_cte.hpp>
 #include <duckdb/planner/planner.hpp>
-#include "cspark/native_planning/task.hpp"
-#include "cspark/native_planning/scan_preparation.hpp"
-#include "cspark/native_planning/state.hpp"
-#include "cspark/common/log_record.hpp"
-#include "cspark/common/query_trace.h"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/native_planning/scan_preparation.hpp"
+#include "lemo/native_planning/state.hpp"
+#include "lemo/common/log_record.hpp"
+#include "lemo/common/query_trace.h"
 #include <duckdb/common/multi_file/multi_file_states.hpp>
 #include <duckdb/common/multi_file/multi_file_reader.hpp>
 #include <duckdb/common/multi_file/multi_file_function.hpp>
@@ -31,7 +31,7 @@
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/planner/logical_operator_visitor.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
-#include "cspark/duckdb/types.hpp"
+#include "lemo/duckdb/types.hpp"
 #include <duckdb/main/relation.hpp>
 #include <duckdb/parser/query_node/select_node.hpp>
 #include <duckdb/parser/expression/constant_expression.hpp>
@@ -42,6 +42,8 @@
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/execution/column_binding_resolver.hpp>
+#include <duckdb/execution/operator/projection/physical_projection.hpp>
+#include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/optimizer/column_binding_replacer.hpp>
 #include <duckdb/execution/physical_plan_generator.hpp>
 #include <stdexcept>
@@ -51,7 +53,7 @@
 #include <duckdb/parser/tableref/subqueryref.hpp>
 #include <duckdb/parser/expression/columnref_expression.hpp>
 
-namespace cspark {
+namespace lemo {
 namespace {
 namespace d = duckdb;
 // A distributed Map has already selected its Join associations. Expose its
@@ -400,7 +402,19 @@ public:
     d::vector<d::ColumnBinding> GetColumnBindings() override { return GenerateColumnBindings(index_,1); }
     d::vector<d::TableIndex> GetTableIndex() const override { return {index_}; }
     d::PhysicalOperator &CreatePlan(d::ClientContext &,d::PhysicalPlanGenerator &planner) override {
-        auto &sink=planner.Make<PhysicalShuffleSink>(sink_);sink.children.push_back(planner.CreatePlan(*children[0]));return sink;
+        auto *input=&planner.CreatePlan(*children[0]);
+        bool identity=expressions.size()==input->GetTypes().size();
+        d::vector<d::LogicalType> payload_types;
+        for(size_t i=0;i<expressions.size();++i) {
+            payload_types.push_back(expressions[i]->GetReturnType());
+            identity=identity && expressions[i]->GetExpressionType()==d::ExpressionType::BOUND_REF &&
+                expressions[i]->Cast<d::BoundReferenceExpression>().Index()==i;
+        }
+        if(!identity) {
+            auto &projection=planner.Make<d::PhysicalProjection>(std::move(payload_types),std::move(expressions),estimated_cardinality);
+            projection.children.push_back(*input);input=&projection;
+        }
+        auto &sink=planner.Make<PhysicalShuffleSink>(sink_);sink.children.push_back(*input);return sink;
     }
 protected:
     void ResolveTypes() override { types={d::LogicalType::BIGINT}; }
@@ -651,7 +665,7 @@ void check_collection_files(d::Connection &connection,const NativeFragmentSource
             const auto &path=input.locations[file];
             auto reader=bind.initial_reader && bind.initial_reader->GetFileName()==path?bind.initial_reader:
                 bind.multi_file_reader->CreateReader(*connection.context,d::OpenFileInfo(path),*options,bind.file_options,*bind.interface);
-            if (!input.parquet_read_schema.empty() && cspark_query_trace_enabled()) capture_log([&] {
+            if (!input.parquet_read_schema.empty() && lemo_query_trace_enabled()) capture_log([&] {
                 LogRecord record("worker", "parquet", "DEBUG", "managed_parquet_footer");
                 record.field("path", path);
                 emit_log(std::clog, std::move(record));
@@ -1042,4 +1056,4 @@ d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
         computation?computation->region().get():nullptr);
     return restore_task_node(connection, fragment, inputs, {}, false);
 }
-} // namespace cspark
+} // namespace lemo

@@ -1,3 +1,4 @@
+#include "lemo/common/wire_namespace.hpp"
 // Real RPC gates verify event delivery independently of helper wakeup counts.
 class ResultEventService final : public wire::Cluster::Service {
 public:
@@ -51,20 +52,20 @@ private:
 };
 void verify_result_events(const NativeQuery &plan,const fs::path &file) {
     using namespace std::chrono_literals;
-    setenv("CSPARK_PG_RPC_TIMEOUT_MS","10000",1);
-    struct Reset {~Reset(){unsetenv("CSPARK_PG_RPC_TIMEOUT_MS");}} reset;
+    setenv("LEMO_FRONTEND_PG_RPC_TIMEOUT_MS","10000",1);
+    struct Reset {~Reset(){unsetenv("LEMO_FRONTEND_PG_RPC_TIMEOUT_MS");}} reset;
     const auto await=[](const auto &predicate) {
         const auto until=std::chrono::steady_clock::now()+5s;
         while(!predicate()){check(std::chrono::steady_clock::now()<until,"result event fixture gate expired");std::this_thread::sleep_for(1ms);}
     };
     for(unsigned mode=0;mode<3;++mode) {
         ResultEventService service(source_binding("orders",TableDefinition({file},raw_schema())),raw_schema());
-        CsparkPgError error{};const auto endpoint=service.endpoint().str(),wire=encode_native_query(plan);
-        Session session(cspark_pg_session_start(endpoint.c_str(),wire.c_str(),"reader",2,3,256,&error),cspark_pg_session_free);
+        LemoPgError error{};const auto endpoint=service.endpoint().str(),wire=encode_native_query(plan);
+        Session session(lemo_pg_session_start(endpoint.c_str(),wire.c_str(),"reader",2,3,256,&error),lemo_pg_session_free);
         check(bool(session),error.message);
-        pollfd assigned{cspark_pg_session_wait_fd(session.get()),POLLIN,0};
+        pollfd assigned{lemo_pg_session_wait_fd(session.get()),POLLIN,0};
         check(::poll(&assigned,1,5000)==1,"Query ID assignment did not notify PG");
-        check(cspark_pg_session_poll(session.get(),&error)==0 && cspark_pg_session_query_id(session.get()),"assignment notification became a ready batch");
+        check(lemo_pg_session_poll(session.get(),&error)==0 && lemo_pg_session_query_id(session.get()),"assignment notification became a ready batch");
         check(::poll(&assigned,1,80)==0,"assignment pipe stayed readable or helper polled PG");
         if(mode!=2)service.release_query=true;
         await([&]{return mode==2?service.waits>0:service.fetches>0;});
@@ -76,12 +77,12 @@ void verify_result_events(const NativeQuery &plan,const fs::path &file) {
             continue;
         }
         await([&]{return service.statuses>=2;});
-        check(service.fetches==1 && cspark_pg_session_poll(session.get(),&error)==0,"pending fetch blocked renewals or produced a batch");
+        check(service.fetches==1 && lemo_pg_session_poll(session.get(),&error)==0,"pending fetch blocked renewals or produced a batch");
         service.release_fetch=true;check(wait(session.get(),error)==1,error.message);
-        check(cspark_pg_session_rows(session.get())==1 && !cspark_pg_session_end(session.get()),"first batch changed");
+        check(lemo_pg_session_rows(session.get())==1 && !lemo_pg_session_end(session.get()),"first batch changed");
         const auto before=service.statuses.load();await([&]{return service.statuses>=before+2;});
         check(service.fetches==1,"backpressured Portal speculatively fetched another batch");
-        cspark_pg_session_next(session.get());check(wait(session.get(),error)==1 && cspark_pg_session_end(session.get()),"next demand did not deliver EOF");
+        lemo_pg_session_next(session.get());check(wait(session.get(),error)==1 && lemo_pg_session_end(session.get()),"next demand did not deliver EOF");
         session.reset();check(service.fetches==2 && service.submits==1 && service.closes==1,"result lifecycle counts differ");
     }
     std::cout<<"PASS result events: assignment, long fetch renewal, backpressure, demand, EOF and active RPC cancellation\n";

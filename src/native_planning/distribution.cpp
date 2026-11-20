@@ -1,5 +1,5 @@
-#include "cspark/native_planning/distribution.hpp"
-#include "cspark/native_planning/state.hpp"
+#include "lemo/native_planning/distribution.hpp"
+#include "lemo/native_planning/state.hpp"
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
@@ -10,7 +10,7 @@
 #include <stdexcept>
 #include <set>
 
-namespace cspark {
+namespace lemo {
 namespace {
 bool integral(const duckdb::LogicalType &type) {
     using T = duckdb::LogicalTypeId;
@@ -285,4 +285,4 @@ std::optional<uint32_t> native_partitioned_group_key(duckdb::LogicalOperator &ro
     if (!proof.grouped || proof.fields.empty()) return {};
     return proof.fields.front();
 }
-} // namespace cspark
+} // namespace lemo

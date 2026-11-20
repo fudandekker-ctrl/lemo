@@ -20,9 +20,9 @@ def check_bind_function_revocation(admin, root):
                 assert not errors, (sql, errors)
                 return rows
             def last_query():
-                return execute("SELECT current_setting('cspark.last_query_id')")[0][0]
+                return execute("SELECT current_setting('lemo.session_last_query_id')")[0][0]
             try:
-                execute('SET ROLE cspark_reader; SET plan_cache_mode='+mode+'; BEGIN READ ONLY')
+                execute('SET ROLE lemo_reader; SET plan_cache_mode='+mode+'; BEGIN READ ONLY')
                 body = ('SELECT user_id FROM business.orders WHERE user_id=$1::BIGINT'
                         if business else
                         'SELECT (oid::BIGINT+$1::BIGINT)=(oid::BIGINT+$1::BIGINT) FROM pg_catalog.pg_class LIMIT 1')
@@ -77,7 +77,7 @@ def run_core(*, assert_composition, client, db, distributed_explain, expected, e
     rows,errors,desc,_=client.query(sql)
     assert not errors and Counter(map(tuple,rows))==Counter(map(tuple,expected)),(errors,rows[:4])
     assert desc and struct.unpack('!H',desc[:2])[0]==2 and b'Key\0' in desc and b'value\0' in desc,desc
-    wire=query("SELECT cspark_compile("+literal(sql)+")")[0][0]
+    wire=query("SELECT lemo_compile("+literal(sql)+")")[0][0]
     join_shape=assert_composition(wire)
     assert 'blocks 1 1' in join_shape and 'inputs 2' in join_shape and 'joins 3 3' in join_shape and 'projections 2' in join_shape,join_shape
     join_explain=distributed_explain(sql)
@@ -127,7 +127,7 @@ def run_core(*, assert_composition, client, db, distributed_explain, expected, e
     for body in single_cases:
         actual_rows=query(body);expected_rows=native_expected(body)
         assert numeric_bag(actual_rows)==numeric_bag(expected_rows.elements()),(body,actual_rows,expected_rows)
-    single_wire=query('SELECT cspark_compile('+literal(single_scan)+')')[0][0]
+    single_wire=query('SELECT lemo_compile('+literal(single_scan)+')')[0][0]
     single_shape=assert_composition(single_wire)
     assert 'blocks 1 1' in single_shape and 'inputs 1' in single_shape and 'joins 1 1' in single_shape,single_shape
     for body in [single_scan,single_group,single_global]:
@@ -144,19 +144,19 @@ def run_core(*, assert_composition, client, db, distributed_explain, expected, e
     query('SET plan_cache_mode=auto')
     native_distinct_count='SELECT count(DISTINCT user_id) FROM business.orders'
     assert Counter(map(tuple,query(native_distinct_count)))==native_expected(native_distinct_count)
-    assert_composition(query('SELECT cspark_compile('+literal(native_distinct_count)+')')[0][0])
+    assert_composition(query('SELECT lemo_compile('+literal(native_distinct_count)+')')[0][0])
     distributed_explain(native_distinct_count)
-    query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.orders TO cspark_reader')
-    query('SET ROLE cspark_reader; PREPARE native_acl AS '+sql)
+    query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.orders TO lemo_reader')
+    query('SET ROLE lemo_reader; PREPARE native_acl AS '+sql)
     assert query('EXECUTE native_acl')
-    query('RESET ROLE; REVOKE SELECT ON business.orders FROM cspark_reader; SET ROLE cspark_reader')
+    query('RESET ROLE; REVOKE SELECT ON business.orders FROM lemo_reader; SET ROLE lemo_reader')
     failed('EXECUTE native_acl','42501')
     failed('EXPLAIN EXECUTE native_acl','42501')
     failed('EXECUTE native_single(998)','42501')
     failed('EXPLAIN EXECUTE native_single(998)','42501')
-    query('RESET ROLE; GRANT SELECT ON business.orders TO cspark_reader; SET ROLE cspark_reader')
+    query('RESET ROLE; GRANT SELECT ON business.orders TO lemo_reader; SET ROLE lemo_reader')
     assert query('EXECUTE native_acl')
-    query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.int8eq(bigint,bigint) FROM PUBLIC; SET ROLE cspark_reader')
+    query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.int8eq(bigint,bigint) FROM PUBLIC; SET ROLE lemo_reader')
     failed('EXECUTE native_acl','42501')
     query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.int8eq(bigint,bigint) TO PUBLIC')
     check_bind_function_revocation(client,root)

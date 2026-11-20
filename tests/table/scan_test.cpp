@@ -1,22 +1,23 @@
+#include "lemo/common/environment.hpp"
 #include "../saved_artifact_fixture.hpp"
 #include "../schema_fixture.hpp"
 #include "../expression_builders.hpp"
 // Read the platform declaration before DuckDB defines its internal __restrict macro.
 #include <spawn.h>
 #include "../registered_cluster_fixture.hpp"
-#include "cspark/transport/server.hpp"
-#include "cspark/master/coordinator.hpp"
-#include "cspark/worker/client.hpp"
+#include "lemo/transport/server.hpp"
+#include "lemo/master/coordinator.hpp"
+#include "lemo/worker/client.hpp"
 #include <duckdb.hpp>
 #include <duckdb/main/config.hpp>
 #include <duckdb/main/http/http_transport_manager.hpp>
-#include "cspark/storage/storage.hpp"
-#include "cspark/native_planning/query.hpp"
-#include "cspark/cli/sql_execution.hpp"
+#include "lemo/storage/storage.hpp"
+#include "lemo/native_planning/query.hpp"
+#include "lemo/cli/sql_execution.hpp"
 #include "../native_query_fixture.hpp"
-#include "cspark/table/scan.hpp"
-#include "cspark/table/table.hpp"
-#include "cspark/executor/executor.hpp"
+#include "lemo/table/scan.hpp"
+#include "lemo/table/table.hpp"
+#include "lemo/executor/executor.hpp"
 #include <algorithm>
 #include <fstream>
 #include <future>
@@ -38,8 +39,8 @@ struct HTTPTransportManagerTestHelper {
 };
 }
 extern char **environ;
-using namespace cspark;
-using cspark::test::read_task_spec;
+using namespace lemo;
+using lemo::test::read_task_spec;
 namespace fs = std::filesystem;
 void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
 void rejects(const std::function<void()> &action, const std::string &detail) {
@@ -106,7 +107,7 @@ void footer_source_statistics() {
     const auto check=[](bool ok){if(!ok)throw std::runtime_error("Parquet footer statistics contract");};
     const auto rejects=[](const std::function<void()> &action){try{action();}catch(const std::exception &){return;}throw std::runtime_error("invalid footer statistics accepted");};
     namespace fs=std::filesystem;
-    const auto root=fs::temp_directory_path()/("cspark-statistics-"+std::to_string(getpid()));
+    const auto root=fs::temp_directory_path()/("lemo-statistics-"+std::to_string(getpid()));
     fs::create_directories(root);
     struct Cleanup {fs::path root;~Cleanup(){std::error_code error;fs::remove_all(root,error);}} cleanup{root};
     DuckDBExecutor db((root/"spill").string());
@@ -240,7 +241,7 @@ ExecutionPlan scan_fixture(const TableDefinition &table, ScanShape shape = ScanS
 }
 
 int main(int argc, char **argv) {
-    const auto root = fs::temp_directory_path() / ("cspark-scan-test-" + std::to_string(getpid()));
+    const auto root = fs::temp_directory_path() / ("lemo-scan-test-" + std::to_string(getpid()));
     try {
         footer_source_statistics();
         check(argc == 4 || argc == 5, "expected fixture directory, extensions and executable"); fs::create_directories(root);
@@ -308,18 +309,18 @@ int main(int argc, char **argv) {
         std::unique_ptr<FileIO> io;
         if (remote) io = std::make_unique<S3FileIO>(); else io = std::make_unique<LocalFileIO>();
         if(remote) {
-            const auto uri=std::getenv("CSPARK_TEST_S3_NO_STATS");
+            const auto uri=lemo::get_environment("LEMO_TEST_S3_NO_STATS");
             check(uri!=nullptr,"missing no-statistics S3 fixture");
             const auto unknown=discover_object_parquet_table({uri,uri},*io);
             const auto &column=unknown.statistics->columns.at(1);
             check(unknown.statistics->rows==6 && !column.minimum && !column.maximum &&
                 !column.null_count && !column.distinct_count,"missing remote statistics became known values");
             (void)scan_fixture(unknown); // Unknown facts must still form a legal execution plan.
-            const auto known=discover_object_parquet_table({std::getenv("CSPARK_TEST_S3_POOL_B")},*io);
+            const auto known=discover_object_parquet_table({lemo::get_environment("LEMO_TEST_S3_POOL_B")},*io);
             check(known.statistics->rows==4 && known.statistics->columns.at(1).null_count==1 &&
                 known.statistics->columns.at(1).minimum==1 && known.statistics->columns.at(1).maximum==2,
                 "S3 footer statistics lost exact values or NULL count");
-            (void)scan_fixture(discover_object_parquet_table({std::getenv("CSPARK_TEST_S3_POOL_B")},*io,0));
+            (void)scan_fixture(discover_object_parquet_table({lemo::get_environment("LEMO_TEST_S3_POOL_B")},*io,0));
         }
         IcebergTableFormat format(argv[2]); ScanPlanner planner(catalog, format, *io);
         const auto initial_scan = planner.plan("orders");
@@ -439,7 +440,7 @@ int main(int argc, char **argv) {
                 });
             check(differences == 0, "scan differs from single-node Iceberg including duplicates/NULLs");
         };
-        cspark::test::RegisteredCoordinator old_query(root / "old", {worker.endpoint()});
+        lemo::test::RegisteredCoordinator old_query(root / "old", {worker.endpoint()});
         check(rows(old_query.execute(old_plan), root / "check-old") == 4, "old plan read new snapshot");
         compare(old, root / "old/result.parquet");
         if (!remote) {
@@ -447,15 +448,15 @@ int main(int argc, char **argv) {
             rejects([&]{compile_native_query(contract,{{"orders",current.table}},2);},"stale native source snapshot");
 
         }
-        cspark::test::RegisteredCoordinator repeated(root / "old-replayed", {worker.endpoint()});
+        lemo::test::RegisteredCoordinator repeated(root / "old-replayed", {worker.endpoint()});
         check(rows(repeated.execute(old_plan), root / "check-replayed") == 4, "reused plan refreshed snapshot");
-        cspark::test::RegisteredCoordinator latest(root / "latest", {worker.endpoint()});
+        lemo::test::RegisteredCoordinator latest(root / "latest", {worker.endpoint()});
         check(rows(latest.execute(scan_fixture(current.table)), root / "check-new") == 5,
               "latest plan missed appended row");
         compare(current, root / "latest/result.parquet");
         const auto overwritten = format.plan(CatalogSnapshot{id, "orders", 3, third, raw_schema()}, *io);
         check(overwritten.table.files.size() + overwritten.table.object_uris.size() == 1, "deleted manifest entries leaked into scan");
-        cspark::test::RegisteredCoordinator overwrite_query(root / "overwritten", {worker.endpoint()});
+        lemo::test::RegisteredCoordinator overwrite_query(root / "overwritten", {worker.endpoint()});
         const auto overwrite_result = overwrite_query.execute(scan_fixture(overwritten.table));
         check(rows(overwrite_result, root / "check-overwrite") == 1, "overwritten snapshot kept old rows");
         compare(overwritten, overwrite_result);
@@ -500,7 +501,7 @@ int main(int argc, char **argv) {
         const auto emptied = format.plan(CatalogSnapshot{id, "orders", 5, empty, raw_schema()}, *io);
         check(emptied.table_snapshot_id > 0 && emptied.table.empty_source, "deleted table should retain its empty snapshot");
         check(emptied.table.statistics && emptied.table.statistics->rows == 0 && emptied.table.statistics->data_bytes == 0, "deleted files included in statistics");
-        cspark::test::RegisteredCoordinator pinned_empty(root / "initial-pinned", {worker.endpoint()});
+        lemo::test::RegisteredCoordinator pinned_empty(root / "initial-pinned", {worker.endpoint()});
         check(rows(pinned_empty.execute(initial_plan), root / "check-initial") == 0, "empty plan refreshed to latest data");
         size_t empty_index = 0;
         for (const auto &empty_scan : {initial_scan, emptied}) {
@@ -512,7 +513,7 @@ int main(int argc, char **argv) {
                         {ScanShape::GroupCount, "SELECT user_id, COUNT(*) AS n FROM orders GROUP BY user_id"}}) {
                     const auto &sql = scenario.second;
                     const auto job = root / ("empty-" + std::to_string(empty_index++));
-                    cspark::test::RegisteredCoordinator query(job, {worker.endpoint()});
+                    lemo::test::RegisteredCoordinator query(job, {worker.endpoint()});
                     const auto result = query.execute(scan_fixture(empty_scan.table, scenario.first, partitions));
                     DuckDBExecutor baseline((root / "empty-baseline").string());
                     baseline.query("CREATE VIEW orders AS SELECT NULL::BIGINT AS user_id, NULL::BIGINT AS amount WHERE false");
@@ -536,11 +537,11 @@ int main(int argc, char **argv) {
         rejects([&] { encode_remote_task(empty_request); }, "invalid native empty input");
         size_t query_index = 0;
         for (const auto &sql : {"SELECT user_id, SUM(amount) AS total FROM orders GROUP BY user_id"}) {
-            cspark::test::RegisteredCoordinator query(root / ("shuffle-" + std::to_string(query_index++)), {worker.endpoint()});
+            lemo::test::RegisteredCoordinator query(root / ("shuffle-" + std::to_string(query_index++)), {worker.endpoint()});
             compare(current, query.execute(scan_fixture(current.table, ScanShape::GroupSum, 4)), sql);
         }
         if (remote) {
-            const char *gate_environment = std::getenv("CSPARK_TEST_S3_GATE");
+            const char *gate_environment = lemo::get_environment("LEMO_TEST_S3_GATE");
             check(gate_environment != nullptr, "S3 failure test requires gate fixture");
             const fs::path gate(gate_environment);
             {
@@ -548,25 +549,25 @@ int main(int argc, char **argv) {
                 duckdb::DuckDB pool(nullptr);
                 duckdb::Connection holding(pool), waiting(pool);
                 auto setup = holding.Query("LOAD httpfs; SET http_client_pool_capacity=1; SET enable_external_file_cache=false; "
-                    "CREATE SECRET cancel_pool (TYPE s3, KEY_ID " + sql_string(std::getenv("AWS_ACCESS_KEY_ID")) +
-                    ", SECRET " + sql_string(std::getenv("AWS_SECRET_ACCESS_KEY")) + ", ENDPOINT " +
-                    sql_string(std::getenv("CSPARK_S3_ENDPOINT")) + ", USE_SSL false, URL_STYLE path)");
+                    "CREATE SECRET cancel_pool (TYPE s3, KEY_ID " + sql_string(lemo::get_environment("AWS_ACCESS_KEY_ID")) +
+                    ", SECRET " + sql_string(lemo::get_environment("AWS_SECRET_ACCESS_KEY")) + ", ENDPOINT " +
+                    sql_string(lemo::get_environment("LEMO_STORAGE_S3_ENDPOINT")) + ", USE_SSL false, URL_STYLE path)");
                 check(!setup->HasError(), "pool fixture configuration failed");
                 auto &manager = duckdb::DBConfig::GetConfig(*holding.context).GetHTTPTransportManager();
                 { std::ofstream selected(gate / "method"); selected << "HEAD"; }
                 { std::ofstream armed(gate / "armed"); armed << "arm"; }
                 auto query = [&](duckdb::Connection &executor, const char *name) {
-                    const auto uri = std::getenv(name);
+                    const auto uri = lemo::get_environment(name);
                     check(uri != nullptr, "missing pool fixture URI");
                     return executor.Query("SELECT count(*) FROM read_parquet(" + sql_string(uri) + ")");
                 };
-                auto a = std::async(std::launch::async, [&] { return query(holding, "CSPARK_TEST_S3_POOL_A"); });
+                auto a = std::async(std::launch::async, [&] { return query(holding, "LEMO_TEST_S3_POOL_A"); });
                 const auto entered_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
                 while (!fs::exists(gate / "entered") && std::chrono::steady_clock::now() < entered_deadline)
                     std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 const bool entered = fs::exists(gate / "entered");
                 auto b = std::async(std::launch::async, [&] {
-                    auto result = query(waiting, "CSPARK_TEST_S3_POOL_B");
+                    auto result = query(waiting, "LEMO_TEST_S3_POOL_B");
                     return result->HasError() && result->GetErrorType() == duckdb::ExceptionType::INTERRUPT;
                 });
                 const auto admission_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -587,7 +588,7 @@ int main(int argc, char **argv) {
                       "HTTP pool admission cancellation blocked or damaged its capacity holder");
                 fs::remove(gate / "method"); fs::remove(gate / "release"); fs::remove(gate / "entered");
             }
-            const auto survivor_table = discover_object_parquet_table({std::getenv("CSPARK_TEST_S3_POOL_B")}, *io);
+            const auto survivor_table = discover_object_parquet_table({lemo::get_environment("LEMO_TEST_S3_POOL_B")}, *io);
             const auto survivor_plan = scan_fixture(survivor_table);
             // A cold Worker shares one DuckDB database between two connections.
             // Keep the backend blocked until after observing cancellation/slot release.
@@ -599,8 +600,8 @@ int main(int argc, char **argv) {
                 NetworkClient client(cancel_worker.endpoint());
                 const auto incarnation = client.health();
                 NetworkOptions options; options.max_attempts = 1; options.task_timeout_ms = 30000;
-                cspark::test::RegisteredCoordinator cancelled(root / (std::string("cancelled-") + method), {cancel_worker.endpoint()}, options);
-                cspark::test::RegisteredCoordinator survivor(root / (std::string("survivor-") + method), {cancel_worker.endpoint()}, options);
+                lemo::test::RegisteredCoordinator cancelled(root / (std::string("cancelled-") + method), {cancel_worker.endpoint()}, options);
+                lemo::test::RegisteredCoordinator survivor(root / (std::string("survivor-") + method), {cancel_worker.endpoint()}, options);
                 { std::ofstream armed(gate / "armed"); armed << "arm"; }
                 auto a = std::async(std::launch::async, [&] {
                     try { cancelled.execute(old_plan); } catch (const std::exception &) { return true; }
@@ -640,7 +641,7 @@ int main(int argc, char **argv) {
                       "cancelled S3 query published a result");
                 compare(old, result);
                 // Reuse the surviving Worker/database after cancellation.
-                cspark::test::RegisteredCoordinator reused(root / (std::string("reused-") + method), {cancel_worker.endpoint()}, options);
+                lemo::test::RegisteredCoordinator reused(root / (std::string("reused-") + method), {cancel_worker.endpoint()}, options);
                 compare(old, reused.execute(old_plan));
                 std::cout << "PASS stalled S3 " << method << " cancellation returned one slot; survivor and reuse correct\n";
             }
@@ -654,9 +655,9 @@ int main(int argc, char **argv) {
             const auto session = capacity_client.health();
             check(capacity_client.capacity(session).slots == 2, "unexpected advertised slots");
             NetworkOptions once; once.max_attempts = 1;
-            cspark::test::RegisteredCoordinator occupying_a(root / "capacity-a", {worker.endpoint()}, once);
-            cspark::test::RegisteredCoordinator occupying_b(root / "capacity-b", {worker.endpoint()}, once);
-            cspark::test::RegisteredCoordinator waiting(root / "capacity-wait", {worker.endpoint()}, once);
+            lemo::test::RegisteredCoordinator occupying_a(root / "capacity-a", {worker.endpoint()}, once);
+            lemo::test::RegisteredCoordinator occupying_b(root / "capacity-b", {worker.endpoint()}, once);
+            lemo::test::RegisteredCoordinator waiting(root / "capacity-wait", {worker.endpoint()}, once);
             { std::ofstream armed(gate / "armed"); armed << "arm"; }
             auto a = std::async(std::launch::async, [&] { return occupying_a.execute(old_plan); });
             auto b = std::async(std::launch::async, [&] { return occupying_b.execute(old_plan); });
@@ -673,7 +674,7 @@ int main(int argc, char **argv) {
             // Observe the blocked query, not an obsolete per-Attempt event.
             const bool backpressured = c.wait_until(busy_deadline) == std::future_status::timeout;
             NetworkOptions short_wait; short_wait.max_attempts = 1; short_wait.admission_timeout_ms = 100;
-            cspark::test::RegisteredCoordinator admission_failure(root / "capacity-timeout", {worker.endpoint()}, short_wait);
+            lemo::test::RegisteredCoordinator admission_failure(root / "capacity-timeout", {worker.endpoint()}, short_wait);
             bool admission_timed_out = false;
             try { admission_failure.execute(old_plan); }
             catch (const std::exception &error) {
@@ -695,7 +696,7 @@ int main(int argc, char **argv) {
             WorkerProcess recovery_a(argv[3], root / "recovery-worker-a");
             WorkerProcess recovery_b(argv[3], root / "recovery-worker-b");
             NetworkOptions options; options.rpc_timeout_ms = 200; options.task_timeout_ms = 10000;
-            cspark::test::RegisteredCoordinator recovery(root / "s3-recovery", {recovery_a.endpoint(), recovery_b.endpoint()}, options);
+            lemo::test::RegisteredCoordinator recovery(root / "s3-recovery", {recovery_a.endpoint(), recovery_b.endpoint()}, options);
             { std::ofstream armed(gate / "armed"); armed << "arm"; }
             auto running = std::async(std::launch::async, [&] { return recovery.execute(old_plan); });
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -728,7 +729,7 @@ int main(int argc, char **argv) {
             }
             check(lost && selected, "S3 failure attempt was not replaced on healthy worker");
             auto missing = old.table; missing.object_uris[0] += "-missing";
-            cspark::test::RegisteredCoordinator failed(root / "missing-object", {worker.endpoint()});
+            lemo::test::RegisteredCoordinator failed(root / "missing-object", {worker.endpoint()});
             rejects([&] { failed.execute(scan_fixture(missing)); }, "remote task error");
             check(!fs::exists(root / "missing-object/result.parquet"), "missing object published result");
         }

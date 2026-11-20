@@ -1,12 +1,12 @@
 #include "../schema_fixture.hpp"
 #include "legacy_receipt_fixture.hpp"
-#include "cspark/catalog/catalog.hpp"
+#include "lemo/catalog/catalog.hpp"
 #include <atomic>
 #include <functional>
 #include <iostream>
 #include <thread>
 #include <unistd.h>
-using namespace cspark;
+using namespace lemo;
 namespace fs = std::filesystem;
 void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
 void conflict(const std::function<void()> &action) {
@@ -14,7 +14,7 @@ void conflict(const std::function<void()> &action) {
     throw std::runtime_error("expected conflict");
 }
 int main() {
-    const auto root = fs::temp_directory_path() / ("cspark-gc-catalog-" + std::to_string(getpid()));
+    const auto root = fs::temp_directory_path() / ("lemo-gc-catalog-" + std::to_string(getpid()));
     try {
         fs::create_directories(root);
         CatalogStore store(root / "catalog.sqlite");

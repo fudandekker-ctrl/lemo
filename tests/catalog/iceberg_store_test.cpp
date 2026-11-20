@@ -17,7 +17,7 @@
 extern char **environ;
 
 using namespace iceberg;
-using namespace cspark::metadata;
+using namespace lemo::metadata;
 namespace fs = std::filesystem;
 void check(bool value, const char *message) {
     if (!value)
@@ -89,7 +89,7 @@ int main(int argc, char **argv) {
             }
             return 2;
         }
-        fs::path root = fs::temp_directory_path() / ("cspark-iceberg-store-" + std::to_string(getpid()));
+        fs::path root = fs::temp_directory_path() / ("lemo-iceberg-store-" + std::to_string(getpid()));
         fs::create_directories(root);
         auto database = root / "catalog.db";
         CommitContext create{"create", "create-payload", "stable-table", "db", "t"};
@@ -118,7 +118,7 @@ int main(int argc, char **argv) {
               "read pin mismatch");
         auto loaded = unwrap(writable->LoadTable(id));
         auto properties = unwrap(loaded->NewUpdateProperties());
-        properties->Set("cspark.test", "yes");
+        properties->Set("lemo.test", "yes");
         ok(properties->Commit());
         auto second = unwrap(writer->receipt(update));
         check(second.has_value() && second->metadata_location != first->metadata_location,

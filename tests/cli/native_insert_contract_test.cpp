@@ -1,13 +1,13 @@
-#include "cspark/master/planning.hpp"
-#include "cspark/cli/sql_execution.hpp"
-#include "cspark/native_planning/query.hpp"
+#include "lemo/master/planning.hpp"
+#include "lemo/cli/sql_execution.hpp"
+#include "lemo/native_planning/query.hpp"
 #include <filesystem>
 #include <functional>
 #include <iostream>
 #include <unistd.h>
 #include "../../src/protocol/worker_wire.hpp"
 
-using namespace cspark;
+using namespace lemo;
 namespace {
 void check(bool condition, const char *message) {
     if (!condition) throw std::runtime_error(message);
@@ -19,7 +19,7 @@ void rejects(const std::function<void()> &action) {
 }
 int main() {
     const auto root = (std::filesystem::temp_directory_path() /
-        ("cspark-native-insert-" + std::to_string(getpid()))).lexically_normal();
+        ("lemo-native-insert-" + std::to_string(getpid()))).lexically_normal();
     try {
         NativeQuery query;query.native_query_version=21;query.native_root=1;query.relational=LogicalPlan{};
         Schema computed{{1,"computed_value",{},true}};NativeQueryInput input;input.kind=NativeQueryInputKind::Values;input.alias="v";input.schema=computed;input.rows={{integer_expression(7)},{null_expression()}};

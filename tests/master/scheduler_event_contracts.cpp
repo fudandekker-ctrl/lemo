@@ -1,12 +1,12 @@
 #include "control_fixture.hpp"
-#include "cspark/common/cancellation.hpp"
-#include "cspark/master/registry.hpp"
-#include "cspark/master/dag_scheduler.hpp"
+#include "lemo/common/cancellation.hpp"
+#include "lemo/master/registry.hpp"
+#include "lemo/master/dag_scheduler.hpp"
 #include <iostream>
 #include <thread>
 
 namespace {
-using namespace cspark;
+using namespace lemo;
 using namespace std::chrono_literals;
 template<class F> void await_event(F ready) {
     const auto until=std::chrono::steady_clock::now()+3s;
@@ -18,10 +18,16 @@ template<class F> void await_event(F ready) {
 struct EventBackend : test::control::AsyncBackend {
     std::atomic<unsigned> refreshes{0}, submits{0}, reads{0};
     std::atomic<uint32_t> capacity{1};
+    std::atomic<bool> fail_result{false};
     EventBackend() {nodes[0].task_status_updates=true;}
     void refresh() override {++refreshes;nodes[0].slots=capacity.load();}
     void submit(size_t,const RemoteTask &) override {++submits;}
-    RemoteStatus status(size_t n,const TaskIdentity &id) override {++reads;return AsyncBackend::status(n,id);}
+    RemoteStatus status(size_t n,const TaskIdentity &id) override {
+        ++reads;
+        if(fail_result)return {"failed",1,TaskFailure{TaskFailureCategory::Execution,"event fixture terminal failure",{},
+            EngineDiagnostic{"duckdb","v2.0.0",EngineErrorPhase::Fetch,2}},{},{}};
+        return AsyncBackend::status(n,id);
+    }
 };
 struct Fixture {
     std::shared_ptr<SchedulingSignal> changes=std::make_shared<SchedulingSignal>();
@@ -85,6 +91,7 @@ void completion_and_quiet() {
 }
 void cancellation_and_stop() {
     for(bool stop:{false,true}) {
+        std::cout<<"events: stop="<<stop<<std::endl;
         Fixture f(stop?"event-stop":"event-cancel");
         auto reply=std::async(std::launch::async,[&]{
             try{f.query->wait_events();return false;}catch(const Cancelled &){return !stop;}
@@ -140,10 +147,14 @@ void lineage_exhaustion() {
     f.complete("event-lineage");auto first=std::async(std::launch::async,[&]{return f.query->wait_events();});
     check(f.result(first).size()==1,"lineage fixture did not complete original attempt");f.query->acknowledge_events();
     f.query->submit_tasks({1,2},{simulated_task("event-lineage",1,0)});
+    // A successful round clears the failure budget; Attempt identities remain
+    // monotonic. An actual failure in the replacement round exhausts max=1.
+    await_event([&]{return f.remote->submits==2;});f.remote->fail_result=true;
+    f.owner->status_updates(f.remote->nodes[0].descriptor(),{{1,{"event-lineage",1,0,1},"failed"}});
     auto second=std::async(std::launch::async,[&]{return f.query->wait_events();});
     const auto failed=f.result(second);
     check(failed.size()==1 && failed[0].kind==TaskSetEventKind::Failed &&
-        failed[0].detail=="attempt limit reached during lineage recovery" && f.remote->submits==1,
+        failed[0].detail=="remote task error: event fixture terminal failure" && f.remote->submits==2 && f.selected==1,
         "offer-time lineage failure did not reach the DAG without polling");
 }
 void optional_dag_deadline() {

@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <set>
 
-namespace cspark::physical::compilation {
+namespace lemo::physical::compilation {
 namespace {
 void require(bool value, const std::string &message) {
     if (!value) throw InvalidPhysicalPlan("Physical compilation: " + message);

@@ -6,11 +6,11 @@
 
 `resume-write`、`reclaim-local`、`reclaim-s3` 已退役，不论参数是否完整，均在解析 Catalog 地址、读取日志或发送存储请求前明确拒绝。对应 `transaction/append.hpp` 及 `resume_table_write`、`reclaim_local`、`reclaim_s3` C++ API 已删除，不提供兼容别名或自动转发到新 TM。
 
-旧 `CSPARK_APPEND` / `CSPARK_OVERWRITE`、其 FILES/PUBLISHED 变体及 S3 包装日志不再授权本程序继续提交、生成 manifest/metadata 或按目录回收。旧日志、候选、回执、预留和数据不会因升级自动迁移或删除；保留它们供人工核对。提交结果未知不能推断为未提交，也不能据此重跑 SQL 或删除对象。此项不删除 Catalog 历史回执、引用索引、seal、发布确认、孤儿围栏和现行内部表事务。
+旧 `LEMO_APPEND` / `LEMO_OVERWRITE`、其 FILES/PUBLISHED 变体及 S3 包装日志不再授权本程序继续提交、生成 manifest/metadata 或按目录回收。旧日志、候选、回执、预留和数据不会因升级自动迁移或删除；保留它们供人工核对。提交结果未知不能推断为未提交，也不能据此重跑 SQL 或删除对象。此项不删除 Catalog 历史回执、引用索引、seal、发布确认、孤儿围栏和现行内部表事务。
 
 ## 本地不可覆盖发布
 
-`publish_local_file(source, destination)`（`include/cspark/storage/immutable_file.hpp`）接受已关闭、内容稳定的本地源文件，以及规范化绝对目标路径。调用者须先在Catalog登记目标URI。实现将内容复制到目标目录内独占创建的临时文件，设为只读并fsync，然后以linkat原子发布；任何既存目标（普通文件、目录、符号链接）均返回冲突，不覆盖。复制而非直接链接源文件，避免后续源文件修改影响已发布对象。成功返回路径和字节数。
+`publish_local_file(source, destination)`（`include/lemo/storage/immutable_file.hpp`）接受已关闭、内容稳定的本地源文件，以及规范化绝对目标路径。调用者须先在Catalog登记目标URI。实现将内容复制到目标目录内独占创建的临时文件，设为只读并fsync，然后以linkat原子发布；任何既存目标（普通文件、目录、符号链接）均返回冲突，不覆盖。复制而非直接链接源文件，避免后续源文件修改影响已发布对象。成功返回路径和字节数。
 
 发布后清理临时名字或同步目录失败时抛出`PublicationUncertain`，目标可能已经可见，调用者必须保留并核对。重复调用不会把EEXIST解释为成功；后续恢复需持久凭据和内容验证。普通异常会清理本次临时名字；进程崩溃可能留下`.cspark-publish-*`，不能仅按前缀删除共享目录中的文件。
 
@@ -49,6 +49,6 @@ QueryService 直接消费 `execute_table` 返回的 owned `ResultManifest` 集�
 
 ## 未生成操作日志时显式放弃
 
-`cspark reclaim-s3-request CATALOG REQUEST_ID` 保留，由 `transaction/file_publication.hpp/.cpp` 提供。它只依赖 Catalog 的持久写入状态、预留和回执，不要求目录、日志或 prefix。请求须明确存在且未提交，全部预留须为 S3 URI；中止后取得无历史快照/在途写入引用的永久孤儿冻结清单，再按已确认大小/SHA-256 核验远端对象并条件删除。完整历史引用索引仍是前提。
+`lemo reclaim-s3-request CATALOG REQUEST_ID` 保留，由 `transaction/file_publication.hpp/.cpp` 提供。它只依赖 Catalog 的持久写入状态、预留和回执，不要求目录、日志或 prefix。请求须明确存在且未提交，全部预留须为 S3 URI；中止后取得无历史快照/在途写入引用的永久孤儿冻结清单，再按已确认大小/SHA-256 核验远端对象并条件删除。完整历史引用索引仍是前提。
 
 此命令是显式放弃整个请求，会将其置为 Aborted，不是旧 Iceberg 日志恢复的替代命令。已提交、未知请求或混合后端预留拒绝；没有发布确认的预留继续保留，不按前缀扫描或猜测所有权。已确认且无引用的对象可能包含操作日志，调用前须确认确实放弃该请求。请求、预留及回执记录不删除，重复回收返回 already_absent；未知 DELETE 结果保留围栏，按同一请求核对重试。条件删除能力与限制见[S3 接口](s3.md)，查询失败处置见[恢复指南](../guides/recovery.md)。

@@ -1,5 +1,7 @@
-#include "cspark/transport/client.hpp"
-#include "cspark/transport/grpc.hpp"
+#include "lemo/common/environment.hpp"
+#include "lemo/common/wire_namespace.hpp"
+#include "lemo/transport/client.hpp"
+#include "lemo/transport/grpc.hpp"
 #include <transport.grpc.pb.h>
 #include <grpcpp/grpcpp.h>
 #include <algorithm>
@@ -10,7 +12,7 @@
 #include <sys/resource.h>
 #include <vector>
 
-using namespace cspark;
+using namespace lemo;
 namespace {
 using Clock = std::chrono::steady_clock;
 void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
@@ -117,7 +119,7 @@ int main() {
         struct Restore { size_t capacity; ~Restore() { reset_cache(capacity); } } restore{capacity};
         Probe probe; Server server(probe);
         std::ofstream csv;
-        if (const auto *path = std::getenv("CSPARK_CHANNEL_RPC_OUTPUT")) {
+        if (const auto *path = lemo::get_environment("LEMO_CHANNEL_RPC_OUTPUT")) {
             csv.open(path); check(bool(csv), "cannot open channel RPC evidence");
             csv << "workers,capacity,retained,round,phase,request,endpoint,elapsed_ms,channel_created,peer_changed,server_peer\n";
         }

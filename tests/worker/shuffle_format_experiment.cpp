@@ -1,8 +1,8 @@
-#include "cspark/executor/executor.hpp"
-#include "cspark/executor/output_writer.hpp"
-#include "cspark/worker/block_store.hpp"
-#include "cspark/transport/server.hpp"
-#include "cspark/transport/client.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/executor/output_writer.hpp"
+#include "lemo/worker/block_store.hpp"
+#include "lemo/transport/server.hpp"
+#include "lemo/transport/client.hpp"
 #include <duckdb.hpp>
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/function/table_function.hpp>
@@ -21,7 +21,7 @@
 namespace {
 namespace d=duckdb;
 namespace fs=std::filesystem;
-using namespace cspark;
+using namespace lemo;
 using Clock=std::chrono::steady_clock;
 uint64_t micros(Clock::time_point start) {
     return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-start).count();
@@ -80,7 +80,7 @@ void register_scan(d::Connection &connection,const std::shared_ptr<Info> &info) 
 }
 }
 int main() {
-    const auto root=fs::temp_directory_path()/("cspark-format-"+std::to_string(getpid()));
+    const auto root=fs::temp_directory_path()/("lemo-format-"+std::to_string(getpid()));
     try {
         fs::create_directories(root);
         check(std::string(d::DuckDB::LibraryVersion())=="v2.0.0","experiment requires pinned DuckDB");

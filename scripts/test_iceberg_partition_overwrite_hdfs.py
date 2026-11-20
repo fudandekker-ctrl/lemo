@@ -59,9 +59,9 @@ def stop(process):
 
 
 def start(binary, root, fixture, stack, endpoint='127.0.0.1:0', label='initial'):
-    env = dict(os.environ, CSPARK_METADATA_IO_TRACE='1', CSPARK_HDFS_READ_BACKEND='webhdfs',
-               CSPARK_METADATA_WAREHOUSE='hdfs://warehouse/tables', CSPARK_HDFS_ENDPOINT=fixture.endpoint,
-               CSPARK_HDFS_AUTHORITY='warehouse', CSPARK_HDFS_USER='metadata-user')
+    env = dict(os.environ, LEMO_METADATA_IO_TRACE_ENABLED='1', LEMO_STORAGE_HDFS_READ_BACKEND='webhdfs',
+               LEMO_METADATA_WAREHOUSE_URI='hdfs://warehouse/tables', LEMO_STORAGE_HDFS_WEB_ENDPOINT=fixture.endpoint,
+               LEMO_STORAGE_HDFS_AUTHORITY='warehouse', LEMO_STORAGE_HDFS_USER='metadata-user')
     path = root / f'tm-{label}.log'
     with path.open('w') as log:
         process = subprocess.Popen([binary, endpoint, root / 'store'], stdout=log, stderr=log, env=env)
@@ -545,7 +545,7 @@ def exercise(binary, root, fixture, stack, evidence):
 
 def main():
     binary = Path(sys.argv[1]).resolve()
-    os.environ['CSPARK_GRPC_PYTHON'] = str(binary.parent / 'generated')
+    os.environ['LEMO_RPC_PYTHON_MODULE_DIRECTORY'] = str(binary.parent / 'generated')
     runs = Path(__file__).resolve().parents[1] / 'runs'
     root = Path(tempfile.mkdtemp(prefix='iceberg-partition-overwrite-hdfs-', dir=runs))
     print(f'artifacts={root}', flush=True)
