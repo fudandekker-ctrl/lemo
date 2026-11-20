@@ -6460,13 +6460,13 @@ print(json.dumps(result))
                     for job in jobs:job.result()
                 query('SET trace=off')
                 traced_sample(client,'off')
-                query('BEGIN');query('SET LOCAL trace=on')
+                query('BEGIN READ ONLY');query('SET LOCAL trace=on')
                 assert query('SHOW trace')==[['on']]
                 traced_sample(client,'on')
                 query('ROLLBACK')
                 assert query('SHOW trace')==[['off']]
                 traced_sample(client,'off')
-                query('BEGIN');query('SET LOCAL trace=on');query('COMMIT')
+                query('BEGIN READ ONLY');query('SET LOCAL trace=on');query('COMMIT')
                 assert query('SHOW trace')==[['off']]
                 query('SET trace=on');query('RESET trace')
                 assert query('SHOW trace')==[['off']]
@@ -7140,7 +7140,7 @@ print(json.dumps(result))
                     for line in path.read_text(errors='replace').splitlines():
                         try:record=json.loads(line)
                         except ValueError:continue
-                        if isinstance(record,dict) and record.get('event') in ('rpc_span','rpc_task_link'):records.append(record)
+                        if isinstance(record,dict) and 'event' in record:records.append(record)
                 spans=[r for r in records if r['event']=='rpc_span']
                 clients={r['span_id']:r for r in spans if r['side']=='CLIENT'}
                 paired=[r for r in spans if r['side']=='SERVER' and r['parent_span_id'] in clients]
@@ -7148,8 +7148,14 @@ print(json.dumps(result))
                 links=[r for r in records if r['event']=='rpc_task_link' and r['state']=='succeeded']
                 assert links,'completed Worker notifications have no submission links'
                 linked={r['query_id'] for r in links}
-                assert set(trace_session_queries['on'])<=linked,('session trace did not reach Worker',trace_session_queries,linked)
-                assert not set(trace_session_queries['off'])&linked,('untraced session emitted task trace',trace_session_queries,linked)
+                # Public QueryService request IDs and Coordinator computation IDs
+                # are distinct contracts; use the owner's authoritative mapping.
+                wanted=set(trace_session_queries['on']+trace_session_queries['off'])
+                computations={r['request_id']:r['query_id'] for r in records
+                    if r.get('event')=='query_state' and r.get('request_id') in wanted and r.get('query_id')}
+                assert wanted<=computations.keys(),('missing request/computation identity mapping',wanted,computations)
+                assert {computations[q] for q in trace_session_queries['on']}<=linked,('session trace did not reach Worker',trace_session_queries,computations,linked)
+                assert not {computations[q] for q in trace_session_queries['off']}&linked,('untraced session emitted task trace',trace_session_queries,computations,linked)
                 print('PASS session trace on/off, RESET/SET LOCAL, concurrent sessions and post-cancel isolation',flush=True)
                 assert any(r['method'].endswith('/TaskStatusUpdates') for r in spans),'status notification RPC missing'
                 assert not any(root.rglob('*.intervals')) and not any(root.rglob('gateway-timings.json')),'retired trace files generated'
