@@ -425,3 +425,5 @@ Worker Shuffle 的进程内取消与代次事件由 [common/cancellation.hpp](..
 计划诊断文本由`plan.cpp::describe_plan`负责Stage/Exchange汇总、有限Task样例和构造期字节预算；`query_service.cpp`分别传入EXPLAIN/查询上下文的展示预算，保留自身512 KiB回复校验。文本不提供执行状态、不会改写快照，完整Plan/Task校验仍沿原所有者。输出合同见[EXPLAIN展示](protocols/execution-plan.md#explain-display-boundary)。
 
 `tools/console/diagnostics.py`消费Stage摘要的真实任务数和父依赖，旧平铺日志解析只用于历史文本兼容；`scripts/plan_description.py`供PG/AQE测试共享读取摘要，完整性断言不从Task样例推断。控制台对缺失计数显示未知，查询总计读取头部`summary`并随服务响应交付，不将截断后的子集当完整任务数。
+
+`common/query_trace.cpp` 保存无业务状态的线程采样决定，通过 C ABI 供 PG GUC 和 C++ RPC 作用域使用；主工程 common 与独立 metadata foundations 各自以所属工具链编译此源文件，不互相链接 C++ 对象。RPC 父关联的所有权和生命周期仍归 transport。

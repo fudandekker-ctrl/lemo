@@ -36,6 +36,7 @@ add_test(NAME iceberg_store COMMAND iceberg_store_test)
 # objects/exceptions never cross the C++17/C++23 process boundary.
 include(../../cmake/Grpc.cmake)
 add_library(metadata_foundations
+  ../../src/common/query_trace.cpp
   ../../src/common/async_log.cpp
   ../../src/common/schema.cpp
   ../../src/catalog/metadata_client.cpp ../../src/catalog/metadata_rpc_client.cpp ../../src/catalog/metadata_wire.cpp
