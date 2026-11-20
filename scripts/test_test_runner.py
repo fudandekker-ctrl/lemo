@@ -30,6 +30,58 @@ class Contracts(unittest.TestCase):
         isolation.start()
         self.addCleanup(isolation.stop)
 
+    def test_pg_resident_root_fails_before_environment_preparation(self):
+        for mode in ('--execute-only', '--check-only', ''):
+            args = runner.parser().parse_args(['--tests', 'pg_resident'] + ([mode] if mode else []))
+            run = runner.Runner(Path(__file__).resolve().parents[1], args)
+            with patch('pg_frontend.os.geteuid', return_value=0), patch.object(runner, 'Environment') as prepare:
+                with self.assertRaisesRegex(environment.EnvironmentError, 'non-root OS user'):
+                    run.run()
+                prepare.assert_not_called()
+
+    def test_pg_resident_build_and_preview_allow_root(self):
+        args = runner.parser().parse_args(['--tests', 'pg_resident', '--list'])
+        with patch('pg_frontend.os.geteuid', return_value=0), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(runner.Runner(Path(__file__).resolve().parents[1], args).run(), 0)
+        for mode in ('--environment-only', '--build-only', '--prepare-only', '--execute-only'):
+            args = runner.parser().parse_args(['--tests', 'pg_resident', mode])
+            uid = 1000 if mode == '--execute-only' else 0
+            with patch('pg_frontend.os.geteuid', return_value=uid), \
+                    patch.object(runner, 'Environment', side_effect=RuntimeError('reached environment')):
+                with self.assertRaisesRegex(RuntimeError, 'reached environment'):
+                    runner.Runner(Path(__file__).resolve().parents[1], args).run()
+
+    def test_frontend_init_rejects_root_before_commands_and_writes(self):
+        import pg_frontend
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / 'frontend'
+            argv = ['pg_frontend.py', 'init', str(root), '--master', 'localhost:1', '--password-file', '/absent']
+            with patch.object(sys, 'argv', argv), patch.object(pg_frontend.os, 'geteuid', return_value=0), \
+                    patch.object(pg_frontend, 'command') as command:
+                with self.assertRaisesRegex(ValueError, 'non-root OS user'):
+                    pg_frontend.main()
+                command.assert_not_called()
+            self.assertFalse(root.exists())
+
+    def test_frontend_init_directory_preflight(self):
+        import pg_frontend
+        with tempfile.TemporaryDirectory() as temporary:
+            parent = Path(temporary)
+            root, socket = parent / 'frontend', parent / 'socket'
+            with patch.object(pg_frontend.os, 'geteuid', return_value=1000), \
+                    patch.object(pg_frontend.os, 'access', return_value=True):
+                pg_frontend.preflight_init(root, socket)
+                self.assertFalse(root.exists())
+                socket.mkdir()
+                with patch.object(pg_frontend.os, 'geteuid', return_value=socket.stat().st_uid + 1000):
+                    with self.assertRaisesRegex(ValueError, 'owned by the current OS user'):
+                        pg_frontend.preflight_init(root, socket)
+            socket.rmdir()
+            with patch.object(pg_frontend.os, 'geteuid', return_value=1000), \
+                    patch.object(pg_frontend.os, 'access', return_value=False):
+                with self.assertRaisesRegex(ValueError, 'parent directory must exist and be writable'):
+                    pg_frontend.preflight_init(root, socket)
+
     def test_remote_observation_deadline_opt_out_is_explicit_and_scoped(self):
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp) / 'remote.json'
@@ -70,6 +122,31 @@ class Contracts(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,'range response differs'):
                     writer.range_download('https://example.test/archive',target)
             self.assertFalse(target.exists())
+
+    def test_hdfs_archive_short_body_retries_and_never_publishes_bad_bytes(self):
+        import bootstrap_hdfs_extension as writer
+        payload = b'a' * 81597
+        expected = hashlib.sha256(payload).hexdigest()
+        url = 'https://static.crates.io/crates/example/example-1.0.crate'
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary) / 'example-1.0.crate'
+            with patch.object(writer.urllib.request, 'urlopen',
+                              side_effect=[io.BytesIO(payload[:65535]), io.BytesIO(payload)]) as fetch, \
+                    patch.object(writer.time, 'sleep'), \
+                    patch.object(writer, 'copy_archive', return_value=False):
+                writer.download(url, target, expected)
+            self.assertEqual(fetch.call_count, 2)
+            self.assertEqual(target.read_bytes(), payload)
+            target.unlink()
+            with patch.object(writer.urllib.request, 'urlopen',
+                              side_effect=lambda *args, **kwargs: io.BytesIO(payload[:65535])) as fetch, \
+                    patch.object(writer.time, 'sleep'), \
+                    patch.object(writer, 'copy_archive', return_value=False):
+                with self.assertRaisesRegex(OSError, 'checksum mismatch'):
+                    writer.download(url, target, expected)
+            self.assertEqual(fetch.call_count, 4)
+            self.assertFalse(target.exists())
+            self.assertEqual(target.with_suffix('.download').read_bytes(), payload[:65535])
 
     def test_native_hdfs_create_patch_and_private_source_protection(self):
         import bootstrap_hdfs_extension as writer
@@ -741,7 +818,7 @@ class Contracts(unittest.TestCase):
     def test_source_selection_is_complete(self):
         commands, tiers = runner.source_tests(runner.ROOT)
         selected = runner.select_tests(commands, tiers, 'all', [])
-        self.assertEqual(set(selected['main']), set(commands)-{'hdfs_native', 'hdfs_result_contract', 'iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_partition_overwrite_real', 'pg_hdfs_iceberg_rewrite_files_real', 'pg_hdfs_iceberg_rewrite_partition_files_real', 'pg_hdfs_iceberg_auto_rewrite_real', 'pg_hdfs_iceberg_auto_rewrite_unsealed_real', 'pg_hdfs_iceberg_auto_rewrite_before_handoff_real', 'pg_hdfs_iceberg_auto_rewrite_before_begin_real', 'pg_hdfs_iceberg_auto_rewrite_worker_proof_real', 'pg_hdfs_iceberg_native_crash_real', 'pg_hdfs_iceberg_native_unpartitioned_crash_real', 'pg_hdfs_iceberg_sql_ddl_real', 'pg_hdfs_iceberg_master_scan_real', 'pg_iceberg_tpcds_partition', 'pg_iceberg_tpcds_nightly_partition'})
+        self.assertEqual(set(selected['main']), set(commands)-{'hdfs_native', 'hdfs_result_contract', 'iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_partition_overwrite_real', 'pg_hdfs_iceberg_partition_overwrite_types_real', 'pg_iceberg_partition_overwrite_types', 'pg_iceberg_rewrite_partition_types', 'pg_hdfs_iceberg_rewrite_files_real', 'pg_hdfs_iceberg_rewrite_partition_files_real', 'pg_hdfs_iceberg_auto_rewrite_real', 'pg_hdfs_iceberg_auto_rewrite_unsealed_real', 'pg_hdfs_iceberg_auto_rewrite_before_handoff_real', 'pg_hdfs_iceberg_auto_rewrite_before_begin_real', 'pg_hdfs_iceberg_auto_rewrite_worker_proof_real', 'pg_hdfs_iceberg_native_crash_real', 'pg_hdfs_iceberg_native_unpartitioned_crash_real', 'pg_hdfs_iceberg_sql_ddl_real', 'pg_hdfs_iceberg_master_scan_real', 'pg_iceberg_tpcds_partition', 'pg_iceberg_tpcds_nightly_partition'})
         real_hdfs = runner.select_tests(commands, tiers, 'all', ['pg_hdfs_iceberg_real'])
         self.assertEqual(real_hdfs['main'], ['pg_hdfs_iceberg_real'])
         sql_hdfs = runner.select_tests(commands, tiers, 'all', ['pg_hdfs_iceberg_sql_ddl_real'])

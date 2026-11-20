@@ -2,7 +2,7 @@
 
 仓库测试准备、预检与执行必须通过 `python3 scripts/run_tests.py`。调用已有 bootstrap、CMake、CTest 和 Python 辅助检查的逻辑只在该入口内部维护；新增依赖或测试类别先扩展入口，不能由调用者临时拼装环境。部署用途仍可按部署指南操作。不得通过借用其他活动 checkout 的依赖或构建、关闭缓存或更换构建类型作为准备捷径；特殊依赖/工具链工作须先说明默认流程不能满足任务的原因。
 
-HDFS 原生结果写出为可选依赖，通过 `--with-hdfs-writer` 接入日常准备或测试；只读外部安装使用 `--hdfs-writer-root` 并核对来源回执。固定来源、锁定的 Rust 依赖及工作区内工具链由 `bootstrap_hdfs_extension.py` 准备，不使用系统包管理器。`hdfs_result_contract` 自动选择此依赖，模拟 native 调用并使用真实 DuckDB writer 验证候选生命周期；真实 HDFS 原生协议仍需独立实例验收。
+HDFS 原生结果写出为可选依赖，通过 `--with-hdfs-writer` 接入日常准备或测试；只读外部安装使用 `--hdfs-writer-root` 并核对来源回执。固定来源、锁定的 Rust 依赖及工作区内工具链由 `bootstrap_hdfs_extension.py` 准备，不使用系统包管理器。归档的连接错误、短传输和固定 SHA256 不匹配均使用同一有界重试；摘要通过后才发布缓存，持续失败保留 `.download` 现场。`hdfs_result_contract` 自动选择此依赖，模拟 native 调用并使用真实 DuckDB writer 验证候选生命周期；真实 HDFS 原生协议仍需独立实例验收。
 
 日常 C++ + PG 开发准备只需从仓库根目录执行：
 
@@ -44,6 +44,24 @@ Python 准备使用 CPython 3.12（默认优先选择已安装的 `python3.12`�
 `python3 scripts/run_tests.py --tests repository_downloads --list` 后执行同一选择，可核验全量归档和缺失/损坏/LFS 指针拒绝行为；`--tests repository_downloads_python` 经 runner 在自己的隔离 Python 环境验证本地 wheel 安装。不运行引擎或 SQL。远端 nightly 只使用宿主机的一份固定材料目录：站点 `downloads_dir` 默认 `remote_parent/cspark-downloads`，也可用 `--nightly --downloads-dir /remote/materials` 覆盖（此时参数是远端宿主路径，不是本机路径）。首次由操作端将已展开 LFS 的 `downloads/` 内容放齐到该目录，材料更新时补齐归档并更新清单；nightly 不自动重传材料。源码快照只保留下载清单、Python requirements 和说明，排除归档/wheels/crates；准备前先核对远端清单与当前项目一致，再以只读 `/downloads` 挂载，容器内经同一个 `--downloads-dir /downloads` 读取。缺目录或清单不匹配直接停止，已有材料继续逐个验证固定摘要。大文件上传时限仍保留按大小计算及 300 秒下限，但不再以延长时限替代材料复用。更新依赖时同时修改原 pin、归档及清单，不将安装目录、对象文件、凭据或测试数据加入此目录。
 
 ## 选择范围与模式
+
+### 增量验证使用现有入口
+
+本地聚焦验证先预览，再由同一 runner 复用当前 checkout 的依赖和构建目录：
+
+```sh
+python3 scripts/run_tests.py --tests pg_resident --case trace-contract --list
+python3 scripts/run_tests.py --tests pg_resident --case trace-contract
+```
+
+只有依赖、源码及构建回执已匹配时才使用 `--execute-only`；源码改变后使用正常组合模式增量构建，不能跳过回执校验。构建参数保持与已有制品一致。
+
+内置远端 nightly 准备已有固定 workspace，按构建镜像与当前 checkout 身份选择，通过 `sync_build_source` 更新变化文件并保留依赖、build 与 Ninja 状态。每次创建运行证据目录不等于重新创建编译目录；源码快照上传仍与远端增量同步是两个不同步骤。正式远端准备继续使用 `python3 scripts/run_tests.py --nightly --prepare-only`，它仍包含 nightly 所需的预检与发布打包，不能承诺只有 diff 传输。
+
+当前没有通用的远端 `--tests ... --case ...` 容器执行入口；上述本地命令不自动转为远端执行。需要这一模式时在原 runner/远端模块中补齐，复用现有 workspace、用户与权限、挂载、资源锁和清理；不得临时拼接 SSH/Docker 脚本。选定 TPC-DS SQL 的远端 trace 使用本文现有专项入口。
+
+PG resident 测试执行（含 `--execute-only`）与 `--check-only` 在依赖准备前拒绝 root；`--list`、仅环境、仅构建与 `--prepare-only` 不要求普通用户。frontend 初始化也在调用外部程序和创建目录前核对有效 UID、目标父目录可写性和已有 socket 目录的归属/可写性。`--user` 指数据库角色，不能切换操作系统用户；容器执行方须事先选好普通用户及可写目录。既有构建和依赖制品校验仍由 runner 完成，不自动降权或递归修改目录所有者。
+
 
 `master_dispatch_timing` 是本地派发分段 mock：100/1000 个逻辑 Worker、真实调度与元数据编码、单个异步回复线程，不执行 SQL 或网络 RPC。默认输出阶段分位数；设置 `CSPARK_DISPATCH_TIMING_OUTPUT` 为可写 CSV 路径可保留逐 Task 数据。还记录提交到最后预留/编码发送/模拟回执/控制线程running的时间、整批结果完成时间及同区间进程CPU时间和任务步数；另按running→成功状态→读取回调→确认回调→selected拆分结果推进等待（mock回调本身返回常量，不执行SQL/结果I/O）；CPU包含mock、计时回复线程和结果路径，不是Master独占CPU。channel缓存另以相同128项临时容量、三轮交替顺序比较无持有/有效对端持有的循环重建；不建立端点连接，也不将独立缓存微测量计入派发延迟或当作真实集群吞吐、网络延迟证据。
 
@@ -344,6 +362,7 @@ python3 scripts/run_tests.py --tpcds-cspark-once --spark-baseline /absolute/prev
 ### 选定 SQL 的 RPC trace 诊断
 
 trace 的同文件 DuckDB oracle 为每条 SQL 保留 `oracle/qN-profile.json` 原生 JSON profile，并在 `oracle/qN.json` 记录本进程 `/proc/self/io` 差值。profile 仅覆盖该 SQL，在后续 AST 检查前关闭；采样耗时包含 profile 开销。扫描行数、逻辑读取字节与内核 `read_bytes` 物理读取分开解释，不以缓存命中推断存储性能。
+
 
 选定 SQL trace 在执行期间以 0.5 秒间隔只读采集执行主机与 HDFS `dfsadmin -report` 发现的 DataNode 主机 `/proc` CPU、磁盘、网卡及 cspark/DataNode 进程计数，保留 `resources-<host>.jsonl` 和 `resource-sampling.json`。仅使用站点已有 SSH 授权；无权限或采样失败单独记录，不冒充资源证据。主机指标包含其他负载，累计读取时间与物理磁盘吞吐分开解释。采样不启动或管理工作负载。
 

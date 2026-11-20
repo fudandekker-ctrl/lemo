@@ -1074,13 +1074,13 @@ bool run_cluster_cli(int argc,char **argv) {
                 for(const auto &name:names)bindings.push_back(cspark::source_binding(name,resolve(name,{},SourceAccess::Describe)));
                 return bindings;
             },std::move(source_catalogs),
-            [lower,lower_with_scope,authorize,internal_tables,catalog_tables,catalog_endpoint,internal_warehouse,transaction_cleanup,iceberg_metadata,metadata_writes,internal_target]
+            [lower,lower_with_scope,planning_runtime,authorize,internal_tables,catalog_tables,catalog_endpoint,internal_warehouse,transaction_cleanup,iceberg_metadata,metadata_writes,internal_target]
             (const cspark::StatementPlan &statement,uint32_t partitions,const std::string &principal,const std::string &operation,bool pg_receipt,const cspark::PlanningCheck &check_cancelled) {
                 check_cancelled();authorize(principal);cspark::validate_statement(statement);
                 const auto &target=*statement.insert_target;
                 if (!iceberg_metadata && (pg_receipt || statement.cow_delete || !statement.rewrite_files.empty()))
                     throw cspark::ClusterQueryError("0A000", "client write operation requires managed Iceberg");
-                if(!iceberg_metadata && !statement.overwrite_partitions.empty())
+                if(!iceberg_metadata && (!statement.overwrite_partitions.empty() || statement.overwrite_scope))
                     throw cspark::ClusterQueryError("0A000","partition overwrite requires a managed Iceberg table");
                 if(!iceberg_metadata && !internal_tables.count(target.source_name))throw cspark::ClusterQueryError("0A000","INSERT target is not a registered internal table");
                 if (iceberg_metadata) {
@@ -1117,6 +1117,16 @@ bool run_cluster_cli(int argc,char **argv) {
                             return field.id == partition_source && field.type.kind == cspark::TypeKind::BigInt;
                         })))
                         throw cspark::ClusterQueryError("0A000","partition overwrite requires a BIGINT identity partition");
+                    std::optional<cspark::MetadataPartitionValues> overwrite_values;
+                    if (statement.overwrite_scope) {
+                        const auto field = std::find_if(base.schema.begin(), base.schema.end(),
+                            [&](const auto &column) { return column.id == partition_source; });
+                        if (!partition_source || field == base.schema.end())
+                            throw cspark::ClusterQueryError("0A000", "partition overwrite requires an identity partition");
+                        overwrite_values = cspark::MetadataPartitionValues{partition_source,
+                            cspark::bind_identity_partition_values(*statement.overwrite_scope, field->type, *planning_runtime)};
+                        cspark::normalize_overwrite_values(*overwrite_values);
+                    }
                     std::optional<cspark::MetadataIntegerEquality> delete_equality;
                     if (statement.cow_delete) {
                         if (partition_source) throw cspark::ClusterQueryError("0A000", "COW DELETE requires an unpartitioned table");
@@ -1131,9 +1141,10 @@ bool run_cluster_cli(int argc,char **argv) {
                     }
                     if (statement.rewrite_partition && !partition_source)
                         throw cspark::ClusterQueryError("0A000", "file rewrite partition value must match the table layout");
-                    const auto make_write = [table, base, operation, keys=statement.overwrite_partitions,pg_receipt,delete_equality,
+                    const auto make_write = [table, base, operation, keys=statement.overwrite_partitions,overwrite_values,pg_receipt,delete_equality,
                         update=statement.cow_update,rewrite_files=statement.rewrite_files,rewrite_partition=statement.rewrite_partition](const std::string &query) {
-                        cspark::MetadataWrite write{table,operation,query,base.table_id,base.metadata,!keys.empty(),base.schema_id,base.schema};
+                        cspark::MetadataWrite write{table,operation,query,base.table_id,base.metadata,!keys.empty() || overwrite_values.has_value(),base.schema_id,base.schema};
+                        write.overwrite_values = overwrite_values;
                         write.pg_receipt = pg_receipt;
                         write.cow_delete = delete_equality;
                         write.cow_update = update;

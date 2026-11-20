@@ -93,7 +93,7 @@ def select_tests(commands, tiers, suite, names, metadata_names=None):
         if optional not in names:
             main.discard(optional)
     auxiliary = {name for name, (tier, _) in AUXILIARY.items() if suite == 'all' or suite == tier}
-    for optional in ('hdfs_native', 'hdfs_result_contract', 'iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_partition_overwrite_real', 'pg_hdfs_iceberg_rewrite_files_real', 'pg_hdfs_iceberg_rewrite_partition_files_real', 'pg_hdfs_iceberg_auto_rewrite_real', 'pg_hdfs_iceberg_auto_rewrite_unsealed_real', 'pg_hdfs_iceberg_auto_rewrite_before_handoff_real', 'pg_hdfs_iceberg_auto_rewrite_before_begin_real', 'pg_hdfs_iceberg_auto_rewrite_worker_proof_real', 'pg_hdfs_iceberg_native_crash_real', 'pg_hdfs_iceberg_native_unpartitioned_crash_real', 'pg_hdfs_iceberg_sql_ddl_real'):
+    for optional in ('hdfs_native', 'hdfs_result_contract', 'iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_partition_overwrite_real', 'pg_hdfs_iceberg_partition_overwrite_types_real', 'pg_iceberg_partition_overwrite_types', 'pg_iceberg_rewrite_partition_types', 'pg_hdfs_iceberg_rewrite_files_real', 'pg_hdfs_iceberg_rewrite_partition_files_real', 'pg_hdfs_iceberg_auto_rewrite_real', 'pg_hdfs_iceberg_auto_rewrite_unsealed_real', 'pg_hdfs_iceberg_auto_rewrite_before_handoff_real', 'pg_hdfs_iceberg_auto_rewrite_before_begin_real', 'pg_hdfs_iceberg_auto_rewrite_worker_proof_real', 'pg_hdfs_iceberg_native_crash_real', 'pg_hdfs_iceberg_native_unpartitioned_crash_real', 'pg_hdfs_iceberg_sql_ddl_real'):
         if not names or optional not in names:
             main.discard(optional)
     for remote in ('compiler_cache_remote', 'membership_remote', 'membership_process_remote', 'scheduler_process_remote', 'scheduler_remote', 'tpcds_remote', 'duckdb_initialization', 's3_cancel_remote', 'hdfs_results_remote', 'hdfs_results_performance', 'hdfspp_contract', 'hdfs_writer_contract'):
@@ -683,6 +683,13 @@ class Runner:
             return 0
         if 'console_ui' in selection['auxiliary']:
             self.report['console_ui_node']=console_ui_tool()
+        if (any(name == 'pg_resident' or name.startswith('pg_resident_') for name in selection['main'])
+                and not (self.args.environment_only or self.args.prepare_only or self.args.build_only)):
+            from pg_frontend import require_unprivileged_user
+            try:
+                require_unprivileged_user()
+            except ValueError as error:
+                raise EnvironmentError(str(error)) from error
         environment = Environment(self.root, self.args, self.command)
         needs_engine = bool(selection['main'] or selection['metadata'])
         if self.args.check_only:

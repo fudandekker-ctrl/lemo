@@ -145,7 +145,7 @@ int main(int argc, char **argv) {
                       << "  cspark join-worker MASTER HOST:PORT ROOT [OPTIONS]\n"
                       << "  cspark cluster-submit MASTER --native-query FILE --principal ROLE\n"
                       << "  cspark metadata-rewrite-status|metadata-resume-rewrite ENDPOINT TABLE OPERATION\n"
-                      << "  cspark metadata-preview-rewrite ENDPOINT TABLE BIGINT\n"
+                      << "  cspark metadata-preview-rewrite ENDPOINT TABLE BIGINT|--automatic\n"
                       << "  cspark cluster-rewrite-files MASTER PRINCIPAL SOURCE OPERATION --preview FILE | [--partition BIGINT] FILE FILE [FILE ...]\n";
             return 2;
         }

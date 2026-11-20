@@ -120,16 +120,16 @@ TM 从固定基准快照按等值条件筛出可能命中的 Parquet 文件。Wo
 cspark cluster-rewrite-files MASTER PRINCIPAL SOURCE OPERATION [--partition BIGINT] FILE FILE [FILE ...]
 ```
 
-`SOURCE` 是 Master 注册的受管表名。单列 BIGINT identity 分区表用 `--partition BIGINT` 选择非 NULL 分区，省略选项时仅接受 NULL 分区的文件。无分区表直接提供文件路径。传入当前快照中 2 到 32 个不同 Parquet 文件的原始路径，合计最多 64 MiB。命令以一个 Worker 任务写出一个新文件，返回提交的 metadata URI 与写入行数。输入被并发替换时返回 `40001`。若提交结果未知，使用原操作的 `<master-root>/metadata-writes/<operation>` 执行 `metadata-resume-job`。每个新操作使用独立操作 ID。
+`SOURCE` 是 Master 注册的受管表名。当前受管 identity 类型均可提供同一分区内的文件，包括 NULL 分区。TM 从固定基准中的文件归属推导分区，拒绝跨分区输入，并校验新文件仍属于原分区。BIGINT 可继续用 `--partition BIGINT` 附加数字范围约束。传入当前快照中 2 到 32 个不同 Parquet 文件的原始路径，合计最多 64 MiB。命令以一个 Worker 任务写出一个新文件，返回提交的 metadata URI 与写入行数。输入被并发替换时返回 `40001`。若提交结果未知，使用原操作的 `<master-root>/metadata-writes/<operation>` 执行 `metadata-resume-job`。每个新操作使用独立操作 ID。
 
 分区表可先预览，再执行固定文件组：
 
 ```sh
-cspark metadata-preview-rewrite METADATA CATALOG.NAMESPACE.TABLE BIGINT > rewrite.preview
+cspark metadata-preview-rewrite METADATA CATALOG.NAMESPACE.TABLE --automatic > rewrite.preview
 cspark cluster-rewrite-files MASTER PRINCIPAL SOURCE OPERATION --preview rewrite.preview
 ```
 
-预览从当前固定快照按文件大小、路径升序选择一个文件组，仅计入有数据且不带 delete files 的 Parquet 文件。单文件最多 32 MiB，整组 2 到 32 个文件、最多 64 MiB；凑不齐两个文件时返回空组。输出包含基准 metadata URI、快照绑定以及文件路径、大小和行数。预览不建立读取事务；执行用原绑定建立读取事务并提交原文件集。已过期的基准需重新预览，任何已被替换的输入文件会使操作冲突；期间追加的文件继续保留。
+`--automatic` 对所有受管 identity 类型沿用自动选择策略，最少两个文件、目标 64 MiB，范围仍固定到返回的文件集合；BIGINT 也可用数字替代该选项，沿用显式分区预览。数字预览从当前固定快照按文件大小、路径升序选择一个文件组，仅计入有数据且不带 delete files 的 Parquet 文件。单文件最多 32 MiB，整组 2 到 32 个文件、最多 64 MiB；凑不齐两个文件时返回空组。输出包含基准 metadata URI、快照绑定以及文件路径、大小和行数。预览不建立读取事务；执行用原绑定建立读取事务并提交原文件集。已过期的基准需重新预览，任何已被替换的输入文件会使操作冲突；期间追加的文件继续保留。
 
 数据文件合并可以直接按表和操作 ID 查状态或恢复：
 
@@ -242,9 +242,9 @@ CLI 输出为带引号的内部字段表示：Catalog 为 `id name type warehous
 
 `BeginWrite` 固定 operation/query、稳定 table_id、基准 metadata、Schema 和操作语义。请求采用规范化完整内容匹配；同 operation 不同内容拒绝。`SealSelectedFiles` 固定精确文件集合和 Attempt 身份，Worker 已关闭文件且 TM 验收其精确描述后才进入 ready。master/CLI 保存原始请求和选中集合为同步的不可变恢复记录。
 
-元信息事务 API 可为受管 BIGINT identity 表指定明确的覆盖值。调用方设置 `overwrite=true`，使用 `overwrite_partition` 指定单值，或使用 `overwrite_partitions` 指定互异值集合，仍通过 Begin、完整 Attempt Seal、Commit 和原身份重放执行。类型化 RPC 的字段分别为 `partition_overwrite.value` 和 `partition_set_overwrite.values`。实际 Schema ID 放在所选载荷内，外层 `schema_id` 设为 `-1`。目标分区没有输出时清空其已有数据。全部目标已无文件且输出零行时返回已验证版本的持久回执，snapshot 和 revision 保持原值。支持范围与冲突条件见[显式分区覆盖设计](../../design/managed-tables.md#显式分区覆盖)。
+元信息事务 API 可为当前支持的受管 identity 类型指定明确的覆盖值及 NULL。类型化范围设置 `overwrite_values.source_id` 和 Iceberg 单值编码的 `values`，RPC 为 `partition_values_overwrite`，缺失 value 表示 NULL，存在的空 bytes 表示空字符串或空 BLOB。调用方设置 `overwrite=true`，旧 BIGINT 接口使用 `overwrite_partition` 指定单值，或使用 `overwrite_partitions` 指定互异值集合，仍通过 Begin、完整 Attempt Seal、Commit 和原身份重放执行。类型化 RPC 的字段分别为 `partition_overwrite.value` 和 `partition_set_overwrite.values`。实际 Schema ID 放在所选载荷内，外层 `schema_id` 设为 `-1`。目标分区没有输出时清空其已有数据。全部目标已无文件且输出零行时返回已验证版本的持久回执，snapshot 和 revision 保持原值。支持范围与冲突条件见[显式分区覆盖设计](../../design/managed-tables.md#显式分区覆盖)。
 
-PG 显式分区覆盖使用一条可写 READ COMMITTED 自动提交语句，目标为单个受管 BIGINT identity 分区表。保留名称 `cspark_overwrite_partitions` 的 CTE 声明目标集合，SELECT 沿用普通 INSERT 的列映射与权限检查，覆盖另要求目标表的 DELETE 权限。
+PG 显式分区覆盖使用一条可写 READ COMMITTED 自动提交语句，目标为单个受管 identity 分区表。保留名称 `cspark_overwrite_partitions` 的 CTE 声明目标集合，SELECT 沿用普通 INSERT 的列映射与权限检查，覆盖另要求目标表的 DELETE 权限。
 
 ```sql
 WITH cspark_overwrite_partitions AS (VALUES (1), (-2))
@@ -252,7 +252,9 @@ INSERT INTO business.orders
 SELECT user_id, amount FROM business.input WHERE user_id = 1;
 ```
 
-集合接受 1 到 10000 个互异的非 NULL BIGINT 字面量。此例替换分区 1，并清空没有输出的分区 -2。输出落在集合外会拒绝提交。全部目标已空且输出零行时返回原表版本的持久回执，命令标签为 `INSERT 0 0`。同分区冲突返回 `40001`，回执未知时沿原 operation 恢复。
+集合接受 1 到 10000 个互异的字面量及 NULL，支持普通列已开放的 identity 类型。日期、时间、UUID、BLOB 等使用对应的显式类型声明；必要的数值转换必须精确。不同类型遵守同一覆盖流程，浮点值按 Iceberg identity 区分正负零，NaN 指定其独立分区。此例替换分区 1，并清空没有输出的分区 -2。输出落在集合外会拒绝提交。全部目标已空且输出零行时返回原表版本的持久回执，命令标签为 `INSERT 0 0`。同分区冲突返回 `40001`，回执未知时沿原 operation 恢复。
+
+例如日期范围可写成 `WITH cspark_overwrite_partitions AS (VALUES (DATE '2026-11-19'), (NULL))`，配合同一 INSERT SELECT 一起替换当天及 NULL 分区。
 
 状态为 preparing → ready → committing → committed；preparing/ready 可转 aborted。SqlCatalog 调用自定义 CatalogStore 时，在一个 SQLite `BEGIN IMMEDIATE` 事务内核对身份、预期 head 和写入围栏，CAS 表头，写入不可变结果并转 committed。失败一起回滚；旧提交的回执不依赖当前 head，后续提交不掩盖较早结果。
 

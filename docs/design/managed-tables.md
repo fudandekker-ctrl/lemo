@@ -80,7 +80,7 @@ TM 在 SQLite 进入 Ready 前，将精确选中集合写入服务根目录的 `
 
 ### 内表单列 identity 分区
 
-受管 Iceberg v2 内表可在 SQL 创建时使用 `WITH (cspark_partition_by = '列名')` 指定一个 BIGINT、INTEGER、DATE、TEXT、BOOLEAN、DECIMAL、TIMESTAMP、TIMESTAMPTZ、BYTEA、REAL、DOUBLE PRECISION、TIME 或 UUID 源字段。PG 建表意图保存字段 ID，TM 使用原生 PartitionSpec 持久化标准分区规格。固定版本决定写入规格，发布前校验当前规格与原基准一致。这些类型都接受追加。显式分区覆盖和数据文件合并适用于现有 BIGINT 分区。
+受管 Iceberg v2 内表可在 SQL 创建时使用 `WITH (cspark_partition_by = '列名')` 指定一个 BIGINT、INTEGER、DATE、TEXT、BOOLEAN、DECIMAL、TIMESTAMP、TIMESTAMPTZ、BYTEA、REAL、DOUBLE PRECISION、TIME 或 UUID 源字段。PG 建表意图保存字段 ID，TM 使用原生 PartitionSpec 持久化标准分区规格。固定版本决定写入规格，发布前校验当前规格与原基准一致。这些类型都接受追加。显式分区覆盖支持当前受管 identity 类型及 NULL；数据文件合并支持同一 identity 分区的固定文件集合。
 
 终端 Task 从已有 Schema 按源字段 ID 取类型，按类型化原列值或 NULL 分组，使用有界活跃 Parquet writer 和独立文件序号。Worker 直写不可变 HDFS 候选，Master 在派发前登记 Attempt 命名空间。TM 原子接收完整关闭清单，Seal 要求选中同一 Attempt 的完整文件组。已确认关闭的落选文件逐一回收，未知关闭的对象继续保留。
 
@@ -90,20 +90,22 @@ Seal 使用 Parquet footer 的列 ID、计数和上下界证明每个非空文�
 
 TIMESTAMP 和 TIMESTAMPTZ 共用有符号微秒统计，分别校验 Parquet 的 UTC 标注，拒绝无穷时间戳分区。BYTEA 复用精确字节上下界校验，manifest 记录 Iceberg binary 值，包括独立于 NULL 的空字节串。浮点按 Iceberg 的位编码分组，归一化 NaN 并区分正负零。DuckDB v2.0.0 的常规 min/max 忽略 NaN，无法证明零的符号，且固定 Arrow 的统计接口未暴露 NaN 计数。受管分区列的 Parquet writer 按实际编码值在每个同值的非空列块写入 `cspark.identity.float_bits`。TM 核对所有 row group 的精确值及 NULL 计数，拒绝缺少证据或分区值不同的文件。普通 Parquet 读者可忽略这项列块元数据，标准 manifest 的分区值由 Iceberg 原生 Float/Double 字面量写出。
 
-TIME 使用日内有符号微秒值，Parquet 需要 INT64、TIME(MICROS) 且 UTC 标注为 false。Worker 拒绝越出一天范围的分区值，TM 还对普通 TIME 列核对 footer 的有效范围；24:00:00 不在 Iceberg TIME 值域内。UUID 使用 DuckDB 原生 128 位值分组，TM 校验 Parquet UUID 标注、固定 16 字节长度及各 row group 的精确上下界一致性，使用原生 Literal::UUID 写 manifest。SQL SMALLINT 声明在 PG 建表及新增列入口规范化为 Iceberg int，PG 映射回 INTEGER；没有在 Catalog 另存 16 位逻辑类型。固定 C++ reader 的 UUID fixed-size-binary 分区解码和 UUID 比较由 `services/catalog/iceberg_partition_patch.py` 在依赖准备阶段补齐。UUID 上下界顺序与 Iceberg Java 1.10.0 Comparators 的 UUID.compareTo 一致，先比较有符号高 64 位再比较有符号低 64 位；Master 使用相同顺序解释摘要，等值条目匹配保留全部 128 位。实现依据固定 iceberg-cpp 的 parquet_schema_util.cc、manifest_adapter.cc、Literal::Time/UUID 和 transform_test.cc 的 identity 测试，以及 DuckDB v2.0.0 的 ParquetUUIDOperator、UUIDStatisticsState 与 test_uuid_cast.test。
+TIME 使用日内有符号微秒值，Parquet 需要 INT64、TIME(MICROS) 且 UTC 标注为 false。Worker 拒绝越出一天范围的分区值，TM 还对普通 TIME 列核对 footer 的有效范围；24:00:00 不在 Iceberg TIME 值域内。UUID 使用 DuckDB 原生 128 位值分组，TM 校验 Parquet UUID 标注、固定 16 字节长度及各 row group 的精确上下界一致性，使用原生 Literal::UUID 写 manifest。SQL SMALLINT 声明在 PG 建表及新增列入口规范化为 Iceberg int，PG 映射回 INTEGER；没有在 Catalog 另存 16 位逻辑类型。固定 C++ reader 的 UUID fixed-size-binary 分区解码、分区行 Scalar 转换和 UUID 比较由 `services/catalog/iceberg_partition_patch.py` 在依赖准备阶段补齐。UUID 上下界顺序与 Iceberg Java 1.10.0 Comparators 的 UUID.compareTo 一致，先比较有符号高 64 位再比较有符号低 64 位；Master 使用相同顺序解释摘要，等值条目匹配保留全部 128 位。实现依据固定 iceberg-cpp 的 parquet_schema_util.cc、manifest_adapter.cc、Literal::Time/UUID 和 transform_test.cc 的 identity 测试，以及 DuckDB v2.0.0 的 ParquetUUIDOperator、UUIDStatisticsState 与 test_uuid_cast.test。
+
+固定 C++ 上游的 manifest adapter 原先把存在的零字节上下界写成 NULL，空 TEXT/BLOB 分区因此可能被原生等值过滤错误排除。依赖适配保留 optional 的存在性，按标准 bytes 编码写出空边界；对旧 manifest 已缺失的字符串/二进制边界，原生等值和 IN 评估保守保留候选，再由条目分区值确认归属。依据同一固定版本的 ManifestAdapter、ManifestEvaluator 和 Conversions 的单值编码；Metadata 契约与 PG 类型化覆盖用例覆盖空边界和旧摘要兼容。
 
 持久校验清单按固定规格读写。分区裁剪范围见[扫描规划](../reference/scan-planning.md#受管-iceberg-分区裁剪)。分区演进仍未开放。自动 manifest 合并处理无分区表。
 
 <a id="显式单分区覆盖"></a>
 ### 显式分区覆盖
 
-`MetadataWrite` 设置 `overwrite=true`，并在 `overwrite_partition` 和 `overwrite_partitions` 中选择一个。集合接受 1 到 10000 个互异的非 NULL BIGINT 值，允许零和负数，按值排序后持久保存。覆盖范围与表身份、原基准和选中文件集合一起绑定到 operation。集合顺序改变可重放，成员变更和切换载荷类型会被拒绝。Seal 仍要求完整关闭的 Attempt。TM 通过 footer 验证每个非空文件只属于指定分区；零行候选提供关闭证据，终态时进入现有回收队列。
+`MetadataWrite` 设置 `overwrite=true`，类型化范围使用 `overwrite_values`，由源字段 ID 和 1 到 10000 个互异的值组成，支持当前受管 identity 类型及 NULL。非 NULL 值采用 Iceberg binary single-value serialization，逻辑类型由固定 Schema 和源字段 ID 绑定；NULL 以独立缺失标记表达，空字符串和空 BLOB 仍为存在的零字节值。原有 `overwrite_partition` / `overwrite_partitions` 保留非 NULL BIGINT 合同，与新载荷互斥。类型化值按规范编码排序后持久保存，总有效字节最多 512 KiB，日志使用十六进制以保留二进制和内嵌 NUL。覆盖范围与表身份、原基准和选中文件集合一起绑定到 operation。集合顺序改变可重放，成员变更和切换载荷类型会被拒绝。Seal 仍要求完整关闭的 Attempt。TM 通过 footer 验证每个非空文件只属于指定分区；零行候选提供关闭证据，终态时进入现有回收队列。
 
 TM 用同一个分区谓词限定 Iceberg `OverwriteFiles` 的删除和冲突范围，历史从原基准快照开始。任一目标分区在此后发生新增或删除，或历史不足以校验时，拒绝整个覆盖。其他分区追加保留。新数据和旧文件移除随同一快照发布，已固定的读者继续读取原快照。
 
 即使某个目标分区没有输出，已有数据也随这次覆盖移除。所有目标分区已无文件、输出零行且冲突校验通过时，TM 在同一个 SQLite 事务中核对已验证的表头并持久保存 `committed` 回执、原返回值和回收意图。该操作不更新表头，不增加 snapshot 或 Catalog revision。成功重放返回原回执指向的版本，即使表头已前进。PG 的显式集合覆盖沿用这套提交语义，语法见[Iceberg 指南](../guides/tables/internal.md)。
 
-依据固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 `OverwriteFiles::Validate`、`MergingSnapshotUpdate` 的历史检查及 `overwrite_files_test` 的分区内外冲突和零新增文件用例。单值使用相等谓词，集合使用原生 `Expressions::In`，由 `Projections` 对 identity 分区做严格和包容投影。原生 SnapshotUpdate 会为已配置的更新创建快照，因此 TM 单独确认无文件变更的请求，沿用原生历史检查及同一 SQLite 表头条件。分区覆盖的 RPC 使用独立载荷并保留原 Schema ID。外层 Schema ID 为拒绝值，旧服务无法将其当作合法的旧写入请求。
+依据固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 `OverwriteFiles::Validate`、`MergingSnapshotUpdate` 的历史检查及 `overwrite_files_test` 的分区内外冲突和零新增文件用例。普通值使用原生相等或 `Expressions::In`，NULL 和 NaN 分别使用 `IsNull` 和 `IsNaN`，以 OR 合并为同一个范围，由 `Projections` 对 identity 分区做严格和包容投影。浮点 identity 保留正负零的不同编码并规范化 NaN。PG 声明只接收字面量及内置转换，Master 在共享 DuckDB 规划实例中绑定和精确转换，随后仅交接分区元数据值，不新增 Stage，也不传递表数据。编码依据同一固定上游的 `Literal::Serialize/Deserialize`、`Conversions::ToBytes/FromBytes`；`StructLikeAccessor::GetLiteral` 按绑定逻辑类型还原 manifest 的物理值。原生 SnapshotUpdate 会为已配置的更新创建快照，因此 TM 单独确认无文件变更的请求，沿用原生历史检查及同一 SQLite 表头条件。分区覆盖的 RPC 使用独立载荷并保留原 Schema ID。外层 Schema ID 为拒绝值，旧服务无法将其当作合法的旧写入请求。
 
 ### 内表快照过期与文件 GC
 
@@ -125,7 +127,7 @@ TM 用同一个分区谓词限定 Iceberg `OverwriteFiles` 的删除和冲突范
 
 ### 内表手动数据文件合并
 
-Master 从受管 Iceberg v2 表的固定读取版本中选择调用方指定的 Parquet 文件。支持无分区表和单列 BIGINT identity 分区表，后者以显式数字值选择非 NULL 分区，省略数字时仅接受 NULL 分区文件。TM 从基准 manifest 验证输入都属于该分区，并根据 Parquet footer 校验输出仍属于同一分区。一次操作仅处理 2 到 32 个不同的当前快照文件、输入合计不超过 64 MiB。一个 Worker 任务沿普通 Parquet 读取和表写入路径逐行复制，产出一个新文件；TM 在 Begin 验证输入范围，在提交时从固定快照取原生文件描述并核对新旧记录总数。
+Master 从受管 Iceberg v2 表的固定读取版本中选择调用方指定的 Parquet 文件。支持无分区表和当前受管单列 identity 类型，包括 NULL 分区。范围由固定基准 manifest 中的选定文件集合决定，TM 验证输入全部同分区，并根据 Parquet footer 校验输出仍属于该分区。可选 BIGINT 数字参数仍是附加范围约束，省略时从固定输入推导真实分区。分区比较使用标准 Iceberg 单值编码，区分空值、NULL、浮点正负零并保留全部 UUID 位；时间逻辑类型由同一固定 Schema/Spec 绑定。一次操作仅处理 2 到 32 个不同的当前快照文件、输入合计不超过 64 MiB。一个 Worker 任务沿普通 Parquet 读取和表写入路径逐行复制，产出一个新文件；TM 在 Begin 验证输入范围，在提交时从固定快照取原生文件描述并核对新旧记录总数。
 
 固定 iceberg-cpp 的 `RewriteFiles` 使用 `ValidateFromSnapshot` 检查新增的行级删除，通过必需删除文件检查拒绝已被替换的输入，并发布 `replace` 快照。选中范围之外的并发追加保留。旧文件继续随保留快照和读事务可读，物理回收由快照过期与 GC 管理。发布仍经过现有所有权、CAS 和原子回执流程，已封存写入按原日志或原请求恢复。
 

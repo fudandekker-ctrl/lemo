@@ -11,7 +11,7 @@
 | DescribeNative | principal、独立原生分析值（最多512KiB） | 独立分析结果或结构化SQLSTATE；不创建查询/Stage/Task |
 | ExplainPlan | principal、partitions、独立保存计划值（最多512KiB） | 实际规划描述或结构化SQLSTATE；不派发Worker |
 | SubmitPlan / SubmitCursorPlan | submission_version=1、partitions、principal、NativeQuery | QuerySubmission.query_id |
-| SubmitWritePlan | submission_version=1（追加）、2（分区覆盖）、3（客户端操作身份）、4（COW DELETE）或 5（COW UPDATE）；operation_id、partitions、principal、输入 NativeQuery、目标 SourceBinding、可选覆盖集合 | QuerySubmission.query_id |
+| SubmitWritePlan | submission_version=1（追加）、2（分区覆盖）、3（客户端操作身份）、4（COW DELETE）、5（COW UPDATE）、6/7（固定文件合并）或 8（类型化分区覆盖）；operation_id、partitions、principal、输入 NativeQuery、目标 SourceBinding、可选覆盖集合 | QuerySubmission.query_id |
 | ReadContext | principal、去重来源名称列表 | 同序结构化来源绑定 |
 | QueryStatus | request_id | id、state、phase、sqlstate、message |
 | WaitQuery | request_id、wait_ms（1..1000） | 同 QueryStatus；终态立即回复，否则有界等待 |
@@ -527,4 +527,6 @@ TinyInt（14）、UTinyInt（15）、USmallInt（16）、UInteger（17）、UBig
 
 受管内表 DROP 通过同一 RPC 的 `drop_table` 字段发起，以 `drop` 返回固定旧对象身份和提交结果。首次提交校验注册目标。恢复及确认根据元信息服务保存的原请求定位，保留来源改绑前的操作身份。
 
-手动文件合并通过 `SubmitWritePlan` v6 发送无分区表的固定目标绑定与文件路径集合；v7 用于单个 BIGINT identity 分区，并携带显式分区值。Master 验证查询为该绑定的逐列复制，将扫描限制在读事务已固定的文件集合内。
+`SubmitWritePlan` v8 使用独立的 `overwrite_scope` NativeQuery 表达一个未使用的单列 VALUES 声明，只允许字面量及转换，不读取来源或执行普通查询阶段。旧版本不得携带该字段。保存 Statement 同样使用 v8，保留 v2–v7 读取。PG 在自动提交、READ COMMITTED 和原 DELETE 权限检查下提交；Master 用现有 DuckDB Binder 验证、精确转换为分区列类型，然后交给元信息服务的类型化覆盖载荷。零行无变化回执允许返回原 revision。
+
+手动文件合并通过 `SubmitWritePlan` v6 发送无分区表或同一受管 identity 分区的固定目标绑定与文件路径集合；v7 用于单个 BIGINT identity 分区，并携带显式分区值。Master 验证查询为该绑定的逐列复制，将扫描限制在读事务已固定的文件集合内。

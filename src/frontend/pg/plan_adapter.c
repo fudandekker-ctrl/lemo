@@ -257,6 +257,8 @@ typedef struct PlanContext {
     uint32 native_aggregate_capacity;
     const char *bindings[128];
 } PlanContext;
+static void *native_composition_value(Query *query,PlanContext *context,List *seeds);
+static void native_prepare_query_types(ParseState *pstate,Query *query);
 static CsparkPgExpr *native_window_value(WindowFunc *window,PlanContext *context);
 static CsparkPgExpr *native_aggregate_value(Aggref *aggregate,PlanContext *context);
 static bool supported_join(JoinType type) {
@@ -824,7 +826,6 @@ static char *overwrite_partition_values(Query *q) {
     Query *values;
     RangeTblEntry *input;
     ListCell *row;
-    StringInfoData keys;
     if (!q->cteList) return NULL;
     if (list_length(q->cteList) != 1 || q->hasRecursive)
         cspark_pg_unsupported("INSERT supports only the cspark_overwrite_partitions CTE");
@@ -836,7 +837,7 @@ static char *overwrite_partition_values(Query *q) {
     if (values->commandType != CMD_SELECT || values->cteList || list_length(values->rtable) != 1 ||
         list_length(values->targetList) != 1 || values->sortClause || values->limitCount ||
         values->limitOffset || values->rowMarks)
-        cspark_pg_unsupported("overwrite requires a single column of literal BIGINT VALUES");
+        cspark_pg_unsupported("overwrite requires a single column of literal VALUES");
     if (!values->jointree || values->jointree->quals ||
         list_length(values->jointree->fromlist) != 1 || values->distinctClause ||
         values->groupClause || values->groupingSets || values->havingQual ||
@@ -851,37 +852,42 @@ static char *overwrite_partition_values(Query *q) {
         cspark_pg_unsupported("overwrite scope must project the literal VALUES column");
     input = linitial_node(RangeTblEntry, values->rtable);
     if (input->rtekind != RTE_VALUES || input->alias || !input->values_lists || list_length(input->values_lists) > 10000)
-        cspark_pg_unsupported("overwrite requires 1 to 10000 BIGINT partition values");
-    initStringInfo(&keys);
+        cspark_pg_unsupported("overwrite requires 1 to 10000 partition values");
     foreach(row, input->values_lists) {
         List *entry = lfirst(row);
         if (list_length(entry) != 1) cspark_pg_unsupported("overwrite requires a single VALUES column");
         Node *value = linitial(entry);
-        Const *literal;
-        int64 key;
-        /* VALUES can promote integer literals to a common BIGINT or NUMERIC.
-         * Strip only exact, built-in widening casts. */
-        if (IsA(value, FuncExpr)) {
-            FuncExpr *cast = (FuncExpr *) value;
-            if (cast->funcformat == COERCE_IMPLICIT_CAST && list_length(cast->args) == 1 && (cast->funcid == F_INT8_INT4 ||
-                cast->funcid == F_NUMERIC_INT4 || cast->funcid == F_NUMERIC_INT8))
+        while (IsA(value, RelabelType) || IsA(value, FuncExpr)) {
+            if (IsA(value, RelabelType)) value = (Node *)((RelabelType *)value)->arg;
+            else {
+                FuncExpr *cast = (FuncExpr *)value;
+                bool numeric_typmod = cast->funcid == F_NUMERIC_NUMERIC_INT4 &&
+                    list_length(cast->args) == 2 && IsA(lsecond(cast->args), Const) &&
+                    ((Const *)lsecond(cast->args))->consttype == INT4OID &&
+                    !((Const *)lsecond(cast->args))->constisnull;
+                if (cast->funcformat == COERCE_EXPLICIT_CALL ||
+                    (list_length(cast->args) != 1 && !numeric_typmod) ||
+                    get_func_namespace(cast->funcid) != PG_CATALOG_NAMESPACE)
+                    cspark_pg_unsupported("overwrite scope requires literals and built-in casts");
                 value = linitial(cast->args);
+            }
         }
-        if (!IsA(value, Const) || ((Const *) value)->constisnull)
-            cspark_pg_unsupported("overwrite partition values must be non-NULL BIGINT literals");
-        literal = castNode(Const, value);
-        if (literal->consttype == INT8OID) key = DatumGetInt64(literal->constvalue);
-        else if (literal->consttype == INT4OID) key = DatumGetInt32(literal->constvalue);
-        else if (literal->consttype == NUMERICOID) {
-            char *text = DatumGetCString(DirectFunctionCall1(numeric_out, literal->constvalue));
-            key = DatumGetInt64(DirectFunctionCall1(int8in, CStringGetDatum(text)));
-        } else {
-            cspark_pg_unsupported("overwrite partition values must be BIGINT literals");
-            return NULL;
-        }
-        appendStringInfo(&keys, INT64_FORMAT " ", key);
+        if (!IsA(value, Const)) cspark_pg_unsupported("overwrite scope requires literal values");
     }
-    return keys.data;
+    /* VALUES can lose the common NUMERIC typmod when one row is NULL.
+     * Use the normal Binder preparation on an owned scope before export. */
+    values = copyObject(values);
+    native_prepare_query_types(NULL, values);
+    PlanContext context;
+    memset(&context, 0, sizeof(context));
+    context.validating = true;
+    void *volatile owned = NULL;
+    char *wire = NULL;
+    PG_TRY(); {
+        owned = native_composition_value(values, &context, NIL);
+        wire = pstrdup(cspark_pg_plan_wire(owned));
+    } PG_FINALLY(); {cspark_pg_plan_free(owned);} PG_END_TRY();
+    return wire;
 }
 /* INSERT is compiled as an owned SELECT plus a fixed target descriptor.
  * Its target ACL stays in PlannedStmt, but no ModifyTable or FDW writer runs. */
@@ -1089,7 +1095,6 @@ static bool native_integer_sum(Node *node,void *unused){
     if(IsA(node,Query))return query_tree_walker((Query *)node,native_integer_sum,NULL,QTW_EXAMINE_SORTGROUP);
     return expression_tree_walker(node,native_integer_sum,unused);
 }
-static void native_prepare_query_types(ParseState *pstate,Query *query);
 void cspark_pg_prepare_native_query(ParseState *pstate,Query *query) {
     if(!query->externalFunctionChecksSet){List *functions=NIL;function_checks((Node *)query,&functions);
         if(list_length(functions)>10000)cspark_pg_unsupported("function permission identity limit");

@@ -103,3 +103,7 @@ SQL CREATE 的 `create` 字段携带 PG namespace/owner 恢复身份与规范列
 `GetRewriteOperation` 和 `ResumeRewriteOperation` 接收受管表及单分区合并 operation ID。查找只匹配原操作记录。恢复只在 ready 或 committing 接续原提交；终态返回原回执或冲突原因，preparing 返回原状态。
 
 `AbortUnsealedRewrite` 携带原分区合并写入请求，由调用方先确认旧计算退出。TM 在表级锁内匹配操作身份，裁决 preparing；若未登记则按原完整请求记录 aborted，封住迟到的 BeginWrite。其他已登记状态直接返回，已封存输出仍可恢复。
+
+### 类型化 identity 覆盖范围
+
+`MetadataWrite.partition_values_overwrite` 与旧单值/集合覆盖、COW 和文件重写载荷互斥。外层 `schema_id=-1`，真实 Schema ID、源字段 ID 和值集合放在新载荷内，旧服务不能忽略新字段后执行全表覆盖。值采用 Iceberg binary single-value serialization，字段存在性区分 NULL 与空 bytes。TM 核对固定 identity 源、逻辑类型、规范编码、TIME 日内范围和 DECIMAL 精度，并验证每个非空 Parquet 的分区属于选定集合。范围随 operation 持久保存，值排序不影响重放身份。提交、冲突、无变化回执与恢复见[显式分区覆盖设计](../design/managed-tables.md#显式分区覆盖)。

@@ -292,7 +292,9 @@ void *cspark_pg_delete_plan(const char *query,const char *target,const char *fie
 void *cspark_pg_insert_plan(const char *query,const char *target,const char *partitions,CsparkPgError *error){return cspark::guard(error,[&]()->void *{
     cspark::StatementPlan statement{cspark::decode_native_query(cspark::Adapter::text_wire(query)),
                                   cspark::decode_source_binding(cspark::Adapter::text_wire(target))};
-    if (partitions) {
+    if (partitions && std::strncmp(partitions, "CSPARK_NATIVE_QUERY", 19) == 0) {
+        statement.overwrite_scope = cspark::decode_native_query(partitions);
+    } else if (partitions) {
         std::istringstream keys(partitions);
         int64_t key;
         while (keys >> key) statement.overwrite_partitions.push_back(key);

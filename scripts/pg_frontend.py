@@ -12,6 +12,24 @@ import subprocess
 
 ROOT=Path(__file__).resolve().parents[1]
 
+def require_unprivileged_user():
+    if os.geteuid() == 0:
+        raise ValueError('PostgreSQL requires a non-root OS user; run the test/container as its unprivileged owner (--user is a database role, not an OS user switch)')
+
+def preflight_init(root, socket):
+    require_unprivileged_user()
+    if root.exists():
+        raise ValueError('frontend directory already exists: ' + str(root))
+    if not root.parent.is_dir() or not os.access(root.parent, os.W_OK | os.X_OK):
+        raise ValueError('frontend parent directory must exist and be writable: ' + str(root.parent))
+    if socket.exists():
+        if not socket.is_dir() or socket.stat().st_uid != os.geteuid():
+            raise ValueError('socket directory must be owned by the current OS user: ' + str(socket))
+        if not os.access(socket, os.W_OK | os.X_OK):
+            raise ValueError('socket directory is not writable: ' + str(socket))
+    elif not socket.parent.is_dir() or not os.access(socket.parent, os.W_OK | os.X_OK):
+        raise ValueError('socket parent directory must exist and be writable: ' + str(socket.parent))
+
 def literal(value):return "'"+str(value).replace("'","''")+"'"
 def identifier(value):return '"'+value.replace('"','""')+'"'
 def host_network(value):
@@ -52,6 +70,8 @@ def main():
         if name=='bind':p.add_argument('--schema',default='business');p.add_argument('--relation',required=True);p.add_argument('--source',required=True)
     args=parser.parse_args();root=args.root.resolve()
     if args.command=='init':
+        socket=(args.socket_dir or Path('/tmp')/('cspark-pg-'+hashlib.sha256(str(root).encode()).hexdigest()[:12])).resolve()
+        preflight_init(root, socket)
         install=args.deps.resolve()/'install';module=args.module.resolve()
         if command([install/'bin/pg_config','--version'],capture=True).strip()!='PostgreSQL 17.4':raise ValueError('requires pinned PostgreSQL 17.4')
         provenance=json.loads((args.deps.resolve()/'portal-build.json').read_text())
@@ -61,7 +81,6 @@ def main():
         if not 1<=args.port<=65535:raise ValueError('invalid port')
         password_environment(args)
         root.mkdir(mode=0o700);(root/'modules').mkdir();shutil.copy2(module,root/'modules/cspark_pg.so')
-        socket=(args.socket_dir or Path('/tmp')/('cspark-pg-'+hashlib.sha256(str(root).encode()).hexdigest()[:12])).resolve()
         socket.mkdir(mode=0o700,exist_ok=True)
         if socket.stat().st_uid!=os.getuid():raise ValueError('socket directory has a different owner')
         command([install/'bin/initdb','-D',root/'data','--username',args.user,'--auth-local',args.auth_local,'--auth-host','scram-sha-256','--pwfile',args.password_file.resolve(),'--no-locale','--encoding=UTF8'])
