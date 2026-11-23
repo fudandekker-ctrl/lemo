@@ -2,8 +2,10 @@
 #include "cspark/execution/spark_plan_rdd_backend.hpp"
 #include "cspark/execution/spark_plan.hpp"
 #include "cspark/native_planning/fixed_scan.hpp"
+#include "cspark/native_planning/hash_contract.hpp"
 #include "cspark/rdd/rdd.hpp"
 #include <optional>
+#include <limits>
 #include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
 #include "cspark/execution/shuffle_partition_spec.hpp"
 #include "cspark/rdd/shuffle_dependency.hpp"
@@ -113,8 +115,10 @@ class NativeShuffledRDDPartition final : public rdd::Partition {
 public:
     NativeShuffledRDDPartition(int32_t index, std::shared_ptr<const execution::ShufflePartitionSpec> spec)
         : index_(index), spec_(std::move(spec)) {
-        if (index_ != 0 || !spec_) throw std::invalid_argument("native Gather partition requires index zero and spec");
-        execution::require_single_coalesced_spec(*spec_);
+        const auto range=std::dynamic_pointer_cast<const execution::CoalescedPartitionSpec>(spec_);
+        if (index_ < 0 || index_ == std::numeric_limits<int32_t>::max() || !range ||
+            range->start_reducer_index != index_ || range->end_reducer_index != index_ + 1)
+            throw std::invalid_argument("native Shuffle partition requires ordinary CoalescedPartitionSpec [i,i+1)");
     }
     int32_t index() const override { return index_; }
     const std::shared_ptr<const execution::ShufflePartitionSpec> &spec() const { return spec_; }
@@ -122,12 +126,31 @@ private:
     const int32_t index_;
     const std::shared_ptr<const execution::ShufflePartitionSpec> spec_;
 };
+// Immutable qualification for the native batch hash family. Ordinals refer
+// to the sealed producer storage schema, preserving key order and repetitions.
+class NativeHashShuffleBinding final {
+public:
+    const native_physical::NativeHashContract &hash() const { return hash_; }
+    const std::vector<uint32_t> &input_ordinals() const { return input_ordinals_; }
+    const std::vector<catalyst::ExprId> &key_expr_ids() const { return key_expr_ids_; }
+    void validate(const catalyst::HashPartitioning &, const execution::SparkPlan::Attributes &, const Schema &) const;
+private:
+    friend class NativeSparkPlanRDDBackend;
+    NativeHashShuffleBinding(const catalyst::HashPartitioning &, execution::SparkPlan::Attributes, Schema);
+    const int32_t buckets_;
+    const execution::SparkPlan::Attributes input_;
+    const Schema schema_;
+    const std::vector<uint32_t> input_ordinals_;
+    const std::vector<catalyst::ExprId> key_expr_ids_;
+    const native_physical::NativeHashContract hash_;
+};
 class NativeShuffledRDD final : public NativeBatchRDD {
 public:
     const std::shared_ptr<NativeBatchRDD> &parent() const { return parent_; }
     const std::shared_ptr<NativeBatchShuffleDependency> &dependency() const { return dependency_; }
     const std::shared_ptr<const NativeShuffleHandle> &handle() const { return handle_; }
     const Schema &input_schema() const { return input_schema_; }
+    const std::shared_ptr<const NativeHashShuffleBinding> &hash_binding() const { return hash_binding_; }
     const std::vector<std::shared_ptr<const execution::ShufflePartitionSpec>> &partition_specs() const { return specs_; }
     const NativeBatchRDD &boundary_rdd() const override { return *this; }
     const NativeDataSourceRDD &source_rdd() const override;
@@ -139,11 +162,13 @@ protected:
 private:
     friend class NativeSparkPlanRDDBackend;
     NativeShuffledRDD(std::shared_ptr<NativeBatchRDD>, execution::SparkPlan::Ptr,
-        std::shared_ptr<NativeBatchShuffleDependency>, std::shared_ptr<const NativeRDDPlanningServices>);
+        std::shared_ptr<NativeBatchShuffleDependency>, std::shared_ptr<const NativeRDDPlanningServices>,
+        std::shared_ptr<const NativeHashShuffleBinding>);
     const std::shared_ptr<NativeBatchRDD> parent_;
     const std::shared_ptr<NativeBatchShuffleDependency> dependency_;
     const std::shared_ptr<const NativeShuffleHandle> handle_;
     const Schema input_schema_;
+    const std::shared_ptr<const NativeHashShuffleBinding> hash_binding_;
     const std::vector<std::shared_ptr<const execution::ShufflePartitionSpec>> specs_;
     const rdd::Partitioner::Ptr partitioner_;
     Partitions partitions_;

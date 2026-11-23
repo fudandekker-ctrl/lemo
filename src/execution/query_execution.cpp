@@ -27,6 +27,7 @@
 #include "cspark/catalyst/plans/logical/command.hpp"
 #include "cspark/catalyst/plans/logical/return_answer.hpp"
 #include "cspark/common/cancelled.hpp"
+#include <algorithm>
 #include <atomic>
 namespace cspark::execution {
 namespace c = catalyst;
@@ -46,9 +47,14 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
         if (std::dynamic_pointer_cast<const datasources::v2::BatchScanExec>(node)) return;
         const auto shuffle = std::dynamic_pointer_cast<const exchange::ShuffleExchangeExec>(node);
         const bool single = shuffle && std::dynamic_pointer_cast<const c::SinglePartition>(shuffle->output_partitioning());
-        if ((!std::dynamic_pointer_cast<const ProjectExec>(node) && !std::dynamic_pointer_cast<const FilterExec>(node) && !single) ||
+        const auto hash = shuffle ? std::dynamic_pointer_cast<const c::HashPartitioning>(shuffle->output_partitioning()) : nullptr;
+        const bool native_hash = hash && hash->num_partitions() >= 2 && hash->num_partitions() <= 4096 &&
+            !hash->expressions().empty() && std::all_of(hash->expressions().begin(), hash->expressions().end(), [](const auto &key) {
+                return bool(std::dynamic_pointer_cast<const c::AttributeReference>(key)) && key->deterministic();
+            });
+        if ((!std::dynamic_pointer_cast<const ProjectExec>(node) && !std::dynamic_pointer_cast<const FilterExec>(node) && !single && !native_hash) ||
                 node->children().size() != 1)
-            throw UnsupportedQueryExecutionPath("native RDD profile supports only Scan/Filter/Project/Single Shuffle: " + node->node_name());
+            throw UnsupportedQueryExecutionPath("native RDD profile supports only Scan/Filter/Project/Single or qualified Hash Shuffle: " + node->node_name());
         node = node->children()[0];
     }
 }

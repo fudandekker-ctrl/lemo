@@ -201,6 +201,24 @@ void count_one_shuffle_profile(Fixture &f) {
             rejects<c::UnsupportedOptimizerPath>([&] { optimizer.execute(outside); });
         }
     }
+    const auto fields = projected->output();
+    const auto hash_input = std::make_shared<c::RepartitionByExpression>(
+        c::LogicalPlan::Expressions{fields[2], fields[0], fields[2]}, projected, 4);
+    const auto hash_optimized = optimizer.execute(hash_input);
+    validate_native_optimizer_read_plan(*f.connection, hash_optimized, c::OptimizerReadPhase::After);
+    const auto hash_physical = std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(planner->plan(hash_optimized).next());
+    const auto hash_partitioning = hash_physical ? std::dynamic_pointer_cast<const c::HashPartitioning>(hash_physical->output_partitioning()) : nullptr;
+    check(hash_partitioning && hash_partitioning->num_partitions() == 4 && hash_partitioning->expressions().size() == 3 &&
+        hash_partitioning->expressions()[0]->semantic_equals(*fields[2]) &&
+        hash_partitioning->expressions()[1]->semantic_equals(*fields[0]) &&
+        hash_partitioning->expressions()[2]->semantic_equals(*fields[2]) && same_output(hash_physical, hash_optimized),
+        "default Optimizer/Planner lost Hash key order, duplicate occurrence, count or child output");
+    for (const auto &outside : std::vector<LP>{
+            std::make_shared<c::RepartitionByExpression>(c::LogicalPlan::Expressions{fields[0]}, projected, std::nullopt),
+            std::make_shared<c::RepartitionByExpression>(c::LogicalPlan::Expressions{fields[0]}, projected, 4097),
+            std::make_shared<c::RepartitionByExpression>(c::LogicalPlan::Expressions{c::Literal::true_literal()}, projected, 4)})
+        for (auto phase : {c::OptimizerReadPhase::Before, c::OptimizerReadPhase::After})
+            rejects<c::UnsupportedOptimizerPath>([&] { validate_native_optimizer_read_plan(*f.connection, outside, phase); });
     check(f.splits == 0, "profile/optimizer/Planner must not invoke partition planning or source reading");
 }
 class Escape final : public c::Rule<c::LogicalPlan> {

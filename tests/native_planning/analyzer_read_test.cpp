@@ -70,6 +70,19 @@ void native_domain(d::Connection &connection) {
             std::make_shared<c::Repartition>(1, false, plan), std::make_shared<c::Repartition>(2, false, plan),
             std::make_shared<c::RepartitionByExpression>(c::LogicalPlan::Expressions{}, plan, 1)})
         rejects<c::UnsupportedAnalysisPath>([&] { validate_native_analyzer_read_plan(connection, outside); });
+    const auto fields = plan->output();
+    const auto hash = std::make_shared<c::RepartitionByExpression>(
+        c::LogicalPlan::Expressions{fields[1], fields[0], fields[1]}, plan, 4);
+    validate_native_analyzer_read_plan(connection, hash);
+    check(same_output(hash, plan) && !hash->analyzed(), "Hash read proof changed original output/analysis state");
+    for (const auto &outside : std::vector<LP>{
+            std::make_shared<c::RepartitionByExpression>(c::LogicalPlan::Expressions{fields[0]}, plan, std::nullopt),
+            std::make_shared<c::RepartitionByExpression>(c::LogicalPlan::Expressions{fields[0]}, plan, 4097),
+            std::make_shared<c::RepartitionByExpression>(c::LogicalPlan::Expressions{c::Literal::true_literal()}, plan, 4)})
+        rejects<c::UnsupportedAnalysisPath>([&] { validate_native_analyzer_read_plan(connection, outside); });
+    auto foreign_key = std::make_shared<c::AttributeReference>("key", d::LogicalType::BIGINT, false);
+    rejects<std::invalid_argument>([&] { validate_native_analyzer_read_plan(connection,
+        std::make_shared<c::RepartitionByExpression>(c::LogicalPlan::Expressions{foreign_key}, plan, 4)); });
     auto project = std::dynamic_pointer_cast<const c::Project>(plan);
     auto input = project->child();
     auto foreign = std::make_shared<c::AttributeReference>("key", d::LogicalType::BIGINT, false);

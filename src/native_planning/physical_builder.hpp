@@ -1,5 +1,6 @@
 #pragma once
 #include "cspark/native_planning/physical.hpp"
+#include "cspark/native_planning/hash_contract.hpp"
 #include "cspark/native_planning/compilation_identity.hpp"
 #include <duckdb/planner/expression/bound_window_expression.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
@@ -25,7 +26,6 @@ NativePlanningOptions binding_options(const PhysicalBuildOptions &);
 void check_materialized_types(const duckdb::vector<duckdb::LogicalType> &);
 duckdb::vector<duckdb::LogicalType> boundary_types(duckdb::LogicalOperator &);
 physical::ValueRole boundary_role(const duckdb::LogicalType &);
-physical::ComparisonSemantics comparison(const duckdb::LogicalType &);
 const physical::PhysicalColumn &bound_column(const duckdb::vector<duckdb::ColumnBinding> &,
     duckdb::ColumnBinding, const physical::Columns &);
 NativeLogicalPlan native_plan(duckdb::unique_ptr<duckdb::LogicalOperator>, const physical::Columns &);

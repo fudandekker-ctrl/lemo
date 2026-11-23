@@ -4,6 +4,7 @@
 #include "cspark/execution/datasources/v2/batch_scan_exec.hpp"
 #include "cspark/spark_task/native_rdd.hpp"
 #include "cspark/native_planning/task.hpp"
+#include "cspark/native_planning/hash_contract.hpp"
 #include "cspark/master/execution_regions.hpp"
 #include "cspark/plan/source_inputs.hpp"
 #include "cspark/plan/capacity.hpp"
@@ -48,39 +49,57 @@ struct Region {
     std::shared_ptr<NativeBatchRDD> root, boundary;
     std::vector<e::SparkPlan::Ptr> steps;
 };
-void validate_gather(const std::shared_ptr<NativeShuffledRDD> &shuffle) {
+void validate_shuffle(const std::shared_ptr<NativeShuffledRDD> &shuffle) {
     const auto &parent = shuffle->parent();
     require(bool(parent) && parent->context() == shuffle->context() && parent->services() == shuffle->services(),
-        "native Gather has a foreign parent/context/services");
+        "native Shuffle has a foreign parent/context/services");
     const auto &dependency = shuffle->dependency();
     const auto dependencies = shuffle->dependencies();
     require(dependency && dependencies->size() == 1 &&
         std::dynamic_pointer_cast<NativeBatchShuffleDependency>(dependencies->front()) == dependency &&
         dependency->rdd() == parent && dependency->shuffle_rdd() == parent,
-        "native Gather differs from its actual typed wide dependency");
+        "native Shuffle differs from its actual typed wide dependency");
     require(!dependency->has_key_ordering() && !dependency->has_aggregator() && !dependency->map_side_combine() &&
         !dependency->serializer() && !dependency->shuffle_writer_processor(),
-        "native Gather declaration acquired unqualified key/combine/IO roles");
+        "native Shuffle declaration acquired unqualified key/combine/IO roles");
     require(bool(shuffle->handle()) && shuffle->handle()->dependency() == dependency,
-        "native Gather requires its live native declaration handle");
+        "native Shuffle requires its live native declaration handle");
     shuffle->handle()->validate(dependency);
-    require(shuffle->handle()->num_partitions() == 1 &&
-        bool(std::dynamic_pointer_cast<const rdd::ConstantPartitioner>(dependency->partitioner())),
-        "native Gather requires its actual single reducer partitioner");
     const auto physical = std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(shuffle->region());
-    require(physical && std::dynamic_pointer_cast<const c::SinglePartition>(physical->output_partitioning()) &&
-        physical->children().size() == 1 && physical->children()[0]->fast_equals(*parent->region()) &&
-        same_attributes(physical->output(), parent->region()->output()),
-        "native Gather does not match its selected physical Exchange");
+    require(physical && physical->children().size() == 1 &&
+        physical->children()[0]->fast_equals(*parent->region()) && same_attributes(physical->output(), parent->region()->output()),
+        "native Shuffle does not match its selected physical Exchange");
     require(shuffle->input_schema() == native_rdd_task_output_schema(*parent),
-        "native Gather input schema differs from its producer output");
+        "native Shuffle input schema differs from its producer output");
+    const auto single = std::dynamic_pointer_cast<const c::SinglePartition>(physical->output_partitioning());
+    const auto hash = std::dynamic_pointer_cast<const c::HashPartitioning>(physical->output_partitioning());
+    const auto binding = shuffle->hash_binding();
+    const auto count = physical->output_partitioning()->num_partitions();
+    require(count > 0 && count <= 4096 && shuffle->handle()->num_partitions() == count,
+        "native Shuffle physical/registered reducer count differs");
+    if (single) {
+        require(!binding && count == 1 &&
+            bool(std::dynamic_pointer_cast<const rdd::ConstantPartitioner>(dependency->partitioner())),
+            "native Gather requires its actual single reducer partitioner");
+    } else {
+        require(bool(hash) && bool(binding) &&
+            bool(std::dynamic_pointer_cast<const rdd::PartitionIdPassthrough>(dependency->partitioner())),
+            "native Hash requires its sealed binding and actual PartitionIdPassthrough");
+        binding->validate(*hash,parent->region()->output(),shuffle->input_schema());
+    }
+    require(dependency->partitioner()->num_partitions() == count,
+        "native Shuffle dependency partitioner count differs");
     const auto parts = shuffle->partitions();
-    require(parts->size() == 1 && shuffle->partition_specs().size() == 1,
-        "native Gather requires one actual reducer partition");
-    const auto part = std::dynamic_pointer_cast<const NativeShuffledRDDPartition>(parts->front());
-    require(part && part->index() == 0 && part->spec() == shuffle->partition_specs().front(),
-        "native Gather partition differs from its original spec");
-    e::require_single_coalesced_spec(*part->spec());
+    require(parts->size() == size_t(count) && shuffle->partition_specs().size() == size_t(count),
+        "native Shuffle requires its complete ordinary reducer partition domain");
+    for (int32_t i = 0; i < count; ++i) {
+        const auto part = std::dynamic_pointer_cast<const NativeShuffledRDDPartition>(parts->at(size_t(i)));
+        require(part && part->index() == i && part->spec() == shuffle->partition_specs()[size_t(i)],
+            "native Shuffle partition differs from its original spec");
+        const auto spec = std::dynamic_pointer_cast<const e::CoalescedPartitionSpec>(part->spec());
+        require(spec && spec->start_reducer_index == i && spec->end_reducer_index == i + 1,
+            "native Shuffle requires ordinary per-reducer CoalescedPartitionSpec [i,i+1)");
+    }
 }
 std::vector<Region> regions(const std::shared_ptr<NativeBatchRDD> &root) {
     std::vector<Region> result;
@@ -101,10 +120,10 @@ std::vector<Region> regions(const std::shared_ptr<NativeBatchRDD> &root) {
                 break;
             }
             if (const auto shuffle = std::dynamic_pointer_cast<NativeShuffledRDD>(boundary)) {
-                validate_gather(shuffle); break;
+                validate_shuffle(shuffle); break;
             }
             const auto narrow = std::dynamic_pointer_cast<NativeNarrowRDD>(boundary);
-            require(bool(narrow), "unknown/exchange/join/source-free RDD is outside the native Source/Narrow/Gather domain");
+            require(bool(narrow), "unknown/exchange/join/source-free RDD is outside the native Source/Narrow/Single-Gather/Hash domain");
             one_to_one(narrow, narrow->parent());
             require(narrow->region()->children().size() == 1 &&
                 narrow->region()->children()[0]->fast_equals(*narrow->parent()->region()) &&
@@ -163,21 +182,52 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
     auto captured_conf = sql->captured_execution_conf_scope();
     unmaterialized(sql);
     const auto root = std::dynamic_pointer_cast<NativeBatchRDD>(sql->sql_rdd);
-    require(bool(root), "SQLExecutionRDD has no known native Source/Narrow/Gather parent");
+    require(bool(root), "SQLExecutionRDD has no known native Source/Narrow/Single-Gather/Hash parent");
     one_to_one(sql, root);
     const auto lineage = regions(root);
     pc::PhysicalComputationPlan graph; graph.identity = identity; graph.session = session;
     graph.execution.partition_count = uint32_t(root->get_num_partitions());
-    graph.execution.strategy_reason = "Spark SQLExecutionRDD native Source/Narrow/Gather lineage / selected closed Task regions";
+    graph.execution.strategy_reason = "Spark SQLExecutionRDD native Source/Narrow/Single-Gather/Hash lineage / selected closed Task regions";
     uint64_t next_node = 1, next_dataset = 1, next_value = 1, next_region = 1, next_source = 1;
     uint32_t next_computation = 1, next_exchange = 1;
+    // Only actual qualified Hash keys acquire native comparison metadata.
+    // Keeping non-key columns unchanged preserves the existing narrow/Gather
+    // domain: comparison(HUGEINT) carries decoded_type, whose physical owner
+    // is a private NativeValue role rather than this adapter's Business column.
+    std::unordered_map<c::ExprId,p::HashContract,c::ExprIdHash> hash_columns;
+    for (const auto &region : lineage) {
+        const auto shuffle = std::dynamic_pointer_cast<NativeShuffledRDD>(region.boundary);
+        if (!shuffle || !shuffle->hash_binding()) continue;
+        const auto &binding = *shuffle->hash_binding();
+        const auto &ids = binding.key_expr_ids();
+        const auto &contract = binding.hash().physical_contract();
+        require(ids.size() == binding.input_ordinals().size() && ids.size() == contract.key_types.size() &&
+            ids.size() == contract.comparisons.size(), "native Hash binding signature width differs");
+        for (size_t i = 0; i < ids.size(); ++i) {
+            auto fact = contract;
+            fact.key_types = {contract.key_types[i]}; fact.comparisons = {contract.comparisons[i]};
+            const auto found = hash_columns.emplace(ids[i],fact);
+            require(found.second || p::same_hash_contract(found.first->second,fact),
+                "native Hash key ExprId has conflicting native comparison facts");
+        }
+    }
     std::unordered_map<c::ExprId,p::ValueId,c::ExprIdHash> values;
     const auto columns = [&](const e::SparkPlan::Attributes &attributes) {
         p::Columns output;
         for (const auto &attribute : attributes) {
             auto found = values.find(attribute->expr_id());
             if (found == values.end()) found = values.emplace(attribute->expr_id(),p::ValueId(next_value++)).first;
-            output.push_back({found->second,attribute->name(),attribute->data_type(),attribute->nullable(),p::ValueRole::Business,{}});
+            p::ComparisonSemantics comparison;
+            const auto key = hash_columns.find(attribute->expr_id());
+            if (key != hash_columns.end()) {
+                auto actual = key->second;
+                actual.key_types = {attribute->data_type()};
+                actual.comparisons = {native_physical::comparison(attribute->data_type())};
+                require(p::same_hash_contract(key->second,actual),
+                    "native Hash key ExprId type/comparison differs across regions");
+                comparison = key->second.comparisons.front();
+            }
+            output.push_back({found->second,attribute->name(),attribute->data_type(),attribute->nullable(),p::ValueRole::Business,std::move(comparison)});
         }
         return output;
     };
@@ -195,13 +245,13 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         const auto &region = lineage[ordinal];
         const auto source = std::dynamic_pointer_cast<NativeDataSourceRDD>(region.boundary);
         const auto shuffle = std::dynamic_pointer_cast<NativeShuffledRDD>(region.boundary);
-        require(bool(source) != bool(shuffle), "native region requires its actual Source or Gather boundary");
+        require(bool(source) != bool(shuffle), "native region requires its actual Source or Shuffle boundary");
         const bool final = ordinal + 1 == lineage.size();
         Schema output_schema;
         if (final) output_schema = native_rdd_task_output_schema(*region.root,storage_output_schema);
         else {
             const auto downstream = std::dynamic_pointer_cast<NativeShuffledRDD>(lineage[ordinal+1].boundary);
-            require(downstream && downstream->parent() == region.root, "native Gather parent is not its preceding region");
+            require(downstream && downstream->parent() == region.root, "native Shuffle parent is not its preceding region");
             output_schema = downstream->input_schema();
             (void)native_rdd_task_output_schema(*region.root,output_schema);
         }
@@ -214,10 +264,10 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
             external = {0,p::DatasetId(next_dataset++),columns(source->region()->output())};
             input_schema = source->input()->definition().schema;
         } else {
-            require(previous && previous_output && !graph.computations.empty(), "native Gather has no actual map computation");
+            require(previous && previous_output && !graph.computations.empty(), "native Shuffle has no actual map computation");
             input_ref = *previous; external = *previous_output; input_schema = shuffle->input_schema();
             require(same_attributes(shuffle->parent()->region()->output(), region.root->input_boundary()->output()),
-                "native Gather consumer schema/ExprIds differ from its actual producer");
+                "native Shuffle consumer schema/ExprIds differ from its actual producer");
         }
         const p::NodeId node_id = source && region.steps.empty() ? input_ref.node : p::NodeId(next_node++);
         p::NodeDescription description{node_id,{},{{0,p::DatasetId(next_dataset++),columns(region.root->region()->output())}},{},{}};
@@ -237,7 +287,15 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
             if (region.steps.empty()) {
                 require(bool(shuffle), "empty native computation is not a real Shuffle reader");
                 request.kind = p::PhysicalNodeKind::Exchange;
-                p::ExchangeSpec spec; spec.mode = p::ExchangeMode::Gather; spec.buckets = 1;
+                p::ExchangeSpec spec;
+                spec.buckets = uint32_t(shuffle->handle()->num_partitions());
+                if (const auto &hash = shuffle->hash_binding()) {
+                    spec.mode = p::ExchangeMode::Hash; spec.hash = hash->hash().physical_contract();
+                    for (auto ordinal : hash->input_ordinals()) {
+                        require(ordinal < external.columns.size(), "native Hash key ordinal exceeds its sealed input layout");
+                        spec.keys.push_back({input_ref,ordinal,external.columns[ordinal].value});
+                    }
+                } else spec.mode = p::ExchangeMode::Gather;
                 request.selected_node = std::make_shared<p::ExchangeNode>(description,spec);
             } else {
                 request.kind = p::PhysicalNodeKind::PartitionLocal;
@@ -271,16 +329,35 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
             auto &maps = graph.computations.back();
             require(maps.exchanges.empty() && maps.request.output_schema == input_schema &&
                 !maps.partitions.empty() && maps.partitions.size() == size_t(shuffle->parent()->get_num_partitions()),
-                "native Gather producer layout differs from its sealed parent domain");
+                "native Shuffle producer layout differs from its sealed parent domain");
             const auto exchange_id = next_exchange++;
-            maps.exchanges.emplace_back(exchange_id,0,ExchangeKind::Gather,1,0);
-            pc::ComputationPartition part; part.id = 0; part.partition_id = 0;
-            PlanInput input; input.producer = ProducerPartition{maps.id,maps.partitions.front().id,0,0};
-            input.shuffle = SharedShuffleRead{0,uint32_t(maps.partitions.size()),1};
-            part.inputs.push_back(std::move(input));
-            part.input_ports = {{0,{0},PartitionReadKind::Gather,exchange_id}};
-            part.output_ports = {{0,OutputLayout::Single,1,0,0}};
-            computation.partitions.push_back(std::move(part));
+            const auto &hash = shuffle->hash_binding();
+            const auto buckets = uint32_t(shuffle->handle()->num_partitions());
+            std::vector<uint32_t> key_fields;
+            if (hash) {
+                require(hash->hash().physical_contract().engine_version == duckdb::DuckDB::LibraryVersion() &&
+                    hash->hash().physical_contract().algorithm == "duckdb_hash" && hash->hash().physical_contract().bucket_mapping == "unsigned_hash_modulo",
+                    "native Hash binding does not select the actual Worker hash family");
+                for (auto ordinal : hash->input_ordinals()) {
+                    require(ordinal < input_schema.size(), "native Hash key ordinal exceeds producer Task layout");
+                    key_fields.push_back(input_schema[ordinal].id);
+                }
+                require(!key_fields.empty(), "native Hash has no selected writer key fields");
+            }
+            maps.exchanges.emplace_back(exchange_id,0,hash ? ExchangeKind::Hash : ExchangeKind::Gather,buckets,0,key_fields);
+            // The selected producer region stays intact; only its existing
+            // Worker output sink owns native batch partitioning/materialization.
+            for (auto &map : maps.partitions)
+                map.output_ports = {{0,hash ? OutputLayout::Hash : OutputLayout::Single,buckets,0,0,key_fields}};
+            for (uint32_t bucket = 0; bucket < buckets; ++bucket) {
+                pc::ComputationPartition part; part.id = bucket; part.partition_id = bucket;
+                PlanInput input; input.producer = ProducerPartition{maps.id,maps.partitions.front().id,bucket,0};
+                input.shuffle = SharedShuffleRead{0,uint32_t(maps.partitions.size()),bucket + 1};
+                part.inputs.push_back(std::move(input));
+                part.input_ports = {{0,{0},hash ? PartitionReadKind::Shuffle : PartitionReadKind::Gather,exchange_id}};
+                part.output_ports = {{0,OutputLayout::Single,1,0,0}};
+                computation.partitions.push_back(std::move(part));
+            }
         }
         require(computation.partitions.size() == size_t(region.root->get_num_partitions()),
             "native computation changed its true RDD partition domain");

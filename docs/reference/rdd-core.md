@@ -523,7 +523,7 @@ NativeSparkContext 本批[七项聚焦](../../runs/test-runner/20261123-native-s
 
 ShuffleRegistration只暴露原register_shuffle；完整ShuffleManager继承该能力并保reader/writer/resolver等合同。SparkContext默认shuffle_registration仍取原env/manager，错误与顺序不变；只在原initialize注册位置消费窄角色，id→register→parent partitions→push→cleaner/driver仍同一个代码体，不增加注册表、输出选择、codec或另一状态机。C++模板实例需重编译，不承诺旧二进制ABI；wire不变。
 
-固定Spark4.0.1 Dependency.scala注册/merge与原suite为依据；第四个carrier和能力拆分是native batch适配，未搬JVM行机制。[本批五项](../../runs/test-runner/20261123-native-shuffle-foundation/report.json)通过，包含原pair/default/异常顺序、前置声明DataChunk的真实typed依赖、仅注册能力的宿主、弱寿命、注册失败未进入后续hook，以及原writer/context/RDD依赖与模块边界。该fixture不构造batch值、不持reader/writer或假成功codec。Native Context声明宿主见下节；后继限定Single/Gather RDD与EP实现见[SinglePartition接缝](#native-single-shuffled-rdd)。该foundation报告不证明后继执行、真实Shuffle或恢复。
+固定Spark4.0.1 Dependency.scala注册/merge与原suite为依据；第四个carrier和能力拆分是native batch适配，未搬JVM行机制。[本批五项](../../runs/test-runner/20261123-native-shuffle-foundation/report.json)通过，包含原pair/default/异常顺序、前置声明DataChunk的真实typed依赖、仅注册能力的宿主、弱寿命、注册失败未进入后续hook，以及原writer/context/RDD依赖与模块边界。该fixture不构造batch值、不持reader/writer或假成功codec。Native Context声明宿主见下节；后继Single/Gather与普通Hash RDD及EP实现见[Shuffle接缝](#native-single-shuffled-rdd)。该foundation报告不证明后继执行、真实Shuffle或恢复。
 
 ### Native Context 的 Shuffle 声明宿主
 
@@ -533,16 +533,24 @@ NativeShuffleHostOptions显式选择实际push配置、NoExternalDriverRegistrat
 
 注册发生在parent partitions之前；后继partitions/push/cleaner/driver失败仍消费ID、不复用、不新增unregister补偿。host本身不初始化外部driver、不提前登记运行布局；外部副作用归注入owner。源码依据固定Spark4.0.1 Context AtomicInteger/cleaner可选、BaseShuffleHandle、SortShuffleManager.registerShuffle、SPI及LocalDisk类和ShuffleDriverComponentsSuite；weak ownership/窄hook是C++适配，不移入JVM服务。
 
-[本批五项](../../runs/test-runner/20261123-native-shuffle-host/report.json)中host、原注册/writer及模块4项通过；旧Context只因拒绝诊断文字更新未匹配，修订断言后[原Context补验](../../runs/test-runner/20261123-native-shuffle-host-context-r2/report.json)通过。覆盖nativecarrier、跨Context/id/重复publishedhandle拒绝、弱寿命、push提前拒绝、实际driver/cleaner次序与失败ID消费。尚未由生产应用启用该host；后继限定Single/Gather RDD与EP实现见下节，其当前验证仍在进行，不能将声明能力称为IO能力或完整Shuffle迁移。
+[本批五项](../../runs/test-runner/20261123-native-shuffle-host/report.json)中host、原注册/writer及模块4项通过；旧Context只因拒绝诊断文字更新未匹配，修订断言后[原Context补验](../../runs/test-runner/20261123-native-shuffle-host-context-r2/report.json)通过。覆盖nativecarrier、跨Context/id/重复publishedhandle拒绝、弱寿命、push提前拒绝、实际driver/cleaner次序与失败ID消费。尚未由生产应用启用该host；后继Single/Gather与普通Hash RDD及EP实现、各自验证范围见下节，不能将声明能力称为IO能力或完整Shuffle迁移。
 
 
 <a id="native-single-shuffled-rdd"></a>
-### SinglePartition 的 native shuffled RDD 接缝
+### SinglePartition 与普通 Hash 的 native shuffled RDD 接缝
 
-[NativeShuffledRDD](../../include/cspark/spark_task/native_rdd.hpp)与[实现](../../src/spark_task/native_rdd.cpp)沿原SparkPlan backend消费已选的 `ShuffleExchangeExec(SinglePartition)`，只接同Context、同服务、同物理child的真实native父RDD。宽依赖是实际 `ShuffleDependency<int32_t, DataChunk, void, DataChunk>`，typed/erased父身份一致，取得并校验同一已发布NativeShuffleHandle；使用原ConstantPartitioner。serializer、writer processor明确传入空角色，不取默认JVM IO能力；无key ordering、aggregator或map-side combine，不把空角色解释为可执行codec。
+[NativeShuffledRDD](../../include/cspark/spark_task/native_rdd.hpp)与[实现](../../src/spark_task/native_rdd.cpp)沿原SparkPlan backend消费已选的 `ShuffleExchangeExec(SinglePartition)` 或已资格的 `HashPartitioning`，只接同Context、同服务、同物理child的真实native父RDD。宽依赖是实际 `ShuffleDependency<int32_t, DataChunk, void, DataChunk>`，typed/erased父身份一致，取得并校验同一已发布NativeShuffleHandle；Single使用原ConstantPartitioner，Hash使用原PartitionIdPassthrough(n)。serializer、writer processor明确传入空角色，不取默认JVM IO能力；无key ordering、aggregator或map-side combine，不把空角色解释为可执行codec。
 
-RDD保存一个原 `CoalescedPartitionSpec(0,1)`、index 0的真实分区，以及 `CoalescedPartitioner(parent,{0})`。固定Spark4.0.1 `ShuffledRowRDD.scala:33–42,82–106,147–165`的spec/partitioner/依赖与分区构造、`ShuffleExchangeExec.scala:368,399`的SinglePartition→ConstantPartitioner及原identity路径已核读。采用其依赖和partition描述；DataChunk carrier、声明host及交原Worker EP是本项目适配，不迁入JVM逐行配key、Spark reader/writer或新的IO服务。输入Schema在构造时封存为实际父Task的storage输出，后继native编译及EP引用同一封存合同；完整交接归[SQLExecutionRDD→EP owner](spark-plan.md#真实-sqlexecutionrdd--ep)。
+Single保存一个原 `CoalescedPartitionSpec(0,1)`、index 0的真实分区，以及 `CoalescedPartitioner(parent,{0})`；普通Hash按全部原reducer构造 `CoalescedPartitionSpec(i,i+1)`，index与原bucket一致，`CoalescedPartitioner`保存完整 `0..n-1` starts。尚不接受任意coalesced、partial或mapper spec。固定Spark4.0.1 `ShuffledRowRDD.scala:33–42,82–106,147–165`的spec/partitioner/依赖与分区构造、`ShuffleExchangeExec.scala:368,399`的SinglePartition→ConstantPartitioner及原identity路径已核读。采用其依赖和partition描述；DataChunk carrier、声明host及交原Worker EP是本项目适配，不迁入JVM逐行配key、Spark reader/writer或新的IO服务。输入Schema在构造时封存为实际父Task的storage输出，后继native编译及EP引用同一封存合同；完整交接归[SQLExecutionRDD→EP owner](spark-plan.md#真实-sqlexecutionrdd--ep)。
 
-`get_preferred_locations`缺真实MapOutputTracker时明确拒绝；Shuffle边界的本地 `RDD.compute`同样明确要求实际local Shuffle IO，当前不安装。声明对象不维护Attempt、选中输出、位置或runtime布局；实际发布、读取、重试与清理仍沿原Stage/Task/Shuffle权威。生产应用尚未启用NativeShuffleHost，现PG实证仍为窄读；Hash/RoundRobin/其它partition spec、宽域恢复、AQE、source-free零分区及完整Session仍缺。
+**Hash键与family合同：** [NativeHashShuffleBinding](../../include/cspark/spark_task/native_rdd.hpp)在注册前资格化并保存不可变输入、storage Schema、分区数、键ordinal/ExprId及现有 `physical::HashContract`。只接受确定性的实际AttributeReference；按原AttributeSeq的first-ExprId定位并核对完整attribute occurrence，不按名字合并，不丢键顺序或重复。构造与EP消费分别复验输入身份、类型、NULL资格、Schema和分区数。键仅允许当前已资格的native binary scalar；非binary collation、未资格annotations、opaque/native编码类型及复杂键表达式明确拒绝，不由C++重新求值或计算hash。
 
-本增量的[日常构建](../../runs/dev-prepare/20261123-native-gather-lineage-r3/report.json)完成；[11项集中检查](../../runs/test-runner/20261123-native-gather-lineage-r2/report.json)对应10项通过，剩余旧Scan缺backend错误文字断言修正后[单项补验](../../runs/test-runner/20261123-native-gather-scan-r3/report.json)通过。新单测证明typed宽依赖/handle/spec/封存Schema和未安装IO的明确拒绝；真实双Worker测试证明3map→1reducer、NULL/重复输出、独立DuckDB结果及EP重放。它不证明Hash、AQE或生产宽域已闭合；本批固定快照独立审查尚待完成。
+HashContract绑定实际DuckDB引擎版本、`duckdb_hash`、`unsigned_hash_modulo`、有序键类型和逐键comparison事实。[NativeHashContract](../../include/cspark/native_planning/hash_contract.hpp)由原生规划层构造和比较，复用原native physical builder的同一[comparison实现](../../src/native_planning/physical_builder_common.cpp)；Task适配只绑定键，CLI才导出只读physical描述，未复制类型/比较policy或建立family registry。Hash键绑定由EP映射为实际sealed storage field IDs，保序且保留重复；map输出及reader全map/bucket域继续交原Worker Shuffle批路由和原Stage输出权威。固定Spark `partitioning.scala:271–321,693–731`、`ShuffleExchangeExec.scala:343–346`与`EnsureRequirements.scala`兼容/重分区规则是键语义、原PartitionIdPassthrough和两侧兼容的依据；数值hash采用上述native family，不要求逐值等于Spark Murmur3。
+
+原Spark的HashShuffleSpec/EnsureRequirements隐含统一hash实现。现封闭native profile仅接已资格的native Hash与不发布外来Hash属性的固定源，故统一family可由实际输入边界及RDD→EP proof证明；这不授权任意来源的Hash属性兼容。以后接混合family、source partition属性或partition reuse时，必须把family/键比较身份带入EnsureRequirements之前的兼容证明，不能只在writer附标记或根据相同键数/桶数认定可复用。
+
+`get_preferred_locations`缺真实MapOutputTracker时明确拒绝；Shuffle边界的本地 `RDD.compute`同样明确要求实际local Shuffle IO，当前不安装。声明对象不维护Attempt、选中输出、位置或runtime布局；实际发布、读取、重试与清理仍沿原Stage/Task/Shuffle权威。生产应用尚未启用NativeShuffleHost，现PG实证仍为窄读；普通Hash的本批实现不代表生产宽域闭合；PG宽域、RoundRobin、复杂键表达式、其它partition spec、混family/source partition reuse、宽域恢复、AQE、source-free零分区及完整Session仍缺。
+
+Single/Gather历史增量的[日常构建](../../runs/dev-prepare/20261123-native-gather-lineage-r3/report.json)完成；[11项集中检查](../../runs/test-runner/20261123-native-gather-lineage-r2/report.json)对应10项通过，剩余旧Scan缺backend错误文字断言修正后[单项补验](../../runs/test-runner/20261123-native-gather-scan-r3/report.json)通过。新单测证明typed宽依赖/handle/spec/封存Schema和未安装IO的明确拒绝；真实双Worker测试证明3map→1reducer、NULL/重复输出、独立DuckDB结果及EP重放。它不证明Hash、AQE或生产宽域已闭合；58fba90f固定快照独立静态审查未发现可操作问题；未重跑测试，多Gather链仅静态核查。
+
+普通Hash增量的[11项集中检查](../../runs/test-runner/20261123-native-hash-lineage/report.json)对应9项通过；两项分别暴露Task层直依赖EP类型及夹具错误固定优化前Alias身份。Hash合同封装回原生规划层，保原模块边界；夹具按真实优化后键、selected物理Hash及actual parent输出独立推导ordinal/字段ID，保键名序/重复/nullable/完整rowbag。受影响[四项补验](../../runs/test-runner/20261123-native-hash-lineage-r2/report.json)通过，含真实双Worker 3map→16reducer、必有空桶、复合重复nullable键、bare Exchange及重放；其余本批证据复用。本批固定快照审查待做，不登记生产PG Hash或整个Shuffle模块闭合。

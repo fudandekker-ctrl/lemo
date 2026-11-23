@@ -10,6 +10,10 @@
 #include "cspark/executor/executor.hpp"
 #include "cspark/rdd/dependency.hpp"
 #include <duckdb/main/client_context.hpp>
+#include "cspark/native_planning/hash_contract.hpp"
+#include "cspark/duckdb/types.hpp"
+#include "cspark/catalyst/expressions/bound_attribute.hpp"
+#include "cspark/catalyst/expressions/struct_field.hpp"
 #include <limits>
 #include <numeric>
 
@@ -41,6 +45,57 @@ bool same_attributes(const e::SparkPlan::Attributes &left, const e::SparkPlan::A
         if (left[i]->expr_id() != right[i]->expr_id() || left[i]->nullable() != right[i]->nullable() ||
             !left[i]->data_type().EqualsIncludingCollation(right[i]->data_type())) return false;
     return true;
+}
+std::vector<uint32_t> hash_ordinals(const c::HashPartitioning &partitioning,
+        const e::SparkPlan::Attributes &input, const Schema &schema) {
+    require(partitioning.num_partitions()>0 && partitioning.num_partitions()<=4096,
+        "native Hash bucket count outside physical contract");
+    require(!partitioning.expressions().empty() && input.size()==schema.size(),"native Hash requires keys and exact input schema");
+    c::AttributeSeq attributes(input);
+    std::vector<uint32_t> result;
+    for (const auto &expression:partitioning.expressions()) {
+        const auto key=std::dynamic_pointer_cast<const c::AttributeReference>(expression);
+        require(key && key->deterministic(),"native Hash requires deterministic AttributeReference keys");
+        const auto ordinal=attributes.index_of(key->expr_id());
+        require(ordinal>=0 && input[size_t(ordinal)]->fast_equals(*key),"native Hash key does not match its actual input occurrence");
+        const auto &attribute=input[size_t(ordinal)];const auto type=attribute->data_type();
+        switch(type.id()) {
+        case d::LogicalTypeId::BOOLEAN: case d::LogicalTypeId::TINYINT: case d::LogicalTypeId::SMALLINT:
+        case d::LogicalTypeId::INTEGER: case d::LogicalTypeId::BIGINT: case d::LogicalTypeId::UTINYINT:
+        case d::LogicalTypeId::USMALLINT: case d::LogicalTypeId::UINTEGER: case d::LogicalTypeId::UBIGINT:
+        case d::LogicalTypeId::FLOAT: case d::LogicalTypeId::DOUBLE: case d::LogicalTypeId::DECIMAL:
+        case d::LogicalTypeId::DATE: case d::LogicalTypeId::TIME: case d::LogicalTypeId::TIMESTAMP:
+        case d::LogicalTypeId::VARCHAR: case d::LogicalTypeId::BLOB: break;
+        default: throw std::invalid_argument("native Hash key type is not qualified for binary scalar routing");
+        }
+        const auto annotations=attribute->type_annotations();
+        require((!annotations || (annotations->fields().empty() && annotations->children().empty() && !annotations->contains_null())) &&
+            (type.id()!=d::LogicalTypeId::VARCHAR || d::StringType::GetCollation(type).empty()),
+            "native Hash key annotations/collation are not qualified for binary scalar routing");
+        require(decode_duckdb_type(schema[size_t(ordinal)].type).EqualsIncludingCollation(type) &&
+            (schema[size_t(ordinal)].nullable || !attribute->nullable()),"native Hash storage key schema differs from actual input");
+        result.push_back(uint32_t(ordinal));
+    }
+    return result;
+}
+std::vector<c::ExprId> hash_expr_ids(const c::HashPartitioning &partitioning) {
+    std::vector<c::ExprId> ids;
+    for (const auto &key:partitioning.expressions()) ids.push_back(std::dynamic_pointer_cast<const c::AttributeReference>(key)->expr_id());
+    return ids;
+}
+native_physical::NativeHashContract hash_contract(const e::SparkPlan::Attributes &input,const std::vector<uint32_t> &ordinals) {
+    std::vector<d::LogicalType> types;
+    for (auto ordinal:ordinals) types.push_back(input.at(ordinal)->data_type());
+    return native_physical::NativeHashContract(std::move(types));
+}
+std::vector<std::shared_ptr<const e::ShufflePartitionSpec>> ordinary_specs(int32_t count) {
+    require(count>0 && count<=4096,"native Shuffle reducer count outside physical contract");
+    std::vector<std::shared_ptr<const e::ShufflePartitionSpec>> specs;
+    for (int32_t i=0;i<count;++i) specs.push_back(std::make_shared<e::CoalescedPartitionSpec>(i,i+1));
+    return specs;
+}
+std::vector<int32_t> ordinary_starts(size_t count) {
+    std::vector<int32_t> starts(count);std::iota(starts.begin(),starts.end(),0);return starts;
 }
 // Typed ownership only: this neither selects inputs nor owns Task state.
 struct InputLifetime {
@@ -111,14 +166,30 @@ NativeNarrowRDD::NativeNarrowRDD(std::shared_ptr<NativeBatchRDD> parent, e::Spar
         same_attributes(region()->children()[0]->output(), parent_->region()->output()),
         "native narrow RDD parent does not match the planned physical input");
 }
+NativeHashShuffleBinding::NativeHashShuffleBinding(const c::HashPartitioning &partitioning,
+        e::SparkPlan::Attributes input,Schema schema)
+    : buckets_(partitioning.num_partitions()), input_(std::move(input)), schema_(std::move(schema)),
+      input_ordinals_(hash_ordinals(partitioning,input_,schema_)), key_expr_ids_(hash_expr_ids(partitioning)),
+      hash_(hash_contract(input_,input_ordinals_)) {}
+void NativeHashShuffleBinding::validate(const c::HashPartitioning &partitioning,
+        const e::SparkPlan::Attributes &input,const Schema &schema) const {
+    require(input.size()==input_.size() && schema==schema_ && partitioning.num_partitions()==buckets_,
+        "native Hash binding schema/partition count differs from its sealed input");
+    for (size_t i=0;i<input.size();++i)
+        require(input[i] && input[i]->fast_equals(*input_[i]),"native Hash binding input occurrence differs");
+    NativeHashShuffleBinding expected(partitioning,input,schema);
+    require(input_ordinals_==expected.input_ordinals_ && key_expr_ids_==expected.key_expr_ids_ &&
+        hash_.equals(expected.hash_),"native Hash binding keys/family differ from sealed contract");
+}
 NativeShuffledRDD::NativeShuffledRDD(std::shared_ptr<NativeBatchRDD> parent, e::SparkPlan::Ptr detached,
-        std::shared_ptr<NativeBatchShuffleDependency> dependency, std::shared_ptr<const NativeRDDPlanningServices> services)
+        std::shared_ptr<NativeBatchShuffleDependency> dependency, std::shared_ptr<const NativeRDDPlanningServices> services,
+        std::shared_ptr<const NativeHashShuffleBinding> hash_binding)
     : NativeBatchRDD(parent ? parent->context() : nullptr, {dependency}, std::move(detached), std::move(services)),
       parent_(std::move(parent)), dependency_(std::move(dependency)),
       handle_(dependency_ ? std::dynamic_pointer_cast<const NativeShuffleHandle>(dependency_->shuffle_handle()) : nullptr),
       input_schema_(native_rdd_task_output_schema(*parent_)),
-      specs_{std::make_shared<e::CoalescedPartitionSpec>(0,1)},
-      partitioner_(std::make_shared<rdd::CoalescedPartitioner>(dependency_->partitioner(), std::vector<int32_t>{0})) {
+      hash_binding_(std::move(hash_binding)), specs_(ordinary_specs(dependency_->partitioner()->num_partitions())),
+      partitioner_(std::make_shared<rdd::CoalescedPartitioner>(dependency_->partitioner(), ordinary_starts(specs_.size()))) {
     require(bool(handle_), "native Gather requires its actual NativeShuffleHandle");
     handle_->validate(dependency_);
     require(dependency_->rdd() == parent_ && this->services() == parent_->services(), "native Gather parent identity differs");
@@ -127,7 +198,17 @@ NativeShuffledRDD::NativeShuffledRDD(std::shared_ptr<NativeBatchRDD> parent, e::
         same_attributes(region()->output(),parent_->region()->output()), "native Gather physical child differs");
     // Sealed positional input schema is exactly the producer Task output schema.
     (void)native_rdd_task_output_schema(*parent_, input_schema_);
-    partitions_.push_back(std::make_shared<NativeShuffledRDDPartition>(0,specs_[0]));
+    const auto exchange=std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(region());
+    if (hash_binding_) {
+        const auto hash=std::dynamic_pointer_cast<const c::HashPartitioning>(exchange->output_partitioning());
+        require(hash && dynamic_cast<const rdd::PartitionIdPassthrough *>(dependency_->partitioner().get()) &&
+            hash->num_partitions()==handle_->num_partitions(),"native Hash declaration partitioner differs");
+        hash_binding_->validate(*hash,parent_->region()->output(),input_schema_);
+    } else require(std::dynamic_pointer_cast<const c::SinglePartition>(exchange->output_partitioning()) &&
+        dynamic_cast<const rdd::ConstantPartitioner *>(dependency_->partitioner().get()) && handle_->num_partitions()==1,
+        "native Single declaration partitioner differs");
+    for(size_t i=0;i<specs_.size();++i)
+        partitions_.push_back(std::make_shared<NativeShuffledRDDPartition>(int32_t(i),specs_[i]));
 }
 const NativeDataSourceRDD &NativeShuffledRDD::source_rdd() const {
     throw std::logic_error("Shuffle boundary has no fixed source RDD");
@@ -259,16 +340,21 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchan
         (dynamic_cast<NativeDataSourceRDD *>(native.get()) || dynamic_cast<NativeNarrowRDD *>(native.get()) ||
          dynamic_cast<NativeShuffledRDD *>(native.get())) && native->services() == services_ && native->context() == context_,
         "native Gather requires its actual same-query parent RDD");
-    require(bool(std::dynamic_pointer_cast<const c::SinglePartition>(node->output_partitioning())),
-        "native Shuffle currently requires SinglePartition; other Shuffle families are not installed");
+    const auto single=std::dynamic_pointer_cast<const c::SinglePartition>(node->output_partitioning());
+    const auto hash=std::dynamic_pointer_cast<const c::HashPartitioning>(node->output_partitioning());
+    require(single || hash,"native Shuffle requires SinglePartition or qualified HashPartitioning");
     require(node->child()->fast_equals(*native->region()) && same_attributes(node->output(),native->region()->output()),
         "native Gather parent does not match physical input");
-    (void)native_rdd_task_output_schema(*native); // qualify the producer storage layout before registration
+    const auto schema=native_rdd_task_output_schema(*native); // qualify before registration
+    std::shared_ptr<const NativeHashShuffleBinding> binding;
+    if (hash) binding=std::shared_ptr<const NativeHashShuffleBinding>(new NativeHashShuffleBinding(*hash,native->region()->output(),schema));
     NativeBatchShuffleDependency::Options roles;
     roles.serializer = std::shared_ptr<serializer::Serializer>{};
     roles.shuffle_writer_processor = std::shared_ptr<shuffle::ShuffleWriteProcessor>{};
     // Explicit absent native IO roles are declarations, not fake serializers.
-    auto dependency = NativeBatchShuffleDependency::create(native, std::make_shared<rdd::ConstantPartitioner>(), roles);
-    return std::shared_ptr<NativeShuffledRDD>(new NativeShuffledRDD(native,node->clone(),std::move(dependency),services_));
+    rdd::Partitioner::Ptr partitioner=hash ? rdd::Partitioner::Ptr(std::make_shared<rdd::PartitionIdPassthrough>(hash->num_partitions())) :
+        rdd::Partitioner::Ptr(std::make_shared<rdd::ConstantPartitioner>());
+    auto dependency = NativeBatchShuffleDependency::create(native, std::move(partitioner), roles);
+    return std::shared_ptr<NativeShuffledRDD>(new NativeShuffledRDD(native,node->clone(),std::move(dependency),services_,std::move(binding)));
 }
 } // namespace cspark

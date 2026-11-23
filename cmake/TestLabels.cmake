@@ -412,7 +412,7 @@ cspark_label_tests(it
   topn_offset_cost
   native_runtime_filter
   shuffle_io_measurement shuffle_format_experiment block_store_descriptors
-  native_read_planning native_rdd_execution native_gather_rdd_execution
+  native_read_planning native_rdd_execution native_gather_rdd_execution native_hash_rdd_execution
   native_join_choice_audit native_region_compile_audit native_allocation_probe
   native_physical_reuse native_physical_adaptive native_physical_skew native_physical_non_equi_aqe
   native_physical_optimizations
@@ -967,7 +967,7 @@ cspark_label_tests(plan
   statistics_contract
   topn_offset_cost
   runtime_filter_contract native_runtime_filter
-  native_read_planning native_rdd_execution native_gather_rdd_execution
+  native_read_planning native_rdd_execution native_gather_rdd_execution native_hash_rdd_execution
   native_join_choice_audit native_region_compile_audit native_allocation_probe
   physical_optimizer
   pg_native_query_scalars pg_native_query_joins pg_native_query_scopes pg_native_query_windows pg_native_query_aggregates

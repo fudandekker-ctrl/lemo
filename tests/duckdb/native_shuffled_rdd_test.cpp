@@ -10,6 +10,9 @@
 #include "cspark/table/parquet.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/native_planning/fragment.hpp"
+#include "cspark/plan/physical_nodes.hpp"
+#include "cspark/native_planning/hash_contract.hpp"
+#include "cspark/catalyst/expressions/literal.hpp"
 #include <duckdb.hpp>
 #include <unistd.h>
 #include <atomic>
@@ -71,6 +74,68 @@ std::shared_ptr<e::datasources::v2::BatchScanExec> physical_scan(const TableDefi
         e::SparkPlan::Expressions{},std::optional<c::SortOrder::Ordering>{},table);
 }
 class UnknownSpec final : public e::ShufflePartitionSpec {};
+void exercise_hash(const TableDefinition &fixed) {
+    auto host=std::make_shared<NativeSparkContext>([] { return util::CallSite{"native Hash test","actual Shuffle lineage"}; },
+        NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+    auto services=std::make_shared<Services>(host);auto backend=std::make_shared<NativeSparkPlanRDDBackend>(services);
+    auto splits=std::make_shared<std::atomic<int>>(0);auto scan=physical_scan(fixed,splits);
+    auto source=std::dynamic_pointer_cast<NativeDataSourceRDD>(backend->data_source(scan));
+    const auto attrs=scan->output();check(attrs.size()==2 && attrs[1]->nullable(),"Hash fixture preserves nullable producer schema");
+    auto hash=std::make_shared<c::HashPartitioning>(c::Expression::Children{attrs[0],attrs[1],attrs[0]},4);
+    auto plan=std::make_shared<e::exchange::ShuffleExchangeExec>(hash,scan);
+    auto wide=std::dynamic_pointer_cast<NativeShuffledRDD>(backend->shuffle_exchange(plan,source));
+    const auto binding=wide->hash_binding();
+    check(binding && binding->input_ordinals()==std::vector<uint32_t>{0,1,0} &&
+        binding->key_expr_ids()==std::vector<c::ExprId>{attrs[0]->expr_id(),attrs[1]->expr_id(),attrs[0]->expr_id()},
+        "Hash binding lost actual occurrence, key order or repetitions");
+    binding->validate(*hash,attrs,wide->input_schema());
+    check(binding->hash().physical_contract().engine_version==d::DuckDB::LibraryVersion() && binding->hash().physical_contract().algorithm=="duckdb_hash" &&
+        binding->hash().physical_contract().bucket_mapping=="unsigned_hash_modulo" && binding->hash().physical_contract().key_types.size()==3 &&
+        binding->hash().physical_contract().key_types[1].EqualsIncludingCollation(attrs[1]->data_type()),"Hash family/type facts differ from actual native producer");
+    check(wide->dependency()->rdd()==source && wide->dependencies()->size()==1 &&
+        wide->dependencies()->at(0).get()==wide->dependency().get() &&
+        dynamic_cast<const rdd::PartitionIdPassthrough *>(wide->dependency()->partitioner().get()) &&
+        wide->handle()->num_partitions()==4,"Hash wide dependency was replaced or invented a key row carrier");
+    wide->handle()->validate(wide->dependency());
+    auto coalesced=std::dynamic_pointer_cast<const rdd::CoalescedPartitioner>(wide->partitioner());
+    check(coalesced && coalesced->parent()==wide->dependency()->partitioner() &&
+        coalesced->partition_start_indices()==std::vector<int32_t>{0,1,2,3},"Hash ordinary partitioner lost reducer identities");
+    const auto parts=wide->partitions();check(parts->size()==4,"Hash reducer domain differs");
+    for(int32_t i=0;i<4;++i) {
+        auto part=std::dynamic_pointer_cast<const NativeShuffledRDDPartition>(parts->at(size_t(i)));
+        auto spec=std::dynamic_pointer_cast<const e::CoalescedPartitionSpec>(part->spec());
+        check(part->index()==i && spec->start_reducer_index==i && spec->end_reducer_index==i+1 &&
+            coalesced->get_partition(std::any(i))==i,"Hash reader is not the original ordinary reducer spec");
+    }
+    auto changed_schema=wide->input_schema();changed_schema[1].nullable=false;
+    rejects([&] { binding->validate(*hash,attrs,changed_schema); },"schema/partition count");
+    auto other_attrs=attrs;other_attrs[0]=attrs[0]->with_expr_id(c::ExprId::new_expr_id());
+    rejects([&] { binding->validate(*hash,other_attrs,wide->input_schema()); },"input occurrence");
+    c::HashPartitioning reordered({attrs[1],attrs[0],attrs[0]},4);
+    rejects([&] { binding->validate(reordered,attrs,wide->input_schema()); },"keys/family");
+    c::HashPartitioning count({attrs[0],attrs[1],attrs[0]},5);
+    rejects([&] { binding->validate(count,attrs,wide->input_schema()); },"schema/partition count");
+    for(unsigned change=0;change<4;++change) {
+        auto family=binding->hash().physical_contract();
+        if(change==0) family.engine_version="another-version";
+        if(change==1) family.algorithm="another-hash";
+        if(change==2) family.bucket_mapping="signed-modulo";
+        if(change==3) family.comparisons[0].collation="another-collation";
+        check(!physical::same_hash_contract(binding->hash().physical_contract(),family),"Hash family mismatch accepted by shared proof");
+    }
+    auto bad_key=attrs[0]->with_expr_id(c::ExprId::new_expr_id());
+    auto foreign=std::make_shared<e::exchange::ShuffleExchangeExec>(std::make_shared<c::HashPartitioning>(c::Expression::Children{bad_key},4),scan);
+    rejects([&] { backend->shuffle_exchange(foreign,source); },"actual input occurrence");
+    auto literal=std::make_shared<e::exchange::ShuffleExchangeExec>(std::make_shared<c::HashPartitioning>(
+        c::Expression::Children{std::make_shared<c::Literal>(d::Value::BIGINT(1))},4),scan);
+    rejects([&] { backend->shuffle_exchange(literal,source); },"AttributeReference");
+    auto zero=std::make_shared<e::exchange::ShuffleExchangeExec>(std::make_shared<c::HashPartitioning>(c::Expression::Children{attrs[0]},0),scan);
+    rejects([&] { backend->shuffle_exchange(zero,source); },"bucket count");
+    rejects([] { NativeShuffledRDDPartition bad(1,std::make_shared<e::CoalescedPartitionSpec>(0,1)); },"ordinary CoalescedPartitionSpec");
+    check(services->compilations==0 && *splits==1,"Hash qualification executed or resplit producer");
+    auto compiled=compile_native_rdd_region(*wide);
+    check(compiled.computation && services->compilations==1,"Hash boundary did not use actual closed native input compiler");
+}
 void exercise(const TableDefinition &fixed) {
     auto host = std::make_shared<NativeSparkContext>([] { return util::CallSite{"native Gather test","actual Shuffle lineage"}; },
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
@@ -82,7 +147,7 @@ void exercise(const TableDefinition &fixed) {
     check(source && *splits == 1 && source->get_num_partitions() == 2,"actual Source split domain differs");
     auto wide_plan = std::make_shared<e::exchange::ShuffleExchangeExec>(std::make_shared<c::SinglePartition>(),scan);
     auto wide = std::dynamic_pointer_cast<NativeShuffledRDD>(backend->shuffle_exchange(wide_plan,source));
-    check(wide && wide->parent() == source && &wide->boundary_rdd() == wide.get(),"real wide boundary differs");
+    check(wide && !wide->hash_binding() && wide->parent() == source && &wide->boundary_rdd() == wide.get(),"real wide boundary differs");
     check(wide->dependencies()->size() == 1 && wide->dependencies()->at(0).get() == wide->dependency().get(),
         "wide dependency was replaced with narrow metadata");
     check(wide->dependency()->rdd() == source && !wide->dependency()->map_side_combine() &&
@@ -153,9 +218,10 @@ int main() {
         if (!mkdtemp(pattern.data())) throw std::runtime_error("fixture directory"); directory = pattern;
         DuckDBExecutor writer((directory/"writer").string());
         auto a = directory/"a.parquet", b = directory/"b.parquet";
-        writer.query("COPY (SELECT 1::BIGINT key) TO " + sql_string(a.string()) + " (FORMAT PARQUET)");
-        writer.query("COPY (SELECT 2::BIGINT key) TO " + sql_string(b.string()) + " (FORMAT PARQUET)");
+        writer.query("COPY (SELECT 1::BIGINT key, NULL::VARCHAR value) TO " + sql_string(a.string()) + " (FORMAT PARQUET)");
+        writer.query("COPY (SELECT 2::BIGINT key, 'b'::VARCHAR value) TO " + sql_string(b.string()) + " (FORMAT PARQUET)");
         exercise(discover_parquet_table({a,b}));
+        exercise_hash(discover_parquet_table({a,b}));
         fs::remove_all(directory);
         std::cout << "native Gather RDD metadata and boundary contracts passed\n"; return 0;
     } catch (const std::exception &error) {

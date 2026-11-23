@@ -10,6 +10,7 @@
 #include "cspark/catalyst/analysis/check_analysis.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "cspark/catalyst/expressions/literal.hpp"
 #include "cspark/spark_task/native_rdd.hpp"
 #include "cspark/rdd/coalesced_partitioner.hpp"
 #include "cspark/rdd/dynamic_variable.hpp"
@@ -92,7 +93,8 @@ struct Built {
     std::weak_ptr<NativePlanningRuntime> runtime;
     std::weak_ptr<const NativeFixedInput> source;
 };
-Built compile(const TableDefinition &fixed,bool outer_project) {
+Built compile(const TableDefinition &fixed,bool outer_project,bool hash=false) {
+    const uint32_t buckets=hash?16:1;
     auto runtime=std::make_shared<NativePlanningRuntime>();
     auto context=std::make_shared<NativeSparkContext>(native_read_stack_call_site_capture(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
@@ -113,7 +115,11 @@ Built compile(const TableDefinition &fixed,bool outer_project) {
         ++*splits;return p::fixed_source_domain_partitions(domain);
     });
     auto logical=build_catalyst_query(*connection,query,provider);
-    c::LogicalPlan::Ptr wide=std::make_shared<c::Repartition>(1,true,logical);
+    const auto input_attributes=logical->output();
+    c::LogicalPlan::Ptr wide;
+    if(hash) wide=std::make_shared<c::RepartitionByExpression>(c::LogicalPlan::Expressions{
+        input_attributes[1],input_attributes[0],input_attributes[1]},logical,int32_t(buckets));
+    else wide=std::make_shared<c::Repartition>(1,true,logical);
     if(outer_project) {
         auto attrs=wide->output();
         wide=std::make_shared<c::Project>(c::Project::ProjectList{
@@ -126,16 +132,77 @@ Built compile(const TableDefinition &fixed,bool outer_project) {
     auto native=std::dynamic_pointer_cast<NativeBatchRDD>(wrapper->sql_rdd);
     check(bool(native),"QueryExecution has no real native RDD root");
     auto shuffle=dynamic_cast<const NativeShuffledRDD *>(&native->boundary_rdd());
-    check(shuffle && shuffle->parent() && shuffle->get_num_partitions()==1 &&
-        shuffle->partition_specs().size()==1,"native root did not retain a single true wide boundary");
-    e::require_single_coalesced_spec(*shuffle->partition_specs()[0]);
+    check(shuffle && shuffle->parent() && shuffle->get_num_partitions()==int32_t(buckets) &&
+        shuffle->partition_specs().size()==buckets,"native root did not retain its true wide reducer domain");
+    for(uint32_t bucket=0;bucket<buckets;++bucket) {
+        const auto spec=std::dynamic_pointer_cast<const e::CoalescedPartitionSpec>(shuffle->partition_specs()[bucket]);
+        check(spec && spec->start_reducer_index==int32_t(bucket) && spec->end_reducer_index==int32_t(bucket+1),
+            "native Shuffle did not retain ordinary per-bucket CoalescedPartitionSpec");
+        const auto partition=std::dynamic_pointer_cast<const NativeShuffledRDDPartition>(shuffle->partitions()->at(bucket));
+        check(partition && partition->index()==int32_t(bucket) && partition->spec()==shuffle->partition_specs()[bucket],
+            "native Shuffle partition index/spec identity changed");
+    }
+    if(!hash)e::require_single_coalesced_spec(*shuffle->partition_specs()[0]);
     shuffle->handle()->validate(shuffle->dependency());
     check(shuffle->dependency()->rdd()==shuffle->parent() && shuffle->dependencies()->size()==1 &&
         shuffle->dependencies()->at(0).get()==shuffle->dependency().get() &&
+        shuffle->dependency()->partitioner()->num_partitions()==int32_t(buckets),
+        "Shuffle lost actual typed wide dependency/partitioner identity");
+    std::vector<uint32_t> expected_keys;
+    if(hash) {
+        check(bool(std::dynamic_pointer_cast<const rdd::PartitionIdPassthrough>(shuffle->dependency()->partitioner())),
+            "native Hash must use the actual dependency partition-ID passthrough");
+        // RemoveRedundantAliases legitimately rewrites intermediate Alias
+        // ExprIds and all parent references. Qualify the selected post-Optimizer
+        // keys against their actual parent, not the pre-Optimizer Project slots.
+        std::shared_ptr<const c::RepartitionByExpression> optimized_repartition;
+        qe->optimized_plan()->foreach([&](const c::LogicalPlan::Ptr &node) {
+            if(const auto repartition=std::dynamic_pointer_cast<const c::RepartitionByExpression>(node)) {
+                check(!optimized_repartition,"fixture acquired a second logical Hash boundary");
+                optimized_repartition=repartition;
+            }
+        });
+        const auto exchange=std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(shuffle->region());
+        const auto partitioning=exchange?std::dynamic_pointer_cast<const c::HashPartitioning>(exchange->output_partitioning()):nullptr;
+        check(optimized_repartition && partitioning && optimized_repartition->partition_expressions().size()==3 &&
+            partitioning->expressions().size()==3,"selected Hash lost its three original key occurrences");
+        const auto parent_output=shuffle->parent()->region()->output();
+        check(parent_output.size()==shuffle->input_schema().size(),"Hash parent differs from sealed input width");
+        std::vector<uint32_t> expected_ordinals;
+        std::vector<c::ExprId> expected_expr_ids;
+        const std::vector<std::string> key_names{"key","value","key"};
+        for(size_t i=0;i<key_names.size();++i) {
+            const auto logical_key=std::dynamic_pointer_cast<const c::AttributeReference>(
+                optimized_repartition->partition_expressions()[i]);
+            const auto physical_key=std::dynamic_pointer_cast<const c::AttributeReference>(partitioning->expressions()[i]);
+            check(logical_key && physical_key && logical_key->name()==key_names[i] &&
+                physical_key->fast_equals(*logical_key),"logical/physical Hash changed key semantic name/order/metadata");
+            const auto found=std::find_if(parent_output.begin(),parent_output.end(),[&](const auto &attribute) {
+                return attribute->expr_id()==physical_key->expr_id();
+            });
+            check(found!=parent_output.end() && (*found)->fast_equals(*physical_key),
+                "selected Hash key does not match its actual parent ExprId/type/metadata");
+            const auto ordinal=uint32_t(found-parent_output.begin());
+            const auto &field=shuffle->input_schema()[ordinal];
+            check(decode_duckdb_type(field.type).EqualsIncludingCollation((*found)->data_type()) &&
+                (field.nullable || !(*found)->nullable()),"sealed Hash key schema differs from actual parent type/nullability");
+            if(i==1)check((*found)->nullable() && logical_key->nullable(),"Hash value key must retain its actual NULL domain");
+            expected_ordinals.push_back(ordinal);expected_expr_ids.push_back(physical_key->expr_id());
+            expected_keys.push_back(field.id);
+        }
+        check(expected_ordinals[0]==expected_ordinals[2] && expected_ordinals[0]!=expected_ordinals[1] &&
+            expected_expr_ids[0]==expected_expr_ids[2],"Hash lost its repeated key occurrence");
+        const auto binding=shuffle->hash_binding();
+        check(binding && binding->input_ordinals()==expected_ordinals && binding->key_expr_ids()==expected_expr_ids,
+            "Hash binding differs from selected keys/actual parent ordinals or ExprIds");
+    } else check(!shuffle->hash_binding() &&
         bool(std::dynamic_pointer_cast<const rdd::ConstantPartitioner>(shuffle->dependency()->partitioner())),
-        "Gather lost actual typed wide dependency/ConstantPartitioner identity");
-    check(bool(std::dynamic_pointer_cast<const rdd::CoalescedPartitioner>(shuffle->partitioner())),
-        "Gather RDD lost CoalescedPartitioner metadata");
+        "Gather lost ConstantPartitioner or acquired a Hash binding");
+    const auto coalesced=std::dynamic_pointer_cast<const rdd::CoalescedPartitioner>(shuffle->partitioner());
+    std::vector<int32_t> starts;
+    for(uint32_t bucket=0;bucket<buckets;++bucket)starts.push_back(int32_t(bucket));
+    check(coalesced && coalesced->parent()==shuffle->dependency()->partitioner() &&
+        coalesced->partition_start_indices()==starts,"Shuffle RDD lost its actual CoalescedPartitioner metadata");
     rejects([&]{native->scan_boundary();});rejects([&]{native->source_rdd();});
     const auto &source=shuffle->parent()->source_rdd();
     check(source.get_num_partitions()==3 && *splits==1,"toRDD did not consume exactly three original source occurrences once");
@@ -155,48 +222,61 @@ Built compile(const TableDefinition &fixed,bool outer_project) {
     for(const auto &stage:compiled.query.stages) {
         if(stage.id==compiled.query.result_stage)reducer=&stage;else producer=&stage;
     }
-    check(producer && reducer && producer->tasks.size()==3 && reducer->tasks.size()==1 &&
-        producer->exchanges.size()==1 && producer->exchanges[0].kind==ExchangeKind::Gather &&
-        producer->exchanges[0].buckets==1,"real Gather changed source/map/reducer topology");
+    check(producer && reducer && producer->tasks.size()==3 && reducer->tasks.size()==buckets &&
+        producer->exchanges.size()==1 && producer->exchanges[0].kind==(hash?ExchangeKind::Hash:ExchangeKind::Gather) &&
+        producer->exchanges[0].buckets==buckets,"real Shuffle changed source/map/reducer topology");
     check(reducer->native_fragment && reducer->native_fragment->output_schema==storage &&
         producer->native_fragment && producer->native_fragment->output_schema==shuffle->input_schema(),
         "producer/reducer compilation used different sealed input/output schemas");
-    const auto &task=reducer->tasks.front();
-    check(task.input_ports.size()==1 && task.input_ports[0].kind==PartitionReadKind::Gather &&
-        task.input_ports[0].exchange==producer->exchanges[0].id && task.inputs.size()==1,
-        "Gather was expanded into ordinary materialized operator inputs");
-    const auto &input=task.inputs[0];
-    check(input.producer && input.shuffle && input.uri.empty() && !input.empty &&
-        input.producer->stage_id==producer->id && input.producer->port==producer->exchanges[0].port &&
-        input.producer->task_id==producer->tasks.front().id && input.producer->partition==0 &&
-        *input.shuffle==SharedShuffleRead{0,3,1},"Gather does not cover the full original three-map domain");
+    check(producer->exchanges[0].key_fields==expected_keys,"Shuffle exchange lost sealed key fields/order/duplicates");
+    for(uint32_t bucket=0;bucket<buckets;++bucket) {
+        const auto &task=reducer->tasks[bucket];
+        check(task.id==bucket && task.partition_id==bucket && task.input_ports.size()==1 &&
+            task.input_ports[0].kind==(hash?PartitionReadKind::Shuffle:PartitionReadKind::Gather) &&
+            task.input_ports[0].exchange==producer->exchanges[0].id && task.inputs.size()==1,
+            "Shuffle lost its reducer coordinates or expanded compact map inputs");
+        const auto &input=task.inputs[0];
+        check(input.producer && input.shuffle && input.uri.empty() && !input.empty &&
+            input.producer->stage_id==producer->id && input.producer->port==producer->exchanges[0].port &&
+            input.producer->task_id==producer->tasks.front().id && input.producer->partition==bucket &&
+            *input.shuffle==SharedShuffleRead{0,3,bucket+1},"Shuffle does not cover all three maps for its actual bucket");
+        check(task.output_ports.size()==1 && task.output_ports[0].layout==OutputLayout::Single &&
+            task.output_ports[0].buckets==1,"reducer acquired an unselected output layout");
+    }
     for(const auto &map:producer->tasks) {
         check(!map.inputs.empty() && map.input_ports.size()==1,"map source port was lost");
+        check(map.output_ports.size()==1 && map.output_ports[0].layout==(hash?OutputLayout::Hash:OutputLayout::Single) &&
+            map.output_ports[0].buckets==buckets && map.output_ports[0].key_fields==expected_keys,
+            "map output layout differs from the sealed Shuffle contract");
         for(const auto &file:map.inputs)check(!file.producer && !file.shuffle,"ordinary Filter/Project was materialized");
     }
     auto bad=static_cast<const ExecutionPlan &>(compiled.query);
     for(auto &stage:bad.stages)if(stage.id==bad.result_stage)stage.tasks[0].inputs[0].shuffle->map_end=2;
     rejects([&]{validate_plan(bad);});
     rejects([&]{session->execute_plan(std::make_shared<c::Repartition>(1,false,logical))->to_rdd();});
-    auto hash=std::make_shared<c::RepartitionByExpression>(c::LogicalPlan::Expressions{logical->output()[0]},logical,2);
-    rejects([&]{session->execute_plan(hash)->to_rdd();});
+    auto literal_key=std::make_shared<c::RepartitionByExpression>(c::LogicalPlan::Expressions{
+        std::make_shared<c::Literal>(d::Value::BIGINT(1))},logical,2);
+    rejects([&]{session->execute_plan(literal_key)->to_rdd();});
+    rejects([&]{session->execute_plan(std::make_shared<c::Repartition>(2,true,logical))->to_rdd();});
     return {std::move(compiled),session,runtime,source.input()};
 }
-void run(const Directory &directory) {
+void run(const Directory &directory,bool hash) {
     DuckDBExecutor oracle((directory.path/"oracle").string());
     auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
     oracle.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,10::BIGINT),(1,NULL),(2,20),(2,20))t(key,value)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
     oracle.query("COPY (SELECT * FROM (VALUES (2::BIGINT,20::BIGINT),(3,30),(NULL,40))t(key,value)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
     auto fixed=discover_parquet_table({a,b,a});fixed.snapshot=SourceSnapshot{"gather-source",11,"hdfs://nn/gather-11.json",42};
-    auto compiled=compile(fixed,true);
+    auto compiled=compile(fixed,true,hash);
     check(compiled.session.expired() && compiled.runtime.expired() && compiled.source.expired(),
         "encoded EP retained Session/runtime/source owner instead of Task value bytes");
-    auto bare=compile(fixed,false);
+    auto bare=compile(fixed,false,hash);
     check(bare.session.expired() && bare.runtime.expired() && bare.source.expired(),"bare Exchange EP retained planner owners");
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
     const std::vector<Endpoint> workers{first.endpoint(),second.endpoint()};
     const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])";
+    if(hash)check(oracle.query("SELECT key FROM "+source+" WHERE key>0").rows<16,
+        "Hash fixture must have fewer retained rows than reducers, forcing real empty buckets");
     for(unsigned iteration=0;iteration<3;++iteration) {
         const bool bare_exchange=iteration==2;
         const auto &plan=bare_exchange?bare.execution.query:compiled.execution.query;
@@ -209,17 +289,19 @@ void run(const Directory &directory) {
             "actual network Gather/replay changed NULL values, duplicate-file multiplicity or projection ordinals");
         unsigned selected=0;
         for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected")++selected;
-        check(selected==4,"original Worker dispatch did not select three maps and one reducer");
+        check(selected==(hash?19U:4U),"original Worker dispatch did not select the exact map/reducer domain");
     }
 }
 }
-int main() {
+int main(int argc,char **argv) {
     try {
         install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
             return internal::config::EnvProvider{}.get(key);
         }));
         auto binding=util::ThreadContext::bind_root();
-        Directory directory;run(directory);directory.success=true;
-        std::cout<<"Native QueryExecution Gather EP and two-Worker network replay passed\n";return 0;
+        const bool hash=argc==2 && std::string(argv[1])=="--hash";
+        if(argc!=1 && !hash)throw std::invalid_argument("usage: native_gather_rdd_execution [--hash]");
+        Directory directory;run(directory,hash);directory.success=true;
+        std::cout<<"Native QueryExecution "<<(hash?"Hash":"Gather")<<" EP and two-Worker network replay passed\n";return 0;
     } catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

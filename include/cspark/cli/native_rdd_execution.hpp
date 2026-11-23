@@ -13,7 +13,7 @@ struct NativeRDDExecution {
     catalyst::PlanSchema public_schema;
     std::vector<catalyst::ExprId> output_expr_ids;
 };
-// Consume the real SQLExecutionRDD wrapper and native Source/Narrow/Single-Gather lineage.
+// Consume the real SQLExecutionRDD wrapper and native Source/Narrow/Single-Gather/ordinary Hash lineage.
 // Identity arguments belong to this compilation, never derived by casting RDD
 // or expression IDs. The caller retains/attaches the existing query read scope;
 // this function neither resolves latest nor acquires a new pin or Task lease.

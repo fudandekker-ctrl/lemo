@@ -97,16 +97,26 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
             require(node->children().empty() && node->output().empty(), "OneRowRelation must have its original empty layout");
             return;
         }
-        if (!(exact<c::Project>(*node) || exact<c::Filter>(*node) || exact<c::SubqueryAlias>(*node) || exact<c::Repartition>(*node) || exact<c::Join>(*node)))
+        if (!(exact<c::Project>(*node) || exact<c::Filter>(*node) || exact<c::SubqueryAlias>(*node) || exact<c::Repartition>(*node) || exact<c::RepartitionByExpression>(*node) || exact<c::Join>(*node)))
             unsupported("native read analysis logical node family is not yet supported");
         if (const auto *repartition = dynamic_cast<const c::Repartition *>(node.get())) {
             // This is the existing permanent count-one Shuffle producer, not
-            // Coalesce/RoundRobin or expression-based repartition qualification.
+            // Coalesce/RoundRobin; the separate branch below qualifies Hash keys.
             if (repartition->num_partitions() != 1 || !repartition->shuffle())
                 unsupported("native read analysis only supports Repartition(1, shuffle=true)");
         }
+        if (const auto *hash = dynamic_cast<const c::RepartitionByExpression *>(node.get())) {
+            // Native execution currently accepts ordinary explicit Hash reducers.
+            // The actual backend separately seals engine/type/comparison facts.
+            if (!hash->opt_num_partitions() || hash->num_partitions() < 2 || hash->num_partitions() > 4096 ||
+                hash->opt_advisory_partition_size() || hash->partition_expressions().empty())
+                unsupported("native read Hash requires explicit ordinary reducer count and nonempty attribute keys");
+            for (const auto &key : hash->partition_expressions())
+                if (!key || !exact<c::AttributeReference>(*key) || !key->deterministic())
+                    unsupported("native read Hash currently requires deterministic AttributeReference keys");
+        }
         for (const auto &child : node->children()) visit(child);
-        if (const auto *repartition = dynamic_cast<const c::Repartition *>(node.get())) {
+        if (const auto *repartition = dynamic_cast<const c::RepartitionOperation *>(node.get())) {
             const auto output = repartition->output(), input = repartition->child()->output();
             require(output.size() == input.size(), "native read Repartition changed its child output width");
             for (size_t i = 0; i < output.size(); ++i)
