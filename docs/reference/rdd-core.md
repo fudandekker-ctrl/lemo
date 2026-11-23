@@ -630,7 +630,7 @@ Task编译仍消费原完整native region/既有codec。普通Source/Shuffle边�
 <a id="native-local-table-rdd"></a>
 ## 自然单 slice 的本地集合 RDD
 
-2026-11-24 已集成并通过聚焦验证；8bc8c087产品快照独立静态审查未发现可操作问题，测试预期与证据收尾修订待复审。真实LocalTableScanExec经typed backend建立NativeLocalTableRDD，按固定Spark 4.0.1 `LocalTableScanExec.scala:54–67`保留非空集合的`min(rows,leafNodeDefaultParallelism)`；首批仅此值自然等于1，分区对象为实际index0/offset0/countN。P由query-owned Planner settings交接，不从Worker数量或Shuffle分区数推导；PP保持源UnknownPartitioning，不能用已知RDD分片数改写原分布保证。
+2026-11-24 已集成并通过聚焦验证；8bc8c087产品快照及90d585f9测试/证据收尾差异均完成独立静态审查，未发现可操作问题（reviewer未自行运行测试）。真实LocalTableScanExec经typed backend建立NativeLocalTableRDD，按固定Spark 4.0.1 `LocalTableScanExec.scala:54–67`保留非空集合的`min(rows,leafNodeDefaultParallelism)`；首批仅此值自然等于1，分区对象为实际index0/offset0/countN。P由query-owned Planner settings交接，不从Worker数量或Shuffle分区数推导；PP保持源UnknownPartitioning，不能用已知RDD分片数改写原分布保证。
 
 叶子复用既有NativeLocalRelationData及`compile_native_local_table_scan`，按native batch复制本次真实slice到目标连接。内部绑定按实际Local PP定位，不注册外部NativeTaskSource、文件URI、SourceId或dummy input。native collection沿DuckDB原生LogicalColumnDataGet序列化恢复；本地compute沿原NativeTaskIterator/TaskContext取消及完成清理，零外部文件输入且不请求lease。规划服务不能冒充Task executor。
 
