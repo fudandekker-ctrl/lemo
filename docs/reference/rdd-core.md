@@ -741,7 +741,7 @@ Spark 输出的首侧 ExprId 不等于跨分支物理值身份。EP 为每个 Un
 <a id="native-union-consumers"></a>
 ### ordinary Union 上方 Project/Filter 的整 Task 交接
 
-当前兼容实现已接入正式源码，**[产品构建](../../runs/dev-prepare/20261124-native-union-consumers/report.json)通过，限定运行通过；6cc5dff2 fixture/文档delta独立复审发现的阶段状态P2已修正文案、尚待复核**。首域为实际确定性P/F→ordinary Union，分支沿上一节fixed Source/确定性P/F、正分区域、无partitioner、位置精确类型及非零业务输出；保原Unknown分布/空ordering，不穿越其它算子、第二Union或Coalesce。根Union已验证证据不认证本组合。
+当前兼容实现已接入正式源码，**[产品构建](../../runs/dev-prepare/20261124-native-union-consumers/report.json)通过，限定运行与最终独立复审完成**。首域为实际确定性P/F→ordinary Union，分支沿上一节fixed Source/确定性P/F、正分区域、无partitioner、位置精确类型及非零业务输出；保原Unknown分布/空ordering，不穿越其它算子、第二Union或Coalesce。根Union已验证证据不认证本组合。
 
 只读native_union_input先定位actual Union，无Union时返回空而不拒绝其它既有家族；命中后核actual children/output、同context/services、真实OneToOneDependency和完整occurrence分区域/父索引。whole-root native编译在最终root clone中找到actual Union cutoff，输入保持完整common storage schema，复用原binder/原生输入和P/F计算；输出layout及row-domain proof归actual上方root。direct compute与columnar仍沿原拒绝边界，不放松Source TaskContext检查。
 
@@ -755,7 +755,7 @@ LP/PP profile保相同确定性P/F root资格；优化前透明SubqueryAlias保�
 
 验证范围：原6场景+root重放7执行/25selected保持；新增5形态×普通/重复occurrence两域及upper重放，共16场景/18执行/68selected；修正Rand拒绝层次后该矩阵已实际通过，以实际shape、1Stage/分区和selected、混合nullable、正分区空行、owner释放、重放及独立DuckDB完整袋断言为准。foundation另核actual重复ExprId native cut；既有native_rdd_execution夹具中的实际PP→EP低层case绕过Analyzer保重复first-PP ExprId，独立核两common ValueId、upper首ordinal绑定及Filter位置并执行Worker袋oracle，不把它写成默认Session网络。零域、其它父族/消费者、direct compute/columnar、PG新ingress、取消恢复与AQE不由本批闭合。
 
-[首13项main及documentation检查](../../runs/test-runner/20261124-native-union-consumers/report.json)中12项main和documentation通过：foundation含实际NULL/重复身份拒绝与正例、低层重复first-PP PP→EP及Worker袋、Optimizer/QueryExecution及相邻Coalesce/TopK/聚合均通过；默认Session Union网络在新增Rand负例处失败，尚未进入本轮网络执行。实际read Analyzer表达式域未支持Rand，会先于Union profile拒绝；修正测试要求的错误拒绝层次，保精确诊断和split未执行断言，不扩产品表达式域。[Rand拒绝层次修正后网络及documentation补验](../../runs/test-runner/20261124-native-union-consumers-analysis-boundary/report.json)通过全部16场景/18执行/68selected；原失败报告保留，产品未因fixture修正改变，相邻12项main按首轮同产品代码证据复用，不声称集中检查一次全绿。0e8c51be完整14文件独立固定快照审查未发现可操作问题（未自行运行测试），6cc5dff2完整3文件delta复审未发现产品/fixture缺陷，指出owner阶段状态P2，现已按实际通过证据统一本节开头与roadmap，最终纯文档复核待完成。
+[首13项main及documentation检查](../../runs/test-runner/20261124-native-union-consumers/report.json)中12项main和documentation通过：foundation含实际NULL/重复身份拒绝与正例、低层重复first-PP PP→EP及Worker袋、Optimizer/QueryExecution及相邻Coalesce/TopK/聚合均通过；默认Session Union网络在新增Rand负例处失败，尚未进入本轮网络执行。实际read Analyzer表达式域未支持Rand，会先于Union profile拒绝；修正测试要求的错误拒绝层次，保精确诊断和split未执行断言，不扩产品表达式域。[Rand拒绝层次修正后网络及documentation补验](../../runs/test-runner/20261124-native-union-consumers-analysis-boundary/report.json)通过全部16场景/18执行/68selected；原失败报告保留，产品未因fixture修正改变，相邻12项main按首轮同产品代码证据复用，不声称集中检查一次全绿。0e8c51be完整14文件独立固定快照审查未发现可操作问题（未自行运行测试），6cc5dff2完整3文件delta复审未发现产品/fixture缺陷，指出owner阶段状态P2；daccf178五owner修订及359db9c3残留导航修订经独立复审确认P2闭合、未发现新增可操作问题，均未自行运行测试。
 
 <a id="native-coalesced-rdd"></a>
 ### narrow Coalesce 的真实分组与固定输入交接
