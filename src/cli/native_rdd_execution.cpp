@@ -278,7 +278,13 @@ std::vector<Region> regions(const std::shared_ptr<NativeBatchRDD> &root) {
             const auto actual=std::dynamic_pointer_cast<const e::TakeOrderedAndProjectExec>(topk->region());
             require(actual && topk->phase_binding(),"native TopK requires its actual typed phase");
             topk->phase_binding()->validate(*actual,*topk->parent());
-            region.parents={visit(topk->parent())};
+            if(const auto reader=std::dynamic_pointer_cast<NativeShuffledRDD>(topk->parent())) {
+                validate_shuffle(reader);
+                // As with FinalAggregate, the actual Shuffle RDD supplies the
+                // read contract; it is not an extra identity computation between
+                // the Candidate Gather and its paired Global TopN consumer.
+                region.parents={visit(reader->parent())};
+            } else region.parents={visit(topk->parent())};
         } else if (const auto collect=std::dynamic_pointer_cast<NativeCollectLimitRDD>(boundary)) {
             require(current == boundary && region.steps.empty(), "native Collect phases cannot acquire unrelated local steps");
             one_to_one(collect,collect->parent());
@@ -653,6 +659,7 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         const auto topk=std::dynamic_pointer_cast<NativeTakeOrderedRDD>(region.boundary);
         const bool topk_body=topk && region.root==topk;
         const bool topk_final=topk_body && topk->phase_binding()->scope()==NativeTakeOrderedScope::Final;
+        const auto topk_shuffle=topk_final?std::dynamic_pointer_cast<NativeShuffledRDD>(topk->parent()):nullptr;
         const auto collect=std::dynamic_pointer_cast<NativeCollectLimitRDD>(region.boundary);
         const bool collect_body=collect && region.root==collect;
         const bool collect_final=collect_body && collect->phase_binding()->scope()==NativeCollectLimitScope::Final;
@@ -921,6 +928,7 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
                 shuffle_read(part,0,join->left(),region.parents[0],bucket);
                 shuffle_read(part,1,join->right(),region.parents[1],bucket);
             } else if(final_aggregate) shuffle_read(part,0,aggregate_shuffle,region.parents[0],bucket);
+            else if(topk_shuffle) shuffle_read(part,0,topk_shuffle,region.parents[0],bucket);
             else if(shuffle) shuffle_read(part,0,shuffle,region.parents[0],bucket);
             else {
                 const auto &parent=graph.computations.at(outputs.at(region.parents[0]).computation);
