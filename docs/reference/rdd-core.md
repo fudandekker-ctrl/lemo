@@ -719,7 +719,7 @@ P/F无公开output ordering时走原普通native region。需要保序时复用n
 <a id="native-union-rdd"></a>
 ### ordinary Union 的真实分支 RDD 与 EP 交接
 
-当前源码已接入 actual UnionExec→NativeUnionRDD→既有 UnionAll BranchProjection/Concatenate→原 TaskVariants/Worker 的限定路径，**产品构建及限定运行通过，98a31c3d修订快照独立静态复审未发现可操作问题**。首域为根 Union、2..128 个实际 fixed-source 或 deterministic Project/Filter 分支、每父实际分区数为正、无 partitioner、非零业务输出及按位置精确对齐的 native 类型；PP 仍为 UnknownPartitioning/空 ordering，不从实际分区和推造物理分布保证。原根Union首批不含上方消费者；后继确定性P/F已接入待验证，见[消费者合同](#native-union-consumers)。嵌套Union、其它父族和非P/F消费者仍不在该限定域。
+当前源码已接入 actual UnionExec→NativeUnionRDD→既有 UnionAll BranchProjection/Concatenate→原 TaskVariants/Worker 的限定路径，**产品构建及限定运行通过，98a31c3d修订快照独立静态复审未发现可操作问题**。首域为根 Union、2..128 个实际 fixed-source 或 deterministic Project/Filter 分支、每父实际分区数为正、无 partitioner、非零业务输出及按位置精确对齐的 native 类型；PP 仍为 UnknownPartitioning/空 ordering，不从实际分区和推造物理分布保证。原根Union首批不含上方消费者；后继确定性P/F已接入且限定运行通过，见[消费者合同](#native-union-consumers)。嵌套Union、其它父族和非P/F消费者仍不在该限定域。
 
 [NativeUnionRDD](../../include/cspark/spark_task/native_rdd.hpp)由真实 backend 签发并保存 actual PP/parent/services/Context。每个分支 occurrence 独立拥有 RangeDependency，实际输出分区按分支次序拼接，NativeUnionRDDPartition 保存全局 index、parent_index 和原 const parent partition；相同父指针的重复 occurrence 不去重。validate 重证父身份、精确布局、真实窄依赖、RangeDependency 范围及分区指针/位置；preferred locations 委托原父分区。普通 UnionRDD 与同分区域逐分区合并的 UnionLocal 不混用。
 
