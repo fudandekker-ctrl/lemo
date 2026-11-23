@@ -138,6 +138,8 @@ DUCKDB_CORE_HEADERS = {
         'faa66912bf74a219a67bf1cc8b41860f63cb98581f57652e230badff7dca7f80',
     'core_functions/scalar/list_functions.hpp':
         '15c6883391b12fece575cf427f68c602801394bff290a64777212e25156f6c6c',
+    'core_functions/scalar/math_functions.hpp':
+        '53aca0f9fb3e02f92be6213cf0bbe0e958162ee322af65b5fe8397710175ced3',
 }
 
 

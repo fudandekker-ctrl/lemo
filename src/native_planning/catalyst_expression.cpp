@@ -1,4 +1,5 @@
 #include "cspark/native_planning/catalyst_like.hpp"
+#include "cspark/native_planning/catalyst_normalize_floating.hpp"
 #include "cspark/native_planning/catalyst_map.hpp"
 #include "cspark/native_planning/catalyst_collation.hpp"
 #include "cspark/native_planning/catalyst_string_predicate.hpp"
@@ -415,6 +416,20 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
     d::unique_ptr<d::Expression> result;
     if (auto literal = std::dynamic_pointer_cast<const c::Literal>(expression)) {
         result = d::make_uniq<d::BoundConstantExpression>(literal->value());
+    } else if (auto normalized = std::dynamic_pointer_cast<const c::NormalizeNaNAndZero>(expression)) {
+        result = restore_native_normalize_nan_and_zero(connection_, *normalized);
+        auto child = compile_child(normalized->child());
+        size_t external_slots = 0;
+        // Ordinary traversal excludes lambda-local references. Only the
+        // singleton-list input owns an external child occurrence.
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result, [&](auto &reference, auto &node) {
+            if (reference.Index() != 0 ||
+                !reference.GetReturnType().EqualsIncludingCollation(child->GetReturnType()))
+                throw std::logic_error("NormalizeNaNAndZero native operand layout changed");
+            ++external_slots;
+            node = child->Copy();
+        });
+        if (external_slots != 1) throw std::logic_error("NormalizeNaNAndZero requires exactly one external child slot");
     } else if (auto tag = std::dynamic_pointer_cast<const c::TaggingExpression>(expression)) {
         // constraintExpressions.scala:24-30 delegates evaluation/codegen to
         // the child. This marker neither computes nor certifies normalization.
