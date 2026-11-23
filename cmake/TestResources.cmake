@@ -67,6 +67,7 @@ cspark_label_tests(resource_1
   spark_optimizer
   spark_planner
   spark_query_execution
+  spark_query_execution_native
   spark_physical_preparation_rules
   spark_native_preparations
   spark_data_source_v2_scan

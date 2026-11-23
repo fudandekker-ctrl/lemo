@@ -276,3 +276,5 @@ LikeSimplification限定批次已提交 `48d791aa`，normalizer为 `98d099dd`。
 恢复时先看 `git show --stat 6971196f`，逐包审查/接入、注册范围匹配测试后验证；不要将WIP整体等同已验收。generic STRUCT仍没有已批准的新guard；Grouping ±0/signbit输出合同尚未实测决定，DISTINCT缺生产PreparedByPlanner证明仍拒绝。原构造器隔离副本已由ddd3d984覆盖，4份未验稿已逐字节核对WIP Git对象后回收，共回收本次暂存源码116453 bytes；必要测试报告、固定上游来源、依赖与现用构建保留。所有代理在用户收尾指令后冻结，没有开启新工作包；该暂停已由2026-11-23的新接续授权解除；长期范围与验收条件不变，近期顺序见上方接续决定。
 
 2026-11-23 native RDD 隔离审查发现并修正 public backend 的同 schema 跨来源替换：在读取 Batch 前核对实际固定 Scan/Table 身份；负例与原 RDD 执行在[五项聚焦](../../runs/test-runner/20261123-query-execution-native-r2/report.json)通过。它属于真实 Scan/Narrow RDD 原批的正确性修订，待固定快照复审；生产 Session/Context、RDD→EP 与 AQE 仍未闭合。
+
+2026-11-23 QueryExecution 限定 native profile 已接原规划/执行时序：原 Analyzer→Optimizer→七策略 Planner→安全准备→真实 SQLExecutionRDD/Narrow/Source，在三分片真实 DuckDB 上通过；通用默认路径保留。合同和[本批五项证据](../../runs/test-runner/20261123-query-execution-native-r2/report.json)归 [SparkPlan owner](../reference/spark-plan.md#queryexecution-的限定-native-profile)。生产 Session/Context、request bootstrap、RDD→EP/Worker 和 AQE 仍为主干缺口，当前不登记模块闭合。

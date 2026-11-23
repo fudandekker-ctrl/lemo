@@ -794,7 +794,7 @@ open通过TaskContext的uninterruptible资源工厂创建cursor并注册关闭�
 
 executorConf是普通lazy：首次需要时创建新SQLConf并逐项setConfString，只成功后发布；失败可重试，区别于QueryExecution.lazy_to_rdd的失败缓存。compute仅检查所传TaskContext的EXECUTION_ID_KEY是否缺失：缺失才with_existing_conf包装父iterator取得，empty string也算已存在，root ID不能代替execution ID；存在时直接沿父iterator。scope在取得iterator后即恢复，不覆盖其后has_next/next，也不替代TaskContext TLS安装。父iterator、缓存/checkpoint路径及失败按原RDD.iterator交接，不自行遍历、缓冲或修改输出批次。
 
-QueryExecution.to_rdd已成为正式消费者：先executed_plan()->execute，再从QueryExecutionSession.sql_conf取真实typed配置，构造SQLExecutionRDD；配置访问失败/父execute失败不互换顺序，不发布伪成功。新session getter对应原sessionState.conf，不是通用阶段回调或默认环境快照；当前只有测试会话实现，真实PG session尚未接入。完整默认preparations仍明确拒绝，所以本批不能登记为默认executedPlan、整个QueryExecution/Task/MPP已闭合。
+QueryExecution.to_rdd已成为正式消费者：先executed_plan()->execute，再从QueryExecutionSession.sql_conf取真实typed配置，构造SQLExecutionRDD；配置访问失败/父execute失败不互换顺序，不发布伪成功。新session getter对应原sessionState.conf，不是通用阶段回调或默认环境快照；真实PG session尚未接入。通用默认preparations仍明确拒绝；限定 native profile 已由下节真实准备与 RDD 合同承接，不能登记为整个QueryExecution/Task/MPP已闭合。
 
 [SQLExecution声明](../../include/cspark/execution/sql_execution.hpp)仅迁入原两项ID key；ID分配/嵌套根ID、SQL监听事件、属性传播及finally清理未迁入，不能以两项常量证明完整SQLExecution生命周期。SQLConf API桥与实际scheduler/session宿主归[原owner](catalyst-catalog.md#sqlconf-core-port-map)，它们不改变本包装器只消费getAllConfs/setConfString/withExistingConf的依赖事实，后续须在同一长期结构中组合。
 
@@ -820,6 +820,14 @@ Aggregation以`optional<AggUtils>`保存真实backend能力：有factory时保�
 
 每个RDD只持detached physical clone，避免原SparkPlan的LazyTry缓存与其RDD互持。compute校验同一源partition/TaskContext，编译整个Scan/Filter/Project region到原fragment/finalize/restore，使用同Task Binder；不运行父C++逐算子iterator，不以普通算子间物化替代计算。每次compute从mandatory typed服务取得独占compile session和executor，交原NativeTaskIterator；实际生产Session/Stage/Worker provider仍待生产组合层接入，不把这个限定接口当新调度器。
 
-选中URI先由NativeFixedInputUris类型封闭，required resolver只定位已选文件且保留schema/ranges/数量；未定位状态不可直接传restore。typed input lease由iterator wrapper与提前注册的completion listener共同持有，TaskContext原LIFO先关State再释放lease，覆盖open资源注册后TaskKilled窗口；services/executor/lease不得强持TaskContext。wrapper销毁先关闭inner native stream，后释放读lease。QueryExecution默认Session、LocalRelation/OneRow及其它算子RDD、EP装配仍分别待后续；本批没有旧PP策略再规划。
+选中URI先由NativeFixedInputUris类型封闭，required resolver只定位已选文件且保留schema/ranges/数量；未定位状态不可直接传restore。typed input lease由iterator wrapper与提前注册的completion listener共同持有，TaskContext原LIFO先关State再释放lease，覆盖open资源注册后TaskKilled窗口；services/executor/lease不得强持TaskContext。wrapper销毁先关闭inner native stream，后释放读lease。生产Session、LocalRelation/OneRow及其它算子RDD、EP装配仍分别待后续；本批没有旧PP策略再规划。
 
 独立快照审查确认 public native RDD backend 也可绕过 Optimizer 直接使用，因此 data_source 在读取 Batch/分片前强制核实真实 NativeQueryTable 与 NativeFixedScan 的同一固定来源身份，复用原 schema/snapshot 检查。仅相同 schema、描述文本或别表的真实 typed partition 不足以证明来源。负例以伪装 Scan 转交另一表 Batch，确认在 to_batch 前拒绝；[本批五项报告](../../runs/test-runner/20261123-query-execution-native-r2/report.json)覆盖该修复及原 native RDD。此修复关闭局部来源混淆，不扩大已支持算子域。
+
+### QueryExecution 的限定 native profile
+
+原 QueryExecutionSession 增加 typed optional native 准备选项及真实 RDD backend；缺省为空保留通用路径。QueryExecution 在原 planning active scope 内以独立 LazyTry 一次捕获二者，构造器不读配置；native executed_plan 直接调用不可替换的安全六规则准备入口，保留原 clone、tracker、失败缓存与 ready 时序，不用自定义 preparations 覆盖阶段。
+
+to_rdd 先取得 executed_plan，再进入真实 session active scope，核实仅 Scan/Filter/Project 链、绑定冻结 backend，调用原 SparkPlan.execute，最后读取真实 SQLConf 包装 SQLExecutionRDD。父执行与 conf 的原求值次序保持；没有另设规划阶段。LocalTableScan 等未接 RDD 仍明确拒绝；OneRow 当前无实际物理 strategy，在 Planner 拒绝。通用 QueryExecution 路径与自定义测试角色不因此升级生产能力。
+
+[真实 native QueryExecution 测试](../../tests/execution/query_execution_native_test.cpp)没有覆盖阶段方法：使用原 Analyzer/native 服务、原 Optimizer/native 服务、真实七策略 Planner 与必要准备，得到真实 SQLExecutionRDD→Narrow→Source 并计算三分片、NULL/重复输出；catalog/零注册 cache 与 Context 为明确夹具，未接 PG/调度。[五项聚焦](../../runs/test-runner/20261123-query-execution-native-r2/report.json)同时覆盖原 QueryExecution、native RDD、固定 Scan 合同及模块边界。首次准备仅夹具头文件缺失、未进入断言，已在本批修正；未据此扩大产品能力或重复无关回归。生产 Session/Context、真实 request thread bootstrap、RDD→EP、Worker/取消与 AQE 仍待承接。

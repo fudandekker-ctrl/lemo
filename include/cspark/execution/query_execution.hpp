@@ -21,6 +21,8 @@
 #include "cspark/catalyst/rules/rule_executor.hpp"
 #include "cspark/catalyst/util/lazy_try.hpp"
 #include "cspark/execution/spark_plan.hpp"
+#include "cspark/execution/native_preparations.hpp"
+#include <optional>
 namespace cspark::catalyst { class Analyzer; class Optimizer; }
 namespace cspark::sql::internal { class SQLConf; }
 namespace cspark::execution {
@@ -46,6 +48,11 @@ public:
     virtual std::shared_ptr<const catalyst::Analyzer> analyzer() const = 0;
     virtual std::shared_ptr<const catalyst::Optimizer> optimizer() const = 0;
     virtual std::shared_ptr<const SparkPlanner> planner() const = 0;
+    // Explicit bounded native profile; absence preserves the general default
+    // refusal/preparations path. QueryExecution freezes both providers once in
+    // its existing planning phase, never a replaceable stage-rule vector.
+    virtual std::optional<NativeBatchPreparationOptions> native_batch_preparation_options() const { return {}; }
+    virtual std::shared_ptr<const SparkPlanRDDBackend> native_rdd_backend() const { return {}; }
     virtual std::shared_ptr<const sql::internal::SQLConf> sql_conf() const = 0;
     virtual LogicalRules plan_normalization_rules() const = 0;
     // Delegates to the session's cache owner, never an optimizer fallback.
@@ -115,6 +122,11 @@ private:
     const int64_t id_;
     mutable std::once_flag is_lazy_analysis_once_;
     mutable bool is_lazy_analysis_ = false;
+    struct NativeBatchProfile {
+        std::optional<NativeBatchPreparationOptions> options;
+        std::shared_ptr<const SparkPlanRDDBackend> backend;
+    };
+    const catalyst::LazyTry<NativeBatchProfile> lazy_native_batch_profile_;
     const catalyst::LazyTry<LogicalPtr> lazy_analyzed_, lazy_command_executed_, lazy_normalized_,
         lazy_with_cached_data_, lazy_optimized_plan_;
     const catalyst::LazyTry<PhysicalPtr> lazy_spark_plan_, lazy_executed_plan_;

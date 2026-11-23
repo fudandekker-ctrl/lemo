@@ -18,6 +18,8 @@
 #include "cspark/execution/query_execution.hpp"
 #include "cspark/execution/sql_execution_rdd.hpp"
 #include "cspark/execution/spark_planner.hpp"
+#include "cspark/execution/basic_physical_operators.hpp"
+#include "cspark/execution/datasources/v2/batch_scan_exec.hpp"
 #include "cspark/catalyst/analysis/analyzer.hpp"
 #include "cspark/catalyst/analysis/lazy_expression.hpp"
 #include "cspark/catalyst/optimizer/optimizer.hpp"
@@ -37,12 +39,27 @@ QueryExecution::LogicalPtr require_logical(QueryExecution::LogicalPtr plan) {
     if (!plan) throw std::logic_error("QueryExecution collaborator returned null logical plan");
     return plan;
 }
+void require_native_narrow_rdd_plan(const SparkPlan::Ptr &root) {
+    auto node = root;
+    for (;;) {
+        if (std::dynamic_pointer_cast<const datasources::v2::BatchScanExec>(node)) return;
+        if ((!std::dynamic_pointer_cast<const ProjectExec>(node) && !std::dynamic_pointer_cast<const FilterExec>(node)) ||
+                node->children().size() != 1)
+            throw UnsupportedQueryExecutionPath("native RDD profile supports only Scan/Filter/Project: " + node->node_name());
+        node = node->children()[0];
+    }
+}
 }
 QueryExecution::QueryExecution(std::shared_ptr<const QueryExecutionSession> session, LogicalPtr logical,
     std::shared_ptr<c::QueryPlanningTracker> tracker, CommandExecutionMode mode, ShuffleCleanupMode cleanup, c::PlanChangeLogSettings logging)
     : session_(require(std::move(session), "session unavailable")), logical_(require_logical(std::move(logical))),
       tracker_(tracker ? std::move(tracker) : std::make_shared<c::QueryPlanningTracker>()),
       mode_(mode), shuffle_cleanup_mode_(cleanup), log_settings_(std::move(logging)), id_(next_execution_id.fetch_add(1)),
+      lazy_native_batch_profile_([this] {
+          auto options = session_->native_batch_preparation_options();
+          auto backend = options ? session_->native_rdd_backend() : std::shared_ptr<const SparkPlanRDDBackend>{};
+          return NativeBatchProfile{std::move(options), std::move(backend)};
+      }),
       lazy_analyzed_([this] {
           // SQL scripting nodes are not in the represented batch LP domain.
           // Ordinary analysis retains the original identity/analyzed marker.
@@ -92,7 +109,10 @@ QueryExecution::QueryExecution(std::shared_ptr<const QueryExecutionSession> sess
       lazy_executed_plan_([this] {
           assert_optimized();
           auto plan = execute_phase(c::QueryPlanningTracker::planning, [&] {
-              // Keep Spark's argument order: preparations, then sparkPlan.clone.
+              const auto &profile = lazy_native_batch_profile_.get();
+              if (profile.options)
+                  return prepare_native_batch_plan(spark_plan()->clone(), *profile.options, log_settings_);
+              // Keep the general source argument order: preparations, then sparkPlan.clone.
               auto rules = preparations();
               auto candidate = spark_plan()->clone();
               return prepare_for_execution(rules, candidate, log_settings_);
@@ -101,8 +121,21 @@ QueryExecution::QueryExecution(std::shared_ptr<const QueryExecutionSession> sess
           return plan;
       }),
       lazy_to_rdd_([this]() -> SparkPlan::BatchRDDPtr {
+          auto plan = executed_plan();
+          const auto &profile = lazy_native_batch_profile_.get();
+          if (profile.options) {
+              // Native counterpart of SparkPlan's Session-owned active scope;
+              // this is execution construction, not another planning phase.
+              auto active = session_->activate();
+              if (!active) throw UnsupportedQueryExecutionPath("session activation scope unavailable");
+              require_native_narrow_rdd_plan(plan);
+              plan->bind_rdd_backend(require(profile.backend, "native RDD backend unavailable"));
+              auto parent = plan->execute();
+              auto conf = require(session_->sql_conf(), "SQLConf unavailable");
+              return std::make_shared<SQLExecutionRDD>(std::move(parent), *conf);
+          }
           // Preserve source left-to-right argument evaluation in C++17.
-          auto parent = executed_plan()->execute();
+          auto parent = plan->execute();
           auto conf = require(session_->sql_conf(), "SQLConf unavailable");
           return std::make_shared<SQLExecutionRDD>(std::move(parent), *conf);
       }) {}
