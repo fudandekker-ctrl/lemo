@@ -1,0 +1,56 @@
+--- a/src/function/scalar/string/contains.cpp
++++ b/src/function/scalar/string/contains.cpp
+@@ -222,6 +222,16 @@
+ 	                                     : FilterPropagateResult::FILTER_ALWAYS_TRUE;
+ }
+ 
++// The children already include collation preparation. Restore them as serialized,
++// rather than rebinding and pushing the same collation functions a second time.
++static void SerializePreparedStringPredicate(Serializer &, const optional_ptr<FunctionData>,
++                                             const BoundScalarFunction &) {
++}
++
++static unique_ptr<FunctionData> DeserializePreparedStringPredicate(Deserializer &, BoundScalarFunction &) {
++	return nullptr;
++}
++
+ ScalarFunction GetStringContains() {
+ 	ScalarFunction string_fun("contains", {}, LogicalType::BOOLEAN,
+ 	                          ScalarFunction::BinaryFunction<string_t, string_t, bool, ContainsOperator>);
+@@ -229,6 +239,8 @@
+ 	    .AddParameter("string", LogicalType::VARCHAR)
+ 	    .AddParameter("search_string", LogicalType::VARCHAR);
+ 	string_fun.SetCollationHandling(FunctionCollationHandling::PUSH_COMBINABLE_COLLATIONS);
++	string_fun.SetSerializeCallback(SerializePreparedStringPredicate);
++	string_fun.SetDeserializeCallback(DeserializePreparedStringPredicate);
+ 	string_fun.SetFilterPruneCallback(ContainsFilterPrune);
+ 	return string_fun;
+ }
+--- a/extension/core_functions/scalar/string/starts_with.cpp
++++ b/extension/core_functions/scalar/string/starts_with.cpp
+@@ -36,6 +36,16 @@
+ 	}
+ };
+ 
++// The children already include collation preparation. Restore them as serialized,
++// rather than rebinding and pushing the same collation functions a second time.
++static void SerializePreparedStringPredicate(Serializer &, const optional_ptr<FunctionData>,
++                                             const BoundScalarFunction &) {
++}
++
++static unique_ptr<FunctionData> DeserializePreparedStringPredicate(Deserializer &, BoundScalarFunction &) {
++	return nullptr;
++}
++
+ ScalarFunction StartsWithOperatorFun::GetFunction() {
+ 	ScalarFunction starts_with({}, LogicalType::BOOLEAN,
+ 	                           ScalarFunction::BinaryFunction<string_t, string_t, bool, StartsWithOperator>);
+@@ -43,6 +53,8 @@
+ 	    .AddParameter("string", LogicalType::VARCHAR)
+ 	    .AddParameter("search_string", LogicalType::VARCHAR);
+ 	starts_with.SetCollationHandling(FunctionCollationHandling::PUSH_COMBINABLE_COLLATIONS);
++	starts_with.SetSerializeCallback(SerializePreparedStringPredicate);
++	starts_with.SetDeserializeCallback(DeserializePreparedStringPredicate);
+ 	starts_with.SetFilterPruneCallback(PrefixFilterPrune);
+ 	return starts_with;
+ }

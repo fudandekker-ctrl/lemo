@@ -1,0 +1,172 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/catalyst/analysis/resolve_ordinal_in_order_by_and_group_by.hpp"
+#include "cspark/catalyst/analysis/substitute_unresolved_ordinals.hpp"
+#include "cspark/catalyst/analysis/unresolved_ordinal.hpp"
+#include "cspark/catalyst/analysis/unresolved_pipe_aggregate_ordinal.hpp"
+#include "cspark/catalyst/analysis/unresolved_alias.hpp"
+#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
+#include "cspark/catalyst/analysis/analysis_exception.hpp"
+#include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
+#include "cspark/catalyst/expressions/arithmetic.hpp"
+#include "cspark/catalyst/expressions/literal.hpp"
+#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include <iostream>
+#include <limits>
+namespace {
+using namespace cspark::catalyst;
+void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
+// Boolean aggregate metadata only. No state, data or calculation is provided here.
+class Function final:public AggregateFunction {
+public:
+    explicit Function(Children args):children_(std::move(args)){}
+    const Children &children()const override{return children_;}
+    duckdb::LogicalType data_type()const override{return duckdb::LogicalType::BOOLEAN;}
+    bool nullable()const override{return true;}
+    duckdb::LogicalType agg_buffer_schema()const override{throw std::logic_error("analysis requested state");}
+    BufferAttributes agg_buffer_attributes()const override{throw std::logic_error("analysis requested state");}
+    BufferAttributes input_agg_buffer_attributes()const override{throw std::logic_error("analysis requested state");}
+    std::string node_name()const override{return "MetadataAggregateFixture";}
+    std::string arg_string(size_t)const override{return {};}
+    std::string code_arguments()const override{return {};}
+    JsonFields json_fields()const override{return {};}
+protected:
+    bool same_parameters(const Expression &)const override{return true;}
+    size_t parameter_hash()const override{return 0;}
+    Ptr copy_with_children(Children children)const override{return std::make_shared<Function>(std::move(children));}
+private:const Children children_;
+};
+
+class SHint final : public SortHint {};
+class AHint final : public AggregateHint {};
+auto integer(int32_t value) { return std::make_shared<Literal>(duckdb::Value::INTEGER(value)); }
+auto ordinal(int32_t value, int64_t line = 2) {
+    Origin origin; origin.line = line;
+    return CurrentOrigin::with_origin(origin, [&] { return std::make_shared<UnresolvedOrdinal>(value); });
+}
+auto alias(Expression::Ptr value) { return std::make_shared<Alias>(std::move(value), "selected"); }
+struct Fixture {
+    ResolveOrdinalInOrderByAndGroupBy rule;
+    std::shared_ptr<AttributeReference> a = std::make_shared<AttributeReference>("a", duckdb::LogicalType::INTEGER);
+    std::shared_ptr<AttributeReference> b = std::make_shared<AttributeReference>("b", duckdb::LogicalType::INTEGER);
+    std::shared_ptr<LocalRelation> data = std::make_shared<LocalRelation>(LogicalPlan::Attributes{a, b});
+};
+template<class F> void error(F action, const std::string &condition, const std::string &state,
+                           int64_t line, int32_t index, const std::string &extra_key, const std::string &extra_value) {
+    try { action(); } catch (const AnalysisException &e) {
+        check(e.condition == condition && e.sql_state == state && e.origin.line == line &&
+            e.parameters.at("index") == std::to_string(index) && e.parameters.at(extra_key) == extra_value,
+            "source error condition/state/parameters/Origin");
+        return;
+    }
+    throw std::runtime_error("expected AnalysisException");
+}
+void sort_contract() {
+    Fixture f;
+    auto hint = std::make_shared<SHint>();
+    Origin origin; origin.line = 9;
+    auto first = CurrentOrigin::with_origin(origin, [&] {
+        return std::make_shared<SortOrder>(ordinal(2), SortDirection::descending(), NullOrdering::nulls_first(),
+            Expression::Children{f.a}, NativeOrderingBinding{duckdb::LogicalType::INTEGER, duckdb::LogicalType::INTEGER});
+    });
+    auto untouched = std::make_shared<SortOrder>(f.a, SortDirection::ascending());
+    auto input = std::make_shared<Sort>(SortOrder::Ordering{first, untouched}, true, f.data, hint);
+    const TreeNodeTag<int> tag{"ordinal_fixture"}; input->set_tag_value(tag, 8);
+    auto result = std::dynamic_pointer_cast<const Sort>(f.rule.apply(input));
+    check(result && result->order()[0]->child() == f.b && result->order()[1] == untouched && result->global() &&
+        result->hint() == hint && result->child() == f.data && result->get_tag_value(tag) == 8, "sort target and fields");
+    check(result->order()[0]->direction() == first->direction() && result->order()[0]->null_ordering() == first->null_ordering() &&
+        result->order()[0]->same_order_expressions().empty() && !result->order()[0]->native_binding() && !result->order()[0]->resolved(),
+        "new sort key needs native ordering proof and clears old same-order expressions");
+    check(f.rule.apply(result) == result && !result->analyzed(), "stable rewrite does not mark analyzed");
+    for (int32_t index : {0, -1, 3, std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::max()}) {
+        auto order = CurrentOrigin::with_origin(origin, [&] { return std::make_shared<SortOrder>(ordinal(index, 3), SortDirection::ascending()); });
+        error([&] { f.rule.apply(std::make_shared<Sort>(SortOrder::Ordering{order}, false, f.data)); },
+            "ORDER_BY_POS_OUT_OF_RANGE", "42805", 9, index, "size", "2");
+    }
+    auto nested = std::make_shared<Sort>(SortOrder::Ordering{std::make_shared<SortOrder>(
+        std::make_shared<Add>(ordinal(1), integer(1)), SortDirection::ascending())}, false, f.data);
+    check(f.rule.apply(nested) == nested, "nested ordinal is not direct SortOrder child");
+    auto unresolved_child = std::make_shared<Project>(Project::ProjectList{alias(std::make_shared<UnresolvedAttribute>(std::vector<std::string>{"pending"}))}, f.data);
+    auto waiting = std::make_shared<Sort>(SortOrder::Ordering{first}, false, unresolved_child);
+    check(f.rule.apply(waiting) == waiting, "unresolved child prevents ordinal interpretation");
+    input->set_analyzed(); check(f.rule.apply(input) == input, "analyzed protection");
+    auto literals = std::make_shared<Sort>(SortOrder::Ordering{std::make_shared<SortOrder>(integer(1), SortDirection::ascending())}, false, f.data);
+    auto bound = std::dynamic_pointer_cast<const Sort>(f.rule.apply(SubstituteUnresolvedOrdinals().apply(literals)));
+    check(bound->order()[0]->child() == f.a, "real substitution marker consumed by Resolution rule");
+}
+void group_contract() {
+    Fixture f;
+    auto selected = alias(f.b);
+    auto hint = std::make_shared<AHint>();
+    auto input = std::make_shared<Aggregate>(LogicalPlan::Expressions{ordinal(1)}, Aggregate::AggregateList{selected}, f.data, hint);
+    auto result = std::dynamic_pointer_cast<const Aggregate>(f.rule.apply(input));
+    check(result && result->grouping_expressions()[0] == selected && result->aggregate_expressions()[0] == selected &&
+        result->child() == f.data && result->hint() == hint, "ordinary group ordinal preserves original Alias and plan fields");
+    auto literal_input = std::make_shared<Aggregate>(LogicalPlan::Expressions{integer(1)}, Aggregate::AggregateList{alias(integer(100))}, f.data);
+    SubstituteUnresolvedOrdinals substitute;
+    auto pass = [&](LogicalPlan::Ptr plan) { return std::dynamic_pointer_cast<const Aggregate>(f.rule.apply(substitute.apply(plan))); };
+    auto once = pass(literal_input); auto twice = pass(once);
+    check(IntegerLiteral::unapply(*once->grouping_expressions()[0]) == 1 && IntegerLiteral::unapply(*twice->grouping_expressions()[0]) == 1,
+        "SPARK-45920 retains grouping position rather than selected integer on repeated analysis");
+    for (auto value : {duckdb::Value::BIGINT(100), duckdb::Value(duckdb::LogicalType::INTEGER)}) {
+        auto item = alias(std::make_shared<Literal>(value));
+        auto plan = std::make_shared<Aggregate>(LogicalPlan::Expressions{ordinal(1)}, Aggregate::AggregateList{item}, f.data);
+        auto out = std::dynamic_pointer_cast<const Aggregate>(f.rule.apply(plan));
+        check(out->grouping_expressions()[0] == item, "BIGINT and typed NULL do not trigger INTEGER stability substitution");
+    }
+    for (int32_t index : {0, -1, 2}) {
+        auto plan = std::make_shared<Aggregate>(LogicalPlan::Expressions{ordinal(index, 15)}, Aggregate::AggregateList{selected}, f.data);
+        error([&] { f.rule.apply(plan); }, "GROUP_BY_POS_OUT_OF_RANGE", "42805", 15, index, "size", "1");
+    }
+    auto ae = std::make_shared<AggregateExpression>(std::make_shared<Function>(Expression::Children{f.a}), AggregateMode::Complete, false);
+    auto aggregate_select = alias(ae);
+    auto invalid = std::make_shared<Aggregate>(LogicalPlan::Expressions{ordinal(1, 16)}, Aggregate::AggregateList{aggregate_select}, f.data);
+    error([&] { f.rule.apply(invalid); }, "GROUP_BY_POS_AGGREGATE", "42903", 16, 1, "aggExpr", aggregate_select->sql());
+    auto unresolved = std::make_shared<Aggregate>(LogicalPlan::Expressions{ordinal(1)},
+        Aggregate::AggregateList{alias(std::make_shared<UnresolvedAttribute>(std::vector<std::string>{"pending"}))}, f.data);
+    check(f.rule.apply(unresolved) == unresolved, "unresolved select must wait");
+    auto nested = std::make_shared<Aggregate>(LogicalPlan::Expressions{std::make_shared<Add>(ordinal(1), integer(2))}, Aggregate::AggregateList{selected}, f.data);
+    check(f.rule.apply(nested) == nested, "ordinary expression descendants are not grouping-set recursion");
+}
+void pipe_contract() {
+    Fixture f;
+    auto marker = std::make_shared<UnresolvedPipeAggregateOrdinal>(2);
+    check(!marker->resolved() && !marker->foldable() && !marker->tree_pattern_bits().contains_pattern(TreePattern::UNRESOLVED_ORDINAL),
+        "pipe marker is a separate unresolved leaf, without ordinary ordinal pattern");
+    auto selected = std::make_shared<UnresolvedAlias>(marker);
+    auto input = std::make_shared<Aggregate>(LogicalPlan::Expressions{ordinal(1)}, Aggregate::AggregateList{selected}, f.data);
+    auto result = std::dynamic_pointer_cast<const Aggregate>(f.rule.apply(input));
+    check(result->aggregate_expressions()[0] == f.b && result->grouping_expressions()[0] == f.b,
+        "pipe select marker refers to child output before GROUP BY ordinal refers to select");
+    auto alone = std::make_shared<Aggregate>(LogicalPlan::Expressions{}, Aggregate::AggregateList{selected}, f.data);
+    check(f.rule.apply(alone) == alone, "pipe marker alone does not trigger source ordinary-ordinal pruning");
+    for (int32_t index : {0, -1, 3, std::numeric_limits<int32_t>::min()}) {
+        auto bad = std::make_shared<Aggregate>(LogicalPlan::Expressions{ordinal(1)}, Aggregate::AggregateList{
+            std::make_shared<UnresolvedAlias>(std::make_shared<UnresolvedPipeAggregateOrdinal>(index))}, f.data);
+        try { f.rule.apply(bad); } catch (const std::out_of_range &) { continue; }
+        throw std::runtime_error("invalid pipe marker was accepted");
+    }
+}
+} // namespace
+int main() {
+    try { sort_contract(); group_contract(); pipe_contract(); }
+    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+    return 0;
+}

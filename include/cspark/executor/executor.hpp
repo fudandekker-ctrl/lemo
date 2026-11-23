@@ -17,7 +17,7 @@
 namespace duckdb { class FileSystem; class BufferManager; }
 
 namespace cspark {
-namespace executor_detail { struct OutputFingerprintRegistry; }
+namespace executor_detail { struct OutputFingerprintRegistry; class NativeQueryState; }
 struct DuckDBPlan;
 
 struct ExecutorResources {
@@ -80,6 +80,7 @@ private:
 
 // One active query per executor. request_cancel()/request_stop() may be called concurrently.
 class DuckDBExecutor {
+    friend class executor_detail::NativeQueryState;
     friend class ParquetOutputWriter;
     friend class S3ResultWriter;
 public:

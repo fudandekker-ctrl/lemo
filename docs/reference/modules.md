@@ -64,6 +64,8 @@ Shuffle 批量获取仍由 `worker/shuffle_io.cpp` 的原 Executor 准入与计�
 
 ## 公共基础
 
+`common/cancelled.hpp`独立拥有既有cspark::Cancelled异常身份（类型、继承和消息不变），`common/cancellation.hpp`继续包含该头并拥有取消状态/回调。Catalyst和execution只可引用该异常leaf，以适配Hybrid及QueryExecution NonFatal的中断透传；模块检查器仍拒绝这两层引用完整取消模块，并限制leaf只包含stdexcept。没有新增common运行库依赖或取消状态权威。
+
 统计事实与估算实现的现有模块归属：`common/statistics.hpp` 和 `src/common/statistics.cpp` 归 `cspark_common`，不依赖引擎/存储/计划；`src/table/parquet.cpp` 归 `cspark_table`，拥有格式解码；`src/plan/physical_estimates.cpp` 归 `cspark_plan`，拥有现有估算公式，与计划容器分开。没有新增库或模块依赖边。详细契约见[统计边界](optimizer-statistics.md#格式统计与估算的扩展边界)。
 
 2026-10-29 新增独立的 `native_planning/` / `cspark_duckdb_planning`，
@@ -96,6 +98,7 @@ AQE 编译上下文按三方职责交接：`native_planning/adaptive.cpp` 识别
 `plan/native_analysis.hpp` 与 `src/plan/native_analysis.cpp` 归 `cspark_query_plan`，
 拥有 metadata-only request/result、Query18/Composition10 purpose 校验及独立 codec；
 opaque kernel type 和可选 public DataType 都是值，不链接 DuckDB 或角色实现。
+`native_planning/logical.hpp` / `logical.cpp` 归既有 `cspark_duckdb_planning`；`native_planning/semantic.hpp` 仅兼容 include，表达式定义快照/恢复、[原生 lambda 槽位/捕获/索引适配](catalyst-expressions.md#array-transform-native)及局部函数/聚合/转换绑定均归下表的独立 cspark_duckdb_semantics；[LocalRelation 原生列数据前置](planning-kernel.md#native-local-relation-data)也归该库，独占只读本地集合与原生批次比较，不依赖 Catalyst；logical.hpp/.cpp 拥有迁移入口的 Scan/Filter/Project/等值 Inner Join/普通聚合 LP 分析及原生 lowering。原型不增加角色依赖或 wire，现状与限制见[规划内核](planning-kernel.md#自有-lp-的首条执行链)。
 `native_planning/analysis.hpp` / `analysis.cpp` 归 `cspark_duckdb_planning`，
 复用内部 `query_internal.hpp` 的来源绑定与 QueryNode builder，只调用原生 Planner 取得类型；
 实例内观察器在绑定后移除，不形成 Stage、Worker 调用或执行状态。
@@ -134,11 +137,135 @@ PG 首片范围和证据见[接入记录](frontend.md)。
 
 | 模块 | 构建库 | 边界 |
 |---|---|---|
+| `catalyst/` | `cspark_catalyst` | 固定 Spark 规划机制的 C++ 移植；当前为[通用树](catalyst-trees.md)和[规则执行/指标/Tracker](catalyst-rules.md)、AliasIdentifier 值对象及 [LazyTry 执行缓存前置](catalyst-trees.md#lazy-try)，只有标准库/线程依赖；Hybrid只额外引用[Cancelled异常身份](../../include/cspark/common/cancelled.hpp)这个纯标准库头，不引入取消源/回调或common运行库；不接触 DuckDB、角色实现或数据传输；尚未接入生产规划 |
+| `catalyst/expressions/`、`catalyst/analysis/unresolved_*.hpp` 与 `name_resolution_error.hpp` / `analysis_exception.hpp` / `cast_support.hpp`、`catalyst/analysis/alias_resolution.hpp/.cpp` 与 `catalyst/util/attribute_name_parser.hpp` / `pretty_expression.hpp/.cpp` | `cspark_catalyst_expressions` | [表达式、原生常量、身份、别名与名称解析](catalyst-expressions.md)及[Window/frame 描述与绑定事实](catalyst-expressions.md#window-expressions)、与原生类型校验的递归 StructField/TypeAnnotations 规划注释、CreateNamedStruct 与 AliasHelper.trim、[Lambda 基础节点和词法引用](catalyst-expressions.md#lambda-primitives)、[HigherOrderFunction/ArrayTransform 规划机制](catalyst-expressions.md#higher-order-functions)、[AliasResolution/PrettyAttribute/GeneratorOuter/RuntimeReplaceable 及当前 pretty SQL 分支](catalyst-expressions.md#alias-resolution)，依赖通用树和既有 DuckDB 类型库；不执行本地计算、不链接角色实现；仍未接入生产 LP/PP |
+| `catalyst/plans/logical/stats_estimation/join_estimation.hpp/.cpp` | `cspark_catalyst_plans` | [JoinEstimation 行数/键统计与 BasicStats 接线](catalyst-logical-plan.md#join-estimation)，消费永久键/唯一性/区间/直方图及统计十进制原语，不决定执行算法或数据移动 |
+| `catalyst/plans/logical/stats_estimation/filter_estimation.hpp/.cpp` | `cspark_catalyst_plans` | [FilterEstimation 主估算器与 BasicStats 接线](catalyst-logical-plan.md#filter-estimation)，每次估算独立 overlay、原谓词/范围/直方图机制及共享十进制计数；不负责值计算或统计采集 |
+| `catalyst/expressions/map_sort.hpp/.cpp`、`native_planning/catalyst_map.hpp/.cpp` | `cspark_catalyst_expressions` / `cspark_catalyst_duckdb` | [正式Map表达式、冻结原生绑定及顺序语义资格](catalyst-expressions.md#map-sort-native)；native后端只依赖表达式/LP及原生语义层，不依赖optimizer |
+| `catalyst/optimizer/insert_map_sort_expression.hpp/.cpp` | `cspark_catalyst_optimizer` | [Map分组/重分区源改写结构](catalyst-rules.md#insert-map-sort)，消费query-owned类型语义与表达式工厂；不实现数据排序，不导入native规划器；原生provider与正式Map表达式见[表达式合同](catalyst-expressions.md#map-sort-native) |
+| `catalyst/optimizer/optimize_in.hpp/.cpp` | `cspark_catalyst_optimizer` | [OptimizeIn 原分支与两层裁剪](catalyst-rules.md#optimize-in)，消费永久 In/InSet/ExpressionSet；查询级回调只完成原生绑定，不导入后端规划器或值计算 |
+| `catalyst/expressions/in_set.hpp/.cpp` | `cspark_catalyst_expressions` | [InSet 一元节点与原始常量描述集合](catalyst-expressions.md#in-set-native)，复用原生常量身份、共享不可变后备；运行时 IN/collation/hash 仍归 DuckDB，不持有执行索引 |
+| `catalyst/expressions/in.hpp/.cpp` | `cspark_catalyst_expressions` | [In 永久描述与原生绑定合同](catalyst-expressions.md#in-native)，精确原生绑定事实及失效检查；实际绑定归既有语义库/编译适配，不引入计算内核或 Gather |
+| `catalyst/expressions/ranking_window_functions.hpp/.cpp`；`native_planning/catalyst_ranking_window.hpp/.cpp` | 前者`cspark_catalyst_expressions`，后者`cspark_catalyst_duckdb` | [RowNumber/Rank/DenseRank永久身份与native window出口](catalyst-expressions.md#ranking-window-functions)；原生窗口状态/计算仍由DuckDB拥有，表达式库不依赖连接/执行器；尚未接生产WindowExec/Task |
+| `native_planning/catalyst_expression.hpp/.cpp` 、`catalyst_callable.hpp/.cpp` 与 `catalyst_local_relation.hpp/.cpp` | `cspark_catalyst_duckdb` | [永久表达式到 DuckDB 的局部编译](planning-kernel.md#永久表达式的局部原生编译)；依赖永久表达式/规划库与独立语义库，LocalRelationData 通过上层适配交接原生集合，规划库不反向依赖服务；不依赖旧 planner、executor 或角色；当前支持常量/槽位/别名/NULL 检查/Coalesce/If/CaseWhen/GetStructField/GetArrayStructFields/[ArrayTransform 原生闭包](catalyst-expressions.md#array-transform-native)/GetMapValue/GetArrayItem/Cast/EqualTo/EqualNullSafe/LessThan/LessThanOrEqual/GreaterThan/GreaterThanOrEqual/Not/Empty2Null/CreateNamedStruct（具名绑定限制见表达式参考），并提供排序描述的原生键准备、Window/frame 校验与原生分组类型能力检查；[原生 unary callable 定义](catalyst-expressions.md#native-callable)支持独立绑定/跨实例恢复，尚未接入完整 Task |
+| `catalyst/plans/` 与 `catalyst/analysis/multi_instance_relation.hpp` / `unresolved_plan.hpp`、`catalyst/expressions/scalar_subquery.hpp`、`catalyst/expressions/lateral_subquery.hpp`、`catalyst/expressions/expr_utils.hpp`及 AliasHelper 的 LP 重载 | `cspark_catalyst_plans` | [QueryPlan 基础](catalyst-query-plan.md)、字段复制辅助与 [正式 LogicalPlan 主类、节点形状、默认访客、Project/别名排序、UnionBase/Union 多子结构及分析/统计/唯一键/约束与 Join 描述组成](catalyst-logical-plan.md)，[Sample/Expand](catalyst-logical-plan.md#sample-expand)、[Unpivot/未解析节点](catalyst-logical-plan.md#unpivot-node)、[Pivot 待降低描述](catalyst-logical-plan.md#pivot-node)、[ObjectProducer/ObjectConsumer/Schema 节点](catalyst-logical-plan.md#object-plans)、[Window](catalyst-logical-plan.md#window-node)及 [Generate](catalyst-logical-plan.md#generate-node)的正式描述及已覆盖访客、[ScalarSubquery/Command 家族及 ExprId/schema/no-dangling 校验辅助](catalyst-logical-plan.md#scalar-integrity)、[CollectMetrics/Lateral 描述](catalyst-logical-plan.md#observation-lateral)、[PlanHelper/UDTF/聚合合法性及完整结构校验链](catalyst-logical-plan.md#optimized-integrity)、[永久 Distribution/Partitioning/ShuffleSpec 属性](catalyst-physical-properties.md)与逻辑树同属该规划库；依赖表达式库及固定 standalone Boost.Multiprecision/Config 头文件（仅规划计数）；不链接旧原生 planner、executor 或角色实现，尚无生产消费者 |
+| `rdd/partition.hpp/.cpp`、`rdd/partitioner.hpp/.cpp`、`rdd/shuffle_handle.hpp`、`rdd/dependency.hpp`、`rdd/rdd_base.hpp` / `rdd.hpp` / `checkpoint.hpp` 与 `rdd/rdd.cpp`、`rdd/task_context.hpp/.cpp`、`rdd/iterator.hpp` | `cspark_rdd` | [Partition/窄依赖、RDD 元数据、检查点与 TaskContext 生命周期](rdd-core.md)；标准库核心，不依赖 Catalyst、旧图或角色；可中断 lease 迭代器、Partitioner基础/直通/常量与抽象ShuffleHandle及RDD可选描述已接入；ShuffleDependency控制注册及运行角色接口已接入；非缓存/已物化检查点iterator选择及[TaskMetrics结构/default reporter](rdd-core.md#task-metrics)已接；实际指标采集/回传、Task runner、native注册backend、Hash/Range/defaultPartitioner、native cache/块移除后端及生产compute/Task接线仍待实现 |
+| `execution/basic_physical_operators.hpp/.cpp`、`execution/sort_exec.hpp/.cpp` | `cspark_spark_execution` | [Project/Filter/Sort 永久物理合同](spark-plan.md#native-unary-operators)，保留别名属性、NULL 推导和局部/全局排序要求；不拥有引擎计算 |
+| `spark_task/region.hpp/.cpp` | `cspark_spark_task` | [显式输入边界内的永久 PP→单棵原生 Task 树](spark-plan.md#native-task-region)；组合已支持算子、复用要求校验及索引域，不选择分布或回退旧 Planner |
+| `spark_task/unary.hpp/.cpp` | `cspark_spark_task` | [连续原生 Project/Filter/Sort 编译](spark-plan.md#native-unary-operators)及[Limit/Offset](spark-plan.md#limit-offset)，依赖永久物理树和原生标量服务，不计划 Exchange 或增加普通算子数据边界 |
+| `catalyst/expressions/default_literal_factory.hpp` | `cspark_catalyst_expressions`（仅头文件） | [原生类型 Literal.default 工厂类型](catalyst-logical-plan.md#join-statistics)，供等值提取及统计/唯一键共同消费，不计算值 |
+| `catalyst/plans/logical/stats_estimation/estimation_utils_histogram.cpp` / `catalyst/plans/logical/statistics.hpp` | `cspark_catalyst_plans` | [源直方图区间占比、trim、重叠配对和六字段记录](catalyst-logical-plan.md#histogram-estimation-support)，仅处理规划元数据 |
+| `catalyst/plans/logical/stats_estimation/{column_stats_map,value_interval}.hpp/.cpp` | `cspark_catalyst_plans` | [Filter 统计的可变覆盖层、值区间及原生边界转换](catalyst-logical-plan.md#filter-statistics-support)，不是完整 FilterEstimation |
+| `catalyst/plans/logical/stats_estimation/union_estimation.hpp/.cpp` | `cspark_catalyst_plans` | [原 Union CBO 字节/行数、位置列统计及原生比较适配](catalyst-logical-plan.md#union-estimation)，不计算 Union 数据 |
+| `catalyst/plans/logical/stats_estimation/{project,aggregate}_estimation.hpp/.cpp` | `cspark_catalyst_plans` | [源 Project/Aggregate CBO 估算器](catalyst-logical-plan.md#project-aggregate-estimation)，复用 EstimationUtils 的 alias/rowCount 辅助及原生常量接缝 |
+| `catalyst/plans/logical/logical_plan_visitors.cpp` | `cspark_catalyst_plans` | [Join size-only/唯一键](catalyst-logical-plan.md#join-statistics)、[Project/Aggregate/行数边界](catalyst-logical-plan.md#unary-statistics)及 [Sample 比例统计](catalyst-logical-plan.md#sample-statistics)原分派；[Project/Aggregate CBO](catalyst-logical-plan.md#project-aggregate-estimation)已接入，其他未迁估算仍明确拒绝 |
+| `execution/join_selection.cpp` / `execution/spark_strategies.hpp` | `cspark_spark_execution` | [JoinSelection 的源 hint/普通/NAAJ 选型与诊断](spark-plan.md#join-selection)，后端资格和配置快照显式传入；默认生产安装未完成 |
+| `execution/joins/hashed_relation_broadcast_mode.hpp` | `cspark_spark_execution` | [绑定键与 NULL-aware 广播身份](spark-plan.md#broadcast-hash-join)，不包含 native 哈希状态或广播传输 |
+| `execution/joins/broadcast_hash_join_exec.hpp/.cpp` | `cspark_spark_execution` | [BHJ 八字段、分布要求及有界分区展开](spark-plan.md#broadcast-hash-join)，局部计算由 spark_task/DuckDB 承接 |
+| `execution/joins/broadcast_nested_loop_join_exec.hpp/.cpp` | `cspark_spark_execution` | [BNLJ 五字段、广播要求与输出属性](spark-plan.md#broadcast-nested-loop)，局部执行资格在 spark_task；全局 build-match 分支未接入 |
+| `execution/joins/cartesian_product_exec.hpp/.cpp` | `cspark_spark_execution` | [Cartesian 永久三字段和 Unspecified/Unknown 合同](spark-plan.md#cartesian-product)，不包含 M×N RDD/Stage 输入域或 C++ 计算 |
+| `execution/joins/sort_merge_join_exec.hpp/.cpp` | `cspark_spark_execution` | [SMJ 永久字段、双侧排序等价和准备接线](spark-plan.md#concrete-shuffled-joins)，不包含本地 merge join 计算 |
+| `execution/joins/shuffled_hash_join_exec.hpp/.cpp` | `cspark_spark_execution` | [SHJ 继承选择、外连接顺序和准备接线](spark-plan.md#concrete-shuffled-joins)，不包含哈希关系或本地 join 计算 |
+| `execution/exchange/ensure_requirements.hpp/.cpp` | `cspark_spark_execution` | [普通分布/共同分区/排序准备与用户重分区处理](spark-plan.md#ensure-requirements)，未包含 KeyGrouped/V2、具体 Join 键重排及生产 preparation 接线 |
+| `execution/exchange/broadcast_exchange_exec.hpp/.cpp` | `cspark_spark_execution` | [Broadcast mode/child 永久描述与专用 canonicalization](spark-plan.md#ensure-requirements)，不包含广播提交/collect/超时/取消和 payload |
+| `execution/exchange/shuffle_exchange_exec.hpp/.cpp` | `cspark_spark_execution` | [ShuffleExchange 四字段/来源身份及表达式合同](spark-plan.md#shuffle-exchange-plan)，不包含 Shuffle 提交/统计/取消或数据执行 |
+| `execution/expand_exec.hpp/.cpp` | `cspark_spark_execution` | [Expand 永久投影组/输出/引用及未知分布合同](spark-plan.md#expand-basic-operators)，由 BasicOperators 关系分支消费；不计算行值 |
+| `spark_task/join.hpp/.cpp` | `cspark_spark_task` | [SMJ/SHJ 普通 Join 的完整原生树编译](spark-plan.md#native-shuffled-join)及[Existence/Single 资格路径](spark-plan.md#native-existence-single)，含 ON 匹配域和输出排序，不含 Shuffle 或 C++ Join 内核 |
+| `spark_task/expand.hpp/.cpp` | `cspark_spark_task` | [原生 list/struct/UNNEST 的 Expand 编译](spark-plan.md#expand-basic-operators)，接入封闭区域及 Task 索引域，不增加数据 codec 或物化 |
+| `execution/aggregate/hash_aggregate_exec.hpp/.cpp` | `cspark_spark_execution` | [HashAggregate 九字段、全部属性及冻结原生资格](spark-plan.md#hash-aggregate-exec)，不声明排序、不持有原生上下文或计算状态；资格服务归 cspark_spark_task 适配层 |
+| `spark_task/aggregate.hpp/.cpp` | `cspark_spark_task` | [已规划 batch 聚合阶段的原生 Task 树编译](spark-plan.md#native-aggregate-phase)；单向依赖 cspark_spark_execution、cspark_catalyst_duckdb，不反向挂到规划基础、旧 Planner 或角色，不拥有分布/调度/计算 kernel |
+| `execution/spark_plan.hpp/.cpp`、`execution/spark_planner.hpp/.cpp` / `spark_strategies.hpp/.cpp`、`execution/alias_aware_output_expression.hpp`、`execution/subquery.hpp`、`execution/exchange/exchange.hpp/.cpp` / `validate_requirements.hpp/.cpp` 与 `execution/joins/base_join_exec.hpp/.cpp` / `shuffled_join.hpp/.cpp` / `hash_join.hpp` | `cspark_spark_execution` | [SparkPlan 永久物理树、准备/执行缓存、逻辑链接、子查询基础、Exchange/复用包装、Join 规划合同、别名属性传播与物理要求校验](spark-plan.md)；单向依赖 cspark_catalyst_plans、cspark_catalyst_optimizer（BuildSide）与 cspark_rdd，不依赖旧 planner/executor/角色；[Aggregation 批处理策略](spark-plan.md#aggregation-strategy)已交接 AggUtils，RDD 元数据已接入，Broadcast/写入仍为前置角色，尚无数据执行或生产消费者 |
+| `catalyst/planning/` | `cspark_catalyst_plans` | [GenericStrategy/QueryPlanner](catalyst-query-planner.md) 永久模板及[源码规划模式](catalyst-query-planner.md#planning-patterns)/[等值键提取](catalyst-query-planner.md#extractequijoinkeys等值键与剩余谓词)，单向依赖正式 LP/TreeNode 与单次 Iterator；SparkStrategy/PlanLater/规划公共钩子已消费模板，默认策略与生产消费者尚未接入 |
+| `catalyst/expressions/update_fields.hpp/.cpp` / `analysis/unresolved_extract_value.hpp` | `cspark_catalyst_expressions` | [UpdateFields 与字段操作](catalyst-expressions.md#updatefields-and-field-operations) 的元数据改写、真实树孩子、惰性组成与未解析路径描述；原生结构类型绑定/CASE 降低仍由既有 cspark_catalyst_duckdb 拥有 |
+| `catalyst/expressions/generators.hpp/.cpp` 及 `expression.hpp::Generator` | `cspark_catalyst_expressions` | [CollectionGenerator/四类生成器/完整元素 schema](catalyst-expressions.md#collection-generators)，仅规划描述；Stack 原生控制绑定归既有 cspark_catalyst_duckdb，无连接或行计算依赖 |
+| `catalyst/expressions/complex_type_creator.hpp` / `collection_creators.cpp` / `collection_operations.hpp/.cpp` | `cspark_catalyst_expressions` | [集合构造与 Size](catalyst-expressions.md#collection-constructors-and-size)、[MapKeys/MapValues](catalyst-expressions.md#map-keys-values)、[Concat](catalyst-expressions.md#concat) 的永久节点、原生类型/注解和复制合同；DuckDB 编译归既有 cspark_catalyst_duckdb，描述库不依赖引擎连接或旧 planner |
+| `duckdb/semantic.hpp/.cpp::native_aggregate_properties` | `cspark_duckdb_semantics` | [绑定后聚合事实与原生状态恢复边界](planning-kernel.md#native-aggregate-facts)，仅依赖固定 DuckDB；不反向链接 Catalyst 或承担 Hash/分布选择 |
+| `catalyst/expressions/apply_function_expression.hpp/.cpp`、`native_callable.hpp` | `cspark_catalyst_expressions` | [ApplyFunctionExpression 与通用标量定义元信息](catalyst-expressions.md#apply-function-expression)，保留 unary callable 特化；不计算函数值 |
+| `catalyst/expressions/aggregate/native_aggregate.hpp/.cpp` | `cspark_catalyst_expressions` | [永久原生 AggregateFunction 描述、计算定义和状态列身份](catalyst-expressions.md#native-aggregate-functions)；不计算行或聚合值 |
+| `catalyst/expressions/non_sql_expression.hpp` / `objects/assert_not_null.hpp/.cpp` | `cspark_catalyst_expressions` | [NonSQL 诊断与 AssertNotNull](catalyst-expressions.md#assert-not-null) 永久描述、路径与模式；实际 assertion 计算仍待 native lowering |
+| `native_planning/catalyst_aggregate.hpp/.cpp` | `cspark_catalyst_duckdb` | [原生 Max/First/Count/Sum typed-slot 绑定及定义恢复](catalyst-expressions.md#native-aggregate-functions)，保留派生键与原生状态类型；仅依赖永久表达式和独立语义服务，不反向依赖全局 planner/角色 |
+| `catalyst/optimizer/rewrite_distinct_aggregates.hpp/.cpp` | `cspark_catalyst_optimizer` | [DISTINCT 多集合/FILTER/全常量的 Expand 与两层 Aggregate 重写](catalyst-rules.md#rewrite-distinct-aggregates)，原生 Max/First/EqualTo 通过绑定接缝提供；不链接执行角色或实现计算 |
+| `execution/aggregate/agg_utils.hpp/.cpp` | `cspark_spark_execution` | [AggUtils 批处理两层/四层编排](spark-plan.md#agg-utils-batch)；直接消费永久聚合/物理描述，显式 NodeFactory 只承接后端实现选择，未提供默认本地算法或数据执行 |
+| `execution/aggregate/base_aggregate_exec.hpp` / `sort_aggregate_exec.hpp/.cpp` | `cspark_spark_execution` | [聚合公共字段、状态列身份、分布及 Sort 规划合同](spark-plan.md#aggregate-exec)；不链接本地聚合内核，实际 Task backend 尚待接入 |
+| `catalyst/expressions/equivalent_expressions.hpp/.cpp` | `cspark_catalyst_expressions` | [等价表达式分组、使用计数与条件交集](catalyst-expressions.md#equivalent-expressions)；上下文 predicate 不增加 RDD/运行时依赖 |
+| `catalyst/planning/patterns.hpp/.cpp::PhysicalAggregation` | `cspark_catalyst_plans` | [聚合提取、命名与结果属性改写](catalyst-query-planner.md#physicalaggregation)，消费 EquivalentExpressions 和正式 AggregateExpression；不执行聚合计算 |
+| `catalyst/planning/operation_patterns.hpp/.cpp` | `cspark_catalyst_optimizer` | [OperationHelper/PhysicalOperation/ScanOperation](catalyst-query-planner.md#operationhelperphysicaloperation-与-scanoperation) 直接消费 CollapseProject 内联策略、永久 LP/别名/谓词；独立 planning/patterns.hpp/.cpp 仍属 cspark_catalyst_plans，后者不反向依赖 optimizer |
+| `catalyst/expressions/list_query.hpp` / `exists.hpp`、`catalyst/plans/logical/list_query.cpp` / `exists.cpp` / `predicate_helper.cpp` | `cspark_catalyst_plans` | [谓词子查询描述](catalyst-logical-plan.md#predicate-subqueries)与[计划感知 Join 谓词门禁](catalyst-expressions.md#join-predicate-eligibility)；通用 trait/声明仍归表达式库，不反向链接计划库 |
+| `catalyst/expressions/in_subquery.hpp` / `catalyst/plans/logical/in_subquery.cpp` | `cspark_catalyst_plans` | [InSubquery](catalyst-logical-plan.md#in-subquery) 永久 Unevaluable 描述、nullable/legacy、派生行及 native 类型资格；计算绑定归 cspark_catalyst_duckdb，子查询 Task lowering 未接通 |
+| `catalyst/plans/logical/merge_rows.hpp/.cpp`、`attach_distributed_sequence.hpp` | `cspark_catalyst_plans` | [行级操作 Instruction/ROW_ID 与内部序号元信息](catalyst-logical-plan.md#merge-rows)，不实现 MERGE 或序号执行/缓存 |
+| `catalyst/util/schema_utils.hpp/.cpp::restore_original_output_names` | `cspark_catalyst_expressions` | [输出名恢复](catalyst-rules.md#remove-noop-operators)，只依赖永久 NamedExpression，无 LogicalPlan/执行器依赖；其余 SchemaUtils 未迁 |
+| `catalyst/optimizer/remove_noop_operators.hpp/.cpp` | `cspark_catalyst_optimizer` | [RemoveNoopOperators](catalyst-rules.md#remove-noop-operators) 保留 source sameOutput、名字恢复与上行模式剪枝；完整默认批次未安装 |
+| `catalyst/optimizer/combine_unions.hpp/.cpp` | `cspark_catalyst_optimizer` | [CombineUnions](catalyst-rules.md#combine-unions) 保留栈顺序、去重作用域、标志屏障及共享投影 helper；集合执行后端与完整默认批次未接通 |
+| `catalyst/optimizer/prune_filters.hpp/.cpp` | `cspark_catalyst_optimizer` | [PruneFilters](catalyst-rules.md#prune-filters) 保留 literal/constraints 顺序、流式空化保护及原组合批次；完整默认 Optimizer 未安装 |
+| `catalyst/optimizer/infer_filters_from_constraints.hpp/.cpp` | `cspark_catalyst_optimizer` | [InferFiltersFromConstraints](catalyst-rules.md#infer-filters-from-constraints) 保留 Filter 差集、Join 方向与新非空推导；完整源简化批次和默认 Optimizer 未安装 |
+| `catalyst/optimizer/simplify_binary_comparison.hpp/.cpp` | `cspark_catalyst_optimizer` | [SimplifyBinaryComparison](catalyst-rules.md#simplify-binary-comparison) 保留源自反/Boolean literal 顺序及 Filter 局部非空证明；原生绑定与 eager 错误资格守护 |
+| `catalyst/optimizer/boolean_simplification.hpp/.cpp` | `cspark_catalyst_analysis`（共享编译归属） | [BooleanSimplification](catalyst-rules.md#boolean-simplification) 保留三值逻辑、语义公共因子、nullable 吸收及 native 比较取反，消费 expression 库的原 PredicateHelper 平衡构造 |
+| `catalyst/optimizer/null_propagation.hpp/.cpp` | `cspark_catalyst_optimizer` | [NullPropagation](catalyst-rules.md#null-propagation) 原模式剪枝/向上表达式改写，可信 native Count 与 Cast 服务、查询配置快照；不拥有计算或子查询执行 |
+| `catalyst/optimizer/null_down_propagation.hpp/.cpp` | `cspark_catalyst_optimizer` | [NullDownPropagation](catalyst-rules.md#null-down-propagation) 源 Not/四种比较 NULL 检查下推，消费 native 反向 NULL 事实与异常资格，不拥有类型规则 |
+| `catalyst/optimizer/foldable_propagation.hpp/.cpp` | `cspark_catalyst_optimizer` | [FoldablePropagation](catalyst-rules.md#foldable-propagation) 源递归/作用域/外连接 map 隔离；新增单向依赖 `cspark_catalyst_analysis` 调用 CleanupAliases，analysis 仍只依赖 plans，无反向依赖或计算职责 |
+| `catalyst/optimizer/simplify_casts.hpp/.cpp` | `cspark_catalyst_optimizer` | [SimplifyCasts](catalyst-rules.md#simplify-casts) 源分支/遍历，消费 identity/数值资格及先检查后重绑定接口；原生 CanOverrideDefaultCast/CastIsInvertible 证明归 compiler，规则不持有转换内核 |
+| `catalyst/expressions/string_expressions.hpp/.cpp` / `native_planning/catalyst_case_conversion.hpp/.cpp` | `cspark_catalyst_expressions` / `cspark_catalyst_duckdb` | [Upper/Lower](catalyst-expressions.md#upper-lower) 永久节点与不可变 native provider；绑定/快照/计算交接归 adapter，表达式库不依赖 native planner |
+| `catalyst/optimizer/simplify_case_conversion_expressions.hpp/.cpp` | `cspark_catalyst_optimizer` | [大小写转换简化](catalyst-rules.md#simplify-case-conversion) 源四模式/遍历，消费 native 资格；不实现字符映射或 Unicode 表 |
+| `native_planning/catalyst_concat.hpp/.cpp` | `cspark_catalyst_duckdb` | [Concat 原生绑定](catalyst-rules.md#combine-concats)、显式类型准备、快照及展平资格；拼接/转换内核归 DuckDB |
+| `catalyst/optimizer/combine_concats.hpp/.cpp` | `cspark_catalyst_optimizer` | [CombineConcats](catalyst-rules.md#combine-concats) 源遍历/栈顺序及重绑定合同，不持有引擎连接或数据计算 |
+| `catalyst/optimizer/update_fields.hpp/.cpp` | `cspark_catalyst_analysis`；optimizer经PUBLIC依赖复用 | [UpdateFields 两规则](catalyst-rules.md#optimize-update-fields) 的去重/有序链合并及 evalExpr 替换；消费冻结名字模式和 native binder，不持有计算内核 |
+| `catalyst/expressions/arithmetic.hpp/.cpp` / `native_planning/catalyst_arithmetic.hpp/.cpp` | `cspark_catalyst_expressions` / `cspark_catalyst_duckdb` | [UnaryMinus/UnaryPositive/Abs](catalyst-expressions.md#unary-arithmetic)、[BinaryArithmetic/Add/Subtract/Multiply](catalyst-expressions.md#binary-arithmetic)及[Divide/IntegralDivide](catalyst-rules.md#division-type-coercion) 永久描述、显式 native 类型准备、不可变函数定义及恢复；所有数值计算归 DuckDB |
+| `catalyst/expressions/string_expressions.hpp/.cpp` / `native_planning/catalyst_string_predicate.hpp/.cpp` | `cspark_catalyst_expressions` / `cspark_catalyst_duckdb` | [StringPredicate/Contains/StartsWith/EndsWith](catalyst-expressions.md#string-predicates)，原生字符串输入、collation准备和私有定义恢复；不实现C++字符串搜索内核 |
+| `catalyst/expressions/string_expressions.hpp/.cpp` / `native_planning/catalyst_string_unary.hpp/.cpp` | `cspark_catalyst_expressions` / `cspark_catalyst_duckdb` | [Length/BitLength/OctetLength/Ascii/Chr](catalyst-expressions.md#string-unary)，独立源节点、原生输入域/结果与完整Task恢复；C++不实现字符/字节内核 |
+| `catalyst/expressions/default_string_producing_expression.hpp` | `cspark_catalyst_expressions` | [DefaultStringProducingExpression](catalyst-expressions.md#bin-hex)，固定 Expression.scala 的字符串结果 trait 与原生默认类型；具体表达式可由原生绑定覆盖结果事实 |
+| `catalyst/expressions/math_expressions.hpp/.cpp` / `native_planning/catalyst_math.hpp/.cpp` | `cspark_catalyst_expressions` / `cspark_catalyst_duckdb` | [UnaryMath/UnaryLog 与29具体节点](catalyst-expressions.md#unary-math)、[BinaryMath/LeafMath 与6具体节点](catalyst-expressions.md#binary-leaf-math)、独立 [Factorial](catalyst-expressions.md#factorial)、[Bin/Hex](catalyst-expressions.md#bin-hex)、[RoundBase/Round/BRound](catalyst-expressions.md#round-base)，native 类型/函数定义与 IEEE 环境身份；数学内核和组合执行归 DuckDB |
+| `catalyst/optimizer/column_pruning.hpp/.cpp` | `cspark_catalyst_optimizer` | [ColumnPruning](catalyst-rules.md#column-pruning) 在已迁 native 批处理域保留源分支与双向遍历；不反向依赖执行器，默认 Optimizer 尚未安装 |
+| `catalyst/plans/logical/cte_operators.hpp/.cpp` | `cspark_catalyst_plans` | [CTE/WithCTE/UnionLoop 永久节点](catalyst-logical-plan.md#cte-operators)、重复身份/历史快照及主查询访客；不实现 CTE 规则或递归执行 |
+| `catalyst/plans/logical/script_transformation.hpp/.cpp` | `cspark_catalyst_plans` | [ScriptTransformation](catalyst-logical-plan.md#script-transformation) 及完整 IO schema、ReferenceAllColumns 与访客；仅描述，不实现脚本或 serde |
+| `catalyst/optimizer/push_predicate_through_non_join.hpp/.cpp`、`push_down_predicates.hpp/.cpp` | `cspark_catalyst_optimizer` | [NonJoin 及组合规则](catalyst-rules.md#push-predicate-through-non-join) 保留 alias/引用/确定性和 partial-function 短路；不链接 Task backend |
+| `catalyst/optimizer/nested_column_aliasing.hpp/.cpp` | `cspark_catalyst_optimizer` | [两个嵌套字段 alias helper](catalyst-rules.md#nested-column-aliasing)，结构/语义/ExprId 分层及 Generate schema 重建；不依赖执行器，由 ColumnPruning 消费 |
+| `catalyst/optimizer/push_predicate_through_join.hpp/.cpp` | `cspark_catalyst_optimizer` | [PushPredicateThroughJoin](catalyst-rules.md#push-predicate-through-join) 保留 WHERE/ON 方向和原生确定性/异常门禁；apply_locally 供源组合规则使用，无数据执行或物化职责 |
+| `catalyst/optimizer/cost_based_join_reorder.hpp/.cpp` | `cspark_catalyst_optimizer` | [CostBasedJoinReorder/JoinReorderDP、OrderedJoin、Cost 与星型过滤](catalyst-rules.md#cost-based-join-reorder)；保序 memo 和统计成本只服务长期 LP 改写，无运行角色/计算内核依赖，未安装完整默认 Optimizer |
+| `catalyst/optimizer/reorder_join.hpp/.cpp` | `cspark_catalyst_optimizer` | [ReorderJoin](catalyst-rules.md#reorder-join)消费既有提取器、StarSchemaDetection 和 Join 谓词门禁；只改写长期 LP，未默认安装或生成运行图 |
+| `catalyst/optimizer/star_schema_detection.hpp/.cpp` | `cspark_catalyst_optimizer` | [StarSchemaDetection](catalyst-rules.md#star-schema-detection) 消费已有统计、永久 LP 与 Operation patterns；只返回原输入的星型序列，不创建 Join、执行数据或安装优化器规则 |
+| `catalyst/optimizer/join_selection_helper.hpp/.cpp` | `cspark_catalyst_optimizer` | [BuildSide/JoinSelectionHelper](catalyst-query-planner.md#joinselectionhelper-与构建侧选择) 使用源 Hint、JoinType、Statistics/BigInt 与显式后端能力事实；不构造物理 Join 或反向依赖 execution/角色库，生产能力工厂和 JoinSelection 仍待接线 |
+| `catalyst/analysis/resolver/hybrid_analyzer.hpp/.cpp`、`catalyst/errors/query_compilation_errors.hpp/.cpp` | `cspark_catalyst_analysis` | [双路分析协调](catalyst-rules.md#hybrid-analyzer)：源单双路选择、bridge恢复、完整schema/NormalizePlan比较与失败仲裁；默认Analyzer/QueryExecution尚未装配，不是新计算引擎 |
+| `catalyst/analysis/resolver/resolver_guard.hpp/.cpp` | `cspark_catalyst_analysis` | [ResolverGuard](catalyst-rules.md#resolver-guard)：源配置/变量短路和当前节点形状白名单，不绑定、不读取表或改写；已由Hybrid消费，不代表解析能力认证 |
+| `catalyst/analysis/resolver/resolver_runner.hpp/.cpp` | `cspark_catalyst_analysis` | [完成单次解析](catalyst-rules.md#resolver-runner)：新context、原Resolver metadata入口、可选独立validator、真实Once/CleanupAliases与有序extended checks；不标记analyzed，不代替默认Analyzer/Hybrid |
+| `catalyst/analysis/relation_resolution.hpp/.cpp`、`analysis/resolver/relation_id.hpp`、`relation_metadata_provider.hpp/.cpp`、`bridged_relation_metadata_provider.hpp`、`metadata_resolver.hpp/.cpp`、`prohibited_resolver.hpp` | `cspark_catalyst_analysis` | [metadata身份/预遍历/bridge](catalyst-catalog.md#metadata-provider)：源RelationId、Plan/Expression栈、成功缓存与禁重入，Resolver先metadata再分析；Runner已接当前节点域，永久V2 batch加载/cache已有组件合同，生产目录仍未绑定，Hybrid已接，PG未接 |
+| `catalyst/catalog/variable_manager.hpp/.cpp`、`catalyst/sql_scripting_local_variable_manager.hpp` | `cspark_catalyst_analysis` | [SQL变量状态与词法context](catalyst-catalog.md#variable-manager)：源原子会话变量状态、CatalogManager唯一实例和局部变量Handle恢复；qualify返回真实system/session定位，不执行变量表达式或脚本，完整变量命令仍拒绝 |
+| `catalyst/catalog/identifier.hpp/.cpp`、`catalog_plugin.hpp`、`supports_namespaces.hpp`、`catalog_errors.hpp`、`catalogs.hpp`、`catalog_manager.hpp/.cpp`、`session_catalog.hpp`、`lookup_catalog.hpp/.cpp` | `cspark_catalyst_analysis` | [目录身份与namespace](catalyst-catalog.md)：固定源插件加载/cache、命名空间状态和Locator优先级；PG/session/metadata provider未接，不属于既有metadata服务或计算内核 |
+| `catalyst/analysis/windows_substitution.hpp/.cpp`、`eliminate_unions.hpp/.cpp`、`substitute_unresolved_ordinals.hpp/.cpp`、`eliminate_lazy_expression.hpp/.cpp` | `cspark_catalyst_analysis` | [Substitution六规则](catalyst-rules.md#substitution-batch)；Analyzer提供真实受保护批次部件，未构造完整默认Analyzer |
+| `catalyst/function_identifier.hpp`、`catalyst/analysis/unresolved_function.hpp/.cpp`、`catalyst/expressions/expression_info.hpp/.cpp` | `cspark_catalyst_expressions`（FunctionIdentifier为header值描述） | [函数描述与元信息](catalyst-rules.md#function-registry)：owned身份/七字段未解析节点/说明元信息，不查目录、不计算 |
+| `catalyst/catalog/function_catalog.hpp`、`catalog/functions/function.hpp`、`src/catalyst/catalog/function_catalog.cpp` | `cspark_catalyst_analysis` | [永久函数目录协议](catalyst-catalog.md#function-catalog)、unbound/bound原生类型描述与typed缺失过滤；无行计算 |
+| `catalyst/analysis/lookup_functions.hpp/.cpp` | `cspark_catalyst_analysis` | [LookupFunctions及early批次](catalyst-rules.md#lookup-functions)，元信息预查/查询内成功缓存，不绑定参数 |
+| `catalyst/plans/logical/v2_resolution_plans.hpp/.cpp`、`column_definition.hpp`、`supports_subquery.hpp` | `cspark_catalyst_plans` | [目录定位叶节点/变量父描述](catalyst-catalog.md#resolve-catalogs)，复用纯CatalogPlugin/Identifier接口；不依赖analysis实现，不执行默认值 |
+| `catalyst/analysis/resolve_catalogs.hpp/.cpp` | `cspark_catalyst_analysis` | 真实generic catalog/namespace解析；缺变量专用分支时在typed父节点拒绝，生产temp-view lookup仍拒绝 |
+| `catalyst/catalog/session_catalog.hpp/.cpp`、`catalyst/analysis/function_resolution.hpp/.cpp`、`src/catalyst/analysis/function_registry.cpp` | `cspark_catalyst_analysis` | [builtin/temp函数元信息](catalyst-catalog.md#function-metadata)、原view context和internal分流；virtual operator说明，不执行builder/计算 |
+| `catalyst/analysis/function_registry.hpp` | `cspark_catalyst_analysis` | 源泛型注册表、锁外builder、clone和Empty合同；不作为永久FunctionCatalog权威，不装载Spark计算实现 |
+| `catalyst/plans/logical/v2_commands.hpp`、`src/catalyst/plans/logical/v2_commands.cpp` | `cspark_catalyst_plans` | 四个show/describe输出描述与Create/DropVariable父节点描述；无命令执行/目录查询 |
+| `catalyst/analysis/keep_legacy_outputs.hpp`、`src/catalyst/analysis/keep_legacy_outputs.cpp` | `cspark_catalyst_analysis` | [KeepLegacyOutputs](catalyst-rules.md#keep-legacy-outputs)及Once批次部件；仅规划属性改写 |
+| `catalyst/analysis/resolve_hints.hpp`、`src/catalyst/analysis/resolve_hints.cpp` | `cspark_catalyst_analysis` | Spark ResolveHints规则与Analyzer批次部件；消费plans节点/HintErrorHandler，不依赖optimizer/runtime |
+| `catalyst/plans/logical/with_window_definition.hpp/.cpp`；`analysis/unresolved_ordinal.hpp`、`analysis/lazy_expression.hpp` | 前者`cspark_catalyst_plans`；后两者`cspark_catalyst_expressions` header-only | 源窗口定义opaque map、序号和lazy永久描述，见[Substitution](catalyst-rules.md#substitution-batch)；不增加求值或执行职责 |
+| `catalyst/analysis/cte_substitution.hpp/.cpp`、`catalyst/internal/legacy_behavior_policy.hpp` | `cspark_catalyst_analysis`（枚举header-only） | [CTESubstitution](catalyst-rules.md#cte-substitution)：原优先级/Def与Ref身份/放置/Command和子查询边界；不做绑定或递归执行，未安装完整默认批次 |
+| `catalyst/analysis/analyzer.hpp/.cpp`、`check_analysis.hpp/.cpp` 与 `catalyst/extended_analysis_exception.hpp` / `analysis/extended_analysis_exception.cpp` | `cspark_catalyst_analysis` | [Analyzer执行基类/检查生命周期](catalyst-rules.md#analyzer-check-lifecycle)：[默认批次组装与抽象检查接口](catalyst-rules.md#analyzer-default-batches)、成功标记、延迟错误优先级和plan附带；真实InlineCTE准备、未引用定义保留；已接[Hybrid入口](catalyst-rules.md#analyzer-hybrid-entry)，仍不是完整默认Analyzer |
+| [deduplicate_relations.hpp](../../include/cspark/catalyst/analysis/deduplicate_relations.hpp) / [实现](../../src/catalyst/analysis/deduplicate_relations.cpp) | `cspark_catalyst_analysis` | [DeduplicateRelations](catalyst-rules.md#deduplicate-relations)：重复输出身份更新与作用域引用映射，属于 cspark_catalyst_analysis；当前永久节点域，不等于完整 Analyzer |
+| `catalyst/analysis/unresolved_relation.hpp/.cpp`、`named_relation.hpp`、`catalyst/util/case_insensitive_string_map.hpp/.cpp` | `cspark_catalyst_plans` | [未解析关系与options](catalyst-logical-plan.md#unresolved-relation-bridge)：永久LP/结构身份与只读元信息，不做目录读取或权限执行 |
+| `catalyst/analysis/resolver/cte_scope.hpp/.cpp`、`identifier_map.hpp`、`key_transforming_map.hpp`、`resolves_operator_children.hpp` | `cspark_catalyst_analysis` | [CTE registry及子节点解析](catalyst-rules.md#cte-scope-registry)：源可见性/收集/finally和模板helper，已接Resolver.resolveWith，View/表达式子查询调用点仍待接线 |
+| `catalyst/analysis/resolver/resolver.hpp/.cpp`、`expression_resolver.hpp/.cpp`、`alias_resolver.hpp/.cpp`、`project_resolver.hpp/.cpp`、`resolver_extension.hpp`、`delegates_resolution_to_extensions.hpp/.cpp`、`plan_logger.hpp/.cpp`、`explicitly_unsupported_resolver_feature.hpp` | `cspark_catalyst_analysis` | [真实解析器组合](catalyst-rules.md#single-pass-resolver)：共享scope/唯一assigner、命名表达式、LCA投影与扩展歧义；metadata入口和native类型准备明确拒绝，不是生产SQL入口 |
+| `catalyst/analysis/resolver/tree_node_resolver.hpp`、`expression_resolution_context.hpp`、`resolved_project_list.hpp`、`resolves_expression_children.hpp`、`produces_unresolved_subtree.hpp`、`expression_resolver_tags.hpp` | `cspark_catalyst_analysis` | [表达式解析共享合同](catalyst-rules.md#expression-resolution-support)：类型化解析、上下文/project结果、子节点复制与子树单次解析标签；已由真实ExpressionResolver消费，不包含SQL类型推导或计算 |
+| `catalyst/analysis/resolver/name_scope.hpp/.cpp`、`name_target.hpp/.cpp` | `cspark_catalyst_analysis` | [名称scope与候选选择](catalyst-rules.md#name-scope)：AttributeSeq两阶段、LCA优先/许可、不可变scope替换及源诊断；Star明确拒绝，metadata/Runner已接当前节点域，Hybrid已接，PG未接 |
+| `catalyst/util/string_utils.hpp/.cpp` | `cspark_catalyst_expressions` | [建议标识符排序](catalyst-rules.md#name-scope)：固定StringUtils对应函数，元信息诊断用UTF-16距离/保序排序，不是SQL计算内核；未声明整个StringUtils对象完成 |
+| `catalyst/analysis/resolver/lateral_column_alias_registry.hpp`、`lateral_column_alias_registry_impl.hpp`、`lateral_column_alias_prohibited_registry.hpp` / `lateral_column_alias_registry.cpp` | `cspark_catalyst_analysis` | [横向列别名registry](catalyst-rules.md#lateral-alias-registry)：依赖层级、结构引用标记和禁用路径；已由NameScope/ProjectResolver消费，Runner已接，native元信息/Hybrid已接，PG未接，不做计算或插入物化 |
+| `catalyst/analysis/resolver/resolution_validator.hpp/.cpp`、`expression_resolution_validator.hpp/.cpp`、`attribute_scope_stack.hpp`、`expression_id_assigner.hpp/.cpp` | `cspark_catalyst_analysis` | [单次解析校验与身份管理](catalyst-rules.md#resolution-validator)：源后序作用域/分支映射/输出冲突，不执行计算、不标记analyzed；已由ResolverRunner逐次创建并消费，非完整Analyzer |
+| `catalyst/analysis/resolver/analyzer_bridge_state.hpp` | `cspark_catalyst_analysis` 接口 | [真实bridge map](catalyst-logical-plan.md#unresolved-relation-bridge)：owned未解析关系到元数据LP的结构键映射，已接Hybrid/provider，真实legacy发布点仍缺 |
+| `catalyst/plans/normalize_plan.hpp/.cpp`、`catalyst/optimizer/replace_expressions.hpp/.cpp` | `cspark_catalyst_plans` | [NormalizePlan](catalyst-query-plan.md#normalize-plan)及共享RuntimeReplaceable降低；已由Hybrid比较消费，不等同canonicalized；非空LocalRelation明确拒绝 |
+| `catalyst/optimizer/inline_cte.hpp/.cpp` | `cspark_catalyst_analysis` | [InlineCTE](catalyst-rules.md#inline-cte)供CheckAnalysis与优化阶段共用，随analysis构建以保持无环依赖，源Rule身份不变；不复制另一份实现 |
+| `catalyst/plans/logical/subquery.hpp` | `cspark_catalyst_plans` | [逻辑Subquery](catalyst-rules.md#inline-cte)优化边界及关联标记，继承OrderPreservingUnaryNode；不等同SubqueryExpression或执行器 |
+| `catalyst/analysis/analysis_context.hpp/.cpp` 与 `time_travel_spec.hpp` | `cspark_catalyst_analysis` | [分析上下文](catalyst-rules.md#analysis-context)：线程局部查询状态、原scope共享/隔离及恢复，冻结relation-cache spec；不做catalog I/O、时间表达式计算或分析检查 |
+| `catalyst/analysis/` 的 LP 分析规则 | `cspark_catalyst_analysis` | [EliminateSubqueryAliases](catalyst-rules.md#别名消除与-distinct-替换)、[PullOutNondeterministic](catalyst-rules.md#pull-out-nondeterministic)、[ResolveUnpivot](catalyst-rules.md#resolve-unpivot)、[UnpivotCoercion](catalyst-rules.md#unpivot-coercion)、[CleanupAliases](catalyst-rules.md#cleanup-aliases)、[ResolveAliases/CollationRulesRunner 次序](catalyst-rules.md#resolve-aliases)、[TypeCoercionRule/Combined/CollationTypeCasts](catalyst-rules.md#type-coercion-rule)、[WidenSetOperationTypes](catalyst-rules.md#widen-set-operation-types)、[ResolveUnion](catalyst-rules.md#resolve-union)及[ResolveLambdaVariables](catalyst-rules.md#resolve-lambda-variables) 分析规则；只依赖永久规划库和通用规则，规划库禁止反向依赖，沿 foundation 限制禁止角色/旧 planner/executor 依赖；未接入完整 Analyzer。未解析表达式形状仍归上述表达式库 |
+| `catalyst/optimizer/` | `cspark_catalyst_optimizer` | [固定逻辑规则](catalyst-rules.md#首个逻辑规则eliminateresolvedhint)，当前为 EliminateResolvedHint/ReplaceDistinctWithAggregate/PushProjectionThroughUnion/CombineFilters/SimplifyConditionals/ConstantFolding/SimplifyExtractValueOps/CollapseProject/CollapseRepartition/CheckCartesianProducts、[PropagateEmptyRelation 的当前节点分支与基类](catalyst-rules.md#propagate-empty) 与 RemoveNoopUnion 的批处理分支；只依赖永久规划库与通用规则，规划库禁止反向依赖此库，沿既有 foundation 限制禁止角色/旧 planner/executor 依赖；尚无完整 Optimizer 或生产消费者 |
 | `common/` | `cspark_common` | 接入/协议/持久类型、Schema、表达式；公共取消异常位于 `common/cancellation.hpp`，有界文本字段读取见 `common/wire_text.hpp` |
 | `protocol/` | `cspark_query_protocol` | 类型化局部计划、结果 descriptor/批次、QueryStatus/ReadContext 值编码；无角色运行状态或存储依赖 |
 | `protocol/` | `cspark_protocol` | Task/Result 与远程任务编码；复用查询协议库 |
 | `plan/` | `cspark_query_plan` | NativeQuery、SourceBinding、查询编解码及语义校验；不依赖执行计划、任务协议或角色实现 |
 | `duckdb/` | `cspark_duckdb_types` | 固定 DuckDB 类型值与稳定类型编码的唯一无损转换；仅依赖 common 和现有 DuckDB。旧表达式推导实现已从生产库移除，fixture 构造归测试专用库；不持有角色运行状态 |
+| `duckdb/semantic.hpp`、`src/duckdb/semantic.cpp`、`array_item.cpp`、`order.cpp`、`grouping.cpp` 、`local_relation_data.cpp` 与 `expression_definition.hpp/.cpp` | `cspark_duckdb_semantics` | [局部语义绑定服务](planning-kernel.md#自有-lp-的局部语义绑定基础)：原生函数/CAST/聚合绑定、数组索引原生表达式组装、原生排序类型/键准备、原生分组类型能力探测、位置集合运算的原生共同类型查询、引擎属性与常量求值、本地只读列集合及引擎表达式定义快照/恢复；只依赖 DuckDB 类型库，不依赖 Catalyst 树、旧 planner、executor 或角色；永久表达式适配已消费该服务，完整 Task 与生产 LP 入口仍待接通 |
 | `optimizer/` | `cspark_physical_optimizer` | 分布式 PP 广播、Hash 分区利用、WindowGroupLimit 及已有 Exchange 代表选择；只依赖 plan，不链接 master、Worker、native_planning 或执行器；必要准备和复用合同校验不依赖优化库 |
 | `plan/` | `cspark_plan` | Dataset 数据图、RDD 分区图、ExecutionPlan、Stage/Exchange/端口校验与编解码；`physical_*` 为生产链使用的 owned 物理节点/图合同，见[设计](../design/physical-plan.md)；保存 DuckDB LogicalType 值，不持有连接/算子对象、物理工作生成策略或物化状态 |
 | `transport/` | `cspark_transport` | Endpoint、gRPC unary/文件流、共享 channel 缓存、独立有界控制/文件工作池及文件对象登记/传输；不执行任务。连接生命周期见[传输契约](protocols/transport.md) |
@@ -425,3 +552,324 @@ Worker Shuffle 的进程内取消与代次事件由 [common/cancellation.hpp](..
 计划诊断文本由`plan.cpp::describe_plan`负责Stage/Exchange汇总、有限Task样例和构造期字节预算；`query_service.cpp`分别传入EXPLAIN/查询上下文的展示预算，保留自身512 KiB回复校验。文本不提供执行状态、不会改写快照，完整Plan/Task校验仍沿原所有者。输出合同见[EXPLAIN展示](protocols/execution-plan.md#explain-display-boundary)。
 
 `tools/console/diagnostics.py`消费Stage摘要的真实任务数和父依赖，旧平铺日志解析只用于历史文本兼容；`scripts/plan_description.py`供PG/AQE测试共享读取摘要，完整性断言不从Task样例推断。控制台对缺失计数显示未知，查询总计读取头部`summary`并随服务响应交付，不将截断后的子集当完整任务数。
+
+Table/Column connector 元数据接口归 Catalyst catalog（`catalog/table.hpp`、`catalog/column.hpp`、`catalog/table.cpp`），不承担数据读取或类型计算；当前实现及拒绝/待办边界见[表元数据合同](catalyst-catalog.md#table-metadata)。
+
+TableCatalog 与 CatalogV2Util 的目录加载分派归 Catalyst catalog（`catalog/table_catalog.hpp`、`catalog/catalog_v2_util.hpp` 及对应 `.cpp`），只返回表描述；真实存储读写归 DuckDB/既有目录适配。默认异常、未接生产和DDL待办见[表加载合同](catalyst-catalog.md#table-catalog)。
+
+DataSourceV2RelationBase/DataSourceV2Relation 为 catalog 依赖的逻辑关系节点（`catalyst/plans/logical/data_source_v2_relation.hpp/.cpp`），编译归 cspark_catalyst_analysis；不增加基础 plans 到 catalog 加载库的反向依赖，不承担 Scan 或数据计算。详见[关系描述与待办](catalyst-catalog.md#data-source-v2-relation)。
+
+RelationResolution 的永久 V2 batch 加载/cache、TimeTravelSpec version options 与 SessionCatalog typed raw-temp 查询接缝归 cspark_catalyst_analysis；共享 TableWritePrivilege 归 Catalyst connector 描述。完整状态/未绑定目录和拒绝分支见[关系加载 owner](catalyst-catalog.md#relation-resolution)，不增加生产读取权威。
+
+`catalyst/analysis/resolve_relations.hpp/.cpp` 归 cspark_catalyst_analysis，移植 Analyzer$ResolveRelations 的查询关系分支与 bridge 发布；不引入 Resolver 到具体数据源的特例，不安装不完整默认 Resolution 批次。当前覆盖及剩余源码分支见[规则 owner](catalyst-rules.md#resolve-relations)。
+
+`catalyst/analysis/column_resolution_helper.hpp/.cpp` 归 cspark_catalyst_analysis，复用LogicalPlan/AttributeSeq做fixed-point共享属性解析和缺列恢复；不接管DuckDB绑定/计算，不复制single-pass NameScope状态。当前基础路径、拒绝分支和源码覆盖见[共享属性解析 owner](catalyst-rules.md#column-resolution-helper)。
+
+`catalyst/analysis/resolve_references.hpp/.cpp` 归 cspark_catalyst_analysis，沿ColumnResolutionHelper分派引用解析，必须保留collation前置与孩子/ExprId冲突等待；`analysis/star.hpp`承载对应unresolved.scala的Star/ResolvedStar元信息描述，不引入数据执行依赖。当前覆盖及专用规则待办见[属性解析 owner](catalyst-rules.md#resolve-references)。
+
+`catalyst/analysis/resolve_references_in_aggregate.hpp/.cpp` 归 cspark_catalyst_analysis，由ResolveReferences持有的virtual rule复用ColumnResolutionHelper/AliasHelper做分组引用与ALL推断，不构造执行状态或独立批次；错误、覆盖与剩余边界见[分组引用 owner](catalyst-rules.md#resolve-references-in-aggregate)。
+
+Sort专用引用解析归`cspark_catalyst_analysis`，源码与待办见[ResolveReferencesInSort](catalyst-rules.md#resolve-references-in-sort)；不引入plans到analysis的反向依赖。
+
+Analyzer默认17批顺序及具名组装工厂归`cspark_catalyst_analysis`；[完整顺序与未迁移批次门禁](catalyst-rules.md#analyzer-default-batches)由规则owner维护。类型/UDF可计算性仍归原生语义适配，不增加规则provider或第二种Batch模型。
+
+[ResolveFunctions/FunctionResolution与SessionCatalog表达式构造](catalyst-rules.md#resolve-functions)归`cspark_catalyst_analysis`；SupportsOrderingWithinGroup为`cspark_catalyst_expressions`的header-only聚合trait，原生builder由DuckDB适配提供，analysis不依赖native编译库。
+
+[LCA两阶段](catalyst-rules.md#resolve-lateral-column-alias-reference)：LateralColumnAliasReference为`cspark_catalyst_expressions`的header-only隐藏引用；UnresolvedHaving为`cspark_catalyst_plans`的header-only未解析LP；ColumnResolutionHelper及ResolveLateralColumnAliasReference归`cspark_catalyst_analysis`。
+
+[聚合候选解析](catalyst-rules.md#resolve-aggregate-functions)：TempResolvedColumn为`cspark_catalyst_expressions`的header-only unary标记；ResolveAggregateFunctions/RemoveTempResolvedColumn及Analyzer清理批次归`cspark_catalyst_analysis`。原生计算、类型和排序资格仍由DuckDB适配提供。
+
+[全局聚合入口](catalyst-rules.md#global-aggregates)：`catalyst/analysis/global_aggregates.hpp/.cpp`归`cspark_catalyst_analysis`，只将非窗口聚合 Project 提升为 Aggregate，保留源结构集合判定；不拥有函数、类型或聚合计算，默认 Resolution 尚未完成。
+
+[位置引用解析](catalyst-rules.md#resolve-ordinals)：`catalyst/analysis/resolve_ordinal_in_order_by_and_group_by.hpp/.cpp`及三个位置错误工厂归`cspark_catalyst_analysis`；`analysis/unresolved_pipe_aggregate_ordinal.hpp`为`cspark_catalyst_expressions`的header-only描述。规则消费LP/表达式，不读取数据；[Grouping Sets描述](catalyst-rules.md#grouping-descriptors)已有，完整默认Resolution仍待完成。
+
+[生成器分析](catalyst-rules.md#generator-resolution)：`catalyst/analysis/extract_generator.hpp/.cpp`、`resolve_generate.hpp/.cpp`及对应错误工厂归`cspark_catalyst_analysis`，消费既有`cspark_catalyst_expressions`的Generator元信息和`cspark_catalyst_plans`的Generate节点。只提取LP和构造输出身份，不实现UDTF计算；特殊Star/TVF节点和完整默认Analyzer待闭合。
+
+[窗口frame与排序分析](catalyst-rules.md#window-frame-order)：`catalyst/expressions/window_functions.hpp`为`cspark_catalyst_expressions`的header-only分类/必需frame描述接口；`analysis/resolve_window_frame.hpp/.cpp`和`resolve_window_order.hpp/.cpp`及源错误工厂归`cspark_catalyst_analysis`。具体函数类型、排序与边界比较资格、计算和state由DuckDB适配拥有；具体builder、Python分类和完整默认链仍待闭合。
+
+[窗口表达式提取](catalyst-rules.md#extract-window-expressions)：`catalyst/analysis/extract_window_expressions.hpp/.cpp`和六个源错误工厂归`cspark_catalyst_analysis`；`expressions/named_argument_expression.hpp`及WindowFunctionType为`cspark_catalyst_expressions`的header-only描述。规则消费Window LP与原生类型事实，只提取表达式/恢复输出，不拥有计算或状态；Python分类、命名签名绑定和完整默认链仍待完成。
+
+[自然/USING连接分析](catalyst-rules.md#resolve-natural-using-join)：`catalyst/analysis/resolve_natural_and_using_join.hpp/.cpp`及USING缺列错误工厂归`cspark_catalyst_analysis`。规则消费Join/Project、resolver和metadata列扩展，保留源公共/隐藏输出；不拥有原生比较、Coalesce类型转换或Join计算，完整默认链仍待完成。
+
+[分组集合描述](catalyst-rules.md#grouping-descriptors)：`catalyst/expressions/grouping.hpp/.cpp`归`cspark_catalyst_expressions`，持有源BaseGroupingSets/Cube/Rollup/GroupingSets及GroupingAnalytics元信息；Substitution/ResolveOrdinal消费者仍归`cspark_catalyst_analysis`。描述始终unresolved/拒绝执行，不拥有数据行生成或聚合计算；[分组展开规则主体](catalyst-rules.md#resolve-grouping-analytics)已有；位运算和生产配置接线待完成；子查询规则须显式组装。
+
+[Grouping标记](catalyst-rules.md#grouping-markers)及`expressions/virtual_column.hpp`归`cspark_catalyst_expressions`；[Expand分组工厂](catalyst-logical-plan.md#grouping-expand-factory)的`plans/logical/grouping_expand.cpp`归`cspark_catalyst_plans`，只生成LP常量/投影元信息，不读取数据、展开行或计算聚合。gid类型来自owned属性快照，[ResolveGroupingAnalytics主体](catalyst-rules.md#resolve-grouping-analytics)已有；生产会话配置及位运算仍待闭合；子查询接缝见[递归分析](catalyst-rules.md#resolve-subquery)。
+
+[分组展开分析](catalyst-rules.md#resolve-grouping-analytics)：`analysis/resolve_grouping_analytics.hpp/.cpp`及五个源错误工厂归`cspark_catalyst_analysis`，复用plans的Expand工厂与列/聚合解析；未迁移位运算及未配置子查询规则明确拒绝，不引入Task计算或新的状态权威。
+
+[子查询递归分析](catalyst-rules.md#resolve-subquery)：`analysis/resolve_subquery.hpp/.cpp`归`cspark_catalyst_analysis`，只经同一Analyzer的ExecuteSameContext递归并恢复AnalysisContext；`expressions/sub_expr_utils.cpp`归`cspark_catalyst_expressions`，拥有外层引用收集与聚合混合引用拒绝，不依赖analysis链接库。Grouping HAVING消费该规则，具体子查询计算与去关联不在此模块。
+
+[子查询输出合同](catalyst-rules.md#subquery-outputs)：`analysis/unresolved_subquery_column_aliases.hpp`为plans拥有的header-only永久描述；`analysis/resolve_subquery_column_aliases.hpp/.cpp`、`update_outer_references.hpp/.cpp`及arity错误工厂归`cspark_catalyst_analysis`。Analyzer Subquery/Once消费真实UpdateOuterReferences；single-pass分派仍未开放，不引入子查询执行或计算状态。
+
+[ResolveWithCTE](catalyst-rules.md#resolve-with-cte)的`analysis/resolve_with_cte.hpp/.cpp`归`cspark_catalyst_analysis`，消费已有plans的WithCTE/Def/Ref/UnionLoop及列别名节点，只传播身份和降低计划；本次调用map不是运行状态或跨请求cache。递归执行归后续PP/Task机制，未新增行计算或循环调度权威。
+
+[子查询相关性事实](catalyst-rules.md#subquery-correlation)：`expressions/sub_expr_utils.hpp`的plan-aware声明仍由`cspark_catalyst_plans`的`plans/logical/sub_expr_utils.cpp`实现；原outer-reference表达式收集实现仍在expressions库。只提取谓词/semantic分组事实，不建立第二个类型系统、子查询执行器或检查接受权威。
+
+[子查询合法性检查](catalyst-rules.md#validate-subquery-expression)：`analysis/validate_subquery_expression.hpp/.cpp`、CheckAnalysis子查询入口及`optimizer/decorrelate_inner_query.hpp/.cpp`的canPullUpOverAgg辅助归`cspark_catalyst_analysis`。BooleanSimplification共享实现同样编入analysis，optimizer通过既有依赖复用，避免analysis反向链接optimizer；源码职责仍对应Spark同名对象，没有复制规则或引入执行依赖。完整DecorrelateInnerQuery重写仍未迁移。
+
+
+[CheckAnalysis主体](catalyst-rules.md#check-analysis-body)：`analysis/check_analysis_validation.cpp`归`cspark_catalyst_analysis`，拥有固定源的有序检查和错误接受门禁；`CheckAnalysisSettings`仅借用查询级原生能力，不拥有计算/类型内核。`SupportsNonDeterministicExpression`归plans的logical_plan.hpp；GROUP BY ALL共享检查留在analysis原owner，不增加目录占位实现或模块依赖。
+
+
+[CheckAnalysis检查主体](catalyst-rules.md#check-analysis-body)：`analysis/check_analysis_validation.cpp`归`cspark_catalyst_analysis`，与原生命周期实现共同拥有检查顺序、错误优先级及接受门禁。`CheckAnalysisSettings`只借用query-scoped原生能力，Analyzer透传；不链接DuckDB执行适配库或持有行计算状态。`logical_plan.hpp`的SupportsNonDeterministicExpression是plans拥有的源trait描述。GROUP BY ALL无状态检查由既有ResolveReferencesInAggregate共享，不新增目录实例。
+
+
+[隐藏列输入传播](catalyst-rules.md#add-metadata-columns)：`analysis/add_metadata_columns.hpp/.cpp`归`cspark_catalyst_analysis`；`logical_plan.hpp`中的ExposesMetadataColumnsBase与既有模板共同归`cspark_catalyst_plans`，只描述通用源trait能力及节点族组合。规则消费metadata属性/ExprId/Project，不依赖V2具体实现或原生执行库；真实连接器metadata列生成仍归目录/表适配，不由规则接管。
+
+
+[Optimizer主干控制](catalyst-rules.md#optimizer-framework)：`optimizer/optimizer.hpp/.cpp`、`optimizer/default_batches.cpp`及`optimizer_services.hpp`归`cspark_catalyst_optimizer`，复用原RuleExecutor与plans的LogicalPlanIntegrity，消费查询级native grouping回调；CatalogManager沿既有optimizer→analysis单向依赖持有typed身份。类内UpdateCTERelationStats复用LP统计接口，只更新编译期CTE引用统计；默认批次装配结构及14个真实规则组已接入，缺失组在装配时拒绝，完整默认执行仍待闭合；FinishAnalysis见[完整组合](catalyst-rules.md#finish-analysis-pipeline)；OptimizeSubqueries当前节点域见下节，不新增执行或AQE状态权威。
+
+
+[OptimizeSubqueries](catalyst-rules.md#optimize-subqueries)：`optimizer/optimize_subqueries.cpp`归`cspark_catalyst_optimizer`，通过其所属Optimizer.execute递归，复用同库PhysicalOperation、plans Subquery包装及表达式with_new_plan。只拥有LP改写/COUNT保护与ExprId恢复，不拥有执行状态、数据计算或新的全局优化器。默认编排和DPP具体域仍待接通。
+
+
+[FinishAnalysis两条前置规则](catalyst-rules.md#finish-analysis-dependencies)：`optimizer/rewrite_non_correlated_exists.hpp/.cpp`与`optimizer/pull_out_grouping_expressions.hpp/.cpp`归`cspark_catalyst_optimizer`，复用plans/expressions的正式节点、canonical identity和Rule遍历，只拥有LP改写；不拥有DuckDB计算、物化或运行状态。FinishAnalysis已接入[完整组合](catalyst-rules.md#finish-analysis-pipeline)，Task lowering仍待接入。
+
+
+[PipeOperator与移除规则](catalyst-logical-plan.md#pipe-operator)：`expressions/pipe_operators.hpp`沿固定源文件提供正式LP边界及Rule声明；节点以内联UnaryNode实现复用plans，`expressions/pipe_operators.cpp`归`cspark_catalyst_analysis`，供同库ColumnResolutionHelper门禁和上层optimizer消费。保持plans/expressions基础库不反向依赖analysis；不加入本地执行后端。FinishAnalysis已有[完整组合](catalyst-rules.md#finish-analysis-pipeline)，PipeExpression分析仍待闭合。
+
+
+[内联表原生求值](catalyst-rules.md#eval-inline-tables)：`analysis/resolved_inline_table.hpp/.cpp`的LP描述归`cspark_catalyst_plans`，表达式`eval_helper.hpp`仅拥有源runtime-replacement准备。`optimizer/eval_inline_tables.hpp/.cpp`归`cspark_catalyst_optimizer`，InlineTableEvaluator（声明归analysis/inline_table_backend.hpp）为整个正式表到既有LocalRelationData的共享原生边界；具体`native_planning/catalyst_inline_table.hpp/.cpp`归`cspark_catalyst_duckdb`，消费现有compiler、NativeLocalRelationData与DuckDB连接/集合。具体原生适配不反向进入Catalyst基础库，不改变服务库依赖；没有新的行codec或执行状态权威。[unresolved表独立分析规则](catalyst-rules.md#resolve-inline-tables)已有，默认Resolution组合与PG/Task仍待接入；FinishAnalysis已有[完整组合](catalyst-rules.md#finish-analysis-pipeline)。
+
+
+[ResolveInlineTables](catalyst-rules.md#resolve-inline-tables)：UnresolvedInlineTable声明/实现归plans；resolve_inline_tables.hpp/.cpp中的源helper与规则归analysis。inline_table_backend.hpp拥有前/后期共享原生物化和类型适配接口；NativeInlineTableEvaluator在上层cspark_catalyst_duckdb实现二者，类型折叠与cast调用DuckDB而非C++计算。analysis不链接optimizer；EvalInlineTables只委托相同物化入口。默认Analyzer和single-pass分派仍未接入。
+
+
+[查询时钟](catalyst-rules.md#compute-current-time)：expressions/current_time.hpp、time_zone_aware_expression.hpp拥有正式表达式/trait，无本地计算。analysis/resolve_time_zone.hpp/.cpp及resolver的时区验证归analysis；optimizer/compute_current_time.hpp/.cpp拥有一次快照与Literal替换/缓存规则。native_planning/catalyst_current_time.hpp/.cpp归cspark_catalyst_duckdb，读取已有DuckDB事务时间及设置、执行timezone/cast；不新增时钟状态权威或反向库链接。默认Analyzer/Optimizer和PG函数映射仍待接通。
+
+
+
+[ReplaceCurrentLike与当前用户上下文](catalyst-rules.md#replace-current-like)：expressions/current_context.hpp、function_alias.hpp归表达式层，FunctionRegistry::func_alias引用同一tag；不新增expressions→analysis依赖。current_user_context.hpp只拥有规划线程局部元数据作用域与显式快照传递，不拥有认证/权限策略。optimizer/replace_current_like.hpp/.cpp归cspark_catalyst_optimizer，读取既有CatalogManager和当前scope并固化原生Literal；namespace格式化复用既有Identifier。PG producer、函数/adapter映射仍待接入；FinishAnalysis已有[完整组合](catalyst-rules.md#finish-analysis-pipeline)。
+
+
+[SpecialDatetimeValues](catalyst-rules.md#special-datetime-values)：optimizer/special_datetime_values.hpp/.cpp归cspark_catalyst_optimizer，拥有源规则及转换器合同；native_planning/catalyst_special_datetime.hpp/.cpp归cspark_catalyst_duckdb，调用原生parser识别及原生Cast求值。规划层不做日期计算，不新增数据codec或时钟权威。Spark相对字符串兼容与额外精度仍为明确待办；FinishAnalysis见[完整组合](catalyst-rules.md#finish-analysis-pipeline)。
+
+SQL 函数的完整元数据描述与四类正式包装节点由 `cspark_catalyst_plans` 编译（源位置保留 `catalog/`、`analysis/`），清理规则归 `cspark_catalyst_optimizer`；`cspark_catalyst_analysis` 只消费正式节点做子查询校验。TABLE 参数错误工厂为无运行依赖的结构化异常构造，不新增 plans 到 analysis 的链接边。机制与剩余范围见 [SQL 函数包装合同](catalyst-rules.md#eliminate-sql-function-node)。
+
+View及完整CatalogTable/直接描述类型归 `cspark_catalyst_plans`；EliminateView、hint屏障和未解析View拒绝归 `cspark_catalyst_analysis`，不新增反向链接依赖。结构、适配与待办见 [View合同](catalyst-rules.md#eliminate-view)。
+
+Transpose正式完成结果描述归 `cspark_catalyst_plans`，复用已有LocalRelationData合同；ReplaceTranspose归 `cspark_catalyst_optimizer`。无新增模块依赖边或native I/O层，原生存储仍在既有DuckDB适配器。范围与剩余生产链见 [Transpose合同](catalyst-rules.md#replace-transpose)。
+
+AsOfJoin及query-owned表达式构造服务合同归 `cspark_catalyst_plans`；RewriteAsOfJoin归 `cspark_catalyst_optimizer`；CheckAnalysis/DeduplicateRelations分支归analysis。具体算术/比较、struct、MinBy定义/状态及容差求值归既有 `cspark_catalyst_duckdb`，不引入反向链接或计划内engine上下文，见 [AsOf合同](catalyst-rules.md#rewrite-as-of-join)。
+
+CollationKey描述与纯语义构造接口归 `cspark_catalyst_expressions`，RewriteCollationJoin归 `cspark_catalyst_analysis`，native key准备/快照及表达式编译归既有 `cspark_catalyst_duckdb`。未新增反向链接或排序规则引擎，详见 [Collation Join合同](catalyst-rules.md#rewrite-collation-join)。
+
+[FinishAnalysis完整组合](catalyst-rules.md#finish-analysis-pipeline)：`optimizer/finish_analysis.hpp/.cpp`归`cspark_catalyst_optimizer`，按源17步构造真实规则并显式递归Subquery；query-owned服务及HintErrorHandler生命周期留在组合层，不新增对native_planning或执行角色的反向依赖。默认Optimizer全部批次仍未组装。
+
+[With公共表达式及改写](catalyst-rules.md#rewrite-with-expression)：`expressions/with.hpp/.cpp`归`cspark_catalyst_expressions`，只拥有作用域身份/类型附件/Unevaluable树；`optimizer/rewrite_with_expression.hpp/.cpp`归`cspark_catalyst_optimizer`，复用PhysicalAggregation、CollapseProject.is_cheap和PlanHelper，仅产生合法LP投影，不增加执行或物化职责。
+
+[聚合规范化三规则](catalyst-rules.md#aggregate-normalization)：optimizer/eliminate_distinct、remove_literal_from_group_expressions、remove_repetition_from_group_expressions的.hpp/.cpp归cspark_catalyst_optimizer，消费plans的distinctKeys和expressions的ExpressionSet/聚合语义事实；native_planning/catalyst_aggregate在原cspark_catalyst_duckdb中提供冻结的重复敏感性，不新增反向依赖或数据计算。
+
+[LocalRelation优化组](catalyst-rules.md#local-relation-optimizer)：analysis/update_attribute_nullability.hpp/.cpp归cspark_catalyst_analysis；optimizer/convert_to_local_relation.hpp/.cpp归cspark_catalyst_optimizer。LocalRelationEvaluator接口归plans/logical/local_relation.hpp；native_planning/catalyst_local_relation及catalyst_local_relation_eval实现归cspark_catalyst_duckdb，调用既有duckdb/local_relation_data只读批次接口（可选前缀），不增加native→optimizer依赖或新行编码。
+
+集合运算降低的模块交接见[唯一合同](catalyst-rules.md#set-operation-lowering)：plans 定义 SetOperationBackend，optimizer 消费，既有 native 适配实现绑定；ReplicateRows 描述归 expressions，Task 内行生成仍待 execution/native 补齐。
+
+CTE 定义谓词/裁列规则及 CleanUpTempCTEInfo 归 cspark_catalyst_optimizer，消费现有 plans 的 CTE 节点与 PhysicalOperation；不新增后端依赖或执行状态。源码和待办见[唯一合同](catalyst-rules.md#cte-predicate-column-pushdown)。
+
+DomainJoin 描述归 cspark_catalyst_plans；DecorrelateInnerQuery 域还原与既有分析辅助共同归 cspark_catalyst_analysis，原生比较绑定通过 query-owned 回调注入，不引入 analysis→optimizer 反向链接。接口及边界见[唯一合同](catalyst-rules.md#domain-join-lowering)。
+
+DecorrelateInnerQuery.apply 与 RewriteCorrelatedScalarSubquery 空输入共享 helper 归 cspark_catalyst_analysis，沿既有 analysis 共用 optimizer helper 的链接边界；完整 scalar Rule 见[独立合同](catalyst-rules.md#rewrite-correlated-scalar-subquery)，原生计算用 query-owned 语义服务，见[唯一合同](catalyst-rules.md#decorrelate-inner-query-apply)。
+
+PullupCorrelatedPredicates、RewriteLateralSubquery 归 cspark_catalyst_optimizer；共享 splitSubquery helper 与空输入 helper 共同归 cspark_catalyst_analysis。消费既有 SupportsSubquery marker，不引入新的命令或后端依赖，见[唯一合同](catalyst-rules.md#pullup-lateral-consumers)。
+
+RewriteCorrelatedScalarSubquery 规则主体归 cspark_catalyst_optimizer；evalAggregateOnZeroTups/splitSubquery 仍归 cspark_catalyst_analysis 以供既有去关联/Pullup 共用。所有空输入值由原生 evaluator 提供，不新增表达式计算层，见[唯一合同](catalyst-rules.md#rewrite-correlated-scalar-subquery)。
+
+RewritePredicateSubquery 归 cspark_catalyst_optimizer；SubqueryExpression 的 LogicalPlan 检测 helper 定义归 cspark_catalyst_plans，通用表达式头仅声明，不建立反向链接。原生比较/First 由 query-owned 服务注入，NULL 值域资格与后续接口见[唯一合同](catalyst-rules.md#rewrite-predicate-subquery)。
+
+
+[QueryExecution阶段合同](spark-plan.md#query-execution)：`execution/query_execution.hpp/.cpp`归既有`cspark_spark_execution`，复用其原有optimizer→analysis、plans及RDD依赖，不增加库或逆向边。QueryExecutionSession仅为PG会话/查询配置、cache/checker及事件所有者的typed组合接口；阶段顺序和惰性结果权威留在QueryExecution，不委托旧全局planner。SQLExecutionRDD限定配置交接已接；默认preparations、eager命令结果与真实会话装配仍拒绝或待接入。
+
+
+[物理准备三规则](spark-plan.md#physical-preparation-rules)：`execution/remove_redundant_projects.hpp/.cpp`、`replace_hash_with_sort_agg.hpp/.cpp`与`remove_redundant_sorts.hpp/.cpp`归`cspark_spark_execution`，只消费既有LP/PP属性和聚合描述；SortAggregateExec两字段copy留在其原类，不增加库或依赖边。计算/输出排序继续由既有`cspark_spark_task`原生区域负责；完整默认准备、未迁移节点族与生产交接见同一owner待办。
+
+
+[AQE阶段与统计桥](spark-aqe.md)：`catalyst/plans/logical/logical_query_stage.hpp`及`plans/query_plan.hpp`的QueryPlanNode视图归原Catalyst plans；`execution/adaptive/query_stage_exec.hpp/.cpp`、`logical_query_stage.hpp/.cpp`归`cspark_spark_execution`。只复用原plans/optimizer/RDD依赖，Catalyst不引用execution，execution不引用master/worker。QueryStage完成通知不接管既有DAGScheduler/OutputTracker/Materialization的round、Attempt、generation及输出有效性；具体Exchange runtime、AQE事件owner与context仍未接线。
+
+
+[主计划/子查询统一复用](spark-plan.md#reuse-exchange-and-subquery)：`execution/reuse/reuse_exchange_and_subquery.hpp/.cpp`与`execution/reused_subquery_exec.hpp/.cpp`归既有`cspark_spark_execution`。只使用本库Exchange/Subquery角色及原Catalyst树/规则；apply局部canonical表没有增加跨查询runtime状态或依赖边。原生子查询结果收集、默认preparations及AQE生命周期见该owner待办。
+
+
+[Limit/Offset物理节点与排序准备](spark-plan.md#limit-offset)：`execution/limit.hpp/.cpp`、`insert_sort_for_limit_and_offset.hpp/.cpp`归`cspark_spark_execution`；Project两字段copy留在basic_physical_operators原类。原生LogicalLimit lowering及region分派归既有`cspark_spark_task`的unary/region，不新增模块依赖、数据边界或C++计算内核；BasicOperators五类中间Limit/Offset选择留在既有spark_strategies；SpecialLimits与Collect/Tail/TopK永久规划描述也留在原execution模块，实际Stage/Task收集与候选合并仍见该owner待办。
+
+[Window物理主干](spark-plan.md#window-planning)：`execution/window/{window_exec_base,window_exec,window_group_limit_exec}.hpp`及对应cpp、`execution/remove_redundant_window_group_limits.hpp/.cpp`归`cspark_spark_execution`；Window/WindowGroupLimit策略仍在SparkStrategies。WindowGroupLimit LP及PhysicalWindow提取器归`cspark_catalyst_plans`，复用header-only AnalysisException错误载体，不新增到analysis实现库的反向链接。完整窗口Task计算仍待DuckDB适配。
+
+[Window结构规则](catalyst-rules.md#window-structure-rules)：`catalyst/optimizer/{collapse_window,transpose_window,eliminate_window_partitions,limit_push_down_through_window}.hpp/.cpp`归`cspark_catalyst_optimizer`，仅消费现有Window/Project/WindowSpec和查询别名属性快照；无新模块边、数据计算或原生执行状态。
+
+[Union与显式重分区](spark-plan.md#union-repartition)：UnionExec/CoalesceExec继续归`execution/basic_physical_operators.hpp/.cpp`的`cspark_spark_execution`，四类LP及shuffle分支选择归既有SparkStrategies；复用`cspark_catalyst_plans`的Union输出类型适配和既有ShuffleExchange描述。没有新增模块依赖或RDD数据执行实现。
+
+[LocalTableScan合同](spark-plan.md#local-table-scan)：`execution/local_table_scan_exec.hpp/.cpp`与`execution/stream_source_aware_spark_plan.hpp`归`cspark_spark_execution`；`catalyst/plans/logical/stream_source_aware_logical_plan.hpp`及LocalRelation第四字段归`cspark_catalyst_plans`，只携带原stream类型身份，非流式实现。`spark_task/local_table_scan.hpp/.cpp`归`cspark_spark_task`，消费既有catalyst_duckdb/NativeLocalRelationData，明确Task切片到原生输入树，不新增规划/执行反向边或数据codec。
+
+[EmptyRelation合同](spark-plan.md#empty-relation)：`catalyst/plans/logical/empty_relation.hpp/.cpp`归`cspark_catalyst_plans`；`execution/empty_relation_exec.hpp/.cpp`及BasicOperators分支归`cspark_spark_execution`；`spark_task/empty_relation.hpp/.cpp`归`cspark_spark_task`。前两层仅保留原LP/schema/身份与保护，后者构造DuckDB原生空结果；无新反向依赖、数据codec或Stage/RDD权威。
+
+[Range实施前对应](spark-plan.md#range-port-map)固定源LP/RangeExec/分区与native生成的原职责及测试。Range LP的`logical/range.hpp/.cpp`归cspark_catalyst_plans，`execution/range_exec.hpp/.cpp`与策略归cspark_spark_execution；显式分片原生输入接口见下项；RDD展开尚未接通，旧排序Range Shuffle不是该算子的实现。无新依赖边，session/context/scheduler仍拥有缺省并行度来源。
+
+[Range原生Task输入](spark-plan.md#range-port-map)：`spark_task/range.hpp/.cpp`归`cspark_spark_task`，消费已选RangeExec分片及共享Task index域，构造原生参数/生成/顺序树，不新增依赖边、Task分区权威或C++生成内核。
+
+[Partitioner控制合同](rdd-core.md#partitioner-control)：`rdd/partitioner.hpp/.cpp`和`rdd/shuffle_handle.hpp`归`cspark_rdd`；ShuffleHandle保留源shuffle命名空间，RDDNode增加源可选partitioner getter，无新模块依赖。控制key只供源接口适配，不是数据行模型或生产逐行Shuffle路由。
+
+[ShuffleDependency控制注册](rdd-core.md#shuffle-dependency-registration)：`rdd/shuffle_dependency.hpp`及`rdd/shuffle_services.hpp`归cspark_rdd，SparkContext角色getter留在rdd_base.hpp。仅迁入源控制对象/角色接口，不反向依赖master、worker、DuckDB或旧Shuffle；真实provider和Stage/IO消费者仍待接线。
+
+[原生Task与Shuffle批次交接IT](spark-plan.md#native-task-shuffle-handoff)：`tests/duckdb/spark_shuffle_output_test.cpp`仅测试制品组合cspark_spark_task与cspark_worker/executor，无新增生产模块依赖；Worker仍不消费新全局PP，不能把测试链接当成生产接线。
+
+Executor的NativeQueryStream归`executor/native_plan.hpp`与`src/executor/native_plan.cpp`，只拥有本地查询及原生批次租约，不依赖RDD/全局规划；合同和待接消费方见[原生拉取接口](spark-plan.md#native-query-stream)。
+
+`rdd/shuffle_writer.hpp`、`shuffle_metrics.hpp`、`map_status.hpp`及`shuffle_write_processor.hpp/.cpp`归标准库`cspark_rdd`，分别对应源writer、reporter、输出状态抽象和processor生命周期；IteratorNode为typed Iterator的擦除视图，无批次编码或后端依赖。默认metrics已接同一TaskMetrics对象；实际采集/push/native backend未接范围见[writer合同](rdd-core.md#shuffle-write-processor)。
+
+`task_backend/native_iterator.hpp/.cpp`归`cspark_task_backend`：完整native Task结果流到标准Iterator<DataChunk>及TaskContext资源清理的后端适配，仅依赖`cspark_rdd`、`cspark_executor`。源include和CMake传递依赖检查禁止全局规划/角色库进入该适配；Worker生产入口未切换。数据所有权、中断与未接主干见[原生Task迭代合同](spark-plan.md#native-task-iterator)。
+
+`rdd/storage_level.hpp/.cpp`归标准库`cspark_rdd`，对应源StorageLevel/Mapper/MemoryMode元信息与intern身份；`rdd/rdd.hpp`的非缓存/检查点iterator选择不拥有计算内核。缓存后端/persist未接边界见[RDD选择合同](rdd-core.md#rdd-iterator-selection)。
+
+RDD<T>的persist/cache/unpersist及SparkContext/ContextCleaner注册角色仍归`cspark_rdd`，只标记存储意图和委托注册/解除；源顺序与未安装provider的拒绝见[持久化控制](rdd-core.md#rdd-persistence-control)。本批不新增数据缓存或实际块移除实现。
+
+`scheduler/stage_info.hpp/.cpp`和`task_location.hpp/.cpp`归标准库`cspark_scheduler_core`，只依赖`cspark_rdd`；`rdd/rdd_info.hpp/.cpp`及`deterministic_level.hpp`归`cspark_rdd`。来源、字段与未接Stage/RDD工厂边界见[Stage结构与元数据](spark-scheduler.md)。这些记录不存Stage/Job回指，也不是第二份输出选择事实。
+
+`rdd/rdd_base.hpp`与`rdd/rdd.cpp`的barrier/确定性lazy派生归`cspark_rdd`，仅依赖既有ShuffleDependency擦除视图和Partitioner元数据，不承担计算、调度或恢复接纳；[资格合同与未接特例](rdd-core.md#rdd-properties)。
+
+`rdd/accumulator.hpp`、`rdd/accumulable_info.hpp`与`rdd/accumulator.cpp`归标准库`cspark_rdd`，分别保留util与scheduler源命名空间。后者是低层累加器返回的观察值，`cspark_scheduler_core`继续单向依赖rdd；不引入scheduler执行反向依赖。typed/erased metric身份与原对象弱表见[累加器合同](rdd-core.md#accumulator-core)，不用于业务行或Task传输codec。
+
+`rdd/task_metrics.hpp`、`rdd/internal_accumulator.hpp`与`rdd/task_metrics.cpp`归`cspark_rdd`标准库leaf，保留源executor/根命名空间类型。TaskContext与默认Shuffle reporter直接委托同一指标对象；[指标注册/重建与未接边界](rdd-core.md#task-metrics)为唯一owner，不引入独立指标事实或业务数据表示。
+
+`native_planning/catalyst_query.hpp/.cpp`归独立`cspark_catalyst_ingress` backend adapter，依赖永久Catalyst analysis/duckdb语义库和owned query描述库；核心Catalyst不反向依赖ingress，PG frontend不链接此库。禁止旧全局planner、executor或角色依赖。其[直接LP交接及Table元数据边界](planning-kernel.md#catalyst-query-ingress)不代表Scan provider或生产入口已完成。
+
+`rdd/event_loop.hpp`保留源`cspark::util`命名空间，归标准库`cspark_rdd`；单事件线程、源stop语义和新增native退出围栏见[EventLoop合同](spark-scheduler.md#event-loop)。只围栏本工具的start/post/stop/事件回调，不替代运行scheduler对RPC/future/Task的退出接线；不新增引擎或角色依赖。
+
+`rdd/call_site.hpp`和`rdd/operation_scope.hpp/.cpp`归标准库`cspark_rdd`，分别保留util与rdd源命名空间；[创建来源值合同及未接入口](rdd-core.md#rdd-provenance)不新增JSON/引擎依赖，RDDInfo.scope持真实永久类型。
+
+`rdd/local_properties.hpp`与`rdd/spark_context.cpp`归标准库`cspark_rdd`；TaskContext的旧嵌套类型保留为同一属性类的别名。SparkContext只新增源读写/CallSite helpers和宿主角色，不新增线程属性provider、引擎或角色依赖；[边界与未接主干](rdd-core.md#context-properties)。
+
+`rdd/spark_env.cpp`和`rdd/rdd_info.cpp`归标准库`cspark_rdd`；源进程环境slot、RDD构造来源、擦除storage getter与观察工厂见[创建捕获/工厂](rdd-core.md#rdd-info-factory)。不依赖角色库、不复制输出/存储权威；生产环境安装、scope JSON及native来源/类名绑定仍待接。
+
+`scheduler/stage.hpp`、`result_stage.hpp`、`shuffle_map_stage.hpp`、`active_job.hpp`、`job_listener.hpp`和`stage.cpp`归`cspark_scheduler_core`；`rdd/map_output_tracker.hpp`为`cspark_rdd`标准库读角色。永久节点/attempt、构造语言适配及尚未启用的生产回链入口见[Stage core](spark-scheduler.md#stage-core)，不新增输出事实或旧master反向依赖。
+
+`rdd/executor_resource_request.hpp`、`task_resource_request.hpp`、`resource_profile.hpp/.cpp`及`resource_profile_manager.hpp`归标准库`cspark_rdd`，保留源`cspark::resource`命名空间。RDD持资源描述原对象并委托Context登记角色；[源身份/发布顺序及未接manager](rdd-core.md#resource-profile)为唯一合同owner。它们不新增资源接纳/输出选择权威，不依赖旧master、角色库或DuckDB内存管理器。
+
+`configuration/spark_conf.hpp/.cpp`归标准库`cspark_configuration`，保留源`cspark::ReadOnlySparkConf/SparkConf`层次与settings所有权；只链接Threads，不反向依赖RDD、Catalyst、引擎或服务角色。include与CMake约束均限制该leaf；[固定配置合同](rdd-core.md#spark-conf)及[Reader/Entry与未接主干](rdd-core.md#config-reader-entry)为唯一owner。当前未安装生产消费者，不将测试装配等同会话或资源配置接线。
+
+`configuration/config_provider.hpp/.cpp`、`config_reader.hpp/.cpp`和`config_entry.hpp/.cpp`同归`cspark_configuration`。Provider、prefix绑定和全局Entry registry只保存配置元数据，lazy reader由原SparkConf拥有；ReadOnly typed读取桥不引入行值codec或运行状态。注册/构造的必要C++适配、全局强根及生产消费者限制归[同一owner](rdd-core.md#config-reader-entry)。
+
+`configuration/config_builder.hpp/.cpp`和`config_helpers.hpp`归同一标准库`cspark_configuration`，构造既有typed Entry、持原Builder父对象并保留源默认/校验/onCreate顺序；[装配合同、首批类型域和未接分支](rdd-core.md#config-builder)为唯一owner。它们不拥有另一个配置registry，也不引入DuckDB、RDD或服务角色依赖。
+
+`configuration/byte_unit.hpp/.cpp`、`java_utils.hpp/.cpp`（仅字节解析）和 `number_format_error.hpp` 同归 `cspark_configuration`。它们保留源单位转换与错误类别，由 ConfigHelpers/Builder 消费；不引入 RDD、网络数据面或 DuckDB 内存治理职责，详细边界归[配置 owner](rdd-core.md#config-builder)。
+
+`rdd/task_resource_requests.hpp`、`executor_resource_requests.hpp`与`resource_requests.cpp`归`cspark_rdd`，保存请求元数据/快照，单向链接`cspark_configuration`复用固定JavaUtils字节解析。configuration仍禁止反向依赖RDD，RDD仍不链接DuckDB或角色实现；这不是Task内存治理或第二份资源准入状态。源ConcurrentHashMap的native锁/快照适配、真实profile夹具及未接默认工厂见[资源 owner](rdd-core.md#resource-profile)。
+
+`configuration/java_number_parsing.hpp/.cpp`与`spark_exception.hpp`归`cspark_configuration`，分别作为Scala Java原语的native解析接缝与message/cause异常角色；不引入JVM依赖或第二份registry。`rdd/resource_utils.hpp/.cpp`归`cspark_rdd`，仅迁入配置元数据/需求转换，复用同一SparkConf及请求容器；不接管发现脚本、集群分配或DuckDB内存。正确性边界与待办归[资源配置 owner](rdd-core.md#resource-configuration)。
+
+`configuration/internal_config.hpp/.cpp`与`python_config.hpp`归`cspark_configuration`，分别保留原package/Python singleton、当前已迁移typed声明、一次初始化及唯一registry身份；不引入第二个默认配置模型。`rdd/default_resource_profile.cpp`与`utils.hpp/.cpp`归`cspark_rdd`，SparkContext的原生环境回退保留在`spark_context.cpp`。默认summary/profile缓存、源失败窗口、monitor与生命周期适配归[原owner](rdd-core.md#default-resource-profile)；它们不依赖角色库或DuckDB内存治理。
+
+`configuration/tests_config.hpp`及原`internal_config.cpp`中的Tests singleton归`cspark_configuration`，Package动态声明沿原模块扩充。`rdd/resource_profile`的slots/cache与`src/rdd/resource_arithmetic.hpp`内部JVM运算接缝、ResourceUtils浪费校验仍归`cspark_rdd`；SparkEnv新增只读conf角色无provider即拒绝。native monitor/缓存失败与生命周期合同归[slots owner](rdd-core.md#resource-slots)，未新增集群准入权威或DuckDB内存职责。
+
+`configuration/spark_env_utils.hpp`归`cspark_configuration`，复用原SystemProvider表达进程属性绑定；Utils保留源trait继承。`rdd/resource_profile_manager.hpp/.cpp`归`cspark_rdd`，拥有源profile ID索引/门禁与锁外limiting/post；`rdd/spark_listener.hpp`承载低层事件描述，`live_listener_bus.hpp/.cpp`已实现完整内部buffer/COW多队列组合，保留scheduler命名空间而不反向依赖scheduler-core。真实MetricsSystem/Context宿主安装和退出围栏仍未接；manager原角色夹具与当前真实bus消费者分别见[资源owner](rdd-core.md#resource-profile-manager)和[bus owner](spark-scheduler.md#live-listener-bus)。
+
+
+`configuration/time_unit.hpp/.cpp`归既有`cspark_configuration`，仅表达时间单位转换；`rdd/listener_bus.hpp`、`spark_listener_bus.hpp`、`listener_timer.hpp`与`thread_interruption.hpp`归`cspark_rdd`低层事件/分发与指标角色。SparkListener签名保留scheduler命名空间，不引入rdd反向依赖scheduler-core。EventLoop与ListenerBus共享原中断异常身份；当前线程中断不提供另一个调度取消权威。完整异步bus、metrics/Context装配及未实现事件域见[分发owner](spark-scheduler.md#listener-bus)，不以接口存在表示生产接入。
+
+
+`rdd/{metric,clock,counter,ewma,moving_averages,exponential_moving_averages,meter}.hpp`与`src/rdd/metrics.cpp`归既有`cspark_rdd`指标依赖层，仅依赖标准库与已有configuration/TimeUnit；其源为Spark固定的Metrics4.2.30。没有新增服务、状态权威或DuckDB Task内内存管理。当前真实内部组合与未接异步bus/宿主边界见[原owner](spark-scheduler.md#listener-metrics-foundation)，不把源码接口或测试实例当作生产装配。
+
+
+`rdd/{snapshot,weighted_snapshot,sampling,reservoir,exponentially_decaying_reservoir,histogram}.hpp`及原`listener_timer.hpp`归`cspark_rdd`；对应四个实现文件与私有`src/rdd/metric_primitives.hpp`仅服务框架指标，不参与DuckDB业务计算/Task内spill。Timer对原Meter/Histogram/Clock及Context的强持有、原采样重标定与并发map的native表达见[同一指标owner](spark-scheduler.md#listener-metrics-foundation)。指标registry已按原源码迁入且只拥有该Source的诊断事实，不拥有Task输出或资源选择权威；这些源码不表示完整异步bus已装配。
+
+
+`rdd/{metric_set,metric_filter,metric_registry_listener,metric_registry,gauge,metrics_source,live_listener_bus_metrics}.hpp`及两个对应cpp归既有`cspark_rdd`，仅向下依赖configuration/std；新增原maxListenerClassesTimed声明归`cspark_configuration`。MetricMapView是同一registry存储的只读语言接缝，Source的live镜像/强持有及尚未接入的异步宿主归[原owner](spark-scheduler.md#listener-metrics-registry)；不新增服务、SQL类型系统或输出权威。
+
+`rdd/{thread_context,dynamic_variable,native_daemon_thread}.hpp`、对应cpp及`live_listener_bus.cpp`归既有`cspark_rdd`，仅依赖std和既有rdd角色；不依赖执行引擎，不增加SQL数据层serde。Scala与native线程适配范围和未安装宿主见[scheduler owner](spark-scheduler.md#listener-thread-context)。
+
+`rdd/async_event_queue.hpp/.cpp`、`rdd/control_throwable.hpp`归既有`cspark_rdd`；queue向下复用configuration、ListenerBus/metrics/native thread，不依赖引擎/旧scheduler。原容量/exitTimeout声明归`cspark_configuration`；Utils错误出口及Context/LiveListenerBus原角色接缝留同模块，生产宿主未装配。合同与适配见[AsyncEventQueue owner](spark-scheduler.md#async-event-queue)。
+
+`rdd/live_listener_bus.hpp/.cpp`为实际COW多队列/启动前缓冲组合，`rdd/metrics_system.hpp`现含原来源登记/命名/查询类（原启停内部机制已接、生产宿主尚缺），`rdd/timeout_exception.hpp`为超时类别语言桥，均归`cspark_rdd`。不新增引擎依赖或第二指标/队列索引；MetricsSystem完整类与Context生产安装尚未迁完，见[bus owner](spark-scheduler.md#live-listener-bus)。
+
+`rdd_base.hpp`的SparkContext原stopInNewThread由`rdd/spark_context.cpp`实现，同模块复用NativeDaemonThread并强持同一Context；Logging桥不增加执行层依赖或第二关闭权威。完整stop主体/marker guard与应用宿主仍未接，见[Context退出owner](spark-scheduler.md#context-stop-thread)。
+
+`cspark/scheduler/dag_scheduler_event.hpp`归既有`cspark_scheduler_core`，只依赖同模块Stage/Job引用与`cspark_rdd`类型；Task等未迁peer保持forward引用，不链接旧master/引擎，不创建第二调度协议或输出事实。原节点字段/生命周期范围及未接processor见[事件owner](spark-scheduler.md#dag-events)。
+
+`scheduler/task_info.hpp/.cpp`、`task_locality.hpp`、`task_state.hpp`和`executor_loss_reason.hpp/.cpp`归既有`cspark_scheduler_core`；`rdd/executor_exit_code.hpp`、`spark_exit_code.hpp`归标准库`cspark_rdd`低层常量，不改变源命名空间，不建立到执行引擎/旧master的依赖。元数据身份、语言适配及未接真实Task/handler范围见[调度owner](spark-scheduler.md#task-metadata)。
+
+`scheduler/task_set.hpp`归既有`cspark_scheduler_core`，仅持有Task前置类型、原LocalProperties与阶段/资源/Shuffle标识；DAGEvent消费同一描述，不建立运行状态或wire协议。Task运行前置与日志辅助待办归[调度owner](spark-scheduler.md#task-set)。
+
+`rdd/metrics_system.hpp/.cpp`、`metrics_config.hpp/.cpp`归既有`cspark_rdd`，只依赖原MetricRegistry、Source、配置和字符串Properties；原Package新增三个声明归`cspark_configuration`。TaskContextImpl只委托同一MetricsSystem查来源，不增加调度、执行内核或另一注册事实。来源域与未支持应用生命周期归[调度owner](spark-scheduler.md#metrics-system-sources)。
+
+`rdd/metrics_sink.hpp`、`static_metrics_sources.hpp/.cpp`归既有`cspark_rdd`，typed native类构造只代替反射入口，不掌握来源/sink列表。MetricsSystem原列表、running与report/stop顺序仍为唯一控制，默认servlet/宿主未安装。合同与验证域归[生命周期owner](spark-scheduler.md#metrics-system-lifecycle)。
+
+`scheduler/task.hpp/.cpp`归既有cspark_scheduler_core，单向消费rdd TaskContext/TaskMetrics/Accumulator及同模块TaskLocation；TaskSet/Event只持同一原Task引用，不链接引擎/旧master或产生新Task wire协议。run和metrics恢复仍拒绝未装的宿主，合同与待办见[原Task owner](spark-scheduler.md#task-core)。
+
+[ReplaceNullWithFalseInPredicate](catalyst-rules.md#replace-null-predicate-qualification)：`catalyst/optimizer/replace_null_with_false_in_predicate.hpp/.cpp`归`cspark_catalyst_optimizer`，消费既有LP/原生表达式元信息，仅改写描述，无新增模块边或计算状态；DML/高阶谓词待原永久节点接入。
+
+[SQLConf注册/实例核心](catalyst-catalog.md#sqlconf-core-port-map)：`sql/internal/sql_conf.hpp/.cpp`与私有metadata.inc归独立`cspark_sql_configuration`，初批仅链接configuration，本批按Task配置合同单向链接`cspark_rdd`；configuration/RDD禁止反向包含SQL/Catalyst，Catalyst为SQLConfHelper公开链接SQL配置角色。ConfigEntry两个泛型擦除virtual仍归configuration，无另一默认值/解析权威。TaskContext/provider与SQLConfHelper已有真实框架夹具；生产Task/Session与Analyzer等仍未接入，不把模块定义当集成证明。
+
+[SQLConf Task/作用域](catalyst-catalog.md#sqlconf-core-port-map)：`sql/internal/read_only_sql_conf.hpp/.cpp`与`sql_conf_scope.cpp`归cspark_sql_configuration；`catalyst/sql_conf_helper.hpp`归cspark_catalyst。TaskContext的shared所有权能力仍归cspark_rdd，只支撑原引用生命周期，不新增SQL配置状态或执行权威。
+
+[SQLExecutionRDD](spark-plan.md#sql-execution-rdd)：`execution/sql_execution_rdd.hpp/.cpp`和`sql_execution.hpp`的两项ID常量归cspark_spark_execution；QueryExecution新增typed SQLConf访问仍在同一QueryExecutionSession。仅消费现有RDD/SQL配置与原生批次角色，不增加Task/Shuffle/提交权威或cspark_rdd到SQL的反向边。完整SQLExecution生命周期仍未移植。
+
+[SQL API配置层次](catalyst-catalog.md#sql-api-配置层次与-typed-声明)：`sql/internal/sql_api_conf.hpp`、`sql_api_conf_helper.hpp`、`sql_conf_module.hpp`及对应两个cpp、canonical `sql/internal/legacy_behavior_policy.hpp`归`cspark_sql_configuration`；SQLConf继承API，原Catalyst枚举头仅类型别名。配置层仍只单向依赖configuration/RDD，以前置声明持有真实DuckDB类型引用，不导入SDK/引擎依赖。API getter与17项typed声明已有真实SQLConf/Task配置夹具，真实PG/session/native语义接线仍待原owner。
+
+[SparkOptimizer与ExperimentalMethods](catalyst-rules.md#spark-optimizer)：`execution/spark_optimizer.hpp/.cpp`、`execution/experimental_methods.hpp/.cpp`归`cspark_spark_execution`，复用原Catalyst Optimizer、OptimizerServices与规则；ExperimentalMethods保留源sql命名空间但属于上层组合角色，不放入低层SQL configuration目录。不新增CMake依赖边；core默认批次仍在必要规则缺失处明确拒绝。
+
+[InferWindowGroupLimit及原五规则组](catalyst-rules.md#infer-window-group-limit)：`catalyst/optimizer/infer_window_group_limit.hpp/.cpp`归`cspark_catalyst_optimizer`，SizeBased/RankLike/RowNumberLike分类归`cspark_catalyst_expressions`，原批次仍由`execution/spark_optimizer.cpp`归`cspark_spark_execution`组装。OptimizerServices增加同一查询的阈值与native evaluator/Least binder，父Optimizer只暴露其已有Count折叠保护的只读访问，不新增配置权威、CMake依赖边或计算职责。
+
+[CTE原收尾降低](catalyst-rules.md#replace-cte-ref-with-repartition)：`catalyst/optimizer/replace_cte_ref_with_repartition.hpp/.cpp`归`cspark_catalyst_optimizer`，复用既有analysis DeduplicateRelations；原末尾Once批次仍由`cspark_spark_execution`的SparkOptimizer组装。使用现有PartitionExpressionOptions及LP/PP Exchange/reuse角色，无新增CMake依赖或CTE调度/数据状态权威。
+
+
+[First→NthValue 窗口改写](catalyst-rules.md#optimize-window-functions)：`catalyst/optimizer/optimize_window_functions.hpp/.cpp` 归 `cspark_catalyst_optimizer`；`catalyst/expressions/nth_value.hpp/.cpp` 及 WindowFunction virtual trait 合同归 `cspark_catalyst_expressions`；`native_planning/catalyst_value_window.hpp/.cpp` 与原 aggregate owner 的 `native_first_ignore_nulls` 归 `cspark_catalyst_duckdb`。服务由 OptimizerServices 查询快照注入，不新增模块或反向依赖；DuckDB 继续独占窗口计算、状态及 spill。
+
+
+[PushFoldableIntoBranches/SupportedBinaryExpr](catalyst-rules.md#push-foldable-into-branches)：`catalyst/optimizer/push_foldable_into_branches.hpp/.cpp`归`cspark_catalyst_optimizer`，消费原 If/CaseWhen、函数分类及 with_new_children；当前为右侧求值资格待决定的候选，不能视为已验证安全规则；不新增模块或原生反向依赖，无 C++ 计算或状态职责。
+
+
+[HandleSpecialCommand命令分析边界](catalyst-rules.md#handle-special-command)：`plans/logical/command.hpp` 的 AnalysisOnlyCommand 与 `v2_commands.hpp` 的 KeepAnalyzedQuery 为 `cspark_catalyst_plans` 永久角色；`analysis/handle_special_command.cpp` 为 `cspark_catalyst_analysis` 的私有 Analyzer 同owner规则和原Once批次。plans只前向声明AnalysisContext，无实现反向依赖、第二校验权威或执行职责；既有`plans/normalize_plan.cpp`同步消费KeepAnalyzedQuery的固定源store分支，刷新归一后的保存查询。
+
+
+[EventTimeWatermark两节点及原批清理](catalyst-rules.md#eliminate-event-time-watermark)：`plans/logical/event_time_watermark.hpp/.cpp`归`cspark_catalyst_plans`，只拥有逻辑身份、输出列注释及固定水印delay规划策略，采用原生interval字段，无SQL逐行计算；`analysis/eliminate_event_time_watermark.hpp/.cpp`归`cspark_catalyst_analysis`，原Analyzer Once工厂真实消费。无新模块、反向依赖或流式运行设施。
+
+
+[ResolveUpdateEventTimeWatermarkColumn](catalyst-rules.md#resolve-update-event-time-watermark-column)：`analysis/resolve_update_event_time_watermark_column.hpp/.cpp`归`cspark_catalyst_analysis`，复用既有plans水印节点、collect与同库QueryCompilationErrors错误工厂，无新模块/反向依赖/原生执行职责。
+
+
+[IF EXISTS命令与Post-Hoc组](catalyst-rules.md#resolve-commands-with-if-exists)：NoopCommand/UncacheTable/DropFunction及UnresolvedFunctionName在既有v2_commands、v2_resolution_plans头/实现中归`cspark_catalyst_plans`；`analysis/resolve_commands_with_if_exists.hpp/.cpp`、原Analyzer工厂和同CatalogManager的CheckAnalysis诊断归`cspark_catalyst_analysis`。不新增模块、第二目录状态或命令执行器；plans仍仅前向声明AnalysisContext。
+
+
+[字段名称占位解析](catalyst-rules.md#resolve-expressions-with-name-placeholders)：NamePlaceholder/CreateStruct在既有`expressions/complex_type_creator.hpp/.cpp`归`cspark_catalyst_expressions`，只构造长期描述；`analysis/resolve_expressions_with_name_placeholders.hpp/.cpp`归`cspark_catalyst_analysis`。原生名称/结果类型绑定和计算仍由既有`cspark_catalyst_duckdb`负责，无新模块或反向依赖。ArraysZip描述/绑定与生产registry入口仍留原owner。
+
+
+[UpCast原描述与解析](catalyst-rules.md#resolve-up-cast)：UpCast在既有`expressions/cast.hpp/.cpp`归`cspark_catalyst_expressions`；`analysis/up_cast_resolution.hpp/.cpp`与`resolve_up_cast.hpp/.cpp`归`cspark_catalyst_analysis`，原错误工厂继续归同库。Native资格`qualify_up_cast`及绑定复用`cspark_catalyst_duckdb`的CatalystExpressionCompiler；analysis仅接收查询能力，不反向链接engine或复制类型优先级。无新模块/执行阶段/数据协议。
+
+
+[随机种子规划与比较](catalyst-rules.md#resolve-random-seed)：`expressions/random_expressions.hpp/.cpp`与源命名`analysis/unresolved_seed.hpp`的UnresolvedSeed实现归`cspark_catalyst_expressions`，提供单Expression基类的RDG/UnaryLike及seed复制身份；`analysis/resolve_random_seed.hpp/.cpp`和Analyzer所持规则归`cspark_catalyst_analysis`；NormalizePlan的三分支仍在既有plans库，不反向链接analysis或native。规划生成器只分配计划seed，不承担DuckDB随机值/Task状态。无新模块、执行阶段或数据协议。
+
+
+[查询参数模块](catalyst-rules.md#query-parameters)：源单文件parameters.scala按既有C++库职责拆分，`analysis/parameter.hpp`及`expressions/parameters.cpp`归`cspark_catalyst_expressions`；`analysis/parameterized_query.hpp`及`plans/logical/parameterized_query.cpp`、Command中的SupervisingCommand归`cspark_catalyst_plans`；`analysis/parameters.hpp/.cpp`及CheckAnalysis原错误分支归`cspark_catalyst_analysis`。plans只存值表达式/参数元信息，不反向链接分析执行、native连接或引入新模块；真实计算沿既有DuckDB适配。
+
+
+DateAdd/DateSub 永久描述归 `cspark_catalyst_expressions`；ResolveBinaryArithmetic 与 BinaryArithmeticWithDatetimeResolver 原分派归 `cspark_catalyst_analysis`；DATE 天数原生组合扩展既有 `catalyst_arithmetic.cpp` / `cspark_catalyst_duckdb`。依赖方向不变，合同与待办见[日期节点 owner](catalyst-expressions.md#date-days)及[分析规则 owner](catalyst-rules.md#resolve-binary-arithmetic)。
+
+
+DateTimeOperations / AnsiDateTimeOperations 及 TypeCoercionHelper 对应日期 helper 归 `cspark_catalyst_analysis`，复用现有 TypeCoercionRule、CombinedTypeCoercionRule 与 CastSupport；native Cast 绑定仍由调用方提供，不新增引擎依赖方向或计算模块。[合同/剩余分支 owner](catalyst-rules.md#datetime-operations-coercion)。
+
+
+ImplicitTypeCasts/ImplicitTypeCoercion 归 `cspark_catalyst_analysis`；`native_planning/catalyst_type_coercion.hpp/.cpp` 是 `cspark_catalyst_duckdb` 的查询原生provider，消费规划侧header定义的服务合同，复用既有Cast绑定，不使analysis依赖连接/引擎执行器。输入约束alternatives是只读元信息；详细合同与待办见[原类型规则owner](catalyst-rules.md#implicit-type-coercion)。
+
+
+CaseWhenCoercion/IfCoercion及各自helper归 `cspark_catalyst_analysis`，继续复用TypeCoercionRule/Combined/CastSupport。`catalyst_type_coercion.cpp`在 `cspark_catalyst_duckdb` 提供原生条件类型绑定服务，source helper不依赖引擎连接/执行器。[合同、literal上下文与剩余资格](catalyst-rules.md#conditional-type-coercion)。
+
+
+InConversion/InTypeCoercion 归 `cspark_catalyst_analysis`，沿 TypeCoercionRule/Combined；native IN 列表与子查询的公共类型和 Cast 服务归既有 `cspark_catalyst_duckdb`，只返回绑定服务而不反向链接 analysis 实现。已有 bind_in/bind_in_subquery 与 RewritePredicateSubquery 是显式准备及后继消费者。[合同、证据与未闭合边界](catalyst-rules.md#in-type-coercion)。
+
+
+WindowFrameCoercion/WindowFrameTypeCoercion归 `cspark_catalyst_analysis`，沿TypeCoercionRule/Combined/CastSupport；原生Cast资格由既有 `cspark_catalyst_duckdb` 返回服务，frame/order/RANGE证明仍由既有compiler准备，不反向链接analysis实现。[原单排序键RANGE合同、附件失效及未验证执行边界](catalyst-rules.md#window-frame-type-coercion)。
+
+
+FunctionArgumentConversion/FunctionArgumentTypeCoercion归 `cspark_catalyst_analysis`；查询native公共类型/Cast服务归既有 `cspark_catalyst_duckdb`，保留原TypeCoercionRule/Combined以及一般common和Least无字符串提升两种职责。数组/Map/Coalesce沿既有compiler，Least/Concat沿各自原生准备，不新增反向依赖。[五类源分支、真实消费者及完整helper待办](catalyst-rules.md#function-argument-type-coercion)。
+
+
+ConcatCoercion/ConcatTypeCoercion归 `cspark_catalyst_analysis`；CONCAT特定字符串转换资格归既有 `cspark_catalyst_duckdb`，使用固定原生类型callback与Cast binder而非通用implicit cost或C++格式化。kind/签名及计算仍由原Concat binder/compiler拥有。[原配置/逐项None合同及未验证边界](catalyst-rules.md#concat-type-coercion)。
+
+
+StackCoercion/StackTypeCoercion归 `cspark_catalyst_analysis`，沿原TypeCoercionRule/Combined；typed Binder借用既有 `cspark_catalyst_duckdb` 的Stack控制求值，只有命中SQLNULL Literal才准备。新描述不保存binder/连接，真实schema消费者为ResolveGenerate。[正行数NULL规则、懒求值及未迁诊断/行执行](catalyst-rules.md#stack-type-coercion)。
+
+`DivisionTypeCoercion/Division`及`IntegralDivisionTypeCoercion/IntegralDivision`归`cspark_catalyst_analysis`，沿原CastSupport/Combined接缝；`DivModLike/Divide/IntegralDivide`及Decimal NativeInputType归永久表达式模块，原生整除定义仍归`native_planning/catalyst_arithmetic`，编译器消费既有BinaryArithmetic通道，不反向依赖analysis。[整除合同](catalyst-rules.md#integral-division-type-coercion)、[Division分析前置/源合同/待办](catalyst-rules.md#division-type-coercion)及[表达式范围](catalyst-expressions.md#integral-divide)由原owner维护。
+
+`StringPromotionTypeCoercion/PromoteStrings`归`cspark_catalyst_analysis`；普通comparison资格/原次序归原helper，literal-aware native目标和Cast服务扩展既有`native_planning/catalyst_type_coercion`，compiler继续消费永久算术/比较描述。测试直接依赖analysis而不把此依赖加到Task运行模块。[源码/类型适配/剩余范围](catalyst-rules.md#string-promotion-type-coercion)由原owner维护。
+
+`AnsiStringPromotionTypeCoercion/AnsiPromoteStrings`归analysis；外部type-only与operator-context服务归既有native type bridge，`native_binary_arithmetic_input_types`复用arithmetic原intrinsic binder提供参数事实，不改变真正执行/恢复资格，也不新增Task阶段。共享probe服务继续由conditional/IN/函数参数等消费者使用。[原合同/公开接口/剩余节点及验证](catalyst-rules.md#ansi-string-promotion-type-coercion)由原owner维护。
+
+[StringLiteralTypeCoercion/StringLiteralCoercion](../../include/cspark/catalyst/analysis/string_literal_type_coercion.hpp)归既有cspark_catalyst_analysis，拥有原匹配、分析期求值时机和Literal替换；[native查询服务](../../include/cspark/native_planning/catalyst_type_coercion.hpp)仍归cspark_catalyst_duckdb，消费原生Cast/常量求值及错误分类，LP不保存连接。未新增库或反向依赖；[资格/待办/验证](catalyst-rules.md#string-literal-type-coercion)只在原owner维护。

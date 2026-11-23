@@ -1,0 +1,98 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/catalyst/catalog/catalog_table.hpp"
+#include "cspark/catalyst/analysis/analysis_exception.hpp"
+#include <algorithm>
+namespace cspark::catalyst {
+BucketSpec::BucketSpec(int32_t count, std::vector<std::string> bucket, std::vector<std::string> sort, int32_t max_buckets)
+    : num_buckets(count), bucket_column_names(std::move(bucket)), sort_column_names(std::move(sort)) {
+    if (count <= 0 || count > max_buckets)
+        throw AnalysisException("_LEGACY_ERROR_TEMP_1083", "", {{"bucketingMaxBuckets",std::to_string(max_buckets)},{"numBuckets",std::to_string(count)}},
+            CurrentOrigin::get(), "Number of buckets should be greater than 0 but less than or equal to bucketing.maxBuckets (`" +
+            std::to_string(max_buckets) + "`). Got `" + std::to_string(count) + "`.");
+}
+ColumnStat CatalogColumnStat::to_plan_stat(const std::string &, const duckdb::LogicalType &) const {
+    throw std::logic_error("CatalogColumnStat native external-string binding is not supported");
+}
+std::map<std::string,std::string> CatalogColumnStat::to_map(const std::string &) const {
+    throw std::logic_error("CatalogColumnStat property encoding is not supported");
+}
+Statistics CatalogStatistics::to_plan_stats(const std::vector<std::shared_ptr<const Attribute>> &, bool) const {
+    throw std::logic_error("CatalogStatistics attribute binding is not supported");
+}
+bool CatalogTable::operator==(const CatalogTable &o) const {
+    return identifier == o.identifier && schema.fields == o.schema.fields &&
+        std::tie(table_type,storage,provider,partition_column_names,bucket_spec,owner,create_time,last_access_time,create_version,
+            properties,stats,view_text,comment,collation,unsupported_features,tracks_partitions_in_catalog,schema_preserves_case,
+            ignored_properties,view_original_text) ==
+        std::tie(o.table_type,o.storage,o.provider,o.partition_column_names,o.bucket_spec,o.owner,o.create_time,o.last_access_time,o.create_version,
+            o.properties,o.stats,o.view_text,o.comment,o.collation,o.unsupported_features,o.tracks_partitions_in_catalog,o.schema_preserves_case,
+            o.ignored_properties,o.view_original_text);
+}
+size_t CatalogTable::hash_code() const {
+    size_t h = 0;
+    auto mix = [&](size_t v) { h ^= v + size_t{0x9e3779b9} + (h << 6) + (h >> 2); };
+    auto text = [&](const std::string &v) { mix(std::hash<std::string>{}(v)); };
+    auto option = [&](const std::optional<std::string> &v) { mix(v.has_value()); if (v) text(*v); };
+    auto strings = [&](const std::vector<std::string> &v) { mix(v.size()); for (const auto &x : v) text(x); };
+    auto properties_hash = [&](const std::map<std::string,std::string> &v) {
+        mix(v.size()); for (const auto &x : v) { text(x.first); text(x.second); }
+    };
+    auto bigint = [&](const std::optional<BigInt> &v) { mix(v.has_value()); if (v) text(v->convert_to<std::string>()); };
+    auto integer = [&](const std::optional<int64_t> &v) { mix(v.has_value()); if (v) mix(std::hash<int64_t>{}(*v)); };
+    text(identifier.table); option(identifier.database); option(identifier.catalog); mix(static_cast<size_t>(table_type));
+    option(storage.location_uri); option(storage.input_format); option(storage.output_format); option(storage.serde);
+    mix(storage.compressed); properties_hash(storage.properties);
+    mix(schema.fields.size()); for (const auto &f : schema.fields) mix(f.hash_code());
+    option(provider); strings(partition_column_names); mix(bucket_spec.has_value());
+    if (bucket_spec) { mix(bucket_spec->num_buckets); strings(bucket_spec->bucket_column_names); strings(bucket_spec->sort_column_names); }
+    text(owner); mix(std::hash<int64_t>{}(create_time)); mix(std::hash<int64_t>{}(last_access_time)); text(create_version);
+    properties_hash(properties); mix(stats.has_value());
+    if (stats) {
+        text(stats->size_in_bytes.convert_to<std::string>()); bigint(stats->row_count); mix(stats->col_stats.size());
+        for (const auto &entry : stats->col_stats) {
+            text(entry.first); const auto &c = entry.second;
+            bigint(c.distinct_count); option(c.min); option(c.max); bigint(c.null_count); integer(c.avg_len); integer(c.max_len);
+            mix(c.histogram.has_value()); if (c.histogram) mix(c.histogram->hash_code()); mix(c.version);
+        }
+    }
+    option(view_text); option(comment); option(collation); strings(unsupported_features);
+    mix(tracks_partitions_in_catalog); mix(schema_preserves_case); properties_hash(ignored_properties); option(view_original_text);
+    return h;
+}
+PlanSchema CatalogTable::partition_schema() const {
+    if (partition_column_names.size() > schema.fields.size())
+        throw std::invalid_argument("partition schema exceeds table schema");
+    if (partition_column_names.size() > schema.fields.size()) throw std::invalid_argument("partition schema exceeds table schema");
+    const auto start = schema.fields.size() - partition_column_names.size();
+    for (size_t i = 0; i < partition_column_names.size(); ++i)
+        if (schema.fields[start+i].name != partition_column_names[i]) throw std::invalid_argument("partition schema must be trailing table columns");
+    return PlanSchema{{schema.fields.begin()+start,schema.fields.end()}};
+}
+PlanSchema CatalogTable::data_schema() const {
+    const auto count = std::min(partition_column_names.size(),schema.fields.size());
+    return PlanSchema{{schema.fields.begin(),schema.fields.end()-count}};
+}
+std::map<std::string,std::string> CatalogTable::view_sql_configs() const {
+    std::map<std::string,std::string> result;
+    const std::string prefix = "view.sqlConfig.";
+    for (const auto &entry : properties) if (entry.first.compare(0,prefix.size(),prefix)==0)
+        result.emplace(entry.first.substr(prefix.size()),entry.second);
+    return result;
+}
+} // namespace cspark::catalyst

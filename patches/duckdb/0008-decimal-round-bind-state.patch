@@ -1,0 +1,90 @@
+--- a/extension/core_functions/scalar/math/numeric.cpp
++++ b/extension/core_functions/scalar/math/numeric.cpp
+@@ -10,6 +10,8 @@
+ #include "core_functions/scalar/math_functions.hpp"
+ #include "duckdb/execution/expression_executor.hpp"
+ #include "duckdb/main/settings.hpp"
++#include "duckdb/common/serializer/serializer.hpp"
++#include "duckdb/common/serializer/deserializer.hpp"
+ #include "duckdb/planner/expression/bound_constant_expression.hpp"
+ #include "duckdb/planner/expression/bound_function_expression.hpp"
+ 
+@@ -655,22 +657,24 @@
+ namespace {
+ 
+ struct RoundPrecisionFunctionData : public FunctionData {
+-	RoundPrecisionFunctionData(int32_t target_scale, uint8_t source_width, bool check_overflow)
+-	    : target_scale(target_scale), source_width(source_width), check_overflow(check_overflow) {
++	RoundPrecisionFunctionData(int32_t target_scale, LogicalType source_type, bool check_overflow)
++	    : target_scale(target_scale), source_width(DecimalType::GetWidth(source_type)),
++	      source_type(std::move(source_type)), check_overflow(check_overflow) {
+ 	}
+ 
+ 	int32_t target_scale;
+ 	uint8_t source_width;
++	LogicalType source_type;
+ 	bool check_overflow;
+ 
+ 	unique_ptr<FunctionData> Copy() const override {
+-		return make_uniq<RoundPrecisionFunctionData>(target_scale, source_width, check_overflow);
++		return make_uniq<RoundPrecisionFunctionData>(target_scale, source_type, check_overflow);
+ 	}
+ 
+ 	bool Equals(const FunctionData &other_p) const override {
+ 		auto &other = other_p.Cast<RoundPrecisionFunctionData>();
+ 		return target_scale == other.target_scale && source_width == other.source_width &&
+-		       check_overflow == other.check_overflow;
++		       source_type == other.source_type && check_overflow == other.check_overflow;
+ 	}
+ };
+ 
+@@ -746,7 +750,26 @@
+ 	}
+ 	bound_function.GetArguments()[0] = argument_type;
+ 	bound_function.SetReturnType(LogicalType::DECIMAL(result_width, target_scale));
+-	return make_uniq<RoundPrecisionFunctionData>(round_value, width, check_overflow);
++	return make_uniq<RoundPrecisionFunctionData>(round_value, decimal_type, check_overflow);
++}
++
++// Preserve the original logical DECIMAL, not a carry-widened physical child.
++// Rebinding from physical argument types could widen again after restoration.
++static void SerializeDecimalRoundPrecision(Serializer &serializer, const optional_ptr<FunctionData> data,
++                                           const BoundScalarFunction &) {
++	auto &info = data->Cast<RoundPrecisionFunctionData>();
++	serializer.WriteProperty(100, "source_type", info.source_type);
++	serializer.WriteProperty(101, "target_scale", info.target_scale);
++}
++
++template <typename NEGOP, typename POSOP, bool CAN_CARRY = false>
++unique_ptr<FunctionData> DeserializeDecimalRoundPrecision(Deserializer &deserializer, BoundScalarFunction &function) {
++	auto source_type = deserializer.ReadProperty<LogicalType>(100, "source_type");
++	auto target_scale = deserializer.ReadProperty<int32_t>(101, "target_scale");
++	if (source_type.id() != LogicalTypeId::DECIMAL) {
++		throw SerializationException("Invalid source type for decimal round precision");
++	}
++	return ResolveDecimalRoundPrecision<NEGOP, POSOP, CAN_CARRY>(function, source_type, target_scale);
+ }
+ 
+ template <typename NEGOP, typename POSOP, bool CAN_CARRY = false>
+@@ -1216,6 +1239,10 @@
+ 		round_binary_function.SetResolveTypesCallback(resolve_prec_func);
+ 		auto round_prec_function = NameXPrecisionArguments(std::move(round_binary_function), type);
+ 		if (type.id() == LogicalTypeId::DECIMAL) {
++			round_prec_function.SetSerializeCallback(SerializeDecimalRoundPrecision);
++			round_prec_function.SetDeserializeCallback(
++			    DeserializeDecimalRoundPrecision<DecimalRoundNegativePrecisionOperator<RoundHalfAwayFromZero>,
++			                                     DecimalRoundPositivePrecisionOperator<RoundHalfAwayFromZero>, true>);
+ 			// rounding a DECIMAL can overflow
+ 			round_function.SetFallible();
+ 			round_prec_function.SetFallible();
+@@ -1286,6 +1313,10 @@
+ 		round_even_binary_function.SetResolveTypesCallback(resolve_prec_func);
+ 		auto round_even_function = NameXPrecisionArguments(std::move(round_even_binary_function), type);
+ 		if (type.id() == LogicalTypeId::DECIMAL) {
++			round_even_function.SetSerializeCallback(SerializeDecimalRoundPrecision);
++			round_even_function.SetDeserializeCallback(
++			    DeserializeDecimalRoundPrecision<DecimalRoundNegativePrecisionOperator<RoundHalfToEven>,
++			                                     DecimalRoundPositivePrecisionOperator<RoundHalfToEven>, true>);
+ 			// rounding a DECIMAL can overflow
+ 			round_even_function.SetFallible();
+ 		} else if (type.IsIntegral()) {

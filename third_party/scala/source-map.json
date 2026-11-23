@@ -1,0 +1,32 @@
+{
+  "scala_version": "2.13.16",
+  "jdk_reference_tag": "jdk-17.0.13+11",
+  "note": "Runtime-library semantic references, not a fixed Spark JDK patch or literal JVM runtime import",
+  "files": {
+    "DynamicVariable.scala": {
+      "url": "https://raw.githubusercontent.com/scala/scala/v2.13.16/src/library/scala/util/DynamicVariable.scala",
+      "sha256": "bdcc486e791f552afa9884c5737659421148b5e0627ea4267ed716e9db153bb1"
+    },
+    "Thread.java": {
+      "url": "https://raw.githubusercontent.com/openjdk/jdk17u/jdk-17.0.13%2B11/src/java.base/share/classes/java/lang/Thread.java",
+      "sha256": "c6a36812ef28b4b2918f1f8f87facd60917e87542f4d885e62906135fae20843"
+    },
+    "InheritableThreadLocal.java": {
+      "url": "https://raw.githubusercontent.com/openjdk/jdk17u/jdk-17.0.13%2B11/src/java.base/share/classes/java/lang/InheritableThreadLocal.java",
+      "sha256": "46041580cfdd723e021aae0944530ac03de6fe6640cb985fffb2593afc01aefa"
+    },
+    "ThreadLocal.java": {
+      "url": "https://raw.githubusercontent.com/openjdk/jdk17u/jdk-17.0.13%2B11/src/java.base/share/classes/java/lang/ThreadLocal.java",
+      "sha256": "408005232741e27b536298ef1a5afe77eb1654b80603513120c59ce073efb260"
+    },
+    "ControlThrowable.scala": {
+      "url": "https://raw.githubusercontent.com/scala/scala/v2.13.16/src/library/scala/util/control/ControlThrowable.scala",
+      "sha256": "2d55569ff1b0bb90636ad253625f2f141885a65a0413a07801c9efa61882badf"
+    },
+    "LinkedBlockingQueue.java": {
+      "url": "https://raw.githubusercontent.com/openjdk/jdk17u/jdk-17.0.13%2B11/src/java.base/share/classes/java/util/concurrent/LinkedBlockingQueue.java",
+      "sha256": "4a9324b661fce49ea4e39dc6c5f4ce2071aa5e434dedff14bca5fae19a12de4b",
+      "use": "semantic reference only; no GPL implementation copied"
+    }
+  }
+}

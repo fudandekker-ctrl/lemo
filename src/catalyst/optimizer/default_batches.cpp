@@ -1,0 +1,180 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/catalyst/optimizer/optimizer_services.hpp"
+#include "cspark/catalyst/optimizer/eliminate_distinct.hpp"
+#include "cspark/catalyst/optimizer/inline_cte.hpp"
+#include "cspark/catalyst/optimizer/remove_noop_operators.hpp"
+#include "cspark/catalyst/optimizer/combine_unions.hpp"
+#include "cspark/catalyst/optimizer/remove_noop_union.hpp"
+#include "cspark/catalyst/optimizer/convert_to_local_relation.hpp"
+#include "cspark/catalyst/optimizer/propagate_empty_relation.hpp"
+#include "cspark/catalyst/optimizer/remove_literal_from_group_expressions.hpp"
+#include "cspark/catalyst/optimizer/remove_repetition_from_group_expressions.hpp"
+#include "cspark/catalyst/optimizer/pushdown_predicates_and_prune_columns_for_cte_def.hpp"
+#include "cspark/catalyst/optimizer/check_cartesian_products.hpp"
+#include "cspark/catalyst/optimizer/update_fields.hpp"
+#include "cspark/catalyst/analysis/update_attribute_nullability.hpp"
+#include "cspark/catalyst/optimizer/eliminate_sorts.hpp"
+#include "cspark/catalyst/optimizer/remove_redundant_sorts.hpp"
+#include "cspark/catalyst/optimizer/remove_redundant_aliases.hpp"
+#include "cspark/catalyst/optimizer/push_predicate_through_join.hpp"
+#include "cspark/catalyst/optimizer/push_extra_predicate_through_join.hpp"
+#include "cspark/catalyst/optimizer/push_down_predicates.hpp"
+#include "cspark/catalyst/optimizer/column_pruning.hpp"
+#include "cspark/catalyst/optimizer/optimize_one_row_relation_subquery.hpp"
+#include "cspark/catalyst/optimizer/pull_out_nested_data_outer_ref_expressions.hpp"
+namespace cspark::catalyst {
+const OptimizerServices &Optimizer::services() const {
+    if (!configuration_.services) throw UnsupportedOptimizerPath("default batches require query-owned OptimizerServices");
+    return *configuration_.services;
+}
+// Optimizer.scala:98-275. Fully assemble before RuleExecutor executes any rule.
+std::vector<Optimizer::Batch> Optimizer::default_batches() const {
+    auto operators = operator_optimization_batches();
+    auto result = flatten_batches({
+        finish_analysis_batch(), rewrite_with_expression_batch(), eliminate_distinct_batch(),
+        inline_cte_batch(), union_batch(), local_relation_early_batch(),
+        pullup_correlated_expressions_batch(), subquery_batch(), replace_operators_batch(),
+        aggregate_batch(), std::move(operators), clean_up_temporary_cte_info_batch(),
+        Batch{"Pre CBO Rules", once, pre_cbo_rules()},
+        Batch{"Early Filter and Projection Push-Down", once, early_scan_push_down_rules()},
+        update_cte_relation_stats_batch(), join_reorder_batch(), eliminate_sorts_batch(),
+        decimal_optimizations_batch(), distinct_aggregate_rewrite_batch(),
+        object_expressions_optimization_batch(), local_relation_batch(),
+        optimize_one_row_plan_batch(), check_cartesian_products_batch(), rewrite_subquery_batch(),
+        normalize_floating_numbers_batch(), replace_update_fields_expression_batch()});
+    result.erase(std::remove_if(result.begin(), result.end(),
+        [](const Batch &batch) { return batch.rules.empty(); }), result.end());
+    return result;
+}
+std::vector<Optimizer::Batch> Optimizer::operator_optimization_batches() const {
+    auto rules = operator_optimization_rule_set();
+    auto extra = extended_operator_optimization_rules();
+    rules.insert(rules.end(), extra.begin(), extra.end());
+    return {{"Operator Optimization before Inferring Filters", optimizer_fixed_point(), rules},
+        infer_filters_batch(),
+        {"Operator Optimization after Inferring Filters", optimizer_fixed_point(), std::move(rules)},
+        push_extra_predicate_through_join_batch()};
+}
+Optimizer::Batch Optimizer::finish_analysis_batch() const {
+    return {"Finish Analysis", fixed_point(1), {std::make_shared<FinishAnalysis>(*this, services().finish_analysis)}};
+}
+Optimizer::Batch Optimizer::rewrite_with_expression_batch() const {
+    return {"Rewrite With expression", optimizer_fixed_point(), {std::make_shared<RewriteWithExpression>(services().with_expression)}};
+}
+Optimizer::Batch Optimizer::eliminate_distinct_batch() const {
+    return {"Eliminate Distinct", once, {std::make_shared<EliminateDistinct>(services().distinct_keys)}};
+}
+Optimizer::Batch Optimizer::inline_cte_batch() const {
+    return {"Inline CTE", once, {std::make_shared<InlineCTE>()}};
+}
+Optimizer::Batch Optimizer::union_batch() const {
+    return {"Union", optimizer_fixed_point(), {std::make_shared<RemoveNoopOperators>(), std::make_shared<CombineUnions>(services().collapse_project), std::make_shared<RemoveNoopUnion>()}};
+}
+Optimizer::Batch Optimizer::local_relation_early_batch() const {
+    return {"LocalRelation early", optimizer_fixed_point(), {std::make_shared<ConvertToLocalRelation>(services().local_relations), std::make_shared<PropagateEmptyRelation>(services().cast, services().alias_projection), std::make_shared<UpdateAttributeNullability>()}};
+}
+Optimizer::Batch Optimizer::aggregate_batch() const {
+    return {"Aggregate", optimizer_fixed_point(), {std::make_shared<RemoveLiteralFromGroupExpressions>(), std::make_shared<RemoveRepetitionFromGroupExpressions>()}};
+}
+Optimizer::Batch Optimizer::clean_up_temporary_cte_info_batch() const {
+    return {"Clean Up Temporary CTE Info", once, {std::make_shared<CleanUpTempCTEInfo>()}};
+}
+Optimizer::Batch Optimizer::update_cte_relation_stats_batch() const {
+    return {"Update CTE Relation Stats", once, {std::make_shared<UpdateCTERelationStats>(services().statistics)}};
+}
+Optimizer::Batch Optimizer::join_reorder_batch() const {
+    return {"Join Reorder", fixed_point(1), {std::make_shared<CostBasedJoinReorder>(services().join_reorder)}};
+}
+Optimizer::Batch Optimizer::distinct_aggregate_rewrite_batch() const {
+    return {"Distinct Aggregate Rewrite", once, {std::make_shared<RewriteDistinctAggregates>(services().distinct_aggregates)}};
+}
+Optimizer::Batch Optimizer::check_cartesian_products_batch() const {
+    return {"Check Cartesian Products", once, {std::make_shared<CheckCartesianProducts>(services().cross_join_enabled)}};
+}
+Optimizer::Batch Optimizer::replace_update_fields_expression_batch() const {
+    return {"ReplaceUpdateFieldsExpression", once, {std::make_shared<ReplaceUpdateFieldsExpression>()}};
+}
+Optimizer::Batch Optimizer::local_relation_batch() const {
+    auto batch = local_relation_early_batch();
+    batch.name = "LocalRelation";
+    return batch;
+}
+// Missing complete source groups refuse assembly. They are never rules which
+// execute and return their input, and are not configurable replacement slots.
+Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
+    throw UnsupportedOptimizerPath("Operator Optimization: complete Optimizer.scala:99-158 rule sequence unavailable");
+}
+Optimizer::Batch Optimizer::pullup_correlated_expressions_batch() const {
+    const auto &native = services();
+    OptimizeOneRowRelationSubqueryOptions one_row{native.optimize_one_row_relation_subquery,
+        native.always_inline_one_row_relation_subquery, native.collapse_project, native.alias_projection};
+    return {"Pullup Correlated Expressions", once, {
+        std::make_shared<OptimizeOneRowRelationSubquery>(one_row),
+        std::make_shared<PullOutNestedDataOuterRefExpressions>(native.pull_out_nested_data_outer_ref_expressions_enabled, native.alias_projection),
+        std::make_shared<PullupCorrelatedPredicates>(native.decorrelation, native.pullup_correlated_predicates)}};
+}
+Optimizer::Batch Optimizer::subquery_batch() const {
+    const auto &native = services();
+    OptimizeOneRowRelationSubqueryOptions one_row{native.optimize_one_row_relation_subquery,
+        native.always_inline_one_row_relation_subquery, native.collapse_project, native.alias_projection};
+    return {"Subquery", fixed_point(1), {std::make_shared<OptimizeSubqueries>(*this),
+        std::make_shared<OptimizeOneRowRelationSubquery>(one_row)}};
+}
+Optimizer::Batch Optimizer::replace_operators_batch() const {
+    throw UnsupportedOptimizerPath("Replace Operators: ReplaceExceptWithFilter unavailable");
+}
+Optimizer::Batch Optimizer::infer_filters_batch() const {
+    const auto &native = services();
+    InferFiltersFromGenerateOptions generate{native.infer_filters.constraints, native.infer_filters.conjunction,
+        native.infer_filters.projection, native.legacy_size_of_null, native.generate_comparison};
+    return {"Infer Filters", once, {std::make_shared<InferFiltersFromGenerate>(generate),
+        std::make_shared<InferFiltersFromConstraints>(native.infer_filters)}};
+}
+Optimizer::Batch Optimizer::push_extra_predicate_through_join_batch() const {
+    const auto options = services().predicate_comparisons;
+    return {"Push extra predicate through join", optimizer_fixed_point(), {
+        std::make_shared<PushExtraPredicateThroughJoin>(options), std::make_shared<PushDownPredicates>(options)}};
+}
+Optimizer::Batch Optimizer::eliminate_sorts_batch() const {
+    return {"Eliminate Sorts", once, {std::make_shared<EliminateSorts>(),
+        std::make_shared<RemoveRedundantSorts>(services().partition_expression_options)}};
+}
+Optimizer::Batch Optimizer::decimal_optimizations_batch() const {
+    throw UnsupportedOptimizerPath("Decimal Optimizations: DecimalAggregates native qualification unavailable");
+}
+Optimizer::Batch Optimizer::object_expressions_optimization_batch() const {
+    throw UnsupportedOptimizerPath("Object Expressions Optimization: original four-rule group unavailable");
+}
+Optimizer::Batch Optimizer::optimize_one_row_plan_batch() const {
+    throw UnsupportedOptimizerPath("Optimize One Row Plan: OptimizeOneRowPlan unavailable");
+}
+Optimizer::Batch Optimizer::rewrite_subquery_batch() const {
+    return {"RewriteSubquery", once, {
+        std::make_shared<RewritePredicateSubquery>(services().predicate_subqueries),
+        std::make_shared<PushPredicateThroughJoin>(services().predicate_comparisons),
+        std::make_shared<LimitPushDown>(services().limit_push_down),
+        std::make_shared<ColumnPruning>(services().column_pruning),
+        std::make_shared<CollapseProject>(services().collapse_project),
+        std::make_shared<RemoveRedundantAliases>(services().exclude_subquery_refs_from_remove_redundant_aliases),
+        std::make_shared<RemoveNoopOperators>()}};
+}
+Optimizer::Batch Optimizer::normalize_floating_numbers_batch() const {
+    throw UnsupportedOptimizerPath("NormalizeFloatingNumbers: native equality/hash qualification unavailable");
+}
+} // namespace cspark::catalyst

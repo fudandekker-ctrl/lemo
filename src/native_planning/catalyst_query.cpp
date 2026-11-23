@@ -1,0 +1,126 @@
+#include "cspark/native_planning/catalyst_query.hpp"
+#include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/catalyst/expressions/literal.hpp"
+#include "cspark/catalyst/expressions/boolean_expressions.hpp"
+#include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "cspark/duckdb/types.hpp"
+#include "cspark/catalyst/catalog/catalog_v2_util.hpp"
+#include <map>
+#include <set>
+namespace cspark {
+namespace c=catalyst;
+namespace d=duckdb;
+namespace {
+void require(bool value,const char *message) { if (!value) throw std::invalid_argument(message); }
+class Builder {
+public:
+    explicit Builder(d::Connection &connection) : connection_(connection) {}
+    c::LogicalPlan::Ptr build(const NativeQuery &query) {
+        validate_native_query(query);
+        require(!query.native_analysis_only,"Catalyst ingress rejects analysis-only metadata templates");
+        require(query.native_blocks.size()==1 && query.native_root==1,"Catalyst ingress query blocks are not yet supported");
+        const auto &block=query.native_blocks[0];
+        require(block.kind==NativeQueryKind::Select && !block.aggregation && !block.having && block.groups.empty() && block.aggregates.empty() && block.grouping_sets.empty() && !block.distinct && block.distinct_on.empty() && block.windows.empty() && block.subqueries.empty() && !block.project_set && block.order.empty() && !block.has_slice && !block.with_ties && !block.materialized && block.parent==0,
+            "Catalyst ingress relational shape is not yet supported");
+        const auto *relations=bound_relations(query);require(relations,"Catalyst ingress fixed relations are missing");
+        std::map<uint32_t,const BoundRelation *> definitions;
+        for (const auto &relation:*relations) require(definitions.emplace(relation.id,&relation).second,"Catalyst ingress duplicate relation ID");
+        std::map<uint32_t,c::LogicalPlan::Ptr> inputs;
+        uint32_t occurrence=0;
+        for (const auto &input:block.inputs) {
+            ++occurrence;
+            require(input.kind==NativeQueryInputKind::Existing && input.query==0 && !input.generator && input.rows.empty(),"Catalyst ingress non-fixed input is not yet supported");
+            const auto found=definitions.find(input.source);require(found!=definitions.end(),"Catalyst ingress fixed source ID is missing");
+            const auto &relation=*found->second;require(input.schema==relation.definition.schema,"Catalyst ingress input schema disagrees with fixed source");
+            auto table=std::make_shared<NativeQueryTable>(relation);
+            auto scan=c::DataSourceV2Relation::create(table);
+            c::LogicalPlan::Ptr plan=std::make_shared<c::SubqueryAlias>(input.alias,scan);
+            const auto output=plan->output();require(output.size()==input.schema.size(),"Catalyst ingress scan output size");
+            for (size_t i=0;i<output.size();++i) require(attributes_.emplace(std::make_pair(occurrence,input.schema[i].id),output[i]).second,"Catalyst ingress duplicate source occurrence");
+            require(inputs.emplace(occurrence,std::move(plan)).second,"Catalyst ingress duplicate input occurrence");
+        }
+        c::LogicalPlan::Ptr root;
+        if (block.joins.empty()) {
+            require(inputs.size()<=1,"Catalyst ingress multiple inputs require an explicit join tree");
+            root=inputs.empty()?std::make_shared<c::OneRowRelation>():inputs.begin()->second;
+        } else {
+            std::map<uint32_t,c::LogicalPlan::Ptr> nodes;
+            std::map<uint32_t,std::set<uint32_t>> used;
+            for (size_t i=0;i<block.joins.size();++i) {
+                const auto &join=block.joins[i];const auto id=uint32_t(i+1);
+                if (join.source) {
+                    const auto found=inputs.find(join.source);require(found!=inputs.end(),"Catalyst ingress join leaf input is missing");nodes[id]=found->second;used[id]={join.source};
+                } else {
+                    require(join.left && join.right && join.left<id && join.right<id,"Catalyst ingress join tree is not postorder");
+                    auto left=nodes.at(join.left),right=nodes.at(join.right);auto visible=left->output();const auto more=right->output();visible.insert(visible.end(),more.begin(),more.end());
+                    auto sources=used.at(join.left);for (auto source:used.at(join.right)) require(sources.insert(source).second,"Catalyst ingress repeated join input");used[id]=std::move(sources);
+                    std::optional<c::Expression::Ptr> condition;if (join.condition) { condition=scalar(join.condition,visible);require((*condition)->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress join condition is not BOOLEAN"); }
+                    const char *kind=nullptr;switch(join.kind) { case NativeJoinKind::Inner:kind="inner";break;case NativeJoinKind::Left:kind="left";break;case NativeJoinKind::Right:kind="right";break;case NativeJoinKind::Full:kind="full";break; }
+                    require(kind,"Catalyst ingress unknown join kind");nodes[id]=std::make_shared<c::Join>(left,right,c::JoinType::parse(kind),std::move(condition));
+                }
+            }
+            require(nodes.count(block.join_root) && used.at(block.join_root).size()==inputs.size(),"Catalyst ingress join root does not cover all inputs");root=nodes.at(block.join_root);
+        }
+        if (block.filter) { auto filter=scalar(block.filter,root->output());require(filter->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress filter is not BOOLEAN");root=std::make_shared<c::Filter>(filter,root); }
+        std::vector<std::shared_ptr<const c::NamedExpression>> projections;
+        require(block.projections.size()==block.output_schema.size(),"Catalyst ingress output arity mismatch");
+        for (size_t i=0;i<block.projections.size();++i) {
+            const auto &projection=block.projections[i];auto value=scalar(projection.expression,root->output());
+            require(value->data_type().EqualsIncludingCollation(decode_duckdb_type(block.output_schema[i].type)),"Catalyst ingress expression type disagrees with PG output");
+            require(projection.name==block.output_schema[i].name,"Catalyst ingress output name mismatch");
+            projections.push_back(std::make_shared<c::Alias>(value,projection.name));
+        }
+        return std::make_shared<c::Project>(std::move(projections),root);
+    }
+private:
+    c::Expression::Ptr scalar(const Expression &value,const c::LogicalPlan::Attributes &visible) {
+        auto result=scalar_value(value,visible);
+        require(result->data_type().EqualsIncludingCollation(decode_duckdb_type(value->type)),"Catalyst ingress scalar type disagrees with PG descriptor");
+        return result;
+    }
+    c::Expression::Ptr scalar_value(const Expression &value,const c::LogicalPlan::Attributes &visible) {
+        require(bool(value),"Catalyst ingress missing expression");
+        if (value->kind==ExpressionKind::Column) {
+            const auto found=attributes_.find({value->relation_id,value->column_id});require(found!=attributes_.end(),"Catalyst ingress column ID is missing");
+            for (const auto &attribute:visible) if (attribute->expr_id()==found->second->expr_id()) {
+                require(attribute->data_type().EqualsIncludingCollation(decode_duckdb_type(value->type)),"Catalyst ingress column type mismatch");return attribute;
+            }
+            throw std::invalid_argument("Catalyst ingress column escapes its input scope");
+        }
+        if (value->kind==ExpressionKind::Integer) {
+            require(value->children.empty(),"Catalyst ingress integer arity");auto type=decode_duckdb_type(value->type);require(type.IsIntegral(),"Catalyst ingress integer type is not integral");return std::make_shared<c::Literal>(d::Value::BIGINT(value->integer).DefaultCastAs(type));
+        }
+        if (value->kind==ExpressionKind::Null) { require(value->children.empty(),"Catalyst ingress NULL arity");return std::make_shared<c::Literal>(d::Value(decode_duckdb_type(value->type))); }
+        if (value->kind==ExpressionKind::BooleanLiteral) { require(value->children.empty() && (value->integer==0 || value->integer==1) && decode_duckdb_type(value->type)==d::LogicalType::BOOLEAN,"Catalyst ingress BOOLEAN literal contract");return std::make_shared<c::Literal>(d::Value::BOOLEAN(value->integer!=0)); }
+        if (value->kind==ExpressionKind::TextLiteral) { require(value->children.empty() && decode_duckdb_type(value->type)==d::LogicalType::VARCHAR,"Catalyst ingress text literal contract");return std::make_shared<c::Literal>(d::Value(value->name)); }
+        if (value->kind==ExpressionKind::And || value->kind==ExpressionKind::Or) {
+            require(value->children.size()==2,"Catalyst ingress boolean arity");auto left=scalar(value->children[0],visible),right=scalar(value->children[1],visible);require(left->data_type()==d::LogicalType::BOOLEAN && right->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress boolean operands");
+            if (value->kind==ExpressionKind::And) return std::make_shared<c::And>(left,right);return std::make_shared<c::Or>(left,right);
+        }
+        if (value->kind==ExpressionKind::IsNull || value->kind==ExpressionKind::IsNotNull) { require(value->children.size()==1,"Catalyst ingress null predicate arity");auto child=scalar(value->children[0],visible);if(value->kind==ExpressionKind::IsNull)return std::make_shared<c::IsNull>(child);return std::make_shared<c::IsNotNull>(child); }
+        if (value->kind==ExpressionKind::Compare) {
+            require(value->children.size()==2,"Catalyst ingress comparison arity");auto left=scalar(value->children[0],visible),right=scalar(value->children[1],visible);std::shared_ptr<const c::BinaryComparison> result;
+            if(value->name=="=") result=std::make_shared<c::EqualTo>(left,right);
+            else if(value->name=="<") result=std::make_shared<c::LessThan>(left,right);
+            else if(value->name=="<=") result=std::make_shared<c::LessThanOrEqual>(left,right);
+            else if(value->name==">") result=std::make_shared<c::GreaterThan>(left,right);
+            else if(value->name==">=") result=std::make_shared<c::GreaterThanOrEqual>(left,right);
+            else throw std::invalid_argument("Catalyst ingress comparison operator is not yet supported");
+            return CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_comparison(result);
+        }
+        throw std::invalid_argument("Catalyst ingress scalar family is not yet supported");
+    }
+    d::Connection &connection_;
+    std::map<std::pair<uint32_t,uint32_t>,c::AttributePtr> attributes_;
+};
+}
+NativeQueryTable::NativeQueryTable(BoundRelation relation) : relation_(std::move(relation)) { validate_schema(relation_.definition.schema); }
+std::vector<c::Column::Ptr> NativeQueryTable::columns() const {
+    std::vector<c::Column::Ptr> columns;
+    for (const auto &column:relation_.definition.schema) columns.push_back(c::Column::create(column.name,c::AnnotatedType(decode_duckdb_type(column.type)),column.nullable));
+    return columns;
+}
+c::PlanSchema NativeQueryTable::schema() const { return c::CatalogV2Util::v2_columns_to_struct_type(columns()); }
+c::LogicalPlan::Ptr build_catalyst_query(d::Connection &connection,const NativeQuery &query) { return Builder(connection).build(query); }
+}

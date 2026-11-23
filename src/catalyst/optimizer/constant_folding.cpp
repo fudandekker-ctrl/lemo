@@ -1,0 +1,92 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/catalyst/optimizer/constant_folding.hpp"
+#include "cspark/catalyst/expressions/cast.hpp"
+#include "cspark/catalyst/expressions/collection_operations.hpp"
+#include "cspark/catalyst/expressions/complex_type_creator.hpp"
+#include "cspark/catalyst/expressions/conditional_expression.hpp"
+#include "cspark/catalyst/expressions/literal.hpp"
+#include "cspark/catalyst/expressions/scalar_subquery.hpp"
+#include <limits>
+
+namespace cspark::catalyst {
+bool ConstantFolding::has_no_side_effect(const Expression::Ptr &expression) {
+    if (dynamic_cast<const Attribute *>(expression.get()) || dynamic_cast<const Literal *>(expression.get())) return true;
+    if (const auto *cast = dynamic_cast<const Cast *>(expression.get())) {
+        // Native CAST does not share Spark's !ansiEnabled => nonthrowing rule.
+        return cast->binding_matches_input() && !cast->native_binding()->can_throw &&
+            cast->deterministic() && has_no_side_effect(cast->child());
+    }
+    if (dynamic_cast<const NoThrow *>(expression.get()) && expression->deterministic()) {
+        return std::all_of(expression->children().begin(), expression->children().end(), has_no_side_effect);
+    }
+    return false;
+}
+Expression::Ptr ConstantFolding::try_fold(const Expression::Ptr &expression, bool conditional) const {
+    if (!evaluator_) throw std::logic_error("ConstantFolding requires native constant evaluation");
+    const auto outcome = evaluator_(expression->fresh_copy_if_contains_stateful_expression());
+    if (const auto error = outcome.error()) {
+        if (!conditional) std::rethrow_exception(error);
+        expression->set_tag_value(FAILED_TO_EVALUATE, std::monostate{});
+        return expression;
+    }
+    const auto *value = outcome.value();
+    if (!value) return expression; // Native capability gate, without a failed-evaluation tag.
+    if (!value->type().EqualsIncludingCollation(expression->data_type()))
+        throw std::logic_error("ConstantFolding native result type differs from expression");
+    return std::make_shared<Literal>(*value, expression->type_annotations());
+}
+Expression::Ptr ConstantFolding::constant_folding(const Expression::Ptr &expression, bool conditional) const {
+    // Preserve the source case order. A nonfoldable conditional marks *all*
+    // children conditional, including its predicate, and is not retried here.
+    if (dynamic_cast<const ConditionalExpression *>(expression.get()) && !expression->foldable()) {
+        return expression->map_children([&](const auto &child) { return constant_folding(child, true); });
+    }
+    if (dynamic_cast<const Literal *>(expression.get())) return expression;
+    if (const auto *size = dynamic_cast<const Size *>(expression.get())) {
+        const auto &constructor = size->child();
+        const auto *array = dynamic_cast<const CreateArray *>(constructor.get());
+        const auto *map = dynamic_cast<const CreateMap *>(constructor.get());
+        // Native map() validates NULL/duplicate keys. Source structural length
+        // alone cannot prove its execution is removable.
+        if ((array || map) && dynamic_cast<const NoThrow *>(constructor.get()) &&
+            std::all_of(constructor->children().begin(), constructor->children().end(), has_no_side_effect)) {
+            const size_t length = constructor->children().size() / (map ? 2 : 1);
+            if (length > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
+                throw std::overflow_error("collection length exceeds Size INTEGER result");
+            return std::make_shared<Literal>(duckdb::Value::INTEGER(static_cast<int32_t>(length)));
+        }
+    }
+    if (expression->get_tag_value(FAILED_TO_EVALUATE)) return expression;
+    if (expression->foldable()) return try_fold(expression, conditional);
+    if (const auto *subquery = dynamic_cast<const ScalarSubquery *>(expression.get())) {
+        if (prevent_count_bug_folding_ && subquery->may_have_count_bug().value_or(false)) return expression;
+        const auto rows = subquery->plan()->max_rows();
+        if (rows && *rows == 0) return std::make_shared<Literal>(
+            duckdb::Value(subquery->data_type()), subquery->type_annotations());
+    }
+    auto rewritten = expression->map_children([&](const auto &child) { return constant_folding(child, conditional); });
+    return rewritten->foldable() ? try_fold(rewritten, conditional) : rewritten;
+}
+LogicalPlan::Ptr ConstantFolding::apply(const Ptr &plan) const {
+    if (!plan) throw std::invalid_argument("null constant folding plan");
+    return plan->transform_with_pruning([](const TreePatternBits &) { return true; }, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
+        return node->map_expressions([&](const auto &expression) { return constant_folding(expression); });
+    });
+}
+} // namespace cspark::catalyst

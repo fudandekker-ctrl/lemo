@@ -2,6 +2,8 @@
 
 项目介绍、构建和首次运行见[项目 README](../README.md)。开发代理先读[AGENTS.md](../AGENTS.md)和[总体设计](design/README.md)。本目录按用途组织：设计说明契约，参考说明接口，指南说明操作，研发入口说明当前状态，测试文档说明方法，工作项按需说明尚有价值的源码分析和取舍，历史只保留仍有解释价值的资料。
 
+Spark 框架迁移的模块进度唯一归[路线图总表](development/roadmap.md#spark-module-progress)，批次收尾更新及里程碑/五批次复核遵循该表维护合同；详细源码、待办与验证仍在原 owner，不复制进度台账。
+
 ## 四条阅读路径
 
 部署和日常操作也可直接进入[使用手册](guides/README.md)，按首次部署、查询、性能诊断和恢复顺序阅读。
@@ -79,6 +81,20 @@
 
 - [运行日志与诊断事件](reference/runtime-observability.md)、[查询结果存储](reference/result-storage.md)。
 
+- [固定 Spark 模块、源码与测试移植清单](reference/spark-porting.md)：固定版本目录、来源核验、对应合同及适配入口。
+- [RDD 核心与依赖移植](reference/rdd-core.md)：分区/窄依赖、缓存与检查点的固定源码状态对照及当前边界。
+- [Spark Stage 结构与元数据](reference/spark-scheduler.md)：Stage源码对应、StageInfo/RDDInfo/TaskLocation接口及运行图接线门槛。
+- [SparkPlan 物理树与执行生命周期](reference/spark-plan.md)：固定物理根节点、准备/缓存、逻辑链接与子查询前置的当前覆盖和剩余接缝。
+- [Spark AQE 阶段与统计交接](reference/spark-aqe.md)：QueryStage抽象、LogicalQueryStage统计桥、复用完成事实及运行权威边界；完整AQE仍待接线。
+- [Catalyst 通用树移植](reference/catalyst-trees.md)：永久树接口、固定源码合同、C++ 适配及已迁测试范围。
+- [Catalyst 目录身份与命名空间](reference/catalyst-catalog.md)：插件加载/cache、目录定位、metadata/bridge身份与遍历、PG/session接缝及未支持路径。
+- [Catalyst 规则执行移植](reference/catalyst-rules.md)：RuleExecutor 批次/终止/校验、指标和 Tracker 的实际合同与适配。
+- [Catalyst 表达式与身份](reference/catalyst-expressions.md)：表达式/原生常量基础、ExprId、Attribute/Alias、引用容器、NULL 检查、未解析别名及名称保留替换的源码合同与剩余范围。
+- [Catalyst QueryPlan](reference/catalyst-query-plan.md)：LP/PP 共用计划基础、表达式/子查询遍历、输出映射及规范化合同。
+- [Catalyst 通用规划器](reference/catalyst-query-planner.md)：策略候选、planLater 占位、单次迭代器、裁剪及生命周期。
+- [Catalyst 物理属性](reference/catalyst-physical-properties.md)：Distribution/Partitioning/ShuffleSpec 的满足、兼容、创建与表达式组成，及原生计算/消费边界。
+- [Catalyst LogicalPlan 组成与分析改写](reference/catalyst-logical-plan.md)：正式 LogicalPlan 主类、节点形状、Project/别名排序、元信息列与默认访客，AnalysisHelper 的分析标记/resolve/作用域、统计/唯一键/约束及 Join 描述，以及剩余节点和完整性机制的迁移状态。
+
 - [规划内核集成](reference/planning-kernel.md)、[优化规则与选择接口](reference/optimizer-framework.md)、[统计事实与估算](reference/optimizer-statistics.md)、[固定来源与扫描规划](reference/scan-planning.md)。
 
 - [NativeQuery / SourceBinding](reference/protocols/bound-plan.md)、[执行计划](reference/protocols/execution-plan.md)、[Task/原生片段/Result](reference/protocols/task.md)。
@@ -138,7 +154,7 @@
 
 后续自动选题跳过等待交接的 L2/L3 项；出现符合记录的新证据、环境恢复或人工决定后才重新评估层级，不能因开启新一轮而重置。用户明确指定该项时可以继续所需分析，但不把该请求自动解释为批准尚待决定的新机制。没有合格候选时交付选题结论与阻塞即可，不制造修复。
 
-问题较复杂、需要独立维护固定源码对照或方案取舍时，才在 work-items 展开；owner 保留问题身份与有效结论，工作项承载详细分析，不各自维护状态。roadmap 仅在方向、依赖或验收条件变化时更新，链接正文，不收录所有巡检发现。单次巡检报告记录基线、实际覆盖与未审区域；有报告保存授权时放入本次证据目录，不逐次追加到设计或工作项。
+问题较复杂、需要独立维护固定源码对照或方案取舍时，才在 work-items 展开；owner 保留问题身份与有效结论，工作项承载详细分析，不各自维护状态。roadmap 的通用方向、依赖和验收摘要按相应变化更新，链接正文，不收录所有巡检发现；Spark 迁移[唯一模块进度表](development/roadmap.md#spark-module-progress)另按其完整批次收尾与复核合同同步状态/证据，不复制详细问题台账。单次巡检报告记录基线、实际覆盖与未审区域；有报告保存授权时放入本次证据目录，不逐次追加到设计或工作项。
 
 复核先按根因匹配旧项，再更新证据；基线过旧标为待复核，不凭年龄或一个提交关闭。取得对应最终行为和必要验证证据后，更新合同、能力及测试，移除活动问题、失效导航和重复计划。误报须有排除依据；无需执行证据的纯静态命题按其证明闭合。解决后仅保留仍解释有效约束的最小理由/反例，不维护持续增长的已关闭问题库，旧内容由 Git 追溯。
 

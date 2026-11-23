@@ -1,0 +1,48 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// Fixed Spark 4.0.1 SQLConf companion: typed declarations in source order.
+#pragma once
+#include "cspark/configuration/config_builder.hpp"
+namespace cspark::sql::internal {
+class SQLConfModule {
+public:
+    static const SQLConfModule &get();
+    SQLConfModule(const SQLConfModule &) = delete;
+    SQLConfModule &operator=(const SQLConfModule &) = delete;
+    template<class T> using Entry = std::shared_ptr<cspark::internal::config::ConfigEntry<T>>;
+    const Entry<bool> case_sensitive_analysis;
+    const Entry<std::string> session_local_time_zone;
+    const Entry<bool> ansi_enabled;
+    const Entry<bool> enforce_reserved_keywords;
+    const Entry<bool> double_quoted_identifiers;
+    const Entry<bool> set_ops_precedence_enforced;
+    const Entry<bool> exponent_literal_as_decimal_enabled;
+    const Entry<bool> allow_negative_scale_of_decimal_enabled;
+    const Entry<bool> legacy_allow_untyped_scala_udfs;
+    const Entry<int32_t> max_to_string_fields;
+    const Entry<std::string> timestamp_type;
+    const Entry<bool> datetime_java8_api_enabled;
+    const Entry<std::string> legacy_time_parser_policy;
+    const Entry<bool> char_varchar_as_string;
+    const Entry<bool> preserve_char_varchar_type_info;
+    const Entry<int32_t> stack_traces_in_dataframe_context;
+    const Entry<bool> dataframe_query_context_enabled;
+private:
+    static cspark::internal::config::ConfigBuilder::Ptr declaration(const std::string &, const std::string &, const std::string &, bool);
+    SQLConfModule();
+};
+} // namespace cspark::sql::internal

@@ -1,5 +1,6 @@
 """Dependency reuse contracts; production integration is exercised through the runner."""
 import json
+import hashlib
 from pathlib import Path
 import tempfile
 import unittest
@@ -111,7 +112,8 @@ class Contracts(unittest.TestCase):
                 destination.mkdir(parents=True, exist_ok=True)
                 if prefix.startswith('duckdb-'):
                     for name in ('src/include/duckdb.h', 'src/include/duckdb.hpp',
-                                 'third_party/yyjson/include/yyjson.hpp'):
+                                 'third_party/yyjson/include/yyjson.hpp',
+                                 'extension/core_functions/include/core_functions/scalar/generic_functions.hpp'):
                         path = destination / name
                         path.parent.mkdir(parents=True, exist_ok=True)
                         path.write_text('fixed header')
@@ -138,6 +140,8 @@ class Contracts(unittest.TestCase):
                 adapter.prepare(env.root, env.duckdb, library, 2)
                 self.assertNotEqual(build_dirs[1], build_dirs[2])
                 self.assertTrue(all(path.is_dir() for path in build_dirs))
+                core_header = env.duckdb / 'source/extension/core_functions/include/core_functions/scalar/generic_functions.hpp'
+                self.assertEqual(core_header.read_text(), 'fixed header')
                 self.assertTrue(adapter.verified(env.root, env.duckdb, library))
 
     def test_environment_consumes_shared_package_across_worktrees(self):
@@ -156,6 +160,7 @@ class Contracts(unittest.TestCase):
                 env.deps = env.root / '.deps'
                 env.base = env.deps / 'test-runner'
                 env.pg, env.grpc = env.base / 'pg', env.base / 'grpc'
+                env.boost = env.base / 'boost'
                 env.diagnostic_source = None
                 env.cache_archives = Mock()
                 env.command = Mock()
@@ -166,6 +171,7 @@ class Contracts(unittest.TestCase):
             with patch.object(adapter, 'toolchain_identity', return_value={'compiler': 'fixed'}), \
                     patch('test_environment.verify_duckdb', side_effect=lambda root, p: adapter.verified(root, p, library)), \
                     patch('test_environment.verify_pg', return_value=True), \
+                    patch('test_environment.verify_boost', return_value=True), \
                     patch('test_environment.load_module', return_value=SimpleNamespace(verified=lambda _: True)), \
                     patch('dependency_reuse.grpc_install', return_value=Path('/grpc')):
                 environments[0].ensure({'native'}, prepare=True)
@@ -462,6 +468,67 @@ class Contracts(unittest.TestCase):
                 patch.object(prepare_dev.subprocess, 'run', return_value=SimpleNamespace(returncode=2)) as run:
             self.assertEqual(prepare_dev.main(), 2)
             self.assertEqual(run.call_count, 1)
+
+    def test_core_builtin_headers_are_fixed_exports_and_sealed(self):
+        import io
+        import tarfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            producer = root / 'producer'; producer.mkdir()
+            target = root / 'consumer'; target.mkdir()
+            relative = 'core_functions/scalar/generic_functions.hpp'
+            data = b'fixed upstream declarations'
+            archive = producer / f'v{native_package.DUCKDB_VERSION}-source.tar.gz'
+            member_name = f'duckdb-{native_package.DUCKDB_VERSION}/extension/core_functions/include/{relative}'
+            with tarfile.open(archive, 'w:gz') as bundle:
+                member = tarfile.TarInfo(member_name); member.size = len(data)
+                bundle.addfile(member, io.BytesIO(data))
+            before = archive.read_bytes()
+            with patch.object(native_package, 'DUCKDB_SOURCE_SHA256', hashlib.sha256(before).hexdigest()), \
+                    patch.object(native_package, 'DUCKDB_CORE_HEADERS', {relative: hashlib.sha256(data).hexdigest()}):
+                native_package.stage_duckdb_core_headers(producer, target)
+                with self.assertRaises(FileExistsError):
+                    native_package.stage_duckdb_core_headers(producer, target)
+            exported = target / 'source/extension/core_functions/include' / relative
+            self.assertEqual(exported.read_bytes(), data)
+            self.assertEqual(archive.read_bytes(), before)
+            self.assertEqual(list(producer.iterdir()), [archive])
+            expected = {'purpose': 'fixed builtin header export'}
+            native_package.seal(target, expected)
+            self.assertTrue(native_package.verify(target, expected))
+            exported.chmod(0o644); exported.write_bytes(b'corrupted'); exported.chmod(0o444)
+            self.assertFalse(native_package.verify(target, expected))
+
+    def test_core_builtin_headers_reject_bad_sources_before_export(self):
+        import io
+        import tarfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            producer = root / 'producer'; producer.mkdir()
+            relative = 'core_functions/scalar/generic_functions.hpp'
+            data = b'fixed upstream declarations'
+            archive = producer / f'v{native_package.DUCKDB_VERSION}-source.tar.gz'
+            member_name = f'duckdb-{native_package.DUCKDB_VERSION}/extension/core_functions/include/{relative}'
+            for kind in ['missing', 'duplicate', 'symlink', 'changed']:
+                with self.subTest(kind=kind):
+                    with tarfile.open(archive, 'w:gz') as bundle:
+                        for _ in range(2 if kind == 'duplicate' else 1):
+                            member = tarfile.TarInfo('unrelated' if kind == 'missing' else member_name)
+                            if kind == 'symlink':
+                                member.type = tarfile.SYMTYPE; member.linkname = '/outside'; bundle.addfile(member)
+                            else:
+                                member.size = len(data); bundle.addfile(member, io.BytesIO(data))
+                    target = root / kind
+                    digest = 'wrong' if kind == 'changed' else hashlib.sha256(data).hexdigest()
+                    with patch.object(native_package, 'DUCKDB_SOURCE_SHA256', build_cache.sha(archive)), \
+                            patch.object(native_package, 'DUCKDB_CORE_HEADERS', {relative: digest}):
+                        with self.assertRaises(native_package.PackageError):
+                            native_package.stage_duckdb_core_headers(producer, target)
+                    self.assertFalse(target.exists())
+            with patch.object(native_package, 'DUCKDB_SOURCE_SHA256', 'wrong'):
+                with self.assertRaisesRegex(native_package.PackageError, 'checksum-pinned'):
+                    native_package.stage_duckdb_core_headers(producer, root / 'invalid-archive')
+            self.assertFalse((root / 'invalid-archive').exists())
 
     def test_package_archive_survives_producer_deletion_and_detects_corruption(self):
         import shutil

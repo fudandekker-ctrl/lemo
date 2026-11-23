@@ -1,0 +1,128 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/catalyst/analysis/resolver/resolver_guard.hpp"
+#include "cspark/catalyst/analysis/resolver/identifier_map.hpp"
+#include "cspark/catalyst/analysis/unresolved_alias.hpp"
+#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
+#include "cspark/catalyst/analysis/unresolved_relation.hpp"
+#include "cspark/catalyst/expressions/arithmetic.hpp"
+#include "cspark/catalyst/expressions/cast.hpp"
+#include "cspark/catalyst/expressions/complex_type_creator.hpp"
+#include "cspark/catalyst/expressions/conditional_expression.hpp"
+#include "cspark/catalyst/expressions/literal.hpp"
+#include "cspark/catalyst/expressions/predicates.hpp"
+#include "cspark/catalyst/expressions/subquery_expression.hpp"
+#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "cspark/catalyst/plans/logical/cte_operators.hpp"
+#include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include "cspark/catalyst/sql_scripting_local_variable_manager.hpp"
+namespace cspark::catalyst {
+namespace {
+const IdentifierMap<bool> &unsupported_attribute_names() {
+    static const auto names = [] {
+        IdentifierMap<bool> result;
+        for (const auto *name : {"current_date", "current_timestamp", "current_user", "user",
+                                 "session_user", "grouping__id", "_metadata"}) result.put(name, true);
+        return result;
+    }();
+    return names;
+}
+} // namespace
+ResolverGuard::ResolverGuard(std::shared_ptr<CatalogManager> catalog_manager, ResolverGuardSettings settings)
+    : catalog_manager_(std::move(catalog_manager)), settings_(settings) {
+    if (!catalog_manager_) throw std::invalid_argument("null ResolverGuard CatalogManager");
+}
+bool ResolverGuard::apply(const LogicalPlan::Ptr &plan) const {
+    if (!plan) throw std::invalid_argument("null ResolverGuard plan");
+    return check_conf_values() && check_variables() && check_operator(*plan);
+}
+bool ResolverGuard::check_conf_values() const {
+    return !settings_.case_sensitive_analysis &&
+        settings_.case_sensitive_inference_mode == HiveCaseSensitiveInferenceMode::NEVER_INFER &&
+        !settings_.legacy_inline_cte_in_commands &&
+        settings_.legacy_cte_precedence_policy == LegacyBehaviorPolicy::CORRECTED;
+}
+bool ResolverGuard::check_variables() const {
+    if (!catalog_manager_->temp_variable_manager().is_empty()) return false;
+    const auto local = SqlScriptingLocalVariableManager::get();
+    return !local || local->is_empty();
+}
+bool ResolverGuard::check_operator(const LogicalPlan &plan) const {
+    if (const auto *node = dynamic_cast<const UnresolvedWith *>(&plan)) {
+        if (node->allow_recursion()) return false;
+        for (const auto &definition : node->cte_relations())
+            if (!check_operator(*definition.second)) return false;
+        return check_operator(*node->child());
+    }
+    if (const auto *node = dynamic_cast<const Project *>(&plan)) {
+        if (!check_operator(*node->child())) return false;
+        for (const auto &expression : node->project_list())
+            if (!check_expression(*expression)) return false;
+        return true;
+    }
+    if (const auto *node = dynamic_cast<const Filter *>(&plan))
+        return check_operator(*node->child()) && check_expression(*node->condition());
+    if (const auto *node = dynamic_cast<const SubqueryAlias *>(&plan)) return check_operator(*node->child());
+    if (const auto *node = dynamic_cast<const GlobalLimit *>(&plan))
+        return check_operator(*node->child()) && check_expression(*node->limit_expr());
+    if (const auto *node = dynamic_cast<const LocalLimit *>(&plan))
+        return check_operator(*node->child()) && check_expression(*node->limit_expr());
+    if (const auto *node = dynamic_cast<const Distinct *>(&plan)) return check_operator(*node->child());
+    if (dynamic_cast<const UnresolvedRelation *>(&plan)) return true;
+    if (const auto *node = dynamic_cast<const LocalRelation *>(&plan)) {
+        for (const auto &attribute : node->output()) if (!check_expression(*attribute)) return false;
+        return true;
+    }
+    if (dynamic_cast<const OneRowRelation *>(&plan)) return true;
+    if (const auto *node = dynamic_cast<const Union *>(&plan)) {
+        if (node->by_name() || node->allow_missing_col()) return false;
+        for (const auto &child : node->children()) if (!check_operator(*child)) return false;
+        return true;
+    }
+    // Source default is false, including descriptors not yet ported. Never use
+    // node_name() or a generic resolved/children shortcut to expand the whitelist.
+    return false;
+}
+bool ResolverGuard::check_expression(const Expression &expression) const {
+    if (const auto *node = dynamic_cast<const Alias *>(&expression)) return check_expression(*node->child());
+    if (const auto *node = dynamic_cast<const BinaryArithmetic *>(&expression))
+        return check_expression(*node->left()) && check_expression(*node->right());
+    if (const auto *node = dynamic_cast<const ConditionalExpression *>(&expression)) {
+        for (const auto &child : node->children()) if (!check_expression(*child)) return false;
+        return true;
+    }
+    if (const auto *node = dynamic_cast<const Cast *>(&expression)) return check_expression(*node->child());
+    if (const auto *node = dynamic_cast<const UnresolvedAlias *>(&expression)) return check_expression(*node->child());
+    if (const auto *node = dynamic_cast<const UnresolvedAttribute *>(&expression)) {
+        if (node->name_parts().empty()) throw std::out_of_range("UnresolvedAttribute nameParts.head");
+        return !unsupported_attribute_names().contains(node->name_parts().front()) &&
+            !node->get_tag_value(LogicalPlan::plan_id_tag).has_value();
+    }
+    if (dynamic_cast<const PredicateMarker *>(&expression)) {
+        if (dynamic_cast<const SubqueryExpression<LogicalPlan> *>(&expression)) return false;
+        for (const auto &child : expression.children()) if (!check_expression(*child)) return false;
+        return true;
+    }
+    if (dynamic_cast<const Literal *>(&expression) || dynamic_cast<const AttributeReference *>(&expression)) return true;
+    if (const auto *node = dynamic_cast<const CreateNamedStruct *>(&expression)) {
+        for (const auto &child : node->children()) if (!check_expression(*child)) return false;
+        return true;
+    }
+    return false;
+}
+} // namespace cspark::catalyst

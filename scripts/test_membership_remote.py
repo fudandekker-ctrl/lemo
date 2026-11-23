@@ -113,7 +113,7 @@ class RemoteMembership(unittest.TestCase):
             with grpc_bundle.open('rb') as stream:
                 ssh(config,load,['sh','-c','mkdir '+remote+'/deps/grpc-downloads && tar -xf - -C '+remote+'/deps/grpc-downloads'],stdin=stream,timeout=300)
             dep=config['dependency_source'];pg=dep+'/source/.deps/pg-portal';duck=dep+'/unified-source/.deps/duckdb-2.0.0'
-            transfer(config,master,['tar','-cf','-','-C',duck,'duckdb.h','libduckdb.so','duckdb-shared-libs-linux-amd64.tar.gz','v2.0.0-source.tar.gz','source/src/include'],
+            transfer(config,master,['tar','-cf','-','-C',duck,'duckdb.h','libduckdb.so','duckdb-shared-libs-linux-amd64.tar.gz','v2.0.0-source.tar.gz','source/src/include','source/extension/core_functions/include/core_functions/scalar/generic_functions.hpp'],
                      load,['sh','-c','mkdir '+remote+'/deps/duckdb && tar -xf - -C '+remote+'/deps/duckdb'])
             transfer(config,master,['tar','-cf','-','-C',pg,'portal-build.json','install'],
                      load,['sh','-c','mkdir '+remote+'/deps/pg && tar -xf - -C '+remote+'/deps/pg'])

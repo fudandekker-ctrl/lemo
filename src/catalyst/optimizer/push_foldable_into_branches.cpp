@@ -1,0 +1,107 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/catalyst/optimizer/push_foldable_into_branches.hpp"
+#include "cspark/catalyst/expressions/conditional_expressions.hpp"
+#include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "cspark/catalyst/expressions/arithmetic.hpp"
+#include "cspark/catalyst/expressions/math_expressions.hpp"
+#include "cspark/catalyst/expressions/string_expressions.hpp"
+#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
+#include "cspark/catalyst/expressions/binary_comparison.hpp"
+#include "cspark/catalyst/expressions/cast.hpp"
+#include "cspark/catalyst/expressions/literal.hpp"
+
+namespace cspark::catalyst {
+namespace {
+using Expr = Expression::Ptr;
+bool supported_unary_expression(const UnaryExpression &expression) {
+    return dynamic_cast<const IsNull *>(&expression) || dynamic_cast<const IsNotNull *>(&expression) ||
+        dynamic_cast<const UnaryMathExpression *>(&expression) || dynamic_cast<const Abs *>(&expression) ||
+        dynamic_cast<const Bin *>(&expression) || dynamic_cast<const Factorial *>(&expression) ||
+        dynamic_cast<const Hex *>(&expression) || dynamic_cast<const String2StringExpression<UnaryExpression> *>(&expression) ||
+        dynamic_cast<const Ascii *>(&expression) || dynamic_cast<const BitLength *>(&expression) ||
+        dynamic_cast<const Chr *>(&expression) || dynamic_cast<const Length *>(&expression) ||
+        dynamic_cast<const Cast *>(&expression) || dynamic_cast<const ExtractValue *>(&expression);
+    // Remaining source families have no permanent nodes yet: Base64, TryEval,
+    // GetDateField/LastDay, ExtractIntervalPart and ArraySetLike. No name-based
+    // or generic callable qualification is substituted for these identities.
+}
+bool at_most_one_unfoldable(const If &branch) {
+    return branch.true_value()->foldable() || branch.false_value()->foldable();
+}
+bool at_most_one_unfoldable(const CaseWhen &branch) {
+    size_t count = branch.else_value() && !branch.else_value()->foldable() ? 1 : 0;
+    for (const auto &item : branch.branches()) if (!item.second->foldable() && ++count >= 2) return false;
+    return count < 2;
+}
+using Push = std::function<Expr(const Expr &)>;
+Expr push_if(const If &branch, const Push &push) {
+    return branch.with_new_children({branch.predicate(),push(branch.true_value()),push(branch.false_value())});
+}
+Expr push_case(const CaseWhen &branch, const Push &push) {
+    CaseWhen::Branches branches;
+    for (const auto &item : branch.branches()) branches.emplace_back(item.first,push(item.second));
+    auto fallback = branch.else_value();
+    if (!fallback) fallback = std::make_shared<Literal>(duckdb::Value(branch.data_type()),branch.type_annotations());
+    return std::make_shared<CaseWhen>(std::move(branches),push(fallback));
+}
+std::optional<Expr> rewrite(const Expr &expression) {
+    if (const auto *unary = dynamic_cast<const UnaryExpression *>(expression.get());
+        unary && supported_unary_expression(*unary)) {
+        const auto push = [&](const Expr &value) { return expression->with_new_children({value}); };
+        if (const auto *branch = dynamic_cast<const If *>(unary->child().get()); branch && at_most_one_unfoldable(*branch))
+            return push_if(*branch,push);
+        if (const auto *branch = dynamic_cast<const CaseWhen *>(unary->child().get()); branch && at_most_one_unfoldable(*branch))
+            return push_case(*branch,push);
+    }
+    const auto binary = SupportedBinaryExpr::unapply(expression);
+    if (!binary) return {};
+    const auto push_left = [&](const Expr &value) { return expression->with_new_children({value,binary->right}); };
+    const auto push_right = [&](const Expr &value) { return expression->with_new_children({binary->left,value}); };
+    if (const auto *branch = dynamic_cast<const If *>(binary->left.get());
+        branch && binary->right->foldable() && at_most_one_unfoldable(*branch)) return push_if(*branch,push_left);
+    if (const auto *branch = dynamic_cast<const If *>(binary->right.get());
+        branch && binary->left->foldable() && at_most_one_unfoldable(*branch)) return push_if(*branch,push_right);
+    if (const auto *branch = dynamic_cast<const CaseWhen *>(binary->left.get());
+        branch && binary->right->foldable() && at_most_one_unfoldable(*branch)) return push_case(*branch,push_left);
+    if (const auto *branch = dynamic_cast<const CaseWhen *>(binary->right.get());
+        branch && binary->left->foldable() && at_most_one_unfoldable(*branch)) return push_case(*branch,push_right);
+    return {};
+}
+}
+std::optional<SupportedBinaryExpr::Match> SupportedBinaryExpr::unapply(const Expression::Ptr &expression) {
+    if (!expression) return {};
+    if (dynamic_cast<const BinaryComparison *>(expression.get()) || dynamic_cast<const StringPredicate *>(expression.get()) ||
+        dynamic_cast<const BinaryArithmetic *>(expression.get()) || dynamic_cast<const BinaryMathExpression *>(expression.get()) ||
+        dynamic_cast<const RoundBase *>(expression.get())) {
+        return Match{expression,expression->children().at(0),expression->children().at(1)};
+    }
+    // Source StringRegexExpression, date/time, FindInSet and StaticInvoke
+    // BinaryPredicate families await their permanent nodes/native adapters.
+    return {};
+}
+LogicalPlan::Ptr PushFoldableIntoBranches::apply(const Ptr &plan) const {
+    if (!plan) throw std::invalid_argument("null PushFoldableIntoBranches plan");
+    const auto relevant = [](const TreePatternBits &bits) {
+        return bits.contains_pattern(TreePattern::IF) || bits.contains_pattern(TreePattern::CASE_WHEN);
+    };
+    return plan->transform_with_pruning(relevant,rule_id(),[&](const Ptr &node) -> std::optional<Ptr> {
+        return node->transform_expressions_up_with_pruning(relevant,rule_id(),rewrite);
+    });
+}
+} // namespace cspark::catalyst

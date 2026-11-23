@@ -1,0 +1,153 @@
+#include "cspark/sql/internal/sql_conf.hpp"
+#include <atomic>
+#include <iostream>
+#include <thread>
+namespace {
+using cspark::sql::internal::SQLConf;
+namespace c = cspark::internal::config;
+void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
+template<class F> void rejects(F &&action, const char *text) {
+    try { action(); } catch (const std::exception &error) {
+        if (std::string(error.what()).find(text) != std::string::npos) return;
+        throw;
+    }
+    throw std::runtime_error(std::string("missing rejection: ") + text);
+}
+// Identity-only config fixture: no SQL or engine computation.
+class ForeignEntry final : public c::ConfigEntry<int32_t> {
+public:
+    explicit ForeignEntry(std::string key) : c::ConfigEntry<int32_t>(std::move(key), {}, " ", {},
+        [](const std::string &) { return int32_t(0); },
+        [](const int32_t &) -> std::optional<std::string> { return "0"; }, "identity fixture", false, "4.0.1") {}
+    int32_t read_from(const c::ConfigReader &) const override { throw std::runtime_error("unregistered entry was read"); }
+    std::optional<std::string> default_value_string() const override { return "0"; }
+};
+void registry_and_reads() {
+    auto base = SQLConf::build_conf("spark.sql.fixture.base")->int_conf().create_with_default(7);
+    auto fallback = SQLConf::build_conf("spark.sql.fixture.fallback")->fallback_conf(base);
+    auto optional = SQLConf::build_conf("spark.sql.fixture.optional")->int_conf().create_optional();
+    auto stat = SQLConf::build_static_conf("spark.sql.fixture.static")->int_conf().create_with_default(4);
+    auto non_sql = c::ConfigBuilder::create("spark.fixture.non_sql")->int_conf().create_with_default(5);
+    SQLConf conf;
+    ForeignEntry same_key(base->key);
+    check(!SQLConf::contains_config_entry(same_key), "same key is insufficient for SQL registry identity");
+    rejects([&] { conf.get_conf(same_key); }, "not registered");
+    rejects([&] { conf.set_conf(same_key, int32_t(2)); }, "not registered");
+    check(SQLConf::contains_config_entry(*base) && SQLConf::get_config_entry(base->key) == base, "registered object identity retained");
+    check(!SQLConf::contains_config_key(non_sql->key) && c::ConfigEntryNode::find_entry(non_sql->key) == non_sql, "SQL registry is not the global ConfigEntry registry");
+    rejects([&] { conf.get_conf(*non_sql); }, "not registered");
+    conf.set_conf_string(non_sql->key, "unvalidated user value");
+    check(conf.get_conf_string(non_sql->key) == "unvalidated user value", "unknown SQL keys are stored, not validated through global entries");
+    check(conf.get_conf(*base) == 7 && conf.get_conf(*fallback) == 7 && !conf.get_conf(*optional), "typed entry defaults and optional absence");
+    check(conf.get_conf_string(base->key) == "7" && conf.get_conf_string(fallback->key) == "7", "erased readFrom/stringConverter retains defaults and fallback");
+    check(!conf.get_conf_string(optional->key), "registered unset optional string getter returns native null, not missing-key error");
+    rejects([&] { conf.get_conf_string("missing"); }, "SQL_CONF_NOT_FOUND");
+    check(!conf.get_conf_string(base->key, std::nullopt) && conf.get_conf_string(base->key, "9") == "9", "caller string default does not use entry default");
+    rejects([&] { conf.get_conf_string(base->key, "bad"); }, "should be int");
+    check(conf.get_conf_string(base->key, c::ConfigEntryNode::UNDEFINED) == c::ConfigEntryNode::UNDEFINED, "UNDEFINED caller default is not parsed");
+    conf.set_conf(*base, 12);
+    check(conf.get_conf(*fallback) == 12 && conf.get_conf(*fallback, 99) == 99, "typed caller default does not traverse fallback");
+    check(conf.get_conf_string(fallback->key, "99") == "12", "string caller default does traverse fallback");
+    conf.set_conf(*base, 12);
+    check(conf.get_conf(*fallback) == 12 && conf.get_conf(*fallback, int32_t(99)) == 99,
+        "typed caller default does not consult entry fallback");
+    check(conf.get_conf_string(fallback->key, "99") == "12", "string caller default recurses through fallback key");
+    rejects([&] { conf.set_conf_string(base->key, "${spark.sql.fixture.other}"); }, "should be int");
+}
+void live_conversion_and_clone() {
+    auto text = SQLConf::build_conf("spark.sql.fixture.text")->string_conf().create_with_default("fallback");
+    auto number = SQLConf::build_conf("spark.sql.fixture.number")->int_conf().create_with_default(3);
+    auto option = SQLConf::build_conf("spark.sql.fixture.option2")->int_conf().create_optional();
+    SQLConf conf;
+    conf.set_conf_string("spark.sql.fixture.source", "first");
+    conf.set_conf_string(text->key, "${spark.sql.fixture.source}");
+    check(conf.get_conf_string(text->key) == "${spark.sql.fixture.source}" && conf.get_conf(*text) == "first", "explicit string read is raw, typed read uses reader substitution");
+    conf.set_conf_string("spark.sql.fixture.source", "second");
+    check(conf.get_conf(*text) == "second", "reader observes live settings without replacement");
+    auto checked = SQLConf::build_conf("spark.sql.fixture.checked")->int_conf()
+        .check_value([](int32_t value) { return value > 0; }, "positive").create_with_default(1);
+    check(conf.get_conf(*checked, int32_t(-2)) == -2, "typed caller default is returned without conversion validation");
+    rejects([&] { conf.get_conf_string(checked->key, "-2"); }, "positive");
+    conf.set_conf(*checked, int32_t(-2));
+    check(conf.get_conf_string(checked->key) == "-2", "typed setter stringifies without revalidating converter");
+    rejects([&] { conf.get_conf(*checked); }, "positive");
+    conf.unset_conf(*checked);
+    conf.set_conf(*number, 8);
+    rejects([&] { conf.set_conf_string(number->key, "bad"); }, "should be int");
+    check(conf.get_conf(*number) == 8, "failed converter does not mutate settings");
+    rejects([&] { conf.set_conf(*option, std::optional<int32_t>{}); }, "null converted setting");
+    conf.set_conf(*option, std::optional<int32_t>{9});
+    check(conf.get_conf(*option) == 9, "optional typed conversion and reader");
+    auto copy = conf.clone();
+    copy->set_conf_string("spark.sql.fixture.source", "copy");
+    check(conf.get_conf(*text) == "second" && copy->get_conf(*text) == "copy", "clone owns independent live settings");
+    rejects([&] { conf.copy({{number->key, "bad"}, {number->key, "11"}}); }, "should be int");
+    auto ordered = conf.copy({{number->key, "11"}, {number->key, "12"}});
+    check(ordered->get_conf(*number) == 12, "copy overrides retain sequence and repeated keys");
+    auto overwritten = conf.copy({{number->key, "11"}});
+    check(overwritten->get_conf(*number) == 11 && conf.get_conf(*number) == 8, "copy applies string-domain overrides to independent clone");
+    auto snapshot = conf.get_all_confs();
+    conf.clear();
+    check(!snapshot.empty() && conf.get_all_confs().empty() && conf.get_conf(*number) == 3, "explicit snapshot is owned and clear restores defaults");
+}
+void static_merge_and_lifecycle() {
+    auto stat = SQLConf::get_config_entry("spark.sql.fixture.static");
+    auto base = SQLConf::get_config_entry("spark.sql.fixture.base");
+    check(stat && base, "earlier registered entries remain strongly held");
+    std::vector<std::string> warnings;
+    SQLConf conf([&](const std::string &message) { warnings.push_back(message); });
+    const auto removed = "spark.sql.fromJsonForceNullableSchema";
+    conf.set_conf_string(removed, "true");
+    rejects([&] { conf.set_conf_string(removed, "false"); }, "Removed SQL config");
+    check(conf.get_conf_string(removed) == "true", "removed config nondefault rejection preserves previous setting");
+    const auto deprecated = "spark.sql.sources.schemaStringLengthThreshold";
+    conf.set_conf_string(deprecated, "8");
+    conf.unset_conf(deprecated);
+    check(warnings.size() == 2 && warnings.front().find("deprecated in Spark v3.2") != std::string::npos,
+        "source deprecated metadata warns on set and unset");
+    conf.set_conf_string(stat->key, "5");
+    SQLConf::merge_non_static_sql_configs(conf, {{stat->key, "6"}, {base->key, "10"}});
+    check(conf.get_conf_string(stat->key) == "5" && conf.get_conf_string(base->key) == "10", "nonstatic merge filters static; raw setter itself does not reject static");
+    check(!conf.is_modifiable(stat->key) && conf.is_modifiable(base->key) && !conf.is_modifiable("unknown"), "modifiable uses SQL registry and static classification");
+    cspark::SparkConf spark(false); spark.set(stat->key, "7"); spark.set("user.merge", "yes");
+    SQLConf::merge_spark_conf(conf, spark);
+    check(conf.get_conf_string(stat->key) == "7" && conf.get_conf_string("user.merge") == "yes", "SparkConf merge imports all explicit entries including static");
+    SQLConf::unregister(*base);
+    check(!SQLConf::contains_config_entry(*base) && c::ConfigEntryNode::find_entry(base->key) == base, "test unregister removes SQL registration only");
+    conf.unset_conf(*base);
+    rejects([&] { conf.get_conf_string(base->key); }, "SQL_CONF_NOT_FOUND");
+}
+void deprecated_removed_and_concurrency() {
+    std::vector<std::string> warnings;
+    SQLConf conf([&](const std::string &message) { warnings.push_back(message); });
+    conf.set_conf_string("spark.sql.sources.schemaStringLengthThreshold", "5");
+    conf.unset_conf("spark.sql.sources.schemaStringLengthThreshold");
+    check(warnings.size() == 2 && warnings[0].find("Spark v3.2") != std::string::npos, "set and unset retain deprecation warning");
+    conf.set_conf_string("spark.sql.fromJsonForceNullableSchema", "true");
+    rejects([&] { conf.set_conf_string("spark.sql.fromJsonForceNullableSchema", "false"); }, "Removed SQL config");
+    check(conf.get_conf_string("spark.sql.fromJsonForceNullableSchema") == "true", "removed config rejection preserves prior value");
+    std::atomic<bool> okay{true};
+    std::vector<std::thread> threads;
+    for (int i = 0; i < 6; ++i) threads.emplace_back([&, i] {
+        try {
+            auto entry = SQLConf::build_conf("spark.sql.concurrent." + std::to_string(i))->int_conf().create_with_default(i);
+            for (int j = 0; j < 50; ++j) {
+                conf.set_conf(*entry, j);
+                if (conf.get_conf(*entry) != j || !SQLConf::contains_config_entry(*entry)) okay = false;
+                (void)SQLConf::get_config_entries(); (void)conf.get_all_confs();
+            }
+        } catch (...) { okay = false; }
+    });
+    for (auto &thread : threads) thread.join();
+    check(okay, "concurrent publication, live reading and owned snapshots");
+    auto entry = SQLConf::get_config_entry("spark.sql.fixture.static");
+    SQLConf::unregister(*entry);
+    check(!SQLConf::contains_config_entry(*entry) && SQLConf::is_static_config_key(entry->key) &&
+        c::ConfigEntryNode::find_entry(entry->key) == entry, "test-only unregister affects SQL entries, not global entries or static classification");
+}
+}
+int main() {
+    try { registry_and_reads(); live_conversion_and_clone(); static_merge_and_lifecycle(); deprecated_removed_and_concurrency(); }
+    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+    return 0;
+}

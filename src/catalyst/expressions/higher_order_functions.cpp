@@ -1,0 +1,135 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/catalyst/expressions/higher_order_functions.hpp"
+#include <unordered_map>
+
+namespace cspark::catalyst {
+ExpectsInputTypes::InputTypes HigherOrderFunction::input_types() const {
+    auto result = argument_types();
+    for (const auto &function : function_types()) result.push_back(function);
+    return result;
+}
+bool HigherOrderFunction::nullable() const {
+    const auto values = arguments();
+    return std::any_of(values.begin(), values.end(), [](const Ptr &value) { return value->nullable(); });
+}
+bool HigherOrderFunction::arguments_resolved() const {
+    std::call_once(arguments_once_, [&] {
+        const auto values = arguments();
+        arguments_ready_ = std::all_of(values.begin(), values.end(), [](const Ptr &value) { return value->resolved(); });
+    });
+    return arguments_ready_;
+}
+TypeCheckResult HigherOrderFunction::check_argument_data_types() const {
+    return ExpectsInputTypes::check_input_data_types(arguments(), argument_types());
+}
+bool HigherOrderFunction::resolved() const {
+    std::call_once(resolved_once_, [&] {
+        if (!arguments_resolved()) return;
+        const auto values = functions();
+        ready_ = std::all_of(values.begin(), values.end(), [](const Ptr &value) {
+            const auto *lambda = dynamic_cast<const LambdaFunction *>(value.get());
+            return lambda && lambda->resolved();
+        });
+    });
+    return ready_;
+}
+std::shared_ptr<const HigherOrderFunction> HigherOrderFunction::bind(const BindFunction &function) const {
+    if (!function) throw std::invalid_argument("missing higher-order lambda binder");
+    auto result = CurrentOrigin::with_origin(origin(), [&] { return bind_internal(function); });
+    if (!result) throw std::logic_error("higher-order binder returned null");
+    result->copy_tags_from(*this);
+    return result;
+}
+const Expression::Children &HigherOrderFunction::functions_for_eval() const {
+    std::call_once(functions_once_, [&] {
+        Children result;
+        for (const auto &expression : functions()) {
+            const auto *lambda = dynamic_cast<const LambdaFunction *>(expression.get());
+            if (!lambda) throw std::logic_error("higher-order function requires LambdaFunction for evaluation binding");
+            std::unordered_map<ExprId, Ptr, ExprIdHash> arguments;
+            for (const auto &argument : lambda->arguments()) arguments.insert_or_assign(argument->expr_id(), argument);
+            result.push_back(lambda->function()->transform_up([&](const Ptr &e) -> std::optional<Ptr> {
+                if (const auto *variable = dynamic_cast<const NamedLambdaVariable *>(e.get())) {
+                    const auto found = arguments.find(variable->expr_id());
+                    if (found != arguments.end()) return found->second;
+                }
+                return {};
+            }));
+        }
+        functions_for_eval_ = std::move(result);
+    });
+    return functions_for_eval_;
+}
+Expression::Ptr HigherOrderFunction::compute_canonicalized() const {
+    int64_t next = -1;
+    std::unordered_map<ExprId, int64_t, ExprIdHash> arguments;
+    for (const auto &function : functions()) function->foreach([&](const Ptr &e) {
+        if (const auto *variable = dynamic_cast<const NamedLambdaVariable *>(e.get()))
+            arguments.insert_or_assign(variable->expr_id(), ++next);
+    });
+    const auto cleaned = transform_up([&](const Ptr &e) -> std::optional<Ptr> {
+        if (const auto *variable = dynamic_cast<const NamedLambdaVariable *>(e.get())) {
+            const auto found = arguments.find(variable->expr_id());
+            if (found != arguments.end()) return std::make_shared<NamedLambdaVariable>("none", variable->data_type(), variable->nullable(),
+                ExprId(found->second), NamedLambdaVariable::Identity{}, variable->type_annotations());
+        }
+        return {};
+    });
+    Children children;
+    for (const auto &child : cleaned->children()) children.push_back(child->canonicalized());
+    return with_new_children(std::move(children));
+}
+std::shared_ptr<const HigherOrderFunction> ArrayTransform::bind_internal(const BindFunction &binder) const {
+    const auto type = argument()->data_type();
+    const auto element = type.id() == duckdb::LogicalTypeId::LIST ? duckdb::ListType::GetChildType(type) :
+        type.id() == duckdb::LogicalTypeId::ARRAY ? duckdb::ArrayType::GetChildType(type) :
+        throw std::invalid_argument("ArrayTransform requires native LIST/ARRAY");
+    const auto facts = argument()->type_annotations();
+    validate_type_annotations(type, facts);
+    const auto nested = facts ? facts->children().at(0) : TypeAnnotationsPtr{};
+    const bool contains_null = !facts || facts->contains_null().value_or(true);
+    ArgumentTypes arguments{{AnnotatedType(element, nested), contains_null}};
+    const auto *lambda = dynamic_cast<const LambdaFunction *>(function().get());
+    if (lambda && lambda->arguments().size() == 2) arguments.emplace_back(AnnotatedType(duckdb::LogicalType::INTEGER), false);
+    auto bound = binder(function(), arguments);
+    if (!bound) throw std::logic_error("native lambda binder returned null");
+    return std::make_shared<ArrayTransform>(argument(), std::move(bound));
+}
+void ArrayTransform::initialize_variables() const {
+    std::call_once(variables_once_, [&] {
+        const auto *lambda = dynamic_cast<const LambdaFunction *>(function().get());
+        if (!lambda) throw std::logic_error("ArrayTransform variable binding requires LambdaFunction");
+        auto element = std::dynamic_pointer_cast<const NamedLambdaVariable>(lambda->arguments().at(0));
+        if (!element) throw std::logic_error("ArrayTransform element binding requires NamedLambdaVariable");
+        std::shared_ptr<const NamedLambdaVariable> index;
+        if (lambda->arguments().size() > 1) {
+            index = std::dynamic_pointer_cast<const NamedLambdaVariable>(lambda->arguments()[1]);
+            if (!index) throw std::logic_error("ArrayTransform index binding requires NamedLambdaVariable");
+        }
+        element_ = std::move(element);
+        index_ = std::move(index);
+    });
+}
+std::shared_ptr<const NamedLambdaVariable> ArrayTransform::element_variable() const { initialize_variables(); return element_; }
+std::shared_ptr<const NamedLambdaVariable> ArrayTransform::index_variable() const { initialize_variables(); return index_; }
+Expression::Ptr ArrayTransform::copy_with_children(Children children) const {
+    if (children.size() != 2) throw std::invalid_argument("ArrayTransform child arity");
+    return std::make_shared<ArrayTransform>(children[0], children[1]);
+}
+} // namespace cspark::catalyst

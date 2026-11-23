@@ -6,6 +6,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ALLOWED = {
+    "configuration": {"configuration"},
+    "sql": {"sql", "configuration", "rdd"},
+    "catalyst": {"catalyst", "sql"},
+    "spark_task": {"spark_task", "execution", "catalyst", "duckdb", "native_planning", "common"},
     "common": {"common"},
     "duckdb": {"duckdb", "common"},
     "client": {"client", "common", "plan", "protocol", "transport"},
@@ -14,9 +18,15 @@ ALLOWED = {
     "plan": {"plan", "common", "protocol", "storage", "duckdb"},
     "result": {"result", "common", "protocol", "executor", "transport"},
     "executor": {"executor", "common", "duckdb"},
+    "task_backend": {"task_backend", "rdd", "executor"},
+    "scheduler": {"scheduler", "rdd"},
+    "execution": {"execution", "catalyst", "rdd", "sql"},
+    "rdd": {"rdd", "configuration"},
+    "execution": {"execution", "catalyst", "rdd", "sql"},
+    "rdd": {"rdd", "configuration"},
     "optimizer": {"optimizer", "plan", "common"},
     "runtime_filter": {"runtime_filter", "master", "plan", "protocol", "common"},
-    "native_planning": {"native_planning", "common", "protocol", "plan", "duckdb"},
+    "native_planning": {"native_planning", "common", "protocol", "plan", "duckdb", "catalyst"},
     "storage": {"storage", "common", "executor"},
     "frontend": {"frontend", "client", "plan", "common", "protocol", "transport"},
     "master": {"result", "master", "plan", "common", "protocol", "storage", "transport", "executor"},
@@ -61,7 +71,11 @@ def main():
             if source_owner not in ALLOWED:
                 errors.append(f"{source.relative_to(ROOT)}: unknown module {source_owner}")
                 continue
-            for name in includes(source.read_text()):
+            text = source.read_text()
+            cancelled_leaf = ROOT / "include/cspark/common/cancelled.hpp"
+            if source == cancelled_leaf and any(quoted or angled != "stdexcept" for quoted, angled in INCLUDE.findall(text)):
+                errors.append(f"{source.relative_to(ROOT)}: Cancelled exception identity must be standard-library-only")
+            for name in includes(text):
                 target = include_target(source, name)
                 if not target.is_file():
                     errors.append(f"{source.relative_to(ROOT)}: missing include {name}")
@@ -74,7 +88,11 @@ def main():
                 # The master uses the remote Worker client, never the Worker implementation.
                 client_api = source_owner == "master" and target == ROOT / "include/cspark/worker/client.hpp"
                 fingerprint_api = source_owner == "executor" and target == ROOT / "include/cspark/storage/immutable_file.hpp"
-                if source_owner != "cli" and target_owner not in ALLOWED[source_owner] and not client_api and not fingerprint_api:
+                # Native NonFatal classification needs only the existing exception
+                # identity, never cancellation state/callbacks or a runtime library.
+                cancelled_leaf = ROOT / "include/cspark/common/cancelled.hpp"
+                cancelled_identity = source_owner in {"catalyst", "execution"} and target == cancelled_leaf
+                if source_owner != "cli" and target_owner not in ALLOWED[source_owner] and not client_api and not fingerprint_api and not cancelled_identity:
                     errors.append(f"{source.relative_to(ROOT)}: {source_owner} must not include {name}")
     # The production frontend's public plan closure cannot pull Stage/Task or
     # physical storage APIs back in through an indirect include.

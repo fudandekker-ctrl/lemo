@@ -1,0 +1,238 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/catalyst/optimizer/rewrite_distinct_aggregates.hpp"
+#include "cspark/catalyst/expressions/expression_set.hpp"
+#include "cspark/catalyst/expressions/coalesce.hpp"
+#include "cspark/catalyst/expressions/boolean_expressions.hpp"
+#include <unordered_map>
+namespace cspark::catalyst {
+namespace {
+using Expr = Expression::Ptr;
+using Aggregates = std::vector<std::shared_ptr<const AggregateExpression>>;
+using Map = std::unordered_map<Expr, Expr, ExpressionHash, StructuralExpressionEquals>;
+Aggregates collect_aggregate_exprs(const Aggregate &plan) {
+    Aggregates result;
+    for (const auto &expr : plan.aggregate_expressions()) expr->foreach([&](const Expr &node) {
+        if (auto aggregate = std::dynamic_pointer_cast<const AggregateExpression>(node)) result.push_back(std::move(aggregate));
+    });
+    return result;
+}
+Aggregates distinct_exprs(const Aggregates &aggregates) {
+    Aggregates result;
+    for (const auto &expr : aggregates) if (expr->is_distinct()) result.push_back(expr);
+    return result;
+}
+bool all_foldable(const Expression::Children &expressions) {
+    return std::all_of(expressions.begin(), expressions.end(), [](const auto &expr) { return expr->foldable(); });
+}
+bool must_rewrite(const Aggregates &distinct, const Expression::Children &groups) {
+    return std::any_of(distinct.begin(), distinct.end(), [&](const auto &expr) {
+        return expr->filter() || (groups.empty() && all_foldable(expr->aggregate_function()->children()));
+    });
+}
+std::shared_ptr<const AttributeReference> fresh_attribute(const Expr &expr, bool nullable) {
+    return std::make_shared<AttributeReference>(expr->sql(), expr->data_type(), nullable, Metadata{},
+        ExprId::new_expr_id(), std::vector<std::string>{}, expr->type_annotations());
+}
+Expr nullify(const Expr &expr) { return std::make_shared<Literal>(duckdb::Value(expr->data_type()), expr->type_annotations()); }
+void append_unique(Expression::Children &result, const Expr &expr) {
+    if (std::none_of(result.begin(), result.end(), [&](const auto &e) { return e->fast_equals(*expr); })) result.push_back(expr);
+}
+std::shared_ptr<const AggregateFunction> patch(const std::shared_ptr<const AggregateFunction> &function, const Map &lookup, bool canonical) {
+    Expression::Children children;
+    for (const auto &expr : function->children()) {
+        const auto found = lookup.find(canonical ? expr->canonicalized() : expr);
+        children.push_back(found == lookup.end() ? expr : found->second);
+    }
+    auto result = std::dynamic_pointer_cast<const AggregateFunction>(function->with_new_children(std::move(children)));
+    if (!result) throw std::logic_error("DISTINCT child patch lost AggregateFunction");
+    return result;
+}
+std::shared_ptr<const AggregateExpression> copy_aggregate(const std::shared_ptr<const AggregateExpression> &expr,
+    std::shared_ptr<const AggregateFunction> function, bool distinct, std::optional<Expr> filter) {
+    return std::make_shared<AggregateExpression>(std::move(function), expr->mode(), distinct, std::move(filter), expr->result_id());
+}
+void validate_function(const std::shared_ptr<const AggregateFunction> &function, const Expr &child) {
+    if (!function || function->children().size() != 1 || function->children()[0] != child ||
+        !function->resolved() || !function->data_type().EqualsIncludingCollation(child->data_type()) ||
+        !same_type_annotations(function->type_annotations(), child->type_annotations()))
+        throw std::logic_error("RewriteDistinctAggregates received incompatible native aggregate binding");
+}
+}
+Expression::Ptr RewriteDistinctAggregates::equality(const Expr &left, const Expr &right) const {
+    if (!bindings_.equality) throw std::logic_error("RewriteDistinctAggregates requires native equality binding");
+    auto result = bindings_.equality(left, right);
+    if (!result || result->left() != left || result->right() != right || !result->binding_matches_input())
+        throw std::logic_error("RewriteDistinctAggregates received incompatible native equality binding");
+    return result;
+}
+std::shared_ptr<const AggregateFunction> RewriteDistinctAggregates::max(const Expr &child) const {
+    if (!bindings_.max) throw std::logic_error("RewriteDistinctAggregates requires native Max binding");
+    auto result = bindings_.max(child); validate_function(result, child); return result;
+}
+std::shared_ptr<const AggregateFunction> RewriteDistinctAggregates::first(const Expr &child) const {
+    if (!bindings_.first) throw std::logic_error("RewriteDistinctAggregates requires native First(ignoreNulls=true) binding");
+    auto result = bindings_.first(child, true); validate_function(result, child); return result;
+}
+LogicalPlan::Ptr RewriteDistinctAggregates::apply(const Ptr &plan) const {
+    if (!plan) throw std::invalid_argument("null RewriteDistinctAggregates plan");
+    // Source does not register/use a RuleId for this traversal.
+    return plan->transform_up_with_pruning([](const TreePatternBits &bits) { return bits.contains_pattern(TreePattern::AGGREGATE); },
+        unknown_rule_id, [&](const Ptr &node) -> std::optional<Ptr> {
+            auto aggregate = std::dynamic_pointer_cast<const Aggregate>(node);
+            if (!aggregate) return {};
+            const auto distinct = distinct_exprs(collect_aggregate_exprs(*aggregate));
+            if (distinct.size() > 1 || must_rewrite(distinct, aggregate->grouping_expressions())) return rewrite(aggregate);
+            return {};
+        });
+}
+std::shared_ptr<const Aggregate> RewriteDistinctAggregates::rewrite(const std::shared_ptr<const Aggregate> &plan) const {
+    const auto aggregates = collect_aggregate_exprs(*plan);
+    const auto distinct = distinct_exprs(aggregates);
+    struct Group { ExpressionSet key; Aggregates aggregates; };
+    std::vector<Group> groups;
+    for (const auto &expr : distinct) {
+        Expression::Children children;
+        for (const auto &child : expr->aggregate_function()->children()) if (!child->foldable()) children.push_back(child);
+        if (children.empty() && !expr->aggregate_function()->children().empty()) children.push_back(expr->aggregate_function()->children()[0]);
+        ExpressionSet key(children);
+        auto found = std::find_if(groups.begin(), groups.end(), [&](const auto &group) { return group.key == key; });
+        if (found == groups.end()) groups.push_back({std::move(key), {expr}});
+        else found->aggregates.push_back(expr);
+    }
+    if (groups.size() <= 1 && !must_rewrite(distinct, plan->grouping_expressions())) return plan;
+    auto gid = std::make_shared<AttributeReference>("gid", duckdb::LogicalType::INTEGER, false);
+    std::vector<std::pair<Expr, AttributePtr>> group_by_map;
+    LogicalPlan::Attributes group_attrs;
+    for (const auto &expr : plan->grouping_expressions()) {
+        const auto named = std::dynamic_pointer_cast<const NamedExpression>(expr);
+        AttributePtr attribute = named ? named->to_attribute() : fresh_attribute(expr, expr->nullable());
+        group_by_map.emplace_back(expr, attribute); group_attrs.push_back(std::move(attribute));
+    }
+    Expression::Children distinct_children;
+    for (const auto &group : groups) for (const auto &expr : group.key.iterator()) append_unique(distinct_children, expr);
+    LogicalPlan::Attributes distinct_attrs, filter_attrs;
+    Map distinct_lookup, filter_lookup;
+    for (const auto &expr : distinct_children) {
+        auto attribute = fresh_attribute(expr, true); distinct_attrs.push_back(attribute);
+        if (!expr->canonicalized()->foldable()) distinct_lookup[expr->canonicalized()] = attribute;
+    }
+    Expression::Children filters;
+    Aggregate::AggregateList max_conditions;
+    for (const auto &expr : distinct) if (expr->filter()) {
+        const auto &filter = *expr->filter(); auto attribute = fresh_attribute(filter, true);
+        auto condition = std::make_shared<Alias>(max(attribute)->to_aggregate_expression(), attribute->name());
+        filters.push_back(filter); filter_attrs.push_back(attribute); max_conditions.push_back(condition);
+        filter_lookup[filter] = condition->to_attribute();
+    }
+    Expand::Projections distinct_projections;
+    Map transformations;
+    for (size_t index = 0; index < groups.size(); ++index) {
+        const auto &group = groups[index];
+        const Expr group_id = std::make_shared<Literal>(duckdb::Value::INTEGER(static_cast<int32_t>(index + 1)));
+        Expression::Children projection;
+        for (const auto &expr : distinct_children) projection.push_back(group.key.contains(expr) ? expr : nullify(expr));
+        projection.push_back(group_id);
+        for (const auto &filter : filters) {
+            const bool active = std::any_of(group.aggregates.begin(), group.aggregates.end(), [&](const auto &expr) {
+                return expr->filter() && (*expr->filter())->fast_equals(*filter);
+            });
+            projection.push_back(active ? filter : nullify(filter));
+        }
+        distinct_projections.push_back(std::move(projection));
+        for (const auto &expr : group.aggregates) {
+            auto function = all_foldable(expr->aggregate_function()->children()) ? expr->aggregate_function() :
+                patch(expr->aggregate_function(), distinct_lookup, true);
+            Expr condition = equality(gid, group_id);
+            if (expr->filter()) condition = std::make_shared<And>(condition, filter_lookup.at(*expr->filter()));
+            transformations[expr] = copy_aggregate(expr, function, false, condition);
+        }
+    }
+    Aggregates regular;
+    Expression::Children regular_children;
+    for (const auto &expr : aggregates) if (!expr->is_distinct() &&
+        std::any_of(expr->children().begin(), expr->children().end(), [](const auto &child) { return !child->foldable(); })) {
+        regular.push_back(expr);
+        for (const auto &child : expr->aggregate_function()->children()) if (!child->foldable()) append_unique(regular_children, child);
+    }
+    // Source concatenates ALL regular function children before ALL filter attributes.
+    for (const auto &expr : regular) {
+        const auto attributes = expr->filter_attributes();
+        for (const auto &attribute : attributes.iterator()) append_unique(regular_children, attribute);
+    }
+    LogicalPlan::Attributes regular_attrs;
+    Map regular_lookup;
+    for (const auto &expr : regular_children) {
+        auto attribute = fresh_attribute(expr, true); regular_attrs.push_back(attribute); regular_lookup[expr] = attribute;
+    }
+    const Expr regular_id = std::make_shared<Literal>(duckdb::Value::INTEGER(0));
+    Aggregate::AggregateList regular_operators;
+    for (const auto &expr : regular) {
+        auto function = patch(expr->aggregate_function(), regular_lookup, false);
+        std::optional<Expr> filter;
+        if (expr->filter()) filter = (*expr->filter())->transform_down([&](const Expr &e) -> std::optional<Expr> {
+            if (!dynamic_cast<const Attribute *>(e.get())) return {};
+            const auto found = regular_lookup.find(e);
+            return found == regular_lookup.end() ? std::nullopt : std::optional<Expr>(found->second);
+        });
+        auto op = std::make_shared<Alias>(copy_aggregate(expr, function, false, filter), expr->sql());
+        regular_operators.push_back(op);
+        Expr result = first(op->to_attribute())->to_aggregate_expression(false, equality(gid, regular_id));
+        if (auto default_result = function->default_result()) result = std::make_shared<Coalesce>(Expression::Children{result, default_result});
+        transformations[expr] = result;
+    }
+    LogicalPlan::Attributes expand_output = group_attrs;
+    expand_output.insert(expand_output.end(), distinct_attrs.begin(), distinct_attrs.end()); expand_output.push_back(gid);
+    expand_output.insert(expand_output.end(), filter_attrs.begin(), filter_attrs.end());
+    expand_output.insert(expand_output.end(), regular_attrs.begin(), regular_attrs.end());
+    Expand::Projections projections;
+    if (!regular.empty()) {
+        auto projection = plan->grouping_expressions();
+        for (const auto &expr : distinct_children) projection.push_back(nullify(expr));
+        projection.push_back(regular_id);
+        for (const auto &filter : filters) projection.push_back(nullify(filter));
+        projection.insert(projection.end(), regular_children.begin(), regular_children.end()); projections.push_back(std::move(projection));
+    }
+    for (const auto &distinct_projection : distinct_projections) {
+        auto projection = plan->grouping_expressions(); projection.insert(projection.end(), distinct_projection.begin(), distinct_projection.end());
+        for (const auto &expr : regular_children) projection.push_back(nullify(expr));
+        projections.push_back(std::move(projection));
+    }
+    auto expand = std::make_shared<Expand>(projections, expand_output, plan->child());
+    Aggregate::AggregateList inner_results(group_attrs.begin(), group_attrs.end());
+    inner_results.insert(inner_results.end(), distinct_attrs.begin(), distinct_attrs.end()); inner_results.push_back(gid);
+    LogicalPlan::Expressions inner_grouping(inner_results.begin(), inner_results.end());
+    inner_results.insert(inner_results.end(), max_conditions.begin(), max_conditions.end());
+    inner_results.insert(inner_results.end(), regular_operators.begin(), regular_operators.end());
+    auto inner = std::make_shared<Aggregate>(inner_grouping, inner_results, expand);
+    Aggregate::AggregateList outputs;
+    for (const auto &expr : plan->aggregate_expressions()) {
+        auto rewritten = expr->transform_down([&](const Expr &e) -> std::optional<Expr> {
+            for (const auto &group : group_by_map)
+                if (!group.first->foldable() && e->semantic_equals(*group.first)) return group.second;
+            const auto found = transformations.find(e);
+            return found == transformations.end() ? std::nullopt : std::optional<Expr>(found->second);
+        });
+        auto named = std::dynamic_pointer_cast<const NamedExpression>(rewritten);
+        if (!named) throw std::logic_error("DISTINCT result rewrite lost NamedExpression");
+        outputs.push_back(std::move(named));
+    }
+    // Source creates both aggregates with default hint, rather than copying it.
+    return std::make_shared<Aggregate>(LogicalPlan::Expressions(group_attrs.begin(), group_attrs.end()), outputs, inner);
+}
+} // namespace cspark::catalyst

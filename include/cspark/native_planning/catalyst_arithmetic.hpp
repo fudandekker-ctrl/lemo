@@ -1,0 +1,21 @@
+#pragma once
+#include "cspark/catalyst/expressions/arithmetic.hpp"
+#include <duckdb/main/connection.hpp>
+namespace cspark {
+std::shared_ptr<const catalyst::UnaryArithmeticExpression> bind_native_unary_arithmetic(
+    duckdb::Connection &, const std::shared_ptr<const catalyst::UnaryArithmeticExpression> &);
+duckdb::unique_ptr<duckdb::Expression> restore_native_unary_arithmetic(
+    duckdb::Connection &, const catalyst::UnaryArithmeticExpression &);
+// Type-only intrinsic overload preparation; never evaluates the supplied probes
+// or publishes an executable definition. Execution/restore policies still apply.
+std::optional<std::vector<catalyst::AnnotatedType>> native_binary_arithmetic_input_types(
+    duckdb::Connection &, catalyst::BinaryArithmeticKind,
+    duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> probes);
+std::shared_ptr<const catalyst::BinaryArithmetic> bind_native_binary_arithmetic(
+    duckdb::Connection &, const std::shared_ptr<const catalyst::BinaryArithmetic> &);
+duckdb::unique_ptr<duckdb::Expression> restore_native_binary_arithmetic(
+    duckdb::Connection &, const catalyst::BinaryArithmetic &);
+duckdb::unique_ptr<duckdb::Expression> bind_native_date_days(
+    duckdb::Connection &, bool subtract, duckdb::unique_ptr<duckdb::Expression> start_date,
+    duckdb::unique_ptr<duckdb::Expression> days);
+} // namespace cspark

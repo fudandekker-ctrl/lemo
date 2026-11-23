@@ -1,0 +1,295 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/catalyst/optimizer/optimizer.hpp"
+#include "cspark/catalyst/optimizer/optimizer_services.hpp"
+#include "cspark/catalyst/optimizer/check_cartesian_products.hpp"
+#include "cspark/native_planning/catalyst_local_relation.hpp"
+#include "cspark/catalyst/optimizer/boolean_simplification.hpp"
+#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
+#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include "cspark/catalyst/plans/logical/subquery.hpp"
+#include "cspark/catalyst/expressions/scalar_subquery.hpp"
+#include "cspark/catalyst/expressions/literal.hpp"
+#include "cspark/catalyst/expressions/boolean_expressions.hpp"
+#include "cspark/native_planning/catalyst_expression.hpp"
+#include <iostream>
+#include <type_traits>
+namespace {
+using namespace cspark::catalyst;
+using Plan = LogicalPlan::Ptr;
+void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
+class TraceRule final : public Rule<LogicalPlan> {
+public:
+    TraceRule(std::string name, int &calls, std::function<Ptr(const Ptr &)> action = {})
+        : Rule(std::move(name), true), calls_(calls), action_(std::move(action)) {}
+    Ptr apply(const Ptr &p) const override { ++calls_; return action_ ? action_(p) : p; }
+private:
+    int &calls_;
+    const std::function<Ptr(const Ptr &)> action_;
+};
+// A source-supported custom defaultBatches fixture, never a production default.
+class CustomOptimizer final : public Optimizer {
+public:
+    CustomOptimizer(std::vector<Batch> batches, OptimizerSettings settings = {}, std::optional<std::vector<std::string>> protected_rules = {})
+        : Optimizer(nullptr, std::move(settings)), defaults_(std::move(batches)), protected_(std::move(protected_rules)) {}
+    std::vector<Batch> default_batches() const override { ++default_calls; return defaults_; }
+    std::vector<std::string> non_excludable_rules() const override {
+        ++protected_calls; return protected_.value_or(Optimizer::non_excludable_rules());
+    }
+    using Optimizer::batches;
+    using Optimizer::optimizer_fixed_point;
+    using Optimizer::excluded_once_batches;
+    using Optimizer::validate_plan_changes;
+    using Optimizer::validate_plan_changes_lightweight;
+    mutable int default_calls = 0, protected_calls = 0;
+private:
+    const std::vector<Batch> defaults_;
+    const std::optional<std::vector<std::string>> protected_;
+};
+class UnassembledOptimizer final : public Optimizer {
+public:
+    explicit UnassembledOptimizer(OptimizerSettings s = {}) : Optimizer(nullptr, std::move(s)) {}
+};
+// Exposes nonvirtual assembly boundaries, not another optimizer implementation.
+class BatchProbe final : public Optimizer {
+public:
+    explicit BatchProbe(OptimizerSettings s = {}) : Optimizer(nullptr, std::move(s)) {}
+    using Optimizer::finish_analysis_batch;
+    using Optimizer::local_relation_early_batch;
+    using Optimizer::aggregate_batch;
+    using Optimizer::check_cartesian_products_batch;
+    using Factory = Batch (Optimizer::*)() const;
+    std::vector<Batch> available() const {
+        return {rewrite_with_expression_batch(), eliminate_distinct_batch(), inline_cte_batch(),
+            union_batch(), local_relation_early_batch(), pullup_correlated_expressions_batch(), subquery_batch(), aggregate_batch(),
+            clean_up_temporary_cte_info_batch(), update_cte_relation_stats_batch(),
+            join_reorder_batch(), eliminate_sorts_batch(), distinct_aggregate_rewrite_batch(), local_relation_batch(),
+            check_cartesian_products_batch(), replace_update_fields_expression_batch(), rewrite_subquery_batch(), infer_filters_batch(), push_extra_predicate_through_join_batch()};
+    }
+    void check_missing() const {
+        const std::vector<Factory> missing{&BatchProbe::replace_operators_batch,
+            &BatchProbe::decimal_optimizations_batch,
+            &BatchProbe::object_expressions_optimization_batch, &BatchProbe::optimize_one_row_plan_batch,
+            &BatchProbe::normalize_floating_numbers_batch};
+        for (const auto factory : missing) {
+            bool rejected = false;
+            try { (this->*factory)(); } catch (const UnsupportedOptimizerPath &) { rejected = true; }
+            check(rejected, "missing source group must refuse assembly");
+        }
+    }
+};
+auto row() { return std::make_shared<OneRowRelation>(); }
+auto literal(int n) { return std::make_shared<Literal>(duckdb::Value::INTEGER(n)); }
+auto project(Expression::Ptr e) { return std::make_shared<Project>(Project::ProjectList{std::make_shared<Alias>(e, "value")}, row()); }
+void native_batch_assembly() {
+    BatchProbe unconfigured;
+    bool missing_services = false;
+    try { unconfigured.local_relation_early_batch(); }
+    catch (const UnsupportedOptimizerPath &) { missing_services = true; }
+    check(missing_services, "native LocalRelation group must not fabricate evaluator");
+    unconfigured.check_missing();
+    duckdb::DuckDB database(nullptr);
+    auto connection = std::make_shared<duckdb::Connection>(database);
+    auto services = std::make_shared<OptimizerServices>();
+    services->local_relations = std::make_shared<cspark::NativeLocalRelationEvaluator>(connection);
+    services->cross_join_enabled = false;
+    OptimizerSettings settings; settings.maximum_iterations = 9; settings.services = services;
+    BatchProbe probe(settings);
+    const auto groups = probe.available();
+    const std::vector<std::string> names{"Rewrite With expression", "Eliminate Distinct", "Inline CTE",
+        "Union", "LocalRelation early", "Pullup Correlated Expressions", "Subquery", "Aggregate", "Clean Up Temporary CTE Info",
+        "Update CTE Relation Stats", "Join Reorder", "Eliminate Sorts", "Distinct Aggregate Rewrite", "LocalRelation",
+        "Check Cartesian Products", "ReplaceUpdateFieldsExpression", "RewriteSubquery", "Infer Filters", "Push extra predicate through join"};
+    const std::vector<size_t> sizes{1, 1, 1, 3, 3, 3, 2, 2, 1, 1, 1, 2, 1, 3, 1, 1, 7, 2, 2};
+    for (size_t i = 0; i < groups.size(); ++i) {
+        check(groups[i].name == names[i] && groups[i].rules.size() == sizes[i], "original available batch names and group sizes");
+        for (const auto &rule : groups[i].rules) check(bool(rule), "assembled groups contain actual rules");
+    }
+    check(groups[10].strategy.kind == Optimizer::Strategy::Kind::FixedPoint &&
+        groups[10].strategy.max_iterations == 1, "CBO batch is FixedPoint(1), not Once");
+    check(groups[7].strategy.max_iterations == 9 && groups[7].strategy.max_iterations_setting ==
+        "spark.sql.optimizer.maxIterations", "normal fixed points use query configuration");
+    const std::string prefix = "org.apache.spark.sql.catalyst.optimizer.";
+    check(groups[3].rules[0]->rule_name() == prefix + "RemoveNoopOperators" &&
+        groups[3].rules[1]->rule_name() == prefix + "CombineUnions" &&
+        groups[3].rules[2]->rule_name() == prefix + "RemoveNoopUnion", "Union source order");
+    check(groups[4].rules[0]->rule_name() == prefix + "ConvertToLocalRelation" &&
+        groups[4].rules[1]->rule_name() == prefix + "PropagateEmptyRelation" &&
+        groups[4].rules[2]->rule_name() == "org.apache.spark.sql.catalyst.analysis.UpdateAttributeNullability",
+        "native conversion precedes empty propagation and nullability repair");
+    auto a = std::make_shared<AttributeReference>("a", duckdb::LogicalType::INTEGER, false);
+    auto input = std::make_shared<LocalRelation>(LogicalPlan::Attributes{a});
+    auto agg = std::make_shared<Aggregate>(Expression::Children{a, literal(7), a}, Aggregate::AggregateList{a}, input);
+    CustomOptimizer aggregate({probe.aggregate_batch()}, settings);
+    auto reduced = std::dynamic_pointer_cast<const Aggregate>(aggregate.execute(agg));
+    check(reduced && reduced->grouping_expressions().size() == 1 &&
+        reduced->grouping_expressions()[0]->semantic_equals(*a), "real two-rule Aggregate batch removes constants and repetition");
+    auto local_project = std::make_shared<Project>(Project::ProjectList{a}, input);
+    CustomOptimizer local({probe.local_relation_early_batch()}, settings);
+    auto converted = std::dynamic_pointer_cast<const LocalRelation>(local.execute(local_project));
+    check(converted && converted->max_rows() == 0 && converted->output()[0]->expr_id() == a->expr_id(),
+        "real early batch uses native evaluator while preserving empty output identity");
+    bool rejected = false;
+    auto join = std::make_shared<Join>(row(), row(), std::make_shared<Inner>(), std::nullopt, JoinHint{});
+    try { CustomOptimizer({probe.check_cartesian_products_batch()}, settings).execute(join); }
+    catch (const CartesianProductError &) { rejected = true; }
+    check(rejected, "query crossJoinEnabled setting reaches actual Cartesian checker");
+    bool incomplete = false;
+    try { probe.execute(row()); } catch (const UnsupportedOptimizerPath &) { incomplete = true; }
+    check(incomplete, "available native services cannot turn incomplete default into partial optimizer");
+}
+void exclusion_and_flattening() {
+    static_assert(std::is_abstract_v<Optimizer>);
+    int a_calls = 0, b_calls = 0, c_calls = 0;
+    auto a = std::make_shared<TraceRule>("optional.a", a_calls);
+    auto b = std::make_shared<TraceRule>("optional.b", b_calls);
+    const std::string protected_name = "org.apache.spark.sql.catalyst.optimizer.Optimizer$FinishAnalysis";
+    auto required = std::make_shared<TraceRule>(protected_name, c_calls);
+    using Batch = Optimizer::Batch;
+    const auto strategy = Optimizer::fixed_point(7, false, "test.maximum");
+    const std::vector<Batch> original{{"first", strategy, {a, required, b}}, {"removed", Optimizer::once, {a}}, {"custom empty", Optimizer::once, {}}};
+    std::vector<std::pair<PlanChangeLogLevel, std::string>> logs;
+    OptimizerSettings settings; settings.excluded_rules = ", optional.a, missing, " + protected_name + ",optional.a, ";
+    settings.log_sink = [&](auto level, const auto &text) { logs.emplace_back(level, text); };
+    CustomOptimizer opt(original, settings);
+    const auto batches = opt.batches();
+    check(batches.size() == 2 && batches[0].name == "first" && batches[1].name == "custom empty", "remove all occurrences and fully excluded batch, preserve pre-existing empty batch");
+    check(batches[0].rules == Optimizer::RuleList({required, b}) && batches[0].strategy.max_iterations == 7 &&
+        batches[0].strategy.max_iterations_setting == "test.maximum", "preserve retained order and complete strategy");
+    check(logs.size() == 4 && logs[0].first == PlanChangeLogLevel::Warn, "one protected warning, two removed occurrences and one removed batch");
+    opt.execute(row());
+    check(a_calls == 0 && b_calls == 1 && c_calls == 1, "excluded optional rule never executes, required fixture does");
+    CustomOptimizer unconfigured(original);
+    check(unconfigured.batches().size() == original.size() && unconfigured.protected_calls == 0 && unconfigured.default_calls == 1,
+        "no exclusion config returns subclass batches directly without non-excludable lookup");
+    OptimizerSettings whitespace; whitespace.excluded_rules = std::string("\x01") + " , \t,\n";
+    CustomOptimizer empty_config(original, whitespace);
+    check(empty_config.batches().size() == original.size() && empty_config.protected_calls == 0, "Java trim and empty token semantics");
+    OptimizerSettings custom_config; custom_config.excluded_rules = "optional.a, optional.b";
+    CustomOptimizer custom(original, custom_config, std::vector<std::string>{"optional.a"});
+    check(custom.batches()[0].rules == Optimizer::RuleList({a, required}), "custom nonExcludableRules override retains exact identities");
+    const auto flat = Optimizer::flatten_batches({original[0], std::vector<Batch>{original[1], original[2]}, std::vector<Batch>{}});
+    check(flat.size() == 3 && flat[0].name == "first" && flat[1].name == "removed" && flat[2].rules.empty(), "one-level typed flatten preserves order and empty batches");
+    const auto names = unconfigured.Optimizer::non_excludable_rules();
+    check(names.size() == 16 && names.front() == protected_name && names.back() == "org.apache.spark.sql.catalyst.optimizer.Optimizer$OptimizeSubqueries", "fixed source non-excludable list");
+    check(unconfigured.excluded_once_batches() == std::set<std::string>({"PartitionPruning", "RewriteSubquery", "Extract Python UDFs", "Infer Filters"}), "source Once exemptions");
+    OptimizerSettings max; max.maximum_iterations = 23;
+    CustomOptimizer configured({}, max); const auto fixed = configured.optimizer_fixed_point();
+    check(fixed.max_iterations == 23 && !fixed.error_on_exceed && fixed.max_iterations_setting == "spark.sql.optimizer.maxIterations", "optimizer fixed point has its source configuration and defaults");
+    try { UnassembledOptimizer(settings).execute(row()); throw std::logic_error("reduced default optimizer accepted"); }
+    catch (const UnsupportedOptimizerPath &) {}
+    OptimizerSettings invalid_rule_config; invalid_rule_config.excluded_rules = "missing";
+    try {
+        CustomOptimizer({{"invalid", Optimizer::once, {nullptr}}}, invalid_rule_config).execute(row());
+        throw std::logic_error("null rule accepted");
+    } catch (const std::invalid_argument &e) {
+        check(std::string(e.what()) == "null Catalyst rule", "exclusion preserves RuleExecutor null-rule rejection");
+    }
+}
+void real_rule_and_validation() {
+    const auto boolean = std::make_shared<And>(Literal::true_literal(), Literal::true_literal());
+    auto plan = project(boolean);
+    const auto simplify = std::make_shared<BooleanSimplification>();
+    OptimizerSettings checked; checked.rule_executor.testing = true;
+    CustomOptimizer optimizer({{"boolean", Optimizer::once, {simplify}}}, checked);
+    auto optimized = std::dynamic_pointer_cast<const Project>(optimizer.execute(plan));
+    check(optimized && std::dynamic_pointer_cast<const Alias>(optimized->project_list()[0])->child()->fast_equals(*Literal::true_literal()), "real rule executes under full optimizer validation");
+    checked.excluded_rules = simplify->rule_name();
+    check(CustomOptimizer({{"boolean", Optimizer::once, {simplify}}}, checked).execute(plan) == plan, "optional optimization disabled retains legal original plan");
+    auto invalid = std::make_shared<Project>(Project::ProjectList{std::make_shared<AttributeReference>("missing", duckdb::LogicalType::INTEGER)}, row());
+    try { optimizer.execute(invalid); throw std::logic_error("dangling input accepted"); }
+    catch (const PlanValidationError &e) { check(std::string(e.what()).find("dangling") != std::string::npos, "full input validation precedes rule execution"); }
+    int calls = 0;
+    auto unresolved = std::make_shared<TraceRule>("fixture.unresolved", calls, [](const Plan &) {
+        return std::make_shared<Project>(Project::ProjectList{UnresolvedAttribute::quoted("x")}, row());
+    });
+    OptimizerSettings light; light.rule_executor.full_validation = false;
+    try { CustomOptimizer({{"break", Optimizer::fixed_point(1), {unresolved}}}, light).execute(plan); throw std::logic_error("unresolved result accepted"); }
+    catch (const PlanValidationError &e) { check(std::string(e.what()).find("became unresolved") != std::string::npos, "lightweight validation remains active without full validation"); }
+    duckdb::DuckDB db(nullptr); duckdb::Connection connection(db);
+    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
+    int native_checks = 0;
+    checked.grouping_type_check = [&](const auto &t) { ++native_checks; return compiler.check_grouping_type(t); };
+    auto attr = std::make_shared<AttributeReference>("a", duckdb::LogicalType::INTEGER);
+    auto aggregate = std::make_shared<Aggregate>(Expression::Children{attr}, Aggregate::AggregateList{attr}, std::make_shared<LocalRelation>(LogicalPlan::Attributes{attr}));
+    CustomOptimizer native({}, checked);
+    check(!native.validate_plan_changes(aggregate, aggregate) && native_checks == 1, "full validation consumes genuine native grouping capability");
+    check(!native.validate_plan_changes_lightweight(aggregate, aggregate) && native_checks == 1, "lightweight validation preserves its distinct scope");
+}
+void iterations_and_once() {
+    int decrements = 0;
+    auto decrement = std::make_shared<TraceRule>("fixture.decrement", decrements, [](const Plan &p) -> Plan {
+        const auto proj = std::dynamic_pointer_cast<const Project>(p);
+        const auto alias = std::dynamic_pointer_cast<const Alias>(proj->project_list()[0]);
+        const auto number = std::dynamic_pointer_cast<const Literal>(alias->child())->value().GetValue<int32_t>();
+        if (number <= 0) return p;
+        auto named = std::dynamic_pointer_cast<const NamedExpression>(alias->with_new_children({literal(number - 1)}));
+        return std::make_shared<Project>(Project::ProjectList{named}, proj->child());
+    });
+    OptimizerSettings settings; settings.maximum_iterations = 2; settings.rule_executor.testing = true;
+    CustomOptimizer probe({}, settings);
+    try { CustomOptimizer({{"decrement", probe.optimizer_fixed_point(), {decrement}}}, settings).execute(project(literal(4))); throw std::logic_error("iteration limit bypassed"); }
+    catch (const std::runtime_error &e) { check(std::string(e.what()).find("spark.sql.optimizer.maxIterations") != std::string::npos, "source optimizer iteration config appears in actual limit failure"); }
+    check(decrements == 2, "source fixed-point limit controls actual rule execution");
+    int increments = 0;
+    auto increment = std::make_shared<TraceRule>("fixture.increment", increments, [](const Plan &p) -> Plan {
+        const auto proj = std::dynamic_pointer_cast<const Project>(p);
+        const auto alias = std::dynamic_pointer_cast<const Alias>(proj->project_list()[0]);
+        const auto n = std::dynamic_pointer_cast<const Literal>(alias->child())->value().GetValue<int32_t>();
+        auto named = std::dynamic_pointer_cast<const NamedExpression>(alias->with_new_children({literal(n + 1)}));
+        return std::make_shared<Project>(Project::ProjectList{named}, proj->child());
+    });
+    CustomOptimizer({{"Infer Filters", Optimizer::once, {increment}}}, settings).execute(project(literal(0)));
+    check(increments == 1, "source exempt Once batch runs exactly once in testing");
+    try { CustomOptimizer({{"ordinary", Optimizer::once, {increment}}}, settings).execute(project(literal(0))); throw std::logic_error("Once idempotence bypassed"); }
+    catch (const std::runtime_error &e) { check(std::string(e.what()).find("idempotence is broken") != std::string::npos, "ordinary Once still enforces testing idempotence"); }
+}
+void cte_stats() {
+    auto attr = std::make_shared<AttributeReference>("a", duckdb::LogicalType::INTEGER);
+    auto source = std::make_shared<LocalRelation>(LogicalPlan::Attributes{attr});
+    auto one = std::make_shared<CTERelationDef>(source, 1);
+    auto ref1 = std::make_shared<CTERelationRef>(1, true, source->output(), false);
+    auto two = std::make_shared<CTERelationDef>(ref1, 2);
+    auto ref2 = std::make_shared<CTERelationRef>(2, true, source->output(), false);
+    auto original = std::make_shared<WithCTE>(ref2, WithCTE::Definitions{one, two});
+    Optimizer::UpdateCTERelationStats update;
+    auto result = std::dynamic_pointer_cast<const WithCTE>(update.apply(original));
+    auto first_ref = std::dynamic_pointer_cast<const CTERelationRef>(result->cte_defs()[1]->child());
+    auto final_ref = std::dynamic_pointer_cast<const CTERelationRef>(result->plan());
+    check(first_ref && final_ref && first_ref->stats_opt() && final_ref->stats_opt() &&
+        *first_ref->stats_opt() == one->stats({}) && *final_ref->stats_opt() == result->cte_defs()[1]->stats({}), "definition-order stats flow through CTE reference chain");
+    check(!ref1->stats_opt() && !ref2->stats_opt(), "original CTE descriptors unmodified");
+    auto unknown = std::make_shared<CTERelationRef>(99, true, source->output(), false, Statistics(77));
+    check(update.apply(unknown) == unknown && update.apply(source) == source, "unknown ref keeps existing stats and CTE-free root is untouched");
+    auto subroot = std::make_shared<Subquery>(original, false);
+    check(update.apply(subroot) == subroot, "Subquery root bypasses stats update");
+    auto scalar = std::make_shared<ScalarSubquery>(ref1);
+    auto embedded = std::make_shared<WithCTE>(project(scalar), WithCTE::Definitions{one});
+    auto nested = std::dynamic_pointer_cast<const WithCTE>(update.apply(embedded));
+    auto nested_project = std::dynamic_pointer_cast<const Project>(nested->plan());
+    auto updated_scalar = std::dynamic_pointer_cast<const ScalarSubquery>(std::dynamic_pointer_cast<const Alias>(nested_project->project_list()[0])->child());
+    check(updated_scalar && std::dynamic_pointer_cast<const CTERelationRef>(updated_scalar->plan())->stats_opt().has_value(), "CTE stats map explicitly crosses expression subquery boundary");
+    check(update.apply(ref1) == ref1, "statistics map is fresh for every apply");
+}
+}
+int main() {
+    try { native_batch_assembly(); exclusion_and_flattening(); real_rule_and_validation(); iterations_and_once(); cte_stats(); }
+    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+    return 0;
+}

@@ -212,9 +212,11 @@ class Contracts(unittest.TestCase):
             bundle(release, {'duckdb.h': b'api', 'libduckdb': b'library'})
             source = root / 'vtest-source.tar.gz'
             json_header = 'duckdb-test/third_party/yyjson/include/yyjson.hpp'
-            bundle(source, {'duckdb-test/src/include/api.hpp': b'cpp', json_header: b'parser'})
+            core_header = 'source/extension/core_functions/include/core_functions/scalar/generic_functions.hpp'
+            bundle(source, {'duckdb-test/src/include/api.hpp': b'cpp', json_header: b'parser',
+                            'duckdb-test/' + core_header.removeprefix('source/'): b'fixed core declarations'})
             for name, data in {'duckdb.h': b'api', 'libduckdb': b'library',
-                               'source/src/include/api.hpp': b'cpp',
+                               'source/src/include/api.hpp': b'cpp', core_header: b'fixed core declarations',
                                'source/src/include/duckdb/third_party/yyjson.hpp': b'parser'}.items():
                 target = root / name; target.parent.mkdir(parents=True, exist_ok=True); target.write_bytes(data)
             pin = SimpleNamespace(VERSION='test', SOURCE_SHA256=environment.digest(source),
@@ -545,6 +547,25 @@ class Contracts(unittest.TestCase):
             source.write_text('#include <vector>\n#include <cspark/common/schema.hpp>\n')
             with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(boundaries.main(), 0)
+            # Catalyst may inspect only the std-only native cancellation exception.
+            probe = root / 'src/catalyst/cancelled_identity.inc'
+            probe.write_text('#include "cspark/common/cancelled.hpp"\n')
+            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(boundaries.main(), 0)
+            probe.write_text('#include "cspark/common/cancellation.hpp"\n')
+            errors = io.StringIO()
+            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
+                self.assertEqual(boundaries.main(), 1)
+            self.assertIn('catalyst must not include cspark/common/cancellation.hpp', errors.getvalue())
+            probe.unlink()
+            leaf = root / 'include/cspark/common/cancelled.hpp'
+            original_leaf = leaf.read_text()
+            leaf.write_text(original_leaf + '#include "cspark/common/cancellation.hpp"\n')
+            errors = io.StringIO()
+            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
+                self.assertEqual(boundaries.main(), 1)
+            self.assertIn('Cancelled exception identity must be standard-library-only', errors.getvalue())
+            leaf.write_text(original_leaf)
             # Engine-free frontend closure must follow private relative .inc
             # edges too, not only public cspark/... header names.
             query = root / 'include/cspark/plan/native_query.hpp'
@@ -871,6 +892,7 @@ class Contracts(unittest.TestCase):
         env = environment.Environment(runner.ROOT, args, lambda command: calls.append(command))
         foreign = Path('/verified/foreign')
         with patch.object(native_package, 'acquire', return_value=foreign), \
+                patch.object(environment, 'verify_boost', return_value=True), \
                 patch.object(env, 'bootstrap', side_effect=AssertionError('must not bootstrap a cache hit')):
             env.ensure({'native'}, prepare=False)
         self.assertEqual(env.duckdb, foreign / 'duckdb')

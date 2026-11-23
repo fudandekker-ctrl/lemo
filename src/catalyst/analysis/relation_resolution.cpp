@@ -1,0 +1,106 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/catalyst/analysis/relation_resolution.hpp"
+#include "cspark/catalyst/analysis/analysis_context.hpp"
+#include "cspark/catalyst/analysis/check_analysis.hpp"
+#include "cspark/catalyst/catalog/catalog_v2_util.hpp"
+#include "cspark/catalyst/plans/logical/data_source_v2_relation.hpp"
+#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+namespace cspark::catalyst {
+RelationResolution::RelationResolution(std::shared_ptr<CatalogManager> catalog,
+    AttributeSeq::Resolver comparator, LookupCatalogSettings settings, RelationResolutionSettings relation_settings)
+    : LookupCatalog(std::move(settings)), catalog_manager_(std::move(catalog)),
+      name_comparator_(std::move(comparator)), settings_(std::move(relation_settings)),
+      v1_session_catalog(catalog_manager_ ? catalog_manager_->v1_session_catalog : nullptr) {
+    if (!catalog_manager_ || !name_comparator_) throw std::invalid_argument("invalid RelationResolution dependencies");
+}
+bool RelationResolution::is_referred_temp_view_name(const std::vector<std::string> &parts) const {
+    for (const auto &name : AnalysisContext::get()->values().referred_temp_view_names) {
+        if (name.size() != parts.size()) continue;
+        bool equal = true;
+        for (size_t i = 0; i < name.size(); ++i) equal &= name_comparator_(name[i], parts[i]);
+        if (equal) return true;
+    }
+    return false;
+}
+std::vector<std::string> RelationResolution::expand_identifier(const std::vector<std::string> &parts) const {
+    const auto &context = AnalysisContext::get()->values();
+    if (context.catalog_and_namespace.empty() || is_referred_temp_view_name(parts)) return parts;
+    if (parts.empty()) throw std::invalid_argument("empty view relation identifier");
+    if (parts.size() == 1) {
+        auto result = context.catalog_and_namespace; result.push_back(parts[0]); return result;
+    }
+    if (catalog_manager_->is_catalog_registered(parts[0])) return parts;
+    auto result = parts; result.insert(result.begin(), context.catalog_and_namespace[0]); return result;
+}
+std::optional<LogicalPlan::Ptr> RelationResolution::resolve_relation(
+        const std::shared_ptr<const UnresolvedRelation> &u, std::optional<TimeTravelSpec> time_travel) {
+    if (!u) throw std::invalid_argument("null UnresolvedRelation");
+    const auto options_spec = time_travel_spec_from_options(u->options(), settings_.timestamp_key,
+        settings_.version_key, settings_.session_time_zone);
+    if (time_travel && options_spec)
+        throw AnalysisException("MULTIPLE_TIME_TRAVEL_SPEC", "42K0E", {}, Origin{}, "Multiple time travel specifications");
+    if (!time_travel) time_travel = options_spec;
+    // Streaming nodes and actual temporary View expansion are separate source branches.
+    if (u->is_streaming()) throw UnsupportedAnalysisPath("RelationResolution StreamingRelationV2/V1 streaming relation");
+    const auto temp_view = lookup_temp_view(u->multipart_identifier());
+    if (temp_view) throw UnsupportedAnalysisPath("RelationResolution SessionCatalog.getTempViewRelation");
+    const auto located = catalog_and_identifier(expand_identifier(u->multipart_identifier()));
+    if (!located) return {};
+    const auto &[catalog, id] = *located;
+    auto parts = id->name_space();
+    parts.insert(parts.begin(), catalog->name()); parts.push_back(id->name());
+    const AnalysisContext::RelationCacheKey key{parts, time_travel};
+    const auto cache = AnalysisContext::get()->values().relation_cache;
+    if (!cache) throw std::logic_error("null AnalysisContext relation cache");
+    auto tag_for_connect = [&](LogicalPlan::Ptr plan) {
+        if (const auto plan_id = u->get_tag_value(LogicalPlan::plan_id_tag)) {
+            plan = plan->clone();
+            plan->set_tag_value(LogicalPlan::plan_id_tag, *plan_id);
+        }
+        return plan;
+    };
+    const auto found = cache->find(key);
+    if (found != cache->end()) {
+        if (!found->second) throw std::logic_error("null cached relation");
+        auto fresh = found->second->transform([](const LogicalPlan::Ptr &plan) -> std::optional<LogicalPlan::Ptr> {
+            if (const auto multi = dynamic_cast<const MultiInstanceRelation *>(plan.get())) {
+                auto replacement = multi->new_instance();
+                if (!replacement) throw std::logic_error("null MultiInstanceRelation.newInstance");
+                replacement->copy_tags_from(*plan);
+                return replacement;
+            }
+            return {};
+        });
+        return tag_for_connect(std::move(fresh));
+    }
+    const auto table = CatalogV2Util::load_table(catalog, *id, time_travel,
+        u->options().get(UnresolvedRelation::required_write_privileges));
+    if (!table) return {};
+    auto loaded = std::make_shared<SubqueryAlias>(parts,
+        DataSourceV2Relation::create(table, catalog, id, u->clear_write_privileges()->options()));
+    cache->insert_or_assign(key, loaded);
+    return tag_for_connect(std::move(loaded));
+}
+std::optional<std::shared_ptr<const TemporaryViewRelation>> RelationResolution::lookup_temp_view(
+        const std::vector<std::string> &parts) const {
+    const auto &context = AnalysisContext::get()->values();
+    if (!context.catalog_and_namespace.empty() && !is_referred_temp_view_name(parts)) return {};
+    return v1_session_catalog->get_raw_local_or_global_temp_view(parts);
+}
+} // namespace cspark::catalyst

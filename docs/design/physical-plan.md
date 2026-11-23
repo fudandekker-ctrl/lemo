@@ -17,25 +17,26 @@
 <a id="1-目标与范围"></a>
 ## 目标与范围
 
-分布式 PhysicalPlan 位于 DuckDB LogicalPlan 与 RDD/Stage/Task 之间，集中拥有物理策略、输入要求、输出保证和 Exchange 决策。RDD 具体化分区和依赖，Stage/Task 展开固定工作，Worker 内 DuckDB 决定局部物理实现。生产采用统一链路，不以第二套关系规划或直接 Stage 构造作为后备。
+长期分布式 PhysicalPlan 位于自有 Catalyst LogicalPlan 与 RDD/Stage/Task 之间，按固定 Spark 的物理树、Strategy、Distribution/Partitioning 和 EnsureRequirements 机制拥有物理策略、输入要求、输出保证与 Exchange 决策，服从 [Spark 框架设计](planning/spark-framework.md)。RDD 具体化分区和依赖，Stage/Task 展开固定工作，DuckDB 负责完整 Task 内的原生计划和执行。默认生产入口目前仍走旧 DuckDB 全局规划链；这不是最终结构，不能把当前可运行当作移植完成。
 
-本文描述最终架构及已确定的计算合同，不以节点接通数量或历史查询通过数定义设计完成。实际支持见[能力矩阵](../development/capabilities.md)，源码位置见[模块参考](../reference/modules.md)。成本搜索、通用等价推理、跨查询缓存及未明确的运行时策略，只在相应设计形成后扩展，不预定细节。
+本文区分长期规划职责与现有 lowering/运行交接合同，不以节点接通数量或历史查询通过数定义设计完成。Distribution/Partitioning/ShuffleSpec 的固定来源、现有结构差距及永久接口见[移植对应](../reference/spark-porting.md#distribution)。实际支持见[能力矩阵](../development/capabilities.md)，源码位置见[模块参考](../reference/modules.md)。成本搜索、通用等价推理、跨查询缓存及未明确的运行时策略，只在相应设计形成后扩展，不预定细节。
 
 <a id="2-计划分层与职责"></a>
 ## 计划分层与职责
 
 ```text
-PG analyze/rewrite Query → owned 语义/身份/参数
-  → DuckDB LogicalPlan：绑定、关系优化后的关系语义
-  → cspark 分布式 PhysicalPlan：选定物理算子、Exchange、输入输出合同
-  → RDD 分区具体化 → Stage/Task + DuckDB 局部逻辑片段
+PG analyze/rewrite Query → adapter → 自有 Catalyst LogicalPlan
+  → 自有 Analyzer/CheckAnalysis/Optimizer + DuckDB 类型/函数语义绑定
+  → 自有 Spark 分层 PhysicalPlan/Strategy/EnsureRequirements
+  → 受检 lowering：端口/布局/输入输出合同
+  → RDD 分区具体化 → Stage/Task + 完整 DuckDB 原生任务计划
   → Worker 固定输入 → DuckDB 本地 PhysicalPlan → 执行及候选输出
 ```
 
 | 层次 | 输入和产物 | 决策权与禁止事项 |
 |---|---|---|
-| LogicalPlan | DuckDB 原生逻辑树、完整输出类型/字段及来源绑定 | 关系语义与优化归 DuckDB，兼容例外沿既有桥接；不创建 Worker/Task，不复制 Catalyst/自有 Analyzer |
-| 分布式 PhysicalPlan | 从逻辑树选择出的具体物理节点、显式 Exchange、属性、局部区域引用 | 唯一决定分布策略、build 侧、聚合阶段、全局顺序实现和发布边界；不能只保存原逻辑树等待 Stage 层再决定 |
+| LogicalPlan | 自有 Catalyst 长期树、全局 ExprId/输出身份和来源绑定；类型/函数采用 DuckDB | Analyzer/CheckAnalysis/Optimizer 按固定 Spark 模块移植；DuckDB 绑定局部计算语义，不再持有全局关系规划权威 |
+| 分布式 PhysicalPlan | 自有 Spark 对应物理树、显式 Exchange、输入要求/输出保证与逻辑链接 | Planner/Strategy 和必要准备规则唯一决定分布实现；现有端口/Dataset/区域图只在逐项核对后作为 lowering 表示，不直接升级为最终物理树 |
 | RDD / Stage / Task | 已确定的物理图落实为源 Split、父分区映射、片段和输出规格 | 具体化、校验和展开；不能重新选择 Join 策略、聚合分解或添加隐藏的物理执行方案 |
 | 调度与运行 | 选择 Worker/Attempt，解析选中输出和物理位置 | 保持原有状态权威、资源、取消和恢复合同；不依据方便派发而改变计划语义 |
 | Worker / DuckDB 本地 PhysicalPlan | 固定片段和输入，生成本地算子及执行管线 | Scan/Join/Aggregate/Sort、向量化、内存和 spill 继续由 DuckDB 执行；局部优化不得改变全局输入域或输出合同 |
@@ -54,8 +55,8 @@ cspark 的物理算子负责描述分布式实现并提供 lowering 合同，不
 
 | 概念 | 定义与拥有者 | 与其他概念的关系 |
 |---|---|---|
-| LogicalPlan / 逻辑算子 | DuckDB 持有的关系语义图，输出已定型 | 物理选择引用其语义；一个逻辑节点可展开多个物理节点，多个局部逻辑节点也可组成一个区域 |
-| PhysicalPlan / PhysicalNode | cspark 唯一的已选分布式方案图 / 图中一种具体实现 | 节点是描述，不是运行实例；不含线程、可变 Hash 表或 Attempt 状态 |
+| LogicalPlan / 逻辑算子 | 自有 Catalyst 关系语义树，原生类型/函数由 DuckDB 绑定 | 物理选择引用其语义；一个逻辑节点可展开多个物理节点，多个局部逻辑节点也可组成一个区域 |
+| PhysicalPlan / PhysicalNode | 自有 Spark 对应的已选分布式物理树及其节点；现有端口图为待对照的 lowering 表示 | 节点是描述，不是运行实例；不含线程、可变 Hash 表或 Attempt 状态 |
 | Dataset / 输出关系 | 某个输出端口产生的类型化关系，含有序列槽、值身份和行袋语义 | 关系不要求已物化；DatasetId 标识该输出关系，不是 Catalog TableId 或 RDD ID |
 | Value / 输出列槽 | ValueId 标识本次编译中的已绑定值；列槽标识它在某个输出中的出现位置 | 一次投影可以输出同一值两次；需用 `(OutputRef, ordinal)` 区分列槽，不能要求 ValueId 在 Schema 中唯一 |
 | 表字段 / 值来源 | 表字段身份属于固定来源；Value 的来源是编译期 provenance | 两次扫描同一表的相同列不自动成为同一关系值；直接别名可传递来源，计算表达式产生新值，不凭名字推导相等 |
@@ -72,7 +73,7 @@ cspark 的物理算子负责描述分布式实现并提供 lowering 合同，不
 
 ```mermaid
 flowchart TD
-    L[DuckDB LogicalPlan] -->|构建| P[PhysicalPlan]
+    L[自有 Catalyst LogicalPlan] -->|Planner / Strategy| P[自有 PhysicalPlan]
     P -->|拥有| N[PhysicalNode]
     N -->|生产端口| D[Dataset / 列槽 / Value]
     D -->|输入引用 Edge| N
@@ -377,7 +378,7 @@ Hash 复用选择记录准入已有 PartitionLocal / 非 FULL HashJoin / 单键�
 | Aggregate / Window | 聚合阶段由 bridge 选择并冻结，prepare 满足分布；普通 Window 按分区键聚集，无分区仍需完整 Single 域；已证明的全局聚合/排名使用独立分解，不能将普通 Window 门禁放开 |
 | 本地执行与 Stage | Spark 算子含本地执行实现；本项目 DuckDB 执行原生片段，PP 描述分布式合同，另有原生树/读取证明。保留这项架构差异，不迁入 JVM/codegen 或自建 Hash 表 |
 
-本次实际对照 Spark **v4.0.1** 的 [SparkPlan](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkPlan.scala)、[BroadcastHashJoinExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/BroadcastHashJoinExec.scala)、[EnsureRequirements](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala)、[QueryExecution](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/QueryExecution.scala)、`SparkStrategies.Aggregation/JoinSelection`、`BaseAggregateExec`、`WindowExecBase`；测试阅读 `BroadcastJoinSuite` 的 HashPartitioning/PartitioningCollection、后续 Join 无 Shuffle 与关闭广播对照、扩展数量限制。采用属性事实与输入要求分离、统一分布准备及 probe 属性保留；保留独立复用开关、普通单键证明、文件 Exchange 和 DuckDB 局部执行差异。上游测试未运行，其他算子测试未据此宣称已迁移。普通失败和重试仍使用既有 Stage/Attempt、完整广播读取及输出选择，不修改恢复权威。 原生列来源另对照固定 DuckDB v2.0.0 的 `LogicalJoin::GetColumnBindings`、`LogicalProjection::GetColumnBindings` 和 `RemoveUnusedColumns` 的 Inner 普通等值 RHS→LHS 直接列替换（不适用于 NULL-safe 比较），沿现有输入绑定和直接列证明接通，不以输出列名推断来源；未运行 DuckDB 上游测试。
+本次实际对照 Spark **v4.0.1** 的 [SparkPlan](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkPlan.scala)、[BroadcastHashJoinExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/BroadcastHashJoinExec.scala)、[EnsureRequirements](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala)、[QueryExecution](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/QueryExecution.scala)、`SparkStrategies.Aggregation/JoinSelection`、`BaseAggregateExec`、`WindowExecBase`；测试阅读 `BroadcastJoinSuite` 的 HashPartitioning/PartitioningCollection、后续 Join 无 Shuffle 与关闭广播对照、扩展数量限制。采用属性事实与输入要求分离、统一分布准备及 probe 属性保留；保留独立复用开关、普通单键证明、文件 Exchange 和 DuckDB 局部执行差异。上游测试未运行，其他算子测试未据此宣称已迁移。普通失败和重试仍使用既有 Stage/Attempt、完整广播读取及输出选择，不修改恢复权威。 原生列来源另对照固定 DuckDB v2.0.0 的 `LogicalJoin::GetColumnBindings`、`LogicalProjection::GetColumnBindings` 和 `RemoveUnusedColumns` 的 Inner 普通等值 RHS→LHS 直接列替换（不适用于 NULL-safe 比较），沿现有输入绑定和直接列证明接通，不以输出列名推断来源；未运行 DuckDB 上游测试。
 
 Window 候选服务和选择器通过 plan 值合同交接；候选编号只在本次同步调用有效，不是持久身份。桥接保留表达式安全、Window 规格、直接键、投影绑定及 codec 证明，优化器不解释原生表达式。选择器只能返回已提供候选，每窗口至多一项；虚构窗口/函数/上界或重复选择报合同错误，无选择器不插入局部候选。生产组合层显式连接选择器并保留现有默认开启和最小上界首次命中语义，不新增 row_number 优先、统计收益门槛或 TopK 回退。选中局部候选仍需 Task/Worker 按真实树验证，线协议和完整域不变。
 
@@ -405,14 +406,14 @@ PhysicalPlan 不持有可变 Worker/Attempt、当前物理位置或选中输出�
 <a id="10-开源依据与保留差异"></a>
 ## 开源依据与保留差异
 
-本方案静态读取 Spark **v4.0.1** 官方源码相关片段；仓库登记 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，该设计未独立校验 tag 与 commit 的对应关系。固定网页标签用于该设计设计对照，实现前应按仓库固定来源核验。
+长期唯一底稿是 Spark **4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e**，固定归档和逐文件证据归[移植清单](../reference/spark-porting.md)。下表保留既有端口图/原生桥接方案记录的源码对照与当前差异，不裁剪长期框架的移植范围；分布模块新增的实际核读范围、接口和待核对项见[分布对应](../reference/spark-porting.md#distribution)。其他条目不因本次核查变成新链路已实现或重新验证的证据。
 
-| 已读取源码/测试 | 采用的机制 | 保留的差异 |
+| 既有源码/测试对照 | 对应机制 | 当前差异及长期调整 |
 |---|---|---|
-| [partitioning.scala](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/physical/partitioning.scala)：Distribution、Partitioning.satisfies、HashShuffleSpec/Coalesced 相关定义 | 要求与保证分离，满足与共同布局兼容分离；合并后保存原桶布局 | owned C++ 值与现有桶组协议；DuckDB Hash 而非 Spark Murmur3，不复制 Catalyst 表达式 |
-| [EnsureRequirements](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala)：ensureDistributionAndOrdering；[EnsureRequirementsSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/exchange/EnsureRequirementsSuite.scala)：键顺序/重复键/子集和不兼容分区相关测试 | 自底向上补交换，协调多输入布局，再满足排序；借鉴负例 | 初期完整键和受证明单键，保留保守交换；不复制 Storage Partition Join、全部排序/表达式匹配或 Spark 分区数启发式 |
-| [AggUtils.planAggregateWithoutDistinct](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/AggUtils.scala) | partial 与 final 阶段及 final 输入聚集要求显式化 | 状态由 DuckDB EXPORT_STATE/combine/finalize，资格沿已有实现；未据此开放完整 DISTINCT 聚合 |
-| [ReuseExchangeAndSubquery](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/reuse/ReuseExchangeAndSubquery.scala) | 规范化后只复用独立 Exchange/子查询边界，保存消费输出映射 | 原生值/来源/求值与布局需单独证明，不依赖 Spark canonicalized 对象，不新增输出权威 |
+| [partitioning.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/physical/partitioning.scala)：Distribution、Partitioning.satisfies、HashShuffleSpec/Coalesced 相关定义 | 要求与保证分离，满足与共同布局兼容分离；合并后保存原桶布局 | 永久 Distribution/Partitioning/ShuffleSpec 按源类及 Expression 合同移植；现有桶组/HashContract 逐项映射到原生与 lowering 事实；Hash 值计算仍由 DuckDB 提供 |
+| [EnsureRequirements](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala)：ensureDistributionAndOrdering；[EnsureRequirementsSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/exchange/EnsureRequirementsSuite.scala)：键顺序/重复键/子集和不兼容分区相关测试 | 自底向上补交换，协调多输入布局，再满足排序；借鉴负例 | 当前端口属性仅有完整键和受证明单键等有限路径；完整 EnsureRequirements、KeyGrouped、排序/表达式匹配及分区数选择仍须按固定模块移植，不能把当前限制作为最终目标 |
+| [AggUtils.planAggregateWithoutDistinct](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/AggUtils.scala) | partial 与 final 阶段及 final 输入聚集要求显式化 | 状态由 DuckDB EXPORT_STATE/combine/finalize，资格沿已有实现；未据此开放完整 DISTINCT 聚合 |
+| [ReuseExchangeAndSubquery](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/reuse/ReuseExchangeAndSubquery.scala) | 规范化后只复用独立 Exchange/子查询边界，保存消费输出映射 | 当前桥接依赖原生值/来源/求值与布局证明；长期采用移植后的 C++ canonicalized 与原生绑定证据，消费输出映射在 lowering 中保留，选中输出权威不变 |
 
 DuckDB 固定 **v2.0.0**，设计依据包含只读原工作区源码归档并核对 SHA-256 为 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`，与 `scripts/bootstrap_duckdb.py` 一致，未复用或修改其构建。实际读取 `src/planner/binder/statement/bind_logical_plan.cpp::Binder::Bind`、`src/execution/physical_plan_generator.cpp::ResolveAndPlan` 及 `src/include/duckdb/parser/statement/logical_plan_statement.hpp`：确认已绑定树接入、最大表索引状态、类型/列绑定到局部物理生成的顺序，且 statement 的 Copy/ToString 仍未实现。
 
@@ -427,9 +428,9 @@ Spark 主参照继续为 **v4.0.1**；Velox 的辅助参照固定到 **`94467766
 
 | 实际读取的来源 | 所读机制/测试片段 | 采用与适配 |
 |---|---|---|
-| Spark [QueryPlan.scala](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/QueryPlan.scala)、[SparkPlan.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkPlan.scala) | output、inputSet、outputOrdering、requiredChildDistribution/Ordering、outputPartitioning、逻辑来源、Unary/Binary/Leaf 类型及执行入口 | 采用节点输入输出与要求/保证合同；不引入 SparkSession、RDD execute、metrics 运行状态到 plan 类 |
-| Spark [TreeNode.scala](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/trees/TreeNode.scala)、[ShuffledHashJoinExec.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/ShuffledHashJoinExec.scala) | withNewChildren 的输入数检查、mapChildren、transformUp 的子后父替换；具体 Join 的键/build/condition/children 参数 | 采用受控 with_inputs 和 typed 参数；ID DAG 需保留共享，不能直接照抄树遍历；不绑定本地 Hash 算法 |
-| Spark [TreeNodeSuite.scala](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/test/scala/org/apache/spark/sql/catalyst/trees/TreeNodeSuite.scala)、[SparkPlanSuite.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/SparkPlanSuite.scala) | withNewChildren 的惰性 children、copy/transform 标签传播；canonicalized plan 不能执行及未降低节点拒绝 | 作为克隆/来源/未决节点边界反例；不据此承诺完整 canonicalization 或移植整个规则框架 |
+| Spark [QueryPlan.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/QueryPlan.scala)、[SparkPlan.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkPlan.scala) | output、inputSet、outputOrdering、requiredChildDistribution/Ordering、outputPartitioning、逻辑来源、Unary/Binary/Leaf 类型及执行入口 | 采用节点输入输出与要求/保证合同；不引入 SparkSession、RDD execute、metrics 运行状态到 plan 类 |
+| Spark [TreeNode.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/trees/TreeNode.scala)、[ShuffledHashJoinExec.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/ShuffledHashJoinExec.scala) | withNewChildren 的输入数检查、mapChildren、transformUp 的子后父替换；具体 Join 的键/build/condition/children 参数 | 采用受控 with_inputs 和 typed 参数；ID DAG 需保留共享，不能直接照抄树遍历；不绑定本地 Hash 算法 |
+| Spark [TreeNodeSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/test/scala/org/apache/spark/sql/catalyst/trees/TreeNodeSuite.scala)、[SparkPlanSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/SparkPlanSuite.scala) | withNewChildren 的惰性 children、copy/transform 标签传播；canonicalized plan 不能执行及未降低节点拒绝 | 作为克隆/来源/未决节点边界反例；不据此承诺完整 canonicalization 或移植整个规则框架 |
 | Velox 固定提交的 [PlanNode.h](https://github.com/facebookincubator/velox/blob/944677660a9a50974d3f10179b9540ab63bf3b42/velox/core/PlanNode.h) | PlanNode 的虚析构、ID/outputType/sources/accept；AbstractJoinNode/HashJoinNode 参数和 NULL 模式；AggregationNode::Step；同文件 PlanNodeVisitor overload | 参考 C++ 只读基类/具体类、typed 参数及外部 visitor；cspark 使用 unique_ptr ID 节点表而非 shared_ptr children，保留多端口；不复制 Velox 表达式、folly 或执行器 |
 | Velox 固定提交的 [PlanNodeTest.cpp](https://github.com/facebookincubator/velox/blob/944677660a9a50974d3f10179b9540ab63bf3b42/velox/core/tests/PlanNodeTest.cpp) | findFirstNode/findNodeById/is、重复排序键构造拒绝、NestedLoopJoin 输出类型错误、PartitionedOutput 参数反例、聚合阶段相关构造 | 作为构造/图访问/参数核验的设计依据；不将其字段名唯一性或拒绝重复排序键直接施加到 cspark SQL，后者仍需保留重复列槽和既有语义 |
 

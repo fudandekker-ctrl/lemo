@@ -1,0 +1,275 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/catalyst/optimizer/decorrelate_inner_query.hpp"
+#include "cspark/catalyst/optimizer/boolean_simplification.hpp"
+#include "cspark/catalyst/plans/logical/domain_join.hpp"
+#include "cspark/catalyst/expressions/sub_expr_utils.hpp"
+#include "cspark/catalyst/expressions/conditional_expressions.hpp"
+#include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "cspark/catalyst/expressions/cast.hpp"
+#include "cspark/catalyst/expressions/window_functions.hpp"
+namespace cspark::catalyst {
+namespace {
+using Plan=LogicalPlan::Ptr;using Expr=Expression::Ptr;using Exprs=Expression::Children;
+using Attrs=LogicalPlan::Attributes;using Names=Project::ProjectList;using Map=AttributeMap<AttributePtr>;
+struct Result { Plan plan;Exprs conditions;Map mapping; };
+Exprs concat(Exprs left,const Exprs &right){left.insert(left.end(),right.begin(),right.end());return left;}
+std::optional<Expr> conjunction(const Exprs &expressions){
+    if(expressions.empty())return {};
+    Expr e=expressions[0];for(size_t i=1;i<expressions.size();++i)e=std::make_shared<And>(e,expressions[i]);return e;
+}
+AttributeSet collect_outer(const Exprs &expressions){
+    AttributeSet result;
+    for(const auto &e:expressions)e->foreach([&](const Expr &node){if(const auto o=std::dynamic_pointer_cast<const OuterReference>(node))result=result.added(o->to_attribute());});
+    return result;
+}
+AttributeSet collect_outer_tree(const Plan &plan){
+    AttributeSet result;plan->foreach([&](const Plan &p){result=result.united(collect_outer(p->expressions()));});return result;
+}
+AttributeSet keys(const Map &map){AttributeSet result;for(const auto &entry:map.iterator())result=result.added(entry.first);return result;}
+Expr replace_outer(const Expr &expression,const Map &map){
+    return expression->transform_with_pruning([](const TreePatternBits &bits){return bits.contains_pattern(TreePattern::OUTER_REFERENCE);},unknown_rule_id,
+        [&](const Expr &e)->std::optional<Expr>{if(const auto o=std::dynamic_pointer_cast<const OuterReference>(e)){if(const auto a=map.get(*o->to_attribute()))return *a;}return {};});
+}
+Exprs replace_all(const Exprs &expressions,const Map &map){Exprs result;for(const auto &e:expressions)result.push_back(replace_outer(e,map));return result;}
+Names replace_named(const Names &expressions,const Map &map){
+    Names result;
+    for(const auto &e:expressions){
+        auto next=std::dynamic_pointer_cast<const NamedExpression>(replace_outer(e,map));
+        if(!next)throw std::logic_error("correlation replacement lost NamedExpression");
+        if(!next->to_attribute()->semantic_equals(*e->to_attribute()))next=std::make_shared<Alias>(next,e->name(),e->expr_id());
+        result.push_back(std::move(next));
+    }return result;
+}
+AttributeSet missing(const Names &expressions,const Exprs &conditions){
+    Attrs output;for(const auto &e:expressions)output.push_back(e->to_attribute());
+    return AttributeSet::from_expressions(conditions).difference(AttributeSet::from_expressions(Exprs(output.begin(),output.end())));
+}
+Map equivalents(const Exprs &conditions){
+    Map::Entries entries;
+    for(const auto &condition:conditions)if(const auto equality=Equality::unapply(*condition)){
+        const auto left_outer=std::dynamic_pointer_cast<const OuterReference>(equality->first),right_outer=std::dynamic_pointer_cast<const OuterReference>(equality->second);
+        const auto left_attr=std::dynamic_pointer_cast<const Attribute>(equality->first),right_attr=std::dynamic_pointer_cast<const Attribute>(equality->second);
+        if(left_outer&&right_attr)entries.emplace_back(left_outer->to_attribute(),right_attr);
+        else if(left_attr&&right_outer)entries.emplace_back(right_outer->to_attribute(),left_attr);
+    }return Map(std::move(entries));
+}
+std::pair<Exprs,Exprs> partition(const Exprs &expressions,const std::function<bool(const Expr&)> &predicate){
+    std::pair<Exprs,Exprs> result;for(const auto &e:expressions)(predicate(e)?result.first:result.second).push_back(e);return result;
+}
+class Recursion {
+public:
+    Recursion(const DecorrelateInnerQueryServices &services,bool count_bug):services_(services),count_bug_(count_bug){}
+    Result run(const Plan &plan,const AttributeSet &parent={},bool aggregated=false,bool under_set=false) const;
+private:
+    Expr bind(std::shared_ptr<const BinaryComparison> request) const {
+        if(!services_.domain.bind_comparison)throw std::invalid_argument("decorrelation requires native comparison binder");
+        auto result=services_.domain.bind_comparison(request);
+        const auto *bound=result.get();const auto *expected=request.get();
+        if(!bound || typeid(*bound)!=typeid(*expected) || !bound->binding_matches_input() || !bound->left()->fast_equals(*request->left()))
+            throw std::invalid_argument("invalid native correlation comparison binding");
+        if(!bound->right()->fast_equals(*request->right())) {
+            const auto cast=std::dynamic_pointer_cast<const Cast>(bound->right());
+            if(!cast || !cast->binding_matches_input() || !cast->child()->fast_equals(*request->right()) ||
+                !(cast->native_binding()->identity || cast->native_binding()->safe_numeric_widening))
+                throw std::invalid_argument("native correlation binder changed comparison operands");
+        }
+        return result;
+    }
+    Result add_domain(const Plan &plan,const AttributeSet &parent) const {
+        if(parent.empty())return {plan,{},Map{}};
+        Map::Entries mapping;Attrs domains;Exprs conditions;
+        for(const auto &attribute:parent.to_seq()){
+            auto domain=attribute->new_instance()->to_attribute();domains.push_back(domain);mapping.emplace_back(attribute,domain);
+            auto condition=bind(std::make_shared<EqualNullSafe>(domain,std::make_shared<OuterReference>(attribute)));
+            if(!condition->resolved())throw std::invalid_argument("unable to bind correlated reference domain type");
+            conditions.push_back(std::move(condition));
+        }
+        return {std::make_shared<DomainJoin>(domains,plan),std::move(conditions),Map(std::move(mapping))};
+    }
+    Result count_bug(const std::shared_ptr<const Aggregate>&,const Result &,const AttributeSet &) const;
+    Result limit_or_offset(const Plan &,Expr limit,Expr offset,Plan child,SortOrder::Ordering order,
+        const AttributeSet &parent,bool under_set,bool offset_only) const;
+    const DecorrelateInnerQueryServices &services_;const bool count_bug_;
+};
+Result Recursion::limit_or_offset(const Plan &original,Expr limit,Expr offset,Plan child,SortOrder::Ordering order,
+    const AttributeSet &parent,bool under_set,bool offset_only) const {
+    // Offset recurses over the original input (including Sort), as in the source.
+    auto result=run(offset_only?std::static_pointer_cast<const Offset>(original)->child():child,parent,true,under_set);
+    Exprs partitions;
+    const auto child_outer=collect_outer_tree(child);
+    for(const auto &attribute:child_outer.iterator())if(const auto mapped=result.mapping.get(*attribute))partitions.push_back(*mapped);
+    if(partitions.empty()){
+        if(offset_only) result.plan=std::make_shared<Offset>(offset,result.plan);
+        else {
+            if(IntegerLiteral::unapply(*offset)!=std::optional<int32_t>(0)) result.plan=std::make_shared<Offset>(offset,result.plan);
+            result.plan=Limit::apply(limit,result.plan);
+        }
+        return result;
+    }
+    SortOrder::Ordering orders;for(const auto &o:order){auto next=std::dynamic_pointer_cast<const SortOrder>(replace_outer(o,result.mapping));if(!next)throw std::logic_error("lost SortOrder");orders.push_back(next);}
+    if(!services_.row_number)throw std::invalid_argument("correlated Limit/Offset requires native row_number service");
+    auto window_expression=services_.row_number(partitions,orders);
+    if(!window_expression)throw std::invalid_argument("native row_number service returned null");
+    const auto spec=window_expression->window_spec();
+    const auto frame=std::dynamic_pointer_cast<const SpecifiedWindowFrame>(spec->frame_specification());
+    const auto same=[](const auto &left,const auto &right){return left.size()==right.size()&&std::equal(left.begin(),left.end(),right.begin(),[](const auto&a,const auto&b){return a->fast_equals(*b);});};
+    if(!dynamic_cast<const WindowFunction*>(window_expression->window_function().get()) || !window_expression->data_type().IsIntegral() || window_expression->nullable() ||
+        !same(spec->partition_spec(),partitions) || !same(spec->order_spec(),orders) || !frame || !(frame->frame_type()==RowFrame) ||
+        !dynamic_cast<const UnboundedPreceding*>(frame->lower().get()) || !dynamic_cast<const CurrentRow*>(frame->upper().get()))
+        throw std::invalid_argument("row_number service changed required partition/order/frame contract");
+    auto rn=std::make_shared<Alias>(window_expression,"rn");
+    auto window=std::make_shared<Window>(Names{rn},partitions,orders,result.plan);
+    Expr predicate;
+    if(offset_only)predicate=bind(std::make_shared<GreaterThan>(rn->to_attribute(),offset));
+    else if(IntegerLiteral::unapply(*offset)==std::optional<int32_t>(0))predicate=bind(std::make_shared<LessThanOrEqual>(rn->to_attribute(),limit));
+    else {
+        if(!services_.add_offset_limit)throw std::invalid_argument("correlated Limit with Offset requires native addition service");
+        auto sum=services_.add_offset_limit(offset,limit);if(!sum)throw std::invalid_argument("native addition service returned null");
+        predicate=std::make_shared<And>(bind(std::make_shared<GreaterThan>(rn->to_attribute(),offset)),bind(std::make_shared<LessThanOrEqual>(rn->to_attribute(),sum)));
+    }
+    const auto output=result.plan->output();result.plan=std::make_shared<Project>(Names(output.begin(),output.end()),std::make_shared<Filter>(predicate,window));return result;
+}
+Result Recursion::count_bug(const std::shared_ptr<const Aggregate> &aggregate,const Result &input,const AttributeSet &references) const {
+    if(!services_.eval_aggregate_on_zero_tuples)throw std::invalid_argument("COUNT bug handling requires native empty-input aggregate service");
+    const auto defaults=services_.eval_aggregate_on_zero_tuples(*aggregate);
+    auto marker=std::make_shared<Alias>(Literal::true_literal(),"alwaysTrue");auto marker_ref=marker->to_attribute()->with_nullability(true);
+    Names expressions,projections;
+    for(const auto &a:aggregate->aggregate_expressions()){
+        const auto value=defaults.get(*a->to_attribute());const auto literal=value?std::dynamic_pointer_cast<const Literal>(*value):nullptr;
+        if(!value || (literal&&literal->value().IsNull())){expressions.push_back(a);projections.push_back(a->to_attribute()->with_nullability(true));}
+        else {
+            if(!std::dynamic_pointer_cast<const Alias>(a))throw std::logic_error("non-null empty-input aggregate expression must be Alias");
+            auto next=a->new_instance();expressions.push_back(next);
+            projections.push_back(std::make_shared<Alias>(std::make_shared<If>(std::make_shared<IsNull>(marker_ref),*value,next->to_attribute()->with_nullability(true)),a->name(),a->expr_id()));
+        }
+    }
+    expressions.push_back(marker);
+    auto agg=std::make_shared<Aggregate>(aggregate->grouping_expressions(),expressions,aggregate->child(),aggregate->hint());
+    const auto outer=collect_outer(input.conditions).to_seq();Attrs domains;Map::Entries entries;Exprs conditions;
+    for(const auto &a:outer){auto d=a->new_instance()->to_attribute();domains.push_back(d);entries.emplace_back(a,d);conditions.push_back(bind(std::make_shared<EqualNullSafe>(d,std::make_shared<OuterReference>(a))));}
+    const Map mapping(std::move(entries));
+    auto domain=std::make_shared<DomainJoin>(domains,agg,std::make_shared<LeftOuter>(),conjunction(replace_all(input.conditions,mapping)));
+    Names output;for(const auto &p:projections)if(!references.contains(*p))output.push_back(p);output.insert(output.end(),domains.begin(),domains.end());
+    return {std::make_shared<Project>(output,domain),conditions,mapping};
+}
+Result Recursion::run(const Plan &plan,const AttributeSet &parent,bool aggregated,bool under_set) const {
+    if(!SubExprUtils::has_outer_references(*plan))return add_domain(plan,parent);
+    if(const auto filter=std::dynamic_pointer_cast<const Filter>(plan)){
+        auto parts=partition(PredicateHelper::split_conjunctive_predicates(filter->condition()),[](const Expr&e){return SubExprUtils::contains_outer(*e);});
+        const auto equivalence=under_set?Map{}:equivalents(parts.first);
+        if(aggregated||under_set){
+            auto eligible=under_set?std::make_pair(Exprs{},parts.first):partition(parts.first,DecorrelateInnerQuery::can_pull_up_over_agg);
+            auto result=run(filter->child(),parent.united(collect_outer(eligible.second)).difference(keys(equivalence)),aggregated,under_set);
+            result.mapping=result.mapping.concat(equivalence);
+            const auto predicates=concat(replace_all(eligible.second,result.mapping),parts.second);
+            if(const auto condition=conjunction(predicates))result.plan=std::make_shared<Filter>(*condition,result.plan);
+            result.conditions=concat(result.conditions,eligible.first);return result;
+        }
+        auto result=run(filter->child(),parent.difference(keys(equivalence)),aggregated,under_set);result.mapping=result.mapping.concat(equivalence);
+        if(const auto condition=conjunction(parts.second))result.plan=std::make_shared<Filter>(*condition,result.plan);
+        result.conditions=concat(result.conditions,parts.first);return result;
+    }
+    if(const auto project=std::dynamic_pointer_cast<const Project>(plan)){
+        auto result=run(project->child(),parent.united(collect_outer(Exprs(project->project_list().begin(),project->project_list().end()))),aggregated,under_set);
+        auto output=replace_named(project->project_list(),result.mapping);const auto extra=missing(output,result.conditions).to_seq();output.insert(output.end(),extra.begin(),extra.end());
+        result.plan=std::make_shared<Project>(output,result.plan);return result;
+    }
+    if(const auto offset=std::dynamic_pointer_cast<const Offset>(plan)){
+        Plan child=offset->child();SortOrder::Ordering order;if(const auto sort=std::dynamic_pointer_cast<const Sort>(child)){child=sort->child();order=sort->order();}
+        return limit_or_offset(plan,{},offset->offset_expr(),child,order,parent,under_set,true);
+    }
+    if(const auto global=std::dynamic_pointer_cast<const GlobalLimit>(plan))if(const auto limit=Limit::unapply(*global)){
+        Plan child=limit->second;SortOrder::Ordering order;Expr offset=std::make_shared<Literal>(duckdb::Value::INTEGER(0));
+        if(const auto sort=std::dynamic_pointer_cast<const Sort>(child)){order=sort->order();child=sort->child();}
+        else if(const auto off=std::dynamic_pointer_cast<const Offset>(child)){
+            offset=off->offset_expr();child=off->child();if(const auto sort=std::dynamic_pointer_cast<const Sort>(child)){order=sort->order();child=sort->child();}
+        }
+        return limit_or_offset(plan,limit->first,offset,child,order,parent,under_set,false);
+    }
+    if(const auto window=std::dynamic_pointer_cast<const Window>(plan)){
+        const auto outer=collect_outer(window->expressions());if(!outer.empty())throw std::invalid_argument("correlated column not allowed in window expression");
+        auto result=run(window->child(),parent.united(outer),true,under_set);
+        Names expressions;for(const auto &e:window->window_expressions()){auto next=std::dynamic_pointer_cast<const NamedExpression>(replace_outer(e,result.mapping));if(!next)throw std::logic_error("lost window named expression");expressions.push_back(next);}
+        auto partitions=replace_all(window->partition_spec(),result.mapping);SortOrder::Ordering orders;
+        for(const auto &e:window->order_spec())orders.push_back(std::dynamic_pointer_cast<const SortOrder>(replace_outer(e,result.mapping)));
+        const auto extra=missing(expressions,result.conditions).to_seq();expressions.insert(expressions.end(),extra.begin(),extra.end());partitions.insert(partitions.end(),extra.begin(),extra.end());
+        result.plan=std::make_shared<Window>(expressions,partitions,orders,result.plan,window->hint());return result;
+    }
+    if(const auto aggregate=std::dynamic_pointer_cast<const Aggregate>(plan)){
+        auto result=run(aggregate->child(),parent.united(collect_outer(aggregate->expressions())),true,under_set);
+        auto grouping=replace_all(aggregate->grouping_expressions(),result.mapping);auto output=replace_named(aggregate->aggregate_expressions(),result.mapping);
+        const auto extra=missing(output,result.conditions);const auto attrs=extra.to_seq();grouping.insert(grouping.end(),attrs.begin(),attrs.end());output.insert(output.end(),attrs.begin(),attrs.end());
+        auto next=std::make_shared<Aggregate>(grouping,output,result.plan,aggregate->hint());
+        if(aggregate->grouping_expressions().empty()&&count_bug_)return count_bug(next,result,extra);
+        result.plan=next;return result;
+    }
+    if(const auto distinct=std::dynamic_pointer_cast<const Distinct>(plan)){auto result=run(distinct->child(),parent,true,under_set);result.plan=std::make_shared<Distinct>(result.plan);return result;}
+    if(const auto join=std::dynamic_pointer_cast<const Join>(plan)){
+        Exprs correlated,uncorrelated,equalities,predicates;Map equivalence;
+        if(services_.decorrelate_join_predicate_enabled){
+            auto parts=join->condition()?partition(PredicateHelper::split_conjunctive_predicates(*join->condition()),[](const Expr&e){return SubExprUtils::contains_outer(*e);}):std::make_pair(Exprs{},Exprs{});
+            correlated=parts.first;uncorrelated=parts.second;equivalence=under_set?Map{}:equivalents(correlated);
+            auto eligible=under_set?std::make_pair(Exprs{},correlated):partition(correlated,DecorrelateInnerQuery::can_pull_up_over_agg);equalities=eligible.first;predicates=eligible.second;
+            if(!dynamic_cast<const Inner*>(join->join_type().get())){predicates=correlated;equalities.clear();equivalence=Map{};}
+        }else{
+            if(!collect_outer(join->expressions()).empty())throw std::invalid_argument("correlated column not allowed in join with predicate decorrelation disabled");
+            if(join->condition())uncorrelated.push_back(*join->condition());
+        }
+        const auto required=parent.united(collect_outer(join->expressions())).united(collect_outer(predicates)).difference(keys(equivalence));
+        const auto type=join->join_type();
+        bool push_left=dynamic_cast<const LeftOuter*>(type.get())||LeftSemiOrAnti::unapply(type)||dynamic_cast<const FullOuter*>(type.get())||SubExprUtils::has_outer_references(*join->left());
+        const bool push_right=dynamic_cast<const RightOuter*>(type.get())||dynamic_cast<const FullOuter*>(type.get())||SubExprUtils::has_outer_references(*join->right());
+        if(services_.decorrelate_join_predicate_enabled&&!push_left&&!push_right&&!predicates.empty())push_left=true;
+        auto left=push_left?run(join->left(),required,aggregated,under_set):Result{join->left(),{},Map{}};
+        auto right=push_right?run(join->right(),required,aggregated,under_set):Result{join->right(),{},Map{}};
+        auto mapping=left.mapping.concat(right.mapping).concat(equivalence);
+        Exprs condition=services_.decorrelate_join_predicate_enabled?replace_all(correlated,mapping):Exprs{};condition=concat(condition,uncorrelated);
+        for(const auto &entry:left.mapping.iterator())if(const auto r=right.mapping.get(*entry.first))condition.push_back(bind(std::make_shared<EqualNullSafe>(entry.second,*r)));
+        return {std::make_shared<Join>(left.plan,right.plan,type,conjunction(condition),join->hint()),concat(concat(left.conditions,right.conditions),equalities),mapping};
+    }
+    if(dynamic_cast<const Union*>(plan.get())||dynamic_cast<const SetOperation*>(plan.get())){
+        const auto collected=collect_outer_tree(plan);const auto required=parent.united(collected);LogicalPlan::Children children;std::optional<Result> first;
+        for(const auto &child:plan->children()){
+            auto result=run(child,required,aggregated,true);const auto attrs=child->output();Names output(attrs.begin(),attrs.end());
+            const auto projections=services_.decorrelate_union_or_set_op_under_limit_enabled?required:collected;
+            for(const auto &a:projections.iterator()){const auto mapped=result.mapping.get(*a);if(!mapped)throw std::logic_error("set-operation domain projection missing mapping");output.push_back(*mapped);}
+            children.push_back(std::make_shared<Project>(output,result.plan));if(!first)first=result;
+        }
+        if(!first)throw std::logic_error("empty correlated set operation");return {plan->with_new_children(children),first->conditions,first->mapping};
+    }
+    if(const auto generate=std::dynamic_pointer_cast<const Generate>(plan);generate&&generate->required_child_output().empty()){
+        auto result=run(generate->child(),parent.united(collect_outer(generate->expressions())),aggregated);
+        auto generator=std::dynamic_pointer_cast<const Generator>(replace_outer(generate->generator(),result.mapping));if(!generator)throw std::logic_error("correlation replacement lost generator");
+        result.plan=std::make_shared<Generate>(generator,generate->unrequired_child_index(),generate->outer(),generate->qualifier(),generate->generator_output(),result.plan);return result;
+    }
+    if(const auto unary=std::dynamic_pointer_cast<const UnaryNode>(plan)){
+        if(!collect_outer(unary->expressions()).empty())throw std::invalid_argument("correlated column not allowed in this unary operator");
+        auto result=run(unary->child(),parent,aggregated,under_set);result.plan=plan->with_new_children({result.plan});return result;
+    }
+    throw std::invalid_argument("unsupported correlated plan in DecorrelateInnerQuery: "+plan->node_name());
+}
+}
+std::pair<LogicalPlan::Ptr,Expression::Children> DecorrelateInnerQuery::apply(const LogicalPlan::Ptr &inner,
+    const LogicalPlan::Ptr &outer,const DecorrelateInnerQueryServices &services,bool handle_count_bug){
+    if(!inner||!outer)throw std::invalid_argument("null decorrelation input plan");
+    auto result=Recursion(services,handle_count_bug).run(BooleanSimplification().apply(inner));
+    auto deduplicated=deduplicate(result.plan,result.conditions,outer->input_set());
+    return {deduplicated.first,SubExprUtils::strip_outer_references(deduplicated.second)};
+}
+} // namespace cspark::catalyst

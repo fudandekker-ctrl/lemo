@@ -1,0 +1,828 @@
+#include "cspark/native_planning/catalyst_map.hpp"
+#include "cspark/native_planning/catalyst_collation.hpp"
+#include "cspark/native_planning/catalyst_string_predicate.hpp"
+#include "cspark/native_planning/catalyst_string_unary.hpp"
+#include "cspark/native_planning/catalyst_math.hpp"
+#include "cspark/native_planning/catalyst_arithmetic.hpp"
+#include "cspark/catalyst/expressions/datetime_expressions.hpp"
+#include "cspark/catalyst/expressions/in_subquery.hpp"
+#include "cspark/catalyst/expressions/generators.hpp"
+#include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/native_planning/catalyst_callable.hpp"
+#include "cspark/native_planning/catalyst_case_conversion.hpp"
+#include "cspark/native_planning/catalyst_concat.hpp"
+#include "cspark/native_planning/catalyst_least.hpp"
+#include "cspark/catalyst/expressions/apply_function_expression.hpp"
+#include <duckdb/planner/expression_iterator.hpp>
+#include "cspark/catalyst/expressions/literal.hpp"
+#include "cspark/catalyst/expressions/collection_operations.hpp"
+#include "cspark/catalyst/expressions/higher_order_functions.hpp"
+#include "cspark/catalyst/expressions/string_expressions.hpp"
+#include "cspark/catalyst/expressions/boolean_expressions.hpp"
+#include <duckdb/planner/expression/bound_conjunction_expression.hpp>
+#include <duckdb/planner/expression/bound_comparison_expression.hpp>
+#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
+#include "cspark/catalyst/expressions/coalesce.hpp"
+#include "cspark/catalyst/expressions/conditional_expressions.hpp"
+#include "cspark/catalyst/expressions/null_expressions.hpp"
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <duckdb/planner/expression/bound_case_expression.hpp>
+#include <duckdb/planner/expression/bound_reference_expression.hpp>
+#include <duckdb/planner/expression/bound_operator_expression.hpp>
+#include <duckdb/planner/expression/bound_lambda_expression.hpp>
+#include <duckdb/planner/expression_binder.hpp>
+#include <duckdb/main/client_context.hpp>
+#include <duckdb/common/exception/binder_exception.hpp>
+#include <duckdb/common/error_data.hpp>
+#include <duckdb/common/type_visitor.hpp>
+#include <duckdb/planner/expression/bound_cast_expression.hpp>
+#include <duckdb/function/cast/cast_function_set.hpp>
+
+namespace cspark {
+namespace c = catalyst;
+namespace d = duckdb;
+namespace {
+d::ExpressionType comparison_operation(const c::BinaryComparison &expression) {
+    if (dynamic_cast<const c::EqualTo *>(&expression)) return d::ExpressionType::COMPARE_EQUAL;
+    if (dynamic_cast<const c::EqualNullSafe *>(&expression)) return d::ExpressionType::COMPARE_NOT_DISTINCT_FROM;
+    if (dynamic_cast<const c::LessThan *>(&expression)) return d::ExpressionType::COMPARE_LESSTHAN;
+    if (dynamic_cast<const c::LessThanOrEqual *>(&expression)) return d::ExpressionType::COMPARE_LESSTHANOREQUALTO;
+    if (dynamic_cast<const c::GreaterThan *>(&expression)) return d::ExpressionType::COMPARE_GREATERTHAN;
+    if (dynamic_cast<const c::GreaterThanOrEqual *>(&expression)) return d::ExpressionType::COMPARE_GREATERTHANOREQUALTO;
+    throw std::invalid_argument("Unported native comparison description");
+}
+// Fixed builtin comparison kernels produce Boolean values for these native
+// representations. Collation/alias/extension and UNION domains need separate proof.
+bool comparison_preserves_non_null(const d::LogicalType &type) {
+    return !d::TypeVisitor::Contains(type, [](const d::LogicalType &part) {
+        if (part.HasAlias() || part.id() == d::LogicalTypeId::UNION ||
+            (part.id() == d::LogicalTypeId::VARCHAR && !d::StringType::GetCollation(part).empty())) return true;
+        switch (part.InternalType()) {
+        case d::PhysicalType::BOOL: case d::PhysicalType::INT8: case d::PhysicalType::INT16:
+        case d::PhysicalType::INT32: case d::PhysicalType::INT64: case d::PhysicalType::INT128:
+        case d::PhysicalType::UINT8: case d::PhysicalType::UINT16: case d::PhysicalType::UINT32:
+        case d::PhysicalType::UINT64: case d::PhysicalType::UINT128: case d::PhysicalType::FLOAT:
+        case d::PhysicalType::DOUBLE: case d::PhysicalType::VARCHAR: case d::PhysicalType::INTERVAL:
+        case d::PhysicalType::STRUCT: case d::PhysicalType::LIST: case d::PhysicalType::ARRAY: return false;
+        default: return true;
+        }
+    });
+}
+} // namespace
+// Each compile owns its lexical frames. The frame contains only native plan
+// definitions; DuckDB owns all per-row/per-element values and execution state.
+struct CatalystExpressionCompiler::CompilationScope {
+    CompilationScope *parent = nullptr;
+    std::vector<d::LogicalType> slots;
+    std::vector<std::shared_ptr<const c::NamedLambdaVariable>> parameters;
+    struct Capture {
+        c::Expression::Ptr source;
+        d::idx_t slot;
+    };
+    std::vector<Capture> captured;
+    d::vector<d::unique_ptr<d::Expression>> native_captures;
+};
+d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile(const c::Expression::Ptr &expression) const {
+    if (!expression || !expression->resolved()) throw std::invalid_argument("Catalyst native compilation requires a resolved expression");
+    CompilationScope scope;
+    for (size_t i = 0; i < input_.size(); ++i) scope.slots.push_back(input_[i]->data_type());
+    return compile_bound(c::BindReferences::bind_reference(expression, input_), scope);
+}
+std::optional<bool> CatalystExpressionCompiler::qualify_up_cast(const d::LogicalType &source, const d::LogicalType &target) const {
+    if (!source.IsComplete() || !target.IsComplete()) throw std::invalid_argument("UpCast qualification requires complete native types");
+    const auto supported = [](const d::LogicalType &type) {
+        return !type.HasAlias() && (type.IsIntegral() || type.id() == d::LogicalTypeId::DECIMAL);
+    };
+    if (!supported(source) || !supported(target)) return {};
+    std::optional<bool> qualification;
+    connection_.context->RunFunctionInTransaction([&] {
+        if (!d::CastFunctionSet::Get(*connection_.context).CanOverrideDefaultCast(source, target))
+            qualification = d::BoundCastExpression::CastIsInvertible(source, target);
+    });
+    return qualification;
+}
+bool CatalystExpressionCompiler::is_safe_numeric_widening(const d::LogicalType &source, const d::LogicalType &target) const {
+    if (!source.IsComplete() || !target.IsComplete()) throw std::invalid_argument("numeric cast proof requires complete native types");
+    const auto numeric = [](const d::LogicalType &type) {
+        return !type.HasAlias() && (type.IsIntegral() || type.id() == d::LogicalTypeId::DECIMAL ||
+            type.id() == d::LogicalTypeId::FLOAT || type.id() == d::LogicalTypeId::DOUBLE);
+    };
+    if (!numeric(source) || !numeric(target)) return false;
+    bool safe = false;
+    connection_.context->RunFunctionInTransaction([&] {
+        // Default-only registration probing never invokes the unused user bind callback.
+        safe = !d::CastFunctionSet::Get(*connection_.context).CanOverrideDefaultCast(source, target) &&
+            d::BoundCastExpression::CastIsInvertible(source, target);
+    });
+    return safe;
+}
+std::shared_ptr<const c::Cast> CatalystExpressionCompiler::bind_cast(const std::shared_ptr<const c::Cast> &expression) const {
+    if (!expression || !expression->child()->resolved()) throw std::invalid_argument("Cast binding requires a resolved child");
+    // Type-only binding must never evaluate the actual child (including a
+    // constant that would throw). Input slot 0 is a metadata binding probe.
+    const auto source = expression->child()->data_type();
+    auto native = bind_native_cast(connection_, d::make_uniq<d::BoundReferenceExpression>(source, 0),
+        expression->data_type(), expression->is_try_cast());
+    if (!native->GetReturnType().EqualsIncludingCollation(expression->data_type()))
+        throw std::invalid_argument("Native cast binding returned a different target type");
+    const auto facts = native_expression_properties(*native);
+    c::NativeCastBinding binding{source, expression->data_type(), expression->mode(), facts.consistent,
+        facts.volatile_expression, facts.can_throw, native->PropagatesNullValues()};
+    const auto *reference = dynamic_cast<const d::BoundReferenceExpression *>(native.get());
+    binding.identity = reference && reference->Index() == 0 && source.EqualsIncludingCollation(expression->data_type());
+    binding.safe_numeric_widening = is_safe_numeric_widening(source, expression->data_type());
+    return expression->with_native_binding(std::move(binding));
+}
+std::shared_ptr<const c::BinaryComparison> CatalystExpressionCompiler::bind_equality(const std::shared_ptr<const c::BinaryComparison> &expression) const {
+    if (!expression || (!dynamic_cast<const c::EqualTo *>(expression.get()) && !dynamic_cast<const c::EqualNullSafe *>(expression.get())))
+        throw std::invalid_argument("Equality binding requires an equality description");
+    return bind_comparison(expression);
+}
+std::shared_ptr<const c::BinaryComparison> CatalystExpressionCompiler::bind_comparison(const std::shared_ptr<const c::BinaryComparison> &expression) const {
+    if (!expression || !expression->children_resolved()) throw std::invalid_argument("Comparison binding requires resolved operands");
+    comparison_operation(*expression); // Reject unported subclasses before publishing facts.
+    const auto type = expression->left()->data_type();
+    if (!type.EqualsIncludingCollation(expression->right()->data_type())) throw std::invalid_argument("Comparison binding requires identically typed operands");
+    const bool ordering = expression->is_ordering_comparison();
+    const std::vector<d::ExpressionType> operations = ordering ? std::vector<d::ExpressionType>{
+        d::ExpressionType::COMPARE_LESSTHAN,d::ExpressionType::COMPARE_LESSTHANOREQUALTO,
+        d::ExpressionType::COMPARE_GREATERTHAN,d::ExpressionType::COMPARE_GREATERTHANOREQUALTO} :
+        std::vector<d::ExpressionType>{d::ExpressionType::COMPARE_EQUAL,d::ExpressionType::COMPARE_NOT_DISTINCT_FROM};
+    c::NativeComparisonBinding binding{type,true,false,false,true,!ordering && type.IsIntegral() && !type.HasAlias(),ordering};
+    binding.non_null_inputs_produce_non_null = comparison_preserves_non_null(type);
+    // Share conservative type facts across each source canonicalization family.
+    // Type-only slot probes never evaluate the user's children.
+    for (auto operation : operations) {
+        auto native = bind_native_comparison(connection_,d::make_uniq<d::BoundReferenceExpression>(type,0),
+            d::make_uniq<d::BoundReferenceExpression>(type,1),operation);
+        const auto facts = native_expression_properties(*native);
+        // PushCollation can consult session defaults and user collations even
+        // when input_type itself has no collation. Prove the actual operands
+        // stayed direct references; unknown transformations remain conservative.
+        const auto *function = dynamic_cast<const d::BoundFunctionExpression *>(native.get());
+        bool direct = function && function->GetChildren().size() == 2;
+        if (direct) for (size_t i = 0; i < 2; ++i) {
+            const auto *reference = dynamic_cast<const d::BoundReferenceExpression *>(function->GetChildren()[i].get());
+            direct = direct && reference && reference->Index() == i && reference->GetReturnType().EqualsIncludingCollation(type);
+        }
+        binding.non_null_inputs_produce_non_null &= direct;
+        binding.consistent &= facts.consistent;
+        binding.volatile_expression |= facts.volatile_expression;
+        binding.can_throw |= facts.can_throw;
+        if (operation != d::ExpressionType::COMPARE_NOT_DISTINCT_FROM) binding.null_intolerant &= native->PropagatesNullValues();
+    }
+    // Equality substitution additionally needs value-identity proof; nocase
+    // strings and signed floating zero remain excluded as before.
+    return expression->with_native_binding(std::move(binding));
+}
+std::shared_ptr<const c::SortOrder> CatalystExpressionCompiler::bind_order(const std::shared_ptr<const c::SortOrder> &order) const {
+    if (!order || !order->children_resolved()) throw std::invalid_argument("Native order binding requires resolved key descriptions");
+    const auto type=order->data_type();
+    auto native=prepare_native_order_key(connection_,d::make_uniq<d::BoundReferenceExpression>(type,0));
+    return order->with_native_binding({type,native->GetReturnType()});
+}
+std::shared_ptr<const c::InSubquery> CatalystExpressionCompiler::bind_in_subquery(const std::shared_ptr<const c::InSubquery> &expression) const {
+    if (!expression || !expression->children_resolved()) throw std::invalid_argument("InSubquery binding requires resolved children");
+    const auto check = expression->check_input_data_types();
+    if (check.message != "NATIVE_IN_SUBQUERY_NOT_BOUND" && check.is_failure()) throw std::invalid_argument(check.message);
+    c::NativeInSubqueryBinding binding;
+    for (const auto &value : expression->values()) binding.value_types.push_back(value->data_type());
+    for (const auto &value : expression->query()->child_outputs()) binding.query_types.push_back(value->data_type());
+    auto value = expression->value();
+    if (const auto row = std::dynamic_pointer_cast<const c::CreateNamedStruct>(value); expression->values().size() > 1 && row) {
+        const auto prepared = bind_named_struct(row); binding.row = prepared->native_binding(); value = prepared;
+    }
+    const auto order = bind_order(std::make_shared<c::SortOrder>(value, c::SortDirection::ascending()));
+    binding.ordering = *order->native_binding();
+    return expression->with_native_binding(std::move(binding));
+}
+std::shared_ptr<const c::In> CatalystExpressionCompiler::bind_in(const std::shared_ptr<const c::In> &expression) const {
+    if (!expression || !expression->children_resolved()) throw std::invalid_argument("In binding requires resolved operands");
+    const auto type = expression->value()->data_type();
+    d::vector<d::unique_ptr<d::Expression>> probes;
+    for (const auto &child : expression->children()) {
+        if (!type.EqualsIncludingCollation(child->data_type())) throw std::invalid_argument("In binding requires identically typed operands");
+        probes.push_back(d::make_uniq<d::BoundReferenceExpression>(type, probes.size()));
+    }
+    auto native = bind_native_in(connection_, std::move(probes), expression->legacy_null_in_empty_behavior());
+    const auto facts = native_expression_properties(*native);
+    return expression->with_native_binding({type, expression->list().size(), expression->legacy_null_in_empty_behavior(),
+        facts.consistent, facts.volatile_expression, facts.can_throw});
+}
+std::shared_ptr<const c::InSet> CatalystExpressionCompiler::bind_in_set(const std::shared_ptr<const c::InSet> &expression) const {
+    if (!expression || !expression->child()->resolved()) throw std::invalid_argument("InSet binding requires a resolved child");
+    const auto type = expression->child()->data_type();
+    d::vector<d::unique_ptr<d::Expression>> probes;
+    probes.push_back(d::make_uniq<d::BoundReferenceExpression>(type, 0));
+    for (const auto &value : expression->hset()) {
+        if (!type.EqualsIncludingCollation(value.type())) throw std::invalid_argument("InSet binding requires identically typed operands");
+        // Native comparison preparation distinguishes literal constants from
+        // references. Keep the real static candidates; only the user's child
+        // is a non-evaluated slot probe.
+        probes.push_back(d::make_uniq<d::BoundConstantExpression>(value));
+    }
+    auto native = bind_native_in(connection_, std::move(probes), expression->legacy_null_in_empty_behavior());
+    const auto facts = native_expression_properties(*native);
+    return expression->with_native_binding({type, expression->hset().size(), expression->legacy_null_in_empty_behavior(),
+        facts.consistent, facts.volatile_expression, facts.can_throw});
+}
+std::shared_ptr<const c::SpecifiedWindowFrame> CatalystExpressionCompiler::bind_window_frame(
+    const std::shared_ptr<const c::SpecifiedWindowFrame> &frame) const {
+    if (!frame) throw std::invalid_argument("null native window frame");
+    const auto check = frame->check_input_data_types();
+    // Structural/type failures take precedence. Never execute an expression
+    // merely to check a frame that has already failed an earlier source rule.
+    if (check.message != "NATIVE_WINDOW_FRAME_COMPARISON_NOT_BOUND") return frame;
+    auto comparison = bind_comparison(std::make_shared<c::GreaterThan>(frame->lower(), frame->upper()));
+    const auto value = evaluate_constant(comparison);
+    if (value.type() != d::LogicalType::BOOLEAN) throw std::logic_error("native frame comparison is not BOOLEAN");
+    return frame->with_native_comparison({frame->lower(), frame->upper(), !value.IsNull() && value.GetValue<bool>()});
+}
+std::shared_ptr<const c::WindowSpecDefinition> CatalystExpressionCompiler::bind_window_spec(
+    const std::shared_ptr<const c::WindowSpecDefinition> &spec) const {
+    if (!spec) throw std::invalid_argument("null native window specification");
+    auto frame = spec->frame_specification();
+    if (auto specified = std::dynamic_pointer_cast<const c::SpecifiedWindowFrame>(frame)) frame = bind_window_frame(specified);
+    c::SortOrder::Ordering orders;
+    for (const auto &order : spec->order_spec()) orders.push_back(order->child()->resolved() ? bind_order(order) : order);
+    auto result = c::CurrentOrigin::with_origin(spec->origin(), [&] {
+        return std::make_shared<const c::WindowSpecDefinition>(spec->partition_spec(), std::move(orders), std::move(frame), spec->native_binding());
+    });
+    result->copy_tags_from(*spec);
+    if (result->check_input_data_types().message != "NATIVE_RANGE_FRAME_NOT_BOUND") return result;
+    const auto specified = std::dynamic_pointer_cast<const c::SpecifiedWindowFrame>(result->frame_specification());
+    if (!specified->children_resolved() || !result->order_spec()[0]->child()->resolved()) return result;
+    const auto order_type = result->order_spec()[0]->data_type();
+    const auto offset_type = specified->value_boundary()[0]->data_type();
+    bool accepted = true;
+    for (const auto &operation : {std::string("+"), std::string("-")}) {
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(order_type, 0));
+        arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(offset_type, 1));
+        try { bind_native_scalar(connection_, "main", operation, std::move(arguments), true); }
+        catch (const std::exception &error) {
+            // RunFunctionInTransaction preserves native ErrorData, but may
+            // rethrow it without the original C++ exception subclass.
+            const d::ErrorData native_error(error);
+            const auto subtype = native_error.ExtraInfo().find("error_subtype");
+            if (native_error.Type() != d::ExceptionType::BINDER || subtype == native_error.ExtraInfo().end() ||
+                subtype->second != "NO_MATCHING_FUNCTION") throw;
+            accepted = false; break;
+        }
+    }
+    return result->with_native_binding({order_type, offset_type, accepted});
+}
+std::optional<c::AnnotatedType> CatalystExpressionCompiler::find_unpivot_type(const std::vector<c::AnnotatedType> &inputs) const {
+    std::vector<d::LogicalType> types; for (const auto &input : inputs) types.push_back(input.native_type);
+    const auto target = find_native_unpivot_type(connection_, types);
+    if (!target) return {};
+    return c::AnnotatedType(*target, c::merge_common_type_annotations(*target, inputs));
+}
+std::optional<c::AnnotatedType> CatalystExpressionCompiler::find_set_operation_type(const std::vector<c::AnnotatedType> &inputs,
+    bool can_contain_nulls) const {
+    std::vector<d::LogicalType> types;
+    for (const auto &input : inputs) types.push_back(input.native_type);
+    const auto target = find_native_set_operation_type(connection_, types, can_contain_nulls);
+    return c::AnnotatedType(target, c::merge_common_type_annotations(target, inputs));
+}
+c::TypeCheckResult CatalystExpressionCompiler::check_grouping_type(const d::LogicalType &type) const {
+    if (native_grouping_type_supported(connection_, type)) return {};
+    return {c::TypeCheckResult::Kind::DataTypeMismatch, "native grouping key type is unsupported", {}};
+}
+d::BoundOrderByNode CatalystExpressionCompiler::compile_order(const c::SortOrder &order) const {
+    if (!order.resolved()) throw std::invalid_argument("Native order compilation requires resolved key descriptions with capability binding");
+    auto key=prepare_native_order_key(connection_,compile(order.child()));
+    if (!key->GetReturnType().EqualsIncludingCollation(order.native_binding()->prepared_type))
+        throw std::invalid_argument("Native order preparation differs from bound type facts");
+    return d::BoundOrderByNode(order.is_ascending() ? d::OrderType::ASCENDING : d::OrderType::DESCENDING,
+        order.null_ordering().is_nulls_first() ? d::OrderByNullType::NULLS_FIRST : d::OrderByNullType::NULLS_LAST,std::move(key));
+}
+std::shared_ptr<const c::UpdateFields> CatalystExpressionCompiler::bind_update_fields(const std::shared_ptr<const c::UpdateFields> &expression) const {
+    if (!expression || !expression->children_resolved()) throw std::invalid_argument("native UpdateFields binding requires resolved children");
+    const auto check = expression->check_input_data_types();
+    if (check.is_success()) return expression;
+    if (check.message != "NATIVE_UPDATE_FIELDS_NOT_BOUND") throw std::invalid_argument(check.message);
+    c::NativeUpdateFieldsBinding binding;
+    d::vector<d::unique_ptr<d::Expression>> values;
+    for (const auto &field : expression->new_fields()) {
+        binding.names.push_back(field.name);
+        binding.types.push_back(field.data_type);
+        values.push_back(d::make_uniq<d::BoundReferenceExpression>(field.data_type, 0));
+    }
+    auto constructor = bind_native_struct(connection_, binding.names, std::move(values));
+    binding.result_type = constructor->GetReturnType();
+    return expression->with_native_binding(std::move(binding));
+}
+std::shared_ptr<const c::Stack> CatalystExpressionCompiler::bind_stack(const std::shared_ptr<const c::Stack> &expression) const {
+    if (!expression || !expression->children_resolved()) throw std::invalid_argument("native Stack binding requires resolved children");
+    const auto check = expression->check_input_data_types();
+    if (check.is_success() || check.message != "NATIVE_STACK_NUM_ROWS_NOT_BOUND") return expression;
+    const auto value = evaluate_constant(expression->children()[0]);
+    if (value.type() != d::LogicalType::INTEGER) throw std::logic_error("native Stack numRows type changed");
+    return expression->with_native_binding({expression->children()[0], value.IsNull() ? 0 : value.GetValue<int32_t>()});
+}
+std::shared_ptr<const c::CreateNamedStruct> CatalystExpressionCompiler::bind_named_struct(const std::shared_ptr<const c::CreateNamedStruct> &expression) const {
+    if (!expression || !expression->children_resolved()) throw std::invalid_argument("native struct binding requires resolved children");
+    const auto check = expression->check_input_data_types();
+    if (check.is_success() || check.message != "NATIVE_NAMED_STRUCT_NOT_BOUND") return expression;
+    c::NativeNamedStructBinding binding;
+    binding.name_expressions = expression->name_exprs();
+    std::vector<std::string> names;
+    bool has_null = false;
+    for (const auto &name : binding.name_expressions) {
+        const auto value = evaluate_constant(name);
+        if (value.IsNull()) { binding.names.push_back({}); has_null = true; }
+        else { auto text = value.GetValue<std::string>(); binding.names.push_back(text); names.push_back(std::move(text)); }
+    }
+    d::vector<d::unique_ptr<d::Expression>> arguments;
+    for (const auto &value : expression->val_exprs()) {
+        const auto type = value->data_type(); binding.value_types.push_back(type);
+        arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(type, 0));
+    }
+    if (!has_null) binding.result_type = bind_native_struct(connection_, names, std::move(arguments))->GetReturnType();
+    auto result = expression->with_native_binding(std::move(binding));
+    result->check_input_data_types(); return result;
+}
+bool CatalystExpressionCompiler::map_lookup_rewrite_keys_safe(const c::CreateMap &map, const c::Expression::Ptr &key) const {
+    const auto check = map.check_input_data_types();
+    if (check.is_failure()) throw std::invalid_argument(check.message);
+    if (!key || !key->resolved()) throw std::invalid_argument("map rewrite requires resolved lookup key");
+    const auto key_type = d::MapType::KeyType(map.data_type());
+    if (!key_type.EqualsIncludingCollation(key->data_type())) throw std::invalid_argument("map lookup key type differs");
+    const bool unsupported = d::TypeVisitor::Contains(key_type, [&](const d::LogicalType &type) {
+        // Visit original types: VisitReplace rebuilds containers and can erase
+        // their alias. UNION equality can be NULL for an active NULL member;
+        // nested INTERVAL sort keys are not normalized like SQL equality.
+        if (type.HasAlias() || type.id() == d::LogicalTypeId::UNION || type.id() == d::LogicalTypeId::INTERVAL)
+            return true;
+        // These specialized representations require a separate equality proof.
+        if (type.id() == d::LogicalTypeId::BIGNUM || type.id() == d::LogicalTypeId::BIT ||
+            type.id() == d::LogicalTypeId::TYPE || type.id() == d::LogicalTypeId::GEOMETRY ||
+            type.id() == d::LogicalTypeId::VARIANT) return true;
+        if (type.id() == d::LogicalTypeId::VARCHAR && !d::StringType::GetCollation(type).empty()) return true;
+        // Same physical dispatch supported by fixed ListSearchOp, which is
+        // called by map_extract_value. This is a type proof, not a value kernel.
+        switch (type.InternalType()) {
+        case d::PhysicalType::BOOL: case d::PhysicalType::INT8: case d::PhysicalType::INT16:
+        case d::PhysicalType::INT32: case d::PhysicalType::INT64: case d::PhysicalType::INT128:
+        case d::PhysicalType::UINT8: case d::PhysicalType::UINT16: case d::PhysicalType::UINT32:
+        case d::PhysicalType::UINT64: case d::PhysicalType::UINT128: case d::PhysicalType::FLOAT:
+        case d::PhysicalType::DOUBLE: case d::PhysicalType::VARCHAR: case d::PhysicalType::INTERVAL:
+        case d::PhysicalType::STRUCT: case d::PhysicalType::LIST: case d::PhysicalType::ARRAY: return false;
+        default: return true;
+        }
+    });
+    if (unsupported) return false;
+    auto equality = bind_native_comparison(connection_, d::make_uniq<d::BoundReferenceExpression>(key_type, 0),
+        d::make_uniq<d::BoundReferenceExpression>(key_type, 1), d::ExpressionType::COMPARE_EQUAL);
+    const auto *comparison = dynamic_cast<const d::BoundFunctionExpression *>(equality.get());
+    if (!comparison || !d::BoundComparisonExpression::IsComparison(*comparison) ||
+        d::BoundComparisonExpression::Left(*comparison).GetExpressionClass() != d::ExpressionClass::BOUND_REF ||
+        d::BoundComparisonExpression::Right(*comparison).GetExpressionClass() != d::ExpressionClass::BOUND_REF) return false;
+    c::Expression::Children validation;
+    for (const auto &part : map.keys()) {
+        if (!part->foldable() || !part->deterministic() || part->throwable()) return false;
+        validation.push_back(part);
+        validation.push_back(std::make_shared<c::Literal>(d::Value::INTEGER(0)));
+    }
+    auto result = evaluate_for_folding(std::make_shared<c::CreateMap>(std::move(validation), map.use_string_type_when_empty()));
+    return result.value() != nullptr; // NULL/duplicate keys retain original runtime validation.
+}
+c::ConstantEvaluation CatalystExpressionCompiler::evaluate_for_folding(const c::Expression::Ptr &expression) const {
+    // Compile/rebind outside the recoverable-evaluation boundary. An invalid
+    // plan, missing function or changed environment must never become a tag.
+    auto native = compile(expression);
+    const auto facts = native_expression_properties(*native);
+    if (!facts.foldable || !facts.consistent || facts.volatile_expression)
+        return c::ConstantEvaluation::not_foldable();
+    try {
+        return c::ConstantEvaluation::evaluated(evaluate_native_constant(connection_, *native));
+    } catch (const d::Exception &error) {
+        // Use the fixed engine's execution-error classification, not message
+        // matching or a C++ approximation of SQL failure domains.
+        if (!d::Exception::IsExecutionError(d::ErrorData(error).Type())) throw;
+        return c::ConstantEvaluation::failed(std::current_exception());
+    }
+}
+d::Value CatalystExpressionCompiler::evaluate_constant(const c::Expression::Ptr &expression) const {
+    auto native = compile(expression);
+    return evaluate_native_constant(connection_, *native);
+}
+d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::Expression::Ptr &expression, CompilationScope &scope) const {
+    const auto compile_child = [&](const c::Expression::Ptr &child) { return compile_bound(child, scope); };
+    d::unique_ptr<d::Expression> result;
+    if (auto literal = std::dynamic_pointer_cast<const c::Literal>(expression)) {
+        result = d::make_uniq<d::BoundConstantExpression>(literal->value());
+    } else if (auto least = std::dynamic_pointer_cast<const c::Least>(expression)) {
+        result = restore_native_least(connection_, *least);
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        for (const auto &child : least->children()) arguments.push_back(compile_child(child));
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result, [&](auto &reference, auto &node) {
+            if (reference.Index() >= arguments.size() || !reference.GetReturnType().EqualsIncludingCollation(arguments[reference.Index()]->GetReturnType()))
+                throw std::logic_error("Least native operand layout changed");
+            node = arguments[reference.Index()]->Copy();
+        });
+    } else if (auto concat = std::dynamic_pointer_cast<const c::Concat>(expression)) {
+        result = restore_native_concat(connection_,*concat);
+        d::vector<d::unique_ptr<d::Expression>> arguments;for(const auto &child:concat->children())arguments.push_back(compile_child(child));
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,[&](auto &reference,auto &node){
+            if(reference.Index()>=arguments.size()||!reference.GetReturnType().EqualsIncludingCollation(arguments[reference.Index()]->GetReturnType()))throw std::logic_error("Native Concat argument layout differs");
+            node=arguments[reference.Index()]->Copy();
+        });
+    } else if (auto math = std::dynamic_pointer_cast<const c::LeafMathExpression>(expression)) {
+        result = restore_native_leaf_math(connection_, *math);
+    } else if (auto math = std::dynamic_pointer_cast<const c::BinaryMathExpression>(expression)) {
+        result = restore_native_binary_math(connection_, *math);
+        std::vector<d::unique_ptr<d::Expression>> arguments;
+        for (const auto &child : math->children()) arguments.push_back(compile_child(child));
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result, [&](auto &reference, auto &node) {
+            if (reference.Index() >= arguments.size() || !reference.GetReturnType().EqualsIncludingCollation(arguments[reference.Index()]->GetReturnType()))
+                throw std::logic_error("Native binary math argument layout differs");
+            node = arguments[reference.Index()]->Copy();
+        });
+    } else if (auto string_unary = std::dynamic_pointer_cast<const c::Length>(expression)) {
+        result=restore_native_string_unary(connection_,*string_unary);const auto argument=compile_child(string_unary->child());
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,[&](auto &reference,auto &node){
+            if(reference.Index()!=0 || !reference.GetReturnType().EqualsIncludingCollation(argument->GetReturnType()))throw std::logic_error("Native string unary argument layout differs");
+            node=argument->Copy();
+        });
+    } else if (auto string_unary = std::dynamic_pointer_cast<const c::BitLength>(expression)) {
+        result=restore_native_string_unary(connection_,*string_unary);const auto argument=compile_child(string_unary->child());
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,[&](auto &reference,auto &node){
+            if(reference.Index()!=0 || !reference.GetReturnType().EqualsIncludingCollation(argument->GetReturnType()))throw std::logic_error("Native string unary argument layout differs");
+            node=argument->Copy();
+        });
+    } else if (auto string_unary = std::dynamic_pointer_cast<const c::OctetLength>(expression)) {
+        result=restore_native_string_unary(connection_,*string_unary);const auto argument=compile_child(string_unary->child());
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,[&](auto &reference,auto &node){
+            if(reference.Index()!=0 || !reference.GetReturnType().EqualsIncludingCollation(argument->GetReturnType()))throw std::logic_error("Native string unary argument layout differs");
+            node=argument->Copy();
+        });
+    } else if (auto string_unary = std::dynamic_pointer_cast<const c::Ascii>(expression)) {
+        result=restore_native_string_unary(connection_,*string_unary);const auto argument=compile_child(string_unary->child());
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,[&](auto &reference,auto &node){
+            if(reference.Index()!=0 || !reference.GetReturnType().EqualsIncludingCollation(argument->GetReturnType()))throw std::logic_error("Native string unary argument layout differs");
+            node=argument->Copy();
+        });
+    } else if (auto string_unary = std::dynamic_pointer_cast<const c::Chr>(expression)) {
+        result=restore_native_string_unary(connection_,*string_unary);const auto argument=compile_child(string_unary->child());
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,[&](auto &reference,auto &node){
+            if(reference.Index()!=0 || !reference.GetReturnType().EqualsIncludingCollation(argument->GetReturnType()))throw std::logic_error("Native string unary argument layout differs");
+            node=argument->Copy();
+        });
+    } else if (auto predicate = std::dynamic_pointer_cast<const c::StringPredicate>(expression)) {
+        result=restore_native_string_predicate(connection_,*predicate);
+        std::vector<d::unique_ptr<d::Expression>> arguments;for(const auto &child:predicate->children())arguments.push_back(compile_child(child));
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,[&](auto &reference,auto &node){
+            if(reference.Index()>=arguments.size() || !reference.GetReturnType().EqualsIncludingCollation(arguments[reference.Index()]->GetReturnType()))throw std::logic_error("Native string predicate argument layout differs");
+            node=arguments[reference.Index()]->Copy();
+        });
+    } else if (dynamic_cast<const c::MapSort *>(expression.get()) || dynamic_cast<const c::MapFromArrays *>(expression.get())) {
+        std::shared_ptr<const c::NativeMapFunctionDefinition> function;
+        if (auto sort = std::dynamic_pointer_cast<const c::MapSort>(expression)) {
+            if (!sort->binding_matches_input()) throw std::invalid_argument("MapSort input requires rebinding");
+            function = sort->definition();
+        } else {
+            auto arrays = std::dynamic_pointer_cast<const c::MapFromArrays>(expression);
+            if (!arrays->binding_matches_input()) throw std::invalid_argument("MapFromArrays input requires rebinding");
+            function = arrays->definition();
+        }
+        result = restore_native_map_function(connection_, *function);
+        std::vector<d::unique_ptr<d::Expression>> arguments;
+        for (const auto &child : expression->children()) arguments.push_back(compile_child(child));
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result, [&](auto &reference, auto &node) {
+            if (reference.Index() >= arguments.size() || !reference.GetReturnType().EqualsIncludingCollation(arguments[reference.Index()]->GetReturnType()))
+                throw std::invalid_argument("native MAP function argument layout differs");
+            node = arguments[reference.Index()]->Copy();
+        });
+    } else if (auto key = std::dynamic_pointer_cast<const c::CollationKey>(expression)) {
+        result=restore_native_collation_key(connection_,*key);
+        auto argument=compile_child(key->child());
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,[&](auto &reference,auto &node){
+            if(reference.Index()!=0 || !reference.GetReturnType().EqualsIncludingCollation(argument->GetReturnType()))
+                throw std::invalid_argument("Native collation key argument layout differs");
+            node=argument->Copy();
+        });
+    } else if (auto conversion = std::dynamic_pointer_cast<const c::CaseConversionExpression>(expression)) {
+        result = restore_native_case_conversion(connection_,*conversion);
+        const auto argument = compile_child(conversion->child());
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,[&](auto &reference,auto &node){
+            if(reference.Index()!=0||!reference.GetReturnType().EqualsIncludingCollation(argument->GetReturnType()))throw std::logic_error("Native case conversion argument layout differs");
+            node=argument->Copy();
+        });
+    } else if (auto apply = std::dynamic_pointer_cast<const c::ApplyFunctionExpression>(expression)) {
+        if (!apply->resolved()) throw std::invalid_argument("Native scalar arguments require rebinding");
+        result = restore_native_scalar_function(connection_,*apply->function());
+        std::vector<d::unique_ptr<d::Expression>> arguments;
+        for (const auto &child : apply->children()) arguments.push_back(compile_child(child));
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,
+            [&](d::BoundReferenceExpression &reference,d::unique_ptr<d::Expression> &node) {
+                if (reference.Index() >= arguments.size() ||
+                    !reference.GetReturnType().EqualsIncludingCollation(arguments[reference.Index()]->GetReturnType()))
+                    throw std::invalid_argument("Native scalar function slot/type mismatch");
+                node = arguments[reference.Index()]->Copy();
+            });
+    } else if (auto reference = std::dynamic_pointer_cast<const c::BoundReference>(expression)) {
+        if (reference->ordinal() < 0 || static_cast<size_t>(reference->ordinal()) >= input_.size()) throw std::invalid_argument("Catalyst bound reference outside input layout");
+        const auto &attribute = input_[static_cast<size_t>(reference->ordinal())];
+        if (!reference->data_type().EqualsIncludingCollation(attribute->data_type())) throw std::invalid_argument("Catalyst bound reference type differs from input layout");
+        if (!scope.parent) {
+            result = d::make_uniq<d::BoundReferenceExpression>(reference->data_type(), static_cast<d::storage_t>(reference->ordinal()));
+        }
+    } else if (auto variable = std::dynamic_pointer_cast<const c::NamedLambdaVariable>(expression)) {
+        for (size_t i = 0; i < scope.parameters.size(); ++i) {
+            const auto &parameter = scope.parameters[i];
+            if (parameter->expr_id() != variable->expr_id()) continue;
+            if (!parameter->data_type().EqualsIncludingCollation(variable->data_type()))
+                throw std::invalid_argument("lambda variable type differs from lexical parameter");
+            const auto slot = scope.parameters.size() - 1 - i;
+            if (i == 1) result = bind_native_zero_based_lambda_index(connection_, slot);
+            else result = d::make_uniq<d::BoundReferenceExpression>(variable->data_type(), slot);
+            break;
+        }
+        if (!result && !scope.parent) throw std::invalid_argument("lambda variable outside lexical scope");
+    } else if (auto transform = std::dynamic_pointer_cast<const c::ArrayTransform>(expression)) {
+        if (!transform->check_argument_data_types().is_success())
+            throw std::invalid_argument("ArrayTransform native compilation requires valid argument types");
+        auto argument = compile_child(transform->argument());
+        auto element = transform->element_variable();
+        auto index = transform->index_variable();
+        CompilationScope local;
+        local.parent = &scope;
+        local.parameters.push_back(element);
+        if (index) {
+            if (index->expr_id() == element->expr_id()) throw std::invalid_argument("duplicate lambda parameter identity");
+            local.parameters.push_back(index);
+            local.slots.push_back(d::LogicalType::BIGINT);
+        }
+        const auto type = argument->GetReturnType();
+        const auto element_type = type.id() == d::LogicalTypeId::LIST ? d::ListType::GetChildType(type) : d::ArrayType::GetChildType(type);
+        if (!element->data_type().EqualsIncludingCollation(element_type) || (index && index->data_type() != d::LogicalType::INTEGER))
+            throw std::invalid_argument("lambda parameter type differs from native input layout");
+        local.slots.push_back(element_type);
+        auto body = compile_bound(transform->function_for_eval(), local);
+        result = bind_native_list_transform(connection_, std::move(argument), std::move(body), local.parameters.size(), std::move(local.native_captures));
+    } else if (auto encoding = std::dynamic_pointer_cast<const c::Bin>(expression)) {
+        result=restore_native_bin(connection_,*encoding);
+        const auto argument=compile_child(encoding->child());
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,[&](auto &reference,auto &node) {
+            if (reference.Index()!=0 || !reference.GetReturnType().EqualsIncludingCollation(argument->GetReturnType()))
+                throw std::logic_error("Native encoding argument layout differs");
+            node=argument->Copy();
+        });
+    } else if (auto encoding = std::dynamic_pointer_cast<const c::Hex>(expression)) {
+        result=restore_native_hex(connection_,*encoding);
+        const auto argument=compile_child(encoding->child());
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,[&](auto &reference,auto &node) {
+            if (reference.Index()!=0 || !reference.GetReturnType().EqualsIncludingCollation(argument->GetReturnType()))
+                throw std::logic_error("Native encoding argument layout differs");
+            node=argument->Copy();
+        });
+    } else if (auto round = std::dynamic_pointer_cast<const c::RoundBase>(expression)) {
+        result=restore_native_round(connection_,*round);
+        const auto argument=compile_child(round->child());
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,[&](auto &reference,auto &node) {
+            if (reference.Index()!=0 || !reference.GetReturnType().EqualsIncludingCollation(argument->GetReturnType()))
+                throw std::logic_error("Native round argument layout differs");
+            node=argument->Copy();
+        });
+    } else if (auto factorial = std::dynamic_pointer_cast<const c::Factorial>(expression)) {
+        result=restore_native_factorial(connection_,*factorial);
+        const auto argument=compile_child(factorial->child());
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,[&](auto &reference,auto &node) {
+            if (reference.Index()!=0 || !reference.GetReturnType().EqualsIncludingCollation(argument->GetReturnType()))
+                throw std::logic_error("Native factorial argument layout differs");
+            node=argument->Copy();
+        });
+    } else if (auto math = std::dynamic_pointer_cast<const c::UnaryMathExpression>(expression)) {
+        result = restore_native_unary_math(connection_, *math);
+        auto child = compile_child(math->child());
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result, [&](auto &reference, auto &node) {
+            if (reference.Index() != 0 || !reference.GetReturnType().EqualsIncludingCollation(child->GetReturnType()))
+                throw std::invalid_argument("native unary math argument differs from bound input");
+            node = child->Copy();
+        });
+    } else if (auto date = std::dynamic_pointer_cast<const c::DateAdd>(expression)) {
+        if (!date->resolved()) throw std::invalid_argument("DateAdd requires DATE and prepared day count");
+        result = bind_native_date_days(connection_, false, compile_child(date->start_date()), compile_child(date->days()));
+    } else if (auto date = std::dynamic_pointer_cast<const c::DateSub>(expression)) {
+        if (!date->resolved()) throw std::invalid_argument("DateSub requires DATE and prepared day count");
+        result = bind_native_date_days(connection_, true, compile_child(date->start_date()), compile_child(date->days()));
+    } else if (auto arithmetic = std::dynamic_pointer_cast<const c::BinaryArithmetic>(expression)) {
+        result = restore_native_binary_arithmetic(connection_, *arithmetic);
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        for (const auto &child : arithmetic->children()) arguments.push_back(compile_child(child));
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result, [&](auto &reference, auto &node) {
+            if (reference.Index() >= arguments.size() || !reference.GetReturnType().EqualsIncludingCollation(arguments[reference.Index()]->GetReturnType()))
+                throw std::invalid_argument("native binary arithmetic slot differs from bound input");
+            node = arguments[reference.Index()]->Copy();
+        });
+    } else if (auto arithmetic = std::dynamic_pointer_cast<const c::UnaryArithmeticExpression>(expression)) {
+        result = restore_native_unary_arithmetic(connection_, *arithmetic);
+        auto child = compile_child(arithmetic->child());
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result, [&](auto &reference, auto &node) {
+            if (reference.Index() != 0 || !reference.GetReturnType().EqualsIncludingCollation(child->GetReturnType()))
+                throw std::invalid_argument("native unary arithmetic slot differs from bound input");
+            node = child->Copy();
+        });
+    } else if (auto positive = std::dynamic_pointer_cast<const c::UnaryPositive>(expression)) {
+        if (!positive->resolved()) throw std::invalid_argument("UnaryPositive requires prepared numeric or interval input");
+        result = compile_child(positive->replacement());
+    } else if (auto updated = std::dynamic_pointer_cast<const c::UpdateFields>(expression)) {
+        // Same symbolic evalExpr as upstream; all value computation stays in
+        // native CASE/struct construction/extraction, with no row interpreter.
+        auto rebound = bind_update_fields(updated);
+        if (!(rebound->native_binding() == updated->native_binding()))
+            throw std::invalid_argument("Native UpdateFields binding changed since analysis");
+        result = compile_child(updated->eval_expr());
+    } else if (auto array = std::dynamic_pointer_cast<const c::CreateArray>(expression)) {
+        const auto check = array->check_input_data_types();
+        if (check.is_failure()) throw std::invalid_argument(check.message);
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        for (const auto &element : array->children()) arguments.push_back(compile_child(element));
+        result = bind_native_scalar(connection_, "main", "list_value", std::move(arguments));
+        if (array->children().empty() && array->use_string_type_when_empty())
+            result = bind_native_cast(connection_, std::move(result), array->data_type());
+    } else if (auto map = std::dynamic_pointer_cast<const c::CreateMap>(expression)) {
+        const auto check = map->check_input_data_types();
+        if (check.is_failure()) throw std::invalid_argument(check.message);
+        auto keys = compile_child(std::make_shared<c::CreateArray>(map->keys(), map->use_string_type_when_empty()));
+        auto values = compile_child(std::make_shared<c::CreateArray>(map->values(), map->use_string_type_when_empty()));
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        arguments.push_back(std::move(keys));
+        arguments.push_back(std::move(values));
+        result = bind_native_scalar(connection_, "main", "map", std::move(arguments));
+    } else if (auto keys = std::dynamic_pointer_cast<const c::MapKeys>(expression)) {
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        arguments.push_back(compile_child(keys->child()));
+        result = bind_native_scalar(connection_, "main", "map_keys", std::move(arguments));
+    } else if (auto values = std::dynamic_pointer_cast<const c::MapValues>(expression)) {
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        arguments.push_back(compile_child(values->child()));
+        result = bind_native_scalar(connection_, "main", "map_values", std::move(arguments));
+    } else if (auto size = std::dynamic_pointer_cast<const c::Size>(expression)) {
+        const auto check = size->check_input_data_types();
+        if (check.is_failure()) throw std::invalid_argument(check.message);
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        arguments.push_back(compile_child(size->child()));
+        result = bind_native_scalar(connection_, "main", "cardinality", std::move(arguments));
+        result = bind_native_cast(connection_, std::move(result), d::LogicalType::INTEGER);
+        if (size->legacy_size_of_null()) {
+            auto coalesce = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_COALESCE, d::LogicalType::INTEGER);
+            coalesce->GetChildrenMutable().push_back(std::move(result));
+            coalesce->GetChildrenMutable().push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(-1)));
+            result = std::move(coalesce);
+        }
+    } else if (auto named = std::dynamic_pointer_cast<const c::CreateNamedStruct>(expression)) {
+        std::vector<std::string> names;
+        for (const auto &name : named->names()) names.push_back(*name);
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        for (const auto &value : named->val_exprs()) arguments.push_back(compile_child(value));
+        result = bind_native_struct(connection_, names, std::move(arguments));
+    } else if (auto alias = std::dynamic_pointer_cast<const c::Alias>(expression)) {
+        result = compile_child(alias->child());
+        result->SetAlias(d::Identifier(alias->name()));
+    } else if (dynamic_cast<const c::And *>(expression.get()) || dynamic_cast<const c::Or *>(expression.get())) {
+        result = d::make_uniq<d::BoundConjunctionExpression>(dynamic_cast<const c::And *>(expression.get()) ?
+            d::ExpressionType::CONJUNCTION_AND : d::ExpressionType::CONJUNCTION_OR,
+            compile_child(expression->children()[0]),compile_child(expression->children()[1]));
+    } else if (auto in_set = std::dynamic_pointer_cast<const c::InSet>(expression)) {
+        const auto rebound = bind_in_set(in_set);
+        if (!(rebound->native_binding() == in_set->native_binding())) throw std::invalid_argument("InSet native binding changed after analysis");
+        d::vector<d::unique_ptr<d::Expression>> children;
+        children.push_back(compile_child(in_set->child()));
+        for (const auto &value : in_set->hset()) children.push_back(d::make_uniq<d::BoundConstantExpression>(value));
+        result = bind_native_in(connection_, std::move(children), in_set->legacy_null_in_empty_behavior());
+    } else if (auto in = std::dynamic_pointer_cast<const c::In>(expression)) {
+        const auto rebound = bind_in(in);
+        if (!(rebound->native_binding() == in->native_binding())) throw std::invalid_argument("In native binding changed after analysis");
+        d::vector<d::unique_ptr<d::Expression>> children;
+        // Current empty-list behavior never evaluates its value expression.
+        // Still compile it to validate its description/environment, then let
+        // native lowering discard it. No planning-time evaluation occurs.
+        for (const auto &child : in->children()) children.push_back(compile_child(child));
+        result = bind_native_in(connection_, std::move(children), in->legacy_null_in_empty_behavior());
+    } else if (auto negation = std::dynamic_pointer_cast<const c::Not>(expression)) {
+        auto native = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_NOT,d::LogicalType::BOOLEAN);
+        native->GetChildrenMutable().push_back(compile_child(negation->child()));
+        result = std::move(native);
+    } else if (auto empty = std::dynamic_pointer_cast<const c::Empty2Null>(expression)) {
+        const auto type = empty->data_type();
+        auto input = [&] { return d::make_uniq<d::BoundReferenceExpression>(type,0); };
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        arguments.push_back(input());
+        auto length = bind_native_scalar(connection_,"main","strlen",std::move(arguments));
+        auto condition = d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_EQUAL,std::move(length),
+            d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(0)));
+        auto body = d::make_uniq<d::BoundCaseExpression>(std::move(condition),d::make_uniq<d::BoundConstantExpression>(d::Value(type)),input());
+        auto lambda = d::make_uniq<d::BoundLambdaExpression>(d::ExpressionType::LAMBDA,d::LogicalType::LAMBDA,std::move(body),1);
+        d::vector<d::unique_ptr<d::Expression>> invoke;
+        invoke.push_back(std::move(lambda));invoke.push_back(compile_child(empty->child()));
+        result = bind_native_scalar(connection_,"main","invoke",std::move(invoke));
+    } else if (auto comparison = std::dynamic_pointer_cast<const c::BinaryComparison>(expression)) {
+        auto rebound = bind_comparison(comparison);
+        if (!(rebound->native_binding() == comparison->native_binding())) throw std::invalid_argument("Native comparison properties changed since analysis");
+        result = bind_native_comparison(connection_,compile_child(comparison->left()),compile_child(comparison->right()),comparison_operation(*comparison));
+    } else if (auto cast = std::dynamic_pointer_cast<const c::Cast>(expression)) {
+        // Recheck the type-only facts in the consuming context. Complete
+        // environment/function identity is a separate pre-production contract.
+        auto rebound = bind_cast(cast);
+        if (!(rebound->native_binding() == cast->native_binding()))
+            throw std::invalid_argument("Native cast properties changed since analysis");
+        result = bind_native_cast(connection_, compile_child(cast->child()), cast->data_type(), cast->is_try_cast());
+    } else if (auto item = std::dynamic_pointer_cast<const c::GetArrayItem>(expression)) {
+        auto child = compile_child(item->child());
+        auto ordinal = compile_child(item->ordinal());
+        result = bind_native_array_item(connection_, std::move(child), std::move(ordinal),
+            scope.slots, item->fail_on_error());
+    } else if (auto map = std::dynamic_pointer_cast<const c::GetMapValue>(expression)) {
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        arguments.push_back(compile_child(map->child()));
+        arguments.push_back(compile_child(map->key()));
+        result = bind_native_scalar(connection_, "main", "map_extract_value", std::move(arguments));
+    } else if (auto field = std::dynamic_pointer_cast<const c::GetArrayStructFields>(expression)) {
+        const auto input_type = field->child()->data_type();
+        if (input_type.id() != d::LogicalTypeId::LIST && input_type.id() != d::LogicalTypeId::ARRAY)
+            throw std::invalid_argument("GetArrayStructFields requires a native LIST/ARRAY child");
+        const auto element_type = input_type.id() == d::LogicalTypeId::LIST ? d::ListType::GetChildType(input_type) : d::ArrayType::GetChildType(input_type);
+        if (!d::StructType::IsStruct(element_type)) throw std::invalid_argument("GetArrayStructFields requires STRUCT/TUPLE elements");
+        const auto count = d::StructType::GetChildCount(element_type);
+        if (field->ordinal() < 0 || static_cast<d::idx_t>(field->ordinal()) >= count)
+            throw std::invalid_argument("GetArrayStructFields ordinal outside element schema");
+        if (field->num_fields() < 0 || static_cast<d::idx_t>(field->num_fields()) != count)
+            throw std::invalid_argument("GetArrayStructFields numFields differs from element schema");
+        if (!field->field().data_type.EqualsIncludingCollation(d::StructType::GetChildType(element_type, field->ordinal())))
+            throw std::invalid_argument("GetArrayStructFields field type differs from element schema");
+        d::vector<d::unique_ptr<d::Expression>> body_arguments;
+        body_arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(element_type, 0));
+        body_arguments.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(static_cast<int64_t>(field->ordinal()) + 1)));
+        auto body = bind_native_scalar(connection_, "main", "struct_extract_at", std::move(body_arguments));
+        auto lambda = d::make_uniq<d::BoundLambdaExpression>(d::ExpressionType::LAMBDA, d::LogicalType::LAMBDA, std::move(body), 1);
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        arguments.push_back(compile_child(field->child()));
+        arguments.push_back(std::move(lambda));
+        result = bind_native_scalar(connection_, "main", "list_transform", std::move(arguments));
+    } else if (auto field = std::dynamic_pointer_cast<const c::GetStructField>(expression)) {
+        // Spark ordinals are zero-based; DuckDB's native positional extractor is
+        // one-based. Bind by ordinal, never by the diagnostic name override.
+        field->data_type();
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        arguments.push_back(compile_child(field->child()));
+        arguments.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(static_cast<int64_t>(field->ordinal()) + 1)));
+        result = bind_native_scalar(connection_, "main", "struct_extract_at", std::move(arguments));
+    } else if (auto conditional = std::dynamic_pointer_cast<const c::If>(expression)) {
+        result = d::make_uniq<d::BoundCaseExpression>(compile_child(conditional->predicate()),
+            compile_child(conditional->true_value()), compile_child(conditional->false_value()));
+    } else if (auto conditional = std::dynamic_pointer_cast<const c::CaseWhen>(expression)) {
+        auto native = d::make_uniq<d::BoundCaseExpression>(conditional->data_type());
+        for (const auto &branch : conditional->branches())
+            native->CaseChecksMutable().push_back({compile_child(branch.first), compile_child(branch.second)});
+        native->ElseMutable() = conditional->else_value() ? compile_child(conditional->else_value()) :
+            d::make_uniq<d::BoundConstantExpression>(d::Value(conditional->data_type()));
+        result = std::move(native);
+    } else if (auto coalesce = std::dynamic_pointer_cast<const c::Coalesce>(expression)) {
+        auto native = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_COALESCE, coalesce->data_type());
+        for (const auto &child : coalesce->children()) native->GetChildrenMutable().push_back(compile_child(child));
+        result = std::move(native);
+    } else {
+        const auto *is_null = dynamic_cast<const c::IsNull *>(expression.get());
+        const auto *is_not_null = dynamic_cast<const c::IsNotNull *>(expression.get());
+        if (!is_null && !is_not_null) throw std::invalid_argument("Unsupported Catalyst expression in native compiler: " + expression->node_name());
+        auto native = d::make_uniq<d::BoundOperatorExpression>(is_null ? d::ExpressionType::OPERATOR_IS_NULL : d::ExpressionType::OPERATOR_IS_NOT_NULL, d::LogicalType::BOOLEAN);
+        native->GetChildrenMutable().push_back(compile_child(expression->children()[0]));
+        result = std::move(native);
+    }
+    if (!result) {
+        // Only a root column or an outer lambda variable can reach this path.
+        // Capture it once in the immediate parent, chaining through any nested
+        // frames. Identity uses complete ExprId, never variable display names.
+        d::idx_t slot = scope.slots.size();
+        bool found = false;
+        for (const auto &capture : scope.captured) {
+            bool same = false;
+            if (auto reference = std::dynamic_pointer_cast<const c::BoundReference>(expression)) {
+                auto other = std::dynamic_pointer_cast<const c::BoundReference>(capture.source);
+                same = other && other->ordinal() == reference->ordinal();
+            } else if (auto variable = std::dynamic_pointer_cast<const c::NamedLambdaVariable>(expression)) {
+                auto other = std::dynamic_pointer_cast<const c::NamedLambdaVariable>(capture.source);
+                same = other && other->expr_id() == variable->expr_id();
+            }
+            if (same) {
+                if (!expression->data_type().EqualsIncludingCollation(capture.source->data_type()))
+                    throw std::invalid_argument("lambda capture type differs from lexical definition");
+                slot = capture.slot; found = true; break;
+            }
+        }
+        if (!found) {
+            if (!scope.parent) throw std::invalid_argument("lambda capture has no parent scope");
+            auto native = compile_bound(expression, *scope.parent);
+            scope.slots.push_back(native->GetReturnType());
+            scope.captured.push_back({expression, slot});
+            scope.native_captures.push_back(std::move(native));
+        }
+        result = d::make_uniq<d::BoundReferenceExpression>(expression->data_type(), slot);
+    }
+    if (!expression->data_type().EqualsIncludingCollation(result->GetReturnType())) throw std::invalid_argument("Catalyst expression type differs from native result");
+    return result;
+}
+} // namespace cspark

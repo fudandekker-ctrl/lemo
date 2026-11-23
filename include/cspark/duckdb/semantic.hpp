@@ -1,0 +1,112 @@
+#pragma once
+
+#include <duckdb.hpp>
+#include <duckdb/planner/expression.hpp>
+#include <duckdb/planner/expression/bound_aggregate_expression.hpp>
+#include <string>
+#include <optional>
+
+namespace cspark {
+// Mirrors native UnpivotResolveTypes: ordered type merge and NormalizeType.
+// Incompatible types return no result; engine/configuration failures propagate.
+std::optional<duckdb::LogicalType> find_native_unpivot_type(duckdb::Connection &, const std::vector<duckdb::LogicalType> &);
+// Fixed native positional set-operation binder type fold. The caller fixes
+// Binder.CanContainNulls for its query scope; errors are not "no common type".
+duckdb::LogicalType find_native_set_operation_type(duckdb::Connection &, const std::vector<duckdb::LogicalType> &,
+    bool can_contain_nulls = false);
+// Engine facts, not cspark implementations of expression semantics. NULL
+// proofs remain separate: DuckDB's return type alone does not prove NOT NULL.
+struct NativeExpressionProperties {
+    duckdb::LogicalType type;
+    bool foldable = false;
+    bool consistent = false;
+    bool volatile_expression = false;
+    bool can_throw = true;
+};
+NativeExpressionProperties native_expression_properties(const duckdb::Expression &);
+// Aggregate binding facts, not a distributed-execution capability certificate.
+// The generic native Expression methods omit some aggregate-function facts;
+// aggregate callbacks therefore remain conservatively throwable.
+struct NativeAggregateProperties {
+    NativeExpressionProperties expression;
+    std::vector<duckdb::LogicalType> argument_types;
+    duckdb::FunctionStability stability;
+    duckdb::FunctionErrors declared_errors;
+    duckdb::AggregateOrderDependent order_dependency;
+    duckdb::AggregateDistinctDependent distinct_dependency;
+    bool has_combine;
+    bool distinct;
+    bool has_filter;
+    bool has_order_by;
+};
+NativeAggregateProperties native_aggregate_properties(const duckdb::BoundAggregateExpression &);
+// Evaluate a type-driven builtin over a native empty relation. Argument slots
+// contain no user data. Requires an exclusively borrowed, idle connection;
+// it runs a fixed local native plan, not an entire user query/SQL parser.
+duckdb::Value evaluate_native_empty_aggregate(duckdb::Connection &,
+    const duckdb::BoundAggregateExpression &, const std::vector<duckdb::LogicalType> &argument_types);
+
+
+duckdb::unique_ptr<duckdb::Expression> bind_native_scalar(
+    duckdb::Connection &, const std::string &schema, const std::string &name,
+    duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> arguments, bool is_operator = false);
+// Native named-argument binding to catalog struct_pack; duplicate/empty
+// logical names use native row/TUPLE with positional Schema attachments.
+duckdb::unique_ptr<duckdb::Expression> bind_native_struct(
+    duckdb::Connection &, const std::vector<std::string> &names,
+    duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> values);
+duckdb::unique_ptr<duckdb::Expression> bind_native_cast(
+    duckdb::Connection &, duckdb::unique_ptr<duckdb::Expression>,
+    const duckdb::LogicalType &target, bool try_cast = false);
+duckdb::unique_ptr<duckdb::BoundAggregateExpression> bind_native_aggregate(
+    duckdb::Connection &, const std::string &schema, const std::string &name,
+    duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> arguments,
+    duckdb::unique_ptr<duckdb::Expression> filter = nullptr, bool distinct = false);
+duckdb::unique_ptr<duckdb::BoundAggregateExpression> export_native_aggregate_state(
+    duckdb::Connection &, duckdb::unique_ptr<duckdb::BoundAggregateExpression>);
+// Operands must already have the same native type. The binder validates the
+// type and prepares collation before constructing native comparison.
+duckdb::unique_ptr<duckdb::Expression> bind_native_comparison(
+    duckdb::Connection &, duckdb::unique_ptr<duckdb::Expression> left,
+    duckdb::unique_ptr<duckdb::Expression> right, duckdb::ExpressionType operation);
+// Inputs have explicit, identical native types. Uses the native IN binder's
+// type/cast/collation preparation; an empty list is lowered to native CASE or
+// false without constructing an invalid one-child COMPARE_IN.
+duckdb::unique_ptr<duckdb::Expression> bind_native_in(
+    duckdb::Connection &, duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> children,
+    bool legacy_null_in_empty_behavior = false);
+// Builds native invoke/lambda/CASE nodes. Collection and ordinal are each
+// evaluated once; a NULL collection skips ordinal evaluation. Index conversion
+// uses native BIGINT rules, with zero-based nonnegative access.
+duckdb::unique_ptr<duckdb::Expression> bind_native_array_item(
+    duckdb::Connection &, duckdb::unique_ptr<duckdb::Expression> array,
+    duckdb::unique_ptr<duckdb::Expression> ordinal,
+    const std::vector<duckdb::LogicalType> &input_types, bool fail_on_error);
+// Prepares native collation and validates each native nested type through
+// zero-row sort-key kernel dispatch. No user expression or data is evaluated.
+duckdb::unique_ptr<duckdb::Expression> prepare_native_order_key(duckdb::Connection &,duckdb::unique_ptr<duckdb::Expression>);
+// Native group binder preparation. If collation transforms the key, a caller
+// selecting the original group value must retain it via native first(original),
+// as BindSelectNode does; the transformed key is not that selected value.
+struct PreparedNativeGroupingKey {
+    duckdb::unique_ptr<duckdb::Expression> key;
+    bool requires_representative = false;
+};
+PreparedNativeGroupingKey prepare_native_grouping_key(duckdb::Connection &, duckdb::unique_ptr<duckdb::Expression>);
+// Native collation, equality binding and zero-row hash dispatch validate a
+// grouping key type without reading or evaluating user data.
+bool native_grouping_type_supported(duckdb::Connection &, const duckdb::LogicalType &);
+// No planning-time execution of volatile, statement-stable or input-dependent
+// expressions. All actual evaluation is performed by DuckDB.
+duckdb::Value evaluate_native_constant(duckdb::Connection &, const duckdb::Expression &);
+// Caller keeps the binding context stable through compilation, snapshot and
+// execution. These facts do not replace complete query environment identity.
+int32_t native_expression_dialect(duckdb::Connection &);
+// Body slots: [element,captures...] or [native BIGINT index,element,captures...].
+// Captures are appended as ordinary native function children, exactly as the
+// native ExpressionBinder does; all execution remains inside DuckDB.
+duckdb::unique_ptr<duckdb::Expression> bind_native_list_transform(duckdb::Connection &,
+    duckdb::unique_ptr<duckdb::Expression> argument, duckdb::unique_ptr<duckdb::Expression> body,
+    duckdb::idx_t parameter_count, duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> captures = {});
+duckdb::unique_ptr<duckdb::Expression> bind_native_zero_based_lambda_index(duckdb::Connection &, duckdb::idx_t ordinal = 0);
+} // namespace cspark

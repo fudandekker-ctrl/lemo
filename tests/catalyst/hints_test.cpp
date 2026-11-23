@@ -1,0 +1,83 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/catalyst/plans/logical/hints.hpp"
+#include <iostream>
+
+namespace {
+using namespace cspark::catalyst;
+void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
+class Handler final : public HintErrorHandler {
+public:
+    std::vector<HintInfo> overridden;
+    bool fail = false;
+    void hint_not_recognized(const std::string &, const std::vector<Expression::Ptr> &) override { throw std::logic_error("unexpected callback"); }
+    void hint_relations_not_found(const std::string &, const std::vector<std::any> &, const std::set<std::vector<std::string>> &) override { throw std::logic_error("unexpected callback"); }
+    void join_not_found_for_join_hint(const HintInfo &) override { throw std::logic_error("unexpected callback"); }
+    void join_hint_not_supported(const HintInfo &, const std::string &) override { throw std::logic_error("unexpected callback"); }
+    void hint_overridden(const HintInfo &hint) override {
+        overridden.push_back(hint);
+        if (fail) throw std::runtime_error("hint conflict rejected");
+    }
+};
+void strategy_membership_and_names() {
+    const auto &all = JoinStrategyHint::strategies();
+    check(all.size() == 4, "only four user strategy kinds");
+    std::set<std::string> aliases;
+    for (const auto &strategy : all) {
+        check(!strategy.hint_aliases().empty(), "every user strategy has aliases");
+        for (const auto &alias : strategy.hint_aliases()) check(aliases.insert(alias).second, "aliases must not overlap");
+    }
+    check(aliases.size() == 8 && BROADCAST.hint_aliases() == std::set<std::string>{"BROADCAST", "BROADCASTJOIN", "MAPJOIN"}, "broadcast aliases");
+    check(SHUFFLE_MERGE.display_name() == "merge" && SHUFFLE_MERGE.hint_aliases().count("MERGEJOIN"), "merge aliases and display name differ");
+    check(SHUFFLE_HASH.display_name() == "shuffle_hash" && SHUFFLE_REPLICATE_NL.display_name() == "shuffle_replicate_nl", "shuffle names");
+    for (auto internal : {NO_BROADCAST_HASH, PREFER_SHUFFLE_HASH, NO_BROADCAST_AND_REPLICATION}) {
+        check(internal.hint_aliases().empty(), "internal strategies have no user aliases");
+        check(std::find(all.begin(), all.end(), internal) == all.end(), "internal strategies excluded from user set");
+    }
+    check(NO_BROADCAST_HASH.to_string() == "no_broadcast_hash" && PREFER_SHUFFLE_HASH.to_string() == "prefer_shuffle_hash" &&
+        NO_BROADCAST_AND_REPLICATION.to_string() == "no_broadcast_and_replication", "internal strategy names");
+}
+void merge_contracts() {
+    Handler handler;
+    const HintInfo none{}, broadcast{BROADCAST}, merge{SHUFFLE_MERGE}, hash{SHUFFLE_HASH};
+    check(none.merge(none, handler) == none && none.merge(broadcast, handler) == broadcast && broadcast.merge(none, handler) == broadcast,
+        "optional strategies merge by first defined");
+    check(broadcast.merge(broadcast, handler) == broadcast && handler.overridden.empty(), "same hint has no warning");
+    check(hash.merge(merge, handler) == hash && handler.overridden == std::vector<HintInfo>{merge}, "this strategy wins and callback names discarded other");
+    check(hash.merge(broadcast, handler) == hash && handler.overridden.back() == broadcast, "merge is not broadcast priority selection");
+    check(broadcast.strategy == BROADCAST && hash.strategy == SHUFFLE_HASH, "merge preserves original objects");
+    handler.fail = true;
+    bool rejected = false;
+    try { merge.merge(broadcast, handler); } catch (const std::runtime_error &error) { rejected = std::string(error.what()) == "hint conflict rejected"; }
+    check(rejected && merge.strategy == SHUFFLE_MERGE, "callback failure propagates without mutation");
+}
+void join_hint_presence_and_diagnostics() {
+    const HintInfo none{}, broadcast{BROADCAST}, merge{SHUFFLE_MERGE};
+    check(none.to_string() == "none" && broadcast.to_string() == "(strategy=broadcast)", "HintInfo diagnostic");
+    check(JoinHint::NONE.is_empty() && JoinHint::NONE.to_string().empty(), "NONE has neither side");
+    const JoinHint present_empty{none, std::nullopt};
+    check(!present_empty.is_empty() && present_empty.to_string() == "leftHint=none", "present empty HintInfo differs from absent hint");
+    check(JoinHint{broadcast, merge}.to_string() == "leftHint=(strategy=broadcast), rightHint=(strategy=merge)", "both side ordering");
+    check(JoinHint{std::nullopt, broadcast}.to_string() == "rightHint=(strategy=broadcast)", "right-only diagnostic");
+    check(!(JoinHint{broadcast, none} == JoinHint{broadcast, std::nullopt}), "hint value equality retains Option presence");
+}
+}
+int main() {
+    try { strategy_membership_and_names(); merge_contracts(); join_hint_presence_and_diagnostics(); std::cout << "Join hint descriptor contracts passed\n"; return 0; }
+    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+}

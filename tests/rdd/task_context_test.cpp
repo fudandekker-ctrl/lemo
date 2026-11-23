@@ -1,0 +1,204 @@
+#include "cspark/rdd/iterator.hpp"
+#include <atomic>
+#include <condition_variable>
+#include <iostream>
+#include <thread>
+#include <type_traits>
+
+namespace {
+using namespace cspark;
+void check(bool b, const char *message) { if (!b) throw std::runtime_error(message); }
+template<class E, class F> E intercept(F f) {
+    try { f(); } catch (const E &e) { return e; }
+    throw std::runtime_error("expected exception");
+}
+std::exception_ptr error(const std::string &s) { return std::make_exception_ptr(std::runtime_error(s)); }
+std::string message(std::exception_ptr e) {
+    try { std::rethrow_exception(e); } catch (const std::exception &x) { return x.what(); } catch (...) { return "non-std"; }
+}
+// These collaborators are deliberately unavailable, not fake metrics/memory.
+// This fixture omits MetricsSystem on purpose. Real concrete-context source
+// delegation is covered by metrics_system_test.
+class Context final : public TaskContextImpl {
+public:
+    Context() : TaskContextImpl(4, 2, 7, 1234567890123LL, 3, 11, {}, std::make_shared<LocalProperties>(), {}, {}, 2) {}
+    std::vector<std::shared_ptr<metrics::source::Source>> get_metrics_sources(const std::string &) const override {
+        throw std::logic_error("metrics source not available in lifecycle fixture");
+    }
+    void register_accumulator(std::shared_ptr<util::AccumulatorV2Node>) override {
+        throw std::logic_error("accumulator not available in lifecycle fixture");
+    }
+};
+void identity_and_thread_local() {
+    static_assert(!std::is_abstract_v<TaskContextImpl>);
+    Context c;
+    check(c.stage_id() == 4 && c.stage_attempt_number() == 2 && c.partition_id() == 7, "stage identity");
+    check(c.task_attempt_id() == 1234567890123LL && c.attempt_number() == 3 && c.num_partitions() == 11 && c.cpus() == 2, "attempt is not task id");
+    check(!c.is_failed() && !c.is_completed() && !c.is_interrupted() && c.interruptible(), "initial state");
+    check(c.resources().empty() && !c.fetch_failed() && !c.task_metrics() && !c.task_memory_manager(), "opaque dependencies not fabricated");
+    check(!c.get_local_property("missing"), "missing property distinct from empty");
+    auto properties = c.get_local_properties(); properties->set_property("empty", ""); properties->set_property("job", "17");
+    check(c.get_local_property("empty") == "" && c.get_local_property("job") == "17", "shared local properties");
+    TaskContext::unset(); check(!TaskContext::get() && TaskContext::get_partition_id() == 0, "local non-task fallback");
+    TaskContext::set_task_context(&c);
+    std::thread child([&] { check(!TaskContext::get(), "not inheritable thread local"); TaskContext::set_task_context(&c); check(TaskContext::get_partition_id() == 7, "child task"); TaskContext::unset(); }); child.join();
+    check(TaskContext::get() == &c && TaskContext::get_partition_id() == 7, "thread isolation");
+    TaskContext::unset();
+}
+void callbacks() {
+    Context c;
+    std::vector<int> order;
+    c.add_task_completion_listener([&](TaskContext &) { order.push_back(1); });
+    c.add_task_completion_listener([&](TaskContext &ctx) {
+        order.push_back(2);
+        ctx.add_task_completion_listener([&](TaskContext &) { order.push_back(3); });
+        check(order == std::vector<int>({2}), "reentrant registration queues callback");
+    });
+    c.mark_task_completed(); c.mark_task_completed();
+    c.add_task_completion_listener([&](TaskContext &) { order.push_back(4); });
+    check(order == std::vector<int>({2, 3, 1, 4}), "LIFO and late completion");
+    check(!c.is_failed(), "completion alone is not failure");
+    Context failed;
+    auto original = error("first failure");
+    std::vector<int> failures;
+    failed.add_task_failure_listener([&](TaskContext &, std::exception_ptr e) { check(e == original, "original throwable identity"); failures.push_back(1); });
+    failed.add_task_failure_listener([&](TaskContext &ctx, std::exception_ptr) { failures.push_back(2); ctx.add_task_failure_listener([&](TaskContext &, std::exception_ptr e) { check(e == original, "reentrant failure cause"); failures.push_back(3); }); });
+    failed.mark_task_failed(original); failed.mark_task_failed(error("second ignored"));
+    failed.add_task_failure_listener([&](TaskContext &, std::exception_ptr e) { check(e == original, "late first cause"); failures.push_back(4); });
+    bool observed = false;
+    failed.add_task_completion_listener([&](TaskContext &ctx) { observed = ctx.is_failed(); }); failed.mark_task_completed(original);
+    check(observed && failures == std::vector<int>({2, 3, 1, 4}), "failure order and visibility");
+    Context completion_only;
+    completion_only.mark_task_completed(original);
+    check(!completion_only.is_failed(), "markCompleted(error) does not markFailed");
+}
+void callback_failures() {
+    Context c;
+    std::vector<std::string> calls;
+    c.add_task_failure_listener([&](TaskContext &, std::exception_ptr e) { calls.push_back("failure"); check(message(e) == "completion error", "first completion becomes failure cause"); throw std::runtime_error("failure error"); });
+    c.add_task_completion_listener([&](TaskContext &) { calls.push_back("last completion"); throw 42; });
+    c.add_task_completion_listener([&](TaskContext &) { calls.push_back("bad completion"); throw std::runtime_error("completion error"); });
+    auto aggregate = intercept<util::TaskCompletionListenerException>([&] { c.mark_task_completed(); });
+    check(calls == std::vector<std::string>({"bad completion", "failure", "last completion"}), "failure runs before remaining completion");
+    check(c.is_completed() && c.is_failed() && aggregate.listener_errors().size() == 2 && !aggregate.previous_error(), "aggregate retains all callbacks");
+    const auto &first = aggregate.listener_errors()[0];
+    check(message(first.error) == "completion error" && first.suppressed.size() == 1, "nested failure listener retained");
+    auto nested = intercept<util::TaskCompletionListenerException>([&] { std::rethrow_exception(first.suppressed[0]); });
+    check(nested.previous_error() == first.error && message(nested.listener_errors()[0].error) == "failure error", "nested original and suppressed identity");
+    check(message(aggregate.listener_errors()[1].error) == "non-std", "catch Throwable equivalent");
+    check(std::string(aggregate.what()).find("Exception 1: non-std") != std::string::npos, "multiple error messages");
+    c.mark_task_completed(); // listeners are popped even when they fail
+    Context body_failed;
+    auto original = error("body error");
+    body_failed.add_task_failure_listener([](TaskContext &, std::exception_ptr) { throw std::runtime_error("listener 1"); });
+    body_failed.add_task_failure_listener([](TaskContext &, std::exception_ptr) { throw std::runtime_error("listener 2"); });
+    auto failure = intercept<util::TaskCompletionListenerException>([&] { body_failed.mark_task_failed(original); });
+    check(failure.previous_error() == original && failure.listener_errors().size() == 2, "body cause retained by failure aggregate");
+    body_failed.add_task_completion_listener([](TaskContext &) { throw std::runtime_error("close error"); });
+    auto completion = intercept<util::TaskCompletionListenerException>([&] { body_failed.mark_task_completed(original); });
+    check(completion.previous_error() == original && std::string(completion.what()).find("body error") != std::string::npos, "previous error message");
+}
+void callback_concurrency() {
+    Context c;
+    std::atomic<int> calls{0}, running{0};
+    auto listener = [&](TaskContext &ctx) {
+        check(running.fetch_add(1) == 0, "callbacks never overlap");
+        check(ctx.is_completed(), "state monitor not held across callback");
+        ++calls;
+        std::this_thread::yield();
+        check(running.fetch_sub(1) == 1, "sequential callback exit");
+    };
+    std::thread a([&] { for (int i = 0; i < 30; ++i) c.add_task_completion_listener(listener); });
+    std::thread b([&] { for (int i = 0; i < 30; ++i) c.add_task_completion_listener(listener); });
+    a.join(); b.join(); check(calls == 0, "not complete yet");
+    std::thread completer([&] { c.mark_task_completed(); });
+    std::thread late([&] { for (int i = 0; i < 30; ++i) c.add_task_completion_listener(listener); });
+    completer.join(); late.join(); check(calls == 90 && running == 0, "concurrent registration drained");
+    c.add_task_completion_listener([&](TaskContext &ctx) {
+        std::thread child([&] { ctx.add_task_completion_listener(listener); }); child.join();
+    });
+    check(calls == 91, "callback can join a registering thread without deadlock");
+}
+struct Resource {
+    explicit Resource(int &closes) : closes(closes) {}
+    void close() { ++closes; }
+    int &closes;
+};
+void cancellation_and_resources() {
+    Context killed;
+    killed.mark_interrupted("");
+    check(killed.is_interrupted() && killed.get_kill_reason() == "", "empty kill reason is not absent");
+    check(intercept<TaskKilledException>([&] { killed.kill_task_if_interrupted(); }).reason().empty(), "empty reason thrown");
+    killed.mark_interrupted("replacement");
+    check(intercept<TaskKilledException>([&] { killed.kill_task_if_interrupted(); }).reason() == "replacement", "source reason overwrites");
+    Context normal; int closes = 0;
+    auto resource = normal.create_resource_uninterruptibly([&] { check(!normal.interruptible(), "builder protected"); return std::make_shared<Resource>(closes); });
+    check(normal.interruptible() && closes == 0 && resource, "creation restores interruptibility");
+    normal.mark_task_completed(); normal.mark_task_completed(); check(closes == 1, "close exactly once at completion");
+    Context deferred; int signals = 0; bool built = false;
+    auto cancel = intercept<TaskKilledException>([&] {
+        deferred.create_resource_uninterruptibly([&] {
+            std::thread killer([&] {
+                std::lock_guard<std::recursive_mutex> guard(TaskContext::interruption_mutex());
+                check(!deferred.interruptible(), "same source global monitor is recursive");
+                deferred.pending_interrupt([&] { ++signals; }, "deferred");
+            }); killer.join();
+            check(!deferred.is_interrupted(), "request deferred until builder completes");
+            built = true; return std::make_shared<Resource>(closes);
+        });
+    });
+    check(built && deferred.interruptible() && cancel.reason() == "deferred" && signals == 1 && closes == 1, "cancel after registration");
+    deferred.mark_task_completed(); check(closes == 2, "cancelled creation still closes resource");
+    bool rebuilt = false;
+    intercept<TaskKilledException>([&] { deferred.create_resource_uninterruptibly([&] { rebuilt = true; return std::make_shared<Resource>(closes); }); });
+    check(!rebuilt && signals == 2, "source keeps pending interrupt, does not rebuild");
+    struct BadClose { void close() { throw std::runtime_error("resource close failed"); } };
+    Context close_failure;
+    close_failure.create_resource_uninterruptibly([] { return std::make_shared<BadClose>(); });
+    auto close_error = intercept<util::TaskCompletionListenerException>([&] { close_failure.mark_task_completed(); });
+    check(close_failure.is_failed() && message(close_error.listener_errors()[0].error) == "resource close failed", "resource close failure marks task failed");
+    Context late_bad_close; late_bad_close.mark_task_completed();
+    intercept<util::TaskCompletionListenerException>([&] { late_bad_close.create_resource_uninterruptibly([] { return std::make_shared<BadClose>(); }); });
+    check(late_bad_close.interruptible() && late_bad_close.is_failed(), "late close error still restores interruptibility");
+    Context before_start; bool unexpected_build = false;
+    std::thread cancel_before([&] { before_start.mark_interrupted("before start"); }); cancel_before.join();
+    intercept<TaskKilledException>([&] { before_start.create_resource_uninterruptibly([&] { unexpected_build = true; return std::make_shared<Resource>(closes); }); });
+    check(!unexpected_build && before_start.interruptible(), "pre-cancel prevents builder across threads");
+    Context throwing;
+    auto failure = intercept<std::runtime_error>([&] { throwing.create_resource_uninterruptibly([]() -> std::shared_ptr<Resource> { throw std::runtime_error("builder error"); }); });
+    check(std::string(failure.what()) == "builder error" && throwing.interruptible(), "throwing builder restores state");
+    Context overrides;
+    int finally_signals = 0;
+    intercept<TaskKilledException>([&] { overrides.create_resource_uninterruptibly([&]() -> std::shared_ptr<Resource> { overrides.pending_interrupt([&] { ++finally_signals; }, "finally"); throw std::runtime_error("overridden"); }); });
+    check(finally_signals == 1 && overrides.interruptible(), "finally cancellation overrides builder once");
+    Context already_completed; already_completed.mark_task_completed();
+    already_completed.create_resource_uninterruptibly([&] { return std::make_shared<Resource>(closes); });
+    check(closes == 3, "late resource listener runs immediately");
+}
+struct BatchLease { int opaque_identity = 7; };
+class Batches final : public Iterator<BatchLease> {
+public:
+    std::shared_ptr<BatchLease> batch = std::make_shared<BatchLease>();
+    int has_next_calls = 0, next_calls = 0;
+    bool has_next() override { ++has_next_calls; return next_calls == 0; }
+    std::shared_ptr<BatchLease> next() override { ++next_calls; return batch; }
+};
+void interruptible_iterator() {
+    auto context = std::make_shared<Context>(); auto batches = std::make_shared<Batches>();
+    InterruptibleIterator<BatchLease> iterator(context, batches);
+    check(iterator.context() == context && iterator.delegate() == batches && iterator.has_next(), "delegates hasNext");
+    context->mark_interrupted("cancelled iterator");
+    check(iterator.next() == batches->batch && batches->next_calls == 1, "source next delegates without cancellation or copying");
+    intercept<TaskKilledException>([&] { iterator.has_next(); });
+    check(batches->has_next_calls == 1, "kill checked before delegate");
+    std::weak_ptr<Context> weak_context = context; std::weak_ptr<Batches> weak_delegate = batches;
+    context.reset(); batches.reset(); check(!weak_context.expired() && !weak_delegate.expired(), "native wrapper retains leases");
+}
+} // namespace
+int main() {
+    try {
+        identity_and_thread_local(); callbacks(); callback_failures(); callback_concurrency();
+        cancellation_and_resources(); interruptible_iterator();
+        std::cout << "TaskContext lifecycle / InterruptibleIterator contracts passed\n";
+    } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+}

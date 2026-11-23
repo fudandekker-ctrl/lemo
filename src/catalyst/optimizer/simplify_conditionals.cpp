@@ -1,0 +1,124 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/catalyst/optimizer/simplify_conditionals.hpp"
+#include "cspark/catalyst/expressions/conditional_expressions.hpp"
+#include "cspark/catalyst/expressions/boolean_expressions.hpp"
+#include "cspark/catalyst/expressions/literal.hpp"
+#include <algorithm>
+
+namespace cspark::catalyst {
+namespace {
+using Expr = Expression::Ptr;
+bool boolean_literal(const Expr &expression, bool value) {
+    const auto *literal = dynamic_cast<const Literal *>(expression.get());
+    return literal && !literal->value().IsNull() &&
+        literal->data_type().id() == duckdb::LogicalTypeId::BOOLEAN &&
+        literal->value().GetValue<bool>() == value;
+}
+bool null_literal(const Expr &expression) {
+    const auto *literal = dynamic_cast<const Literal *>(expression.get());
+    return literal && literal->value().IsNull();
+}
+bool false_or_null(const Expr &expression) {
+    return boolean_literal(expression, false) || null_literal(expression);
+}
+Expr typed_null(const Expr &expression) {
+    return std::make_shared<Literal>(duckdb::Value(expression->data_type()), expression->type_annotations());
+}
+}
+Expression::Ptr SimplifyConditionals::boolean_result(const Expr &condition, bool negate) const {
+    Expr result = condition;
+    if (condition->nullable()) {
+        if (!equality_) throw std::logic_error("SimplifyConditionals requires native NULL-safe equality binding");
+        const Expr truth = Literal::true_literal();
+        auto comparison = equality_(condition, truth);
+        if (!comparison || comparison->left() != condition || comparison->right() != truth ||
+            !comparison->binding_matches_input()) {
+            throw std::logic_error("SimplifyConditionals received invalid native NULL-safe equality binding");
+        }
+        result = std::move(comparison);
+    }
+    return negate ? std::make_shared<Not>(result) : result;
+}
+std::optional<Expression::Ptr> SimplifyConditionals::simplify(const Expr &expression) const {
+    if (const auto *node = dynamic_cast<const If *>(expression.get())) {
+        const auto &condition = node->predicate();
+        const auto &yes = node->true_value();
+        const auto &no = node->false_value();
+        if (boolean_literal(condition, true)) return yes;
+        if (false_or_null(condition)) return no;
+        if (boolean_literal(yes, true) && boolean_literal(no, false)) return boolean_result(condition, false);
+        if (boolean_literal(yes, false) && boolean_literal(no, true)) return boolean_result(condition, true);
+        if (condition->deterministic() && yes->semantic_equals(*no)) return yes;
+        if (!condition->nullable()) {
+            if (null_literal(yes) && boolean_literal(no, false)) return std::make_shared<And>(condition, yes);
+            if (null_literal(yes) && boolean_literal(no, true)) return std::make_shared<Or>(std::make_shared<Not>(condition), yes);
+            if (boolean_literal(yes, false) && null_literal(no)) return std::make_shared<And>(std::make_shared<Not>(condition), no);
+            if (boolean_literal(yes, true) && null_literal(no)) return std::make_shared<Or>(condition, no);
+        }
+        return {};
+    }
+    const auto *node = dynamic_cast<const CaseWhen *>(expression.get());
+    if (!node) return {};
+    const auto &branches = node->branches();
+    const auto &otherwise = node->else_value();
+    if (branches.size() == 1 && otherwise) {
+        if (boolean_literal(branches[0].second, true) && boolean_literal(otherwise, false))
+            return boolean_result(branches[0].first, false);
+        if (boolean_literal(branches[0].second, false) && boolean_literal(otherwise, true))
+            return boolean_result(branches[0].first, true);
+    }
+    if (std::any_of(branches.begin(), branches.end(), [](const auto &branch) { return false_or_null(branch.first); })) {
+        CaseWhen::Branches retained;
+        for (const auto &branch : branches) if (!false_or_null(branch.first)) retained.push_back(branch);
+        if (retained.empty()) return otherwise ? otherwise : typed_null(expression);
+        return std::make_shared<CaseWhen>(std::move(retained), otherwise);
+    }
+    if (!branches.empty() && boolean_literal(branches.front().first, true)) return branches.front().second;
+    const auto definite = std::find_if(branches.begin(), branches.end(), [](const auto &branch) {
+        return boolean_literal(branch.first, true);
+    });
+    if (definite != branches.end()) {
+        return std::make_shared<CaseWhen>(CaseWhen::Branches(branches.begin(), definite + 1));
+    }
+    // Source getOrElse is lazy: do not ask for the merged type before a case needs it.
+    const Expr else_value = otherwise ? otherwise : typed_null(expression);
+    if (std::all_of(branches.begin(), branches.end(), [&](const auto &branch) {
+            return branch.second->semantic_equals(*else_value);
+        })) {
+        size_t retained = branches.size();
+        while (retained > 0 && branches[retained - 1].first->deterministic()) --retained;
+        if (retained == 0) return else_value;
+        CaseWhen::Branches prefix;
+        for (size_t i = 0; i < retained; ++i) prefix.emplace_back(branches[i].first, else_value);
+        return std::make_shared<CaseWhen>(std::move(prefix),
+            otherwise && !otherwise->semantic_equals(*typed_null(expression)) ? otherwise : nullptr);
+    }
+    if (otherwise && otherwise->semantic_equals(*typed_null(expression)))
+        return std::make_shared<CaseWhen>(branches);
+    return {};
+}
+LogicalPlan::Ptr SimplifyConditionals::apply(const Ptr &plan) const {
+    if (!plan) throw std::invalid_argument("null conditional simplification plan");
+    return plan->transform_with_pruning([](const TreePatternBits &bits) {
+        return bits.contains_pattern(TreePattern::IF) || bits.contains_pattern(TreePattern::CASE_WHEN);
+    }, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
+        return node->transform_expressions_up([&](const Expr &expression) { return simplify(expression); });
+    });
+}
+} // namespace cspark::catalyst

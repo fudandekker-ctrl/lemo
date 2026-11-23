@@ -1,0 +1,74 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/catalyst/optimizer/finish_analysis.hpp"
+#include "cspark/catalyst/optimizer/eliminate_resolved_hint.hpp"
+#include "cspark/catalyst/analysis/eliminate_subquery_aliases.hpp"
+#include "cspark/catalyst/expressions/pipe_operators.hpp"
+#include "cspark/catalyst/analysis/eliminate_view.hpp"
+#include "cspark/catalyst/optimizer/eliminate_sql_function_node.hpp"
+#include "cspark/catalyst/optimizer/replace_expressions.hpp"
+#include "cspark/catalyst/optimizer/rewrite_non_correlated_exists.hpp"
+#include "cspark/catalyst/optimizer/pull_out_grouping_expressions.hpp"
+#include "cspark/catalyst/optimizer/insert_map_sort_expression.hpp"
+#include "cspark/catalyst/optimizer/replace_current_like.hpp"
+#include "cspark/catalyst/optimizer/rewrite_as_of_join.hpp"
+#include "cspark/catalyst/optimizer/eval_inline_tables.hpp"
+#include "cspark/catalyst/optimizer/replace_transpose.hpp"
+#include "cspark/catalyst/analysis/rewrite_collation_join.hpp"
+#include "cspark/catalyst/plans/logical/subquery.hpp"
+namespace cspark::catalyst {
+Optimizer::FinishAnalysis::FinishAnalysis(const Optimizer &owner, FinishAnalysisServices services)
+    : Rule("org.apache.spark.sql.catalyst.optimizer.Optimizer$FinishAnalysis"), hint_errors_(services.hint_errors), rules_([&] {
+        if (!hint_errors_ || !services.map_sort || !services.current_time || !services.special_datetime || !services.as_of_join ||
+            !services.inline_tables || !services.collation_join)
+            throw std::invalid_argument("FinishAnalysis requires all native semantic services");
+        return RuleList{
+            std::make_shared<EliminateResolvedHint>(*hint_errors_, services.pull_hints_into_subqueries),
+            std::make_shared<EliminateSubqueryAliases>(),
+            std::make_shared<EliminatePipeOperators>(),
+            std::make_shared<EliminateView>(),
+            std::make_shared<EliminateSQLFunctionNode>(),
+            std::make_shared<ReplaceExpressions>(),
+            std::make_shared<RewriteNonCorrelatedExists>(),
+            std::make_shared<PullOutGroupingExpressions>(),
+            std::make_shared<InsertMapSortInGroupingExpressions>(services.map_sort),
+            std::make_shared<InsertMapSortInRepartitionExpressions>(services.map_sort),
+            std::make_shared<ComputeCurrentTime>(services.current_time),
+            std::make_shared<ReplaceCurrentLike>(owner.catalog_manager()),
+            std::make_shared<SpecialDatetimeValues>(services.special_datetime),
+            std::make_shared<RewriteAsOfJoin>(services.as_of_join),
+            std::make_shared<EvalInlineTables>(services.inline_tables),
+            std::make_shared<ReplaceTranspose>(),
+            std::make_shared<RewriteCollationJoin>(services.collation_join)
+        };
+    }()) {}
+LogicalPlan::Ptr Optimizer::FinishAnalysis::apply(const Ptr &plan) const {
+    if (!plan) throw std::invalid_argument("null FinishAnalysis plan");
+    Ptr result = plan;
+    for (const auto &rule : rules_) result = rule->apply(result);
+    return result->transform_all_expressions_with_pruning([](const TreePatternBits &bits) {
+        return bits.contains_pattern(TreePattern::PLAN_EXPRESSION);
+    }, unknown_rule_id, [&](const Expression::Ptr &e) -> std::optional<Expression::Ptr> {
+        const auto subquery = std::dynamic_pointer_cast<const SubqueryExpression<LogicalPlan>>(e);
+        if (!subquery) return {};
+        const auto rewritten = std::dynamic_pointer_cast<const Subquery>(apply(Subquery::from_expression(*subquery)));
+        if (!rewritten) throw std::logic_error("FinishAnalysis lost Subquery optimization boundary");
+        return subquery->with_new_plan(rewritten->child());
+    });
+}
+} // namespace cspark::catalyst

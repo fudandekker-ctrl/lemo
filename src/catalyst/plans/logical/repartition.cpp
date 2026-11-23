@@ -1,0 +1,75 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include <limits>
+namespace cspark::catalyst {
+namespace {
+void require(bool v,const char *message) {if (!v) throw std::invalid_argument(message);}
+template<class T>std::string optional_string(const std::optional<T> &value) {return value?std::to_string(*value):"null";}
+std::string expression_string(const Expression::Children &values,size_t fields) {std::string result="[";for (size_t i=0;i<std::min(fields,values.size());++i) {if (i) result+=", ";result+=values[i]->simple_string(fields);}return result+']';}
+std::string expression_json(const Expression::Children &values) {std::string result="[";for (const auto &e:values) {if (result.size()>1) result+=',';result+=e->to_json();}return result+']';}
+AnyTreeNode::JsonFields partition_json(const HasPartitionExpressions &p,const LogicalPlan &child) {return {{"partitionExpressions",expression_json(p.partition_expressions())},{"optNumPartitions",optional_string(p.opt_num_partitions())},{"optAdvisoryPartitionSize",optional_string(p.opt_advisory_partition_size())},{"child",child.to_json()}};}
+std::string partition_args(const HasPartitionExpressions &p,size_t fields) {return expression_string(p.partition_expressions(),fields)+", "+optional_string(p.opt_num_partitions())+", "+optional_string(p.opt_advisory_partition_size());}
+}
+Repartition::Repartition(int32_t count,bool shuffle,Ptr child):RepartitionOperation(std::move(child)),count_(count),shuffle_(shuffle) {require(count_>0,"Number of partitions must be positive");}
+PartitioningPtr Repartition::partitioning() const {require(shuffle_,"Partitioning can only be used in shuffle");return count_==1?SinglePartition::instance():std::make_shared<RoundRobinPartitioning>(count_);}
+LogicalPlan::Ptr Repartition::copy_with_expressions(Expressions expressions) const {require(expressions.empty(),"Repartition has no expressions");return std::make_shared<Repartition>(count_,shuffle_,child());}
+bool Repartition::same_parameters(const LogicalPlan &p) const {const auto &r=static_cast<const Repartition &>(p);return count_==r.count_ && shuffle_==r.shuffle_;}
+std::string Repartition::arg_string(size_t) const {return std::to_string(count_)+", "+(shuffle_?"true":"false");}
+AnyTreeNode::JsonFields Repartition::json_fields() const {return {{"numPartitions",std::to_string(count_)},{"shuffle",shuffle_?"true":"false"},{"child",child()->to_json()}};}
+HasPartitionExpressions::HasPartitionExpressions(std::optional<int32_t> count,PartitionExpressionOptions options):options_(options),count_(count.value_or(options.num_shuffle_partitions)) {require(count_>0,"Number of partitions must be positive");}
+void HasPartitionExpressions::check_partition_options() const {
+    require(!opt_num_partitions() || !opt_advisory_partition_size(),"optNumPartitions and optAdvisoryPartitionSize are mutually exclusive");
+    for (const auto &expression:partition_expressions()) require(bool(expression),"missing partition expression");
+}
+PartitioningPtr HasPartitionExpressions::compute_partitioning() const {
+    const auto &expressions=partition_expressions();
+    if (expressions.empty()) return std::make_shared<RoundRobinPartitioning>(count_);
+    SortOrder::Ordering sorts;
+    for (const auto &expression:expressions) if (auto sort=std::dynamic_pointer_cast<const SortOrder>(expression)) sorts.push_back(std::move(sort));
+    require(sorts.empty() || sorts.size()==expressions.size(),"partitionExpressions must be all SortOrder or none SortOrder");
+    if (!sorts.empty()) return std::make_shared<RangePartitioning>(std::move(sorts),count_);
+    return std::make_shared<HashPartitioning>(expressions,count_);
+}
+bool HasPartitionExpressions::same_partition_expression_parameters(const HasPartitionExpressions &other) const {
+    if (opt_num_partitions()!=other.opt_num_partitions() || opt_advisory_partition_size()!=other.opt_advisory_partition_size() || partition_expressions().size()!=other.partition_expressions().size()) return false;
+    for (size_t i=0;i<partition_expressions().size();++i) if (!partition_expressions()[i]->fast_equals(*other.partition_expressions()[i])) return false;return true;
+}
+size_t HasPartitionExpressions::partition_expression_parameter_hash() const {
+    size_t hash=0;
+    if (const auto count=opt_num_partitions()) hash^=std::hash<int32_t>{}(*count)+1;
+    if (const auto advisory=opt_advisory_partition_size()) hash^=std::hash<int64_t>{}(*advisory)+2;
+    for (const auto &e:partition_expressions()) hash^=e->hash_code()+0x9e3779b9+(hash<<6)+(hash>>2);return hash;
+}
+RepartitionByExpression::RepartitionByExpression(Expressions expressions,Ptr child,std::optional<int32_t> count,std::optional<int64_t> advisory,PartitionExpressionOptions options)
+    :RepartitionOperation(std::move(child)),HasPartitionExpressions(count,options),expressions_(std::move(expressions)),count_(count),advisory_(advisory),partitioning_(init_partitioning()) {}
+PartitioningPtr RepartitionByExpression::init_partitioning() const {check_partition_options();return num_partitions()==1?SinglePartition::instance():compute_partitioning();}
+LogicalPlan::Ptr RepartitionByExpression::copy_with_expressions(Expressions expressions) const {return std::make_shared<RepartitionByExpression>(std::move(expressions),child(),count_,advisory_,partition_expression_options());}
+LogicalPlan::Ptr RepartitionByExpression::copy_with_children(Children children) const {return std::make_shared<RepartitionByExpression>(expressions_,children.at(0),count_,advisory_,partition_expression_options());}
+std::string RepartitionByExpression::arg_string(size_t fields) const {return partition_args(*this,fields);}
+std::string RepartitionByExpression::code_arguments() const {return expression_string(partition_expressions(),std::numeric_limits<size_t>::max())+','+child()->as_code()+','+optional_string(opt_num_partitions())+','+optional_string(opt_advisory_partition_size());}
+AnyTreeNode::JsonFields RepartitionByExpression::json_fields() const {return partition_json(*this,*child());}
+RebalancePartitions::RebalancePartitions(Expressions expressions,Ptr child,std::optional<int32_t> count,std::optional<int64_t> advisory,PartitionExpressionOptions options)
+    :UnaryNode(std::move(child)),HasPartitionExpressions(count,options),expressions_(std::move(expressions)),count_(count),advisory_(advisory),partitioning_(init_partitioning()) {}
+PartitioningPtr RebalancePartitions::init_partitioning() const {check_partition_options();return compute_partitioning();}
+LogicalPlan::Ptr RebalancePartitions::copy_with_expressions(Expressions expressions) const {return std::make_shared<RebalancePartitions>(std::move(expressions),child(),count_,advisory_,partition_expression_options());}
+LogicalPlan::Ptr RebalancePartitions::copy_with_children(Children children) const {return std::make_shared<RebalancePartitions>(expressions_,children.at(0),count_,advisory_,partition_expression_options());}
+std::string RebalancePartitions::arg_string(size_t fields) const {return partition_args(*this,fields);}
+std::string RebalancePartitions::code_arguments() const {return expression_string(partition_expressions(),std::numeric_limits<size_t>::max())+','+child()->as_code()+','+optional_string(opt_num_partitions())+','+optional_string(opt_advisory_partition_size());}
+AnyTreeNode::JsonFields RebalancePartitions::json_fields() const {return partition_json(*this,*child());}
+} // namespace cspark::catalyst

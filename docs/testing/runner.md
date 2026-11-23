@@ -24,6 +24,9 @@ python3 scripts/run_tests.py --tests iceberg_store metadata_runtime --execute-on
 
 内置 nightly 在专属容器中调用 `prepare_dev.py --phase all` 组合环境与构建阶段，然后打包并执行测试；组合调用只校验依赖一次，独立阶段入口保持可用；PG 离线源码的放置与依赖准备由统一入口负责，打包依赖路径从构建回执获取。`--pg-source-archive` 提供只读离线 PG 源码，归档仍须通过 bootstrap 的固定摘要校验。用户要求跑 nightly 已包含必要环境准备与构建；代理按制品核验结果自动串联现有阶段，无需另行确认。执行命令本身仍只消费现成制品。远端挂载路径属于环境配置，不代表已编译依赖；修改依赖配方仍可能触发必要的重建，职责拆分本身不构成耗时改善的实测证据。
 
+固定DuckDB SDK还导出 `source/extension/core_functions/include/core_functions/scalar/generic_functions.hpp`，供native adapter核对真实builtin原型。bootstrap/cancellation/诊断SDK及独立包均沿原入口携带该文件；新增输出参与回执/密封校验，旧只读安装缺失时明确拒绝，不能手补或修改其它checkout。独立包额外核固定归档及该文件SHA256，CMake沿DuckDB类型target传递include根；只增加声明出口，不复制计算内核或更换引擎版本。范围、具名证据与未验证平台见[Least必要接缝](../reference/catalyst-expressions.md#least-native-prerequisite)。
+
+
 metadata 第三方依赖通过固定 Iceberg/gRPC 的上游 CMake install/export 生成独立 C++23 包，服务仅消费导入目标。默认缓存为 `~/.cache/cspark/metadata-v1`；`--metadata-dependency-cache` 可指定独立缓存，`--metadata-dependency-archive` 在缺包时导入匹配归档。`--dependency-reuse off` 改为当前 checkout 内独立包。身份包含平台、SDK、C/C++ 编译器路径/实际内容/版本、CMake、构建类型、环境参数、固定来源与依赖配方；服务源码与工作区路径不进入包身份。包按 runner 的 `--build-jobs` 预算并行读取并逐文件校验实际摘要及权限，并核对外部 C++ 运行库、Snappy/zstd 的实际文件；不匹配则拒绝复用并保留现场。导入包不要求生产方源码或构建目录存在；系统运行库仍须满足记录的兼容性要求。归档不自动上传外部制品库。固定 Iceberg 安装导出的适配仅补齐静态核心的 Zlib 相依，以及已有 FileIO 调用所需的原样 `arrow_io_internal.h`；不修改上游库代码，也不借用生产方源码 include 路径。包消费强制固定各 CMake 包的查找目录，避免旧 `*_DIR` 缓存混入另一个安装。
 
 依赖包的身份只包含实际构建配方和固定输入，缓存校验/导入流程修改不使库包失效。当前 checkout 的依赖构建树按工具链和固定来源登记复用，配方改变后仍通过 CMake/Ninja 推进必要的增量构建；不借用其他 checkout 的对象文件。归档依赖的版本探测不向上读取 cspark Git HEAD，固定上游来源由包回执保存。
@@ -31,6 +34,16 @@ metadata 第三方依赖通过固定 Iceberg/gRPC 的上游 CMake install/export
 metadata 单独选择只准备自己的依赖，不准备 DuckDB/PG，也不配置主工程。CMake 配置复用要求请求参数、相关 CMake 源码摘要和实际 CMakeCache 摘要都匹配；变化时重新配置，源码编译仍由 Ninja 的依赖图推进。完整依赖内容校验没有改为时间戳校验。报告的 `timings` 区分环境准备/校验、构建/制品校验及测试执行，`elapsed_seconds` 记录入口整体耗时；阶段未完成时以状态和命令日志为准。
 
 `--debug-link-mode standard|fast` 控制 Apple Debug 链接时是否跳过相同函数合并，默认 fast；`standard` 独立关闭该优化。fast 保留完整调试信息，可能增加二进制大小；Release 不受影响，其他平台保留原链接行为。该选项通过开发入口与 runner 一致传递，不改变依赖包的 ABI 或复用主工程的 C++17 库。
+
+<a id="boost-planning-statistics"></a>
+## 规划统计的固定 Boost 头文件
+
+native 准备包含 Boost 1.84.0 standalone Multiprecision/Config 头文件快照，用于 Catalyst 规划统计计数；不改变现有 DuckDB/PG/gRPC 封存依赖包的身份。固定模块提交及 183 个源对象的 Git blob/大小见 [boost-headers.json](../../scripts/boost-headers.json)，许可证见[来源说明](../../third_party/boost/README.md)。该依赖不用于 frontend-only 或 metadata 单独构建。
+
+`prepare_dev.py` 和 runner 自动调用固定配方，按配方/清单摘要安装到本 checkout `.deps/test-runner/boost-1.84.0-*`，以 `CSPARK_BOOST_ROOT` 传给 CMake。每个源对象先核对大小和 Git blob，安装原子发布后保存源/输出 SHA256 回执；复用逐字节核验，额外文件、符号链接或损坏目的目录拒绝并保留。`boost_headers` 是离线来源/安装合同测试。
+
+可通过 `--cache-from` 只读导入 `multiprecision-<commit>.tar.gz` / `config-<commit>.tar.gz` 源归档，或复用本 checkout 已核验的下载对象。归档仅供提取完整源对象，每个对象仍须通过固定 Git blob；归档不完整不代表 SDK 可用，缺少对象必须补齐校验才能发布。网络取固定 commit 的官方 raw 文件，失败可回退同 commit 的 GitHub contents API；均保持 TLS 校验。无需下载或编译完整 Boost SDK，不复用其他 checkout 的可写安装。
+
 
 ## 选择范围与模式
 

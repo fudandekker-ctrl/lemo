@@ -1,0 +1,148 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/execution/spark_plan.hpp"
+#include "cspark/execution/subquery.hpp"
+#include "cspark/catalyst/plans/logical/logical_plan.hpp"
+#include "cspark/catalyst/plans/logical/empty_relation.hpp"
+#include "cspark/catalyst/plans/logical/logical_query_stage.hpp"
+#include "cspark/catalyst/analysis/analysis_exception.hpp"
+#include <atomic>
+#include <unordered_set>
+#include <limits>
+
+namespace cspark::execution {
+namespace c = catalyst;
+namespace {
+std::atomic<uint32_t> next_plan_id{0};
+int32_t new_plan_id() {
+    const auto value = next_plan_id.fetch_add(1, std::memory_order_relaxed);
+    return value <= uint32_t(std::numeric_limits<int32_t>::max()) ? static_cast<int32_t>(value) :
+        static_cast<int32_t>(static_cast<int64_t>(value) - (int64_t(1) << 32));
+}
+}
+SparkPlan::SparkPlan() : id_(new_plan_id()), execute_rdd_([this] { return do_execute(); }),
+    execute_columnar_rdd_([this] { return do_execute_columnar(); }), execute_broadcast_([this] { return do_execute_broadcast(); }) {}
+std::shared_ptr<const c::LogicalPlan> SparkPlan::logical_link() const {
+    if (auto own = get_tag_value(LOGICAL_PLAN_TAG)) return *own;
+    if (auto inherited = get_tag_value(LOGICAL_PLAN_INHERITED_TAG)) return *inherited;
+    return {};
+}
+void SparkPlan::set_logical_link(std::shared_ptr<const c::LogicalPlan> plan) const {
+    if (!plan) throw std::invalid_argument("null SparkPlan logical link");
+    // JVM GC accepts PP -> LogicalQueryStage -> retained PP cycles. C++ graph
+    // ownership for adaptive replanning is not installed yet; refuse this new
+    // domain before mutating any own/inherited tags, rather than leaking it.
+    // EmptyRelation.logical is a retained non-child field. Follow it along
+    // with the ordinary LP/subquery graph so it cannot hide a prohibited stage.
+    std::vector<c::LogicalPlan::Ptr> pending{plan};
+    std::unordered_set<const c::LogicalPlan *> visited;
+    while (!pending.empty()) {
+        auto node = std::move(pending.back()); pending.pop_back();
+        if (!visited.insert(node.get()).second) continue;
+        if (dynamic_cast<const c::LogicalQueryStage *>(node.get()))
+            throw std::logic_error("LogicalQueryStage physical back-links require the AQE query ownership adapter");
+        pending.insert(pending.end(), node->children().begin(), node->children().end());
+        const auto &subqueries = node->subqueries();
+        pending.insert(pending.end(), subqueries.begin(), subqueries.end());
+        if (const auto *empty = dynamic_cast<const c::EmptyRelation *>(node.get())) pending.push_back(empty->logical());
+    }
+    set_logical_link(std::move(plan), false);
+}
+void SparkPlan::set_logical_link(std::shared_ptr<const c::LogicalPlan> plan, bool inherited) const {
+    if (inherited && get_tag_value(LOGICAL_PLAN_TAG)) return;
+    set_tag_value(inherited ? LOGICAL_PLAN_INHERITED_TAG : LOGICAL_PLAN_TAG, plan);
+    for (const auto &child : children()) child->set_logical_link(plan, true);
+}
+c::PartitioningPtr SparkPlan::output_partitioning() const { return std::make_shared<c::UnknownPartitioning>(0); }
+std::vector<std::shared_ptr<const c::Distribution>> SparkPlan::required_child_distribution() const {
+    return std::vector<std::shared_ptr<const c::Distribution>>(children().size(), std::make_shared<c::UnspecifiedDistribution>());
+}
+std::vector<c::SortOrder::Ordering> SparkPlan::required_child_ordering() const { return std::vector<c::SortOrder::Ordering>(children().size()); }
+void SparkPlan::reject_canonicalized_execution() const {
+    if (is_canonicalized_plan()) throw c::CatalystInternalError("A canonicalized plan is not supposed to be executed.", origin());
+}
+SparkPlan::BatchRDDPtr SparkPlan::execute() const {
+    return execute_query([&] { reject_canonicalized_execution(); return execute_rdd_.get(); });
+}
+SparkPlan::BatchRDDPtr SparkPlan::execute_columnar() const {
+    return execute_query([&] { reject_canonicalized_execution(); return execute_columnar_rdd_.get(); });
+}
+std::any SparkPlan::execute_broadcast_value() const {
+    return execute_query([&] { reject_canonicalized_execution(); return execute_broadcast_.get(); });
+}
+SparkPlan::WriteRDDPtr SparkPlan::execute_write(const WriteFilesSpec &spec) const {
+    return execute_query([&] { reject_canonicalized_execution(); return do_execute_write(spec); });
+}
+void SparkPlan::prepare() const {
+    for (const auto &child : children()) child->prepare();
+    std::lock_guard<std::recursive_mutex> lock(preparation_mutex_);
+    if (!prepared_) {
+        prepare_subqueries();
+        do_prepare();
+        prepared_ = true;
+    }
+}
+void SparkPlan::prepare_subqueries() const {
+    for (const auto &expression : expressions()) {
+        const auto subqueries = expression->collect<std::shared_ptr<const ExecSubqueryExpression>>([](const c::Expression::Ptr &e)
+            -> std::optional<std::shared_ptr<const ExecSubqueryExpression>> {
+                if (auto sub = std::dynamic_pointer_cast<const ExecSubqueryExpression>(e)) return sub;
+                return {};
+            });
+        for (const auto &subquery : subqueries) {
+            subquery->plan()->prepare();
+            running_subqueries_.push_back(subquery);
+        }
+    }
+}
+void SparkPlan::wait_for_subqueries() const {
+    std::lock_guard<std::recursive_mutex> lock(preparation_mutex_);
+    for (const auto &subquery : running_subqueries_) subquery->update_result();
+    running_subqueries_.clear();
+}
+SparkPlan::BatchRDDPtr SparkPlan::do_execute_columnar() const { throw c::CatalystInternalError("Columnar support mismatch: " + node_name(), origin()); }
+std::any SparkPlan::do_execute_broadcast() const { throw std::logic_error("doExecuteBroadcast is not implemented for " + node_name()); }
+SparkPlan::WriteRDDPtr SparkPlan::do_execute_write(const WriteFilesSpec &) const { throw c::CatalystInternalError("Write support mismatch: " + node_name(), origin()); }
+void SparkPlan::cleanup_resources() const { for (const auto &child : children()) child->cleanup_resources(); }
+std::string SparkPlan::format_field(const std::string &name, const Attributes &attributes) {
+    if (attributes.empty()) return name + ": []";
+    std::string result = name + " [" + std::to_string(attributes.size()) + "]: [";
+    for (size_t i = 0; i < attributes.size(); ++i) { if (i) result += ", "; result += attributes[i]->simple_string(); }
+    return result + ']';
+}
+std::string LeafExecNode::verbose_string_with_operator_id(size_t max_fields) const {
+    const auto arguments = arg_string(max_fields);
+    return "\n" + formatted_node_name() + "\n" + format_field("Output", output()) + "\n" +
+        (arguments.empty() ? "" : "Arguments: " + arguments + "\n");
+}
+std::optional<std::pair<SparkPlan::Ptr, SparkPlan::Ptr>> UnaryExecNode::unapply(const c::AnyTreeNode::AnyPtr &node) {
+    auto plan = std::dynamic_pointer_cast<const SparkPlan>(node);
+    if (!plan || plan->children().size() != 1) return {};
+    return std::make_pair(plan, plan->children()[0]);
+}
+std::string UnaryExecNode::verbose_string_with_operator_id(size_t max_fields) const {
+    const auto arguments = arg_string(max_fields);
+    return "\n" + formatted_node_name() + "\n" + format_field("Input", child()->output()) + "\n" +
+        (arguments.empty() ? "" : "Arguments: " + arguments + "\n");
+}
+std::string BinaryExecNode::verbose_string_with_operator_id(size_t max_fields) const {
+    const auto arguments = arg_string(max_fields);
+    return "\n" + formatted_node_name() + "\n" + format_field("Left output", left()->output()) + "\n" + format_field("Right output", right()->output()) + "\n" +
+        (arguments.empty() ? "" : "Arguments: " + arguments + "\n");
+}
+} // namespace cspark::execution

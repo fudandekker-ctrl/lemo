@@ -1,0 +1,175 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/catalyst/plans/logical/logical_plan.hpp"
+#include "cspark/catalyst/analysis/name_resolution_error.hpp"
+#include "cspark/catalyst/util/attribute_name_parser.hpp"
+#include "cspark/catalyst/expressions/literal.hpp"
+
+namespace cspark::catalyst {
+LogicalPlan::Attributes LogicalPlan::metadata_output() const {
+    Attributes result;
+    for (const auto &child : children()) {
+        auto metadata = child->metadata_output();
+        result.insert(result.end(),metadata.begin(),metadata.end());
+    }
+    return result;
+}
+std::shared_ptr<const AttributeReference> LogicalPlan::get_metadata_attribute_by_name_opt(const std::string &name,const Resolver &resolver) const {
+    auto attributes = metadata_output();
+    auto regular = output(); attributes.insert(attributes.end(),regular.begin(),regular.end());
+    for (const auto &attribute : attributes) {
+        auto reference = std::dynamic_pointer_cast<const AttributeReference>(attribute);
+        if (!reference) continue;
+        auto metadata = MetadataAttributeWithLogicalName::unapply(reference);
+        if (metadata && resolver(name,metadata->second)) return metadata->first;
+    }
+    return nullptr;
+}
+std::shared_ptr<const AttributeReference> LogicalPlan::get_metadata_attribute_by_name(const std::string &name,const Resolver &resolver) const {
+    if (auto found = get_metadata_attribute_by_name_opt(name,resolver)) return found;
+    auto attributes = metadata_output();
+    auto regular = output(); attributes.insert(attributes.end(),regular.begin(),regular.end());
+    std::vector<std::string> available;
+    for (const auto &attribute : attributes) {
+        auto reference = std::dynamic_pointer_cast<const AttributeReference>(attribute);
+        if (!reference) continue;
+        auto metadata = MetadataAttributeWithLogicalName::unapply(reference);
+        if (metadata && std::find(available.begin(),available.end(),metadata->second) == available.end()) available.push_back(metadata->second);
+    }
+    std::map<std::string,std::string> parameters{{"objectName",quote_resolution_name({name})}};
+    if (!available.empty()) {
+        std::string proposal;
+        for (size_t i=0;i<std::min<size_t>(available.size(),5);++i) {
+            if (i) proposal += ", ";
+            proposal += quote_resolution_name({available[i]});
+        }
+        parameters.emplace("proposal",std::move(proposal));
+    }
+    throw NameResolutionError(available.empty()?"UNRESOLVED_COLUMN.WITHOUT_SUGGESTION":"UNRESOLVED_COLUMN.WITH_SUGGESTION","42703",std::move(parameters));
+}
+bool LogicalPlan::is_streaming() const {
+    std::call_once(streaming_once_,[&] { streaming_ = std::any_of(children().begin(),children().end(),[](const Ptr &p) { return p->is_streaming(); }); });
+    return streaming_;
+}
+bool LogicalPlan::resolved() const {
+    std::call_once(resolved_once_,[&] {
+        resolved_ = std::all_of(expressions().begin(),expressions().end(),[](const ExprPtr &e) { return e->resolved(); }) && children_resolved();
+    });
+    return resolved_;
+}
+bool LogicalPlan::children_resolved() const { return std::all_of(children().begin(),children().end(),[](const Ptr &p) { return p->resolved(); }); }
+std::string LogicalPlan::state_prefix() const {
+    if (!resolved()) return "'";
+    const auto prefix = QueryPlan<LogicalPlan>::state_prefix();
+    return prefix.empty() && is_streaming() ? "~" : prefix;
+}
+std::string LogicalPlan::verbose_string_with_suffix(size_t fields) const {
+    return QueryPlan<LogicalPlan>::verbose_string(fields) + (stats_cache_ ? ", " + stats_cache_->to_string() : "");
+}
+const AttributeSeq &LogicalPlan::child_attributes() const {
+    std::call_once(child_attrs_once_,[&] {
+        auto attributes = all_attributes();
+        child_attrs_ = std::make_unique<AttributeSeq>(AttributeSeq::from_normal_output(std::move(attributes)));
+    });
+    return *child_attrs_;
+}
+const AttributeSeq &LogicalPlan::child_metadata_attributes() const {
+    std::call_once(child_metadata_once_,[&] {
+        Attributes attributes;
+        for (const auto &child : children()) {
+            auto metadata = child->metadata_output();
+            attributes.insert(attributes.end(),metadata.begin(),metadata.end());
+        }
+        child_metadata_attrs_ = std::make_unique<AttributeSeq>(std::move(attributes));
+    });
+    return *child_metadata_attrs_;
+}
+const AttributeSeq &LogicalPlan::output_attributes() const {
+    std::call_once(output_attrs_once_,[&] { output_attrs_ = std::make_unique<AttributeSeq>(AttributeSeq::from_normal_output(output())); });
+    return *output_attrs_;
+}
+const AttributeSeq &LogicalPlan::output_metadata_attributes() const {
+    std::call_once(output_metadata_once_,[&] { output_metadata_attrs_ = std::make_unique<AttributeSeq>(metadata_output()); });
+    return *output_metadata_attrs_;
+}
+LogicalPlan::Named LogicalPlan::resolve_children(const std::vector<std::string> &parts,const Resolver &resolver) const {
+    auto found = child_attributes().resolve(parts,resolver);
+    return found ? found : child_metadata_attributes().resolve(parts,resolver);
+}
+LogicalPlan::Named LogicalPlan::resolve(const std::vector<std::string> &parts,const Resolver &resolver) const {
+    auto found = output_attributes().resolve(parts,resolver);
+    return found ? found : output_metadata_attributes().resolve(parts,resolver);
+}
+LogicalPlan::Named LogicalPlan::resolve_quoted(const std::string &name,const Resolver &resolver) const {
+    return resolve(AttributeNameParser::parse_attribute_name(name),resolver);
+}
+LogicalPlan::Attributes LogicalPlan::resolve_schema(const PlanSchema &schema,const Resolver &resolver) const {
+    Attributes result;
+    for (const auto &field : schema.fields) {
+        auto found = resolve({field.name},resolver);
+        if (!found) {
+            std::string output_names;
+            for (const auto &attribute : output()) {
+                if (!output_names.empty()) output_names += ", ";
+                output_names += attribute->name();
+            }
+            throw NameResolutionError("_LEGACY_ERROR_TEMP_1137","",{{"name",field.name},{"outputStr",std::move(output_names)}});
+        }
+        auto attribute = std::dynamic_pointer_cast<const AttributeReference>(found);
+        if (!attribute) throw NameResolutionError("_LEGACY_ERROR_TEMP_2030","",{{"plan",this->tree_string()}});
+        result.push_back(attribute->with_metadata(field.metadata));
+    }
+    return result;
+}
+void LogicalPlan::refresh() const { for (const auto &child : children()) child->refresh(); }
+bool LogicalPlan::same_output(const LogicalPlan &other) const {
+    const auto l = output(), r = other.output();
+    if (l.size() != r.size()) return false;
+    for (size_t i=0;i<l.size();++i) if (!l[i]->semantic_equals(*r[i])) return false;
+    return true;
+}
+Statistics LeafNode::compute_stats(const StatisticsOptions &) const { throw std::logic_error("_LEGACY_ERROR_TEMP_3114"); }
+ExpressionSet UnaryNode::get_all_valid_constraints(const std::vector<Named> &project_list,const ConstraintOptions &options,const EqualityFactory &equality) const {
+    auto all = child()->constraints(options);
+    auto null_safe_equal = [&](const ExprPtr &left,const ExprPtr &right) {
+        if (!equality) throw std::invalid_argument("alias constraints require native NULL-safe equality binding");
+        auto result = equality(left,right);
+        if (!result || !result->resolved() || !result->left()->fast_equals(*left) || !result->right()->fast_equals(*right))
+            throw std::invalid_argument("native equality factory did not preserve resolved alias operands");
+        return result;
+    };
+    for (const auto &named : project_list) {
+        const auto *alias = dynamic_cast<const Alias *>(named.get());
+        if (!alias) continue;
+        const auto &expression = alias->child();
+        if (dynamic_cast<const Literal *>(expression.get())) {
+            all = all.added(null_safe_equal(alias->to_attribute(),expression));
+        } else if (expression->deterministic()) {
+            auto aliased = all.map([&](const ExprPtr &constraint) {
+                return constraint->transform_down([&](const ExprPtr &e) -> std::optional<ExprPtr> {
+                    if (e->semantic_equals(*expression)) return alias->to_attribute();
+                    return {};
+                });
+            });
+            all = all.concat(aliased.iterator());
+            all = all.added(null_safe_equal(expression,alias->to_attribute()));
+        }
+    }
+    return all;
+}
+} // namespace cspark::catalyst

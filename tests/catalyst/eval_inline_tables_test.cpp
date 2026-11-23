@@ -1,0 +1,128 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/native_planning/catalyst_inline_table.hpp"
+#include "cspark/catalyst/optimizer/eval_inline_tables.hpp"
+#include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/native_planning/catalyst_local_relation.hpp"
+#include "cspark/catalyst/expressions/eval_helper.hpp"
+#include "cspark/catalyst/expressions/literal.hpp"
+#include "cspark/catalyst/expressions/cast.hpp"
+#include "cspark/catalyst/expressions/exists.hpp"
+#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "cspark/catalyst/analysis/analysis_exception.hpp"
+#include <duckdb/main/client_context.hpp>
+#include <iostream>
+#include <algorithm>
+namespace {
+using namespace cspark::catalyst;
+namespace d = duckdb;
+void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
+auto integer(int value) { return std::make_shared<Literal>(d::Value::INTEGER(value)); }
+class RuntimeFixture final : public InheritAnalysisRules {
+public:
+    explicit RuntimeFixture(Ptr child) : InheritAnalysisRules(std::move(child)) {}
+    Children parameters() const override { return {child()}; }
+    std::string node_name() const override { return "RuntimeFixture"; }
+    std::string code_arguments() const override { return child()->as_code(); }
+    JsonFields json_fields() const override { return {}; }
+protected:
+    Ptr copy_with_children(Children children) const override { return std::make_shared<RuntimeFixture>(children.at(0)); }
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+};
+std::shared_ptr<const LocalRelationData> expected_data(std::shared_ptr<d::Connection> connection,
+        d::vector<d::LogicalType> types, const std::vector<std::vector<d::Value>> &rows) {
+    std::vector<d::unique_ptr<d::DataChunk>> chunks;
+    std::vector<std::reference_wrapper<d::DataChunk>> references;
+    for (size_t start = 0; start < rows.size(); start += STANDARD_VECTOR_SIZE) {
+        auto chunk = d::make_uniq<d::DataChunk>(); chunk->Initialize(*connection->context, types);
+        const auto count = std::min<size_t>(STANDARD_VECTOR_SIZE, rows.size() - start);
+        for (size_t r = start; r < start + count; ++r)
+            for (size_t col = 0; col < rows[r].size(); ++col) chunk->data[col].Append(rows[r][col]);
+        chunk->SetChildCardinality(count); references.push_back(*chunk); chunks.push_back(std::move(chunk));
+    }
+    return cspark::catalyst_local_relation_data(std::make_shared<cspark::NativeLocalRelationData>(connection, types, references));
+}
+void contracts(std::shared_ptr<d::Connection> connection) {
+    auto evaluator = std::make_shared<cspark::NativeInlineTableEvaluator>(connection);
+    EvalInlineTables rule(evaluator);
+    auto a = std::make_shared<AttributeReference>("a", d::LogicalType::BIGINT, true);
+    auto text = std::make_shared<Literal>(d::Value("2"));
+    cspark::CatalystExpressionCompiler compiler(*connection, AttributeSeq({}));
+    auto cast = compiler.bind_cast(std::make_shared<Cast>(text, d::LogicalType::BIGINT));
+    auto one = std::make_shared<RuntimeFixture>(std::make_shared<Literal>(d::Value::BIGINT(1)));
+    auto null_value = std::make_shared<Literal>(d::Value(d::LogicalType::BIGINT));
+    auto aliased = std::make_shared<Alias>(cast, "cell");
+    auto table = std::make_shared<ResolvedInlineTable>(ResolvedInlineTable::Rows{{one},{aliased},{null_value},{one}}, LogicalPlan::Attributes{a});
+    check(table->resolved() && table->tree_pattern_bits().contains_pattern(TreePattern::INLINE_TABLE_EVAL), "resolved expression table and source pattern");
+    table->set_analyzed();
+    auto result = std::dynamic_pointer_cast<const LocalRelation>(rule.apply(table));
+    check(result && result->output()[0] == a && result->max_rows() == 4 && !result->is_streaming(),
+        "retain output identity and nullable type in native LocalRelation");
+    auto expected = expected_data(connection, {d::LogicalType::BIGINT},
+        {{d::Value::BIGINT(1)},{d::Value::BIGINT(2)},{d::Value(d::LogicalType::BIGINT)},{d::Value::BIGINT(1)}});
+    check(result->data() && result->data()->equals(*expected), "DuckDB-generated exact ordered values, NULL and duplicates");
+    check(rule.apply(result) == result && table->rows()[0][0] == one, "idempotent result and immutable source table");
+    auto prepared = EvalHelper::prepare_for_eval(std::make_shared<Alias>(one, "runtime"));
+    check(!prepared->tree_pattern_bits().contains_pattern(TreePattern::RUNTIME_REPLACEABLE), "prepareForEval rewrites nested runtime wrappers");
+    auto i = std::make_shared<AttributeReference>("i", d::LogicalType::INTEGER);
+    auto rewritable = std::make_shared<ResolvedInlineTable>(ResolvedInlineTable::Rows{{integer(1)},{integer(2)}}, LogicalPlan::Attributes{i});
+    auto mapped = std::dynamic_pointer_cast<const ResolvedInlineTable>(rewritable->transform_all_expressions([](const Expression::Ptr &e) -> std::optional<Expression::Ptr> {
+        if (const auto literal = std::dynamic_pointer_cast<const Literal>(e); literal && literal->value() == d::Value::INTEGER(1)) return integer(3);
+        return {};
+    }));
+    check(mapped && mapped->rows().size() == 2 && mapped->output()[0] == i && mapped->rows()[0][0]->fast_equals(*integer(3)) &&
+        rewritable->rows()[0][0]->fast_equals(*integer(1)), "row-wise expression reconstruction preserves table shape and attributes");
+    auto exists = std::make_shared<Exists>(table);
+    auto host = std::make_shared<Project>(Project::ProjectList{std::make_shared<Alias>(exists,"exists")}, std::make_shared<OneRowRelation>());
+    auto rewritten_host = std::dynamic_pointer_cast<const Project>(rule.apply(host));
+    auto rewritten_exists = std::dynamic_pointer_cast<const Exists>(std::dynamic_pointer_cast<const Alias>(rewritten_host->project_list()[0])->child());
+    auto nested = std::dynamic_pointer_cast<const LocalRelation>(rewritten_exists->plan());
+    check(nested && nested->data()->equals(*expected) && rewritten_exists->expr_id() == exists->expr_id(), "source traversal enters held subquery and preserves expression identity");
+    auto empty = rule.eval(ResolvedInlineTable({}, {a}));
+    check(empty->max_rows() == 0 && empty->output()[0] == a && empty->data(), "empty table retains native typed collection");
+    auto no_columns = rule.eval(ResolvedInlineTable(ResolvedInlineTable::Rows{{},{}}, {}));
+    check(no_columns->max_rows() == 2 && no_columns->output().empty(), "zero-column rows preserve row multiplicity");
+    ResolvedInlineTable::Rows many_rows;
+    std::vector<std::vector<d::Value>> many_expected;
+    for (size_t row = 0; row < STANDARD_VECTOR_SIZE + 3; ++row) {
+        auto value = d::Value::INTEGER(static_cast<int>(row % 7));
+        many_rows.push_back({std::make_shared<Literal>(value)}); many_expected.push_back({value});
+    }
+    auto many = rule.eval(ResolvedInlineTable(std::move(many_rows), {i}));
+    check(many->data()->equals(*expected_data(connection, {d::LogicalType::INTEGER}, many_expected)), "native batch boundary preserves exact ordered table values");
+    auto bad = compiler.bind_cast(std::make_shared<Cast>(std::make_shared<Literal>(d::Value("XXX")), d::LogicalType::BIGINT));
+    bool failed = false;
+    try { rule.eval(ResolvedInlineTable({{bad}}, {a})); }
+    catch (const AnalysisException &error) {
+        failed = error.condition == "INVALID_INLINE_TABLE.FAILED_SQL_EXPRESSION_EVALUATION" && error.sql_state == "42000" &&
+            error.cause && error.parameters.at("sqlExpr") == AnyTreeNode::quote_json(bad->sql());
+    }
+    check(failed, "native evaluation error wraps original SQL expression and retains cause");
+    auto after_failure = rule.eval(ResolvedInlineTable({{std::make_shared<Literal>(d::Value::BIGINT(9))}}, {a}));
+    check(after_failure->data()->equals(*expected_data(connection,{d::LogicalType::BIGINT},{{d::Value::BIGINT(9)}})), "no partial publication or poisoned next evaluation");
+    bool malformed = false;
+    try { rule.eval(ResolvedInlineTable({{integer(1),integer(2)}}, {i})); } catch (const CatalystInternalError &) { malformed = true; }
+    check(malformed, "reject corrupt resolved row width without inventing implicit casts");
+}
+}
+int main() {
+    try { d::DuckDB database(nullptr); auto connection = std::make_shared<d::Connection>(database); contracts(connection); }
+    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+    return 0;
+}

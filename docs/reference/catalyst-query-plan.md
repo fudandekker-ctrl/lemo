@@ -1,0 +1,75 @@
+# Catalyst QueryPlan
+
+本页维护逻辑/物理计划共用 QueryPlan 的实际移植合同。[框架设计](../design/planning/spark-framework.md)维护主链路目标，[固定清单](spark-porting.md#query-plan)维护来源与模块依赖。这里尚未接入生产查询，测试中的 Relation/Project/Filter/Join 是合同夹具，不是已经交付的 SQL 算子。
+
+## 固定来源和永久接口
+
+底稿仍为 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。实际核读固定归档中的 QueryPlan.scala 全文件、QueryPlanSuite.scala 全部场景及以下被引用实现。
+
+| 固定上游源码 / 类 | C++ 对应 | 保留机制 |
+|---|---|---|
+| `sql/catalyst/.../plans/QueryPlan.scala`：QueryPlan | [query_plan.hpp](../../include/cspark/catalyst/plans/query_plan.hpp)、[实现](../../src/catalyst/plans/query_plan.cpp) | output/outputSet/inputSet/producedAttributes/references/missingInput/deterministic；表达式 pattern 合并；LP/PP 同族树基础 |
+| 同文件：map/transformExpressions、transformAllExpressions | 同上 | 只处理当前节点构造表达式；显式前序/后序及 pruning；逐表达式 Origin；等值替换保留引用；All 遍历普通计划孩子 |
+| 同文件：subqueries / subqueriesAll / WithSubqueries 系列 | 同上 | 普通树遍历排除子查询；显式子查询遍历进入嵌套计划，前序先当前节点再子查询再普通孩子；后序先普通孩子及子查询再当前节点；innerChildren 供诊断 |
+| 同文件：transformUpWithNewOutput / rewriteAttrs | 同上 | 子节点映射只作用于对应父路径；相关引用过滤、冲突拒绝、连续映射转接、输出裁剪；父引用保留自己的名称/nullable/metadata/qualifier，接收新类型和 ExprId；递归更新子查询 OuterReference |
+| 同文件：canonicalized / doCanonicalize / sameResult / normalizeExpressions | 同上 | 先 canonical children；按输入首个 ordinal 归一引用 ID，Alias 输出顺序编号并去名称；嵌套 Alias ID 归零；归一子查询外部引用；保留来源参数；单独标记 canonical 计划，不能把原对象改成 canonical |
+| `sql/catalyst/.../expressions/subquery.scala`：PlanExpression | [plan_expression.hpp](../../include/cspark/catalyst/expressions/plan_expression.hpp) | 包装计划不成为普通表达式 child；PLAN_EXPRESSION 与内部计划 pattern 合并；确定性同时依赖表达式孩子和内部计划；withNewPlan |
+| `sql/catalyst/.../plans/ReferenceAllColumns.scala` | QueryPlan 的 ReferenceAllColumns mixin | references 来自子节点输出；输出映射改写跳过无必要的当前引用替换，避免对未解析形状强取 references |
+| `sql/catalyst/.../expressions/package.scala`：AttributeSeq.indexOf / toStructType | normalizeExpressions 和 PlanSchema | 同一 ExprId 多次出现时取首个 ordinal；schema 保留名称、DuckDB 类型、NULL 性及编译注释；allAttributes 不做长期缓存 |
+| `core/.../util/BestEffortLazyVal.scala`、`TransientBestEffortLazyVal.scala` | [best_effort_lazy_val.hpp](../../include/cspark/catalyst/util/best_effort_lazy_val.hpp) | 计算期间不持初始化锁；可并发计算但只发布一份对象；失败不缓存、空值拒绝；普通变体成功后释放计算闭包，transient 变体保留计算定义 |
+
+`...` 压缩包路径显示，精确路径与摘要由固定清单定位。新增核读两个 lazy helper 的 suite：`core/src/test/scala/org/apache/spark/util/BestEffortLazyValSuite.scala` 和 `TransientBestEffortLazyValSuite.scala`，它们的来源在固定归档内，不冒称属于初始 3346 个文件的覆盖范围。
+
+## C++ 字段与后端适配
+
+QueryPlan 是 `TreeNode<PlanType>` 的永久基类，PlanType 表示整个 LogicalPlan 或 PhysicalPlan 家族。PlanExpression 同样参数化为整个计划家族，避免把具体算子类当作子查询计划类型；逻辑和物理家族通过各自真实类型表达，不用旧 variant LP 包装。
+
+Scala Product 的自动字段发现改为显式 `expression_arguments` 与 `copy_with_expressions`。具体节点继续保存各自的 typed fields，不存一个通用可变 payload。可用 [expression_fields.hpp](../../include/cspark/catalyst/plans/expression_fields.hpp) 按声明顺序提取及重建表达式、optional 和 vector，保留空位置及嵌套形状；Map、类型、计划引用和其他非表达式参数保持不透明。按顺序逐字段调用 rewriter，再调用构造器，不能依赖 C++ 函数实参求值顺序。复制必须消费完替换项并保持非表达式构造参数；这些是编译器元数据操作，不是数据行编解码。
+
+PlanSchemaField 复用表达式基础的 [StructField](../../include/cspark/catalyst/expressions/struct_field.hpp) 描述，其字段注释对应 Spark StructField 的名称、NULL 性和 Metadata，计算类型仍直接使用 DuckDB LogicalType，递归附件的传递与原生校验见[结构字段注释](catalyst-expressions.md#create-named-struct)。`data_type()` 生成原生结构视图（全空名字可为 native TUPLE），不登记另一份计算类型。schema_string 用 DuckDB 类型名称展示顶层字段，完整嵌套排版尚未迁移。outputOrdering 的永久返回类型为 [SortOrder](catalyst-expressions.md#排序描述与满足关系)，其描述/满足关系已移植，原生能力校验与正式排序算子仍未闭合，不用普通表达式列表替代。
+
+BestEffortLazyVal 用 C++17 shared_ptr 原子发布，不在用户计算期间持锁；底层 shared_ptr 原子操作可能有短锁，不能据此宣称机器级完全 lock-free。Transient 变体保留 producer；C++ 计划复制/还原通过节点构造器重建缓存，不序列化可执行闭包或内存指针。JVM serializer/readObject 不移植；正式计划持久化及跨实例恢复仍须在后续协议/Task 接缝证明，本批没有完成该验证。
+
+canonical 计划始终是独立根对象并带标记。未来物理执行入口必须拒绝此类计划；当前只验证标记和原对象隔离，没有已接入的执行门禁。算子应把来源、模式等必要非表达式字段纳入结构相等/哈希，不能仅凭引用归一化宣称语义等价。日志 operator ID 用线程局部、按引用身份的强引用 map；拥有 Explain 范围的调用者填充并清理，避免把地址复用误当作旧算子。
+
+## 验证边界
+
+[query_plan_test.cpp](../../tests/catalyst/query_plan_test.cpp) 通过 runner 的 `catalyst_query_plan` 注册，使用生产 QueryPlan/PlanExpression 与合同夹具覆盖：
+
+- 上游 QueryPlanSuite 的 Origin 保留、普通/子查询遍历计数（2 与 5）、连续三层属性改写、计划及内嵌计划确定性、外连接父引用 NULL 性保护。
+- 引用与 produced/input/output 的区别、缺失输入诊断、等值替换身份、plan/expression pattern 合并及剪枝。
+- 前序/后序子查询遍历、仅外部引用递归替换，普通子查询本地字段保持；冲突映射拒绝；两个旧字段映射到同一新字段；空映射不读取未解析 output；skip/canGetOutput 和 ReferenceAllColumns。
+- 归一化名称和 ExprId、首个重复 ordinal、来源不同不相等、canonical 标记/缓存及不修改原根。
+- 两类 lazy helper 的并发计算/单对象发布、失败重试、空值拒绝和 producer 生命周期；表达式 optional/vector 的形状与 Map/类型排除。
+
+没有执行 Spark JVM 测试。尚未完成 QueryPlan 的 normalizePredicates（依赖 And 等具体表达式 canonicalization）、AnalysisException 专用 append 和 generateFieldString 等诊断辅助；[SubqueryExpression 抽象与 AnalysisHelper](catalyst-logical-plan.md)已有分析状态基础，具体 Scalar/List/Exists 节点、SortOrder 的完整类型能力校验、完整 LogicalPlan/PhysicalPlan、统计、真实规则批次与生产入口仍按原模块继续迁移。这些未完成项不改变 QueryPlan 的长期字段和遍历接口，也不退回临时模型。
+
+
+PlanSchema.data_type 的原生视图遵守固定 DuckDB STRUCT/TUPLE 合同：字段名全部非空且按引擎标识符规则唯一时使用 STRUCT，含空名或大小写等价重复名时使用 TUPLE；原始逻辑名字、metadata 与 NULL 性仍按位置保留在 fields。不会构造只在 release 下未触发 Verify 的非法具名 STRUCT。实际读取引擎 types.cpp 的 Verify 与 STRUCT/TUPLE；新增重复名字断言位于 catalyst_callable_cleanup，尚未运行 DuckDB debug 构建。QueryPlan.deterministic 按固定源码提供可覆盖接口，默认仍为本节点所有表达式与所有孩子的合取；AppendColumns 的后端 callable 覆盖见[对象 LP](catalyst-logical-plan.md#object-plans)。
+
+<a id="normalize-plan"></a>
+## NormalizePlan：双路分析结果比较前置
+
+[NormalizePlan/CteIdNormalizer](../../include/cspark/catalyst/plans/normalize_plan.hpp)及[实现](../../src/catalyst/plans/normalize_plan.cpp)按固定 Spark 4.0.1 `plans/NormalizePlan.scala` 全文移植当前永久节点域，三阶段顺序保持 `normalizeExpressions → normalizeExprIds → normalizePlan`。它不是QueryPlan.canonicalized，也不是关系优化或执行计划：只为分析结果比较建立独立副本，不把实际计划或原始ExprId改成零。
+
+- 表达式阶段先调用真实[ReplaceExpressions](../../src/catalyst/optimizer/replace_expressions.cpp)，按固定 `optimizer/finishAnalysis.scala:48–60` 的pattern剪枝、递归replacement/children替换RuntimeReplaceable，不以canonicalized代替。随后按源三分支把CommonExpressionDef/Ref的id改为CommonExpressionId(0)，保留其它字段/原生附件；ExpressionWithRandomSeed调用with_new_seed(0)。这些都是比较副本，不将归一id/seed提交为执行计划。
+- 身份阶段按源处理AttributeReference、Alias、叶子OuterReference(Attribute/Alias)、AggregateExpression.resultId、NamedLambdaVariable的ExprId和value identity，以及Scalar/Lateral/Exists/List四类子查询的plan与ExprId。清除源指定的顶层metadata/qualifier，但保留完整原生类型及嵌套TypeAnnotations；不清除其他计划字段。
+- 计划阶段仅在Filter和有condition的Join上拆AND、改写顶层二元比较、稳定按结构hash排序并左结合；等值/NULL安全等值对称，调换不等值操作数时转换比较方向。有condition的ExistenceJoin按源更新exists属性；无condition时不额外处理该字段。Sample.seed归零；CTE定义按遍历顺序从0编号，引用仅映射已登记定义，未知引用保留原ID，保留源definitions先于主体的遍历合同。
+
+C++排序使用已有结构hash，不要求数值与JVM hashCode一致；hash碰撞时保留输入次序，与源稳定排序合同一致，不以hash相同当作计划相等。LocalRelation没有移入JVM UnsafeProjection或C++逐行计算：**非空data路径明确抛UnsupportedPlanNormalization**，直到DuckDB原生可比较数据投影合同及验证补齐。空data仍保留原handle及源字段，不能从该独立规划验证推出任意数据的双路比较可用。
+
+源码测试依据：完整读取固定 `plans/NormalizePlanSuite.scala` 的三项RuntimeReplaceable/CommonExpressionId/随机种子案例，以及HybridAnalyzerSuite的schema/plan比较场景（后者组合消费，不是本规则独立运行证据）。[catalyst_normalize_plan](../../tests/catalyst/normalize_plan_test.cpp)直接验证当前永久节点域的替换、身份、谓词、Sample、子查询、CTE及非空数据拒绝；不运行JVM套件，不把元信息fixture称为Rand或本地计算实现。
+
+| 待办 / 所属模块 | 影响与完成条件 |
+|---|---|
+| CommonExpressionDef/Ref / expressions + normalization | 原CommonExpressionId归一分支已接，保留child/类型/nullability/附件，id=0且canonicalized=false；[本批七项](../../runs/test-runner/20261123-random-seed-final-r2/report.json)核源两个比较案例与真实Hybrid既有测试；复杂With组合/完整双路输入域仍待核实 |
+| ExpressionWithRandomSeed及其它专属节点 / expressions + normalization | [Rand/Randn永久角色与原with_new_seed(0)归一](catalyst-expressions.md#rand-native-prerequisite)已接；PythonUDF/UDAF、FunctionTableSubqueryArgumentExpression等其它归一分支及完整调用覆盖仍待核实。普通Nondeterministic标签不替代种子合同 |
+| GetViewColumnByNameAndOrdinal / logical-nodes + normalization | 尚无永久定义；引入时补Project.viewDDL清除，不能默认忽略该语义字段 |
+| KeepAnalyzedQuery / logical-nodes + normalization | [永久角色及Analyzer接缝](catalyst-rules.md#handle-special-command)已接；NormalizePlan保留固定源normalizePlan中的storeAnalyzedQuery，刷新经过ExprId归一后的查询引用，真实具体写命令仍待其owner移植 |
+| 非空LocalRelation / DuckDB + normalization | 当前拒绝；需要原生可比较数据投影及MAP等值验证，不引入通用行serde或自行计算 |
+| HybridAnalyzer / analysis | 已由[HybridAnalyzer](catalyst-rules.md#hybrid-analyzer)消费：当前节点域的schema比较、双路选择、Resolver/Runner/Guard和bridge已有组合；默认Analyzer和生产分析入口仍未接。不能用sameResult/canonicalized替代NormalizePlan |
+
+构建适配：NormalizePlan及其共享ReplaceExpressions随 `cspark_catalyst_plans` 构建，保留源目录及Rule身份；optimizer库依赖plans，不反向引入optimizer库环。源Spark统一Catalyst模块没有该C++链接拆分。
+
+
+`QueryPlanNode`为源`QueryPlan[_]`提供C++存在类型视图：as_tree_node返回原对象的AnyTreeNode视图，LP/PP继续继承相同QueryPlan模板，没有第二棵树、复制或执行状态。[LogicalQueryStage](spark-aqe.md)借此在Catalyst侧声明typed physical-plan角色，由execution侧持有实际SparkPlan，避免反向模块依赖。

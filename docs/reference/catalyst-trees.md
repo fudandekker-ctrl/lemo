@@ -1,0 +1,62 @@
+# Catalyst 通用树移植
+
+本页维护 `trees` 模块的实际 C++ 合同、源码对应和验证范围。总目标、模块依赖和切换条件分别归[框架设计](../design/planning/spark-framework.md)、[固定模块清单](spark-porting.md)及[路线图](../development/roadmap.md#spark-framework-migration)。这批基础设施尚未接入生产查询，不能据此宣称 LP、Optimizer 或 AQE 已完成移植。
+
+## 固定源码与永久接口
+
+底稿为 Spark 4.0.1，提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，归档校验值见固定清单。以下文件实际从该归档读取，版本不随在线主分支变化。
+
+| 上游源码 / 类 | C++ 接口 | 保留的合同 |
+|---|---|---|
+| `sql/catalyst/.../trees/TreeNode.scala`：TreeNode、TreeNodeTag、TreeNodeRef | [tree_node.hpp](../../include/cspark/catalyst/trees/tree_node.hpp) | 不可变普通 children；引用快速比较及结构相等；复制、深 clone、标签、Origin；前序/后序及 before/after 改写；返回原节点以保留共享；跨树族 innerChildren 只参与诊断遍历 |
+| 同文件：LeafLike / UnaryLike / BinaryLike / TernaryLike / QuaternaryLike | 同上，具名 shape 类 | 固定 arity、按序替换；结构相等的子节点保留原引用；复制保留其他构造参数 |
+| 同文件：multiTransformDown / MultiTransform | [lazy_sequence.hpp](../../include/cspark/catalyst/trees/lazy_sequence.hpp)、TreeNode 的 multi-transform 接口 | 未匹配和显式空候选不同；惰性、可重读候选；尾部优先笛卡尔积；每个尾候选重新调用头 provider，保留相关生成器语义；取 N 项不探测 N+1 |
+| `TreePatterns.scala` / `TreePatternBits.scala` | [tree_patterns.hpp](../../include/cspark/catalyst/trees/tree_patterns.hpp) | 固定版本 142 个 pattern；当前节点和普通后代合并 bitset；any/all/单个 predicate；表达式/QueryPlan 可覆盖合并逻辑 |
+| `sql/catalyst/.../rules/RuleIdCollection.scala` | [rule_id.hpp](../../include/cspark/catalyst/rules/rule_id.hpp)、[rule_id.cpp](../../src/catalyst/rules/rule_id.cpp) | 固定 canonical 名称登记，134 个生产、20 个测试规则；Unknown=-1；范围小于 192；已知纯函数规则的 ineffective 缓存，未知规则不缓存；复制不携带旧缓存 |
+| `sql/api/.../trees/origin.scala`：Origin / CurrentOrigin | [origin.hpp](../../include/cspark/catalyst/trees/origin.hpp)、[origin.cpp](../../src/catalyst/trees/origin.cpp) | 当前上下文线程隔离、嵌套及异常恢复；节点构造捕获 Origin；复制和规则在原 Origin 下执行；SQL 共享不可变文本，位置保留 UTF-16 code unit |
+| `sql/api/.../trees/QueryContexts.scala` 与 `common/utils/.../QueryContext.java`、`QueryContextType.java` | [query_context.hpp](../../include/cspark/catalyst/trees/query_context.hpp) | SQL / DataFrame 上下文接口；SQL 无效区间过滤、fragment、32 字符边缘截断及插入符摘要；不适用的访问器拒绝；外部错误上下文优先于栈帧 |
+| `sql/catalyst/.../util/StringUtils.scala`：PlanStringConcat / StringConcat | TreeNode 的 PlanStringBuffer | 有界诊断前缀、预留截断提示空间、完整长度计数饱和；不为打印先构造整棵树的无限字符串 |
+
+`...` 只压缩表格路径显示，精确文件路径、摘要和声明导航以逐文件 JSON 为准。新增范围外的 `common/utils` QueryContext 两个接口在固定归档中核读，不将它们算作原索引覆盖的文件。
+
+## C++ 表达与适配边界
+
+节点必须由 `shared_ptr` 持有；`TreeNode<BaseType>` 的普通孩子同属一个树族，`AnyTreeNode` 仅给跨树族诊断提供公共面。结构字段不可变，标签与无效规则缓存是受保护的元数据。`copy_with_children` 是具体节点必须实现的构造复制合同，替代 Scala Product、反射构造和 `otherCopyArgs`；非 child 构造参数必须原样保留。不能把任意计划引用登记成普通孩子来扩大改写范围。
+
+固定 arity shape 从直接基类继承已有 Ptr/Children 树族，可组合 Expression 的多个规划 trait；不以中间 trait 类名重新实例化 TreeNode。If 的 TernaryLike + ConditionalExpression 组合由 `catalyst_conditional` 验证，普通树和规则叶子仍走同一 shape 实现。
+
+规则用 `optional<Ptr>` 表达 PartialFunction：空 optional 表示未匹配，命中空指针拒绝。MultiRule 用 `optional<LazySequence<Ptr>>` 保留未匹配、空集合和实际候选三种状态。只有不依赖可变外部状态的规则才能使用已知 RuleId；测试中带计数只用于观察执行次数，不作为生产规则范式。原 Spark canonical 名称保留作为移植对应身份，[规则执行器的当前实现](catalyst-rules.md)单独维护。
+
+copy_tags_from 保留虚覆盖点，供 [SupportQueryContext](catalyst-expressions.md#表达式错误上下文) 先复制特殊上下文再执行普通标签规则；不能因通过 AnyTreeNode 基类调用而丢失具体表达式的元数据复制合同。
+
+结构哈希使用 C++ 进程内哈希，不承担跨进程计划身份或 wire 协议；相等节点保证相同哈希，TreeNodeRef 相等只看引用。JSON、code 和 argument 输出由节点显式定义字段，替代 JVM Product 反射；只用于编译器元数据诊断，不是数据行编解码器。树诊断字符串是 UTF-8，长度上限按字节计；SQL 错误位置仍按 UTF-16，不把 PG 字节偏移直接当作 SQLQueryContext 的位置。
+
+QueryContext 在不可变数据快照上构造；没有移植 JVM 自动栈捕获、Spark API 类名过滤、Scala REPL 或 PySpark 线程变量。这些属于语言前端接缝，PG 路径不依赖它们。DataFrameQueryContext 接收显式 method/description 帧和可选外部 context；没有外部 context 时空帧拒绝，与上游对空序列执行 tail 的失败边界一致。Origin 的 SQL 文本和帧向量共享不可变存储；重复读取 context 内容一致，不要求返回同一 C++ 对象地址。
+
+## 测试对应与剩余范围
+
+上游实际核读 `TreeNodeSuite.scala`、`SQLQueryContextSuite.scala`，并读取其覆盖的方法实现。C++ [trees_test.cpp](../../tests/catalyst/trees_test.cpp) 通过 runner 的 `catalyst_trees` 注册，覆盖下列合同；没有执行 JVM Spark 测试，也没有将整个 Scala suite 原样搬完。
+
+| 上游测试主题 | 本地断言 |
+|---|---|
+| traversal / find / collect / map / flatMap | 前序/后序及首次匹配、叶集合、height、阴性查找 |
+| withNewChildren / transform / makeCopy / clone | arity、空节点拒绝、等值替换保留引用、改写共享未动分支、逐出现深复制、非 child 引用保留 |
+| tags / origin / pruning | 目标已有任何 tag 时不合并；线程与异常恢复；上下改写及 clone 继承；pattern 整树剪枝；已知缓存与未知重复执行 |
+| multiTransformDown / lazy / pruning / non-cartesian | 候选顺序和数量、空尾不计算头、恰好 take N、惰性异常与已缓存前缀、相关候选生成、保留原节点候选 |
+| treeString / numberedTreeString / JSON | 树形与 innerChildren 编号、元数据 JSON、有界字符串、引用身份 |
+| SQLQueryContext fragment / invalid interval | 正常 fragment/summary、越界不输出、UTF-16 代理对；SQL/DataFrame 类型与不适用访问器、外部 context 覆盖 |
+
+依赖本树的[规则执行器](catalyst-rules.md)、[表达式与身份](catalyst-expressions.md)和[QueryPlan](catalyst-query-plan.md)独立维护当前范围。LogicalPlan/PhysicalPlan、具体子查询与完整语义绑定等继续按清单依赖推进。当前小型 `native_planning/logical.hpp` 是待替换原型，不作为本模块的树基类。生产切换和完整 SQL、分布式故障验收仍是后续目标的一部分。
+
+`has_own_pattern` 为 C++ 类型匹配提供只读的 intrinsic nodePatterns 检查，与递归 treePatternBits 分开。正式 Project 用它识别当前表达式作用域内的特殊表达式，防止把 PlanExpression 所持子查询的 aggregate/generator/window 分类混入外层；未增加另一份可变 kind 字段。该边界由 `catalyst_project` 的内外层计划反例验证。
+
+<a id="lazy-try"></a>
+## 物理执行前置：LazyTry
+
+[LazyTry](../../include/cspark/catalyst/util/lazy_try.hpp) 是固定 Spark 的 `core/src/main/scala/org/apache/spark/util/LazyTry.scala` 的 C++17 适配，归 cspark_catalyst，无引擎或角色依赖。已核读同提交 `LazyTrySuite.scala` 全文、`Utils.doTryWithCallerStacktrace/getTryWithCallerStacktrace` 与 `SparkPlan.scala` 的 executeRDD/executeBroadcastBcast/executeColumnarRDD 调用；并核对 Spark 默认 Scala 2.13.16 的 [Try.apply](https://github.com/scala/scala/blob/v2.13.16/src/library/scala/util/Try.scala) 与 [NonFatal](https://github.com/scala/scala/blob/v2.13.16/src/library/scala/util/control/NonFatal.scala) 的捕获集合。它已由永久[SparkPlan执行缓存](spark-plan.md)及QueryExecution阶段缓存内部消费，不是普通规划属性的缓存替代；既有统计/唯一键等失败后重试合同保持原样。默认生产链与完整Task/Stage组合仍未验证，不以内部消费者证明模块集成闭合。
+
+首次 get 才调用初始化器。每个 wrapper 有独立的 once_flag，初始化成功或捕获应用异常后完成发布；所有后续访问返回同一存储对象的 const 引用或重抛同一 exception_ptr，不重跑失败计算。并发首次读取只执行一次初始化；锁不放到容器/计划对象。wrapper 不能复制或移动，调用者须保证其寿命覆盖 get 和返回引用的使用，销毁时释放缓存对象及异常。支持 move-only 结果与 void 完成标记；没有额外的重试、失效或跨实例缓存接口。Task 跨实例恢复仍是调度层按固定定义重执行，不复用 wrapper 内存。
+
+语言适配明确为：C++ 异常保留类型和原始 payload，包含非 std::exception 的应用异常；std::bad_alloc 视为 JVM fatal allocation failure 的对应项，直接逃出初始化并允许后续重新尝试。进程信号及终止不转成可恢复结果。JVM 的 ThreadDeath/InterruptedException/LinkageError/ControlThrowable 在当前标准 C++ 线程模型中没有直接对应异常，不能据此宣称已验证执行层取消与控制流；未来接入原生执行错误时必须核对其分类。C++17 没有 JVM Throwable 的可改写调用栈和 suppressed exception API，因此不移植每次 get 的调用栈拼接，不新建异常包装或改变原异常类型；原生错误诊断仍由调用方既有设施提供。该诊断差异不等于 Spark 的调用栈测试已通过。
+
+[本地测试](../../tests/catalyst/lazy_try_test.cpp) 通过 catalyst_lazy_try 注册，覆盖上游的延迟/只初始化一次、重复重抛、不同 lazy 字段不锁住容器；并补充八线程同时首次读成功/失败、原异常身份及 payload、嵌套缓存、allocation failure 重试、void/独占句柄与销毁释放。Scala lazy val 的反例和 JVM 调用栈测试仅核读，没有在 C++ 中冒充复现。具体物理树、prepare/子查询生命周期、execute 与 RDD/Task 交接继续在[物理核心清单](spark-porting.md#physical-core)推进；本测试不证明这些执行机制已经接入。

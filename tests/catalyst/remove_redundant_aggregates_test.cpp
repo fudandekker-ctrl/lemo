@@ -1,0 +1,192 @@
+#include "cspark/catalyst/optimizer/remove_redundant_aggregates.hpp"
+#include "cspark/catalyst/optimizer/remove_noop_operators.hpp"
+#include "cspark/catalyst/optimizer/propagate_empty_relation.hpp"
+#include "cspark/catalyst/optimizer/optimizer.hpp"
+#include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include "cspark/native_planning/catalyst_aggregate.hpp"
+#include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/native_planning/catalyst_arithmetic.hpp"
+#include "cspark/spark_task/aggregate.hpp"
+#include "cspark/execution/spark_strategies.hpp"
+#include <duckdb/parser/statement/logical_plan_statement.hpp>
+#include <duckdb/planner/planner.hpp>
+#include <duckdb/planner/operator/logical_projection.hpp>
+#include <duckdb/planner/expression/bound_reference_expression.hpp>
+#include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/expression_iterator.hpp>
+#include <duckdb/main/client_context.hpp>
+#include <duckdb/main/query_result.hpp>
+#include <iostream>
+namespace {
+using namespace cspark::catalyst;namespace d=duckdb;
+using Expr=Expression::Ptr;using LP=LogicalPlan::Ptr;using Named=std::shared_ptr<const NamedExpression>;
+void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
+template<class F>void rejects(F action,const char *fragment){try{action();}catch(const std::exception&e){if(std::string(e.what()).find(fragment)!=std::string::npos)return;throw;}throw std::runtime_error("expected rejection: "+std::string(fragment));}
+auto attr(const char *name){return std::make_shared<AttributeReference>(name,d::LogicalType::INTEGER);}
+auto alias(Expr expression,const char *name){return std::make_shared<Alias>(std::move(expression),name);}
+Expr number(int n){return std::make_shared<Literal>(d::Value::INTEGER(n));}
+class Hint final:public AggregateHint{};
+// Negative planning classification only; not a native random implementation.
+class Volatile final:public UnaryExpression{
+public:explicit Volatile(Ptr p):UnaryExpression(std::move(p)){}
+    d::LogicalType data_type()const override{return child()->data_type();}bool nullable()const override{return true;}
+    bool deterministic()const override{return false;}bool foldable()const override{return false;}
+    std::string node_name()const override{return "VolatileFixture";}std::string arg_string(size_t)const override{return {};}
+    std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
+protected:Ptr copy_with_children(Children c)const override{return std::make_shared<Volatile>(c.at(0));}
+    bool same_parameters(const Expression&)const override{return true;}size_t parameter_hash()const override{return 0;}
+};
+struct Fixture{
+    d::DuckDB database{nullptr};d::Connection connection{database};
+    AttributePtr a=attr("a"),b=attr("b");LP leaf=std::make_shared<LocalRelation>(LogicalPlan::Attributes{a,b});
+    cspark::CatalystExpressionCompiler compiler{connection,AttributeSeq({a,b})};
+    auto aggregate(LogicalPlan::Expressions groups,Aggregate::AggregateList outputs,LP child){return std::make_shared<Aggregate>(std::move(groups),std::move(outputs),std::move(child),std::make_shared<Hint>());}
+    auto count(Expr e,bool distinct=false){return cspark::bind_native_count(connection,e)->to_aggregate_expression(distinct);}
+    auto maximum(Expr e){return cspark::bind_native_max(connection,e)->to_aggregate_expression();}
+    auto lower(){return aggregate({a,b},{a,b},leaf);}
+};
+class SourceBatch final:public RuleExecutor<LogicalPlan>{
+protected:std::string name()const override{return "SourceRemoveRedundantAggregates";}
+    std::vector<Batch>batches()const override{return {{"RemoveRedundantAggregates",fixed_point(10),{
+        std::make_shared<RemoveRedundantAggregates>(),std::make_shared<RemoveNoopOperators>()}}};}
+};
+class Configured final:public Optimizer{
+public:explicit Configured(OptimizerSettings s={}):Optimizer(nullptr,std::move(s)){}
+    std::vector<Batch>default_batches()const override{return {{"RemoveRedundantAggregates",fixed_point(10),{std::make_shared<RemoveRedundantAggregates>()}}};}
+};
+class Unassembled final:public Optimizer{public:Unassembled():Optimizer(nullptr){}};
+void source_contracts(){
+    Fixture f;RemoveRedundantAggregates rule;
+    auto unused=alias(f.count(f.b),"unused");auto lower=f.aggregate({f.a},{f.a,unused},f.leaf);
+    auto upper=f.aggregate({f.a},{f.a},lower);
+    TreeNodeTag<std::string>tag{"redundant-aggregate"};upper->set_tag_value(tag,std::string("upper"));
+    auto result=std::dynamic_pointer_cast<const Aggregate>(rule.apply(upper));
+    auto projected=std::dynamic_pointer_cast<const Project>(result->child());
+    check(projected && projected->project_list()==Project::ProjectList({f.a}) && projected->child()==f.leaf,"only referenced lower outputs projected, unused aggregate removed");
+    check(result->aggregate_expressions()==upper->aggregate_expressions() && result->grouping_expressions()==upper->grouping_expressions() && result->hint()==upper->hint() &&
+        result->get_tag_value(tag)==upper->get_tag_value(tag),"upper output/grouping/hint/tags retained");
+    check(upper->child()==lower && lower->aggregate_expressions()[1]==unused,"original tree immutable");
+    auto third=f.aggregate({f.a},{f.a},upper);auto collapsed=SourceBatch().execute(third);
+    check(!collapsed->exists([&](const LP &p){return p==lower || p==upper;}),"source fixed point removes multiple redundant layers");
+    auto sensitive=f.aggregate({f.a},{f.a,alias(f.count(f.b),"n")},f.lower());
+    check(rule.apply(sensitive)==sensitive,"non-distinct native Count sensitive to duplicate input");
+    auto max=f.maximum(f.b);auto count_distinct=f.count(f.b,true);
+    auto agnostic=f.aggregate({f.a},{f.a,alias(max,"max"),alias(count_distinct,"distinct")},f.lower());
+    check(std::dynamic_pointer_cast<const Project>(std::dynamic_pointer_cast<const Aggregate>(rule.apply(agnostic))->child())!=nullptr,
+        "native duplicate-agnostic Max and explicit DISTINCT permit lower removal");
+    auto reference=alias(f.count(f.b),"n");auto producing=f.aggregate({f.a},{f.a,reference},f.leaf);
+    auto consumes=f.aggregate({reference->to_attribute()},{reference->to_attribute()},producing);
+    check(rule.apply(consumes)==consumes,"cannot replace referenced lower aggregate result with per-row Project");
+    auto addition=cspark::bind_native_binary_arithmetic(f.connection,std::make_shared<Add>(f.a,f.b,EvalMode::Ansi));
+    auto computed=alias(addition,"c");auto alias_lower=f.aggregate({addition},{computed,unused},f.leaf);
+    auto alias_upper=f.aggregate({computed->to_attribute()},{computed->to_attribute()},alias_lower);
+    auto alias_result=std::dynamic_pointer_cast<const Aggregate>(rule.apply(alias_upper));
+    check(std::dynamic_pointer_cast<const Project>(alias_result->child())->project_list()==Project::ProjectList({computed}),"computed deterministic nonaggregate output and alias identity retained");
+    auto nondeterministic=alias(std::make_shared<Volatile>(f.a),"v");
+    auto nd_lower=f.aggregate({f.a},{f.a,nondeterministic},f.leaf);
+    auto nd_upper=f.aggregate({f.a,nondeterministic->to_attribute()},{f.a,nondeterministic->to_attribute()},nd_lower);
+    auto nd_result=std::dynamic_pointer_cast<const Project>(rule.apply(nd_upper));
+    check(nd_result && nd_result->child()==nd_lower,"distinct-key branch may remove upper but never bypass referenced nondeterministic lower result");
+    auto nd_output=f.aggregate({f.a},{f.a,nondeterministic},f.lower());
+    check(std::dynamic_pointer_cast<const Project>(std::dynamic_pointer_cast<const Aggregate>(rule.apply(nd_output))->child())!=nullptr,
+        "source permits nondeterministic upper output when lower referenced values are deterministic");
+    auto stale_arg=std::make_shared<AttributeReference>("b",d::LogicalType::VARCHAR,true,Metadata{},f.b->expr_id());
+    auto stale_fn=std::dynamic_pointer_cast<const NativeAggregateFunction>(max->aggregate_function()->with_new_children({stale_arg}));
+    check(stale_fn && !stale_fn->duplicate_agnostic(),"stale native binding cannot issue duplicate qualification");
+    auto stale_upper=f.aggregate({f.a},{f.a,alias(stale_fn->to_aggregate_expression(),"m")},f.lower());
+    check(rule.apply(stale_upper)==stale_upper,"unknown duplicate qualification keeps original aggregation");
+    AliasProjectionOptions projection;projection.candidate_limit=3;projection.empty_to_null_ordering_compatible=true;
+    auto with_options=std::dynamic_pointer_cast<const Aggregate>(RemoveRedundantAggregates({},projection).apply(f.aggregate({f.a},{f.a},f.lower())));
+    auto p=std::dynamic_pointer_cast<const Project>(with_options->child());
+    check(p->projection_options().candidate_limit==3 && !p->projection_options().empty_to_null_ordering_compatible,
+        "query projection snapshot retained while old native ordering proof is not transplanted");
+    rejects([&]{rule.apply(nullptr);},"null plan");
+}
+LP semi_key_plan(Fixture &f,bool anti,bool alias_key,bool drop_key=false){
+    auto b=alias_key?Named(alias(f.b,"d")):Named(f.b);
+    Aggregate::AggregateList outputs{f.a,b};if(drop_key)outputs={f.a,alias(Literal::true_literal(),"flag")};
+    auto lower=f.aggregate({f.a,f.b},outputs,f.leaf);
+    auto right=std::make_shared<LocalRelation>(LogicalPlan::Attributes{attr("right")});
+    JoinType::Ptr kind=anti?JoinType::Ptr(std::make_shared<LeftAnti>()):JoinType::Ptr(std::make_shared<LeftSemi>());
+    return std::make_shared<Join>(lower,right,kind);
+}
+void distinct_key_contracts(){
+    Fixture f;RemoveRedundantAggregates rule;
+    for(bool anti:{false,true})for(bool aliased:{false,true}){
+        auto join=semi_key_plan(f,anti,aliased);auto fields=join->output();
+        auto upper=f.aggregate({fields[0],fields[1]},{fields[0]},join);
+        auto result=std::dynamic_pointer_cast<const Project>(rule.apply(upper));
+        check(result && result->child()==join && result->project_list()==Project::ProjectList({fields[0]}),"semi/anti child key propagation permits grouping removal without losing parent projection");
+        auto all=f.aggregate({fields[0],fields[1]},{fields[0],fields[1]},join);
+        check(SourceBatch().execute(all)==join,"source no-op Project cleanup belongs to next rule");
+    }
+    auto join=semi_key_plan(f,false,false);auto fields=join->output();
+    auto not_subset=f.aggregate({fields[0]},{fields[0]},join);
+    check(rule.apply(not_subset)==not_subset,"child full distinct key is not subset of narrower grouping");
+    auto dropped=semi_key_plan(f,false,false,true);auto output=dropped->output();
+    auto no_key=f.aggregate({output[0],output[1]},{output[0],output[1]},dropped);
+    check(dropped->distinct_keys({}).empty() && rule.apply(no_key)==no_key,"loss of an unprojected grouping key prevents uniqueness inference");
+    auto make=[&]{auto count=alias(f.count(f.b),"n");auto lower=f.aggregate({f.a},{f.a,count},f.leaf);
+        return f.aggregate({f.a,count->to_attribute()},{f.a,count->to_attribute()},lower);};
+    auto known=make();check(std::dynamic_pointer_cast<const Project>(rule.apply(known))!=nullptr,"child key subset may include extra grouped aggregate-result column");
+    DistinctKeyOptions disabled;disabled.propagate_distinct_keys_enabled=false;
+    auto fresh=make();check(RemoveRedundantAggregates(disabled).apply(fresh)==fresh,"disabled key propagation tested on fresh lazy-key plan");
+    auto plain=f.aggregate({f.a},{f.a},f.lower());
+    auto settings=OptimizerSettings{};settings.excluded_rules="org.apache.spark.sql.catalyst.optimizer.RemoveRedundantAggregates";
+    check(Configured(settings).execute(plain)->fast_equals(*plain),"real Optimizer exclusion");
+    check(!Configured().execute(plain)->fast_equals(*plain),"real configured Optimizer consumer");
+    rejects([&]{Unassembled().execute(plain);},"unavailable");
+}
+d::unique_ptr<d::Expression> rebase(d::unique_ptr<d::Expression> expression,const d::vector<d::ColumnBinding>&bindings){
+    d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(expression,[&](auto &r,auto &node){
+        check(r.Index()<bindings.size(),"native fixture slot bounds");node=d::make_uniq<d::BoundColumnRefExpression>(r.GetReturnType(),bindings[r.Index()]);});return expression;
+}
+d::unique_ptr<d::LogicalOperator> compile(Fixture &f,const LP &plan,const std::string &sql,uint64_t &index){
+    if(plan==f.leaf){auto statements=f.connection.ExtractStatements(sql);d::unique_ptr<d::LogicalOperator> input;
+        f.connection.context->RunFunctionInTransaction([&]{d::Planner planner(*f.connection.context);planner.CreatePlan(std::move(statements[0]));input=std::move(planner.plan);});return input;}
+    if(auto project=std::dynamic_pointer_cast<const Project>(plan)){
+        auto child=compile(f,project->child(),sql,index);child->ResolveOperatorTypes();
+        cspark::CatalystExpressionCompiler compiler(f.connection,AttributeSeq(project->child()->output()));
+        d::vector<d::unique_ptr<d::Expression>> values;auto bindings=child->GetColumnBindings();
+        for(const auto &value:project->project_list())values.push_back(rebase(compiler.compile(value),bindings));
+        auto result=d::make_uniq<d::LogicalProjection>(d::TableIndex(index++),std::move(values));result->children.push_back(std::move(child));return result;
+    }
+    auto aggregate=std::dynamic_pointer_cast<const Aggregate>(plan);check(bool(aggregate),"native fixture only handles genuine leaf/Project/Aggregate");
+    auto child=compile(f,aggregate->child(),sql,index);
+    cspark::execution::aggregate::AggregateExecRequest request;request.child=std::make_shared<cspark::execution::PlanLater>(aggregate->child());
+    for(const auto &group:aggregate->grouping_expressions())request.grouping_expressions.push_back(std::dynamic_pointer_cast<const NamedExpression>(group));
+    for(const auto &output:aggregate->aggregate_expressions()){
+        auto rewritten=output->transform([&](const Expr &node)->std::optional<Expr>{if(auto call=std::dynamic_pointer_cast<const AggregateExpression>(node)){
+            request.aggregate_expressions.push_back(call);request.aggregate_attributes.push_back(call->result_attribute());return call->result_attribute();}return {};});
+        request.result_expressions.push_back(std::dynamic_pointer_cast<const NamedExpression>(rewritten));
+    }
+    auto groups=d::TableIndex(index++),calls=d::TableIndex(index++),evaluated=d::TableIndex(index++),results=d::TableIndex(index++);
+    return cspark::compile_native_aggregate_phase(f.connection,request,std::move(child),{groups,calls,evaluated,results},cspark::NativeAggregateDistinctInput::NoDistinct);
+}
+std::vector<std::string> rows(d::QueryResult &result){
+    result.Complete();if(result.HasError())result.ThrowError();std::vector<std::string> output;
+    for(d::idx_t row=0;row<result.RowCount();++row){std::string line;for(size_t col=0;col<result.GetTypes().size();++col)line+=result.Collection().GetValue(col,row).ToString()+"|";output.push_back(line);}std::sort(output.begin(),output.end());return output;
+}
+std::vector<std::string> execute(Fixture &f,const LP &plan,const std::string &sql){uint64_t index=1000;auto root=compile(f,plan,sql,index);root->ResolveOperatorTypes();auto result=f.connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));return rows(*result);}
+void native_compositions(){
+    Fixture f;RemoveRedundantAggregates rule;
+    auto lower=f.aggregate({f.a,f.b},{f.a,f.b},f.leaf);
+    auto upper=f.aggregate({f.a},{f.a,alias(f.maximum(f.b),"m")},lower);
+    auto sensitive=f.aggregate({f.a},{f.a,alias(f.count(f.b),"n")},lower);
+    auto count=alias(f.count(f.b),"n");auto counts=f.aggregate({f.a},{f.a,count},f.leaf);
+    auto keys=f.aggregate({f.a,count->to_attribute()},{f.a,count->to_attribute()},counts);
+    auto one=alias(number(1),"one");auto global=f.aggregate({},{one},f.leaf);
+    auto guarded=f.aggregate({one->to_attribute()},{alias(f.maximum(one->to_attribute()),"m")},global);
+    check(rule.apply(guarded)==guarded,"SPARK-53155 lower global retained independently of duplicate-agnostic upper");
+    auto empty_first=std::make_shared<PropagateEmptyRelation>();
+    check(rule.apply(empty_first->apply(guarded))->fast_equals(*guarded),"source PropagateEmptyRelation then rule retains the global-lower shape");
+    const std::string populated="SELECT * FROM (VALUES (1::INTEGER,2::INTEGER),(1,2),(1,NULL),(2,3),(NULL,4),(NULL,4)) t(a,b)";
+    const std::string empty="SELECT NULL::INTEGER a,NULL::INTEGER b WHERE FALSE";
+    for(const auto &sql:{populated,empty})for(const auto &plan:std::vector<LP>{upper,sensitive,keys,guarded}){
+        auto before=execute(f,plan,sql),after=execute(f,rule.apply(plan),sql);
+        check(before==after,"native composed Aggregate/Project phases preserve values and NULL/duplicate/empty cardinality");
+        if(plan==guarded)check(after==std::vector<std::string>{"1|"},"independent global-lower empty oracle must be one row with 1");
+    }
+}
+}
+int main(){try{source_contracts();distinct_key_contracts();native_compositions();std::cout<<"redundant aggregate contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

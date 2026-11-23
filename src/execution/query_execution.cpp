@@ -1,0 +1,180 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/execution/query_execution.hpp"
+#include "cspark/execution/sql_execution_rdd.hpp"
+#include "cspark/execution/spark_planner.hpp"
+#include "cspark/catalyst/analysis/analyzer.hpp"
+#include "cspark/catalyst/analysis/lazy_expression.hpp"
+#include "cspark/catalyst/optimizer/optimizer.hpp"
+#include "cspark/catalyst/plans/logical/command.hpp"
+#include "cspark/catalyst/plans/logical/return_answer.hpp"
+#include "cspark/common/cancelled.hpp"
+#include <atomic>
+namespace cspark::execution {
+namespace c = catalyst;
+namespace {
+std::atomic<int64_t> next_execution_id{0};
+template<class T> std::shared_ptr<const T> require(std::shared_ptr<const T> value, const char *name) {
+    if (!value) throw UnsupportedQueryExecutionPath(name);
+    return value;
+}
+QueryExecution::LogicalPtr require_logical(QueryExecution::LogicalPtr plan) {
+    if (!plan) throw std::logic_error("QueryExecution collaborator returned null logical plan");
+    return plan;
+}
+}
+QueryExecution::QueryExecution(std::shared_ptr<const QueryExecutionSession> session, LogicalPtr logical,
+    std::shared_ptr<c::QueryPlanningTracker> tracker, CommandExecutionMode mode, ShuffleCleanupMode cleanup, c::PlanChangeLogSettings logging)
+    : session_(require(std::move(session), "session unavailable")), logical_(require_logical(std::move(logical))),
+      tracker_(tracker ? std::move(tracker) : std::make_shared<c::QueryPlanningTracker>()),
+      mode_(mode), shuffle_cleanup_mode_(cleanup), log_settings_(std::move(logging)), id_(next_execution_id.fetch_add(1)),
+      lazy_analyzed_([this] {
+          // SQL scripting nodes are not in the represented batch LP domain.
+          // Ordinary analysis retains the original identity/analyzed marker.
+          try {
+              auto plan = execute_phase(c::QueryPlanningTracker::analysis, [&] {
+                  return require_logical(require(session_->analyzer(), "Analyzer unavailable")
+                      ->execute_and_check(logical_, *tracker_));
+              });
+              tracker_->set_analyzed(plan);
+              return plan;
+          } catch (const std::bad_alloc &) { throw; }
+          catch (const cspark::Cancelled &) { throw; }
+          catch (...) { tracker_->set_analysis_failed(logical_); throw; }
+      }),
+      lazy_command_executed_([this] {
+          switch (mode_) {
+          case CommandExecutionMode::NonRoot:
+              return analyzed()->map_children([this](const LogicalPtr &child) { return eagerly_execute_commands(child); });
+          case CommandExecutionMode::All: return eagerly_execute_commands(analyzed());
+          case CommandExecutionMode::Skip: return analyzed();
+          }
+          throw std::logic_error("invalid CommandExecutionMode");
+      }),
+      lazy_normalized_([this] { return normalize(*session_, command_executed(), tracker_.get(), log_settings_); }),
+      lazy_with_cached_data_([this] {
+          auto active = session_->activate();
+          if (!active) throw UnsupportedQueryExecutionPath("session activation scope unavailable");
+          assert_analyzed();
+          assert_supported();
+          return require_logical(session_->use_cached_data(normalized()->clone()));
+      }),
+      lazy_optimized_plan_([this] {
+          assert_command_executed();
+          return execute_phase(c::QueryPlanningTracker::optimization, [&] {
+              auto plan = require_logical(require(session_->optimizer(), "Optimizer unavailable")
+                  ->execute_and_track(with_cached_data()->clone(), *tracker_));
+              plan->set_analyzed();
+              return plan;
+          });
+      }),
+      lazy_spark_plan_([this] {
+          assert_optimized();
+          return execute_phase(c::QueryPlanningTracker::planning, [&] {
+              return create_spark_plan(*require(planner(), "SparkPlanner unavailable"), optimized_plan()->clone());
+          });
+      }),
+      lazy_executed_plan_([this] {
+          assert_optimized();
+          auto plan = execute_phase(c::QueryPlanningTracker::planning, [&] {
+              // Keep Spark's argument order: preparations, then sparkPlan.clone.
+              auto rules = preparations();
+              auto candidate = spark_plan()->clone();
+              return prepare_for_execution(rules, candidate, log_settings_);
+          });
+          tracker_->set_ready_for_execution();
+          return plan;
+      }),
+      lazy_to_rdd_([this]() -> SparkPlan::BatchRDDPtr {
+          // Preserve source left-to-right argument evaluation in C++17.
+          auto parent = executed_plan()->execute();
+          auto conf = require(session_->sql_conf(), "SQLConf unavailable");
+          return std::make_shared<SQLExecutionRDD>(std::move(parent), *conf);
+      }) {}
+bool QueryExecution::is_lazy_analysis() const {
+    // This is a source ordinary lazy val, unlike the phase LazyTry caches:
+    // initialization failures leave it eligible for another attempt.
+    std::call_once(is_lazy_analysis_once_, [this] {
+        is_lazy_analysis_ = logical_->exists([](const LogicalPtr &plan) {
+            for (const auto &expression : plan->expressions())
+                if (expression->exists([](const c::Expression::Ptr &node) {
+                    return dynamic_cast<const c::LazyExpression *>(node.get()) != nullptr;
+                })) return true;
+            return false;
+        });
+    });
+    return is_lazy_analysis_;
+}
+void QueryExecution::assert_analyzed() const {
+    try { (void)analyzed(); }
+    catch (const c::AnalysisException &) {
+        session_->analysis_error(*this, std::current_exception());
+        throw;
+    }
+}
+void QueryExecution::assert_supported() const {
+    if (session_->unsupported_operation_check_enabled()) session_->check_for_batch(analyzed());
+}
+QueryExecution::LogicalPtr QueryExecution::eagerly_execute_commands(const LogicalPtr &plan) const {
+    if (plan->tree_pattern_bits().contains_pattern(c::TreePattern::COMMAND))
+        throw UnsupportedQueryExecutionPath("eager CommandResult/native command collection unavailable");
+    return plan;
+}
+std::shared_ptr<const SparkPlanner> QueryExecution::planner() const { return session_->planner(); }
+QueryExecution::PhysicalRules QueryExecution::preparations() const {
+    throw UnsupportedQueryExecutionPath("complete QueryExecution.scala:531-563 preparations/native Task adaptation unavailable");
+}
+QueryExecution::LogicalPtr QueryExecution::normalize(const QueryExecutionSession &session, const LogicalPtr &plan,
+    c::QueryPlanningTracker *tracker, c::PlanChangeLogSettings settings) {
+    auto current = require_logical(plan);
+    const auto rules = session.plan_normalization_rules();
+    if (rules.empty()) return current;
+    c::PlanChangeLogger<c::LogicalPlan> logger(std::move(settings));
+    for (const auto &rule : rules) {
+        if (!rule) throw std::invalid_argument("null plan normalization rule");
+        const auto start = std::chrono::steady_clock::now();
+        auto result = require_logical(rule->apply(current));
+        const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
+        if (tracker) tracker->record_rule_invocation(rule->rule_name(), elapsed, !result->fast_equals(*current));
+        logger.log_rule(rule->rule_name(), current, result);
+        current = std::move(result);
+    }
+    logger.log_batch("Plan Normalization", plan, current);
+    return current;
+}
+QueryExecution::PhysicalPtr QueryExecution::create_spark_plan(const SparkPlanner &planner, const LogicalPtr &plan) {
+    auto result = planner.plan(std::make_shared<c::ReturnAnswer>(require_logical(plan))).next();
+    if (!result) throw std::logic_error("SparkPlanner returned null first candidate");
+    return result;
+}
+QueryExecution::PhysicalPtr QueryExecution::prepare_for_execution(const PhysicalRules &rules,
+    const PhysicalPtr &plan, c::PlanChangeLogSettings settings) {
+    if (!plan) throw std::invalid_argument("null physical preparation input");
+    c::PlanChangeLogger<SparkPlan> logger(std::move(settings));
+    auto current = plan;
+    for (const auto &rule : rules) {
+        if (!rule) throw std::invalid_argument("null physical preparation rule");
+        auto result = rule->apply(current);
+        if (!result) throw std::logic_error("physical preparation returned null plan");
+        logger.log_rule(rule->rule_name(), current, result);
+        current = std::move(result);
+    }
+    logger.log_batch("Preparations", plan, current);
+    return current;
+}
+} // namespace cspark::execution

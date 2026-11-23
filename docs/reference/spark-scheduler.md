@@ -1,0 +1,426 @@
+# Spark Stage：结构对应与元数据合同
+
+本页维护固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的Stage结构、StageInfo/RDDInfo/TaskLocation及对应接缝。上游逐文件定位归[固定索引](spark-porting.md#runtime-scheduler)，运行输出权威归[现有Shuffle交接](rdd-core.md#shuffle-dependency-port-map)，规划引用图寿命归[既有门槛](spark-aqe.md#planning-graph-lifetime)，运行Stage/Job退出边界见[本页核查](#runtime-job-lifetime)。[永久Stage节点/工厂/attempt](#stage-core)已迁入；Job回链写入口仅为未来DAGScheduler私有入口，尚未接入生产登记/调度及终态清理。
+
+## Stage主干逐项对应
+
+| 固定源码实际读取 | 当前结构 / 必要适配 / 下一步 |
+|---|---|
+| scheduler/Stage.scala全文 | 源id、RDD、numTasks、parents、firstJobId、CallSite、resourceProfileId、jobIds、failedAttemptIds、nextAttemptId/latestInfo均需保留；[Stage永久节点](#stage-core)已接，旧master Stage仍是当前生产执行设施，不能直接当作源调度完成 |
+| Stage.scala:84–85及StageInfo.scala:96–123 | 初始info存在且attempt=0，metrics默认null；不要求先伪造TaskMetrics才能构造源初始观察记录。fromStage必须汇集RDD自身与窄祖先RDDInfo、父Stage ID及可选shuffle ID，[工厂已接通](#stage-core)，消费真实RDDInfo；缺来源/provider的路径仍拒绝 |
+| Stage.scala:100–115 | makeNewStageAttempt必须new真实metrics→register→更新latestInfo→递增attempt；首次skip仅0→1且不创建metrics/info。[真实metrics注册与attempt顺序已接](#stage-core)，注册/工厂失败不发布新info或递增；不代表Task实际采集已接 |
+| ShuffleMapStage.scala全文、MapOutputTracker.scala:956–970 | 实际类没有outputLocs字段，旧注释不是实现。可用数/缺失map来自tracker，未注册时返回全map域；适配必须查询现有唯一OutputTracker事实，不新增选择账本或把pendingPartitions当输出事实 |
+| ResultStage.scala全文、ActiveJob.scala全文、DAGScheduler.scala:1711–1716/1963–1967 | missing返回结果output索引，真正RDD分区为partitions(outputId)，不能在子集任务中混用；Stage.numTasks与RDD.numPartitions不同。[真实ActiveJob与两类Stage已接](#stage-core)，Job完成数组按原目标域初始化，尚无实际Job提交/结果回调 |
+| DAGScheduler.scala:898–910 | Stage持ActiveJob、ActiveJob持finalStage；退出时源scheduler删除索引/集合并解除回链。正常cleanup确实拆环，但停服/异常不能据此推定同样闭合；须先按[运行图退出核查](#runtime-job-lifetime)确认C++适配，再落运行引用；元数据记录不建立此环 |
+
+已核读DAGSchedulerSuite.scala的SPARK-32920（4064：skipped metrics=null）、复用Shuffle fetch恢复（1825：新attempt metrics非空）、缺失map/result（3556–3563）及独立map stage/共享job主题。没有执行JVM suite；尚未找到直接覆盖非连续结果分区[2,5]的测试，索引职责由实际ResultStage/ActiveJob/ResultTask构造及完成处理核实，不捏造该用例已跑。
+
+## StageInfo、RDDInfo和TaskLocation
+
+[StageInfo](../../include/cspark/scheduler/stage_info.hpp)与[TaskLocation](../../include/cspark/scheduler/task_location.hpp)归标准库`cspark_scheduler_core`，只依赖`cspark_rdd`；[RDDInfo](../../include/cspark/rdd/rdd_info.hpp)及[DeterministicLevel枚举](../../include/cspark/rdd/deterministic_level.hpp)归`cspark_rdd`。源码/CMake禁止这些库引入全局规划、角色或DuckDB执行依赖。TaskMetrics/AccumulableInfo已有真实永久类型；[CallSite与RDDOperationScope值结构](rdd-core.md#rdd-provenance)已迁入；[创建捕获及RDDInfo工厂](rdd-core.md#rdd-info-factory)已接，JSON及生产来源/provider仍未接，不创建虚假对象填充缺失实现。
+
+| 源码 / 已接合同 | 保留差异与未接边界 |
+|---|---|
+| StageInfo.scala类全文 | 保留全部构造字段、RDDInfo/metrics引用、locality分组、父ID、可选shuffleId、resourceProfile与push字段；submission/completion/failure独立optional。完成时间存在才terminal，reason存在才failed；空reason仍为failed。stageFailed写系统epoch毫秒，push setters不执行后端动作或加源外门禁 |
+| RDDInfo.scala类字段/isCached/compare | name/storageLevel及缓存计数可变，原id/分区/父ID/callsite/scope/determinism保留。isCached按已观察字节和cached分区数判断，独立于存储意图；Long和Int运算按源环绕，避免C++有符号溢出。Scope的None与Some(null)独立 |
+| RDD.scala末尾DeterministicLevel完整枚举 | 保留DETERMINATE/UNORDERED/INDETERMINATE及0/1/2顺序；只定义元数据值。[RDD基类传播](rdd-core.md#rdd-properties)已接；可靠检查点特例、具体RDD额外规则及[Stage.isIndeterminate](#stage-core)已委托真实RDD属性，故障接纳仍未接，禁止以构造缺省值代替真实RDD性质 |
+| TaskLocation.scala全文 | 保留三种位置类型、大小写敏感prefix、executor首个下划线切分及剩余ID、case类型/字段相等、文本重建。无源外非空host/ID验证；只提供偏好描述，不执行Worker选择或作为硬放置条件。Scala Product反射/JVM对象编码不移植 |
+
+C++构造的默认可选字段位于必需resourceProfileId之前时，调用方显式传空值以保留源参数顺序。容器拥有不可变字段快照，指向RDDInfo等对象的引用保持身份。StageInfo完成字段是监听元数据，不是Attempt接纳、输出已选或发布成功的依据。
+
+[stage_metadata](../../tests/rdd/stage_metadata_test.cpp)覆盖三类location及解析/非法格式/空字段、RDDInfo完整字段及缓存观察/compare溢出、完整StageInfo字段、初始空metrics、四种状态组合、空失败原因/真实毫秒时间、引用身份和元数据setters。直接采用TaskSetManagerSuite.scala:1248–1253的location oracle、JsonProtocolSuite.scala的构造字段，以及DAGSchedulerSuite.scala skipped/null metrics断言；未移植JSON codec、Job调度或上游suite。
+
+## 待办、影响与完成条件
+
+- **主干阻塞：** [RDDInfo.fromRdd](rdd-core.md#rdd-info-factory)已消费真实构造来源、存储/性质getter及当前环境配置；scope JSON和未安装来源/类名/配置角色仍拒绝。[StageInfo.fromStage和真实Stage/Job节点、attempt已接](#stage-core)。下一主干是DAGScheduler真实登记/正常cleanup和已确认的终态围栏/清理；tracker接口已有read角色，生产唯一OutputTracker视图及per-map接纳尚未安装，不能把节点测试当运行宿主完成。
+- **运行图寿命：** Stage↔ActiveJob继续受[本页退出门槛](#runtime-job-lifetime)约束，规划图则仍归[原门槛](spark-aqe.md#planning-graph-lifetime)。不能随意改weak、把停服通知当作拆环或默认引入collector；未确认的方案不启用。
+- **非阻塞细节：** RDDInfo.toString所需固定Utils.bytesToString formatter未核实/移植，当前明确抛错；归runtime元数据展示，完成须核对源formatter及边界oracle。Source Event/JSON编码、额外metrics显示等归原模块，不要求本批补齐；不得把显示字段当持久恢复协议。
+
+RDDInfo工厂所需的barrier与基类确定性传播已具备[独立源码合同](rdd-core.md#rdd-properties)；[构造捕获、擦除存储视图与配置/工厂](rdd-core.md#rdd-info-factory)已接；scope JSON和生产provider仍未安装。不要将记录构造默认值与真实RDD资格混用。
+
+Stage真实metrics注册的前置[AccumulatorV2](rdd-core.md#accumulator-core)和[TaskMetrics完整指标结构/注册](rdd-core.md#task-metrics)已具备独立源码合同；native传输、实际采集及scheduler接纳仍未接入，[Stage.makeNewStageAttempt](#stage-core)已接真实注册；生产配置/采集与调度接纳仍未接。
+
+
+<a id="runtime-job-lifetime"></a>
+## 运行Stage/Job：正常退出与停服的不同合同
+
+**状态：用户已确认终态显式清理方向；EventLoop退出基础已移植，Stage/Job终态清理尚未实现，节点与私有回链接口见[Stage core](#stage-core)。** 本节固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。实际核读Stage.scala、ResultStage.scala、ShuffleMapStage.scala、ActiveJob.scala、JobWaiter.scala、DAGScheduler有关登记/cleanup/cancel/stop/error出口、DAGSchedulerEvent及util/EventLoop.scala；测试核读DAGSchedulerSuite的相关分支和EventLoopSuite全文。主线程复核了下表关键原文；未运行JVM或C++调度实验。路径均相对core/src/main/scala/org/apache/spark。
+
+| 实际源码 | 原行为 / 对C++适配的约束 |
+|---|---|
+| ResultStage.scala:41–55；ShuffleMapStage.scala:33–35,49,68–78；ActiveJob.scala:45–63 | ResultStage保留一个activeJob；ShuffleMapStage保留多个mapStageJobs，同一Stage可服务多个Job；ActiveJob保留同一finalStage。不是两个互不相干的快照 |
+| DAGScheduler.scala:838–849,858–911 | 登记本Stage及ancestor的jobIds/jobIdToStageIds；cleanup只移除本job，无其它job才清stage索引/集合，最后对job.finalStage原对象removeActiveJob。不清job.finalStage或parents，也不克隆Stage |
+| DAGScheduler.scala:1963–1971,2693–2699,3102–3109 | 正常result/map完成进入cleanup；map success先listener.taskSucceeded再cleanup，listener抛异常可使cleanup未执行而转onError，不能只测正常通知 |
+| DAGScheduler.scala:2978–2987,2997–3006；DAGSchedulerSuite.scala:928–981 | 后端不支持kill时取消被推迟：不先报失败或cleanup，任务仍可正常完成。不能在“收到取消请求”时强行撤销活跃Job/Stage持有 |
+| DAGScheduler.scala:1298–1314,3112–3127,3232–3234 | 停服onStop通知jobFailed、结束running stages并投递JobEnd，但该函数没有cleanupStateForJobAndIndependentStages、清索引或removeActiveJob。故正常cleanup的证据不覆盖停服 |
+| DAGScheduler.scala:1140–1145,3222–3229 | onError尝试doCancelAllJobs后异步stop；cancelAll只从runningStages.firstJobId枚举，然后clear activeJobs/jobIdToActiveJob。不能把清这两个容器当作所有登记Job的原对象回链均已解除 |
+| JobWaiter.scala:30–35,52–54；DAGScheduler.scala:1244–1259 | Job持listener，真实JobWaiter持scheduler，cancel即使完成后仍可向scheduler投递；tag cancel的promise还可将原Job序列交给外部。外部句柄与scheduler/job/listener根不可忽略，不能全局weak化 |
+| DAGScheduler.scala:2438–2465,2520–2542,2560–2565；DAGSchedulerEvent.scala:125–130 | push定时/RPC闭包及队列事件持Stage，取消未保证移除全部late callback；finalized事件可在finally中投递。停服请求不等于所有异步访问已退出 |
+| util/EventLoop.scala:45–63,77–110；EventLoopSuite.scala:111–133,192–279 | stop幂等，存在从event thread/onStart/onReceive/onError内stop的源路径；队列允许非空退出且源码未清队列。C++不能无条件join自身，也不能把EventLoop.stop当作已经围栏所有外部RPC/future |
+
+**直接重复提交同一final map Stage的登记前提待核实：** DAGScheduler.scala:470–491命中既有ShuffleMapStage时直接返回；全文件中updateJobIdStageIdMaps的外部调用只有新建map/result Stage的533、662行，而handleMapStageSubmitted:1437直接读取jobIdToStageIds(jobId)。因此不能假定两次直接submitMapStage会给同一final Stage补齐两个Job的登记，也不能据此推导cancelAll遗留第二个Job回链。DAGSchedulerSuite:2612–2639证明map Job与下游result Job共享祖先Stage；2684–2752是不同dependency的map Jobs加下游result Job及FetchFailed，不证明两个Job直接并发提交同一个final map Stage。该分支的实际入口、错误及期望尚无执行证据；移植前保留为待核实，不静默补登记或宣称Spark存在已复现缺陷。已确认的停服清理适配仍依据上表实际stop/onError出口，而不依赖这个未成立的反例。
+
+### 已确认适配方向与可观察差异
+
+采用由**既有运行scheduler**负责终态持有清理的方向；用户已明确接受停服后旧Stage回链被移除。规划图仍单独评估，不能把运行对象直接交给尚未采纳的PlanningHeap。生产双向登记启用必须成批包括Stage/ResultStage/ShuffleMapStage/ActiveJob的真实引用、登记索引与全部正常/失败/停止出口；节点结构可先迁入但回链写入口仅留给尚未接入的调度owner，不先开放一个会成环、等后续模块来回收的半成品运行图。
+
+1. 活跃期、共享Stage、正常cleanup及no-kill取消保持上述固定源语义；OutputTracker、Attempt选择、DuckDB内存/IO与Shuffle物化职责不变。
+2. 进入最终停服时，先禁止新登记/调度，围栏并等待相关异步访问达到可释放边界；event thread内发起停止不得join自身。具体运行设施、late callback及队列释放必须沿已有owner实现，不新增第二份执行有效性状态。
+3. 在该边界后，对**所有仍登记Job的快照**解除其原finalStage的回链并清理剩余索引，而不是仅遍历running firstJobId。快照须在丢失索引前捕获原Job，并核对Stage真实回链以覆盖异常取消已清activeJobs的情况；它是清理输入，不新增登记或接纳权威。多Job共享和listener异常不能跳过后续项；清理也不清除外部仍持有的Job.finalStage、Stage.parents/RDD或已交付结果。
+4. **已确认的源差异：** Spark停服后若外部仍保留旧Stage，源码允许继续看到其旧Job回链；本适配会使该回链消失。它不是JVM GC的等价实现，更不是全图GC；Stage/Job/listener/scheduler及队列的其它持有边仍须逐项证明退出。这项确认不授权改变活跃期/no-kill语义，也不等于停止/异步围栏接口已经完成。
+
+**验收与未决项：** 实施前明确停止状态发布、异步访问围栏、event thread自停及异常交付接口；源对象身份和共享/终态变更是本项验收，不以容器size为零代替。共享路径先以固定源已覆盖的map Job与下游result Job共享祖先、不同dependency的map Jobs共享祖先为依据，验证一方结束另一方继续；直接重复提交同一final map Stage须先补齐上段入口证据。还须覆盖no-kill后正常完成、map listener抛异常、stop/onError、外部保留job或stage、迟到事件与最后有效根释放，检查回链与weak/析构两个oracle。任意listener/resultHandler闭包、source等未穷尽引用不能声称已回收；引入时进入该owner的持有合同。DAGSchedulerSuite:5194–5203只检查集合，不是回链/析构证据；其测试event loop:78–90重写onError，不能当生产onError覆盖。
+
+**Task主链路的另一个适配边界：** Task.scala全文已核读。run:95–169包含blockManager.registerTask、TaskContext建立、InputFileBlockHolder、plugin及memoryStore解卷内存清理；这些不能通过复制Spark单机内存管理器来实现。Task-local资源仍归DuckDB，serializedTaskMetrics/native codec、MetricsSystem来源和引擎完成/取消清理须给出实际适配后再启用run。TaskContext.scala:164–191的runTaskWithListeners还要求原错误身份及suppressed listener错误同时交付；现有C++exception_ptr不能附加任意JVM Throwable字段，需沿现有ListenerError合同确定完整错误交接，不允许静默吞掉suppressed错误或让清理错误遮盖原失败。该核查没有新增Task空实现、provider或执行路径。
+
+
+<a id="event-loop"></a>
+## EventLoop：源派发与 native 退出围栏
+
+[EventLoop<E>](../../include/cspark/rdd/event_loop.hpp)对应固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的`core/src/main/scala/org/apache/spark/util/EventLoop.scala`全文，测试依据`core/src/test/scala/org/apache/spark/util/EventLoopSuite.scala`全文。保留util命名空间，归标准库`cspark_rdd`，不引入角色、DuckDB或第二份scheduler状态。已核读源实现与测试，未运行JVM suite。
+
+| 源职责 | C++合同与必要适配 |
+|---|---|
+| 无界FIFO、单事件线程、onStart先于派发；post在未启动/意外退出时同步onError，停服后安静返回 | `start/post/is_active`保留正常路径；start要求shared_ptr所有权，事件可无异常移动（引用对象用shared_ptr）。拒绝重复/并行非法start先于onStart，与源Thread.start报错前可能已经调用onStart的非法路径不同 |
+| NonFatal派发错误交onError；onError的NonFatal记录后继续；InterruptedException退出 | 保留原exception_ptr身份。EventLoopInterrupted为协作中断；std::exception默认NonFatal，bad_alloc/非std异常默认终止事件线程并保留uncaught_error。JVM专有分类和结构化日志由宿主映射，不能声称完整移植Throwable/Logging体系；异常不逃出std::thread造成进程terminate |
+| stop CAS一次、唤醒并等待事件线程、onStop一次；允许onStart/onReceive/onError中stop；源stop不清队列 | 外部stop正常join后onStop；事件线程自停不join自己，onStop仍在当前处理栈内调用，因此stop返回本身不是可回收证明。重复stop安静返回。无强制C++线程中断，`interrupt_event_thread`只允许宿主提供协作唤醒；队列等待唤醒内建 |
+| C++终态资源回收（新增适配） | `await_termination`要求已stop，等待已接纳start发布、线程join、获胜stop回调和所有已接纳post（含调用线程同步onError）退出；拒绝在这些自身回调中等待自己。stop失败原异常同时交给获胜调用者和等待者。`discard_pending_events`只允许这些边界完成后释放未消费事件，析构发生在队列锁外。新post/start在stop发布后不再接纳 |
+
+线程执行引用保持Loop存活，正常宿主必须stop并await；仅最后执行引用在自身线程释放时detach已经退出Loop调用栈的线程句柄，不能将它当作宿主回收围栏。共享执行根不是JVM daemon/GC等价物，未stop的空闲Loop不会因外部引用消失自行退出。线程对象由独立状态保存，join不持内部状态锁；析构不在仍执行的Loop上访问成员。
+
+[event_loop](../../tests/rdd/event_loop_test.cpp)覆盖源FIFO 1..100、5生产者各100与各自顺序、生命周期与重复stop、onStart/onReceive/onError自停、原错误身份、错误回调再失败后继续、中断/致命分类、最后执行引用释放，以及并发stop回调、start发布、同步post错误回调的退出等待和队列引用释放。测试只证明这个工具合同，不证明实际DAGScheduler/远程RPC停止或Stage拆环。
+
+**剩余主干门槛：** 宿主仍须禁止新登记并独立围栏RPC/future/Task等EventLoop外异步访问，再调用这里的退出边界，最后清理全部Stage/Job回链与索引；该宿主、Stage/Job生产登记及终态清理尚未接入，已有[节点合同](#stage-core)不开放无owner的生产回链写入口。不得把await覆盖post调用误称为覆盖生产者整个任务，也不得用队列清空替代异步围栏。非阻塞的线程命名/JVM诊断分类/Logging细节归runtime工具适配，完成条件为固定源映射和边界用例；不阻塞后续Stage结构移植，实际阻塞宿主等待的操作则必须先提供协作唤醒。
+
+
+<a id="native-scheduler-host"></a>
+## 既有宿主对应：取消、排空与终态清理的接线边界
+
+**状态：源码对应已核查，永久Stage/Job宿主及清理尚未接入。** 以下为当前C++链与固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的对应，不把现有类名或局部停止函数当作框架移植完成。实际核读上游DAGScheduler.scala的updateJobIdStageIdMaps/cleanupStateForJobAndIndependentStages、doCancelAllJobs、stop、onStop/onError及merge-finalize异步段；Stage/ActiveJob和EventLoop源合同见本页前文。当前源码范围包括下列宿主、TaskSet future、WorkerReply/pool完成通知及其实际捕获；未运行新调度实验。
+
+| 固定Spark职责 | 当前结构与实际行为 | 接入永久结构时的最小适配 / 验收 |
+|---|---|---|
+| DAGScheduler单事件线程拥有Stage/Job登记、共享Stage和正常cleanup；Stage/ActiveJob为原对象引用 | [现有DAG](../../include/cspark/master/dag_scheduler.hpp)的Stage只是私有值记录，保存parent/task IDs、round/state/task_set；[run/abort](../../src/master/query/dag_scheduler.cpp)由调用线程串行执行。Coordinator execute内栈构造DAG，DAG callbacks借用该栈。abort仅封Waiting/Running状态并清task_set，不排空异步工作 | 永久Stage/ActiveJob和源登记/cleanup归源DAGScheduler；不得用此私有Stage替代，或将借用execute栈的回调原样移入EventLoop。正常单Job完成不能detach仍服务其它Job的宿主 |
+| cancel/stop请求与实际任务退出分开，no-kill不提前清理活跃Job | [TaskSchedulerQuery](../../src/master/scheduling/task_scheduler.cpp)的abandon:210–217关闭发送准入、撤ready并取消读取，不等待future；detach:593–615先在query锁内标detached、关status/send准入、取消result token/waiter，再放开状态锁drain_work，最后清TaskSets及attempt索引 | 复用真实detach排空职责，不拿abandon/abort或清TaskSets作为原Stage/Job回链已清的证明。不得将“请求取消”直接映射成获准的终态拆环 |
+| 退出前处理所有已接纳异步工作 | drain_work:571–590等待background RPC/work和每个task的producing、starting、submitting、reading、validating、reading_result、reading_task_result、retiring；starting.get取出的嵌套submit future继续等待。[TaskSetManager](../../include/cspark/master/task_set_manager.hpp)拥有这些句柄及request/snapshot | 后续生产者接入必须登记其真实句柄与所访问对象；不得只等发起RPC的sender future。native Task内计算/取消仍归DuckDB，detach不证明远端物理任务停止 |
+| stop不是所有RPC/future回调均已退出的通用保证 | [WorkerReply.finish](../../src/worker/client.cpp):366–373先set promise再执行completed；[AsyncWorkPool.submit](../../include/cspark/master/async_work.hpp):35–47先执行packaged_task再completed。因此future就绪与完成通知返回是不同边界 | 现有尾部completion可安全晚到，是因为[TaskSetManager.completion](../../src/master/scheduling/task_set_manager.cpp):186–191只持shared inbox/index/attempt/wake；wake又只持shared signal/ready。不能将此证明泛化到任何捕获Stage/Job并访问字段/回链的闭包。纯持有对象并投递事件与实际访问可变运行图须逐项区分 |
+| 原调度状态与输出事实各自唯一 | [Coordinator](../../src/master/query/coordinator.cpp)装配的prepare/validate/admit/read/confirm callbacks捕获Impl；confirm还可返回持Impl并访问outputs的selected闭包。构造失败和析构:235–248先detach；cleanup:876起先detach，再retire/release outputs。延迟task factory另持immutable plan snapshot、共享输出视图和token | 保留现有OutputTracker/Registry的接纳与未确认占用事实，不为移植增第二份输出账本。拆原Stage/Job回链前必须证明这些实际访问结束，不能依赖shared_ptr计数或提前销毁callback owner |
+| DAGScheduler.stop与更外层应用停服有各自职责 | 源stop:3112–3125关闭message/merge调度器、停EventLoop、停TaskScheduler。当前[TaskSchedulerImpl析构](../../src/master/scheduling/task_scheduler.cpp):624–633才停control并detach queries；[QueryService.shutdown](../../src/master/query/query_service.cpp):277–306停止接纳、取消并join caller等线程后关闭pools。查询结果[retain/renew](../../src/master/query/result_retention.hpp):33–47另有同步栈RAII drain，不属于TaskSchedulerQuery.drain_work | 应用停服、query排空、EventLoop退出按真实拥有者接线；当前没有永久DAGScheduler可调用的完整显式停服合同。不能为一次Job cleanup销毁共享TaskScheduler，也不能遗漏TaskSet之外的retain/renew、caller或后续merge RPC持有 |
+
+### 永久接口与实施顺序
+
+这里确定职责和接入条件，不预造简化scheduler或替代Job状态：
+
+1. **先闭合Stage的真实元数据依赖。** [构造期来源捕获、CallSite、擦除storageLevel与RDDInfo.fromRdd已接](rdd-core.md#rdd-info-factory)；scope属性缺失可用，存在时仍受未安装JSON映射的明确拒绝约束，生产属性/配置及native类名角色仍须实际绑定。这些前置已由[真实Stage/StageInfo工厂](#stage-core)消费；缺能力路径继续拒绝。缺失环境配置/来源不得用默认假快照补齐。formatter、额外展示及未支持重载可按原待办拒绝，不阻断结构依赖已满足的后继。
+2. **Stage/Job成批建立真实引用及退出路径。** 源Stage/ResultStage/ShuffleMapStage/ActiveJob、JobListener与StageInfo工厂节点已迁入；后续生产启用将登记索引、正常cleanup、用户已确认的终态清理及回链写入口接线同批完成，回链建立不能先于可执行的退出机制。保留每map输出查询委托既有唯一OutputTracker，不复制源JVM数据面。未接的Task提交/后端路径明确拒绝，不伪造Job成功。
+3. **终态宿主按已确认方向接线。** 原DAGScheduler停止接纳；正常源通知/取消与no-kill状态保留；独立宿主等待EventLoop的start/post/stop/事件回调退出及所登记外部工作达到可释放边界，再从全部真实登记/Stage回链取得Job并清理原对象回链与索引，最后释放队列持有。自停转交非自身等待者。listener失败不能跳过其它清理；围栏失败不能假报可释放。具体跨宿主接口应随真实对象接入闭合，不先加入无消费者的公共stop门面或第二份关闭权威。
+
+**核读的现有断言与剩余验证：** [scheduler_event_contracts](../../tests/master/scheduler_event_contracts.cpp)的cancellation_and_stop区分取消与停服唤醒；[dispatch_pipeline_contracts](../../tests/master/dispatch_pipeline_contracts.cpp)的cancelled_pipeline_preparation用门闩证明detach等待已接纳producer且取消后不reserve/send；[result_progress_probe](../../tests/master/result_progress_probe.cpp)的cleanup_boundaries检查retire/cancel/detach移除确认等待者。这些是实际读取的现有断言，本轮未执行，不代表永久Stage/Job验收。新增验收仍须包括共享map Jobs、no-kill后完成、listener失败、外部旧Stage/Job、future就绪但访问图的回调未退出、迟到纯通知及最后有效根释放。未核实所有transport底层线程、table observer闭包或真实engine终止，不据本次静态对应宣称这些边界完成。
+
+
+<a id="dag-registration-dependencies"></a>
+## DAGScheduler登记与清理的必要依赖
+
+**状态：2026-11-22固定源码与当前入口核对；尚未移植以下DAGScheduler主链。** 对照同一固定提交的DAGScheduler.scala、DAGSchedulerEvent.scala全文事件定义、JobWaiter.scala全文及下列DAGSchedulerSuite断言。这里限定下一批的源码合同和前置，不另建进度或待办台账；模块状态归[唯一总表](../development/roadmap.md#spark-module-progress)。
+
+| 固定源范围 | 必须保留的机制与当前接缝 |
+|---|---|
+| DAGScheduler.scala:147–171、838–911 | job/stage/shuffle索引和waiting/running/failed/active集合归同一DAGScheduler；update只写Stage.jobIds与jobIdToStageIds，不创建Stage或ActiveJob。cleanup按原Stage移除本Job，仍被其它Job使用的Stage保留；不取消Task、不通知listener、不删除tracker已选输出。当前只有Stage节点及旧master调度器，没有永久scheduler的这些索引消费者 |
+| 470–491、516–545、646–735；Suite:2884–2905、3847–3882 | 按shuffleId复用原Stage；手工栈收集祖先并重查避免重复创建；同Stage依赖遍历沿窄边走，到Shuffle边停止，收集该窄域ResourceProfiles；Stage创建先写索引再登记Job。当前RDDNode已有真实依赖/分区及[资源描述/关联与manager登记角色](rdd-core.md#resource-profile)，[真实资源manager内部机制](rdd-core.md#resource-profile-manager)已接RDD夹具，DAGScheduler收集及生产Context安装仍未接，不能以常数0冒充来源；资源合并、Barrier检查的未支持分支须明确拒绝 |
+| 516–545、764–803 | 新map Stage还调用tracker.containsShuffle/registerShuffle；缺失父Stage判断消费真实cache locations、输出可用性与merge finalized，复用完整输出才推进首次skip attempt。当前MapOutputTrackerMaster只有可用数/缺失域读角色；注册、统计和生产provider未接。既有OutputTracker按既定ExecutionPlan/选中Attempt持有事实，不能向标准库scheduler另复制一份选中输出表；cache与资源来源也不能以空值伪装已接 |
+| 930–973、1068–1097、1320–1449；DAGSchedulerEvent.scala:37–56 | 外部submit校验分区并在事件线程外求值RDD祖先分区，分配Job ID、克隆属性并投真实JobSubmitted/MapStageSubmitted；事件内创建Stage成功后才建ActiveJob、清cache locations、写两份active索引与原Stage回链、投JobStart、submitStage。JobWaiter保留原scheduler并异步cancel。当前JobListener与完整listener bus内部组合已迁入；[DAGSchedulerEvent节点字段/引用](#dag-events)已接，JobWaiter及真实事件生产/处理与生产提交尚未接；ResourceProfileAdded已通过真实manager→异步bus内部消费，未证明生产Context/任务接入；不能用回调立即成功代替 |
+| 1212–1215、1451–1482、1693–1738 | 选择仍active的最小jobId驱动Stage，父Stage未齐则等待；生成真实ShuffleMapTask/ResultTask并提交TaskSet。ResultTask的outputId与RDD partition ID分别保留。Task运行、native计划/metrics、既有TaskScheduler接线属必要前置，不由节点字段存在证明 |
+| 1963–2001、2693–2699、2960–3006、3102–3109；Suite:928–985、2585–2752 | Result最后output先cleanup/JobEnd后回调；map先回调再cleanup，不能合成无差别通知helper。no-kill拒绝后不提前cleanup或jobFailed，允许正常完成。真正通知/取消消费者尚未接；普通cleanup与已确认终态清理必须分别验证 |
+| 1298–1314、3112–3127、3222–3234；现有宿主见[上一节](#native-scheduler-host) | 原EventLoop stop/onError不等于全部原对象拆环。生产回链启用须同时接禁止新登记、真实异步访问围栏、全部登记Job回链与索引清理；失败不可跳过其它清理项或假报可释放。当前EventLoop工具和旧TaskSchedulerQuery.detach可作为接缝依据，不构成永久scheduler宿主已闭合 |
+
+**实施边界：** 下一批沿原DAGScheduler类及上述入口移植，不抽出只承载登记/清理helper的临时scheduler，也不把旧私有Stage值记录当作永久节点。可分步迁入内部结构和必要依赖，生产回链写口仍受[完整退出门槛](#runtime-job-lifetime)约束。直接重复提交同一final map Stage的源入口差异在启用该路径前定向核实；若首批暂不支持，应在写入ActiveJob/回链前明确拒绝，而非事后吞索引错误或自行补成另一种登记机制。未核实submitMissingTasks全部构造/序列化、completion/FetchFailed/abort全集及资源profile全家族；本节不是DAGScheduler模块闭合证明。
+
+<a id="stage-core"></a>
+## 永久Stage节点、StageInfo工厂与attempt
+
+固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实际核读Stage、ResultStage、ShuffleMapStage、ActiveJob、JobListener、StageInfo全文及MapOutputTracker.scala:956–971，结合本页已有DAGSchedulerSuite的skipped/null-metrics、缺失分区与正常cleanup原文。实现归标准库`cspark_scheduler_core`，仍只依赖`cspark_rdd`；不引用旧master或DuckDB执行库。
+
+| 永久接口 | 已接机制与尚未接入边界 |
+|---|---|
+| [Stage](../../include/cspark/scheduler/stage.hpp)及[实现](../../src/scheduler/stage.cpp) | 保留原id/RDD/numTasks/parents/firstJobId/CallSite/profile、RDD分区数、jobIds/failedAttemptIds、初始info与nextAttemptId。Stage相等/StageSet按id，跨具体类型仍相等；不是指针身份。is_indeterminate委托真实RDD属性，不由默认字段假定 |
+| [ResultStage](../../include/cspark/scheduler/result_stage.hpp) | 保留Task函数、所选分区数组和ActiveJob原引用；missing必须有activeJob，返回finished数组下标，再由DAGScheduler映射partitions(outputId)，不返回全RDD域。函数以native iterator lease和opaque any结果作C++擦除，不实现行计算、结果codec或Task runner |
+| [ShuffleMapStage](../../include/cspark/scheduler/shuffle_map_stage.hpp)及[MapOutputTrackerMaster读角色](../../include/cspark/rdd/map_output_tracker.hpp) | 保留实际shuffleDep、显式传入的源tracker和pendingPartitions；numAvailableOutputs/isAvailable从tracker查询，pending集合不是输出事实。findMissing的None才fallback全域，Some(empty)保留为空；读角色实际provider须委托唯一OutputTracker，目前没有生产adapter或新输出账本 |
+| [ActiveJob](../../include/cspark/scheduler/active_job.hpp)、[JobListener](../../include/cspark/scheduler/job_listener.hpp) | 保留finalStage、callsite/listener/artifacts/properties原引用，result按所选分区数、map按RDD分区数建全false finished数组及numFinished=0；同jobId不同对象不相等。JobArtifactSet仍前置角色，未提供artifact加载/提交路径 |
+| [StageInfo.from_stage](../../src/scheduler/stage_info.cpp) | 先求窄祖先的RDDInfo，再求自身，返回顺序为自身加祖先；父Stage IDs、可选shuffleId、显式任务数（含0）、metrics/locality/profile全量交接。原配置/来源错误传播，不填假快照 |
+| make_new_stage_attempt / increase_attempt_id_on_first_skip | 新建真实TaskMetrics并register_with_context，工厂成功才发布latestInfo再递增nextAttemptId；任一失败保留旧info/counter，已发生的累加器注册不擅自回滚。首次skip仅0→1、不造metrics/info。Int递增按32位源环绕，不要求运行2^31次来验证静态算术 |
+
+### C++构造顺序与包可见性适配
+
+Spark根pom固定Scala 2.13.16。实际核读该版本[官方Constructors.scala:714–775](https://github.com/scala/scala/blob/v2.13.16/src/compiler/scala/tools/nsc/transform/Constructors.scala#L714-L775)：参数字段先于super调用初始化，因此正常ShuffleMapStage的**初始**StageInfo已有shuffle ID，不能按C++基类RTTI观察把它写成None。C++在基类构造中看不到完整派生类型；本实现将同一实际shuffleDep作为只用于构造的参数传入私有from_stage_impl，在源相同的RDDInfo求值之后读取shuffleId。构造后公开工厂仍按真实具体类型匹配，未新增可变kind或第二份shuffle身份。固定编译器源及SHA256保留于本任务source证据；这是源码静态机制核对，没有执行Scala或检查Spark bytecode。
+
+源类整体是Spark内部可见。C++将ResultStage/ShuffleMapStage回链写方法收为未来`cspark::scheduler::DAGScheduler`友元私有入口；当前没有可调用它们的生产宿主，旧master同名类也不是该友元。节点可持真实单向Job.finalStage，生产双向登记须随[既定正常/终态清理](#runtime-job-lifetime)同批接入，不能仅暴露add/set就启用半成品运行图。map job列表保留头插/重复项，remove按原对象删所有同对象项；getter返回拥有引用的列表快照。native容器沿既有元数据采用拥有的快照/标准容器，不承诺JVM容器或Scala Product反射。
+
+[stage_core_test](../../tests/rdd/stage_core_test.cpp)验证非连续result分区[2,5]的output索引、真实ActiveJob域与初始状态、同jobId对象身份、map列表顺序/重复与移除、tracker None/Some(empty)/缺失域和pending独立、初始map shuffleId、Stage id相等、窄祖先求值/返回顺序、真实37项metrics注册、首次skip、注册失败和工厂失败的发布顺序、每attempt新对象及RDD不确定性。节点回链测试仅通过测试probe和RAII显式解除；不模拟DAGScheduler通知/取消/停服，也不声称已证明生产图回收。
+
+**下一主干：** 源DAGScheduler登记、共享Stage正常cleanup、no-kill/通知异常与全部终态清理，以及既有宿主/EventLoop/外部访问围栏接线；私有写入口到那一批才进入生产。Task函数执行、JobWaiter、tracker生产视图、JobArtifactSet和实际TaskMetrics采集/传输仍未接。原TaskMetrics测试专用第38指标的runtime testing模式桥接尚未安装，归metrics配置待办；完成须验证Stage新attempt的37/38模式与同对象注册，不阻塞当前生产形状的节点结构。不得用本批UT替代完整runtime-scheduler或AQE完成。
+
+**头文件一致性：** TaskInfo接入同一个AccumulableInfo时，已将`stage_info.hpp`的前置声明对齐为struct；不改变布局或运行语义。相关增量构建与Stage元数据/模块边界证据见下方Task元数据节，不从原Clang警告推断其它ABI已经失败。
+
+
+<a id="listener-bus"></a>
+## ListenerBus 与 SparkListenerBus 分发合同
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：核读 `util/ListenerBus.scala:18–166`、`scheduler/SparkListenerBus.scala:18–104`、`SparkListener.scala:293–296,304–587`，以及 `SparkListenerSuite.scala:490–509,551–591`。原测试借助完整 LiveListenerBus；本节仅迁其下层分发机制，不把同步夹具当作原异步测试等价。未运行 JVM suite。
+
+| 原合同 | 当前实现、消费者及范围 |
+|---|---|
+| ListenerBus 的 COW 登记与发布快照 | [ListenerBus](../../include/cspark/rdd/listener_bus.hpp)由 [SparkListenerBus](../../include/cspark/rdd/spark_listener_bus.hpp)实际继承。add先getTimer再发布，允许重复；每次post固定强持有快照，回调期间删除/新增不改变本次遍历。调用方必须将post串行到同一分发线程，本类不新增线程。C++以不可变vector快照、原子shared_ptr和writer锁表达COW，不复制JDK实现；equals在锁外执行，再锁内核对快照后发布，避免丢失并发写入。clear在锁内exchange发布、锁外释放旧快照，防止C++最后引用的listener/timer析构重入登记自死锁；不改变发布后的快照可见性。不承诺竞争/重入equals的调用次数与JDK内部实现一致 |
+| remove与精确类查询 | 先按listener对象身份找到原tuple，再移除首个value-equal tuple，timer引用也是相等条件；不能简化成删除全部同指针对象。findListenersByClass按精确运行类，不含子类。Scala Tuple2与JDK COW.remove语义核对材料保留在固定源审计产物；仅属语言运行时参考，不是Spark固定JDK补丁版本的承诺 |
+| 回调失败/中断 | 普通NonFatal日志后继续且保留listener；isIgnorableException=true时原catch guard不匹配，异常传播。显式中断或正常回调后的读取并清除中断位会移除listener再继续。native复用EventLoopInterrupted类型，[ThreadInterruption](../../include/cspark/rdd/thread_interruption.hpp)只提供当前线程合作式中断，不声称实现任意线程唤醒。bad_alloc与非标准异常按fatal传播；JVM专属fatal类别的宿主映射仍待后续实际调用方核对 |
+| Timer与finally | [Timer/Context](../../include/cspark/rdd/listener_timer.hpp)为必要指标角色，默认getTimer=None沿源合同，不注入空计时器。time在try之前，失败不执行callback/stop；有效context在finally显式stop一次。stop、配置转换、日志或removeOnError失败可覆盖待传播错误，保留源finally次序；Timer实际计量与原registry/Source已由下节真实组合提供；异步bus/宿主仍待装配 |
+| 原Listener接口与事件分发 | [SparkListenerInterface/SparkListener](../../include/cspark/rdd/spark_listener.hpp)保留35个回调与源no-op适配器职责。当前可构造的内建payload只有ResourceProfileAdded，分发保留原profile引用；自定义事件到onOtherEvent。其余回调只有永久签名/forward声明，**不表示payload或34条内建分发已实现**；新增内建事件须同批补payload和原dispatch分支，不能静默走Other |
+| 懒配置与慢事件 | 原SparkEnv懒捕获（包括null）、enabled默认true及阈值默认1s已通过真实[timeConf](rdd-core.md#config-builder)读取；阈值用纳秒且严格大于才日志。无timer不读取配置，disabled不读阈值。当前慢日志只显示类名/耗时，不输出payload；EnvironmentUpdate载荷及EventLoggingListener.redactEvent尚未迁入，不能宣称已完成事件格式化/脱敏 |
+
+[listener_bus夹具](../../tests/rdd/listener_bus_test.cpp)覆盖重复与tuple移除、精确类、callback/并发登记快照及旧listener寿命、clear最后owner的listener/timer析构重入、普通/ignorable/fatal/中断、time/stop/log/remove失败和finally次序、真实SparkEnv默认/阈值/懒缓存、ResourceProfileAdded与Other。源码匹配结果见[配置/分发/EventLoop及模块边界](../../runs/test-runner/20261122-listener-bus/report.json)；native析构清理修正后，最终[分发/析构重入及文档补验](../../runs/test-runner/20261122-listener-bus-final/report.json)通过且独立复审无剩余finding；配置/EventLoop未改，复用前一报告。不把两份报告拼成整模块通过；未验证完整异步队列或生产scheduler。
+
+**真正阻塞的下一步：** 原 AsyncEventQueue 已接下述内部合同；完整LiveListenerBus的start前缓冲、COW队列、增删/start/stop已接下述内部组合；真实MetricsSystem/Context及宿主退出围栏仍未装配。随后接Context/manager与DAGScheduler事件、Stage/Job原登记及已确认终态清理。不得用这里同步post夹具替代这些主干。
+
+**非阻塞待办及完成条件：** 完整事件payload、慢事件格式化/脱敏、额外诊断与JVM专属异常映射留本owner，按实际消费者和固定源补齐并验证；只有签名的事件必须在实际生产启用前提供完整描述与dispatch。ResourceProfileBuilder不是当前Stage资源合并的前置：已核DAGScheduler.scala:582–640直接合并map；Builder便利入口留[资源owner](rdd-core.md#resource-profile-manager)后续，不为推进Stage先造同名helper。
+
+
+<a id="listener-metrics-foundation"></a>
+## 事件总线的原指标依赖
+
+固定Spark `pom.xml:152–155`锁定Dropwizard/Codahale Metrics **4.2.30**；`LiveListenerBus.scala:263–305`消费Source/registry/posted counter与按类共享timer，`AsyncEventQueue.scala:84–92,104–108`消费drop counter、queue gauge与processing timer。[Timer/Context](../../include/cspark/rdd/listener_timer.hpp)已接下述真实计量组合，registry/Source与类计时及下述完整bus已接内部组合，生产宿主尚未装配；不能关闭默认计时或注入空指标跳过实现。本节沿这一真实依赖补原库机制，不移植与本目标无关的reporter/网络设施，不接管DuckDB Task计算指标或内存。
+
+原库固定提交 `b1eefab928c6e783320780ae457e3438285b1d91`，来源/许可见[第三方声明](../../third_party/dropwizard/README.md)。已核读Clock、Counter、Metric/Counting/Metered、EWMA、MovingAverages、ExponentialMovingAverages、Meter全文；相关CounterTest、EWMATest数值主题、ExponentialMovingAveragesTest.testMaxTicks、MeterTest的原时序和数值用于native断言。另已核读Timer、Histogram、Reservoir/默认ExponentiallyDecayingReservoir、Snapshot/WeightedSnapshot、Sampling全文和TimerTest、HistogramTest、WeightedSnapshotTest及ReservoirTest的相关原断言。固定提交源码和SHA保留在source-map，未运行Java测试。
+
+| 原职责与必要组合 | 当前实现与消费者 |
+|---|---|
+| Metric/Counting/Metered、Counter | [指标合同](../../include/cspark/rdd/metric.hpp)与[Counter](../../include/cspark/rdd/counter.hpp)保留计数与三窗口/均值速率职责；inc/dec允许负delta。native以原子uint64表达LongAdder的并发计数与long环绕，读取显式还原有符号值；没有C++有符号溢出。未复制JDK条带计数算法，不承诺LongAdder吞吐/非线性快照特征或全部任意子类扩展语义 |
+| Clock/UserTimeClock | [Clock](../../include/cspark/rdd/clock.hpp)默认返回同一实例；getTick用真实steady_clock纳秒，getTime用system_clock毫秒。二者保持单调计时与墙钟分工，不使用mock时钟作为生产默认；native时钟纪元不承诺等于JVM纳秒纪元 |
+| EWMA/MovingAverages | [EWMA](../../include/cspark/rdd/ewma.hpp)与[三窗口角色](../../include/cspark/rdd/moving_averages.hpp)保留5秒期望间隔及1/5/15分钟alpha；tick原顺序sumThenReset、首次初始化、后续衰减；reset仅清未计数并写最小正规正double，不重置initialized。native原子表达可并发更新，不以double=0替代原reset |
+| ExponentialMovingAverages | [组合](../../include/cspark/rdd/exponential_moving_averages.hpp)拥有真实三个EWMA与原clock/lastTick，只有age严格大于5秒才CAS推进；补齐缺失tick，巨大age按原maxTicks计算进入reset，避免任意长循环。纳秒减法显式保留Java long环绕，不能改成无符号age或任意截止丢弃 |
+| Meter | [Meter](../../include/cspark/rdd/meter.hpp)及[实现](../../src/rdd/metrics.cpp)真实消费上述机制；clock构造路径先建立EMA再读startTime。mark依次tick、count加n、update；tick失败不增count，update失败保留已增count。均值在0count时不读clock，其余窗口先tick再读；不缓存虚假速率或跳过记录 |
+| Snapshot/WeightedSnapshot | [永久快照](../../include/cspark/rdd/snapshot.hpp)、[加权实现](../../src/rdd/weighted_snapshot.cpp)保持value稳定排序、归一化权重/累计左侧quantile、加权两遍标准差和getValues副本。WeightedSample保留不可变字段，native按引用稳定排序；非法quantile（含NaN）先拒绝，再处理空集。查询保留源中点binarySearch对重复quantile/-0/+0的行为，不改成插值或lower_bound |
+| Reservoir/Histogram | [Reservoir](../../include/cspark/rdd/reservoir.hpp)、[Histogram](../../src/rdd/histogram.cpp)保持原采样描述和单一计数；Histogram先count++再委托实际reservoir，失败不回滚。不拿已抽样元素数当作Histogram累计count，getSnapshot交付原对象 |
+| 默认ExponentiallyDecayingReservoir | [真实实现](../../src/rdd/exponentially_decaying_reservoir.cpp)默认1028/.015；墙钟秒用于权重，纳秒用于每小时重标定。保留共享常规锁/排他rescale、先CAS tick再读Clock、满库putIfAbsent成功必须删一项（旧first已消失则重试）、原Double键全序与raw first<priority的区别。native ordered-map逐操作加锁表达并发map，不将所有常规操作改成一个粗粒度排他锁；快照原子复制比源弱一致视图更强，不承诺完全相同并发交错/吞吐。writer/read重入由native锁深度表达；read→write升级明确拒绝，源本身也不能完成该升级，不用死锁伪装支持。保留非正容量/特殊alpha原行为，不把它们改写成源不允许的输入。随机数源为真实线程局部[0,1)采样，不加epsilon，不承诺与JVM相同种子序列 |
+| Timer/Context | [Timer](../../include/cspark/rdd/listener_timer.hpp)与[实现](../../src/rdd/timer.cpp)拥有真实Meter/Histogram/Clock并实现Metered/Sampling。update先转换纳秒，接受零、忽略负值，先Histogram后Meter；count读取Histogram。Context强持**原Timer**与Clock，stop每次从原startTime计时并虚派发update，重复stop/close会重复记录；析构不隐式stop，以免替代原finally或额外记录。native创建Context要求Timer由shared_ptr拥有，栈对象time明确拒绝，其他方法正常可用；不以借用裸指针或独立复制state掩盖源强持有。真实ListenerBus及下述AsyncEventQueue已通过getTimer/processing timer消费该Timer与实际采样；完整bus内部组合见下节，生产宿主尚未接 |
+
+聚焦夹具见[metric_rates](../../tests/rdd/metric_rates_test.cpp)；验证结果见[本批报告](../../runs/test-runner/20261122-listener-metrics-rate/report.json)。原速率批次的证据仅覆盖当时Counter→EWMA→Meter；扩展Timer及采样后的[metric_timer_sampling/ListenerBus/metric_rates、模块边界与文档验证](../../runs/test-runner/20261122-listener-metrics-timer/report.json)覆盖真实计量与现有分发交接；接口继承对齐原源后，最终[Timer/分发/模块边界及文档补验](../../runs/test-runner/20261122-listener-metrics-timer-final/report.json)覆盖受影响消费者，未变速率实现沿前报告复用，不拼成整模块通过。**完整LiveListenerBus内部组合已接，MetricsSystem/Context生产宿主尚未装配**，不把本节标为整个scheduler或metrics库闭合。
+
+**必要下一步：** 原MetricRegistry/Source及LiveListenerBusMetrics已接下述组合；AsyncEventQueue已接下述内部组合；LiveListenerBus完整内部组合见下节，下一步接真实MetricsSystem/Context宿主。保留源容量/poison计数、异步失败请求stopInNewThread、removeOnError锁顺序和timed stop后的真实线程寿命；`stop`返回不证明线程退出。DynamicVariable的Scala2.13.16实现使用InheritableThreadLocal；下述原生桥已提供构造时继承并已接AsyncEventQueue内部组合，但生产Context尚未安装同一完整bus实例，不能用普通TLS冒充继承或启用生产入口。
+
+**可暂缓细节：** 其它MovingAverages实现、reporter/展示、任意Java子类/反射/运行库内部布局不计为当前已支持；按最终真实消费者需要核对固定源与错误边界。Timer的Callable/Supplier/Runnable与Duration便利重载尚未迁入，Snapshot.dump采用native借用ostream，不承诺Java PrintWriter关闭/本地化或异常吞没；这些非阻塞接口/诊断细节不拦后继，但真实registry身份与宿主生命周期不能省略。native原子实现的性能、跨平台浮点逐位相同及物理多机未验证，不据局部计数正确宣称性能收益。
+
+本节double全序及重复quantile搜索另核OpenJDK17u `jdk-17.0.13+11` 的 `Double.java:1118–1130`、`Arrays.java:2027–2053`，仅作语言库语义参考，不声称Spark固定此JDK补丁版或引入Java运行时；native实现按公开数值与搜索行为表达，不复制JDK容器实现。Timer/采样夹具归[metric_timer_sampling](../../tests/rdd/metric_timer_sampling_test.cpp)，补充源未直接断言的异常部分发布、Context最后所有者、Clock重入/失败与native并发边界；不据此声称穷尽全部交错或跨平台浮点逐位相同。
+
+
+<a id="listener-metrics-registry"></a>
+### MetricRegistry / Source 与按类计时的实际组合
+
+继续沿固定Metrics4.2.30 `MetricRegistry.java`全文及`MetricRegistryListener/MetricSet/MetricFilter/Gauge/SettableGauge/DefaultSettableGauge`原类移植，已核`MetricRegistryTest:35–458,461–647`与`DefaultSettableGaugeTest`。Spark固定原文另核`metrics/source/Source.scala:22–25`、`MetricsSystem.scala:157–178`、`LiveListenerBus.scala:263–305`、`internal/config/package.scala:1060–1069`及`SparkListenerSuite:662–676`。MetricsSystem是已核调用方而非本批已迁实现；没有运行JVM suite。
+
+| 原合同 | native实现、消费者与边界 |
+|---|---|
+| MetricSet / registry唯一map | [MetricRegistry](../../include/cspark/rdd/metric_registry.hpp)保留MetricSet→Metric继承；[MetricMapView](../../include/cspark/rdd/metric_set.hpp)仅为C++只读ConcurrentMap接缝，持实际map存储，查询随原登记/移除变化，视图可在registry外部引用释放后继续持原metric。显式snapshot返回拥有副本；getNames/各kind getter是只读排序快照，不能用它们替代live view。没有第二份登记台账 |
+| register / factories / notifications | [实现](../../src/rdd/metric_registry.cpp)保留先putIfAbsent再通知、先remove再通知，失败不回滚且不继续后续listener。getOrAdd同kind复用不调用supplier；try包住supplier及注册/同步通知，仅IllegalArgument对应的invalid_argument进入重查，已有同kind才吸收；null以独立logic_error传播。未知Metric允许无listener时登记，实际通知分派才拒绝；不提前修改源顺序 |
+| COW listener / filters | 原监听者顺序、重复、加入后同步追赶、首次value-equal移除与发布快照已接；callback/equality在writer锁外，旧快照强持有至锁外释放。native追赶/map复制比CHM弱一致迭代更强，不承诺相同并发交错或equals次数。typed getter先检查kind再filter；removeMatching先filter旧entry，再按key删除，不能擅自比较旧value保留替换对象 |
+| 静态set与live child registry | registerAll递归展开当前MetricSet；register(childRegistry)则向child安装强持parent的原镜像listener，追赶已有指标并持续转发增删，child本身不进parent map，失败不自动撤订或回滚。Source宿主依赖这条live路径，不能简化成静态展开。C++父registry须shared_ptr拥有才能建立长期回调；强引用不改成weak。仅builtin镜像循环形状在发布前明确拒绝，短锁遍历/发布真实COW引用，无额外图索引，锁外追赶/析构；任意用户闭包/MetricSet成环未证明GC等价回收，不声称支持 |
+| Gauge kind与值 | [Gauge桥](../../include/cspark/rdd/gauge.hpp)保留擦除后的Gauge kind复用，不能按值模板类型或新supplier的SettableGauge子类拒绝已存普通Gauge。typed值用optional保留原null，默认值不是T{}；对象身份须用拥有引用的native T。DefaultSettableGauge原子发布实际值快照，复制/旧值析构在原子操作外，不在锁内执行用户析构。这里的typed/erased桥仅属诊断元数据，不是SQL行值serde |
+| Source / LiveListenerBusMetrics | [Source](../../include/cspark/rdd/metrics_source.hpp)保留sourceName/原registry合同；[LiveListenerBusMetrics](../../src/rdd/live_listener_bus_metrics.cpp)拥有真实registry、posted Counter与按动态类名共享Timer，消费[原typed声明](rdd-core.md#config-builder)。每次先读并校验当前max，再查缓存；缺失时只以size==max判断，不改成>=，0/−1及重入后的源行为保留。C++type_info.name是本语言类名桥，不伪造Spark FQN，不承诺跨ABI或跨进程稳定诊断名称 |
+
+[metric_registry夹具](../../tests/rdd/metric_registry_test.cpp)覆盖五kind、factory竞争/异常、发布/通知失败、COW与view寿命、静态/动态set、深层共享DAG/失败订阅保留、强父引用释放、Gauge null及析构重入。[live_listener_metrics夹具](../../tests/rdd/live_listener_metrics_test.cpp)由原Source暴露registry并镜像到父registry，通过真实SparkListenerBus消费类Timer；覆盖默认/0/−1/动态配置错误、精确size==max、重入与并发复用。不把同步夹具当作LiveListenerBus.post生产接线：postedCounter已由下述真实bus.post递增，生产Context尚未安装该实例。具名结果见[本批registry/Source、配置module、边界及文档报告](../../runs/test-runner/20261122-listener-metrics-registry/report.json)。
+
+**非阻塞待办：** native排序getter遇到非ASCII名字明确拒绝，按名登记/查询仍保留原key；补齐须核Java字符串排序与native字符串域。任意buildMap子类构造钩子、Gauge任意Java对象/反射与完整reporter/日志桥未迁；循环live registry扩展、任意闭包GC语义未支持，不以weak化或静默忽略掩盖。**真正阻塞的主干**是MetricsSystem/Context生产装配与DAGScheduler登记/终态围栏；LiveListenerBus完整内部组合见下节；AsyncEventQueue容量/poison/失败/自停及超时线程保活见下节；本节不把整个scheduler标闭合。
+
+
+<a id="listener-thread-context"></a>
+### DynamicVariable 与 native daemon thread 接缝
+
+固定 Spark 4.0.1 提交的 `LiveListenerBus.scala:101,250-252` / `AsyncEventQueue.scala` 使用动态 listener 标记，`SparkContext.stop` 拒绝 listener 线程停服，`stopInNewThread` 创建 daemon。其语言依赖是 Scala **2.13.16** `scala.util.DynamicVariable.scala:39-66`：初值、setter、嵌套 withValue/finally，底层 InheritableThreadLocal。已逐段核对官方固定内容；URL/SHA 与版权见 [Scala 来源](../../third_party/scala/README.md)。OpenJDK17u **jdk-17.0.13+11** `Thread.java:431-459,784-864,1294-1320`、`ThreadLocal.java:393-424`、`InheritableThreadLocal.java` 仅作运行时语义参照，不是 Spark JDK 版本声明或 GPL 实现移植。Scala 官方测试定位尝试未取得对应文件（候选路径404、tree API限流），不能声称不存在上游测试或已运行其测试。
+
+**已限定的主干合同：** [DynamicVariable](../../include/cspark/rdd/dynamic_variable.hpp) 保留初值、setter、嵌套作用域与成功/异常恢复；对象值以 owning reference 保留身份，父子只复制绑定表。原生 [ThreadContext](../../include/cspark/rdd/thread_context.hpp) 显式 root/bind，未知 raw std::thread 访问拒绝，已绑定线程再次 bind 也拒绝，防止隐式 false 或覆盖 true。元数据 type erasure 仅为控制面 TLS，不是数据行编解码。[NativeDaemonThread](../../src/rdd/native_daemon_thread.cpp) 在**构造**时 capture，延迟 start 不重读父线程；只允许一次成功 start；join(0)无限等、正值有界、负值拒绝、NEW join不启动也不阻止未来start。仅活跃线程self join 明确拒绝，终态不沿用可被复用的native id判断身份；queue像源代码先检查self再跳过。启动前完成退出通知注册，失败不接收用户body；join真实完成包含 C++ TLS 析构，超时只代表未完成。异常保留原exception_ptr，由uncaught_error显式观察，不能越过std::thread触发terminate。start可交接owner，body/继承值/keeper在退出时释放；丢弃daemon wrapper不隐式join，只有显式join是终止围栏。
+
+**真实消费者与验证：** LiveListenerBus 的唯一静态 `within_listener_thread()` 已用此 DynamicVariable；[thread_context夹具](../../tests/rdd/thread_context_test.cpp) 消费真实marker，验证双代构造时继承、父子独立/引用身份、finally、未知线程拒绝、延迟start、并发/超时join、原异常、TLS析构和owner释放。结果见[首轮线程接缝/模块边界/文档报告](../../runs/test-runner/20261122-listener-thread-context/report.json)及[终态身份修订的最终线程/文档报告](../../runs/test-runner/20261122-listener-thread-context-final/report.json)。仅为该内部接缝验证，不代表AsyncEventQueue或SparkContext生产交接。底层启动分配失败没有故障注入证据。
+
+**真正阻塞与下一步：** AsyncEventQueue已消费本线程桥，见下节；完整LiveListenerBus及停服锁顺序已接内部组合，Context宿主仍未装配，没有生产消费者。EventLoop、SparkContext local properties、线程池/PG宿主入口尚未安装此桥，不能假设全部原生线程自动继承。现有指标Source仍没有MetricsSystem生产注册。
+
+**非阻塞待办：** DynamicVariable.toString诊断、custom childValue、任意JVM Thread API/外部interrupt、OS线程命名和非daemon策略不在本批范围；不阻止下一个必要队列合同，但不冒称完成这些能力。现有任务目标所需宿主安装最终必须补齐；未经绑定的线程明确拒绝。语言适配没有改变Spark listener标记的构造继承与动态恢复机制。
+
+
+<a id="async-event-queue"></a>
+### AsyncEventQueue：容量、分发、停服与 native 保活
+
+**固定源码与测试：** Spark 4.0.1 同一固定提交 `scheduler/AsyncEventQueue.scala` 全文、`LiveListenerBus.scala` 全文、`util/Utils.scala:1277-1295`、`SparkContext.scala:2278-2291,2314-2315`、`internal/config/package.scala:43,1049-1058,1090-1099`。已读取 `SparkListenerSuite.scala` 的 basic creation/shutdown、drain、timeout、dropped metrics、普通异常继续、add/remove、两种interrupt、SPARK-30285、queue capacity（73-260,490-660）及延迟中断夹具；原多队列/Context测试不能用单队列结果代替。本批还核对 Scala2.13.16 `util/control/ControlThrowable.scala` 全文，官方内容/SHA见[来源声明](../../third_party/scala/source-map.json)。另核JDK17u同一参照的LinkedBlockingQueue构造/size/offer/put/take（255-259,298-300,326-354,403-446），仅作运行时语义参照，未复制GPL实现。没有运行 JVM/Scala 测试。
+
+**已实施的限定合同：** [AsyncEventQueue](../../src/rdd/async_event_queue.cpp) 继承真实SparkListenerBus。保留构造时固定bounded FIFO、capacity getter动态读取、全局typed default先校验再读raw per-name override；drop counter、processing timer、先移除再注册同名size gauge和类timer接原registry。queue容量配置默认10000、版本2.3.0；exitTimeout为毫秒、非负、默认0、版本4.0.0。原先队列取出后仍在callback中的事件继续计入eventCount；正常处理和poison消费才减计数。计时finally失败覆盖原失败，逃逸时不减count；不是把失败也算drained。null event在count++后拒绝，保留源LinkedBlockingQueue错误出口的pending count。
+
+start单次，stop-before-start拒绝；首次stop先stopped CAS、count++、**阻塞put poison**，然后非self join。重复queue.stop仍join；self stop跳过join。配置timeout仅约束join，**不能约束满队列的poison put**。waitUntilEmpty用eventCount、绝对墙钟deadline与10ms轮询，不能仅测FIFO为空。post只检查一次stopped；保留源post/stop竞态，竞争post可能落在poison后而不处理/count遗留，不承诺更强线性化。停服后的新post直接返回，不增加drop。drop日志首条一次、累计警告60s CAS限频；payload trace/日期格式与完整脱敏留分发owner后补，不输出原始载荷。
+
+**异常与真实接缝：** dispatch的marker withValue只包内层dispatch，恢复后才进入[Utils.try_or_stop_spark_context](../../src/rdd/utils.cpp)；普通native异常请求`SparkContext.stop_in_new_thread`后吞掉，fatal再抛，ControlThrowable直接重抛且不请求stop。native流控制类型不继承std::exception，既有ListenerBus/EventLoop NonFatal桥会排除它，不把控制流当普通用户错误。任意JVM专属异常映射仍未完成。`remove_listener_on_error`调用整个LiveListenerBus原remove角色，不改成仅本队列移除；LiveListenerBus原remove角色现已由真实实现消费，SparkContext stopInNewThread现已用原生daemon实现同对象stop/log/rethrow，见下节；完整stop主体仍明确拒绝，不能当成已实现生产停服。Context stop guard与全退出链最终必须接真实宿主。
+
+**C++寿命适配（不改源停服机制）：** 原类是bus内部队列，native要求shared-owned queue及仍有owner的parent才能start。内部Queue→Bus backlink为weak，worker start lease强保活**同一原queue和bus**直至callback/动态作用域/失败处理完成，避免bus→queue→bus永久环和timeout后raw this悬空；非运行期独立保留queue不能复活已释放parent，start/remove显式拒绝。实际bus-owned调用路径保持parent存活，真实bus内部组合已验证该交接，生产宿主尚未安装；不是用weak丢弃活动callback。size gauge直接持有**同一实际FIFO**，不捕获outer queue，也不建立第二计数；source移除后gauge仍可读、同名重建换gauge，counter/timer仍复用。构造gauge注册回调先于native线程capture，保留原初始化顺序。FIFO用std mutex/cv实现所需offer/put/take/size合同，不移植JDK双锁算法或宣称同等吞吐；已核JDK同一参照tag LinkedBlockingQueue.java:255-259,298-299,326-353,403-446的容量、offer、put、take与size。put/take、非空waitUntilEmpty及尚未终止的join入口消费并清除既有当前线程interrupt标记；外部唤醒已阻塞wait的interrupt尚未接，不能假定具备该能力。native await_termination/uncaught_error用于区分timed stop与真实退出/异常观察；NEW join不是未来start的准入围栏。
+
+**消费者与验证边界：** [async_event_queue测试](../../tests/rdd/async_event_queue_test.cpp) 使用实际queue/指标/线程/同步分发、测试other-event载荷与bus/Context角色夹具，不把角色夹具写成完整LiveListenerBus或生产Context。结果见[首轮测试编译失败报告](../../runs/test-runner/20261122-async-event-queue/report.json)及[最终queue/config/module/文档报告](../../runs/test-runner/20261122-async-event-queue-final/report.json)（首轮重复声明已合并，未执行测试断言）。原JobEnd payload不在当前分发支持域，用other-event保留原队列时序与因果；完整payload仍归分发owner。本节历史报告没有多机、完整bus COW/缓冲/并发stop/SPARK-30285或真实Context停服证据；本批bus组合见下节。独立审查后同页旧措辞已对齐为“完整bus/生产宿主未装配”，[文档一致性补验](../../runs/test-runner/20261122-async-event-queue-docs/report.json)只覆盖该文档修订，复用前述未变代码证据。
+
+**下一阻塞：** 完整多队列装配已按原LiveListenerBus合同接入，见下节；stopInNewThread独立线程已接下节内部组合；继续接Context完整stop/marker guard、线程入口和DAGScheduler登记/终态围栏。日志格式、额外payload/JVM类型分支等非阻塞细节在本owner后补，不改变目标完整范围。
+
+
+<a id="live-listener-bus"></a>
+### LiveListenerBus：完整内部多队列组合
+
+**固定来源：** Spark4.0.1 同一固定提交的 `LiveListenerBus.scala` 全文，`AsyncEventQueue.scala` 全文；`SparkListenerSuite.scala:61-260,490-660,777-796` 的生命周期、drop、两种中断、SPARK-30285、capacity及延迟夹具。另核 `MetricsSystem.scala:161-171` 的registerSource消费点及 `SparkCoreErrors.scala` 的nonEmptyEventQueueAfterTimeoutError原工厂。这份bus证据未验证MetricsSystem完整类、命名/配置、sink或宿主生命周期；来源/命名及内存配置现状见[来源owner](#metrics-system-sources)，没有运行JVM测试。
+
+**实现与真实消费者：** [LiveListenerBus](../../src/rdd/live_listener_bus.cpp) 现在是实际可构造的原bus，不再仅post/removal角色。原conf与唯一LiveListenerBusMetrics、原AsyncEventQueue/SparkListenerBus、DynamicVariable/native thread组成同一内部链；现有ResourceProfileManager仍持原bus类型。构造必须传真实conf，不提供隐藏默认配置；既有两个role夹具同步采用该构造。首次start之前post只累积无界buffer，numEventsPosted每次bus.post仅增一次；start依次启动各queue、将原buffer按顺序offer到各自bounded FIFO（因此仍可能drop）、发布buffer=null，最后调用原MetricsSystem.registerSource角色。无buffer的稳态post不持bus monitor，投递持有同一COW快照。新队列add listener→若bus已start则start queue→最后发布；已有queue直接添加。四个原named queue常量、精确ClassTag查找、capacity动态读取与source测试视图已保留。
+
+**并发/错误：** add/remove/start使用可重入monitor，实际队列列表为COW不可变shared快照；writer串行化只负责发布，旧快照/queue的native释放在发布锁外。remove先移除全部queue中的listener，再对空queue执行stop/删除，只在started且未stopped时stop。bus.stop没有monitor，首次stopped CAS后逐queue.stop并clear；重复bus.stop直接返回，不能替换为重复queue.stop的join行为。保留原SPARK-30285锁顺序，不用一把全局锁包住等待。启动/注册失败不回滚started，不提供静默重试；原post/stop及add/start/stop竞态没有被扩成更强的线性化保证。waitUntilEmpty所有queue共用一个墙钟deadline，Java long加法用显式native环绕；超时抛native TimeoutException并保留原消息，不把超时视为空。
+
+**native所有权接缝：** 真实bus由shared_ptr拥有；控制方法执行期间保留self，Context及MetricsSystem参数按值强持原provider，避免重入/并发释放调用参数。构造Queue的native线程仍在原时点capture，listener回调中新增queue会继承true；动态作用域恢复原继承值，不能一律恢复false。queue worker lease保留同一bus和queue，故timed stop/队列移除/clear后仍存活的callback继续安全运行；gauge保留真实FIFO而不强持outer queue。stop返回不是全线程退出围栏，也不是宿主完整停服/GC的证明；已有外部interrupt唤醒与终态全部登记对象清理范围仍须随宿主接入核对。没有另造活动队列索引或覆盖源COW权威。
+
+**验证与原测试差异：** [live_listener_bus测试](../../tests/rdd/live_listener_bus_test.cpp) 消费真实bus/queue/指标/线程，包括真实ResourceProfileManager→buffer→ResourceProfileAdded listener。其余队列时序用已支持other-event载荷代替未迁入JobEnd payload，保留原因果与计数；完整payload仍归分发owner。这份bus测试的MetricsSystem夹具观察原registerSource；现已显式传入原instance/conf，仍将同一Source实际registry挂到父registry观察动态指标。实际类的来源机制另见[来源owner](#metrics-system-sources)，不能据此宣布MetricsSystem类已迁完。Context测试provider只观察原stopInNewThread请求，不冒充实际停服。具名结果见[本批bus/queue/manager/线程与module、文档报告](../../runs/test-runner/20261122-live-listener-bus/report.json)。独立审查发现的旧owner状态残留已同步纠正，[文档一致性补验](../../runs/test-runner/20261122-live-listener-bus-docs/report.json)只覆盖修订后的文档，代码与前述制品相同。未证明生产PG→Context→DAGScheduler调度、多机、实际Task生成/恢复、完整MetricsSystem或任意JVM异常/中断能力。
+
+**下一主干与待办：** 原stopInNewThread已接下节，继续接Context完整stop/stop guard与必要宿主/线程入口，再回原DAGScheduler登记、Stage/Job共享回链、Task生成和已批准的终态清理。MetricsSystem必要内部组合沿实际依赖核对，[来源登记/查询与命名](#metrics-system-sources)已接实际类，[原静态来源与普通sink生命周期](#metrics-system-lifecycle)已接，默认servlet/生产宿主仍拒绝未安装路径，不拿局部合同或测试provider当模块闭合。日志格式/额外payload、反射加载extraListeners、JVM专属异常映射、外部中断唤醒留本owner及相邻原owner后补；必要退出/身份合同不可作为非阻塞细节跳过。本节只闭合限定的内部bus组合，runtime-scheduler整体继续移植中。
+
+
+<a id="context-stop-thread"></a>
+### SparkContext.stopInNewThread：同对象异步停服交接
+
+**本批固定源码：** Spark4.0.1同一提交 `SparkContext.scala:2278-2297`：每次创建 `stop-spark-context` daemon，调用同一个Context.stop()，catch所有Throwable、logError、再抛；helper不join也不做once gate。已核 `Utils.scala:1277-1295` 与既有AsyncEventQueue外层错误出口，不能把Utils的ControlThrowable绕过策略误用到该helper。`SparkContextSuite`全文检索未定位直接stopInNewThread用例；已读其54-77构造失败/Env身份、571-579重复stop、592-619属性继承，以及`SparkListenerSuite:61-71,814-823`直接listener stop保护。它们不直接证明新native helper或完整stop清理顺序，不声称上游没有相关测试。
+
+[实现](../../src/rdd/spark_context.cpp)现在使用真实NativeDaemonThread。SparkContext通过shared_from_this捕获**原对象**，body覆盖stop、错误日志及重抛，保证调用者释放最后外部owner后对象仍活到这些访问完成；不复制Context、线程槽或构造替代host。每次请求均创建worker；完整stop自己的stopped CAS仍是将来唯一停服状态权威，不在helper另加关闭计数/状态。原marker/动态变量在构造时继承，不偷偷清false。未知未绑定原生线程或非shared-owned Context在启动前拒绝；放弃本地daemon wrapper不阻塞，不增加隐式join。`log_stop_error`是原Logging.logError的native桥，默认记录std错误文本或non-standard exception，完整堆栈/OS线程命名仍归日志/线程owner待办。
+
+**真实内部交接与证据：** [context_stop_thread夹具](../../tests/rdd/context_stop_thread_test.cpp)使用实际listener fatal→AsyncEventQueue→Utils→原SparkContext.stop_in_new_thread→测试stop consumer→同一LiveListenerBus.stop，验证stop发生在另一线程并可join原queue；stop consumer只负责该bus，不是完整应用Context。另验证构造继承/原身份、父子绑定独立、重复请求、普通/fatal/nonstd/ControlThrowable日志前的原exception_ptr、body/日志期间最后owner释放及worker上析构、未绑定/栈对象/default stop拒绝。结果见[本批Context stop线程/属性/bus/queue与module、文档报告](../../runs/test-runner/20261122-context-stop-thread/report.json)。helper不暴露其局部daemon句柄，日志后的最终uncaught通道只有实现/已独立测试NativeDaemonThread的证据，不为断言造新观察API；本批没有运行故障注入验证底层线程启动分配失败。
+
+**完整stop仍是关键阻塞，不能缩成bus.stop：** base `stop()`继续明确拒绝未安装的完整生命周期，stop(exitCode)、stopSite、listener guard、stopped CAS与组件退出尚未迁入。已独立核对并由主线程复核原 `SparkContext.scala:2310-2409`：先stopSite/getCallSite/日志、marker检查，再CAS；重复调用仍先作入口检查，CAS胜者才清理，其余不等待首次清理。stopped包括“正在停止”，不是退出围栏。之后按hook/ApplicationEnd→driver/UI/cleaner/allocation→DAG→plugins→bus→metrics.report→storage/event-log/shuffle/heartbeat/progress→Env→status store→当前线程TLS/default profile/activeContext退出。源tryLogNonFatalError只隔离NonFatal；fatal或未保护close可阻断后半清理，stopped仍true，不能改成可重试关闭状态机或catch-all后宣称源等价。原多数Context成员保留，仅特定引用和全局Env置空；不能以reset所有shared_ptr冒充完成。
+
+进一步已核固定DAGScheduler.stop:3112-3125、MetricsSystem.report/stop:108-120、SparkEnv.stop:108-140及构造失败:725-735：DAG先于plugins/bus；metrics report在bus之后，metrics.stop由更后的Env负责；Env内部并非逐项异常隔离。当前MetricsSystem的[来源查询/命名](#metrics-system-sources)及[原report/stop内部控制流](#metrics-system-lifecycle)已接，生产Context/Env安装仍未完成，SparkEnv没有完整stop/metrics/RPC；旧master query-local DAG.abort与TaskSchedulerQuery.detach不能直接冒充application stop(exitCode)。这些对应是静态证据，不是已实现能力。下一步须核真实application Context构造、组件ownership和既有Master/QueryService/Worker退出，再逐项适配；JVM hook、Python/UI/plugin/Hadoop等按实际用途核定替换或排除，未核实者保留待核实，不按目录整体删除。PG Portal/会话与DuckDB Task取消/内存/spill继续由原owner负责；Stage/Job终态解除仍按用户已批准的scheduler围栏后清理，不借本helper扩大成通用清指针策略。
+
+
+<a id="dag-events"></a>
+## DAGSchedulerEvent：原节点字段与引用合同
+
+**固定源码与消费者核对：** Spark4.0.1同一固定提交 `scheduler/DAGSchedulerEvent.scala`全文，22种直接事件及58字段；`DAGScheduler.scala:343-362,952-974,1118-1134`的完成/提交/按tag取消生产点及`:3130-3225`完整消费match。`DAGSchedulerSuite.scala:5220-5233` completion helper及原提交/取消流程是对应依据，不把节点UT当作原DAG流程已通过。事件定义的SHA与现有固定来源索引一致。另读Scala2.13.16官方compiler `Typers.scala:1474-1483,2112-2113`（仅case类检查case祖先）、`Namers.scala:1149-1173`（只检查直接parent的sealed/file约束）；运行证据目录的event-source-provenance保存官方URL/版本/SHA。这是规则源码核对，未运行Scala compiler/JVM测试。
+
+[永久节点定义](../../include/cspark/scheduler/dag_scheduler_event.hpp)保留原族：JobSubmitted/MapStageSubmitted；Stage/Job/Group/Tag/All取消；Begin/GettingResult/Completion；ExecutorAdded/Lost、WorkerRemoved；StageFailed/TaskSetFailed；ResubmitFailedStages；SpeculativeTaskSubmitted；UnschedulableTaskSetAdded/Removed；RegisterMergeStatuses/ShuffleMergeFinalized/ShufflePushCompleted。字段顺序及const描述、原default properties=null、speculative index=-1、group cancelFutureJobs=false已接。后者用原顺序3参构造加(group,reason)重载表达C++不能在必需reason之前放默认参数的问题。两个case object为私有构造的稳定singleton，不可copy；sealed root仅允许原直接子类，普通case不擅自加final，保留原允许的非case间接派生。没有临时kind字段或替代事件协议。
+
+**语言接缝与身份：** Scala Array[Int]/Array[Long]为shared-owned mutable vector，复制事件仍为同一数组，保留顺序/重复，不变成值快照；原properties保留同一LocalProperties而非在节点构造中擅自clone（clone属于submit入口）。Task函数由shared_ptr持同一既有ResultStage::Function，复制不会复制mutable closure状态；后续Stage工厂须继续持有/转发该同一callable。原Seq容器用值快照vector表达，元素仍持原对象；Completion.result为已有native opaque std::any槽，可持原IteratorNode lease，不新增行codec或本地计算。Option[Throwable]与Option[Promise[Seq[ActiveJob]]]分别用optional exception_ptr/optional shared promise，保留None、Some(null)和原异常/Job身份。容器可变操作仍须由拥有者同步，不声称移植完整JVM内存模型；正常生产者应在发布后保持提交描述稳定。
+
+**范围内验证：** [dag_scheduler_event夹具](../../tests/rdd/dag_scheduler_event_test.cpp)核22种构造/字段/default、const/直接seal/copy合同、None/Some(empty/null)、实际RDD/Stage/ActiveJob/JobListener/LongAccumulator与opaque native lease，复制后数组/closure/属性仍共享原对象。实际EventLoop记录型consumer验证Completion与JobTagCancelled两个事件的同一对象/FIFO/单逻辑线程传递、producer释放后的载荷寿命及Promise返回同一ActiveJob序列，退出使用真实fence。结果见[首轮夹具编译失败](../../runs/test-runner/20261122-dag-events/report.json)及[最终事件/Stage/原EventLoop与module、文档报告](../../runs/test-runner/20261122-dag-events-final/report.json)（首轮错误是实例化抽象TaskContextImpl，未执行断言；第二轮Stage/EventLoop/module通过，事件夹具缺RDD类名绑定而被拒绝。均未改生产保护逻辑。）及[最终事件夹具与文档补验](../../runs/test-runner/20261122-dag-events-fixture-final/report.json)；修订只补夹具TaskContext角色及自身Input类名，复用未变Stage/EventLoop/module制品证据。这是字段/引用与队列接缝证据，**不是DAGSchedulerEventProcessLoop、handleJobSubmitted/cancel/completion或真实Task调度验证**。
+
+**必要前置与真正阻塞：** [Task永久基类及kill/累加器收集](#task-core)已迁入；TaskEndReason、MergeStatus、JobArtifactSet仍仅原类型forward引用；TaskInfo/ExecutorLossReason及[TaskSet](#task-set)已接永久定义与非空事件字段消费者。未造空实现或在测试中伪造同名生产类型；余下forward字段只按源case构造允许的null验证，非空载荷行为仍没有证据。主任务所需peer定义、DAGScheduler原构造/配置/Source/EventProcessLoop、JobWaiter、Stage创建/真实资源收集与tracker注册/cache来源、Task提交及已批准终态清理仍须沿依赖迁入。没有新建只装登记helper的临时scheduler；生产Stage↔Job私有写口仍未启用，不提前形成缺退出机制的图。merge/push等可选分支按原consumer与配置判必要范围，未支持时须拒绝，不能把forward声明当作已支持。
+
+**非阻塞API待办：** Scala Product、值equals/hash、命名copy/反射/显示便利API未迁；当前C++copy只声明已验证的原引用与值字段复制，不等于完整Scala case-class生成API。native owned String不是完整Scala null-String/JVM Any语义，所需额外类型域由实际caller核定，不能以结构UT掩盖。必要消费者用到时须按固定源码补齐并验证；不为这些便利分支推迟原DAG主干，也不将目标内必要能力永久排除。
+
+
+<a id="task-metadata"></a>
+## TaskInfo、TaskLocality/TaskState 与 ExecutorLossReason
+
+**状态：2026-11-22，永久元数据定义与DAGSchedulerEvent非空载荷接缝已实现并通过本批五项聚焦验证；真实Task提交/处理未接。** 固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。实际核读`scheduler/TaskInfo.scala`、`TaskLocality.scala`、`ExecutorLossReason.scala`、`TaskState.scala`、`executor/ExecutorExitCode.scala`、`util/SparkExitCode.scala`全文；TaskState/两种ExitCode位于原索引根目录外，本批已按固定Git tree/blob/摘要补入原索引，不能把导航扩充当迁移完成率。
+
+| 原合同 | C++迁入与消费者 | 保留边界 |
+|---|---|---|
+| TaskInfo构造身份、历史partitionId=-1、可变状态、id与计时 | [TaskInfo](../../include/cspark/scheduler/task_info.hpp)、[实现](../../src/scheduler/task_info.cpp)区分taskId/index/partitionId；BeginEvent/GettingResultEvent/CompletionEvent直接保留同一对象引用 | launching初始true不改变RUNNING文本；markFinished仅断言正时间后写finish/failed/killed，不额外限制枚举；LOST在TaskState.isFailed为true但TaskInfo.failed仍为false，遵循原方法而非自行统一 |
+| 浅clone、cloneWithEmptyAccumulables | 累加器元数据序列用共享只读引用，复制保留序列/元素身份；清空clone不修改原对象 | 普通TaskInfo复制保留字段；C++未知派生类须覆盖virtual clone，否则明确拒绝，避免静默切片；动态类型通用复制与完整JVM throwable/catalog属于本节适配待办 |
+| TaskLocality枚举/准入；TaskState枚举/终态分类 | [TaskLocality](../../include/cspark/scheduler/task_locality.hpp)保留五级顺序及condition≤constraint；[TaskState](../../include/cspark/scheduler/task_state.hpp)保留六值及原isFailed/isFinished；TaskInfo真实消费枚举 | 仅元数据，不宣称TaskSetManager资源offer/本地性调度已经迁移；Scala Enumeration其它辅助API按实际消费者需要补 |
+| ExecutorLossReason及case/object字段、默认值、原消息 | [定义](../../include/cspark/scheduler/executor_loss_reason.hpp)、[实现](../../src/scheduler/executor_loss_reason.cpp)保留原普通派生类型与singleton身份；ExecutorLost直接持有非空reason | native owned string覆盖非null字符串；不实现Scala Product、JVM序列化或日志JSON；app-caused标记不等于已安装失败重试策略 |
+| SparkExitCode/ExecutorExitCode与两参ExecutorExited | [Spark常量](../../include/cspark/rdd/spark_exit_code.hpp)、[Executor解释](../../include/cspark/rdd/executor_exit_code.hpp)保留固定数字和九种已知消息，未知码只在>128时附信号推测 | 只是元数据，不启停进程、不把native操作系统码重新解释为Spark码 |
+
+**上游测试对应：** 已读`JsonProtocolSuite.scala:670起/1255-1269/1505-1522`的历史partitionId与字段/accumulables比较；`TaskSetManagerSuite.scala:239-282`的SPARK-46383完成后清空累加器，以及`685-705`的不同app-caused丢失原因与launchSucceeded使用。它们提供字段与后续消费者语义，不表示本批移植或运行了JSON协议、TaskSetManager、Task执行/重试。按归档文件名未找到专属TaskInfoSuite；core测试正文查cloneWithEmptyAccumulables/timeRunning/TaskLocality.isAllowed/explainExitCode没有直接命中，不能据此宣称上游没有测试。native聚焦断言以已读方法原文为边界，测试对应缺口明确保留。
+
+**适配与非阻塞待办：** duration未完成错误保留`_LEGACY_ERROR_TEMP_3026`分类和原消息，由TaskInfoDurationError承接；完整SparkThrowable格式/catalog和未知派生TaskInfo的通用动态clone未移植。完成条件分别为真实诊断消费者格式/分类交接，以及实际派生消费者保持动态字段与浅引用的复制验证；未实现时明确拒绝，不切片。Scala Enumeration额外API、nullable字符串和Product/元数据JSON按实际消费者补证；不在本批补齐所有语言辅助能力。当前没有生产派生TaskInfo消费者，这些差异不阻塞现有元数据域。
+
+**真正主干阻塞：** TaskEndReason/MergeStatus/JobArtifactSet必要定义、真实Task构造/运行与TaskSet提交组装、源DAGScheduler原构造/JobWaiter/EventProcessLoop与真实producer-handler、Task生成/执行接缝、Context完整stop/异步访问围栏和已批准终态回链清理仍未齐；不得因非空字段测试升级整个runtime-scheduler状态。本批五项[task_info/executor_loss_reason/dag_scheduler_event/stage_metadata/module_boundaries](../../runs/test-runner/20261122-task-metadata-final/report.json)通过；[首轮编译失败](../../runs/test-runner/20261122-task-metadata/report.json)因TaskInfo析构声明重复，未执行测试断言，修正后保留原范围验证。[首轮文档检查](../../runs/test-runner/20261122-task-metadata-docs/report.json)后纠正来源owner中旧异步bus限制并补模块归属，[owner同步文档检查](../../runs/test-runner/20261122-task-metadata-docs-final/report.json)后，独立审查又定位并纠正同一来源页的另一处旧异步bus限制；最终文档静态检查见[本批报告](../../runs/test-runner/20261122-task-metadata-docs-closeout/report.json)。这仅验证元数据与直接消费者，不证明真实调度、线程并发或故障恢复；未运行上游Scala测试、PG/SQL、真实集群或nightly。独立审查固定完整源码快照并核对固定上游；结论不扩大测试范围。不为整理状态重跑历史场景。
+
+
+<a id="task-set"></a>
+## TaskSet提交描述与Task运行前置
+
+**状态：2026-11-22，TaskSet提交描述及事件载荷接缝已迁入并通过本批三项聚焦验证；实际提交/Task运行尚未接。** 固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。实际核读`scheduler/TaskSet.scala`全文、`FakeTask.scala`构造helper、`TaskSetManager.scala:65-105/134-140`实际字段消费者、`TaskSetManagerSuite.scala:76-83`的TaskSetFailed观察。原索引已含TaskSet，本批只加入口锚点，不改变文件统计；未找到专名TaskSetSuite，不据此推断无间接覆盖。
+
+[TaskSet](../../include/cspark/scheduler/task_set.hpp)按原顺序保留tasks/stageId/stageAttemptId/priority/properties/resourceProfileId/shuffleId；id只由stageId.stageAttemptId生成，to_string保持`TaskSet `前缀。tasks以共享数组容器、properties以原LocalProperties引用持有，不拷贝为另一套Task值协议，不从任务数组推导分区域或额外验证参数。None与Some(0)、nullable数组/属性、空数组仍能描述；这不表示TaskSetManager能够接纳空或无效Task数组。源class可派生，native保留虚析构/显示覆写。
+
+**真实消费者与证据范围：** DAGSchedulerEvent.TaskSetFailed已包括永久TaskSet头并直接强持非空同一对象；[task_set_test](../../tests/rdd/task_set_test.cpp)验证原字段/引用、id、独立输入、空/None/极值及producer释放后的事件保活和最终释放。未伪造同名Task，数组测试只用空数组或源nullable字段；非空Task元素与数组任务顺序已接[Task基类验证](#task-core)；执行/重试与真实TaskScheduler提交仍未验证。原FakeTask只是源构造/消费者证据，不作为本项目生产Task。
+
+**非阻塞待办：** `TaskSet.logId`的lazy MessageWithContext/结构化日志上下文未迁入，当前没有该API，也不返回空上下文；完成条件是实际日志消费者保留同一stage/attempt键与懒初始化错误语义的验证。普通字符串显示已接，日志辅助缺口不缩减最终目标。容器与Properties沿已有native域，不宣称JVM对象/反射兼容。
+
+### Task.scala主干接缝核实
+
+Task.scala全文与TaskContext.scala:164-191、TaskContextSuite.scala:153-210/430-478已读取。下表是后续实施前置，**不是已实现Task或已批准替换机制**；不造只装run回调的临时Task/scheduler。
+
+| 原合同与范围 | 当前实际接缝 | 必要补齐与验收边界 |
+|---|---|---|
+| Task.scala:68-117，metrics恢复、CPUs>0、捕获本次环境、registerTask与构造Context | TaskMetrics对象/注册已有；TaskContextImpl已消费[真实MetricsSystem来源查询](#metrics-system-sources)，现可构造；应用生命周期/Task宿主仍未安装，TaskMemoryManager只有forward | 先补实际指标来源/环境角色与Task持有同一attempt/context，不能用空provider宣称可运行；JVM closure serializer/native metrics附件映射尚须核准 |
+| :119-147与TaskContext.scala:164-191，TLS/运行线程、预kill、body、failure/completion监听器与finally | TaskContext TLS、监听器、interruptible/pending原语已有；原runTaskWithListeners与Task owner未接 | 预取消必须阻止body；body原异常仍为主异常，监听器失败不得跳过其它收尾；C++缺Throwable.addSuppressed的完整适配待[讨论与核证](#task-error-attachment-adaptation)，不能吞错或换成仅成功回调 |
+| :148-168，释放本次环境资源、finally清TLS且保留Task.context供FetchFailed观察 | NativeTaskIterator使用Context completion管理完整DuckDB流并检查中断，但未接生产Task；Worker仍走既有TaskSpec | DuckDB继续拥有本地内存/spill；源unroll heap/offheap释放不能照搬成第二内存管理器。实际native清理与资源唤醒替代须保留错误/寿命约束后接入，不把completion当候选发布或槽位释放 |
+| :200-219，非零内部metrics加外部accums，失败过滤countFailedValues | [真实Task收集](#task-core)已消费TaskMetrics/Accumulator标记 | resultSize=0例外/原对象身份已验；独立实例恢复/回传与driver接纳未闭合 |
+| :231-248，保存提前kill原因，同monitor检查interruptible后立即signal或pending | [Task.kill](#task-core)已消费原monitor/pending与signal引用；Worker同Attempt取消仍为唯一生产owner | native signal尚未装入实际run线程/Worker连接；完整预取消、线程唤醒和IO停止仍须组合验证 |
+
+上游TaskContextSuite:153-210明确body失败时仍调用failure/completion且保留原异常及附属错误；430-478验证外部失败计数过滤、内部只返回resultSize=0与spill=10。只读取这些断言，未迁入/运行完整Scala suite，也未宣称已有native原语覆盖Task.run真实组合。plugins/CallerContext/InputFileBlockHolder/Barrier与JVM serializer的独立实现、native消费者必要性尚未核实，既不能一概列为必重写，也不能无依据删除。
+
+**后续主干：** 真实MetricsSystem.getSourcesByName→TaskContextImpl.getMetricsSources已接；继续沿Task执行宿主/取消与错误附属信息边界核对/迁入，再组合完整Task.run/kill/collect；Stage↔Job生产登记和终态围栏门槛保持。原Worker候选发布/Attempt/退出权威不变，具体边界归[Worker设计](../design/worker.md#task-到达后的功能契约)。
+
+**本批验证：** [task_set/dag_scheduler_event/module_boundaries](../../runs/test-runner/20261122-task-set/report.json)三项通过；[文档检查](../../runs/test-runner/20261122-task-set-docs/report.json)记录最终文档静态结果。代码与测试固定完整源码快照进行独立审查；这些证据不认证Task执行、真实调度或上述Task.run前置已闭合，未运行上游Scala、PG/SQL、故障恢复或nightly。
+
+
+<a id="metrics-system-sources"></a>
+## MetricsSystem来源注册、命名与TaskContext查询
+
+**状态：2026-11-22，来源/命名与内存配置域及实际TaskContext委托已迁入；原生命周期控制流见[下一节](#metrics-system-lifecycle)，默认servlet与生产应用安装仍未完成。** 固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实际核读MetricsSystem.scala、MetricsConfig.scala、Sink.scala全文，MetricsSystemSuite全文、MetricsConfigSuite的默认/内存属性/子属性断言及文件用例（后者未迁入），TaskContextImpl.scala:293-294。原internal/config/package.scala:316-317/1102-1110三个Optional字符串声明已进入原Package模块。新增3源码/2测试依赖均与固定Git tree/blob/SHA匹配并加入原索引；这些统计只定位来源。
+
+| 固定机制 | 实际C++实现与消费者 | 尚未闭合边界 |
+|---|---|---|
+| MetricsSystem.scala:126-185：原instance/conf、registry命名、来源列表与父registry | [MetricsSystem](../../include/cspark/rdd/metrics_system.hpp)、[实现](../../src/rdd/metrics_system.cpp)按原先追加来源、锁外登记registry；仅隔离原IllegalArgument名称冲突，不回滚来源追加或更换已有metric。按名查询保留顺序/重复与同Source引用；remove只移首个同对象来源，原startsWith前缀清理不擅自改成路径边界 | 不表示任务失败/Attempt事实或应用宿主已安装；native Source相等域为对象身份，不宣称自定义Scala equals/Product兼容 |
+| 原buildRegistryName：namespace优先app ID，仅driver/executor且两ID具备时前缀 | 使用原Package三个Optional条目与ConfigReader，保留namespace变量展开、未解析文字和Some(empty)；其它instance只用sourceName。命名读取当前conf，不另存app身份快照 | 原Logging通过native日志钩子承接；格式/脱敏、null sourceName、任意JVM字符串/异常分类归本节后补 |
+| MetricsConfig原默认→文件→SparkConf覆盖、instance/wildcard/subProperties | [MetricsConfig](../../include/cspark/rdd/metrics_config.hpp)、[实现](../../src/rdd/metrics_config.cpp)保留四个默认声明、内存SparkConf覆盖与缺省补齐、原Properties对象引用。LocalProperties.snapshot只观察既有字符串域，不实现第二属性或数据codec | **文件分支尚未迁入**：显式spark.metrics.conf（含空文本）在构造/initialize时抛UnsupportedMetricsPath，不能套用源“文件加载错误记录后继续”。native域无Java classpath resource；不声称能自动读metrics.properties。Java Properties文件/默认链及全Regex/JVM对象域另补 |
+| TaskContextImpl.getMetricsSources | [实际委托](../../src/rdd/task_context.cpp)只调用同一MetricsSystem.get_sources_by_name；TaskContextImpl现可直接构造；无system明确失败，不返回假空来源 | 未实现TaskContext.empty/runTaskWithListeners/Task.run，完整Task环境、内存与spill仍归DuckDB；可构造Context不是可运行Task |
+| 原MetricsSystem object最小轮询判定 | 使用既有TimeUnit的SECONDS.convert后要求至少1秒，保留截断边界及invalid_argument拒绝 | 只验证策略，不产生reporter线程；原错误文本的unit格式尚有限制 |
+
+**同线程重入与容器适配：** sources monitor沿原语义使用递归锁。额外核读Spark所用Scala **2.13.16**的[StrictOptimizedIterableOps.filterImpl](https://github.com/scala/scala/blob/v2.13.16/src/library/scala/collection/StrictOptimizedIterableOps.scala)、[ArrayBuffer](https://github.com/scala/scala/blob/v2.13.16/src/library/scala/collection/mutable/ArrayBuffer.scala)、IndexedSeq.iterator与[CheckedIndexedSeqView](https://github.com/scala/scala/blob/v2.13.16/src/library/scala/collection/mutable/CheckedIndexedSeqView.scala)、MutationTracker：filter在每次hasNext（包括结尾）检查修改。C++不跨Source getter持有vector迭代器/元素引用，用同一锁下的32位修改计数、强持当前元素并于同一时点检查，重入写入后抛MetricsSourceMutationError，消息沿原文；已经完成的登记/移除不回滚。允许纯查询重入，不静默改成“修改前快照成功”。固定官方原文和摘要保留本批source材料；未运行Scala实验。
+
+**未支持与后续归属：** MetricsConfig文件加载、原生servlet/Prometheus handlers与生产应用安装仍未闭合；[下一节](#metrics-system-lifecycle)已迁入start/report/stop控制流、静态来源与typed native类构造接缝。默认servlet仍在原启动时点明确拒绝，不能据普通sink夹具放行默认应用启动或完整Context.stop。UI/额外sink适配按实际宿主分批，必要应用级安装和Task宿主不能作为非阻塞细节跳过。
+
+**验证：** [首轮六项](../../runs/test-runner/20261122-metrics-system/report.json)通过后补上源修改检查及重入断言，[最终metrics_system/task_context/live_listener_bus/context_stop_thread/config_module/module_boundaries](../../runs/test-runner/20261122-metrics-system-final/report.json)六项通过；[首轮文档](../../runs/test-runner/20261122-metrics-system-docs/report.json)通过后，独立审查发现并纠正累加器/TaskMetrics owner两处旧抽象状态；[最终文档](../../runs/test-runner/20261122-metrics-system-docs-final/report.json)记录修订后的静态结果。metrics_system测试使用实际类、MetricRegistry及直接TaskContextImpl；原bus/stop测试仍是原控制夹具，未冒充完整应用启动。覆盖命名/namespace、源码配置oracle、重复/冲突、非IllegalArgument失败、getter/空registry错误、前缀删除、原引用、同步/重入修改及未支持入口拒绝。没有运行上游JVM suite、文件/反射/sink/servlet、Task执行、PG/SQL、完整取消/恢复或nightly。新增源码/配置与相关消费者纳入固定完整源码独立审查，不扩大这些结果。
+
+
+<a id="task-error-attachment-adaptation"></a>
+## Task异常附属信息接缝（待讨论）
+
+固定TaskContext.scala:164-191在body抛错后继续调用failure/completion，将监听器异常addSuppressed到**同一个原Throwable**再抛出；finally仍调用completion。当前C++ ListenerError/TaskCompletionListenerException只覆盖监听器内部聚合，std::exception_ptr不能给任意原异常追加字段。不能直接包一层通用异常替换原对象：那会改变TaskKilledException/引擎错误的catch分类；也不采用进程级exception_ptr→附属信息全局表。
+
+已向用户提出的最小适配方向尚待决定：保持原exception_ptr身份与native catch类型，用TaskContext持有的拥有错误对象保存附属监听器异常，并在Task结束/错误格式化/TaskEndReason回传显式交接该对象。此节只是待讨论方案，**没有新增该对象或改动错误传播**。启用前须明确所有权、跨Context释放后的寿命、相同异常重复/非法附加、诊断保真与最终消费者；必须验证原任务异常、取消、失败监听器再失败、完成监听器失败及混合错误的全部必要回调和附属信息不会丢失。正常Task/Worker完成、输出发布和退出围栏仍各归原owner。用户未决定前，不借原语UT把runTaskWithListeners写成已完成；其它无依赖模块可继续推进。
+
+
+<a id="metrics-system-lifecycle"></a>
+## MetricsSystem生命周期与原类构造接缝
+
+**状态：2026-11-22，原start/report/stop内部控制流、StaticSources及普通Source/Sink构造接缝已迁入；默认应用组合仍未闭合。** 固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，实际核读MetricsSystem.scala:97-120/181-242、Sink.scala、StaticSources.scala全文及MetricsSystemSuite默认来源计数/SPARK-37078三参构造断言。MetricsServlet核构造/handler全文，PrometheusServlet本批只核构造/handler接缝，**未核完整格式化/导出机制，也未移植两种servlet**。新增三个必要源码入口均与固定Git tree/blob/SHA一致，索引不表示功能已迁入。
+
+| 原合同 | 已接机制 | 仍缺的真实消费者/边界 |
+|---|---|---|
+| start先require未运行→running=true→可选静态来源与配置来源→构造sinks→全部构造后才foreach start | [MetricsSystem实现](../../src/rdd/metrics_system.cpp)保留顺序和失败前缀；false跳过两类来源但仍构造sinks。构造/回调失败不自动撤销running或已追加的对象；重复start拒绝 | 原生servlet分支仍在原构造位置拒绝；因此默认配置start仍不成功，不能把限定成功夹具记作默认应用可启动 |
+| StaticSources.allSources=CodegenMetrics、HiveCatalogMetrics | [永久singleton](../../include/cspark/rdd/static_metrics_sources.hpp)、[实现](../../src/rdd/static_metrics_sources.cpp)保留2个原对象、4个Histogram/5个Counter、真实registry、Hive增量/reset。沿既有模块初始化桥缓存失败，避免C++静态初始化异常后自动重试 | 没有把DuckDB编译/扫描统计填成JVM codegen/Hive统计；真实更新producer未接，不宣称已经采集生产数据 |
+| 配置来源异常记录并继续；sink构造异常记录后原样传播；仅NoSuchMethod触发旧三参构造 | [原Sink接口与native类构造边界](../../include/cspark/rdd/metrics_sink.hpp)保留start/stop/report，loader只按className构造原Source/Sink，接同一Properties/父registry；旧构造第三参固定null SecurityManager。Source列表和sink列表仍唯一归MetricsSystem | 必须由宿主提供native loader；缺provider、未迁入能力显式Unsupported，不按普通来源错误吞掉。普通std::exception来源构造错误按原策略记录继续，null来源不登记；sink空返回报错并中止。完整JVM classForName/InvocationTargetException/反射对象模型未模拟，native bad_alloc及非std抛出按既有fatal域传播，不能据这些夹具声称JVM异常全集一致 |
+| report不查running；stop仅running时foreach sink.stop→registry全删→running=false | 原样保留空集合的自然遍历、保留source/sink列表、未运行stop只警告、不清手动metrics；stop回调抛错则后续sink/registry清理/running复位都不执行，不添加finally重置。重启仍保留旧对象并追加新sink，不改成幂等新系统 | 这不是应用Context.stop的整体顺序、fatal政策或退出围栏。Context与SparkEnv实际组件安装仍未接，不能用本方法替代完整停服 |
+| foreach与调用帧的native寿命 | sink列表沿Scala2.13.16 IterableOnce.foreach→ArrayBuffer.checked iterator，在每次hasNext检查修改；持当前Sink强引用，重入stop/restart追加后按源报错。shared-owned System方法入口保活同一实例，Source形式参数按值shared_ptr持有，查询字符串按值保存 | 生命周期仍由应用控制线程推进，没有新增跨线程启停承诺。栈内对象的调用方负责其作用域；任意用户闭包环/完整JVM GC不在本合同。配置HashMap迭代不承诺与Scala相同次序，sink遍历保留实际构造/追加次序 |
+
+**成功域和保护：** 默认MetricsConfig包含servlet；该分支没有空实现。成功路径UT通过private probe移除未迁入的servlet class，仅验已支持的普通sink域，对应上游私有状态检查方法；不是新增生产绕过接口。native loader的MetricsConstructorNotFound只代表构造器查找不存在，普通构造器体错误不能误标此类型而触发回退。类构造边界不拥有全局注册表、Task状态或SQL UDF，不引入JVM依赖。
+
+**验证与制品：** [首轮五项](../../runs/test-runner/20261122-metrics-lifecycle/report.json)中metrics_system、live_listener_bus、context_stop_thread、module_boundaries通过，metrics_system_lifecycle失败于夹具同一表达式内检查参数已释放。对照[C++17 N4659 expr.call/4](https://timsong-cpp.github.io/cppwp/n4659/expr.call)，参数可能保留到完整表达式结束；仅把调用与检查拆开，保留回调中必须保活、表达式后释放的原断言。[修订夹具单项](../../runs/test-runner/20261122-metrics-lifecycle-fixture-final/report.json)通过。反向还原这一处夹具改动可重建首轮代码指纹，其余三个已通过二进制SHA未变；模块边界输入的生产/构建/归属定义未变，沿用对应结果，不宣称首轮整体通过。最终[文档检查](../../runs/test-runner/20261122-metrics-lifecycle-docs/report.json)仅证静态范围。新增实现/完整相关源码快照另作独立审查。未运行JVM、真实sink/servlet服务、应用启停/Task执行、PG/SQL或恢复回归。
+
+**真正下一步：** 生产MetricsSystem loader/sink/UI安装、Context/Env/Task宿主和完整退出围栏仍缺；必要类型接口/Source/Sink函数按真实依赖继续移植。文件Properties codec、servlet/额外reporter和观测日志格式的非阻塞范围留本节，完成须核对原实现并通过实际交接；不因为静态计数或生命周期UT通过就完成整个scheduler。Task错误附属信息方案见[待讨论接缝](#task-error-attachment-adaptation)，用户决定前不改runTaskWithListeners错误合同。
+
+
+<a id="task-core"></a>
+## 原Task基类、kill与累加器收集
+
+**状态：2026-11-22，原Task字段、kill/collectAccumulatorUpdates及非空TaskSet/事件接缝已迁入并通过本批四项聚焦；完整run与metrics恢复不可用。** 固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，实际核读scheduler/Task.scala全文、TaskContext.scala运行/中断原语与TaskContextSuite.scala:430-478的成功/失败外部指标过滤、resultSize=0与spill=10断言。固定完整Git tree中未找到专名TaskSuite.scala，不据此推断无间接覆盖；kill的本批期望来自实际方法原文，未认证完整Executor预取消/线程实验。
+
+[Task](../../include/cspark/scheduler/task.hpp)与[实现](../../src/scheduler/task.cpp)归原cspark_scheduler_core，直接复用TaskContext/TaskMetrics/Accumulator及TaskLocation，未链接Worker或引擎。C++抽象类擦除源Task[T]，run_task只定义不透明结果/租约槽，不是值编解码或计算框架；实际ShuffleMapTask/ResultTask执行仍须交给完整DuckDB Task。source stageId/stageAttemptId/partitionId/numPartitions、artifacts、localProperties、serializedTaskMetrics、job/app IDs、barrier、epoch=-1、Context、memory manager与反序列化计时字段均有永久位置。Properties/bytes保留原共享对象；Source特殊peer仍前置，未造JobArtifactSet、PluginContainer或内存管理器替身。
+
+| 原合同 | 本批实现 | 明确边界 |
+|---|---|---|
+| kill先发布reason，context存在时在同一monitor内判interruptible；直接mark后才读取thread并interrupt，或日志后捕获thread放pending | native reason/context/signal通过原子shared引用发布，TaskContext原递归monitor不变；空文本仍表示被取消，重复调用保留源覆盖/再次signal行为，不按“幂等”注释自行去重 | Context在每次运行应稳定绑定同一对象；此处强持原Context，未安装生产run时点。native callback只承接同一执行线程/取消handle角色，不强杀线程，尚未接Worker同Attempt取消owner |
+| Option[Thread]捕获与生命周期 | 每个signal为shared-owned同一callable，pending复制只持该引用，不复制mutable closure；读取时点保留原先mark/日志后顺序。shared-owned Task方法帧保活receiver，避免callback释放最后外部引用导致悬空 | 实际Task.run安装Thread/Context、预kill再传播和body前取消检查仍缺；信号夹具不证明实际跨线程唤醒/IO取消或任意闭包GC |
+| collectAccumulatorUpdates：Context null返回空；内部nonZero（含resultSize例外）后拼外部；失败仅过滤外部countFailedValues | 真实TaskContextImpl→真实TaskMetrics，内部与外部getter按源各读一次，外部筛选在withExternalAccums锁范围内完成；保持元素身份/重复和零值外部。缺metrics或失败时null外部元素明确报错，不返回假空结果 | collect不调用本Task.metrics来替代Context指标，不注册/重置/合并driver值；heartbeat/跨实例恢复/实际回传和Attempt接纳仍未接 |
+| 原run入口与metrics lazy getter | run保留最先CPUs>0 guard，随后整个native运行接缝明确Unsupported；metrics同样拒绝未装的serializer恢复，失败允许下次重试，不造empty TaskMetrics | 不宣称已迁run正文、环境注册/TLS/插件/Barrier/监听器finally/内存清理；[原任务异常附属信息](#task-error-attachment-adaptation)仍待用户决定，没有实现错误包装或全局异常表 |
+| TaskSet/DAGSchedulerEvent typed peer | TaskSet现包含真实Task基类，Begin/Completion/Speculative等字段保留同一原Task引用；非空Task数组可以保持原对象和顺序 | 只是提交描述与事件引用，不是TaskScheduler真实提交、DAG handler或DuckDB计算执行 |
+
+**待补及完成条件：** 源构造的默认properties与默认TaskMetrics序列化便捷形态未提供；当前必须显式交接这些引用，不默认填fake bytes或新指标。完成须接原注册/原生恢复provider后验证正确来源、独立实例恢复及真实Task下游。完整run、native线程signal安装、Task函数/序列化/TaskEndReason与已批准终态清理是主干；计时/日志格式、额外参数重载与非阻塞类型分支归本节后补，不缩减最终目标。生产C++/DuckDB内存与spill职责不改变。
+
+**本批验证：** [task_core/task_set/dag_scheduler_event/module_boundaries](../../runs/test-runner/20261122-task-core/report.json)四项通过，[文档检查](../../runs/test-runner/20261122-task-core-docs/report.json)记录最终静态结果。实际方法/必要内部组合与直接消费者固定完整源码做独立审查；Task基类不升级runtime-scheduler状态。未运行上游Scala、实际Task.run/metrics恢复、Worker线程取消、数据IO、PG/SQL、恢复或nightly。

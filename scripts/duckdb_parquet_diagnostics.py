@@ -125,6 +125,10 @@ def build(root, library, jobs):
     shutil.copy2(source / 'third_party/yyjson/include/yyjson.hpp', headers / 'duckdb/third_party/yyjson.hpp')
     shutil.copy2(source / 'src/include/duckdb.h', root / 'duckdb.h')
     installed_headers = {str(path.relative_to(root)): sha(path) for path in headers.rglob('*') if path.is_file()}
+    core_header = pathlib.Path('extension/core_functions/include/core_functions/scalar/generic_functions.hpp')
+    (root / 'source' / core_header).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source / core_header, root / 'source' / core_header)
+    installed_headers[str(pathlib.Path('source') / core_header)] = sha(root / 'source' / core_header)
     installed_headers['duckdb.h'] = sha(root / 'duckdb.h')
     (root / 'parquet-diagnostics.json').write_text(json.dumps({
         'identity': recipe, 'source_sha256': SOURCE_SHA256, 'installed_headers': installed_headers,

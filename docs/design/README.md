@@ -4,7 +4,9 @@
 
 ## 目标与语义边界
 
-cspark 面向批处理 OLAP SQL。PG 完成协议接入、会话、解析、前端绑定、权限和必要改写；adapter 输出 owned 作用域、身份、参数与方言映射；C++ master 复用固定 DuckDB Binder/Planner/Optimizer，承担分布式物理规划、调度、恢复和 AQE；Worker 内 DuckDB 完成任务局部优化与执行。
+cspark 面向批处理 OLAP SQL。PG 完成协议接入、会话、解析、前端绑定、权限和必要改写；adapter 输出 owned 作用域、身份、参数与方言映射；C++ master 承担全局规划、调度、恢复和 AQE；Worker 内 DuckDB 完成任务局部优化与执行。
+
+长期规划目标为 [C++ Spark 框架与 DuckDB 计算语义](planning/spark-framework.md)：自有 LP/PP、关系优化和 AQE 采用 Spark 机制，类型、函数/UDF、转换和局部计算采用 DuckDB。当前生产实现仍复用固定 DuckDB Binder/Planner/Optimizer 生成全局 LP；本页后续端到端示例描述该现状，目标迁移尚未完成，阶段与验收见[迁移计划](../development/roadmap.md#spark-framework-migration)。
 
 <a id="cpp-spark-target"></a>
 ### 分布式计算设计依据
@@ -71,7 +73,7 @@ flowchart LR
 <a id="plan-evolution"></a>
 ## 计划分层与执行主链路
 
-规划主链路为 `PG Query → owned 查询描述 → DuckDB LogicalPlan → cspark PhysicalPlan → RDD/Stage/Task → Worker DuckDB`。PG 与 adapter 保留绑定、权限、身份及消费语义；DuckDB 负责通用关系分析与局部计算，cspark 决定分布式方案并协调执行。
+当前生产规划主链路为 `PG Query → owned 查询描述 → DuckDB LogicalPlan → cspark PhysicalPlan → RDD/Stage/Task → Worker DuckDB`。PG 与 adapter 保留绑定、权限、身份及消费语义；DuckDB 负责通用关系分析与局部计算，cspark 决定分布式方案并协调执行。
 
 阶段与决策权的唯一总览见[查询规划](planning.md)；字段和属性模型见[数据描述](data-description.md)，物理合同见[物理计划](physical-plan.md)，具体 Binder、原生对象和 codec 接入见[内核参考](../reference/planning-kernel.md)。支持范围以[能力矩阵](../development/capabilities.md)为准。
 

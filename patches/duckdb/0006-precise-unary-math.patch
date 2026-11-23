@@ -1,0 +1,105 @@
+--- a/extension/core_functions/scalar/math/numeric.cpp
++++ b/extension/core_functions/scalar/math/numeric.cpp
+@@ -1320,6 +1320,54 @@
+ }
+ 
+ //===--------------------------------------------------------------------===//
++// expm1 / log1p: preserve precision near zero using the native libm entry points.
++//===--------------------------------------------------------------------===//
++namespace {
++
++struct Expm1Operator {
++	template <class TA, class TR>
++	static inline TR Operation(TA input) {
++		return std::expm1(input);
++	}
++};
++
++struct Log1pOperator {
++	template <class TA, class TR>
++	static inline TR Operation(TA input) {
++		if (input < -1) {
++			throw OutOfRangeException("cannot take logarithm of a negative number");
++		}
++		if (input == -1) {
++			throw OutOfRangeException("cannot take logarithm of zero");
++		}
++		return std::log1p(input);
++	}
++};
++
++struct IEEELog1pOperator {
++	template <class TA, class TR>
++	static inline TR Operation(TA input) {
++		return std::log1p(input);
++	}
++};
++
++} // namespace
++
++ScalarFunction Expm1Fun::GetFunction() {
++	return NameXArgument(
++	    ScalarFunction({}, LogicalType::DOUBLE, ScalarFunction::UnaryFunction<double, double, Expm1Operator>),
++	    LogicalType::DOUBLE);
++}
++
++ScalarFunction Log1PFun::GetFunction() {
++	auto function = NameXArgument(
++	    ScalarFunction({}, LogicalType::DOUBLE, nullptr, BindIEEEFloatingUnary<Log1pOperator, IEEELog1pOperator>),
++	    LogicalType::DOUBLE);
++	function.SetFallible();
++	return function;
++}
++
++//===--------------------------------------------------------------------===//
+ // pow
+ //===--------------------------------------------------------------------===//
+ namespace {
+--- a/extension/core_functions/scalar/math/functions.json
++++ b/extension/core_functions/scalar/math/functions.json
+@@ -119,6 +119,13 @@
+         "type": "scalar_function"
+     },
+     {
++        "name": "expm1",
++        "parameters": "x",
++        "description": "Computes exp(x) minus one accurately near zero",
++        "example": "expm1(0.00001)",
++        "type": "scalar_function"
++    },
++    {
+         "name": "floor",
+         "parameters": "x",
+         "description": "Rounds the number down",
+@@ -202,6 +209,13 @@
+         "type": "scalar_function"
+     },
+     {
++        "name": "log1p",
++        "parameters": "x",
++        "description": "Computes the natural logarithm of one plus x accurately near zero",
++        "example": "log1p(0.00001)",
++        "type": "scalar_function"
++    },
++    {
+         "name": "log",
+         "parameters": "b,x",
+         "description": "Computes the logarithm of x to base b. b may be omitted, in which case the default 10",
+--- a/src/include/duckdb/main/extension_entries.hpp
++++ b/src/include/duckdb/main/extension_entries.hpp
+@@ -349,6 +349,7 @@
+     {"even", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"excel_text", "excel", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"exp", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
++    {"expm1", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"factorial", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"family", "inet", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"favg", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
+@@ -653,6 +654,7 @@
+     {"load_aws_credentials", "aws", CatalogType::TABLE_FUNCTION_ENTRY},
+     {"log", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"log10", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
++    {"log1p", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"log2", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"lpad", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"ltrim", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},

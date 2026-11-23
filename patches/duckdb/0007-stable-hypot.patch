@@ -1,0 +1,53 @@
+--- a/extension/core_functions/scalar/math/numeric.cpp
++++ b/extension/core_functions/scalar/math/numeric.cpp
+@@ -1950,6 +1950,24 @@
+ }
+ 
+ //===--------------------------------------------------------------------===//
++// hypot: avoid overflow/underflow in intermediate squares.
++//===--------------------------------------------------------------------===//
++namespace {
++struct HypotOperator {
++	template <class TA, class TB, class TR>
++	static inline TR Operation(TA left, TB right) {
++		return std::hypot(left, right);
++	}
++};
++} // namespace
++
++ScalarFunction HypotFun::GetFunction() {
++	ScalarFunction function({}, LogicalType::DOUBLE, ScalarFunction::BinaryFunction<double, double, double, HypotOperator>);
++	function.GetSignature().AddParameter("x", LogicalType::DOUBLE).AddParameter("y", LogicalType::DOUBLE);
++	return function;
++}
++
++//===--------------------------------------------------------------------===//
+ // atan2
+ //===--------------------------------------------------------------------===//
+ namespace {
+--- a/extension/core_functions/scalar/math/functions.json
++++ b/extension/core_functions/scalar/math/functions.json
+@@ -142,6 +142,13 @@
+         "struct": "IsInfiniteFun"
+     },
+     {
++        "name": "hypot",
++        "parameters": "x,y",
++        "description": "Computes the Euclidean norm without intermediate square overflow or underflow",
++        "example": "hypot(3,4)",
++        "type": "scalar_function"
++    },
++    {
+         "name": "isnan",
+         "parameters": "x",
+         "description": "Returns true if the floating point value is not a number, false otherwise",
+--- a/src/include/duckdb/main/extension_entries.hpp
++++ b/src/include/duckdb/main/extension_entries.hpp
+@@ -570,6 +570,7 @@
+     {"is_histogram_other_bin", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"isfinite", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"isinf", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
++    {"hypot", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"isnan", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"jaccard", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"jaro_similarity", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},

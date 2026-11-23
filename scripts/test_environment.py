@@ -127,6 +127,10 @@ def verify_extensions(root, directory):
         return False
 
 
+def verify_boost(root, directory):
+    return load_module(root, 'bootstrap_boost').verified(root, directory)
+
+
 def java_home(explicit):
     candidates = [explicit, os.environ.get('JAVA_HOME')]
     if platform.system() == 'Darwin':
@@ -149,6 +153,7 @@ class Environment:
         self.deps = self.root / '.deps'
         self.base = local_path(root, self.deps / 'test-runner')
         self.grpc = self.base / 'grpc-1.76.0'
+        self.boost = self.base / ('boost-1.84.0-' + fingerprint(self.root, ['scripts/bootstrap_boost.py', 'scripts/boost-headers.json'])[:12])
         self.hdfs_writer = Path(args.hdfs_writer_root).absolute() if getattr(args, 'hdfs_writer_root', None) else self.base / 'hdfs-writer'
         self.hdfspp = Path(args.hdfspp_root).absolute() if getattr(args, 'hdfspp_root', None) else self.base / 'hdfspp-3.4.2'
         self.duckdb = Path(args.duckdb_root).absolute() if args.duckdb_root else self.base / 'duckdb-2.0.0'
@@ -205,6 +210,7 @@ class Environment:
             return
         cache = Path(cache).resolve()
         targets = [(self.deps / 'grpc-downloads', cache, tuple(pin['archive'] for pin in json.loads((self.root / 'scripts/grpc-sources.json').read_text()))),
+                   (self.deps / 'boost-downloads', cache, ('multiprecision-*.tar.gz', 'config-*.tar.gz')),
                    (self.duckdb, cache / 'duckdb', ('*.tar.gz',)),
                    (self.pg, cache, ('postgresql-*.tar.bz2',)),
                    (self.pg, cache / 'pg', ('postgresql-*.tar.bz2',)),
@@ -305,6 +311,8 @@ class Environment:
                         lambda: self.provision('duckdb_root', 'bootstrap_duckdb.py', ['--cpp', '--request-cancellation', '--jobs', str(self.args.build_jobs), '--destination', self.duckdb]))
             require(lambda: 'pg_deps' in native_verified or verify_pg(self.root, self.pg), 'PG version/patch provenance mismatch',
                     lambda: self.provision('pg_deps', 'bootstrap_pg.py', ['--deps', self.pg, '--jobs', str(self.args.build_jobs)]))
+            require(lambda: verify_boost(self.root, self.boost), 'Boost header archive/provenance mismatch',
+                    lambda: self.bootstrap('bootstrap_boost.py', ['--destination', self.boost]))
         if 'hdfs_writer' in features:
             sdk = load_module(self.root, 'bootstrap_hdfs_extension')
             writer_arguments = ['--destination', self.hdfs_writer, '--jobs', str(self.args.build_jobs)]
@@ -436,6 +444,7 @@ class Environment:
 
     def cmake_arguments(self, features):
         return ['-DCSPARK_HDFS_WRITER_ROOT=' + (str(self.hdfs_writer) if 'hdfs_writer' in features else ''), '-DCSPARK_HDFSPP_ROOT=' + (str(self.hdfspp) if 'hdfspp' in features else ''), '-DCSPARK_GRPC_SOURCE=' + str(self.grpc), '-DDUCKDB_ROOT=' + str(self.duckdb), '-DCSPARK_PG_FRONTEND_DEPS=' + str(self.pg),
+                '-DCSPARK_BOOST_ROOT=' + str(self.boost),
                 '-UDUCKDB_INCLUDE_DIR', '-UDUCKDB_LIBRARY',
                 '-DCSPARK_DUCKDB_EXTENSIONS=' + str(self.extensions),
                 '-DCSPARK_HUDI_BRIDGE=' + str(self.hudi / 'run'),
@@ -451,6 +460,8 @@ class Environment:
                  'grpc_commit': load_module(self.root, 'bootstrap_grpc').COMMIT} if 'native' in features else {}
         if 'native' in features:
             paths['grpc_prefix'] = getattr(self, 'grpc_prefix', '')
+            paths['boost'] = str(self.boost)
+            paths['boost_receipt'] = digest(self.boost / 'bootstrap-provenance.json')
         if 'hdfs_writer' in features:
             paths['hdfs_writer'] = str(self.hdfs_writer)
             paths['hdfs_writer_receipt'] = digest(self.hdfs_writer / 'receipt.json')

@@ -142,12 +142,19 @@ def main():
         prefix = f"duckdb-{VERSION}/src/include/"
         with tarfile.open(source_archive) as source:
             for member in source:
-                if not member.isfile() or not member.name.startswith(prefix):
+                if not member.isfile():
                     continue
-                relative = pathlib.PurePosixPath(member.name[len(prefix):])
-                if relative.is_absolute() or ".." in relative.parts:
-                    raise SystemExit("invalid DuckDB source path")
-                target_header = root / "source" / "src" / "include" / relative
+                if member.name.startswith(prefix):
+                    relative = pathlib.PurePosixPath(member.name[len(prefix):])
+                    if relative.is_absolute() or ".." in relative.parts:
+                        raise SystemExit("invalid DuckDB source path")
+                    target_header = root / "source" / "src" / "include" / relative
+                elif member.name == f"duckdb-{VERSION}/extension/core_functions/include/core_functions/scalar/generic_functions.hpp":
+                    # Exact pinned declaration shared by fresh/direct installs
+                    # and immutable SDK kits; never synthesize exported ABI.
+                    target_header = root / "source/extension/core_functions/include/core_functions/scalar/generic_functions.hpp"
+                else:
+                    continue
                 target_header.parent.mkdir(parents=True, exist_ok=True)
                 target_header.write_bytes(source.extractfile(member).read())
         with tarfile.open(source_archive) as source:

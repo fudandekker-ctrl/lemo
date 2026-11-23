@@ -1,5 +1,6 @@
 #pragma once
 #include "cspark/common/schema.hpp"
+#include "cspark/common/native_engine_identity.hpp"
 #include "cspark/common/wire_size.hpp"
 #include <cstdint>
 #include <string>
@@ -119,8 +120,7 @@ inline bool operator==(const NativeRankContract &a,const NativeRankContract &b) 
     return a.role==b.role && a.data_port==b.data_port && a.metadata_port==b.metadata_port &&
         a.data_columns==b.data_columns && a.keys==b.keys && a.key_types==b.key_types && a.functions==b.functions;
 }
-inline constexpr const char *native_fragment_build_id =
-    "duckdb-v2.0.0:7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00:cspark-native-14";
+inline constexpr const char *native_fragment_build_id = native_engine_build_id;
 struct NativeTaskSource {
     uint32_t port = 0;
     std::string identity;

@@ -50,6 +50,7 @@ NativePhysicalBuild select_native_join_order_candidate(NativePhysicalBuild build
     if (!build.session || !(build.session->identity() == build.plan.plan().identity()) ||
         !(build.session->id() == build.plan.plan().session()))
         throw p::InvalidPhysicalPlan("native physical session: native session and owned physical plan identities differ");
+    if (options.owned_logical) return build;
     const auto join_order = options.optimizer.rules.find(NativeOptimizerRule::JoinOrder);
     if (options.buckets > 1 && (join_order == options.optimizer.rules.end() || join_order->second)) {
         const auto baseline = join_order_cost(build, options);
@@ -95,6 +96,7 @@ PhysicalBuildOptions build_options(uint32_t buckets, const NativePlanningOptions
                                    const physical::PhysicalOptimizerOptions &optimizer) {
     if (!buckets || buckets > 4096) throw physical::InvalidPhysicalPlan("bucket count must be 1..4096");
     PhysicalBuildOptions result;
+    result.owned_logical = options.owned_logical;
     result.runtime = options.runtime;
     result.equi_join_selector = [optimizer](const auto &node, const auto &join, const auto &estimates) {
         return physical::select_equi_join(node, join, estimates, optimizer);

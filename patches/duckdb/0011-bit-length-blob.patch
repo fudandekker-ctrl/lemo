@@ -1,0 +1,15 @@
+--- a/src/function/scalar/string/length.cpp
++++ b/src/function/scalar/string/length.cpp
+@@ -353,6 +353,12 @@
+ 	bit_fun.GetSignature().AddParameter("bit", LogicalType::BIT);
+ 	bit_length.AddFunction(bit_fun);
+ 
++	// BLOB uses the same byte-counting kernel; no UTF-8 interpretation or cast.
++	ScalarFunction blob_fun({}, LogicalType::BIGINT, ScalarFunction::UnaryFunction<string_t, int64_t, BitLenOperator>,
++	                        nullptr, BitLengthPropagateStats);
++	blob_fun.GetSignature().AddParameter("blob", LogicalType::BLOB);
++	bit_length.AddFunction(blob_fun);
++
+ 	return (bit_length);
+ }
+ 

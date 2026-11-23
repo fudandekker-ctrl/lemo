@@ -40,6 +40,7 @@ AUXILIARY = {
     'scheduler_remote': ('it', 'test_scheduler_remote.py'),
     'deployment': ('tooling', 'test_deploy_cluster.py'),
     'runner': ('tooling', 'test_test_runner.py'),
+    'boost_headers': ('tooling', 'test_bootstrap_boost.py'),
     'build_cache': ('tooling', 'test_build_cache.py'),
     'compiler_cache_remote': ('tooling', 'test_compiler_cache_remote.py'),
     'nightly_report': ('tooling', 'test_nightly_report.py'),

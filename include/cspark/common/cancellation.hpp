@@ -1,4 +1,5 @@
 #pragma once
+#include "cspark/common/cancelled.hpp"
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -11,11 +12,6 @@
 #include <utility>
 
 namespace cspark {
-class Cancelled : public std::runtime_error {
-public:
-    Cancelled() : std::runtime_error("query cancelled") {}
-};
-
 // Process-local cancellation. Callbacks may only signal independent wait state
 // or cancel an RPC; they must never enter role locks, perform IO or join work.
 class CancellationSource {

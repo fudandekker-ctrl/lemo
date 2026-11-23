@@ -1,0 +1,173 @@
+#include "cspark/spark_task/join.hpp"
+#include "cspark/execution/joins/sort_merge_join_exec.hpp"
+#include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
+#include "cspark/spark_task/region.hpp"
+#include "cspark/spark_task/unary.hpp"
+#include "cspark/spark_task/expand.hpp"
+#include "cspark/execution/exchange/validate_requirements.hpp"
+#include "cspark/execution/spark_strategies.hpp"
+#include "cspark/native_planning/catalyst_expression.hpp"
+#include <duckdb/planner/operator/logical_order.hpp>
+#include <duckdb/planner/operator/logical_projection.hpp>
+#include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/expression/bound_reference_expression.hpp>
+#include <duckdb/planner/expression_iterator.hpp>
+#include <unordered_map>
+#include <unordered_set>
+namespace cspark {
+namespace {
+namespace e=execution;namespace c=catalyst;namespace d=duckdb;
+void require(bool condition,const char *message){if(!condition)throw std::invalid_argument(message);}
+template<class Aggregate> execution::aggregate::AggregateExecRequest aggregate_request(const Aggregate &aggregate) {
+    return {aggregate.required_child_distribution_expressions(),aggregate.is_streaming(),aggregate.num_shuffle_partitions(),
+        aggregate.grouping_expressions(),aggregate.aggregate_expressions(),aggregate.aggregate_attributes(),aggregate.initial_input_buffer_offset(),
+        aggregate.result_expressions(),aggregate.child()};
+}
+void validate_layout(const e::SparkPlan &node,d::LogicalOperator &native){
+    native.ResolveOperatorTypes();const auto output=node.output();
+    require(native.types.size()==output.size(),"Native Task region output width differs from its physical node");
+    for(size_t i=0;i<output.size();++i)require(native.types[i].EqualsIncludingCollation(output[i]->data_type()),
+        "Native Task region output type differs from its physical node");
+}
+}
+duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connection &connection,
+    const e::SparkPlan::Ptr &root,const std::vector<NativeTaskInputBinding> &inputs,NativeTaskRegionOptions options){
+    require(bool(root) && bool(options.allocate_index),"Native Task region requires a root and owning index allocator");
+    std::unordered_map<const e::SparkPlan *,const NativeTaskInputBinding *> boundaries;
+    for(const auto &input:inputs){
+        require(bool(input.boundary) && bool(input.build),"Native Task input boundary and provider are required");
+        require(!dynamic_cast<const e::PlanLater *>(input.boundary.get()),"PlanLater is unresolved and cannot be a native Task input");
+        require(boundaries.emplace(input.boundary.get(),&input).second,"Duplicate physical identity in native Task input bindings");
+    }
+    std::unordered_set<uint64_t> indexes;
+    std::unordered_set<uint64_t> *provider_reservations=nullptr;
+    NativeTaskIndexAllocator allocate=[&]{
+        const auto index=options.allocate_index();
+        require(indexes.insert(index.index).second,"Native Task table index allocator returned a colliding index");
+        if(provider_reservations)provider_reservations->insert(index.index);return index;
+    };
+    std::function<void(d::LogicalOperator &,const std::unordered_set<uint64_t> &)> register_input;
+    std::unordered_set<uint64_t> input_indexes;
+    register_input=[&](d::LogicalOperator &input,const std::unordered_set<uint64_t> &reserved){
+        auto owned_indexes=input.GetTableIndex();
+        // DuckDB EmptyResult retains bindings but inherits the empty default
+        // GetTableIndex(). Admit external binder indexes only after checking
+        // these binding identities too; multiple columns may share one index.
+        if(input.type==d::LogicalOperatorType::LOGICAL_EMPTY_RESULT){
+            for(const auto &binding:input.GetColumnBindings())
+                if(std::find(owned_indexes.begin(),owned_indexes.end(),binding.table_index)==owned_indexes.end())
+                    owned_indexes.push_back(binding.table_index);
+        }
+        for(const auto &index:owned_indexes){
+            require(input_indexes.insert(index.index).second,"Native Task input table indexes collide across input occurrences");
+            // The provider can use the shared allocator, or an existing native
+            // binder's fresh indexes. Both enter this one collision registry.
+            if(!reserved.count(index.index))require(indexes.insert(index.index).second,"Native Task input table index collides with the region");
+        }
+        for(auto &child:input.children)register_input(*child,reserved);
+    };
+    std::unordered_set<const e::SparkPlan *> used_inputs;
+    std::function<d::unique_ptr<d::LogicalOperator>(const e::SparkPlan::Ptr &)> compile;
+    compile=[&](const e::SparkPlan::Ptr &node)->d::unique_ptr<d::LogicalOperator>{
+        require(!dynamic_cast<const e::PlanLater *>(node.get()),"PlanLater must be resolved before native Task compilation");
+        if(const auto boundary=boundaries.find(node.get());boundary!=boundaries.end()){
+            std::unordered_set<uint64_t> reserved;
+            provider_reservations=&reserved;
+            d::unique_ptr<d::LogicalOperator> native;
+            try { native=boundary->second->build(connection,allocate); }
+            catch(...) { provider_reservations=nullptr;throw; }
+            provider_reservations=nullptr;
+            require(bool(native),"Native Task input provider returned no subtree");register_input(*native,reserved);
+            used_inputs.insert(node.get());validate_layout(*node,*native);return native;
+        }
+        if (const auto *broadcast=dynamic_cast<const e::joins::BroadcastHashJoinExec *>(node.get())) {
+            require(e::exchange::ValidateRequirements::validate_node(*node),"Native broadcast hash join has unmet physical requirements");
+            auto left=compile(broadcast->left());auto right=compile(broadcast->right());
+            std::optional<NativeJoinIndexes> join_indexes;
+            if(broadcast->is_null_aware_anti_join() || dynamic_cast<const c::ExistenceJoin *>(broadcast->join_type().get())) {
+                const auto mark=allocate();const auto projection=allocate();join_indexes=NativeJoinIndexes{mark,projection};
+            }
+            auto native=compile_native_broadcast_hash_join(connection,*broadcast,std::move(left),std::move(right),join_indexes);
+            validate_layout(*node,*native);return native;
+        }
+        if (const auto *broadcast=dynamic_cast<const e::joins::BroadcastNestedLoopJoinExec *>(node.get())) {
+            require(e::exchange::ValidateRequirements::validate_node(*node),"Native broadcast join has unmet physical requirements");
+            auto left=compile(broadcast->left());auto right=compile(broadcast->right());
+            auto native=compile_native_broadcast_nested_loop_join(connection,*broadcast,std::move(left),std::move(right));
+            validate_layout(*node,*native);return native;
+        }
+        if (const auto *cartesian=dynamic_cast<const e::joins::CartesianProductExec *>(node.get())) {
+            require(e::exchange::ValidateRequirements::validate_node(*node),"Native CartesianProduct has unmet physical requirements");
+            auto left=compile(cartesian->left());auto right=compile(cartesian->right());
+            auto native=compile_native_cartesian_product(connection,*cartesian,std::move(left),std::move(right));
+            validate_layout(*node,*native);return native;
+        }
+        if (dynamic_cast<const e::joins::SortMergeJoinExec *>(node.get()) || dynamic_cast<const e::joins::ShuffledHashJoinExec *>(node.get())) {
+            require(e::exchange::ValidateRequirements::validate_node(*node),"Native Task join has unmet physical distribution or ordering requirements");
+            require(node->children().size()==2,"Native Task join requires two children");
+            auto left=compile(node->children()[0]);auto right=compile(node->children()[1]);
+            const auto &join=static_cast<const e::joins::ShuffledJoin &>(*node);
+            std::optional<NativeJoinIndexes> join_indexes;
+            if(dynamic_cast<const c::ExistenceJoin *>(join.join_type().get())) {
+                const auto mark=allocate();const auto projection=allocate();join_indexes=NativeJoinIndexes{mark,projection};
+            }
+            auto native=compile_native_shuffled_join(connection,join,std::move(left),std::move(right),join_indexes);
+            validate_layout(*node,*native);return native;
+        }
+        const auto *project=dynamic_cast<const e::ProjectExec *>(node.get());
+        const auto *filter=dynamic_cast<const e::FilterExec *>(node.get());
+        const auto *sort=dynamic_cast<const e::SortExec *>(node.get());
+        const auto *limit=dynamic_cast<const e::BaseLimitExec *>(node.get());
+        const auto *aggregate=dynamic_cast<const e::aggregate::SortAggregateExec *>(node.get());
+        const auto *expand=dynamic_cast<const e::ExpandExec *>(node.get());
+        const auto *hash=dynamic_cast<const e::aggregate::HashAggregateExec *>(node.get());
+        if(!project && !filter && !sort && !aggregate && !hash && !expand && !limit)throw std::invalid_argument("Unsupported physical node " + node->node_name() + " in closed native Task region; explicit input binding or implementation required");
+        if(!e::exchange::ValidateRequirements::validate_node(*node))throw std::invalid_argument("Native Task region has unmet physical distribution or ordering requirements at " + node->node_name());
+        require(node->children().size()==1,"Native unary region node must have one child");
+        auto native=compile(node->children()[0]);
+        if(project)native=compile_native_project(connection,*project,std::move(native),allocate());
+        else if(filter)native=compile_native_filter(connection,*filter,std::move(native));
+        else if(expand){const auto unnest=allocate();const auto projection=allocate();native=compile_native_expand(connection,*expand,std::move(native),unnest,projection);}
+        else if(sort)native=compile_native_sort(connection,*sort,std::move(native));
+        else if(limit)native=compile_native_limit(*limit,std::move(native));
+        else {
+            const auto request=aggregate?aggregate_request(*aggregate):aggregate_request(*hash);
+            if(hash)require(qualify_native_hash_aggregate(connection,request)==hash->native_support(),
+                "Native hash aggregate qualification changed; replan its binding environment");
+            const auto domain=options.distinct_inputs?options.distinct_inputs(*node):NativeAggregateDistinctInput::NoDistinct;
+            native=compile_native_aggregate_phase(connection,request,std::move(native),{allocate(),allocate(),allocate(),allocate()},domain);
+            // DuckDB owns local algorithm choice. Re-establish the source
+            // SortAggregate's declared ordering if the native aggregate hashes.
+            const auto ordering=aggregate?aggregate->output_ordering():c::SortOrder::Ordering{};
+            if(!ordering.empty()){
+                CatalystExpressionCompiler compiler(connection,c::AttributeSeq(aggregate->output()));
+                const auto bindings=native->GetColumnBindings();d::vector<d::BoundOrderByNode> orders;
+                for(const auto &key:ordering){
+                    auto bound=compiler.compile_order(*compiler.bind_order(key));
+                    d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(bound.expression,[&](auto &reference,auto &expression){
+                        require(reference.Index()<bindings.size(),"Native aggregate output ordering slot outside its layout");
+                        expression=d::make_uniq<d::BoundColumnRefExpression>(reference.GetReturnType(),bindings[reference.Index()]);
+                    });orders.push_back(std::move(bound));
+                }
+                auto ordered=d::make_uniq<d::LogicalOrder>(std::move(orders));ordered->children.push_back(std::move(native));native=std::move(ordered);
+            }
+        }
+        validate_layout(*node,*native);return native;
+    };
+    auto result=compile(root);
+    require(used_inputs.size()==boundaries.size(),"Native Task region has unused input boundary bindings");
+    // Like the native binder's SELECT projection, capture the requested output
+    // order before local join reordering. A raw join/filter/order root can expose
+    // a different child order after optimization while result metadata retains
+    // the original types. This is a native pipeline node, not materialization.
+    const auto bindings=result->GetColumnBindings();const auto output=root->output();
+    require(bindings.size()==output.size(),"Native Task output bindings differ from the physical schema");
+    d::vector<d::unique_ptr<d::Expression>> projection;
+    for(size_t i=0;i<output.size();++i){
+        auto column=d::make_uniq<d::BoundColumnRefExpression>(output[i]->data_type(),bindings[i]);
+        column->SetAlias(d::Identifier(output[i]->name()));projection.push_back(std::move(column));
+    }
+    auto sealed=d::make_uniq<d::LogicalProjection>(allocate(),std::move(projection));sealed->children.push_back(std::move(result));
+    validate_layout(*root,*sealed);return sealed;
+}
+} // namespace cspark

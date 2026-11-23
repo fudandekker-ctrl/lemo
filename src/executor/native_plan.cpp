@@ -181,69 +181,155 @@ DuckDBExecutor::~DuckDBExecutor() {
     }
 }
 
-QueryStats DuckDBExecutor::query(const DuckDBPlan &plan,
-                                const std::function<bool(duckdb_data_chunk)> &consume) {
-    if (!plan.bind) throw std::invalid_argument("missing native plan binder");
-    if (version() != "v2.0.0") throw std::runtime_error("native plans require pinned DuckDB v2.0.0");
-    if (active_.exchange(true)) throw std::logic_error("executor already has an active query");
-    struct ActiveGuard {
-        std::atomic<bool> &active;
-        ~ActiveGuard() { active.store(false); }
-    } guard{active_};
-    cancelled_.store(false);
-    auto check = [&] { if (cancelled_.load() || stopped_->load()) throw Cancelled(); };
-    auto fail = [&](const std::string &message, DuckDBQueryPhase phase,
-                    std::optional<duckdb_error_type> type = std::nullopt) {
-        check(); throw DuckDBQueryError(message, phase, type);
-    };
-    check();
-    // Pinned v2.0.0 C API creates the handle as a Connection*, in capi/v1/duckdb-c.cpp.
-    auto &connection = *reinterpret_cast<duckdb::Connection *>(connection_);
-    duckdb::unique_ptr<duckdb::LogicalOperator> root;
-    duckdb::unique_ptr<duckdb::SQLStatement> statement;
-    bool unordered = false;
-    try {
-        root = plan.bind(connection);
-        if (!root) throw std::invalid_argument("native plan binder returned no root");
-        root->ResolveOperatorTypes();
-        root = preserve_output_bindings(std::move(root));
-        unordered = contains_union(*root);
-        if (plan.statement) {
-            statement = plan.statement(connection, std::move(root));
-            if (!statement) throw std::invalid_argument("missing native write statement");
-        } else {
-            statement = duckdb::make_uniq<duckdb::LogicalPlanStatement>(std::move(root));
-        }
-    } catch (const Cancelled &) { throw; }
-    catch (const duckdb::Exception &error) {
-        fail(error.what(), DuckDBQueryPhase::Prepare, native_error_type(duckdb::ErrorData(error).Type()));
+namespace executor_detail {
+// Shared native engine path for the synchronous consumer and owned pull cursor.
+// The synchronous path retains unique chunks and adds no per-batch lease work.
+class NativeQueryState {
+public:
+    NativeQueryState(DuckDBExecutor &owner, const DuckDBPlan &plan)
+        : owner_(owner), guard_(validate(owner, plan)) {
+        owner_.cancelled_.store(false);
+        check();
+        auto &connection = *reinterpret_cast<duckdb::Connection *>(owner_.connection_);
+        duckdb::unique_ptr<duckdb::LogicalOperator> root;
+        duckdb::unique_ptr<duckdb::SQLStatement> statement;
+        bool unordered = false;
+        try {
+            root = plan.bind(connection);
+            if (!root) throw std::invalid_argument("native plan binder returned no root");
+            root->ResolveOperatorTypes();
+            root = preserve_output_bindings(std::move(root));
+            unordered = contains_union(*root);
+            if (plan.statement) {
+                statement = plan.statement(connection, std::move(root));
+                if (!statement) throw std::invalid_argument("missing native write statement");
+            } else {
+                statement = duckdb::make_uniq<duckdb::LogicalPlanStatement>(std::move(root));
+            }
+        } catch (const Cancelled &) { throw; }
+        catch (const duckdb::Exception &error) {
+            fail(error.what(), DuckDBQueryPhase::Prepare, native_error_type(duckdb::ErrorData(error).Type()));
+        } catch (const std::exception &error) { fail(error.what(), DuckDBQueryPhase::Prepare); }
+        check();
+        order_ = std::make_unique<UnionResultOrder>(connection, unordered);
+        auto handle = connection.Submit(std::move(statement));
+        if (handle->HasError())
+            fail(handle->GetError(), DuckDBQueryPhase::Pending, native_error_type(handle->GetErrorType()));
+        result_ = duckdb::make_uniq<duckdb::QueryResultStream<>>(std::move(handle));
     }
-    catch (const std::exception &error) { fail(error.what(), DuckDBQueryPhase::Prepare); }
-    check();
-    UnionResultOrder result_order(connection, unordered);
-    auto handle = connection.Submit(std::move(statement));
-    if (handle->HasError())
-        fail(handle->GetError(), DuckDBQueryPhase::Pending, native_error_type(handle->GetErrorType()));
-    duckdb::QueryResultStream<> result(std::move(handle));
-    QueryStats stats;
-    while (true) {
+    ~NativeQueryState() {
+        // Explicit close surfaces errors. Destruction during a consumer/fetch
+        // failure must not replace that original error. In pinned DuckDB,
+        // EndQuery clears active_query before QueryEnd callbacks: a retry of
+        // Close after such a callback fails is idempotent.
+        try { close(); } catch (...) {}
+    }
+    duckdb::unique_ptr<duckdb::DataChunk> fetch() {
+        if (finished_) return {};
         check();
         duckdb::unique_ptr<duckdb::DataChunk> chunk;
-        try { chunk = result.Fetch(); }
+        try { chunk = result_->Fetch(); }
         catch (const duckdb::Exception &error) {
             fail(error.what(), DuckDBQueryPhase::Fetch, native_error_type(duckdb::ErrorData(error).Type()));
         }
-        if (!chunk || !chunk->size()) break;
-        stats.rows += chunk->size(); ++stats.batches;
-        // C API chunk handles are borrowed DataChunk*, matching duckdb_fetch_chunk.
+        if (!chunk || !chunk->size()) {
+            if (result_->HasError())
+                fail(result_->GetError(), DuckDBQueryPhase::Fetch, native_error_type(result_->GetErrorType()));
+            check(); finished_ = true; return {};
+        }
+        stats_.rows += chunk->size(); ++stats_.batches;
+        return chunk;
+    }
+    QueryStats stats() const { return stats_; }
+    void close() {
+        if (!result_) return;
+        try { result_->Close(); }
+        catch (const duckdb::Exception &error) {
+            fail(error.what(), DuckDBQueryPhase::Execute, native_error_type(duckdb::ErrorData(error).Type()));
+        } catch (const std::exception &error) { fail(error.what(), DuckDBQueryPhase::Execute); }
+        result_.reset();
+    }
+private:
+    struct ActiveGuard {
+        explicit ActiveGuard(std::atomic<bool> &active) : active_(active) {
+            if (active_.exchange(true)) throw std::logic_error("executor already has an active query");
+        }
+        ~ActiveGuard() { active_.store(false); }
+        std::atomic<bool> &active_;
+    };
+    static std::atomic<bool> &validate(DuckDBExecutor &owner, const DuckDBPlan &plan) {
+        if (!plan.bind) throw std::invalid_argument("missing native plan binder");
+        if (DuckDBExecutor::version() != "v2.0.0") throw std::runtime_error("native plans require pinned DuckDB v2.0.0");
+        return owner.active_;
+    }
+    void check() const {
+        if (owner_.cancelled_.load() || owner_.stopped_->load()) throw Cancelled();
+    }
+    [[noreturn]] void fail(const std::string &message, DuckDBQueryPhase phase,
+                          std::optional<duckdb_error_type> type = {}) const {
+        check(); throw DuckDBQueryError(message, phase, type);
+    }
+    DuckDBExecutor &owner_;
+    ActiveGuard guard_;
+    // Reverse destruction closes result, restores settings, then releases the
+    // one-query guard. The owning cursor keeps the executor alive throughout.
+    std::unique_ptr<UnionResultOrder> order_;
+    duckdb::unique_ptr<duckdb::QueryResultStream<>> result_;
+    QueryStats stats_;
+    bool finished_ = false;
+};
+} // namespace executor_detail
+
+QueryStats DuckDBExecutor::query(const DuckDBPlan &plan,
+                                const std::function<bool(duckdb_data_chunk)> &consume) {
+    executor_detail::NativeQueryState state(*this, plan);
+    while (auto chunk = state.fetch()) {
         if (consume && !consume(reinterpret_cast<duckdb_data_chunk>(chunk.get()))) {
             request_cancel(); throw Cancelled();
         }
     }
-    if (result.HasError())
-        fail(result.GetError(), DuckDBQueryPhase::Fetch, native_error_type(result.GetErrorType()));
-    check(); return stats;
+    return state.stats();
 }
+
+struct NativeQueryStream::Impl {
+    std::shared_ptr<DuckDBExecutor> owner;
+    executor_detail::NativeQueryState state;
+    Impl(std::shared_ptr<DuckDBExecutor> executor, const DuckDBPlan &plan)
+        : owner(std::move(executor)), state(*owner, plan) {}
+};
+NativeQueryStream::NativeQueryStream(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+std::unique_ptr<NativeQueryStream> NativeQueryStream::open(std::shared_ptr<DuckDBExecutor> owner, const DuckDBPlan &plan) {
+    if (!owner) throw std::invalid_argument("native query stream requires an owned executor");
+    return std::unique_ptr<NativeQueryStream>(new NativeQueryStream(std::make_unique<Impl>(std::move(owner), plan)));
+}
+NativeQueryStream::~NativeQueryStream() { close_no_throw(); }
+std::shared_ptr<duckdb::DataChunk> NativeQueryStream::fetch() {
+    if (!impl_) return {};
+    try {
+        auto chunk = impl_->state.fetch(); stats_ = impl_->state.stats();
+        if (!chunk) { close(); return {}; }
+        // ChunkFormat already copied into its owned native buffers. Only retain
+        // the native chunk and executor lease here; never copy values or keep
+        // the query open just because a consumer retains an earlier batch.
+        struct BatchLease {
+            std::shared_ptr<DuckDBExecutor> owner;
+            duckdb::unique_ptr<duckdb::DataChunk> chunk;
+        };
+        auto lease = std::make_shared<BatchLease>();
+        lease->owner = impl_->owner; lease->chunk = std::move(chunk);
+        return std::shared_ptr<duckdb::DataChunk>(lease, lease->chunk.get());
+    } catch (...) { close_no_throw(); throw; }
+}
+void NativeQueryStream::close() {
+    auto impl = std::move(impl_);
+    if (!impl) return;
+    stats_ = impl->state.stats();
+    impl->state.close();
+}
+void NativeQueryStream::close_no_throw() noexcept {
+    try { close(); } catch (...) {}
+}
+
 } // namespace cspark
 
 namespace cspark {

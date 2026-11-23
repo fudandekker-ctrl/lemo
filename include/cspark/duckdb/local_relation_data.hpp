@@ -1,0 +1,30 @@
+#pragma once
+#include <duckdb.hpp>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <vector>
+
+namespace cspark {
+// Native backing for the fixed Spark LocalRelation.data contract. Immutable
+// after construction; owned buffers and scans remain DuckDB implementations.
+// This is a local collection boundary, not an operator-to-operator Task codec.
+class NativeLocalRelationData final {
+public:
+    NativeLocalRelationData(std::shared_ptr<duckdb::Connection> owner,
+        duckdb::vector<duckdb::LogicalType> types,
+        const std::vector<std::reference_wrapper<duckdb::DataChunk>> &chunks = {});
+    const duckdb::vector<duckdb::LogicalType> &types() const;
+    duckdb::idx_t row_count() const;
+    bool equals(const NativeLocalRelationData &) const;
+    // Borrowed chunks are only valid during their callback. Keeping a reference
+    // or modifying the chunk/storage is outside this read-only interface.
+    // Stop before scanning further batches once this row prefix is covered.
+    // The final borrowed batch may extend beyond row_limit; caller slices it.
+    void for_each_chunk(const std::function<void(const duckdb::DataChunk &)> &,
+                        std::optional<duckdb::idx_t> row_limit = {}) const;
+private:
+    struct Impl;
+    const std::shared_ptr<const Impl> impl_;
+};
+} // namespace cspark

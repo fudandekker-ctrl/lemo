@@ -1,0 +1,215 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/catalyst/analysis/resolve_grouping_analytics.hpp"
+#include "cspark/catalyst/analysis/check_analysis.hpp"
+#include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
+#include "cspark/catalyst/expressions/attribute_map.hpp"
+#include "cspark/catalyst/expressions/subquery_expression.hpp"
+#include "cspark/catalyst/expressions/virtual_column.hpp"
+#include "cspark/catalyst/errors/query_compilation_errors.hpp"
+#include "cspark/catalyst/util/pretty_expression.hpp"
+namespace cspark::catalyst {
+ResolveGroupingAnalytics::ResolveGroupingAnalytics(std::shared_ptr<CatalogManager> catalog,
+    ColumnResolutionSettings settings, std::shared_ptr<const ResolveAggregateFunctions> aggregate_functions,
+    bool legacy_integer_grouping_id, std::shared_ptr<const ResolveSubquery> subqueries)
+    : Rule("org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveGroupingAnalytics"),
+      ColumnResolutionHelper(std::move(catalog), std::move(settings)),
+      aggregate_functions_(std::move(aggregate_functions)), integer_grouping_id_(legacy_integer_grouping_id), subqueries_(std::move(subqueries)) {
+    if (!aggregate_functions_) throw std::invalid_argument("missing ResolveAggregateFunctions");
+}
+bool ResolveGroupingAnalytics::has_grouping_function(const Expression::Ptr &expression) {
+    return expression->exists([](const Expression::Ptr &e) {
+        return bool(std::dynamic_pointer_cast<const Grouping>(e)) || bool(std::dynamic_pointer_cast<const GroupingID>(e));
+    });
+}
+Expression::Ptr ResolveGroupingAnalytics::replace_grouping_func(const Expression::Ptr &expression,
+    const Exprs &groups, const Expression::Ptr &gid) const {
+    return expression->transform_down([&](const Expression::Ptr &e) -> std::optional<Expression::Ptr> {
+        if (const auto grouping = std::dynamic_pointer_cast<const GroupingID>(e)) {
+            const auto &args = grouping->group_by_exprs();
+            bool matches = args.empty() || args.size() == groups.size();
+            if (!args.empty() && matches) {
+                for (size_t i = 0; i < args.size(); ++i) {
+                    if (!args[i]->canonicalized()->fast_equals(*groups[i]->canonicalized())) { matches = false; break; }
+                }
+            }
+            if (!matches) throw QueryCompilationErrors::grouping_id_mismatch_error(*grouping, groups);
+            return std::make_shared<Alias>(gid, to_pretty_sql(e));
+        }
+        if (const auto grouping = std::dynamic_pointer_cast<const Grouping>(e)) {
+            if (std::none_of(groups.begin(), groups.end(), [&](const auto &g) { return g->semantic_equals(*grouping->child()); })) {
+                throw QueryCompilationErrors::grouping_col_invalid_error(*grouping->child(), groups);
+            }
+            // No local evaluator or stand-in expression: migrate Spark's ShiftRight /
+            // BitwiseAnd nodes and native bindings before enabling this path.
+            throw UnsupportedAnalysisPath("ResolveGroupingAnalytics GROUPING native ShiftRight/BitwiseAnd binding");
+        }
+        return {};
+    });
+}
+ResolveGroupingAnalytics::Aliases ResolveGroupingAnalytics::construct_group_by_alias(const Exprs &groups) {
+    Aliases result;
+    for (const auto &e : groups) {
+        if (const auto named = std::dynamic_pointer_cast<const NamedExpression>(e)) {
+            result.push_back(std::make_shared<Alias>(e, named->name(), ExprId::new_expr_id(), named->qualifier()));
+        } else {
+            result.push_back(std::make_shared<Alias>(e, e->simple_string()));
+        }
+    }
+    return result;
+}
+std::shared_ptr<const Expand> ResolveGroupingAnalytics::construct_expand(const BaseGroupingSets::Groups &selected,
+    const Ptr &child, const Aliases &aliases, const AttributePtr &gid) {
+    LogicalPlan::Attributes expanded;
+    for (const auto &alias : aliases) {
+        auto attribute = alias->to_attribute();
+        if (std::any_of(selected.begin(), selected.end(), [&](const auto &group) {
+            return std::none_of(group.begin(), group.end(), [&](const auto &e) { return e->fast_equals(*alias->child()); });
+        })) attribute = attribute->with_nullability(true);
+        expanded.push_back(attribute);
+    }
+    std::vector<LogicalPlan::Attributes> selected_attrs;
+    for (const auto &group : selected) {
+        LogicalPlan::Attributes attrs;
+        for (const auto &e : group) {
+            const auto alias = std::find_if(aliases.begin(), aliases.end(), [&](const auto &a) { return a->child()->semantic_equals(*e); });
+            if (alias == aliases.end()) throw QueryCompilationErrors::select_expr_not_in_group_by_error(*e, aliases);
+            const auto attribute = (*alias)->to_attribute();
+            const auto found = std::find_if(expanded.begin(), expanded.end(), [&](const auto &a) { return a->semantic_equals(*attribute); });
+            attrs.push_back(found == expanded.end() ? attribute : *found);
+        }
+        selected_attrs.push_back(std::move(attrs));
+    }
+    return Expand::from_grouping_sets(selected_attrs, aliases, expanded, gid, child);
+}
+Aggregate::AggregateList ResolveGroupingAnalytics::construct_aggregate_exprs(const Exprs &groups,
+    const Aggregate::AggregateList &aggregations, const Aliases &aliases, const Exprs &attrs, const AttributePtr &gid) const {
+    std::function<Expression::Ptr(const Expression::Ptr &)> replace = [&](const Expression::Ptr &e) -> Expression::Ptr {
+        // Aggregate arguments must keep reading the original, never NULL-expanded, input.
+        if (std::dynamic_pointer_cast<const AggregateExpression>(e)) return e;
+        for (size_t i = 0; i < aliases.size(); ++i) if (aliases[i]->child()->semantic_equals(*e)) return attrs.at(i);
+        return e->map_children(replace);
+    };
+    Aggregate::AggregateList result;
+    for (const auto &e : aggregations) {
+        auto named = std::dynamic_pointer_cast<const NamedExpression>(replace(replace_grouping_func(e, groups, gid)));
+        if (!named) throw std::logic_error("grouping rewrite lost NamedExpression");
+        result.push_back(std::move(named));
+    }
+    return result;
+}
+std::shared_ptr<const Aggregate> ResolveGroupingAnalytics::construct_aggregate(const GroupingAnalytics::Result &groups,
+    const Aggregate::AggregateList &aggregations, const Ptr &child) const {
+    const size_t limit = integer_grouping_id_ ? 32 : 64;
+    if (groups.group_by_exprs.size() > limit) throw QueryCompilationErrors::grouping_size_too_large_error(limit);
+    const auto aliases = construct_group_by_alias(groups.group_by_exprs);
+    auto gid = std::make_shared<AttributeReference>(VirtualColumn::grouping_id_name,
+        GroupingID::grouping_id_type(integer_grouping_id_), false);
+    const auto expand = construct_expand(groups.selected_group_by_exprs, child, aliases, gid);
+    const auto output = expand->output();
+    Exprs attrs(output.begin() + child->output().size(), output.end());
+    return std::make_shared<Aggregate>(attrs,
+        construct_aggregate_exprs(groups.group_by_exprs, aggregations, aliases, attrs, gid), expand);
+}
+ResolveGroupingAnalytics::Exprs ResolveGroupingAnalytics::find_grouping_exprs(const Ptr &plan) {
+    auto result = plan->collect_first<Exprs>([](const Ptr &node) -> std::optional<Exprs> {
+        const auto aggregate = std::dynamic_pointer_cast<const Aggregate>(node);
+        if (!aggregate) return {};
+        const auto &groups = aggregate->grouping_expressions();
+        const auto gid = groups.empty() ? nullptr : std::dynamic_pointer_cast<const AttributeReference>(groups.back());
+        if (!gid || gid->name() != VirtualColumn::grouping_id_name) {
+            throw QueryCompilationErrors::grouping_must_with_grouping_sets_or_cube_or_rollup_error();
+        }
+        return Exprs(groups.begin(), groups.end() - 1);
+    });
+    if (!result) throw QueryCompilationErrors::grouping_must_with_grouping_sets_or_cube_or_rollup_error();
+    return *result;
+}
+LogicalPlan::Ptr ResolveGroupingAnalytics::try_resolve_having_condition(const std::shared_ptr<const UnresolvedHaving> &having,
+    const std::shared_ptr<const Aggregate> &aggregate, const GroupingAnalytics::Result &groups) const {
+    const auto resolving = std::make_shared<Aggregate>(groups.group_by_exprs,
+        aggregate->aggregate_expressions(), aggregate->child(), aggregate->hint());
+    const auto col_resolved = having->map_expressions([&](const auto &e) {
+        return resolve_expression_by_plan_output(resolve_col_with_agg(e, resolving), resolving, false, true);
+    });
+    auto condition = std::dynamic_pointer_cast<const UnresolvedHaving>(col_resolved)->having_condition();
+    if (SubqueryExpression<LogicalPlan>::has_subquery(*condition)) {
+        if (!subqueries_) throw UnsupportedAnalysisPath("ResolveGroupingAnalytics HAVING ResolveSubquery is not configured");
+        const auto fake = std::make_shared<Project>(Project::ProjectList{std::make_shared<Alias>(condition, "fake")}, aggregate->child());
+        const auto resolved_project = std::dynamic_pointer_cast<const Project>(subqueries_->apply(fake));
+        if (!resolved_project || resolved_project->project_list().size() != 1) throw std::logic_error("ResolveSubquery changed fake Project shape");
+        const auto resolved_alias = std::dynamic_pointer_cast<const Alias>(resolved_project->project_list().front());
+        if (!resolved_alias) throw std::logic_error("ResolveSubquery lost fake Project alias");
+        condition = resolved_alias->child();
+    }
+    if (!condition->resolved()) return col_resolved;
+    const auto resolved = aggregate_functions_->resolve_exprs_with_aggregate({condition}, resolving);
+    auto aggregates = aggregate->aggregate_expressions();
+    aggregates.insert(aggregates.end(), resolved.first.begin(), resolved.first.end());
+    const auto child = construct_aggregate(groups, aggregates, aggregate->child());
+    auto old_output = resolving->output();
+    for (const auto &e : resolved.first) old_output.push_back(e->to_attribute());
+    const auto new_output = child->output();
+    AttributeMap<AttributePtr>::Entries entries;
+    for (size_t i = 0; i < std::min(old_output.size(), new_output.size()); ++i) entries.emplace_back(old_output[i], new_output[i]);
+    const AttributeMap<AttributePtr> attr_map(std::move(entries));
+    const auto new_condition = resolved.second.at(0)->transform_down([&](const auto &e) -> std::optional<Expression::Ptr> {
+        if (const auto a = std::dynamic_pointer_cast<const AttributeReference>(e)) return attr_map.get_or_else(*a, [&] { return a; });
+        return {};
+    });
+    const auto filtered = std::make_shared<Filter>(new_condition, child);
+    if (resolved.first.empty()) return filtered;
+    return std::make_shared<Project>(Project::ProjectList(new_output.begin(), new_output.end() - resolved.first.size()), filtered);
+}
+LogicalPlan::Ptr ResolveGroupingAnalytics::apply(const Ptr &plan) const {
+    if (!plan) throw std::invalid_argument("null grouping analytics plan");
+    return plan->resolve_operators_down_with_pruning([](const TreePatternBits &bits) {
+        return bits.contains_pattern(TreePattern::GROUPING_ANALYTICS);
+    }, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
+        if (const auto h = std::dynamic_pointer_cast<const UnresolvedHaving>(node)) {
+            if (const auto a = std::dynamic_pointer_cast<const Aggregate>(h->child())) {
+                const auto groups = GroupingAnalytics::unapply(a->grouping_expressions());
+                if (groups && a->children_resolved() && std::all_of(a->aggregate_expressions().begin(), a->aggregate_expressions().end(),
+                    [](const auto &e) { return e->resolved(); })) return try_resolve_having_condition(h, a, *groups);
+            }
+        }
+        if (!node->children_resolved()) return {};
+        if (const auto a = std::dynamic_pointer_cast<const Aggregate>(node)) {
+            const auto groups = GroupingAnalytics::unapply(a->grouping_expressions());
+            if (groups && std::all_of(a->aggregate_expressions().begin(), a->aggregate_expressions().end(),
+                [](const auto &e) { return e->resolved(); })) return construct_aggregate(*groups, a->aggregate_expressions(), a->child());
+        }
+        if (const auto f = std::dynamic_pointer_cast<const Filter>(node); f && has_grouping_function(f->condition()) && f->condition()->resolved()) {
+            return std::make_shared<Filter>(replace_grouping_func(f->condition(), find_grouping_exprs(f->child()), VirtualColumn::grouping_id_attribute()), f->child());
+        }
+        if (const auto s = std::dynamic_pointer_cast<const Sort>(node); s &&
+            std::any_of(s->order().begin(), s->order().end(), [](const auto &e) { return has_grouping_function(e); }) &&
+            std::all_of(s->order().begin(), s->order().end(), [](const auto &e) { return e->resolved(); })) {
+            const auto groups = find_grouping_exprs(s->child());
+            SortOrder::Ordering order;
+            for (const auto &e : s->order()) {
+                const auto rewritten = std::dynamic_pointer_cast<const SortOrder>(replace_grouping_func(e, groups, VirtualColumn::grouping_id_attribute()));
+                if (rewritten == e) order.push_back(e);
+                else order.push_back(std::make_shared<SortOrder>(rewritten->child(), rewritten->direction(), rewritten->null_ordering(), rewritten->same_order_expressions()));
+            }
+            return std::make_shared<Sort>(std::move(order), s->global(), s->child(), s->hint());
+        }
+        return {};
+    });
+}
+} // namespace cspark::catalyst

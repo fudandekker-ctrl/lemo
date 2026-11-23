@@ -1,0 +1,49 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/catalyst/analysis/resolver/alias_resolver.hpp"
+#include "cspark/catalyst/analysis/resolver/expression_resolver.hpp"
+#include "cspark/catalyst/analysis/resolver/explicitly_unsupported_resolver_feature.hpp"
+#include "cspark/catalyst/analysis/alias_resolution.hpp"
+namespace cspark::catalyst {
+// No independent scope or expression-ID authority lives in this resolver.
+AliasResolver::AliasResolver(ExpressionResolver &owner)
+    : expression_resolver_(owner), scopes_(owner.get_name_scopes()) {}
+Expression::Ptr AliasResolver::resolve(const std::shared_ptr<const UnresolvedAlias> &unresolved) {
+    return scopes_.top()->lca_registry().with_new_lca_scope([&] {
+        auto with_children = with_resolved_children(unresolved, [&](const Expression::Ptr &child) {
+            return expression_resolver_.resolve(child);
+        });
+        auto named = AliasResolution::resolve(with_children);
+        if (dynamic_cast<const MultiAlias *>(named.get()))
+            throw ExplicitlyUnsupportedResolverFeature("unsupported expression: MultiAlias");
+        auto alias = std::dynamic_pointer_cast<const Alias>(named);
+        if (!alias) throw std::logic_error("AliasResolution result did not match Alias/MultiAlias");
+        return std::dynamic_pointer_cast<const Alias>(
+            expression_resolver_.get_expression_id_assigner().map_expression(alias));
+    });
+}
+std::shared_ptr<const Alias> AliasResolver::handle_resolved_alias(const std::shared_ptr<const Alias> &alias) {
+    return scopes_.top()->lca_registry().with_new_lca_scope([&] {
+        auto with_children = with_resolved_children(alias, [&](const Expression::Ptr &child) {
+            return expression_resolver_.resolve(child);
+        });
+        return std::dynamic_pointer_cast<const Alias>(
+            expression_resolver_.get_expression_id_assigner().map_expression(with_children));
+    });
+}
+} // namespace cspark::catalyst

@@ -1,0 +1,307 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/catalyst/trees/tree_node.hpp"
+#include "cspark/catalyst/trees/query_context.hpp"
+#include <iostream>
+#include <thread>
+
+namespace {
+using namespace cspark::catalyst;
+class Node : public TreeNode<Node> {};
+using Ptr = Node::Ptr;
+using Children = Node::Children;
+void check(bool value, const std::string &message) { if (!value) throw std::runtime_error(message); }
+template<class F> void rejects(F action, const std::string &message) {
+    try { action(); }
+    catch (const std::exception &error) { if (std::string(error.what()).find(message) != std::string::npos) return; throw; }
+    throw std::runtime_error("missing expected error: " + message);
+}
+class Number final : public LeafLike<Node> {
+public:
+    explicit Number(int value) : LeafLike(Children{}), value(value) {}
+    const int value;
+    std::string node_name() const override { return "Number"; }
+    std::string arg_string(size_t) const override { return std::to_string(value); }
+    std::string code_arguments() const override { return std::to_string(value); }
+    JsonFields json_fields() const override { return {{"value", std::to_string(value)}}; }
+protected:
+    bool same_parameters(const Node &other) const override { return value == dynamic_cast<const Number &>(other).value; }
+    size_t parameter_hash() const override { return std::hash<int>{}(value); }
+    Ptr copy_with_children(Children children) const override {
+        check(children.empty(), "Number cannot have children"); return std::make_shared<Number>(value);
+    }
+    std::vector<TreePattern> node_patterns() const override { return {TreePattern::LITERAL}; }
+};
+class Pair final : public BinaryLike<Node> {
+public:
+    Pair(Ptr left, Ptr right, std::string name = "Add") : BinaryLike({std::move(left), std::move(right)}), name_(std::move(name)) {}
+    std::string node_name() const override { return name_; }
+    std::string arg_string(size_t) const override { return {}; }
+    std::string code_arguments() const override { return left()->as_code() + "," + right()->as_code(); }
+    JsonFields json_fields() const override { return {{"left", "0"}, {"right", "1"}}; }
+protected:
+    bool same_parameters(const Node &other) const override { return name_ == dynamic_cast<const Pair &>(other).name_; }
+    size_t parameter_hash() const override { return std::hash<std::string>{}(name_); }
+    Ptr copy_with_children(Children children) const override {
+        check(children.size() == 2, "Pair arity"); return std::make_shared<Pair>(children[0], children[1], name_);
+    }
+    std::vector<TreePattern> node_patterns() const override { return {TreePattern::BINARY_ARITHMETIC}; }
+private:
+    const std::string name_;
+};
+class OptionalNode final : public Node {
+public:
+    explicit OptionalNode(Children children = {}, Ptr non_child = {}) : children_(std::move(children)), non_child_(std::move(non_child)) {
+        check(children_.size() <= 1, "Optional arity");
+    }
+    const Children &children() const override { return children_; }
+    std::vector<AnyPtr> inner_children() const override { return non_child_ ? std::vector<AnyPtr>{non_child_} : std::vector<AnyPtr>{}; }
+    Ptr non_child() const { return non_child_; }
+    std::string node_name() const override { return "Optional"; }
+    std::string arg_string(size_t) const override { return {}; }
+    std::string code_arguments() const override { return children_.empty() ? "None" : children_[0]->as_code(); }
+    JsonFields json_fields() const override { return {{"child", children_.empty() ? "null" : "0"}}; }
+protected:
+    bool same_parameters(const Node &other) const override {
+        const auto &ref = dynamic_cast<const OptionalNode &>(other).non_child_;
+        return (!ref && !non_child_) || (ref && non_child_ && ref->fast_equals(*non_child_));
+    }
+    size_t parameter_hash() const override { return non_child_ ? non_child_->hash_code() : 0; }
+    Ptr copy_with_children(Children children) const override { return std::make_shared<OptionalNode>(std::move(children), non_child_); }
+private:
+    const Children children_;
+    const Ptr non_child_;
+};
+template<size_t N> class FixedNode final : public FixedArityLike<Node, N> {
+public:
+    explicit FixedNode(Children children) : FixedArityLike<Node, N>(std::move(children)) {}
+    std::string node_name() const override { return "Fixed"; }
+    std::string arg_string(size_t) const override { return {}; }
+    std::string code_arguments() const override { return {}; }
+    AnyTreeNode::JsonFields json_fields() const override { return {}; }
+protected:
+    bool same_parameters(const Node &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    Ptr copy_with_children(Children children) const override { return std::make_shared<FixedNode>(std::move(children)); }
+};
+Ptr number(int value) { return std::make_shared<Number>(value); }
+Ptr pair(Ptr a, Ptr b, std::string name = "Add") { return std::make_shared<Pair>(std::move(a), std::move(b), std::move(name)); }
+int value(const Ptr &node) { return dynamic_cast<const Number &>(*node).value; }
+std::optional<Ptr> replace_one(const Ptr &node) {
+    if (const auto *n = dynamic_cast<const Number *>(node.get()); n && n->value == 1) return number(9);
+    return {};
+}
+void structural_contracts() {
+    auto original = pair(number(1), pair(number(2), number(3), "Multiply"));
+    check(original->height() == 3 && original->collect_leaves().size() == 3, "height/leaves");
+    check(original->tree_pattern_bits().contains_all_patterns({TreePattern::LITERAL, TreePattern::BINARY_ARITHMETIC}), "subtree patterns");
+    check(original->tree_pattern_bits().contains_all_patterns({}) && !original->tree_pattern_bits().contains_any_pattern({}), "empty pattern predicates");
+    std::vector<std::string> down, up;
+    const auto label = [](const Ptr &node) { return node->simple_string(); };
+    auto unchanged = original->transform_down([&](const Ptr &node) -> std::optional<Ptr> { down.push_back(label(node)); return {}; });
+    original->transform_up([&](const Ptr &node) -> std::optional<Ptr> { up.push_back(label(node)); return {}; });
+    check(down == std::vector<std::string>{"Add", "Number 1", "Multiply", "Number 2", "Number 3"}, "preorder transform");
+    check(up == std::vector<std::string>{"Number 1", "Number 2", "Number 3", "Multiply", "Add"}, "postorder transform");
+    check(unchanged.get() == original.get(), "no-op transform must preserve identity");
+    auto equals = original->transform_down([](const Ptr &node) -> std::optional<Ptr> { return node->clone(); });
+    check(equals.get() == original.get(), "structurally equal preorder replacement must preserve identity");
+    auto changed = original->transform(replace_one);
+    check(value(changed->children()[0]) == 9 && changed->children()[1] == original->children()[1], "untouched sibling sharing");
+    const auto cloned = original->clone();
+    check(cloned.get() != original.get() && cloned->fast_equals(*original) && cloned->hash_code() == original->hash_code(), "clone equality/hash");
+    auto old_nodes = original->map([](const Ptr &node) { return node.get(); });
+    auto new_nodes = cloned->map([](const Ptr &node) { return node.get(); });
+    for (size_t i = 0; i < old_nodes.size(); ++i) check(old_nodes[i] != new_nodes[i], "deep clone must copy each child occurrence");
+    const auto collected = original->collect<int>([](const Ptr &node) -> std::optional<int> {
+        if (const auto *n = dynamic_cast<const Number *>(node.get())) return n->value; return {};
+    });
+    check(collected == std::vector<int>{1, 2, 3}, "collect order");
+    check(value(original->find([](const Ptr &node) { return node->node_name() == "Number"; })) == 1, "find first");
+    check(!original->exists([](const Ptr &node) { return node->node_name() == "Missing"; }), "exists negative");
+    check(original->collect_first<int>([](const Ptr &node) -> std::optional<int> {
+        if (const auto *n = dynamic_cast<const Number *>(node.get())) return n->value; return {};
+    }) == 1, "collectFirst order");
+    std::vector<std::string> walked;
+    original->foreach_up([&](const Ptr &node) { walked.push_back(label(node)); });
+    check(walked == up, "foreachUp order");
+    check(original->flat_map([](const Ptr &) { return std::vector<int>{1, 2}; }).size() == 10, "flatMap");
+    rejects([&] { original->with_new_children({number(1)}); }, "Incorrect number");
+    rejects([&] { original->map_children([](const Ptr &) -> Ptr { return {}; }); }, "null node");
+    rejects([&] { original->transform([](const Ptr &) -> std::optional<Ptr> { return Ptr{}; }); }, "null node");
+    auto optional = std::make_shared<OptionalNode>(Children{number(1)}, number(77));
+    const auto copied = std::dynamic_pointer_cast<const OptionalNode>(optional->clone());
+    check(copied->non_child() == optional->non_child() && copied->children()[0] != optional->children()[0], "non-child clone sharing");
+    check(value(optional->transform(replace_one)->children()[0]) == 9, "optional child transform");
+    const auto empty = std::make_shared<OptionalNode>();
+    check(empty->transform(replace_one) == empty && empty->make_copy({number(1)})->children().size() == 1, "optional constructor copy");
+    auto child = original->children()[0];
+    auto remapped = original->map_children([&](const Ptr &node) { return node == child ? node->clone() : number(4); });
+    check(remapped->children()[0] == child, "binary mapChildren must preserve equal sibling identity");
+    for (size_t count : {3U, 4U}) {
+        Children children(count, child);
+        Ptr fixed = count == 3 ? Ptr(std::make_shared<FixedNode<3>>(children)) : Ptr(std::make_shared<FixedNode<4>>(children));
+        check(fixed->map_children([](const Ptr &node) { return node->clone(); }) == fixed, "arity no-op map");
+        check(fixed->clone() != fixed && fixed->clone()->fast_equals(*fixed), "arity clone");
+    }
+    check(original->node_numbered(2).get() == original->children()[1].get() && !original->node_numbered(-1) && !original->node_numbered(99), "tree numbering");
+    check(optional->node_numbered(1) == optional->non_child() && optional->node_numbered(2) == optional->children()[0], "inner numbering order");
+    check(original->as_code() == "Add(Number(1),Multiply(Number(2),Number(3)))", "code rendering");
+    check(original->to_json().find("\"left\":0") != std::string::npos && original->pretty_json().find('\n') != std::string::npos, "JSON fields/pretty");
+    check(original->tree_string().find(":- Number 1") != std::string::npos && original->numbered_tree_string().find("00 Add") == 0, "tree rendering");
+    check(original->tree_string(true, false, 25, false, 0) == "Truncated plan of " + std::to_string(original->tree_string().size()) + " characters", "bounded diagnostic rendering");
+    check(TreeNodeRef{original} == TreeNodeRef{original} && !(TreeNodeRef{original} == TreeNodeRef{cloned}), "TreeNodeRef identity");
+}
+void metadata_and_pruning() {
+    TreeNodeTag<std::string> tag{"test"};
+    Origin source;
+    source.line = 1; source.start_position = 7;
+    auto root = CurrentOrigin::with_origin(source, [] { return pair(number(1), number(2)); });
+    root->set_tag_value(tag, std::string("parent"));
+    root->children()[0]->set_tag_value(tag, std::string("child"));
+    auto cloned = root->clone();
+    auto down = root->transform_down(replace_one), up = root->transform_up(replace_one);
+    for (const auto &node : {cloned, down, up}) {
+        check(node->origin().line == 1 && node->children()[0]->origin().start_position == 7, "origin must follow copy/transform");
+        check(node->get_tag_value(tag) == "parent" && node->children()[0]->get_tag_value(tag) == "child", "tags must follow copy/transform");
+    }
+    auto other = number(5);
+    TreeNodeTag<int> another{"another"};
+    other->set_tag_value(another, 10);
+    other->copy_tags_from(*root);
+    check(!other->get_tag_value(tag) && other->get_tag_value(another) == 10, "copyTagsFrom cannot merge into nonempty target");
+    other->unset_tag_value(another); other->copy_tags_from(*root);
+    check(other->get_tag_value(tag) == "parent", "copy into empty tags");
+    int calls = 0;
+    auto pure = [&](const Ptr &) -> std::optional<Ptr> { ++calls; return {}; };
+    const auto process = [](const TreePatternBits &) { return true; };
+    root->transform_down_with_pruning(process, RuleId(0), pure);
+    const auto first_calls = calls;
+    root->transform_down_with_pruning(process, RuleId(0), pure);
+    check(first_calls == 3 && calls == first_calls, "ineffective known rule was re-run");
+    root->transform_down(pure); root->transform_down(pure);
+    check(calls == first_calls + 6, "unknown rule must not be cached");
+    calls = 0;
+    root->transform_up_with_pruning([](const TreePatternBits &bits) { return bits.contains_pattern(TreePattern::JOIN); }, unknown_rule_id, pure);
+    check(calls == 0, "pattern predicate did not prune whole subtree");
+    auto before_after = root->transform_up_with_before_and_after_rule_on_children([](const Ptr &) { return true; }, unknown_rule_id,
+        [](const Ptr &before, const Ptr &after) -> std::optional<Ptr> {
+            if (const auto *n = dynamic_cast<const Number *>(before.get()); n && n->value == 1) return number(8);
+            if (before->node_name() == "Add") check(value(after->children()[0]) == 8, "before/after did not expose rewritten children");
+            return {};
+        });
+    check(value(before_after->children()[0]) == 8 && before_after->get_tag_value(tag) == "parent", "before/after result tags");
+    CurrentOrigin::reset();
+    rejects([&] { CurrentOrigin::with_origin(source, [] { throw std::runtime_error("origin failure"); }); }, "origin failure");
+    check(!CurrentOrigin::get().line, "CurrentOrigin was not restored on exception");
+    bool isolated = false;
+    std::thread thread([&] { isolated = !CurrentOrigin::get().line; CurrentOrigin::set_position(9, 9); });
+    thread.join();
+    check(isolated && !CurrentOrigin::get().line, "CurrentOrigin leaked across threads");
+    Origin context;
+    context.sql_text = std::make_shared<const std::u16string>(u"select 1 / 0");
+    context.start_index = 7; context.stop_index = 11;
+    check(context.sql_fragment() == u"1 / 0" && context.sql_summary() == u"== SQL ==\nselect 1 / 0\n       ^^^^^\n", "SQL context fragment/summary");
+    check(context.context()->context_type() == QueryContextType::SQL && context.get_query_context().size() == 1,
+        "SQL query context type/filter");
+    rejects([&] { context.context()->call_site(); }, "does not support");
+    context.stop_index = 12; check(context.sql_fragment().empty() && context.sql_summary().empty(), "invalid SQL context");
+    check(context.get_query_context().empty(), "invalid SQL context must be filtered");
+    context.sql_text = std::make_shared<const std::u16string>(u"select \U0001f600");
+    context.start_index = 7; context.stop_index = 8;
+    check(context.sql_fragment() == u"\U0001f600", "Origin lost UTF-16 code-unit positions");
+    Origin frame;
+    frame.stack_trace = std::make_shared<const std::vector<StackTraceElement>>(
+        std::vector<StackTraceElement>{{u"$divide", u"API.divide"}, {u"main", u"User.main(User.cpp:12)"}});
+    auto diagnostic = frame.context();
+    check(diagnostic->context_type() == QueryContextType::DataFrame && diagnostic->fragment() == u"divide" &&
+        diagnostic->summary() == u"== DataFrame ==\n\"divide\" was called from\nUser.main(User.cpp:12)\n",
+        "DataFrame query context formatting");
+    rejects([&] { diagnostic->start_index(); }, "does not support");
+    frame.foreign_error_context = std::make_pair(std::u16string(u"div"), std::u16string(u"Foreign.call"));
+    check(frame.context()->fragment() == u"div" && frame.context()->call_site() == u"Foreign.call" &&
+        frame.get_query_context().size() == 1, "foreign context override");
+    check(RuleIdCollection().size() == 134 && RuleIdCollection(true).size() == 154, "fixed rule-id registry");
+    check(RuleIdCollection().get_rule_id("org.apache.spark.sql.catalyst.optimizer.ConstantFolding").known(), "fixed rule name missing");
+    rejects([] { RuleIdCollection().get_rule_id("missing"); }, "not registered");
+    rejects([] { (void)RuleId(192); }, "invalid"); rejects([] { (void)RuleId(-2); }, "invalid");
+}
+void lazy_contracts() {
+    auto original = pair(pair(number(1), number(2)), pair(number(3), number(4)));
+    auto rule = [](const Ptr &node) -> std::optional<LazySequence<Ptr>> {
+        if (const auto *n = dynamic_cast<const Number *>(node.get())) {
+            if (n->value == 1) return LazySequence<Ptr>::from_values({number(10), number(11), number(12)});
+            if (n->value == 2) return LazySequence<Ptr>::from_values({number(20), number(21)});
+        }
+        if (node->children().size() == 2 && dynamic_cast<const Number *>(node->children()[0].get()) &&
+            value(node->children()[0]) == 3) return LazySequence<Ptr>::from_values({number(30), number(31)});
+        return {};
+    };
+    auto alternatives = original->multi_transform_down(rule).take(100);
+    check(alternatives.size() == 12, "lazy Cartesian cardinality");
+    size_t index = 0;
+    for (int right : {30, 31}) for (int b : {20, 21}) for (int a : {10, 11, 12}) {
+        auto expected = pair(pair(number(a), number(b)), number(right));
+        check(alternatives[index++]->fast_equals(*expected), "lazy Cartesian order");
+    }
+    const auto throwing_tail = [] {
+        return LazySequence<Ptr>([count = 0]() mutable -> std::optional<Ptr> {
+            if (count++ == 0) return number(20);
+            throw std::runtime_error("lazy tail evaluated");
+        });
+    };
+    auto limited = pair(number(1), number(2))->multi_transform_down([&](const Ptr &node) -> std::optional<LazySequence<Ptr>> {
+        const auto *n = dynamic_cast<const Number *>(node.get());
+        if (n && n->value == 1) return LazySequence<Ptr>::from_values({number(10), number(11), number(12)});
+        if (n && n->value == 2) return throwing_tail();
+        return {};
+    });
+    check(limited.take(3).size() == 3, "take over-evaluated tail");
+    rejects([&] { (void)limited.take(4); }, "lazy tail");
+    check(limited.take(3).size() == 3, "memoized prefix lost after tail exception");
+    auto pruned = pair(number(1), number(2))->multi_transform_down([](const Ptr &node) -> std::optional<LazySequence<Ptr>> {
+        if (const auto *n = dynamic_cast<const Number *>(node.get())) {
+            if (n->value == 1) return LazySequence<Ptr>([]() -> std::optional<Ptr> { throw std::runtime_error("head evaluated"); });
+            if (n->value == 2) return LazySequence<Ptr>::empty_sequence();
+        }
+        return {};
+    });
+    check(pruned.empty(), "empty tail must prune before evaluating head");
+    std::optional<LazySequence<Ptr>> cache;
+    auto synchronized = pair(number(1), number(2))->multi_transform_down([&](const Ptr &node) -> std::optional<LazySequence<Ptr>> {
+        if (!dynamic_cast<const Number *>(node.get())) return {};
+        if (cache) return cache;
+        return LazySequence<Ptr>([index = 0, &cache]() mutable -> std::optional<Ptr> {
+            if (index == 2) { cache.reset(); return {}; }
+            auto next = number(++index);
+            cache = LazySequence<Ptr>::singleton(next);
+            return next;
+        });
+    }).take(10);
+    check(synchronized.size() == 2 && synchronized[0]->fast_equals(*pair(number(1), number(1))) &&
+        synchronized[1]->fast_equals(*pair(number(2), number(2))), "non-Cartesian synchronized generators");
+    auto retain = pair(number(1), number(2))->multi_transform_down([](const Ptr &node) -> std::optional<LazySequence<Ptr>> {
+        if (node->node_name() == "Add") return LazySequence<Ptr>::from_values({number(100), node});
+        return {};
+    }).take(10);
+    check(retain.size() == 2 && value(retain[0]) == 100 && retain[1]->node_name() == "Add", "non-leaf original alternative");
+}
+} // namespace
+int main() {
+    try { structural_contracts(); metadata_and_pruning(); lazy_contracts(); std::cout << "Catalyst trees contracts passed\n"; return 0; }
+    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+}

@@ -1,0 +1,190 @@
+#include "cspark/sql/internal/sql_conf.hpp"
+#include "cspark/sql/internal/sql_conf_module.hpp"
+#include "cspark/sql/internal/sql_api_conf_helper.hpp"
+#include "cspark/sql/internal/read_only_sql_conf.hpp"
+#include "cspark/catalyst/internal/legacy_behavior_policy.hpp"
+#include <atomic>
+#include <cstdlib>
+#include <iostream>
+#include <thread>
+#include <type_traits>
+namespace {
+using namespace cspark::sql::internal;
+namespace c = cspark::internal::config;
+void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
+template<class F> void rejects(F action, const char *text) {
+    try { action(); } catch (const std::exception &error) { if (std::string(error.what()).find(text) != std::string::npos) return; throw; }
+    throw std::runtime_error(std::string("missing rejection: ") + text);
+}
+class Runtime final : public SQLConfRuntime {
+public:
+    bool is_scheduler_event_loop_thread() const override { return false; }
+    bool is_testing() const override { throw std::logic_error("ordinary getter must not read testing"); }
+};
+bool expected_ansi() { auto *value = std::getenv("SPARK_ANSI_SQL_MODE"); return !value || std::string(value) != "false"; }
+void independent_default() {
+    auto before = (*SqlApiConfHelper::get_conf_getter())();
+    check(dynamic_cast<const DefaultSqlApiConf *>(before.get()) && !before->ansi_enabled() &&
+        before->max_to_string_fields() == 50, "helper independent default is not SQLConf fallback");
+    check(!before->case_sensitive_analysis() && !before->set_ops_precedence_enforced() &&
+        !before->exponent_literal_as_decimal_enabled() && !before->enforce_reserved_keywords() &&
+        !before->double_quoted_identifiers() && !before->allow_negative_scale_of_decimal_enabled() &&
+        !before->char_varchar_as_string() && !before->preserve_char_varchar_type_info() &&
+        !before->datetime_java8_api_enabled() && !before->legacy_allow_untyped_scala_udfs() &&
+        before->dataframe_query_context_enabled() && before->stack_traces_in_dataframe_context() == 1 &&
+        before->legacy_time_parser_policy() == LegacyBehaviorPolicy::CORRECTED, "fixed DefaultSqlApiConf values");
+    rejects([&] { before->timestamp_type(); }, "native SQL API default TIMESTAMP_LTZ");
+    rejects([&] { before->session_local_time_zone(); }, "native SQL API default time zone");
+}
+void values_and_bridge() {
+    independent_default();
+    SQLConf::set_runtime(std::make_shared<Runtime>());
+    auto api = SqlApiConf::get();
+    auto sql = SQLConf::get();
+    check(api.get() == static_cast<const SqlApiConf *>(sql.get()) && api->ansi_enabled() == expected_ansi() &&
+        api->max_to_string_fields() == 25, "API object bootstrap dynamically enters SQLConf, retaining its own defaults");
+    static_assert(std::is_same_v<cspark::catalyst::LegacyBehaviorPolicy, LegacyBehaviorPolicy>);
+    const auto &fields = SQLConfModule::get();
+    check(fields.case_sensitive_analysis == SQLConf::get_config_entry(SqlApiConfHelper::CASE_SENSITIVE_KEY), "module fields are actual SQL/global registered identities");
+    check(c::ConfigEntryNode::find_entry(fields.timestamp_type->key) == fields.timestamp_type &&
+        fields.timestamp_type->version == "3.4.0" && fields.timestamp_type->is_public &&
+        !fields.case_sensitive_analysis->is_public && fields.case_sensitive_analysis->version == "1.4.0", "source metadata retained");
+    auto first = std::make_shared<SQLConf>(), second = std::make_shared<SQLConf>();
+    first->set_conf_string(SqlApiConf::ANSI_ENABLED_KEY, "false");
+    first->set_conf_string(fields.enforce_reserved_keywords->key, "true");
+    first->set_conf_string(fields.double_quoted_identifiers->key, "true");
+    second->set_conf_string(SqlApiConf::ANSI_ENABLED_KEY, "true");
+    second->set_conf_string(SqlApiConf::CASE_SENSITIVE_KEY, "true");
+    SQLConf::with_existing_conf(first, [&] {
+        check(SqlApiConf::get().get() == first.get() && !SqlApiConf::get()->enforce_reserved_keywords() &&
+            !SqlApiConf::get()->double_quoted_identifiers(), "API uses existing identity and ANSI short circuit");
+        first->set_conf_string(SqlApiConf::ANSI_ENABLED_KEY, "true");
+        check(SqlApiConf::get()->enforce_reserved_keywords() && SqlApiConf::get()->double_quoted_identifiers(), "API getter observes updated values, not cached flags");
+        SQLConf::with_existing_conf(second, [&] { check(SqlApiConf::get().get() == second.get() && SqlApiConf::get()->case_sensitive_analysis(), "nested API getter resolves current conf"); });
+        check(SqlApiConf::get().get() == first.get(), "nested API restores outer identity");
+    });
+    first->set_conf_string(fields.enforce_reserved_keywords->key, "false");
+    first->set_conf_string(fields.double_quoted_identifiers->key, "true");
+    check(!first->enforce_reserved_keywords() && first->double_quoted_identifiers(), "combined getters retain separate child keys");
+    first->set_conf_string(fields.enforce_reserved_keywords->key, "true");
+    first->set_conf_string(fields.double_quoted_identifiers->key, "false");
+    check(first->enforce_reserved_keywords() && !first->double_quoted_identifiers(), "inverse child-key combination");
+    using BoolGetter = bool (SqlApiConf::*)() const;
+    const std::vector<std::pair<std::shared_ptr<c::ConfigEntry<bool>>, BoolGetter>> flags{
+        {fields.case_sensitive_analysis, &SqlApiConf::case_sensitive_analysis},
+        {fields.set_ops_precedence_enforced, &SqlApiConf::set_ops_precedence_enforced},
+        {fields.exponent_literal_as_decimal_enabled, &SqlApiConf::exponent_literal_as_decimal_enabled},
+        {fields.allow_negative_scale_of_decimal_enabled, &SqlApiConf::allow_negative_scale_of_decimal_enabled},
+        {fields.char_varchar_as_string, &SqlApiConf::char_varchar_as_string},
+        {fields.preserve_char_varchar_type_info, &SqlApiConf::preserve_char_varchar_type_info},
+        {fields.datetime_java8_api_enabled, &SqlApiConf::datetime_java8_api_enabled},
+        {fields.dataframe_query_context_enabled, &SqlApiConf::dataframe_query_context_enabled},
+        {fields.legacy_allow_untyped_scala_udfs, &SqlApiConf::legacy_allow_untyped_scala_udfs}};
+    for (const auto &flag : flags) for (bool value : {false, true}) {
+        first->set_conf_string(flag.first->key, value ? "true" : "false");
+        check((first.get()->*flag.second)() == value, "each API flag consumes its own typed entry");
+    }
+    first->set_conf_string(fields.max_to_string_fields->key, "-3");
+    check(first->max_to_string_fields() == -3, "source max fields has no positive restriction");
+    rejects([&] { first->set_conf_string(fields.stack_traces_in_dataframe_context->key, "0"); }, "must be positive");
+    check(first->stack_traces_in_dataframe_context() == 1, "invalid trace count does not replace default");
+    first->set_conf_string(fields.stack_traces_in_dataframe_context->key, "2");
+    check(first->stack_traces_in_dataframe_context() == 2, "source positive trace count");
+    for (const auto &value : std::vector<std::pair<std::string, LegacyBehaviorPolicy>>{{"legacy", LegacyBehaviorPolicy::LEGACY}, {"corrected", LegacyBehaviorPolicy::CORRECTED}, {"exception", LegacyBehaviorPolicy::EXCEPTION}}) {
+        first->set_conf_string(fields.legacy_time_parser_policy->key, value.first);
+        check(first->legacy_time_parser_policy() == value.second && first->get_conf_string(fields.legacy_time_parser_policy->key) == value.first,
+            "typed ROOT transform and raw setting read remain separate");
+    }
+    rejects([&] { first->set_conf_string(fields.legacy_time_parser_policy->key, "legacy "); }, "should be one of");
+    first->set_conf_string(fields.timestamp_type->key, "timestamp_ntz");
+    check(first->get_conf(*fields.timestamp_type) == "TIMESTAMP_NTZ", "source timestamp spelling transform");
+    rejects([&] { first->timestamp_type(); }, "TIMESTAMP_NTZ");
+    rejects([&] { first->set_conf_string(fields.timestamp_type->key, " timestamp_ntz "); }, "should be one of");
+    rejects([&] { first->set_conf_string(fields.timestamp_type->key, "t\xc4\xb1mestamp_ntz"); }, "Unicode ROOT");
+    rejects([&] { first->session_local_time_zone(); }, "native default time zone");
+    rejects([&] { first->set_conf_string(fields.session_local_time_zone->key, "UTC"); }, "native time zone validation");
+    auto properties = std::make_shared<cspark::LocalProperties>();
+    properties->set_property(SqlApiConf::ANSI_ENABLED_KEY, "false");
+    properties->set_property(fields.enforce_reserved_keywords->key, "invalid-bool");
+    auto task = std::make_shared<cspark::TaskContextImpl>(1, 0, 0, 0, 0, 1, nullptr, properties, nullptr, nullptr, 1);
+    cspark::TaskContext::set_task_context(task.get());
+    check(dynamic_cast<const ReadOnlySQLConf *>(SqlApiConf::get().get()) && !SqlApiConf::get()->enforce_reserved_keywords(), "task API uses ReadOnlySQLConf and skips invalid child under ANSI=false");
+    properties->set_property(SqlApiConf::ANSI_ENABLED_KEY, "true");
+    rejects([] { SqlApiConf::get()->enforce_reserved_keywords(); }, "should be boolean");
+    cspark::TaskContext::unset();
+    auto independent = DefaultSqlApiConf::get();
+    SqlApiConfHelper::set_conf_getter([independent] { return independent; });
+    check(SqlApiConf::get() == independent, "API bootstrap does not overwrite later getter replacements");
+    SqlApiConfHelper::set_conf_getter([] { return SQLConf::get(); });
+    auto release = std::shared_ptr<int>(new int(0), [](int *value) {
+        delete value; SqlApiConfHelper::set_conf_getter([] { return SQLConf::get(); });
+    });
+    SqlApiConfHelper::set_conf_getter([release, independent] { return independent; }); release.reset();
+    SqlApiConfHelper::set_conf_getter([] { return SQLConf::get(); });
+    check(SqlApiConf::get().get() == SQLConf::get().get(), "releasing old getter captures may reenter publication safely");
+}
+void concurrent_first_use() {
+    SQLConf::set_runtime(std::make_shared<Runtime>());
+    std::atomic<int> passed{0};
+    std::vector<std::thread> threads;
+    for (int i = 0; i < 8; ++i) threads.emplace_back([&, i] {
+        try {
+            SqlApiConf::Ptr api;
+            if (i % 2) { auto sql = SQLConf::get(); api = SqlApiConf::get(); check(api.get() == sql.get(), "SQL-first/API identity"); }
+            else { api = SqlApiConf::get(); check(api.get() == SQLConf::get().get(), "API-first/SQL identity"); }
+            check(api->ansi_enabled() == expected_ansi() && api->max_to_string_fields() == 25 &&
+                SQLConfModule::get().case_sensitive_analysis == SQLConf::get_config_entry(SqlApiConf::CASE_SENSITIVE_KEY),
+                "concurrent module bootstrap publishes one real entry set");
+            ++passed;
+        } catch (...) {}
+    });
+    for (auto &thread : threads) thread.join();
+    check(passed == 8, "mixed SQL/API first initialization has no deadlock or partial publication");
+}
+void reentrant_bootstrap() {
+    SQLConf::set_runtime(std::make_shared<Runtime>());
+    auto observed = std::make_shared<int>(0);
+    auto capture = std::shared_ptr<int>(new int(0), [observed](int *value) {
+        delete value;
+        try { if (SqlApiConf::get()->max_to_string_fields() == 25) ++*observed; }
+        catch (...) { *observed = -1; }
+    });
+    auto fallback = DefaultSqlApiConf::get();
+    SqlApiConfHelper::set_conf_getter([capture, fallback] { return fallback; });
+    capture.reset();
+    check(SqlApiConf::get()->max_to_string_fields() == 25 && *observed == 1,
+        "replaced getter destruction reenters only after core bootstrap, with no API guard cycle");
+}
+void sticky_module_failure() {
+    // Deliberately collide via the common registry before SQLConf has loaded.
+    auto stolen = c::ConfigBuilder::create("spark.sql.debug.maxToStringFields")->int_conf().create_with_default(99);
+    std::exception_ptr first;
+    try { SQLConf value; } catch (...) { first = std::current_exception(); }
+    check(bool(first), "module collision must fail");
+    auto prefix = c::ConfigEntryNode::find_entry(SqlApiConf::CASE_SENSITIVE_KEY);
+    check(prefix && c::ConfigEntryNode::find_entry(stolen->key) == stolen, "failed module retains already registered prefix and original conflicting object");
+    for (int i = 0; i < 2; ++i) {
+        std::exception_ptr repeated;
+        try { SQLConf value; } catch (...) { repeated = std::current_exception(); }
+        check(repeated == first && c::ConfigEntryNode::find_entry(SqlApiConf::CASE_SENSITIVE_KEY) == prefix,
+            "failed module is sticky, not retried against partial registration");
+    }
+    std::exception_ptr api_error;
+    try { SqlApiConf::get(); } catch (...) { api_error = std::current_exception(); }
+    check(api_error == first, "failed linked core is not hidden behind independent API defaults");
+}
+}
+int main(int argc, char **argv) {
+    try {
+        const std::string mode = argc > 1 ? argv[1] : "values";
+        if (mode == "reentrant") reentrant_bootstrap();
+        else if (mode == "concurrent") concurrent_first_use();
+        else if (mode == "failure") sticky_module_failure();
+        else if (mode == "sql-first") {
+            SQLConf::set_runtime(std::make_shared<Runtime>());
+            auto sql = SQLConf::get();
+            check(SqlApiConf::get().get() == sql.get(), "SQL-first bootstrap installs API dynamic getter");
+        } else values_and_bridge();
+    } catch (const std::exception &error) { cspark::TaskContext::unset(); std::cerr << error.what() << '\n'; return 1; }
+    return 0;
+}

@@ -1,0 +1,213 @@
+{
+  "project": "Dropwizard Metrics",
+  "version": "4.2.30",
+  "commit": "b1eefab928c6e783320780ae457e3438285b1d91",
+  "tag": "v4.2.30",
+  "tag_object": "62db481a09ee1af835d2da96be29807a67f9c037",
+  "files": [
+    {
+      "path": "metrics-core/src/main/java/com/codahale/metrics/Metric.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/main/java/com/codahale/metrics/Metric.java",
+      "sha256": "aa1f3551d847ca11d003feeae2365ad51bb0367a066dfceb742f7f82990a1dae",
+      "git_blob": "173c6f45b1f6c5336d2fa51348b902a54b4665eb"
+    },
+    {
+      "path": "metrics-core/src/main/java/com/codahale/metrics/Counting.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/main/java/com/codahale/metrics/Counting.java",
+      "sha256": "c836d8f8038a2f0fb305aa82e5631c417e250c15d88387eac983ee7c5cad3293",
+      "git_blob": "d62ff71521445e9cd5fefe8a46d78105c080217f"
+    },
+    {
+      "path": "metrics-core/src/main/java/com/codahale/metrics/Metered.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/main/java/com/codahale/metrics/Metered.java",
+      "sha256": "1967062eba50ea5baf662f62d076560cf1b4bd23a96b5f051f8b605c08ed90cb",
+      "git_blob": "e3b42838bfb78dc32bd81f28da60157a8bed8a56"
+    },
+    {
+      "path": "metrics-core/src/main/java/com/codahale/metrics/Clock.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/main/java/com/codahale/metrics/Clock.java",
+      "sha256": "d9bdaacda7b918f9e106e236c20ecbd55686290a6e7f9c1f1c7a9e541b333250",
+      "git_blob": "548681292bdc973d6e90bb2601fe3bc2e1220f85"
+    },
+    {
+      "path": "metrics-core/src/main/java/com/codahale/metrics/Counter.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/main/java/com/codahale/metrics/Counter.java",
+      "sha256": "151b58c6fcfe2d04e7d87e3797cff6eae2303da46ce7b79a2ccb5d87a9f899b6",
+      "git_blob": "f956d03a1b09ebccc1e483efebd5a8f843e983c5"
+    },
+    {
+      "path": "metrics-core/src/main/java/com/codahale/metrics/EWMA.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/main/java/com/codahale/metrics/EWMA.java",
+      "sha256": "b0a183fb4f8a24650466b1f4129c4737f8a28d73db81aa37a4a0e5b0329dc113",
+      "git_blob": "641bb728c126a8a5e1e744acdd9ed31a1616542b"
+    },
+    {
+      "path": "metrics-core/src/main/java/com/codahale/metrics/MovingAverages.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/main/java/com/codahale/metrics/MovingAverages.java",
+      "sha256": "a4b2bb265f22eef9f8bd6491ea3946f6cb74b6106f595947f73463c689beabc5",
+      "git_blob": "a0aee40ef81ff7e112e2e4cf2ab9f4aeb4f4450c"
+    },
+    {
+      "path": "metrics-core/src/main/java/com/codahale/metrics/ExponentialMovingAverages.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/main/java/com/codahale/metrics/ExponentialMovingAverages.java",
+      "sha256": "4f1d3e765b2c2aec43c7d386481719b8d9901ccc0d4027090f1764ab407914b7",
+      "git_blob": "0a12129c7d95620d18d11a2b1a7140da6066f12c"
+    },
+    {
+      "path": "metrics-core/src/main/java/com/codahale/metrics/Meter.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/main/java/com/codahale/metrics/Meter.java",
+      "sha256": "bacd65f178fcf718db184ce66a796e3d91530f3548959f52a1dda001c04dfaf6",
+      "git_blob": "c153bfa2e5e124ab000a2613681a64386443c58e"
+    },
+    {
+      "path": "metrics-core/src/test/java/com/codahale/metrics/CounterTest.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/test/java/com/codahale/metrics/CounterTest.java",
+      "sha256": "a35d043fa9d781a115b68afb756a3b5f436481516f3804478c54c4e3974c1e52",
+      "git_blob": "79530b732c6ca949c2dc8838bfe846dd2f7bfef4"
+    },
+    {
+      "path": "metrics-core/src/test/java/com/codahale/metrics/EWMATest.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/test/java/com/codahale/metrics/EWMATest.java",
+      "sha256": "a2c3e384ea5ac2cee3d9def208b97606f1483732032501f497e54eb818801880",
+      "git_blob": "6c723d990142b7e51bd8c42f07afc59220c31c8e"
+    },
+    {
+      "path": "metrics-core/src/test/java/com/codahale/metrics/ExponentialMovingAveragesTest.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/test/java/com/codahale/metrics/ExponentialMovingAveragesTest.java",
+      "sha256": "614d7f750db45b351a01936dbf47dfceedd9485b1e8556fe7979b851bce60fee",
+      "git_blob": "2a849400650764b22facec8332f23901ca070725"
+    },
+    {
+      "path": "metrics-core/src/test/java/com/codahale/metrics/MeterTest.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/test/java/com/codahale/metrics/MeterTest.java",
+      "sha256": "6a20fd9426ded63f5e8ee777a5e651d3ffb8c45e418905a2d3540695aceaa20e",
+      "git_blob": "a1c4935fb0c61da3915d805978cb919d16fa21e4"
+    },
+    {
+      "path": "LICENSE",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/LICENSE",
+      "sha256": "d5e6ead87254c1e2e5fcd342467f8f3a38a0479846a223303e09e574f10c4e33",
+      "git_blob": "7cf513b9bffc708c1c6bfbe8c9201560281e6572"
+    },
+    {
+      "path": "metrics-core/src/main/java/com/codahale/metrics/Snapshot.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/main/java/com/codahale/metrics/Snapshot.java",
+      "sha256": "1b4716a8d6346b32f076827b8c7c3c2f138d075a1b1ded86b5c193f4672367d7",
+      "git_blob": "aca448dc375d22df663441f035cd1abbc5d8d88b"
+    },
+    {
+      "path": "metrics-core/src/main/java/com/codahale/metrics/Sampling.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/main/java/com/codahale/metrics/Sampling.java",
+      "sha256": "3df691a7782910191963cd094dd0373d752d70de0570e5e5b4af202259400766",
+      "git_blob": "983ff26b6c6eb27bdd1aff530de7eb8e4c124fa0"
+    },
+    {
+      "path": "metrics-core/src/main/java/com/codahale/metrics/WeightedSnapshot.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/main/java/com/codahale/metrics/WeightedSnapshot.java",
+      "sha256": "6fc83af99d8249834ff32b30aba73b2b3baf2df3569d0feb4437d90fde8d4d59",
+      "git_blob": "e0a0046da860a5a9b2bd950c89caa3e4a9256f5e"
+    },
+    {
+      "path": "metrics-core/src/main/java/com/codahale/metrics/Reservoir.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/main/java/com/codahale/metrics/Reservoir.java",
+      "sha256": "65ad826976338f420a7007549bd1d8c3a8185451aa1238740895426b7a9a7776",
+      "git_blob": "bc7c4a057ee6bcc06a384b12757588f60d189259"
+    },
+    {
+      "path": "metrics-core/src/main/java/com/codahale/metrics/ExponentiallyDecayingReservoir.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/main/java/com/codahale/metrics/ExponentiallyDecayingReservoir.java",
+      "sha256": "8d104f8f36afcc81b9aae069b53f604ca3af01a3d10667da069c75401a800c58",
+      "git_blob": "21cb4c85f6458b71788c6920c5f37c2cc4893b1b"
+    },
+    {
+      "path": "metrics-core/src/main/java/com/codahale/metrics/Histogram.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/main/java/com/codahale/metrics/Histogram.java",
+      "sha256": "201b0ac9ccd829ecd99f96dd86f62723716f83cd3678978f4a4ed7df5212ad4a",
+      "git_blob": "e499a072bdf3fdac2b98190367844f134b3519d7"
+    },
+    {
+      "path": "metrics-core/src/main/java/com/codahale/metrics/Timer.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/main/java/com/codahale/metrics/Timer.java",
+      "sha256": "ee94443b878ff2b56120f46799e47f17a4aaf942ae8980d17c57fd72c6d97c09",
+      "git_blob": "8070123c69c3838d71328ac32c35deff88afd8f1"
+    },
+    {
+      "path": "metrics-core/src/test/java/com/codahale/metrics/WeightedSnapshotTest.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/test/java/com/codahale/metrics/WeightedSnapshotTest.java",
+      "sha256": "142cd1b3ff1665453b7b6493b7b7a4dc0f8ece9758e33b2e80d0e1e3f4c60aaa",
+      "git_blob": "947211c71d039647c8639ec57e27dccb75e59212"
+    },
+    {
+      "path": "metrics-core/src/test/java/com/codahale/metrics/HistogramTest.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/test/java/com/codahale/metrics/HistogramTest.java",
+      "sha256": "6570c15d9afceaedb2f317e14fa20ada732794b06f012cdc084aa518a0bb7707",
+      "git_blob": "17529eb676bbc5a346d86ceaf2968ae9bb291ac3"
+    },
+    {
+      "path": "metrics-core/src/test/java/com/codahale/metrics/TimerTest.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/test/java/com/codahale/metrics/TimerTest.java",
+      "sha256": "5842ddf641bb7203dfb04a893f2ff35b7e0ff052b44beb3a97fc53c565ab303d",
+      "git_blob": "94e14c578b3c0294ffe4daf410c2cd6a90fd2bb7"
+    },
+    {
+      "path": "metrics-core/src/test/java/com/codahale/metrics/ExponentiallyDecayingReservoirTest.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/test/java/com/codahale/metrics/ExponentiallyDecayingReservoirTest.java",
+      "sha256": "7dfdde59290ee6dc3dbaf34930a375935f3ec6992d176a7dca223a22ad58c8aa",
+      "git_blob": "870863798d6e6ef7cda01b81a4af0c2e066c5cb2"
+    },
+    {
+      "path": "metrics-core/src/main/java/com/codahale/metrics/MetricRegistry.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/main/java/com/codahale/metrics/MetricRegistry.java",
+      "sha256": "834565e6e35a01bee1de64767728eb7b42e45c93a2ac3a2d7492952cb9e34909",
+      "git_blob": "528ed2b224b8dcfed67acbfa9c8b01d6f9d9b31c"
+    },
+    {
+      "path": "metrics-core/src/main/java/com/codahale/metrics/MetricRegistryListener.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/main/java/com/codahale/metrics/MetricRegistryListener.java",
+      "sha256": "8f3438135e1177b8f6969d90886772a39e1e333305e8739b505f1773012a823a",
+      "git_blob": "d1c7a654afb8f78737172ab3a336c5a7795ebbea"
+    },
+    {
+      "path": "metrics-core/src/main/java/com/codahale/metrics/MetricFilter.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/main/java/com/codahale/metrics/MetricFilter.java",
+      "sha256": "02c94b7a4d42883f7cf15f222d532959f99b9f863775d3a17e188b92b855075a",
+      "git_blob": "bb84b8da58cb20d3a09849c20412494bf6a1d96f"
+    },
+    {
+      "path": "metrics-core/src/main/java/com/codahale/metrics/Gauge.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/main/java/com/codahale/metrics/Gauge.java",
+      "sha256": "dda3ed3adb3f7398ccdd37dc26a011c01c272187c44adf6f688786f4059116d9",
+      "git_blob": "eade65b9ad4d4803e21ac5243c84c4a7fbe1c593"
+    },
+    {
+      "path": "metrics-core/src/main/java/com/codahale/metrics/SettableGauge.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/main/java/com/codahale/metrics/SettableGauge.java",
+      "sha256": "1547a55f516f9597e26ffdfe03ad8cb92ca8c66f03f2e1dbb276abccf13c6daf",
+      "git_blob": "68f18a8739b46e85c3aac58d39105814d1cced2e"
+    },
+    {
+      "path": "metrics-core/src/main/java/com/codahale/metrics/DefaultSettableGauge.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/main/java/com/codahale/metrics/DefaultSettableGauge.java",
+      "sha256": "e23f8af574778321aa06607cd1d004867e046c1213345f5399316bee678d4f71",
+      "git_blob": "d5ef1936f33d589bda8c41be4a7dda23a1b59995"
+    },
+    {
+      "path": "metrics-core/src/main/java/com/codahale/metrics/MetricSet.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/main/java/com/codahale/metrics/MetricSet.java",
+      "sha256": "ffe2ef61f7a0c5f6648186b5048afbcb1a0cb91ffeb5c3db7e68c94509ea3150",
+      "git_blob": "6c99301900685ef511b9a1871455ea86f13e941b"
+    },
+    {
+      "path": "metrics-core/src/test/java/com/codahale/metrics/MetricRegistryTest.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/test/java/com/codahale/metrics/MetricRegistryTest.java",
+      "sha256": "dadf9977027c76ed6886bb9b9e4f6a08b26f6e7cf098f4d1a4f909a9d9cbb2c3",
+      "git_blob": "cbc86acc4b6d49d7d04332678e20d3b7e430c674"
+    },
+    {
+      "path": "metrics-core/src/test/java/com/codahale/metrics/DefaultSettableGaugeTest.java",
+      "url": "https://raw.githubusercontent.com/dropwizard/metrics/b1eefab928c6e783320780ae457e3438285b1d91/metrics-core/src/test/java/com/codahale/metrics/DefaultSettableGaugeTest.java",
+      "sha256": "9f7cca733d40cb64a68fbb5383baa55f8383067798f4c5f21f21c739d704f4bd",
+      "git_blob": "c6cdb3f390deefd7f96e1a2c89dc30b061886849"
+    }
+  ]
+}

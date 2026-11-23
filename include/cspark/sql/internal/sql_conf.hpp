@@ -1,0 +1,147 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+// Source: sql/catalyst/.../internal/SQLConf.scala companion and instance core.
+#pragma once
+#include "cspark/configuration/config_builder.hpp"
+#include "cspark/sql/internal/sql_api_conf.hpp"
+#include "cspark/configuration/spark_conf.hpp"
+#include <map>
+#include <mutex>
+#include <set>
+namespace cspark::sql::internal {
+namespace config = cspark::internal::config;
+class UnsupportedSQLConfPath : public std::logic_error {
+public:
+    explicit UnsupportedSQLConfPath(const std::string &message) : std::logic_error("Unsupported SQLConf path: " + message) {}
+};
+// Native observations of SparkContext.getActive/eventThread and Utils.isTesting.
+// The host owns these facts; SQLConf does not create another scheduler authority.
+class SQLConfRuntime {
+public:
+    virtual ~SQLConfRuntime() = default;
+    virtual bool is_scheduler_event_loop_thread() const = 0;
+    virtual bool is_testing() const = 0;
+};
+class SQLConfModule;
+class SQLConf : public SqlApiConf {
+public:
+    using Ptr = std::shared_ptr<SQLConf>;
+    using Entries = std::map<std::string, std::string>;
+    using Overrides = std::vector<std::pair<std::string, std::string>>;
+    using Warning = std::function<void(const std::string &)>;
+    explicit SQLConf(Warning warning = {});
+    virtual ~SQLConf() = default;
+    SQLConf(const SQLConf &) = delete;
+    SQLConf &operator=(const SQLConf &) = delete;
+    using Getter = std::function<Ptr()>;
+    static Ptr get();
+    static Ptr get_fallback_conf();
+    static void set_sql_conf_getter(Getter);
+    static void set_runtime(std::shared_ptr<const SQLConfRuntime>);
+    template<class F> static decltype(auto) with_existing_conf(Ptr conf, F &&action) {
+        ExistingScope scope(std::move(conf));
+        return std::forward<F>(action)();
+    }
+    bool ansi_enabled() const override;
+    bool case_sensitive_analysis() const override;
+    int32_t max_to_string_fields() const override;
+    bool set_ops_precedence_enforced() const override;
+    bool exponent_literal_as_decimal_enabled() const override;
+    bool enforce_reserved_keywords() const override;
+    bool double_quoted_identifiers() const override;
+    NativeType timestamp_type() const override;
+    bool allow_negative_scale_of_decimal_enabled() const override;
+    bool char_varchar_as_string() const override;
+    bool preserve_char_varchar_type_info() const override;
+    bool datetime_java8_api_enabled() const override;
+    std::string session_local_time_zone() const override;
+    LegacyBehaviorPolicy legacy_time_parser_policy() const override;
+    int32_t stack_traces_in_dataframe_context() const override;
+    bool dataframe_query_context_enabled() const override;
+    bool legacy_allow_untyped_scala_udfs() const override;
+    static config::ConfigBuilder::Ptr build_conf(std::string key);
+    static config::ConfigBuilder::Ptr build_static_conf(std::string key);
+    static config::ConfigEntryNode::Ptr get_config_entry(const std::string &);
+    static std::vector<config::ConfigEntryNode::Ptr> get_config_entries();
+    static bool contains_config_entry(const config::ConfigEntryNode &);
+    static bool contains_config_key(const std::string &);
+    static void unregister(const config::ConfigEntryNode &); // Source test-only SQL registration removal.
+    static void register_static_config_key(const std::string &);
+    static bool is_static_config_key(const std::string &);
+    static void merge_non_static_sql_configs(SQLConf &, const Entries &);
+    static void merge_spark_conf(SQLConf &, const cspark::ReadOnlySparkConf &);
+    void set_conf_string(const std::string &, const std::string &);
+    void set_conf(const Entries &);
+    template<class T> void set_conf(const config::ConfigEntry<T> &entry, const T &value) {
+        require_registered(entry);
+        const auto converted = entry.string_converter(value);
+        if (!converted) throw UnsupportedSQLConfPath("null converted setting value");
+        set_conf_with_check(entry.key, *converted);
+    }
+    // Spark String may be null for a registered, unset OptionalConfigEntry.
+    std::optional<std::string> get_conf_string(const std::string &) const;
+    std::optional<std::string> get_conf_string(const std::string &, std::optional<std::string> default_value) const;
+    template<class T> T get_conf(const config::ConfigEntry<T> &entry) const {
+        require_registered(entry);
+        return entry.read_from(config_reader());
+    }
+    template<class T> T get_conf(const config::ConfigEntry<T> &entry, const T &default_value) const {
+        require_registered(entry);
+        const auto value = raw_get(entry.key);
+        return value ? entry.value_converter(*value) : default_value;
+    }
+    bool contains(const std::string &) const;
+    Entries get_all_confs() const;
+    virtual void unset_conf(const std::string &);
+    void unset_conf(const config::ConfigEntryNode &entry) { unset_conf(entry.key); }
+    virtual void clear();
+    virtual Ptr clone() const;
+    // Native string-domain of source test-only value.toString overrides.
+    virtual Ptr copy(const Overrides &) const;
+    bool is_modifiable(const std::string &) const;
+protected:
+    virtual void with_settings_lock(const std::function<void()> &) const;
+    virtual void set_conf_with_check(const std::string &, const std::string &);
+    virtual std::optional<std::string> raw_get(const std::string &) const;
+    virtual Entries raw_snapshot() const;
+    virtual const config::ConfigReader &config_reader() const;
+private:
+    class ExistingScope {
+    public:
+        explicit ExistingScope(Ptr);
+        ~ExistingScope();
+        ExistingScope(const ExistingScope &) = delete;
+        ExistingScope &operator=(const ExistingScope &) = delete;
+    private:
+        Ptr previous_;
+    };
+    static thread_local Ptr existing_conf_;
+    struct Settings {
+        std::recursive_mutex mutex;
+        Entries values;
+    };
+    friend class SQLConfModule;
+    static config::ConfigBuilder::Ptr build_conf_raw(std::string);
+    static void register_entry(config::ConfigEntryNode::Ptr);
+    static void require_registered(const config::ConfigEntryNode &);
+    void log_deprecation_warning(const std::string &) const;
+    const std::shared_ptr<Settings> settings_;
+    const config::ConfigReader reader_;
+    const Warning warning_;
+};
+} // namespace cspark::sql::internal

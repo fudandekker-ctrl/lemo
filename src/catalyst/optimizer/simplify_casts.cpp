@@ -1,0 +1,65 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/catalyst/optimizer/simplify_casts.hpp"
+#include "cspark/catalyst/expressions/null_expressions.hpp"
+namespace cspark::catalyst {
+namespace {
+bool widening(const Cast &cast) { return cast.binding_matches_input() && cast.native_binding()->safe_numeric_widening; }
+bool nullable_collection_relaxation(const Cast &cast) {
+    const auto &from = cast.child()->type_annotations(), &to = cast.type_annotations();
+    if (!from || !to || !from->contains_null() || !to->contains_null() || *from->contains_null() || !*to->contains_null()) return false;
+    const auto id = cast.data_type().id();
+    if (id != duckdb::LogicalTypeId::LIST && id != duckdb::LogicalTypeId::ARRAY && id != duckdb::LogicalTypeId::MAP) return false;
+    if (from->children().size() != to->children().size()) return false;
+    for (size_t i = 0; i < from->children().size(); ++i)
+        if (!same_type_annotations(from->children()[i], to->children()[i])) return false;
+    return true;
+}
+}
+LogicalPlan::Ptr SimplifyCasts::apply(const Ptr &plan) const {
+    if (!plan) throw std::invalid_argument("null SimplifyCasts plan");
+    return plan->transform_all_expressions_with_pruning([](const TreePatternBits &bits) { return bits.contains_pattern(TreePattern::CAST); }, rule_id(),
+        [&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
+            if (const auto *cast = dynamic_cast<const Cast *>(expression.get())) {
+                if (!cast->binding_matches_input()) return {};
+                if (cast->native_binding()->identity && cast->child()->data_type().EqualsIncludingCollation(cast->data_type()) &&
+                    same_type_annotations(cast->child()->type_annotations(), cast->type_annotations())) return cast->child();
+                if (const auto *inner = dynamic_cast<const Cast *>(cast->child().get())) if (widening(*inner) && widening(*cast)) {
+                    if (!bindings_.is_safe_numeric_widening) throw std::logic_error("SimplifyCasts native widening qualification service is not configured");
+                    if (!bindings_.is_safe_numeric_widening(inner->child()->data_type(), cast->data_type())) return {};
+                    if (!bindings_.bind_cast) throw std::logic_error("SimplifyCasts native rebind service is not configured");
+                    auto candidate = std::dynamic_pointer_cast<const Cast>(cast->with_new_children({inner->child()}));
+                    auto rebound = bindings_.bind_cast(candidate);
+                    if (!rebound || rebound->child() != candidate->child() || rebound->mode() != candidate->mode() ||
+                        !rebound->data_type().EqualsIncludingCollation(candidate->data_type()) ||
+                        !same_type_annotations(rebound->type_annotations(), candidate->type_annotations()) || !rebound->binding_matches_input())
+                        throw std::logic_error("SimplifyCasts native binder returned an incompatible descriptor");
+                    // A separately registered direct cast can differ from both original edges.
+                    if (widening(*rebound)) return rebound;
+                    return {};
+                }
+                if (cast->native_binding()->identity && cast->child()->data_type().EqualsIncludingCollation(cast->data_type()) && nullable_collection_relaxation(*cast)) return cast->child();
+                return {};
+            }
+            if (const auto *check = dynamic_cast<const IsNotNull *>(expression.get()))
+                if (const auto *cast = dynamic_cast<const Cast *>(check->child().get()))
+                    if (widening(*cast)) return std::make_shared<IsNotNull>(cast->child());
+            return {};
+        });
+}
+} // namespace cspark::catalyst

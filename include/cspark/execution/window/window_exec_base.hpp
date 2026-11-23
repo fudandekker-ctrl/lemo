@@ -1,0 +1,50 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#pragma once
+#include "cspark/execution/spark_plan.hpp"
+namespace cspark::execution::window {
+// WindowExecBase.scala. Only permanent planning properties are implemented;
+// frame evaluation, native memory management and spill remain Task-local work.
+class WindowExecBase : public UnaryExecNode {
+public:
+    using NamedList = std::vector<std::shared_ptr<const catalyst::NamedExpression>>;
+    virtual const NamedList &window_expressions() const = 0;
+    virtual const Expressions &partition_spec() const = 0;
+    virtual const catalyst::SortOrder::Ordering &order_spec() const = 0;
+    Attributes output() const override {
+        auto result = child()->output();
+        for (const auto &window : window_expressions()) result.push_back(window->to_attribute());
+        return result;
+    }
+    std::vector<std::shared_ptr<const catalyst::Distribution>> required_child_distribution() const override {
+        if (partition_spec().empty()) return {std::make_shared<catalyst::AllTuples>()};
+        return {std::make_shared<catalyst::ClusteredDistribution>(partition_spec())};
+    }
+    std::vector<catalyst::SortOrder::Ordering> required_child_ordering() const override {
+        catalyst::SortOrder::Ordering result;
+        for (const auto &partition : partition_spec())
+            result.push_back(std::make_shared<catalyst::SortOrder>(partition, catalyst::SortDirection::ascending()));
+        result.insert(result.end(), order_spec().begin(), order_spec().end());
+        return {result};
+    }
+    catalyst::SortOrder::Ordering output_ordering() const override { return child()->output_ordering(); }
+    catalyst::PartitioningPtr output_partitioning() const override { return child()->output_partitioning(); }
+protected:
+    explicit WindowExecBase(Ptr child) : UnaryExecNode(std::move(child)) {}
+};
+} // namespace cspark::execution::window

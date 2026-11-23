@@ -1,0 +1,115 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// Fixed Spark 4.0.1 SQLConf.scala: API-facing declarations and getters.
+#include "cspark/sql/internal/sql_conf.hpp"
+#include "cspark/sql/internal/sql_conf_module.hpp"
+#include "cspark/sql/internal/sql_api_conf_helper.hpp"
+#include <cstdlib>
+#include <atomic>
+namespace cspark::sql::internal {
+namespace {
+bool default_ansi() {
+    const auto *value = std::getenv("SPARK_ANSI_SQL_MODE");
+    return !value || std::string(value) != "false";
+}
+std::string root_upper(std::string value) {
+    for (auto &byte : value) {
+        const auto code = static_cast<unsigned char>(byte);
+        if (code > 127) throw UnsupportedSQLConfPath("Unicode ROOT uppercase configuration qualification is not ported");
+        if (byte >= 'a' && byte <= 'z') byte = static_cast<char>(byte - 'a' + 'A');
+    }
+    return value;
+}
+std::string qualify_timezone(std::string) {
+    throw UnsupportedSQLConfPath("native time zone validation/structured TIME_ZONE qualification is not connected");
+}
+std::string default_timezone() {
+    throw UnsupportedSQLConfPath("native default time zone is not connected");
+}
+}
+config::ConfigBuilder::Ptr SQLConfModule::declaration(const std::string &key, const std::string &doc,
+    const std::string &version, bool internal) {
+    auto builder = SQLConf::build_conf_raw(key);
+    builder->doc(doc).version(version);
+    if (internal) builder->internal();
+    return builder;
+}
+SQLConfModule::SQLConfModule()
+    : case_sensitive_analysis(declaration("spark.sql.caseSensitive", "Whether the query analyzer should be case sensitive or not. Default to case insensitive. It is highly discouraged to turn on case sensitive mode.", "1.4.0", true)->boolean_conf().create_with_default(false)),
+      session_local_time_zone(declaration("spark.sql.session.timeZone", "The ID of session local timezone in the format of either region-based zone IDs or zone offsets. Region IDs must have the form 'area/city', such as 'America/Los_Angeles'. Zone offsets must be in the format '(+|-)HH', '(+|-)HH:mm' or '(+|-)HH:mm:ss', e.g '-08', '+01:00' or '-13:33:33'. Also 'UTC' and 'Z' are supported as aliases of '+00:00'. Other short names are not recommended to use because they can be ambiguous.", "2.2.0", false)->string_conf().transform(qualify_timezone).create_with_default_function(default_timezone)),
+      ansi_enabled(declaration("spark.sql.ansi.enabled", "When true, Spark SQL uses an ANSI compliant dialect instead of being Hive compliant. For example, Spark will throw an exception at runtime instead of returning null results when the inputs to a SQL operator/function are invalid. For full details of this dialect, you can find them in the section \"ANSI Compliance\" of Spark's documentation. Some ANSI dialect features may be not from the ANSI SQL standard directly, but their behaviors align with ANSI SQL's style", "3.0.0", false)->boolean_conf().create_with_default(default_ansi())),
+      enforce_reserved_keywords(declaration("spark.sql.ansi.enforceReservedKeywords", "When true and 'spark.sql.ansi.enabled' is true, the Spark SQL parser enforces the ANSI reserved keywords and forbids SQL queries that use reserved keywords as alias names and/or identifiers for table, view, function, etc.", "3.3.0", false)->boolean_conf().create_with_default(false)),
+      double_quoted_identifiers(declaration("spark.sql.ansi.doubleQuotedIdentifiers", "When true and 'spark.sql.ansi.enabled' is true, Spark SQL reads literals enclosed in double quoted (\") as identifiers. When false they are read as string literals.", "3.4.0", false)->boolean_conf().create_with_default(false)),
+      set_ops_precedence_enforced(declaration("spark.sql.legacy.setopsPrecedence.enabled", "When set to true and the order of evaluation is not specified by parentheses, the set operations are performed from left to right as they appear in the query. When set to false and order of evaluation is not specified by parentheses, INTERSECT operations are performed before any UNION, EXCEPT and MINUS operations.", "2.4.0", true)->boolean_conf().create_with_default(false)),
+      exponent_literal_as_decimal_enabled(declaration("spark.sql.legacy.exponentLiteralAsDecimal.enabled", "When set to true, a literal with an exponent (e.g. 1E-30) would be parsed as Decimal rather than Double.", "3.0.0", true)->boolean_conf().create_with_default(false)),
+      allow_negative_scale_of_decimal_enabled(declaration("spark.sql.legacy.allowNegativeScaleOfDecimal", "When set to true, negative scale of Decimal type is allowed. For example, the type of number 1E10BD under legacy mode is DecimalType(2, -9), but is Decimal(11, 0) in non legacy mode.", "3.0.0", true)->boolean_conf().create_with_default(false)),
+      legacy_allow_untyped_scala_udfs(declaration("spark.sql.legacy.allowUntypedScalaUDF", "When set to true, user is allowed to use org.apache.spark.sql.functions. udf(f: AnyRef, dataType: DataType). Otherwise, an exception will be thrown at runtime.", "3.0.0", true)->boolean_conf().create_with_default(false)),
+      max_to_string_fields(declaration("spark.sql.debug.maxToStringFields", "Maximum number of fields of sequence-like entries can be converted to strings in debug output. Any elements beyond the limit will be dropped and replaced by a  \"... N more fields\" placeholder.", "3.0.0", false)->int_conf().create_with_default(25)),
+      timestamp_type(declaration("spark.sql.timestampType", "Configures the default timestamp type of Spark SQL, including SQL DDL, Cast clause, type literal and the schema inference of data sources. Setting the configuration as TIMESTAMP_NTZ will use TIMESTAMP WITHOUT TIME ZONE as the default type while putting it as TIMESTAMP_LTZ will use TIMESTAMP WITH LOCAL TIME ZONE. Before the 3.4.0 release, Spark only supports the TIMESTAMP WITH LOCAL TIME ZONE type.", "3.4.0", false)->string_conf().transform(root_upper).check_values({"TIMESTAMP_LTZ", "TIMESTAMP_NTZ"}).create_with_default("TIMESTAMP_LTZ")),
+      datetime_java8_api_enabled(declaration("spark.sql.datetime.java8API.enabled", "If the configuration property is set to true, java.time.Instant and java.time.LocalDate classes of Java 8 API are used as external types for Catalyst's TimestampType and DateType. If it is set to false, java.sql.Timestamp and java.sql.Date are used for the same purpose.", "3.0.0", false)->boolean_conf().create_with_default(false)),
+      legacy_time_parser_policy(declaration("spark.sql.legacy.timeParserPolicy", "When LEGACY, java.text.SimpleDateFormat is used for formatting and parsing dates/timestamps in a locale-sensitive manner, which is the approach before Spark 3.0. When set to CORRECTED, classes from java.time.* packages are used for the same purpose. When set to EXCEPTION, RuntimeException is thrown when we will get different results. The default is CORRECTED.", "3.0.0", true)->string_conf().transform(root_upper).check_values({"EXCEPTION", "LEGACY", "CORRECTED"}).create_with_default("CORRECTED")),
+      char_varchar_as_string(declaration("spark.sql.legacy.charVarcharAsString", "When true, Spark treats CHAR/VARCHAR type the same as STRING type, which is the behavior of Spark 3.0 and earlier. This means no length check for CHAR/VARCHAR type and no padding for CHAR type when writing data to the table.", "3.1.0", true)->boolean_conf().create_with_default(false)),
+      preserve_char_varchar_type_info(declaration("spark.sql.preserveCharVarcharTypeInfo", "When true, Spark does not replace CHAR/VARCHAR types the STRING type, which is the default behavior of Spark 3.0 and earlier versions. This means the length checks for CHAR/VARCHAR types is enforced and CHAR type is also properly padded.", "4.0.0", false)->boolean_conf().create_with_default(false)),
+      stack_traces_in_dataframe_context(declaration("spark.sql.stackTracesInDataFrameContext", "The number of non-Spark stack traces in the captured DataFrame query context.", "4.0.0", false)->int_conf().check_value([](int32_t value) { return value > 0; }, "The number of stack traces in the DataFrame context must be positive.").create_with_default(1)),
+      dataframe_query_context_enabled(declaration("spark.sql.dataFrameQueryContext.enabled", "Enable the DataFrame query context. This feature is enabled by default, but has a non-trivial performance overhead because of the stack trace collection.", "4.0.0", true)->boolean_conf().create_with_default(true)) {}
+const SQLConfModule &SQLConfModule::get() {
+    // A failed companion load is permanent, including already registered prefix fields.
+    struct State {
+        std::unique_ptr<SQLConfModule> value;
+        std::exception_ptr error;
+        std::shared_ptr<const SqlApiConfHelper::Getter> retired_getter;
+    };
+    static auto state = [] {
+        // A captured native object's destructor can reenter API.get. Keep the
+        // replaced getter alive until the C++ module initialization guard exits.
+        auto retired = SqlApiConfHelper::get_conf_getter();
+        try {
+            SqlApiConfHelper::set_conf_getter([] { return SQLConf::get(); });
+            return State{std::unique_ptr<SQLConfModule>(new SQLConfModule()), {}, std::move(retired)};
+        } catch (...) { return State{nullptr, std::current_exception(), std::move(retired)}; }
+    }();
+    auto retired = std::atomic_exchange(&state.retired_getter, std::shared_ptr<const SqlApiConfHelper::Getter>{});
+    if (state.error) std::rethrow_exception(state.error);
+    return *state.value;
+}
+bool SQLConf::ansi_enabled() const { return get_conf(*SQLConfModule::get().ansi_enabled); }
+bool SQLConf::case_sensitive_analysis() const { return get_conf(*SQLConfModule::get().case_sensitive_analysis); }
+int32_t SQLConf::max_to_string_fields() const { return get_conf(*SQLConfModule::get().max_to_string_fields); }
+bool SQLConf::set_ops_precedence_enforced() const { return get_conf(*SQLConfModule::get().set_ops_precedence_enforced); }
+bool SQLConf::exponent_literal_as_decimal_enabled() const { return get_conf(*SQLConfModule::get().exponent_literal_as_decimal_enabled); }
+bool SQLConf::allow_negative_scale_of_decimal_enabled() const { return get_conf(*SQLConfModule::get().allow_negative_scale_of_decimal_enabled); }
+bool SQLConf::char_varchar_as_string() const { return get_conf(*SQLConfModule::get().char_varchar_as_string); }
+bool SQLConf::preserve_char_varchar_type_info() const { return get_conf(*SQLConfModule::get().preserve_char_varchar_type_info); }
+bool SQLConf::datetime_java8_api_enabled() const { return get_conf(*SQLConfModule::get().datetime_java8_api_enabled); }
+int32_t SQLConf::stack_traces_in_dataframe_context() const { return get_conf(*SQLConfModule::get().stack_traces_in_dataframe_context); }
+bool SQLConf::dataframe_query_context_enabled() const { return get_conf(*SQLConfModule::get().dataframe_query_context_enabled); }
+bool SQLConf::legacy_allow_untyped_scala_udfs() const { return get_conf(*SQLConfModule::get().legacy_allow_untyped_scala_udfs); }
+std::string SQLConf::session_local_time_zone() const { return get_conf(*SQLConfModule::get().session_local_time_zone); }
+bool SQLConf::enforce_reserved_keywords() const { return ansi_enabled() && get_conf(*SQLConfModule::get().enforce_reserved_keywords); }
+bool SQLConf::double_quoted_identifiers() const { return ansi_enabled() && get_conf(*SQLConfModule::get().double_quoted_identifiers); }
+SqlApiConf::NativeType SQLConf::timestamp_type() const {
+    const auto kind = get_conf(*SQLConfModule::get().timestamp_type);
+    throw UnsupportedSQLConfPath("native SQL API timestamp type mapping is not connected: " + kind);
+}
+LegacyBehaviorPolicy SQLConf::legacy_time_parser_policy() const {
+    const auto value = get_conf(*SQLConfModule::get().legacy_time_parser_policy);
+    if (value == "EXCEPTION") return LegacyBehaviorPolicy::EXCEPTION;
+    if (value == "LEGACY") return LegacyBehaviorPolicy::LEGACY;
+    if (value == "CORRECTED") return LegacyBehaviorPolicy::CORRECTED;
+    throw std::logic_error("invalid validated LegacyBehaviorPolicy");
+}
+} // namespace cspark::sql::internal

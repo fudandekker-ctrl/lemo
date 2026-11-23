@@ -1,0 +1,55 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// Fixed Spark 4.0.1 NthValue descriptor; no C++ window update/evaluation kernel.
+#include "cspark/catalyst/expressions/nth_value.hpp"
+namespace cspark::catalyst {
+NthValue::NthValue(Ptr input, Ptr offset, bool ignore_nulls, Definition definition)
+    : BinaryLike(Children{std::move(input),std::move(offset)}),ignore_nulls_(ignore_nulls),definition_(std::move(definition)) {
+    if (!left() || !right()) throw std::invalid_argument("NthValue requires input and offset");
+}
+const Expression::Ptr &NthValue::default_value() const {
+    std::call_once(default_once_,[&] { default_=std::make_shared<Literal>(duckdb::Value(input()->data_type()),input()->type_annotations()); });
+    return default_;
+}
+TypeCheckResult NthValue::check_input_data_types() const {
+    auto check=ExpectsInputTypes::check_input_data_types(children(),input_types());
+    if (check.is_failure()) return check;
+    if (!offset()->foldable()) return {TypeCheckResult::Kind::DataTypeMismatch,"NON_FOLDABLE_INPUT",{{"inputName","offset"},{"inputExpr",offset()->sql()}}};
+    const auto value=IntegerLiteral::unapply(*offset());
+    if (!value) return {TypeCheckResult::Kind::Failure,"native NthValue non-literal offset qualification is not connected",{}};
+    if (*value<=0) return {TypeCheckResult::Kind::DataTypeMismatch,"VALUE_OUT_OF_RANGE",{{"exprName","offset"},{"valueRange","(0, 9223372036854775807]"},{"currentValue",std::to_string(*value)}}};
+    return {};
+}
+bool NthValue::binding_matches_input() const {
+    const auto value=IntegerLiteral::unapply(*offset());
+    return definition_ && children_resolved() && value && *value==definition_->offset() && ignore_nulls_==definition_->ignore_nulls() &&
+        input()->data_type().EqualsIncludingCollation(definition_->input_type());
+}
+namespace { [[noreturn]] void reject_buffer() { throw std::logic_error("NthValue window state/buffers belong to DuckDB"); } }
+duckdb::LogicalType NthValue::agg_buffer_schema() const { reject_buffer(); }
+AggregateFunction::BufferAttributes NthValue::agg_buffer_attributes() const { reject_buffer(); }
+AggregateFunction::BufferAttributes NthValue::input_agg_buffer_attributes() const { reject_buffer(); }
+std::string NthValue::sql() const { return "nth_value("+input()->sql()+", "+offset()->sql()+")"+(ignore_nulls_?" ignore nulls":""); }
+std::string NthValue::arg_string(size_t fields) const { return input()->simple_string(fields)+", "+offset()->simple_string(fields)+(ignore_nulls_?", true":", false"); }
+Expression::JsonFields NthValue::json_fields() const { return {{"ignoreNulls",ignore_nulls_?"true":"false"},{"nativeBound",binding_matches_input()?"true":"false"}}; }
+Expression::Ptr NthValue::copy_with_children(Children children) const { return std::make_shared<NthValue>(children.at(0),children.at(1),ignore_nulls_,definition_); }
+bool NthValue::same_parameters(const Expression &other) const {
+    const auto &nth=static_cast<const NthValue &>(other);
+    return ignore_nulls_==nth.ignore_nulls_ && ((!definition_&&!nth.definition_) || (definition_&&nth.definition_&&definition_->equals(*nth.definition_)));
+}
+size_t NthValue::parameter_hash() const { return std::hash<bool>{}(ignore_nulls_)^(definition_?definition_->hash_code():0); }
+} // namespace cspark::catalyst

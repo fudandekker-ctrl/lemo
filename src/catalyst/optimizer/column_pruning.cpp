@@ -1,0 +1,151 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/catalyst/optimizer/column_pruning.hpp"
+#include "cspark/catalyst/plans/logical/attach_distributed_sequence.hpp"
+#include "cspark/catalyst/plans/logical/merge_rows.hpp"
+#include "cspark/catalyst/plans/logical/cte_operators.hpp"
+#include "cspark/catalyst/plans/logical/object.hpp"
+#include "cspark/catalyst/expressions/subquery_expression.hpp"
+#include <limits>
+namespace cspark::catalyst {
+namespace {
+bool contains_structurally(const LogicalPlan::Attributes &attrs, const AttributePtr &attribute) {
+    return std::any_of(attrs.begin(), attrs.end(), [&](const AttributePtr &a) { return a->fast_equals(*attribute); });
+}
+template<class T> std::vector<T> selected(const std::vector<T> &fields, const AttributeSet &references) {
+    std::vector<T> result; for (const auto &field : fields) if (references.contains(*field)) result.push_back(field); return result;
+}
+}
+LogicalPlan::Ptr ColumnPruning::pruned_child(const Ptr &child, const AttributeSet &required) const {
+    if (child->output_set().subset_of(required)) return child;
+    auto options = options_.projection; options.empty_to_null_ordering_compatible = false;
+    const auto attrs = selected(child->output(), required);
+    return std::make_shared<Project>(Project::ProjectList(attrs.begin(), attrs.end()), child, options);
+}
+std::optional<LogicalPlan::Ptr> ColumnPruning::apply_locally(const Ptr &plan) const {
+    const auto *project = dynamic_cast<const Project *>(plan.get());
+    if (project) {
+        const auto &child = project->child(); const auto required = project->references();
+        if (const auto *lower = dynamic_cast<const Project *>(child.get())) {
+            if (!lower->output_set().subset_of(required)) return project->with_new_children({std::make_shared<Project>(selected(lower->project_list(), required), lower->child(), lower->projection_options())});
+        }
+        if (const auto *aggregate = dynamic_cast<const Aggregate *>(child.get())) {
+            if (!aggregate->output_set().subset_of(required)) return project->with_new_children({std::make_shared<Aggregate>(aggregate->grouping_expressions(), selected(aggregate->aggregate_expressions(), required), aggregate->child(), aggregate->hint())});
+        }
+        if (const auto *expand = dynamic_cast<const Expand *>(child.get())) {
+            if (!expand->output_set().subset_of(required)) {
+                const auto output = selected(expand->output(), required); const auto old = expand->output(); Expand::Projections projections;
+                for (const auto &projection : expand->projections()) {
+                    LogicalPlan::Expressions fields;
+                    for (size_t i = 0; i < std::min(projection.size(), old.size()); ++i) if (contains_structurally(output, old[i])) fields.push_back(projection[i]);
+                    projections.push_back(std::move(fields));
+                }
+                return project->with_new_children({std::make_shared<Expand>(std::move(projections), output, expand->child())});
+            }
+        }
+        if (const auto *sequence = dynamic_cast<const AttachDistributedSequence *>(child.get()))
+            if (!required.contains(*sequence->sequence_attr())) return project->with_new_children({pruned_child(sequence->child(), required)});
+    }
+    if (const auto *deserializer = dynamic_cast<const DeserializeToObject *>(plan.get()))
+        if (!deserializer->child()->output_set().subset_of(deserializer->references())) return deserializer->with_new_children({pruned_child(deserializer->child(), deserializer->references())});
+    if (const auto *aggregate = dynamic_cast<const Aggregate *>(plan.get()))
+        if (!aggregate->child()->output_set().subset_of(aggregate->references())) return aggregate->with_new_children({pruned_child(aggregate->child(), aggregate->references())});
+    // FlatMapGroupsInPandas requires the excluded Python/Arrow execution domain.
+    if (const auto *expand = dynamic_cast<const Expand *>(plan.get()))
+        if (!expand->child()->output_set().subset_of(expand->references())) return expand->with_new_children({pruned_child(expand->child(), expand->references())});
+    if (const auto *merge = dynamic_cast<const MergeRows *>(plan.get()))
+        if (!merge->child()->output_set().subset_of(merge->references())) return merge->with_new_children({pruned_child(merge->child(), merge->references())});
+    if (project) {
+        if (const auto *generate = dynamic_cast<const Generate *>(project->child().get())) {
+            if (!(project->references() == generate->output_set())) {
+                const auto required = project->references().difference(generate->produced_attributes()).united(generate->generator()->references());
+                const auto child = pruned_child(generate->child(), required);
+                const auto unrequired = generate->generator()->references().difference(project->references());
+                const auto output = child->output(); std::vector<int32_t> indices;
+                for (size_t i = 0; i < output.size(); ++i) if (unrequired.contains(*output[i])) {
+                    if (i > static_cast<size_t>(std::numeric_limits<int32_t>::max())) throw std::overflow_error("Generate child output exceeds source index domain");
+                    indices.push_back(static_cast<int32_t>(i));
+                }
+                return project->with_new_children({std::make_shared<Generate>(generate->generator(), std::move(indices), generate->outer(), generate->qualifier(), generate->generator_output(), child)});
+            }
+        }
+    }
+    if (auto result = GeneratorNestedColumnAliasing(options_).unapply(plan)) return result;
+    if (const auto *join = dynamic_cast<const Join *>(plan.get()))
+        if (LeftExistence::unapply(join->join_type())) return join->with_new_children({join->left(), pruned_child(join->right(), join->references())});
+    if (project) {
+        const auto &child = project->child(); const auto required = project->references();
+        if (dynamic_cast<const SetOperation *>(child.get()) || dynamic_cast<const Distinct *>(child.get())) return plan;
+        if (const auto *u = dynamic_cast<const Union *>(child.get())) {
+            if (!u->output_set().subset_of(required)) {
+                const auto &first = u->children().at(0); const auto output = pruned_child(first, required)->output(); const auto original = first->output(); LogicalPlan::Children children;
+                for (const auto &branch : u->children()) {
+                    Project::ProjectList fields; const auto branch_output = branch->output();
+                    for (size_t i = 0; i < branch_output.size(); ++i) if (contains_structurally(output, original.at(i))) fields.push_back(branch_output[i]);
+                    auto options = options_.projection; options.empty_to_null_ordering_compatible = false;
+                    children.push_back(std::make_shared<Project>(std::move(fields), branch, options));
+                }
+                return project->with_new_children({u->with_new_children(std::move(children))});
+            }
+            return plan;
+        }
+        if (const auto *window = dynamic_cast<const Window *>(child.get())) {
+            if (!window->window_output_set().subset_of(required)) {
+                auto fields = selected(window->window_expressions(), required);
+                const Ptr next = fields.empty() ? window->child() : std::make_shared<Window>(std::move(fields), window->partition_spec(), window->order_spec(), window->child(), window->hint());
+                return project->with_new_children({next});
+            }
+        }
+        if (const auto *cte = dynamic_cast<const WithCTE *>(child.get())) {
+            if (!cte->output_set().subset_of(required)) return project->with_new_children({cte->with_new_plan(pruned_child(cte->plan(), required))});
+            return plan;
+        }
+        if (dynamic_cast<const LeafNode *>(child.get())) return plan;
+        // UpdateEventTimeWatermarkColumn is a streaming descriptor outside
+        // the admitted native batch domain; no placeholder class-name guard.
+    }
+    if (auto result = NestedColumnAliasing(options_).unapply(plan)) return result;
+    if (project && !dynamic_cast<const Project *>(project->child().get())) {
+        const auto &child = project->child(); const auto required = child->references().united(project->references());
+        if (!child->input_set().subset_of(required)) {
+            LogicalPlan::Children children; for (const auto &grandchild : child->children()) children.push_back(pruned_child(grandchild, required));
+            return project->with_new_children({child->with_new_children(std::move(children))});
+        }
+        return plan;
+    }
+    return {};
+}
+LogicalPlan::Ptr ColumnPruning::remove_project_before_filter(const Ptr &plan) {
+    return plan->transform_up([](const Ptr &node) -> std::optional<Ptr> {
+        const auto *upper = dynamic_cast<const Project *>(node.get()); if (!upper) return {};
+        const auto *filter = dynamic_cast<const Filter *>(upper->child().get()); if (!filter) return {};
+        const auto *lower = dynamic_cast<const Project *>(filter->child().get()); if (!lower) return {};
+        if (!lower->output_set().subset_of(lower->child()->output_set())) return {};
+        if (!std::all_of(lower->project_list().begin(), lower->project_list().end(), [](const auto &field) { return dynamic_cast<const AttributeReference *>(field.get()) != nullptr; })) return {};
+        const auto child_output = lower->child()->output_set();
+        const bool conflict = filter->condition()->exists([&](const Expression::Ptr &e) { const auto *query = dynamic_cast<const SubqueryExpression<LogicalPlan> *>(e.get()); return query && !query->plan()->output_set().intersect(child_output).empty(); });
+        if (conflict) return {};
+        return upper->with_new_children({filter->with_new_children({lower->child()})});
+    });
+}
+LogicalPlan::Ptr ColumnPruning::apply(const Ptr &plan) const {
+    if (!plan) throw std::invalid_argument("null ColumnPruning plan");
+    const auto rewritten = plan->transform_with_pruning([](const TreePatternBits &) { return true; }, rule_id(), [&](const Ptr &node) { return apply_locally(node); });
+    return remove_project_before_filter(rewritten);
+}
+} // namespace cspark::catalyst

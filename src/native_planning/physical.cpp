@@ -1,5 +1,6 @@
 #include "cspark/common/startup_trace.hpp"
 #include "cspark/native_planning/physical.hpp"
+#include "cspark/native_planning/logical.hpp"
 #include "cspark/native_planning/optimizer.hpp"
 #include "cspark/native_planning/runtime.hpp"
 #include "cspark/native_planning/task.hpp"
@@ -4175,6 +4176,11 @@ std::optional<NativeLogicalPlan> NativePlanningSession::Impl::build_logical_plan
     const auto sources = [&] { StartupTrace timing("master","native.bind_sources");
         return native_query_detail::bind_sources(*connection, query, fixed, binding_options(options)); }();
     for (const auto &source : sources) import_source(source, fixed.at(source.identity));
+
+    if (options.owned_logical) {
+        auto owned = logical::analyze(*connection, query);
+        return logical::lower(*connection, owned);
+    }
 
     auto statement = d::make_uniq<d::SelectStatement>();
     statement->node = [&] { StartupTrace timing("master","native.build_ast");

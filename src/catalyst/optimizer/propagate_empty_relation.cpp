@@ -1,0 +1,153 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/catalyst/optimizer/propagate_empty_relation.hpp"
+#include "cspark/catalyst/expressions/literal.hpp"
+#include "cspark/catalyst/expressions/generators.hpp"
+#include <algorithm>
+namespace cspark::catalyst {
+bool PropagateEmptyRelationBase::is_empty(const Ptr &plan) const {
+    const auto *local = dynamic_cast<const LocalRelation *>(plan.get());
+    return local && local->max_rows() == 0;
+}
+bool PropagateEmptyRelationBase::non_empty(const Ptr &plan) const {
+    const auto *local = dynamic_cast<const LocalRelation *>(plan.get());
+    return local && local->max_rows() > 0;
+}
+LogicalPlan::Ptr PropagateEmptyRelationBase::empty(const Ptr &plan) const {
+    return std::make_shared<LocalRelation>(plan->output(), nullptr, plan->is_streaming());
+}
+Project::ProjectList PropagateEmptyRelationBase::null_value_project_list(const Ptr &plan) const {
+    Project::ProjectList expressions;
+    for (const auto &attribute : plan->output()) {
+        auto value = cast(std::make_shared<Literal>(duckdb::Value(duckdb::LogicalType::SQLNULL)), attribute->data_type());
+        expressions.push_back(std::make_shared<Alias>(std::move(value), attribute->name(), attribute->expr_id()));
+    }
+    return expressions;
+}
+LogicalPlan::Ptr PropagateEmptyRelationBase::project(Project::ProjectList expressions, const Ptr &child) const {
+    auto options = projection_; options.empty_to_null_ordering_compatible = false;
+    return std::make_shared<Project>(std::move(expressions), child, options);
+}
+std::optional<LogicalPlan::Ptr> PropagateEmptyRelationBase::common_apply_func(const Ptr &plan) const {
+    if (const auto *u = dynamic_cast<const Union *>(plan.get())) {
+        LogicalPlan::Children remaining;
+        for (const auto &child : u->children()) if (!is_empty(child)) remaining.push_back(child);
+        if (remaining.size() == u->children().size()) return {};
+        if (remaining.empty()) return empty(plan);
+        Ptr next = remaining.size() == 1 ? remaining.front() :
+            std::make_shared<Union>(std::move(remaining), false, false, u->options());
+        const auto before = u->output(), after = next->output();
+        const auto width = std::min(before.size(), after.size());
+        bool same_ids = true;
+        for (size_t i = 0; i < width; ++i) if (before[i]->expr_id() != after[i]->expr_id()) { same_ids = false; break; }
+        if (same_ids) return next;
+        Project::ProjectList aliases;
+        for (size_t i = 0; i < width; ++i) {
+            if (before[i]->expr_id() == after[i]->expr_id()) aliases.push_back(after[i]);
+            else {
+                std::optional<Metadata> metadata;
+                if (before[i]->metadata() != after[i]->metadata()) metadata = before[i]->metadata();
+                aliases.push_back(std::make_shared<Alias>(after[i], before[i]->name(), before[i]->expr_id(),
+                    std::vector<std::string>{}, std::move(metadata)));
+            }
+        }
+        return project(std::move(aliases), next);
+    }
+    if (const auto *join = dynamic_cast<const Join *>(plan.get())) {
+        if (join->left()->is_streaming() || join->right()->is_streaming()) return {};
+        const bool le = is_empty(join->left()), re = is_empty(join->right());
+        const bool false_condition = join->condition() && (*join->condition())->fast_equals(*Literal::false_literal());
+        const auto &type = *join->join_type();
+        const bool left_outer = dynamic_cast<const LeftOuter *>(&type), right_outer = dynamic_cast<const RightOuter *>(&type);
+        const bool full = dynamic_cast<const FullOuter *>(&type), semi = dynamic_cast<const LeftSemi *>(&type);
+        const bool anti = dynamic_cast<const LeftAnti *>(&type);
+        if (le || re || false_condition) {
+            if (dynamic_cast<const InnerLike *>(&type)) return empty(plan);
+            if ((left_outer || semi || anti) && le) return empty(plan);
+            if (semi && (re || false_condition)) return empty(plan);
+            if (anti && (re || false_condition) && can_execute_without_join(join->left())) return join->left();
+            if (full && le && re) return empty(plan);
+            auto with_right_nulls = [&] {
+                auto fields = join->left()->output();
+                Project::ProjectList list(fields.begin(), fields.end());
+                auto nulls = null_value_project_list(join->right()); list.insert(list.end(), nulls.begin(), nulls.end());
+                return project(std::move(list), join->left());
+            };
+            auto with_left_nulls = [&] {
+                auto list = null_value_project_list(join->left()); auto fields = join->right()->output();
+                list.insert(list.end(), fields.begin(), fields.end());
+                return project(std::move(list), join->right());
+            };
+            if ((left_outer || full) && re && can_execute_without_join(join->left())) return with_right_nulls();
+            if (right_outer && re) return empty(plan);
+            if ((right_outer || full) && le && can_execute_without_join(join->right())) return with_left_nulls();
+            if (left_outer && false_condition && can_execute_without_join(join->left())) return with_right_nulls();
+            if (right_outer && false_condition && can_execute_without_join(join->right())) return with_left_nulls();
+        } else {
+            if (semi && !join->condition() && non_empty(join->right()) && can_execute_without_join(join->left()))
+                return join->left();
+            if (anti && !join->condition() && non_empty(join->right())) return empty(plan);
+        }
+        return plan;
+    }
+    const auto *unary = dynamic_cast<const UnaryNode *>(plan.get());
+    if (!unary || !is_empty(unary->child())) return {};
+    if (dynamic_cast<const Project *>(unary) || dynamic_cast<const Filter *>(unary) ||
+        dynamic_cast<const Sort *>(unary) || dynamic_cast<const Offset *>(unary) ||
+        dynamic_cast<const Sample *>(unary) || dynamic_cast<const Expand *>(unary) || dynamic_cast<const Window *>(unary) ||
+        dynamic_cast<const RebalancePartitions *>(unary)) return empty(plan);
+    if ((dynamic_cast<const GlobalLimit *>(unary) || dynamic_cast<const LocalLimit *>(unary)) && !plan->is_streaming())
+        return empty(plan);
+    if (dynamic_cast<const RepartitionOperation *>(unary)) {
+        if (!plan->get_tag_value(root_repartition)) return empty(plan);
+        plan->unset_tag_value(root_repartition);
+        return plan;
+    }
+    if (const auto *aggregate = dynamic_cast<const Aggregate *>(unary)) {
+        if (!aggregate->grouping_expressions().empty() && !plan->is_streaming()) return empty(plan);
+    }
+    if (const auto *generate = dynamic_cast<const Generate *>(unary)) {
+        if (dynamic_cast<const Explode *>(generate->generator().get())) return empty(plan);
+    }
+    // The typed LogicalQueryStage exists; its empty-propagation branch is not wired yet.
+    return plan;
+}
+bool PropagateEmptyRelationBase::user_specified_repartition(const Ptr &plan) const {
+    if (dynamic_cast<const Repartition *>(plan.get())) return true;
+    if (const auto *r = dynamic_cast<const RepartitionByExpression *>(plan.get()))
+        return r->opt_num_partitions().has_value() || !r->partition_expressions().empty();
+    return false;
+}
+LogicalPlan::Ptr PropagateEmptyRelationBase::add_tag_for_root_repartition(const Ptr &plan) const {
+    if (!plan->tree_pattern_bits().contains_pattern(TreePattern::REPARTITION_OPERATION)) return plan;
+    if (dynamic_cast<const Project *>(plan.get()) || dynamic_cast<const Filter *>(plan.get()))
+        return plan->map_children([&](const Ptr &child) { return add_tag_for_root_repartition(child); });
+    if (user_specified_repartition(plan)) plan->set_tag_value(root_repartition, std::monostate{});
+    // DeserializeToObject's corresponding source traversal is not ported yet.
+    return plan;
+}
+LogicalPlan::Ptr PropagateEmptyRelationBase::apply(const Ptr &plan) const {
+    if (!plan) throw std::invalid_argument("null empty-relation propagation plan");
+    return apply_internal(add_tag_for_root_repartition(plan));
+}
+LogicalPlan::Ptr PropagateEmptyRelation::apply_internal(const Ptr &plan) const {
+    return plan->transform_up_with_pruning([](const TreePatternBits &bits) {
+        return bits.contains_pattern(TreePattern::LOCAL_RELATION) || bits.contains_pattern(TreePattern::TRUE_OR_FALSE_LITERAL);
+    }, rule_id(), [&](const Ptr &node) { return common_apply_func(node); });
+}
+} // namespace cspark::catalyst

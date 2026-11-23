@@ -12,12 +12,13 @@
 <a id="1-决策与范围"></a>
 ## 决策与范围
 
-1. 不再以自建完整 LogicalPlan、Analyzer、表达式及单机优化器为默认路线。
-   首选直接复用固定 DuckDB 的 `SQLStatement` / `QueryNode`、Binder、Planner、
+长期目标改为 [C++ Spark 规划框架 + DuckDB 计算语义](planning/spark-framework.md)：cspark 拥有自有 LP、关系优化、物理规划和 AQE，DuckDB 提供语义绑定及任务内计算。该方向尚未实现；以下编号、链路和职责表描述当前生产实现，不代表长期继续以 DuckDB 全局 LP 为权威。阶段与切换条件见[迁移计划](../development/roadmap.md#spark-framework-migration)。
+
+1. 当前实现直接复用固定 DuckDB 的 `SQLStatement` / `QueryNode`、Binder、Planner、
    `LogicalOperator`、Expression 和选定 Optimizer 流程。
 2. cspark 负责固定全局来源、分布属性、网络成本、Exchange、分区、Stage/Task、
-   Attempt 输出、恢复和 AQE。Spark 是这些分布式机制的主要源码参照；不再要求
-   为复现 Catalyst 而重写 DuckDB 已提供的关系分析和优化。
+   Attempt 输出、恢复和 AQE。Spark 是这些分布式机制的主要源码参照；当前尚未实现
+   目标自有 LP 的完整关系分析和优化。
 3. PG 从 analyze/rewrite 后、业务 `standard_planner` 前的 Query 接入；
    协议、参数解码、权限、缓存、Describe、Portal 和系统查询仍由 PG 集成层承接。
 4. 查询交接使用 NativeQuery，来源与写入目标使用独立 SourceBinding；运行时采用 DuckDB 原生逻辑计划，加 cspark 的来源、字段及分布式边界描述。

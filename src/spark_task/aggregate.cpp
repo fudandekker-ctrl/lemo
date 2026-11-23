@@ -1,0 +1,201 @@
+#include "cspark/spark_task/aggregate.hpp"
+#include "cspark/native_planning/catalyst_aggregate.hpp"
+#include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/native_planning/catalyst_callable.hpp"
+#include "cspark/catalyst/expressions/apply_function_expression.hpp"
+#include "cspark/common/native_engine_identity.hpp"
+#include "cspark/execution/basic_physical_operators.hpp"
+#include "cspark/execution/expand_exec.hpp"
+#include "cspark/execution/sort_exec.hpp"
+#include "cspark/execution/exchange/exchange.hpp"
+#include "cspark/catalyst/expressions/literal.hpp"
+#include "cspark/execution/aggregate/sort_aggregate_exec.hpp"
+#include <duckdb/planner/operator/logical_aggregate.hpp>
+#include <duckdb/planner/operator/logical_projection.hpp>
+#include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/expression/bound_reference_expression.hpp>
+#include <duckdb/planner/expression_iterator.hpp>
+namespace cspark {
+namespace {
+namespace c = catalyst; namespace d = duckdb;
+void require(bool condition,const char *message) { if (!condition) throw std::invalid_argument(message); }
+bool merging(c::AggregateMode mode) { return mode==c::AggregateMode::Final || mode==c::AggregateMode::PartialMerge; }
+bool intermediate(c::AggregateMode mode) { return mode==c::AggregateMode::Partial || mode==c::AggregateMode::PartialMerge; }
+bool prepared_group_key(c::Expression::Ptr expression,const execution::SparkPlan::Ptr &child) {
+    while(auto alias=std::dynamic_pointer_cast<const c::Alias>(expression))expression=alias->child();
+    if(const auto apply=std::dynamic_pointer_cast<const c::ApplyFunctionExpression>(expression))
+        return is_native_grouping_callable(*apply->function());
+    const auto attribute=std::dynamic_pointer_cast<const c::Attribute>(expression);
+    if(!attribute || !child)return false;
+    const auto from_groups=[&](const auto &aggregate){
+        for(const auto &group:aggregate.grouping_expressions())
+            if(group->expr_id()==attribute->expr_id())return prepared_group_key(group,aggregate.child());
+        return false;
+    };
+    if(const auto *hash=dynamic_cast<const execution::aggregate::HashAggregateExec *>(child.get()))return from_groups(*hash);
+    if(const auto *sort=dynamic_cast<const execution::aggregate::SortAggregateExec *>(child.get()))return from_groups(*sort);
+    if(const auto *project=dynamic_cast<const execution::ProjectExec *>(child.get())){
+        for(const auto &result:project->project_list())
+            if(result->expr_id()==attribute->expr_id())return prepared_group_key(result,project->child());
+        return false;
+    }
+    if(const auto *expand=dynamic_cast<const execution::ExpandExec *>(child.get())){
+        const auto output=expand->output();
+        for(size_t i=0;i<output.size();++i)if(output[i]->expr_id()==attribute->expr_id()){
+            if(expand->projections().empty())return false;
+            for(const auto &projection:expand->projections()){
+                const auto literal=std::dynamic_pointer_cast<const c::Literal>(projection[i]);
+                if(literal && literal->value().IsNull())continue;
+                if(!prepared_group_key(projection[i],expand->child()))return false;
+            }
+            return true;
+        }
+        return false;
+    }
+    // Identity-preserving unary transport (Filter, Sort, Exchange) can carry
+    // a prepared key. Names and equal physical types alone are insufficient.
+    if((dynamic_cast<const execution::FilterExec *>(child.get()) || dynamic_cast<const execution::SortExec *>(child.get()) ||
+        dynamic_cast<const execution::exchange::Exchange *>(child.get())) && child->children().size()==1){
+        for(const auto &input:child->children()[0]->output())
+            if(input->expr_id()==attribute->expr_id())return prepared_group_key(expression,child->children()[0]);
+    }
+    return false;
+}
+d::unique_ptr<d::Expression> rebase(d::unique_ptr<d::Expression> expression,const d::vector<d::ColumnBinding> &bindings) {
+    d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(expression,[&](auto &reference,auto &node) {
+        require(reference.Index()<bindings.size(),"Native aggregate expression slot is outside its input layout");
+        node=d::make_uniq<d::BoundColumnRefExpression>(reference.GetReturnType(),bindings[reference.Index()]);
+    });
+    return expression;
+}
+}
+execution::aggregate::HashAggregateSupport qualify_native_hash_aggregate(d::Connection &connection,
+    const execution::aggregate::AggregateExecRequest &request) {
+    execution::aggregate::HashAggregateSupport support;
+    require(!request.is_streaming,"Native hash aggregate qualification supports batch plans only");
+    for(const auto &group:request.grouping_expressions){
+        require(group && group->resolved(),"Native hash aggregate requires resolved grouping expressions");
+        require(native_grouping_type_supported(connection,group->data_type()),"Native hash aggregate grouping type is unsupported");
+        const auto key=prepare_native_grouping_key(connection,d::make_uniq<d::BoundReferenceExpression>(group->data_type(),0));
+        require(!key.requires_representative || prepared_group_key(group,request.child),
+            "Native hash aggregate collation requires prepared grouping keys and representative outputs");
+        support.grouping_types.emplace_back(group->data_type(),group->type_annotations());
+    }
+    for(const auto &aggregate:request.aggregate_expressions){
+        require(bool(aggregate),"Native hash aggregate requires aggregate expressions");
+        const auto function=std::dynamic_pointer_cast<const c::NativeAggregateFunction>(aggregate->aggregate_function());
+        require(bool(function),"Native hash aggregate requires a frozen native function definition");
+        auto bound=restore_native_aggregate_function(connection,*function);
+        require(native_aggregate_properties(*bound).has_combine,"Native hash aggregate requires combinable native state");
+        for(const auto &buffer:function->agg_buffer_attributes()){
+            require(buffer->data_type().IsAggregateState(),"Native hash aggregate requires opaque native buffer state");
+            support.buffer_types.emplace_back(buffer->data_type(),buffer->type_annotations());
+        }
+    }
+    support.engine_build=native_engine_build_id;support.dialect=native_expression_dialect(connection);support.supported=true;return support;
+}
+duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_aggregate_phase(d::Connection &connection,
+    const execution::aggregate::AggregateExecRequest &request,d::unique_ptr<d::LogicalOperator> input,
+    NativeAggregateIndexes indexes,NativeAggregateDistinctInput distinct_input) {
+    require(bool(input) && bool(request.child),"Native aggregate phase requires an input subtree and planned child");
+    require(!request.is_streaming,"Native aggregate phase supports batch plans only");
+    require(request.initial_input_buffer_offset>=0,"Native aggregate input buffer offset is negative");
+    require(indexes.groups!=indexes.aggregates && indexes.groups!=indexes.evaluated && indexes.groups!=indexes.results &&
+        indexes.aggregates!=indexes.evaluated && indexes.aggregates!=indexes.results && indexes.evaluated!=indexes.results,
+        "Native aggregate table indexes must be distinct");
+    bool partial=false,final=false;
+    c::LogicalPlan::Attributes merge_inputs;
+    for (const auto &aggregate:request.aggregate_expressions) {
+        require(bool(aggregate),"Native aggregate phase has a null aggregate");
+        partial |= intermediate(aggregate->mode()); final |= !intermediate(aggregate->mode());
+        require(!aggregate->is_distinct() || distinct_input==NativeAggregateDistinctInput::PreparedByPlanner,
+            "Native aggregate DISTINCT requires planner-prepared input domains");
+        if (merging(aggregate->mode())) {
+            require(!aggregate->filter(),"Native merge phase must remove the original aggregate FILTER");
+            const auto fields=aggregate->aggregate_function()->input_agg_buffer_attributes();
+            merge_inputs.insert(merge_inputs.end(),fields.begin(),fields.end());
+        }
+    }
+    require(!(partial && final),"Native aggregate phase cannot mix Partial/PartialMerge with Final/Complete");
+    auto attributes=request.child->output();
+    input->ResolveOperatorTypes();
+    require(input->types.size()==attributes.size(),"Native aggregate input width differs from planned child");
+    for (size_t i=0;i<attributes.size();++i)
+        require(input->types[i].EqualsIncludingCollation(attributes[i]->data_type()),"Native aggregate input type differs from planned child");
+    require(merge_inputs.size()<=attributes.size(),"Native aggregate input buffer schema exceeds child width");
+    attributes.resize(attributes.size()-merge_inputs.size());
+    attributes.insert(attributes.end(),merge_inputs.begin(),merge_inputs.end());
+    const auto bindings=input->GetColumnBindings();
+    require(bindings.size()==attributes.size(),"Native aggregate input bindings differ from planned child width");
+    CatalystExpressionCompiler compiler(connection,c::AttributeSeq(attributes));
+    d::vector<d::unique_ptr<d::Expression>> calls;
+    size_t state_offset=static_cast<size_t>(request.initial_input_buffer_offset);
+    for (const auto &aggregate:request.aggregate_expressions) {
+        auto function=std::dynamic_pointer_cast<const c::NativeAggregateFunction>(aggregate->aggregate_function());
+        require(bool(function),"Native aggregate phase requires a bound native function definition");
+        auto restored=restore_native_aggregate_function(connection,*function,intermediate(aggregate->mode()) && !merging(aggregate->mode()));
+        if (merging(aggregate->mode())) {
+            require(state_offset<input->types.size() && input->types[state_offset].EqualsIncludingCollation(function->definition()->state_type()),
+                "Native aggregate input state identity or buffer offset differs from its definition");
+            d::vector<d::unique_ptr<d::Expression>> states;
+            states.push_back(d::make_uniq<d::BoundColumnRefExpression>(input->types[state_offset],bindings[state_offset]));
+            auto combine=bind_native_aggregate(connection,"main","combine_aggr",std::move(states));
+            require(combine->GetReturnType().EqualsIncludingCollation(function->definition()->state_type()),
+                "Native combine changed aggregate state identity");
+            calls.push_back(std::move(combine)); ++state_offset;
+        } else {
+            d::unique_ptr<d::Expression> call=std::move(restored);
+            std::vector<d::unique_ptr<d::Expression>> arguments;
+            for (const auto &child:function->children()) arguments.push_back(compiler.compile(child));
+            d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(call,[&](auto &reference,auto &node) {
+                require(reference.Index()<arguments.size() && reference.GetReturnType().EqualsIncludingCollation(arguments[reference.Index()]->GetReturnType()),
+                    "Native aggregate function slot/type differs from compiled argument");
+                node=arguments[reference.Index()]->Copy();
+            });
+            if (aggregate->filter()) call->Cast<d::BoundAggregateExpression>().GetFilterMutable()=compiler.compile(*aggregate->filter());
+            calls.push_back(rebase(std::move(call),bindings));
+        }
+    }
+    auto grouped=d::make_uniq<d::LogicalAggregate>(indexes.groups,indexes.aggregates,std::move(calls));
+    c::LogicalPlan::Attributes grouping;
+    for (const auto &group:request.grouping_expressions) {
+        grouped->groups.push_back(rebase(compiler.compile(group),bindings)); grouping.push_back(group->to_attribute());
+    }
+    grouped->children.push_back(std::move(input));
+    d::unique_ptr<d::LogicalOperator> root=std::move(grouped);
+    root->ResolveOperatorTypes();
+    if (!partial) {
+        require(request.aggregate_attributes.size()==request.aggregate_expressions.size(),"Native final aggregate attribute count differs from function count");
+        const auto output_bindings=root->GetColumnBindings();
+        d::vector<d::unique_ptr<d::Expression>> values;
+        for (size_t i=0;i<grouping.size();++i)
+            values.push_back(d::make_uniq<d::BoundColumnRefExpression>(root->types[i],output_bindings[i]));
+        for (size_t i=0;i<request.aggregate_expressions.size();++i) {
+            const auto position=grouping.size()+i;
+            d::unique_ptr<d::Expression> value=d::make_uniq<d::BoundColumnRefExpression>(root->types[position],output_bindings[position]);
+            if (request.aggregate_expressions[i]->mode()==c::AggregateMode::Final) {
+                d::vector<d::unique_ptr<d::Expression>> state; state.push_back(std::move(value));
+                value=bind_native_scalar(connection,"main","finalize",std::move(state));
+            }
+            require(value->GetReturnType().EqualsIncludingCollation(request.aggregate_attributes[i]->data_type()),"Native aggregate result type differs from planned aggregate attribute");
+            values.push_back(std::move(value));
+        }
+        auto evaluated=d::make_uniq<d::LogicalProjection>(indexes.evaluated,std::move(values));
+        evaluated->children.push_back(std::move(root)); root=std::move(evaluated);
+        auto result_attributes=grouping;
+        result_attributes.insert(result_attributes.end(),request.aggregate_attributes.begin(),request.aggregate_attributes.end());
+        CatalystExpressionCompiler result_compiler(connection,c::AttributeSeq(result_attributes));
+        d::vector<d::unique_ptr<d::Expression>> expressions;
+        const auto result_bindings=root->GetColumnBindings();
+        for (const auto &result:request.result_expressions)
+            expressions.push_back(rebase(result_compiler.compile(result),result_bindings));
+        auto results=d::make_uniq<d::LogicalProjection>(indexes.results,std::move(expressions));
+        results->children.push_back(std::move(root)); root=std::move(results);
+    }
+    root->ResolveOperatorTypes();
+    require(root->types.size()==request.result_expressions.size(),"Native aggregate phase output width differs from planned results");
+    for (size_t i=0;i<root->types.size();++i)
+        require(root->types[i].EqualsIncludingCollation(request.result_expressions[i]->data_type()),"Native aggregate phase output type differs from planned results");
+    return root;
+}
+} // namespace cspark

@@ -1,0 +1,195 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/rdd/task_context.hpp"
+#include "cspark/rdd/task_metrics.hpp"
+#include "cspark/rdd/metrics_system.hpp"
+#include <atomic>
+#include <sstream>
+
+namespace cspark {
+namespace {
+thread_local TaskContext *current_context = nullptr;
+std::recursive_mutex interrupt_monitor;
+std::string exception_message(std::exception_ptr error) {
+    if (!error) return {};
+    try { std::rethrow_exception(error); }
+    catch (const std::exception &e) { return e.what(); }
+    catch (...) { return "non-std exception"; }
+}
+std::string listener_message(const std::vector<util::ListenerError> &errors, std::exception_ptr previous) {
+    std::ostringstream message;
+    for (size_t i = 0; i < errors.size(); ++i) {
+        if (i) message << '\n';
+        if (errors.size() != 1) message << "Exception " << i << ": ";
+        message << exception_message(errors[i].error);
+    }
+    if (previous) message << "\n\nPrevious exception in task: " << exception_message(previous);
+    return message.str();
+}
+class CompletionClosure final : public util::TaskCompletionListener {
+public:
+    explicit CompletionClosure(TaskContext::Completion f) : f_(std::move(f)) {}
+    void on_task_completion(TaskContext &context) override { f_(context); }
+private: TaskContext::Completion f_;
+};
+class FailureClosure final : public util::TaskFailureListener {
+public:
+    explicit FailureClosure(TaskContext::Failure f) : f_(std::move(f)) {}
+    void on_task_failure(TaskContext &context, std::exception_ptr error) override { f_(context, error); }
+private: TaskContext::Failure f_;
+};
+} // namespace
+util::TaskCompletionListenerException::TaskCompletionListenerException(
+    std::vector<ListenerError> errors, std::exception_ptr previous)
+    : std::runtime_error(listener_message(errors, previous)), errors_(std::move(errors)), previous_error_(previous) {}
+TaskContext *TaskContext::get() { return current_context; }
+int32_t TaskContext::get_partition_id() { return get() ? get()->partition_id() : 0; }
+void TaskContext::set_task_context(TaskContext *context) { current_context = context; }
+void TaskContext::unset() { current_context = nullptr; }
+std::recursive_mutex &TaskContext::interruption_mutex() { return interrupt_monitor; }
+TaskContext &TaskContext::add_task_completion_listener(Completion f) {
+    return add_task_completion_listener(std::make_shared<CompletionClosure>(std::move(f)));
+}
+TaskContext &TaskContext::add_task_failure_listener(Failure f) {
+    return add_task_failure_listener(std::make_shared<FailureClosure>(std::move(f)));
+}
+TaskContextImpl::TaskContextImpl(int32_t stage, int32_t stage_attempt, int32_t partition,
+    int64_t task_attempt, int32_t attempt, int32_t partitions,
+    std::shared_ptr<memory::TaskMemoryManager> memory, std::shared_ptr<LocalProperties> properties,
+    std::shared_ptr<metrics::MetricsSystem> system, std::shared_ptr<executor::TaskMetrics> metrics,
+    int32_t cpus, Resources resources)
+    : metrics_system_(std::move(system)), stage_id_(stage), stage_attempt_number_(stage_attempt),
+      partition_id_(partition), task_attempt_id_(task_attempt), attempt_number_(attempt),
+      num_partitions_(partitions), cpus_(cpus), task_memory_manager_(std::move(memory)),
+      local_properties_(std::move(properties)), task_metrics_(std::move(metrics)), resources_(std::move(resources)) {}
+std::vector<std::shared_ptr<metrics::source::Source>> TaskContextImpl::get_metrics_sources(const std::string &name) const {
+    if (!metrics_system_) throw std::logic_error("TaskContext has no MetricsSystem");
+    return metrics_system_->get_sources_by_name(name);
+}
+void TaskContextImpl::register_accumulator(std::shared_ptr<util::AccumulatorV2Node> value) {
+    if (!task_metrics_) throw std::logic_error("TaskContext has no TaskMetrics for accumulator registration");
+    task_metrics_->register_accumulator(std::move(value));
+}
+bool TaskContextImpl::is_completed() const { std::lock_guard<std::mutex> guard(lock_); return completed_; }
+bool TaskContextImpl::is_failed() const { std::lock_guard<std::mutex> guard(lock_); return bool(failure_cause_); }
+bool TaskContextImpl::is_interrupted() const { return bool(std::atomic_load(&reason_if_killed_)); }
+TaskContext &TaskContextImpl::add_task_completion_listener(std::shared_ptr<util::TaskCompletionListener> listener) {
+    bool completed;
+    { std::lock_guard<std::mutex> guard(lock_); completion_callbacks_.push_back(std::move(listener)); completed = completed_; }
+    if (completed) invoke_listeners(ListenerKind::Completion, {});
+    return *this;
+}
+TaskContext &TaskContextImpl::add_task_failure_listener(std::shared_ptr<util::TaskFailureListener> listener) {
+    std::exception_ptr cause;
+    { std::lock_guard<std::mutex> guard(lock_); failure_callbacks_.push_back(std::move(listener)); cause = failure_cause_; }
+    if (cause) invoke_listeners(ListenerKind::Failure, cause);
+    return *this;
+}
+void TaskContextImpl::mark_task_failed(std::exception_ptr error) {
+    if (!error) throw std::invalid_argument("mark_task_failed requires a Throwable");
+    { std::lock_guard<std::mutex> guard(lock_); if (failure_cause_) return; failure_cause_ = error; }
+    invoke_listeners(ListenerKind::Failure, error);
+}
+void TaskContextImpl::mark_task_completed(std::exception_ptr error) {
+    { std::lock_guard<std::mutex> guard(lock_); if (completed_) return; completed_ = true; }
+    invoke_listeners(ListenerKind::Completion, error);
+}
+void TaskContextImpl::invoke_listeners(ListenerKind kind, std::exception_ptr error) {
+    {
+        std::lock_guard<std::mutex> guard(lock_);
+        if (listener_invocation_thread_) return;
+        listener_invocation_thread_ = std::this_thread::get_id();
+    }
+    std::vector<util::ListenerError> errors;
+    while (true) {
+        std::shared_ptr<util::TaskCompletionListener> completion;
+        std::shared_ptr<util::TaskFailureListener> failure;
+        {
+            std::lock_guard<std::mutex> guard(lock_);
+            const bool empty = kind == ListenerKind::Completion ? completion_callbacks_.empty() : failure_callbacks_.empty();
+            if (empty) { listener_invocation_thread_.reset(); break; }
+            if (kind == ListenerKind::Completion) {
+                completion = std::move(completion_callbacks_.back()); completion_callbacks_.pop_back();
+            } else {
+                failure = std::move(failure_callbacks_.back()); failure_callbacks_.pop_back();
+            }
+        }
+        try {
+            if (kind == ListenerKind::Completion) {
+                if (!completion) throw std::runtime_error("null TaskCompletionListener");
+                completion->on_task_completion(*this);
+            } else {
+                if (!failure) throw std::runtime_error("null TaskFailureListener");
+                failure->on_task_failure(*this, error);
+            }
+        } catch (...) {
+            util::ListenerError listener_error{std::current_exception(), {}};
+            { std::lock_guard<std::mutex> guard(lock_); listener_invocation_thread_.reset(); }
+            try { mark_task_failed(listener_error.error); }
+            catch (...) { listener_error.suppressed.push_back(std::current_exception()); }
+            {
+                std::lock_guard<std::mutex> guard(lock_);
+                if (!listener_invocation_thread_) listener_invocation_thread_ = std::this_thread::get_id();
+            }
+            errors.push_back(std::move(listener_error));
+        }
+    }
+    if (!errors.empty()) throw util::TaskCompletionListenerException(std::move(errors), error);
+}
+std::optional<std::string> TaskContextImpl::get_local_property(const std::string &key) const {
+    if (!local_properties_) throw std::logic_error("null task localProperties");
+    return local_properties_->get_property(key);
+}
+void TaskContextImpl::mark_interrupted(std::string reason) {
+    std::atomic_store(&reason_if_killed_, std::make_shared<const std::string>(std::move(reason)));
+}
+std::optional<std::string> TaskContextImpl::get_kill_reason() const {
+    const auto reason = std::atomic_load(&reason_if_killed_);
+    return reason ? std::optional<std::string>(*reason) : std::nullopt;
+}
+void TaskContextImpl::kill_task_if_interrupted() const {
+    const auto reason = get_kill_reason();
+    if (reason) throw TaskKilledException(*reason);
+}
+void TaskContextImpl::set_fetch_failed(std::shared_ptr<shuffle::FetchFailedException> error) { std::atomic_store(&fetch_failed_, std::move(error)); }
+std::shared_ptr<shuffle::FetchFailedException> TaskContextImpl::fetch_failed() const { return std::atomic_load(&fetch_failed_); }
+bool TaskContextImpl::interruptible() const { std::lock_guard<std::recursive_mutex> guard(interruption_mutex()); return interruptible_; }
+void TaskContextImpl::pending_interrupt(InterruptSignal signal, std::string reason) {
+    std::lock_guard<std::recursive_mutex> guard(interruption_mutex());
+    pending_interrupt_ = PendingInterrupt{std::move(signal), std::move(reason)};
+}
+void TaskContextImpl::interrupt_if_required() {
+    if (pending_interrupt_) {
+        // Copy before invoking a native signal: a signal may reenter the monitor.
+        const auto request = *pending_interrupt_;
+        mark_interrupted(request.reason);
+        if (request.signal) request.signal();
+    }
+    kill_task_if_interrupted();
+}
+void TaskContextImpl::begin_resource_creation() {
+    std::lock_guard<std::recursive_mutex> guard(interruption_mutex());
+    interrupt_if_required();
+    interruptible_ = false;
+}
+void TaskContextImpl::end_resource_creation() {
+    std::lock_guard<std::recursive_mutex> guard(interruption_mutex());
+    interruptible_ = true;
+    interrupt_if_required();
+}
+} // namespace cspark

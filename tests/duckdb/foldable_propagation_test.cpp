@@ -1,0 +1,242 @@
+#include "cspark/catalyst/optimizer/foldable_propagation.hpp"
+#include "cspark/catalyst/optimizer/push_projection_through_union.hpp"
+#include "cspark/catalyst/optimizer/null_propagation.hpp"
+#include "cspark/catalyst/optimizer/constant_folding.hpp"
+#include "cspark/catalyst/optimizer/boolean_simplification.hpp"
+#include "cspark/catalyst/optimizer/optimize_in.hpp"
+#include "cspark/catalyst/analysis/eliminate_subquery_aliases.hpp"
+#include "cspark/catalyst/expressions/literal.hpp"
+#include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "cspark/catalyst/expressions/coalesce.hpp"
+#include "cspark/catalyst/expressions/conditional_expressions.hpp"
+#include "cspark/catalyst/expressions/in_subquery.hpp"
+#include "cspark/catalyst/expressions/exists.hpp"
+#include "cspark/catalyst/expressions/objects/assert_not_null.hpp"
+#include "cspark/catalyst/expressions/window_expressions.hpp"
+#include "cspark/catalyst/rules/rule_executor.hpp"
+#include "cspark/catalyst/planning/patterns.hpp"
+#include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include "cspark/native_planning/catalyst_aggregate.hpp"
+#include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/execution/spark_planner.hpp"
+#include "cspark/execution/exchange/ensure_requirements.hpp"
+#include "cspark/spark_task/region.hpp"
+#include <duckdb/parser/statement/logical_plan_statement.hpp>
+#include <duckdb/planner/operator/logical_expression_get.hpp>
+#include <duckdb/planner/operator/logical_dummy_scan.hpp>
+#include <duckdb/planner/operator/logical_aggregate.hpp>
+#include <duckdb/planner/operator/logical_projection.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <duckdb/planner/expression/bound_reference_expression.hpp>
+#include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/expression_iterator.hpp>
+#include <duckdb/planner/planner.hpp>
+#include <duckdb/main/client_context.hpp>
+#include <algorithm>
+#include <iostream>
+namespace {
+namespace c=cspark::catalyst;namespace e=cspark::execution;namespace d=duckdb;
+using Expr=c::Expression::Ptr;using Plan=c::LogicalPlan::Ptr;using Attrs=c::LogicalPlan::Attributes;using Rows=std::vector<std::vector<d::Value>>;
+void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
+template<class F>void rejects(F action,const char *message){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected NullPropagation rejection");}
+auto attr(const char *name,bool nullable=true,d::LogicalType type=d::LogicalType::INTEGER){return std::make_shared<c::AttributeReference>(name,type,nullable);}
+Expr literal(d::Value value){return std::make_shared<c::Literal>(std::move(value));}Expr number(int value){return literal(d::Value::INTEGER(value));}Expr null(){return literal(d::Value(d::LogicalType::INTEGER));}
+auto project(Expr value,Plan child){return std::make_shared<c::Project>(c::Project::ProjectList{std::make_shared<c::Alias>(value,"result")},child);}
+Expr value(Plan plan){return std::dynamic_pointer_cast<const c::Alias>(std::dynamic_pointer_cast<const c::Project>(plan)->project_list()[0])->child();}
+struct Fixture {
+    d::DuckDB database{nullptr};d::Connection connection{database};cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
+    std::shared_ptr<c::AttributeReference>a=attr("a"),b=attr("b",false);Plan leaf=std::make_shared<c::LocalRelation>(Attrs{a,b});
+    c::CastSupport::CastFactory casts(){return [&](Expr child,d::LogicalType target){return compiler.bind_cast(std::make_shared<c::Cast>(child,target));};}
+    c::NullPropagation::Bindings counts(){return {[](const c::AggregateFunction &function){return cspark::native_count_role(function)==cspark::NativeCountRole::Arguments;},[&](Expr child){return cspark::bind_native_count(connection,child);}};}
+    c::NullPropagation rule(c::NullPropagation::Options options={}){return c::NullPropagation(casts(),counts(),options);}
+};
+auto named_project(c::Project::ProjectList list,Plan child){return std::make_shared<c::Project>(std::move(list),std::move(child));}
+Expr equal(Fixture &f,Expr a,Expr b){return f.compiler.bind_equality(std::make_shared<c::EqualTo>(std::move(a),std::move(b)));}
+class Executor final:public c::RuleExecutor<c::LogicalPlan>{
+protected:std::string name()const override{return "SourceFoldableBatch";}std::vector<Batch>batches()const override{return {{"Foldable Propagation",fixed_point(20),{std::make_shared<c::FoldablePropagation>()}}};}
+};
+class Input final:public e::LeafExecNode{
+public:
+    explicit Input(Attrs output):output_(std::move(output)){}
+    Attributes output()const override{return output_;}c::PartitioningPtr output_partitioning()const override{return c::SinglePartition::instance();}
+    std::string node_name()const override{return "PushdownTaskInput";}std::string arg_string(size_t)const override{return {};}
+    std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
+protected:
+    Expressions expression_arguments()const override{return {};}
+    Ptr copy_with_children(Children children)const override{check(children.empty(),"input leaf arity");return std::make_shared<Input>(output_);}
+    Ptr copy_with_expressions(Expressions expressions)const override{check(expressions.empty(),"input expressions");return copy_with_children({});}
+    bool same_parameters(const e::SparkPlan &other)const override{return output_==static_cast<const Input&>(other).output_;}
+    size_t parameter_hash()const override{return output_.size();}
+    BatchRDDPtr do_execute()const override{throw std::logic_error("Task fixture inputs are provided natively");}
+private:const Attrs output_;
+};
+class Inputs final:public e::SparkStrategy{
+public:
+    std::vector<std::pair<Plan,e::SparkPlan::Ptr>> bindings;
+    Candidates apply(const Plan &logical)const override{for(const auto &binding:bindings)if(binding.first==logical)return {binding.second};return {};}
+};
+class Planner final:public e::SparkPlanner{
+public:std::vector<StrategyPtr> configured;std::vector<StrategyPtr> strategies()const override{return configured;}
+};
+class Handler final:public c::HintErrorHandler{
+public:
+    void hint_not_recognized(const std::string &,const std::vector<Expr> &)override{throw std::logic_error("unexpected hint");}
+    void hint_relations_not_found(const std::string &,const std::vector<std::any> &,const std::set<std::vector<std::string>> &)override{throw std::logic_error("unexpected hint relation");}
+    void join_not_found_for_join_hint(const c::HintInfo &)override{throw std::logic_error("missing hinted join");}
+    void join_hint_not_supported(const c::HintInfo &,const std::string &)override{throw std::logic_error("unsupported join hint");}
+    void hint_overridden(const c::HintInfo &)override{throw std::logic_error("overridden hint");}
+};
+d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const cspark::NativeTaskIndexAllocator &allocate){
+    d::vector<d::LogicalType> types;for(const auto &a:output)types.push_back(a->data_type());
+    d::vector<d::vector<d::unique_ptr<d::Expression>>> expressions;
+    for(const auto &row:rows){check(row.size()==output.size(),"native fixture row arity");d::vector<d::unique_ptr<d::Expression>> values;
+        for(size_t i=0;i<row.size();++i){auto constant=d::make_uniq<d::BoundConstantExpression>(row[i]);constant->SetReturnType(types[i]);values.push_back(std::move(constant));}expressions.push_back(std::move(values));}
+    auto result=d::make_uniq<d::LogicalExpressionGet>(allocate(),std::move(types),std::move(expressions));
+    result->children.push_back(d::make_uniq<d::LogicalDummyScan>(allocate()));return result;
+}
+std::vector<std::string> execute_task(Fixture &f,const Plan &logical,const Plan &left,const Plan &right,const Rows &lrows,const Rows &rrows){
+    auto pl=std::make_shared<Input>(left->output()),pr=std::make_shared<Input>(right->output());
+    auto inputs=std::make_shared<Inputs>();inputs->bindings={{left,pl},{right,pr}};
+    e::JoinSelectionConfig config;config.join_selection.auto_broadcast_join_threshold=-1;
+    auto defaults=[](const Expr &key){check(key->data_type()==d::LogicalType::INTEGER,"native fixture integer key");return std::make_shared<const c::Literal>(d::Value::INTEGER(0));};
+    auto hash=[](const Expr &key){return key->data_type()==d::LogicalType::INTEGER;};
+    auto ordered=[](const c::Expression::Children &keys){return std::all_of(keys.begin(),keys.end(),[](const Expr &key){return key->data_type()==d::LogicalType::INTEGER;});};
+    auto planner=std::make_shared<Planner>();planner->configured={std::make_shared<e::JoinSelection>(config,defaults,hash,ordered,std::make_shared<Handler>()),inputs,std::make_shared<e::BasicOperators>()};
+    auto physical=planner->plan(logical).next();
+    auto prepared=e::exchange::EnsureRequirements().apply(physical);
+    uint64_t next=1000;int left_builds=0,right_builds=0;
+    cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};
+    cspark::NativeTaskInputBinding l{pl,[&](d::Connection &,const auto &allocate){++left_builds;return native_values(left->output(),lrows,allocate);}};
+    cspark::NativeTaskInputBinding r{pr,[&](d::Connection &,const auto &allocate){++right_builds;return native_values(right->output(),rrows,allocate);}};
+    auto native=cspark::compile_native_task_region(f.connection,prepared,{l,r},options);native->ResolveOperatorTypes();
+    check(left_builds==1&&right_builds==1,"one closed Task tree builds each source once, without intermediate materialization");
+    auto result=f.connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(native)));result->Complete();if(result->HasError())result->ThrowError();
+    check(result->GetTypes().size()==logical->output().size(),"native Join output arity");
+    for(size_t i=0;i<logical->output().size();++i)check(result->GetTypes()[i].EqualsIncludingCollation(logical->output()[i]->data_type()),"native Join preserves output types");
+    std::vector<std::string> bag;
+    for(size_t row=0;row<result->RowCount();++row){std::string value;for(size_t column=0;column<result->ColumnCount();++column){if(column)value+='|';auto v=result->Collection().GetValue(column,row);value+=v.IsNull()?"NULL":v.ToString();}bag.push_back(std::move(value));}
+    std::sort(bag.begin(),bag.end());return bag;
+}
+
+std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
+    auto input_plan=std::make_shared<Input>(leaf->output());auto inputs=std::make_shared<Inputs>();inputs->bindings={{leaf,input_plan}};
+    auto planner=std::make_shared<Planner>();planner->configured={inputs,std::make_shared<e::BasicOperators>()};auto prepared=e::exchange::EnsureRequirements().apply(planner->plan(logical).next());
+    uint64_t next=1000;cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
+    cspark::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
+    auto native=cspark::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
+    auto result=f.connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(native)));result->Complete();if(result->HasError())result->ThrowError();
+    check(result->GetTypes().size()==1&&result->GetTypes()[0].EqualsIncludingCollation(logical->output()[0]->data_type()),"native scalar Task preserves output type");
+    std::vector<std::string> values;for(size_t i=0;i<result->RowCount();++i)values.push_back(result->Collection().GetValue(0,i).ToString());return values;
+}
+
+class UnionExecutor final:public c::RuleExecutor<c::LogicalPlan>{
+protected:std::string name()const override{return "SourcePushProjectThroughUnion";}std::vector<Batch>batches()const override{return {{"Optimizer Batch",fixed_point(100),{std::make_shared<c::PushProjectionThroughUnion>(),std::make_shared<c::FoldablePropagation>()}}};}
+};
+void union_composition(Fixture &f){
+    auto a=attr("a",true,d::LogicalType::VARCHAR),b=attr("b",true,d::LogicalType::VARCHAR);auto left=std::make_shared<c::LocalRelation>(Attrs{a}),right=std::make_shared<c::LocalRelation>(Attrs{b});
+    auto bar=std::make_shared<c::Alias>(literal(d::Value("bar")),"b");auto right_project=named_project({bar},right);
+    auto u=std::make_shared<c::Union>(c::LogicalPlan::Children{left,right_project},false,false);
+    auto n=std::make_shared<c::Alias>(u->output()[0],"n");auto p=named_project({n},u);
+    auto query=named_project({n->to_attribute(),std::make_shared<c::Alias>(literal(d::Value("dummy")),"dummy")},p);
+    auto optimized=std::dynamic_pointer_cast<const c::Union>(UnionExecutor().execute(query));check(bool(optimized),"source SPARK25450 batch moves projects into Union children");
+    auto lp=std::dynamic_pointer_cast<const c::Project>(optimized->children()[0]),rp=std::dynamic_pointer_cast<const c::Project>(optimized->children()[1]);
+    check(dynamic_cast<const c::AttributeReference *>(lp->project_list()[0].get()),"left Union branch retains its own dynamic n reference");
+    auto constant=std::dynamic_pointer_cast<const c::Alias>(rp->project_list()[0]);check(constant&&constant->child()->fast_equals(*literal(d::Value("bar")))&&constant->expr_id()!=n->expr_id(),"SPARK25450 independent right Alias receives only right branch constant");
+    Rows rows{{d::Value("left")},{d::Value(d::LogicalType::VARCHAR)},{d::Value("left")}};
+    auto left_answer=named_project({a},left),right_answer=named_project({bar},right);
+    check(execute_branch(f,named_project({lp->output()[0]},lp),left,rows)==execute_branch(f,left_answer,left,rows),"source Union batch left branch native Task values");
+    check(execute_branch(f,named_project({rp->output()[0]},rp),right,rows)==execute_branch(f,right_answer,right,rows),"source Union batch right branch native Task constants including NULL input");
+}
+void source_shapes(Fixture &f){
+    auto one=std::make_shared<c::Alias>(number(1),"Y");auto lower=named_project({f.a,one,f.b},f.leaf);
+    auto renamed=std::dynamic_pointer_cast<const c::Attribute>(one->to_attribute()->with_name("y"));
+    auto upper=named_project({f.a,renamed,f.b},lower);auto result=std::dynamic_pointer_cast<const c::Project>(Executor().execute(upper));
+    auto alias=std::dynamic_pointer_cast<const c::Alias>(result->project_list()[1]);
+    check(alias&&alias->child()->fast_equals(*number(1))&&alias->name()=="y"&&alias->expr_id()==one->expr_id(),"SPARK48419 preserves consumer spelling and original alias identity");
+    check(result->project_list()[0]==f.a&&result->project_list()[2]==f.b,"non-foldable outputs remain references");
+    auto sub=std::make_shared<c::SubqueryAlias>("T",lower);auto top=named_project({sub->output()[1]},sub);
+    auto sub_result=std::dynamic_pointer_cast<const c::Project>(Executor().execute(top));check(dynamic_cast<const c::Alias *>(sub_result->project_list()[0].get()),"propagate across SubqueryAlias");
+    auto predicate=equal(f,one->to_attribute(),number(1));auto filter=std::make_shared<c::Filter>(predicate,lower);
+    auto filtered=std::dynamic_pointer_cast<const c::Filter>(Executor().execute(filter));auto comparison=std::dynamic_pointer_cast<const c::EqualTo>(filtered->condition());
+    check(comparison&&comparison->left()->fast_equals(*number(1))&&comparison->right()->fast_equals(*number(1)),"Filter replacement followed by alias cleanup");
+    auto order=f.compiler.bind_order(std::make_shared<c::SortOrder>(one->to_attribute(),c::SortDirection::ascending()));
+    auto sorted=std::make_shared<c::Sort>(c::SortOrder::Ordering{order},false,lower);
+    auto sort_result=std::dynamic_pointer_cast<const c::Sort>(Executor().execute(sorted));check(sort_result->order()[0]->child()->fast_equals(*number(1)),"foldable ORDER BY key becomes literal");
+    auto rebalance=std::make_shared<c::RebalancePartitions>(c::Expression::Children{one->to_attribute(),f.a},lower);
+    auto rb=std::dynamic_pointer_cast<const c::RebalancePartitions>(Executor().execute(rebalance));check(rb->partition_expressions()[0]->fast_equals(*number(1)),"SPARK37904 rewrites rebalance key");
+    auto aggregate=std::make_shared<c::Aggregate>(c::Expression::Children{f.a,one->to_attribute()},c::Aggregate::AggregateList{f.a,one->to_attribute(),std::make_shared<c::Alias>(number(2),"c")},lower);
+    auto agg_upper=named_project({aggregate->output()[0],aggregate->output()[2]},aggregate);auto agg_result=std::dynamic_pointer_cast<const c::Project>(Executor().execute(agg_upper));
+    check(dynamic_cast<const c::Alias *>(agg_result->project_list()[1].get()),"SPARK32951 propagates foldable Alias from Aggregate");
+    auto rewritten_agg=std::dynamic_pointer_cast<const c::Aggregate>(agg_result->child());check(rewritten_agg->grouping_expressions()[1]->fast_equals(*number(1)),"aggregate grouping consumes input constant");
+    std::shared_ptr<const c::Union> union_plan;
+    // Build independent branch identities; Union itself does not export a common constant map.
+    auto two=std::make_shared<c::Alias>(number(2),"Y");auto lower2=named_project({f.a,two,f.b},f.leaf);
+    union_plan=std::make_shared<c::Union>(c::LogicalPlan::Children{named_project({one->to_attribute()},lower),named_project({two->to_attribute()},lower2)},false,false);
+    auto union_top=named_project({union_plan->output()[0]},union_plan);auto union_result=std::dynamic_pointer_cast<const c::Project>(Executor().execute(union_top));
+    check(dynamic_cast<const c::AttributeReference *>(union_result->project_list()[0].get()),"Union barrier does not leak first branch constant");
+    auto u=std::dynamic_pointer_cast<const c::Union>(union_result->child());for(const auto &branch:u->children())check(dynamic_cast<const c::Alias *>(static_cast<const c::Project &>(*branch).project_list()[0].get()),"Union children independently propagate constants");
+    auto x=attr("x"),y=attr("y");auto expand=std::make_shared<c::Expand>(c::Expand::Projections{{one->to_attribute(),f.a},{null(),f.b}},Attrs{x,y},lower);
+    auto expand_result=std::dynamic_pointer_cast<const c::Expand>(Executor().execute(expand));
+    check(expand_result->output()==expand->output()&&expand_result->projections()[0][0]->fast_equals(*number(1)),"Expand rewrites projections while preserving explicit output attributes");
+    auto expand_top=named_project({x,y},expand);auto expanded=std::dynamic_pointer_cast<const c::Project>(Executor().execute(expand_top));check(expanded->project_list()[0]==x,"fresh Expand output is not replaced by source Alias");
+    check(Executor().execute(result)->fast_equals(*result),"source FixedPoint20 converges");
+    rejects([&]{c::FoldablePropagation().apply(nullptr);},"null FoldablePropagation");
+}
+void join_and_streaming(Fixture &f){
+    for(const auto &type:std::vector<c::JoinType::Ptr>{std::make_shared<c::Inner>(),std::make_shared<c::Cross>(),std::make_shared<c::LeftOuter>(),std::make_shared<c::RightOuter>(),std::make_shared<c::FullOuter>(),std::make_shared<c::LeftSemi>(),std::make_shared<c::LeftAnti>(),std::make_shared<c::LeftSingle>(),std::make_shared<c::ExistenceJoin>(attr("exists",false,d::LogicalType::BOOLEAN))}){
+        auto l=std::make_shared<c::Alias>(number(1),"l"),r=std::make_shared<c::Alias>(number(2),"r");auto left=named_project({f.a,l},f.leaf),right=named_project({f.b,r},f.leaf);
+        auto joined=std::make_shared<c::Join>(left,right,type,equal(f,l->to_attribute(),r->to_attribute()));
+        c::Project::ProjectList outputs;for(const auto &a:joined->output())outputs.push_back(a);
+        auto result=std::dynamic_pointer_cast<const c::Project>(Executor().execute(named_project(outputs,joined)));
+        for(size_t i=0;i<result->project_list().size();++i){auto id=outputs[i]->expr_id();if(id!=l->expr_id()&&id!=r->expr_id())continue;
+            bool blocked=(id==l->expr_id()&&(dynamic_cast<const c::RightOuter *>(type.get())||dynamic_cast<const c::FullOuter *>(type.get())))||(id==r->expr_id()&&(dynamic_cast<const c::LeftOuter *>(type.get())||dynamic_cast<const c::LeftSingle *>(type.get())||dynamic_cast<const c::FullOuter *>(type.get())));
+            check((dynamic_cast<const c::AttributeReference *>(result->project_list()[i].get())!=nullptr)==blocked,"Join null-producing side constant must not escape above join");
+        }
+        auto j=std::dynamic_pointer_cast<const c::Join>(result->child());auto on=std::dynamic_pointer_cast<const c::EqualTo>(*j->condition());check(on->left()->fast_equals(*number(1))&&on->right()->fast_equals(*number(2)),"both constants may rewrite ON before nullable-side map is excluded");
+    }
+    // Adversarial mapping contract, deliberately not a duplicate-resolved SQL Join.
+    auto id=c::ExprId::new_expr_id();auto lc=std::make_shared<c::Alias>(number(1),"lc",id),rc=std::make_shared<c::Alias>(number(2),"rc",id);
+    auto duplicate=std::make_shared<c::Join>(named_project({f.a,lc},f.leaf),named_project({f.b,rc},f.leaf),std::make_shared<c::Inner>(),equal(f,lc->to_attribute(),rc->to_attribute()));
+    check(!duplicate->duplicate_resolved(),"last-wins mapping probe is intentionally not executable analyzed SQL");
+    auto merged=std::dynamic_pointer_cast<const c::Join>(c::FoldablePropagation().apply(duplicate));auto merged_condition=std::dynamic_pointer_cast<const c::EqualTo>(*merged->condition());
+    check(merged_condition->left()->fast_equals(*number(2))&&merged_condition->right()->fast_equals(*number(2)),"source left-then-right AttributeMap merge uses last representative for equal ExprId");
+    // SPARK32635: only aliases exported by each immediate child's output map participate.
+    auto a=f.a;auto hidden=std::make_shared<c::Alias>(number(2),"a",a->expr_id());auto right=named_project({f.b},named_project({f.b,hidden},f.leaf));auto left=named_project({a},f.leaf);
+    auto original=std::make_shared<c::Join>(left,right,std::make_shared<c::LeftOuter>(),equal(f,f.b,a));
+    auto result=std::dynamic_pointer_cast<const c::Join>(Executor().execute(original));check(result->condition()->get()->fast_equals(**original->condition()),"SPARK32635 hidden Alias with overlapping ExprId cannot replace opposite child reference");
+    for(bool ls:{false,true})for(bool rs:{false,true}){
+        auto la=attr("la"),ra=attr("ra");auto ll=std::make_shared<c::LocalRelation>(Attrs{la},nullptr,ls),rr=std::make_shared<c::LocalRelation>(Attrs{ra},nullptr,rs);
+        auto lc=std::make_shared<c::Alias>(number(1),"lc"),rc=std::make_shared<c::Alias>(number(1),"rc");
+        auto lp=named_project({la,lc},ll),rp=named_project({ra,rc},rr);auto join=std::make_shared<c::Join>(lp,rp,std::make_shared<c::Inner>(),equal(f,lc->to_attribute(),rc->to_attribute()));
+        auto actual=std::dynamic_pointer_cast<const c::Join>(Executor().execute(join));auto on=std::dynamic_pointer_cast<const c::EqualTo>(*actual->condition());
+        check((dynamic_cast<const c::AttributeReference *>(on->left().get())!=nullptr)==(ls&&rs),"source Join streaming guard is OR, only both-streaming blocks propagation");
+        auto agg=std::make_shared<c::Aggregate>(c::Expression::Children{lc->to_attribute()},c::Aggregate::AggregateList{lc->to_attribute()},lp);
+        auto ar=std::dynamic_pointer_cast<const c::Aggregate>(Executor().execute(agg));check((dynamic_cast<const c::AttributeReference *>(ar->grouping_expressions()[0].get())!=nullptr)==ls,"streaming Aggregate blocks propagation across stateful boundary");
+    }
+}
+void native_projection_filter(Fixture &f){
+    Rows rows{{d::Value(d::LogicalType::INTEGER),1},{2,3},{2,3},{4,5}};
+    for(const auto &constant:c::Expression::Children{number(7),null(),std::make_shared<c::Coalesce>(c::Expression::Children{null(),number(7)})}){
+        auto named=std::make_shared<c::Alias>(constant,"constant");auto base=named_project({f.a,named},f.leaf);
+        auto filter=std::make_shared<c::Filter>(std::make_shared<c::IsNotNull>(named->to_attribute()),base);
+        for(const Plan &child:std::vector<Plan>{base,filter}){
+            auto original=named_project({named->to_attribute()},child);auto optimized=Executor().execute(original);
+            check(dynamic_cast<const c::Alias *>(static_cast<const c::Project &>(*optimized).project_list()[0].get()),"native projection case actually propagates foldable Alias");
+            for(bool empty:{false,true})check(execute_branch(f,original,f.leaf,empty?Rows{}:rows)==execute_branch(f,optimized,f.leaf,empty?Rows{}:rows),"foldable projection/filter native Task preserves NULL/duplicates/empty input");
+        }
+    }
+}
+void native_join(Fixture &f){
+    auto a=attr("a"),b=attr("b");auto left=std::make_shared<c::LocalRelation>(Attrs{a}),right=std::make_shared<c::LocalRelation>(Attrs{b});
+    Rows lrows{{1},{2},{2},{d::Value(d::LogicalType::INTEGER)}},rrows{{2},{3},{d::Value(d::LogicalType::INTEGER)}};
+    for(const auto &type:std::vector<c::JoinType::Ptr>{std::make_shared<c::Inner>(),std::make_shared<c::LeftOuter>(),std::make_shared<c::RightOuter>(),std::make_shared<c::FullOuter>(),std::make_shared<c::LeftSemi>(),std::make_shared<c::LeftAnti>(),std::make_shared<c::LeftSingle>()}){
+        auto l=std::make_shared<c::Alias>(number(1),"lc"),r=std::make_shared<c::Alias>(number(2),"rc");auto lp=named_project({a,l},left),rp=named_project({b,r},right);
+        auto joined=std::make_shared<c::Join>(lp,rp,type,equal(f,a,b),c::JoinHint{{},c::HintInfo{c::SHUFFLE_HASH}});c::Project::ProjectList outputs;for(auto &out:joined->output())outputs.push_back(out);auto original=named_project(outputs,joined);
+        auto optimized=Executor().execute(original);
+        for(int mode=0;mode<3;++mode){const auto &ls=mode==1?Rows{}:lrows;const auto &rs=mode==2?Rows{}:rrows;
+            check(execute_task(f,original,left,right,ls,rs)==execute_task(f,optimized,left,right,ls,rs),"foldable propagation changed native Join NULL/duplicate/empty result bag");}
+
+    }
+}
+} // namespace
+int main(){try{Fixture f;source_shapes(f);join_and_streaming(f);native_join(f);union_composition(f);native_projection_filter(f);std::cout<<"FoldablePropagation source branches and native Join equivalence passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

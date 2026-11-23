@@ -1,0 +1,185 @@
+# Spark AQE：阶段与运行统计交接
+
+本页维护固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 AQE 移植合同与当前证据。[固定目录](spark-porting.md#adaptive)维护来源全集，[框架设计](../design/planning/spark-framework.md)维护长期职责；当前生产仍使用既有 master 运行设施，不以这些独立组件声明完整 AQE 或生产切换完成。
+
+## 来源、结构与当前实现
+
+| 固定源码 / 类 | 当前C++ / 合同 |
+|---|---|
+| `QueryStageExec.scala:47–157` / QueryStageExec | [接口](../../include/cspark/execution/adaptive/query_stage_exec.hpp)、[实现](../../src/execution/adaptive/query_stage_exec.cpp)为真实抽象LeafExecNode：保留query stage id、non-child plan、名字、物化future、独立result/error引用与运行统计。SparkPlan.id保留动态覆盖，以免经基类读取时错用一般physical plan id |
+| 同文件166–185 / ExchangeQueryStageExec | 同一模块真实抽象基类：cancel委托、冻结的pre-optimization canonical plan和new_reuse_instance接口；没有伪造具体Shuffle/Broadcast作业提交 |
+| `LogicalPlan.scala:236–258` / logical.LogicalQueryStage | [Catalyst抽象节点](../../include/cspark/catalyst/plans/logical/logical_query_stage.hpp)：logical_plan、physical_plan、is_materialized/is_direct_stage，保留LOGICAL_QUERY_STAGE pattern；不依赖execution |
+| `LogicalQueryStage.scala:38–85` / execution.adaptive.LogicalQueryStage | [接口](../../include/cspark/execution/adaptive/logical_query_stage.hpp)、[实现](../../src/execution/adaptive/logical_query_stage.cpp)为正式LP叶：持有原LP及PP、复用物理运行统计、全局聚合空输入修正、maxRows及materialized/direct判定；Repartition额外保留REPARTITION_OPERATION pattern |
+| 源`QueryPlan[_]`存在类型 | [QueryPlanNode](../../include/cspark/catalyst/plans/query_plan.hpp)是同一个QueryPlan对象的C++类型视图，as_tree_node返回其原对象；不是第二套树、转换副本或执行器。所有LP/PP继续使用同一QueryPlan模板，Catalyst不反向包含SparkPlan |
+
+materialize只调用do_materialize并交回有效shared_future，不加once flag，不自行写result/error。具体Exchange拥有提交/取消机制；源AdaptiveSparkPlanExec.scala:309–342的future回调投递事件，事件循环消费后才写完成事实，同步提交异常也由该owner记录。当前该事件循环未移植，默认生产不能使用本组件提交作业。
+
+结果存在与结果payload为null严格区分：None表示尚未物化，Some(null)仍表示完成。C++使用optional<any>及独立原子引用表达；读取引用得到拥有寿命的只读快照，不拷贝payload，保存的应是原生/运行所有者提供的opaque handle，未添加任何行/值编码。shared_ptr原子操作可能有实现内部短锁，未声称机器级lock-free。
+
+reuse必须共享原result/error引用，不复制完成值形成第二个事实；普通clone则按源构造行为重建transient引用，保留non-child plan。两者有不同合同。Exchange基类仅定义真实抽象接口，实际Shuffle/Broadcast的ReusedExchange输出重映射及引用共享仍待具体类接入；本地测试的reuse夹具只验证相同output布局下的共享引用，不能代替完整复用验收。
+
+输出、分区/排序、supportsRowBased/supportsColumnar与三类执行入口委托内部plan；cleanup先处理plan再调用原SparkPlan清理。没有在普通遍历中展开内部plan，也不因Stage边界增加DuckDB导入、导出或物化。collect/take/tail/iterator及源专用generateTreeString展示仍待其原模块接入，不用inner_children将内部plan伪装成可遍历孩子。
+
+## 统计与LP交接
+
+- QueryStage.compute_stats未物化时返回None且不访问runtimeStatistics；已物化后将负字节/负行数裁到0，保留attributeStats并设is_runtime=true。没有从future是否ready猜测已物化，也不以has_failed代替结果是否存在。
+- LogicalQueryStage按普通PP树collectFirst：先遇到全局BaseAggregate（grouping为空）时，在其内部找首个QueryStage；该阶段0行修正成1行。C++覆盖Hash与Sort两种BaseAggregate模板组合。分组聚合不修正；未知rowCount仍未知。源明确承认阶段上还有其它物理算子时估算不完全准确，本实现保留该机制。
+- collectFirst匹配到未物化stage就停止，不继续寻找后续兄弟的统计；没有可用运行统计则回退原logical_plan.stats。is_materialized则是任一普通树内可见QueryStage已物化，两者不能混为同一条件。is_direct_stage只判断物理根本身是不是QueryStage。
+- max_rows读取既有LP stats缓存，rowCount超过Long.MaxValue时裁到该上限。StatisticsOptions是查询快照适配，用于原LP统计回退。阶段完成事实变化不自动改写LP缓存；AQE owner必须依源逻辑替换/既有invalidate_stats_cache合同刷新，不能在reference.set里另造统计失效权威。
+
+<a id="planning-graph-lifetime"></a>
+## 规划图生命周期：已核实约束与待决适配
+
+这部分是C++语言适配的前置核查，尚未选定或实施新的所有权模型。当前拒绝保护保留；不把候选方案写成已经闭合的永久接口。
+
+| 固定源码证据 | 已确认关系与影响 |
+|---|---|
+| LogicalQueryStage.scala:38–40；LogicalQueryStageStrategy.scala:64–65；SparkStrategies.scala:71–78；SparkPlan.scala:119–135 | 策略返回同一retained PP，planner将logicalLink设为当前LogicalQueryStage；PP↔LogicalQueryStage是源允许的普通对象引用环，不是保留原logical_plan就可等价替代的映射 |
+| AdaptiveSparkPlanExec.scala:759–783,793–801,828–841,913–920 | TEMP_LOGICAL_PLAN_TAG保存重规划前的原映射，因为复用PP的普通logical link可被覆盖；采用新plan后的cleanup只删除TEMP tag。没有据此认定普通logicalLink会恢复到原LP或由临时tag清理拆环 |
+| QueryExecution.scala:231–244,271–274；AdaptiveSparkPlanExec.scala:69–74,949–964 | QE保留执行plan，AQE wrapper保留context，context保留主QE。QE→wrapper→context→QE是第二种明确持有环；只处理LogicalQueryStage不能解决它 |
+| InsertAdaptiveSparkPlan.scala:64–71,133–157；PlanAdaptiveSubqueries.scala:27–54；ReuseAdaptiveSubquery.scala:34–38 | 主查询及递归子查询使用同一context，共享stage/subquery caches；不能给各子查询随意拆成不相干的生命周期或复用权威 |
+| SharedState.scala:94–97；CacheManager.scala:131–147；InMemoryRelation.scala:206–211,235–240,332–352,372–380 | 缓存创建自己的QE，并从其executedPlan构造CachedRDDBuilder.cachedPlan。缓存可保留AQE wrapper/context/QE供未来查询使用；clearCache清RDD并不清cachedPlan。因此“语句执行结束”或“cache builder清RDD”都不足以推定规划图可以回收 |
+
+以上为源码静态关系，不是JVM GC或生产泄漏实验。尚未穷尽listener、所有RDD闭包、session关闭及全部外部根；后续生命周期验收不能省略这些消费者。
+
+[spark_query_stage](../../tests/execution/query_stage_test.cpp)的pinned_back_link_lifetime使用实际LogicalQueryStage和SparkPlan对象，刻意通过测试内raw tag写入复现固定源的同对象回链，确认局部外部根释放后两者仍被shared_ptr环保留；再显式拆除测试环，确认weak引用均失效。测试有异常退出清理，不把手工unset tag当作生产回收方案，也不绕过生产setter保护接受真实查询。
+
+### 必须保留的合同
+
+1. 内部semantic引用与对象身份保持源关系：LogicalQueryStage.physicalPlan、阶段复用及物理片段引用不能用克隆普通QueryStage来替换；普通clone会重建transient完成引用，newReuseInstance有另一套源合同。
+2. logicalLink仍表达当前规划映射，TEMP tag表达重规划前映射；不能把新LogicalQueryStage链接换成其logical_plan或一个统计摘要，也不能清理普通link来模拟TEMP cleanup。
+3. 外部LP/PP句柄、共享子查询、缓存和未完成future可能延长规划图寿命。正常结束与取消不是统一强制失效点；每条所有权边都要有可核查的存活根和释放条件。
+4. 当前两种环及通过表达式子查询、复用cache、临时tag形成的间接持有关系都必须覆盖；不能只证明一个局部scope样例能释放，便宣称全图无环或与GC等价。
+5. 新适配只处理规划元数据寿命，不新增Task/Attempt/generation或数据有效性状态，不改变DuckDB计算/内存/spill与Shuffle传输职责，不将持有关系伪装成普通children。
+
+### 已定位的字段与容器
+
+这张表区分源semantic边和C++内存拥有根；“待适配”不表示已经将该边改成weak或引入arena。当前只是明确需要哪些永久接口覆盖。
+
+| 对象 / 字段或容器 | 当前定义与必须保留的语义 | 生命周期适配必须证明 |
+|---|---|---|
+| QueryExecution / logical_及各LazyTry LP/PP缓存 | [C++字段](../../include/cspark/execution/query_execution.hpp)为shared_ptr；查询是阶段权威，缓存持有原计划/优化计划/执行计划 | 明确执行对象、外部plan句柄及缓存保留者的根，不能让内部回指再拥有整个自身query；返回子树/元信息后仍保留需要的寿命 |
+| SparkPlan / LOGICAL_PLAN_TAG、LOGICAL_PLAN_INHERITED_TAG | [C++声明](../../include/cspark/execution/spark_plan.hpp)和[setter](../../src/execution/spark_plan.cpp)保留具体LP身份及inherited停止边界；现在不接受阶段域 | 既保留重规划后可覆盖的当前映射，也可回收互持图；必须覆盖root、inherited传播、复制tag及先前持有的PP句柄 |
+| AdaptiveSparkPlanExec / TEMP_LOGICAL_PLAN_TAG | 固定源828–841,913–920，当前未实现 | TEMP保留被覆盖前的LP映射，删除TEMP不能误删普通link；两种tag均属于规划元信息，不能把TEMP当通用拆环操作 |
+| LogicalQueryStage / logical_、physical_ | [当前C++](../../include/cspark/execution/adaptive/logical_query_stage.hpp)为non-child强引用，physical对象可被多轮规划复用 | 保持同对象、同完成cell的可见性；外部仅保留LP或PP时均不能悬空；内部边不能意外反过来保活所有外部拥有根 |
+| QueryStageExec / plan_、canonicalized_、共享result/error引用 | [当前C++](../../include/cspark/execution/adaptive/query_stage_exec.hpp)保留非普通孩子plan、冻结canonical身份及共享完成事实 | 图寿命与任务/物化句柄寿命分别证明；普通clone与reuse不得混用；future/事件仍存活时不能释放其访问对象 |
+| AdaptiveExecutionContext / session、qe | 固定源949–964，当前未实现 | 处理第二种QE/wrapper/context环，并保留共享子查询及缓存访问主QE/会话元信息的合法期，不能仅用weak消掉边后依赖偶然其它owner |
+| AdaptiveExecutionContext / stageCache、subqueryCache | 固定源strong canonical key和值，跨主/子查询共享；当前未实现 | cache属于复用而非Attempt状态；保留键/值/复用stage的寿命，明确共享context整体释放条件 |
+| CacheManager.cachedData / relation→CachedRDDBuilder.cachedPlan | 固定源长期根；当前QueryExecutionSession只定义use_cached_data交接，真实缓存尚未接入 | 正确跨越创建缓存的局部QE及后续查询；uncache/RDD unpersist与最后一个plan/reader根释放不是同一个事件 |
+| SubqueryExpression/ExecSubqueryExpression / 内部plan字段 | 现有[PlanExpression桥](catalyst-query-plan.md)跨LP/PP家族而不成为普通child；后续AQE共享执行子查询未完成 | 作用域、异步回调及句柄逃逸均须携带正确寿命，不能只遍历普通children便认定没有持有边 |
+| TreeNode / children、non-child参数、plan-valued tags及缓存 | [当前TreeNode](../../include/cspark/catalyst/trees/tree_node.hpp)以shared_ptr和typed tag/std::any承载，未更换指针模型 | 若选择新的内部边/外部根模型，必须覆盖构造器、clone/map/copy、容器、标签及对外getter；未遍历的字段不能靠“同一query”假设自动安全 |
+
+新增固定runtime源证据见[ShuffleDependency注册对应](rdd-core.md#shuffle-dependency-port-map)：`Dependency.scala:103–104`持有shuffleHandle，`BaseShuffleHandle.scala:25–28`反向持有同一dependency，形成另一类强互持环。当前C++尚未实现该对象对；该环不能由现有规划回链保护自动覆盖，也不代表规划heap候选已获准管理运行对象。若移植BaseShuffleHandle，须先明确该环的保活与回收；源抽象ShuffleHandle不要求反向持有dependency，原生后端可沿同一注册机制使用必要不可变描述/租约而避免此环，具体边界见链接。不能把这类可选后端环当作所有Shuffle注册的统一阻塞。
+
+字段表尚未覆盖全部listener、RDD闭包、写入/取消及session结束消费者。尤其不能把带owner的外部句柄直接储回内部字段再宣称无环，也不能让移出原query的计划默默丢掉会话/绑定元信息；这些是后续候选接口的审查点，不是已经验证的能力。
+
+### 候选边界与下一步
+
+- 全局改weak logicalLink/context.qe：单独实施不合格。普通PP当前可独立保留原LP；缓存新增QE的源入口又依赖wrapper/context保留该QE。弱化后必须额外证明相同外部根的寿命，否则可能静默丢失元信息。
+- 在QE析构、SQL结束或取消时遍历清链接：尚不能采用。长期缓存、外部plan句柄和异步回调仍可能需要这些源对象；此外TEMP cleanup不等于普通logicalLink cleanup。
+- 复制PP或返回一个简化stage视图：不能据此宣称源合同完成。需要证明同一物化对象/输出绑定、复用cell、逻辑映射及canonical身份，现有普通clone测试已证明它不是reuse。
+- 可继续评估的方向是将外部拥有根与内部semantic引用明确区分，让主/子查询及缓存延长正确的规划图寿命，同时保留现有TreeNode/LP/PP对象和源机制。具体采用何种root handle、内部引用及分配/回收方式尚未确定；不能先把std::shared_ptr换一种名字、仅增加arena列表或返回带owner的alias句柄，就认为内部环和根逃逸已解决。
+
+字段/容器级持有关系已列于上表；下一步形成具体永久接口候选及影响清单，再以最小可核证模型验证：同对象重规划链接、重复覆盖、普通/inherited/TEMP三种tag、clone/reuse、LP/PP子树句柄逃逸、主/子查询共享、缓存跨查询存活、取消后迟到回调，以及最后一个有效根释放后图回收。候选必须说明旧接口影响和兼容适配；涉及核心生命周期职责或公共合同变化时先按架构变更规则讨论，不以通过当前拒绝测试作为解除保护的依据。
+
+<a id="planning-lifetime-candidate"></a>
+### 永久接口候选：显式外部根与可追踪内部引用
+
+**状态：供架构讨论的候选，未采纳、未实现。** 建议优先评估对象级可达性管理，而非把一个查询的全部节点永久绑成一个arena。它适配的是JVM对象寿命，不改变Spark的TreeNode、RuleExecutor、AQE或Stage机制。不能据本节将当前shared_ptr合同标成已替换，也不能直接启用阶段回链。
+
+现有接口影响已经核读：[TreeNode](../../include/cspark/catalyst/trees/tree_node.hpp)的Ptr同时用于children、Rule返回值、self/shared_from_this、clone、延迟候选及对外查找；[PlanExpression](../../include/cspark/catalyst/expressions/plan_expression.hpp)另有硬编码shared_ptr与跨家族转换；[QueryExecution](../../include/cspark/execution/query_execution.hpp)的阶段getter返回独立拥有的LP/PP。[QueryPlan](../../include/cspark/catalyst/plans/query_plan.hpp)还持有表达式/子查询/canonical缓存；[Expression](../../src/catalyst/expressions/expression.cpp)目前专门避免canonical self强环。因此仅替换Ptr别名、两个back-link字段或普通children均不是完整适配。
+
+下列名称仅描述候选职责，不是已提交的C++声明：
+
+| 候选接口 | 精确职责与限制 |
+|---|---|
+| PlanningHeap / make<T> | 分配稳定身份的规划对象，登记可追踪对象与外部根，按可达性回收不可达对象。不能因同一个heap中有缓存根就保留全部其它查询。它不是Task内存池，也不分配DuckDB行/聚合状态或Shuffle块 |
+| PlanningRoot<T> | 栈上规划结果、返回给调用方的LP/PP/Expression、缓存入口及跨异步交接的显式拥有根。复制/销毁对应根登记/撤销；从内部引用取得根时目标必须仍可达，并与回收同步。不能把这种根保存回受管理对象的字段/标签/内部回调中，造成永久自保活 |
+| PlanningMember<T> | 对象字段、容器及可变元数据内的强语义引用；保持目标对象身份，通过源对象的可达性保活目标，允许构成环。它不是weak_ptr；源仍可达时不得静默丢失目标，也不得独立充当外部根 |
+| trace(visitor) / TraceTraits<T> | 枚举所有内部规划对象引用，包括普通children、表达式、非child计划、canonical/lazy已计算缓存、共享context与tag。该遍历仅供内存寿命，不调用规则、不计算lazy、不改变普通树遍历及作用域 |
+| 根取得/成员发布/回收的同步边界 | 工厂、根转换、弱观察者升级、tag/cache发布与回收需要同一个可证明协议。禁止用shared_ptr.use_count快照判断外部根，禁止让未登记裸指针或异步捕获跨越有效访问期。现有节点metadata_mutex只保护局部元数据，不等于已经提供该协议 |
+
+两个源环在此模型下的处理应当是：外部保留任一LP或PP根，就沿普通link、stage非child字段和context继续保留同一对象；最后一个外部根消失后，内部互持不再构成根，整个不可达环可被回收。CacheManager只对仍登记的缓存入口提供根；后续查询引用该入口时保留可达子图，不能通过合并整批query arena让无关旧计划随长期缓存永久存活。取消仅改变既有运行状态及其持有者；迟到回调的根在其终态释放，不把cancel当强制清空对象图操作。
+
+**标签与延迟值是实施门槛。** 当前map<string,std::any>没有可追踪描述；候选需要为tag payload同时携带类型化trace与复制操作，保留“目标tags非空不合并”的源合同。含规划引用的容器、内嵌结构及lambda捕获均须明确追踪，未知payload不允许隐藏内部根或裸指针；仅约定“写代码时注意”不能作为完成证据。LazyTry/LazySequence中的已缓存值与未消费闭包也须覆盖。原生类型、绑定附件及result/error opaque句柄不因引入此模型就自动变成受管理对象；其中是否持有规划对象必须逐项核查。
+
+**析构与执行资源分开。** 受管理对象不可依赖环内其它对象的析构顺序，不能在finalizer中访问可能同时被回收的计划。Task/Attempt、future、Shuffle输出和原生内存仍由原owner显式取消、完成、释放；规划对象持有其合法句柄，GC不得代替这些状态转换。进程或heap退出时仍存活的外部根如何排空、诊断，属于此接口的必验边界。
+
+#### 成熟机制的参照及未核实项
+
+除固定Spark关系外，本候选核读了V8 **12.4.254.21 / 8ab91836885699b9ef686c3a30df4778501ef7d1** 的cppgc接口作为C++寿命机制参照，并不改变Spark移植基线：
+
+| 实际读取的固定文件 | 本次仅取证的机制 |
+|---|---|
+| [member.h](https://github.com/v8/v8/blob/8ab91836885699b9ef686c3a30df4778501ef7d1/include/cppgc/member.h)、[persistent.h](https://github.com/v8/v8/blob/8ab91836885699b9ef686c3a30df4778501ef7d1/include/cppgc/persistent.h) | 内部Member与外部Persistent分离，后者登记根；成员赋值有屏障职责，不能把成员等同普通裸指针 |
+| [visitor.h](https://github.com/v8/v8/blob/8ab91836885699b9ef686c3a30df4778501ef7d1/include/cppgc/visitor.h)、[garbage-collected.h](https://github.com/v8/v8/blob/8ab91836885699b9ef686c3a30df4778501ef7d1/include/cppgc/garbage-collected.h) | 对象显式Trace、基类/mixin链及受控分配；完整字段枚举是正确性要求 |
+| [heap.h](https://github.com/v8/v8/blob/8ab91836885699b9ef686c3a30df4778501ef7d1/include/cppgc/heap.h)、[cross-thread-persistent.h](https://github.com/v8/v8/blob/8ab91836885699b9ef686c3a30df4778501ef7d1/include/cppgc/cross-thread-persistent.h) | 区分回收模式与跨线程根；跨线程句柄不证明任意线程可以并发访问所有对象 |
+| [member-unittest.cc](https://github.com/v8/v8/blob/8ab91836885699b9ef686c3a30df4778501ef7d1/test/unittests/heap/cppgc/member-unittest.cc)、[persistent-family-unittest.cc](https://github.com/v8/v8/blob/8ab91836885699b9ef686c3a30df4778501ef7d1/test/unittests/heap/cppgc/persistent-family-unittest.cc)、[garbage-collected-unittest.cc](https://github.com/v8/v8/blob/8ab91836885699b9ef686c3a30df4778501ef7d1/test/unittests/heap/cppgc/garbage-collected-unittest.cc) | 实际查看类型/多继承、根登记与释放、Member屏障及工厂测试；未运行、未移植其suite |
+
+这只是机制参考，不是“cppgc可直接接入”的结论。未审完整collector实现、平台/线程归属、构建与依赖闭包、许可交付、finalization约束及本项目多线程兼容性；尚未选择引入cppgc还是其它成熟实现，亦不授权自造一个只通过局部样例的collector。当前DuckDB LogicalOperator的unique_ptr children/expressions已核读；它表达的独占树不直接满足本处同对象共享与回链，因此不能只照搬其指针类型。
+
+#### 采纳前必须闭合的基础接口
+
+本候选的可达性模型可表达源关系，但目前还不足以直接批准句柄迁移。独立静态审查明确了以下三项；它们是方案成立条件，不是可以推迟到节点细节待办的事项。
+
+| 未决边界 | 具体反例与下一步必须给出的答案 |
+|---|---|
+| heap拓扑及自身寿命 | 查询级heap中，缓存或后续查询的Member可能指向旧heap；共享heap中，又必须处理独立查询并发。Root不能只向会先析构的heap登记。须固定一种允许的拓扑，明确跨heap边是否允许、根怎样保留heap、关闭时怎样排空；不能借合并整个query arena回避对象回收 |
+| 隐藏引用的表示与约束 | 当前[LazySequence](../../include/cspark/catalyst/trees/lazy_sequence.hpp)的producer/cache/error，以及[LazyTry](../../include/cspark/catalyst/util/lazy_try.hpp)的initializer/value/exception_ptr，都可能延长引用寿命。C++无法通用枚举std::function捕获或exception_ptr内容。须具体选择可追踪闭包/负载表示与允许类型，并证明非法内部Root嵌入如何发现；保持原异常身份的既有合同也须兼容，不能吞异常或一律转文字 |
+| 并发、安全点与析构 | 须明确对象构造期间保活、根升级与转移、成员发布、回收触发和析构规则。跨线程根不等于对象并发访问安全；回收与局部metadata_mutex还须有可证明锁序，不允许析构复活/重入回收造成悬空或死锁。线程封闭heap加明确安全点可作较小比较模型，但不能据此擅自串行化现有主执行链 |
+
+另一项需要比较的候选是**受控安全点下保留引用计数、仅回收不可达循环**。它可能少改部分公共返回类型，但尚未证明更小：仍须完整识别内部拥有边及隐藏负载，确保所有根转移、weak升级和成员变化在采样/拆环期间不能竞态。现有std::shared_ptr接口允许未经统一协议的复制与升级，仅一次use_count扫描不是安全点，也不能据此清理一个调用方仍能访问的对象。完整可追踪模型与循环回收模型须以相同源反例比较后再选型，不先认定替换全部shared_ptr是唯一方案。
+
+<a id="planning-lifetime-comparison"></a>
+#### 与引用计数循环回收的具体比较
+
+循环回收的成熟参照实际核读CPython **3.13.0 / v3.13.0** 的[gc.c](https://github.com/python/cpython/blob/v3.13.0/Python/gc.c)中update_refs/subtract_refs/deduce_unreachable、finalize_garbage/handle_resurrected_objects及delete_garbage，和[gc_free_threading.c](https://github.com/python/cpython/blob/v3.13.0/Python/gc_free_threading.c)的gc_collect_internal。前者按tp_traverse描述扣除内部计数、从外部可达者恢复其子图，最终经tp_clear拆环；后者在定位不可达对象时暂停其它Python线程，并将finalizer/weak回调放到恢复线程之后，再处理复活对象。已查看[test_gc.py](https://github.com/python/cpython/blob/v3.13.0/Lib/test/test_gc.py)的list/dict/tuple自环及legacy finalizer场景，未运行Python上游suite。此处只比较机制，不引入Python运行时，不把Python对象头、GIL或其暂停设施视为本项目已有能力；版本固定到tag，远端commit解析失败，未声称另核实了提交哈希。
+
+| 必须处理的边界 | 显式根＋可追踪成员 | 保留引用计数＋循环回收 |
+|---|---|---|
+| 外部根 | 根登记明确区分栈/外部容器和内部字段；不能将Root储回内部形成自保活 | 从真实总引用计数扣除所有内部持有及collector观察引用。采样须一致；漏记内部边保守泄漏，错扣/重复扣可能误回收 |
+| 隐藏负载 | tag、闭包、已计算lazy与异常所含内部引用须可追踪，否则可能漏保活 | 同样须追踪拥有边并按实际持有次数计数；不支持枚举的负载不能声称完整循环回收。保持原异常身份仍是约束 |
+| 可变元数据及线程 | 根与成员发布、回收之间须有屏障或安全点协议；根登记自身不证明对象线程安全 | 安全点必须覆盖所有相关根复制/转移/weak升级及成员变化，不能只暂停优化规则或锁住两个循环节点 |
+| 回收与不可变字段 | 不可达后回收对象，内部成员析构不再增减根；仍须定义finalizer和外部资源释放 | 识别不可达还不等于释放。当前节点有const shared_ptr字段，不能通用const_cast清空；须定义合法拆环边、clear协议及析构/复活处理 |
+| 缓存与域 | 根保留其可达子图及必要heap寿命，不能将同heap全部对象当可达 | CacheManager等真实外部持有必须仍计入根；所有关联域及跨域持有均须进入快照或保守保留。不能只扫描当前QE |
+
+本地反例并非collector实现：[pinned_back_link_lifetime](../../tests/execution/query_stage_test.cpp)在真实PP↔LogicalQueryStage环上保留两个观察pin。每个对象各有一条内部强边，观察计数时先扣除该边与自己的pin。先读LP时外部根在PP，LP剩余计数为0；随后外部根经logical_link从PP转到LP，再读PP时其剩余计数也为0。两份拼接样本会误报全图无外部根，但调用方仍保留LP并能读到同一个PP。该交错没有修改内部边，单线程确定性模拟的是两个计数读取之间允许发生的合法根交接，不是C++数据竞争或实际并发collector证明。测试只受控清理自己的环，生产setter保护不变。
+
+**比较结论：不能把“保留std::shared_ptr类型”当作“无需改变公共寿命合同”。** 循环回收仍需限制或登记根转移，且要对现有const字段定义合法拆环。显式根模型暴露了这项职责，迁移面更明确，但尚未通过完整heap拓扑、隐藏负载与多线程适配验收；因此本次不据局部反例选定collector，也不认定必须替换全部shared_ptr。下一步选择须以这三项基础合同和已有源环为共同验收边界，不再比较一个完整追踪方案与一个省略安全点/clear的引用计数方案。
+
+#### 最小完整调整范围与决定点
+
+1. 先决定是否采用上述可追踪规划元数据寿命模型；它将调整当前TreeNode shared_ptr公共合同，不能当作普通AQE节点配套改动悄悄实施。批准模型不等于批准任何新核心运行依赖；成熟实现选择须先完成上列适配/依赖核查。
+2. 模型确认后，先闭合分配、根/成员、类型转换、完整字段描述、标签和复制、延迟缓存/闭包、并发与析构合同，再按Expression→LP/PP→QueryExecution/context的依赖批次迁移。禁止长期并存两套互不保活的计划句柄，禁止alias_ptr/no-op deleter将旧shared_ptr伪装成已迁移对象。
+3. 按一个完整寿命批次验证两种环、元数据重复覆盖、tag复制、clone/reuse差异、仅保留子树/延迟候选、跨查询缓存、外部异步根与取消迟到完成、并发根交接及最后有效根撤销后的回收；保留尚有缓存根时回收其它旧版本计划的反例。之后才能解除当前保护，继续具体AQE模块接线。
+
+若采纳候选，须同步修订[框架的首批永久接口](../design/planning/spark-framework.md#首批永久接口与调整顺序)和[当前TreeNode的shared_ptr合同](catalyst-trees.md#c-表达与适配边界)，并明确旧调用接口的迁移批次；当前仍按既有合同执行。
+
+本轮只形成候选与影响范围，未新增依赖、未改分配器/指针/构造接口、未实施回收，也未证明吞吐、暂停或内存峰值。后续成本验收需包含规划延迟、保留图大小及并发暂停，不能用“仅元数据”推定代价可忽略。
+
+## 运行状态权威与尚未接线的边界
+
+既有DAGScheduler拥有Stage运行状态/round/TaskSet，OutputTracker拥有Attempt选择和失效，Materialization发布完整selected输出后的generation与不可变ready快照。AQE阶段的result/error是规划阶段消费的完成通知，不是另一套Task/Attempt/generation或当前输出有效性账本。
+
+后续Exchange→future adapter必须委托既有提交/选中输出能力，future成功只能投影已有owner确认的完整物化句柄；不能通过QueryStageReference.set自行宣告数据已经可用。generation/round不匹配、FetchFailed/取消、输出失效与释放仍由既有owner仲裁。当前只有抽象接口与独立夹具，没有把运行事实复制到生产路径。
+
+实际核读既有`master/materialization.hpp`、`master/query/materialization.cpp`中selected验证/发布，以及`master/dag_scheduler.hpp`、`master/query/dag_scheduler.cpp`中round与TaskSet匹配；未据此宣称旧runtime已完整满足固定Spark机制。完整调用链及失效/取消/恢复专项仍待后续交接验证。
+
+| 所属模块 / 待办或阻塞 | 影响与完成条件 |
+|---|---|
+| execution/exchange / Shuffle、Broadcast QueryStage具体类 | 当前ExchangeLike只有规划职责，缺原submit/cancel/completion future、shuffle/map stats及runtime statistics接口。先按固定Exchange源合同委托已有runtime，保留取消与迟到提交互斥，再实现两个具体stage及reuse输出映射/共享完成引用；未完成不允许生产实例化 |
+| adaptive / AdaptiveExecutionContext | 已定位原定义在AdaptiveSparkPlanExec.scala:949–964，而非独立文件：session/qe、subqueryCache、canonical exchange stageCache、shuffleIds。尚未实施；须保留跨子查询共享reuse与生命周期，不能创建另一套执行状态表 |
+| adaptive / AdaptiveSparkPlanExec与插入规则 | 事件队列、成功/失败发布、Broadcast优先启动、逻辑stage替换、重规划/安装、失败取消仍未迁入；固定InsertAdaptiveSparkPlan源码已核读入口及资格，但未以抽象stage验收这些机制。按原模块完成后才能放行默认preparations/AQE |
+| adaptive / TableCache、ResultQueryStage | 本批未实现这两类；保留其独立lazy缓存与结果线程上下文/完成异常解包职责，不借Exchange基类模拟。先核对runtime/RDD及结果所有者再接入与验证 |
+| execution/query ownership / PP→LP回链 | JVM GC允许PP→LogicalQueryStage→PP环，当前shared_ptr强链接会泄漏。SparkPlan.set_logical_link对普通树、表达式子查询以及EmptyRelation.logical保留字段中含typed LogicalQueryStage的输入在改动任何tag前明确拒绝；因此尚不能执行AQE重规划回链。先按[规划图生命周期约束](#planning-graph-lifetime)确定外部根与内部引用交接，覆盖第二种QE/context环和长期缓存，再启用该路径；不以全局弱化普通logical link换取表面无环 |
+| planner / LogicalQueryStageStrategy | 固定源为独立策略，普通stage返回retained physicalPlan，Broadcast stage还参与三类Join选择且须先于普通Join策略。当前未迁入；应按原策略完整节点域接入，不能把普通stage分支塞进BasicOperators或用hint替代已物化广播事实 |
+| optimizer / LogicalQueryStage消费者 | 类型及统计桥已存在，但AQEOptimizer、运行阶段空/非空证明及PropagateEmptyRelation中的特定stage分支仍未接线。原规则按typed节点补齐、验证materialized/empty资格后关闭，不用node_name识别 |
+| execution / 非阻塞诊断与结果接口 | collect/take/tail/iterator、指标和专用stage树排版未完成。按对应原模块和原生数据所有权补齐；不以它们全部完成阻塞其它主干接口推进，不将当前展示或空RDD夹具写成真实数据执行 |
+
+## 测试与证据范围
+
+[spark_query_stage](../../tests/execution/query_stage_test.cpp)使用明确的抽象stage/物理plan夹具，覆盖stage id多态、叶边界、重复materialize委托但不自动发布、Some(null)、共享结果/错误引用、runtime统计裁剪与属性保留、不拷贝payload的快照读取、执行/清理委托、clone与reuse区别、同步失败留给事件owner、并发完整值发布，以及typed LP/PP视图、未完成生命周期回链的原子拒绝、统计回退/缓存失效、两类全局Aggregate、collectFirst与任一物化区别、未知/超大行数和repartition pattern。Hash类型资格字段仅作统计元信息夹具，不用于原生计算。
+
+源码测试依据来自AdaptiveQueryExecSuite中的SPARK-30291（同步物化异常）、SPARK-47148（取消后不迟到提交Shuffle）、SPARK-33933（Broadcast先启动）、SPARK-42778（supportsRowBased）、SPARK-44040（全局聚合空输入）、SPARK-49979（失败计划再次collect仍失败）及Result/TableCache相关测试。当前只迁入本页声明的抽象接口/统计行为，后续集成行为仅核读，未运行JVM suite或冒称已在C++复现。跨Worker、实际异步Shuffle/Broadcast、AQE重规划、取消和失效重算均未验证。
+
+固定Spark Stage/ActiveJob另有运行回链，正常DAGScheduler cleanup会解除，但停服/onError不能由该证据推定同样闭合。具体源码、共享map反例及待确认的终态适配归[运行Stage/Job唯一owner](spark-scheduler.md#runtime-job-lifetime)。规划图本页门槛继续保留；运行环既不能随意weak化，也不默认要求由PlanningHeap管理。当前C++未建立该运行图，不以元数据析构样例放行。

@@ -1,0 +1,154 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/catalyst/analysis/analysis_exception.hpp"
+#include "cspark/catalyst/catalog/catalog_manager.hpp"
+#include "cspark/catalyst/plans/logical/v2_resolution_plans.hpp"
+#include "cspark/catalyst/expressions/literal.hpp"
+#include "cspark/catalyst/sql_scripting_local_variable_manager.hpp"
+#include <future>
+#include <iostream>
+namespace {
+using namespace cspark::catalyst;
+void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
+VariableDefinition definition(const std::string &name, int value) {
+    return {Identifier::of({"session"}, name), "DEFAULT " + std::to_string(value),
+            std::make_shared<Literal>(duckdb::Value::INTEGER(value))};
+}
+class Plugin final : public CatalogPlugin {
+public:
+    void initialize(std::string, CaseInsensitiveStringMap) override {}
+    std::string name() const override { return "spark_catalog"; }
+};
+class Session final : public SessionCatalog {
+public:
+    std::string get_current_database() const override { return "default"; }
+    void set_current_database(const std::string &) override {}
+    void set_current_database_with_name_check(const std::string &name,
+        const std::function<void(const std::string &)> &check_name) override { check_name(name); }
+};
+void state_and_errors() {
+    TempVariableManager manager;
+    check(manager.is_empty() && !manager.get({"missing"}) && !manager.remove({"missing"}), "initial state and absent get/remove");
+    auto first = definition("v", 1), replacement = definition("v", 2);
+    manager.create({"v"}, first, false);
+    auto saved = manager.get({"system", "session", "v"});
+    check(saved && saved->identifier == first.identifier && saved->current_value == first.current_value &&
+          saved->default_value_sql == "DEFAULT 1", "qualified lookup uses last part and preserves owned native literal");
+    try {
+        manager.create({"session", "v"}, replacement, false);
+        throw std::runtime_error("duplicate create accepted");
+    } catch (const AnalysisException &e) {
+        check(e.condition == "VARIABLE_ALREADY_EXISTS" && e.sql_state == "42723" &&
+              e.parameters.at("variableName") == "`system`.`session`.`v`", "source duplicate identity and qualified diagnostic");
+    }
+    check(manager.get({"v"})->current_value == first.current_value, "duplicate rejection leaves original value");
+    manager.create({"system", "session", "v"}, replacement, true);
+    check(manager.get({"v"})->current_value == replacement.current_value && saved->current_value == first.current_value,
+          "replace publishes new definition without changing previously returned snapshot");
+    manager.set({"session", "v"}, first);
+    check(manager.get({"v"})->current_value == first.current_value, "set existing variable");
+    manager.create({"V"}, replacement, false);
+    check(manager.get({"V"})->current_value == replacement.current_value, "manager names remain case sensitive");
+    try {
+        manager.set({"other", "absent"}, replacement);
+        throw std::runtime_error("set absent accepted");
+    } catch (const AnalysisException &e) {
+        check(e.condition == "UNRESOLVED_VARIABLE" && e.sql_state == "42883" &&
+              e.parameters.at("variableName") == "`other`.`absent`" && e.parameters.at("searchPath") == "`SYSTEM`.`SESSION`",
+              "set absent preserves source multipart name and search path");
+    }
+    check(!manager.get({"absent"}), "failed set does not insert");
+    check(manager.remove({"session", "v"}) && !manager.remove({"v"}) && !manager.is_empty(), "remove reports existence, other case survives");
+    manager.clear();
+    check(manager.is_empty(), "clear removes every definition");
+    for (int operation = 0; operation != 4; ++operation) {
+        try {
+            if (operation == 0) manager.create({}, first, false);
+            if (operation == 1) manager.set({}, first);
+            if (operation == 2) manager.get({});
+            if (operation == 3) manager.remove({});
+            throw std::runtime_error("empty parts accepted");
+        } catch (const std::invalid_argument &) {}
+    }
+    const bool empty_before = manager.is_empty();
+    auto qualified = manager.qualify("MiXeD.name");
+    check(qualified->catalog() == FakeSystemCatalog::instance() && qualified->identifier()->name_space() == std::vector<std::string>{"session"} &&
+          qualified->identifier()->name() == "MiXeD.name" && manager.is_empty() == empty_before,
+          "source qualification returns system/session metadata without normalizing, parsing or mutating variable state");
+}
+void catalog_ownership_and_atomic_create() {
+    auto plugin = std::make_shared<Plugin>();
+    auto session = std::make_shared<Session>();
+    CatalogManager first(plugin, session), second(plugin, session);
+    auto *manager = &first.temp_variable_manager();
+    manager->create({"held"}, definition("held", 1), false);
+    first.reset();
+    check(&first.temp_variable_manager() == manager && !manager->is_empty() && second.temp_variable_manager().is_empty(),
+          "source CatalogManager owns one manager; catalog reset does not clear session variables or share across managers");
+    manager->clear();
+    std::vector<std::future<bool>> attempts;
+    for (int i = 0; i != 8; ++i) attempts.push_back(std::async(std::launch::async, [manager, i] {
+        try { manager->create({"race"}, definition("race", i), false); return true; }
+        catch (const AnalysisException &e) { check(e.condition == "VARIABLE_ALREADY_EXISTS", "race rejects only duplicate"); return false; }
+    }));
+    size_t winners = 0;
+    for (auto &attempt : attempts) winners += attempt.get();
+    check(winners == 1 && manager->get({"race"}).has_value(), "atomic check and insertion admits exactly one concurrent creator");
+}
+void lexical_context() {
+    using Context = SqlScriptingLocalVariableManager;
+    auto outer = std::make_shared<TempVariableManager>(), inner = std::make_shared<TempVariableManager>();
+    outer->create({"v"}, definition("v", 1), false);
+    auto handle = Context::create(outer);
+    check(!Context::get(), "creating handle does not install state");
+    for (int reuse = 0; reuse != 2; ++reuse) {
+        int result = handle.run_with([&] {
+            check(Context::get() == outer && !Context::get()->is_empty(), "outer state visible");
+            Context::create(inner).run_with([&] { check(Context::get() == inner && Context::get()->is_empty(), "nested manager replaces current state"); });
+            check(Context::get() == outer, "nested return restores outer");
+            Context::create(nullptr).run_with([] { check(!Context::get(), "null handle lexically clears state"); });
+            check(Context::get() == outer, "null scope restores outer");
+            auto worker = std::async(std::launch::async, [handle, inner] {
+                check(!Context::get(), "context not inherited by another thread");
+                handle.run_with([&] {
+                    check(Context::get() != inner, "shared handle installs its value on worker thread");
+                    Context::create(inner).run_with([&] { check(Context::get() == inner, "worker has independent nested context"); });
+                });
+                check(!Context::get(), "worker restores initial absent state");
+            });
+            worker.get();
+            check(Context::get() == outer, "worker context changes do not affect caller");
+            try {
+                Context::create(inner).run_with([] { throw std::domain_error("body failure"); });
+                throw std::runtime_error("body exception swallowed");
+            } catch (const std::domain_error &) {}
+            check(Context::get() == outer, "exception restores outer manager");
+            return 7;
+        });
+        check(result == 7 && !Context::get(), "run_with returns body result and restores absent state");
+    }
+    int value = 3;
+    int &reference = handle.run_with([&]() -> int & { return value; });
+    check(&reference == &value && !Context::get(), "reference results preserved across restore");
+}
+} // namespace
+int main() {
+    try { state_and_errors(); catalog_ownership_and_atomic_create(); lexical_context(); }
+    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+    return 0;
+}

@@ -14,6 +14,7 @@ import time
 import build_cache
 from bootstrap_provenance import fingerprint
 from dependency_reuse import checkouts, find_install, grpc_install
+from bootstrap_duckdb import VERSION as DUCKDB_VERSION, SOURCE_SHA256 as DUCKDB_SOURCE_SHA256
 
 
 class PackageError(build_cache.BuildCacheError):
@@ -130,6 +131,39 @@ def export_archive(directory, archive):
     archive.with_suffix(archive.suffix + '.sha256').write_text(build_cache.sha(archive) + '\n')
 
 
+# Fixed upstream declarations for core builtins used by native adapters. Export
+# exact archive bytes, never synthesize ABI declarations or modify a reused kit.
+DUCKDB_CORE_HEADERS = {
+    'core_functions/scalar/generic_functions.hpp':
+        'faa66912bf74a219a67bf1cc8b41860f63cb98581f57652e230badff7dca7f80',
+}
+
+
+def stage_duckdb_core_headers(duckdb, target):
+    archive = Path(duckdb) / f'v{DUCKDB_VERSION}-source.tar.gz'
+    if not archive.is_file() or build_cache.sha(archive) != DUCKDB_SOURCE_SHA256:
+        raise PackageError('DuckDB core headers require the checksum-pinned source archive')
+    staged = []
+    with tarfile.open(archive) as bundle:
+        members = bundle.getmembers()
+        for relative, expected_sha in DUCKDB_CORE_HEADERS.items():
+            name = f'duckdb-{DUCKDB_VERSION}/extension/core_functions/include/{relative}'
+            matches = [member for member in members if member.name == name]
+            if len(matches) != 1 or not matches[0].isfile():
+                raise PackageError('DuckDB core header must be one regular source member: ' + relative)
+            data = bundle.extractfile(matches[0]).read()
+            if hashlib.sha256(data).hexdigest() != expected_sha:
+                raise PackageError('DuckDB core header source checksum mismatch: ' + relative)
+            staged.append((relative, data))
+    # Validate every source before writing any export. The caller publishes the
+    # entire sealed package atomically; this helper never touches its producer.
+    for relative, data in staged:
+        output = Path(target) / 'source/extension/core_functions/include' / relative
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with output.open('xb') as stream:
+            stream.write(data)
+
+
 def preflight(pg_build=False):
     """Check the complete selected packaging path before downloads or builds."""
     system = platform.system()
@@ -187,6 +221,7 @@ def make_kit(environment, destination, expected):
         if path.is_file() and (path.suffix in ('.h', '.so', '.dylib') or path.name.endswith('.tar.gz') or path.suffix == '.json'):
             shutil.copy2(path, target / path.name)
     shutil.copytree(duckdb / 'source/src/include', target / 'source/src/include')
+    stage_duckdb_core_headers(duckdb, target)
     seal(destination, expected)
 
 

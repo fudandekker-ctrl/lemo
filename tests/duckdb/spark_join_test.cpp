@@ -1,0 +1,398 @@
+#include "cspark/spark_task/join.hpp"
+#include "cspark/execution/spark_strategies.hpp"
+#include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include "cspark/spark_task/region.hpp"
+#include "cspark/execution/joins/sort_merge_join_exec.hpp"
+#include "cspark/execution/joins/cartesian_product_exec.hpp"
+#include "cspark/execution/joins/broadcast_hash_join_exec.hpp"
+#include "cspark/execution/joins/broadcast_nested_loop_join_exec.hpp"
+#include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
+#include "cspark/execution/exchange/ensure_requirements.hpp"
+#include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/native_planning/catalyst_callable.hpp"
+#include "cspark/catalyst/expressions/apply_function_expression.hpp"
+#include "cspark/catalyst/expressions/literal.hpp"
+#include "cspark/catalyst/expressions/boolean_expressions.hpp"
+#include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "cspark/execution/basic_physical_operators.hpp"
+#include "cspark/execution/sort_exec.hpp"
+#include <duckdb/planner/operator/logical_expression_get.hpp>
+#include <duckdb/planner/operator/logical_dummy_scan.hpp>
+#include <duckdb/planner/operator/logical_order.hpp>
+#include <duckdb/planner/operator/logical_comparison_join.hpp>
+#include <duckdb/planner/expression/expression_barrier.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <duckdb/parser/statement/logical_plan_statement.hpp>
+#include <algorithm>
+#include <iostream>
+namespace {
+namespace c=cspark::catalyst;namespace e=cspark::execution;namespace j=e::joins;namespace d=duckdb;
+using Attrs=e::SparkPlan::Attributes;
+using Rows=std::vector<std::vector<d::Value>>;
+const char *phase="ordinary Join cases";
+void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
+template<class F>void rejects(F f,const char *text){try{f();}catch(const std::exception &error){if(std::string(error.what()).find(text)!=std::string::npos)return;throw;}throw std::runtime_error("expected rejection");}
+class Input final:public e::LeafExecNode{
+public:
+    explicit Input(Attrs output,c::PartitioningPtr partitioning=c::SinglePartition::instance(),c::SortOrder::Ordering ordering={}):output_(std::move(output)),partitioning_(std::move(partitioning)),ordering_(std::move(ordering)){}
+    Attrs output()const override{return output_;} c::PartitioningPtr output_partitioning()const override{return partitioning_;}
+    c::SortOrder::Ordering output_ordering()const override{return ordering_;}
+    std::string node_name()const override{return "NativeJoinInput";}std::string arg_string(size_t)const override{return {};}
+    std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
+protected:
+    Expressions expression_arguments()const override{return {};}
+    Ptr copy_with_children(Children children)const override{check(children.empty(),"fixture leaf");return std::make_shared<Input>(output_,partitioning_,ordering_);}
+    Ptr copy_with_expressions(Expressions es)const override{check(es.empty(),"fixture expressions");return copy_with_children({});}
+    bool same_parameters(const e::SparkPlan &p)const override{
+        const auto &other=static_cast<const Input&>(p);
+        if(output_!=other.output_ || !(*partitioning_==*other.partitioning_) || ordering_.size()!=other.ordering_.size())return false;
+        for(size_t i=0;i<ordering_.size();++i)if(!ordering_[i]->fast_equals(*other.ordering_[i]))return false;return true;
+    }
+    size_t parameter_hash()const override{size_t hash=output_.size()*31+partitioning_->num_partitions();for(const auto &order:ordering_)hash=hash*31+order->hash_code();return hash;}
+    BatchRDDPtr do_execute()const override{throw std::logic_error("native fixture input supplied by region owner");}
+private:const Attrs output_;const c::PartitioningPtr partitioning_;const c::SortOrder::Ordering ordering_;
+};
+auto attr(const char *name,const d::LogicalType &type=d::LogicalType::INTEGER){return std::make_shared<c::AttributeReference>(name,type);}
+d::unique_ptr<d::LogicalOperator> values(const Attrs &output,const Rows &rows,const cspark::NativeTaskIndexAllocator &allocate){
+    d::vector<d::LogicalType> types;for(const auto &attribute:output)types.push_back(attribute->data_type());
+    d::vector<d::vector<d::unique_ptr<d::Expression>>> expressions;
+    for(const auto &row:rows){check(row.size()==output.size(),"fixture row layout");d::vector<d::unique_ptr<d::Expression>> items;
+        for(size_t i=0;i<row.size();++i){auto literal=d::make_uniq<d::BoundConstantExpression>(row[i]);literal->SetReturnType(types[i]);items.push_back(std::move(literal));}
+        expressions.push_back(std::move(items));}
+    const auto index=allocate();auto result=d::make_uniq<d::LogicalExpressionGet>(index,std::move(types),std::move(expressions));
+    result->children.push_back(d::make_uniq<d::LogicalDummyScan>(allocate()));return result;
+}
+auto execute(d::Connection &con,d::unique_ptr<d::LogicalOperator> plan){plan->ResolveOperatorTypes();auto result=con.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(plan)));result->Complete();if(result->HasError())result->ThrowError();return result;}
+std::vector<std::string> bag(d::QueryResult &result){std::vector<std::string> rows;for(size_t r=0;r<result.RowCount();++r){std::string row;
+    for(size_t c=0;c<result.ColumnCount();++c){if(c)row+='|';auto value=result.Collection().GetValue(c,r);row+=value.IsNull()?"NULL":value.ToString();}rows.push_back(row);}std::sort(rows.begin(),rows.end());return rows;}
+void expect(d::QueryResult &result,std::vector<std::string> rows){
+    std::sort(rows.begin(),rows.end());auto actual=bag(result);
+    if(actual!=rows){std::string message="native join row bag differs: actual ";for(const auto &row:actual)message+="["+row+"]";
+        message+=" expected ";for(const auto &row:rows)message+="["+row+"]";throw std::runtime_error(message);}
+}
+d::unique_ptr<d::LogicalOperator> region(d::Connection &con,e::SparkPlan::Ptr plan,e::SparkPlan::Ptr left,e::SparkPlan::Ptr right,Rows lrows,Rows rrows){
+    uint64_t next=1000;cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};
+    cspark::NativeTaskInputBinding l{left,[=](d::Connection &,const auto &allocate){return values(left->output(),lrows,allocate);}};
+    cspark::NativeTaskInputBinding r{right,[=](d::Connection &,const auto &allocate){return values(right->output(),rrows,allocate);}};
+    return cspark::compile_native_task_region(con,plan,{l,r},options);
+}
+void run(){
+    d::DuckDB db(nullptr);d::Connection con(db);
+    auto a=attr("a"),lv=attr("lv"),b=attr("b"),rv=attr("rv");
+    auto left=std::make_shared<Input>(Attrs{a,lv}),right=std::make_shared<Input>(Attrs{b,rv});
+    auto null=d::Value(d::LogicalType::INTEGER);
+    Rows lrows{{1,10},{1,20},{2,30},{null,40},{3,null}},rrows{{1,15},{1,25},{2,null},{null,50},{4,60}};
+    Attrs combined{a,lv,b,rv};cspark::CatalystExpressionCompiler compiler(con,c::AttributeSeq(combined));
+    auto condition=compiler.bind_comparison(std::make_shared<c::LessThan>(lv,rv));
+    struct Case{c::JoinType::Ptr type;std::vector<std::string> rows;};
+    const std::vector<std::string> matched{"1|10|1|15","1|10|1|25","1|20|1|25"};
+    auto lout=matched;lout.insert(lout.end(),{"2|30|NULL|NULL","NULL|40|NULL|NULL","3|NULL|NULL|NULL"});
+    auto rout=matched;rout.insert(rout.end(),{"NULL|NULL|2|NULL","NULL|NULL|NULL|50","NULL|NULL|4|60"});
+    auto full=lout;full.insert(full.end(),{"NULL|NULL|2|NULL","NULL|NULL|NULL|50","NULL|NULL|4|60"});
+    std::vector<Case> cases{{std::make_shared<c::Inner>(),matched},{std::make_shared<c::LeftOuter>(),lout},
+        {std::make_shared<c::RightOuter>(),rout},{std::make_shared<c::FullOuter>(),full},
+        {std::make_shared<c::LeftSemi>(),{"1|10","1|20"}},{std::make_shared<c::LeftAnti>(),{"2|30","NULL|40","3|NULL"}}};
+    for(const auto &test:cases)for(bool merge:{false,true}){
+        e::SparkPlan::Ptr plan;
+        if(merge)plan=std::make_shared<j::SortMergeJoinExec>(e::SparkPlan::Expressions{a},e::SparkPlan::Expressions{b},test.type,condition,left,right);
+        else plan=std::make_shared<j::ShuffledHashJoinExec>(e::SparkPlan::Expressions{a},e::SparkPlan::Expressions{b},test.type,c::BuildRight,condition,left,right);
+        plan=e::exchange::EnsureRequirements().apply(plan);
+        auto native=region(con,plan,left,right,lrows,rrows);
+        if(!plan->output_ordering().empty())check(native->type==d::LogicalOperatorType::LOGICAL_PROJECTION && native->children[0]->type==d::LogicalOperatorType::LOGICAL_ORDER_BY,"native join must restore declared ordering");
+        auto result=execute(con,std::move(native));expect(*result,test.rows);
+        if(merge && dynamic_cast<const c::Inner *>(test.type.get()))
+            for(size_t row=1;row<result->RowCount();++row)check(result->Collection().GetValue(0,row-1).GetValue<int>()<=result->Collection().GetValue(0,row).GetValue<int>(),"SMJ output ascending order is actually executed");
+    }
+    for(const auto &test:cases){
+        if(c::LeftExistence::unapply(test.type))continue; // Source disallows building left for these HashJoin modes.
+        auto build_left=std::make_shared<j::ShuffledHashJoinExec>(e::SparkPlan::Expressions{a},e::SparkPlan::Expressions{b},test.type,c::BuildLeft,condition,left,right);
+        auto result=execute(con,region(con,build_left,left,right,lrows,rrows));expect(*result,test.rows);
+    }
+    // Left-only ON must not discard preserved rows. FALSE/NULL are not matches.
+    auto false_condition=std::make_shared<c::Literal>(d::Value::BOOLEAN(false));
+    auto make_left=[&](c::Expression::Ptr on){return std::make_shared<j::ShuffledHashJoinExec>(e::SparkPlan::Expressions{a},e::SparkPlan::Expressions{b},std::make_shared<c::LeftOuter>(),c::BuildRight,on,left,right);};
+    auto result=execute(con,region(con,make_left(false_condition),left,right,lrows,rrows));
+    expect(*result,{"1|10|NULL|NULL","1|20|NULL|NULL","2|30|NULL|NULL","NULL|40|NULL|NULL","3|NULL|NULL|NULL"});
+    auto only_left=compiler.bind_comparison(std::make_shared<c::GreaterThan>(lv,std::make_shared<c::Literal>(d::Value::INTEGER(15))));
+    result=execute(con,region(con,make_left(only_left),left,right,lrows,rrows));
+    check(result->RowCount()==6,"left-only ON preserves false and unknown input rows as unmatched");
+    auto greater=compiler.bind_comparison(std::make_shared<c::GreaterThan>(lv,rv));
+    auto arbitrary=std::make_shared<c::Or>(condition,greater);
+    result=execute(con,region(con,make_left(arbitrary),left,right,lrows,rrows));
+    check(result->RowCount()==7,"arbitrary OR remains part of complete outer ON matching");
+    auto projected=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{std::make_shared<c::Alias>(lv,"value"),rv},make_left(condition));
+    auto filtered=std::make_shared<e::FilterExec>(std::make_shared<c::IsNotNull>(rv),projected);
+    result=execute(con,region(con,filtered,left,right,lrows,rrows));expect(*result,{"10|15","10|25","20|25"});
+    auto null_on=std::make_shared<c::Literal>(d::Value(d::LogicalType::BOOLEAN));
+    result=execute(con,region(con,make_left(null_on),left,right,lrows,rrows));check(result->RowCount()==5,"NULL ON preserves left rows");
+    for(const auto &test:cases){
+        auto plan=std::make_shared<j::ShuffledHashJoinExec>(e::SparkPlan::Expressions{a},e::SparkPlan::Expressions{b},test.type,c::BuildRight,condition,left,right);
+        result=execute(con,region(con,plan,left,right,lrows,{}));
+        const bool preserved=dynamic_cast<const c::LeftOuter *>(test.type.get()) || dynamic_cast<const c::FullOuter *>(test.type.get()) || dynamic_cast<const c::LeftAnti *>(test.type.get());
+        check(result->RowCount()==(preserved?5:0),"empty RHS join semantics");
+    }
+    for(const auto &test:cases){
+        auto plan=std::make_shared<j::ShuffledHashJoinExec>(e::SparkPlan::Expressions{a},e::SparkPlan::Expressions{b},test.type,c::BuildRight,condition,left,right);
+        result=execute(con,region(con,plan,left,right,{},rrows));
+        const bool preserved=dynamic_cast<const c::RightOuter *>(test.type.get()) || dynamic_cast<const c::FullOuter *>(test.type.get());
+        check(result->RowCount()==(preserved?5:0),"empty LHS join semantics");
+    }
+    c::SortOrder::Ordering order{std::make_shared<c::SortOrder>(a,c::SortDirection::ascending())};
+    auto ordered_left=std::make_shared<e::SortExec>(order,false,left);
+    auto ordered_join=std::make_shared<j::ShuffledHashJoinExec>(e::SparkPlan::Expressions{a},e::SparkPlan::Expressions{b},std::make_shared<c::Inner>(),c::BuildRight,std::nullopt,ordered_left,right);
+    auto ordered_native=region(con,ordered_join,left,right,lrows,rrows);
+    check(ordered_native->type==d::LogicalOperatorType::LOGICAL_PROJECTION && ordered_native->children[0]->type==d::LogicalOperatorType::LOGICAL_ORDER_BY,"SHJ streamed ordering gets native output Order");
+    result=execute(con,std::move(ordered_native));check(result->RowCount()==5,"ordered SHJ includes ordinary key-two match without residual");
+    auto nocase=d::LogicalType::VARCHAR_COLLATION("nocase");auto ck=attr("ck",nocase),dk=attr("dk",nocase);
+    auto coll_left=std::make_shared<Input>(Attrs{ck}),coll_right=std::make_shared<Input>(Attrs{dk});
+    auto coll_join=std::make_shared<j::ShuffledHashJoinExec>(e::SparkPlan::Expressions{ck},e::SparkPlan::Expressions{dk},std::make_shared<c::Inner>(),c::BuildRight,std::nullopt,coll_left,coll_right);
+    result=execute(con,region(con,coll_join,coll_left,coll_right,{{d::Value("A")},{d::Value("b")}},{{d::Value("a")}}));
+    expect(*result,{"A|a"});
+    auto exists=std::make_shared<c::AttributeReference>("exists",d::LogicalType::BOOLEAN,false);
+    auto existence_type=std::make_shared<c::ExistenceJoin>(exists);
+    for(bool merge:{false,true}){
+        e::SparkPlan::Ptr existence;
+        if(merge)existence=std::make_shared<j::SortMergeJoinExec>(e::SparkPlan::Expressions{a},e::SparkPlan::Expressions{b},existence_type,condition,left,right);
+        else existence=std::make_shared<j::ShuffledHashJoinExec>(e::SparkPlan::Expressions{a},e::SparkPlan::Expressions{b},existence_type,c::BuildRight,condition,left,right);
+        existence=e::exchange::EnsureRequirements().apply(existence);
+        result=execute(con,region(con,existence,left,right,lrows,rrows));
+        expect(*result,{"1|10|true","1|20|true","2|30|false","NULL|40|false","3|NULL|false"});
+        for(size_t row=0;row<result->RowCount();++row)check(!result->Collection().GetValue(2,row).IsNull(),"existence output must be two-valued");
+        result=execute(con,region(con,existence,left,right,lrows,{}));
+        expect(*result,{"1|10|false","1|20|false","2|30|false","NULL|40|false","3|NULL|false"});
+        result=execute(con,region(con,existence,left,right,{},rrows));check(result->RowCount()==0,"empty existence LHS");
+    }
+    auto filtered_existence=std::make_shared<j::ShuffledHashJoinExec>(e::SparkPlan::Expressions{a},e::SparkPlan::Expressions{b},existence_type,c::BuildRight,condition,left,right);
+    auto semi_from_exists=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{a,lv},std::make_shared<e::FilterExec>(exists,filtered_existence));
+    result=execute(con,region(con,semi_from_exists,left,right,lrows,rrows));expect(*result,{"1|10","1|20"});
+    auto anti_from_exists=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{a,lv},std::make_shared<e::FilterExec>(std::make_shared<c::Not>(exists),filtered_existence));
+    result=execute(con,region(con,anti_from_exists,left,right,lrows,rrows));expect(*result,{"2|30","NULL|40","3|NULL"});
+    auto no_condition_exists=std::make_shared<j::ShuffledHashJoinExec>(e::SparkPlan::Expressions{a},e::SparkPlan::Expressions{b},existence_type,c::BuildRight,std::nullopt,left,right);
+    result=execute(con,region(con,no_condition_exists,left,right,lrows,rrows));
+    expect(*result,{"1|10|true","1|20|true","2|30|true","NULL|40|false","3|NULL|false"});
+    for(auto predicate:{std::make_shared<c::Literal>(d::Value::BOOLEAN(false)),std::make_shared<c::Literal>(d::Value(d::LogicalType::BOOLEAN))}){
+        auto never_exists=std::make_shared<j::ShuffledHashJoinExec>(e::SparkPlan::Expressions{a},e::SparkPlan::Expressions{b},existence_type,c::BuildRight,predicate,left,right);
+        result=execute(con,region(con,never_exists,left,right,lrows,rrows));
+        expect(*result,{"1|10|false","1|20|false","2|30|false","NULL|40|false","3|NULL|false"});
+    }
+    auto single=std::make_shared<j::ShuffledHashJoinExec>(e::SparkPlan::Expressions{a},e::SparkPlan::Expressions{b},std::make_shared<c::LeftSingle>(),c::BuildRight,condition,left,right);
+    result=execute(con,region(con,single,left,right,lrows,{{1,15},{2,null},{null,50},{4,60}}));
+    expect(*result,{"1|10|1|15","1|20|NULL|NULL","2|30|NULL|NULL","NULL|40|NULL|NULL","3|NULL|NULL|NULL"});
+    result=execute(con,region(con,single,left,right,{{1,20}},rrows));expect(*result,{"1|20|1|25"});
+    rejects([&]{execute(con,region(con,single,left,right,{{1,10}},rrows));},"More than one row");
+    result=execute(con,region(con,single,left,right,lrows,{}));check(result->RowCount()==5,"single with empty RHS preserves every LHS row");
+    result=execute(con,region(con,single,left,right,{},rrows));check(result->RowCount()==0,"single empty LHS");
+    auto off=con.Query("SET scalar_subquery_error_on_multiple_rows=false");if(off->HasError())off->ThrowError();
+    rejects([&]{region(con,single,left,right,lrows,rrows);},"LeftSingle requires native scalar_subquery_error_on_multiple_rows");
+    auto on=con.Query("SET scalar_subquery_error_on_multiple_rows=true");if(on->HasError())on->ThrowError();
+    phase="broadcast hash Task compilation";
+    for(const auto &test:cases){
+        if(dynamic_cast<const c::FullOuter *>(test.type.get()))continue;
+        const auto side=dynamic_cast<const c::RightOuter *>(test.type.get())?c::BuildLeft:c::BuildRight;
+        auto probe=std::make_shared<j::BroadcastHashJoinExec>(e::SparkPlan::Expressions{a},e::SparkPlan::Expressions{b},test.type,side,condition,left,right);
+        const auto build_index=side==c::BuildLeft?0:1;
+        auto mode=std::dynamic_pointer_cast<const c::BroadcastDistribution>(probe->required_child_distribution()[build_index])->mode();
+        auto broadcast_input=std::make_shared<Input>(build_index==0?left->output():right->output(),std::make_shared<c::BroadcastPartitioning>(mode));
+        e::SparkPlan::Ptr l=build_index==0?broadcast_input:std::make_shared<Input>(left->output(),std::make_shared<c::UnknownPartitioning>(7));
+        e::SparkPlan::Ptr r=build_index==1?broadcast_input:std::make_shared<Input>(right->output(),std::make_shared<c::UnknownPartitioning>(9));
+        auto plan=std::make_shared<j::BroadcastHashJoinExec>(e::SparkPlan::Expressions{a},e::SparkPlan::Expressions{b},test.type,side,condition,l,r);
+        result=execute(con,region(con,plan,l,r,lrows,rrows));expect(*result,test.rows);
+        const auto &stream=build_index==0?rrows:lrows;Rows first{stream[0],stream[1]},second{stream[2],stream[3],stream[4]};
+        std::vector<std::string> accumulated;
+        for(const auto &part:std::vector<Rows>{first,second}){
+            auto partial=execute(con,region(con,plan,l,r,build_index==0?lrows:part,build_index==1?rrows:part));
+            auto values=bag(*partial);accumulated.insert(accumulated.end(),values.begin(),values.end());
+        }
+        auto expected=test.rows;std::sort(accumulated.begin(),accumulated.end());std::sort(expected.begin(),expected.end());
+        check(accumulated==expected,"BHJ streamed partitions remain independently executable");
+    }
+    for(const auto &type:std::vector<c::JoinType::Ptr>{std::make_shared<c::LeftSingle>(),existence_type}){
+        auto probe=std::make_shared<j::BroadcastHashJoinExec>(e::SparkPlan::Expressions{a},e::SparkPlan::Expressions{b},type,c::BuildRight,condition,left,right);
+        auto mode=std::dynamic_pointer_cast<const c::BroadcastDistribution>(probe->required_child_distribution()[1])->mode();
+        auto full_right=std::make_shared<Input>(Attrs{b,rv},std::make_shared<c::BroadcastPartitioning>(mode));
+        auto plan=std::make_shared<j::BroadcastHashJoinExec>(e::SparkPlan::Expressions{a},e::SparkPlan::Expressions{b},type,c::BuildRight,condition,left,full_right);
+        if(dynamic_cast<const c::LeftSingle *>(type.get())){
+            result=execute(con,region(con,plan,left,full_right,{{1,20}},rrows));expect(*result,{"1|20|1|25"});
+            rejects([&]{execute(con,region(con,plan,left,full_right,{{1,10}},rrows));},"More than one row");
+        }else{result=execute(con,region(con,plan,left,full_right,lrows,rrows));expect(*result,{"1|10|true","1|20|true","2|30|false","NULL|40|false","3|NULL|false"});}
+    }
+    auto anti_probe=std::make_shared<j::BroadcastHashJoinExec>(e::SparkPlan::Expressions{a},e::SparkPlan::Expressions{b},std::make_shared<c::LeftAnti>(),c::BuildRight,std::nullopt,left,right,true);
+    auto anti_mode=std::dynamic_pointer_cast<const c::BroadcastDistribution>(anti_probe->required_child_distribution()[1])->mode();
+    auto anti_right=std::make_shared<Input>(Attrs{b,rv},std::make_shared<c::BroadcastPartitioning>(anti_mode));
+    auto null_aware=std::make_shared<j::BroadcastHashJoinExec>(e::SparkPlan::Expressions{a},e::SparkPlan::Expressions{b},std::make_shared<c::LeftAnti>(),c::BuildRight,std::nullopt,left,anti_right,true);
+    Rows null_aware_left{{1,10},{2,20},{null,30},{3,null}};
+    result=execute(con,region(con,null_aware,left,anti_right,null_aware_left,{}));expect(*result,{"1|10","2|20","NULL|30","3|NULL"});
+    result=execute(con,region(con,null_aware,left,anti_right,null_aware_left,{{2,100}}));expect(*result,{"1|10","3|NULL"});
+    result=execute(con,region(con,null_aware,left,anti_right,null_aware_left,{{null,100}}));check(result->RowCount()==0,"RHS NULL eliminates all null-aware anti output");
+    result=execute(con,region(con,null_aware,left,anti_right,null_aware_left,{{2,100},{null,200}}));check(result->RowCount()==0,"mixed RHS NULL also eliminates unmatched keys");
+    result=execute(con,region(con,null_aware,left,anti_right,null_aware_left,{{1,100},{1,200}}));expect(*result,{"2|20","3|NULL"});
+    phase="logical JoinSelection through native Task";
+    {
+        class HintHandler final:public c::HintErrorHandler {
+        public:
+            void hint_not_recognized(const std::string &,const std::vector<c::Expression::Ptr> &)override{throw std::logic_error("unexpected hint diagnostic");}
+            void hint_relations_not_found(const std::string &,const std::vector<std::any> &,const std::set<std::vector<std::string>> &)override{throw std::logic_error("unexpected hint diagnostic");}
+            void join_not_found_for_join_hint(const c::HintInfo &)override{throw std::logic_error("unexpected hint diagnostic");}
+            void join_hint_not_supported(const c::HintInfo &,const std::string &)override{throw std::logic_error("unexpected hint diagnostic");}
+            void hint_overridden(const c::HintInfo &)override{throw std::logic_error("unexpected hint diagnostic");}
+        };
+        e::JoinSelectionConfig config;config.join_selection.auto_broadcast_join_threshold=-1;
+        auto defaults=[](const c::Expression::Ptr &key){check(key->data_type()==d::LogicalType::INTEGER,"fixture integer default");return std::make_shared<const c::Literal>(d::Value::INTEGER(0));};
+        e::JoinSelection strategy(config,defaults,[](const c::Expression::Ptr &){return true;},
+            [](const c::Expression::Children &){return true;},std::make_shared<HintHandler>());
+        auto logical_left=std::make_shared<c::LocalRelation>(Attrs{a,lv}),logical_right=std::make_shared<c::LocalRelation>(Attrs{b,rv});
+        auto equality=compiler.bind_equality(std::make_shared<c::EqualTo>(a,b));
+        auto logical=std::make_shared<c::Join>(logical_left,logical_right,std::make_shared<c::LeftOuter>(),
+            std::make_shared<c::And>(equality,condition),c::JoinHint{{},c::HintInfo{c::BROADCAST}});
+        auto candidate=strategy.apply(logical).at(0);
+        check(bool(std::dynamic_pointer_cast<const j::BroadcastHashJoinExec>(candidate)),"explicit LP hint selects BHJ");
+        auto prepared=e::exchange::EnsureRequirements().apply(candidate->with_new_children({left,right}));
+        auto input_left=prepared->children()[0],input_right=prepared->children()[1];
+        auto result=execute(con,region(con,prepared,input_left,input_right,lrows,rrows));expect(*result,lout);
+        auto anti_logical=std::make_shared<c::Join>(logical_left,logical_right,std::make_shared<c::LeftAnti>(),
+            std::make_shared<c::Or>(equality,std::make_shared<c::IsNull>(equality)),c::JoinHint::NONE);
+        candidate=strategy.apply(anti_logical).at(0);
+        check(std::dynamic_pointer_cast<const j::BroadcastHashJoinExec>(candidate)->is_null_aware_anti_join(),"LP extractor selects specialized NAAJ");
+        prepared=e::exchange::EnsureRequirements().apply(candidate->with_new_children({left,right}));
+        input_left=prepared->children()[0];input_right=prepared->children()[1];
+        result=execute(con,region(con,prepared,input_left,input_right,null_aware_left,{}));expect(*result,{"1|10","2|20","NULL|30","3|NULL"});
+        result=execute(con,region(con,prepared,input_left,input_right,null_aware_left,{{null,100}}));check(result->RowCount()==0,"selected NAAJ retains NULL-aware native result");
+    }
+    phase="broadcast nested-loop local partition domains";
+    Rows broadcast_lrows{{1,10},{2,20},{null,30}},broadcast_rrows{{10,15},{20,25},{30,5}};
+    const auto identity=c::IdentityBroadcastMode::instance();
+    auto broadcast_left=std::make_shared<Input>(Attrs{a,lv},std::make_shared<c::BroadcastPartitioning>(identity));
+    auto broadcast_right=std::make_shared<Input>(Attrs{b,rv},std::make_shared<c::BroadcastPartitioning>(identity));
+    auto stream_left=std::make_shared<Input>(Attrs{a,lv},std::make_shared<c::UnknownPartitioning>(7));
+    auto stream_right=std::make_shared<Input>(Attrs{b,rv},std::make_shared<c::UnknownPartitioning>(9));
+    struct BroadcastCase{c::JoinType::Ptr type;c::BuildSide side;std::vector<std::string> rows;};
+    const std::vector<std::string> cross_matches{"1|10|10|15","1|10|20|25","2|20|20|25"};
+    auto left_answer=cross_matches;left_answer.push_back("NULL|30|NULL|NULL");
+    auto right_answer=cross_matches;right_answer.push_back("NULL|NULL|30|5");
+    std::vector<BroadcastCase> broadcast_cases{{std::make_shared<c::Inner>(),c::BuildLeft,cross_matches},{std::make_shared<c::Inner>(),c::BuildRight,cross_matches},
+        {std::make_shared<c::LeftOuter>(),c::BuildRight,left_answer},{std::make_shared<c::RightOuter>(),c::BuildLeft,right_answer},
+        {std::make_shared<c::LeftSemi>(),c::BuildRight,{"1|10","2|20"}},{std::make_shared<c::LeftAnti>(),c::BuildRight,{"NULL|30"}}};
+    for(const auto &test:broadcast_cases){
+        const bool build_left=test.side==c::BuildLeft;
+        e::SparkPlan::Ptr l=build_left?broadcast_left:stream_left,r=build_left?stream_right:broadcast_right;
+        auto plan=std::make_shared<j::BroadcastNestedLoopJoinExec>(l,r,test.side,test.type,condition);
+        std::vector<std::string> accumulated;
+        const Rows &stream_rows=build_left?broadcast_rrows:broadcast_lrows;
+        const std::vector<Rows> partitions{{stream_rows[0]},{stream_rows[1],stream_rows[2]}};
+        for(const auto &partition:partitions){
+            auto partial=execute(con,region(con,plan,l,r,build_left?broadcast_lrows:partition,build_left?partition:broadcast_rrows));
+            auto part=bag(*partial);accumulated.insert(accumulated.end(),part.begin(),part.end());
+        }
+        auto expected=test.rows;std::sort(accumulated.begin(),accumulated.end());std::sort(expected.begin(),expected.end());
+        check(accumulated==expected,"two independent streamed partitions plus complete broadcast give exact BNLJ result bag");
+        auto no_on=std::make_shared<j::BroadcastNestedLoopJoinExec>(l,r,test.side,test.type,std::nullopt);
+        auto no_on_result=execute(con,region(con,no_on,l,r,broadcast_lrows,broadcast_rrows));
+        const auto no_on_count=dynamic_cast<const c::LeftSemi *>(test.type.get())?3:dynamic_cast<const c::LeftAnti *>(test.type.get())?0:9;
+        check(no_on_result->RowCount()==static_cast<size_t>(no_on_count),"keyless BNLJ without ON preserves its JoinType");
+        auto empty_build=execute(con,region(con,no_on,l,r,build_left?Rows{}:broadcast_lrows,build_left?broadcast_rrows:Rows{}));
+        const bool preserved=dynamic_cast<const c::LeftOuter *>(test.type.get()) || dynamic_cast<const c::RightOuter *>(test.type.get()) || dynamic_cast<const c::LeftAnti *>(test.type.get());
+        check(empty_build->RowCount()==(preserved?3:0),"BNLJ empty broadcast semantics");
+        for(auto predicate:{std::make_shared<c::Literal>(d::Value::BOOLEAN(false)),std::make_shared<c::Literal>(d::Value(d::LogicalType::BOOLEAN))}){
+            auto no_match=std::make_shared<j::BroadcastNestedLoopJoinExec>(l,r,test.side,test.type,predicate);
+            auto no_match_result=execute(con,region(con,no_match,l,r,broadcast_lrows,broadcast_rrows));
+            check(no_match_result->RowCount()==(preserved?3:0),"BNLJ FALSE/UNKNOWN ON is applied inside the join");
+        }
+
+    }
+    for(const auto &type:std::vector<c::JoinType::Ptr>{std::make_shared<c::FullOuter>(),std::make_shared<c::RightOuter>(),std::make_shared<c::LeftSemi>()}){
+        const auto side=dynamic_cast<const c::LeftSemi *>(type.get())?c::BuildLeft:c::BuildRight;
+        e::SparkPlan::Ptr l=side==c::BuildLeft?broadcast_left:stream_left,r=side==c::BuildLeft?stream_right:broadcast_right;
+        auto global=std::make_shared<j::BroadcastNestedLoopJoinExec>(l,r,side,type,condition);
+        rejects([&]{region(con,global,l,r,broadcast_lrows,broadcast_rrows);},"global build-match coordination");
+    }
+    for(const auto &type:std::vector<c::JoinType::Ptr>{std::make_shared<c::LeftSingle>(),existence_type}){
+        auto keyless=std::make_shared<j::BroadcastNestedLoopJoinExec>(stream_left,broadcast_right,c::BuildRight,type,condition);
+        rejects([&]{region(con,keyless,stream_left,broadcast_right,broadcast_lrows,broadcast_rrows);},"Native keyless MARK/SINGLE backend");
+    }
+    auto no_broadcast=std::make_shared<j::BroadcastNestedLoopJoinExec>(stream_left,stream_right,c::BuildRight,std::make_shared<c::Inner>(),condition);
+    rejects([&]{region(con,no_broadcast,stream_left,stream_right,broadcast_lrows,broadcast_rrows);},"unmet physical");
+    phase="CartesianProduct without condition";
+    auto cross=std::make_shared<j::CartesianProductExec>(left,right,std::nullopt);
+    auto cross_native=region(con,cross,left,right,{{1,10},{2,20},{null,30}},{{10,15},{20,25}});
+    check(cross_native->type==d::LogicalOperatorType::LOGICAL_PROJECTION && cross_native->children[0]->type==d::LogicalOperatorType::LOGICAL_CROSS_PRODUCT,"conditionless Cartesian uses native CrossProduct");
+    result=execute(con,std::move(cross_native));check(result->RowCount()==6,"Cartesian row multiplicity includes NULL rows");
+    phase="CartesianProduct predicate";
+    auto cross_pred=std::make_shared<j::CartesianProductExec>(left,right,condition);
+    result=execute(con,region(con,cross_pred,left,right,{{1,10},{2,20},{null,30}},{{10,15},{20,25}}));
+    expect(*result,{"1|10|10|15","1|10|20|25","2|20|20|25"});
+    for(auto predicate:{std::make_shared<c::Literal>(d::Value::BOOLEAN(false)),std::make_shared<c::Literal>(d::Value(d::LogicalType::BOOLEAN))}){
+        auto rejected=std::make_shared<j::CartesianProductExec>(left,right,predicate);
+        result=execute(con,region(con,rejected,left,right,lrows,rrows));check(result->RowCount()==0,"Cartesian FALSE/NULL excludes every pair");
+    }
+    result=execute(con,region(con,cross,left,right,{},rrows));check(result->RowCount()==0,"empty Cartesian LHS");
+    result=execute(con,region(con,cross,left,right,lrows,{}));check(result->RowCount()==0,"empty Cartesian RHS");
+    phase="CartesianProduct mixed types";
+    auto string_value=attr("string_value",d::LogicalType::VARCHAR);auto string_input=std::make_shared<Input>(Attrs{string_value});
+    auto mixed_cross=std::make_shared<j::CartesianProductExec>(left,string_input,std::nullopt);
+    result=execute(con,region(con,mixed_cross,left,string_input,{{1,10}},{{d::Value("native")}}));expect(*result,{"1|10|native"});
+    phase="CartesianProduct generated RHS";
+    auto tag=attr("tag"),noise=attr("noise",d::LogicalType::DOUBLE);auto generated=std::make_shared<Input>(Attrs{tag,noise});
+    auto generated_cross=std::make_shared<j::CartesianProductExec>(left,generated,std::nullopt);
+    uint64_t generated_index=3000;cspark::NativeTaskRegionOptions generated_options;generated_options.allocate_index=[&]{return d::TableIndex(generated_index++);};
+    cspark::NativeTaskInputBinding original_input{left,[&](d::Connection &,const auto &allocate){return values(left->output(),{{1,10},{2,20},{3,30}},allocate);}};
+    cspark::NativeTaskInputBinding generated_input{generated,[&](d::Connection &cx,const auto &allocate)->d::unique_ptr<d::LogicalOperator>{
+        d::vector<d::vector<d::unique_ptr<d::Expression>>> expressions;
+        for(int i=0;i<2;++i){
+            d::vector<d::unique_ptr<d::Expression>> row;row.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(i)));
+            row.push_back(cspark::bind_native_scalar(cx,"main","random",{}));expressions.push_back(std::move(row));
+        }
+        const auto index=allocate();auto native=d::make_uniq<d::LogicalExpressionGet>(index,d::vector<d::LogicalType>{d::LogicalType::INTEGER,d::LogicalType::DOUBLE},std::move(expressions));
+        native->children.push_back(d::make_uniq<d::LogicalDummyScan>(allocate()));return native;
+    }};
+    result=execute(con,cspark::compile_native_task_region(con,generated_cross,{original_input,generated_input},generated_options));
+    check(result->RowCount()==6,"generated Cartesian RHS produces all pairs");
+    std::optional<double> first_values[2];int occurrences[2]={0,0};
+    for(size_t row=0;row<result->RowCount();++row){
+        const auto label=result->Collection().GetValue(2,row).GetValue<int>();const auto value=result->Collection().GetValue(3,row).GetValue<double>();
+        check(label>=0 && label<2,"native RHS label preserved");
+        if(first_values[label])check(*first_values[label]==value,"non-deterministic RHS row is reused across left rows");else first_values[label]=value;
+        ++occurrences[label];
+    }
+    check(occurrences[0]==3 && occurrences[1]==3,"each generated RHS row reused once for every left row");
+    phase="observable Join predicates";
+    auto ddl=con.Query("CREATE SEQUENCE fixture_join_sequence START 1");if(ddl->HasError())ddl->ThrowError();
+    auto pair_count=con.Query("SELECT l.k FROM (VALUES (1,0),(2,1)) l(k,v) JOIN (VALUES (1),(1),(1)) r(k) ON l.k=r.k AND __internal_barrier(nextval('fixture_join_sequence') + l.v > 0)");
+    pair_count->Complete();if(pair_count->HasError())pair_count->ThrowError();check(pair_count->RowCount()==3,"native barrier fixture matches three pairs");
+    auto sequence=con.Query("SELECT currval('fixture_join_sequence')");sequence->Complete();if(sequence->HasError())sequence->ThrowError();
+    check(sequence->Collection().GetValue(0,0).GetValue<int64_t>()==3,"native observable ON must remain in pair domain through planning and optimizer");
+    auto seed=cspark::bind_native_callable(con,"main","setseed",c::AnnotatedType(d::LogicalType::DOUBLE));
+    auto double_value=compiler.bind_cast(std::make_shared<c::Cast>(lv,d::LogicalType::DOUBLE));
+    auto seed_call=std::make_shared<c::ApplyFunctionExpression>(seed,c::Expression::Children{double_value});
+    auto volatile_on=std::make_shared<c::IsNull>(seed_call);
+    check(!volatile_on->deterministic(),"setseed ON retains native volatility");
+    auto volatile_join=std::make_shared<j::ShuffledHashJoinExec>(e::SparkPlan::Expressions{a},e::SparkPlan::Expressions{b},std::make_shared<c::Inner>(),c::BuildRight,volatile_on,left,right);
+    auto volatile_native=region(con,volatile_join,left,right,{{1,0}},{{1,10},{1,20},{1,30}});
+    const auto &conditions=volatile_native->children[0]->Cast<d::LogicalComparisonJoin>().conditions;
+    check(conditions.size()==2 && d::ExpressionBarrier::Contains(conditions[1].GetJoinExpression()),"observable ON carries native optimizer barrier");
+    result=execute(con,std::move(volatile_native));check(result->RowCount()==3,"volatile native ON executes with all matching pairs");
+    auto message=attr("message",d::LogicalType::VARCHAR);auto error_left=std::make_shared<Input>(Attrs{a,message});
+    auto error_fn=cspark::bind_native_callable(con,"main","error",c::AnnotatedType(d::LogicalType::VARCHAR));
+    auto error_call=std::make_shared<c::ApplyFunctionExpression>(error_fn,c::Expression::Children{message});
+    auto error_on=std::make_shared<c::IsNull>(error_call);
+    auto error_join=std::make_shared<j::ShuffledHashJoinExec>(e::SparkPlan::Expressions{a},e::SparkPlan::Expressions{b},std::make_shared<c::Inner>(),c::BuildRight,error_on,error_left,right);
+    result=execute(con,region(con,error_join,error_left,right,{{1,d::Value("fixture_join_error")}},{{2,30}}));
+    check(result->RowCount()==0,"throwing single-side ON is not evaluated outside candidate key matches");
+    rejects([&]{execute(con,region(con,error_join,error_left,right,{{1,d::Value("fixture_join_error")}},{{1,30}}));},"fixture_join_error");
+    auto ambiguous=std::make_shared<Input>(Attrs{a,rv});
+    auto ambiguous_join=std::make_shared<j::ShuffledHashJoinExec>(e::SparkPlan::Expressions{a},e::SparkPlan::Expressions{a},std::make_shared<c::Inner>(),c::BuildRight,std::nullopt,left,ambiguous);
+    rejects([&]{region(con,ambiguous_join,left,ambiguous,lrows,rrows);},"ambiguous shared ExprIds");
+    auto string_key=attr("string_key",d::LogicalType::VARCHAR);auto string_right=std::make_shared<Input>(Attrs{string_key,rv});
+    auto mismatched=std::make_shared<j::ShuffledHashJoinExec>(e::SparkPlan::Expressions{a},e::SparkPlan::Expressions{string_key},std::make_shared<c::Inner>(),c::BuildRight,std::nullopt,left,string_right);
+    rejects([&]{region(con,mismatched,left,string_right,lrows,{{d::Value("1"),15}});},"matching resolved native types");
+    auto misplaced=std::make_shared<j::ShuffledHashJoinExec>(e::SparkPlan::Expressions{b},e::SparkPlan::Expressions{b},std::make_shared<c::Inner>(),c::BuildRight,std::nullopt,left,right);
+    rejects([&]{region(con,misplaced,left,right,lrows,rrows);},"references escape");
+    auto stale_order=std::make_shared<c::SortOrder>(a,c::SortDirection::ascending(),c::NullOrdering::nulls_first(),c::Expression::Children{},c::NativeOrderingBinding{d::LogicalType::INTEGER,d::LogicalType::VARCHAR});
+    auto stale_left=std::make_shared<Input>(Attrs{a,lv},c::SinglePartition::instance(),c::SortOrder::Ordering{stale_order});
+    auto stale_join=std::make_shared<j::ShuffledHashJoinExec>(e::SparkPlan::Expressions{a},e::SparkPlan::Expressions{b},std::make_shared<c::Inner>(),c::BuildRight,std::nullopt,stale_left,right);
+    rejects([&]{region(con,stale_join,stale_left,right,lrows,rrows);},"Native order");
+    auto multi_left=std::make_shared<Input>(Attrs{a,lv},std::make_shared<c::UnknownPartitioning>(7));
+    auto unmet=std::make_shared<j::ShuffledHashJoinExec>(e::SparkPlan::Expressions{a},e::SparkPlan::Expressions{b},std::make_shared<c::Inner>(),c::BuildRight,std::nullopt,multi_left,right);
+    rejects([&]{region(con,unmet,multi_left,right,lrows,rrows);},"unmet physical");
+}
+}
+int main(){try{run();std::cout<<"Native shuffled join Task compilation passed\n";}catch(const std::exception &error){std::cerr<<phase<<": "<<error.what()<<'\n';return 1;}}

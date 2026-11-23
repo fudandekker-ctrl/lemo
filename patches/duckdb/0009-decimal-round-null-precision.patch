@@ -1,0 +1,54 @@
+--- a/extension/core_functions/scalar/math/numeric.cpp
++++ b/extension/core_functions/scalar/math/numeric.cpp
+@@ -772,6 +772,25 @@
+ 	return ResolveDecimalRoundPrecision<NEGOP, POSOP, CAN_CARRY>(function, source_type, target_scale);
+ }
+ 
++// A NULL round precision produces NULL at execution. Use precision zero
++// solely to obtain a complete native DECIMAL result type for that NULL.
++static int32_t DecimalRoundPrecisionForType(const Value &value) {
++	return value.IsNull() ? 0 : IntegerValue::Get(value.DefaultCastAs(LogicalType::INTEGER));
++}
++
++template <typename NEGOP, typename POSOP, bool CAN_CARRY = false>
++void NullableDecimalRoundPrecisionResolveTypes(ResolveScalarFunctionTypesInput &input) {
++	ResolveDecimalRoundPrecision<NEGOP, POSOP, CAN_CARRY>(input.GetBoundFunction(), input.GetArgumentType(0),
++	                                                      DecimalRoundPrecisionForType(input.GetConstant(1)));
++}
++
++template <typename NEGOP, typename POSOP, bool CAN_CARRY = false>
++unique_ptr<FunctionData> BindNullableDecimalRoundPrecision(BindScalarFunctionInput &input) {
++	auto &function = input.GetBoundFunction();
++	return ResolveDecimalRoundPrecision<NEGOP, POSOP, CAN_CARRY>(
++	    function, function.GetLogicalArguments()[0], DecimalRoundPrecisionForType(input.GetConstant(1)));
++}
++
+ template <typename NEGOP, typename POSOP, bool CAN_CARRY = false>
+ void DecimalRoundPrecisionResolveTypes(ResolveScalarFunctionTypesInput &input) {
+ 	auto val = input.GetNonNullConstant(1).DefaultCastAs(LogicalType::INTEGER);
+@@ -1194,10 +1213,10 @@
+ 		case LogicalTypeId::DECIMAL:
+ 			resolve_func = GenericRoundFunctionDecimalResolveTypes<RoundDecimalOperator>;
+ 			bind_prec_func =
+-			    BindDecimalRoundPrecision<DecimalRoundNegativePrecisionOperator<RoundHalfAwayFromZero>,
++			    BindNullableDecimalRoundPrecision<DecimalRoundNegativePrecisionOperator<RoundHalfAwayFromZero>,
+ 			                              DecimalRoundPositivePrecisionOperator<RoundHalfAwayFromZero>, true>;
+ 			resolve_prec_func =
+-			    DecimalRoundPrecisionResolveTypes<DecimalRoundNegativePrecisionOperator<RoundHalfAwayFromZero>,
++			    NullableDecimalRoundPrecisionResolveTypes<DecimalRoundNegativePrecisionOperator<RoundHalfAwayFromZero>,
+ 			                                      DecimalRoundPositivePrecisionOperator<RoundHalfAwayFromZero>, true>;
+ 			break;
+ 		case LogicalTypeId::TINYINT:
+@@ -1276,10 +1295,10 @@
+ 			    ScalarFunction::BinaryFunction<double, int32_t, double, RoundOperatorPrecision<RoundHalfToEven>>;
+ 			break;
+ 		case LogicalTypeId::DECIMAL:
+-			bind_prec_func = BindDecimalRoundPrecision<DecimalRoundNegativePrecisionOperator<RoundHalfToEven>,
++			bind_prec_func = BindNullableDecimalRoundPrecision<DecimalRoundNegativePrecisionOperator<RoundHalfToEven>,
+ 			                                           DecimalRoundPositivePrecisionOperator<RoundHalfToEven>, true>;
+ 			resolve_prec_func =
+-			    DecimalRoundPrecisionResolveTypes<DecimalRoundNegativePrecisionOperator<RoundHalfToEven>,
++			    NullableDecimalRoundPrecisionResolveTypes<DecimalRoundNegativePrecisionOperator<RoundHalfToEven>,
+ 			                                      DecimalRoundPositivePrecisionOperator<RoundHalfToEven>, true>;
+ 			break;
+ 		case LogicalTypeId::TINYINT:

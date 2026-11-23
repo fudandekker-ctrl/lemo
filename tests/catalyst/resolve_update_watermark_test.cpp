@@ -1,0 +1,94 @@
+#include "cspark/catalyst/analysis/resolve_update_event_time_watermark_column.hpp"
+#include "cspark/catalyst/analysis/eliminate_event_time_watermark.hpp"
+#include "cspark/catalyst/analysis/analyzer.hpp"
+#include "cspark/catalyst/analysis/unresolved_relation.hpp"
+#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
+#include "cspark/catalyst/plans/logical/event_time_watermark.hpp"
+#include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include "cspark/catalyst/expressions/exists.hpp"
+#include <iostream>
+namespace {
+namespace c=cspark::catalyst;
+namespace d=duckdb;
+using LP=c::LogicalPlan::Ptr;
+void check(bool value,const char *message) { if(!value)throw std::runtime_error(message); }
+d::interval_t interval(int64_t micros) { return {0,0,micros}; }
+struct Fixture {
+    c::AttributePtr a=std::make_shared<c::AttributeReference>("a",d::LogicalType::TIMESTAMP);
+    c::AttributePtr b=std::make_shared<c::AttributeReference>("b",d::LogicalType::TIMESTAMP);
+    c::EventTimeWatermark::NodeId id{};
+    std::shared_ptr<const c::LocalRelation> leaf(bool streaming=true) {
+        return std::make_shared<c::LocalRelation>(c::LogicalPlan::Attributes{a,b},nullptr,streaming);
+    }
+    std::shared_ptr<const c::EventTimeWatermark> watermark(LP child,int64_t micros=10000000) {
+        return std::make_shared<c::EventTimeWatermark>(id,a,interval(micros),std::move(child));
+    }
+    std::shared_ptr<const c::UpdateEventTimeWatermarkColumn> update(LP child,std::optional<d::interval_t> delay={}) {
+        return std::make_shared<c::UpdateEventTimeWatermarkColumn>(b,delay,std::move(child));
+    }
+};
+class Host final:public c::Analyzer {
+public:
+    Host():Analyzer(nullptr,configuration_snapshot()) {}
+protected:
+    bool is_view(const std::vector<std::string> &) const override { throw c::UnsupportedAnalysisPath("fixture has no view catalog"); }
+    std::vector<Batch> batches() const override {
+        // Isolated source rule in the original Resolution strategy, followed
+        // by the real original final batch; not a reduced default Analyzer.
+        return {{"Resolution",analyzer_fixed_point(),{std::make_shared<c::ResolveUpdateEventTimeWatermarkColumn>()}},
+            remove_watermark_for_batch_query_batch()};
+    }
+private:
+    static c::AnalyzerSettings configuration_snapshot() { c::AnalyzerSettings result;result.rule_executor.testing=true;return result; }
+};
+void first_delay_and_boundaries() {
+    Fixture f;c::ResolveUpdateEventTimeWatermarkColumn rule;auto leaf=f.leaf();auto watermark=f.watermark(leaf);auto input=f.update(watermark);
+    auto result=std::dynamic_pointer_cast<const c::UpdateEventTimeWatermarkColumn>(rule.apply(input));
+    check(result&&result->delay()&&result->delay()->micros==10000000&&result->event_time()==f.b&&result->child()==watermark,"copies source delay, preserving target event-time and child identity");
+    const auto output=result->output();
+    check(output[1]->metadata().get<int64_t>(c::EventTimeWatermark::delay_key)==10000&&!output[0]->metadata().contains(c::EventTimeWatermark::delay_key),"real node consumer moves watermark metadata to requested column");
+    check(rule.apply(result)==result,"existing delay is not overwritten and reaches fixed point");
+    auto already=f.update(watermark,interval(0));check(rule.apply(already)==already,"Some zero delay is not empty");
+    auto unresolved=std::make_shared<c::UnresolvedRelation>(std::vector<std::string>{"unresolved"});
+    auto waiting=f.update(f.watermark(unresolved));check(!waiting->children_resolved()&&rule.apply(waiting)==waiting,"source waits for childrenResolved before collecting watermark");
+    auto unresolved_target=std::make_shared<c::UnresolvedAttribute>(std::vector<std::string>{"target"});
+    auto unresolved_node=std::make_shared<c::UpdateEventTimeWatermarkColumn>(unresolved_target,std::nullopt,watermark);
+    check(!unresolved_node->resolved()&&std::dynamic_pointer_cast<const c::UpdateEventTimeWatermarkColumn>(rule.apply(unresolved_node))->delay().has_value(),"source guard checks child resolution, not whole node resolution");
+    auto analyzed=f.update(leaf);analyzed->set_analyzed();check(rule.apply(analyzed)==analyzed,"source analyzed subtree boundary");
+    // The traversal collects every ordinary child before selecting the first,
+    // without matching the watermark attribute to the newly requested column.
+    auto outer=f.watermark(watermark,20000000);auto nested=std::dynamic_pointer_cast<const c::UpdateEventTimeWatermarkColumn>(rule.apply(f.update(outer)));
+    check(nested->delay()->micros==20000000,"source preorder chooses outer watermark before inner");
+    Fixture other;auto right=other.watermark(other.leaf(),30000000);
+    auto join=std::make_shared<c::Join>(watermark,right,std::make_shared<c::Inner>());
+    auto joined=std::dynamic_pointer_cast<const c::UpdateEventTimeWatermarkColumn>(rule.apply(f.update(join)));
+    check(joined->delay()->micros==10000000,"source left-to-right ordinary child order defines head delay");
+    auto reversed=std::make_shared<c::Join>(right,watermark,std::make_shared<c::Inner>());
+    check(std::dynamic_pointer_cast<const c::UpdateEventTimeWatermarkColumn>(rule.apply(f.update(reversed)))->delay()->micros==30000000,"head choice follows changed plan order");
+    auto negative=f.watermark(leaf,-2000);
+    check(std::dynamic_pointer_cast<const c::UpdateEventTimeWatermarkColumn>(rule.apply(f.update(negative)))->delay()->micros==-2000,"rule copies raw native interval without adding delay qualification");
+}
+void missing_watermark_error_and_composition() {
+    Fixture f;c::ResolveUpdateEventTimeWatermarkColumn rule;auto leaf=f.leaf();
+    c::Origin origin;origin.line=7;origin.start_position=3;
+    auto missing=c::CurrentOrigin::with_origin(origin,[&]{return f.update(leaf);});
+    try { rule.apply(missing);throw std::runtime_error("missing source watermark analysis error"); }
+    catch(const c::AnalysisException &e) {
+        check(e.condition=="CANNOT_ASSIGN_EVENT_TIME_COLUMN_WITHOUT_WATERMARK"&&e.sql_state=="42611"&&e.parameters.empty(),"fixed source error class/state/empty parameters");
+        check(e.origin.line==origin.line&&e.origin.start_position==origin.start_position,"error uses failing node CurrentOrigin");
+    }
+    auto query=std::make_shared<c::Project>(c::Project::ProjectList{std::make_shared<c::Alias>(std::make_shared<c::Exists>(f.watermark(leaf)),"exists")},leaf);
+    check(query->resolved(),"subquery scope fixture is resolved");
+    try { rule.apply(f.update(query));throw std::runtime_error("subquery watermark escaped its scope"); }
+    catch(const c::AnalysisException &e) { check(e.condition=="CANNOT_ASSIGN_EVENT_TIME_COLUMN_WITHOUT_WATERMARK","collect does not borrow watermarks from expression subquery plans"); }
+    auto with_delay=f.update(leaf,interval(5));check(rule.apply(with_delay)==with_delay,"already populated delay needs no new upstream watermark");
+    auto stream=f.update(f.watermark(leaf));auto result=std::dynamic_pointer_cast<const c::UpdateEventTimeWatermarkColumn>(Host().execute(stream));
+    check(result&&result->delay()&&result->delay()->micros==10000000&&result->is_streaming(),"real Analyzer fixed-point rule and final Once retain streaming metadata");
+    auto batch=f.watermark(f.leaf(false));check(Host().execute(batch)==batch->child(),"same original final batch still eliminates resolved batch watermark");
+}
+}
+int main() {
+    try { first_delay_and_boundaries();missing_watermark_error_and_composition(); }
+    catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
+    return 0;
+}

@@ -1,0 +1,774 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#pragma once
+#include "cspark/catalyst/expressions/lateral_subquery.hpp"
+#include "cspark/catalyst/plans/logical/logical_plan.hpp"
+#include "cspark/catalyst/expressions/boolean_expressions.hpp"
+#include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
+#include "cspark/catalyst/plans/join_types.hpp"
+#include "cspark/catalyst/plans/logical/hints.hpp"
+#include <tuple>
+#include "cspark/catalyst/plans/physical/partitioning.hpp"
+#include "cspark/catalyst/identifiers.hpp"
+
+namespace cspark::catalyst {
+class Project final : public OrderPreservingUnaryNode {
+public:
+    using Named = LogicalPlan::Named;
+    using ProjectList = std::vector<Named>;
+    Project(ProjectList project_list,Ptr child,AliasProjectionOptions options = {});
+    const ProjectList &project_list() const { return project_list_; }
+    const AliasProjectionOptions &projection_options() const { return alias_projection_options(); }
+    Attributes output() const override;
+    Attributes metadata_output() const override;
+    bool resolved() const override;
+    std::optional<int64_t> max_rows() const override { return child()->max_rows(); }
+    std::optional<int64_t> max_rows_per_partition() const override { return child()->max_rows_per_partition(); }
+    void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_project(*this); }
+    inline static const TreeNodeTag<Attributes> hidden_output_tag{"hidden_output"};
+    std::string node_name() const override { return "Project"; }
+    std::string arg_string(size_t fields) const override;
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
+protected:
+    std::vector<Named> output_expressions() const override { return project_list_; }
+    Expressions expression_arguments() const override { return {project_list_.begin(),project_list_.end()}; }
+    Ptr copy_with_expressions(Expressions) const override;
+    Ptr copy_with_children(Children) const override;
+    bool same_parameters(const LogicalPlan &) const override;
+    size_t parameter_hash() const override;
+    std::vector<TreePattern> node_patterns() const final { return {TreePattern::PROJECT}; }
+    Ptr do_canonicalize() const override;
+    ExpressionSet compute_valid_constraints(const ConstraintOptions &options) const override {
+        return get_all_valid_constraints(project_list_,options,options.null_safe_equality);
+    }
+private:
+    const ProjectList project_list_;
+    mutable std::once_flag resolved_once_;
+    mutable bool resolved_ = false;
+};
+class Filter final : public OrderPreservingUnaryNode, public PredicateHelper {
+public:
+    Filter(Expression::Ptr condition,Ptr child,AliasProjectionOptions options = {});
+    const Expression::Ptr &condition() const { return condition_; }
+    const AliasProjectionOptions &projection_options() const { return alias_projection_options(); }
+    Attributes output() const override { return child()->output(); }
+    std::optional<int64_t> max_rows() const override;
+    std::optional<int64_t> max_rows_per_partition() const override;
+    void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_filter(*this); }
+    std::string node_name() const override { return "Filter"; }
+    std::string arg_string(size_t fields) const override { return condition_->simple_string(fields); }
+    std::string code_arguments() const override { return condition_->as_code()+','+child()->as_code(); }
+    JsonFields json_fields() const override { return {{"condition",condition_->to_json()},{"child",child()->to_json()}}; }
+protected:
+    Expressions expression_arguments() const override { return {condition_}; }
+    Ptr copy_with_expressions(Expressions) const override;
+    Ptr copy_with_children(Children) const override;
+    bool same_parameters(const LogicalPlan &other) const override { return condition_->fast_equals(*static_cast<const Filter &>(other).condition_); }
+    size_t parameter_hash() const override { return condition_->hash_code(); }
+    std::vector<TreePattern> node_patterns() const final { return {TreePattern::FILTER}; }
+    ExpressionSet compute_valid_constraints(const ConstraintOptions &) const override;
+private:
+    const Expression::Ptr condition_;
+};
+class SubqueryAlias final:public OrderPreservingUnaryNode {
+public:
+    SubqueryAlias(AliasIdentifier identifier,Ptr child,AliasProjectionOptions options={}):OrderPreservingUnaryNode(std::move(child),options),identifier_(std::move(identifier)){}
+    SubqueryAlias(std::string name,Ptr child,AliasProjectionOptions options={}):SubqueryAlias(AliasIdentifier(std::move(name)),std::move(child),options){}
+    SubqueryAlias(std::string name,std::string database,Ptr child,AliasProjectionOptions options={}):SubqueryAlias(AliasIdentifier(std::move(name),{std::move(database)}),std::move(child),options){}
+    SubqueryAlias(std::vector<std::string>multipart,Ptr child,AliasProjectionOptions options={});
+    const AliasIdentifier&identifier()const{return identifier_;}
+    const std::string&alias()const{return identifier_.name;}
+    static std::string generate_subquery_name(const std::string&suffix=""){return "__auto_generated_subquery_name"+suffix;}
+    Attributes output()const override;
+    Attributes metadata_output()const override;
+    std::optional<int64_t>max_rows()const override{return child()->max_rows();}
+    std::string node_name()const override{return "SubqueryAlias";}
+    std::string arg_string(size_t)const override{return identifier_.to_string();}
+    std::string code_arguments()const override{return identifier_.to_string()+','+child()->as_code();}
+    JsonFields json_fields()const override;
+protected:
+    Expressions expression_arguments()const override{return {};}
+    Ptr copy_with_expressions(Expressions)const override;
+    Ptr copy_with_children(Children)const override;
+    bool same_parameters(const LogicalPlan&p)const override{return identifier_==static_cast<const SubqueryAlias&>(p).identifier_;}
+    size_t parameter_hash()const override{return identifier_.hash_code();}
+    std::vector<TreePattern>node_patterns()const final{return {TreePattern::SUBQUERY_ALIAS};}
+    Ptr do_canonicalize()const override{return child()->canonicalized();}
+private:const AliasIdentifier identifier_;
+};
+class Distinct final:public UnaryNode {
+public:
+    explicit Distinct(Ptr child):UnaryNode(std::move(child)){}
+    Attributes output()const override{return child()->output();}
+    std::optional<int64_t>max_rows()const override{return child()->max_rows();}
+    void dispatch(LogicalPlanVisitorDispatch&v)const override{v.visit_distinct(*this);}
+    std::string node_name()const override{return "Distinct";}
+    std::string arg_string(size_t)const override{return {};}
+    std::string code_arguments()const override{return child()->as_code();}
+    JsonFields json_fields()const override{return {{"child",child()->to_json()}};}
+protected:
+    Expressions expression_arguments()const override{return {};}
+    Ptr copy_with_expressions(Expressions e)const override{if(!e.empty())throw std::invalid_argument("Distinct has no expressions");return std::make_shared<Distinct>(child());}
+    Ptr copy_with_children(Children c)const override{return std::make_shared<Distinct>(c.at(0));}
+    bool same_parameters(const LogicalPlan&)const override{return true;}
+    size_t parameter_hash()const override{return 0;}
+    std::vector<TreePattern>node_patterns()const final{return {TreePattern::DISTINCT_LIKE};}
+};
+class Deduplicate final : public UnaryNode {
+public:
+    Deduplicate(Attributes keys,Ptr child);
+    const Attributes &keys() const { return keys_; }
+    Attributes output() const override { return child()->output(); }
+    std::optional<int64_t> max_rows() const override { return child()->max_rows(); }
+    std::string node_name() const override { return "Deduplicate"; }
+    std::string arg_string(size_t) const override;
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
+protected:
+    Expressions expression_arguments() const override { return {keys_.begin(),keys_.end()}; }
+    Ptr copy_with_expressions(Expressions) const override;
+    Ptr copy_with_children(Children children) const override { return std::make_shared<Deduplicate>(keys_,children.at(0)); }
+    bool same_parameters(const LogicalPlan &) const override;
+    size_t parameter_hash() const override;
+    std::vector<TreePattern> node_patterns() const final { return {TreePattern::DISTINCT_LIKE}; }
+private:
+    const Attributes keys_;
+};
+struct SetOperationOptions { bool lazy_output=true; };
+// Shared source abstraction for UNION ALL and recursive UnionLoop metadata.
+// This base owns no recursive-CTE execution policy.
+class UnionBase : public LogicalPlan {
+public:
+    const Children &children() const final { return children_; }
+    Attributes output() const override;
+    Attributes metadata_output() const override { return {}; }
+    const SetOperationOptions &options() const { return options_; }
+protected:
+    UnionBase(Children children,SetOperationOptions options);
+    Expressions expression_arguments() const override { return {}; }
+    ExpressionSet compute_valid_constraints(const ConstraintOptions &) const override;
+private:
+    const Children children_;
+    const SetOperationOptions options_;
+    mutable std::once_flag output_once_;
+    mutable Attributes output_;
+};
+class Union final : public UnionBase {
+public:
+    Union(Children children,bool by_name=false,bool allow_missing_col=false,SetOperationOptions options={});
+    Union(Ptr left,Ptr right,SetOperationOptions options={})
+        : Union(Children{std::move(left),std::move(right)},false,false,options) {}
+    bool by_name() const { return by_name_; }
+    bool allow_missing_col() const { return allow_missing_col_; }
+    bool duplicate_resolved() const;
+    bool resolved() const override;
+    static Attributes merge_child_outputs(const std::vector<Attributes> &);
+    std::optional<int64_t> max_rows() const override;
+    std::optional<int64_t> max_rows_per_partition() const override;
+    void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_union(*this); }
+    std::string node_name() const override { return "Union"; }
+    std::string arg_string(size_t) const override;
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
+protected:
+    Ptr copy_with_expressions(Expressions) const override;
+    Ptr copy_with_children(Children children) const override {
+        return std::make_shared<Union>(std::move(children),by_name_,allow_missing_col_,options());
+    }
+    bool same_parameters(const LogicalPlan &) const override;
+    size_t parameter_hash() const override { return static_cast<size_t>(by_name_) | (static_cast<size_t>(allow_missing_col_)<<1); }
+    std::vector<TreePattern> node_patterns() const final { return {TreePattern::UNION}; }
+private:
+    const bool by_name_,allow_missing_col_;
+    mutable std::once_flag resolved_once_;
+    mutable bool resolved_=false;
+};
+struct PartitionExpressionOptions { int32_t num_shuffle_partitions=200; };
+class RepartitionOperation : public UnaryNode {
+public:
+    virtual bool shuffle() const=0;
+    virtual int32_t num_partitions() const=0;
+    virtual PartitioningPtr partitioning() const=0;
+    Attributes output() const override { return child()->output(); }
+    std::optional<int64_t> max_rows() const final { return child()->max_rows(); }
+protected:
+    explicit RepartitionOperation(Ptr child):UnaryNode(std::move(child)) {}
+    std::vector<TreePattern> node_patterns() const final { return {TreePattern::REPARTITION_OPERATION}; }
+};
+class Repartition final : public RepartitionOperation {
+public:
+    Repartition(int32_t num_partitions,bool shuffle,Ptr child);
+    int32_t num_partitions() const override { return count_; }
+    bool shuffle() const override { return shuffle_; }
+    PartitioningPtr partitioning() const override;
+    void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_repartition(*this); }
+    std::string node_name() const override { return "Repartition"; }
+    std::string arg_string(size_t) const override;
+    std::string code_arguments() const override { return arg_string(0)+','+child()->as_code(); }
+    JsonFields json_fields() const override;
+protected:
+    Expressions expression_arguments() const override { return {}; }
+    Ptr copy_with_expressions(Expressions) const override;
+    Ptr copy_with_children(Children children) const override { return std::make_shared<Repartition>(count_,shuffle_,children.at(0)); }
+    bool same_parameters(const LogicalPlan &) const override;
+    size_t parameter_hash() const override { return std::hash<int32_t>{}(count_)^static_cast<size_t>(shuffle_); }
+private:const int32_t count_;const bool shuffle_;
+};
+class HasPartitionExpressions {
+public:
+    virtual ~HasPartitionExpressions()=default;
+    virtual const Expression::Children &partition_expressions() const=0;
+    virtual std::optional<int32_t> opt_num_partitions() const=0;
+    virtual std::optional<int64_t> opt_advisory_partition_size() const=0;
+    int32_t num_partitions() const { return count_; }
+    const PartitionExpressionOptions &partition_expression_options() const { return options_; }
+protected:
+    HasPartitionExpressions(std::optional<int32_t>,PartitionExpressionOptions);
+    PartitioningPtr compute_partitioning() const;
+    void check_partition_options() const;
+    bool same_partition_expression_parameters(const HasPartitionExpressions &) const;
+    size_t partition_expression_parameter_hash() const;
+private:const PartitionExpressionOptions options_;const int32_t count_;
+};
+class RepartitionByExpression final : public RepartitionOperation, public HasPartitionExpressions {
+public:
+    RepartitionByExpression(Expressions partition_expressions,Ptr child,std::optional<int32_t> opt_num_partitions,
+        std::optional<int64_t> opt_advisory_partition_size={},PartitionExpressionOptions options={});
+    int32_t num_partitions() const override { return HasPartitionExpressions::num_partitions(); }
+    bool shuffle() const override { return true; }
+    const Expressions &partition_expressions() const override { return expressions_; }
+    std::optional<int32_t> opt_num_partitions() const override { return count_; }
+    std::optional<int64_t> opt_advisory_partition_size() const override { return advisory_; }
+    PartitioningPtr partitioning() const override { return partitioning_; }
+    void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_repartition_by_expr(*this); }
+    std::string node_name() const override { return "RepartitionByExpression"; }
+    std::string arg_string(size_t) const override;
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
+protected:
+    Expressions expression_arguments() const override { return expressions_; }
+    Ptr copy_with_expressions(Expressions expressions) const override;
+    Ptr copy_with_children(Children children) const override;
+    bool same_parameters(const LogicalPlan &other) const override { return same_partition_expression_parameters(static_cast<const RepartitionByExpression &>(other)); }
+    size_t parameter_hash() const override { return partition_expression_parameter_hash(); }
+private:
+    PartitioningPtr init_partitioning() const;
+    const Expressions expressions_;const std::optional<int32_t> count_;const std::optional<int64_t> advisory_;const PartitioningPtr partitioning_;
+};
+class RebalancePartitions final : public UnaryNode, public HasPartitionExpressions {
+public:
+    RebalancePartitions(Expressions partition_expressions,Ptr child,std::optional<int32_t> opt_num_partitions={},
+        std::optional<int64_t> opt_advisory_partition_size={},PartitionExpressionOptions options={});
+    const Expressions &partition_expressions() const override { return expressions_; }
+    std::optional<int32_t> opt_num_partitions() const override { return count_; }
+    std::optional<int64_t> opt_advisory_partition_size() const override { return advisory_; }
+    PartitioningPtr partitioning() const { return partitioning_; }
+    Attributes output() const override { return child()->output(); }
+    std::optional<int64_t> max_rows() const override { return child()->max_rows(); }
+    void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_rebalance_partitions(*this); }
+    std::string node_name() const override { return "RebalancePartitions"; }
+    std::string arg_string(size_t) const override;
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
+protected:
+    Expressions expression_arguments() const override { return expressions_; }
+    Ptr copy_with_expressions(Expressions expressions) const override;
+    Ptr copy_with_children(Children children) const override;
+    bool same_parameters(const LogicalPlan &other) const override { return same_partition_expression_parameters(static_cast<const RebalancePartitions &>(other)); }
+    size_t parameter_hash() const override { return partition_expression_parameter_hash(); }
+    std::vector<TreePattern> node_patterns() const final { return {TreePattern::REBALANCE_PARTITIONS}; }
+private:
+    PartitioningPtr init_partitioning() const;
+    const Expressions expressions_;const std::optional<int32_t> count_;const std::optional<int64_t> advisory_;const PartitioningPtr partitioning_;
+};
+class SetOperation:public BinaryNode {
+public:
+    bool duplicate_resolved()const{return left()->output_set().intersect(right()->output_set()).empty();}
+    bool resolved()const override;
+protected:
+    SetOperation(Ptr left,Ptr right):BinaryNode(std::move(left),std::move(right)){}
+    ExpressionSet left_constraints(const ConstraintOptions&o)const{return left()->constraints(o);}
+    ExpressionSet right_constraints(const ConstraintOptions&)const;
+private:mutable std::once_flag set_resolved_once_;mutable bool set_resolved_=false;
+};
+class Intersect final:public SetOperation {
+public:
+    Intersect(Ptr left,Ptr right,bool is_all,SetOperationOptions options={}):SetOperation(std::move(left),std::move(right)),is_all_(is_all),options_(options){}
+    bool is_all()const{return is_all_;}
+    const SetOperationOptions&options()const{return options_;}
+    Attributes output()const override;
+    Attributes metadata_output()const override{return {};}
+    std::optional<int64_t>max_rows()const override;
+    void dispatch(LogicalPlanVisitorDispatch&v)const override{v.visit_intersect(*this);}
+    std::string node_name()const override{return is_all_?"Intersect All":"Intersect";}
+    std::string arg_string(size_t)const override{return is_all_?"true":"false";}
+    std::string code_arguments()const override{return left()->as_code()+','+right()->as_code()+','+arg_string(0);}
+    JsonFields json_fields()const override{return {{"left",left()->to_json()},{"right",right()->to_json()},{"isAll",is_all_?"true":"false"}};}
+protected:
+    Expressions expression_arguments()const override{return {};}
+    Ptr copy_with_expressions(Expressions e)const override;
+    Ptr copy_with_children(Children c)const override{return std::make_shared<Intersect>(c.at(0),c.at(1),is_all_,options_);}
+    bool same_parameters(const LogicalPlan&p)const override{return is_all_==static_cast<const Intersect&>(p).is_all_;}
+    size_t parameter_hash()const override{return is_all_;}
+    std::vector<TreePattern>node_patterns()const final{return {TreePattern::INTERSECT};}
+    ExpressionSet compute_valid_constraints(const ConstraintOptions&o)const override{return left_constraints(o).concat(right_constraints(o).iterator());}
+private:
+    Attributes compute_output()const;
+    const bool is_all_;const SetOperationOptions options_;mutable std::once_flag output_once_;mutable Attributes output_;
+};
+class Except final:public SetOperation {
+public:
+    Except(Ptr left,Ptr right,bool is_all,SetOperationOptions options={}):SetOperation(std::move(left),std::move(right)),is_all_(is_all),options_(options){}
+    bool is_all()const{return is_all_;}
+    const SetOperationOptions&options()const{return options_;}
+    Attributes output()const override;
+    Attributes metadata_output()const override{return {};}
+    std::optional<int64_t>max_rows()const override{return left()->max_rows();}
+    void dispatch(LogicalPlanVisitorDispatch&v)const override{v.visit_except(*this);}
+    std::string node_name()const override{return is_all_?"Except All":"Except";}
+    std::string arg_string(size_t)const override{return is_all_?"true":"false";}
+    std::string code_arguments()const override{return left()->as_code()+','+right()->as_code()+','+arg_string(0);}
+    JsonFields json_fields()const override{return {{"left",left()->to_json()},{"right",right()->to_json()},{"isAll",is_all_?"true":"false"}};}
+protected:
+    Expressions expression_arguments()const override{return {};}
+    Ptr copy_with_expressions(Expressions e)const override;
+    Ptr copy_with_children(Children c)const override{return std::make_shared<Except>(c.at(0),c.at(1),is_all_,options_);}
+    bool same_parameters(const LogicalPlan&p)const override{return is_all_==static_cast<const Except&>(p).is_all_;}
+    size_t parameter_hash()const override{return is_all_;}
+    std::vector<TreePattern>node_patterns()const final{return {TreePattern::EXCEPT};}
+    ExpressionSet compute_valid_constraints(const ConstraintOptions&o)const override{return left_constraints(o);}
+private:
+    const bool is_all_;const SetOperationOptions options_;mutable std::once_flag output_once_;mutable Attributes output_;
+};
+class Join final : public BinaryNode, public PredicateHelper {
+public:
+    Join(Ptr left,Ptr right,JoinType::Ptr join_type,std::optional<Expression::Ptr> condition={},JoinHint hint=JoinHint::NONE);
+    const JoinType::Ptr &join_type() const { return join_type_; }
+    const std::optional<Expression::Ptr> &condition() const { return condition_; }
+    const JoinHint &hint() const { return hint_; }
+    static Attributes compute_output(const JoinType::Ptr &,Attributes,Attributes);
+    Attributes output() const override { return compute_output(join_type_,left()->output(),right()->output()); }
+    Attributes metadata_output() const override;
+    std::optional<int64_t> max_rows() const override;
+    bool duplicate_resolved() const;
+    bool resolved_except_natural() const;
+    bool resolved() const override;
+    void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_join(*this); }
+    std::string node_name() const override { return "Join"; }
+    std::string arg_string(size_t) const override;
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
+protected:
+    Expressions expression_arguments() const override { return condition_ ? Expressions{*condition_} : Expressions{}; }
+    Ptr copy_with_expressions(Expressions) const override;
+    Ptr copy_with_children(Children) const override;
+    bool same_parameters(const LogicalPlan &) const override;
+    size_t parameter_hash() const override;
+    std::vector<TreePattern> node_patterns() const override;
+    Ptr do_canonicalize() const override;
+    ExpressionSet compute_valid_constraints(const ConstraintOptions &) const override;
+private:
+    const JoinType::Ptr join_type_;
+    const std::optional<Expression::Ptr> condition_;
+    const JoinHint hint_;
+    mutable std::once_flag resolved_except_natural_once_;
+    mutable bool resolved_except_natural_ = false;
+};
+class GlobalLimit final : public UnaryNode {
+public:
+    GlobalLimit(Expression::Ptr limit_expr,Ptr child);
+    const Expression::Ptr &limit_expr() const { return limit_expr_; }
+    Attributes output() const override { return child()->output(); }
+    std::optional<int64_t> max_rows() const override;
+    void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_global_limit(*this); }
+    std::string node_name() const override { return "GlobalLimit"; }
+    std::string arg_string(size_t fields) const override { return limit_expr_->simple_string(fields); }
+    std::string code_arguments() const override { return limit_expr_->as_code()+','+child()->as_code(); }
+    JsonFields json_fields() const override { return {{"limitExpr",limit_expr_->to_json()},{"child",child()->to_json()}}; }
+protected:
+    Expressions expression_arguments() const override { return {limit_expr_}; }
+    Ptr copy_with_expressions(Expressions) const override;
+    Ptr copy_with_children(Children) const override;
+    bool same_parameters(const LogicalPlan &other) const override { return limit_expr_->fast_equals(*static_cast<const GlobalLimit &>(other).limit_expr_); }
+    size_t parameter_hash() const override { return limit_expr_->hash_code(); }
+    std::vector<TreePattern> node_patterns() const final { return {TreePattern::LIMIT}; }
+private:
+    const Expression::Ptr limit_expr_;
+};
+class LocalLimit final : public OrderPreservingUnaryNode {
+public:
+    LocalLimit(Expression::Ptr limit_expr,Ptr child,AliasProjectionOptions options = {});
+    const Expression::Ptr &limit_expr() const { return limit_expr_; }
+    Attributes output() const override { return child()->output(); }
+    std::optional<int64_t> max_rows_per_partition() const override;
+    void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_local_limit(*this); }
+    std::string node_name() const override { return "LocalLimit"; }
+    std::string arg_string(size_t fields) const override { return limit_expr_->simple_string(fields); }
+    std::string code_arguments() const override { return limit_expr_->as_code()+','+child()->as_code(); }
+    JsonFields json_fields() const override { return {{"limitExpr",limit_expr_->to_json()},{"child",child()->to_json()}}; }
+protected:
+    Expressions expression_arguments() const override { return {limit_expr_}; }
+    Ptr copy_with_expressions(Expressions) const override;
+    Ptr copy_with_children(Children) const override;
+    bool same_parameters(const LogicalPlan &other) const override { return limit_expr_->fast_equals(*static_cast<const LocalLimit &>(other).limit_expr_); }
+    size_t parameter_hash() const override { return limit_expr_->hash_code(); }
+    std::vector<TreePattern> node_patterns() const final { return {TreePattern::LIMIT}; }
+private:
+    const Expression::Ptr limit_expr_;
+};
+class Offset final : public OrderPreservingUnaryNode {
+public:
+    Offset(Expression::Ptr offset_expr,Ptr child,AliasProjectionOptions options = {});
+    const Expression::Ptr &offset_expr() const { return offset_expr_; }
+    Attributes output() const override { return child()->output(); }
+    std::optional<int64_t> max_rows() const override;
+    void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_offset(*this); }
+    std::string node_name() const override { return "Offset"; }
+    std::string arg_string(size_t fields) const override { return offset_expr_->simple_string(fields); }
+    std::string code_arguments() const override { return offset_expr_->as_code()+','+child()->as_code(); }
+    JsonFields json_fields() const override { return {{"offsetExpr",offset_expr_->to_json()},{"child",child()->to_json()}}; }
+protected:
+    Expressions expression_arguments() const override { return {offset_expr_}; }
+    Ptr copy_with_expressions(Expressions) const override;
+    Ptr copy_with_children(Children) const override;
+    bool same_parameters(const LogicalPlan &other) const override { return offset_expr_->fast_equals(*static_cast<const Offset &>(other).offset_expr_); }
+    size_t parameter_hash() const override { return offset_expr_->hash_code(); }
+private:
+    const Expression::Ptr offset_expr_;
+};
+class Tail final : public OrderPreservingUnaryNode {
+public:
+    Tail(Expression::Ptr limit_expr,Ptr child,AliasProjectionOptions options = {});
+    const Expression::Ptr &limit_expr() const { return limit_expr_; }
+    Attributes output() const override { return child()->output(); }
+    std::optional<int64_t> max_rows() const override;
+    void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_tail(*this); }
+    std::string node_name() const override { return "Tail"; }
+    std::string arg_string(size_t fields) const override { return limit_expr_->simple_string(fields); }
+    std::string code_arguments() const override { return limit_expr_->as_code()+','+child()->as_code(); }
+    JsonFields json_fields() const override { return {{"limitExpr",limit_expr_->to_json()},{"child",child()->to_json()}}; }
+protected:
+    Expressions expression_arguments() const override { return {limit_expr_}; }
+    Ptr copy_with_expressions(Expressions) const override;
+    Ptr copy_with_children(Children) const override;
+    bool same_parameters(const LogicalPlan &other) const override { return limit_expr_->fast_equals(*static_cast<const Tail &>(other).limit_expr_); }
+    size_t parameter_hash() const override { return limit_expr_->hash_code(); }
+private:
+    const Expression::Ptr limit_expr_;
+};
+class Aggregate final : public UnaryNode {
+public:
+    using AggregateList=std::vector<Named>;
+    Aggregate(Expressions grouping_expressions,AggregateList aggregate_expressions,Ptr child,std::shared_ptr<const AggregateHint> hint={});
+    const Expressions &grouping_expressions() const { return grouping_; }
+    const AggregateList &aggregate_expressions() const { return aggregates_; }
+    const std::shared_ptr<const AggregateHint> &hint() const { return hint_; }
+    Attributes output() const override;
+    Attributes metadata_output() const override { return {}; }
+    bool resolved() const override;
+    std::optional<int64_t> max_rows() const override { return grouping_.empty()?std::optional<int64_t>(1):child()->max_rows(); }
+    bool group_only() const;
+    void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_aggregate(*this); }
+    std::string node_name() const override { return "Aggregate"; }
+    std::string arg_string(size_t) const override;
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
+protected:
+    Expressions expression_arguments() const override;
+    Ptr copy_with_expressions(Expressions) const override;
+    Ptr copy_with_children(Children) const override;
+    bool same_parameters(const LogicalPlan &) const override;
+    size_t parameter_hash() const override;
+    std::vector<TreePattern> node_patterns() const final { return {TreePattern::AGGREGATE}; }
+    ExpressionSet compute_valid_constraints(const ConstraintOptions &) const override;
+private:
+    const Expressions grouping_;
+    const AggregateList aggregates_;
+    const std::shared_ptr<const AggregateHint> hint_;
+    mutable std::once_flag aggregate_resolved_once_;
+    mutable bool aggregate_resolved_=false;
+};
+class Sort final : public UnaryNode {
+public:
+    Sort(SortOrder::Ordering order,bool global,Ptr child,std::shared_ptr<const SortHint> hint = {});
+    const SortOrder::Ordering &order() const { return order_; }
+    bool global() const { return global_; }
+    const std::shared_ptr<const SortHint> &hint() const { return hint_; }
+    Attributes output() const override { return child()->output(); }
+    std::optional<int64_t> max_rows() const override { return child()->max_rows(); }
+    std::optional<int64_t> max_rows_per_partition() const override { return global_ ? max_rows() : child()->max_rows_per_partition(); }
+    SortOrder::Ordering output_ordering() const override { return order_; }
+    void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_sort(*this); }
+    std::string node_name() const override { return "Sort"; }
+    std::string arg_string(size_t) const override;
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
+protected:
+    Expressions expression_arguments() const override { return {order_.begin(),order_.end()}; }
+    Ptr copy_with_expressions(Expressions) const override;
+    Ptr copy_with_children(Children) const override;
+    bool same_parameters(const LogicalPlan &) const override;
+    size_t parameter_hash() const override;
+    std::vector<TreePattern> node_patterns() const final { return {TreePattern::SORT}; }
+private:
+    const SortOrder::Ordering order_;
+    const bool global_;
+    const std::shared_ptr<const SortHint> hint_;
+};
+struct Limit {
+    static std::shared_ptr<const UnaryNode> apply(Expression::Ptr,LogicalPlan::Ptr);
+    static std::optional<std::pair<Expression::Ptr,LogicalPlan::Ptr>> unapply(const GlobalLimit &);
+};
+struct OffsetAndLimit {
+    static std::optional<std::tuple<int32_t,int32_t,LogicalPlan::Ptr>> unapply(const GlobalLimit &);
+};
+struct LimitAndOffset {
+    static std::optional<std::tuple<int32_t,int32_t,LogicalPlan::Ptr>> unapply(const Offset &);
+};
+class Sample final : public UnaryNode {
+public:
+    Sample(double lower_bound, double upper_bound, bool with_replacement, int64_t seed, Ptr child);
+    double lower_bound() const { return lower_; }
+    double upper_bound() const { return upper_; }
+    bool with_replacement() const { return replacement_; }
+    int64_t seed() const { return seed_; }
+    double fraction() const { return upper_ - lower_; }
+    static constexpr double rounding_epsilon = 1e-6;
+    Attributes output() const override { return child()->output(); }
+    std::optional<int64_t> max_rows() const override { return replacement_ ? std::nullopt : child()->max_rows(); }
+    std::optional<int64_t> max_rows_per_partition() const override { return replacement_ ? std::nullopt : child()->max_rows_per_partition(); }
+    void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_sample(*this); }
+    std::string node_name() const override { return "Sample"; }
+    std::string arg_string(size_t) const override;
+    std::string code_arguments() const override { return arg_string(0) + ',' + child()->as_code(); }
+    JsonFields json_fields() const override;
+protected:
+    Expressions expression_arguments() const override { return {}; }
+    Ptr copy_with_expressions(Expressions) const override;
+    Ptr copy_with_children(Children children) const override {
+        return std::make_shared<Sample>(lower_, upper_, replacement_, seed_, children.at(0));
+    }
+    bool same_parameters(const LogicalPlan &) const override;
+    size_t parameter_hash() const override;
+private:
+    const double lower_, upper_;
+    const bool replacement_;
+    const int64_t seed_;
+};
+class Expand final : public UnaryNode {
+public:
+    using Projections = std::vector<Expressions>;
+    Expand(Projections projections, Attributes output, Ptr child);
+    static std::shared_ptr<const Expand> from_grouping_sets(const std::vector<Attributes> &grouping_sets_attrs,
+        const std::vector<std::shared_ptr<const Alias>> &group_by_aliases, const Attributes &group_by_attrs,
+        const AttributePtr &grouping_id, const Ptr &child);
+    const Projections &projections() const { return projections_; }
+    Attributes output() const override { return output_; }
+    Attributes metadata_output() const override { return {}; }
+    AttributeSet references() const override;
+    AttributeSet produced_attributes() const override;
+    std::optional<int64_t> max_rows() const override;
+    std::optional<int64_t> max_rows_per_partition() const override;
+    void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_expand(*this); }
+    std::string node_name() const override { return "Expand"; }
+    std::string arg_string(size_t) const override;
+    std::string code_arguments() const override { return arg_string(25) + ',' + child()->as_code(); }
+    JsonFields json_fields() const override;
+protected:
+    Expressions expression_arguments() const override;
+    Ptr copy_with_expressions(Expressions) const override;
+    Ptr copy_with_children(Children children) const override { return std::make_shared<Expand>(projections_, output_, children.at(0)); }
+    bool same_parameters(const LogicalPlan &) const override;
+    size_t parameter_hash() const override;
+    ExpressionSet compute_valid_constraints(const ConstraintOptions &) const override { return {}; }
+private:
+    std::optional<int64_t> multiply_bound(std::optional<int64_t>) const;
+    const Projections projections_;
+    const Attributes output_;
+    mutable std::once_flag references_once_;
+    mutable AttributeSet references_;
+};
+class Window final : public UnaryNode {
+public:
+    using WindowExpressions = std::vector<Named>;
+    Window(WindowExpressions window_expressions, Expressions partition_spec, SortOrder::Ordering order_spec,
+           Ptr child, std::shared_ptr<const WindowHint> hint = {});
+    const WindowExpressions &window_expressions() const { return windows_; }
+    const Expressions &partition_spec() const { return partitions_; }
+    const SortOrder::Ordering &order_spec() const { return orders_; }
+    const std::shared_ptr<const WindowHint> &hint() const { return hint_; }
+    Attributes output() const override;
+    AttributeSet window_output_set() const;
+    AttributeSet produced_attributes() const override { return window_output_set(); }
+    std::optional<int64_t> max_rows() const override { return child()->max_rows(); }
+    void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_window(*this); }
+    std::string node_name() const override { return "Window"; }
+    std::string arg_string(size_t) const override;
+    std::string code_arguments() const override { return arg_string(25) + ',' + child()->as_code(); }
+    JsonFields json_fields() const override;
+protected:
+    Expressions expression_arguments() const override;
+    Ptr copy_with_expressions(Expressions) const override;
+    Ptr copy_with_children(Children children) const override {
+        return std::make_shared<Window>(windows_, partitions_, orders_, children.at(0), hint_);
+    }
+    bool same_parameters(const LogicalPlan &) const override;
+    size_t parameter_hash() const override;
+    std::vector<TreePattern> node_patterns() const final { return {TreePattern::WINDOW}; }
+private:
+    const WindowExpressions windows_;
+    const Expressions partitions_;
+    const SortOrder::Ordering orders_;
+    const std::shared_ptr<const WindowHint> hint_;
+};
+// basicLogicalOperators.scala:1223-1236. Generic LogicalPlan visitor fallback
+// is intentional, matching LogicalPlanVisitor.scala.
+class WindowGroupLimit final : public UnaryNode {
+public:
+    WindowGroupLimit(Expressions partition_spec, SortOrder::Ordering order_spec,
+                     Expression::Ptr rank_like_function, int32_t limit, Ptr child);
+    const Expressions &partition_spec() const { return partitions_; }
+    const SortOrder::Ordering &order_spec() const { return orders_; }
+    const Expression::Ptr &rank_like_function() const { return rank_; }
+    int32_t limit() const { return limit_; }
+    Attributes output() const override { return child()->output(); }
+    std::optional<int64_t> max_rows() const override { return child()->max_rows(); }
+    std::optional<int64_t> max_rows_per_partition() const override { return child()->max_rows_per_partition(); }
+    std::string node_name() const override { return "WindowGroupLimit"; }
+    std::string arg_string(size_t) const override;
+    std::string code_arguments() const override { return arg_string(25) + ',' + child()->as_code(); }
+    JsonFields json_fields() const override { return {{"limit", std::to_string(limit_)}}; }
+protected:
+    Expressions expression_arguments() const override;
+    Ptr copy_with_expressions(Expressions) const override;
+    Ptr copy_with_children(Children children) const override {
+        return std::make_shared<WindowGroupLimit>(partitions_, orders_, rank_, limit_, children.at(0));
+    }
+    bool same_parameters(const LogicalPlan &) const override;
+    size_t parameter_hash() const override;
+    std::vector<TreePattern> node_patterns() const final { return {TreePattern::WINDOW_GROUP_LIMIT}; }
+private:
+    const Expressions partitions_;
+    const SortOrder::Ordering orders_;
+    const Expression::Ptr rank_;
+    const int32_t limit_;
+};
+class Generate final : public UnaryNode {
+public:
+    Generate(std::shared_ptr<const Generator> generator, std::vector<int32_t> unrequired_child_index,
+             bool outer, std::optional<std::string> qualifier, Attributes generator_output, Ptr child);
+    const std::shared_ptr<const Generator> &generator() const { return generator_; }
+    const std::vector<int32_t> &unrequired_child_index() const { return unrequired_; }
+    bool outer() const { return outer_; }
+    const std::optional<std::string> &qualifier() const { return qualifier_; }
+    const Attributes &generator_output() const { return generated_; }
+    const Attributes &required_child_output() const;
+    Attributes nullable_output() const;
+    Attributes qualified_generator_output() const;
+    Attributes output() const override;
+    bool resolved() const override;
+    AttributeSet produced_attributes() const override;
+    void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_generate(*this); }
+    std::string node_name() const override { return "Generate"; }
+    std::string arg_string(size_t) const override;
+    std::string code_arguments() const override { return arg_string(25) + ',' + child()->as_code(); }
+    JsonFields json_fields() const override;
+protected:
+    Expressions expression_arguments() const override;
+    Ptr copy_with_expressions(Expressions) const override;
+    Ptr copy_with_children(Children children) const override {
+        return std::make_shared<Generate>(generator_, unrequired_, outer_, qualifier_, generated_, children.at(0));
+    }
+    bool same_parameters(const LogicalPlan &) const override;
+    size_t parameter_hash() const override;
+    std::vector<TreePattern> node_patterns() const final { return {TreePattern::GENERATE}; }
+private:
+    const std::shared_ptr<const Generator> generator_;
+    const std::vector<int32_t> unrequired_;
+    const bool outer_;
+    const std::optional<std::string> qualifier_;
+    const Attributes generated_;
+    mutable std::once_flag required_once_, resolved_once_;
+    mutable Attributes required_;
+    mutable bool generate_resolved_ = false;
+};
+class CollectMetrics final : public UnaryNode {
+public:
+    using Metrics = std::vector<Named>;
+    CollectMetrics(std::string name, Metrics metrics, Ptr child, int64_t dataframe_id);
+    const std::string &name() const { return name_; }
+    const Metrics &metrics() const { return metrics_; }
+    int64_t dataframe_id() const { return dataframe_id_; }
+    bool resolved() const override;
+    Attributes output() const override { return child()->output(); }
+    std::optional<int64_t> max_rows() const override { return child()->max_rows(); }
+    std::optional<int64_t> max_rows_per_partition() const override { return child()->max_rows_per_partition(); }
+    std::string node_name() const override { return "CollectMetrics"; }
+    std::string arg_string(size_t) const override;
+    std::string code_arguments() const override { return arg_string(25); }
+    JsonFields json_fields() const override;
+protected:
+    Expressions expression_arguments() const override { return {metrics_.begin(), metrics_.end()}; }
+    Ptr copy_with_expressions(Expressions) const override;
+    Ptr copy_with_children(Children c) const override { return std::make_shared<CollectMetrics>(name_, metrics_, c.at(0), dataframe_id_); }
+    bool same_parameters(const LogicalPlan &) const override;
+    size_t parameter_hash() const override;
+    Ptr do_canonicalize() const override;
+private:
+    const std::string name_;
+    const Metrics metrics_;
+    const int64_t dataframe_id_;
+    mutable std::once_flag resolved_once_;
+    mutable bool resolved_ = false;
+};
+class LateralJoin final : public UnaryNode {
+public:
+    LateralJoin(Ptr left, std::shared_ptr<const LateralSubquery> right, JoinType::Ptr join_type,
+                std::optional<ExprPtr> condition);
+    const Ptr &left() const { return child(); }
+    const std::shared_ptr<const LateralSubquery> &right() const { return right_; }
+    const JoinType::Ptr &join_type() const { return type_; }
+    const std::optional<ExprPtr> &condition() const { return condition_; }
+    Attributes all_attributes() const override;
+    Attributes output() const override;
+    Named resolve_children(const std::vector<std::string> &, const Resolver &) const override;
+    bool children_resolved() const override { return left()->resolved() && right_->resolved(); }
+    bool duplicate_resolved() const { return left()->output_set().intersect(right_->plan()->output_set()).empty(); }
+    bool resolved() const override;
+    AttributeSet produced_attributes() const override;
+    std::string node_name() const override { return "LateralJoin"; }
+    std::string arg_string(size_t) const override;
+    std::string code_arguments() const override { return arg_string(25); }
+    JsonFields json_fields() const override;
+protected:
+    Expressions expression_arguments() const override;
+    Ptr copy_with_expressions(Expressions) const override;
+    Ptr copy_with_children(Children c) const override { return std::make_shared<LateralJoin>(c.at(0), right_, type_, condition_); }
+    bool same_parameters(const LogicalPlan &) const override;
+    size_t parameter_hash() const override;
+    std::vector<TreePattern> node_patterns() const final { return {TreePattern::LATERAL_JOIN}; }
+private:
+    const std::shared_ptr<const LateralSubquery> right_;
+    const JoinType::Ptr type_;
+    const std::optional<ExprPtr> condition_;
+    mutable std::once_flag resolved_once_, attrs_once_, metadata_once_;
+    mutable bool resolved_ = false;
+    mutable std::unique_ptr<AttributeSeq> attrs_, metadata_;
+};
+} // namespace cspark::catalyst
