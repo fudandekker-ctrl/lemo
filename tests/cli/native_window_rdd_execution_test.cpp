@@ -624,8 +624,9 @@ HashBuilt compile_hash(const TableDefinition &fixed,const HashCase &scenario) {
 void run_hash(const Directory &directory,DuckDBExecutor &oracle,const Endpoint &first,const Endpoint &second) {
     const auto a=directory.path/"hash-a.parquet",b=directory.path/"hash-b.parquet";
     // Four actual groups (three BIGINTs and NULL) force a collision at two
-    // buckets and empty buckets at eight. Observe both downloaded outputs;
-    // no assumption about which integer hashes to a specific bucket is needed.
+    // buckets and empty buckets at eight. Remote delivery omits empty bucket
+    // files (retaining one schema-bearing file only for an entirely empty
+    // result); selected Task identities below still cover every bucket.
     const std::string groups="(SELECT i::BIGINT AS grp FROM range(3) t(i))";
     const auto data="SELECT grp,key,value FROM "+groups+" g CROSS JOIN (VALUES (NULL::BIGINT,7::BIGINT),(1,10),(1,20),(2,NULL),(2,20),(2,20)) v(key,value) UNION ALL SELECT NULL::BIGINT,1::BIGINT,10::BIGINT";
     oracle.query("COPY ("+data+") TO "+sql_string(a.string())+" (FORMAT PARQUET)");
@@ -652,10 +653,17 @@ void run_hash(const Directory &directory,DuckDBExecutor &oracle,const Endpoint &
         const auto &built=plans[index];const auto &scenario=built.scenario;
         test::RegisteredCoordinator coordinator(directory.path/("hash-run-"+std::to_string(run)),{first,second});
         const auto result=coordinator.execute_result(built.execution.query,QueryResultDelivery::RemotePartitions);
-        check(result.remote_files.size()==scenario.buckets,"Hash Window omitted an empty bucket result file");
-        std::set<uint32_t> buckets;size_t actual_empty=0;bool observed_multiple_groups=false;
+        // Match the existing query-result delivery contract, independently
+        // deriving all expected nonempty buckets from the complete-input oracle.
+        std::set<uint32_t> expected_buckets;
+        for(uint32_t bucket=0;bucket<scenario.buckets;++bucket)
+            if(oracle.query(hash_oracle(source,scenario,bucket)).rows)expected_buckets.insert(bucket);
+        check(result.remote_files.size()==std::max(size_t(1),expected_buckets.size()),
+            "Hash Window remote delivery lost a nonempty bucket or retained excess empty files");
+        std::set<uint32_t> buckets;bool observed_multiple_groups=false;
         for(const auto &file:result.remote_files) {
-            check(file.identity.stage_id==built.execution.query.result_stage && buckets.insert(file.identity.task_id).second,
+            check(file.identity.stage_id==built.execution.query.result_stage && file.identity.task_id<scenario.buckets &&
+                (expected_buckets.empty() || expected_buckets.count(file.identity.task_id)) && buckets.insert(file.identity.task_id).second,
                 "Hash Window selected duplicate or foreign bucket output");
             const auto path=directory.path/("hash-result-"+std::to_string(run)+"-"+std::to_string(file.identity.task_id)+".parquet");
             NetworkClient(file.owner,30000).download(file.key,file.bytes,path);
@@ -680,19 +688,19 @@ void run_hash(const Directory &directory,DuckDBExecutor &oracle,const Endpoint &
             const auto expected=hash_oracle(source,scenario,file.identity.task_id);
             check(oracle.query("WITH e AS ("+expected+"),a AS ("+actual+") SELECT * FROM ((SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e))").rows==0,
                 "Hash Window bucket changed NULL groups, cross-map peers, duplicate rows or independent ranking result bag");
-            if(oracle.query(actual).rows==0)++actual_empty;
+
             if(scenario.stronger && (scenario.upper==HashUpper::None || scenario.upper==HashUpper::Keep))
                 check(rows(reference,actual)==rows(reference,hash_oracle(source,scenario,file.identity.task_id,true)),
                     "Hash Window did not restore complete stronger ordering within its actual bucket");
             NetworkClient(file.owner,30000).release_result(file.incarnation,file.key);
         }
-        check(buckets.size()==scenario.buckets && *buckets.begin()==0 && *buckets.rbegin()==scenario.buckets-1,
-            "Hash Window runtime lost a complete bucket domain");
+        check(expected_buckets.empty()?buckets.size()==1:buckets==expected_buckets,
+            "Hash Window remote result differs from the complete expected nonempty bucket domain");
         if(!scenario.tuple && scenario.buckets==8)
-            check(actual_empty>0,"Hash Window fixture did not observe its actual empty bucket");
+            check(expected_buckets.size()<scenario.buckets,"Hash Window fixture did not exercise an empty selected bucket");
         if(!scenario.tuple && scenario.buckets==2)
             check(observed_multiple_groups,"Hash Window fixture did not observe several actual groups in one downloaded bucket");
-        if(scenario.upper==HashUpper::Empty)check(actual_empty==scenario.buckets,"Hash Window empty upper predicate synthesized rows");
+        if(scenario.upper==HashUpper::Empty)check(expected_buckets.empty(),"Hash Window empty upper predicate synthesized rows");
         std::map<uint32_t,std::set<uint32_t>> selected;size_t attempts=0;
         for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected") {++attempts;selected[attempt.identity.stage_id].insert(attempt.identity.task_id);}
         size_t total=0;for(const auto &stage:built.execution.query.stages) {

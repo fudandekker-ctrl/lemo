@@ -398,3 +398,5 @@ Hash codec的旧generic global ORDER边界另补现有native_partitioned_window�
 Hash首次14main集中准备因新增网络fixture C++ literal/char*拼接编译错误停止（results为空），已只修std::string；产品未改、尚无新增场景运行证据。独立58b55991复审发现的Range预选/Complete后备链文档P3同步修正，来源与报告归[owner](../reference/rdd-core.md#native-hash-window-rdd)。
 
 Hash string-fixture集中报告11项main及documentation通过；native_fragment_codec、native_window_rdd_execution、native_partitioned_window三项失败。仅修夹具：schema拒绝沿native I/O既有诊断、Hash Session显式传原typed shuffle/preparations分区选项（只改SQLConf未改变默认200）、terminal Range核实际range.keys四键且无Offset/GlobalRank后继时output_keys为空。产品未改；Hash unit六矩阵已通过，新增Hash网络/组合全局序尚未通过，拟只补三项失败检查，闭合批数仍1。报告见[集中运行](../../runs/test-runner/20261124-native-hash-window-string-fixture/report.json)。
+
+Hash三项补验codec/全局序及documentation通过，网络误把RemotePartitions的非空文件交付集合当全部Task域；原coordinator合同省略空桶、全空保一份schema文件。只修fixture为独立oracle非空桶集合精确核远程文件、保全部Task selected与空域证明，产品不变；详细原失败和未验范围归RDD owner，尚不计闭合批。
