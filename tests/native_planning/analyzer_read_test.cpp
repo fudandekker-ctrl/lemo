@@ -20,6 +20,7 @@
 #include "cspark/native_planning/catalyst_query.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "cspark/catalyst/expressions/random_expressions.hpp"
 #include "cspark/native_planning/catalyst_collation.hpp"
 #include "cspark/native_planning/catalyst_type_coercion.hpp"
 #include "cspark/catalyst/analysis/analyzer.hpp"
@@ -136,6 +137,38 @@ void native_domain(d::Connection &connection) {
         test::query_outputs(query, {{"left", left}, {"right", right}});
         validate_native_analyzer_read_plan(connection, build_catalyst_query(connection, query));
     }
+}
+void union_profile(d::Connection &connection) {
+    const auto first=read_query(connection),second=read_query(connection);
+    const auto input=std::make_shared<c::Union>(c::LogicalPlan::Children{first,second,first});
+    validate_native_analyzer_read_plan(connection,input);
+    const auto output=input->output();
+    check(!input->analyzed() && output.size()==first->output().size(),"Union proof changed analysis authority/width");
+    for(size_t i=0;i<output.size();++i)
+        check(output[i]->expr_id()==first->output()[i]->expr_id() &&
+            output[i]->nullable()==(first->output()[i]->nullable() || second->output()[i]->nullable()),
+            "Union proof lost first occurrence identity or nullable merge");
+    for(const auto &outside:std::vector<LP>{
+            std::make_shared<c::Union>(c::LogicalPlan::Children{first,second},true,false),
+            std::make_shared<c::Union>(c::LogicalPlan::Children{first,second},true,true),
+            std::make_shared<c::Union>(c::LogicalPlan::Children{first}),
+            std::make_shared<c::Union>(c::LogicalPlan::Children{first,std::make_shared<c::OneRowRelation>()})})
+        rejects<c::UnsupportedAnalysisPath>([&]{validate_native_analyzer_read_plan(connection,outside);});
+    const auto random=std::make_shared<c::Project>(c::Project::ProjectList{
+        std::make_shared<c::Alias>(c::Rand::from_seed(0),"random")},first);
+    try { validate_native_analyzer_read_plan(connection,std::make_shared<c::Union>(c::LogicalPlan::Children{random,random}));
+        throw std::runtime_error("nondeterministic Union branch was admitted"); }
+    catch(const c::UnsupportedAnalysisPath &error) {
+        check(std::string(error.what()).find("deterministic")!=std::string::npos,
+            "Union must refuse Task-context-dependent P/F before expression lowering");
+    }
+    const auto narrow=std::make_shared<c::Project>(c::Project::ProjectList{second->output()[0]},second);
+    rejects<std::invalid_argument>([&]{validate_native_analyzer_read_plan(connection,
+        std::make_shared<c::Union>(c::LogicalPlan::Children{first,narrow}));});
+    const auto other_type=std::make_shared<c::Project>(c::Project::ProjectList{
+        std::make_shared<c::Alias>(c::Literal::true_literal(),"first"),second->output()[1],second->output()[2]},second);
+    rejects<std::invalid_argument>([&]{validate_native_analyzer_read_plan(connection,
+        std::make_shared<c::Union>(c::LogicalPlan::Children{first,other_type}));});
 }
 // Metadata collaborators only. No view/catalog lookup is fabricated by the
 // read query, and no testing Analyzer stage or checker replaces the real one.
@@ -270,7 +303,7 @@ void original_analyzer(const std::shared_ptr<d::Connection> &owner) {
 }
 } // namespace
 int main() {
-    try { d::DuckDB database(nullptr); auto connection = std::make_shared<d::Connection>(database); native_domain(*connection); original_analyzer(connection);
+    try { d::DuckDB database(nullptr); auto connection = std::make_shared<d::Connection>(database); native_domain(*connection); union_profile(*connection); original_analyzer(connection);
         std::cout << "Native read Analyzer default assembly and capability contracts passed\n"; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

@@ -420,3 +420,11 @@ NativeReadSession的原Aggregation现在有实际强Connection的factory与按�
 正式PG新增terminal case1/2/3的有序结果分别4/5/2行，完整序列与独立DuckDB oracle相同；case2的公开标签按user_id/amount/user_id原序交付，源列身份没有被刻意交错的显示名或重复标签改写。case4无序结果4行，只核合法输入子袋和计数；四条EXPLAIN均为native/Spark SQLExecutionRDD/fallback-disabled、2Stage/3map+1Final。这里EXPLAIN只证明本次编译的任务域，没有新增selected Attempt trace；[TopK下层网络](rdd-core.md#native-take-ordered-rdd)的selected证明不混称为PG trace。成功PG frontend的data/modules沿原夹具自动清理；关闭进程及核runner锁/lsof后，另回收本批11个可重建Parquet输入及临时口令文件共53,248B，见[清理记录](../../runs/cleanup/20261124-native-pg-terminal-fixture/report.json)，原验收/日志/配置保留；本地双Worker不代表物理多机，也不等于默认生产规划入口切换。原5s测试RPC预算和默认500ms已知限制保持。
 
 d2bd3990相对a3cc4ab7的完整6文件由未参与本批实现的agent在独立源码worktree审查，实际核PG身份/别名、LP次序、整数边界、原策略与拒绝域、固定Spark源码和原始报告，未发现可操作问题；未自行运行测试，源码隔离不等于机器隔离。真实PG阈值fallback专项、取消/恢复、AQE及其它类型/复杂表达式仍未验证；[该批文档检查](../../runs/test-runner/20261124-native-pg-terminal-reviewed-documentation/report.json)仅证明其静态范围。
+
+
+<a id="native-read-union"></a>
+### NativeReadSession 的 ordinary Union 限定资格
+
+当前 Analyzer read proof、Optimizer 前后 proof 与 QueryExecution native-RDD proof 已接 ordinary positional batch Union，**本批尚待构建、运行及独立审查**。LP 只接受 2+ 非零业务分支，逐支 Source/Project/Filter/SubqueryAlias 结构下沉至真实 DataSourceV2Relation/ScanRelation，P/F 必须 deterministic；by-name、missing-column、streaming、宽度/精确 native 类型（含 collation）不一致明确拒绝。Union 自身声明位置输出，不把多个分支属性合成一个普通引用域；随后独立检查每个孩子。保原首侧 ExprId/name/metadata/qualifier、nullable OR，嵌套 annotations 的合并仍由原 merge_child_outputs 拥有，不增加类型/UDF 对齐策略。LP 不按统计推测 partition 域，实际 partitioner/正分区/owner 资格交 RDD backend。
+
+QueryExecution 沿 actual UnionExec 的真实 deterministic P/F→BatchScan 树独立重证身份/布局，再进入原默认 Planner/准备/SQLExecutionRDD→EP；不装新阶段 override 或旧全查询 compiler fallback。限定 actual 根 Union 与 producer 局部物理值、分支 occurrence、direct compute/columnar 差异和测试设计统一归[RDD owner](rdd-core.md#native-union-rdd)。6 场景+重放/7 执行/25 selected 是新网络夹具的预期，未构建运行；不扩大既有 PG 验收范围。PG 多 block/UNION ingress、其它父族及上方消费者、零 partition、非确定 P/F、完整 Session/取消恢复/AQE 仍未开放。

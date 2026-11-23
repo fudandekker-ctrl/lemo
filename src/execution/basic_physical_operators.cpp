@@ -120,8 +120,22 @@ SparkPlan::Ptr UnionExec::copy_with_expressions(Expressions expressions) const {
     if (!expressions.empty()) throw std::invalid_argument("Union has no ordinary expression fields");
     return std::make_shared<UnionExec>(children_);
 }
-SparkPlan::BatchRDDPtr UnionExec::do_execute() const { throw std::logic_error("Union requires the distributed native RDD union backend"); }
-SparkPlan::BatchRDDPtr UnionExec::do_execute_columnar() const { throw std::logic_error("Union requires the distributed native RDD union backend"); }
+SparkPlan::BatchRDDPtr UnionExec::do_execute() const {
+    auto backend=rdd_backend();
+    std::vector<BatchRDDPtr> parents;
+    for(const auto &child:children_)parents.push_back(child->execute());
+    auto result=backend->union_all(std::dynamic_pointer_cast<const UnionExec>(self()),std::move(parents));
+    if(!result)throw std::logic_error("Union RDD backend returned null");
+    return result;
+}
+SparkPlan::BatchRDDPtr UnionExec::do_execute_columnar() const {
+    auto backend=rdd_backend();
+    std::vector<BatchRDDPtr> parents;
+    for(const auto &child:children_)parents.push_back(child->execute_columnar());
+    auto result=backend->union_all(std::dynamic_pointer_cast<const UnionExec>(self()),std::move(parents));
+    if(!result)throw std::logic_error("Union RDD backend returned null");
+    return result;
+}
 catalyst::PartitioningPtr CoalesceExec::output_partitioning() const {
     if (count_ == 1) return catalyst::SinglePartition::instance();
     return std::make_shared<catalyst::UnknownPartitioning>(count_);

@@ -142,8 +142,8 @@ void modes_and_rejection() {
     check(empty->supports_columnar() && empty->supports_row_based() && empty->output().empty(), "empty Union has source forall-true mode flags and empty schema");
     auto source = std::make_shared<Input>(Attributes{key}, true, true, executions);
     auto union_node = std::make_shared<e::UnionExec>(e::SparkPlan::Children{source,source});
-    rejects([&] { union_node->execute(); }, "distributed native RDD union backend");
-    rejects([&] { union_node->execute_columnar(); }, "distributed native RDD union backend");
+    rejects([&] { union_node->execute(); }, "native RDD backend unavailable");
+    rejects([&] { union_node->execute_columnar(); }, "native RDD backend unavailable");
     for (int32_t count : {1,2,7}) {
         auto coalesce = std::make_shared<e::CoalesceExec>(count, source);
         check(coalesce->num_partitions() == count && coalesce->output() == source->output() && coalesce->output_ordering().empty() &&

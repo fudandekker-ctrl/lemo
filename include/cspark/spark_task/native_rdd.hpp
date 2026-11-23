@@ -60,6 +60,7 @@ public:
 };
 class NativeBatchRDD;
 class NativeNarrowRDD;
+class NativeUnionRDD;
 // Expected storage layout for one actual RDD owner. It is not native execution
 // qualification: validate_native requires the independently issued lifting proof.
 class NativeRDDOutputLayout final {
@@ -120,6 +121,10 @@ struct NativeRDDCompiledRegion {
 Schema native_rdd_task_output_schema(const NativeBatchRDD &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchRDD &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection &, const std::optional<Schema> & = {});
+// Actual Union phases: branch index is an occurrence, not a deduplicated parent.
+// Recheck frozen partition owners without source discovery or iterator execution.
+NativeRDDCompiledRegion compile_native_union_branch(const NativeUnionRDD &, size_t branch, const std::optional<Schema> & = {});
+NativeRDDCompiledRegion compile_native_union_concat(const NativeUnionRDD &, const std::optional<Schema> & = {});
 class NativeDataSourceRDD;
 // Genuine RDD metadata and execution, not an alias to PhysicalRDDGraph. The
 // region is a detached clone so SparkPlan's cached RDD cannot retain itself.
@@ -142,6 +147,43 @@ private:
     const std::vector<execution::SparkPlan::Ptr> boundaries_;
 
     const std::shared_ptr<const NativeRDDPlanningServices> services_;
+};
+// Spark UnionRDD concatenates actual parent partition domains. It owns no rows,
+// local operator, Shuffle or TaskContext. Direct iterator execution remains
+// refused until native parent RDD/Task partition identities are separately bound.
+class NativeUnionRDDPartition final : public rdd::Partition {
+public:
+    NativeUnionRDDPartition(int32_t index, size_t parent_index, std::shared_ptr<const rdd::Partition> parent_partition)
+        : index_(index), parent_index_(parent_index), parent_partition_(std::move(parent_partition)) {
+        if(index_<0 || !parent_partition_)throw std::invalid_argument("native Union partition requires its actual parent partition");
+    }
+    int32_t index() const override { return index_; }
+    size_t parent_index() const { return parent_index_; }
+    const std::shared_ptr<const rdd::Partition> &parent_partition() const { return parent_partition_; }
+private:
+    const int32_t index_;
+    const size_t parent_index_;
+    const std::shared_ptr<const rdd::Partition> parent_partition_;
+};
+class NativeUnionRDD final : public NativeBatchRDD {
+public:
+    const std::vector<std::shared_ptr<NativeBatchRDD>> &parents() const { return parents_; }
+    void validate() const;
+    std::vector<NativeRDDTaskInput> task_inputs() const override;
+    const NativeBatchRDD &boundary_rdd() const override;
+    const NativeDataSourceRDD &source_rdd() const override;
+    std::string formatted_class_name() const override { return "NativeUnionRDD"; }
+protected:
+    Partitions get_partitions() const override { return partitions_; }
+    std::vector<std::string> get_preferred_locations(const rdd::Partition &) const override;
+private:
+    friend class NativeSparkPlanRDDBackend;
+    friend class NativeBatchRDD;
+    NativeUnionRDD(std::vector<std::shared_ptr<NativeBatchRDD>>, execution::SparkPlan::Ptr,
+        std::shared_ptr<const NativeRDDPlanningServices>);
+    const NativeUnionRDDPartition &actual_partition(const rdd::Partition &) const;
+    const std::vector<std::shared_ptr<NativeBatchRDD>> parents_;
+    Partitions partitions_;
 };
 // First actual Range slice domain: explicit numSlices=1 only. Bounds remain
 // owned by RangeExec and the existing native compiler; no stored row values.
@@ -518,6 +560,7 @@ private:
 class NativeSparkPlanRDDBackend final : public execution::SparkPlanRDDBackend {
 public:
     explicit NativeSparkPlanRDDBackend(std::shared_ptr<const NativeRDDPlanningServices>);
+    BatchRDDPtr union_all(std::shared_ptr<const execution::UnionExec>, std::vector<BatchRDDPtr>) const override;
     BatchRDDPtr range(std::shared_ptr<const execution::RangeExec>) const override;
     BatchRDDPtr local_table_scan(std::shared_ptr<const execution::LocalTableScanExec>) const override;
     BatchRDDPtr data_source(std::shared_ptr<const execution::datasources::v2::BatchScanExec>) const override;

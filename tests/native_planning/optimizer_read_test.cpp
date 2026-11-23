@@ -20,6 +20,7 @@
 #include "cspark/native_planning/catalyst_optimizer_read.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "cspark/catalyst/expressions/random_expressions.hpp"
 #include "cspark/native_planning/catalyst_local_relation.hpp"
 #include "cspark/native_planning/fixed_scan.hpp"
 #include "cspark/execution/spark_optimizer.hpp"
@@ -138,6 +139,38 @@ void limit_profile(Fixture &f) {
             "default native EliminateOffsets/ConstantFolding did not retain actual INTEGER offset sum");
     }
     check(f.splits==0,"Limit capability proof or default optimization requested source partitions");
+}
+void union_profile(Fixture &f) {
+    const auto first=f.scan(),second=f.scan();
+    const auto input=std::make_shared<c::Union>(c::LogicalPlan::Children{first,second,first});
+    validate_native_optimizer_read_plan(*f.connection,input,c::OptimizerReadPhase::Before);
+    e::SparkOptimizer optimizer(f.manager,f.session,f.extensions,f.settings());
+    const auto result=optimizer.execute(input);
+    const auto actual=std::dynamic_pointer_cast<const c::Union>(result);
+    check(actual && actual->children().size()==3,"default Union ALL optimization removed a repeated branch occurrence");
+    validate_native_optimizer_read_plan(*f.connection,result,c::OptimizerReadPhase::After);
+    check(actual->output()[0]->expr_id()==input->output()[0]->expr_id() && f.splits==0,
+        "Union optimization changed first output identity or discovered partitions");
+    for(const auto &outside:std::vector<LP>{
+            std::make_shared<c::Union>(c::LogicalPlan::Children{first,second},true,false),
+            std::make_shared<c::Union>(c::LogicalPlan::Children{first,second},true,true),
+            std::make_shared<c::Union>(c::LogicalPlan::Children{first}),
+            std::make_shared<c::Union>(c::LogicalPlan::Children{first,std::make_shared<c::OneRowRelation>()})})
+        for(auto phase:{c::OptimizerReadPhase::Before,c::OptimizerReadPhase::After})
+            rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,outside,phase);});
+    const auto random=std::make_shared<c::Project>(c::Project::ProjectList{
+        std::make_shared<c::Alias>(c::Rand::from_seed(0),"random")},first);
+    for(auto phase:{c::OptimizerReadPhase::Before,c::OptimizerReadPhase::After}) {
+        try { validate_native_optimizer_read_plan(*f.connection,std::make_shared<c::Union>(c::LogicalPlan::Children{random,random}),phase);
+            throw std::runtime_error("nondeterministic Union branch was admitted"); }
+        catch(const c::UnsupportedOptimizerPath &error) {
+            check(std::string(error.what()).find("deterministic")!=std::string::npos,
+                "Union must refuse Task-context-dependent P/F before expression lowering");
+        }
+    }
+    const auto narrow=std::make_shared<c::Project>(c::Project::ProjectList{second->output()[0]},second);
+    rejects<std::invalid_argument>([&]{validate_native_optimizer_read_plan(*f.connection,
+        std::make_shared<c::Union>(c::LogicalPlan::Children{first,narrow}),c::OptimizerReadPhase::Before);});
 }
 void original_default_chain(Fixture &f) {
     auto settings = f.settings();
@@ -435,7 +468,7 @@ int main() {
         for (const bool ansi : {false, true}) {
             Fixture fixture(database);
             fixture.conf->set_conf_string("spark.sql.ansi.enabled", ansi ? "true" : "false");
-            original_default_chain(fixture); limit_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
+            original_default_chain(fixture); union_profile(fixture); limit_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
             real_local_relation(fixture); factory_contract(fixture);
         }
         std::cout << "Original native read SparkOptimizer default assembly contracts passed\n";

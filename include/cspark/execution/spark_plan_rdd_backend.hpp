@@ -1,6 +1,7 @@
 #pragma once
 #include <memory>
 #include <stdexcept>
+#include <vector>
 namespace duckdb { class DataChunk; }
 namespace cspark::rdd { template<class T> class RDD; }
 namespace cspark::execution {
@@ -8,6 +9,7 @@ namespace exchange { class ShuffleExchangeExec; }
 namespace joins { class ShuffledHashJoinExec; }
 namespace aggregate { class HashAggregateExec; }
 class ProjectExec;
+class UnionExec;
 class LocalTableScanExec;
 class RangeExec;
 class FilterExec;
@@ -31,6 +33,9 @@ public:
         throw std::logic_error("Range requires the actual native single-slice RDD backend");
     }
     virtual BatchRDDPtr data_source(std::shared_ptr<const datasources::v2::BatchScanExec>) const = 0;
+    virtual BatchRDDPtr union_all(std::shared_ptr<const UnionExec>, std::vector<BatchRDDPtr>) const {
+        throw std::logic_error("Union requires its actual native partition-union backend");
+    }
     virtual BatchRDDPtr project(std::shared_ptr<const ProjectExec>, BatchRDDPtr parent) const = 0;
     virtual BatchRDDPtr shuffle_exchange(std::shared_ptr<const exchange::ShuffleExchangeExec>, BatchRDDPtr) const {
         throw std::logic_error("ShuffleExchange requires the Stage/Task Shuffle backend");

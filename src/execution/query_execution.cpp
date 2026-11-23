@@ -51,6 +51,37 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
     std::function<void(const SparkPlan::Ptr &)> visit;
     visit = [&](const SparkPlan::Ptr &node) {
         if (!node) throw UnsupportedQueryExecutionPath("null native RDD physical node");
+        if(const auto union_node=std::dynamic_pointer_cast<const UnionExec>(node)) {
+            const auto children=union_node->children();
+            if(children.size()<2 || union_node->output().empty())
+                throw UnsupportedQueryExecutionPath("native Union requires nonempty positional batch branches");
+            const auto first=children.front()->output();std::vector<bool> nullable(first.size(),false);
+            for(const auto &child:children) {
+                auto leaf=child;
+                while(std::dynamic_pointer_cast<const ProjectExec>(leaf) || std::dynamic_pointer_cast<const FilterExec>(leaf)) {
+                    for(const auto &expression:leaf->expressions())
+                        if(!expression || !expression->deterministic())
+                            throw UnsupportedQueryExecutionPath("native Union requires deterministic Project/Filter branches");
+                    if(leaf->children().size()!=1)throw UnsupportedQueryExecutionPath("native Union invalid unary branch arity");
+                    leaf=leaf->children()[0];
+                }
+                if(!std::dynamic_pointer_cast<const datasources::v2::BatchScanExec>(leaf))
+                    throw UnsupportedQueryExecutionPath("native Union requires actual fixed-source Project/Filter branches");
+                const auto output=child->output();
+                if(output.size()!=first.size())throw UnsupportedQueryExecutionPath("native Union branch output widths differ");
+                for(size_t i=0;i<output.size();++i) {
+                    if(!output[i] || !first[i] || !output[i]->data_type().EqualsIncludingCollation(first[i]->data_type()))
+                        throw UnsupportedQueryExecutionPath("native Union requires aligned actual branch types");
+                    nullable[i]=nullable[i] || output[i]->nullable();
+                }
+                visit(child);
+            }
+            const auto output=union_node->output();
+            for(size_t i=0;i<output.size();++i)
+                if(output[i]->expr_id()!=first[i]->expr_id() || output[i]->nullable()!=nullable[i])
+                    throw UnsupportedQueryExecutionPath("native Union output identity/nullability differs from actual branches");
+            return; // Actual partition/partitioner qualification belongs to the RDD backend.
+        }
         if (std::dynamic_pointer_cast<const datasources::v2::BatchScanExec>(node)) return;
         if(const auto range=std::dynamic_pointer_cast<const RangeExec>(node)) {
             const auto logical=range->range();

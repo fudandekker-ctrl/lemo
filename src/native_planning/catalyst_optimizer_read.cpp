@@ -39,6 +39,42 @@ using Attributes = c::LogicalPlan::Attributes;
 template<class T, class Node> bool exact(const Node &node) { return typeid(node) == typeid(T); }
 [[noreturn]] void unsupported(const char *feature) { throw c::UnsupportedOptimizerPath(feature); }
 void require(bool value, const char *message) { if (!value) throw std::invalid_argument(message); }
+void check_union(const c::Union &node) {
+    if (node.by_name() || node.allow_missing_col() || node.children().size()<2 || node.is_streaming())
+        unsupported("native read Union requires ordinary positional batch branches");
+    const auto first=node.children().front()->output();
+    require(!first.empty(),"native read Union requires nonzero business output");
+    std::vector<bool> nullable(first.size(),false);
+    for (const auto &child:node.children()) {
+        auto leaf=child;
+        while (exact<c::Project>(*leaf) || exact<c::Filter>(*leaf) || exact<c::SubqueryAlias>(*leaf)) {
+            for(const auto &expression:leaf->expressions())
+                if(!expression || !expression->deterministic())
+                    unsupported("native read Union requires deterministic Project/Filter branches");
+            require(leaf->children().size()==1,"native read Union branch has invalid unary arity");
+            leaf=leaf->children()[0];
+        }
+        if (!(exact<c::DataSourceV2Relation>(*leaf) || exact<c::DataSourceV2ScanRelation>(*leaf)))
+            unsupported("native read Union requires actual fixed-source Project/Filter branches");
+        const auto fields=child->output();
+        require(fields.size()==first.size(),"native read Union branch output widths differ");
+        for(size_t i=0;i<fields.size();++i) {
+            require(fields[i] && first[i] && exact<c::AttributeReference>(*fields[i]) && fields[i]->resolved() &&
+                fields[i]->data_type().EqualsIncludingCollation(first[i]->data_type()),
+                "native read Union requires aligned actual attribute types by position");
+            nullable[i]=nullable[i] || fields[i]->nullable();
+        }
+    }
+    const auto output=node.output();
+    require(output.size()==first.size(),"native read Union output width differs from first branch");
+    for(size_t i=0;i<output.size();++i)
+        require(output[i]->expr_id()==first[i]->expr_id() && output[i]->name()==first[i]->name() &&
+            output[i]->metadata()==first[i]->metadata() && output[i]->qualifier()==first[i]->qualifier() &&
+            output[i]->data_type().EqualsIncludingCollation(first[i]->data_type()) && output[i]->nullable()==nullable[i],
+            "native read Union output lost first occurrence identity or merged nullability");
+    // Original Union::merge_child_outputs owns nested annotation merging. No
+    // global ExprId uniqueness or branch deduplication is inferred here.
+}
 void check_attribute(const c::AttributeReference &attribute, const Attributes &visible) {
     bool found = false;
     for (const auto &candidate : visible) if (candidate->expr_id() == attribute.expr_id()) {
@@ -131,6 +167,12 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
     visit = [&](const LP &node) {
         require(bool(node), "null native read optimizer node");
         require(!node->is_streaming(), "native read optimizer does not accept streaming plans");
+        if (exact<c::Union>(*node)) {
+            const auto union_node=std::dynamic_pointer_cast<const c::Union>(node);
+            check_union(*union_node);
+            for(const auto &child:node->children())visit(child);
+            return; // Union declares positional outputs, not merged input references.
+        }
         if (exact<c::DataSourceV2Relation>(*node)) {
             if (phase == c::OptimizerReadPhase::After)
                 unsupported("native read optimizer left an unprepared DataSourceV2Relation");
