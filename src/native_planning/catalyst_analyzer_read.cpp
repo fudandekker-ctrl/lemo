@@ -74,6 +74,22 @@ void check_union(const c::Union &node) {
     // Original Union::merge_child_outputs owns nested annotation merging. No
     // global ExprId uniqueness or branch deduplication is inferred here.
 }
+void check_coalesce(const c::Repartition &node, const LP &root) {
+    if (&node != root.get() || node.num_partitions() <= 0 || node.output().empty() || node.is_streaming())
+        unsupported("native read Coalesce requires its nonempty positive-count batch root");
+    auto leaf = node.child();
+    while (exact<c::Project>(*leaf) || exact<c::Filter>(*leaf) || exact<c::SubqueryAlias>(*leaf)) {
+        for (const auto &expression : leaf->expressions())
+            if (!expression || !expression->deterministic())
+                unsupported("native read Coalesce requires deterministic Project/Filter input");
+        require(leaf->children().size() == 1, "native read Coalesce input has invalid unary arity");
+        leaf = leaf->children()[0];
+    }
+    if (!(exact<c::DataSourceV2Relation>(*leaf) || exact<c::DataSourceV2ScanRelation>(*leaf)))
+        unsupported("native read Coalesce requires actual fixed-source Project/Filter input");
+    // Partition counts, preferred locations and group ownership are facts of
+    // the actual RDD. Never infer them from logical statistics or requested count.
+}
 void check_attribute(const c::AttributeReference &attribute, const Attributes &visible) {
     bool found = false;
     for (const auto &candidate : visible) if (candidate->expr_id() == attribute.expr_id()) {
@@ -214,10 +230,9 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
         if (!(exact<c::Project>(*node) || exact<c::Filter>(*node) || exact<c::SubqueryAlias>(*node) || exact<c::Sort>(*node) || exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node) || exact<c::Aggregate>(*node) || exact<c::Repartition>(*node) || exact<c::RepartitionByExpression>(*node) || exact<c::Join>(*node)))
             unsupported("native read analysis logical node family is not yet supported");
         if (const auto *repartition = dynamic_cast<const c::Repartition *>(node.get())) {
-            // This is the existing permanent count-one Shuffle producer, not
-            // Coalesce/RoundRobin; the separate branch below qualifies Hash keys.
-            if (repartition->num_partitions() != 1 || !repartition->shuffle())
-                unsupported("native read analysis only supports Repartition(1, shuffle=true)");
+            if (!repartition->shuffle()) check_coalesce(*repartition, plan);
+            else if (repartition->num_partitions() != 1)
+                unsupported("native read Shuffle only supports Repartition(1, shuffle=true)");
         }
         if (const auto *hash = dynamic_cast<const c::RepartitionByExpression *>(node.get())) {
             // Native execution currently accepts ordinary explicit Hash reducers.

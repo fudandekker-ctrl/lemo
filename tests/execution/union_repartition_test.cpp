@@ -156,9 +156,9 @@ void modes_and_rejection() {
         check(copied && copied->num_partitions() == count && copied->fast_equals(*coalesce) && copied->hash_code() == coalesce->hash_code() && copied->same_result(*coalesce), "Coalesce clone retains count and child identity");
         auto other = std::make_shared<e::CoalesceExec>(count + 1, source);
         check(!coalesce->same_result(*other), "Coalesce canonical identity includes partition count");
-        rejects([&] { coalesce->execute(); }, "distributed native narrow RDD backend");
+        rejects([&] { coalesce->execute(); }, "native RDD backend unavailable");
     }
-    check(*executions == 0, "unimplemented Union/Coalesce backends reject before executing input");
+    check(*executions == 0, "missing Union/Coalesce backends reject before executing input");
 }
 void planning() {
     auto a = attribute("a"), b = attribute("b");

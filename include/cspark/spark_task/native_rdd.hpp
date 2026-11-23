@@ -61,6 +61,7 @@ public:
 class NativeBatchRDD;
 class NativeNarrowRDD;
 class NativeUnionRDD;
+class NativeCoalescedRDD;
 // Expected storage layout for one actual RDD owner. It is not native execution
 // qualification: validate_native requires the independently issued lifting proof.
 class NativeRDDOutputLayout final {
@@ -125,6 +126,7 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
 // Recheck frozen partition owners without source discovery or iterator execution.
 NativeRDDCompiledRegion compile_native_union_branch(const NativeUnionRDD &, size_t branch, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_union_concat(const NativeUnionRDD &, const std::optional<Schema> & = {});
+NativeRDDCompiledRegion compile_native_coalesced_region(const NativeCoalescedRDD &, const std::optional<Schema> & = {});
 class NativeDataSourceRDD;
 // Genuine RDD metadata and execution, not an alias to PhysicalRDDGraph. The
 // region is a detached clone so SparkPlan's cached RDD cannot retain itself.
@@ -183,6 +185,51 @@ private:
         std::shared_ptr<const NativeRDDPlanningServices>);
     const NativeUnionRDDPartition &actual_partition(const rdd::Partition &) const;
     const std::vector<std::shared_ptr<NativeBatchRDD>> parents_;
+    Partitions partitions_;
+};
+// Pure partition metadata strategy. The caller independently validates the
+// returned ownership/coverage. It cannot execute, rediscover or rewrite inputs.
+class NativePartitionCoalescer {
+public:
+    using Group = std::vector<std::shared_ptr<const rdd::Partition>>;
+    using Groups = std::vector<Group>;
+    virtual ~NativePartitionCoalescer() = default;
+    virtual Groups coalesce(int32_t requested, const rdd::RDDNode::Partitions &) const = 0;
+};
+class NativeContiguousPartitionCoalescer final : public NativePartitionCoalescer {
+public:
+    Groups coalesce(int32_t requested, const rdd::RDDNode::Partitions &) const override;
+};
+class NativeCoalescedRDDPartition final : public rdd::Partition {
+public:
+    NativeCoalescedRDDPartition(int32_t, NativePartitionCoalescer::Group);
+    int32_t index() const override { return index_; }
+    const NativePartitionCoalescer::Group &parent_partitions() const { return parents_; }
+    const std::vector<int32_t> &parent_indices() const { return indices_; }
+private:
+    const int32_t index_;
+    const NativePartitionCoalescer::Group parents_;
+    std::vector<int32_t> indices_;
+};
+// One many-to-one narrow dependency, no Shuffle or parent materialization.
+class NativeCoalescedRDD final : public NativeBatchRDD {
+public:
+    const std::shared_ptr<NativeBatchRDD> &parent() const { return parent_; }
+    void validate() const;
+    std::vector<NativeRDDTaskInput> task_inputs() const override;
+    const NativeBatchRDD &boundary_rdd() const override { return *this; }
+    const NativeDataSourceRDD &source_rdd() const override;
+    std::string formatted_class_name() const override { return "NativeCoalescedRDD"; }
+protected:
+    Partitions get_partitions() const override { return partitions_; }
+    std::vector<std::string> get_preferred_locations(const rdd::Partition &) const override;
+private:
+    friend class NativeSparkPlanRDDBackend;
+    friend class NativeBatchRDD;
+    NativeCoalescedRDD(std::shared_ptr<NativeBatchRDD>, execution::SparkPlan::Ptr,
+        std::shared_ptr<const NativeRDDPlanningServices>, NativePartitionCoalescer::Groups);
+    const NativeCoalescedRDDPartition &actual_partition(const rdd::Partition &) const;
+    const std::shared_ptr<NativeBatchRDD> parent_;
     Partitions partitions_;
 };
 // First actual Range slice domain: explicit numSlices=1 only. Bounds remain
@@ -559,7 +606,9 @@ private:
 };
 class NativeSparkPlanRDDBackend final : public execution::SparkPlanRDDBackend {
 public:
-    explicit NativeSparkPlanRDDBackend(std::shared_ptr<const NativeRDDPlanningServices>);
+    explicit NativeSparkPlanRDDBackend(std::shared_ptr<const NativeRDDPlanningServices>,
+        std::shared_ptr<const NativePartitionCoalescer> = {});
+    BatchRDDPtr coalesce(std::shared_ptr<const execution::CoalesceExec>, BatchRDDPtr) const override;
     BatchRDDPtr union_all(std::shared_ptr<const execution::UnionExec>, std::vector<BatchRDDPtr>) const override;
     BatchRDDPtr range(std::shared_ptr<const execution::RangeExec>) const override;
     BatchRDDPtr local_table_scan(std::shared_ptr<const execution::LocalTableScanExec>) const override;
@@ -577,5 +626,6 @@ private:
     BatchRDDPtr narrow(const execution::SparkPlan::Ptr &, BatchRDDPtr, std::shared_ptr<const NativeSortBinding> = {}, std::shared_ptr<const NativeLimitBinding> = {}) const;
     const std::shared_ptr<const NativeRDDPlanningServices> services_;
     const std::shared_ptr<SparkContext> context_;
+    const std::shared_ptr<const NativePartitionCoalescer> coalescer_;
 };
 } // namespace cspark

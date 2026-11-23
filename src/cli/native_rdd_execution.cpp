@@ -227,6 +227,19 @@ std::vector<Region> regions(const std::shared_ptr<NativeBatchRDD> &root) {
             seen.insert(boundary.get());require(seen.size()<=max_rdd_partition_entries,"native RDD lineage capacity");
             unmaterialized(boundary);
             require(boundary->context()==root->context() && boundary->services()==root->services(),"native RDD lineage mixes query context/services");
+            if (const auto coalesced=std::dynamic_pointer_cast<NativeCoalescedRDD>(boundary)) {
+                require(current==root && current==boundary && region.steps.empty(),
+                    "native Coalesce EP supports its actual fixed-source root only");
+                coalesced->validate();
+                require(physical->children().size()==1 &&
+                    physical->children()[0]->fast_equals(*coalesced->parent()->region()) &&
+                    same_attributes(physical->children()[0]->output(),coalesced->parent()->region()->output()),
+                    "native Coalesce physical/RDD parent differs");
+                // A CoalescedRDD group owns several actual source partitions.
+                // Source/row-local P/F are compiled once over their fixed slices;
+                // no parent computation is materialized to merge its outputs.
+                physical=physical->children()[0];boundary=coalesced->parent();continue;
+            }
             if (const auto narrow=std::dynamic_pointer_cast<NativeNarrowRDD>(boundary)) {
                 one_to_one(narrow,narrow->parent());
                 require(physical->children().size()==1 &&
@@ -246,6 +259,18 @@ std::vector<Region> regions(const std::shared_ptr<NativeBatchRDD> &root) {
         region.boundary=boundary;region.boundary_node=physical;
         require(physical->fast_equals(*boundary->region()) && same_attributes(physical->output(),boundary->region()->output()),
             "native region boundary differs from real RDD");
+        if (std::dynamic_pointer_cast<NativeCoalescedRDD>(current)) {
+            require(bool(std::dynamic_pointer_cast<NativeDataSourceRDD>(boundary)) && region.parents.empty(),
+                "native Coalesce EP requires its actual fixed-source boundary");
+            for(const auto &step:region.steps) {
+                require(bool(std::dynamic_pointer_cast<const e::ProjectExec>(step)) ||
+                    bool(std::dynamic_pointer_cast<const e::FilterExec>(step)),
+                    "native Coalesce EP cannot move a partition-sensitive operator across its grouping");
+                for(const auto &expression:step->expressions())
+                    require(expression && expression->deterministic(),
+                        "native Coalesce EP requires deterministic row-local expressions");
+            }
+        }
         std::reverse(region.steps.begin(),region.steps.end());
         if (const auto range=std::dynamic_pointer_cast<NativeRangeRDD>(boundary)) {
             const auto node=range->range();
@@ -372,6 +397,46 @@ std::vector<p::PhysicalSourcePartition> source_splits(const NativeDataSourceRDD 
     p::validate_source_domain_partitions({source.input()->ranges(), source.input()->definition().empty_source}, splits);
     return splits;
 }
+// The complete original source domain is validated before projecting its
+// actual CoalescedRDD groups. Range occurrence indices and row slices remain
+// owned by the original fixed input; this only changes which Task reads them.
+std::vector<p::PhysicalSourcePartition> coalesced_source_splits(
+        const NativeCoalescedRDD &coalesced, const NativeDataSourceRDD &source) {
+    coalesced.validate();
+    const auto splits=source_splits(source);
+    const auto source_parts=source.partitions(),parent_parts=coalesced.parent()->partitions();
+    require(parent_parts->size()==source_parts->size() && splits.size()==source_parts->size(),
+        "native Coalesce parent/source partition domains differ");
+    for(size_t i=0;i<source_parts->size();++i)
+        require(parent_parts->at(i)==source_parts->at(i) && source_parts->at(i)->index()==int32_t(i),
+            "native Coalesce parent lost its actual source partition identity");
+    std::vector<bool> assigned(source_parts->size(),false);
+    std::vector<p::PhysicalSourcePartition> grouped;
+    const auto parts=coalesced.partitions();grouped.reserve(parts->size());
+    for(size_t i=0;i<parts->size();++i) {
+        const auto part=std::dynamic_pointer_cast<const NativeCoalescedRDDPartition>(parts->at(i));
+        require(part && part->index()==int32_t(i) && !part->parent_indices().empty() &&
+            part->parent_indices().size()==part->parent_partitions().size(),
+            "native Coalesce group lost its actual parent partitions");
+        p::PhysicalSourcePartition output;output.id=uint32_t(i);
+        for(size_t j=0;j<part->parent_indices().size();++j) {
+            const auto parent_index=part->parent_indices()[j];
+            require(parent_index>=0 && size_t(parent_index)<source_parts->size() &&
+                !assigned[size_t(parent_index)] &&
+                part->parent_partitions()[j]==source_parts->at(size_t(parent_index)),
+                "native Coalesce group duplicates or changes an actual source partition");
+            assigned[size_t(parent_index)]=true;
+            const auto &slices=splits.at(size_t(parent_index)).slices;
+            output.slices.insert(output.slices.end(),slices.begin(),slices.end());
+        }
+        grouped.push_back(std::move(output));
+    }
+    require(std::all_of(assigned.begin(),assigned.end(),[](bool value){return value;}),
+        "native Coalesce groups omit an actual source partition");
+    require(grouped.size()==size_t(coalesced.get_num_partitions()),
+        "native Coalesce groups changed the actual output partition count");
+    return grouped;
+}
 } // namespace
 NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &wrapped,
         p::PlanIdentity identity, p::SessionId session, const std::optional<Schema> &storage_output_schema) {
@@ -381,13 +446,13 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
     auto captured_conf = sql->captured_execution_conf_scope();
     unmaterialized(sql);
     const auto root = std::dynamic_pointer_cast<NativeBatchRDD>(sql->sql_rdd);
-    require(bool(root), "SQLExecutionRDD has no known native Source/Narrow/Union/Shuffle/Inner-SHJ/Sort/Partial-Final parent");
+    require(bool(root), "SQLExecutionRDD has no known native Source/Narrow/Union/Coalesce/Shuffle/Inner-SHJ/Sort/Partial-Final parent");
     one_to_one(sql, root);
     require(!root->region()->output().empty(), "native RDD EP does not expose a zero-column public result");
     const auto lineage = regions(root);
     pc::PhysicalComputationPlan graph; graph.identity = identity; graph.session = session;
     graph.execution.partition_count = uint32_t(root->get_num_partitions());
-    graph.execution.strategy_reason = "Spark SQLExecutionRDD native Source/Narrow/Union/Shuffle/Inner-SHJ/Sort/Partial-Final DAG / selected closed Task regions";
+    graph.execution.strategy_reason = "Spark SQLExecutionRDD native Source/Narrow/Union/Coalesce/Shuffle/Inner-SHJ/Sort/Partial-Final DAG / selected closed Task regions";
     uint64_t next_node = 1, next_dataset = 1, next_value = 1, next_region = 1, next_source = 1;
     uint32_t next_computation = 1, next_exchange = 1;
     // Only actual qualified Hash keys acquire native comparison metadata.
@@ -724,6 +789,7 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
     for(size_t ordinal=0;ordinal<lineage.size();++ordinal) {
         const auto &region=lineage[ordinal];
         const auto source=std::dynamic_pointer_cast<NativeDataSourceRDD>(region.boundary);
+        const auto coalesced=std::dynamic_pointer_cast<NativeCoalescedRDD>(region.root);
         const auto united=std::dynamic_pointer_cast<NativeUnionRDD>(region.boundary);
         const auto local_table=std::dynamic_pointer_cast<NativeLocalTableRDD>(region.boundary);
         const auto range=std::dynamic_pointer_cast<NativeRangeRDD>(region.boundary);
@@ -1108,7 +1174,7 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
             part.output_ports={{0,OutputLayout::Single,1,0,0}};
             computation.partitions.push_back(std::move(part));
         } else if(source) {
-            const auto splits=source_splits(*source);
+            const auto splits=coalesced?coalesced_source_splits(*coalesced,*source):source_splits(*source);
             const p::SourcePartitionDomain domain(source->input()->ranges(),source->input()->definition().empty_source);
             if(source->input()->definition().snapshot) graph.execution.snapshots.push_back(*source->input()->definition().snapshot);
             for(size_t i=0;i<splits.size();++i) {

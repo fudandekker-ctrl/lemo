@@ -148,5 +148,10 @@ SparkPlan::Ptr CoalesceExec::copy_with_expressions(Expressions expressions) cons
     if (!expressions.empty()) throw std::invalid_argument("Coalesce has no ordinary expression fields");
     return std::make_shared<CoalesceExec>(count_, child());
 }
-SparkPlan::BatchRDDPtr CoalesceExec::do_execute() const { throw std::logic_error("Coalesce requires the distributed native narrow RDD backend"); }
+SparkPlan::BatchRDDPtr CoalesceExec::do_execute() const {
+    auto backend=rdd_backend();
+    auto result=backend->coalesce(std::dynamic_pointer_cast<const CoalesceExec>(self()),child()->execute());
+    if(!result)throw std::logic_error("Coalesce RDD backend returned null");
+    return result;
+}
 } // namespace cspark::execution

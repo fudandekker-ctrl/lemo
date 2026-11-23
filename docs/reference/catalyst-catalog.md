@@ -430,3 +430,11 @@ d2bd3990相对a3cc4ab7的完整6文件由未参与本批实现的agent在独立�
 默认 CheckAnalysis 的 set_operation_types_compatible 已由原 Analyzer factory 接入：只接受完整且精确一致（含 collation）的 Union 类型，调用既有 find_native_set_operation_type 并要求返回类型不变；非 Union 不借此开放。沿固定 Spark CheckAnalysis.scala:711–743/972–981 保留检查位置，类型语义仍归 DuckDB/native binder；结构/nullability 的 Spark 规则仅适配到当前精确 native 域，不扩大为全部嵌套或类型对齐。真实 Analyzer 测试增加两 ANSI 模式下普通 Union、缺能力拒绝及独立 callback 的连接所有权；真实默认Analyzer及网络聚焦补验已通过，实际报告见RDD owner。
 
 QueryExecution 沿 actual UnionExec 的真实 deterministic P/F→BatchScan 树独立重证身份/布局，再进入原默认 Planner/准备/SQLExecutionRDD→EP；不装新阶段 override 或旧全查询 compiler fallback。限定 actual 根 Union 与 producer 局部物理值、分支 occurrence、direct compute/columnar 差异和测试设计统一归[RDD owner](rdd-core.md#native-union-rdd)。6 场景+重放/7 执行/25 selected 已由新网络夹具实际通过；首轮CheckAnalysis缺装配失败及修订证据见RDD owner；不扩大既有 PG 验收范围。PG 多 block/UNION ingress、其它父族及上方消费者、零 partition、非确定 P/F、完整 Session/取消恢复/AQE 仍未开放。
+
+
+<a id="native-read-coalesce"></a>
+### NativeReadSession 的 narrow Coalesce 资格
+
+正数 Repartition(shuffle=false) 的限定 read proof 与实际 CoalesceExec→RDD 交接已接入正式源码，**尚待构建/运行/独立审查**。沿原 Analyzer/Optimizer 前后 proof 和 QueryExecution 的 actual PP proof 接入根 Source/Project/Filter/SubqueryAlias 来源，P/F 必须 deterministic；真实 partition domain、无 locality、同 query/services/context 和 actual dependency/layout 资格归 RDD backend，不用 LP 统计推造实际分区数。原 BasicOperators 已选择 CoalesceExec，不装新 planner 或阶段 override，也不因此开放 shuffle=true 的其它重分区族。
+
+实际分组、请求数与输出域分义、完整 source domain 验证后复用 slices、actual owner/native proof、direct compute 差异及待办统一归[RDD owner](rdd-core.md#native-coalesced-rdd)。默认 Session→Worker 的场景和网络断言仍待集成运行，不扩大已有 PG spark-read 验收范围；PG ingress/上方消费者、其它父族、零 partition、locality、非确定表达式、完整 Session/取消恢复/AQE 不由该草稿闭合。

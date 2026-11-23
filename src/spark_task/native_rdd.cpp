@@ -55,7 +55,7 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
         }
         const auto aggregate=std::dynamic_pointer_cast<const e::aggregate::HashAggregateExec>(node);
         const auto join = std::dynamic_pointer_cast<const e::joins::ShuffledHashJoinExec>(node);
-        require(bool(aggregate) || bool(std::dynamic_pointer_cast<const e::TakeOrderedAndProjectExec>(node)) || bool(std::dynamic_pointer_cast<const e::CollectLimitExec>(node)) || bool(std::dynamic_pointer_cast<const e::BaseLimitExec>(node)) || bool(std::dynamic_pointer_cast<const e::ProjectExec>(node)) || bool(std::dynamic_pointer_cast<const e::FilterExec>(node)) || bool(std::dynamic_pointer_cast<const e::SortExec>(node)) ||
+        require(bool(aggregate) || bool(std::dynamic_pointer_cast<const e::CoalesceExec>(node)) || bool(std::dynamic_pointer_cast<const e::TakeOrderedAndProjectExec>(node)) || bool(std::dynamic_pointer_cast<const e::CollectLimitExec>(node)) || bool(std::dynamic_pointer_cast<const e::BaseLimitExec>(node)) || bool(std::dynamic_pointer_cast<const e::ProjectExec>(node)) || bool(std::dynamic_pointer_cast<const e::FilterExec>(node)) || bool(std::dynamic_pointer_cast<const e::SortExec>(node)) ||
             (join && dynamic_cast<const c::Inner *>(join->join_type().get()) && !join->is_skew_join()),
             "native RDD supports only prepared Scan/Project/Filter/Sort/HashAggregate/Inner ShuffledHashJoin regions");
         require(node->children().size() == (join ? 2U : 1U), "native physical region arity differs");
@@ -73,6 +73,62 @@ bool same_attributes(const e::SparkPlan::Attributes &left, const e::SparkPlan::A
         if (!left[i]->fast_equals(*right[i])) return false;
     return true;
 }
+void qualify_coalesce_input(const e::CoalesceExec &node,const std::shared_ptr<NativeBatchRDD> &parent,
+        const std::shared_ptr<const NativeRDDPlanningServices> &services,const std::shared_ptr<SparkContext> &context) {
+    require(node.num_partitions()>0,"native Coalesce requires a positive requested partition count");
+    require(parent && parent->services()==services && parent->context()==context && !parent->partitioner(),
+        "native Coalesce parent belongs to another query or has a partitioner");
+    require(node.children().size()==1 && node.child()->fast_equals(*parent->region()) &&
+        same_attributes(node.child()->output(),parent->region()->output()) &&
+        same_attributes(node.output(),parent->region()->output()) && !node.output().empty() &&
+        node.output_ordering().empty(),"native Coalesce requires its actual nonzero-output physical child");
+    if(node.num_partitions()==1) require(bool(std::dynamic_pointer_cast<const c::SinglePartition>(node.output_partitioning())),
+        "native Coalesce lost its requested SinglePartition");
+    else {
+        const auto unknown=std::dynamic_pointer_cast<const c::UnknownPartitioning>(node.output_partitioning());
+        require(unknown && unknown->num_partitions()==node.num_partitions(),"native Coalesce lost its requested unknown partitioning");
+    }
+    const auto parts=parent->partitions();
+    require(!parts->empty() && parts->size()<=size_t(INT32_MAX),"native Coalesce zero-partition parent is not yet supported");
+    const NativeBatchRDD *leaf=parent.get();
+    while(const auto narrow=dynamic_cast<const NativeNarrowRDD *>(leaf)) {
+        require(bool(std::dynamic_pointer_cast<const e::ProjectExec>(narrow->region())) ||
+            bool(std::dynamic_pointer_cast<const e::FilterExec>(narrow->region())),
+            "native Coalesce supports actual fixed-source Project/Filter parents only");
+        for(const auto &expression:narrow->region()->expressions())require(expression && expression->deterministic(),
+            "native Coalesce requires deterministic Project/Filter parents");
+        const auto deps=narrow->dependencies();
+        require(deps->size()==1 && bool(std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(deps->front())) &&
+            deps->front()->rdd_node()==narrow->parent() && narrow->services()==services && narrow->context()==context &&
+            *narrow->partitions()==*narrow->parent()->partitions(),"native Coalesce Project/Filter lost its actual narrow partition domain");
+        leaf=narrow->parent().get();
+    }
+    require(dynamic_cast<const NativeDataSourceRDD *>(leaf) && leaf->services()==services && leaf->context()==context &&
+        *leaf->partitions()==*parts,"native Coalesce supports its actual fixed-source partition domain only");
+    for(size_t i=0;i<parts->size();++i) {
+        require(parts->at(i) && parts->at(i)->index()==int32_t(i),"native Coalesce requires actual contiguous parent partitions");
+        require(parent->preferred_locations(*parts->at(i)).empty() && leaf->preferred_locations(*parts->at(i)).empty(),"native Coalesce locality policy is not yet qualified");
+    }
+    const auto layout=native_rdd_output_layout(*parent);layout.validate(*parent,native_rdd_task_output_schema(*parent));
+    require(same_attributes(layout.business_attributes(),node.output()) && !layout.row_carrier_ordinal(),
+        "native Coalesce requires the actual complete nonzero business output");
+}
+class NativeCoalescedDependency final : public rdd::NarrowDependency<d::DataChunk> {
+public:
+    NativeCoalescedDependency(std::shared_ptr<NativeBatchRDD> parent,const NativePartitionCoalescer::Groups &groups)
+        : rdd::NarrowDependency<d::DataChunk>(std::move(parent)) {
+        for(const auto &group:groups) {
+            std::vector<int32_t> indices;
+            for(const auto &part:group) { require(bool(part),"native Coalesce dependency has a null parent");indices.push_back(part->index()); }
+            groups_.push_back(std::move(indices));
+        }
+    }
+    std::vector<int32_t> get_parents(int32_t index) const override {
+        return index<0 || size_t(index)>=groups_.size()?std::vector<int32_t>{}:groups_[size_t(index)];
+    }
+private:
+    std::vector<std::vector<int32_t>> groups_;
+};
 void qualify_union_inputs(const e::UnionExec &node,const std::vector<std::shared_ptr<NativeBatchRDD>> &parents,
         const std::shared_ptr<const NativeRDDPlanningServices> &services,const std::shared_ptr<SparkContext> &context) {
     require(parents.size()>=2 && parents.size()<=128 && node.children().size()==parents.size(),
@@ -226,6 +282,10 @@ void collect_correspondence(const std::shared_ptr<const NativeBatchRDD> &rdd, co
     require(rdd && node && node->fast_equals(*rdd->region()) && same_attributes(node->output(),rdd->region()->output()),
         "native region boundary does not match its actual RDD/physical child identity");
     if (!leaves_only) result.push_back({node,rdd});
+    if(const auto coalesced=dynamic_cast<const NativeCoalescedRDD *>(rdd.get())) {
+        require(node->children().size()==1,"native Coalesce physical child arity differs");
+        collect_correspondence(coalesced->parent(),node->children()[0],result,leaves_only);return;
+    }
     if(const auto union_rdd=dynamic_cast<const NativeUnionRDD *>(rdd.get())) {
         require(node->children().size()==union_rdd->parents().size(),"native Union physical child arity differs");
         for(size_t i=0;i<union_rdd->parents().size();++i)
@@ -799,6 +859,66 @@ NativeJoinRDD::NativeJoinRDD(std::shared_ptr<NativeShuffledRDD> left, std::share
     const auto join=std::dynamic_pointer_cast<const e::joins::ShuffledHashJoinExec>(region());
     require(bool(join), "native Join RDD requires its actual ShuffledHashJoin region");qualify_join(*join,left_,right_);
 }
+NativePartitionCoalescer::Groups NativeContiguousPartitionCoalescer::coalesce(int32_t requested,
+        const rdd::RDDNode::Partitions &parents) const {
+    require(requested>0 && !parents.empty() && parents.size()<=size_t(INT32_MAX),
+        "native Coalesce policy requires positive requested/actual partition domains");
+    const auto count=std::min<size_t>(size_t(requested),parents.size());Groups result;
+    for(size_t i=0;i<count;++i) {
+        const auto begin=(uint64_t(i)*parents.size())/count;
+        const auto end=(uint64_t(i+1)*parents.size())/count;
+        result.emplace_back(parents.begin()+begin,parents.begin()+end);
+    }
+    return result;
+}
+NativeCoalescedRDDPartition::NativeCoalescedRDDPartition(int32_t index,NativePartitionCoalescer::Group parents)
+    : index_(index),parents_(std::move(parents)) {
+    require(index_>=0 && !parents_.empty(),"native Coalesce partition requires its actual nonempty parent group");
+    for(const auto &part:parents_) { require(bool(part),"native Coalesce partition has a null parent");indices_.push_back(part->index()); }
+}
+NativeCoalescedRDD::NativeCoalescedRDD(std::shared_ptr<NativeBatchRDD> parent,e::SparkPlan::Ptr detached,
+        std::shared_ptr<const NativeRDDPlanningServices> services,NativePartitionCoalescer::Groups groups)
+    : NativeBatchRDD(parent->context(),{std::make_shared<NativeCoalescedDependency>(parent,groups)},
+        std::move(detached),std::move(services)),parent_(std::move(parent)) {
+    for(auto &group:groups)partitions_.push_back(std::make_shared<NativeCoalescedRDDPartition>(int32_t(partitions_.size()),std::move(group)));
+    validate();
+}
+void NativeCoalescedRDD::validate() const {
+    const auto node=std::dynamic_pointer_cast<const e::CoalesceExec>(region());
+    require(bool(node),"native Coalesce requires its actual CoalesceExec owner");
+    qualify_coalesce_input(*node,parent_,services(),context());
+    const auto parts=parent_->partitions();const auto deps=dependencies();
+    require(partitions_.size()==std::min<size_t>(size_t(node->num_partitions()),parts->size()) && deps->size()==1,
+        "native Coalesce grouping count differs from its actual requested/parent domain");
+    const auto dependency=std::dynamic_pointer_cast<NativeCoalescedDependency>(deps->front());
+    require(dependency && dependency->rdd()==parent_ && dependency->get_parents(-1).empty() &&
+        dependency->get_parents(int32_t(partitions_.size())).empty(),"native Coalesce lost its actual many-parent narrow dependency");
+    std::vector<bool> seen(parts->size(),false);
+    for(size_t i=0;i<partitions_.size();++i) {
+        const auto part=std::dynamic_pointer_cast<const NativeCoalescedRDDPartition>(partitions_[i]);
+        require(part && part->index()==int32_t(i) && !part->parent_partitions().empty() &&
+            dependency->get_parents(int32_t(i))==part->parent_indices(),"native Coalesce dependency differs from its actual partition group");
+        for(const auto &parent:part->parent_partitions()) {
+            require(parent && parent->index()>=0 && size_t(parent->index())<parts->size() &&
+                parts->at(size_t(parent->index()))==parent && !seen[size_t(parent->index())],
+                "native Coalesce policy returned a foreign or repeated parent partition");
+            seen[size_t(parent->index())]=true;
+        }
+    }
+    require(std::all_of(seen.begin(),seen.end(),[](bool value){return value;}),"native Coalesce policy omitted an actual parent partition");
+}
+const NativeCoalescedRDDPartition &NativeCoalescedRDD::actual_partition(const rdd::Partition &input) const {
+    require(input.index()>=0 && size_t(input.index())<partitions_.size() && partitions_[size_t(input.index())].get()==&input,
+        "native Coalesce received a foreign partition owner");
+    return static_cast<const NativeCoalescedRDDPartition &>(input);
+}
+std::vector<NativeRDDTaskInput> NativeCoalescedRDD::task_inputs() const {
+    validate();return {{input_boundary(),shared_owner(source_rdd())}};
+}
+const NativeDataSourceRDD &NativeCoalescedRDD::source_rdd() const { return parent_->source_rdd(); }
+std::vector<std::string> NativeCoalescedRDD::get_preferred_locations(const rdd::Partition &input) const {
+    (void)actual_partition(input);return {};
+}
 NativeUnionRDD::NativeUnionRDD(std::vector<std::shared_ptr<NativeBatchRDD>> parents,e::SparkPlan::Ptr detached,
         std::shared_ptr<const NativeRDDPlanningServices> services)
     : NativeBatchRDD(parents.front()->context(),union_dependencies(parents),std::move(detached),std::move(services)),
@@ -988,7 +1108,32 @@ NativeRDDCompiledRegion compile_native_union_branch(const NativeUnionRDD &rdd,si
 NativeRDDCompiledRegion compile_native_union_concat(const NativeUnionRDD &rdd,const std::optional<Schema> &storage_schema) {
     return compile_union_identity(rdd,{},storage_schema);
 }
+NativeRDDCompiledRegion compile_native_coalesced_region(const NativeCoalescedRDD &rdd,
+        const std::optional<Schema> &storage_schema) {
+    rdd.validate();
+    const auto scan=std::dynamic_pointer_cast<const e::datasources::v2::BatchScanExec>(rdd.input_boundary());
+    require(scan && scan->fast_equals(*rdd.source_rdd().region()) &&
+        same_attributes(scan->output(),rdd.source_rdd().region()->output()),"native Coalesce lost its actual source cutoff");
+    NativeTaskSource source;source.port=1;source.identity=rdd.source_rdd().input()->table_name();
+    source.schema=rdd.source_rdd().input()->definition().schema;
+    const auto mapping=rdd.source_rdd().output_to_source_column();
+    auto session=rdd.services()->open_compile_session();require(bool(session),"native Coalesce compile session unavailable");
+    auto &connection=session->connection();auto binder=d::Binder::CreateBinder(*connection.context);
+    std::vector<NativeTaskInputBinding> bindings{{scan,[&](d::Connection &target,const NativeTaskIndexAllocator &) {
+        return compile_native_scan_input(target,*scan,source,*binder,mapping);
+    }}};
+    NativeTaskRegionOptions options;options.allocate_index=[&]{return binder->GenerateTableIndex();};
+    NativeLogicalPlan plan;plan.root=compile_native_task_region(connection,rdd.region()->children()[0],bindings,options);
+    auto layout=std::make_shared<const NativeRDDOutputLayout>(native_rdd_output_layout(rdd,storage_schema));
+    const auto proof=retain_native_row_domains(plan.root,*binder);layout->validate_native(rdd,*plan.root,proof);
+    plan.root->ResolveOperatorTypes();plan.types=plan.root->types;
+    for(const auto &field:layout->storage_schema())plan.names.emplace_back(field.name);
+    auto checked=finalize_native_task_fragment(serialize_native_fragment(connection,plan),{source},layout->storage_schema());
+    return {std::move(checked),1,{{0,1}},std::move(layout)};
+}
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchRDD &rdd, const std::optional<Schema> &storage_schema) {
+    if(const auto coalesced=dynamic_cast<const NativeCoalescedRDD *>(&rdd))
+        return compile_native_coalesced_region(*coalesced,storage_schema);
     NativeRDDRegionSelection selection;selection.root=shared_owner(rdd);
     for (const auto &input:rdd.task_inputs()) selection.inputs.push_back({input.boundary,input.owner,{},
         (dynamic_cast<const NativeCollectLimitRDD *>(&rdd) || dynamic_cast<const NativeTakeOrderedRDD *>(&rdd)) && dynamic_cast<const NativeDataSourceRDD *>(input.owner.get())?
@@ -1114,6 +1259,8 @@ NativeRDDCompiledRegion compile_collect_phase(const NativeCollectLimitRDD &rdd,c
 }
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection &selection,
         const std::optional<Schema> &storage_schema) {
+    require(!std::dynamic_pointer_cast<const NativeCoalescedRDD>(selection.root),
+        "native Coalesce compilation requires its actual grouped-source scope");
     require(!std::dynamic_pointer_cast<const NativeUnionRDD>(selection.root),
         "native Union compilation requires its actual branch or concatenation scope");
     if(const auto topk=std::dynamic_pointer_cast<const NativeTakeOrderedRDD>(selection.root))
@@ -1409,6 +1556,11 @@ NativeBatchRDD::IteratorPtr NativeBatchRDD::compute(const rdd::Partition &partit
         auto inner=task_backend::NativeTaskIterator::open(std::move(executor),native,std::move(context));
         return std::make_shared<InputlessNativeTaskIterator>(task_services,std::move(inner));
     }
+    if(const auto coalesced=dynamic_cast<const NativeCoalescedRDD *>(this)) {
+        coalesced->validate();(void)coalesced->actual_partition(partition);
+        require(context->partition_id()==partition.index(),"native Coalesce partition differs from its actual TaskContext");
+        throw std::logic_error("native Coalesce direct compute requires separate RDD/Task partition binding; use Worker EP execution");
+    }
     if(const auto union_rdd=dynamic_cast<const NativeUnionRDD *>(this)) {
         union_rdd->validate();(void)union_rdd->actual_partition(partition);
         require(context->partition_id()==partition.index(),"native Union partition differs from its actual TaskContext");
@@ -1588,9 +1740,19 @@ NativeAggregateRDD::NativeAggregateRDD(std::shared_ptr<NativeBatchRDD> parent,e:
     binding_->validate(*node,parent_->region()->output(),native_rdd_task_output_schema(*parent_));
 }
 
-NativeSparkPlanRDDBackend::NativeSparkPlanRDDBackend(std::shared_ptr<const NativeRDDPlanningServices> services)
-    : services_(std::move(services)), context_(services_ ? services_->spark_context() : nullptr) {
+NativeSparkPlanRDDBackend::NativeSparkPlanRDDBackend(std::shared_ptr<const NativeRDDPlanningServices> services,
+        std::shared_ptr<const NativePartitionCoalescer> coalescer)
+    : services_(std::move(services)), context_(services_ ? services_->spark_context() : nullptr),
+      coalescer_(coalescer?std::move(coalescer):std::make_shared<NativeContiguousPartitionCoalescer>()) {
     require(bool(services_) && bool(context_), "native RDD backend requires real planning services and SparkContext");
+}
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::coalesce(
+        std::shared_ptr<const e::CoalesceExec> node,BatchRDDPtr input) const {
+    require(bool(node),"native Coalesce requires its actual CoalesceExec");
+    auto parent=std::dynamic_pointer_cast<NativeBatchRDD>(input);
+    qualify_coalesce_input(*node,parent,services_,context_);
+    auto groups=coalescer_->coalesce(node->num_partitions(),*parent->partitions());
+    return std::shared_ptr<NativeCoalescedRDD>(new NativeCoalescedRDD(std::move(parent),node->clone(),services_,std::move(groups)));
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::union_all(
         std::shared_ptr<const e::UnionExec> node,std::vector<BatchRDDPtr> parents) const {

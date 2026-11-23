@@ -73,7 +73,6 @@ void native_domain(d::Connection &connection) {
     check(same_output(shuffled, plan) && !shuffled->analyzed(),
         "count-one Shuffle proof preserves child Schema/ExprIds without marking analyzed");
     for (const auto &outside : std::vector<LP>{std::make_shared<c::Repartition>(2, true, plan),
-            std::make_shared<c::Repartition>(1, false, plan), std::make_shared<c::Repartition>(2, false, plan),
             std::make_shared<c::RepartitionByExpression>(c::LogicalPlan::Expressions{}, plan, 1)})
         rejects<c::UnsupportedAnalysisPath>([&] { validate_native_analyzer_read_plan(connection, outside); });
     const auto fields = plan->output();
@@ -137,6 +136,24 @@ void native_domain(d::Connection &connection) {
         test::query_outputs(query, {{"left", left}, {"right", right}});
         validate_native_analyzer_read_plan(connection, build_catalyst_query(connection, query));
     }
+}
+void coalesce_profile(d::Connection &connection) {
+    const auto input = read_query(connection);
+    for (int32_t count : {1, 2, 7}) {
+        const auto plan = std::make_shared<c::Repartition>(count, false, input);
+        validate_native_analyzer_read_plan(connection, plan);
+        check(same_output(plan, input) && !plan->analyzed(),
+            "Coalesce proof must retain actual output and original analysis authority");
+        const auto upper = std::make_shared<c::Project>(c::Project::ProjectList{plan->output()[0]}, plan);
+        rejects<c::UnsupportedAnalysisPath>([&] { validate_native_analyzer_read_plan(connection, upper); });
+    }
+    const auto random = std::make_shared<c::Project>(c::Project::ProjectList{
+        std::make_shared<c::Alias>(c::Rand::from_seed(0), "random")}, input);
+    const auto limit = c::Limit::apply(std::make_shared<c::Literal>(d::Value::INTEGER(2)), input);
+    for (const auto &outside : std::vector<LP>{random, limit, std::make_shared<c::OneRowRelation>(),
+            std::make_shared<c::Repartition>(1, true, input)})
+        rejects<c::UnsupportedAnalysisPath>([&] { validate_native_analyzer_read_plan(connection,
+            std::make_shared<c::Repartition>(2, false, outside)); });
 }
 void union_profile(d::Connection &connection) {
     const auto first=read_query(connection),second=read_query(connection);
@@ -289,6 +306,12 @@ void original_analyzer(d::DuckDB &database,const std::shared_ptr<d::Connection> 
         check(analyzed_union->analyzed() && std::dynamic_pointer_cast<const c::Union>(analyzed_union) &&
             analyzed_union->output().size()==union_first->output().size(),
             "real default Analyzer/CheckAnalysis did not consume its native Union compatibility capability");
+        const auto coalesce_input = std::make_shared<c::Repartition>(2, false, read_query(connection));
+        const auto analyzed_coalesce = analyzer.execute_and_check(coalesce_input, tracker);
+        const auto coalesce = std::dynamic_pointer_cast<const c::Repartition>(analyzed_coalesce);
+        check(coalesce && !coalesce->shuffle() && coalesce->num_partitions() == 2 &&
+            analyzed_coalesce->analyzed() && same_output(coalesce, coalesce->child()),
+            "real default Analyzer must retain actual narrow Coalesce output/count");
         auto no_union_settings=settings;
         no_union_settings.check_analysis.set_operation_types_compatible={};
         AnalyzerHost no_union_capability(manager,no_union_settings);
@@ -336,7 +359,7 @@ void original_analyzer(d::DuckDB &database,const std::shared_ptr<d::Connection> 
 }
 } // namespace
 int main() {
-    try { d::DuckDB database(nullptr); auto connection = std::make_shared<d::Connection>(database); native_domain(*connection); union_profile(*connection); original_analyzer(database,connection);
+    try { d::DuckDB database(nullptr); auto connection = std::make_shared<d::Connection>(database); native_domain(*connection); union_profile(*connection); coalesce_profile(*connection); original_analyzer(database,connection);
         std::cout << "Native read Analyzer default assembly and capability contracts passed\n"; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

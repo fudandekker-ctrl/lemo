@@ -51,6 +51,30 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
     std::function<void(const SparkPlan::Ptr &)> visit;
     visit = [&](const SparkPlan::Ptr &node) {
         if (!node) throw UnsupportedQueryExecutionPath("null native RDD physical node");
+        if (const auto coalesce = std::dynamic_pointer_cast<const CoalesceExec>(node)) {
+            if (node != root || coalesce->num_partitions() <= 0 || coalesce->output().empty() ||
+                    node->children().size() != 1)
+                throw UnsupportedQueryExecutionPath("native Coalesce requires its nonempty positive-count root");
+            auto leaf = coalesce->child();
+            while (std::dynamic_pointer_cast<const ProjectExec>(leaf) || std::dynamic_pointer_cast<const FilterExec>(leaf)) {
+                for (const auto &expression : leaf->expressions())
+                    if (!expression || !expression->deterministic())
+                        throw UnsupportedQueryExecutionPath("native Coalesce requires deterministic Project/Filter input");
+                if (leaf->children().size() != 1)
+                    throw UnsupportedQueryExecutionPath("native Coalesce input has invalid unary arity");
+                leaf = leaf->children()[0];
+            }
+            if (!std::dynamic_pointer_cast<const datasources::v2::BatchScanExec>(leaf))
+                throw UnsupportedQueryExecutionPath("native Coalesce requires actual fixed-source Project/Filter input");
+            const auto output = coalesce->output(), input = coalesce->child()->output();
+            if (output.size() != input.size())
+                throw UnsupportedQueryExecutionPath("native Coalesce changed its actual input width");
+            for (size_t i = 0; i < output.size(); ++i)
+                if (!output[i] || !input[i] || !output[i]->fast_equals(*input[i]))
+                    throw UnsupportedQueryExecutionPath("native Coalesce changed actual input attributes");
+            visit(coalesce->child());
+            return; // Actual partition grouping is qualified by the RDD backend.
+        }
         if(const auto union_node=std::dynamic_pointer_cast<const UnionExec>(node)) {
             const auto children=union_node->children();
             if(children.size()<2 || union_node->output().empty())

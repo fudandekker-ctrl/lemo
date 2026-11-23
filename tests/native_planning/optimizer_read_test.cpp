@@ -140,6 +140,31 @@ void limit_profile(Fixture &f) {
     }
     check(f.splits==0,"Limit capability proof or default optimization requested source partitions");
 }
+void coalesce_profile(Fixture &f) {
+    const auto input = f.scan();
+    e::SparkOptimizer optimizer(f.manager, f.session, f.extensions, f.settings());
+    for (int32_t count : {1, 2, 7}) {
+        const auto plan = std::make_shared<c::Repartition>(count, false, input);
+        validate_native_optimizer_read_plan(*f.connection, plan, c::OptimizerReadPhase::Before);
+        const auto result = optimizer.execute(plan);
+        const auto actual = std::dynamic_pointer_cast<const c::Repartition>(result);
+        check(actual && !actual->shuffle() && actual->num_partitions() == count && same_output(actual, input),
+            "default Optimizer must retain narrow Coalesce count and actual output");
+        validate_native_optimizer_read_plan(*f.connection, result, c::OptimizerReadPhase::After);
+        const auto upper = std::make_shared<c::Project>(c::Project::ProjectList{plan->output()[0]}, plan);
+        for (auto phase : {c::OptimizerReadPhase::Before, c::OptimizerReadPhase::After})
+            rejects<c::UnsupportedOptimizerPath>([&] { validate_native_optimizer_read_plan(*f.connection, upper, phase); });
+    }
+    const auto random = std::make_shared<c::Project>(c::Project::ProjectList{
+        std::make_shared<c::Alias>(c::Rand::from_seed(0), "random")}, input);
+    const auto limit = c::Limit::apply(std::make_shared<c::Literal>(d::Value::INTEGER(2)), input);
+    for (const auto &outside : std::vector<LP>{random, limit, std::make_shared<c::OneRowRelation>(),
+            std::make_shared<c::Repartition>(1, true, input)})
+        for (auto phase : {c::OptimizerReadPhase::Before, c::OptimizerReadPhase::After})
+            rejects<c::UnsupportedOptimizerPath>([&] { validate_native_optimizer_read_plan(*f.connection,
+                std::make_shared<c::Repartition>(2, false, outside), phase); });
+    check(f.splits == 0, "Coalesce qualification must not discover or split actual sources");
+}
 void union_profile(Fixture &f) {
     const auto first=f.scan(),second=f.scan();
     const auto input=std::make_shared<c::Union>(c::LogicalPlan::Children{first,second,first});
@@ -252,7 +277,6 @@ void count_one_shuffle_profile(Fixture &f) {
         "original seven-strategy Planner must produce a genuine SinglePartition ShuffleExchange");
     for (const auto &child : std::vector<LP>{source, repartition->child()}) {
         for (const auto &outside : std::vector<LP>{std::make_shared<c::Repartition>(2, true, child),
-                std::make_shared<c::Repartition>(1, false, child), std::make_shared<c::Repartition>(2, false, child),
                 std::make_shared<c::RepartitionByExpression>(c::LogicalPlan::Expressions{}, child, 1)}) {
             for (auto phase : {c::OptimizerReadPhase::Before, c::OptimizerReadPhase::After})
                 rejects<c::UnsupportedOptimizerPath>([&] { validate_native_optimizer_read_plan(*f.connection, outside, phase); });
@@ -468,7 +492,7 @@ int main() {
         for (const bool ansi : {false, true}) {
             Fixture fixture(database);
             fixture.conf->set_conf_string("spark.sql.ansi.enabled", ansi ? "true" : "false");
-            original_default_chain(fixture); union_profile(fixture); limit_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
+            original_default_chain(fixture); union_profile(fixture); coalesce_profile(fixture); limit_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
             real_local_relation(fixture); factory_contract(fixture);
         }
         std::cout << "Original native read SparkOptimizer default assembly contracts passed\n";

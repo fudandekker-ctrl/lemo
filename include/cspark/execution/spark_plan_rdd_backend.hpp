@@ -10,6 +10,7 @@ namespace joins { class ShuffledHashJoinExec; }
 namespace aggregate { class HashAggregateExec; }
 class ProjectExec;
 class UnionExec;
+class CoalesceExec;
 class LocalTableScanExec;
 class RangeExec;
 class FilterExec;
@@ -35,6 +36,9 @@ public:
     virtual BatchRDDPtr data_source(std::shared_ptr<const datasources::v2::BatchScanExec>) const = 0;
     virtual BatchRDDPtr union_all(std::shared_ptr<const UnionExec>, std::vector<BatchRDDPtr>) const {
         throw std::logic_error("Union requires its actual native partition-union backend");
+    }
+    virtual BatchRDDPtr coalesce(std::shared_ptr<const CoalesceExec>, BatchRDDPtr) const {
+        throw std::logic_error("Coalesce requires its actual native narrow dependency backend");
     }
     virtual BatchRDDPtr project(std::shared_ptr<const ProjectExec>, BatchRDDPtr parent) const = 0;
     virtual BatchRDDPtr shuffle_exchange(std::shared_ptr<const exchange::ShuffleExchangeExec>, BatchRDDPtr) const {
