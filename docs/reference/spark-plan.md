@@ -821,3 +821,5 @@ Aggregation以`optional<AggUtils>`保存真实backend能力：有factory时保�
 每个RDD只持detached physical clone，避免原SparkPlan的LazyTry缓存与其RDD互持。compute校验同一源partition/TaskContext，编译整个Scan/Filter/Project region到原fragment/finalize/restore，使用同Task Binder；不运行父C++逐算子iterator，不以普通算子间物化替代计算。每次compute从mandatory typed服务取得独占compile session和executor，交原NativeTaskIterator；实际生产Session/Stage/Worker provider仍待生产组合层接入，不把这个限定接口当新调度器。
 
 选中URI先由NativeFixedInputUris类型封闭，required resolver只定位已选文件且保留schema/ranges/数量；未定位状态不可直接传restore。typed input lease由iterator wrapper与提前注册的completion listener共同持有，TaskContext原LIFO先关State再释放lease，覆盖open资源注册后TaskKilled窗口；services/executor/lease不得强持TaskContext。wrapper销毁先关闭inner native stream，后释放读lease。QueryExecution默认Session、LocalRelation/OneRow及其它算子RDD、EP装配仍分别待后续；本批没有旧PP策略再规划。
+
+独立快照审查确认 public native RDD backend 也可绕过 Optimizer 直接使用，因此 data_source 在读取 Batch/分片前强制核实真实 NativeQueryTable 与 NativeFixedScan 的同一固定来源身份，复用原 schema/snapshot 检查。仅相同 schema、描述文本或别表的真实 typed partition 不足以证明来源。负例以伪装 Scan 转交另一表 Batch，确认在 to_batch 前拒绝；[本批五项报告](../../runs/test-runner/20261123-query-execution-native-r2/report.json)覆盖该修复及原 native RDD。此修复关闭局部来源混淆，不扩大已支持算子域。

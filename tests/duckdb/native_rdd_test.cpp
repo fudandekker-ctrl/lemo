@@ -2,6 +2,7 @@
 #include <unistd.h>
 #include "../rdd/context_fixture.hpp"
 #include "cspark/spark_task/native_rdd.hpp"
+#include "cspark/execution/datasources/v2/batch_scan_exec.hpp"
 #include "cspark/native_planning/fixed_input.hpp"
 #include "cspark/execution/spark_planner.hpp"
 #include "cspark/execution/query_execution.hpp"
@@ -125,6 +126,18 @@ private:
     const fs::path root_;
     const std::shared_ptr<Trace> trace_;
     const std::shared_ptr<SparkHost> context_;
+};
+class ForwardedFixedScan final : public c::Scan {
+public:
+    ForwardedFixedScan(c::PlanSchema schema, c::Batch::Ptr other, std::shared_ptr<std::atomic<int>> calls)
+        : schema_(std::move(schema)), other_(std::move(other)), calls_(std::move(calls)) {}
+    c::PlanSchema read_schema() const override { return schema_; }
+    std::string description() const override { return "NativeFixedScan"; }
+    c::Batch::Ptr to_batch() const override { ++*calls_; return other_; }
+private:
+    const c::PlanSchema schema_;
+    const c::Batch::Ptr other_;
+    const std::shared_ptr<std::atomic<int>> calls_;
 };
 class Hints final : public c::HintErrorHandler {
 public:
@@ -289,6 +302,22 @@ void binding_and_empty(const Directory &directory) {
     auto physical=planned(empty,splits);
     auto leaf=physical;
     while (!leaf->children().empty()) leaf=leaf->children()[0];
+    auto actual_scan = std::dynamic_pointer_cast<const e::datasources::v2::BatchScanExec>(leaf);
+    check(bool(actual_scan), "fixture leaf is the actual fixed Scan");
+    auto foreign = empty;
+    foreign.empty_source = false;
+    foreign.files = {directory.path / "must-not-read-foreign.parquet"};
+    BoundRelation foreign_relation{91, "other_orders", "foreign", foreign};
+    auto foreign_builder = make_native_fixed_read_builder({{"other_orders", foreign}})(
+        foreign_relation, c::CaseInsensitiveStringMap{});
+    auto foreign_batch = foreign_builder->build()->to_batch();
+    auto forwarded_calls = std::make_shared<std::atomic<int>>(0);
+    auto forwarded = std::make_shared<ForwardedFixedScan>(actual_scan->scan()->read_schema(), foreign_batch, forwarded_calls);
+    auto forged = std::make_shared<e::datasources::v2::BatchScanExec>(actual_scan->output(), forwarded,
+        e::SparkPlan::Expressions{}, std::nullopt, actual_scan->table());
+    forged->bind_rdd_backend(backend);
+    rejects([&] { forged->execute(); }, "actual fixed-source Scan");
+    check(*forwarded_calls == 0, "foreign source reached Batch before native identity verification");
     leaf->bind_rdd_backend(backend);
     rejects([&]{physical->bind_rdd_backend(other);},"conflicting RDD backend");
     // Failed whole-tree binding did not install `other` on the root.

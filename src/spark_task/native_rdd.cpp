@@ -161,6 +161,11 @@ NativeSparkPlanRDDBackend::NativeSparkPlanRDDBackend(std::shared_ptr<const Nativ
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::data_source(
         std::shared_ptr<const e::datasources::v2::BatchScanExec> scan) const {
     require(bool(scan), "native RDD backend requires its physical Scan");
+    const auto table = std::dynamic_pointer_cast<const NativeQueryTable>(scan->table());
+    require(bool(table), "native source RDD requires its actual fixed-source Table");
+    // This public execution entry may be used without Optimizer. A same-schema
+    // generic Scan must not substitute another source's typed partitions.
+    validate_native_fixed_scan(*scan->scan(), table->relation());
     const auto inputs = scan->input_partitions();
     return std::shared_ptr<NativeDataSourceRDD>(new NativeDataSourceRDD(context_, scan->clone(), inputs, services_));
 }
