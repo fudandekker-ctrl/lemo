@@ -3,6 +3,7 @@
 #include "cspark/native_planning/catalyst_aggregate.hpp"
 #include "cspark/native_planning/catalyst_optimizer_read.hpp"
 #include "cspark/native_planning/catalyst_ranking_window.hpp"
+#include "cspark/native_planning/fixed_scan.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "cspark/catalyst/analysis/check_analysis.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
@@ -365,7 +366,14 @@ Expression window_slot(uint32_t slot) {
 }
 void ranking_window_ingress(d::Connection &connection) {
     const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true}};
-    auto query=test::scan_query_fixture("window_source",TableDefinition({},schema));
+    const TableDefinition fixed({"must_not_open_window.parquet"},schema);
+    auto query=test::scan_query_fixture("window_source",fixed);
+    size_t splits=0;
+    const auto provider=make_native_fixed_read_builder(TableCatalog{{"window_source",fixed}},
+        [&](physical::SourcePartitionDomain) {
+            ++splits;throw std::runtime_error("Window ingress proof must not plan source partitions");
+            return std::vector<physical::PhysicalSourcePartition>{};
+        });
     const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
     auto &block=query.native_blocks[0];
     block.filter=comparison_expression(">",value,integer_expression(0));
@@ -384,7 +392,7 @@ void ranking_window_ingress(d::Connection &connection) {
             for(auto &call:input.native_blocks[0].windows) {
                 call.frame_unit=unit;call.order[0].descending=descending;call.order[0].nulls_first=nulls_first;
             }
-            const auto plan=build_catalyst_query(connection,input);
+            const auto plan=build_catalyst_query(connection,input,provider);
             const auto project=std::dynamic_pointer_cast<const c::Project>(plan);
             const auto window=project?std::dynamic_pointer_cast<const c::Window>(project->child()):nullptr;
             check(window && project->output().size()==4 && window->output().size()==5 &&
@@ -421,7 +429,7 @@ void ranking_window_ingress(d::Connection &connection) {
             check(!plan->analyzed() && !window->analyzed(),"Before proof incorrectly marked its LP analyzed");
         }
     const auto reject_query=[&](const auto &change) {
-        auto bad=query;change(bad);rejects([&]{build_catalyst_query(connection,bad);},"");
+        auto bad=query;change(bad);rejects([&]{build_catalyst_query(connection,bad,provider);},"");
     };
     reject_query([](auto &bad){bad.native_blocks[0].windows[0].partitions={test::query_column(bad,1,"k")};});
     reject_query([](auto &bad){bad.native_blocks[0].windows[0].order.clear();});
@@ -454,7 +462,7 @@ void ranking_window_ingress(d::Connection &connection) {
     reject_query([](auto &bad){bad.native_blocks[0].aggregation=true;});
     // The real Before proof must still reject an invalid typed Window even
     // when a caller bypasses the DTO adapter. Do not weaken it for ingress.
-    const auto project=std::dynamic_pointer_cast<const c::Project>(build_catalyst_query(connection,query));
+    const auto project=std::dynamic_pointer_cast<const c::Project>(build_catalyst_query(connection,query,provider));
     const auto window=std::dynamic_pointer_cast<const c::Window>(project->child());
     const auto original_alias=std::dynamic_pointer_cast<const c::Alias>(window->window_expressions()[0]);
     const auto original=std::dynamic_pointer_cast<const c::WindowExpression>(original_alias->child());
@@ -474,7 +482,8 @@ void ranking_window_ingress(d::Connection &connection) {
     auto inconsistent=std::make_shared<c::Window>(inconsistent_outputs,c::Expression::Children{},window->order_spec(),window->child());
     rejects([&]{validate_native_optimizer_read_plan(connection,inconsistent,c::OptimizerReadPhase::Before);},"ORDER");
     auto unknown=query;unknown.native_blocks[0].windows.clear();
-    rejects([&]{build_catalyst_query(connection,unknown);},"");
+    rejects([&]{build_catalyst_query(connection,unknown,provider);},"");
+    check(splits==0,"Window ingress/Before proof planned fixed source partitions");
 }
 void source_free(d::Connection &connection) {
     TableDefinition table({},Schema{{1,"dummy",{TypeKind::BigInt},true}});auto query=test::scan_query_fixture("unused",table);query.relational->relations.clear();auto &block=query.native_blocks[0];block.inputs.clear();block.joins.clear();block.join_root=0;

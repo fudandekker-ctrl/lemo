@@ -384,3 +384,5 @@ Window[收尾文档检查](../../runs/test-runner/20261124-native-window-closure
 Window upper修复后精确三份失败fixture核无活动引用已回收24576B，原报告/日志保留，[清理回执](../../runs/cleanup/20261124-native-window-consumer-fixtures/report.json)。
 
 后继PG global ranking Window adapter已接入待验证：原owned描述/权限→canonical native-bound Window（完整child/1-based actual slots）→原public Project/Before proof/默认Session，不改前端/协议/执行权威。单block/单fixed source/三ranking/common direct ORDER/等价canonical ROWS-RANGE首域与其余拒绝边界归[原ingress owner](../reference/planning-kernel.md#native-pg-ranking-window)。原C++ ingress测试及正式PG spark-read拟保全部旧case、加8正例/16Window拒绝及actual Describe/2stage3+1task；尚未构建/运行/独立审查，不计批次，当前五批控制点后计数0。
+
+PG ranking产品build通过，首C++检查应用入口/模块/documentation通过，新增UT遗漏实际ReadBuilder被Before proof按BATCH_READ拒绝；已只修fixture并加不规划分片计数，产品未改。UT补验及真实PG待完成，来源/报告归[原ingress owner](../reference/planning-kernel.md#native-pg-ranking-window)，不计批次。
