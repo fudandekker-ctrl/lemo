@@ -4,6 +4,7 @@ import json
 import struct
 
 from plan_description import task_counts, source_stages
+from test_pg_custom_scan import packet
 
 
 def run_spark_read(*, client, query, db, source_files, root, literal, failed):
@@ -136,6 +137,93 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed):
                          'public_labels': actual_labels, 'tasks': counts, 'distributed_plan': physical,
                          'terminal': True, 'ordered_sequence': ordered,
                          'slice_semantics': 'ordered' if ordered else 'unordered'})
+    # Original fixed-source occurrences and NULL/repeated rows remain unchanged.
+    # row_number uses the full public payload as its key. Remaining ties are
+    # identical rows, so a bag comparison never prescribes a tie-to-payload
+    # assignment or claims a terminal SQL ordering contract.
+    full_window_order = 'ORDER BY user_id ASC NULLS FIRST,amount ASC NULLS LAST'
+    rows_frame = ' ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW'
+    range_frame = ' RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW'
+    window_queries = [
+        ('default-row-number',
+         'SELECT user_id,amount,row_number() OVER (' + full_window_order + ') AS rn FROM business.orders',
+         ['user_id', 'amount', 'rn']),
+        ('default-rank',
+         'SELECT user_id,amount,rank() OVER (ORDER BY user_id ASC NULLS FIRST) AS ranking FROM business.orders',
+         ['user_id', 'amount', 'ranking']),
+        ('default-dense-rank',
+         'SELECT user_id,amount,dense_rank() OVER (ORDER BY user_id DESC NULLS LAST) AS dense FROM business.orders',
+         ['user_id', 'amount', 'dense']),
+        ('explicit-rows',
+         'SELECT user_id,amount,row_number() OVER (' + full_window_order + rows_frame + ') AS rn FROM business.orders',
+         ['user_id', 'amount', 'rn']),
+        ('explicit-equivalent-range',
+         'SELECT user_id,amount,rank() OVER (ORDER BY user_id ASC NULLS FIRST' + range_frame + ') AS ranking FROM business.orders',
+         ['user_id', 'amount', 'ranking']),
+        ('shared-three-ranking',
+         'SELECT user_id,amount,row_number() OVER (' + full_window_order + ') AS rn,'
+         'rank() OVER (' + full_window_order + ') AS ranking,'
+         'dense_rank() OVER (' + full_window_order + ') AS dense FROM business.orders',
+         ['user_id', 'amount', 'rn', 'ranking', 'dense']),
+        ('hidden-order-duplicate-labels-and-slots',
+         'SELECT user_id AS duplicate,rank() OVER (ORDER BY amount DESC NULLS FIRST) AS duplicate,'
+         'rank() OVER (ORDER BY amount DESC NULLS FIRST) AS duplicate FROM business.orders WHERE user_id IS NOT NULL',
+         ['duplicate', 'duplicate', 'duplicate']),
+        ('empty-filter-positive-single',
+         'SELECT user_id,amount,dense_rank() OVER (' + full_window_order + rows_frame + ') AS dense '
+         'FROM business.orders WHERE amount IS NULL AND user_id IS NULL',
+         ['user_id', 'amount', 'dense']),
+    ]
+
+    def window_description(description, labels):
+        assert description and struct.unpack_from('!H', description)[0] == len(labels), description
+        offset, actual_labels, oids = 2, [], []
+        for _ in labels:
+            end = description.index(b'\0', offset)
+            actual_labels.append(description[offset:end].decode())
+            # Field metadata after name: table OID(4), attribute(2), type OID(4),
+            # length(2), typmod(4), format(2). All fixture public fields are int8.
+            oids.append(struct.unpack_from('!I', description, end + 7)[0])
+            offset = end + 19
+        assert offset == len(description), description
+        assert actual_labels == labels and oids == [20] * len(labels), (actual_labels, labels, oids)
+        return actual_labels, oids
+
+    for index, (name, sql, labels) in enumerate(window_queries, 1):
+        reference = db.execute(sql.replace('business.orders', scan)).fetchall()
+        expected = [[None if value is None else str(value) for value in row] for row in reference]
+        observed, errors, description, _ = client.query(sql)
+        assert not errors, (name, sql, errors)
+        assert Counter(map(tuple, observed)) == Counter(map(tuple, expected)), (name, sql, observed, expected)
+        actual_labels, oids = window_description(description, labels)
+        if name == 'empty-filter-positive-single':
+            assert not observed, (name, observed)
+        # Actual extended-protocol statement Describe verifies public labels and
+        # BIGINT before execution; reuse the resident protocol helper and socket.
+        statement = ('spark_window_describe_' + str(index)).encode()
+        client.socket.sendall(packet(b'P', statement + b'\0' + sql.encode() + b'\0' + struct.pack('!H', 0)) +
+                              packet(b'D', b'S' + statement + b'\0') + packet(b'S'))
+        _, describe_errors, described, _ = client.read_until(b'Z')
+        assert not describe_errors, (name, describe_errors)
+        assert window_description(described, labels) == (actual_labels, oids), (name, described)
+        client.socket.sendall(packet(b'C', b'S' + statement + b'\0') + packet(b'S'))
+        _, close_errors, _, _ = client.read_until(b'Z')
+        assert not close_errors, (name, close_errors)
+        explained = json.loads(query('EXPLAIN (FORMAT JSON) ' + sql)[0][0])[0]
+        assert explained['Planning Path'] == 'native' and explained['Fallback'].startswith('disabled'), explained
+        physical = explained['Distributed Plan']
+        assert 'Spark SQLExecutionRDD' in physical, physical
+        counts, sources = task_counts(physical), source_stages(physical)
+        assert len(counts) == 2 and len(sources) == 1, physical
+        assert sum(counts[stage] for stage in sources) == 3, physical
+        assert sum(value for stage, value in counts.items() if stage not in sources) == 1, physical
+        print(f'SPARK_WINDOW_PLAN case={name} rows={len(observed)}\n{physical}', flush=True)
+        wire = query('SELECT pg_catalog.cspark_compile(' + literal(sql) + ')')[0][0]
+        assert wire.startswith('CSPARK_NATIVE_QUERY '), wire[:100]
+        evidence.append({'sql': sql, 'case': name, 'rows': len(observed), 'window': True,
+                         'public_columns': len(labels), 'public_labels': actual_labels, 'public_type_oids': oids,
+                         'statement_describe': True, 'tasks': counts, 'distributed_plan': physical,
+                         'result_comparison': 'bag; full-payload keys for row_number'})
     # These failures stay within ordinary business-table SQL. They must refuse
     # the uninstalled native families rather than invoke the old whole-query path.
     unsupported = [
@@ -147,6 +235,28 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed):
         'SELECT user_id,amount FROM business.orders ORDER BY user_id+amount LIMIT 2',
         'SELECT user_id,amount FROM business.orders ORDER BY user_id FETCH FIRST 2 ROWS WITH TIES',
     ]
+    # SQLSTATE is checked at the real boundary that rejects each query. Some
+    # shapes can fail existing PG admission before reaching the new adapter;
+    # these cases do not assert an unobserved downstream rejection mechanism.
+    window_unsupported = [
+        'SELECT rank() OVER (PARTITION BY user_id ORDER BY amount) FROM business.orders',
+        'SELECT rank() OVER () FROM business.orders',
+        'SELECT rank() OVER (ORDER BY user_id),dense_rank() OVER (ORDER BY amount) FROM business.orders',
+        'SELECT lag(amount) OVER (ORDER BY user_id) FROM business.orders',
+        'SELECT percent_rank() OVER (ORDER BY user_id) FROM business.orders',
+        'SELECT rank() OVER (ORDER BY user_id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM business.orders',
+        'SELECT rank() OVER (ORDER BY user_id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE CURRENT ROW) FROM business.orders',
+        'SELECT rank() OVER (ORDER BY user_id GROUPS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM business.orders',
+        'SELECT rank() OVER (ORDER BY user_id+amount) FROM business.orders',
+        'SELECT count(*),rank() OVER (ORDER BY user_id) FROM business.orders GROUP BY user_id',
+        'SELECT rank() OVER (ORDER BY l.user_id) FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id',
+        'SELECT rank() OVER (ORDER BY user_id) FROM (SELECT user_id FROM business.orders) s',
+        'SELECT DISTINCT user_id,rank() OVER (ORDER BY user_id) FROM business.orders',
+        'SELECT user_id,rank() OVER (ORDER BY user_id) FROM business.orders ORDER BY user_id',
+        'SELECT user_id,rank() OVER (ORDER BY user_id) FROM business.orders LIMIT 2',
+        'SELECT user_id,rank() OVER (ORDER BY user_id) FROM business.orders OFFSET 1',
+    ]
+    unsupported.extend(window_unsupported)
     for sql in unsupported:
         failed(sql, '0A000')
         observed = query(queries[2])
@@ -164,5 +274,5 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed):
         'scope': 'PG wire -> NativeQuery -> native Spark application -> actual RDD -> validated EP -> original Worker',
     }, indent=2) + '\n')
     print('PASS explicit Spark PG read profile: real Scan/Filter/Project and ordinary COUNT Aggregate, '
-          'ordered LIMIT/OFFSET and unordered Collect slices, NULL/duplicate/empty-result, '
+          'ordered LIMIT/OFFSET and unordered Collect slices, global ranking Window, NULL/duplicate/empty-result, '
           'actual map/reducer domains, public labels and unsupported-family refusal', flush=True)

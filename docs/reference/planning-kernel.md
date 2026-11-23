@@ -359,7 +359,7 @@ Worker 的 [native_plan.cpp](../../src/executor/native_plan.cpp) 通过 `Logical
 
 固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`依据：已核读basicLogicalOperators.scala的Project/Filter/Join/SubqueryAlias合同、LogicalPlanSuite的真实节点遍历/流标记、DataSourceV2Relation.scala:43–65及Table.java:43–85。此处是PG适配，未移植Spark parser；AstBuilder的查询结果/关系包装入口仅作分层参照，不宣称已搬完整parser或其suite。复用已有永久节点及DuckDB类型/比较绑定，不另造operator树。
 
-**目前覆盖：** 单SELECT block、Existing来源、Inner/Left/Right/Full Join树、Filter、Project和无来源OneRowRelation；标量为Column、整数字面量、typed NULL、Boolean/Text字面量、二元And/Or、IsNull/IsNotNull及=/< /<=/>/>=比较。比较操作数需已同型，由既有CatalystExpressionCompiler安装真实DuckDB类型事实。普通COUNT的限定Aggregate交接已有[独立合同及PG证据](catalyst-catalog.md#pg-count-到原两阶段聚合的交接)；本次单固定源正LIMIT及直接输出属性ORDER BY的[terminal LP适配](#native-pg-terminal-clauses)已接入，产品构建及限定聚焦/PG运行已通过，d2bd3990独立固定快照审查未发现可操作问题。其余函数/算术/Cast、类型协调、Window、未覆盖Aggregate/Sort/Limit、集合/子查询/Values/生成器等在该入口明确拒绝；其它模块已有同名节点不表示本adapter已支持。所有重建前先走现有NativeQuery验证，无旧planner或Gather回退。
+**目前覆盖：** 单SELECT block、Existing来源、Inner/Left/Right/Full Join树、Filter、Project和无来源OneRowRelation；标量为Column、整数字面量、typed NULL、Boolean/Text字面量、二元And/Or、IsNull/IsNotNull及=/< /<=/>/>=比较。比较操作数需已同型，由既有CatalystExpressionCompiler安装真实DuckDB类型事实。普通COUNT的限定Aggregate交接已有[独立合同及PG证据](catalyst-catalog.md#pg-count-到原两阶段聚合的交接)；本次单固定源正LIMIT及直接输出属性ORDER BY的[terminal LP适配](#native-pg-terminal-clauses)已接入，产品构建及限定聚焦/PG运行已通过，d2bd3990独立固定快照审查未发现可操作问题。首global ranking Window的[兼容适配](#native-pg-ranking-window)已接入待验证。其余函数/算术/Cast、类型协调、其余Window、未覆盖Aggregate/Sort/Limit、集合/子查询/Values/生成器等在该入口明确拒绝；其它模块已有同名节点不表示本adapter已支持。所有重建前先走现有NativeQuery验证，无旧planner或Gather回退。
 
 **身份与数据边界：** NativeQueryInput.source是全局来源描述ID；Join leaf source及BoundExpression.relation_id是当前block内的1-based occurrence，column_id是schema字段ID，三者不能混用。每个输入构造真实DataSourceV2Relation/SubqueryAlias和独立ExprId；列查找按occurrence/fieldID再校验当前可见ExprId，不重新按名称绑定。外连接之后从永久Join.output取其nullable属性。每个PG投影目标包装为永久Alias并分配输出身份；不同输入的同名列、同表多次出现及不同构建不合并身份。此为PG target输出映射，不声称与Spark parser的显式/隐式alias树完全相同。
 
@@ -374,6 +374,19 @@ ReadBuilder新增测试覆盖同源多occurrence、fresh builder、原query变�
 本入口保留现有NativeQuery内部Schema唯一名校验；直接构造重名内部字段的描述仍在ingress拒绝。该限制不等于PG公开结果重名被拒绝：[原PG适配](../../src/frontend/pg/plan_adapter.c)的native_field/native_target_fields按输出位置产生唯一__pg_col_N内部名，公开标签由原PG结果描述交接，不参与内部ExprId绑定。既有[PG COUNT验收](catalyst-catalog.md#pg-count-到原两阶段聚合的交接)包含三个相同duplicate公开标签并核RowDescription；本次未修改前端、wire或Schema校验。永久Catalyst属性仍各自保留实际ExprId/ordinal，不能以公开标签相同合并身份。
 
 三元及更多BoolExpr.args当前明确拒绝（现有PG owned描述与validator允许多元，adapter仅接二元）；影响是该入口尚不能接多条件合取/析取的此种描述，归ingress标量适配待办。完成时按固定Spark的二元节点组成机制转换并验证求值顺序、NULL与深度，不新建n元临时算子，也不扩大本批实现。
+
+<a id="native-pg-ranking-window"></a>
+### PG global ranking Window 到永久 LP
+
+兼容实现已接入，产品构建、C++/真实PG验证和独立审查待完成。只接受单SELECT block/单Existing fixed input、原WHERE和最终public Project；row_number/rank/dense_rank零参数native BIGINT、global空partitionSpec、同一非空direct input attribute ORDER（完整ASC/DESC/NULL标志），UP→CURRENT ROW的ROWS或同形RANGE，无offset/expression/calendar/exclusion。其余函数/PARTITION/mixed spec、GROUPS/其他frame、Aggregate/group/HAVING/join/多block/subquery/DISTINCT/ProjectSet和terminal ORDER/LIMIT/OFFSET组合明确拒绝；未扩大前端、DTO、wire或执行阶段。
+
+[Builder::window](../../src/native_planning/catalyst_query.cpp)在既有WHERE后构造原Window，保完整child（含隐藏ORDER字段），私有native binder绑定排名定义、actual内部Rank ORDER和canonical required ROWS；然后原最终Project按实际1-based slot属性裁列/重排/别名。Application在Session前已有OptimizerRead Before严格证明，因此不依赖稍后Analyzer补frame/order，不伪造analyzed标记。真正默认Analyzer/Optimizer/Planner/EnsureRequirements/RDD/EP仍按原路径运行，Single Shuffle/Sort由原准备拥有，不由adapter合成。
+
+`window_slots_`独立保存actual Window Alias属性，引用必须空children/relation/column/qualifier、正1-based范围、同native类型且在当前visible域；不能在WHERE/Window ORDER输入引用尚未发布slot。每个call新Alias/ExprId，同slot重复引用保持common属性身份，每个public投影仍有独立Alias身份。PG已按equal(WindowFunc)去重，公开重复标签仍归原PG RowDescription/Portal，内部__pg_col_N唯一名约束不变；不凭label重绑定或合并值。原function OID/namespace/EXECUTE与relation ACL仍由现有PG前端检查。
+
+固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`原Window完整输出/AllTuples/PF交接已按[RDD owner](rdd-core.md#native-window-consumers)资格；PG17.4实际核windowfuncs.c三prosupport、planner.c optimize_window_clauses、pg_proc.dat零参数/int8及window.sql片段，三函数均同意规范到ROWS UP/CURRENT ROW。当前DTO不携默认frame标志，不能区分默认与显式同形RANGE；仅开放上述等价子集，不扩任意frame策略。[adapter源包](../../runs/spark-porting-source/native-pg-window-ingress-next/manifest.json)与[真实PG测试包](../../runs/spark-porting-source/native-pg-window-test-next/manifest.json)已应用，patch SHA256分别2cc60bf28d863b4572ace52906b70b9de79bbae2941e83875486e3be2df07fac、4a7664f92dd255374b2eae4b7fb83e0caf8f19e5225540b43d11d41cb10418a9；manifest保留打包时草稿状态，不代替运行证据。
+
+待验证：原catalyst_query_ingress内实际Before proof、Rows/Range×方向/NULL矩阵、hidden common与重复slot/public Alias身份及非法slot/frame/spec/shape拒绝；原正式run_tests pg_resident --case spark-read保持全部旧case/三个实际source occurrence（first/second/first），新增8正例与16 Window拒绝、独立袋oracle、actual RowDescription/extended statement Describe的BIGINT OID20与重复标签、SQLExecutionRDD及2stage/3map+1final，拒绝后原read恢复。RowNumber使用完整payload键，未规定tie顺序不作任意payload配对；拒绝只在真实返回0A000边界核验，不冒称后继adapter触发。HashWindow/其他family、取消恢复/大规模spill、完整PG/默认切换不在本批验收内。
 
 <a id="native-pg-terminal-clauses"></a>
 ### PG terminal clauses 到永久 LP

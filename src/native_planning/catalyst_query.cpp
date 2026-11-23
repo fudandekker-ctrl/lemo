@@ -1,6 +1,7 @@
 #include "cspark/native_planning/catalyst_query.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/native_planning/catalyst_aggregate.hpp"
+#include "cspark/native_planning/catalyst_ranking_window.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
 #include "cspark/catalyst/expressions/boolean_expressions.hpp"
 #include "cspark/catalyst/expressions/null_expressions.hpp"
@@ -24,10 +25,17 @@ public:
         require(!query.native_analysis_only,"Catalyst ingress rejects analysis-only metadata templates");
         require(query.native_blocks.size()==1 && query.native_root==1,"Catalyst ingress query blocks are not yet supported");
         const auto &block=query.native_blocks[0];
-        require(block.kind==NativeQueryKind::Select && !block.having && block.grouping_sets.empty() && !block.distinct && block.distinct_on.empty() && block.windows.empty() && block.subqueries.empty() && !block.project_set && !block.with_ties && !block.materialized && block.parent==0,
+        require(block.kind==NativeQueryKind::Select && !block.having && block.grouping_sets.empty() && !block.distinct && block.distinct_on.empty() && block.subqueries.empty() && !block.project_set && !block.with_ties && !block.materialized && block.parent==0,
             "Catalyst ingress relational shape is not yet supported");
         require(block.aggregation || (block.groups.empty() && block.aggregates.empty()),
             "Catalyst ingress aggregate descriptors require an Aggregate scope");
+        if (!block.windows.empty()) {
+            require(!block.aggregation && block.inputs.size()==1 && block.order.empty() && !block.has_slice &&
+                !block.limit && !block.offset &&
+                (block.joins.empty() || (block.joins.size()==1 && block.join_root==1 &&
+                 block.joins[0].source==1 && !block.joins[0].condition)),
+                "Catalyst ingress Window requires one fixed nonaggregate input without terminal clauses");
+        }
         if (block.aggregation) {
             require(block.inputs.size()==1 && block.groups.size()<=1 && !block.aggregates.empty() &&
                 (block.joins.empty() || (block.joins.size()==1 && block.join_root==1 && block.joins[0].source==1 && !block.joins[0].condition)),
@@ -74,6 +82,7 @@ public:
         }
         if (block.filter) { auto filter=scalar(block.filter,root->output());require(filter->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress filter is not BOOLEAN");root=std::make_shared<c::Filter>(filter,root); }
         if (block.aggregation) root=aggregate(block,root);
+        if (!block.windows.empty()) root=window(block,root);
         std::vector<std::shared_ptr<const c::NamedExpression>> projections;
         require(block.projections.size()==block.output_schema.size(),"Catalyst ingress output arity mismatch");
         for (size_t i=0;i<block.projections.size();++i) {
@@ -135,6 +144,59 @@ private:
             d::Value::INTEGER(int32_t(block.offset))),result);
         return c::Limit::apply(std::make_shared<c::Literal>(d::Value::INTEGER(int32_t(*block.limit))),result);
     }
+    c::LogicalPlan::Ptr window(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &child) {
+        const auto input=child->output();
+        CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(input));
+        c::SortOrder::Ordering common_order;
+        c::Window::WindowExpressions outputs;
+        for (const auto &call:block.windows) {
+            require(call.arguments.empty() && !call.filter && call.partitions.empty() && !call.order.empty(),
+                "Catalyst ingress Window requires zero-argument global ranking with ORDER");
+            require((call.frame_unit==NativeWindowFrameUnit::Rows || call.frame_unit==NativeWindowFrameUnit::Range) &&
+                call.start==NativeWindowBoundary::UnboundedPreceding && call.end==NativeWindowBoundary::CurrentRow &&
+                call.exclusion==NativeWindowExclusion::NoOthers && !call.start_offset && !call.end_offset &&
+                !call.start_expression && !call.end_expression && !call.start_calendar && !call.end_calendar,
+                "Catalyst ingress Window requires canonical unbounded-preceding/current-row frame without offsets or exclusion");
+            c::SortOrder::Ordering orders;
+            c::Expression::Children internal_order;
+            for (const auto &key:call.order) {
+                require(key.expression && key.expression->kind==ExpressionKind::Column && key.expression->children.empty(),
+                    "Catalyst ingress Window ORDER requires an actual direct input attribute");
+                auto attribute=std::dynamic_pointer_cast<const c::AttributeReference>(scalar(key.expression,input));
+                require(bool(attribute),"Catalyst ingress Window ORDER has no actual input attribute");
+                orders.push_back(compiler.bind_order(std::make_shared<c::SortOrder>(attribute,
+                    key.descending?c::SortDirection::descending():c::SortDirection::ascending(),
+                    key.nulls_first?c::NullOrdering::nulls_first():c::NullOrdering::nulls_last())));
+                internal_order.push_back(attribute);
+            }
+            if (outputs.empty()) common_order=orders;
+            require(common_order.size()==orders.size(),"Catalyst ingress Window requires one common ORDER specification");
+            for (size_t i=0;i<orders.size();++i)
+                require(common_order[i]->fast_equals(*orders[i]),"Catalyst ingress Window requires one common ORDER specification");
+            std::shared_ptr<const c::RankingWindowFunction> raw;
+            if (call.function=="row_number") raw=std::make_shared<c::RowNumber>();
+            else if (call.function=="rank") raw=std::make_shared<c::Rank>(internal_order);
+            else if (call.function=="dense_rank") raw=std::make_shared<c::DenseRank>(internal_order);
+            else throw std::invalid_argument("Catalyst ingress Window requires a canonical native ranking instruction");
+            auto function=bind_native_ranking_window(connection_,raw);
+            require(function->data_type()==d::LogicalType::BIGINT &&
+                function->data_type().EqualsIncludingCollation(decode_duckdb_type(call.type)),
+                "Catalyst ingress Window result type disagrees with PG descriptor");
+            // PG 17.4 ranking prosupport functions normalize this equivalent
+            // ROWS/RANGE subset to ROWS UP/CURRENT ROW. Construct the complete
+            // native-bound expression before the application's Before proof;
+            // the ordinary Analyzer still owns analysis of the returned LP.
+            auto frame=std::make_shared<c::SpecifiedWindowFrame>(c::RowFrame,
+                std::make_shared<c::UnboundedPreceding>(),std::make_shared<c::CurrentRow>());
+            auto spec=std::make_shared<c::WindowSpecDefinition>(c::Expression::Children{},orders,frame);
+            auto expression=std::make_shared<c::WindowExpression>(function,spec);
+            auto alias=std::make_shared<c::Alias>(expression,"__native_window_"+std::to_string(window_slots_.size()+1));
+            window_slots_.push_back(alias->to_attribute());outputs.push_back(std::move(alias));
+        }
+        // Keep the complete actual child (including hidden ORDER columns).
+        // Only the final public Project may drop or rename these positions.
+        return std::make_shared<c::Window>(std::move(outputs),c::Expression::Children{},std::move(common_order),child);
+    }
     c::LogicalPlan::Ptr aggregate(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &child) {
         const auto input=child->output();
         c::LogicalPlan::Expressions groups;
@@ -180,6 +242,16 @@ private:
     }
     c::Expression::Ptr scalar_value(const Expression &value,const c::LogicalPlan::Attributes &visible) {
         require(bool(value),"Catalyst ingress missing expression");
+        if (value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_window") {
+            require(value->children.empty() && !value->relation_id && !value->column_id && value->qualifier.empty() &&
+                value->integer>0 && uint64_t(value->integer)<=window_slots_.size(),
+                "Catalyst ingress window slot is outside its scope or has forged metadata");
+            const auto &attribute=window_slots_.at(size_t(value->integer)-1);
+            require(attribute->data_type().EqualsIncludingCollation(decode_duckdb_type(value->type)),
+                "Catalyst ingress window slot type differs from its actual definition");
+            for (const auto &candidate:visible) if (candidate->expr_id()==attribute->expr_id()) return candidate;
+            throw std::invalid_argument("Catalyst ingress window slot escapes its input scope");
+        }
         if (value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_aggregate") {
             require(value->children.empty() && !value->relation_id && !value->column_id && value->integer>0 &&
                 uint64_t(value->integer)<=aggregate_slots_.size(),"Catalyst ingress aggregate slot is outside its scope");
@@ -223,6 +295,7 @@ private:
     const NativeQueryTable::ReadBuilder read_builder_;
     std::map<std::pair<uint32_t,uint32_t>,c::AttributePtr> attributes_;
     c::LogicalPlan::Attributes aggregate_slots_;
+    c::LogicalPlan::Attributes window_slots_;
     std::set<size_t> used_aggregate_slots_;
 };
 }

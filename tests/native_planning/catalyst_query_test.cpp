@@ -1,6 +1,8 @@
 #include "cspark/native_planning/catalyst_query.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/native_planning/catalyst_aggregate.hpp"
+#include "cspark/native_planning/catalyst_optimizer_read.hpp"
+#include "cspark/native_planning/catalyst_ranking_window.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "cspark/catalyst/analysis/check_analysis.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
@@ -356,6 +358,124 @@ void read_provider(d::Connection &connection) {
     check(lifetime.expired(),"read collaborator state is released when its Table and builders are gone");
     check(scan->read_schema().fields.size()==schema.size(),"published Scan metadata outlives provider and builder");
 }
+Expression window_slot(uint32_t slot) {
+    BoundExpression value{ExpressionKind::Scalar,{TypeKind::BigInt},true};
+    value.name="__cspark_native_window";value.integer=slot;
+    return std::make_shared<const BoundExpression>(std::move(value));
+}
+void ranking_window_ingress(d::Connection &connection) {
+    const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true}};
+    auto query=test::scan_query_fixture("window_source",TableDefinition({},schema));
+    const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
+    auto &block=query.native_blocks[0];
+    block.filter=comparison_expression(">",value,integer_expression(0));
+    for(const auto &name:{"row_number","rank","dense_rank"}) {
+        NativeQueryWindow call;call.function=name;call.type={TypeKind::BigInt};
+        call.order={{key,false,false},{value,true,true}};block.windows.push_back(call);
+    }
+    // PG keeps public labels separately and supplies unique internal target
+    // names. Repeated references must share the common slot but each public
+    // Alias gets a distinct ExprId; hidden ORDER fields stay below Project.
+    test::query_outputs(query,{{"__pg_col_1",window_slot(2)},{"__pg_col_2",window_slot(1)},
+        {"__pg_col_3",window_slot(2)},{"__pg_col_4",window_slot(3)}});
+    for(const auto unit:{NativeWindowFrameUnit::Rows,NativeWindowFrameUnit::Range})
+        for(bool descending:{false,true})for(bool nulls_first:{false,true}) {
+            auto input=query;
+            for(auto &call:input.native_blocks[0].windows) {
+                call.frame_unit=unit;call.order[0].descending=descending;call.order[0].nulls_first=nulls_first;
+            }
+            const auto plan=build_catalyst_query(connection,input);
+            const auto project=std::dynamic_pointer_cast<const c::Project>(plan);
+            const auto window=project?std::dynamic_pointer_cast<const c::Window>(project->child()):nullptr;
+            check(window && project->output().size()==4 && window->output().size()==5 &&
+                window->child()->output().size()==2 && window->window_expressions().size()==3 &&
+                std::dynamic_pointer_cast<const c::Filter>(window->child()) && plan->resolved(),
+                "Window adapter must retain complete actual common child and separate final Project");
+            const auto a=std::dynamic_pointer_cast<const c::Alias>(project->project_list()[0]);
+            const auto b=std::dynamic_pointer_cast<const c::Alias>(project->project_list()[2]);
+            const auto ar=std::dynamic_pointer_cast<const c::AttributeReference>(a->child());
+            const auto br=std::dynamic_pointer_cast<const c::AttributeReference>(b->child());
+            check(ar && br && ar->expr_id()==br->expr_id() &&
+                ar->expr_id()==window->window_expressions()[1]->expr_id() && a->expr_id()!=b->expr_id(),
+                "1-based repeated Window slot identity or public Alias identity changed");
+            check(window->order_spec()[0]->direction().is_ascending()==!descending &&
+                window->order_spec()[0]->null_ordering().is_nulls_first()==nulls_first,
+                "Window adapter changed resolved ORDER direction or NULL policy");
+            for(const auto &named:window->window_expressions()) {
+                const auto alias=std::dynamic_pointer_cast<const c::Alias>(named);
+                const auto expression=std::dynamic_pointer_cast<const c::WindowExpression>(alias->child());
+                const auto frame=std::dynamic_pointer_cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
+                const auto function=std::dynamic_pointer_cast<const c::RankingWindowFunction>(expression->window_function());
+                check(frame && frame->frame_type()==c::RowFrame &&
+                    std::dynamic_pointer_cast<const c::UnboundedPreceding>(frame->lower()) &&
+                    std::dynamic_pointer_cast<const c::CurrentRow>(frame->upper()) &&
+                    function && function->binding_matches_input() && function->data_type()==d::LogicalType::BIGINT,
+                    "Window adapter did not build the complete canonical native ranking expression");
+                const auto compiled=compile_native_ranking_window_expression(connection,*expression,c::AttributeSeq(window->child()->output()));
+                check(compiled->GetReturnType()==d::LogicalType::BIGINT,"Window adapter bypassed the private native definition");
+            }
+            // This is the production application's pre-Session proof, not a
+            // probe Analyzer or a promise of later frame/order resolution.
+            check(!plan->analyzed() && !window->analyzed(),"typed ingress incorrectly marked its LP analyzed");
+            validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
+            check(!plan->analyzed() && !window->analyzed(),"Before proof incorrectly marked its LP analyzed");
+        }
+    const auto reject_query=[&](const auto &change) {
+        auto bad=query;change(bad);rejects([&]{build_catalyst_query(connection,bad);},"");
+    };
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].partitions={test::query_column(bad,1,"k")};});
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].order.clear();});
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].order[0].descending=true;});
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].order[0].nulls_first=true;});
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].order[0].expression=integer_expression(1);});
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].arguments={test::query_column(bad,1,"k")};});
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].filter=comparison_expression("=",integer_expression(1),integer_expression(1));});
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].function="percent_rank";bad.native_blocks[0].windows[0].type={TypeKind::Double};});
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].type={TypeKind::Integer};});
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].frame_unit=NativeWindowFrameUnit::Groups;});
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].end=NativeWindowBoundary::UnboundedFollowing;});
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].exclusion=NativeWindowExclusion::Ties;});
+    reject_query([](auto &bad){auto &call=bad.native_blocks[0].windows[0];call.end=NativeWindowBoundary::Following;call.end_offset=1;});
+    reject_query([](auto &bad){auto &call=bad.native_blocks[0].windows[0];call.end=NativeWindowBoundary::Following;call.end_expression=integer_expression(1);});
+    reject_query([](auto &bad){test::query_outputs(bad,{{"bad",window_slot(4)}});});
+    reject_query([](auto &bad){test::query_outputs(bad,{{"bad",window_slot(0)}});});
+    for(unsigned field=0;field<4;++field)reject_query([&](auto &bad){
+        auto slot=std::make_shared<BoundExpression>(*window_slot(1));
+        if(field==0)slot->relation_id=1;
+        else if(field==1)slot->column_id=7;
+        else if(field==2)slot->qualifier="forged";
+        else slot->children={integer_expression(1)};
+        test::query_outputs(bad,{{"bad",slot}});
+    });
+    reject_query([](auto &bad){auto slot=std::make_shared<BoundExpression>(*window_slot(1));slot->type={TypeKind::Integer};test::query_outputs(bad,{{"bad",slot}});});
+    reject_query([](auto &bad){bad.native_blocks[0].filter=comparison_expression(">",window_slot(1),integer_expression(0));});
+    reject_query([](auto &bad){bad.native_blocks[0].has_slice=true;bad.native_blocks[0].limit=2;});
+    reject_query([](auto &bad){bad.native_blocks[0].order={{test::query_column(bad,1,"k"),false,false}};});
+    reject_query([](auto &bad){bad.native_blocks[0].aggregation=true;});
+    // The real Before proof must still reject an invalid typed Window even
+    // when a caller bypasses the DTO adapter. Do not weaken it for ingress.
+    const auto project=std::dynamic_pointer_cast<const c::Project>(build_catalyst_query(connection,query));
+    const auto window=std::dynamic_pointer_cast<const c::Window>(project->child());
+    const auto original_alias=std::dynamic_pointer_cast<const c::Alias>(window->window_expressions()[0]);
+    const auto original=std::dynamic_pointer_cast<const c::WindowExpression>(original_alias->child());
+    auto wrong_spec=std::make_shared<c::WindowSpecDefinition>(c::Expression::Children{},window->order_spec(),
+        std::make_shared<c::UnspecifiedFrame>());
+    c::Window::WindowExpressions wrong_outputs{std::make_shared<c::Alias>(
+        std::make_shared<c::WindowExpression>(original->window_function(),wrong_spec),"wrong_frame")};
+    auto wrong=std::make_shared<c::Window>(wrong_outputs,c::Expression::Children{},window->order_spec(),window->child());
+    rejects([&]{validate_native_optimizer_read_plan(connection,wrong,c::OptimizerReadPhase::Before);},"ROWS");
+    c::Window::WindowExpressions unbound_outputs{std::make_shared<c::Alias>(
+        std::make_shared<c::WindowExpression>(std::make_shared<c::RowNumber>(),original->window_spec()),"unbound")};
+    auto unbound=std::make_shared<c::Window>(unbound_outputs,c::Expression::Children{},window->order_spec(),window->child());
+    rejects([&]{validate_native_optimizer_read_plan(connection,unbound,c::OptimizerReadPhase::Before);},"");
+    auto missing_order=bind_native_ranking_window(connection,std::make_shared<c::Rank>());
+    c::Window::WindowExpressions inconsistent_outputs{std::make_shared<c::Alias>(
+        std::make_shared<c::WindowExpression>(missing_order,original->window_spec()),"missing_internal_order")};
+    auto inconsistent=std::make_shared<c::Window>(inconsistent_outputs,c::Expression::Children{},window->order_spec(),window->child());
+    rejects([&]{validate_native_optimizer_read_plan(connection,inconsistent,c::OptimizerReadPhase::Before);},"ORDER");
+    auto unknown=query;unknown.native_blocks[0].windows.clear();
+    rejects([&]{build_catalyst_query(connection,unknown);},"");
+}
 void source_free(d::Connection &connection) {
     TableDefinition table({},Schema{{1,"dummy",{TypeKind::BigInt},true}});auto query=test::scan_query_fixture("unused",table);query.relational->relations.clear();auto &block=query.native_blocks[0];block.inputs.clear();block.joins.clear();block.join_root=0;
     test::query_outputs(query,{{"constant",integer_expression(42)},{"missing",null_expression({TypeKind::BigInt})}});
@@ -364,6 +484,6 @@ void source_free(d::Connection &connection) {
 }
 }
 int main() {
-    try { d::DuckDB database(nullptr);d::Connection connection(database);scan_filter_project(connection);terminal_clauses(connection);joins(connection);aggregates(connection);read_provider(connection);source_free(connection);std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
+    try { d::DuckDB database(nullptr);d::Connection connection(database);scan_filter_project(connection);terminal_clauses(connection);joins(connection);aggregates(connection);read_provider(connection);ranking_window_ingress(connection);source_free(connection);std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
     catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
 }
