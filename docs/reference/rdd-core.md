@@ -516,3 +516,11 @@ TaskContext为[SQLConf只读配置](catalyst-catalog.md#sqlconf-core-port-map)�
 LocalProperties的原Java Properties monitor按[SQLConf批量set合同](catalyst-catalog.md#sqlconf-core-port-map)提供with_lock桥，逐项访问与批量scope共用可重入锁，保证校验回调期间同线程属性读取及其它线程排他；不是新增属性副本或执行/取消权威。
 
 NativeSparkContext 本批[七项聚焦](../../runs/test-runner/20261123-native-session-context-r3/report.json)覆盖实际 RDD 构造、四线程128个ID、独立Context、惰性CallSite错误身份、父子/兄弟/孙线程及snapshot多次绑定、null和真实bad_alloc后可重试；同时复验原ThreadContext、Context helpers、SQLConf scope和模块边界。生产来源采集与request bootstrap仍未安装。
+
+### Native carrier 与窄 Shuffle 注册能力
+
+原 ShuffleDependency 模板增加第四个 Carrier 参数，默认仍 std::pair<K,V>；原两/三参源码API及Options/注册/merge控制语义不变。RDD<Carrier>/Dependency<Carrier>保持真实元素类型，不用pair行循环包装DataChunk。typed/erased父身份共用原同一对象；serializer/processor默认仍按原env解析，显式null保留源语义而不宣称native IO已接。
+
+ShuffleRegistration只暴露原register_shuffle；完整ShuffleManager继承该能力并保reader/writer/resolver等合同。SparkContext默认shuffle_registration仍取原env/manager，错误与顺序不变；只在原initialize注册位置消费窄角色，id→register→parent partitions→push→cleaner/driver仍同一个代码体，不增加注册表、输出选择、codec或另一状态机。C++模板实例需重编译，不承诺旧二进制ABI；wire不变。
+
+固定Spark4.0.1 Dependency.scala注册/merge与原suite为依据；第四个carrier和能力拆分是native batch适配，未搬JVM行机制。[本批五项](../../runs/test-runner/20261123-native-shuffle-foundation/report.json)通过，包含原pair/default/异常顺序、前置声明DataChunk的真实typed依赖、仅注册能力的宿主、弱寿命、注册失败未进入后续hook，以及原writer/context/RDD依赖与模块边界。该fixture不构造batch值、不持reader/writer或假成功codec。Native Context实际host、ShuffledRowRDD、宽域EP/真实Shuffle与恢复仍待接。

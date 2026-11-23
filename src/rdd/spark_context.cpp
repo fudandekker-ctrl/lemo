@@ -18,12 +18,18 @@
 // Source: core/src/main/scala/org/apache/spark/SparkContext.scala:
 // get/setLocalProperties, get/setLocalProperty, set/clear/getCallSite and stopInNewThread.
 #include "cspark/rdd/rdd_base.hpp"
+#include "cspark/rdd/shuffle_services.hpp"
 #include "cspark/rdd/utils.hpp"
 #include "cspark/rdd/native_daemon_thread.hpp"
 #include <iostream>
 #include "cspark/configuration/internal_config.hpp"
 #include <cstdlib>
 namespace cspark {
+std::shared_ptr<shuffle::ShuffleRegistration> SparkContext::shuffle_registration() const {
+    auto environment=env();
+    if (!environment) throw std::logic_error("ShuffleDependency requires its registration environment");
+    return environment->shuffle_manager();
+}
 void SparkContext::stop_in_new_thread() {
     auto self=shared_from_this();
     util::NativeDaemonThread thread("stop-spark-context",[self=std::move(self)] {

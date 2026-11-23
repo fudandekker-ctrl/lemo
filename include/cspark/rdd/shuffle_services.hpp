@@ -31,13 +31,19 @@ class ShuffleWriteProcessor;
 class ShuffleWriter;
 class ShuffleReader;
 class ShuffleBlockResolver;
-// Source ShuffleManager's registration and IO roles. Type erasure is confined
-// to the generic dependency/reader/writer bridge; no row representation here.
-class ShuffleManager {
+// Narrow registration role of the source ShuffleManager. Native planning may
+// install real declaration registration without inventing Task IO providers.
+// Handles do not authorize output selection, locations or a transport codec.
+class ShuffleRegistration {
 public:
-    virtual ~ShuffleManager() = default;
+    virtual ~ShuffleRegistration() = default;
     virtual std::shared_ptr<ShuffleHandle> register_shuffle(int32_t,
         const std::shared_ptr<const rdd::ShuffleDependencyNode> &) = 0;
+};
+// Source ShuffleManager retains its complete registration and IO contract.
+class ShuffleManager : public ShuffleRegistration {
+public:
+    ~ShuffleManager() override = default;
     virtual std::shared_ptr<ShuffleWriter> get_writer(const std::shared_ptr<ShuffleHandle> &,
         int64_t map_id, TaskContext &, std::shared_ptr<ShuffleWriteMetricsReporter>) = 0;
     virtual std::shared_ptr<ShuffleReader> get_reader(const std::shared_ptr<ShuffleHandle> &,

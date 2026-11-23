@@ -36,6 +36,7 @@ class SparkConf;
 class SparkEnv;
 class ContextCleaner;
 namespace rdd { class RDDNode; }
+namespace shuffle { class ShuffleRegistration; }
 namespace shuffle::api { class ShuffleDriverComponents; }
 // Source SparkContext role contracts and property/call-site helpers. ID and
 // thread-local providers remain owned by the installed application context.
@@ -76,6 +77,9 @@ public:
     // silently provide IDs, defaults, cleanup or backend capabilities.
     virtual int32_t new_shuffle_id() { throw std::logic_error("SparkContext shuffle ID allocation is not connected"); }
     virtual std::shared_ptr<SparkEnv> env() const { throw std::logic_error("SparkContext environment is not connected"); }
+    // Defaults to the original env/ShuffleManager path. A native host may bind
+    // actual registration without claiming unavailable reader/writer services.
+    virtual std::shared_ptr<shuffle::ShuffleRegistration> shuffle_registration() const;
     virtual std::shared_ptr<ContextCleaner> cleaner() const { throw std::logic_error("SparkContext cleaner is not connected"); }
     virtual std::shared_ptr<resource::ResourceProfileManager> resource_profile_manager() const {
         throw std::logic_error("SparkContext resource profile manager is not connected");

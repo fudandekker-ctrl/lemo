@@ -4,6 +4,8 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
+namespace duckdb { class DataChunk; }
 namespace {
 namespace r=cspark::rdd;
 namespace s=cspark::shuffle;
@@ -12,6 +14,11 @@ static_assert(!std::is_copy_constructible<Dep>::value && !std::is_copy_assignabl
     "registered dependency identity cannot be copied outside its factory");
 static_assert(!std::is_move_constructible<Dep>::value && !std::is_move_assignable<Dep>::value,
     "registered dependency objects stay at a stable address");
+static_assert(std::is_same<Dep::CarrierType,Dep::Pair>::value, "two-argument API retains pair carrier");
+using ThreeArgDep=r::ShuffleDependency<int32_t,int64_t,int64_t>;
+static_assert(std::is_same<ThreeArgDep::CarrierType,ThreeArgDep::Pair>::value, "three-argument API retains pair carrier");
+using BatchDep=r::ShuffleDependency<int32_t,duckdb::DataChunk,void,duckdb::DataChunk>;
+static_assert(std::is_base_of<r::Dependency<duckdb::DataChunk>,BatchDep>::value, "native carrier is the actual typed dependency, not a pair bridge");
 using Events=std::shared_ptr<std::vector<std::string>>;
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action,const char *text) {
@@ -99,6 +106,79 @@ protected:
     bool get_is_barrier() const override { return barrier || r::RDD<Dep::Pair>::get_is_barrier(); }
     Partitions get_partitions() const override { events->push_back("partitions");if (fail) throw std::runtime_error("partition failure");return {}; }
 };
+// Registration-only host: no full ShuffleManager, serializer, writer or reader
+// exists. An incomplete DataChunk is sufficient because this control fixture
+// never constructs values, iterates rows or performs native computation.
+class Registration final : public s::ShuffleRegistration {
+public:
+    explicit Registration(Events events) : events(std::move(events)) {}
+    std::shared_ptr<s::ShuffleHandle> register_shuffle(int32_t id,
+        const std::shared_ptr<const r::ShuffleDependencyNode> &dep) override {
+        events->push_back("registration");seen=dep;
+        check(dep->shuffle_id()==id && dep->shuffle_rdd() && !dep->shuffle_handle(),
+            "batch registration sees actual unpublished dependency");
+        if (fail) throw std::runtime_error("batch register failure");
+        return std::make_shared<Handle>(id);
+    }
+    Events events;
+    std::weak_ptr<const r::ShuffleDependencyNode> seen;
+    bool fail=false;
+};
+class BatchContext final : public cspark::test::RDDProvenanceContext {
+public:
+    BatchContext() : events(std::make_shared<std::vector<std::string>>()),
+        registration(std::make_shared<Registration>(events)),driver(std::make_shared<Driver>(events)) {}
+    int32_t new_rdd_id() override { return rdd_id++; }
+    int32_t new_shuffle_id() override { events->push_back("id");return shuffle_id++; }
+    std::shared_ptr<s::ShuffleRegistration> shuffle_registration() const override { return registration; }
+    std::shared_ptr<cspark::SparkEnv> env() const override {
+        ++env_calls;throw std::logic_error("batch host has no full SparkEnv");
+    }
+    std::shared_ptr<cspark::ContextCleaner> cleaner() const override { return {}; }
+    std::shared_ptr<s::api::ShuffleDriverComponents> shuffle_driver_components() const override { return driver; }
+    bool push_based_shuffle_enabled() const override { events->push_back("push config");return false; }
+    int32_t rdd_id=0,shuffle_id=0;
+    mutable int32_t env_calls=0;
+    Events events;
+    std::shared_ptr<Registration> registration;
+    std::shared_ptr<Driver> driver;
+};
+class BatchParent final : public r::RDD<duckdb::DataChunk> {
+public:
+    explicit BatchParent(std::shared_ptr<BatchContext> context) : RDD(context,{}),events(context->events) {}
+    IteratorPtr compute(const r::Partition &,cspark::TaskContext &) const override {
+        throw std::logic_error("metadata carrier fixture cannot compute batches");
+    }
+protected:
+    Partitions get_partitions() const override { events->push_back("partitions");return {}; }
+private:
+    Events events;
+};
+void native_carrier() {
+    auto context=std::make_shared<BatchContext>();auto parent=std::make_shared<BatchParent>(context);
+    BatchDep::Options options;
+    options.serializer=std::shared_ptr<cspark::serializer::Serializer>{};
+    options.shuffle_writer_processor=std::shared_ptr<s::ShuffleWriteProcessor>{};
+    auto dep=BatchDep::create(parent,std::make_shared<r::ConstantPartitioner>(),options);
+    check(context->env_calls==0 && *context->events==std::vector<std::string>{"id","registration","partitions","push config","driver"},
+        "explicit native roles use only actual narrow registration in original order");
+    check(dep->rdd()==parent && dep->rdd_node()==parent && dep->shuffle_rdd()==parent &&
+        context->registration->seen.lock().get()==dep.get() && !dep->serializer() && !dep->shuffle_writer_processor(),
+        "batch typed and erased identity is preserved without fake codec or Task services");
+    check(!dep->shuffle_merge_allowed() && dep->shuffle_merge_finalized(),"batch shares original merge state");
+    const auto handle=dep->shuffle_handle();dep.reset();
+    check(context->registration->seen.expired() && handle->shuffle_id()==0,"registration handle does not retain batch dependency");
+    context->events->clear();context->registration->fail=true;
+    rejects([&] { BatchDep::create(parent,std::make_shared<r::ConstantPartitioner>(),options); },"batch register failure");
+    check(*context->events==std::vector<std::string>{"id","registration"} && context->registration->seen.expired(),
+        "native registration exception does not publish dependency or advance to later hooks");
+    context->events->clear();context->registration.reset();
+    rejects([&] { BatchDep::create(parent,std::make_shared<r::ConstantPartitioner>(),options); },"requires its shuffle manager");
+    check(*context->events==std::vector<std::string>{"id"},"absent narrow registration fails after consuming source ID");
+    context->events->clear();options.serializer.reset();
+    rejects([&] { BatchDep::create(parent,std::make_shared<r::ConstantPartitioner>(),options); },"batch host has no full SparkEnv");
+    check(context->env_calls==1 && context->events->empty(),"missing native explicit role still requests original default before ID allocation");
+}
 // Explicit null roles are accepted by Spark's constructor. They are used only
 // for this registration-state fixture, never claimed to be native IO bindings.
 Dep::Options explicit_roles() {
@@ -155,6 +235,18 @@ void failures() {
         check(context->shuffle_id==(scenario==0?0:1),"failure preserves source ID consumption order without reusing IDs");
         if (scenario<5) check(std::find(context->events->begin(),context->events->end(),"driver")==context->events->end(),"failure never reaches later driver registration");
     }
+    {
+        auto context=std::make_shared<Context>();auto parent=std::make_shared<Parent>(context);
+        context->environment.reset();
+        rejects([&] { Dep::create(parent,partitioner(),explicit_roles()); },"requires its registration environment");
+        check(*context->events==std::vector<std::string>{"id"},"default registration retains missing-env failure order");
+    }
+    {
+        auto context=std::make_shared<Context>();auto parent=std::make_shared<Parent>(context);
+        context->environment->manager.reset();
+        rejects([&] { Dep::create(parent,partitioner(),explicit_roles()); },"requires its shuffle manager");
+        check(*context->events==std::vector<std::string>{"id"},"default registration retains missing-manager failure order");
+    }
     auto context=std::make_shared<Context>();auto parent=std::make_shared<Parent>(context);
     context->manager->wrong_id=true;rejects([&] { Dep::create(parent,partitioner(),explicit_roles()); },"invalid registration handle");
     context->events->clear();rejects([&] { Dep::create(parent,partitioner()); },"default shuffle serializer");
@@ -164,5 +256,5 @@ void failures() {
     check(*context->events==std::vector<std::string>{"default processor"},"explicit null serializer does not invoke its unused default");
 }
 } // namespace
-int main() { try { normal();failures();std::cout<<"ShuffleDependency registration control contracts passed\n";return 0; }
+int main() { try { normal();failures();native_carrier();std::cout<<"ShuffleDependency registration control contracts passed\n";return 0; }
     catch (const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; } }

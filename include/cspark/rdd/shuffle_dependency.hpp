@@ -49,14 +49,18 @@ public:
     virtual bool shuffle_merge_finalized() const = 0;
     virtual std::shared_ptr<shuffle::ShuffleWriteProcessor> shuffle_writer_processor() const = 0;
 };
-template<class K,class V,class C=void>
-class ShuffleDependency : public Dependency<std::pair<K,V>>, public ShuffleDependencyNode {
+// Carrier adapts the native batch handoff without changing logical key/value
+// roles or duplicating registration/merge control. The source pair API remains
+// the default; choosing another carrier supplies no serializer or IO capability.
+template<class K,class V,class C=void,class Carrier=std::pair<K,V>>
+class ShuffleDependency : public Dependency<Carrier>, public ShuffleDependencyNode {
 public:
     ShuffleDependency(const ShuffleDependency &) = delete;
     ShuffleDependency(ShuffleDependency &&) = delete;
     ShuffleDependency &operator=(const ShuffleDependency &) = delete;
     ShuffleDependency &operator=(ShuffleDependency &&) = delete;
     using Pair = std::pair<K,V>; // Source Product2, not a wire/row codec.
+    using CarrierType = Carrier;
     struct Options {
         // Absent means resolve the source default. An explicit null remains an
         // explicit null, as in Spark; a backend must qualify its actual format.
@@ -66,7 +70,7 @@ public:
         bool map_side_combine = false;
         std::optional<std::shared_ptr<shuffle::ShuffleWriteProcessor>> shuffle_writer_processor;
     };
-    static std::shared_ptr<ShuffleDependency> create(std::shared_ptr<RDD<Pair>> parent,
+    static std::shared_ptr<ShuffleDependency> create(std::shared_ptr<RDD<Carrier>> parent,
         Partitioner::Ptr partitioner, Options options = {}) {
         if (!parent || !partitioner) throw std::invalid_argument("ShuffleDependency requires its parent RDD and partitioner");
         if (!options.serializer || !options.shuffle_writer_processor) {
@@ -87,7 +91,7 @@ public:
         result->initialize(result);
         return result;
     }
-    std::shared_ptr<RDD<Pair>> rdd() const override { return parent_; }
+    std::shared_ptr<RDD<Carrier>> rdd() const override { return parent_; }
     std::shared_ptr<RDDNode> shuffle_rdd() const override { return parent_; }
     int32_t shuffle_id() const override { return shuffle_id_; }
     Partitioner::Ptr partitioner() const override { return partitioner_; }
@@ -135,7 +139,7 @@ private:
         return value<=uint32_t(std::numeric_limits<int32_t>::max()) ? int32_t(value) :
             int32_t(int64_t(value)-(int64_t(1)<<32));
     }
-    ShuffleDependency(std::shared_ptr<RDD<Pair>> parent,Partitioner::Ptr partitioner,Options options)
+    ShuffleDependency(std::shared_ptr<RDD<Carrier>> parent,Partitioner::Ptr partitioner,Options options)
         : parent_(std::move(parent)),partitioner_(std::move(partitioner)),options_(std::move(options)) {
         if (options_.map_side_combine && !options_.aggregator)
             throw std::invalid_argument("Map-side combine without Aggregator specified!");
@@ -143,9 +147,7 @@ private:
     void initialize(const std::shared_ptr<ShuffleDependency> &self) {
         const auto context=parent_->context();
         shuffle_id_=context->new_shuffle_id();
-        auto environment=context->env();
-        if (!environment) throw std::logic_error("ShuffleDependency requires its registration environment");
-        auto manager=environment->shuffle_manager();
+        auto manager=context->shuffle_registration();
         if (!manager) throw std::logic_error("ShuffleDependency requires its shuffle manager");
         handle_=manager->register_shuffle(shuffle_id_,self);
         if (!handle_ || handle_->shuffle_id()!=shuffle_id_)
@@ -160,7 +162,7 @@ private:
         if (!driver) throw std::logic_error("ShuffleDependency requires its driver components");
         driver->register_shuffle(shuffle_id_);
     }
-    const std::shared_ptr<RDD<Pair>> parent_;
+    const std::shared_ptr<RDD<Carrier>> parent_;
     const Partitioner::Ptr partitioner_;
     const Options options_;
     int32_t shuffle_id_ = 0;
