@@ -9,6 +9,9 @@
 namespace cspark {
 // Source slice(from,until) bounds, shared by metadata and native lowering.
 struct NativeLimitBounds { std::optional<uint64_t> count; uint64_t skip=0; };
+class NativeCollectLimitBinding;
+duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_collect_limit(
+    const NativeCollectLimitBinding &,duckdb::unique_ptr<duckdb::LogicalOperator>);
 NativeLimitBounds native_limit_bounds(const execution::BaseLimitExec &);
 // Input is the native subtree for the exact planned child. Project's index is
 // allocated by the whole-Task owner and must not collide with that subtree.

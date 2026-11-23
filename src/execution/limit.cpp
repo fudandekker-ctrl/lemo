@@ -85,7 +85,9 @@ bool CollectLimitExec::same_parameters(const SparkPlan &other) const {
 }
 size_t CollectLimitExec::parameter_hash() const { return std::hash<int32_t>{}(limit_) * size_t(31) + std::hash<int32_t>{}(offset_); }
 SparkPlan::BatchRDDPtr CollectLimitExec::do_execute() const {
-    throw std::logic_error("CollectLimit requires distributed native collection and Task lowering");
+    auto result=rdd_backend()->collect_limit(std::dynamic_pointer_cast<const CollectLimitExec>(self()),child()->execute());
+    if(!result)throw std::logic_error("CollectLimit RDD backend returned null");
+    return result;
 }
 CollectTailExec::CollectTailExec(int32_t limit, Ptr child) : LimitExec(std::move(child)), limit_(limit) {
     if (limit < 0) throw std::invalid_argument("CollectTail requires a nonnegative limit");

@@ -94,6 +94,14 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
         const auto sort=std::dynamic_pointer_cast<const SortExec>(node);
         const bool native_sort=sort && (!sort->global() ||
             std::dynamic_pointer_cast<const c::SinglePartition>(sort->child()->output_partitioning()));
+        if(const auto collect=std::dynamic_pointer_cast<const CollectLimitExec>(node)) {
+            if(!collect->output().empty() && collect->children().size()==1 && collect->offset()>=0 &&
+                ((collect->limit()>0 && collect->offset()<=collect->limit()) ||
+                 (collect->limit()==-1 && collect->offset()>0))) {
+                visit(collect->child());return;
+            }
+            throw UnsupportedQueryExecutionPath("native CollectLimit bounds or business domain are not qualified");
+        }
         const auto limit=std::dynamic_pointer_cast<const BaseLimitExec>(node);
         const auto global_limit=std::dynamic_pointer_cast<const GlobalLimitExec>(node);
         const bool native_limit=limit && !limit->output().empty() &&

@@ -79,15 +79,33 @@ void validate_shuffle(const std::shared_ptr<NativeShuffledRDD> &shuffle) {
         "native Shuffle requires its live native declaration handle");
     shuffle->handle()->validate(dependency);
     const auto physical = std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(shuffle->region());
-    require(physical && physical->children().size() == 1 &&
+    const auto &collect = shuffle->collect_origin();
+    if (collect) {
+        require(!physical && shuffle->region()->fast_equals(*collect) &&
+            same_attributes(collect->output(), parent->region()->output()) && parent->get_num_partitions() > 1,
+            "native Collect Gather lost its actual internal origin/domain");
+        if (collect->limit() > 0) {
+            const auto candidate = std::dynamic_pointer_cast<NativeCollectLimitRDD>(parent);
+            require(candidate && candidate->phase_binding()->scope() == NativeCollectLimitScope::Candidate &&
+                candidate->phase_binding()->actual()->fast_equals(*collect),
+                "native Collect Gather requires its actual candidate producer");
+            candidate->phase_binding()->validate(*collect, *candidate->parent());
+        } else {
+            require(collect->limit() == -1 && collect->offset() > 0 &&
+                collect->child()->fast_equals(*parent->region()) &&
+                same_attributes(collect->child()->output(), parent->region()->output()),
+                "native offset-only Collect Gather requires its actual child output");
+        }
+    } else require(physical && physical->children().size() == 1 &&
         physical->children()[0]->fast_equals(*parent->region()) && same_attributes(physical->output(), parent->region()->output()),
         "native Shuffle does not match its selected physical Exchange");
     require(shuffle->input_schema() == native_rdd_task_output_schema(*parent),
         "native Shuffle input schema differs from its producer output");
-    const auto single = std::dynamic_pointer_cast<const c::SinglePartition>(physical->output_partitioning());
-    const auto hash = std::dynamic_pointer_cast<const c::HashPartitioning>(physical->output_partitioning());
+    const auto partitioning = collect ? collect->output_partitioning() : physical->output_partitioning();
+    const auto single = std::dynamic_pointer_cast<const c::SinglePartition>(partitioning);
+    const auto hash = std::dynamic_pointer_cast<const c::HashPartitioning>(partitioning);
     const auto binding = shuffle->hash_binding();
-    const auto count = physical->output_partitioning()->num_partitions();
+    const auto count = partitioning->num_partitions();
     require(count > 0 && count <= 4096 && shuffle->handle()->num_partitions() == count,
         "native Shuffle physical/registered reducer count differs");
     if (single) {
@@ -239,6 +257,13 @@ std::vector<Region> regions(const std::shared_ptr<NativeBatchRDD> &root) {
             require(source->dependencies()->empty(),"native Source has unexpected dependencies");
         } else if (const auto shuffle=std::dynamic_pointer_cast<NativeShuffledRDD>(boundary)) {
             validate_shuffle(shuffle);region.parents={visit(shuffle->parent())};
+        } else if (const auto collect=std::dynamic_pointer_cast<NativeCollectLimitRDD>(boundary)) {
+            require(current == boundary && region.steps.empty(), "native Collect phases cannot acquire unrelated local steps");
+            one_to_one(collect,collect->parent());
+            const auto actual=std::dynamic_pointer_cast<const e::CollectLimitExec>(collect->region());
+            require(actual && collect->phase_binding(), "native Collect requires its actual typed phase");
+            collect->phase_binding()->validate(*actual,*collect->parent());
+            region.parents={visit(collect->parent())};
         } else if (const auto join=std::dynamic_pointer_cast<NativeJoinRDD>(boundary)) {
             validate_join(join);
             if (current!=join) {
@@ -556,6 +581,9 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         const bool join_body=join && region.root==join;
         const auto sort=std::dynamic_pointer_cast<const e::SortExec>(region.boundary->region());
         const bool sort_body=sort && region.root==region.boundary;
+        const auto collect=std::dynamic_pointer_cast<NativeCollectLimitRDD>(region.boundary);
+        const bool collect_body=collect && region.root==collect;
+        const bool collect_final=collect_body && collect->phase_binding()->scope()==NativeCollectLimitScope::Final;
         const auto limit=std::dynamic_pointer_cast<const e::BaseLimitExec>(region.boundary->region());
         const bool limit_body=limit && region.root==region.boundary;
         const auto local_owner=std::dynamic_pointer_cast<NativeNarrowRDD>(region.root);
@@ -630,7 +658,7 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
             } else {
                 const auto &parent=outputs.at(region.parents.at(0));
                 if(shuffle) require(parent.schema==shuffle->input_schema(),"native Shuffle input schema drifted");
-                const auto domain=final_aggregate ? (aggregate->phase_binding()->group_input_ordinals().empty() ?
+                const auto domain=collect_final ? p::ConsumptionDomain::Complete : final_aggregate ? (aggregate->phase_binding()->group_input_ordinals().empty() ?
                     p::ConsumptionDomain::Complete:p::ConsumptionDomain::CoPartitioned):p::ConsumptionDomain::PerPartition;
                 add_input(0,parent.ref,parent.output,parent.schema,domain);
             }
@@ -661,6 +689,16 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
                 } else {
                     request.kind=p::PhysicalNodeKind::PartialAggregate;request.selected_node=std::make_shared<p::PartialAggregateNode>(description,spec);
                 }
+            } else if(collect_body) {
+                const auto &certificate=*collect->phase_binding();
+                const auto actual=std::dynamic_pointer_cast<const e::CollectLimitExec>(collect->region());
+                require(bool(actual),"native Collect phase lost its selected physical owner");
+                certificate.validate(*actual,*collect->parent());
+                p::SliceSpec spec;spec.limit=certificate.count();spec.offset=certificate.skip();
+                spec.role=collect_final?p::SliceRole::GlobalFinal:p::SliceRole::LocalCandidate;
+                // CollectLimit's public ordering is empty. Its native slice still
+                // consumes the actual computed parent, never a recompiled PP child.
+                request.kind=p::PhysicalNodeKind::Limit;request.selected_node=std::make_shared<p::LimitNode>(description,spec);
             } else if(limit_body) {
                 const auto owner=std::dynamic_pointer_cast<NativeNarrowRDD>(region.root);
                 const auto certificate=owner->limit_binding();
@@ -801,6 +839,10 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         } else if(local_body) {
             selection=NativeRDDRegionSelection{region.root,{{region.root->region()->children()[0],local_owner->parent(),
                 outputs.at(region.parents[0]).schema,NativeRDDRegionInputRole::OrderedLocalInput}}};
+        } else if(collect_body) {
+            const auto parent=collect->parent();
+            selection=NativeRDDRegionSelection{region.root,{{region.root->region()->children()[0],parent,outputs.at(region.parents[0]).schema,
+                std::dynamic_pointer_cast<NativeDataSourceRDD>(parent)?NativeRDDRegionInputRole::SourceComputationOutput:NativeRDDRegionInputRole::Boundary}}};
         } else if(sort_body || limit_body) {
             const auto parent=std::dynamic_pointer_cast<NativeNarrowRDD>(region.root)->parent();
             selection=NativeRDDRegionSelection{region.root,{{region.root->region()->children()[0],parent,outputs.at(region.parents[0]).schema,

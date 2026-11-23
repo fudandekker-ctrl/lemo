@@ -621,7 +621,7 @@ Task编译仍消费原完整native region/既有codec。普通Source/Shuffle边�
 
 独立LocalCandidate编码使用已有local-pipeline 39/40（正constant count、offset0、单source及至多一个local Limit）；不能因实际只有一分区就冒充Single角色。真正Global完整region已有AllTuples/一分区证明时，原generic Single可含其真实LocalLimit/Sort/其它Global子链。其它不满足local-pipeline形状的local消费者须按真实computed cutoff编译，由原region selector组合；不造物化输入/假PP。SourceComputationOutput只扩到实际Limit的真实immediate Source，fixed Scan schema合同不变。
 
-默认根LIMIT仍由原SpecialLimits选择CollectLimit，本包未开放其内部wide dependency或TopN。真实默认Session验收使用Limit外的实际global Sort；Local多partition场景在LocalLimit后显式逻辑Repartition(1)以满足外Sort，不把未接Range伪装成Single。关闭可选ConstantFolding/LimitPushDown仍保原必要准备与受检路径。[Alias修订后最终网络](../../runs/test-runner/20261124-native-limit-alias-duplicates-r2/report.json)通过13个默认Session场景加同EP重放，均2Stage/3map+1reducer，共56selected；覆盖Local、Global、limit+offset、offset-only、已有Single/多partition、重复labels、可选优化关闭，以及外层仅排序另一列时的直接Alias、多层Alias和同值重复Alias。无序LIMIT及被原EliminateSorts合法移除内层local Sort的Local-only仅验数量/袋成员/最终顺序；GlobalLimit/Offset屏障下的有序Single另与独立DuckDB slice精确比对。编译Session/runtime/source owner均已释放再执行；未测取消/故障恢复。b6cc6058独立审查发现Alias交接P2，2d15eb87修订快照独立复审确认原P2关闭、未发现新增可操作问题（未自行运行测试）；nullable refinement等保守拒绝按源码核查，未新增专项运行证据。
+原BaseLimit批的默认根LIMIT由SpecialLimits选择CollectLimit；后继[Collect内部RDD](#native-collect-limit-rdd)正单独接入，其验证与本节BaseLimit分开，TopN仍缺。真实默认Session验收使用Limit外的实际global Sort；Local多partition场景在LocalLimit后显式逻辑Repartition(1)以满足外Sort，不把未接Range伪装成Single。关闭可选ConstantFolding/LimitPushDown仍保原必要准备与受检路径。[Alias修订后最终网络](../../runs/test-runner/20261124-native-limit-alias-duplicates-r2/report.json)通过13个默认Session场景加同EP重放，均2Stage/3map+1reducer，共56selected；覆盖Local、Global、limit+offset、offset-only、已有Single/多partition、重复labels、可选优化关闭，以及外层仅排序另一列时的直接Alias、多层Alias和同值重复Alias。无序LIMIT及被原EliminateSorts合法移除内层local Sort的Local-only仅验数量/袋成员/最终顺序；GlobalLimit/Offset屏障下的有序Single另与独立DuckDB slice精确比对。编译Session/runtime/source owner均已释放再执行；未测取消/故障恢复。b6cc6058独立审查发现Alias交接P2，2d15eb87修订快照独立复审确认原P2关闭、未发现新增可操作问题（未自行运行测试）；nullable refinement等保守拒绝按源码核查，未新增专项运行证据。
 
 
 有序P/F的直接引用资格共用`native_ordered_local_input_mapping`：核实际parent/可见ExprId、完整type/annotations/nullable及完整排序键保留。已资格节点分别形成真实单步computation，直接Alias继承整个父PhysicalColumn/ValueId并传播原比较事实；重复值槽仍有各自公开ExprId和ordinal。显式`OrderedLocalInput`只在该实际immediate parent、schema与资格一致时恢复native LogicalOrder并使用原39/40，不因为看见parent ordering就改变普通P/F codec。丢键/复杂键、metadata改变及nullable refinement不借此授予排序事实；原same_value/same_column、单步和wire检查保持。旧桥接`physical.cpp:853–919,2991–3004`及固定Spark `basicPhysicalOperators.scala:42–48,236` / `AliasAwareOutputExpression.scala:70–80,106–120`为该交接依据；未调用旧全局关系规划器。
@@ -657,3 +657,17 @@ Range封存首轮暴露原builtin身份快照只有inclusive generate_series，�
 [Sort/Range角色三项收尾](../../runs/test-runner/20261124-native-sort-range-role/report.json)全部通过：完整原生pipeline、边界（含旧inclusive generator身份/NULL及伪造回调）和公共region审计。RangeSort与普通local Sort按实际selected角色分开，新增factory篡改bucket必须被精确合同拒绝。未变的Range两项/协议/模块沿上述identity-r2复用；原13项未变的11通过亦保留原范围，不称最终全仓或最终13项重跑。初始096b487a静态审查的不存在头文件和旧owner文字已修，5ba9a2fb身份与角色修订固定快照独立复审未发现可操作问题（reviewer未自行运行测试）。
 
 最后产品构建为[实际Sort/Range角色修订](../../runs/dev-prepare/20261124-native-sort-range-role/report.json)，已重新编译最后guard/factory并链接C++/PG制品；其后仅测试反例/文档改变，产品文件未变。当前cspark与cspark_pg.so的SHA256与该回执逐一相同；whole-source digest不同，不声称所有源码哈希相同，也未为提交重复引擎回归。
+
+
+<a id="native-collect-limit-rdd"></a>
+## CollectLimit 的真实内部 RDD
+
+2026-11-24 已集成并通过[产品构建](../../runs/dev-prepare/20261124-native-collect-limit-r2/report.json)，聚焦验证/独立审查正收尾。实际CollectLimitExec.do_execute将同一实际节点及child.execute交backend；首域为非空partition/非零业务、真实fixed-source unary链，upper>0且0≤offset≤upper，或upper=-1且offset>0。Single parent直接Final；多个parent partitions的正upper先每part Candidate.take(upper)→原ConstantPartitioner/NativeBatchShuffleDependency/NativeShuffleHandle的Single Shuffle→Final；offset-only跳过Candidate。Final count=upper-offset/skip=offset，不第二次加offset。保原SpecialLimits/ReturnAnswer选择、上界和sentinel，不合成LocalLimit/GlobalLimit/ShuffleExchange PP。
+
+NativeCollectLimitBinding封存actual Collect、Candidate/Final角色、真实parent output layout及规范bounds。每个实际phase RDD通过独立编译分支消费真实parent计算输出；actual Collect.child表示原输入槽，内部parent可能是actual Collect来源的Shuffle，必须由typed phase/origin证明对应，不能递归原PP child或凭同schema替代parent。其它RDD的原physical-child对应规则不放宽。每phase的NativeRDDOutputLayout及borrowed native row-domain proof归实际phase owner，输出业务ExprId/ordinal保持。
+
+EP Candidate用现SliceSpec LocalCandidate/PerPartition及39/40；Final消费真正Complete Single并用原完整Single codec。内部Shuffle有独立受检collect_origin，普通Exchange来源仍执行原强校验；没有新增公共codec/Stage kind、输出选择或Attempt权威，也不提前停止未完成maps。单source的实际P/F/Sort输出仍作为原native计算融合，Collect自身output ordering保持源空，不虚构新的Sort事实。
+
+固定Spark4.0.1 29434ea `limit.scala:48–113`、`SparkStrategies.scala:85–137`、`ShuffleExchangeExec.scala:334–369`与`ShuffledRowRDD.scala`为实际核读依据。源0partition/limit0返回一个partition的空RDD，与普通emptyRDD0part分义；本批尚不开放该分支。多slice Local/Range、Aggregate/Join父域、offset>upper、TopK/Tail、driver executeCollect及完整恢复按原owner后继处理；真实非零partition输入在offset超过实际行数时应产生零行，不混淆为零partition来源。缺省optimizer可能将equal-bound空slice消除成未接的空叶子，直接phase资格不代表该默认Session形状已贯通。
+
+[首11项](../../runs/test-runner/20261124-native-collect-limit/report.json)9通过，含真实Collect网络、原BaseLimit/聚合/普通RDD/QE、策略/物理合同及模块；新Collect unit错误比较partition vector地址、旧Shuffle寿命unit未释放强owner output-layout证明，两项夹具按原实际partition对象/证明寿命合同修订，产品保强owner与weak Shuffle handle，正补验。首轮产品SDK Identifier显式构造编译错误已修，不冒称测试失败或通过。

@@ -5,6 +5,7 @@
 #include <duckdb/planner/operator/logical_filter.hpp>
 #include <duckdb/planner/operator/logical_order.hpp>
 #include <duckdb/planner/operator/logical_limit.hpp>
+#include "cspark/spark_task/native_rdd.hpp"
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
@@ -24,6 +25,15 @@ d::unique_ptr<d::Expression> rebase(d::unique_ptr<d::Expression> expression,cons
         node=d::make_uniq<d::BoundColumnRefExpression>(reference.GetReturnType(),bindings[reference.Index()]);
     });return expression;
 }
+}
+duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_collect_limit(const NativeCollectLimitBinding &binding,
+        duckdb::unique_ptr<duckdb::LogicalOperator> input) {
+    require(bool(input),"native Collect phase requires actual computed input");
+    check_input(*binding.actual()->child(),*input);
+    auto count=binding.count()?d::BoundLimitNode::ConstantValue(*binding.count()):d::BoundLimitNode();
+    auto skip=binding.skip()?d::BoundLimitNode::ConstantValue(binding.skip()):d::BoundLimitNode();
+    auto result=d::make_uniq<d::LogicalLimit>(std::move(count),std::move(skip));
+    result->children.push_back(std::move(input));result->ResolveOperatorTypes();return result;
 }
 NativeLimitBounds native_limit_bounds(const execution::BaseLimitExec &limit) {
     const auto global=dynamic_cast<const execution::GlobalLimitExec *>(&limit);

@@ -49,7 +49,7 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
             std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(node)) { result.push_back(node); return; }
         const auto aggregate=std::dynamic_pointer_cast<const e::aggregate::HashAggregateExec>(node);
         const auto join = std::dynamic_pointer_cast<const e::joins::ShuffledHashJoinExec>(node);
-        require(bool(aggregate) || bool(std::dynamic_pointer_cast<const e::BaseLimitExec>(node)) || bool(std::dynamic_pointer_cast<const e::ProjectExec>(node)) || bool(std::dynamic_pointer_cast<const e::FilterExec>(node)) || bool(std::dynamic_pointer_cast<const e::SortExec>(node)) ||
+        require(bool(aggregate) || bool(std::dynamic_pointer_cast<const e::CollectLimitExec>(node)) || bool(std::dynamic_pointer_cast<const e::BaseLimitExec>(node)) || bool(std::dynamic_pointer_cast<const e::ProjectExec>(node)) || bool(std::dynamic_pointer_cast<const e::FilterExec>(node)) || bool(std::dynamic_pointer_cast<const e::SortExec>(node)) ||
             (join && dynamic_cast<const c::Inner *>(join->join_type().get()) && !join->is_skew_join()),
             "native RDD supports only prepared Scan/Project/Filter/Sort/HashAggregate/Inner ShuffledHashJoin regions");
         require(node->children().size() == (join ? 2U : 1U), "native physical region arity differs");
@@ -137,6 +137,9 @@ void collect_correspondence(const std::shared_ptr<const NativeBatchRDD> &rdd, co
     require(rdd && node && node->fast_equals(*rdd->region()) && same_attributes(node->output(),rdd->region()->output()),
         "native region boundary does not match its actual RDD/physical child identity");
     if (!leaves_only) result.push_back({node,rdd});
+    if (const auto collect=dynamic_cast<const NativeCollectLimitRDD *>(rdd.get())) {
+        result.push_back({node->children().at(0),collect->parent()});return;
+    }
     if (dynamic_cast<const NativeLocalTableRDD *>(rdd.get()) || dynamic_cast<const NativeRangeRDD *>(rdd.get())) return;
     if (dynamic_cast<const NativeDataSourceRDD *>(rdd.get()) || dynamic_cast<const NativeShuffledRDD *>(rdd.get())) {
         if (leaves_only) result.push_back({node,rdd});return;
@@ -388,6 +391,62 @@ void NativeSortBinding::revalidate(d::Connection &connection,const e::SortExec &
     for(size_t i=0;i<orders_.size();++i)
         require(current[i]->fast_equals(*orders_[i]),"native Sort ordering qualification differs from frozen certificate");
 }
+namespace {
+NativeLimitBounds collect_bounds(const e::CollectLimitExec &node,NativeCollectLimitScope scope) {
+    NativeLimitBounds bounds;
+    if(scope==NativeCollectLimitScope::Candidate)bounds.count=uint64_t(node.limit());
+    else {bounds.skip=uint64_t(node.offset());if(node.limit()>=0)bounds.count=uint64_t(node.limit()-node.offset());}
+    return bounds;
+}
+void require_collect_child(const e::CollectLimitExec &node,const NativeBatchRDD &parent) {
+    require(node.child()->fast_equals(*parent.region()) && same_attributes(node.child()->output(),parent.region()->output()),
+        "native Collect parent differs from actual child computation");
+    // This increment accepts the genuine fixed-source chain only. Merely
+    // advertising Single or matching attributes does not qualify another leaf.
+    const NativeBatchRDD *current=&parent;
+    while(const auto narrow=dynamic_cast<const NativeNarrowRDD *>(current))current=narrow->parent().get();
+    require(dynamic_cast<const NativeDataSourceRDD *>(current),"native Collect requires its actual fixed-source chain");
+}
+}
+NativeCollectLimitBinding::NativeCollectLimitBinding(const e::CollectLimitExec &node,NativeCollectLimitScope scope,
+        std::shared_ptr<const NativeBatchRDD> parent)
+    : actual_(std::dynamic_pointer_cast<const e::CollectLimitExec>(node.clone())),scope_(scope),bounds_(collect_bounds(node,scope)),
+      input_layout_(std::make_shared<const NativeRDDOutputLayout>(native_rdd_output_layout(*parent))) {validate(node,*parent);}
+void NativeCollectLimitBinding::validate(const e::CollectLimitExec &node,const NativeBatchRDD &parent) const {
+    require(node.fast_equals(*actual_) && !node.output().empty() && node.offset()>=0 &&
+        ((node.limit()>0 && node.offset()<=node.limit()) || (node.limit()==-1 && node.offset()>0)),
+        "native Collect immutable phase or supported bounds differ");
+    input_layout_->validate(parent,native_rdd_task_output_schema(parent));
+    require(same_attributes(node.output(),parent.region()->output()),"native Collect phase actual input output differs");
+    const auto shuffle=dynamic_cast<const NativeShuffledRDD *>(&parent);
+    if(scope_==NativeCollectLimitScope::Candidate) {
+        require(node.limit()>0 && parent.get_num_partitions()>1,"native Collect Candidate requires positive multi-input bound");
+        require_collect_child(node,parent);
+    } else if(shuffle) {
+        require(shuffle->collect_origin() && shuffle->collect_origin()->fast_equals(node) && parent.get_num_partitions()==1 &&
+            shuffle->handle()->num_partitions()==1 && dynamic_cast<const rdd::ConstantPartitioner *>(shuffle->dependency()->partitioner().get()),
+            "native Collect Final requires its actual internal Single Shuffle");
+        shuffle->handle()->validate(shuffle->dependency());
+        if(node.limit()>0) {
+            const auto candidate=std::dynamic_pointer_cast<NativeCollectLimitRDD>(shuffle->parent());
+            require(candidate && candidate->phase_binding()->scope()==NativeCollectLimitScope::Candidate,
+                "native Collect Final internal Shuffle has no Candidate");
+            candidate->phase_binding()->validate(node,*candidate->parent());
+        } else require_collect_child(node,*shuffle->parent());
+    } else {require(parent.get_num_partitions()==1,"native Collect direct Final requires one actual partition");require_collect_child(node,parent);}
+    const auto current=collect_bounds(node,scope_);
+    require(current.count==bounds_.count && current.skip==bounds_.skip,"native Collect phase normalized bounds changed");
+}
+NativeCollectLimitRDD::NativeCollectLimitRDD(std::shared_ptr<NativeBatchRDD> parent,e::SparkPlan::Ptr detached,
+        std::shared_ptr<const NativeRDDPlanningServices> services,std::shared_ptr<const NativeCollectLimitBinding> binding)
+    : NativeBatchRDD(parent?parent->context():nullptr,parent_dependency(parent),std::move(detached),std::move(services)),
+      parent_(std::move(parent)),binding_(std::move(binding)) {
+    const auto node=std::dynamic_pointer_cast<const e::CollectLimitExec>(region());
+    require(node && binding_ && this->services()==parent_->services(),"native Collect phase requires actual same-query binding");
+    binding_->validate(*node,*parent_);
+}
+std::vector<NativeRDDTaskInput> NativeCollectLimitRDD::task_inputs() const {return {{region()->children().at(0),parent_}};}
+const NativeDataSourceRDD &NativeCollectLimitRDD::source_rdd() const {throw std::logic_error("Collect phase consumes actual computed output, not a source scan");}
 NativeLimitBinding::NativeLimitBinding(const e::BaseLimitExec &node,std::shared_ptr<const NativeBatchRDD> parent)
     : actual_(std::dynamic_pointer_cast<const e::BaseLimitExec>(node.clone())),
       scope_(dynamic_cast<const e::GlobalLimitExec *>(&node)?NativeLimitScope::Global:NativeLimitScope::Local),
@@ -456,9 +515,9 @@ bool NativeHashShuffleBinding::matches_key(size_t index, const c::AttributeRefer
 }
 NativeShuffledRDD::NativeShuffledRDD(std::shared_ptr<NativeBatchRDD> parent, e::SparkPlan::Ptr detached,
         std::shared_ptr<NativeBatchShuffleDependency> dependency, std::shared_ptr<const NativeRDDPlanningServices> services,
-        std::shared_ptr<const NativeHashShuffleBinding> hash_binding)
+        std::shared_ptr<const NativeHashShuffleBinding> hash_binding, std::shared_ptr<const e::CollectLimitExec> collect_origin)
     : NativeBatchRDD(parent ? parent->context() : nullptr, {dependency}, std::move(detached), std::move(services)),
-      parent_(std::move(parent)), dependency_(std::move(dependency)),
+      parent_(std::move(parent)), collect_origin_(std::move(collect_origin)), dependency_(std::move(dependency)),
       handle_(dependency_ ? std::dynamic_pointer_cast<const NativeShuffleHandle>(dependency_->shuffle_handle()) : nullptr),
       input_schema_(native_rdd_task_output_schema(*parent_)),
       hash_binding_(std::move(hash_binding)), specs_(ordinary_specs(dependency_->partitioner()->num_partitions())),
@@ -466,6 +525,21 @@ NativeShuffledRDD::NativeShuffledRDD(std::shared_ptr<NativeBatchRDD> parent, e::
     require(bool(handle_), "native Gather requires its actual NativeShuffleHandle");
     handle_->validate(dependency_);
     require(dependency_->rdd() == parent_ && this->services() == parent_->services(), "native Gather parent identity differs");
+    if(collect_origin_) {
+        const auto candidate=std::dynamic_pointer_cast<NativeCollectLimitRDD>(parent_);
+        require(region()->fast_equals(*collect_origin_) && parent_->get_num_partitions()>1 && !hash_binding_ &&
+            dynamic_cast<const rdd::ConstantPartitioner *>(dependency_->partitioner().get()) && handle_->num_partitions()==1 &&
+            same_attributes(region()->output(),parent_->region()->output()),"native Collect internal Single Shuffle differs");
+        if(collect_origin_->limit()>0) {
+            require(candidate && candidate->phase_binding()->scope()==NativeCollectLimitScope::Candidate,
+                "native Collect positive multi-input Shuffle requires Candidate producer");
+            candidate->phase_binding()->validate(*collect_origin_,*candidate->parent());
+        } else require(collect_origin_->limit()==-1 && collect_origin_->offset()>0 &&
+            collect_origin_->child()->fast_equals(*parent_->region()),"native Collect offset-only Shuffle requires its actual child");
+        for(size_t i=0;i<specs_.size();++i)
+            partitions_.push_back(std::make_shared<NativeShuffledRDDPartition>(int32_t(i),specs_[i]));
+        return;
+    }
     require(bool(std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(region())) &&
         region()->children().size() == 1 && region()->children()[0]->fast_equals(*parent_->region()) &&
         same_attributes(region()->output(),parent_->region()->output()), "native Gather physical child differs");
@@ -568,7 +642,9 @@ Schema native_rdd_task_output_schema(const NativeBatchRDD &rdd,const std::option
 }
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchRDD &rdd, const std::optional<Schema> &storage_schema) {
     NativeRDDRegionSelection selection;selection.root=shared_owner(rdd);
-    for (const auto &input:rdd.task_inputs()) selection.inputs.push_back({input.boundary,input.owner,{}});
+    for (const auto &input:rdd.task_inputs()) selection.inputs.push_back({input.boundary,input.owner,{},
+        dynamic_cast<const NativeCollectLimitRDD *>(&rdd) && dynamic_cast<const NativeDataSourceRDD *>(input.owner.get())?
+            NativeRDDRegionInputRole::SourceComputationOutput:NativeRDDRegionInputRole::Boundary});
     return compile_native_rdd_region(selection,storage_schema);
 }
 std::optional<std::vector<std::optional<uint32_t>>> native_ordered_local_input_mapping(const NativeNarrowRDD &rdd) {
@@ -607,8 +683,40 @@ std::optional<std::vector<std::optional<uint32_t>>> native_ordered_local_input_m
     }
     return mapping;
 }
+namespace {
+NativeRDDCompiledRegion compile_collect_phase(const NativeCollectLimitRDD &rdd,const NativeRDDRegionSelection &selection,
+        const std::optional<Schema> &storage_schema) {
+    const auto node=std::dynamic_pointer_cast<const e::CollectLimitExec>(rdd.region());
+    require(node && selection.inputs.size()==1 && selection.inputs[0].owner==rdd.parent() &&
+        selection.inputs[0].boundary==rdd.region()->children()[0],"native Collect requires its exact actual phase input owner");
+    const auto &input=selection.inputs[0];
+    require(input.role==(dynamic_cast<const NativeDataSourceRDD *>(input.owner.get())?
+        NativeRDDRegionInputRole::SourceComputationOutput:NativeRDDRegionInputRole::Boundary),
+        "native Collect requires its actual computed output input role");
+    require(input.owner->context()==rdd.context() && input.owner->services()==rdd.services(),"native Collect cutoff belongs to another query");
+    rdd.phase_binding()->validate(*node,*rdd.parent());
+    auto schema=native_rdd_task_output_schema(*input.owner,input.storage_schema);
+    rdd.phase_binding()->input_layout()->validate(*input.owner,schema);
+    NativeTaskSource source;source.port=1;source.identity="__native_collect_computed_input";source.schema=schema;
+    auto session=rdd.services()->open_compile_session();require(bool(session),"native Collect compile session unavailable");
+    auto &connection=session->connection();auto binder=d::Binder::CreateBinder(*connection.context);
+    NativeLogicalPlan plan;
+    plan.root=compile_native_boundary_input(connection,input.owner->region()->output(),source,*binder,NativeInputProjection::identity());
+    plan.root=compile_native_collect_limit(*rdd.phase_binding(),std::move(plan.root));
+    const auto row_domain=retain_native_row_domains(plan.root,*binder);
+    auto layout=std::make_shared<const NativeRDDOutputLayout>(native_rdd_output_layout(rdd,storage_schema));
+    layout->validate_native(rdd,*plan.root,row_domain);plan.root->ResolveOperatorTypes();plan.types=plan.root->types;
+    auto output=layout->storage_schema();for(const auto &field:output)plan.names.emplace_back(field.name);
+    auto fragment=rdd.phase_binding()->scope()==NativeCollectLimitScope::Candidate?
+        serialize_native_local_pipeline_fragment(connection,plan):serialize_native_fragment(connection,plan);
+    auto checked=finalize_native_task_fragment(fragment,{source},std::move(output));
+    return {std::move(checked),1,{{0,1}},std::move(layout)};
+}
+}
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection &selection,
         const std::optional<Schema> &storage_schema) {
+    if(const auto collect=std::dynamic_pointer_cast<const NativeCollectLimitRDD>(selection.root))
+        return compile_collect_phase(*collect,selection,storage_schema);
     const auto local=std::dynamic_pointer_cast<const NativeLocalTableRDD>(selection.root);
     const auto range=std::dynamic_pointer_cast<const NativeRangeRDD>(selection.root);
     require(selection.root && ((local || range) ? selection.inputs.empty() : !selection.inputs.empty()) && selection.inputs.size()<=128,
@@ -1152,6 +1260,27 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::hash_aggregate
     auto binding=std::shared_ptr<const NativeAggregatePhaseBinding>(new NativeAggregatePhaseBinding(
         session->connection(),*node,native,native_rdd_task_output_schema(*native)));
     return std::shared_ptr<NativeAggregateRDD>(new NativeAggregateRDD(native,node->clone(),services_,std::move(binding)));
+}
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::collect_limit(
+        std::shared_ptr<const e::CollectLimitExec> node,BatchRDDPtr parent) const {
+    auto native=std::dynamic_pointer_cast<NativeBatchRDD>(parent);
+    require(node && native && native->services()==services_ && native->context()==context_,
+        "native Collect requires its actual same-query parent RDD");
+    require(node->offset()>=0 && ((node->limit()>0 && node->offset()<=node->limit()) ||
+        (node->limit()==-1 && node->offset()>0)),"native Collect bounds are outside this increment");
+    require_collect_child(*node,*native);
+    require(!node->output().empty() && native->get_num_partitions()>0,"native Collect requires nonempty partition and business domains");
+    const auto phase=[&](NativeCollectLimitScope scope,const std::shared_ptr<NativeBatchRDD> &input) {
+        auto binding=std::shared_ptr<const NativeCollectLimitBinding>(new NativeCollectLimitBinding(*node,scope,input));
+        return std::shared_ptr<NativeCollectLimitRDD>(new NativeCollectLimitRDD(input,node->clone(),services_,std::move(binding)));
+    };
+    if(native->get_num_partitions()==1)return phase(NativeCollectLimitScope::Final,native);
+    if(node->limit()>0)native=phase(NativeCollectLimitScope::Candidate,native);
+    NativeBatchShuffleDependency::Options roles;roles.serializer=std::shared_ptr<serializer::Serializer>{};
+    roles.shuffle_writer_processor=std::shared_ptr<shuffle::ShuffleWriteProcessor>{};
+    auto dependency=NativeBatchShuffleDependency::create(native,std::make_shared<rdd::ConstantPartitioner>(),roles);
+    auto shuffle=std::shared_ptr<NativeShuffledRDD>(new NativeShuffledRDD(native,node->clone(),std::move(dependency),services_,{},std::dynamic_pointer_cast<const e::CollectLimitExec>(node->clone())));
+    return phase(NativeCollectLimitScope::Final,shuffle);
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::limit(
         std::shared_ptr<const e::BaseLimitExec> node,BatchRDDPtr parent) const {

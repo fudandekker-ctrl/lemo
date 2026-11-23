@@ -213,8 +213,12 @@ void exercise(const TableDefinition &fixed) {
     check(bool(std::dynamic_pointer_cast<NativeShuffledRDD>(executable->execute())),"ShuffleExchange doExecute did not delegate");
     auto weak_handle = std::weak_ptr<const NativeShuffleHandle>(wide->handle());
     auto retained_handle = wide->handle();
+    const std::weak_ptr<NativeShuffledRDD> weak_wide=wide;
     one.reset(); narrow.reset(); wide.reset();
-    check(!retained_handle->dependency(),"handle retained its dependency/parent cycle");
+    check(!weak_wide.expired() && retained_handle->dependency(),
+        "compiled output layouts did not retain their actual RDD owner");
+    checked.output_layout.reset();checked_narrow.output_layout.reset();
+    check(weak_wide.expired() && !retained_handle->dependency(),"handle retained its dependency/parent cycle");
     retained_handle.reset(); check(weak_handle.expired(),"unowned handle leaked");
 }
 }

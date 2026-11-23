@@ -125,7 +125,7 @@ class NativeBatchRDD : public rdd::RDD<duckdb::DataChunk> {
 public:
     const execution::SparkPlan::Ptr &region() const { return region_; }
     const execution::SparkPlan::Ptr &input_boundary() const;
-    std::vector<NativeRDDTaskInput> task_inputs() const;
+    virtual std::vector<NativeRDDTaskInput> task_inputs() const;
     std::shared_ptr<const execution::datasources::v2::BatchScanExec> scan_boundary() const;
     virtual const NativeBatchRDD &boundary_rdd() const = 0;
     const std::shared_ptr<const NativeRDDPlanningServices> &services() const { return services_; }
@@ -269,6 +269,7 @@ public:
     const std::shared_ptr<NativeBatchShuffleDependency> &dependency() const { return dependency_; }
     const std::shared_ptr<const NativeShuffleHandle> &handle() const { return handle_; }
     const Schema &input_schema() const { return input_schema_; }
+    const std::shared_ptr<const execution::CollectLimitExec> &collect_origin() const { return collect_origin_; }
     const std::shared_ptr<const NativeHashShuffleBinding> &hash_binding() const { return hash_binding_; }
     const std::vector<std::shared_ptr<const execution::ShufflePartitionSpec>> &partition_specs() const { return specs_; }
     const NativeBatchRDD &boundary_rdd() const override { return *this; }
@@ -282,8 +283,9 @@ private:
     friend class NativeSparkPlanRDDBackend;
     NativeShuffledRDD(std::shared_ptr<NativeBatchRDD>, execution::SparkPlan::Ptr,
         std::shared_ptr<NativeBatchShuffleDependency>, std::shared_ptr<const NativeRDDPlanningServices>,
-        std::shared_ptr<const NativeHashShuffleBinding>);
+        std::shared_ptr<const NativeHashShuffleBinding>, std::shared_ptr<const execution::CollectLimitExec> = {});
     const std::shared_ptr<NativeBatchRDD> parent_;
+    const std::shared_ptr<const execution::CollectLimitExec> collect_origin_;
     const std::shared_ptr<NativeBatchShuffleDependency> dependency_;
     const std::shared_ptr<const NativeShuffleHandle> handle_;
     const Schema input_schema_;
@@ -338,6 +340,44 @@ private:
     const std::vector<std::optional<uint32_t>> ordinals_;
     const bool global_;
     const int32_t spill_frequency_;
+};
+// These are actual CollectLimit internal RDD phases, never synthetic physical
+// LocalLimit/GlobalLimit or Exchange nodes. Bounds belong to the selected Collect.
+enum class NativeCollectLimitScope { Candidate, Final };
+class NativeCollectLimitBinding final {
+public:
+    NativeCollectLimitScope scope() const { return scope_; }
+    int32_t upper_bound() const { return actual_->limit(); }
+    int32_t offset() const { return actual_->offset(); }
+    const std::optional<uint64_t> &count() const { return bounds_.count; }
+    uint64_t skip() const { return bounds_.skip; }
+    const std::shared_ptr<const execution::CollectLimitExec> &actual() const { return actual_; }
+    const std::shared_ptr<const NativeRDDOutputLayout> &input_layout() const { return input_layout_; }
+    void validate(const execution::CollectLimitExec &,const NativeBatchRDD &) const;
+private:
+    friend class NativeSparkPlanRDDBackend;
+    NativeCollectLimitBinding(const execution::CollectLimitExec &,NativeCollectLimitScope,std::shared_ptr<const NativeBatchRDD>);
+    const std::shared_ptr<const execution::CollectLimitExec> actual_;
+    const NativeCollectLimitScope scope_;
+    const NativeLimitBounds bounds_;
+    const std::shared_ptr<const NativeRDDOutputLayout> input_layout_;
+};
+class NativeCollectLimitRDD final : public NativeBatchRDD {
+public:
+    const std::shared_ptr<NativeBatchRDD> &parent() const { return parent_; }
+    const std::shared_ptr<const NativeCollectLimitBinding> &phase_binding() const { return binding_; }
+    std::vector<NativeRDDTaskInput> task_inputs() const override;
+    const NativeBatchRDD &boundary_rdd() const override { return *this; }
+    const NativeDataSourceRDD &source_rdd() const override;
+    std::string formatted_class_name() const override { return "NativeCollectLimitRDD"; }
+protected:
+    Partitions get_partitions() const override { return *parent_->partitions(); }
+private:
+    friend class NativeSparkPlanRDDBackend;
+    NativeCollectLimitRDD(std::shared_ptr<NativeBatchRDD>,execution::SparkPlan::Ptr,
+        std::shared_ptr<const NativeRDDPlanningServices>,std::shared_ptr<const NativeCollectLimitBinding>);
+    const std::shared_ptr<NativeBatchRDD> parent_;
+    const std::shared_ptr<const NativeCollectLimitBinding> binding_;
 };
 enum class NativeLimitScope { Local, Global };
 // Original BaseLimit phase facts for an actual same-query parent. No row
@@ -436,6 +476,7 @@ public:
     BatchRDDPtr hash_aggregate(std::shared_ptr<const execution::aggregate::HashAggregateExec>, BatchRDDPtr) const override;
     BatchRDDPtr limit(std::shared_ptr<const execution::BaseLimitExec>, BatchRDDPtr) const override;
     BatchRDDPtr sort(std::shared_ptr<const execution::SortExec>, BatchRDDPtr) const override;
+    BatchRDDPtr collect_limit(std::shared_ptr<const execution::CollectLimitExec>, BatchRDDPtr) const override;
     BatchRDDPtr shuffle_exchange(std::shared_ptr<const execution::exchange::ShuffleExchangeExec>, BatchRDDPtr) const override;
     BatchRDDPtr shuffled_hash_join(std::shared_ptr<const execution::joins::ShuffledHashJoinExec>, BatchRDDPtr, BatchRDDPtr) const override;
 private:

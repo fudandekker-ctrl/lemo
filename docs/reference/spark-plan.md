@@ -558,7 +558,7 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 <a id="special-limits"></a>
 ## SpecialLimits顶层选择与收尾节点
 
-按固定Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的`SparkStrategies.scala:85–137`迁入[SpecialLimits](../../include/cspark/execution/spark_strategies.hpp)/[实现](../../src/execution/spark_strategies.cpp)，并按`limit.scala:48–177,310–411`在既有[Limit节点](../../include/cspark/execution/limit.hpp)/[实现](../../src/execution/limit.cpp)加入CollectLimitExec、CollectTailExec和TakeOrderedAndProjectExec。本节只证明永久规划结构和匹配机制；其执行后端尚未迁入，不宣称顶层SQL可执行。
+按固定Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的`SparkStrategies.scala:85–137`迁入[SpecialLimits](../../include/cspark/execution/spark_strategies.hpp)/[实现](../../src/execution/spark_strategies.cpp)，并按`limit.scala:48–177,310–411`在既有[Limit节点](../../include/cspark/execution/limit.hpp)/[实现](../../src/execution/limit.cpp)加入CollectLimitExec、CollectTailExec和TakeOrderedAndProjectExec。本节的原选择机制保持；CollectLimit的固定源首域正在接入[真实RDD/EP](rdd-core.md#native-collect-limit-rdd)，尚未验证。CollectTail/TopK执行及完整顶层域仍未接通。
 
 | 源合同 | 当前采用与必要适配 |
 |---|---|
@@ -569,7 +569,7 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 | 节点层次与身份 | CollectLimit/CollectTail继承LimitExec；TopK直接继承OrderPreservingUnaryExecNode。保留源字段、合法sentinel/非负Tail断言、表达式字段次序、child copy和canonical/结构身份；C++额外保留既有alias配置快照，复制不丢失该资格。TopK没有擅加源中不存在的limit断言 |
 | TopK输出排序 | 复用永久AliasAwareOutputOrdering，输出由projectList生成，sortOrder按输出别名重映射；不是简单回传原child.outputOrdering。Project形状沿用LP已有alias配置，直接Sort形状保留完整child输出 |
 
-实际核读`limit.scala`对应executeCollect/doExecute的正常、零分区、局部候选、合并、offset及投影顺序，以及CollectTail的HybridRowQueue/Task完成清理；未移植其JVM行计算、UnsafeRow序列化、driver数组、混合行队列或内存所有权。当前三个新节点的普通execute明确报缺少distributed native collection/Task lowering，现有NativeTaskRegion也将它们作为未支持节点拒绝，不能通过复用BaseLimit的本地lowering掩盖缺少跨分区阶段。
+实际核读`limit.scala`对应executeCollect/doExecute的正常、零分区、局部候选、合并、offset及投影顺序，以及CollectTail的HybridRowQueue/Task完成清理；未移植其JVM行计算、UnsafeRow序列化、driver数组、混合行队列或内存所有权。CollectLimit普通execute现交typed backend，其内部phase以实际Collect owner为依据，正集成验证；CollectTail/TopK仍明确拒绝。普通NativeTaskRegion继续拒绝未经typed phase证明的Collect，不能用BaseLimit本地lowering冒充内部跨分区阶段。
 
 本地[spark_special_limits](../../tests/execution/special_limits_test.cpp)按固定PlannerSuite.scala:203–262、SPARK-39890:1310–1325的选择与alias排序主题组织：六形状、root/middle差别、阈值边界、fallback、真实shared-owned SparkPlanner/ReturnAnswer展开、属性与复制、保持并行child及未实现执行拒绝。测试不执行对应JVM SQL、不实现扫描或跨分区候选；独立规则测试、物理展开与ValidateRequirements通过均不代替数据执行证明。
 
