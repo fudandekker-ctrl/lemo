@@ -5,6 +5,7 @@
 #include <duckdb/planner/operator/logical_filter.hpp>
 #include <duckdb/planner/operator/logical_order.hpp>
 #include <duckdb/planner/operator/logical_limit.hpp>
+#include <duckdb/planner/operator/logical_top_n.hpp>
 #include "cspark/spark_task/native_rdd.hpp"
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
@@ -34,6 +35,26 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_collect_limit(const N
     auto skip=binding.skip()?d::BoundLimitNode::ConstantValue(binding.skip()):d::BoundLimitNode();
     auto result=d::make_uniq<d::LogicalLimit>(std::move(count),std::move(skip));
     result->children.push_back(std::move(input));result->ResolveOperatorTypes();return result;
+}
+duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_take_ordered(d::Connection &connection,
+        const NativeTakeOrderedBinding &binding,d::unique_ptr<d::LogicalOperator> input,d::TableIndex index) {
+    require(bool(input),"native TakeOrdered phase requires actual computed input");
+    const auto &actual=*binding.actual();check_input(*actual.child(),*input);binding.revalidate(connection,actual);
+    CatalystExpressionCompiler compiler(connection,c::AttributeSeq(actual.child()->output()));
+    const auto bindings=input->GetColumnBindings();d::vector<d::BoundOrderByNode> orders;
+    for(const auto &key:binding.orders()) {
+        auto order=compiler.compile_order(*key);order.expression=rebase(std::move(order.expression),bindings);
+        orders.push_back(std::move(order));
+    }
+    d::unique_ptr<d::LogicalOperator> result=d::make_uniq<d::LogicalTopN>(std::move(orders),*binding.count(),binding.skip());
+    result->children.push_back(std::move(input));result->ResolveOperatorTypes();
+    if(binding.scope()==NativeTakeOrderedScope::Final) {
+        d::vector<d::unique_ptr<d::Expression>> expressions;const auto output=result->GetColumnBindings();
+        for(const auto &project:actual.project_list())expressions.push_back(rebase(compiler.compile(project),output));
+        auto projection=d::make_uniq<d::LogicalProjection>(index,std::move(expressions));
+        projection->children.push_back(std::move(result));projection->ResolveOperatorTypes();return projection;
+    }
+    return result;
 }
 NativeLimitBounds native_limit_bounds(const execution::BaseLimitExec &limit) {
     const auto global=dynamic_cast<const execution::GlobalLimitExec *>(&limit);

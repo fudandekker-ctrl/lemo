@@ -1,0 +1,278 @@
+#include <cstdlib>
+#include <unistd.h>
+#include "../registered_cluster_fixture.hpp"
+#include "../native_query_fixture.hpp"
+#include "cspark/cli/native_read_planning.hpp"
+#include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/execution/limit.hpp"
+#include "cspark/execution/sort_exec.hpp"
+#include "cspark/cli/query_planning.hpp"
+#include "cspark/execution/experimental_methods.hpp"
+#include "cspark/execution/sql_execution_rdd.hpp"
+#include "cspark/execution/basic_physical_operators.hpp"
+#include "cspark/catalyst/analysis/check_analysis.hpp"
+#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "cspark/catalyst/expressions/struct_field.hpp"
+#include "cspark/catalyst/expressions/literal.hpp"
+#include "cspark/spark_task/native_rdd.hpp"
+#include "cspark/rdd/coalesced_partitioner.hpp"
+#include "cspark/rdd/dynamic_variable.hpp"
+#include "cspark/worker/server.hpp"
+#include "cspark/worker/client.hpp"
+#include "cspark/table/parquet.hpp"
+#include "cspark/executor/executor.hpp"
+#include <algorithm>
+#include <atomic>
+#include <iostream>
+#include <map>
+#include <set>
+#include <memory>
+#include <string>
+#include <vector>
+namespace {
+using namespace cspark;
+namespace c = catalyst;
+namespace e = execution;
+namespace p = physical;
+namespace d = duckdb;
+namespace fs = std::filesystem;
+void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
+template<class F> void rejects(F action,const std::string &message) {
+    try { action(); } catch (const std::exception &error) {
+        if(std::string(error.what()).find(message)!=std::string::npos)return;throw;
+    }
+    throw std::runtime_error("expected unsupported/invalid Limit boundary to reject");
+}
+struct Directory {
+    fs::path path; bool success=false;
+    Directory() {
+        auto text=(fs::temp_directory_path()/"cspark-take-ordered-rdd-ep-XXXXXX").string();
+        if(!mkdtemp(text.data())) throw std::runtime_error("Limit fixture directory");path=text;
+    }
+    ~Directory() {
+        if(success){std::error_code error;fs::remove_all(path,error);}
+        else std::cerr<<"Limit fixture retained: "<<path<<'\n';
+    }
+};
+// Real query runtime, each helper owns a distinct binding connection. No Task
+// executor/lease provider is installed on this Master compilation path.
+class Compile final : public NativeRDDCompileSession {
+public:
+    explicit Compile(std::shared_ptr<NativePlanningRuntime> runtime)
+        : runtime_(std::move(runtime)), connection_(runtime_->database()) {}
+    d::Connection &connection() override { return connection_; }
+private:
+    const std::shared_ptr<NativePlanningRuntime> runtime_;
+    d::Connection connection_;
+};
+class Services final : public NativeRDDPlanningServices {
+public:
+    Services(std::shared_ptr<NativePlanningRuntime> runtime,std::shared_ptr<NativeSparkContext> context)
+        : runtime_(std::move(runtime)), context_(std::move(context)) {}
+    std::shared_ptr<SparkContext> spark_context() const override { return context_; }
+    std::unique_ptr<NativeRDDCompileSession> open_compile_session() const override {
+        ++compilations;return std::make_unique<Compile>(runtime_);
+    }
+    mutable int compilations=0;
+private:
+    const std::shared_ptr<NativePlanningRuntime> runtime_;
+    const std::shared_ptr<NativeSparkContext> context_;
+};
+class Hints final : public c::HintErrorHandler {
+public:
+    void hint_not_recognized(const std::string &,const std::vector<c::Expression::Ptr> &) override { fail(); }
+    void hint_relations_not_found(const std::string &,const std::vector<std::any> &,const std::set<std::vector<std::string>> &) override { fail(); }
+    void join_not_found_for_join_hint(const c::HintInfo &) override { fail(); }
+    void join_hint_not_supported(const c::HintInfo &,const std::string &) override { fail(); }
+    void hint_overridden(const c::HintInfo &) override { fail(); }
+private:
+    [[noreturn]] static void fail() { throw c::UnsupportedAnalysisPath("Limit fixture has no hints"); }
+};
+void configure(const std::shared_ptr<sql::internal::SQLConf> &conf) {
+    std::string excluded;
+    for(const auto *name:{"OptimizeRand","ReorderAssociativeOperator","EliminateSerialization",
+        "UnwrapCastInBinaryComparison","OptimizeCsvJsonExprs","NullPropagation","PushFoldableIntoBranches"}) {
+        if(!excluded.empty())excluded+=',';
+        excluded+=std::string("org.apache.spark.sql.catalyst.optimizer.")+name;
+    }
+    conf->set_conf_string("spark.sql.optimizer.excludedRules",excluded);
+}
+struct Case {
+    int32_t upper,offset;
+    bool descending=false,offset_first=false;
+    int projection=0;
+};
+struct Built {
+    NativeRDDExecution execution;
+    std::weak_ptr<NativeReadSession> session;
+    std::weak_ptr<NativePlanningRuntime> runtime;
+    std::weak_ptr<const NativeFixedInput> source;
+    Case scenario;
+    size_t source_parts;
+};
+Built compile(const TableDefinition &fixed,Case scenario,size_t source_parts) {
+    auto runtime=std::make_shared<NativePlanningRuntime>();
+    auto context=std::make_shared<NativeSparkContext>(native_read_stack_call_site_capture(),
+        NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+    auto services=std::make_shared<Services>(runtime,context);
+    auto connection=std::make_shared<d::Connection>(runtime->database());
+    auto conf=std::make_shared<sql::internal::SQLConf>();configure(conf);
+    auto session=NativeReadSession::create(connection,make_bound_native_read_catalog(),std::make_shared<Hints>(),conf,
+        std::make_shared<sql::ExperimentalMethods>(),services,make_native_read_log_diagnostics(),
+        NativeReadCachePolicy::DisabledRegistration,NativeReadSessionOptions{});
+    auto query=test::scan_query_fixture("orders",fixed);
+    test::query_outputs(query,{{"key",test::query_column(query,1,"key")},{"value",test::query_column(query,1,"value")}});
+    auto splits=std::make_shared<std::atomic<int>>(0);
+    auto provider=make_native_fixed_read_builder({{"orders",fixed}},[splits](p::SourcePartitionDomain domain) {
+        ++*splits;return p::fixed_source_domain_partitions(domain);
+    });
+    auto logical=build_catalyst_query(*connection,query,provider);
+    CatalystExpressionCompiler compiler(*connection,c::AttributeSeq(logical->output()));
+    c::SortOrder::Ordering order;
+    for(const auto &attribute:logical->output())order.push_back(compiler.bind_order(std::make_shared<c::SortOrder>(
+        attribute,scenario.descending?c::SortDirection::descending():c::SortDirection::ascending(),
+        scenario.descending?c::NullOrdering::nulls_last():c::NullOrdering::nulls_first())));
+    logical=std::make_shared<c::Sort>(std::move(order),true,logical);
+    if(scenario.projection) {
+        const auto output=logical->output();
+        c::Project::ProjectList projection{std::make_shared<c::Alias>(output[1],"duplicate")};
+        if(scenario.projection==1)projection.push_back(std::make_shared<c::Alias>(output[0],"duplicate"));
+        else projection.push_back(std::make_shared<c::Alias>(std::make_shared<c::IsNull>(output[1]),"duplicate"));
+        logical=std::make_shared<c::Project>(std::move(projection),logical);
+    }
+    const auto integer=[](int32_t value){return std::make_shared<c::Literal>(d::Value::INTEGER(value));};
+    // Limit then Offset preserves the actual upper field rather than adding
+    // offset for a second time. Both logical orders retain the same upper bound.
+    if(scenario.offset_first) {
+        logical=std::make_shared<c::Offset>(integer(scenario.offset),logical);
+        logical=c::Limit::apply(integer(scenario.upper-scenario.offset),logical);
+    } else {
+        if(scenario.upper>0)logical=c::Limit::apply(integer(scenario.upper),logical);
+        if(scenario.offset>0)logical=std::make_shared<c::Offset>(integer(scenario.offset),logical);
+    }
+    auto qe=session->execute_plan(logical);
+    const auto wrapper=std::dynamic_pointer_cast<e::SQLExecutionRDD>(qe->to_rdd());
+    check(bool(wrapper),"TopK did not use QueryExecution/SQLExecutionRDD");
+    const auto final=std::dynamic_pointer_cast<NativeTakeOrderedRDD>(wrapper->sql_rdd);
+    check(final && final->phase_binding()->scope()==NativeTakeOrderedScope::Final,"SpecialLimits did not select actual TopK Final");
+    const auto selected=std::dynamic_pointer_cast<const e::TakeOrderedAndProjectExec>(final->region());
+    check(selected && selected->limit()==scenario.upper && selected->offset()==scenario.offset && !selected->sort_order().empty(),
+        "TopK selected bounds/public ordering changed");
+    final->phase_binding()->validate(*selected,*final->parent());
+    check(final->get_num_partitions()==1,"TopK Final lost complete Single domain");
+    std::shared_ptr<NativeBatchRDD> current=final->parent();
+    if(source_parts>1) {
+        const auto shuffle=std::dynamic_pointer_cast<NativeShuffledRDD>(current);
+        check(shuffle && shuffle->take_ordered_origin() && shuffle->take_ordered_origin()->fast_equals(*selected) &&
+            shuffle->partition_specs().size()==1 && shuffle->handle()->num_partitions()==1 &&
+            !std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(shuffle->region()),
+            "TopK lost actual internal Single Shuffle or invented Exchange PP");
+        current=shuffle->parent();
+        if(scenario.upper>0) {
+            const auto candidate=std::dynamic_pointer_cast<NativeTakeOrderedRDD>(current);
+            check(candidate && candidate->phase_binding()->scope()==NativeTakeOrderedScope::Candidate &&
+                candidate->phase_binding()->count()==std::optional<uint64_t>(uint64_t(scenario.upper)) &&
+                candidate->phase_binding()->skip()==0 && candidate->get_num_partitions()==int32_t(source_parts),
+                "TopK candidate repeated offset or lost parent partitions");
+            candidate->phase_binding()->validate(*selected,*candidate->parent());
+            const auto layout=native_rdd_output_layout(*candidate);
+            for(size_t i=0;i<layout.business_attributes().size();++i)
+                check(layout.business_attributes()[i]->fast_equals(*selected->child()->output()[i]),
+                    "TopK Candidate changed actual child output occurrence");
+            check(layout.business_attributes().size()==selected->child()->output().size() &&
+                layout.business_attributes()[0]->expr_id()==selected->child()->output()[0]->expr_id() &&
+                native_rdd_task_output_schema(*candidate)==shuffle->input_schema(),
+                "TopK Candidate projected away its complete child payload/order keys");
+            current=candidate->parent();
+        }
+    } else check(!std::dynamic_pointer_cast<NativeTakeOrderedRDD>(current) &&
+        !std::dynamic_pointer_cast<NativeShuffledRDD>(current),"single TopK invented candidate/Shuffle");
+    while(const auto narrow=std::dynamic_pointer_cast<NativeNarrowRDD>(current))current=narrow->parent();
+    const auto source=std::dynamic_pointer_cast<NativeDataSourceRDD>(current);
+    check(source && size_t(source->get_num_partitions())==source_parts && *splits==1,"TopK lost/resplit actual fixed source domain");
+    Schema storage{{101,"pg_key",encode_duckdb_storage_type(selected->output()[0]->data_type()),true},
+        {109,"pg_value",encode_duckdb_storage_type(selected->output()[1]->data_type()),true}};
+    auto execution=lower_native_rdd_execution(wrapper,{p::PlanId(160),0},p::SessionId(161),storage);
+    const auto stages=source_parts>1?2U:1U;
+    check(execution.query.validation && validate_plan(execution.query).size()==stages && execution.query.stages.size()==stages,
+        "TopK candidate/final acquired ordinary-operator materialization");
+    check(execution.public_schema.fields.size()==2 && execution.output_expr_ids.size()==2 &&
+        execution.public_schema.fields[0].name==(scenario.projection?"duplicate":"key") &&
+        execution.public_schema.fields[1].name==(scenario.projection?"duplicate":"value") &&
+        execution.output_expr_ids[0]!=execution.output_expr_ids[1],"TopK lost public duplicate labels/ExprIds");
+    for(const auto &stage:execution.query.stages) {
+        const bool final_stage=stage.id==execution.query.result_stage;
+        check(stage.tasks.size()==(final_stage?1U:source_parts),"TopK changed actual Task domain");
+        if(!final_stage)check(stage.exchanges.size()==1 && stage.exchanges[0].kind==ExchangeKind::Gather,
+            "TopK internal Gather lost its actual output port");
+        for(const auto &task:stage.tasks) {
+            // The Stage holds a region envelope. Resolve each Task variant's
+            // actual output computation through the same port accessor as Worker.
+            const auto output=native_output_fragment(plan_native_fragment(stage,task),final_stage?0:stage.exchanges[0].port);
+            check(output.topn && output.topn->role==(final_stage?NativeTopNRole::Global:NativeTopNRole::Local) &&
+                output.topn->limit==uint64_t(final_stage?scenario.upper-scenario.offset:scenario.upper) &&
+                output.topn->offset==uint64_t(final_stage?scenario.offset:0),
+                "TopK actual fragment Role/bounds changed");
+            if(!final_stage)check(output.output_schema.size()==selected->child()->output().size(),
+                "TopK internal Gather lost full child Candidate output");
+            else check(output.output_schema==storage,"TopK Final lost actual projection storage");
+        }
+    }
+    return {std::move(execution),session,runtime,source->input(),scenario,source_parts};
+}
+void run(const Directory &directory) {
+    DuckDBExecutor oracle((directory.path/"oracle").string());
+    const auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
+    oracle.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,NULL::BIGINT),(1,10),(2,NULL),(3,30),(4,40),(1,10))t(key,value)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
+    oracle.query("COPY (SELECT * FROM (VALUES (5::BIGINT,50::BIGINT),(6,NULL),(7,70),(NULL,NULL))t(key,value)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
+    const auto single=discover_parquet_table({a}),multi=discover_parquet_table({a,b,a});
+    std::vector<Built> plans;
+    for(const auto &input:std::vector<std::pair<TableDefinition,size_t>>{{single,1},{multi,3}})
+        for(bool descending:{false,true})for(bool offset_first:{false,true})for(int projection:{0,1,2})
+            plans.push_back(compile(input.first,{6,2,descending,offset_first,projection},input.second));
+    for(const auto &built:plans)check(built.session.expired() && built.runtime.expired() && built.source.expired(),
+        "TopK EP retained Session/runtime/fixed-source owners");
+    WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
+    WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
+    for(size_t iteration=0;iteration<plans.size()+1;++iteration) {
+        const auto &built=plans[iteration%plans.size()];const auto scenario=built.scenario;
+        const auto all="read_parquet(["+sql_string(a.string())+(built.source_parts>1?","+sql_string(b.string())+","+sql_string(a.string()):"")+"])";
+        test::RegisteredCoordinator coordinator(directory.path/("run-"+std::to_string(iteration)),{first.endpoint(),second.endpoint()});
+        const auto result=coordinator.execute(built.execution.query);
+        const auto actual="SELECT pg_key AS x,pg_value AS y FROM read_parquet("+sql_string(result.string())+")";
+        const auto direction=scenario.descending?" DESC NULLS LAST":" ASC NULLS FIRST";
+        const auto ordered="SELECT * FROM "+all+" ORDER BY key"+direction+",value"+direction+
+            " LIMIT "+std::to_string(scenario.upper-scenario.offset)+" OFFSET "+std::to_string(scenario.offset);
+        const auto projection=scenario.projection==0?"key AS x,value AS y":scenario.projection==1?
+            "value AS x,key AS y":"value AS x,(value IS NULL) AS y";
+        const auto expected="SELECT "+std::string(projection)+" FROM ("+ordered+")";
+        // row_number() captures the published sequence before any relational
+        // comparison. Equal sort ties have identical complete child payloads.
+        check(oracle.query("WITH e AS (SELECT row_number() OVER () AS n,* FROM ("+expected+")),"
+            "a AS (SELECT row_number() OVER () AS n,* FROM ("+actual+")) "
+            "SELECT * FROM e FULL JOIN a USING(n) WHERE e.n IS NULL OR a.n IS NULL OR "
+            "e.x IS DISTINCT FROM a.x OR e.y IS DISTINCT FROM a.y").rows==0,
+            "actual TopK full result/sequence differs from independent DuckDB order/slice/project");
+        std::map<uint32_t,std::set<uint32_t>> selected;size_t attempts=0;
+        for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected") {
+            ++attempts;selected[attempt.identity.stage_id].insert(attempt.identity.task_id);
+        }
+        check(selected.size()==built.execution.query.stages.size() && attempts==(built.source_parts>1?4U:1U),
+            "TopK selected Task/Attempt domain changed");
+        for(const auto &stage:built.execution.query.stages) {
+            check(selected[stage.id].size()==stage.tasks.size(),"TopK selected Task count differs");
+            for(const auto &task:stage.tasks)check(selected[stage.id].count(task.id)==1,"TopK selected wrong Task identity");
+        }
+    }
+}
+}
+int main() {
+    try {
+        install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
+            return internal::config::EnvProvider{}.get(key);
+        }));
+        auto binding=util::ThreadContext::bind_root();Directory directory;run(directory);directory.success=true;
+        std::cout<<"Native actual TakeOrderedAndProject default Session/two-Worker phases and replay passed\n";return 0;
+    }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
+}

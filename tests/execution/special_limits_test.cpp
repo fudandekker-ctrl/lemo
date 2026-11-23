@@ -215,8 +215,8 @@ void node_contracts() {
             dynamic_cast<const c::SinglePartition *>(node->output_partitioning().get()) &&
             dynamic_cast<const c::UnspecifiedDistribution *>(node->required_child_distribution()[0].get()), "special node retains multi-partition child and declares Single output without requiring full-input Gather");
         check(e::exchange::EnsureRequirements().apply(node) == node, "EnsureRequirements does not gather the entire special-node child");
-        rejects([&] { node->execute(); }, std::dynamic_pointer_cast<const e::CollectLimitExec>(node) ?
-            "native RDD backend unavailable" : "requires distributed native");
+        rejects([&] { node->execute(); }, std::dynamic_pointer_cast<const e::CollectTailExec>(node) ?
+            "requires distributed native" : "native RDD backend unavailable");
         int input_builds = 0;
         cspark::NativeTaskRegionOptions region; region.allocate_index = [] { return d::TableIndex(1000); };
         cspark::NativeTaskInputBinding binding{source, [&](d::Connection &, const cspark::NativeTaskIndexAllocator &) -> d::unique_ptr<d::LogicalOperator> {

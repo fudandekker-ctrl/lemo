@@ -49,7 +49,7 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
             std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(node)) { result.push_back(node); return; }
         const auto aggregate=std::dynamic_pointer_cast<const e::aggregate::HashAggregateExec>(node);
         const auto join = std::dynamic_pointer_cast<const e::joins::ShuffledHashJoinExec>(node);
-        require(bool(aggregate) || bool(std::dynamic_pointer_cast<const e::CollectLimitExec>(node)) || bool(std::dynamic_pointer_cast<const e::BaseLimitExec>(node)) || bool(std::dynamic_pointer_cast<const e::ProjectExec>(node)) || bool(std::dynamic_pointer_cast<const e::FilterExec>(node)) || bool(std::dynamic_pointer_cast<const e::SortExec>(node)) ||
+        require(bool(aggregate) || bool(std::dynamic_pointer_cast<const e::TakeOrderedAndProjectExec>(node)) || bool(std::dynamic_pointer_cast<const e::CollectLimitExec>(node)) || bool(std::dynamic_pointer_cast<const e::BaseLimitExec>(node)) || bool(std::dynamic_pointer_cast<const e::ProjectExec>(node)) || bool(std::dynamic_pointer_cast<const e::FilterExec>(node)) || bool(std::dynamic_pointer_cast<const e::SortExec>(node)) ||
             (join && dynamic_cast<const c::Inner *>(join->join_type().get()) && !join->is_skew_join()),
             "native RDD supports only prepared Scan/Project/Filter/Sort/HashAggregate/Inner ShuffledHashJoin regions");
         require(node->children().size() == (join ? 2U : 1U), "native physical region arity differs");
@@ -137,6 +137,9 @@ void collect_correspondence(const std::shared_ptr<const NativeBatchRDD> &rdd, co
     require(rdd && node && node->fast_equals(*rdd->region()) && same_attributes(node->output(),rdd->region()->output()),
         "native region boundary does not match its actual RDD/physical child identity");
     if (!leaves_only) result.push_back({node,rdd});
+    if (const auto topk=dynamic_cast<const NativeTakeOrderedRDD *>(rdd.get())) {
+        result.push_back({node->children().at(0),topk->parent()});return;
+    }
     if (const auto collect=dynamic_cast<const NativeCollectLimitRDD *>(rdd.get())) {
         result.push_back({node->children().at(0),collect->parent()});return;
     }
@@ -408,6 +411,109 @@ void require_collect_child(const e::CollectLimitExec &node,const NativeBatchRDD 
     require(dynamic_cast<const NativeDataSourceRDD *>(current),"native Collect requires its actual fixed-source chain");
 }
 }
+namespace {
+void require_take_ordered_child(const e::TakeOrderedAndProjectExec &node,const NativeBatchRDD &parent) {
+    require(node.child()->fast_equals(*parent.region()) && same_attributes(node.child()->output(),parent.region()->output()),
+        "native TakeOrdered parent differs from actual child computation");
+    const NativeBatchRDD *current=&parent;
+    while(const auto narrow=dynamic_cast<const NativeNarrowRDD *>(current))current=narrow->parent().get();
+    require(dynamic_cast<const NativeDataSourceRDD *>(current),"native TakeOrdered requires its actual fixed-source unary chain");
+}
+std::vector<uint32_t> take_ordered_ordinals(const e::TakeOrderedAndProjectExec &node) {
+    require(!node.sort_order().empty(),"native TakeOrdered requires ordering keys");
+    const auto input=node.child()->output();const c::AttributeSeq attributes(input);
+    std::vector<uint32_t> result;
+    for(const auto &key:node.sort_order()) {
+        const auto reference=std::dynamic_pointer_cast<const c::AttributeReference>(key->child());
+        const auto ordinal=reference?attributes.index_of(reference->expr_id()):-1;
+        require(ordinal>=0 && same_key_reference(*reference,*input[size_t(ordinal)]),
+            "native TakeOrdered requires unchanged direct AttributeReference keys");
+        result.push_back(uint32_t(ordinal));
+    }
+    return result;
+}
+c::SortOrder::Ordering bind_take_ordered(d::Connection &connection,const e::TakeOrderedAndProjectExec &node) {
+    const auto ordinals=take_ordered_ordinals(node);
+    CatalystExpressionCompiler compiler(connection,c::AttributeSeq(node.child()->output()));
+    c::SortOrder::Ordering result;
+    for(size_t i=0;i<node.sort_order().size();++i) {
+        const auto &key=node.sort_order()[i];const auto qualified=key->native_binding()?key:compiler.bind_order(key);
+        const auto bound=compiler.compile_order(*qualified);
+        const auto reference=dynamic_cast<const d::BoundReferenceExpression *>(bound.expression.get());
+        require(reference && reference->Index()==ordinals[i] && reference->GetReturnType().EqualsIncludingCollation(
+            node.child()->output()[ordinals[i]]->data_type()),"native TakeOrdered ordering requires unchanged native input slots");
+        result.push_back(qualified);
+    }
+    return result;
+}
+NativeLimitBounds take_ordered_bounds(const e::TakeOrderedAndProjectExec &node,NativeTakeOrderedScope scope) {
+    require(node.limit()>0 && node.offset()>=0 && node.offset()<node.limit(),"native TakeOrdered bounds are outside this increment");
+    NativeLimitBounds result;result.skip=scope==NativeTakeOrderedScope::Final?uint64_t(node.offset()):0;
+    result.count=uint64_t(node.limit())-result.skip;return result;
+}
+}
+NativeTakeOrderedBinding::NativeTakeOrderedBinding(d::Connection &connection,const e::TakeOrderedAndProjectExec &node,
+        NativeTakeOrderedScope scope,std::shared_ptr<const NativeBatchRDD> parent)
+    : actual_(std::dynamic_pointer_cast<const e::TakeOrderedAndProjectExec>(node.clone())),scope_(scope),
+      bounds_(take_ordered_bounds(node,scope)),
+      input_layout_(std::make_shared<const NativeRDDOutputLayout>(native_rdd_output_layout(*parent))),
+      orders_(bind_take_ordered(connection,node)),ordinals_(take_ordered_ordinals(node)) {
+    validate(node,*parent);
+    if(scope_==NativeTakeOrderedScope::Final) {
+        CatalystExpressionCompiler compiler(connection,c::AttributeSeq(node.child()->output()));
+        for(const auto &project:node.project_list())(void)compiler.compile(project);
+    }
+}
+e::SparkPlan::Attributes NativeTakeOrderedBinding::output_attributes() const {
+    return scope_==NativeTakeOrderedScope::Candidate?actual_->child()->output():actual_->output();
+}
+void NativeTakeOrderedBinding::validate(const e::TakeOrderedAndProjectExec &node,const NativeBatchRDD &parent) const {
+    require(node.fast_equals(*actual_) && !node.child()->output().empty() && !node.output().empty() &&
+        node.limit()>0 && node.offset()>=0 && node.offset()<node.limit() && parent.get_num_partitions()>0,
+        "native TakeOrdered immutable phase or supported bounds differ");
+    const auto bounds=take_ordered_bounds(node,scope_);
+    require(bounds.count==bounds_.count && bounds.skip==bounds_.skip && take_ordered_ordinals(node)==ordinals_ &&
+        orders_.size()==node.sort_order().size(),"native TakeOrdered phase bounds/order changed");
+    input_layout_->validate(parent,native_rdd_task_output_schema(parent));
+    require(same_attributes(input_layout_->business_attributes(),node.child()->output()),
+        "native TakeOrdered phase requires complete actual child output");
+    const auto shuffle=dynamic_cast<const NativeShuffledRDD *>(&parent);
+    if(scope_==NativeTakeOrderedScope::Candidate) {
+        require(parent.get_num_partitions()>1,"native TakeOrdered Candidate requires multiple actual partitions");
+        require_take_ordered_child(node,parent);
+    } else if(shuffle) {
+        require(shuffle->take_ordered_origin() && shuffle->take_ordered_origin()->fast_equals(node) &&
+            parent.get_num_partitions()==1 && shuffle->handle()->num_partitions()==1 &&
+            dynamic_cast<const rdd::ConstantPartitioner *>(shuffle->dependency()->partitioner().get()),
+            "native TakeOrdered Final requires its actual internal Single Shuffle");
+        const auto candidate=std::dynamic_pointer_cast<NativeTakeOrderedRDD>(shuffle->parent());
+        require(candidate && candidate->phase_binding()->scope()==NativeTakeOrderedScope::Candidate,
+            "native TakeOrdered Final requires its actual Candidate producer");
+        candidate->phase_binding()->validate(node,*candidate->parent());
+    } else {
+        require(parent.get_num_partitions()==1,"native TakeOrdered Final requires one actual partition");
+        require_take_ordered_child(node,parent);
+    }
+}
+void NativeTakeOrderedBinding::revalidate(d::Connection &connection,const e::TakeOrderedAndProjectExec &node) const {
+    require(node.fast_equals(*actual_),"native TakeOrdered ordering actual owner changed");
+    const auto current=bind_take_ordered(connection,node);
+    require(current.size()==orders_.size(),"native TakeOrdered native ordering width changed");
+    for(size_t i=0;i<orders_.size();++i)
+        require(current[i]->fast_equals(*orders_[i]),"native TakeOrdered native ordering qualification changed");
+}
+NativeTakeOrderedRDD::NativeTakeOrderedRDD(std::shared_ptr<NativeBatchRDD> parent,e::SparkPlan::Ptr detached,
+        std::shared_ptr<const NativeRDDPlanningServices> services,std::shared_ptr<const NativeTakeOrderedBinding> binding)
+    : NativeBatchRDD(parent?parent->context():nullptr,parent_dependency(parent),std::move(detached),std::move(services)),
+      parent_(std::move(parent)),binding_(std::move(binding)) {
+    const auto node=std::dynamic_pointer_cast<const e::TakeOrderedAndProjectExec>(region());
+    require(node && binding_ && this->services()==parent_->services(),"native TakeOrdered phase requires actual same-query binding");
+    binding_->validate(*node,*parent_);
+}
+std::vector<NativeRDDTaskInput> NativeTakeOrderedRDD::task_inputs() const {return {{region()->children().at(0),parent_}};}
+const NativeDataSourceRDD &NativeTakeOrderedRDD::source_rdd() const {
+    throw std::logic_error("TakeOrdered phase consumes actual computed output, not a source scan");
+}
 NativeCollectLimitBinding::NativeCollectLimitBinding(const e::CollectLimitExec &node,NativeCollectLimitScope scope,
         std::shared_ptr<const NativeBatchRDD> parent)
     : actual_(std::dynamic_pointer_cast<const e::CollectLimitExec>(node.clone())),scope_(scope),bounds_(collect_bounds(node,scope)),
@@ -515,9 +621,9 @@ bool NativeHashShuffleBinding::matches_key(size_t index, const c::AttributeRefer
 }
 NativeShuffledRDD::NativeShuffledRDD(std::shared_ptr<NativeBatchRDD> parent, e::SparkPlan::Ptr detached,
         std::shared_ptr<NativeBatchShuffleDependency> dependency, std::shared_ptr<const NativeRDDPlanningServices> services,
-        std::shared_ptr<const NativeHashShuffleBinding> hash_binding, std::shared_ptr<const e::CollectLimitExec> collect_origin)
+        std::shared_ptr<const NativeHashShuffleBinding> hash_binding, InternalOrigin internal_origin)
     : NativeBatchRDD(parent ? parent->context() : nullptr, {dependency}, std::move(detached), std::move(services)),
-      parent_(std::move(parent)), collect_origin_(std::move(collect_origin)), dependency_(std::move(dependency)),
+      parent_(std::move(parent)), internal_origin_(std::move(internal_origin)), dependency_(std::move(dependency)),
       handle_(dependency_ ? std::dynamic_pointer_cast<const NativeShuffleHandle>(dependency_->shuffle_handle()) : nullptr),
       input_schema_(native_rdd_task_output_schema(*parent_)),
       hash_binding_(std::move(hash_binding)), specs_(ordinary_specs(dependency_->partitioner()->num_partitions())),
@@ -525,6 +631,18 @@ NativeShuffledRDD::NativeShuffledRDD(std::shared_ptr<NativeBatchRDD> parent, e::
     require(bool(handle_), "native Gather requires its actual NativeShuffleHandle");
     handle_->validate(dependency_);
     require(dependency_->rdd() == parent_ && this->services() == parent_->services(), "native Gather parent identity differs");
+    const auto &collect_origin_=collect_origin();
+    if(const auto &topk=take_ordered_origin()) {
+        const auto candidate=std::dynamic_pointer_cast<NativeTakeOrderedRDD>(parent_);
+        require(candidate && candidate->phase_binding()->scope()==NativeTakeOrderedScope::Candidate &&
+            region()->fast_equals(*topk) && parent_->get_num_partitions()>1 && !hash_binding_ &&
+            dynamic_cast<const rdd::ConstantPartitioner *>(dependency_->partitioner().get()) && handle_->num_partitions()==1,
+            "native TakeOrdered internal Single Shuffle differs");
+        candidate->phase_binding()->validate(*topk,*candidate->parent());
+        for(size_t i=0;i<specs_.size();++i)
+            partitions_.push_back(std::make_shared<NativeShuffledRDDPartition>(int32_t(i),specs_[i]));
+        return;
+    }
     if(collect_origin_) {
         const auto candidate=std::dynamic_pointer_cast<NativeCollectLimitRDD>(parent_);
         require(region()->fast_equals(*collect_origin_) && parent_->get_num_partitions()>1 && !hash_binding_ &&
@@ -557,6 +675,16 @@ NativeShuffledRDD::NativeShuffledRDD(std::shared_ptr<NativeBatchRDD> parent, e::
     for(size_t i=0;i<specs_.size();++i)
         partitions_.push_back(std::make_shared<NativeShuffledRDDPartition>(int32_t(i),specs_[i]));
 }
+const std::shared_ptr<const e::CollectLimitExec> &NativeShuffledRDD::collect_origin() const {
+    static const std::shared_ptr<const e::CollectLimitExec> empty;
+    const auto value=std::get_if<std::shared_ptr<const e::CollectLimitExec>>(&internal_origin_);
+    return value?*value:empty;
+}
+const std::shared_ptr<const e::TakeOrderedAndProjectExec> &NativeShuffledRDD::take_ordered_origin() const {
+    static const std::shared_ptr<const e::TakeOrderedAndProjectExec> empty;
+    const auto value=std::get_if<std::shared_ptr<const e::TakeOrderedAndProjectExec>>(&internal_origin_);
+    return value?*value:empty;
+}
 const NativeDataSourceRDD &NativeShuffledRDD::source_rdd() const {
     throw std::logic_error("Shuffle boundary has no fixed source RDD");
 }
@@ -588,8 +716,31 @@ const NativeDataSourceRDD &NativeJoinRDD::source_rdd() const { throw std::logic_
 std::vector<std::string> NativeJoinRDD::get_preferred_locations(const rdd::Partition &) const {
     throw std::logic_error("native Join preferred locations require actual Shuffle MapOutputTracker");
 }
+execution::SparkPlan::Attributes NativeRDDOutputLayout::actual_attributes(const NativeBatchRDD &owner) {
+    if(const auto topk=dynamic_cast<const NativeTakeOrderedRDD *>(&owner)) {
+        const auto actual=std::dynamic_pointer_cast<const e::TakeOrderedAndProjectExec>(owner.region());
+        require(actual && topk->phase_binding(),"native TakeOrdered layout requires its actual phase owner");
+        topk->phase_binding()->validate(*actual,*topk->parent());
+        return topk->phase_binding()->output_attributes();
+    }
+    if(const auto shuffle=dynamic_cast<const NativeShuffledRDD *>(&owner)) {
+        if(const auto &actual=shuffle->take_ordered_origin()) {
+            const auto producer=std::dynamic_pointer_cast<NativeTakeOrderedRDD>(shuffle->parent());
+            require(producer && producer->phase_binding()->scope()==NativeTakeOrderedScope::Candidate &&
+                owner.region()->fast_equals(*actual) && owner.get_num_partitions()==1 &&
+                shuffle->handle()->num_partitions()==1 && !shuffle->hash_binding() &&
+                dynamic_cast<const rdd::ConstantPartitioner *>(shuffle->dependency()->partitioner().get()) &&
+                shuffle->dependency()->rdd()==producer && producer->services()==owner.services() &&
+                producer->context()==owner.context(),"native TakeOrdered layout internal Shuffle owner differs");
+            shuffle->handle()->validate(shuffle->dependency());
+            producer->phase_binding()->validate(*actual,*producer->parent());
+            return actual_attributes(*producer);
+        }
+    }
+    return owner.region()->output();
+}
 NativeRDDOutputLayout::NativeRDDOutputLayout(std::shared_ptr<const NativeBatchRDD> owner,std::optional<Schema> storage)
-    : owner_(std::move(owner)),attributes_(owner_->region()->output()) {
+    : owner_(std::move(owner)),attributes_(actual_attributes(*owner_)) {
     if(attributes_.empty()) {
         const auto narrow=std::dynamic_pointer_cast<const NativeNarrowRDD>(owner_);
         const auto project=std::dynamic_pointer_cast<const e::ProjectExec>(owner_->region());
@@ -617,7 +768,7 @@ NativeRDDOutputLayout::NativeRDDOutputLayout(std::shared_ptr<const NativeBatchRD
     validate_storage_schema(schema_);
 }
 void NativeRDDOutputLayout::validate(const NativeBatchRDD &actual_owner,const Schema &schema) const {
-    require(owner_.get()==&actual_owner && same_attributes(actual_owner.region()->output(),attributes_) && schema==schema_,
+    require(owner_.get()==&actual_owner && same_attributes(actual_attributes(actual_owner),attributes_) && schema==schema_,
         "native output layout differs from actual RDD owner/physical schema");
 }
 void NativeRDDOutputLayout::validate_native(const NativeBatchRDD &actual_owner,d::LogicalOperator &root,const NativeRowDomainBinding &proof) const {
@@ -643,7 +794,7 @@ Schema native_rdd_task_output_schema(const NativeBatchRDD &rdd,const std::option
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchRDD &rdd, const std::optional<Schema> &storage_schema) {
     NativeRDDRegionSelection selection;selection.root=shared_owner(rdd);
     for (const auto &input:rdd.task_inputs()) selection.inputs.push_back({input.boundary,input.owner,{},
-        dynamic_cast<const NativeCollectLimitRDD *>(&rdd) && dynamic_cast<const NativeDataSourceRDD *>(input.owner.get())?
+        (dynamic_cast<const NativeCollectLimitRDD *>(&rdd) || dynamic_cast<const NativeTakeOrderedRDD *>(&rdd)) && dynamic_cast<const NativeDataSourceRDD *>(input.owner.get())?
             NativeRDDRegionInputRole::SourceComputationOutput:NativeRDDRegionInputRole::Boundary});
     return compile_native_rdd_region(selection,storage_schema);
 }
@@ -684,6 +835,57 @@ std::optional<std::vector<std::optional<uint32_t>>> native_ordered_local_input_m
     return mapping;
 }
 namespace {
+NativeRDDCompiledRegion compile_take_ordered_phase(const NativeTakeOrderedRDD &rdd,const NativeRDDRegionSelection &selection,
+        const std::optional<Schema> &storage_schema) {
+    const auto actual=std::dynamic_pointer_cast<const e::TakeOrderedAndProjectExec>(rdd.region());
+    require(actual && selection.inputs.size()==1 && selection.inputs[0].owner==rdd.parent() &&
+        selection.inputs[0].boundary==rdd.region()->children()[0],"native TakeOrdered requires its exact actual phase input owner");
+    const auto &input=selection.inputs[0];
+    require(input.role==(dynamic_cast<const NativeDataSourceRDD *>(input.owner.get())?
+        NativeRDDRegionInputRole::SourceComputationOutput:NativeRDDRegionInputRole::Boundary),
+        "native TakeOrdered requires its actual computed output input role");
+    require(input.owner->context()==rdd.context() && input.owner->services()==rdd.services(),
+        "native TakeOrdered cutoff belongs to another query");
+    const auto &binding=*rdd.phase_binding();binding.validate(*actual,*rdd.parent());
+    auto schema=native_rdd_task_output_schema(*input.owner,input.storage_schema);binding.input_layout()->validate(*input.owner,schema);
+    NativeTaskSource source;source.port=1;source.identity="__native_take_ordered_computed_input";source.schema=schema;
+    auto session=rdd.services()->open_compile_session();require(bool(session),"native TakeOrdered compile session unavailable");
+    auto &connection=session->connection();auto binder=d::Binder::CreateBinder(*connection.context);
+    NativeLogicalPlan plan;
+    plan.root=compile_native_boundary_input(connection,binding.input_layout()->business_attributes(),source,*binder,NativeInputProjection::identity());
+    plan.root=compile_native_take_ordered(connection,binding,std::move(plan.root),binder->GenerateTableIndex());
+    const auto row_domain=retain_native_row_domains(plan.root,*binder);
+    auto layout=std::make_shared<const NativeRDDOutputLayout>(native_rdd_output_layout(rdd,storage_schema));
+    layout->validate_native(rdd,*plan.root,row_domain);plan.root->ResolveOperatorTypes();plan.types=plan.root->types;
+    auto output=layout->storage_schema();for(const auto &field:output)plan.names.emplace_back(field.name);
+    auto fragment=serialize_native_topn_fragment(connection,plan,binding.scope()==NativeTakeOrderedScope::Candidate?
+        NativeTopNRole::Local:NativeTopNRole::Global);
+    auto checked=finalize_native_task_fragment(fragment,{source},std::move(output));
+    return {std::move(checked),1,{{0,1}},std::move(layout)};
+}
+// Internal Single read has the actual Candidate's complete qualified layout,
+// even when the original PP's final project drops keys or changes output width.
+NativeRDDCompiledRegion compile_take_ordered_shuffle(const NativeShuffledRDD &rdd,const NativeRDDRegionSelection &selection,
+        const std::optional<Schema> &storage_schema) {
+    require(rdd.take_ordered_origin() && selection.inputs.size()==1 && selection.inputs[0].owner.get()==&rdd &&
+        selection.inputs[0].boundary==rdd.region() && selection.inputs[0].role==NativeRDDRegionInputRole::Boundary,
+        "native TakeOrdered Shuffle requires its exact actual read boundary");
+    rdd.handle()->validate(rdd.dependency());
+    auto layout=std::make_shared<const NativeRDDOutputLayout>(native_rdd_output_layout(rdd,storage_schema));
+    layout->validate(rdd,rdd.input_schema());
+    require(!selection.inputs[0].storage_schema || *selection.inputs[0].storage_schema==rdd.input_schema(),
+        "native TakeOrdered Shuffle cannot replace its sealed producer schema");
+    NativeTaskSource source;source.port=1;source.identity="__native_take_ordered_shuffle_input";source.schema=rdd.input_schema();
+    auto session=rdd.services()->open_compile_session();require(bool(session),"native TakeOrdered Shuffle compile session unavailable");
+    auto &connection=session->connection();auto binder=d::Binder::CreateBinder(*connection.context);
+    NativeLogicalPlan plan;
+    plan.root=compile_native_boundary_input(connection,layout->business_attributes(),source,*binder,NativeInputProjection::identity());
+    const auto row_domain=retain_native_row_domains(plan.root,*binder);layout->validate_native(rdd,*plan.root,row_domain);
+    plan.root->ResolveOperatorTypes();plan.types=plan.root->types;auto output=layout->storage_schema();
+    for(const auto &field:output)plan.names.emplace_back(field.name);
+    auto checked=finalize_native_task_fragment(serialize_native_fragment(connection,plan),{source},std::move(output));
+    return {std::move(checked),1,{{0,1}},std::move(layout)};
+}
 NativeRDDCompiledRegion compile_collect_phase(const NativeCollectLimitRDD &rdd,const NativeRDDRegionSelection &selection,
         const std::optional<Schema> &storage_schema) {
     const auto node=std::dynamic_pointer_cast<const e::CollectLimitExec>(rdd.region());
@@ -715,6 +917,10 @@ NativeRDDCompiledRegion compile_collect_phase(const NativeCollectLimitRDD &rdd,c
 }
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection &selection,
         const std::optional<Schema> &storage_schema) {
+    if(const auto topk=std::dynamic_pointer_cast<const NativeTakeOrderedRDD>(selection.root))
+        return compile_take_ordered_phase(*topk,selection,storage_schema);
+    if(const auto shuffle=std::dynamic_pointer_cast<const NativeShuffledRDD>(selection.root); shuffle && shuffle->take_ordered_origin())
+        return compile_take_ordered_shuffle(*shuffle,selection,storage_schema);
     if(const auto collect=std::dynamic_pointer_cast<const NativeCollectLimitRDD>(selection.root))
         return compile_collect_phase(*collect,selection,storage_schema);
     const auto local=std::dynamic_pointer_cast<const NativeLocalTableRDD>(selection.root);
@@ -1281,6 +1487,29 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::collect_limit(
     auto dependency=NativeBatchShuffleDependency::create(native,std::make_shared<rdd::ConstantPartitioner>(),roles);
     auto shuffle=std::shared_ptr<NativeShuffledRDD>(new NativeShuffledRDD(native,node->clone(),std::move(dependency),services_,{},std::dynamic_pointer_cast<const e::CollectLimitExec>(node->clone())));
     return phase(NativeCollectLimitScope::Final,shuffle);
+}
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::take_ordered(
+        std::shared_ptr<const e::TakeOrderedAndProjectExec> node,BatchRDDPtr parent) const {
+    auto native=std::dynamic_pointer_cast<NativeBatchRDD>(parent);
+    require(node && native && native->services()==services_ && native->context()==context_,
+        "native TakeOrdered requires its actual same-query parent RDD");
+    (void)take_ordered_bounds(*node,NativeTakeOrderedScope::Candidate);
+    require_take_ordered_child(*node,*native);
+    require(!node->child()->output().empty() && !node->output().empty() && native->get_num_partitions()>0,
+        "native TakeOrdered requires nonempty partition and business domains");
+    auto session=services_->open_compile_session();require(bool(session),"native TakeOrdered compile session unavailable");
+    const auto phase=[&](NativeTakeOrderedScope scope,const std::shared_ptr<NativeBatchRDD> &input) {
+        auto binding=std::shared_ptr<const NativeTakeOrderedBinding>(new NativeTakeOrderedBinding(session->connection(),*node,scope,input));
+        return std::shared_ptr<NativeTakeOrderedRDD>(new NativeTakeOrderedRDD(input,node->clone(),services_,std::move(binding)));
+    };
+    if(native->get_num_partitions()==1)return phase(NativeTakeOrderedScope::Final,native);
+    native=phase(NativeTakeOrderedScope::Candidate,native);
+    NativeBatchShuffleDependency::Options roles;roles.serializer=std::shared_ptr<serializer::Serializer>{};
+    roles.shuffle_writer_processor=std::shared_ptr<shuffle::ShuffleWriteProcessor>{};
+    auto dependency=NativeBatchShuffleDependency::create(native,std::make_shared<rdd::ConstantPartitioner>(),roles);
+    auto shuffle=std::shared_ptr<NativeShuffledRDD>(new NativeShuffledRDD(native,node->clone(),std::move(dependency),services_,{},
+        std::dynamic_pointer_cast<const e::TakeOrderedAndProjectExec>(node->clone())));
+    return phase(NativeTakeOrderedScope::Final,shuffle);
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::limit(
         std::shared_ptr<const e::BaseLimitExec> node,BatchRDDPtr parent) const {

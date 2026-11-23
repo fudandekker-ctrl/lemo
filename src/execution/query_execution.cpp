@@ -94,6 +94,13 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
         const auto sort=std::dynamic_pointer_cast<const SortExec>(node);
         const bool native_sort=sort && (!sort->global() ||
             std::dynamic_pointer_cast<const c::SinglePartition>(sort->child()->output_partitioning()));
+        if(const auto topk=std::dynamic_pointer_cast<const TakeOrderedAndProjectExec>(node)) {
+            if(!topk->output().empty() && !topk->child()->output().empty() && topk->children().size()==1 &&
+                !topk->sort_order().empty() && topk->limit()>0 && topk->offset()>=0 && topk->offset()<topk->limit()) {
+                visit(topk->child());return;
+            }
+            throw UnsupportedQueryExecutionPath("native TakeOrdered bounds or business domain are not qualified");
+        }
         if(const auto collect=std::dynamic_pointer_cast<const CollectLimitExec>(node)) {
             if(!collect->output().empty() && collect->children().size()==1 && collect->offset()>=0 &&
                 ((collect->limit()>0 && collect->offset()<=collect->limit()) ||

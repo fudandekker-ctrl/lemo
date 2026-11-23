@@ -26,3 +26,9 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_sort(duckdb::Connecti
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_limit(
     const execution::BaseLimitExec &,duckdb::unique_ptr<duckdb::LogicalOperator>);
 } // namespace cspark
+
+namespace cspark {
+class NativeTakeOrderedBinding;
+duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_take_ordered(duckdb::Connection &,
+    const NativeTakeOrderedBinding &,duckdb::unique_ptr<duckdb::LogicalOperator>,duckdb::TableIndex);
+}

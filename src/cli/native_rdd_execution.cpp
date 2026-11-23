@@ -80,7 +80,20 @@ void validate_shuffle(const std::shared_ptr<NativeShuffledRDD> &shuffle) {
     shuffle->handle()->validate(dependency);
     const auto physical = std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(shuffle->region());
     const auto &collect = shuffle->collect_origin();
-    if (collect) {
+    const auto &topk = shuffle->take_ordered_origin();
+    require(!(collect && topk), "native internal Gather has conflicting closed origins");
+    if (topk) {
+        const auto candidate=std::dynamic_pointer_cast<NativeTakeOrderedRDD>(parent);
+        require(!physical && shuffle->region()->fast_equals(*topk) && candidate &&
+            candidate->phase_binding()->scope()==NativeTakeOrderedScope::Candidate &&
+            candidate->phase_binding()->actual()->fast_equals(*topk) && parent->get_num_partitions()>1,
+            "native TopK Gather lost its actual candidate origin/domain");
+        candidate->phase_binding()->validate(*topk,*candidate->parent());
+        const auto candidate_layout=native_rdd_output_layout(*candidate);
+        candidate_layout.validate(*candidate,shuffle->input_schema());
+        require(same_attributes(candidate_layout.business_attributes(),topk->child()->output()),
+            "native TopK Gather must retain the entire actual child output");
+    } else if (collect) {
         require(!physical && shuffle->region()->fast_equals(*collect) &&
             same_attributes(collect->output(), parent->region()->output()) && parent->get_num_partitions() > 1,
             "native Collect Gather lost its actual internal origin/domain");
@@ -101,7 +114,7 @@ void validate_shuffle(const std::shared_ptr<NativeShuffledRDD> &shuffle) {
         "native Shuffle does not match its selected physical Exchange");
     require(shuffle->input_schema() == native_rdd_task_output_schema(*parent),
         "native Shuffle input schema differs from its producer output");
-    const auto partitioning = collect ? collect->output_partitioning() : physical->output_partitioning();
+    const auto partitioning = topk ? topk->output_partitioning() : collect ? collect->output_partitioning() : physical->output_partitioning();
     const auto single = std::dynamic_pointer_cast<const c::SinglePartition>(partitioning);
     const auto hash = std::dynamic_pointer_cast<const c::HashPartitioning>(partitioning);
     const auto binding = shuffle->hash_binding();
@@ -257,6 +270,15 @@ std::vector<Region> regions(const std::shared_ptr<NativeBatchRDD> &root) {
             require(source->dependencies()->empty(),"native Source has unexpected dependencies");
         } else if (const auto shuffle=std::dynamic_pointer_cast<NativeShuffledRDD>(boundary)) {
             validate_shuffle(shuffle);region.parents={visit(shuffle->parent())};
+        } else if (const auto topk=std::dynamic_pointer_cast<NativeTakeOrderedRDD>(boundary)) {
+            require(current==boundary && region.steps.empty() &&
+                bool(std::dynamic_pointer_cast<NativeTakeOrderedRDD>(root)),
+                "native TopK EP supports its actual root pipeline phases only");
+            one_to_one(topk,topk->parent());
+            const auto actual=std::dynamic_pointer_cast<const e::TakeOrderedAndProjectExec>(topk->region());
+            require(actual && topk->phase_binding(),"native TopK requires its actual typed phase");
+            topk->phase_binding()->validate(*actual,*topk->parent());
+            region.parents={visit(topk->parent())};
         } else if (const auto collect=std::dynamic_pointer_cast<NativeCollectLimitRDD>(boundary)) {
             require(current == boundary && region.steps.empty(), "native Collect phases cannot acquire unrelated local steps");
             one_to_one(collect,collect->parent());
@@ -401,6 +423,29 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
             require(fact.second || fact.first->second.type.EqualsIncludingCollation(attribute->data_type()),"native Sort key ExprId has conflicting native order type");
         }
     }
+    // TopK order facts come from its actual sealed phase, never a fake SortExec
+    // or a same-name/type match. Candidate and Final bind the full child layout.
+    for(const auto &region:lineage) if(const auto topk=std::dynamic_pointer_cast<NativeTakeOrderedRDD>(region.boundary)) {
+        const auto &certificate=*topk->phase_binding();
+        certificate.validate(*certificate.actual(),*topk->parent());
+        const auto &attributes=certificate.input_layout()->business_attributes();
+        require(certificate.orders().size()==certificate.input_ordinals().size(),"native TopK certificate key dimensions differ");
+        for(size_t i=0;i<certificate.orders().size();++i) {
+            const auto ordinal=certificate.input_ordinals().at(i);
+            const auto &order=certificate.orders().at(i);
+            const auto reference=std::dynamic_pointer_cast<const c::AttributeReference>(order->child());
+            require(ordinal<attributes.size() && reference && reference->expr_id()==attributes[ordinal]->expr_id() &&
+                order->native_binding() && order->binding_matches_input(),"native TopK key lacks actual input binding");
+            const auto &binding=*order->native_binding();
+            require(binding.input_type.EqualsIncludingCollation(attributes[ordinal]->data_type()) &&
+                binding.prepared_type.EqualsIncludingCollation(binding.input_type) && !native_value_codec_type(binding.input_type),
+                "native TopK key requires the qualified direct scalar order domain");
+            const auto &attribute=attributes[ordinal];
+            const auto fact=order_columns.emplace(attribute->expr_id(),OrderFact{attribute->data_type(),native_physical::comparison(attribute->data_type())});
+            require(fact.second || fact.first->second.type.EqualsIncludingCollation(attribute->data_type()),
+                "native TopK ExprId has conflicting native order facts");
+        }
+    }
     std::unordered_map<c::ExprId,std::shared_ptr<const NativeAggregateStateBinding>,c::ExprIdHash> state_columns;
     bool has_aggregate=false;
     for(const auto &region:lineage) if(const auto aggregate=std::dynamic_pointer_cast<NativeAggregateRDD>(region.boundary)) {
@@ -439,6 +484,30 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
             if(output[i]->expr_id()==actual->expr_id())continue;
             const auto inserted=direct_aliases.emplace(output[i]->expr_id(),actual->expr_id());
             require(inserted.second || inserted.first->second==actual->expr_id(),"native Project alias has conflicting actual input occurrences");
+        }
+    }
+    for(const auto &region:lineage) if(const auto topk=std::dynamic_pointer_cast<NativeTakeOrderedRDD>(region.root)) {
+        const auto &phase=*topk->phase_binding();
+        if(phase.scope()!=NativeTakeOrderedScope::Final)continue;
+        phase.validate(*phase.actual(),*topk->parent());
+        const auto &input=phase.input_layout()->business_attributes();
+        const auto output=phase.output_attributes();
+        const auto &projects=phase.actual()->project_list();
+        require(output.size()==projects.size(),"native TopK Final project/output width differs");
+        for(size_t i=0;i<projects.size();++i) {
+            c::Expression::Ptr expression=projects[i];
+            while(const auto alias=std::dynamic_pointer_cast<const c::Alias>(expression))expression=alias->child();
+            const auto reference=std::dynamic_pointer_cast<const c::AttributeReference>(expression);
+            if(!reference)continue; // Computed Final expressions keep their own ValueId.
+            const auto found=std::find_if(input.begin(),input.end(),[&](const auto &attribute) {
+                return reference->expr_id()==attribute->expr_id();
+            });
+            require(found!=input.end() && matching_reference(*reference,**found),
+                "native TopK Final direct projection lost its actual input occurrence");
+            if(output[i]->expr_id()==(*found)->expr_id())continue;
+            const auto inserted=direct_aliases.emplace(output[i]->expr_id(),(*found)->expr_id());
+            require(inserted.second || inserted.first->second==(*found)->expr_id(),
+                "native TopK Final alias has conflicting actual value identity");
         }
     }
     // Hash facts can originate downstream of an Alias; ordering facts normally
@@ -581,6 +650,9 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         const bool join_body=join && region.root==join;
         const auto sort=std::dynamic_pointer_cast<const e::SortExec>(region.boundary->region());
         const bool sort_body=sort && region.root==region.boundary;
+        const auto topk=std::dynamic_pointer_cast<NativeTakeOrderedRDD>(region.boundary);
+        const bool topk_body=topk && region.root==topk;
+        const bool topk_final=topk_body && topk->phase_binding()->scope()==NativeTakeOrderedScope::Final;
         const auto collect=std::dynamic_pointer_cast<NativeCollectLimitRDD>(region.boundary);
         const bool collect_body=collect && region.root==collect;
         const bool collect_final=collect_body && collect->phase_binding()->scope()==NativeCollectLimitScope::Final;
@@ -598,7 +670,10 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         const bool final=ordinal+1==lineage.size();
         const auto layout=std::make_shared<const NativeRDDOutputLayout>(
             native_rdd_output_layout(*region.root,final?storage_output_schema:std::optional<Schema>{}));
-        require(layout->owner().get()==region.root.get() && same_attributes(layout->business_attributes(),region.root->region()->output()),
+        layout->validate(*region.root,layout->storage_schema());
+        const bool actual_phase_layout=topk_body || (shuffle && shuffle->take_ordered_origin());
+        require(layout->owner().get()==region.root.get() &&
+            (actual_phase_layout || same_attributes(layout->business_attributes(),region.root->region()->output())),
             "native output layout belongs to another RDD or physical output");
         const auto output_schema=layout->storage_schema();
         if(local_body) {
@@ -658,7 +733,7 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
             } else {
                 const auto &parent=outputs.at(region.parents.at(0));
                 if(shuffle) require(parent.schema==shuffle->input_schema(),"native Shuffle input schema drifted");
-                const auto domain=collect_final ? p::ConsumptionDomain::Complete : final_aggregate ? (aggregate->phase_binding()->group_input_ordinals().empty() ?
+                const auto domain=(collect_final || topk_final) ? p::ConsumptionDomain::Complete : final_aggregate ? (aggregate->phase_binding()->group_input_ordinals().empty() ?
                     p::ConsumptionDomain::Complete:p::ConsumptionDomain::CoPartitioned):p::ConsumptionDomain::PerPartition;
                 add_input(0,parent.ref,parent.output,parent.schema,domain);
             }
@@ -689,6 +764,33 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
                 } else {
                     request.kind=p::PhysicalNodeKind::PartialAggregate;request.selected_node=std::make_shared<p::PartialAggregateNode>(description,spec);
                 }
+            } else if(topk_body) {
+                const auto &certificate=*topk->phase_binding();
+                certificate.validate(*certificate.actual(),*topk->parent());
+                const auto &input=description.inputs[0];
+                const auto &input_layout=*outputs.at(region.parents[0]).layout;
+                require(same_attributes(input_layout.business_attributes(),certificate.input_layout()->business_attributes()),
+                    "native TopK input differs from its actual phase layout");
+                p::TopNSpec spec;
+                spec.order.scope=topk_final?p::OrderScope::Global:p::OrderScope::PartitionLocal;
+                spec.slice.limit=certificate.count();spec.slice.offset=certificate.skip();
+                spec.slice.role=topk_final?p::SliceRole::GlobalFinal:p::SliceRole::LocalCandidate;
+                for(size_t i=0;i<certificate.orders().size();++i) {
+                    const auto &order=certificate.orders()[i];
+                    const auto ordinal=input_layout.business_to_storage().at(certificate.input_ordinals()[i]);
+                    const auto &column=input.columns.at(ordinal);
+                    const auto attribute=input_layout.business_attributes().at(certificate.input_ordinals()[i]);
+                    const auto fact=order_columns.find(attribute->expr_id());
+                    require(fact!=order_columns.end() && fact->second.type.EqualsIncludingCollation(attribute->data_type()),
+                        "native TopK lost its authenticated actual key facts");
+                    spec.order.keys.push_back({{input.producer,ordinal,column.value},!order->direction().is_ascending(),
+                        order->null_ordering().is_nulls_first(),fact->second.comparison});
+                }
+                NativeTopNContract native_topn{topk_final?NativeTopNRole::Global:NativeTopNRole::Local,
+                    *spec.slice.limit,spec.slice.offset,{}};
+                for(const auto &key:spec.order.keys)native_topn.keys.push_back({key.value.ordinal,key.descending,key.nulls_first});
+                request.topn=std::move(native_topn);
+                request.kind=p::PhysicalNodeKind::TopN;request.selected_node=std::make_shared<p::TopNNode>(description,spec);
             } else if(collect_body) {
                 const auto &certificate=*collect->phase_binding();
                 const auto actual=std::dynamic_pointer_cast<const e::CollectLimitExec>(collect->region());
@@ -839,6 +941,11 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         } else if(local_body) {
             selection=NativeRDDRegionSelection{region.root,{{region.root->region()->children()[0],local_owner->parent(),
                 outputs.at(region.parents[0]).schema,NativeRDDRegionInputRole::OrderedLocalInput}}};
+        } else if(topk_body) {
+            const auto parent=topk->parent();
+            selection=NativeRDDRegionSelection{region.root,{{region.root->region()->children()[0],parent,
+                outputs.at(region.parents[0]).schema,std::dynamic_pointer_cast<NativeDataSourceRDD>(parent)?
+                    NativeRDDRegionInputRole::SourceComputationOutput:NativeRDDRegionInputRole::Boundary}}};
         } else if(collect_body) {
             const auto parent=collect->parent();
             selection=NativeRDDRegionSelection{region.root,{{region.root->region()->children()[0],parent,outputs.at(region.parents[0]).schema,

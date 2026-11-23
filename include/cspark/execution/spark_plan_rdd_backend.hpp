@@ -14,6 +14,7 @@ class FilterExec;
 class SortExec;
 class BaseLimitExec;
 class CollectLimitExec;
+class TakeOrderedAndProjectExec;
 namespace datasources::v2 { class BatchScanExec; }
 // Query-owned typed execution collaborator, not a planning/strategy callback.
 // Installed on the final prepared physical clone before execute's LazyTry starts.
@@ -45,6 +46,9 @@ public:
     }
     virtual BatchRDDPtr collect_limit(std::shared_ptr<const CollectLimitExec>, BatchRDDPtr) const {
         throw std::logic_error("CollectLimit requires its actual native phase backend");
+    }
+    virtual BatchRDDPtr take_ordered(std::shared_ptr<const TakeOrderedAndProjectExec>, BatchRDDPtr) const {
+        throw std::logic_error("TakeOrdered requires its actual native phase backend");
     }
     virtual BatchRDDPtr sort(std::shared_ptr<const SortExec>, BatchRDDPtr) const {
         throw std::logic_error("Sort requires the complete DuckDB Task backend");

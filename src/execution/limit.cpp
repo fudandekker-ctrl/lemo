@@ -175,6 +175,8 @@ SparkPlan::JsonFields TakeOrderedAndProjectExec::json_fields() const {
     return {{"limit", std::to_string(limit_)}, {"offset", std::to_string(offset_)}, {"sortOrder", order + ']'}, {"projectList", projects + ']'}};
 }
 SparkPlan::BatchRDDPtr TakeOrderedAndProjectExec::do_execute() const {
-    throw std::logic_error("TakeOrdered requires distributed native candidate/merge Task lowering");
+    auto result=rdd_backend()->take_ordered(std::dynamic_pointer_cast<const TakeOrderedAndProjectExec>(self()),child()->execute());
+    if(!result)throw std::logic_error("TakeOrdered RDD backend returned null");
+    return result;
 }
 } // namespace cspark::execution
