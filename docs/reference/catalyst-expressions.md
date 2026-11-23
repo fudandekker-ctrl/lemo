@@ -755,13 +755,25 @@ BinaryArithmetic 的其余具体节点、完整数学族、任意 n 项 canonica
 
 
 
+<a id="reorder-associative-qualification"></a>
 ### ReorderAssociativeOperator 的原生重排资格依赖：已核源，尚未移植
 
 已完整核对固定 Spark `optimizer/expressions.scala:238–307`、`ReorderAssociativeOperatorSuite.scala`，并补核 `arithmetic.scala`；三份SHA256/blob对固定inventory一致。源按关系节点独立收集Aggregate grouping ExpressionSet，向下改写 deterministic integral Add/Multiply；flatten遇grouping表达式停止，叶子从左到右分离literal/others，各自左折叠，以根EvalMode重建，保留+0、*1及nullable下*0的边界。源272行明确TODO尚未禁止混failOnError；不能写成上游已保证同模式。suite含ANSI分支结构预期，不是已运行的溢出等价证明。
 
 现有唯一真实 NativeBinaryArithmeticDefinition 的实现 `catalyst_arithmetic.cpp:174` 明确 `can_reassociate=false`，且仅支持ANSI绑定；同文件的literal上下文/原始domain/转换和恢复合同仍须保留。已读 [binary_arithmetic_test](../../tests/duckdb/binary_arithmetic_test.cpp) 的177–204真实native求值断言：`MAX+(1+-1)`与`(MAX+1)+-1`、`MAX*(2*0)`与`(MAX*2)*0`的成功/overflow不同；本轮未重跑该历史入口，不将源码断言写成新增通过证据。Spark ANSI自己同样使用addExact/multiplyExact（固定arithmetic.scala445–448、594–603），差异在于其源重排规则没有按同等异常资格限制，不能简化成“Spark都wrap、DuckDB才checked”。
 
+本批新增[精确源命中资格测试](../../tests/duckdb/reorder_associative_qualification_test.cpp)，只手工构造源flatten/partition/reduce的候选，不安装生产Rule。`(x+1)+(-1) → x+(1+-1)`、`(x*2)*0 → x*(2*0)`在INTEGER MAX下，真实native ExpressionExecutor由overflow变为值；两树输出类型/annotations一致、没有Cast阻断，provider仍保持can_reassociate=false。完整Task经DuckDB局部优化的实际观测则分别两边都为MAX、两边都为0，并与独立SQL原式/候选逐一对照；**未证明完整Task或Spark默认流水线存在该差异**。safe/NULL、grouping ExpressionSet、literal-context Cast屏障、stale binding拒绝和throwing-child乘零均有断言；真实provider保守nullable使源非空乘零整支消除当前不可达，不伪造provider扩大结论。[首轮](../../runs/test-runner/20261123-floating-tag-reorder-final/report.json)与[r2](../../runs/test-runner/20261123-floating-tag-reorder-final-r2/report.json)错误预设Task仍会overflow而失败；保留direct硬断言，Task改为独立SQL对照并记录真实结果后，[最终r3通过](../../runs/test-runner/20261123-floating-tag-reorder-final-r3/report.json)。未改产品、降低输入或启用规则；原生候选重建及完整等价资格仍是必要主干阻塞。
+
 **待办/完成条件（原owner即本节，涉及optimizer与native_planning）：** 迁入源完整结构算法前，补真实的重建/等价资格接缝，保持原类型/annotations、literal绑定上下文、错误及求值边界；对一般checked链不能直接放开。不得翻转can_reassociate、伪造provider或换无检查内核来通过源结构预期；如需偏离源的适用域，先说明精确差异和最小适配再讨论。仅做a+0/a*1不能冒称完整literal重聚合已迁移；该必要依赖继续计入最终目标，不安装空Rule或扩大历史绿测结论。
+
+<a id="floating-point-normalization"></a>
+### 浮点归一必要前置：透明标记已迁，归一算法仍缺
+
+固定 Spark **4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`** 的 `constraintExpressions.scala:24–30,66–69` 已实际核读：[TaggingExpression与KnownFloatingPointNormalized](../../include/cspark/catalyst/expressions/constraint_expressions.hpp)及[复制实现](../../src/catalyst/expressions/constraint_expressions.cpp)保留UnaryExpression、唯一child、类型/nullable透传与具体节点身份；本地独立type_annotations同步透传，避免嵌套schema丢失。原eval/codegen直接委托child，本项目由[真实native compiler](../../src/native_planning/catalyst_expression.cpp)在同一编译作用域调用compile_child一次，没有新计算、normalization、导出或物化。标记本身不证明其child已经归一，也不改变负零或NaN值。
+
+[专属测试](../../tests/catalyst/constraint_expressions_test.cpp)覆盖引用、traits、复制、Origin/tag、类型附件、NULL、负零、未知child拒绝，以及真实native volatile/fallible测试probe的单次求值和首次错误透传。[首轮三项](../../runs/test-runner/20261123-floating-tag-reorder-final/report.json)中模块边界通过，两新增夹具失败；marker夹具误用native Value普通相等比较NULL，改用NotDistinctFrom后，[r2标记测试通过](../../runs/test-runner/20261123-floating-tag-reorder-final-r2/report.json)。测试使用system catalog中的专属fixture函数，不代表完整UDF或NormalizeFloatingNumbers已支持；未验证完整Task/Join/Window/Shuffle。
+
+**原owner必要待办：** 已实际核读完整 `NormalizeFloatingNumbers.scala`、`NormalizeFloatingPointNumbersSuite.scala` 及Tagging原定义。原规则只改Window partition及equi-Join keys，聚合键归AggUtils；完整递归需要NormalizeNaNAndZero、TransformValues及现有ArrayTransform/结构与条件节点，当前前两项缺失。固定DuckDB浮点hash内部的FloatingPointEqualityTransform不能冒充可输出canonical浮点列。下一独立包先完成FLOAT/DOUBLE原生normalizer：单次child、NULL/错误/volatile透传、canonical NaN/正零及其它值位保持、snapshot恢复和真实Task；主线程确定接口后再委派，不在规划器实现逐行浮点计算。原规则、完整默认收尾组、Join/Window/Shuffle equality/hash资格与生产接线仍缺，不能因透明标记迁入而升级模块。
 
 <a id="unary-math"></a>
 ## UnaryMathExpression / UnaryLogExpression 与具体节点

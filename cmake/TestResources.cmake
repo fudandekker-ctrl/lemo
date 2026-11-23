@@ -134,6 +134,8 @@ cspark_label_tests(resource_1
   catalyst_optimize_update_fields
   catalyst_unary_arithmetic
   catalyst_binary_arithmetic
+  catalyst_reorder_associative_qualification
+  catalyst_constraint_expressions
   catalyst_date_days
   catalyst_datetime_coercion
   catalyst_implicit_type_coercion

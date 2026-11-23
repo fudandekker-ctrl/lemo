@@ -320,6 +320,8 @@ cspark_label_tests(it
   catalyst_optimize_update_fields
   catalyst_unary_arithmetic
   catalyst_binary_arithmetic
+  catalyst_reorder_associative_qualification
+  catalyst_constraint_expressions
   catalyst_date_days
   catalyst_datetime_coercion
   catalyst_implicit_type_coercion
@@ -702,6 +704,8 @@ cspark_label_tests(plan
   catalyst_optimize_update_fields
   catalyst_unary_arithmetic
   catalyst_binary_arithmetic
+  catalyst_reorder_associative_qualification
+  catalyst_constraint_expressions
   catalyst_date_days
   catalyst_datetime_coercion
   catalyst_implicit_type_coercion

@@ -100,7 +100,7 @@ target_include_directories(cspark_duckdb_types SYSTEM PUBLIC "${DUCKDB_ROOT}/sou
 target_link_libraries(cspark_duckdb_types PUBLIC cspark_common "${DUCKDB_LIBRARY}")
 cspark_module(cspark_duckdb_semantics src/duckdb/lambda.cpp src/duckdb/local_relation_data.cpp src/duckdb/expression_definition.cpp src/duckdb/semantic.cpp src/duckdb/array_item.cpp src/duckdb/order.cpp src/duckdb/grouping.cpp)
 target_link_libraries(cspark_duckdb_semantics PUBLIC cspark_duckdb_types)
-cspark_module(cspark_catalyst_expressions src/catalyst/expressions/regexp_expressions.cpp src/catalyst/expressions/datetime_expressions.cpp src/catalyst/expressions/nth_value.cpp src/catalyst/expressions/ranking_window_functions.cpp src/catalyst/expressions/least.cpp src/catalyst/expressions/replicate_rows.cpp src/catalyst/expressions/with.cpp src/catalyst/expressions/map_sort.cpp src/catalyst/expressions/collation_key.cpp src/catalyst/expressions/grouping.cpp src/catalyst/expressions/sub_expr_utils.cpp src/catalyst/expressions/expression_info.cpp src/catalyst/analysis/unresolved_function.cpp src/catalyst/util/string_utils.cpp src/catalyst/expressions/string_expressions.cpp src/catalyst/expressions/higher_order_functions.cpp  src/catalyst/expressions/lambda_function.cpp src/catalyst/analysis/alias_resolution.cpp src/catalyst/analysis/unresolved_alias.cpp
+cspark_module(cspark_catalyst_expressions src/catalyst/expressions/regexp_expressions.cpp src/catalyst/expressions/datetime_expressions.cpp src/catalyst/expressions/nth_value.cpp src/catalyst/expressions/ranking_window_functions.cpp src/catalyst/expressions/least.cpp src/catalyst/expressions/constraint_expressions.cpp src/catalyst/expressions/replicate_rows.cpp src/catalyst/expressions/with.cpp src/catalyst/expressions/map_sort.cpp src/catalyst/expressions/collation_key.cpp src/catalyst/expressions/grouping.cpp src/catalyst/expressions/sub_expr_utils.cpp src/catalyst/expressions/expression_info.cpp src/catalyst/analysis/unresolved_function.cpp src/catalyst/util/string_utils.cpp src/catalyst/expressions/string_expressions.cpp src/catalyst/expressions/higher_order_functions.cpp  src/catalyst/expressions/lambda_function.cpp src/catalyst/analysis/alias_resolution.cpp src/catalyst/analysis/unresolved_alias.cpp
   src/catalyst/expressions/pretty_attribute.cpp src/catalyst/expressions/objects/assert_not_null.cpp src/catalyst/util/pretty_expression.cpp src/catalyst/expressions/expr_id.cpp
   src/catalyst/expressions/metadata.cpp src/catalyst/expressions/type_annotations.cpp src/catalyst/expressions/metadata_attribute.cpp
   src/catalyst/expressions/attribute_resolution.cpp src/catalyst/expressions/attribute_name_parser.cpp
@@ -1540,6 +1540,14 @@ if(BUILD_TESTING)
   add_test(NAME catalyst_date_days COMMAND catalyst_date_days_test)
   set_tests_properties(catalyst_date_days PROPERTIES TIMEOUT 30)
 
+  add_executable(catalyst_constraint_expressions_test tests/catalyst/constraint_expressions_test.cpp)
+  target_link_libraries(catalyst_constraint_expressions_test PRIVATE cspark_catalyst_duckdb)
+  add_test(NAME catalyst_constraint_expressions COMMAND catalyst_constraint_expressions_test)
+  set_tests_properties(catalyst_constraint_expressions PROPERTIES TIMEOUT 60)
+  add_executable(catalyst_reorder_associative_qualification_test tests/duckdb/reorder_associative_qualification_test.cpp)
+  target_link_libraries(catalyst_reorder_associative_qualification_test PRIVATE cspark_spark_task)
+  add_test(NAME catalyst_reorder_associative_qualification COMMAND catalyst_reorder_associative_qualification_test)
+  set_tests_properties(catalyst_reorder_associative_qualification PROPERTIES TIMEOUT 60)
   add_executable(catalyst_binary_arithmetic_test tests/duckdb/binary_arithmetic_test.cpp)
   target_link_libraries(catalyst_binary_arithmetic_test PRIVATE cspark_catalyst_optimizer cspark_spark_task cspark_catalyst_analysis)
   add_test(NAME catalyst_binary_arithmetic COMMAND catalyst_binary_arithmetic_test)

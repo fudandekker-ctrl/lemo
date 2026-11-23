@@ -17,6 +17,7 @@
 #include <duckdb/planner/expression_iterator.hpp>
 #include "cspark/catalyst/expressions/literal.hpp"
 #include "cspark/catalyst/expressions/collection_operations.hpp"
+#include "cspark/catalyst/expressions/constraint_expressions.hpp"
 #include "cspark/catalyst/expressions/higher_order_functions.hpp"
 #include "cspark/catalyst/expressions/string_expressions.hpp"
 #include "cspark/catalyst/expressions/boolean_expressions.hpp"
@@ -414,6 +415,10 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
     d::unique_ptr<d::Expression> result;
     if (auto literal = std::dynamic_pointer_cast<const c::Literal>(expression)) {
         result = d::make_uniq<d::BoundConstantExpression>(literal->value());
+    } else if (auto tag = std::dynamic_pointer_cast<const c::TaggingExpression>(expression)) {
+        // constraintExpressions.scala:24-30 delegates evaluation/codegen to
+        // the child. This marker neither computes nor certifies normalization.
+        result = compile_child(tag->child());
     } else if (auto least = std::dynamic_pointer_cast<const c::Least>(expression)) {
         result = restore_native_least(connection_, *least);
         d::vector<d::unique_ptr<d::Expression>> arguments;
