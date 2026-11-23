@@ -22,6 +22,7 @@
 #include "cspark/catalyst/optimizer/join_selection_helper.hpp"
 #include "cspark/execution/joins/broadcast_hash_join_exec.hpp"
 #include <limits>
+#include <optional>
 namespace cspark::execution {
 class PlanLater final : public LeafExecNode {
 public:
@@ -55,8 +56,8 @@ public:
     Aggregation(aggregate::AggUtils::NodeFactory, NormalizeKey);
     Candidates apply(const catalyst::LogicalPlan::Ptr &) const override;
 private:
-    aggregate::AggUtils aggregates_;
-    NormalizeKey normalize_key_;
+    const std::optional<aggregate::AggUtils> aggregates_;
+    const NormalizeKey normalize_key_;
 };
 // Fixed SparkStrategies.JoinSelection. Session SQLConf is an immutable query
 // snapshot; native equality/hash and ordering eligibility are backend contracts.

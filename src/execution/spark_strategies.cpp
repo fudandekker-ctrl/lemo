@@ -59,13 +59,17 @@ bool PlanLater::same_parameters(const SparkPlan &other) const { return plan_->fa
 SparkPlan::BatchRDDPtr PlanLater::do_execute() const { throw std::logic_error("PlanLater is not executable"); }
 SparkStrategy::PhysicalPtr SparkStrategy::plan_later(const catalyst::LogicalPlan::Ptr &plan) const { return std::make_shared<PlanLater>(plan); }
 Aggregation::Aggregation(aggregate::AggUtils::NodeFactory factory, NormalizeKey normalize_key)
-    : aggregates_(std::move(factory)), normalize_key_(std::move(normalize_key)) {
-    if (!normalize_key_) throw std::invalid_argument("Aggregation requires explicit backend key normalization");
-}
+    : aggregates_(factory ? std::optional<aggregate::AggUtils>(std::in_place, std::move(factory))
+                          : std::optional<aggregate::AggUtils>{}),
+      normalize_key_(std::move(normalize_key)) {}
 Aggregation::Candidates Aggregation::apply(const catalyst::LogicalPlan::Ptr &plan) const {
     namespace c = catalyst;
     const auto extracted = c::PhysicalAggregation::unapply(plan);
     if (!extracted) return {};
+    // Match the source PhysicalAggregation branch before demanding its native
+    // collaborators. An unrelated read strategy must not need aggregate code.
+    if (!aggregates_) throw std::invalid_argument("AggUtils requires an explicit native aggregate node factory");
+    if (!normalize_key_) throw std::invalid_argument("Aggregation requires explicit backend key normalization");
     aggregate::AggUtils::AggregateList distinct, ordinary;
     std::vector<c::ExpressionSet> distinct_sets;
     for (const auto &expression : extracted->aggregate_expressions) {
@@ -96,7 +100,7 @@ Aggregation::Candidates Aggregation::apply(const catalyst::LogicalPlan::Ptr &pla
         grouping.push_back(std::move(named));
     }
     if (distinct.empty())
-        return aggregates_.plan_aggregate_without_distinct(grouping, extracted->aggregate_expressions,
+        return aggregates_->plan_aggregate_without_distinct(grouping, extracted->aggregate_expressions,
             extracted->result_expressions, plan_later(extracted->child));
     c::Expression::Children distinct_keys;
     aggregate::AggUtils::NamedList named_distinct;
@@ -113,7 +117,7 @@ Aggregation::Candidates Aggregation::apply(const catalyst::LogicalPlan::Ptr &pla
         }
         named_distinct.push_back(std::move(named));
     }
-    return aggregates_.plan_aggregate_with_one_distinct(grouping, distinct, ordinary, distinct_keys,
+    return aggregates_->plan_aggregate_with_one_distinct(grouping, distinct, ordinary, distinct_keys,
         named_distinct, extracted->result_expressions, plan_later(extracted->child));
 }
 std::optional<SpecialLimits::PhysicalPtr> SpecialLimits::plan_take_ordered(const catalyst::LogicalPlan::Ptr &plan) const {

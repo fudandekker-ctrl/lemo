@@ -187,7 +187,28 @@ void run() {
     check(calls[0].grouping_expressions[0]->expr_id()==key->expr_id() && calls[0].grouping_expressions[0]->name()==key->name() &&
         std::dynamic_pointer_cast<const c::Alias>(calls[0].grouping_expressions[0]),
         "non-named normalized grouping key preserves original source name and ExprId");
-    rejects([&]{e::Aggregation missing([](a::AggregateExecRequest)->e::SparkPlan::Ptr{return {};},{});},"explicit backend");
+    e::Aggregation absent({}, {});
+    check(absent.apply(logical_input).empty() && absent.apply(std::make_shared<c::Project>(Names{key}, logical_input)).empty(),
+        "absent aggregate collaborators do not consume unrelated leaf/project plans");
+    rejects([&] { absent.apply(make_plan({key}, {key})); }, "explicit native");
+    e::Aggregation missing_normalize([](a::AggregateExecRequest request) -> e::SparkPlan::Ptr {
+        return std::make_shared<a::SortAggregateExec>(request.required_child_distribution_expressions, request.is_streaming,
+            request.num_shuffle_partitions, request.grouping_expressions, request.aggregate_expressions,
+            request.aggregate_attributes, request.initial_input_buffer_offset, request.result_expressions, request.child);
+    }, {});
+    check(missing_normalize.apply(logical_input).empty(), "normalization is not required for a non-Aggregate");
+    rejects([&] { missing_normalize.apply(make_plan({key}, {key})); }, "explicit backend");
+    std::vector<int> factory_sequence;
+    e::Aggregation stateful([index = 0, &factory_sequence](a::AggregateExecRequest request) mutable -> e::SparkPlan::Ptr {
+        factory_sequence.push_back(++index);
+        return std::make_shared<a::SortAggregateExec>(request.required_child_distribution_expressions, request.is_streaming,
+            request.num_shuffle_partitions, request.grouping_expressions, request.aggregate_expressions,
+            request.aggregate_attributes, request.initial_input_buffer_offset, request.result_expressions, request.child);
+    }, [](const Expr &key) { return key; });
+    check(stateful.apply(logical_input).empty() && factory_sequence.empty(), "non-Aggregate never invokes the native factory");
+    stateful.apply(make_plan({key}, {key}));
+    stateful.apply(make_plan({key}, {key}));
+    check(factory_sequence == std::vector<int>({1,2,3,4}), "delaying construction preserves provider state across repeated apply");
     a::AggUtils null_factory([](a::AggregateExecRequest) -> e::SparkPlan::Ptr { return {}; });
     rejects([&] { null_factory.plan_aggregate_without_distinct({key},{normal},results,input); }, "no physical plan");
 }

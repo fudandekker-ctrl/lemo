@@ -85,7 +85,7 @@
 4. 优先复用有效证据，不为填表、日期、计数或百分比重跑测试；代码仍按完整行为批次聚焦验证，只有改动/失败/新风险/仓库要求才扩大。文档按现有入口检查；不把进度维护变成额外引擎回归或自动 nightly。
 5. 开发与本地提交按完整改动批次组织，可连续推进多轮相关实现，在适当边界集中验证、必要审查、更新文档并提交；不要求逐规则或逐对话提交，也不为创建提交重跑已有有效检查。强耦合的历史积累可作阶段提交，必须标注已有证据及未完成、未验证范围；提交不等于交付或模块闭合。普通编译/夹具错误在批次内修正，不因此反复扩大回归或中断；真实语义/生命周期问题继续按原合同处理。默认不推送远端。
 
-**复核控制点（只在此维护）：** 最近全表一致性复核：**2026-11-23（native read分析第5批收尾，28行状态/依赖/owner导航及具名报告有限复核）**；自该控制点后已收尾完整批次数：**1**（固定Scan provider/真实Analyzer服务到原Task输入；文档检查已通过）。前一控制点后的Planner、Optimizer显式排除、native batch准备、Scan描述到Task接缝、native read原Analyzer装配共5个完整行为批次；独立审查/夹具修订均计原批，没有按代理/对话/工具计数。28行仍来源核对1、移植中27，无模块/集成闭合，不报告总百分比。
+**复核控制点（只在此维护）：** 最近全表一致性复核：**2026-11-23（native read分析第5批收尾，28行状态/依赖/owner导航及具名报告有限复核）**；自该控制点后已收尾完整批次数：**3**（固定Scan/真实Analyzer服务到原Task输入、SQLConf真实host、native read原SparkOptimizer；最近两批owner更新的最终文档检查待集中收尾）。前一控制点后的Planner、Optimizer显式排除、native batch准备、Scan描述到Task接缝、native read原Analyzer装配共5个完整行为批次；独立审查/夹具修订均计原批，没有按代理/对话/工具计数。28行仍来源核对1、移植中27，无模块/集成闭合，不报告总百分比。
 
 本次有限复核由主线程核28行当前摘要、唯一owner/闭合门槛与实际新消费者，独立审查固定`fc7ed1e9`和`8618e2f9`两快照，Hybrid旁路已修并复审无新finding。已纠正Scan provider仍为空、默认准备工厂尚不存在等失效摘要；完整Session/默认Optimizer/Stage/RDD/AQE仍未接，不能将组件接缝写成只剩接线。固定源索引仍23组/3426项，是导航而非完成分母。沿用范围匹配报告，不重跑历史回归，不重新认证全部历史制品与当前blob等价或所有类型/故障边界。
 
@@ -108,7 +108,9 @@
 
 真实SQLConf host前置包已接：原ExistingScope公开可拥有RAII、唯一TaskScheduler控制线程只读观察、entry以required进程属性来源安装Runtime（main路由前）。[日常C++/PG准备](../../runs/dev-prepare/20261123-real-sql-conf-host/report.json)prepared；[本批配置/模块/文档报告](../../runs/test-runner/20261123-real-sql-conf-host/report.json)三个主检查及documentation通过，scheduler events旧lineage断言失败；[未改代码复现](../../runs/test-runner/20261123-scheduler-observation-r2/report.json)同样失败。源码/Git核实9e232449已删除累计成功Attempt耗尽lineage预算逻辑，旧fixture未跟随；仅将fixture改为新round独立Attempt与迟到旧通知隔离，保留真实失败事件覆盖，生产重试逻辑未改。[修订后事件测试](../../runs/test-runner/20261123-scheduler-observation-current-contract/report.json)通过。真实Session namespace/cache、阶段组合及Stage终态清理仍缺，不能以host前置闭合整个query-context；56510db8独立审查无finding；fresh-sequence旧Attempt隔离已由后续七项报告覆盖，最终文档检查待收尾。
 
-本批原SparkOptimizer read默认链已接：常开输入/输出能力证明、真实native服务、原Early Scan位置和32非空组，仍需caller显式排除七项未迁/未资格可选规则；非read general域不放开。真实LocalRelation/boolean/If闭包与关闭folding保守链已有[七项通过报告](../../runs/test-runner/20261123-native-read-optimizer-r2/report.json)；首轮新fixture缺include为[准备失败](../../runs/test-runner/20261123-native-read-optimizer/report.json)，修订未改产品语义。独立审查与最终文档待收尾。后续沿真实RDD lineage推进，旧physical prepare会重新选Exchange/Sort，不能放在Spark已完成准备之后再建第二策略权威。
+本批原SparkOptimizer read默认链已接：常开输入/输出能力证明、真实native服务、原Early Scan位置和32非空组，仍需caller显式排除七项未迁/未资格可选规则；非read general域不放开。真实LocalRelation/boolean/If闭包与关闭folding保守链已有[七项通过报告](../../runs/test-runner/20261123-native-read-optimizer-r2/report.json)；首轮新fixture缺include为[准备失败](../../runs/test-runner/20261123-native-read-optimizer/report.json)，修订未改产品语义。cb0545b2独立审查无finding，最终文档待集中收尾。后续沿真实RDD lineage推进，旧physical prepare会重新选Exchange/Sort，不能放在Spark已完成准备之后再建第二策略权威。
+
+下一连续批次代码已接：真实Source/Narrow RDD+typed backend/原do_execute，独占native compile/executor与输入lease；Planner无关能力改为节点匹配后才读取，移除测试所填假providers；原Stage selector/compiler/expander公开纯描述共用入口，保留旧annotation/validation时序，并补新入口身份/trace/core Spec拒绝。它们仍未接生产Session、QueryExecution默认准备和RDD→EP组合，不能计完整LP→EP闭合；[集中报告](../../runs/test-runner/20261123-native-rdd-region-assembly/report.json)7/10主检查通过、documentation 0错误（1项已内容审阅提示）；其余新fixture/边界登记问题已修正，真实RDD与module在[补充报告](../../runs/test-runner/20261123-native-rdd-region-assembly-r2/report.json)通过，public assembly审计重建pre-assembly头而非重用expanded Stage头后[最终通过](../../runs/test-runner/20261123-native-region-assembly-r3/report.json)。Planner三项保持原provided callback状态并通过；没有削弱Spec/身份/物理检查。代码按独立完整行为本地提交，仍待固定snapshot独立审查与最后owner检查，尚不升级模块或收尾计数。
 
 编译、聚焦测试及独立审查按相关批次集中进行；每个独立完整工作本地提交，未经验证的阶段提交明确标注，不以提交推导模块闭合。已准备新worktree的独立依赖包及固定Spark归档，未借用原worktree可写build。
 

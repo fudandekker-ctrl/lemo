@@ -30,10 +30,7 @@ JoinSelection::JoinSelection(JoinSelectionConfig config, c::ExtractEquiJoinKeys:
           config.join_selection.statistics.distinct_keys.default_literal = defaults;
           return std::move(config);
       }()), default_literal_(std::move(defaults)), hash_key_support_(std::move(hash_support)),
-      orderable_keys_(std::move(orderable)), hint_error_handler_(std::move(handler)) {
-    if (!default_literal_ || !hash_key_support_ || !orderable_keys_ || !hint_error_handler_)
-        throw std::invalid_argument("JoinSelection requires native type providers and a hint diagnostic handler");
-}
+      orderable_keys_(std::move(orderable)), hint_error_handler_(std::move(handler)) {}
 void JoinSelection::check_hint_build_side(bool hint_only, const std::optional<c::BuildSide> &side,
         const c::JoinType::Ptr &type, const c::JoinHint &hint, bool broadcast) const {
     if (!hint_only || side) return;
@@ -59,6 +56,10 @@ void JoinSelection::check_hint_non_equi_join(const c::JoinHint &hint) const {
 JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) const {
     const auto join = std::dynamic_pointer_cast<const c::Join>(plan);
     if (!join) return {};
+    // Source match branches read Join services only for an actual Join. Missing
+    // capabilities reject here; they never silently choose another strategy.
+    if (!default_literal_ || !hash_key_support_ || !orderable_keys_ || !hint_error_handler_)
+        throw std::invalid_argument("JoinSelection requires native type providers and a hint diagnostic handler");
     const auto &options = config_.join_selection;
     const auto &type = join->join_type();
     const auto &hint = join->hint();

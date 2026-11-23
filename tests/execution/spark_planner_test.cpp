@@ -16,6 +16,13 @@ namespace c=cspark::catalyst;namespace e=cspark::execution;
 using LP=c::LogicalPlan::Ptr;using PP=e::SparkPlan::Ptr;using Candidates=std::vector<PP>;
 void check(bool b,const char *m){if(!b)throw std::runtime_error(m);}
 template<class F>void rejects(F f){try{f();}catch(const std::exception&){return;}throw std::runtime_error("expected planning rejection");}
+template<class F> void rejects_provider(F action, const char *message) {
+    try { action(); } catch (const std::invalid_argument &error) {
+        if (std::string(error.what()).find(message) != std::string::npos) return;
+        throw;
+    }
+    throw std::runtime_error("matched planning domain failed to reject its missing provider");
+}
 class Physical final:public e::SparkPlan {
 public:
     Physical(std::string name,Children children={},Attributes output={}):name_(std::move(name)),children_(std::move(children)),output_(std::move(output)){}
@@ -56,11 +63,6 @@ public:
 };
 e::SparkPlannerBackend backend() {
     e::SparkPlannerBackend result;
-    result.aggregate_factory = [](e::aggregate::AggregateExecRequest) -> PP { throw std::logic_error("aggregate backend not exercised by this fixture"); };
-    result.normalize_key = [](const c::Expression::Ptr &key) { return key; };
-    result.default_literal = [](const c::Expression::Ptr &) -> std::shared_ptr<const c::Literal> { return std::make_shared<c::Literal>(duckdb::Value::INTEGER(0)); };
-    result.hash_key_support = [](const c::Expression::Ptr &) { return true; };
-    result.orderable_keys = [](const c::Expression::Children &) { return true; };
     result.hint_error_handler = std::make_shared<HintHandler>();
     return result;
 }
@@ -150,18 +152,19 @@ void assembled_strategy_order() {
         planned->logical_link() == project, "real default strategies recursively plan relational input and preserve links");
     rejects([&] { planner->plan(std::make_shared<c::OneRowRelation>()); });
     rejects([&] { std::make_shared<e::SparkPlanner>(e::SparkPlannerSettings{}, backend(), nullptr); });
-    for (int missing = 0; missing != 6; ++missing) {
-        auto providers = backend();
-        if (missing == 0) providers.aggregate_factory = {};
-        if (missing == 1) providers.normalize_key = {};
-        if (missing == 2) providers.default_literal = {};
-        if (missing == 3) providers.hash_key_support = {};
-        if (missing == 4) providers.orderable_keys = {};
-        if (missing == 5) providers.hint_error_handler = {};
-        rejects([&] { std::make_shared<e::SparkPlanner>(e::SparkPlannerSettings{}, providers, experimental); });
-    }
+    // Only the actual diagnostic handler is supplied. No fake key/hash/default
+    // or aggregate providers are needed for the unrelated permanent read path.
+    auto read_only = std::make_shared<e::SparkPlanner>(e::SparkPlannerSettings{}, backend(), experimental);
+    check(bool(read_only->plan(project).next()), "read Planner accepts absent Aggregate/Join providers");
+    auto aggregate = std::make_shared<c::Aggregate>(c::Expression::Children{}, c::Aggregate::AggregateList{}, local);
+    auto join = std::make_shared<c::Join>(local, local, std::make_shared<c::Inner>(), std::nullopt, c::JoinHint::NONE);
+    rejects_provider([&] { read_only->plan(aggregate).next(); }, "AggUtils requires an explicit native");
+    rejects_provider([&] { read_only->plan(join).next(); }, "JoinSelection requires native type providers");
     e::SparkPlannerSettings invalid;
     invalid.join_selection.join_selection.num_shuffle_partitions = 0;
+    rejects([&] { std::make_shared<e::SparkPlanner>(invalid, backend(), experimental); });
+    invalid = e::SparkPlannerSettings{};
+    invalid.leaf_node_default_parallelism = 0;
     rejects([&] { std::make_shared<e::SparkPlanner>(invalid, backend(), experimental); });
     auto unconfigured = std::make_shared<Planner>();
     rejects([&] { unconfigured->settings(); });

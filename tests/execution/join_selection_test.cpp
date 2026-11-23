@@ -8,12 +8,20 @@
 #include "cspark/catalyst/expressions/binary_comparison.hpp"
 #include "cspark/catalyst/expressions/null_expressions.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
+#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <iostream>
 #include <cctype>
 namespace {
 namespace c=cspark::catalyst;namespace e=cspark::execution;namespace j=e::joins;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F f){try{f();}catch(const std::exception &){return;}throw std::runtime_error("expected provider failure");}
+template<class F> void rejects_missing_provider(F action) {
+    try { action(); } catch (const std::invalid_argument &error) {
+        if (std::string(error.what()).find("JoinSelection requires native type providers") != std::string::npos) return;
+        throw;
+    }
+    throw std::runtime_error("actual Join did not reject a missing native collaborator");
+}
 class StatsPlan final:public c::LeafNode {
 public:
     StatsPlan(const char *name,int64_t bytes):attribute_(std::make_shared<c::AttributeReference>(name,duckdb::LogicalType::INTEGER)),bytes_(bytes){}
@@ -197,7 +205,23 @@ void null_aware_and_errors(){
     auto hinted=as<j::BroadcastHashJoinExec>(select(disabled,f.join(std::make_shared<c::Inner>(),rh(c::BROADCAST))));
     check(hinted->build_side()==c::BuildRight,"chosen single-side explicit hint never reads statistics");
     rejects([&]{select(disabled,f.join());});
-    rejects([&]{e::JoinSelection missing(config,{},support,orderable,h);});
+    e::JoinSelection missing(config, {}, support, orderable, h);
+    check(missing.apply(f.left).empty(), "missing Join provider is irrelevant to a non-Join");
+    rejects_missing_provider([&] { select(missing, f.join()); });
+    e::JoinSelection absent(config, {}, {}, {}, {});
+    check(absent.apply(f.left).empty(), "all missing Join providers leave unrelated leaves unconsumed");
+    auto unrelated = std::make_shared<c::Project>(c::Project::ProjectList{}, f.left);
+    check(absent.apply(unrelated).empty(), "all missing Join providers leave unrelated Project unconsumed");
+    rejects_missing_provider([&] { select(absent, f.join()); });
+    for (int missing_provider = 0; missing_provider != 4; ++missing_provider) {
+        auto literal = missing_provider == 0 ? c::ExtractEquiJoinKeys::DefaultLiteralFactory{} : defaults;
+        auto hash = missing_provider == 1 ? c::JoinSelectionHelper::HashKeySupport{} : support;
+        auto ordered = missing_provider == 2 ? e::JoinSelection::OrderableKeys{} : orderable;
+        auto handler = missing_provider == 3 ? std::shared_ptr<c::HintErrorHandler>{} : h;
+        e::JoinSelection partial(config, literal, hash, ordered, handler);
+        check(partial.apply(unrelated).empty(), "each missing capability preserves non-Join rejection");
+        rejects_missing_provider([&] { select(partial, f.join()); });
+    }
 }
 void internal_join_hint_diagnostic_laziness(){
     Fixture f;auto h=std::make_shared<Handler>();e::JoinSelectionConfig config;config.join_selection.auto_broadcast_join_threshold=-1;
