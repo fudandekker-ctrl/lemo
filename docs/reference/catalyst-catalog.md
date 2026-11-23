@@ -350,3 +350,5 @@ SQLExecutionRDD/QueryExecution.to_rdd本批已按当前SQLConf原语完成[创�
 ### RuleExecutor配置族
 
 [SQLConfModule](../../include/cspark/sql/internal/sql_conf_module.hpp)在上述17项SQL API声明之外，已补5条原RuleExecutor typed声明；[配置工厂、初始化捕获、懒读取和验证边界](catalyst-rules.md#rule-executor-sql-conf)统一归规则owner。SQL内部层只提供配置和原宿主事实，不依赖Catalyst执行器；现有cspark_catalyst单向消费cspark_sql_configuration。正式PG/Session与默认Analyzer/Optimizer安装仍缺，不能把配置族已有等同query-context模块闭合。
+
+Analyzer/Optimizer迭代配置的前置声明已按固定SQLConf.scala:243–248、339–344补入SQLConfModule：两个int项默认100，保留internal/version及源未附正数check的合同。当前仅完成typed注册，尚未增量构建或测试；Analyzer/Optimizer仍读取现有settings中的maximum_iterations，尚未接入这两个条目。后续需与每次execute配置供给一起接入并集中验证，不以声明存在视为消费者接通。

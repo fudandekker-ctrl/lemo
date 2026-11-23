@@ -24,6 +24,8 @@ public:
     SQLConfModule(const SQLConfModule &) = delete;
     SQLConfModule &operator=(const SQLConfModule &) = delete;
     template<class T> using Entry = std::shared_ptr<cspark::internal::config::ConfigEntry<T>>;
+    const Entry<int32_t> analyzer_max_iterations;
+    const Entry<int32_t> optimizer_max_iterations;
     const Entry<std::string> plan_change_log_level;
     const std::shared_ptr<cspark::internal::config::OptionalConfigEntry<std::string>> plan_change_log_rules;
     const std::shared_ptr<cspark::internal::config::OptionalConfigEntry<std::string>> plan_change_log_batches;

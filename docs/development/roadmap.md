@@ -71,6 +71,8 @@
 | sql-integration：批处理 SQL/PG/表读写、切换与旧链退出 | 移植中（新链尚未贯通） | 真实 PG→默认全新规划→Stage/Worker/DuckDB→结果/表提交及错误/取消/恢复，最终制品验收并退役旧链 | 新链仅局部入口/Task 证据；现行生产 PG→NativeQuery→DuckDB 全局 LP 与旧 PP/runtime 仍存在 | 默认 Analyzer/Optimizer/Planner/准备/Task 未贯通；无新链完整 SQL 组合证据 → 按既定模块依赖闭合后切换 | [集成对应](../reference/spark-porting.md#sql-integration)、[切换条件](#spark-cutover)；目标内暂缓项最终仍须完成 | 858 个资源文件是定位范围，不是已跑 SQL；旧 PG/99 SQL 结果不得替代新链验收；不为填表触发回归/nightly | 2026-11-23 |
 | boundary-review：Parser/JVM 单机内核/Streaming 等替代与排除复核 | 移植中（边界明细待核实） | 混合源码中的必需框架职责逐项保留、替代/排除有依据，无必要依赖被漏删 | PG 前端、DuckDB 单机引擎职责已有[设计约束](../design/planning/spark-framework.md)；旧生产与新局部链分别标识 | 来源索引不证明 219/134 混合分组语义裁剪完成；必要生命周期/跨实例依赖仍需实际核查 | [边界 owner](../reference/spark-porting.md#boundary-review)、[架构](../design/README.md)；范围外功能不偷偷纳入或排除必要机制 | 本轮核关键入口/拒绝与职责，未完整复核混合组/生产组合；没有证据标闭合，也不是按目录判“不需要” | 2026-11-23 |
 
+当前进行中的配置接线批次：Analyzer/Optimizer两个原迭代上限typed声明已登记，尚未构建/验证或接消费者；范围与完成条件见[配置owner](../reference/catalyst-catalog.md#ruleexecutor配置族)。这是开发中间状态，未计入已收尾批次或升级模块状态。
+
 ### 收尾维护与全表复核
 
 维护本表是**当前迁移目标和正常完整批次收尾的一部分**，不作为独立工程。完整批次按一个可交付行为/合同边界的源码、测试、文档和验证收尾计数，不按函数、节点、工具调用或对话轮数累加；纯进度维护不单独制造实现批次：
