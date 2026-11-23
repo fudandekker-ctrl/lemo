@@ -498,9 +498,9 @@ PrettyAttribute 只移植打印占位合同，不是可绑定列；exprId、qual
 
 
 <a id="higher-order-functions"></a>
-## HigherOrderFunction 与 ArrayTransform 规划机制
+## HigherOrderFunction 与 ArrayTransform / TransformValues 规划机制
 
-[永久描述](../../include/cspark/catalyst/expressions/higher_order_functions.hpp)与[实现](../../src/catalyst/expressions/higher_order_functions.cpp)以固定 Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e 的 higherOrderFunctions.scala 为底稿，移植 HigherOrderFunction、SimpleHigherOrderFunction、ArrayBasedSimpleHigherOrderFunction、MapBasedSimpleHigherOrderFunction 的规划职责及 ArrayTransform 描述；运行 eval/nullSafeEval/CodegenFallback 属 DuckDB 执行接缝，未移入 C++。
+[永久描述](../../include/cspark/catalyst/expressions/higher_order_functions.hpp)与[实现](../../src/catalyst/expressions/higher_order_functions.cpp)以固定 Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e 的 higherOrderFunctions.scala 为底稿，移植 HigherOrderFunction、SimpleHigherOrderFunction、ArrayBasedSimpleHigherOrderFunction、MapBasedSimpleHigherOrderFunction 的规划职责及 ArrayTransform 描述；[TransformValues](#transform-values-native)现已沿同一基类接入；运行 eval/nullSafeEval/CodegenFallback 属 DuckDB 执行接缝，未移入 C++。
 
 | 固定合同 | C++ 对应及已保留机制 |
 |---|---|
@@ -524,7 +524,7 @@ PrettyAttribute 只移植打印占位合同，不是可绑定列；exprId、qual
 
 [CatalystExpressionCompiler](../../src/native_planning/catalyst_expression.cpp)为每次 compile 建立独立词法帧，在 BindReferences 冻结查询输入后，使用完整 ExprId 区分局部参数和外层变量。ArrayTransform 编译 argument 及 functionsForEval 归一化后的 body；局部元素槽位由原生参数数决定，捕获的输入列/外层参数按身份去重，逐层追加为 DuckDB 函数 children。没有通过名字重新解析，也没有规划器中的逐元素循环。GetArrayItem 在 lambda 内使用当前原生槽位布局，包括引擎 BIGINT index 和捕获；不误用根输入 Schema。
 
-独立 [lambda.cpp](../../src/duckdb/lambda.cpp)构造真实 BoundLambdaExpression，由原生 list_transform 的 bind callback 创建 bind data；再按固定 ExpressionBinder 的方式追加 captures。单参数布局为 element/captures，双参数为 BIGINT index/element/captures；绑定前核对 body 引用范围和类型，已绑定的内层 lambda 保留自己的作用域。计算、NULL/空列表、选择向量、结果内存均由引擎负责。Spark 的 INTEGER 零基索引在默认引擎模式下构造原生减一和 CAST，在 SPARK 模式下只 CAST；捕获外层 index 时捕获适配后的 INTEGER 表达式，不重复减一。
+独立 [lambda.cpp](../../src/duckdb/lambda.cpp)构造真实 BoundLambdaExpression，由原生 list_transform 的 bind callback 创建 bind data；再按固定 ExpressionBinder 的方式追加 captures。单参数布局为 element/captures，双参数为 BIGINT index/element/captures；当前私有帧将完整ExprId映射到owned native parameter expression，Array保留上述物理布局，Map两变量可映射同一entry投影；绑定前核对 body 引用范围和类型，已绑定的内层 lambda 保留自己的作用域。计算、NULL/空列表、选择向量、结果内存均由引擎负责。Spark 的 INTEGER 零基索引在默认引擎模式下构造原生减一和 CAST，在 SPARK 模式下只 CAST；捕获外层 index 时捕获适配后的 INTEGER 表达式，不重复减一。
 
 实际核读 Spark 固定 higherOrderFunctions.scala 的 ArrayTransform、HigherOrderFunctionsSuite 对应测试；DuckDB 固定 v2.0.0 的 list_transform.cpp、lambda_functions.cpp、bind_lambda.cpp、bind_function_expression.cpp 的 capture 交接，以及 lambda_scope.test、transform_with_index.test。语言/执行差异是把 Spark 的 eval/value cell 改为完整原生表达式；未移植 Spark 计算循环，也不增加普通算子物化或 Gather。原生其他高阶函数不在本次支持范围。
 
@@ -542,6 +542,21 @@ DataType.equalsStructurallyByName 对应 same_type_structure_by_name：按数组
 
 ComplexTypeMergingExpression 的附件合并消费真实结果分支：If 只取 true/false，CaseWhen 只取分支值/ELSE，Coalesce 取全部孩子；不把 BOOLEAN predicate 混入结果 Schema。原生计算类型仍须先相同，再由已有 merge_common_type_annotations 处理递归 NULL 事实与复杂字段附件；unknown 保留 unknown。该前置承接固定 Expression.scala 的 ComplexTypeMergingExpression 和 TypeCoercion.findCommonTypeDifferentOnlyInNullFlags，使 ResolveUnion 的整体 NULL struct guard 保有原生绑定后的 Schema。
 
+
+<a id="transform-values-native"></a>
+## TransformValues 的永久节点、原生词法映射与Task
+
+固定 Spark **4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`** 的 `higherOrderFunctions.scala:974–1009`、HigherOrderFunction基类与 `HigherOrderFunctionsSuite.scala:540–609` 已实际核读。[永久节点](../../include/cspark/catalyst/expressions/higher_order_functions.hpp)及[实现](../../src/catalyst/expressions/transform_values.cpp)保留MapBasedSimpleHigherOrderFunction、argument/function、两参数绑定 `(keyType,false)/(valueType,valueContainsNull)`、Map原key类型及递归附件、lambda决定的value类型/附件/nullable、普通argument决定外层nullable。variables惰性整体校验恰好两个NamedLambdaVariable；functionsForEval、canonical、Origin/tag和复制沿原HOF，不保存JVM value cell或C++运行值。
+
+[真实compiler](../../src/native_planning/catalyst_expression.cpp)在同一编译期词法帧中，以完整ExprId映射owned native expression：Array继续element与原zero-based index投影；Map的key/value各为同一STRUCT entry物理槽0的字段投影。捕获从物理slots尾部追加，编译body前固定physical parameter count（Map为1，不误用逻辑变量数2），继续按完整身份去重并逐层连parent。帧只存在于compile期间，published native lambda/body/captures由DuckDB owned expression持有；未新增公共scope服务、Task wire或计算引擎。
+
+Native计算为 `map_entries(argument) → list_transform(entry → struct_pack(key, body)) → map_from_entries`。argument每行一次，lambda每entry一次，NULL/empty map不执行body，NULL value仍进入lambda；key与entry顺序保持。实际核读固定 DuckDB **2.0.0** `map_entries.cpp`、`map_from_entries.cpp`、`lambda_functions.cpp/list_transform.cpp` 与既有lambda bridge；map_from_entries会验证非NULL/唯一key，适用输入是有效原生MAP，不宣称完全零拷贝或性能收益。所有向量循环、内存与值生成仍由引擎承担，没有普通算子间物化、C++逐行转换或新provider。
+
+[首轮四项](../../runs/test-runner/20261123-transform-values-final/report.json)中旧ArrayTransform、ResolveLambdaVariables与模块边界通过，新fixture错误预期已resolved零参数lambda会在resolver拒绝而失败。源resolver先返回resolved表达式；修订为验证后续具体节点/compiler的两参数形状拒绝后，[新测试r2通过](../../runs/test-runner/20261123-transform-values-final-r2/report.json)。没有改产品或删除拒绝，旧三项制品未变按范围复用，不称一次四项全绿。
+
+[专属测试](../../tests/duckdb/transform_values_test.cpp)覆盖Node/递归附件/NULL/身份、真实lambda解析/hidden/arity/重复名、完整ExprId/type/游离作用域、源数字/字符串/类型变化、map↔array嵌套/shadow/capture/outer index（默认及SPARK模式）、NULL map/empty/NULL value、5000-entry反向key与选择向量、新实例snapshot恢复/dialect拒绝。真实native测试worker probe在ExpressionExecutor和Project Task/计划serde分别验证4行argument调用4次、3个entry body调用3次及首个错误透传不重试。测试中的解析后scalar绑定只复用既有native binder，不代表完整Analyzer已装配。
+
+**原owner待办：** NormalizeFloatingNumbers的generic map递归尚未调用该节点；[规则owner](catalyst-rules.md#normalize-floating-numbers)继续维护完整分支/资格。PG/SQL function registry与默认生产Session/Planner/Task链、所有MAP类型/collation/平台及多Worker边界未由本批证明；更广泛函数/类型留原owner，不把结构+Task夹具称整模块闭合。
 
 ## Collection constructors and Size
 
@@ -779,7 +794,7 @@ BinaryArithmetic 的其余具体节点、完整数学族、任意 n 项 canonica
 
 SDK只沿既有checksum staging导出固定 `core_functions/scalar/math_functions.hpp`，SHA256 `53aca0f9fb3e02f92be6213cf0bbe0e958162ee322af65b5fe8397710175ced3`。没有复制ABI声明/计算内核或修改旧只读安装；[环境准备](../../runs/dev-prepare/20261123-normalize-floating-environment/report.json)发布新独立包 `7319d32c171202d93dca9fb1`，[日常构建](../../runs/dev-prepare/20261123-normalize-floating-build/report.json)完成，未将构建当测试。原SDK和库版本仍为固定DuckDB2.0.0。
 
-**原owner必要待办：** 已实际核读完整 `NormalizeFloatingNumbers.scala`、`NormalizeFloatingPointNumbersSuite.scala` 及Tagging原定义。原规则只改Window partition及equi-Join keys，聚合键归AggUtils；完整递归需要NormalizeNaNAndZero、TransformValues及现有ArrayTransform/结构与条件节点，NormalizeNaNAndZero本批限定域已实现并验证，TransformValues仍缺。固定DuckDB浮点hash内部的FloatingPointEqualityTransform不能冒充可输出canonical浮点列。本批独立adapter/测试与主线程接口已接合，限定验证范围如上。[原FLOAT/DOUBLE规则及Once](catalyst-rules.md#normalize-floating-numbers)本批已实际装配并验证限定Join Task与Window native fixture；完整复杂递归与生产接线仍分开验收。 主线程已确定最小查询级协作者为既有DefaultLiteralFactory、native comparison binder与本批normalizer binder；规则持有不可变callback，调用方保证查询绑定环境存活到优化结束，计划只持有owned snapshot。Rule已由主线程核实迁入永久src/CMake/Services与原Once位置；其真实消费者及验证边界由规则owner维护，不扩大成本地完整WindowExec Task。TransformValues最小接口已确认：继承现有MapBasedSimpleHigherOrderFunction，复用native map_entries/list_transform/map_from_entries；主线程已准备按完整ExprId到owned native projection的私有帧适配，Array第二参数index与捕获行为保持。节点/native compiler/测试仅存隔离源码稿，未集成、未构建/验证；不添加另一套lambda模型、value cell或Task协议。原Once与限定规则已接，完整递归、完整WindowExec Task、跨分区Join/Window/Shuffle equality/hash资格与生产接线仍缺，不能因此升级模块。
+**原owner必要待办：** 已实际核读完整 `NormalizeFloatingNumbers.scala`、`NormalizeFloatingPointNumbersSuite.scala` 及Tagging原定义。原规则只改Window partition及equi-Join keys；固定SparkStrategies.scala:589–595/618–629由Aggregation策略调用normalize，AggUtils消费已准备参数；完整递归需要NormalizeNaNAndZero、TransformValues及现有ArrayTransform/结构与条件节点，NormalizeNaNAndZero本批限定域已实现并验证，[TransformValues](#transform-values-native)本批限定NativeMAP域已接，generic map递归仍待接入。固定DuckDB浮点hash内部的FloatingPointEqualityTransform不能冒充可输出canonical浮点列。本批独立adapter/测试与主线程接口已接合，限定验证范围如上。[原FLOAT/DOUBLE规则及Once](catalyst-rules.md#normalize-floating-numbers)本批已实际装配并验证限定Join Task与Window native fixture；完整复杂递归与生产接线仍分开验收。 主线程已确定最小查询级协作者为既有DefaultLiteralFactory、native comparison binder与本批normalizer binder；规则持有不可变callback，调用方保证查询绑定环境存活到优化结束，计划只持有owned snapshot。Rule已由主线程核实迁入永久src/CMake/Services与原Once位置；其真实消费者及验证边界由规则owner维护，不扩大成本地完整WindowExec Task。[TransformValues节点与native帧](#transform-values-native)本批已正式接入并按范围验证；完整规则generic map仍未接。没有另一套lambda模型、value cell或Task协议。原Once与限定规则已接，完整递归、完整WindowExec Task、跨分区Join/Window/Shuffle equality/hash资格与生产接线仍缺，不能因此升级模块。
 
 <a id="unary-math"></a>
 ## UnaryMathExpression / UnaryLogExpression 与具体节点

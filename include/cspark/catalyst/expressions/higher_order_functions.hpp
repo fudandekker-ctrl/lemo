@@ -93,4 +93,26 @@ private:
     mutable std::once_flag variables_once_;
     mutable std::shared_ptr<const NamedLambdaVariable> element_, index_;
 };
+// Fixed higherOrderFunctions.scala:974-1009; native evaluation is external.
+class TransformValues final : public MapBasedSimpleHigherOrderFunction {
+public:
+    TransformValues(Ptr argument, Ptr function) : MapBasedSimpleHigherOrderFunction(std::move(argument),std::move(function)) {}
+    duckdb::LogicalType data_type() const override;
+    TypeAnnotationsPtr type_annotations() const override;
+    std::shared_ptr<const NamedLambdaVariable> key_variable() const;
+    std::shared_ptr<const NamedLambdaVariable> value_variable() const;
+    std::string node_name() const override { return "transform_values"; }
+    std::string arg_string(size_t) const override;
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
+protected:
+    std::shared_ptr<const HigherOrderFunction> bind_internal(const BindFunction &) const override;
+    Ptr copy_with_children(Children) const override;
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+private:
+    void initialize_variables() const;
+    mutable std::once_flag variables_once_;
+    mutable std::shared_ptr<const NamedLambdaVariable> key_, value_;
+};
 } // namespace cspark::catalyst

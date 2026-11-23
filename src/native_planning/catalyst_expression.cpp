@@ -77,7 +77,11 @@ bool comparison_preserves_non_null(const d::LogicalType &type) {
 struct CatalystExpressionCompiler::CompilationScope {
     CompilationScope *parent = nullptr;
     std::vector<d::LogicalType> slots;
-    std::vector<std::shared_ptr<const c::NamedLambdaVariable>> parameters;
+    struct Parameter {
+        std::shared_ptr<const c::NamedLambdaVariable> variable;
+        d::unique_ptr<d::Expression> expression;
+    };
+    std::vector<Parameter> parameters;
     struct Capture {
         c::Expression::Ptr source;
         d::idx_t slot;
@@ -580,12 +584,11 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
     } else if (auto variable = std::dynamic_pointer_cast<const c::NamedLambdaVariable>(expression)) {
         for (size_t i = 0; i < scope.parameters.size(); ++i) {
             const auto &parameter = scope.parameters[i];
-            if (parameter->expr_id() != variable->expr_id()) continue;
-            if (!parameter->data_type().EqualsIncludingCollation(variable->data_type()))
+            if (parameter.variable->expr_id() != variable->expr_id()) continue;
+            if (!parameter.variable->data_type().EqualsIncludingCollation(variable->data_type()) ||
+                !parameter.expression || !parameter.expression->GetReturnType().EqualsIncludingCollation(variable->data_type()))
                 throw std::invalid_argument("lambda variable type differs from lexical parameter");
-            const auto slot = scope.parameters.size() - 1 - i;
-            if (i == 1) result = bind_native_zero_based_lambda_index(connection_, slot);
-            else result = d::make_uniq<d::BoundReferenceExpression>(variable->data_type(), slot);
+            result = parameter.expression->Copy();
             break;
         }
         if (!result && !scope.parent) throw std::invalid_argument("lambda variable outside lexical scope");
@@ -597,10 +600,8 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         auto index = transform->index_variable();
         CompilationScope local;
         local.parent = &scope;
-        local.parameters.push_back(element);
         if (index) {
             if (index->expr_id() == element->expr_id()) throw std::invalid_argument("duplicate lambda parameter identity");
-            local.parameters.push_back(index);
             local.slots.push_back(d::LogicalType::BIGINT);
         }
         const auto type = argument->GetReturnType();
@@ -608,8 +609,43 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         if (!element->data_type().EqualsIncludingCollation(element_type) || (index && index->data_type() != d::LogicalType::INTEGER))
             throw std::invalid_argument("lambda parameter type differs from native input layout");
         local.slots.push_back(element_type);
+        local.parameters.push_back({element,d::make_uniq<d::BoundReferenceExpression>(element_type,index?1:0)});
+        if (index) local.parameters.push_back({index,bind_native_zero_based_lambda_index(connection_,0)});
+        const auto physical_parameter_count=local.slots.size();
         auto body = compile_bound(transform->function_for_eval(), local);
-        result = bind_native_list_transform(connection_, std::move(argument), std::move(body), local.parameters.size(), std::move(local.native_captures));
+        result = bind_native_list_transform(connection_, std::move(argument), std::move(body), physical_parameter_count, std::move(local.native_captures));
+    } else if (auto transform = std::dynamic_pointer_cast<const c::TransformValues>(expression)) {
+        if (!transform->check_argument_data_types().is_success())
+            throw std::invalid_argument("TransformValues native compilation requires valid MAP argument");
+        auto argument=compile_child(transform->argument());
+        auto key=transform->key_variable(), value=transform->value_variable();
+        if (key->expr_id()==value->expr_id()) throw std::invalid_argument("duplicate lambda parameter identity");
+        const auto map_type=argument->GetReturnType();
+        if (map_type.id()!=d::LogicalTypeId::MAP ||
+            !key->data_type().EqualsIncludingCollation(d::MapType::KeyType(map_type)) ||
+            !value->data_type().EqualsIncludingCollation(d::MapType::ValueType(map_type)))
+            throw std::invalid_argument("TransformValues parameter type differs from native MAP layout");
+        d::vector<d::unique_ptr<d::Expression>> entry_args;entry_args.push_back(std::move(argument));
+        auto entries=bind_native_scalar(connection_,"main","map_entries",std::move(entry_args));
+        const auto entry_type=d::ListType::GetChildType(entries->GetReturnType());
+        CompilationScope local;local.parent=&scope;local.slots.push_back(entry_type);
+        const auto field=[&](int ordinal) {
+            d::vector<d::unique_ptr<d::Expression>> args;
+            args.push_back(d::make_uniq<d::BoundReferenceExpression>(entry_type,0));
+            args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(ordinal)));
+            return bind_native_scalar(connection_,"main","struct_extract_at",std::move(args));
+        };
+        local.parameters.push_back({key,field(1)});
+        local.parameters.push_back({value,field(2)});
+        const auto physical_parameter_count=local.slots.size();
+        auto body=compile_bound(transform->function_for_eval(),local);
+        d::vector<d::unique_ptr<d::Expression>> fields;
+        fields.push_back(local.parameters[0].expression->Copy());fields.push_back(std::move(body));
+        auto entry=bind_native_struct(connection_,{"key","value"},std::move(fields));
+        auto transformed=bind_native_list_transform(connection_,std::move(entries),std::move(entry),
+            physical_parameter_count,std::move(local.native_captures));
+        d::vector<d::unique_ptr<d::Expression>> map_args;map_args.push_back(std::move(transformed));
+        result=bind_native_scalar(connection_,"main","map_from_entries",std::move(map_args));
     } else if (auto encoding = std::dynamic_pointer_cast<const c::Bin>(expression)) {
         result=restore_native_bin(connection_,*encoding);
         const auto argument=compile_child(encoding->child());

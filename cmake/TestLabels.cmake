@@ -293,6 +293,7 @@ cspark_label_tests(it
   catalyst_duckdb
   native_lambda
   catalyst_array_transform
+  catalyst_transform_values
   catalyst_resolve_union
   catalyst_widen_set_operation
   catalyst_alias_resolution
@@ -679,6 +680,7 @@ cspark_label_tests(plan
   catalyst_duckdb
   native_lambda
   catalyst_array_transform
+  catalyst_transform_values
   catalyst_resolve_union
   catalyst_widen_set_operation
   catalyst_alias_resolution
