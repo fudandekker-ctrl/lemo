@@ -171,7 +171,11 @@ Built compile(const TableDefinition &left,const TableDefinition &right,Case scen
         const auto copy=logical->clone();
         const auto random=std::make_shared<c::Project>(c::Project::ProjectList{
             std::make_shared<c::Alias>(c::Rand::from_seed(3),"random")},copy);
-        rejects([&]{session->execute_plan(random)->executed_plan();},"deterministic Project/Filter consumers");
+        // Rand is outside the actual read Analyzer expression domain, so this
+        // Session rejects before the later deterministic-Union profile check.
+        // optimizer_read UT separately exercises that later typed guard.
+        rejects([&]{session->execute_plan(random)->executed_plan();},
+            "native read analysis expression family is not yet supported");
         const auto limited=c::Limit::apply(std::make_shared<c::Literal>(d::Value::INTEGER(1)),copy);
         rejects([&]{session->execute_plan(limited)->executed_plan();},"Union consumers require");
         check(*splits==0,"unsupported Union consumers discovered source partitions");
