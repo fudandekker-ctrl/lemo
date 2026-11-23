@@ -206,9 +206,16 @@ void native_results_and_combinations() {
     auto original=filtered(std::make_shared<If>(b,boolean_null(),Literal::false_literal()));
     auto simplified=condition(SourceBatch(compiler,settings).execute(original));
     check(simplified->fast_equals(*no),"source five-rule fixed point consumes rewritten Boolean If");
-    settings.excluded_rules="org.apache.spark.sql.catalyst.optimizer.ReplaceNullWithFalseInPredicate";
-    auto without=filtered(std::make_shared<If>(b,boolean_null(),Literal::false_literal()));
-    check(!condition(SourceBatch(compiler,settings).execute(without))->fast_equals(*no),"excluding this optional rule leaves a legal NULL-producing condition");
+
+    {
+        using Conf = cspark::sql::internal::SQLConf;
+        auto excluded_conf = Conf::get()->clone();
+        excluded_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.ReplaceNullWithFalseInPredicate");
+        Conf::with_existing_conf(excluded_conf, [&] {
+            auto without=filtered(std::make_shared<If>(b,boolean_null(),Literal::false_literal()));
+            check(!condition(SourceBatch(compiler,settings).execute(without))->fast_equals(*no),"excluding this optional rule leaves a legal NULL-producing condition");
+        });
+    }
     // A separate preceding-rule gap: NULL probe erases a throwable list in
     // current NullPropagation before this new rule can inspect membership.
     auto null_int=std::make_shared<Literal>(d::Value(d::LogicalType::INTEGER));

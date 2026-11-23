@@ -101,6 +101,52 @@ void iteration_getters() {
             "unsetting optimizer restores its default");
     });
 }
+void optimizer_exclusion_getter() {
+    // Spark 4.0.1 (29434ea766b0fc3c3bf6eaadb43a8f931133649e),
+    // SQLConf.scala:330-337,5760: public optional string, no transform,
+    // and a direct getConf getter. CSV interpretation belongs to Optimizer.
+    const auto &entry = SQLConfModule::get().optimizer_excluded_rules;
+    check(entry->key == "spark.sql.optimizer.excludedRules" &&
+        entry->version == "2.4.0" && entry->is_public,
+        "optimizer exclusions retain source key, version and public metadata");
+    check(SQLConf::get_config_entry(entry->key) == entry &&
+        c::ConfigEntryNode::find_entry(entry->key) == entry,
+        "optimizer exclusion getter uses the registered optional entry identity");
+    static_assert(std::is_same_v<decltype(std::declval<const SQLConf &>().optimizer_excluded_rules()),
+        std::optional<std::string>>);
+    auto first = std::make_shared<SQLConf>(), second = std::make_shared<SQLConf>();
+    check(!first->optimizer_excluded_rules() && !second->optimizer_excluded_rules(),
+        "unset optimizer exclusions default to None for independent configurations");
+    SQLConf::with_existing_conf(first, [&] {
+        first->set_conf_string(entry->key, "");
+        const auto empty = SQLConf::get()->optimizer_excluded_rules();
+        check(empty.has_value() && empty->empty(),
+            "configured empty optimizer exclusions are Some(empty), not None");
+        const std::string raw = " RuleA,RuleB,, RuleA, ";
+        first->set_conf_string(entry->key, raw);
+        check(SQLConf::get()->optimizer_excluded_rules() == std::optional<std::string>(raw),
+            "optimizer exclusion getter preserves whitespace, duplicates and empty CSV items");
+        SQLConf::with_existing_conf(second, [&] {
+            check(!SQLConf::get()->optimizer_excluded_rules(),
+                "optimizer exclusions do not leak into an independent active configuration");
+            second->set_conf_string(entry->key, "RuleC");
+            check(SQLConf::get()->optimizer_excluded_rules() == std::optional<std::string>("RuleC"),
+                "independent configuration observes its own optimizer exclusion update");
+        });
+        check(SQLConf::get()->optimizer_excluded_rules() == std::optional<std::string>(raw),
+            "restoring active configuration restores its exclusion value");
+        first->set_conf_string(entry->key, "RuleD");
+        check(SQLConf::get()->optimizer_excluded_rules() == std::optional<std::string>("RuleD") &&
+            second->optimizer_excluded_rules() == std::optional<std::string>("RuleC"),
+            "optimizer exclusion getter observes updates without changing independent settings");
+        first->unset_conf(*entry);
+        check(!SQLConf::get()->optimizer_excluded_rules() &&
+            second->optimizer_excluded_rules() == std::optional<std::string>("RuleC"),
+            "unsetting optimizer exclusions restores None only for the affected configuration");
+    });
+    second->unset_conf(*entry);
+    check(!second->optimizer_excluded_rules(), "independent optimizer exclusions also restore None after unset");
+}
 void values_and_bridge() {
     independent_default();
     auto runtime = std::make_shared<Runtime>();
@@ -109,6 +155,7 @@ void values_and_bridge() {
     runtime->finish_bootstrap();
     auto sql = SQLConf::get();
     iteration_getters();
+    optimizer_exclusion_getter();
     check(api.get() == static_cast<const SqlApiConf *>(sql.get()) && api->ansi_enabled() == expected_ansi() &&
         api->max_to_string_fields() == 25, "API object bootstrap dynamically enters SQLConf, retaining its own defaults");
     static_assert(std::is_same_v<cspark::catalyst::LegacyBehaviorPolicy, LegacyBehaviorPolicy>);

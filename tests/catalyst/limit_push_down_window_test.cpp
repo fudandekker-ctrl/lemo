@@ -209,8 +209,13 @@ void combinations() {
     check(captured.execute(configured)->exists([](const LP &p){return dynamic_cast<const c::Sort *>(p.get())!=nullptr;}),"query threshold is captured rather than read from later mutable state");
     auto disabled_by_threshold=c::Limit::apply(number(2),f.window());
     check(!SourceBatch(f,threshold,testing).execute(disabled_by_threshold)->exists([](const LP &p){return dynamic_cast<const c::Sort *>(p.get())!=nullptr;}),"different query threshold is consumed by the original rule sequence");
-    testing.excluded_rules="org.apache.spark.sql.catalyst.optimizer.LimitPushDownThroughWindow";
-    auto without=c::Limit::apply(number(2),f.window());check(SourceBatch(f,100,testing).execute(without)->fast_equals(*without),"optional rule exclusion preserves legal unoptimized plan");
+    {
+        auto exclusion_conf = cspark::sql::internal::SQLConf::get()->clone();
+        exclusion_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.LimitPushDownThroughWindow");
+        cspark::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
+            auto without=c::Limit::apply(number(2),f.window());check(SourceBatch(f,100,testing).execute(without)->fast_equals(*without),"optional rule exclusion preserves legal unoptimized plan");
+        });
+    }
 }
 }
 int main(){ cspark::test::initialize_planner_conf();try{structure();combinations();return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

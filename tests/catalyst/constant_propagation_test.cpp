@@ -195,9 +195,16 @@ void combinations_and_native() {
         auto safe_value=eval_nonnull_negative(f.rewrite(safe_null));
         check(!safe_value.IsNull() && safe_value.GetValue<bool>(),"native null-safe witness still accepts negative nonnull row");
     }
-    OptimizerSettings settings; settings.excluded_rules="org.apache.spark.sql.catalyst.optimizer.ConstantPropagation";
+    OptimizerSettings settings;
     auto simple=f.filter(both(f.eq(f.a,num(1)),f.gt(f.b,f.a)));
-    check(Exclusion(settings).execute(simple)->fast_equals(*simple),"real Optimizer exclusion");
+    {
+        using Conf = cspark::sql::internal::SQLConf;
+        auto excluded_conf = Conf::get()->clone();
+        excluded_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.ConstantPropagation");
+        Conf::with_existing_conf(excluded_conf, [&] {
+            check(Exclusion(settings).execute(simple)->fast_equals(*simple),"real Optimizer exclusion");
+        });
+    }
     check(!Exclusion().execute(simple)->fast_equals(*simple),"real Optimizer configured consumer");
     rejects([&]{Unassembled().execute(simple);},"unavailable");
     auto raw=both(std::make_shared<EqualTo>(f.a,num(1)),f.gt(f.b,f.a));

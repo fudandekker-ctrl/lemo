@@ -79,16 +79,23 @@ void skip_existing_and_restore_identity() {
 void original_batch_and_real_planning() {
     auto data=leaf();auto d=std::make_shared<c::CTERelationDef>(data);auto r1=cte_ref(d);auto r2=fresh_ref(d);
     auto original=with(std::make_shared<c::Union>(c::LogicalPlan::Children{r1,r2}),{d});c::OptimizerSettings settings;settings.rule_executor.testing=true;
-    settings.excluded_rules="org.apache.spark.sql.catalyst.optimizer.InlineCTE,org.apache.spark.sql.catalyst.optimizer.ReplaceCTERefWithRepartition";
-    Optimizer optimizer(8,true,settings);auto effective=optimizer.batches();check(effective.size()==1 && effective[0].name=="Replace CTE with Repartition" && effective[0].strategy.kind==Optimizer::Strategy::Kind::Once && effective[0].rules.size()==1,"optional InlineCTE excluded but required final Once lowering cannot be excluded");
-    auto lowered=optimizer.execute(original);check(!lowered->tree_pattern_bits().contains_pattern(c::TreePattern::CTE),"actual RuleExecutor removes remaining CTE refs when optional inline is disabled");
-    auto planner=std::make_shared<Planner>();auto physical=planner->plan(lowered).next();int shuffles=0;
-    physical->foreach([&](const e::SparkPlan::Ptr &p){if(auto exchange=std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(p)){++shuffles;check(exchange->output_partitioning()->num_partitions()==8,"physical shuffle keeps query parallelism");check(exchange->shuffle_origin()==e::exchange::ShuffleOrigin::REBALANCE_PARTITIONS_BY_NONE,"source empty-key unspecified-count origin retained for dynamic adjustment");check(!std::dynamic_pointer_cast<const c::SinglePartition>(exchange->output_partitioning()),"no SinglePartition downgrade");}});
-    check(shuffles==2,"real BasicOperators plans both CTE references as shuffle boundaries");
-    auto reused=e::reuse::ReuseExchangeAndSubquery().apply(physical);int originals=0,references=0;
-    reused->foreach([&](const e::SparkPlan::Ptr &p){originals+=bool(std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(p));references+=bool(std::dynamic_pointer_cast<const e::exchange::ReusedExchangeExec>(p));});
-    check(originals==1 && references==1,"formal canonicalization/reuse shares the repeated CTE exchange");
-    auto disabled=e::reuse::ReuseExchangeAndSubquery(false,false).apply(physical);check(disabled==physical,"disabling optional reuse preserves legal multiple-exchange plan");
+
+    {
+        using Conf = cspark::sql::internal::SQLConf;
+        auto excluded_conf = Conf::get()->clone();
+        excluded_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.InlineCTE,org.apache.spark.sql.catalyst.optimizer.ReplaceCTERefWithRepartition");
+        Conf::with_existing_conf(excluded_conf, [&] {
+            Optimizer optimizer(8,true,settings);auto effective=optimizer.batches();check(effective.size()==1 && effective[0].name=="Replace CTE with Repartition" && effective[0].strategy.kind==Optimizer::Strategy::Kind::Once && effective[0].rules.size()==1,"optional InlineCTE excluded but required final Once lowering cannot be excluded");
+            auto lowered=optimizer.execute(original);check(!lowered->tree_pattern_bits().contains_pattern(c::TreePattern::CTE),"actual RuleExecutor removes remaining CTE refs when optional inline is disabled");
+            auto planner=std::make_shared<Planner>();auto physical=planner->plan(lowered).next();int shuffles=0;
+            physical->foreach([&](const e::SparkPlan::Ptr &p){if(auto exchange=std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(p)){++shuffles;check(exchange->output_partitioning()->num_partitions()==8,"physical shuffle keeps query parallelism");check(exchange->shuffle_origin()==e::exchange::ShuffleOrigin::REBALANCE_PARTITIONS_BY_NONE,"source empty-key unspecified-count origin retained for dynamic adjustment");check(!std::dynamic_pointer_cast<const c::SinglePartition>(exchange->output_partitioning()),"no SinglePartition downgrade");}});
+            check(shuffles==2,"real BasicOperators plans both CTE references as shuffle boundaries");
+            auto reused=e::reuse::ReuseExchangeAndSubquery().apply(physical);int originals=0,references=0;
+            reused->foreach([&](const e::SparkPlan::Ptr &p){originals+=bool(std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(p));references+=bool(std::dynamic_pointer_cast<const e::exchange::ReusedExchangeExec>(p));});
+            check(originals==1 && references==1,"formal canonicalization/reuse shares the repeated CTE exchange");
+            auto disabled=e::reuse::ReuseExchangeAndSubquery(false,false).apply(physical);check(disabled==physical,"disabling optional reuse preserves legal multiple-exchange plan");
+        });
+    }
     Optimizer enabled(8,true);auto inlined=enabled.execute(original);check(!inlined->tree_pattern_bits().contains_pattern(c::TreePattern::CTE) && !inlined->tree_pattern_bits().contains_pattern(c::TreePattern::REPARTITION_OPERATION),"deterministic inline path remains legal with no forced shared shuffle");
 }
 }

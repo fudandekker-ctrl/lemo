@@ -60,6 +60,7 @@ config::ConfigBuilder::Ptr SQLConfModule::declaration(const std::string &key, co
 }
 SQLConfModule::SQLConfModule()
     : analyzer_max_iterations(declaration("spark.sql.analyzer.maxIterations", "The max number of iterations the analyzer runs.", "3.0.0", true)->int_conf().create_with_default(100)),
+      optimizer_excluded_rules(declaration("spark.sql.optimizer.excludedRules", "Configures a list of rules to be disabled in the optimizer, in which the rules are specified by their rule names and separated by comma. It is not guaranteed that all the rules in this configuration will eventually be excluded, as some rules are necessary for correctness. The optimizer will log the rules that have indeed been excluded.", "2.4.0", false)->string_conf().create_optional()),
       optimizer_max_iterations(declaration("spark.sql.optimizer.maxIterations", "The max number of iterations the optimizer runs.", "2.0.0", true)->int_conf().create_with_default(100)),
       plan_change_log_level(declaration("spark.sql.planChangeLog.level", "Configures the log level for logging the change from the original plan to the new plan after a rule or batch is applied. The value can be 'trace', 'debug', 'info', 'warn', or 'error'. The default log level is 'trace'.", "3.1.0", true)->string_conf().transform(root_upper).check_value([](const std::string &value) { return std::set<std::string>{"TRACE", "DEBUG", "INFO", "WARN", "ERROR"}.count(value) != 0; }, "Invalid value for 'spark.sql.planChangeLog.level'. Valid values are 'trace', 'debug', 'info', 'warn' and 'error'.").create_with_default("trace")),
       plan_change_log_rules(declaration("spark.sql.planChangeLog.rules", "Configures a list of rules for logging plan changes, in which the rules are specified by their rule names and separated by comma.", "3.1.0", true)->string_conf().create_optional()),
@@ -105,6 +106,7 @@ const SQLConfModule &SQLConfModule::get() {
 }
 int32_t SQLConf::analyzer_max_iterations() const { return get_conf(*SQLConfModule::get().analyzer_max_iterations); }
 int32_t SQLConf::optimizer_max_iterations() const { return get_conf(*SQLConfModule::get().optimizer_max_iterations); }
+std::optional<std::string> SQLConf::optimizer_excluded_rules() const { return get_conf(*SQLConfModule::get().optimizer_excluded_rules); }
 bool SQLConf::ansi_enabled() const { return get_conf(*SQLConfModule::get().ansi_enabled); }
 bool SQLConf::case_sensitive_analysis() const { return get_conf(*SQLConfModule::get().case_sensitive_analysis); }
 int32_t SQLConf::max_to_string_fields() const { return get_conf(*SQLConfModule::get().max_to_string_fields); }

@@ -49,8 +49,9 @@ std::vector<std::string> Optimizer::non_excludable_rules() const {
 std::vector<Optimizer::Batch> Optimizer::batches() const {
     // SparkStringUtils.stringToSeq: split comma, trim, drop empty entries.
     std::vector<std::string> excluded;
-    if (configuration_.excluded_rules) {
-        const auto &text = *configuration_.excluded_rules;
+    const auto configured_exclusions = conf()->optimizer_excluded_rules();
+    if (configured_exclusions) {
+        const auto &text = *configured_exclusions;
         size_t start = 0;
         while (start <= text.size()) {
             auto end = text.find(',', start); if (end == std::string::npos) end = text.size();

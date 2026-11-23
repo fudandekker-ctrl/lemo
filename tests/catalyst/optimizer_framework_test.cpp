@@ -211,7 +211,10 @@ void exclusion_and_flattening() {
     const auto strategy = Optimizer::fixed_point(7, false, "test.maximum");
     const std::vector<Batch> original{{"first", strategy, {a, required, b}}, {"removed", Optimizer::once, {a}}, {"custom empty", Optimizer::once, {}}};
     std::vector<std::pair<PlanChangeLogLevel, std::string>> logs;
-    OptimizerSettings settings; settings.excluded_rules = ", optional.a, missing, " + protected_name + ",optional.a, ";
+    const auto configuration = cspark::sql::internal::SQLConf::get();
+    const std::string exclusion_key = "spark.sql.optimizer.excludedRules";
+    configuration->set_conf_string(exclusion_key, ", optional.a, missing, " + protected_name + ",optional.a, ");
+    OptimizerSettings settings;
     settings.log_sink = [&](auto level, const auto &text) { logs.emplace_back(level, text); };
     CustomOptimizer opt(original, settings);
     const auto batches = opt.batches();
@@ -221,14 +224,29 @@ void exclusion_and_flattening() {
     check(logs.size() == 4 && logs[0].first == PlanChangeLogLevel::Warn, "one protected warning, two removed occurrences and one removed batch");
     opt.execute(row());
     check(a_calls == 0 && b_calls == 1 && c_calls == 1, "excluded optional rule never executes, required fixture does");
+    configuration->set_conf_string(exclusion_key, "optional.b");
+    const auto changed_batches = opt.batches();
+    check(changed_batches.size() == original.size() &&
+        changed_batches[0].rules == Optimizer::RuleList({a, required}) &&
+        batches[0].rules == Optimizer::RuleList({required, b}),
+        "same Optimizer reassembles from live exclusions while prior batches retain their snapshot");
+    opt.execute(row());
+    check(a_calls == 2 && b_calls == 1 && c_calls == 2,
+        "updated exclusions change actual execution on the same Optimizer");
+    configuration->unset_conf(exclusion_key);
+    check(opt.batches()[0].rules == original[0].rules && opt.batches().size() == original.size(),
+        "clearing exclusions restores the same Optimizer default batches");
+    opt.execute(row());
+    check(a_calls == 4 && b_calls == 2 && c_calls == 3,
+        "clearing exclusions restores actual optional rule execution");
     CustomOptimizer unconfigured(original);
     check(unconfigured.batches().size() == original.size() && unconfigured.protected_calls == 0 && unconfigured.default_calls == 1,
         "no exclusion config returns subclass batches directly without non-excludable lookup");
-    OptimizerSettings whitespace; whitespace.excluded_rules = std::string("\x01") + " , \t,\n";
-    CustomOptimizer empty_config(original, whitespace);
+    configuration->set_conf_string(exclusion_key, std::string("\x01") + " , \t,\n");
+    CustomOptimizer empty_config(original);
     check(empty_config.batches().size() == original.size() && empty_config.protected_calls == 0, "Java trim and empty token semantics");
-    OptimizerSettings custom_config; custom_config.excluded_rules = "optional.a, optional.b";
-    CustomOptimizer custom(original, custom_config, std::vector<std::string>{"optional.a"});
+    configuration->set_conf_string(exclusion_key, "optional.a, optional.b");
+    CustomOptimizer custom(original, {}, std::vector<std::string>{"optional.a"});
     check(custom.batches()[0].rules == Optimizer::RuleList({a, required}), "custom nonExcludableRules override retains exact identities");
     const auto flat = Optimizer::flatten_batches({original[0], std::vector<Batch>{original[1], original[2]}, std::vector<Batch>{}});
     check(flat.size() == 3 && flat[0].name == "first" && flat[1].name == "removed" && flat[2].rules.empty(), "one-level typed flatten preserves order and empty batches");
@@ -240,9 +258,9 @@ void exclusion_and_flattening() {
     check(fixed.max_iterations == 23 && !fixed.error_on_exceed && fixed.max_iterations_setting == "spark.sql.optimizer.maxIterations", "optimizer fixed point has its source configuration and defaults");
     try { UnassembledOptimizer(settings).execute(row()); throw std::logic_error("reduced default optimizer accepted"); }
     catch (const UnsupportedOptimizerPath &) {}
-    OptimizerSettings invalid_rule_config; invalid_rule_config.excluded_rules = "missing";
+    configuration->set_conf_string(exclusion_key, "missing");
     try {
-        CustomOptimizer({{"invalid", Optimizer::once, {nullptr}}}, invalid_rule_config).execute(row());
+        CustomOptimizer({{"invalid", Optimizer::once, {nullptr}}}).execute(row());
         throw std::logic_error("null rule accepted");
     } catch (const std::invalid_argument &e) {
         check(std::string(e.what()) == "null Catalyst rule", "exclusion preserves RuleExecutor null-rule rejection");
@@ -256,8 +274,12 @@ void real_rule_and_validation() {
     CustomOptimizer optimizer({{"boolean", Optimizer::once, {simplify}}}, checked);
     auto optimized = std::dynamic_pointer_cast<const Project>(optimizer.execute(plan));
     check(optimized && std::dynamic_pointer_cast<const Alias>(optimized->project_list()[0])->child()->fast_equals(*Literal::true_literal()), "real rule executes under full optimizer validation");
-    checked.excluded_rules = simplify->rule_name();
-    check(CustomOptimizer({{"boolean", Optimizer::once, {simplify}}}, checked).execute(plan) == plan, "optional optimization disabled retains legal original plan");
+    const auto configuration = cspark::sql::internal::SQLConf::get();
+    configuration->set_conf_string("spark.sql.optimizer.excludedRules", simplify->rule_name());
+    check(optimizer.execute(plan) == plan, "optional optimization disabled retains legal original plan");
+    configuration->unset_conf("spark.sql.optimizer.excludedRules");
+    check(optimizer.execute(plan)->fast_equals(*optimized),
+        "same real Optimizer resumes BooleanSimplification after clearing exclusions");
     auto invalid = std::make_shared<Project>(Project::ProjectList{std::make_shared<AttributeReference>("missing", duckdb::LogicalType::INTEGER)}, row());
     try { optimizer.execute(invalid); throw std::logic_error("dangling input accepted"); }
     catch (const PlanValidationError &e) { check(std::string(e.what()).find("dangling") != std::string::npos, "full input validation precedes rule execution"); }

@@ -199,9 +199,16 @@ void native_results_and_combinations() {
     check(f.evaluations==before_rejection,"unqualified FALSE rejected before invoking native empty evaluator");
     check(!std::dynamic_pointer_cast<const AggregateExpression>(output(rule.apply(f.plan(f.call(count_bad,Literal::true_literal())))))->filter(),
         "TRUE only removes filter and retains throwing argument evaluation");
-    OptimizerSettings settings;settings.excluded_rules="org.apache.spark.sql.catalyst.optimizer.EliminateAggregateFilter";
+    OptimizerSettings settings;
     auto false_plan=f.plan(f.call(count,Literal::false_literal()));
-    check(Configured(f.evaluator(),settings).execute(false_plan)->fast_equals(*false_plan),"real Optimizer exclusion keeps original");
+    {
+        using Conf = cspark::sql::internal::SQLConf;
+        auto excluded_conf = Conf::get()->clone();
+        excluded_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.EliminateAggregateFilter");
+        Conf::with_existing_conf(excluded_conf, [&] {
+            check(Configured(f.evaluator(),settings).execute(false_plan)->fast_equals(*false_plan),"real Optimizer exclusion keeps original");
+        });
+    }
     check(std::dynamic_pointer_cast<const Literal>(output(Configured(f.evaluator()).execute(false_plan)))!=nullptr,"real configured Optimizer consumes rule");
     rejects([&]{Unassembled().execute(false_plan);},"unavailable");
     EliminateAggregateFilter wrong([](const AggregateFunction &){return d::Value::INTEGER(0);});

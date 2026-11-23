@@ -122,8 +122,14 @@ void rule_contracts() {
         std::make_shared<AttributeReference>("b", d::LogicalType::INTEGER)});
     rejects([&] { rule.apply(project(invalid)); }, "arity differs");
     auto p = project(generate(input));
-    OptimizerSettings excluded; excluded.excluded_rules = "org.apache.spark.sql.catalyst.optimizer.GenerateOptimization";
-    check(Configured(excluded).execute(p) == p && Configured().execute(p) != p, "real optimizer exclusion/consumer");
+    {
+        auto exclusion_conf = cspark::sql::internal::SQLConf::get()->clone();
+        exclusion_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.GenerateOptimization");
+        cspark::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
+            check(Configured().execute(p) == p, "real optimizer exclusion");
+        });
+    }
+    check(Configured().execute(p) != p, "real optimizer consumer");
     rejects([&] { Unassembled().execute(p); }, "unavailable");
     rejects([&] { rule.apply(nullptr); }, "null plan");
 }

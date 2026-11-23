@@ -74,9 +74,17 @@ void clone_and_live_consumer() {
     fork->set_extra_optimizations({rule});
     Host forked(fork, settings, Host::Selection::User);
     check(forked.execute(project) == one && optimizer.execute(project) == project, "cloned optimizer state remains independent");
-    settings.excluded_rules = rule->rule_name();
-    Host excluded(fork, settings, Host::Selection::User);
-    check(excluded.execute(project) == project, "inherited real rule exclusion applies to experimental batch");
+    const auto configuration = cspark::sql::internal::SQLConf::get();
+    configuration->set_conf_string("spark.sql.optimizer.excludedRules", rule->rule_name());
+    check(forked.execute(project) == project, "inherited real rule exclusion applies to experimental batch");
+    configuration->set_conf_string("spark.sql.optimizer.excludedRules", "missing.rule");
+    check(forked.execute(project) == one,
+        "same SparkOptimizer reads updated exclusions when reassembling the experimental batch");
+    configuration->set_conf_string("spark.sql.optimizer.excludedRules", rule->rule_name());
+    check(forked.execute(project) == project, "same SparkOptimizer can exclude the rule again");
+    configuration->unset_conf("spark.sql.optimizer.excludedRules");
+    check(forked.execute(project) == one,
+        "clearing exclusions restores real experimental rule execution on the same SparkOptimizer");
 }
 void original_pushdown_and_guards() {
     auto methods = std::make_shared<s::ExperimentalMethods>();

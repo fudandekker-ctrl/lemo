@@ -354,3 +354,5 @@ SQLExecutionRDD/QueryExecution.to_rdd本批已按当前SQLConf原语完成[创�
 Analyzer/Optimizer迭代配置的前置声明已按固定SQLConf.scala:243–248、339–344补入SQLConfModule：两个int项默认100，保留internal/version及源未附正数check的合同。typed注册、公开getter与Rule/Analyzer/Optimizer共享conf访问已经[本批十三项集中验证](../../runs/test-runner/20261123-shared-planner-conf-final/report.json)通过；后继fixedPoint实现已移除maximum_iterations副本并改为当前conf读取，已由本批37项相关检查核验（36通过，1项为原PushFoldable语义失败），完整默认链仍缺。后续需与每次execute配置供给一起接入并集中验证，不以声明存在视为消费者接通。
 
 迭代配置的接线时机已核明：固定Analyzer.scala:348–352和Optimizer.scala:71–74的fixedPoint均在组装批次时读取当前conf，Optimizer.scala:482起每次batches还读取排除配置。不能仅在Analyzer/Optimizer构造时把两个getter拷入现有maximum_iterations就宣称完成：同一会话分析器跨查询会观察后续配置变化。后续公共接缝须保留每次execute/批次构造的查询配置作用域，并同时供给RuleExecutor设置；尚未装配的默认规则组继续明确拒绝。typed getter可独立补齐，动态fixedPoint消费者及相关验证现已补入；完整默认配置/会话装配仍未完成。
+
+Optimizer排除配置已按固定SQLConf.scala:330–337/5760增加public optional string声明与直接getter；原CSV解释仍由Optimizer拥有，每次batches读取当前作用域配置，不在SQLConf中解析或缓存。真实消费者与本批验证见[规则owner](catalyst-rules.md#optimizer-framework)，不代表正式会话安装完成。

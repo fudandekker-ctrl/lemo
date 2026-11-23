@@ -186,9 +186,16 @@ void native_results_and_original_batch() {
     auto folded_error_branch=Fixture::output(batch.execute(f.project(fallible)));
     for(const auto &p:booleans)
         check(f.outcome(fallible,numbers[1],p,booleans[0])==f.outcome(folded_error_branch,numbers[1],p,booleans[0]),"original batch preserves conditional failed-fold error domain");
-    settings.excluded_rules="org.apache.spark.sql.catalyst.optimizer.PushFoldableIntoBranches";
-    auto retained=Fixture::output(SourceBatch(f,settings).execute(f.project(f.equal(f.conditional(),number(4)))));
-    check(dynamic_cast<const c::EqualTo *>(retained.get()),"optional exclusion retains legal original operator around If");
+
+    {
+        using Conf = cspark::sql::internal::SQLConf;
+        auto excluded_conf = Conf::get()->clone();
+        excluded_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.PushFoldableIntoBranches");
+        Conf::with_existing_conf(excluded_conf, [&] {
+            auto retained=Fixture::output(SourceBatch(f,settings).execute(f.project(f.equal(f.conditional(),number(4)))));
+            check(dynamic_cast<const c::EqualTo *>(retained.get()),"optional exclusion retains legal original operator around If");
+        });
+    }
 }
 }
 int main() { cspark::test::initialize_planner_conf();

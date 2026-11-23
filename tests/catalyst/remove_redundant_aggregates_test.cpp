@@ -133,8 +133,13 @@ void distinct_key_contracts(){
     DistinctKeyOptions disabled;disabled.propagate_distinct_keys_enabled=false;
     auto fresh=make();check(RemoveRedundantAggregates(disabled).apply(fresh)==fresh,"disabled key propagation tested on fresh lazy-key plan");
     auto plain=f.aggregate({f.a},{f.a},f.lower());
-    auto settings=OptimizerSettings{};settings.excluded_rules="org.apache.spark.sql.catalyst.optimizer.RemoveRedundantAggregates";
-    check(Configured(settings).execute(plain)->fast_equals(*plain),"real Optimizer exclusion");
+    {
+        auto exclusion_conf = cspark::sql::internal::SQLConf::get()->clone();
+        exclusion_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.RemoveRedundantAggregates");
+        cspark::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
+            check(Configured().execute(plain)->fast_equals(*plain),"real Optimizer exclusion");
+        });
+    }
     check(!Configured().execute(plain)->fast_equals(*plain),"real configured Optimizer consumer");
     rejects([&]{Unassembled().execute(plain);},"unavailable");
 }

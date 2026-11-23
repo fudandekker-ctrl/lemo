@@ -112,8 +112,14 @@ void structure() {
     check(batch.name=="Infer Filters" && batch.strategy.kind==Host::Strategy::Kind::Once && batch.rules.size()==2 &&
         batch.rules[0]->rule_name()=="org.apache.spark.sql.catalyst.optimizer.InferFiltersFromGenerate" && batch.rules[1]->rule_name()=="org.apache.spark.sql.catalyst.optimizer.InferFiltersFromConstraints","original two-rule Once batch");
     check(as<Generate>(host.execute(f.generate()))->child()->exists([](const LP &p) { return dynamic_cast<const Filter *>(p.get()); }),"actual default batch component consumes Generate");
-    auto excluded=settings; excluded.excluded_rules="org.apache.spark.sql.catalyst.optimizer.InferFiltersFromGenerate"; auto fresh=f.generate();
-    check(Host(excluded).execute(fresh)==fresh,"ordinary rule exclusion preserves valid original shape");
+    {
+        auto exclusion_conf = cspark::sql::internal::SQLConf::get()->clone();
+        exclusion_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.InferFiltersFromGenerate");
+        cspark::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
+            auto fresh=f.generate();
+            check(Host(settings).execute(fresh)==fresh,"ordinary rule exclusion preserves valid original shape");
+        });
+    }
     auto disabled=std::make_shared<OptimizerServices>(*services); disabled->infer_filters.constraints.constraint_propagation_enabled=false;
     settings.services=disabled; settings.rule_executor.testing=true;
     check(as<Generate>(Host(settings).execute(f.generate(0,false,{},std::make_shared<LocalRelation>(LogicalPlan::Attributes{f.input}))))->child()->exists([](const LP &p) { return dynamic_cast<const Filter *>(p.get()); }),

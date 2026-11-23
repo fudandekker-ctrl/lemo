@@ -106,11 +106,21 @@ void original_batch() {
             "original batch preserves outer order and output identity");
     }
     auto original = sorted(sorted(f.input,{a},true),{b},false);
-    auto excluding = settings; excluding.excluded_rules = "org.apache.spark.sql.catalyst.optimizer.RemoveRedundantSorts";
-    check(SortingOptimizer(excluding).execute(original)->fast_equals(*original),"optional rewrite excluded leaves valid original sort structure");
-    excluding.excluded_rules = "org.apache.spark.sql.catalyst.optimizer.EliminateSorts";
-    check(bool(std::dynamic_pointer_cast<const RepartitionByExpression>(as<Sort>(SortingOptimizer(excluding).execute(original))->child())),
-        "remaining original rule executes when other optional optimization is excluded");
+    {
+        auto exclusion_conf = cspark::sql::internal::SQLConf::get()->clone();
+        exclusion_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.RemoveRedundantSorts");
+        cspark::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
+            check(SortingOptimizer(settings).execute(original)->fast_equals(*original),"optional rewrite excluded leaves valid original sort structure");
+        });
+    }
+    {
+        auto exclusion_conf = cspark::sql::internal::SQLConf::get()->clone();
+        exclusion_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.EliminateSorts");
+        cspark::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
+            check(bool(std::dynamic_pointer_cast<const RepartitionByExpression>(as<Sort>(SortingOptimizer(settings).execute(original))->child())),
+                "remaining original rule executes when other optional optimization is excluded");
+        });
+    }
     bool rejected = false;
     try { UnassembledOptimizer(settings).default_batches(); } catch (const UnsupportedOptimizerPath &) { rejected = true; }
     check(rejected,"one complete source batch does not open incomplete full default optimizer");

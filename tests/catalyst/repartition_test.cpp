@@ -172,10 +172,15 @@ void optimize_rule() {
     auto combined=std::dynamic_pointer_cast<const c::RepartitionByExpression>(OptimizeExecutor().execute(upper));
     check(combined && combined->child()==source && combined->opt_num_partitions()==1 && combined->partition_expression_options().num_shuffle_partitions==29,
         "real original-order collapse/optimize FixedPoint combination");
-    c::OptimizerSettings disabled;disabled.excluded_rules="org.apache.spark.sql.catalyst.optimizer.OptimizeRepartition";
-    auto unchanged=std::dynamic_pointer_cast<const c::RepartitionByExpression>(OptimizeExecutor(disabled).execute(upper));
-    check(unchanged && unchanged->child()==source && !unchanged->opt_num_partitions() && unchanged->num_partitions()==29,
-        "real optional exclusion keeps default parallelism while collapse still executes");
+    {
+        auto exclusion_conf = cspark::sql::internal::SQLConf::get()->clone();
+        exclusion_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.OptimizeRepartition");
+        cspark::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
+            auto unchanged=std::dynamic_pointer_cast<const c::RepartitionByExpression>(OptimizeExecutor().execute(upper));
+            check(unchanged && unchanged->child()==source && !unchanged->opt_num_partitions() && unchanged->num_partitions()==29,
+                "real optional exclusion keeps default parallelism while collapse still executes");
+        });
+    }
     auto advisory=std::make_shared<c::RepartitionByExpression>(c::Expression::Children{one},source,std::nullopt,4096,c::PartitionExpressionOptions{31});
     rejects([&] {rule.apply(advisory);},"mutually exclusive");
     check(!advisory->opt_num_partitions() && advisory->opt_advisory_partition_size()==4096 && advisory->num_partitions()==31,

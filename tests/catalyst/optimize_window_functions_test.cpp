@@ -118,7 +118,13 @@ void native_results(){
         auto actual_rows=execute(f,*expression(optimized));auto expected_rows=rows(*expected);
         if(actual_rows!=expected_rows){std::cerr<<"strings="<<strings<<" following="<<following<<" partitioned="<<partitioned<<" ignore="<<ignore<<"\n";for(const auto&r:actual_rows)std::cerr<<"actual "<<r<<"\n";for(const auto&r:expected_rows)std::cerr<<"expected "<<r<<"\n";}
         check(actual_rows==expected_rows,"native NthValue equals independent SQL First/ignore-NULL First on NULL/duplicate-safe ordered data");
-        settings.excluded_rules="org.apache.spark.sql.catalyst.optimizer.OptimizeWindowFunctions";check(Optimizer(backend,settings).execute(plan)->fast_equals(*plan),"optional exclusion retains legal original First plan");
+        {
+            auto exclusion_conf = cspark::sql::internal::SQLConf::get()->clone();
+            exclusion_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.OptimizeWindowFunctions");
+            cspark::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
+                check(Optimizer(backend,settings).execute(plan)->fast_equals(*plan),"optional exclusion retains legal original First plan");
+            });
+        }
         auto two=cspark::bind_native_nth_value(*f.connection,std::make_shared<c::NthValue>(f.v,number(2),ignore));auto value=f.window(two,f.spec(following,partitioned));
         auto second=f.connection->Query("SELECT *, nth_value(v, 2"+std::string(ignore?" IGNORE NULLS":"")+") OVER ("+(partitioned?std::string("PARTITION BY p "):std::string{})+"ORDER BY k ASC NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND "+(following?"UNBOUNDED FOLLOWING":"CURRENT ROW")+") result FROM ("+f.source+") t");
         check(execute(f,*expression(value))==rows(*second),"permanent NthValue offset2 matches independent native SQL");

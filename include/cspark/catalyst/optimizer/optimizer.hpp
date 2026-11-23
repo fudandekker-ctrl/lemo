@@ -33,7 +33,6 @@ struct OptimizerSettings {
     std::shared_ptr<const OptimizerServices> services;
     bool prevent_constant_folding_for_count_bug = true;
     CollapseProjectOptions subquery_collapse_project;
-    std::optional<std::string> excluded_rules;
     RuleExecutorSettings rule_executor;
     ExprUtils::GroupingTypeCheck grouping_type_check;
     std::function<void(PlanChangeLogLevel, const std::string &)> log_sink;

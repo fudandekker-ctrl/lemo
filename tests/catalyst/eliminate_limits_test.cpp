@@ -189,8 +189,14 @@ void failures() {
     check(EliminateLimits().apply(f.unknown)==f.unknown,"missing services do not execute on irrelevant tree");
     rejects([&]{EliminateLimits().apply({});},"null plan");
     OptimizerSettings settings;
-    settings.excluded_rules="org.apache.spark.sql.catalyst.optimizer.EliminateLimits";
-    check(ExclusionFixture(settings).execute(merge)==merge,"actual optional exclusion retains original legal limit plan without invoking unavailable services");
+    {
+        using Conf = cspark::sql::internal::SQLConf;
+        auto excluded_conf = Conf::get()->clone();
+        excluded_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.EliminateLimits");
+        Conf::with_existing_conf(excluded_conf, [&] {
+            check(ExclusionFixture(settings).execute(merge)==merge,"actual optional exclusion retains original legal limit plan without invoking unavailable services");
+        });
+    }
     rejects([&]{FullDefaultFixture().execute(merge);},"Operator Optimization");
 
 }

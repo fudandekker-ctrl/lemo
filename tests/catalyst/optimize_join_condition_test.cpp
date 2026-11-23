@@ -162,10 +162,16 @@ void contexts_and_failures() {
     rejects([&]{failing.apply(f.join(target));},"bind failure");
     rejects([&]{rule.apply({});},"null plan");
     OptimizerSettings settings;
-    settings.excluded_rules="org.apache.spark.sql.catalyst.optimizer.OptimizeJoinCondition";
-    ExclusionFixture disabled(f.factory(),settings);
-    auto original=f.join(std::make_shared<Not>(target));
-    check(disabled.execute(original)==original,"real optional exclusion retains unmodified legal condition");
+    {
+        using Conf = cspark::sql::internal::SQLConf;
+        auto excluded_conf = Conf::get()->clone();
+        excluded_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.OptimizeJoinCondition");
+        Conf::with_existing_conf(excluded_conf, [&] {
+            ExclusionFixture disabled(f.factory(),settings);
+            auto original=f.join(std::make_shared<Not>(target));
+            check(disabled.execute(original)==original,"real optional exclusion retains unmodified legal condition");
+        });
+    }
     Unassembled full;
     rejects([&]{full.execute(f.join(target));},"Operator Optimization");
 

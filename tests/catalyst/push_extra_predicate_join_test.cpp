@@ -126,9 +126,16 @@ void extraction_and_native_probe(){
     auto fresh_join = [&] { return std::make_shared<Join>(lplan,rplan,std::make_shared<Inner>(),safe_on); };
     auto executed = std::dynamic_pointer_cast<const Join>(host.execute(fresh_join()));
     check(executed && std::dynamic_pointer_cast<const Filter>(executed->left()) && std::dynamic_pointer_cast<const Filter>(executed->right()),"real original fixed-point batch composes both rules");
-    settings.excluded_rules = {"org.apache.spark.sql.catalyst.optimizer.PushExtraPredicateThroughJoin"};
-    auto excluded = std::dynamic_pointer_cast<const Join>(Host(settings).execute(fresh_join()));
-    check(excluded->left() == lplan && excluded->right() == rplan,"optional extra rule can be disabled without changing ON semantics");
+
+    {
+        using Conf = cspark::sql::internal::SQLConf;
+        auto excluded_conf = Conf::get()->clone();
+        excluded_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.PushExtraPredicateThroughJoin");
+        Conf::with_existing_conf(excluded_conf, [&] {
+            auto excluded = std::dynamic_pointer_cast<const Join>(Host(settings).execute(fresh_join()));
+            check(excluded->left() == lplan && excluded->right() == rplan,"optional extra rule can be disabled without changing ON semantics");
+        });
+    }
 
     const std::string data = "WITH l(a,s) AS (VALUES (NULL::INTEGER,'n'),(0,'z'),(1,'x'),(1,'x'),(3,'q')), r(r) AS (VALUES (NULL::INTEGER),(0),(1),(3),(3)) ";
     // SQL is used only as an independent native relational harness. Both

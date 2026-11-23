@@ -186,8 +186,13 @@ void original_rewrite_batch(){
     for(size_t i=0;i<names.size();++i)check(batch.rules[i]->rule_name()=="org.apache.spark.sql.catalyst.optimizer."+names[i],"original seven-rule order");
     auto p=project({alias(f.a,"a"),alias(f.b,"b")},f.leaf);
     check(optimizer.execute(p)==f.leaf,"real assembled batch removes alias-only Project");
-    auto excluded=settings;excluded.excluded_rules="org.apache.spark.sql.catalyst.optimizer.RemoveRedundantAliases";
-    check(RewriteBatch(excluded).execute(p)->fast_equals(*p),"actual Optimizer exclusion leaves aliases");
+    {
+        auto exclusion_conf = cspark::sql::internal::SQLConf::get()->clone();
+        exclusion_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.RemoveRedundantAliases");
+        cspark::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
+            check(RewriteBatch(settings).execute(p)->fast_equals(*p),"actual Optimizer exclusion leaves aliases");
+        });
+    }
     auto protected_query=reference_query(f,true);
     check(batch.rules[5]->apply(protected_query)==protected_query,"query services default subquery protection reaches rule");
     auto switched=std::make_shared<OptimizerServices>(*services);switched->exclude_subquery_refs_from_remove_redundant_aliases=false;

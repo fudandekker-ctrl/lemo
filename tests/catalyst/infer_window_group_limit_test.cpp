@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/optimizer/limit_push_down_through_window.hpp"
 #include "cspark/catalyst/optimizer/infer_window_group_limit.hpp"
 #include "cspark/catalyst/optimizer/optimizer_services.hpp"
@@ -229,7 +230,13 @@ void native_and_batch() {
     auto window=f.window();auto original=std::make_shared<c::Filter>(condition(f,window,2,2,false,true),window);auto optimized=batch.execute(original);check(execute(f,original)==execute(f,optimized),"complete source batch accepts qualified native BIGINT filter without fabricating inference");
     auto bounded=c::Limit::apply(number(2),f.window());auto reduced=batch.execute(bounded);
     check(!reduced->fast_equals(*bounded) && execute(f,bounded)==execute(f,reduced),"complete source five-rule Once batch executes real limit-through-window native rewrite");
-    settings.excluded_rules="org.apache.spark.sql.catalyst.optimizer.InferWindowGroupLimit";SourceBatch excluding(f,{},settings);auto effective=excluding.batches();check(effective.size()==1 && effective[0].rules.size()==4 && std::none_of(effective[0].rules.begin(),effective[0].rules.end(),[](const auto &rule){return rule->rule_name()=="org.apache.spark.sql.catalyst.optimizer.InferWindowGroupLimit";}),"actual source batch removes optional inference rule");auto excluded=excluding.execute(original);check(excluded->fast_equals(*original) && execute(f,excluded)==execute(f,original),"optional exclusion keeps legal uninferred native plan");
+    {
+        auto exclusion_conf = cspark::sql::internal::SQLConf::get()->clone();
+        exclusion_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.InferWindowGroupLimit");
+        cspark::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
+            SourceBatch excluding(f,{},settings);auto effective=excluding.batches();check(effective.size()==1 && effective[0].rules.size()==4 && std::none_of(effective[0].rules.begin(),effective[0].rules.end(),[](const auto &rule){return rule->rule_name()=="org.apache.spark.sql.catalyst.optimizer.InferWindowGroupLimit";}),"actual source batch removes optional inference rule");auto excluded=excluding.execute(original);check(excluded->fast_equals(*original) && execute(f,excluded)==execute(f,original),"optional exclusion keeps legal uninferred native plan");
+        });
+    }
 }
 }
-int main(){try{extraction();shapes();native_and_batch();}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}return 0;}
+int main(){ cspark::test::initialize_planner_conf();try{extraction();shapes();native_and_batch();}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}return 0;}

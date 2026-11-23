@@ -2058,7 +2058,7 @@ C++适配：`ExposesMetadataColumnsBase`提供同一源trait的通用多态识�
 | 源合同 | 当前C++ |
 |---|---|
 | RuleExecutor继承与唯一批次门禁 / 49–74,482–516 | Optimizer继承现有RuleExecutor；batches为final，派生类经default_batches/non_excludable_rules扩展，不能绕过排除保护；fixed point默认100、errorOnExceed=false，保留spark.sql.optimizer.maxIterations键 |
-| 查询配置 | OptimizerSettings持有不可变查询配置快照，传递RuleExecutor设置和DuckDB grouping能力；不创建全局SQLConf、第二个RuleExecutor或完整性校验器 |
+| 查询配置 | Optimizer继承SQLConfHelper，fixedPoint与每次batches排除配置读取当前conf；OptimizerSettings只保留显式RuleExecutor设置、日志与DuckDB grouping能力，正式会话安装仍待接入；不创建第二个SQLConf或完整性校验器 |
 | flattenBatches / 79–89 | variant只接受Batch或vector<Batch>，仅展平一层并保留顺序；C++类型系统排除源Any容器的非法形状，不递归展平任意结构 |
 | 正确性规则保护 / 286–303 | 源16项完整canonical ruleName保持；请求禁用它们只Warn并保留，不把必要分析收尾、去关联、集合降低等与可选优化一起关闭 |
 | 可选规则排除 / 482–516 | comma split、Java trim、忽略空项，所有batch中按完整ruleName过滤；未知名称不报错；实际每次移除Info、移空batch另Info；顺序、策略、未变规则共享身份保留。无有效排除时直接返回派生default_batches，不额外清掉派生空batch |
@@ -3818,3 +3818,5 @@ lightweight沿源lazy val：RuleExecutorSettings追加可选provider，**仅首�
 本批共享配置访问由主线程统一公共继承、多个代理分文件补getter和真实Rule/Analyzer/Optimizer合同测试；主线程核对固定源并集中构建/验证和差异自审，未额外运行独立交付review。动态fixedPoint已在后继批次接通并移除maximum_iterations副本；正式settings供给仍未安装；共享访问合同已有不等于默认Analyzer/Optimizer或query-context模块闭合。
 
 动态迭代消费者批次当前验证：Analyzer/Optimizer fixedPoint已直接读取当前conf的原getter，删除构造期maximum_iterations副本；两个独立实现任务迁移实际迭代夹具，主线程补齐其余真实规划器测试的合格宿主。集中[37项报告](../../runs/test-runner/20261123-dynamic-planner-conf-final-r2/report.json)为36 passed/1 failed；失败仍是本owner早已记录且待资格决定的PushFoldableIntoBranches invalid_boolean错误域，未因本批关闭或移除。首轮未执行测试，实际为新夹具对protected batches的编译访问错误，已用测试类公开using修正，未扩大生产API。本批已核最终源码/制品证据并完成第五批全表摘要复核，不宣称整个默认分析/优化链闭合。
+
+Optimizer排除配置动态接线批次：固定SQLConf.scala:330–337/5760的public optional声明与getter已补，Optimizer.scala:482起的每次batches读取已改用当前conf，移除OptimizerSettings.excluded_rules副本；原CSV、必要规则保护、日志及空批次处理未改。独立文件归属的实现任务迁移typed getter、真实Optimizer/SparkOptimizer消费者及两组规则夹具；主线程复核并统一排除场景克隆当前配置后局部覆盖，保留其余查询设置。全仓旧字段使用已退出；同一实例修改/清除配置、独立配置/嵌套作用域、optional空值及注册元数据已验证。[本批27项集中报告](../../runs/test-runner/20261123-dynamic-exclusions-final/report.json)为26 passed/1 failed，唯一失败为原PushFoldableIntoBranches invalid_boolean错误域，原断言保留、未放宽资格。构建/模块边界通过；主线程对照固定源与完整改动复核，未为提交额外启动独立审查或相邻回归。本批闭合的是当前配置→真实批次排除合同，不是完整默认Optimizer或生产会话接入；其余正式settings安装仍待完成。
