@@ -49,7 +49,7 @@ PreemptedError保留源CheckAnalysis.scala末尾的单个最高优先级错误�
 
 [ExtendedAnalysisException](../../include/cspark/catalyst/extended_analysis_exception.hpp)保留结构化condition/sql_state/parameters/Origin与owned plan，plan不在构造异常时格式化。C++what/get_simple_message保留原简单消息，显式get_message按源附加plan文本；避免在noexcept what中运行树渲染，也不会重新包装时把旧plan写入简单消息。AnalysisException现在持有optional exception_ptr cause，Extended包装保留该cause；JVM stack/QueryContext的完整对接尚不由当前基础接口提供，未声称这些已迁入。
 
-### 固定Analyzer批次对应（已核读，尚未组装）
+### 固定Analyzer批次对应（完整通用域仍待装配）
 
 Analyzer.scala:393–519的顺序如下；当前只登记源合同，不安装空批次或空核心规则冒充完成：
 
@@ -556,7 +556,7 @@ Aggregate 只分配 outputs，groups 保留，重建时按固定源码使用默�
 
 [CollationRulesRunner](../../include/cspark/catalyst/analysis/collation_rules_runner.hpp)按固定同名 Scala 文件保留 apply-default-collation → collation-type-casts 的 foldLeft 顺序，后一项消费前一项结果。ResolveAliases 先执行整个 prepass，再进入别名 pattern/analyzed 判断；`run_collation_before_alias_assignment` 按固定 SQLConf 的 RUN_COLLATION_TYPE_CASTS_BEFORE_ALIAS_ASSIGNMENT 默认 true，显式 false 才跳过。规则异常继续传播，C++ 后端接口空结果明确拒绝。
 
-必要语义适配：两步接收真实 native 规则提供者，因为类型、函数及 collation 转换规则由 DuckDB 拥有。启用时构造器要求完整提供者，不能以空实现或自动 false 假装处理完成。runner 的次序/配置合同及 [CollationTypeCasts 的通用传播/孩子就绪门禁](#type-coercion-rule)已接入，尚无生产 native 提供者；固定 ApplyDefaultCollationToStringType、CollationTypeCasts 已全文核读，其中 DDL/AnalysisContext/默认字符串身份及 CollationTypeCoercion 计算语义未移植，不宣称原生 collation 已工作。固定 CollationTypePrecedenceSuite 的 lateral alias strength 场景只作为后续原生语义对照，不将 Spark 的 collation 类型提升表复制为 C++ 计算域。
+必要语义适配：两步接收真实 native 规则提供者，因为类型、函数及 collation 转换规则由 DuckDB 拥有。启用时构造器要求完整提供者，不能以空实现或自动 false 假装处理完成。runner 的次序/配置合同及 [CollationTypeCasts 的通用传播/孩子就绪门禁](#type-coercion-rule)已接入，已有[原生coercion工厂](../../src/native_planning/catalyst_collation.cpp)，消费真实DuckDB比较binder/PushCollation；同型普通比较实际准备collation，未知/异型域拒绝。ApplyDefaultCollationToStringType已移植实际AnalysisContext.collation=None分支，保留原对象；Some（含显式binary/空串）、Command/View及表达式内View明确拒绝，完整DDL默认字符串传播仍待接。没有添加原RuleId表不存在的ID。固定 CollationTypePrecedenceSuite 的 lateral alias strength 场景只作为后续原生语义对照，不将 Spark 的 collation 类型提升表复制为 C++ 计算域。
 
 [catalyst_resolve_aliases](../../tests/catalyst/resolve_aliases_test.cpp)覆盖全部当前节点分支、上下遍历/孩子就绪/analyzed、无 pattern 跳过、Aggregate hint 行为、默认开启/显式关闭、两项顺序及中间输出承接、prepass 后才分配名字、缺失提供者/NULL/错误拒绝。ProbeRule 是控制流夹具，不是 native collation 证明；完整 Analyzer 批次、原生 collation 提供者、PG 及 Task 链路仍未接通。
 
@@ -1468,9 +1468,13 @@ ALL仅匹配global、单个排序项、单段未解析名称，大小写不敏�
 
 固定底稿：Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。本节实际核读`Analyzer.scala:299–515`的入口、扩展、完整17批定义，`CheckAnalysis.scala:1–1231`的检查体与辅助方法；PreemptedError和生命周期见[原owner](#analyzer-check-lifecycle)。源码定位不代表下列未迁移规则已经实施。上游测试实际核读`PullOutNondeterministicSuite.scala`全文及`AnalysisSuite.scala`的非确定性提取/清理、迭代上限场景；未运行JVM。其余默认批次测试与完整AnalysisErrorSuite仍须逐模块核对，不能以本表替代规则内部证据。
 
-[Analyzer接口](../../include/cspark/catalyst/analysis/analyzer.hpp)与[实现](../../src/catalyst/analysis/analyzer.cpp)持有默认`batches()`及具名批次工厂。C++工厂是组装表达方式，规则仍是原RuleExecutor的Batch/Once/FixedPoint，没有第二种调度或按字符串查规则的provider。下表“拒绝”工厂立即抛UnsupportedAnalysisPath，不返回空Batch，不产生可执行占位规则；RuleExecutor先取得完整batches，再执行第一条规则，因此这些缺口使整个默认链不可执行，而非先运行一半。Analyzer仍因is_view而抽象，具体检查主体已有[实现](#check-analysis-body)，默认规则与原生依赖仍须装配；测试的局部Host覆盖batches仅是夹具。
+[Analyzer接口](../../include/cspark/catalyst/analysis/analyzer.hpp)与[实现](../../src/catalyst/analysis/analyzer.cpp)持有默认`batches()`及具名批次工厂。C++工厂是组装表达方式，规则仍是原RuleExecutor的Batch/Once/FixedPoint，没有第二种调度或按字符串查规则的provider。未提供typed resolution_services时，缺失批次工厂仍在完整组装阶段拒绝。提供时按下述native read能力证明组装真实源规则；不产生可执行占位规则。Analyzer仍因is_view而抽象，具体检查主体已有[实现](#check-analysis-body)，默认规则与原生依赖仍须装配；测试的局部Host覆盖batches仅是夹具。
 
-F=`FixedPoint(analyzerMaxIterations,errorOnExceed=true,maxIterationsSetting=spark.sql.analyzer.maxIterations)`；O=Once。17批均无批次级配置分支。
+[AnalyzerResolutionServices](../../include/cspark/catalyst/analysis/analyzer_resolution_services.hpp)是同一Analyzer的查询级typed能力装配，不是另一套Analyzer或调用方stage列表。`execute_same_context`在原RuleExecutor前后无条件验证能力；可选testing/full/lightweight检查关闭也不能跳过，已analyzed快路径仍先验证。只有`execute_and_check`原Hybrid/CheckAnalysis全部成功才标记分析完成。Resolution保持已安装规则的原相对顺序、ResolveReferences后紧接LCA、扩展尾置；仅完全没有producer的UDF/DML组过滤空集合，ScalaUDF组保留实际UpdateAttributeNullability。
+
+[native read证明](../../src/native_planning/catalyst_analyzer_read.cpp)接受PG已有的NativeQueryTable-backed DataSourceV2Relation、SubqueryAlias、OneRow、Project/Filter及四种普通Join；表达式限定已实际绑定的属性/Alias/Literal/Boolean/NULL检查与五种普通比较。逐层检查ExprId可见域、固定Schema及真实native重新绑定事实，叶输出作为声明而非空输入引用；ON条件使用Join前孩子域，保留外连接NULL扩展。不以resolved或analyzed标记证明可执行。未迁命令/DDL、UDF、Cast、其他节点和嵌入子查询明确拒绝；DecimalPrecision/BooleanEquality的异型域由实际同型绑定证明排除。生产Session、Catalog视图查询、完整节点域和QueryExecution贯通仍未完成。
+
+F=`FixedPoint(analyzerMaxIterations,errorOnExceed=true,maxIterationsSetting=spark.sql.analyzer.maxIterations)`；O=Once。17批的完整源次序如下，native read无producer的空组在组装后过滤。
 
 | 顺序 / Spark行 | 原批次 / 策略 | 当前C++组装与实现状态 |
 |---|---|---|
@@ -1479,20 +1483,20 @@ F=`FixedPoint(analyzerMaxIterations,errorOnExceed=true,maxIterationsSetting=spar
 | 3 / 405–408 | Hints / F | 两条内建hint后追加hint_resolution_rules |
 | 4 / 409–410 | Simple Sanity Check / O | 真实LookupFunctions元信息预检 |
 | 5 / 411–412 | Keep Legacy Outputs / O | 真实KeepLegacyOutputs |
-| 6 / 416–480 | Resolution / F | 拒绝；完整顺序见下方，不用已有规则子集代替 |
+| 6 / 416–480 | Resolution / F | 已装配经强制native read域证明的真实规则；完整通用域顺序见下方，缺失producer域明确拒绝 |
 | 7 / 481 | Remove TempResolvedColumn / O | 已接真实RemoveTempResolvedColumn，见[聚合候选解析](#resolve-aggregate-functions)；不提前放入Resolution固定点 |
 | 8 / 482–484 | Post-Hoc Resolution / O | [已接原两分支规则及后置扩展顺序](#resolve-commands-with-if-exists)，全默认Resolution及函数命令lookup仍缺 |
 | 9 / 485–486 | Remove Unresolved Hints / O | 真实RemoveAllHints已有工厂 |
 | 10 / 487–488 | Nondeterministic / O | 已接真实PullOutNondeterministic；不误用FixedPoint |
-| 11 / 489–496 | ScalaUDF Null Handling / F | 拒绝；源HandleNullInputsForUDF→UpdateAttributeNullability的下游空值传播循环待原生适配，不引入Scala计算 |
-| 12 / 497–498 | UDF / O | 拒绝；ResolveEncodersInUDF源职责与原生UDF绑定边界待核对；源要求在DML重写前完成 |
-| 13 / 503–506 | DML rewrite / F | 拒绝；RewriteDeleteFromTable→RewriteUpdateTable→RewriteMergeIntoTable |
+| 11 / 489–496 | ScalaUDF Null Handling / F | read域保留真实UpdateAttributeNullability；UDF producer由前后证明排除，完整UDF循环待原生适配 |
+| 12 / 497–498 | UDF / O | read域证明排除UDF，不安装假规则；完整编码/UDF域待接 |
+| 13 / 503–506 | DML rewrite / F | read域证明排除DML，不安装假规则；完整三类DML重写待接 |
 | 14 / 507–508 | Subquery / O | 已接真实[UpdateOuterReferences](#subquery-outputs)，保留Once |
 | 15 / 509–510 | Cleanup / F | 已接真实CleanupAliases；不加入EliminateSubqueryAliases等源批次没有的规则 |
 | 16 / 511–512 | HandleSpecialCommand / O | [已接原命令生命周期规则](#handle-special-command)，同一Analyzer CheckAnalysis/context；具体命令生产入口仍缺 |
 | 17 / 513–514 | Remove watermark for batch query / O | [已接EliminateEventTimeWatermark及永久节点](#eliminate-event-time-watermark)，保持原Once/解析与流标志资格 |
 
-Resolution保留以下永久顺序。已存在个别规则并不代表该批已装配；RuleIdCollection中登记类名也不是规则实现。
+完整通用Resolution的固定源次序如下；native read仅安装已迁真实规则并以前后能力证明拒绝遗漏域。RuleIdCollection登记类名不是实现证据。
 
 ```text
 ResolveCatalogs → ResolveInsertInto → ResolveRelations → ResolvePartitionSpec
@@ -3893,3 +3897,7 @@ Optimizer排除配置动态接线批次：固定SQLConf.scala:330–337/5760的p
 [三项最终验证](../../runs/test-runner/20261123-normalize-constructors-final-r2/report.json)通过：新[专属测试](../../tests/catalyst/normalize_floating_constructors_test.cpp)、原标量规则/Join Task及模块边界。源SPARK-32258的If/CaseWhen结构、constructor遍历/配置、nested nullability构造器域、Alias/Known幂等、真实Join/Window逻辑消费、native ExpressionExecutor与Project Task/计划serde分别以独立SQL/IEEE位对照。错误路径验证selected cast错误透传、未选中分支不执行、缺/坏/抛错struct factory拒绝。[首轮](../../runs/test-runner/20261123-normalize-constructors-final/report.json)仅主线程新增metadata夹具的C++初始化写法编译失败，修为真实MetadataBuilder后运行r2，未执行过失败产品断言，未改保护或扩大回归。
 
 **限定域与待办：** 含非空字段metadata的浮点Attribute被Known包装后，固定源CreateNamedStruct本身会重算为empty字段metadata；本项目严格附件合同明确拒绝该constructor，专属测试已固定该拒绝，不伪称全部metadata保留。generic STRUCT属性/typedNULL STRUCT、固定ARRAY及generic array/map分解仍未在本提交补齐，SPARK-49863属性场景没有被nested constructor测试替代。generic LIST/MAP已有未验证隔离代码；generic STRUCT多求值见证未运行、不能称Spark默认链缺陷，任何必要保护/单次适配仍须有具体依据再讨论。后续代码只保存WIP，不计模块或集成闭合。
+
+### ResolveTimeZone 的配置读取时机
+
+固定`analysis/timeZoneAnalysis.scala`实际只在TimeZoneAwareExpression未带zone时取`conf.sessionLocalTimeZone`。C++保留字符串构造入口并增加typed惰性ZoneProvider；Analyzer传当前SQLConf读取函数，不在组装Resolution时读取。普通Scan/Project、显式zone、无相关pattern或analyzed屏障均不触发未使用的timezone策略。provider缺失明确拒绝，命中时的真实配置错误继续传播。SQLConf完整timezone资格/默认来源仍属[配置owner](catalyst-catalog.md#sqlconf-core-port-map)待办，不能强塞UTC来宣称已支持。

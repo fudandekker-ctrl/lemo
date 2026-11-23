@@ -28,6 +28,41 @@
 #include "cspark/catalyst/analysis/pull_out_nondeterministic.hpp"
 #include "cspark/catalyst/analysis/cleanup_aliases.hpp"
 #include "cspark/catalyst/analysis/remove_temp_resolved_column.hpp"
+#include "cspark/catalyst/analysis/update_attribute_nullability.hpp"
+#include "cspark/catalyst/analysis/analyzer_resolution_services.hpp"
+#include "cspark/catalyst/analysis/resolve_catalogs.hpp"
+#include "cspark/catalyst/analysis/resolve_relations.hpp"
+#include "cspark/catalyst/analysis/add_metadata_columns.hpp"
+#include "cspark/catalyst/analysis/deduplicate_relations.hpp"
+#include "cspark/catalyst/analysis/resolve_references.hpp"
+#include "cspark/catalyst/analysis/resolve_lateral_column_alias_reference.hpp"
+#include "cspark/catalyst/analysis/resolve_expressions_with_name_placeholders.hpp"
+#include "cspark/catalyst/analysis/resolve_up_cast.hpp"
+#include "cspark/catalyst/analysis/resolve_grouping_analytics.hpp"
+#include "cspark/catalyst/analysis/resolve_unpivot.hpp"
+#include "cspark/catalyst/analysis/resolve_ordinal_in_order_by_and_group_by.hpp"
+#include "cspark/catalyst/analysis/extract_generator.hpp"
+#include "cspark/catalyst/analysis/resolve_generate.hpp"
+#include "cspark/catalyst/analysis/resolve_functions.hpp"
+#include "cspark/catalyst/analysis/resolve_aliases.hpp"
+#include "cspark/catalyst/analysis/resolve_subquery.hpp"
+#include "cspark/catalyst/analysis/resolve_subquery_column_aliases.hpp"
+#include "cspark/catalyst/analysis/resolve_window_order.hpp"
+#include "cspark/catalyst/analysis/resolve_window_frame.hpp"
+#include "cspark/catalyst/analysis/resolve_natural_and_using_join.hpp"
+#include "cspark/catalyst/analysis/extract_window_expressions.hpp"
+#include "cspark/catalyst/analysis/global_aggregates.hpp"
+#include "cspark/catalyst/analysis/resolve_aggregate_functions.hpp"
+#include "cspark/catalyst/analysis/resolve_inline_tables.hpp"
+#include "cspark/catalyst/analysis/resolve_lambda_variables.hpp"
+#include "cspark/catalyst/analysis/resolve_time_zone.hpp"
+#include "cspark/catalyst/analysis/resolve_binary_arithmetic.hpp"
+#include "cspark/catalyst/analysis/resolve_union.hpp"
+#include "cspark/catalyst/analysis/parameters.hpp"
+#include "cspark/catalyst/analysis/resolve_with_cte.hpp"
+#include "cspark/catalyst/analysis/resolve_update_event_time_watermark_column.hpp"
+#include "cspark/catalyst/analysis/datetime_operations.hpp"
+#include <algorithm>
 namespace cspark::catalyst {
 Analyzer::Batch Analyzer::substitution_batch() const {
     CTESubstitutionSettings cte;
@@ -67,6 +102,11 @@ Analyzer::Batch Analyzer::keep_legacy_outputs_batch() const {
 Analyzer::Batch Analyzer::simple_sanity_check_batch() const {
     auto manager = catalog_manager();
     const auto &settings = configuration_.single_pass_resolver;
+    if (configuration_.resolution_services) {
+        const auto &native = resolution_services();
+        return {"Simple Sanity Check", once, {std::make_shared<LookupFunctions>(manager, native.relations, native.functions,
+            configuration_.resolver_guard.case_sensitive_analysis, settings.lookup_catalog)}};
+    }
     auto relations = std::make_shared<RelationResolution>(manager, settings.name_scope.name_comparator, settings.lookup_catalog);
     auto functions = std::make_shared<FunctionResolution>(manager, relations, configuration_.internal_function_registry, settings.lookup_catalog);
     return {"Simple Sanity Check", once, {std::make_shared<LookupFunctions>(manager, std::move(relations), std::move(functions),
@@ -96,12 +136,112 @@ std::vector<Analyzer::Batch> Analyzer::batches() const {
     result.push_back(cleanup_batch());
     result.push_back(handle_special_command_batch());
     result.push_back(remove_watermark_for_batch_query_batch());
+    if (configuration_.resolution_services)
+        result.erase(std::remove_if(result.begin(), result.end(), [](const Batch &batch) { return batch.rules.empty(); }), result.end());
     return result;
 }
-// These are batch assembly boundaries, never executable placeholder rules.
-// Keep the default chain unavailable until each source batch is implemented.
+// These are original batch assembly boundaries, never placeholder rules.
+// The native read assembly requires its query-owned capabilities and mandatory
+// pre/post input proof; without those, the incomplete general chain refuses.
+const AnalyzerResolutionServices &Analyzer::resolution_services() const {
+    if (!configuration_.resolution_services)
+        throw UnsupportedAnalysisPath("Analyzer Resolution batch: complete source rule sequence unavailable");
+    const auto &s = *configuration_.resolution_services;
+    if (!s.validate_read_plan || !s.columns.name_comparator || !s.relations || !s.functions || !s.collation || !s.default_collation ||
+        !s.collation_type_casts || !s.cast || !s.implicit_casts)
+        throw UnsupportedAnalysisPath("Analyzer query-owned native resolution capabilities are incomplete");
+    if (conf()->ansi_enabled() ? !s.ansi_string_promotion : !s.string_promotion)
+        throw UnsupportedAnalysisPath("Analyzer native string promotion provider unavailable for current ANSI mode");
+    if (bool(s.inline_table_types) != bool(s.inline_table_evaluator))
+        throw UnsupportedAnalysisPath("Analyzer inline table capabilities require both type binding and evaluation");
+    return s;
+}
+LogicalPlan::Ptr Analyzer::execute_same_context(const Ptr &plan) const {
+    if (!configuration_.resolution_services) return RuleExecutor<LogicalPlan>::execute(plan);
+    const auto &s = resolution_services();
+    s.validate_read_plan(plan);
+    auto result = RuleExecutor<LogicalPlan>::execute(plan);
+    s.validate_read_plan(result);
+    return result;
+}
+std::vector<std::shared_ptr<const Rule<LogicalPlan>>> Analyzer::type_coercion_rules() const {
+    const auto &s = resolution_services();
+    std::vector<std::shared_ptr<const Rule<LogicalPlan>>> result;
+    if (s.unpivot_type) result.push_back(std::make_shared<UnpivotCoercion>(s.unpivot_type, s.cast));
+    if (s.set_operation_type) result.push_back(std::make_shared<WidenSetOperationTypes>(s.set_operation_type, s.cast));
+    // ProcedureArgumentCoercion has no producer in the verified read domain.
+    CombinedTypeCoercionRule::Rules combined{s.collation_type_casts};
+    if (s.in) combined.push_back(std::make_shared<InConversion>(s.in));
+    const bool ansi = conf()->ansi_enabled();
+    if (ansi) combined.push_back(std::make_shared<AnsiPromoteStrings>(s.ansi_string_promotion));
+    else combined.push_back(std::make_shared<PromoteStrings>(s.string_promotion));
+    // Missing DecimalPrecision/BooleanEquality domains are excluded by the
+    // mandatory native same-type comparison proof, never by resolved() alone.
+    if (s.function_arguments) combined.push_back(std::make_shared<FunctionArgumentConversion>(s.function_arguments));
+    if (s.concat) combined.push_back(std::make_shared<ConcatCoercion>(s.concat));
+    // MapZipWith/Elt producers are outside the verified native read domain.
+    if (s.case_when) combined.push_back(std::make_shared<CaseWhenCoercion>(s.case_when));
+    if (s.if_expression) combined.push_back(std::make_shared<IfCoercion>(s.if_expression));
+    if (s.stack) combined.push_back(std::make_shared<StackCoercion>(s.stack));
+    if (s.division) combined.push_back(std::make_shared<Division>(s.division));
+    if (s.integral_division) combined.push_back(std::make_shared<IntegralDivision>(s.integral_division));
+    combined.push_back(std::make_shared<ImplicitTypeCasts>(s.implicit_casts));
+    if (ansi) combined.push_back(std::make_shared<AnsiDateTimeOperations>(s.cast));
+    else combined.push_back(std::make_shared<DateTimeOperations>(s.cast));
+    if (s.window_frame) combined.push_back(std::make_shared<WindowFrameCoercion>(s.window_frame));
+    if (!ansi && s.string_literal) combined.push_back(std::make_shared<StringLiteralCoercion>(s.string_literal));
+    // ANSI GetDateFieldOperations is likewise excluded until its native rule exists.
+    if (ansi) result.push_back(std::make_shared<AnsiCombinedTypeCoercionRule>(std::move(combined)));
+    else result.push_back(std::make_shared<CombinedTypeCoercionRule>(std::move(combined)));
+    return result;
+}
 Analyzer::Batch Analyzer::resolution_batch() const {
-    throw UnsupportedAnalysisPath("Analyzer Resolution batch: complete source rule sequence unavailable");
+    const auto &s = resolution_services();
+    auto manager = catalog_manager();
+    auto aggregates = std::make_shared<ResolveAggregateFunctions>(s.collation);
+    auto subqueries = std::make_shared<ResolveSubquery>([this](const Ptr &child) { return execute_same_context(child); });
+    std::vector<std::shared_ptr<const Rule<LogicalPlan>>> rules{
+        std::make_shared<ResolveCatalogs>(manager, configuration_.single_pass_resolver.lookup_catalog),
+        // Insert/partition/DDL producers are rejected by the read verifier.
+        std::make_shared<ResolveRelations>(s.relations), std::make_shared<AddMetadataColumns>(),
+        std::make_shared<DeduplicateRelations>(),
+        std::make_shared<ResolveReferences>(manager, s.columns, s.collation),
+        std::make_shared<ResolveLateralColumnAliasReference>(s.columns.lateral_column_alias_implicit_enabled),
+        std::make_shared<ResolveExpressionsWithNamePlaceholders>()};
+    if (s.up_cast) rules.push_back(std::make_shared<ResolveUpCast>(s.up_cast));
+    rules.push_back(std::make_shared<ResolveGroupingAnalytics>(manager, s.columns, aggregates, false, subqueries));
+    rules.push_back(std::make_shared<ResolveUnpivot>());
+    rules.push_back(std::make_shared<ResolveOrdinalInOrderByAndGroupBy>());
+    rules.push_back(std::make_shared<ExtractGenerator>(conf()->max_to_string_fields()));
+    rules.push_back(std::make_shared<ResolveGenerate>());
+    rules.push_back(std::make_shared<ResolveFunctions>(s.functions));
+    rules.push_back(std::make_shared<ResolveAliases>(s.collation));
+    rules.push_back(subqueries);
+    rules.push_back(std::make_shared<ResolveSubqueryColumnAliases>());
+    rules.push_back(s.default_collation);
+    rules.push_back(std::make_shared<ResolveWindowOrder>());
+    rules.push_back(std::make_shared<ResolveWindowFrame>());
+    rules.push_back(std::make_shared<ResolveNaturalAndUsingJoin>(s.columns.name_comparator));
+    rules.push_back(std::make_shared<ExtractWindowExpressions>());
+    rules.push_back(std::make_shared<GlobalAggregates>());
+    rules.push_back(aggregates);
+    if (s.inline_table_types) rules.push_back(std::make_shared<ResolveInlineTables>(s.inline_table_types, s.inline_table_evaluator));
+    rules.push_back(std::make_shared<ResolveLambdaVariables>(ResolveLambdaVariables::Options{
+        configuration_.resolver_guard.case_sensitive_analysis, false}));
+    rules.push_back(std::make_shared<ResolveTimeZone>([] { return sql::internal::SQLConf::get()->session_local_time_zone(); }));
+    rules.push_back(resolve_random_seed_rule_);
+    rules.push_back(std::make_shared<ResolveBinaryArithmetic>());
+    rules.push_back(std::make_shared<ResolveUnion>(ResolveUnion::Options{
+        configuration_.resolver_guard.case_sensitive_analysis}, s.named_struct));
+    rules.push_back(std::make_shared<MoveParameterizedQueriesDown>());
+    rules.push_back(std::make_shared<BindParameters>());
+    auto types = type_coercion_rules();
+    rules.insert(rules.end(), types.begin(), types.end());
+    rules.push_back(std::make_shared<ResolveWithCTE>());
+    rules.push_back(std::make_shared<ResolveUpdateEventTimeWatermarkColumn>());
+    auto extended = extended_resolution_rules();
+    rules.insert(rules.end(), extended.begin(), extended.end());
+    return {"Resolution", analyzer_fixed_point(), std::move(rules)};
 }
 Analyzer::Batch Analyzer::remove_temp_resolved_column_batch() const {
     return {"Remove TempResolvedColumn", once, {std::make_shared<RemoveTempResolvedColumn>()}};
@@ -113,13 +253,21 @@ Analyzer::Batch Analyzer::post_hoc_resolution_batch() const {
     return {"Post-Hoc Resolution",once,std::move(rules)};
 }
 Analyzer::Batch Analyzer::scala_udf_null_handling_batch() const {
-    throw UnsupportedAnalysisPath("Analyzer ScalaUDF Null Handling batch: native UDF/nullability adaptation unavailable");
+    if (!configuration_.resolution_services) throw UnsupportedAnalysisPath("Analyzer ScalaUDF Null Handling batch: native UDF/nullability adaptation unavailable");
+    (void)resolution_services();
+    // No ScalaUDF producer is admitted before/after this execution. Do not
+    // register HandleNullInputsForUDF as an identity stand-in.
+    return {"ScalaUDF Null Handling", analyzer_fixed_point(), {std::make_shared<UpdateAttributeNullability>()}};
 }
 Analyzer::Batch Analyzer::udf_batch() const {
-    throw UnsupportedAnalysisPath("Analyzer UDF batch: native UDF binding adaptation unavailable");
+    if (!configuration_.resolution_services) throw UnsupportedAnalysisPath("Analyzer UDF batch: native UDF binding adaptation unavailable");
+    (void)resolution_services();
+    return {"UDF", once, {}};
 }
 Analyzer::Batch Analyzer::dml_rewrite_batch() const {
-    throw UnsupportedAnalysisPath("Analyzer DML rewrite batch: source row-level rewrites unavailable");
+    if (!configuration_.resolution_services) throw UnsupportedAnalysisPath("Analyzer DML rewrite batch: source row-level rewrites unavailable");
+    (void)resolution_services();
+    return {"DML rewrite", analyzer_fixed_point(), {}};
 }
 Analyzer::Batch Analyzer::subquery_batch() const {
     return {"Subquery", once, {std::make_shared<UpdateOuterReferences>()}};
@@ -129,7 +277,12 @@ Analyzer::Batch Analyzer::remove_watermark_for_batch_query_batch() const {
 }
 LogicalPlan::Ptr Analyzer::execute_and_check(const Ptr &plan, QueryPlanningTracker &tracker) const {
     if (!plan) throw std::invalid_argument("null Analyzer plan");
-    if (plan->analyzed()) return plan;
+    if (plan->analyzed()) {
+        // The source marker avoids re-analysis, but is not evidence that an
+        // arbitrary caller's tree belongs to this native backend/domain.
+        if (configuration_.resolution_services) resolution_services().validate_read_plan(plan);
+        return plan;
+    }
     return AnalysisHelperContext::mark_in_analyzer([&] {
         auto hybrid_settings = configuration_.hybrid_analyzer;
         // One query-owned RuleExecutor snapshot applies to both paths.

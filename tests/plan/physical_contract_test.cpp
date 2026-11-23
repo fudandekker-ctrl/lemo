@@ -16,6 +16,78 @@ void rejects(const std::function<void()> &action, const char *message) {
     try { action(); } catch (const std::exception &) { return; }
     throw std::runtime_error(message);
 }
+bool same_source_partitions(const std::vector<p::PhysicalSourcePartition> &left,
+    const std::vector<p::PhysicalSourcePartition> &right) {
+    if (left.size() != right.size()) return false;
+    for (size_t i = 0; i < left.size(); ++i) {
+        if (left[i].id != right[i].id || left[i].slices.size() != right[i].slices.size()) return false;
+        for (size_t j = 0; j < left[i].slices.size(); ++j) {
+            const auto &a = left[i].slices[j]; const auto &b = right[i].slices[j];
+            if (a.range != b.range || bool(a.rows) != bool(b.rows) ||
+                (a.rows && (a.rows->begin != b.rows->begin || a.rows->end != b.rows->end))) return false;
+        }
+    }
+    return true;
+}
+std::string source_partition_error(const std::function<void()> &action) {
+    try { action(); } catch (const std::exception &error) { return error.what(); }
+    throw std::runtime_error("expected source domain validation error");
+}
+void source_partition_domain_contract() {
+    using Ranges = std::vector<p::SourceRange>;
+    static_assert(std::is_constructible<p::SourcePartitionDomain, const Ranges &, bool>::value);
+    static_assert(!std::is_constructible<p::SourcePartitionDomain, Ranges &&, bool>::value);
+    static_assert(!std::is_constructible<p::SourcePartitionDomain, const Ranges &&, bool>::value);
+    static_assert(std::is_same<decltype(&p::fixed_source_partitions),
+        std::vector<p::PhysicalSourcePartition> (*)(const p::FixedSource &)>::value);
+    static_assert(std::is_same<decltype(&p::parquet_source_partitions),
+        std::vector<p::PhysicalSourcePartition> (*)(const p::FixedSource &, uint64_t)>::value);
+    static_assert(std::is_same<decltype(&p::pack_source_partitions),
+        std::vector<p::PhysicalSourcePartition> (*)(const p::FixedSource &,
+            std::vector<p::PhysicalSourcePartition>, uint64_t, uint64_t, uint32_t)>::value);
+    static_assert(std::is_same<decltype(&p::validate_source_partitions),
+        void (*)(const p::FixedSource &, const std::vector<p::PhysicalSourcePartition> &)>::value);
+    // This assignment must stay unambiguous: no overload of the old API name.
+    p::SourceSplitProvider legacy_provider = p::fixed_source_partitions;
+    p::SourceDomainSplitProvider domain_provider = p::fixed_source_domain_partitions;
+    p::FixedSource source;
+    source.ranges = {{"file:///same.parquet", {}, {{{0,10},6}, {{10,20},6}, {{20,25},3}}},
+        {"file:///same.parquet", {}, {{{0,10},6}, {{10,20},6}, {{20,25},3}}},
+        {"file:///small.parquet", {}, {}, 5}, {"s3://bucket/unknown.parquet", {}}};
+    const p::SourcePartitionDomain domain(source.ranges, false);
+    check(&domain.ranges == &source.ranges, "source domain must borrow the original range occurrences");
+    check(same_source_partitions(legacy_provider(source), domain_provider(domain)),
+        "source-domain default and original function-address entry disagree");
+    for (auto target : {uint64_t(1), uint64_t(10), uint64_t(128), UINT64_MAX}) {
+        const auto old_split = p::parquet_source_partitions(source, target);
+        const auto new_split = p::parquet_source_domain_partitions(domain, target);
+        check(same_source_partitions(old_split, new_split), "domain extraction changed row-group split bounds/order");
+        for (auto open : {uint64_t(0), uint64_t(4), UINT64_MAX}) {
+            const auto old_packed = p::pack_source_partitions(source, old_split, target, open, 3);
+            const auto new_packed = p::pack_source_domain_partitions(domain, new_split, target, open, 3);
+            check(same_source_partitions(old_packed, new_packed), "domain extraction changed packing multiplicity/budgets");
+            p::validate_source_domain_partitions(domain, new_packed);
+        }
+    }
+    check(source_partition_error([&] { p::parquet_source_partitions(source, 0); }) ==
+        source_partition_error([&] { p::parquet_source_domain_partitions(domain, 0); }),
+        "domain extraction changed zero-target error ordering");
+    check(source_partition_error([&] { p::pack_source_partitions(source, {}, 0, 4, 0); }) ==
+        source_partition_error([&] { p::pack_source_domain_partitions(domain, {}, 0, 4, 0); }),
+        "domain extraction changed packing budget/coverage error ordering");
+    auto bad = p::parquet_source_domain_partitions(domain, 10);
+    ++bad.front().slices.front().rows->end;
+    const auto old_error = source_partition_error([&] { p::validate_source_partitions(source, bad); });
+    const auto new_error = source_partition_error([&] { p::validate_source_domain_partitions(domain, bad); });
+    check(old_error == new_error && old_error.find("row group") != std::string::npos,
+        "domain extraction changed complete coverage rejection or its diagnostic");
+    source.ranges.clear(); source.empty = true;
+    const p::SourcePartitionDomain empty(source.ranges, true);
+    check(same_source_partitions(legacy_provider(source), domain_provider(empty)) &&
+        domain_provider(empty).size() == 1 && domain_provider(empty).front().slices.empty(),
+        "typed empty domain retains its one empty split without source/field IDs");
+    p::validate_source_domain_partitions(empty, domain_provider(empty));
+}
 void small_file_packing_contract() {
     p::FixedSource source;source.id=p::SourceId(1);source.identity="small-files";
     for(unsigned i=0;i<3;++i){p::SourceRange file{"file:///same.parquet",{}};file.file_bytes=5;source.ranges.push_back(file);}
@@ -1205,7 +1277,10 @@ int main(int argc, char **argv) {
     else if (argc != 1) { std::cerr << "expected --group core|layout|distribution\n"; return 1; }
     try {
         run_physical_contract_group(group);
-        if (group == "core") adaptive_compilation_contract();
+        if (group == "core") {
+            source_partition_domain_contract();
+            adaptive_compilation_contract();
+        }
         std::cout << "PASS physical contract " << group << '\n';
         return 0;
     } catch (const std::exception &error) {

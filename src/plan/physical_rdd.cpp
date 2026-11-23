@@ -86,7 +86,7 @@ void balance_source_ranges(const std::vector<SourceRowGroup> &groups, std::vecto
 }
 } // namespace
 
-std::vector<PhysicalSourcePartition> fixed_source_partitions(const FixedSource &source) {
+std::vector<PhysicalSourcePartition> fixed_source_domain_partitions(SourcePartitionDomain source) {
     require(source.ranges.size() <= 10000, "default source partition limit");
     if (source.empty) return {{0, {}}};
     std::vector<PhysicalSourcePartition> result;
@@ -94,9 +94,9 @@ std::vector<PhysicalSourcePartition> fixed_source_partitions(const FixedSource &
         result.push_back({static_cast<uint32_t>(i), {{static_cast<uint32_t>(i), {}}}});
     return result;
 }
-std::vector<PhysicalSourcePartition> parquet_source_partitions(const FixedSource &source, uint64_t target_bytes) {
+std::vector<PhysicalSourcePartition> parquet_source_domain_partitions(SourcePartitionDomain source, uint64_t target_bytes) {
     require(target_bytes > 0, "zero row-group partition target");
-    auto whole = fixed_source_partitions(source);
+    auto whole = fixed_source_domain_partitions(source);
     if (source.empty) return whole;
     std::vector<PhysicalSourcePartition> result;
     for (size_t i = 0; i < source.ranges.size(); ++i) {
@@ -121,13 +121,13 @@ std::vector<PhysicalSourcePartition> parquet_source_partitions(const FixedSource
         // Preserve a readable whole-file plan when optional splitting exceeds the Task budget.
         if (result.size() > 10000) return whole;
     }
-    validate_source_partitions(source, result);
+    validate_source_domain_partitions(source, result);
     return result;
 }
-std::vector<PhysicalSourcePartition> pack_source_partitions(const FixedSource &source,
+std::vector<PhysicalSourcePartition> pack_source_domain_partitions(SourcePartitionDomain source,
         std::vector<PhysicalSourcePartition> partitions, uint64_t target_bytes, uint64_t open_cost_bytes, uint32_t minimum_partitions) {
     require(target_bytes > 0 && minimum_partitions > 0, "zero file packing target/parallelism");
-    validate_source_partitions(source, partitions);
+    validate_source_domain_partitions(source, partitions);
     if (source.empty) return partitions;
     std::vector<SourceSlice> candidates;
     std::vector<PhysicalSourcePartition> result;
@@ -174,10 +174,10 @@ std::vector<PhysicalSourcePartition> pack_source_partitions(const FixedSource &s
     }
     close();
     for (size_t i = 0; i < result.size(); ++i) result[i].id = static_cast<uint32_t>(i);
-    validate_source_partitions(source, result);
+    validate_source_domain_partitions(source, result);
     return result;
 }
-void validate_source_partitions(const FixedSource &source, const std::vector<PhysicalSourcePartition> &partitions) {
+void validate_source_domain_partitions(SourcePartitionDomain source, const std::vector<PhysicalSourcePartition> &partitions) {
     require(!partitions.empty() && partitions.size() <= 10000, "source partition count");
     require(source.ranges.size() <= std::numeric_limits<uint32_t>::max(), "source occurrence index overflow");
     std::set<uint32_t> ids;
@@ -230,6 +230,22 @@ void validate_source_partitions(const FixedSource &source, const std::vector<Phy
         }
         require(position == domain.end, "source row coverage has a missing tail");
     }
+}
+
+std::vector<PhysicalSourcePartition> fixed_source_partitions(const FixedSource &source) {
+    return fixed_source_domain_partitions({source.ranges, source.empty});
+}
+std::vector<PhysicalSourcePartition> parquet_source_partitions(const FixedSource &source, uint64_t target_bytes) {
+    return parquet_source_domain_partitions({source.ranges, source.empty}, target_bytes);
+}
+std::vector<PhysicalSourcePartition> pack_source_partitions(const FixedSource &source,
+    std::vector<PhysicalSourcePartition> partitions, uint64_t target_bytes,
+    uint64_t open_cost_bytes, uint32_t minimum_partitions) {
+    return pack_source_domain_partitions({source.ranges, source.empty}, std::move(partitions),
+        target_bytes, open_cost_bytes, minimum_partitions);
+}
+void validate_source_partitions(const FixedSource &source, const std::vector<PhysicalSourcePartition> &partitions) {
+    validate_source_domain_partitions({source.ranges, source.empty}, partitions);
 }
 
 bool shared_union_partition_domain(const PreparedPhysicalPlan &prepared, const PhysicalRDDGraph &graph,

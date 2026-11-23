@@ -1,6 +1,7 @@
 #pragma once
 #include "cspark/plan/plan.hpp"
 #include "cspark/plan/physical_plan.hpp"
+#include "cspark/plan/source_partitions.hpp"
 #include <functional>
 
 namespace cspark {
@@ -12,15 +13,6 @@ enum class DependencyKind { Narrow, HashExchange, Gather, Broadcast, RangeExchan
 namespace cspark::physical {
 struct RddTag;
 using RddId = Id<RddTag>;
-// range is an occurrence index, not a filename: repeated inputs remain repeated.
-struct SourceSlice {
-    uint32_t range = 0;
-    std::optional<ReadRange> rows;
-};
-struct PhysicalSourcePartition {
-    uint32_t id = 0;
-    std::vector<SourceSlice> slices;
-};
 using SourceSplitProvider = std::function<std::vector<PhysicalSourcePartition>(const FixedSource &)>;
 // Default: one complete occurrence per partition; an empty source has one typed
 // empty partition. No filesystem discovery or latest-snapshot lookup.

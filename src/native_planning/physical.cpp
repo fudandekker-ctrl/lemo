@@ -6,6 +6,7 @@
 #include "cspark/native_planning/task.hpp"
 #include "cspark/native_planning/distribution.hpp"
 #include "query_internal.hpp"
+#include "fixed_source.hpp"
 #include "row_domains.hpp"
 #include "cte_scopes.hpp"
 #include "evaluation_demand.hpp"
@@ -374,39 +375,7 @@ struct NativePlanningSession::Impl {
         binding.columns = columns;
         binding.empty = fixed.empty_source;
         binding.parquet_read_schema=fixed.parquet_read_schema;
-        size_t group_budget = 100000;
-        // The native file_row_number helper cannot coexist with a real column of that name.
-        const bool row_number_available = std::none_of(definition.schema.begin(), definition.schema.end(),
-            [](const auto &field) { return d::Identifier(field.name) == d::Identifier("file_row_number"); });
-        const auto add_occurrence = [&](const std::string &location) {
-            p::SourceRange range{location, {}};
-            const auto file_stats = fixed.file_statistics.find(location);
-            if (file_stats != fixed.file_statistics.end() && file_stats->second.data_bytes_known)
-                range.file_bytes = file_stats->second.data_bytes;
-            const auto groups = fixed.file_row_groups.find(location);
-            if (groups != fixed.file_row_groups.end()) {
-                const auto stats = fixed.file_statistics.find(location);
-                if (stats == fixed.file_statistics.end() || !stats->second.rows_known) {
-                    binding.ranges.push_back(std::move(range));
-                    return; // Optional hints cannot establish a complete row domain without its fixed count.
-                }
-                uint64_t position = 0;
-                for (const auto &group : groups->second) {
-                    require(group.row_start == position && group.rows <= uint64_t(INT64_MAX) - position,
-                        "fixed row-group metadata has a gap/overlap or row overflow");
-                    position += group.rows;
-                }
-                require(position == stats->second.rows, "fixed row groups differ from fixed row count");
-                if (row_number_available && position && groups->second.size() <= group_budget) {
-                    for (const auto &group : groups->second) if (group.rows)
-                        range.row_groups.push_back({{group.row_start, group.row_start + group.rows}, group.compressed_bytes});
-                    group_budget -= range.row_groups.size();
-                }
-            }
-            binding.ranges.push_back(std::move(range));
-        };
-        for (const auto &file : fixed.files) add_occurrence(file.string());
-        for (const auto &uri : fixed.object_uris) add_occurrence(uri);
+        binding.ranges = native_query_detail::fixed_source_ranges(fixed, definition.schema);
         draft.add_source(std::move(binding));
         draft.add_node(std::make_unique<p::SourceNode>(description, p::SourceSpec{source_id}));
         p::PhysicalEstimate estimate;

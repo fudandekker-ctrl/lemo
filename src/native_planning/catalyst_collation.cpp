@@ -18,6 +18,13 @@
 #include "cspark/native_planning/catalyst_collation.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/duckdb/expression_definition.hpp"
+#include "cspark/catalyst/analysis/check_analysis.hpp"
+#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
+#include "cspark/catalyst/analysis/unresolved_alias.hpp"
+#include "cspark/catalyst/analysis/star.hpp"
+#include "cspark/catalyst/expressions/boolean_expressions.hpp"
+#include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "cspark/catalyst/expressions/literal.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
 #include <duckdb/function/function_binder.hpp>
@@ -121,5 +128,42 @@ c::Expression::Ptr NativeCollationJoinBackend::create_struct(c::Expression::Chil
 }
 std::shared_ptr<const c::BinaryComparison> NativeCollationJoinBackend::bind_equality(const std::shared_ptr<const c::BinaryComparison> &e) const {
     return CatalystExpressionCompiler(*owner_,c::AttributeSeq({})).bind_comparison(e);
+}
+c::CollationTypeCasts::NativeCoercion make_native_collation_type_coercion(d::Connection &connection) {
+    return [&connection](const c::Expression::Ptr &expression) -> c::Expression::Ptr {
+        if (!expression) throw std::invalid_argument("null native collation coercion expression");
+        // These are syntax roles that ResolveReferences/ResolveAliases consume
+        // after their collation prepass. They carry no executable type yet;
+        // keeping them here does not mark them resolved or admit execution.
+        if (dynamic_cast<const c::UnresolvedAttribute *>(expression.get()) ||
+            dynamic_cast<const c::UnresolvedAlias *>(expression.get()) ||
+            dynamic_cast<const c::Star *>(expression.get())) return expression;
+        if (!expression->children_resolved())
+            throw c::UnsupportedAnalysisPath("native CollationTypeCasts requires resolved children");
+        if (const auto comparison = std::dynamic_pointer_cast<const c::BinaryComparison>(expression)) {
+            if (!comparison->left()->data_type().EqualsIncludingCollation(comparison->right()->data_type()))
+                throw c::UnsupportedAnalysisPath("native CollationTypeCasts heterogeneous comparison operands require explicit native coercion");
+            // Type-slot probes consult actual PushCollation/session defaults and
+            // never execute the user's children. Native binder failures escape.
+            auto result = CatalystExpressionCompiler(connection,c::AttributeSeq({})).bind_comparison(comparison);
+            const auto check = result->check_input_data_types();
+            if (check.is_failure()) throw std::logic_error("native comparison coercion returned invalid binding: " + check.message);
+            return result;
+        }
+        if (dynamic_cast<const c::AttributeReference *>(expression.get()) ||
+            dynamic_cast<const c::Alias *>(expression.get()) ||
+            dynamic_cast<const c::Literal *>(expression.get()) ||
+            dynamic_cast<const c::And *>(expression.get()) ||
+            dynamic_cast<const c::Or *>(expression.get()) ||
+            dynamic_cast<const c::Not *>(expression.get()) ||
+            dynamic_cast<const c::IsNull *>(expression.get()) ||
+            dynamic_cast<const c::IsNotNull *>(expression.get())) {
+            const auto check = expression->check_input_data_types();
+            if (check.is_failure())
+                throw c::UnsupportedAnalysisPath("native CollationTypeCasts input types for " + expression->node_name() + ": " + check.message);
+            return expression;
+        }
+        throw c::UnsupportedAnalysisPath("native CollationTypeCasts expression " + expression->node_name());
+    };
 }
 } // namespace cspark

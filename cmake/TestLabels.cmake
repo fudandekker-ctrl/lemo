@@ -41,6 +41,8 @@ cspark_label_tests(ut
   spark_context_properties
   rdd_info_factory
   catalyst_query_ingress
+  native_fixed_source_contract
+  native_analyzer_read
   stage_metadata
   stage_core
   dag_scheduler_event
@@ -187,6 +189,8 @@ cspark_label_tests(ut
   catalyst_table_catalog
   catalyst_data_source_v2_relation
   catalyst_data_source_v2_scan_relation
+  catalyst_default_collation
+  catalyst_native_collation_type_casts
   catalyst_cte_substitution
   catalyst_resolve_with_cte
   catalyst_analyzer_hybrid_entry
@@ -599,6 +603,8 @@ cspark_label_tests(plan
   spark_context_properties
   rdd_info_factory
   catalyst_query_ingress
+  native_fixed_source_contract
+  native_analyzer_read
   stage_metadata
   stage_core
   dag_scheduler_event
@@ -868,6 +874,8 @@ cspark_label_tests(plan
   catalyst_table_catalog
   catalyst_data_source_v2_relation
   catalyst_data_source_v2_scan_relation
+  catalyst_default_collation
+  catalyst_native_collation_type_casts
   catalyst_cte_substitution
   catalyst_resolve_with_cte
   catalyst_analyzer_hybrid_entry

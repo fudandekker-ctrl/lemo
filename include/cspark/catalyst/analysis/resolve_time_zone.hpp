@@ -21,11 +21,17 @@
 namespace cspark::catalyst {
 class ResolveTimeZone final : public Rule<LogicalPlan> {
 public:
-    explicit ResolveTimeZone(std::string zone) : Rule("org.apache.spark.sql.catalyst.analysis.ResolveTimeZone"),zone_(std::move(zone)) {}
+    using ZoneProvider = std::function<std::string()>;
+    explicit ResolveTimeZone(std::string zone)
+        : ResolveTimeZone(ZoneProvider([zone = std::move(zone)] { return zone; })) {}
+    explicit ResolveTimeZone(ZoneProvider zone)
+        : Rule("org.apache.spark.sql.catalyst.analysis.ResolveTimeZone"), zone_(std::move(zone)) {
+        if (!zone_) throw std::invalid_argument("ResolveTimeZone requires a time zone provider");
+    }
     Ptr apply(const Ptr &) const override;
     Expression::Ptr resolve_time_zones(const Expression::Ptr &) const;
 private:
     std::optional<Expression::Ptr> transform_time_zone_exprs(const Expression::Ptr &) const;
-    const std::string zone_;
+    const ZoneProvider zone_;
 };
 } // namespace cspark::catalyst

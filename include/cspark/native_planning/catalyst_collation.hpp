@@ -17,8 +17,17 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "cspark/catalyst/expressions/collation_key.hpp"
+#include "cspark/catalyst/analysis/collation_type_casts.hpp"
 #include <duckdb.hpp>
 namespace cspark {
+// Query-local semantic adapter for the permanent CollationTypeCasts traversal.
+// The caller owns connection and its binding environment for the entire callback
+// lifetime; the callback borrows it and must not escape that query/session.
+// Bound comparisons retain owned type facts, not this connection or callback.
+// This initial domain binds same-type native comparisons and validates ordinary
+// read-query leaves/boolean wrappers. Other semantics fail explicitly.
+catalyst::CollationTypeCasts::NativeCoercion make_native_collation_type_coercion(duckdb::Connection &);
+
 std::shared_ptr<const catalyst::CollationKey> bind_native_collation_key(duckdb::Connection &,const std::shared_ptr<const catalyst::CollationKey> &);
 duckdb::unique_ptr<duckdb::Expression> restore_native_collation_key(duckdb::Connection &,const catalyst::CollationKey &);
 class NativeCollationJoinBackend final : public catalyst::CollationJoinBackend {

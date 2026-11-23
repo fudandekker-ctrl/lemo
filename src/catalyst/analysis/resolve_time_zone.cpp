@@ -21,7 +21,7 @@
 namespace cspark::catalyst {
 std::optional<Expression::Ptr> ResolveTimeZone::transform_time_zone_exprs(const Expression::Ptr &e) const {
     if (const auto aware=dynamic_cast<const TimeZoneAwareExpression *>(e.get()); aware && !aware->time_zone_id())
-        return aware->with_time_zone(zone_);
+        return aware->with_time_zone(zone_());
     if (const auto list=std::dynamic_pointer_cast<const ListQuery>(e)) return list->with_new_plan(apply(list->plan()));
     return {};
 }

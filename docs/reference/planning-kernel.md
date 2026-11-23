@@ -374,3 +374,9 @@ ReadBuilder新增测试覆盖同源多occurrence、fresh builder、原query变�
 本入口保留现有NativeQuery的Schema唯一名校验；重名输出目前在ingress校验阶段拒绝，未绕过wire合同。永久Catalyst节点本身可表达重名，是否需修改PG输出名投影/描述交接须沿原查询协议owner核查并单独实现，影响是本入口尚不能接收该类描述；完成条件是明确PG显示名与内部列身份、原协议验证及结果schema交接，不能靠删除校验放行。
 
 三元及更多BoolExpr.args当前明确拒绝（现有PG owned描述与validator允许多元，adapter仅接二元）；影响是该入口尚不能接多条件合取/析取的此种描述，归ingress标量适配待办。完成时按固定Spark的二元节点组成机制转换并验证求值顺序、NULL与深度，不新建n元临时算子，也不扩大本批实现。
+
+### 固定来源分片输入域
+
+[SourcePartitionDomain](../../include/cspark/plan/source_partitions.hpp)仅借用固定ranges和empty标志，不能保留该同步视图；拒绝vector临时值。分片、打包、完整覆盖校验原算法移至domain入口，原FixedSource四个API保留签名、默认参数和函数地址兼容。未分配SourceId/ValueId/Task port，不构造不完整FixedSource。私有[fixed_source](../../src/native_planning/fixed_source.cpp)共享原query固定schema/snapshot四项检查及physical footer转换；原错误身份、顺序、重复文件occurrence、rowgroup覆盖/预算和file_row_number碰撞保护保持。它不发现latest、不打开新reader，不改变metadata read pin所有者。
+
+本批native Analyzer能力检查和collation组件仍只到原生表达式绑定边界；实际Session/PG入口选择及SparkPlan→运行图尚待接入，不能以组件测试宣称生产切换。

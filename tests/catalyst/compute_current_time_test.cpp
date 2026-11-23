@@ -59,6 +59,17 @@ void contracts(std::shared_ptr<d::Connection> connection) {
     check(!oracle->HasError(),"fixed native timezone oracle"); auto expected=oracle->Fetch();
     auto fixed=std::make_shared<FixedProvider>(cspark::native_current_time_snapshot(connection,expected->GetValue(0,0),d::Value("UTC")));
     ComputeCurrentTime compute(fixed); ResolveTimeZone resolve("UTC");
+    int zone_reads = 0;
+    ResolveTimeZone lazy_zone(ResolveTimeZone::ZoneProvider([&] { ++zone_reads; return "UTC"; }));
+    auto ordinary = project({std::make_shared<Literal>(d::Value(1))});
+    check(lazy_zone.apply(ordinary) == ordinary && zone_reads == 0,
+        "source timezone configuration is not read for ordinary expressions");
+    auto pending_zone = project({std::make_shared<CurrentDate>()});
+    check(lazy_zone.apply(pending_zone) != pending_zone && zone_reads == 1,
+        "source timezone getter is read only for a missing timezone");
+    auto already_zoned = project({std::make_shared<CurrentDate>("UTC")});
+    check(lazy_zone.apply(already_zoned) == already_zoned && zone_reads == 1,
+        "explicit timezone does not read session configuration");
     auto current_date=std::make_shared<CurrentDate>(); auto local=std::make_shared<LocalTimestamp>();
     check(!current_date->resolved() && !local->resolved() && current_date->foldable() && !current_date->nullable(),"source time zone must be set before resolution");
     check(CurrentTimestamp().resolved() && CurrentTimestamp().foldable() && !CurrentTimeZone().foldable(),"source distinct foldable traits");

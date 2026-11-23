@@ -1,0 +1,126 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/native_planning/catalyst_analyzer_read.hpp"
+#include "cspark/native_planning/catalyst_query.hpp"
+#include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/catalyst/analysis/check_analysis.hpp"
+#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "cspark/catalyst/expressions/boolean_expressions.hpp"
+#include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "cspark/catalyst/expressions/literal.hpp"
+#include <typeinfo>
+namespace cspark {
+namespace {
+namespace c = catalyst;
+using LP = c::LogicalPlan::Ptr;
+using Expr = c::Expression::Ptr;
+using Attributes = c::LogicalPlan::Attributes;
+template<class T, class Node> bool exact(const Node &node) { return typeid(node) == typeid(T); }
+[[noreturn]] void unsupported(const char *feature) { throw c::UnsupportedAnalysisPath(feature); }
+void require(bool value, const char *message) { if (!value) throw std::invalid_argument(message); }
+void check_attribute(const c::AttributeReference &attribute, const Attributes &visible) {
+    bool found = false;
+    for (const auto &candidate : visible) if (candidate->expr_id() == attribute.expr_id()) {
+        found = true;
+        require(candidate->data_type().EqualsIncludingCollation(attribute.data_type()) &&
+            c::same_type_annotations(candidate->type_annotations(), attribute.type_annotations()) &&
+            (!candidate->nullable() || attribute.nullable()),
+            "native analysis attribute type/nullability differs from its input identity");
+    }
+    require(found, "native analysis attribute escapes its input scope");
+}
+void check_expression(const Expr &expression, const Attributes &visible, const CatalystExpressionCompiler &compiler) {
+    require(bool(expression), "null native analysis expression");
+    if (exact<c::AttributeReference>(*expression)) {
+        check_attribute(static_cast<const c::AttributeReference &>(*expression), visible);
+    } else if (exact<c::Alias>(*expression) || exact<c::Literal>(*expression) || exact<c::And>(*expression) ||
+        exact<c::Or>(*expression) || exact<c::IsNull>(*expression) || exact<c::IsNotNull>(*expression)) {
+        // These are the real permanent classes emitted by the PG/native adapter.
+    } else if (exact<c::EqualTo>(*expression) || exact<c::LessThan>(*expression) ||
+        exact<c::LessThanOrEqual>(*expression) || exact<c::GreaterThan>(*expression) ||
+        exact<c::GreaterThanOrEqual>(*expression)) {
+        const auto comparison = std::dynamic_pointer_cast<const c::BinaryComparison>(expression);
+        require(comparison->binding_matches_input() && comparison->left()->data_type().EqualsIncludingCollation(
+            comparison->right()->data_type()), "native analysis comparison is not bound to identical operand types");
+        const auto rebound = compiler.bind_comparison(comparison);
+        require(rebound->native_binding() && comparison->native_binding() &&
+            *rebound->native_binding() == *comparison->native_binding(),
+            "native analysis comparison binding differs from the actual backend");
+    } else unsupported("native read analysis expression family is not yet supported");
+    // Validate descendants explicitly: a resolved parent must not hide a UDF,
+    // object expression, subquery, Cast, or stale reference inside its children.
+    for (const auto &child : expression->children()) check_expression(child, visible, compiler);
+    require(expression->resolved(), "native analysis expression is unresolved");
+}
+void check_source(const std::shared_ptr<const c::DataSourceV2Relation> &relation) {
+    const auto source = std::dynamic_pointer_cast<const NativeQueryTable>(relation->table());
+    if (!source) unsupported("native read analysis requires an owned PG fixed-source table");
+    const auto schema = source->schema(); const auto output = relation->output();
+    require(schema.fields.size() == output.size(), "native source declaration width differs from fixed Schema");
+    for (size_t i = 0; i < output.size(); ++i) {
+        require(output[i] && exact<c::AttributeReference>(*output[i]), "native source output is not an AttributeReference");
+        const auto &field = schema.fields[i];
+        require(output[i]->data_type().EqualsIncludingCollation(field.data_type) &&
+            c::same_type_annotations(output[i]->type_annotations(), field.type_annotations) &&
+            output[i]->metadata() == field.metadata && (!field.nullable || output[i]->nullable()),
+            "native source declaration differs from fixed Schema type/metadata");
+    }
+}
+} // namespace
+void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP &plan) {
+    require(bool(plan), "null native read analysis input");
+    std::function<void(const LP &)> visit;
+    visit = [&](const LP &node) {
+        require(bool(node), "null native read analysis node");
+        if (exact<c::DataSourceV2Relation>(*node)) {
+            check_source(std::dynamic_pointer_cast<const c::DataSourceV2Relation>(node));
+            // Leaf expressions declare output slots. They are not references to
+            // an empty input scope and must not be compiled as executable input.
+            return;
+        }
+        if (exact<c::OneRowRelation>(*node)) {
+            require(node->children().empty() && node->output().empty(), "OneRowRelation must have its original empty layout");
+            return;
+        }
+        if (!(exact<c::Project>(*node) || exact<c::Filter>(*node) || exact<c::SubqueryAlias>(*node) || exact<c::Join>(*node)))
+            unsupported("native read analysis logical node family is not yet supported");
+        for (const auto &child : node->children()) visit(child);
+        Attributes visible;
+        for (const auto &child : node->children()) {
+            const auto fields = child->output();
+            visible.insert(visible.end(), fields.begin(), fields.end());
+        }
+        if (const auto join = std::dynamic_pointer_cast<const c::Join>(node)) {
+            require(bool(join->join_type()), "null native read Join type");
+            const auto &kind = *join->join_type();
+            if (!(exact<c::Inner>(kind) || exact<c::LeftOuter>(kind) || exact<c::RightOuter>(kind) || exact<c::FullOuter>(kind)))
+                unsupported("native read analysis Join kind is not yet supported");
+        }
+        CatalystExpressionCompiler compiler(connection, c::AttributeSeq(visible));
+        for (const auto &expression : node->expressions()) {
+            check_expression(expression, visible, compiler);
+            // Expression binding only. The native compiler checks exact column
+            // identities/positions and original native facts; no rows are read.
+            (void)compiler.compile(expression);
+        }
+        // Join NULL extension is owned by the original Join and CheckAnalysis;
+        // visible above deliberately uses pre-Join children for ON conditions.
+    };
+    visit(plan);
+}
+} // namespace cspark

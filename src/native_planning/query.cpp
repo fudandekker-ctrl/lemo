@@ -1,5 +1,6 @@
 #include "cspark/native_planning/query.hpp"
 #include "query_internal.hpp"
+#include "fixed_source.hpp"
 #include "cspark/plan/native_scalar.hpp"
 #include "cspark/plan/native_aggregate.hpp"
 #include "cspark/plan/native_range.hpp"
@@ -991,20 +992,8 @@ d::unique_ptr<d::QueryNode> build_query(d::Connection &connection,const NativeQu
 std::vector<NativeTaskSource> bind_sources(d::Connection &connection,const NativeQuery &query,const TableCatalog &fixed,const NativePlanningOptions &options) {
     std::vector<NativeTaskSource> sources;
     for(size_t i=0;i<query.relational->relations.size();++i) {
-        const auto &relation=query.relational->relations[i];const auto found=fixed.find(relation.table);
-        if(found==fixed.end())throw NativeQueryPlanningError("source_binding","unresolved_source","unresolved native source: "+relation.table);
-        const auto &actual=found->second;
-        if(actual.schema!=relation.definition.schema || bool(actual.snapshot)!=bool(relation.definition.snapshot))
-            throw NativeQueryPlanningError("source_binding","stale_source_signature","stale native source signature: "+relation.table);
-        if(actual.snapshot) {
-            const auto &a=*actual.snapshot,&b=*relation.definition.snapshot;
-            if(a.table_id!=b.table_id || a.catalog_revision!=b.catalog_revision || a.snapshot_id!=b.snapshot_id || a.metadata_uri!=b.metadata_uri)
-                throw NativeQueryPlanningError("source_binding","stale_source_snapshot","stale native source snapshot: "+relation.table);
-        }
-        if((!actual.files.empty() && !actual.object_uris.empty()) ||
-            (actual.empty_source?(!actual.files.empty() || !actual.object_uris.empty()):
-                (!query.native_analysis_only && actual.files.empty() && actual.object_uris.empty())))
-            throw NativeQueryPlanningError("source_binding","unsupported_source","native Query requires fixed files or objects/typed empty: "+relation.table);
+        const auto &relation=query.relational->relations[i];
+        const auto &actual=require_fixed_native_source(relation,fixed,query.native_analysis_only);
         auto source=register_source(connection,NativeTaskSource{relation.id,relation.table,actual.schema},actual,options);
         sources.push_back(std::move(source));
     }

@@ -27,6 +27,7 @@
 #include "cspark/catalyst/analysis/resolver/hybrid_analyzer.hpp"
 namespace cspark::catalyst {
 class CatalogManager;
+struct AnalyzerResolutionServices;
 class ResolverExtension;
 struct AnalyzerSettings {
     RuleExecutorSettings rule_executor;
@@ -41,9 +42,11 @@ struct AnalyzerSettings {
     std::shared_ptr<const FunctionRegistry> internal_function_registry;
     SubqueryValidationSettings subquery_validation;
     CheckAnalysisSettings check_analysis;
+    std::shared_ptr<const AnalyzerResolutionServices> resolution_services;
 };
-// Permanent source base, Hybrid entry and default batch order. Unported batch
-// factories reject assembly; concrete checks remain mandatory.
+// Permanent source base, Hybrid entry and default batch order. Query-owned
+// native read capabilities permit the proven domain; general missing batches
+// reject assembly, and concrete checks remain mandatory.
 class Analyzer : public RuleExecutor<LogicalPlan>, public CheckAnalysis, public SQLConfHelper {
 public:
     explicit Analyzer(std::shared_ptr<CatalogManager> catalog_manager, AnalyzerSettings settings = {})
@@ -92,7 +95,9 @@ protected:
     }
 private:
     class HandleSpecialCommand;
-    Ptr execute_same_context(const Ptr &plan) const { return RuleExecutor<LogicalPlan>::execute(plan); }
+    Ptr execute_same_context(const Ptr &) const;
+    const AnalyzerResolutionServices &resolution_services() const;
+    std::vector<std::shared_ptr<const Rule<LogicalPlan>>> type_coercion_rules() const;
     const std::shared_ptr<CatalogManager> catalog_manager_;
     const AnalyzerSettings configuration_;
     const std::shared_ptr<const ResolveRandomSeed> resolve_random_seed_rule_;
