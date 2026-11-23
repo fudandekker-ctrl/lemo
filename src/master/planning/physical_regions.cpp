@@ -24,6 +24,9 @@ void validate_computation_graph(const PhysicalComputationPlan &plan) {
         case PhysicalNodeKind::Generator:
             require(dynamic_cast<const GeneratorNode *>(request.selected_node.get()), "Generator requires its selected Spec");
             break;
+        case PhysicalNodeKind::Sort:
+            require(dynamic_cast<const SortNode *>(request.selected_node.get()), "Sort requires its selected Spec");
+            break;
         case PhysicalNodeKind::Limit:
             require(dynamic_cast<const LimitNode *>(request.selected_node.get()), "Limit requires its selected Spec");
             break;

@@ -163,7 +163,7 @@ void audit(const fs::path &directory) {
                 catch(const p::InvalidPhysicalPlan &) {rejected=true;}
                 check(rejected && public_calls==1,"public assembly encoded a foreign graph/request/proof or dangling trace");
             }
-            for (auto kind : {p::PhysicalNodeKind::Generator, p::PhysicalNodeKind::Limit,
+            for (auto kind : {p::PhysicalNodeKind::Generator, p::PhysicalNodeKind::Sort, p::PhysicalNodeKind::Limit,
                     p::PhysicalNodeKind::PartitionLocal, p::PhysicalNodeKind::ClosedSubquery}) {
                 for (bool missing_spec : {false, true}) {
                     auto invalid = public_graph;
