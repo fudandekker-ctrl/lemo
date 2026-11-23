@@ -17,11 +17,14 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/spark_task/input.hpp"
 #include "cspark/native_planning/task.hpp"
+#include "cspark/native_planning/state.hpp"
+#include "cspark/duckdb/types.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/relation/table_function_relation.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <numeric>
+#include <algorithm>
 namespace cspark {
 namespace d = duckdb;
 d::unique_ptr<d::LogicalOperator> compile_native_boundary_input(d::Connection &connection,
@@ -30,7 +33,7 @@ d::unique_ptr<d::LogicalOperator> compile_native_boundary_input(d::Connection &c
     if (&task_index_owner.context != connection.context.get())
         throw std::invalid_argument("native input Binder belongs to another connection");
     validate_storage_schema(source.schema);
-    const auto definition = native_source_definition(source);
+    auto definition = native_source_definition(source);
     auto mapping = output_to_source_column;
     if (mapping.empty()) {
         if (output.size() != definition.types.size())
@@ -39,13 +42,28 @@ d::unique_ptr<d::LogicalOperator> compile_native_boundary_input(d::Connection &c
         std::iota(mapping.begin(), mapping.end(), uint32_t(0));
     }
     if (mapping.size() != output.size()) throw std::invalid_argument("native input output mapping width differs");
+    std::vector<bool> covered(definition.types.size(), false);
+    bool private_layout = false;
     for (size_t i = 0; i < mapping.size(); ++i) {
         const auto position = mapping[i];
         if (position >= definition.types.size()) throw std::invalid_argument("native input source column is outside its schema");
-        if (!output[i]->data_type().EqualsIncludingCollation(definition.types[position]) ||
+        const auto &native_type = output[i]->data_type();
+        if (!decode_duckdb_type(source.schema[position].type).EqualsIncludingCollation(native_boundary_storage_type(native_type)) ||
             (!output[i]->nullable() && source.schema[position].nullable))
             throw std::invalid_argument("native input mapped output type or nullability differs");
+        if (covered[position] && (!definition.types[position].EqualsIncludingCollation(native_type) ||
+                (native_value_codec_type(native_type) &&
+                 native_value_type_identity(definition.types[position]) != native_value_type_identity(native_type))))
+            throw std::invalid_argument("native input repeated source column has conflicting native type identity");
+        definition.types[position] = native_type;
+        covered[position] = true;
+        private_layout |= native_value_codec_type(native_type);
     }
+    // File metadata describes the full native source layout. Storage carriers
+    // alone cannot recover an omitted state's function/arguments/type identity.
+    // Ordinary Scan projections retain their existing partial/duplicate mapping.
+    if (private_layout && std::find(covered.begin(), covered.end(), false) != covered.end())
+        throw std::invalid_argument("native private input requires complete source type coverage");
     register_native_fragment_source(connection, definition);
     d::unique_ptr<d::LogicalOperator> result;
     connection.context->RunFunctionInTransaction([&] {

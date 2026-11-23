@@ -250,6 +250,15 @@ SortAggregate 输出排序有明确后端差异：固定 Spark 4.0.1 `SortBasedA
 
 [spark_native_unary](../../tests/duckdb/spark_unary_test.cpp) 进一步执行真实 LP→SparkPlanner 的聚合策略及 PlanLater 替换→SortAggregate 两阶段→封闭区域→DuckDB，验证有序分组结果，并验证自动组合 Project/Filter/Sort、单次显式输入构造、对象身份错配、未知内部节点、PlanLater、分布未满足、索引碰撞、重复/未使用输入及 provider 共用分配器；另以边界外故意未满足要求的生产者夹具，验证区域消费显式物化输入而不递归重跑生产者。输入 SQL 只生成测试原生来源；测试使用满足声明的本地输入性质，不能外推真实多 Worker/Shuffle。生产 Scan/Shuffle provider、Task 信封与冻结环境、输出写入、Worker/RDD 安装、失败恢复及其余算子仍待接通；本节不是整个 Task backend 已完成的证明。
 
+<a id="native-state-boundary-input"></a>
+### Task 输入代理的原生状态身份
+
+[compile_native_boundary_input](../../src/spark_task/input.cpp)沿现有输入签名，在注册metadata source前按实际永久PP输出和positional mapping恢复完整native类型。每列先验证实际native类型经原[native_boundary_storage_type](../../src/native_planning/state.cpp)得到的carrier与wire schema相符，并保留NULL资格；重复映射必须具有相同完整native类型，private列另比较原serialized类型身份。不同函数/参数的state即使storage carrier相同也不能互换，不通过去alias、BLOB cast或函数显示名模拟状态。
+
+含private/state列时mapping须覆盖完整source布局，允许重排/重复；缺列明确拒绝，storage schema不能推测未映射state的身份。普通Scan的局部/重复映射仍沿原入口。所有资格检查在register前完成，失败不发布半个source定义。公共API、Task协议和既有payload格式未变；原payload携带完整native types，finalize/task_sources按carrier复验，Worker仍由原NativeBoundaryDecoder校验完整metadata并交DuckDB combine/finalize，没有新row/value serde、计算器或IO权威。
+
+固定Spark 4.0.1 `AggUtils.scala:69–120,126–172`与`BaseAggregateExec.scala:51–76,96–114`是Partial输出buffer身份/Final merge输入的依据；本地执行适配核固定DuckDB v2.0.0 `ExportAggregateFunction::Bind`、`BindAggregateStateInternal`、`CombineAggrBind`及原combine/bind-data测试。保留DuckDB opaque state/full serialized type和原native boundary adapter，不搬Spark UnsafeRow/Tungsten计算。[native_boundary_input_test](../../tests/duckdb/native_boundary_input_test.cpp)定义普通/state混列、同carrier不同COUNT状态冲突、完整重排/重复、错carrier/nullable/foreign Binder/缺覆盖拒绝、失败后同port合法注册，以及producer销毁后新DB的payload恢复/批次metadata解码/Final combine与独立SQL袋结果（group/global×空/非空）。[最终输入单项](../../runs/test-runner/20261123-native-state-boundary-input-r4/report.json)通过，复用[六项选择中的其余五项](../../runs/test-runner/20261123-native-state-boundary-input-r2/report.json)；首轮SDK夹具编译、负例错误文字及2.0异步扫描返回标记已在同包修正，产品实现未因夹具失败放宽校验。独立固定快照审查待补。该夹具不读写Parquet或调度Worker，不证明聚合RDD、EP或PG聚合已接通。
+
 <a id="hash-aggregate-exec"></a>
 ## HashAggregateExec 与原生资格
 
@@ -869,9 +878,9 @@ Hash的[11项集中检查](../../runs/test-runner/20261123-native-hash-lineage/r
 
 `lower_native_rdd_execution`以实际RDD对象memo/gray遍历DAG；Join直接消费左右reader的map父region，生成实际HashPartitionedJoinSpec、双CoPartitioned端口、有序两侧键引用及同nativeHashContract。每个Join reducer的两个compact输入各覆盖实际完整map域与同一bucket，不先把两reader各物化为Stage。Join之上Project/Filter另描述实际LocalRegionSpec，只以实际Join输出为metadata cutoff；原selector/compiler/expander组合为同Task/同Stage，factory不会把Join重编进上层Local。当前同map computation的不同Shuffle声明冲突明确拒绝，不按相同schema偷偷复用或重复求值。
 
-限定Optimizer前后proof现允许普通Inner Join，要求两侧output identity不重叠；Analyzer仍沿已支持的真实Join绑定角色。原JoinSelection保留策略与无hint顺序，但default literal仅NULL-safe extractor实际消费时读取、orderable仅实际SortMerge候选读取、hint诊断仅在实际诊断时读取。Session只装实际强持Connection的native hash资格，复用native类型事实、真实比较绑定与零行grouping Hash检查；不填缺失角色的假callback。显式永久SHUFFLE_HASH Hint由原策略选中SHJ；这不证明无hint PG会自动选SHJ。BHJ、SMJ/Sort RDD、NULL-safe默认值与其它Join种类仍有必要后继。
+限定Optimizer前后proof现允许普通Inner Join，要求两侧output identity不重叠；Analyzer仍沿已支持的真实Join绑定角色。原JoinSelection保留策略与无hint顺序，但default literal仅NULL-safe extractor实际消费时读取、orderable仅实际SortMerge候选读取、hint诊断仅在实际诊断时读取。Session只装实际强持Connection的native hash资格，复用native类型事实、真实比较绑定与零行grouping Hash检查；不填缺失角色的假callback。显式永久SHUFFLE_HASH Hint由原策略选中SHJ；这不证明无hint PG会自动选SHJ。BHJ、SMJ RDD、NULL-safe默认值与其它Join种类仍有必要后继；Sort RDD已由下节承接。
 
-生产cluster在显式Spark规划模式的应用Context启用已有声明host：push=false、NoExternalDriverRegistration、可选cleaner为空；原Worker仍唯一拥有实际Shuffle IO/输出状态。[13项集中检查](../../runs/test-runner/20261123-native-shuffled-join-lineage/report.json)对应11项通过；新Optimizer夹具消除SubqueryAlias限定名预期修正后在[两项补验](../../runs/test-runner/20261123-native-shuffled-join-lineage-r2/report.json)通过该项，网络继续暴露真实绑定资格过严。诊断与固定BindReferences/Filter源确认键引用可保守nullable而实际IsNotNull输入已非NULL，限定名也可来自已消除alias；规范该两项引用事实、保actual input封存后，[受影响四项](../../runs/test-runner/20261123-native-shuffled-join-lineage-r4/report.json)全部通过。真实网络为3Stage、3+2 maps与4个双输入Join reducers，共9 selected；上方投影与bare Join分别执行，独立DuckDB rowbag核NULL键/NULL值/重复文件与乘法袋次数，EP重放后相同。[生产PG read补验](../../runs/test-runner/20261123-native-shuffled-join-pg-read/report.json)通过，实际四读/三Task/原0A000与继续读断言保留；不登记无hint PG Join或整个Join族闭合。固定快照独立审查待做。
+生产cluster在显式Spark规划模式的应用Context启用已有声明host：push=false、NoExternalDriverRegistration、可选cleaner为空；原Worker仍唯一拥有实际Shuffle IO/输出状态。[13项集中检查](../../runs/test-runner/20261123-native-shuffled-join-lineage/report.json)对应11项通过；新Optimizer夹具消除SubqueryAlias限定名预期修正后在[两项补验](../../runs/test-runner/20261123-native-shuffled-join-lineage-r2/report.json)通过该项，网络继续暴露真实绑定资格过严。诊断与固定BindReferences/Filter源确认键引用可保守nullable而实际IsNotNull输入已非NULL，限定名也可来自已消除alias；规范该两项引用事实、保actual input封存后，[受影响四项](../../runs/test-runner/20261123-native-shuffled-join-lineage-r4/report.json)全部通过。真实网络为3Stage、3+2 maps与4个双输入Join reducers，共9 selected；上方投影与bare Join分别执行，独立DuckDB rowbag核NULL键/NULL值/重复文件与乘法袋次数，EP重放后相同。[生产PG read补验](../../runs/test-runner/20261123-native-shuffled-join-pg-read/report.json)通过，实际四读/三Task/原0A000与继续读断言保留；不登记无hint PG Join或整个Join族闭合。09daa24f固定快照独立静态审查未发现可操作问题；未自行运行测试，不扩大到其它Join域。
 
 ### 真实 Sort 窄依赖与已选 OrderSpec
 

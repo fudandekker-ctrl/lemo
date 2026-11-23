@@ -76,7 +76,7 @@ cspark_label_tests(resource_1
   spark_native_preparations
   spark_data_source_v2_scan
   spark_native_scan
-  native_shuffled_rdd native_join_rdd native_sort_rdd
+  native_shuffled_rdd native_join_rdd native_sort_rdd native_boundary_input
   spark_query_stage
   spark_special_limits
   spark_window_planning
