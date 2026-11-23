@@ -818,9 +818,9 @@ Aggregation以`optional<AggUtils>`保存真实backend能力：有factory时保�
 
 [纯execution backend角色](../../include/cspark/execution/spark_plan_rdd_backend.hpp)由最终prepared clone显式绑定同一query owner；绑定在独立mutex下全树校验后发布，空/冲突/已开始执行拒绝，不复用prepare/subquery锁。Scan、Project、Filter的原do_execute创建真实[NativeDataSourceRDD/NativeNarrowRDD](../../include/cspark/spark_task/native_rdd.hpp)；保留原SparkPlan prepare/wait/canonicalized/LazyTry时序。Narrow是真OneToOneDependency，RDD分区index连续，原非连续split ID留在payload，不强转ID或重新split。
 
-每个RDD只持detached physical clone，避免原SparkPlan的LazyTry缓存与其RDD互持。compute校验同一源partition/TaskContext，编译整个Scan/Filter/Project region到原fragment/finalize/restore，使用同Task Binder；不运行父C++逐算子iterator，不以普通算子间物化替代计算。每次compute从mandatory typed服务取得独占compile session和executor，交原NativeTaskIterator；实际生产Session/Stage/Worker provider仍待生产组合层接入，不把这个限定接口当新调度器。
+每个RDD只持detached physical clone，避免原SparkPlan的LazyTry缓存与其RDD互持。compute校验同一源partition/TaskContext，编译整个Scan/Filter/Project region到原fragment/finalize/restore，使用同Task Binder；不运行父C++逐算子iterator，不以普通算子间物化替代计算。规划期 NativeRDDPlanningServices 只提供真实Context和独占compile session；NativeRDDTaskServices派生能力额外提供executor/input lease。每次compute在编译前要求实际Task执行能力，再取得独占executor交原NativeTaskIterator；实际生产Session/Stage/Worker provider仍待生产组合层接入，不把这个限定接口当新调度器。
 
-选中URI先由NativeFixedInputUris类型封闭，required resolver只定位已选文件且保留schema/ranges/数量；未定位状态不可直接传restore。typed input lease由iterator wrapper与提前注册的completion listener共同持有，TaskContext原LIFO先关State再释放lease，覆盖open资源注册后TaskKilled窗口；services/executor/lease不得强持TaskContext。wrapper销毁先关闭inner native stream，后释放读lease。生产Session、LocalRelation/OneRow及其它算子RDD、EP装配仍分别待后续；本批没有旧PP策略再规划。
+选中URI先由NativeFixedInputUris类型封闭，required resolver只定位已选文件且保留schema/ranges/数量；未定位状态不可直接传restore。typed input lease由iterator wrapper与提前注册的completion listener共同持有，TaskContext原LIFO先关State再释放lease，覆盖open资源注册后TaskKilled窗口；services/executor/lease不得强持TaskContext。wrapper销毁先关闭inner native stream，后释放读lease。生产入口、LocalRelation/OneRow及其它算子RDD仍待后续；限定固定source RDD到EP已由下节承接；本批没有旧PP策略再规划。
 
 独立快照审查确认 public native RDD backend 也可绕过 Optimizer 直接使用，因此 data_source 在读取 Batch/分片前强制核实真实 NativeQueryTable 与 NativeFixedScan 的同一固定来源身份，复用原 schema/snapshot 检查。仅相同 schema、描述文本或别表的真实 typed partition 不足以证明来源。负例以伪装 Scan 转交另一表 Batch，确认在 to_batch 前拒绝；[本批五项报告](../../runs/test-runner/20261123-query-execution-native-r2/report.json)覆盖该修复及原 native RDD。此修复关闭局部来源混淆，不扩大已支持算子域。
 
@@ -831,3 +831,23 @@ Aggregation以`optional<AggUtils>`保存真实backend能力：有factory时保�
 to_rdd 先取得 executed_plan，再进入真实 session active scope，核实仅 Scan/Filter/Project 链、绑定冻结 backend，调用原 SparkPlan.execute，最后读取真实 SQLConf 包装 SQLExecutionRDD。父执行与 conf 的原求值次序保持；没有另设规划阶段。LocalTableScan 等未接 RDD 仍明确拒绝；OneRow 当前无实际物理 strategy，在 Planner 拒绝。通用 QueryExecution 路径与自定义测试角色不因此升级生产能力。
 
 [真实 native QueryExecution 测试](../../tests/execution/query_execution_native_test.cpp)没有覆盖阶段方法：使用原 Analyzer/native 服务、原 Optimizer/native 服务、真实七策略 Planner 与必要准备，得到真实 SQLExecutionRDD→Narrow→Source 并计算三分片、NULL/重复输出；catalog/零注册 cache 与 Context 为明确夹具，未接 PG/调度。[五项聚焦](../../runs/test-runner/20261123-query-execution-native-r2/report.json)同时覆盖原 QueryExecution、native RDD、固定 Scan 合同及模块边界。首次准备仅夹具头文件缺失、未进入断言，已在本批修正；未据此扩大产品能力或重复无关回归。生产 Session/Context、真实 request thread bootstrap、RDD→EP、Worker/取消与 AQE 仍待承接。
+
+### 后继 source-free RDD 的已核边界
+
+固定 Spark 4.0.1 LocalTableScanExec.scala:54–60 对空 rows 使用 emptyRDD（零分区），非空用 min(rowCount, leafNodeDefaultParallelism)；ParallelCollectionRDD.scala:117–128 以 floor(i*N/P) 切片。EmptyRelationExec/EmptyRDD同样零分区，SparkPlanSuite.scala:95有直接断言。OneRow 在 SparkStrategies.scala:693/1038–1039走 RDDScanExec/singleRowRdd，独立的一分区零列行，不能当空 LocalRelation。
+
+现有 native LocalTableScan compiler 已有原生 collection Slice/Copy/独立target拥有权；固定DuckDB2.0.0原生LogicalColumnDataGet可序列化collection，但内部使用native Value编码，不宣称零拷贝或纯批编码。本项目不增加逐行serde。非空LocalRDD后继应按真实并行度展开，空RDD与OneRow保留各自合同，不复用固定file Scan冒充。
+
+当前EP/region validator要求非空task域，Coordinator最终消费选中Task文件；已有typed零行Worker文件不等于零Task receipt。零分区需统一扩展既有Stage/结果合同、正式validation、完成/取消/发布与schema/重放；仅放松builder或补一个空Task都不正确。完整空域状态机尚未核完，保持明确拒绝，不把本地0行测试写成空RDD已承接。此项归原执行/结果owner必要后继，不阻塞当前固定source限定链的独立验证。
+
+### 真实 SQLExecutionRDD → EP
+
+[入口适配](../../include/cspark/cli/native_rdd_execution.hpp)只接实际 SQLExecutionRDD 与 final NativeDataSourceRDD/NativeNarrowRDD；校验 wrapper 的公开 sql_rdd 与原依赖一致、同 Context/服务、真实 OneToOneDependency、连续完整父分区域、无 cache/已物化checkpoint，以及原固定分片全集覆盖。source mapping 当前必须为显式full-width identity；不猜裁剪重排。Source/Value/Computation IDs在本次编译显式分配，不转换RDD/ExprId。
+
+纯 Scan 用 Source Spec；Filter/Project 则用真实逐步 LocalRegionSpec/PartitionLocal。外部source-slot是原固定输入的已声明元数据，Task端口仍Source，没有隐藏的producer Stage、假Source标签或普通算子物化。selected Spec先按真实external output resolver验证，再调用既有 lower_execution_regions→正式validation；没有旧PP重新选择Exchange/Sort。
+
+compile_native_rdd_region 从原compute抽出同Binder的完整Task编译/finalize；compute和EP使用同一checked payload，helper不读取文件、取lease或执行。Master只持NativeRDDPlanningServices（Context/compile session），local compute额外要求实际NativeRDDTaskServices，缺失在编译前拒绝，不填Worker假回调。SQLExecutionRDD增加captured_execution_conf_scope，复用原executor_conf成功缓存与失败重试，EP同步进入该scope，不读ambient或复制另一配置。原compute对EXECUTION_ID_KEY的行为不变；不据此承诺任意SQLConf跨远端传输。
+
+public_schema/ExprId/ResultContract与Task storage Schema分别保留，重复公开列名/ordinal合法；caller可提供已有PG storage Schema，强制宽度/类型一致、nullable不得收窄及原storage验证。未提供时保留内部唯一slot名；不改变wire协议。caller继续拥有并附原ExecutionLifecycle/read pin，本adapter不刷新snapshot或新建pin。
+
+本批[七项选择](../../runs/test-runner/20261123-native-rdd-ep-entry-r2/report.json)六项通过，新EP夹具先因未资格timezone配置拒绝；改用已注册maxIterations观察captured conf，再补真实Worker所需父目录后，[EP最终聚焦](../../runs/test-runner/20261123-native-rdd-ep-entry-r4/report.json)通过。实际plan_task_spec→execute_task→manifest验证行组切片/重复文件/NULL、纯Scan、fixed typed empty、重放、配置scope与Spec/schema负例。六项未受夹具修订影响，复用证据。该测试仍使用明确Session/catalog/Context夹具，不代表PG/网络调度/AQE已闭合。

@@ -85,7 +85,7 @@
 4. 优先复用有效证据，不为填表、日期、计数或百分比重跑测试；代码仍按完整行为批次聚焦验证，只有改动/失败/新风险/仓库要求才扩大。文档按现有入口检查；不把进度维护变成额外引擎回归或自动 nightly。
 5. 开发与本地提交按完整改动批次组织，可连续推进多轮相关实现，在适当边界集中验证、必要审查、更新文档并提交；不要求逐规则或逐对话提交，也不为创建提交重跑已有有效检查。强耦合的历史积累可作阶段提交，必须标注已有证据及未完成、未验证范围；提交不等于交付或模块闭合。普通编译/夹具错误在批次内修正，不因此反复扩大回归或中断；真实语义/生命周期问题继续按原合同处理。默认不推送远端。
 
-**复核控制点（只在此维护）：** 最近全表一致性复核：**2026-11-23（固定快照2637810f及其已验证限定组合，28行状态/依赖/owner导航有限复核）**；自该控制点后已收尾完整批次数：**0**。前一控制点后固定Scan/Analyzer服务、SQLConf host、native read SparkOptimizer、Planner匹配能力、原Stage装配达到5批触发本次复核；随后真实Source/Narrow RDD（含来源身份修复）、QueryExecution native profile、Context与Session四批一并纳入本次摘要核对。独立修订/夹具修订计原批，没有按代理/工具/对话计数。28行仍来源核对1、移植中27，无模块/集成闭合，不报告总百分比。
+**复核控制点（只在此维护）：** 最近全表一致性复核：**2026-11-23（固定快照2637810f及其已验证限定组合，28行状态/依赖/owner导航有限复核）**；自该控制点后已收尾完整批次数：**1**（真实SQLExecutionRDD→EP，含规划/执行能力分离及原配置scope）。前一控制点后固定Scan/Analyzer服务、SQLConf host、native read SparkOptimizer、Planner匹配能力、原Stage装配达到5批触发本次复核；随后真实Source/Narrow RDD（含来源身份修复）、QueryExecution native profile、Context与Session四批一并纳入本次摘要核对。独立修订/夹具修订计原批，没有按代理/工具/对话计数。28行仍来源核对1、移植中27，无模块/集成闭合，不报告总百分比。
 
 主线程与独立代理复核12行受影响摘要、其余16行保持原状态；纠正真实RDD/backend未接、限定准备无消费者、无本地组合证据等过时概括。已核实际具名报告与当前合同；历史报告、全部源码/制品等价性未重新认证。独立快照c837d3fe复审关闭跨来源替换finding且无新finding，2637810f的Context/Session隔离快照审查无finding；审查仅静态源码，不重新认证测试报告。生产PG/完整SessionState、RDD→EP/Worker及AQE仍缺，公开原Stage装配不等于整链贯通；时区/更多类型与非阻塞策略仍归原owner。下一次复核仍按任一模块里程碑或累计5批触发。
 
@@ -282,3 +282,5 @@ LikeSimplification限定批次已提交 `48d791aa`，normalizer为 `98d099dd`。
 2026-11-23 限定 NativeReadSession 角色组合已本地实现，真实 mandatory 协作者装配原 Analyzer/SparkOptimizer/Planner/QueryExecution/RDD，激活与配置 scope 复用既有权威，cache注册显式禁用；[七项聚焦](../../runs/test-runner/20261123-native-session-context-r3/report.json)通过。合同归 [Session owner](../reference/catalyst-catalog.md#nativereadsession-的真实角色组合)；生产目录、request bootstrap/Context共享、PG/RDD→EP/Worker与AQE仍未闭合。
 
 本控制点的[集中文档检查](../../runs/test-runner/20261123-session-context-documentation/report.json)通过；复用已通过的五项/七项代码检查，不为进度维护重跑引擎。
+
+2026-11-23 [真实SQLExecutionRDD→EP](../reference/spark-plan.md#真实-sqlexecutionrdd--ep)已接原Stage装配与正式validation，并由原Worker直接执行/重放；[七项选择六通过](../../runs/test-runner/20261123-native-rdd-ep-entry-r2/report.json)及[新EP最终聚焦](../../runs/test-runner/20261123-native-rdd-ep-entry-r4/report.json)覆盖本批，普通夹具修订没有扩大产品范围。生产PG/网络Stage调度/AQE仍未闭合；source-free零域尚需原runtime/结果合同，不能伪造单Task。

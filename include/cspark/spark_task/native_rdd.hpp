@@ -3,6 +3,7 @@
 #include "cspark/execution/spark_plan.hpp"
 #include "cspark/native_planning/fixed_scan.hpp"
 #include "cspark/rdd/rdd.hpp"
+#include <optional>
 namespace duckdb { class Connection; }
 namespace cspark {
 class DuckDBExecutor;
@@ -23,11 +24,16 @@ public:
 };
 // Services/leases must not retain a TaskContext strongly: Context completion
 // listeners retain input lifetime, so a Task back-reference would form a cycle.
-class NativeRDDTaskServices {
+class NativeRDDPlanningServices {
 public:
-    virtual ~NativeRDDTaskServices() = default;
+    virtual ~NativeRDDPlanningServices() = default;
     virtual std::shared_ptr<SparkContext> spark_context() const = 0;
     virtual std::unique_ptr<NativeRDDCompileSession> open_compile_session() const = 0;
+};
+// Only task-local computation installs these services. Master EP compilation
+// needs the planning base, never a dummy executor/lease provider.
+class NativeRDDTaskServices : public NativeRDDPlanningServices {
+public:
     // Unique ownership makes each compute attempt's executor independent.
     // TaskContext is borrowed only for this call; retain weak/token cancellation
     // associations, never a strong Context in services/executor/lease callbacks.
@@ -37,6 +43,16 @@ public:
     virtual std::unique_ptr<NativeRDDInputLease> open_input_lease(
         const std::vector<std::string> &selected_uris, std::shared_ptr<DuckDBExecutor>) const = 0;
 };
+class NativeBatchRDD;
+class TaskComputationBase;
+struct NativeRDDCompiledRegion {
+    std::shared_ptr<const TaskComputationBase> computation;
+    uint32_t source_port = 0;
+};
+// Pure synchronous whole-region compilation. Opens only the mandatory binding
+// session; never requests partitions, opens input leases, executes or caches.
+Schema native_rdd_task_output_schema(const NativeBatchRDD &, const std::optional<Schema> & = {});
+NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchRDD &, const std::optional<Schema> & = {});
 class NativeDataSourceRDD;
 // Genuine RDD metadata and execution, not an alias to PhysicalRDDGraph. The
 // region is a detached clone so SparkPlan's cached RDD cannot retain itself.
@@ -44,17 +60,17 @@ class NativeBatchRDD : public rdd::RDD<duckdb::DataChunk> {
 public:
     const execution::SparkPlan::Ptr &region() const { return region_; }
     const std::shared_ptr<const execution::datasources::v2::BatchScanExec> &scan_boundary() const { return boundary_; }
-    const std::shared_ptr<const NativeRDDTaskServices> &services() const { return services_; }
+    const std::shared_ptr<const NativeRDDPlanningServices> &services() const { return services_; }
     virtual const NativeDataSourceRDD &source_rdd() const = 0;
     IteratorPtr compute(const rdd::Partition &, TaskContext &) const final;
     std::string formatted_class_name() const override { return "NativeBatchRDD"; }
 protected:
     NativeBatchRDD(std::shared_ptr<SparkContext>, Dependencies,
-        execution::SparkPlan::Ptr detached, std::shared_ptr<const NativeRDDTaskServices>);
+        execution::SparkPlan::Ptr detached, std::shared_ptr<const NativeRDDPlanningServices>);
 private:
     const execution::SparkPlan::Ptr region_;
     const std::shared_ptr<const execution::datasources::v2::BatchScanExec> boundary_;
-    const std::shared_ptr<const NativeRDDTaskServices> services_;
+    const std::shared_ptr<const NativeRDDPlanningServices> services_;
 };
 class NativeSourceRDDPartition final : public rdd::Partition {
 public:
@@ -80,7 +96,7 @@ protected:
 private:
     friend class NativeSparkPlanRDDBackend;
     NativeDataSourceRDD(std::shared_ptr<SparkContext>, execution::SparkPlan::Ptr detached,
-        catalyst::Batch::Partitions, std::shared_ptr<const NativeRDDTaskServices>);
+        catalyst::Batch::Partitions, std::shared_ptr<const NativeRDDPlanningServices>);
     Partitions partitions_;
     std::vector<uint32_t> mapping_;
     std::shared_ptr<const NativeFixedInput> input_;
@@ -95,18 +111,18 @@ protected:
 private:
     friend class NativeSparkPlanRDDBackend;
     NativeNarrowRDD(std::shared_ptr<NativeBatchRDD> parent, execution::SparkPlan::Ptr detached,
-        std::shared_ptr<const NativeRDDTaskServices>);
+        std::shared_ptr<const NativeRDDPlanningServices>);
     const std::shared_ptr<NativeBatchRDD> parent_;
 };
 class NativeSparkPlanRDDBackend final : public execution::SparkPlanRDDBackend {
 public:
-    explicit NativeSparkPlanRDDBackend(std::shared_ptr<const NativeRDDTaskServices>);
+    explicit NativeSparkPlanRDDBackend(std::shared_ptr<const NativeRDDPlanningServices>);
     BatchRDDPtr data_source(std::shared_ptr<const execution::datasources::v2::BatchScanExec>) const override;
     BatchRDDPtr project(std::shared_ptr<const execution::ProjectExec>, BatchRDDPtr) const override;
     BatchRDDPtr filter(std::shared_ptr<const execution::FilterExec>, BatchRDDPtr) const override;
 private:
     BatchRDDPtr narrow(const execution::SparkPlan::Ptr &, BatchRDDPtr) const;
-    const std::shared_ptr<const NativeRDDTaskServices> services_;
+    const std::shared_ptr<const NativeRDDPlanningServices> services_;
     const std::shared_ptr<SparkContext> context_;
 };
 } // namespace cspark

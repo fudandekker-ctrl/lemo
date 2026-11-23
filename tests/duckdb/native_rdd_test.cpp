@@ -139,6 +139,19 @@ private:
     const c::Batch::Ptr other_;
     const std::shared_ptr<std::atomic<int>> calls_;
 };
+// A Master-side owner has real planning capability and no task-local engine.
+class PlanningServices final : public NativeRDDPlanningServices {
+public:
+    explicit PlanningServices(std::shared_ptr<SparkContext> context) : context_(std::move(context)) {}
+    std::shared_ptr<SparkContext> spark_context() const override { return context_; }
+    std::unique_ptr<NativeRDDCompileSession> open_compile_session() const override {
+        ++compilations;
+        return std::make_unique<CompileSession>();
+    }
+    mutable int compilations = 0;
+private:
+    const std::shared_ptr<SparkContext> context_;
+};
 class Hints final : public c::HintErrorHandler {
 public:
     void hint_not_recognized(const std::string &,const std::vector<c::Expression::Ptr> &) override { throw std::logic_error("unexpected hint"); }
@@ -331,7 +344,19 @@ void binding_and_empty(const Directory &directory) {
     auto uris=native_fixed_uri_input(*typed->input(),1);
     rejects([&]{uris.resolve_locations({});},"location resolver");
     check(uris.selected_uris().empty(),"typed empty phase wrapper invented a selected URI");
-    rejects([&]{std::make_shared<NativeSparkPlanRDDBackend>(nullptr);},"real Task services");
+    auto planning = std::make_shared<PlanningServices>(services->spark_context());
+    auto planning_backend = std::make_shared<NativeSparkPlanRDDBackend>(planning);
+    auto planning_plan = planned(empty, std::make_shared<std::atomic<int>>(0));
+    planning_plan->bind_rdd_backend(planning_backend);
+    auto planning_rdd = std::dynamic_pointer_cast<NativeBatchRDD>(planning_plan->execute());
+    check(planning_rdd && planning_rdd->get_num_partitions() == 1,
+        "Master planning capability must construct the actual lineage without task-local services");
+    auto missing_task_services = std::make_shared<Context>(0, 1);
+    rejects([&] { planning_rdd->compute(*planning_rdd->partitions()->at(0), *missing_task_services); },
+        "actual task-local execution services");
+    check(planning->compilations == 0, "compute must refuse absent execution capability before compilation");
+    missing_task_services->mark_task_completed();
+    rejects([&]{std::make_shared<NativeSparkPlanRDDBackend>(nullptr);},"real planning services");
 }
 }
 int main() {

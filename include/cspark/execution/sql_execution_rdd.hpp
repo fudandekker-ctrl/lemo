@@ -30,6 +30,9 @@ public:
     std::shared_ptr<BatchRDD> sql_rdd;
     std::shared_ptr<const rdd::Partitioner> partitioner() const override { return partitioner_; }
     IteratorPtr compute(const rdd::Partition &, TaskContext &) const override;
+    // Synchronous native EP compilation must use this same captured config,
+    // rather than the caller's ambient SQLConf or another configuration copy.
+    sql::internal::SQLConf::ExistingScope captured_execution_conf_scope() const;
 protected:
     Partitions get_partitions() const override;
 private:

@@ -22,7 +22,7 @@
 #include <duckdb.hpp>
 namespace cspark::catalyst { class CatalogManager; class HintErrorHandler; }
 namespace cspark {
-class NativeRDDTaskServices;
+class NativeRDDPlanningServices;
 // Explicit bounded policy: this session cannot register caches and has no
 // registered entries. This is not an implementation of Spark CacheManager.
 enum class NativeReadCachePolicy { DisabledRegistration };
@@ -48,7 +48,7 @@ public:
     static Ptr create(std::shared_ptr<duckdb::Connection>,
         std::shared_ptr<catalyst::CatalogManager>, std::shared_ptr<catalyst::HintErrorHandler>,
         std::shared_ptr<sql::internal::SQLConf>, std::shared_ptr<sql::ExperimentalMethods>,
-        std::shared_ptr<const NativeRDDTaskServices>, std::shared_ptr<const NativeReadAnalysisDiagnostics>,
+        std::shared_ptr<const NativeRDDPlanningServices>, std::shared_ptr<const NativeReadAnalysisDiagnostics>,
         NativeReadCachePolicy, NativeReadSessionOptions);
     // Source SessionState.executePlan, with original QueryExecution phase and
     // LazyTry ownership. Requires shared ownership established by create().
@@ -71,14 +71,14 @@ private:
     NativeReadSession(std::shared_ptr<duckdb::Connection>,
         std::shared_ptr<catalyst::CatalogManager>, std::shared_ptr<catalyst::HintErrorHandler>,
         std::shared_ptr<sql::internal::SQLConf>, std::shared_ptr<sql::ExperimentalMethods>,
-        std::shared_ptr<const NativeRDDTaskServices>, std::shared_ptr<const NativeReadAnalysisDiagnostics>,
+        std::shared_ptr<const NativeRDDPlanningServices>, std::shared_ptr<const NativeReadAnalysisDiagnostics>,
         NativeReadCachePolicy, NativeReadSessionOptions);
     const std::shared_ptr<duckdb::Connection> connection_;
     const std::shared_ptr<catalyst::CatalogManager> catalog_;
     const std::shared_ptr<catalyst::HintErrorHandler> hints_;
     const std::shared_ptr<sql::internal::SQLConf> query_conf_;
     const std::shared_ptr<sql::ExperimentalMethods> experimental_;
-    const std::shared_ptr<const NativeRDDTaskServices> task_services_;
+    const std::shared_ptr<const NativeRDDPlanningServices> planning_services_;
     const std::shared_ptr<const NativeReadAnalysisDiagnostics> diagnostics_;
     const NativeReadCachePolicy cache_policy_;
     const NativeReadSessionOptions options_;

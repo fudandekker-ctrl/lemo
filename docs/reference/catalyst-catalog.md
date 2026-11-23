@@ -365,7 +365,7 @@ Optimizer排除配置已按固定SQLConf.scala:330–337/5760增加public option
 
 ### NativeReadSession 的真实角色组合
 
-[NativeReadSession](../../include/cspark/cli/native_read_session.hpp)是入口层的限定 batch 组合，复用原 QueryExecutionSession、Analyzer、SparkOptimizer、七策略 SparkPlanner、安全准备和真实 Native RDD backend。不是完整 SessionState/Builder/SharedState 已迁完的声明。create 强制真实 native Connection、CatalogManager、HintErrorHandler、SQLConf、ExperimentalMethods、Task services 和 typed diagnostic owner；不安装默认 namespace、builtin registry、is_view=false、SQLConf runtime/getter 或 application Context。缺失角色拒绝，View lookup 显式不支持。
+[NativeReadSession](../../include/cspark/cli/native_read_session.hpp)是入口层的限定 batch 组合，复用原 QueryExecutionSession、Analyzer、SparkOptimizer、七策略 SparkPlanner、安全准备和真实 Native RDD backend。不是完整 SessionState/Builder/SharedState 已迁完的声明。create 强制真实 native Connection、CatalogManager、HintErrorHandler、SQLConf、ExperimentalMethods、规划服务（真实Context/compile session）和 typed diagnostic owner；不安装默认 namespace、builtin registry、is_view=false、SQLConf runtime/getter 或 application Context。缺失角色拒绝，View lookup 显式不支持。
 
 源依据为前述固定 SessionState.executePlan、BaseSessionStateBuilder 的实际协作者，SparkSession.withActive 的 try/finally 恢复及 CacheManager.scala:357 起的 transformDown/cache miss。activate 使用原 ThreadContext/DynamicVariable 活动绑定及 SQLConf::ExistingScope；强持 Session，嵌套/异常恢复，要求真正入口提前 bootstrap 当前线程，foreign thread 不自动注册。execute_plan 返回原 QueryExecution，不覆盖各阶段。
 

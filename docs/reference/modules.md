@@ -891,3 +891,5 @@ Native read Optimizer factory复用configuration::ConfigHelpers解析现显式�
 SparkPlanRDDBackend只在execution定义typed节点/RDD角色；具体NativeBatchRDD归spark_task，新增单向消费task_backend/NativeTaskIterator和executor/DuckDBExecutor纯引擎生命周期，仍禁止Worker/Master/Storage服务依赖。selected URI的pure phase wrapper归native_planning/fixed_input（cspark_catalyst_ingress），只复用plan/source_inputs元数据，不引入文件发现/reader。实际StorageScanSession lease由entry实现mandatory服务后注入。
 
 `cli/native_read_session.hpp/.cpp` 归 `cspark_entry`，只组合 [NativeReadSession角色](catalyst-catalog.md#nativereadsession-的真实角色组合)。公开头文件暴露纯execution值，PUBLIC依赖cspark_spark_execution；Task与ingress服务在实现中以PRIVATE依赖组合，不让execution/rdd反向依赖entry。`rdd/native_spark_context` 与 `inheritable_local_properties` 归cspark_rdd，沿原ThreadContext且无引擎/服务依赖；合同归 [Context属性owner](rdd-core.md#context-properties)。
+
+`cli/native_rdd_execution` 归cspark_entry，只消费真实SQLExecutionRDD/Source-Narrow lineage并装配原master computation图；`spark_task/native_rdd` 同一compile helper复用Task信封，不依赖entry/master。SQLExecutionRDD的captured配置scope归纯execution；合同见 [真实RDD到EP](spark-plan.md#真实-sqlexecutionrdd--ep)。Planning/Task services分层保留Master编译与Worker计算边界。

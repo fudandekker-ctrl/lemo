@@ -98,7 +98,7 @@ private:
 NativeReadSession::Ptr NativeReadSession::create(std::shared_ptr<duckdb::Connection> connection,
         std::shared_ptr<c::CatalogManager> catalog, std::shared_ptr<c::HintErrorHandler> hints,
         std::shared_ptr<sql::internal::SQLConf> conf, std::shared_ptr<sql::ExperimentalMethods> experimental,
-        std::shared_ptr<const NativeRDDTaskServices> tasks, std::shared_ptr<const NativeReadAnalysisDiagnostics> diagnostics,
+        std::shared_ptr<const NativeRDDPlanningServices> tasks, std::shared_ptr<const NativeReadAnalysisDiagnostics> diagnostics,
         NativeReadCachePolicy cache_policy, NativeReadSessionOptions options) {
     return Ptr(new NativeReadSession(std::move(connection), std::move(catalog), std::move(hints), std::move(conf),
         std::move(experimental), std::move(tasks), std::move(diagnostics), cache_policy, std::move(options)));
@@ -106,18 +106,18 @@ NativeReadSession::Ptr NativeReadSession::create(std::shared_ptr<duckdb::Connect
 NativeReadSession::NativeReadSession(std::shared_ptr<duckdb::Connection> connection,
         std::shared_ptr<c::CatalogManager> catalog, std::shared_ptr<c::HintErrorHandler> hints,
         std::shared_ptr<sql::internal::SQLConf> conf, std::shared_ptr<sql::ExperimentalMethods> experimental,
-        std::shared_ptr<const NativeRDDTaskServices> tasks, std::shared_ptr<const NativeReadAnalysisDiagnostics> diagnostics,
+        std::shared_ptr<const NativeRDDPlanningServices> tasks, std::shared_ptr<const NativeReadAnalysisDiagnostics> diagnostics,
         NativeReadCachePolicy cache_policy, NativeReadSessionOptions options)
     : connection_(required(std::move(connection), "native connection")), catalog_(required(std::move(catalog), "CatalogManager")),
       hints_(required(std::move(hints), "HintErrorHandler")), query_conf_(required(std::move(conf), "SQLConf")),
-      experimental_(required(std::move(experimental), "ExperimentalMethods")), task_services_(required(std::move(tasks), "NativeRDDTaskServices")),
+      experimental_(required(std::move(experimental), "ExperimentalMethods")), planning_services_(required(std::move(tasks), "NativeRDDPlanningServices")),
       diagnostics_(required(std::move(diagnostics), "analysis diagnostics owner")), cache_policy_(require_policy(cache_policy)),
       options_(require_options(std::move(options))),
       analyzer_(std::make_shared<ReadAnalyzer>(catalog_, analyzer_settings(connection_, catalog_, hints_, query_conf_))),
       optimizer_(std::make_shared<e::SparkOptimizer>(catalog_, catalog_->v1_session_catalog, experimental_,
           make_native_read_optimizer_settings(connection_, catalog_, hints_, query_conf_))),
       planner_(std::make_shared<e::SparkPlanner>(options_.planner, planner_backend(hints_), experimental_)),
-      rdd_backend_(std::make_shared<NativeSparkPlanRDDBackend>(task_services_)) {}
+      rdd_backend_(std::make_shared<NativeSparkPlanRDDBackend>(planning_services_)) {}
 std::shared_ptr<const NativeReadSession> NativeReadSession::active_session() {
     if (!util::ThreadContext::is_bound()) return {};
     return active_binding().value();

@@ -60,13 +60,13 @@ private:
 };
 }
 NativeBatchRDD::NativeBatchRDD(std::shared_ptr<SparkContext> context, Dependencies dependencies,
-        e::SparkPlan::Ptr detached, std::shared_ptr<const NativeRDDTaskServices> services)
+        e::SparkPlan::Ptr detached, std::shared_ptr<const NativeRDDPlanningServices> services)
     : rdd::RDD<d::DataChunk>(std::move(context), std::move(dependencies)), region_(std::move(detached)),
       boundary_(find_scan_boundary(region_)), services_(std::move(services)) {
-    require(bool(services_), "native RDD requires its real Task services");
+    require(bool(services_), "native RDD requires its real planning services");
 }
 NativeDataSourceRDD::NativeDataSourceRDD(std::shared_ptr<SparkContext> context, e::SparkPlan::Ptr detached,
-        c::Batch::Partitions inputs, std::shared_ptr<const NativeRDDTaskServices> services)
+        c::Batch::Partitions inputs, std::shared_ptr<const NativeRDDPlanningServices> services)
     : NativeBatchRDD(std::move(context), {}, std::move(detached), std::move(services)) {
     require(bool(std::dynamic_pointer_cast<const e::datasources::v2::BatchScanExec>(region())),
         "native source RDD region must be the physical Scan");
@@ -90,7 +90,7 @@ std::vector<std::string> NativeDataSourceRDD::get_preferred_locations(const rdd:
     return static_cast<const NativeSourceRDDPartition &>(owned).input()->preferred_locations();
 }
 NativeNarrowRDD::NativeNarrowRDD(std::shared_ptr<NativeBatchRDD> parent, e::SparkPlan::Ptr detached,
-        std::shared_ptr<const NativeRDDTaskServices> services)
+        std::shared_ptr<const NativeRDDPlanningServices> services)
     : NativeBatchRDD(parent ? parent->context() : nullptr, parent_dependency(parent), std::move(detached), std::move(services)),
       parent_(std::move(parent)) {
     require(region()->children().size() == 1 &&
@@ -101,6 +101,43 @@ NativeNarrowRDD::NativeNarrowRDD(std::shared_ptr<NativeBatchRDD> parent, e::Spar
         region()->children()[0]->fast_equals(*parent_->region()) &&
         same_attributes(region()->children()[0]->output(), parent_->region()->output()),
         "native narrow RDD parent does not match the planned physical input");
+}
+Schema native_rdd_task_output_schema(const NativeBatchRDD &rdd, const std::optional<Schema> &storage_schema) {
+    const auto attributes = rdd.region()->output();
+    if (storage_schema) {
+        validate_storage_schema(*storage_schema);
+        require(storage_schema->size() == attributes.size(), "native RDD storage output width differs from physical output");
+        for (size_t i = 0; i < attributes.size(); ++i)
+            require((*storage_schema)[i].type == encode_duckdb_storage_type(attributes[i]->data_type()) &&
+                (!attributes[i]->nullable() || (*storage_schema)[i].nullable),
+                "native RDD storage output type/nullability differs from physical output");
+        return *storage_schema;
+    }
+    Schema output;
+    for (const auto &attribute : attributes) {
+        const auto name = "__native_rdd_slot_" + std::to_string(output.size() + 1);
+        output.push_back({uint32_t(output.size() + 1), name, encode_duckdb_storage_type(attribute->data_type()), attribute->nullable()});
+    }
+    return output;
+}
+NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchRDD &rdd, const std::optional<Schema> &storage_schema) {
+    const auto &source = rdd.source_rdd();
+    auto compilation = rdd.services()->open_compile_session();
+    require(bool(compilation), "native RDD compile session unavailable");
+    auto &connection = compilation->connection();
+    auto binder = d::Binder::CreateBinder(*connection.context);
+    NativeTaskSource input{1, source.input()->table_name(), source.input()->definition().schema};
+    NativeTaskRegionOptions options; options.allocate_index = [&] { return binder->GenerateTableIndex(); };
+    NativeLogicalPlan plan;
+    plan.root = compile_native_task_region(connection, rdd.region(), {{rdd.scan_boundary(),
+        [&](d::Connection &target, const NativeTaskIndexAllocator &) {
+            return compile_native_scan_input(target, *rdd.scan_boundary(), input, *binder, source.output_to_source_column());
+        }}}, options);
+    plan.root->ResolveOperatorTypes(); plan.types = plan.root->types;
+    auto output = native_rdd_task_output_schema(rdd, storage_schema);
+    for (const auto &field : output) plan.names.emplace_back(field.name);
+    auto checked = finalize_native_task_fragment(serialize_native_fragment(connection, plan), {input}, std::move(output));
+    return {std::move(checked), input.port};
 }
 NativeBatchRDD::IteratorPtr NativeBatchRDD::compute(const rdd::Partition &partition, TaskContext &task) const {
     std::shared_ptr<TaskContext> context;
@@ -114,39 +151,23 @@ NativeBatchRDD::IteratorPtr NativeBatchRDD::compute(const rdd::Partition &partit
         partitions->at(size_t(partition.index())).get() == &partition, "native RDD compute received a foreign source partition");
     require(context->partition_id() == partition.index(), "native RDD partition differs from its TaskContext");
     const auto &selected = static_cast<const NativeSourceRDDPartition &>(partition);
-    // Compile the entire closed physical region, never a chain of parent
-    // iterators. No detached Scan calls input_partitions or re-runs split policy.
-    auto compilation = services_->open_compile_session();
-    require(bool(compilation), "native RDD compile session unavailable");
-    auto &connection = compilation->connection();
-    auto binder = d::Binder::CreateBinder(*connection.context);
-    NativeTaskSource input{1, source.input()->table_name(), source.input()->definition().schema};
-    NativeTaskRegionOptions options; options.allocate_index = [&] { return binder->GenerateTableIndex(); };
-    NativeLogicalPlan plan;
-    plan.root = compile_native_task_region(connection, region_, {{boundary_,
-        [&](d::Connection &target, const NativeTaskIndexAllocator &) {
-            return compile_native_scan_input(target, *boundary_, input, *binder, source.output_to_source_column());
-        }}}, options);
-    plan.root->ResolveOperatorTypes(); plan.types = plan.root->types;
-    Schema output;
-    for (const auto &attribute : region_->output()) {
-        const auto name = "__native_rdd_slot_" + std::to_string(output.size() + 1);
-        plan.names.emplace_back(name);
-        output.push_back({uint32_t(output.size() + 1), name, encode_duckdb_storage_type(attribute->data_type()), attribute->nullable()});
-    }
-    auto checked = finalize_native_task_fragment(serialize_native_fragment(connection, plan), {input}, std::move(output));
-    auto unique_executor = services_->create_executor(*context);
+    const auto task_services = std::dynamic_pointer_cast<const NativeRDDTaskServices>(services_);
+    require(bool(task_services), "native RDD compute requires actual task-local execution services");
+    // Local compute and EP compilation consume the same checked whole region.
+    auto compiled = compile_native_rdd_region(*this);
+    auto checked = std::move(compiled.computation);
+    auto unique_executor = task_services->create_executor(*context);
     require(bool(unique_executor), "native RDD Task executor unavailable");
     auto executor = std::shared_ptr<DuckDBExecutor>(std::move(unique_executor));
-    const auto uris = native_fixed_uri_input(*selected.input(), input.port);
-    auto lease = services_->open_input_lease(uris.selected_uris(), executor);
+    const auto uris = native_fixed_uri_input(*selected.input(), compiled.source_port);
+    auto lease = task_services->open_input_lease(uris.selected_uris(), executor);
     require(bool(lease), "native RDD input lease unavailable");
     auto files = uris.resolve_locations([&](const std::string &uri) { return lease->resolve_selected_uri(uri); });
     DuckDBPlan native{[checked, files](d::Connection &worker) {
         return restore_native_task(worker, checked->fragment(), {files}, {}, checked);
     }};
     auto lifetime = std::make_shared<InputLifetime>();
-    lifetime->services = services_; lifetime->input = source.input(); lifetime->lease = std::move(lease);
+    lifetime->services = task_services; lifetime->input = source.input(); lifetime->lease = std::move(lease);
     // Register before NativeTaskIterator's State listener. TaskContext's LIFO
     // order closes State first, including an interruption after resource creation
     // that throws from NativeTaskIterator::open before it returns an iterator.
@@ -154,9 +175,9 @@ NativeBatchRDD::IteratorPtr NativeBatchRDD::compute(const rdd::Partition &partit
     auto inner = task_backend::NativeTaskIterator::open(std::move(executor), native, std::move(context));
     return std::make_shared<LeasedNativeTaskIterator>(std::move(lifetime), std::move(inner));
 }
-NativeSparkPlanRDDBackend::NativeSparkPlanRDDBackend(std::shared_ptr<const NativeRDDTaskServices> services)
+NativeSparkPlanRDDBackend::NativeSparkPlanRDDBackend(std::shared_ptr<const NativeRDDPlanningServices> services)
     : services_(std::move(services)), context_(services_ ? services_->spark_context() : nullptr) {
-    require(bool(services_) && bool(context_), "native RDD backend requires real Task services and SparkContext");
+    require(bool(services_) && bool(context_), "native RDD backend requires real planning services and SparkContext");
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::data_source(
         std::shared_ptr<const e::datasources::v2::BatchScanExec> scan) const {

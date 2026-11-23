@@ -31,6 +31,9 @@ SQLConf::Ptr SQLExecutionRDD::executor_conf() const {
     });
     return executor_conf_;
 }
+SQLConf::ExistingScope SQLExecutionRDD::captured_execution_conf_scope() const {
+    return SQLConf::ExistingScope(executor_conf());
+}
 SQLExecutionRDD::Partitions SQLExecutionRDD::get_partitions() const {
     return *first_parent<duckdb::DataChunk>()->partitions();
 }
