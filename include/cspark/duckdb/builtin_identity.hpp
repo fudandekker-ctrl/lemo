@@ -7,4 +7,5 @@ namespace cspark {
 void initialize_builtin_identities(duckdb::Connection &);
 bool builtin_identities_ready() noexcept;
 const duckdb::TableFunction &fixed_integer_series_identity();
+const duckdb::TableFunction &fixed_integer_range_identity();
 }

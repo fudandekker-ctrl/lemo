@@ -3331,6 +3331,9 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         }
         if (request.kind == p::PhysicalNodeKind::Generator)
             program->seeded_generator = dynamic_cast<const p::GeneratorNode &>(*request.selected_node).parameters().partitioned_seed;
+        if (request.kind == p::PhysicalNodeKind::Sort)
+            program->local_pipeline = dynamic_cast<const p::SortNode &>(*request.selected_node).parameters().scope == p::OrderScope::PartitionLocal &&
+                !(request.range && request.range->role==NativeRangeRole::Sort);
         if (request.kind == p::PhysicalNodeKind::Limit)
             program->local_pipeline = dynamic_cast<const p::LimitNode &>(*request.selected_node).parameters().role == p::SliceRole::LocalCandidate;
         if (request.kind == p::PhysicalNodeKind::PartitionLocal)

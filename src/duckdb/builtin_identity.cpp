@@ -17,6 +17,7 @@ struct Identities {
     std::once_flag once;
     std::atomic<bool> ready{false};
     duckdb::shared_ptr<const duckdb::TableFunction> series;
+    duckdb::shared_ptr<const duckdb::TableFunction> range;
 };
 Identities &identities() { static Identities value; return value; }
 const Identities &checked_identities() {
@@ -34,12 +35,15 @@ void initialize_builtin_identities(duckdb::Connection &connection) {
         const auto unix_begin=std::chrono::system_clock::now();
         if(std::string(duckdb::DuckDB::LibraryVersion())!="v2.0.0")
             throw std::runtime_error("fixed builtin identities require DuckDB v2.0.0");
-        duckdb::shared_ptr<const duckdb::TableFunction> series;
+        duckdb::shared_ptr<const duckdb::TableFunction> series,range;
         connection.context->RunFunctionInTransaction([&] {
             auto &table=duckdb::Catalog::GetEntry<duckdb::TableFunctionCatalogEntry>(*connection.context,"system","main","generate_series");
             series=table.functions.GetFunctionByArguments(*connection.context,duckdb::vector<duckdb::LogicalType>(3,duckdb::LogicalType::BIGINT));
+            auto &exclusive=duckdb::Catalog::GetEntry<duckdb::TableFunctionCatalogEntry>(*connection.context,"system","main","range");
+            range=exclusive.functions.GetFunctionByArguments(*connection.context,duckdb::vector<duckdb::LogicalType>(3,duckdb::LogicalType::BIGINT));
         });
         value.series=std::move(series);
+        value.range=std::move(range);
         value.ready.store(true,std::memory_order_release);
         const auto end=std::chrono::steady_clock::now();
         if(trace)capture_log([&] {
@@ -54,4 +58,5 @@ void initialize_builtin_identities(duckdb::Connection &connection) {
 }
 bool builtin_identities_ready() noexcept { return identities().ready.load(std::memory_order_acquire); }
 const duckdb::TableFunction &fixed_integer_series_identity() { return *checked_identities().series; }
+const duckdb::TableFunction &fixed_integer_range_identity() { return *checked_identities().range; }
 }

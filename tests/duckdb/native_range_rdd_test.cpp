@@ -1,7 +1,10 @@
 #include "../rdd/context_fixture.hpp"
 #include "cspark/spark_task/native_rdd.hpp"
 #include "cspark/executor/executor.hpp"
-#include "cspark/spark_task/state.hpp"
+#include "cspark/protocol/task.hpp"
+#include "cspark/native_planning/fragment.hpp"
+#include "cspark/spark_task/range.hpp"
+#include <duckdb/planner/operator/logical_get.hpp>
 #include <duckdb.hpp>
 #include <atomic>
 #include <filesystem>
@@ -65,6 +68,15 @@ void run(const std::shared_ptr<Services> &services,int64_t start,int64_t end,int
     const auto parts=rdd->partitions();
     check(parts->size()==1 && std::dynamic_pointer_cast<const NativeRangeRDDPartition>(parts->front()),"Range has its actual single slice");
     check(rdd->range()->output_partitioning()->num_partitions()==1 && !rdd->range()->output_ordering().empty(),"Range retains PP partition/order metadata");
+    auto compilation=services->open_compile_session();
+    auto native=compile_native_range(compilation->connection(),*rdd->range(),0,
+        {d::TableIndex(900),d::TableIndex(901),d::TableIndex(902)});
+    auto &get=native->children.at(0)->Cast<d::LogicalGet>();
+    check(native_generator_output_nonnull(get,0),"fixed exclusive Range identity did not prove native output");
+    get.function.in_out_function=nullptr;
+    check(!native_generator_output_nonnull(get,0),"Range name alone supplied a native output proof");
+    NativeLogicalPlan forged;forged.root=std::move(native);
+    rejects([&]{(void)serialize_native_fragment(compilation->connection(),forged);},"registered source proxies or builtin generator");
     auto checked=compile_native_rdd_region(*rdd);
     check(checked.ports.empty() && checked.source_port==0 && checked.computation->fragment().sources.empty() &&
         checked.computation->fragment().generators,"Range seals an actual inputless generator");

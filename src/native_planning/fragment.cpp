@@ -284,18 +284,21 @@ void validate_range_boundary(const d::BoundWindowExpression &window,bool start) 
 }
 
 // Fixed definitions are captured from the existing engine before publication.
-const d::TableFunction &builtin_integer_series() {
-    ensure_native_builtin_identities();return fixed_integer_series_identity();
-}
 bool integer_series_get(const d::LogicalGet &get) {
-    const auto &expected=builtin_integer_series();const auto &actual=get.function;
-    if(actual.GetName()!=expected.GetName() || actual.bind!=expected.bind || actual.in_out_function!=expected.in_out_function ||
-        actual.init_local!=expected.init_local || actual.init_global!=expected.init_global || actual.function!=expected.function ||
-        actual.cardinality!=expected.cardinality || actual.parallelism!=expected.parallelism || static_cast<const d::BaseTableFunction &>(actual).return_type!=static_cast<const d::BaseTableFunction &>(expected).return_type)return false;
-    const auto &signature=actual.GetSignature();
-    if(signature.GetPositionalParameterCount()!=3)return false;
-    for(size_t i=0;i<3;++i)if(signature.GetParameter(i).GetType()!=d::LogicalType::BIGINT)return false;
-    return true;
+    ensure_native_builtin_identities();
+    const auto &actual=get.function;
+    const auto matches=[&](const d::TableFunction &expected) {
+        if(actual.GetName()!=expected.GetName() || actual.bind!=expected.bind || actual.in_out_function!=expected.in_out_function ||
+            actual.init_local!=expected.init_local || actual.init_global!=expected.init_global || actual.function!=expected.function ||
+            actual.cardinality!=expected.cardinality || actual.parallelism!=expected.parallelism || static_cast<const d::BaseTableFunction &>(actual).return_type!=static_cast<const d::BaseTableFunction &>(expected).return_type)return false;
+        const auto &signature=actual.GetSignature();
+        if(signature.GetPositionalParameterCount()!=3)return false;
+        for(size_t i=0;i<3;++i)if(signature.GetParameter(i).GetType()!=d::LogicalType::BIGINT)return false;
+        return true;
+    };
+    // The fixed kernel has distinct inclusive/exclusive bind and execution
+    // callbacks. Preserve both exact identities; a name cannot supply proof.
+    return matches(fixed_integer_series_identity()) || matches(fixed_integer_range_identity());
 }
 bool validate_if_integer_series(const d::LogicalGet &get) {
     if (!integer_series_get(get)) return false;

@@ -2107,6 +2107,27 @@ void verify_range_computation_contracts(const TableCatalog &tables) {
         check(rejected,"Range graph accepted incompatible decoded comparison domains");checked_domain=true;
     }
     check(checked_domain,"Range comparison domain graph proof was not exercised");
+    bool checked_sort=false;
+    (void)p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
+        auto encoded=encode_native_region(*build.session,request);
+        if(request.kind==p::PhysicalNodeKind::Sort && request.range && request.range->role==NativeRangeRole::Sort) {
+            check(encoded.fragment.range && encoded.fragment.range->role==NativeRangeRole::Sort &&
+                encoded.fragment.format_version!=39 && encoded.fragment.format_version!=40,
+                "selected Range Sort lost its distinct native Range contract");
+            bool rejected=false;
+            try {
+                (void)p::compilation::compile_fragment(request,[&](const p::FragmentRequest &) {
+                    auto forged=encoded;++forged.fragment.range->buckets;forged.checked.reset();return forged;
+                });
+            } catch(const p::InvalidPhysicalPlan &error) {
+                rejected=std::string(error.what()).find("selected Range factory contract")!=std::string::npos;
+            }
+            check(rejected,"Range Sort factory changed its selected bucket contract");checked_sort=true;
+        }
+        return encoded;
+    });
+    check(checked_sort,"Range Sort codec role was not exercised");
+
 
 }
 void verify_remaining_computation_contracts(const TableCatalog &tables) {

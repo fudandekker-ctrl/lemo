@@ -244,12 +244,17 @@ EncodedPhysicalFragment compile_fragment(const FragmentRequest &request, const N
             dynamic_cast<const GeneratorNode &>(*request.selected_node).parameters().partitioned_seed;
         require(seeded_generator==(encoded.fragment.format_version==41 || encoded.fragment.format_version==42),
             "native codec changed selected Generator seed domain");
+        const bool selected_range_sort = request.kind==PhysicalNodeKind::Sort &&
+            request.range && request.range->role==NativeRangeRole::Sort;
         const bool local_pipeline =
-            (request.kind==PhysicalNodeKind::Sort && dynamic_cast<const SortNode &>(*request.selected_node).parameters().scope==OrderScope::PartitionLocal) ||
+            (request.kind==PhysicalNodeKind::Sort && dynamic_cast<const SortNode &>(*request.selected_node).parameters().scope==OrderScope::PartitionLocal && !selected_range_sort) ||
             (request.kind==PhysicalNodeKind::Limit && dynamic_cast<const LimitNode &>(*request.selected_node).parameters().role==SliceRole::LocalCandidate) ||
             (request.kind==PhysicalNodeKind::PartitionLocal && dynamic_cast<const PartitionLocalNode &>(*request.selected_node).parameters().partitioned_order);
         require(local_pipeline == (encoded.fragment.format_version==39 || encoded.fragment.format_version==40),
-            "native codec changed selected local Order/Limit role");
+            "native codec changed selected local Order/Limit role: node=" + std::to_string(request.node.id.value) +
+                " kind=" + std::to_string(static_cast<unsigned>(request.kind)) +
+                " expected_local=" + std::to_string(local_pipeline) + " format=" + std::to_string(encoded.fragment.format_version) +
+                " selected_range=" + std::to_string(bool(request.range)));
     if(request.kind==PhysicalNodeKind::WindowGroupLimit)
         require(encoded.fragment.partitioning.scope==NativePartitionScope::PartialWindow,"native codec changed local window candidate domain");
     if (request.kind == PhysicalNodeKind::PartitionedNestedLoopJoin)
