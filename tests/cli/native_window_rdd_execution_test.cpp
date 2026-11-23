@@ -622,7 +622,7 @@ void run_hash(const Directory &directory,DuckDBExecutor &oracle,const Endpoint &
     // Four actual groups (three BIGINTs and NULL) force a collision at two
     // buckets and empty buckets at eight. Observe both downloaded outputs;
     // no assumption about which integer hashes to a specific bucket is needed.
-    const auto groups="(SELECT i::BIGINT AS grp FROM range(3) t(i))";
+    const std::string groups="(SELECT i::BIGINT AS grp FROM range(3) t(i))";
     const auto data="SELECT grp,key,value FROM "+groups+" g CROSS JOIN (VALUES (NULL::BIGINT,7::BIGINT),(1,10),(1,20),(2,NULL),(2,20),(2,20)) v(key,value) UNION ALL SELECT NULL::BIGINT,1::BIGINT,10::BIGINT";
     oracle.query("COPY ("+data+") TO "+sql_string(a.string())+" (FORMAT PARQUET)");
     oracle.query("COPY ("+data+") TO "+sql_string(b.string())+" (FORMAT PARQUET)");

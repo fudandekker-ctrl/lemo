@@ -394,3 +394,5 @@ PG ranking[收尾文档检查](../../runs/test-runner/20261124-native-pg-ranking
 Hash完整三包已静态整合，source/types/Task authority仍归原owner；拟网络原22/86加Hash12/86=34执行172selected，实际逐bucket远程下载/receipt/顺序/空bucket/多groups碰撞与externalShuffle证明待集中验证，不计闭合批次。修正modules导航遗留global已验证状态，保新Hash待验边界。
 
 Hash codec的旧generic global ORDER边界另补现有native_partitioned_window内专门双Worker严格序回归（默认Range不改），来源及actual owner的先选后编码/cut边界归[原owner](../reference/rdd-core.md#native-hash-window-rdd)。本批产品prepared、source3d8b6a1f完整19文件独立静态审查未发现可操作问题，但任何新增运行矩阵均未通过；附加测试delta亦待审/运行。
+
+Hash首次14main集中准备因新增网络fixture C++ literal/char*拼接编译错误停止（results为空），已只修std::string；产品未改、尚无新增场景运行证据。独立58b55991复审发现的Range预选/Complete后备链文档P3同步修正，来源与报告归[owner](../reference/rdd-core.md#native-hash-window-rdd)。
