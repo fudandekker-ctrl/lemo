@@ -25,6 +25,7 @@
 #include "cspark/catalyst/expressions/boolean_expressions.hpp"
 #include "cspark/catalyst/expressions/null_expressions.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
+#include "cspark/catalyst/expressions/sort_order.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
 #include <duckdb/function/function_binder.hpp>
@@ -152,6 +153,7 @@ c::CollationTypeCasts::NativeCoercion make_native_collation_type_coercion(d::Con
         }
         if (dynamic_cast<const c::AttributeReference *>(expression.get()) ||
             dynamic_cast<const c::Alias *>(expression.get()) ||
+            dynamic_cast<const c::SortOrder *>(expression.get()) ||
             dynamic_cast<const c::Literal *>(expression.get()) ||
             dynamic_cast<const c::And *>(expression.get()) ||
             dynamic_cast<const c::Or *>(expression.get()) ||

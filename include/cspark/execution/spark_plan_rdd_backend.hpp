@@ -8,6 +8,7 @@ namespace exchange { class ShuffleExchangeExec; }
 namespace joins { class ShuffledHashJoinExec; }
 class ProjectExec;
 class FilterExec;
+class SortExec;
 namespace datasources::v2 { class BatchScanExec; }
 // Query-owned typed execution collaborator, not a planning/strategy callback.
 // Installed on the final prepared physical clone before execute's LazyTry starts.
@@ -24,6 +25,9 @@ public:
     }
     virtual BatchRDDPtr shuffled_hash_join(std::shared_ptr<const joins::ShuffledHashJoinExec>, BatchRDDPtr, BatchRDDPtr) const {
         throw std::logic_error("ShuffledHashJoinExec requires the complete DuckDB Task join backend");
+    }
+    virtual BatchRDDPtr sort(std::shared_ptr<const SortExec>, BatchRDDPtr) const {
+        throw std::logic_error("Sort requires the complete DuckDB Task backend");
     }
     virtual BatchRDDPtr filter(std::shared_ptr<const FilterExec>, BatchRDDPtr parent) const = 0;
 };

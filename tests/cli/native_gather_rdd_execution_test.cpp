@@ -3,6 +3,7 @@
 #include "../registered_cluster_fixture.hpp"
 #include "../native_query_fixture.hpp"
 #include "cspark/cli/native_read_planning.hpp"
+#include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/cli/query_planning.hpp"
 #include "cspark/execution/experimental_methods.hpp"
 #include "cspark/execution/sql_execution_rdd.hpp"
@@ -376,6 +377,90 @@ void run_join(const Directory &directory) {
         check(selected==9,"Join did not dispatch exactly five maps and four two-input reducer Tasks");
     }
 }
+Built compile_sort(const TableDefinition &fixed,bool global,bool projected) {
+    auto runtime=std::make_shared<NativePlanningRuntime>();
+    auto context=std::make_shared<NativeSparkContext>(native_read_stack_call_site_capture(),
+        NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+    auto services=std::make_shared<Services>(runtime,context);
+    auto connection=std::make_shared<d::Connection>(runtime->database());
+    auto conf=std::make_shared<sql::internal::SQLConf>();configure(conf);
+    auto session=NativeReadSession::create(connection,make_bound_native_read_catalog(),std::make_shared<Hints>(),conf,
+        std::make_shared<sql::ExperimentalMethods>(),services,make_native_read_log_diagnostics(),
+        NativeReadCachePolicy::DisabledRegistration,NativeReadSessionOptions{});
+    auto query=test::scan_query_fixture("orders",fixed);
+    query.native_blocks[0].filter=comparison_expression(">",test::query_column(query,1,"key"),integer_expression(0));
+    test::query_outputs(query,{{"value",test::query_column(query,1,"value")},{"key",test::query_column(query,1,"key")}});
+    auto splits=std::make_shared<std::atomic<int>>(0);
+    auto provider=make_native_fixed_read_builder({{"orders",fixed}},[splits](p::SourcePartitionDomain domain) {
+        ++*splits;return p::fixed_source_domain_partitions(domain);
+    });
+    c::LogicalPlan::Ptr logical=build_catalyst_query(*connection,query,provider);
+    if(global)logical=std::make_shared<c::Repartition>(1,true,logical);
+    const auto fields=logical->output();
+    CatalystExpressionCompiler compiler(*connection,c::AttributeSeq(fields));
+    c::SortOrder::Ordering order{
+        compiler.bind_order(std::make_shared<c::SortOrder>(fields[0],c::SortDirection::ascending(),c::NullOrdering::nulls_last())),
+        compiler.bind_order(std::make_shared<c::SortOrder>(fields[1],c::SortDirection::descending(),c::NullOrdering::nulls_first()))};
+    logical=std::make_shared<c::Sort>(order,global,logical);
+    if(projected)logical=std::make_shared<c::Project>(c::Project::ProjectList{
+        std::make_shared<c::Alias>(fields[0],"duplicate"),std::make_shared<c::Alias>(fields[1],"duplicate"),
+        std::make_shared<c::Alias>(fields[1],"duplicate")},logical);
+    auto wrapper=std::dynamic_pointer_cast<e::SQLExecutionRDD>(session->execute_plan(logical)->to_rdd());
+    check(bool(wrapper),"Sort did not use actual QueryExecution/SQLExecutionRDD");
+    const auto root=std::dynamic_pointer_cast<NativeBatchRDD>(wrapper->sql_rdd);
+    check(root && root->get_num_partitions()==(global?1:3) && *splits==1,"Sort changed actual source or reducer domains");
+    auto sorted=root;
+    if(projected)sorted=std::dynamic_pointer_cast<NativeNarrowRDD>(root)->parent();
+    const auto sort_rdd=std::dynamic_pointer_cast<NativeNarrowRDD>(sorted);
+    check(sort_rdd && sort_rdd->sort_binding() && sort_rdd->sort_binding()->orders().size()==2,
+        "Sort has no actual immutable native ordering certificate");
+    auto result=lower_native_rdd_execution(wrapper,{p::PlanId(100),0},p::SessionId(101));
+    check(result.query.validation && validate_plan(result.query).size()==size_t(global?2:1) &&
+        result.query.stages.size()==size_t(global?2:1),"Sort/local projection introduced a materialization stage");
+    const auto sessions=1+1+(global?1:0)+1+(projected?1:0);
+    check(services->compilations==sessions && *splits==1,
+        "Sort repeated metadata binding, selected compilation or source partition planning");
+    if(projected)for(const auto &field:result.public_schema.fields)
+        check(field.name=="duplicate","Sort public repeated labels were replaced by storage labels");
+    return {std::move(result),session,runtime,{}};
+}
+std::vector<std::string> sequence(d::Connection &connection,const std::string &sql) {
+    auto result=connection.Query(sql);if(result->HasError())result->ThrowError();std::vector<std::string> rows;
+    for(d::idx_t row=0;row<result->RowCount();++row) {
+        std::string text;
+        for(d::idx_t col=0;col<result->ColumnCount();++col)text+=result->Collection().GetValue(col,row).ToString()+"|";
+        rows.push_back(std::move(text));
+    }
+    return rows;
+}
+void run_sort(const Directory &directory,bool global) {
+    DuckDBExecutor oracle((directory.path/"oracle").string());
+    const auto a=directory.path/"sort-a.parquet",b=directory.path/"sort-b.parquet";
+    oracle.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,10::BIGINT),(1,NULL),(2,20),(2,20))t(key,value)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
+    oracle.query("COPY (SELECT * FROM (VALUES (2::BIGINT,20::BIGINT),(3,30),(NULL,40),(4,20),(5,NULL))t(key,value)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
+    const auto fixed=discover_parquet_table({a,b,a});
+    const auto projected=compile_sort(fixed,global,true),bare=compile_sort(fixed,global,false);
+    check(projected.session.expired() && projected.runtime.expired() && bare.session.expired() && bare.runtime.expired(),
+        "Sort EP retained original planning owners");
+    WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
+    WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
+    d::DuckDB ordering_database(nullptr);d::Connection ordering( ordering_database);
+    const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])";
+    for(unsigned iteration=0;iteration<3;++iteration) {
+        const bool no_project=iteration==2;
+        test::RegisteredCoordinator coordinator(directory.path/("sort-"+std::to_string(iteration)),{first.endpoint(),second.endpoint()});
+        const auto output=coordinator.execute(no_project?bare.execution.query:projected.execution.query);
+        const auto expected="SELECT value,key"+std::string(no_project?"":",key")+" FROM "+source+" WHERE key>0";
+        const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+        check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
+            "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
+            "Sort/network replay changed NULL values, duplicate bags or output ordinals");
+        if(global)check(sequence(ordering,actual)==sequence(ordering,expected+" ORDER BY value ASC NULLS LAST,key DESC NULLS FIRST"),
+            "Single global Sort did not preserve exact compound/NULL order through native output and replay");
+        unsigned selected=0;for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected")++selected;
+        check(selected==(global?4U:3U),"Sort introduced an extra Task domain");
+    }
+}
 void run(const Directory &directory,bool hash) {
     DuckDBExecutor oracle((directory.path/"oracle").string());
     auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
@@ -417,8 +502,10 @@ int main(int argc,char **argv) {
         auto binding=util::ThreadContext::bind_root();
         const bool hash=argc==2 && std::string(argv[1])=="--hash";
         const bool join=argc==2 && std::string(argv[1])=="--join";
-        if(argc!=1 && !hash && !join)throw std::invalid_argument("usage: native_gather_rdd_execution [--hash|--join]");
-        Directory directory;if(join)run_join(directory);else run(directory,hash);directory.success=true;
-        std::cout<<"Native QueryExecution "<<(join?"ShuffledJoin":hash?"Hash":"Gather")<<" EP and two-Worker network replay passed\n";return 0;
+        const bool global_sort=argc==2 && std::string(argv[1])=="--sort";
+        const bool local_sort=argc==2 && std::string(argv[1])=="--local-sort";
+        if(argc!=1 && !hash && !join && !global_sort && !local_sort)throw std::invalid_argument("usage: native_gather_rdd_execution [--hash|--join|--sort|--local-sort]");
+        Directory directory;if(join)run_join(directory);else if(global_sort || local_sort)run_sort(directory,global_sort);else run(directory,hash);directory.success=true;
+        std::cout<<"Native QueryExecution "<<(join?"ShuffledJoin":global_sort?"SingleSort":local_sort?"LocalSort":hash?"Hash":"Gather")<<" EP and two-Worker network replay passed\n";return 0;
     } catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

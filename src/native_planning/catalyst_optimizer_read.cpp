@@ -54,6 +54,14 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
     } else if (exact<c::Alias>(*expression) || exact<c::Literal>(*expression) || exact<c::And>(*expression) ||
         exact<c::Or>(*expression) || exact<c::Not>(*expression) || exact<c::If>(*expression) || exact<c::IsNull>(*expression) || exact<c::IsNotNull>(*expression)) {
         // Permanent PG/native inputs plus the real optimizer boolean closure.
+    } else if (exact<c::SortOrder>(*expression)) {
+        const auto order=std::dynamic_pointer_cast<const c::SortOrder>(expression);
+        if (!exact<c::AttributeReference>(*order->child()) || !order->same_order_expressions().empty())
+            unsupported("native read Sort currently requires ordinary AttributeReference keys");
+        const auto rebound=compiler.bind_order(order);
+        require(order->binding_matches_input() && rebound->native_binding() &&
+            *rebound->native_binding()==*order->native_binding(),
+            "native read Sort ordering binding differs from its actual backend");
     } else if (exact<c::EqualTo>(*expression) || exact<c::EqualNullSafe>(*expression) || exact<c::LessThan>(*expression) ||
         exact<c::LessThanOrEqual>(*expression) || exact<c::GreaterThan>(*expression) ||
         exact<c::GreaterThanOrEqual>(*expression)) {
@@ -141,7 +149,7 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
         }
         if (exact<c::SubqueryAlias>(*node) && phase == c::OptimizerReadPhase::After)
             unsupported("native read optimizer left a SubqueryAlias after FinishAnalysis");
-        if (!(exact<c::Project>(*node) || exact<c::Filter>(*node) || exact<c::SubqueryAlias>(*node) || exact<c::Repartition>(*node) || exact<c::RepartitionByExpression>(*node) || exact<c::Join>(*node)))
+        if (!(exact<c::Project>(*node) || exact<c::Filter>(*node) || exact<c::SubqueryAlias>(*node) || exact<c::Sort>(*node) || exact<c::Repartition>(*node) || exact<c::RepartitionByExpression>(*node) || exact<c::Join>(*node)))
             unsupported("native read optimizer logical node family is not supported");
         if (const auto *repartition = dynamic_cast<const c::Repartition *>(node.get())) {
             // This is the existing permanent count-one Shuffle producer, not
@@ -180,7 +188,9 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
         CatalystExpressionCompiler compiler(connection, c::AttributeSeq(visible));
         for (const auto &expression : node->expressions()) {
             check_expression(expression, visible, compiler);
-            (void)compiler.compile(expression);
+            if (const auto order=std::dynamic_pointer_cast<const c::SortOrder>(expression))
+                (void)compiler.compile_order(*order);
+            else (void)compiler.compile(expression);
         }
     };
     visit(plan);

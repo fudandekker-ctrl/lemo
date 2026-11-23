@@ -83,6 +83,16 @@ void native_domain(d::Connection &connection) {
     auto foreign_key = std::make_shared<c::AttributeReference>("key", d::LogicalType::BIGINT, false);
     rejects<std::invalid_argument>([&] { validate_native_analyzer_read_plan(connection,
         std::make_shared<c::RepartitionByExpression>(c::LogicalPlan::Expressions{foreign_key}, plan, 4)); });
+    CatalystExpressionCompiler ordering(connection,c::AttributeSeq(plan->output()));
+    const auto order=ordering.bind_order(std::make_shared<c::SortOrder>(plan->output()[0],c::SortDirection::descending(),c::NullOrdering::nulls_last()));
+    const auto sorted=std::make_shared<c::Sort>(c::SortOrder::Ordering{order},false,plan);
+    validate_native_analyzer_read_plan(connection,sorted);
+    check(same_output(sorted,plan) && !sorted->analyzed(),"Sort read proof changed output identities or analysis state");
+    rejects<std::invalid_argument>([&]{validate_native_analyzer_read_plan(connection,
+        std::make_shared<c::Sort>(c::SortOrder::Ordering{std::make_shared<c::SortOrder>(plan->output()[0],c::SortDirection::ascending())},false,plan));});
+    const auto constant_order=ordering.bind_order(std::make_shared<c::SortOrder>(c::Literal::true_literal(),c::SortDirection::ascending()));
+    rejects<c::UnsupportedAnalysisPath>([&]{validate_native_analyzer_read_plan(connection,
+        std::make_shared<c::Sort>(c::SortOrder::Ordering{constant_order},false,plan));});
     auto project = std::dynamic_pointer_cast<const c::Project>(plan);
     auto input = project->child();
     auto foreign = std::make_shared<c::AttributeReference>("key", d::LogicalType::BIGINT, false);
@@ -222,6 +232,12 @@ void original_analyzer(const std::shared_ptr<d::Connection> &owner) {
         auto direct = analyzer.execute(direct_input);
         check(checks == before_direct + 2 && !direct->analyzed(),
             "direct execute runs unconditional pre/post proof and leaves analysis marking to CheckAnalysis");
+        const auto sort_input=read_query(connection);
+        const auto bound_order=CatalystExpressionCompiler(connection,c::AttributeSeq(sort_input->output())).bind_order(
+            std::make_shared<c::SortOrder>(sort_input->output()[0],c::SortDirection::ascending(),c::NullOrdering::nulls_last()));
+        const auto sorted=analyzer.execute_and_check(std::make_shared<c::Sort>(c::SortOrder::Ordering{bound_order},false,sort_input),tracker);
+        check(sorted->analyzed() && std::dynamic_pointer_cast<const c::Sort>(sorted),
+            "real default Analyzer/CheckAnalysis did not consume its native ordering capability");
         auto missing = std::make_shared<c::AnalyzerResolutionServices>(*native); missing->validate_read_plan = {};
         settings.resolution_services = missing;
         AnalyzerHost no_proof(manager, settings);

@@ -3,15 +3,18 @@
 #include "cspark/spark_task/input.hpp"
 #include "cspark/rdd/coalesced_partitioner.hpp"
 #include "cspark/spark_task/region.hpp"
+#include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/native_planning/fixed_input.hpp"
 #include "cspark/native_planning/fragment.hpp"
 #include "cspark/execution/basic_physical_operators.hpp"
+#include "cspark/execution/sort_exec.hpp"
 #include "cspark/task_backend/native_iterator.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/rdd/dependency.hpp"
 #include "cspark/execution/exchange/validate_requirements.hpp"
 #include <unordered_set>
 #include <duckdb/main/client_context.hpp>
+#include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include "cspark/native_planning/hash_contract.hpp"
 #include "cspark/duckdb/types.hpp"
 #include "cspark/catalyst/expressions/bound_attribute.hpp"
@@ -32,9 +35,9 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
         if (std::dynamic_pointer_cast<const e::datasources::v2::BatchScanExec>(node) ||
             std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(node)) { result.push_back(node); return; }
         const auto join = std::dynamic_pointer_cast<const e::joins::ShuffledHashJoinExec>(node);
-        require(bool(std::dynamic_pointer_cast<const e::ProjectExec>(node)) || bool(std::dynamic_pointer_cast<const e::FilterExec>(node)) ||
+        require(bool(std::dynamic_pointer_cast<const e::ProjectExec>(node)) || bool(std::dynamic_pointer_cast<const e::FilterExec>(node)) || bool(std::dynamic_pointer_cast<const e::SortExec>(node)) ||
             (join && dynamic_cast<const c::Inner *>(join->join_type().get()) && !join->is_skew_join()),
-            "native RDD supports only prepared Scan/Project/Filter/Inner ShuffledHashJoin regions");
+            "native RDD supports only prepared Scan/Project/Filter/Sort/Inner ShuffledHashJoin regions");
         require(node->children().size() == (join ? 2U : 1U), "native physical region arity differs");
         for (const auto &child : node->children()) self(self,child);
     };
@@ -176,6 +179,41 @@ void qualify_join(const e::joins::ShuffledHashJoinExec &join,
     validate_side(left,join.left_keys());validate_side(right,join.right_keys());
     require(left->get_num_partitions()==right->get_num_partitions(), "native Join cannot zip unequal partition counts");
 }
+c::SortOrder::Ordering bind_sort_orders(d::Connection &connection, const e::SortExec &sort) {
+    CatalystExpressionCompiler compiler(connection,c::AttributeSeq(sort.child()->output()));
+    c::SortOrder::Ordering result;
+    for(const auto &key:sort.sort_order()) {
+        const auto qualified=key->native_binding()?key:compiler.bind_order(key);
+        auto compiled=compiler.compile_order(*qualified);
+        if (const auto attribute=std::dynamic_pointer_cast<const c::AttributeReference>(key->child())) {
+            const c::AttributeSeq attributes(sort.child()->output());
+            const auto ordinal=attributes.index_of(attribute->expr_id());
+            require(ordinal>=0 && same_key_reference(*attribute,*sort.child()->output()[size_t(ordinal)]),
+                "native Sort key differs from actual child occurrence");
+            // PushCollation may wrap a VARCHAR in a same-type function. Type
+            // equality alone cannot certify the EP's direct-slot OrderSpec.
+            const auto reference=dynamic_cast<const d::BoundReferenceExpression *>(compiled.expression.get());
+            require(reference && reference->Index()==d::idx_t(ordinal) &&
+                reference->GetReturnType().EqualsIncludingCollation(sort.child()->output()[size_t(ordinal)]->data_type()),
+                "native Sort attribute ordering requires an unchanged direct input slot");
+        }
+        result.push_back(qualified);
+    }
+    return result;
+}
+std::vector<std::optional<uint32_t>> sort_ordinals(const e::SortExec &sort) {
+    c::AttributeSeq attributes(sort.child()->output());
+    std::vector<std::optional<uint32_t>> result;
+    for(const auto &key:sort.sort_order()) {
+        const auto attribute=std::dynamic_pointer_cast<const c::AttributeReference>(key->child());
+        if(!attribute) { result.push_back({});continue; }
+        const auto position=attributes.index_of(attribute->expr_id());
+        require(position>=0 && same_key_reference(*attribute,*sort.child()->output()[size_t(position)]),
+            "native Sort key differs from actual child occurrence");
+        result.push_back(uint32_t(position));
+    }
+    return result;
+}
 // Typed ownership only: this neither selects inputs nor owns Task state.
 struct InputLifetime {
     std::shared_ptr<const NativeRDDTaskServices> services;
@@ -238,14 +276,34 @@ std::vector<std::string> NativeDataSourceRDD::get_preferred_locations(const rdd:
     require(&owned == &partition, "native source preferred location received a foreign partition");
     return static_cast<const NativeSourceRDDPartition &>(owned).input()->preferred_locations();
 }
+NativeSortBinding::NativeSortBinding(d::Connection &connection,const e::SortExec &sort,Schema schema)
+    : input_(sort.child()->output()), schema_(std::move(schema)), original_orders_(sort.sort_order()),
+      orders_(bind_sort_orders(connection,sort)), ordinals_(sort_ordinals(sort)),
+      global_(sort.global()), spill_frequency_(sort.test_spill_frequency()) {}
+void NativeSortBinding::validate(const e::SortExec &sort,const e::SparkPlan::Attributes &input,const Schema &schema) const {
+    require(same_attributes(input_,input) && same_attributes(input_,sort.child()->output()) && schema_==schema &&
+        global_==sort.global() && spill_frequency_==sort.test_spill_frequency() && original_orders_.size()==sort.sort_order().size(),
+        "native Sort certificate differs from actual child/schema/Sort identity");
+    for(size_t i=0;i<original_orders_.size();++i)
+        require(original_orders_[i]->fast_equals(*sort.sort_order()[i]),"native Sort certificate key/ordering identity differs");
+}
+void NativeSortBinding::revalidate(d::Connection &connection,const e::SortExec &sort) const {
+    require(sort.sort_order().size()==orders_.size(),"native Sort certificate ordering width differs");
+    const auto current=bind_sort_orders(connection,sort);
+    for(size_t i=0;i<orders_.size();++i)
+        require(current[i]->fast_equals(*orders_[i]),"native Sort ordering qualification differs from frozen certificate");
+}
 NativeNarrowRDD::NativeNarrowRDD(std::shared_ptr<NativeBatchRDD> parent, e::SparkPlan::Ptr detached,
-        std::shared_ptr<const NativeRDDPlanningServices> services)
+        std::shared_ptr<const NativeRDDPlanningServices> services, std::shared_ptr<const NativeSortBinding> sort_binding)
     : NativeBatchRDD(parent ? parent->context() : nullptr, parent_dependency(parent), std::move(detached), std::move(services)),
-      parent_(std::move(parent)) {
+      parent_(std::move(parent)), sort_binding_(std::move(sort_binding)) {
     require(region()->children().size() == 1 &&
-        (bool(std::dynamic_pointer_cast<const e::ProjectExec>(region())) || bool(std::dynamic_pointer_cast<const e::FilterExec>(region()))),
-        "native narrow RDD requires its Project/Filter region");
+        (bool(std::dynamic_pointer_cast<const e::ProjectExec>(region())) || bool(std::dynamic_pointer_cast<const e::FilterExec>(region())) || bool(std::dynamic_pointer_cast<const e::SortExec>(region()))),
+        "native narrow RDD requires its Project/Filter/Sort region");
     require(this->services() == parent_->services(), "native narrow parent belongs to different Task services");
+    const auto sort=std::dynamic_pointer_cast<const e::SortExec>(region());
+    require(bool(sort)==bool(sort_binding_),"native Sort RDD requires its actual immutable ordering certificate");
+    if(sort)sort_binding_->validate(*sort,parent_->region()->output(),native_rdd_task_output_schema(*parent_));
     require(region()->children()[0]->fast_equals(*parent_->region()) &&
         same_attributes(region()->children()[0]->output(), parent_->region()->output()),
         "native narrow RDD parent does not match the planned physical input");
@@ -385,6 +443,20 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
                 "native Shuffle cutoff cannot replace its sealed schema");
         } else {
             require(input.owner.get()!=selection.root.get(), "native computed region cannot replace itself with an input proxy");
+            const auto root_sort=std::dynamic_pointer_cast<const e::SortExec>(rdd.region());
+            const auto root_narrow=dynamic_cast<const NativeNarrowRDD *>(&rdd);
+            const bool immediate_sort_parent=root_sort && root_narrow && root_narrow->parent()==input.owner &&
+                rdd.region()->children().size()==1 && rdd.region()->children()[0]==input.boundary;
+            bool local_above_sort=false;
+            if (std::dynamic_pointer_cast<const e::SortExec>(input.owner->region())) {
+                auto local=rdd.region();
+                while(local!=input.boundary && (std::dynamic_pointer_cast<const e::ProjectExec>(local) ||
+                        std::dynamic_pointer_cast<const e::FilterExec>(local)) && local->children().size()==1)
+                    local=local->children()[0];
+                local_above_sort=local==input.boundary;
+            }
+            require(dynamic_cast<const NativeJoinRDD *>(input.owner.get()) || immediate_sort_parent || local_above_sort,
+                "native computed cutoff is not an actual Join or selected Sort region boundary");
             native.identity="__native_rdd_region_input";
             native.schema=native_rdd_task_output_schema(*input.owner,input.storage_schema);
         }
@@ -394,6 +466,19 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
     require(bool(compilation),"native RDD compile session unavailable");
     auto &connection=compilation->connection();
     auto binder=d::Binder::CreateBinder(*connection.context);
+    const auto qualify_sorts=[&](const auto &self,const e::SparkPlan::Ptr &node)->void {
+        if(cutoffs.count(node.get()))return;
+        if(const auto sort=std::dynamic_pointer_cast<const e::SortExec>(node)) {
+            const auto actual=std::find_if(allowed.begin(),allowed.end(),[&](const auto &entry){return entry.boundary==node;});
+            require(actual!=allowed.end(),"native Sort has no actual RDD owner");
+            const auto narrow=std::dynamic_pointer_cast<const NativeNarrowRDD>(actual->owner);
+            require(narrow && narrow->sort_binding(),"native Sort has no frozen ordering certificate");
+            narrow->sort_binding()->validate(*sort,narrow->parent()->region()->output(),native_rdd_task_output_schema(*narrow->parent()));
+            narrow->sort_binding()->revalidate(connection,*sort);
+        }
+        for(const auto &child:node->children())self(self,child);
+    };
+    qualify_sorts(qualify_sorts,rdd.region());
     std::vector<NativeTaskInputBinding> bindings;
     for(size_t i=0;i<selection.inputs.size();++i) {
         const auto input=selection.inputs[i];const auto source=sources[i];const auto mapping=mappings[i];
@@ -408,15 +493,23 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
     plan.root->ResolveOperatorTypes();plan.types=plan.root->types;
     auto output=native_rdd_task_output_schema(rdd,storage_schema);
     for(const auto &field:output)plan.names.emplace_back(field.name);
-    bool composite_join=false;
+    bool composite_join=false, local_sort=false, global_sort=false, any_join=false;
     const auto inspect=[&](const auto &self,const e::SparkPlan::Ptr &node)->void {
         if(cutoffs.count(node.get()))return;
-        if(const auto join=std::dynamic_pointer_cast<const e::joins::ShuffledHashJoinExec>(node))
-            composite_join|=join->left_keys().size()>1;
+        if(const auto join=std::dynamic_pointer_cast<const e::joins::ShuffledHashJoinExec>(node)) {
+            any_join=true;composite_join|=join->left_keys().size()>1;
+        }
+        if(const auto sort=std::dynamic_pointer_cast<const e::SortExec>(node)) {
+            local_sort|=!sort->global();global_sort|=sort->global();
+        }
         for(const auto &child:node->children())self(self,child);
     };
     inspect(inspect,rdd.region());
-    auto fragment=composite_join ? serialize_native_composite_join_fragment(connection,plan) : serialize_native_fragment(connection,plan);
+    // A local Order has a real partition-local capability, distinct from the
+    // default serializer's conservative single-domain Order classification.
+    const bool local_pipeline=local_sort && !global_sort && !any_join;
+    auto fragment=local_pipeline ? serialize_native_local_pipeline_fragment(connection,plan) :
+        composite_join ? serialize_native_composite_join_fragment(connection,plan) : serialize_native_fragment(connection,plan);
     auto checked=finalize_native_task_fragment(fragment,sources,std::move(output));
     std::vector<NativeRDDTaskPortBinding> ports;
     for(size_t i=0;i<sources.size();++i)ports.push_back({uint32_t(i),sources[i].port});
@@ -476,19 +569,37 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::data_source(
     const auto inputs = scan->input_partitions();
     return std::shared_ptr<NativeDataSourceRDD>(new NativeDataSourceRDD(context_, scan->clone(), inputs, services_));
 }
-NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::narrow(const e::SparkPlan::Ptr &node, BatchRDDPtr parent) const {
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::narrow(const e::SparkPlan::Ptr &node, BatchRDDPtr parent, std::shared_ptr<const NativeSortBinding> sort_binding) const {
     auto native = std::dynamic_pointer_cast<NativeBatchRDD>(parent);
     require(bool(node) && bool(native) &&
         (dynamic_cast<NativeDataSourceRDD *>(native.get()) || dynamic_cast<NativeNarrowRDD *>(native.get()) ||
          dynamic_cast<NativeShuffledRDD *>(native.get()) || dynamic_cast<NativeJoinRDD *>(native.get())) && native->services() == services_ && native->context() == context_,
         "native narrow backend requires its real same-query parent RDD");
-    return std::shared_ptr<NativeNarrowRDD>(new NativeNarrowRDD(std::move(native), node->clone(), services_));
+    return std::shared_ptr<NativeNarrowRDD>(new NativeNarrowRDD(std::move(native), node->clone(), services_,std::move(sort_binding)));
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::project(std::shared_ptr<const e::ProjectExec> node, BatchRDDPtr parent) const {
     return narrow(std::move(node), std::move(parent));
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::filter(std::shared_ptr<const e::FilterExec> node, BatchRDDPtr parent) const {
     return narrow(std::move(node), std::move(parent));
+}
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::sort(
+        std::shared_ptr<const e::SortExec> node, BatchRDDPtr parent) const {
+    require(bool(node), "native Sort backend requires its actual physical Sort");
+    // Source SortExec.mapPartitionsInternal uses preservesPartitioning=false.
+    // This RDD remains ordinary OneToOne metadata; physical partition/order
+    // properties still belong to SortExec. No Range family is installed here.
+    auto native=std::dynamic_pointer_cast<NativeBatchRDD>(parent);
+    require(native && native->context()==context_ && native->services()==services_ &&
+        node->child()->fast_equals(*native->region()) && same_attributes(node->child()->output(),native->region()->output()),
+        "native Sort requires its actual same-query parent");
+    require(!node->global() || (std::dynamic_pointer_cast<const c::SinglePartition>(node->child()->output_partitioning()) &&
+        native->get_num_partitions()==1 && node->child()->output_partitioning()->satisfies(*node->required_child_distribution()[0])),
+        "native global Sort requires its already prepared single input domain; Range Shuffle is not installed");
+    auto session=services_->open_compile_session();
+    require(bool(session),"native Sort metadata compile session unavailable");
+    auto binding=std::shared_ptr<const NativeSortBinding>(new NativeSortBinding(session->connection(),*node,native_rdd_task_output_schema(*native)));
+    return narrow(std::move(node),std::move(parent),std::move(binding));
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchange(
         std::shared_ptr<const e::exchange::ShuffleExchangeExec> node, BatchRDDPtr parent) const {

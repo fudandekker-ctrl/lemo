@@ -20,6 +20,8 @@
 #include "cspark/native_planning/catalyst_collation.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/native_planning/catalyst_type_coercion.hpp"
+#include "cspark/duckdb/semantic.hpp"
+#include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include "cspark/catalyst/analysis/analyzer_resolution_services.hpp"
 #include "cspark/catalyst/analysis/function_resolution.hpp"
 #include "cspark/catalyst/analysis/relation_resolution.hpp"
@@ -65,6 +67,12 @@ c::AnalyzerSettings make_native_read_analyzer_settings(
     result.check_analysis.name_comparator = names;
     result.check_analysis.grouping_type_check = [connection](const duckdb::LogicalType &type) {
         return CatalystExpressionCompiler(*connection, c::AttributeSeq({})).check_grouping_type(type);
+    };
+    result.check_analysis.ordering_type_check = [connection](const duckdb::LogicalType &type) -> c::TypeCheckResult {
+        // Real native type dispatch/collation preparation over zero rows. This
+        // proves ordering capability without evaluating a query expression.
+        (void)prepare_native_order_key(*connection,duckdb::make_uniq<duckdb::BoundReferenceExpression>(type,0));
+        return {};
     };
     result.check_analysis.constant_evaluator = [connection](const c::Expression::Ptr &expression) {
         return CatalystExpressionCompiler(*connection, c::AttributeSeq({})).evaluate_for_folding(expression);

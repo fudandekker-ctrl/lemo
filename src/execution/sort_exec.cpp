@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/execution/sort_exec.hpp"
+#include "cspark/execution/spark_plan_rdd_backend.hpp"
 namespace cspark::execution {
 SortExec::SortExec(catalyst::SortOrder::Ordering order,bool global,Ptr child,int32_t frequency)
     : UnaryExecNode(std::move(child)),order_(std::move(order)),global_(global),spill_frequency_(frequency) {
@@ -38,5 +39,10 @@ bool SortExec::same_parameters(const SparkPlan &plan) const {
     for(size_t i=0;i<order_.size();++i)if(!order_[i]->fast_equals(*other.order_[i]))return false;return true;
 }
 size_t SortExec::parameter_hash() const {size_t hash=spill_frequency_;hash=hash*31+global_;for(const auto &key:order_)hash=hash*31+key->hash_code();return hash;}
-SparkPlan::BatchRDDPtr SortExec::do_execute() const {throw std::logic_error("Sort requires the complete DuckDB Task backend");}
+SparkPlan::BatchRDDPtr SortExec::do_execute() const {
+    auto backend = rdd_backend();
+    auto result = backend->sort(std::dynamic_pointer_cast<const SortExec>(self()), child()->execute());
+    if (!result) throw std::logic_error("Sort RDD backend returned null");
+    return result;
+}
 } // namespace cspark::execution

@@ -872,3 +872,24 @@ Hash的[11项集中检查](../../runs/test-runner/20261123-native-hash-lineage/r
 限定Optimizer前后proof现允许普通Inner Join，要求两侧output identity不重叠；Analyzer仍沿已支持的真实Join绑定角色。原JoinSelection保留策略与无hint顺序，但default literal仅NULL-safe extractor实际消费时读取、orderable仅实际SortMerge候选读取、hint诊断仅在实际诊断时读取。Session只装实际强持Connection的native hash资格，复用native类型事实、真实比较绑定与零行grouping Hash检查；不填缺失角色的假callback。显式永久SHUFFLE_HASH Hint由原策略选中SHJ；这不证明无hint PG会自动选SHJ。BHJ、SMJ/Sort RDD、NULL-safe默认值与其它Join种类仍有必要后继。
 
 生产cluster在显式Spark规划模式的应用Context启用已有声明host：push=false、NoExternalDriverRegistration、可选cleaner为空；原Worker仍唯一拥有实际Shuffle IO/输出状态。[13项集中检查](../../runs/test-runner/20261123-native-shuffled-join-lineage/report.json)对应11项通过；新Optimizer夹具消除SubqueryAlias限定名预期修正后在[两项补验](../../runs/test-runner/20261123-native-shuffled-join-lineage-r2/report.json)通过该项，网络继续暴露真实绑定资格过严。诊断与固定BindReferences/Filter源确认键引用可保守nullable而实际IsNotNull输入已非NULL，限定名也可来自已消除alias；规范该两项引用事实、保actual input封存后，[受影响四项](../../runs/test-runner/20261123-native-shuffled-join-lineage-r4/report.json)全部通过。真实网络为3Stage、3+2 maps与4个双输入Join reducers，共9 selected；上方投影与bare Join分别执行，独立DuckDB rowbag核NULL键/NULL值/重复文件与乘法袋次数，EP重放后相同。[生产PG read补验](../../runs/test-runner/20261123-native-shuffled-join-pg-read/report.json)通过，实际四读/三Task/原0A000与继续读断言保留；不登记无hint PG Join或整个Join族闭合。固定快照独立审查待做。
+
+### 真实 Sort 窄依赖与已选 OrderSpec
+
+[Sort RDD](rdd-core.md#native-sort-rdd)复用实际NativeNarrowRDD/OneToOne及原分片域，不继承RDD partitioner；物理Sort.output_partitioning继续由原SortExec声明。入口LP proof仅接已绑定的普通AttributeReference SortOrder，保方向/NULL顺序与真实backend重证；CollationTypeCasts对已资格SortOrder走固定Spark `CollationTypeCoercion.scala`的`case other => other`，不制造缺失ordering能力。原CheckAnalysis的排序类型角色装实际强Connection owner，调用PushCollation/零行CreateSortKey，不以恒true填服务。
+
+backend Sort在独立metadata session绑定immutable certificate，保原prepared计划/表达式身份；Task实际compile session再验证。这样原EnsureRequirements生成的未绑定SortOrder也能在物理Sort接缝承接，无须重写prepared树。证书仅承接已资格direct scalar slot；即使VARCHAR prepared type相同，实际PushCollation若插入函数也明确拒绝，不能凭类型相同假定binary排序语义。
+
+DAG region在实际Sort RDD停下，选择真实SortNode/OrderSpec，输入为实际parent computation的Narrow边；上方Project/Filter选择实际LocalRegionSpec并以Sort输出cutoff编译。原assembler融合为同Task/同Stage，不把Sort伪装为Project，不添普通算子物化。局部Sort复用已有local-pipeline codec 39/40（RowLocal）；compile_fragment按实际Sort.scope=PartitionLocal核对该codec资格，Global Sort仍保持Single。只支持实际SinglePartition且真实RDD分区数1的全局特例；多分区Global/Range仍拒绝，不偷偷插Gather替代所选分布。
+
+当前Sort源已接原default Analyzer/Optimizer/QE、真实RDD和EP；[最终四项](../../runs/test-runner/20261123-native-sort-lineage-r6/report.json)全部通过，覆盖Sort RDD、双Worker局部/Single全局排序及native物理合同。全局场景核对独立DuckDB完整行序（含NULL/并列键）、bare Sort及EP重放，实际2Stage/4Task；局部网络场景核对袋结果和1Stage/3Task，逐分片顺序由RDD单测核对，不宣称跨分片整体有序。复用[14项选择中的12项](../../runs/test-runner/20261123-native-sort-lineage-r2/report.json)、[collation补验](../../runs/test-runner/20261123-native-sort-lineage-r3/report.json)及[Analyzer补验](../../runs/test-runner/20261123-native-sort-lineage-r4/report.json)，不把早期通过项称作最终制品全量重跑。旧SDK取值夹具、collation/CheckAnalysis缺角色、[临时容器元素悬垂](../../runs/test-runner/20261123-native-sort-lineage-r4/crash-diagnosis.json)和局部/全局codec交接的失败证据保留；未跳过正式validation。固定快照独立审查待补；Range/SMJ、故障取消及PG ORDER BY未闭合。
+
+<a id="ordered-hash-join-codec-decision"></a>
+### 待确认：SMJ 的显式 ordered Hash Join codec
+
+本节是来源核查与待确认方案，不是已实现能力。Sort/SMJ本地native compiler已有真实排序：`spark_task/join.cpp:140–154`在Join后恢复所声明LogicalOrder；但现Task codec不能证明该分布式域。`native_planning/fragment.cpp:1023–1118`的partition_contract只穿Project/Filter，外Order及两侧Order使普通codec退为Single；复合Join codec在1778附近直接拒绝。`local_pipeline_contract:1327`仅单输入，Hash lineage/MapPipeline/TopN也不是二输入ordered Join的合法替代；不能让普通Sort codec或native LogicalPlan直接执行测试冒充多Worker合同。
+
+建议最小方案是在现HashJoin码域下增加**显式且单独版本化的ordered-HashJoin资格**，默认serialize的保守行为保持。建议当前空闲fragment format 65、required Task protocol 82（当前current_task_protocol=81），由原Worker能力发现/调度前兼容检查隔离旧Worker，不复用固定native_engine_build_id的`cspark-native-20`来假称资格代码已随构建自动变更。新资格只允许一个普通Inner comparison Join、两隔离来源、已验证的完整同序native Hash键；两侧与输出的Order仅作分区内保行变换，允许既有合法Project/Filter，禁止混入Limit/TopN/Window/Aggregate/Set/其它Join、全局Range或域重组。encoder与Worker decoder共用重证逻辑，字段/port/类型/键/family/来源发生变化必须拒绝；不扩大普通row_local，不新增调度/Attempt/输出权威，不搬Spark逐行merge/hash计算到C++。
+
+涉及原owner：`native_planning/fragment.hpp/.cpp`资格与序列化、`native_planning/task.cpp`与`protocol/task.cpp`受管codec/所需协议、`protocol/task.hpp`能力上限、spark_task真实SMJ入口和原Worker能力报告/准入消费者；具体调用方须沿原入口成批修改。必要验证含普通/重复复合键、NULL/重复/空桶、两侧局部排序及输出排序、改变/伪造port或键/非法算子拒绝、encode/restore/重放、旧Worker在dispatch前拒绝、旧Hash/SHJ/Sort codec不变，以及原三Stage双Worker无hint/显式SMJ路径。范围和验证成本高于只接do_execute，但无需新Stage或wire数据载荷通道。
+
+保持wire不变的替代方案是沿现RegionIR拆为input localSort→无Order Join core→output localSort，在同Task合成；现compile_native_join_impl强制恢复outputOrder，因此必须新建受约束defer-order编译合同及额外组合边界，改动更宽，不能仅去掉Order或关闭检查。当前推荐前述显式版本化资格；等待用户确认核心codec/公共协议扩展后再实施该层。SMJ RDD/EP/Session隔离稿已准备，未集成，不把它们登记为闭合。

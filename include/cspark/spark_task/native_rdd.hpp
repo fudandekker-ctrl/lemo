@@ -225,9 +225,28 @@ private:
         execution::SparkPlan::Ptr, std::shared_ptr<const NativeRDDPlanningServices>);
     const std::shared_ptr<NativeShuffledRDD> left_, right_;
 };
+// Frozen native ordering facts for the actual unchanged prepared Sort. This
+// certificate owns descriptions only, never a Connection, Binder or evaluator.
+class NativeSortBinding final {
+public:
+    const catalyst::SortOrder::Ordering &orders() const { return orders_; }
+    const std::vector<std::optional<uint32_t>> &input_ordinals() const { return ordinals_; }
+    void validate(const execution::SortExec &, const execution::SparkPlan::Attributes &, const Schema &) const;
+    void revalidate(duckdb::Connection &, const execution::SortExec &) const;
+private:
+    friend class NativeSparkPlanRDDBackend;
+    NativeSortBinding(duckdb::Connection &, const execution::SortExec &, Schema);
+    const execution::SparkPlan::Attributes input_;
+    const Schema schema_;
+    const catalyst::SortOrder::Ordering original_orders_, orders_;
+    const std::vector<std::optional<uint32_t>> ordinals_;
+    const bool global_;
+    const int32_t spill_frequency_;
+};
 class NativeNarrowRDD final : public NativeBatchRDD {
 public:
     const std::shared_ptr<NativeBatchRDD> &parent() const { return parent_; }
+    const std::shared_ptr<const NativeSortBinding> &sort_binding() const { return sort_binding_; }
     const NativeDataSourceRDD &source_rdd() const override { return parent_->source_rdd(); }
     const NativeBatchRDD &boundary_rdd() const override { return parent_->boundary_rdd(); }
     std::string formatted_class_name() const override { return "NativeNarrowRDD"; }
@@ -236,8 +255,9 @@ protected:
 private:
     friend class NativeSparkPlanRDDBackend;
     NativeNarrowRDD(std::shared_ptr<NativeBatchRDD> parent, execution::SparkPlan::Ptr detached,
-        std::shared_ptr<const NativeRDDPlanningServices>);
+        std::shared_ptr<const NativeRDDPlanningServices>, std::shared_ptr<const NativeSortBinding>);
     const std::shared_ptr<NativeBatchRDD> parent_;
+    const std::shared_ptr<const NativeSortBinding> sort_binding_;
 };
 class NativeSparkPlanRDDBackend final : public execution::SparkPlanRDDBackend {
 public:
@@ -245,10 +265,11 @@ public:
     BatchRDDPtr data_source(std::shared_ptr<const execution::datasources::v2::BatchScanExec>) const override;
     BatchRDDPtr project(std::shared_ptr<const execution::ProjectExec>, BatchRDDPtr) const override;
     BatchRDDPtr filter(std::shared_ptr<const execution::FilterExec>, BatchRDDPtr) const override;
+    BatchRDDPtr sort(std::shared_ptr<const execution::SortExec>, BatchRDDPtr) const override;
     BatchRDDPtr shuffle_exchange(std::shared_ptr<const execution::exchange::ShuffleExchangeExec>, BatchRDDPtr) const override;
     BatchRDDPtr shuffled_hash_join(std::shared_ptr<const execution::joins::ShuffledHashJoinExec>, BatchRDDPtr, BatchRDDPtr) const override;
 private:
-    BatchRDDPtr narrow(const execution::SparkPlan::Ptr &, BatchRDDPtr) const;
+    BatchRDDPtr narrow(const execution::SparkPlan::Ptr &, BatchRDDPtr, std::shared_ptr<const NativeSortBinding> = {}) const;
     const std::shared_ptr<const NativeRDDPlanningServices> services_;
     const std::shared_ptr<SparkContext> context_;
 };

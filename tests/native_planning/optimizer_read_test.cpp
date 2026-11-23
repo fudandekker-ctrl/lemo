@@ -250,6 +250,22 @@ void inner_join_profile(Fixture &f) {
         std::make_shared<c::Join>(left,left,std::make_shared<c::Inner>(),equality),c::OptimizerReadPhase::Before);});
     check(f.splits==0,"Inner Join optimizer qualification read or split source data");
 }
+void sort_profile(Fixture &f) {
+    const auto source=f.scan();CatalystExpressionCompiler compiler(*f.connection,c::AttributeSeq(source->output()));
+    const auto order=compiler.bind_order(std::make_shared<c::SortOrder>(source->output()[0],c::SortDirection::descending(),c::NullOrdering::nulls_last()));
+    e::SparkOptimizer optimizer(f.manager,f.session,f.extensions,f.settings());
+    for(const bool global:{false,true}) {
+        const auto input=std::make_shared<c::Sort>(c::SortOrder::Ordering{order},global,source);
+        validate_native_optimizer_read_plan(*f.connection,input,c::OptimizerReadPhase::Before);
+        const auto output=optimizer.execute(input);
+        validate_native_optimizer_read_plan(*f.connection,output,c::OptimizerReadPhase::After);
+        const auto sorted=std::dynamic_pointer_cast<const c::Sort>(output);
+        check(sorted && sorted->global()==global && sorted->order().size()==1 &&
+            sorted->order()[0]->direction()==order->direction() && sorted->order()[0]->null_ordering()==order->null_ordering(),
+            "default Optimizer lost actual Sort scope/direction/NULL semantics");
+    }
+    check(f.splits==0,"Sort optimizer read or split source data");
+}
 class Escape final : public c::Rule<c::LogicalPlan> {
 public:
     Escape() : Rule("NativeOptimizerOutsideReadProbe") {}
@@ -394,7 +410,7 @@ int main() {
         for (const bool ansi : {false, true}) {
             Fixture fixture(database);
             fixture.conf->set_conf_string("spark.sql.ansi.enabled", ansi ? "true" : "false");
-            original_default_chain(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
+            original_default_chain(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
             real_local_relation(fixture); factory_contract(fixture);
         }
         std::cout << "Original native read SparkOptimizer default assembly contracts passed\n";

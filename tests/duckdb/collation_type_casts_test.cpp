@@ -23,6 +23,7 @@
 #include "cspark/catalyst/expressions/boolean_expressions.hpp"
 #include "cspark/catalyst/expressions/null_expressions.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
+#include "cspark/catalyst/expressions/sort_order.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
 #include <duckdb/execution/expression_executor.hpp>
@@ -135,6 +136,12 @@ void syntax_and_rejections(d::Connection &connection) {
         "precise unresolved naming syntax survives the pre-resolution collation pass");
     check(!unresolved->resolved() && !unresolved_alias->resolved() && !star->resolved(),"syntax pass does not grant resolved status");
     check(provider(literal)==literal && provider(alias)==alias,"collation-neutral typed leaves retain identity");
+    auto unbound_order=std::make_shared<c::SortOrder>(literal,c::SortDirection::ascending());
+    const auto order=cspark::CatalystExpressionCompiler(connection,c::AttributeSeq({})).bind_order(unbound_order);
+    check(provider(order)==order && order->binding_matches_input(),
+        "CollationTypeCasts preserves the original bound SortOrder wrapper and capability facts");
+    check(failure([&]{provider(unbound_order);}).find("SortOrder")!=std::string::npos,
+        "SortOrder passthrough must not manufacture missing native ordering capability");
     auto boolean=std::make_shared<c::Literal>(d::Value::BOOLEAN(true));
     for(const Expr &expression:std::vector<Expr>{std::make_shared<c::And>(boolean,boolean),std::make_shared<c::Or>(boolean,boolean),
         std::make_shared<c::Not>(boolean),std::make_shared<c::IsNull>(literal),std::make_shared<c::IsNotNull>(literal)})
