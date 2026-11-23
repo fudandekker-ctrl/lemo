@@ -741,7 +741,7 @@ Spark 输出的首侧 ExprId 不等于跨分支物理值身份。EP 为每个 Un
 <a id="native-union-consumers"></a>
 ### ordinary Union 上方 Project/Filter 的整 Task 交接
 
-当前兼容实现已接入正式源码，**[产品构建](../../runs/dev-prepare/20261124-native-union-consumers/report.json)通过，运行与独立审查尚待完成**。首域为实际确定性P/F→ordinary Union，分支沿上一节fixed Source/确定性P/F、正分区域、无partitioner、位置精确类型及非零业务输出；保原Unknown分布/空ordering，不穿越其它算子、第二Union或Coalesce。根Union已验证证据不认证本组合。
+当前兼容实现已接入正式源码，**[产品构建](../../runs/dev-prepare/20261124-native-union-consumers/report.json)通过，限定运行通过；6cc5dff2 fixture/文档delta独立复审发现的阶段状态P2已修正文案、尚待复核**。首域为实际确定性P/F→ordinary Union，分支沿上一节fixed Source/确定性P/F、正分区域、无partitioner、位置精确类型及非零业务输出；保原Unknown分布/空ordering，不穿越其它算子、第二Union或Coalesce。根Union已验证证据不认证本组合。
 
 只读native_union_input先定位actual Union，无Union时返回空而不拒绝其它既有家族；命中后核actual children/output、同context/services、真实OneToOneDependency和完整occurrence分区域/父索引。whole-root native编译在最终root clone中找到actual Union cutoff，输入保持完整common storage schema，复用原binder/原生输入和P/F计算；输出layout及row-domain proof归actual上方root。direct compute与columnar仍沿原拒绝边界，不放松Source TaskContext检查。
 
@@ -753,9 +753,9 @@ LP/PP profile保相同确定性P/F root资格；优化前透明SubqueryAlias保�
 
 固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`实读UnionRDD.scala:77–112、basicPhysicalOperators.scala:68–103/274–287/686–715、RDDSuite.scala:130–181，以及BoundAttribute.scala/AttributeSeq的首ordinal绑定；未运行JVM suites。采用源occurrence/RangeDependency和逐分区P/F消费，局部表达式/计算仍归DuckDB。已应用[foundation](../../runs/spark-porting-source/native-union-consumers-foundation-next/manifest.json)、[EP](../../runs/spark-porting-source/native-union-consumers-ep-next/manifest.json)、[Session](../../runs/spark-porting-source/native-union-consumers-session-next/manifest.json)三个包，patch SHA256分别1c75dc8aeb433f5f7739390d17ec7c58242c82ea99586b4f57f8b4e3ec69d562、1d491fa85e491add5205871d4e86dfb8cc4c83e1d9e404121f6fadf808d3eb2c、1280cfe66fea31bd32dd207e928c205588e01589d3cb7f783557774c503cd2e1；manifest草稿状态描述打包时刻，不代替当前验证。
 
-验证范围：原6场景+root重放7执行/25selected保持；新增5形态×普通/重复occurrence两域及upper重放，拟共16场景/18执行/68selected；修正Rand拒绝层次后该矩阵已实际通过，以实际shape、1Stage/分区和selected、混合nullable、正分区空行、owner释放、重放及独立DuckDB完整袋断言为准。foundation另核actual重复ExprId native cut；既有native_rdd_execution夹具中的实际PP→EP低层case绕过Analyzer保重复first-PP ExprId，独立核两common ValueId、upper首ordinal绑定及Filter位置并执行Worker袋oracle，不把它写成默认Session网络。零域、其它父族/消费者、direct compute/columnar、PG新ingress、取消恢复与AQE不由本批闭合。
+验证范围：原6场景+root重放7执行/25selected保持；新增5形态×普通/重复occurrence两域及upper重放，共16场景/18执行/68selected；修正Rand拒绝层次后该矩阵已实际通过，以实际shape、1Stage/分区和selected、混合nullable、正分区空行、owner释放、重放及独立DuckDB完整袋断言为准。foundation另核actual重复ExprId native cut；既有native_rdd_execution夹具中的实际PP→EP低层case绕过Analyzer保重复first-PP ExprId，独立核两common ValueId、upper首ordinal绑定及Filter位置并执行Worker袋oracle，不把它写成默认Session网络。零域、其它父族/消费者、direct compute/columnar、PG新ingress、取消恢复与AQE不由本批闭合。
 
-[首13项main及documentation检查](../../runs/test-runner/20261124-native-union-consumers/report.json)中12项main和documentation通过：foundation含实际NULL/重复身份拒绝与正例、低层重复first-PP PP→EP及Worker袋、Optimizer/QueryExecution及相邻Coalesce/TopK/聚合均通过；默认Session Union网络在新增Rand负例处失败，尚未进入本轮网络执行。实际read Analyzer表达式域未支持Rand，会先于Union profile拒绝；修正测试要求的错误拒绝层次，保精确诊断和split未执行断言，不扩产品表达式域。[Rand拒绝层次修正后网络及documentation补验](../../runs/test-runner/20261124-native-union-consumers-analysis-boundary/report.json)通过全部16场景/18执行/68selected；原失败报告保留，产品未因fixture修正改变，相邻12项main按首轮同产品代码证据复用，不声称集中检查一次全绿。0e8c51be完整14文件独立固定快照审查未发现可操作问题（未自行运行测试），本次fixture/运行状态文档delta复审待完成。
+[首13项main及documentation检查](../../runs/test-runner/20261124-native-union-consumers/report.json)中12项main和documentation通过：foundation含实际NULL/重复身份拒绝与正例、低层重复first-PP PP→EP及Worker袋、Optimizer/QueryExecution及相邻Coalesce/TopK/聚合均通过；默认Session Union网络在新增Rand负例处失败，尚未进入本轮网络执行。实际read Analyzer表达式域未支持Rand，会先于Union profile拒绝；修正测试要求的错误拒绝层次，保精确诊断和split未执行断言，不扩产品表达式域。[Rand拒绝层次修正后网络及documentation补验](../../runs/test-runner/20261124-native-union-consumers-analysis-boundary/report.json)通过全部16场景/18执行/68selected；原失败报告保留，产品未因fixture修正改变，相邻12项main按首轮同产品代码证据复用，不声称集中检查一次全绿。0e8c51be完整14文件独立固定快照审查未发现可操作问题（未自行运行测试），6cc5dff2完整3文件delta复审未发现产品/fixture缺陷，指出owner阶段状态P2，现已按实际通过证据统一本节开头与roadmap，最终纯文档复核待完成。
 
 <a id="native-coalesced-rdd"></a>
 ### narrow Coalesce 的真实分组与固定输入交接
