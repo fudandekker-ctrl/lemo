@@ -3,6 +3,10 @@
 #include "cspark/native_planning/fixed_input.hpp"
 #include "cspark/native_planning/task.hpp"
 #include "cspark/execution/sort_exec.hpp"
+#include "cspark/execution/basic_physical_operators.hpp"
+#include "cspark/execution/limit.hpp"
+#include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "cspark/catalyst/expressions/random_expressions.hpp"
 #include "cspark/execution/datasources/v2/batch_scan_exec.hpp"
 #include "cspark/execution/datasources/v2/v2_scan_relation_push_down.hpp"
 #include "cspark/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
@@ -162,6 +166,131 @@ void native_shape(d::LogicalOperator &root) {
     visit(visit,root);
     check(window && restored,"native Window did not retain real Window plus full output Order");
 }
+NativeRDDRegionSelection window_consumer_selection(const std::shared_ptr<NativeBatchRDD> &root,
+        const std::shared_ptr<NativeWindowRDD> &window) {
+    auto node=root->region();const NativeBatchRDD *current=root.get();
+    while(current!=window.get()) {
+        const auto narrow=dynamic_cast<const NativeNarrowRDD *>(current);
+        check(narrow && node->children().size()==1,"Window consumer fixture lost actual lineage");
+        node=node->children()[0];current=narrow->parent().get();
+    }
+    return {root,{{node,window,native_rdd_task_output_schema(*window),NativeRDDRegionInputRole::Boundary}}};
+}
+void consumers(const TableDefinition &fixed,const fs::path &directory,const std::shared_ptr<Services> &services,
+        d::Connection &oracle,const std::string &input) {
+    auto built=build(fixed,services,c::RankingWindowKind::Rank);
+    const auto window=built.rdd;const auto output=window->region()->output();
+    auto backend=std::make_shared<NativeSparkPlanRDDBackend>(services);
+    check(native_window_input(*window)==window.get() && !native_window_input(*window->parent()),
+        "Window lookup changed unrelated actual Sort lineage");
+    const auto common=directory/"window-common.parquet";
+    auto copied=oracle.Query("COPY (SELECT key AS __native_rdd_slot_1,value AS __native_rdd_slot_2,"
+        "rank() OVER (ORDER BY key ASC NULLS FIRST) AS __native_rdd_slot_3 FROM "+input+
+        " ORDER BY key ASC NULLS FIRST,value ASC NULLS LAST) TO "+sql_string(common.string())+" (FORMAT PARQUET)");
+    if(copied->HasError())copied->ThrowError();
+    size_t run=0;
+    const auto execute=[&](const std::shared_ptr<NativeBatchRDD> &root,const std::string &query) {
+        check(native_window_input(*root)==window.get() && *root->partitions()==*window->partitions(),
+            "Window consumer changed actual complete Single domain");
+        auto selection=window_consumer_selection(root,window);
+        auto compiled=compile_native_rdd_region(selection);
+        check(compiled.output_layout->owner()==root && compiled.computation->fragment().sources.size()==1 &&
+            compiled.computation->fragment().sources[0].schema==native_rdd_task_output_schema(*window) &&
+            !compiled.computation->fragment().window,
+            "Window consumer lost complete common cut or recomputed Window");
+        rejects([&]{compiled.output_layout->validate(*window,compiled.computation->fragment().output_schema);},"actual RDD owner");
+        rejects([&]{compile_native_rdd_region(*root);},"actual Window computed cutoff");
+        auto wrong=selection;wrong.inputs[0].boundary=window->region();
+        rejects([&]{compile_native_rdd_region(wrong);},"actual complete common computed cutoff");
+        wrong=selection;wrong.inputs[0].boundary=selection.inputs[0].boundary->clone();
+        rejects([&]{compile_native_rdd_region(wrong);},"actual complete common computed cutoff");
+        wrong=selection;wrong.inputs[0].storage_schema->pop_back();
+        rejects([&]{compile_native_rdd_region(wrong);},"actual complete common computed cutoff");
+        wrong=selection;wrong.inputs[0].role=NativeRDDRegionInputRole::OrderedLocalInput;
+        rejects([&]{compile_native_rdd_region(wrong);},"actual complete common computed cutoff");
+        auto foreign=build(fixed,services,c::RankingWindowKind::Rank);
+        wrong=selection;wrong.inputs[0].owner=foreign.rdd;
+        rejects([&]{compile_native_rdd_region(wrong);},"actual complete common computed cutoff");
+        const auto before=services->compilations;auto context=std::make_shared<Context>();
+        rejects([&]{root->compute(*root->partitions()->front(),*context);},"use Worker EP execution");
+        check(services->compilations==before,"Window consumer direct compute opened compiler");
+        NativeFileInput file;file.port=compiled.source_port;file.locations={common.string()};
+        const auto checked=compiled.computation;
+        auto engine=std::make_shared<DuckDBExecutor>((directory/("upper-"+std::to_string(run++))).string());
+        DuckDBPlan native{[checked,file](d::Connection &connection) {
+            return restore_native_task(connection,checked->fragment(),{file},{},checked);
+        }};
+        auto stream=NativeQueryStream::open(engine,native);Rows actual;
+        while(auto chunk=stream->fetch())for(d::idx_t row=0;row<chunk->size();++row) {
+            std::string text;
+            for(d::idx_t column=0;column<chunk->ColumnCount();++column) {
+                if(column)text+='|';const auto value=chunk->GetValue(column,row);
+                text+=value.IsNull()?"NULL":value.ToString();
+            }
+            actual.push_back(std::move(text));
+        }
+        auto result=oracle.Query(query);auto expected=rows(*result);
+        // Upper fragments receive an unordered EP common input. Compare bags;
+        // the original Window body separately proves full ordering restoration.
+        std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());
+        check(actual==expected,"Window upper P/F differs from native oracle");
+    };
+    const auto common_sql="read_parquet("+sql_string(common.string())+")";
+    auto direct_node=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{
+        std::make_shared<c::Alias>(output[2],"r"),output[1],output[0],output[1]},window->region());
+    auto direct=std::dynamic_pointer_cast<NativeBatchRDD>(backend->project(direct_node,window));
+    execute(direct,"SELECT __native_rdd_slot_3,__native_rdd_slot_2,__native_rdd_slot_1,__native_rdd_slot_2 FROM "+common_sql);
+    auto filter_node=std::make_shared<e::FilterExec>(std::make_shared<c::IsNotNull>(direct_node->output()[2]),direct_node);
+    auto filter=std::dynamic_pointer_cast<NativeBatchRDD>(backend->filter(filter_node,direct));
+    auto final_node=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{filter_node->output()[0],filter_node->output()[1]},filter_node);
+    auto final=std::dynamic_pointer_cast<NativeBatchRDD>(backend->project(final_node,filter));
+    execute(final,"SELECT __native_rdd_slot_3,__native_rdd_slot_2 FROM "+common_sql+" WHERE __native_rdd_slot_1 IS NOT NULL");
+    for(const auto ordinal:{size_t(1),size_t(2)}) {
+        auto node=std::make_shared<e::FilterExec>(std::make_shared<c::IsNull>(output[ordinal]),window->region());
+        auto root=std::dynamic_pointer_cast<NativeBatchRDD>(backend->filter(node,window));
+        execute(root,"SELECT * FROM "+common_sql+" WHERE __native_rdd_slot_"+std::to_string(ordinal+1)+" IS NULL");
+        check(root->get_num_partitions()==1,"empty Window filter erased positive Single partition");
+    }
+    auto rank_filter_node=std::make_shared<e::FilterExec>(std::make_shared<c::IsNotNull>(output[2]),window->region());
+    auto rank_filter=std::dynamic_pointer_cast<NativeBatchRDD>(backend->filter(rank_filter_node,window));
+    execute(rank_filter,"SELECT * FROM "+common_sql+" WHERE __native_rdd_slot_3 IS NOT NULL");
+    auto empty_node=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{},window->region());
+    auto empty=std::dynamic_pointer_cast<NativeBatchRDD>(backend->project(empty_node,window));
+    auto empty_compiled=compile_native_rdd_region(window_consumer_selection(empty,window));
+    check(empty_compiled.output_layout->owner()==empty && empty_compiled.output_layout->business_to_storage().empty() &&
+        empty_compiled.output_layout->row_carrier_ordinal() && empty->get_num_partitions()==1 &&
+        empty_compiled.computation->fragment().sources[0].schema==native_rdd_task_output_schema(*window),
+        "zero-column Window Project lost actual root row-domain proof or complete input");
+    auto random=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{
+        std::make_shared<c::Alias>(c::Rand::from_seed(19),"random")},window->region());
+    rejects([&]{backend->project(random,window);},"deterministic Project/Filter consumers");
+    auto limit=std::make_shared<e::LocalLimitExec>(1,direct->region());
+    rejects([&]{backend->limit(limit,direct);},"Project/Filter consumers");
+    auto sorted=std::make_shared<e::SortExec>(built.plan->order_spec(),false,window->region());
+    rejects([&]{backend->sort(sorted,window);},"Project/Filter consumers");
+    auto foreign_services=std::make_shared<Services>(services->spark_context());
+    auto foreign_backend=std::make_shared<NativeSparkPlanRDDBackend>(foreign_services);
+    rejects([&]{foreign_backend->project(direct_node,window);},"same-query parent");
+    // Deliberately distinct nullable slots with equal IDs: native reference
+    // binding selects the first, so a Filter cannot refine the second slot.
+    auto duplicate_node=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{
+        output[0],std::make_shared<c::Alias>(output[1],"other",output[0]->expr_id())},window->region());
+    auto duplicate=std::dynamic_pointer_cast<NativeBatchRDD>(backend->project(duplicate_node,window));
+    auto ambiguous_node=std::make_shared<e::FilterExec>(std::make_shared<c::IsNotNull>(duplicate_node->output()[1]),duplicate_node);
+    auto ambiguous=std::dynamic_pointer_cast<NativeBatchRDD>(backend->filter(ambiguous_node,duplicate));
+    rejects([&]{native_window_input(*ambiguous);},"duplicate-ExprId nullable refinement");
+    rejects([&]{compile_native_rdd_region(window_consumer_selection(ambiguous,window));},"duplicate-ExprId nullable refinement");
+    std::weak_ptr<NativeBatchRDD> escaped_owner;
+    NativeRDDCompiledRegion escaped;
+    {
+        auto temporary_node=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{output[2]},window->region());
+        auto temporary=std::dynamic_pointer_cast<NativeBatchRDD>(backend->project(temporary_node,window));
+        escaped_owner=temporary;escaped=compile_native_rdd_region(window_consumer_selection(temporary,window));
+    }
+    check(!escaped_owner.expired(),"upper Window output layout lost actual root");
+    escaped.output_layout.reset();
+    check(escaped_owner.expired(),"pure upper Window fragment retained released planning owner");
+}
 void exercise(const TableDefinition &fixed,const fs::path &directory) {
     auto host=std::make_shared<NativeSparkContext>([]{return util::CallSite{"Window unit","actual global ranking input"};},
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
@@ -237,6 +366,7 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
         ++run;
     }
     check(run==6,"Window native ranking/order matrix changed");
+    consumers(fixed,directory,services,oracle,input);
     auto built=build(fixed,services,c::RankingWindowKind::Rank);
     const auto parent=built.rdd->parent();
     const auto alias=std::dynamic_pointer_cast<const c::Alias>(built.plan->window_expressions()[0]);

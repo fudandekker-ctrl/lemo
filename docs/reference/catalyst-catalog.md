@@ -447,4 +447,4 @@ NativeRDD lowering沿SQLExecutionRDD捕获的真实SQLConf scope读取typed adap
 <a id="native-read-window"></a>
 ### NativeReadSession 的 global Window 首域
 
-[global Window实际RDD/Task合同](rdd-core.md#native-window-rdd)已接入，限定默认Session网络通过且修订复审完成：typed native-bound排名LP经过原默认Analyzer的Frame/Order解析，再由完整Optimizer/PP/actual backend重证；同一Analyzer前后read verifier不建probe或代跑规则，native provider由当前private Definition认证。入口只接受根global排名/正fixed-source P/F、必要Single Shuffle与Sort域；非绑定函数、伪provider、非canonical frame、Hash/WindowGroupLimit及上方/其它父组合拒绝。未新增Session配置或未解析函数名registry，当前native BIGINT语义及全部运行/失败证据统一归RDD owner；不扩PG ingress验收。
+[global Window实际RDD/Task合同](rdd-core.md#native-window-rdd)已接入，限定默认Session网络通过且修订复审完成：typed native-bound排名LP经过原默认Analyzer的Frame/Order解析，再由完整Optimizer/PP/actual backend重证；同一Analyzer前后read verifier不建probe或代跑规则，native provider由当前private Definition认证。入口只接受根global排名/正fixed-source P/F、必要Single Shuffle与Sort域；非绑定函数、伪provider、非canonical frame、Hash/WindowGroupLimit及其它父组合拒绝；后继上方确定性P/F已接入待验证，actual路径与完整common/final输出资格按[消费者owner](rdd-core.md#native-window-consumers)承接。未新增Session配置或未解析函数名registry，当前native BIGINT语义及全部运行/失败证据统一归RDD owner；不扩PG ingress验收。

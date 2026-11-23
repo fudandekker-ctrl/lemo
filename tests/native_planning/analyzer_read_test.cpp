@@ -122,8 +122,34 @@ void window_profile(d::Connection &connection) {
     rejects<c::UnsupportedAnalysisPath>([&]{validate_native_analyzer_read_plan(connection,group_limit);});
     const auto duplicate=std::make_shared<c::Project>(c::Project::ProjectList{input->output().back(),input->output().back()},input);
     rejects<c::UnsupportedAnalysisPath>([&]{validate_native_analyzer_read_plan(connection,ranking_window(connection,duplicate));});
-    const auto upper=std::make_shared<c::Project>(c::Project::ProjectList{window->output().back()},window);
-    rejects<c::UnsupportedAnalysisPath>([&]{validate_native_analyzer_read_plan(connection,upper);});
+    const auto upper=std::make_shared<c::Project>(c::Project::ProjectList{
+        std::make_shared<c::Alias>(window->output().back(),"kept_ranking")},window);
+    const auto filtered=std::make_shared<c::Filter>(std::make_shared<c::IsNotNull>(window->output().front()),window);
+    const auto chain=std::make_shared<c::Project>(c::Project::ProjectList{
+        std::make_shared<c::Alias>(filtered->output().back(),"renamed_ranking"),
+        std::make_shared<c::Alias>(filtered->output().front(),"kept_input")},filtered);
+    const auto qualified=std::make_shared<c::Project>(c::Project::ProjectList{window->output().back()},
+        std::make_shared<c::SubqueryAlias>("inner_window",window));
+    for(const LP &consumer:std::vector<LP>{upper,filtered,chain,
+            std::make_shared<c::SubqueryAlias>("outer_window",qualified)}) {
+        validate_native_analyzer_read_plan(connection,consumer);
+        check(!consumer->analyzed() && !window->analyzed(),"Window consumer proof impersonated Analyzer authority");
+    }
+    const auto raw_upper=std::make_shared<c::Project>(c::Project::ProjectList{default_frame->output().back()},default_frame);
+    validate_native_analyzer_read_plan(connection,raw_upper);
+    check(!raw_expression->resolved() && std::dynamic_pointer_cast<const c::UnspecifiedFrame>(raw_spec->frame_specification()),
+        "upper Window proof filled the actual unresolved frame");
+    for(const LP &outside:std::vector<LP>{
+            std::make_shared<c::Project>(c::Project::ProjectList{std::make_shared<c::Alias>(c::Rand::from_seed(1),"random")},window),
+            std::make_shared<c::Sort>(window->order_spec(),false,window),
+            std::make_shared<c::Repartition>(1,true,window),
+            c::Limit::apply(std::make_shared<c::Literal>(d::Value::INTEGER(2)),window)})
+        rejects<c::UnsupportedAnalysisPath>([&]{validate_native_analyzer_read_plan(connection,outside);});
+    rejects<std::invalid_argument>([&]{validate_native_analyzer_read_plan(connection,
+        std::make_shared<c::Project>(c::Project::ProjectList{fake->output().back()},fake));});
+    const auto foreign=std::make_shared<c::AttributeReference>("foreign",d::LogicalType::BIGINT,false);
+    rejects<std::invalid_argument>([&]{validate_native_analyzer_read_plan(connection,
+        std::make_shared<c::Project>(c::Project::ProjectList{foreign},window));});
 }
 void native_domain(d::Connection &connection) {
     auto plan = read_query(connection);

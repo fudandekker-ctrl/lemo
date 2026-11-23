@@ -172,11 +172,24 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
 }
 void check_window(const c::Window &node, const LP &root, duckdb::Connection &connection) {
     auto consumer=root;
-    // Qualifier wrappers exist before FinishAnalysis. They are metadata, not
-    // an extra Window consumer or a promise that an upper scalar cut is ready.
-    while (exact<c::SubqueryAlias>(*consumer)) consumer=consumer->children().at(0);
-    if (consumer.get()!=&node || node.is_streaming() || !node.partition_spec().empty() || node.window_expressions().empty() || node.order_spec().empty())
-        unsupported("native read Window requires its global bound-ranking root domain");
+    // Follow only the actual unary, row-local consumers. The ordinary visitor
+    // independently checks every expression against its immediate child scope.
+    while (consumer.get()!=&node) {
+        if (exact<c::SubqueryAlias>(*consumer)) {
+            require(consumer->children().size()==1,"native Window qualifier has invalid unary arity");
+            consumer=consumer->children()[0];
+            continue;
+        }
+        if (!(exact<c::Project>(*consumer) || exact<c::Filter>(*consumer)))
+            unsupported("native Window requires actual Project/Filter consumers");
+        for (const auto &expression:consumer->expressions())
+            if (!expression || !expression->deterministic())
+                unsupported("native Window requires deterministic Project/Filter consumers");
+        require(consumer->children().size()==1,"native Window consumer has invalid unary arity");
+        consumer=consumer->children()[0];
+    }
+    if (node.is_streaming() || !node.partition_spec().empty() || node.window_expressions().empty() || node.order_spec().empty())
+        unsupported("native read Window requires its global bound-ranking domain");
     auto leaf=node.child();
     if (const auto sort=std::dynamic_pointer_cast<const c::Sort>(leaf)) {
         if(sort->global()) unsupported("native read Window input requires a local Sort after its Single input");

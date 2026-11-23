@@ -149,8 +149,43 @@ void window_profile(Fixture &f) {
         rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,group_limit,phase);});
         rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,ranking_window(*f.connection,input,true),phase);});
         rejects<std::invalid_argument>([&]{validate_native_optimizer_read_plan(*f.connection,ranking_window(*f.connection,input,false,false,true),phase);});
-        const auto upper=std::make_shared<c::Project>(c::Project::ProjectList{window->output().back()},window);
-        rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,upper,phase);});
+        const auto phase_window=phase==c::OptimizerReadPhase::Before?window:
+            std::dynamic_pointer_cast<const c::Window>(actual);
+        for(const LP &outside:std::vector<LP>{
+                std::make_shared<c::Project>(c::Project::ProjectList{std::make_shared<c::Alias>(c::Rand::from_seed(1),"random")},phase_window),
+                std::make_shared<c::Sort>(phase_window->order_spec(),false,phase_window),
+                std::make_shared<c::Repartition>(1,true,phase_window),
+                c::Limit::apply(std::make_shared<c::Literal>(d::Value::INTEGER(2)),phase_window)})
+            rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,outside,phase);});
+        const auto hidden=ranking_window(*f.connection,phase_window->child(),true);
+        rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,
+            std::make_shared<c::Project>(c::Project::ProjectList{hidden->output().back()},hidden),phase);});
+        const auto foreign=std::make_shared<c::AttributeReference>("foreign",d::LogicalType::BIGINT,false);
+        rejects<std::invalid_argument>([&]{validate_native_optimizer_read_plan(*f.connection,
+            std::make_shared<c::Project>(c::Project::ProjectList{foreign},phase_window),phase);});
+    }
+    const auto upper=std::make_shared<c::Project>(c::Project::ProjectList{
+        std::make_shared<c::Alias>(window->output().back(),"kept_ranking")},window);
+    const auto filtered=std::make_shared<c::Filter>(std::make_shared<c::IsNotNull>(window->output()[1]),window);
+    const auto chain=std::make_shared<c::Project>(c::Project::ProjectList{
+        std::make_shared<c::Alias>(filtered->output().back(),"renamed_ranking"),
+        std::make_shared<c::Alias>(filtered->output()[1],"kept_optional")},filtered);
+    const auto qualified=std::make_shared<c::Project>(c::Project::ProjectList{window->output().back()},
+        std::make_shared<c::SubqueryAlias>("inner_window",window));
+    for(const LP &consumer:std::vector<LP>{upper,filtered,chain,
+            std::make_shared<c::SubqueryAlias>("outer_window",qualified)}) {
+        validate_native_optimizer_read_plan(*f.connection,consumer,c::OptimizerReadPhase::Before);
+        const auto optimized=optimizer.execute(consumer);
+        validate_native_optimizer_read_plan(*f.connection,optimized,c::OptimizerReadPhase::After);
+        auto body=optimized;size_t consumers=0;
+        while(std::dynamic_pointer_cast<const c::Project>(body) || std::dynamic_pointer_cast<const c::Filter>(body)) {
+            ++consumers;check(body->children().size()==1,"optimized Window consumer has invalid unary arity");
+            body=body->children()[0];
+        }
+        check(consumers>0 && bool(std::dynamic_pointer_cast<const c::Window>(body)) && f.splits==0,
+            "actual Window optimizer removed consumers/Window or discovered fixed partitions");
+        rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,
+            std::make_shared<c::SubqueryAlias>("leftover",optimized),c::OptimizerReadPhase::After);});
     }
 }
 void limit_profile(Fixture &f) {

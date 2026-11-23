@@ -376,3 +376,5 @@ Sort批[文档检查](../../runs/test-runner/20261123-native-sort-documentation/
 Window原两次测试源码准备失败、实际Collation缺口/qualifier过严拒绝及oracle误用禁FS planning DB失败报告均保留在原owner；已分别修为固定SDK/显式SessionOptions、自有类型引用、精确结构分派、ExprId键匹配和独立执行oracle，不削弱生产planning DB配置。032afc08完整23文件首审发现测试构建P1；e791b415完整8文件、26b20c6b完整4文件、7f382dfd完整3文件修订均经独立固定快照复审未发现新增可操作问题，未自行运行测试；最终报告终态由主线程核实。计新控制点后第4完整批；28行来源核对1/移植中27保持。Window上方组合、PG ingress、HashWindow/WindowGroupLimit、取消恢复及完整AQE仍待后继，不升级整个模块。
 
 Window[收尾文档检查](../../runs/test-runner/20261124-native-window-closure-documentation/report.json)通过；修复后的四份精确失败fixture核无活动open引用后已回收290,816B，原报告/日志保留，[清理回执](../../runs/cleanup/20261124-native-window-fixtures/report.json)。
+
+后继Window上方确定性P/F兼容实现已接入：共同Window完整schema与上层root输出分开、actual Window cut、原OneToOne/LocalUnary窄融合；跳过该链ordered-local快捷路径而不伪造Window EP排序证书。来源及待验证合同见[原RDD owner](../reference/rdd-core.md#native-window-consumers)。原Session/Analyzer/Optimizer/QE proof同时按actual unary路径拓展，Before原Qualifier/After拒绝保护保留；预计网络原14/54加upper8/32=22执行86selected，尚未构建/运行/独立审查，不计完整批次；原根Window已闭合范围不变。

@@ -797,7 +797,7 @@ EP在同一Source region保存嵌入的actual Coalesced owner，上下两侧仅�
 <a id="native-window-rdd"></a>
 ### global Window 的真实 RDD 与原生 Task 交接
 
-当前兼容实现已接入正式源码，**[最终产品构建](../../runs/dev-prepare/20261124-native-window-key-occurrence/report.json)通过，限定运行及独立修订复审完成**。首域为global Window（空partitionSpec）、已由实际query连接绑定的row_number/rank/dense_rank及required ROWS UNBOUNDED PRECEDING/CURRENT ROW frame；输入限原正分区fixed Source/确定性P/F→实际Single Shuffle→已资格Sort。Window必须是实际根，不开放上方消费者、HashWindow、WindowGroupLimit或其它父族。零行正分区域沿原真实输入，不以零partition或假Single替代。
+当前兼容实现已接入正式源码，**[最终产品构建](../../runs/dev-prepare/20261124-native-window-key-occurrence/report.json)通过，限定运行及独立修订复审完成**。首域为global Window（空partitionSpec）、已由实际query连接绑定的row_number/rank/dense_rank及required ROWS UNBOUNDED PRECEDING/CURRENT ROW frame；输入限原正分区fixed Source/确定性P/F→实际Single Shuffle→已资格Sort。该已验证首批以Window为实际根；后继确定性P/F消费者按[独立增量](#native-window-consumers)记录当前状态，不开放HashWindow、WindowGroupLimit或其它父族。零行正分区域沿原真实输入，不以零partition或假Single替代。
 
 [NativeWindowRDD/Binding](../../include/cspark/spark_task/native_window_rdd.hpp)保存actual Window clone及完整actual Sort-parent输出layout，重证同context/services、Single一分区、原Shuffle handle与正source域、真实OneToOne依赖和父分区。WindowExec.do_execute沿原typedbackend返回该RDD；函数、frame、order和native builtin snapshot在实际compile连接重证，input/result ExprIds须唯一、排序键是actual直接属性。普通metadata clone不拷回执行缓存；binding不保存窗口计数或另建任务/输出状态。
 
@@ -816,3 +816,16 @@ RDD serializer显式选择既有Single Window出口，不能因区域含Sort而�
 默认Analyzer衔接沿固定CollationTypeCoercion.scala:95的case other，仅透传WindowSpec/frame/boundary非scalar角色，并用当前private Definition作equals receiver认证native ranking及WindowExpression；childrenResolved门禁、未知拒绝与原Frame/Order权威保持。[限定来源](../../runs/spark-porting-source/native-window-collation-dispatch-next/manifest.json)已应用。[Collation补验](../../runs/test-runner/20261124-native-window-collation/report.json)三UT及documentation通过，网络越过该阻塞后发现额外qualifier门禁；[诊断报告](../../runs/test-runner/20261124-native-window-attribute-diagnostic/report.json)确认合法键s.key/s.value与FinishAnalysis后的actual key/value限定名不同，类型/nullable一致。按固定BoundAttribute.scala:68–85及现有same_key_reference机制，仅移除qualifier相等要求，仍以ExprId实际序号核精确类型/metadata/annotations/保守nullable。最终产品build及相关UT证据如上；相邻未变执行检查按[首运行轮](../../runs/test-runner/20261124-native-window-rdd-runtime/report.json)12main复用，不称最终全仓一次全绿。
 
 历史失败保留：[首准备](../../runs/test-runner/20261124-native-window-rdd/report.json)及[SDK补准备](../../runs/test-runner/20261124-native-window-rdd-sdk/report.json)均results为空，分别为新测试SDK枚举/完整头文件错误和缺必需SessionOptions；伪definition临时引用亦修为自有LogicalType。随后实际运行发现必经Collation分派缺口、再发现合法key qualifier过严拒绝，按上述固定源作兼容修订。[键补验](../../runs/test-runner/20261124-native-window-key-occurrence/report.json)网络完成前六场景，第七Worker执行及袋校验通过后，顺序oracle误用禁文件访问planning DB失败；只改独立普通DuckDB oracle后最终网络通过，生产planning DB安全配置未变。032afc08完整23文件独立审查发现测试构建P1；e791b415完整8文件delta、26b20c6b完整4文件键修订、7f382dfd完整3文件oracle修订均经独立固定源码快照复审，未发现新增可操作问题，review未自行运行测试；最终终态由主线程核实。原失败日志/报告保留。
+
+<a id="native-window-consumers"></a>
+### global Window 上方的确定性 Project/Filter
+
+本批兼容实现已接入，尚未构建、运行或独立审查；首根Window已验证范围见[原合同](#native-window-rdd)。只开放同一actual global Window上方确定性P/F，沿原OneToOne保Single实际partition对象/context/services；Window函数/frame/输入Sort→Single Shuffle/source资格不变，不开放第二Window、其它父族或非确定表达式。
+
+`native_window_input`先定位实际Window，再核完整P/F链的actual child/output/dependency/partition域；不含Window的原链返回null，不拒绝原Sort/Limit路径。全root编译须显式切到该root clone内的actual Window并提供其完整common schema/真实owner，不能拿独立clone或最终consumer schema充当cut。普通native Project/Filter继续按每层actual child AttributeSeq首ordinal绑定，零列内部输出沿原row-domain carrier；公开零列结果资格不变。重复ExprId Filter若强化非首slot nullable仍保守拒绝，不能从ID相等推出值相等；原PP/global nullable策略未改。
+
+EP为共同Window保留完整child+ranking输出，上层用原PartitionLocal/LocalUnary与实际表达式逐ordinal provenance，原selector窄融合到同一Task。对该合格Window upper跳过ordered-local shortcut及相应alias推导；WindowNode仍只发布Single，不凭实际PP继承排序伪造EP ordering证书。原Window native body恢复完整child排序，上方P/F的真实顺序保持须由保留强尾键的独立网络oracle验证；删排序键也须实际执行，不以早cut或source重扫替代。
+
+[foundation来源](../../runs/spark-porting-source/native-window-consumers-foundation-next/manifest.json)与[EP来源](../../runs/spark-porting-source/native-window-consumers-ep-next/manifest.json)已应用，patch SHA256分别2d7df8735d0296760c6534a7a485b0496f2af311d36d6ddf0ce4fab412b3a2c3、a5e1392848b9f5f0539c12aa247c375685e9a97a790c4a58331c7bfaa273ad70；清单保留打包时草稿状态。固定Spark4.0.1原Window完整输出/AllTuples/child ordering及basicPhysicalOperators的P/F分区局部机制保留；计算/state/memory/spill仍归DuckDB，无新wire/Stage/状态authority。[Session来源](../../runs/spark-porting-source/native-window-consumers-session-next/manifest.json)已应用（patch SHA256 f2ff977ad4c6a4f97a57bf4fa0d1dd836a526d043c39dfcb196e1c6f6c3d3fd5）：Analyzer与Optimizer Before保原透明SubqueryAlias，After不放行残留Alias；QE只拓展actual unary P/F路径，普通逐child表达式可见域/native proof继续原位运行。待真实双Worker矩阵集中验证后再升级状态，PG ingress及取消恢复不在本批验收内。
+
+新增网络拟保留原12场景+2重放/14执行54selected，追加六场景+两次upper制品重放/8执行32selected，总22执行86selected。覆盖保留/删除排序键、完整三ranking common输出、多层PFPF别名与nullable强化、rank过滤/实际空行正域、ASC/DESC/NULL、强尾全序独立oracle及每次冻结encode_plan不变。每次仍实际2Worker、2Stage、3map+1final（原single例外沿原1map），source只split一次；不重扫/重算common Window。追加Multi为观察实际PFPF/中间alias布局仅排除两处predicate入口与ColumnPruning；rank-filter几例关闭InferWindowGroupLimit以验证保守路径，mandatory规则保持。native BIGINT literal不命中当前INTEGER-only limit extractor，不将可选关闭写成已触发group-limit重写。

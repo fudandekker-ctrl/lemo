@@ -56,10 +56,22 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
     visit = [&](const SparkPlan::Ptr &node) {
         if (!node) throw UnsupportedQueryExecutionPath("null native RDD physical node");
         if(const auto window_node=std::dynamic_pointer_cast<const window::WindowExec>(node)) {
-            if(node!=root || !window_node->partition_spec().empty() || window_node->window_expressions().empty() ||
+            auto consumer=root;
+            while(consumer!=node) {
+                if(!(std::dynamic_pointer_cast<const ProjectExec>(consumer) ||
+                        std::dynamic_pointer_cast<const FilterExec>(consumer)))
+                    throw UnsupportedQueryExecutionPath("native Window consumers require actual Project/Filter");
+                for(const auto &expression:consumer->expressions())
+                    if(!expression || !expression->deterministic())
+                        throw UnsupportedQueryExecutionPath("native Window requires deterministic Project/Filter consumers");
+                if(consumer->children().size()!=1)
+                    throw UnsupportedQueryExecutionPath("native Window consumer has invalid unary arity");
+                consumer=consumer->children()[0];
+            }
+            if(!window_node->partition_spec().empty() || window_node->window_expressions().empty() ||
                 window_node->order_spec().empty() || !exchange::ValidateRequirements::validate_node(*node) ||
                 !std::dynamic_pointer_cast<const c::SinglePartition>(window_node->child()->output_partitioning()))
-                throw UnsupportedQueryExecutionPath("native Window requires its global actual Single root domain");
+                throw UnsupportedQueryExecutionPath("native Window requires its global actual Single domain");
             auto input=window_node->child();
             if(const auto sorted=std::dynamic_pointer_cast<const SortExec>(input)) {
                 if(sorted->global())throw UnsupportedQueryExecutionPath("native Window input Sort must be local to Single");

@@ -134,6 +134,9 @@ NativeRDDCompiledRegion compile_native_coalesced_region(const NativeBatchRDD &, 
 // Actual ordinary Union scope, optionally below deterministic Project/Filter.
 // Computed consumers bind its complete common output through an explicit cut.
 const NativeUnionRDD *native_union_input(const NativeBatchRDD &);
+// Actual global Window scope, optionally below deterministic Project/Filter.
+// Upper consumers require its complete common output through an explicit cut.
+const NativeWindowRDD *native_window_input(const NativeBatchRDD &);
 class NativeDataSourceRDD;
 // Genuine RDD metadata and execution, not an alias to PhysicalRDDGraph. The
 // region is a detached clone so SparkPlan's cached RDD cannot retain itself.

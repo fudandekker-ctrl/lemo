@@ -259,7 +259,11 @@ std::vector<Region> regions(const std::shared_ptr<NativeBatchRDD> &root) {
                 // Ordinary local chains keep their original compilation path.
                 if(std::dynamic_pointer_cast<const e::SortExec>(physical) ||
                     std::dynamic_pointer_cast<const e::BaseLimitExec>(physical))break;
-                if(boundary==current && native_ordered_local_input_mapping(*narrow)) {region.steps.push_back(physical);break;}
+                // A qualified Window consumer retains its actual PP ordering,
+                // but WindowNode only publishes Single. Compile the complete P/F
+                // chain over its real Window cut without inventing EP input order.
+                if(boundary==current && !native_window_input(*current) &&
+                    native_ordered_local_input_mapping(*narrow)) {region.steps.push_back(physical);break;}
                 region.steps.push_back(physical);physical=physical->children()[0];boundary=narrow->parent();continue;
             }
             break;
@@ -311,8 +315,9 @@ std::vector<Region> regions(const std::shared_ptr<NativeBatchRDD> &root) {
             require(part && part->index()==0 && part->offset()==0 && part->count()==count,
                 "native LocalTableScan EP partition differs from its actual full slice");
         } else if (const auto window=std::dynamic_pointer_cast<NativeWindowRDD>(boundary)) {
-            require(current==root && current==window && region.steps.empty(),
-                "native Window EP supports its actual independent global root only");
+            require((current==root || (current==window && native_window_input(*root)==window.get())) &&
+                native_window_input(*current)==window.get(),
+                "native Window EP requires its actual deterministic Project/Filter root chain");
             window->validate();one_to_one(window,window->parent());
             const auto actual=std::dynamic_pointer_cast<const e::window::WindowExec>(physical);
             require(actual && window->window_binding() && actual->partition_spec().empty() &&
@@ -322,7 +327,15 @@ std::vector<Region> regions(const std::shared_ptr<NativeBatchRDD> &root) {
             window->window_binding()->validate(*actual,*window->parent());
             require(window->window_binding()->input_layout()->owner().get()==window->parent().get(),
                 "native Window EP input layout belongs to another RDD");
-            region.parents={scoped_visit(window->parent())};
+            if(current!=window) {
+                // The Window keeps the complete child + function layout. Its
+                // row-local consumer has its own root/output and may be fused
+                // into the same Task by the existing narrow-region selector.
+                gray.erase({scope,window.get()});path.pop_back();region.parents={scoped_visit(window)};
+            } else {
+                require(region.steps.empty(),"native Window root acquired unrelated local steps");
+                region.parents={scoped_visit(window->parent())};
+            }
         } else if (const auto united=std::dynamic_pointer_cast<NativeUnionRDD>(boundary)) {
             require((current==root || (current==united && native_union_input(*root)==united.get())) &&
                 native_union_input(*current)==united.get(),
@@ -637,7 +650,9 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
     };
     for(const auto &region:lineage) {
         const auto owner=std::dynamic_pointer_cast<NativeNarrowRDD>(region.root);
-        if(!owner)continue;
+        // Window upper P/F carries ordinal expression provenance below, not
+        // an ordered-local certificate or globally inferred Alias identity.
+        if(!owner || native_window_input(*owner))continue;
         const auto mapping=native_ordered_local_input_mapping(*owner);
         if(!mapping)continue;
         const auto child=owner->parent()->region()->output(),output=owner->region()->output();
@@ -888,17 +903,18 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         const bool collect_final=collect_body && collect->phase_binding()->scope()==NativeCollectLimitScope::Final;
         const auto limit=std::dynamic_pointer_cast<const e::BaseLimitExec>(region.boundary->region());
         const bool limit_body=limit && region.root==region.boundary;
-        const auto local_owner=std::dynamic_pointer_cast<NativeNarrowRDD>(region.root);
-        const auto local_mapping=local_owner?native_ordered_local_input_mapping(*local_owner):
-            std::optional<std::vector<std::optional<uint32_t>>>{};
-        const bool local_body=region.root==region.boundary && bool(local_mapping);
         const auto window=std::dynamic_pointer_cast<NativeWindowRDD>(region.boundary);
         const bool window_body=window && region.root==window;
+        const bool window_after_cutoff=window && !window_body;
+        const auto local_owner=std::dynamic_pointer_cast<NativeNarrowRDD>(region.root);
+        const auto local_mapping=local_owner && !window_after_cutoff?native_ordered_local_input_mapping(*local_owner):
+            std::optional<std::vector<std::optional<uint32_t>>>{};
+        const bool local_body=region.root==region.boundary && bool(local_mapping);
         const auto aggregate=std::dynamic_pointer_cast<NativeAggregateRDD>(region.boundary);
         const bool aggregate_body=aggregate && region.root==aggregate;
         const bool final_aggregate=aggregate_body && aggregate->phase_binding()->phase()==c::AggregateMode::Final;
         const auto aggregate_shuffle=final_aggregate?std::dynamic_pointer_cast<NativeShuffledRDD>(aggregate->parent()):nullptr;
-        const bool local_after_cutoff=union_after_cutoff || (join && !join_body) || (sort && !sort_body) || (aggregate && !aggregate_body) || (limit && !limit_body) || (topk && !topk_body);
+        const bool local_after_cutoff=union_after_cutoff || window_after_cutoff || (join && !join_body) || (sort && !sort_body) || (aggregate && !aggregate_body) || (limit && !limit_body) || (topk && !topk_body);
         const bool final=ordinal+1==lineage.size();
         const auto layout=std::make_shared<const NativeRDDOutputLayout>(
             native_rdd_output_layout(*region.root,final?storage_output_schema:std::optional<Schema>{}));
@@ -963,7 +979,16 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         } else if(!region.steps.empty()) {
             auto current=local_body?local_owner->parent()->region()->output():
                 source?source->region()->output():region.boundary->region()->output();
-            if(union_after_cutoff) {
+            if(window_after_cutoff) {
+                require(region.parents.size()==1 && native_window_input(*region.root)==window.get(),
+                    "native Window consumer lost its qualified actual cutoff");
+                const auto &parent=outputs.at(region.parents.front());
+                require(parent.layout->owner().get()==window.get() &&
+                    same_attributes(current,parent.layout->business_attributes()) &&
+                    parent.schema==native_rdd_task_output_schema(*window),
+                    "native Window consumer changed its complete common output layout");
+                value_references=passthrough_references(current,input_columns);
+            } else if(union_after_cutoff) {
                 require(region.parents.size()==1 && native_union_input(*region.root)==united.get(),
                     "native Union consumer lost its qualified actual cutoff");
                 const auto &parent=outputs.at(region.parents.front());
@@ -1148,7 +1173,7 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
                 request.inputs[0].ordering=spec.order;
                 // WindowNode deliberately publishes a conservative Single-only
                 // output property. The actual native body restores the PP's
-                // complete child ordering; this root-only profile does not use
+                // complete child ordering. Row-local consumers do not demand
                 // an unproved EP ordering fact or weaken the actual PP.
                 request.kind=p::PhysicalNodeKind::Window;
                 request.selected_node=std::make_shared<p::WindowNode>(description,std::move(spec));
