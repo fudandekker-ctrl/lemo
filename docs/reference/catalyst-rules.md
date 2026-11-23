@@ -3810,3 +3810,9 @@ lightweight沿源lazy val：RuleExecutorSettings追加可选provider，**仅首�
 源dump枚举timeMap的key：只有inc_execution_time_by赋予行资格，delta=0也赋予；只记effective或runs仍参与总数/快照，不产生行。校验失败前已产生的effective事实不能消失，也不能因此当成完整成功调用。dump标题独立累计全部规则的总time/runs，筛选行不丢隐藏名字的总数；reset同时移除计数与presence，时间降序和并发快照边界保持既有适配。没有新增溢出政策或每查询隔离承诺。
 
 [独立测试](../../tests/catalyst/query_execution_metering_test.cpp)走真实RuleExecutor校验失败，核effective保留/无dump行、零时间开放行、独立计数/总标题、reset、四getter、成功行/排序和有界并发累计；与配置接缝同批集中验证，不由两个实现代理重复跑相邻测试。剩余日志外观/更多展示边界留原owner，不将本节统计合同当作完整规划框架或多机认证。
+
+动态配置接线的基础差距已确认：固定Rule.scala:26继承SQLConfHelper，而当前C++Rule仅提供规则名/ID/apply，现已按源组合已有SQLConfHelper（[本批十三项集中验证](../../runs/test-runner/20261123-shared-planner-conf-final/report.json)已覆盖）。不能用每个Analyzer/Optimizer自设provider或构造期拷值替代这个原公共合同。后续须先核定SQLConfHelper/AnalysisException的基础模块依赖，按源补齐共享conf访问，再接Analyzer/Optimizer的每次批次读取；现有默认拒绝保持，未将此差距当作已实现。
+
+固定Analyzer.scala:299–300与Optimizer.scala:49–50也直接混入SQLConfHelper，当前C++对应类已补同一公共继承；与Rule共享原conf访问机制，没有新增每类provider接口。Rule继承/typed getter的增量构建见[增量构建报告](../../runs/dev-prepare/20261123-rule-conf-inheritance/report.json)；新增的Analyzer/Optimizer继承及真实实例scope、异常恢复/动态getter已由[本批十三项集中验证](../../runs/test-runner/20261123-shared-planner-conf-final/report.json)验证，不将前述历史prepare当作新增头文件证据。maximum_iterations消费者仍未切换，正式默认批次与会话安装保持原拒绝边界。
+
+本批共享配置访问由主线程统一公共继承、多个代理分文件补getter和真实Rule/Analyzer/Optimizer合同测试；主线程核对固定源并集中构建/验证和差异自审，未额外运行独立交付review。完整动态fixedPoint及正式settings供给仍未安装，原maximum_iterations字段没有在本批静默改义；共享访问合同已有不等于默认Analyzer/Optimizer或query-context模块闭合。

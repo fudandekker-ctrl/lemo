@@ -45,7 +45,7 @@ struct AnalyzerSettings {
 };
 // Permanent source base, Hybrid entry and default batch order. Unported batch
 // factories reject assembly; concrete checks remain mandatory.
-class Analyzer : public RuleExecutor<LogicalPlan>, public CheckAnalysis {
+class Analyzer : public RuleExecutor<LogicalPlan>, public CheckAnalysis, public SQLConfHelper {
 public:
     explicit Analyzer(std::shared_ptr<CatalogManager> catalog_manager, AnalyzerSettings settings = {})
         : CheckAnalysis(settings.subquery_validation, settings.check_analysis), catalog_manager_(std::move(catalog_manager)), configuration_(std::move(settings)), resolve_random_seed_rule_(std::make_shared<ResolveRandomSeed>()) {}

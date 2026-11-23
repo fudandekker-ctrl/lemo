@@ -41,7 +41,7 @@ struct OptimizerSettings {
 };
 // Optimizer.scala:49-517. The permanent framework, separate from coverage of
 // default batches and their concrete rules. No reduced default optimizer.
-class Optimizer : public RuleExecutor<LogicalPlan> {
+class Optimizer : public RuleExecutor<LogicalPlan>, public SQLConfHelper {
 public:
     explicit Optimizer(std::shared_ptr<CatalogManager> catalog, OptimizerSettings configuration = {})
         : catalog_manager_(std::move(catalog)), configuration_(std::move(configuration)) {}

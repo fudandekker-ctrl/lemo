@@ -192,6 +192,51 @@ protected:
 private:
     const std::shared_ptr<Observe> rule_;
 };
+// Explicit observation host, matching the existing SQLConf scope fixtures.
+class ConfigurationRuntime final : public cspark::sql::internal::SQLConfRuntime {
+public:
+    bool is_scheduler_event_loop_thread() const override { return false; }
+    bool is_testing() const override { return true; }
+};
+void inherited_configuration_scope() {
+    namespace sql = cspark::sql::internal;
+    static_assert(std::is_convertible_v<Analyzer *, SQLConfHelper *>,
+                  "Analyzer publicly exposes its source SQLConfHelper contract");
+    static_assert(std::is_same_v<decltype(std::declval<const Analyzer &>().conf()), sql::SQLConf::Ptr>);
+    sql::SQLConf::set_runtime(std::make_shared<ConfigurationRuntime>());
+    QueryPlanningTracker tracker;
+    AnalyzerFixture analyzer(std::make_shared<Observe>(tracker, false), {});
+    const auto fallback = analyzer.conf();
+    auto outer = std::make_shared<sql::SQLConf>();
+    auto inner = std::make_shared<sql::SQLConf>();
+    const std::string key = "spark.sql.analyzer.maxIterations";
+    outer->set_conf_string(key, "17");
+    inner->set_conf_string(key, "29");
+    sql::SQLConf::with_existing_conf(outer, [&] {
+        check(analyzer.conf() == outer && analyzer.conf()->analyzer_max_iterations() == 17,
+              "preconstructed Analyzer reads the current outer SQLConf");
+        sql::SQLConf::with_existing_conf(inner, [&] {
+            check(analyzer.conf() == inner && analyzer.conf()->analyzer_max_iterations() == 29,
+                  "same Analyzer reads nested SQLConf rather than construction configuration");
+            analyzer.conf()->set_conf_string(key, "31");
+            check(inner->analyzer_max_iterations() == 31 && analyzer.conf()->analyzer_max_iterations() == 31,
+                  "inherited conf exposes live updates to the active SQLConf");
+        });
+        check(analyzer.conf() == outer && analyzer.conf()->analyzer_max_iterations() == 17,
+              "nested SQLConf exit restores outer identity and value");
+        try {
+            sql::SQLConf::with_existing_conf(inner, [&] {
+                check(analyzer.conf()->analyzer_max_iterations() == 31, "nested scope retains its live update");
+                throw std::runtime_error("configuration scope probe");
+            });
+        } catch (const std::runtime_error &error) {
+            check(std::string(error.what()) == "configuration scope probe", "scope failure retains its identity");
+        }
+        check(analyzer.conf() == outer, "exceptional nested exit restores outer SQLConf");
+    });
+    check(analyzer.conf() == fallback, "outer scope exit restores the prior SQLConf");
+    // The process host remains installed; SQLConf rejects a null runtime.
+}
 void analyzer_entry() {
     QueryPlanningTracker tracker;
     auto rule = std::make_shared<Observe>(tracker, false);
@@ -223,6 +268,6 @@ void analyzer_entry() {
 }
 }
 int main() {
-    try { priorities(); lifecycle(); preparation_failures(); analyzer_entry(); std::cout << "Analyzer lifecycle passed\n"; }
+    try { inherited_configuration_scope(); priorities(); lifecycle(); preparation_failures(); analyzer_entry(); std::cout << "Analyzer lifecycle passed\n"; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

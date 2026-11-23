@@ -97,6 +97,50 @@ public:
 auto row() { return std::make_shared<OneRowRelation>(); }
 auto literal(int n) { return std::make_shared<Literal>(duckdb::Value::INTEGER(n)); }
 auto project(Expression::Ptr e) { return std::make_shared<Project>(Project::ProjectList{std::make_shared<Alias>(e, "value")}, row()); }
+// Explicit observation host, matching the existing SQLConf scope fixtures.
+class ConfigurationRuntime final : public cspark::sql::internal::SQLConfRuntime {
+public:
+    bool is_scheduler_event_loop_thread() const override { return false; }
+    bool is_testing() const override { return true; }
+};
+void inherited_configuration_scope() {
+    namespace sql = cspark::sql::internal;
+    static_assert(std::is_convertible_v<Optimizer *, SQLConfHelper *>,
+                  "Optimizer publicly exposes its source SQLConfHelper contract");
+    static_assert(std::is_same_v<decltype(std::declval<const Optimizer &>().conf()), sql::SQLConf::Ptr>);
+    sql::SQLConf::set_runtime(std::make_shared<ConfigurationRuntime>());
+    CustomOptimizer optimizer({});
+    const auto fallback = optimizer.conf();
+    auto outer = std::make_shared<sql::SQLConf>();
+    auto inner = std::make_shared<sql::SQLConf>();
+    const std::string key = "spark.sql.optimizer.maxIterations";
+    outer->set_conf_string(key, "17");
+    inner->set_conf_string(key, "29");
+    sql::SQLConf::with_existing_conf(outer, [&] {
+        check(optimizer.conf() == outer && optimizer.conf()->optimizer_max_iterations() == 17,
+              "preconstructed Optimizer reads the current outer SQLConf");
+        sql::SQLConf::with_existing_conf(inner, [&] {
+            check(optimizer.conf() == inner && optimizer.conf()->optimizer_max_iterations() == 29,
+                  "same Optimizer reads nested SQLConf rather than construction configuration");
+            optimizer.conf()->set_conf_string(key, "31");
+            check(inner->optimizer_max_iterations() == 31 && optimizer.conf()->optimizer_max_iterations() == 31,
+                  "inherited conf exposes live updates to the active SQLConf");
+        });
+        check(optimizer.conf() == outer && optimizer.conf()->optimizer_max_iterations() == 17,
+              "nested SQLConf exit restores outer identity and value");
+        try {
+            sql::SQLConf::with_existing_conf(inner, [&] {
+                check(optimizer.conf()->optimizer_max_iterations() == 31, "nested scope retains its live update");
+                throw std::runtime_error("configuration scope probe");
+            });
+        } catch (const std::runtime_error &error) {
+            check(std::string(error.what()) == "configuration scope probe", "scope failure retains its identity");
+        }
+        check(optimizer.conf() == outer, "exceptional nested exit restores outer SQLConf");
+    });
+    check(optimizer.conf() == fallback, "outer scope exit restores the prior SQLConf");
+    // The process host remains installed; SQLConf rejects a null runtime.
+}
 void native_batch_assembly() {
     BatchProbe unconfigured;
     bool missing_services = false;
@@ -289,7 +333,7 @@ void cte_stats() {
 }
 }
 int main() {
-    try { native_batch_assembly(); exclusion_and_flattening(); real_rule_and_validation(); iterations_and_once(); cte_stats(); }
+    try { inherited_configuration_scope(); native_batch_assembly(); exclusion_and_flattening(); real_rule_and_validation(); iterations_and_once(); cte_stats(); }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
     return 0;
 }

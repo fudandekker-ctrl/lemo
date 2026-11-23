@@ -17,9 +17,10 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "cspark/catalyst/trees/tree_node.hpp"
+#include "cspark/catalyst/sql_conf_helper.hpp"
 
 namespace cspark::catalyst {
-template<class TreeType> class Rule {
+template<class TreeType> class Rule : public SQLConfHelper {
 public:
     using Ptr = typename TreeType::Ptr;
     explicit Rule(std::string canonical_name, bool testing_rules = false)

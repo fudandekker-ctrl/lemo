@@ -103,6 +103,8 @@ const SQLConfModule &SQLConfModule::get() {
     if (state.error) std::rethrow_exception(state.error);
     return *state.value;
 }
+int32_t SQLConf::analyzer_max_iterations() const { return get_conf(*SQLConfModule::get().analyzer_max_iterations); }
+int32_t SQLConf::optimizer_max_iterations() const { return get_conf(*SQLConfModule::get().optimizer_max_iterations); }
 bool SQLConf::ansi_enabled() const { return get_conf(*SQLConfModule::get().ansi_enabled); }
 bool SQLConf::case_sensitive_analysis() const { return get_conf(*SQLConfModule::get().case_sensitive_analysis); }
 int32_t SQLConf::max_to_string_fields() const { return get_conf(*SQLConfModule::get().max_to_string_fields); }

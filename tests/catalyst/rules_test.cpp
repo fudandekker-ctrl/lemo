@@ -21,11 +21,14 @@
 #include "cspark/sql/internal/sql_conf_module.hpp"
 #include <iostream>
 #include <thread>
+#include <type_traits>
 
 namespace {
 using namespace cspark::catalyst;
 class Node : public TreeNode<Node> {};
 using Ptr = Node::Ptr;
+static_assert(std::is_base_of_v<SQLConfHelper, Rule<Node>>,
+    "Spark Rule inherits SQLConfHelper");
 void check(bool value, const std::string &message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action, const std::string &message) {
     try { action(); }
@@ -50,6 +53,7 @@ Ptr number(int value) { return std::make_shared<Number>(value); }
 int value(const Ptr &node) { return dynamic_cast<const Number &>(*node).value; }
 class Change final : public Rule<Node> {
 public:
+    using SQLConfHelper::with_sql_conf;
     Change(std::string name, std::function<Ptr(const Ptr &)> action) : Rule(std::move(name)), action_(std::move(action)) {}
     Ptr apply(const Ptr &node) const override { return action_(node); }
 private:
@@ -284,6 +288,48 @@ void sql_conf_settings_contracts() {
     retained.configuration = {};
     check(weak.expired(), "releasing settings releases captured SQLConf without a cycle");
     runtime->testing = false;
+}
+void rule_sql_conf_inheritance_contracts() {
+    const auto previous = sql::SQLConf::get();
+    const auto &field = *sql::SQLConfModule::get().case_sensitive_analysis;
+    auto outer = std::make_shared<sql::SQLConf>();
+    auto inner = std::make_shared<sql::SQLConf>();
+    outer->set_conf(field, false);
+    inner->set_conf(field, true);
+    // Construct once before entering either scope; apply uses the inherited accessor.
+    Change rule("ScopedSQLConf", [&](const Ptr &plan) {
+        return number(value(plan) + (rule.conf()->case_sensitive_analysis() ? 1 : 0));
+    });
+    check(rule.conf() == previous, "Rule initially resolves the current SQLConf");
+    sql::SQLConf::with_existing_conf(outer, [&] {
+        check(rule.conf() == outer && value(rule.apply(number(4))) == 4,
+            "existing Rule uses outer conf rather than construction-time conf");
+        sql::SQLConf::with_existing_conf(inner, [&] {
+            check(rule.conf() == inner && value(rule.apply(number(4))) == 5,
+                "same Rule follows nested SQLConf identity and typed setting");
+            const auto result = rule.with_sql_conf({{field.key, "false"}}, [&] {
+                check(rule.conf() == inner && !inner->case_sensitive_analysis() &&
+                    !outer->case_sensitive_analysis(), "inherited with_sql_conf changes the active inner scope");
+                return rule.apply(number(4));
+            });
+            check(value(result) == 4 && inner->case_sensitive_analysis() &&
+                value(rule.apply(number(4))) == 5, "Rule helper restores its scoped setting after return");
+            rejects([&] {
+                rule.with_sql_conf({{field.key, "false"}}, [&] {
+                    check(value(rule.apply(number(4))) == 4, "Rule reads temporary conf before failure");
+                    throw std::runtime_error("rule scoped failure");
+                });
+            }, "rule scoped failure");
+            check(rule.conf() == inner && inner->case_sensitive_analysis(),
+                "inherited Rule helper restores the actual conf after failure");
+        });
+        check(rule.conf() == outer && value(rule.apply(number(4))) == 4,
+            "nested SQLConf exit restores the Rule outer conf");
+        outer->set_conf(field, true);
+        check(rule.conf() == outer && value(rule.apply(number(4))) == 5,
+            "same Rule observes later mutations without caching configuration");
+    });
+    check(rule.conf() == previous, "Rule restores the preexisting SQLConf after all scopes");
 }
 void strategy_contracts() {
     TestExecutor executor;
@@ -527,6 +573,6 @@ void tracking_and_logging_contracts() {
 }
 } // namespace
 int main() {
-    try { sql_conf_settings_contracts(); strategy_contracts(); validation_contracts(); ordered_failure_and_success_contracts(); once_recheck_accounting(); rule_id_errors_and_laziness(); tracking_and_logging_contracts(); std::cout << "Catalyst rules contracts passed\n"; return 0; }
+    try { sql_conf_settings_contracts(); rule_sql_conf_inheritance_contracts(); strategy_contracts(); validation_contracts(); ordered_failure_and_success_contracts(); once_recheck_accounting(); rule_id_errors_and_laziness(); tracking_and_logging_contracts(); std::cout << "Catalyst rules contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

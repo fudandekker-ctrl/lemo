@@ -54,6 +54,53 @@ void independent_default() {
     rejects([&] { before->timestamp_type(); }, "native SQL API default TIMESTAMP_LTZ");
     rejects([&] { before->session_local_time_zone(); }, "native SQL API default time zone");
 }
+void iteration_getters() {
+    // Spark 4.0.1 (29434ea766b0fc3c3bf6eaadb43a8f931133649e),
+    // SQLConf.scala:243-248,339-344,5758,5762: independent internal int
+    // entries, default 100, no checkValue, and direct getConf getters.
+    const auto &fields = SQLConfModule::get();
+    check(fields.analyzer_max_iterations->key == "spark.sql.analyzer.maxIterations" &&
+        fields.optimizer_max_iterations->key == "spark.sql.optimizer.maxIterations" &&
+        fields.analyzer_max_iterations != fields.optimizer_max_iterations,
+        "iteration getters have independent source keys");
+    check(SQLConf::get_config_entry(fields.analyzer_max_iterations->key) == fields.analyzer_max_iterations &&
+        SQLConf::get_config_entry(fields.optimizer_max_iterations->key) == fields.optimizer_max_iterations,
+        "iteration fields retain registered typed entry identities");
+    check(!fields.analyzer_max_iterations->is_public && fields.analyzer_max_iterations->version == "3.0.0" &&
+        !fields.optimizer_max_iterations->is_public && fields.optimizer_max_iterations->version == "2.0.0",
+        "iteration entry metadata matches source declarations");
+    static_assert(std::is_same_v<decltype(std::declval<const SQLConf &>().analyzer_max_iterations()), int32_t>);
+    static_assert(std::is_same_v<decltype(std::declval<const SQLConf &>().optimizer_max_iterations()), int32_t>);
+    auto conf = std::make_shared<SQLConf>();
+    check(conf->analyzer_max_iterations() == 100 && conf->optimizer_max_iterations() == 100,
+        "both iteration getters use source default 100");
+    SQLConf::with_existing_conf(conf, [&] {
+        conf->set_conf_string(fields.analyzer_max_iterations->key, "7");
+        check(SQLConf::get()->analyzer_max_iterations() == 7 && SQLConf::get()->optimizer_max_iterations() == 100,
+            "analyzer setting does not change optimizer getter");
+        conf->set_conf_string(fields.optimizer_max_iterations->key, "13");
+        check(SQLConf::get()->analyzer_max_iterations() == 7 && SQLConf::get()->optimizer_max_iterations() == 13,
+            "optimizer setting does not change analyzer getter");
+        conf->set_conf_string(fields.analyzer_max_iterations->key, "0");
+        conf->set_conf_string(fields.optimizer_max_iterations->key, "-2");
+        check(SQLConf::get()->analyzer_max_iterations() == 0 && SQLConf::get()->optimizer_max_iterations() == -2,
+            "iteration getters dynamically accept zero and negative source values");
+        conf->set_conf_string(fields.analyzer_max_iterations->key, "-3");
+        conf->set_conf_string(fields.optimizer_max_iterations->key, "0");
+        check(SQLConf::get()->analyzer_max_iterations() == -3 && SQLConf::get()->optimizer_max_iterations() == 0,
+            "neither iteration entry imposes a positive-value check");
+        rejects([&] { conf->set_conf_string(fields.analyzer_max_iterations->key, "invalid-int"); }, "should be int");
+        rejects([&] { conf->set_conf_string(fields.optimizer_max_iterations->key, "1.5"); }, "should be int");
+        check(SQLConf::get()->analyzer_max_iterations() == -3 && SQLConf::get()->optimizer_max_iterations() == 0,
+            "invalid integer writes preserve both previous iteration settings");
+        conf->unset_conf(*fields.analyzer_max_iterations);
+        check(SQLConf::get()->analyzer_max_iterations() == 100 && SQLConf::get()->optimizer_max_iterations() == 0,
+            "unsetting analyzer restores only its default");
+        conf->unset_conf(*fields.optimizer_max_iterations);
+        check(SQLConf::get()->analyzer_max_iterations() == 100 && SQLConf::get()->optimizer_max_iterations() == 100,
+            "unsetting optimizer restores its default");
+    });
+}
 void values_and_bridge() {
     independent_default();
     auto runtime = std::make_shared<Runtime>();
@@ -61,6 +108,7 @@ void values_and_bridge() {
     auto api = SqlApiConf::get();
     runtime->finish_bootstrap();
     auto sql = SQLConf::get();
+    iteration_getters();
     check(api.get() == static_cast<const SqlApiConf *>(sql.get()) && api->ansi_enabled() == expected_ansi() &&
         api->max_to_string_fields() == 25, "API object bootstrap dynamically enters SQLConf, retaining its own defaults");
     static_assert(std::is_same_v<cspark::catalyst::LegacyBehaviorPolicy, LegacyBehaviorPolicy>);

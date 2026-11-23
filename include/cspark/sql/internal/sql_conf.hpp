@@ -59,6 +59,8 @@ public:
         ExistingScope scope(std::move(conf));
         return std::forward<F>(action)();
     }
+    int32_t analyzer_max_iterations() const;
+    int32_t optimizer_max_iterations() const;
     bool ansi_enabled() const override;
     bool case_sensitive_analysis() const override;
     int32_t max_to_string_fields() const override;
