@@ -1,3 +1,4 @@
+#include "cspark/execution/spark_plan_rdd_backend.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -97,7 +98,9 @@ SparkPlan::Ptr BatchScanExec::do_canonicalize() const {
     return std::make_shared<BatchScanExec>(std::move(output), scan_, runtime_filters_, ordering_, table_, key_grouped_partitioning_);
 }
 SparkPlan::BatchRDDPtr BatchScanExec::do_execute() const {
-    throw c::UnsupportedScanPath("BatchScan requires the distributed native Task input backend");
+    auto result = rdd_backend()->data_source(std::dynamic_pointer_cast<const BatchScanExec>(self()));
+    if (!result) throw std::logic_error("Scan RDD backend returned null");
+    return result;
 }
 SparkPlan::BatchRDDPtr BatchScanExec::do_execute_columnar() const {
     throw c::UnsupportedScanPath("BatchScan requires the distributed native Task input backend");

@@ -397,6 +397,7 @@ cspark_label_tests(resource_1
   transport_endpoint_reuse transport_rpc transport_lifecycle_burst worker_execution worker_node
 )
 cspark_label_tests(resource_2
+  spark_native_rdd
   pg_iceberg_master_scan
   pg_hdfs_iceberg_master_scan_real
   pg_iceberg_tpcds_partition

@@ -809,3 +809,15 @@ QueryExecution.to_rdd已成为正式消费者：先executed_plan()->execute，�
 剩余合同：真实PG Session/API原生语义接线与SparkPlan execute_query的active session/RDDOperationScope、完整默认preparations、SQLExecution ID/事件/取消/cleanup、Task计划编码与跨实例配置传递/恢复、native backend在Stage/Worker下的完整接线。它们继续归原QueryExecution/query-context/执行及调度owner，当前没有经集群恢复/写入提交/JVM验收；本批未改旧CLI生产入口。
 
 固定native Scan供给由[查询装配](planning-kernel.md#native-read-analyzer-与固定-scan-的查询装配)维护：每occurrence独立Scan/Batch，原分片策略和完整覆盖检查后发布InputPartition。typed empty保留一个分片；通用Batch零分片合同不因此改变。输入owner只保存固定事实和片段，不拥有运行Attempt/read pin或替代RDD。
+
+### 按适用节点读取 Planner 后端能力
+
+Aggregation以`optional<AggUtils>`保存真实backend能力：有factory时保留原同一个AggUtils/callback目标，无factory时仅实际匹配Aggregate才拒绝；原normalize也在匹配后检查。JoinSelection同样只在匹配Join后读取四项原native依赖，其余选择流程不变。没有替换七策略列表或给缺失能力填成功/throwing假provider。原非法分区配置仍在SparkPlanner构造时拒绝。这样普通fixed Scan/Filter/Project可使用真实默认Planner而无需无关聚合/Join服务，实际匹配缺能力仍明确失败，不回退旧规划器。固定SparkStrategies.scala的Aggregation/Join分派及相关原suite作为source依据；本批不扩大Aggregate/Join可执行域。
+
+### 真实 Scan / Narrow native RDD
+
+[纯execution backend角色](../../include/cspark/execution/spark_plan_rdd_backend.hpp)由最终prepared clone显式绑定同一query owner；绑定在独立mutex下全树校验后发布，空/冲突/已开始执行拒绝，不复用prepare/subquery锁。Scan、Project、Filter的原do_execute创建真实[NativeDataSourceRDD/NativeNarrowRDD](../../include/cspark/spark_task/native_rdd.hpp)；保留原SparkPlan prepare/wait/canonicalized/LazyTry时序。Narrow是真OneToOneDependency，RDD分区index连续，原非连续split ID留在payload，不强转ID或重新split。
+
+每个RDD只持detached physical clone，避免原SparkPlan的LazyTry缓存与其RDD互持。compute校验同一源partition/TaskContext，编译整个Scan/Filter/Project region到原fragment/finalize/restore，使用同Task Binder；不运行父C++逐算子iterator，不以普通算子间物化替代计算。每次compute从mandatory typed服务取得独占compile session和executor，交原NativeTaskIterator；实际生产Session/Stage/Worker provider仍待生产组合层接入，不把这个限定接口当新调度器。
+
+选中URI先由NativeFixedInputUris类型封闭，required resolver只定位已选文件且保留schema/ranges/数量；未定位状态不可直接传restore。typed input lease由iterator wrapper与提前注册的completion listener共同持有，TaskContext原LIFO先关State再释放lease，覆盖open资源注册后TaskKilled窗口；services/executor/lease不得强持TaskContext。wrapper销毁先关闭inner native stream，后释放读lease。QueryExecution默认Session、LocalRelation/OneRow及其它算子RDD、EP装配仍分别待后续；本批没有旧PP策略再规划。

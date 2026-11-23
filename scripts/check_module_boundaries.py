@@ -9,7 +9,7 @@ ALLOWED = {
     "configuration": {"configuration"},
     "sql": {"sql", "configuration", "rdd"},
     "catalyst": {"catalyst", "sql"},
-    "spark_task": {"spark_task", "execution", "catalyst", "duckdb", "native_planning", "common"},
+    "spark_task": {"spark_task", "execution", "catalyst", "duckdb", "native_planning", "common", "task_backend", "executor", "rdd"},
     "common": {"common"},
     "duckdb": {"duckdb", "common"},
     "client": {"client", "common", "plan", "protocol", "transport"},

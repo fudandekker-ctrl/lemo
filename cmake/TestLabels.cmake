@@ -90,6 +90,7 @@ cspark_label_tests(ut
   spark_native_preparations
   spark_data_source_v2_scan
   spark_native_scan
+  spark_native_rdd
   spark_query_stage
   spark_special_limits
   spark_window_planning
@@ -657,6 +658,7 @@ cspark_label_tests(plan
   spark_native_preparations
   spark_data_source_v2_scan
   spark_native_scan
+  spark_native_rdd
   spark_query_stage
   spark_special_limits
   spark_window_planning

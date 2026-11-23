@@ -1,0 +1,21 @@
+#pragma once
+#include <memory>
+namespace duckdb { class DataChunk; }
+namespace cspark::rdd { template<class T> class RDD; }
+namespace cspark::execution {
+class ProjectExec;
+class FilterExec;
+namespace datasources::v2 { class BatchScanExec; }
+// Query-owned typed execution collaborator, not a planning/strategy callback.
+// Installed on the final prepared physical clone before execute's LazyTry starts.
+// It creates actual RDDs and keeps native compilation and computation outside
+// execution. No default context, Task backend or successful empty fallback.
+class SparkPlanRDDBackend {
+public:
+    using BatchRDDPtr = std::shared_ptr<rdd::RDD<duckdb::DataChunk>>;
+    virtual ~SparkPlanRDDBackend() = default;
+    virtual BatchRDDPtr data_source(std::shared_ptr<const datasources::v2::BatchScanExec>) const = 0;
+    virtual BatchRDDPtr project(std::shared_ptr<const ProjectExec>, BatchRDDPtr parent) const = 0;
+    virtual BatchRDDPtr filter(std::shared_ptr<const FilterExec>, BatchRDDPtr parent) const = 0;
+};
+} // namespace cspark::execution

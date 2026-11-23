@@ -1,3 +1,4 @@
+#include "cspark/execution/spark_plan_rdd_backend.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -81,8 +82,18 @@ SparkPlan::Ptr FilterExec::copy_with_expressions(Expressions expressions) const 
     if(expressions.size()!=1)throw std::invalid_argument("Filter requires one condition");return std::make_shared<FilterExec>(expressions[0],child());
 }
 bool FilterExec::same_parameters(const SparkPlan &plan) const { return condition_->fast_equals(*static_cast<const FilterExec &>(plan).condition_); }
-SparkPlan::BatchRDDPtr ProjectExec::do_execute() const {throw std::logic_error("Project requires the complete DuckDB Task backend");}
-SparkPlan::BatchRDDPtr FilterExec::do_execute() const {throw std::logic_error("Filter requires the complete DuckDB Task backend");}
+SparkPlan::BatchRDDPtr ProjectExec::do_execute() const {
+    auto backend = rdd_backend();
+    auto result = backend->project(std::dynamic_pointer_cast<const ProjectExec>(self()), child()->execute());
+    if (!result) throw std::logic_error("Project RDD backend returned null");
+    return result;
+}
+SparkPlan::BatchRDDPtr FilterExec::do_execute() const {
+    auto backend = rdd_backend();
+    auto result = backend->filter(std::dynamic_pointer_cast<const FilterExec>(self()), child()->execute());
+    if (!result) throw std::logic_error("Filter RDD backend returned null");
+    return result;
+}
 UnionExec::UnionExec(Children children) : children_(std::move(children)) {
     for (const auto &child : children_) if (!child) throw std::invalid_argument("Union requires nonnull children");
 }

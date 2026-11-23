@@ -16,6 +16,9 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/execution/spark_plan.hpp"
+#include "cspark/execution/spark_plan_rdd_backend.hpp"
+#include <algorithm>
+#include <functional>
 #include "cspark/execution/subquery.hpp"
 #include "cspark/catalyst/plans/logical/logical_plan.hpp"
 #include "cspark/catalyst/plans/logical/empty_relation.hpp"
@@ -35,8 +38,43 @@ int32_t new_plan_id() {
         static_cast<int32_t>(static_cast<int64_t>(value) - (int64_t(1) << 32));
 }
 }
-SparkPlan::SparkPlan() : id_(new_plan_id()), execute_rdd_([this] { return do_execute(); }),
-    execute_columnar_rdd_([this] { return do_execute_columnar(); }), execute_broadcast_([this] { return do_execute_broadcast(); }) {}
+SparkPlan::SparkPlan() : id_(new_plan_id()), execute_rdd_([this] {
+    { std::lock_guard<std::mutex> lock(rdd_backend_mutex_); execution_started_ = true; }
+    return do_execute(); }),
+    execute_columnar_rdd_([this] {
+    { std::lock_guard<std::mutex> lock(rdd_backend_mutex_); execution_started_ = true; }
+    return do_execute_columnar(); }), execute_broadcast_([this] {
+    { std::lock_guard<std::mutex> lock(rdd_backend_mutex_); execution_started_ = true; }
+    return do_execute_broadcast(); }) {}
+void SparkPlan::bind_rdd_backend(std::shared_ptr<const SparkPlanRDDBackend> backend) const {
+    if (!backend) throw std::invalid_argument("SparkPlan requires a nonnull RDD backend");
+    std::vector<const SparkPlan *> nodes;
+    std::vector<c::AnyTreeNode::AnyPtr> pending{self()};
+    std::unordered_set<const c::AnyTreeNode *> visited;
+    while (!pending.empty()) {
+        auto tree = std::move(pending.back()); pending.pop_back();
+        if (!visited.insert(tree.get()).second) continue;
+        if (const auto *node = dynamic_cast<const SparkPlan *>(tree.get())) nodes.push_back(node);
+        for (const auto &child : tree->inner_children()) pending.push_back(child);
+        for (const auto &child : tree->display_children()) pending.push_back(child);
+    }
+    // Deterministic whole-tree locking: conflicting bindings never leave a
+    // partially rebound query. Physical children are immutable at this point.
+    std::sort(nodes.begin(), nodes.end(), std::less<const SparkPlan *>{});
+    std::vector<std::unique_lock<std::mutex>> locks;
+    for (auto *node : nodes) locks.emplace_back(node->rdd_backend_mutex_);
+    for (auto *node : nodes) {
+        if (node->execution_started_) throw std::logic_error("SparkPlan RDD binding after execution started");
+        if (node->rdd_backend_ && node->rdd_backend_ != backend)
+            throw std::logic_error("SparkPlan has a conflicting RDD backend");
+    }
+    for (auto *node : nodes) node->rdd_backend_ = backend;
+}
+std::shared_ptr<const SparkPlanRDDBackend> SparkPlan::rdd_backend() const {
+    std::lock_guard<std::mutex> lock(rdd_backend_mutex_);
+    if (!rdd_backend_) throw std::logic_error("SparkPlan native RDD backend unavailable");
+    return rdd_backend_;
+}
 std::shared_ptr<const c::LogicalPlan> SparkPlan::logical_link() const {
     if (auto own = get_tag_value(LOGICAL_PLAN_TAG)) return *own;
     if (auto inherited = get_tag_value(LOGICAL_PLAN_INHERITED_TAG)) return *inherited;

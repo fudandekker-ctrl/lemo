@@ -29,6 +29,7 @@ namespace cspark::connector { class WriterCommitMessage; }
 namespace cspark::catalyst { class LogicalPlan; }
 namespace cspark::execution {
 class ExecSubqueryExpression;
+class SparkPlanRDDBackend;
 class WriteFilesSpec;
 // These are the upstream RDD/Broadcast/commit-message roles, not aliases to
 // an old PhysicalRDDGraph and not a new row codec. Concrete native RDD/backend,
@@ -49,6 +50,9 @@ public:
     virtual catalyst::PartitioningPtr output_partitioning() const;
     virtual std::vector<std::shared_ptr<const catalyst::Distribution>> required_child_distribution() const;
     virtual std::vector<catalyst::SortOrder::Ordering> required_child_ordering() const;
+    // Bind one backend atomically across this final physical tree. Does not
+    // change prepare/wait/canonicalized execution or install a planner.
+    void bind_rdd_backend(std::shared_ptr<const SparkPlanRDDBackend>) const;
     virtual BatchRDDPtr execute() const final;
     virtual BatchRDDPtr execute_columnar() const final;
     // Native type-erasure bridge for generic broadcast delegation by reuse.
@@ -69,6 +73,7 @@ protected:
         wait_for_subqueries();
         return std::forward<Function>(query)();
     }
+    std::shared_ptr<const SparkPlanRDDBackend> rdd_backend() const;
     virtual void prepare_subqueries() const;
     virtual void wait_for_subqueries() const;
     virtual void do_prepare() const {}
@@ -83,6 +88,9 @@ private:
     const int32_t id_;
     mutable std::recursive_mutex preparation_mutex_;
     mutable bool prepared_ = false;
+    mutable std::mutex rdd_backend_mutex_;
+    mutable bool execution_started_ = false;
+    mutable std::shared_ptr<const SparkPlanRDDBackend> rdd_backend_;
     mutable std::vector<std::shared_ptr<const ExecSubqueryExpression>> running_subqueries_;
     const catalyst::LazyTry<BatchRDDPtr> execute_rdd_;
     const catalyst::LazyTry<BatchRDDPtr> execute_columnar_rdd_;
