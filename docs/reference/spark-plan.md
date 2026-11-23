@@ -686,7 +686,7 @@ DuckDB实际核读`LogicalEmptyResult`、`plan_empty_result.cpp`和`PhysicalEmpt
 <a id="range-port-map"></a>
 ## Range实施前源码对应与永久接口清单
 
-本节保留已核定的源码对应；**Range LP/RangeExec与BasicOperators选择已实现，显式分片原生输入已接入独立Task编译接口；非空、显式numSlices=1的真实RDD/Session/EP正在集成验证，完整默认值来源与多slice仍未闭合**。实际核读固定Spark4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：`basicLogicalOperators.scala:892–1115`的companion/Range；`basicPhysicalOperators.scala:416–678`整个RangeExec（含codegen和非codegen）；`SparkStrategies.scala:1040–1041`；`DataFrameRangeSuite.scala`全文及`LogicalPlanSuite.scala:125–150`。这四个主要源/测试文件摘要与固定inventory一致。现有旧`native_planning/physical_range.cpp`是排序的Range Shuffle，不是数值序列RangeExec，不作为可直接复用的算子实现。
+本节保留已核定的源码对应；**Range LP/RangeExec与BasicOperators选择已实现，显式分片原生输入已接入独立Task编译接口；非空、显式numSlices=1的真实RDD/Session/EP已通过限定执行验证，完整默认值来源与多slice仍未闭合**。实际核读固定Spark4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：`basicLogicalOperators.scala:892–1115`的companion/Range；`basicPhysicalOperators.scala:416–678`整个RangeExec（含codegen和非codegen）；`SparkStrategies.scala:1040–1041`；`DataFrameRangeSuite.scala`全文及`LogicalPlanSuite.scala:125–150`。这四个主要源/测试文件摘要与固定inventory一致。现有旧`native_planning/physical_range.cpp`是排序的Range Shuffle，不是数值序列RangeExec，不作为可直接复用的算子实现。
 
 | Spark源结构 / 合同 | 当前结构 | 必要适配与实施入口 |
 |---|---|---|
@@ -696,7 +696,7 @@ DuckDB实际核读`LogicalEmptyResult`、`plan_empty_result.cpp`和`PhysicalEmpt
 | RangeExec(range)及derived字段 | [RangeExec](../../include/cspark/execution/range_exec.hpp)及BasicOperators已有选择；query-owned缺省值用显式optional快照交接 | 保留range为源构造身份，start/end/step/numElements/output为derived字段。C++将源隐含session配置作为查询快照显式交接，不能因缺值写入1或200；复制和canonical需保留同一查询来源 |
 | outputOrdering/outputPartitioning | 已有SortOrder、RangePartitioning、Single/Unknown可承接 | numElements>0时，numSlices=1为Single，否则RangePartitioning(order,numSlices)；全局空范围Unknown(0)。保留正/负step方向，不声明native层尚未证明的顺序保证 |
 | 非codegen分区边界与安全margin | 当前Stage/Task无永久Range输入描述 | 原式为start+(i*numElements/numSlices)*step及下一边界，BigInt计算后饱和到int64边界。只提取为任务区间元信息，不实现C++逐值循环；numSlices大于元素数时允许空区间，不能擅自改成min(numSlices,rowCount) |
-| 原inputRDD/doExecute、metrics/中断 | 非空显式单slice正在接入真实NativeRangeRDD/EP，尚未验证 | 非空范围保留numSlices个分区，空范围emptyRDD；以后按既有Task权威展开。原Java循环、UnsafeRow、codegen和指标不得伪装成已迁移；完整生成交给DuckDB，未接通的动作继续拒绝 |
+| 原inputRDD/doExecute、metrics/中断 | 非空显式单slice已接真实NativeRangeRDD/EP并通过限定验证 | 非空范围保留numSlices个分区，空范围emptyRDD；以后按既有Task权威展开。原Java循环、UnsafeRow、codegen和指标不得伪装成已迁移；完整生成交给DuckDB，未接通的动作继续拒绝 |
 
 ### 默认并行度是配置来源合同
 
@@ -729,7 +729,7 @@ DuckDB实际核读`LogicalEmptyResult`、`plan_empty_result.cpp`和`PhysicalEmpt
 
 [逻辑实现](../../src/catalyst/plans/logical/range.cpp)采用原六字段及BigInt公式，保留方向不符时可能为负的numElements、long可表示性判断和每片ceil上界。min/max统计使用BigInt中间结果及明确64-bit wrap，避免C++有符号溢出；只计算规划统计，不产生数据行。输出默认为新ExprId的非空BIGINT id；newInstance刷新输出，copy/canonical沿正式树机制。源表达式构造重载与toSQL/源simpleString格式仍待补，不能将numeric构造已支持扩写成前端参数绑定完成。
 
-[物理实现](../../src/execution/range_exec.cpp)保留range为源Product身份，查询默认值快照仅供derived numSlices与复制使用，不额外进入该身份。BasicOperators无默认快照且LP无显式numSlices时抛错，显式值可独立规划；无猜测1或200。非空整体范围按源保留所有切片，包括空片；partition_bounds使用BigInt ordinal式及safe margin，检查Task索引与正分片数，全局空范围拒绝生成不存在的Task边界。RangeExec::execute现交真实typed backend；非空显式单slice路径正沿[RDD/EP](rdd-core.md#native-range-rdd)验证，空域、多slice及缺省slice执行仍拒绝；显式分片原生生成接口见下节。
+[物理实现](../../src/execution/range_exec.cpp)保留range为源Product身份，查询默认值快照仅供derived numSlices与复制使用，不额外进入该身份。BasicOperators无默认快照且LP无显式numSlices时抛错，显式值可独立规划；无猜测1或200。非空整体范围按源保留所有切片，包括空片；partition_bounds使用BigInt ordinal式及safe margin，检查Task索引与正分片数，全局空范围拒绝生成不存在的Task边界。RangeExec::execute现交真实typed backend；非空显式单slice路径已沿[RDD/EP](rdd-core.md#native-range-rdd)完成限定验证，空域、多slice及缺省slice执行仍拒绝；显式分片原生生成接口见下节。
 
 StatisticsOptions加入源SQLConf的histogram_enabled=false、histogram_num_bins=254配置快照字段。当前非零numElements且开启直方图明确拒绝，零count沿源提前返回零统计；直方图函数及配置解析资格仍是所属optimizer/statistics模块待办，不将未实现路径静默当成禁用。
 
@@ -948,6 +948,6 @@ Worker已有typed-empty输入及零external-source fragment，通常不需先增
 BaseLimit的b6cc6058固定快照独立审查确认一项P2：实际Sort(k)→Project(k AS renamed,v)→Limit在外层只Sort(v)时，旧EP没有沿直接Alias交接原ordering fact。[真实默认Session回归](../../runs/test-runner/20261123-native-limit-alias-regression/report.json)已准确复现缺失actual Sort fact的拒绝；现有外Sort全部列的场景不能替代该反例。修订沿原ordered Local直接引用/ValueId与native输入恢复机制实现，保原Slice排序需求及codec角色；[九项集中](../../runs/test-runner/20261124-native-limit-alias-fix/report.json)全部通过，另[重复Alias收尾](../../runs/test-runner/20261124-native-limit-alias-duplicates-r2/report.json)通过13场景＋重放/56selected。首个duplicate夹具错误强制选择特定别名，改为允许原AliasAware提供任一已证明等价别名，数值与公开ExprId/ordinal仍严格校验。2d15eb87修订固定快照独立复审确认原P2关闭、未发现新增可操作问题（未自行运行测试）。该修订计原BaseLimit行为批，不独立增加批次；取消恢复及完整P/F排序组合未据此验证。
 
 
-2026-11-24 Range资格扩展的既有pipeline回归暴露Sort原批遗漏消费者：公共physical fragment校验已要求PartitionLocal Sort使用39/40，但旧native region program工厂仅为Limit/ordered P/F设置local_pipeline，未读取SortSpec.scope。现按同一实际typed SortSpec补齐，公共完整角色校验保持；固定SortExec.scala:49–56,107–125的分区内排序/全局先满足分布为依据，不新增排序实现或codec。该修订计原Sort交接，不独立累加迁移批次；[三项收尾](../../runs/test-runner/20261124-native-sort-range-role/report.json)通过，复审待补。
+2026-11-24 Range资格扩展的既有pipeline回归暴露Sort原批遗漏消费者：公共physical fragment校验已要求PartitionLocal Sort使用39/40，但旧native region program工厂仅为Limit/ordered P/F设置local_pipeline，未读取SortSpec.scope。现按同一实际typed SortSpec补齐，公共完整角色校验保持；固定SortExec.scala:49–56,107–125的分区内排序/全局先满足分布为依据，不新增排序实现或codec。该修订计原Sort交接，不独立累加迁移批次；[三项收尾](../../runs/test-runner/20261124-native-sort-range-role/report.json)通过，5ba9a2fb固定快照独立复审未发现可操作问题（未自行运行测试）。
 
 上述补验进一步准确复现已选RangeShuffle Sort冲突：[节点6/kind20/expected_local1/format33/selected_range1](../../runs/test-runner/20261124-native-sort-role-diagnostic/report.json)。真实Range父Exchange产生的Sort亦为PartitionLocal，但必须用原RangeSort codec及隐藏bucket/完整键证明，不能统一为39/40。现producer与公共guard仅按真实request.kind+RangeRole::Sort区分该角色，保留后续Range合同精确映射比较及原39/40双向校验，不从输出format推测所需role；普通local Sort的factory补齐亦保留。
