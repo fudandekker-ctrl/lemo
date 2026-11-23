@@ -407,3 +407,14 @@ NativeReadSession的原Aggregation现在有实际强Connection的factory与按�
 
 
 零列行域接入后的[真实PG补验](../../runs/test-runner/20261123-native-zero-column-pg/report.json)保原四窄读和六聚合，另加pure global COUNTSTAR及同一输入相关空过滤；结果分别为实际11行计数和0，两条Explain均2Stage/3map+1reducer。底层真实Project(empty)未用COUNT(v)伪引用替代；原COUNT(1)/SUM、跨宽度比较及无hint Join的0A000与拒绝后恢复保持。[逐查询证据](../../runs/pg-resident-s464y63h/spark-read-acceptance.json)及[正式夹具清理](../../runs/pg-resident-s464y63h/frontend/fixture-cleanup.json)保留；5s RPC配置与默认500ms已知限制不变。e56c5471固定快照独立静态审查未发现可操作问题（未自行运行测试），未将borrowedroot proof扩展为持久认证。
+
+
+<a id="pg-terminal-到现有-topkcollectlimit-执行链"></a>
+### PG terminal 到现有 TopK/CollectLimit 执行链
+
+当前永久LP adapter已接单固定源正LIMIT/OFFSET及直接投影属性排序，身份映射、构造次序、固定Spark依据和拒绝域统一见[terminal owner](planning-kernel.md#native-pg-terminal-clauses)。这是现有PG NativeQuery描述进入原NativeReadPlanningApplication/Session/QueryExecution的兼容适配；不新增前端、协议、Stage、Attempt或结果权威，也不切换生产默认duckdb路径。原显式--planning-engine spark及拒绝无旧链回退保持；TopK/CollectLimit的限定RDD/EP执行证据按各自owner保留，本次PG运行只补以下正式交接，不升级这些owner的未覆盖域。
+
+[正式spark-read夹具](../../scripts/pg_spark_read.py)增加三条有序切片及一条无序Collect切片，[本次产品构建](../../runs/dev-prepare/20261124-native-pg-terminal/report.json)、[五项C++/工程聚焦](../../runs/test-runner/20261124-native-pg-terminal/report.json)及[正式PG spark-read](../../runs/test-runner/20261124-native-pg-terminal-entry/report.json)均通过，**独立审查仍待完成**。新增查询覆盖多键方向/NULL顺序、输出重排与刻意交错的公开标签、同值重复公开user_id标签、NULL过滤及LIMIT/OFFSET；有序结果与独立DuckDB完整序列比较，无序只断言合法数量和输入子袋，不把oracle任意行序当合同。逐条核PG RowDescription标签/顺序、native/fallback-disabled及实际规划3map+1Final域；隐藏键/复杂键/WITH TIES实际均0A000，全部拒绝后有序读再次通过。复用原输入/双Worker/资源和RPC预算，不新增trace或把EXPLAIN等同selected Attempt证据。取消/故障/恢复、多进程/多机及AQE仍无本次实证。
+
+
+正式PG新增terminal case1/2/3的有序结果分别4/5/2行，完整序列与独立DuckDB oracle相同；case2的公开标签按user_id/amount/user_id原序交付，源列身份没有被刻意交错的显示名或重复标签改写。case4无序结果4行，只核合法输入子袋和计数；四条EXPLAIN均为native/Spark SQLExecutionRDD/fallback-disabled、2Stage/3map+1Final。这里EXPLAIN只证明本次编译的任务域，没有新增selected Attempt trace；[TopK下层网络](rdd-core.md#native-take-ordered-rdd)的selected证明不混称为PG trace。成功PG夹具沿原runner自动清理，原日志/报告保留；本地双Worker不代表物理多机，也不等于默认生产规划入口切换。原5s测试RPC预算和默认500ms已知限制保持。

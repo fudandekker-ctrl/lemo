@@ -359,7 +359,7 @@ Worker 的 [native_plan.cpp](../../src/executor/native_plan.cpp) 通过 `Logical
 
 固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`依据：已核读basicLogicalOperators.scala的Project/Filter/Join/SubqueryAlias合同、LogicalPlanSuite的真实节点遍历/流标记、DataSourceV2Relation.scala:43–65及Table.java:43–85。此处是PG适配，未移植Spark parser；AstBuilder的查询结果/关系包装入口仅作分层参照，不宣称已搬完整parser或其suite。复用已有永久节点及DuckDB类型/比较绑定，不另造operator树。
 
-**目前覆盖：** 单SELECT block、Existing来源、Inner/Left/Right/Full Join树、Filter、Project和无来源OneRowRelation；标量为Column、整数字面量、typed NULL、Boolean/Text字面量、二元And/Or、IsNull/IsNotNull及=/< /<=/>/>=比较。比较操作数需已同型，由既有CatalystExpressionCompiler安装真实DuckDB类型事实。其余函数/算术/Cast、类型协调、Aggregate/Window、Sort/Limit、集合/子查询/Values/生成器等在该入口明确拒绝；其它模块已有同名节点不表示本adapter已支持。所有重建前先走现有NativeQuery验证，无旧planner或Gather回退。
+**目前覆盖：** 单SELECT block、Existing来源、Inner/Left/Right/Full Join树、Filter、Project和无来源OneRowRelation；标量为Column、整数字面量、typed NULL、Boolean/Text字面量、二元And/Or、IsNull/IsNotNull及=/< /<=/>/>=比较。比较操作数需已同型，由既有CatalystExpressionCompiler安装真实DuckDB类型事实。普通COUNT的限定Aggregate交接已有[独立合同及PG证据](catalyst-catalog.md#pg-count-到原两阶段聚合的交接)；本次单固定源正LIMIT及直接输出属性ORDER BY的[terminal LP适配](#native-pg-terminal-clauses)已接入，产品构建及限定聚焦/PG运行已通过，独立审查待完成。其余函数/算术/Cast、类型协调、Window、未覆盖Aggregate/Sort/Limit、集合/子查询/Values/生成器等在该入口明确拒绝；其它模块已有同名节点不表示本adapter已支持。所有重建前先走现有NativeQuery验证，无旧planner或Gather回退。
 
 **身份与数据边界：** NativeQueryInput.source是全局来源描述ID；Join leaf source及BoundExpression.relation_id是当前block内的1-based occurrence，column_id是schema字段ID，三者不能混用。每个输入构造真实DataSourceV2Relation/SubqueryAlias和独立ExprId；列查找按occurrence/fieldID再校验当前可见ExprId，不重新按名称绑定。外连接之后从永久Join.output取其nullable属性。每个PG投影目标包装为永久Alias并分配输出身份；不同输入的同名列、同表多次出现及不同构建不合并身份。此为PG target输出映射，不声称与Spark parser的显式/隐式alias树完全相同。
 
@@ -371,9 +371,20 @@ ReadBuilder新增测试覆盖同源多occurrence、fresh builder、原query变�
 
 **后续主干：** 按原Analyzer/Optimizer/QueryExecution组装接入本LP，安装真实Table/Scan provider并统一来源/权限/snapshot交接，再接永久Planner和Stage/Task。完整迁移验收前不切生产默认入口，也不把旧小LP继续当长期结构扩展。未覆盖scalar/关系族归本adapter待办，完成须复用对应永久节点及DuckDB绑定、验证ID/NULL/类型与拒绝行为；无需把每个非阻塞函数补齐才推进catalog/阶段接口。
 
-本入口保留现有NativeQuery的Schema唯一名校验；重名输出目前在ingress校验阶段拒绝，未绕过wire合同。永久Catalyst节点本身可表达重名，是否需修改PG输出名投影/描述交接须沿原查询协议owner核查并单独实现，影响是本入口尚不能接收该类描述；完成条件是明确PG显示名与内部列身份、原协议验证及结果schema交接，不能靠删除校验放行。
+本入口保留现有NativeQuery内部Schema唯一名校验；直接构造重名内部字段的描述仍在ingress拒绝。该限制不等于PG公开结果重名被拒绝：[原PG适配](../../src/frontend/pg/plan_adapter.c)的native_field/native_target_fields按输出位置产生唯一__pg_col_N内部名，公开标签由原PG结果描述交接，不参与内部ExprId绑定。既有[PG COUNT验收](catalyst-catalog.md#pg-count-到原两阶段聚合的交接)包含三个相同duplicate公开标签并核RowDescription；本次未修改前端、wire或Schema校验。永久Catalyst属性仍各自保留实际ExprId/ordinal，不能以公开标签相同合并身份。
 
 三元及更多BoolExpr.args当前明确拒绝（现有PG owned描述与validator允许多元，adapter仅接二元）；影响是该入口尚不能接多条件合取/析取的此种描述，归ingress标量适配待办。完成时按固定Spark的二元节点组成机制转换并验证求值顺序、NULL与深度，不新建n元临时算子，也不扩大本批实现。
+
+<a id="native-pg-terminal-clauses"></a>
+### PG terminal clauses 到永久 LP
+
+2026-11-24 当前[Builder::terminal](../../src/native_planning/catalyst_query.cpp)已接入单个固定输入、非聚合/Join terminal的正LIMIT及可选非负OFFSET；[产品构建](../../runs/dev-prepare/20261124-native-pg-terminal/report.json)已通过；[五项C++/工程聚焦](../../runs/test-runner/20261124-native-pg-terminal/report.json)及[正式PG spark-read](../../runs/test-runner/20261124-native-pg-terminal-entry/report.json)通过，**独立审查待完成**。有序首域要求每个ORDER BY是已出现在实际直接投影中的Column，可保重排、别名、同值多投影、多键独立ASC/DESC与NULL顺序。其构造从真实Project开始，按global Sort→Offset→原Limit::apply形成永久节点；无序正LIMIT沿同一helper省略Sort，不注入排序或强制TopK。原SpecialLimits选择、严格阈值与fallback不变，后续[TopK](rdd-core.md#native-take-ordered-rdd)/[CollectLimit](rdd-core.md#native-collect-limit-rdd)仍拥有各自执行域；LP构造不代表策略fallback的所有执行形状已经接通。
+
+PG已解析排序表达式的来源occurrence/column_id先经既有scalar映射取得真实源AttributeReference，再按ExprId匹配Project中直接Alias.child，绑定到对应Alias.to_attribute()。同源值有多个投影时选第一个真实直接输出，保留其它输出各自ExprId；不按输出名、相同类型或ordinal猜测排序列。原native bind_order对实际Project输出核验比较事实；本增量不重做PG名称解析。uint64计数在转换INTEGER literal前校验limit>0及limit+offset≤INT32_MAX，不在C++重算行值或实现候选排序。
+
+实际核读固定Spark4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的AstBuilder.scala:1257–1268、1304–1323：query输出之后添加global Sort，再Offset，最后Limit；ResolveReferencesInSort.scala:53–69先按真实child.output解析，缺失属性才补列并在Sort外投影回原输出。这里复用已绑定PG源身份与永久节点，未移植Spark parser；缺失属性补列机制、隐藏排序键、复杂排序表达式、聚合/Join terminal、WITH TIES、无界ORDER BY、offset-only/LIMIT ALL、零LIMIT、超INTEGER范围及source-free/零分区仍拒绝。相关后续归本adapter及[零域owner](spark-plan.md#source-free-zero-partition-boundary)，不能因C++ TopK已支持最终丢键就宣称PG隐藏键已接。
+
+[现有ingress单测](../../tests/native_planning/catalyst_query_test.cpp)新增LP形状/计数、误导标签下的真实ExprId、重复同值独立输出、方向/NULL、native order编译、无序LIMIT和拒绝边界；[正式spark-read场景](../../scripts/pg_spark_read.py)新增四条代表查询及拒绝后的有序读，保原双Worker、三源occurrence、NULL/重复数据与5s RPC预算。本次五项选择通过，其中ingress/native_read_planning/SpecialLimits/模块四主项及documentation六cases均通过；正式PG代表查询亦已通过，逐查询结果与限制归[应用owner](catalyst-catalog.md#pg-terminal-到现有-topkcollectlimit-执行链)。EXPLAIN的2Stage/3map+1Final只证明规划域，不是selected Attempt运行证据，region封装下也不能仅凭其顶层摘要声称实际TopK/Collect节点身份；该执行证明仍由原RDD/EP测试承担。
 
 ### 固定来源分片输入域
 

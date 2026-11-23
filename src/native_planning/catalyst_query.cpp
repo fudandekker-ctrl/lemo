@@ -8,6 +8,7 @@
 #include "cspark/duckdb/types.hpp"
 #include "cspark/catalyst/catalog/catalog_v2_util.hpp"
 #include <map>
+#include <limits>
 #include <set>
 namespace cspark {
 namespace c=catalyst;
@@ -23,7 +24,7 @@ public:
         require(!query.native_analysis_only,"Catalyst ingress rejects analysis-only metadata templates");
         require(query.native_blocks.size()==1 && query.native_root==1,"Catalyst ingress query blocks are not yet supported");
         const auto &block=query.native_blocks[0];
-        require(block.kind==NativeQueryKind::Select && !block.having && block.grouping_sets.empty() && !block.distinct && block.distinct_on.empty() && block.windows.empty() && block.subqueries.empty() && !block.project_set && block.order.empty() && !block.has_slice && !block.with_ties && !block.materialized && block.parent==0,
+        require(block.kind==NativeQueryKind::Select && !block.having && block.grouping_sets.empty() && !block.distinct && block.distinct_on.empty() && block.windows.empty() && block.subqueries.empty() && !block.project_set && !block.with_ties && !block.materialized && block.parent==0,
             "Catalyst ingress relational shape is not yet supported");
         require(block.aggregation || (block.groups.empty() && block.aggregates.empty()),
             "Catalyst ingress aggregate descriptors require an Aggregate scope");
@@ -87,9 +88,53 @@ public:
         }
         if (block.aggregation) require(!used_aggregate_slots_.empty(),
             "Catalyst ingress Aggregate output requires a referenced COUNT slot");
-        return std::make_shared<c::Project>(std::move(projections),root);
+        auto project=std::make_shared<c::Project>(std::move(projections),root);
+        return terminal(block,std::move(project));
     }
 private:
+    c::LogicalPlan::Ptr terminal(const NativeQueryBlock &block,std::shared_ptr<const c::Project> project) {
+        if(block.order.empty() && !block.has_slice)return project;
+        require(block.inputs.size()==1 && !block.aggregation &&
+            (block.joins.empty() || (block.joins.size()==1 && block.join_root==1 &&
+             block.joins[0].source==1 && !block.joins[0].condition)),
+            "Catalyst ingress terminal clauses require one nonaggregate fixed input");
+        require(block.has_slice && block.limit && *block.limit>0,
+            "Catalyst ingress terminal clauses require a positive LIMIT");
+        const auto maximum=uint64_t(std::numeric_limits<int32_t>::max());
+        require(*block.limit<=maximum && block.offset<=maximum-*block.limit,
+            "Catalyst ingress terminal LIMIT plus OFFSET exceeds INTEGER bounds");
+        c::LogicalPlan::Ptr result=project;
+        if(!block.order.empty()) {
+            const auto input=project->child()->output();const auto output=project->output();
+            CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(output));
+            c::SortOrder::Ordering order;
+            for(const auto &key:block.order) {
+                require(key.expression && key.expression->kind==ExpressionKind::Column && key.expression->children.empty(),
+                    "Catalyst ingress ORDER BY requires an actual direct projected attribute");
+                const auto source=std::dynamic_pointer_cast<const c::AttributeReference>(scalar(key.expression,input));
+                require(bool(source),"Catalyst ingress ORDER BY source is not an actual attribute");
+                c::AttributePtr selected;
+                for(size_t i=0;i<project->project_list().size();++i) {
+                    const auto alias=std::dynamic_pointer_cast<const c::Alias>(project->project_list()[i]);
+                    const auto reference=alias?std::dynamic_pointer_cast<const c::AttributeReference>(alias->child()):nullptr;
+                    if(reference && reference->expr_id()==source->expr_id()) { selected=output[i];break; }
+                }
+                require(bool(selected),"Catalyst ingress hidden ORDER BY attributes are not yet supported");
+                // PG has already resolved its source occurrence/column ID. Resolve
+                // that actual value to Project output, never an alias label/slot.
+                order.push_back(compiler.bind_order(std::make_shared<c::SortOrder>(selected,
+                    key.descending?c::SortDirection::descending():c::SortDirection::ascending(),
+                    key.nulls_first?c::NullOrdering::nulls_first():c::NullOrdering::nulls_last())));
+            }
+            result=std::make_shared<c::Sort>(std::move(order),true,result);
+        }
+        // Spark AstBuilder.withQueryResultClauses: query Project, global Sort,
+        // Offset, then Limit.apply (GlobalLimit(LocalLimit(...))). The original
+        // strategy owns upper=limit+offset and its fallback threshold.
+        if(block.offset)result=std::make_shared<c::Offset>(std::make_shared<c::Literal>(
+            d::Value::INTEGER(int32_t(block.offset))),result);
+        return c::Limit::apply(std::make_shared<c::Literal>(d::Value::INTEGER(int32_t(*block.limit))),result);
+    }
     c::LogicalPlan::Ptr aggregate(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &child) {
         const auto input=child->output();
         c::LogicalPlan::Expressions groups;

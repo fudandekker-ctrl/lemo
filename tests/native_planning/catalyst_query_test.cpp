@@ -3,6 +3,8 @@
 #include "cspark/native_planning/catalyst_aggregate.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "cspark/catalyst/analysis/check_analysis.hpp"
+#include "cspark/catalyst/expressions/literal.hpp"
+#include <limits>
 #include "../native_query_fixture.hpp"
 #include <duckdb.hpp>
 #include <iostream>
@@ -39,7 +41,82 @@ void scan_filter_project(d::Connection &connection) {
     auto duplicates=query;test::query_outputs(duplicates,{{"duplicate",text},{"duplicate",key}});rejects([&] { build_catalyst_query(connection,duplicates); },"invalid/duplicate column");
     auto nary=query;auto conjunction=std::make_shared<BoundExpression>(*query.native_blocks[0].filter);conjunction->kind=ExpressionKind::And;conjunction->name.clear();conjunction->children={query.native_blocks[0].filter,query.native_blocks[0].filter,query.native_blocks[0].filter};nary.native_blocks[0].filter=conjunction;rejects([&] { build_catalyst_query(connection,nary); },"boolean arity");
     auto scalar_query=query;test::query_outputs(scalar_query,{{"sum",arithmetic_expression(ExpressionKind::Add,key,integer_expression(1))}});rejects([&] { build_catalyst_query(connection,scalar_query); },"scalar family");
-    auto unsupported=query;unsupported.native_blocks[0].order.push_back({key,false,false});rejects([&] { build_catalyst_query(connection,unsupported); },"relational shape");
+    auto unsupported=query;unsupported.native_blocks[0].order.push_back({key,false,false});rejects([&] { build_catalyst_query(connection,unsupported); },"positive LIMIT");
+}
+void terminal_clauses(d::Connection &connection) {
+    const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true}};
+    auto query=test::scan_query_fixture("terminal_source",TableDefinition({},schema));
+    const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
+    // Two direct projections of one source value have distinct public ExprIds.
+    // The second source value deliberately has a misleading output label.
+    test::query_outputs(query,{{"k",value},{"chosen",key},{"again",key}});
+    auto &block=query.native_blocks[0];block.has_slice=true;block.limit=5;block.offset=3;
+    for(bool descending:{false,true})for(bool nulls_first:{false,true}) {
+        block.order={{key,descending,nulls_first},{value,!descending,!nulls_first}};
+        const auto plan=build_catalyst_query(connection,query);
+        const auto global=std::dynamic_pointer_cast<const c::GlobalLimit>(plan);
+        const auto local=global?std::dynamic_pointer_cast<const c::LocalLimit>(global->child()):nullptr;
+        const auto offset=local?std::dynamic_pointer_cast<const c::Offset>(local->child()):nullptr;
+        const auto sort=offset?std::dynamic_pointer_cast<const c::Sort>(offset->child()):nullptr;
+        const auto project=sort?std::dynamic_pointer_cast<const c::Project>(sort->child()):nullptr;
+        check(global && local && offset && sort && project && plan->resolved() && sort->global(),
+            "PG terminal LP is GlobalLimit(LocalLimit(Offset(Sort(Project))))");
+        const auto count=std::dynamic_pointer_cast<const c::Literal>(global->limit_expr());
+        const auto local_count=std::dynamic_pointer_cast<const c::Literal>(local->limit_expr());
+        const auto skip=std::dynamic_pointer_cast<const c::Literal>(offset->offset_expr());
+        check(count && local_count && skip && count->data_type()==d::LogicalType::INTEGER &&
+            count->value().GetValue<int32_t>()==5 && local_count->value().GetValue<int32_t>()==5 &&
+            skip->value().GetValue<int32_t>()==3,"PG counts remain count/skip, not an eagerly inflated upper");
+        const auto output=project->output();
+        const auto first=std::dynamic_pointer_cast<const c::AttributeReference>(sort->order()[0]->child());
+        const auto second=std::dynamic_pointer_cast<const c::AttributeReference>(sort->order()[1]->child());
+        check(first && second && first->expr_id()==output[1]->expr_id() && second->expr_id()==output[0]->expr_id() &&
+            first->expr_id()!=output[2]->expr_id(),"ORDER keys use actual direct projection identity, never matching labels");
+        check(sort->order()[0]->direction().is_ascending()==!descending &&
+            sort->order()[0]->null_ordering().is_nulls_first()==nulls_first &&
+            sort->order()[1]->direction().is_ascending()==descending &&
+            sort->order()[1]->null_ordering().is_nulls_first()==!nulls_first,
+            "PG explicit per-key direction and NULL ordering survive independently");
+        CatalystExpressionCompiler compiler(connection,c::AttributeSeq(output));
+        for(const auto &order:sort->order()) {
+            check(order->native_binding() && order->binding_matches_input(),"PG Sort keys are qualified at real output");
+            (void)compiler.compile_order(*order);
+        }
+    }
+    auto plain=query;plain.native_blocks[0].order.clear();plain.native_blocks[0].offset=0;
+    const auto plain_global=std::dynamic_pointer_cast<const c::GlobalLimit>(build_catalyst_query(connection,plain));
+    const auto plain_local=std::dynamic_pointer_cast<const c::LocalLimit>(plain_global->child());
+    check(plain_local && std::dynamic_pointer_cast<const c::Project>(plain_local->child()),
+        "unsorted positive LIMIT uses the same original Limit.apply with no invented Sort/Offset");
+    auto boundary=plain;boundary.native_blocks[0].limit=uint64_t(std::numeric_limits<int32_t>::max());
+    check(bool(build_catalyst_query(connection,boundary)),"INTEGER maximum stays available to original strategy fallback");
+    boundary.native_blocks[0].offset=1;
+    rejects([&]{build_catalyst_query(connection,boundary);},"LIMIT plus OFFSET exceeds INTEGER bounds");
+    boundary.native_blocks[0].offset=0;boundary.native_blocks[0].limit=uint64_t(std::numeric_limits<int32_t>::max())+1;
+    rejects([&]{build_catalyst_query(connection,boundary);},"INTEGER bounds");
+    for(bool ordered:{false,true}) {
+        auto zero=query;if(!ordered)zero.native_blocks[0].order.clear();zero.native_blocks[0].limit=0;
+        rejects([&]{build_catalyst_query(connection,zero);},"positive LIMIT");
+        auto unbounded=zero;unbounded.native_blocks[0].limit.reset();
+        rejects([&]{build_catalyst_query(connection,unbounded);},"positive LIMIT");
+    }
+    auto order_only=query;order_only.native_blocks[0].has_slice=false;order_only.native_blocks[0].limit.reset();order_only.native_blocks[0].offset=0;
+    rejects([&]{build_catalyst_query(connection,order_only);},"positive LIMIT");
+    auto hidden=query;test::query_outputs(hidden,{{"payload",value}});hidden.native_blocks[0].order={{key,false,false}};
+    rejects([&]{build_catalyst_query(connection,hidden);},"hidden ORDER BY");
+    auto complex=query;complex.native_blocks[0].order={{arithmetic_expression(ExpressionKind::Add,key,integer_expression(1)),false,false}};
+    rejects([&]{build_catalyst_query(connection,complex);},"direct projected attribute");
+    auto wrong=query;auto unknown=std::make_shared<BoundExpression>(*key);unknown->column_id=999;wrong.native_blocks[0].order={{unknown,false,false}};
+    rejects([&]{build_catalyst_query(connection,wrong);},"column");
+    auto ties=query;ties.native_query_version=23;ties.native_blocks[0].with_ties=true;
+    rejects([&]{build_catalyst_query(connection,ties);},"relational shape");
+    auto aggregate=query;aggregate.native_blocks[0].aggregation=true;
+    aggregate.native_blocks[0].aggregates={{"count_star",{TypeKind::BigInt},{},false,{}}};
+    aggregate.native_blocks[0].order.clear();test::query_outputs(aggregate,{{"rows",test::aggregate_reference({TypeKind::BigInt},1,false)}});
+    rejects([&]{build_catalyst_query(connection,aggregate);},"one nonaggregate fixed input");
+    const TableCatalog tables{{"left",TableDefinition({},schema)},{"right",TableDefinition({},schema)}};
+    auto joined=test::join_query_fixture(tables,"left","right");joined.native_blocks[0].has_slice=true;joined.native_blocks[0].limit=2;
+    rejects([&]{build_catalyst_query(connection,joined);},"one nonaggregate fixed input");
 }
 void joins(d::Connection &connection) {
     const Schema schema{{17,"k",{TypeKind::BigInt},false},{29,"v",{TypeKind::BigInt},false}};
@@ -287,6 +364,6 @@ void source_free(d::Connection &connection) {
 }
 }
 int main() {
-    try { d::DuckDB database(nullptr);d::Connection connection(database);scan_filter_project(connection);joins(connection);aggregates(connection);read_provider(connection);source_free(connection);std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
+    try { d::DuckDB database(nullptr);d::Connection connection(database);scan_filter_project(connection);terminal_clauses(connection);joins(connection);aggregates(connection);read_provider(connection);source_free(connection);std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
     catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
 }
