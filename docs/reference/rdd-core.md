@@ -741,7 +741,7 @@ Spark 输出的首侧 ExprId 不等于跨分支物理值身份。EP 为每个 Un
 <a id="native-coalesced-rdd"></a>
 ### narrow Coalesce 的真实分组与固定输入交接
 
-当前 actual CoalesceExec→NativeCoalescedRDD→EP/Worker 的兼容实现已接入正式源码，**产品构建与限定聚焦运行通过，测试修订及状态文档复审进行中**。首域仅为实际根、正父分区域、无 preferred locations 的 fixed Source 或 deterministic Project/Filter 链、非零业务输出；不开放其它父族或上方消费者。分区敏感的 Sort/Limit/Aggregate/Join/Shuffle/Union、非确定表达式和零 partition 明确保留后继边界，不能因同为窄依赖而整体接纳。
+当前 actual CoalesceExec→NativeCoalescedRDD→EP/Worker 的兼容实现已接入正式源码，**产品构建、限定聚焦运行与独立复审完成**。首域仅为实际根、正父分区域、无 preferred locations 的 fixed Source 或 deterministic Project/Filter 链、非零业务输出；不开放其它父族或上方消费者。分区敏感的 Sort/Limit/Aggregate/Join/Shuffle/Union、非确定表达式和零 partition 明确保留后继边界，不能因同为窄依赖而整体接纳。
 
 采用固定 Spark CoalescedRDD 的真实多父窄依赖：设请求为 R、实际父分区数为 N，实际输出 K=min(R,N)，无 locality 的组 i 保存父区间 [floor(i*N/K),floor((i+1)*N/K)) 的真实 Partition 指针及 indices；一个自定义 NarrowDependency 的 get_parents(i) 返回整组实际父 indices。请求大于 N 不扩宽实际域。CoalesceExec 的 PP 声明仍依请求 R：R=1 为 Single，其他为 Unknown(R)，不将 PP 请求计数改写成实际 K，不继承排序。PartitionCoalescer 是可替换的纯分组策略，实际 parent/group/dependency 校验与策略分开；locality/custom 策略的具体资格不借本次 no-locality 域宣称已迁。
 
@@ -755,4 +755,4 @@ EP 先用既有 source_splits 校验完整原始固定 source domain，再按 ac
 
 [真实RDD单元](../../tests/duckdb/native_coalesced_rdd_test.cpp)与[默认Session网络测试](../../tests/cli/native_coalesced_rdd_execution_test.cpp)已实际执行通过。网络走默认Session/Analyzer/Optimizer/Planner/准备→双Worker，7场景加首次EP重放共8执行/15selected：5→2 Source、5→1、2→5、5→2 P/F、5→1过滤空行、同文件5个真实rowgroup→2 P/F、包含同URI重复occurrence的5输入→3 P/F；核实际一Stage/K Tasks、owners释放与独立DuckDB完整袋。单元核10→1/2/3/10/20精确grouping/dependency及实际父指针、PP请求与实际域分义、schema/owner/services/TaskContext/foreign partition和重复策略输出、零业务/非确定/LocalLimit父拒绝。未据此声明零partition/locality/完整恢复已经实测。
 
-Coalesce本批[产品构建](../../runs/dev-prepare/20261124-native-coalesced-rdd/report.json)通过；[首16项集中检查](../../runs/test-runner/20261124-native-coalesced-rdd/report.json)中13项执行检查及documentation通过，新增unit/网络均通过，网络7场景+重放共8执行/15selected。Optimizer新断言错误固定原SubqueryAlias qualifier，已按原FinishAnalysis消除资格调整为只忽略qualifier并严格保持其余属性；旧Gather负例错误拒绝新增Source/PF能力，改为仍不支持的Coalesce over Shuffle。[两项聚焦补验](../../runs/test-runner/20261124-native-coalesced-fixtures/report.json)全部通过，产品未因此改变；5ddbe30c完整21文件独立静态审查未发现可操作问题（未自行运行测试），测试delta与最新状态文档待最终复审；未改变的13项执行检查按首轮范围复用，不声称最终整仓一次全绿。
+Coalesce本批[产品构建](../../runs/dev-prepare/20261124-native-coalesced-rdd/report.json)通过；[首16项集中检查](../../runs/test-runner/20261124-native-coalesced-rdd/report.json)中13项执行检查及documentation通过，新增unit/网络均通过，网络7场景+重放共8执行/15selected。Optimizer新断言错误固定原SubqueryAlias qualifier，已按原FinishAnalysis消除资格调整为只忽略qualifier并严格保持其余属性；旧Gather负例错误拒绝新增Source/PF能力，改为仍不支持的Coalesce over Shuffle。[两项聚焦补验](../../runs/test-runner/20261124-native-coalesced-fixtures/report.json)全部通过，产品未因此改变；5ddbe30c完整21文件独立静态审查未发现可操作问题（未自行运行测试），8d2c3f85测试delta独立复审未发现产品/测试问题，同时指出本owner旧“未运行”段与新证据冲突；cc1f6f04五owner修订复审确认冲突关闭、未发现新增可操作问题（未自行运行测试），[文档检查](../../runs/test-runner/20261124-native-coalesced-reviewed-documentation/report.json)通过；未改变的13项执行检查按首轮范围复用，不声称最终整仓一次全绿。
