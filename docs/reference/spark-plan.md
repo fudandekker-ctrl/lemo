@@ -523,7 +523,7 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 <a id="limit-offset"></a>
 ## Limit/Offset物理合同、排序补偿与原生Task
 
-固定Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的`limit.scala:36–39,192–301`对应[LimitExec/BaseLimitExec/LocalLimitExec/GlobalLimitExec](../../include/cspark/execution/limit.hpp)及[实现](../../src/execution/limit.cpp)；`InsertSortForLimitAndOffset.scala:38–102`对应[规则](../../include/cspark/execution/insert_sort_for_limit_and_offset.hpp)/[实现](../../src/execution/insert_sort_for_limit_and_offset.cpp)。Local/Global的Task计算与BasicOperators中间选择已接入；CollectLimit、CollectTail、TakeOrderedAndProject及SpecialLimits的永久规划合同见[顶层选择](#special-limits)。CollectLimit首域的实际候选/Single Shuffle/Final见[后继执行](rdd-core.md#native-collect-limit-rdd)；TopK首域已接入[实际phase RDD/EP](rdd-core.md#native-take-ordered-rdd)，构建及限定聚焦运行已通过、独立审查待完成；Tail及完整顶层域仍缺，不回退整体Gather。
+固定Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的`limit.scala:36–39,192–301`对应[LimitExec/BaseLimitExec/LocalLimitExec/GlobalLimitExec](../../include/cspark/execution/limit.hpp)及[实现](../../src/execution/limit.cpp)；`InsertSortForLimitAndOffset.scala:38–102`对应[规则](../../include/cspark/execution/insert_sort_for_limit_and_offset.hpp)/[实现](../../src/execution/insert_sort_for_limit_and_offset.cpp)。Local/Global的Task计算与BasicOperators中间选择已接入；CollectLimit、CollectTail、TakeOrderedAndProject及SpecialLimits的永久规划合同见[顶层选择](#special-limits)。CollectLimit首域的实际候选/Single Shuffle/Final见[后继执行](rdd-core.md#native-collect-limit-rdd)；TopK首域已接入[实际phase RDD/EP](rdd-core.md#native-take-ordered-rdd)，构建及限定聚焦运行已通过、bb60c433独立固定快照审查未发现可操作问题；Tail及完整顶层域仍缺，不回退整体Gather。
 
 | 固定源合同 | 当前采用与适配 |
 |---|---|
@@ -540,7 +540,7 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 
 实际核读固定DuckDB **v2.0.0** 的`planner/operator/logical_limit.{hpp,cpp}`、`planner/bound_result_modifier.hpp`、`execution/physical_plan/plan_limit.cpp`和`plan_insert.cpp::PreserveInsertionOrder`：原生LIMIT的count语义与源slice上界不同，适配集中在这里；显式Sort的FIXED_ORDER要求不会因preserve_insertion_order配置关闭而消失。仅核读这些局部机制，未声称移植DuckDB物理Limit内核，也未验收所有源算子的顺序属性交接。
 
-固定`InsertSortForLimitAndOffsetSuite.scala:62–143`实际核读，区分root CollectLimit/TopK无需补偿与middle GlobalLimit需要补偿，并包含Filter/丢排序列Project及schema不变案例；SparkStrategies.scala:1017–1031的BasicOperators选择已移植，85–137的SpecialLimits/TopK选择已按[永久规划合同](#special-limits)接入，CollectLimit首域后继已有独立执行证据，TopK首域的[phase RDD/EP](rdd-core.md#native-take-ordered-rdd)已接入并通过限定聚焦运行、独立审查待完成，Tail与完整收集域仍缺。另实际核读PlannerSuite.scala:1385–1397要求两种middle组合都保留Global和Local；basicLogicalOperators.scala:1631–1652规定提取形状与计数相等条件。归档摘要与逐文件摘要均与固定清单吻合。
+固定`InsertSortForLimitAndOffsetSuite.scala:62–143`实际核读，区分root CollectLimit/TopK无需补偿与middle GlobalLimit需要补偿，并包含Filter/丢排序列Project及schema不变案例；SparkStrategies.scala:1017–1031的BasicOperators选择已移植，85–137的SpecialLimits/TopK选择已按[永久规划合同](#special-limits)接入，CollectLimit首域后继已有独立执行证据，TopK首域的[phase RDD/EP](rdd-core.md#native-take-ordered-rdd)已接入并通过限定聚焦运行、bb60c433独立固定快照审查未发现可操作问题，Tail与完整收集域仍缺。另实际核读PlannerSuite.scala:1385–1397要求两种middle组合都保留Global和Local；basicLogicalOperators.scala:1631–1652规定提取形状与计数相等条件。归档摘要与逐文件摘要均与固定清单吻合。
 
 本地[spark_native_limit](../../tests/duckdb/spark_limit_test.cpp)覆盖物理属性/copy/非法sentinel、EnsureRequirements仅Global必要Single、排序隐藏列传播及schema/tag/logical link/alias配置保留、关闭/缺链接/非Single/未知Unary/local Sort等不命中；真实DuckDB树执行slice、offset-only、0、offset超过上界、INT32边界、NULL/重复数据与连续普通节点。期望使用固定源slice合同对应的显式SQL LIMIT/OFFSET，而非复用lowering实现公式。乱序Shuffle输入为明确的原生SQL边界夹具，只验证读取后的排序/截取，不证明实际网络Shuffle、跨Worker执行或AQE重规划。
 
@@ -565,7 +565,7 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 | TopK优先与六种形状 | 先处理LimitAndOffset、OffsetAndLimit、普通Limit各自直接global Sort或Project(global Sort)；保留sortOrder、projectList、offset与精确PlanLater生产者。middle计划也可选择TopK，但普通middle Limit不改成CollectLimit。local Sort/Filter等不泛化成TopK模式 |
 | 严格阈值与参数 | count必须严格小于topKSortFallbackThreshold。OffsetAndLimit按wrapped offset+limit比较及构造，复用BasicOperators相同的源Int加法；阈值默认INT32_MAX-15，实际核读SQLConf.scala:4101–4108→ByteArrayMethods→common/utils的ByteArrayUtils.java:26。它是源候选选择配置，不是DuckDB内存/spill预算或C++数组限制 |
 | ReturnAnswer的原fallback | TopK不匹配时依次尝试两种组合、普通Limit、Offset-only、Tail；分别创建CollectLimit/CollectTail。其它根只返回PlanLater(root)，再由其原策略规划，不把所有根包成单点收集节点 |
-| 并行输入与单分区输出 | 三个新节点均声明SinglePartition输出，子分布保持源Unspecified；不伪造AllTuples输入要求让EnsureRequirements先Gather完整输入。原执行中的每分区候选、必要单分区合并与最终选择归真实RDD/Shuffle/Task适配；CollectLimit已有首域证据，TopK首域已有聚焦运行证据、独立审查待完成，不以一个DuckDB Task执行全查询替代 |
+| 并行输入与单分区输出 | 三个新节点均声明SinglePartition输出，子分布保持源Unspecified；不伪造AllTuples输入要求让EnsureRequirements先Gather完整输入。原执行中的每分区候选、必要单分区合并与最终选择归真实RDD/Shuffle/Task适配；CollectLimit已有首域证据，TopK首域已有聚焦运行证据、bb60c433独立固定快照审查未发现可操作问题，不以一个DuckDB Task执行全查询替代 |
 | 节点层次与身份 | CollectLimit/CollectTail继承LimitExec；TopK直接继承OrderPreservingUnaryExecNode。保留源字段、合法sentinel/非负Tail断言、表达式字段次序、child copy和canonical/结构身份；C++额外保留既有alias配置快照，复制不丢失该资格。TopK没有擅加源中不存在的limit断言 |
 | TopK输出排序 | 复用永久AliasAwareOutputOrdering，输出由projectList生成，sortOrder按输出别名重映射；不是简单回传原child.outputOrdering。Project形状沿用LP已有alias配置，直接Sort形状保留完整child输出 |
 
@@ -575,7 +575,7 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 
 | 所属模块 / 待办与完成条件 |
 |---|
-| RDD/Stage/Shuffle/Task / 原收集和TopK执行：CollectLimit首域已验证，TopK固定源首域已接实际phase并通过构建/限定运行，独立审查待完成，Tail及driver executeCollect仍缺。零分区/零limit和失败、取消、清理仍须闭合；候选排序/裁剪/尾部及值生成归DuckDB，旧runtime事实权威不变，未完成域继续拒绝，不以单Task模拟分布式算法 |
+| RDD/Stage/Shuffle/Task / 原收集和TopK执行：CollectLimit首域已验证，TopK固定源首域已接实际phase并通过构建/限定运行，bb60c433独立固定快照审查未发现可操作问题，Tail及driver executeCollect仍缺。零分区/零limit和失败、取消、清理仍须闭合；候选排序/裁剪/尾部及值生成归DuckDB，旧runtime事实权威不变，未完成域继续拒绝，不以单Task模拟分布式算法 |
 | frontend/analysis / 计数类型：仍沿用精确IntegerLiteral，较宽计数类型按前节待办处理，不隐式转换成单点或放宽错误保护 |
 | QueryExecution / 完整默认策略与preparations：SpecialLimits只能证明源相对选择顺序，完整默认名单、配置、Command/Result/SQLExecutionRDD与生产PG会话仍待原模块装配，不以静态create_spark_plan成功代替executedPlan或生产入口完成 |
 | execution / 规则与显示细节：RemoveRedundantProjects的TopK专用分支按原owner待办补齐；已有保守保留Project不改变结果。Scala Product/stringArgs与JVM特定显示不作为C++显式元数据表示已经逐字移植的声明 |
