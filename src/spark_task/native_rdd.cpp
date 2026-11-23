@@ -396,23 +396,57 @@ const NativeDataSourceRDD &NativeJoinRDD::source_rdd() const { throw std::logic_
 std::vector<std::string> NativeJoinRDD::get_preferred_locations(const rdd::Partition &) const {
     throw std::logic_error("native Join preferred locations require actual Shuffle MapOutputTracker");
 }
-Schema native_rdd_task_output_schema(const NativeBatchRDD &rdd, const std::optional<Schema> &storage_schema) {
-    const auto attributes = rdd.region()->output();
-    if (storage_schema) {
-        validate_storage_schema(*storage_schema);
-        require(storage_schema->size() == attributes.size(), "native RDD storage output width differs from physical output");
-        for (size_t i = 0; i < attributes.size(); ++i)
-            require((*storage_schema)[i].type == encode_duckdb_storage_type(native_boundary_storage_type(attributes[i]->data_type())) &&
-                (!attributes[i]->nullable() || (*storage_schema)[i].nullable),
-                "native RDD storage output type/nullability differs from physical output");
-        return *storage_schema;
+NativeRDDOutputLayout::NativeRDDOutputLayout(std::shared_ptr<const NativeBatchRDD> owner,std::optional<Schema> storage)
+    : owner_(std::move(owner)),attributes_(owner_->region()->output()) {
+    if(attributes_.empty()) {
+        const auto narrow=std::dynamic_pointer_cast<const NativeNarrowRDD>(owner_);
+        const auto project=std::dynamic_pointer_cast<const e::ProjectExec>(owner_->region());
+        require(narrow && project && project->project_list().empty(),
+            "native zero-column output requires its actual empty Project RDD owner");
+        schema_={{1,"__native_rdd_row_domain",{TypeKind::BigInt},false}};
+        require(!storage || *storage==schema_,"native zero-column storage differs from canonical row carrier layout");
+        row_carrier_=0;
+    } else {
+        if(storage) {
+            validate_storage_schema(*storage);
+            require(storage->size()==attributes_.size(),"native RDD storage output width differs from physical output");
+            for(size_t i=0;i<attributes_.size();++i)
+                require((*storage)[i].type==encode_duckdb_storage_type(native_boundary_storage_type(attributes_[i]->data_type())) &&
+                    (!attributes_[i]->nullable() || (*storage)[i].nullable),
+                    "native RDD storage output type/nullability differs from physical output");
+            schema_=std::move(*storage);
+        } else for(const auto &attribute:attributes_) {
+            const auto name="__native_rdd_slot_"+std::to_string(schema_.size()+1);
+            schema_.push_back({uint32_t(schema_.size()+1),name,
+                encode_duckdb_storage_type(native_boundary_storage_type(attribute->data_type())),attribute->nullable()});
+        }
+        for(uint32_t i=0;i<attributes_.size();++i)mapping_.push_back(i);
     }
-    Schema output;
-    for (const auto &attribute : attributes) {
-        const auto name = "__native_rdd_slot_" + std::to_string(output.size() + 1);
-        output.push_back({uint32_t(output.size() + 1), name, encode_duckdb_storage_type(native_boundary_storage_type(attribute->data_type())), attribute->nullable()});
-    }
-    return output;
+    validate_storage_schema(schema_);
+}
+void NativeRDDOutputLayout::validate(const NativeBatchRDD &actual_owner,const Schema &schema) const {
+    require(owner_.get()==&actual_owner && same_attributes(actual_owner.region()->output(),attributes_) && schema==schema_,
+        "native output layout differs from actual RDD owner/physical schema");
+}
+void NativeRDDOutputLayout::validate_native(const NativeBatchRDD &actual_owner,d::LogicalOperator &root,const NativeRowDomainBinding &proof) const {
+    validate(actual_owner,schema_);
+    proof.validate(root);
+    require(proof.carries_zero_column_rows()==bool(row_carrier_) && root.types.size()==schema_.size(),
+        "native output layout differs from actual retained row domain");
+    if(row_carrier_)require(*row_carrier_==0 && root.types[0]==d::LogicalType::BIGINT && mapping_.empty(),
+        "native row carrier is not its canonical private slot");
+    for(size_t i=0;i<attributes_.size();++i)
+        require(mapping_[i]<root.types.size() && root.types[mapping_[i]].EqualsIncludingCollation(attributes_[i]->data_type()),
+            "native output business mapping differs from physical attributes");
+    for(size_t i=0;i<schema_.size();++i)
+        require(decode_duckdb_type(schema_[i].type).EqualsIncludingCollation(native_boundary_storage_type(root.types[i])),
+            "native output carrier type differs from sealed storage schema");
+}
+NativeRDDOutputLayout native_rdd_output_layout(const NativeBatchRDD &rdd,const std::optional<Schema> &schema) {
+    return NativeRDDOutputLayout(shared_owner(rdd),schema);
+}
+Schema native_rdd_task_output_schema(const NativeBatchRDD &rdd,const std::optional<Schema> &storage_schema) {
+    return native_rdd_output_layout(rdd,storage_schema).storage_schema();
 }
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchRDD &rdd, const std::optional<Schema> &storage_schema) {
     NativeRDDRegionSelection selection;selection.root=shared_owner(rdd);
@@ -428,6 +462,7 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
     std::unordered_set<const e::SparkPlan *> cutoffs;
     std::vector<NativeTaskSource> sources;
     std::vector<std::vector<uint32_t>> mappings;
+    std::vector<NativeInputProjection> projections;
     for (size_t i=0;i<selection.inputs.size();++i) {
         const auto &input=selection.inputs[i];
         require(input.owner && input.boundary && cutoffs.insert(input.boundary.get()).second,
@@ -496,6 +531,12 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
             native.identity="__native_rdd_region_input";
             native.schema=native_rdd_task_output_schema(*input.owner,input.storage_schema);
         }
+        if(input.boundary->output().empty()) {
+            const auto layout=native_rdd_output_layout(*input.owner,native.schema);
+            require(layout.row_carrier_ordinal() && layout.business_to_storage().empty(),
+                "zero-column input has no actual row-domain output layout");
+            projections.push_back(NativeInputProjection::columns(layout.business_to_storage()));
+        } else projections.push_back(mapping.empty()?NativeInputProjection::identity():NativeInputProjection::columns(mapping));
         validate_storage_schema(native.schema);sources.push_back(std::move(native));mappings.push_back(std::move(mapping));
     }
     auto compilation=rdd.services()->open_compile_session();
@@ -525,17 +566,20 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
     qualify_sorts(qualify_sorts,rdd.region());
     std::vector<NativeTaskInputBinding> bindings;
     for(size_t i=0;i<selection.inputs.size();++i) {
-        const auto input=selection.inputs[i];const auto source=sources[i];const auto mapping=mappings[i];
-        bindings.push_back({input.boundary,[&,input,source,mapping](d::Connection &target,const NativeTaskIndexAllocator &) {
+        const auto input=selection.inputs[i];const auto source=sources[i];const auto mapping=mappings[i];const auto projection=projections[i];
+        bindings.push_back({input.boundary,[&,input,source,mapping,projection](d::Connection &target,const NativeTaskIndexAllocator &) {
             if (const auto scan=std::dynamic_pointer_cast<const e::datasources::v2::BatchScanExec>(input.boundary))
                 return compile_native_scan_input(target,*scan,source,*binder,mapping);
-            return compile_native_boundary_input(target,input.boundary->output(),source,*binder,mapping);
+            return compile_native_boundary_input(target,input.boundary->output(),source,*binder,projection);
         }});
     }
     NativeTaskRegionOptions options;options.allocate_index=[&]{return binder->GenerateTableIndex();};
     NativeLogicalPlan plan;plan.root=compile_native_task_region(connection,rdd.region(),bindings,options);
+    auto output_layout=std::make_shared<const NativeRDDOutputLayout>(native_rdd_output_layout(rdd,storage_schema));
+    const auto row_domain=retain_native_row_domains(plan.root,*binder);
+    output_layout->validate_native(rdd,*plan.root,row_domain);
     plan.root->ResolveOperatorTypes();plan.types=plan.root->types;
-    auto output=native_rdd_task_output_schema(rdd,storage_schema);
+    auto output=output_layout->storage_schema();
     for(const auto &field:output)plan.names.emplace_back(field.name);
     bool composite_join=false, local_sort=false, global_sort=false, any_join=false;
     const auto inspect=[&](const auto &self,const e::SparkPlan::Ptr &node)->void {
@@ -560,7 +604,7 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
     auto checked=finalize_native_task_fragment(fragment,sources,std::move(output));
     std::vector<NativeRDDTaskPortBinding> ports;
     for(size_t i=0;i<sources.size();++i)ports.push_back({uint32_t(i),sources[i].port});
-    return {std::move(checked),sources.size()==1?sources.front().port:0,std::move(ports)};
+    return {std::move(checked),sources.size()==1?sources.front().port:0,std::move(ports),std::move(output_layout)};
 }
 NativeBatchRDD::IteratorPtr NativeBatchRDD::compute(const rdd::Partition &partition, TaskContext &task) const {
     std::shared_ptr<TaskContext> context;
@@ -612,6 +656,7 @@ NativeAggregatePhaseBinding::NativeAggregatePhaseBinding(d::Connection &connecti
         const e::aggregate::HashAggregateExec &node, const std::shared_ptr<NativeBatchRDD> &parent, Schema schema)
     : actual_(std::dynamic_pointer_cast<const e::aggregate::HashAggregateExec>(node.clone())),
       request_(aggregate_request(*actual_)), input_(parent->region()->output()), schema_(std::move(schema)),
+      input_layout_(std::make_shared<const NativeRDDOutputLayout>(native_rdd_output_layout(*parent,schema_))),
       phase_(c::AggregateMode::Partial) {
     require(!node.is_streaming() && !node.aggregate_expressions().empty(),
         "native aggregate RDD requires nonempty ordinary batch aggregate functions");
@@ -711,6 +756,9 @@ void NativeAggregatePhaseBinding::validate(const e::aggregate::HashAggregateExec
         const e::SparkPlan::Attributes &input,const Schema &schema) const {
     require(node.fast_equals(*actual_) && same_attributes(input,input_) && schema==schema_,
         "native aggregate phase differs from frozen actual request/input layout");
+    require(input_layout_ && same_attributes(input_layout_->business_attributes(),input),
+        "native aggregate input has no actual business/storage layout");
+    input_layout_->validate(*input_layout_->owner(),schema);
 }
 void NativeAggregatePhaseBinding::revalidate(d::Connection &connection,const e::aggregate::HashAggregateExec &node) const {
     require(node.fast_equals(*actual_),"native aggregate request changed after qualification");

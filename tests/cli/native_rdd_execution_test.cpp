@@ -398,6 +398,12 @@ void actual_ep(const Directory &directory,const TableDefinition &fixed) {
     rejects([&]{lower_native_rdd_execution(wrapper,{p::PlanId(82),0},p::SessionId(83));},"known native Source/Narrow");
     wrapper->sql_rdd=original;
     bad_external_contract(wrapper);
+    const auto zero_node=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{},root->region());
+    const auto zero_rdd=session->native_backend->project(zero_node,root);
+    const auto zero_wrapper=std::make_shared<e::SQLExecutionRDD>(zero_rdd,*session->conf);
+    const auto before_zero=session->trace->compilations.load();
+    rejects([&]{lower_native_rdd_execution(zero_wrapper,{p::PlanId(82),0},p::SessionId(83));},"zero-column public result");
+    check(session->trace->compilations==before_zero,"public zero-column rejection ran native factory or published its private carrier");
     auto plain_session=std::make_shared<Session>(directory.path/"plain");
     e::QueryExecution plain(plain_session,source_only(plain_session,fixed));auto plain_wrapper=plain.to_rdd();
     auto plain_ep=lower_native_rdd_execution(plain_wrapper,{p::PlanId(84),0},p::SessionId(85));

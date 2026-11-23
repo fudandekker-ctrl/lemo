@@ -87,11 +87,6 @@ public:
         }
         if (block.aggregation) require(!used_aggregate_slots_.empty(),
             "Catalyst ingress Aggregate output requires a referenced COUNT slot");
-        if (block.aggregation && block.groups.empty()) {
-            bool value_reference=false;
-            for (auto slot:used_aggregate_slots_) value_reference=value_reference || aggregate_value_arguments_.at(slot-1);
-            require(value_reference,"Catalyst ingress global COUNTSTAR-only native zero-column row-domain is not yet connected");
-        }
         return std::make_shared<c::Project>(std::move(projections),root);
     }
 private:
@@ -129,7 +124,6 @@ private:
             auto alias=std::make_shared<c::Alias>(function->to_aggregate_expression(),
                 "__native_aggregate_"+std::to_string(aggregate_slots_.size()+1));
             aggregate_slots_.push_back(alias->to_attribute());
-            aggregate_value_arguments_.push_back(!call.arguments.empty());
             outputs.push_back(std::move(alias));
         }
         return std::make_shared<c::Aggregate>(std::move(groups),std::move(outputs),child);
@@ -184,7 +178,6 @@ private:
     const NativeQueryTable::ReadBuilder read_builder_;
     std::map<std::pair<uint32_t,uint32_t>,c::AttributePtr> attributes_;
     c::LogicalPlan::Attributes aggregate_slots_;
-    std::vector<bool> aggregate_value_arguments_;
     std::set<size_t> used_aggregate_slots_;
 };
 }

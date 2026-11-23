@@ -42,6 +42,9 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed):
         evidence.append({'sql': sql, 'rows': len(observed), 'public_columns': 3 if 'repeated_key' in sql else 2,
                          'tasks': counts, 'distributed_plan': physical})
     aggregate_queries = [
+        ('SELECT count(*) AS row_count FROM business.orders', False, 1),
+        ('SELECT count(*) AS row_count FROM business.orders '
+         'WHERE amount IS NULL AND user_id IS NULL', False, 1),
         ('SELECT count(amount) AS nonnull_count,count(*) AS row_count FROM business.orders', False, 2),
         ('SELECT user_id,count(amount) AS nonnull_count,count(*) AS row_count '
          'FROM business.orders GROUP BY user_id', True, 3),
@@ -63,7 +66,7 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed):
         if 'AS duplicate' in sql:
             assert description.count(b'duplicate\0') == 3, description
         if 'WHERE amount IS NULL AND user_id IS NULL' in sql:
-            assert observed == ([] if grouped else [['0', '0']]), (sql, observed)
+            assert observed == ([] if grouped else [['0'] * columns]), (sql, observed)
         explained = json.loads(query('EXPLAIN (FORMAT JSON) ' + sql)[0][0])[0]
         assert explained['Planning Path'] == 'native' and explained['Fallback'].startswith('disabled'), explained
         physical = explained['Distributed Plan']
@@ -81,7 +84,6 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed):
     # the uninstalled native families rather than invoke the old whole-query path.
     unsupported = [
         'SELECT user_id,amount FROM business.orders WHERE user_id=999999',
-        'SELECT count(*) FROM business.orders',
         'SELECT count(1) FROM business.orders',
         'SELECT sum(amount) FROM business.orders',
         'SELECT l.user_id FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id',

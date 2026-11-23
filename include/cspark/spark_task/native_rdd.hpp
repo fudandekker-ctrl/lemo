@@ -1,4 +1,5 @@
 #pragma once
+#include "cspark/native_planning/row_domain_binding.hpp"
 #include "cspark/spark_task/aggregate.hpp"
 #include "cspark/native_planning/aggregate_state_binding.hpp"
 #include "cspark/execution/spark_plan_rdd_backend.hpp"
@@ -53,6 +54,28 @@ public:
         const std::vector<std::string> &selected_uris, std::shared_ptr<DuckDBExecutor>) const = 0;
 };
 class NativeBatchRDD;
+// Expected storage layout for one actual RDD owner. It is not native execution
+// qualification: validate_native requires the independently issued lifting proof.
+class NativeRDDOutputLayout final {
+public:
+    NativeRDDOutputLayout(const NativeRDDOutputLayout &) = default;
+    const std::shared_ptr<const NativeBatchRDD> &owner() const { return owner_; }
+    const execution::SparkPlan::Attributes &business_attributes() const { return attributes_; }
+    const Schema &storage_schema() const { return schema_; }
+    const std::vector<uint32_t> &business_to_storage() const { return mapping_; }
+    const std::optional<uint32_t> &row_carrier_ordinal() const { return row_carrier_; }
+    void validate(const NativeBatchRDD &, const Schema &) const;
+    void validate_native(const NativeBatchRDD &, duckdb::LogicalOperator &, const NativeRowDomainBinding &) const;
+private:
+    NativeRDDOutputLayout(std::shared_ptr<const NativeBatchRDD>,std::optional<Schema>);
+    std::shared_ptr<const NativeBatchRDD> owner_;
+    execution::SparkPlan::Attributes attributes_;
+    Schema schema_;
+    std::vector<uint32_t> mapping_;
+    std::optional<uint32_t> row_carrier_;
+    friend NativeRDDOutputLayout native_rdd_output_layout(const NativeBatchRDD &,const std::optional<Schema> &);
+};
+NativeRDDOutputLayout native_rdd_output_layout(const NativeBatchRDD &,const std::optional<Schema> & = {});
 class TaskComputationBase;
 struct NativeRDDTaskPortBinding { uint32_t physical_port = 0, native_port = 0; };
 // Temporary strong owners: never store a self entry on its RDD.
@@ -79,6 +102,7 @@ struct NativeRDDCompiledRegion {
     std::shared_ptr<const TaskComputationBase> computation;
     uint32_t source_port = 0; // Single-input compatibility only; zero for multi-input.
     std::vector<NativeRDDTaskPortBinding> ports;
+    std::shared_ptr<const NativeRDDOutputLayout> output_layout; // Description returned after the compiler validates actual lifting and seals its computation.
 };
 // Pure synchronous whole-region compilation. Opens only the mandatory binding
 // session; never requests partitions, opens input leases, executes or caches.
@@ -270,6 +294,7 @@ private:
 class NativeAggregatePhaseBinding final {
 public:
     const execution::aggregate::AggregateExecRequest &request() const { return request_; }
+    const std::shared_ptr<const NativeRDDOutputLayout> &input_layout() const { return input_layout_; }
     const std::vector<std::shared_ptr<const NativeAggregateStateBinding>> &states() const { return states_; }
     const std::vector<uint32_t> &group_input_ordinals() const { return groups_; }
     const std::vector<uint32_t> &buffer_input_ordinals() const { return inputs_; }
@@ -285,6 +310,7 @@ private:
     const execution::aggregate::AggregateExecRequest request_;
     const execution::SparkPlan::Attributes input_;
     const Schema schema_;
+    const std::shared_ptr<const NativeRDDOutputLayout> input_layout_;
     catalyst::AggregateMode phase_;
     std::vector<uint32_t> groups_, inputs_, outputs_;
     // Consumer function input-buffer identities are distinct from the actual

@@ -101,9 +101,9 @@ struct Built {
     std::weak_ptr<NativeReadSession> session;
     std::weak_ptr<NativePlanningRuntime> runtime;
     std::weak_ptr<const NativeFixedInput> source;
-    bool grouped=false,projected=false,empty=false;
+    bool grouped=false,projected=false,empty=false,star_only=false;
 };
-Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empty,bool huge_sum=false) {
+Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empty,bool huge_sum=false,bool star_only=false) {
     auto runtime=std::make_shared<NativePlanningRuntime>();
     auto context=std::make_shared<NativeSparkContext>(native_read_stack_call_site_capture(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
@@ -137,7 +137,7 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
         check(sum->data_type().id()==d::LogicalTypeId::HUGEINT,"negative case is not actual native BIGINT SUM -> HUGEINT");
         results.push_back(std::make_shared<c::Alias>(sum->to_aggregate_expression(),"sum_result"));
     } else {
-        results.push_back(std::make_shared<c::Alias>(count,"nonnull_count"));
+        if(!star_only)results.push_back(std::make_shared<c::Alias>(count,"nonnull_count"));
         results.push_back(std::make_shared<c::Alias>(star,"row_count"));
     }
     logical=std::make_shared<c::Aggregate>(groups,results,logical);
@@ -146,7 +146,7 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
         if(grouped)projection.push_back(std::make_shared<c::Alias>(output[0],"duplicate"));
         const size_t offset=grouped?1:0;
         projection.push_back(std::make_shared<c::Alias>(output[offset],"duplicate"));
-        projection.push_back(std::make_shared<c::Alias>(output[offset+1],"duplicate"));
+        if(!star_only)projection.push_back(std::make_shared<c::Alias>(output[offset+1],"duplicate"));
         projection.push_back(std::make_shared<c::Alias>(output[offset],"duplicate"));
         logical=std::make_shared<c::Project>(std::move(projection),logical);
     }
@@ -166,7 +166,14 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
     auto partial=shuffle?std::dynamic_pointer_cast<NativeAggregateRDD>(shuffle->parent()):nullptr;
     check(partial && partial->phase_binding()->phase()==c::AggregateMode::Partial && *splits==1,
         "permanent AggUtils did not retain one Partial/Shuffle/Final chain");
-    if(!huge_sum) {
+    if(star_only) {
+        check(!grouped && partial->parent()->region()->output().empty() &&
+            bool(std::dynamic_pointer_cast<const e::ProjectExec>(partial->parent()->region())),
+            "COUNTSTAR did not retain the original ColumnPruning zero-column Project");
+        const auto &states=partial->phase_binding()->states();
+        check(states.size()==1 && final->phase_binding()->states().size()==1 &&
+            states[0]->equals(*final->phase_binding()->states()[0]),"COUNTSTAR changed its native state definition");
+    } else if(!huge_sum) {
         const auto &states=partial->phase_binding()->states();
         check(states.size()==2 && states[0]->carrier_type().EqualsIncludingCollation(states[1]->carrier_type()) &&
             !states[0]->equals(*states[1]) && states[0]->function_identity()!=states[1]->function_identity(),
@@ -213,16 +220,16 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
             input.shuffle->map_begin==0 && input.shuffle->map_end==3 && input.shuffle->bucket_end==bucket+1,
             "Final Task omitted a map or changed original bucket ownership");
     }
-    check(execution.public_schema.fields.size()==size_t((grouped?1:0)+(projected?3:2)),"public Aggregate output ordinals lost");
+    check(execution.public_schema.fields.size()==size_t((grouped?1:0)+(star_only?(projected?2:1):(projected?3:2))),"public Aggregate output ordinals lost");
     if(projected)for(const auto &field:execution.public_schema.fields)check(field.name=="duplicate","public repeated labels replaced by storage names");
     check(bool(reduce->native_fragment),"Aggregate reducer has no native fragment");
     for(const auto &field:reduce->native_fragment->output_schema)
         check(field.type.kind!=TypeKind::Uuid,"ordinary COUNT result leaked a private UUID carrier");
-    return {std::move(execution),session,runtime,partial->parent()->source_rdd().input(),grouped,projected,empty};
+    return {std::move(execution),session,runtime,partial->parent()->source_rdd().input(),grouped,projected,empty,star_only};
 }
-std::string oracle_sql(const std::string &source,bool grouped,bool projected,bool empty) {
+std::string oracle_sql(const std::string &source,bool grouped,bool projected,bool empty,bool star_only) {
     std::string sql="SELECT ";if(grouped)sql+="key,";
-    sql+="count(value),count(*)";if(projected)sql+=",count(value)";
+    sql+=star_only?"count(*)":"count(value),count(*)";if(projected)sql+=star_only?",count(*)":",count(value)";
     sql+=" FROM "+source;if(empty)sql+=" WHERE value < -1000";
     if(grouped)sql+=" GROUP BY key";return sql;
 }
@@ -242,6 +249,11 @@ void run(const Directory &directory) {
         check(plans.back().session.expired() && plans.back().runtime.expired() && plans.back().source.expired(),
             "EP retained compilation Session/runtime/source callback owners");
     }
+    for(bool projected:{false,true})for(bool empty:{false,true}) {
+        plans.push_back(compile(fixed,false,projected,empty,false,true));
+        check(plans.back().session.expired() && plans.back().runtime.expired() && plans.back().source.expired(),
+            "COUNTSTAR EP retained its planning owners");
+    }
     bool sum_rejected=false;
     try {(void)compile(fixed,false,false,false,true);}
     catch(const std::exception &error) {
@@ -258,7 +270,7 @@ void run(const Directory &directory) {
         const auto &built=plans[iteration%plans.size()];
         test::RegisteredCoordinator coordinator(directory.path/("run-"+std::to_string(iteration)),{first.endpoint(),second.endpoint()});
         const auto result=coordinator.execute(built.execution.query);
-        const auto expected=oracle_sql(source,built.grouped,built.projected,built.empty);
+        const auto expected=oracle_sql(source,built.grouped,built.projected,built.empty,built.star_only);
         const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
         check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
             "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,

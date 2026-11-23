@@ -264,6 +264,7 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
     const auto root = std::dynamic_pointer_cast<NativeBatchRDD>(sql->sql_rdd);
     require(bool(root), "SQLExecutionRDD has no known native Source/Narrow/Shuffle/Inner-SHJ/Sort/Partial-Final parent");
     one_to_one(sql, root);
+    require(!root->region()->output().empty(), "native RDD EP does not expose a zero-column public result");
     const auto lineage = regions(root);
     pc::PhysicalComputationPlan graph; graph.identity = identity; graph.session = session;
     graph.execution.partition_count = uint32_t(root->get_num_partitions());
@@ -385,14 +386,42 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         }
         return output;
     };
+    // Storage slots belong to the actual RDD layout. A row-domain carrier has
+    // no Catalyst attribute/ExprId: its ValueId exists only in this compilation.
+    const auto layout_columns = [&](const NativeRDDOutputLayout &layout) {
+        const auto business = columns(layout.business_attributes());
+        const auto &mapping = layout.business_to_storage();
+        const auto &schema = layout.storage_schema();
+        require(mapping.size() == business.size(), "native output layout business mapping width differs");
+        p::Columns output(schema.size());
+        std::vector<bool> assigned(schema.size(), false);
+        for (size_t i = 0; i < business.size(); ++i) {
+            const auto slot = mapping[i];
+            require(slot < output.size() && !assigned[slot], "native output layout business mapping is not injective");
+            output[slot] = business[i]; assigned[slot] = true;
+        }
+        if (const auto carrier = layout.row_carrier_ordinal()) {
+            require(business.empty() && *carrier < output.size() && !assigned[*carrier] && schema.size() == 1 &&
+                schema[*carrier].type == encode_duckdb_storage_type(duckdb::LogicalType::BIGINT) && !schema[*carrier].nullable,
+                "native row-domain layout is not the qualified zero-business BIGINT carrier");
+            output[*carrier] = {p::ValueId(next_value++), schema[*carrier].name, duckdb::LogicalType::BIGINT,
+                false, p::ValueRole::RowWitness, {}};
+            assigned[*carrier] = true;
+        }
+        require(std::all_of(assigned.begin(), assigned.end(), [](bool value) { return value; }),
+            "native output layout has an undeclared storage slot");
+        return output;
+    };
     struct Encoding {
         std::shared_ptr<NativeBatchRDD> root;
         p::PhysicalNodeKind kind;
         Schema schema;
         std::shared_ptr<const p::PhysicalNode> selected_node;
         std::optional<NativeRDDRegionSelection> selection;
+        std::shared_ptr<const NativeRDDOutputLayout> layout;
     };
-    struct Output { p::OutputRef ref; p::PhysicalOutput output; Schema schema; size_t computation; };
+    struct Output { p::OutputRef ref; p::PhysicalOutput output; Schema schema; size_t computation;
+        std::shared_ptr<const NativeRDDOutputLayout> layout; };
     std::map<p::NodeId,Encoding> encodings;
     std::vector<Output> outputs;
     std::unordered_map<const NativeShuffledRDD *,uint32_t> exchanges;
@@ -439,9 +468,13 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         const auto aggregate_shuffle=final_aggregate?std::dynamic_pointer_cast<NativeShuffledRDD>(aggregate->parent()):nullptr;
         const bool local_after_cutoff=(join && !join_body) || (sort && !sort_body) || (aggregate && !aggregate_body);
         const bool final=ordinal+1==lineage.size();
-        const auto output_schema=native_rdd_task_output_schema(*region.root,final?storage_output_schema:std::optional<Schema>{});
+        const auto layout=std::make_shared<const NativeRDDOutputLayout>(
+            native_rdd_output_layout(*region.root,final?storage_output_schema:std::optional<Schema>{}));
+        require(layout->owner().get()==region.root.get() && same_attributes(layout->business_attributes(),region.root->region()->output()),
+            "native output layout belongs to another RDD or physical output");
+        const auto output_schema=layout->storage_schema();
         const p::NodeId node_id(next_node++);
-        p::NodeDescription description{node_id,{},{{0,p::DatasetId(next_dataset++),columns(region.root->region()->output())}},{},{}};
+        p::NodeDescription description{node_id,{},{{0,p::DatasetId(next_dataset++),layout_columns(*layout)}},{},{}};
         p::FragmentRequest request;request.identity=identity;request.session=session;request.output_schema=output_schema;
         std::map<p::OutputRef,p::PhysicalOutput> external_outputs;
         const auto add_input=[&](uint32_t port,p::OutputRef producer,const p::PhysicalOutput &external,
@@ -480,13 +513,18 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
                 spec.computation={session,p::RegionId(next_region++)};description.regions.push_back(spec.computation);
                 spec.buckets=final_aggregate?uint32_t(aggregate_shuffle->get_num_partitions()):1;
                 const auto &input=description.inputs[0];
-                for(auto ordinal:phase.group_input_ordinals())
-                    spec.groups.push_back({input.producer,ordinal,input.columns.at(ordinal).value});
+                const auto &input_layout=*outputs.at(region.parents[0]).layout;
+                const auto input_slot=[&](uint32_t ordinal) { return input_layout.business_to_storage().at(ordinal); };
+                for(auto ordinal:phase.group_input_ordinals()) {
+                    const auto slot=input_slot(ordinal);
+                    spec.groups.push_back({input.producer,slot,input.columns.at(slot).value});
+                }
                 if(final_aggregate && !spec.groups.empty()) spec.hash=aggregate_shuffle->hash_binding()->hash().physical_contract();
                 const auto &slots=final_aggregate?phase.buffer_input_ordinals():phase.buffer_output_ordinals();
                 for(size_t i=0;i<phase.states().size();++i) {
                     const auto &state=*phase.states()[i];
-                    const auto &column=final_aggregate?input.columns.at(slots[i]):description.outputs[0].columns.at(slots[i]);
+                    const auto slot=final_aggregate?input_slot(slots[i]):layout->business_to_storage().at(slots[i]);
+                    const auto &column=final_aggregate?input.columns.at(slot):description.outputs[0].columns.at(slot);
                     require(column.role==p::ValueRole::AggregateState && column.type.EqualsIncludingCollation(state.carrier_type()),
                         "native state signature does not match actual phase carrier slot");
                     spec.states.push_back({state.engine_version(),state.function_identity(),state.codec_identity(),state.arguments(),{column}});
@@ -586,14 +624,21 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
             selection=NativeRDDRegionSelection{region.root,{{region.root->region()->children()[0],parent,outputs.at(region.parents[0]).schema,
                 std::dynamic_pointer_cast<NativeDataSourceRDD>(parent)?NativeRDDRegionInputRole::SourceComputationOutput:NativeRDDRegionInputRole::Boundary}}};
         }
-        encodings.emplace(node_id,Encoding{region.root,request.kind,output_schema,request.selected_node,std::move(selection)});
-        outputs.push_back({{node_id,0},description.outputs.front(),output_schema,graph.computations.size()});
+        encodings.emplace(node_id,Encoding{region.root,request.kind,output_schema,request.selected_node,std::move(selection),layout});
+        outputs.push_back({{node_id,0},description.outputs.front(),output_schema,graph.computations.size(),layout});
         graph.execution.result_stage=computation.id;graph.execution.result_port=0;
         graph.computations.push_back(std::move(computation));
     }
     require(!outputs.empty(),"native RDD has no selected computation");
-    p::ResultContract result;result.root=outputs.back().ref;result.columns=outputs.back().output.columns;
-    for(size_t i=0;i<result.columns.size();++i) result.bindings.push_back({uint32_t(i),uint32_t(i),result.columns[i].value});
+    p::ResultContract result;result.root=outputs.back().ref;
+    const auto &result_layout=*outputs.back().layout;
+    require(!result_layout.business_attributes().empty() && !result_layout.row_carrier_ordinal(),
+        "native RDD EP does not publish a private row-domain carrier");
+    for(size_t i=0;i<result_layout.business_to_storage().size();++i) {
+        const auto slot=result_layout.business_to_storage()[i];
+        result.columns.push_back(outputs.back().output.columns.at(slot));
+        result.bindings.push_back({slot,uint32_t(i),result.columns.back().value});
+    }
     graph.result=result;
     const auto expected_materializations=exchanges.size()+1;
     auto lowered=pc::lower_execution_regions(std::move(graph),{identity,session,{},{}},
@@ -604,6 +649,14 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
                 selected.selected_node==encoding.selected_node && selected.output_schema==encoding.schema,"native encoder changed selected compilation");
             const auto compiled=encoding.selection?compile_native_rdd_region(*encoding.selection,encoding.schema):
                 compile_native_rdd_region(*encoding.root,encoding.schema);
+            // The expected layout above is only a storage declaration. The
+            // compiler must independently authenticate native row-domain lifting.
+            require(compiled.output_layout && compiled.output_layout->owner()==encoding.layout->owner() &&
+                same_attributes(compiled.output_layout->business_attributes(),encoding.layout->business_attributes()) &&
+                compiled.output_layout->storage_schema()==encoding.layout->storage_schema() &&
+                compiled.output_layout->business_to_storage()==encoding.layout->business_to_storage() &&
+                compiled.output_layout->row_carrier_ordinal()==encoding.layout->row_carrier_ordinal(),
+                "native encoder changed the authenticated owner/output layout");
             std::vector<p::FragmentPortBinding> ports;
             for(const auto &port:compiled.ports) ports.push_back({port.physical_port,port.native_port});
             return p::EncodedPhysicalFragment{compiled.computation->fragment(),std::move(ports),compiled.computation};

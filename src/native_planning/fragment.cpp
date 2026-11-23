@@ -1,3 +1,5 @@
+#include "cspark/native_planning/row_domain_binding.hpp"
+#include "row_domains.hpp"
 #include "builtin_identity.hpp"
 #include "cspark/common/startup_trace.hpp"
 #include <duckdb/storage/statistics/numeric_stats.hpp>
@@ -1626,6 +1628,25 @@ void sampled_range_same_tree(d::LogicalOperator &actual,d::LogicalOperator &expe
 }
 
 } // namespace
+NativeRowDomainBinding::NativeRowDomainBinding(d::LogicalOperator &root,bool zero)
+    : root_(&root),bindings_(root.GetColumnBindings()),types_(root.types),zero_(zero) {}
+void NativeRowDomainBinding::validate(d::LogicalOperator &root) const {
+    require(&root==root_ && root.GetColumnBindings()==bindings_ && root.types.size()==types_.size(),
+        "native row-domain proof belongs to another root/layout");
+    for(size_t i=0;i<types_.size();++i)
+        require(root.types[i].EqualsIncludingCollation(types_[i]),"native row-domain proof type changed");
+    require(!types_.empty(),"native row-domain proof has no private output");
+    if(zero_)require(types_.size()==1 && types_[0]==d::LogicalType::BIGINT,
+        "native zero-tuple carrier is not its canonical BIGINT slot");
+}
+NativeRowDomainBinding retain_native_row_domains(d::unique_ptr<d::LogicalOperator> &root,d::Binder &binder) {
+    require(bool(root),"native row-domain proof requires its actual root");
+    root->ResolveOperatorTypes();const bool zero=root->GetColumnBindings().empty();
+    detail::RowWitnesses witnesses;detail::retain_row_domains(root,binder,witnesses);
+    if(zero)require(root->GetColumnBindings().size()==1 && witnesses.count(root->GetColumnBindings()[0]),
+        "native zero-tuple root has no actual retained row witness");
+    NativeRowDomainBinding binding(*root,zero);binding.validate(*root);return binding;
+}
 bool native_subquery_graph(d::LogicalOperator &root) {return subqueries_graph(root);}
 bool native_subquery_repeatable(d::ClientContext &context, d::LogicalOperator &root) {
     bool result = false;

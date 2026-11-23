@@ -1,0 +1,200 @@
+#include "cspark/spark_task/native_rdd.hpp"
+#include "cspark/spark_task/input.hpp"
+#include "cspark/native_planning/catalyst_aggregate.hpp"
+#include "cspark/native_planning/state.hpp"
+#include "cspark/native_planning/task.hpp"
+#include "cspark/rdd/native_spark_context.hpp"
+#include "cspark/rdd/dynamic_variable.hpp"
+#include "cspark/execution/spark_strategies.hpp"
+#include "cspark/execution/basic_physical_operators.hpp"
+#include "cspark/execution/exchange/ensure_requirements.hpp"
+#include "cspark/execution/datasources/v2/batch_scan_exec.hpp"
+#include "cspark/execution/datasources/v2/v2_scan_relation_push_down.hpp"
+#include "cspark/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include "cspark/table/parquet.hpp"
+#include "cspark/executor/executor.hpp"
+#include <duckdb/main/client_context.hpp>
+#include <duckdb/parser/statement/logical_plan_statement.hpp>
+#include <atomic>
+#include <filesystem>
+#include <iostream>
+#include <unistd.h>
+namespace {
+using namespace cspark;
+namespace c=catalyst;namespace e=execution;namespace d=duckdb;namespace a=e::aggregate;namespace fs=std::filesystem;
+void check(bool condition,const char *message){if(!condition)throw std::runtime_error(message);}
+template<class F>void rejects(F action,const std::string &text){
+    try{action();}catch(const std::exception &error){if(std::string(error.what()).find(text)!=std::string::npos)return;throw;}
+    throw std::runtime_error("missing zero-column refusal: "+text);
+}
+class Compile final : public NativeRDDCompileSession {
+public:
+    explicit Compile(bool nocase=false) : database_(nullptr), connection_(database_) {
+        if(nocase) {
+            auto result=connection_.Query("SET default_collation = 'nocase'");
+            if(result->HasError())result->ThrowError();
+        }
+    }
+    d::Connection &connection() override { return connection_; }
+private: d::DuckDB database_; d::Connection connection_;
+};
+class Services final : public NativeRDDPlanningServices {
+public:
+    explicit Services(std::shared_ptr<SparkContext> context) : context_(std::move(context)) {}
+    std::shared_ptr<SparkContext> spark_context() const override { return context_; }
+    std::unique_ptr<NativeRDDCompileSession> open_compile_session() const override {
+        ++compilations; return std::make_unique<Compile>(nocase);
+    }
+    mutable int compilations = 0;
+    bool nocase=false;
+private: const std::shared_ptr<SparkContext> context_;
+};
+std::shared_ptr<e::datasources::v2::BatchScanExec> physical_scan(const TableDefinition &fixed,
+        const std::shared_ptr<std::atomic<int>> &splits) {
+    BoundRelation relation{9,"orders","o",fixed};
+    relation.definition.files.clear(); relation.definition.object_uris.clear();
+    relation.definition.file_statistics.clear(); relation.definition.file_row_groups.clear();
+    auto table = std::make_shared<NativeQueryTable>(relation,make_native_fixed_read_builder({{"orders",fixed}},
+        [splits](physical::SourcePartitionDomain domain) {
+            ++*splits; return physical::fixed_source_domain_partitions(domain);
+        }));
+    auto logical = c::DataSourceV2Relation::create(table);
+    auto optimized = e::datasources::v2::V2ScanRelationPushDown().apply(logical);
+    auto scan = std::dynamic_pointer_cast<const c::DataSourceV2ScanRelation>(optimized);
+    check(bool(scan), "actual V2 builder did not produce ScanRelation");
+    return std::make_shared<e::datasources::v2::BatchScanExec>(scan->output(),scan->scan(),
+        e::SparkPlan::Expressions{},std::optional<c::SortOrder::Ordering>{},table);
+}
+
+void rdd_layout(const TableDefinition &fixed) {
+    auto host=std::make_shared<NativeSparkContext>([]{return util::CallSite{"zero-column fixture","actual empty Project metadata"};},
+        NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+    auto services=std::make_shared<Services>(host);auto backend=std::make_shared<NativeSparkPlanRDDBackend>(services);
+    auto splits=std::make_shared<std::atomic<int>>(0);auto scan=physical_scan(fixed,splits);
+    auto source=std::dynamic_pointer_cast<NativeDataSourceRDD>(backend->data_source(scan));
+    auto project=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{},scan);
+    auto zero=std::dynamic_pointer_cast<NativeNarrowRDD>(backend->project(project,source));
+    const auto layout=native_rdd_output_layout(*zero);
+    check(layout.owner()==zero && layout.business_attributes().empty() && layout.business_to_storage().empty() &&
+        layout.row_carrier_ordinal()==std::optional<uint32_t>{0} && layout.storage_schema().size()==1,
+        "zero-column RDD has no actual-owner/private row-domain layout");
+    layout.validate(*zero,layout.storage_schema());
+    check(layout.storage_schema()[0].type.kind==TypeKind::BigInt && !layout.storage_schema()[0].nullable,
+        "row-domain storage must be a private canonical non-NULL BIGINT carrier");
+    check(zero->region()->output().empty() && zero->parent()==source && zero->partitions()->at(0)==source->partitions()->at(0),
+        "row carrier leaked a Catalyst attribute or changed actual narrow parent/partition");
+    auto other=std::dynamic_pointer_cast<NativeNarrowRDD>(backend->project(project,source));
+    rejects([&]{layout.validate(*other,layout.storage_schema());},"actual RDD owner/physical schema");
+    auto invalid=layout.storage_schema();invalid[0].nullable=true;
+    rejects([&]{native_rdd_output_layout(*zero,invalid);},"canonical row carrier");
+    invalid=layout.storage_schema();invalid[0].type={TypeKind::Integer};
+    rejects([&]{native_rdd_output_layout(*zero,invalid);},"canonical row carrier");
+    invalid=layout.storage_schema();invalid[0].id=2;
+    rejects([&]{native_rdd_output_layout(*zero,invalid);},"canonical row carrier");
+    rejects([&]{native_rdd_output_layout(*source,layout.storage_schema());},"width differs");
+    auto code=compile_native_rdd_region(*zero);
+    check(code.output_layout && code.output_layout->owner()==zero && code.computation->fragment().output_schema==layout.storage_schema() &&
+        *splits==1,"zero-column output was not genuinely compiled/sealed without re-splitting Source");
+    auto metadata=services->open_compile_session();
+    auto star=bind_native_count_star(metadata->connection())->to_aggregate_expression();
+    a::AggUtils utils([&](a::AggregateExecRequest request){
+        return std::make_shared<a::HashAggregateExec>(request.required_child_distribution_expressions,request.is_streaming,
+            request.num_shuffle_partitions,request.grouping_expressions,request.aggregate_expressions,request.aggregate_attributes,
+            request.initial_input_buffer_offset,request.result_expressions,request.child,qualify_native_hash_aggregate(metadata->connection(),request));
+    });
+    auto final=utils.plan_aggregate_without_distinct({}, {star},{std::make_shared<c::Alias>(star->result_attribute(),"n")},project).front();
+    auto partial_node=std::dynamic_pointer_cast<const a::HashAggregateExec>(final->children()[0]);
+    auto partial=std::dynamic_pointer_cast<NativeAggregateRDD>(backend->hash_aggregate(partial_node,zero));
+    check(partial->phase_binding()->input_layout()->owner()==zero && partial->phase_binding()->input_layout()->row_carrier_ordinal() &&
+        partial->phase_binding()->request().child->output().empty(),"COUNTSTAR lost its actual empty Project input owner/business layout");
+    // Whole-region and genuine immediate-parent-cutoff compile both preserve
+    // the zero-field semantic input; the latter consumes its private carrier.
+    auto inline_code=compile_native_rdd_region(*partial);
+    auto cutoff=partial->region()->children()[0];
+    auto boundary_code=compile_native_rdd_region(NativeRDDRegionSelection{partial,{{cutoff,zero,layout.storage_schema()}}});
+    check(inline_code.computation && boundary_code.computation && *splits==1,"COUNTSTAR native code or actual cutoff changed source occurrence");
+    auto signature=native_fragment_layout(metadata->connection(),boundary_code.computation->fragment().payload);
+    check(signature.sources.size()==1 && signature.sources[0].types.size()==1 && signature.sources[0].types[0]==d::LogicalType::BIGINT,
+        "cross-Task zero-column input must consume exactly the sealed private carrier layout");
+    auto witness_input=NativeTaskSource{19,"actual-zero-output",layout.storage_schema()};
+    auto binder=d::Binder::CreateBinder(*metadata->connection().context);
+    rejects([&]{compile_native_boundary_input(metadata->connection(),{},witness_input,*binder,NativeInputProjection::identity());},"complete physical schema");
+}
+// A batch fixture supplies existing native rows only. It never computes counts
+// or synthesizes default rows and is not installed as production Task services.
+class BatchScan final : public NativeInputScan {
+public:
+    struct Global final : d::GlobalTableFunctionState { size_t next=0;std::vector<d::column_t> columns; };
+    explicit BatchScan(std::shared_ptr<const std::vector<std::shared_ptr<d::DataChunk>>> batches):batches_(std::move(batches)){}
+    d::unique_ptr<d::GlobalTableFunctionState> init_global(d::ClientContext &,d::TableFunctionInitInput &input)override{
+        auto state=d::make_uniq<Global>();state->columns.assign(input.column_ids.begin(),input.column_ids.end());return state;
+    }
+    d::unique_ptr<d::LocalTableFunctionState> init_local(d::ExecutionContext &,d::TableFunctionInitInput &,d::GlobalTableFunctionState *)override{
+        return d::make_uniq<d::LocalTableFunctionState>();
+    }
+    void scan(d::ClientContext &,d::TableFunctionInput &input,d::DataChunk &output)override{
+        auto &state=input.global_state->Cast<Global>();
+        if(state.next==batches_->size()){output.SetChildCardinality(0);input.async_result=d::AsyncResult::FromChunk(output);return;}
+        const auto &batch=*batches_->at(state.next++);
+        for(size_t i=0;i<state.columns.size();++i){
+            // DuckDB can request only a row-id placeholder after pruning every
+            // field. Its value is unused; cardinality still comes from batch.
+            if(state.columns[i]==d::COLUMN_IDENTIFIER_ROW_ID) output.data[i].Reference(d::Value::BIGINT(0),d::count_t(batch.size()));
+            else {check(state.columns[i]<batch.ColumnCount(),"fixture projected outside source");output.data[i].Reference(batch.data[state.columns[i]]);}
+        }
+        output.CheckCardinality(batch.size());input.async_result=d::AsyncResult::FromChunk(output);
+    }
+private:std::shared_ptr<const std::vector<std::shared_ptr<d::DataChunk>>> batches_;
+};
+void native_rows(size_t n) {
+    d::DuckDB db(nullptr);d::Connection connection(db);
+    auto data=connection.Query("SELECT i::BIGINT raw FROM range("+std::to_string(n)+")t(i)");
+    if(data->HasError())data->ThrowError();
+    auto batches=std::make_shared<std::vector<std::shared_ptr<d::DataChunk>>>();
+    while(auto input=data->Fetch()){
+        auto copy=std::make_shared<d::DataChunk>();copy->Initialize(d::Allocator::DefaultAllocator(),input->GetTypes());input->Copy(*copy);batches->push_back(std::move(copy));
+    }
+    NativeTaskSource source{21,"native-existing-rows",{{1,"raw",{TypeKind::BigInt},true}}};
+    auto binder=d::Binder::CreateBinder(*connection.context);
+    rejects([&]{compile_native_boundary_input(connection,{},source,*binder);},"complete physical schema");
+    auto zero=compile_native_boundary_input(connection,{},source,*binder,NativeInputProjection::columns({}));
+    check(zero->types.empty(),"explicit empty projection did not preserve semantic zero width");
+    auto proof=retain_native_row_domains(zero,*binder);proof.validate(*zero);
+    check(proof.carries_zero_column_rows() && zero->types==d::vector<d::LogicalType>{d::LogicalType::BIGINT},"native lifting did not issue its actual row carrier proof");
+    auto another=compile_native_boundary_input(connection,{},source,*binder,NativeInputProjection::columns({}));
+    auto another_proof=retain_native_row_domains(another,*binder);
+    rejects([&]{proof.validate(*another);},"another root/layout");
+    register_native_fragment_input(connection,native_source_definition(source),[batches](d::ClientContext &,uint64_t){return std::make_shared<BatchScan>(batches);});
+    auto result=connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(zero)));
+    result->Complete();if(result->HasError())result->ThrowError();
+    check(result->RowCount()==n,"explicit zero-field projection/carrier changed original row multiplicity");
+    auto key=std::make_shared<c::AttributeReference>("raw",d::LogicalType::BIGINT);
+    rejects([&]{compile_native_boundary_input(connection,{key},source,*binder,NativeInputProjection::columns({9}));},"outside its schema");
+    check(bool(compile_native_boundary_input(connection,{key,key},source,*binder,NativeInputProjection::columns({0,0}))),"ordinary duplicate mapping regressed");
+    auto empty=compile_native_boundary_input(connection,{},source,*binder,NativeInputProjection::columns({}));
+    auto semantic_child=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{},
+        std::make_shared<e::PlanLater>(std::make_shared<c::LocalRelation>(c::LogicalPlan::Attributes{key})));
+    auto star=bind_native_count_star(connection)->to_aggregate_expression();
+    a::AggregateExecRequest request;request.child=semantic_child;request.aggregate_expressions={star};request.aggregate_attributes={star->result_attribute()};
+    request.result_expressions={std::make_shared<c::Alias>(star->result_attribute(),"n")};
+    auto count=compile_native_aggregate_phase(connection,request,std::move(empty),
+        {binder->GenerateTableIndex(),binder->GenerateTableIndex(),binder->GenerateTableIndex(),binder->GenerateTableIndex()},
+        NativeAggregateDistinctInput::NoDistinct);
+    auto count_proof=retain_native_row_domains(count,*binder);check(!count_proof.carries_zero_column_rows(),"COUNTSTAR result was mistaken for a private zero-field result");
+    auto counted=connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(count)));
+    counted->Complete();if(counted->HasError())counted->ThrowError();
+    check(counted->RowCount()==1 && counted->Collection().GetValue(0,0).GetValue<int64_t>()==int64_t(n),
+        "actual native COUNTSTAR did not consume exact zero-column source row domain");
+}
+}
+int main(){
+    try{
+        auto root=util::ThreadContext::bind_root();for(size_t n:{size_t(0),size_t(1),size_t(17)})native_rows(n);
+        std::string pattern=(fs::temp_directory_path()/"cspark-zero-column-XXXXXX").string();if(!mkdtemp(pattern.data()))throw std::runtime_error("fixture directory");
+        const fs::path directory=pattern;DuckDBExecutor writer((directory/"writer").string());const auto file=directory/"rows.parquet";
+        writer.query("COPY (SELECT i::BIGINT k,i::BIGINT v FROM range(17)t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+        rdd_layout(discover_parquet_table({file}));std::error_code error;fs::remove_all(directory,error);
+        std::cout<<"Native zero-column output layout/typed projection/COUNTSTAR contracts passed\n";
+    }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
+}

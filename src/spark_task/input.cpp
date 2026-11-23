@@ -30,12 +30,18 @@ namespace d = duckdb;
 d::unique_ptr<d::LogicalOperator> compile_native_boundary_input(d::Connection &connection,
     const execution::SparkPlan::Attributes &output, const NativeTaskSource &source,
     d::Binder &task_index_owner, const std::vector<uint32_t> &output_to_source_column) {
+    return compile_native_boundary_input(connection,output,source,task_index_owner,
+        output_to_source_column.empty()?NativeInputProjection::identity():NativeInputProjection::columns(output_to_source_column));
+}
+d::unique_ptr<d::LogicalOperator> compile_native_boundary_input(d::Connection &connection,
+    const execution::SparkPlan::Attributes &output,const NativeTaskSource &source,
+    d::Binder &task_index_owner,const NativeInputProjection &projection) {
     if (&task_index_owner.context != connection.context.get())
         throw std::invalid_argument("native input Binder belongs to another connection");
     validate_storage_schema(source.schema);
     auto definition = native_source_definition(source);
-    auto mapping = output_to_source_column;
-    if (mapping.empty()) {
+    auto mapping = projection.ordinals();
+    if (projection.is_identity()) {
         if (output.size() != definition.types.size())
             throw std::invalid_argument("native input identity mapping requires the complete physical schema");
         mapping.resize(output.size());

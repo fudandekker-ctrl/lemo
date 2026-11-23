@@ -910,3 +910,12 @@ DAG region在实际Sort RDD停下，选择真实SortNode/OrderSpec，输入为�
 涉及原owner：`native_planning/fragment.hpp/.cpp`资格与序列化、`native_planning/task.cpp`与`protocol/task.cpp`受管codec/所需协议、`protocol/task.hpp`能力上限、spark_task真实SMJ入口和原Worker能力报告/准入消费者；具体调用方须沿原入口成批修改。必要验证含普通/重复复合键、NULL/重复/空桶、两侧局部排序及输出排序、改变/伪造port或键/非法算子拒绝、encode/restore/重放、旧Worker在dispatch前拒绝、旧Hash/SHJ/Sort codec不变，以及原三Stage双Worker无hint/显式SMJ路径。范围和验证成本高于只接do_execute，但无需新Stage或wire数据载荷通道。
 
 保持wire不变的替代方案是沿现RegionIR拆为input localSort→无Order Join core→output localSort，在同Task合成；现compile_native_join_impl强制恢复outputOrder，因此必须新建受约束defer-order编译合同及额外组合边界，改动更宽，不能仅去掉Order或关闭检查。当前推荐前述显式版本化资格；等待用户确认核心codec/公共协议扩展后再实施该层。SMJ RDD/EP/Session隔离稿已准备，未集成，不把它们登记为闭合。
+
+
+### 零业务列与私有 RowWitness 的 EP 槽
+
+RDD→EP按[真实owner layout](rdd-core.md#native-zero-column-row-domain)构造storage顺序PhysicalColumns。业务列继续按真实ExprId对应ValueId；row carrier仅分配本次编译独立ValueId及既有RowWitness角色，不借用业务身份。输入保完整storage schema/bindings，group/state引用按business_to_storage定位，COUNTSTAR的空group/无参数不会消费witness为业务值。编码factory必须核实际编译返回的authenticated output_layout与原owner/attrs/schema/mapping/carrier一致；预规划声明不能代替native lifting证明。
+
+空Project仍是实际Local region，原Narrow selector可与Partial融合；真正Gather仍是唯一宽边界。ResultContract只按业务映射输出，公开零业务root及RowWitness仍拒绝。此接口调整未新增Task格式/协议、传输serde、Stage或输出权威；[八项聚焦](../../runs/test-runner/20261123-native-zero-column-r3/report.json)与[真实PG](../../runs/test-runner/20261123-native-zero-column-pg/report.json)通过，新增COUNTSTAR四组合保2Stage/3map+1reducer、编译owner释放及同EP重放；总13次网络执行64selected，未增加carrier物化。独立审查待补。
+
+公开零业务root在native factory前拒绝的[补充检查](../../runs/test-runner/20261123-native-zero-column-public-result/report.json)通过，未改产品制品，仅补相应拒绝断言。

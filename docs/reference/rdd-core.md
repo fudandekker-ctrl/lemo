@@ -598,3 +598,15 @@ Join接续实测发现键引用qualifier可保留已消除的SubqueryAlias，而
 Task编译仍消费原完整native region/既有codec。普通Source/Shuffle边界保持fixed/sealed输入schema；新增显式`SourceComputationOutput`只允许实际Sort/Aggregate的真实immediate Source父输出，要求完整canonical positional schema、同context/services、实际PP child/owner，按输出槽identity映射，禁止替换物理Scan schema、伪造owner或把Source自身作为输出代理。它描述既有region融合的计算边，不新增文件/Stage；普通Source.compute继续原fixed-input映射。Join/Sort/Aggregate上方Local及真实immediate-parent cutoff仍按各实际对象证明。中间private/state输出沿原native boundary carrier，公开结果资格另归[结果owner](result-storage.md#原生私有载体与公开结果类型)。
 
 [聚合RDD单测](../../tests/duckdb/native_aggregate_rdd_test.cpp)以真实AggUtils/EnsureRequirements、Source/Partial/Hash或Gather/Final核分片、状态/槽、codec及非法mode/顺序函数/owner/输入布局拒绝；[双Worker交接](../../tests/cli/native_aggregate_rdd_execution_test.cpp)定义默认Session链、global/单group、空输入/重复labels和重放。[聚合RDD与双Worker最终两项](../../runs/test-runner/20261123-native-aggregate-lineage-r5/report.json)通过；显式Source输出角色的聚合/Sort及模块检查见[同批r4](../../runs/test-runner/20261123-native-aggregate-lineage-r4/report.json)中的三项通过，先前其它检查按SparkPlan owner复用。global/单group COUNT(v)+COUNTSTAR的8种空/非空、projection/bare组合及一次同EP重放实测48个selected Tasks；编译session/runtime释放后执行。b7babb54固定快照独立静态审查未发现可操作问题（未自行运行测试）；PG Aggregate、复合Final、PartialMerge/DISTINCT或故障恢复未闭合。
+
+
+<a id="native-zero-column-row-domain"></a>
+## 中间零列输出的行域交接
+
+真实ColumnPruning可在COUNTSTAR前保留`Project(empty)`；业务attributes为空仍有原输入行数。`NativeRDDOutputLayout`将同一实际RDD/PP的业务属性、business_to_storage与私有storage schema分开。非零输出维持原identity布局；零业务首域要求真实空Project narrow owner，私有槽为canonical非NULL BIGINT RowWitness，不创建AttributeReference/ExprId或额外物化。预规划layout只描述预期storage，不是native计算资格。
+
+原生编译按实际业务宽度完成region，再在序列化封存前通过`retain_native_row_domains`复用原`retain_row_domains`。借用同一root/bindings/types的`NativeRowDomainBinding`只由实际lifting颁发，layout必须核对真正native结果；每个原输入行保留一个无意义payload，零输入仍零行，不补默认行。跨computation输入使用同owner layout派生的`NativeInputProjection::columns({})`恢复业务零宽，再交原COUNTSTAR编译；旧vector空mapping与typed identity仍表示完整schema，不能含混改义。
+
+固定Spark 4.0.1 `Optimizer.scala:990–993,1072–1078`、`ProjectEvaluatorFactory.scala:32–38`及`InternalRow.scala:114`支持真实零字段行而不改变行袋。固定DuckDB 2.0.0 `PhysicalProjection::Execute`/`ExpressionExecutor::Execute`的cardinality与非空表达式约束、`remove_unused_columns.cpp:761–765`的常量projection，以及原项目row-domain helper共同决定native lifting适配；没有引入C++逐行求值、业务SQL重规划或第二套codec。既有helper其它算子族不因此成为新RDD资格。
+
+首交付验证域为固定source经真实空Project→普通global Partial COUNTSTAR→Gather→Final；接口仍由实际phase/state/表达式资格决定，不另设按函数名的EP policy。公开零列结果保持拒绝，carrier不是分组键、聚合state或公开结果值。[八项集中检查](../../runs/test-runner/20261123-native-zero-column-r3/report.json)全部通过，新unit核typed identity零/一宽拒绝、显式零投影0/1/17行与原native COUNTSTAR、owner/schema/native-root proof拒绝及原duplicate mapping；原Source/Narrow、Sort、state输入和聚合单测同时通过。网络保原8组合，新增global COUNTSTAR-only的空/非空、bare/重复公开Projection四组合，加同EP重放共13次执行、64个selected Tasks；COUNTSTAR四组合均实际Project(empty)与2Stage/3map+1reducer。[真实PG补验](../../runs/test-runner/20261123-native-zero-column-pg/report.json)亦通过，范围见[应用owner](catalyst-catalog.md#pg-count-到原两阶段聚合的交接)。首两轮在新fixture SDK签名编译失败，未执行测试；补显式count_t/NoDistinct及async返回标记后通过，未放宽产品资格。此包独立审查待补。

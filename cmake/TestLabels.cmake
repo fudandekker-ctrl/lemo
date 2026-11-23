@@ -94,7 +94,7 @@ cspark_label_tests(ut
   spark_native_preparations
   spark_data_source_v2_scan
   spark_native_scan
-  native_shuffled_rdd native_join_rdd native_sort_rdd native_aggregate_rdd native_boundary_input
+  native_shuffled_rdd native_join_rdd native_sort_rdd native_aggregate_rdd native_zero_column_rdd native_boundary_input
   spark_native_rdd
   spark_query_stage
   spark_special_limits
@@ -669,7 +669,7 @@ cspark_label_tests(plan
   spark_native_preparations
   spark_data_source_v2_scan
   spark_native_scan
-  native_shuffled_rdd native_join_rdd native_sort_rdd native_aggregate_rdd native_boundary_input
+  native_shuffled_rdd native_join_rdd native_sort_rdd native_aggregate_rdd native_zero_column_rdd native_boundary_input
   spark_native_rdd
   spark_query_stage
   spark_special_limits

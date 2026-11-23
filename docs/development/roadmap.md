@@ -151,7 +151,7 @@ LikeSimplification限定批次已提交 `48d791aa`，normalizer为 `98d099dd`。
 | 等待native接缝：OptimizeRand | 固定原规则/suite、永久seed描述已核；缺每表达式seed＋partition初始化/重执行 | 取证已提供最小provider/Task合同，主线程需沿完整Task接口落实；不得用random()/setseed或generate_series代替；归[Rand owner](../reference/catalyst-expressions.md#rand-native-prerequisite) |
 | 已提前取证、待核心encoder合同：Object组 | 固定objects.scala五规则/suites；TypedFilter/AppendColumnsWithObject、objects.LambdaVariable/MapObjects、SchemaPruning/ProjectionOverSchema缺项已列 | 主线程需定native对象表示/roundtrip合法性/Task接缝，不能由相同DuckDB类型推导任意encoder可消除。原Object/Optimizer owner继续维护，不另建接口或台账 |
 
-当前关键路径：在已接限定Session/Scan、默认阶段与真实RDD→EP→Worker基础上补齐完整节点/服务域；当前聚合state输入前置已完成限定实现/验证/独立审查，SMJ/ordered codec仍为待确认草稿，AQE控制主体与寿命/安装合同仍缺。上述generic容器归一与聚合组合保留为原Optimizer/策略待办，不自动集成历史WIP；完整Optimizer既有缺口仍按原owner维护，未把非可排除的必要降低变为可选。
+当前关键路径：在已接限定Session/Scan、默认阶段与真实RDD→EP→Worker基础上补齐完整节点/服务域；当前普通Partial/Final及PG COUNT已完成限定实现/验证/独立审查，SMJ/ordered codec仍为待确认草稿，AQE控制主体与寿命/安装合同仍缺。上述generic容器归一与聚合组合保留为原Optimizer/策略待办，不自动集成历史WIP；完整Optimizer既有缺口仍按原owner维护，未把非可排除的必要降低变为可选。
 
 **估计复核：** 原TransformValues限定包预算1–2完整批次，本次用1批完成限定合同，落在区间内；已有nativeMap/list接口可复用，没有新增SDK/协议。首轮三旧项通过，新fixture的zero-arity已resolved入口预期修正后只补新项；未改产品或重复旧回归。构造器/条件包原暂估1–2批，本批以1批完成限定范围；generic分解/资格和Aggregation生产接线未包含在该区间内，仍待恢复后逐包评估。若发现必要新依赖及时修正，不折算总百分比或日期，原13类工作包基线不变且不是等量分母。
 
@@ -326,3 +326,6 @@ Sort批[文档检查](../../runs/test-runner/20261123-native-sort-documentation/
 
 
 2026-11-23 PG COUNT交接：单固定source/global或单INTEGER/BIGINT组的真实COUNT属性/count_star，经永久Aggregate/native binder→原Session/default阶段→真实Partial/Final RDD/EP/Worker。原PG OID/namespace admission仍归前端，canonical wire不冒充OID证明；实际slot/类型/作用域/公开Alias保持。支持及拒绝边界、源依据归[应用owner](../reference/catalyst-catalog.md#pg-count-到原两阶段聚合的交接)。[六项C++](../../runs/test-runner/20261123-pg-native-count-cpp/report.json)和[真实PG](../../runs/test-runner/20261123-pg-native-count/report.json)通过，新增六聚合各2Stage、3map+global1/grouped3reducers，原四窄读保留；空输入/重复名/0A000后恢复已验。全局COUNTSTAR-only/COUNT(literal)的零列行域正沿原native row-domain owner补，不伪造值引用；完整聚合/Session/AQE未闭合。68d87cf8固定快照独立静态审查未发现可操作问题（未自行运行测试），计控制点后第3个完整批次；[文档检查](../../runs/test-runner/20261123-pg-native-count-documentation/report.json)通过。
+
+
+2026-11-23 中间零列行域行为批：actual Project(empty)保持业务零属性，NativeRDDOutputLayout描述actual owner/业务→storage映射；原native retain_row_domains颁发borrowedroot证明并沿真实编译/校验/封存链交接。typed columns({})与旧identity空mapping分义，EP私有RowWitness无假ExprId、不变wire/Stage/计算权威。合同及固定Spark/DuckDB源归[RDD owner](../reference/rdd-core.md#native-zero-column-row-domain)。[八项聚焦](../../runs/test-runner/20261123-native-zero-column-r3/report.json)和[真实PG](../../runs/test-runner/20261123-native-zero-column-pg/report.json)通过；网络原8＋pureCOUNTSTAR4组合＋重放共13次/64selected，pureStar均真实Project0→3map+1reducer；PG新增11/0计数保原四窄读及六聚合。首两轮新unit SDK调用签名编译失败，修夹具后执行通过。公开零列/COUNTliteral入口/其它zero根/source-free/取消恢复/完整Session及AQE仍未闭合；独立审查/文档收尾待补，不增加批次计数。

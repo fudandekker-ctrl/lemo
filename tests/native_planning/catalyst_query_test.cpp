@@ -137,12 +137,25 @@ void aggregates(d::Connection &connection) {
     rejects([&]{build_catalyst_query(connection,bad);},"DISTINCT/FILTER");
     bad=query;bad.native_blocks[0].aggregates[0].filter=block.filter;
     rejects([&]{build_catalyst_query(connection,bad);},"DISTINCT/FILTER");
-    bad=query;test::query_outputs(bad,{{"rows",star}});
-    rejects([&]{build_catalyst_query(connection,bad);},"zero-column row-domain");
-    // An unused COUNT(v) descriptor must not disguise a zero-reference plan:
-    // default ColumnPruning removes it when only the star slot is public.
-    bad=query;bad.native_blocks[0].aggregates={block.aggregates[1]};test::query_outputs(bad,{{"rows",count}});
-    rejects([&]{build_catalyst_query(connection,bad);},"zero-column row-domain");
+    // Ingress preserves the real zero-reference expression. The default
+    // optimizer/Session tests own its Project(empty) and row-domain lowering.
+    auto star_only=query;star_only.native_blocks[0].aggregates={block.aggregates[1]};
+    test::query_outputs(star_only,{{"rows",count}});
+    auto star_project=std::dynamic_pointer_cast<const c::Project>(build_catalyst_query(connection,star_only));
+    auto star_aggregate=std::dynamic_pointer_cast<const c::Aggregate>(star_project->child());
+    auto only_star=function_at(star_aggregate,0);
+    check(star_aggregate && star_aggregate->resolved() && star_aggregate->grouping_expressions().empty() &&
+        star_aggregate->aggregate_expressions().size()==1 && star_aggregate->references().empty() &&
+        only_star && native_count_role(*only_star)==NativeCountRole::Star && only_star->children().empty(),
+        "pure global CountStar remains a real zero-reference Aggregate without synthetic input fields");
+    auto unused_value=query;test::query_outputs(unused_value,{{"rows",star}});
+    auto unused_project=std::dynamic_pointer_cast<const c::Project>(build_catalyst_query(connection,unused_value));
+    auto unused_aggregate=std::dynamic_pointer_cast<const c::Aggregate>(unused_project->child());
+    check(unused_aggregate && unused_aggregate->aggregate_expressions().size()==2 &&
+        unused_project->references().contains(*unused_aggregate->output()[1]) &&
+        !unused_project->references().contains(*unused_aggregate->output()[0]) &&
+        native_count_role(*function_at(unused_aggregate,1))==NativeCountRole::Star,
+        "unused value COUNT is not artificially referenced to inhibit default ColumnPruning");
     bad=query;bad.native_blocks[0].inputs.clear();bad.native_blocks[0].joins.clear();bad.native_blocks[0].join_root=0;
     rejects([&]{build_catalyst_query(connection,bad);},"");
     bad=query;bad.native_blocks[0].groups={key,value};
