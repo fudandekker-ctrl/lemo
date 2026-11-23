@@ -50,7 +50,8 @@ public:
 template<class F> void rejects(Phase phase,const std::string &diagnostic,F action) {
     try { action(); }
     catch(const ObservedFailure &error) {
-        check(error.phase==phase,"LocalTable rejection occurred at the wrong phase");
+        if(error.phase!=phase)throw FixtureFailure("LocalTable rejection occurred at phase "+std::to_string(int(error.phase))+
+            " instead of "+std::to_string(int(phase))+": "+error.what());
         if(std::string(error.what()).find(diagnostic)==std::string::npos)
             throw FixtureFailure("LocalTable rejection diagnostic differs: "+std::string(error.what()));
         return;
@@ -232,8 +233,8 @@ void run(const Directory &directory) {
     rejects(Phase::ToRDD,"native LocalTableScan zero-column output is not yet supported",[&]{(void)compile(three,1,Negative::ZeroColumns);});
     rejects(Phase::ToRDD,"unported LocalRelation data provider",[&]{(void)compile(three,1,Negative::Foreign);});
     rejects(Phase::ToRDD,"native read LocalRelation has a streaming source",[&]{(void)compile(three,1,Negative::Streaming);});
-    rejects(Phase::Lower,"native LocalTableScan EP supports only its actual independent root leaf",[&]{(void)compile(three,1,Negative::Shuffle);});
-    rejects(Phase::Lower,"native LocalTableScan EP supports only its actual independent root leaf",[&]{(void)compile(three,1,Negative::Project);});
+    rejects(Phase::ToRDD,"native Gather requires its actual same-query parent RDD",[&]{(void)compile(three,1,Negative::Shuffle);});
+    rejects(Phase::ToRDD,"native narrow backend requires its real same-query parent RDD",[&]{(void)compile(three,1,Negative::Project);});
     rejects(Phase::ToRDD,"native LocalTableScan collection exceeds native fragment cell budget",
         [&]{(void)compile("SELECT i::BIGINT AS k,'x'::VARCHAR AS v FROM range(5001)t(i)",1);});
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();

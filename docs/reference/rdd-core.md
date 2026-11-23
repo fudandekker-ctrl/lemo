@@ -630,8 +630,12 @@ Task编译仍消费原完整native region/既有codec。普通Source/Shuffle边�
 <a id="native-local-table-rdd"></a>
 ## 自然单 slice 的本地集合 RDD
 
-2026-11-24 已集成，产品构建通过；聚焦验证及独立审查待完成。真实LocalTableScanExec经typed backend建立NativeLocalTableRDD，按固定Spark 4.0.1 `LocalTableScanExec.scala:54–67`保留非空集合的`min(rows,leafNodeDefaultParallelism)`；首批仅此值自然等于1，分区对象为实际index0/offset0/countN。P由query-owned Planner settings交接，不从Worker数量或Shuffle分区数推导；PP保持源UnknownPartitioning，不能用已知RDD分片数改写原分布保证。
+2026-11-24 已集成并通过聚焦验证；8bc8c087产品快照独立静态审查未发现可操作问题，测试预期与证据收尾修订待复审。真实LocalTableScanExec经typed backend建立NativeLocalTableRDD，按固定Spark 4.0.1 `LocalTableScanExec.scala:54–67`保留非空集合的`min(rows,leafNodeDefaultParallelism)`；首批仅此值自然等于1，分区对象为实际index0/offset0/countN。P由query-owned Planner settings交接，不从Worker数量或Shuffle分区数推导；PP保持源UnknownPartitioning，不能用已知RDD分片数改写原分布保证。
 
 叶子复用既有NativeLocalRelationData及`compile_native_local_table_scan`，按native batch复制本次真实slice到目标连接。内部绑定按实际Local PP定位，不注册外部NativeTaskSource、文件URI、SourceId或dummy input。native collection沿DuckDB原生LogicalColumnDataGet序列化恢复；本地compute沿原NativeTaskIterator/TaskContext取消及完成清理，零外部文件输入且不请求lease。规划服务不能冒充Task executor。
 
 Session Analyzer仅允许真实native-owned LocalRelation，Optimizer沿原LocalRelation证明；QE保持物理结构门禁、backend重核真实data/类型/分片域。首批只处理独立非空非零业务leaf，空集合零partition、零字段OneRow、多slice、上方Narrow/Shuffle/聚合组合及PG ingress不因此开放。EP采用已有Values Independent角色、template_rows=N及唯一真实Task，不增加协议、Stage类型或输出选择权威。原生局部计算及collection存储仍归DuckDB，原JVM UnsafeRow/driver收集及SQL metrics不移植为C++行实现。
+
+[产品构建](../../runs/dev-prepare/20261124-native-local-table-single/report.json)通过；[首13项](../../runs/test-runner/20261124-native-local-table-single/report.json)10项通过，新Local RDD、原native scan、Analyzer/Optimizer/Session编排、普通RDD/聚合网络、native物理合同及模块均通过。另两旧夹具期待原统一LocalTableScan拒绝，改核真实empty/zero-partition拒绝后在[两项补验](../../runs/test-runner/20261124-native-local-table-single-r2/report.json)通过；该报告网络项仍失败，不能称全绿。新网络夹具误期望组合到EP时才拒绝，实际原narrow/Gather backend已先拒绝；按实际阶段与精确消息修订后[网络收尾](../../runs/test-runner/20261124-native-local-table-single-r3/report.json)通过。未改产品资格或放宽异常捕获；固定13项按影响复用，不写成最终全量重跑。
+
+网络为N1/P3与N3/P1，保NULL/重复值、重复公开标签和非连续storage IDs；Session/RDD/native snapshot连接全部释放后，各执行与重放一次，共四次/四个selected Tasks，均真实1Stage/1Task、零external inputs。单测另核源数据库释放后的原生restore、foreign partition/TaskContext、规划服务拒compute、预取消及编译/执行器失败、消费完成与始终零lease。中途取消/提前完成、完整恢复/PG/多slice未据此验证。

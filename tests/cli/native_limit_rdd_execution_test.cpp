@@ -261,7 +261,7 @@ void run(const Directory &directory) {
         check(plans[i].session.expired() && plans[i].runtime.expired() && plans[i].source.expired(),
             "alias-ordered Limit EP retained its planning owners");
     rejects([&]{(void)compile(fixed,{Shape::Global,false,4,0},true);},"not qualified: CollectLimit"); // Root Collect remains outside this packet.
-    rejects([&]{(void)compile(fixed,{Shape::Local,false,0,0});},"not qualified: LocalTableScan"); // Original optimizer selects LocalTableScan.
+    rejects([&]{(void)compile(fixed,{Shape::Local,false,0,0});},"native LocalTableScan empty/zero-partition input is not yet supported"); // Original optimizer selects LocalTableScan.
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
     for(size_t iteration=0;iteration<plans.size()+1;++iteration) {
