@@ -23,6 +23,7 @@
 #include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
 #include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
 #include "cspark/execution/sort_exec.hpp"
+#include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
 #include "cspark/catalyst/analysis/analyzer.hpp"
 #include "cspark/catalyst/analysis/lazy_expression.hpp"
 #include "cspark/catalyst/optimizer/optimizer.hpp"
@@ -52,6 +53,15 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             if (!join->is_skew_join() && std::dynamic_pointer_cast<const c::Inner>(join->join_type()) &&
                     node->children().size() == 2) {
                 visit(node->children()[0]); visit(node->children()[1]); return;
+            }
+        }
+        if (const auto aggregation=std::dynamic_pointer_cast<const aggregate::HashAggregateExec>(node)) {
+            if (!aggregation->is_streaming() && !aggregation->aggregate_expressions().empty() && aggregation->aggregate_expressions().front() && node->children().size()==1) {
+                const auto mode=aggregation->aggregate_expressions().front()->mode();
+                if ((mode==c::AggregateMode::Partial || mode==c::AggregateMode::Final) &&
+                    std::all_of(aggregation->aggregate_expressions().begin(),aggregation->aggregate_expressions().end(),[&](const auto &call) {
+                        return call && call->mode()==mode && !call->is_distinct();
+                    })) {visit(node->children()[0]);return;}
             }
         }
         const auto sort=std::dynamic_pointer_cast<const SortExec>(node);

@@ -26,6 +26,8 @@
 #include "cspark/execution/spark_optimizer.hpp"
 #include "cspark/catalyst/catalog/catalog_manager.hpp"
 #include "cspark/spark_task/native_rdd.hpp"
+#include "cspark/spark_task/aggregate.hpp"
+#include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
 #include "cspark/rdd/dynamic_variable.hpp"
 #include <thread>
 namespace cspark {
@@ -98,6 +100,28 @@ e::SparkPlannerBackend planner_backend(const std::shared_ptr<duckdb::Connection>
             !reference->GetReturnType().EqualsIncludingCollation(type))
             throw std::invalid_argument("native Join hash preparation changed its scalar slot/type");
         return true;
+    };
+    backend.normalize_key = [support=backend.hash_key_support](const c::Expression::Ptr &key) {
+        // Source normalization is identity only for this actually qualified
+        // native scalar slot. Prepared/representative families are not faked.
+        if (!support(key)) throw e::UnsupportedQueryExecutionPath("native aggregate grouping requires a qualified direct scalar key");
+        return key;
+    };
+    backend.aggregate_factory = [connection](e::aggregate::AggregateExecRequest request)->e::SparkPlan::Ptr {
+        if (request.is_streaming || request.aggregate_expressions.empty() || !request.aggregate_expressions.front())
+            throw e::UnsupportedQueryExecutionPath("native read aggregation requires nonempty ordinary batch phases");
+        const auto mode=request.aggregate_expressions.front()->mode();
+        for (const auto &call:request.aggregate_expressions) {
+            const auto function=call?std::dynamic_pointer_cast<const c::NativeAggregateFunction>(call->aggregate_function()):nullptr;
+            if (!call || call->mode()!=mode || call->is_distinct() || !function || function->order_dependent() ||
+                    (mode!=c::AggregateMode::Partial && mode!=c::AggregateMode::Final))
+                throw e::UnsupportedQueryExecutionPath("native read aggregation requires uniform order-independent Partial/Final phases");
+        }
+        const auto support=qualify_native_hash_aggregate(*connection,request);
+        return std::make_shared<e::aggregate::HashAggregateExec>(request.required_child_distribution_expressions,
+            request.is_streaming,request.num_shuffle_partitions,std::move(request.grouping_expressions),
+            std::move(request.aggregate_expressions),std::move(request.aggregate_attributes),request.initial_input_buffer_offset,
+            std::move(request.result_expressions),std::move(request.child),support);
     };
     // NULL-safe key defaults and SortMerge orderability are not installed.
     // Their actual source consumers reject if such a branch is attempted.

@@ -2,6 +2,8 @@
 #include "cspark/execution/sql_execution_rdd.hpp"
 #include "cspark/execution/basic_physical_operators.hpp"
 #include "cspark/execution/sort_exec.hpp"
+#include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
+#include "cspark/native_planning/aggregate_state_binding.hpp"
 #include "cspark/native_planning/state.hpp"
 #include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
 #include "cspark/catalyst/plans/join_types.hpp"
@@ -146,6 +148,26 @@ void validate_join(const std::shared_ptr<NativeJoinRDD> &join) {
             "native Join partition lost its two actual reducer identities");
     }
 }
+void validate_aggregate(const std::shared_ptr<NativeAggregateRDD> &aggregate) {
+    unmaterialized(aggregate);one_to_one(aggregate,aggregate->parent());
+    require(aggregate->services()==aggregate->parent()->services(),"native Aggregate mixes query services");
+    const auto node=std::dynamic_pointer_cast<const e::aggregate::HashAggregateExec>(aggregate->region());
+    const auto binding=aggregate->phase_binding();
+    require(node && binding && node->child()->fast_equals(*aggregate->parent()->region()) &&
+        same_attributes(node->child()->output(),aggregate->parent()->region()->output()),"native Aggregate differs from actual selected phase child");
+    binding->validate(*node,aggregate->parent()->region()->output(),native_rdd_task_output_schema(*aggregate->parent()));
+    require(binding->phase()==c::AggregateMode::Partial || binding->phase()==c::AggregateMode::Final,"native Aggregate phase is outside Partial/Final domain");
+    require(binding->group_input_ordinals().size()<=1,"native Final tuple codec is not yet qualified for this EP domain");
+    if(binding->phase()==c::AggregateMode::Final) {
+        const auto shuffle=std::dynamic_pointer_cast<NativeShuffledRDD>(aggregate->parent());
+        require(bool(shuffle),"native Final requires its real Shuffle input");validate_shuffle(shuffle);
+        const auto partial=std::dynamic_pointer_cast<NativeAggregateRDD>(shuffle->parent());
+        require(partial && partial->phase_binding()->phase()==c::AggregateMode::Partial,"native Final requires actual Partial maps");
+        require(binding->states().size()==partial->phase_binding()->states().size(),"native aggregate phase state width differs");
+        for(size_t i=0;i<binding->states().size();++i)
+            require(binding->states()[i]->equals(*partial->phase_binding()->states()[i]),"native aggregate phase state identity differs");
+    }
+}
 std::vector<Region> regions(const std::shared_ptr<NativeBatchRDD> &root) {
     std::vector<Region> result;
     std::unordered_map<const BatchRDD *,size_t> completed;
@@ -189,6 +211,14 @@ std::vector<Region> regions(const std::shared_ptr<NativeBatchRDD> &root) {
                 // is a genuine local region that the existing selector may fuse.
                 gray.erase(join.get());path.pop_back();region.parents={visit(join)};
             } else region.parents={visit(join->left()->parent()),visit(join->right()->parent())};
+        } else if(const auto aggregate=std::dynamic_pointer_cast<NativeAggregateRDD>(boundary)) {
+            validate_aggregate(aggregate);
+            if(current!=aggregate) {
+                gray.erase(aggregate.get());path.pop_back();region.parents={visit(aggregate)};
+            } else if(aggregate->phase_binding()->phase()==c::AggregateMode::Final) {
+                const auto shuffle=std::dynamic_pointer_cast<NativeShuffledRDD>(aggregate->parent());
+                region.parents={visit(shuffle->parent())};
+            } else region.parents={visit(aggregate->parent())};
         } else if(const auto sort=std::dynamic_pointer_cast<const e::SortExec>(boundary->region())) {
             const auto narrow=std::dynamic_pointer_cast<NativeNarrowRDD>(boundary);
             require(bool(narrow),"native Sort must own its actual narrow RDD");
@@ -232,12 +262,12 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
     auto captured_conf = sql->captured_execution_conf_scope();
     unmaterialized(sql);
     const auto root = std::dynamic_pointer_cast<NativeBatchRDD>(sql->sql_rdd);
-    require(bool(root), "SQLExecutionRDD has no known native Source/Narrow/Shuffle/Inner-SHJ/Sort parent");
+    require(bool(root), "SQLExecutionRDD has no known native Source/Narrow/Shuffle/Inner-SHJ/Sort/Partial-Final parent");
     one_to_one(sql, root);
     const auto lineage = regions(root);
     pc::PhysicalComputationPlan graph; graph.identity = identity; graph.session = session;
     graph.execution.partition_count = uint32_t(root->get_num_partitions());
-    graph.execution.strategy_reason = "Spark SQLExecutionRDD native Source/Narrow/Shuffle/Inner-SHJ/Sort DAG / selected closed Task regions";
+    graph.execution.strategy_reason = "Spark SQLExecutionRDD native Source/Narrow/Shuffle/Inner-SHJ/Sort/Partial-Final DAG / selected closed Task regions";
     uint64_t next_node = 1, next_dataset = 1, next_value = 1, next_region = 1, next_source = 1;
     uint32_t next_computation = 1, next_exchange = 1;
     // Only actual qualified Hash keys acquire native comparison metadata.
@@ -262,6 +292,9 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
     };
     for (const auto &region:lineage) {
         record_hash(std::dynamic_pointer_cast<NativeShuffledRDD>(region.boundary));
+        if(const auto aggregate=std::dynamic_pointer_cast<NativeAggregateRDD>(region.boundary))
+            if(aggregate->phase_binding()->phase()==c::AggregateMode::Final)
+                record_hash(std::dynamic_pointer_cast<NativeShuffledRDD>(aggregate->parent()));
         if(const auto join=std::dynamic_pointer_cast<NativeJoinRDD>(region.boundary)) { record_hash(join->left());record_hash(join->right()); }
     }
     struct OrderFact { duckdb::LogicalType type; p::ComparisonSemantics comparison; };
@@ -300,6 +333,27 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
             require(fact.second || fact.first->second.type.EqualsIncludingCollation(attribute->data_type()),"native Sort key ExprId has conflicting native order type");
         }
     }
+    std::unordered_map<c::ExprId,std::shared_ptr<const NativeAggregateStateBinding>,c::ExprIdHash> state_columns;
+    bool has_aggregate=false;
+    for(const auto &region:lineage) if(const auto aggregate=std::dynamic_pointer_cast<NativeAggregateRDD>(region.boundary)) {
+        has_aggregate=true;const auto &phase=*aggregate->phase_binding();
+        const bool partial=phase.phase()==c::AggregateMode::Partial;
+        const auto attributes=partial?aggregate->region()->output():aggregate->parent()->region()->output();
+        const auto &slots=partial?phase.buffer_output_ordinals():phase.buffer_input_ordinals();
+        require(slots.size()==phase.states().size(),"native phase buffer/state signature width differs");
+        for(size_t i=0;i<slots.size();++i) {
+            const auto &attribute=attributes.at(slots[i]);
+            require(attribute->data_type().EqualsIncludingCollation(phase.states()[i]->state_type()),"native phase buffer lost exact state type");
+            const auto found=state_columns.emplace(attribute->expr_id(),phase.states()[i]);
+            require(found.second || found.first->second->equals(*phase.states()[i]),"native state ExprId has conflicting owner identity");
+        }
+    }
+    if(has_aggregate) for(const auto &attribute:root->region()->output()) {
+        const auto type=attribute->data_type();
+        require(!type.IsAggregateState() && native_boundary_storage_type(type).EqualsIncludingCollation(type),
+            "native aggregate public result needs an unimplemented Result owner native-value decode");
+        (void)encode_duckdb_type(type); // The result descriptor/stream is direct scalar storage.
+    }
     std::unordered_map<c::ExprId,p::ValueId,c::ExprIdHash> values;
     const auto columns = [&](const e::SparkPlan::Attributes &attributes) {
         p::Columns output;
@@ -320,7 +374,14 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
                 require(order->second.type.EqualsIncludingCollation(attribute->data_type()),"native Sort order type drifted across computations");
                 comparison=order->second.comparison;
             }
-            output.push_back({found->second,attribute->name(),attribute->data_type(),attribute->nullable(),p::ValueRole::Business,std::move(comparison)});
+            if(attribute->data_type().IsAggregateState()) {
+                const auto state=state_columns.find(attribute->expr_id());
+                require(state!=state_columns.end() && state->second->state_type().EqualsIncludingCollation(attribute->data_type()),
+                    "native aggregate column has no authenticated state binding");
+                output.push_back({found->second,attribute->name(),state->second->carrier_type(),attribute->nullable(),
+                    p::ValueRole::AggregateState,native_physical::comparison(attribute->data_type())});
+            } else output.push_back({found->second,attribute->name(),attribute->data_type(),attribute->nullable(),p::ValueRole::Business,std::move(comparison)});
+
         }
         return output;
     };
@@ -372,7 +433,11 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         const bool join_body=join && region.root==join;
         const auto sort=std::dynamic_pointer_cast<const e::SortExec>(region.boundary->region());
         const bool sort_body=sort && region.root==region.boundary;
-        const bool local_after_cutoff=(join && !join_body) || (sort && !sort_body);
+        const auto aggregate=std::dynamic_pointer_cast<NativeAggregateRDD>(region.boundary);
+        const bool aggregate_body=aggregate && region.root==aggregate;
+        const bool final_aggregate=aggregate_body && aggregate->phase_binding()->phase()==c::AggregateMode::Final;
+        const auto aggregate_shuffle=final_aggregate?std::dynamic_pointer_cast<NativeShuffledRDD>(aggregate->parent()):nullptr;
+        const bool local_after_cutoff=(join && !join_body) || (sort && !sort_body) || (aggregate && !aggregate_body);
         const bool final=ordinal+1==lineage.size();
         const auto output_schema=native_rdd_task_output_schema(*region.root,final?storage_output_schema:std::optional<Schema>{});
         const p::NodeId node_id(next_node++);
@@ -406,9 +471,33 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
             } else {
                 const auto &parent=outputs.at(region.parents.at(0));
                 if(shuffle) require(parent.schema==shuffle->input_schema(),"native Shuffle input schema drifted");
-                add_input(0,parent.ref,parent.output,parent.schema,p::ConsumptionDomain::PerPartition);
+                const auto domain=final_aggregate ? (aggregate->phase_binding()->group_input_ordinals().empty() ?
+                    p::ConsumptionDomain::Complete:p::ConsumptionDomain::CoPartitioned):p::ConsumptionDomain::PerPartition;
+                add_input(0,parent.ref,parent.output,parent.schema,domain);
             }
-            if(sort_body) {
+            if(aggregate_body) {
+                const auto &phase=*aggregate->phase_binding();p::AggregateSpec spec;
+                spec.computation={session,p::RegionId(next_region++)};description.regions.push_back(spec.computation);
+                spec.buckets=final_aggregate?uint32_t(aggregate_shuffle->get_num_partitions()):1;
+                const auto &input=description.inputs[0];
+                for(auto ordinal:phase.group_input_ordinals())
+                    spec.groups.push_back({input.producer,ordinal,input.columns.at(ordinal).value});
+                if(final_aggregate && !spec.groups.empty()) spec.hash=aggregate_shuffle->hash_binding()->hash().physical_contract();
+                const auto &slots=final_aggregate?phase.buffer_input_ordinals():phase.buffer_output_ordinals();
+                for(size_t i=0;i<phase.states().size();++i) {
+                    const auto &state=*phase.states()[i];
+                    const auto &column=final_aggregate?input.columns.at(slots[i]):description.outputs[0].columns.at(slots[i]);
+                    require(column.role==p::ValueRole::AggregateState && column.type.EqualsIncludingCollation(state.carrier_type()),
+                        "native state signature does not match actual phase carrier slot");
+                    spec.states.push_back({state.engine_version(),state.function_identity(),state.codec_identity(),state.arguments(),{column}});
+                }
+                request.aggregate_states=spec.states;
+                if(final_aggregate) {
+                    request.kind=p::PhysicalNodeKind::FinalAggregate;request.selected_node=std::make_shared<p::FinalAggregateNode>(description,spec);
+                } else {
+                    request.kind=p::PhysicalNodeKind::PartialAggregate;request.selected_node=std::make_shared<p::PartialAggregateNode>(description,spec);
+                }
+            } else if(sort_body) {
                 p::OrderSpec spec;spec.scope=sort->global()?p::OrderScope::Global:p::OrderScope::PartitionLocal;
                 const auto owner=std::dynamic_pointer_cast<NativeNarrowRDD>(region.root);
                 const auto &certificate=*owner->sort_binding();
@@ -474,7 +563,8 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
             if(join_body) {
                 shuffle_read(part,0,join->left(),region.parents[0],bucket);
                 shuffle_read(part,1,join->right(),region.parents[1],bucket);
-            } else if(shuffle) shuffle_read(part,0,shuffle,region.parents[0],bucket);
+            } else if(final_aggregate) shuffle_read(part,0,aggregate_shuffle,region.parents[0],bucket);
+            else if(shuffle) shuffle_read(part,0,shuffle,region.parents[0],bucket);
             else {
                 const auto &parent=graph.computations.at(outputs.at(region.parents[0]).computation);
                 require(parent.partitions.size()==size_t(region.root->get_num_partitions()),"native local consumer changed partition domain");
@@ -488,9 +578,13 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         std::optional<NativeRDDRegionSelection> selection;
         if(local_after_cutoff)
             selection=NativeRDDRegionSelection{region.root,{{region.boundary_node,region.boundary,outputs.at(region.parents[0]).schema}}};
-        else if(sort_body) {
+        else if(aggregate_body) {
+            selection=NativeRDDRegionSelection{region.root,{{region.root->region()->children()[0],aggregate->parent(),outputs.at(region.parents[0]).schema,
+                std::dynamic_pointer_cast<NativeDataSourceRDD>(aggregate->parent())?NativeRDDRegionInputRole::SourceComputationOutput:NativeRDDRegionInputRole::Boundary}}};
+        } else if(sort_body) {
             const auto parent=std::dynamic_pointer_cast<NativeNarrowRDD>(region.root)->parent();
-            selection=NativeRDDRegionSelection{region.root,{{region.root->region()->children()[0],parent,outputs.at(region.parents[0]).schema}}};
+            selection=NativeRDDRegionSelection{region.root,{{region.root->region()->children()[0],parent,outputs.at(region.parents[0]).schema,
+                std::dynamic_pointer_cast<NativeDataSourceRDD>(parent)?NativeRDDRegionInputRole::SourceComputationOutput:NativeRDDRegionInputRole::Boundary}}};
         }
         encodings.emplace(node_id,Encoding{region.root,request.kind,output_schema,request.selected_node,std::move(selection)});
         outputs.push_back({{node_id,0},description.outputs.front(),output_schema,graph.computations.size()});

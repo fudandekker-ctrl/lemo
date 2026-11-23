@@ -22,6 +22,7 @@
 #include "cspark/catalyst/expressions/conditional_expressions.hpp"
 #include "cspark/native_planning/catalyst_query.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/native_planning/catalyst_aggregate.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "cspark/catalyst/expressions/boolean_expressions.hpp"
 #include "cspark/catalyst/expressions/null_expressions.hpp"
@@ -47,8 +48,30 @@ void check_attribute(const c::AttributeReference &attribute, const Attributes &v
     }
     require(found, "native optimizer attribute escapes its input scope");
 }
-void check_expression(const Expr &expression, const Attributes &visible, const CatalystExpressionCompiler &compiler) {
+void check_expression(const Expr &expression, const Attributes &visible, const CatalystExpressionCompiler &compiler, duckdb::Connection &connection, bool aggregate_scope = false) {
     require(bool(expression), "null native optimizer expression");
+    if (const auto aggregate=std::dynamic_pointer_cast<const c::AggregateExpression>(expression)) {
+        const auto function=std::dynamic_pointer_cast<const c::NativeAggregateFunction>(aggregate->aggregate_function());
+        if (!aggregate_scope || aggregate->mode()!=c::AggregateMode::Complete || aggregate->is_distinct() ||
+                !function || function->order_dependent())
+            unsupported("native read Aggregate requires ordinary order-independent bound native functions");
+        // The semantic owner proves the real private definition and environment.
+        // This foundation does not depend on Task/Shuffle storage adapters.
+        (void)native_aggregate_definition_identity(connection,*function);
+        for (const auto &argument:function->children()) {
+            check_expression(argument,visible,compiler,connection,false);
+            (void)compiler.compile(argument);
+        }
+        if (aggregate->filter()) {
+            check_expression(*aggregate->filter(),visible,compiler,connection,false);
+            require((*aggregate->filter())->data_type().id()==duckdb::LogicalTypeId::BOOLEAN,
+                "native aggregate FILTER must have its actual Boolean type");
+            (void)compiler.compile(*aggregate->filter());
+        }
+        require(expression->resolved() && !expression->check_input_data_types().is_failure(),
+            "native aggregate expression has stale binding/input types");
+        return;
+    }
     if (exact<c::AttributeReference>(*expression)) {
         check_attribute(static_cast<const c::AttributeReference &>(*expression), visible);
     } else if (exact<c::Alias>(*expression) || exact<c::Literal>(*expression) || exact<c::And>(*expression) ||
@@ -75,7 +98,7 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
     } else unsupported("native read optimizer expression family is not yet supported");
     // Validate descendants explicitly: a resolved parent must not hide a UDF,
     // object expression, subquery, Cast, or stale reference inside its children.
-    for (const auto &child : expression->children()) check_expression(child, visible, compiler);
+    for (const auto &child : expression->children()) check_expression(child, visible, compiler,connection,aggregate_scope);
     require(expression->resolved(), "native optimizer expression is unresolved");
     require(!expression->check_input_data_types().is_failure(), "native optimizer expression input type mismatch");
 }
@@ -149,7 +172,7 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
         }
         if (exact<c::SubqueryAlias>(*node) && phase == c::OptimizerReadPhase::After)
             unsupported("native read optimizer left a SubqueryAlias after FinishAnalysis");
-        if (!(exact<c::Project>(*node) || exact<c::Filter>(*node) || exact<c::SubqueryAlias>(*node) || exact<c::Sort>(*node) || exact<c::Repartition>(*node) || exact<c::RepartitionByExpression>(*node) || exact<c::Join>(*node)))
+        if (!(exact<c::Project>(*node) || exact<c::Filter>(*node) || exact<c::SubqueryAlias>(*node) || exact<c::Sort>(*node) || exact<c::Aggregate>(*node) || exact<c::Repartition>(*node) || exact<c::RepartitionByExpression>(*node) || exact<c::Join>(*node)))
             unsupported("native read optimizer logical node family is not supported");
         if (const auto *repartition = dynamic_cast<const c::Repartition *>(node.get())) {
             // This is the existing permanent count-one Shuffle producer, not
@@ -185,9 +208,22 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
             const auto fields = child->output();
             visible.insert(visible.end(), fields.begin(), fields.end());
         }
+        const auto aggregate=std::dynamic_pointer_cast<const c::Aggregate>(node);
+        if (aggregate) {
+            if (aggregate->grouping_expressions().size()>1 || aggregate->aggregate_expressions().empty())
+                unsupported("native read Aggregate currently requires global or one ordinary grouping key");
+            for (const auto &key:aggregate->grouping_expressions())
+                if (!key || !exact<c::AttributeReference>(*key) || !key->deterministic())
+                    unsupported("native read Aggregate requires actual AttributeReference grouping keys");
+            bool functions=false;
+            for (const auto &result:aggregate->aggregate_expressions())
+                functions|=c::AggregateExpression::contains_aggregate(*result);
+            if (!functions) unsupported("native read Aggregate requires a nonempty native function phase");
+        }
         CatalystExpressionCompiler compiler(connection, c::AttributeSeq(visible));
         for (const auto &expression : node->expressions()) {
-            check_expression(expression, visible, compiler);
+            check_expression(expression, visible, compiler,connection,bool(aggregate));
+            if (aggregate && c::AggregateExpression::contains_aggregate(*expression)) continue;
             if (const auto order=std::dynamic_pointer_cast<const c::SortOrder>(expression))
                 (void)compiler.compile_order(*order);
             else (void)compiler.compile(expression);

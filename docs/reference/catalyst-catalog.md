@@ -392,3 +392,6 @@ Coordinator `--planning-engine spark` 已将读SELECT resolver接到上述应用
 NativeReadSession现为真实Inner SHJ装配强持同Connection的hash资格服务：actual deterministic AttributeReference、现scalar/annotations域、真实比较绑定及原零行grouping Hash检查；未知错误不吞成false，default literal/orderable尚未安装且仅实际消费分支拒绝，不填假provider。cluster的显式Spark Context已启原声明host（push=false/NoExternalDriverRegistration/optional cleaner空），不接管Worker IO。限定SHUFFLE_HASH永久Hint、双输入RDD/EP及当前证据归[SparkPlan owner](spark-plan.md#真实-inner-shuffledhashjoin-与多输入-task)；它不改变上述PG窄读历史报告的范围，也不证明无hint PG、BHJ/SMJ、完整Session或AQE。
 
 本次Session hash装配与Context声明host变化后的[生产PG read补验](../../runs/test-runner/20261123-native-shuffled-join-pg-read/report.json)通过，保原共享本地Parquet、四查询/三Task及拒绝后可继续读合同；5s RPC配置与默认500ms历史限制不变。没有用该窄读测试替代上述双Worker Hint SHJ检查，也不因此升级完整Session。
+
+
+NativeReadSession的原Aggregation现在有实际强Connection的factory与按真实native grouping/hash资格运行的normalize_key：uniform普通Partial/Final构造受检HashAggregateExec，保原七策略/AggUtils/默认阶段。真正状态身份与Task/EP证明见[聚合owner](spark-plan.md#普通两阶段聚合的-rddep-交接)；缺失能力仍明确拒绝，未使用无条件identity/provider，未增加Session阶段override。这项限定C++LP/Worker证据不代表PG Aggregate adapter或完整SessionState已接。

@@ -339,7 +339,7 @@ void failure_boundaries(const Directory &directory,const TableDefinition &fixed)
         e::QueryExecution refused(source_free,logical);
         // A constant-false real read reaches LocalTableScan; OneRow has no
         // physical strategy yet. Both refuse at their actual owning boundary.
-        rejects([&]{refused.to_rdd();}, one_row ? "No plan for" : "native RDD profile supports only Scan/Filter/Project");
+        rejects([&]{refused.to_rdd();}, one_row ? "No plan for" : "native RDD physical operator is not qualified: LocalTableScan");
         check(source_free->trace->executors==0 && source_free->conf_calls==0,"uninstalled source-free RDD fabricated data or an empty native input");
     }
 }

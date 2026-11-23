@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/native_planning/catalyst_collation.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/native_planning/catalyst_aggregate.hpp"
 #include "cspark/catalyst/analysis/unresolved_alias.hpp"
 #include "cspark/catalyst/analysis/unresolved_attribute.hpp"
 #include "cspark/catalyst/analysis/star.hpp"
@@ -142,6 +143,14 @@ void syntax_and_rejections(d::Connection &connection) {
         "CollationTypeCasts preserves the original bound SortOrder wrapper and capability facts");
     check(failure([&]{provider(unbound_order);}).find("SortOrder")!=std::string::npos,
         "SortOrder passthrough must not manufacture missing native ordering capability");
+    auto argument=std::make_shared<c::AttributeReference>("value",d::LogicalType::INTEGER);
+    const auto count=cspark::bind_native_count(connection,argument);
+    const auto aggregate=count->to_aggregate_expression();
+    check(provider(count)==count && provider(aggregate)==aggregate,
+        "collation prepass preserves qualified native aggregate definitions and original wrappers");
+    const auto stale=count->with_new_children({std::make_shared<c::AttributeReference>("value",d::LogicalType::BIGINT)});
+    check(failure([&]{provider(stale);}).find("rebinding")!=std::string::npos,
+        "aggregate collation prepass rejects stale native parameter definitions");
     auto boolean=std::make_shared<c::Literal>(d::Value::BOOLEAN(true));
     for(const Expr &expression:std::vector<Expr>{std::make_shared<c::And>(boolean,boolean),std::make_shared<c::Or>(boolean,boolean),
         std::make_shared<c::Not>(boolean),std::make_shared<c::IsNull>(literal),std::make_shared<c::IsNotNull>(literal)})

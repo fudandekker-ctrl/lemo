@@ -6,6 +6,7 @@ namespace cspark::rdd { template<class T> class RDD; }
 namespace cspark::execution {
 namespace exchange { class ShuffleExchangeExec; }
 namespace joins { class ShuffledHashJoinExec; }
+namespace aggregate { class HashAggregateExec; }
 class ProjectExec;
 class FilterExec;
 class SortExec;
@@ -25,6 +26,9 @@ public:
     }
     virtual BatchRDDPtr shuffled_hash_join(std::shared_ptr<const joins::ShuffledHashJoinExec>, BatchRDDPtr, BatchRDDPtr) const {
         throw std::logic_error("ShuffledHashJoinExec requires the complete DuckDB Task join backend");
+    }
+    virtual BatchRDDPtr hash_aggregate(std::shared_ptr<const aggregate::HashAggregateExec>, BatchRDDPtr) const {
+        throw std::logic_error("HashAggregate requires the complete DuckDB Task backend");
     }
     virtual BatchRDDPtr sort(std::shared_ptr<const SortExec>, BatchRDDPtr) const {
         throw std::logic_error("Sort requires the complete DuckDB Task backend");

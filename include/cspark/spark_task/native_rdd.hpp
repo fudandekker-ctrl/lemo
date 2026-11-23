@@ -1,4 +1,6 @@
 #pragma once
+#include "cspark/spark_task/aggregate.hpp"
+#include "cspark/native_planning/aggregate_state_binding.hpp"
 #include "cspark/execution/spark_plan_rdd_backend.hpp"
 #include "cspark/execution/spark_plan.hpp"
 #include "cspark/native_planning/fixed_scan.hpp"
@@ -58,12 +60,16 @@ struct NativeRDDTaskInput {
     execution::SparkPlan::Ptr boundary;
     std::shared_ptr<const NativeBatchRDD> owner;
 };
+enum class NativeRDDRegionInputRole { Boundary, SourceComputationOutput };
 struct NativeRDDRegionInput {
     execution::SparkPlan::Ptr boundary;
     std::shared_ptr<const NativeBatchRDD> owner;
-    // Source/Shuffle overrides must equal their fixed/sealed input schema.
-    // A true Join cutoff may use its EP-selected complete storage output schema.
+    // Boundary-role Source/Shuffle schemas must equal their fixed/sealed
+    // physical input. Computed Join/Sort/Aggregate cuts use complete outputs.
     std::optional<Schema> storage_schema;
+    // A selected Sort/Aggregate may consume its real immediate Source RDD's
+    // computed output. This is a distinct, fully sealed positional layout.
+    NativeRDDRegionInputRole role = NativeRDDRegionInputRole::Boundary;
 };
 struct NativeRDDRegionSelection {
     std::shared_ptr<const NativeBatchRDD> root;
@@ -259,12 +265,56 @@ private:
     const std::shared_ptr<NativeBatchRDD> parent_;
     const std::shared_ptr<const NativeSortBinding> sort_binding_;
 };
+// Immutable phase proof for an actual original AggUtils HashAggregate request.
+// State definitions remain native owner-issued facts; no live state or IO.
+class NativeAggregatePhaseBinding final {
+public:
+    const execution::aggregate::AggregateExecRequest &request() const { return request_; }
+    const std::vector<std::shared_ptr<const NativeAggregateStateBinding>> &states() const { return states_; }
+    const std::vector<uint32_t> &group_input_ordinals() const { return groups_; }
+    const std::vector<uint32_t> &buffer_input_ordinals() const { return inputs_; }
+    const std::vector<uint32_t> &buffer_output_ordinals() const { return outputs_; }
+    catalyst::AggregateMode phase() const { return phase_; }
+    void validate(const execution::aggregate::HashAggregateExec &, const execution::SparkPlan::Attributes &, const Schema &) const;
+    void revalidate(duckdb::Connection &, const execution::aggregate::HashAggregateExec &) const;
+private:
+    friend class NativeSparkPlanRDDBackend;
+    NativeAggregatePhaseBinding(duckdb::Connection &, const execution::aggregate::HashAggregateExec &,
+        const std::shared_ptr<NativeBatchRDD> &, Schema);
+    const std::shared_ptr<const execution::aggregate::HashAggregateExec> actual_;
+    const execution::aggregate::AggregateExecRequest request_;
+    const execution::SparkPlan::Attributes input_;
+    const Schema schema_;
+    catalyst::AggregateMode phase_;
+    std::vector<uint32_t> groups_, inputs_, outputs_;
+    // Consumer function input-buffer identities are distinct from the actual
+    // producer output identities. Source BaseAggregateExec rebinds the former.
+    execution::SparkPlan::Attributes function_input_buffers_, producer_buffers_;
+    std::vector<std::shared_ptr<const NativeAggregateStateBinding>> states_;
+};
+class NativeAggregateRDD final : public NativeBatchRDD {
+public:
+    const std::shared_ptr<NativeBatchRDD> &parent() const { return parent_; }
+    const std::shared_ptr<const NativeAggregatePhaseBinding> &phase_binding() const { return binding_; }
+    const NativeBatchRDD &boundary_rdd() const override { return parent_->boundary_rdd(); }
+    const NativeDataSourceRDD &source_rdd() const override { return parent_->source_rdd(); }
+    std::string formatted_class_name() const override { return "NativeAggregateRDD"; }
+protected:
+    Partitions get_partitions() const override { return *parent_->partitions(); }
+private:
+    friend class NativeSparkPlanRDDBackend;
+    NativeAggregateRDD(std::shared_ptr<NativeBatchRDD>, execution::SparkPlan::Ptr,
+        std::shared_ptr<const NativeRDDPlanningServices>, std::shared_ptr<const NativeAggregatePhaseBinding>);
+    const std::shared_ptr<NativeBatchRDD> parent_;
+    const std::shared_ptr<const NativeAggregatePhaseBinding> binding_;
+};
 class NativeSparkPlanRDDBackend final : public execution::SparkPlanRDDBackend {
 public:
     explicit NativeSparkPlanRDDBackend(std::shared_ptr<const NativeRDDPlanningServices>);
     BatchRDDPtr data_source(std::shared_ptr<const execution::datasources::v2::BatchScanExec>) const override;
     BatchRDDPtr project(std::shared_ptr<const execution::ProjectExec>, BatchRDDPtr) const override;
     BatchRDDPtr filter(std::shared_ptr<const execution::FilterExec>, BatchRDDPtr) const override;
+    BatchRDDPtr hash_aggregate(std::shared_ptr<const execution::aggregate::HashAggregateExec>, BatchRDDPtr) const override;
     BatchRDDPtr sort(std::shared_ptr<const execution::SortExec>, BatchRDDPtr) const override;
     BatchRDDPtr shuffle_exchange(std::shared_ptr<const execution::exchange::ShuffleExchangeExec>, BatchRDDPtr) const override;
     BatchRDDPtr shuffled_hash_join(std::shared_ptr<const execution::joins::ShuffledHashJoinExec>, BatchRDDPtr, BatchRDDPtr) const override;

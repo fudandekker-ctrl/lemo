@@ -119,6 +119,11 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
         "local Sort lost the existing partition-local Order capability");
     check(compiled.computation && compiled.ports.size()==1 && compiled.source_port==1 && *splits==1 && services->compilations==2,
         "Sort did not compile as one native Task input or resplit source");
+    const auto source_output=native_rdd_task_output_schema(*source);
+    const auto source_cut=compile_native_rdd_region(NativeRDDRegionSelection{sorted,{{sorted->region()->children()[0],source,
+        source_output,NativeRDDRegionInputRole::SourceComputationOutput}}});
+    check(source_cut.computation && source_cut.computation->fragment().sources[0].schema==source_output,
+        "Sort could not consume its actual Source computation output layout");
     for(size_t i=0;i<source->partitions()->size();++i) {
         const auto part=std::dynamic_pointer_cast<const NativeSourceRDDPartition>(source->partitions()->at(i));
         auto engine=std::make_shared<DuckDBExecutor>((directory/("read-"+std::to_string(i))).string());

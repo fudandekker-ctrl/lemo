@@ -1,0 +1,215 @@
+#include "cspark/spark_task/native_rdd.hpp"
+#include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/native_planning/catalyst_aggregate.hpp"
+#include "cspark/native_planning/fixed_input.hpp"
+#include "cspark/native_planning/state.hpp"
+#include "cspark/native_planning/task.hpp"
+#include "cspark/rdd/native_spark_context.hpp"
+#include "cspark/rdd/dynamic_variable.hpp"
+#include "cspark/execution/spark_strategies.hpp"
+#include "cspark/execution/basic_physical_operators.hpp"
+#include "cspark/execution/exchange/ensure_requirements.hpp"
+#include "cspark/execution/datasources/v2/batch_scan_exec.hpp"
+#include "cspark/execution/datasources/v2/v2_scan_relation_push_down.hpp"
+#include "cspark/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "cspark/table/parquet.hpp"
+#include "cspark/executor/executor.hpp"
+#include <atomic>
+#include <filesystem>
+#include <iostream>
+#include <unistd.h>
+namespace {
+using namespace cspark;
+namespace c=catalyst; namespace e=execution; namespace d=duckdb; namespace a=e::aggregate;
+namespace fs=std::filesystem;
+void check(bool condition,const char *message){if(!condition)throw std::runtime_error(message);}
+template<class F>void rejects(F action,const std::string &text){
+    try{action();}catch(const std::exception &error){if(std::string(error.what()).find(text)!=std::string::npos)return;throw;}
+    throw std::runtime_error("expected aggregate refusal: "+text);
+}
+class Compile final : public NativeRDDCompileSession {
+public:
+    explicit Compile(bool nocase=false) : database_(nullptr), connection_(database_) {
+        if(nocase) {
+            auto result=connection_.Query("SET default_collation = 'nocase'");
+            if(result->HasError())result->ThrowError();
+        }
+    }
+    d::Connection &connection() override { return connection_; }
+private: d::DuckDB database_; d::Connection connection_;
+};
+class Services final : public NativeRDDPlanningServices {
+public:
+    explicit Services(std::shared_ptr<SparkContext> context) : context_(std::move(context)) {}
+    std::shared_ptr<SparkContext> spark_context() const override { return context_; }
+    std::unique_ptr<NativeRDDCompileSession> open_compile_session() const override {
+        ++compilations; return std::make_unique<Compile>(nocase);
+    }
+    mutable int compilations = 0;
+    bool nocase=false;
+private: const std::shared_ptr<SparkContext> context_;
+};
+std::shared_ptr<e::datasources::v2::BatchScanExec> physical_scan(const TableDefinition &fixed,
+        const std::shared_ptr<std::atomic<int>> &splits) {
+    BoundRelation relation{9,"orders","o",fixed};
+    relation.definition.files.clear(); relation.definition.object_uris.clear();
+    relation.definition.file_statistics.clear(); relation.definition.file_row_groups.clear();
+    auto table = std::make_shared<NativeQueryTable>(relation,make_native_fixed_read_builder({{"orders",fixed}},
+        [splits](physical::SourcePartitionDomain domain) {
+            ++*splits; return physical::fixed_source_domain_partitions(domain);
+        }));
+    auto logical = c::DataSourceV2Relation::create(table);
+    auto optimized = e::datasources::v2::V2ScanRelationPushDown().apply(logical);
+    auto scan = std::dynamic_pointer_cast<const c::DataSourceV2ScanRelation>(optimized);
+    check(bool(scan), "actual V2 builder did not produce ScanRelation");
+    return std::make_shared<e::datasources::v2::BatchScanExec>(scan->output(),scan->scan(),
+        e::SparkPlan::Expressions{},std::optional<c::SortOrder::Ordering>{},table);
+}
+
+a::AggregateExecRequest request(const a::HashAggregateExec &node) {
+    return {node.required_child_distribution_expressions(),node.is_streaming(),node.num_shuffle_partitions(),node.grouping_expressions(),
+        node.aggregate_expressions(),node.aggregate_attributes(),node.initial_input_buffer_offset(),node.result_expressions(),node.child()};
+}
+auto node(const a::AggregateExecRequest &r,a::HashAggregateSupport support) {
+    return std::make_shared<a::HashAggregateExec>(r.required_child_distribution_expressions,r.is_streaming,r.num_shuffle_partitions,
+        r.grouping_expressions,r.aggregate_expressions,r.aggregate_attributes,r.initial_input_buffer_offset,r.result_expressions,r.child,std::move(support));
+}
+void exercise(const TableDefinition &fixed,bool grouped) {
+    auto context=std::make_shared<NativeSparkContext>([] {return util::CallSite{"aggregate RDD fixture","actual AggUtils metadata test"};},
+        NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+    auto services=std::make_shared<Services>(context);auto backend=std::make_shared<NativeSparkPlanRDDBackend>(services);
+    auto splits=std::make_shared<std::atomic<int>>(0);auto scan=physical_scan(fixed,splits);
+    auto metadata=services->open_compile_session();
+    auto count=bind_native_count(metadata->connection(),scan->output()[1])->to_aggregate_expression();
+    auto sum=bind_native_sum(metadata->connection(),scan->output()[1])->to_aggregate_expression();
+    a::AggUtils::NamedList groups,results;
+    if(grouped){groups.push_back(scan->output()[0]);results.push_back(scan->output()[0]);}
+    results.push_back(std::make_shared<c::Alias>(count->result_attribute(),"n"));
+    results.push_back(std::make_shared<c::Alias>(sum->result_attribute(),"s"));
+    a::AggUtils utils([&](a::AggregateExecRequest r){return node(r,qualify_native_hash_aggregate(metadata->connection(),r));});
+    auto planned=utils.plan_aggregate_without_distinct(groups,{count,sum},results,scan).front();
+    e::exchange::EnsureRequirementsOptions options;options.num_shuffle_partitions=options.default_num_shuffle_partitions=2;
+    auto prepared=e::exchange::EnsureRequirements(true,{},options).apply(planned);
+    prepared->foreach([&](const e::SparkPlan::Ptr &part){part->bind_rdd_backend(backend);});
+    auto final=std::dynamic_pointer_cast<NativeAggregateRDD>(prepared->execute());
+    check(bool(final),"HashAggregate do_execute did not produce a real NativeAggregateRDD");
+    auto shuffle=std::dynamic_pointer_cast<NativeShuffledRDD>(final->parent());
+    auto partial=shuffle?std::dynamic_pointer_cast<NativeAggregateRDD>(shuffle->parent()):nullptr;
+    check(partial && partial->phase_binding()->phase()==c::AggregateMode::Partial &&
+        final->phase_binding()->phase()==c::AggregateMode::Final,"original AggUtils Partial/Shuffle/Final lineage changed");
+    auto source=std::dynamic_pointer_cast<NativeDataSourceRDD>(partial->parent());
+    check(source && *splits==1,"aggregate metadata must preserve one fixed Scan planning occurrence");
+    check(final->get_num_partitions()==(grouped?2:1) && partial->get_num_partitions()==source->get_num_partitions(),
+        "aggregate phases changed actual partition domains");
+    for(const auto &aggregate:{partial,final}) {
+        auto deps=aggregate->dependencies();
+        auto one=deps->size()==1?std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(deps->at(0)):nullptr;
+        check(one && one->rdd()==aggregate->parent(),"aggregate dependency must retain its actual parent");
+        auto parts=aggregate->partitions(),parent_parts=aggregate->parent()->partitions();
+        for(size_t i=0;i<parts->size();++i)
+            check(parts->at(i)==parent_parts->at(i) && one->get_parents(int32_t(i))==std::vector<int32_t>{int32_t(i)},
+                "aggregate narrow partition identity changed");
+    }
+    check(bool(shuffle->hash_binding())==grouped && (grouped || shuffle->get_num_partitions()==1),
+        "original grouped Hash/global Single requirement was not retained");
+    const auto &pb=*partial->phase_binding(),&fb=*final->phase_binding();
+    check(pb.states().size()==2 && fb.states().size()==2 && pb.states()[0]->equals(*fb.states()[0]) &&
+        pb.buffer_output_ordinals()==fb.buffer_input_ordinals(),"state producer and consumer occurrence proofs differ");
+    const auto schema=native_rdd_task_output_schema(*partial);
+    for(size_t i=0;i<pb.states().size();++i) {
+        const auto slot=pb.buffer_output_ordinals()[i];
+        check(decode_duckdb_type(schema[slot].type).EqualsIncludingCollation(pb.states()[i]->carrier_type()),
+            "Partial sealed schema must expose native storage carrier rather than erase state identity");
+    }
+    auto partial_code=compile_native_rdd_region(*partial),final_code=compile_native_rdd_region(*final);
+    check(partial_code.computation && final_code.computation && *splits==1,"aggregate native codec compilation must not resplit or execute Scan");
+    check(partial_code.computation->fragment().partitioning.scope==NativePartitionScope::PartialAggregate &&
+        partial_code.computation->fragment().output_lineage.empty(),
+        "unpartitioned local Partial must not claim an inherited Hash bucket layout");
+    auto actual_physical=std::dynamic_pointer_cast<const a::HashAggregateExec>(final->region());
+    auto bad=request(*actual_physical);bad.initial_input_buffer_offset+=1;
+    rejects([&]{backend->hash_aggregate(node(bad,actual_physical->native_support()),shuffle);},"buffer");
+    bad=request(*std::static_pointer_cast<const a::HashAggregateExec>(partial->region()));
+    bad.aggregate_expressions[0]=std::make_shared<c::AggregateExpression>(bad.aggregate_expressions[0]->aggregate_function(),c::AggregateMode::PartialMerge,false);
+    rejects([&]{backend->hash_aggregate(node(bad,std::static_pointer_cast<const a::HashAggregateExec>(partial->region())->native_support()),source);},"Partial or Final");
+    bad=request(*actual_physical);
+    auto star=bind_native_count_star(metadata->connection());
+    bad.aggregate_expressions[0]=std::make_shared<c::AggregateExpression>(star,c::AggregateMode::Final,false);
+    auto wrong_state_support=qualify_native_hash_aggregate(metadata->connection(),bad);
+    rejects([&]{backend->hash_aggregate(node(bad,wrong_state_support),shuffle);},"buffer");
+    bad=request(*actual_physical);bad.is_streaming=true;
+    rejects([&]{backend->hash_aggregate(node(bad,actual_physical->native_support()),shuffle);},"ordinary batch");
+    auto foreign_services=std::make_shared<Services>(context);NativeSparkPlanRDDBackend foreign(foreign_services);
+    rejects([&]{foreign.hash_aggregate(actual_physical,shuffle);},"same-query");
+    auto partial_node=std::static_pointer_cast<const a::HashAggregateExec>(partial->region());
+    bad=request(*partial_node);bad.aggregate_expressions[0]=std::make_shared<c::AggregateExpression>(bad.aggregate_expressions[0]->aggregate_function(),c::AggregateMode::Partial,true);
+    rejects([&]{backend->hash_aggregate(node(bad,partial_node->native_support()),source);},"uniform ordinary");
+    bad=request(*partial_node);
+    bad.aggregate_expressions[0]=std::make_shared<c::AggregateExpression>(bad.aggregate_expressions[0]->aggregate_function(),c::AggregateMode::Complete,false);
+    rejects([&]{backend->hash_aggregate(node(bad,partial_node->native_support()),source);},"Partial or Final");
+    bad=request(*partial_node);bad.aggregate_expressions.clear();bad.aggregate_attributes.clear();
+    auto no_functions=qualify_native_hash_aggregate(metadata->connection(),bad);
+    rejects([&]{backend->hash_aggregate(node(bad,no_functions),source);},"nonempty ordinary batch");
+    if(grouped) {
+        bad=request(*partial_node);
+        const auto key=std::dynamic_pointer_cast<const c::AttributeReference>(bad.grouping_expressions[0]);
+        bad.grouping_expressions[0]=std::make_shared<c::AttributeReference>(key->name(),key->data_type(),key->nullable());
+        rejects([&]{backend->hash_aggregate(node(bad,partial_node->native_support()),source);},"actual input occurrence");
+        if(key->nullable()) {
+            bad=request(*partial_node);bad.grouping_expressions[0]=std::dynamic_pointer_cast<const c::NamedExpression>(key->with_nullability(false));
+            rejects([&]{backend->hash_aggregate(node(bad,partial_node->native_support()),source);},"actual input occurrence");
+        }
+    }
+    auto changed_input=final->parent()->region()->output();
+    changed_input[0]=changed_input[0]->with_nullability(!changed_input[0]->nullable());
+    rejects([&]{fb.validate(*actual_physical,changed_input,native_rdd_task_output_schema(*shuffle));},"frozen actual request/input");
+    bad=request(*partial_node);
+    auto ordered=bind_native_first(metadata->connection(),scan->output()[1],false);
+    check(ordered->order_dependent(),"First fixture must expose actual native order dependence");
+    bad.aggregate_expressions[0]=std::make_shared<c::AggregateExpression>(ordered,c::AggregateMode::Partial,false);
+    auto ordered_support=qualify_native_hash_aggregate(metadata->connection(),bad);
+    rejects([&]{backend->hash_aggregate(node(bad,ordered_support),source);},"order-independent");
+    // Explicit selected aggregate cutoffs must name a real parent or actual
+    // P/F-over-aggregate occurrence; an arbitrary computed node is not reusable.
+    auto selected=compile_native_rdd_region(NativeRDDRegionSelection{partial,{{partial->region()->children()[0],source,{}}}});
+    check(bool(selected.computation),"actual immediate aggregate input cutoff was not compilable");
+    const auto source_output=native_rdd_task_output_schema(*source);
+    NativeRDDRegionSelection computed_source{partial,{{partial->region()->children()[0],source,source_output,
+        NativeRDDRegionInputRole::SourceComputationOutput}}};
+    const auto computed=compile_native_rdd_region(computed_source);
+    check(computed.computation && computed.computation->fragment().sources[0].schema==source_output,
+        "actual Source computation output lost its sealed positional layout");
+    auto wrong_source=computed_source;wrong_source.inputs[0].storage_schema->at(0).name="wrong_source_slot";
+    rejects([&]{compile_native_rdd_region(wrong_source);},"complete positional schema");
+    auto physical_source=computed_source;physical_source.inputs[0].role=NativeRDDRegionInputRole::Boundary;
+    rejects([&]{compile_native_rdd_region(physical_source);},"fixed schema");
+    auto self_source=computed_source;self_source.root=source;self_source.inputs[0].boundary=source->region();
+    rejects([&]{compile_native_rdd_region(self_source);},"selected immediate Sort/Aggregate parent");
+    e::ProjectExec::NamedList visible;
+    for(const auto &output:partial->region()->output()) visible.push_back(output);
+    auto projection=std::make_shared<e::ProjectExec>(visible,partial->region());
+    auto projected=std::dynamic_pointer_cast<NativeNarrowRDD>(backend->project(projection,partial));
+    const auto cutoff=projected->region()->children()[0];
+    auto cutoff_code=compile_native_rdd_region(NativeRDDRegionSelection{projected,{{cutoff,partial,schema}}});
+    check(bool(cutoff_code.computation),"real Project-over-Aggregate cutoff lost complete native state layout");
+    auto substitute=std::dynamic_pointer_cast<NativeAggregateRDD>(backend->hash_aggregate(partial_node,source));
+    rejects([&]{compile_native_rdd_region(NativeRDDRegionSelection{projected,{{cutoff,substitute,schema}}});},"actual owner/physical child occurrence");
+
+}
+}
+int main(){
+    try{
+        auto root=util::ThreadContext::bind_root();
+        std::string pattern=(fs::temp_directory_path()/"cspark-aggregate-rdd-XXXXXX").string();
+        if(!mkdtemp(pattern.data()))throw std::runtime_error("aggregate fixture directory");
+        const fs::path directory=pattern;
+        DuckDBExecutor writer((directory/"writer").string());
+        const auto first=directory/"a.parquet",second=directory/"b.parquet";
+        writer.query("COPY (SELECT i%3::BIGINT k,CASE WHEN i%4=0 THEN NULL ELSE i END::BIGINT v FROM range(8)t(i)) TO "+sql_string(first.string())+" (FORMAT PARQUET)");
+        writer.query("COPY (SELECT NULL::BIGINT k,NULL::BIGINT v) TO "+sql_string(second.string())+" (FORMAT PARQUET)");
+        auto fixed=discover_parquet_table({first,second});
+        exercise(fixed,false);exercise(fixed,true);
+        std::error_code error;fs::remove_all(directory,error);
+        std::cout<<"Native aggregate RDD metadata/codec contracts passed; no Worker execution claimed\n";
+    }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
+}

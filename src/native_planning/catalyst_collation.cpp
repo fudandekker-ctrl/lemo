@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/native_planning/catalyst_collation.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/native_planning/catalyst_aggregate.hpp"
 #include "cspark/duckdb/expression_definition.hpp"
 #include "cspark/catalyst/analysis/check_analysis.hpp"
 #include "cspark/catalyst/analysis/unresolved_attribute.hpp"
@@ -141,6 +142,12 @@ c::CollationTypeCasts::NativeCoercion make_native_collation_type_coercion(d::Con
             dynamic_cast<const c::Star *>(expression.get())) return expression;
         if (!expression->children_resolved())
             throw c::UnsupportedAnalysisPath("native CollationTypeCasts requires resolved children");
+        if (const auto function=std::dynamic_pointer_cast<const c::NativeAggregateFunction>(expression)) {
+            // Source CollationTypeCoercion's case other retains aggregate
+            // wrappers; the native definition must still match this context.
+            (void)native_aggregate_definition_identity(connection,*function);
+            return expression;
+        }
         if (const auto comparison = std::dynamic_pointer_cast<const c::BinaryComparison>(expression)) {
             if (!comparison->left()->data_type().EqualsIncludingCollation(comparison->right()->data_type()))
                 throw c::UnsupportedAnalysisPath("native CollationTypeCasts heterogeneous comparison operands require explicit native coercion");
@@ -154,6 +161,7 @@ c::CollationTypeCasts::NativeCoercion make_native_collation_type_coercion(d::Con
         if (dynamic_cast<const c::AttributeReference *>(expression.get()) ||
             dynamic_cast<const c::Alias *>(expression.get()) ||
             dynamic_cast<const c::SortOrder *>(expression.get()) ||
+            dynamic_cast<const c::AggregateExpression *>(expression.get()) ||
             dynamic_cast<const c::Literal *>(expression.get()) ||
             dynamic_cast<const c::And *>(expression.get()) ||
             dynamic_cast<const c::Or *>(expression.get()) ||

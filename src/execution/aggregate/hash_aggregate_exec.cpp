@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
+#include "cspark/execution/spark_plan_rdd_backend.hpp"
 #include "cspark/catalyst/plans/expression_fields.hpp"
 namespace cspark::execution::aggregate {
 HashAggregateExec::HashAggregateExec(std::optional<Expressions> required, bool streaming,
@@ -96,5 +97,10 @@ SparkPlan::Attributes HashAggregateExec::all_attributes() const {
     for(const auto &aggregate:aggregates_){const auto input=aggregate->aggregate_function()->input_agg_buffer_attributes();result.insert(result.end(),input.begin(),input.end());}
     return result;
 }
-SparkPlan::BatchRDDPtr HashAggregateExec::do_execute() const { throw std::logic_error("HashAggregate requires the complete DuckDB Task backend"); }
+SparkPlan::BatchRDDPtr HashAggregateExec::do_execute() const {
+    auto backend = rdd_backend();
+    auto result = backend->hash_aggregate(std::dynamic_pointer_cast<const HashAggregateExec>(self()), child()->execute());
+    if (!result) throw std::logic_error("HashAggregate RDD backend returned null");
+    return result;
+}
 } // namespace cspark::execution::aggregate
