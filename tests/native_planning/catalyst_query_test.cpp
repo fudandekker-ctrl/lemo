@@ -8,6 +8,7 @@
 #include "cspark/catalyst/analysis/check_analysis.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
 #include <limits>
+#include <algorithm>
 #include "../native_query_fixture.hpp"
 #include <duckdb.hpp>
 #include <iostream>
@@ -431,6 +432,7 @@ void ranking_window_ingress(d::Connection &connection) {
     const auto reject_query=[&](const auto &change) {
         auto bad=query;change(bad);rejects([&]{build_catalyst_query(connection,bad,provider);},"");
     };
+    // Mixed global/partitioned calls still require separate Window scopes.
     reject_query([](auto &bad){bad.native_blocks[0].windows[0].partitions={test::query_column(bad,1,"k")};});
     reject_query([](auto &bad){bad.native_blocks[0].windows[0].order.clear();});
     reject_query([](auto &bad){bad.native_blocks[0].windows[0].order[0].descending=true;});
@@ -485,6 +487,101 @@ void ranking_window_ingress(d::Connection &connection) {
     rejects([&]{build_catalyst_query(connection,unknown,provider);},"");
     check(splits==0,"Window ingress/Before proof planned fixed source partitions");
 }
+void partitioned_ranking_window_ingress(d::Connection &connection) {
+    const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true},
+        {53,"payload",{TypeKind::BigInt},true}};
+    const TableDefinition fixed({"must_not_open_partitioned_window.parquet"},schema);
+    auto query=test::scan_query_fixture("partitioned_window_source",fixed);
+    const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
+    const auto payload=test::query_column(query,1,"payload");
+    query.native_blocks[0].filter=comparison_expression(">",payload,integer_expression(0));
+    for(const auto &name:{"row_number","rank","dense_rank"}) {
+        NativeQueryWindow call;call.function=name;call.type={TypeKind::BigInt};
+        call.partitions={key,value};call.order={{payload,false,false}};
+        query.native_blocks[0].windows.push_back(std::move(call));
+    }
+    test::query_outputs(query,{{"__pg_col_1",payload},{"__pg_col_2",window_slot(2)},
+        {"__pg_col_3",window_slot(1)},{"__pg_col_4",window_slot(2)},{"__pg_col_5",window_slot(3)}});
+    size_t splits=0;
+    const auto provider=make_native_fixed_read_builder(TableCatalog{{"partitioned_window_source",fixed}},
+        [&](physical::SourcePartitionDomain) {
+            ++splits;throw std::runtime_error("partitioned Window ingress proof must not discover fixed source partitions");
+            return std::vector<physical::PhysicalSourcePartition>{};
+        });
+    for(const auto &ordinals:std::vector<std::vector<size_t>>{{0},{1,0},{0,0,1}})
+        for(const auto unit:{NativeWindowFrameUnit::Rows,NativeWindowFrameUnit::Range})
+            for(bool descending:{false,true})for(bool nulls_first:{false,true}) {
+                auto input=query;const std::vector<Expression> columns{key,value,payload};
+                for(auto &call:input.native_blocks[0].windows) {
+                    call.partitions.clear();for(auto ordinal:ordinals)call.partitions.push_back(columns[ordinal]);
+                    call.frame_unit=unit;call.order[0].descending=descending;call.order[0].nulls_first=nulls_first;
+                }
+                // Source occurrence/column ID, not this display qualifier,
+                // identifies the same input field in another owned descriptor.
+                auto decorated=std::make_shared<BoundExpression>(*input.native_blocks[0].windows[1].partitions[0]);
+                decorated->qualifier="display_only";input.native_blocks[0].windows[1].partitions[0]=decorated;
+                const auto plan=build_catalyst_query(connection,input,provider);
+                const auto project=std::dynamic_pointer_cast<const c::Project>(plan);
+                const auto window=project?std::dynamic_pointer_cast<const c::Window>(project->child()):nullptr;
+                check(window && std::dynamic_pointer_cast<const c::Filter>(window->child()) &&
+                    window->child()->output().size()==3 && window->output().size()==6 && project->output().size()==5,
+                    "partitioned Window adapter must retain hidden partition/order fields and complete common output");
+                const auto actual=window->child()->output();
+                check(window->partition_spec().size()==ordinals.size(),"partitioned Window lost tuple positions or repetitions");
+                for(size_t i=0;i<ordinals.size();++i)
+                    check(window->partition_spec()[i]->fast_equals(*actual[ordinals[i]]),
+                        "partitioned Window key did not bind its actual child ordinal");
+                for(const auto &named:window->window_expressions()) {
+                    const auto alias=std::dynamic_pointer_cast<const c::Alias>(named);
+                    const auto expression=std::dynamic_pointer_cast<const c::WindowExpression>(alias->child());
+                    const auto &parts=expression->window_spec()->partition_spec();
+                    check(parts.size()==window->partition_spec().size(),"ranking function lost its complete common partition tuple");
+                    for(size_t i=0;i<parts.size();++i)check(parts[i]->fast_equals(*window->partition_spec()[i]),
+                        "ranking expression partition tuple differs from actual Window");
+                    const auto compiled=compile_native_ranking_window_expression(connection,*expression,c::AttributeSeq(actual));
+                    check(compiled->Partitions().size()==ordinals.size() && compiled->GetReturnType()==d::LogicalType::BIGINT,
+                        "partitioned ranking adapter did not use its existing private native definition/tuple compiler");
+                }
+                const auto a=std::dynamic_pointer_cast<const c::Alias>(project->project_list()[1]);
+                const auto b=std::dynamic_pointer_cast<const c::Alias>(project->project_list()[3]);
+                const auto ar=std::dynamic_pointer_cast<const c::AttributeReference>(a->child());
+                const auto br=std::dynamic_pointer_cast<const c::AttributeReference>(b->child());
+                check(ar && br && ar->expr_id()==br->expr_id() && a->expr_id()!=b->expr_id() &&
+                    ar->expr_id()==window->window_expressions()[1]->expr_id(),
+                    "partitioned Window repeated slot or final public Alias identity changed");
+                check(window->order_spec()[0]->child()->fast_equals(*actual[2]) &&
+                    window->order_spec()[0]->direction().is_ascending()==!descending &&
+                    window->order_spec()[0]->null_ordering().is_nulls_first()==nulls_first,
+                    "partitioned Window changed actual ORDER identity/direction/NULL policy");
+                validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
+                check(plan->resolved() && !plan->analyzed() && !window->analyzed() && splits==0,
+                    "partitioned Window typed ingress/Before proof executed source policy or impersonated Analyzer authority");
+            }
+    const auto reject=[&](const auto &change,const std::string &expected) {
+        auto bad=query;change(bad);rejects([&]{build_catalyst_query(connection,bad,provider);},expected);
+    };
+    // One actual Window owns a single complete tuple; independent specs must
+    // not be grouped by names, a set of keys, or merely a compatible hash.
+    reject([](auto &bad){bad.native_blocks[0].windows[1].partitions.clear();},"one common PARTITION BY");
+    reject([](auto &bad){std::reverse(bad.native_blocks[0].windows[1].partitions.begin(),bad.native_blocks[0].windows[1].partitions.end());},"one common PARTITION BY");
+    reject([](auto &bad){bad.native_blocks[0].windows[1].partitions.push_back(test::query_column(bad,1,"k"));},"one common PARTITION BY");
+    // Direct-key admission is an adapter contract; these valid DTO expression
+    // families must not turn this increment into a computed-key materializer.
+    reject([](auto &bad){bad.native_blocks[0].windows[0].partitions[0]=integer_expression(1);},"PARTITION BY requires an actual direct input attribute");
+    reject([](auto &bad){bad.native_blocks[0].windows[0].partitions[0]=comparison_expression("=",integer_expression(1),integer_expression(1));},"PARTITION BY requires an actual direct input attribute");
+    // Owned DTO validation independently authenticates input occurrence, field
+    // signature and legal Window-reference scope before Builder runs.
+    reject([](auto &bad){auto key=std::make_shared<BoundExpression>(*bad.native_blocks[0].windows[0].partitions[0]);key->relation_id=2;bad.native_blocks[0].windows[0].partitions[0]=key;},"native composition column scope");
+    reject([](auto &bad){auto key=std::make_shared<BoundExpression>(*bad.native_blocks[0].windows[0].partitions[0]);key->column_id=999;bad.native_blocks[0].windows[0].partitions[0]=key;},"native composition column signature");
+    reject([](auto &bad){auto key=std::make_shared<BoundExpression>(*bad.native_blocks[0].windows[0].partitions[0]);key->name="payload";bad.native_blocks[0].windows[0].partitions[0]=key;},"native composition column signature");
+    reject([](auto &bad){bad.native_blocks[0].windows[0].partitions[0]=window_slot(1);},"native window reference scope/signature");
+    // Existing global restrictions remain independent of partition support.
+    reject([](auto &bad){bad.native_blocks[0].windows[0].end=NativeWindowBoundary::UnboundedFollowing;},"canonical unbounded-preceding/current-row frame");
+    reject([](auto &bad){bad.native_blocks[0].windows[0].arguments={test::query_column(bad,1,"k")};},"native window argument count");
+    reject([](auto &bad){bad.native_blocks[0].has_slice=true;bad.native_blocks[0].limit=2;},"one fixed nonaggregate input without terminal clauses");
+    reject([](auto &bad){bad.native_blocks[0].windows[1].order[0].descending=true;},"one common ORDER");
+    check(splits==0,"partitioned Window negative contracts called the fixed-input split provider");
+}
 void source_free(d::Connection &connection) {
     TableDefinition table({},Schema{{1,"dummy",{TypeKind::BigInt},true}});auto query=test::scan_query_fixture("unused",table);query.relational->relations.clear();auto &block=query.native_blocks[0];block.inputs.clear();block.joins.clear();block.join_root=0;
     test::query_outputs(query,{{"constant",integer_expression(42)},{"missing",null_expression({TypeKind::BigInt})}});
@@ -493,6 +590,6 @@ void source_free(d::Connection &connection) {
 }
 }
 int main() {
-    try { d::DuckDB database(nullptr);d::Connection connection(database);scan_filter_project(connection);terminal_clauses(connection);joins(connection);aggregates(connection);read_provider(connection);ranking_window_ingress(connection);source_free(connection);std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
+    try { d::DuckDB database(nullptr);d::Connection connection(database);scan_filter_project(connection);terminal_clauses(connection);joins(connection);aggregates(connection);read_provider(connection);ranking_window_ingress(connection);partitioned_ranking_window_ingress(connection);source_free(connection);std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
     catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
 }

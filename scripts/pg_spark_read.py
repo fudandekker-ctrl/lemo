@@ -1,9 +1,10 @@
 """Explicit Spark read-profile PG integration, using the resident fixture owners."""
 from collections import Counter
 import json
+import re
 import struct
 
-from plan_description import task_counts, source_stages
+from plan_description import task_counts, source_stages, stage_sections, input_summaries
 from test_pg_custom_scan import packet
 
 
@@ -175,6 +176,67 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed):
          ['user_id', 'amount', 'dense']),
     ]
 
+    # PARTITION BY uses actual fixed input identities. Hash domains do not
+    # promise a terminal SQL sequence; the independent oracle remains a bag.
+    hash_window_queries = [
+        ('hash-default-row-number',
+         'SELECT user_id,amount,row_number() OVER (PARTITION BY user_id ORDER BY amount ASC NULLS FIRST) AS rn '
+         'FROM business.orders', ['user_id', 'amount', 'rn'], 1),
+        ('hash-default-rank-hidden-columns',
+         'SELECT rank() OVER (PARTITION BY user_id ORDER BY amount) FROM business.orders', ['rank'], 1),
+        ('hash-desc-dense-rank',
+         'SELECT user_id,amount,dense_rank() OVER (PARTITION BY user_id ORDER BY amount DESC NULLS FIRST) AS dense '
+         'FROM business.orders', ['user_id', 'amount', 'dense'], 1),
+        ('hash-tuple-rank',
+         'SELECT user_id,amount,rank() OVER (PARTITION BY amount,user_id ORDER BY user_id ASC NULLS FIRST' +
+         rows_frame + ') AS ranking FROM business.orders', ['user_id', 'amount', 'ranking'], 2),
+        ('hash-tuple-shared-three-ranking',
+         'SELECT user_id,amount,row_number() OVER (PARTITION BY user_id,amount ORDER BY user_id ASC NULLS FIRST,amount DESC NULLS LAST) AS rn,'
+         'rank() OVER (PARTITION BY user_id,amount ORDER BY user_id ASC NULLS FIRST,amount DESC NULLS LAST) AS ranking,'
+         'dense_rank() OVER (PARTITION BY user_id,amount ORDER BY user_id ASC NULLS FIRST,amount DESC NULLS LAST) AS dense '
+         'FROM business.orders', ['user_id', 'amount', 'rn', 'ranking', 'dense'], 2),
+        ('hash-hidden-partition-duplicate-labels-and-slots',
+         'SELECT amount AS duplicate,rank() OVER (PARTITION BY user_id ORDER BY amount DESC NULLS FIRST) AS duplicate,'
+         'rank() OVER (PARTITION BY user_id ORDER BY amount DESC NULLS FIRST) AS duplicate '
+         'FROM business.orders WHERE amount IS NOT NULL', ['duplicate', 'duplicate', 'duplicate'], 1),
+        ('hash-empty-filter-positive-domains',
+         'SELECT user_id,amount,dense_rank() OVER (PARTITION BY user_id,amount ORDER BY amount ASC NULLS LAST' +
+         rows_frame + ') AS dense FROM business.orders WHERE amount IS NULL AND user_id IS NULL',
+         ['user_id', 'amount', 'dense'], 2),
+        ('hash-null-partition-hidden-payload',
+         'SELECT row_number() OVER (PARTITION BY user_id ORDER BY amount DESC NULLS LAST) AS rn '
+         'FROM business.orders WHERE user_id IS NULL', ['rn'], 1),
+    ]
+    # The coordinator copies the actual PG partition setting into the original
+    # Spark requirements options. Do not guess the engine's default bucket count.
+    hash_reducers = int(query('SHOW cspark.partitions')[0][0])
+    assert hash_reducers > 1, hash_reducers
+
+    def hash_window_domain(physical, counts, sources, key_count):
+        sections = {int(section.split()[0]): section for section in stage_sections(physical)}
+        source = next(iter(sources))
+        reducer = next(iter(set(counts) - sources))
+        assert 'exchanges_omitted ' not in sections[source] and 'output_summary_records_omitted ' not in sections[source], physical
+        exchanges = re.findall(r'^exchange (\d+) output_port (\d+) kind 0 buckets (\d+) key_field \d+ keys (\d+(?:,\d+)*)$',
+                               sections[source], re.MULTILINE)
+        assert len(exchanges) == 1, physical
+        exchange, port, buckets, keys = exchanges[0]
+        key_fields = [int(field) for field in keys.split(',')]
+        assert int(buckets) == hash_reducers and len(key_fields) == len(set(key_fields)) == key_count, physical
+        # Real PlanText enums: ExchangeKind::Hash=0, OutputLayout::Hash=1,
+        # PartitionReadKind::Shuffle=2. These are the bounded owner summaries,
+        # not an invented HashBucket label or a sample of the first few Tasks.
+        layouts = re.findall(r'^output_summary port (\d+) layout 1 buckets (\d+) partition \d+ task_occurrences (\d+) keys (\d+(?:,\d+)*)$',
+                             sections[source], re.MULTILINE)
+        assert layouts == [(port, buckets, str(len(source_files)), keys)], physical
+        assert 'input_summary_records_omitted ' not in sections[reducer], physical
+        reads = list(input_summaries(sections[reducer]))
+        assert len(reads) == 1 and int(reads[0]['kind']) == 2 and int(reads[0]['exchange']) == int(exchange), physical
+        assert int(reads[0]['producer_stage_id']) == source and int(reads[0]['output_port']) == int(port), physical
+        assert int(reads[0]['source_records']) == 0 and int(reads[0]['records']) > 0, physical
+        return {'hash_exchange': int(exchange), 'hash_buckets': int(buckets), 'hash_key_fields': key_fields,
+                'source_stage': source, 'window_stage': reducer}
+
     def window_description(description, labels):
         assert description and struct.unpack_from('!H', description)[0] == len(labels), description
         offset, actual_labels, oids = 2, [], []
@@ -189,14 +251,15 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed):
         assert actual_labels == labels and oids == [20] * len(labels), (actual_labels, labels, oids)
         return actual_labels, oids
 
-    for index, (name, sql, labels) in enumerate(window_queries, 1):
+    all_window_queries = [(name, sql, labels, 0) for name, sql, labels in window_queries] + hash_window_queries
+    for index, (name, sql, labels, partition_keys) in enumerate(all_window_queries, 1):
         reference = db.execute(sql.replace('business.orders', scan)).fetchall()
         expected = [[None if value is None else str(value) for value in row] for row in reference]
         observed, errors, description, _ = client.query(sql)
         assert not errors, (name, sql, errors)
         assert Counter(map(tuple, observed)) == Counter(map(tuple, expected)), (name, sql, observed, expected)
         actual_labels, oids = window_description(description, labels)
-        if name == 'empty-filter-positive-single':
+        if name in ('empty-filter-positive-single', 'hash-empty-filter-positive-domains'):
             assert not observed, (name, observed)
         # Actual extended-protocol statement Describe verifies public labels and
         # BIGINT before execution; reuse the resident protocol helper and socket.
@@ -215,14 +278,16 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed):
         assert 'Spark SQLExecutionRDD' in physical, physical
         counts, sources = task_counts(physical), source_stages(physical)
         assert len(counts) == 2 and len(sources) == 1, physical
-        assert sum(counts[stage] for stage in sources) == 3, physical
-        assert sum(value for stage, value in counts.items() if stage not in sources) == 1, physical
-        print(f'SPARK_WINDOW_PLAN case={name} rows={len(observed)}\n{physical}', flush=True)
+        assert sum(counts[stage] for stage in sources) == len(source_files), physical
+        assert sum(value for stage, value in counts.items() if stage not in sources) == (hash_reducers if partition_keys else 1), physical
+        hash_domain = hash_window_domain(physical, counts, sources, partition_keys) if partition_keys else None
+        print(f'SPARK_WINDOW_PLAN case={name} partition_keys={partition_keys} rows={len(observed)}\n{physical}', flush=True)
         wire = query('SELECT pg_catalog.cspark_compile(' + literal(sql) + ')')[0][0]
         assert wire.startswith('CSPARK_NATIVE_QUERY '), wire[:100]
         evidence.append({'sql': sql, 'case': name, 'rows': len(observed), 'window': True,
                          'public_columns': len(labels), 'public_labels': actual_labels, 'public_type_oids': oids,
                          'statement_describe': True, 'tasks': counts, 'distributed_plan': physical,
+                         'partition_key_count': partition_keys, 'hash_domain': hash_domain,
                          'result_comparison': 'bag; full-payload keys for row_number'})
     # These failures stay within ordinary business-table SQL. They must refuse
     # the uninstalled native families rather than invoke the old whole-query path.
@@ -239,7 +304,7 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed):
     # shapes can fail existing PG admission before reaching the new adapter;
     # these cases do not assert an unobserved downstream rejection mechanism.
     window_unsupported = [
-        'SELECT rank() OVER (PARTITION BY user_id ORDER BY amount) FROM business.orders',
+        'SELECT rank() OVER (PARTITION BY user_id+amount ORDER BY amount) FROM business.orders',
         'SELECT rank() OVER () FROM business.orders',
         'SELECT rank() OVER (ORDER BY user_id),dense_rank() OVER (ORDER BY amount) FROM business.orders',
         'SELECT lag(amount) OVER (ORDER BY user_id) FROM business.orders',
@@ -274,5 +339,5 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed):
         'scope': 'PG wire -> NativeQuery -> native Spark application -> actual RDD -> validated EP -> original Worker',
     }, indent=2) + '\n')
     print('PASS explicit Spark PG read profile: real Scan/Filter/Project and ordinary COUNT Aggregate, '
-          'ordered LIMIT/OFFSET and unordered Collect slices, global ranking Window, NULL/duplicate/empty-result, '
+          'ordered LIMIT/OFFSET and unordered Collect slices, global and direct-partition ranking Window, NULL/duplicate/empty-result, '
           'actual map/reducer domains, public labels and unsupported-family refusal', flush=True)

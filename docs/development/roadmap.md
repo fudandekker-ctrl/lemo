@@ -392,3 +392,7 @@ PG ranking[收尾文档检查](../../runs/test-runner/20261124-native-pg-ranking
 2026-11-24 partitioned ranking Hash主干已限定闭合：actual完整tuple Hash Shuffle→Sort→Window→det上方P/F以单native computation直接cut原HashShuffle，保实际Sort/RDD/完整OneToOne域和既有Hash权威；codec仅精确actual Window双Order认证、最高64/81不变，不启用61、不改Task validator或状态权威。产品prepared、首11项main及Hash六UT通过，codec/专门generic全局序补验通过，[最终网络/documentation](../../runs/test-runner/20261124-native-hash-window-result-selection/report.json)34执行/172selected通过。各次准备/fixture失败、修订与报告、固定Spark/DuckDB依据及复审范围归[原RDD owner](../reference/rdd-core.md#native-hash-window-rdd)；相邻未变检查复用同产品证据，不称整仓一次全绿。3d8b6a1f完整19文件首审无可操作问题，后续完整delta独立复审关闭Range文档P3，确认Session选项/原native I/O诊断/Range keys与remote空桶省略合同；最终remote描述残留P3已直接修正。计本控制点第2完整批，28行状态不升级。PG PARTITION BY、其它父族/frame/函数、Window AQE/恢复仍待后继，不把已有global PG结果扩成Hash入口验证。
 
 Hash三份已修fixture核无活动引用后回收87995B Parquet，保原报告/日志/selected统计，[清理回执](../../runs/cleanup/20261124-native-hash-window-fixtures/report.json)。当前复核控制点摘要已同步本页最新五批，消除上部旧计数遗留。
+
+下一PG direct PARTITION BY兼容增量两文件已整合待验：owned完整共同tuple按actual child属性构造Window，仍由原EnsureRequirements选Hash/Sort及原RDD/Task执行，无新前端/wire/阶段/authority。24组ingress正例及13负例/真实Before proof已补代码但尚未运行，真实PG验收草稿并行准备；来源及完整拒绝归[入口owner](../reference/planning-kernel.md#native-pg-hash-ranking-window)，当前闭合批次仍2。
+
+PG Hash正式脚本草稿已一并整合，原24正例保留、新增8预期32；23拒绝保留边界（directpartition转正例，computedpartition替代拒绝）。真实Describe/Hash exchange-output-read摘要及3+3Task配置证据待正式执行，不把静态草稿计验收或闭合批。

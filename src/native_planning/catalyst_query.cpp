@@ -147,16 +147,34 @@ private:
     c::LogicalPlan::Ptr window(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &child) {
         const auto input=child->output();
         CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(input));
+        c::Expression::Children common_partitions;
         c::SortOrder::Ordering common_order;
         c::Window::WindowExpressions outputs;
         for (const auto &call:block.windows) {
-            require(call.arguments.empty() && !call.filter && call.partitions.empty() && !call.order.empty(),
-                "Catalyst ingress Window requires zero-argument global ranking with ORDER");
+            require(call.arguments.empty() && !call.filter && !call.order.empty(),
+                "Catalyst ingress Window requires zero-argument ranking with ORDER");
             require((call.frame_unit==NativeWindowFrameUnit::Rows || call.frame_unit==NativeWindowFrameUnit::Range) &&
                 call.start==NativeWindowBoundary::UnboundedPreceding && call.end==NativeWindowBoundary::CurrentRow &&
                 call.exclusion==NativeWindowExclusion::NoOthers && !call.start_offset && !call.end_offset &&
                 !call.start_expression && !call.end_expression && !call.start_calendar && !call.end_calendar,
                 "Catalyst ingress Window requires canonical unbounded-preceding/current-row frame without offsets or exclusion");
+            // Owned PG references resolve by source occurrence/column ID to
+            // the actual immediate child attributes. Preserve complete tuple
+            // order and repetitions; display labels never select a key.
+            c::Expression::Children partitions;
+            for (const auto &key:call.partitions) {
+                require(key && key->kind==ExpressionKind::Column && key->children.empty(),
+                    "Catalyst ingress Window PARTITION BY requires an actual direct input attribute");
+                auto attribute=std::dynamic_pointer_cast<const c::AttributeReference>(scalar(key,input));
+                require(bool(attribute),"Catalyst ingress Window PARTITION BY has no actual input attribute");
+                partitions.push_back(std::move(attribute));
+            }
+            if(outputs.empty())common_partitions=partitions;
+            require(common_partitions.size()==partitions.size(),
+                "Catalyst ingress Window requires one common PARTITION BY specification");
+            for(size_t i=0;i<partitions.size();++i)
+                require(common_partitions[i]->fast_equals(*partitions[i]),
+                    "Catalyst ingress Window requires one common PARTITION BY specification");
             c::SortOrder::Ordering orders;
             c::Expression::Children internal_order;
             for (const auto &key:call.order) {
@@ -188,14 +206,14 @@ private:
             // the ordinary Analyzer still owns analysis of the returned LP.
             auto frame=std::make_shared<c::SpecifiedWindowFrame>(c::RowFrame,
                 std::make_shared<c::UnboundedPreceding>(),std::make_shared<c::CurrentRow>());
-            auto spec=std::make_shared<c::WindowSpecDefinition>(c::Expression::Children{},orders,frame);
+            auto spec=std::make_shared<c::WindowSpecDefinition>(partitions,orders,frame);
             auto expression=std::make_shared<c::WindowExpression>(function,spec);
             auto alias=std::make_shared<c::Alias>(expression,"__native_window_"+std::to_string(window_slots_.size()+1));
             window_slots_.push_back(alias->to_attribute());outputs.push_back(std::move(alias));
         }
         // Keep the complete actual child (including hidden ORDER columns).
         // Only the final public Project may drop or rename these positions.
-        return std::make_shared<c::Window>(std::move(outputs),c::Expression::Children{},std::move(common_order),child);
+        return std::make_shared<c::Window>(std::move(outputs),std::move(common_partitions),std::move(common_order),child);
     }
     c::LogicalPlan::Ptr aggregate(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &child) {
         const auto input=child->output();
