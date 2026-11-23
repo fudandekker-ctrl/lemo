@@ -244,7 +244,9 @@ AQE 候选接纳与后续派发共用每个 Stage/variant 的不可变 `StageTas
 
 跨角色准备、期限与物化视图合同见[执行准备](../design/distributed-execution.md#可选扫描准备与-runtime-filter)；本节维护具体选择及消费边界。
 
-Worker 在恢复真实输入后、将已选比较 Join 包装为 `LogicalMapJoin` 之前，调用固定 DuckDB 2.0.0 的 `JoinFilterPushdownOptimizer` 为原生扫描生成动态过滤；独立 Map 与组合执行区域沿同一边界处理。只运行此原生规则，不重新进行 Join 顺序或 build/probe 选择，不新增分布式依赖、辅助输入或协议。原生规则决定 Join 类型、比较条件和扫描端的适用性，关闭 `join_filter_pushdown` 或整个本地优化器时跳过。广播 Join 顺序冻结不能替代扫描过滤准备；缺少可用过滤时仍执行原业务 Join。依据为固定上游 `join_filter_pushdown_optimizer.cpp`、`optimizer.cpp` 及 `test/optimizer/pushdown/join_filter_pushdown.test`，未运行上游测试；本项目覆盖开关、重复/NULL/空 build 和 outer/semi/anti 行袋及真实执行区域读取量。
+Worker 恢复真实输入后，先将已选比较 Join 包装为 `LogicalMapJoin`，保留 Join 顺序与 build/probe 角色。固定 DuckDB 2.0.0 的后置 `OptimizerExtension` 在本地列裁剪和投影调整完成后，为这些 Join 调用原生 `JoinFilterPushdownOptimizer`；独立 Map、组合执行区域和扫描键域准备使用同一入口。临时原生 Join 视图以投影保持包装的输出绑定，规则完成或抛错后按逆序恢复包装，不重新优化 Join 顺序、不新增分布式依赖、辅助输入或协议。过滤目标在物理生成前核对最终扫描的绑定、列位置、过滤集合身份和存储类型，真实内部失配明确报错。不能在列裁剪之前保存位置编号，再期待普通表达式重写同步维护包装内部的过滤元数据。
+
+原生规则决定 Join 类型、比较条件和扫描端的适用性；关闭 `join_filter_pushdown`、`extension` 或整个本地优化器时跳过可选后置规则，原业务 Join 仍执行。实例只注册无 Task 状态的回调，过滤对象由当前查询计划持有。依据为固定上游 `optimizer.cpp` 的列裁剪与 Join filter 顺序、`optimizer_extension.hpp`/`loadable_extension_optimizer_demo.cpp` 的后置接口、`join_filter_pushdown_optimizer.cpp`、`physical_hash_join.cpp` 和 `multi_file_column_mapper.cpp` 的位置消费，以及 `test/optimizer/pushdown/join_filter_pushdown.test`；未运行上游测试。项目合同夹具核对优化开关、重复/NULL/空 build、outer/semi/anti 行袋，以及宽表高编号连接键经列裁剪/重排和共享执行区域后的过滤与独立 SQL 结果。
 
 ### 独立模块的支持范围
 

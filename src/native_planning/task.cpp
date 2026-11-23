@@ -45,6 +45,10 @@
 #include <duckdb/execution/operator/projection/physical_projection.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/optimizer/column_binding_replacer.hpp>
+#include <duckdb/optimizer/optimizer.hpp>
+#include <duckdb/optimizer/optimizer_extension.hpp>
+#include <duckdb/optimizer/join_filter_pushdown_optimizer.hpp>
+#include <duckdb/execution/operator/join/join_filter_pushdown.hpp>
 #include <duckdb/execution/physical_plan_generator.hpp>
 #include <stdexcept>
 #include <algorithm>
@@ -108,6 +112,7 @@ protected:
         types = join_->types;
     }
 private:
+    friend class MapJoinFilterView;
     // DuckDB's Join resolver handles comparison sides separately and residuals
     // against both inputs. Reuse it, including projection maps and Join types.
     // Swapping back also retains expressions rewritten by the local optimizer.
@@ -131,6 +136,86 @@ private:
     d::TableIndex output_index_;
     d::unique_ptr<d::LogicalComparisonJoin> join_;
 };
+// Only the optional late filter pass sees these native Joins. A projection
+// preserves each frozen Join's public bindings while the pass follows its
+// optimized children. Restore wrappers in reverse order, including on errors.
+class MapJoinFilterView {
+public:
+    explicit MapJoinFilterView(d::unique_ptr<d::LogicalOperator> &slot) : slot_(slot) {
+        auto &map = static_cast<LogicalMapJoin &>(*slot);
+        d::vector<d::unique_ptr<d::Expression>> expressions;
+        {
+            LogicalMapJoin::JoinAccess access(map);
+            const auto bindings = map.join_->GetColumnBindings();
+            for (size_t i = 0; i < bindings.size(); ++i)
+                expressions.push_back(d::make_uniq<d::BoundColumnRefExpression>(map.types[i], bindings[i]));
+        }
+        auto projection = d::make_uniq<d::LogicalProjection>(map.output_index_, std::move(expressions));
+        projection->types = map.types;
+        projection->children.reserve(1);
+        access_ = std::make_unique<LogicalMapJoin::JoinAccess>(map);
+        owner_ = std::move(slot);
+        projection->children.push_back(std::move(map.join_));
+        slot = std::move(projection);
+    }
+    ~MapJoinFilterView() {
+        auto &map = static_cast<LogicalMapJoin &>(*owner_);
+        map.join_ = d::unique_ptr_cast<d::LogicalOperator, d::LogicalComparisonJoin>(std::move(slot_->children[0]));
+        access_.reset();
+        slot_ = std::move(owner_);
+    }
+private:
+    d::unique_ptr<d::LogicalOperator> &slot_;
+    d::unique_ptr<d::LogicalOperator> owner_;
+    std::unique_ptr<LogicalMapJoin::JoinAccess> access_;
+};
+void finalize_native_scan_filters(d::OptimizerExtensionInput &input, d::unique_ptr<d::LogicalOperator> &root) {
+    if (d::Optimizer::OptimizerDisabled(input.context, d::OptimizerType::JOIN_FILTER_PUSHDOWN)) return;
+    struct Views {
+        std::vector<std::unique_ptr<MapJoinFilterView>> items;
+        ~Views() { while (!items.empty()) items.pop_back(); }
+    } views;
+    const auto expose = [&](const auto &self, d::unique_ptr<d::LogicalOperator> &op) -> void {
+        if (op->type == d::LogicalOperatorType::LOGICAL_EXTENSION_OPERATOR &&
+            op->Cast<d::LogicalExtensionOperator>().GetExtensionName() == "cspark_map_join")
+            views.items.push_back(std::make_unique<MapJoinFilterView>(op));
+        for (auto &child : op->children) self(self, child);
+    };
+    expose(expose, root);
+    // Ordinary native Joins already received this pass in DuckDB. Only plans
+    // containing frozen selected Joins require the late adaptation.
+    if (views.items.empty()) return;
+    d::JoinFilterPushdownOptimizer filters(input.optimizer);
+    filters.VisitOperator(*root);
+    std::map<d::TableIndex, d::LogicalGet *> scans;
+    const auto collect = [&](const auto &self, d::LogicalOperator &op) -> void {
+        if (op.type == d::LogicalOperatorType::LOGICAL_GET) {
+            auto &get = op.Cast<d::LogicalGet>();
+            if (!scans.emplace(get.table_index, &get).second)
+                throw std::invalid_argument("native scan filter has ambiguous table binding");
+        }
+        for (auto &child : op.children) self(self, *child);
+    };
+    collect(collect, *root);
+    const auto verify = [&](const auto &self, d::LogicalOperator &op) -> void {
+        if (op.type == d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+            auto &join = op.Cast<d::LogicalComparisonJoin>();
+            if (join.filter_pushdown) for (const auto &probe : join.filter_pushdown->probe_info)
+                for (const auto &column : probe.columns) {
+                    const auto &binding = column.probe_column_index;
+                    const auto scan = scans.find(binding.table_index);
+                    if (scan == scans.end() || scan->second->dynamic_filters != probe.dynamic_filters ||
+                        binding.column_index.GetIndex() >= scan->second->GetColumnIds().size())
+                        throw std::invalid_argument("native scan filter target differs from final scan layout");
+                    auto &get = *scan->second;
+                    if (!get.GetColumnType(get.GetColumnIndex(binding)).EqualsIncludingCollation(column.storage_type))
+                        throw std::invalid_argument("native scan filter type differs from final scan layout");
+                }
+        }
+        for (auto &child : op.children) self(self, *child);
+    };
+    verify(verify, *root);
+}
 void lower_map_joins(d::unique_ptr<d::LogicalOperator> &root) {
     // Extension statistics propagation only visits children. Give selected
     // Joins a separate output binding domain so child non-null statistics
@@ -562,9 +647,7 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
         if (item.second > 1024) throw std::invalid_argument("native execution region depth limit");
         for (const auto &child : item.first->children) pending.emplace_back(child.get(),item.second + 1);
     }
-    // Keep the selected associations while letting native filters reach the
-    // real bound scans before comparison Joins become extension operators.
-    if (!metadata) prepare_native_scan_filters(connection, *root);
+    if (!metadata) prepare_native_scan_filters(connection);
     lower_map_joins(root); return root;
 }
 } // namespace
@@ -1047,12 +1130,26 @@ d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &connection,
     // Region composition still needs copyable native logical operators. Lower
     // selected Joins once, after all CTE owners and consumers are assembled.
     if (!shared_references && fragment.format_version==22) {
-        if (!metadata) prepare_native_scan_filters(connection, *root);
+        if (!metadata) prepare_native_scan_filters(connection);
         lower_map_joins(root);
     }
     return root;
 }
 } // namespace
+void prepare_native_scan_filters(d::Connection &connection) {
+    // Definitions are shared by the database; callbacks carry no task state.
+    // Keep registration idempotent across the Worker instance's connections.
+    static std::mutex registration_mutex;
+    std::lock_guard<std::mutex> guard(registration_mutex);
+    auto &manager = d::ExtensionCallbackManager::Get(*connection.context);
+    {
+        for (const auto &extension : manager.OptimizerExtensions())
+            if (extension.optimize_function == finalize_native_scan_filters) return;
+    }
+    d::OptimizerExtension extension;
+    extension.optimize_function = finalize_native_scan_filters;
+    manager.Register(std::move(extension));
+}
 d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs,
     const NativeTaskOutputFactory &outputs, std::shared_ptr<const TaskComputationBase> computation) {

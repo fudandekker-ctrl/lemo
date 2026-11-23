@@ -1,5 +1,21 @@
 #pragma once
 #include "lemo/native_planning/scan_preparation.hpp"
+#include <duckdb/optimizer/optimizer_extension.hpp>
+#include <duckdb/main/client_context_state.hpp>
+
+struct ScanKeyFilterObservation : duckdb::ClientContextState {
+    bool dynamic_scan=false;
+};
+void observe_scan_key_filters(duckdb::OptimizerExtensionInput &input,
+    duckdb::unique_ptr<duckdb::LogicalOperator> &root) {
+    auto state=input.context.registered_state->GetOrCreate<ScanKeyFilterObservation>("lemo_scan_key_test");
+    const auto visit=[&](const auto &self,duckdb::LogicalOperator &op)->void {
+        if(op.type==duckdb::LogicalOperatorType::LOGICAL_GET && op.Cast<duckdb::LogicalGet>().dynamic_filters)
+            state->dynamic_scan=true;
+        for(auto &child:op.children)self(self,*child);
+    };
+    visit(visit,*root);
+}
 
 void verify_runtime_filter(TableCatalog tables,const fs::path &root,WorkerServer &first,WorkerServer &second,
     DuckDBExecutor &db,const std::string &left,const std::string &right) {
@@ -24,17 +40,22 @@ void verify_runtime_filter(TableCatalog tables,const fs::path &root,WorkerServer
         else if(!empty)for(const auto &file:tables.at("r").files)domain.locations.push_back(file.string());
         input.key_domains.push_back(domain);
         Rows actual;
+        duckdb::shared_ptr<ScanKeyFilterObservation> observation;
         db.query(DuckDBPlan{[&](duckdb::Connection &connection) {
             auto plan=restore_native_task(connection,fragment,{input});
-            prepare_native_scan_filters(connection,*plan);
-            bool dynamic_scan=false;
-            const auto inspect=[&](const auto &self,duckdb::LogicalOperator &op)->void {
-                if(op.type==duckdb::LogicalOperatorType::LOGICAL_GET && op.Cast<duckdb::LogicalGet>().dynamic_filters)
-                    dynamic_scan=true;
-                for(auto &child:op.children)self(self,*child);
-            };
-            inspect(inspect,*plan);
-            check(empty || dynamic_scan,"native runtime filter was not linked to the original Scan");
+            prepare_native_scan_filters(connection);
+            auto &manager=duckdb::ExtensionCallbackManager::Get(*connection.context);
+            bool registered=false;
+            {
+                for(const auto &extension:manager.OptimizerExtensions())
+                    registered|=extension.optimize_function==observe_scan_key_filters;
+            }
+            if(!registered) {
+                duckdb::OptimizerExtension observer;observer.optimize_function=observe_scan_key_filters;
+                manager.Register(std::move(observer));
+            }
+            observation=connection.context->registered_state->GetOrCreate<ScanKeyFilterObservation>("lemo_scan_key_test");
+            observation->dynamic_scan=false;
             return plan;
         }},[&](duckdb_data_chunk raw) {
             const auto &chunk=*reinterpret_cast<duckdb::DataChunk *>(raw);
@@ -47,6 +68,7 @@ void verify_runtime_filter(TableCatalog tables,const fs::path &root,WorkerServer
             }
             return true;
         });
+        check(empty || (observation && observation->dynamic_scan),"native runtime filter was not linked to the final Scan");
         const auto build=mode==1?"read_parquet("+sql_string(swapped.string())+")":mode==2?"read_parquet("+sql_string(values.string())+")":
             mode==4?"read_parquet("+sql_string(nulls.string())+")":right;
         const auto target="l."+sql_identifier(tables.at("l").schema[domain.target_column].name);

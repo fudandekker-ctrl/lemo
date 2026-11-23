@@ -663,7 +663,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
             return NativeTaskOutputSink{[&,output](duckdb::DataChunk &batch){append(output,batch);}};
         };
         auto root = restore_native_task(connection,computation?computation->fragment():fragment,inputs,outputs,computation);
-        if(runtime_inputs && !runtime_inputs->scan_keys.empty())prepare_native_scan_filters(connection,*root);
+        if(runtime_inputs && !runtime_inputs->scan_keys.empty())prepare_native_scan_filters(connection);
         if(fragment.offset || fragment.rank)bind_native_task_partition(*root,spec.identity.task_id);
         root->ResolveOperatorTypes();
         if (native_copy) {

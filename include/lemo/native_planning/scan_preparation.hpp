@@ -7,6 +7,7 @@ namespace lemo {
 void bind_native_scan_keys(duckdb::Connection &, duckdb::Binder &,
     duckdb::unique_ptr<duckdb::LogicalOperator> &, const NativeFragmentSource &,
     const std::vector<NativeFileInput::KeyDomain> &);
-// Link only the already bound Worker plan to native dynamic scan filters.
-void prepare_native_scan_filters(duckdb::Connection &, duckdb::LogicalOperator &);
+// Register the optional late filter pass. Bind filters only after local column
+// pruning; the instance callback retains no task or connection state.
+void prepare_native_scan_filters(duckdb::Connection &);
 } // namespace lemo

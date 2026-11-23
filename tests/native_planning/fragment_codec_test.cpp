@@ -40,6 +40,8 @@
 #include <duckdb/planner/operator/logical_get.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <duckdb/planner/operator/logical_explain.hpp>
+#include <duckdb/optimizer/optimizer_extension.hpp>
+#include <duckdb/main/client_context_state.hpp>
 #include <filesystem>
 #include <unistd.h>
 #include <algorithm>
@@ -55,6 +57,29 @@ using lemo::NativeFragment;
 using lemo::NativeFragmentInput;
 using lemo::NativeFragmentSource;
 using Rows = std::vector<std::vector<std::string>>;
+struct ScanFilterObservation : d::ClientContextState {
+    bool dynamic_scan = false;
+    bool pruned_scan = false;
+};
+void observe_scan_filters(d::OptimizerExtensionInput &input, d::unique_ptr<d::LogicalOperator> &root) {
+    auto state = input.context.registered_state->GetOrCreate<ScanFilterObservation>("lemo_filter_test");
+    const auto visit = [&](const auto &self, d::LogicalOperator &op) -> void {
+        if (op.type == d::LogicalOperatorType::LOGICAL_GET) {
+            auto &get = op.Cast<d::LogicalGet>();
+            if (get.dynamic_filters) {
+                state->dynamic_scan = true;
+                state->pruned_scan |= get.GetColumnIds().size() < get.returned_types.size();
+            }
+        }
+        for (auto &child : op.children) self(self, *child);
+    };
+    visit(visit, *root);
+}
+void register_filter_observer(d::Connection &connection) {
+    d::OptimizerExtension observer;
+    observer.optimize_function = observe_scan_filters;
+    d::ExtensionCallbackManager::Get(*connection.context).Register(std::move(observer));
+}
 std::string sql_string(const std::string &value) { return d::Value(value).ToSQLString(); }
 void require(bool ok, const std::string &message) { if (!ok) throw std::runtime_error(message); }
 void execute(d::Connection &connection, const std::string &sql) {
@@ -1439,6 +1464,7 @@ void map_join_execution_contracts() {
     const auto build_path = (directory/"filter-build.parquet").string();
     execute(receiver,"COPY (SELECT i::BIGINT k,(i%7)::BIGINT v,'P'::VARCHAR city FROM range(512) t(i)) TO "+
         sql_string(probe_path)+" (FORMAT PARQUET, ROW_GROUP_SIZE 2048)");
+    register_filter_observer(receiver);
     for (bool empty : {false,true}) {
         execute(receiver,"COPY (SELECT k::BIGINT k,v::BIGINT v,city::VARCHAR city FROM "
             "(VALUES (256,1,'B'),(256,2,'B'),(259,3,'B'),(NULL,4,'B')) t(k,v,city)"+
@@ -1461,17 +1487,12 @@ void map_join_execution_contracts() {
                 execute(receiver,mode==1?"SET disabled_optimizers='join_filter_pushdown'":"SET disabled_optimizers=''");
                 if(mode==2)execute(receiver,"PRAGMA disable_optimizer");
                 auto root=restore_native_task(receiver,fragment,scan_inputs);
-                bool dynamic_scan=false;
-                const auto inspect=[&](const auto &self,d::LogicalOperator &op)->void {
-                    if(op.type==d::LogicalOperatorType::LOGICAL_GET && op.Cast<d::LogicalGet>().dynamic_filters)
-                        dynamic_scan=true;
-                    for(auto &child:op.children)self(self,*child);
-                };
-                inspect(inspect,*root);
+                auto observation=receiver.context->registered_state->GetOrCreate<ScanFilterObservation>("lemo_filter_test");
+                observation->dynamic_scan=false;
                 const bool eligible=mode==0 && !null_safe && (kind=="INNER" || kind=="SEMI");
-                require(dynamic_scan==eligible,"selected Map runtime filter eligibility/off contract differs");
                 auto actual_result=receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
                 auto actual=collect(*actual_result);std::sort(actual.begin(),actual.end());
+                require(observation->dynamic_scan==eligible,"selected Map runtime filter eligibility/off contract differs");
                 require(actual==expected,"selected Map filtering changed duplicate/NULL/empty/outer row bag");
                 if(mode==2)execute(receiver,"PRAGMA enable_optimizer");
             }
@@ -1482,6 +1503,72 @@ void map_join_execution_contracts() {
     require(!d::DBConfig::GetConfig(*receiver.context).IsOptimizerDisabled(d::OptimizerType::JOIN_ORDER) &&
             !d::DBConfig::GetConfig(*receiver.context).IsOptimizerDisabled(d::OptimizerType::BUILD_SIDE_PROBE_SIDE),
             "Map execution changed shared optimizer settings");
+    std::filesystem::remove_all(directory);
+}
+void pruned_map_filter_contracts() {
+    using namespace lemo;
+    const auto directory=std::filesystem::temp_directory_path()/("lemo-pruned-map-"+std::to_string(getpid()));
+    require(std::filesystem::create_directory(directory),"pruned Map fixture already exists");
+    d::DuckDB master(nullptr),worker(nullptr);
+    d::Connection owner(master),receiver(worker);
+    execute(owner,"SET disabled_optimizers='join_order,build_side_probe_side'");
+    Schema schema;
+    std::string columns;
+    for (unsigned i=0;i<16;++i) {
+        const auto name="c"+std::to_string(i);
+        schema.push_back({i+1,name,{TypeKind::BigInt},true});
+        if (!columns.empty()) columns+=",";
+        columns+=(i==12?"i":"i%7")+std::string("::BIGINT ")+name;
+    }
+    std::vector<NativeTaskSource> sources;
+    std::vector<NativeFileInput> inputs;
+    std::vector<std::string> relations;
+    for (uint32_t port=1;port<=2;++port) {
+        sources.push_back({port,"wide-map-"+std::to_string(port),schema});
+        register_native_fragment_source(owner,native_source_definition(sources.back()));
+        const auto path=(directory/(std::to_string(port)+".parquet")).string();
+        execute(receiver,"COPY (SELECT "+columns+" FROM range("+std::string(port==1?"512":"257,260")+
+            ") t(i)) TO "+sql_string(path)+" (FORMAT PARQUET)");
+        inputs.push_back({port,{path},false,{}});
+        relations.push_back("read_parquet("+sql_string(path)+")");
+    }
+    const auto sql=[](const std::string &a,const std::string &b) {
+        return "SELECT a.c15,a.c12,a.c0 FROM "+a+" a JOIN "+b+" b ON a.c12=b.c12";
+    };
+    auto graph=plan_native_query(owner,parse(owner,sql("cspark_fragment_input_1()","cspark_fragment_input_2()")));
+    const auto native=serialize_native_map_fragment(owner,graph,1,{2});
+    auto output=native_intermediate_schema(graph.types);
+    for (size_t i=0;i<output.size();++i)output[i].name=native.names[i];
+    const auto fragment=native_task_fragment(native,sources,std::move(output));
+    NativeExecutionRegionNode node{1,fragment,{{1,0,1},{2,0,2}}};
+    const auto region=make_native_region_base({{node},{{0,1}}},sources)->fragment();
+    auto producer_graph=plan_native_query(owner,parse(owner,"SELECT * FROM cspark_fragment_input_2()"));
+    const auto producer_native=serialize_native_fragment(owner,producer_graph);
+    auto producer_schema=schema;
+    for (size_t i=0;i<producer_schema.size();++i)producer_schema[i].name=producer_native.names[i];
+    const auto producer=native_task_fragment(producer_native,{sources[1]},std::move(producer_schema));
+    NativeExecutionRegionNode shared_node{1,producer,{{2,0,2}},true};
+    NativeExecutionRegionNode consumer{2,fragment,{{1,0,1},{2,1,0}}};
+    const auto shared=make_native_region_base({{shared_node,consumer},{{0,2}}},sources)->fragment();
+    auto expected_result=receiver.Query(sql(relations[0],relations[1]));
+    auto expected=collect(*expected_result);std::sort(expected.begin(),expected.end());
+    // Install the production callback before the test's post-optimization observer.
+    (void)restore_native_task(receiver,fragment,inputs);
+    register_filter_observer(receiver);
+    for (const auto *candidate : {&fragment,&region,&shared}) for (unsigned mode=0;mode<4;++mode) {
+        execute(receiver,mode==1?"SET disabled_optimizers='join_filter_pushdown'":
+                         mode==3?"SET disabled_optimizers='extension'":"SET disabled_optimizers=''");
+        if (mode==2)execute(receiver,"PRAGMA disable_optimizer");
+        auto observation=receiver.context->registered_state->GetOrCreate<ScanFilterObservation>("lemo_filter_test");
+        observation->dynamic_scan=false;observation->pruned_scan=false;
+        auto root=restore_native_task(receiver,*candidate,inputs);
+        auto actual_result=receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
+        auto actual=collect(*actual_result);std::sort(actual.begin(),actual.end());
+        require(actual==expected,"pruned Map/region filter changed the independent row bag");
+        require(observation->dynamic_scan==(mode==0),"pruned Map/region late filter or off contract differs");
+        if (mode==0) require(observation->pruned_scan,"wide filter fixture did not exercise column pruning");
+        if (mode==2)execute(receiver,"PRAGMA enable_optimizer");
+    }
     std::filesystem::remove_all(directory);
 }
 void optimizer_contract(){
@@ -1546,6 +1633,7 @@ int main() {
         optimizer_contract();
         iceberg_field_id_contracts();
         map_join_execution_contracts();
+        pruned_map_filter_contracts();
         std::cout << "PASS native fragment codec, bindings, states, rejection and optimizer controls\n";
         return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
