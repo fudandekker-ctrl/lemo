@@ -159,6 +159,10 @@ reuse必须共享原result/error引用，不复制完成值形成第二个事实
 
 ## 运行状态权威与尚未接线的边界
 
+当前有两个不同的开关层：显式Spark入口在[cluster](../../src/cli/cluster.cpp)关闭`NativeBatchPreparationOptions.adaptive_execution`，因此尚未安装Spark AQE控制主体；既有[NetworkOptions](../../include/cspark/master/scheduling.hpp)的`aqe_enabled`默认仍开启，[coordinator prepare](../../src/master/query/coordinator.cpp)继续按该选项调用原EP AQE策略。`--aqe off`使这一prepare入口直接保留静态计划。不能把Spark wrapper关闭称为整个运行时AQE关闭，也不能据旧EP策略执行称新Spark AQE已迁入。
+
+新控制主体接入前须确定唯一策略owner：原运行时继续拥有提交、Attempt选择、失效与安装；不能让新Spark控制器和旧AdaptivePlanState同时自主修改同一计划。现`prepare_revision/commit_revision`及`replace_unstarted_tasks`只支持尚未尝试且父依赖集合不变的安装；同组reader coalesce可作为候选，动态Join/Stage增删不能先行计入。该职责/安装扩大及前述规划图寿命仍须讨论，尚未实现；QueryStage成功引用也不能替代现generation当前有效性检查。
+
 既有DAGScheduler拥有Stage运行状态/round/TaskSet，OutputTracker拥有Attempt选择和失效，Materialization发布完整selected输出后的generation与不可变ready快照。AQE阶段的result/error是规划阶段消费的完成通知，不是另一套Task/Attempt/generation或当前输出有效性账本。
 
 后续Exchange→future adapter必须委托既有提交/选中输出能力，future成功只能投影已有owner确认的完整物化句柄；不能通过QueryStageReference.set自行宣告数据已经可用。generation/round不匹配、FetchFailed/取消、输出失效与释放仍由既有owner仲裁。当前只有抽象接口与独立夹具，没有把运行事实复制到生产路径。

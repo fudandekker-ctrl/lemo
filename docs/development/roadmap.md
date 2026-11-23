@@ -85,7 +85,7 @@
 4. 优先复用有效证据，不为填表、日期、计数或百分比重跑测试；代码仍按完整行为批次聚焦验证，只有改动/失败/新风险/仓库要求才扩大。文档按现有入口检查；不把进度维护变成额外引擎回归或自动 nightly。
 5. 开发与本地提交按完整改动批次组织，可连续推进多轮相关实现，在适当边界集中验证、必要审查、更新文档并提交；不要求逐规则或逐对话提交，也不为创建提交重跑已有有效检查。强耦合的历史积累可作阶段提交，必须标注已有证据及未完成、未验证范围；提交不等于交付或模块闭合。普通编译/夹具错误在批次内修正，不因此反复扩大回归或中断；真实语义/生命周期问题继续按原合同处理。默认不推送远端。
 
-**复核控制点（只在此维护）：** 最近全表一致性复核：**2026-11-23（真实PG限定read及Shuffle声明host第5批收尾，28行状态/依赖/owner有限复核）**；自该控制点后已收尾完整批次数：**4**。前一控制点后真实RDD→EP、应用级read入口、显式coordinator/真实PG read链、native carrier/窄注册及声明host共5个行为批次；夹具/诊断/资格修订计原批。28行仍来源核对1、移植中27，无整模块/整集成闭合，不报告总百分比。
+**复核控制点（只在此维护）：** 最近全表一致性复核：**2026-11-23（Gather、Hash、Inner SHJ、Sort及state输入前置第5批收尾，28行状态/依赖/owner有限复核）**；自该控制点后已收尾完整批次数：**0**。前一控制点后上述5个完整行为批次已收尾；夹具/诊断/资格及审查修订计原批。28行仍来源核对1、移植中27，无整模块/整集成闭合，不报告总百分比。
 
 主线程与独立代理有限复核总表/近期owner：限定read已有真实SQLConf/Session/Context/request bootstrap、PG→网络Stage/Worker与结果；不再泛称这些完全未接。qualified四查询11/3/9/0行、各3Task、5s RPC配置及500ms失败/trace、跨整数宽度/Join/Agg拒绝与默认旧链边界均保留。carrier/声明host不等于真实wide dependency或Shuffle；source-free零域、完整Session、其它算子、恢复/AQE仍缺。7dc63030预算/资格补审无finding；carrier/host已于80f5435b固定快照完成独立静态审查，未发现可操作问题；未据此重新执行或认证原测试。未重读全部上游/报告，不重新认证历史制品/全模块语义或未测环境；下一次复核仍按里程碑或累计5批触发。
 
@@ -151,7 +151,7 @@ LikeSimplification限定批次已提交 `48d791aa`，normalizer为 `98d099dd`。
 | 等待native接缝：OptimizeRand | 固定原规则/suite、永久seed描述已核；缺每表达式seed＋partition初始化/重执行 | 取证已提供最小provider/Task合同，主线程需沿完整Task接口落实；不得用random()/setseed或generate_series代替；归[Rand owner](../reference/catalyst-expressions.md#rand-native-prerequisite) |
 | 已提前取证、待核心encoder合同：Object组 | 固定objects.scala五规则/suites；TypedFilter/AppendColumnsWithObject、objects.LambdaVariable/MapObjects、SchemaPruning/ProjectionOverSchema缺项已列 | 主线程需定native对象表示/roundtrip合法性/Task接缝，不能由相同DuckDB类型推导任意encoder可消除。原Object/Optimizer owner继续维护，不另建接口或台账 |
 
-当前关键路径：在已接限定Session/Scan、默认阶段与真实RDD→EP→Worker基础上补齐完整节点/服务域；当前聚合state输入前置已实现且聚焦验证通过、独立审查待补，SMJ/ordered codec仍为待确认草稿，AQE控制主体与寿命/安装合同仍缺。上述generic容器归一与聚合组合保留为原Optimizer/策略待办，不自动集成历史WIP；完整Optimizer既有缺口仍按原owner维护，未把非可排除的必要降低变为可选。
+当前关键路径：在已接限定Session/Scan、默认阶段与真实RDD→EP→Worker基础上补齐完整节点/服务域；当前聚合state输入前置已完成限定实现/验证/独立审查，SMJ/ordered codec仍为待确认草稿，AQE控制主体与寿命/安装合同仍缺。上述generic容器归一与聚合组合保留为原Optimizer/策略待办，不自动集成历史WIP；完整Optimizer既有缺口仍按原owner维护，未把非可排除的必要降低变为可选。
 
 **估计复核：** 原TransformValues限定包预算1–2完整批次，本次用1批完成限定合同，落在区间内；已有nativeMap/list接口可复用，没有新增SDK/协议。首轮三旧项通过，新fixture的zero-arity已resolved入口预期修正后只补新项；未改产品或重复旧回归。构造器/条件包原暂估1–2批，本批以1批完成限定范围；generic分解/资格和Aggregation生产接线未包含在该区间内，仍待恢复后逐包评估。若发现必要新依赖及时修正，不折算总百分比或日期，原13类工作包基线不变且不是等量分母。
 
@@ -313,4 +313,7 @@ Hash批[文档检查](../../runs/test-runner/20261123-native-hash-documentation/
 Sort批[文档检查](../../runs/test-runner/20261123-native-sort-documentation/report.json)通过；源码检查复用上述聚焦报告，未为本地提交重复引擎验证。
 
 
-2026-11-23 聚合state输入前置：现compile_native_boundary_input内部在register前恢复完整native source types，重证carrier/NULL/重复身份/private完整覆盖，公共签名、payload与Task协议未变。原native metadata与DuckDB combine/finalize仍为唯一状态/计算机制；未开放Aggregate RDD/QE/EP。合同及固定Spark/DuckDB源见[原Task owner](../reference/spark-plan.md#native-state-boundary-input)。[最终新单项](../../runs/test-runner/20261123-native-state-boundary-input-r4/report.json)通过，原Scan/Aggregate/Shuffle/Sort与模块五项按[同批r2](../../runs/test-runner/20261123-native-state-boundary-input-r2/report.json)复用；SDK编译/诊断文字/async返回标记均为新夹具修订。真实batch encoder→metadata→新DB原生Final与独立SQL结果已证，Parquet/Worker聚合未证。独立审查及第5批控制点收尾待补，暂不重置计数或升级模块。
+2026-11-23 聚合state输入前置：现compile_native_boundary_input内部在register前恢复完整native source types，重证carrier/NULL/重复身份/private完整覆盖，公共签名、payload与Task协议未变。原native metadata与DuckDB combine/finalize仍为唯一状态/计算机制；未开放Aggregate RDD/QE/EP。合同及固定Spark/DuckDB源见[原Task owner](../reference/spark-plan.md#native-state-boundary-input)。[最终新单项](../../runs/test-runner/20261123-native-state-boundary-input-r4/report.json)通过，原Scan/Aggregate/Shuffle/Sort与模块五项按[同批r2](../../runs/test-runner/20261123-native-state-boundary-input-r2/report.json)复用；SDK编译/诊断文字/async返回标记均为新夹具修订。真实batch encoder→metadata→新DB原生Final与独立SQL结果已证，Parquet/Worker聚合未证。6d18fa2e固定快照独立静态审查未发现可操作问题（未自行运行测试）；本批作为第5个完整行为批次收尾并执行下述有限全表复核，不升级模块。
+
+
+第5批控制点有限复核：主线程与独立代理按28行状态/依赖/阻塞及近期RDD、SparkPlan、Session、AQE owner核一致性，修正Hash路由、静态Exchange、SHJ/Sort/RDD/Worker已接却仍泛称未接的摘要，旧Scan/Planner报告补历史限定；保留PG证据仅窄读、完整Session/其它算子/families、取消恢复、AQE主体与规划图寿命尚缺。state输入是内部编译接缝，未升级为Aggregate RDD/Worker。28行仍来源核对1、移植中27；未重读全部上游源码或重新认证历史制品/报告，无完整模块/集成闭合。下一控制点仍按里程碑或累计5个完整批触发。
