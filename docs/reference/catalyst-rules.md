@@ -562,6 +562,8 @@ Aggregate 只分配 outputs，groups 保留，重建时按固定源码使用默�
 
 
 <a id="type-coercion-rule"></a>
+Window默认分析衔接沿固定CollationTypeCoercion.scala:95的case other透传精确非scalar结构角色，native ranking及WindowExpression另核当前private Definition；不调用未完成WindowSpec的scalar类型检查或填充frame/order，未知表达式仍拒绝。实际运行状态与来源统一归[Window RDD owner](rdd-core.md#native-window-rdd)。
+
 ## TypeCoercionRule、CombinedTypeCoercionRule 与 CollationTypeCasts
 
 固定 Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e 的对应如下；不复制 Spark 类型提升表或转换 kernel。

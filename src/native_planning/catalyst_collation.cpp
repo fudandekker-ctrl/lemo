@@ -18,6 +18,7 @@
 #include "cspark/native_planning/catalyst_collation.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/native_planning/catalyst_aggregate.hpp"
+#include "cspark/native_planning/catalyst_ranking_window.hpp"
 #include "cspark/duckdb/expression_definition.hpp"
 #include "cspark/catalyst/analysis/check_analysis.hpp"
 #include "cspark/catalyst/analysis/unresolved_attribute.hpp"
@@ -142,6 +143,35 @@ c::CollationTypeCasts::NativeCoercion make_native_collation_type_coercion(d::Con
             dynamic_cast<const c::Star *>(expression.get())) return expression;
         if (!expression->children_resolved())
             throw c::UnsupportedAnalysisPath("native CollationTypeCasts requires resolved children");
+        const auto check_ranking=[&](const std::shared_ptr<const c::RankingWindowFunction> &function) {
+            if(!function || !function->binding_matches_input())
+                throw c::UnsupportedAnalysisPath("native CollationTypeCasts requires a bound native ranking function");
+            // Authentication stays with the original provider; use its current
+            // private Definition as receiver, never a foreign equals override.
+            const auto rebound=bind_native_ranking_window(connection,function);
+            if(!rebound->definition()->equals(*function->definition()))
+                throw std::invalid_argument("native CollationTypeCasts ranking definition differs from its current environment");
+        };
+        if (const auto function=std::dynamic_pointer_cast<const c::RankingWindowFunction>(expression)) {
+            check_ranking(function);
+            return expression;
+        }
+        if (const auto window=std::dynamic_pointer_cast<const c::WindowExpression>(expression)) {
+            check_ranking(std::dynamic_pointer_cast<const c::RankingWindowFunction>(window->window_function()));
+            return expression;
+        }
+        // CollationTypeCoercion.scala's `case other` keeps these precise
+        // non-scalar roles. A WindowSpec with UnspecifiedFrame may have resolved
+        // children but deliberately has no complete frame type yet; WindowFrame
+        // itself has no scalar dataType. Do not run their analysis/type checks
+        // here or manufacture resolved status. Frame/order resolution and the
+        // mandatory read verifiers remain the owners of executable eligibility.
+        if (dynamic_cast<const c::WindowSpecDefinition *>(expression.get()) ||
+            dynamic_cast<const c::SpecifiedWindowFrame *>(expression.get()) ||
+            dynamic_cast<const c::UnspecifiedFrame *>(expression.get()) ||
+            dynamic_cast<const c::UnboundedPreceding *>(expression.get()) ||
+            dynamic_cast<const c::CurrentRow *>(expression.get()) ||
+            dynamic_cast<const c::UnboundedFollowing *>(expression.get())) return expression;
         if (const auto function=std::dynamic_pointer_cast<const c::NativeAggregateFunction>(expression)) {
             // Source CollationTypeCoercion's case other retains aggregate
             // wrappers; the native definition must still match this context.
