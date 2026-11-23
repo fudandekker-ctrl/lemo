@@ -666,6 +666,7 @@ void successful_round_resets_failures(const fs::path &) {
         }
     };
     NetworkSchedulingCallbacks hooks;
+    hooks.prepare_task=[](RemoteTask task){return make_remote_task_snapshot(std::move(task));};
     hooks.check_cancelled=[]{};hooks.submit_fenced=[](const auto &f){f();};hooks.event=[](const auto &){};
     hooks.read_result=[](const auto &,const auto &,const auto &){return std::vector<std::string>{std::string(64,'a')};};
     hooks.confirm_result=[](const auto &,const auto &,const auto &,const auto &){return PreparedTaskResult{[]{}};};

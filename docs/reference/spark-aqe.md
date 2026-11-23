@@ -30,7 +30,7 @@ reuse必须共享原result/error引用，不复制完成值形成第二个事实
 <a id="native-rdd-read-coalesce"></a>
 ## NativeRDD 的首个受限 AQE read-policy 交接
 
-当前兼容实现已接入正式源码，尚待本批构建、运行及独立审查。现有NativeRDD→EP入口不填stage.shuffle_reads且query.adaptive为空；即使NetworkOptions默认AQE/coalesce开启，Coordinator也找不到可适配read group。这是尚未接线，未确认当前会改变显式REPARTITION_BY_NUM的分区数；不能把旧全PP入口的完整分析无条件复制到新链。
+当前兼容实现已接入正式源码，产品构建及限定运行通过，最终fixture/文档delta独立复审待完成。本批前NativeRDD→EP入口不填stage.shuffle_reads且query.adaptive为空；即使NetworkOptions默认AQE/coalesce开启，Coordinator也找不到可适配read group。这是尚未接线，未确认当前会改变显式REPARTITION_BY_NUM的分区数；不能把旧全PP入口的完整分析无条件复制到新链。
 
 首域为终端普通FinalAggregate→实际ENSURE_REQUIREMENTS Hash Shuffle（现native结果支持域为grouped COUNT）。从真实NativeShuffledRDD.region读取ShuffleExchangeExec的Origin，并绑定本次编译唯一ExchangeId；只在一个stage的完整analyze_physical_shuffle_reads结果全部命中该实际资格时登记groups，否则整stage静态，不能登记eligible子集。显式REPARTITION_BY_NUM、未知映射、混合或其它未资格域不启用。lower已进入SQLExecutionRDD捕获的真实SQLConf scope，在此沿原typed registry冻结adaptive/coalesce、final-stage优化开关、advisory/min/parallelismFirst；不在SessionOptions再造配置权威。实际Exchange自带advisory也须消费或拒绝该候选，不能被query默认覆盖。
 
@@ -38,11 +38,15 @@ reuse必须共享原result/error引用，不复制完成值形成第二个事实
 
 原Coordinator继续唯一prepare_revision→Worker admission→commit_revision→DAG/OutputTracker安装，selected/generation/失效仍归原owner。本批只接已有连续coalesce算法的真实候选入口，不创建第二控制器、QueryStage future、LP重规划或新wire；候选不合格/拒绝时保持合法静态计划。后继真实completed→ShuffleQueryStage stats消费可沿原DAG observer适配，但不得把本批当具体QueryStage或完整Spark AQE已经迁移；LogicalQueryStage回链及规划图寿命仍按下一节待决合同。
 
-实际核读固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的SQLConf.scala:745–841/5909/5918、CoalesceShufflePartitions.scala:30–154、ShufflePartitionsUtil目标公式、ShuffleExchangeExec Origin约束，以及AdaptiveSparkPlanExec/QueryStageExec的物化/失败/取消段。production minimum可大于advisory，保源target=max(minimum,min(advisory,ceil(total/minPartitions)))，不误套testing-only夹取。deprecated minPartitionNum等首域尚未支持策略须显式拒绝或保守静态，不假装完整配置一致。未运行JVM suites。拟验证eligible on减少reducers而全袋不变，Network/规则/各SQLConf off、显式分区数/不合格域静态、重复执行及旧admission/selected/generation保护；测试尚未执行。
+实际核读固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的SQLConf.scala:745–841/5909/5918、CoalesceShufflePartitions.scala:30–154、ShufflePartitionsUtil目标公式、ShuffleExchangeExec Origin约束，以及AdaptiveSparkPlanExec/QueryStageExec的物化/失败/取消段。production minimum可大于advisory，保源target=max(minimum,min(advisory,ceil(total/minPartitions)))，不误套testing-only夹取。deprecated minPartitionNum等首域尚未支持策略须显式拒绝或保守静态，不假装完整配置一致。未运行JVM suites。拟验证eligible on减少reducers而全袋不变，Network/规则/各SQLConf off、显式分区数/不合格域静态、重复执行及旧admission/selected/generation保护；首批实现/运行证据与未覆盖范围见本节下方。
 
 本批源包为[policy清单](../../runs/spark-porting-source/native-aqe-policy-next/manifest.json)（patch SHA256870afddb682f605bec602e1a997e6391d9a0552d73d604707ec00d1ccc11b266）和[compilation清单](../../runs/spark-porting-source/native-aqe-compilation-next/manifest.json)（bd7f6cae2ea059d3457f47ea9a84c1fadd02b61dd507bcec343d48af7cc64e84）；均已应用，清单草稿状态描述打包时刻。主线程另将Coordinator改为保活immutable policy owner后借只读指针，避免复制整permission域；Final之上的P/F若有非确定表达式则保守不登记资格。query coalesce的size策略采用捕获SQLConf，Network全局及rule bool为禁止上界；旧DuckDB size策略不变，不把两者混作同一配置权威。
 
-[新网络测试](../../tests/cli/native_aqe_rdd_execution_test.cpp)已注册，预期8场景+首次EP重放共9执行/54selected：eligible on与parallelismFirst分支、Network AQE/rule off、SQLConf adaptive/coalesce/final-stage off、显式REPARTITION_BY_NUM。该数尚未运行；要求正常on真实3map+1reducer，关闭/显式数保3+4、完整NULL/重复袋、owners释放和重放原制品不变。原静态聚合suite仅显式adaptive=false，保12场景+重放13执行/64selected；不删原COUNTSTAR-only组合。SQLConf、read-policy/opaque proof匹配及foreign/duplicate/missing/header/payload/shared-read反例已添加，尚待构建/运行。
+[新网络测试](../../tests/cli/native_aqe_rdd_execution_test.cpp)已注册并运行8场景+首次EP重放共9执行/54selected：eligible on与parallelismFirst分支、Network AQE/rule off、SQLConf adaptive/coalesce/final-stage off、显式REPARTITION_BY_NUM。上述8场景及首次重放共9执行/54selected已实际通过，正常on与parallelismFirst场景3map+1reducer，关闭/显式数保3+4；核完整NULL/重复袋、owners释放和重放原制品不变。原静态聚合suite仅显式adaptive=false，保12场景+重放13执行/64selected；不删原COUNTSTAR-only组合。SQLConf、read-policy/opaque proof匹配及foreign/duplicate/missing/header/payload/shared-read单元反例均已运行通过。
+
+本批[产品构建](../../runs/dev-prepare/20261124-native-aqe-read-policy/report.json)通过；[首17项集中检查](../../runs/test-runner/20261124-native-aqe-read-policy/report.json)中15项执行检查及documentation通过，新AQE网络、原静态聚合13执行/64selected、配置/opaqueproof/typed执行、旧AQE/非等值及Shuffle物化均通过。唯一失败master_control_recovery因旧successful_round_resets_failures夹具缺当前调度接口必需prepare_task回调，在新AQE接线前已有同一缺项；补原make_remote_task_snapshot回调、保全部恢复断言后，[单项恢复补验](../../runs/test-runner/20261124-native-aqe-recovery-fixture/report.json)通过。产品源码未因此改变；未变15项执行按首轮范围复用，不声称首轮或最终整仓一次全绿。75a9c65c完整21文件独立固定快照审查未发现可操作问题（未自行运行测试），新fixture/文档delta待复审。
+
+保留证据缺口：新policy路径未直接故障注入Worker admission拒绝、安装异常或FetchFailed，相关既有检查不扩成新路径的实证。两种parallelismFirst在小数据均为1 reducer，不直接证明数值效果差异；minimum>advisory、per-Exchange advisory静态、显式minPartitionNum拒绝未在本网络矩阵覆盖。字节按本项目实际存储/传输口径，不声称与Spark UnsafeRow逐值相等；QueryStage完成/statistics adapter与真正LP重规划仍未接。
 
 <a id="planning-graph-lifetime"></a>
 ## 规划图生命周期：已核实约束与待决适配
