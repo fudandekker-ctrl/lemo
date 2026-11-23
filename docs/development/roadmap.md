@@ -280,3 +280,5 @@ LikeSimplification限定批次已提交 `48d791aa`，normalizer为 `98d099dd`。
 2026-11-23 QueryExecution 限定 native profile 已接原规划/执行时序：原 Analyzer→Optimizer→七策略 Planner→安全准备→真实 SQLExecutionRDD/Narrow/Source，在三分片真实 DuckDB 上通过；通用默认路径保留。合同和[本批五项证据](../../runs/test-runner/20261123-query-execution-native-r2/report.json)归 [SparkPlan owner](../reference/spark-plan.md#queryexecution-的限定-native-profile)。生产 Session/Context、request bootstrap、RDD→EP/Worker 和 AQE 仍为主干缺口，当前不登记模块闭合。
 
 2026-11-23 NativeSparkContext/typed 属性继承已接正式代码：每应用 RDD IDs、required CallSite、原 ThreadContext snapshot 冻结/每次 bind 独立 clone，普通 DynamicVariable 身份不变。合同归 [RDD owner](../reference/rdd-core.md#context-properties)；生产 request bootstrap/Context共享与 RDD→EP 组合仍待接；[七项集中检查](../../runs/test-runner/20261123-native-session-context-r3/report.json)通过，不升级模块。
+
+2026-11-23 限定 NativeReadSession 角色组合已本地实现，真实 mandatory 协作者装配原 Analyzer/SparkOptimizer/Planner/QueryExecution/RDD，激活与配置 scope 复用既有权威，cache注册显式禁用；[七项聚焦](../../runs/test-runner/20261123-native-session-context-r3/report.json)通过。合同归 [Session owner](../reference/catalyst-catalog.md#nativereadsession-的真实角色组合)；生产目录、request bootstrap/Context共享、PG/RDD→EP/Worker与AQE仍未闭合。

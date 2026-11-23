@@ -88,6 +88,7 @@ cspark_label_tests(ut
   spark_planner
   spark_query_execution
   spark_query_execution_native
+  native_read_session
   spark_physical_preparation_rules
   spark_native_preparations
   spark_data_source_v2_scan
@@ -658,6 +659,7 @@ cspark_label_tests(plan
   spark_planner
   spark_query_execution
   spark_query_execution_native
+  native_read_session
   spark_physical_preparation_rules
   spark_native_preparations
   spark_data_source_v2_scan

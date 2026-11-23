@@ -344,7 +344,7 @@ SQLExecutionRDD/QueryExecution.to_rdd本批已按当前SQLConf原语完成[创�
 
 固定`SessionState.scala`（204行）、`BaseSessionStateBuilder.scala`（483行）及`SessionStateSuite.scala`（242行）全文已读，[来源证据](../../runs/spark-porting-source/session-state-20261123/manifest.json)。SessionState持有会话专属配置、函数/表函数注册、目录/parser、analyzer/optimizer/planner、listener、columnar/AQE/normalization规则、资源/artifact等协作者；catalog/analyzer/optimizer/resourceLoader/streaming/artifact按源惰性构造，不能用QueryExecution测试facade宣称已迁该容器。Builder配置在无父时合并shared conf→新增SparkConf非static→初始session options，有父时clone并按legacy配置决定是否覆盖；各注册表/experimental/listener/目录状态克隆分工不同，不用一个map浅拷贝替代。
 
-必要依赖核对中的独立[SparkOptimizer/ExperimentalMethods](catalyst-rules.md#spark-optimizer)原结构、扩展消费者及限定批次已有，默认扫描/core批次仍明确拒绝；Builder原137–138、301起optimizer、357起planner的协作者依赖保留，不将Catalyst Optimizer直接充当SparkOptimizer。当前尚无正式SessionState/Builder、SharedState及真实PG活动session宿主；QueryExecutionSession是现有typed适配面，不是它们的完成证明。后续按原结构补SharedState/注册表/扩展/资源及cache/listener生命周期协作者，再装配长期SessionState；Streaming/JVM专属职责逐项排除或适配，不能在批处理必要组合处放空对象。该核查不改变PG负责parser、DuckDB负责计算的职责，不新增替代会话或临时计划模型。
+必要依赖核对中的独立[SparkOptimizer/ExperimentalMethods](catalyst-rules.md#spark-optimizer)原结构、扩展消费者及限定批次已有，通用默认扫描/core批次仍明确拒绝，限定 native read 默认批次已由 [原优化器合同](catalyst-rules.md#native-read-optimizer)承接；Builder原137–138、301起optimizer、357起planner的协作者依赖保留，不将Catalyst Optimizer直接充当SparkOptimizer。当前尚无正式SessionState/Builder、SharedState及真实PG活动session宿主；QueryExecutionSession是现有typed适配面，不是它们的完成证明。后续按原结构补SharedState/注册表/扩展/资源及cache/listener生命周期协作者，再装配长期SessionState；Streaming/JVM专属职责逐项排除或适配，不能在批处理必要组合处放空对象。该核查不改变PG负责parser、DuckDB负责计算的职责，不新增替代会话或临时计划模型。
 
 
 ### RuleExecutor配置族
@@ -362,3 +362,13 @@ Optimizer排除配置已按固定SQLConf.scala:330–337/5760增加public option
 `SQLConf::ExistingScope`公开原同一TLS机制为不可复制/移动的RAII类型，保存/异常恢复原配置，null临时清除语义保持；构造/析构必须同线程，跨线程销毁fail-fast。没有新配置栈或Session getter。生产`install_native_planning_sql_conf_runtime`由entry组合required SystemProvider、现有SparkEnvUtils的实际testing观察及TaskSchedulerImpl唯一控制线程只读TLS观察；main在路由前显式以EnvProvider exact key提供真实进程属性。缺source/读取异常透传，不用恒false runtime。嵌入消费者也须在SQLConf首次加载前显式安装。
 
 该前置包不创建active/default Session、namespace、identity cache或另一scheduler。`QueryExecutionSession.activate`的真实Session组合、PG会话配置来源与完整目录依赖仍待接；运行验证以[迁移路线图](../development/roadmap.md#spark-trunk-priority)具名报告为准。
+
+### NativeReadSession 的真实角色组合
+
+[NativeReadSession](../../include/cspark/cli/native_read_session.hpp)是入口层的限定 batch 组合，复用原 QueryExecutionSession、Analyzer、SparkOptimizer、七策略 SparkPlanner、安全准备和真实 Native RDD backend。不是完整 SessionState/Builder/SharedState 已迁完的声明。create 强制真实 native Connection、CatalogManager、HintErrorHandler、SQLConf、ExperimentalMethods、Task services 和 typed diagnostic owner；不安装默认 namespace、builtin registry、is_view=false、SQLConf runtime/getter 或 application Context。缺失角色拒绝，View lookup 显式不支持。
+
+源依据为前述固定 SessionState.executePlan、BaseSessionStateBuilder 的实际协作者，SparkSession.withActive 的 try/finally 恢复及 CacheManager.scala:357 起的 transformDown/cache miss。activate 使用原 ThreadContext/DynamicVariable 活动绑定及 SQLConf::ExistingScope；强持 Session，嵌套/异常恢复，要求真正入口提前 bootstrap 当前线程，foreign thread 不自动注册。execute_plan 返回原 QueryExecution，不覆盖各阶段。
+
+CachePolicy 必须显式选择 DisabledRegistration：此 Session 不提供注册入口，严格 read proof 排除 cache/subquery producer，因此逐片缓存查找均 miss，保留原 normalized 对象。固定源没有显式 empty-registry 快路径；这里是限定无注册/无递归 producer 域的适配，不宣称完整 CacheManager 或中间结果复用。batch checker 真正检查 streaming 标记并执行限定 read proof；尚无永久 WatermarkDeduplicate 类，不按名称模拟。normalization 可为源合法的空注册列表，非 identity rule；diagnostics 只委托实际 owner，不冒称完整 SQLExecution/listener 生命周期。
+
+[七项聚焦](../../runs/test-runner/20261123-native-session-context-r3/report.json)中新增真实 Session 测试无 QueryExecution 阶段覆盖，执行三分片、重复文件/列及 NULL，并验证嵌套 scope、异常恢复、强 owner、foreign-thread拒绝、cache policy/domain与诊断转交。Context/catalog metadata仍有显式夹具；生产 PG 调用、application Context/request bootstrap、真实目录与诊断供给、RDD→EP/Worker、取消恢复和AQE未验证。前两轮仅构建准备失败（公开类型依赖传递、夹具直接include），第三轮七项通过。
