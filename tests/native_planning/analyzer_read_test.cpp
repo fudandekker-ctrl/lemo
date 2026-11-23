@@ -206,7 +206,7 @@ public:
 protected:
     bool is_view(const std::vector<std::string> &) const override { throw c::UnsupportedAnalysisPath("test has no view lookup"); }
 };
-void original_analyzer(const std::shared_ptr<d::Connection> &owner) {
+void original_analyzer(d::DuckDB &database,const std::shared_ptr<d::Connection> &owner) {
     auto &connection = *owner;
     auto conf = test::initialize_planner_conf();
     auto manager = std::make_shared<c::CatalogManager>(std::make_shared<Plugin>(), std::make_shared<Session>());
@@ -276,6 +276,26 @@ void original_analyzer(const std::shared_ptr<d::Connection> &owner) {
         const auto sorted=analyzer.execute_and_check(std::make_shared<c::Sort>(c::SortOrder::Ordering{bound_order},false,sort_input),tracker);
         check(sorted->analyzed() && std::dynamic_pointer_cast<const c::Sort>(sorted),
             "real default Analyzer/CheckAnalysis did not consume its native ordering capability");
+        check(bool(settings.check_analysis.set_operation_types_compatible) &&
+            settings.check_analysis.set_operation_types_compatible(d::LogicalType::BIGINT,d::LogicalType::BIGINT,true) &&
+            !settings.check_analysis.set_operation_types_compatible(d::LogicalType::BIGINT,d::LogicalType::INTEGER,true),
+            "Union compatibility must consume aligned native types without widening");
+        rejects<c::UnsupportedAnalysisPath>([&] {
+            settings.check_analysis.set_operation_types_compatible(d::LogicalType::BIGINT,d::LogicalType::BIGINT,false);
+        });
+        const auto union_first=read_query(connection), union_second=read_query(connection);
+        const auto union_input=std::make_shared<c::Union>(c::LogicalPlan::Children{union_first,union_second,union_first});
+        const auto analyzed_union=analyzer.execute_and_check(union_input,tracker);
+        check(analyzed_union->analyzed() && std::dynamic_pointer_cast<const c::Union>(analyzed_union) &&
+            analyzed_union->output().size()==union_first->output().size(),
+            "real default Analyzer/CheckAnalysis did not consume its native Union compatibility capability");
+        auto no_union_settings=settings;
+        no_union_settings.check_analysis.set_operation_types_compatible={};
+        AnalyzerHost no_union_capability(manager,no_union_settings);
+        rejects<c::UnsupportedAnalysisPath>([&] {
+            no_union_capability.execute_and_check(std::make_shared<c::Union>(
+                c::LogicalPlan::Children{read_query(connection),read_query(connection)}),tracker);
+        });
         auto missing = std::make_shared<c::AnalyzerResolutionServices>(*native); missing->validate_read_plan = {};
         settings.resolution_services = missing;
         AnalyzerHost no_proof(manager, settings);
@@ -300,10 +320,23 @@ void original_analyzer(const std::shared_ptr<d::Connection> &owner) {
         AnalyzerHost old_default(manager, settings);
         rejects<c::UnsupportedAnalysisPath>([&] { old_default.source_batches(); });
     }
+    std::weak_ptr<d::Connection> weak_connection;
+    decltype(c::CheckAnalysisSettings::set_operation_types_compatible) compatibility;
+    {
+        auto isolated=std::make_shared<d::Connection>(database);
+        weak_connection=isolated;
+        auto settings=make_native_read_analyzer_settings(isolated,manager,std::make_shared<Handler>(),conf,
+            [](const std::string &left,const std::string &right) { return d::Identifier(left)==d::Identifier(right); });
+        compatibility=settings.check_analysis.set_operation_types_compatible;
+    }
+    check(!weak_connection.expired() && compatibility(d::LogicalType::BIGINT,d::LogicalType::BIGINT,true),
+        "standalone Union compatibility callback must retain its actual native connection");
+    compatibility={};
+    check(weak_connection.expired(),"Union compatibility callback must release its native connection");
 }
 } // namespace
 int main() {
-    try { d::DuckDB database(nullptr); auto connection = std::make_shared<d::Connection>(database); native_domain(*connection); union_profile(*connection); original_analyzer(connection);
+    try { d::DuckDB database(nullptr); auto connection = std::make_shared<d::Connection>(database); native_domain(*connection); union_profile(*connection); original_analyzer(database,connection);
         std::cout << "Native read Analyzer default assembly and capability contracts passed\n"; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

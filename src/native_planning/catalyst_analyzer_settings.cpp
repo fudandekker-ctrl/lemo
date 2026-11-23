@@ -74,6 +74,17 @@ c::AnalyzerSettings make_native_read_analyzer_settings(
         (void)prepare_native_order_key(*connection,duckdb::make_uniq<duckdb::BoundReferenceExpression>(type,0));
         return {};
     };
+    result.check_analysis.set_operation_types_compatible = [connection](
+            const duckdb::LogicalType &left, const duckdb::LogicalType &right, bool is_union) {
+        // CheckAnalysis.scala compares Union columns after resolution, without
+        // widening them here. The read profile only admits exactly aligned
+        // native types; other set operators still require their own proof.
+        if (!is_union)
+            throw c::UnsupportedAnalysisPath("native read set-operation compatibility requires Union");
+        if (!left.IsComplete() || !right.IsComplete() || !left.EqualsIncludingCollation(right)) return false;
+        const auto common = find_native_set_operation_type(*connection, {left, right}, true);
+        return common.EqualsIncludingCollation(left);
+    };
     result.check_analysis.constant_evaluator = [connection](const c::Expression::Ptr &expression) {
         return CatalystExpressionCompiler(*connection, c::AttributeSeq({})).evaluate_for_folding(expression);
     };
