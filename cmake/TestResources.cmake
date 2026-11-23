@@ -154,6 +154,7 @@ cspark_label_tests(resource_1
   catalyst_bin_hex
   catalyst_round
   catalyst_string_predicate
+  catalyst_like_family_native
   catalyst_string_unary
   catalyst_update_fields
   catalyst_simplify_extract_value_ops

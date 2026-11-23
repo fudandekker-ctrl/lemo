@@ -136,6 +136,8 @@ def export_archive(directory, archive):
 DUCKDB_CORE_HEADERS = {
     'core_functions/scalar/generic_functions.hpp':
         'faa66912bf74a219a67bf1cc8b41860f63cb98581f57652e230badff7dca7f80',
+    'core_functions/scalar/list_functions.hpp':
+        '15c6883391b12fece575cf427f68c602801394bff290a64777212e25156f6c6c',
 }
 
 

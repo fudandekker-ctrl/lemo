@@ -1,3 +1,4 @@
+#include "cspark/native_planning/catalyst_like.hpp"
 #include "cspark/native_planning/catalyst_map.hpp"
 #include "cspark/native_planning/catalyst_collation.hpp"
 #include "cspark/native_planning/catalyst_string_predicate.hpp"
@@ -470,6 +471,33 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
             if(reference.Index()!=0 || !reference.GetReturnType().EqualsIncludingCollation(argument->GetReturnType()))throw std::logic_error("Native string unary argument layout differs");
             node=argument->Copy();
         });
+    } else if (auto like = std::dynamic_pointer_cast<const c::Like>(expression)) {
+        if (!like->binding_matches_input())
+            throw std::invalid_argument("Unsupported Catalyst expression in native compiler: Like requires native binding");
+        result = restore_native_like(connection_, *like);
+        std::vector<d::unique_ptr<d::Expression>> arguments;
+        for (const auto &child : like->children()) arguments.push_back(compile_child(child));
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result, [&](auto &reference, auto &node) {
+            if (reference.Index() >= arguments.size() ||
+                !reference.GetReturnType().EqualsIncludingCollation(arguments[reference.Index()]->GetReturnType()))
+                throw std::logic_error("Native Like argument layout differs");
+            node = arguments[reference.Index()]->Copy();
+        });
+    } else if (auto like = std::dynamic_pointer_cast<const c::MultiLikeBase>(expression)) {
+        if (!like->binding_matches_input())
+            throw std::invalid_argument("Unsupported Catalyst expression in native compiler: MultiLike requires native binding");
+        result = restore_native_multi_like(connection_, *like);
+        const auto argument = compile_child(like->child());
+        size_t external_references = 0;
+        // DuckDB deliberately keeps lambda-local references outside this
+        // iterator. Only the list_value input is replaced, exactly once.
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result, [&](auto &reference, auto &node) {
+            if (reference.Index() != 0 || !reference.GetReturnType().EqualsIncludingCollation(argument->GetReturnType()))
+                throw std::logic_error("Native MultiLike argument layout differs");
+            ++external_references;
+            node = argument->Copy();
+        });
+        if (external_references != 1) throw std::logic_error("Native MultiLike requires exactly one input evaluation");
     } else if (auto predicate = std::dynamic_pointer_cast<const c::StringPredicate>(expression)) {
         result=restore_native_string_predicate(connection_,*predicate);
         std::vector<d::unique_ptr<d::Expression>> arguments;for(const auto &child:predicate->children())arguments.push_back(compile_child(child));

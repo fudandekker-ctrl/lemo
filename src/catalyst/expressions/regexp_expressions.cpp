@@ -44,6 +44,52 @@ std::string patterns_sql(const MultiLikeBase::Patterns &patterns) {
 
 }
 
+bool Like::binding_matches_input() const {
+    return function_ && children_resolved() && function_->escape_char() == escape_char_ &&
+        function_->result_type().native_type.EqualsIncludingCollation(duckdb::LogicalType::BOOLEAN) &&
+        function_->input_types() == std::vector<AnnotatedType>{{left()->data_type(), left()->type_annotations()},
+            {right()->data_type(), right()->type_annotations()}};
+}
+std::shared_ptr<const Like> Like::with_native_definition(Definition function) const {
+    auto result = CurrentOrigin::with_origin(origin(), [&] {
+        return std::make_shared<Like>(left(), right(), escape_char_, std::move(function));
+    });
+    result->copy_tags_from(*this);
+    return result;
+}
+bool Like::nullable() const {
+    return StringRegexExpression::nullable() || (function_ && (!binding_matches_input() || function_->result_nullable()));
+}
+bool Like::deterministic() const {
+    return StringRegexExpression::deterministic() && (!function_ || (binding_matches_input() && function_->deterministic()));
+}
+bool Like::foldable() const { return deterministic() && left()->foldable() && right()->foldable(); }
+bool Like::throwable() const {
+    return !binding_matches_input() || function_->throwable() || left()->throwable() || right()->throwable();
+}
+size_t Like::parameter_hash() const {
+    return std::hash<char16_t>{}(escape_char_) ^ (function_ ? function_->hash_code() : 0);
+}
+bool MultiLikeBase::binding_matches_input() const {
+    return function_ && child()->resolved() && function_->patterns() == patterns_ &&
+        function_->matches_all() == bool(dynamic_cast<const LikeAllBase *>(this)) &&
+        function_->is_not_specified() == is_not_specified() &&
+        function_->result_type().native_type.EqualsIncludingCollation(duckdb::LogicalType::BOOLEAN) &&
+        function_->input_types() == std::vector<AnnotatedType>{{child()->data_type(), child()->type_annotations()}};
+}
+std::shared_ptr<const MultiLikeBase> MultiLikeBase::with_native_definition(Definition function) const {
+    auto result = CurrentOrigin::with_origin(origin(), [&] { return rebuild(child(), patterns_, std::move(function)); });
+    result->copy_tags_from(*this);
+    return result;
+}
+bool MultiLikeBase::deterministic() const {
+    return Base::deterministic() && (!function_ || (binding_matches_input() && function_->deterministic()));
+}
+bool MultiLikeBase::foldable() const { return deterministic() && child()->foldable(); }
+bool MultiLikeBase::throwable() const {
+    return !binding_matches_input() || function_->throwable() || child()->throwable();
+}
+
 std::string Like::simple_string(size_t fields) const {
     auto result = left()->simple_string(fields) + " LIKE " + right()->simple_string(fields);
     if (escape_char_ != u'\\') result += " ESCAPE " + Literal(duckdb::Value(escape_utf8(escape_char_))).sql();
@@ -68,14 +114,16 @@ AnyTreeNode::JsonFields Like::json_fields() const {
 }
 Expression::Ptr Like::copy_with_children(Children children) const {
     if (children.size() != 2) throw std::invalid_argument("Like arity");
-    return std::make_shared<Like>(children[0], children[1], escape_char_);
+    return std::make_shared<Like>(children[0], children[1], escape_char_, function_);
 }
 bool Like::same_parameters(const Expression &expression) const {
-    return escape_char_ == static_cast<const Like &>(expression).escape_char_;
+    const auto &other = static_cast<const Like &>(expression);
+    return escape_char_ == other.escape_char_ && bool(function_) == bool(other.function_) &&
+        (!function_ || function_->equals(*other.function_));
 }
 
 std::shared_ptr<const MultiLikeBase> MultiLikeBase::with_new_patterns(Patterns patterns) const {
-    auto result = CurrentOrigin::with_origin(origin(), [&] { return rebuild(child(), std::move(patterns)); });
+    auto result = CurrentOrigin::with_origin(origin(), [&] { return rebuild(child(), std::move(patterns), function_); });
     result->copy_tags_from(*this);
     return result;
 }
@@ -100,13 +148,15 @@ AnyTreeNode::JsonFields MultiLikeBase::json_fields() const {
 }
 Expression::Ptr MultiLikeBase::copy_with_children(Children children) const {
     if (children.size() != 1) throw std::invalid_argument("MultiLike arity");
-    return rebuild(children[0], patterns_);
+    return rebuild(children[0], patterns_, function_);
 }
 bool MultiLikeBase::same_parameters(const Expression &expression) const {
-    return patterns_ == static_cast<const MultiLikeBase &>(expression).patterns_;
+    const auto &other = static_cast<const MultiLikeBase &>(expression);
+    return patterns_ == other.patterns_ && bool(function_) == bool(other.function_) &&
+        (!function_ || function_->equals(*other.function_));
 }
 size_t MultiLikeBase::parameter_hash() const {
-    size_t result = patterns_.size();
+    size_t result = patterns_.size() ^ (function_ ? function_->hash_code() : 0);
     for (const auto &pattern : patterns_) {
         const auto value = pattern ? std::hash<std::string>{}(*pattern) : size_t{0};
         result ^= value + (result << 6) + (result >> 2);

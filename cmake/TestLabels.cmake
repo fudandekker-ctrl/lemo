@@ -339,6 +339,7 @@ cspark_label_tests(it
   catalyst_bin_hex
   catalyst_round
   catalyst_string_predicate
+  catalyst_like_family_native
   catalyst_string_unary
   catalyst_update_fields
   catalyst_simplify_extract_value_ops
@@ -718,6 +719,7 @@ cspark_label_tests(plan
   catalyst_bin_hex
   catalyst_round
   catalyst_string_predicate
+  catalyst_like_family_native
   catalyst_string_unary
   catalyst_update_fields
   catalyst_simplify_extract_value_ops
