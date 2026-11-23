@@ -97,15 +97,15 @@ struct Built {
     std::shared_ptr<std::atomic<int>> splits;
 };
 Built build(const TableDefinition &fixed,const std::shared_ptr<Services> &services,
-        c::RankingWindowKind kind,bool descending=false,bool nulls_first=true) {
+        c::RankingWindowKind kind,bool descending=false,bool nulls_first=true,bool removed_qualifier=false) {
     auto splits=std::make_shared<std::atomic<int>>(0);
     auto source=scan(fixed,splits);
     auto connection=services->open_compile_session();
     CatalystExpressionCompiler compiler(connection->connection(),c::AttributeSeq(source->output()));
-    auto primary=compiler.bind_order(std::make_shared<c::SortOrder>(source->output()[0],
+    auto primary=compiler.bind_order(std::make_shared<c::SortOrder>(removed_qualifier?source->output()[0]->with_qualifier({"removed_alias"}):source->output()[0],
         descending?c::SortDirection::descending():c::SortDirection::ascending(),
         nulls_first?c::NullOrdering::nulls_first():c::NullOrdering::nulls_last()));
-    auto secondary=compiler.bind_order(std::make_shared<c::SortOrder>(source->output()[1],
+    auto secondary=compiler.bind_order(std::make_shared<c::SortOrder>(removed_qualifier?source->output()[1]->with_qualifier({"removed_alias"}):source->output()[1],
         c::SortDirection::ascending(),c::NullOrdering::nulls_last()));
     c::SortOrder::Ordering full{primary,secondary};
     const auto orders=kind==c::RankingWindowKind::RowNumber?full:c::SortOrder::Ordering{primary};
@@ -173,7 +173,7 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
     for (const auto kind : {c::RankingWindowKind::RowNumber,c::RankingWindowKind::Rank,c::RankingWindowKind::DenseRank})
     for (const bool descending : {false,true}) {
         const bool first=!descending;
-        auto built=build(fixed,services,kind,descending,first);
+        auto built=build(fixed,services,kind,descending,first,true);
         auto rdd=built.rdd;const auto parent=rdd->parent();
         check(rdd->partitions()->size()==1 && rdd->partitions()->front()==parent->partitions()->front() &&
             rdd->dependencies()->size()==1 && !rdd->partitioner() && *built.splits==1,
@@ -248,6 +248,17 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
         e::SparkPlan::Expressions{},built.plan->order_spec(),built.plan->child());
     auto backend=std::make_shared<NativeSparkPlanRDDBackend>(services);
     const auto before=services->compilations;
+    const auto actual_key=std::dynamic_pointer_cast<const c::AttributeReference>(built.plan->order_spec()[0]->child());
+    for(const auto &wrong_key:std::vector<std::shared_ptr<const c::Attribute>>{
+            actual_key->with_expr_id(c::ExprId::new_expr_id()),
+            actual_key->with_data_type(d::LogicalType::VARCHAR),actual_key->with_nullability(false)}) {
+        const auto order=std::make_shared<c::SortOrder>(wrong_key,built.plan->order_spec()[0]->direction(),
+            built.plan->order_spec()[0]->null_ordering());
+        const auto foreign=std::make_shared<e::window::WindowExec>(built.plan->window_expressions(),
+            e::SparkPlan::Expressions{},c::SortOrder::Ordering{order},built.plan->child());
+        // ValidateRequirements may reject a foreign ordering before direct_orders.
+        rejects([&]{backend->window(foreign,parent);},"");
+    }
     rejects([&]{backend->window(invalid,parent);},"analyzed ranking ROWS frame");
     auto raw=std::make_shared<c::WindowExpression>(std::make_shared<c::RowNumber>(),expression->window_spec());
     invalid=std::make_shared<e::window::WindowExec>(e::window::WindowExec::NamedList{std::make_shared<c::Alias>(raw,"unbound")},
