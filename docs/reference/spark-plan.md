@@ -807,3 +807,5 @@ QueryExecution.to_rdd已成为正式消费者：先executed_plan()->execute，�
 非阻塞元数据待办仍归[RDD owner](rdd-core.md)：该新RDD继承的formatted_class_name桥尚未安装，RDDInfo.from_rdd在无显式name时会沿现有入口拒绝；实际资源profile/Context宿主也未由测试上下文补成生产安装。Stage登记前须按原消费者补齐，不以本批分区/配置测试推导这些元数据出口已闭合。
 
 剩余合同：真实PG Session/API原生语义接线与SparkPlan execute_query的active session/RDDOperationScope、完整默认preparations、SQLExecution ID/事件/取消/cleanup、Task计划编码与跨实例配置传递/恢复、native backend在Stage/Worker下的完整接线。它们继续归原QueryExecution/query-context/执行及调度owner，当前没有经集群恢复/写入提交/JVM验收；本批未改旧CLI生产入口。
+
+固定native Scan供给由[查询装配](planning-kernel.md#native-read-analyzer-与固定-scan-的查询装配)维护：每occurrence独立Scan/Batch，原分片策略和完整覆盖检查后发布InputPartition。typed empty保留一个分片；通用Batch零分片合同不因此改变。输入owner只保存固定事实和片段，不拥有运行Attempt/read pin或替代RDD。

@@ -1000,7 +1000,5 @@ std::vector<NativeTaskSource> bind_sources(d::Connection &connection,const Nativ
     return sources;
 }
 } // namespace native_query_detail
-NativeQueryPlanningError::NativeQueryPlanningError(std::string phase_value, std::string code_value, const std::string &reason_value)
-    : std::invalid_argument("native planning [" + phase_value + "/" + code_value + "]: " + reason_value),
-      phase(std::move(phase_value)), code(std::move(code_value)), reason(reason_value) {}
+
 } // namespace cspark

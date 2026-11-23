@@ -1,5 +1,6 @@
 #include "cspark/common/startup_trace.hpp"
 #include "physical_compilation.hpp"
+#include "cspark/plan/source_inputs.hpp"
 #include <algorithm>
 #include <set>
 #include <tuple>
@@ -87,21 +88,8 @@ struct ComputationContext : VisitContext {
         task.input_ports.push_back(std::move(port));
     }
     void source_input(ComputationPartition &task, uint32_t port, const FixedSource &source, const PhysicalSourcePartition &split) {
-        PlanInputPort read; read.port = port; read.kind = PartitionReadKind::Source;
-        for (const auto &slice : split.slices) {
-            const auto &fixed = source.ranges.at(slice.range);
-            PlanInput input;input.parquet_read_schema=source.parquet_read_schema;
-            input.uri = fixed.location.find("://") == std::string::npos ?
-                "file://" + std::filesystem::absolute(fixed.location).lexically_normal().string() : fixed.location;
-            const auto range = slice.rows ? slice.rows : fixed.rows;
-            if (range) input.range = ParquetReadRange{range->begin, range->end};
-            read.inputs.push_back(static_cast<uint32_t>(task.inputs.size())); task.inputs.push_back(std::move(input));
-        }
-        if (source.empty) {
-            PlanInput input; input.empty = true;input.parquet_read_schema=source.parquet_read_schema;
-            read.inputs.push_back(static_cast<uint32_t>(task.inputs.size())); task.inputs.push_back(std::move(input));
-        }
-        task.input_ports.push_back(std::move(read));
+        append_fixed_source_inputs(task.inputs, task.input_ports, {source.ranges, source.empty},
+            split, source.parquet_read_schema, port);
     }
     // This is a compile-time computation/partition contract record. Region
     // planning below determines schedulable Stage boundaries before returning.

@@ -26,7 +26,7 @@ ALLOWED = {
     "rdd": {"rdd", "configuration"},
     "optimizer": {"optimizer", "plan", "common"},
     "runtime_filter": {"runtime_filter", "master", "plan", "protocol", "common"},
-    "native_planning": {"native_planning", "common", "protocol", "plan", "duckdb", "catalyst"},
+    "native_planning": {"native_planning", "common", "protocol", "plan", "duckdb", "catalyst", "sql"},
     "storage": {"storage", "common", "executor"},
     "frontend": {"frontend", "client", "plan", "common", "protocol", "transport"},
     "master": {"result", "master", "plan", "common", "protocol", "storage", "transport", "executor"},

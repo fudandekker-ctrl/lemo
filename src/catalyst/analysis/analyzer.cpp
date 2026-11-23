@@ -146,6 +146,8 @@ std::vector<Analyzer::Batch> Analyzer::batches() const {
 const AnalyzerResolutionServices &Analyzer::resolution_services() const {
     if (!configuration_.resolution_services)
         throw UnsupportedAnalysisPath("Analyzer Resolution batch: complete source rule sequence unavailable");
+    if (configuration_.hybrid_analyzer.single_pass_resolver_enabled || configuration_.hybrid_analyzer.dual_run_enabled)
+        throw UnsupportedAnalysisPath("native read Analyzer requires the qualified fixed-point path");
     const auto &s = *configuration_.resolution_services;
     if (!s.validate_read_plan || !s.columns.name_comparator || !s.relations || !s.functions || !s.collation || !s.default_collation ||
         !s.collation_type_casts || !s.cast || !s.implicit_casts)
@@ -277,6 +279,10 @@ Analyzer::Batch Analyzer::remove_watermark_for_batch_query_batch() const {
 }
 LogicalPlan::Ptr Analyzer::execute_and_check(const Ptr &plan, QueryPlanningTracker &tracker) const {
     if (!plan) throw std::invalid_argument("null Analyzer plan");
+    // Native capability proof is currently qualified only for the fixed-point
+    // path. Validate assembly before Hybrid may select another resolver, even
+    // for an already-analyzed marker or an incomplete services object.
+    if (configuration_.resolution_services) (void)resolution_services();
     if (plan->analyzed()) {
         // The source marker avoids re-analysis, but is not evidence that an
         // arbitrary caller's tree belongs to this native backend/domain.

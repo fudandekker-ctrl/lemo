@@ -42,6 +42,8 @@ cspark_label_tests(ut
   rdd_info_factory
   catalyst_query_ingress
   native_fixed_source_contract
+  native_fixed_scan_contract
+  native_analyzer_settings
   native_analyzer_read
   stage_metadata
   stage_core
@@ -604,6 +606,8 @@ cspark_label_tests(plan
   rdd_info_factory
   catalyst_query_ingress
   native_fixed_source_contract
+  native_fixed_scan_contract
+  native_analyzer_settings
   native_analyzer_read
   stage_metadata
   stage_core

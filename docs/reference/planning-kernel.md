@@ -380,3 +380,9 @@ ReadBuilder新增测试覆盖同源多occurrence、fresh builder、原query变�
 [SourcePartitionDomain](../../include/cspark/plan/source_partitions.hpp)仅借用固定ranges和empty标志，不能保留该同步视图；拒绝vector临时值。分片、打包、完整覆盖校验原算法移至domain入口，原FixedSource四个API保留签名、默认参数和函数地址兼容。未分配SourceId/ValueId/Task port，不构造不完整FixedSource。私有[fixed_source](../../src/native_planning/fixed_source.cpp)共享原query固定schema/snapshot四项检查及physical footer转换；原错误身份、顺序、重复文件occurrence、rowgroup覆盖/预算和file_row_number碰撞保护保持。它不发现latest、不打开新reader，不改变metadata read pin所有者。
 
 本批native Analyzer能力检查和collation组件仍只到原生表达式绑定边界；实际Session/PG入口选择及SparkPlan→运行图尚待接入，不能以组件测试宣称生产切换。
+
+### Native read Analyzer 与固定 Scan 的查询装配
+
+[make_native_read_analyzer_settings](../../include/cspark/native_planning/catalyst_analyzer_settings.hpp)接收同一真实SQLConf、CatalogManager、hint handler、名称resolver及共享Connection，返回原AnalyzerSettings；不替换Analyzer/Hybrid/CheckAnalysis。RuleExecutor沿真实SQLConf工厂，scope身份及case/ANSI配置漂移强制拒绝。每个native helper闭包各自强持Connection，包括被单独取出的coercion/cast/checker回调；不用无类型owner附件。首read域无time-travel/unresolved source，未提供假timezone；扩该域前须补真实策略。Session激活、namespace/视图与查询缓存仍缺生产owner，不以测试metadata host证明接通。
+
+[make_native_fixed_read_builder](../../include/cspark/native_planning/fixed_scan.hpp)按值取得entry已固定且pin住的TableCatalog，内部共享不可变目录；每个occurrence独立builder/Scan/Batch，NativeFixedInput/Partition保持该owner及原PhysicalSourcePartition。batch消费分片时先完成原policy和覆盖校验再发布，失败沿BatchScanExec懒初始化重试，成功保持身份；不会提前分配SourceId/ValueId/port、重新发现latest、读取数据或取得read pin。schema/snapshot事实仍只有固定目录一份权威；read pin仍由entry生命周期持有。完整SparkPlan执行构图、Stage/Task调度尚未接通。

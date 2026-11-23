@@ -21,6 +21,8 @@ cspark_label_tests(resource_1
   rdd_info_factory
   catalyst_query_ingress
   native_fixed_source_contract
+  native_fixed_scan_contract
+  native_analyzer_settings
   native_analyzer_read
   stage_metadata
   stage_core

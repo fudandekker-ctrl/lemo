@@ -1472,7 +1472,7 @@ ALL仅匹配global、单个排序项、单段未解析名称，大小写不敏�
 
 [AnalyzerResolutionServices](../../include/cspark/catalyst/analysis/analyzer_resolution_services.hpp)是同一Analyzer的查询级typed能力装配，不是另一套Analyzer或调用方stage列表。`execute_same_context`在原RuleExecutor前后无条件验证能力；可选testing/full/lightweight检查关闭也不能跳过，已analyzed快路径仍先验证。只有`execute_and_check`原Hybrid/CheckAnalysis全部成功才标记分析完成。Resolution保持已安装规则的原相对顺序、ResolveReferences后紧接LCA、扩展尾置；仅完全没有producer的UDF/DML组过滤空集合，ScalaUDF组保留实际UpdateAttributeNullability。
 
-[native read证明](../../src/native_planning/catalyst_analyzer_read.cpp)接受PG已有的NativeQueryTable-backed DataSourceV2Relation、SubqueryAlias、OneRow、Project/Filter及四种普通Join；表达式限定已实际绑定的属性/Alias/Literal/Boolean/NULL检查与五种普通比较。逐层检查ExprId可见域、固定Schema及真实native重新绑定事实，叶输出作为声明而非空输入引用；ON条件使用Join前孩子域，保留外连接NULL扩展。不以resolved或analyzed标记证明可执行。未迁命令/DDL、UDF、Cast、其他节点和嵌入子查询明确拒绝；DecimalPrecision/BooleanEquality的异型域由实际同型绑定证明排除。生产Session、Catalog视图查询、完整节点域和QueryExecution贯通仍未完成。
+[native read证明](../../src/native_planning/catalyst_analyzer_read.cpp)接受PG已有的NativeQueryTable-backed DataSourceV2Relation、SubqueryAlias、OneRow、Project/Filter及四种普通Join；表达式限定已实际绑定的属性/Alias/Literal/Boolean/NULL检查与五种普通比较。逐层检查ExprId可见域、固定Schema及真实native重新绑定事实，叶输出作为声明而非空输入引用；ON条件使用Join前孩子域，保留外连接NULL扩展。不以resolved或analyzed标记证明可执行。未迁命令/DDL、UDF、Cast、其他节点和嵌入子查询明确拒绝；DecimalPrecision/BooleanEquality的异型域由实际同型绑定证明排除。native read当前仅资格fixed-point路径；single-pass/dual-run显式拒绝，并在Hybrid选择前检查，避免绕过mandatory证明。通用Analyzer原Hybrid行为保持。生产Session、Catalog视图查询、完整节点域和QueryExecution贯通仍未完成。
 
 F=`FixedPoint(analyzerMaxIterations,errorOnExceed=true,maxIterationsSetting=spark.sql.analyzer.maxIterations)`；O=Once。17批的完整源次序如下，native read无producer的空组在组装后过滤。
 

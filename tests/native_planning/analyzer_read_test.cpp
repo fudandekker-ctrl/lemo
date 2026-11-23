@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/native_planning/catalyst_analyzer_read.hpp"
+#include "cspark/native_planning/catalyst_analyzer_settings.hpp"
 #include "cspark/native_planning/catalyst_query.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/native_planning/catalyst_collation.hpp"
@@ -125,41 +126,25 @@ public:
 protected:
     bool is_view(const std::vector<std::string> &) const override { throw c::UnsupportedAnalysisPath("test has no view lookup"); }
 };
-std::shared_ptr<c::AnalyzerResolutionServices> services(d::Connection &connection,
-        const std::shared_ptr<c::CatalogManager> &manager, int &checks) {
-    auto result = std::make_shared<c::AnalyzerResolutionServices>();
-    auto names = [](const std::string &left, const std::string &right) { return d::Identifier(left) == d::Identifier(right); };
-    result->columns.name_comparator = names;
-    result->relations = std::make_shared<c::RelationResolution>(manager, names);
-    result->functions = std::make_shared<c::FunctionResolution>(manager, result->relations);
-    result->default_collation = std::make_shared<c::ApplyDefaultCollationToStringType>();
-    result->collation_type_casts = std::make_shared<c::CollationTypeCasts>(make_native_collation_type_coercion(connection));
-    result->collation = std::make_shared<c::CollationRulesRunner>(result->default_collation, result->collation_type_casts);
-    result->cast = [&connection](c::Expression::Ptr child, d::LogicalType target) {
-        return CatalystExpressionCompiler(connection, c::AttributeSeq({})).bind_cast(std::make_shared<c::Cast>(child, std::move(target)));
-    };
-    result->implicit_casts = std::make_shared<c::ImplicitTypeCoercion>(native_implicit_type_coercion_bindings(connection));
-    result->string_promotion = std::make_shared<c::StringPromotionTypeCoercion>(native_string_promotion_type_coercion_bindings(connection));
-    result->ansi_string_promotion = std::make_shared<c::AnsiStringPromotionTypeCoercion>(native_ansi_string_promotion_type_coercion_bindings(connection));
-    result->validate_read_plan = [&connection, &checks](const LP &plan) { ++checks; validate_native_analyzer_read_plan(connection, plan); };
-    return result;
-}
-void original_analyzer(d::Connection &connection) {
+void original_analyzer(const std::shared_ptr<d::Connection> &owner) {
+    auto &connection = *owner;
     auto conf = test::initialize_planner_conf();
     auto manager = std::make_shared<c::CatalogManager>(std::make_shared<Plugin>(), std::make_shared<Session>());
     for (bool ansi : {false, true}) {
         conf->set_conf_string("spark.sql.ansi.enabled", ansi ? "true" : "false");
         int checks = 0;
-        auto native = services(connection, manager, checks);
-        c::AnalyzerSettings settings;
+        auto settings = make_native_read_analyzer_settings(owner, manager, std::make_shared<Handler>(), conf,
+            [](const std::string &left, const std::string &right) { return d::Identifier(left) == d::Identifier(right); });
+        auto native = std::make_shared<c::AnalyzerResolutionServices>(*settings.resolution_services);
+        const auto actual_proof = native->validate_read_plan;
+        native->validate_read_plan = [actual_proof, &checks](const LP &plan) { ++checks; actual_proof(plan); };
         settings.resolution_services = native;
-        settings.hint_error_handler = std::make_shared<Handler>();
-        settings.check_analysis.name_comparator = native->columns.name_comparator;
         // These optional rule/test checks are off. The actual input/output
         // capability proof must still run unconditionally twice per execution.
         settings.rule_executor.testing = false;
         settings.rule_executor.full_validation = false;
         settings.rule_executor.lightweight_validation = false;
+        settings.rule_executor.lightweight_validation_provider = {};
         AnalyzerHost analyzer(manager, settings);
         const auto batches = analyzer.source_batches();
         auto resolution = std::find_if(batches.begin(), batches.end(), [](const auto &batch) { return batch.name == "Resolution"; });
@@ -209,6 +194,22 @@ void original_analyzer(d::Connection &connection) {
         settings.resolution_services = missing;
         AnalyzerHost no_proof(manager, settings);
         rejects<c::UnsupportedAnalysisPath>([&] { no_proof.execute(read_query(connection)); });
+        for (bool single_pass : {false, true}) {
+            auto unsupported_settings = settings;
+            unsupported_settings.resolution_services = native;
+            unsupported_settings.hybrid_analyzer.single_pass_resolver_enabled = single_pass;
+            unsupported_settings.hybrid_analyzer.dual_run_enabled = !single_pass;
+            AnalyzerHost other_path(manager, unsupported_settings);
+            auto outside = std::make_shared<c::Distinct>(std::make_shared<c::OneRowRelation>());
+            rejects<c::UnsupportedAnalysisPath>([&] { other_path.execute_and_check(outside, tracker); });
+            check(!outside->analyzed(), "unqualified Hybrid path cannot publish analysis success");
+            auto marked = read_query(connection); marked->set_analyzed();
+            rejects<c::UnsupportedAnalysisPath>([&] { other_path.execute_and_check(marked, tracker); });
+            rejects<c::UnsupportedAnalysisPath>([&] { other_path.execute(read_query(connection)); });
+            unsupported_settings.resolution_services = missing;
+            AnalyzerHost missing_other_path(manager, unsupported_settings);
+            rejects<c::UnsupportedAnalysisPath>([&] { missing_other_path.execute_and_check(outside, tracker); });
+        }
         settings.resolution_services = {};
         AnalyzerHost old_default(manager, settings);
         rejects<c::UnsupportedAnalysisPath>([&] { old_default.source_batches(); });
@@ -216,7 +217,7 @@ void original_analyzer(d::Connection &connection) {
 }
 } // namespace
 int main() {
-    try { d::DuckDB database(nullptr); d::Connection connection(database); native_domain(connection); original_analyzer(connection);
+    try { d::DuckDB database(nullptr); auto connection = std::make_shared<d::Connection>(database); native_domain(*connection); original_analyzer(connection);
         std::cout << "Native read Analyzer default assembly and capability contracts passed\n"; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

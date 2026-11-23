@@ -68,3 +68,9 @@ std::vector<physical::SourceRange> fixed_source_ranges(const TableDefinition &fi
     return ranges;
 }
 } // namespace cspark::native_query_detail
+
+namespace cspark {
+NativeQueryPlanningError::NativeQueryPlanningError(std::string phase_value, std::string code_value, const std::string &reason_value)
+    : std::invalid_argument("native planning [" + phase_value + "/" + code_value + "]: " + reason_value),
+      phase(std::move(phase_value)), code(std::move(code_value)), reason(reason_value) {}
+} // namespace cspark

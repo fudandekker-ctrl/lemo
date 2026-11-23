@@ -185,3 +185,9 @@ frontend 获取编译所需 Schema、固定来源引用和规划属性，不要�
 来源适配提供按规范文件/对象身份关联的逐文件统计，来自固定读取视图；远端对象规划不要求 master 使用本地文件系统探测。编译计划不夹带执行时文件清单或统计作为来源权威，master 在已固定读取视图中取得这些规划属性。
 
 格式范围必须保留在查询内存中的执行图与派发任务中，运行期间的依赖修复核对范围而不重新取得 latest 或静默退回整文件。Parquet 可按连续行组对应的文件行号区间交接；Worker 在源读取关系上施加范围过滤并移除辅助列。辅助列名字冲突、不可分格式或规划元数据预算不足时保留完整文件任务。范围裁剪和底层网络传输粒度分别说明，不能以计算范围声称已经实现字节范围传输。
+
+## 永久 Scan 到原 Task 输入的交接
+
+[固定Scan provider](planning-kernel.md#native-read-analyzer-与固定-scan-的查询装配)保留不可变目录和原分片策略。新增[append_fixed_source_inputs](../../include/cspark/plan/source_inputs.hpp)原样提取Stage lowering的source_input：沿原输入向量offset追加、保留文件occurrence/URI、slice优先于fixed.rows、parquet_read_schema及typed empty，完整分片校验仍由调用方原owner负责。它不分配port或Task/Stage身份，不发现文件。旧physical_stages也调用同一helper，不复制第二套装配。异常仍沿原range.at/部分追加且未发布port的行为传播，失败编译不能发布Task。
+
+[spark_native_scan](../../tests/duckdb/spark_scan_test.cpp)使用真实NativeFixedInputPartition到PlanInput，再消费生产StorageScanSession URI解析及原Task restore执行；支持的行组/packing/重复/empty/重放/取消仅是组件合同验证，未将RDD<DataChunk>当PhysicalRDDGraph别名，未接生产SparkPlan.execute或新调度路径。实际报告见[迁移路线图](../development/roadmap.md#spark-trunk-priority)。
