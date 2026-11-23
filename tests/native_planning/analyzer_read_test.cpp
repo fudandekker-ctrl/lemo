@@ -21,6 +21,7 @@
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "cspark/catalyst/expressions/random_expressions.hpp"
+#include "cspark/catalyst/expressions/null_expressions.hpp"
 #include "cspark/native_planning/catalyst_collation.hpp"
 #include "cspark/native_planning/catalyst_type_coercion.hpp"
 #include "cspark/catalyst/analysis/analyzer.hpp"
@@ -145,7 +146,17 @@ void coalesce_profile(d::Connection &connection) {
         check(same_output(plan, input) && !plan->analyzed(),
             "Coalesce proof must retain actual output and original analysis authority");
         const auto upper = std::make_shared<c::Project>(c::Project::ProjectList{plan->output()[0]}, plan);
-        rejects<c::UnsupportedAnalysisPath>([&] { validate_native_analyzer_read_plan(connection, upper); });
+        validate_native_analyzer_read_plan(connection, upper);
+        const auto filtered = std::make_shared<c::Filter>(std::make_shared<c::IsNotNull>(plan->output()[1]), plan);
+        const auto chain = std::make_shared<c::Project>(c::Project::ProjectList{
+            std::make_shared<c::Alias>(std::make_shared<c::IsNull>(filtered->output()[1]), "computed"),
+            std::make_shared<c::Alias>(filtered->output()[0], "key")}, filtered);
+        validate_native_analyzer_read_plan(connection, chain);
+        for (const auto &outside : std::vector<LP>{
+                std::make_shared<c::Project>(c::Project::ProjectList{std::make_shared<c::Alias>(c::Rand::from_seed(1), "random")}, plan),
+                c::Limit::apply(std::make_shared<c::Literal>(d::Value::INTEGER(1)), plan),
+                std::make_shared<c::Repartition>(1, false, plan)})
+            rejects<c::UnsupportedAnalysisPath>([&] { validate_native_analyzer_read_plan(connection, outside); });
     }
     const auto random = std::make_shared<c::Project>(c::Project::ProjectList{
         std::make_shared<c::Alias>(c::Rand::from_seed(0), "random")}, input);

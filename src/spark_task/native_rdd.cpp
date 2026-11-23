@@ -1108,22 +1108,80 @@ NativeRDDCompiledRegion compile_native_union_branch(const NativeUnionRDD &rdd,si
 NativeRDDCompiledRegion compile_native_union_concat(const NativeUnionRDD &rdd,const std::optional<Schema> &storage_schema) {
     return compile_union_identity(rdd,{},storage_schema);
 }
-NativeRDDCompiledRegion compile_native_coalesced_region(const NativeCoalescedRDD &rdd,
+const NativeCoalescedRDD *native_coalesced_input(const NativeBatchRDD &root) {
+    // Locate first. Unrelated existing Sort/Limit chains keep their original
+    // compilation paths; their non-P/F nodes are not rejected by this helper.
+    const NativeBatchRDD *current=&root;
+    std::vector<const NativeNarrowRDD *> prefix;
+    while(const auto narrow=dynamic_cast<const NativeNarrowRDD *>(current)) {
+        prefix.push_back(narrow);current=narrow->parent().get();
+    }
+    const auto coalesced=dynamic_cast<const NativeCoalescedRDD *>(current);
+    if(!coalesced)return nullptr;
+    coalesced->validate();
+    const auto parts=coalesced->partitions();
+    for(const auto narrow:prefix) {
+        const auto node=narrow->region();const auto &parent=narrow->parent();
+        require((bool(std::dynamic_pointer_cast<const e::ProjectExec>(node)) ||
+            bool(std::dynamic_pointer_cast<const e::FilterExec>(node))) &&
+            !narrow->sort_binding() && !narrow->limit_binding(),
+            "native Coalesce supports actual Project/Filter consumers only");
+        for(const auto &expression:node->expressions())require(expression && expression->deterministic(),
+            "native Coalesce requires deterministic Project/Filter consumers");
+        require(narrow->services()==coalesced->services() && narrow->context()==coalesced->context() &&
+            parent->services()==coalesced->services() && parent->context()==coalesced->context() &&
+            node->children().size()==1 && node->children()[0]->fast_equals(*parent->region()) &&
+            same_attributes(node->children()[0]->output(),parent->region()->output()),
+            "native Coalesce consumer lost its actual same-query physical child");
+        const auto deps=narrow->dependencies();
+        const auto dependency=deps->size()==1?std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(deps->front()):nullptr;
+        require(dependency && dependency->rdd()==parent && *narrow->partitions()==*parts && *parent->partitions()==*parts,
+            "native Coalesce consumer lost its actual one-to-one partition domain");
+        for(size_t i=0;i<parts->size();++i)
+            require(dependency->get_parents(int32_t(i))==std::vector<int32_t>{int32_t(i)},
+                "native Coalesce consumer changed its actual partition index");
+    }
+    return coalesced;
+}
+NativeRDDCompiledRegion compile_native_coalesced_region(const NativeBatchRDD &rdd,
         const std::optional<Schema> &storage_schema) {
-    rdd.validate();
+    const auto coalesced=native_coalesced_input(rdd);
+    require(coalesced,"native Coalesce compilation requires its actual grouped-source scope");
+    // Only nodes from the final root's clone are used as compiler cutoffs.
+    // Equal nodes in parent RDD clones must never replace their identities.
+    auto cutoff=rdd.region();const NativeBatchRDD *current=&rdd;
+    while(current!=coalesced) {
+        const auto narrow=dynamic_cast<const NativeNarrowRDD *>(current);
+        require(narrow && cutoff->children().size()==1 && cutoff->fast_equals(*current->region()) &&
+            same_attributes(cutoff->output(),current->region()->output()),
+            "native Coalesce consumer differs from the actual whole-root tree");
+        cutoff=cutoff->children()[0];current=narrow->parent().get();
+    }
+    require(bool(std::dynamic_pointer_cast<const e::CoalesceExec>(cutoff)) && cutoff->children().size()==1 &&
+        cutoff->fast_equals(*coalesced->region()) && same_attributes(cutoff->output(),coalesced->region()->output()),
+        "native Coalesce whole-root cutoff differs from its actual owner");
     const auto scan=std::dynamic_pointer_cast<const e::datasources::v2::BatchScanExec>(rdd.input_boundary());
-    require(scan && scan->fast_equals(*rdd.source_rdd().region()) &&
-        same_attributes(scan->output(),rdd.source_rdd().region()->output()),"native Coalesce lost its actual source cutoff");
-    NativeTaskSource source;source.port=1;source.identity=rdd.source_rdd().input()->table_name();
-    source.schema=rdd.source_rdd().input()->definition().schema;
-    const auto mapping=rdd.source_rdd().output_to_source_column();
+    const auto &source_rdd=coalesced->source_rdd();
+    require(scan && scan->fast_equals(*source_rdd.region()) &&
+        same_attributes(scan->output(),source_rdd.region()->output()),"native Coalesce lost its actual source cutoff");
+    NativeTaskSource source;source.port=1;source.identity=source_rdd.input()->table_name();
+    source.schema=source_rdd.input()->definition().schema;
+    const auto mapping=source_rdd.output_to_source_column();
     auto session=rdd.services()->open_compile_session();require(bool(session),"native Coalesce compile session unavailable");
     auto &connection=session->connection();auto binder=d::Binder::CreateBinder(*connection.context);
     std::vector<NativeTaskInputBinding> bindings{{scan,[&](d::Connection &target,const NativeTaskIndexAllocator &) {
         return compile_native_scan_input(target,*scan,source,*binder,mapping);
     }}};
     NativeTaskRegionOptions options;options.allocate_index=[&]{return binder->GenerateTableIndex();};
-    NativeLogicalPlan plan;plan.root=compile_native_task_region(connection,rdd.region()->children()[0],bindings,options);
+    NativeLogicalPlan plan;plan.root=compile_native_task_region(connection,cutoff->children()[0],bindings,options);
+    if(&rdd!=coalesced) {
+        std::vector<NativeTaskInputBinding> grouped{{cutoff,[&](d::Connection &,const NativeTaskIndexAllocator &) {
+            return std::move(plan.root);
+        }}};
+        // The logical Coalesce only groups fixed inputs. The compiled subtree
+        // keeps its genuine row-local pipeline and is consumed exactly once.
+        plan.root=compile_native_task_region(connection,rdd.region(),grouped,options);
+    }
     auto layout=std::make_shared<const NativeRDDOutputLayout>(native_rdd_output_layout(rdd,storage_schema));
     const auto proof=retain_native_row_domains(plan.root,*binder);layout->validate_native(rdd,*plan.root,proof);
     plan.root->ResolveOperatorTypes();plan.types=plan.root->types;
@@ -1132,8 +1190,8 @@ NativeRDDCompiledRegion compile_native_coalesced_region(const NativeCoalescedRDD
     return {std::move(checked),1,{{0,1}},std::move(layout)};
 }
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchRDD &rdd, const std::optional<Schema> &storage_schema) {
-    if(const auto coalesced=dynamic_cast<const NativeCoalescedRDD *>(&rdd))
-        return compile_native_coalesced_region(*coalesced,storage_schema);
+    if(native_coalesced_input(rdd))
+        return compile_native_coalesced_region(rdd,storage_schema);
     NativeRDDRegionSelection selection;selection.root=shared_owner(rdd);
     for (const auto &input:rdd.task_inputs()) selection.inputs.push_back({input.boundary,input.owner,{},
         (dynamic_cast<const NativeCollectLimitRDD *>(&rdd) || dynamic_cast<const NativeTakeOrderedRDD *>(&rdd)) && dynamic_cast<const NativeDataSourceRDD *>(input.owner.get())?
@@ -1259,7 +1317,7 @@ NativeRDDCompiledRegion compile_collect_phase(const NativeCollectLimitRDD &rdd,c
 }
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection &selection,
         const std::optional<Schema> &storage_schema) {
-    require(!std::dynamic_pointer_cast<const NativeCoalescedRDD>(selection.root),
+    require(!selection.root || !native_coalesced_input(*selection.root),
         "native Coalesce compilation requires its actual grouped-source scope");
     require(!std::dynamic_pointer_cast<const NativeUnionRDD>(selection.root),
         "native Union compilation requires its actual branch or concatenation scope");
@@ -1556,8 +1614,8 @@ NativeBatchRDD::IteratorPtr NativeBatchRDD::compute(const rdd::Partition &partit
         auto inner=task_backend::NativeTaskIterator::open(std::move(executor),native,std::move(context));
         return std::make_shared<InputlessNativeTaskIterator>(task_services,std::move(inner));
     }
-    if(const auto coalesced=dynamic_cast<const NativeCoalescedRDD *>(this)) {
-        coalesced->validate();(void)coalesced->actual_partition(partition);
+    if(const auto coalesced=native_coalesced_input(*this)) {
+        (void)coalesced->actual_partition(partition);
         require(context->partition_id()==partition.index(),"native Coalesce partition differs from its actual TaskContext");
         throw std::logic_error("native Coalesce direct compute requires separate RDD/Task partition binding; use Worker EP execution");
     }
@@ -1784,6 +1842,14 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::data_source(
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::narrow(const e::SparkPlan::Ptr &node, BatchRDDPtr parent, std::shared_ptr<const NativeSortBinding> sort_binding, std::shared_ptr<const NativeLimitBinding> limit_binding) const {
     auto native = std::dynamic_pointer_cast<NativeBatchRDD>(parent);
     const auto topk=dynamic_cast<const NativeTakeOrderedRDD *>(native.get());
+    const auto coalesced=native?native_coalesced_input(*native):nullptr;
+    if(coalesced) {
+        require(node && (std::dynamic_pointer_cast<const e::ProjectExec>(node) ||
+            std::dynamic_pointer_cast<const e::FilterExec>(node)),
+            "native Coalesce supports actual Project/Filter consumers only");
+        for(const auto &expression:node->expressions())require(expression && expression->deterministic(),
+            "native Coalesce requires deterministic Project/Filter consumers");
+    }
     if(topk) {
         require(node && (std::dynamic_pointer_cast<const e::ProjectExec>(node) ||
             std::dynamic_pointer_cast<const e::FilterExec>(node)),
@@ -1792,7 +1858,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::narrow(const e
     }
     require(bool(node) && bool(native) &&
         (dynamic_cast<NativeDataSourceRDD *>(native.get()) || dynamic_cast<NativeNarrowRDD *>(native.get()) ||
-         dynamic_cast<NativeShuffledRDD *>(native.get()) || dynamic_cast<NativeJoinRDD *>(native.get()) || dynamic_cast<NativeAggregateRDD *>(native.get()) || topk) && native->services() == services_ && native->context() == context_,
+         dynamic_cast<NativeShuffledRDD *>(native.get()) || dynamic_cast<NativeJoinRDD *>(native.get()) || dynamic_cast<NativeAggregateRDD *>(native.get()) || topk || coalesced) && native->services() == services_ && native->context() == context_,
         "native narrow backend requires its real same-query parent RDD");
     return std::shared_ptr<NativeNarrowRDD>(new NativeNarrowRDD(std::move(native), node->clone(), services_,std::move(sort_binding),std::move(limit_binding)));
 }

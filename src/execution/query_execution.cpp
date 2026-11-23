@@ -52,9 +52,20 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
     visit = [&](const SparkPlan::Ptr &node) {
         if (!node) throw UnsupportedQueryExecutionPath("null native RDD physical node");
         if (const auto coalesce = std::dynamic_pointer_cast<const CoalesceExec>(node)) {
-            if (node != root || coalesce->num_partitions() <= 0 || coalesce->output().empty() ||
-                    node->children().size() != 1)
-                throw UnsupportedQueryExecutionPath("native Coalesce requires its nonempty positive-count root");
+            if (coalesce->num_partitions() <= 0 || coalesce->output().empty() || node->children().size() != 1)
+                throw UnsupportedQueryExecutionPath("native Coalesce requires its nonempty positive-count domain");
+            auto consumer = root;
+            while (consumer != node) {
+                if (!(std::dynamic_pointer_cast<const ProjectExec>(consumer) ||
+                        std::dynamic_pointer_cast<const FilterExec>(consumer)))
+                    throw UnsupportedQueryExecutionPath("native Coalesce consumers require actual Project/Filter");
+                for (const auto &expression : consumer->expressions())
+                    if (!expression || !expression->deterministic())
+                        throw UnsupportedQueryExecutionPath("native Coalesce requires deterministic Project/Filter consumers");
+                if (consumer->children().size() != 1)
+                    throw UnsupportedQueryExecutionPath("native Coalesce consumer has invalid unary arity");
+                consumer = consumer->children()[0];
+            }
             auto leaf = coalesce->child();
             while (std::dynamic_pointer_cast<const ProjectExec>(leaf) || std::dynamic_pointer_cast<const FilterExec>(leaf)) {
                 for (const auto &expression : leaf->expressions())

@@ -21,6 +21,7 @@
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "cspark/catalyst/expressions/random_expressions.hpp"
+#include "cspark/catalyst/expressions/null_expressions.hpp"
 #include "cspark/native_planning/catalyst_local_relation.hpp"
 #include "cspark/native_planning/fixed_scan.hpp"
 #include "cspark/execution/spark_optimizer.hpp"
@@ -160,7 +161,20 @@ void coalesce_profile(Fixture &f) {
         validate_native_optimizer_read_plan(*f.connection, result, c::OptimizerReadPhase::After);
         const auto upper = std::make_shared<c::Project>(c::Project::ProjectList{plan->output()[0]}, plan);
         for (auto phase : {c::OptimizerReadPhase::Before, c::OptimizerReadPhase::After})
-            rejects<c::UnsupportedOptimizerPath>([&] { validate_native_optimizer_read_plan(*f.connection, upper, phase); });
+            validate_native_optimizer_read_plan(*f.connection, upper, phase);
+        const auto filtered = std::make_shared<c::Filter>(std::make_shared<c::IsNotNull>(plan->output()[1]), plan);
+        const auto chain = std::make_shared<c::Project>(c::Project::ProjectList{
+            std::make_shared<c::Alias>(std::make_shared<c::IsNull>(filtered->output()[1]), "computed"),
+            std::make_shared<c::Alias>(filtered->output()[0], "key")}, filtered);
+        for (auto phase : {c::OptimizerReadPhase::Before, c::OptimizerReadPhase::After})
+            validate_native_optimizer_read_plan(*f.connection, chain, phase);
+        validate_native_optimizer_read_plan(*f.connection, optimizer.execute(chain), c::OptimizerReadPhase::After);
+        for (const auto &outside : std::vector<LP>{
+                std::make_shared<c::Project>(c::Project::ProjectList{std::make_shared<c::Alias>(c::Rand::from_seed(1), "random")}, plan),
+                c::Limit::apply(std::make_shared<c::Literal>(d::Value::INTEGER(1)), plan),
+                std::make_shared<c::Repartition>(1, false, plan)})
+            for (auto phase : {c::OptimizerReadPhase::Before, c::OptimizerReadPhase::After})
+                rejects<c::UnsupportedOptimizerPath>([&] { validate_native_optimizer_read_plan(*f.connection, outside, phase); });
     }
     const auto random = std::make_shared<c::Project>(c::Project::ProjectList{
         std::make_shared<c::Alias>(c::Rand::from_seed(0), "random")}, input);

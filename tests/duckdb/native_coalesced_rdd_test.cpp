@@ -157,6 +157,59 @@ void exercise(const TableDefinition &table) {
     auto compiled=compile_native_rdd_region(*coalesced);
     check(compiled.output_layout->owner()==coalesced && compiled.output_layout->business_attributes()[0]->expr_id()==filter->output()[0]->expr_id(),
         "actual deterministic P/F Coalesce lost reordered/refined attribute identities");
+    // Upper operators are genuine consumers of the CoalescedRDD domain.
+    // Keep both lower and upper P/F in the native tree without an intermediate
+    // producer, while certifying the final actual RDD's output layout.
+    check(native_coalesced_input(*coalesced)==coalesced.get() && !native_coalesced_input(*parent),
+        "grouped-source qualification confused an unrelated actual source");
+    const auto grouped_output=coalesced->region()->output();
+    auto upper_project=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{
+        std::make_shared<c::Alias>(std::make_shared<c::IsNull>(grouped_output[1]),"missing"),
+        std::make_shared<c::Alias>(grouped_output[1],"duplicate"),
+        std::make_shared<c::Alias>(grouped_output[1],"duplicate")},coalesced->region());
+    auto upper=std::dynamic_pointer_cast<NativeNarrowRDD>(backend->project(upper_project,coalesced));
+    auto upper_filter=std::make_shared<e::FilterExec>(std::make_shared<c::IsNotNull>(upper_project->output()[1]),upper_project);
+    auto upper_filtered=std::dynamic_pointer_cast<NativeNarrowRDD>(backend->filter(upper_filter,upper));
+    const auto upper_output=upper_filter->output();
+    auto reordered=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{upper_output[2],upper_output[0],upper_output[1]},upper_filter);
+    auto final=std::dynamic_pointer_cast<NativeNarrowRDD>(backend->project(reordered,upper_filtered));
+    check(final && native_coalesced_input(*final)==coalesced.get() &&
+        *final->partitions()==*coalesced->partitions() && final->get_num_partitions()==2,
+        "upper Coalesce P/F changed its actual grouped partition domain");
+    const auto deps=final->dependencies();
+    const auto dependency=deps->size()==1?std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(deps->front()):nullptr;
+    check(dependency && dependency->rdd()==upper_filtered && dependency->get_parents(1)==std::vector<int32_t>{1},
+        "upper Coalesce P/F lost its real one-to-one parent");
+    auto upper_compiled=compile_native_rdd_region(*final);
+    check(upper_compiled.output_layout->owner()==final && upper_compiled.output_layout->business_attributes().size()==3 &&
+        upper_compiled.output_layout->business_attributes()[0]->fast_equals(*reordered->output()[0]) &&
+        upper_compiled.output_layout->business_attributes()[1]->data_type().EqualsIncludingCollation(d::LogicalType::BOOLEAN) &&
+        !upper_compiled.output_layout->business_attributes()[2]->nullable(),
+        "upper Coalesce native layout lost actual reorder/computation/nullable refinement");
+    Compile restored;auto plan=restore_native_task_plan(restored.connection(),upper_compiled.computation->fragment());
+    size_t scans=0,projects=0,filters=0;
+    const auto visit=[&](const auto &self,const d::LogicalOperator &node)->void {
+        scans+=node.type==d::LogicalOperatorType::LOGICAL_GET;
+        projects+=node.type==d::LogicalOperatorType::LOGICAL_PROJECTION;
+        filters+=node.type==d::LogicalOperatorType::LOGICAL_FILTER;
+        for(const auto &child:node.children)self(self,*child);
+    };
+    visit(visit,*plan.root);
+    check(scans==1 && projects>=3 && filters>=2,
+        "upper Coalesce compilation lost an actual P/F side or recompiled its source");
+    rejects([&]{upper_compiled.output_layout->validate(*coalesced,upper_compiled.computation->fragment().output_schema);},"actual RDD owner");
+    NativeRDDRegionSelection upper_selection;upper_selection.root=final;
+    for(const auto &input:final->task_inputs())upper_selection.inputs.push_back({input.boundary,input.owner,{}});
+    rejects([&]{compile_native_rdd_region(upper_selection);},"actual grouped-source scope");
+    auto final_context=std::make_shared<Context>(0,2);
+    rejects([&]{final->compute(*final->partitions()->front(),*final_context);},"separate RDD/Task partition binding");
+    auto upper_random=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{
+        std::make_shared<c::Alias>(c::Rand::from_seed(19),"random")},coalesced->region());
+    rejects([&]{backend->project(upper_random,coalesced);},"deterministic Project/Filter consumers");
+    auto upper_limit=std::make_shared<e::LocalLimitExec>(1,final->region());
+    rejects([&]{backend->limit(upper_limit,final);},"Project/Filter consumers");
+    auto foreign_upper=std::make_shared<NativeSparkPlanRDDBackend>(std::make_shared<Services>(host));
+    rejects([&]{foreign_upper->project(upper_project,coalesced);},"same-query parent");
     auto empty=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{},scan);
     rejects([&]{backend->coalesce(std::make_shared<e::CoalesceExec>(2,empty),backend->project(empty,parent));},"nonzero-output");
     auto random=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{

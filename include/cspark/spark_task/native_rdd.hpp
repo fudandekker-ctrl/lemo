@@ -126,7 +126,10 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
 // Recheck frozen partition owners without source discovery or iterator execution.
 NativeRDDCompiledRegion compile_native_union_branch(const NativeUnionRDD &, size_t branch, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_union_concat(const NativeUnionRDD &, const std::optional<Schema> & = {});
-NativeRDDCompiledRegion compile_native_coalesced_region(const NativeCoalescedRDD &, const std::optional<Schema> & = {});
+// Actual grouped-source scope, optionally below deterministic Project/Filter.
+// A borrowed result remains owned by the supplied immutable RDD lineage.
+const NativeCoalescedRDD *native_coalesced_input(const NativeBatchRDD &);
+NativeRDDCompiledRegion compile_native_coalesced_region(const NativeBatchRDD &, const std::optional<Schema> & = {});
 class NativeDataSourceRDD;
 // Genuine RDD metadata and execution, not an alias to PhysicalRDDGraph. The
 // region is a detached clone so SparkPlan's cached RDD cannot retain itself.

@@ -639,7 +639,7 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 | 所属模块 / 待办或真正阻塞 | 影响与完成条件 |
 |---|---|
 | RDD/SparkContext / union执行主干 | ordinary positive-partition/no-partitioner 的 RangeDependency/实际父分区路由/位置委托已接源码，unit及限定默认Session双Worker网络交接已通过，见[执行 owner](rdd-core.md#native-union-rdd)。SparkContext.union 空RDD过滤、PartitionerAwareUnionRDD、direct compute 的 RDD/Task partition 身份适配、完整依赖释放与恢复仍缺；保持分支 occurrence 和 native 批次租约，不合并为单计算 Task |
-| RDD / narrow Coalesce | 正分区域、无locality、actual根Source/确定性P/F的CoalescedRDD与EP兼容实现已接入源码，产品构建及限定默认Session双Worker已通过，独立复审完成，见[执行 owner](rdd-core.md#native-coalesced-rdd)。保真实多父NarrowDependency与K=min(request,N)，PP仍按请求声明；EmptyRDDWithPartitions零父例外、locality、其它父/消费者和完整失败/取消回收待接，已验证首域不扩大到其它父族或locality |
+| RDD / narrow Coalesce | 正分区域、无locality、actual根Source/确定性P/F的CoalescedRDD与EP兼容实现已接入源码，产品构建及限定默认Session双Worker已通过，独立复审完成，见[执行owner](rdd-core.md#native-coalesced-rdd)。上方deterministic P/F为[待整批集成/构建/运行/独立审查的消费者草稿](rdd-core.md#native-coalesced-consumers)，沿whole-root实际cutoff/输出owner证明与单region复用，不把根首批证据当新组合通过。保真实多父NarrowDependency与K=min(request,N)，PP仍按请求声明；EmptyRDDWithPartitions零父例外、locality、其它父/非P/F消费者和完整失败/取消回收待接 |
 | catalyst/native类型 / Union细节 | 目前仅接收已对齐native类型，结构字段名等导致的DuckDB类型不一致仍明确拒绝。相关转换/复杂类型资格须由原Analyzer/DuckDB适配补齐并验证，不能靠UnionExec隐式协调或单点兜底 |
 | QueryExecution/Exchange / 默认链 | 本批策略是BasicOperators的正式分支；默认全策略及必要准备安装、Shuffle提交/取消/统计/恢复仍按原owner待办，源origin保留不代表AQE运行已接通 |
 

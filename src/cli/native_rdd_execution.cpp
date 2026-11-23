@@ -57,6 +57,7 @@ bool same_attributes(const e::SparkPlan::Attributes &left, const e::SparkPlan::A
 }
 struct Region {
     std::shared_ptr<NativeBatchRDD> root, boundary;
+    std::shared_ptr<NativeCoalescedRDD> coalesced;
     std::vector<e::SparkPlan::Ptr> steps;
     e::SparkPlan::Ptr boundary_node;
     std::vector<size_t> parents;
@@ -228,9 +229,10 @@ std::vector<Region> regions(const std::shared_ptr<NativeBatchRDD> &root) {
             unmaterialized(boundary);
             require(boundary->context()==root->context() && boundary->services()==root->services(),"native RDD lineage mixes query context/services");
             if (const auto coalesced=std::dynamic_pointer_cast<NativeCoalescedRDD>(boundary)) {
-                require(current==root && current==boundary && region.steps.empty(),
-                    "native Coalesce EP supports its actual fixed-source root only");
+                require(current==root && !region.coalesced && native_coalesced_input(*current)==coalesced.get(),
+                    "native Coalesce EP requires its actual deterministic Project/Filter root chain");
                 coalesced->validate();
+                region.coalesced=coalesced;
                 require(physical->children().size()==1 &&
                     physical->children()[0]->fast_equals(*coalesced->parent()->region()) &&
                     same_attributes(physical->children()[0]->output(),coalesced->parent()->region()->output()),
@@ -259,8 +261,9 @@ std::vector<Region> regions(const std::shared_ptr<NativeBatchRDD> &root) {
         region.boundary=boundary;region.boundary_node=physical;
         require(physical->fast_equals(*boundary->region()) && same_attributes(physical->output(),boundary->region()->output()),
             "native region boundary differs from real RDD");
-        if (std::dynamic_pointer_cast<NativeCoalescedRDD>(current)) {
-            require(bool(std::dynamic_pointer_cast<NativeDataSourceRDD>(boundary)) && region.parents.empty(),
+        if (region.coalesced) {
+            const auto source=std::dynamic_pointer_cast<NativeDataSourceRDD>(boundary);
+            require(source && &region.coalesced->source_rdd()==source.get() && region.parents.empty(),
                 "native Coalesce EP requires its actual fixed-source boundary");
             for(const auto &step:region.steps) {
                 require(bool(std::dynamic_pointer_cast<const e::ProjectExec>(step)) ||
@@ -789,7 +792,7 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
     for(size_t ordinal=0;ordinal<lineage.size();++ordinal) {
         const auto &region=lineage[ordinal];
         const auto source=std::dynamic_pointer_cast<NativeDataSourceRDD>(region.boundary);
-        const auto coalesced=std::dynamic_pointer_cast<NativeCoalescedRDD>(region.root);
+        const auto &coalesced=region.coalesced;
         const auto united=std::dynamic_pointer_cast<NativeUnionRDD>(region.boundary);
         const auto local_table=std::dynamic_pointer_cast<NativeLocalTableRDD>(region.boundary);
         const auto range=std::dynamic_pointer_cast<NativeRangeRDD>(region.boundary);

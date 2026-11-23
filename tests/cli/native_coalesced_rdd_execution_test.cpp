@@ -95,10 +95,12 @@ void configure(const std::shared_ptr<sql::internal::SQLConf> &conf) {
     }
     conf->set_conf_string("spark.sql.optimizer.excludedRules",excluded);
 }
+enum class Consumer { None, Aliases, Computed, Filter, Chain, Empty };
 struct Case {
     int32_t requested;
     size_t source_files;
     bool project_filter = false, empty = false, row_ranges = false, repeated_file = false;
+    Consumer consumer = Consumer::None;
 };
 struct Built {
     NativeRDDExecution execution;
@@ -118,6 +120,13 @@ Built compile(const std::vector<fs::path> &files, Case scenario) {
     auto connection = std::make_shared<d::Connection>(runtime->database());
     auto conf = std::make_shared<sql::internal::SQLConf>();
     configure(conf);
+    if (scenario.consumer == Consumer::Filter || scenario.consumer == Consumer::Chain || scenario.consumer == Consumer::Empty) {
+        auto excluded = conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("") +
+            ",org.apache.spark.sql.catalyst.optimizer.PushDownPredicates";
+        if (scenario.consumer == Consumer::Chain)
+            excluded += ",org.apache.spark.sql.catalyst.optimizer.CollapseProject,org.apache.spark.sql.catalyst.optimizer.ColumnPruning";
+        conf->set_conf_string("spark.sql.optimizer.excludedRules", excluded);
+    }
     auto session = NativeReadSession::create(connection, make_bound_native_read_catalog(), std::make_shared<Hints>(), conf,
         std::make_shared<sql::ExperimentalMethods>(), services, make_native_read_log_diagnostics(),
         NativeReadCachePolicy::DisabledRegistration, NativeReadSessionOptions{});
@@ -147,12 +156,61 @@ Built compile(const std::vector<fs::path> &files, Case scenario) {
         if (scenario.project_filter) input = std::make_shared<c::Project>(c::Project::ProjectList{
             std::make_shared<c::Alias>(fields[1], "duplicate"), std::make_shared<c::Alias>(fields[0], "duplicate")}, input);
     }
-    const auto logical = std::make_shared<c::Repartition>(scenario.requested, false, input);
+    c::LogicalPlan::Ptr logical = std::make_shared<c::Repartition>(scenario.requested, false, input);
+    if (scenario.consumer == Consumer::Aliases) {
+        const auto fields = logical->output();
+        logical = std::make_shared<c::Project>(c::Project::ProjectList{
+            std::make_shared<c::Alias>(fields[1], "duplicate"), std::make_shared<c::Alias>(fields[0], "duplicate")}, logical);
+    } else if (scenario.consumer == Consumer::Computed) {
+        const auto fields = logical->output();
+        logical = std::make_shared<c::Project>(c::Project::ProjectList{
+            std::make_shared<c::Alias>(std::make_shared<c::IsNull>(fields[1]), "duplicate"),
+            std::make_shared<c::Alias>(fields[0], "duplicate")}, logical);
+    } else if (scenario.consumer == Consumer::Filter || scenario.consumer == Consumer::Empty) {
+        const auto fields = logical->output();
+        const c::Expression::Ptr predicate = scenario.consumer == Consumer::Empty
+            ? c::Expression::Ptr(std::make_shared<c::And>(std::make_shared<c::IsNull>(fields[0]), std::make_shared<c::IsNull>(fields[1])))
+            : c::Expression::Ptr(std::make_shared<c::IsNotNull>(fields[1]));
+        logical = std::make_shared<c::Filter>(predicate, logical);
+    } else if (scenario.consumer == Consumer::Chain) {
+        const auto fields = logical->output(); // Lower P/F output is value,key.
+        logical = std::make_shared<c::Project>(c::Project::ProjectList{
+            std::make_shared<c::Alias>(fields[1], "first"), std::make_shared<c::Alias>(fields[0], "second")}, logical);
+        logical = std::make_shared<c::Filter>(std::make_shared<c::IsNotNull>(logical->output()[1]), logical);
+        const auto output = logical->output();
+        logical = std::make_shared<c::Project>(c::Project::ProjectList{
+            std::make_shared<c::Alias>(std::make_shared<c::IsNull>(output[1]), "duplicate"),
+            std::make_shared<c::Alias>(output[0], "duplicate")}, logical);
+    }
     const auto qe = session->execute_plan(logical);
     const auto wrapper = std::dynamic_pointer_cast<e::SQLExecutionRDD>(qe->to_rdd());
     check(bool(wrapper), "Coalesce omitted actual QueryExecution/SQLExecutionRDD");
-    const auto actual = std::dynamic_pointer_cast<NativeCoalescedRDD>(wrapper->sql_rdd);
+    const auto root = std::dynamic_pointer_cast<NativeBatchRDD>(wrapper->sql_rdd);
+    check(bool(root), "Coalesce omitted its actual native RDD root");
+    auto owner = root; size_t consumers = 0, projects = 0, filters = 0;
+    while (const auto narrow = std::dynamic_pointer_cast<NativeNarrowRDD>(owner)) {
+        const auto project = std::dynamic_pointer_cast<const e::ProjectExec>(narrow->region());
+        const auto filter = std::dynamic_pointer_cast<const e::FilterExec>(narrow->region());
+        check(bool(project) || bool(filter), "Coalesce consumer escaped actual P/F");
+        for (const auto &expression : narrow->region()->expressions())
+            check(expression && expression->deterministic(), "Coalesce consumer lost deterministic qualification");
+        const auto dependencies = narrow->dependencies();
+        const auto dependency = dependencies->size() == 1
+            ? std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(dependencies->front()) : nullptr;
+        check(dependency && dependency->rdd() == narrow->parent() && *narrow->partitions() == *narrow->parent()->partitions(),
+            "Coalesce consumer changed its actual one-to-one partition identity");
+        ++consumers; projects += bool(project); filters += bool(filter); owner = narrow->parent();
+    }
+    const auto actual = std::dynamic_pointer_cast<NativeCoalescedRDD>(owner);
     check(bool(actual), "default Planner omitted actual CoalescedRDD");
+    check(scenario.consumer == Consumer::None ? root == actual : consumers > 0,
+        "default chain eliminated the actual upper P/F consumer");
+    if (scenario.consumer == Consumer::Filter || scenario.consumer == Consumer::Empty || scenario.consumer == Consumer::Chain)
+        check(filters >= 1, "disabled optional predicate pushdown did not preserve an actual upper Filter");
+    if (scenario.consumer == Consumer::Chain) check(projects >= 2 && consumers >= 3,
+        "disabled optional Project rules did not retain actual upper P/F chain");
+    if (scenario.consumer == Consumer::Filter)
+        check(!root->region()->output()[1]->nullable(), "actual upper Filter lost nullable refinement");
     actual->validate();
     const auto physical = std::dynamic_pointer_cast<const e::CoalesceExec>(actual->region());
     check(physical && physical->num_partitions() == scenario.requested && physical->output_ordering().empty(),
@@ -196,10 +254,12 @@ Built compile(const std::vector<fs::path> &files, Case scenario) {
     while (const auto narrow = std::dynamic_pointer_cast<NativeNarrowRDD>(leaf)) leaf = narrow->parent();
     const auto source = std::dynamic_pointer_cast<NativeDataSourceRDD>(leaf);
     check(bool(source), "Coalesce parent escaped its actual Source/PF family");
-    const auto fields = actual->region()->output(), child_fields = parent->region()->output();
-    check(fields.size() == 2 && fields.size() == child_fields.size(), "Coalesce changed actual output width");
-    for (size_t i = 0; i < fields.size(); ++i)
-        check(fields[i]->fast_equals(*child_fields[i]), "Coalesce changed actual output attributes");
+    const auto coalesce_fields = actual->region()->output(), child_fields = parent->region()->output();
+    check(coalesce_fields.size() == 2 && coalesce_fields.size() == child_fields.size(), "Coalesce changed actual output width");
+    for (size_t i = 0; i < coalesce_fields.size(); ++i)
+        check(coalesce_fields[i]->fast_equals(*child_fields[i]), "Coalesce changed actual output attributes");
+    const auto fields = root->region()->output();
+    check(fields.size() == 2, "actual Coalesce consumer changed the declared public width");
     Schema storage{{101, "published_first", encode_duckdb_storage_type(fields[0]->data_type()), true},
         {109, "published_second", encode_duckdb_storage_type(fields[1]->data_type()), true}};
     auto execution = lower_native_rdd_execution(wrapper, {p::PlanId(280), 0}, p::SessionId(281), storage);
@@ -208,6 +268,10 @@ Built compile(const std::vector<fs::path> &files, Case scenario) {
         "narrow Coalesce acquired a Shuffle/materialization instead of grouped source Tasks");
     check(*splits == 1 && execution.output_expr_ids.size() == fields.size() && execution.public_schema.fields.size() == fields.size(),
         "Coalesce EP rediscovered sources or lost public output");
+    if (scenario.consumer == Consumer::Computed || scenario.consumer == Consumer::Chain)
+        check(execution.result.columns.size() == 2 && execution.result.columns[0].value != execution.result.columns[1].value &&
+            execution.result.bindings.size() == 2 && execution.result.bindings[0].value != execution.result.bindings[1].value,
+            "computed Coalesce consumer inherited a different actual output occurrence ValueId");
     for (size_t i = 0; i < fields.size(); ++i)
         check(execution.output_expr_ids[i] == fields[i]->expr_id() && execution.public_schema.fields[i].name == fields[i]->name(),
             "Coalesce changed public output identity/name");
@@ -233,17 +297,29 @@ void run(const Directory &directory) {
         if (scenario.repeated_file) selected.back() = selected.front();
         plans.push_back(compile(selected, scenario));
     }
+    const auto original_count = plans.size(); check(original_count == 7, "original Coalesce scenario matrix changed");
+    for (auto consumer : {Consumer::Aliases, Consumer::Computed, Consumer::Filter, Consumer::Chain, Consumer::Empty})
+        for (int32_t count : {2, 1})
+            plans.push_back(compile(files, {count, 5, consumer == Consumer::Chain, false, false, false, consumer}));
+    check(plans.size() == 17, "Coalesce upper-consumer matrix changed");
     for (const auto &built : plans)
         check(built.session.expired() && built.runtime.expired() && built.input.expired(), "Coalesce EP retained Session/runtime/fixed input owners");
     WorkerServer first({"127.0.0.1",0}, "127.0.0.1", directory.path / "worker-a"); first.start();
     WorkerServer second({"127.0.0.1",0}, "127.0.0.1", directory.path / "worker-b"); second.start();
-    for (size_t iteration = 0; iteration < plans.size() + 1; ++iteration) {
-        const auto &built = plans[iteration % plans.size()];
+    for (size_t iteration = 0; iteration < plans.size() + 2; ++iteration) {
+        const size_t selected_plan = iteration < plans.size() ? iteration : iteration == plans.size() ? 0 : original_count;
+        const auto &built = plans[selected_plan];
         std::string locations;
         for (const auto &file : built.files) { if (!locations.empty()) locations += ','; locations += sql_string(file.string()); }
         const auto &scenario = built.scenario;
-        const auto expected = std::string("SELECT ") + (scenario.project_filter ? "value AS x,key AS y" : "key AS x,value AS y") +
+        const auto lower = std::string("SELECT ") + (scenario.project_filter ? "value AS x,key AS y" : "key AS x,value AS y") +
             " FROM read_parquet([" + locations + "])" + (scenario.empty ? " WHERE key IS NULL AND value IS NULL" : scenario.project_filter ? " WHERE key IS NOT NULL" : "");
+        std::string expected = lower;
+        if (scenario.consumer == Consumer::Aliases) expected = "SELECT t.y AS x,t.x AS y FROM (" + lower + ")t";
+        else if (scenario.consumer == Consumer::Computed) expected = "SELECT (t.y IS NULL) AS x,t.x AS y FROM (" + lower + ")t";
+        else if (scenario.consumer == Consumer::Filter) expected = "SELECT * FROM (" + lower + ")t WHERE t.y IS NOT NULL";
+        else if (scenario.consumer == Consumer::Empty) expected = "SELECT * FROM (" + lower + ")t WHERE t.x IS NULL AND t.y IS NULL";
+        else if (scenario.consumer == Consumer::Chain) expected = "SELECT (t.x IS NULL) AS x,t.y AS y FROM (" + lower + ")t WHERE t.x IS NOT NULL";
         test::RegisteredCoordinator coordinator(directory.path / ("run-" + std::to_string(iteration)), {first.endpoint(), second.endpoint()});
         const auto result = coordinator.execute(built.execution.query);
         const auto actual = "SELECT published_first AS x,published_second AS y FROM read_parquet(" + sql_string(result.string()) + ")";
@@ -258,7 +334,7 @@ void run(const Directory &directory) {
         for (const auto &task : built.execution.query.stages[0].tasks)
             check(selected.count(task.id) == 1, "Coalesce selected wrong actual grouped Task identity");
         std::cout << "COALESCE source=" << (scenario.row_ranges ? 5 : built.files.size()) << " requested=" << scenario.requested <<
-            " selected=" << attempts << " ranges=" << scenario.row_ranges << " repeated=" << scenario.repeated_file << '\n';
+            " selected=" << attempts << " consumer=" << int(scenario.consumer) << " ranges=" << scenario.row_ranges << " repeated=" << scenario.repeated_file << '\n';
     }
 }
 }

@@ -76,8 +76,18 @@ void check_union(const c::Union &node) {
     // global ExprId uniqueness or branch deduplication is inferred here.
 }
 void check_coalesce(const c::Repartition &node, const LP &root) {
-    if (&node != root.get() || node.num_partitions() <= 0 || node.output().empty() || node.is_streaming())
-        unsupported("native read Coalesce requires its nonempty positive-count batch root");
+    if (node.num_partitions() <= 0 || node.output().empty() || node.is_streaming())
+        unsupported("native read Coalesce requires its nonempty positive-count batch domain");
+    auto consumer = root;
+    while (consumer.get() != &node) {
+        if (!(exact<c::Project>(*consumer) || exact<c::Filter>(*consumer)))
+            unsupported("native read Coalesce consumers require an actual Project/Filter root chain");
+        for (const auto &expression : consumer->expressions())
+            if (!expression || !expression->deterministic())
+                unsupported("native read Coalesce requires deterministic Project/Filter consumers");
+        require(consumer->children().size() == 1, "native read Coalesce consumer has invalid unary arity");
+        consumer = consumer->children()[0];
+    }
     auto leaf = node.child();
     while (exact<c::Project>(*leaf) || exact<c::Filter>(*leaf) || exact<c::SubqueryAlias>(*leaf)) {
         for (const auto &expression : leaf->expressions())

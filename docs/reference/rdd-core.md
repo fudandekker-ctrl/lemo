@@ -741,7 +741,7 @@ Spark 输出的首侧 ExprId 不等于跨分支物理值身份。EP 为每个 Un
 <a id="native-coalesced-rdd"></a>
 ### narrow Coalesce 的真实分组与固定输入交接
 
-当前 actual CoalesceExec→NativeCoalescedRDD→EP/Worker 的兼容实现已接入正式源码，**产品构建、限定聚焦运行与独立复审完成**。首域仅为实际根、正父分区域、无 preferred locations 的 fixed Source 或 deterministic Project/Filter 链、非零业务输出；不开放其它父族或上方消费者。分区敏感的 Sort/Limit/Aggregate/Join/Shuffle/Union、非确定表达式和零 partition 明确保留后继边界，不能因同为窄依赖而整体接纳。
+actual CoalesceExec→NativeCoalescedRDD→EP/Worker 的根节点首域已接入正式源码，**产品构建、限定聚焦运行与独立复审完成**。该已验证首域为实际根、正父分区域、无 preferred locations 的 fixed Source 或 deterministic Project/Filter 链、非零业务输出。上方确定性P/F的兼容草稿另见[消费者资格](#native-coalesced-consumers)，尚未由根节点首批证据验证；其它父族及非P/F上方消费者仍未开放。分区敏感的 Sort/Limit/Aggregate/Join/Shuffle/Union、非确定表达式和零 partition 明确保留后继边界，不能因同为窄依赖而整体接纳。
 
 采用固定 Spark CoalescedRDD 的真实多父窄依赖：设请求为 R、实际父分区数为 N，实际输出 K=min(R,N)，无 locality 的组 i 保存父区间 [floor(i*N/K),floor((i+1)*N/K)) 的真实 Partition 指针及 indices；一个自定义 NarrowDependency 的 get_parents(i) 返回整组实际父 indices。请求大于 N 不扩宽实际域。CoalesceExec 的 PP 声明仍依请求 R：R=1 为 Single，其他为 Unknown(R)，不将 PP 请求计数改写成实际 K，不继承排序。PartitionCoalescer 是可替换的纯分组策略，实际 parent/group/dependency 校验与策略分开；locality/custom 策略的具体资格不借本次 no-locality 域宣称已迁。
 
@@ -756,3 +756,17 @@ EP 先用既有 source_splits 校验完整原始固定 source domain，再按 ac
 [真实RDD单元](../../tests/duckdb/native_coalesced_rdd_test.cpp)与[默认Session网络测试](../../tests/cli/native_coalesced_rdd_execution_test.cpp)已实际执行通过。网络走默认Session/Analyzer/Optimizer/Planner/准备→双Worker，7场景加首次EP重放共8执行/15selected：5→2 Source、5→1、2→5、5→2 P/F、5→1过滤空行、同文件5个真实rowgroup→2 P/F、包含同URI重复occurrence的5输入→3 P/F；核实际一Stage/K Tasks、owners释放与独立DuckDB完整袋。单元核10→1/2/3/10/20精确grouping/dependency及实际父指针、PP请求与实际域分义、schema/owner/services/TaskContext/foreign partition和重复策略输出、零业务/非确定/LocalLimit父拒绝。未据此声明零partition/locality/完整恢复已经实测。
 
 Coalesce本批[产品构建](../../runs/dev-prepare/20261124-native-coalesced-rdd/report.json)通过；[首16项集中检查](../../runs/test-runner/20261124-native-coalesced-rdd/report.json)中13项执行检查及documentation通过，新增unit/网络均通过，网络7场景+重放共8执行/15selected。Optimizer新断言错误固定原SubqueryAlias qualifier，已按原FinishAnalysis消除资格调整为只忽略qualifier并严格保持其余属性；旧Gather负例错误拒绝新增Source/PF能力，改为仍不支持的Coalesce over Shuffle。[两项聚焦补验](../../runs/test-runner/20261124-native-coalesced-fixtures/report.json)全部通过，产品未因此改变；5ddbe30c完整21文件独立静态审查未发现可操作问题（未自行运行测试），8d2c3f85测试delta独立复审未发现产品/测试问题，同时指出本owner旧“未运行”段与新证据冲突；cc1f6f04五owner修订复审确认冲突关闭、未发现新增可操作问题（未自行运行测试），[文档检查](../../runs/test-runner/20261124-native-coalesced-reviewed-documentation/report.json)通过；未改变的13项执行检查按首轮范围复用，不声称最终整仓一次全绿。
+
+
+<a id="native-coalesced-consumers"></a>
+#### Coalesce 上方 Project/Filter 的完整区域资格
+
+当前实现已接入正式源码，**尚待构建、运行及独立审查**；不将前述根Coalesce的7场景证据扩大为上方消费者已通过。首域为真实 `P/F→Coalesce→P/F→Source`，Coalesce两侧P/F均须deterministic，保正实际分区域、无locality及非零公开业务输出；不能在该链中穿越Sort、Limit、Aggregate、Join、Union、第二个Coalesce或其它源族。Rand等非确定上方表达式明确拒绝，不借本批改变RDD/Task分区上下文语义。
+
+资格由一个只读 `native_coalesced_input(const NativeBatchRDD &)` helper集中复用：沿真实上方NativeNarrowRDD检查actual Project/Filter、OneToOneDependency、同services/context和原分区对象，定位唯一实际Coalesced owner。它只暴露封闭资格，不接受任意cutoff/布局覆盖。专用whole-root compiler在**上方root自身clone树**内定位actual Coalesce cutoff及其中actual Scan指针，先编译Coalesce.child的真实P/F→Scan，再以该实际Coalesce cutoff绑定原生子树编译上方P/F；共用同一Binder/index域，最终layout/native output与row-domain proof归实际上方root。不能使用另一个clone的Scan指针或把父layout冒作root证明；generic NativeRDDRegionSelection继续拒绝grouped-source scope。
+
+EP在同一Source region保存嵌入的actual Coalesced owner，上下两侧仅记录实际P/F步骤并保持执行顺序；Coalesce.output等于child.output，因此原producer-local表达式来源可连续追踪，计算Alias fresh ValueId、直接Alias身份和Filter nullable refinement规则保持。原完整source domain校验与grouped source_splits复用嵌入owner，不把Coalesce或其父建成独立computation；保持一Stage/K Tasks、K=min(request,N)与PP请求数分义，不新增物化、Shuffle、codec、通用serde或状态权威。含Coalesce的direct compute链仍明确不支持，不放松Source guard。
+
+固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`实际读取basicPhysicalOperators.scala:42–111/218–253/717–768与CoalescedRDD.scala:98–108；采用上方P/F对实际Coalesce输出分区执行、Coalesce仅组合真实父分区的边界，局部计算仍复用原DuckDB P/F树与既有codec。未运行JVM suites。[EP草稿清单](../../runs/spark-porting-source/native-coalesce-consumers-ep-next/manifest.json)描述打包时状态；三包均已应用，[foundation清单](../../runs/spark-porting-source/native-coalesce-consumers-foundation-next/manifest.json)patch SHA256为807b11c6e8895741d87f24521aafa4431e843a639e3af40b58d23a9a9bf548fc，[EP清单](../../runs/spark-porting-source/native-coalesce-consumers-ep-next/manifest.json)为7602dda5a9e0dab7173e8f0e3dda154ede2223d913093ffb52d6a99789439840，[Session清单](../../runs/spark-porting-source/native-coalesce-consumers-session-next/manifest.json)为7ad9bd8c5752947ca151f191e885180011a5bebb35008260908d8f0d46167217；两unit另补直接null_expressions声明。未作为构建或运行证据。
+
+拟扩现有单元/默认Session双Worker网络：直接/计算/重复Alias、重排、nullable refinement、多层P/F及过滤空行，释放owners后执行并按独立DuckDB完整袋与一Stage/K selected核对。预计保原7加新10共17场景，加base与consumer两次EP重放共19执行、预期32selected；这些是待运行断言，不能计作成功。为保留真实上方Filter，相关场景排除默认批次实际入口PushDownPredicates（它直接调用内部PushPredicateThroughNonJoin，排除内部名称不会阻止默认下推），Chain再排除CollapseProject/ColumnPruning；必要read proof、Planner准备和输出校验不关闭。零域/locality、其它父及上方算子、PG ingress、列式执行、完整释放/取消/恢复和AQE仍未由本增量闭合。
