@@ -435,6 +435,6 @@ QueryExecution 沿 actual UnionExec 的真实 deterministic P/F→BatchScan 树�
 <a id="native-read-coalesce"></a>
 ### NativeReadSession 的 narrow Coalesce 资格
 
-正数 Repartition(shuffle=false) 的限定 read proof 与实际 CoalesceExec→RDD 交接已接入正式源码，**尚待构建/运行/独立审查**。沿原 Analyzer/Optimizer 前后 proof 和 QueryExecution 的 actual PP proof 接入根 Source/Project/Filter/SubqueryAlias 来源，P/F 必须 deterministic；真实 partition domain、无 locality、同 query/services/context 和 actual dependency/layout 资格归 RDD backend，不用 LP 统计推造实际分区数。原 BasicOperators 已选择 CoalesceExec，不装新 planner 或阶段 override，也不因此开放 shuffle=true 的其它重分区族。
+正数 Repartition(shuffle=false) 的限定 read proof 与实际 CoalesceExec→RDD 交接已接入正式源码，**产品构建及限定默认Session网络已通过，最新测试/文档delta复审中**。沿原 Analyzer/Optimizer 前后 proof 和 QueryExecution 的 actual PP proof 接入根 Source/Project/Filter/SubqueryAlias 来源，P/F 必须 deterministic；真实 partition domain、无 locality、同 query/services/context 和 actual dependency/layout 资格归 RDD backend，不用 LP 统计推造实际分区数。原 BasicOperators 已选择 CoalesceExec，不装新 planner 或阶段 override，也不因此开放 shuffle=true 的其它重分区族。
 
-实际分组、请求数与输出域分义、完整 source domain 验证后复用 slices、actual owner/native proof、direct compute 差异及待办统一归[RDD owner](rdd-core.md#native-coalesced-rdd)。默认 Session→Worker 的场景和网络断言仍待集成运行，不扩大已有 PG spark-read 验收范围；PG ingress/上方消费者、其它父族、零 partition、locality、非确定表达式、完整 Session/取消恢复/AQE 不由该草稿闭合。
+实际分组、请求数与输出域分义、完整 source domain 验证后复用 slices、actual owner/native proof、direct compute 差异及待办统一归[RDD owner](rdd-core.md#native-coalesced-rdd)。默认Session→Worker已通过7场景+重放/8执行/15selected，实际报告见RDD owner，不扩大已有 PG spark-read 验收范围；PG ingress/上方消费者、其它父族、零 partition、locality、非确定表达式、完整 Session/取消恢复/AQE 不由本批闭合。

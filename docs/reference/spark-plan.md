@@ -609,7 +609,7 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 <a id="union-repartition"></a>
 ## Union与显式重分区规划
 
-实际核读固定Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的`basicPhysicalOperators.scala:686–768`、`SparkStrategies.scala:995–1000,1032–1061`，以及`DataFrameSetOperationsSuite.scala:1141–1159,1477–1509`的schema/列式主题和`DataFrameSuite.scala:460–472`的Coalesce主题；另核读`UnionRDD.scala`、`PartitionerAwareUnionRDD.scala`全文与`SparkContext.union`选择函数。对应[UnionExec/CoalesceExec](../../include/cspark/execution/basic_physical_operators.hpp)、[实现](../../src/execution/basic_physical_operators.cpp)及[BasicOperators选择](../../src/execution/spark_strategies.cpp)。原规划批只证明永久结构；后继 ordinary Union 的限定 actual RDD/EP 已接入并通过构建、unit及默认Session双Worker聚焦，独立复审已完成，见[执行 owner](rdd-core.md#native-union-rdd)。Coalesce正分区域 no-locality Source/确定性P/F的兼容实现已接入源码，保留差异归[执行 owner](rdd-core.md#native-coalesced-rdd)，尚待本批构建/运行/独立审查。
+实际核读固定Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的`basicPhysicalOperators.scala:686–768`、`SparkStrategies.scala:995–1000,1032–1061`，以及`DataFrameSetOperationsSuite.scala:1141–1159,1477–1509`的schema/列式主题和`DataFrameSuite.scala:460–472`的Coalesce主题；另核读`UnionRDD.scala`、`PartitionerAwareUnionRDD.scala`全文与`SparkContext.union`选择函数。对应[UnionExec/CoalesceExec](../../include/cspark/execution/basic_physical_operators.hpp)、[实现](../../src/execution/basic_physical_operators.cpp)及[BasicOperators选择](../../src/execution/spark_strategies.cpp)。原规划批只证明永久结构；后继 ordinary Union 的限定 actual RDD/EP 已接入并通过构建、unit及默认Session双Worker聚焦，独立复审已完成，见[执行 owner](rdd-core.md#native-union-rdd)。Coalesce正分区域 no-locality Source/确定性P/F的兼容实现已接入源码，保留差异归[执行 owner](rdd-core.md#native-coalesced-rdd)，产品构建及限定默认Session双Worker已通过，最新delta复审中。
 
 | 源合同 | 当前采用与适配 |
 |---|---|
@@ -627,7 +627,7 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 | 所属模块 / 待办或真正阻塞 | 影响与完成条件 |
 |---|---|
 | RDD/SparkContext / union执行主干 | ordinary positive-partition/no-partitioner 的 RangeDependency/实际父分区路由/位置委托已接源码，unit及限定默认Session双Worker网络交接已通过，见[执行 owner](rdd-core.md#native-union-rdd)。SparkContext.union 空RDD过滤、PartitionerAwareUnionRDD、direct compute 的 RDD/Task partition 身份适配、完整依赖释放与恢复仍缺；保持分支 occurrence 和 native 批次租约，不合并为单计算 Task |
-| RDD / narrow Coalesce | 正分区域、无locality、actual根Source/确定性P/F的CoalescedRDD与EP兼容实现已接入源码，尚待构建/运行/独立审查，见[执行 owner](rdd-core.md#native-coalesced-rdd)。保真实多父NarrowDependency与K=min(request,N)，PP仍按请求声明；EmptyRDDWithPartitions零父例外、locality、其它父/消费者和完整失败/取消回收待接，不能把源码接入当数据路径已验证 |
+| RDD / narrow Coalesce | 正分区域、无locality、actual根Source/确定性P/F的CoalescedRDD与EP兼容实现已接入源码，产品构建及限定默认Session双Worker已通过，最新delta复审中，见[执行 owner](rdd-core.md#native-coalesced-rdd)。保真实多父NarrowDependency与K=min(request,N)，PP仍按请求声明；EmptyRDDWithPartitions零父例外、locality、其它父/消费者和完整失败/取消回收待接，已验证首域不扩大到其它父族或locality |
 | catalyst/native类型 / Union细节 | 目前仅接收已对齐native类型，结构字段名等导致的DuckDB类型不一致仍明确拒绝。相关转换/复杂类型资格须由原Analyzer/DuckDB适配补齐并验证，不能靠UnionExec隐式协调或单点兜底 |
 | QueryExecution/Exchange / 默认链 | 本批策略是BasicOperators的正式分支；默认全策略及必要准备安装、Shuffle提交/取消/统计/恢复仍按原owner待办，源origin保留不代表AQE运行已接通 |
 
