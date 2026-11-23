@@ -2,6 +2,7 @@
 #include "cspark/execution/joins/sort_merge_join_exec.hpp"
 #include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
 #include "cspark/spark_task/region.hpp"
+#include "cspark/spark_task/native_window_rdd.hpp"
 #include "cspark/spark_task/unary.hpp"
 #include "cspark/spark_task/expand.hpp"
 #include "cspark/execution/exchange/validate_requirements.hpp"
@@ -112,6 +113,13 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
                 const auto mark=allocate();const auto projection=allocate();join_indexes=NativeJoinIndexes{mark,projection};
             }
             auto native=compile_native_shuffled_join(connection,join,std::move(left),std::move(right),join_indexes);
+            validate_layout(*node,*native);return native;
+        }
+        if(const auto *window=dynamic_cast<const e::window::WindowExec *>(node.get())) {
+            require(e::exchange::ValidateRequirements::validate_node(*window),
+                "Native Task Window has unmet complete-input or ordering requirements");
+            auto child=compile(window->child());
+            auto native=compile_native_global_window(connection,*window,std::move(child),allocate());
             validate_layout(*node,*native);return native;
         }
         const auto *project=dynamic_cast<const e::ProjectExec *>(node.get());

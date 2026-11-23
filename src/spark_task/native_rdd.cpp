@@ -1,4 +1,5 @@
 #include "cspark/spark_task/native_rdd.hpp"
+#include "cspark/spark_task/native_window_rdd.hpp"
 #include "cspark/spark_task/scan.hpp"
 #include "cspark/spark_task/range.hpp"
 #include "cspark/spark_task/local_table_scan.hpp"
@@ -55,9 +56,9 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
         }
         const auto aggregate=std::dynamic_pointer_cast<const e::aggregate::HashAggregateExec>(node);
         const auto join = std::dynamic_pointer_cast<const e::joins::ShuffledHashJoinExec>(node);
-        require(bool(aggregate) || bool(std::dynamic_pointer_cast<const e::CoalesceExec>(node)) || bool(std::dynamic_pointer_cast<const e::TakeOrderedAndProjectExec>(node)) || bool(std::dynamic_pointer_cast<const e::CollectLimitExec>(node)) || bool(std::dynamic_pointer_cast<const e::BaseLimitExec>(node)) || bool(std::dynamic_pointer_cast<const e::ProjectExec>(node)) || bool(std::dynamic_pointer_cast<const e::FilterExec>(node)) || bool(std::dynamic_pointer_cast<const e::SortExec>(node)) ||
+        require(bool(aggregate) || bool(std::dynamic_pointer_cast<const e::window::WindowExec>(node)) || bool(std::dynamic_pointer_cast<const e::CoalesceExec>(node)) || bool(std::dynamic_pointer_cast<const e::TakeOrderedAndProjectExec>(node)) || bool(std::dynamic_pointer_cast<const e::CollectLimitExec>(node)) || bool(std::dynamic_pointer_cast<const e::BaseLimitExec>(node)) || bool(std::dynamic_pointer_cast<const e::ProjectExec>(node)) || bool(std::dynamic_pointer_cast<const e::FilterExec>(node)) || bool(std::dynamic_pointer_cast<const e::SortExec>(node)) ||
             (join && dynamic_cast<const c::Inner *>(join->join_type().get()) && !join->is_skew_join()),
-            "native RDD supports only prepared Scan/Project/Filter/Sort/HashAggregate/Inner ShuffledHashJoin regions");
+            "native RDD supports only prepared Scan/Project/Filter/Sort/Window/HashAggregate/Inner ShuffledHashJoin regions");
         require(node->children().size() == (join ? 2U : 1U), "native physical region arity differs");
         for (const auto &child : node->children()) self(self,child);
     };
@@ -291,6 +292,10 @@ void collect_correspondence(const std::shared_ptr<const NativeBatchRDD> &rdd, co
         for(size_t i=0;i<union_rdd->parents().size();++i)
             collect_correspondence(union_rdd->parents()[i],node->children()[i],result,leaves_only);
         return;
+    }
+    if (const auto window=dynamic_cast<const NativeWindowRDD *>(rdd.get())) {
+        window->validate();
+        result.push_back({node->children().at(0),window->parent()});return;
     }
     if (const auto topk=dynamic_cast<const NativeTakeOrderedRDD *>(rdd.get())) {
         result.push_back({node->children().at(0),topk->parent()});return;
@@ -1241,7 +1246,8 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchRDD &rdd, con
     if(const auto union_rdd=native_union_input(rdd))
         require(&rdd==union_rdd,"native Union consumer compilation requires its actual Union computed cutoff");
     NativeRDDRegionSelection selection;selection.root=shared_owner(rdd);
-    for (const auto &input:rdd.task_inputs()) selection.inputs.push_back({input.boundary,input.owner,{},
+    for (const auto &input:rdd.task_inputs()) selection.inputs.push_back({input.boundary,input.owner,
+        dynamic_cast<const NativeWindowRDD *>(&rdd)?std::optional<Schema>(native_rdd_task_output_schema(*input.owner)):std::optional<Schema>{},
         (dynamic_cast<const NativeCollectLimitRDD *>(&rdd) || dynamic_cast<const NativeTakeOrderedRDD *>(&rdd)) && dynamic_cast<const NativeDataSourceRDD *>(input.owner.get())?
             NativeRDDRegionInputRole::SourceComputationOutput:NativeRDDRegionInputRole::Boundary});
     return compile_native_rdd_region(selection,storage_schema);
@@ -1380,6 +1386,15 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
     require(selection.root && ((local || range) ? selection.inputs.empty() : !selection.inputs.empty()) && selection.inputs.size()<=128,
         "native region selection requires its actual root and declared cutoffs");
     const auto &rdd=*selection.root;
+    const auto window=dynamic_cast<const NativeWindowRDD *>(&rdd);
+    if(window) {
+        window->validate();
+        require(selection.inputs.size()==1 && selection.inputs[0].owner==window->parent() &&
+            selection.inputs[0].boundary==rdd.region()->children().at(0) &&
+            selection.inputs[0].role==NativeRDDRegionInputRole::Boundary && selection.inputs[0].storage_schema &&
+            *selection.inputs[0].storage_schema==window->window_binding()->input_layout()->storage_schema(),
+            "native Window requires its actual complete immediate parent computed cutoff");
+    }
     const auto union_rdd=native_union_input(rdd);
     if(union_rdd) {
         require(selection.inputs.size()==1 && selection.inputs[0].owner.get()==union_rdd &&
@@ -1496,7 +1511,7 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
             }
             require(dynamic_cast<const NativeJoinRDD *>(input.owner.get()) || immediate_sort_parent || local_above_sort ||
                 immediate_aggregate_parent || local_above_aggregate || immediate_limit_parent || local_above_limit || immediate_local_parent || local_above_topk ||
-                (union_rdd && input.owner.get()==union_rdd),
+                (union_rdd && input.owner.get()==union_rdd) || (window && window->parent()==input.owner),
                 "native computed cutoff is not an actual Join or selected Sort region boundary");
             native.identity="__native_rdd_region_input";
             native.schema=native_rdd_task_output_schema(*input.owner,input.storage_schema);
@@ -1515,6 +1530,14 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
     auto binder=d::Binder::CreateBinder(*connection.context);
     const auto qualify_sorts=[&](const auto &self,const e::SparkPlan::Ptr &node)->void {
         if(cutoffs.count(node.get()))return;
+        if(const auto actual_window=std::dynamic_pointer_cast<const e::window::WindowExec>(node)) {
+            const auto actual=std::find_if(allowed.begin(),allowed.end(),[&](const auto &entry){return entry.boundary==node;});
+            require(actual!=allowed.end(),"native Window has no actual RDD owner");
+            const auto owner=std::dynamic_pointer_cast<const NativeWindowRDD>(actual->owner);
+            require(owner && owner->window_binding(),"native Window has no immutable typed binding");
+            owner->window_binding()->validate(*actual_window,*owner->parent());
+            owner->window_binding()->revalidate(connection,*actual_window);
+        }
         if(const auto aggregate=std::dynamic_pointer_cast<const e::aggregate::HashAggregateExec>(node)) {
             const auto actual=std::find_if(allowed.begin(),allowed.end(),[&](const auto &entry){return entry.boundary==node;});
             require(actual!=allowed.end(),"native aggregate has no actual RDD owner");
@@ -1634,9 +1657,12 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
     require(global_limits || local_limits<=1,"selected local Limit requires an actual preceding Limit cutoff");
     require(!local_limits || global_limits || (!any_join && !global_sort),
         "selected local Limit requires its actual preceding computed cutoff");
-    const bool local_pipeline=!global_limits && !global_sort && !any_join && (local_sort || local_limits || ordered_local);
+    const bool local_pipeline=!window && !global_limits && !global_sort && !any_join && (local_sort || local_limits || ordered_local);
     auto fragment=local_pipeline ? serialize_native_local_pipeline_fragment(connection,plan) :
         composite_join ? serialize_native_composite_join_fragment(connection,plan) : serialize_native_fragment(connection,plan);
+    if(window)require(fragment.window && !fragment.window_frames && !fragment.composition && fragment.partitioning &&
+        fragment.partitioning->scope==NativePartitionScope::Single,
+        "native Window fragment differs from its qualified complete Single capability");
     // Ordinary local Partial phases precede the actual Hash writer. Their
     // grouping fields do not prove an inherited bucket layout. Keep the
     // native PartialAggregate capability without claiming retained Hash lineage.
@@ -1669,6 +1695,12 @@ NativeBatchRDD::IteratorPtr NativeBatchRDD::compute(const rdd::Partition &partit
         context->add_task_completion_listener([task_services](TaskContext &) {});
         auto inner=task_backend::NativeTaskIterator::open(std::move(executor),native,std::move(context));
         return std::make_shared<InputlessNativeTaskIterator>(task_services,std::move(inner));
+    }
+    if(const auto window=dynamic_cast<const NativeWindowRDD *>(this)) {
+        window->validate();
+        require(window->partitions()->front().get()==&partition && partition.index()==0 && context->partition_id()==0,
+            "native Window compute received a foreign partition/TaskContext");
+        throw std::logic_error("native Window compute requires actual selected Single Shuffle IO; use Worker EP execution");
     }
     if(const auto coalesced=native_coalesced_input(*this)) {
         (void)coalesced->actual_partition(partition);

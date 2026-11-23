@@ -443,3 +443,8 @@ QueryExecution 沿 actual UnionExec 的真实 deterministic P/F→BatchScan 树�
 ### NativeReadSession 到首个 AQE read-policy
 
 NativeRDD lowering沿SQLExecutionRDD捕获的真实SQLConf scope读取typed adaptive/coalesce/final-stage及size/parallelism策略，在编译期冻结为query-local纯值权限；不在SessionOptions另造配置副本，也未启用新的AdaptiveSparkPlanExec默认preparation。actual ShuffleOrigin/ExchangeId和完整read-domain资格、计划proof绑定、原Coordinator安装及当前实现/验证状态统一归[AQE owner](spark-aqe.md#native-rdd-read-coalesce)。现只针对终端普通Hash Final已资格域，未知/混合/显式分区数及未支持策略保持静态或明确拒绝，不等于完整Session/QueryStage/LP重规划已接。
+
+<a id="native-read-window"></a>
+### NativeReadSession 的 global Window 首域
+
+[global Window实际RDD/Task合同](rdd-core.md#native-window-rdd)已接入待验证：typed native-bound排名LP经过原默认Analyzer的Frame/Order解析，再由完整Optimizer/PP/actual backend重证；同一Analyzer前后read verifier不建probe或代跑规则，native provider由当前private Definition认证。入口只接受根global排名/正fixed-source P/F、必要Single Shuffle与Sort域；非绑定函数、伪provider、非canonical frame、Hash/WindowGroupLimit及上方/其它父组合拒绝。未新增Session配置或未解析函数名registry，当前native BIGINT语义及全部运行/失败证据统一归RDD owner；不扩PG ingress验收。

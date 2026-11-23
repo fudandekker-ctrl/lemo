@@ -19,6 +19,7 @@
 #include "cspark/catalyst/analysis/function_registry.hpp"
 #include "cspark/native_planning/catalyst_optimizer_read.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/native_planning/catalyst_ranking_window.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "cspark/catalyst/expressions/random_expressions.hpp"
 #include "cspark/catalyst/expressions/null_expressions.hpp"
@@ -115,6 +116,42 @@ struct Fixture {
 };
 LP project(c::Expression::Ptr expression, const LP &input) {
     return std::make_shared<c::Project>(c::Project::ProjectList{std::make_shared<c::Alias>(std::move(expression), "result")}, input);
+}
+std::shared_ptr<const c::Window> ranking_window(d::Connection &connection,const LP &input,
+        bool partitioned=false,bool raw=false,bool wrong_frame=false) {
+    const auto key=input->output().front();
+    CatalystExpressionCompiler compiler(connection,c::AttributeSeq(input->output()));
+    const auto order=compiler.bind_order(std::make_shared<c::SortOrder>(key,c::SortDirection::ascending(),c::NullOrdering::nulls_first()));
+    std::shared_ptr<const c::RankingWindowFunction> function=std::make_shared<c::RowNumber>();
+    if(!raw)function=bind_native_ranking_window(connection,function);
+    auto frame=std::make_shared<c::SpecifiedWindowFrame>(wrong_frame?c::RangeFrame:c::RowFrame,
+        std::make_shared<c::UnboundedPreceding>(),std::make_shared<c::CurrentRow>());
+    c::Expression::Children partitions;if(partitioned)partitions.push_back(key);
+    auto spec=std::make_shared<c::WindowSpecDefinition>(partitions,c::SortOrder::Ordering{order},frame);
+    auto expression=std::make_shared<c::WindowExpression>(function,spec);
+    return std::make_shared<c::Window>(c::Window::WindowExpressions{std::make_shared<c::Alias>(expression,"ranking")},
+        partitions,c::SortOrder::Ordering{order},input);
+}
+void window_profile(Fixture &f) {
+    const auto input=f.scan();
+    const auto window=ranking_window(*f.connection,input);
+    const auto raw_alias=std::make_shared<c::SubqueryAlias>("window_alias",window);
+    validate_native_optimizer_read_plan(*f.connection,raw_alias,c::OptimizerReadPhase::Before);
+    e::SparkOptimizer optimizer(f.manager,f.session,f.extensions,f.settings());
+    const auto actual=optimizer.execute(raw_alias);
+    validate_native_optimizer_read_plan(*f.connection,actual,c::OptimizerReadPhase::After);
+    check(bool(std::dynamic_pointer_cast<const c::Window>(actual)) && actual->output().size()==input->output().size()+1 && f.splits==0,
+        "real Window optimizer/FinishAnalysis changed the root or discovered source partitions");
+    const auto alias=std::dynamic_pointer_cast<const c::Alias>(window->window_expressions().front());
+    const auto expression=std::dynamic_pointer_cast<const c::WindowExpression>(alias->child());
+    const auto group_limit=std::make_shared<c::WindowGroupLimit>(c::Expression::Children{},window->order_spec(),expression->window_function(),2,input);
+    for(auto phase:{c::OptimizerReadPhase::Before,c::OptimizerReadPhase::After}) {
+        rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,group_limit,phase);});
+        rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,ranking_window(*f.connection,input,true),phase);});
+        rejects<std::invalid_argument>([&]{validate_native_optimizer_read_plan(*f.connection,ranking_window(*f.connection,input,false,false,true),phase);});
+        const auto upper=std::make_shared<c::Project>(c::Project::ProjectList{window->output().back()},window);
+        rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,upper,phase);});
+    }
 }
 void limit_profile(Fixture &f) {
     auto source=f.scan();
@@ -554,7 +591,7 @@ int main() {
         for (const bool ansi : {false, true}) {
             Fixture fixture(database);
             fixture.conf->set_conf_string("spark.sql.ansi.enabled", ansi ? "true" : "false");
-            original_default_chain(fixture); union_profile(fixture); coalesce_profile(fixture); limit_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
+            original_default_chain(fixture); window_profile(fixture); union_profile(fixture); coalesce_profile(fixture); limit_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
             real_local_relation(fixture); factory_contract(fixture);
         }
         std::cout << "Original native read SparkOptimizer default assembly contracts passed\n";

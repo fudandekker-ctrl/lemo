@@ -597,7 +597,7 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 <a id="window-planning"></a>
 ## Window物理主干与两阶段分组限制
 
-固定Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实际核读`WindowExecBase.scala`、`WindowExec.scala`、`WindowGroupLimitExec.scala`、`RemoveRedundantWindowGroupLimits.scala`、`SparkStrategies.scala:665–691`、`planning/patterns.scala:361–388`、`basicLogicalOperators.scala:1223–1236`和`RemoveRedundantWindowGroupLimitsSuite.scala`。对应[物理节点](../../include/cspark/execution/window/window_exec.hpp)、[两阶段节点](../../include/cspark/execution/window/window_group_limit_exec.hpp)、[策略](../../src/execution/spark_strategies.cpp)、[提取器](../../src/catalyst/planning/patterns.cpp)及[冗余阶段清理](../../src/execution/remove_redundant_window_group_limits.cpp)。这是永久规划合同；未接入窗口计算，不等于SQL Window执行完成。
+固定Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实际核读`WindowExecBase.scala`、`WindowExec.scala`、`WindowGroupLimitExec.scala`、`RemoveRedundantWindowGroupLimits.scala`、`SparkStrategies.scala:665–691`、`planning/patterns.scala:361–388`、`basicLogicalOperators.scala:1223–1236`和`RemoveRedundantWindowGroupLimitsSuite.scala`。对应[物理节点](../../include/cspark/execution/window/window_exec.hpp)、[两阶段节点](../../include/cspark/execution/window/window_group_limit_exec.hpp)、[策略](../../src/execution/spark_strategies.cpp)、[提取器](../../src/catalyst/planning/patterns.cpp)及[冗余阶段清理](../../src/execution/remove_redundant_window_group_limits.cpp)。原规划批只证明永久合同；后继[global native Window RDD/Task](rdd-core.md#native-window-rdd)已接入待验证，原规划证据不认证该新链或完整SQL Window执行。
 
 | 主干合同 | 采用和适配 |
 |---|---|
@@ -606,7 +606,7 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 | WindowExecBase/WindowExec | 输出为child输出追加windowExpression.toAttribute；空partitionSpec要求AllTuples，否则ClusteredDistribution(partitionSpec)。所需排序为partitionSpec各键ASC再接orderSpec；输出分布及排序透传。不会因函数或类型未支持创建额外Single回退 |
 | WindowGroupLimit策略及PP | LP选择Final(Partial(planLater(child)))；Partial要求Unspecified，Final按空/非空分组要求AllTuples/Clustered；两阶段均要求partition ASC＋orderSpec，输出/schema/属性透传，保留limit/mode和rank表达式的复制、改写、结构身份 |
 | 清理冗余Partial | 只匹配Final直接包Partial且原child满足outer分布；保留源不额外比较两层rank/limit字段的条件。遵循本项目可选规则合同提供独立enabled快照，关闭不影响必要EnsureRequirements；不把清理规则当必要分布修复 |
-| DuckDB执行边界 | 两个PP的execute明确拒绝尚未接通的完整DuckDB Task backend。未移植JVM窗口frame/排序/逐行rank循环，不增加C++值计算、逐算子物化或全查询Gather兜底 |
+| DuckDB执行边界 | WindowExec首global排名域已接真实native backend待验证，WindowGroupLimit仍拒绝；完整函数/frame/Hash域未闭合。未移植JVM窗口frame/排序/逐行rank循环，不增加C++值计算、逐算子物化或全查询Gather兜底 |
 
 [spark_window_planning](../../tests/execution/window_planning_test.cpp)覆盖真实QueryPlanner递归解析PlanLater、LP/PP身份与表达式改写、分布/排序属性、EnsureRequirements与ValidateRequirements交接，以及固定清理suite的分组删除/全局保留合同。叶节点和rank函数为明确的只描述夹具，不能证明行结果、实际Shuffle、跨Worker、AQE或PG入口；上游JVM套件未运行。源WindowGroupLimit迭代器和EvaluatorFactory已读取，但未移植；WindowEvaluatorFactory及完整frame执行尚未核对，不据类名声明等价。
 
@@ -614,7 +614,7 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 |---|---|
 | catalyst/optimizer：InferWindowGroupLimit及窗口优化规则 | [三条Window结构规则](catalyst-rules.md#window-structure-rules)已有独立入口；[InferWindowGroupLimit源匹配及原五规则Once组](catalyst-rules.md#infer-window-group-limit)已接，native BIGINT谓词限界资格、真实WindowGroupLimit backend及默认装配仍缺，不能从源形状测试推导任意native rank谓词支持；保持关闭优化时普通Window合法 |
 | catalyst表达式/analysis：具体函数和Python分类 | [RowNumber/Rank/DenseRank永久节点及native表达式绑定/编译](catalyst-expressions.md#ranking-window-functions)已有；生产函数解析安装、WindowExec/Task宿主与Python描述仍未闭合；未支持明确拒绝。原生类型与frame细节由DuckDB提供；不阻塞已建立PP字段/分布接口 |
-| spark_task/DuckDB：完整窗口Task lowering | 需要在同一原生计划中构造窗口及两阶段rank候选限制，保证NULL/并列值/frame/分组排序/空输入及spill语义；当前两个节点不可执行，是真正的窗口数据路径阻塞 |
+| spark_task/DuckDB：完整窗口Task lowering | 需要在同一原生计划中构造窗口及两阶段rank候选限制，保证NULL/并列值/frame/分组排序/空输入及spill语义；global排名WindowExec已有actual RDD/WindowNode/原生Task兼容实现待验证，见[RDD owner](rdd-core.md#native-window-rdd)；其余窗口域及WindowGroupLimit仍为执行缺口 |
 | execution：默认策略与preparations | Window、WindowGroupLimit及清理规则已有独立入口，完整默认安装仍未完成；RemoveRedundantProjects的Window透传分支仍保守保留待补，影响清理机会而非正确性。默认QueryExecution和AQE生命周期边界仍按原待办推进 |
 
 

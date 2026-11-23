@@ -19,6 +19,7 @@
 #include "cspark/native_planning/catalyst_analyzer_settings.hpp"
 #include "cspark/native_planning/catalyst_query.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/native_planning/catalyst_ranking_window.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "cspark/catalyst/expressions/random_expressions.hpp"
 #include "cspark/catalyst/expressions/null_expressions.hpp"
@@ -59,6 +60,68 @@ LP read_query(d::Connection &connection) {
     test::query_outputs(query, {{"first", test::query_column(query, 1, "value")},
         {"second", test::query_column(query, 1, "key")}, {"repeat", test::query_column(query, 1, "value")}});
     return build_catalyst_query(connection, query);
+}
+std::shared_ptr<const c::Window> ranking_window(d::Connection &connection,const LP &input,
+        bool partitioned=false,bool raw=false,bool wrong_frame=false) {
+    const auto key=input->output().back();
+    CatalystExpressionCompiler compiler(connection,c::AttributeSeq(input->output()));
+    const auto order=compiler.bind_order(std::make_shared<c::SortOrder>(key,c::SortDirection::ascending(),c::NullOrdering::nulls_first()));
+    std::shared_ptr<const c::RankingWindowFunction> function=std::make_shared<c::RowNumber>();
+    if(!raw)function=bind_native_ranking_window(connection,function);
+    auto frame=std::make_shared<c::SpecifiedWindowFrame>(wrong_frame?c::RangeFrame:c::RowFrame,
+        std::make_shared<c::UnboundedPreceding>(),std::make_shared<c::CurrentRow>());
+    c::Expression::Children partitions;if(partitioned)partitions.push_back(key);
+    auto spec=std::make_shared<c::WindowSpecDefinition>(partitions,c::SortOrder::Ordering{order},frame);
+    auto expression=std::make_shared<c::WindowExpression>(function,spec);
+    return std::make_shared<c::Window>(c::Window::WindowExpressions{std::make_shared<c::Alias>(expression,"ranking")},
+        partitions,c::SortOrder::Ordering{order},input);
+}
+class PretendRankingDefinition final : public c::NativeRankingWindowDefinition {
+public:
+    c::RankingWindowKind kind() const override { return c::RankingWindowKind::RowNumber; }
+    const d::LogicalType &result_type() const override { return d::LogicalType::BIGINT; }
+    bool deterministic() const override { return true; }
+    bool throwable() const override { return false; }
+    bool equals(const c::NativeRankingWindowDefinition &) const override { return true; }
+    size_t hash_code() const override { return 0; }
+};
+void window_profile(d::Connection &connection) {
+    const auto input=read_query(connection);
+    const auto window=ranking_window(connection,input);
+    validate_native_analyzer_read_plan(connection,window);
+    check(window->output().size()==input->output().size()+1 && !window->analyzed() &&
+        window->output().back()->data_type()==d::LogicalType::BIGINT && !window->output().back()->nullable(),
+        "native Window proof changed native output type/nullability or analysis authority");
+    validate_native_analyzer_read_plan(connection,std::make_shared<c::SubqueryAlias>("window_alias",window));
+    const auto named=std::dynamic_pointer_cast<const c::Alias>(window->window_expressions().front());
+    const auto analyzed=std::dynamic_pointer_cast<const c::WindowExpression>(named->child());
+    const auto raw_spec=std::make_shared<c::WindowSpecDefinition>(c::Expression::Children{},window->order_spec(),std::make_shared<c::UnspecifiedFrame>());
+    const auto raw_expression=std::make_shared<c::WindowExpression>(analyzed->window_function(),raw_spec);
+    const auto default_frame=std::make_shared<c::Window>(c::Window::WindowExpressions{
+        std::make_shared<c::Alias>(raw_expression,"default_frame")},c::Expression::Children{},window->order_spec(),input);
+    validate_native_analyzer_read_plan(connection,default_frame);
+    check(std::dynamic_pointer_cast<const c::UnspecifiedFrame>(raw_expression->window_spec()->frame_specification()) &&
+        !raw_expression->resolved() && !default_frame->analyzed(),
+        "read qualification must not fill the actual frame or impersonate Analyzer resolution");
+    const auto fake_function=std::make_shared<c::RowNumber>(std::make_shared<PretendRankingDefinition>());
+    const auto fake=std::make_shared<c::Window>(c::Window::WindowExpressions{std::make_shared<c::Alias>(
+        std::make_shared<c::WindowExpression>(fake_function,analyzed->window_spec()),"pretend")},
+        c::Expression::Children{},window->order_spec(),input);
+    rejects<std::invalid_argument>([&]{validate_native_analyzer_read_plan(connection,fake);});
+    const auto invalid=std::make_shared<c::Window>(c::Window::WindowExpressions{std::make_shared<c::Alias>(
+        std::make_shared<c::WindowExpression>(c::Literal::true_literal(),analyzed->window_spec()),"not_a_window")},
+        c::Expression::Children{},window->order_spec(),input);
+    rejects<c::UnsupportedAnalysisPath>([&]{validate_native_analyzer_read_plan(connection,invalid);});
+    rejects<c::UnsupportedAnalysisPath>([&]{validate_native_analyzer_read_plan(connection,ranking_window(connection,input,true));});
+    rejects<c::UnsupportedAnalysisPath>([&]{validate_native_analyzer_read_plan(connection,ranking_window(connection,input,false,true));});
+    rejects<std::invalid_argument>([&]{validate_native_analyzer_read_plan(connection,ranking_window(connection,input,false,false,true));});
+    const auto group_limit=std::make_shared<c::WindowGroupLimit>(c::Expression::Children{},window->order_spec(),
+        analyzed->window_function(),2,input);
+    rejects<c::UnsupportedAnalysisPath>([&]{validate_native_analyzer_read_plan(connection,group_limit);});
+    const auto duplicate=std::make_shared<c::Project>(c::Project::ProjectList{input->output().back(),input->output().back()},input);
+    rejects<c::UnsupportedAnalysisPath>([&]{validate_native_analyzer_read_plan(connection,ranking_window(connection,duplicate));});
+    const auto upper=std::make_shared<c::Project>(c::Project::ProjectList{window->output().back()},window);
+    rejects<c::UnsupportedAnalysisPath>([&]{validate_native_analyzer_read_plan(connection,upper);});
 }
 void native_domain(d::Connection &connection) {
     auto plan = read_query(connection);
@@ -370,7 +433,7 @@ void original_analyzer(d::DuckDB &database,const std::shared_ptr<d::Connection> 
 }
 } // namespace
 int main() {
-    try { d::DuckDB database(nullptr); auto connection = std::make_shared<d::Connection>(database); native_domain(*connection); union_profile(*connection); coalesce_profile(*connection); original_analyzer(database,connection);
+    try { d::DuckDB database(nullptr); auto connection = std::make_shared<d::Connection>(database); native_domain(*connection); window_profile(*connection); union_profile(*connection); coalesce_profile(*connection); original_analyzer(database,connection);
         std::cout << "Native read Analyzer default assembly and capability contracts passed\n"; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

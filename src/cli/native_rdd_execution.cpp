@@ -14,6 +14,7 @@
 #include <functional>
 #include "cspark/execution/datasources/v2/batch_scan_exec.hpp"
 #include "cspark/spark_task/native_rdd.hpp"
+#include "cspark/spark_task/native_window_rdd.hpp"
 #include "cspark/native_planning/task.hpp"
 #include "cspark/native_planning/hash_contract.hpp"
 #include "cspark/master/execution_regions.hpp"
@@ -309,6 +310,19 @@ std::vector<Region> regions(const std::shared_ptr<NativeBatchRDD> &root) {
             const auto part=std::dynamic_pointer_cast<const NativeLocalTableRDDPartition>(parts->front());
             require(part && part->index()==0 && part->offset()==0 && part->count()==count,
                 "native LocalTableScan EP partition differs from its actual full slice");
+        } else if (const auto window=std::dynamic_pointer_cast<NativeWindowRDD>(boundary)) {
+            require(current==root && current==window && region.steps.empty(),
+                "native Window EP supports its actual independent global root only");
+            window->validate();one_to_one(window,window->parent());
+            const auto actual=std::dynamic_pointer_cast<const e::window::WindowExec>(physical);
+            require(actual && window->window_binding() && actual->partition_spec().empty() &&
+                bool(std::dynamic_pointer_cast<const c::SinglePartition>(actual->child()->output_partitioning())) &&
+                window->get_num_partitions()==1 && window->parent()->get_num_partitions()==1,
+                "native Window EP requires its actual complete Single parent");
+            window->window_binding()->validate(*actual,*window->parent());
+            require(window->window_binding()->input_layout()->owner().get()==window->parent().get(),
+                "native Window EP input layout belongs to another RDD");
+            region.parents={scoped_visit(window->parent())};
         } else if (const auto united=std::dynamic_pointer_cast<NativeUnionRDD>(boundary)) {
             require((current==root || (current==united && native_union_input(*root)==united.get())) &&
                 native_union_input(*current)==united.get(),
@@ -506,7 +520,7 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
     const auto lineage = regions(root);
     pc::PhysicalComputationPlan graph; graph.identity = identity; graph.session = session;
     graph.execution.partition_count = uint32_t(root->get_num_partitions());
-    graph.execution.strategy_reason = "Spark SQLExecutionRDD native Source/Narrow/Union/Coalesce/Shuffle/Inner-SHJ/Sort/Partial-Final DAG / selected closed Task regions";
+    graph.execution.strategy_reason = "Spark SQLExecutionRDD native Source/Narrow/Union/Coalesce/Shuffle/Inner-SHJ/Sort/Window/Partial-Final DAG / selected closed Task regions";
     uint64_t next_node = 1, next_dataset = 1, next_value = 1, next_region = 1, next_source = 1;
     uint32_t next_computation = 1, next_exchange = 1;
     // Only actual qualified Hash keys acquire native comparison metadata.
@@ -878,6 +892,8 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         const auto local_mapping=local_owner?native_ordered_local_input_mapping(*local_owner):
             std::optional<std::vector<std::optional<uint32_t>>>{};
         const bool local_body=region.root==region.boundary && bool(local_mapping);
+        const auto window=std::dynamic_pointer_cast<NativeWindowRDD>(region.boundary);
+        const bool window_body=window && region.root==window;
         const auto aggregate=std::dynamic_pointer_cast<NativeAggregateRDD>(region.boundary);
         const bool aggregate_body=aggregate && region.root==aggregate;
         const bool final_aggregate=aggregate_body && aggregate->phase_binding()->phase()==c::AggregateMode::Final;
@@ -911,6 +927,17 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         }
         InputReferences value_references;
         if(united_body || local_table || range) {
+            value_references.resize(layout->business_attributes().size());
+        } else if(window_body) {
+            window->validate();
+            const auto &binding=*window->window_binding();
+            const auto &input=binding.input_layout()->business_attributes();
+            require(same_attributes(input,window->parent()->region()->output()) &&
+                layout->business_attributes().size()==input.size()+binding.actual()->window_expressions().size(),
+                "native Window output does not append its actual bound functions to the complete child");
+            // Child positions retain their authenticated values. Window results
+            // are newly evaluated values, never aliases selected by ExprId.
+            value_references=passthrough_references(input,input_columns);
             value_references.resize(layout->business_attributes().size());
         } else if(aggregate_body) {
             const auto &phase=*aggregate->phase_binding();const auto actual=std::dynamic_pointer_cast<const e::aggregate::HashAggregateExec>(aggregate->region());
@@ -1081,11 +1108,51 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
             } else {
                 const auto &parent=outputs.at(region.parents.at(0));
                 if(shuffle) require(parent.schema==shuffle->input_schema(),"native Shuffle input schema drifted");
-                const auto domain=(collect_final || topk_final) ? p::ConsumptionDomain::Complete : final_aggregate ? (aggregate->phase_binding()->group_input_ordinals().empty() ?
+                const auto domain=(window_body || collect_final || topk_final) ? p::ConsumptionDomain::Complete : final_aggregate ? (aggregate->phase_binding()->group_input_ordinals().empty() ?
                     p::ConsumptionDomain::Complete:p::ConsumptionDomain::CoPartitioned):p::ConsumptionDomain::PerPartition;
                 add_input(0,parent.ref,parent.output,parent.schema,domain);
             }
-            if(aggregate_body) {
+            if(window_body) {
+                window->validate();
+                const auto &binding=*window->window_binding();
+                const auto &actual=*binding.actual();
+                const auto &parent=outputs.at(region.parents.at(0));
+                const auto &input=description.inputs.front();
+                const auto &input_layout=*binding.input_layout();
+                require(region.parents.size()==1 && parent.layout->owner().get()==window->parent().get() &&
+                    parent.schema==input_layout.storage_schema() &&
+                    same_attributes(parent.layout->business_attributes(),input_layout.business_attributes()) &&
+                    input.domain==p::ConsumptionDomain::Complete && actual.partition_spec().empty(),
+                    "native Window lost its actual complete Single input layout");
+                p::WindowSpec spec;
+                spec.functions={session,p::RegionId(next_region++)};description.regions.push_back(spec.functions);
+                spec.mode=p::WindowFrameMode::Rows;
+                spec.start.kind=p::FrameBoundary::UnboundedPreceding;
+                spec.end.kind=p::FrameBoundary::CurrentRow;
+                const auto &attributes=input_layout.business_attributes();const c::AttributeSeq scope(attributes);
+                for(const auto &order:actual.order_spec()) {
+                    const auto key=std::dynamic_pointer_cast<const c::AttributeReference>(order->child());
+                    require(bool(key),"native Window ordering requires its actual bound AttributeReference");
+                    const auto found=scope.index_of(key->expr_id());
+                    require(found>=0 && size_t(found)<attributes.size() && matching_reference(*key,*attributes[size_t(found)]),
+                        "native Window ordering lost its actual child occurrence");
+                    const auto ordinal=input_layout.business_to_storage().at(size_t(found));
+                    const auto &column=input.columns.at(ordinal);
+                    const auto fact=order_columns.find(key->expr_id());
+                    require(fact!=order_columns.end() && fact->second.type.EqualsIncludingCollation(key->data_type()),
+                        "native Window ordering lacks its original Sort binding facts");
+                    spec.order.push_back({{input.producer,ordinal,column.value},!order->direction().is_ascending(),
+                        order->null_ordering().is_nulls_first(),fact->second.comparison});
+                }
+                require(!spec.order.empty(),"native ranking Window requires its complete analyzed ORDER specification");
+                request.inputs[0].ordering=spec.order;
+                // WindowNode deliberately publishes a conservative Single-only
+                // output property. The actual native body restores the PP's
+                // complete child ordering; this root-only profile does not use
+                // an unproved EP ordering fact or weaken the actual PP.
+                request.kind=p::PhysicalNodeKind::Window;
+                request.selected_node=std::make_shared<p::WindowNode>(description,std::move(spec));
+            } else if(aggregate_body) {
                 const auto &phase=*aggregate->phase_binding();p::AggregateSpec spec;
                 spec.computation={session,p::RegionId(next_region++)};description.regions.push_back(spec.computation);
                 spec.buckets=final_aggregate?uint32_t(aggregate_shuffle->get_num_partitions()):1;
@@ -1284,7 +1351,12 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         std::optional<NativeRDDRegionSelection> selection;
         if(local_after_cutoff)
             selection=NativeRDDRegionSelection{region.root,{{region.boundary_node,region.boundary,outputs.at(region.parents[0]).schema}}};
-        else if(aggregate_body) {
+        else if(window_body) {
+            require(window->window_binding()->input_layout()->storage_schema()==outputs.at(region.parents[0]).schema,
+                "native Window computed cutoff schema drifted from its original child");
+            selection=NativeRDDRegionSelection{region.root,{{region.root->region()->children()[0],window->parent(),
+                outputs.at(region.parents[0]).schema}}};
+        } else if(aggregate_body) {
             selection=NativeRDDRegionSelection{region.root,{{region.root->region()->children()[0],aggregate->parent(),outputs.at(region.parents[0]).schema,
                 std::dynamic_pointer_cast<NativeDataSourceRDD>(aggregate->parent())?NativeRDDRegionInputRole::SourceComputationOutput:NativeRDDRegionInputRole::Boundary}}};
         } else if(local_body) {

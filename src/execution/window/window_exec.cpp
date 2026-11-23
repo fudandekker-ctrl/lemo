@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/execution/window/window_exec.hpp"
 #include "cspark/catalyst/plans/expression_fields.hpp"
+#include "cspark/execution/spark_plan_rdd_backend.hpp"
 namespace cspark::execution::window {
 namespace {
 template<class Sequence> std::string show(const Sequence &expressions, size_t fields, bool json = false) {
@@ -69,6 +70,9 @@ SparkPlan::JsonFields WindowExec::json_fields() const {
         {"partitionSpec", show(partitions_, partitions_.size(), true)}, {"orderSpec", show(orders_, orders_.size(), true)}};
 }
 SparkPlan::BatchRDDPtr WindowExec::do_execute() const {
-    throw std::logic_error("Window requires the complete DuckDB Task backend");
+    auto backend = rdd_backend();
+    auto result = backend->window(std::dynamic_pointer_cast<const WindowExec>(self()),child()->execute());
+    if (!result) throw std::logic_error("Window RDD backend returned null");
+    return result;
 }
 } // namespace cspark::execution::window

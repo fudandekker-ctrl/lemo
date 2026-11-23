@@ -26,6 +26,9 @@
 #include "cspark/execution/limit.hpp"
 #include "cspark/execution/local_table_scan_exec.hpp"
 #include "cspark/execution/range_exec.hpp"
+#include "cspark/execution/window/window_exec.hpp"
+#include "cspark/execution/exchange/validate_requirements.hpp"
+#include "cspark/catalyst/expressions/ranking_window_functions.hpp"
 #include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
 #include "cspark/catalyst/analysis/analyzer.hpp"
 #include "cspark/catalyst/analysis/lazy_expression.hpp"
@@ -35,6 +38,7 @@
 #include "cspark/common/cancelled.hpp"
 #include <algorithm>
 #include <atomic>
+#include <unordered_set>
 namespace cspark::execution {
 namespace c = catalyst;
 namespace {
@@ -51,6 +55,48 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
     std::function<void(const SparkPlan::Ptr &)> visit;
     visit = [&](const SparkPlan::Ptr &node) {
         if (!node) throw UnsupportedQueryExecutionPath("null native RDD physical node");
+        if(const auto window_node=std::dynamic_pointer_cast<const window::WindowExec>(node)) {
+            if(node!=root || !window_node->partition_spec().empty() || window_node->window_expressions().empty() ||
+                window_node->order_spec().empty() || !exchange::ValidateRequirements::validate_node(*node) ||
+                !std::dynamic_pointer_cast<const c::SinglePartition>(window_node->child()->output_partitioning()))
+                throw UnsupportedQueryExecutionPath("native Window requires its global actual Single root domain");
+            auto input=window_node->child();
+            if(const auto sorted=std::dynamic_pointer_cast<const SortExec>(input)) {
+                if(sorted->global())throw UnsupportedQueryExecutionPath("native Window input Sort must be local to Single");
+                input=sorted->child();
+            } else throw UnsupportedQueryExecutionPath("native Window requires its actual qualified Sort input");
+            const auto gathered=std::dynamic_pointer_cast<const exchange::ShuffleExchangeExec>(input);
+            if(!gathered || !std::dynamic_pointer_cast<const c::SinglePartition>(gathered->output_partitioning()))
+                throw UnsupportedQueryExecutionPath("native Window requires its actual Single Shuffle input");
+            auto leaf=gathered->child();
+            while(std::dynamic_pointer_cast<const ProjectExec>(leaf) || std::dynamic_pointer_cast<const FilterExec>(leaf)) {
+                for(const auto &expression:leaf->expressions())if(!expression || !expression->deterministic())
+                    throw UnsupportedQueryExecutionPath("native Window requires deterministic Project/Filter input");
+                leaf=leaf->children().at(0);
+            }
+            if(!std::dynamic_pointer_cast<const datasources::v2::BatchScanExec>(leaf))
+                throw UnsupportedQueryExecutionPath("native Window requires actual fixed-source Project/Filter input");
+            for(const auto &named:window_node->window_expressions()) {
+                const auto alias=std::dynamic_pointer_cast<const c::Alias>(named);
+                const auto expression=alias?std::dynamic_pointer_cast<const c::WindowExpression>(alias->child()):nullptr;
+                const auto function=expression?std::dynamic_pointer_cast<const c::RankingWindowFunction>(expression->window_function()):nullptr;
+                const auto spec=expression?expression->window_spec():nullptr;
+                const auto frame=spec?std::dynamic_pointer_cast<const c::SpecifiedWindowFrame>(spec->frame_specification()):nullptr;
+                if(!function || !function->binding_matches_input() || !spec->partition_spec().empty() || !frame ||
+                    !(frame->frame_type()==c::RowFrame) || !std::dynamic_pointer_cast<const c::UnboundedPreceding>(frame->lower()) ||
+                    !std::dynamic_pointer_cast<const c::CurrentRow>(frame->upper()) ||
+                    spec->order_spec().size()!=window_node->order_spec().size())
+                    throw UnsupportedQueryExecutionPath("native Window requires actual bound ranking and required ROWS frame");
+                for(size_t i=0;i<spec->order_spec().size();++i)
+                    if(!spec->order_spec()[i]->fast_equals(*window_node->order_spec()[i]))
+                        throw UnsupportedQueryExecutionPath("native Window expression ORDER differs from its actual node");
+            }
+            std::unordered_set<c::ExprId,c::ExprIdHash> identities;
+            for(const auto &attribute:window_node->output())
+                if(!attribute || !identities.insert(attribute->expr_id()).second)
+                    throw UnsupportedQueryExecutionPath("native Window requires unique actual input/result ExprIds");
+            visit(window_node->child());return; // Native backend revalidates the private definition and complete RDD domain.
+        }
         if (const auto coalesce = std::dynamic_pointer_cast<const CoalesceExec>(node)) {
             if (coalesce->num_partitions() <= 0 || coalesce->output().empty() || node->children().size() != 1)
                 throw UnsupportedQueryExecutionPath("native Coalesce requires its nonempty positive-count domain");

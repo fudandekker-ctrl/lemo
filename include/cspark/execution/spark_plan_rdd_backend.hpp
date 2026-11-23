@@ -8,6 +8,7 @@ namespace cspark::execution {
 namespace exchange { class ShuffleExchangeExec; }
 namespace joins { class ShuffledHashJoinExec; }
 namespace aggregate { class HashAggregateExec; }
+namespace window { class WindowExec; }
 class ProjectExec;
 class UnionExec;
 class CoalesceExec;
@@ -46,6 +47,9 @@ public:
     }
     virtual BatchRDDPtr shuffled_hash_join(std::shared_ptr<const joins::ShuffledHashJoinExec>, BatchRDDPtr, BatchRDDPtr) const {
         throw std::logic_error("ShuffledHashJoinExec requires the complete DuckDB Task join backend");
+    }
+    virtual BatchRDDPtr window(std::shared_ptr<const ::cspark::execution::window::WindowExec>, BatchRDDPtr) const {
+        throw std::logic_error("Window requires the actual native Window RDD backend");
     }
     virtual BatchRDDPtr hash_aggregate(std::shared_ptr<const aggregate::HashAggregateExec>, BatchRDDPtr) const {
         throw std::logic_error("HashAggregate requires the complete DuckDB Task backend");

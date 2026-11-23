@@ -23,6 +23,7 @@
 #include "cspark/native_planning/catalyst_query.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/native_planning/catalyst_aggregate.hpp"
+#include "cspark/native_planning/catalyst_ranking_window.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "cspark/catalyst/plans/logical/range.hpp"
 #include "cspark/catalyst/expressions/boolean_expressions.hpp"
@@ -30,6 +31,7 @@
 #include "cspark/catalyst/expressions/literal.hpp"
 #include "cspark/catalyst/expressions/arithmetic.hpp"
 #include <typeinfo>
+#include <unordered_set>
 namespace cspark {
 namespace {
 namespace c = catalyst;
@@ -184,6 +186,65 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
     require(expression->resolved(), "native optimizer expression is unresolved");
     require(!expression->check_input_data_types().is_failure(), "native optimizer expression input type mismatch");
 }
+void check_window(const c::Window &node, const LP &root, duckdb::Connection &connection, c::OptimizerReadPhase phase) {
+    auto consumer=root;
+    // Qualifier wrappers exist before FinishAnalysis. They are metadata, not
+    // an extra Window consumer or a promise that an upper scalar cut is ready.
+    while (exact<c::SubqueryAlias>(*consumer) && phase==c::OptimizerReadPhase::Before) consumer=consumer->children().at(0);
+    if (consumer.get()!=&node || node.is_streaming() || !node.partition_spec().empty() || node.window_expressions().empty() || node.order_spec().empty())
+        unsupported("native read Window requires its global bound-ranking root domain");
+    auto leaf=node.child();
+    if (const auto sort=std::dynamic_pointer_cast<const c::Sort>(leaf)) {
+        if(sort->global()) unsupported("native read Window input requires a local Sort after its Single input");
+        leaf=sort->child();
+        const auto single=std::dynamic_pointer_cast<const c::Repartition>(leaf);
+        if(!single || !single->shuffle() || single->num_partitions()!=1)
+            unsupported("native read Window explicit input Sort requires its actual count-one Shuffle");
+    }
+    if (const auto shuffle=std::dynamic_pointer_cast<const c::Repartition>(leaf)) {
+        if(!shuffle->shuffle() || shuffle->num_partitions()!=1)
+            unsupported("native read Window input requires its actual count-one Shuffle");
+        leaf=shuffle->child();
+    }
+    while (exact<c::Project>(*leaf) || exact<c::Filter>(*leaf) || exact<c::SubqueryAlias>(*leaf)) {
+        for(const auto &expression:leaf->expressions())
+            if(!expression || !expression->deterministic())
+                unsupported("native read Window requires deterministic Project/Filter input");
+        require(leaf->children().size()==1,"native Window input has invalid unary arity");
+        leaf=leaf->children()[0];
+    }
+    if(!(exact<c::DataSourceV2Relation>(*leaf) || exact<c::DataSourceV2ScanRelation>(*leaf)))
+        unsupported("native read Window requires actual fixed-source Project/Filter input");
+    const auto input=node.child()->output();
+    std::unordered_set<c::ExprId,c::ExprIdHash> identities;
+    for(const auto &attribute:input)
+        if(!attribute || !exact<c::AttributeReference>(*attribute) || !identities.insert(attribute->expr_id()).second)
+            unsupported("native read Window requires unique actual input/result ExprIds");
+    for(const auto &named:node.window_expressions())
+        if(!named || !identities.insert(named->expr_id()).second)
+            unsupported("native read Window requires unique actual input/result ExprIds");
+    CatalystExpressionCompiler compiler(connection,c::AttributeSeq(input));
+    for(const auto &order:node.order_spec()) check_expression(order,input,compiler,connection);
+    for(const auto &named:node.window_expressions()) {
+        const auto alias=std::dynamic_pointer_cast<const c::Alias>(named);
+        const auto expression=alias?std::dynamic_pointer_cast<const c::WindowExpression>(alias->child()):nullptr;
+        if(!expression || !expression->window_spec()->partition_spec().empty())
+            unsupported("native read Window requires named global native ranking expressions");
+        const auto &orders=expression->window_spec()->order_spec();
+        require(orders.size()==node.order_spec().size(),"native Window expression ORDER differs from its actual node");
+        for(size_t i=0;i<orders.size();++i)
+            require(orders[i]->fast_equals(*node.order_spec()[i]),"native Window expression ORDER differs from its actual node");
+        const auto function=std::dynamic_pointer_cast<const c::RankingWindowFunction>(expression->window_function());
+        if(!function || !function->binding_matches_input())
+            unsupported("native read Window requires an actual bound native ranking definition");
+        for(const auto &argument:function->children()) check_expression(argument,input,compiler,connection);
+        // The original native owner validates the private builtin definition,
+        // environment, required frame, internal rank ORDER and every slot.
+        const auto bound=compile_native_ranking_window_expression(connection,*expression,c::AttributeSeq(input));
+        require(bound->GetReturnType().EqualsIncludingCollation(named->data_type()) && named->resolved() &&
+            !named->nullable(),"native Window output differs from its actual native definition");
+    }
+}
 void check_source(const std::shared_ptr<const c::DataSourceV2Relation> &relation) {
     const auto source = std::dynamic_pointer_cast<const NativeQueryTable>(relation->table());
     if (!source) unsupported("native read optimizer requires an owned PG fixed-source table");
@@ -207,6 +268,11 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
     visit = [&](const LP &node) {
         require(bool(node), "null native read optimizer node");
         require(!node->is_streaming(), "native read optimizer does not accept streaming plans");
+        if (const auto window=std::dynamic_pointer_cast<const c::Window>(node)) {
+            check_window(*window,plan,connection,phase);
+            visit(window->child());
+            return; // Window owns its native window verifier, never scalar/aggregate buffers.
+        }
         if (exact<c::Union>(*node)) {
             const auto union_node=std::dynamic_pointer_cast<const c::Union>(node);
             check_union(*union_node, plan, phase);

@@ -62,6 +62,7 @@ class NativeBatchRDD;
 class NativeNarrowRDD;
 class NativeUnionRDD;
 class NativeCoalescedRDD;
+class NativeWindowRDD;
 // Expected storage layout for one actual RDD owner. It is not native execution
 // qualification: validate_native requires the independently issued lifting proof.
 class NativeRDDOutputLayout final {
@@ -621,6 +622,7 @@ public:
     BatchRDDPtr data_source(std::shared_ptr<const execution::datasources::v2::BatchScanExec>) const override;
     BatchRDDPtr project(std::shared_ptr<const execution::ProjectExec>, BatchRDDPtr) const override;
     BatchRDDPtr filter(std::shared_ptr<const execution::FilterExec>, BatchRDDPtr) const override;
+    BatchRDDPtr window(std::shared_ptr<const execution::window::WindowExec>, BatchRDDPtr) const override;
     BatchRDDPtr hash_aggregate(std::shared_ptr<const execution::aggregate::HashAggregateExec>, BatchRDDPtr) const override;
     BatchRDDPtr limit(std::shared_ptr<const execution::BaseLimitExec>, BatchRDDPtr) const override;
     BatchRDDPtr sort(std::shared_ptr<const execution::SortExec>, BatchRDDPtr) const override;
