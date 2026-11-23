@@ -30,7 +30,7 @@ reuse必须共享原result/error引用，不复制完成值形成第二个事实
 <a id="native-rdd-read-coalesce"></a>
 ## NativeRDD 的首个受限 AQE read-policy 交接
 
-当前兼容实现已接入正式源码，产品构建及限定运行通过，最终fixture/文档delta独立复审待完成。本批前NativeRDD→EP入口不填stage.shuffle_reads且query.adaptive为空；即使NetworkOptions默认AQE/coalesce开启，Coordinator也找不到可适配read group。这是尚未接线，未确认当前会改变显式REPARTITION_BY_NUM的分区数；不能把旧全PP入口的完整分析无条件复制到新链。
+当前兼容实现已接入正式源码，产品构建及限定运行通过，最终fixture/文档delta独立复审完成。本批前NativeRDD→EP入口不填stage.shuffle_reads且query.adaptive为空；即使NetworkOptions默认AQE/coalesce开启，Coordinator也找不到可适配read group。这是尚未接线，未确认当前会改变显式REPARTITION_BY_NUM的分区数；不能把旧全PP入口的完整分析无条件复制到新链。
 
 首域为终端普通FinalAggregate→实际ENSURE_REQUIREMENTS Hash Shuffle（现native结果支持域为grouped COUNT）。从真实NativeShuffledRDD.region读取ShuffleExchangeExec的Origin，并绑定本次编译唯一ExchangeId；只在一个stage的完整analyze_physical_shuffle_reads结果全部命中该实际资格时登记groups，否则整stage静态，不能登记eligible子集。显式REPARTITION_BY_NUM、未知映射、混合或其它未资格域不启用。lower已进入SQLExecutionRDD捕获的真实SQLConf scope，在此沿原typed registry冻结adaptive/coalesce、final-stage优化开关、advisory/min/parallelismFirst；不在SessionOptions再造配置权威。实际Exchange自带advisory也须消费或拒绝该候选，不能被query默认覆盖。
 
@@ -44,7 +44,7 @@ reuse必须共享原result/error引用，不复制完成值形成第二个事实
 
 [新网络测试](../../tests/cli/native_aqe_rdd_execution_test.cpp)已注册并运行8场景+首次EP重放共9执行/54selected：eligible on与parallelismFirst分支、Network AQE/rule off、SQLConf adaptive/coalesce/final-stage off、显式REPARTITION_BY_NUM。上述8场景及首次重放共9执行/54selected已实际通过，正常on与parallelismFirst场景3map+1reducer，关闭/显式数保3+4；核完整NULL/重复袋、owners释放和重放原制品不变。原静态聚合suite仅显式adaptive=false，保12场景+重放13执行/64selected；不删原COUNTSTAR-only组合。SQLConf、read-policy/opaque proof匹配及foreign/duplicate/missing/header/payload/shared-read单元反例均已运行通过。
 
-本批[产品构建](../../runs/dev-prepare/20261124-native-aqe-read-policy/report.json)通过；[首17项集中检查](../../runs/test-runner/20261124-native-aqe-read-policy/report.json)中15项执行检查及documentation通过，新AQE网络、原静态聚合13执行/64selected、配置/opaqueproof/typed执行、旧AQE/非等值及Shuffle物化均通过。唯一失败master_control_recovery因旧successful_round_resets_failures夹具缺当前调度接口必需prepare_task回调，在新AQE接线前已有同一缺项；补原make_remote_task_snapshot回调、保全部恢复断言后，[单项恢复补验](../../runs/test-runner/20261124-native-aqe-recovery-fixture/report.json)通过。产品源码未因此改变；未变15项执行按首轮范围复用，不声称首轮或最终整仓一次全绿。75a9c65c完整21文件独立固定快照审查未发现可操作问题（未自行运行测试），新fixture/文档delta待复审。
+本批[产品构建](../../runs/dev-prepare/20261124-native-aqe-read-policy/report.json)通过；[首17项集中检查](../../runs/test-runner/20261124-native-aqe-read-policy/report.json)中15项执行检查及documentation通过，新AQE网络、原静态聚合13执行/64selected、配置/opaqueproof/typed执行、旧AQE/非等值及Shuffle物化均通过。唯一失败master_control_recovery因旧successful_round_resets_failures夹具缺当前调度接口必需prepare_task回调，在新AQE接线前已有同一缺项；补原make_remote_task_snapshot回调、保全部恢复断言后，[单项恢复补验](../../runs/test-runner/20261124-native-aqe-recovery-fixture/report.json)通过。产品源码未因此改变；未变15项执行按首轮范围复用，不声称首轮或最终整仓一次全绿。75a9c65c完整21文件独立固定快照审查未发现可操作问题（未自行运行测试），6ba3b622完整3文件delta独立复审未发现可操作问题，已只读核对实际report终态（未自行运行测试）。
 
 保留证据缺口：新policy路径未直接故障注入Worker admission拒绝、安装异常或FetchFailed，相关既有检查不扩成新路径的实证。两种parallelismFirst在小数据均为1 reducer，不直接证明数值效果差异；minimum>advisory、per-Exchange advisory静态、显式minPartitionNum拒绝未在本网络矩阵覆盖。字节按本项目实际存储/传输口径，不声称与Spark UnsafeRow逐值相等；QueryStage完成/statistics adapter与真正LP重规划仍未接。
 

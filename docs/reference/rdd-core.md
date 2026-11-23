@@ -741,7 +741,7 @@ Spark 输出的首侧 ExprId 不等于跨分支物理值身份。EP 为每个 Un
 <a id="native-coalesced-rdd"></a>
 ### narrow Coalesce 的真实分组与固定输入交接
 
-actual CoalesceExec→NativeCoalescedRDD→EP/Worker 的根节点首域已接入正式源码，**产品构建、限定聚焦运行与独立复审完成**。该已验证首域为实际根、正父分区域、无 preferred locations 的 fixed Source 或 deterministic Project/Filter 链、非零业务输出。上方确定性P/F的兼容草稿另见[消费者资格](#native-coalesced-consumers)，尚未由根节点首批证据验证；其它父族及非P/F上方消费者仍未开放。分区敏感的 Sort/Limit/Aggregate/Join/Shuffle/Union、非确定表达式和零 partition 明确保留后继边界，不能因同为窄依赖而整体接纳。
+actual CoalesceExec→NativeCoalescedRDD→EP/Worker 的根节点首域已接入正式源码，**产品构建、限定聚焦运行与独立复审完成**。该已验证首域为实际根、正父分区域、无 preferred locations 的 fixed Source 或 deterministic Project/Filter 链、非零业务输出。后继上方确定性P/F已有独立限定验证，见[消费者资格](#native-coalesced-consumers)，根节点首批证据不替代该组合；其它父族及非P/F上方消费者仍未开放。分区敏感的 Sort/Limit/Aggregate/Join/Shuffle/Union、非确定表达式和零 partition 明确保留后继边界，不能因同为窄依赖而整体接纳。
 
 采用固定 Spark CoalescedRDD 的真实多父窄依赖：设请求为 R、实际父分区数为 N，实际输出 K=min(R,N)，无 locality 的组 i 保存父区间 [floor(i*N/K),floor((i+1)*N/K)) 的真实 Partition 指针及 indices；一个自定义 NarrowDependency 的 get_parents(i) 返回整组实际父 indices。请求大于 N 不扩宽实际域。CoalesceExec 的 PP 声明仍依请求 R：R=1 为 Single，其他为 Unknown(R)，不将 PP 请求计数改写成实际 K，不继承排序。PartitionCoalescer 是可替换的纯分组策略，实际 parent/group/dependency 校验与策略分开；locality/custom 策略的具体资格不借本次 no-locality 域宣称已迁。
 
@@ -773,4 +773,4 @@ EP在同一Source region保存嵌入的actual Coalesced owner，上下两侧仅�
 
 本批[产品构建](../../runs/dev-prepare/20261124-native-coalesced-consumers/report.json)通过；[首13项](../../runs/test-runner/20261124-native-coalesced-consumers/report.json)10项执行检查及documentation通过，Optimizer和网络两个新断言失败。原始LP含SubqueryAlias误交After verifier，修为先执行真实Optimizer再核After，[诊断补验](../../runs/test-runner/20261124-native-coalesced-consumers-diagnostic/report.json)Optimizer通过；该网络报告定位实际Filter仍被后续Extract Python UDFs批次的独立PushPredicateThroughNonJoin下推。夹具同时关闭wrapper与该独立可选入口后，[网络补验](../../runs/test-runner/20261124-native-coalesced-consumers-predicate-entry/report.json)通过全部17场景+两次重放/19执行/32selected。保真实upperFilter/Chain及必要proof/preparations，产品未因这两次夹具修订改变；相邻未变十项执行检查按首轮范围复用，不声称最终整仓一次全绿。1aacf2e9全14文件独立固定快照审查未发现可操作问题（未自行运行测试）；6e5d4fac完整6文件fixture/文档delta独立复审未发现可操作问题，并只读核实实际报告终态（未自行运行测试）。CTest XML输出截断不作为逐行计数依据，17矩阵/两次重放/每轮selected强断言及实际通过共同支持19执行/32selected；原始报告与日志保留。
 
-原NativeRDD的静态Shuffle执行证据不代表AQE已启用；首个actual Origin/SQLConf/完整read-domain→原Coordinator候选安装的兼容实现与当前状态统一归[AQE owner](spark-aqe.md#native-rdd-read-coalesce)，已接入源码、尚待验证，未打开完整QueryStage/LP重规划。
+原NativeRDD的静态Shuffle执行证据不代表AQE已启用；首个actual Origin/SQLConf/完整read-domain→原Coordinator候选安装的兼容实现与当前状态统一归[AQE owner](spark-aqe.md#native-rdd-read-coalesce)，已接入且限定运行通过，当前完整证据及复审状态归该owner；未打开完整QueryStage/LP重规划。
