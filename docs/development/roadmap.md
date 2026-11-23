@@ -99,7 +99,7 @@
 
 **2026-11-23 接续决定：** 在独立 worktree `spark-lp-ep/cspark`、分支 `codex/spark-lp-ep` 从暂停基线 `2f7fda3e` 恢复，原分支及 `6971196f` 未验证WIP保留，不自动集成。用户已确认长期完整迁移目标不变，近期改为**永久LP经真实Session/QueryExecution、默认Planner及必要物理准备生成Prepared SparkPlan，再贯通生产Stage/Task与DuckDB，随后闭合AQE**。以下OP2/OP3清单保留为模块依赖，不再要求先补完所有非阻塞策略才推进其他主干。
 
-首个实施批次并行推进三个独立合同：原Optimizer显式规则排除应在缺失可选规则构造前生效（非可排除规则不变）；SparkPlanner原扩展优先级及已迁策略顺序的具体装配；固定非AQE批处理物理准备及未承接语义的能力校验。主线程统一共享接口、CMake与进度owner；这些局部合同尚不等于生产Session、Scan或新链执行已接通。原有Session/扫描、Analyzer必要解析及检查、优化后可执行性、SparkPlan到运行图的字段/Exchange身份映射仍为下一主干阻塞。具体类型、UDF和非阻塞策略留原owner，未实现域明确拒绝，必要降低/正确性检查不能随可选优化一起排除。
+首个实施批次并行推进三个独立合同（代码已形成，集中编译/验证进行中；Planner阶段提交`585c2ddd`，Optimizer阶段提交`0dd9d67c`，均不代表模块闭合）：原Optimizer显式规则排除应在缺失可选规则构造前生效（非可排除规则不变）；SparkPlanner原扩展优先级及已迁策略顺序的具体装配；固定非AQE批处理物理准备及未承接语义的能力校验。主线程统一共享接口、CMake与进度owner；这些局部合同尚不等于生产Session、Scan或新链执行已接通。原有Session/扫描、Analyzer必要解析及检查、优化后可执行性、SparkPlan到运行图的字段/Exchange身份映射仍为下一主干阻塞。具体类型、UDF和非阻塞策略留原owner，未实现域明确拒绝，必要降低/正确性检查不能随可选优化一起排除。
 
 编译、聚焦测试及独立审查按相关批次集中进行；每个独立完整工作本地提交，未经验证的阶段提交明确标注，不以提交推导模块闭合。已准备新worktree的独立依赖包及固定Spark归档，未借用原worktree可写build。
 

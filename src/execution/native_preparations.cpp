@@ -1,0 +1,166 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/execution/native_preparations.hpp"
+#include "cspark/execution/query_execution.hpp"
+#include "cspark/execution/basic_physical_operators.hpp"
+#include "cspark/execution/spark_strategies.hpp"
+#include "cspark/execution/expand_exec.hpp"
+#include "cspark/execution/sort_exec.hpp"
+#include "cspark/execution/limit.hpp"
+#include "cspark/execution/stream_source_aware_spark_plan.hpp"
+#include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
+#include "cspark/execution/aggregate/sort_aggregate_exec.hpp"
+#include "cspark/execution/joins/broadcast_hash_join_exec.hpp"
+#include "cspark/execution/joins/broadcast_nested_loop_join_exec.hpp"
+#include "cspark/execution/joins/cartesian_product_exec.hpp"
+#include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
+#include "cspark/execution/joins/sort_merge_join_exec.hpp"
+#include "cspark/execution/window/window_exec.hpp"
+#include "cspark/execution/window/window_group_limit_exec.hpp"
+#include "cspark/execution/exchange/broadcast_exchange_exec.hpp"
+#include "cspark/execution/adaptive/query_stage_exec.hpp"
+#include "cspark/execution/remove_redundant_projects.hpp"
+#include "cspark/execution/insert_sort_for_limit_and_offset.hpp"
+#include "cspark/execution/replace_hash_with_sort_agg.hpp"
+#include "cspark/execution/remove_redundant_sorts.hpp"
+#include "cspark/execution/remove_redundant_window_group_limits.hpp"
+#include "cspark/catalyst/expressions/plan_expression.hpp"
+#include "cspark/execution/exchange/validate_requirements.hpp"
+#include <unordered_set>
+
+namespace cspark::execution {
+namespace {
+namespace c = catalyst;
+void validate_options(const NativeBatchPreparationOptions &options) {
+    if (options.adaptive_execution)
+        throw UnsupportedNativePreparation("AdaptiveSparkPlan execution is not installed");
+    if (options.exchange_reuse || options.subquery_reuse)
+        throw UnsupportedNativePreparation("ReuseExchangeAndSubquery is not installed");
+    // Validate the same mandatory configuration before any rule can mutate tags.
+    (void)exchange::EnsureRequirements(options.optimize_out_repartition, {}, options.requirements);
+}
+bool supported_internal_node(const SparkPlan &node) {
+    return dynamic_cast<const ProjectExec *>(&node) || dynamic_cast<const FilterExec *>(&node) ||
+        dynamic_cast<const SortExec *>(&node) || dynamic_cast<const BaseLimitExec *>(&node) ||
+        dynamic_cast<const CollectLimitExec *>(&node) || dynamic_cast<const CollectTailExec *>(&node) ||
+        dynamic_cast<const TakeOrderedAndProjectExec *>(&node) || dynamic_cast<const UnionExec *>(&node) ||
+        dynamic_cast<const CoalesceExec *>(&node) || dynamic_cast<const ExpandExec *>(&node) ||
+        dynamic_cast<const aggregate::HashAggregateExec *>(&node) ||
+        dynamic_cast<const aggregate::SortAggregateExec *>(&node) ||
+        dynamic_cast<const joins::BroadcastHashJoinExec *>(&node) ||
+        dynamic_cast<const joins::BroadcastNestedLoopJoinExec *>(&node) ||
+        dynamic_cast<const joins::CartesianProductExec *>(&node) ||
+        dynamic_cast<const joins::ShuffledHashJoinExec *>(&node) ||
+        dynamic_cast<const joins::SortMergeJoinExec *>(&node) ||
+        dynamic_cast<const window::WindowExec *>(&node) ||
+        dynamic_cast<const window::WindowGroupLimitExec *>(&node) ||
+        dynamic_cast<const exchange::ShuffleExchangeExec *>(&node) ||
+        dynamic_cast<const exchange::BroadcastExchangeExec *>(&node);
+}
+void validate_expression(const c::Expression &node) {
+    if (dynamic_cast<const c::PlanExpressionNode *>(&node))
+        throw UnsupportedNativePreparation("logical/physical subquery preparation is not installed");
+    if (node.tree_pattern_bits().contains_pattern(c::TreePattern::DYNAMIC_PRUNING_EXPRESSION) ||
+        node.tree_pattern_bits().contains_pattern(c::TreePattern::DYNAMIC_PRUNING_SUBQUERY))
+        throw UnsupportedNativePreparation("dynamic pruning preparation is not installed");
+    for (auto pattern : {c::TreePattern::PYTHON_UDF, c::TreePattern::SCALA_UDF,
+            c::TreePattern::INVOKE, c::TreePattern::MAP_OBJECTS,
+            c::TreePattern::SERIALIZE_FROM_OBJECT, c::TreePattern::DESERIALIZE_TO_OBJECT}) {
+        if (node.tree_pattern_bits().contains_pattern(pattern))
+            throw UnsupportedNativePreparation("JVM/Python object expression preparation is not installed");
+    }
+}
+}
+void validate_native_batch_preparation_input(const SparkPlan::Ptr &plan,
+    const NativeBatchPreparationOptions &options) {
+    validate_options(options);
+    if (!plan) throw std::invalid_argument("native batch preparation requires a physical plan");
+    std::unordered_set<const c::AnyTreeNode *> visited;
+    std::function<void(const c::AnyTreeNode::AnyPtr &)> visit;
+    visit = [&](const c::AnyTreeNode::AnyPtr &tree) {
+        if (!tree) throw std::invalid_argument("null inner child in native batch preparation");
+        if (!visited.insert(tree.get()).second) return;
+        if (const auto *expression = dynamic_cast<const c::Expression *>(tree.get()))
+            validate_expression(*expression);
+        if (const auto *logical = dynamic_cast<const c::LogicalPlan *>(tree.get());
+                logical && logical->is_streaming())
+            throw UnsupportedNativePreparation("streaming logical input is outside the batch preparation domain");
+        if (auto node = std::dynamic_pointer_cast<const SparkPlan>(tree)) {
+            if (dynamic_cast<const PlanLater *>(node.get()))
+                throw UnsupportedNativePreparation("PlanLater must be resolved by the Planner");
+            if (dynamic_cast<const adaptive::QueryStageExec *>(node.get()))
+                throw UnsupportedNativePreparation("AQE query stages are outside native batch preparation");
+            if (dynamic_cast<const exchange::ReusedExchangeExec *>(node.get()))
+                throw UnsupportedNativePreparation("Exchange reuse is not installed");
+            if (dynamic_cast<const BaseSubqueryExec *>(node.get()))
+                throw UnsupportedNativePreparation("physical subquery execution is not installed");
+            if (const auto *stream = dynamic_cast<const StreamSourceAwareSparkPlan *>(node.get());
+                    stream && stream->get_stream())
+                throw UnsupportedNativePreparation("streaming source is outside the batch preparation domain");
+            if (const auto *hash = dynamic_cast<const aggregate::HashAggregateExec *>(node.get());
+                    hash && hash->is_streaming())
+                throw UnsupportedNativePreparation("streaming aggregate is outside the batch preparation domain");
+            if (const auto *sort = dynamic_cast<const aggregate::SortAggregateExec *>(node.get());
+                    sort && sort->is_streaming())
+                throw UnsupportedNativePreparation("streaming aggregate is outside the batch preparation domain");
+            if (!dynamic_cast<const LeafExecNode *>(node.get()) && !supported_internal_node(*node))
+                throw UnsupportedNativePreparation("physical node " + node->node_name() + " has no installed preparation contract");
+            if (dynamic_cast<const LeafExecNode *>(node.get()) && !node->output_partitioning())
+                throw std::invalid_argument("native preparation input has no output partitioning contract");
+            for (const auto &attribute : node->output())
+                if (!attribute) throw std::invalid_argument("native preparation input has a null output attribute");
+            for (const auto &expression : node->expressions()) visit(expression);
+        }
+        if (const auto *logical = dynamic_cast<const c::LogicalPlan *>(tree.get()))
+            for (const auto &expression : logical->expressions()) visit(expression);
+        // Ordinary foreach does not visit inner children (including expression
+        // subplans). Preflight must not hide unsupported work in those fields.
+        for (const auto &child : tree->inner_children()) visit(child);
+        for (const auto &child : tree->display_children()) visit(child);
+    };
+    visit(plan);
+}
+void validate_native_batch_preparation_output(const SparkPlan::Ptr &plan,
+    const NativeBatchPreparationOptions &options) {
+    validate_native_batch_preparation_input(plan, options);
+    if (!exchange::ValidateRequirements::validate(*plan))
+        throw std::invalid_argument("native batch preparation left unmet distribution or ordering requirements");
+}
+NativeBatchPreparationRules build_native_batch_preparations(const NativeBatchPreparationOptions &options) {
+    validate_options(options);
+    // QueryExecution.scala:531-563, preserving the relative order of these six
+    // real rules. Bucket/DPP/subquery/AQE/reuse and JVM codegen are not claimed
+    // by this explicitly bounded native batch installer.
+    return {
+        std::make_shared<RemoveRedundantProjects>(options.remove_redundant_projects),
+        std::make_shared<exchange::EnsureRequirements>(options.optimize_out_repartition,
+            exchange::EnsureRequirements::DistributionPtr{}, options.requirements),
+        std::make_shared<InsertSortForLimitAndOffset>(options.ordering_aware_limit_offset),
+        std::make_shared<ReplaceHashWithSortAgg>(options.replace_hash_with_sort_aggregate),
+        std::make_shared<RemoveRedundantSorts>(options.remove_redundant_sorts),
+        std::make_shared<RemoveRedundantWindowGroupLimits>(options.remove_redundant_window_group_limits)};
+}
+SparkPlan::Ptr prepare_native_batch_plan(const SparkPlan::Ptr &plan,
+    const NativeBatchPreparationOptions &options, catalyst::PlanChangeLogSettings logging) {
+    validate_native_batch_preparation_input(plan, options);
+    auto result = QueryExecution::prepare_for_execution(build_native_batch_preparations(options), plan,
+        std::move(logging));
+    validate_native_batch_preparation_output(result, options);
+    return result;
+}
+} // namespace cspark::execution

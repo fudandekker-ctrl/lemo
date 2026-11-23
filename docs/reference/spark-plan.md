@@ -91,6 +91,14 @@ C++ 用模板基类表达源 trait 的线性组合：默认 PartitioningPreservi
 夹具只提供 owned 属性和真实永久表达式，compute 明确拒绝；没有运行真正的 ProjectExec/FilterExec、原生表达式值计算、Shuffle、SQL、上游 JVM suite 或性能基准。具体 Project/Filter、聚合物理策略消费、完整原生 pipeline 及生产属性证明仍待接入；有限候选展开的合同测试不代表生产性能收益或整个物理模块完成。
 
 
+## 原生批处理的必要物理准备
+
+[接口](../../include/cspark/execution/native_preparations.hpp)及[实现](../../src/execution/native_preparations.cpp)提供`prepare_native_batch_plan`：能力预检→复用QueryExecution原顺序折叠/日志→ValidateRequirements后检。原QueryExecution.scala:531–563中六条已迁规则按相对顺序装配：RemoveRedundantProjects、EnsureRequirements、InsertSortForLimitAndOffset、ReplaceHashWithSortAgg、RemoveRedundantSorts、RemoveRedundantWindowGroupLimits。可选清理关闭仍保留EnsureRequirements；未安装AQE/reuse请求明确拒绝。公开低层build仅供装配检查，不是替代安全准备入口。
+
+预检递归普通树、表达式及inner children，拒绝PlanLater、逻辑/物理子查询、streaming、未承接的JVM/Python/DPP、QueryStage/reused及未知内部节点；固定扫描叶子的具体来源/Task provider由后续lowering核验。后检只证明必要分布和排序满足，不证明输入覆盖、Task可执行或生产调度。这里没有冒称迁移PlanSubqueries/InsertAdaptiveSparkPlan或JVM代码生成，普通计算继续由完整DuckDB Task承担。默认QueryExecution::preparations仍保持未完成拒绝；真实Session消费及生产链是后续接续义务。
+
+[专属测试](../../tests/execution/native_preparations_test.cpp)覆盖固定顺序、关闭可选项仍有Range Shuffle、Join共分区/local Sort、Limit的Single Shuffle后排序补偿及上述拒绝边界。实际核读固定六规则及对应suite相关段落；本批代码和测试已实现，编译与集中验证待完成，不把历史单规则报告当作本批组合通过。
+
 ## SparkStrategy、PlanLater 与 SparkPlanner 公共路径
 
 固定 SparkStrategies.scala 的 SparkStrategy、PlanLater 与 SparkStrategies.plan 入口，以及 SparkPlanner.scala 全文已核读；对应 [spark_strategies.hpp](../../include/cspark/execution/spark_strategies.hpp)、[实现](../../src/execution/spark_strategies.cpp)、[spark_planner.hpp](../../include/cspark/execution/spark_planner.hpp)及 [公共钩子实现](../../src/execution/spark_planner.cpp)，归 cspark_spark_execution。它们直接消费永久 GenericStrategy/QueryPlanner、LogicalPlan 与 SparkPlan，使用已有单次候选 Iterator，没有增加第二个规划器或旧 DuckDB 全局规划 fallback。

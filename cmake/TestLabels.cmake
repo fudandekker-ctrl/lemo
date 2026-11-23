@@ -81,6 +81,7 @@ cspark_label_tests(ut
   spark_planner
   spark_query_execution
   spark_physical_preparation_rules
+  spark_native_preparations
   spark_query_stage
   spark_special_limits
   spark_window_planning
@@ -636,6 +637,7 @@ cspark_label_tests(plan
   spark_planner
   spark_query_execution
   spark_physical_preparation_rules
+  spark_native_preparations
   spark_query_stage
   spark_special_limits
   spark_window_planning
